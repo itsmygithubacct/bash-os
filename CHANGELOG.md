@@ -16,6 +16,12 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git apply --index` and `git am` write a file again that is only not there. `git am` names `git am --show-current-patch=diff` whenever a patch does not fit.
 - `git bisect` tests the commit two branches part from when the good one is not behind the bad one. Before, it stopped half way in histories with side branches. A `start` with ends that do not fit begins nothing, `reset` keeps the bisection when it cannot go back, and there is `git bisect next`.
 - `git log --decorate` and `%D` show branches, tags and the stash; the refs git keeps for its own work only with `--clear-decorations` or `log.initialDecorationSet=all`.
+- `git push` takes `--atomic`, `--mirror`, `--prune`, `--follow-tags`, `--porcelain`, `-o`, `--repo` and `--signed=no`, and heeds `remote.NAME.mirror`, `push.followTags` and `push.pushOption`. `git receive-pack` does atomic pushes.
+- `git fetch` takes `--all`, `--multiple`, groups of remotes, ids of commits, `--prune-tags`, `--dry-run`, `--atomic`, `--porcelain`, `--refmap` and `--set-upstream`, and heeds `fetch.prune`. `git pull` hands on the options of fetch and merge.
+- `git clone` takes `--mirror`, `--shared`, `-c`, `--separate-git-dir`, `--no-hardlinks` and `--recurse-submodules`; `git init` takes `--separate-git-dir`.
+- `git remote` has `rename`, `update`, `set-head`, `set-branches`, `set-url --add` and `--delete`, and all options of `add`.
+- `git reflog` has `delete`, `expire`, `exists` and `list`.
+- Commands that take a section out of the configuration (`git remote remove`, `git branch -d`, `git config --remove-section`) hold its lock while they write. Before, a setting written at the same moment by another command could be lost.
 - `git merge` cuts conflicts as git does, with the histogram, and its summary tells of renames.
 - `git clone`, `git fetch` and `git pull` take `--depth`, `--shallow-since` and `--shallow-exclude`, and a fetch also
   `--deepen`, `--unshallow` and `--update-shallow`. `git upload-pack` answers other Gits that ask for them. A shallow

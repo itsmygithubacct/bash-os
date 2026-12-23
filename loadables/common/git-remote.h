@@ -134,7 +134,7 @@ git_fetch_many (git_context *ctx, WORD_LIST *args, int every)
         WORD_LIST *words = make_word_list (make_word (names[i]), NULL);
         for (size_t k = n_said; k-- > 0; ) words = make_word_list (make_word ((char *) said[k]), words);
         words = make_word_list (make_word ("--append"), words);
-        if (!quiet && n > 1) {
+        if (!quiet && (n > 1 || !every)) {
             printf ("Fetching %s\n", names[i]);
             fflush (stdout);
         }
@@ -421,10 +421,7 @@ git_remote_ref_copy (git_context *ctx, const char *name, const char *id, const c
         bgit_reflog_path (&ctx->repo, made, to, sizeof to) < 0) return -1;
     if (access (from, F_OK) < 0) return 0;
     if (bgit_slurp_file (from, &log, &len) < 0) return -1;
-    char *slash = strrchr (to, '/');
-    *slash = '\0';
     rc = bgit_mkdir_parents (to);
-    *slash = '/';
     FILE *out = rc < 0 ? NULL : fopen (to, "w");
     rc = out && (!len || fwrite (log, 1, len, out) == len) ? 0 : -1;
     if (out && fclose (out)) rc = -1;

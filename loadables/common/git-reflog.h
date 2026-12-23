@@ -123,13 +123,14 @@ git_reflog_verb (git_context *ctx, WORD_LIST *args, int *mine)
         : !strcmp (verb, "expire") ? "git reflog expire [--expire=<time>] "
                                      "[--expire-unreachable=<time>] [--rewrite] [--updateref] "
                                      "[--dry-run | -n] [--verbose] [--all | <refs>...]"
-        : !strcmp (verb, "exists") ? "git reflog exists <ref>"
+        : !strcmp (verb, "exists") ? "git reflog exists <ref>\n"
         : !strcmp (verb, "list") ? "git reflog list" : NULL;
     if (!usage) return 0;
     *mine = 1;
     struct git_reflog_edit how = { 0 };
     int all = 0, dated[2] = { 0, 0 }, status = 0, expiring = *verb == 'e' && verb[2] == 'p';
     time_t when[2] = { 0, 0 };
+    how.expiring = !strcmp (verb, "expire");
     WORD_LIST *p = args->next;
     for (; p && *p->word->word == '-' && p->word->word[1]; p = p->next) {
         const char *w = p->word->word;

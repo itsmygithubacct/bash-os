@@ -718,7 +718,7 @@ git_stash_marks (const struct git_state *state, size_t *n)
    that is again what it was in MARKS gets its mark back. */
 static int
 git_stash_settle_index (git_context *ctx, struct git_state *state, const char *tree,
-                        int with_new, const bgit_index_entry *marks, size_t n_marks)
+                        int with_new, bgit_index_entry *marks, size_t n_marks)
 {
     bgit_index_entry *entries = NULL;
     size_t n = 0, cap = 0, n_tree;
