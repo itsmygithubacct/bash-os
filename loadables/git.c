@@ -30510,6 +30510,32 @@ struct git_submodule {
     char sha[41];        /* the commit the index records */
 };
 
+/* The name of a submodule is a folder below .git/modules, and .gitmodules
+   comes with the repository: a name must not lead out of there. */
+static int
+git_submodule_name_ok (const char *name)
+{
+    if (!*name) return 0;
+    for (const char *p = name; ; p++) {
+        size_t n = strcspn (p, "/\\");
+        if (n == 2 && p[0] == '.' && p[1] == '.') return 0;
+        p += n;
+        if (!*p) return 1;
+    }
+}
+
+/* May what .gitmodules says of a submodule under KEY be used? Not when it
+   looks like an option. */
+static int
+git_submodule_value_ok (const char *key, const char *value)
+{
+    if (*value != '-') return 1;
+    fflush (stdout);
+    fprintf (stderr, "warning: ignoring '%s' which may be interpreted as a command-line option: %s\n",
+             key, value);
+    return 0;
+}
+
 /* Every submodule this repository has: a gitlink in the index, with the
    name and url .gitmodules gives it. A gitlink that .gitmodules says
    nothing about keeps its path for a name, which is git's fallback too. */
@@ -30553,14 +30579,22 @@ git_submodules (git_context *ctx, struct git_state *state,
                 strcmp (modules.entries[k].value, sub->path))
                 continue;
             size_t name_len = len - 15;
-            if (name_len >= sizeof sub->name) continue;
-            memcpy (sub->name, key + 10, name_len);
-            sub->name[name_len] = '\0';
+            char given[sizeof sub->name];
+            if (name_len >= sizeof given) continue;
+            memcpy (given, key + 10, name_len);
+            given[name_len] = '\0';
+            if (!git_submodule_name_ok (given)) {
+                fflush (stdout);
+                fprintf (stderr, "warning: ignoring suspicious submodule name: %s\n", given);
+                continue;
+            }
+            if (!git_submodule_value_ok (key, modules.entries[k].value)) continue;
+            strcpy (sub->name, given);
         }
         char key[4400];
         snprintf (key, sizeof key, "submodule.%s.url", sub->name);
         const char *url = bgit_config_get (&modules, key);
-        if (url) snprintf (sub->url, sizeof sub->url, "%s", url);
+        if (url && git_submodule_value_ok (key, url)) snprintf (sub->url, sizeof sub->url, "%s", url);
     }
     bgit_config_release (&modules);
     *out = subs;

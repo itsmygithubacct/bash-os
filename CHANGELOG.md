@@ -11,6 +11,9 @@ All notable changes to bash-os are recorded here. Versions follow
   changes, two commands at once could undo each other's work, and files that need a filter (`git-lfs`, `git-crypt`) were
   stored unfiltered. `git gc` or `git repack -d` in a clone made with `--shared` could delete objects of the repository it
   borrows from. Check such a repository, and the one it borrows from, with `git fsck` of Debian's Git.
+- `git submodule update` took the name of a submodule from `.gitmodules` as it stood. A hostile repository could have a git
+  directory of its own used that way, with settings and hooks, or files written outside of `.git/modules`. Such names, and
+  addresses that look like options, are now left out with a warning, as in Git.
 - `fsck -p` and `fsck -y` looked only at the superblock and could mark a damaged ext2, ext3 or ext4 filesystem as clean.
   Check a filesystem treated that way again with `e2fsck -f` of e2fsprogs.
 
