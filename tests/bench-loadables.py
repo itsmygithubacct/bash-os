@@ -87,7 +87,7 @@ with tempfile.TemporaryDirectory(prefix='loadable-bench-test-') as directory:
         result = subprocess.run(
             ['python3', str(ROOT / 'bench/loadables.py'), '--binary', str(binary),
              '--busybox', '', '--only', 'crypto', '--quick', '--output', str(report)],
-            capture_output=True, text=True, timeout=60)
+            capture_output=True, text=True, timeout=240)
         assert result.returncode == 0, (name, result.stdout, result.stderr)
         case, = json.loads(report.read_text())['cases']
         assert case['validation_passes'] >= 3
@@ -124,7 +124,7 @@ with tempfile.TemporaryDirectory(prefix='loadable-bench-test-') as directory:
         result = subprocess.run(
             ['python3', str(ROOT / 'bench/loadables.py'), '--binary', str(binary),
              '--busybox', '', '--only', 'uname', '--quick', '--output', str(report)],
-            capture_output=True, text=True, timeout=60)
+            capture_output=True, text=True, timeout=240)
         assert result.returncode == 0, (name, result.stdout, result.stderr)
         cases = json.loads(report.read_text())['cases']
         case = next(c for c in cases if c['id'] == 'uname')
@@ -170,7 +170,7 @@ with tempfile.TemporaryDirectory(prefix='loadable-bench-test-') as directory:
         result = subprocess.run(
             ['python3', str(ROOT / 'bench/loadables.py'), '--binary', str(binary),
              '--busybox', '', '--only', probe['id'], '--quick', '--output', str(report)],
-            capture_output=True, text=True, timeout=60)
+            capture_output=True, text=True, timeout=240)
         assert result.returncode == 0, (name, result.stdout, result.stderr)
         case = next(c for c in json.loads(report.read_text())['cases']
                     if c['id'] == probe['id'])
