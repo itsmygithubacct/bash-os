@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `git checkout` and `switch` name the commits that are left behind when HEAD goes from commits that no branch or tag leads to, and how to keep them.
 - `git status`, `diff` and `commit -a` show a file in the place of a submodule as a change of type; `git rm -f` leaves it, and `git reset --hard` and `checkout -f` put the folder back.
 - `git restore -s COMMIT FILE` leaves the index alone. It staged a change of the mode or the type of the file, and the folder of a submodule as an entry that Git cannot read.
 - `git switch`, `checkout`, `merge`, `pull`, `cherry-pick`, `rebase`, `reset` and `rm` no longer delete a file of the user's that stands where a submodule was.

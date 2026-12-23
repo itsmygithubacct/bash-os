@@ -12595,6 +12595,69 @@ git_convert_goal (git_context *ctx, const char *target, const char *commit)
     }
 }
 
+/* "ID subject" of the commit ID, in LINE. */
+static const char *
+git_id_and_subject (git_context *ctx, const char *id, char *line, size_t size)
+{
+    char abbreviated[41], subject[4096] = "";
+    struct git_commit commit;
+    git_abbrev (ctx, id, GIT_ABBREV, abbreviated, sizeof abbreviated);
+    if (git_commit_read (ctx, id, &commit) == 0) {
+        git_subject (&commit, subject, sizeof subject);
+        git_commit_release (&commit);
+    }
+    snprintf (line, size, "%s %s", abbreviated, subject);
+    return line;
+}
+
+/* HEAD goes from the commit WAS to IS. Name the commits that nothing leads to
+   any more, neither IS nor a ref. Returns 0 when there are none, or when that
+   cannot be told. */
+static int
+git_left_behind (git_context *ctx, const char *was, const char *is)
+{
+    bgit_ref *refs = NULL;
+    size_t n_refs = 0, n = 0;
+    char (*behind)[41] = NULL;
+    if (bgit_refs_list (&ctx->repo, "refs/", &refs, &n_refs) < 0) return 0;
+    const char **known = xmalloc ((n_refs + 1) * sizeof *known);
+    int n_known = 0, quiet = ctx->odb.quiet;
+    known[n_known++] = is;
+    ctx->odb.quiet = 1;
+    for (size_t i = 0; i < n_refs; i++) {
+        char commit[41];
+        if (bgit_peel_to_type (&ctx->odb, refs[i].sha, BGIT_COMMIT, commit) == 0)
+            known[n_known++] = refs[i].sha;
+    }
+    int rc = git_collect_commits (ctx, &was, 1, known, n_known, 0, -1, &behind, &n);
+    ctx->odb.quiet = quiet;
+    free (known);
+    bgit_refs_free (refs, n_refs);
+    if (rc < 0 || !n) {
+        *ctx->odb.lost = '\0';
+        free (behind);
+        return 0;
+    }
+    fprintf (stderr, n == 1 ? "Warning: you are leaving %zu commit behind, not connected to\n"
+                              "any of your branches:\n\n"
+                            : "Warning: you are leaving %zu commits behind, not connected to\n"
+                              "any of your branches:\n\n", n);
+    size_t shown = n > 5 ? 4 : n;
+    char line[4200];
+    for (size_t i = 0; i < shown; i++)
+        fprintf (stderr, "  %s\n", git_id_and_subject (ctx, behind[i], line, sizeof line));
+    if (shown < n) fprintf (stderr, " ... and %zu more.\n", n - shown);
+    fputc ('\n', stderr);
+    if (git_advice_wanted (ctx, "detachedHead")) {
+        git_abbrev (ctx, was, GIT_ABBREV, line, sizeof line);
+        fprintf (stderr, "If you want to keep %s by creating a new branch, this may be a good "
+                         "time\nto do so with:\n\n git branch <new-branch-name> %s\n\n",
+                 n == 1 ? "it" : "them", line);
+    }
+    free (behind);
+    return 1;
+}
+
 /* Move HEAD to another branch or commit, updating the working tree. With
    ANNOUNCE, what git says about the move is said as well: where HEAD was
    when it was on nothing but a commit, where it is now, and how the branch
@@ -12642,15 +12705,10 @@ git_switch_to_saying (git_context *ctx, struct git_state *state,
            to be somewhere else. */
         if (state->have_head && !state->branch &&
             strcmp (state->head, commit)) {
-            char abbreviated[41], subject[4096] = "";
-            git_abbrev (ctx, state->head, GIT_ABBREV, abbreviated, sizeof abbreviated);
-            struct git_commit was;
-            if (git_commit_read (ctx, state->head, &was) == 0) {
-                git_subject (&was, subject, sizeof subject);
-                git_commit_release (&was);
-            }
-            fprintf (stderr, "Previous HEAD position was %s %s\n", abbreviated,
-                     subject);
+            char line[4200];
+            if (!git_left_behind (ctx, state->head, commit))
+                fprintf (stderr, "Previous HEAD position was %s\n",
+                         git_id_and_subject (ctx, state->head, line, sizeof line));
         }
         if (is_branch && !detach) {
             if (announce & GIT_SAY_RESET)
