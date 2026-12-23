@@ -70,6 +70,7 @@
  * share one decoder. See scripts/loadables/_bl_key/bl_key.h. */
 #include "_bl_key_bl_key.h"
 #include "utility-signal.h"
+#include "command-run.h"
 
 /* An interrupt (Ctrl-C) while less pages aborts the current command, as
    in less 668, or with -K quits less with status 2 (r77-a2-009, 010).
@@ -570,6 +571,35 @@ bl_close_input (void *arg)
     fclose ((FILE *) arg);
 }
 
+/* Set in the process that zless and its relatives start: LESSOPEN is theirs
+   and names one of our own decompressors, which need not be there as a
+   program, so this shell runs the command and not sh. */
+int bashos_less_unpack;
+
+static FILE *
+bl_shell_open (char *cmd, pid_t *pid)
+{
+    int fd[2];
+    if (pipe2 (fd, O_CLOEXEC) < 0) return NULL;
+    fflush (stderr);
+    *pid = fork ();
+    if (*pid == 0)
+    {
+        dup2 (fd[1], STDOUT_FILENO);
+        close (fd[0]);
+        if (fd[1] != STDOUT_FILENO) close (fd[1]);
+        bos_prepare_child ();
+        int rc = parse_and_execute (savestring (cmd), "less", SEVAL_NOHIST | SEVAL_NOHISTEXP);
+        fflush (stdout);
+        fflush (stderr);
+        _exit (rc);
+    }
+    close (fd[1]);
+    FILE *f = *pid < 0 ? NULL : fdopen (fd[0], "r");
+    if (!f) close (fd[0]);
+    return f;
+}
+
 /* Run COMMAND with the first %s replaced by NAME (and the second by NAME2),
    each single-quoted, and collect its standard output. Its wait status
    goes to *STATUS when that is set. */
@@ -601,7 +631,8 @@ bl_lessopen_run (const char *fmt, const char *name, const char *name2, size_t *l
     chld_dfl.sa_handler = SIG_DFL;
     sigemptyset (&chld_dfl.sa_mask);
     sigaction (SIGCHLD, &chld_dfl, &chld_save);
-    FILE *pf = popen (cmd, "r");
+    pid_t shell = -1;
+    FILE *pf = bashos_less_unpack ? bl_shell_open (cmd, &shell) : popen (cmd, "r");
     free (cmd);
     if (!pf) { sigaction (SIGCHLD, &chld_save, NULL); return NULL; }
     size_t n = 0, bcap = 4096;
@@ -617,7 +648,14 @@ bl_lessopen_run (const char *fmt, const char *name, const char *name2, size_t *l
         if (!got) break;
         n += got;
     }
-    int st = pclose (pf);
+    int st = 0;
+    if (shell < 0) st = pclose (pf);
+    else
+    {
+        fclose (pf);
+        while (waitpid (shell, &st, 0) < 0 && errno == EINTR)
+            ;
+    }
     sigaction (SIGCHLD, &chld_save, NULL);
     if (status) *status = st;
     *len = n;

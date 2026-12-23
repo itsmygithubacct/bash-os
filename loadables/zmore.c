@@ -10,6 +10,7 @@
 #include "unpack-run.h"
 
 extern char *dist_version;
+extern int bashos_less_unpack __attribute__ ((weak));     /* less.c */
 extern char **environ;
 
 /* What a pager runs on: FILES decompressed by UNPACK one after the other. */
@@ -272,6 +273,8 @@ bashos_zless_run (WORD_LIST *list, const char *unpack, const char *about)
             array_needs_making = 1;
             maybe_make_export_env ();
             environ = export_env;
+            if (&bashos_less_unpack)
+                bashos_less_unpack = 1;
             bos_unpack_child (args.v, -1, -1, -1, NULL, 0);
         }
         if (pid > 0 && bos_wait_program (pid, &status) < 0)
