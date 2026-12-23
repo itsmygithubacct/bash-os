@@ -683,13 +683,18 @@ ends words of one's own, which the refs and the transcript then use.
 
 Which commit is offered next is git's own choice: the one that halves
 what is left best, counted as how many of the remaining commits each one
-reaches, with ties going to the oldest. That count is worked out parents
+reaches. Of two alike the older is taken. That count is worked out parents
 first, taking a parent's count and adding one where a commit has a single
 parent still in play, and walking only where two lines of history meet.
+Once a commit was skipped git picks one at random from the better ones;
+here it is always the best that is left, so the order may differ, not the
+result. Where only skipped commits are left, all of them are named.
 
 `git bisect run <cmd>` tests each commit by running a command: zero says
 good, 125 says the commit cannot be tested and is skipped, anything else
-says bad. git hands the words to the system; here they go through this
+up to 127 says bad, and from 128 on the test itself is taken for broken and
+the run ends. A first 126 or 127 is tried on a good commit too, since a
+command that cannot be run says nothing. git hands the words to the system; here they go through this
 shell, so that a builtin can be the test, which in a tree with nothing
 else in it is the only kind of command there is.
 

@@ -5873,6 +5873,10 @@ git_status_others (git_context *ctx, const bgit_status_entry *entries, size_t n,
     free (names);
 }
 
+static int git_bisect_running (git_context *ctx);
+static int git_bisect_read_line (git_context *ctx, const char *name, char *out,
+                                 size_t outsz);
+
 static void
 git_status_long (git_context *ctx, struct git_state *state,
                  const bgit_status_entry *entries, size_t n,
@@ -6011,6 +6015,12 @@ git_status_long (git_context *ctx, struct git_state *state,
                     "  (use \"git %s --skip\" to skip this patch)\n"
                     "  (use \"git %s --abort\" to cancel the %s operation)\n\n",
                     listed == 1 ? "Cherry-pick" : "Revert", verb, verb, verb, verb);
+    }
+    if (git_bisect_running (ctx)) {
+        char from[4200] = "";
+        git_bisect_read_line (ctx, "BISECT_START", from, sizeof from);
+        printf ("You are currently bisecting, started from branch '%s'.\n", from);
+        git_hint ("  (use \"git bisect reset\" to get back to the original branch)\n\n");
     }
     /* git's hints change when a commit is being made from somewhere other
        than the working tree: during a merge or a cherry-pick there is
@@ -7083,6 +7093,11 @@ git_commit_template (git_context *ctx, FILE *out, struct git_state *state,
         if (branch && state->have_head && git_capture_start () == 0) {
             git_upstream_summary (ctx, state, branch, 1);
             git_capture_end (out, 1);
+        }
+        if (git_bisect_running (ctx)) {
+            char from[4200] = "";
+            git_bisect_read_line (ctx, "BISECT_START", from, sizeof from);
+            fprintf (out, "# You are currently bisecting, started from branch '%s'.\n#\n", from);
         }
         /* A repository with no commit yet says so, set apart. */
         if (!state->have_head) fprintf (out, "#\n# Initial commit\n#\n");
@@ -17788,7 +17803,7 @@ git_bisect_steps (int all)
 }
 
 /* The commits still in question: reachable from the bad one, not reachable
-   from any good one. Sorted newest first, as the walk gives them. */
+   from any good one, in the order git rev-list has them. */
 static int
 git_bisect_candidates (struct git_bisect *state, char (**out)[41],
                        size_t *n_out)
@@ -17796,154 +17811,191 @@ git_bisect_candidates (struct git_bisect *state, char (**out)[41],
     *out = NULL;
     *n_out = 0;
     if (!*state->bad) return 0;
-    char (*ids)[41] = NULL;
+    struct git_walk walk;
+    memset (&walk, 0, sizeof walk);
+    const char *bad = state->bad;
+    const char **good = xmalloc ((state->n_good + 1) * sizeof *good);
+    for (size_t i = 0; i < state->n_good; i++) good[i] = state->good[i];
+    int rc = git_walk_start (state->ctx, &walk, &bad, 1, good, (int) state->n_good);
+    char (*ids)[41] = NULL, id[41];
     size_t n = 0, cap = 0;
-    char (*pending)[41] = NULL;
-    size_t n_pending = 0, cap_pending = 0;
-
-#define GIT_BISECT_PUSH(list, count, room, value) do { \
-    if ((count) == (room)) { \
-        size_t next = (room) ? (room) * 2 : 64; \
-        char (*grown)[41] = realloc ((list), next * sizeof *grown); \
-        if (!grown) goto done; \
-        (list) = grown; \
-        (room) = next; \
-    } \
-    memcpy ((list)[(count)++], (value), 41); \
-} while (0)
-
-    GIT_BISECT_PUSH (pending, n_pending, cap_pending, state->bad);
-    while (n_pending) {
-        char id[41];
-        memcpy (id, pending[--n_pending], 41);
-        int seen = 0;
-        for (size_t i = 0; i < n; i++)
-            if (!strcmp (ids[i], id)) { seen = 1; break; }
-        if (seen) continue;
-        int excluded = 0;
-        for (size_t i = 0; i < state->n_good && !excluded; i++)
-            if (bgit_is_ancestor (&state->ctx->odb, id, state->good[i]) > 0 ||
-                !strcmp (id, state->good[i]))
-                excluded = 1;
-        if (excluded) continue;
-        GIT_BISECT_PUSH (ids, n, cap, id);
-        char parents[BGIT_MAX_PARENTS][41];
-        int count = bgit_commit_parents (&state->ctx->odb, id, parents,
-                                         BGIT_MAX_PARENTS);
-        for (int i = 0; i < count; i++)
-            GIT_BISECT_PUSH (pending, n_pending, cap_pending, parents[i]);
+    int got = 0;
+    while (rc >= 0 && (got = git_walk_take (state->ctx, &walk, id)) > 0) {
+        if (n == cap) {
+            cap = cap ? cap * 2 : 64;
+            ids = xrealloc (ids, cap * sizeof *ids);
+        }
+        memcpy (ids[n++], id, 41);
     }
-#undef GIT_BISECT_PUSH
- done:
-    free (pending);
+    git_walk_release (&walk);
+    free (good);
+    if (rc < 0 || got < 0) {
+        free (ids);
+        return -1;
+    }
     *out = ids;
     *n_out = n;
     return 0;
 }
 
+struct git_bisect_weighed { char id[41]; int distance; };
+
+static int
+git_bisect_weighed_order (const void *a, const void *b)
+{
+    const struct git_bisect_weighed *x = a, *y = b;
+    return x->distance != y->distance ? (x->distance < y->distance ? 1 : -1)
+                                      : strcmp (x->id, y->id);
+}
+
+static int git_bisect_subject (git_context *ctx, const char *id, char *out, size_t outsz);
+
+/* What the first bad commit may be when every one that is left was skipped:
+   the ones that would have told most come first, the bad one last. */
+static void
+git_bisect_name_left (const struct git_bisect *state, char (*ids)[41], const int *weights,
+                      size_t n)
+{
+    struct git_bisect_weighed *left = xmalloc (n * sizeof *left);
+    for (size_t i = 0; i < n; i++) {
+        memcpy (left[i].id, ids[i], 41);
+        left[i].distance = weights[i] < (int) n - weights[i] ? weights[i] : (int) n - weights[i];
+        if (!strcmp (ids[i], state->bad)) left[i].distance = -1;
+    }
+    qsort (left, n, sizeof *left, git_bisect_weighed_order);
+    printf ("There are only 'skip'ped commits left to test.\n"
+            "The first %s commit could be any of:\n", state->bad_term);
+    git_bisect_note (state->ctx, "# only skipped commits left to test\n");
+    for (size_t i = 0; i < n; i++) printf ("%s\n", left[i].id);
+    for (size_t i = 0; i < n; i++) {
+        char subject[4096] = "";
+        git_bisect_subject (state->ctx, ids[i], subject, sizeof subject);
+        git_bisect_note (state->ctx, "# possible first %s commit: [%s] %s\n", state->bad_term,
+                         ids[i], subject);
+    }
+    printf ("We cannot bisect more!\n");
+    free (left);
+}
+
+static enum { GIT_BISECT_GOES_ON, GIT_BISECT_FOUND, GIT_BISECT_SKIPPED } git_bisect_end;
+
+/* How many of the candidates the merge AT reaches, itself included. */
+static int
+git_bisect_reached (int **inside, const int *held, int at, int *pending,
+                    int *marks)
+{
+    int n_pending = 0, reached = 0;
+    pending[n_pending++] = at;
+    marks[at] = at + 1;
+    while (n_pending) {
+        int here = pending[--n_pending];
+        reached++;
+        for (int i = 0; i < held[here]; i++)
+            if (marks[inside[here][i]] != at + 1) {
+                marks[inside[here][i]] = at + 1;
+                pending[n_pending++] = inside[here][i];
+            }
+    }
+    return reached;
+}
+
 /* Which of the candidates to test next: the one that halves the set best.
 
    Each commit's weight is how many of the set it reaches, itself included.
-   Worked out parents first, a commit with a single parent in the set takes
-   its parent's weight and one more; only where two lines of history meet
-   does the count have to be made by walking, so that what they share is
-   not counted twice. Ties go to the oldest, as git's own scan does. */
+   A commit with a single parent in the set takes its parent's weight and one
+   more; only where two lines of history meet does the count have to be made
+   by walking, so that what they share is not counted twice. The merges are
+   counted first, from the oldest on, then the rest, and the first to halve
+   the set is taken as it is. Without one, the best is, and of two alike the
+   older, or once something was skipped the one with the lower id. Returns -1 when there is none, and -2 after saying so when what is
+   left has all been skipped. */
 static long
 git_bisect_choose (struct git_bisect *state, char (*ids)[41], size_t n,
                    int *weight_out)
 {
     *weight_out = 0;
     if (!n) return -1;
-    int *weights = calloc (n, sizeof *weights);
-    int *waiting = calloc (n, sizeof *waiting);
-    long *order = calloc (n, sizeof *order);
-    char (**parents)[41] = calloc (n, sizeof *parents);
-    int *n_parents = calloc (n, sizeof *n_parents);
-    long **inside = calloc (n, sizeof *inside);
-    if (!weights || !waiting || !order || !parents || !n_parents || !inside) {
-        free (weights); free (waiting); free (order);
-        free (parents); free (n_parents); free (inside);
-        return -1;
-    }
+    int *weights = xmalloc (n * sizeof *weights), *held = xmalloc (n * sizeof *held);
+    int *pending = xmalloc (n * sizeof *pending), *marks = xmalloc (n * sizeof *marks);
+    int **inside = xmalloc (n * sizeof *inside);
+    char *skipped = xmalloc (n);
+    struct git_walk known;
+    long best = -1, half = -1;
+    memset (&known, 0, sizeof known);
+    for (size_t k = 0; k < n; k++) git_walk_seen (&known, ids[k]);
     for (size_t k = 0; k < n; k++) {
-        parents[k] = git_parents_kept (state->ctx, ids[k], &n_parents[k]);
-        inside[k] = xmalloc ((size_t) (n_parents[k] + 1) * sizeof *inside[k]);
-        for (int i = 0; i < n_parents[k]; i++) {
-            inside[k][i] = -1;
-            for (size_t j = 0; j < n; j++)
-                if (!strcmp (ids[j], parents[k][i])) { inside[k][i] = (long) j; break; }
-            if (inside[k][i] >= 0) waiting[k]++;
+        int count;
+        char (*parents)[41] = git_parents_kept (state->ctx, ids[k], &count);
+        inside[k] = xmalloc ((size_t) (count + 1) * sizeof *inside[k]);
+        held[k] = 0;
+        for (int i = 0; i < count; i++) {
+            long at = git_walk_find (&known, parents[i]);
+            if (at >= 0) inside[k][held[k]++] = (int) at;
         }
+        free (parents);
+        weights[k] = held[k] ? 0 : 1;
+        marks[k] = 0;
+        skipped[k] = 0;
     }
-    /* Parents before children, so that a weight is never asked for before
-       it has been worked out. */
-    size_t n_order = 0;
-    for (size_t k = 0; k < n; k++) if (!waiting[k]) order[n_order++] = (long) k;
-    for (size_t at = 0; at < n_order; at++) {
-        long done = order[at];
-        for (size_t k = 0; k < n; k++)
-            for (int i = 0; i < n_parents[k]; i++)
-                if (inside[k][i] == done && --waiting[k] == 0)
-                    order[n_order++] = (long) k;
+    for (size_t i = 0; i < state->n_skipped; i++) {
+        long at = git_walk_find (&known, state->skipped[i]);
+        if (at >= 0) skipped[at] = 1;
     }
-    for (size_t at = 0; at < n_order; at++) {
-        long k = order[at];
-        int held = 0;
-        long only = -1;
-        for (int i = 0; i < n_parents[k]; i++)
-            if (inside[k][i] >= 0) { held++; only = inside[k][i]; }
-        if (!held) weights[k] = 1;
-        else if (held == 1) weights[k] = weights[only] + 1;
-        else {
-            /* Two histories joined here: walk what this commit reaches,
-               within the set, so that what they share is counted once. */
-            char (*pending)[41] = malloc (n * sizeof *pending);
-            char *seen = calloc (n, 1);
-            size_t n_pending = 0, reached = 0;
-            if (!pending || !seen) { free (pending); free (seen); break; }
-            memcpy (pending[n_pending++], ids[k], 41);
-            while (n_pending) {
-                char id[41];
-                memcpy (id, pending[--n_pending], 41);
-                size_t at_id = n;
-                for (size_t j = 0; j < n; j++)
-                    if (!strcmp (ids[j], id)) { at_id = j; break; }
-                if (at_id == n || seen[at_id]) continue;
-                seen[at_id] = 1;
-                reached++;
-                for (int i = 0; i < n_parents[at_id] && n_pending < n; i++)
-                    memcpy (pending[n_pending++], parents[at_id][i], 41);
+    git_walk_release (&known);
+#define GIT_BISECT_HALVES(k) (!state->n_skipped && strcmp (ids[k], state->bad) && \
+                              abs (2 * weights[k] - (int) n) <= 1)
+    for (size_t k = n; k-- > 0 && half < 0;)
+        if (held[k] > 1) {
+            weights[k] = git_bisect_reached (inside, held, (int) k, pending, marks);
+            if (GIT_BISECT_HALVES (k)) half = (long) k;
+        }
+    for (int more = 1; more && half < 0;) {
+        more = 0;
+        for (size_t k = n; k-- > 0 && half < 0;)
+            if (!weights[k] && weights[inside[k][0]]) {
+                weights[k] = weights[inside[k][0]] + 1;
+                more = 1;
+                if (GIT_BISECT_HALVES (k)) half = (long) k;
             }
-            weights[k] = (int) reached;
-            free (pending);
-            free (seen);
+    }
+#undef GIT_BISECT_HALVES
+    if (half >= 0) {
+        best = half;
+        *weight_out = weights[half];
+    } else {
+        int best_distance = -1, any_distance = -1;
+        long any = -1;
+        for (size_t k = n; k-- > 0;) {
+            if (!strcmp (ids[k], state->bad)) continue;
+            int distance = weights[k] < (int) n - weights[k] ? weights[k] : (int) n - weights[k];
+            /* What is left is said as if nothing had been skipped. */
+            if (distance > any_distance ||
+                (state->n_skipped && distance == any_distance && strcmp (ids[k], ids[any]) < 0)) {
+                any_distance = distance;
+                any = (long) k;
+                *weight_out = weights[k];
+            }
+            if (!skipped[k] &&
+                (distance > best_distance ||
+                 (state->n_skipped && distance == best_distance &&
+                  strcmp (ids[k], ids[best]) < 0))) {
+                best_distance = distance;
+                best = (long) k;
+            }
+        }
+        if (best < 0 && n > 1) {
+            git_bisect_name_left (state, ids, weights, n);
+            git_bisect_end = GIT_BISECT_SKIPPED;
+            best = -2;
         }
     }
-    long best = -1;
-    int best_distance = -1;
-    for (size_t k = n; k-- > 0;) {          /* oldest first */
-        int skipped = 0;
-        for (size_t i = 0; i < state->n_skipped && !skipped; i++)
-            if (!strcmp (ids[k], state->skipped[i])) skipped = 1;
-        if (skipped || !strcmp (ids[k], state->bad)) continue;
-        int distance = weights[k];
-        if ((int) n - distance < distance) distance = (int) n - distance;
-        if (distance > best_distance) {
-            best_distance = distance;
-            best = (long) k;
-            *weight_out = weights[k];
-        }
-    }
-    for (size_t k = 0; k < n; k++) {
-        free (parents[k]);
-        free (inside[k]);
-    }
+    for (size_t k = 0; k < n; k++) free (inside[k]);
     free (weights);
-    free (waiting);
-    free (order);
-    free (parents);
-    free (n_parents);
+    free (held);
+    free (pending);
+    free (marks);
     free (inside);
+    free (skipped);
     return best;
 }
 
@@ -17977,6 +18029,7 @@ static int
 git_bisect_step (struct git_bisect *state)
 {
     git_context *ctx = state->ctx;
+    git_bisect_end = GIT_BISECT_GOES_ON;
     if (!*state->bad || !state->n_good) {
         /* These say good and bad whatever the two ends have been called,
            which is what git says. */
@@ -18008,10 +18061,21 @@ git_bisect_step (struct git_bisect *state)
     if (git_bisect_candidates (state, &ids, &n) < 0) return GIT_EXIT_FATAL;
     int weight = 0;
     long best = git_bisect_choose (state, ids, n, &weight);
+    if (best == -2) {
+        free (ids);
+        return 2;
+    }
+    if (!n) {
+        /* Even the bad one is reached from a good one. */
+        free (ids);
+        printf ("%s was both %s and %s\n", state->bad, state->good_term, state->bad_term);
+        return 1;
+    }
     if (best < 0) {
         /* Nothing left to try: the bad commit is the first one. */
         char subject[4096] = "";
         git_bisect_subject (ctx, state->bad, subject, sizeof subject);
+        git_bisect_end = GIT_BISECT_FOUND;
         printf ("%s is the first %s commit\n", state->bad, state->bad_term);
         git_bisect_note (ctx, "# first %s commit: [%s] %s\n",
                          state->bad_term,
@@ -18053,25 +18117,28 @@ git_bisect_step (struct git_bisect *state)
 /* What `git bisect run` runs. git hands the words to the system; here they
    go through this shell, so that a builtin can be the test — which is the
    only kind of command there is in a tree with nothing else in it. */
+static int git_sq_quote (const char *word, char *out, size_t outsz);
+
+static char *
+git_quoted_words (WORD_LIST *words)
+{
+    struct git_text line = { NULL, 0, 0 };
+    git_text_put (&line, "");
+    for (WORD_LIST *p = words; p; p = p->next) {
+        size_t room = strlen (p->word->word) * 4 + 3;
+        char *quoted = xmalloc (room);
+        git_sq_quote (p->word->word, quoted, room);
+        if (p != words) git_text_put (&line, " ");
+        git_text_put (&line, quoted);
+        free (quoted);
+    }
+    return line.s;
+}
+
 static int
 git_bisect_run_words (WORD_LIST *words)
 {
-    char script[8192];
-    size_t at = 0;
-    for (WORD_LIST *p = words; p; p = p->next) {
-        if (at + 4 >= sizeof script) return -1;
-        if (at) script[at++] = ' ';
-        script[at++] = '\'';
-        for (const char *c = p->word->word; *c; c++) {
-            if (at + 8 >= sizeof script) return -1;
-            if (*c == '\'') {
-                memcpy (script + at, "'\\''", 4);
-                at += 4;
-            } else script[at++] = *c;
-        }
-        script[at++] = '\'';
-    }
-    script[at] = '\0';
+    char *script = git_quoted_words (words);
     fflush (stdout);
     fflush (stderr);
     pid_t child = fork ();
@@ -18091,10 +18158,43 @@ git_bisect_run_words (WORD_LIST *words)
         execve ("/proc/self/exe", (char *const *) argv, export_env);
         _exit (127);
     }
+    free (script);
     int status = 0;
     while (waitpid (child, &status, 0) < 0 && errno == EINTR) ;
-    if (!WIFEXITED (status)) return -1;
+    if (!WIFEXITED (status)) return 128 + (WIFSIGNALED (status) ? WTERMSIG (status) : 0);
     return WEXITSTATUS (status);
+}
+
+/* A command that cannot be run ends with 126 or 127. So does one that is only
+   not there in the commits that are bad; whether it runs on a good one tells
+   the two apart. Returns 0 when it does. */
+static int
+git_bisect_run_known (struct git_bisect *state, WORD_LIST *words, int status)
+{
+    char subject[4096] = "", now[41];
+    if (!state->n_good || bgit_ref_resolve (&state->ctx->repo, "HEAD", now, NULL) < 0)
+        return -1;
+    const char *places[2] = { state->good[0], now };
+    int again = -1;
+    for (int i = 0; i < 2; i++) {
+        *subject = '\0';
+        git_bisect_subject (state->ctx, places[i], subject, sizeof subject);
+        if (git_bisect_checkout (state->ctx, places[i]) < 0) return -1;
+        printf ("[%s] %s\n", places[i], subject);
+        if (i) break;
+        char *shown = git_quoted_words (words);
+        printf ("running %s\n", shown);
+        free (shown);
+        again = git_bisect_run_words (words);
+        fflush (stdout);
+        if (again < 0 || again >= 128)
+            fprintf (stderr, "error: unable to verify %s on good revision\n",
+                     words->word->word);
+        else if (again == status)
+            fprintf (stderr, "error: bogus exit code %d for good revision\n", status);
+        fflush (stderr);
+    }
+    return again < 0 || again >= 128 || again == status ? -1 : 0;
 }
 
 /* Record a verdict as the ref that holds it, and say so in the log. */
@@ -18276,6 +18376,15 @@ git_cmd_bisect (git_context *ctx, WORD_LIST *args)
         return 0;
     }
 
+    if (!strcmp (verb, "run")) {
+        if (!rest) {
+            fflush (stdout);
+            fprintf (stderr, "error: 'git bisect run' failed: no command provided.\n");
+            return 1;
+        }
+        if (!git_bisect_running (ctx)) return 1;
+    }
+
     /* A replay starts a bisection of its own, so it does not need one
        already under way; the verdicts do. */
     if (!git_bisect_running (ctx) && strcmp (verb, "terms") &&
@@ -18415,42 +18524,45 @@ git_cmd_bisect (git_context *ctx, WORD_LIST *args)
     }
 
     if (!strcmp (verb, "run")) {
-        int rc = 0;
-        if (!rest) { git_bisect_release (&state); return git_usage (usage); }
-        for (;;) {
-            printf ("running");
-            for (WORD_LIST *p = rest; p; p = p->next) printf (" '%s'", p->word->word);
-            putchar ('\n');
+        int rc = !*state.bad || !state.n_good, first = 1;
+        char *shown = git_quoted_words (rest);
+        while (!rc) {
+            printf ("running %s\n", shown);
             fflush (stdout);
             int status = git_bisect_run_words (rest);
-            if (status < 0 || status == 125) {
-                /* 125 says the commit cannot be tested. */
-                WORD_LIST *skip = make_word_list (make_word ("skip"), NULL);
-                rc = git_cmd_bisect (ctx, skip);
-                dispose_words (skip);
-            } else {
-                WORD_LIST *verdict =
-                    make_word_list (make_word (status ? (char *) "bad"
-                                                      : (char *) "good"), NULL);
-                rc = git_cmd_bisect (ctx, verdict);
-                dispose_words (verdict);
+            if (first && (status == 126 || status == 127) &&
+                git_bisect_run_known (&state, rest, status) < 0) {
+                rc = 1;
+                break;
             }
-            if (rc) break;
-            char expected[64];
-            if (git_bisect_read_line (ctx, "BISECT_EXPECTED_REV", expected,
-                                      sizeof expected) < 0) break;
-            struct git_bisect again;
-            git_bisect_load (ctx, &again);
-            char (*ids)[41] = NULL;
-            size_t n = 0;
-            git_bisect_candidates (&again, &ids, &n);
-            int weight = 0;
-            long best = git_bisect_choose (&again, ids, n, &weight);
-            free (ids);
-            git_bisect_release (&again);
-            if (best < 0) break;
+            first = 0;
+            if (status < 0 || status >= 128) {
+                /* The test itself broke, which says nothing of the commit. */
+                fflush (stdout);
+                fprintf (stderr, "error: bisect run failed: exit code %d from %s is < 0 or "
+                                 ">= 128\n", status, shown);
+                rc = status < 0 ? 1 : 256 - status;
+                break;
+            }
+            WORD_LIST *verdict = make_word_list (make_word (
+                status == 125 ? "skip" : status ? state.bad_term : state.good_term), NULL);
+            git_bisect_end = GIT_BISECT_GOES_ON;
+            rc = git_cmd_bisect (ctx, verdict);
+            dispose_words (verdict);
+            fflush (stdout);
+            if (git_bisect_end == GIT_BISECT_SKIPPED) {
+                fprintf (stderr, "error: bisect run cannot continue any more\n");
+                rc = 2;
+            } else if (git_bisect_end == GIT_BISECT_FOUND) {
+                printf ("bisect found first bad commit\n");
+                rc = 0;
+                break;
+            } else if (rc)
+                fprintf (stderr, "error: bisect run failed: 'git bisect %s' exited with error "
+                                 "code %d\n", status == 125 ? "skip"
+                         : status ? state.bad_term : state.good_term, -rc);
         }
-        if (!rc) printf ("bisect found first %s commit\n", state.bad_term);
+        free (shown);
         git_bisect_release (&state);
         return rc;
     }
@@ -24649,7 +24761,8 @@ git_ssh_parse (const char *url, struct git_ssh_far *far)
     return far->host[0] ? 0 : -1;
 }
 
-/* A word for the far end's shell, quoted the way git quotes one. */
+/* A word for the far end's shell, quoted the way git quotes one: a quote and
+   an exclamation mark stand outside of the quotes. */
 static int
 git_sq_quote (const char *word, char *out, size_t outsz)
 {
@@ -24657,9 +24770,9 @@ git_sq_quote (const char *word, char *out, size_t outsz)
     if (at + 1 >= outsz) return -1;
     out[at++] = '\'';
     for (const char *p = word; *p; p++) {
-        if (*p == '\'') {
+        if (*p == '\'' || *p == '!') {
             if (at + 4 >= outsz) return -1;
-            memcpy (out + at, "'\\''", 4);
+            memcpy (out + at, *p == '!' ? "'\\!'" : "'\\''", 4);
             at += 4;
         } else {
             if (at + 1 >= outsz) return -1;

@@ -2188,7 +2188,7 @@ git_branch_nowhere (git_context *ctx, struct git_state *state, char *out, size_t
         if (strlen (name) == 40 && strspn (name, "0123456789abcdef") == 40) {
             char id[41];
             snprintf (id, sizeof id, "%s", name);
-            git_abbrev (ctx, id, 7, name, sizeof name);
+            git_abbrev (ctx, id, GIT_ABBREV, name, sizeof name);
         }
         snprintf (out, size, "(no branch, bisect started on %s)", name);
         return;
