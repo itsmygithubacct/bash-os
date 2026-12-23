@@ -34,6 +34,17 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt setpriv --list-caps; t setpriv -d; t setpriv -dd; t setpriv --nnp /bin/sh -c \"exit 3\"; t setpriv --nnp nosuch; t setpriv --nnp /etc/passwd; t setpriv --nnp grep NoNewPrivs /proc/self/status; t setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=+chown true; t setpriv --groups 1,2 true; t setpriv --pdeathsig TERM true; t setpriv --seccomp-filter /nosuch true; t env TERM=x setpriv --reset-env env\n"
+    },
+    {
+      "id": "pdeathsig-names",
+      "kind": "parity",
+      "requires": [
+        "setpriv"
+      ],
+      "purpose": "setpriv --pdeathsig takes the names util-linux knows, with RTMIN+N and RTMAX-N, and no numbers.",
+      "script": "export LC_ALL=C\nfor s in IOT CLD POLL SIGIO bus rtmin+3 RTMAX-0 SIGRTMAX-30; do setpriv --pdeathsig \"$s\" true && echo \"$s runs\"; done\nfor s in RTMIN RTMAX RTMIN+31 RTMAX+1 9 +1 EXIT ERR DEBUG ''; do setpriv --pdeathsig \"$s\" true 2>&1 || echo $?; done",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

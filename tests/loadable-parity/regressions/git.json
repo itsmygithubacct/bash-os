@@ -1471,7 +1471,6 @@
     },
     {
       "id": "status-refresh",
-      "timeout": 15,
       "kind": "contract",
       "purpose": "status and diff note in the index what they found unchanged, once, and not when the index is locked or that is not wanted.",
       "requires": [],

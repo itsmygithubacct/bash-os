@@ -3,7 +3,9 @@
 All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
 
-## Unreleased
+## 0.1.9 — unreleased
+
+### Fixes
 
 - `git clone`, `git fetch` and `git pull` take `--depth`, `--shallow-since` and `--shallow-exclude`, and a fetch also
   `--deepen`, `--unshallow` and `--update-shallow`. `git upload-pack` answers other Gits that ask for them. A shallow
@@ -33,6 +35,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git clone -b BRANCH` leaves `origin/HEAD` on the branch the source stands on, and a clone of an empty repository says so.
 - `git log PATH` leaves out merges and side branches that brought nothing to the path, as Debian's does. `git log -S` passes over a file that only moved.
 - `git blame -L` takes `N,+COUNT`, `N,-COUNT`, `,N`, `/PATTERN/` and may be given several times.
+- `timeout`, `env --ignore-signal` and its sisters, `pkill`, `skill`, `setpriv --pdeathsig` and `unshare --kill-child` take the names of
+  signals that Debian's programs take: `BUS`, `XCPU`, `IO`, `CLD` and all others, and `RTMIN+N` (`RTMAX-N` where Debian has it). `timeout -v`
+  names them all, `env` accepts more than 32 signals and says when one cannot be changed.
 
 ## 0.1.8 — 2026-12-23
 

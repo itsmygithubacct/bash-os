@@ -124,6 +124,17 @@
       "expected_status": 0,
       "stdout": "137 signal\n137 signal\n137 signal\n137 exit\n124 exit\n137 exit\n",
       "stderr": "empty"
+    },
+    {
+      "id": "signal-names",
+      "kind": "parity",
+      "requires": [
+        "timeout"
+      ],
+      "purpose": "timeout takes every name kill knows, RTMIN+N, RTMAX-N and the statuses of ended programs, and names the signal it sends as coreutils does.",
+      "script": "export LC_ALL=C\nfor s in BUS SYS TRAP XCPU XFSZ VTALRM PROF IO STKFLT IOT CLD POLL URG TTIN EXIT sigrtmin+3 RTMIN1 RTMAX-3 129 137 257; do timeout -s \"$s\" 5 true && echo \"$s runs\"; done\nfor s in RTMIN+31 RTMIN-1 RTMAX+1 65 128x 255 '' SIG LOST ' 9'; do timeout -s \"$s\" 5 true 2>/dev/null || echo \"$s: $?\"; done\nfor s in BUS IO SYS RTMIN RTMIN+15 RTMAX-14 RTMAX 40; do timeout -v -s \"$s\" .05 sleep 5 2>&1 || echo $?; done",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
