@@ -173,6 +173,13 @@ All notable changes to bash-os are recorded here. Versions follow
 - `tail -f` ends when it cannot write; it waited for more input forever. `tee` with an ignored `SIGPIPE` says nothing about a closed pipe and ends with 0.
 - `less` and `more`: a `^C` in the moment before they wait for a key or for input is no longer kept until the next key.
 - `git branch -d` no longer deletes a branch with commits of its own when `HEAD` has no commit yet, as after `git switch --orphan`.
+- `sshd` takes a key when the home, `.ssh` or `authorized_keys` is writable for a group that the user is alone in, as Debian's does; `umask 002` leaves
+  them so. A home that everybody may write to is refused also with the sticky bit.
+- `sshd` gives a session the language of `/etc/environment` and `/etc/default/locale`, and no longer the one the server was started with.
+- `sshd` refuses a key when one of its options has a value without quotes, or a `[` without `]`, and refuses to forward a port above 65535
+  in place of cutting the number to a smaller one.
+- `git symbolic-ref HEAD REF` writes a line into the log of `HEAD` also without `-m`, and none when `REF` does not exist.
+
 
 ## 0.1.8 — 2026-12-23
 

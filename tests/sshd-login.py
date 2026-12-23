@@ -10,8 +10,10 @@ and the home of the user are hidden.
 usage: sshd-login.py [BASH_OS_BINARY]   (needs unprivileged user namespaces)
 """
 import base64
+import ctypes
 import hashlib
 import os
+import resource
 import shutil
 import signal
 import socket
@@ -198,14 +200,105 @@ def nologin(binary):
         yield "after", server.ssh("echo in")[1], "in"
 
 
+def system_language(environment, locale):
+    """The two files that say which language the sessions of this computer have."""
+    folder = Path("/etc/default")
+    if folder.is_symlink():
+        folder.unlink()
+        folder.mkdir()
+    for path, text in (Path("/etc/environment"), environment), (folder / "locale", locale):
+        if path.is_symlink():
+            path.unlink()
+        path.write_text(text)
+
+
+def own_group(binary):
+    """A group that the user alone is in may write to the home, .ssh and the key file."""
+    files = {name: Path(f"/etc/{name}").read_text() for name in ("passwd", "group")}
+    home, switch = W / "tester", Path("/etc/nsswitch.conf")
+    places = home, home / ".ssh", home / ".ssh" / "authorized_keys"
+    def account(name, gid):
+        return f"{name}:x:1000:{gid}::{home}:/bin/bash\n"
+    alone = files["passwd"].replace(":1000:1000:", ":1000:1001:").replace(account("tester", 1001), account("tester", 1000))
+    other = "other:x:1002:1002::/:/bin/sh\n"
+    try:
+        with Server(binary, "", ["--auth-fail-max", "1000"] if binary else ()) as server:
+            for what, passwd, members, modes, want in (
+                    ("home", alone, "", (0o775, 0o700, 0o600), "in"), (".ssh", alone, "", (0o755, 0o770, 0o600), "in"), ("file", alone, "", (0o755, 0o700, 0o664), "in"),
+                    ("listed", alone, "tester", (0o2775, 0o775, 0o664), "in"), ("same uid", files["passwd"], "", (0o775, 0o700, 0o600), "in"),
+                    ("two listed", alone + other, "tester,other", (0o775, 0o700, 0o600), ""), ("another's", alone + other.replace("1002:1002", "1002:1000"), "", (0o775, 0o700, 0o600), ""),
+                    ("a name without an account", alone, "tester,nobody-has-it", (0o755, 0o770, 0o600), ""), ("nobody's", files["passwd"].replace(":1000:1000:", ":1000:1001:"), "", (0o775, 0o700, 0o600), ""),
+                    ("everybody", alone, "", (0o757, 0o700, 0o600), ""), ("everybody, sticky", alone, "", (0o1777, 0o700, 0o600), ""), ("file for everybody", alone, "", (0o755, 0o700, 0o606), "")):
+                Path("/etc/passwd").write_text(passwd)
+                Path("/etc/group").write_text(files["group"].replace("users:x:1000:", f"users:x:1000:{members}"))
+                for place, mode in zip(places, modes):
+                    place.chmod(mode)
+                yield what, server.ssh("echo in")[1], want
+            if not binary:
+                return
+            # What ours cannot know refuses. Debian's asks all sources.
+            def shut(home_mode):
+                for place, mode in zip(places, (home_mode, 0o700, 0o600)):
+                    place.chmod(mode)
+            Path("/etc/passwd").write_text(alone)
+            Path("/etc/group").write_text(files["group"])
+            for text, want in ((None, "in"), ("", "in"), ("passwd: files systemd\ngroup:compat [SUCCESS=merge] systemd\nhosts: files dns\n", "in"), ("# passwd: ldap\ngroup: files # sss\n", "in"),
+                               ("passwd: files sss\n", ""), ("group: files [NOTFOUND=continue] ldap\n", ""), ("initgroups: winbind\n", ""), ("  group : nis files\n", ""), ("passwd:files\ngroup:sss", "")):
+                switch.unlink(missing_ok=True)
+                if text is not None:
+                    switch.write_text(text)
+                shut(0o775)
+                yield f"nsswitch.conf {text!r}", server.ssh("echo in")[1], want
+            shut(0o755)
+            yield "accounts from elsewhere, a home of the user alone", server.ssh("echo in")[1], "in"
+            shut(0o775)
+            switch.write_text("group: compat\n")
+            Path("/etc/group").write_text(files["group"] + "+:::\n")
+            yield "compat with NIS", server.ssh("echo in")[1], ""
+            switch.write_text("")
+            # A line without an end: there is not enough memory to read on.
+            Path("/etc/group").write_text(files["group"])
+            with open("/etc/group", "a") as group:
+                for _ in range(100):
+                    group.write("x" * (1 << 20))
+            size = int(Path(f"/proc/{server.process.pid}/statm").read_text().split()[0]) * resource.getpagesize() + (40 << 20)
+            resource.prlimit(server.process.pid, resource.RLIMIT_AS, (size, size))
+            yield "group not read to its end", server.ssh("echo in")[1], ""
+            shut(0o755)
+            yield "the same, a home of the user alone", server.ssh("echo in")[1], "in"
+    finally:
+        switch.unlink(missing_ok=True)
+        os.symlink("/mnt/etc/nsswitch.conf", switch)
+        for name, text in files.items():
+            Path(f"/etc/{name}").write_text(text)
+        for place, mode in zip(places, (0o755, 0o700, 0o600)):
+            place.chmod(mode)
+
+
+def language(binary):
+    """Where the language of a session comes from. Debian's reads the files through PAM, which these servers go without."""
+    show = 'echo "${LANG-unset}|${LC_TIME-unset}|${OTHER-unset}"'
+    with Server(binary, "AcceptEnv LANG LC_*\nPermitUserEnvironment yes", LANG="daemon", LC_TIME="daemon") as server:
+        system_language("", "")
+        yield "of the daemon", server.ssh(show)[1], "unset|unset|unset"
+        yield "from the client", server.ssh(show, "-o", "SetEnv=LANG=client")[1], "client|unset|unset"
+        if binary:
+            system_language("LANG=one\nOTHER=x\nexport LC_TIME='a b' # c\n", "# LANG=no\n LANG=\"two\"\nLANG2=x\n")
+            keys("tester", 'environment="LANG=key" ' + (W / "id.pub").read_text())
+            yield "from the files", server.ssh(show, "-o", "SetEnv=LANG=client")[1], "two|a b|unset"
+            keys("tester", (W / "id.pub").read_text())
+            system_language("", "")
+
+
 def environment(binary):
     """A session does not see what stood in the environment of the server."""
-    secret = dict(MY_TOKEN="secret-of-the-daemon", SSH_AUTH_SOCK="/tmp/of-the-daemon", TERM="daemon", BASH_ENV="/tmp/x", ENV="/tmp/x")
+    system_language("", "")
+    secret = dict(MY_TOKEN="secret-of-the-daemon", LANG="daemon", LANGUAGE="daemon", LC_TIME="daemon", SSH_AUTH_SOCK="/tmp/of-the-daemon", TERM="daemon", BASH_ENV="/tmp/x", ENV="/tmp/x")
     known = "HOME LOGNAME MAIL PATH PWD SHELL SHLVL SSH_CLIENT SSH_CONNECTION USER _"
     with Server(binary, "AcceptEnv *", **secret) as server:
         out = server.ssh("env", "-o", "SetEnv=SENT=1")[1].split("\n")
         names = {line.partition("=")[0] for line in out}
-        yield "names", " ".join(sorted(names - {"LC_ALL"})), " ".join(sorted(known.split() + ["SENT"]))
+        yield "names", " ".join(sorted(names)), " ".join(sorted(known.split() + ["SENT"]))
         have = dict(line.split("=", 1) for line in out)
         yield "values", [have.get(n) for n in ("HOME", "USER", "LOGNAME", "SHELL", "MAIL")], [f"{W}/tester", "tester", "tester", "/bin/bash", "/var/mail/tester"]
         for name in "HOME", "PATH", "USER", "SSH_CLIENT":
@@ -416,7 +509,9 @@ def key_options(binary):
             for options, want in (("restrict", ""), ("restrict,pty", "tty"), ("RESTRICT,no-pty,pty", "tty"), ("pty,no-pty", ""), ("no-user-rc,X11-forwarding", "tty")):
                 yield options, say(server, options, "test -t 0 && echo tty", "-tt"), want
             for options, want in ((f'expiry-time="{day(600)}"', "in"), (f'expiry-time="{day(-60)}"', ""), ('expiry-time="20300101",expiry-time="20200101"', ""),
-                                  ('expiry-time="2030"', ""), ('expiry-time="20300101Z"', "in"), ("no-such-option", ""), ('command="a",command="b"', ""), ('command="a', "")):
+                                  ('expiry-time="2030"', ""), ('expiry-time="20300101Z"', "in"), ("no-such-option", ""), ('command="a",command="b"', ""), ('command="a', ""),
+                                  ('expiry-time=20300101', ""), ('command=echo', ""), ('from=127.0.0.1', ""), ('environment=A=1', ""), ('permitopen=127.0.0.1:1', ""),
+                                  ('permitopen="[127.0.0.1:1"', ""), ('permitopen="[127.0.0.1]:1"', "in")):
                 yield options, say(server, options), want
             yield "the command wanted", say(server, 'command="echo \\"$SSH_ORIGINAL_COMMAND|\\""', 'ls "a b"'), 'ls "a b"|'
             yield "the subsystem wanted", say(server, 'command="echo $SSH_ORIGINAL_COMMAND"', "sftp", "-s"), "internal-sftp"
@@ -437,6 +532,37 @@ def key_options(binary):
         keys("tester", key)
         listener.shutdown(socket.SHUT_RDWR)
         greeter.join(5)
+        listener.close()
+
+
+def large_ports(binary):
+    """A port number above 65535 is refused and not cut to a smaller one. OpenSSH's client sends none, libssh does."""
+    try:
+        lib = ctypes.CDLL("libssh.so.4")
+    except OSError:
+        return
+    for name in "ssh_new", "ssh_channel_new":
+        getattr(lib, name).restype = ctypes.c_void_p
+    config = "AllowTcpForwarding yes\nGatewayPorts clientspecified"
+    listener = socket.create_server(("127.0.0.1", 2110))
+    keys("tester", 'permitopen="127.0.0.1:2110",permitlisten="localhost:2310" ' + (W / "id.pub").read_text())
+    try:
+        with Server(binary, config) as server:
+            session = ctypes.c_void_p(lib.ssh_new())
+            for option, value in (0, b"127.0.0.1"), (2, server.port.encode()), (4, b"tester"), (5, str(W).encode()):
+                lib.ssh_options_set(session, option, ctypes.c_char_p(value))
+            key = ctypes.c_void_p()
+            lib.ssh_pki_import_privkey_file(str(W / "id").encode(), None, None, None, ctypes.byref(key))
+            yield "in", (lib.ssh_connect(session), lib.ssh_userauth_publickey(session, None, key)), (0, 0)
+            for port, want in (2110, True), (2110 + 65536, False), (2110, True):
+                channel = ctypes.c_void_p(lib.ssh_channel_new(session))
+                yield f"to {port}", lib.ssh_channel_open_forward(channel, b"127.0.0.1", port, b"127.0.0.1", 1) == 0, want
+            for port, want in (2310 + 65536, False), (2310, True):
+                yield f"at {port}", lib.ssh_channel_listen_forward(session, b"localhost", port, None) == 0, want
+            yield "no longer", lib.ssh_channel_cancel_forward(session, b"localhost", 2310), 0
+            lib.ssh_disconnect(session)
+    finally:
+        keys("tester", (W / "id.pub").read_text())
         listener.close()
 
 
@@ -484,7 +610,7 @@ def wrong_logins(binary):
         yield "another account", turn(server, other, other, good, other, good), [False, False, True, False, False]
 
 
-CHECKS = [key_options, startups, wrong_logins, low_ports, stopping, security_key, accounts, nologin, environment, subsystems, host_keys, attempts, addresses, group, while_logging_in, agent]
+CHECKS = [own_group, language, key_options, large_ports, startups, wrong_logins, low_ports, stopping, security_key, accounts, nologin, environment, subsystems, host_keys, attempts, addresses, group, while_logging_in, agent]
 
 
 def inner(binary):
@@ -517,7 +643,7 @@ def main():
     # The binary may lie below the home that is hidden.
     script = ('mount --make-rprivate / && mount -t tmpfs none /mnt && : > /mnt/bash && : > /mnt/test && mount --bind "$1" /mnt/bash '
               '&& mount --bind "$2" /mnt/test && cd / && exec python3 -B /mnt/test')
-    return subprocess.run(["timeout", "-k", "2", "120", *space, "sh", "-c", script, "_", binary, Path(__file__).resolve()], stdin=subprocess.DEVNULL,
+    return subprocess.run(["timeout", "-k", "2", "300", *space, "sh", "-c", script, "_", binary, Path(__file__).resolve()], stdin=subprocess.DEVNULL,
                           env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "SSHD_LOGIN_INNER": "1", "OUTER_HOME": os.path.expanduser("~")}).returncode
 
 
