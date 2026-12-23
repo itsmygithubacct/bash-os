@@ -7195,7 +7195,7 @@ git_edit_file (git_context *ctx, const char *path, int sequence)
     while (waitpid (child, &status, 0) < 0 && errno == EINTR) ;
     for (int i = 0; i < 2; i++) sigaction (keys[i], &before[i], NULL);
     if (!WIFEXITED (status) || WEXITSTATUS (status)) {
-        fprintf (stderr, "error: There was a problem with the editor '%s'.\n", editor);
+        fprintf (stderr, "error: there was a problem with the editor '%s'\n", editor);
         return -1;
     }
     return 0;
