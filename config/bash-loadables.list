@@ -95,6 +95,10 @@ env|env
 xargs|xargs
 truncate|truncate
 hostname|hostname
+dnsdomainname|dnsdomainname [-a | -A | -d | -f | -i | -I | -s | -y]
+domainname|domainname [-b] [NAME | -F FILE]
+nisdomainname|nisdomainname [-b] [NAME | -F FILE]
+ypdomainname|ypdomainname [-b] [NAME | -F FILE]
 rev|rev
 fold|fold
 comm|comm
@@ -334,6 +338,8 @@ xzmore|xzmore [FILE]...
 lzmore|lzmore [FILE]...
 xzless|xzless [OPTION]... [FILE]...
 lzless|lzless [OPTION]... [FILE]...
+lesspipe|lesspipe [FILE [SHOWN]]
+lessfile|lessfile [FILE [SHOWN]]
 lzmainfo|lzmainfo [FILE]...
 lzdiff|lzdiff [OPTION]... FILE1 [FILE2]
 lzcmp|lzcmp [OPTION]... FILE1 [FILE2]
@@ -506,6 +512,8 @@ zcat|zcat
 netids|netids
 more|more [-cdeflpsu] [-n LINES] [+NUM | +/PATTERN] [FILE...]
 less|less [OPTION]... [+COMMAND] [FILE]...
+lessecho|lessecho [-ox] [-cx] [-pn] [-dn] [-mx] [-nn] [-ex] [-fn] [-a] file ...
+lesskey|lesskey [-o output] [--] [input]
 top|top
 slabtop|slabtop [-d SEC] [-o] [-s CHAR] [-h|-V]
 ncdu|ncdu [-aeptx] [--exclude PAT] [-X FILE] [-o FILE] [-f FILE | PATH]

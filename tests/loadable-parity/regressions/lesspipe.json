@@ -1,0 +1,155 @@
+{
+  "version": 1,
+  "loadable": "lesspipe",
+  "reference": "The same script runs with lesspipe of less 668 of Debian.",
+  "coverage": [
+    "The variables for each kind of shell, and what is shown of archives and compressed files."
+  ],
+  "exclusions": [
+    "The real unzip, unrar, rpm, isoinfo and others are not run; stand-ins show how they are called.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "variables",
+      "kind": "parity",
+      "purpose": "Without arguments, the commands that set LESSOPEN and LESSCLOSE.",
+      "requires": [
+        "lesspipe"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC HOME=$PWD TMPDIR=$PWD\numask 022\nset +e +o pipefail\nfor s in /bin/bash /bin/sh /bin/csh /usr/bin/tcsh ''; do\n  SHELL=$s; export SHELL; o=$(lesspipe); echo \"rc=$?\"; o=${o//\\/usr\\/bin\\//}; echo \"${o//\\/bin\\//}\"\ndone"
+    },
+    {
+      "id": "files",
+      "kind": "parity",
+      "purpose": "What is shown of each kind of file, and nothing for others.",
+      "requires": [
+        "lesspipe",
+        "tar",
+        "gzip",
+        "bzip2",
+        "xz",
+        "zstd",
+        "ar",
+        "mkdir",
+        "touch",
+        "cat",
+        "rm"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC HOME=$PWD TMPDIR=$PWD\numask 022\nset +e +o pipefail\nmkdir w; cd w; mkdir d; echo hello > d/a; echo two > 'd/b c'; touch -d '2024-01-02 03:04:05Z' d/a 'd/b c' d\ntar --sort=name --owner=0 --group=0 --numeric-owner -cf f.tar d\ngzip -c f.tar > f.tar.gz; gzip -c f.tar > f.tgz; gzip -c f.tar > F.TAR.GZ; bzip2 -c f.tar > f.tar.bz2; xz -c f.tar > f.tar.xz; zstd -qc f.tar > f.tar.zst; zstd -qc f.tar > f.tzst\ngzip -c d/a > a.gz; gzip -c d/a > 'sp ace.GZ'; gzip -c d/a > noend; bzip2 -c d/a > a.bz2; xz -c d/a > a.xz; zstd -qc d/a > a.zst\nar rcD l.a d/a; cat f.tar > 'host:x.tar'; echo junk > bad.gz; echo junk > bad.tar; echo plain > plain.txt; mkdir dir.gz\nfor f in f.tar f.tar.gz f.tgz F.TAR.GZ f.tar.bz2 f.tar.xz f.tar.zst f.tzst a.gz 'sp ace.GZ' a.bz2 a.xz a.zst l.a host:x.tar noend bad.gz bad.tar plain.txt dir.gz d nosuch.gz ''; do\n  echo \"== $f\"; lesspipe \"$f\"; echo \"rc=$?\"\ndone\ncd ..; rm -r w"
+    },
+    {
+      "id": "programs",
+      "kind": "parity",
+      "purpose": "Which program is called for each end of a name, and with which arguments.",
+      "requires": [
+        "lesspipe",
+        "mkdir",
+        "chmod"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC HOME=$PWD TMPDIR=$PWD\numask 022\nset +e +o pipefail\nmkdir stub\nfor n in ar unarj tar bunzip2 lzip lunzip xz lzma zstd gzip bunzip dpkg dpkg-deb rpm unzip 7za rar lha zoo isoinfo pdftotext catdoc identify; do\n  printf '%s\\n' '#!/bin/sh' \"echo \\\"$n \\$# \\$*\\\"\" 'case \"$*\" in \"-dc \"*|\"-qdc \"*) ;; *\" -\") while read -r l; do echo \"$l\"; done ;; esac' > stub/$n; chmod 755 stub/$n\ndone\nPATH=$PWD/stub:$PATH\nfor e in a arj tar tar.gz tgz tar.z TAR.Z tar.dz tar.bz2 tar.lz tlz tar.xz txz tar.lzma tar.zst tzst gz z Z dz bz bz2 lz xz lzma zst deb udeb ddeb rpm zip jar war ear xpi egg whl 7z rar r00 R57 lha lzh zoo iso raw bin pdf doc gif jpeg jpg pcd png tga tiff tif tbz docx epub svg r5 r100 txt html; do\n  echo text > \"f $e.$e\"; echo \"== $e\"; lesspipe \"f $e.$e\"; echo \"rc=$?\"\ndone"
+    },
+    {
+      "id": "second-choice",
+      "kind": "contract",
+      "purpose": "The program that takes the place of one that is missing.",
+      "requires": [
+        "lesspipe",
+        "mkdir",
+        "chmod"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC HOME=$PWD TMPDIR=$PWD\numask 022\nset +e +o pipefail\nmkdir stub; for n in lunzip miniunz 7zr unrar unzoo; do printf '%s\\n' '#!/bin/sh' \"echo \\\"$n \\$# \\$*\\\"\" > stub/$n; chmod 755 stub/$n; done\nfor e in lz zip 7z rar zoo; do echo x > a.$e; done\nPATH=$PWD/stub; for e in lz zip 7z rar zoo; do lesspipe a.$e; echo \"rc=$?\"; done",
+      "stdout": "lunzip 2 -dc a.lz\nrc=0\nminiunz 2 -l a.zip\nrc=0\n7zr 2 l a.7z\nrc=0\nunrar 2 v a.rar\nrc=0\nunzoo 2 -l a.zoo\nrc=0\n"
+    },
+    {
+      "id": "filter",
+      "kind": "parity",
+      "purpose": "~/.lessfilter is asked first once it can be run.",
+      "requires": [
+        "lesspipe",
+        "gzip",
+        "chmod"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC HOME=$PWD TMPDIR=$PWD\numask 022\nset +e +o pipefail\nprintf '%s\\n' '#!/bin/sh' 'case $1 in' '  *.txt) echo \"filter $# [$1]\"; echo unseen >&2; exit 0 ;;' '  *) echo part; exit 1 ;;' 'esac' > .lessfilter\necho plain > a.txt; echo hello | gzip -c > a.gz; echo other > b.c\nfor i in 1 2; do for f in a.txt a.gz b.c nosuch.txt; do echo \"== $f\"; lesspipe \"$f\"; echo \"rc=$?\"; done; chmod 755 .lessfilter; done"
+    },
+    {
+      "id": "filter-status",
+      "kind": "parity",
+      "purpose": "Each status of ~/.lessfilter other than 0 leaves the file to lesspipe.",
+      "requires": [
+        "lesspipe",
+        "gzip",
+        "chmod",
+        "mkdir"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC HOME=$PWD TMPDIR=$PWD\numask 022\nset +e +o pipefail\necho hello | gzip -c > a.gz; echo x > a.txt; mkdir dir.gz\nfor s in 0 1 2 3 126 127 255; do printf '%s\\n' '#!/bin/sh' 'echo \"filter $# $1\"; echo unseen >&2' \"exit $s\" > .lessfilter; chmod 755 .lessfilter\n  for f in a.gz a.txt dir.gz nosuch.gz; do echo \"== $s $f\"; lesspipe $f; echo \"rc=$?\"; done; done\n"
+    },
+    {
+      "id": "trouble",
+      "kind": "parity",
+      "purpose": "Damaged, empty and cut files, a folder and a FIFO give no message and no waiting.",
+      "requires": [
+        "lesspipe",
+        "gzip",
+        "seq",
+        "head",
+        "mkfifo",
+        "md5sum",
+        "ln",
+        "rm"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC HOME=$PWD TMPDIR=$PWD\numask 022\nset +e +o pipefail\n: > empty.gz; : > empty.tar; echo junk > bad.xz; echo junk > bad.zst; echo junk > bad.tar.gz; mkfifo fifo.gz; seq 100000 | gzip -c > n.gz; head -c 90000 n.gz > cut.gz; ln -s n.gz link; echo x | gzip -c > 'q\"$HOME.gz'\nfor f in empty.gz empty.tar bad.xz bad.zst bad.tar.gz fifo.gz link 'q\"$HOME.gz' /dev/null; do echo \"== $f\"; lesspipe \"$f\"; echo \"rc=$?\"; done\nlesspipe n.gz | md5sum; lesspipe n.gz | head -n 2; lesspipe cut.gz | head -n 2; rm -f *.gz link"
+    },
+    {
+      "id": "package",
+      "kind": "contract",
+      "purpose": "A Debian package shows its description and its files; a name that starts with a dash is no option.",
+      "requires": [
+        "lesspipe",
+        "dpkg-deb",
+        "gzip",
+        "mkdir"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC HOME=$PWD TMPDIR=$PWD\numask 022\nset +e +o pipefail\nmkdir -p p/DEBIAN p/usr; printf 'Package: p\\nVersion: 1\\nArchitecture: all\\nMaintainer: A <a@example.invalid>\\nDescription: d\\n' > p/DEBIAN/control; echo q > p/usr/q\ndpkg-deb --root-owner-group -b p p.deb > build.txt; o=$(lesspipe p.deb); echo \"rc=$?\"; echo \"${o%%$'\\n'*}\"\nfor x in 'new Debian package' 'Package: p' '*** Contents:' './usr/q'; do case $o in *\"$x\"*) echo \"has $x\" ;; *) echo \"has no $x\" ;; esac; done\necho hello | gzip -c > ./-x.gz; lesspipe -x.gz; echo \"rc=$?\"",
+      "stdout": "rc=0\np.deb:\nhas new Debian package\nhas Package: p\nhas *** Contents:\nhas ./usr/q\nhello\nrc=0\n"
+    },
+    {
+      "id": "missing",
+      "kind": "contract",
+      "purpose": "A line says which program is missing; a .doc file that is text is shown.",
+      "requires": [
+        "lesspipe",
+        "mkdir"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC HOME=$PWD TMPDIR=$PWD\numask 022\nset +e +o pipefail\nmkdir none; echo x > a.zip; echo x > a.png; printf 'plain\\n' > a.doc; printf 'caf\\303\\251\\n' > u.doc; printf 'a\\0b' > b.doc; PATH=$PWD/none\nfor f in a.zip a.png a.doc u.doc b.doc; do lesspipe $f; echo \"rc=$?\"; done",
+      "stdout": "lesspipe: to show this kind of file, the program unzip is needed.\nrc=0\nlesspipe: to show this kind of file, the program identify is needed.\nlesspipe: It comes with the package imagemagick or graphicsmagick.\nrc=0\nplain\nrc=0\ncafé\nrc=0\nlesspipe: to show this kind of file, the program catdoc is needed.\nrc=0\n"
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "loadable": "domainname",
+  "reference": "The same script runs with domainname of hostname 3.25 of Debian.",
+  "coverage": [
+    "Without a domain, wrong uses, and setting one in a UTS namespace of its own."
+  ],
+  "exclusions": [
+    "The text of the help is our own.",
+    "What is found with a resolver depends on the machine."
+  ],
+  "cases": [
+    {
+      "id": "uses",
+      "kind": "parity",
+      "purpose": "Without a domain, wrong uses, and setting one in a UTS namespace of its own.",
+      "requires": [
+        "domainname",
+        "unshare",
+        "rm"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nset +e +o pipefail\n: > empty; printf '# c\\n\\nfrom.file\\n' > file\nt () { echo \"-- $*\"; \"$@\" > out 2> err; echo \"rc=$?\"; while IFS= read -r x; do case $x in Usage:*|*'hostname ['*|*domainname\\ *\\ \\ *) break ;; *) echo \"$x\" ;; esac; done < out; IFS= read -r x < err; case $x in Usage:*|'') ;; *) echo \"${x##*domainname: }\" ;; esac; }\nt domainname; for a in \"a b\" \"-F file x\" \"-F nosuch\" -F \"-s x\" -x -y -s; do t domainname $a; done\nfor a in new.dom \"-F file\" \"-F empty\" \"-b -F empty\" \"-- -x\" xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; do t unshare -Uru domainname $a; done; t domainname\nrm -f out err"
+    }
+  ]
+}

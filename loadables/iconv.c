@@ -47,6 +47,7 @@
 #include <string.h>
 #include <strings.h>
 #include <errno.h>
+#include <sys/stat.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <langinfo.h>
@@ -1420,7 +1421,7 @@ iconv_builtin (WORD_LIST *list)
     size_t converted_len = 0;
     st.out = named_output ? open_memstream (&converted, &converted_len) : stdout;
     if (!st.out) { builtin_error ("out of memory"); bic_close_cds (&st); return 1; }
-    int write_failed = 0, missing = 0, unread = 0;
+    int write_failed = 0, missing = 0, unread = 0, broken = 0;
     /* glibc writes the ISO-2022-KR header first, even for empty input. */
     if (st.to == CS_ISO2022KR && bic_put (&st, "\033$)C", 4) < 0) write_failed = 1;
 
@@ -1436,15 +1437,15 @@ iconv_builtin (WORD_LIST *list)
         if (read_rc < 0) continue;
         int c = write_failed ? 2 : bic_convert (&st, data, len);
         free (data);
-        if (c == 3) { rc = 1; st.failed = 0; continue; }   /* glibc: no //IGNORE report then */
+        if (c == 3) { rc = broken = 1; st.failed = 0; continue; }   /* glibc: no //IGNORE report then */
         if (c == 2) { builtin_error ("conversion stopped due to problem in writing the output: %s", strerror (errno ? errno : EIO)); write_failed = 1; }
-        if (c) { rc = 1; break; }
+        if (c) { rc = 1; broken = c != 2; break; }
         /* glibc reports //IGNORE drops at the end of the input that had
            them, at its end position, and stops there. */
         if (st.failed && st.ignore && !omit) {
             fflush (st.out);
             builtin_error ("illegal input sequence at position %llu", (unsigned long long) len);
-            rc = 1;
+            rc = broken = 1;
             break;
         }
     }
@@ -1480,6 +1481,16 @@ iconv_builtin (WORD_LIST *list)
            text: nothing is written, whatever the other inputs gave. So does
            one for which nothing could be read: it may be the input. */
         if (unread && !converted_len) missing = 1;
+        /* A conversion that broke off has only the beginning: an input that is
+           the output as well stays as it is. */
+        struct stat to_st, in_st;
+        if (broken && stat (output, &to_st) == 0)
+            for (int i = 0; i < nfiles; i++)
+                if ((strcmp (files[i], "-") ? stat (files[i], &in_st) : fstat (STDIN_FILENO, &in_st)) == 0
+                    && in_st.st_dev == to_st.st_dev && in_st.st_ino == to_st.st_ino) {
+                    missing = 1;
+                    break;
+                }
         int out = open (output, O_WRONLY | O_CREAT | O_CLOEXEC | (missing ? 0 : O_TRUNC), 0666);
         FILE *dest = out < 0 ? NULL : fdopen (out, "wb");
         if (missing) converted_len = 0;

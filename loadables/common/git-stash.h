@@ -793,6 +793,7 @@ static int
 git_stash_apply (git_context *ctx, const struct git_stash_entry *entry, int index, int quiet)
 {
     git_index_locks = 1;
+    git_strategy_usual ();
     struct git_state state;
     char base[41], ours[41], staged[41];
     int status = 0, given = index, back = 1;
@@ -847,7 +848,8 @@ git_stash_apply (git_context *ctx, const struct git_stash_entry *entry, int inde
                 fprintf (stderr, "  %s\n", state.index[i].path);
         status = 1;
     }
-    else if (git_merge_trees (ctx, base, ours,
+    else if (bgit_merge_way.base_label = "Stash base",
+             git_merge_trees (ctx, base, ours,
                                entry->commit.tree, "Updated upstream", "Stashed changes",
                                &paths, &n) < 0) {
         status = GIT_EXIT_FATAL;

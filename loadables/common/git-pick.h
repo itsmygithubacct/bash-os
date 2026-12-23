@@ -451,8 +451,9 @@ git_pick_commit (git_context *ctx, struct git_pick *pick, struct git_state *stat
     git_text_printf (&body, "tree %s\n", tree);
     if (state->have_head) git_text_printf (&body, "parent %s\n", state->head);
     git_text_printf (&body, "author %s\ncommitter %s\n\n", author, committer);
+    if (pick->signoff || (pick->origin && !pick->reverting))
+        git_message_clean (*message, strlen (*message), 0);
     git_text_put (&body, *message);
-    if (**message && body.s[body.n - 1] != '\n') git_text_put (&body, "\n");
     if (bgit_config_bool (&ctx->cfg, "commit.gpgsign", 0)) {
         char *armour = NULL, *whole = NULL;
         size_t len = 0;
@@ -649,7 +650,7 @@ git_pick_one (git_context *ctx, struct git_pick *pick, const char *target)
 
     /* What HEAD holds, or what is staged when nothing is to be committed. */
     char staged[41], base[41], parent[41] = "", parent_tree[41], tree[41], id[80];
-    char subject[4096], abbreviated[41], label[4200];
+    char subject[4096], abbreviated[41], label[4200], base_label[4200];
     char *message = NULL;
     bgit_merge_path *paths = NULL;
     size_t n_paths = 0;
@@ -699,17 +700,20 @@ git_pick_one (git_context *ctx, struct git_pick *pick, const char *target)
     else snprintf (label, sizeof label, "%s%s (%s)", pick->reverting ? "parent of " : "",
                    abbreviated, subject);
     memcpy (base, pick->reverting ? picked.tree : parent_tree, 41);
-    bgit_merge_favor = BGIT_FAVOR_NONE;
-    for (int i = 0; i < pick->n_favor; i++)
-        if (!strcmp (pick->favor[i], "ours")) bgit_merge_favor = BGIT_FAVOR_OURS;
-        else if (!strcmp (pick->favor[i], "theirs")) bgit_merge_favor = BGIT_FAVOR_THEIRS;
+    git_strategy_usual ();
+    for (int i = 0; i < pick->n_favor; i++) git_strategy_option (pick->favor[i]);
+    if (pick->reverting)
+        snprintf (base_label, sizeof base_label, "%s (%s)", abbreviated, subject);
+    else snprintf (base_label, sizeof base_label, "%s%s (%s)", *parent ? "parent of " : "",
+                   abbreviated, subject);
+    bgit_merge_way.base_label = pick->reverting || *parent ? base_label : "(empty tree)";
     char from[41];
     git_state_hooked = *git_pick_seen != '\0';
     if (git_merge_from (ctx, &state, from) < 0) goto done;
     int merged = git_merge_trees (ctx, base, from,
                                    pick->reverting ? parent_tree : picked.tree, "HEAD",
                                    label, &paths, &n_paths);
-    bgit_merge_favor = BGIT_FAVOR_NONE;
+    git_strategy_usual ();
     if (merged < 0) goto done;
     if (git_merge_over_staged (ctx, &state, from, paths, n_paths) ||
         git_merge_safe (ctx, &state, paths, n_paths) < 0) {

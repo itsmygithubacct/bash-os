@@ -34,6 +34,12 @@
 #include "loadables.h"
 #include "gnu-longopt.h"
 
+/* The name the command was called by, for messages. */
+static const char *hostname_self = "hostname";
+/* domainname and its other names: 'n' shows the NIS domain as it is, 'y' only
+   one that is set, and both set it; 'd' is dnsdomainname, which sets nothing. */
+static int hostname_kind;
+
 static const char *
 hostname_fixture_root (void)
 {
@@ -134,6 +140,8 @@ hostname_usage (FILE *out)
         "Usage: hostname [-b] {hostname|-F file}         set the host name (from a file)",
         "       hostname [-a|-A|-d|-f|-i|-I|-s|-y]       show one form of it",
         "       hostname                                 show the host name",
+        "       {yp,nis,}domainname [NAME|-F file]       show or set the NIS domain",
+        "       dnsdomainname                            show the DNS domain",
         "",
         "    -a, --alias             other names of this host",
         "    -A, --all-fqdns         the names of all its addresses",
@@ -196,8 +204,23 @@ hostname_invalid (void)
 
 static int hostname_run (int form, int dry_run, const char *name);
 
-int
-hostname_builtin (WORD_LIST *list)
+static int
+hostname_set_nis (const char *name, int dry_run)
+{
+    if (dry_run) {
+        fprintf (stderr, "%s: dry-run: would set the NIS domain to '%s'\n", hostname_self, name);
+        return EXECUTION_SUCCESS;
+    }
+    if (setdomainname (name, strlen (name)) == 0) return EXECUTION_SUCCESS;
+    if (errno == EINVAL) fprintf (stderr, "%s: name too long\n", hostname_self);
+    else if (errno == EPERM || errno == EACCES)
+        fprintf (stderr, "%s: you must be root to change the domain name\n", hostname_self);
+    else fprintf (stderr, "%s: %s\n", hostname_self, strerror (errno));
+    return EXECUTION_FAILURE;
+}
+
+static int
+hostname_words (WORD_LIST *list)
 {
     static const struct bos_longopt longopts[] = {
         { "domain", BOS_NO_ARG, 'd' }, { "boot", BOS_NO_ARG, 'b' },
@@ -213,7 +236,7 @@ hostname_builtin (WORD_LIST *list)
     int c, rc = 255, form = 0, boot = 0, dry_run = 0;
     const char *file = NULL;
 
-    bos_getopt_init (&g, "hostname", "aAbdfF:hiIsVyn", longopts, list);
+    bos_getopt_init (&g, hostname_self, "aAbdfF:hiIsVyn", longopts, list);
     g.no_hint = 1;
     while ((c = bos_getopt_next (&g)) != -1)
         switch (c) {
@@ -227,18 +250,22 @@ hostname_builtin (WORD_LIST *list)
         }
 
     int setting = file || g.noperands;
-    if (g.noperands > 1 || (form && setting) || (file && g.noperands)) {
+    if (g.noperands > 1 || (form && setting) || (file && g.noperands)
+        || (setting && hostname_kind == 'd' && (!file || boot || access (file, R_OK) == 0))) {
         hostname_usage (stderr);
         goto done;
     }
     char current[256];
     if (!setting) {
-        rc = hostname_run (form, 0, NULL);
+        rc = hostname_run (form ? form : hostname_kind, 0, NULL);
         goto done;
     }
     int failed = 0;
     char *line = file ? hostname_from_file (file, &failed) : NULL;
     const char *name = file ? line : g.operands[0];
+    int nis = hostname_kind != 0;
+    /* A NIS domain may be anything, also nothing. */
+    if (nis && !name && !failed && !boot) name = "";
     /* -b: without a usable FILE the name stays, or becomes localhost. */
     if (!name && boot) {
         current[sizeof current - 1] = '\0';
@@ -248,7 +275,9 @@ hostname_builtin (WORD_LIST *list)
     if (failed && !name) {
         builtin_error ("%s", strerror (failed));
         rc = EXECUTION_FAILURE;
-    } else if (!name || !hostname_valid (name))
+    } else if (nis)
+        rc = hostname_set_nis (name, dry_run);
+    else if (!name || !hostname_valid (name))
         rc = hostname_invalid ();
     else
         rc = hostname_run (0, dry_run, name);
@@ -261,7 +290,7 @@ done:
 static int
 hostname_run (int form, int dry_run, const char *name)
 {
-    int short_form = form == 's', alias_form = form == 'a', nis_form = form == 'y';
+    int short_form = form == 's', alias_form = form == 'a', nis_form = form == 'y' || form == 'n';
     int domain_form = form == 'd', fqdn_form = form == 'f', all_ips = form == 'I';
     int ip_form = form == 'i', all_fqdns = form == 'A';
 
@@ -280,11 +309,11 @@ hostname_run (int form, int dry_run, const char *name)
         if (sethostname (name, nlen) < 0) {
             if (errno == EINVAL) {
                 /* Debian hostname reports the kernel length error this way. */
-                fprintf (stderr, "hostname: name too long\n");
+                fprintf (stderr, "%s: name too long\n", hostname_self);
                 return EXECUTION_FAILURE;
             }
             if (errno == EPERM || errno == EACCES)
-                fputs ("hostname: you must be root to change the host name\n", stderr);
+                fprintf (stderr, "%s: you must be root to change the host name\n", hostname_self);
             else
                 builtin_error ("sethostname: %s", strerror (errno));
             return EXECUTION_FAILURE;
@@ -366,7 +395,7 @@ hostname_run (int form, int dry_run, const char *name)
         int rc = getaddrinfo (hostbuf, NULL, &hints, &res);
         if (rc != 0) {
             fflush (stdout);
-            fprintf (stderr, "hostname: %s\n", rc == EAI_NONAME ? "Name or service not known" : gai_strerror (rc));
+            fprintf (stderr, "%s: %s\n", hostname_self, rc == EAI_NONAME ? "Name or service not known" : gai_strerror (rc));
             return EXECUTION_FAILURE;
         }
         int first = 1;
@@ -386,9 +415,9 @@ hostname_run (int form, int dry_run, const char *name)
     if (nis_form) {
         /* net-tools hostname -y: the NIS/YP domain from getdomainname(2). */
         char dom[256];
-        if (getdomainname (dom, sizeof dom) < 0 || !dom[0] || !strcmp (dom, "(none)")) {
+        if (getdomainname (dom, sizeof dom) < 0 || (form == 'y' && !strcmp (dom, "(none)"))) {
             fflush (stdout);
-            fprintf (stderr, "hostname: Local domain name not set\n");
+            printf ("%s: Local domain name not set\n", hostname_self);
             return EXECUTION_FAILURE;
         }
         dom[sizeof dom - 1] = '\0';
@@ -407,7 +436,7 @@ hostname_run (int form, int dry_run, const char *name)
         struct hostent *hp = gethostbyname (hostbuf);
         if (!hp) {
             fflush (stdout);
-            fprintf (stderr, "hostname: %s\n", hstrerror (h_errno));
+            fprintf (stderr, "%s: %s\n", hostname_self, hstrerror (h_errno));
             return EXECUTION_FAILURE;
         }
         for (char **a = hp->h_aliases; a && *a; a++)
@@ -434,7 +463,7 @@ hostname_run (int form, int dry_run, const char *name)
         hints.ai_socktype = SOCK_STREAM;
         int rc = getaddrinfo (buf, NULL, &hints, &res);
         if (rc) {
-            fprintf (stderr, "hostname: %s\n", rc == EAI_NONAME ? "Name or service not known" : gai_strerror (rc));
+            fprintf (stderr, "%s: %s\n", hostname_self, rc == EAI_NONAME ? "Name or service not known" : gai_strerror (rc));
             return EXECUTION_FAILURE;
         }
         const char *fqdn = res->ai_canonname ? res->ai_canonname : buf;
@@ -456,6 +485,24 @@ hostname_run (int form, int dry_run, const char *name)
         puts (buf);
     }
     return EXECUTION_SUCCESS;
+}
+
+/* For domainname, nisdomainname, ypdomainname and dnsdomainname. */
+int
+bashos_hostname_as (WORD_LIST *list, const char *self, int kind)
+{
+    hostname_self = self;
+    hostname_kind = kind;
+    int rc = hostname_words (list);
+    hostname_self = "hostname";
+    hostname_kind = 0;
+    return rc;
+}
+
+int
+hostname_builtin (WORD_LIST *list)
+{
+    return bashos_hostname_as (list, "hostname", 0);
 }
 
 char *hostname_doc[] = {

@@ -1211,6 +1211,26 @@
         "grep"
       ]
     },
+    "ypdomainname": {
+      "requires": [
+        "hostname"
+      ]
+    },
+    "nisdomainname": {
+      "requires": [
+        "hostname"
+      ]
+    },
+    "domainname": {
+      "requires": [
+        "hostname"
+      ]
+    },
+    "dnsdomainname": {
+      "requires": [
+        "hostname"
+      ]
+    },
     "bzexe": {
       "libs": [
         "-lbz2",
@@ -1227,6 +1247,11 @@
       ],
       "requires": [
         "gzip"
+      ]
+    },
+    "lessfile": {
+      "requires": [
+        "lesspipe"
       ]
     },
     "znew": {

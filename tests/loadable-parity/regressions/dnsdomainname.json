@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "loadable": "dnsdomainname",
+  "reference": "The same script runs with dnsdomainname of hostname 3.25 of Debian.",
+  "coverage": [
+    "Wrong uses, among them every way to set a name, and the short name."
+  ],
+  "exclusions": [
+    "The text of the help is our own.",
+    "What is found with a resolver depends on the machine."
+  ],
+  "cases": [
+    {
+      "id": "uses",
+      "kind": "parity",
+      "purpose": "Wrong uses, among them every way to set a name, and the short name.",
+      "requires": [
+        "dnsdomainname",
+        "rm"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nset +e +o pipefail\n: > empty; printf '# c\\n\\nfrom.file\\n' > file\nt () { echo \"-- $*\"; \"$@\" > out 2> err; echo \"rc=$?\"; while IFS= read -r x; do case $x in Usage:*|*'hostname ['*|*domainname\\ *\\ \\ *) break ;; *) echo \"$x\" ;; esac; done < out; IFS= read -r x < err; case $x in Usage:*|'') ;; *) echo \"${x##*dnsdomainname: }\" ;; esac; }\nfor a in \"\" x \"a b\" \"-F file\" \"-F empty\" \"-F nosuch\" -F \"-s x\" -x \"-- x\" -s -y \"-b x\"; do [ -n \"$a\" ] || a=\"''\"; eval \"t dnsdomainname $a\"; done\nrm -f out err"
+    }
+  ]
+}

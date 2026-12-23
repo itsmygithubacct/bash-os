@@ -312,6 +312,28 @@ All notable changes to bash-os are recorded here. Versions follow
   word, and with them files that had been synced; now both stop, also with `-y`, since only the kernel can replay them. After
   a transaction with a damaged end `e2fsck` looks at everything, where it said "clean".
 - `git am` stops, as Debian's does, when a file is added with `git add -N`. With `-3` it could take that file away.
+- Commands `lesspipe` and `lessfile`: `less` shows what is in archives, packages and compressed files, after `eval "$(lesspipe)"`.
+- Commands `domainname`, `nisdomainname`, `ypdomainname` and `dnsdomainname`. `hostname -y` prints an empty NIS domain as an empty line, and its message for a missing one goes to standard output, both as in Debian.
+- Commands `lesskey` and `lessecho`, as in less 668.
+- `less` follows all of a lesskey file: sequences of keys, all actions, strings after an action (also the exit status after `quit`), `#stop`, `#version`, and in `#env` every variable with `+=`, `${NAME}` and `${NAME/STRING/REPL}`. A file with a wrong line is told of. New command `#`: like `!`, with `%` sequences as in a prompt.
+- **`rsync --remove-source-files` deleted a file that was its own destination**, with status 0 and no message: after `rsync -a --remove-source-files s/ s/`, or with a destination that is a link to the source or has hard links to its files. It keeps such a file now, says so and ends with 23, as Debian's does. Unlike Debian's it also keeps a symbolic link there.
+- `rsync --delay-updates` puts a file in its place before it removes the source and before it makes hard links to it. With `-H`, a file could be missing in the destination, with an error.
+- **`iconv -o FILE` shortened a file that was also its input** when the conversion broke off, at a wrong byte for example. The file stays as it was, as with Debian's.
+- `git` is faster on a larger repository, and as careful as before. `git add` and `git commit` see all new objects, the index and the branch onto the disk
+  in one go instead of one after the other: ten commits take a third less time. `git add` of 20,000 new files takes 1.4 s, not 4.6, and of one
+  file in a repository of that size no longer looks at all the others. `git commit -a` looks at each file once, not twice. A single object is
+  compressed quickly, as Debian's `git` does it, and with care when it goes into a pack. `git log` reads the notes once, not for each commit, and `git gc`,
+  `git repack` and `git prune` find the objects of a tree more quickly.
+- `git merge`, `rebase` and `pull` with `--autostash` and `-X ours` or `-X theirs`: `-X` was still in force when the changes that had been put
+  aside came back, so those that conflict were settled away and lost. `git pull --rebase` takes `-X`.
+- `git rebase --continue` no longer loses commits. After a rebase that was ended with ^C or killed in its first commit, or whose list could not be written on a full disk, it said "Successfully rebased" and left out the commits that were still to come. The list is written before the first commit and never half, and without it `--continue` and `--skip` stop with a message.
+- `git rebase` follows a list that a line `exec` has changed, as Git does.
+- `git rebase --abort` also works when the rebase was ended before it had written down where it came from, or broke off while it wrote the first files.
+- `git merge`, `cherry-pick`, `revert`, `rebase`, `stash pop`, `am -3` and `merge-file` put the same lines into a conflict as `git` does. In small files with many equal lines the markers could stand elsewhere, and a base made of two carries longer markers and the labels `git` gives it.
+- `merge.conflictStyle` (`diff3`, `zdiff3`) was passed over without a word. `git merge-file` has all its options (`--diff3`, `--zdiff3`, `--ours`, `--theirs`, `--union`, `--marker-size`, `--diff-algorithm`, `--object-id`), refuses binary files, and ends with 255 after an error. `-X` takes the options for whitespace; an unknown one is an error only when there is something to merge.
+- `git cherry-pick` keeps a message that does not end with a line end as it is.
+- `git rebase` takes `-X`, and `-r` together with `--onto` or `--keep-base`. "There is no tracking information" is on stdout, as with `git`, and a commit that was stopped at gets a line end behind its message.
+- `git bisect` takes paths, `--first-parent` and `--no-checkout`, ranges for `skip`, `new` and `old` without `--term-...`, and has `visualize`. It passed over paths without a word. Terms name the refs, a word that may not be a term is refused, `bad` with two commits too, and a transcript from `git` replays. The messages and states are those of `git`.
 
 ## 0.1.8 — 2026-12-23
 

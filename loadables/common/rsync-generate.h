@@ -73,6 +73,39 @@ rs_own_list (const char *text, size_t n)
     rs_groups_note (l);
 }
 
+/* The file is in place, its source can go. In a local copy the sender also
+   hears which file is there now: it may be the source itself, by the same
+   name, a link to the folder, or a hard link. */
+static void
+rs_tell_done (const rs_file *f, int32_t ndx)
+{
+    unsigned char b[20];
+    struct stat st;
+    if (!rs_local || lstat (rs_dest_name (f), &st) < 0) {
+        rs_tell (M_SUCCESS, ndx);
+        return;
+    }
+    uint64_t dev = st.st_dev, ino = st.st_ino;
+    rs_put32 (b, (uint32_t) ndx);
+    memcpy (b + 4, &dev, 8);
+    memcpy (b + 12, &ino, 8);
+    rs_frame (M_SUCCESS, b, sizeof b);
+}
+
+static int64_t rs_flying;               /* files asked for and not here yet */
+
+/* --delay-updates: the file is here and waits to be put in its place. Until
+   then its source stays, and what is to be linked to it waits as well. */
+static void
+rs_file_late (int32_t ndx)
+{
+    rs_file *f = rs_file_of (ndx, NULL);
+    if (f) {
+        f->flags |= FF_LATE;
+        rs_flying--;
+    }
+}
+
 static void
 rs_file_done (int32_t ndx, int ok)
 {
@@ -80,14 +113,18 @@ rs_file_done (int32_t ndx, int ok)
     rs_file *f = rs_file_of (ndx, &l);
     if (!f)
         return;
+    int late = (f->flags & FF_LATE) != 0;
     l->busy--;
+    if (!late)
+        rs_flying--;
     if (ok) {
         f->flags |= FF_HDONE;
         if (o.remove_source)
-            rs_tell (M_SUCCESS, ndx);
+            rs_tell_done (f, ndx);
     } else
         f->flags |= FF_FAILED;
-    if (f->flags & FF_HLINKED) {
+    /* when a late one fails, it is too late to ask for another */
+    if (f->flags & FF_HLINKED && (ok || !late)) {
         l->busy++;
         rs_queue_add (&rs_linked, ndx);
     }
@@ -285,7 +322,7 @@ rs_link_to (rs_group *g, rs_file *f, int32_t ndx)
         if (o.info[I_NAME] > 1 && !rs_want_items)
             rs_msg (M_INFO, "%s is uptodate\n", f->name);
         if (o.remove_source)
-            rs_tell (M_SUCCESS, ndx);
+            rs_tell_done (f, ndx);
         return;
     }
     if (rs_make (path, f, g->leader, have ? &st : NULL)) {
@@ -297,7 +334,7 @@ rs_link_to (rs_group *g, rs_file *f, int32_t ndx)
         } else
             rs_itemize (path, f, ndx, 0, &st, IT_LOCAL | IT_NAME, 0, g->leader);
         if (o.remove_source)
-            rs_tell (M_SUCCESS, ndx);
+            rs_tell_done (f, ndx);
     }
 }
 
@@ -755,7 +792,7 @@ rs_uptodate (const char *path, rs_file *f, int32_t ndx, const struct stat *st, u
     if (f->flags & FF_HLINKED)
         rs_finish_link (f);
     if (o.remove_source && !S_ISDIR (f->mode))
-        rs_tell (M_SUCCESS, ndx);
+        rs_tell_done (f, ndx);
 }
 
 static void
@@ -903,6 +940,7 @@ rs_ask (rs_list *l, int32_t ndx, unsigned it, int type, const char *path, rs_fil
         return;
     }
     l->busy++;
+    rs_flying++;
     if (fd < 0) {
         rs_sums none = { 0 };
         rs_sums_write (&none);
@@ -1017,7 +1055,7 @@ rs_generate (rs_list *l, int32_t ndx, rs_file *f, int again)
             rs_itemize (path, f, ndx, kept || alike, alike ? &fst : &st, IT_LOCAL | IT_CHANGE, 0, NULL);
             rs_finish_link (f);
             if (o.remove_source)
-                rs_tell (M_SUCCESS, ndx);
+                rs_tell_done (f, ndx);
         }
         return;
     }
@@ -1045,7 +1083,7 @@ rs_generate (rs_list *l, int32_t ndx, rs_file *f, int again)
             rs_itemize (path, f, ndx, kept || alike, alike ? &fst : &st, IT_LOCAL | IT_CHANGE, 0, NULL);
             rs_finish_link (f);
             if (o.remove_source)
-                rs_tell (M_SUCCESS, ndx);
+                rs_tell_done (f, ndx);
         }
         return;
     }
@@ -1095,7 +1133,7 @@ same:
             else
                 rs_finish_link (f);
             if (o.remove_source)
-                rs_tell (M_SUCCESS, ndx);
+                rs_tell_done (f, ndx);
             free (from);
             return;
         }
@@ -1181,6 +1219,7 @@ rs_ask_again (void)
         rs_generate (l, ndx, f, 1);
         o.append = append;
         l->busy--;
+        rs_flying--;
     }
     rs_again.at = rs_again.n = 0;
 }
@@ -1287,7 +1326,7 @@ rs_generate_files (void)
         rs_generator_wait ();
     rs_links_work ();
     rs_ask_again ();
-    while (rs_last && rs_last->busy > 0) {
+    while (rs_last && rs_last->busy > 0 && (!o.delay_updates || rs_flying > 0)) {
         rs_generator_wait ();
         rs_links_work ();
     }

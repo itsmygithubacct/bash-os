@@ -54,9 +54,9 @@ rs_message (int kind, char *text, size_t n)
             rs_show_deleted (text, text[n - 1] == 0);
             return;
         case M_SUCCESS:
-            if (n != 4) break;
+            if (n != 4 && !(n == 20 && rs_local && rs_role == ROLE_SENDER)) break;
             if (rs_role == ROLE_SENDER) {
-                rs_sent_ok (v);
+                rs_sent_ok (v, n == 20 ? text + 4 : NULL);
                 return;
             }
             if (rs_role == ROLE_GENERATOR) {
@@ -88,6 +88,7 @@ rs_message (int kind, char *text, size_t n)
                 case M_OWN_PART: rs_add (&rs_part, text, n); return;
                 case M_OWN_FLIST: rs_own_list (text, n); return;
                 case M_OWN_EOF: rs_flist_eof = 1; return;
+                case M_OWN_LATE: rs_file_late (v); return;
                 case M_OWN_DONE: rs_receiver_done++; return;
                 case M_OWN_TOTALS: {
                     int64_t t[12];
