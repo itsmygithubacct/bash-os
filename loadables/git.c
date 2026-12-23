@@ -15513,7 +15513,7 @@ struct git_fsck {
        for logs and notes that may outlive what they name. LOOK only asks
        whether all can be read. */
     int guard, lax, look;
-    int absent_now;            /* what is unsure may only be newer than the list */
+    char absent_now[41];       /* the first one missing: it may be newer than the list */
     char unsure[4400];
 };
 
@@ -15856,9 +15856,10 @@ git_fsck_push (struct git_fsck *f, struct git_fsck_walk *walk, const char *sha)
     long at = git_fsck_find (f, sha);
     if (at < 0 && f->guard) {
         /* It may have come after the objects were listed. */
-        f->absent_now = 1;
-        if (!f->lax || bgit_odb_has (&f->ctx->odb, sha))
+        if (!f->lax || bgit_odb_has (&f->ctx->odb, sha)) {
+            if (!*f->unsure) memcpy (f->absent_now, sha, 41);
             git_fsck_unsure (f, "object %s is missing", sha);
+        }
         return;
     }
     /* A head that names an object the store does not have is where fsck
@@ -15916,7 +15917,7 @@ git_fsck_follow (struct git_fsck *f, void *arg, const char *child,
     }
     if (f->guard) {
         if (!f->lax && !git_is_shallow (f->ctx, from->sha)) {
-            f->absent_now = 1;
+            if (!*f->unsure) memcpy (f->absent_now, child, 41);
             git_fsck_unsure (f, "object %s is missing", child);
         }
         return;
@@ -18853,6 +18854,38 @@ git_cmd_notes (git_context *ctx, WORD_LIST *args)
 static int git_prune_run (git_context *ctx, int dry_run, int verbose,
                           time_t expire, const char **heads, size_t n_heads);
 
+static int
+git_day_exists (int year, int month, int day)
+{
+    static const int days[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    int leap = month == 2 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    return month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1] + leap;
+}
+
+/* The time behind a date: hours, minutes and perhaps seconds, then perhaps Z
+   or an offset. */
+static int
+git_clock_exists (const char *text)
+{
+    int hour, minute, second = 0, at = 0, more = 0;
+    if (sscanf (text, "%2d:%2d%n", &hour, &minute, &at) != 2 || !at) return 0;
+    if (text[at] == ':') {
+        if (sscanf (text + at, ":%2d%n", &second, &more) != 1) return 0;
+        at += more;
+    }
+    text += at;
+    if (*text == ' ') text++;
+    if (*text == 'Z') text++;
+    else if (*text == '+' || *text == '-') {
+        text++;
+        size_t digits = strspn (text, "0123456789:");
+        if (digits < 4 || digits > 5) return 0;
+        text += digits;
+    }
+    return !*text && hour >= 0 && hour < 24 && minute >= 0 && minute < 60 &&
+           second >= 0 && second <= 60;
+}
+
 /* What must not be guessed: up to when things are old enough to be deleted.
    0 for never, the last moment there is for now, and a complaint about
    anything that is not understood to its end. */
@@ -18870,8 +18903,9 @@ git_expiry (const char *text, time_t *out)
     int known = !strcmp (text, "yesterday") ||
         (*text == '@' && text[1] && !text[1 + strspn (text + 1, "0123456789")]) ||
         (sscanf (text, "%4d-%2d-%2d%n", &year, &month, &day, &at) == 3 && year > 1969 &&
+         git_day_exists (year, month, day) &&
          (!text[at] || (strchr ("T ", text[at]) &&
-                        !text[at + 1 + (int) strspn (text + at + 1, "0123456789:+-Z")])));
+                        git_clock_exists (text + at + 1))));
     if (!known && strlen (text) < sizeof held) {
         strcpy (held, text);
         for (char *p = held; *p; p++) if (*p == '.') *p = ' ';
@@ -18956,16 +18990,16 @@ git_in_use (git_context *ctx, struct git_fsck *f, struct git_fsck_walk *walk,
             git_fsck_reach (f, walk);
             if (!*f->unsure) return 0;
         }
-        int again = !status && f->absent_now && round < 2;
-        if (!status && !again) status = git_fsck_stop (f);
         free (walk->pending);
         free (f->objects);
         free (f->absent);
-        if (!again) return status;
+        if (status) return status;
+        if (!*f->absent_now || round == 50) return git_fsck_stop (f);
         bgit_odb_release (&ctx->odb);
         if (bgit_odb_open (&ctx->repo, &ctx->odb) < 0)
             return git_fatal ("cannot reopen the object store");
         ctx->odb.quiet = 1;
+        if (!bgit_odb_has (&ctx->odb, f->absent_now)) return git_fsck_stop (f);
     }
 }
 
@@ -21551,6 +21585,77 @@ git_pack_count (git_context *ctx)
     return count;
 }
 
+/* Commits, looked up by their id. */
+struct git_commit_set {
+    char (*ids)[41];             /* an empty id is a free place */
+    size_t n, cap;               /* CAP is a power of two */
+};
+
+static size_t
+git_commit_set_place (const struct git_commit_set *set, const char *id)
+{
+    char head[16];
+    snprintf (head, sizeof head, "%.15s", id);
+    size_t at = (size_t) strtoull (head, NULL, 16) & (set->cap - 1);
+    while (*set->ids[at] && strcmp (set->ids[at], id)) at = (at + 1) & (set->cap - 1);
+    return at;
+}
+
+static int
+git_commit_set_has (const struct git_commit_set *set, const char *id)
+{
+    return set->cap && *set->ids[git_commit_set_place (set, id)];
+}
+
+/* 1 when it is new, 0 when it was there, -1 without memory. */
+static int
+git_commit_set_add (struct git_commit_set *set, const char *id)
+{
+    if (set->n * 2 >= set->cap) {
+        struct git_commit_set grown = { NULL, set->n, set->cap ? set->cap * 2 : 1024 };
+        grown.ids = calloc (grown.cap, sizeof *grown.ids);
+        if (!grown.ids) return -1;
+        for (size_t i = 0; i < set->cap; i++)
+            if (*set->ids[i])
+                memcpy (grown.ids[git_commit_set_place (&grown, set->ids[i])], set->ids[i], 41);
+        free (set->ids);
+        *set = grown;
+    }
+    size_t at = git_commit_set_place (set, id);
+    if (*set->ids[at]) return 0;
+    memcpy (set->ids[at], id, 41);
+    set->n++;
+    return 1;
+}
+
+/* Add a commit and all behind it. Returns 0, or -1 without memory. */
+static int
+git_commit_set_walk (git_context *ctx, struct git_commit_set *set, const char *from)
+{
+    char (*pending)[41] = malloc (64 * sizeof *pending);
+    size_t n = 0, cap = 64;
+    int rc = pending ? git_commit_set_add (set, from) : -1;
+    if (rc > 0) memcpy (pending[n++], from, 41);
+    while (rc >= 0 && n) {
+        char id[41], parents[1024][41];
+        memcpy (id, pending[--n], 41);
+        int n_parents = bgit_commit_parents (&ctx->odb, id, parents, 1024);
+        for (int i = 0; rc >= 0 && i < n_parents; i++) {
+            rc = git_commit_set_add (set, parents[i]);
+            if (rc <= 0) continue;
+            if (n == cap) {
+                char (*grown)[41] = realloc (pending, cap * 2 * sizeof *grown);
+                if (!grown) { rc = -1; break; }
+                pending = grown;
+                cap *= 2;
+            }
+            memcpy (pending[n++], parents[i], 41);
+        }
+    }
+    free (pending);
+    return rc < 0 ? -1 : 0;
+}
+
 /* One reflog, with the entries that have been there long enough taken out.
    An entry the ref can still be walked back to is kept longer than one it
    cannot, which is the difference between gc's two cutoffs. The file stays
@@ -21566,10 +21671,33 @@ git_gc_expire_log (git_context *ctx, const char *path, const char *refname,
     if (bgit_ref_resolve (&ctx->repo, refname, tip, NULL) != 0 ||
         !bgit_all_hex (tip))
         tip[0] = '\0';
+    /* What the ref can be walked back to; for a HEAD, which goes from branch
+       to branch, what any ref can. */
+    struct git_commit_set reached;
+    memset (&reached, 0, sizeof reached);
+    int sure = 1;
+    if (keep_unreachable_after) {
+        const char *name = strrchr (refname, '/');
+        if (*tip && git_commit_set_walk (ctx, &reached, tip) < 0) sure = 0;
+        if (!strcmp (name ? name + 1 : refname, "HEAD")) {
+            bgit_ref *refs = NULL;
+            size_t n_refs = 0;
+            if (bgit_refs_list (&ctx->repo, "", &refs, &n_refs) < 0) sure = 0;
+            else {
+                for (size_t i = 0; i < n_refs; i++) {
+                    char commit[41];
+                    if (bgit_peel_to_type (&ctx->odb, refs[i].sha, BGIT_COMMIT, commit) == 0 &&
+                        git_commit_set_walk (ctx, &reached, commit) < 0)
+                        sure = 0;
+                }
+                bgit_refs_free (refs, n_refs);
+            }
+        }
+    }
 
     char *kept = malloc (len + 1);
     size_t kept_len = 0;
-    if (!kept) { free (raw); return; }
+    if (!kept) { free (raw); free (reached.ids); return; }
     size_t at = 0;
     while (at < len) {
         size_t end = at;
@@ -21592,14 +21720,15 @@ git_gc_expire_log (git_context *ctx, const char *path, const char *refname,
         int keep = 1;
         if (line_len && fields == 2) {
             if (when <= (long long) keep_after) keep = 0;
-            else if (when <= (long long) keep_unreachable_after &&
-                     line_len > 81 && *tip) {
-                char id[41];
-                memcpy (id, line + 41, 40);
-                id[40] = '\0';
-                if (bgit_all_hex (id) &&
-                    bgit_is_ancestor (&ctx->odb, id, tip) <= 0)
-                    keep = 0;
+            else if (when <= (long long) keep_unreachable_after && line_len > 81 && sure && *tip) {
+                /* Both ends count, except for the start from nothing. */
+                char ends[2][41];
+                snprintf (ends[0], 41, "%.40s", line);
+                snprintf (ends[1], 41, "%.40s", line + 41);
+                for (int k = 0; k < 2; k++)
+                    if (bgit_all_hex (ends[k]) && strcmp (ends[k], GIT_NULL_ID) &&
+                        !git_commit_set_has (&reached, ends[k]))
+                        keep = 0;
             }
         }
         if (keep && line_len) {
@@ -21609,7 +21738,8 @@ git_gc_expire_log (git_context *ctx, const char *path, const char *refname,
         }
         at = end + 1;
     }
-    if (kept_len != len) {
+    struct stat now;
+    if (kept_len != len && stat (path, &now) == 0 && (size_t) now.st_size == len) {
         char temp[4096];
         if ((size_t) snprintf (temp, sizeof temp, "%s.gc-%ld", path,
                                (long) getpid ()) < sizeof temp) {
@@ -21624,13 +21754,76 @@ git_gc_expire_log (git_context *ctx, const char *path, const char *refname,
     }
     free (kept);
     free (raw);
+    free (reached.ids);
 }
 
 /* Every reflog under the git directory, except the stash's: git leaves
    that one alone however old it is, and what it holds is only there. */
+/* How long the reflogs of the refs a pattern fits keep their entries; the
+   first one is for all others. */
+struct git_reflog_rule {
+    const char *pattern;
+    size_t len;
+    time_t keep_after, keep_unreachable_after;
+};
+
+/* All of them, from gc.reflogExpire, gc.<pattern>.reflogExpire and the same
+   with Unreachable. What a pattern does not say is never. */
+static int
+git_reflog_rules (git_context *ctx, struct git_reflog_rule **out, size_t *n_out)
+{
+    struct git_reflog_rule *rules = calloc (ctx->cfg.n + 1, sizeof *rules);
+    size_t n = 1;
+    int status = 0;
+    if (!rules) return git_fatal ("out of memory");
+    if (git_gc_expiry (ctx, "gc.reflogexpire", "90.days.ago", &rules->keep_after) ||
+        git_gc_expiry (ctx, "gc.reflogexpireunreachable", "30.days.ago",
+                       &rules->keep_unreachable_after))
+        status = GIT_EXIT_FATAL;
+    for (size_t i = 0; !status && i < ctx->cfg.n; i++) {
+        const char *key = ctx->cfg.entries[i].key, *value = ctx->cfg.entries[i].value;
+        const char *last = strrchr (key, '.');
+        if (strncmp (key, "gc.", 3) || last <= key + 2) continue;
+        int unreachable = !strcmp (last, ".reflogexpireunreachable");
+        if (!unreachable && strcmp (last, ".reflogexpire")) continue;
+        time_t when;
+        size_t len = (size_t) (last - key) - 3, k = 1;
+        if (git_expiry (value ? value : "", &when)) { status = GIT_EXIT_FATAL; break; }
+        while (k < n && (rules[k].len != len || strncmp (rules[k].pattern, key + 3, len))) k++;
+        if (k == n) {
+            rules[n].pattern = key + 3;
+            rules[n++].len = len;
+        }
+        if (unreachable) rules[k].keep_unreachable_after = when;
+        else rules[k].keep_after = when;
+    }
+    if (status) free (rules);
+    else {
+        *out = rules;
+        *n_out = n;
+    }
+    return status;
+}
+
+/* The rule for the ref NAME; the stash is a list of its own and stays unless
+   a pattern names it. */
+static struct git_reflog_rule
+git_reflog_rule_for (const struct git_reflog_rule *rules, size_t n, const char *name)
+{
+    static const struct git_reflog_rule never;
+    for (size_t k = 1; k < n; k++) {
+        char pattern[4096];
+        if (rules[k].len >= sizeof pattern) continue;
+        memcpy (pattern, rules[k].pattern, rules[k].len);
+        pattern[rules[k].len] = '\0';
+        if (fnmatch (pattern, name, 0) == 0) return rules[k];     /* the first that fits */
+    }
+    return strcmp (name, "refs/stash") ? rules[0] : never;
+}
+
 static void
 git_gc_expire_reflogs (git_context *ctx, const char *dir, const char *prefix,
-                       time_t keep_after, time_t keep_unreachable_after)
+                       const struct git_reflog_rule *rules, size_t n_rules)
 {
     DIR *handle = opendir (dir);
     if (!handle) return;
@@ -21648,12 +21841,19 @@ git_gc_expire_reflogs (git_context *ctx, const char *dir, const char *prefix,
         struct stat st;
         if (lstat (path, &st) < 0) continue;
         if (S_ISDIR (st.st_mode)) {
-            git_gc_expire_reflogs (ctx, path, name, keep_after,
-                                   keep_unreachable_after);
+            git_gc_expire_reflogs (ctx, path, name, rules, n_rules);
             continue;
         }
-        if (!strcmp (name, "refs/stash")) continue;
-        git_gc_expire_log (ctx, path, name, keep_after, keep_unreachable_after);
+        struct git_reflog_rule rule = git_reflog_rule_for (rules, n_rules, name);
+        if (!rule.keep_after && !rule.keep_unreachable_after) continue;
+        /* While the ref is locked nobody adds an entry that would be lost. */
+        char ref[4096];
+        bgit_lock lock;
+        if (snprintf (ref, sizeof ref, "%s/%s", ctx->repo.common_dir, name) >= (int) sizeof ref ||
+            bgit_lock_acquire (&lock, ref) < 0)
+            continue;
+        git_gc_expire_log (ctx, path, name, rule.keep_after, rule.keep_unreachable_after);
+        bgit_lock_rollback (&lock);
     }
     closedir (handle);
 }
@@ -21760,18 +21960,28 @@ git_gc_run (git_context *ctx, int prune, int have_expire, time_t expire)
     git_fsck_heads (&look, &none, 1, 1, 0);
     if (git_fsck_stop (&look)) return GIT_EXIT_FATAL;
 
+    /* Every date is read before the first one is used. */
+    struct git_reflog_rule *rules = NULL;
+    size_t n_rules = 0;
+    time_t trees_expire;
+    if (!prune) expire = 0;
+    else if (!have_expire && git_gc_expiry (ctx, "gc.pruneexpire", "2.weeks.ago", &expire))
+        return GIT_EXIT_FATAL;
+    if (git_gc_expiry (ctx, "gc.worktreepruneexpire", "3.months.ago", &trees_expire) ||
+        git_reflog_rules (ctx, &rules, &n_rules))
+        return GIT_EXIT_FATAL;
+    /* Both on never means: leave the reflogs alone. */
+    int logs_stay = bgit_config_get (&ctx->cfg, "gc.reflogexpire") &&
+                    bgit_config_get (&ctx->cfg, "gc.reflogexpireunreachable") &&
+                    !rules->keep_after && !rules->keep_unreachable_after;
+
     /* First, since an entry that goes may be the only thing holding a
        commit, and the pack that follows should not take it in. */
     char logs[4096];
-    if ((size_t) snprintf (logs, sizeof logs, "%s/logs",
+    if (!logs_stay &&
+        (size_t) snprintf (logs, sizeof logs, "%s/logs",
                            ctx->repo.common_dir) < sizeof logs) {
-        time_t keep_after, keep_unreachable_after;
-        if (git_gc_expiry (ctx, "gc.reflogexpire", "90.days.ago", &keep_after) ||
-            git_gc_expiry (ctx, "gc.reflogexpireunreachable", "30.days.ago",
-                           &keep_unreachable_after))
-            return GIT_EXIT_FATAL;
-        git_gc_expire_reflogs (ctx, logs, "", keep_after,
-                               keep_unreachable_after);
+        git_gc_expire_reflogs (ctx, logs, "", rules, n_rules);
         /* A linked worktree keeps its own HEAD and its own log of it. */
         char worktrees[4096];
         if ((size_t) snprintf (worktrees, sizeof worktrees, "%s/worktrees",
@@ -21789,18 +21999,16 @@ git_gc_run (git_context *ctx, int prune, int have_expire, time_t expire)
                     if ((size_t) snprintf (name, sizeof name, "worktrees/%s",
                                            entry->d_name) >= sizeof name)
                         continue;
-                    git_gc_expire_reflogs (ctx, dir, name, keep_after,
-                                           keep_unreachable_after);
+                    git_gc_expire_reflogs (ctx, dir, name, rules, n_rules);
                 }
                 closedir (handle);
             }
         }
     }
 
+    free (rules);
+
     if (bgit_repo_precious (&ctx->cfg)) return 0;
-    if (!prune) expire = 0;
-    else if (!have_expire && git_gc_expiry (ctx, "gc.pruneexpire", "2.weeks.ago", &expire))
-        return GIT_EXIT_FATAL;
     int status = git_repack_run (ctx, 1, 1, expire);
     if (status) return status;
     /* The pack that was just written is not one the store knows about yet,
@@ -21817,8 +22025,7 @@ git_gc_run (git_context *ctx, int prune, int have_expire, time_t expire)
        as soon as `git worktree prune` would take it: gc leaves one alone
        until it has been gone a while, in case the worktree is on a disk
        that is not mounted at the moment. */
-    status = git_gc_expiry (ctx, "gc.worktreepruneexpire", "3.months.ago", &expire);
-    return status ? status : git_worktree_prune (ctx, 0, 0, expire);
+    return git_worktree_prune (ctx, 0, 0, trees_expire);
 }
 
 static int

@@ -619,6 +619,16 @@
       "expected_status": 0,
       "stdout": "0\nrefused\n1\n0\nrefused\n0\nrefused\n",
       "stderr": "empty"
+    },
+    {
+      "id": "gc-reflog-patterns",
+      "kind": "contract",
+      "purpose": "git gc keeps reflog entries as gc.PATTERN.reflogExpire says, what other branches reach in the log of HEAD, and nothing changes for a date that does not exist.",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nt () { echo \"\\$ git $*\"; git \"$@\" 2>&1 && : || echo \"= $?\"; }\ngit config --global init.defaultBranch main\nmk() { mkdir $1; cd $1; git init -q; for i in 1 2 3; do echo $i > f; git add f; git commit -qm $i; done; git branch -q x/y; git switch -q -c z HEAD~1; git update-ref -m a refs/heads/x/y HEAD~1; git update-ref -m b refs/heads/x/y HEAD; }\nn() { git gc -q || echo refused; for l in HEAD refs/heads/main refs/heads/x/y; do printf '%s %s\\n' $l $(wc -l < .git/logs/$l); done; }\n(mk a; n); (mk b; git config gc.reflogExpire never; n); (mk c; git config 'gc.refs/heads/*.reflogExpire' never; n)\n(mk d; git config gc.refs/heads/x/y.reflogExpire now; git config 'gc.refs/*.reflogExpire' never; n)\n(mk e; git config gc.refs/none.reflogExpire junk; n 2> /dev/null)\n(mk f; o=$(echo x | git hash-object -w --stdin); for d in 2026-13-45 2026-02-30 '2026-12-01 25:00'; do git prune --expire=\"$d\" 2> /dev/null || :; done; touch -d '1 day ago' .git/objects/*/*; git prune --expire=2024-02-29; git cat-file -p $o)",
+      "expected_status": 0,
+      "stdout": "HEAD 0\nrefs/heads/main 0\nrefs/heads/x/y 0\nHEAD 4\nrefs/heads/main 3\nrefs/heads/x/y 1\nHEAD 0\nrefs/heads/main 3\nrefs/heads/x/y 3\nHEAD 0\nrefs/heads/main 3\nrefs/heads/x/y 0\nrefused\nHEAD 4\nrefs/heads/main 3\nrefs/heads/x/y 3\nx\n",
+      "stderr": "empty"
     }
   ]
 }

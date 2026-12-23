@@ -46,6 +46,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - What nothing reaches stays for two weeks after `git gc` also when it was in a pack, with all that it needs; `--no-prune` and
   `repack -A` keep all of it. Only one gc runs at a time (gc.pid), packs that others write meanwhile stay, and the new pack is
   on the disk before an old one goes.
+- `git gc` follows `gc.<pattern>.reflogExpire` and `reflogExpireUnreachable`, keeps what HEAD's log says of other branches, and
+  refuses dates that do not exist, like 2026-13-45.
 - `git clone` refuses a folder that is not empty; before, it replaced the files and even the history there. A clone that fails
   takes away what it made.
 - `git gc` and `git prune` refuse a date they do not understand; `never` and typing errors meant now before.

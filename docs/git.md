@@ -659,7 +659,8 @@ same things about it.
 
 `git gc` is the three of those in git's order. The reflogs go first —
 entries older than ninety days, and thirty for one the ref can no longer
-be walked back to, with the stash's left alone however old it is — then
+be walked back to, with the stash's left alone however old it is, and
+what `gc.<pattern>.reflogExpire` says for the refs it fits — then
 everything reachable is packed and the loose copies taken away, then what
 is unreachable and older than two weeks, and last the administrative
 directory of a worktree that has been gone three months. `--prune=<date>`
@@ -674,6 +675,13 @@ are old enough for prune to take them. git also packs the loose refs and
 writes a commit-graph, and this build does neither. What the repository
 holds afterwards is the same either way, which is what the parity
 scenario compares.
+
+In use is what any worktree needs, also one that is locked or gone from its
+place: its HEAD, index, reflogs and own refs, and the commits a rebase, a
+bisect, ORIG_HEAD, FETCH_HEAD or MERGE_HEAD names. git does not count the
+last four. When any of it, a ref or an object cannot be read, `gc`, `prune`
+and `repack -a -d` stop with 128 and delete nothing. That goes for a split
+index and one of version 4, too, which this build cannot read.
 
 What a head is, `fsck` takes from git: the refs, HEAD, the index, and the
 reflogs. Two of the index's extensions count as well — the sides of a
