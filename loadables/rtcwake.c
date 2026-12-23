@@ -268,11 +268,11 @@ rw_do (struct rw *rw)
             rw->alarm -= rw->delta;
         } else
             rw->alarm = rw->rtc + 1 + (time_t) rw->seconds;
-        rw_date (rw, rw->alarm, 0, buf, sizeof buf);
+        const char *date = rw_date (rw, rw->alarm, 0, buf, sizeof buf);
         if (rw->kind == RW_NO || rw->kind == RW_ON)
-            printf ("%s: wakeup using %s at %s\n", "rtcwake", rw->device, buf);
+            printf ("%s: wakeup using %s at %s\n", "rtcwake", rw->device, date);
         else
-            printf ("%s: wakeup from \"%s\" using %s at %s\n", "rtcwake", rw->mode, rw->device, buf);
+            printf ("%s: wakeup from \"%s\" using %s at %s\n", "rtcwake", rw->mode, rw->device, date);
     }
     if (rw->verbose) {
         static const char *const what[] = {
