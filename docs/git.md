@@ -161,8 +161,13 @@ git rebase       [-i] [-r | --rebase-merges[=(no-)rebase-cousins]]
                  [--update-refs] [--reapply-cherry-picks] [-x <command>]
                  <upstream> [<branch>] | --continue | --abort | --skip
                  | --quit
-git worktree     add [-b <branch>] [--detach] <path> [<commit>] | list
-                 [--porcelain] | remove [-f] <path> | prune
+git worktree     add [-f] [-q] [-d | --detach] [--[no-]checkout]
+                 [--lock [--reason <text>]] [--orphan] [(-b | -B) <branch>]
+                 [--[no-]track] [--[no-]guess-remote] <path> [<commit>] |
+                 list [-v | --porcelain [-z]] | lock [--reason <text>] <path> |
+                 unlock <path> | move [-f] <path> <new-path> |
+                 remove [-f] <path> | prune [-n] [-v] [--expire <time>] |
+                 repair [<path>...]
 git remote       [-v] | show [-n] <name> | prune [-n] <name>
                  | add <name> <url> | remove <name> | set-url <name>
                  <url> | get-url <name>

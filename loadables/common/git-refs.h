@@ -1753,9 +1753,10 @@ git_branch_misnamed (git_context *ctx, const char *name)
     return status;
 }
 
-/* The working tree that has REF checked out, or NULL when none has. */
+/* The working tree that has REF checked out, or comes back to it after a
+   rebase or a bisect; NULL when none does. With OTHERS this one is not asked. */
 static const char *
-git_branch_user (git_context *ctx, const char *ref)
+git_branch_user (git_context *ctx, const char *ref, int others)
 {
     struct git_worktree *trees = NULL;
     size_t n = 0;
@@ -1763,7 +1764,10 @@ git_branch_user (git_context *ctx, const char *ref)
     static char path[4096];
     if (git_worktrees (ctx, &trees, &n) < 0) return NULL;
     for (size_t i = 0; i < n && !found; i++)
-        if (!strcmp (trees[i].branch, ref)) {
+        if (others && !strcmp (*trees[i].admin ? trees[i].admin : ctx->repo.common_dir,
+                               ctx->repo.git_dir))
+            continue;
+        else if (!strcmp (trees[i].branch, ref) || !strcmp (trees[i].busy, ref)) {
             snprintf (path, sizeof path, "%s", trees[i].path);
             found = path;
         }
@@ -1780,7 +1784,7 @@ git_branch_held (git_context *ctx, const char *name)
     int same = bgit_symref_read (&ctx->repo, "HEAD", &here) == 0 && here &&
                !strcmp (here, ref);
     free (here);
-    const char *user = same ? NULL : git_branch_user (ctx, ref);
+    const char *user = same ? NULL : git_branch_user (ctx, ref, 1);
     return user ? git_fatal ("'%s' is already used by worktree at '%s'", name, user) : 0;
 }
 
@@ -1875,7 +1879,7 @@ git_branch_delete (git_context *ctx, struct git_state *state, const char *name,
     char ref[4200], id[41];
     snprintf (ref, sizeof ref, "refs/%s/%s", remote ? "remotes" : "heads", name);
     fflush (stdout);
-    const char *user = remote ? NULL : git_branch_user (ctx, ref);
+    const char *user = remote ? NULL : git_branch_user (ctx, ref, 0);
     if (user) {
         fprintf (stderr, "error: cannot delete branch '%s' used by worktree "
                          "at '%s'\n", name, user);
@@ -1968,11 +1972,24 @@ git_branch_move (git_context *ctx, struct git_state *state, const char *from,
     int same = !strcmp (old_ref, new_ref);
     int there = !same && bgit_ref_read (&ctx->repo, new_ref, existing) == 0;
     if (there && !force) return git_fatal ("a branch named '%s' already exists", to);
-    const char *user = there ? git_branch_user (ctx, new_ref) : NULL;
+    const char *user = there ? git_branch_user (ctx, new_ref, 0) : NULL;
     if (user)
         return git_fatal ("cannot force update the branch '%s' used by worktree at '%s'",
                           to, user);
     if (same) return 0;
+    /* A rebase or a bisect would come back to a branch that is gone. */
+    struct git_worktree *busy = NULL;
+    size_t n_busy = 0;
+    int trouble = 0;
+    if (git_worktrees (ctx, &busy, &n_busy) == 0) {
+        for (size_t i = 0; i < n_busy && !trouble; i++)
+            if (!strcmp (busy[i].busy, old_ref))
+                trouble = git_fatal ("branch %s is being %s at %s", old_ref,
+                                     busy[i].bisecting ? "bisected" : "rebased",
+                                     busy[i].path);
+        free (busy);
+    }
+    if (trouble) return trouble;
     char *target = NULL;
     int symbolic = bgit_symref_read (&ctx->repo, old_ref, &target) == 0;
     free (target);
@@ -2060,7 +2077,7 @@ git_branch_make (git_context *ctx, struct git_state *state, const char *name,
     if (!git_branch_name_ok (name)) return git_branch_misnamed (ctx, name);
     int there = bgit_ref_read (&ctx->repo, ref, id) == 0;
     if (there && !force) return git_fatal ("a branch named '%s' already exists", name);
-    const char *user = there ? git_branch_user (ctx, ref) : NULL;
+    const char *user = there ? git_branch_user (ctx, ref, 0) : NULL;
     if (user)
         return git_fatal ("cannot force update the branch '%s' used by worktree at '%s'",
                           name, user);
