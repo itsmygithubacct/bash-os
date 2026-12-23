@@ -68,6 +68,8 @@ CASES = (
     ('cat', BIG, 0, None, b''),
     ('cat >&2; exit 6', BIG, 6, b'', None),
     ('head -c 3000000 /dev/zero; cat > /dev/null; exit 7', BIG, 7, bytes(3000000), b''),
+    ('exec >&- 2>&-; cat > THERE; exit 2', BIG, 2, b'', b''),
+    ('exec >&- 2>&-; sleep 1.5; exit 1', BIG, 1, b'', b''),
     ('cat; exit 8', 100, 8, None, b''),
     ('cat; exit 9', 0, 9, b'', b''),
 )
@@ -123,7 +125,8 @@ with tempfile.TemporaryDirectory(prefix='ssh-input-',
                 for file in ('out', 'err'):
                     (tmp/file).unlink(missing_ok=True)
                 try:
-                    got = shell(script, command, tmp/'in', tmp/'out', tmp/'err')
+                    got = shell(script, command.replace('THERE', f"'{tmp}/there'"),
+                                tmp/'in', tmp/'out', tmp/'err')
                 except subprocess.TimeoutExpired:
                     check(False, way, command, 'does not come to its end')
                 check(got.returncode == status, way, command, got.returncode, got.stderr[-300:])
@@ -131,6 +134,9 @@ with tempfile.TemporaryDirectory(prefix='ssh-input-',
                     text = (tmp/file).read_bytes()
                     check(text == (data if wanted is None else wanted),
                           way, command, file, len(text), text[:60])
+                if 'THERE' in command:
+                    check((tmp/'there').read_bytes() == data, way, command, 'what arrived')
+                    (tmp/'there').unlink()
         shell('ssh -O exit -S "$4"', tmp/'master')
     finally:
         if server.poll() is None:

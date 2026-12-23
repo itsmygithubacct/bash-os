@@ -10,6 +10,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `ssh exec`, on a handle or through a `ssh master`, gives the output and the status of a command that ends without reading all of its input (`-i FILE`).
   Before, it reported a failure and dropped both, and through a master it could end the shell itself. A command that writes much while it reads much, such
   as `cat` on a large file, no longer waits forever. An input file that is missing is reported before the command starts.
+- A `ssh master` no longer makes its clients wait for each other: not for one whose command has closed its output and stays, not for one that
+  does not read what it gets, and not for a server that takes long to open a channel. `ssh exec` with a command that closes its output and
+  reads on, as in `exec cat > FILE 2>&1`, sends all of the input and comes to an end, also through a master.
 
 ## 0.1.8 — 2026-12-23
 
