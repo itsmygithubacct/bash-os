@@ -20,8 +20,23 @@ also answers for `/usr/lib/openssh/sftp-server` when that file does not exist.
 Any other command is executed directly, with the channel on its standard
 input, output and error, as the authenticated user. The user's shell does not
 wrap that command. A request whose name has no `Subsystem` line is refused.
-`Subsystem` is global; a `Match` block cannot set it. Repeating a name
-replaces that name's command.
+`Subsystem` is global; a `Match` block cannot set it. Of two lines with
+the same name the first counts.
+
+## Which value counts
+
+As in OpenSSH, of a setting that stands more than once the first value counts,
+with the files of an `Include` line read where it stands, in the order of their
+names. A `Match` block that applies goes before the settings outside of all
+blocks; of several that apply, the first with a value for a setting has it.
+`AcceptEnv`, `HostKey` and `Subsystem` lines with other names add up.
+`ListenAddress` and `Port` do not: this server has one address, the last.
+
+`Match` knows `all`, `user LIST` and `address LIST`. A list has commas, `*` and
+`?`, and `!` before what is excluded; for `address` also networks such as
+`192.0.2.0/24`. A line that cannot be read ends the start of the server. The
+same lists of addresses stand in `from="LIST"` in `authorized_keys`, where one
+that cannot be read refuses the key. Host names are not looked up.
 
 ## How a command ends
 

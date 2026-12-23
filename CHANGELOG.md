@@ -3,13 +3,6 @@
 All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
 
-## Next version - unreleased
-
-- `sshd` keeps the ports of `ssh -R` on loopback, on 127.0.0.1 and on ::1, whatever address the client asks for, as
-  OpenSSH does. Before, a client that was allowed to forward could open a port to the network with `-R 0.0.0.0:PORT:...`,
-  and `-R PORT:...` listened on ::1 only. `GatewayPorts yes` or `clientspecified` allows other addresses.
-- `AllowTcpForwarding local` and `remote` of `sshd` allow only the one direction. Both allowed all.
-
 ## 0.1.8 — 2026-12-23
 
 **Upgrade if you use `git` or `fsck` of an earlier version.** In 0.1.0 to 0.1.7:
@@ -36,6 +29,24 @@ All notable changes to bash-os are recorded here. Versions follow
   directory of one submodule into that of another (names like `x` and `x/hooks`).
 - `fsck -p` and `fsck -y` looked only at the superblock and could mark a damaged ext2, ext3 or ext4 filesystem as clean.
   Check a filesystem treated that way again with `e2fsck -f` of e2fsprogs.
+- `sshd` did not keep every restriction. If you use one of these, look at who could log in or forward, and read the log:
+  - `from=` in `authorized_keys` did not know networks: `from="!10.0.0.0/8,*"` let clients of 10.0.0.0/8 in. It now takes
+    addresses, networks and patterns, IPv4 and IPv6. A list with anything else in it, such as `!host.example`, refuses the key.
+  - A server that listens on `::` did not recognise IPv4 clients. `from="!192.0.2.1,*"` let that client in, and
+    `Match Address 192.0.2.1` was never used.
+  - A `Match` block with a list, an exclusion, a pattern for addresses or an IPv6 network was passed over, so
+    `AllowTcpForwarding no`, `PermitTTY no`, `PermitRootLogin no` or `AllowAgentForwarding no` in it had no effect. These
+    work now as in OpenSSH, and `sshd` does not start with a `Match` line that it cannot read.
+  - Of a setting that stands twice, the last value counted, where OpenSSH takes the first. `PasswordAuthentication no` in a
+    file of `Include` was undone by a later `yes`. The first counts now, also among `Match` blocks: if you relied on the
+    last one, change the order.
+  - An `Include` line with several files used only the first, without a word. It is an error now; write one line for each.
+  - After a reload that failed, the server went on without the `Match` blocks behind the bad line.
+  - Where forwarding was allowed, `ssh -R 0.0.0.0:PORT:...` opened the port to the network. It stays on loopback, on
+    127.0.0.1 and ::1, unless the new `GatewayPorts yes` or `clientspecified` allows more, as with OpenSSH.
+  - `AllowTcpForwarding local` and `remote` allowed both directions. Each allows only its own now.
+- `sshd` with `--allow-agent-forwarding` cut the input of a command of `ssh -A` after a pause of two seconds, with status 0:
+  `... | ssh -A HOST 'cat > FILE'` could leave a short file. The command gets its input as it comes now.
 
 ### New
 

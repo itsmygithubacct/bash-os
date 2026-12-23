@@ -215,9 +215,24 @@ static struct {
 } bsshd_fail_tbl[BSSHD_FAIL_TBL_MAX];
 static size_t bsshd_fail_n;
 
+/* An IPv4 client of a server that listens on :: has an address like
+   ::ffff:192.0.2.1. Everything here is told the IPv4 address. */
+static int
+bsshd_mapped_address (const struct sockaddr_storage *sa, struct in_addr *v4)
+{
+  const struct sockaddr_in6 *a = (const struct sockaddr_in6 *) sa;
+  if (sa->ss_family != AF_INET6 || !IN6_IS_ADDR_V4MAPPED (&a->sin6_addr))
+    return 0;
+  memcpy (v4, a->sin6_addr.s6_addr + 12, sizeof *v4);
+  return 1;
+}
+
 static int bsshd_peer_to_str (const struct sockaddr_storage *sa,
                               char *out, size_t outsz)
 {
+  struct in_addr v4;
+  if (bsshd_mapped_address (sa, &v4))
+    return inet_ntop (AF_INET, &v4, out, outsz) ? 0 : -1;
   if (sa->ss_family == AF_INET) {
     const struct sockaddr_in *a = (const struct sockaddr_in *) sa;
     return inet_ntop (AF_INET, &a->sin_addr, out, outsz) ? 0 : -1;
@@ -854,7 +869,7 @@ bsshd_subsystem_lookup (const char *name)
 }
 
 /* F06 server-side Match: per-connection conditional overrides.
-   `Match user PAT | address CIDR | all` gates the directives that follow.
+   `Match user LIST | address LIST | all` gates the directives that follow.
    Overrides use -1 = inherit the global baseline. Applied in the per-connection
    forked child (mutating the globals there is connection-local). v1 overrides
    PermitRootLogin/PermitTTY/AllowTcpForwarding/AllowAgentForwarding; auth-method
@@ -862,8 +877,9 @@ bsshd_subsystem_lookup (const char *name)
 #define BSSHD_MAX_MATCH 16
 struct bsshd_match_block {
   int  crit_all;
-  char crit_user[64];   /* fnmatch pattern; "" = no user criterion */
-  char crit_addr[64];   /* IP or v4 CIDR; "" = no address criterion */
+  char crit_user[1024]; /* list of patterns; "" = no user criterion */
+  char crit_addr[1024]; /* list for bsshd_address_list; "" = none */
+  unsigned seen;        /* directives that have their value, by index */
   int  ov_permit_root;  /* -1 inherit; else 0/1/2 */
   int  ov_permit_tty;   /* -1 inherit; else 0/1 */
   int  ov_allow_fwd;    /* -1 inherit; else 0/1 */
@@ -880,33 +896,136 @@ static int g_n_match = 0;
 /* GatewayPorts: who can reach a port that a client has opened here. */
 static enum { BSSHD_GW_NO, BSSHD_GW_YES, BSSHD_GW_CLIENT } g_gateway_ports;
 
-/* True if `ip` is inside `cidr` (exact match, or a.b.c.d/N IPv4 prefix; IPv6
-   exact-match only). */
 static int
-bsshd_addr_in_cidr (const char *ip, const char *cidr)
+bsshd_host_pattern_match (const char *pat, const char *host)
 {
-  if (!ip || !cidr) return 0;
-  const char *slash = strchr (cidr, '/');
-  if (!slash) return strcmp (ip, cidr) == 0;          /* bare addr → exact */
-  char net[64]; size_t nl = (size_t) (slash - cidr);
-  if (nl >= sizeof net) return 0;
-  memcpy (net, cidr, nl); net[nl] = '\0';
-  int bits = atoi (slash + 1);
-  struct in_addr a, n;
-  if (inet_pton (AF_INET, ip, &a) == 1 && inet_pton (AF_INET, net, &n) == 1)
+  if (!pat || !host)
+    return 0;
+  if (*pat == '\0')
+    return *host == '\0';
+  if (*pat == '*')
     {
-      if (bits < 0 || bits > 32) return 0;
-      uint32_t mask = bits ? htonl (0xffffffffu << (32 - bits)) : 0;
-      return (a.s_addr & mask) == (n.s_addr & mask);
+      while (pat[1] == '*') pat++;
+      if (bsshd_host_pattern_match (pat + 1, host))
+        return 1;
+      return *host && bsshd_host_pattern_match (pat, host + 1);
     }
-  return 0;   /* non-v4 CIDR unsupported → no match */
+  if (*pat == '?')
+    return *host && bsshd_host_pattern_match (pat + 1, host + 1);
+  return *pat == *host && bsshd_host_pattern_match (pat + 1, host + 1);
 }
 
-/* Apply matching Match blocks' overrides to the per-connection effective config. */
+/* Read ADDRESS or ADDRESS/BITS into 16 bytes, IPv4 as ::ffff:a.b.c.d. Return
+   the number of leading bits that count, or -1: no address, or a network with
+   bits set behind its length. */
+static int
+bsshd_read_network (const char *text, unsigned char out[16])
+{
+  char addr[INET6_ADDRSTRLEN];
+  const char *slash = strchr (text, '/');
+  size_t n = slash ? (size_t) (slash - text) : strlen (text);
+  if (n >= sizeof addr) return -1;
+  memcpy (addr, text, n);
+  addr[n] = '\0';
+  int skipped = 0;
+  if (inet_pton (AF_INET, addr, out + 12) == 1)
+    {
+      memset (out, 0, 10);
+      out[10] = out[11] = 0xff;
+      skipped = 96;
+    }
+  else if (inet_pton (AF_INET6, addr, out) != 1)
+    return -1;
+  if (!slash) return 128;
+  size_t digits = strspn (slash + 1, "0123456789");
+  if (!digits || digits > 3 || slash[1 + digits]) return -1;
+  int bits = atoi (slash + 1) + skipped;
+  if (bits > 128) return -1;
+  for (int i = bits; i < 128; i++)
+    if (out[i / 8] & 0x80 >> i % 8) return -1;
+  return bits;
+}
+
+/* Compare an address with a list of addresses, networks (ADDRESS/BITS) and
+   patterns with * and ?, each with ! before it to exclude. Return 1 when it is
+   in the list, 0 when not, -1 when it is excluded, wherever that stands, and
+   -2 when something in the list is none of these: such a list is worth
+   nothing, for who can say whom it was to keep out? With IP null the list is
+   only read. */
+static int
+bsshd_address_list (const char *ip, const char *list)
+{
+  unsigned char have[16], want[16];
+  int found = 0, excluded = 0;
+  if (ip && bsshd_read_network (ip, have) != 128) return -2;
+  for (const char *p = list;; p++)
+    {
+      char one[128];
+      size_t n = 0;
+      p += strspn (p, " \t");
+      int not = *p == '!';
+      for (p += not; *p && *p != ','; p++)
+        {
+          if (n + 1 >= sizeof one) return -2;
+          one[n++] = (char) tolower ((unsigned char) *p);
+        }
+      one[n] = '\0';
+      int hit, bits = bsshd_read_network (one, want);
+      if (bits >= 0)
+        {
+          /* A wider IPv6 network holds no IPv4 client. */
+          hit = ip && (bits >= 96 || strchr (ip, ':'));
+          for (int i = 0; hit && i < bits; i++)
+            hit = !((have[i / 8] ^ want[i / 8]) & 0x80 >> i % 8);
+        }
+      else
+        {
+          const char *pat = strncmp (one, "::ffff:", 7) ? one : one + 7;
+          if (!strpbrk (pat, "*?")
+              || pat[strspn (pat, strchr (pat, ':') ? "0123456789abcdef:.*?"
+                                                    : "0123456789.*?")])
+            return -2;
+          hit = ip && bsshd_host_pattern_match (pat, ip);
+        }
+      if (hit && not) excluded = 1;
+      if (hit) found = 1;
+      if (!*p) break;
+    }
+  return excluded ? -1 : found;
+}
+
+/* The same for a list of patterns for a user's name. */
+static int
+bsshd_user_list (const char *user, const char *list)
+{
+  int found = 0;
+  for (const char *p = list;; p++)
+    {
+      char one[1024];
+      int not = *p == '!';
+      p += not;
+      size_t n = strcspn (p, ",");
+      if (n >= sizeof one) return -1;
+      memcpy (one, p, n);
+      one[n] = '\0';
+      p += n;
+      if (bsshd_host_pattern_match (one, user))
+        {
+          if (not) return -1;
+          found = 1;
+        }
+      if (!*p) break;
+    }
+  return found;
+}
+
+/* Apply matching Match blocks' overrides to the per-connection effective config.
+   Of several blocks that match, the first with a value for a setting has it. */
 static void
 bsshd_match_apply (const char *peer_ip, const char *user,
                    int *permit_root, int *permit_tty, int *allow_fwd, int *allow_agent)
 {
+  int root = -1, tty = -1, fwd = -1, agent = -1;
   for (int i = 0; i < g_n_match; i++)
     {
       struct bsshd_match_block *mb = &g_match[i];
@@ -917,17 +1036,21 @@ bsshd_match_apply (const char *peer_ip, const char *user,
         {
           matched = 1;
           if (mb->crit_user[0])
-            { if (!user || !user[0] || fnmatch (mb->crit_user, user, 0) != 0) matched = 0; }
+            { if (!user || !user[0] || bsshd_user_list (user, mb->crit_user) != 1) matched = 0; }
           if (matched && mb->crit_addr[0])
-            { if (!peer_ip || !peer_ip[0] || !bsshd_addr_in_cidr (peer_ip, mb->crit_addr)) matched = 0; }
+            { if (!peer_ip || !peer_ip[0] || bsshd_address_list (peer_ip, mb->crit_addr) != 1) matched = 0; }
           if (!mb->crit_user[0] && !mb->crit_addr[0]) matched = 0;
         }
       if (!matched) continue;
-      if (mb->ov_permit_root >= 0) *permit_root = mb->ov_permit_root;
-      if (mb->ov_permit_tty  >= 0) *permit_tty  = mb->ov_permit_tty;
-      if (mb->ov_allow_fwd   >= 0) *allow_fwd   = mb->ov_allow_fwd;
-      if (mb->ov_allow_agent >= 0) *allow_agent = mb->ov_allow_agent;
+      if (root  < 0) root  = mb->ov_permit_root;
+      if (tty   < 0) tty   = mb->ov_permit_tty;
+      if (fwd   < 0) fwd   = mb->ov_allow_fwd;
+      if (agent < 0) agent = mb->ov_allow_agent;
     }
+  if (root  >= 0) *permit_root = root;
+  if (tty   >= 0) *permit_tty  = tty;
+  if (fwd   >= 0) *allow_fwd   = fwd;
+  if (agent >= 0) *allow_agent = agent;
 }
 
 /* A portable, safe env NAME: [A-Za-z_][A-Za-z0-9_]* (no '=', no shell meta). */
@@ -1000,7 +1123,10 @@ bsshd_sockaddr_ip_port (const struct sockaddr_storage *ss, char *ip, size_t iple
   else if (ss->ss_family == AF_INET6)
     {
       const struct sockaddr_in6 *a = (const struct sockaddr_in6 *) ss;
-      if (ip && iplen)
+      struct in_addr v4;
+      if (ip && iplen && bsshd_mapped_address (ss, &v4))
+        inet_ntop (AF_INET, &v4, ip, (socklen_t) iplen);
+      else if (ip && iplen)
         inet_ntop (AF_INET6, &a->sin6_addr, ip, (socklen_t) iplen);
       if (port)
         *port = ntohs (a->sin6_port);
@@ -1350,8 +1476,20 @@ bsshd_send_status (ssh_channel ch, int rc)
 /* direct is 1 for a Subsystem command, which is exec'd as given, and 2 for
    internal-sftp, which runs in the child itself. Zero runs cmd through the
    user's shell, as an exec channel does. */
+static int bsshd_make_agent_listener (char *dir, size_t dirsz, char *path,
+                                      size_t pathsz,
+                                      const bsshd_target_user *target);
+static void bsshd_cleanup_agent_listener (int lfd, const char *path,
+                                          const char *dir);
+static void bsshd_agent_proxy_close (int *afd, ssh_channel *ach);
+static void bsshd_agent_proxy_pump (ssh_session session, int *afd,
+                                    ssh_channel *ach);
+
+/* agent_path is the socket where agent_lfd listens for users of the client's
+   agent; without one, NULL and -1. */
 static int run_local_stream (const char *cmd, const bsshd_target_user *target,
-                             ssh_channel ch, int direct)
+                             ssh_channel ch, int direct,
+                             const char *agent_path, int agent_lfd)
 {
   int ip[2], op[2], ep[2];
   if (pipe (ip) < 0) return 127;
@@ -1421,7 +1559,8 @@ static int run_local_stream (const char *cmd, const bsshd_target_user *target,
           bsshd_exec_direct (argv, target);
           _exit (127);
         }
-      bsshd_exec_child (shell, cmd, target, NULL, NULL);
+      bsshd_exec_child (shell, cmd, target,
+                        agent_path ? "SSH_AUTH_SOCK" : NULL, agent_path);
       _exit (127);
     }
   close (ip[0]); close (op[1]); close (ep[1]);
@@ -1437,6 +1576,8 @@ static int run_local_stream (const char *cmd, const bsshd_target_user *target,
   size_t pending_len = 0, pending_at = 0;
   int in_open = 1, client_done = 0, ended = 0, lost = 0, st = 0;
   int done[2] = { 0, 0 };                     /* stdout, then stderr */
+  int agent_fd = -1;
+  ssh_channel agent_ch = NULL;
   for (;;)
     {
       int moved = 0;
@@ -1451,6 +1592,7 @@ static int run_local_stream (const char *cmd, const bsshd_target_user *target,
       /* A command may use the connection's own forwards (ssh -R with a
          command that connects to the forwarded port), so they keep moving. */
       bsshd_fwd_service (ssh_channel_get_session (ch), 0);
+      bsshd_agent_proxy_pump (ssh_channel_get_session (ch), &agent_fd, &agent_ch);
       /* What is already held for the command goes to it first. */
       while (in_open && pending_at < pending_len)
         {
@@ -1500,17 +1642,27 @@ static int run_local_stream (const char *cmd, const bsshd_target_user *target,
       /* And whatever the command has written goes back the same way. Wait
          only when there was nothing to do, for either side; forwards have
          descriptors of their own, which are looked at often instead. */
-      struct pollfd fds[4] = {
+      struct pollfd fds[6] = {
         { done[0] ? -1 : op[0], POLLIN, 0 },
         { done[1] ? -1 : ep[0], POLLIN, 0 },
         { pending_len ? -1
           : ssh_get_fd (ssh_channel_get_session (ch)), POLLIN, 0 },
         { in_open && (pending_len || (done[0] && done[1])) ? ip[1] : -1,
-          pending_len ? POLLOUT : 0, 0 }
+          pending_len ? POLLOUT : 0, 0 },
+        { agent_fd < 0 ? agent_lfd : -1, POLLIN, 0 },
+        { agent_fd, POLLIN, 0 }
       };
-      int ready = poll (fds, 4, moved ? 0 : g_n_rfwd || g_n_relay ? 10
+      int ready = poll (fds, 6, moved ? 0
+                                : g_n_rfwd || g_n_relay || agent_fd >= 0 ? 10
                                           : done[0] && done[1] ? 100 : 1000);
       if (ready < 0 && errno != EINTR) break;
+      if (ready > 0 && fds[4].revents & POLLIN
+          && (agent_fd = accept4 (agent_lfd, NULL, NULL, SOCK_CLOEXEC)) >= 0)
+        {
+          agent_ch = ssh_channel_new (ssh_channel_get_session (ch));
+          if (!agent_ch || ssh_channel_open_auth_agent (agent_ch) != SSH_OK)
+            bsshd_agent_proxy_close (&agent_fd, &agent_ch);
+        }
       /* Here nobody is left to read, which ends it as well. */
       if (ready > 0 && !pending_len && fds[3].revents & POLLERR)
         {
@@ -1533,6 +1685,7 @@ static int run_local_stream (const char *cmd, const bsshd_target_user *target,
         }
       if (lost) break;
     }
+  bsshd_agent_proxy_close (&agent_fd, &agent_ch);
   if (op[0] >= 0) close (op[0]);
   close (ep[0]);
   if (in_open) close (ip[1]);
@@ -2670,54 +2823,11 @@ bsshd_next_ak_token (char **pp)
   return start;
 }
 
-static int
-bsshd_host_pattern_match (const char *pat, const char *host)
-{
-  if (!pat || !host)
-    return 0;
-  if (*pat == '\0')
-    return *host == '\0';
-  if (*pat == '*')
-    {
-      while (pat[1] == '*') pat++;
-      if (bsshd_host_pattern_match (pat + 1, host))
-        return 1;
-      return *host && bsshd_host_pattern_match (pat, host + 1);
-    }
-  if (*pat == '?')
-    return *host && bsshd_host_pattern_match (pat + 1, host + 1);
-  return *pat == *host && bsshd_host_pattern_match (pat + 1, host + 1);
-}
-
+/* A list that cannot be read lets nobody in. */
 static int
 bsshd_from_allowed (const char *patterns, const char *peer)
 {
-  if (!patterns || !*patterns || !peer || !*peer)
-    return 0;
-  char buf[512];
-  size_t length = strlen (patterns);
-  if (length >= sizeof buf || patterns[0] == ',' ||
-      patterns[length - 1] == ',' || strstr (patterns, ",,"))
-    return 0;
-  memcpy (buf, patterns, length + 1);
-  int allowed = 0;
-  char *save = NULL;
-  for (char *tok = strtok_r (buf, ",", &save); tok; tok = strtok_r (NULL, ",", &save))
-    {
-      while (*tok == ' ' || *tok == '\t') tok++;
-      int neg = 0;
-      if (*tok == '!')
-        { neg = 1; tok++; }
-      if (!*tok) return 0;
-      if (bsshd_host_pattern_match (tok, peer))
-        {
-          /* A matching exclusion vetoes every positive pattern, regardless
-             of their order. Do not admit on a positive prefix of the list. */
-          if (neg) return 0;
-          allowed = 1;
-        }
-    }
-  return allowed;
+  return patterns && peer && bsshd_address_list (peer, patterns) == 1;
 }
 
 static int
@@ -3707,7 +3817,7 @@ bsshd_encrypted_handle_direct_tcpip (ssh_session session,
 	                  ssh_message_channel_request_reply_success (msg);
 	                  ssh_message_free (msg);
 	                  int rc = run_local_stream (ss->command, target, sch,
-	                                             ss->internal_sftp ? 2 : 1);
+	                                             ss->internal_sftp ? 2 : 1, NULL, -1);
 	                  int finished = (rc >= 0 &&
 	                                  bsshd_send_status (sch, rc) == SSH_OK &&
 	                                  ssh_channel_send_eof (sch) == SSH_OK &&
@@ -3741,37 +3851,22 @@ bsshd_encrypted_handle_direct_tcpip (ssh_session session,
               goto bsshd_next_request;
             }
           int rc;
-          char inpath[64] = "";
           if (allow_agent_forwarding && agent_req.requested)
             {
-              /* With an agent to proxy, the pumping is the proxy's own and
-                 the command's input is collected before it starts. */
-              blob in = {0}, out = {0}, err = {0};
-              char sbuf[4096];
-              int idle = 0;
-              while (!ssh_channel_is_eof (sch) && idle < 20)
-                {
-                  int n = ssh_channel_read_timeout (sch, sbuf, sizeof sbuf, 0, 100);
-                  if (n == SSH_ERROR) break;
-                  if (n > 0) { blob_append (&in, sbuf, (size_t) n); idle = 0; }
-                  else idle++;
-                }
-              if (in.n) write_blob_temp (&in, inpath, sizeof inpath);
-              rc = run_local_agent_proxy (session, cmd_copy ? cmd_copy : "",
-                                          in.n ? inpath : NULL, target, 1,
-                                          &out, &err);
-              bsshd_channel_write_all (sch, out.p ? out.p : "", out.n, 0);
-              bsshd_channel_write_all (sch, err.p ? err.p : "", err.n, 1);
-              free (in.p); free (out.p); free (err.p);
+              char dir[64] = "", path[108] = "";
+              int lfd = bsshd_make_agent_listener (dir, sizeof dir, path,
+                                                   sizeof path, target);
+              rc = run_local_stream (cmd_copy ? cmd_copy : "", target, sch, 0,
+                                     lfd >= 0 ? path : NULL, lfd);
+              bsshd_cleanup_agent_listener (lfd, path, dir);
             }
           else
-            rc = run_local_stream (cmd_copy ? cmd_copy : "", target, sch, 0);
+            rc = run_local_stream (cmd_copy ? cmd_copy : "", target, sch, 0, NULL, -1);
           int finished = (rc >= 0 &&
                           bsshd_send_status (sch, rc) == SSH_OK &&
                           ssh_channel_send_eof (sch) == SSH_OK &&
                           ssh_channel_close (sch) == SSH_OK);
           ssh_channel_free (sch);
-          if (inpath[0]) unlink (inpath);
           free (cmd_copy);
           if (!finished) return -1;
           completed_session = 1;
@@ -4050,6 +4145,16 @@ bsshd_config_bool (const char *s, int *out)
 }
 
 #define BSSHD_INCLUDE_MAX_DEPTH 16
+/* Of these the first value counts, as in OpenSSH: in the files as they are
+   read, Include where it stands, and in each Match block for itself. */
+static const char *const bsshd_single[] = {
+  "AuthorizedKeysFile", "PasswordAuthentication", "PubkeyAuthentication",
+  "AllowTcpForwarding", "GatewayPorts", "AllowAgentForwarding", "Ciphers",
+  "MACs", "KexAlgorithms", "RekeyLimit", "PermitRootLogin", "MaxAuthTries",
+  "LoginGraceTime", "PermitTTY", "Banner"
+};
+static unsigned g_config_seen;
+
 static int
 bsshd_apply_config (const char *path, const char **addr, const char **port,
                     const char **key, int *key_explicit, int *auth_methods,
@@ -4066,10 +4171,13 @@ bsshd_apply_config (const char *path, const char **addr, const char **port,
       g_n_match = 0;   /* reset (covers reload); preserve across Include recursion */
       g_n_subsys = 0;
       g_gateway_ports = BSSHD_GW_NO;
+      g_config_seen = 0;
     }
   while (fgets (line, sizeof line, f))
     {
       lineno++;
+      if (!strchr (line, '\n') && strlen (line) == sizeof line - 1)
+        { builtin_error ("run: config %s:%d: line too long", path, lineno); fclose (f); return -1; }
       char *hash = strchr (line, '#');
       if (hash) *hash = '\0';
       char *p = bsshd_trim (line);
@@ -4094,18 +4202,22 @@ bsshd_apply_config (const char *path, const char **addr, const char **port,
           char *save = NULL;
           for (char *tok = strtok_r (crit, " \t", &save); tok; tok = strtok_r (NULL, " \t", &save))
             {
-              if (!strcasecmp (tok, "all")) mb->crit_all = 1;
-              else if (!strcasecmp (tok, "user"))
-                { char *v = strtok_r (NULL, " \t", &save);
-                  if (!v) { builtin_error ("run: config %s:%d: Match user needs a pattern", path, lineno); fclose (f); return -1; }
-                  snprintf (mb->crit_user, sizeof mb->crit_user, "%s", v); }
-              else if (!strcasecmp (tok, "address"))
-                { char *v = strtok_r (NULL, " \t", &save);
-                  if (!v) { builtin_error ("run: config %s:%d: Match address needs a CIDR/IP", path, lineno); fclose (f); return -1; }
-                  snprintf (mb->crit_addr, sizeof mb->crit_addr, "%s", v); }
-              else
+              if (!strcasecmp (tok, "all")) { mb->crit_all = 1; continue; }
+              char *v = strchr (tok, '=');
+              if (v) *v++ = '\0';
+              else v = strtok_r (NULL, " \t", &save);
+              int user = !strcasecmp (tok, "user");
+              if (!user && strcasecmp (tok, "address"))
                 { builtin_error ("run: config %s:%d: unsupported Match criterion: %s (want all|user|address)", path, lineno, tok); fclose (f); return -1; }
+              char *to = user ? mb->crit_user : mb->crit_addr;
+              if (!v || !*v || *to || strpbrk (v, "\"'\\")
+                  || (!user && bsshd_address_list (NULL, v) == -2))
+                { builtin_error ("run: config %s:%d: Match %s needs one list of %s, separated by commas", path, lineno, tok,
+                                 user ? "names or patterns" : "addresses, networks (ADDRESS/BITS) or patterns"); fclose (f); return -1; }
+              snprintf (to, sizeof mb->crit_user, "%s", v);
             }
+          if (mb->crit_all && (mb->crit_user[0] || mb->crit_addr[0]))
+            { builtin_error ("run: config %s:%d: Match all goes with no other criterion", path, lineno); fclose (f); return -1; }
           if (!mb->crit_all && !mb->crit_user[0] && !mb->crit_addr[0])
             { builtin_error ("run: config %s:%d: empty Match criteria", path, lineno); fclose (f); return -1; }
           continue;
@@ -4133,16 +4245,14 @@ bsshd_apply_config (const char *path, const char **addr, const char **port,
             { builtin_error ("run: config %s:%d: Subsystem %s needs a command", path, lineno, name); fclose (f); return -1; }
           if (strlen (cmd) >= sizeof g_subsys[0].command)
             { builtin_error ("run: config %s:%d: Subsystem command too long", path, lineno); fclose (f); return -1; }
-          int slot = -1;
-          for (int i = 0; i < g_n_subsys; i++)
-            if (strcmp (g_subsys[i].name, name) == 0)
-              slot = i;
-          if (slot < 0)
-            {
-              if (g_n_subsys >= BSSHD_MAX_SUBSYS)
-                { builtin_error ("run: config %s:%d: too many Subsystem lines", path, lineno); fclose (f); return -1; }
-              slot = g_n_subsys++;
-            }
+          int slot = 0;
+          while (slot < g_n_subsys && strcmp (g_subsys[slot].name, name))
+            slot++;
+          if (slot < g_n_subsys)
+            continue;                /* the first one counts */
+          if (g_n_subsys >= BSSHD_MAX_SUBSYS)
+            { builtin_error ("run: config %s:%d: too many Subsystem lines", path, lineno); fclose (f); return -1; }
+          g_n_subsys++;
           snprintf (g_subsys[slot].name, sizeof g_subsys[slot].name, "%s", name);
           snprintf (g_subsys[slot].command, sizeof g_subsys[slot].command, "%s", cmd);
           g_subsys[slot].internal_sftp = bsshd_command_is_internal_sftp (cmd);
@@ -4163,6 +4273,7 @@ bsshd_apply_config (const char *path, const char **addr, const char **port,
       char *end = value;
       while (*end && *end != ' ' && *end != '\t')
         end++;
+      char *more = *end ? bsshd_trim (end + 1) : end;
       *end = '\0';
       if (!*value)
         { builtin_error ("run: config %s:%d: missing value for %s", path, lineno, keyw); fclose (f); return -1; }
@@ -4173,6 +4284,15 @@ bsshd_apply_config (const char *path, const char **addr, const char **port,
           && strcasecmp (keyw, "PermitRootLogin") && strcasecmp (keyw, "AllowTcpForwarding")
           && strcasecmp (keyw, "AllowAgentForwarding") && strcasecmp (keyw, "PermitTTY"))
         { builtin_error ("run: config %s:%d: %s not allowed in a Match block (only PermitRootLogin/AllowTcpForwarding/AllowAgentForwarding/PermitTTY)", path, lineno, keyw); fclose (f); return -1; }
+
+      unsigned *seen = cur_match >= 0 ? &g_match[cur_match].seen : &g_config_seen;
+      size_t which = 0, singles = sizeof bsshd_single / sizeof *bsshd_single;
+      while (which < singles && strcasecmp (keyw, bsshd_single[which])) which++;
+      if (which < singles)
+        {
+          if (*seen & 1u << which) continue;
+          *seen |= 1u << which;
+        }
 
       if (!strcasecmp (keyw, "ListenAddress"))
         *addr = strdup (value);
@@ -4314,32 +4434,72 @@ bsshd_apply_config (const char *path, const char **addr, const char **port,
           /* Include glob — recurse (depth-capped), relative to the parent dir for
              non-absolute patterns. Threads the same out-params + shared globals;
              an included file is parsed at its own top level. */
-          if (depth < BSSHD_INCLUDE_MAX_DEPTH)
-            {
-              char dbuf[768]; snprintf (dbuf, sizeof dbuf, "%s", path);
-              char *d = strrchr (dbuf, '/'); if (d) *d = '\0'; else snprintf (dbuf, sizeof dbuf, ".");
-              char pat[1024];
-              if (value[0] == '/') snprintf (pat, sizeof pat, "%s", value);
-              else snprintf (pat, sizeof pat, "%s/%s", dbuf, value);
-              glob_t g;
-              if (glob (pat, GLOB_NOSORT, NULL, &g) == 0)
-                for (size_t i = 0; i < g.gl_pathc; i++)
-                  if (bsshd_apply_config (g.gl_pathv[i], addr, port, key, key_explicit,
-                                          auth_methods, allow_forwarding, allow_agent_forwarding,
-                                          depth + 1) < 0)
-                    { globfree (&g); fclose (f); return -1; }
-              globfree (&g);
-            }
+          if (*more)
+            { builtin_error ("run: config %s:%d: one file or pattern to an Include line", path, lineno); fclose (f); return -1; }
+          if (depth >= BSSHD_INCLUDE_MAX_DEPTH)
+            { builtin_error ("run: config %s:%d: Include goes too deep", path, lineno); fclose (f); return -1; }
+          char dbuf[768]; snprintf (dbuf, sizeof dbuf, "%s", path);
+          char *d = strrchr (dbuf, '/'); if (d) *d = '\0'; else snprintf (dbuf, sizeof dbuf, ".");
+          char pat[2048];
+          if (value[0] == '/') snprintf (pat, sizeof pat, "%s", value);
+          else snprintf (pat, sizeof pat, "%s/%s", dbuf, value);
+          glob_t g;
+          /* In the order of their names, since the first value counts. */
+          int got = glob (pat, 0, NULL, &g);
+          if (got != 0 && got != GLOB_NOMATCH)
+            { builtin_error ("run: config %s:%d: Include %s cannot be read", path, lineno, value); globfree (&g); fclose (f); return -1; }
+          for (size_t i = 0; got == 0 && i < g.gl_pathc; i++)
+            if (bsshd_apply_config (g.gl_pathv[i], addr, port, key, key_explicit,
+                                    auth_methods, allow_forwarding, allow_agent_forwarding,
+                                    depth + 1) < 0)
+              { globfree (&g); fclose (f); return -1; }
+          globfree (&g);
         }
       else
         { builtin_error ("run: config %s:%d: unsupported directive: %s", path, lineno, keyw); fclose (f); return -1; }
     }
   fclose (f);
-  if ((*auth_methods & (BSSHD_AUTH_PUBLICKEY | BSSHD_AUTH_PASSWORD)) == 0)
+  if (depth == 0
+      && (*auth_methods & (BSSHD_AUTH_PUBLICKEY | BSSHD_AUTH_PASSWORD)) == 0)
     {
       builtin_error ("run: config %s: at least one auth method must remain enabled", path);
       return -1;
     }
+  return 0;
+}
+
+/* What a config file sets besides its caller's variables: kept before a
+   reload, and put back when that fails, or restrictions of a Match block
+   behind the bad line would be gone. */
+static int
+bsshd_config_keep (int restore)
+{
+  static const struct { void *at; size_t size; } part[] = {
+#define PART(x) { &x, sizeof x }
+    PART (g_match), PART (g_n_match), PART (g_subsys), PART (g_n_subsys),
+    PART (g_gateway_ports), PART (g_acceptenv), PART (g_n_acceptenv),
+    PART (g_hostkeys), PART (g_n_hostkeys), PART (g_ssh_ciphers),
+    PART (g_ssh_macs), PART (g_ssh_kex), PART (g_ssh_rekey_data),
+    PART (g_permit_root), PART (g_permit_tty), PART (g_max_auth_tries),
+    PART (g_login_grace_s), PART (g_banner_path)
+#undef PART
+  };
+  static char *kept, *keys;
+  size_t total = 0, at = 0;
+  for (size_t i = 0; i < sizeof part / sizeof *part; i++)
+    total += part[i].size;
+  if (!restore)
+    {
+      const char *now = getenv ("BASHSSHD_AUTHORIZED_KEYS");
+      free (keys);
+      keys = now ? strdup (now) : NULL;
+      if ((now && !keys) || (!kept && !(kept = malloc (total)))) return -1;
+    }
+  for (size_t i = 0; i < sizeof part / sizeof *part; at += part[i++].size)
+    if (restore) memcpy (part[i].at, kept + at, part[i].size);
+    else memcpy (kept + at, part[i].at, part[i].size);
+  if (restore && keys) setenv ("BASHSSHD_AUTHORIZED_KEYS", keys, 1);
+  else if (restore) unsetenv ("BASHSSHD_AUTHORIZED_KEYS");
   return 0;
 }
 
@@ -4366,11 +4526,18 @@ bsshd_reload_config_if_requested (const char *config_path,
   int new_auth_methods = auth_methods ? *auth_methods : 0;
   int new_allow_forwarding = allow_forwarding ? *allow_forwarding : 0;
   int new_allow_agent_forwarding = allow_agent_forwarding ? *allow_agent_forwarding : 0;
+  if (bsshd_config_keep (0) < 0)
+    {
+      fprintf (stderr, "sshd: reload of %s failed; keeping existing settings\n",
+               config_path);
+      return;
+    }
   if (bsshd_apply_config (config_path, &new_addr, &new_port, &new_key,
                           &new_key_explicit, &new_auth_methods,
                           &new_allow_forwarding,
                           &new_allow_agent_forwarding, 0) < 0)
     {
+      bsshd_config_keep (1);
       fprintf (stderr, "sshd: reload of %s failed; keeping existing settings\n",
                config_path);
       return;

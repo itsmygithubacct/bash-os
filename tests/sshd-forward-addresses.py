@@ -86,7 +86,7 @@ def until(condition):
 
 
 with tempfile.TemporaryDirectory(prefix='sshd-forward-',
-                                 dir=folder if folder.is_dir() else None) as name:
+                                 dir=folder if folder.is_dir() else account.pw_dir) as name:
     tmp = Path(name)
     tmp.chmod(0o700)
     for key in ('id', 'host'):
@@ -113,7 +113,7 @@ with tempfile.TemporaryDirectory(prefix='sshd-forward-',
                 ('GatewayPorts yes', 3), ('AllowTcpForwarding local', 0),
                 ('AllowTcpForwarding remote', 1))
     for line, column in settings:
-        (tmp/'config').write_text(f'AllowTcpForwarding yes\n{line}\n')
+        (tmp/'config').write_text(f'{line}\nAllowTcpForwarding yes\n')
         server = subprocess.Popen(
             [str(binary), '--noprofile', '--norc', '-c',
              'sshd run --encrypted -a 127.0.0.1 -p 2222 -k "$1" -F "$2"', '_',
