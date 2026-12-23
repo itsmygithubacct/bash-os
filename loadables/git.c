@@ -16217,8 +16217,19 @@ git_fsck_check_links (struct git_fsck *f, struct git_fsck_object *o)
     enum bgit_type type = BGIT_UNKNOWN;
     unsigned char *data = NULL;
     size_t len = 0;
+    if (bgit_odb_read (&f->ctx->odb, o->sha, &type, &data, &len) < 0) {
+        /* Nobody asked whether a file can be read. A commit or a tree that
+           cannot is as good as gone, and so is what its pack does not show. */
+        unsigned char id[20];
+        o->present = bgit_hex_to_sha (o->sha, id) == 0 &&
+                     bgit_odb_type (&f->ctx->odb, id) == BGIT_BLOB;
+        if (!o->present) {
+            fprintf (stderr, "error: Could not read %s\n", o->sha);
+            f->errors |= 1;
+        }
+        return;
+    }
     o->present = 1;
-    if (bgit_odb_read (&f->ctx->odb, o->sha, &type, &data, &len) < 0) return;
     git_fsck_check_content (f, o, type, data, len);
     free (data);
 }

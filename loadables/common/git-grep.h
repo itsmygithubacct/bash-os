@@ -39,7 +39,7 @@ static int
 git_grep_plain (unsigned char c, int ignore_case)
 {
     if (c >= 0x80) return !ignore_case;
-    if (isalpha (c)) return !ignore_case || !strchr ("kKsS", c);
+    if (isalpha (c)) return !ignore_case || !strchr ("iIkKsS", c);
     return c && (isdigit (c) || strchr (" \t_-/:;,=<>@%&~#!'`\"", c));
 }
 
@@ -91,7 +91,13 @@ git_grep_find_needle (struct git_grep_pattern *pattern, const char *text, int ex
         else if (special && kind == ')') { run = 0; if (depth) depth--; else sure = 0; }
         else if (special || kind == '*') {
             /* The character before may be missing, all but for a plus. */
-            if (run && kind != '+') {
+            /* More of them may follow it, as in a+? or a+*. */
+            const char *then = c + 1;
+            if (kind == '+') {
+                if (*then == '\\' && !extended) then++;
+                else if (extended ? 0 : *then != '*') then = "";
+            }
+            if (run && (kind != '+' || (*then && strchr ("*+?{", *then)))) {
                 do run--; while (run && ((unsigned char) held[run] & 0xc0) == 0x80);
             }
             END_OF_RUN ();

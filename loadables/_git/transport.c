@@ -45,6 +45,7 @@ enum {
     BGIT_REACH_LEFT_OUT = 1,     /* the far end has it */
     BGIT_REACH_WANTED = 2,       /* a root leads to it */
     BGIT_REACH_TAKEN = 4,        /* a commit whose parents have been followed */
+    BGIT_REACH_ABSENT = 8,       /* wanted, and not here */
 };
 
 /* A commit waiting for its turn, in a heap with the newest on top. */
@@ -198,7 +199,8 @@ bgit_reach_commit (struct bgit_reach *walk, const unsigned char id[20],
             !bgit_reach_true_commit (walk->odb, hex))
             facts = NULL;
         if (!facts) {
-            *marks = BGIT_REACH_LEFT_OUT | BGIT_REACH_TAKEN;
+            *marks = BGIT_REACH_LEFT_OUT | BGIT_REACH_TAKEN |
+                     (mark == BGIT_REACH_WANTED ? BGIT_REACH_ABSENT : 0);
             return mark == BGIT_REACH_WANTED
                    ? bgit_reach_missing (walk, id, "commit object") : 0;
         }
@@ -495,7 +497,10 @@ bgit_commits_left_out (bgit_odb *odb, const char *const *roots, size_t n_roots,
     int rc = bgit_reach_history (walk, roots, n_roots, stop, n_stop, &taken,
                                  &n_taken);
     for (size_t i = 0; !rc && i < walk->commits.n; i++)
-        if ((walk->commits.marks[i] & BGIT_REACH_LEFT_OUT) &&
+        /* A wanted one that is not here was not left out: whoever walks on to it
+           has to say so. */
+        if ((walk->commits.marks[i] & (BGIT_REACH_LEFT_OUT | BGIT_REACH_ABSENT)) ==
+                BGIT_REACH_LEFT_OUT &&
             bgit_idset_add (out, walk->commits.ids[i], NULL) < 0)
             rc = -1;
     free (taken);
