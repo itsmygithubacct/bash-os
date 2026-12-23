@@ -83,7 +83,7 @@
       "expected_status": 0,
       "group": "shell",
       "helpers_sha256": {
-        "helpers/migration-lsof-other-uid-r2.py": "7675bc7e1dafba7052a9d3d0c15746b586c241cb9c4f0a587d21678f14d02e9e"
+        "helpers/migration-lsof-other-uid-r2.py": "4afa70ba03a50893a4741b715beefd558bd3d88d30e58d37a24b31ae12f2610c"
       },
       "id": "migration-lsof-other-uid-exclusion-r2",
       "kind": "contract",

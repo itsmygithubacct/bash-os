@@ -77,7 +77,11 @@
       "purpose": "Check one connection with --once: streaming of standard input, output and error, remote exit status, and session recording.",
       "replacement_cases": [
         {
-          "group": "network",
+          "group": "shell",
+          "id": "migration-sshd-encrypted-exec"
+        },
+        {
+          "group": "shell",
           "id": "migration-sshd-native-once-frame"
         },
         {
