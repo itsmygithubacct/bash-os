@@ -30113,6 +30113,10 @@ git_rebase_in_progress (git_context *ctx)
            lstat (path, &st) == 0 && S_ISDIR (st.st_mode);
 }
 
+/* Set when the changes that were put aside for a rebase are back, or in the list
+   of stashes: the file that names them goes with the rest of the state. */
+static int git_autostash_over;
+
 static void
 git_rebase_clear (git_context *ctx)
 {
@@ -30128,16 +30132,14 @@ git_rebase_clear (git_context *ctx)
     struct stat st;
     /* Half of a state is of no use to anybody: all of it goes at once, unless
        changes that were put aside are still to come back. */
-    if (git_rebase_path (ctx, "autostash", path, sizeof path) == 0 && lstat (path, &st) < 0 &&
+    if (git_rebase_path (ctx, "autostash", path, sizeof path) == 0 &&
+        (git_autostash_over || lstat (path, &st) < 0) &&
         git_state_file (ctx, "rebase-merge.over", old, sizeof old) == 0 &&
         git_rebase_path (ctx, "", path, sizeof path) == 0 && lstat (path, &st) == 0) {
-        char inner[4200];
         for (int again = 0; again < 2; again++) {
             if (again && rename (path, old) < 0) break;
-            for (int i = 0; names[i]; i++)
-                if (snprintf (inner, sizeof inner, "%s/%s", old, names[i]) < (int) sizeof inner)
-                    unlink (inner);
-            rmdir (old);
+            /* With what another git wrote there. */
+            if (lstat (old, &st) == 0) git_remove_path (old);
         }
     }
     for (int i = 0; names[i]; i++)
@@ -31661,7 +31663,9 @@ git_rebase_finish (git_context *ctx, struct git_state *state,
         git_run_hook (ctx, "post-rewrite", kind, NULL, 0, rewritten);
         free (rewritten);
     }
-    git_autostash_end (ctx, GIT_REBASE_AUTOSTASH, 1);
+    /* Named until all of the state goes: without it --abort would reset the files
+       that now hold the changes again. */
+    git_autostash_end (ctx, GIT_REBASE_AUTOSTASH, 2);
     if (!quiet) {
         fflush (stdout);
         fprintf (stderr, "Successfully rebased and updated %s.\n", head_name);
@@ -32527,6 +32531,11 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             git_autostash_end (ctx, GIT_REBASE_AUTOSTASH, 1);
             return git_fatal ("could not write the state of the rebase");
         }
+        /* What fails from here on keeps the state, or clears it itself. */
+        static const char half_way[] =
+            "hint: The files may be half way between the two commits. To bring them back,\n"
+            "hint: run \"git rebase --abort\".\n";
+        git_rebase_waits = 0;
         int moved = git_move_to (ctx, &state, tree, "checkout");
         if (moved) {
             git_state_release (&state);
@@ -32538,9 +32547,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             }
             fprintf (stderr, "error: could not detach HEAD\n");
             /* Some files may be written: --abort puts them back. */
-            if (moved < 0)
-                fprintf (stderr, "hint: The files may be half way between the two commits. To bring "
-                                 "them back,\nhint: run \"git rebase --abort\".\n");
+            if (moved < 0) fputs (half_way, stderr);
             return 1;
         }
         char start_message[1200];
@@ -32550,6 +32557,8 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         if (git_index_store (ctx, state.index, state.n_index) < 0 ||
             git_head_detach (ctx, &state, start_at, start_message) < 0) {
             git_state_release (&state);
+            fflush (stdout);
+            fputs (half_way, stderr);
             return GIT_EXIT_FATAL;
         }
         git_post_checkout (ctx, state.have_head ? state.head : NULL, start_at, 1);
@@ -32602,7 +32611,6 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             git_fatal ("could not write the state of the rebase");
             goto unwritten;
         }
-        git_rebase_waits = 0;
         if (unsound) {
             git_state_release (&state);
             return 1;
