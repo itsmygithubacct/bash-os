@@ -1427,11 +1427,19 @@ static int run_local_stream (const char *cmd, const bsshd_target_user *target,
 
   char pending[65536];
   size_t pending_len = 0, pending_at = 0;
-  int in_open = 1, client_done = 0;
+  int in_open = 1, client_done = 0, ended = 0, lost = 0, st = 0;
   int done[2] = { 0, 0 };                     /* stdout, then stderr */
-  while (!done[0] || !done[1])
+  for (;;)
     {
       int moved = 0;
+      /* A command that has closed all its output may still read, as in
+         `exec cat > FILE 2>&1': it gets its input until it has ended. */
+      if (done[0] && done[1])
+        {
+          pid_t w = in_open ? waitpid (pid, &st, WNOHANG) : 0;
+          if (w == pid) ended = 1;
+          if (!in_open || ended || (w < 0 && errno != EINTR)) break;
+        }
       /* A command may use the connection's own forwards (ssh -R with a
          command that connects to the forwarded port), so they keep moving. */
       bsshd_fwd_service (ssh_channel_get_session (ch), 0);
@@ -1489,10 +1497,19 @@ static int run_local_stream (const char *cmd, const bsshd_target_user *target,
         { done[1] ? -1 : ep[0], POLLIN, 0 },
         { pending_len ? -1
           : ssh_get_fd (ssh_channel_get_session (ch)), POLLIN, 0 },
-        { in_open && pending_len ? ip[1] : -1, POLLOUT, 0 }
+        { in_open && (pending_len || (done[0] && done[1])) ? ip[1] : -1,
+          pending_len ? POLLOUT : 0, 0 }
       };
-      int ready = poll (fds, 4, moved ? 0 : g_n_rfwd || g_n_relay ? 10 : 1000);
+      int ready = poll (fds, 4, moved ? 0 : g_n_rfwd || g_n_relay ? 10
+                                          : done[0] && done[1] ? 100 : 1000);
       if (ready < 0 && errno != EINTR) break;
+      /* Here nobody is left to read, which ends it as well. */
+      if (ready > 0 && !pending_len && fds[3].revents & POLLERR)
+        {
+          close (ip[1]);
+          in_open = 0;
+          bashos_channel_send_eow (ch);
+        }
       for (int is_err = 0; ready > 0 && is_err < 2; is_err++)
         {
           static char buf[65536];
@@ -1501,19 +1518,19 @@ static int run_local_stream (const char *cmd, const bsshd_target_user *target,
           if (r > 0)
             {
               if (bsshd_channel_write_all (ch, buf, (size_t) r, is_err) < 0)
-                { done[0] = done[1] = 1; break; }
+                { lost = 1; break; }
             }
           else if (r == 0 || (errno != EINTR && errno != EAGAIN))
             done[is_err] = 1;
         }
+      if (lost) break;
     }
   if (op[0] >= 0) close (op[0]);
   close (ep[0]);
   if (in_open) close (ip[1]);
   sigaction (SIGPIPE, &before, NULL);
-  int st = 0;
-  pid_t w;
-  while ((w = waitpid (pid, &st, 0)) < 0 && errno == EINTR) ;
+  pid_t w = ended ? pid : -1;
+  while (!ended && (w = waitpid (pid, &st, 0)) < 0 && errno == EINTR) ;
   bsshd_child_guard_parent_end (&guard);
   if (w == pid && WIFEXITED (st)) return WEXITSTATUS (st);
   if (w == pid && WIFSIGNALED (st)) return BSSHD_BY_SIGNAL + WTERMSIG (st);

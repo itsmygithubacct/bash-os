@@ -1689,6 +1689,25 @@
       "expected_status": 0,
       "stdout": "== merge side\nrc 1\nours: top of theirs .. end of ours\ntheirs: top of theirs .. end of ours\n100644 624b469cb073d1245cfe818f6622ed2fa7b74606 1\tf\n100644 7e0cb5773c3c24a569e559135a08889ca2ef5577 2\tours\n100644 7e0cb5773c3c24a569e559135a08889ca2ef5577 3\ttheirs\n f      | Unmerged\n ours   | Unmerged\n theirs | Unmerged\n 0 files changed\n== cherry-pick side\nrc 1\nours: top of theirs .. end of ours\ntheirs: top of theirs .. end of ours\n100644 624b469cb073d1245cfe818f6622ed2fa7b74606 1\tf\n100644 7e0cb5773c3c24a569e559135a08889ca2ef5577 2\tours\n100644 7e0cb5773c3c24a569e559135a08889ca2ef5577 3\ttheirs\n f      | Unmerged\n ours   | Unmerged\n theirs | Unmerged\n 0 files changed\n== rebase side\nrc 1\nours: top of theirs .. end of ours\ntheirs: top of theirs .. end of ours\n100644 624b469cb073d1245cfe818f6622ed2fa7b74606 1\tf\n100644 7e0cb5773c3c24a569e559135a08889ca2ef5577 3\tours\n100644 7e0cb5773c3c24a569e559135a08889ca2ef5577 2\ttheirs\n f      | Unmerged\n ours   | Unmerged\n theirs | Unmerged\n 0 files changed\n",
       "stderr": "empty"
+    },
+    {
+      "id": "git-both-sides-rename",
+      "kind": "contract",
+      "purpose": "A file that both sides renamed, each to a name of its own, holds the changes of both under either name, and edits that are not committed stay.",
+      "requires": [
+        "git",
+        "seq",
+        "sed",
+        "grep",
+        "cut",
+        "rm",
+        "tail"
+      ],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b.invalid GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b.invalid\ngit init -q -b main r; cd r\nseq 1 30 > base; git add base; git commit -qm 1; git branch side\ngit mv base ours; sed -i 's/^3$/3 OURS/' ours; git commit -qam ours\ngit checkout -q side; git mv base theirs; sed -i 's/^25$/25 THEIRS/' theirs; git commit -qam theirs\ngit checkout -q main\nfor how in 'merge side' 'cherry-pick side'; do\nr=0; git $how > ../out 2>&1 || r=$?\necho \"$how: $r\"; grep CONFLICT ../out | cut -d: -f1\ngrep -n 'OURS\\|THEIRS' ours theirs\ngit add ours; git rm -q --cached base theirs; git show :ours | grep -c 'OURS\\|THEIRS'\ngit reset -q --hard; rm -f theirs\ndone\necho mine >> ours; r=0; git merge side > ../out 2>&1 || r=$?; [ $r != 0 ] && echo refused; tail -n 1 ours\n",
+      "stdout": "merge side: 1\nCONFLICT (rename/rename)\nours:3:3 OURS\nours:25:25 THEIRS\ntheirs:3:3 OURS\ntheirs:25:25 THEIRS\n2\ncherry-pick side: 1\nCONFLICT (rename/rename)\nours:3:3 OURS\nours:25:25 THEIRS\ntheirs:3:3 OURS\ntheirs:25:25 THEIRS\n2\nrefused\nmine\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

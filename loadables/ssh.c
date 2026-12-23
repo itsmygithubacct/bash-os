@@ -27,6 +27,7 @@
 #include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/select.h>
+#include <poll.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <netdb.h>
@@ -1216,6 +1217,11 @@ static int run_libssh_exec (const ssh_handle *h, const char *cmd,
   return rc;
 }
 
+/* Two calls of our own in _libssh/channels.c: handle what has arrived, also
+   after the last data; and has the far end said that it reads no more? */
+extern int bashos_channel_service (ssh_channel);
+extern int bashos_channel_is_eow (ssh_channel);
+
 /* One command with this process's own input and output on it: what arrives
    on stdin goes over as it arrives, what comes back is written out at once,
    and neither side is held in memory. A protocol between two programs needs
@@ -1352,7 +1358,23 @@ static int run_libssh_stream (const ssh_handle *h, const char *cmd)
             }
         }
       if (failed) break;
-      if (done[0] && done[1]) break;          /* the far end has said it all */
+      /* The far end has said it all. It may still read, as `exec cat > FILE
+         2>&1' does, up to the end of the channel; what comes until then is
+         no longer looked at by the calls above. */
+      if (done[0] && done[1])
+        {
+          if (!sending || bashos_channel_service (channel) < 0 ||
+              !ssh_channel_is_open (channel))
+            break;
+          if (bashos_channel_is_eow (channel))
+            sending = 0;
+          struct pollfd fds[2] = {
+            { STDIN_FILENO, POLLIN, 0 },
+            { ssh_get_fd (slot->session), POLLIN, 0 }
+          };
+          if (!moved)
+            poll (fds, 2, 100);
+        }
       if (!moved && !ssh_channel_is_open (channel)) break;
     }
 

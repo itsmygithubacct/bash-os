@@ -25,6 +25,9 @@ flags=(-O1 -g -fPIC -fno-omit-frame-pointer -fsanitize=address,undefined
        -fno-sanitize-recover=all -DHAVE_CONFIG_H
        -I"$d/helpers/builtins" -I"$BT" -I"$BT/include" -I"$BT/builtins"
        -I"$BT/examples/loadables" -Iloadables/common)
+"$CC" -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Iloadables/_sha1dc \
+  tests/sha1-any-address.c loadables/_sha1dc/sha1.c loadables/_sha1dc/ubc_check.c -o "$d/sha1-any-address"
+"$d/sha1-any-address"
 i=0
 for source in "$d/helpers/builtins/"*.c loadables/index.c loadables/git.c loadables/obj.c; do
   obj=$(printf '%03d-%s.o' "$i" "$(basename "${source%.c}")")
