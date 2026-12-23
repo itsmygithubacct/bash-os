@@ -16,6 +16,11 @@ All notable changes to bash-os are recorded here. Versions follow
 ### Fixes
 
 - `git clone`, `fetch`, `pull`, `push` and `ls-remote` take `file://` addresses.
+- `git rm` and `git mv` take submodules, and folders that hold some: `.gitmodules` and the paths between the folder and its git
+  directory follow, also for submodules within them. A git directory still in the folder is moved to `.git/modules` before `rm`
+  takes the folder away, so that its commits stay. A submodule with other work in it is not removed without `-f`.
+- `git submodule update` passes over submodules that are not initialized; it ended with 128 at the first of them. Submodules of a
+  submodule find their git directory.
 - `git clone --bare NAME` makes `NAME.git`.
 
 ## 0.1.8 — 2026-12-23

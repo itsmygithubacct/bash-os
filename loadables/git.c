@@ -19972,6 +19972,27 @@ git_rm_refuse (const struct git_state *state, const char *marks, char mark,
     return 1;
 }
 
+struct git_submodule {
+    char name[4096];
+    char path[4096];
+    char url[4096];      /* as .gitmodules writes it, which may be relative */
+    char sha[41];        /* the commit the index records */
+    int named;           /* .gitmodules has a section for it */
+};
+
+static int git_remove_path (const char *full);
+static int git_submodules (git_context *ctx, struct git_state *state,
+                           struct git_submodule **out, size_t *n_out);
+static int git_gitmodules_settled (git_context *ctx, struct git_state *state);
+static int git_gitmodules_unmerged (const struct git_state *state);
+static int git_gitmodules_change (git_context *ctx, const struct git_submodule *subs, size_t n,
+                                  const char *path, const char *to);
+static int git_gitmodules_stage (git_context *ctx, struct git_state *state);
+static int git_submodule_absorb (git_context *ctx, const struct git_submodule *subs, size_t n,
+                                 const char *path);
+static int git_submodule_in_use (const char *full, const bgit_index_entry *entry);
+static int git_submodule_delete (git_context *ctx, const char *path);
+
 static int
 git_cmd_rm (git_context *ctx, WORD_LIST *args)
 {
@@ -20005,7 +20026,9 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
 
     /* Nothing goes until all of it may: every name has to stand for
        something, and a directory needs -r. */
-    int status = 0, removed = 0;
+    int status = 0, removed = 0, links = 0, rewritten = 0;
+    struct git_submodule *subs = NULL;
+    size_t n_subs = 0;
     char *marks = calloc (state.n_index + 1, 1);
     if (!marks) { git_state_release (&state); return GIT_EXIT_FATAL; }
     for (int i = 0; i < n_paths && !status; i++) {
@@ -20023,6 +20046,21 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
             status = git_fatal ("not removing '%s' recursively without -r",
                                 given[i]);
     }
+    for (size_t j = 0; j < state.n_index && !status; j++)
+        links += marks[j] && state.index[j].mode == 0160000;
+    if (links && !git_gitmodules_settled (ctx, &state))
+        status = git_fatal ("please stage your changes to .gitmodules or stash "
+                            "them to proceed");
+    if (links && !cached && !status) {
+        if (git_gitmodules_unmerged (&state))
+            status = git_fatal ("Cannot change unmerged .gitmodules, resolve merge "
+                                "conflicts first");
+        else if (git_submodules (ctx, &state, &subs, &n_subs) < 0)
+            status = GIT_EXIT_FATAL;
+        for (size_t j = 0; j < state.n_index && !status && !dry_run; j++)
+            if (marks[j] && state.index[j].mode == 0160000)
+                status = git_submodule_absorb (ctx, subs, n_subs, state.index[j].path);
+    }
 
     /* Work that is written down nowhere else stays without -f. */
     if (!status && !force) {
@@ -20035,15 +20073,21 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
             const bgit_index_entry *entry = &state.index[i];
             char full[4096];
             struct stat st;
-            int stage = (entry->flags >> 12) & 3;
-            /* A path in conflict has nothing settled to lose. */
-            if (!marks[i] || stage || entry->mode == 0160000) continue;
+            int stage = (entry->flags >> 12) & 3, link = entry->mode == 0160000;
+            /* A path in conflict has nothing settled to lose, but the folder
+               of a submodule does. */
+            if (!marks[i] || (stage && !(link && stage == 2))) continue;
             snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, entry->path);
-            if (lstat (full, &st) < 0 || S_ISDIR (st.st_mode)) continue;
+            if (lstat (full, &st) < 0 || (S_ISDIR (st.st_mode) && !link)) continue;
             /* Also a file git is told to do without is looked at before it goes. */
             bgit_index_entry seen = *entry;
             seen.flags2 &= ~0x4000;
-            int local = !bgit_worktree_matches (&ctx->odb, full, &seen, &st);
+            int local = link ? git_submodule_in_use (full, entry)
+                             : !bgit_worktree_matches (&ctx->odb, full, &seen, &st);
+            if (stage) {
+                if (local && !cached) marks[i] = 'l';
+                continue;
+            }
             bgit_index_entry *was = git_index_lookup (old, n_old, entry->path);
             int staged = !was || was->mode != entry->mode ||
                          memcmp (was->sha, entry->sha, sizeof was->sha);
@@ -20076,16 +20120,29 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
     size_t kept = 0;
     for (size_t i = 0; i < state.n_index && !status; i++) {
         bgit_index_entry entry = state.index[i];
-        if (marks[i] && !quiet) printf ("rm '%s'\n", entry.path);
+        /* A path in conflict has up to three entries and is one file. */
+        int again = i + 1 < state.n_index && !strcmp (state.index[i + 1].path, entry.path);
+        if (marks[i] && !quiet && !again) printf ("rm '%s'\n", entry.path);
         if (!marks[i] || dry_run) { state.index[kept++] = entry; continue; }
-        if (!cached) git_stash_sweep (ctx, entry.path);
+        if (!cached && entry.mode == 0160000 && !again) {
+            if (git_submodule_delete (ctx, entry.path) < 0) {
+                /* It stays in the index, and so does all that comes after. */
+                status = git_fatal ("could not remove '%s'", entry.path);
+                memmove (state.index + kept, state.index + i,
+                         (state.n_index - i) * sizeof *state.index);
+                kept += state.n_index - i;
+                break;
+            }
+            rewritten |= git_gitmodules_change (ctx, subs, n_subs, entry.path, NULL);
+        } else if (!cached) git_stash_sweep (ctx, entry.path);
         free (entry.path);
         removed = 1;
     }
-    if (!status) state.n_index = kept;
+    if (!status || removed) state.n_index = kept;
     free (marks);
-    if (!status && removed &&
-        git_index_store (ctx, state.index, state.n_index) < 0)
+    free (subs);
+    if (rewritten && git_gitmodules_stage (ctx, &state) != 0) status = GIT_EXIT_FATAL;
+    if (removed && git_index_store (ctx, state.index, state.n_index) < 0)
         status = GIT_EXIT_FATAL;
     git_state_release (&state);
     return status;
@@ -30778,13 +30835,6 @@ git_merge_to_tree (git_context *ctx, const char *ours, const char *theirs,
 
 /* ---- submodules --------------------------------------------------------- */
 
-struct git_submodule {
-    char name[4096];
-    char path[4096];
-    char url[4096];      /* as .gitmodules writes it, which may be relative */
-    char sha[41];        /* the commit the index records */
-};
-
 /* The name of a submodule is a folder below .git/modules, and .gitmodules
    comes with the repository: a name must not lead out of there. */
 static int
@@ -30910,6 +30960,7 @@ git_submodules (git_context *ctx, struct git_state *state,
             }
             if (!git_submodule_value_ok (key, modules.entries[k].value)) continue;
             strcpy (sub->name, given);
+            sub->named = 1;
         }
         char key[4400];
         snprintf (key, sizeof key, "submodule.%s.url", sub->name);
@@ -31427,12 +31478,14 @@ git_submodule_init (git_context *ctx, struct git_state *state, int quiet,
     return status;
 }
 
+#include "git-submodule-move.h"
+
 /* Put the submodule's git directory where git keeps it — .git/modules/<name>
    under the superproject — and leave a .git file pointing at it. */
 static int
 git_submodule_relocate (git_context *ctx, const struct git_submodule *sub)
 {
-    char from[4096], to[4096], link[4096], target[4096];
+    char from[4096], to[4096];
     if (snprintf (from, sizeof from, "%s/%s/.git", ctx->repo.work_tree, sub->path) >=
             (int) sizeof from ||
         snprintf (to, sizeof to, "%s/modules/%s", ctx->repo.common_dir, sub->name) >=
@@ -31473,30 +31526,8 @@ git_submodule_link (git_context *ctx, const struct git_submodule *sub)
         }
         mkdir (made, 0777);
     }
-    /* Back to the superproject's root from the submodule, then down. */
-    struct git_text target = { NULL, 0, 0 };
-    git_text_put (&target, "gitdir: ../");
-    for (const char *p = sub->path; *p; p++) if (*p == '/') git_text_put (&target, "../");
-    const char *git_dir_name = strrchr (ctx->repo.common_dir, '/');
-    git_text_printf (&target, "%s/modules/%s\n", git_dir_name ? git_dir_name + 1 : ".git",
-                     sub->name);
-    FILE *out = fopen (link, "w");
-    int put = out && fputs (target.s, out) >= 0;
-    if (out && fclose (out)) put = 0;
-    free (target.s);
-    if (!put) return -1;
-    /* And the other half of the pairing: where its working tree is, which is a
-       step further off for each folder in the name. */
-    struct git_text worktree = { NULL, 0, 0 };
-    git_text_put (&worktree, "../../");
-    for (const char *p = sub->name; *p; p++)
-        if (*p == '/' && p[1] && p[1] != '/') git_text_put (&worktree, "../");
-    git_text_printf (&worktree, "../%s", sub->path);
-    char config_path[4200];
-    snprintf (config_path, sizeof config_path, "%s/config", to);
-    int rc = bgit_config_set_file (config_path, "core.worktree", worktree.s, 0);
-    free (worktree.s);
-    return rc;
+    link[strlen (link) - 5] = '\0';
+    return git_submodule_pair (link, to, sub->name);
 }
 
 static int
@@ -31533,10 +31564,14 @@ git_submodule_update (git_context *ctx, struct git_state *state, int init,
             url = subs[i].url;
         }
         if (!url) {
-            status = git_fatal ("Submodule path '%s' not initialized\n"
-                                "Maybe you want to use 'update --init'?",
-                                subs[i].path);
-            break;
+            /* One nobody asked for is passed over; one that was named is said. */
+            if (n_paths) {
+                fflush (stdout);
+                fprintf (stderr, "Submodule path '%s' not initialized\n"
+                                 "Maybe you want to use 'update --init'?\n",
+                         subs[i].path);
+            }
+            continue;
         }
         char full[4096], head[41];
         int moved = 0, reattached = 0;
@@ -31860,7 +31895,9 @@ git_cmd_mv (git_context *ctx, WORD_LIST *args)
 
     /* Every move is checked before any is made, so that a mistake in the
        second does not leave the first one done. */
-    int n = n_paths - 1, status = 0, moved = 0;
+    int n = n_paths - 1, status = 0, moved = 0, rewritten = 0;
+    struct git_submodule *subs = NULL;
+    size_t n_subs = 0;
     char (*targets)[4096] = xmalloc ((size_t) n * sizeof *targets);
     char *skipped = xmalloc ((size_t) n), *directory = xmalloc ((size_t) n);
     for (int i = 0; i < n && !status; i++) {
@@ -31895,10 +31932,24 @@ git_cmd_mv (git_context *ctx, WORD_LIST *args)
             wrong = "can not move directory into itself";
         else if (S_ISDIR (st.st_mode)) {
             directory[i] = 1;
-            if (held && held->mode == 0160000)
-                status = git_fatal ("moving a submodule is not supported here: '%s'", source);
-            else if (lstat (other, &st) == 0) wrong = "destination already exists";
-            else if (!below) wrong = "source directory is empty";
+            int link = held && held->mode == 0160000 && !((held->flags >> 12) & 3);
+            if (lstat (other, &st) == 0) wrong = "destination already exists";
+            else if (!below && !link) wrong = "source directory is empty";
+            for (size_t j = at; j < state.n_index && !link && !wrong; j++) {
+                const char *path = state.index[j].path;
+                if (strncmp (path, source, source_len)) break;
+                link = path[source_len] == '/' && state.index[j].mode == 0160000;
+            }
+            if (link && !wrong) {
+                if (!git_gitmodules_settled (ctx, &state))
+                    status = git_fatal ("Please stage your changes to .gitmodules or stash "
+                                        "them to proceed");
+                else if (git_gitmodules_unmerged (&state))
+                    status = git_fatal ("Cannot change unmerged .gitmodules, resolve merge "
+                                        "conflicts first");
+                else if (!subs && git_submodules (ctx, &state, &subs, &n_subs) < 0)
+                    status = GIT_EXIT_FATAL;
+            }
         }
         else if (!held) wrong = "not under version control";
         else if ((held->flags >> 12) & 3) wrong = "conflicted";
@@ -31920,6 +31971,15 @@ git_cmd_mv (git_context *ctx, WORD_LIST *args)
         }
         if (!wrong && !git_apply_path_ok (target))
             status = git_fatal ("invalid path '%s'", target);
+        /* A folder that is a submodule cannot hold files of this repository:
+           the index has room for one of the two. */
+        for (const char *up = strchr (target, '/'); up && !wrong && !status;
+             up = strchr (up + 1, '/')) {
+            char above[4096];
+            snprintf (above, sizeof above, "%.*s", (int) (up - target), target);
+            const bgit_index_entry *over = git_index_lookup (state.index, state.n_index, above);
+            if (over && over->mode == 0160000) wrong = "destination is in a submodule";
+        }
         if (!wrong) continue;
         if (skip) skipped[i] = 1;
         else status = git_fatal ("%s, source=%s, destination=%s", wrong, source, target);
@@ -31940,11 +32000,30 @@ git_cmd_mv (git_context *ctx, WORD_LIST *args)
         if (verbose || dry_run) printf ("Renaming %s to %s\n", source, target);
         snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, source);
         snprintf (other, sizeof other, "%s/%s", ctx->repo.work_tree, target);
+        /* The submodules in there and their git directories find each other by
+           relative paths: note where these are while they can be read. */
+        struct git_moved_repos repos = { NULL, 0 };
+        for (size_t j = 0; j < state.n_index && directory[i] && !dry_run && !status; j++) {
+            const char *path = state.index[j].path;
+            if (state.index[j].mode == 0160000 && !strncmp (path, source, source_len) &&
+                (!path[source_len] || path[source_len] == '/') &&
+                git_moved_find (&repos, full, path + source_len, 0) < 0)
+                status = git_fatal ("the git directory of submodule '%s' cannot be read", path);
+        }
+        if (status) {
+            git_moved_release (&repos);
+            break;
+        }
         if (!dry_run && rename (full, other) < 0) {
+            git_moved_release (&repos);
             if (skip) continue;
             status = git_fatal ("renaming '%s' failed: %s", source, strerror (errno));
             break;
         }
+        if (repos.n && git_moved_pair (&repos, other) < 0)
+            status = git_fatal ("could not point the submodules in '%s' at their git "
+                                "directories", target);
+        git_moved_release (&repos);
         if (!dry_run) {
             moved = 1;
             bgit_index_remove_path (&state.index, &state.n_index, target);
@@ -31957,12 +32036,14 @@ git_cmd_mv (git_context *ctx, WORD_LIST *args)
             size_t size = strlen (target) + strlen (entry->path + source_len) + 1;
             char *kept = xmalloc (size);
             snprintf (kept, size, "%s%s", target, entry->path + source_len);
-            if (directory[i] && (verbose || dry_run))
+            if (directory[i] && entry->path[source_len] && (verbose || dry_run))
                 printf ("Renaming %s to %s\n", entry->path, kept);
             if (dry_run) {
                 free (kept);
                 continue;
             }
+            if (entry->mode == 0160000 && directory[i])
+                rewritten |= git_gitmodules_change (ctx, subs, n_subs, entry->path, kept);
             free (entry->path);
             entry->path = kept;
             entry->flags = (uint16_t) ((entry->flags & ~0xFFF) |
@@ -31970,6 +32051,8 @@ git_cmd_mv (git_context *ctx, WORD_LIST *args)
         }
     }
     /* What was moved is noted, also when a later one failed. */
+    if (rewritten && git_gitmodules_stage (ctx, &state) != 0) status = GIT_EXIT_FATAL;
+    free (subs);
     if (moved) {
         if (state.n_index > 1)
             qsort (state.index, state.n_index, sizeof *state.index, bgit_index_path_cmp);

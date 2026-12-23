@@ -1126,6 +1126,13 @@ and `stash pop` look into its repository: the commit that contains the other is
 taken, and anything else is a conflict with a hint of what to do. Nothing is
 changed in the submodule; `git submodule update` brings it to the new commit.
 
+`rm` and `mv` take a submodule as they take a file, and keep its three parts
+together: the index, its section in `.gitmodules`, and the paths by which the
+folder and its git directory find each other. Both stop when `.gitmodules`
+has changes that are not staged. The git directory stays in `.git/modules`.
+A file is not moved into the folder of a submodule; Git does that and drops
+the submodule from the index.
+
 Reading the files of a submodule runs the filters its settings name, so only
 `status`, `diff`, `describe --dirty`, `commit` and `submodule deinit` do that.
 `reset`, `checkout`, `stash`, `ls-files -m`, `add` and `update-index` look at
