@@ -94,10 +94,16 @@ git am           [-q] [-3 | --3way | --no-3way] [-s] [--empty=(stop|drop|keep)]
                  [<mbox>...]
 git am           --continue | --skip | --abort | --quit | --retry | --allow-empty
                  | --show-current-patch
-git format-patch [--stdout] [-o <dir>] [-<n>] [--numbered | --no-numbered]
-                 [--start-number=<n>] [-v <n>] [--subject-prefix=<prefix>] [--root]
-                 [--no-binary]
-                 [<since> | <range>]
+git format-patch [--stdout | -o <dir> | --output=<file>] [-<n>] [-n | -N] [-k]
+                 [-s] [-v <n>] [--start-number=<n>] [--numbered-files]
+                 [--cover-letter] [--cover-from-description=<mode>]
+                 [--description-file=<file>] [--subject-prefix=<prefix>] [--rfc[=<word>]]
+                 [--to=<who>] [--cc=<who>] [--from[=<who>]] [--add-header=<line>]
+                 [--thread[=<style>]] [--in-reply-to=<id>] [--attach | --inline]
+                 [--base=<commit>] [--signature=<text>] [--signature-file=<file>]
+                 [--suffix=<end>] [--filename-max-length=<n>] [--zero-commit]
+                 [--ignore-if-in-upstream] [--notes[=<ref>]] [--root] [--no-stat]
+                 [<diff option>...] [<since> | <range>...] [--] [<path>...]
 git blame        [-s] [-l] [-c] [-w] [-L (<start>[,<end>] | :<funcname>)] [<rev>]
                  [--] <file>
 git annotate     [-l] [-L <start>[,<end>]] [<rev>] [--] <file>
@@ -724,6 +730,14 @@ thing about the output that is deliberately not the same. Without
 `--stdout` each patch is a file named for its subject, and `-o` says
 where to put them. A merge is passed over: it is neither written nor
 counted.
+
+With `--cover-letter` there is a letter before the others with the names of the
+commits and an overview of all their changes, for you to fill in; it begins with
+the description of the branch where there is one. `--thread` ties the letters
+together, `--from` sends them in your name and keeps the author in the text, and
+`--base` says what they were made for. The `format.*` settings of git are kept
+to. `--interdiff`, `--range-diff`, `--graph` and `-B` are not there, and are
+refused.
 
 `git diff -R` shows a change as it would be to undo — the two sides swap,
 and so do the letters in front of the paths — and `--no-prefix` leaves

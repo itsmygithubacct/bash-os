@@ -16404,8 +16404,9 @@ git_patch_id_text (git_context *ctx, FILE *out, const bgit_diff_entry *entry)
     bgit_xdiff_load (&new_file, new_data, new_len);
     if (old_file.binary || new_file.binary) {
         /* Two binary files are known apart by their ids alone. */
-        fputs (entry->old_sha, out);
-        fputs (entry->new_sha, out);
+        static const char none[] = "0000000000000000000000000000000000000000";
+        fputs (entry->old_sha[0] ? entry->old_sha : none, out);
+        fputs (entry->new_sha[0] ? entry->new_sha : none, out);
         goto done;
     }
     if (entry->status == 'A') {
@@ -21517,207 +21518,6 @@ git_prune_run (git_context *ctx, int dry_run, int verbose, time_t expire,
     return rc;
 }
 
-/* ---- format-patch ------------------------------------------------------ */
-
-/* A subject as a file name: what git keeps of it is letters, digits, dots
-   and underscores, with a single dash for every run of anything else. */
-static void
-git_patch_name (const char *subject, char *out, size_t outsz)
-{
-    size_t at = 0;
-    int gap = 0;
-    for (const char *p = subject; *p && at + 1 < outsz; p++) {
-        unsigned char c = (unsigned char) *p;
-        if ((c < 128 && isalnum (c)) || c == '.' || c == '_') {
-            if (gap && at && at + 1 < outsz) out[at++] = '-';
-            gap = 0;
-            if (at + 1 < outsz) out[at++] = (char) c;
-            while (c == '.' && p[1] == '.') p++;
-        } else
-            gap = 1;
-    }
-    while (at && (out[at - 1] == '.' || out[at - 1] == '-')) at--;
-    out[at] = '\0';
-}
-
-static int
-git_cmd_format_patch (git_context *ctx, WORD_LIST *args)
-{
-    const char *usage = "git format-patch [--stdout] [-o <dir>] [-<n>] "
-                        "[--numbered | --no-numbered] [--start-number=<n>] [-v <n>] "
-                        "[--subject-prefix=<prefix>] [--root] [--no-binary] "
-                        "[<since> | <range>]";
-    int to_stdout = 0, numbered = -1, quiet = 0, root = 0, binary = 1;
-    long start = 1;
-    const char *version = NULL, *prefix = "PATCH", *value;
-    const char *directory = NULL;
-    long limit = -1;
-    const char *revs[8], *excludes[8];
-    int n_revs = 0, n_excludes = 0;
-
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if (!strcmp (w, "--stdout")) to_stdout = 1;
-        else if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) quiet = 1;
-        else if (!strncmp (w, "--encoding=", 11)) git_encoding_wanted = w + 11;
-        else if ((!strcmp (w, "-o") || !strcmp (w, "--output-directory")) &&
-                 p->next)
-            directory = (p = p->next)->word->word;
-        else if (!strncmp (w, "--output-directory=", 19)) directory = w + 19;
-        else if (!strcmp (w, "--numbered") || !strcmp (w, "-n")) numbered = 1;
-        else if (!strcmp (w, "--no-numbered") || !strcmp (w, "-N")) numbered = 0;
-        else if (!strcmp (w, "--root")) root = 1;
-        else if (!strcmp (w, "--binary")) binary = 1;
-        else if (!strcmp (w, "--no-binary")) binary = 0;
-        else if ((value = git_option_value (&p, NULL, "--start-number"))) {
-            if (!git_all_digits (value))
-                return git_usage (usage);
-            start = atol (value);
-        } else if ((value = git_option_value (&p, "-v", "--reroll-count"))) version = value;
-        else if (w[0] == '-' && w[1] == 'v' && w[2]) version = w + 2;
-        else if ((value = git_option_value (&p, NULL, "--subject-prefix"))) prefix = value;
-        else if (w[0] == '-' && git_all_digits (w + 1)) limit = atol (w + 1);
-        else if (w[0] == '-' && w[1]) return git_usage (usage);
-        else if (strstr (w, "..")) {
-            char *range = strdup (w);
-            if (!range) return GIT_EXIT_FATAL;
-            char *dots = strstr (range, "..");
-            *dots = '\0';
-            if (n_excludes >= (int) (sizeof excludes / sizeof *excludes) ||
-                n_revs >= (int) (sizeof revs / sizeof *revs)) {
-                free (range);
-                return git_fatal ("too many revisions");
-            }
-            excludes[n_excludes++] = *range ? range : "HEAD";
-            revs[n_revs++] = dots[2] ? dots + 2 : "HEAD";
-        }
-        else if (n_revs < (int) (sizeof revs / sizeof *revs)) {
-            /* A revision on its own is where to start after, as git reads
-               it here. */
-            if (!root && limit < 0 && n_excludes < (int) (sizeof excludes / sizeof *excludes))
-                excludes[n_excludes++] = w;
-            else revs[n_revs++] = w;
-        }
-        else return git_fatal ("too many revisions");
-    }
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
-    if (!n_revs) revs[n_revs++] = "HEAD";
-
-    char (*walk)[41] = NULL, id[41];
-    size_t n_walk = 0, cap_walk = 0;
-    struct git_walk from = { 0 };
-    int got = git_walk_start (ctx, &from, revs, n_revs, excludes, n_excludes) < 0 ? -1 : 1;
-    while (got > 0 && (limit < 0 || (long) n_walk < limit)) {
-        got = git_walk_take (ctx, &from, id);
-        if (got <= 0) break;
-        /* A merge is no patch; it is neither written nor counted. */
-        unsigned char raw[20];
-        const bgit_commit_facts *facts =
-            bgit_hex_to_sha (id, raw) == 0 ? bgit_commit_get (&ctx->odb, raw) : NULL;
-        if (facts && facts->n_parents > 1) continue;
-        if (git_ids_add (&walk, &n_walk, &cap_walk, id) < 0) got = -1;
-    }
-    git_walk_release (&from);
-    if (got < 0) {
-        free (walk);
-        return *ctx->odb.lost ? GIT_EXIT_FATAL : git_fatal ("cannot read the history");
-    }
-    if (numbered < 0) numbered = n_walk > 1;
-    if (directory && !to_stdout &&
-        (bgit_mkdir_parents (directory) < 0 ||
-         (mkdir (directory, 0777) < 0 && errno != EEXIST))) {
-        free (walk);
-        return git_fatal ("could not create directory '%s': %s", directory, strerror (errno));
-    }
-
-    int status = 0;
-    for (size_t i = 0; i < n_walk && !status; i++) {
-        /* Oldest first, which is the other way round from the walk. */
-        struct git_commit commit;
-        if (git_commit_read (ctx, walk[n_walk - 1 - i], &commit) < 0) {
-            status = git_fatal ("unable to read %s", walk[n_walk - 1 - i]);
-            break;
-        }
-        char subject[4096];
-        git_subject (&commit, subject, sizeof subject);
-        FILE *out = stdout;
-        char path[4096] = "";
-        /* One stream of mail has a blank line between its messages. */
-        if (to_stdout && i) fputc ('\n', stdout);
-        if (!to_stdout) {
-            char name[512];
-            git_patch_name (subject, name, sizeof name);
-            snprintf (path, sizeof path, "%s%s%s%s%s%04zu-%.52s.patch",
-                      directory ? directory : "",
-                      directory && directory[strlen (directory) - 1] != '/' ? "/" : "",
-                      version ? "v" : "", version ? version : "", version ? "-" : "",
-                      i + (size_t) start, name);
-            out = fopen (path, "w");
-            if (!out) {
-                git_commit_release (&commit);
-                status = git_fatal ("cannot open %s", path);
-                break;
-            }
-        }
-        char mark[1200], label[1024];
-        snprintf (label, sizeof label, "%s%s%s", prefix,
-                  version ? *prefix ? " v" : "v" : "", version ? version : "");
-        if (numbered) {
-            size_t last = n_walk + (size_t) start - 1;
-            int width = snprintf (NULL, 0, "%zu", last);
-            snprintf (mark, sizeof mark, "[%s%s%0*zu/%zu] ", label, *label ? " " : "", width,
-                      i + (size_t) start, last);
-        } else if (*label) snprintf (mark, sizeof mark, "[%s] ", label);
-        else *mark = '\0';
-        struct git_text head = { NULL, 0, 0 };
-        git_mail_headers (ctx, &commit, mark, &head);
-        fputs (head.s, out);
-        free (head.s);
-        const char *body = git_body (&commit);
-        if (*body) {
-            fputs (body, out);
-            if (body[strlen (body) - 1] != '\n') fputc ('\n', out);
-        }
-        struct git_diff_format diff;
-        git_diff_format_init (&diff);
-        diff.stat = 1;
-        diff.summary = 1;
-        diff.patch = 1;
-        diff.binary = binary;
-        char *changes = NULL;
-        size_t changes_len = 0;
-        FILE *held = open_memstream (&changes, &changes_len);
-        if (held) {
-            git_commit_diff (ctx, held, &commit, &diff, NULL, 0, NULL, 1);
-            fclose (held);
-        }
-        if (git_something_lost (ctx)) {
-            /* A patch without the change is none. */
-            status = GIT_EXIT_FATAL;
-            if (out != stdout) {
-                fclose (out);
-                unlink (path);
-            }
-            free (changes);
-            git_commit_release (&commit);
-            break;
-        }
-        if (changes_len) fprintf (out, "---\n");
-        fwrite (changes, 1, changes_len, out);
-        free (changes);
-        fprintf (out, "-- \n%s\n\n", GIT_VERSION_STRING + strlen ("git version "));
-        if (out != stdout) {
-            int bad = ferror (out);
-            if (fclose (out) || bad) {
-                status = git_fatal ("could not write '%s'", path);
-            } else if (!quiet) printf ("%s\n", path);
-        }
-        git_commit_release (&commit);
-    }
-    free (walk);
-    return status;
-}
-
 /* ---- checkout-index ---------------------------------------------------- */
 
 #include "git-checkout-index.h"
@@ -22246,6 +22046,10 @@ git_cmd_shortlog (git_context *ctx, WORD_LIST *args)
     git_shortlog_release (&log);
     return status;
 }
+
+/* ---- format-patch ------------------------------------------------------ */
+
+#include "git-format-patch.h"
 
 /* How well PATH fits SPEC: 0 not at all, 1 as something inside the directory
    it names, 2 as a pattern, 3 as the name itself. */
