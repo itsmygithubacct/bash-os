@@ -13,6 +13,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `toe`: lists the terminals whose descriptions are installed, or which entries of a source use which others.
 - Commands `zmore`, `zless`, `xzmore`, `xzless`, `lzmore`, `lzless`, `bzmore`, `bzless` and `zstdless`: page compressed files with `more` and `less`.
 - Commands `znew`, `zforce` and `lzmainfo`: turn files of `compress` into gzip files, give gzip files their usual name, and show the header of `.lzma` files.
+- Commands `gzexe` and `bzexe`: compress programs so that they still run.
 - `infocmp` prints each line drawing character once when an entry names it twice, as ncurses does, and more parameters of termcap as Debian's.
 
 ### Changed behaviour

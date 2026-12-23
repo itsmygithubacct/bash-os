@@ -315,6 +315,7 @@
         "zless",
         "znew",
         "zforce",
+        "gzexe",
         "zcat"
       ],
       "kind": "cli",
@@ -2573,6 +2574,7 @@
         "bzdiff",
         "bzcmp",
         "bzip2recover",
+        "bzexe",
         "bzmore",
         "bzless"
       ],

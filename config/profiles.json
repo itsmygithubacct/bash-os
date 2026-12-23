@@ -467,6 +467,8 @@
       "zstdless",
       "znew",
       "zforce",
+      "gzexe",
+      "bzexe",
       "lz4",
       "lz4c",
       "unlz4",

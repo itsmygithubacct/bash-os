@@ -1211,6 +1211,24 @@
         "grep"
       ]
     },
+    "bzexe": {
+      "libs": [
+        "-lbz2",
+        "-lz"
+      ],
+      "requires": [
+        "gzexe",
+        "bzip2"
+      ]
+    },
+    "gzexe": {
+      "libs": [
+        "-lz"
+      ],
+      "requires": [
+        "gzip"
+      ]
+    },
     "znew": {
       "libs": [
         "-lz"
