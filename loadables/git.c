@@ -18646,7 +18646,6 @@ git_is_bundle (const char *path)
 {
     char first[16];
     struct stat st;
-    if (!strncmp (path, "file://", 7)) path += 7;
     if (stat (path, &st) < 0 || !S_ISREG (st.st_mode)) return 0;
     int fd = open (path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return 0;
@@ -18663,8 +18662,8 @@ static int
 git_bundle_read (const char *path, struct git_bundle *bundle)
 {
     memset (bundle, 0, sizeof *bundle);
-    if (!strncmp (path, "file://", 7)) path += 7;
-    int fd = open (path, O_RDONLY);
+    int from_stdin = !strcmp (path, "-");
+    int fd = from_stdin ? fcntl (0, F_DUPFD_CLOEXEC, 3) : open (path, O_RDONLY | O_CLOEXEC);
     unsigned char *raw = NULL;
     size_t len = 0;
     if (fd < 0 || bgit_slurp_fd (fd, &raw, &len) < 0) {
@@ -18772,14 +18771,15 @@ git_bundle_prerequisites (git_context *ctx, const struct git_bundle *bundle)
     return missing ? -1 : 0;
 }
 
-/* The refs a bundle carries, as a far end would list them. */
+/* The refs a bundle carries, as a far end would list them: git reads them from
+   the last to the first. */
 static int
 git_bundle_refs (const struct git_bundle *bundle, bgit_proto_ref **out, size_t *n_out)
 {
     bgit_proto_ref *refs = calloc (bundle->n + 1, sizeof *refs);
     size_t n = 0;
     if (!refs) return -1;
-    for (size_t i = 0; i < bundle->n; i++)
+    for (size_t i = bundle->n; i-- > 0;)
         if (bundle->names[i]) {
             refs[n].name = savestring (bundle->names[i]);
             memcpy (refs[n++].id, bundle->ids[i], 41);
@@ -18789,255 +18789,533 @@ git_bundle_refs (const struct git_bundle *bundle, bgit_proto_ref **out, size_t *
     return 0;
 }
 
-/* The refs a bundle carries, printed as git prints them. */
+/* The refs a bundle carries, printed as git prints them, or those of them that
+   ONLY names in full. */
 static void
-git_bundle_heads (const struct git_bundle *bundle)
+git_bundle_heads (const struct git_bundle *bundle, WORD_LIST *only)
 {
-    for (size_t i = 0; i < bundle->n; i++)
-        if (bundle->names[i])
-            printf ("%s %s\n", bundle->ids[i], bundle->names[i]);
+    for (size_t i = 0; i < bundle->n; i++) {
+        WORD_LIST *p = only;
+        if (!bundle->names[i]) continue;
+        while (p && strcmp (p->word->word, bundle->names[i])) p = p->next;
+        if (!only || p) printf ("%s %s\n", bundle->ids[i], bundle->names[i]);
+    }
+}
+
+/* Where a short name for a ref is looked for, and in which order. */
+static const char *const git_ref_places[] = {
+    "%s", "refs/%s", "refs/tags/%s", "refs/heads/%s", "refs/remotes/%s", "refs/remotes/%s/HEAD"
+};
+enum { GIT_REF_PLACES = sizeof git_ref_places / sizeof *git_ref_places };
+
+/* What git bundle create was asked for: commits to put in, commits to leave
+   out, names to write down, and what is no commit at all. */
+struct git_bundle_plan {
+    char (*tips)[41], (*stops)[41], (*others)[41];
+    size_t n_tips, cap_tips, n_stops, cap_stops, n_others, cap_others;
+    char **names, **said;        /* of refs, also as they were written */
+    char (*ids)[41];             /* and with their ids beside them */
+    bgit_idset left_out;         /* ids that are named to be left out */
+    size_t n_names, cap_names, cap_ids;
+    long limit;
+    long long since, until;
+    int first_parent;
+};
+
+static void
+git_bundle_plan_release (struct git_bundle_plan *plan)
+{
+    for (size_t i = 0; i < plan->n_names; i++) {
+        free (plan->names[i]);
+        free (plan->said[i]);
+    }
+    bgit_idset_release (&plan->left_out);
+    free (plan->names);
+    free (plan->said);
+    free (plan->ids);
+    free (plan->tips);
+    free (plan->stops);
+    free (plan->others);
+}
+
+/* Write down that the bundle has the ref NAME, once. */
+static int
+git_bundle_name (struct git_bundle_plan *plan, const char *name, const char *said,
+                 const char *id)
+{
+    for (size_t i = 0; i < plan->n_names; i++)
+        if (!strcmp (plan->names[i], name)) return 0;
+    if (plan->n_names == plan->cap_names) {
+        plan->cap_names = plan->cap_names ? plan->cap_names * 2 : 16;
+        plan->names = xrealloc (plan->names, plan->cap_names * sizeof *plan->names);
+        plan->said = xrealloc (plan->said, plan->cap_names * sizeof *plan->said);
+    }
+    size_t n = plan->n_names;
+    if (git_ids_add (&plan->ids, &n, &plan->cap_ids, id) < 0) return -1;
+    plan->said[plan->n_names] = savestring (said);
+    plan->names[plan->n_names++] = savestring (name);
+    return 0;
+}
+
+/* One revision: OUT is what the bundle does without. A ref that goes in is
+   carried by its name, however short it was written; other revisions are not
+   named, as nobody could ask for them. */
+static int
+git_bundle_add (git_context *ctx, struct git_bundle_plan *plan, const char *rev, int out)
+{
+    char id[41], commit[41], full[4300], there[41];
+    unsigned char sha[20];
+    int is_new;
+    if (git_resolve (ctx, rev, id, NULL) < 0) return -1;
+    if (out && (bgit_hex_to_sha (id, sha) < 0 || bgit_idset_add (&plan->left_out, sha, &is_new) < 0))
+        return -1;
+    if (bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, commit) < 0)
+        return out ? 0 : git_ids_add (&plan->others, &plan->n_others, &plan->cap_others, id);
+    if (out) return git_ids_add (&plan->stops, &plan->n_stops, &plan->cap_stops, commit);
+    if (git_ids_add (&plan->tips, &plan->n_tips, &plan->cap_tips, commit) < 0) return -1;
+    if (!strcmp (rev, "@")) {
+        char *branch = NULL;
+        int rc = 0;
+        if (bgit_ref_resolve (&ctx->repo, "HEAD", there, &branch) == 0)
+            rc = git_bundle_name (plan, branch ? branch : "HEAD", rev, id);
+        free (branch);
+        return rc;
+    }
+    for (int k = 0; k < GIT_REF_PLACES; k++)
+        if (snprintf (full, sizeof full, git_ref_places[k], rev) < (int) sizeof full &&
+            bgit_ref_resolve (&ctx->repo, full, there, NULL) == 0)
+            return strcmp (there, id) ? 0 : git_bundle_name (plan, full, rev, id);
+    return 0;
+}
+
+/* A..B and A...B. Returns 1 when WORD is neither. */
+static int
+git_bundle_add_range (git_context *ctx, struct git_bundle_plan *plan, const char *word, int out)
+{
+    const char *dots = strstr (word, "..");
+    if (!dots) return 1;
+    char *left = substring (word, 0, (int) (dots - word));
+    const char *right = dots + 2;
+    int both = *right == '.', rc;
+    if (both) right++;
+    const char *from = *left ? left : "HEAD", *to = *right ? right : "HEAD";
+    if (!both) {
+        rc = git_bundle_add (ctx, plan, from, !out);
+        if (!rc) rc = git_bundle_add (ctx, plan, to, out);
+    } else {
+        char one[41], two[41], a[41], b[41], (*bases)[41] = NULL;
+        const char *twos[1] = { b };
+        size_t n = 0;
+        rc = git_resolve (ctx, from, one, NULL) < 0 || git_resolve (ctx, to, two, NULL) < 0 ||
+             bgit_peel_to_type (&ctx->odb, one, BGIT_COMMIT, a) < 0 ||
+             bgit_peel_to_type (&ctx->odb, two, BGIT_COMMIT, b) < 0 ||
+             bgit_merge_bases_many (&ctx->odb, a, twos, 1, &bases, &n) < 0 ? -1 : 0;
+        for (size_t i = 0; !rc && i < n; i++)
+            rc = git_ids_add (&plan->stops, &plan->n_stops, &plan->cap_stops, bases[i]);
+        free (bases);
+        if (!rc) rc = git_bundle_add (ctx, plan, from, out);
+        if (!rc) rc = git_bundle_add (ctx, plan, to, out);
+    }
+    free (left);
+    return rc;
+}
+
+/* Every ref under PREFIX. */
+static int
+git_bundle_add_refs (git_context *ctx, struct git_bundle_plan *plan, const char *prefix, int out)
+{
+    bgit_ref *refs = NULL;
+    size_t n = 0;
+    int rc = bgit_refs_list (&ctx->repo, prefix, &refs, &n);
+    for (size_t i = 0; !rc && i < n; i++) rc = git_bundle_add (ctx, plan, refs[i].name, out);
+    bgit_refs_free (refs, n);
+    char head[41];
+    if (!rc && !*prefix && bgit_ref_resolve (&ctx->repo, "HEAD", head, NULL) == 0 &&
+        bgit_all_hex (head))
+        rc = git_bundle_add (ctx, plan, "HEAD", out);
+    return rc;
+}
+
+/* The words after the name of the file, which are those of git rev-list.
+   Returns 0, or the status to end with. */
+static int
+git_bundle_plan_read (git_context *ctx, struct git_bundle_plan *plan, WORD_LIST *words)
+{
+    int out = 0;
+    plan->limit = plan->since = plan->until = -1;
+    for (WORD_LIST *p = words; p; p = p->next) {
+        const char *w = p->word->word, *number = NULL;
+        int rc = 0;
+        if (!strcmp (w, "--")) break;            /* paths: all of a commit goes in */
+        if (!strcmp (w, "--not")) out = !out;
+        else if (!strcmp (w, "--all")) rc = git_bundle_add_refs (ctx, plan, "", out);
+        else if (!strcmp (w, "--branches")) rc = git_bundle_add_refs (ctx, plan, "refs/heads/", out);
+        else if (!strcmp (w, "--tags")) rc = git_bundle_add_refs (ctx, plan, "refs/tags/", out);
+        else if (!strcmp (w, "--remotes")) rc = git_bundle_add_refs (ctx, plan, "refs/remotes/", out);
+        else if (!strcmp (w, "--first-parent")) plan->first_parent = 1;
+        else if (!strncmp (w, "--since=", 8) || !strncmp (w, "--after=", 8))
+            plan->since = git_approxidate (w + 8);
+        else if (!strncmp (w, "--until=", 8) || !strncmp (w, "--before=", 9))
+            plan->until = git_approxidate (strchr (w, '=') + 1);
+        else if (!strncmp (w, "--max-count=", 12)) number = w + 12;
+        else if (!strcmp (w, "-n") && p->next) number = (p = p->next)->word->word;
+        else if (!strncmp (w, "-n", 2) && w[2]) number = w + 2;
+        else if (w[0] == '-' && isdigit ((unsigned char) w[1])) number = w + 1;
+        else if (w[0] == '-') {
+            fflush (stdout);
+            fprintf (stderr, "error: unrecognized argument: %s\n", w);
+            return 1;
+        } else if (*w == '^') {
+            if (git_bundle_add (ctx, plan, w + 1, !out) < 0)
+                return git_fatal ("bad revision '%s'", w);
+        } else {
+            rc = git_bundle_add_range (ctx, plan, w, out);
+            if (rc > 0) rc = git_bundle_add (ctx, plan, w, out);
+            if (rc < 0) {
+                git_fatal ("ambiguous argument '%s': unknown revision or path not in the "
+                           "working tree.", w);
+                fprintf (stderr, "Use '--' to separate paths from revisions, like this:\n"
+                                 "'git <command> [<revision>...] -- [<file>...]'\n");
+                return GIT_EXIT_FATAL;
+            }
+        }
+        if (number) {
+            char *end;
+            plan->limit = strtol (number, &end, 10);
+            if (!*number || *end) return git_fatal ("'%s': not an integer", number);
+        }
+        if (rc < 0) return git_fatal ("cannot list the refs");
+    }
+    return 0;
+}
+
+/* The commits that go in, in *INSIDE, and those they stand on, which the far
+   end must have, in *EDGE. */
+static int
+git_bundle_commits (git_context *ctx, struct git_bundle_plan *plan, bgit_idset *inside,
+                    char (**edge)[41], size_t *n_edge)
+{
+    const char **tips = xmalloc ((plan->n_tips + 1) * sizeof *tips);
+    const char **stops = xmalloc ((plan->n_stops + 1) * sizeof *stops);
+    char (*list)[41] = NULL, id[41];
+    size_t n = 0, cap = 0, cap_edge = 0;
+    struct git_walk walk;
+    bgit_idset stand;
+    memset (&walk, 0, sizeof walk);
+    memset (&stand, 0, sizeof stand);
+    walk.first_parent = plan->first_parent;
+    for (size_t i = 0; i < plan->n_tips; i++) tips[i] = plan->tips[i];
+    for (size_t i = 0; i < plan->n_stops; i++) stops[i] = plan->stops[i];
+    int rc = git_walk_start (ctx, &walk, tips, (int) plan->n_tips, stops, (int) plan->n_stops);
+    /* Of what was asked for, this lies behind what is left out. */
+    for (size_t i = 0; !rc && i < plan->n_tips; i++) {
+        long at = git_walk_find (&walk, plan->tips[i]);
+        unsigned char sha[20];
+        int is_new;
+        if (at >= 0 && (size_t) at < walk.n_excluded &&
+            (bgit_hex_to_sha (plan->tips[i], sha) < 0 ||
+             bgit_idset_add (&plan->left_out, sha, &is_new) < 0))
+            rc = -1;
+    }
+    while (!rc && (plan->limit < 0 || (long) n < plan->limit)) {
+        unsigned char sha[20];
+        int got = git_walk_take (ctx, &walk, id), is_new;
+        if (!got) break;
+        const bgit_commit_facts *facts =
+            got < 0 || bgit_hex_to_sha (id, sha) < 0 ? NULL : bgit_commit_get (&ctx->odb, sha);
+        if (!facts) { rc = -1; break; }
+        if (plan->since >= 0 && facts->date < plan->since) continue;
+        if (plan->until >= 0 && facts->date > plan->until) continue;
+        if (git_ids_add (&list, &n, &cap, id) < 0 || bgit_idset_add (inside, sha, &is_new) < 0)
+            rc = -1;
+    }
+    for (size_t i = 0; !rc && i < n; i++) {
+        int count, is_new;
+        char (*parents)[41] = git_parents_kept (ctx, list[i], &count);
+        for (int k = 0; !rc && k < count; k++) {
+            unsigned char sha[20];
+            if (bgit_hex_to_sha (parents[k], sha) < 0) rc = -1;
+            else if (bgit_idset_find (inside, sha) >= 0) continue;
+            else if (bgit_idset_add (&stand, sha, &is_new) < 0 ||
+                     (is_new && git_ids_add (edge, n_edge, &cap_edge, parents[k]) < 0))
+                rc = -1;
+        }
+        free (parents);
+    }
+    bgit_idset_release (&stand);
+    git_walk_release (&walk);
+    free (list);
+    free (tips);
+    free (stops);
+    return rc;
+}
+
+/* A tag may be younger or older than the time that was asked for. */
+static int
+git_bundle_tag_in_time (git_context *ctx, const struct git_bundle_plan *plan, const char *id)
+{
+    enum bgit_type type;
+    unsigned char *data = NULL;
+    size_t len = 0;
+    int keep = 1;
+    if (plan->since < 0 && plan->until < 0) return 1;
+    if (bgit_odb_read (&ctx->odb, id, &type, &data, &len) < 0) return 1;
+    char *text = xmalloc (len + 1);
+    memcpy (text, data, len);
+    text[len] = '\0';
+    char *end = strstr (text, "\n\n"), *line = strstr (text, "\ntagger ");
+    if (end) *end = '\0';
+    char *when = line && (!end || line < end) ? strrchr (line, '>') : NULL;
+    if (when) {
+        long long date = strtoll (when + 1, NULL, 10);
+        keep = (plan->since < 0 || date > plan->since) && (plan->until < 0 || date < plan->until);
+    }
+    free (text);
+    free (data);
+    return keep;
+}
+
+/* git bundle create FILE REVISIONS. */
+static int
+git_bundle_create (git_context *ctx, const char *file, WORD_LIST *words, long version)
+{
+    struct git_bundle_plan plan;
+    bgit_idset inside;
+    char (*edge)[41] = NULL, (*send)[41] = NULL, missing[41] = "", checksum_hex[41] = "";
+    size_t n_edge = 0, n_roots = 0, n_send = 0, n_kept = 0, pack_len = 0;
+    uint32_t *hashes = NULL;
+    unsigned char *pack = NULL, checksum[20];
+    struct bgit_pack_idx_entry *entries = NULL;
+    memset (&plan, 0, sizeof plan);
+    memset (&inside, 0, sizeof inside);
+    int rc = git_bundle_plan_read (ctx, &plan, words);
+    if (!rc && git_bundle_commits (ctx, &plan, &inside, &edge, &n_edge) < 0)
+        rc = git_something_lost (ctx) ? GIT_EXIT_FATAL : git_fatal ("cannot read the history");
+    if (!rc) rc = git_something_lost (ctx);
+    if (rc) goto done;
+
+    /* A name goes along when what it stands for does. */
+    for (size_t i = 0; i < plan.n_names; i++) {
+        unsigned char sha[20];
+        int out = bgit_hex_to_sha (plan.ids[i], sha) < 0 ||
+                  bgit_idset_find (&plan.left_out, sha) >= 0;
+        int keep = !out && (bgit_idset_find (&inside, sha) >= 0 ||
+                            (bgit_odb_type (&ctx->odb, sha) == BGIT_TAG &&
+                             git_bundle_tag_in_time (ctx, &plan, plan.ids[i])));
+        if (!keep && !out) {
+            fflush (stdout);
+            fprintf (stderr, "warning: ref '%s' is excluded by the rev-list options\n",
+                     plan.said[i]);
+        }
+        if (!keep) {
+            free (plan.names[i]);
+            free (plan.said[i]);
+            continue;
+        }
+        plan.names[n_kept] = plan.names[i];
+        plan.said[n_kept] = plan.said[i];
+        memmove (plan.ids[n_kept++], plan.ids[i], 41);
+    }
+    plan.n_names = n_kept;
+    if (!n_kept) {
+        rc = git_fatal ("Refusing to create empty bundle.");
+        goto done;
+    }
+
+    /* What is packed: the named tags, the commits, and what else was asked. */
+    const char **roots = xmalloc ((n_kept + plan.n_tips + plan.n_others + 1) * sizeof *roots);
+    const char **stops = xmalloc ((n_edge + 1) * sizeof *stops);
+    for (size_t i = 0; i < n_kept; i++) roots[n_roots++] = plan.ids[i];
+    for (size_t i = 0; i < plan.n_others; i++) roots[n_roots++] = plan.others[i];
+    if (plan.limit < 0 && plan.since < 0 && plan.until < 0)
+        for (size_t i = 0; i < plan.n_tips; i++) {
+            unsigned char sha[20];
+            if (bgit_hex_to_sha (plan.tips[i], sha) == 0 && bgit_idset_find (&inside, sha) >= 0)
+                roots[n_roots++] = plan.tips[i];
+        }
+    for (size_t i = 0; i < n_edge; i++) stops[i] = edge[i];
+    if (bgit_reachable_objects (&ctx->odb, roots, n_roots, stops, n_edge, &send, &hashes,
+                                &n_send, missing) < 0)
+        rc = GIT_EXIT_FATAL;
+    free (roots);
+    free (stops);
+    /* A bundle with a hole in it is no copy of anything. */
+    if (!rc && *missing) {
+        fflush (stdout);
+        fprintf (stderr, "error: object %s, which the bundle needs, is missing\n", missing);
+        rc = 1;
+    }
+    if (!rc && git_pack_build_deltas (&ctx->odb, send, hashes, n_send, 1, &pack, &pack_len,
+                                      &entries, checksum, checksum_hex) < 0)
+        rc = GIT_EXIT_FATAL;
+    if (rc) goto done;
+
+    /* The file has its name only once it is whole. */
+    int to_stdout = !strcmp (file, "-");
+    char *lock = xmalloc (strlen (file) + sizeof ".lock");
+    sprintf (lock, "%s.lock", file);
+    int fd = to_stdout ? -1 : open (lock, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+    FILE *stream = to_stdout ? stdout : fd < 0 ? NULL : fdopen (fd, "w");
+    if (!stream) rc = git_fatal ("Unable to create '%s': %s", lock, strerror (errno));
+    else {
+        fprintf (stream, "# v%ld git bundle\n", version);
+        if (version == 3) fputs ("@object-format=sha1\n", stream);
+        for (size_t i = 0; i < n_edge; i++) {
+            char subject[4096] = "";
+            git_bisect_subject (ctx, edge[i], subject, sizeof subject);
+            fprintf (stream, "-%s %s\n", edge[i], subject);
+        }
+        for (size_t i = 0; i < n_kept; i++) fprintf (stream, "%s %s\n", plan.ids[i], plan.names[i]);
+        fputc ('\n', stream);
+        fwrite (pack, 1, pack_len, stream);
+        int bad = fflush (stream) != 0 || ferror (stream);
+        if (!to_stdout) {
+            if (!bad && fsync (fd) < 0 && errno != EINVAL) bad = 1;
+            int why = errno;
+            if (fclose (stream) != 0 && !bad) { bad = 1; why = errno; }
+            if (!bad && rename (lock, file) < 0) { bad = 1; why = errno; }
+            if (bad) unlink (lock);
+            errno = why;
+        }
+        if (bad) rc = git_fatal ("cannot write '%s': %s", file, strerror (errno));
+    }
+    free (lock);
+done:
+    free (pack);
+    free (entries);
+    free (send);
+    free (hashes);
+    free (edge);
+    bgit_idset_release (&inside);
+    git_bundle_plan_release (&plan);
+    return rc;
+}
+
+/* Does the history of some ref have each commit the bundle stands on? One that
+   merely lies in the store may be without its own history. */
+static int
+git_bundle_connected (git_context *ctx, const struct git_bundle *bundle)
+{
+    bgit_ref *refs = NULL;
+    size_t n = 0, left = bundle->n_prerequisites;
+    if (!left) return 1;
+    if (bgit_refs_list (&ctx->repo, "", &refs, &n) < 0) return 0;
+    const char **tips = xmalloc ((n + 1) * sizeof *tips);
+    char (*ids)[41] = xmalloc ((n + 1) * sizeof *ids), id[41];
+    int n_tips = 0;
+    for (size_t i = 0; i < n; i++)
+        if (bgit_peel_to_type (&ctx->odb, refs[i].sha, BGIT_COMMIT, ids[n_tips]) == 0) {
+            tips[n_tips] = ids[n_tips];
+            n_tips++;
+        }
+    if (bgit_ref_resolve (&ctx->repo, "HEAD", ids[n_tips], NULL) == 0 &&
+        bgit_all_hex (ids[n_tips])) {
+        tips[n_tips] = ids[n_tips];
+        n_tips++;
+    }
+    struct git_walk walk;
+    memset (&walk, 0, sizeof walk);
+    int rc = git_walk_start (ctx, &walk, tips, n_tips, NULL, 0);
+    while (!rc && left && git_walk_take (ctx, &walk, id) > 0)
+        for (size_t i = 0; i < bundle->n; i++)
+            if (!bundle->names[i] && !strcmp (bundle->ids[i], id)) left--;
+    git_walk_release (&walk);
+    bgit_refs_free (refs, n);
+    free (tips);
+    free (ids);
+    return !left;
 }
 
 static int
 git_cmd_bundle (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git bundle (create <file> <rev>... | verify <file> | "
-                        "list-heads <file> | unbundle <file>)";
+    const char *usage = "git bundle (create [--version=<n>] <file> <rev>... | verify [-q] <file> | "
+                        "list-heads <file> [<ref>...] | unbundle <file> [<ref>...])";
     if (!args) return git_usage (usage);
-    const char *verb = args->word->word;
+    const char *verb = args->word->word, *number = NULL;
     WORD_LIST *rest = args->next;
-    const char *file = NULL;
-    const char *revs[git_words (args)];
-    size_t n_revs = 0;
-    int all = 0;
-    for (WORD_LIST *p = rest; p; p = p->next) {
-        const char *w = p->word->word;
-        if (!strcmp (w, "-q") || !strcmp (w, "--quiet") ||
-            !strcmp (w, "--progress") || !strcmp (w, "--no-progress") ||
-            !strcmp (w, "--version=2") || !strcmp (w, "--all-progress") ||
-            !strcmp (w, "--all-progress-implied"))
-            continue;
-        if (!strcmp (w, "--all")) { all = 1; continue; }
-        if (w[0] == '-' && w[1] && strcmp (w, "--")) return git_usage (usage);
-        if (!file) file = w;
-        else if (n_revs < sizeof revs / sizeof revs[0]) revs[n_revs++] = w;
+    int quiet = 0;
+    int verify = !strcmp (verb, "verify"), list = !strcmp (verb, "list-heads");
+    int create = !strcmp (verb, "create"), unbundle = !strcmp (verb, "unbundle");
+    if (!verify && !list && !create && !unbundle) return git_usage (usage);
+    for (; rest && rest->word->word[0] == '-' && rest->word->word[1]; rest = rest->next) {
+        const char *w = rest->word->word;
+        if (!strcmp (w, "--")) { rest = rest->next; break; }
+        if ((create || verify) && (!strcmp (w, "-q") || !strcmp (w, "--quiet"))) quiet = 1;
+        else if ((create || unbundle) &&
+                 (!strcmp (w, "--progress") || !strcmp (w, "--no-progress"))) continue;
+        else if (create && (!strcmp (w, "--all-progress") ||
+                            !strcmp (w, "--all-progress-implied"))) continue;
+        else if (create && !strncmp (w, "--version=", 10)) number = w + 10;
+        else if (create && !strcmp (w, "--version") && rest->next)
+            number = (rest = rest->next)->word->word;
+        else return git_usage (usage);
     }
-    if (!file) return git_usage (usage);
+    if (!rest) {
+        git_fatal ("need a <file> argument");
+        return git_usage (usage);
+    }
+    const char *file = rest->word->word;
+    long version = 2;
+    if (number) {
+        char *end;
+        version = strtol (number, &end, 10);
+        if (!*number || *end) return git_usage (usage);
+    }
     /* What a bundle holds can be told anywhere; whether it fits, only in a
        repository. */
     bgit_repo here;
-    if (!strcmp (verb, "list-heads") || !strcmp (verb, "verify")) {
+    if (list || verify) {
         if (bgit_repo_discover (".", &here) == 0) {
             bgit_repo_release (&here);
             if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
-        } else if (*verb == 'v') {
+        } else if (verify) {
             fflush (stdout);
             fprintf (stderr, "error: need a repository to verify a bundle\n");
             return 1;
         }
     } else if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    if (create) {
+        if (version != 2 && version != 3)
+            return git_fatal ("unsupported bundle version %ld", version);
+        return git_bundle_create (ctx, file, rest->next, version);
+    }
 
-    if (!strcmp (verb, "list-heads") || !strcmp (verb, "verify") ||
-        !strcmp (verb, "unbundle")) {
-        struct git_bundle bundle;
-        /* A file that cannot be read or is not a bundle is answered for
-           with a 1, as git answers for it. */
-        if (git_bundle_read (file, &bundle) < 0) return 1;
-        int rc = 0;
-        if (!strcmp (verb, "list-heads")) git_bundle_heads (&bundle);
-        else if (!strcmp (verb, "verify")) {
-            size_t n_refs = bundle.n - bundle.n_prerequisites;
+    struct git_bundle bundle;
+    /* A file that cannot be read or is not a bundle is answered for with a 1,
+       and so is one that cannot be used here. */
+    if (git_bundle_read (file, &bundle) < 0) return 1;
+    int rc = 0;
+    if (verify) {
+        size_t n_refs = bundle.n - bundle.n_prerequisites;
+        if (git_bundle_prerequisites (ctx, &bundle) < 0) rc = 1;
+        else if (!git_bundle_connected (ctx, &bundle)) {
             fflush (stdout);
-            fprintf (stderr, "%s is okay\n", file);
-            fflush (stderr);
+            fprintf (stderr, "error: some prerequisite commits exist in the object store, "
+                             "but are not connected to the repository's history\n");
+            rc = 1;
+        }
+        if (!rc && !quiet) {
             if (n_refs == 1) printf ("The bundle contains this ref:\n");
             else printf ("The bundle contains these %zu refs:\n", n_refs);
-            git_bundle_heads (&bundle);
-            if (!bundle.n_prerequisites)
-                printf ("The bundle records a complete history.\n");
+            git_bundle_heads (&bundle, NULL);
+            if (!bundle.n_prerequisites) printf ("The bundle records a complete history.\n");
             else {
-                if (bundle.n_prerequisites == 1)
-                    printf ("The bundle requires this ref:\n");
-                else printf ("The bundle requires these %zu refs:\n",
-                             bundle.n_prerequisites);
+                if (bundle.n_prerequisites == 1) printf ("The bundle requires this ref:\n");
+                else printf ("The bundle requires these %zu refs:\n", bundle.n_prerequisites);
                 for (size_t i = 0; i < bundle.n; i++)
                     if (!bundle.names[i]) printf ("%s \n", bundle.ids[i]);
             }
             printf ("The bundle uses this hash algorithm: sha1\n");
-        } else {
-            /* unbundle: the objects go in, the refs are the caller's to
-               make, which is what git leaves to whoever asked. */
-            /* git answers for a bundle it cannot use with a 1, not a
-               fatal. */
-            if (git_bundle_prerequisites (ctx, &bundle) < 0) rc = 1;
-            else if (git_store_bundle (ctx, bundle.pack, bundle.pack_len) < 0)
-                rc = 1;
-            if (!rc) git_bundle_heads (&bundle);
         }
-        git_bundle_release (&bundle);
-        return rc;
-    }
-
-    if (strcmp (verb, "create")) return git_usage (usage);
-    if (!all && !n_revs) {
-        fflush (stdout);
-        fprintf (stderr, "fatal: Refusing to create empty bundle.\n");
-        return GIT_EXIT_FATAL;
-    }
-
-    /* What the bundle carries, and what it takes for granted. */
-    char (*tips)[41] = NULL;
-    char **names = NULL;
-    size_t n_tips = 0;
-    char (*stops)[41] = NULL;
-    char **stop_names = NULL;
-    size_t n_stops = 0;
-    int rc = 0;
-
-#define GIT_BUNDLE_ADD(list, list_names, count, id, name) do { \
-    char (*grown)[41] = realloc ((list), ((count) + 1) * sizeof *grown); \
-    char **grown_names = realloc ((list_names), ((count) + 1) * sizeof *grown_names); \
-    if (grown) (list) = grown; \
-    if (grown_names) (list_names) = grown_names; \
-    if (!grown || !grown_names) { rc = GIT_EXIT_FATAL; break; } \
-    memcpy ((list)[(count)], (id), 41); \
-    (list_names)[(count)] = (name) ? strdup (name) : NULL; \
-    (count)++; \
-} while (0)
-
-    if (all) {
-        bgit_ref *refs = NULL;
-        size_t n = 0;
-        if (bgit_refs_list (&ctx->repo, "", &refs, &n) == 0) {
-            for (size_t i = 0; i < n && !rc; i++)
-                GIT_BUNDLE_ADD (tips, names, n_tips, refs[i].sha, refs[i].name);
-            bgit_refs_free (refs, n);
-        } else
-            rc = git_fatal ("cannot list the refs");
-        char head[41];
-        if (!rc && bgit_ref_resolve (&ctx->repo, "HEAD", head, NULL) == 0 &&
-            bgit_all_hex (head))
-            GIT_BUNDLE_ADD (tips, names, n_tips, head, "HEAD");
-    }
-    for (size_t i = 0; i < n_revs && !rc; i++) {
-        const char *range = strstr (revs[i], "..");
-        if (range) {
-            char older[512];
-            size_t take = (size_t) (range - revs[i]);
-            if (take >= sizeof older) { rc = GIT_EXIT_FATAL; break; }
-            memcpy (older, revs[i], take);
-            older[take] = '\0';
-            char from[41], to[41];
-            if (git_resolve (ctx, older, from, NULL) < 0 ||
-                git_resolve (ctx, range + 2, to, NULL) < 0) {
-                rc = git_fatal ("bad revision '%s'", revs[i]);
-                break;
-            }
-            /* A commit the far end must already have is named with a
-               summary of it, as git names one. */
-            char subject[4096] = "";
-            git_bisect_subject (ctx, from, subject, sizeof subject);
-            GIT_BUNDLE_ADD (stops, stop_names, n_stops, from, subject);
-            char full[4096] = "";
-            char peeled[41];
-            if (bgit_ref_read (&ctx->repo, range + 2, peeled) == 0)
-                snprintf (full, sizeof full, "%s", range + 2);
-            else {
-                char ref[4096];
-                snprintf (ref, sizeof ref, "refs/heads/%s", range + 2);
-                if (bgit_ref_read (&ctx->repo, ref, peeled) == 0)
-                    snprintf (full, sizeof full, "%s", ref);
-            }
-            GIT_BUNDLE_ADD (tips, names, n_tips, to, *full ? full : "HEAD");
-        } else {
-            char id[41], full[4096] = "";
-            char peeled[41];
-            if (git_resolve (ctx, revs[i], id, NULL) < 0) {
-                rc = git_fatal ("bad revision '%s'", revs[i]);
-                break;
-            }
-            if (bgit_ref_read (&ctx->repo, revs[i], peeled) == 0)
-                snprintf (full, sizeof full, "%s", revs[i]);
-            else {
-                static const char *const places[] = { "refs/heads/%s",
-                                                      "refs/tags/%s",
-                                                      "refs/remotes/%s" };
-                for (size_t k = 0; k < sizeof places / sizeof places[0]; k++) {
-                    char ref[4096];
-                    snprintf (ref, sizeof ref, places[k], revs[i]);
-                    if (bgit_ref_read (&ctx->repo, ref, peeled) == 0) {
-                        snprintf (full, sizeof full, "%s", ref);
-                        break;
-                    }
-                }
-            }
-            GIT_BUNDLE_ADD (tips, names, n_tips, id, *full ? full : "HEAD");
-        }
-    }
-#undef GIT_BUNDLE_ADD
-
-    if (!rc && !n_tips) {
-        fflush (stdout);
-        fprintf (stderr, "fatal: Refusing to create empty bundle.\n");
-        rc = GIT_EXIT_FATAL;
-    }
-
-    unsigned char *pack = NULL;
-    size_t pack_len = 0;
-    if (!rc) {
-        const char **roots = calloc (n_tips ? n_tips : 1, sizeof *roots);
-        const char **stop = calloc (n_stops ? n_stops : 1, sizeof *stop);
-        char (*send)[41] = NULL, missing[41] = "";
-        uint32_t *names = NULL;
-        size_t n_send = 0;
-        if (!roots || !stop) rc = GIT_EXIT_FATAL;
-        for (size_t i = 0; !rc && i < n_tips; i++) roots[i] = tips[i];
-        for (size_t i = 0; !rc && i < n_stops; i++) stop[i] = stops[i];
-        if (!rc && bgit_reachable_objects (&ctx->odb, roots, n_tips, stop,
-                                           n_stops, &send, &names, &n_send, missing) < 0)
-            rc = GIT_EXIT_FATAL;
-        /* A bundle with a hole in it is no copy of anything. */
-        if (!rc && *missing) {
-            fprintf (stderr, "error: object %s, which the bundle needs, is missing\n", missing);
-            rc = 1;
-        }
-        struct bgit_pack_idx_entry *entries = NULL;
-        unsigned char checksum[20];
-        char checksum_hex[41] = "";
-        if (!rc && git_pack_build_deltas (&ctx->odb, send, names, n_send, 1, &pack,
-                                          &pack_len, &entries, checksum,
-                                          checksum_hex) < 0)
-            rc = GIT_EXIT_FATAL;
-        free (entries);
-        free (send);
-        free (names);
-        free (roots);
-        free (stop);
-    }
-
-    if (!rc) {
-        FILE *out = fopen (file, "w");
-        if (!out) rc = git_fatal ("cannot create '%s'", file);
-        else {
-            fputs (GIT_BUNDLE_SIGNATURE, out);
-            for (size_t i = 0; i < n_stops; i++)
-                fprintf (out, "-%s %s\n", stops[i],
-                         stop_names[i] ? stop_names[i] : "");
-            for (size_t i = 0; i < n_tips; i++)
-                fprintf (out, "%s %s\n", tips[i], names[i] ? names[i] : "HEAD");
-            fputc ('\n', out);
-            if (pack_len && fwrite (pack, 1, pack_len, out) != pack_len)
-                rc = git_fatal ("cannot write '%s'", file);
-            if (fclose (out) != 0) rc = git_fatal ("cannot write '%s'", file);
-        }
-    }
-    free (pack);
-    for (size_t i = 0; i < n_tips; i++) free (names[i]);
-    for (size_t i = 0; i < n_stops; i++) free (stop_names[i]);
-    free (tips);
-    free (names);
-    free (stops);
-    free (stop_names);
+        if (!rc) fprintf (stderr, "%s is okay\n", file);
+    } else if (unbundle &&
+               (git_bundle_prerequisites (ctx, &bundle) < 0 ||
+                git_store_bundle (ctx, bundle.pack, bundle.pack_len) < 0))
+        rc = 1;
+    /* Making the refs is left to whoever asked. */
+    if (!rc && !verify) git_bundle_heads (&bundle, rest->next);
+    git_bundle_release (&bundle);
     return rc;
 }
 
@@ -23986,12 +24264,6 @@ git_v2_ls_refs (bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg, char **p
     return bgit_pkt_flush (1);
 }
 
-/* Where a short name for a ref is looked for, and in which order. */
-static const char *const git_ref_places[] = {
-    "%s", "refs/%s", "refs/tags/%s", "refs/heads/%s", "refs/remotes/%s", "refs/remotes/%s/HEAD"
-};
-enum { GIT_REF_PLACES = sizeof git_ref_places / sizeof *git_ref_places };
-
 /* What one request asked for. A v2 request names a command, then its
    arguments, and every command reads the ones it knows. */
 struct git_v2_request {
@@ -26107,21 +26379,26 @@ git_cmd_ls_remote (git_context *ctx, WORD_LIST *args)
             if (plain && strncmp (full, "refs/", 5)) continue;
             /* A pattern stands for the last parts of a name. */
             int wanted = !n_patterns;
-            char *under = xmalloc (strlen (full) + 2);
+            char *under = xmalloc (strlen (full) + 5);
             sprintf (under, "/%s", full);
-            for (int k = 0; k < n_patterns && !wanted; k++) {
+            int peeled = !n_patterns;     /* the line of what a tag leads to */
+            for (int k = 0; k < n_patterns && !(wanted && peeled); k++) {
                 char *pattern = xmalloc (strlen (patterns[k]) + 3);
                 sprintf (pattern, "*/%s", patterns[k]);
-                wanted = fnmatch (pattern, under, 0) == 0;
+                if (fnmatch (pattern, under, 0) == 0) wanted = 1;
+                strcat (under, "^{}");
+                if (fnmatch (pattern, under, 0) == 0) peeled = 1;
+                under[strlen (under) - 3] = '\0';
                 free (pattern);
             }
             free (under);
-            if (!wanted) continue;
+            peeled = peeled && refs[i].peeled[0] && !plain;
+            if (!wanted && !peeled) continue;
             listed++;
-            if (symrefs && refs[i].symref)
+            if (wanted && symrefs && refs[i].symref)
                 printf ("ref: %s\t%s\n", refs[i].symref, refs[i].name);
-            printf ("%s\t%s\n", refs[i].id, refs[i].name);
-            if (refs[i].peeled[0] && !plain && !n_patterns)
+            if (wanted) printf ("%s\t%s\n", refs[i].id, refs[i].name);
+            if (peeled)
                 printf ("%s\t%s^{}\n", refs[i].peeled, refs[i].name);
         }
     bgit_proto_refs_release (refs, n_refs);
@@ -26727,6 +27004,7 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
     git_conn conn;
     struct git_bundle bundle;
     int bundled = git_is_bundle (url);
+    memset (&conn, 0, sizeof conn);
     if (bundled) {
         if (git_bundle_read (url, &bundle) < 0)
             return git_fatal ("could not read bundle '%s'", url);
@@ -26824,7 +27102,7 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
             if (bundled) {
                 if (!status && (git_bundle_prerequisites (ctx, &bundle) < 0 ||
                                 git_store_bundle (ctx, bundle.pack, bundle.pack_len) < 0))
-                    status = git_fatal ("remote transport reported error");
+                    status = 1;
             } else if (!status && bgit_proto_fetch (&conn.io, asked, n_asked, haves,
                                                     n_haves, &pack, &pack_len) < 0)
                 status = git_far_end_gone ();
