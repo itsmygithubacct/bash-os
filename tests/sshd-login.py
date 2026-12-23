@@ -27,7 +27,7 @@ TODAY = int(time.time() // 86400)
 ACCOUNTS = {        # name: password field, expiry day, shell
     "tester": ("*", "", "/bin/bash"), "locked": ("!$6$salt$hash", "", "/bin/bash"), "nopass": ("!", "", "/bin/bash"),
     "gone": ("*", TODAY - 1, "/bin/bash"), "today": ("*", TODAY, "/bin/bash"), "zero": ("*", 0, "/bin/bash"),
-    "closed": ("*", "", "/usr/sbin/nologin"), "noshell": ("*", "", "/no/such/shell"),
+    "closed": ("*", "", "/usr/sbin/nologin"), "noshell": ("*", "", "/no/such/shell"), "odd": ("*", "", f"{W}/odd-shell"),
 }
 
 
@@ -57,6 +57,8 @@ def isolate():
         Path(f"/etc/{name}").write_text("\n".join(lines) + "\n")
     for key in "host", "id", "other":
         run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", key, "-f", W / key)
+    (W / "odd-shell").write_text("#!/no/such/program\n")
+    (W / "odd-shell").chmod(0o755)
     for name in ACCOUNTS:
         keys(name, (W / "id.pub").read_text())
     if os.path.exists(home + "/.ssh"):
@@ -176,7 +178,9 @@ def accounts(binary):
             names = list(ACCOUNTS)
             results = dict(zip(names, pool.map(lambda name: server.ssh("echo in", user=name), names)))
             files = dict(zip(names, pool.map(lambda name: server.ssh("", "-b", "-", user=name, program="sftp", text="pwd\n")[0], names)))
-        for name, want in dict(tester=0, locked=255, nopass=0 if binary else 255, gone=255, today=0, zero=255, closed=1, noshell=255).items():
+        for name, want in dict(tester=0, locked=255, nopass=0 if binary else 255, gone=255, today=0, zero=255, closed=1, noshell=255, odd=None).items():
+            if want is None:
+                continue
             yield name, results[name][0], want
             yield f"sftp as {name}", files[name], 0 if name == "closed" else want
 
@@ -207,7 +211,41 @@ def environment(binary):
         yield "with a terminal", server.ssh('echo "$TERM ${SSH_TTY%/*}"', "-tt", term="vt220")[1], "vt220 /dev/pts"
 
 
-CHECKS = [security_key, accounts, nologin, environment]
+def subsystems(binary):
+    """A subsystem program is started by the shell of the account, which may refuse."""
+    config = "Subsystem sftp /usr/lib/openssh/sftp-server\nSubsystem say printf '%s,' one 'two three' $USER\nSubsystem in internal-sftp"
+    with Server(binary, config) as server:
+        for user, want in ("tester", (0, 0, "one,two three,tester,", 0)), ("closed", (1, 1, None, 0)), ("odd", (1, 1, "", 1)):
+            have = [int(server.ssh("", "-b", "-", *more, user=user, program="sftp", text="pwd\n")[0] > 0) for more in ([], ["-s", "in"])]
+            say = server.ssh("say", "-s", user=user)[1] if want[2] is not None else None
+            run = int(server.ssh("echo in", user=user)[1] != "in")
+            yield user, (have[0], run, say), want[:3]
+            yield f"{user}, internal-sftp", have[1], 0
+    if binary and not os.path.exists("/usr/lib/sftp-server"):
+        # Our own server takes the place of the missing program, but only for whom it could have been run.
+        with Server(binary, "Subsystem sftp /usr/lib/sftp-server") as server:
+            for user, want in ("tester", 0), ("closed", 1), ("odd", 1):
+                yield f"{user}, program missing", int(server.ssh("", "-b", "-", user=user, program="sftp", text="pwd\n")[0] > 0), want
+
+
+def host_keys(binary):
+    """A key is made whole or not at all."""
+    if not binary:
+        return
+    folder = W / "keys"
+    folder.mkdir()
+    (folder / "a.pub").mkdir()
+    (folder / "old").write_text("old\n")
+    (folder / "old.pub").mkdir()
+    os.symlink("old", folder / "link")
+    for name, want in ("a", 1), ("old", 1), ("link", 1), ("new", 0):
+        have = subprocess.run([binary, "--norc", "-c", 'sshd keygen -f "$1"', "_", folder / name], capture_output=True).returncode
+        yield name, have, want
+    yield "files", sorted(os.listdir(folder)), ["a.pub", "link", "new", "new.pub", "old", "old.pub"]
+    yield "old", (folder / "old").read_text(), "old\n"
+
+
+CHECKS = [security_key, accounts, nologin, environment, subsystems, host_keys]
 
 
 def inner(binary):

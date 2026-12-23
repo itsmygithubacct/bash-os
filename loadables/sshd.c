@@ -1213,10 +1213,14 @@ static void bsshd_exec_child (const char *shell, const char *cmd,
   if (!envp)
     return;
 
+  /* An account has the shell of its line in passwd, and no other one when
+     that does not start. */
+  int only = target && target->enabled && target->user.shell[0];
   if (cmd)
     {
       char *av0[] = { (char *) shell, "-c", (char *) cmd, (char *) 0 };
       execve (shell, av0, envp);
+      if (only) return;
       { char *av1[] = { (char *) "bash", "-c", (char *) cmd, (char *) 0 }; execve ("/bin/bash", av1, envp); }
       { char *av2[] = { (char *) "sh", "-c", (char *) cmd, (char *) 0 }; execve ("/bin/sh", av2, envp); }
     }
@@ -1224,6 +1228,7 @@ static void bsshd_exec_child (const char *shell, const char *cmd,
     {
       char *av0[] = { (char *) shell, (char *) 0 };
       execve (shell, av0, envp);
+      if (only) return;
       { char *av1[] = { (char *) "bash", (char *) 0 }; execve ("/bin/bash", av1, envp); }
       { char *av2[] = { (char *) "sh", (char *) 0 }; execve ("/bin/sh", av2, envp); }
     }
@@ -1266,16 +1271,23 @@ bsshd_split_command (char *storage, char **argv, int max)
   return n;
 }
 
-/* Execute argv directly with the same explicit environment as a shell
-   session. A subsystem binary speaks its protocol on stdin, so it must not
-   be wrapped in the user's shell. */
-static void
-bsshd_exec_direct (char **argv, const bsshd_target_user *target)
+/* Would SHELL run a command at all? That of a closed account does not. */
+static int
+bsshd_shell_runs (const char *shell)
 {
-  bsshd_session_child_signals ();
-  char **envp = bsshd_session_env (target, NULL, NULL);
-  if (envp)
-    execve (argv[0], argv, envp);
+  int st = 0;
+  pid_t pid = fork ();
+  if (pid == 0)
+    {
+      char *argv[] = { (char *) shell, "-c", ":", NULL }, *envp[] = { NULL };
+      bsshd_session_child_signals ();
+      execve (shell, argv, envp);
+      _exit (127);
+    }
+  while (pid > 0 && waitpid (pid, &st, 0) < 0)
+    if (errno != EINTR)
+      return 0;
+  return pid > 0 && WIFEXITED (st) && WEXITSTATUS (st) == 0;
 }
 
 static int run_local (const char *cmd, const char *infile,
@@ -1412,9 +1424,8 @@ bsshd_send_status (ssh_channel ch, int rc)
   return ssh_channel_request_send_exit_signal (ch, name, 0, "", "");
 }
 
-/* direct is 1 for a Subsystem command, which is exec'd as given, and 2 for
-   internal-sftp, which runs in the child itself. Zero runs cmd through the
-   user's shell, as an exec channel does. */
+/* direct is 1 for a Subsystem command and 2 for internal-sftp, which runs in
+   the child itself. All else is run by the user's shell. */
 static int bsshd_make_agent_listener (char *dir, size_t dirsz, char *path,
                                       size_t pathsz,
                                       const bsshd_target_user *target);
@@ -1486,17 +1497,17 @@ static int run_local_stream (const char *cmd, const bsshd_target_user *target,
           char *argv[16];
           snprintf (storage, sizeof storage, "%s", cmd ? cmd : "");
           int argc = bsshd_split_command (storage, argv, 16);
-          if (argc < 1)
-            _exit (127);
-          if (direct == 2 || bsshd_debian_sftp_server (argv[0]))
+          /* The place of a program that is not installed is taken by our own
+             only where the program could have been run. */
+          if (argc > 0
+              && (direct == 2 || (bsshd_debian_sftp_server (argv[0])
+                                  && bsshd_shell_runs (shell))))
             {
               bsshd_session_child_signals ();
               bsshd_close_from (3);
               sv.from = g_ssh_have_conn ? g_ssh_connection_env : "";
               sv_main (argc, argv);
             }
-          bsshd_exec_direct (argv, target);
-          _exit (127);
         }
       bsshd_exec_child (shell, cmd, target,
                         agent_path ? "SSH_AUTH_SOCK" : NULL, agent_path);
@@ -2054,9 +2065,13 @@ bsshd_forward_request (ssh_session session, ssh_message msg)
 
 /* Open a key file without following a link and without emptying it yet. */
 static int
-bsshd_open_key_file (const char *path)
+bsshd_open_key_file (const char *path, int *made)
 {
-  int fd = open (path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600);
+  int flags = O_WRONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
+  int fd = open (path, flags | O_CREAT | O_EXCL, 0600);
+  *made = fd >= 0;
+  if (fd < 0 && errno == EEXIST)
+    fd = open (path, flags);
   struct stat st;
   if (fd < 0)
     return -1;
@@ -2081,7 +2096,7 @@ bsshd_write_hostkey (const char *path, const char *type)
 #if BSSHD_HAVE_LIBSSH_SERVER
   /* The three host key types Debian's sshd creates at install time. */
   enum ssh_keytypes_e kt = SSH_KEYTYPE_ED25519;
-  int parameter = 0, fd = -1, pubfd = -1, rc = -1;
+  int parameter = 0, fd = -1, pubfd = -1, rc = -1, made = 0, pubmade = 0;
   if (type && !strcasecmp (type, "rsa"))
     kt = SSH_KEYTYPE_RSA, parameter = 3072;
   else if (type && !strcasecmp (type, "ecdsa"))
@@ -2108,7 +2123,8 @@ bsshd_write_hostkey (const char *path, const char *type)
       goto done;
     }
   /* Both files have to be usable before either is changed. */
-  if ((fd = bsshd_open_key_file (path)) >= 0 && (pubfd = bsshd_open_key_file (pub)) >= 0
+  if ((fd = bsshd_open_key_file (path, &made)) >= 0
+      && (pubfd = bsshd_open_key_file (pub, &pubmade)) >= 0
       && bsshd_fill_key_file (fd, 0600, priv64) == 0)
     rc = bsshd_fill_key_file (pubfd, 0644, line);
 
@@ -2117,6 +2133,8 @@ done:
     int saved = errno;
     if (fd >= 0 && close (fd) < 0) rc = -1;
     if (pubfd >= 0) close (pubfd);
+    if (rc < 0 && made) unlink (path);
+    if (rc < 0 && pubmade) unlink (pub);
     if (priv64)
       explicit_bzero (priv64, strlen (priv64));
     ssh_string_free_char (priv64);

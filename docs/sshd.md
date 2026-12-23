@@ -35,9 +35,10 @@ Subsystem sftp /usr/lib/openssh/sftp-server
 `internal-sftp` is this build's SFTP server. It takes the options of
 OpenSSH's `sftp-server` (`Subsystem sftp internal-sftp -R -l INFO`), and it
 also answers for `/usr/lib/openssh/sftp-server` when that file does not exist.
-Any other command is executed directly, with the channel on its standard
-input, output and error, as the authenticated user. The user's shell does not
-wrap that command. A request whose name has no `Subsystem` line is refused.
+Any other command is run by the shell of the account that has logged in, as
+with OpenSSH, so quotes and variables are the shell's, and an account whose
+shell is `nologin` does not get it. `internal-sftp` needs no shell and serves
+such an account too. A request whose name has no `Subsystem` line is refused.
 `Subsystem` is global; a `Match` block cannot set it. Of two lines with
 the same name the first counts.
 
