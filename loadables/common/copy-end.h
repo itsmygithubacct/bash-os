@@ -31,11 +31,12 @@ ce_decide (int whole, uint64_t at, int round, int moved, const struct ce_side *t
     return CE_KEEP;
   if (whole)
     {
-      if (!target->has_size || !source->has_size || source->size < target->size)
-        return CE_CUT;
-      if (round && !moved)      /* a size that is not that of the data, as in /sys */
-        return CE_CUT;
-      return round < CE_ROUNDS ? CE_MORE : CE_KEEP;
+      /* The target is longer, or can be. Is it the source, then that has more
+         to read by now, also when no size of it is known. A size with no data
+         behind it, as in /sys, brings nothing new. */
+      if ((!source->has_size || source->size > at) && (!round || moved))
+        return round < CE_ROUNDS ? CE_MORE : CE_KEEP;
+      return CE_CUT;
     }
   /* Broken off. A target that was just written to is newer than another file;
      if that is not to be seen for certain, nothing is taken away. */

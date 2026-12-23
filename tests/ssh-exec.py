@@ -255,6 +255,7 @@ while head := p.stdout.read(4):
             (tmp/f'serve{number}').write_text(f'#!/bin/sh\n{line}\n')
             (tmp/f'serve{number}').chmod(0o755)
 
+        # A file that grows can also be renamed on the way, as a log is.
         def upon_itself(case):
             number, (server_, way, source, grows) = case
             d = tmp/f'self{number}'/'w'
@@ -276,6 +277,8 @@ while head := p.stdout.read(4):
                     while process.poll() is None and added < 4000:
                         f.write(b'%07d\n' % (400_000 + added))
                         added += 1
+                        if grows == 'renamed' and added == 40:
+                            os.rename(d/source, d/'rotated')
                         time.sleep(.0005)
             said = process.communicate(timeout=60)[1]
             want = LONG + b''.join(b'%07d\n' % (400_000 + i) for i in range(added))
@@ -283,13 +286,17 @@ while head := p.stdout.read(4):
                 (d/'T').stat().st_size, len(want), said)
 
         cases = [(s, way, source, False) for s in SERVERS for way in DIRECT for source in ('T', 'hard', 'less')]
-        cases += [('plain', way, 'hard', True) for way in COPIES if not way.startswith('curl') for _ in range(3)]
+        cases += [('plain', way, 'hard', True) for way in COPIES if not way.startswith('curl') for _ in range(4)]
+        cases += [(s, way, 'hard', how) for s, how in (('without 1', True), ('plain', 'renamed'))
+                  for way in ('scp get', 'sftp get', 'scp -3', 'scp put', 'sftp put') for _ in range(4)]
         with ThreadPoolExecutor(4) as pool:
             for case, (status, right, more) in zip(cases, pool.map(upon_itself, enumerate(cases))):
                 if case[1] == 'sftp copy' and case[0] in ('without 1', 'without 15') and status:
                     right = more[0] == len(LONG)        # refused, and nothing is touched
                     status = 0
-                check(right and (not status or case[1:3] == ('sftp copy', 'T')), case, status, more)
+                # Renamed before it was opened, it is not found, and that is right.
+                check(right and (not status or case[1:3] == ('sftp copy', 'T') or case[3] == 'renamed'),
+                      case, status, more)
 
         def shell(script, *args, to=40, **more):
             script = re.sub(r'\bEXEC\b', way, script)

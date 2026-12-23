@@ -377,8 +377,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `ssh exec` hands the output of a command on while it runs, and no longer keeps all of it in memory first. `| head -1` ends the command, a full disk is an error, Ctrl-C stops one without an end, and a connection that breaks gives 255. More than 64 KB on stderr of a command on this host no longer stop it.
 - `ssh sftp -S` through a master does several files at one time, beside commands and beside a client that stops in the middle, and is faster. A master that was started by an older version has to be started again for it.
 - Files were emptied: `ssh sftp ... put FOLDER FILE` and `get FOLDER FILE` said that it is a folder, but `FILE` had 0 bytes by then, over a master and over a handle. Now a file is opened for writing only when the source can be read, and is written over in its place, as `scp` does; what it had after the new data is cut away at the end. When a copy breaks off and old data can be left behind the new, a message says so. A file that was copied onto itself (through `localhost` or a link, say) was emptied as well, with status 0: by `ssh sftp`, by `put`, `get` and `copy` in `sftp`, by `scp` from one host to another, and all after the first 16 KB by `curl -o FILE file://.../FILE`. It keeps its content now.
+- `scp`, `sftp`: a log that is copied onto itself keeps its last lines also when it is renamed at that moment, or when the server does not tell sizes.
 - `more` ends with ^C also when it comes at the very moment the prompt appears; the shell took it then and dropped the rest of the line.
-- `curl -u USER`, `wget --ask-password`, `openssl` and `gpasswd` ask for a password only when the terminal no longer shows what is typed. One typed or sent at the very moment of the question was shown, and then thrown away.
+- `curl -u USER`, `wget --ask-password`, `openssl`, `gpasswd` and `nc` with a proxy ask for a password only when the terminal no longer shows what is typed. One typed or sent at the very moment of the question was shown, and then thrown away.
 
 ### New
 

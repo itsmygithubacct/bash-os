@@ -1329,16 +1329,19 @@ ms_ask (const char *prompt, const char *old)
     struct termios was, raw;
     size_t n = strlen (old), cap = n + 256;
     char *s = memcpy (xmalloc (cap), old, n + 1);
-    printf ("%s%s", prompt, s);
-    fflush (stdout);
-    if (tcgetattr (0, &was) < 0)
+    if (tcgetattr (0, &was) < 0) {
+        printf ("%s%s", prompt, s);
+        fflush (stdout);
         return s;
+    }
     raw = was;
     raw.c_lflag &= ~(ICANON | ECHO);
     raw.c_iflag |= ICRNL;
     raw.c_cc[VMIN] = 1;
     raw.c_cc[VTIME] = 0;
     tcsetattr (0, TCSADRAIN, &raw);
+    printf ("%s%s", prompt, s);
+    fflush (stdout);
     for (;;) {
         unsigned char c;
         if (ms_in.at < ms_in.n)

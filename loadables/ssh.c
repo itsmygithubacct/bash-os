@@ -1644,6 +1644,7 @@ static int libssh_sftp_get (const ssh_handle *h, const char *remote,
       struct ce_side here = bssh_side_here (to.fd), there = bssh_side_there (sftp_fstat (rf));
       last = ce_decide (rc == 0, to.n, round, to.n > before, &here, &there);
       if (last != CE_MORE) break;
+      sftp_seek64 (rf, to.n);   /* or the end that was seen stays the end */
     }
   if (last == CE_MIXED) bssh_copy_mixed ("sftp get", local);
   if (bssh_target_end (&to, last) < 0 && rc == 0)

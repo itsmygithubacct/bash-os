@@ -743,8 +743,8 @@ sn_cross_file (struct sf_conn *from, struct sf_conn *to, const char *source, con
         int whole = !(status || s.status || sf_interrupted);
         if (s.path || (had <= end && whole))
             break;
-        struct ce_side there = sf_side_there (to, SF_FSTAT, s.handle.p, s.handle.n),
-                       here = sf_side_there (from, SF_STAT, source, strlen (source));
+        struct ce_side there = sf_target_there (to, &s.handle, target, end),
+                       here = sf_side_there (from, SF_FSTAT, handle.p, handle.n);
         if (!had)                       /* pieces that came before one that did not */
             last = whole || (there.has_size && there.size <= end) ? CE_KEEP : CE_CUT;
         else if (s.status)              /* not known what is written of the last ones */

@@ -1188,6 +1188,30 @@ sf_set_times (const struct sf_attr *a, const char *path)
         sf_say ("local set times \"%s\": %s", path, strerror (errno));
 }
 
+/* The target there, whose new data ends at AT. A server that tells no size
+   is asked for a byte behind that. */
+static struct ce_side
+sf_target_there (struct sf_conn *c, const struct sf_buf *handle, const char *path, uint64_t at)
+{
+    struct ce_side side = sf_side_there (c, SF_FSTAT, handle->p, handle->n);
+    struct sf_buf reader, b = { 0 };
+    if (side.has_size || sf_open (c, path, SF_FOR_READ, NULL, &reader))
+        return side;
+    struct sf_request r = { .at = at, .n = 1 };
+    sf_ask_read (c, &reader, &r);
+    int answer = sf_receive (c, &b);
+    unsigned id = sf_get_number (&b, 4);
+    if (id != r.id)
+        sf_die ("Unexpected reply %u", id);
+    if (answer == SF_DATA || (answer == SF_STATUS && sf_get_number (&b, 4) == SF_EOF)) {
+        side.has_size = 1;
+        side.size = at + (answer == SF_DATA);
+    }
+    free (b.p);
+    sf_close (c, &reader);
+    return side;
+}
+
 /* Copy a file from there to here. GIVEN is what is known of it, or NULL. */
 static int
 sf_download (struct sf_conn *c, const char *remote, const char *local, const struct sf_attr *given, int how)
@@ -1244,7 +1268,7 @@ sf_download (struct sf_conn *c, const char *remote, const char *local, const str
         else if (!had)          /* pieces that came before one that did not */
             last = whole ? CE_KEEP : CE_CUT;
         else {
-            there = sf_side_there (c, SF_STAT, remote, strlen (remote));
+            there = sf_side_there (c, SF_FSTAT, handle.p, handle.n);
             last = ce_decide (whole, end, round, end > before, &here, &there);
         }
         if (last != CE_MORE)
@@ -1390,7 +1414,7 @@ sf_upload (struct sf_conn *c, const char *local, const char *remote, int how)
             sure = at;
         last = CE_KEEP;
         if (had > at || (had && (status || error || sf_interrupted))) {
-            struct ce_side there = sf_side_there (c, SF_FSTAT, handle.p, handle.n), here = sf_side_here (fd);
+            struct ce_side there = sf_target_there (c, &handle, remote, sure), here = sf_side_here (fd);
             last = ce_decide (!(status || error || sf_interrupted), sure, round, at > before, &there, &here);
         }
         if (last != CE_MORE)

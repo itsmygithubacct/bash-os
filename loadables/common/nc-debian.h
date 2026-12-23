@@ -501,14 +501,15 @@ nd_proxy_password (void)
     FILE *tty = fopen ("/dev/tty", "r+e");
     if (!tty)
         return NULL;
-    fprintf (tty, "Proxy password for %s@%s: ", nd.proxy_user, nd.proxy_at);
-    fflush (tty);
     int terminal = !tcgetattr (fileno (tty), &was);
     if (terminal) {
         quiet = was;
         quiet.c_lflag &= ~(ECHO | ECHONL);
         tcsetattr (fileno (tty), TCSAFLUSH, &quiet);
     }
+    /* Asked once nothing typed is shown or thrown away any more. */
+    fprintf (tty, "Proxy password for %s@%s: ", nd.proxy_user, nd.proxy_at);
+    fflush (tty);
     char *got = fgets (line, sizeof line, tty);
     if (terminal)
         tcsetattr (fileno (tty), TCSAFLUSH, &was);
