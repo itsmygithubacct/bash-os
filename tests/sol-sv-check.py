@@ -392,6 +392,41 @@ sv log fixture > /dev/null''')
             f.run('down','slow')
             f.wait(lambda: not f.text('slow','super-pid'), 'slow stop')
             assert f.text('slow','last-exit') == 'success 0\n', f.text('slow','last-exit')
+            # One supervisor and one instance, whatever comes at the same time.
+            (f.root/'single.py').write_text("import os,signal,sys,time\n"
+                "def say(x): os.write(f,x)\n"
+                "f=os.open(os.environ['SV_TEST_ROOT']+'/single.log',os.O_WRONLY|os.O_APPEND|os.O_CREAT)\n"
+                "signal.signal(signal.SIGTERM,lambda *a: (time.sleep(.3),say(b'-'),sys.exit(0)))\n"
+                "say(b'+')\nwhile True: signal.pause()\n")
+            f.service('single', 'exec '+sys.executable+' "$SV_TEST_ROOT/single.py"')
+            log=f.root/'single.log'
+            f.run(script='PATH=; for ((i=0;i<6;i++)); do sv up single & sv restart single & sv up single & done >/dev/null; wait')
+            f.wait(lambda: log.exists() and log.read_bytes().endswith(b'+'), 'one instance')
+            assert '++' not in log.read_text() and '--' not in log.read_text(), log.read_text()
+            # A supervisor that is killed leaves its service; the next one ends that first.
+            log.write_text('')
+            os.kill(int(f.text('single','super-pid')), signal.SIGKILL)
+            f.reap()
+            f.up('single')
+            f.wait(lambda: log.read_text().endswith('+'), 'instance after a killed supervisor')
+            assert log.read_text() == '-+', log.read_text()
+            f.run('down','single')
+            f.wait(lambda: not f.text('single','super-pid'), 'single stop')
+            # Numbers that belong to a foreign process by now.
+            foreign=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)'])
+            try:
+                for leaf, text in [('pid',foreign.pid),('super-pid',foreign.pid),('pid-start',1)]:
+                    (f.root/'run/single'/leaf).write_text(str(text)+'\n')
+                f.run('down','single')
+                f.up('single')
+                f.wait(lambda: log.read_text() == '-+-+', 'start beside a foreign process')
+                f.run('down','single')
+                f.wait(lambda: not f.text('single','super-pid'), 'single stop')
+                assert foreign.poll() is None, 'a foreign process was ended'
+            finally:
+                foreign.kill()
+                foreign.wait()
+            print('start: one supervisor and one instance; a service left behind is ended first',flush=True)
             for value, good in [('1min 30s',True),('infinity',True),('500ms',True),('soon',False),('5 miles',False),('',False)]:
                 f.service('value', 'exit 0', '# restart: never\n# stop-timeout: '+value+'\n')
                 f.run('up','value')

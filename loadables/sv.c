@@ -307,7 +307,91 @@ bsv_super_running (const char *name)
   pid_t pid;
   if (bsv_path (p, sizeof p, bsv_run_dir, name, "super-pid") < 0) return 0;
   if (bsv_read_pid (p, &pid) < 0) return 0;
-  return kill (pid, 0) == 0;
+  if (kill (pid, 0) < 0) return 0;
+  /* The number may belong to another process by now; only a supervisor holds
+     the lock. One of an earlier version has no lock file. */
+  if (bsv_path (p, sizeof p, bsv_run_dir, name, "lock") < 0) return 1;
+  int fd = open (p, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return 1;
+  struct flock fl = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
+  int held = fcntl (fd, F_OFD_GETLK, &fl) < 0 || fl.l_type != F_UNLCK;
+  close (fd);
+  return held;
+}
+
+/* Take the lock that lets one supervisor only run a service. It belongs to the
+   descriptor, so it passes to the supervisor with fork and ends with it, however
+   that ends. -1 with EAGAIN or EACCES: another one has it. */
+static int
+bsv_lock (const char *name)
+{
+  char p[512];
+  if (bsv_path (p, sizeof p, bsv_run_dir, name, "lock") < 0)
+    { errno = ENAMETOOLONG; return -1; }
+  int fd = open (p, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+  if (fd < 0) return -1;
+  struct flock fl = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
+  if (fcntl (fd, F_OFD_SETLK, &fl) < 0)
+    { int saved = errno; close (fd); errno = saved; return -1; }
+  return fd;
+}
+
+/* When PID was started, in clock ticks after the boot; 0 when it is not there
+   or has ended and only waits to be reaped. */
+static unsigned long long
+bsv_start_time (pid_t pid)
+{
+  char p[64], buf[1024], state = 0;
+  unsigned long long when = 0;
+  snprintf (p, sizeof p, "/proc/%ld/stat", (long) pid);
+  int fd = open (p, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return 0;
+  ssize_t n = read (fd, buf, sizeof buf - 1);
+  close (fd);
+  if (n <= 0) return 0;
+  buf[n] = '\0';
+  char *q = strrchr (buf, ')');       /* the name may hold anything */
+  if (!q || sscanf (q + 1, " %c %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s"
+                    " %*s %*s %*s %*s %*s %*s %llu", &state, &when) != 2 ||
+      state == 'Z' || state == 'X')
+    return 0;
+  return when;
+}
+
+/* Note the process of a service, and when it started. */
+static void
+bsv_write_pid (const char *pidfile, pid_t pid)
+{
+  char p[640];
+  snprintf (p, sizeof p, "%s-start", pidfile);
+  bsv_writef (p, "%llu\n", bsv_start_time (pid));
+  bsv_writef (pidfile, "%ld\n", (long) pid);
+}
+
+/* The process of the service if it still runs, else 0. A process that has got
+   the same number since then has another start time. */
+static pid_t
+bsv_service_pid (const char *name)
+{
+  char p[512];
+  pid_t pid;
+  unsigned long long noted = 0, now;
+  if (bsv_path (p, sizeof p, bsv_run_dir, name, "pid") < 0 ||
+      bsv_read_pid (p, &pid) < 0)
+    return 0;
+  if (kill (pid, 0) < 0 && errno != EPERM) return 0;
+  now = bsv_start_time (pid);
+  if (!now) return access ("/proc/self/stat", R_OK) == 0 ? 0 : pid;
+  if (bsv_path (p, sizeof p, bsv_run_dir, name, "pid-start") == 0)
+    {
+      FILE *f = fopen (p, "r");
+      if (f)
+        {
+          if (fscanf (f, "%llu", &noted) != 1) noted = 0;
+          fclose (f);
+        }
+    }
+  return !noted || noted == now ? pid : 0;
 }
 
 static int
@@ -1627,6 +1711,24 @@ bsv_stop_child (pid_t pid, int *st, int rfd, int lfd,
     }
 }
 
+/* End the service process PID, which is not a child of this process. */
+static void
+bsv_end_left (const char *name, pid_t pid, const char *run_script)
+{
+  long limit = bsv_stop_timeout (run_script);
+  if (limit < 0) limit = BSV_STOP_TIMEOUT_DEFAULT;
+  if (kill (-pid, SIGTERM) < 0) kill (pid, SIGTERM);
+  for (long i = 0; bsv_service_pid (name) == pid; i++)
+    {
+      if (limit && i >= limit * 10)
+        {
+          kill (-pid, SIGKILL);
+          kill (pid, SIGKILL);
+        }
+      usleep (100000);
+    }
+}
+
 static pid_t
 bsv_fork_readiness_logged (const char *name,
                            const struct bsv_readiness_policy *ready,
@@ -2324,6 +2426,15 @@ bsv_supervise (const char *name)
   unlink (exit_file);
   int oneshot = bsv_service_is_oneshot (run_script);
 
+  /* A supervisor that was killed leaves its service running. Two of them must
+     not work on the same data: end that one in order first. */
+  pid_t left = bsv_service_pid (name);
+  if (left)
+    {
+      bsv_writef (transition, "stopping pid=%ld\n", (long) left);
+      bsv_end_left (name, left, run_script);
+    }
+
   while (!bsv_stop)
     {
       if (bsv_stop_wanted (down))
@@ -2394,7 +2505,7 @@ bsv_supervise (const char *name)
           continue;
         }
       bsv_writef (restart_file, "%lu\n", starts++);
-      bsv_writef (pidfile, "%ld\n", (long) pid);
+      bsv_write_pid (pidfile, pid);
       bsv_writef (restarts, "%u\n", launches++);
       int st = 0;
       pid_t first = waitpid (pid, &st, WNOHANG);
@@ -2555,8 +2666,7 @@ bsv_stale_pid_cleanup (const char *name)
   pid_t pid;
   if (bsv_path (p, sizeof p, bsv_run_dir, name, "pid") < 0) return 0;
   if (bsv_read_pid (p, &pid) < 0) return 0;
-  if (kill (pid, 0) == 0) return 0;
-  if (errno == EPERM) return 0;       /* process exists but can't signal */
+  if (bsv_service_pid (name)) return 0;
   printf ("sv: %s: cleaning stale pid %ld\n", name, (long) pid);
   unlink (p);                          /* remove stale pid file */
   bsv_path (p, sizeof p, bsv_run_dir, name, "super-pid");
@@ -2621,46 +2731,33 @@ bsv_signal_service (const char *name, const char *sig_name)
    a dependency alive until its dependent is fully down, so that the reverse
    order holds, not just the order in which TERM was sent. The supervisor ends
    the service when its stop-timeout is over; it gets ten seconds more for that
-   and for the finish script. */
-static void
+   and for the finish script. A service that has lost its supervisor is waited
+   for as well. 1 when it has stopped; also when another sv up has started it
+   again meanwhile, which takes the file DOWN away. */
+static int
 bsv_wait_stopped (const char *name)
 {
-  char run_script[512];
+  char run_script[512], down[512];
+  if (bsv_path (down, sizeof down, bsv_run_dir, name, "down") < 0) return 0;
   long limit = BSV_STOP_TIMEOUT_DEFAULT;
   if (bsv_service_exists (name, run_script, sizeof run_script))
     limit = bsv_stop_timeout (run_script);
   if (limit < 0) limit = BSV_STOP_TIMEOUT_DEFAULT;
   for (long i = 0; !limit || i < (limit + 10) * 20; i++)
     {
-      if (!bsv_super_running (name))
-        return;
+      if (access (down, F_OK) < 0 ||
+          (!bsv_super_running (name) && !bsv_service_pid (name)))
+        return 1;
       usleep (50000);
     }
+  return 0;
 }
 
+/* The second half of sv up; LOCK is held and goes over to the supervisor. */
 static int
-bsv_up (const char *name)
+bsv_up_locked (const char *name, int lock)
 {
-  char svdir[512], down[512];
-  if (!bsv_service_exists (name, NULL, 0))
-    { builtin_error ("no service: %s", name); return EXECUTION_FAILURE; }
-  if (bsv_path (down, sizeof down, bsv_sv_dir, name, "masked") < 0 ||
-      access (down, F_OK) == 0)
-    { builtin_error ("service is masked: %s", name); return EXECUTION_FAILURE; }
-  if (bsv_path (svdir, sizeof svdir, bsv_run_dir, name, NULL) < 0 ||
-      bsv_mkdir_p (svdir, 0755) < 0 || bsv_mkdir_p (bsv_log_dir, 0755) < 0 ||
-      access (svdir, W_OK | X_OK) < 0 || access (bsv_log_dir, W_OK | X_OK) < 0)
-    { builtin_error ("start %s: cannot write runtime directories", name); return EXECUTION_FAILURE; }
-  /* One that is about to stop is waited for: it would end after all. */
-  if (bsv_super_running (name) &&
-      bsv_path (down, sizeof down, bsv_run_dir, name, "down") == 0 && access (down, F_OK) == 0)
-    {
-      bsv_wait_stopped (name);
-      if (bsv_super_running (name))
-        { builtin_error ("start %s: it is still stopping", name); return EXECUTION_FAILURE; }
-    }
-  if (bsv_super_running (name))
-    { printf ("%s: already up\n", name); return EXECUTION_SUCCESS; }
+  char down[512];
   /* s6-rc oneshot semantics: a oneshot that completed successfully is
      already up; a repeated `up` must stay terminal, not re-run it. An
      explicit `down` writes want=down, so down -> up (and `restart`)
@@ -2693,6 +2790,8 @@ bsv_up (const char *name)
     { builtin_error ("start %s: %s", name, strerror (errno)); return EXECUTION_FAILURE; }
 
   bsv_stale_pid_cleanup (name);
+  if (bsv_path (down, sizeof down, bsv_run_dir, name, "super-pid") == 0)
+    unlink (down);
   /* Publish the new attempt before returning to readiness/oneshot barriers;
      a previous instance's terminal status must not satisfy or fail them. */
   char state[512];
@@ -2702,10 +2801,15 @@ bsv_up (const char *name)
       bsv_writef (state, "starting\n") < 0)
     { builtin_error ("start %s: %s", name, strerror (errno)); return EXECUTION_FAILURE; }
 
+  /* The end of this pipe says that super-pid is written: a stop that comes
+     next has to find the supervisor. */
+  int told[2];
+  if (pipe (told) < 0) { builtin_error ("pipe: %s", strerror (errno)); return EXECUTION_FAILURE; }
   pid_t pid = fork ();
-  if (pid < 0) { builtin_error ("fork: %s", strerror (errno)); return EXECUTION_FAILURE; }
+  if (pid < 0) { close (told[0]); close (told[1]); builtin_error ("fork: %s", strerror (errno)); return EXECUTION_FAILURE; }
   if (pid == 0)
     {
+      bsv_writef (down, "%ld\n", (long) getpid ());
       int fd = open ("/dev/null", O_RDWR);
       if (fd >= 0)
         {
@@ -2718,11 +2822,60 @@ bsv_up (const char *name)
          substitution pipe): a long-lived supervisor holding them makes
          out=$(systemctl start X >/dev/null) wait forever (a1-115). */
       for (int k = 3; k < 1024; k++)
-        close (k);
+        if (k != lock) close (k);
       bsv_supervise (name);
     }
+  close (told[1]);
+  char none;
+  while (read (told[0], &none, 1) < 0 && errno == EINTR)
+    ;
+  close (told[0]);
   printf ("%s: up\n", name);
   return EXECUTION_SUCCESS;
+}
+
+static int
+bsv_up (const char *name)
+{
+  char svdir[512], down[512];
+  if (!bsv_service_exists (name, NULL, 0))
+    { builtin_error ("no service: %s", name); return EXECUTION_FAILURE; }
+  if (bsv_path (down, sizeof down, bsv_sv_dir, name, "masked") < 0 ||
+      access (down, F_OK) == 0)
+    { builtin_error ("service is masked: %s", name); return EXECUTION_FAILURE; }
+  if (bsv_path (svdir, sizeof svdir, bsv_run_dir, name, NULL) < 0 ||
+      bsv_mkdir_p (svdir, 0755) < 0 || bsv_mkdir_p (bsv_log_dir, 0755) < 0 ||
+      access (svdir, W_OK | X_OK) < 0 || access (bsv_log_dir, W_OK | X_OK) < 0)
+    { builtin_error ("start %s: cannot write runtime directories", name); return EXECUTION_FAILURE; }
+  /* The supervisor will hold the lock, so there is one only, also when several
+     sv up run at the same time. One that is about to stop is waited for: it
+     would end after all. */
+  char run_script[512];
+  long limit = BSV_STOP_TIMEOUT_DEFAULT;
+  int lock = -1;
+  if (bsv_service_exists (name, run_script, sizeof run_script))
+    limit = bsv_stop_timeout (run_script);
+  if (limit < 0) limit = BSV_STOP_TIMEOUT_DEFAULT;
+  if (bsv_path (down, sizeof down, bsv_run_dir, name, "down") < 0)
+    { builtin_error ("start %s: %s", name, strerror (ENAMETOOLONG)); return EXECUTION_FAILURE; }
+  for (long i = 0; ; i++)
+    {
+      if (bsv_super_running (name))
+        {
+          if (access (down, F_OK) < 0)
+            { printf ("%s: already up\n", name); return EXECUTION_SUCCESS; }
+        }
+      else if ((lock = bsv_lock (name)) >= 0)
+        break;
+      else if (errno != EAGAIN && errno != EACCES)
+        { builtin_error ("start %s: lock: %s", name, strerror (errno)); return EXECUTION_FAILURE; }
+      if (limit && i >= (limit + 10) * 50)
+        { builtin_error ("start %s: it is still stopping", name); return EXECUTION_FAILURE; }
+      usleep (20000);
+    }
+  int rc = bsv_up_locked (name, lock);
+  close (lock);
+  return rc;
 }
 
 static int
@@ -2852,14 +3005,9 @@ bsv_down (const char *name)
       bsv_path (p, sizeof p, bsv_run_dir, name, "want") < 0 ||
       bsv_writef (p, "down\n") < 0)
     { builtin_error ("stop %s: %s", name, strerror (errno)); return EXECUTION_FAILURE; }
-  bsv_path (p, sizeof p, bsv_run_dir, name, "pid");
   /* Its supervisor sees the file and sends TERM. Another one from here would be
      the second; it is only for a service that has lost its supervisor. */
-  pid_t super;
-  char sp[512];
-  if (bsv_read_pid (p, &pid) == 0 &&
-      !(bsv_path (sp, sizeof sp, bsv_run_dir, name, "super-pid") == 0 &&
-        bsv_read_pid (sp, &super) == 0 && bsv_notify_pid_ok (pid, super)) &&
+  if (!bsv_super_running (name) && (pid = bsv_service_pid (name)) != 0 &&
       kill (-pid, SIGTERM) < 0 && kill (pid, SIGTERM) < 0 && errno != ESRCH)
     { builtin_error ("stop %s: %s", name, strerror (errno)); return EXECUTION_FAILURE; }
   printf ("%s: down\n", name);
@@ -3298,8 +3446,7 @@ bsv_restart_target (const char *name)
     return EXECUTION_FAILURE;
   if (!bsv_service_is_bundle_name (name))
     {
-      bsv_wait_stopped (name);
-      if (bsv_super_running (name))
+      if (!bsv_wait_stopped (name))
         { builtin_error ("restart: stop timed out: %s", name); return EXECUTION_FAILURE; }
     }
   else
@@ -3313,8 +3460,7 @@ bsv_restart_target (const char *name)
         return EXECUTION_FAILURE;
       for (int i = nordered - 1; i >= 0; i--)
         {
-          bsv_wait_stopped (ordered[i]);
-          if (bsv_super_running (ordered[i]))
+          if (!bsv_wait_stopped (ordered[i]))
             { builtin_error ("restart: stop timed out: %s", ordered[i]); return EXECUTION_FAILURE; }
         }
     }
