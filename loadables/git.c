@@ -21198,7 +21198,8 @@ git_cmd_merge_base (git_context *ctx, WORD_LIST *args)
     free (commits);
     if (rc < 0) {
         free (bases);
-        return independent || octopus ? GIT_EXIT_FATAL : 255;
+        if (!independent) return octopus ? GIT_EXIT_FATAL : 255;
+        return bgit_odb_stored (&ctx->odb, ctx->odb.lost) ? GIT_EXIT_FATAL : 1;
     }
     /* Only --all asks for more than the first, and --independent is a list
        by its nature. */

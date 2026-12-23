@@ -76,6 +76,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `sshd` reads `MaxStartups`, `MaxSessions` and `PermitUserEnvironment`. By default new connections are turned away from ten on that have not logged in, more and more up to a hundred, as with OpenSSH.
 - `sshd run --auth-fail-max`: a login takes back only the failures of its own account. Before, whoever had one account could try passwords of the others without end by logging in between. IPv6 addresses count by their first 64 bits.
 - `git` knows the empty tree `4b825dc...` in every repository, also where no file holds it, as `git` does: hooks compare the first commit with it. It was "not a valid object name".
+- `git branch`, `tag` and `for-each-ref` with `--contains`, `--merged` and their opposites, `merge-base --independent` and `branch -d`: when a commit on the way is missing or damaged they said so in no way and
+  left branches out, or deleted one. They end with an error now where it cannot be told.
 
 ## 0.1.8 — 2026-12-23
 
