@@ -1283,7 +1283,8 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
         }
         /* One that names only what the tree does not have is as good. */
         for (size_t j = 0; !found && tree && to_worktree && !to_index && j < *n; j++)
-            found = bgit_specs_name ((*index)[j].path, paths, n_paths, p);
+            found = !((*index)[j].flags2 & BGIT_SKIP_WORKTREE) &&
+                    bgit_specs_name ((*index)[j].path, paths, n_paths, p);
         if (!found && !matched) {
             fflush (stdout);
             fprintf (stderr, "error: pathspec '%s' did not match any file(s) "

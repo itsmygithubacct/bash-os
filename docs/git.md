@@ -119,8 +119,8 @@ git notes        [--ref <ref>] (list [<object>] | add [-f] [-m <msg>]
                  get-ref)
 git apply        [--check] [--stat] [--numstat] [--summary] [--apply] [-R] [-p<n>] [--unidiff-zero] [--allow-empty]
                  [--index] [--cached] [<patch>...]
-git grep         [-i] [-n] [-l] [-c] [-h] [-w] [-v] [-E | -F]
-                 [-e <pattern>] [--cached] [<pattern>] [<tree-ish>]
+git grep         [-i] [-n] [-l | -L] [-c] [-h] [-w] [-v] [-E | -F]
+                 [-e <pattern>] [--cached | --untracked] [<pattern>] [<tree-ish>]
                  [-- <path>...]
 git shortlog     [-n] [-s] [-e] [-c] [-<number>] [--skip=<n>] [--no-merges]
                  [--group=(author | committer)] [--first-parent] [--all]
@@ -281,7 +281,10 @@ git update-index [--add] [--remove] [--replace] [--refresh] [-q]
                  [--force-remove] [--chmod=(+|-)x] [--verbose]
                  [--[no-]assume-unchanged] [--[no-]skip-worktree]
                  [--cacheinfo <mode>,<object>,<path>]
-                 [--index-info] [--stdin [-z]] [--] [<file>...]
+                 [--index-info] [-g | --again] [--stdin [-z]] [--] [<file>...]
+git checkout-index [-u] [-q] [-a] [-f] [-n] [--prefix=<string>] [--temp]
+                 [--stage=(<number> | all)] [--ignore-skip-worktree-bits]
+                 [-z] [--stdin] [--] [<file>...]
 git ls-files     [-c] [-d] [-m] [-o] [-i] [-u] [-k] [-t] [-v] [-f] [-s] [-z]
                  [--eol] [--directory] [--no-empty-directory] [--deduplicate]
                  [-x <pattern>] [-X <file>] [--exclude-per-directory=<file>]
@@ -959,6 +962,9 @@ with nothing in it. White space at the end of lines is not warned about, and
 `git grep` searches what the repository tracks, and nothing else: the
 files in the working tree by default, the index with `--cached`, or a
 tree named on the command line, whose paths are written with it in front.
+`--untracked` adds the files the repository does not know and does not ignore.
+A file marked `--assume-unchanged` is searched as the index has it, one marked
+`--skip-worktree` only with `--cached`. `-L` names the files without a match.
 `-i`, `-w`, `-v`, `-E` and `-F` decide what counts as a match, and `-n`,
 `-l`, `-c` and `-h` the shape of what is written. A file with a NUL near
 its start is binary, and then git says only that it matches; each run of
@@ -1210,7 +1216,15 @@ where one of two paths lies outside of it. The status is 1 when they differ.
 
 `git update-index --assume-unchanged` has a file passed over when changes are
 looked for, `--skip-worktree` has it left alone altogether; a command that would
-have to write over a changed one stops and says so.
+have to write over a changed one stops and says so. `git commit <file>` and
+`git checkout -- <file>` go by the name they are given, so they do look at a file
+marked the first way; one marked the second way counts as not there for them.
+`--again` takes in those files anew whose index entry is not that of HEAD.
+
+`git checkout-index` writes files as the index has them, to their places or with
+`--prefix` to others, or with `--temp` to new files whose names it prints. It writes
+over a file only with `-f`. A folder with files in it stays then too, where git
+deletes it.
 
 A command that would write files looks first whether every object it needs is
 here. When one is not, it names the file and the object, ends with 128, and has
