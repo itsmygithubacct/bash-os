@@ -31,6 +31,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "command-run.h"
 #include "child-wait.h"
 
@@ -751,7 +752,7 @@ jq_read_all (int fd, size_t *len)
   while (text)
     {
       ssize_t got = read (fd, text + used, room - used - 1);
-      if (got < 0 && errno == EINTR) { QUIT; continue; }
+      if (got < 0 && errno == EINTR && !bos_program_is_dead ()) { QUIT; continue; }
       if (got < 0) { int saved = errno; free (text); errno = saved; return NULL; }
       if (!got) { text[used] = '\0'; *len = used; return text; }
       used += (size_t) got;
@@ -893,7 +894,7 @@ jq_hold_input (const char *text, size_t len)
   while (fd >= 0 && len)
     {
       ssize_t put = write (fd, text, len);
-      if (put < 0 && errno == EINTR) continue;
+      if (put < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
       if (put <= 0) { close (fd); return -1; }
       text += put;
       len -= (size_t) put;
@@ -994,7 +995,7 @@ jq_in_child (jq_options *opt, int to)
   int status = 0;
   if (pid < 0) builtin_error ("fork: %s", strerror (errno));
   while (pid > 0 && waitpid (pid, &status, 0) < 0)
-    if (errno != EINTR) { pid = -1; break; }
+    if (errno != EINTR || bos_program_is_dead ()) { pid = -1; break; }
   bos_child_wait_end (&guard);
   if (pid < 0) return 2;
   return WIFSIGNALED (status) ? 128 + WTERMSIG (status) : WEXITSTATUS (status);

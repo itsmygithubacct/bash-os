@@ -14,6 +14,7 @@
 #include <errno.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "utility-signal.h"
 #include "diff-child.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
@@ -469,7 +470,7 @@ d3_run (const struct d3_opts *o)
         }
         for (size_t at = 0; at < mine.len;) {
             ssize_t w = write (in_fd, mine.data + at, mine.len - at);
-            if (w < 0 && errno != EINTR) {
+            if (w < 0 && (errno != EINTR || bos_program_is_dead ())) {
                 builtin_error ("temporary file: %s", strerror (errno));
                 goto done;
             }

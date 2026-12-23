@@ -1759,7 +1759,7 @@ static int pax_to_command(FILE *f, const struct bashos_pax_read_options *options
     signal(SIGPIPE, old);
     int status = 0;
     pid_t waited;
-    do { waited = waitpid(pid, &status, 0); } while(waited < 0 && errno == EINTR);
+    do { waited = bos_waitpid(pid, &status, 0); } while(waited < 0 && errno == EINTR);
     bos_child_wait_end(&child_wait);
     if(bad == 2){ builtin_error("%s: archive truncated in member body", name); return -2; }
     if(waited < 0 || bad){ builtin_error("failed to deliver member to child"); return -1; }
@@ -5830,7 +5830,7 @@ int bashos_pax_program(int in, int out, const char *program, int decode){
         }
     }
     int waited;
-    while((waited = waitpid(pid, &status, 0)) < 0 && errno == EINTR) ;
+    while((waited = bos_waitpid(pid, &status, 0)) < 0 && errno == EINTR) ;
     bos_child_wait_end(&waiting);
     if(waited < 0){
         builtin_error("cannot run compressor: %s", strerror(errno));

@@ -74,6 +74,7 @@
 #include "md5-digest.h"
 #include "shim-prog-name.h"
 #include "text-collate.h"
+#include "utility-signal.h"
 
 typedef struct {
     int field;            /* 1-based start field; 0 = the whole line */
@@ -2130,7 +2131,7 @@ bs_wait_compress (pid_t pid, const char *prog, int report)
         return 0;
     pid_t waited;
     do
-        waited = waitpid (pid, &st, 0);
+        waited = bos_waitpid (pid, &st, 0);
     while (waited < 0 && errno == EINTR);
     if (waited < 0)
         return -1;

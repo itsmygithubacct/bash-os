@@ -1232,7 +1232,7 @@ static int tar_decompress(int in, int out, const char *name)
         _exit(rc);
     }
     if (pid > 0)
-        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) ;
+        while (bos_waitpid(pid, &status, 0) < 0 && errno == EINTR) ;
     else builtin_error("fork: %s", strerror(errno));
     bos_child_wait_end(&guard);
     return status;

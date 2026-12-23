@@ -1,6 +1,15 @@
 --- execute_cmd.c
 +++ execute_cmd.c
-@@ -5890,6 +5890,128 @@
+@@ -33,6 +33,8 @@
+ #include "filecntl.h"
+ #include "posixstat.h"
+ #include <signal.h>
++#include <fcntl.h>
++#include <sys/syscall.h>
+ #if defined (HAVE_SYS_PARAM_H)
+ #  include <sys/param.h>
+ #endif
+@@ -5890,6 +5892,203 @@
    return (result == EXECUTION_SUCCESS) ? bashos_write_failure_status (name) : result;
  }
 
@@ -31,6 +40,81 @@
 +  if (sig == SIGQUIT && bashos_utility_timed)
 +    timer_settime (bashos_utility_timer, 0, &again, (struct itimerspec *)NULL);
 +  errno = e;
++}
++
++/* A signal that ends the shell is only noted while a trap on EXIT is set, and
++   the trap runs when the tool is back. A program would be gone at once: from
++   here on nobody sees what the tool still writes, and the signal comes again
++   until the tool has given up the call that it waits in. */
++static volatile sig_atomic_t bashos_utility_runs;
++static volatile int bashos_muted[2] = { -1, -1 };
++static int bashos_mute_timer;
++static volatile sig_atomic_t bashos_mute_timed;
++static REDIRECT *bashos_utility_undo;	/* the redirections of the tool */
++
++/* Called in the handler: only system calls. */
++void
++bashos_utility_mute (int sig)
++{
++  static const struct itimerspec again = { { 0, 50000000 }, { 0, 50000000 } };
++  struct sigevent event;
++  int e, i, null;
++
++  if (bashos_utility_runs == 0 || bashos_muted[0] >= 0 || bashos_muted[1] >= 0 || bashos_mute_timed)
++    return;
++  e = errno;
++  null = open ("/dev/null", O_WRONLY|O_CLOEXEC);
++  for (i = 0; i < 2 && null >= 0; i++)
++    {
++      bashos_muted[i] = fcntl (i + 1, F_DUPFD_CLOEXEC, 10);
++      if (bashos_muted[i] >= 0)
++	dup2 (null, i + 1);
++    }
++  if (null >= 0)
++    close (null);
++  /* The others end the shell when they come twice. */
++  if (sig == SIGTERM || sig == SIGHUP || sig == SIGINT)
++    {
++      memset (&event, 0, sizeof event);
++      event.sigev_notify = SIGEV_SIGNAL;
++      event.sigev_signo = sig;
++      if (syscall (SYS_timer_create, CLOCK_MONOTONIC, &event, &bashos_mute_timer) == 0)
++	{
++	  bashos_mute_timed = 1;
++	  syscall (SYS_timer_settime, bashos_mute_timer, 0, &again, NULL);
++	}
++    }
++  errno = e;
++}
++
++/* The tool is back, or, with ENDS, the shell is about to end while the tool
++   runs: then what it has not written is dropped, and its redirections are
++   not for the traps. */
++void
++bashos_utility_unmute (int ends)
++{
++  REDIRECT *undo = bashos_utility_undo;
++  int i, runs = bashos_utility_runs;
++
++  if (bashos_mute_timed)
++    syscall (SYS_timer_delete, bashos_mute_timer);
++  bashos_mute_timed = 0;
++  bashos_utility_runs = 0;
++  for (i = 0; i < 2; i++)
++    if (bashos_muted[i] >= 0)
++      {
++	dup2 (bashos_muted[i], i + 1);
++	close (bashos_muted[i]);
++	bashos_muted[i] = -1;
++      }
++  if (ends && runs)
++    {
++      fpurge (stdout);
++      clearerr (stdout);
++      bashos_utility_undo = (REDIRECT *)NULL;
++      if (undo)
++	do_redirections (undo, RX_ACTIVE);
++    }
 +}
 +
 +static const int bashos_utility_signals[2] = { SIGQUIT, SIGPIPE };
@@ -129,23 +213,59 @@
  static int
  execute_builtin (sh_builtin_func_t *builtin, WORD_LIST *words, int flags, int subshell)
  {
-@@ -6024,6 +6146,7 @@
+@@ -6024,6 +6223,9 @@
              free (path);
            }
        }
 +    int utility_signals = bashos_utility_signals_begin (words->word->word);
++    int utility_runs = bashos_utility_runs;
++    bashos_utility_runs = interactive_shell == 0 && bashos_standalone_command (words->word->word);
      result = bashos_gnu_help (words->word->word, words->next);
      if (result < 0)
        {
-@@ -6038,6 +6161,8 @@
+@@ -6038,6 +6240,15 @@
        result = EXECUTION_SUCCESS;	/* a failed --help write: reported below */
      if (env_utility)
        array_needs_making = 1;
++    if (terminating_signal && bashos_utility_runs)
++      {
++	fpurge (stdout);
++	clearerr (stdout);
++	bashos_utility_unmute (0);
++      }
++    bashos_utility_runs = utility_runs;
 +    if (utility_signals)
 +      result = bashos_utility_signals_end (result);
      if (wcheck)
        result = bashos_write_status (words->word->word, result);
    }
+@@ -6678,7 +6889,12 @@
+     }
+
+   if (builtin)
+-    result = execute_builtin (builtin, words, flags, 0);
++    {
++      REDIRECT *utility_undo = bashos_utility_undo;
++      bashos_utility_undo = builtin == exec_builtin ? (REDIRECT *)NULL : saved_undo_list;
++      result = execute_builtin (builtin, words, flags, 0);
++      bashos_utility_undo = utility_undo;
++    }
+   else
+     result = execute_function (var, words, flags, fds_to_close, 0, 0);
+
+@@ -6740,6 +6956,12 @@
+   discard_unwind_frame ("saved_fifos");
+ #endif
+
++  /* As after a program: the redirections around the tool still hold for a
++     trap on EXIT. Not while another tool runs, which has to clean up. */
++  if (terminating_signal && builtin && bashos_utility_runs == 0 &&
++      interactive_shell == 0 && bashos_standalone_command (words->word->word))
++    termsig_handler (terminating_signal);
++
+   return (result);
+ }
+
 --- builtins/common.c
 +++ builtins/common.c
 @@ -113,12 +113,15 @@
@@ -186,3 +306,38 @@
    fflush (stdout);
    QUIT;
    if (ferror (stdout))
+--- sig.c
++++ sig.c
+@@ -527,8 +527,12 @@
+ }
+
+ static int handling_termsig = 0;
+
++/* bash-os: execute_cmd.c */
++extern void bashos_utility_mute (int);
++extern void bashos_utility_unmute (int);
++
+ sighandler
+ termsig_sighandler (int sig)
+ {
+   /* If we get called twice with the same signal before handling it,
+@@ -581,8 +585,9 @@
+   if (handling_termsig)
+     kill_shell (sig);		/* just short-circuit now */
+
+   terminating_signal = sig;
++  bashos_utility_mute (sig);
+
+   if (terminate_immediately)
+     {
+ #if defined (HISTORY)
+@@ -620,8 +625,9 @@
+      block multiple occurrences of the terminating signals while running. */
+   if (handling_termsig)
+     return;
+
++  bashos_utility_unmute (1);
+   handling_termsig = terminating_signal;	/* for termsig_sighandler */
+   terminating_signal = 0;	/* keep macro from re-testing true. */
+
+   if (sig == SIGPIPE && builtin_catch_sigpipe)

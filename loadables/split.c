@@ -48,6 +48,7 @@
 #include "command-run.h"
 #include "gnu-quote.h"
 #include "longopt-normalize.h"
+#include "utility-signal.h"
 
 /* GNU's "invalid WHAT: 'VALUE'" for a bad option value; no usage line. */
 static void
@@ -265,7 +266,7 @@ bs_filter_open (const char *name)
         builtin_error ("open pipe: %s", strerror (errno));
         close (pfd[1]);
         int status;
-        while (waitpid (pid, &status, 0) < 0 && errno == EINTR) { }
+        while (bos_waitpid (pid, &status, 0) < 0 && errno == EINTR) { }
         return NULL;
     }
     bs_children[bs_n_children].fp = out;
@@ -292,7 +293,7 @@ bs_filter_close (FILE *out, const char *name)
     }
     int status;
     if (pid < 0) return rc;
-    while (waitpid (pid, &status, 0) < 0)
+    while (bos_waitpid (pid, &status, 0) < 0)
         if (errno != EINTR) {
             builtin_error ("waiting for child process: %s", strerror (errno));
             return -1;
@@ -326,7 +327,7 @@ bs_filter_cleanup (void *unused)
         struct bs_child c = bs_children[--bs_n_children];
         int status;
         fclose (c.fp);
-        while (waitpid (c.pid, &status, 0) < 0 && errno == EINTR) { }
+        while (bos_waitpid (c.pid, &status, 0) < 0 && errno == EINTR) { }
     }
     free (bs_children);
     bs_children = NULL;

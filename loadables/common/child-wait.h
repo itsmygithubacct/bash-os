@@ -9,6 +9,7 @@
 #include <signal.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include "utility-signal.h"
 
 typedef struct {
     sigset_t previous_mask;
@@ -81,7 +82,7 @@ bos_wait_program (pid_t pid, int *status)
     if (hold)
         signal (SIGQUIT, SIG_IGN);
     pid_t got;
-    while ((got = waitpid (pid, status, 0)) < 0 && errno == EINTR)
+    while ((got = bos_waitpid (pid, status, 0)) < 0 && errno == EINTR)
         ;
     int error = errno;
     if (hold)

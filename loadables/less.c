@@ -69,6 +69,7 @@
  * 2026-05-18 by a single bl_read_key() call so less/more/vi/nano/top
  * share one decoder. See scripts/loadables/_bl_key/bl_key.h. */
 #include "_bl_key_bl_key.h"
+#include "utility-signal.h"
 
 /* An interrupt (Ctrl-C) while less pages aborts the current command, as
    in less 668, or with -K quits less with status 2 (r77-a2-009, 010).
@@ -3678,7 +3679,7 @@ bl_run_command (int tty, const struct termios *saved, const struct termios *raw,
     }
     if (pid > 0) {
         int status;
-        while (waitpid (pid, &status, 0) < 0 && errno == EINTR) {}
+        while (bos_waitpid (pid, &status, 0) < 0 && errno == EINTR) {}
     }
     /* An interrupt meant for the command is not one for less. */
     bl_intr = 0;

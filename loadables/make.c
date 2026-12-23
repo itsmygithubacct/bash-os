@@ -1187,7 +1187,7 @@ make_builtin (WORD_LIST *list)
             status = 2 << 8;
             break;
         }
-        while (waitpid (pid, &status, 0) < 0)
+        while (bos_waitpid (pid, &status, 0) < 0)
             if (errno != EINTR) {
                 status = 2 << 8;
                 break;

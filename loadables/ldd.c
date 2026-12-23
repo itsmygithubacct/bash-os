@@ -19,6 +19,7 @@
 #include "loadables.h"
 #include "bos-gnu-help.h"
 #include "run-apart.h"
+#include "utility-signal.h"
 
 /* The loaders of glibc that this machine may have. */
 static const char *const ldd_loaders[] = {
@@ -180,7 +181,7 @@ ldd_load (const char *loader, const char *option, const char *file, int trace)
         execve (loader, argv, environ);
         _exit (127);
     }
-    while (waitpid (pid, &status, 0) < 0)
+    while (bos_waitpid (pid, &status, 0) < 0)
         if (errno != EINTR)
             return -1;
     return WIFSIGNALED (status) ? 128 + WTERMSIG (status) : WEXITSTATUS (status);

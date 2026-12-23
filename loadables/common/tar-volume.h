@@ -156,7 +156,7 @@ static int tar_volume_run(struct tar_volume *v)
     while (pid > 0 && n < sizeof given - 1 && ((got = read(ends[0], given + n, sizeof given - 1 - n)) > 0 || (got < 0 && errno == EINTR)))
         if (got > 0) n += (size_t) got;
     close(ends[0]);
-    if (pid > 0) while (waitpid(pid, &status, 0) < 0 && errno == EINTR) ;
+    if (pid > 0) while (bos_waitpid(pid, &status, 0) < 0 && errno == EINTR) ;
     bos_child_wait_end(&guard);
     if (status) {
         const char *q = bashos_pax_tar_name(v->script, BASHOS_QUOTE_LOCALE);
@@ -215,7 +215,7 @@ static int tar_volume_ask(struct tar_volume *v)
                     char *argv[] = { own, "-i", NULL };
                     execve(own, argv, environ); _exit(127);
                 }
-                if (pid > 0) while (waitpid(pid, &(int){0}, 0) < 0 && errno == EINTR) ;
+                if (pid > 0) while (bos_waitpid(pid, &(int){0}, 0) < 0 && errno == EINTR) ;
                 bos_child_wait_end(&guard);
             }
             free(own);

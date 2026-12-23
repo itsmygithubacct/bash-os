@@ -53,6 +53,7 @@
 #include <iconv.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "shim-prog-name.h"
 #include "iconv-sjis.h"
 #include "iconv-sbcs.h"
@@ -1146,7 +1147,7 @@ bic_slurp (int fd, unsigned char **out, size_t *len)
             cap *= 2;
         }
         ssize_t r = read (fd, buf + n, cap - n);
-        if (r < 0 && errno == EINTR) continue;
+        if (r < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (r < 0) { int e = errno; free (buf); errno = e; return -1; }
         if (r == 0) break;
         n += (size_t) r;

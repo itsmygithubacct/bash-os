@@ -71,6 +71,7 @@
 #include <wchar.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "shim-prog-name.h"
 #include "bl-output.h"
 #include "bos-gnu-help.h"
@@ -182,7 +183,7 @@ bd_load (const char *path, unsigned char **data, size_t *len, struct timespec *m
         }
         ssize_t r = read (fd, buf + n, cap - n);
         if (r < 0) {
-            if (errno == EINTR) continue;
+            if (errno == EINTR && !bos_program_is_dead ()) continue;
             builtin_error ("%s: %s", path, strerror (errno));
             free (buf);
             if (owned) close (fd);
@@ -1821,7 +1822,7 @@ bd_paginate (FILE *page, const char *header)
         _exit (2);
     }
     int status;
-    while (waitpid (child, &status, 0) < 0) if (errno != EINTR) return -1;
+    while (bos_waitpid (child, &status, 0) < 0) if (errno != EINTR) return -1;
     return WIFEXITED (status) && WEXITSTATUS (status) == 0 ? 0 : -1;
 }
 

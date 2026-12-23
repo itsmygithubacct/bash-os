@@ -13,6 +13,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include "loadables.h"
+#include "utility-signal.h"
 #include "diff-child.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
@@ -57,7 +58,7 @@ sd_getc (void)
         ssize_t n = read (STDIN_FILENO, &c, 1);
         if (n == 1)
             return c;
-        if (n < 0 && errno == EINTR && !interrupt_state)
+        if (n < 0 && errno == EINTR && !bos_program_is_dead () && !interrupt_state)
             continue;
         return -1;
     }

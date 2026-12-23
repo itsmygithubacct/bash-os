@@ -71,6 +71,7 @@
 #endif
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "error.h"
 #include "bl-output.h"
 #include "gnu-quote.h"
@@ -253,7 +254,7 @@ bcu_tac_slurp (int fd, char **out)
           buf = xrealloc (buf, cap);
         }
       ssize_t n = read (fd, buf + len, cap - len);
-      if (n < 0 && errno == EINTR) continue;
+      if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
       if (n < 0) { int e = errno; free (buf); errno = e; return -1; }
       if (!n) break;
       len += (size_t) n;
@@ -728,7 +729,7 @@ bcu_wbuf_flush (bcu_wbuf *w)
   while (off < w->used && !w->error)
     {
       ssize_t n = write (w->fd, w->buf + off, w->used - off);
-      if (n < 0 && errno == EINTR)
+      if (n < 0 && errno == EINTR && !bos_program_is_dead ())
         continue;
       if (n < 0)
         w->error = errno;
@@ -823,7 +824,7 @@ bcu_rand_byte (bcu_rand *r, unsigned char *b)
 #if defined (__linux__) && defined (SYS_getrandom)
           do
             n = syscall (SYS_getrandom, r->buf, sizeof r->buf, 0);
-          while (n < 0 && errno == EINTR);
+          while (n < 0 && errno == EINTR && !bos_program_is_dead ());
           if (n <= 0)
 #endif
             {
@@ -844,7 +845,7 @@ bcu_rand_byte (bcu_rand *r, unsigned char *b)
         {
           do
             n = read (r->fd, r->buf, sizeof r->buf);
-          while (n < 0 && errno == EINTR);
+          while (n < 0 && errno == EINTR && !bos_program_is_dead ());
           if (n <= 0)
             {
               char *q = bcu_quote (r->source ? r->source : "/dev/urandom");
@@ -3328,7 +3329,7 @@ bcu_fmt_cmd (WORD_LIST *list)
                   buf = xrealloc (buf, cap);
                 }
               ssize_t n = read (fd, buf + used, cap - used);
-              if (n < 0 && errno == EINTR)
+              if (n < 0 && errno == EINTR && !bos_program_is_dead ())
                 continue;
               if (n < 0)
                 {
@@ -4665,7 +4666,7 @@ bcu_shred_one (const char *path, int passes, int zero_pass, int remove_how,
           while (written < chunk)
             {
               ssize_t n = write (fd, buf + written, chunk - written);
-              if (n < 0 && errno == EINTR) continue;
+              if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
               if (n <= 0) { error = n < 0 ? errno : EIO; break; }
               written += (size_t) n;
             }
@@ -5251,13 +5252,13 @@ bcu_install_need_copy (const char *src, const char *dst, mode_t mode, uid_t uid,
   while (!differ)
     {
       ssize_t na = read (a, ba, sizeof ba);
-      if (na < 0 && errno == EINTR) continue;
+      if (na < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
       if (na <= 0) { differ = na < 0; if (!differ) differ = read (b, bb, 1) != 0; break; }
       ssize_t got = 0;
       while (got < na)
         {
           ssize_t nb = read (b, bb + got, (size_t) (na - got));
-          if (nb < 0 && errno == EINTR) continue;
+          if (nb < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
           if (nb <= 0) break;
           got += nb;
         }
@@ -5317,7 +5318,7 @@ bcu_inst_copy_data (int rfd, int wfd, const struct stat *src_st, int *reading,
   for (;;)
     {
       ssize_t n = read (rfd, buf, sizeof buf);
-      if (n < 0 && errno == EINTR)
+      if (n < 0 && errno == EINTR && !bos_program_is_dead ())
         continue;
       if (n < 0)
         {
@@ -5329,7 +5330,7 @@ bcu_inst_copy_data (int rfd, int wfd, const struct stat *src_st, int *reading,
       for (ssize_t off = 0; off < n;)
         {
           ssize_t w = write (wfd, buf + off, (size_t) (n - off));
-          if (w < 0 && errno == EINTR)
+          if (w < 0 && errno == EINTR && !bos_program_is_dead ())
             continue;
           if (w <= 0)
             return w < 0 ? errno : EIO;
@@ -5381,7 +5382,7 @@ bcu_inst_strip (const bcu_inst *o, const char *dst)
       else
         {
           pid_t w;
-          while ((w = waitpid (pid, &status, 0)) < 0 && errno == EINTR)
+          while ((w = bos_waitpid (pid, &status, 0)) < 0 && errno == EINTR)
             ;
           if (w == pid && WIFEXITED (status) && WEXITSTATUS (status) == 0)
             rc = 0;

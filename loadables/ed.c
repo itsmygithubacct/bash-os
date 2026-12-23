@@ -67,6 +67,7 @@
 #endif
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "child-wait.h"
 
 #define ED_OK     0
@@ -607,7 +608,7 @@ ed_read_stdin (ed_state *e, ed_str *out)
             return 1;
         }
         ssize_t r = read (STDIN_FILENO, e->in, e->in_unit);
-        if (r < 0 && errno == EINTR) {
+        if (r < 0 && errno == EINTR && !bos_program_is_dead ()) {
             if (ed_sigint) {
                 ed_sigint = 0;
                 e->in_pos = e->in_len = 0;
@@ -744,7 +745,7 @@ static void
 ed_reap (pid_t pid, bos_child_wait *cw)
 {
     int st;
-    while (waitpid (pid, &st, 0) < 0 && errno == EINTR)
+    while (bos_waitpid (pid, &st, 0) < 0 && errno == EINTR)
         ;
     bos_child_wait_end (cw);
 }
@@ -756,7 +757,7 @@ ed_slurp (int fd, ed_str *data)
     for (;;) {
         str_reserve (data, 65536);
         ssize_t r = read (fd, data->s + data->len, 65536);
-        if (r < 0 && errno == EINTR) continue;
+        if (r < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (r < 0) return -1;
         if (r == 0) return 0;
         data->len += (size_t) r;
@@ -1495,6 +1496,8 @@ ed_exec (ed_state *e, ed_src *src, ed_str *cmd)
     ed_line **v;
     int esc_nl = 0;
 
+    /* The shell is to end: no more commands, and nothing is written. */
+    if (bos_program_is_dead ()) return ED_QUIT;
     /* In a command list, a line ending in an escaped newline goes on. */
     if (src->buf && ed_continued (cmd->s, cmd->len)) { end--; esc_nl = 1; }
     if (ed_addresses (e, &p, end, &cnt, &a1, &a2)) return ED_ERR;

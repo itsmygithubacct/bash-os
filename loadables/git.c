@@ -7008,7 +7008,7 @@ git_sign_object (git_context *ctx, const char *named, const char *ident,
     }
     int status;
     pid_t waited;
-    do { waited = waitpid (child, &status, 0); } while (waited < 0 && errno == EINTR);
+    do { waited = bos_waitpid (child, &status, 0); } while (waited < 0 && errno == EINTR);
     rewind (status_file);
     char line[4096];
     int created = 0;
@@ -7100,7 +7100,7 @@ git_edit_file (git_context *ctx, const char *path, int sequence)
         _exit (127);
     }
     int status = 0;
-    while (waitpid (child, &status, 0) < 0 && errno == EINTR) ;
+    while (bos_waitpid (child, &status, 0) < 0 && errno == EINTR) ;
     for (int i = 0; i < 2; i++) sigaction (keys[i], &before[i], NULL);
     if (!WIFEXITED (status) || WEXITSTATUS (status)) {
         fprintf (stderr, "error: There was a problem with the editor '%s'.\n", editor);
@@ -7652,7 +7652,7 @@ git_run_hook (git_context *ctx, const char *name, const char *const *args,
         _exit (127);
     }
     int status = 0;
-    while (waitpid (child, &status, 0) < 0 && errno == EINTR) ;
+    while (bos_waitpid (child, &status, 0) < 0 && errno == EINTR) ;
     fclose (in);
     return WIFEXITED (status) && !WEXITSTATUS (status) ? 0 : 1;
 }
@@ -17366,7 +17366,7 @@ git_bisect_run_words (WORD_LIST *words)
         _exit (127);
     }
     int status = 0;
-    while (waitpid (child, &status, 0) < 0 && errno == EINTR) ;
+    while (bos_waitpid (child, &status, 0) < 0 && errno == EINTR) ;
     if (!WIFEXITED (status)) return -1;
     return WEXITSTATUS (status);
 }
@@ -28400,7 +28400,7 @@ git_run_shell (const char *command)
         _exit (127);
     }
     int status = 0;
-    while (waitpid (child, &status, 0) < 0 && errno == EINTR) ;
+    while (bos_waitpid (child, &status, 0) < 0 && errno == EINTR) ;
     return WIFEXITED (status) ? WEXITSTATUS (status) : -1;
 }
 
@@ -30959,7 +30959,7 @@ git_run_in (const char *directory, const char *const *args, int n_args, int subm
         _exit (127);
     }
     int status = 0;
-    while (waitpid (child, &status, 0) < 0 && errno == EINTR) ;
+    while (bos_waitpid (child, &status, 0) < 0 && errno == EINTR) ;
     return WIFEXITED (status) ? WEXITSTATUS (status) : -1;
 }
 
@@ -33258,7 +33258,7 @@ git_builtin (WORD_LIST *list)
         _exit (status);
     }
     int status = 0;
-    while (waitpid (pid, &status, 0) < 0) {
+    while (bos_waitpid (pid, &status, 0) < 0) {
         if (errno != EINTR) {
             bos_child_wait_end (&guard);
             builtin_error ("waitpid: %s", strerror (errno));

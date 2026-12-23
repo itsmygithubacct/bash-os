@@ -97,6 +97,7 @@
 #include <poll.h>
 #include <termios.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdarg.h>
 
 #include "loadables.h"
@@ -106,6 +107,7 @@
 #include "gnu-longopt.h"
 #include "quit.h"
 #include "trap.h"
+#include "utility-signal.h"
 
 /* Address kinds. */
 typedef enum { BS_ADDR_NONE, BS_ADDR_LINE, BS_ADDR_LAST, BS_ADDR_REGEX,
@@ -1743,7 +1745,23 @@ bs_exec_capture (const char *cmd, bs_string *out, int strip)
         return -1;
     }
 
-    fp = popen (cmd ? cmd : "", "r");
+    int ends[2];
+    pid_t pid = -1;
+    char *argv[] = { "sh", "-c", "--", (char *) (cmd ? cmd : ""), NULL };
+    fp = NULL;
+    if (pipe2 (ends, O_CLOEXEC) == 0) {
+        posix_spawn_file_actions_t acts;
+        int error;
+        posix_spawn_file_actions_init (&acts);
+        posix_spawn_file_actions_adddup2 (&acts, ends[1], STDOUT_FILENO);
+        error = posix_spawn (&pid, "/bin/sh", &acts, NULL, argv, environ);
+        posix_spawn_file_actions_destroy (&acts);
+        close (ends[1]);
+        if (error || (fp = fdopen (ends[0], "r")) == NULL) {
+            close (ends[0]);
+            errno = error ? error : errno;
+        }
+    }
     if (!fp) {
         builtin_error ("e command failed: %s", strerror (errno));
         bs_runtime_error = 1;
@@ -1752,7 +1770,8 @@ bs_exec_capture (const char *cmd, bs_string *out, int strip)
 
     while ((got = fread (buf, 1, sizeof buf, fp)) > 0)
         bs_str_append (out, buf, got);
-    pclose (fp);
+    fclose (fp);
+    bos_waitpid (pid, NULL, 0);
 
     /* GNU sed drops one trailing record separator (NUL with -z). */
     if (strip && out->len > 0 && out->str[out->len - 1] == bs_delim)

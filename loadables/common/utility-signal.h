@@ -5,14 +5,39 @@
 #ifndef BASHOS_UTILITY_SIGNAL_H
 #define BASHOS_UTILITY_SIGNAL_H
 
+#include <errno.h>
 #include <signal.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 
 /* A module may be loaded into a shell without it. */
 extern volatile sig_atomic_t bashos_utility_signal __attribute__ ((weak));
+/* A signal that ends the shell and that bash has only noted, as a trap on EXIT
+   waits. bash looks at it when the tool is back, so the tool must not begin the
+   call again that was interrupted. */
+extern volatile sig_atomic_t terminating_signal;
 
 static inline int
 bos_program_is_dead (void)
 {
-    return &bashos_utility_signal && bashos_utility_signal;
+    return (&bashos_utility_signal && bashos_utility_signal) || terminating_signal;
+}
+
+/* waitpid for a child of a tool. When the shell got a signal that ends it, the
+   child is no longer waited for and goes on alone, as that of a program would;
+   the tool is told that the signal ended it, so that it never goes on as after
+   a success. */
+static inline pid_t
+bos_waitpid (pid_t pid, int *status, int options)
+{
+    pid_t got;
+
+    while ((got = waitpid (pid, status, options)) < 0 && errno == EINTR)
+        if (bos_program_is_dead ()) {
+            if (status)
+                *status = SIGTERM;
+            return pid;
+        }
+    return got;
 }
 #endif

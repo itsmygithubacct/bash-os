@@ -32,6 +32,7 @@
 #include <inttypes.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "name-error.h"
 #include "shim-prog-name.h"
 #include "bl-output.h"
@@ -179,7 +180,7 @@ bf_fold_stream (FILE *in, const bf_opts *o, const char *name, bl_output *out)
             ipos = iend = 0;
             ssize_t got;
             do got = read (fileno (in), ib, sizeof ib);
-            while (got < 0 && errno == EINTR);
+            while (got < 0 && errno == EINTR && !bos_program_is_dead ());
             if (got <= 0) {
                 eof = 1;
                 if (got < 0) read_error = errno;
