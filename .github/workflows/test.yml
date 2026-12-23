@@ -100,7 +100,15 @@ jobs:
     container:
       image: debian:trixie
       options: --privileged --init
-    timeout-minutes: 180
+    timeout-minutes: 90
+    # Each part runs its share of the checks; the first one also what follows them.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      JOBS: '4'
+      BASHOS_TEST_SHARD: ${{ matrix.shard }}/8
     steps:
       - name: Install git for the checkout
         run: |
@@ -152,18 +160,20 @@ jobs:
         run: |
           python3 bench/catalog.py --check
           bash tests/run.sh | tee test.log
+          [[ $BASHOS_TEST_SHARD == 1/* ]] || exit 0
           python3 tests/input-lifetime.py out/bash
           python3 tests/input-lifetime.py out/bash-static
           python3 tests/profile-smoke.py out/bash
           python3 tests/profile-smoke.py out/bash-static
           python3 tests/profile-smoke.py out/bash-pure
       - name: Check root credential drops
+        if: matrix.shard == 1
         run: env BASHOS_REQUIRE_ROOT_TRANSITIONS=1 python3 tests/final-smoke.py out/bash accounts
       - name: Preserve logs
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: native-logs
+          name: native-${{ matrix.shard }}-logs
           path: |
             test.log
             out/*.log
@@ -175,7 +185,6 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      max-parallel: 2
       matrix:
         profile: [shell, core, device, server, desktop, custom]
     steps:
