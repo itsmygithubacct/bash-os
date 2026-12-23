@@ -7,6 +7,10 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `git checkout-index` is there, with `-a`, `-f`, `-n`, `-u`, `--prefix`, `--stage`, `--temp` and `--stdin`; `git update-index` takes `--again`.
+- `git grep` takes `-L` and `--untracked`, searches a file marked `--assume-unchanged` as the index has it, and passes over one marked `--skip-worktree`.
+- `git diff HEAD`, `reset`, `add -A` and `commit -a` no longer take a file marked `--assume-unchanged` or `--skip-worktree` for deleted when it is not there.
+  `git commit FILE` and `git checkout -- FILE` look at a file marked the first way when it is named.
 - `git switch`, `checkout`, `merge`, `pull`, `cherry-pick`, `rebase`, `reset` and `rm` no longer delete a file of the user's that stands where a submodule was.
 - `git merge`, `cherry-pick` and `revert` take a commit that moves a submodule to another commit; they ended with 128 and no message. A folder
   with a submodule in it no longer stops a switch back to a branch that has the submodule.
