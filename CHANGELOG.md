@@ -500,6 +500,7 @@ All notable changes to bash-os are recorded here. Versions follow
   `-s`, `-v`, `-n` and `--allow-empty-message`, and tidies messages as git does.
 - `git commit --amend` keeps the author and date of the commit, and with
   `--no-edit` its message, which were lost.
+- `git rev-list` takes several revisions (`git rev-list main topic`) instead of ending with "too many revisions".
 - In a shallow clone made by another Git, `git` takes the commits listed in `.git/shallow` for the first ones: `git rev-list`
   no longer counts their missing parents, and `git log -p`, `git log --stat` and `git show` show what they contain.
 - `git rm` refuses files with unsaved changes unless given `-f`, and

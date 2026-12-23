@@ -4005,7 +4005,7 @@ git_cmd_rev_list (git_context *ctx, WORD_LIST *args)
             char *dots = strstr (range, "..");
             *dots = '\0';
             if (n_excludes >= (int) (sizeof excludes / sizeof *excludes) ||
-                n_revs >= (int) (sizeof revs / sizeof *revs)) {
+                n_revs >= (int) (sizeof revs_named / sizeof *revs)) {
                 free (range);
                 return git_fatal ("too many revisions");
             }
@@ -4014,7 +4014,7 @@ git_cmd_rev_list (git_context *ctx, WORD_LIST *args)
             rev_words[n_revs] = w;
             revs[n_revs++] = dots[2] ? dots + 2 : "HEAD";
         }
-        else if (n_revs < (int) (sizeof revs / sizeof *revs)) {
+        else if (n_revs < (int) (sizeof revs_named / sizeof *revs)) {
             rev_words[n_revs] = w;
             revs[n_revs++] = w;
         }
