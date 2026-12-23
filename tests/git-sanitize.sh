@@ -849,7 +849,7 @@ GIT_COMMITTER_DATE='1750000100 +0000' \
 for name in diff-options diff-unmerged diff-files-unmerged diff-colors \
             diff-merges diff-ranges \
             log-decorations abbrev-shallow log-graph log-order log-reflog \
-            log-cherry log-lines; do
+            log-cherry log-lines log-paths log-show; do
   mkdir "$d/$name"
   ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 \
   UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \

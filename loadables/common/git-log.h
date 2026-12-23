@@ -102,6 +102,9 @@ struct git_history {
     struct git_nodes path_ends; /* and the nodes they are */
     int apart;                  /* a -- stood behind the revisions */
     int no_walk;                /* 1 in the order of their dates, 2 as given */
+    int one_by_one;             /* git show takes what is named, unless it walks */
+    struct git_named { const char *name; char id[41]; } *named; /* all of that */
+    int n_named;
     long limit, skip;
     struct git_log_filter *filter;
     const char *const *paths;
@@ -299,6 +302,7 @@ git_history_release (struct git_history *history)
     free (history->log_selector);
     free (history->log_short);
     free (history->words);
+    free (history->named);
     free (history->through);
     free (history->line_words);
     free (history->path_ends.at);
@@ -705,7 +709,7 @@ git_history_shows (struct git_history *history, struct git_node *node)
     if (node->flags & (GIT_NODE_OUT | GIT_NODE_HIDDEN | GIT_NODE_SHOWN) ||
         git_history_too_old (history, node))
         return 0;
-    if (node->flags & GIT_NODE_SAME && !history->sparse) {
+    if (node->flags & GIT_NODE_SAME && (!history->sparse || history->n_line_words)) {
         /* One that ties lines together stays where lines are shown. */
         if ((!history->parents && !history->graph && !history->children) ||
             history->n_line_words)
@@ -878,6 +882,14 @@ git_history_number (const char *text, int *bad)
     return value;
 }
 
+/* So many are to be shown. A number makes git walk after all. */
+static void
+git_history_limit (struct git_history *history, const char *text, int *bad)
+{
+    history->limit = git_history_number (text, bad);
+    history->no_walk = 0;
+}
+
 /* Take W if it is about which commits are shown and in what order. Returns
    how many words that took; *BAD is a status when it is not well made. */
 static int
@@ -986,20 +998,20 @@ git_history_option (struct git_history *history, const char *w, const char *next
     }
     else if (!strcmp (w, "--not")) history->negated = !history->negated;
     else if (!strncmp (w, "--max-count=", 12))
-        history->limit = git_history_number (w + 12, bad);
+        git_history_limit (history, w + 12, bad);
     else if ((!strcmp (w, "-n") || !strcmp (w, "--max-count")) && next) {
-        history->limit = git_history_number (next, bad);
+        git_history_limit (history, next, bad);
         return 2;
     }
     else if (!strncmp (w, "-n", 2) && w[2])
-        history->limit = git_history_number (w + 2, bad);
+        git_history_limit (history, w + 2, bad);
     else if (!strncmp (w, "--skip=", 7)) history->skip = git_history_number (w + 7, bad);
     else if (!strcmp (w, "--skip") && next) {
         history->skip = git_history_number (next, bad);
         return 2;
     }
     else if (w[0] == '-' && git_all_digits (w + 1))
-        history->limit = git_history_number (w + 1, bad);
+        git_history_limit (history, w + 1, bad);
     else return 0;
     return 1;
 }
@@ -1023,8 +1035,6 @@ git_history_check (const struct git_history *history)
     static const char together[] = "options '%s' and '%s' cannot be used together";
     if (history->reverse && history->reflog)
         return git_fatal (together, "--reverse", "--walk-reflogs");
-    if (history->graph && history->no_walk)
-        return git_fatal (together, "--no-walk", "--graph");
     if (history->graph && history->reverse)
         return git_fatal (together, "--graph", "--reverse");
     if (history->children && (history->parents || history->graph))
@@ -1033,6 +1043,17 @@ git_history_check (const struct git_history *history)
                             history->children || history->ancestry))
         return git_fatal ("cannot combine --walk-reflogs with history-limiting options");
     return 0;
+}
+
+/* For git show: NAME is one of the objects to show. */
+static void
+git_history_named (struct git_history *history, const char *name, const char *id)
+{
+    if (!history->one_by_one) return;
+    history->named = xrealloc (history->named, (size_t) (history->n_named + 1) *
+                                               sizeof *history->named);
+    history->named[history->n_named].name = name;
+    memcpy (history->named[history->n_named++].id, id, 41);
 }
 
 /* The commit that WORD names, or NULL. *NOTHING when it names something
@@ -1080,13 +1101,17 @@ git_history_of_parents (struct git_history *history, const char *word, int out)
     int nothing;
     struct git_node *node = git_history_find (history, base, &nothing);
     if (!node || git_history_open (history, node) < 0) return -1;
+    /* They are said to come from the commit that they are the parents of. */
+    const char *source = savestring (base);
     int only = mark[1] == '-' ? mark[2] ? atoi (mark + 2) : 1 : 0;
     if (mark[1] == '-' && (only < 1 || only > node->n_born)) return -1;
     for (int i = 0; i < node->n_born; i++)
-        if (!only || only == i + 1)
-            git_history_begin_at (history, node->born[i], word,
+        if (!only || only == i + 1) {
+            git_history_begin_at (history, node->born[i], source,
                                   mark[1] == '@' ? out : !out);
-    if (mark[1] != '@') git_history_begin_at (history, node, word, out);
+            git_history_named (history, word, node->born[i]->id);
+        }
+    if (mark[1] != '@') git_history_begin_at (history, node, source, out);
     return 1;
 }
 
@@ -1215,8 +1240,12 @@ git_history_refs (struct git_history *history, const struct git_history_word *wo
         }
         if (node && history->reflog)
             git_history_reflog_add (history, i == n ? name : name + skipped);
-        if (node) git_history_begin_at (history, node, savestring (i == n ? name : name + skipped),
-                                        word->out);
+        const char *source = node || nothing ? savestring (i == n ? name : name + skipped)
+                                             : NULL;
+        if (node) git_history_begin_at (history, node, source, word->out);
+        char named[41];
+        if (source && git_resolve (history->ctx, name, named, NULL) == 0)
+            git_history_named (history, source, named);
     }
     bgit_refs_free (refs, n);
     return 0;
@@ -1324,6 +1353,22 @@ git_history_reflog_next (struct git_history *history)
     }
 }
 
+/* WORD names nothing: say so, and for "REVISION:PATH" say which half of it. */
+static int
+git_history_no_such (git_context *ctx, const char *word)
+{
+    const char *colon = strchr (word, ':');
+    char left[4096], id[41];
+    if (!colon || colon == word || strstr (word, "^{") || strstr (word, "@{") ||
+        (size_t) snprintf (left, sizeof left, "%.*s", (int) (colon - word), word) >= sizeof left)
+        return git_fatal_ambiguous (word);
+    if (git_resolve (ctx, left, id, NULL) < 0)
+        return git_fatal ("invalid object name '%s'.", left);
+    return git_fatal (git_path_exists (colon + 1) ? "path '%s' exists on disk, but not in '%s'"
+                                                  : "path '%s' does not exist in '%s'",
+                      colon + 1, left);
+}
+
 /* Find what the words name and get ready to walk. Returns 0, or a status. */
 static int
 git_history_begin (struct git_history *history)
@@ -1351,6 +1396,7 @@ git_history_begin (struct git_history *history)
             return bad;
         }
         git_history_begin_at (history, node, "HEAD", 0);
+        git_history_named (history, "HEAD", node->id);
         if (history->reflog) git_history_reflog_add (history, "HEAD");
     }
     int first_word = 0;
@@ -1380,6 +1426,9 @@ git_history_begin (struct git_history *history)
                                                           &nothing);
                 free (ref);
                 if (node) git_history_begin_at (history, node, name, word.out);
+                char named[41];
+                if ((node || nothing) && git_resolve (ctx, name, named, NULL) == 0)
+                    git_history_named (history, name, named);
                 else if (!nothing) kind = -1;
                 if (node && history->reflog) {
                     if (word.out) return git_fatal ("cannot walk reflogs for %s", name);
@@ -1392,8 +1441,21 @@ git_history_begin (struct git_history *history)
                 return history->failed ? history->failed
                      : git_resolve (ctx, name, id, NULL) == 0 ? git_fatal ("bad object %s", name)
                      : *word.word == '^' || history->apart ? git_fatal ("bad revision '%s'", word.word)
-                     : git_fatal_ambiguous (word.word);
+                     : git_history_no_such (ctx, word.word);
         }
+    }
+    /* What is left out is only known to be once all has been seen. */
+    if (history->any_out) history->no_walk = 0;
+    if (history->graph && history->no_walk)
+        return git_fatal ("options '%s' and '%s' cannot be used together", "--no-walk",
+                          "--graph");
+    if (history->one_by_one && history->no_walk) {
+        /* What needs all of a history is put off until that is walked, and
+           with it git puts off the paths. */
+        if (history->order || history->children || history->ancestry || history->cherry)
+            history->n_paths = 0;
+        history->tips.n = 0;
+        return 0;
     }
     if (history->n_line_words) {
         bad = git_lines_begin (history);
@@ -1417,8 +1479,6 @@ git_history_begin (struct git_history *history)
     for (size_t i = 0; i < history->tips.n; i++)
         if (history->tips.at[i]->flags & GIT_NODE_NAMED_OUT)
             git_history_leave_out_behind (history, history->tips.at[i]);
-    /* What is left out is only known to be once all has been seen. */
-    if (history->any_out) history->no_walk = 0;
     history->limited = history->any_out || history->order || history->ancestry ||
                        (history->children && !history->no_walk);
     if (history->reflog && history->limited)

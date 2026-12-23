@@ -6674,6 +6674,7 @@ struct git_diff_format {
     int relative;                       /* only what is here, named from here */
     const char *relative_to;            /* --relative=<path>, where given */
     int no_patch;
+    int full_index;                     /* 40 where whole ids were asked for by name */
     int abbrev, patch_abbrev;           /* how many digits of an id --raw and
                                            a patch show; 0 for the usual */
     int no_renames;
@@ -6706,6 +6707,12 @@ struct git_diff_format {
     int no_submodules;                  /* --ignore-submodules */
     int merges;                         /* one of the below */
     int merges_patch;                   /* which asks for a patch as well */
+    int merges_only;                    /* --diff-merges= asks for one of merges alone */
+    int looks;                          /* what changed decides even where no diff is shown */
+    int for_log;                        /* of log or show, where --quiet is a mild one */
+    int quiet;
+    const struct git_log_filter *pickaxe;       /* what -S or -G keeps, or NULL */
+    int pickaxe_all;                    /* then with all the files beside it */
 };
 
 /* How a merge is shown: not at all, against all of its parents at once, or
@@ -6726,7 +6733,7 @@ static int git_check_complained;
 
 static void git_diff_format_init (struct git_diff_format *format);
 /* git takes at most one of --name-only, --name-status, --check and -s. */
-static int git_diff_format_done (const struct git_diff_format *format);
+static int git_diff_format_done (struct git_diff_format *format);
 static int git_diff_format_option (struct git_diff_format *format,
                                    const char *word, const char *next);
 static int git_diff_format_settle (git_context *ctx,
@@ -9053,99 +9060,78 @@ git_log_keeps (const struct git_log_filter *filter,
     return 1;
 }
 
-/* Does the commit's own diff answer to -S or -G? A merge never does:
-   git's diff for one is empty unless it is asked for another. */
 static int git_diff_paths (git_context *ctx, const char *before,
                            const char *after, const char *const *paths,
                            int n_paths, int enough, bgit_diff_entry **out,
                            size_t *n_out);
 
+/* Does the change of one file answer to -S or -G? */
 static int
-git_pickaxe_keeps (git_context *ctx, const struct git_log_filter *filter,
-                   const struct git_commit *commit,
-                   const char *const *paths, int n_paths)
+git_pickaxe_wants (git_context *ctx, const struct git_log_filter *filter,
+                   const bgit_diff_entry *entry)
 {
-    if (commit->n_parents > 1) return 0;
-    char parent_tree[41];
-    const char *before = NULL;
-    if (commit->n_parents &&
-        bgit_commit_tree (&ctx->odb, commit->parents[0], parent_tree) == 0)
-        before = parent_tree;
-    bgit_diff_entry *entries = NULL;
-    size_t n = 0;
-    if (git_diff_paths (ctx, before, commit->tree, paths, n_paths, 0, &entries,
-                        &n) < 0)
-        return 0;
-    /* A file that only moved has gained and lost nothing. */
-    if (bgit_detect_renames (&ctx->odb, &entries, &n) < 0) {
-        bgit_diff_free (entries, n);
-        return 0;
-    }
     regex_t compiled;
-    int have_regex = 0;
+    int have_regex = 0, hit = 0;
     if (filter->diff_grep) {
         /* -G is always a pattern, and git reads one the extended way. */
         int flags = REG_NEWLINE | REG_EXTENDED |
                     (filter->ignore_case ? REG_ICASE : 0);
         have_regex = regcomp (&compiled, filter->diff_grep, flags) == 0;
-        if (!have_regex) { bgit_diff_free (entries, n); return 0; }
+        if (!have_regex) return 0;
     }
-    int hit = 0;
-    for (size_t i = 0; i < n && !hit; i++) {
-        unsigned char *old_data = NULL, *new_data = NULL;
-        size_t old_len = 0, new_len = 0;
-        bgit_patch_options options;
-        bgit_patch_options_init (&options);
-        if (bgit_patch_content (&ctx->odb, &ctx->repo, &entries[i], 0, &options,
-                                (char **) &old_data, &old_len) < 0 ||
-            bgit_patch_content (&ctx->odb, &ctx->repo, &entries[i], 1, &options,
-                                (char **) &new_data, &new_len) < 0) {
-            free (old_data);
-            continue;               /* what could not be read is told later */
-        }
-        if (filter->pickaxe)
-            hit = git_pickaxe_count (filter, (const char *) old_data, old_len) !=
-                  git_pickaxe_count (filter, (const char *) new_data, new_len);
-        else {
-            /* Every line the change adds or takes away, against the
-               pattern. */
-            bgit_xdiff_file old_file, new_file;
-            /* A file that was added or taken away is the empty side. */
-            bgit_xdiff_load (&old_file, old_data ? (const char *) old_data : "",
-                             old_len);
-            bgit_xdiff_load (&new_file, new_data ? (const char *) new_data : "",
-                             new_len);
-            bgit_xdiff_result result;
-            if (bgit_xdiff_opts (&old_file, &new_file, 0,
-                                 BGIT_XDIFF_TRIM_TAIL, &result) == 0) {
-                for (size_t line = 0; line < old_file.n && !hit; line++) {
-                    if (!result.old_changed[line]) continue;
-                    char held[65536];
-                    size_t len = old_file.lengths[line];
-                    if (len >= sizeof held) len = sizeof held - 1;
-                    memcpy (held, old_file.lines[line], len);
-                    held[len] = '\0';
-                    hit = regexec (&compiled, held, 0, NULL, 0) == 0;
-                }
-                for (size_t line = 0; line < new_file.n && !hit; line++) {
-                    if (!result.new_changed[line]) continue;
-                    char held[65536];
-                    size_t len = new_file.lengths[line];
-                    if (len >= sizeof held) len = sizeof held - 1;
-                    memcpy (held, new_file.lines[line], len);
-                    held[len] = '\0';
-                    hit = regexec (&compiled, held, 0, NULL, 0) == 0;
-                }
-                bgit_xdiff_result_release (&result);
-            }
-            bgit_xdiff_release (&old_file);
-            bgit_xdiff_release (&new_file);
-        }
+    unsigned char *old_data = NULL, *new_data = NULL;
+    size_t old_len = 0, new_len = 0;
+    bgit_patch_options options;
+    bgit_patch_options_init (&options);
+    if (bgit_patch_content (&ctx->odb, &ctx->repo, entry, 0, &options,
+                            (char **) &old_data, &old_len) < 0 ||
+        bgit_patch_content (&ctx->odb, &ctx->repo, entry, 1, &options,
+                            (char **) &new_data, &new_len) < 0) {
         free (old_data);
-        free (new_data);
+        if (have_regex) regfree (&compiled);
+        return 0;               /* what could not be read is told later */
     }
+    if (filter->pickaxe)
+        hit = git_pickaxe_count (filter, (const char *) old_data, old_len) !=
+              git_pickaxe_count (filter, (const char *) new_data, new_len);
+    else {
+        /* Every line the change adds or takes away, against the
+           pattern. */
+        bgit_xdiff_file old_file, new_file;
+        /* A file that was added or taken away is the empty side. */
+        bgit_xdiff_load (&old_file, old_data ? (const char *) old_data : "",
+                         old_len);
+        bgit_xdiff_load (&new_file, new_data ? (const char *) new_data : "",
+                         new_len);
+        bgit_xdiff_result result;
+        if (bgit_xdiff_opts (&old_file, &new_file, 0,
+                             BGIT_XDIFF_TRIM_TAIL, &result) == 0) {
+            for (size_t line = 0; line < old_file.n && !hit; line++) {
+                if (!result.old_changed[line]) continue;
+                char held[65536];
+                size_t len = old_file.lengths[line];
+                if (len >= sizeof held) len = sizeof held - 1;
+                memcpy (held, old_file.lines[line], len);
+                held[len] = '\0';
+                hit = regexec (&compiled, held, 0, NULL, 0) == 0;
+            }
+            for (size_t line = 0; line < new_file.n && !hit; line++) {
+                if (!result.new_changed[line]) continue;
+                char held[65536];
+                size_t len = new_file.lengths[line];
+                if (len >= sizeof held) len = sizeof held - 1;
+                memcpy (held, new_file.lines[line], len);
+                held[len] = '\0';
+                hit = regexec (&compiled, held, 0, NULL, 0) == 0;
+            }
+            bgit_xdiff_result_release (&result);
+        }
+        bgit_xdiff_release (&old_file);
+        bgit_xdiff_release (&new_file);
+    }
+    free (old_data);
+    free (new_data);
     if (have_regex) regfree (&compiled);
-    bgit_diff_free (entries, n);
     return hit;
 }
 
@@ -9967,6 +9953,36 @@ git_filter_changes (const struct git_diff_format *format,
     *n = kept;
 }
 
+/* Take over what -S and -G ask for. Returns 0, or a status. */
+static int
+git_pickaxe_settle (const struct git_log_filter *filter, struct git_diff_format *format)
+{
+    if (filter->pickaxe && filter->diff_grep)
+        return git_fatal ("options '-G', '-S', and '--find-object' cannot be used together");
+    if (git_log_pickaxing (filter)) format->pickaxe = filter;
+    return 0;
+}
+
+/* And those that -S or -G does not find anything in. */
+static void
+git_pickaxe_changes (git_context *ctx, const struct git_diff_format *format,
+                     bgit_diff_entry *entries, size_t *n)
+{
+    size_t kept = 0;
+    if (!format->pickaxe) return;
+    for (size_t i = 0; i < *n; i++) {
+        int wanted = git_pickaxe_wants (ctx, format->pickaxe, &entries[i]);
+        if (wanted && format->pickaxe_all) return;
+        if (wanted) entries[kept++] = entries[i];
+        else if (!format->pickaxe_all) { free (entries[i].path); free (entries[i].from); }
+    }
+    for (size_t i = 0; format->pickaxe_all && i < *n; i++) {
+        free (entries[i].path);
+        free (entries[i].from);
+    }
+    *n = kept;
+}
+
 /* A deletion and an addition of the same content are one rename. The list
    is the caller's, so the pairing happens where the list was built and not
    where it is printed. Renames are looked for in what has been recorded:
@@ -9991,6 +10007,7 @@ git_find_renames (git_context *ctx, const struct git_diff_format *format,
     if (format->reverse) git_diff_turn (*entries, *n);
     if (!format->no_renames)
         git_find_moves (ctx, format, entries, n, from_worktree);
+    git_pickaxe_changes (ctx, format, *entries, n);
     git_filter_changes (format, *entries, n);
 }
 
@@ -10057,6 +10074,7 @@ git_commit_diff (git_context *ctx, FILE *out, const struct git_commit *commit,
                  int said_nothing)
 {
     if (git_diff_instead) return git_diff_instead (ctx, out, format);
+    if (format->merges_only && commit->n_parents < 2) return 0;
     if (commit->n_parents > 1) {
         if (format->merges <= GIT_MERGES_OFF) return 0;
         if (format->merges == GIT_MERGES_COMBINED ||
@@ -10078,42 +10096,11 @@ git_commit_diff (git_context *ctx, FILE *out, const struct git_commit *commit,
         bgit_diff_free (entries, n);
         return 0;
     }
-    if (separator) fputs (separator, out);
+    if (separator) fprintf (out, "%s%s", format->line_prefix ? format->line_prefix : "",
+                            separator);
     int rc = git_diff_emit (ctx, out, format, entries, n, 0, "");
     bgit_diff_free (entries, n);
     return rc < 0 ? rc : 1;
-}
-
-/* Did this commit change anything the pathspec names? That is what decides
-   whether `git log -- <path>` shows it. A merge follows its first parent
-   here, which is all this build can make. */
-static int
-git_commit_touches (git_context *ctx, const struct git_commit *commit,
-                    const char *const *paths, int n_paths)
-{
-    char parent_tree[41] = "";
-    if (commit->n_parents &&
-        bgit_commit_tree (&ctx->odb, commit->parents[0], parent_tree) < 0)
-        return 1;
-    return git_paths_differ (ctx, commit->n_parents ? parent_tree : NULL,
-                             commit->tree, paths, n_paths);
-}
-
-/* Is anything left of the commit's change for --diff-filter to show? */
-static int
-git_filter_keeps (git_context *ctx, const struct git_diff_format *format,
-                  const struct git_commit *commit,
-                  const char *const *paths, int n_paths)
-{
-    bgit_diff_entry *entries = NULL;
-    size_t n = 0;
-    if (!format->filter && !format->filter_all) return 1;
-    if (commit->n_parents > 1 ||
-        git_commit_changes (ctx, commit, paths, n_paths, &entries, &n) < 0)
-        return 0;
-    git_find_renames (ctx, format, &entries, &n, 0);
-    bgit_diff_free (entries, n);
-    return n > 0;
 }
 
 /* ---- checking what a signature says ------------------------------------- */
@@ -10536,234 +10523,6 @@ git_log_look_done (git_context *ctx, struct git_log_look *look,
 
 #include "git-log.h"
 
-static int
-git_cmd_log (git_context *ctx, WORD_LIST *args)
-{
-    git_stat_on_screen = 1;
-    struct git_log_look look;
-    git_log_look_init (&look);
-    int show_signature = -1, decorate = GIT_DECORATE_UNSAID, follow = 0;
-    const char *notes_ref = NULL;
-    struct git_date_format date;
-    git_date_format_init (&date);
-    struct git_log_filter filter;
-    git_log_filter_init (&filter);
-    struct git_history history;
-    git_history_init (&history, ctx, &filter);
-    const char *paths[git_words (args)];
-    int n_paths = 0, no_more = 0;
-    int option_words = 0, bad = 0;
-    git_check_complained = 0;
-    struct git_diff_format diff;
-    git_diff_format_init (&diff);
-
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if (!no_more && !strcmp (w, "--")) { no_more = history.apart = 1; continue; }
-        if (no_more) {
-            if (n_paths < (int) (sizeof paths / sizeof *paths)) paths[n_paths++] = w;
-            else return git_fatal ("too many paths");
-            continue;
-        }
-        /* A filter option may take the word after it; the helper says so
-           by letting go of it. */
-        const char *taken = p->next ? p->next->word->word : NULL;
-        if (git_log_look_option (&look, w)) {
-            if (look.abbrev) diff.abbrev = diff.patch_abbrev = look.abbrev;
-        }
-        else if ((option_words = git_diff_format_option (&diff, w, taken))) {
-            if (option_words == 2) p = p->next;
-        }
-        else if (git_log_filter_option (&filter, w, &taken)) {
-            if (!taken && p->next) p = p->next;
-        }
-        else if ((option_words = git_history_option (&history, w, taken, &bad))) {
-            if (bad) return bad;
-            if (option_words == 2) p = p->next;
-        }
-        else if (!strcmp (w, "-m")) diff.merges = GIT_MERGES_EACH;
-        else if (!strcmp (w, "-q")) ;           /* there is nothing to hush */
-        else if (!strncmp (w, "--date=", 7) ||
-                 (!strcmp (w, "--date") && p->next)) {
-            const char *name = w[6] == '=' ? w + 7 : (p = p->next)->word->word;
-            int bad = git_date_format_read (&date, name);
-            if (bad) return bad;
-            look.dated = 1;
-        }
-        else if (!strcmp (w, "--relative-date")) {
-            git_date_format_read (&date, "relative");
-            look.dated = 1;
-        }
-        else if (!strcmp (w, "--decorate")) decorate = GIT_DECORATE_SHORT;
-        else if (!strcmp (w, "--no-decorate")) decorate = GIT_DECORATE_NO;
-        else if (!strcmp (w, "--clear-decorations")) git_decorate_any = 1;
-        else if (!strncmp (w, "--decorate=", 11)) {
-            const char *which = w + 11;
-            if (!strcmp (which, "short")) decorate = GIT_DECORATE_SHORT;
-            else if (!strcmp (which, "full")) decorate = GIT_DECORATE_FULL;
-            else if (!strcmp (which, "no")) decorate = GIT_DECORATE_NO;
-            else if (!strcmp (which, "auto")) decorate = -1;
-            else return git_fatal ("invalid --decorate option: %s", which);
-        }
-        else if (!strcmp (w, "--show-signature")) show_signature = 1;
-        else if (!strncmp (w, "--encoding=", 11)) git_encoding_wanted = w + 11;
-        else if (!strcmp (w, "--no-show-signature")) show_signature = 0;
-        else if (!strcmp (w, "--no-notes")) look.notes = 0;
-        else if (!strcmp (w, "--notes")) { look.notes = 1; notes_ref = NULL; }
-        else if (!strncmp (w, "--notes=", 8)) { look.notes = 1; notes_ref = w + 8; }
-        else if (!strcmp (w, "--follow")) follow = 1;
-        else if (w[0] == '-' && w[1])
-            return git_fatal ("unrecognized argument: %s", w);
-        else git_history_revision (&history, w);
-    }
-    if (diff.merges_patch && !git_diff_wanted (&diff) && !diff.no_patch)
-        diff.patch = 1;
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
-    bad = git_diff_format_settle (ctx, &diff);
-    if (!bad) bad = git_log_look_done (ctx, &look, &date, &decorate, &show_signature);
-    if (bad) return bad;
-    git_notes_showing[0] = '\0';
-    if (look.notes)
-        git_notes_ref (ctx, notes_ref, git_notes_showing,
-                       sizeof git_notes_showing);
-
-    /* A word that is not a revision but names a file is a path, which is
-       how git reads `git log <file>`. The file is looked for from where the
-       command was run, as git looks for it. */
-    for (int i = 0; i < history.n_words;) {
-        const char *word = history.words[i].word;
-        char probe[41];
-        if (history.words[i].kind != GIT_WORD_REVISION || *word == '^' ||
-            git_resolve (ctx, word, probe, NULL) == 0 || !git_word_is_path (word)) {
-            i++;
-            continue;
-        }
-        paths[n_paths++] = word;
-        memmove (history.words + i, history.words + i + 1,
-                 (size_t) (--history.n_words - i) * sizeof *history.words);
-    }
-    /* Every path, however it was given, is read from where it was written. */
-    if (git_paths_from_here (ctx, paths, n_paths) < 0)
-        return git_fatal ("too many paths");
-    if (follow && n_paths != 1)
-        return git_fatal ("--follow requires exactly one pathspec");
-    git_diff_instead = NULL;
-    if (history.n_line_words) {
-        if (n_paths) return git_fatal ("-L<range>:<file> cannot be used with pathspec");
-        diff.patch = 0;
-        if (git_diff_wanted (&diff))
-            return git_fatal ("-L does not yet support diff formats besides -p and -s");
-        diff.patch = !diff.no_patch;
-        diff.merges = GIT_MERGES_OFF;
-        history.lines_stay = diff.no_renames;
-        git_diff_instead = git_lines_show;
-        git_lines_now.history = &history;
-    }
-
-    /* git's log looks at no changes when all it has is a filter that only
-       leaves kinds out and nothing to print them in, and so shows nothing. */
-    if (diff.filter && !diff.filter_named && !diff.filter_all &&
-        !git_diff_wanted (&diff) && !git_log_pickaxing (&filter) && !follow)
-        history.limit = 0;
-    if (!follow) {
-        history.paths = paths;
-        history.n_paths = n_paths;
-    }
-    history.log_dated = look.dated;
-    history.log_date = &date;
-    bad = git_history_begin (&history);
-    if (bad) {
-        git_history_release (&history);
-        return bad;
-    }
-
-    int first = 1;
-    struct stat to;
-    int into_file = fstat (STDOUT_FILENO, &to) == 0 && S_ISREG (to.st_mode);
-    /* With --follow the path is what the file was called at that point,
-       which changes as the walk passes the commit that renamed it. */
-    char followed[4096] = "";
-    const char *follow_paths[1];
-    if (follow) {
-        snprintf (followed, sizeof followed, "%s", paths[0]);
-        follow_paths[0] = followed;
-    }
-    /* The commits are found as they are wanted, so that the first ones are
-       shown before the whole history has been read. */
-    struct git_graph graph;
-    git_graph_init (&graph, &history);
-    struct git_node *node;
-    while ((node = git_history_next (&history))) {
-        if (history.graph) git_graph_next (&graph, node);
-        struct git_commit commit;
-        if (git_commit_read (ctx, node->id, &commit) < 0) break;
-        const char *const *against = follow ? follow_paths : paths;
-        int n_against = n_paths;
-        /* A rename cannot be followed through two parents at once, so
-           --follow passes a merge by, as git passes it by. */
-        if (follow && commit.n_parents > 1) {
-            git_commit_release (&commit);
-            git_history_unshown (&history);
-            continue;
-        }
-        char *renamed = NULL;
-        const char *follow_pair[2];
-        if (follow && commit.n_parents) {
-            renamed = git_blame_renamed_from (ctx, commit.parents[0],
-                                              commit.id, followed);
-            if (renamed) {
-                /* Both names, so that the change reads as the rename it
-                   is rather than as a file appearing from nowhere. */
-                follow_pair[0] = followed;
-                follow_pair[1] = renamed;
-                against = follow_pair;
-                n_against = 2;
-            }
-        }
-        /* whatchanged shows a commit only where there is something to show
-           under it. */
-        if ((follow && !git_commit_touches (ctx, &commit, against, n_against)) ||
-            (git_log_pickaxing (&filter) &&
-             !git_pickaxe_keeps (ctx, &filter, &commit, paths, n_paths)) ||
-            (git_headers_need_a_diff &&
-             !git_commit_touches (ctx, &commit, paths, n_paths)) ||
-            !git_filter_keeps (ctx, &diff, &commit, against, n_against)) {
-            git_commit_release (&commit);
-            git_history_unshown (&history);
-            free (renamed);
-            continue;
-        }
-        if (*ctx->odb.lost) { git_commit_release (&commit); free (renamed); break; }
-        /* A format that ends its own entries needs nothing between them. */
-        if (!look.pretty.ends && !first) {
-            if (history.graph && !git_message_unended && !diff.zero) git_graph_gap (&graph);
-            putchar (diff.zero ? '\0' : '\n');
-        }
-        FILE *out = history.graph ? git_graph_capture (&graph) : stdout;
-        if (!out) return GIT_EXIT_FATAL;
-        git_history_describe (&history, node);
-        git_lines_now.node = node;
-        git_print_commit_all (ctx, out, &commit, &look.pretty, &date, decorate,
-                              show_signature, &diff, against, n_against);
-        git_history_describe (&history, NULL);
-        if (history.graph) git_graph_captured ();
-        first = 0;
-        /* git sends each commit as it is found, except into a file. */
-        if (!into_file && fflush (stdout) == EOF)
-            return git_fatal ("write failure on 'stdout': %s", strerror (errno));
-        if (renamed) {
-            snprintf (followed, sizeof followed, "%s", renamed);
-            free (renamed);
-        }
-        git_commit_release (&commit);
-    }
-    bad = history.failed;
-    git_graph_release (&graph);
-    git_history_release (&history);
-    if (!bad && git_something_lost (ctx)) bad = GIT_EXIT_FATAL;
-    return bad ? bad : git_check_complained ? 2 : 0;
-}
-
 static void
 git_diff_format_init (struct git_diff_format *format)
 {
@@ -10774,18 +10533,39 @@ git_diff_format_init (struct git_diff_format *format)
     format->dirstat_least = 30;
 }
 
-/* Take W if it selects a format, and say whether it did. */
-/* git takes at most one of --name-only, --name-status, --check and -s. */
-static int
-git_diff_format_done (const struct git_diff_format *format)
+static void
+git_diff_format_clear (struct git_diff_format *format)
 {
-    int asked = (format->name_only != 0) + (format->name_status != 0) +
-                (format->check != 0) + (format->no_patch != 0);
-    if (asked < 2) return 0;
-    return git_fatal ("options '--name-only', '--name-status', '--check', "
-                      "and '-s' cannot be used together");
+    format->patch = format->stat = format->numstat = format->shortstat = 0;
+    format->summary = format->name_only = format->name_status = 0;
+    format->raw = format->check = format->dirstat = 0;
 }
 
+/* All options have been read. git takes at most one of --name-only,
+   --name-status, --check and -s, and each of them stands alone. */
+static int
+git_diff_format_done (struct git_diff_format *format)
+{
+    if (format->quiet) {
+        git_diff_format_clear (format);
+        format->no_patch = 1;
+    }
+    int asked = (format->name_only != 0) + (format->name_status != 0) +
+                (format->check != 0) + (format->no_patch != 0);
+    if (asked > 1)
+        return git_fatal ("options '--name-only', '--name-status', '--check', "
+                          "and '-s' cannot be used together");
+    if (format->name_only || format->name_status || format->check) {
+        int names = format->name_only, kinds = format->name_status, check = format->check;
+        git_diff_format_clear (format);
+        format->name_only = names;
+        format->name_status = kinds;
+        format->check = check;
+    }
+    return 0;
+}
+
+/* Take W if it selects a format, and say whether it did. */
 static int git_diff_more_option (struct git_diff_format *format, const char *w);
 
 static int
@@ -10795,15 +10575,14 @@ git_diff_format_option (struct git_diff_format *format, const char *w,
     if (!strcmp (w, "-p") || !strcmp (w, "-u") || !strcmp (w, "--patch"))
         format->patch = 1;
     else if (!strcmp (w, "--stat")) format->stat = 1;
-    else if (!strcmp (w, "--word-diff")) { format->patch = 1; format->word_diff = 1; }
+    else if (!strcmp (w, "--word-diff")) format->word_diff = 1;
     else if (!strncmp (w, "--word-diff=", 12)) {
         const char *mode = w + 12;
-        if (!strcmp (mode, "plain")) { format->patch = 1; format->word_diff = 1; }
+        if (!strcmp (mode, "plain")) format->word_diff = 1;
         else if (!strcmp (mode, "porcelain")) {
-            format->patch = 1;
             format->word_diff = 2;
         } else if (!strcmp (mode, "color")) {
-            format->patch = format->color = 1;
+            format->color = 1;
             format->word_diff = 3;
         } else if (!strcmp (mode, "none")) format->word_diff = 0;
         else return 0;
@@ -10844,7 +10623,7 @@ git_diff_format_option (struct git_diff_format *format, const char *w,
     else if (!strcmp (w, "--name-only")) format->name_only = 1;
     else if (!strcmp (w, "--name-status")) format->name_status = 1;
     else if (!strcmp (w, "--raw")) format->raw = 1;
-    else if (!strcmp (w, "--full-index")) format->patch_abbrev = 40;
+    else if (!strcmp (w, "--full-index")) format->patch_abbrev = format->full_index = 40;
     else if (!strcmp (w, "--no-abbrev")) format->abbrev = format->patch_abbrev = 40;
     else if (!strcmp (w, "--abbrev")) format->abbrev = GIT_ABBREV;
     else if (!strncmp (w, "--abbrev=", 9)) {
@@ -10888,19 +10667,15 @@ git_diff_format_option (struct git_diff_format *format, const char *w,
         format->relative = 0;
         format->relative_to = NULL;
     }
-    /* --quiet is that and nothing printed at all. */
+    /* --quiet is that and nothing printed at all; in a log it only takes away
+       the patch that nobody has asked for. */
     else if (!strcmp (w, "--quiet")) {
-        format->patch = format->stat = format->numstat = format->shortstat = 0;
-        format->summary = format->name_only = format->name_status = 0;
-        format->raw = format->check = format->dirstat = 0;
         format->no_patch = 1;
-        format->exit_code = 1;
+        if (!format->for_log) format->quiet = format->exit_code = 1;
     }
     /* -s forgets every output form asked for before it, as git's does. */
     else if (!strcmp (w, "-s") || !strcmp (w, "--no-patch")) {
-        format->patch = format->stat = format->numstat = format->shortstat = 0;
-        format->summary = format->name_only = format->name_status = 0;
-        format->raw = format->check = format->dirstat = 0;
+        git_diff_format_clear (format);
         format->no_patch = 1;
     }
     /* Asking for a width of context asks for the patch it belongs to. */
@@ -11302,13 +11077,14 @@ git_diff_emit (git_context *ctx, FILE *out,
        creates and removes nothing has not. */
     int counted_anything = n && (format->raw || named || format->stat ||
                                  format->numstat || format->shortstat ||
-                                 format->dirstat);
+                                 (format->dirstat && format->dirstat_by == 'l'));
     if (n && format->summary && !counted_anything)
         for (size_t i = 0; i < n && !counted_anything; i++)
             if (entries[i].status != 'M' ||
                 entries[i].old_mode != entries[i].new_mode)
                 counted_anything = 1;
-    if (patch && counted_anything) fprintf (out, "%s\n", options.line_prefix);
+    if (patch && counted_anything)
+        fprintf (out, "%s%c", options.line_prefix, format->zero ? '\0' : '\n');
     if (patch &&
         bgit_patch_write (out, &ctx->odb, &ctx->repo, entries, n, &options) < 0) {
         free (kept);
@@ -11335,6 +11111,8 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
     struct git_diff_format format;
     git_diff_format_init (&format);
     if (which) { format.abbrev = 40; format.no_renames = 1; }
+    struct git_log_filter searched;
+    git_log_filter_init (&searched);
     int cached = 0, no_more = 0, option_words = 0, stage = -1;
     const char *revs[git_words (args) + 2];
     int n_revs = 0, merge_base = 0;
@@ -11363,6 +11141,16 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
                                    p->next ? p->next->word->word : NULL))) {
             if (option_words == 2) p = p->next;
         }
+        /* -S and -G leave the files they find something in. */
+        else if (!no_more && !strcmp (w, "--pickaxe-all")) format.pickaxe_all = 1;
+        else if (!no_more && (!strncmp (w, "-S", 2) || !strncmp (w, "-G", 2) ||
+                              !strcmp (w, "--pickaxe-regex"))) {
+            const char *taken = p->next ? p->next->word->word : NULL;
+            if (!w[2] && !taken)
+                return git_fatal ("switch `%c' requires a value", w[1]);
+            git_log_filter_option (&searched, w, &taken);
+            if (!taken && p->next) p = p->next;
+        }
         else if (!no_more && which == GIT_DIFF_ITSELF && !strcmp (w, "--merge-base"))
             merge_base = 1;
         else if (!no_more && w[0] == '-' && w[1]) return git_usage (usage);
@@ -11376,6 +11164,8 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
         else format.raw = 1;
     }
     if (which == GIT_DIFF_INDEX && !n_revs) return git_usage (usage);
+    int pickaxes = git_pickaxe_settle (&searched, &format);
+    if (pickaxes) return pickaxes;
     if (git_diff_format_done (&format) != 0) return GIT_EXIT_FATAL;
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
     /* The settings are for people: a script gets what it asked for. */
@@ -11449,6 +11239,8 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
     git_submodules_look (ctx, 1);
     bgit_diff_entry *entries = NULL;
     size_t n = 0;
+    struct git_combined *both = NULL;
+    size_t n_both = 0;
     int rc = 0;
     if (of_blobs) {
         entries = blobs;
@@ -11498,6 +11290,10 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
         }
         git_whole_old_tree (ctx, &format, tree);
         rc = bgit_diff_entries (files, n_files, working, n_working, &entries, &n);
+        if (rc >= 0 && (format.merges == GIT_MERGES_COMBINED ||
+                        format.merges == GIT_MERGES_DENSE))
+            git_worktree_sides (ctx, &state, files, n_files, working, n_working, paths,
+                                n_paths, entries, &n, &both, &n_both);
         bgit_index_free_entries (files, n_files);
         bgit_index_free_entries (working, n_working);
     } else {
@@ -11532,8 +11328,6 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
     int from_worktree = !cached && n_revs < 2;
     /* What is not merged is shown against both sides at once where a patch is
        wanted, before anything else. */
-    struct git_combined *both = NULL;
-    size_t n_both = 0;
     int patch = format.patch || (!git_diff_wanted (&format) && !format.no_patch);
     if (from_worktree && !n_revs)
         git_unmerged_sides (ctx, &state, stage >= 0 ? stage
@@ -11551,8 +11345,8 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
             git_state_release (&state);
             return GIT_EXIT_FATAL;
         }
-        git_combined_free (both, n_both);
     }
+    git_combined_free (both, n_both);
     /* --check says 2 when it found something, and that is the status. */
     int emitted = git_diff_emit (ctx, stdout, &format, entries, n,
                                  from_worktree, "");
@@ -11950,9 +11744,12 @@ git_show_tag (const unsigned char *data, size_t len, char *tagged,
     fwrite (body, 1, left, stdout);
 }
 
+#include "git-show.h"
+
 /* `git whatchanged` is `git log --raw` under an older name, which git
-   keeps for the fingers that still type it. The one difference is that a
-   commit with nothing to show is not shown. */
+   keeps for the fingers that still type it. The differences are that a commit
+   with nothing to show is not shown, and another format takes the place of
+   the raw one. */
 static int
 git_cmd_whatchanged (git_context *ctx, WORD_LIST *args)
 {
@@ -11960,178 +11757,10 @@ git_cmd_whatchanged (git_context *ctx, WORD_LIST *args)
        before they will run it. Say what you like; it changes nothing. */
     while (args && !strcmp (args->word->word, "--i-still-use-this"))
         args = args->next;
-    WORD_LIST *with_raw = make_word_list (make_word ("--raw"), args);
     git_headers_need_a_diff = 1;
-    int rc = git_cmd_log (ctx, with_raw);
+    int rc = git_cmd_log (ctx, args);
     git_headers_need_a_diff = 0;
-    /* The list's own cell goes; the words after it belong to the caller. */
-    with_raw->next = NULL;
-    dispose_words (with_raw);
     return rc;
-}
-
-static int
-git_cmd_show (git_context *ctx, WORD_LIST *args)
-{
-    git_stat_on_screen = 1;
-    git_check_complained = 0;
-    struct git_diff_format diff;
-    git_diff_format_init (&diff);
-    struct git_log_look look;
-    git_log_look_init (&look);
-    int show_signature = -1, decorate = GIT_DECORATE_UNSAID, option_words = 0;
-    int first_parent = 0;
-    const char *notes_ref = NULL;
-    struct git_date_format date;
-    git_date_format_init (&date);
-    const char *objects[git_words (args)];
-    int n_objects = 0;
-    struct git_history history;
-    git_history_init (&history, ctx, NULL);
-    git_diff_instead = NULL;
-
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        int bad = 0;
-        if (git_log_look_option (&look, w)) {
-            if (look.abbrev) diff.abbrev = diff.patch_abbrev = look.abbrev;
-        }
-        else if (!strncmp (w, "-L", 2)) {
-            option_words = git_history_option (&history, w, p->next ? p->next->word->word
-                                                                    : NULL, &bad);
-            if (bad) return bad;
-            if (option_words == 2) p = p->next;
-        }
-        else if (!strncmp (w, "--date=", 7) ||
-                 (!strcmp (w, "--date") && p->next)) {
-            const char *name = w[6] == '=' ? w + 7 : (p = p->next)->word->word;
-            bad = git_date_format_read (&date, name);
-            if (bad) return bad;
-            look.dated = 1;
-        }
-        else if (!strcmp (w, "--relative-date")) {
-            git_date_format_read (&date, "relative");
-            look.dated = 1;
-        }
-        else if (!strcmp (w, "--decorate")) decorate = GIT_DECORATE_SHORT;
-        else if (!strcmp (w, "--no-decorate")) decorate = GIT_DECORATE_NO;
-        else if (!strcmp (w, "--clear-decorations")) git_decorate_any = 1;
-        else if (!strncmp (w, "--decorate=", 11)) {
-            const char *which = w + 11;
-            if (!strcmp (which, "short")) decorate = GIT_DECORATE_SHORT;
-            else if (!strcmp (which, "full")) decorate = GIT_DECORATE_FULL;
-            else if (!strcmp (which, "no")) decorate = GIT_DECORATE_NO;
-            else if (!strcmp (which, "auto")) decorate = -1;
-            else return git_fatal ("invalid --decorate option: %s", which);
-        }
-        else if (!strcmp (w, "--show-signature")) show_signature = 1;
-        else if (!strncmp (w, "--encoding=", 11)) git_encoding_wanted = w + 11;
-        else if (!strcmp (w, "--no-show-signature")) show_signature = 0;
-        else if (!strcmp (w, "--no-notes")) look.notes = 0;
-        else if (!strcmp (w, "--notes")) { look.notes = 1; notes_ref = NULL; }
-        else if (!strncmp (w, "--notes=", 8)) { look.notes = 1; notes_ref = w + 8; }
-        else if (!strcmp (w, "--first-parent")) first_parent = 1;
-        else if (!strcmp (w, "-m")) diff.merges = GIT_MERGES_EACH;
-        else if (!strcmp (w, "-q")) diff.no_patch = 1;
-        else if ((option_words = git_diff_format_option
-                                  (&diff, w,
-                                   p->next ? p->next->word->word : NULL))) {
-            if (option_words == 2) p = p->next;
-        }
-        else if (w[0] == '-' && w[1])
-            return git_fatal ("unrecognized argument: %s", w);
-        else if (n_objects < (int) (sizeof objects / sizeof *objects))
-            objects[n_objects++] = w;
-        else return git_fatal ("too many objects");
-    }
-    if (!n_objects) objects[n_objects++] = "HEAD";
-    if (history.n_line_words) {
-        if (n_objects > 1)
-            return git_fatal ("More than one commit to dig from: %s and %s?", objects[1],
-                              objects[0]);
-        diff.patch = 0;
-        if (git_diff_wanted (&diff))
-            return git_fatal ("-L does not yet support diff formats besides -p and -s");
-    }
-    if (first_parent && (!diff.merges || diff.merges == GIT_MERGES_EACH))
-        diff.merges = GIT_MERGES_FIRST;
-    if (!diff.merges) diff.merges = GIT_MERGES_DENSE;
-    if (history.n_line_words) diff.merges = GIT_MERGES_OFF;
-    /* A patch is what show is for, unless another form was named. */
-    if (!git_diff_wanted (&diff) && !diff.no_patch) diff.patch = 1;
-    if (diff.merges_patch && !git_diff_wanted (&diff) && !diff.no_patch)
-        diff.patch = 1;
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
-    int bad_look = git_diff_format_settle (ctx, &diff);
-    if (!bad_look) bad_look = git_log_look_done (ctx, &look, &date, &decorate,
-                                                 &show_signature);
-    if (bad_look) return bad_look;
-    git_notes_showing[0] = '\0';
-    if (look.notes)
-        git_notes_ref (ctx, notes_ref, git_notes_showing,
-                       sizeof git_notes_showing);
-
-    int first = 1, bad = 0;
-    for (int i = 0; i < n_objects; i++) {
-        char id[41];
-        if (git_resolve (ctx, objects[i], id, NULL) < 0)
-            return git_fatal_ambiguous (objects[i]);
-        for (;;) {
-            enum bgit_type type;
-            unsigned char *data = NULL;
-            size_t len = 0;
-            if (bgit_odb_read (&ctx->odb, id, &type, &data, &len) < 0)
-                return git_fatal ("bad object %s", objects[i]);
-            if (history.n_line_words && type != BGIT_TAG) {
-                if (type != BGIT_COMMIT) return git_fatal ("Non commit %s?", objects[i]);
-                bad = git_lines_of_one (&history, objects[i], id, &diff);
-                if (bad) return bad;
-            }
-            if (type == BGIT_TAG) {
-                char tagged[41] = "";
-                if (!first) putchar ('\n');
-                first = 0;
-                git_show_tag (data, len, tagged, &date, &look.pretty);
-                free (data);
-                if (!tagged[0]) break;
-                memcpy (id, tagged, 41);
-                continue;               /* on to what the tag points at */
-            }
-            if (type == BGIT_BLOB) {
-                fwrite (data, 1, len, stdout);
-                free (data);
-                break;
-            }
-            free (data);
-            if (type == BGIT_TREE) {
-                if (!first) putchar ('\n');
-                first = 0;
-                printf ("tree %s\n\n", objects[i]);
-                bgit_tree_walk (&ctx->odb, id, "", 0, 1, git_show_tree_entry,
-                                NULL);
-                break;
-            }
-            if (type != BGIT_COMMIT)
-                return git_fatal ("bad object %s", objects[i]);
-            struct git_commit commit;
-            if (git_commit_read (ctx, id, &commit) < 0)
-                return git_fatal ("unable to read %s", id);
-            if (!git_filter_keeps (ctx, &diff, &commit, NULL, 0)) {
-                git_commit_release (&commit);
-                break;
-            }
-            if (!look.pretty.ends && !first) putchar (diff.zero ? '\0' : '\n');
-            first = 0;
-            git_print_commit_all (ctx, stdout, &commit, &look.pretty, &date, decorate,
-                                  show_signature, &diff, NULL, 0);
-            git_commit_release (&commit);
-            break;
-        }
-        if (git_something_lost (ctx)) return GIT_EXIT_FATAL;
-    }
-    git_diff_instead = NULL;
-    git_history_release (&history);
-    return git_check_complained ? 2 : 0;
 }
 
 /* verify-commit and verify-tag are one walk over two kinds of object. */

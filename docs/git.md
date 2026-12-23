@@ -83,7 +83,8 @@ git log          [--oneline] [--format=<format>] [-p] [--stat] [-<n>]
 git show         [-p | -s | --stat] [--oneline] [--format=<format>]
                  [--date=<format>] [--decorate[=short|full|auto|no]]
                  [--clear-decorations]
-                 [--show-signature] [--inter-hunk-context=<n>] [<object>...]
+                 [--show-signature] [--inter-hunk-context=<n>] [--exit-code]
+                 [<options of git log>] [<object> | <range>]... [[--] <path>...]
 git am           [-q] [-s] [--empty=(stop|drop|keep)] [<mbox>...]
 git am           --continue | --skip | --abort | --quit | --allow-empty | --show-current-patch
 git format-patch [--stdout] [-o <dir>] [-<n>] [--numbered | --no-numbered]
@@ -638,7 +639,8 @@ against both sides at once, dense (`--cc`) or whole (`-c`), or against one side
 with `--base`, `--ours` and `--theirs`. `git show` does the same for a merge,
 and `git log` when asked: `-c`, `--cc`, `-m`, `--dd` and `--diff-merges=` with
 every way but `remerge`. `git diff` also takes `A..B`, `A...B`, `A^!`,
-`--merge-base`, two blobs, and one commit against several.
+`--merge-base`, two blobs, and one commit against several. `git diff --cc` with
+one commit shows a file of the working tree against the index and that commit.
 
 Not there: `-B`, `-O`, `--output`, `--output-indicator-*`, `--color-moved`,
 `--submodule`, `--anchored`, `--ext-diff`, `--textconv`, `--no-index`, and a
@@ -989,8 +991,18 @@ in a file, and `-G<pattern>` those that added or took away a line the
 pattern matches; either may be written with its argument beside it or after
 it. A pattern is read the extended way, as git reads one, and
 `--pickaxe-regex` makes `-S` read its string as a pattern too; `-i` covers
-both. A merge answers to neither, as it does not for git: the diff git shows
-for one is empty unless it is asked for another.
+both. What is then shown of a commit are the files that the search has found;
+`--pickaxe-all` shows all of the commit, and `--full-diff` does the same where
+paths have chosen it. A merge answers to neither search, as it does not for git:
+the diff git shows for one is empty unless it is asked for another, with `-m`,
+`-c`, `--cc`, `--diff-merges=` or `--first-parent`.
+
+`git show` takes all of these options too. It shows what it is given one after
+another and does not walk, unless there is a range among it: `git show A..B`
+shows each commit of the range. With paths it shows only commits that changed
+them, and of those only the changes there. `--exit-code` makes the status of
+either command 1 when something was changed, and `git show` ends with the first
+object of that kind.
 
 `--skip=<n>` passes over the first few commits that would have been shown —
 in the order the walk found them, before `--reverse` turns them round and

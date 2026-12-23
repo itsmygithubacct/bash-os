@@ -143,14 +143,13 @@ git_diff_more_option (struct git_diff_format *format, const char *w)
         if (w[17]) git_diff_dirstat_option (format, w + 18);
     }
     else if (!strcmp (w, "--color-words") || !strncmp (w, "--color-words=", 14)) {
-        format->patch = format->color = 1;
+        format->color = 1;
         format->word_diff = 3;
         if (w[13]) format->word_regex = w + 14;
     }
     else if (!strncmp (w, "--word-diff-regex=", 18)) {
         format->word_regex = w + 18;
         if (!format->word_diff) format->word_diff = 1;
-        format->patch = 1;
     }
     else if (!strncmp (w, "-M", 2) || !strncmp (w, "--find-renames=", 15)) {
         if ((score = git_diff_score (w + (w[1] == 'M' ? 2 : 15))) < 0) return 0;
@@ -204,7 +203,7 @@ git_diff_more_option (struct git_diff_format *format, const char *w)
     }
     else if (!strcmp (w, "--dd")) {
         format->merges = GIT_MERGES_FIRST;
-        format->patch = 1;
+        format->merges_patch = 1;
     }
     else if (!strcmp (w, "--no-diff-merges")) format->merges = GIT_MERGES_OFF;
     else if (!strncmp (w, "--diff-merges=", 14)) {
@@ -221,7 +220,7 @@ git_diff_more_option (struct git_diff_format *format, const char *w)
         if (i == sizeof ways / sizeof *ways)
             exit (git_fatal ("invalid value for '--diff-merges': '%s'", w + 14));
         format->merges = ways[i].merges;
-        format->merges_patch = format->merges != GIT_MERGES_OFF;
+        format->merges_only = format->merges != GIT_MERGES_OFF;
     }
     else if (!strncmp (w, "--ignore-submodules", 19) && (!w[19] || w[19] == '='))
         format->no_submodules = !w[19] || !strcmp (w + 20, "all");
@@ -959,11 +958,18 @@ git_combined_emit (git_context *ctx, FILE *out, const struct git_diff_format *fo
 {
     bgit_patch_options options;
     if (git_diff_options (ctx, format, &options) < 0) return -1;
+    /* Of the lines for a script git gives the prefix only to the raw ones. */
+    const char *before = prefix;
+    if (format->line_prefix) {
+        prefix = format->line_prefix;
+        before = format->raw ? prefix : "";
+    }
     options.line_prefix = prefix;
-    if (format->patch_abbrev) options.abbrev = format->patch_abbrev;
+    /* How short the ids are is only for the lines here, not for the patch. */
+    if (format->full_index) options.abbrev = format->full_index;
     int lines = format->raw || format->name_only || format->name_status;
     for (size_t i = 0; lines && i < n; i++)
-        git_combined_line (ctx, out, &files[i], format, prefix);
+        git_combined_line (ctx, out, &files[i], format, before);
     if (!format->patch) return 0;
     if (n && (lines || said_something)) fprintf (out, "%s\n", prefix);
     for (size_t i = 0; i < n; i++)
@@ -1057,7 +1063,8 @@ git_combined_commit (git_context *ctx, FILE *out, const struct git_commit *commi
     /* Under the name of a commit there is a blank line whatever the format. */
     if (!said_nothing && (!separator || !strcmp (separator, "---\n")))
         separator = "\n";
-    if (separator) fputs (separator, out);
+    if (separator) fprintf (out, "%s%c", format->line_prefix ? format->line_prefix : "",
+                            format->zero ? '\0' : *separator);
     int counts = format->stat || format->numstat || format->shortstat ||
                  format->summary || format->dirstat;
     int rc = 0;
@@ -1095,7 +1102,7 @@ git_print_commit_all (git_context *ctx, FILE *out, const struct git_commit *comm
     int shown = 0;
     git_diff_parent = 0;
     if (commit->n_parents > 1 && diff->merges == GIT_MERGES_EACH &&
-        git_diff_wanted (diff))
+        (git_diff_wanted (diff) || diff->looks))
         for (int i = 0; i < commit->n_parents; i++) {
             bgit_diff_entry *entries = NULL;
             size_t n = 0;
@@ -1270,6 +1277,57 @@ git_worktree_mode (git_context *ctx, const char *path, char sha[41])
     }
     bgit_index_free_entries (now, n);
     return mode;
+}
+
+/* `git diff --cc REVISION`: a file that is in the revision's tree (WAS), in the
+   index and in the working tree is shown against the first two at once, and
+   leaves the list of the others. All lists are in the order of their paths. */
+static void
+git_worktree_sides (git_context *ctx, const struct git_state *state,
+                    const bgit_index_entry *was, size_t n_was,
+                    const bgit_index_entry *now, size_t n_now,
+                    const char *const *paths, int n_paths,
+                    bgit_diff_entry *entries, size_t *n,
+                    struct git_combined **files, size_t *n_files)
+{
+    size_t kept = 0, at = 0, w = 0, next = 0;
+    struct git_combined *found = xmalloc ((state->n_index + 1) * sizeof *found);
+    memset (found, 0, (state->n_index + 1) * sizeof *found);
+    *n_files = 0;
+    for (size_t i = 0; i < state->n_index; i++) {
+        const bgit_index_entry *side[2] = { &state->index[i], NULL };
+        const char *path = side[0]->path;
+        while (at < n_was && strcmp (was[at].path, path) < 0) at++;
+        while (w < n_now && strcmp (now[w].path, path) < 0) w++;
+        if ((side[0]->flags >> 12) & 3 || side[0]->mode == 0160000 ||
+            at == n_was || strcmp (was[at].path, path) ||
+            w == n_now || strcmp (now[w].path, path) ||
+            (n_paths && !git_path_named (path, paths, n_paths)))
+            continue;
+        side[1] = &was[at];
+        if (now[w].mode == side[0]->mode && !memcmp (now[w].sha, side[0]->sha, 20) &&
+            !memcmp (side[0]->sha, side[1]->sha, 20))
+            continue;
+        struct git_combined *file = &found[(*n_files)++];
+        file->path = strdup (path);
+        file->n = 2;
+        file->was = git_combined_sides (2);
+        file->mode = now[w].mode;
+        file->from_worktree = 1;
+        for (int k = 0; k < 2; k++) {
+            file->was[k].mode = side[k]->mode;
+            file->was[k].status = 'M';
+            bgit_sha_to_hex (side[k]->sha, file->was[k].sha);
+        }
+    }
+    for (size_t i = 0; i < *n; i++) {
+        while (next < *n_files && strcmp (found[next].path, entries[i].path) < 0) next++;
+        if (next == *n_files || strcmp (found[next].path, entries[i].path))
+            entries[kept++] = entries[i];
+        else { free (entries[i].path); free (entries[i].from); }
+    }
+    *n = kept;
+    *files = found;
 }
 
 /* The unmerged paths in ENTRIES, as `git diff` has them. With STAGE 1 to 3

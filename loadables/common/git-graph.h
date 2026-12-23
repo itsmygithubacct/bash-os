@@ -31,6 +31,7 @@ enum git_graph_stage {
 
 struct git_graph {
     struct git_history *history;
+    const char *prefix;                     /* in front of each line, or NULL */
     struct git_strand *before, *after;      /* the columns above and below */
     int n_before, n_after, cap;
     struct git_edge *edges, *trail;         /* and those of the last closing row */
@@ -444,6 +445,7 @@ git_graph_aside (struct git_graph *graph)
 static void
 git_graph_flush (struct git_graph *graph)
 {
+    if (graph->prefix) fputs (graph->prefix, stdout);
     fwrite (graph->row.s, 1, graph->row.n, stdout);
 }
 
