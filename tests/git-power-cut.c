@@ -8,6 +8,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -63,19 +64,37 @@ note (int fd, int add, int safe)
     errno = saved;
 }
 
+/* The files in the folder FROM are in the folder TO now. */
+static void
+moved (const char *from, const char *to)
+{
+    char now[PATH_MAX], path[PATH_MAX];
+    struct stat st;
+    size_t n = strlen (from);
+    int saved = errno;
+    if (s && stat (to, &st) == 0 && S_ISDIR (st.st_mode) && realpath (to, now))
+        for (int i = 0; i < s->n; i++)
+            if (!strncmp (s->file[i].path, from, n) && s->file[i].path[n] == '/'
+                && snprintf (path, sizeof path, "%s%s", now, s->file[i].path + n) < (int) sizeof s->file[i].path)
+                strcpy (s->file[i].path, path);
+    errno = saved;
+}
+
+/* Only regular files count: a folder can have the number of a file that is gone. */
 static void
 renamed (int newdir, const char *to)
 {
     struct stat st;
     int saved = errno;
     if (!s) return;
-    if (to && newdir == AT_FDCWD && fstatat (newdir, to, &st, AT_SYMLINK_NOFOLLOW) == 0)
+    if (to && newdir == AT_FDCWD && fstatat (newdir, to, &st, AT_SYMLINK_NOFOLLOW) == 0
+        && S_ISREG (st.st_mode))
         for (int i = 0; i < s->n; i++)
             if (s->file[i].ino == st.st_ino && s->file[i].dev == st.st_dev && !realpath (to, s->file[i].path))
                 snprintf (s->file[i].path, sizeof s->file[i].path, "%s", to);
     if (__atomic_add_fetch (&s->changes, 1, __ATOMIC_SEQ_CST) == cut_at) {
         for (int i = 0; i < s->n; i++)
-            if (stat (s->file[i].path, &st) == 0 && st.st_ino == s->file[i].ino && st.st_size > s->file[i].safe) {
+            if (stat (s->file[i].path, &st) == 0 && S_ISREG (st.st_mode) && st.st_ino == s->file[i].ino && st.st_size > s->file[i].safe) {
                 chmod (s->file[i].path, 0600);
                 if (truncate (s->file[i].path, s->file[i].safe) < 0) perror (s->file[i].path);
             }
@@ -130,7 +149,18 @@ FILE *fopen64 (const char *path, const char *mode) __attribute__ ((alias ("fopen
 int fsync (int fd) { REAL (fsync); int r = real (fd); if (!r) note (fd, 0, 1); return r; }
 int fdatasync (int fd) { REAL (fdatasync); int r = real (fd); if (!r) note (fd, 0, 1); return r; }
 
-int rename (const char *a, const char *b) { REAL (rename); int r = real (a, b); if (!r) renamed (AT_FDCWD, b); return r; }
+int
+rename (const char *a, const char *b)
+{
+    REAL (rename);
+    char was[PATH_MAX];
+    int saved = errno, known = s && realpath (a, was);
+    errno = saved;
+    int r = real (a, b);
+    if (!r && known) moved (was, b);
+    if (!r) renamed (AT_FDCWD, b);
+    return r;
+}
 int renameat (int x, const char *a, int y, const char *b) { REAL (renameat); int r = real (x, a, y, b); if (!r) renamed (y, b); return r; }
 int link (const char *a, const char *b) { REAL (link); int r = real (a, b); if (!r) renamed (AT_FDCWD, b); return r; }
 int linkat (int x, const char *a, int y, const char *b, int f) { REAL (linkat); int r = real (x, a, y, b, f); if (!r) renamed (y, b); return r; }
