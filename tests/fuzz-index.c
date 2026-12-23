@@ -17,6 +17,7 @@
 void builtin_error (const char *format, ...) { (void) format; }
 void bgit_share (const char *path) { (void) path; }
 mode_t bgit_file_mode (mode_t mode) { return mode; }
+int bgit_loose_settle_with (int with, const char *name) { (void) with; (void) name; return 0; }
 
 int
 bgit_sha1 (const unsigned char *data, size_t n, unsigned char digest[20])
