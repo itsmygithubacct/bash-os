@@ -9,8 +9,7 @@
  *
  *   bashnetstat [-t] [-u] [-x] [-l] [-a] [-n] [-p] [-h | --help] [--version]
  *
- * Verb semantics match bashss with one delta: legacy_columns=1, so the
- * header line uses "Proto / Recv-Q / Send-Q / Local Address / Foreign
+ * The header line uses "Proto / Recv-Q / Send-Q / Local Address / Foreign
  * Address / State" rather than the ss-style "Netid / State / Recv-Q ..."
  * ordering.
  *
@@ -42,10 +41,7 @@ struct bss_opts
   int all_states;
   int show_pid;
   int numeric;
-  int legacy_columns;
   int no_header;
-  int show_netlink;  /* ss only; left 0 */
-  int nl_names;      /* ss only; left 0 */
 };
 
 extern int bss_run (struct bss_opts *o);
@@ -127,7 +123,6 @@ netstat_builtin (WORD_LIST *list)
   struct bss_opts o;
   memset (&o, 0, sizeof o);
   o.numeric = 1;
-  o.legacy_columns = 1;
   /* stdio belongs to the persistent shell. A previous redirected call can
    * leave its error indicator set even after Bash restores stdout. */
   clearerr (stdout);

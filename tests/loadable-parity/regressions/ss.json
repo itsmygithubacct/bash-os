@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "loadable": "ss",
+  "reference": "The same script runs with the ss of iproute2 6.15 of Debian.",
+  "coverage": [
+    "Options and their long names, filters that no socket passes, refusals and headers."
+  ],
+  "exclusions": [
+    "The usage text is worded differently.",
+    "Sockets of the system are not compared; tests/ss-smoke.py compares sockets of its own in private namespaces.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "options",
+      "kind": "parity",
+      "purpose": "Options are taken; the filter lets no socket pass.",
+      "requires": [
+        "ss"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC; unset COLUMNS\nt () { local r=0 o; echo \"## $*\"; o=$(\"$@\" < /dev/null 2>&1) || r=$?; sed '/^Usage/,$d' <<< \"$o\"; echo \"rc=$r\"; }\nnone='sport = :1 and sport = :2'\nfor o in -t -tln -tlnpe -tino -4 -6 -a -l -n -r -o -e -m -p -i -b -tO -H -tH -u -w -x -d -S -M -0 -46 -4tan '-f inet' '-f inet6 -t' '-A tcp,udp' '-A inet,!udp' '--query=tcp' '--tcp --listening --numeric' '--all --extended --memory' '--processes --info --options' '--ipv4 --udp --no-header' '--family=inet' '--tos --cgroup --inet-sockopt -t' '--vsock --all'; do t ss $o $none; done\n"
+    },
+    {
+      "id": "summary",
+      "kind": "parity",
+      "purpose": "The summary and the version.",
+      "requires": [
+        "ss"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC; unset COLUMNS\nt () { local r=0 o; echo \"## $*\"; o=$(\"$@\" < /dev/null 2>&1) || r=$?; sed '/^Usage/,$d' <<< \"$o\"; echo \"rc=$r\"; }\nss -s | head -1 | tr -d 0-9; ss --summary | tr -d '0-9 ' | cut -d'(' -f1; ss -V | cut -d, -f1; ss --version | cut -d, -f1\n"
+    },
+    {
+      "id": "filters",
+      "kind": "parity",
+      "purpose": "Expressions of the filter.",
+      "requires": [
+        "ss"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC; unset COLUMNS\nt () { local r=0 o; echo \"## $*\"; o=$(\"$@\" < /dev/null 2>&1) || r=$?; sed '/^Usage/,$d' <<< \"$o\"; echo \"rc=$r\"; }\nnone='sport = :1 and sport = :2'\nwhile read -r l; do set -f; t ss -tan $l; set +f; done <<'X'\n( sport = :1 & sport = :2 )\nnot sport = :1 sport = :1\n! sport != :1 dport = :1 not dport = :1\nstate established sport = :1 dport = :1 sport = :2\nstate all exclude listening sport = :1 sport = :2\nsrc 127.0.0.1:1 src 127.0.0.2\nsrc 10/8 src 11/8\ndst [::1]:1 dst [::2]\nsport ge :9 sport lt :9\nsport = :http sport = :https\nsport neq :80 sport eq :80\ndev = lo dev != lo\nsrc inet:127.0.0.1 src inet:127.0.0.2\nX\n"
+    },
+    {
+      "id": "refusals",
+      "kind": "parity",
+      "purpose": "Wrong options, families, filters and files.",
+      "requires": [
+        "ss"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC; unset COLUMNS\nt () { local r=0 o; echo \"## $*\"; o=$(\"$@\" < /dev/null 2>&1) || r=$?; sed '/^Usage/,$d' <<< \"$o\"; echo \"rc=$r\"; }\nwhile read -r l; do set -f; t ss $l; set +f; done <<'X'\n-Y\n--bogus\n--tcp=x\n-f nosuch\n-f\n-A nosuch\n-A tcp,,udp\n-Z\n-tan sport\n-tan sport = x:y\n-tan sport = :nosuch\n-tan src 256.1.1.1\n-tan src 1.2.3.4/33\n-tan src a:b\n-tan dev = nosuch\n-tan fwmark x\n-tan state nosuch\n-tan nosuch\n-tan (\n-tan sport = :80 or\n-F /nosuch/file -t\n-N nosuch -t\nX\n"
+    }
+  ]
+}

@@ -76,6 +76,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `lsmem`: show the ranges of memory and their state.
 - Command `lslocks`: show the file locks of the system.
 - Command `lsns`: show namespaces and their processes.
+- `ss` takes all options of Debian's: every family (`-4`, `-6`, `-0`, `-w`, `-S`, `-M`, `--vsock`, `--xdp`, `-f`, `-A`), details (`-o`, `-e`, `-m`, `-i`, `-p`, `-O`, `--tos`, `--cgroup`), service and host names, the summary `-s`, states and filter expressions (`dst 10/8 and sport = :ssh`), events (`-E`), another network namespace (`-N`) and `-K` to close sockets. Without options it lists connected sockets of all kinds.
 - Command `lsipc`: show IPC objects and their limits.
 - Command `lslogins`: show what is known about accounts.
 - Command `lsfd`: show the files that processes have open.

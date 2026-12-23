@@ -1,38 +1,16 @@
 /* SPDX-License-Identifier: MIT */
-/* bashss.c — ss(8) subset over NETLINK_SOCK_DIAG with /proc/net fallback.
+/* ss.c: show sockets, and the tables behind netstat.
  *
- * Verbs (ss_doc is the help fence; keep its required phrases):
- *   bashss [-t] [-u] [-x] [-l] [-a] [-n] [-p] [-h | --help] [--version]
+ * ss is the last part of this file, with loadables/common/ss-records.h (the
+ * tables of the kernel), ss-filter.h (the filter) and ss-show.h (the rows). It
+ * runs in a process of its own. Written from ss(8), sock_diag(7), the user
+ * headers of the kernel and the output of Debian's ss.
  *
- *   -t            TCP
- *   -u            UDP
- *   -x            unix-domain
- *   -l            listening and closed sockets. With no -t/-u/-x, also
- *                 the default tables this subset implements (netlink,
- *                 unix, udp, tcp), netlink first.
- *   -a            all states (default when -l is not set)
- *   -n            numeric netlink port ids. Inet ports stay numeric.
- *   -p            annotate rows with "users:((COMM,pid=N,fd=K))"
- *   -h | --help   usage
- *   --version     surface name + protocol probe summary
+ * bss_run is for netstat.c, which has its own columns.
  *
- * Sibling surface: bashnetstat (legacy column headers, columns:
- *   Proto Recv-Q Send-Q Local Foreign State).  See bashnetstat.c —
- *   it links against the bss_* helpers exported below.
- *
- * Transport: AF_NETLINK/NETLINK_SOCK_DIAG (preferred) with a
- * /proc/net/{tcp,tcp6,udp,udp6,unix,netlink} fallback when the kernel
- * lacks sock_diag or the request socket fails to open. A missing
- * netlink proc table is an empty snapshot; the other tables stay fatal.
- *
- * Source counterparts read for behaviour (NOT ported byte-for-byte):
- *   research/refs/iproute2/misc/ss.c       (148 KB upstream)
- *   research/refs/busybox/networking/netstat.c
- *
- * Cap requirements: ss show verbs require no privilege; sock_diag
- * itself permits unprivileged dumps. Per-pid annotation walks
- * /proc/<pid>/fd which silently skips uid-mismatch dirs without a
- * fatal error.
+ * Both ask the kernel through NETLINK_SOCK_DIAG and read /proc/net where it
+ * does not answer. Neither needs privileges; -p leaves out processes whose
+ * descriptors may not be read.
  */
 
 #include <config.h>
@@ -58,6 +36,7 @@
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>      /* RTA_OK / RTA_DATA / RTA_NEXT / struct rtattr */
 #include <limits.h>
+#include <sched.h>
 #include <sys/ioctl.h>
 #include <linux/sock_diag.h>
 #include <linux/inet_diag.h>
@@ -100,9 +79,9 @@ ss_state_name (unsigned char s)
 /* net-tools spells TCP states differently from ss.  UDP retains the ss
  * labels used by this interface, including UNCONN and ESTAB. */
 static const char *
-bss_inet_state_name (const char *netid, unsigned char s, int legacy)
+bss_inet_state_name (const char *netid, unsigned char s)
 {
-  if (!legacy || strncmp (netid, "tcp", 3) != 0)
+  if (strncmp (netid, "tcp", 3) != 0)
     return ss_state_name (s);
   switch (s)
     {
@@ -286,31 +265,12 @@ bss_pidmap_load (struct bss_pidmap *m)
 
 static int
 bss_pidmap_lookup (struct bss_pidmap *m, unsigned long inode,
-                   char *out, size_t outsz, int legacy)
+                   char *out, size_t outsz)
 {
-  if (legacy) {
-    for (size_t i = 0; inode && i < m->n; i++)
-      if (m->v[i].inode == inode) return snprintf (out, outsz, " %d/%s", (int)m->v[i].pid, m->v[i].comm);
-    return snprintf (out, outsz, " -");
-  }
-  if (inode == 0)
-    return 0;
-  out[0] = 0;
-  size_t off = 0;
-  int hits = 0;
-  for (size_t i = 0; i < m->n; i++)
-    {
-      if (m->v[i].inode != inode)
-        continue;
-      int w = snprintf (out + off, outsz - off, "%s((\"%s\",pid=%d,fd=%d))",
-                        hits ? "," : " users:", m->v[i].comm,
-                        (int) m->v[i].pid, m->v[i].fd);
-      if (w < 0 || (size_t) w >= outsz - off)
-        break;
-      off += (size_t) w;
-      hits++;
-    }
-  return hits;
+  for (size_t i = 0; inode && i < m->n; i++)
+    if (m->v[i].inode == inode)
+      return snprintf (out, outsz, " %d/%s", (int) m->v[i].pid, m->v[i].comm);
+  return snprintf (out, outsz, " -");
 }
 
 /* ----------------------------------------------------------------- */
@@ -467,100 +427,14 @@ bss_recv_loop (int fd, unsigned wanted_seq, bss_cb cb, void *ctx)
 /* render context                                                       */
 /* ----------------------------------------------------------------- */
 
-#define BSS_SS_COLS 9
-
-struct bss_ss_row
-{
-  char *cell[BSS_SS_COLS];
-};
-
-struct bss_ss_rows
-{
-  struct bss_ss_row *v;
-  size_t             n;
-  size_t             cap;
-};
-
 struct bss_render_ctx
 {
   const char        *netid;     /* "tcp" / "udp" / "u_str" / etc.  */
   int                show_pid;
-  int                legacy_columns; /* netstat-style headers         */
   struct bss_pidmap *pidmap;
   int                rows;
   FILE              *out;
-  int                hide_netid; /* one table group: drop the Netid column */
-  int                no_header;
-  int                nl_names;   /* netlink port ids as kernel or comm/pid */
-  struct bss_ss_rows pending;
-  struct bss_ss_rows ready;
 };
-
-static void
-bss_ss_rows_free (struct bss_ss_rows *rows)
-{
-  for (size_t i = 0; i < rows->n; i++)
-    for (int c = 0; c < BSS_SS_COLS; c++)
-      free (rows->v[i].cell[c]);
-  free (rows->v);
-  rows->v = NULL;
-  rows->n = rows->cap = 0;
-}
-
-/* Copy one ss row onto the pending list. The caller still owns cells[]. */
-static int
-bss_ss_emit (struct bss_render_ctx *c, const char *const cells[BSS_SS_COLS])
-{
-  if (c->pending.n == c->pending.cap)
-    {
-      size_t nc = c->pending.cap ? c->pending.cap * 2 : 32;
-      struct bss_ss_row *nv = realloc (c->pending.v, nc * sizeof *nv);
-      if (!nv)
-        return -1;
-      c->pending.v = nv;
-      c->pending.cap = nc;
-    }
-  struct bss_ss_row *row = &c->pending.v[c->pending.n];
-  for (int i = 0; i < BSS_SS_COLS; i++)
-    {
-      row->cell[i] = strdup (cells[i] ? cells[i] : "");
-      if (!row->cell[i])
-        {
-          for (int j = 0; j < i; j++)
-            free (row->cell[j]);
-          return -1;
-        }
-    }
-  c->pending.n++;
-  return 0;
-}
-
-/* Move pending rows onto the committed snapshot. Pending is left empty. */
-static int
-bss_ss_rows_commit (struct bss_render_ctx *c)
-{
-  if (c->pending.n == 0)
-    return 0;
-  size_t need = c->ready.n + c->pending.n;
-  if (need > c->ready.cap)
-    {
-      size_t nc = c->ready.cap ? c->ready.cap : 32;
-      while (nc < need)
-        nc *= 2;
-      struct bss_ss_row *nv = realloc (c->ready.v, nc * sizeof *nv);
-      if (!nv)
-        return -1;
-      c->ready.v = nv;
-      c->ready.cap = nc;
-    }
-  memcpy (c->ready.v + c->ready.n, c->pending.v,
-          c->pending.n * sizeof (struct bss_ss_row));
-  c->ready.n += c->pending.n;
-  free (c->pending.v);
-  c->pending.v = NULL;
-  c->pending.n = c->pending.cap = 0;
-  return 0;
-}
 
 static void
 bss_print_header (struct bss_render_ctx *c)
@@ -572,8 +446,7 @@ bss_print_header (struct bss_render_ctx *c)
 
 static void
 bss_format_inet (int family, const __be32 *raw, __be16 port_be,
-                 char *out, size_t outsz, int is_wildcard_ok,
-                 int legacy_columns)
+                 char *out, size_t outsz)
 {
   char abuf[INET6_ADDRSTRLEN] = { 0 };
   unsigned port = ntohs (port_be);
@@ -582,8 +455,6 @@ bss_format_inet (int family, const __be32 *raw, __be16 port_be,
       struct in_addr a;
       a.s_addr = raw[0];
       inet_ntop (AF_INET, &a, abuf, sizeof abuf);
-      if (is_wildcard_ok && a.s_addr == 0)
-        strcpy (abuf, "0.0.0.0");
     }
   else
     {
@@ -591,47 +462,10 @@ bss_format_inet (int family, const __be32 *raw, __be16 port_be,
       memcpy (&a6, raw, 16);
       inet_ntop (AF_INET6, &a6, abuf, sizeof abuf);
     }
-  if (family == AF_INET6 && !legacy_columns)
-    {
-      if (port == 0)
-        snprintf (out, outsz, "[%s]:*", abuf);
-      else
-        snprintf (out, outsz, "[%s]:%u", abuf, port);
-    }
-  else if (port == 0)
+  if (port == 0)
     snprintf (out, outsz, "%s:*", abuf);
   else
     snprintf (out, outsz, "%s:%u", abuf, port);
-}
-
-/* ss splits the endpoint. The colon stays on the address token so it
- * abuts the port column, matching iproute2 sock_addr_print. */
-static void
-bss_format_inet_parts (int family, const __be32 *raw, __be16 port_be,
-                       char *addr, size_t asz, char *port, size_t psz)
-{
-  char abuf[INET6_ADDRSTRLEN] = { 0 };
-  unsigned pnum = ntohs (port_be);
-  if (family == AF_INET)
-    {
-      struct in_addr a;
-      a.s_addr = raw[0];
-      inet_ntop (AF_INET, &a, abuf, sizeof abuf);
-      if (a.s_addr == 0)
-        strcpy (abuf, "0.0.0.0");
-      snprintf (addr, asz, "%s:", abuf);
-    }
-  else
-    {
-      struct in6_addr a6;
-      memcpy (&a6, raw, 16);
-      inet_ntop (AF_INET6, &a6, abuf, sizeof abuf);
-      snprintf (addr, asz, "[%s]:", abuf);
-    }
-  if (pnum == 0)
-    snprintf (port, psz, "*");
-  else
-    snprintf (port, psz, "%u", pnum);
 }
 
 static int
@@ -643,36 +477,17 @@ bss_cb_inet (struct nlmsghdr *h, void *vctx)
   if (m->idiag_family != AF_INET && m->idiag_family != AF_INET6) return -1;
   char la[80], pa[80], proc[128] = { 0 };
   bss_format_inet (m->idiag_family, m->id.idiag_src, m->id.idiag_sport,
-                   la, sizeof la, 1, c->legacy_columns);
+                   la, sizeof la);
   bss_format_inet (m->idiag_family, m->id.idiag_dst, m->id.idiag_dport,
-                   pa, sizeof pa, 1, c->legacy_columns);
+                   pa, sizeof pa);
   if (c->show_pid)
     bss_pidmap_lookup (c->pidmap, (unsigned long) m->idiag_inode,
-                       proc, sizeof proc, c->legacy_columns);
+                       proc, sizeof proc);
   /* The base message contains queue lengths, including the backlog for
    * listeners. No INET_DIAG_SKMEMINFO attribute is needed for these columns. */
-  if (c->legacy_columns)
-    {
-      fprintf (c->out, "%-5s %-6u %-6u %-26s %-26s %s%s\n",
-              c->netid, m->idiag_rqueue, m->idiag_state == BSS_TCP_LISTEN ? 0 : m->idiag_wqueue, la, pa,
-              bss_inet_state_name (c->netid, m->idiag_state, 1), proc);
-    }
-  else
-    {
-      char laddr[80], lport[16], paddr[80], pport[16], rqs[32], wqs[32];
-      bss_format_inet_parts (m->idiag_family, m->id.idiag_src, m->id.idiag_sport,
-                             laddr, sizeof laddr, lport, sizeof lport);
-      bss_format_inet_parts (m->idiag_family, m->id.idiag_dst, m->id.idiag_dport,
-                             paddr, sizeof paddr, pport, sizeof pport);
-      snprintf (rqs, sizeof rqs, "%-6u", (unsigned) m->idiag_rqueue);
-      snprintf (wqs, sizeof wqs, "%-6u", (unsigned) m->idiag_wqueue);
-      const char *cells[BSS_SS_COLS] = {
-        c->netid, ss_state_name (m->idiag_state), rqs, wqs,
-        laddr, lport, paddr, pport, proc
-      };
-      if (bss_ss_emit (c, cells) < 0)
-        return -1;
-    }
+  fprintf (c->out, "%-5s %-6u %-6u %-26s %-26s %s%s\n",
+           c->netid, m->idiag_rqueue, m->idiag_state == BSS_TCP_LISTEN ? 0 : m->idiag_wqueue, la, pa,
+           bss_inet_state_name (c->netid, m->idiag_state), proc);
   c->rows++;
   return 0;
 }
@@ -733,27 +548,10 @@ bss_cb_unix (struct nlmsghdr *h, void *vctx)
   char proc[128] = { 0 };
   if (c->show_pid)
     bss_pidmap_lookup (c->pidmap, (unsigned long) m->udiag_ino,
-                       proc, sizeof proc, c->legacy_columns);
-  const char *stname = c->legacy_columns
-    ? bss_unix_diag_state (m->udiag_state)
-    : ss_state_name (m->udiag_state);
-  if (c->legacy_columns)
-    fprintf (c->out, "%-5s %-6u %-6u %-26s %-26s %s%s\n",
-            typestr, queues.udiag_rqueue, queues.udiag_wqueue,
-            path[0] ? path : "*", "*",
-            stname, proc);
-  else
-    {
-      char rqs[32], wqs[32];
-      snprintf (rqs, sizeof rqs, "%-6u", (unsigned) queues.udiag_rqueue);
-      snprintf (wqs, sizeof wqs, "%-6u", (unsigned) queues.udiag_wqueue);
-      const char *cells[BSS_SS_COLS] = {
-        typestr, stname, rqs, wqs,
-        path[0] ? path : "*", "", "*", "", proc
-      };
-      if (bss_ss_emit (c, cells) < 0)
-        return -1;
-    }
+                       proc, sizeof proc);
+  fprintf (c->out, "%-5s %-6u %-6u %-26s %-26s %s%s\n",
+           typestr, queues.udiag_rqueue, queues.udiag_wqueue,
+           path[0] ? path : "*", "*", bss_unix_diag_state (m->udiag_state), proc);
   c->rows++;
   return 0;
 }
@@ -765,8 +563,7 @@ bss_cb_unix (struct nlmsghdr *h, void *vctx)
 /* Parse a hex addr field "AABBCCDD:PPPP" or "AABB....AABB:PPPP" into a
  * printable "X.X.X.X:N" or "[a:b:c::d]:N" string. */
 static int
-bss_proc_parse_addr (const char *hex, int family, char *out, size_t outsz,
-                     int legacy_columns)
+bss_proc_parse_addr (const char *hex, int family, char *out, size_t outsz)
 {
   size_t digits = family == AF_INET ? 8 : 32;
   if (strlen (hex) != digits + 5 || hex[digits] != ':') return -1;
@@ -780,27 +577,7 @@ bss_proc_parse_addr (const char *hex, int family, char *out, size_t outsz,
       raw[i] = (uint32_t) strtoul (word, NULL, 16);
     }
   unsigned port = (unsigned) strtoul (hex + digits + 1, NULL, 16);
-  bss_format_inet (family, raw, htons (port), out, outsz, 1, legacy_columns);
-  return 0;
-}
-
-static int
-bss_proc_addr_parts (const char *hex, int family, char *addr, size_t asz,
-                     char *port, size_t psz)
-{
-  size_t digits = family == AF_INET ? 8 : 32;
-  if (strlen (hex) != digits + 5 || hex[digits] != ':') return -1;
-  for (size_t i = 0; i < digits + 5; i++)
-    if (i != digits && !isxdigit ((unsigned char) hex[i])) return -1;
-  uint32_t raw[4] = { 0 };
-  for (size_t i = 0; i < digits / 8; i++)
-    {
-      char word[9];
-      memcpy (word, hex + i * 8, 8); word[8] = 0;
-      raw[i] = (uint32_t) strtoul (word, NULL, 16);
-    }
-  unsigned pnum = (unsigned) strtoul (hex + digits + 1, NULL, 16);
-  bss_format_inet_parts (family, raw, htons (pnum), addr, asz, port, psz);
+  bss_format_inet (family, raw, htons (port), out, outsz);
   return 0;
 }
 
@@ -835,38 +612,17 @@ bss_proc_inet (const char *path, const char *netid, int family,
         continue;
       int udp = strncmp (netid, "udp", 3) == 0;
       int listener = st == (udp ? 7U : BSS_TCP_LISTEN);
-      /* ss -l is LISTEN|CLOSE for inet. Unix keeps its own filter. */
-      if (!c->legacy_columns && listen_only > 0)
-        listener = st == 7U || st == BSS_TCP_LISTEN;
       if ((listen_only > 0 && !listener) || (listen_only < 0 && listener))
         continue;
       char proc[128] = { 0 };
       if (c->show_pid)
-        bss_pidmap_lookup (c->pidmap, inode, proc, sizeof proc, c->legacy_columns);
-      if (c->legacy_columns)
-        {
-          if (bss_proc_parse_addr (laddr, family, local, sizeof local, 1) < 0
-              || bss_proc_parse_addr (raddr, family, remote, sizeof remote, 1) < 0)
-            continue;
-          fprintf (c->out, "%-5s %-6u %-6u %-26s %-26s %s%s\n",
-                  netid, rxq, st == BSS_TCP_LISTEN ? 0 : txq, local, remote,
-                  bss_inet_state_name (netid, (unsigned char) st, 1), proc);
-        }
-      else
-        {
-          char la[80], lp[16], pa[80], pp[16], rqs[32], wqs[32];
-          if (bss_proc_addr_parts (laddr, family, la, sizeof la, lp, sizeof lp) < 0
-              || bss_proc_addr_parts (raddr, family, pa, sizeof pa, pp, sizeof pp) < 0)
-            continue;
-          snprintf (rqs, sizeof rqs, "%-6u", rxq);
-          snprintf (wqs, sizeof wqs, "%-6u", txq);
-          const char *cells[BSS_SS_COLS] = {
-            netid, ss_state_name ((unsigned char) st), rqs, wqs,
-            la, lp, pa, pp, proc
-          };
-          if (bss_ss_emit (c, cells) < 0)
-            { fclose (fp); return -1; }
-        }
+        bss_pidmap_lookup (c->pidmap, inode, proc, sizeof proc);
+      if (bss_proc_parse_addr (laddr, family, local, sizeof local) < 0
+          || bss_proc_parse_addr (raddr, family, remote, sizeof remote) < 0)
+        continue;
+      fprintf (c->out, "%-5s %-6u %-6u %-26s %-26s %s%s\n",
+               netid, rxq, st == BSS_TCP_LISTEN ? 0 : txq, local, remote,
+               bss_inet_state_name (netid, (unsigned char) st), proc);
       rows++;
     }
   int rc = ferror (fp) ? -1 : 0;
@@ -898,16 +654,8 @@ bss_proc_unix (struct bss_render_ctx *c, int listen_only)
                            &flags, &type, &st, &inode, path);
       if (parsed < 4) continue;
       if ((listen_only > 0 && !(flags & 0x10000)) || (listen_only < 0 && (flags & 0x10000))) continue;
-      /* Proc St is already an SS_* value. The ss surface remaps it onto
-       * TCP abbreviations. netstat legacy columns print the SS_* name. */
-      const char *stname;
-      if (c->legacy_columns)
-        stname = bss_unix_proc_state (st, flags);
-      else
-        {
-          st = flags & 0x10000 ? BSS_TCP_LISTEN : st == 3 ? 1 : st == 2 ? 2 : st == 4 ? 11 : 7;
-          stname = ss_state_name ((unsigned char) st);
-        }
+      /* Proc St is already an SS_* value. */
+      const char *stname = bss_unix_proc_state (st, flags);
       const char *typestr = type == SOCK_STREAM ? "u_str"
                           : type == SOCK_DGRAM  ? "u_dgr"
                           : type == SOCK_SEQPACKET ? "u_seq"
@@ -915,18 +663,9 @@ bss_proc_unix (struct bss_render_ctx *c, int listen_only)
       const char *p = path[0] ? path : "*";
       char proc[128] = { 0 };
       if (c->show_pid)
-        bss_pidmap_lookup (c->pidmap, inode, proc, sizeof proc, c->legacy_columns);
-      if (c->legacy_columns)
-        fprintf (c->out, "%-5s 0      0      %-26s %-26s %s%s\n",
-                typestr, p, "*", stname, proc);
-      else
-        {
-          const char *cells[BSS_SS_COLS] = {
-            typestr, stname, "0     ", "0     ", p, "", "*", "", proc
-          };
-          if (bss_ss_emit (c, cells) < 0)
-            { fclose (fp); return -1; }
-        }
+        bss_pidmap_lookup (c->pidmap, inode, proc, sizeof proc);
+      fprintf (c->out, "%-5s 0      0      %-26s %-26s %s%s\n",
+               typestr, p, "*", stname, proc);
       rows++;
     }
   int rc = ferror (fp) ? -1 : 0;
@@ -950,45 +689,17 @@ struct bss_opts
   int all_states;
   int show_pid;
   int numeric;       /* surface for compat; always-numeric path. */
-  int legacy_columns;
   int no_header;     /* -H, --no-header */
-  int show_netlink;  /* ss only; netstat leaves this 0 */
-  int nl_names;      /* ss only; netstat leaves this 0 */
 };
-
-/* Unix is three tables (stream, dgram, seqpacket), matching iproute2's
- * filter_db_parse of -x. Netid is hidden only for a single table. */
-static int
-bss_db_count (const struct bss_opts *o)
-{
-  int n = 0;
-  if (o->show_tcp)
-    n += 1;
-  if (o->show_udp)
-    n += 1;
-  if (o->show_unix)
-    n += 3;
-  if (o->show_netlink)
-    n += 1;
-  return n;
-}
 
 static unsigned
 bss_inet_states (const struct bss_opts *o, int proto)
 {
   unsigned bit = 1U << (proto == IPPROTO_UDP ? 7 : BSS_TCP_LISTEN);
-  if (o->legacy_columns)
-    {
-      unsigned states = o->listen_only ? bit : BSS_TCPF_ALL;
-      if (!o->listen_only && !o->all_states)
-        states &= ~bit;
-      return states;
-    }
-  /* ss -l keeps LISTEN and CLOSE. CLOSE is where netlink rows live,
-   * and where an unconnected TCP socket is reported. */
-  if (o->listen_only)
-    return BSS_TCPF_LISTEN | (1U << 7);
-  return BSS_TCPF_ALL;
+  unsigned states = o->listen_only ? bit : BSS_TCPF_ALL;
+  if (!o->listen_only && !o->all_states)
+    states &= ~bit;
+  return states;
 }
 
 static int
@@ -1007,198 +718,12 @@ static int
 bss_do_unix (int fd, struct bss_render_ctx *c, struct bss_opts *o)
 {
   unsigned states = o->listen_only ? BSS_TCPF_LISTEN : ~0U;
-  if (o->legacy_columns && !o->listen_only && !o->all_states) states &= ~BSS_TCPF_LISTEN;
+  if (!o->listen_only && !o->all_states) states &= ~BSS_TCPF_LISTEN;
   unsigned seq = bss_seq ();
   c->netid = "u_str";
   if (bss_send_unix_req (fd, states, seq) < 0)
     return -1;
   return bss_recv_loop (fd, seq, bss_cb_unix, c);
-}
-
-/* Built-in names from iproute2 nl_proto_n2a. Unknown ids print as a number.
- * /etc/iproute2/nl_protos is not consulted. */
-static const char *
-bss_nl_proto (int prot, char *buf, size_t sz)
-{
-  static const char *const names[] = {
-    "rtnl", "unused", "usersock", "fw", "tcpdiag", "nflog", "xfrm",
-    "selinux", "iscsi", "audit", "fiblookup", "connector", "nft",
-    "ip6fw", "dec-rt", "uevent", "genl", NULL, "scsi-trans",
-    "ecryptfs", "rdma", "crypto"
-  };
-  if (prot >= 0 && (size_t) prot < sizeof names / sizeof names[0] && names[prot])
-    return names[prot];
-  snprintf (buf, sz, "%d", prot);
-  return buf;
-}
-
-/* pid -1 is "*", 0 is "kernel", and a live pid is comm/pid. -n prints
- * the port id as a number. A missing stat file falls back to the number. */
-static void
-bss_nl_port (int pid, int names, char *out, size_t sz)
-{
-  if (pid == -1)
-    {
-      snprintf (out, sz, "*");
-      return;
-    }
-  if (names && pid == 0)
-    {
-      snprintf (out, sz, "kernel");
-      return;
-    }
-  if (names && pid > 0)
-    {
-      char path[64], comm[64];
-      snprintf (path, sizeof path, "/proc/%d/stat", pid);
-      FILE *fp = fopen (path, "r");
-      if (fp)
-        {
-          int got = fscanf (fp, "%*d (%63[^)])", comm);
-          fclose (fp);
-          if (got == 1)
-            {
-              snprintf (out, sz, "%s/%d", comm, pid);
-              return;
-            }
-        }
-    }
-  snprintf (out, sz, "%d", pid);
-}
-
-static int
-bss_emit_netlink (struct bss_render_ctx *c, int prot, int pid, int state,
-                  unsigned dst_group, int dst_pid, int rq, int wq)
-{
-  char pbuf[32], laddr[80], lport[96], paddr[32], pport[32], rqs[32], wqs[32];
-  const char *pname = bss_nl_proto (prot, pbuf, sizeof pbuf);
-  snprintf (laddr, sizeof laddr, "%s:", pname);
-  bss_nl_port (pid, c->nl_names, lport, sizeof lport);
-  if (state == NETLINK_CONNECTED)
-    {
-      snprintf (paddr, sizeof paddr, "%u:", dst_group);
-      snprintf (pport, sizeof pport, "%d", dst_pid);
-    }
-  else
-    {
-      snprintf (paddr, sizeof paddr, "*");
-      pport[0] = 0;
-    }
-  snprintf (rqs, sizeof rqs, "%-6d", rq);
-  snprintf (wqs, sizeof wqs, "%-6d", wq);
-  const char *cells[BSS_SS_COLS] = {
-    "nl", "UNCONN", rqs, wqs, laddr, lport, paddr, pport, ""
-  };
-  return bss_ss_emit (c, cells);
-}
-
-static int
-bss_cb_netlink (struct nlmsghdr *h, void *vctx)
-{
-  struct bss_render_ctx *c = vctx;
-  if (h->nlmsg_len < NLMSG_LENGTH (sizeof (struct netlink_diag_msg)))
-    return -1;
-  struct netlink_diag_msg *m = (struct netlink_diag_msg *) NLMSG_DATA (h);
-  if (m->ndiag_family != AF_NETLINK)
-    return -1;
-  int rq = 0, wq = 0;
-  int alen = (int) h->nlmsg_len - (int) NLMSG_LENGTH (sizeof *m);
-  struct rtattr *rta = (struct rtattr *) (m + 1);
-  while (RTA_OK (rta, alen))
-    {
-      if (rta->rta_type == NETLINK_DIAG_MEMINFO)
-        {
-          if (RTA_PAYLOAD (rta) < (SK_MEMINFO_WMEM_ALLOC + 1) * sizeof (__u32))
-            return -1;
-          const __u32 *mem = (const __u32 *) RTA_DATA (rta);
-          rq = (int) mem[SK_MEMINFO_RMEM_ALLOC];
-          wq = (int) mem[SK_MEMINFO_WMEM_ALLOC];
-        }
-      rta = RTA_NEXT (rta, alen);
-    }
-  return bss_emit_netlink (c, (int) m->ndiag_protocol, (int) m->ndiag_portid,
-                           (int) m->ndiag_state, m->ndiag_dst_group,
-                           (int) m->ndiag_dst_portid, rq, wq);
-}
-
-static int
-bss_send_netlink_req (int fd, unsigned seq)
-{
-  struct
-  {
-    struct nlmsghdr nlh;
-    struct netlink_diag_req req;
-  } pkt;
-  memset (&pkt, 0, sizeof pkt);
-  pkt.nlh.nlmsg_len = NLMSG_LENGTH (sizeof pkt.req);
-  pkt.nlh.nlmsg_type = SOCK_DIAG_BY_FAMILY;
-  pkt.nlh.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
-  pkt.nlh.nlmsg_seq = seq;
-  pkt.req.sdiag_family = AF_NETLINK;
-  pkt.req.sdiag_protocol = NDIAG_PROTO_ALL;
-  pkt.req.ndiag_show = NDIAG_SHOW_GROUPS | NDIAG_SHOW_MEMINFO;
-
-  struct sockaddr_nl kaddr;
-  memset (&kaddr, 0, sizeof kaddr);
-  kaddr.nl_family = AF_NETLINK;
-  ssize_t n = sendto (fd, &pkt, pkt.nlh.nlmsg_len, 0,
-                      (struct sockaddr *) &kaddr, sizeof kaddr);
-  return n == (ssize_t) pkt.nlh.nlmsg_len ? 0 : -1;
-}
-
-static int
-bss_do_netlink (int fd, struct bss_render_ctx *c, struct bss_opts *o)
-{
-  /* Netlink sockets are reported as UNCONN. Skip the dump when that
-   * state is not selected. */
-  if (!(bss_inet_states (o, IPPROTO_TCP) & (1U << 7)))
-    return 0;
-  unsigned seq = bss_seq ();
-  if (bss_send_netlink_req (fd, seq) < 0)
-    return -1;
-  return bss_recv_loop (fd, seq, bss_cb_netlink, c);
-}
-
-static int
-bss_proc_netlink (struct bss_render_ctx *c)
-{
-  FILE *fp = fopen ("/proc/net/netlink", "r");
-  if (!fp)
-    return errno == ENOENT ? 0 : -1;
-  char line[512];
-  if (!fgets (line, sizeof line, fp))
-    {
-      int rc = ferror (fp) ? -1 : 0;
-      int e = errno;
-      fclose (fp);
-      errno = e;
-      return rc;
-    }
-  while (fgets (line, sizeof line, fp))
-    {
-      unsigned long long sk = 0, cb = 0;
-      unsigned groups = 0;
-      int prot = 0, pid = 0, rq = 0, wq = 0, drops = 0;
-      int n = sscanf (line, "%llx %d %d %x %d %d %llx %d",
-                      &sk, &prot, &pid, &groups, &rq, &wq, &cb, &drops);
-      if (n < 6)
-        continue;
-      (void) sk;
-      (void) groups;
-      (void) cb;
-      (void) drops;
-      /* Proc rows are not NETLINK_CONNECTED; the peer is "*". */
-      if (bss_emit_netlink (c, prot, pid, 0, 0, 0, rq, wq) < 0)
-        {
-          fclose (fp);
-          return -1;
-        }
-    }
-  int rc = ferror (fp) ? -1 : 0;
-  int e = errno;
-  fclose (fp);
-  errno = e;
-  return rc;
 }
 
 /* Buffer each family until its dump completes. A failed dump contributes no
@@ -1247,11 +772,11 @@ bss_table (int family, int proto, const char *netid, const char *path,
       if (!out) return -1;
       ctx->out = out;
       errno = 0;
-      int filter = (o->legacy_columns && !o->all_states && !o->listen_only) ? -1 : o->listen_only;
+      int filter = (!o->all_states && !o->listen_only) ? -1 : o->listen_only;
       rc = family == AF_UNIX ? bss_proc_unix (ctx, filter)
            : bss_proc_inet (path, netid, family, ctx, filter);
       int proc_errno = errno;
-      if (rc != 0 && o->legacy_columns)
+      if (rc != 0)
         builtin_error ("%s: %s", family == AF_UNIX ? "/proc/net/unix" : path,
                        strerror (proc_errno ? proc_errno : EIO));
       if (fclose (out) != 0) rc = -1;
@@ -1262,69 +787,47 @@ bss_table (int family, int proto, const char *netid, const char *path,
   return rc;
 }
 
-/* ss rows stay pending until the dump succeeds, then join the snapshot
- * that is measured and printed once. An interrupt discards the partial
- * table and does not fall back. */
-static int
-bss_ss_dump (int fd, int family, int proto, const char *netid,
-             struct bss_render_ctx *c, struct bss_opts *o)
+int
+bss_run (struct bss_opts *o)
 {
-  if (family == AF_NETLINK)
-    return bss_do_netlink (fd, c, o);
-  if (family == AF_UNIX)
-    return bss_do_unix (fd, c, o);
-  return bss_do_inet (fd, family, proto, netid, c, o);
-}
-
-static int
-bss_ss_proc (int family, const char *netid, const char *path,
-             struct bss_render_ctx *c, struct bss_opts *o)
-{
-  if (family == AF_NETLINK)
-    return bss_proc_netlink (c);
-  if (family == AF_UNIX)
-    return bss_proc_unix (c, o->listen_only);
-  return bss_proc_inet (path, netid, family, c, o->listen_only);
-}
-
-static int
-bss_ss_table (int family, int proto, const char *netid, const char *path,
-              struct bss_render_ctx *ctx, struct bss_opts *o)
-{
-  int rc = -1;
-  for (int attempt = 0; attempt < 2; attempt++)
+  struct bss_pidmap pm;
+  bss_pidmap_init (&pm);
+  if (o->show_pid) bss_pidmap_load (&pm);
+  struct bss_render_ctx ctx = {
+    .netid = "?", .show_pid = o->show_pid,
+    .pidmap = &pm, .rows = 0,
+    .out = stdout
+  };
+  int rc = 0;
+  if (o->show_tcp || o->show_udp)
+    printf ("Active Internet connections (%s)\n", o->listen_only ? "only servers" :
+            o->all_states ? "servers and established" : "w/o servers");
+  /* Unix-only netstat keeps its historical header omission. */
+  if (!o->no_header && (o->show_tcp || o->show_udp))
+    bss_print_header (&ctx);
+  if (o->show_tcp)
     {
-      int fd = bss_open_diag ();
-      if (fd < 0)
-        break;
-      rc = bss_ss_dump (fd, family, proto, netid, ctx, o);
-      close (fd);
-      if (rc != BSS_DUMP_INTERRUPTED || attempt != 0)
-        break;
-      bss_ss_rows_free (&ctx->pending);
-      rc = -1;
+      if (bss_table (AF_INET, IPPROTO_TCP, "tcp", "/proc/net/tcp", &ctx, o) < 0) rc = -1;
+      if (bss_table (AF_INET6, IPPROTO_TCP, "tcp6", "/proc/net/tcp6", &ctx, o) < 0) rc = -1;
     }
-  if (rc == BSS_DUMP_INTERRUPTED)
+  if (o->show_udp)
     {
-      bss_ss_rows_free (&ctx->pending);
-      builtin_error ("socket diagnostic dump interrupted");
-      return -1;
+      if (bss_table (AF_INET, IPPROTO_UDP, "udp", "/proc/net/udp", &ctx, o) < 0) rc = -1;
+      if (bss_table (AF_INET6, IPPROTO_UDP, "udp6", "/proc/net/udp6", &ctx, o) < 0) rc = -1;
     }
-  if (rc != 0)
-    {
-      bss_ss_rows_free (&ctx->pending);
-      errno = 0;
-      rc = bss_ss_proc (family, netid, path, ctx, o);
-      if (rc != 0)
-        bss_ss_rows_free (&ctx->pending);
-    }
-  if (rc == 0 && bss_ss_rows_commit (ctx) != 0)
-    {
-      bss_ss_rows_free (&ctx->pending);
-      return -1;
-    }
+  if (o->show_unix && bss_table (AF_UNIX, 0, "u_str", NULL, &ctx, o) < 0) rc = -1;
+  bss_pidmap_free (&pm);
   return rc;
 }
+
+/* ----------------------------------------------------------------- */
+/* ss                                                                   */
+/* ----------------------------------------------------------------- */
+
+#include "gnu-longopt.h"
+#include "bos-gnu-help.h"
+#include "run-apart.h"
+#include "ss-show.h"
 
 struct bss_colspec
 {
@@ -1333,7 +836,7 @@ struct bss_colspec
   const char *ldelim;
 };
 
-static const struct bss_colspec bss_cols[BSS_SS_COLS] = {
+static const struct bss_colspec bss_cols[SSC_COUNT] = {
   { 0, "Netid", "" },
   { 0, "State", " " },
   { 0, "Recv-Q", " " },
@@ -1343,6 +846,7 @@ static const struct bss_colspec bss_cols[BSS_SS_COLS] = {
   { 1, "Peer Address:", " " },
   { 0, "Port", "" },
   { 0, "Process", "" },
+  { 0, "", "" },
 };
 
 static int
@@ -1368,53 +872,12 @@ bss_screen_width (void)
   return width;
 }
 
-static int
-bss_print_field (const struct bss_colspec *col, int width, const char *tok,
-                 int *started)
-{
-  int printed = 0;
-  int n;
-  int len = tok ? (int) strlen (tok) : 0;
-  if (!tok)
-    tok = "";
-  if (*started)
-    {
-      n = printf ("%s", col->ldelim);
-      if (n < 0)
-        return -1;
-      printed += n;
-    }
-  *started = 1;
-  if (col->align_right)
-    {
-      int pad = width - len - printed;
-      if (pad > 0)
-        {
-          n = printf ("%*s", pad, "");
-          if (n < 0)
-            return -1;
-          printed += n;
-        }
-    }
-  n = printf ("%s", tok);
-  if (n < 0)
-    return -1;
-  printed += n;
-  if (!col->align_right)
-    {
-      int pad = width - printed;
-      if (pad > 0 && printf ("%*s", pad, "") < 0)
-        return -1;
-    }
-  return 0;
-}
-
 static void
 bss_calc_widths (int *width, const int *max_len, const int *disabled,
                  int screen, int compact)
 {
   int first = 1;
-  for (int i = 0; i < BSS_SS_COLS; i++)
+  for (int i = 0; i < SSC_COUNT; i++)
     {
       width[i] = 0;
       if (disabled[i])
@@ -1431,7 +894,7 @@ bss_calc_widths (int *width, const int *max_len, const int *disabled,
   if (compact)
     return;
   int len = 0, linecols = 0, eol = -1;
-  for (int i = 0; i < BSS_SS_COLS; i++)
+  for (int i = 0; i < SSC_COUNT; i++)
     {
       int last, col, pad, spacing, rem;
       if (!width[i])
@@ -1439,7 +902,7 @@ bss_calc_widths (int *width, const int *max_len, const int *disabled,
       linecols++;
       len += width[i];
       last = 1;
-      for (int j = i + 1; j < BSS_SS_COLS; j++)
+      for (int j = i + 1; j < SSC_COUNT; j++)
         if (width[j])
           { last = 0; break; }
       if (!last && len < screen)
@@ -1477,249 +940,668 @@ newline:
     }
 }
 
-static int
-bss_print_tokens (const int *width, const int *disabled, const char *const *toks)
+/* Print the help and end: on standard error after a mistake. */
+static void
+ss_usage (int status)
 {
-  int started = 0;
-  for (int i = 0; i < BSS_SS_COLS; i++)
-    {
-      if (disabled[i])
-        continue;
-      if (bss_print_field (&bss_cols[i], width[i], toks[i], &started) < 0)
-        return -1;
-    }
-  if (started && printf ("\n") < 0)
-    return -1;
-  return 0;
+  fflush (stdout);
+  if (status)
+    dup2 (STDERR_FILENO, STDOUT_FILENO);
+  if (!bos_gnu_help ("ss"))
+    builtin_help ();
+  fflush (stdout);
+  _exit (status);
 }
 
-static int
-bss_render_ss (struct bss_render_ctx *c)
+struct ss_rows { char *(*v)[SSC_COUNT]; size_t n, cap; };
+
+struct ss_screen
 {
-  int disabled[BSS_SS_COLS], max_len[BSS_SS_COLS], width[BSS_SS_COLS];
-  int screen, compact;
-  if (c->no_header && c->ready.n == 0)
-    return 0;
-  for (int i = 0; i < BSS_SS_COLS; i++)
-    {
-      disabled[i] = (i == 0 && c->hide_netid) || (i == BSS_SS_COLS - 1 && !c->show_pid);
-      max_len[i] = 0;
-    }
-  if (!c->no_header)
-    for (int i = 0; i < BSS_SS_COLS; i++)
-      if (!disabled[i] && (int) strlen (bss_cols[i].header) > max_len[i])
-        max_len[i] = (int) strlen (bss_cols[i].header);
-  for (size_t r = 0; r < c->ready.n; r++)
-    for (int i = 0; i < BSS_SS_COLS; i++)
+  int disabled[SSC_COUNT];
+  int heading;                          /* still to be printed */
+  int longest[SSC_COUNT];               /* also of the rows before */
+};
+
+/* Print the rows in columns that are as wide as their longest text needs. */
+static void
+ss_print (struct ss_rows *r, struct ss_screen *to)
+{
+  static char *heading[SSC_COUNT];
+  int width[SSC_COUNT];
+  int screen = bss_screen_width (), compact = screen < 0;
+  for (int c = 0; c < SSC_COUNT; c++)
+    heading[c] = (char *) bss_cols[c].header;
+  for (size_t i = to->heading ? 0 : 1; i <= r->n; i++)
+    for (int c = 0; c < SSC_COUNT; c++)
       {
-        const char *tok = c->ready.v[r].cell[i];
-        int n = tok ? (int) strlen (tok) : 0;
-        if (!disabled[i] && n > max_len[i])
-          max_len[i] = n;
+        const char *text = i ? r->v[i - 1][c] : heading[c];
+        /* What stands last of all need not leave room for anything. */
+        int n = c == SSC_EXTRA && i == r->n ? 0 : strlen (text);
+        if (!to->disabled[c] && n > to->longest[c])
+          to->longest[c] = n;
       }
-  screen = bss_screen_width ();
-  compact = screen < 0;
-  if (compact)
-    screen = INT_MAX;
-  bss_calc_widths (width, max_len, disabled, screen, compact);
-  if (!c->no_header)
+  bss_calc_widths (width, to->longest, to->disabled, compact ? INT_MAX : screen, compact);
+  for (size_t i = to->heading ? 0 : 1; i <= r->n; i++)
     {
-      const char *toks[BSS_SS_COLS];
-      for (int i = 0; i < BSS_SS_COLS; i++)
-        toks[i] = bss_cols[i].header;
-      if (bss_print_tokens (width, disabled, toks) < 0)
-        return -1;
+      int started = 0;
+      for (int c = 0; c < SSC_COUNT; c++)
+        {
+          char *text = i ? r->v[i - 1][c] : heading[c];
+          if (to->disabled[c])
+            continue;
+          int pad = width[c] - (int) strlen (text);
+          if (started++)
+            {
+              fputs (bss_cols[c].ldelim, stdout);
+              pad -= strlen (bss_cols[c].ldelim);
+            }
+          if (bss_cols[c].align_right && pad > 0)
+            printf ("%*s", pad, "");
+          fputs (text, stdout);
+          if (!bss_cols[c].align_right && pad > 0)
+            printf ("%*s", pad, "");
+        }
+      putchar ('\n');
     }
-  for (size_t r = 0; r < c->ready.n; r++)
-    {
-      const char *toks[BSS_SS_COLS];
-      for (int i = 0; i < BSS_SS_COLS; i++)
-        toks[i] = c->ready.v[r].cell[i] ? c->ready.v[r].cell[i] : "";
-      if (bss_print_tokens (width, disabled, toks) < 0)
-        return -1;
-    }
-  return 0;
+  to->heading = 0;
+  for (size_t i = 0; i < r->n; i++)
+    for (int c = 0; c < SSC_COUNT; c++)
+      free (r->v[i][c]);
+  r->n = 0;
 }
 
-int
-bss_run (struct bss_opts *o)
+static void
+ss_add_row (struct ss_rows *r, const struct ss_view *v, const struct ss_record *s, int inner)
 {
-  struct bss_pidmap pm;
-  bss_pidmap_init (&pm);
-  if (o->show_pid) bss_pidmap_load (&pm);
-  struct bss_render_ctx ctx = {
-    .netid = "?", .show_pid = o->show_pid,
-    .legacy_columns = o->legacy_columns, .pidmap = &pm, .rows = 0,
-    .out = stdout
-  };
-  int rc = 0;
-  ctx.no_header = o->no_header;
-  ctx.nl_names = o->nl_names;
-  ctx.hide_netid = bss_db_count (o) == 1;
-  if (o->legacy_columns)
+  if (r->n == r->cap)
     {
-      if (o->show_tcp || o->show_udp)
-        printf ("Active Internet connections (%s)\n", o->listen_only ? "only servers" :
-                o->all_states ? "servers and established" : "w/o servers");
-      /* Unix-only netstat keeps its historical header omission. */
-      if (!o->no_header && (o->show_tcp || o->show_udp))
-        bss_print_header (&ctx);
-      if (o->show_tcp)
-        {
-          if (bss_table (AF_INET, IPPROTO_TCP, "tcp", "/proc/net/tcp", &ctx, o) < 0) rc = -1;
-          if (bss_table (AF_INET6, IPPROTO_TCP, "tcp6", "/proc/net/tcp6", &ctx, o) < 0) rc = -1;
-        }
-      if (o->show_udp)
-        {
-          if (bss_table (AF_INET, IPPROTO_UDP, "udp", "/proc/net/udp", &ctx, o) < 0) rc = -1;
-          if (bss_table (AF_INET6, IPPROTO_UDP, "udp6", "/proc/net/udp6", &ctx, o) < 0) rc = -1;
-        }
-      if (o->show_unix && bss_table (AF_UNIX, 0, "u_str", NULL, &ctx, o) < 0) rc = -1;
+      r->cap = r->cap ? r->cap * 2 : 64;
+      r->v = xrealloc (r->v, r->cap * sizeof *r->v);
     }
-  else
-    {
-      /* iproute2 shows netlink, then unix, udp, tcp among the tables
-       * this subset implements. */
-      if (o->show_netlink && bss_ss_table (AF_NETLINK, 0, "nl", "/proc/net/netlink", &ctx, o) < 0)
-        rc = -1;
-      if (o->show_unix && bss_ss_table (AF_UNIX, 0, "u_str", NULL, &ctx, o) < 0)
-        rc = -1;
-      if (o->show_udp)
-        {
-          if (bss_ss_table (AF_INET, IPPROTO_UDP, "udp", "/proc/net/udp", &ctx, o) < 0) rc = -1;
-          if (bss_ss_table (AF_INET6, IPPROTO_UDP, "udp6", "/proc/net/udp6", &ctx, o) < 0) rc = -1;
-        }
-      if (o->show_tcp)
-        {
-          if (bss_ss_table (AF_INET, IPPROTO_TCP, "tcp", "/proc/net/tcp", &ctx, o) < 0) rc = -1;
-          if (bss_ss_table (AF_INET6, IPPROTO_TCP, "tcp6", "/proc/net/tcp6", &ctx, o) < 0) rc = -1;
-        }
-      if (bss_render_ss (&ctx) != 0)
-        rc = -1;
-    }
-  bss_ss_rows_free (&ctx.ready);
-  bss_ss_rows_free (&ctx.pending);
-  bss_pidmap_free (&pm);
-  return rc;
+  ss_cells (r->v[r->n++], v, s, inner);
 }
 
-/* ----------------------------------------------------------------- */
-/* builtin                                                              */
-/* ----------------------------------------------------------------- */
+/* Show the counters of /proc/net/sockstat and sockstat6. */
+static void
+ss_summary (void)
+{
+  static const char *const names[] = { "RAW", "UDP", "TCP", "FRAG" };
+  int used = 0, orphans = 0, waiting = 0, allocated = 0, established = 0, in_use[4][2] = { { 0 } };
+  for (int six = 0; six < 2; six++)
+    {
+      const char *path = six ? "/proc/net/sockstat6" : "/proc/net/sockstat";
+      FILE *fp = fopen (path, "r");
+      char line[256];
+      if (!fp && !six)
+        {
+          fprintf (stderr, "ss: %s: %s\n", path, strerror (errno));
+          _exit (1);
+        }
+      while (fp && fgets (line, sizeof line, fp))
+        {
+          char name[16];
+          int n;
+          sscanf (line, "sockets: used %d", &used);
+          sscanf (line, "TCP: inuse %*d orphan %d tw %d alloc %d", &orphans, &waiting, &allocated);
+          if (sscanf (line, "%15[A-Z] : inuse %d", name, &n) != 2
+              && sscanf (line, "%15[A-Z]6: inuse %d", name, &n) != 2)
+            continue;
+          for (int i = 0; i < 4; i++)
+            if (strcmp (name, names[i]) == 0)
+              in_use[i][six] = n;
+        }
+      if (fp)
+        fclose (fp);
+    }
+  /* CurrEstab of the two lines that begin with "Tcp:": names, then numbers. */
+  FILE *fp = fopen ("/proc/net/snmp", "r");
+  char head[1024], values[1024];
+  while (fp && fgets (head, sizeof head, fp) && fgets (values, sizeof values, fp))
+    {
+      char *a, *b, *h = strtok_r (head, " \n", &a), *w = strtok_r (values, " \n", &b);
+      if (!h || strcmp (h, "Tcp:") != 0)
+        continue;
+      while ((h = strtok_r (NULL, " \n", &a)) && (w = strtok_r (NULL, " \n", &b)))
+        if (strcmp (h, "CurrEstab") == 0)
+          established = atoi (w);
+    }
+  if (fp)
+    fclose (fp);
+  printf ("Total: %d\n", used);
+  printf ("TCP:   %d (estab %d, closed %d, orphaned %d, timewait %d)\n\n", allocated + waiting,
+          established, allocated + waiting - in_use[2][0] - in_use[2][1], orphans, waiting);
+  printf ("Transport Total     IP        IPv6\n");
+  int all[2] = { 0 };
+  for (int i = 0; i < 4; i++)
+    {
+      if (i == 3)
+        printf ("INET\t  %-9d %-9d %-9d\n", all[0] + all[1], all[0], all[1]);
+      printf ("%s\t  %-9d %-9d %-9d\n", names[i], in_use[i][0] + in_use[i][1], in_use[i][0],
+              in_use[i][1]);
+      all[0] += in_use[i][0];
+      all[1] += in_use[i][1];
+    }
+  putchar ('\n');
+}
+
+/* Go to a network namespace of `ip netns'. */
+static void
+ss_enter_net (const char *name)
+{
+  char path[PATH_MAX];
+  snprintf (path, sizeof path, strchr (name, '/') ? "%s" : "/var/run/netns/%s", name);
+  int fd = *name ? open (path, O_RDONLY | O_CLOEXEC) : -1;
+  if (fd < 0)
+    {
+      if (!*name)
+        errno = ENOENT;
+      fprintf (stderr, "Cannot open network namespace \"%s\": %s\n", name, strerror (errno));
+      _exit (1);
+    }
+  if (setns (fd, CLONE_NEWNET) < 0)
+    {
+      fprintf (stderr, "setting the network namespace \"%s\" failed: %s\n", name, strerror (errno));
+      _exit (1);
+    }
+  close (fd);
+}
+
+/* What the options ask for. A family adds all its tables when no option names
+   one of them. */
+struct ss_choice
+{
+  unsigned tables, states, usual;       /* usual: the states when none are named */
+  unsigned families;                    /* bits of SSC_FAMILY */
+  int prefer;                           /* for addresses of the filter: the last family */
+  int inet;                             /* AF_INET or AF_INET6 */
+  int queried;
+};
+
+static const struct { const char *name; int family; unsigned tables, usual; } ss_families[] = {
+  { "inet", AF_INET, SSB_INET, SSS_CONNECTED }, { "inet6", AF_INET6, SSB_INET, SSS_CONNECTED },
+  { "link", AF_PACKET, SSB_PACKET, 1 << SSS_CLOSE }, { "unix", AF_UNIX, SSB_UNIX, SSS_CONNECTED },
+  { "netlink", AF_NETLINK, SSB (NETLINK), 1 << SSS_CLOSE },
+  { "vsock", AF_VSOCK, SSB_VSOCK, SSS_CONNECTED },
+  { "tipc", 30, SSB (TIPC), 1 << SSS_ESTABLISHED | 1 << SSS_CLOSE | 1 << SSS_LISTEN },
+  { "xdp", AF_XDP, SSB (XDP), 1 << SSS_CLOSE } };
+#define SS_FAMILIES ((int) (sizeof ss_families / sizeof *ss_families))
+
+static void
+ss_choose_family (struct ss_choice *c, const char *name)
+{
+  for (int i = 0; i < SS_FAMILIES; i++)
+    if (strcmp (ss_families[i].name, name) == 0)
+      {
+        c->families |= 1u << i;
+        c->prefer = ss_families[i].family;
+        if (i < 2)
+          c->inet = c->prefer;
+        return;
+      }
+  if (strcmp (name, "help") == 0)
+    ss_usage (0);
+  fprintf (stderr, "ss: \"%s\" is invalid family\n", name);
+  ss_usage (255);
+}
+
+static void
+ss_choose_table (struct ss_choice *c, unsigned table)
+{
+  c->tables |= table;
+  c->usual |= table & (SSB (UDP) | SSB (RAW)) ? 1 << SSS_ESTABLISHED : SSS_CONNECTED;
+}
+
+/* -A tcp,udp,!raw */
+static void
+ss_choose_query (struct ss_choice *c, const char *query)
+{
+  static const struct { const char *name; unsigned tables; } names[] = {
+    { "all", SSB_ALL & ~SSB (TIPC) }, { "inet", SSB_INET }, { "udp", SSB (UDP) },
+    { "tcp", SSB (TCP) }, { "raw", SSB (RAW) }, { "dccp", SSB (DCCP) }, { "sctp", SSB (SCTP) },
+    { "mptcp", SSB (MPTCP) }, { "unix", SSB_UNIX }, { "unix_stream", SSB (UNIX_STREAM) },
+    { "u_str", SSB (UNIX_STREAM) }, { "unix_dgram", SSB (UNIX_DGRAM) },
+    { "u_dgr", SSB (UNIX_DGRAM) }, { "unix_seqpacket", SSB (UNIX_SEQPACKET) },
+    { "u_seq", SSB (UNIX_SEQPACKET) }, { "packet", SSB_PACKET },
+    { "packet_raw", SSB (PACKET_RAW) }, { "p_raw", SSB (PACKET_RAW) },
+    { "packet_dgram", SSB (PACKET_DGRAM) }, { "p_dgr", SSB (PACKET_DGRAM) },
+    { "netlink", SSB (NETLINK) }, { "vsock", SSB_VSOCK },
+    { "vsock_stream", SSB (VSOCK_STREAM) }, { "v_str", SSB (VSOCK_STREAM) },
+    { "vsock_dgram", SSB (VSOCK_DGRAM) }, { "v_dgr", SSB (VSOCK_DGRAM) },
+    { "tipc", SSB (TIPC) }, { "xdp", SSB (XDP) } };
+  if (!c->queried++)
+    c->tables = 0;
+  if (!c->states)
+    c->states = SSS_CONNECTED;
+  for (char *copy = savestring (query), *word; (word = strsep (&copy, ",")); )
+    {
+      const char *name = word + (*word == '!');
+      unsigned tables = 0;
+      for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+        if (strcmp (names[i].name, name) == 0)
+          tables = names[i].tables;
+      if (!tables)
+        {
+          fprintf (stderr, "ss: \"%s\" is illegal socket table id\n", word);
+          ss_usage (255);
+        }
+      c->tables = *word == '!' ? c->tables & ~tables : c->tables | tables;
+    }
+}
+
+/* Watch sockets as they are closed, for ever. */
+static void
+ss_events (struct ss_dump *d, const struct ss_view *v, const struct ss_filter *filter,
+           struct ss_screen *screen)
+{
+  static const struct { int group, table, family; } groups[] = {
+    { SKNLGRP_INET_TCP_DESTROY, SST_TCP, AF_INET }, { SKNLGRP_INET_UDP_DESTROY, SST_UDP, AF_INET },
+    { SKNLGRP_INET6_TCP_DESTROY, SST_TCP, AF_INET6 },
+    { SKNLGRP_INET6_UDP_DESTROY, SST_UDP, AF_INET6 } };
+  int fd = bss_open_diag ();
+  for (int i = 0; fd >= 0 && i < 4; i++)
+    if (d->tables >> groups[i].table & 1 && (!d->family || d->family == groups[i].family)
+        && setsockopt (fd, SOL_NETLINK, NETLINK_ADD_MEMBERSHIP, &groups[i].group, sizeof (int)) < 0)
+      {
+        close (fd);
+        fd = -1;
+      }
+  if (fd < 0)
+    {
+      fprintf (stderr, "ss: cannot watch sockets: %s\n", strerror (errno));
+      _exit (1);
+    }
+  static char buffer[BSS_BUFSZ] __attribute__ ((aligned (8)));
+  struct ss_rows rows = { 0 };
+  while (!ferror (stdout))
+    {
+      ssize_t n = recv (fd, buffer, sizeof buffer, 0);
+      if (n < 0 && errno != EINTR && errno != ENOBUFS)
+        _exit (1);
+      for (struct nlmsghdr *h = (struct nlmsghdr *) buffer; n >= (ssize_t) sizeof *h && NLMSG_OK (h, n);
+           h = NLMSG_NEXT (h, n))
+        {
+          struct ss_reading r = { d, &d->found, SST_TCP, 0 };
+          int protocol = IPPROTO_TCP;
+          if (h->nlmsg_type != SOCK_DIAG_BY_FAMILY || ss_got_inet (h, &r) < 0)
+            continue;
+          struct ss_record *s = &d->found.v[d->found.n - 1];
+          if (s->attr[INET_DIAG_PROTOCOL].len > 0)
+            protocol = s->attr[INET_DIAG_PROTOCOL].data[0];
+          s->table = protocol == IPPROTO_UDP ? SST_UDP : SST_TCP;
+          if (ss_passes (filter, d, s))
+            {
+              ss_add_row (&rows, v, s, 0);
+              ss_print (&rows, screen);
+              fflush (stdout);
+            }
+          free (s->message);
+          d->found.n = 0;
+        }
+    }
+  _exit (1);
+}
+
+/* Write what the kernel says of the TCP sockets to a file, as it came. */
+static void
+ss_dump_file (struct ss_dump *d, const char *path)
+{
+  int fd = strcmp (path, "-") == 0 ? STDOUT_FILENO
+    : open (path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  if (fd < 0)
+    {
+      fprintf (stderr, "ss: %s: %s\n", path, strerror (errno));
+      _exit (255);
+    }
+  d->tables = SSB (TCP);
+  ss_read_tables (d);
+  FILE *to = fdopen (fd, "w");
+  if (!to)
+    _exit (1);
+  size_t at = 0;
+  for (int six = 0; six < 2; six++)
+    {
+      /* The kernel ends each family with a message of its own. */
+      struct { struct nlmsghdr h; int error; } end = {
+        { sizeof end, NLMSG_DONE, NLM_F_MULTI, bss_seq (), getpid () }, 0 };
+      for (; at < d->found.n && d->found.v[at].family == (six ? AF_INET6 : AF_INET); at++)
+        if (d->found.v[at].message)
+          fwrite (d->found.v[at].message, 1, d->found.v[at].message_len, to);
+      if (!d->family || d->family == (six ? AF_INET6 : AF_INET))
+        fwrite (&end, 1, sizeof end, to);
+    }
+  if (fflush (to) != 0 || ferror (to))
+    {
+      fprintf (stderr, "ss: %s: %s\n", path, strerror (errno));
+      _exit (1);
+    }
+  _exit (d->failed);
+}
+
+static void
+ss_add_word (struct ss_parse *p, char *word)
+{
+  p->word = xrealloc (p->word, (p->n + 1) * sizeof *p->word);
+  p->word[p->n++] = word;
+}
+
+/* The words of a filter file are put before those of the command line. */
+static void
+ss_filter_file (struct ss_parse *p, const char *path)
+{
+  FILE *fp = strcmp (path, "-") == 0 ? stdin : fopen (path, "r");
+  if (!fp)
+    {
+      fprintf (stderr, "fopen filter file: %s\n", strerror (errno));
+      _exit (255);
+    }
+  char *text = NULL;
+  size_t size = 0;
+  if (getdelim (&text, &size, 0, fp) < 0 && ferror (fp))
+    {
+      fprintf (stderr, "ss: %s: %s\n", path, strerror (errno));
+      _exit (255);
+    }
+  for (char *word; text && (word = strsep (&text, " \t\r\n")); )
+    if (*word)
+      ss_add_word (p, word);
+}
+
+enum { SSX_VSOCK = BOS_OPT_FIRST, SSX_XDP, SSX_TIPC, SSX_TIPCINFO, SSX_TOS, SSX_CGROUP,
+       SSX_SOCKOPT, SSX_MAPS, SSX_MAP };
+
+static const struct bos_longopt ss_longopts[] = {
+  { "numeric", BOS_NO_ARG, 'n' }, { "resolve", BOS_NO_ARG, 'r' }, { "options", BOS_NO_ARG, 'o' },
+  { "extended", BOS_NO_ARG, 'e' }, { "memory", BOS_NO_ARG, 'm' }, { "info", BOS_NO_ARG, 'i' },
+  { "processes", BOS_NO_ARG, 'p' }, { "threads", BOS_NO_ARG, 'T' }, { "bpf", BOS_NO_ARG, 'b' },
+  { "events", BOS_NO_ARG, 'E' }, { "dccp", BOS_NO_ARG, 'd' }, { "tcp", BOS_NO_ARG, 't' },
+  { "sctp", BOS_NO_ARG, 'S' }, { "udp", BOS_NO_ARG, 'u' }, { "raw", BOS_NO_ARG, 'w' },
+  { "unix", BOS_NO_ARG, 'x' }, { "tipc", BOS_NO_ARG, SSX_TIPC },
+  { "vsock", BOS_NO_ARG, SSX_VSOCK }, { "all", BOS_NO_ARG, 'a' },
+  { "listening", BOS_NO_ARG, 'l' }, { "bound-inactive", BOS_NO_ARG, 'B' },
+  { "ipv4", BOS_NO_ARG, '4' }, { "ipv6", BOS_NO_ARG, '6' }, { "packet", BOS_NO_ARG, '0' },
+  { "family", BOS_REQ_ARG, 'f' }, { "socket", BOS_REQ_ARG, 'A' }, { "query", BOS_REQ_ARG, 'A' },
+  { "summary", BOS_NO_ARG, 's' }, { "diag", BOS_REQ_ARG, 'D' }, { "filter", BOS_REQ_ARG, 'F' },
+  { "version", BOS_NO_ARG, 'V' }, { "help", BOS_NO_ARG, 'h' }, { "context", BOS_NO_ARG, 'Z' },
+  { "contexts", BOS_NO_ARG, 'z' }, { "net", BOS_REQ_ARG, 'N' },
+  { "tipcinfo", BOS_NO_ARG, SSX_TIPCINFO }, { "tos", BOS_NO_ARG, SSX_TOS },
+  { "cgroup", BOS_NO_ARG, SSX_CGROUP }, { "kill", BOS_NO_ARG, 'K' },
+  { "no-header", BOS_NO_ARG, 'H' }, { "xdp", BOS_NO_ARG, SSX_XDP }, { "mptcp", BOS_NO_ARG, 'M' },
+  { "oneline", BOS_NO_ARG, 'O' }, { "inet-sockopt", BOS_NO_ARG, SSX_SOCKOPT },
+  { "no-queues", BOS_NO_ARG, 'Q' }, { "bpf-maps", BOS_NO_ARG, SSX_MAPS },
+  { "bpf-map-id", BOS_REQ_ARG, SSX_MAP }, { NULL, 0, 0 } };
+
+static WORD_LIST *ss_words;
+
+/* Read "state X" and "exclude X" at the start of the filter. */
+static void
+ss_state_words (struct ss_parse *p, struct ss_choice *c)
+{
+  int any = 0;
+  unsigned set = 0;
+  while (p->n - p->at > 0)
+    {
+      int state = strcmp (p->word[p->at], "state") == 0;
+      if (!state && strcmp (p->word[p->at], "exclude") != 0
+          && strcmp (p->word[p->at], "excl") != 0)
+        break;
+      if (++p->at == p->n)
+        {
+          fprintf (stderr, "Command line is not complete. Try option \"help\"\n");
+          _exit (255);
+        }
+      unsigned named = ss_state_set (p->word[p->at++]);
+      if (!any++)
+        set = state ? 0 : SSS_ALL;
+      set = state ? set | named : set & ~named;
+    }
+  if (any)
+    c->states = set;
+}
+
+static void
+ss_main (int argc, char **argv)
+{
+  struct ss_choice c = { 0 };
+  struct ss_view v = { 0 };
+  struct ss_dump d = { 0 };
+  struct ss_parse p = { 0 };
+  const char *dump_file = NULL, *filter_file = NULL;
+  int summary = 0, events = 0, destroy = 0, option;
+  bos_getopt g;
+  (void) argc;
+  (void) argv;
+  /* A closed standard output must not become a socket: make writing fail. */
+  if (fcntl (STDOUT_FILENO, F_GETFD) < 0)
+    dup2 (open ("/dev/null", O_RDONLY), STDOUT_FILENO);
+  bos_getopt_init (&g, "ss", "dhalBetuwxnro460spTbEf:mMiA:D:F:vVzZN:KHSOQ", ss_longopts, ss_words);
+  g.no_hint = 1;
+  while ((option = bos_getopt_next (&g)) != -1)
+    switch (option)
+      {
+      case 'n': v.numeric = 1; break;
+      case 'r': v.resolve = 1; break;
+      case 'o': v.options = 1; break;
+      case 'e': v.extended = v.options = 1; break;
+      case 'm': v.memory = 1; break;
+      case 'i': v.info = 1; break;
+      case 'p': v.processes = 1; break;
+      case 'T': v.threads = 1; break;
+      case 'b': v.bpf = v.options = 1; break;
+      case 'E': events = 1; break;
+      case 't': ss_choose_table (&c, SSB (TCP)); break;
+      case 'u': ss_choose_table (&c, SSB (UDP)); break;
+      case 'w': ss_choose_table (&c, SSB (RAW)); break;
+      case 'd': ss_choose_table (&c, SSB (DCCP)); break;
+      case 'S': ss_choose_table (&c, SSB (SCTP)); break;
+      case 'M': ss_choose_table (&c, SSB (MPTCP)); break;
+      case 'x': ss_choose_family (&c, "unix"); break;
+      case '0': ss_choose_family (&c, "link"); break;
+      case '4': ss_choose_family (&c, "inet"); break;
+      case '6': ss_choose_family (&c, "inet6"); break;
+      case SSX_VSOCK: ss_choose_family (&c, "vsock"); break;
+      case SSX_XDP: ss_choose_family (&c, "xdp"); break;
+      case SSX_TIPC: ss_choose_family (&c, "tipc"); break;
+      case 'f': ss_choose_family (&c, g.optarg); break;
+      case 'A': ss_choose_query (&c, g.optarg); break;
+      case 'a': c.states = SSS_ALL; break;
+      case 'l': c.states = 1 << SSS_CLOSE | 1 << SSS_LISTEN; break;
+      case 'B': c.states = 1 << SSS_BOUND; break;
+      case 's': summary = 1; break;
+      case 'D':
+        if (dump_file)
+          {
+            fprintf (stderr, "ss: cannot use two dump files\n");
+            _exit (255);
+          }
+        dump_file = g.optarg;
+        break;
+      case 'F':
+        if (filter_file)
+          {
+            fprintf (stderr, "More than one filter file\n");
+            _exit (255);
+          }
+        filter_file = g.optarg;
+        break;
+      case 'v':
+      case 'V':
+        puts ("ss utility, iproute2-6.15.0");
+        fflush (stdout);
+        _exit (ferror (stdout) != 0);
+      case 'z':
+      case 'Z':
+        /* bash-os has no SELinux. */
+        fprintf (stderr, "ss: SELinux is not enabled.\n");
+        _exit (1);
+      case 'N': ss_enter_net (g.optarg); break;
+      case SSX_TIPCINFO: break;
+      case SSX_TOS: v.tos = 1; break;
+      case SSX_CGROUP: v.cgroup = 1; break;
+      case 'K': destroy = 1; break;
+      case 'H': v.no_header = 1; break;
+      case 'O': v.oneline = 1; break;
+      case 'Q': v.no_queues = 1; break;
+      case SSX_SOCKOPT: v.sockopt = 1; break;
+      case SSX_MAPS: fprintf (stderr, "ss: the storage of BPF maps is not shown\n"); break;
+      case SSX_MAP:
+        if (!all_digits (g.optarg) || !atoi (g.optarg))
+          fprintf (stderr, "ss: invalid BPF map ID %s\n", g.optarg);
+        else
+          fprintf (stderr, "ss: the storage of BPF maps is not shown\n");
+        _exit (255);
+      case 'h': ss_usage (0); break;
+      default: ss_usage (255);
+      }
+  if (summary)
+    {
+      ss_summary ();
+      fflush (stdout);
+      if (!c.tables && !c.families && !g.noperands)
+        _exit (ferror (stdout) != 0);
+    }
+  struct ss_parse words = { .word = g.operands, .n = g.noperands };
+  ss_state_words (&words, &c);
+  if (filter_file)
+    ss_filter_file (&p, filter_file);
+  /* An argument may hold several words of the filter, or none. */
+  for (int i = words.at; i < words.n; i++)
+    for (char *rest = savestring (words.word[i]), *word; (word = strsep (&rest, " \t\n")); )
+      if (*word)
+        ss_add_word (&p, word);
+  for (int i = 0; i < SS_FAMILIES; i++)
+    if (c.families >> i & 1)
+      {
+        if (!(c.tables & ss_families[i].tables))
+          c.tables |= ss_families[i].tables;
+        c.usual |= ss_families[i].usual;
+      }
+  if (!c.tables)
+    {
+      if (c.queried)
+        {
+          fprintf (stderr, "ss: no socket tables to show with such filter.\n");
+          _exit (0);
+        }
+      c.tables = SSB_ALL & ~SSB (TIPC);
+      c.usual = SSS_CONNECTED;
+    }
+  p.prefer = c.prefer;
+  struct ss_filter *filter = ss_parse_filter (&p);
+  d.tables = c.tables;
+  if (p.narrowed)
+    for (int i = 0; i < SS_FAMILIES; i++)
+      if (ss_families[i].family == p.prefer)
+        d.tables &= ss_families[i].tables;
+  d.states = c.states ? c.states : c.usual;
+  d.family = p.narrowed && (p.prefer == AF_INET || p.prefer == AF_INET6) ? p.prefer : c.inet;
+  d.tcp_info = v.info;
+  d.memory = v.memory;
+  d.extended = v.extended;
+  d.tos = v.tos;
+  d.autobound = p.autobound;
+  if (dump_file)
+    ss_dump_file (&d, dump_file);
+  struct ss_screen screen = { .heading = !v.no_header };
+  screen.disabled[SSC_NETID] = !(c.tables & (c.tables - 1));
+  screen.disabled[SSC_STATE] = !(d.states & (d.states - 1));
+  screen.disabled[SSC_PROCESS] = !v.processes;
+  screen.disabled[SSC_RQ] = screen.disabled[SSC_WQ] = v.no_queues;
+  if (v.processes)
+    ss_find_owners (&v);
+  if (events)
+    ss_events (&d, &v, filter, &screen);
+  ss_read_tables (&d);
+  struct ss_rows rows = { 0 };
+  unsigned last = 0;
+  for (size_t i = 0; i < d.found.n; i++)
+    {
+      struct ss_record *s = &d.found.v[i];
+      /* As in Debian, each kind of packet sockets also brings the other. */
+      unsigned with = d.tables & SSB_PACKET ? d.tables | SSB_PACKET : d.tables;
+      if (s->table < SST_COUNT && !(with >> s->table & 1))
+        continue;
+      if (!ss_passes (filter, &d, s) || (destroy && !ss_closed (s)))
+        continue;
+      /* The associations of an SCTP socket follow it, with its inode. */
+      int inet = s->family == AF_INET || s->family == AF_INET6;
+      int inner = inet && s->ino && s->ino == last
+        && (s->table == SST_SCTP || (s->table == SST_RAW && s->number == IPPROTO_SCTP));
+      last = inet ? s->ino : 0;
+      ss_add_row (&rows, &v, s, inner);
+    }
+  ss_print (&rows, &screen);
+  fflush (stdout);
+  _exit (d.failed || ferror (stdout));
+}
 
 int
 ss_builtin (WORD_LIST *list)
 {
-  struct bss_opts o;
-  memset (&o, 0, sizeof o);
-  o.numeric = 1;
-  o.nl_names = 1;
   /* stdout and its error indicator outlive this invocation in Bash. */
   clearerr (stdout);
-
-  int explicit_family = 0;
-  for (WORD_LIST *p = list; p; p = p->next)
-    {
-      const char *w = p->word->word;
-      if (strcmp (w, "-h") == 0 || strcmp (w, "--help") == 0)
-        { builtin_usage (); return EXECUTION_SUCCESS; }
-      if (strcmp (w, "--version") == 0)
-        {
-          int fd = bss_open_diag ();
-          printf ("bashss — ss(8) subset (sock_diag=%s)\n",
-                  fd >= 0 ? "ok" : "proc-fallback");
-          if (fd >= 0) close (fd);
-          return fflush (stdout) == 0 && !ferror (stdout)
-                 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
-        }
-      /* Long spellings of the flags below; -H/--no-header leaves out the
-         column header (x6-020). */
-      static const struct { const char *name; char flag; } longs[] = {
-        { "--no-header", 'H' }, { "--tcp", 't' }, { "--udp", 'u' },
-        { "--unix", 'x' }, { "--listening", 'l' }, { "--all", 'a' },
-        { "--numeric", 'n' }, { "--processes", 'p' }, { NULL, 0 } };
-      char longbuf[3] = "-?";
-      if (w[0] == '-' && w[1] == '-' && w[2])
-        {
-          int k;
-          for (k = 0; longs[k].name; k++)
-            if (strcmp (w, longs[k].name) == 0)
-              break;
-          if (!longs[k].name)
-            {
-              builtin_error ("unrecognized option '%s'", w);
-              builtin_usage ();
-              return EX_USAGE;
-            }
-          longbuf[1] = longs[k].flag;
-          w = longbuf;
-        }
-      if (w[0] != '-' || w[1] == 0)
-        {
-          builtin_error ("unknown argument: %s", w);
-          builtin_usage ();
-          return EX_USAGE;
-        }
-      for (const char *c = w + 1; *c; c++)
-        {
-          switch (*c)
-            {
-            case 't': o.show_tcp = 1; explicit_family = 1; break;
-            case 'u': o.show_udp = 1; explicit_family = 1; break;
-            case 'x': o.show_unix = 1; explicit_family = 1; break;
-            case 'l': o.listen_only = 1; break;
-            case 'a': o.all_states = 1; break;
-            case 'n': o.numeric = 1; o.nl_names = 0; break;
-            case 'p': o.show_pid = 1; break;
-            case 'H': o.no_header = 1; break;
-            default:
-              builtin_error ("unknown flag: -%c", *c);
-              builtin_usage ();
-              return EX_USAGE;
-            }
-        }
-    }
-
-  /* No family flag is TCP, except -l, which also opens the default
-   * tables this subset implements. Netstat never sets show_netlink. */
-  if (!explicit_family && o.listen_only)
-    {
-      o.show_netlink = 1;
-      o.show_unix = 1;
-      o.show_udp = 1;
-      o.show_tcp = 1;
-    }
-  else if (!explicit_family)
-    o.show_tcp = 1;
-  if (!o.listen_only && !o.all_states)
-    o.all_states = 1;
-
-  int rc = bss_run (&o);
-  if (fflush (stdout) == EOF || ferror (stdout))
-    rc = -1;
-  return rc == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
+  ss_words = list;
+  return bos_run_apart (list, ss_main);
 }
 
 char *ss_doc[] = {
-  "ss(8) subset over NETLINK_SOCK_DIAG.",
+  "Show the sockets of the system, or a summary of them.",
   "",
-  "    bashss [-t] [-u] [-x] [-l] [-a] [-n] [-p] [-H]",
-  "    bashss -h | --help",
-  "    bashss --version",
+  "Without options: open sockets of every kind that have a peer.",
   "",
-  "Flags:",
-  "    -t    TCP sockets (default if no family flag given)",
-  "    -u    UDP sockets",
-  "    -x    UNIX-domain sockets",
-  "    -l    listening and closed sockets; no family also lists netlink, unix, udp, tcp",
-  "    -a    all states (default when -l not given)",
-  "    -n    numeric netlink port ids; inet ports stay numeric",
-  "    -p    annotate rows with the holding process",
-  "    -H    leave out the column header (--no-header)",
+  "  -t, --tcp                 TCP;  -u, --udp;  -w, --raw;  -d, --dccp;",
+  "                            -S, --sctp;  -M, --mptcp",
+  "  -x, --unix                sockets of the file system;  -0, --packet;",
+  "                            --vsock;  --xdp;  --tipc",
+  "  -4, --ipv4                only IPv4;  -6, --ipv6 only IPv6",
+  "  -f, --family=FAMILY       inet, inet6, link, unix, netlink, vsock, tipc, xdp",
+  "                            or help",
+  "  -A, --query=QUERY, --socket=QUERY",
+  "                            tables by name: all, inet, tcp, mptcp, udp, raw,",
+  "                            dccp, sctp, unix, unix_stream, unix_dgram,",
+  "                            unix_seqpacket, packet, packet_raw, packet_dgram,",
+  "                            netlink, vsock_stream, vsock_dgram, xdp, tipc;",
+  "                            with commas between, and ! before one to leave out",
+  "  -a, --all                 in every state",
+  "  -l, --listening           only those that wait for peers",
+  "  -B, --bound-inactive      TCP sockets with a port and nothing more",
   "",
-  "Falls back to /proc/net/{tcp,tcp6,udp,udp6,unix,netlink} when sock_diag",
-  "is unavailable. Deferred to v2: -i (info), -e (extended), bytecode",
-  "filters, JSON output (-j), service-name resolution.",
+  "  -n, --numeric             ports and protocols as numbers",
+  "  -r, --resolve             hosts by name",
+  "  -p, --processes           who holds the socket;  -T, --threads each thread",
+  "  -o, --options             timers",
+  "  -e, --extended            owner, inode, cookie, cgroup and timers",
+  "  -m, --memory              memory in use",
+  "  -i, --info                what TCP, SCTP and MPTCP know of the connection",
+  "      --tos                 type of service, traffic class and priority",
+  "      --cgroup              the control group",
+  "      --inet-sockopt        options that are set on the socket",
+  "  -b, --bpf                 the filter program of packet sockets",
+  "  -s, --summary             only count the sockets",
+  "  -H, --no-header           no line with the names of the columns",
+  "  -Q, --no-queues           no columns for the queues",
+  "  -O, --oneline             all of a socket on one line",
+  "",
+  "  -E, --events              go on and show TCP and UDP sockets as they end",
+  "  -K, --kill                close the sockets that are shown",
+  "  -N, --net=NAME            look into this network namespace",
+  "  -D, --diag=FILE           write the kernel's answer on TCP to FILE",
+  "  -F, --filter=FILE         read the filter from FILE, or - for the input",
+  "      --tipcinfo, --bpf-maps, --bpf-map-id=ID, -Z, --context, -z, --contexts",
+  "                            taken, but there is nothing to show for them",
+  "  -h, --help                show this;  -V, --version the version",
+  "",
+  "FILTER is [ state SET | exclude SET ]... [ EXPRESSION ].",
+  "SET is all, connected, synchronized, bucket, big, or one state: established,",
+  "syn-sent, syn-recv, fin-wait-1, fin-wait-2, time-wait, closed, close-wait,",
+  "last-ack, listening, closing, bound-inactive.",
+  "EXPRESSION joins these with and, or, not and ( ), each word on its own:",
+  "  src HOST[:PORT]   dst HOST[:PORT]    HOST may be a prefix as 10.0.0.0/8",
+  "  sport = :PORT     dport >= :PORT     also != < > <= and eq ne lt gt le ge",
+  "  dev = NAME        fwmark = N[/MASK]  cgroup = PATH        autobound",
+  "HOST may begin with unix:, link:, netlink:, vsock:, inet: or inet6:.",
+  "",
+  "When the kernel does not answer on its socket interface, the tables of",
+  "/proc/net are read, which know less.",
   (char *) NULL
 };
 
@@ -1728,6 +1610,6 @@ struct builtin bashss_struct = {
   ss_builtin,
   BUILTIN_ENABLED,
   ss_doc,
-  "bashss [-t|-u|-x] [-l|-a] [-n] [-p]",
+  "bashss [options] [filter]",
   0
 };

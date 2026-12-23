@@ -38,7 +38,10 @@ def bracket_endpoint(ep):
     return f'[{addr}]:{port}'
 
 def split_ep(ep, unix=False):
-    if unix or ':' not in ep:
+    if unix:
+        name, number = ep if isinstance(ep, tuple) else (ep, 0)
+        return name + ' ', str(number)
+    if ':' not in ep:
         return ep, ''
     addr, port = ep.rsplit(':', 1)
     return addr + ':', port
@@ -98,7 +101,7 @@ def ss_text(rows, hide_netid=False, show_proc=False, header=True):
         lines.append(''.join(parts))
     return '\n'.join(lines) + '\n'
 
-def rows_from_netstat(text):
+def rows_from_netstat(text, both=False):
     rows = []
     for line in text.splitlines():
         if not line.strip() or line.startswith('Proto ') or line.startswith('Active '):
@@ -106,26 +109,43 @@ def rows_from_netstat(text):
         p = line.split(maxsplit=6)
         if p[0].endswith('6'):
             p[3:5] = [bracket_endpoint(ep) for ep in p[3:5]]
+            p[0] = p[0][:-1]
+            # A netlink reply without the v6only mark: the socket takes IPv4 too.
+            if both and p[4] == '[::]:*':
+                p[4] = '*:*'
         state = 'ESTAB' if p[5] == 'ESTABLISHED' else p[5]
         owner = (' ' + p[6]) if len(p) > 6 else ''
         rows.append(make_cells(p[0], int(p[1]), int(p[2]), p[3], p[4], state, owner))
     return rows
 
-def expected_ss(proto='tcp', listen=False, large=0, hide_netid=True):
-    # ss prints the listen backlog. netstat's oracle defaults that queue to 0.
-    return ss_text(rows_from_netstat(f.expected_inet(proto, listen, large, backlog=5)), hide_netid=hide_netid)
+LISTENER = make_cells('u_str', 0, 0, ('/fixture/listener', 301), '*', 'LISTEN')
+CONNECTED = make_cells('u_str', 0, 0, ('/fixture/connected', 302), '*', 'ESTAB')
 
-def listen_rows(extra=()):
+def expected_ss(proto='tcp', listen=False, large=0, hide_netid=True, both=True):
+    # ss prints the listen backlog. netstat's oracle defaults that queue to 0.
+    return ss_text(rows_from_netstat(f.expected_inet(proto, listen, large, backlog=5), both), hide_netid=hide_netid)
+
+def listen_rows(extra=(), both=True):
     rows = list(extra)
-    rows.append(make_cells('u_str', 0, 0, '/fixture/listener', '*', 'LISTEN'))
-    rows.extend(rows_from_netstat(f.expected_inet('udp', True)))
-    rows.extend(rows_from_netstat(f.expected_inet('tcp', True, backlog=5)))
+    rows.append(LISTENER)
+    rows.extend(rows_from_netstat(f.expected_inet('udp', True), both))
+    rows.extend(rows_from_netstat(f.expected_inet('tcp', True, backlog=5), both))
     return rows
 
 def unixmsg(state, path, inode=301, recv=0, send=0):
     original = f.unix(state, path, inode)
     body = original[16:struct.unpack_from('=I',original)[0]]
     return f.msg(body + struct.pack('=HHII',12,4,recv,send))
+
+def quiet_tables(base):
+    """Every other table answers, and is empty."""
+    for family in (2, 10):
+        for proto in (6, 17, 33, 132, 255, 262):
+            path = base/f'diag/{family}-{proto}.bin'
+            if not path.exists():
+                path.write_bytes(f.msg(kind=3))
+    for family in (16, 17, 30, 40, 44):
+        (base/f'diag/{family}-0.bin').write_bytes(f.msg(kind=3))
 
 class Suite(f.Suite):
     def check(self, script, env, output=None, code=0):
@@ -135,23 +155,28 @@ class Suite(f.Suite):
 
     def fixed(self, tmp):
         base = f.fixtures(Path(tmp)/'fixed')
+        quiet_tables(base)
         for transport in ('diag', 'proc'):
             env = f.environment(self.shim, base, transport)
             if transport == 'diag': env['SOL_SS_NO_PROC']='1'
+            both = transport == 'diag'
+            # Without -a and -l only connected sockets are told.
+            joined = [x for proto in ('udp','tcp') for x in rows_from_netstat(f.expected_inet(proto)) if x[1] == 'ESTAB']
             for options, answer in [
-                ('',expected_ss()),('-tna',expected_ss()),('-tnl',expected_ss(listen=True)),
+                ('',ss_text([CONNECTED]+joined)),('-t',ss_text([x for x in joined if x[0] == 'tcp'], hide_netid=True)),
+                ('-tna',expected_ss(both=both)),('-tnl',expected_ss(listen=True,both=both)),
                 ('-una',expected_ss('udp')),('-unl',expected_ss('udp',True)),
-                ('-xnl',ss_text([make_cells('u_str',0,0,'/fixture/listener','*','LISTEN')], hide_netid=False)),
-                ('-xna',ss_text([make_cells('u_str',0,0,'/fixture/listener','*','LISTEN'),make_cells('u_str',0,0,'/fixture/connected','*','ESTAB')], hide_netid=False)),
-                ('-tuna',ss_text(rows_from_netstat(f.expected_inet('udp'))+rows_from_netstat(f.expected_inet(backlog=5)), hide_netid=False)),
-                ('-tlan',expected_ss(listen=True)),
+                ('-xnl',ss_text([LISTENER], hide_netid=False)),
+                ('-xna',ss_text([LISTENER,CONNECTED], hide_netid=False)),
+                ('-tuna',ss_text(rows_from_netstat(f.expected_inet('udp'),both)+rows_from_netstat(f.expected_inet(backlog=5),both), hide_netid=False)),
+                ('-tlan',expected_ss(both=both)),
             ]:
                 self.case(f'{transport} selectors {options}',lambda options=options,answer=answer,env=env:self.check('ss '+options,env,answer))
-            self.case(f'{transport} repeated options reset',lambda env=env:self.check('ss -tnl; ss -una',env,expected_ss(listen=True)+expected_ss('udp')))
+            self.case(f'{transport} repeated options reset',lambda env=env,both=both:self.check('ss -tnl; ss -una',env,expected_ss(listen=True,both=both)+expected_ss('udp')))
             self.case(f'{transport} write failure and recovery',lambda env=env:self.check(
                 'ss -tnl >/dev/full; a=$?; ss -tnl >/dev/null; b=$?; ss --version >/dev/full; c=$?; ss -tnl >/dev/null; d=$?; printf "%s %s %s %s\\n" "$a" "$b" "$c" "$d"',env,'1 0 1 0\n'))
             self.case(f'{transport} closed output',lambda env=env:self.check('ss -tnl >&-; a=$?; ss -tnl >/dev/null; printf "%s %s\\n" "$a" "$?"',env,'1 0\n'))
-            self.case(f'{transport} exact recovery output',lambda env=env:self.check('ss -tnl >/dev/full; a=$?; ss -tna; printf "<status>%s\\n" "$a"',env,expected_ss()+'<status>1\n'))
+            self.case(f'{transport} exact recovery output',lambda env=env,both=both:self.check('ss -tnl >/dev/full; a=$?; ss -tna; printf "<status>%s\\n" "$a"',env,expected_ss(both=both)+'<status>1\n'))
             self.case(f'{transport} FD cleanup',lambda env=env:self.fd_cleanup_ss(env))
             # Entry visible to readdir, but readlink is intercepted as ENOENT.
             (base/'proc/4242/fd/10').touch(exist_ok=True)
@@ -163,8 +188,8 @@ class Suite(f.Suite):
                     assert f'users:(("fixture",pid=4242,fd={fd}))' in line,line
                 assert '9999' not in r.stdout and 'fd=10' not in r.stdout
             self.case(f'{transport} ownership denied directory and vanished fd',owner)
-        for arg in ('-','operand','-z','--bogus','-tZ','--tcp=bad','--','-4','-6'):
-            self.case('invalid '+arg,lambda arg=arg:self.check('ss '+shlex.quote(arg),f.environment(),'',2))
+        for arg, code in (('-',1),('operand',1),('-z',1),('-tZ',1),('--bogus',255),('-Y',255),('--tcp=bad',255),('--net',255)):
+            self.case('invalid '+arg,lambda arg=arg,code=code:self.check('ss '+shlex.quote(arg),f.environment(),'',code))
         for arg in ('--help','-h','--version'):
             self.case('information '+arg,lambda arg=arg:self.check('ss '+arg,f.environment()))
         self.case('both transports denied',lambda:self.check('ss -tuxan',f.environment(self.shim,base,'denied'),code=1))
@@ -189,9 +214,10 @@ class Suite(f.Suite):
             assert got == EMPTY_ONE, repr(got)
         self.case('compact empty header matches Debian', empty_header)
         listen = f.fixtures(Path(tmp)/'listen')
-        plain = ss_text(listen_rows(), hide_netid=False)
+        quiet_tables(listen)
         for transport in ('diag', 'proc'):
             env = f.environment(self.shim, listen, transport)
+            plain = ss_text(listen_rows(both=transport == 'diag'), hide_netid=False)
             self.case(f'{transport} ss -l without a netlink table',lambda env=env,plain=plain:self.check('ss -l',env,plain))
         (listen/'proc/4242/stat').write_text('4242 (fixture) S 0 0 0\n')
         (listen/'proc/5151').mkdir(parents=True)
@@ -201,23 +227,19 @@ class Suite(f.Suite):
             '0 0 0 0 0 0 0 0\n'
             '0 4 4242 0 960 0 0 0\n'
             '0 22 5151 0 1 2 0 0\n'
-            '0 16 7 0 0 0 0 0\n')
-        named = ss_text(listen_rows([
-            make_cells('nl',0,0,'rtnl:kernel','*','UNCONN'),
-            make_cells('nl',960,0,'tcpdiag:fixture/4242','*','UNCONN'),
-            make_cells('nl',1,2,'22:nlkid/5151','*','UNCONN'),
-            make_cells('nl',0,0,'genl:7','*','UNCONN'),
-        ]), hide_netid=False)
-        numeric = ss_text(listen_rows([
-            make_cells('nl',0,0,'rtnl:0','*','UNCONN'),
-            make_cells('nl',960,0,'tcpdiag:4242','*','UNCONN'),
-            make_cells('nl',1,2,'22:5151','*','UNCONN'),
-            make_cells('nl',0,0,'genl:7','*','UNCONN'),
-        ]), hide_netid=False)
+            '0 16 4194999 0 0 0 0 0\n')
+        def netlink(*names):
+            queues = [(0, 0), (960, 0), (1, 2), (0, 0)]
+            return [make_cells('nl', r, w, name, '*', 'UNCONN') for name, (r, w) in zip(names, queues)]
+        named = netlink('rtnl:kernel', 'tcpdiag:fixture/4242', '22:nlkid/5151', 'genl:4194999')
+        numeric = netlink('0:0', '4:4242', '22:5151', '16:4194999')
+        # The kernel's netlink table does not answer: /proc has it.
+        (listen/'diag/16-0.bin').write_bytes(f.msg(struct.pack('=i', -2)+bytes(16), kind=2))
         for transport in ('diag', 'proc'):
             env = f.environment(self.shim, listen, transport)
-            self.case(f'{transport} ss -l netlink names',lambda env=env,named=named:self.check('ss -l',env,named))
-            self.case(f'{transport} ss -ln numeric netlink ports',lambda env=env,numeric=numeric:self.check('ss -ln',env,numeric))
+            for options, rows in (('-l', named), ('-ln', numeric)):
+                answer = ss_text(listen_rows(rows, both=transport == 'diag'), hide_netid=False)
+                self.case(f'{transport} ss {options} netlink ports',lambda env=env,options=options,answer=answer:self.check('ss '+options,env,answer))
 
     def fd_cleanup_ss(self, env):
         # Retain the existing persistent-shell FD oracle, selecting ss.
@@ -230,6 +252,8 @@ class Suite(f.Suite):
         self.binary=original
 
     def errors(self,tmp):
+        # The IPv4 dump is refused as a whole and read again from /proc.
+        mixed=expected_ss()
         variants={
             'short inet':f.msg(b'\x02'),
             'unaligned unmatched at buffer end':struct.pack('=IHHII',32767,20,0,0xffffffff,0)+bytes(32751),
@@ -244,7 +268,7 @@ class Suite(f.Suite):
         for name,data in variants.items():
             base=f.fixtures(Path(tmp)/name)
             (base/'diag/2-6.bin').write_bytes(data)
-            self.case(name+' atomic fallback',lambda base=base:self.check('ss -tna',f.environment(self.shim,base,'diag'),expected_ss()))
+            self.case(name+' atomic fallback',lambda base=base:self.check('ss -tna',f.environment(self.shim,base,'diag'),mixed))
         # An interrupted dump must be reported, not silently converted into a
         # successful proc snapshot. Exercise both data and DONE flags, including
         # a separate receive after a valid row; no partial IPv4 row may escape.
@@ -282,7 +306,7 @@ class Suite(f.Suite):
         self.case('multipart ACK EINTR and unmatched sequence',lambda:self.check('ss -tna',env,expected_ss()))
         for flag in ('SOL_SS_TRUNC','SOL_SS_SHORT_SEND','SOL_SS_BIND_FAIL'):
             e=f.environment(self.shim,base,'diag');e[flag]='1'
-            self.case(flag+' fallback',lambda e=e:self.check('ss -tna',e,expected_ss()))
+            self.case(flag+' fallback',lambda e=e:self.check('ss -tna',e,expected_ss(both=False)))
         for name,payload in [
             ('short unix',b'\x01'),
             ('bad unix family',struct.pack('=BBBBIII',2,1,10,0,301,0,0)),
@@ -291,18 +315,18 @@ class Suite(f.Suite):
         ]:
             base=f.fixtures(Path(tmp)/name)
             (base/'diag/1-0.bin').write_bytes(f.msg(payload)+f.msg(kind=3))
-            self.case(name+' fallback',lambda base=base:self.check('ss -xnl',f.environment(self.shim,base,'diag'),ss_text([make_cells('u_str',0,0,'/fixture/listener','*','LISTEN')], hide_netid=False)))
+            self.case(name+' fallback',lambda base=base:self.check('ss -xnl',f.environment(self.shim,base,'diag'),ss_text([LISTENER], hide_netid=False)))
         for table,options in [('tcp','-tna'),('unix','-xna')]:
             base=f.fixtures(Path(tmp)/('read-error-'+table))
             path=base/('proc/net/'+table);path.unlink();path.mkdir()
             self.case(table+' proc read error propagates',lambda base=base,options=options:self.check('ss '+options,f.environment(self.shim,base,'proc'),code=1))
         base=f.fixtures(Path(tmp)/'queues')
         (base/'diag/1-0.bin').write_bytes(unixmsg(1,'\0private',recv=17,send=23)+f.msg(kind=3))
-        self.case('Unix abstract name and nonzero queues',lambda:self.check('ss -xan',dict(f.environment(self.shim,base,'diag'),SOL_SS_NO_PROC='1'),ss_text([make_cells('u_str',17,23,'@private','*','ESTAB')], hide_netid=False)))
+        self.case('Unix abstract name and nonzero queues',lambda:self.check('ss -xan',dict(f.environment(self.shim,base,'diag'),SOL_SS_NO_PROC='1'),ss_text([make_cells('u_str',17,23,('@private@',301),'*','ESTAB')], hide_netid=False)))
         (base/'proc/net/tcp').write_text('header\nmalformed row\n'+f.proc_row(1,2,1,41002,41003,102)+'0: Z:1 Z:2 01 0:0 0:0 0 1000 0 555\n')
-        self.case('proc malformed rows preserve valid queues',lambda:self.check('ss -tna',f.environment(self.shim,base,'proc'),ss_text([make_cells('tcp',3,5,'127.0.0.1:41002','127.0.0.1:41003','ESTAB'),make_cells('tcp6',3,5,'[::1]:42001','[::]:*','LISTEN')], hide_netid=True)))
+        self.case('proc malformed rows preserve valid queues',lambda:self.check('ss -tna',f.environment(self.shim,base,'proc'),ss_text([make_cells('tcp',3,5,'127.0.0.1:41002','127.0.0.1:41003','ESTAB'),make_cells('tcp',3,5,'[::1]:42001','[::]:*','LISTEN')], hide_netid=True)))
         (base/'proc/net/unix').write_text('header\n00000000: 00000002 00000000 00000000 0001 02 100 /connecting\n00000000: 00000002 00000000 00000000 0001 04 101 /disconnecting\n')
-        self.case('proc unix connecting and disconnecting states',lambda:self.check('ss -xna',f.environment(self.shim,base,'proc'),ss_text([make_cells('u_str',0,0,'/connecting','*','SYN-SENT'),make_cells('u_str',0,0,'/disconnecting','*','CLOSING')], hide_netid=False)))
+        self.case('proc unix connecting and disconnecting states',lambda:self.check('ss -xna',f.environment(self.shim,base,'proc'),ss_text([make_cells('u_str',0,0,('/connecting',100),'*','SYN-SENT'),make_cells('u_str',0,0,('/disconnecting',101),'*','CLOSING')], hide_netid=False)))
 
     def live(self,tmp):
         with contextlib.ExitStack() as stack:

@@ -1,28 +1,35 @@
 # ss socket snapshots
 
-`ss` and `netstat` share `loadables/ss.c`. This work builds on the integrated
-netstat backend fixes; integrate it after those changes and run both entry
-points together. `bss_run` is still the shared entry. `show_netlink` and
-`nl_names` are appended to `bss_opts`; netstat leaves both zero and keeps
-its own columns. Build selection explicitly includes `ss,netstat`, matching the
-netstat companion declared in `config/helpers.json`.
+`ss` takes the options, tables and filter expressions of Debian's ss
+(iproute2 6.15) and lays the columns out in the same way. The sources:
 
-The supported surface is numeric TCP/UDP/Unix snapshots (`-t`, `-u`, `-x`),
-listening or all states (`-l`, `-a`), netlink rows, and process annotations
-(`-p`). No family flag means TCP, and no state flag means all states, except
-`ss -l` with no family flag: that lists netlink, unix, udp, and tcp, netlink
-first. `-l` takes precedence over `-a`. Inet `-l` keeps LISTEN and CLOSE.
-Unix `-l` stays listeners only. Inet ports stay numeric. `-n` prints netlink
-port ids as numbers instead of `kernel` or `comm/pid`.
+| File | Task |
+| --- | --- |
+| `loadables/ss.c` | options, columns, summary, events, dump files; and `bss_run`, the snapshot behind `netstat` |
+| `loadables/common/ss-records.h` | what the kernel is asked, its answers, and `/proc/net` when it does not answer |
+| `loadables/common/ss-filter.h` | names of services, protocols and links; the filter expression |
+| `loadables/common/ss-show.h` | the text of each column, timers, memory, TCP, SCTP, MPTCP and TLS details |
 
-ss columns follow iproute2's compact field layout. Netid is omitted when one
-table group is selected. Unix counts as three groups, so `ss -x` keeps Netid.
-Address and port are separate fields and the colon stays on the address, so
-the port abuts it. A pipe with `COLUMNS` unset uses content width. A set `COLUMNS` spreads fields the way iproute2 does, including a break onto the next line when the row is wider than the screen. This is
-still a subset, not full iproute2 compatibility: `-4`, `-6`, expression
-filters, service names, extended information and JSON are not implemented.
-IPv4 and IPv6 records are both exercised through `-t` and `-u`. IPv6 stays
-bracketed.
+`netstat` keeps its own columns and queries. Build selection explicitly
+includes `ss,netstat`, matching the companion in `config/helpers.json`.
+
+The kernel does not filter: every row comes from a plain dump and the
+expression is evaluated here. Only `autobound` asks a second time, with the
+test that the kernel offers, because no message tells which port it chose.
+`ss` works in a process of its own, which is why `-N` cannot move the shell
+into another network namespace.
+
+What differs from Debian on purpose:
+
+- `src vsock:CID:PORT` and `sport = vsock:PORT` select vsock sockets. In
+  Debian the CID is ignored and no port is ever equal.
+- `--bpf-maps` and `--bpf-map-id` say that the storage of BPF maps is not shown.
+- `TCPDIAG_FILE`, a debugging variable that replays a file of `-D`, is not read.
+- An interrupted dump is asked for once more and is an error after that, and
+  output that cannot be written gives status 1.
+
+`tests/ss-smoke.py` compares both programs on the same sockets, in namespaces
+of its own.
 
 The ss frontend now flushes stdout, reports buffered write errors (including
 `--version`), and clears the previous invocation's stdio error indicator.
@@ -35,8 +42,7 @@ real Unix listener backlog and full proc fallback on malformed attributes.
 
 The proc Unix table has no queue fields; zero remains a placeholder on that
 route. Proc TCP listeners likewise expose current queues rather than netlink's
-maximum backlog. Unix peer identity is not rendered (the existing `*` column
-is preserved). Process annotation is a best-effort snapshot: denied PID
+maximum backlog. Process annotation is a best-effort snapshot: denied PID
 directories and descriptors disappearing during the scan are skipped. These
 are explicit interface limits, not claims of atomicity across the live kernel
 and proc filesystem.
@@ -104,7 +110,8 @@ speedup: the historical starting evidence had no measured ss workload.
 
 ## Recorded validation
 
-The starting binary failed 10 of the initial 74 ss checks, including buffered
+These numbers are from the first version, before the options and filters of
+Debian were added. The starting binary failed 10 of the initial 74 ss checks, including buffered
 write errors, malformed Unix replies and Unix queues. After the fixes and
 additional state/read-error cases, all 80 ss and 63 netstat checks passed,
 both natively and under ASan/UBSan. System ss was available for the six live

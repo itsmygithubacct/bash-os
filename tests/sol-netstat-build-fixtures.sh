@@ -9,7 +9,7 @@ cc -O2 -Wall -Wextra -Werror -fPIC -shared -U_FORTIFY_SOURCE tests/sol-netstat-s
 . config/versions.sh
 bt="build/bash-$BASH_SRC_VERSION"
 flags=(-O1 -g -fPIC -shared -Wl,-Bsymbolic -DHAVE_CONFIG_H
-  -I"$bt" -I"$bt/include" -I"$bt/builtins" -I"$bt/examples/loadables"
+  -Iloadables/common -I"$bt" -I"$bt/include" -I"$bt/builtins" -I"$bt/examples/loadables"
   -U_FORTIFY_SOURCE)
 # Loading this pair into the same Bash executes the actual source with
 # ASan/UBSan, including static transport and proc parsing helpers.

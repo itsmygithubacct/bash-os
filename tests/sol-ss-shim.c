@@ -110,7 +110,11 @@ ssize_t sendto(int fd, const void *data, size_t size, int flags,
   if (getenv("SOL_SS_SHORT_SEND")) return size - 1;
   request_seq = h->nlmsg_seq;
   request_family = r->sdiag_family;
-  request_proto = request_family == AF_UNIX ? 0 : r->sdiag_protocol;
+  request_proto = request_family == AF_INET || request_family == AF_INET6 ? r->sdiag_protocol : 0;
+  /* Protocols above 255 come in an attribute after the request. */
+  const struct nlattr *wide = (const void *)(r + 1);
+  if (request_proto && size >= NLMSG_LENGTH(sizeof *r) + NLA_HDRLEN + 4 && wide->nla_type == INET_DIAG_REQ_PROTOCOL)
+    memcpy(&request_proto, (const char *)wide + NLA_HDRLEN, 4);
   if (request_family == AF_INET && request_proto == IPPROTO_TCP) inet_requests++;
   request_states = r->idiag_states;
   delivered = 0; interrupted = 0;
