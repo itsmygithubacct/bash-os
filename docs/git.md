@@ -2001,6 +2001,13 @@ also when it was killed. A commit that a hook made on the branch meanwhile is
 then in the reflog alone, as with Git. A file that nobody added is not written
 over: then `--abort` names it and stops, and works once it is out of the way.
 
+`git rebase --continue` goes on after a rebase that was killed, too. A command
+leaves the list only when its commit is made, so one that was under way is done
+again. When the list of what is left to do is missing, or empty while commands are
+open, `--continue` and `--skip` say so and stop; Git takes an empty one for a
+rebase that is done, and the commits that were left are not in the branch. A list
+that was made shorter by hand is followed, with a warning.
+
 A hook gets the settings of `-c`, and `GIT_DIR` where the repository is not
 the `.git` folder it is started beside.
 
