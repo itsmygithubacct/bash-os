@@ -1925,9 +1925,10 @@ git_branch_delete (git_context *ctx, struct git_state *state, const char *name,
         char full[4200] = "";
         if (!follows || git_upstream_ref (ctx, name, 0, full, sizeof full) <= 0 ||
             bgit_ref_resolve (&ctx->repo, full, want, NULL) != 0)
-            memcpy (want, state->have_head ? state->head : id, 41);
-        int merged = bgit_is_ancestor_whole (&ctx->odb, id, want);
-        int in_head = merged < 0 ? -1 : !state->have_head ? 1 :
+            memcpy (want, state->have_head ? state->head : "", state->have_head ? 41 : 1);
+        /* Without a commit in HEAD nothing is merged into it. */
+        int merged = !*want ? 0 : bgit_is_ancestor_whole (&ctx->odb, id, want);
+        int in_head = merged < 0 ? -1 : !state->have_head ? 0 :
                       bgit_is_ancestor_whole (&ctx->odb, id, state->head);
         if (merged < 0 || in_head < 0) return -2;
         if (merged && !in_head)
