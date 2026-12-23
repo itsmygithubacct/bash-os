@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "temp-output.h"
 
 extern char *this_command_name;
 extern volatile sig_atomic_t interrupt_state, terminating_signal;
@@ -22,6 +23,7 @@ extern volatile sig_atomic_t interrupt_state, terminating_signal;
 enum { BZ_PACK, BZ_UNPACK, BZ_TEST };
 
 struct bz_opt {
+    const char *target;         /* the file being written, for messages */
     int mode, to_stdout, keep, force, small, level, verbose, quiet, width;
     int stop;           /* a damaged file ends the whole run */
     int damaged;        /* -t found one */
@@ -67,7 +69,9 @@ static void bz_recover_note(void)
 static int bz_io_error(struct bz_opt *o, const char *name)
 {
     if (!bz_stopped())
-        builtin_error("I/O or other error, bailing out.  Possible reason follows.\n%s: %s", name, strerror(errno));
+        fprintf(stderr, "\n%s: I/O or other error, bailing out.  Possible reason follows.\n%s: %s\n"
+                "\tInput file = %s, output file = %s\n", this_command_name, this_command_name,
+                strerror(errno), name, o->target ? o->target : "(stdout)");
     o->stop = 1;
     return 1;
 }
@@ -318,7 +322,7 @@ static int bz_one(const char *file, struct bz_opt *o)
         /* Written beside the target and renamed, so a failed run leaves an
            existing file as it was. */
         sprintf(temp, "%s.XXXXXX", dest);
-        if ((out = mkstemp(temp)) < 0) {
+        if ((out = bos_temp_open(temp)) < 0) {
             builtin_error("Can't create output file %s: %s.", dest, strerror(errno));
             free(temp);
             temp = NULL;
@@ -327,6 +331,7 @@ static int bz_one(const char *file, struct bz_opt *o)
         fcntl(out, F_SETFD, FD_CLOEXEC);
     }
     if (o->verbose) fprintf(stderr, "  %s: %*s", name, o->width - (int)strlen(name), "");
+    o->target = dest;
     rc = o->mode == BZ_PACK ? bz_pack(in, out, o, name)
                             : bz_unpack(in, out, o, name, dest ? dest : "(stdout)");
     if (temp) {
@@ -343,7 +348,11 @@ static int bz_one(const char *file, struct bz_opt *o)
             rc = 1;
         }
         if (rc) unlink(temp);
-        else if (!o->keep && unlink(file) < 0) rc = bz_io_error(o, file);
+        bos_temp_done();
+        if (rc) {
+            if (o->stop && !o->quiet && !bz_stopped())
+                fprintf(stderr, "%s: Deleting output file %s, if it exists.\n", this_command_name, dest);
+        } else if (!o->keep && unlink(file) < 0) rc = bz_io_error(o, file);
     }
 out:
     if (file) close(in);
@@ -477,6 +486,10 @@ int bzip2_builtin(WORD_LIST *list)
     for (size_t i = 0; i < nfiles && !o.stop && !bz_stopped(); i++) {
         int one = bz_one(strcmp(files[i], "-") ? files[i] : NULL, &o);
         if (one > rc) rc = one;
+        if (o.stop && !o.quiet && !bz_stopped() && i + 1 < nfiles)
+            fprintf(stderr, "%s: WARNING: some files have not been processed:\n"
+                    "%s:    %zu specified on command line, %zu not processed yet.\n\n",
+                    this_command_name, this_command_name, nfiles, nfiles - i - 1);
     }
     if (o.damaged && !o.quiet) bz_recover_note();
 out:

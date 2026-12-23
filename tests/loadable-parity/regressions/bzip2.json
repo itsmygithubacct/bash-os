@@ -76,6 +76,16 @@
         "cp",
         "mv"
       ]
+    },
+    {
+      "id": "output-cannot-be-written",
+      "kind": "contract",
+      "purpose": "The message, the status, no unfinished file, and the input stays.",
+      "requires": [],
+      "script": "set +e; umask 022\nq() { \"$@\" 2>&1; echo \"rc=$?\"; }\nseq 40000 > a; seq 20000 | bzip2 -c > b.bz2; cp b.bz2 c.bz2\n(trap '' XFSZ; ulimit -f 4; q bzip2 a; q bunzip2 b.bz2) \n(bzip2 -c a > /dev/full) 2>&1; echo \"rc=$?\"\nls; [[ $(tail -n 1 a) == 40000 ]] && cmp b.bz2 c.bz2 && echo inputs whole\nexit 0",
+      "expected_status": 0,
+      "stdout": "\nbzip2: I/O or other error, bailing out.  Possible reason follows.\nbzip2: File too large\n\tInput file = a, output file = a.bz2\nbzip2: Deleting output file a.bz2, if it exists.\nrc=1\n\nbunzip2: I/O or other error, bailing out.  Possible reason follows.\nbunzip2: File too large\n\tInput file = b.bz2, output file = b\nbunzip2: Deleting output file b, if it exists.\nrc=1\n\nbzip2: I/O or other error, bailing out.  Possible reason follows.\nbzip2: No space left on device\n\tInput file = a, output file = (stdout)\nrc=1\na\nb.bz2\nc.bz2\ninputs whole\n",
+      "stderr": "empty"
     }
   ]
 }
