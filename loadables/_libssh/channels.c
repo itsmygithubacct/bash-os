@@ -4111,6 +4111,15 @@ int bashos_channel_service(ssh_channel channel)
 }
 
 /**
+ * @brief Handle what has arrived on the connection, without waiting, also when
+ *        it has no channel. ssh_is_connected() then tells whether it ended.
+ */
+void bashos_session_service(ssh_session session)
+{
+    ssh_handle_packets(session, SSH_TIMEOUT_NONBLOCKING);
+}
+
+/**
  * @brief Tell whether the peer said that it reads no more on this channel.
  */
 int bashos_channel_is_eow(ssh_channel channel)

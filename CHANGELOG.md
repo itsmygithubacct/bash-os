@@ -279,6 +279,7 @@ All notable changes to bash-os are recorded here. Versions follow
   - `AllowTcpForwarding local` and `remote` allowed both directions. Each allows only its own now.
 - `sshd` with `--allow-agent-forwarding` cut the input of a command of `ssh -A` after a pause of two seconds, with status 0:
   `... | ssh -A HOST 'cat > FILE'` could leave a short file. The command gets its input as it comes now.
+- `ssh master` no longer uses a whole processor after a client left in the middle of the output, or beside one that does not read, and ends when its connection does.
 
 ### New
 
