@@ -32,6 +32,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git bisect` tests the commit two branches part from when the good one is not behind the bad one. Before, it stopped half way in histories with side branches. A `start` with ends that do not fit begins nothing, `reset` keeps the bisection when it cannot go back, and there is `git bisect next`.
 - `git log --decorate` and `%D` show branches, tags and the stash; the refs git keeps for its own work only with `--clear-decorations` or `log.initialDecorationSet=all`.
 - `git merge` cuts conflicts as git does, with the histogram, and its summary tells of renames.
+- `e2fsck -y` sees when another file has the attribute block of a file: each gets a copy of its own, and files that share their
+  attributes by right go on sharing them. Before, it left the block with both, marked the filesystem clean and ended with 0. The
+  same for two files whose blocks lie in one cluster (`bigalloc`): these are not repaired here, and the status is 12.
 - `git clone`, `git fetch` and `git pull` take `--depth`, `--shallow-since` and `--shallow-exclude`, and a fetch also
   `--deepen`, `--unshallow` and `--update-shallow`. `git upload-pack` answers other Gits that ask for them. A shallow
   repository can be cloned; the copy ends where it does.

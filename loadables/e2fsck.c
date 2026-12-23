@@ -2663,9 +2663,11 @@ ck_attribute_counts (void)
 
 /* ---- blocks that more than one owner claims ---- */
 
-struct ck_claim { uint64_t at; uint32_t inode; };
+/* EA: 0 a block of the map, 1 the attribute block, which several inodes may
+   have by right and which is one claim then, 2 one that is not in order. */
+struct ck_claim { uint64_t at; uint32_t inode; int ea; };
 struct ck_share { uint64_t at; uint32_t count; int meta; };     /* COUNT: claims of files */
-static struct ck_claim *ck_claims;
+static struct ck_claim *ck_claims, *ck_by_block;
 static struct ck_share *ck_shares;
 static size_t ck_nclaims, ck_nshares;
 
@@ -2754,28 +2756,42 @@ ck_kill (uint32_t number)
     ck_set (ck_dirs, number, 0);
 }
 
+static void
+ck_claim_add (uint32_t number, uint64_t at, int ea)
+{
+    if (!ck_place (at) || !ck_get (ck_twice, ck_cluster (at)))
+        return;
+    if (ck_nclaims > 65536 && ck_nclaims > 8 * ck_fs.blocks)
+        ck_too_much ("The same blocks are claimed too many times");
+    if (ck_nclaims % 1024 == 0)
+    {
+        struct ck_claim *more = realloc (ck_claims, (ck_nclaims + 1024) * sizeof *more);
+
+        if (more == NULL)
+            ck_die ("out of memory");
+        ck_claims = more;
+    }
+    ck_claims[ck_nclaims++] = (struct ck_claim) { at, number, ea };
+}
+
 static int
 ck_claim_run (void *data, int kind, uint64_t at, uint64_t logical, uint32_t count, unsigned char *block)
 {
-    const uint32_t *number = data;
-
     (void) kind, (void) logical, (void) block;
     for (uint32_t i = 0; i < count; i++)
-        if (ck_place (at + i) && ck_get (ck_twice, ck_cluster (at + i)))
-        {
-            if (ck_nclaims > 65536 && ck_nclaims > 8 * ck_fs.blocks)
-                ck_too_much ("The same blocks are claimed too many times");
-            if (ck_nclaims % 1024 == 0)
-            {
-                struct ck_claim *more = realloc (ck_claims, (ck_nclaims + 1024) * sizeof *more);
-
-                if (more == NULL)
-                    ck_die ("out of memory");
-                ck_claims = more;
-            }
-            ck_claims[ck_nclaims++] = (struct ck_claim) { at + i, *number };
-        }
+        ck_claim_add (*(const uint32_t *) data, at + i, 0);
     return 0;
+}
+
+/* The attribute block of an inode, as ck_blocks () has claimed it; 0: none. */
+static uint64_t
+ck_ea_block (const unsigned char *inode)
+{
+    uint64_t at = xf_g32 (inode + 104);
+
+    if (ck_fs.incompat & FI_64BIT)
+        at |= (uint64_t) xf_g16 (inode + 118) << 32;
+    return ck_fs.compat & FC_EXT_ATTR && at && ck_place (at) ? at : 0;
 }
 
 static int
@@ -2783,7 +2799,27 @@ ck_claim_order (const void *a, const void *b)
 {
     const struct ck_claim *x = a, *y = b;
 
-    return x->at < y->at ? -1 : x->at > y->at ? 1 : x->inode < y->inode ? -1 : x->inode > y->inode;
+    if (x->at != y->at)
+        return x->at < y->at ? -1 : 1;
+    return x->inode != y->inode ? x->inode < y->inode ? -1 : 1 : x->ea - y->ea;
+}
+
+/* Where the claims of block AT begin among those in the order of the blocks. */
+static size_t
+ck_claims_of (uint64_t at)
+{
+    size_t low = 0, high = ck_nclaims;
+
+    while (low < high)
+    {
+        size_t mid = (low + high) / 2;
+
+        if (ck_by_block[mid].at < at)
+            low = mid + 1;
+        else
+            high = mid;
+    }
+    return low;
 }
 
 static uint64_t ck_near;        /* the last block taken for a copy */
@@ -3099,6 +3135,55 @@ ck_piece_run (void *data, int kind, uint64_t at, uint64_t logical, uint32_t coun
     return 0;
 }
 
+/* Give inode NUMBER, and all that have its attribute block by right, a copy of
+   that block. -1: no room. */
+static int
+ck_clone_ea (uint32_t number)
+{
+    unsigned char *inode = xf_alloc (ck_fs.inode_size);
+    struct ck_ea *a;
+    uint64_t at, to;
+
+    if (xf_inode (&ck_fs, number, inode) || (at = ck_ea_block (inode)) == 0 || !ck_get (ck_twice, ck_cluster (at)) || !ck_is_shared (at, 1))
+    {
+        free (inode);
+        return 0;
+    }
+    to = ck_copy_run (at, 1);
+    if (to == 0)
+    {
+        free (inode);
+        return -1;
+    }
+    a = ck_find_ea (at);
+    for (size_t i = ck_claims_of (at); i < ck_nclaims && ck_by_block[i].at == at; i++)
+    {
+        uint32_t other = ck_by_block[i].inode;
+
+        if (ck_by_block[i].ea == 0 || (a ? !ck_get (ck_inodes, other) : other != number) || xf_inode (&ck_fs, other, inode) || ck_ea_block (inode) != at)
+            continue;
+        xf_p32 (inode + 104, (uint32_t) to);
+        if (ck_fs.incompat & FI_64BIT)
+            xf_p16 (inode + 118, (uint32_t) (to >> 32));
+        ck_put (other, inode);
+    }
+    if (a)
+        a->at = to;
+    if (a && ck_fs.ro_compat & FR_CSUM)
+    {   /* the sum goes by the place */
+        unsigned char *b = xf_alloc (ck_fs.bs);
+
+        if (xf_read (&ck_fs, to, b) == 0)
+        {
+            xf_p32 (b + 16, ck_ea_sum (to, b));
+            xw_block (&ck_w, to, b);
+        }
+        free (b);
+    }
+    free (inode);
+    return 0;
+}
+
 static int
 ck_clone_file (uint32_t number)
 {
@@ -3107,7 +3192,9 @@ ck_clone_file (uint32_t number)
 
     if (xf_inode (&ck_fs, number, inode) == 0)
     {
-        if (xf_g32 (inode + 32) & 0x80000)
+        if (!xg_mapped (&ck_fs, inode))
+            r = 0;                      /* it has its attributes alone */
+        else if (xf_g32 (inode + 32) & 0x80000)
         {
             r = ck_clone_extents (number, inode, map, xf_g16 (map + 6));
             if (r < 0)                  /* what has its copies by now is no longer shared */
@@ -3132,7 +3219,7 @@ ck_clone_file (uint32_t number)
         }
     }
     free (inode);
-    return r < 0 ? -1 : 0;
+    return r < 0 ? -1 : ck_clone_ea (number);
 }
 
 static void
@@ -3169,13 +3256,45 @@ ck_kept (uint64_t at)
     return old && at >= old && at < old + count;
 }
 
+/* Each block that was claimed twice in pass 1 has to have two owners here. When
+   one of them is not known, nothing says that the block is free of the other:
+   begin again (the inode can be gone since then), and never end well with it. */
+static void
+ck_owners_known (void)
+{
+    unsigned char *had;
+    size_t clusters = (size_t) ((ck_fs.blocks - ck_fs.first) / ck_fs.ratio) + 1;
+
+    if (ck_resize_bad)
+        return;                         /* one owner can be inode 7, whose claims are passed over */
+    had = xf_alloc (clusters / 8 + 2);
+    for (size_t i = 0, n = 0; i < ck_nshares; i++)
+    {
+        uint64_t c = ck_cluster (ck_shares[i].at);
+
+        if (i == 0 || c != ck_cluster (ck_shares[i - 1].at))
+            n = ck_shares[i].meta != 0;
+        n += ck_shares[i].count;
+        if (n > 1)
+            ck_set (had, c, 1);
+    }
+    for (size_t i = 0; i < clusters; i++)
+        if (ck_get (ck_twice, i) && !ck_get (had, i))
+        {
+            if (ck_no)
+                ck_invalid = 1;
+            ck_failed = 1;
+            break;
+        }
+    free (had);
+}
+
 static void
 ck_shared (void)
 {
     struct xf *x = &ck_fs;
     unsigned char *inode;
     size_t n = 0, files = 0;
-    struct ck_claim *by_block;
 
     for (size_t i = 0; i < (size_t) ((x->blocks - x->first) / x->ratio) / 8 + 1 && !n; i++)
         n = ck_twice[i];
@@ -3198,10 +3317,17 @@ ck_shared (void)
     for (uint32_t i = 1; i <= x->inodes; i++)
     {
         size_t from = ck_nclaims;
+        uint64_t file;
 
-        if (!ck_get (ck_inodes, i) || xf_inode (x, i, inode) || !xg_mapped (x, inode) || (i == 7 && ck_resize_bad))
+        if (!ck_get (ck_inodes, i) || xf_inode (x, i, inode) || (i == 7 && ck_resize_bad))
             continue;
-        xg_walk (x, inode, ck_claim_run, &i);
+        if (xg_mapped (x, inode))
+            xg_walk (x, inode, ck_claim_run, &i);
+        file = ck_ea_block (inode);
+        if (file && ck_find_ea (file))
+            ck_claim_add (i, file, 1);
+        else if (file && !ck_in_heads (file))
+            ck_claim_add (i, file, 2);
         if (ck_nclaims == from || i == 1)
             continue;                   /* bad blocks: the others give way */
         files += i >= ck_own || i == 2;
@@ -3217,19 +3343,27 @@ ck_shared (void)
         }
         putchar ('\n');
     }
-    by_block = xf_alloc ((ck_nclaims + 1) * sizeof *by_block);
+    ck_by_block = xf_alloc ((ck_nclaims + 1) * sizeof *ck_by_block);
     if (ck_nclaims)
     {
-        memcpy (by_block, ck_claims, ck_nclaims * sizeof *by_block);
-        qsort (by_block, ck_nclaims, sizeof *by_block, ck_claim_order);
+        memcpy (ck_by_block, ck_claims, ck_nclaims * sizeof *ck_by_block);
+        qsort (ck_by_block, ck_nclaims, sizeof *ck_by_block, ck_claim_order);
     }
     ck_bad_near = 1;
     ck_shares = xf_alloc ((ck_nclaims + 1) * sizeof *ck_shares);
-    for (size_t i = 0; i < ck_nclaims; i++)
-        if (i && by_block[i].at == by_block[i - 1].at)
-            ck_shares[ck_nshares - 1].count++;
-        else
-            ck_shares[ck_nshares++] = (struct ck_share) { by_block[i].at, 1, ck_get (ck_meta, ck_cluster (by_block[i].at)) || ck_kept (by_block[i].at) };
+    for (size_t i = 0, ea = 0; i < ck_nclaims; i++)
+    {
+        const struct ck_claim *c = ck_by_block + i;
+
+        if (i == 0 || c->at != c[-1].at)
+        {
+            ck_shares[ck_nshares++] = (struct ck_share) { c->at, 0, ck_get (ck_meta, ck_cluster (c->at)) || ck_kept (c->at) };
+            ea = 0;
+        }
+        ck_shares[ck_nshares - 1].count += c->ea != 1 || !ea;
+        ea |= c->ea == 1;
+    }
+    ck_owners_known ();
     ck_pass ("Pass 1C: Scanning directories for inodes with multiply-claimed blocks\nPass 1D: Reconciling multiply-claimed blocks");
     ck_say ("(There are %zu inodes containing multiply-claimed blocks.)\n\n", files);
     for (size_t from = 0, end; from < ck_nclaims; from = end)
@@ -3240,28 +3374,19 @@ ck_shared (void)
 
         for (end = from; end < ck_nclaims && ck_claims[end].inode == number; end++)
         {
-            size_t low = 0, high = ck_nclaims;
+            size_t low = ck_claims_of (ck_claims[end].at);
 
             if (number == 7 || number == 1)
                 break;
             meta |= ck_find_share (ck_claims[end].at)->meta;
             still += ck_is_shared (ck_claims[end].at, 1);
-            while (low < high)
-            {
-                size_t mid = (low + high) / 2;
-
-                if (by_block[mid].at < ck_claims[end].at)
-                    low = mid + 1;
-                else
-                    high = mid;
-            }
-            for (; low < ck_nclaims && by_block[low].at == ck_claims[end].at; low++)
+            for (; low < ck_nclaims && ck_by_block[low].at == ck_claims[end].at; low++)
             {
                 size_t k;
 
-                for (k = 0; k < nothers && others[k] != by_block[low].inode; k++)
+                for (k = 0; k < nothers && others[k] != ck_by_block[low].inode; k++)
                     ;
-                if (k < nothers || by_block[low].inode == number)
+                if (k < nothers || ck_by_block[low].inode == number)
                     continue;
                 if (nothers == room)
                 {
@@ -3269,7 +3394,7 @@ ck_shared (void)
                     if (others == NULL)
                         ck_die ("out of memory");
                 }
-                others[nothers++] = by_block[low].inode;
+                others[nothers++] = ck_by_block[low].inode;
             }
         }
         if (number == 7 || number == 1)
@@ -3291,8 +3416,8 @@ ck_shared (void)
             putchar ('\n');
         }
         free (others);
-        if (!still && !ck_no)
-        {
+        if (!still && !ck_no && x->ratio == 1)
+        {   /* (two blocks in one cluster are never reassigned) */
             ck_say ("Multiply-claimed blocks already reassigned or cloned.\n\n");
             continue;
         }
@@ -3318,7 +3443,8 @@ ck_shared (void)
             ck_invalid = ck_failed = 1;
     }
     ck_bad_near = 0;
-    free (by_block);
+    free (ck_by_block);
+    ck_by_block = NULL;
     free (inode);
 }
 
