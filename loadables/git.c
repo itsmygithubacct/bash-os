@@ -837,6 +837,7 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
     int shared = bgit_shared;
     if (bgit_mkdir (git_dir) < 0 && errno != EEXIST)
         return git_fatal ("cannot mkdir %s: %s", git_dir, strerror (errno));
+    bgit_share (git_dir);   /* also one that was there */
 
     static const char *const subdirs[] = {
         "objects", "objects/info", "objects/pack", "refs", "refs/heads",
@@ -892,6 +893,7 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
         git_write_file (path, "Unnamed repository; edit this file "
                               "'description' to name the repository.\n") < 0)
         return git_fatal ("cannot write %s: %s", path, strerror (errno));
+    bgit_share (path);
 
     snprintf (path, sizeof path, "%s/info/exclude", git_dir);
     if (access (path, F_OK) != 0 &&
@@ -899,6 +901,7 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
                         "# git ls-files --others --exclude-from=.git/info/exclude\n"
                         "# Lines that start with '#' are comments.\n") < 0)
         return git_fatal ("cannot write %s: %s", path, strerror (errno));
+    bgit_share (path);
 
     if (!quiet) {
         char *absolute = realpath (git_dir, NULL);
@@ -25102,6 +25105,7 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
         "object-format=sha1 agent=" GIT_AGENT_STRING;
     bgit_config far_config;
     int config_ok = bgit_config_load (&far_config, &repo, NULL, 0) == 0;
+    if (config_ok && git_shared_settings (&far_config) < 0) return GIT_EXIT_FATAL;
     bgit_ref *refs = NULL;
     size_t n_refs = 0, n_shown = 0;
     int status = 0;

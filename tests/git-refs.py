@@ -186,6 +186,29 @@ with tempfile.TemporaryDirectory(prefix='git-refs-') as directory:
             found.add((where, oct(path.stat().st_mode & 0o7777)))
         return found
 
+    # And what comes in with a push, from somebody whose umask shuts the group out.
+    def pushed(run, name):
+        repo, work = tmp/f'{name}.git', tmp/f'{name}-work'
+        repo.mkdir()
+        work.mkdir()
+        old = os.umask(0o022)
+        try:
+            run(tmp, 'init', '-q', '--bare', '--shared', str(repo))
+            run(work, 'init', '-q', '-b', 'main')
+            (work/'a').write_text('1\n')
+            run(work, 'add', 'a')
+            run(work, 'commit', '-q', '-m', 'm')
+            run(work, 'push', '-q', str(repo), 'main:refs/heads/x/y')
+        finally:
+            os.umask(old)
+        return {(name, oct((repo/name).stat().st_mode & 0o7777))
+                for name in ('.', 'HEAD', 'config', 'description', 'objects', 'refs/heads/x',
+                             'refs/heads/x/y')} | {
+            oct(one.stat().st_mode & 0o7777) for one in repo.glob('objects/??')}
+
+    ours, theirs = pushed(bgit, 'ours-push'), pushed(git, 'git-push')
+    check(ours == theirs, 'modes after a push', sorted(map(str, ours ^ theirs)))
+
     for name, umask, option in (('none', 0o027, ()), ('group', 0o077, ('--shared',)),
                                 ('all', 0o022, ('--shared=all',)), ('mode', 0o002, ('--shared=0640',))):
         ours, theirs = modes(bgit, 'ours-' + name, umask, *option), modes(git, 'git-' + name, umask, *option)
