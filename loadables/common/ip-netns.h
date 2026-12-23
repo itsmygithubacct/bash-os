@@ -27,6 +27,8 @@ in_open (const char *name, int say)
     return fd;
 }
 
+enum { IN_TARGET_NSID = 4, IN_CURRENT_NSID = 5 };       /* of linux/net_namespace.h; older ones lack them */
+
 /* The number of the namespace FD for this one, or -1. */
 static int
 in_id (int fd)
@@ -39,6 +41,52 @@ in_id (int fd)
     if (ip_ask (&r, &a, 1) < 0 || !a.first || !ip_message_attrs (&a.first->h, sizeof (struct rtgenmsg), tb, NETNSA_MAX) || !tb[NETNSA_NSID])
         return -1;
     return (int) ip_value (tb[NETNSA_NSID]);
+}
+
+/* The number of the namespace with the name or the file WORD. One that has none
+   gets one. -1 if there is no such namespace. */
+static int
+in_need_id (const char *word)
+{
+    int fd = strchr (word, '/') ? open (word, O_RDONLY | O_CLOEXEC) : in_open (word, 0);
+    int id = fd < 0 ? -1 : in_id (fd);
+    if (fd >= 0 && id < 0) {
+        struct ip_request r;
+        ip_request_of (&r, RTM_NEWNSID, 0, sizeof (struct rtgenmsg));
+        ip_add_u32 (&r, NETNSA_NSID, UINT32_MAX);
+        ip_add_u32 (&r, NETNSA_FD, (uint32_t) fd);
+        if (ip_ask (&r, NULL, 1) == 0)
+            id = in_id (fd);
+    }
+    if (fd >= 0)
+        close (fd);
+    return id;
+}
+
+/* The same as the namespace in the file THERE sees it. */
+static int
+in_id_there (const char *there, const char *word)
+{
+    int ends[2], id = -1, fd = open (there, O_RDONLY | O_CLOEXEC);
+    if (fd < 0 || pipe (ends) < 0)
+        return fd < 0 ? -1 : (close (fd), -1);
+    fflush (stdout);
+    pid_t pid = fork ();
+    if (!pid) {
+        ip.fd = -1;
+        if (setns (fd, CLONE_NEWNET) == 0)
+            id = in_need_id (word);
+        _exit (write (ends[1], &id, sizeof id) != sizeof id);
+    }
+    close (fd);
+    close (ends[1]);
+    if (pid > 0) {
+        if (read (ends[0], &id, sizeof id) != sizeof id)
+            id = -1;
+        waitpid (pid, NULL, 0);
+    }
+    close (ends[0]);
+    return id;
 }
 
 /* Call SEE for every name; a value other than 0 ends that. */
@@ -96,23 +144,62 @@ in_show_one (const char *name, void *data)
     return 0;
 }
 
+/* All numbers of namespaces, or one. With target-nsid they are those that the
+   other namespace uses, and beside them stand the ones of this. */
 static int
 in_list_ids (void)
 {
     struct ip_request r;
     struct ip_answer ids;
-    ip_request_of (&r, RTM_GETNSID, NLM_F_DUMP, sizeof (struct rtgenmsg));
-    if (ip_ask (&r, &ids, 0) < 0)
+    long long of[2] = { -1, -1 };
+    while (ip.w) {
+        static const char *const names[] = { "target-nsid", "nsid" };
+        const char *word = ip_need ();
+        int k = ip_same (word, names[1]);
+        if (!k && strcmp (word, names[0]))
+            return -2;
+        if (of[k] >= 0)
+            ip_second (names[k], word);
+        word = ip_need ();
+        char *end;
+        errno = 0;
+        of[k] = strtoll (word, &end, 0);
+        if (end == word || *end || errno || of[k] > INT_MAX || of[k] < INT_MIN)
+            ip_bad (word, ip_text ("\"%s\" value is invalid", names[k]));
+        if (of[k] < 0)
+            ip_bad (word, ip_text ("\"%s\" value should be >= 0", names[k]));
+    }
+    ip_request_of (&r, RTM_GETNSID, of[1] < 0 ? NLM_F_DUMP : 0, sizeof (struct rtgenmsg));
+    if (of[0] >= 0)
+        ip_add_u32 (&r, IN_TARGET_NSID, (uint32_t) of[0]);
+    if (of[1] >= 0)
+        ip_add_u32 (&r, NETNSA_NSID, (uint32_t) of[1]);
+    if (ip_ask (&r, &ids, 0) < 0) {
+        if (of[1] >= 0)
+            return 2;
+        fflush (stdout);
+        fputs ("Dump terminated\n", stderr);
         return 1;
+    }
     ip_begin ();
     for (struct ip_message *a = ids.first; a; a = a->next) {
-        ip_attrs tb[NETNSA_MAX + 1];
-        if (!ip_message_attrs (&a->h, sizeof (struct rtgenmsg), tb, NETNSA_MAX) || !tb[NETNSA_NSID])
+        ip_attrs tb[IN_CURRENT_NSID + 1];
+        if (!ip_message_attrs (&a->h, sizeof (struct rtgenmsg), tb, IN_CURRENT_NSID) || !tb[NETNSA_NSID])
             continue;
         int id = (int) ip_value (tb[NETNSA_NSID]);
-        const char *name = ip_netns_name (id);
         ip_open (NULL, '{');
-        ip_put_u ("nsid", "nsid %llu ", (unsigned) id);
+        if (id >= 0)
+            ip_put_u ("nsid", "nsid %llu ", (unsigned) id);
+        else
+            ip_only ("nsid unassigned ");
+        if (tb[IN_CURRENT_NSID]) {
+            id = (int) ip_value (tb[IN_CURRENT_NSID]);
+            if (id >= 0)
+                ip_put_u ("current-nsid", "current-nsid %llu ", (unsigned) id);
+            else
+                ip_only ("current-nsid unassigned ");
+        }
+        const char *name = id < 0 ? NULL : ip_netns_name (id);
         if (name)
             ip_put ("name", "(iproute2 netns name: %s)", name);
         ip_only ("\n");
@@ -187,9 +274,17 @@ in_exec (void)
     return 1;
 }
 
-/* Run it as a program of its own, and wait. */
+/* For in_run, which has a number for those that need one. */
 static int
-in_run (const char *netns)
+in_run_enter (const char *name, unsigned number)
+{
+    (void) number;
+    return in_enter (name);
+}
+
+/* Run it as a program of its own, after ENTER, and wait. */
+static int
+in_run (int (*enter) (const char *, unsigned), const char *name, unsigned number)
 {
     int status;
     fflush (stdout);
@@ -197,7 +292,7 @@ in_run (const char *netns)
     if (pid < 0)
         ip_fail (1, "fork: %s", strerror (errno));
     if (!pid) {
-        int rc = netns && in_enter (netns) < 0 ? 255 : in_exec ();
+        int rc = enter (name, number) < 0 ? 255 : in_exec ();
         fflush (stdout);
         fflush (stderr);
         _exit (rc);
@@ -205,7 +300,7 @@ in_run (const char *netns)
     while (waitpid (pid, &status, 0) < 0)
         if (errno != EINTR)
             return 1;
-    return WIFEXITED (status) ? WEXITSTATUS (status) : 1;
+    return WIFEXITED (status) ? WEXITSTATUS (status) : 128 + WTERMSIG (status);
 }
 
 static int
@@ -213,7 +308,7 @@ in_run_one (const char *name, void *data)
 {
     (void) data;
     printf ("\nnetns: %s\n", name);
-    in_run (name);
+    in_run (in_run_enter, name, 0);
     return 0;
 }
 
@@ -385,7 +480,7 @@ static const char in_usage[] =
     "       ip netns identify [ PID ]\n"
     "       ip netns pids NAME\n"
     "       ip [ -all ] netns exec [ NAME ] COMMAND ...\n"
-    "       ip netns list-id\n";
+    "       ip netns list-id [ target-nsid NUMBER ] [ nsid NUMBER ]\n";
 
 static int
 in_netns (void)
@@ -426,7 +521,7 @@ in_netns (void)
             in_each (in_run_one, NULL);
             return 0;
         }
-        return in_run (name);
+        return in_run (in_run_enter, name, 0);
     }
     if (ip_same (word, "monitor"))
         ip_fail (1, "ip netns: monitor is not supported here.");

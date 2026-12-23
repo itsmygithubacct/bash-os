@@ -768,6 +768,20 @@ il_read_filter (struct ip_filter *f, int flush)
 
 struct il_change { const char *name, *kind; unsigned index, group; int have_group, moved; };
 
+/* The number of the device NAME in the namespace with the number ID. */
+static unsigned
+il_index_in (int id, const char *name)
+{
+    struct ip_request r;
+    struct ip_answer a;
+    struct ifinfomsg *i = ip_request_of (&r, RTM_GETLINK, 0, sizeof *i);
+    ip_add_u32 (&r, IFLA_TARGET_NETNSID, (uint32_t) id);
+    ip_add_text (&r, strlen (name) < IFNAMSIZ ? IFLA_IFNAME : IFLA_ALT_IFNAME, name);
+    if (ip_ask (&r, &a, 0) < 0 || !a.first || a.first->h.nlmsg_len < NLMSG_LENGTH (sizeof *i))
+        return 0;
+    return (unsigned) ((struct ifinfomsg *) NLMSG_DATA (&a.first->h))->ifi_index;
+}
+
 /* The words of link add and link set, up to "type", go into R. */
 static void
 il_read_link (struct ip_request *r, struct ifinfomsg *i, struct il_change *c, int add)
@@ -779,7 +793,10 @@ il_read_link (struct ip_request *r, struct ifinfomsg *i, struct il_change *c, in
         { "numtxqueues", IFLA_NUM_TX_QUEUES }, { "numrxqueues", IFLA_NUM_RX_QUEUES }, { "gso_max_size", IFLA_GSO_MAX_SIZE },
         { "gso_max_segs", IFLA_GSO_MAX_SEGS }, { "gso_ipv4_max_size", IFLA_GSO_IPV4_MAX_SIZE }, { "gro_max_size", IFLA_GRO_MAX_SIZE },
         { "gro_ipv4_max_size", IFLA_GRO_IPV4_MAX_SIZE } };
-    const char *device = NULL;
+    const char *device = NULL, *of = NULL;     /* the device, and the one that it stands on */
+    const char *of_name = NULL;
+    int of_netns = -1;                  /* where OF is */
+    unsigned long long netns_pid = 0;
     int have_mtu = 0, have_queue = 0, have_netns = 0, have_queues[2] = { 0, 0 };
 
     while (ip.w) {
@@ -809,22 +826,17 @@ il_read_link (struct ip_request *r, struct ifinfomsg *i, struct il_change *c, in
                 ip_bad (value, "Invalid \"index\" value");
             i->ifi_index = (int) x;
         } else if (ip_is (word, "link")) {
-            value = ip_need ();
-            unsigned index = add ? ip_index (value) : 0;
-            if (add && !index)
-                ip_no_device (value);
-            if (add)
-                ip_add_u32 (r, IFLA_LINK, index);
+            of = ip_need ();
         } else if (ip_is (word, "address") || ip_is (word, "broadcast") || ip_same (word, "brd")) {
             uint8_t b[32] = { 0 };
             size_t length = ip_read_mac (ip_need (), b, sizeof b);
             int type = -1;
             struct ifreq q;
-            const char *of = device ? device : add ? NULL : c->name;
-            int fd = of && strlen (of) < IFNAMSIZ ? socket (AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0) : -1;
+            const char *known = device ? device : add ? NULL : c->name;
+            int fd = known && strlen (known) < IFNAMSIZ ? socket (AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0) : -1;
             if (fd >= 0) {
                 memset (&q, 0, sizeof q);
-                strcpy (q.ifr_name, of);
+                strcpy (q.ifr_name, known);
                 if (ioctl (fd, SIOCGIFHWADDR, &q) == 0)
                     type = q.ifr_hwaddr.sa_family;
                 close (fd);
@@ -855,6 +867,7 @@ il_read_link (struct ip_request *r, struct ifinfomsg *i, struct il_change *c, in
             } else if (ip_number (value, INT_MAX, &pid) == 0 && (fd = open (ip_text ("/proc/%s/ns/net", value), O_RDONLY | O_CLOEXEC)) >= 0) {
                 close (fd);
                 ip_add_u32 (r, IFLA_NET_NS_PID, (uint32_t) pid);
+                netns_pid = pid;
             } else
                 ip_bad2 (value, "Invalid \"netns\" value");
         } else if (s < 6) {
@@ -913,13 +926,22 @@ il_read_link (struct ip_request *r, struct ifinfomsg *i, struct il_change *c, in
             ip_nest_end (r, af);
         } else if (ip_same (word, "protodown"))
             ip_add_u8 (r, IFLA_PROTO_DOWN, (uint8_t) ip_off_on ("protodown", 22));
-        else if (ip_same (word, "link-netnsid"))
-            ip_add_u32 (r, IFLA_LINK_NETNSID, ip_u32 ("Invalid \"link-netnsid\" value", 1));
+        else if (ip_same (word, "link-netnsid") || ip_same (word, "link-netns")) {
+            unsigned long long x;
+            value = ip_need ();
+            if (of_netns >= 0)
+                ip_second ("link-netns/link-netnsid", value);
+            if (word[10])
+                of_netns = ip_number (value, INT_MAX, &x) < 0 ? -1 : (int) x;
+            else
+                of_netns = in_need_id (value), of_name = value;
+            if (of_netns < 0)
+                ip_bad2 (value, ip_text ("Invalid \"%s\" value", word));
+        }
         else if (ip_is (word, "type")) {
             c->kind = ip_need ();
             break;
-        } else if (ip_same (word, "vf") || !strncmp (word, "xdp", 3) || ip_same (word, "parentdev") || ip_same (word, "protodown_reason")
-                   || ip_same (word, "link-netns"))
+        } else if (ip_same (word, "vf") || !strncmp (word, "xdp", 3) || ip_same (word, "parentdev") || ip_same (word, "protodown_reason"))
             ip_fail (1, "ip link: %s is not supported here.", word);
         else {
             if (ip_is (word, "help"))
@@ -934,6 +956,21 @@ il_read_link (struct ip_request *r, struct ifinfomsg *i, struct il_change *c, in
         }
     }
     c->moved = have_netns;
+    if (of_netns >= 0) {
+        /* The kernel takes this number as one of the namespace that the device
+           is made in, which may have another for the same. */
+        int id = !of_name || !have_netns ? of_netns
+                 : in_id_there (netns_pid ? ip_text ("/proc/%llu/ns/net", netns_pid) : ip_text ("/proc/self/fd/%d", ip.netns_fd), of_name);
+        if (id < 0)
+            ip_bad2 (of_name, "Invalid \"link-netns\" value");
+        ip_add_u32 (r, IFLA_LINK_NETNSID, (uint32_t) id);
+    }
+    if (of && add) {
+        unsigned index = of_netns < 0 ? ip_index (of) : il_index_in (of_netns, of);
+        if (!index)
+            ip_no_device (of);
+        ip_add_u32 (r, IFLA_LINK, index);
+    }
     if (!device)
         return;
     if (add) {
@@ -1073,7 +1110,7 @@ static const char il_link_usage[] =
     "       [ master DEVICE ] [ vrf NAME ] [ nomaster ] [ netns { PID | NAME | FILE } ]\n"
     "       [ arp { on | off } ] [ multicast { on | off } ] [ allmulticast { on | off } ]\n"
     "       [ promisc { on | off } ] [ trailers { on | off } ] [ dynamic { on | off } ]\n"
-    "       [ carrier { on | off } ] [ protodown { on | off } ] [ link-netnsid ID ]\n"
+    "       [ carrier { on | off } ] [ protodown { on | off } ] [ { link-netns NETNS | link-netnsid ID } ]\n"
     "       [ addrgenmode { eui64 | none | stable_secret | random } ]\n"
     "       [ numtxqueues NUMBER ] [ numrxqueues NUMBER ] [ gso_max_size BYTES ]\n"
     "       [ gso_max_segs PACKETS ] [ gso_ipv4_max_size BYTES ] [ gro_max_size BYTES ]\n"
