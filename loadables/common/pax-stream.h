@@ -249,7 +249,10 @@ struct bashos_pax_write_context {
        quiet_failed_read (--warning=no-failed-read) leaves the warning out.
        quiet_cachedir (--warning=no-cachedir): no notice with -v for a
        directory that --exclude-tag-all leaves out. */
-    int ignore_failed_read, quiet_failed_read, quiet_cachedir;
+    int ignore_failed_read, quiet_failed_read, quiet_cachedir, quiet_xdev;
+    /* tar: an ignore file could not be read; nothing more is stored. */
+    int fatal;
+    unsigned rule_groups;      /* ignore files read so far */
     /* tar --no-wildcards-match-slash: '*' in an --exclude stops at '/'. */
     int no_match_slash;
     /* strip_slash: the ".." prefixes already reported, as "M" or "H"
@@ -290,7 +293,17 @@ int bashos_pax_group_map(struct bashos_pax_write_context *, const char *path);
 int bashos_pax_set_mtime(struct bashos_pax_write_context *, const char *seconds);
 /* tar --format / pax -x NAME: BASHOS_PAX_FMT_*, or -1 for an unknown name. */
 int bashos_pax_format(const char *name);
-int bashos_pax_add_rule_file(struct bashos_pax_write_context *, const char *, int tag);
+/* What a file named by --exclude-ignore, --exclude-vcs-ignores or
+   --exclude-tag means. TAG_*: a directory that holds it is left out (ALL),
+   or stored without its entries (UNDER) or with that file alone
+   (CONTENTS); CACHEDIR: only if it starts with the cache signature. */
+enum { BASHOS_PAX_IGNORE = 0, BASHOS_PAX_IGNORE_CVS, BASHOS_PAX_IGNORE_GIT, BASHOS_PAX_IGNORE_BZR,
+       BASHOS_PAX_IGNORE_HG, BASHOS_PAX_TAG_ALL, BASHOS_PAX_TAG_CONTENTS, BASHOS_PAX_TAG_UNDER,
+       BASHOS_PAX_TAG_CACHEDIR = 16 };
+int bashos_pax_add_rule_file(struct bashos_pax_write_context *, const char *, int kind);
+/* For directory PATH: BASHOS_PAX_TAG_CONTENTS or _UNDER with the tag's name
+   in *TAG, after the notice of tar -v; else 0. */
+int bashos_pax_tagged(const struct bashos_pax_write_context *, const char *path, const char **tag);
 int bashos_pax_enter_dir(struct bashos_pax_write_context *, int dirfd);
 void bashos_pax_leave_dir(struct bashos_pax_write_context *, struct pax_exclude_rule *previous);
 void bashos_pax_write_clear(struct bashos_pax_write_context *);

@@ -16,6 +16,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `openssl s_client` connects with TLS 1.2 or 1.3, displays the peer chain and checks certificates with the same rules as `openssl verify`.
 - `zstd --format=` accepts zstd, gzip, xz, lzma and lz4. It selects the output encoder while decoding still recognizes each frame automatically.
 - `tar -x` takes `-k`, `--skip-old-files`, `--keep-newer-files`, `-U`, `--recursive-unlink` and `--no-overwrite-dir`, which say what becomes of files that are there already.
+- `tar -c` takes `--exclude-vcs`, `--exclude-vcs-ignores`, `--exclude-caches`, `--exclude-tag` and their `-under` and `-all` forms, and `--one-file-system`. Patterns of `--exclude-ignore` files are matched as in GNU tar, also against the whole path.
 - `tar --mode` stores the permissions that `chmod` would give each file.
 - `tar -T`, `--files-from` and `-X` read file lists and exclusions. Append and update accept NUL-separated names from standard input.
 - `tar -W` and `--verify` compare the finished archive with files on disk, including members stored before an append or update.

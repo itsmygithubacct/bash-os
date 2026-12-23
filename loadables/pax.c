@@ -23,6 +23,7 @@
 #include <string.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <regex.h>
 #include <unistd.h>
 #include <dirent.h>
 #include <fnmatch.h>
@@ -3838,53 +3839,137 @@ struct bashos_pax_hardlink {
 
 struct pax_exclude_rule {
     struct pax_exclude_rule *next;
-    int tag;
+    int kind;          /* BASHOS_PAX_IGNORE*, BASHOS_PAX_TAG_* */
+    unsigned group;    /* patterns: the ignore file they come from */
+    int include;       /* a "!" pattern: not excluded after all */
+    int literal, tree; /* no special characters; also all below the name */
+    regex_t *re;       /* a regular expression, or NULL for a glob */
     char text[];
 };
 
-static int push_rule(struct pax_exclude_rule **list, const char *text, int tag){
-    struct pax_exclude_rule *r = malloc(sizeof *r + strlen(text) + 1);
-    if(!r){ builtin_error("out of memory"); return -1; }
-    strcpy(r->text, text); r->tag = tag; r->next = *list; *list = r;
-    return 0;
+static struct pax_exclude_rule *push_rule(struct pax_exclude_rule **list, const char *text, int kind){
+    struct pax_exclude_rule *r = calloc(1, sizeof *r + strlen(text) + 1);
+    if(!r){ builtin_error("out of memory"); return NULL; }
+    strcpy(r->text, text); r->kind = kind; r->next = *list; *list = r;
+    return r;
 }
 
-int bashos_pax_add_rule_file(struct bashos_pax_write_context *ctx, const char *file, int tag){
-    if(!*file){ builtin_error("missing exclusion file name"); return -1; }
-    return push_rule(&ctx->rule_files, file, tag);
+int bashos_pax_add_rule_file(struct bashos_pax_write_context *ctx, const char *file, int kind){
+    return push_rule(&ctx->rule_files, file, kind) ? 0 : -1;
 }
 
 void bashos_pax_leave_dir(struct bashos_pax_write_context *ctx, struct pax_exclude_rule *previous){
     while(ctx->local_patterns != previous){
         struct pax_exclude_rule *r = ctx->local_patterns;
-        ctx->local_patterns = r->next; free(r);
+        ctx->local_patterns = r->next;
+        if(r->re){ regfree(r->re); free(r->re); }
+        free(r);
     }
 }
 
+/* One line P of an ignore file of the given KIND. REGEX is the state that
+   .hgignore's "syntax:" lines change. Returns -1 when out of memory. */
+static int pax_ignore_line(struct bashos_pax_write_context *ctx, char *p, int kind, int *regex){
+    size_t n = strlen(p);
+    int include = 0, is_regex = 0, tree = 0;
+    if(kind == BASHOS_PAX_IGNORE_CVS){
+        /* Words, with no quoting and no comments. */
+        for(char *save = NULL, *w = strtok_r(p, " \t\r\f\v", &save); w; w = strtok_r(NULL, " \t\r\f\v", &save)){
+            struct pax_exclude_rule *r = push_rule(&ctx->local_patterns, w, 0);
+            if(!r) return -1;
+            r->group = ctx->rule_groups;
+        }
+        return 0;
+    }
+    while(n && isspace((unsigned char)p[n-1])) p[--n] = 0;
+    while(isspace((unsigned char)*p)) p++, n--;
+    if(*p == '#') return 0;
+    if(kind == BASHOS_PAX_IGNORE_BZR){
+        if(*p == '!'){ if(p[1] == '!') p += 2; else { p++; include = 1; } }
+        if(!strncmp(p, "RE:", 3)){ p += 3; is_regex = 1; }
+    } else if(kind == BASHOS_PAX_IGNORE_HG){
+        if(!strncmp(p, "syntax:", 7)){
+            p += 7;
+            while(isspace((unsigned char)*p)) p++;
+            if(!strcmp(p, "regexp")) *regex = 1;
+            else if(!strcmp(p, "glob")) *regex = 0;
+            return 0;
+        }
+        is_regex = *regex;
+        n = strlen(p);
+        if(n && p[n-1] == '/'){ p[--n] = 0; tree = 1; }
+    }
+    if(!*p) return 0;
+    struct pax_exclude_rule *r = push_rule(&ctx->local_patterns, p, 0);
+    if(!r) return -1;
+    r->group = ctx->rule_groups; r->include = include; r->tree = tree;
+    /* As in GNU tar an expression counts as one only with one of these
+       characters; it, and one that does not compile, is taken literally. */
+    if(is_regex){
+        size_t i = 0;
+        while(p[i] && !strchr(".{}()?*[", p[i])) i += p[i] == '\\' && p[i+1] ? 2 : 1;
+        r->literal = 1;
+        if(p[i] && (r->re = malloc(sizeof *r->re))){
+            if(regcomp(r->re, p, REG_EXTENDED|REG_NOSUB)){ free(r->re); r->re = NULL; }
+            else r->literal = 0;
+        }
+    }
+    return 0;
+}
+
+static int pax_rule_matches(const struct pax_exclude_rule *r, const char *name){
+    if(r->re) return regexec(r->re, name, 0, NULL, 0) == 0;
+    if(r->literal){
+        size_t n = strlen(r->text);
+        return !strncmp(r->text, name, n) && (!name[n] || (r->tree && name[n] == '/'));
+    }
+    return fnmatch(r->text, name, FNM_PATHNAME | (r->tree ? FNM_LEADING_DIR : 0)) == 0;
+}
+
+/* Whether an ignore file leaves NAME out. Each file decides by the last of
+   its patterns that matches; when none does, one that begins with a "!"
+   pattern leaves the name out, as in GNU tar. */
+static int pax_ignored(const struct pax_exclude_rule *r, const char *name){
+    while(r){
+        unsigned group = r->group;
+        int out = -1, last = 0;
+        for(; r && r->group == group; r = r->next){
+            last = r->include;
+            if(out < 0 && pax_rule_matches(r, name)) out = !r->include;
+        }
+        if(out < 0 ? last : out) return 1;
+    }
+    return 0;
+}
+
 /* Inherit patterns down this directory's branch. Each pattern applies
-   to a directory entry's basename. Other branches retain their own rules. */
+   to an entry's path as given and to its last component. Other branches retain their own rules.
+   Returns -1 on an error; one with ctx->fatal set ends the archive. */
 int bashos_pax_enter_dir(struct bashos_pax_write_context *ctx, int dirfd){
+    int rc = 0;
     for(struct pax_exclude_rule *r = ctx->rule_files; r; r = r->next){
-        if(r->tag) continue;
+        if(r->kind >= BASHOS_PAX_TAG_ALL || !*r->text) continue;
         int fd = openat(dirfd, r->text, O_RDONLY|O_NONBLOCK|O_CLOEXEC);
         if(fd < 0 && errno == ENOENT) continue;
         struct stat st;
-        if(fd < 0 || fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)){
-            if(fd >= 0) close(fd);
-            builtin_error("%s: cannot read ignore file", r->text); return -1;
+        if(fd < 0){ builtin_error("%s: Cannot open: %s", r->text, strerror(errno)); rc = -1; continue; }
+        if(fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)){
+            builtin_error("%s: %s", r->text, S_ISDIR(st.st_mode) ? strerror(EISDIR) : "cannot read ignore file");
+            close(fd); ctx->fatal = 1; return -1;
         }
         FILE *f = fdopen(fd, "r");
-        if(!f){ close(fd); builtin_error("%s: %s", r->text, strerror(errno)); return -1; }
-        char *line = NULL; size_t cap = 0; ssize_t n; int failed = 0;
-        while((n = getline(&line, &cap, f)) >= 0){
+        if(!f){ close(fd); builtin_error("%s: %s", r->text, strerror(errno)); ctx->fatal = 1; return -1; }
+        char *line = NULL; size_t cap = 0; ssize_t n; int regex = 1;
+        ctx->rule_groups++;
+        while(!ctx->fatal && (n = getline(&line, &cap, f)) >= 0){
             if(n && line[n-1] == '\n') line[--n] = 0;
-            if(n && push_rule(&ctx->local_patterns, line, 0) < 0){ failed = 1; break; }
+            if(pax_ignore_line(ctx, line, r->kind, &regex) < 0) ctx->fatal = 1;
         }
-        if(ferror(f)){ builtin_error("%s: read error", r->text); failed = 1; }
+        if(ferror(f)){ builtin_error("%s: read error", r->text); ctx->fatal = 1; }
         free(line); fclose(f);
-        if(failed) return -1;
+        if(ctx->fatal) return -1;
     }
-    return 0;
+    return rc;
 }
 
 struct pax_owner_map {
@@ -3963,28 +4048,62 @@ static int remember_hardlink(struct bashos_pax_write_context *ctx, const struct 
     return 0;
 }
 
+/* The --exclude-tag* or --exclude-caches* rule that holds for directory
+   PATH, the last one given first, or NULL. */
+static const struct pax_exclude_rule *pax_dir_tag(const struct bashos_pax_write_context *ctx, const char *path){
+    static const char signature[] = "Signature: 8a477f597d28d172789f06886806bc55";
+    for(const struct pax_exclude_rule *r = ctx->rule_files; r; r = r->next){
+        char tag[PATH_MAX], buf[sizeof signature - 1];
+        if(r->kind < BASHOS_PAX_TAG_ALL || !*r->text || path_join3(tag, sizeof tag, path, r->text) < 0) continue;
+        int fd = open(tag, O_RDONLY|O_NONBLOCK|O_CLOEXEC|(ctx->dereference ? 0 : O_NOFOLLOW));
+        if(fd < 0) continue;
+        int hit = !(r->kind & BASHOS_PAX_TAG_CACHEDIR) ||
+                  (read(fd, buf, sizeof buf) == (ssize_t)sizeof buf && !memcmp(buf, signature, sizeof buf));
+        close(fd);
+        if(hit) return r;
+    }
+    return NULL;
+}
+
+/* GNU tar -v names the directory, with its '/' (not in -g and -G), and
+   the tag. */
+static void pax_tag_notice(const struct bashos_pax_write_context *ctx, const char *path, const char *tag, const char *what){
+    if(!ctx->tar_words || !ctx->verbose_out || ctx->quiet_cachedir) return;
+    size_t n = strlen(path);
+    char *dir = malloc(n + 2);
+    if(!dir) return;
+    memcpy(dir, path, n + 1);
+    if(!ctx->incremental && n && dir[n-1] != '/') strcpy(dir + n, "/");
+    char *qd = tar_quote_colon(dir, ctx->quoting), *qt = tar_quote(tag, ctx->quoting);
+    builtin_error("%s: contains a cache directory tag %s; %s not dumped", qd ? qd : dir, qt ? qt : tag, what);
+    free(qd); free(qt); free(dir);
+}
+
+int bashos_pax_tagged(const struct bashos_pax_write_context *ctx, const char *path, const char **tag){
+    const struct pax_exclude_rule *r = pax_dir_tag(ctx, path);
+    int kind = r ? r->kind & ~BASHOS_PAX_TAG_CACHEDIR : 0;
+    if(kind != BASHOS_PAX_TAG_CONTENTS && kind != BASHOS_PAX_TAG_UNDER) return 0;
+    pax_tag_notice(ctx, path, r->text, "contents");
+    *tag = r->text;
+    return kind;
+}
+
 static int member_excluded(const struct bashos_pax_write_context *ctx, const char *path){
-    const char *base = strrchr(path, '/');
-    for(struct pax_exclude_rule *r = ctx->local_patterns; r; r = r->next)
-        if(!fnmatch(r->text, base ? base + 1 : path, 0)) return 1;
+    if(ctx->local_patterns){
+        const char *name = path, *base = strrchr(path, '/');
+        while(name[0] == '.' && name[1] == '/') for(name += 2; *name == '/'; name++) ;
+        if(pax_ignored(ctx->local_patterns, name) || (base && pax_ignored(ctx->local_patterns, base + 1))) return 1;
+    }
     /* Before the tags: a directory a pattern leaves out gets no notice. */
     if(name_excluded(ctx->excludes, ctx->exclude_anchored, ctx->nexcludes, path, ctx->no_match_slash)) return 1;
-    for(struct pax_exclude_rule *r = ctx->rule_files; r; r = r->next){
-        if(!r->tag) continue;
-        struct stat st;
-        if((ctx->dereference ? stat : lstat)(path, &st) < 0 || !S_ISDIR(st.st_mode)) break;
-        char tag[PATH_MAX];
-        if(path_join3(tag, sizeof tag, path, r->text) < 0 || lstat(tag, &st) < 0) continue;
-        if(ctx->tar_words && ctx->verbose_out && !ctx->quiet_cachedir){
-            /* GNU tar -v names the directory, with its '/', and the tag. */
-            tag[strlen(tag) - strlen(r->text)] = 0;
-            char *qd = tar_quote_colon(tag, ctx->quoting), *qt = tar_quote(r->text, ctx->quoting);
-            builtin_error("%s: contains a cache directory tag %s; directory not dumped", qd ? qd : tag, qt ? qt : r->text);
-            free(qd); free(qt);
-        }
-        return 1;
-    }
-    return 0;
+    int tags = 0;
+    for(struct pax_exclude_rule *r = ctx->rule_files; r && !tags; r = r->next) tags = r->kind >= BASHOS_PAX_TAG_ALL;
+    struct stat st;
+    if(!tags || (ctx->dereference ? stat : lstat)(path, &st) < 0 || !S_ISDIR(st.st_mode)) return 0;
+    const struct pax_exclude_rule *r = pax_dir_tag(ctx, path);
+    if(!r || (r->kind & ~BASHOS_PAX_TAG_CACHEDIR) != BASHOS_PAX_TAG_ALL) return 0;
+    pax_tag_notice(ctx, path, r->text, "directory");
+    return 1;
 }
 
 /* -u: whether the archive already has NAME at least as new as MTIME, or
@@ -4249,9 +4368,15 @@ static int emit_ext(struct bashos_pax_write_context *ctx, FILE *out, int fmt, co
 }
 
 /* FOLLOW: archive what a symlink points to (pax -L / -H, tar -h). */
+static int write_member_any(FILE *out, const char *path, struct bashos_pax_write_context *ctx, int follow);
+
 static int write_member_follow(FILE *out, const char *path, struct bashos_pax_write_context *ctx, int follow){
+    return member_excluded(ctx, path) ? 0 : write_member_any(out, path, ctx, follow);
+}
+
+/* PATH whatever the exclusion patterns say. */
+static int write_member_any(FILE *out, const char *path, struct bashos_pax_write_context *ctx, int follow){
     struct stat st;
-    if(member_excluded(ctx, path)) return 0;
     if((follow ? stat : lstat)(path, &st) < 0){
         /* tar --ignore-failed-read: GNU's warning (unless quieted), status 0. */
         if(ctx->tar_words && ctx->ignore_failed_read){
@@ -4525,10 +4650,25 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
             }
         }
         free(extra);
+        const char *tag = NULL;
+        int tagged = ctx->rule_files ? bashos_pax_tagged(ctx, path, &tag) : 0;
         if(ctx->no_recurse){ if(d) closedir(d); return 0; }
         if(ctx->one_fs){
             if(!ctx->one_fs_have){ ctx->one_fs_dev = st.st_dev; ctx->one_fs_have = 1; }
-            else if(stp->st_dev != ctx->one_fs_dev){ if(d) closedir(d); return 0; }
+            else if(stp->st_dev != ctx->one_fs_dev){
+                if(d) closedir(d);
+                if(ctx->tar_words && ctx->verbose_out && !ctx->quiet_xdev)
+                    builtin_error("%s%s: file is on a different filesystem; not dumped", pax_diag(ctx, path),
+                                  path[strlen(path)-1] == '/' ? "" : "/");
+                return 0;
+            }
+        }
+        if(tagged){
+            if(d) closedir(d);
+            char *child = tagged == BASHOS_PAX_TAG_CONTENTS ? pax_path_join(path, tag) : NULL;
+            int rc = child ? write_member_any(out, child, ctx, ctx->dereference) : 0;
+            free(child);
+            return rc;
         }
         if(!d) d = opendir(path);
         if(!d){
@@ -4539,7 +4679,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
             builtin_error(ctx->tar_words ? "%s: Cannot open: %s" : "%s: %s", pax_diag(ctx, path), strerror(errno)); return 1;
         }
         struct pax_exclude_rule *previous = ctx->local_patterns;
-        int rc = bashos_pax_enter_dir(ctx, dirfd(d)) < 0;
+        int entered = bashos_pax_enter_dir(ctx, dirfd(d)) < 0, rc = ctx->fatal;
         struct dirent *de;
         char **names = NULL; size_t nn = 0, cap = 0;
         while(!rc && (de = readdir(d)) != NULL){
@@ -4555,14 +4695,15 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         closedir(d);
         if(ctx->sort_names && nn) qsort(names, nn, sizeof *names, cmp_names);
         for(size_t i = 0; i < nn; i++){
-            char *child = pax_path_join(path, names[i]);
-            if(!child){ builtin_error("out of memory"); rc = 1; }
+            char *child = ctx->fatal ? NULL : pax_path_join(path, names[i]);
+            if(ctx->fatal) rc = 1;
+            else if(!child){ builtin_error("out of memory"); rc = 1; }
             else { rc |= write_member(out, child, ctx); free(child); }
             free(names[i]);
         }
         free(names);
         bashos_pax_leave_dir(ctx, previous);
-        return rc;
+        return rc | entered;
     }
     if(skip_header){ free(extra); return 0; }
     if(S_ISLNK(st.st_mode)){
@@ -4756,6 +4897,7 @@ int bashos_pax_write_member_context(FILE *out, const char *path, struct bashos_p
         if(!(trimmed = strndup(path, n))){ builtin_error("out of memory"); return 1; }
         path = trimmed;
     }
+    if(ctx->tar_words) ctx->one_fs_have = 0;      /* each operand its own */
     int rc = write_member_follow(out, path, ctx, ctx->dereference || ctx->dereference_operands) || ferror(out);
     free(trimmed);
     hdr_format = BASHOS_PAX_FMT_DEFAULT; hdr_incremental = 0; hdr_orig = NULL; hdr_posix = 0;
