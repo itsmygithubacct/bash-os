@@ -221,6 +221,16 @@ git_stash_made_release (struct git_stash_made *made)
     free (made->message);
 }
 
+/* Whether a file is as in the index, also one marked assume-unchanged. */
+static int
+git_stash_matches (git_context *ctx, const char *full, const bgit_index_entry *held,
+                   const struct stat *st)
+{
+    bgit_index_entry seen = *held;
+    seen.flags &= ~0x8000;
+    return bgit_worktree_matches (&ctx->odb, full, &seen, st);
+}
+
 static int
 git_stash_same (const bgit_index_entry *a, const bgit_index_entry *b)
 {
@@ -272,11 +282,14 @@ git_stash_gather (git_context *ctx, struct git_state *state,
             }
             else if (gone || !held ||
                      (S_ISREG (st.st_mode) && access (full, R_OK) < 0) ||
-                     !bgit_worktree_matches (&ctx->odb, full, held, &st)) {
+                     !git_stash_matches (ctx, full, held, &st)) {
                 there = git_stash_file (ctx, known->path, &now);
                 if (there < 0)
                     fprintf (stderr, "fatal: Unable to process path %s\n", known->path);
-                if (held && !(there > 0 && git_stash_same (held, &now))) changed = 1;
+                /* An edit git was told not to look at goes along, for the file is
+                   put back, but is no reason to stash. */
+                if (held && !(held->flags & 0x8000) &&
+                    !(there > 0 && git_stash_same (held, &now))) changed = 1;
             }
         }
         rc = there < 0 || (there && git_stash_add (&made->work, &now) < 0) ? -1 : 0;

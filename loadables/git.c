@@ -12833,6 +12833,11 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
             char full[4096];
             snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, entries[i].path);
             struct stat st;
+            /* What git is to do without stays so. */
+            if (before && !(before->flags & 0x3000) && (before->flags2 & 0x4000)) {
+                entries[i].flags2 |= 0x4000;
+                continue;
+            }
             if (lstat (full, &st) != 0) continue;
             if (!bgit_worktree_matches (&ctx->odb, full, &entries[i], &st))
                 continue;
@@ -14039,8 +14044,15 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
                 if (with_index && !cached) {
                     const bgit_index_entry *staged =
                         git_index_lookup (state.index, state.n_index, from);
+                    /* An edit git was told not to look at would go into the index. */
+                    bgit_index_entry seen;
+                    if (staged) {
+                        seen = *staged;
+                        seen.flags &= ~0x8000;
+                        seen.flags2 &= ~0x4000;
+                    }
                     if (!staged || (staged->mode == 0160000 ? !S_ISDIR (st.st_mode)
-                                    : !bgit_worktree_matches (&ctx->odb, source, staged, &st))) {
+                                    : !bgit_worktree_matches (&ctx->odb, source, &seen, &st))) {
                         fflush (stdout);
                         fprintf (stderr, "error: %s: does not %s index\n", from,
                                  staged ? "match" : "exist in");

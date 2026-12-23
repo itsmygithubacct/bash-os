@@ -574,6 +574,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git config` refuses a name such as `user.first_name`, as Git does. It wrote such a name before, and then no `git` command could read
   the file.
 - An object that lies in two packs has a short name again; `git show 8d2fee7` called it ambiguous.
+- `git am` and `git apply --index` refuse a patch to a file that is marked `--assume-unchanged` or `--skip-worktree` and has an edit;
+  the edit went into the commit. `git reset COMMIT` keeps the `--skip-worktree` mark, and `git stash` keeps such an edit.
+- `e2fsck -y` of a filesystem with `bigalloc` no longer deletes a file that shares a cluster with another. It cannot repair that and says so.
 - `git config` writes a new section on a line of its own in a file whose last line has no newline, where it was joined to that line and lost;
   takes out or replaces a setting over several lines whole; and does not replace or remove several values of a key at once unless
   `--unset-all` says so.
