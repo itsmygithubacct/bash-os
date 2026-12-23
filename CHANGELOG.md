@@ -14,12 +14,12 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git fetch` from a remote without a `fetch` line writes `FETCH_HEAD` alone, brings a new annotated tag of a commit that is
   here already, and empties `FETCH_HEAD` before it begins. A bare number is taken for seconds since 1970 where a date is read.
 - `git` takes in packs faster: each object is read once, a large pack is kept as a pack also when it leans on objects that are here
+  already, and many small objects go to the disk together (`git add` of 1500 files 0.3 s, before 1.3 s). Objects, packs and the index
+  follow the umask.
 - `git rev-list --objects` takes a twentieth of the time in a large repository and writes its lines in git's order: the commits, then the objects. `git rev-list` takes paths, `A...B`, `--reverse` and any number of revisions; `git log A..B -- PATH` leaves out a merge that has the path as `A` has it, and a shallow history ends where it ends.
 - `git diff`, `git show`, `git log -p` and `git log --stat` take half the time or less for large files, and the text after the second `@@` no longer ends inside a character.
 - `git grep` is five to ten times faster. It finds empty lines, matches far into a very long line, writes lines with NUL bytes whole, and says so when a file of the repository cannot be read instead of passing it over.
 - `git status` looks at each file once instead of three times. `git status`, `git ls-files -o` and `git clean` pass over pipes, sockets and devices, as git does; `git clean -f` deleted them.
-  already, and many small objects go to the disk together (`git add` of 1500 files 0.3 s, before 1.3 s). Objects, packs and the index
-  follow the umask.
 - After a merge refused for what is staged, a new file that is staged but gone from the folder is there again, as with Git.
 - `git` is many times faster in a repository with thousands of commits: `git log` with a path, `--follow` and `-S`, `git blame`, reading objects from packs, `git push` (it sent most of the repository again; now only what is missing) and `git clone` of a folder.
 - `git clone FOLDER` takes the packs and objects of the folder by hard link, or as copies where that is not possible, after checking them. `--no-local` asks for the usual way.
