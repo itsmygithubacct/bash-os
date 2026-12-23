@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Independent socket records drive the production ss and shared backend."""
+"""Independent socket records drive the production ss."""
 import argparse
 import contextlib
 import hashlib
@@ -101,11 +101,20 @@ def ss_text(rows, hide_netid=False, show_proc=False, header=True):
         lines.append(''.join(parts))
     return '\n'.join(lines) + '\n'
 
-def rows_from_netstat(text):
+# Rows as text: protocol, queues, both ends, state, owner.
+def row(proto, recv, send, local, peer, state, owner=''):
+    return f'{proto:<5} {recv:<6} {send:<6} {local:<26} {peer:<26} {state}{owner}\n'
+
+def expected_inet(proto='tcp', listen=False, large=0, backlog=0):
+    if large:
+        return ''.join(row('tcp',3,backlog if i%3==0 else 5,f'127.0.0.1:{10000+i}', '0.0.0.0:*' if i%3==0 else '127.0.0.1:60000', 'LISTEN' if i%3==0 else 'ESTABLISHED') for i in range(large) if not listen or i%3==0)
+    if proto == 'tcp':
+        return row('tcp',3,backlog,'127.0.0.1:41001','0.0.0.0:*','LISTEN') + ('' if listen else row('tcp',3,5,'127.0.0.1:41002','127.0.0.1:41003','ESTABLISHED')) + row('tcp6',3,backlog,'::1:42001',':::*','LISTEN')
+    return row('udp',3,5,'127.0.0.1:43001','0.0.0.0:*','UNCONN') + ('' if listen else row('udp',3,5,'127.0.0.1:43002','127.0.0.1:43003','ESTAB'))
+
+def rows_from_text(text):
     rows = []
     for line in text.splitlines():
-        if not line.strip() or line.startswith('Proto ') or line.startswith('Active '):
-            continue
         p = line.split(maxsplit=6)
         if p[0].endswith('6'):
             p[3:5] = [bracket_endpoint(ep) for ep in p[3:5]]
@@ -122,14 +131,14 @@ LISTENER = make_cells('u_str', 0, 0, ('/fixture/listener', 301), '*', 'LISTEN')
 CONNECTED = make_cells('u_str', 0, 0, ('/fixture/connected', 302), '*', 'ESTAB')
 
 def expected_ss(proto='tcp', listen=False, large=0, hide_netid=True):
-    # ss prints the listen backlog. netstat's oracle defaults that queue to 0.
-    return ss_text(rows_from_netstat(f.expected_inet(proto, listen, large, backlog=5)), hide_netid=hide_netid)
+    # ss prints the listen backlog.
+    return ss_text(rows_from_text(expected_inet(proto, listen, large, backlog=5)), hide_netid=hide_netid)
 
 def listen_rows(extra=()):
     rows = list(extra)
     rows.append(LISTENER)
-    rows.extend(rows_from_netstat(f.expected_inet('udp', True)))
-    rows.extend(rows_from_netstat(f.expected_inet('tcp', True, backlog=5)))
+    rows.extend(rows_from_text(expected_inet('udp', True)))
+    rows.extend(rows_from_text(expected_inet('tcp', True, backlog=5)))
     return rows
 
 def unixmsg(state, path, inode=301, recv=0, send=0):
@@ -160,14 +169,14 @@ class Suite(f.Suite):
             env = f.environment(self.shim, base, transport)
             if transport == 'diag': env['SOL_SS_NO_PROC']='1'
             # Without -a and -l only connected sockets are told.
-            joined = [x for proto in ('udp','tcp') for x in rows_from_netstat(f.expected_inet(proto)) if x[1] == 'ESTAB']
+            joined = [x for proto in ('udp','tcp') for x in rows_from_text(expected_inet(proto)) if x[1] == 'ESTAB']
             for options, answer in [
                 ('',ss_text([CONNECTED]+joined)),('-t',ss_text([x for x in joined if x[0] == 'tcp'], hide_netid=True)),
                 ('-tna',expected_ss()),('-tnl',expected_ss(listen=True)),
                 ('-una',expected_ss('udp')),('-unl',expected_ss('udp',True)),
                 ('-xnl',ss_text([LISTENER], hide_netid=False)),
                 ('-xna',ss_text([LISTENER,CONNECTED], hide_netid=False)),
-                ('-tuna',ss_text(rows_from_netstat(f.expected_inet('udp'))+rows_from_netstat(f.expected_inet(backlog=5)), hide_netid=False)),
+                ('-tuna',ss_text(rows_from_text(expected_inet('udp'))+rows_from_text(expected_inet(backlog=5)), hide_netid=False)),
                 ('-tlan',expected_ss()),
             ]:
                 self.case(f'{transport} selectors {options}',lambda options=options,answer=answer,env=env:self.check('ss '+options,env,answer))

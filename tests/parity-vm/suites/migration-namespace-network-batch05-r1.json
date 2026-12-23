@@ -20,7 +20,7 @@
         "systemd-detect-virt"
       ],
       "helpers_sha256": {
-        "helpers/namespace-network-sockdiag-r1.py": "6c93323fac6de1a64bd35fe8b9f27d755558ff4cc55852db2b2dd0859405670e",
+        "helpers/namespace-network-sockdiag-r1.py": "e74711cba64e9c710a9d3e1ce4c00c034ff4e16f6d7b8494c422ca86b6114882",
         "helpers/namespace-network-observe-r1.py": "fd1301ec78ebc0b87104fad4b78ad8232d46d3f19e38af9c543b2557fc8b4b50",
         "helpers/namespace-network-network-controls-r1.py": "83daad3cac27cbbb823c7c7f16cf48acb77294065683c7fa2a3f0658c614ccdf"
       },
@@ -54,7 +54,7 @@
         "systemd-detect-virt"
       ],
       "helpers_sha256": {
-        "helpers/namespace-network-sockdiag-r1.py": "6c93323fac6de1a64bd35fe8b9f27d755558ff4cc55852db2b2dd0859405670e",
+        "helpers/namespace-network-sockdiag-r1.py": "e74711cba64e9c710a9d3e1ce4c00c034ff4e16f6d7b8494c422ca86b6114882",
         "helpers/namespace-network-observe-r1.py": "fd1301ec78ebc0b87104fad4b78ad8232d46d3f19e38af9c543b2557fc8b4b50",
         "helpers/namespace-network-network-controls-r1.py": "83daad3cac27cbbb823c7c7f16cf48acb77294065683c7fa2a3f0658c614ccdf"
       },

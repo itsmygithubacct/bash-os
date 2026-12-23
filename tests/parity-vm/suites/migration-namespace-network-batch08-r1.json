@@ -215,7 +215,7 @@
         "systemd-detect-virt"
       ],
       "helpers_sha256": {
-        "helpers/namespace-network-sockdiag-r2.py": "96db7b7570006905bf0f6860eabeb09a43d4629e37e40af9c139f11554c36ac9",
+        "helpers/namespace-network-sockdiag-r2.py": "cd3eea2705996cb958300464a052fad8e55f2ae661503fcbc04932baaa1d9fda",
         "helpers/namespace-network-observe-r2.py": "2335264242a185a5e7afb9329525fdbfd366f2d7e63a751dd30143026f5121d8",
         "helpers/namespace-network-network-controls-r1.py": "83daad3cac27cbbb823c7c7f16cf48acb77294065683c7fa2a3f0658c614ccdf"
       },

@@ -27,7 +27,7 @@
       "purpose": "Check the public option synopsis through Bash help metadata; the expected synopsis is the documented netstat short usage.",
       "script": "help -s netstat",
       "expected_status": 0,
-      "stdout": "netstat: netstat -tuln (via ss backend)\n",
+      "stdout": "netstat: netstat [OPTION]...\n",
       "stderr": "empty"
     },
     {
@@ -36,7 +36,7 @@
       "purpose": "Check the concise help description against the first sentence in the loadable's published builtin documentation.",
       "script": "help -d netstat",
       "expected_status": 0,
-      "stdout": "netstat - Show network connections and listening sockets, in netstat's legacy columns.\n",
+      "stdout": "netstat - Show sockets, routes, interfaces, multicast groups and network counters.\n",
       "stderr": "empty"
     },
     {

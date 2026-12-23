@@ -40,7 +40,7 @@ def main():
     report=dict(method='prevalidate both routes, one validated warmup, seven or more wall-clock batch samples; every status and output checked; includes shell startup and captured output',reference=None,
         cpu_affinity=sorted(os.sched_getaffinity(0)),kernel=platform.release(),machine=platform.machine(),python=platform.python_version(),
         binary_sha256=sha(a.binary),shim_sha256=sha(a.shim),source_commit=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
-        sources={p:sha(ROOT/p) for p in ('loadables/ss.c','loadables/netstat.c','tests/sol-ss-shim.c','tests/sol-ss-behavior.py','tests/sol-netstat-behavior.py','bench/sol-ss.py')},
+        sources={p:sha(ROOT/p) for p in ('loadables/ss.c','loadables/common/ss-records.h','loadables/common/ss-show.h','tests/sol-ss-shim.c','tests/sol-ss-behavior.py','tests/sol-netstat-behavior.py','bench/sol-ss.py')},
         compiler=subprocess.check_output(['cc','--version'],text=True).splitlines()[0],
         bash_version=f.run(a.binary,'printf "%s\\n" "$BASH_VERSION"',f.environment()).stdout.strip(),
         external_ss_version=subprocess.check_output(['/usr/bin/ss','--version'],text=True).strip() if Path('/usr/bin/ss').exists() else None,cases=[])

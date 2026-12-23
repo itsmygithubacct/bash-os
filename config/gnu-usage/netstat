@@ -1,2 +1,3 @@
-usage: netstat [-tuxlanp]
-       netstat {-V|--version|-h|--help}
+usage: netstat [-vWeenNcCF] [<Af>] -r         netstat {-V|--version|-h|--help}
+       netstat [-vWnNcaeol] [<Socket> ...]
+       netstat { [-vWeenNac] -i | [-cnNe] -M | -s [-6tuw] }

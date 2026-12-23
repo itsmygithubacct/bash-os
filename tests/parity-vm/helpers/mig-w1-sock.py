@@ -124,11 +124,19 @@ def parse_ss(text, only="tcp"):
 
 
 def parse_netstat(text):
+    """The rows of both tables of netstat. UDP has a state only when it is connected."""
     rows = []
     for ln in text.splitlines():
         t = ln.split()
-        if len(t) >= 6 and t[1].isdigit():      # not the title and the column names
-            rows.append({"proto": t[0], "rq": int(t[1]), "sq": int(t[2]), "local": t[3], "peer": t[4], "state": t[5], "rest": " ".join(t[6:])})
+        if ln.startswith("unix "):      # unix N [ FLAGS ] TYPE [STATE] INODE [PID/PROGRAM] [PATH]
+            flags, t = ln.split("]", 1)[0].split("[")[1].split(), ln.split("]", 1)[1].split()
+            state = "" if t[1].isdigit() else t.pop(1)
+            path = t[-1] if len(t) > 2 and t[-1].startswith(("/", "@")) else ""
+            rows.append({"proto": "unix", "flags": flags, "type": t[0], "state": state, "inode": int(t[1]), "local": path,
+                         "rest": " ".join(t[2:-1] if path else t[2:])})
+        elif len(t) >= 5 and t[1].isdigit():      # not the title and the column names
+            state = t.pop(5) if len(t) > 5 and re.fullmatch("[A-Z_]+[0-9]?", t[5]) else ""
+            rows.append({"proto": t[0], "rq": int(t[1]), "sq": int(t[2]), "local": t[3], "peer": t[4], "state": state, "rest": " ".join(t[5:])})
     return rows
 
 
@@ -139,8 +147,7 @@ def runp(argv, preexec=None, timeout=30):
 
 
 def cand_ss(*args, preexec=None, tool="ss"):
-    if tool == "ss":
-        args = ("-n",) + args       # no service names
+    args = ("-n",) + args       # no service names
     return runp([L.CAND, "--noprofile", "--norc", "-c", tool + ' "$@"', "cand"] + list(args), preexec=preexec)
 
 
@@ -287,11 +294,10 @@ def cand_ns(*args, preexec=None):
 def ns_inet_model(w, shown="all", kind=""):
     """The rows of the sockets SHOWN: "all", "servers" or "connected", which is what
     netstat lists with -a, with -l and with neither. The kind of socket starts with KIND."""
-    # net-tools netstat spells TCP states in full (ESTABLISHED); UDP keeps the
-    # ss labels this interface prints (UNCONN, ESTAB). See sc_ns_tcp_labels.
     # The table of the kernel that netstat reads has no backlog, so a listener has the queues 0.
     server = ("LISTEN", "UNCONN")
-    return {(net, "ESTABLISHED" if net.startswith("tcp") and state == "ESTAB" else state, 0, 0, local, peer)
+    names = {"ESTAB": "ESTABLISHED", "UNCONN": ""}
+    return {(net, names.get(state, state), 0, 0, local, peer)
             for net, state, rq, sq, local, peer in w.inet_rows()
             if net.startswith(kind) and (shown == "all" or (state in server) == (shown == "servers"))}
 
@@ -309,7 +315,7 @@ def sc_ns_aliases():
         elif fams == "udp":
             eqset("netstat -u selects exactly the connected UDP sockets", inet_set_ns(pa), ns_inet_model(w, "connected", "udp"))
         else:
-            L.check("netstat -x selects only unix rows including the accepted end", pa and all(r["proto"].startswith("u_") for r in pa) and any(r["local"] == w.xpath for r in pa), str(pa))
+            L.check("netstat -x selects only unix rows including the accepted end", pa and all(r["proto"] == "unix" for r in pa) and any(r["local"] == w.xpath for r in pa), str(pa))
     ra = cand_ns("-tl")
     rb = cand_ns("--tcp", "--listening")
     L.check("netstat -tl and --tcp --listening print identical output", ra[1] == rb[1] and ra[0] == 0, "%r %r" % (ra[1][:200], rb[1][:200]))
@@ -333,7 +339,7 @@ def sc_ns_states():
     eqset("netstat -ua shows every UDP socket", inet_set_ns(parse_netstat(out)), ns_inet_model(w, "all", "udp"))
     rc, out, err = cand_ns("-xl")
     rows = parse_netstat(out)
-    L.check("netstat -xl shows only the unix listener", len(rows) == 1 and rows[0]["local"] == w.xpath and rows[0]["state"] in ("LISTEN", "LISTENING"), str(rows))
+    L.check("netstat -xl shows only the unix listener", len(rows) == 1 and rows[0]["local"] == w.xpath and rows[0]["state"] == "LISTENING" and rows[0]["flags"] == ["ACC"], str(rows))
     rc, out, err = cand_ns("-xa")
     L.check("netstat -xa shows every unix socket (listener, pair, dgram)", len(parse_netstat(out)) == 4, out)
     w.close()
@@ -345,18 +351,18 @@ def sc_ns_default_families():
     rows = parse_netstat(out)
     L.check("netstat with no flags rc0", rc == 0, err)
     eqset("netstat with no flags shows the connected TCP and UDP sockets", inet_set_ns(rows), ns_inet_model(w, "connected"))
-    ux = [r for r in rows if r["proto"].startswith("u_")]
+    ux = [r for r in rows if r["proto"] == "unix"]
     L.check("netstat with no flags also shows the unix sockets but the listener", len(ux) == 3 and all(r["state"] != "LISTENING" for r in ux), out)
     rc, out, err = cand_ns("-a")
     rows = parse_netstat(out)
     eqset("netstat -a shows every TCP and UDP socket", inet_set_ns(rows), ns_inet_model(w))
-    L.check("netstat -a shows every unix socket", len([r for r in rows if r["proto"].startswith("u_")]) == 4, out)
+    L.check("netstat -a shows every unix socket", len([r for r in rows if r["proto"] == "unix"]) == 4, out)
     w.close()
 
 
 def sc_ns_option_reset():
     w = World()
-    script = 'netstat -tl; echo ==; netstat; echo ==; netstat -x; echo ==; netstat -ul; echo ==; netstat'
+    script = 'netstat -ntl; echo ==; netstat -n; echo ==; netstat -x; echo ==; netstat -nul; echo ==; netstat -n'
     rc, out, err = L.cand(script)
     parts = out.split("==\n")
     L.check("netstat option reset: five calls ran", rc == 0 and len(parts) == 5, "rc=%s parts=%d err=%s" % (rc, len(parts), err))
@@ -364,9 +370,9 @@ def sc_ns_option_reset():
         eqset("netstat after -tl shows the TCP listeners only", inet_set_ns(parse_netstat(parts[0])), ns_inet_model(w, "servers", "tcp"))
         r2 = parse_netstat(parts[1])
         eqset("plain netstat after -tl shows the connected TCP and UDP sockets again", inet_set_ns(r2), ns_inet_model(w, "connected"))
-        L.check("plain netstat after -tl shows unix rows again", len([r for r in r2 if r["proto"].startswith("u_")]) == 3, parts[1])
+        L.check("plain netstat after -tl shows unix rows again", len([r for r in r2 if r["proto"] == "unix"]) == 3, parts[1])
         r3 = parse_netstat(parts[2])
-        L.check("netstat -x after plain call shows unix rows only", r3 and all(r["proto"].startswith("u_") for r in r3), parts[2])
+        L.check("netstat -x after plain call shows unix rows only", r3 and all(r["proto"] == "unix" for r in r3), parts[2])
         r5 = parse_netstat(parts[4])
         L.check("final plain netstat is identical to the first plain netstat", parts[4] == parts[1], "first=%r last=%r" % (parts[1][:200], parts[4][:200]))
         eqset("netstat -ul after -x shows only unconnected UDP", inet_set_ns(parse_netstat(parts[3])), ns_inet_model(w, "servers", "udp"))
@@ -396,11 +402,12 @@ def sc_ns_udp_rows():
     w = World()
     rc, out, err = cand_ns("-ua")
     rows = parse_netstat(out)
-    eqset("netstat -ua rows (queues, endpoints, state label) equal the fixture sockets", inet_set_ns(rows), ns_inet_model(w, "all", "udp"))
-    L.check("netstat -ua every row carries a state label", all(r["state"] for r in rows) and rows, out)
+    eqset("netstat -ua rows (queues, endpoints, state) equal the fixture sockets", inet_set_ns(rows), ns_inet_model(w, "all", "udp"))
+    names = {"ESTAB": "ESTABLISHED", "UNCONN": ""}
     ref = parse_iproute2_ss(L.run([SS, "-uan"])[1])
-    L.check("netstat -ua state labels equal iproute2 ss -uan", sorted((r["local"].replace("[", "").replace("]", ""), r["state"]) for r in ref) == sorted((r["local"], r["state"]) for r in rows),
-            "ref=%s got=%s" % (sorted((r["local"], r["state"]) for r in ref), sorted((r["local"], r["state"]) for r in rows)))
+    want = sorted((r["local"].replace("[", "").replace("]", ""), names.get(r["state"], r["state"])) for r in ref)
+    got = sorted((r["local"], r["state"]) for r in rows)
+    L.check("netstat -ua names a state only where iproute2 ss -uan has a connected socket", want == got, "ref=%s got=%s" % (want, got))
     w.close()
 
 
@@ -581,20 +588,18 @@ def sc_ns_unix():
     w = World()
     rc, out, err = cand_ns("-xa")
     rows = parse_netstat(out)
+    first = [" ".join(ln.split()) for ln in out.splitlines()[:2]]
+    L.check("netstat -xa starts with the title and the columns of the unix sockets",
+            first == ["Active UNIX domain sockets (servers and established)", "Proto RefCnt Flags Type State I-Node Path"], repr(first))
     lst = [r for r in rows if r["local"] == w.xpath and r["state"] != "CONNECTED"]
-    L.check("netstat -xa lists the stream listener with type u_str, state LISTENING and its path", any(r["proto"] == "u_str" and r["state"] == "LISTENING" for r in lst), str(rows))
-    conn = [r for r in rows if r["proto"] == "u_str" and r["state"] == "CONNECTED"]
+    L.check("netstat -xa lists the stream listener with ACC, STREAM, LISTENING and its path",
+            [(r["flags"], r["type"], r["state"]) for r in lst] == [(["ACC"], "STREAM", "LISTENING")], str(rows))
+    conn = [r for r in rows if r["type"] == "STREAM" and r["state"] == "CONNECTED"]
     L.check("netstat -xa shows the connected pair as two CONNECTED rows", len(conn) == 2, str(rows))
     dg = [r for r in rows if r["local"] == w.dgpath]
-    L.check("netstat -xa shows the bound datagram socket as u_dgr UNCONNECTED", len(dg) == 1 and dg[0]["proto"] == "u_dgr" and dg[0]["state"] == "UNCONNECTED", str(dg))
-    labels = {r["state"] for r in rows}
-    L.check("netstat -xa state labels come from the SS_* vocabulary only", labels <= {"LISTENING", "CONNECTED", "UNCONNECTED"} and not (labels & {"LISTEN", "ESTAB", "UNCONN"}), "labels=%s" % sorted(labels))
-    # queue fields: queue data on the connected pair and read back through the row
-    w.xc.send(b"abcde")
-    rc, out, err = cand_ns("-x")
-    rows = parse_netstat(out)
-    recv = [r for r in rows if r["proto"] == "u_str" and r["state"] in ("CONNECTED", "ESTAB") and r["rq"] == 5]
-    L.check("netstat -x Recv-Q of the receiving end equals the 5 queued bytes", len(recv) == 1, str(rows))
+    L.check("netstat -xa shows the bound datagram socket as DGRAM without a state", [(r["type"], r["state"]) for r in dg] == [("DGRAM", "")], str(dg))
+    kernel = {int(ln.split()[6]) for ln in open("/proc/net/unix").read().splitlines()[1:]}
+    L.check("netstat -xa names the inodes of the kernel's table", {r["inode"] for r in rows} == kernel, "got=%s want=%s" % (rows, sorted(kernel)))
     w.close()
 
 

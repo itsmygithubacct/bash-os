@@ -30,7 +30,7 @@
       ],
       "group": "shell",
       "helpers_sha256": {
-        "helpers/netstat-controls.py": "6d1bc4f030c864278df34472ec6767bb22200ee78360fcd08b0cd962fae547ec",
+        "helpers/netstat-controls.py": "aff7d02a4c0dbb2f0011fab228d9808108ca31ed00facd4889456113a3048003",
         "helpers/netstat-observer.py": "6b404513c9f9b17415ffbd7a529cc3d351d66c6c112946ba758da44dc5ffbd1b"
       },
       "id": "migration-netstat-transport-fallback-r1",
@@ -78,7 +78,7 @@
       ],
       "group": "shell",
       "helpers_sha256": {
-        "helpers/netstat-controls.py": "6d1bc4f030c864278df34472ec6767bb22200ee78360fcd08b0cd962fae547ec",
+        "helpers/netstat-controls.py": "aff7d02a4c0dbb2f0011fab228d9808108ca31ed00facd4889456113a3048003",
         "helpers/netstat-observer.py": "6b404513c9f9b17415ffbd7a529cc3d351d66c6c112946ba758da44dc5ffbd1b"
       },
       "id": "migration-netstat-transport-denied-r1",

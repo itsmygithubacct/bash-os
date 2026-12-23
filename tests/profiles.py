@@ -72,7 +72,7 @@ for args in [('--profile','missing'),('--level','6'),('--profile','core','--leve
              ('--exclude','typo'),('--include','cut;id'),('--name','../../outside'),
              ('--profile',),('--include-list','/nonexistent/inclusion-list')]:
     run(*args,'--show-config',ok=False)
-for name, companion in [('killall','pgrep'),('pkill','pgrep'),('netstat','ss'),
+for name, companion in [('killall','pgrep'),('pkill','pgrep'),
                         ('zstdcat','zstd'),('scp','sftp'),('whatis','man'),
                         ('undo','buf'),('ldap','crypto'),('ntp','crypto'),('tar','pax')]:
     run('--include',name,'--show-config',ok=False)

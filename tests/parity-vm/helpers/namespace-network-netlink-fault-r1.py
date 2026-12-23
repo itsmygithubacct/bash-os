@@ -88,6 +88,13 @@ def install():
     return fd
 
 
+def ours(pid,who):
+    # ss works in a child of the shell that was started here.
+    if who==pid:return True
+    try:return int(Path('/proc/%d/stat'%who).read_text().rsplit(')',1)[1].split()[1])==pid
+    except (OSError,ValueError):return False
+
+
 def control_probe(mode):
     if os.uname().machine!='x86_64':raise RuntimeError('amd64 syscall table required')
     seq=0x129ac1
@@ -139,10 +146,12 @@ def control_probe(mode):
 
 def validate_candidate(mode,kind,status,stdout,stderr,port,events):
     lines=stdout.decode('utf-8','replace').splitlines();errors=[];rows=[]
-    expected_header='Netid' if kind=='ss' else 'Proto'
+    if kind=='netstat' and (not lines or lines.pop(0)!='Active Internet connections (servers and established)'):errors.append('missing title')
+    expected_header='State' if kind=='ss' else 'Proto'
     if not lines or not lines[0].startswith(expected_header):errors.append('missing table header')
     for line in lines[1:]:
         fields=line.split()
+        if kind=='ss':fields.insert(0,'tcp')
         if len(fields)<6:errors.append('short row');continue
         if kind=='ss':
             family,state,recv,send,local,peer=fields[:6]
@@ -153,6 +162,11 @@ def validate_candidate(mode,kind,status,stdout,stderr,port,events):
     unmatched=[r for r in rows if r['local'].endswith(':'+str(UNMATCHED))]
     actual=[r for r in rows if r['local'].endswith(':'+str(port))]
     retried=[r for r in rows if r['local'].endswith(':'+str(RETRIED))]
+    if kind=='netstat':
+        # It reads only /proc: no damaged diagnostics can reach it.
+        if events or status!=0 or stderr or fake or unmatched or len(actual)!=1 or actual[0]['state']!='LISTEN':
+            errors.append('netstat did not read just the table of /proc')
+        return {'errors':errors,'rows':rows,'fake_count':len(fake),'unmatched_count':len(unmatched),'actual_count':len(actual)}
     receives=[e for e in events if e.get('operation')=='recvfrom' and e.get('family')==socket.AF_INET and e.get('response_status')=='sent']
     if len(receives)<(5 if mode=='retry' else 2):errors.append('injected branch was not reached')
     if mode=='retry':
@@ -165,7 +179,7 @@ def validate_candidate(mode,kind,status,stdout,stderr,port,events):
         if mode=='interrupt':
             requests=[e for e in events if e.get('operation')=='sendto' and e.get('family')==socket.AF_INET]
             retried_ok=len(requests)>=2 and status==0 and len(retried)==1
-            if not (retried_ok or failure_reported or (kind=='netstat' and fallback)):
+            if not (retried_ok or failure_reported):
                 errors.append('interrupted dump neither retried nor reported')
         elif not (fallback or failure_reported):errors.append('fallback/error handling')
     return {'errors':errors,'rows':rows,'fake_count':len(fake),'unmatched_count':len(unmatched),'actual_count':len(actual)}
@@ -206,7 +220,7 @@ IFS= read -r vendor </sys/class/dmi/id/sys_vendor || exit 125
 [[ $vendor == QEMU && $marker =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || exit 125
 virt=$(/usr/bin/systemd-detect-virt --vm) || exit 125
 [[ $virt == qemu || $virt == kvm ]] || exit 125
-'''+f'[[ $(type -t {kind}) == builtin ]] || exit 99\n{kind} -tn\n'
+'''+f'[[ $(type -t {kind}) == builtin ]] || exit 99\n{kind} -tan\n'
                 argv=[binary,'--noprofile','--norc','-c',script]
             os.execv(argv[0],argv)
         except BaseException as exc:
@@ -233,11 +247,12 @@ virt=$(/usr/bin/systemd-detect-virt --vm) || exit 125
             ident,who,nflags,nr,arch,ip=struct.unpack_from('<QIIiIQ',request);args=struct.unpack_from('<6Q',request,32)
             response=struct.pack('<QqiI',ident,0,0,CONTINUE)
             event={'request_hex':request.hex(),'id':ident,'pid':who,'nr':nr,'arch':arch,'args':list(args),'reply':'continue'}
-            # x86_64 syscall numbers; only the remembered direct child may be modified.
-            if who==pid and nr==44:
+            # x86_64 syscall numbers; only the remembered child and its own children may be modified.
+            mine=ours(pid,who)
+            if mine and nr==44:
                 fdnum,length=args[0],args[2]
                 if 16<=length<=256:
-                    packet=memory(pid,args[1],length)
+                    packet=memory(who,args[1],length)
                     length_field,typ,nlflags,seq,nlpid=struct.unpack_from('=IHHII',packet)
                     if typ==20 and length_field==length and len(packet)>=17:
                         family=packet[16]
@@ -250,7 +265,7 @@ virt=$(/usr/bin/systemd-detect-virt --vm) || exit 125
                         response=struct.pack('<QqiI',ident,length,0,0)
                         event.update(operation='sendto',family=family,sequence=seq,packet_hex=packet.hex(),reply='value:'+str(length))
                         report['request_count']+=1
-            elif who==pid and nr==45 and args[0] in tracked:
+            elif mine and nr==45 and args[0] in tracked:
                 item=tracked[args[0]]
                 if not item['queue']:raise RuntimeError('candidate requested beyond injected dump')
                 action,value=item['queue'].pop(0)
@@ -258,7 +273,7 @@ virt=$(/usr/bin/systemd-detect-virt --vm) || exit 125
                     response=struct.pack('<QqiI',ident,0,-value,0);reply='errno:'+str(value);payload=''
                 else:
                     if len(value)>args[2]:raise RuntimeError('tracee receive buffer too small')
-                    memory(pid,args[1],len(value),value)
+                    memory(who,args[1],len(value),value)
                     response=struct.pack('<QqiI',ident,len(value),0,0);reply='value:'+str(len(value));payload=value.hex()
                 event.update(operation='recvfrom',family=item['family'],sequence=item['seq'],payload_hex=payload,reply=reply)
             event['response_hex']=response.hex()
@@ -271,11 +286,11 @@ virt=$(/usr/bin/systemd-detect-virt --vm) || exit 125
         if outpath.stat().st_size>512*1024 or errpath.stat().st_size>256*1024:raise RuntimeError('command output exceeds evidence bound')
         report['status']=status;report['stdout_base64']=base64.b64encode(outpath.read_bytes()).decode();report['stderr_base64']=base64.b64encode(errpath.read_bytes()).decode()
         report['proc_tcp_after']=Path('/proc/net/tcp').read_text();report['proc_tcp6_after']=Path('/proc/net/tcp6').read_text()
-        if report['request_count']==0:raise RuntimeError('no recognized diagnostic request')
+        if report['request_count']==0 and kind!='netstat':raise RuntimeError('no recognized diagnostic request')
         if kind=='control':
             if status!=0 or outpath.read_text()!='control=ok\n':raise RuntimeError('independent protocol control failed')
         else:
-            report['comparison']=validate_candidate(mode,kind,status,outpath.read_bytes(),errpath.read_bytes(),port,report['events'])
+            report['comparison']=validate_candidate(mode,kind,status,outpath.read_bytes(),errpath.read_bytes(),port,[e for e in report['events'] if 'operation' in e])
             if report['comparison']['errors']:raise RuntimeError('candidate protocol assertions failed')
             print(kind+'-'+mode+'=verified')
     except Exception as exc:

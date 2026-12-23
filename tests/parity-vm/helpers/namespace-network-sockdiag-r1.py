@@ -138,15 +138,21 @@ virt=$(/usr/bin/systemd-detect-virt --vm) || exit 125
 
 def parse_candidate(raw,kind):
     lines=raw.decode('utf-8','replace').splitlines()
-    expected='Proto' if kind=='netstat' else 'Netid'
+    if kind=='netstat':
+        if not lines or lines.pop(0)!='Active UNIX domain sockets (servers and established)': raise ValueError('missing title')
+    expected='Proto RefCnt' if kind=='netstat' else 'Netid'
     if not lines or not lines[0].startswith(expected): raise ValueError('missing output heading')
     rows=[]
     for line in lines[1:]:
+        if kind=='netstat':
+            head,_,tail=line.partition(']'); fields=tail.split()
+            if not head.startswith('unix  ') or len(fields)<2: raise ValueError('short candidate row: '+line)
+            state='' if fields[1].isdigit() else fields.pop(1)
+            rows.append({'type':fields[0],'state':state,'flags':head.split('[')[1].split(),
+                         'inode':int(fields[1]),'local':fields[2] if len(fields)>2 else '*'})
+            continue
         fields=line.split()
         if len(fields)<6: raise ValueError('short candidate row: '+line)
-        if kind=='netstat':
-            rows.append({'type':fields[0],'rqueue':fields[1],'wqueue':fields[2],
-                         'local':fields[3],'peer':fields[4],'state':fields[5]})
         else:
             rows.append({'type':fields[0],'state':fields[1],'rqueue':fields[2],
                          'wqueue':fields[3],'local':fields[4],'peer':fields[5]})
@@ -225,10 +231,10 @@ def simple(mode,binary=None):
             failures=[]
             if candidate['status']!=0 or error: failures.append('candidate status or output format')
             for label,want_state in [('listener','LISTENING'),('accepted','CONNECTED'),('client','CONNECTED')]:
-                rec=byino[info[label]['inode']]; name=rec.get('name','*') or '*'
+                inode=info[label]['inode']; name=byino[inode].get('name','*') or '*'
                 selected=[x for x in rows if x['local']==name and x['state']==want_state and
-                          x['type'] in ('u_str','STREAM') and x['rqueue']==str(rec['rqueue']) and x['wqueue']==str(rec['wqueue'])]
-                if len(selected)!=1: failures.append(label+' expected state, type, path and queue row missing')
+                          x['type']=='STREAM' and x['inode']==inode and x['flags']==(['ACC'] if label=='listener' else [])]
+                if len(selected)!=1: failures.append(label+' expected state, type, path and inode row missing')
             report.update(candidate_rows=rows,parse_error=error,failures=failures)
         elif mode=='fallback':
             cmd=[sys.executable,OBSERVER,'--notify','socket:0=16,2=4','--reply','socket=EPERM',

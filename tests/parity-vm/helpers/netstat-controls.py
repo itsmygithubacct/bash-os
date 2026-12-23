@@ -48,12 +48,17 @@ def invoke(mode, argv):
         save(mode+'-status.json',{'returncode':None,'timeout':True}); raise RuntimeError('observer timeout: incomplete')
     return p,stdout,stderr,events(mode+'-events.jsonl')
 def check_trace(rows, denied, expected_pid=None):
+    """The probe is denied socket diagnostics; netstat itself reads only the tables of /proc."""
     if expected_pid is not None: rows=[r for r in rows if r['pid']==expected_pid]
     sock=[r for r in rows if r['syscall']=='socket' and r['args'][0]==socket.AF_NETLINK and r['args'][2]==4 and r['reply']=='errno:1']
-    assert len({r['pid'] for r in sock})==1, 'ambiguous diag caller'
-    owner=sock[0]['pid']
+    if expected_pid is None:
+        assert len({r['pid'] for r in sock})==1, 'ambiguous diag caller'
+        owner=sock[0]['pid']
+    else:
+        assert not sock, 'netstat asked for socket diagnostics'
+        owner=expected_pid
     table={n:[r for r in rows if r['pid']==owner if r['syscall']=='openat' and r.get('string1')=='/proc/net/'+n and r['reply']==('errno:13' if denied else 'continue')] for n in TABLES}
-    assert sock and all(table.values()), 'missing observed candidate socket/path denial/fallback'
+    assert all(table.values()), 'missing observed table'
     return {'diag_events':len(sock),'tables':{k:len(v) for k,v in table.items()},'pid':expected_pid}
 def control(denied):
     mode='control-denied' if denied else 'control-fallback'
@@ -77,7 +82,7 @@ def run_candidate(mode,bash):
     holders,info=fixture()
     try:
         target=HOME/'target-pid'; target.unlink(missing_ok=True)
-        shell='printf "%s\\n" "$$" > "$HOME/target-pid" || exit 125; netstat -tux 2>"$HOME/candidate.err"'
+        shell='printf "%s\\n" "$$" > "$HOME/target-pid" || exit 125; netstat -tuxan 2>"$HOME/candidate.err"'
         p,stdout,stderr,rows=invoke(mode,[bash,'--noprofile','--norc','-c',shell]); pid=int(target.read_text()); trace=check_trace(rows,mode=='denied',pid);save(mode+'-trace.json',trace)
         text=stdout.decode('utf-8','replace'); lines=text.splitlines(); observations={}
         for n in ('tcp','tcp6','udp','udp6'):
@@ -89,12 +94,11 @@ def run_candidate(mode,bash):
             assert p.returncode==0 and all(len(observations[n]['rows'])==1 for n in TABLES), 'missing, duplicate, or failed owned fallback rows'
             for n in ('tcp','tcp6','udp','udp6'):
                 fields=observations[n]['rows'][0].split()
-                assert len(fields)>=6 and fields[1:3]==['0','0']
+                assert len(fields)>=5 and fields[1:3]==['0','0']
                 assert fields[4]==('0.0.0.0:*' if n in ('tcp','udp') else ':::*')
             for n in ('tcp','tcp6'): assert observations[n]['rows'][0].split()[-1]=='LISTEN'
-            for n in ('udp','udp6'): assert observations[n]['rows'][0].split()[-1]=='UNCONN'
-            # Legacy Unix LISTENING spelling is an original documented expectation.
-            assert observations['unix']['rows'][0].split()[-1]=='LISTENING'
+            for n in ('udp','udp6'): assert len(observations[n]['rows'][0].split())==5
+            assert observations['unix']['rows'][0].split()[-4:]==['STREAM','LISTENING',str(info['unix']['inode']),info['unix']['path']]
         else:
             assert p.returncode!=0 and bool((HOME/'candidate.err').read_bytes().strip()), 'denied transport needs failure and diagnostic'
         print(mode+'=verified')

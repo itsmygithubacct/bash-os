@@ -5,13 +5,10 @@
 
 | File | Task |
 | --- | --- |
-| `loadables/ss.c` | options, columns, summary, events, dump files; and `bss_run`, the snapshot behind `netstat` |
+| `loadables/ss.c` | options, columns, summary, events, dump files |
 | `loadables/common/ss-records.h` | what the kernel is asked, its answers, and `/proc/net` when it does not answer |
 | `loadables/common/ss-filter.h` | names of services, protocols and links; the filter expression |
 | `loadables/common/ss-show.h` | the text of each column, timers, memory, TCP, SCTP, MPTCP and TLS details |
-
-`netstat` keeps its own columns and queries. Build selection explicitly
-includes `ss,netstat`, matching the companion in `config/helpers.json`.
 
 The kernel does not filter: every row comes from a plain dump and the
 expression is evaluated here. Only `autobound` asks a second time, with the
@@ -35,12 +32,11 @@ of its own.
 
 The ss frontend now flushes stdout, reports buffered write errors (including
 `--version`), and clears the previous invocation's stdio error indicator.
-The shared backend requests and decodes `UNIX_DIAG_RQLEN`, so Unix listeners
+It requests and decodes `UNIX_DIAG_RQLEN`, so Unix listeners
 report their backlog and connected sockets report queued data. Malformed Unix
 families, attribute streams and short queue attributes reject the dump and
 trigger atomic per-family proc fallback. Short request writes and proc header
-read errors also fail correctly. Existing netstat assertions now expect the
-real Unix listener backlog and full proc fallback on malformed attributes.
+read errors also fail correctly.
 
 The proc Unix table has no queue fields; zero remains a placeholder on that
 route. Proc TCP listeners likewise expose current queues rather than netlink's
@@ -56,13 +52,11 @@ directory. Build and timing steps must use their resource gates:
 
 ```sh
 python3 "$CAMPAIGN/scripts/gated.py" build -- \
-  ./build.sh --include ss,netstat --name sol-ss
+  ./build.sh --include ss --name sol-ss
 python3 "$CAMPAIGN/scripts/gated.py" build -- \
   bash tests/sol-ss-build-fixtures.sh "$EVIDENCE"
 python3 tests/sol-ss-behavior.py --binary out/bash-sol-ss \
   --shim "$EVIDENCE/ss-shim.so" --output "$EVIDENCE/correctness.json"
-python3 tests/sol-netstat-behavior.py --binary out/bash-sol-ss \
-  --shim "$EVIDENCE/ss-shim.so" --output "$EVIDENCE/netstat-correctness.json"
 python3 "$CAMPAIGN/scripts/gated.py" bench -- \
   python3 bench/sol-ss.py --binary out/bash-sol-ss \
   --shim "$EVIDENCE/ss-shim.so" --output "$EVIDENCE/benchmark.json"

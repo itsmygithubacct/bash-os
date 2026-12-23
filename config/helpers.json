@@ -858,11 +858,6 @@
         "-lm"
       ]
     },
-    "netstat": {
-      "requires": [
-        "ss"
-      ]
-    },
     "scp": {
       "requires": [
         "sftp"

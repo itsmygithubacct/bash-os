@@ -45,7 +45,7 @@ def main():
     report=dict(kind='syscall-shim',reference=None,method='one validated warmup, then wall-clock subprocess batches; stdout captured; status checked after every call; exact bytes checked for every repeated pass',
         cpu_affinity=sorted(os.sched_getaffinity(0)),kernel=platform.release(),machine=platform.machine(),python=platform.python_version(),
         binary=str(a.binary),binary_sha256=sha(a.binary),shim_sha256=sha(a.shim),
-        sources={str(p):sha(ROOT/p) for p in ('loadables/netstat.c','loadables/ss.c','tests/sol-netstat-shim.c','tests/sol-netstat-behavior.py','bench/sol-netstat.py')},
+        sources={str(p):sha(ROOT/p) for p in ('loadables/netstat.c','loadables/common/net-routes.h','loadables/common/net-interfaces.h','tests/sol-netstat-shim.c','tests/sol-netstat-behavior.py','bench/sol-netstat.py')},
         source_commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),
         source_dirty=bool(subprocess.check_output(['git','status','--porcelain','--untracked-files=no'],cwd=ROOT,text=True).strip()),
         source_provenance='source_commit is HEAD at measurement; sources contains exact hashes of the measured working files',
@@ -58,10 +58,9 @@ def main():
         # All connected IPv4 records: exact count, no zero-port formatting
         # differences between netlink and proc affect this separate workload.
         (large/'proc/net/tcp').write_text('fixture header\n'+''.join(f.proc_row(i,2,1,10000+i,60000,1000+i) for i in range(a.records)))
-        snapshot=f.HEADER+'\n'+f.expected_inet()+f.expected_inet('udp')+f.row('u_str',0,0,'/fixture/listener','*','LISTEN')+f.row('u_str',0,0,'/fixture/connected','*','ESTAB')
-        owners=f.HEADER+'        PID/Program\n'+f.row('tcp',3,5,'127.0.0.1:41001','0.0.0.0:*','LISTEN',' users:(("fixture",pid=4242,fd=7))')+f.row('tcp',3,5,'127.0.0.1:41002','127.0.0.1:41003','ESTAB')+f.row('tcp6',3,5,'::1:42001',':::*','LISTEN')+f.row('udp',3,5,'127.0.0.1:43001','0.0.0.0:*','UNCONN',' users:(("fixture",pid=4242,fd=8))')+f.row('udp',3,5,'127.0.0.1:43002','127.0.0.1:43003','ESTAB')+f.row('u_str',0,0,'/fixture/listener','*','LISTEN',' users:(("fixture",pid=4242,fd=9))')+f.row('u_str',0,0,'/fixture/connected','*','ESTAB')
-        table=f.HEADER+'\n'+''.join(f.row('tcp',3,5,f'127.0.0.1:{10000+i}','127.0.0.1:60000','ESTAB') for i in range(a.records))
-        workloads=[('fixed-socket-snapshot',small,'diag','-an',snapshot,7),('fixed-socket-snapshot-owners',small,'diag','-anp',owners,7),('large-connected-table',large,'proc','-tan',table,a.records)]
+        snapshot=f.heading()+f.expected_inet()+f.expected_inet('udp')+f.unix_heading()+f.expected_unix()
+        table=f.heading()+''.join(f.row('tcp',3,5,f'127.0.0.1:{10000+i}','127.0.0.1:60000','ESTABLISHED') for i in range(a.records))
+        workloads=[('fixed-socket-snapshot',small,'proc','-an',snapshot,7),('large-connected-table',large,'proc','-tan',table,a.records)]
         for name,base,transport,options,expected,records in workloads:
             case=dict(name=name,status='pending',transport=transport,options=options,records_per_pass=records,passes=a.passes,runs=a.runs,fixture_sha256=fixture_sha(base),
                 expected_sha256=hashlib.sha256(expected.encode()).hexdigest(),bytes_per_pass=len(expected.encode()),reset='none; immutable fixture and fresh shell per batch; repeated calls share one shell',samples_seconds=[])

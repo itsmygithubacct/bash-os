@@ -186,6 +186,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Changed behaviour
 
+- `netstat` is written anew after Debian's: the titles and columns of internet and unix sockets, UDP states, and all of `-r`, `-i`, `-g`, `-s`, `-M`, `-c`, `-e`, `-o`, `-p`, `-n`, `-W`, `-v`, `-4`, `-6` with the long names and statuses. It reads `/proc` itself and no longer needs `ss`.
 - `curl` names itself `curl/8.14.1` in the User-Agent and in `--version`, the curl whose options and messages it follows. `-A ''` sends no User-Agent, and requests to a proxy have `Proxy-Connection`.
 - `sftp -p` and `scp -p` keep times and modes, `-P` is the port and `-l` the limit in Kbit/s, as on Debian. The older transport of this shell needs `--native` or `--openssh` now, or `BASHSSH_TRANSPORT`. `scp` of files on this host runs `cp`.
 - `ssh keygen` no longer writes a made-up key: the word is a host name now, and `ssh-keygen` makes real keys.

@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "loadable": "netstat",
+  "reference": "The expected text was printed by the netstat of the package net-tools 2.10 of Debian 13 for the same script.",
+  "coverage": [
+    "Wrong use.",
+    "Titles and columns of the tables.",
+    "Output that cannot be written."
+  ],
+  "exclusions": [
+    "The help is worded differently.",
+    "Output that cannot be written gives status 1; Debian's netstat gives 0.",
+    "The sockets of the system are not compared: tests/net-tools-smoke.py compares sockets, routes and interfaces of its own in a private namespace, tests/sol-netstat-behavior.py tables of its own.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "use",
+      "kind": "contract",
+      "purpose": "Wrong options, families and combinations.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed '/^usage:/,$d; s/^/2: /' .e; }\nfor a in --bogus -z '-t --bogus' --tcp=x --num '-A bogus' -A '--protocol=x -t' '-i -r' '-s -i' '-M -r' '--interfaces=nosuch0' '-A ax25 -r'; do t netstat $a; done\nrm -f .o .e\n",
+      "stdout": "## netstat --bogus\nstatus 3\n2: netstat: unrecognized option '--bogus'\n## netstat -z\nstatus 3\n2: netstat: invalid option -- 'z'\n## netstat -t --bogus\nstatus 3\n2: netstat: unrecognized option '--bogus'\n## netstat --tcp=x\nstatus 3\n2: netstat: option '--tcp' doesn't allow an argument\n## netstat --num\nstatus 3\n2: netstat: option '--num' is ambiguous; possibilities: '--numeric' '--numeric-hosts' '--numeric-ports' '--numeric-users'\n## netstat -A bogus\nstatus 1\n2: Unknown address family `bogus'.\n## netstat -A\nstatus 3\n2: netstat: option requires an argument -- 'A'\n## netstat --protocol=x -t\nstatus 1\n2: Unknown address family `x'.\n## netstat -i -r\nstatus 3\n## netstat -s -i\nstatus 3\n## netstat -M -r\nstatus 3\n## netstat --interfaces=nosuch0\nstatus 3\n2: netstat: option '--interfaces' doesn't allow an argument\n## netstat -A ax25 -r\nstatus 1\nAX.25 not configured in this system.\n2: /proc/net/ax25_route: No such file or directory\n"
+    },
+    {
+      "id": "heads",
+      "kind": "contract",
+      "purpose": "Titles and columns of every table; the rows depend on the system and are cut.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed '/^usage:/,$d; s/^/2: /' .e; }\nh () { echo \"## $*\"; netstat \"$@\" 2> /dev/null < /dev/null | grep '^Active\\|^Proto\\|^Kernel\\|^Iface\\|^Destination\\|^Interface\\|^IPv[46]\\|^--' ; }\nfor a in '' -a -l -t -tl -ta -u -xa -x -xl -xap -tuxa -tanp -tane -tano -tanpeo -anW -rn -re -ree -r6n -i -ie -gn; do h -n $a | sort | uniq; done\nrm -f .o .e\n",
+      "stdout": "## -n\nActive Internet connections (w/o servers)\nActive UNIX domain sockets (w/o servers)\nProto Recv-Q Send-Q Local Address           Foreign Address         State      \nProto RefCnt Flags       Type       State         I-Node   Path\n## -n -a\nActive Internet connections (servers and established)\nActive UNIX domain sockets (servers and established)\nProto Recv-Q Send-Q Local Address           Foreign Address         State      \nProto RefCnt Flags       Type       State         I-Node   Path\n## -n -l\nActive Internet connections (only servers)\nActive UNIX domain sockets (only servers)\nProto Recv-Q Send-Q Local Address           Foreign Address         State      \nProto RefCnt Flags       Type       State         I-Node   Path\n## -n -t\nActive Internet connections (w/o servers)\nProto Recv-Q Send-Q Local Address           Foreign Address         State      \n## -n -tl\nActive Internet connections (only servers)\nProto Recv-Q Send-Q Local Address           Foreign Address         State      \n## -n -ta\nActive Internet connections (servers and established)\nProto Recv-Q Send-Q Local Address           Foreign Address         State      \n## -n -u\nActive Internet connections (w/o servers)\nProto Recv-Q Send-Q Local Address           Foreign Address         State      \n## -n -xa\nActive UNIX domain sockets (servers and established)\nProto RefCnt Flags       Type       State         I-Node   Path\n## -n -x\nActive UNIX domain sockets (w/o servers)\nProto RefCnt Flags       Type       State         I-Node   Path\n## -n -xl\nActive UNIX domain sockets (only servers)\nProto RefCnt Flags       Type       State         I-Node   Path\n## -n -xap\nActive UNIX domain sockets (servers and established)\nProto RefCnt Flags       Type       State         I-Node   PID/Program name     Path\n## -n -tuxa\nActive Internet connections (servers and established)\nActive UNIX domain sockets (servers and established)\nProto Recv-Q Send-Q Local Address           Foreign Address         State      \nProto RefCnt Flags       Type       State         I-Node   Path\n## -n -tanp\nActive Internet connections (servers and established)\nProto Recv-Q Send-Q Local Address           Foreign Address         State       PID/Program name    \n## -n -tane\nActive Internet connections (servers and established)\nProto Recv-Q Send-Q Local Address           Foreign Address         State       User       Inode     \n## -n -tano\nActive Internet connections (servers and established)\nProto Recv-Q Send-Q Local Address           Foreign Address         State       Timer\n## -n -tanpeo\nActive Internet connections (servers and established)\nProto Recv-Q Send-Q Local Address           Foreign Address         State       User       Inode      PID/Program name     Timer\n## -n -anW\nActive Internet connections (servers and established)\nActive UNIX domain sockets (servers and established)\nProto Recv-Q Send-Q Local Address           Foreign Address         State      \nProto RefCnt Flags       Type       State         I-Node   Path\n## -n -rn\nDestination     Gateway         Genmask         Flags   MSS Window  irtt Iface\nKernel IP routing table\n## -n -re\nDestination     Gateway         Genmask         Flags Metric Ref    Use Iface\nKernel IP routing table\n## -n -ree\nDestination     Gateway         Genmask         Flags Metric Ref    Use Iface    MSS   Window irtt\nKernel IP routing table\n## -n -r6n\nDestination                    Next Hop                   Flag Met Ref  Use If\nKernel IPv6 routing table\n## -n -i\nIface             MTU    RX-OK RX-ERR RX-DRP RX-OVR    TX-OK TX-ERR TX-DRP TX-OVR Flg\nKernel Interface table\n## -n -ie\nKernel Interface table\n## -n -gn\n--------------- ------ ---------------------\nIPv6/IPv4 Group Memberships\nInterface       RefCnt Group\n"
+    },
+    {
+      "id": "full",
+      "kind": "contract",
+      "purpose": "A table that cannot be written gives status 1 (Debian: 0), and the next one in the same shell works.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nnetstat -tn > /dev/full 2> /dev/null && echo 0 || echo $?\nnetstat -tn | sed -n 1p; netstat -rn | sed -n 1p\n",
+      "stdout": "1\nActive Internet connections (w/o servers)\nKernel IP routing table\n"
+    }
+  ]
+}

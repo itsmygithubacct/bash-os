@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""ifconfig, route, arp, nstat and bridge.
+"""ifconfig, route, arp, netstat, nstat and bridge.
 
 Every scenario runs twice, with Debian's programs and with bash-os, each time
 as root of a private user, network and mount namespace with virtual devices of
@@ -79,6 +79,33 @@ for a in '' -n -a -an -e -v -vn '-i eth0' '-i nosuch' '-i lo' '-a -i lo' 10.1.0.
  '-Ds 10.1.0.88 nosuch pub' '-s 10.1.0.90' '-s 10.1.0.90 bogus' '-s 10.250.250.1 02:01:01:01:01:01' '-s 10.1.0.91 02:01:01:01:01:01 bogus' '-s 10.1.0.95 02:01:01:01:01:01 dev eth0' \\
  '-s nosuch.invalid 02:01:01:01:01:01' -n '-d 10.1.0.80' '-d 10.1.0.80' '-d 10.1.0.83 pub' '-i eth0 -d 10.1.0.86 pub' '-d 10.1.0.50' '-d' '-d 10.250.250.1' -f -n; do t arp $a; done
 printf '# entries\\n10.1.0.110 02:01:01:01:01:10\\n\\n10.1.0.111 bogus\\n10.1.0.112\\n10.1.0.113 02:01:01:01:01:13 pub\\n' > list; t arp -f list; t arp -vf list; t arp -n"""),
+    "netstat": ("netstat", """
+chg () { :; }; printf 'smtp 25/tcp mail\\nntp 123/udp\\n' > /etc/services
+cat > hold.py <<'END'
+import socket, sys, time
+keep, port = [], int(sys.argv[1])
+def s(family, kind, address, backlog=0):
+    x = socket.socket(family, kind); x.bind(address); keep.append(x)
+    if backlog: x.listen(backlog)
+    return x
+four, six, unix, stream, dgram = socket.AF_INET, socket.AF_INET6, socket.AF_UNIX, socket.SOCK_STREAM, socket.SOCK_DGRAM
+s(four, stream, ("127.0.0.1", port), 5); s(six, stream, ("::", port + 1), 5); s(four, dgram, ("0.0.0.0", port + 2))
+s(six, dgram, ("::1", port + 3)).connect(("::1", 9))
+c = socket.socket(); c.bind(("127.0.0.1", port + 4)); c.connect(("127.0.0.1", port)); keep += [c, keep[0].accept()[0]]; c.send(b"hello")
+c = socket.socket(); c.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1); c.bind(("127.0.0.1", port + 5)); c.connect(("127.0.0.1", port)); keep += [c, socket.socket(four, socket.SOCK_RAW, 1)]
+s(unix, stream, "\\0abstract%d" % port, 3); s(unix, dgram, "socket%d" % port); keep.append(socket.socketpair(unix, socket.SOCK_SEQPACKET))
+open("ready%d" % port, "w"); time.sleep(100)
+END
+python3 hold.py 7000 & (exec -a '/x/a very long name (of) a program' python3 hold.py 7100) & (exec -a 'sshd: listener' python3 hold.py 7200) & (exec -a gw python3 hold.py 25) &
+for i in 1 2 3 4 5 6 7 8 9; do [ -e ready7000 -a -e ready7100 -a -e ready7200 -a -e ready25 ] && break; sleep 0.5; done
+set -f
+for a in '' -a -l -n -an -ln -t -u -w -x -tan -uan -wan -xa -xl -tl -ul -4 -6 -4an -6an -46an -tuln -tulpn -anp -xanp -ane -anee -xane -xanee -ano -anoo -anope -tuW -tanW -tapW -ta '-tan --numeric-hosts' --numeric-ports '-ta --numeric-hosts' '-ta --numeric-ports' '-ta --numeric-users -e' \\
+ '--tcp --all --numeric' '--udp --listening' '--raw -a' '--unix --all' '--listening --programs --numeric' '--extend -tan' '--timers -tan' '--inet -an' '--inet6 -an' '-A inet -an' '-A inet6 -an' '-A unix -a' '-A inet,inet6 -an' '-A bogus' '-A' '--protocol=inet -an' '--wide -tan' '--symbolic -t' \\
+ -r -rn -re -ree -rnee -rv -r6 -r6n '--route -n' '-r -F' '-r -C' '-A inet6 -rn' -i -in -ia -ie -iee '--interfaces' '--interfaces=eth0' '--interfaces=nosuch' '-ieth0' -g -gn -g4n -g6n '--groups' -M -Mn '-S -an' '-U -an' \\
+ --bogus -z '-t bogus' '--tcp=x' '--num' '-c --bogus' '-X -an' '-Z -t' '-tan -v' '-uav' '-xav' '--ax25' '--ipx' '--netrom'; do t netstat $a; done
+for a in -s -st -su -sw -s6 '--statistics --udp'; do t netstat $a > stat; # There is IcmpMsg only after some packet.
+ grep '^##\\|^status\\|^[A-Z].*:$' stat | grep -v IcmpMsg; done
+timeout 2.5 netstat -tanc > stream 2>&1; grep -c '^Active' stream | sed 's/[234]/some/'"""),
     "nstat": ("nstat", """
 export NSTAT_HISTORY=/tmp/h PROC_NET_SNMP=/tmp/snmp PROC_NET_SNMP6=/tmp/snmp6 PROC_NET_NETSTAT=/tmp/netstat; umask 022
 printf 'TcpExt: SyncookiesSent TW PAWSOld\\nTcpExt: 0 17 0\\nIpExt: InNoRoutes InOctets\\nIpExt: 0 1234567890\\n' > netstat; printf 'Ip6InReceives  \\t77\\nIp6InHdrErrors  \\t0\\nUdp6InDatagrams \\t9\\n' > snmp6
@@ -123,8 +150,16 @@ def run(folder, side, name):
                      (r"\d+ bytes \d+ packets", "N"), (r'"([rt]x_\w+)": ?\d+', r'"\1":N'), (r"(?<=used )\d+/\d+", "N"), (r"mcast_startup_query_interval \d+", ""),
                      (r"(?<=unspec )[-0-9A-F]+", "A")):
         text = re.sub(what, by, text)
-    if name == "arp":
-        # The kernel shows its table in an order that changes from boot to boot.
+    if name == "netstat":
+        text = re.sub(r"(?m)^2: usage:.*\n(?:2: .*\n)*", "2: USAGE\n", text)
+        text = re.sub(r"(?m)^usage:.*\n(?:(?!## |2: ).*\n)*", "USAGE\n", text)
+        # How often a local IPv6 route was used depends on packets of the kernel.
+        text = re.sub(r"(?m)^(\S+/\d+ .*\S) +\d+ +\d+ (\w+)$", r"\1 N \2", text)
+        # Inodes, process numbers and running timers differ; so does the width that they leave.
+        for what, by in ((r"(?m)^((?:tcp|udp|raw|unix).*?) \d{6,}(?= )", r"\1 INODE"), (r" \d+/(\S[^\n]*?) *(?=\n|  |off|on|keep)", r" PID/\1 "), (r"(?<=keepalive \()[\d.]+", "N")):
+            text = re.sub(what, by, text)
+    if name in ("arp", "netstat"):
+        # The kernel shows its tables in an order that changes from boot to boot, or between namespaces.
         text = "\n## ".join("\n".join([part.split("\n")[0], *sorted(part.split("\n")[1:])]) for part in text.split("\n## "))
     return text
 

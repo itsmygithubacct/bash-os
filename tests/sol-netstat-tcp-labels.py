@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""VM-only regression: deterministic sock_diag and proc TCP state labels."""
+"""VM-only regression: the names of TCP and UDP states in netstat and ss."""
 import argparse
 import importlib.util
 from pathlib import Path
@@ -11,9 +11,9 @@ f = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(f)
 
 NETSTAT = ('ESTABLISHED', 'SYN_SENT', 'SYN_RECV', 'FIN_WAIT1', 'FIN_WAIT2',
-           'TIME_WAIT', 'CLOSE', 'CLOSE_WAIT', 'LAST_ACK', 'LISTEN', 'CLOSING', 'UNKNOWN')
+           'TIME_WAIT', 'CLOSE', 'CLOSE_WAIT', 'LAST_ACK', 'LISTEN', 'CLOSING', 'LISTENING')
 SS = ('ESTAB', 'SYN-SENT', 'SYN-RECV', 'FIN-WAIT-1', 'FIN-WAIT-2',
-      'TIME-WAIT', 'UNCONN', 'CLOSE-WAIT', 'LAST-ACK', 'LISTEN', 'CLOSING', 'UNKNOWN')
+      'TIME-WAIT', 'UNCONN', 'CLOSE-WAIT', 'LAST-ACK', 'LISTEN', 'CLOSING', 'UNDEF')
 
 
 def main():
@@ -39,12 +39,14 @@ def main():
                 assert result.returncode == 0, (transport, command, result.stderr)
                 lines = [line.split() for line in result.stdout.splitlines()[1:]]
                 for proto in ('tcp', 'tcp6'):
-                    actual = [line[5 if command.startswith('netstat') else 1]
-                              for line in lines if line[0] == proto]
+                    if command.startswith('netstat'):
+                        actual = [line[5] for line in lines if line[0] == proto]
+                    else:       # one kind of socket: no column for it
+                        actual = [line[0] for line in lines if line[3].startswith(('[', '*')) == (proto == 'tcp6')]
                     assert actual == list(expected), (transport, command, proto, actual)
             result = f.run(binary, 'netstat -una', env)
             assert result.returncode == 0, (transport, result.stderr)
-            assert [line.split()[5] for line in result.stdout.splitlines()[1:]] == ['UNCONN', 'ESTAB'], (transport, result.stdout)
+            assert [line.split()[5:] for line in result.stdout.splitlines()[2:]] == [[], ['ESTABLISHED']], (transport, result.stdout)
             print(f'PASS {transport}: TCP IPv4/IPv6, ss and UDP state labels')
 
 

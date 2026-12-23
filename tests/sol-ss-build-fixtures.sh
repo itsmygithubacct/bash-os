@@ -11,11 +11,9 @@ bt="build/bash-$BASH_SRC_VERSION"
 cc -O1 -g -fPIC -shared -Wl,-Bsymbolic -DHAVE_CONFIG_H \
   -Iloadables/common -I"$bt" -I"$bt/include" -I"$bt/builtins" -I"$bt/examples/loadables" \
   -U_FORTIFY_SOURCE \
-  -fsanitize=address,undefined loadables/ss.c loadables/netstat.c -o "$dest/ss-sanitize.so"
+  -fsanitize=address,undefined loadables/ss.c -o "$dest/ss-sanitize.so"
 cc -print-file-name=libasan.so > "$dest/ss-asan-path"
 cat > "$dest/ss-sanitize-env.sh" <<EOF_ENV
 enable -f '$dest/ss-sanitize.so' bashss || exit
-enable -f '$dest/ss-sanitize.so' bashnetstat || exit
 ss() { bashss "\$@"; }
-netstat() { bashnetstat "\$@"; }
 EOF_ENV
