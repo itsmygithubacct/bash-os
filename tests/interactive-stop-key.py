@@ -32,7 +32,8 @@ BLOCK = [
     'cp fifo copy', 'cmp fifo s', 'diff fifo s', 'tar tf fifo', 'zstd -c fifo',
     'openssl base64', 'git hash-object --stdin', 'badblocks fifo',
     'dpkg-deb -I fifo', 'crontab -', 'cat', 'sleep 60', 'top', 'ncdu d', 'vi s',
-    'less long',
+    'less long', '. ./commands', 'builtin find . -exec sleep 60 \\;',
+    'eval "find . -exec sleep 60 \\;"',
 ]
 # How to leave those that go on after ^C.
 LEAVE = {'mail': '\x03', 'sqlite3': '\n.quit\n', 'bc': '\nquit\n', 'vi': '\x1b:q!\n', 'less': 'q'}
@@ -44,6 +45,7 @@ class Shell:
         d = Path(self.dir.name)
         os.mkfifo(d / 'fifo')
         (d / 'd').mkdir()
+        (d / 'commands').write_text('find . -exec sleep 60 \\;\n')
         (d / 'long').write_text('line\n' * 200)
         for name in ('s', 'd/part'):
             (d / name).write_text('#!/bin/sh\nsleep 60\n')
@@ -203,6 +205,18 @@ def interrupt(shell):
 
 
 @with_shell
+def no_job_control(shell):
+    """After "set +m" nothing could go on after a stop: only ^C counts."""
+    shell.keys('set +m; env sleep 60\n')
+    time.sleep(1)
+    shell.keys('\x1a')
+    time.sleep(0.3)
+    shell.keys('\x03')
+    time.sleep(0.3)
+    return None if prompt_back(shell) else 'keeps the terminal after ^C'
+
+
+@with_shell
 def pipeline(shell):
     shell.keys('env sleep 60 | nice cat\n')
     busy(shell)
@@ -256,6 +270,7 @@ def script():
 def main():
     tests = [('^Z: ' + c, stop, (c,)) for c in BLOCK]
     tests += [('bg', background, ()), ('terminal modes', modes, ()), ('^C', interrupt, ()), ('pipeline', pipeline, ()),
+              ('set +m', no_job_control, ()),
               ('other places', other_places, ()), ('script', script, ())]
     failed = 0
     with ThreadPoolExecutor(8) as pool:

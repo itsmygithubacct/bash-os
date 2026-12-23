@@ -1,6 +1,6 @@
 --- execute_cmd.c
 +++ execute_cmd.c
-@@ -4915,6 +4915,95 @@
+@@ -4915,6 +4915,107 @@
  	      unwind_protect_int (executing_command_builtin);	/* ditto and set above */
  	    }
          }
@@ -21,6 +21,13 @@
 +      if (builtin && this_command_name)
 +        {
 +          const char *n = this_command_name;
++          WORD_LIST *w = words;
++          /* "builtin find" waits as "find" does */
++          if (interactive_shell && STREQ (n, "builtin") && words->next)
++            {
++              w = words->next;
++              n = w->word->word;
++            }
 +          if (STREQN (n, "bash", 4) && n[4]) n += 4;
 +          /* Both ps and lsof can see the shell that waits for them. */
 +          bashos_ps = STREQ (n, "ps") || STREQ (n, "lsof");
@@ -42,7 +49,7 @@
 +              static const char *const quick[] = {
 +                "basename", "dirname", "expr", "pathchk", "uname", "nproc", "tty",
 +                "logname", "whoami", "hostid", "printenv", "getconf", NULL };
-+              int here = bashos_sets_variable (words);
++              int here = bashos_sets_variable (w);
 +              for (int i = 0; quick[i] && here == 0; i++)
 +                here = STREQ (n, quick[i]);
 +              if (here)
@@ -67,7 +74,7 @@
 +        bashos_util_child = !STREQ (bashos_util, "less");
 +      if (!already_forked &&
 +          ((bashos_ps && !(cmdflags & CMD_NO_FORK)) ||
-+           (bashos_util && interactive && job_control && subshell_environment == 0)))
++           (bashos_util && interactive_shell && subshell_environment == 0)))
 +        {
 +          char *label = savestring (the_printed_command_except_trap ?
 +                                    the_printed_command_except_trap : this_command_name);
@@ -80,15 +87,20 @@
 +          clear_fifo_list ();
 +#endif
 +          /* The terminal's interrupt and stop keys act on the utility as
-+             on a program; less keeps its own handling of them. */
++             on a program; less keeps its own handling of them. Without
++             job control nobody could let a stopped one go on. */
 +          bashos_util_child = !STREQ (bashos_util, "less");
 +          {
 +            /* ps and tmux's pane_current_command see the utility's name. */
 +            extern int prctl (int, ...);
-+            prctl (15 /* PR_SET_NAME */, this_command_name, 0, 0, 0);
++            prctl (15 /* PR_SET_NAME */, STREQ (this_command_name, "builtin") ?
++                   bashos_util : this_command_name, 0, 0, 0);
 +          }
 +          extern void bashos_job_signals (void);
-+          bashos_job_signals ();
++          if (job_control)
++            bashos_job_signals ();
++          else
++            set_signal_handler (SIGTSTP, SIG_IGN);
 +          set_signal_handler (SIGTTIN, SIG_DFL);
 +          set_signal_handler (SIGTTOU, SIG_DFL);
 +        }
