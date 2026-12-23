@@ -1457,6 +1457,26 @@ ck_extents_until (const unsigned char *e, int depth)
     return start;
 }
 
+/* Whether the entries of a block of the map make sense at level DEPTH: in
+   order, and on the filesystem. Those of another level do not. */
+static int
+ck_fits_level (const unsigned char *b, int depth)
+{
+    uint64_t next = 0;
+
+    for (uint32_t i = 1; i <= xf_g16 (b + 2); i++)
+    {
+        const unsigned char *e = b + 12 * i;
+        uint32_t count = depth ? 1 : xf_g16 (e + 4) > 32768 ? xf_g16 (e + 4) - 32768u : xf_g16 (e + 4);
+        uint64_t at = depth ? xf_g32 (e + 4) | (uint64_t) xf_g16 (e + 8) << 32 : xf_g32 (e + 8) | (uint64_t) xf_g16 (e + 6) << 32;
+
+        if (count == 0 || xf_g32 (e) < next || !ck_place (at) || !ck_place (at + count - 1))
+            return 0;
+        next = (uint64_t) xf_g32 (e) + count;
+    }
+    return 1;
+}
+
 static int
 ck_extents (struct ck_map *m, unsigned char *node, size_t size, int depth, uint64_t from, uint64_t limit)
 {
@@ -1556,8 +1576,11 @@ ck_extents (struct ck_map *m, unsigned char *node, size_t size, int depth, uint6
         else
         {
             unsigned char *b = xf_alloc (ck_fs.bs);
-            int bad = xf_read (&ck_fs, at, b) || xf_g16 (b) != 0xF30A || xf_g16 (b + 2) == 0 || (int) xf_g16 (b + 6) != depth - 1 || xf_g16 (b + 2) > xf_g16 (b + 4)
-                      || (uint32_t) (xf_g16 (b + 4) + 1) * 12 > ck_fs.bs || (uint32_t) (xf_g16 (b + 4) + 3) * 12 < ck_fs.bs - 12;
+            int bad = xf_read (&ck_fs, at, b) || xf_g16 (b) != 0xF30A || xf_g16 (b + 2) == 0 || xf_g16 (b + 2) > xf_g16 (b + 4)
+                      || (uint32_t) (xf_g16 (b + 4) + 1) * 12 > ck_fs.bs || (uint32_t) (xf_g16 (b + 4) + 3) * 12 < ck_fs.bs - 12,
+                other = !bad && (int) xf_g16 (b + 6) != depth - 1;
+
+            bad |= other && !ck_fits_level (b, depth - 1);
 
             if (bad)
             {
@@ -1574,6 +1597,12 @@ ck_extents (struct ck_map *m, unsigned char *node, size_t size, int depth, uint6
                 uint32_t start = xf_g32 (b + 12);
                 int new;
 
+                if (other)
+                {   /* all in it is right but the number of its level: Debian's says nothing, and the kernel does not read it */
+                    other = ck_ask (CK_PREEN, &ck_fix, "Inode %u extent block %llu says it is of level %u, should be %d.  ", m->number, (unsigned long long) at, xf_g16 (b + 6), depth - 1);
+                    xf_p16 (b + 6, (uint32_t) (depth - 1));
+                }
+
                 if (depth > m->deep)
                     m->deep = depth;
                 if (start != logical
@@ -1586,7 +1615,9 @@ ck_extents (struct ck_map *m, unsigned char *node, size_t size, int depth, uint6
                 m->end = next;
                 new = ck_extents (m, b, ck_fs.bs, depth - 1, next, i + 1 < xf_g16 (node + 2) ? ck_extents_until (e + 12, depth - 1) : limit);
                 next = m->end;
-                if (!new && !ck_extent_sum (m, b))
+                if (other)
+                    new = 1;
+                else if (!new && !ck_extent_sum (m, b))
                 {
                     int before = ck_changed;
 
@@ -4527,6 +4558,27 @@ ck_index_node (const unsigned char *inode, uint32_t logical, const unsigned char
    pass did not look at them, so all begins again. */
 static int ck_anew;
 
+/* Whether NUMBER is the orphan file or the quota file of the projects, which
+   have no name. What only the superblock calls so may be somebody's file. */
+static int
+ck_nameless (uint32_t number)
+{
+    const struct xf *x = &ck_fs;
+    int orphans = x->compat & FC_ORPHAN_FILE && number == xf_g32 (x->sb + SB_ORPHAN_FILE), r = 0;
+    unsigned char *inode, *b;
+    uint64_t at;
+
+    if (number < ck_own || (!orphans && !(x->ro_compat & FR_PROJECT && number == xf_g32 (x->sb + SB_PROJECT_QUOTA))))
+        return 0;
+    inode = xf_alloc (x->inode_size);
+    b = xf_alloc (x->bs);
+    if (xf_inode (x, number, inode) == 0 && (at = xf_file_block (x, inode, 0)) && ck_place (at) && xf_read (x, at, b) == 0)
+        r = orphans ? xf_g32 (b + x->bs - 8) == 0x0B10CA04 : xf_g32 (b) == 0xD9C03F14;
+    free (inode);
+    free (b);
+    return r;
+}
+
 /* An entry leads to an inode that is not in use. Where the group says that
    none was ever used, the group is taken to be wrong, not the name. Returns
    whether the name is known to lead nowhere. */
@@ -4862,7 +4914,7 @@ ck_names (const struct ck_piece *p)
         }
         if (dot && !(ck_no && dot == 1 && number == dir && ck_uses && ck_uses[number]))
             ;
-        else if (!dot && (number > x->inodes || (number < ck_own && number != 2)))
+        else if (!dot && (number > x->inodes || (number < ck_own && number != 2) || ck_nameless (number)))
             gone = ck_ask (0, &ck_clear, "Entry '%s' in %s (%u) has invalid inode #: %u.\n", ck_name (e), ck_path (dir), dir, number) ? 1 : -1;
         else if (!dot && !ck_get (ck_inodes, number) && ck_unused_area (e, dir, number))
             gone = ck_ask (CK_PREEN, &ck_clear, "Entry '%s' in %s (%u) has deleted/unused inode %u.  ", ck_name (e), ck_path (dir), dir, number) ? 1 : -1;

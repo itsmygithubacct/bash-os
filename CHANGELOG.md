@@ -71,6 +71,8 @@ All notable changes to bash-os are recorded here. Versions follow
   ended with 8 every time.
 - `e2fsck -y` deleted the names of files whose inodes the group calls unused, as can be after a damaged journal was given up, and the
   files with them. The group is now corrected and the check begins again, as with Debian's; `-p` repairs it, too.
+- `e2fsck -y` gave up all blocks of a file or folder below an extent block in which the number of its level was wrong. It corrects the number
+  when the rest makes sense. Names that lead to the orphan file or the quota file of the projects are invalid, as with Debian's.
 - `e2fsck` and `tune2fs` see fast commits that wait in the journal of a filesystem with `fast_commit`. They were dropped without a
   word, and with them files that had been synced; now both stop, also with `-y`, since only the kernel can replay them. After
   a transaction with a damaged end `e2fsck` looks at everything, where it said "clean".
