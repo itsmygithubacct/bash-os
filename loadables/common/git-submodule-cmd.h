@@ -814,10 +814,10 @@ git_submodule_deinit (git_context *ctx, struct git_state *state,
         int there = lstat (full, &st) == 0 && S_ISDIR (st.st_mode) && !git_folder_empty (full);
         char own[4200];
         snprintf (own, sizeof own, "%s/.git", full);
-        if (there && lstat (own, &st) == 0) {
+        if (there) {
             /* What is in the folder goes with it, so its history must not be there:
                not its own, nor that of a submodule it has. */
-            if (S_ISDIR (st.st_mode) && !how->quiet) {
+            if (lstat (own, &st) == 0 && S_ISDIR (st.st_mode) && !how->quiet) {
                 fflush (stdout);
                 fprintf (stderr, "warning: Submodule work tree '%s' contains a .git directory. This will "
                                  "be replaced with a .git file by using absorbgitdirs.\n", subs[i].path);

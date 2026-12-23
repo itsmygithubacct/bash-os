@@ -14,6 +14,7 @@ All notable changes to bash-os are recorded here. Versions follow
 ### Fixes
 
 - `git submodule deinit` refuses a folder that holds files but no repository, unless `-f` is given.
+- `git submodule deinit -f` and `git rm -f`, given once more after the first try was killed in the middle of moving the submodule's repository, no longer delete the history of a submodule inside it. They join the two again first.
 - `git submodule update` fetches a commit that is missing in the submodule, as after a pull that moved it, and takes `--recursive`, `--remote`, `--merge`, `--rebase`, `--force`, `--no-fetch`, `--depth`, `--reference` and `submodule.<name>.update`; `submodule.active` is followed. New are `submodule sync`, `summary`, `set-url` and `set-branch`; `status`, `foreach` and `sync` take `--recursive`, `add` takes `-b`, `-f`, `--name` and an existing repository. Paths are read and shown from the current folder, and one outside the repository is refused.
 - `git clone` takes `--reference`, `--reference-if-able`, `--dissociate`, `--sparse`, `--template`, `--filter` (everything is fetched, and it says so), `--reject-shallow`, `--shallow-submodules`, `--remote-submodules`, `--recurse-submodules=PATH`, `--upload-pack`, and short options in one word; `git init` takes `--template`.
 - `git check-ignore` takes `-q`, `--stdin` and `-z`, does not name files that are in the index unless `--no-index` is given, and shows paths as they were typed.
