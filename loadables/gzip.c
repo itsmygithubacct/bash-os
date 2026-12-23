@@ -50,7 +50,7 @@ static void gzip_stream_error(const char *fmt, ...)
 #include "gzip-stream.h"
 #undef builtin_error
 #include "gnu-longopt.h"
-#include "temp-output.h"
+#include "temp-files.h"
 
 /* name: -1 default (save name/time when compressing, use the file's own
    name and time when decompressing), 0 for -n, 1 for -N. */
@@ -595,7 +595,7 @@ done:
     if (spool_in) fclose(spool_in);
     if (spool_out) fclose(spool_out);
     if (!from_stdin && close(in)) rc = 1;
-    if (temp) { unlink(temp); bos_temp_done(); free(temp); }
+    if (temp) { unlink(temp); bos_temp_done(temp); free(temp); }
     bgz_out_name = NULL;
     free(dest);
     return rc ? rc : warned ? 2 : 0;

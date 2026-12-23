@@ -6628,7 +6628,13 @@ git_edit_file (git_context *ctx, const char *path, int sequence)
 
     fflush (stdout);
     fflush (stderr);
+    /* These keys belong to the editor. */
+    static const int keys[] = { SIGINT, SIGQUIT };
+    struct sigaction ignore = { .sa_handler = SIG_IGN }, before[2];
+    for (int i = 0; i < 2; i++) sigaction (keys[i], &ignore, &before[i]);
     pid_t child = fork ();
+    if (child <= 0)
+        for (int i = 0; i < 2; i++) sigaction (keys[i], &before[i], NULL);
     if (child < 0) return -1;
     if (!child) {
         git_restore_caller_pipe ();
@@ -6656,6 +6662,7 @@ git_edit_file (git_context *ctx, const char *path, int sequence)
     }
     int status = 0;
     while (waitpid (child, &status, 0) < 0 && errno == EINTR) ;
+    for (int i = 0; i < 2; i++) sigaction (keys[i], &before[i], NULL);
     if (!WIFEXITED (status) || WEXITSTATUS (status)) {
         fprintf (stderr, "error: There was a problem with the editor '%s'.\n", editor);
         return -1;

@@ -23,7 +23,7 @@
 #include <wctype.h>
 #include "loadables.h"
 #include "gnu-longopt.h"
-#include "temp-output.h"
+#include "temp-files.h"
 
 extern char *this_command_name;
 extern volatile sig_atomic_t interrupt_state, terminating_signal;
@@ -994,7 +994,7 @@ static int xz_one(struct xz_job *j, const char *file)
             rc = xz_fail(o, errno == EISDIR ? "%s: Cannot remove: %s" : "%s: %s", xz_shown(dest), strerror(errno));
         if (rc == 1)
             unlink(temp);
-        bos_temp_done();
+        bos_temp_done(temp);
         if (rc != 1 && !o->keep && unlink(file) < 0)
             rc = xz_merge(rc, xz_warn(o, "%s: Cannot remove: %s", xz_shown(file), strerror(errno)));
     }

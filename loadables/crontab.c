@@ -25,6 +25,7 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
+#include "temp-files.h"
 #include "cron-access.h"
 #include "cron-table.h"
 
@@ -673,8 +674,15 @@ bct_run_editor (const char *file)
     }
     fflush (stdout);
     fflush (stderr);
+    /* These keys belong to the editor. */
+    static const int keys[] = { SIGINT, SIGQUIT };
+    struct sigaction ignore = { .sa_handler = SIG_IGN }, before[2];
+    for (int i = 0; i < 2; i++)
+        sigaction (keys[i], &ignore, &before[i]);
     pid_t pid = fork ();
     if (pid == 0) {
+        for (int i = 0; i < 2; i++)
+            sigaction (keys[i], &before[i], NULL);
         sigprocmask (SIG_SETMASK, &prev_mask, NULL);
         char *command = NULL;
         if (asprintf (&command, "%s \"$1\"", ed) >= 0)
@@ -687,6 +695,8 @@ bct_run_editor (const char *file)
         while ((waited = waitpid (pid, &st, 0)) < 0 && errno == EINTR)
             ;
     int err = errno;
+    for (int i = 0; i < 2; i++)
+        sigaction (keys[i], &before[i], NULL);
     sigaction (SIGCHLD, &chld_save, NULL);
     sigprocmask (SIG_SETMASK, &prev_mask, NULL);
     if (pid < 0 || waited < 0)
@@ -743,13 +753,21 @@ bct_edit (const char *helper, const char *path, const char *user)
 {
     const char *td = getenv ("TMPDIR");
     char dir[PATH_MAX], orig[PATH_MAX + 16], file[PATH_MAX + 16];
-    if (snprintf (dir, sizeof dir, "%s/crontab.XXXXXX", td && *td ? td : "/tmp") >= (int) sizeof dir
-        || !mkdtemp (dir)) {
+    sigset_t was;
+    bos_temp_hold (&was);
+    int made = snprintf (dir, sizeof dir, "%s/crontab.XXXXXX", td && *td ? td : "/tmp") < (int) sizeof dir
+               && mkdtemp (dir);
+    if (made)
+        bos_temp_add (AT_FDCWD, dir);
+    sigprocmask (SIG_SETMASK, &was, NULL);
+    if (!made) {
         builtin_error ("create temp crontab: %s", strerror (errno));
         return EXECUTION_FAILURE;
     }
     snprintf (orig, sizeof orig, "%s/original", dir);
     snprintf (file, sizeof file, "%s/crontab", dir);
+    bos_temp_add (AT_FDCWD, orig);
+    bos_temp_add (AT_FDCWD, file);
     int rc = EXECUTION_FAILURE, keep = 0;
     struct stat before, after;
     /* The editor's file is open to its owner whatever the umask. */
@@ -779,7 +797,10 @@ bct_edit (const char *helper, const char *path, const char *user)
             break;
         }
         fputs ("crontab: installing new crontab\n", stderr);
+        /* from now on what was written stays, also after a signal */
         keep = 1;
+        bos_temp_done (file);
+        bos_temp_done (dir);
         if (bct_validate (file, file) == 0) {
             rc = helper ? bct_install_helper (helper, file) : bct_copy_file (file, path);
             keep = rc != EXECUTION_SUCCESS;
@@ -795,9 +816,12 @@ bct_edit (const char *helper, const char *path, const char *user)
         fprintf (stderr, "crontab: edits left in %s\n", file);
 out:
     unlink (orig);
+    bos_temp_done (orig);
     if (!keep) {
         unlink (file);
         rmdir (dir);
+        bos_temp_done (file);
+        bos_temp_done (dir);
     }
     return rc;
 }

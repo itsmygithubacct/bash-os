@@ -100,6 +100,7 @@
 #include <stdarg.h>
 
 #include "loadables.h"
+#include "temp-files.h"
 #include "text-ctype.h"
 #include "bracket-class.h"
 #include "gnu-longopt.h"
@@ -3969,7 +3970,13 @@ bs_inplace (bs_cmd *cmds, int n_cmds, const char *path, const char *suffix, int 
             tmpname[i] = "0123456789abcdefghijklmnopqrstuvwxyz"[value % 36];
             value /= 36;
         }
+        sigset_t was;
+        bos_temp_hold (&was);
         fd = openat (anc.dirfd, tmpname, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        int err = errno;
+        if (fd >= 0) bos_temp_add (anc.dirfd, tmpname);
+        sigprocmask (SIG_SETMASK, &was, NULL);
+        errno = err;
         if (fd >= 0 || errno != EEXIST) break;
     }
     if (fd < 0) {
@@ -4015,6 +4022,7 @@ bs_inplace (bs_cmd *cmds, int n_cmds, const char *path, const char *suffix, int 
     }
     rc = 0;
 done:
+    bos_temp_done (tmpname);
     if (in) fclose (in);
     free (backup);
     if (bakfd >= 0) close (bakfd);

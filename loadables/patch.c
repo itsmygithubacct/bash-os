@@ -72,7 +72,7 @@
 #include <time.h>
 
 #include "loadables.h"
-#include "temp-output.h"
+#include "temp-files.h"
 #include "gnu-longopt.h"
 #include "date-parse.h"
 
@@ -2211,7 +2211,7 @@ bp_write_file (const char *name, const bp_outbuf *o, mode_t mode, int exclusive)
     int fd = bos_temp_open (tmp);
     if (fd < 0) { free (tmp); return -1; }
     FILE *fp = fdopen (fd, "w");
-    if (!fp) { close (fd); unlink (tmp); bos_temp_done (); free (tmp); return -1; }
+    if (!fp) { close (fd); unlink (tmp); bos_temp_done (tmp); free (tmp); return -1; }
     int bad = bp_write_lines (fp, o) < 0;
     if (fchmod (fileno (fp), mode) < 0) bad = 1;
     if (fclose (fp) == EOF) bad = 1;
@@ -2221,7 +2221,7 @@ bp_write_file (const char *name, const bp_outbuf *o, mode_t mode, int exclusive)
     } else if (!bad && rename (tmp, name) < 0) bad = 1;
     int e = errno;
     if (bad) unlink (tmp);
-    bos_temp_done ();
+    bos_temp_done (tmp);
     free (tmp);
     errno = e;
     return bad ? -1 : 0;
@@ -3115,7 +3115,7 @@ bp_ed_copy (const char *src, const char *dest, char **tmp)
     *tmp = malloc (nlen + 16);
     if (!*tmp) return -1;
     snprintf (*tmp, nlen + 16, "%s.oXXXXXX", dest);
-    int out = mkstemp (*tmp);
+    int out = bos_temp_open (*tmp);
     if (out < 0) { free (*tmp); *tmp = NULL; return -1; }
     int in = src ? open (src, O_RDONLY | O_CLOEXEC) : -1, bad = src && in < 0;
     char buf[65536];
@@ -3130,7 +3130,7 @@ bp_ed_copy (const char *src, const char *dest, char **tmp)
     }
     if (in >= 0) close (in);
     if (close (out) < 0) bad = 1;
-    if (bad) { int e = errno; unlink (*tmp); free (*tmp); *tmp = NULL; errno = e; return -1; }
+    if (bad) { int e = errno; unlink (*tmp); bos_temp_done (*tmp); free (*tmp); *tmp = NULL; errno = e; return -1; }
     return 0;
 }
 
@@ -3334,6 +3334,7 @@ bp_ed_script (const bp_opts *o)
             }
             if (in >= 0) close (in);
             unlink (tmp);
+            bos_temp_done (tmp);
             free (tmp);
             tmp = NULL;
             if (bad) {
@@ -3343,7 +3344,7 @@ bp_ed_script (const bp_opts *o)
             }
             continue;
         }
-        if (chmod (tmp, st.st_mode & 07777) < 0) { rc = 2; break; }
+        if (chmod (tmp, st.st_mode & 07777) < 0) { unlink (tmp); rc = 2; break; }
         if (o->backup && !backed_up) {
             if (bp_backup (o, name) < 0) {
                 builtin_error ("**** Can't back up %s : %s", bp_qname (o, 0, name), strerror (errno));
@@ -3359,10 +3360,12 @@ bp_ed_script (const bp_opts *o)
             rc = 2;
             break;
         }
+        bos_temp_done (tmp);
         free (tmp);
         tmp = NULL;
     }
 out:
+    if (tmp) bos_temp_done (tmp);
     if (ofd >= 0 && close (ofd) < 0 && !rc) {
         builtin_error ("**** Can't write %s : %s", bp_qname (o, 0, dest), strerror (errno));
         rc = 2;

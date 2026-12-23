@@ -47,7 +47,7 @@
 #include <dirent.h>
 #include <time.h>
 #include "loadables.h"
-#include "temp-output.h"
+#include "temp-files.h"
 
 extern char *this_command_name;
 
@@ -1205,8 +1205,8 @@ zs_out_commit (struct zs_out *out, const struct stat *src)
     }
   if (!out->replace && unlink (out->temp) < 0)
     { builtin_error ("%s: temporary file cleanup: %s", out->name, strerror (errno)); return -1; }
+  bos_temp_done (out->temp);
   out->temp[0] = 0;
-  bos_temp_done ();
   return 0;
 }
 
@@ -1218,7 +1218,7 @@ zs_out_drop (struct zs_out *out)
   if (out->temp[0])
     {
       unlink (out->temp);
-      bos_temp_done ();
+      bos_temp_done (out->temp);
     }
 }
 

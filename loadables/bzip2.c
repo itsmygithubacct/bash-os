@@ -15,7 +15,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "loadables.h"
-#include "temp-output.h"
+#include "temp-files.h"
 
 extern char *this_command_name;
 extern volatile sig_atomic_t interrupt_state, terminating_signal;
@@ -348,7 +348,7 @@ static int bz_one(const char *file, struct bz_opt *o)
             rc = 1;
         }
         if (rc) unlink(temp);
-        bos_temp_done();
+        bos_temp_done(temp);
         if (rc) {
             if (o->stop && !o->quiet && !bz_stopped())
                 fprintf(stderr, "%s: Deleting output file %s, if it exists.\n", this_command_name, dest);
