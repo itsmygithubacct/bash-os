@@ -817,13 +817,16 @@ mn_merge (const char *entry)
     return all;
 }
 
+/* A bound part of a file system does not count, but btrfs mounts have a
+   subvolume as their root. */
 static int
 mn_mounted (const struct mt_table *now, const char *source, const char *target)
 {
     char *dir = mn_real (target), *from = kr_tag (source) >= 0 ? kr_resolve_tag (source) : mn_real (source);
     int found = 0;
     for (size_t i = 0; from && !found && i < now->count; i++)
-        found = !strcmp (now->row[i].target, dir) && (!strcmp (now->row[i].source, from) || !strcmp (now->row[i].source, source));
+        found = !strcmp (now->row[i].target, dir) && (!strcmp (now->row[i].root, "/") || !strcmp (now->row[i].type, "btrfs"))
+                && (!strcmp (now->row[i].source, from) || !strcmp (now->row[i].source, source));
     free (dir);
     free (from);
     return found;

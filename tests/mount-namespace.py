@@ -21,6 +21,7 @@ t mount -o remount c; t mount --make-shared c; t mount --move b c; t mount --bin
 t mount -r -t ramfs none b; t mount -o remount,rw,noexec b; l; t umount b
 printf 'none %s ramfs nofail 0 0\nnone %s ramfs noauto 0 0\nbad line\nnone swap swap sw 0 0\n' "$W/b" "$W/c" > tab
 t mount -a -T tab; t mount -a -T tab; t mount -T tab "$W/c"; l; t umount b c
+printf 'scratch %s tmpfs size=64k 0 0\n' "$W/b" > tab; M --bind a b; t mount -a -v -T tab; t mount -a -v -T tab; l; t umount b; t umount b
 M -t ramfs one b; M -t ramfs one c; t umount -v -A one; l; mkdir -p b/s; t umount -v b
 M -t ramfs x b; mkdir b/s b/t; M -t ramfs y b/s; M -t ramfs y b/t; t umount b; t umount -q b; t umount -v -R b | sort; l
 M -t ramfs one b; t umount -v lb; M -t ramfs one b; t umount -v "$W/./b/"; M -t ramfs one b

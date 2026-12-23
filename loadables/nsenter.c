@@ -205,6 +205,8 @@ ne_main (int argc, char **unused)
         if (!ne_target)
             ne_end ("no target PID specified");
         int copy = pid_fd < 0 ? -1 : (int) syscall (438 /* pidfd_getfd */, pid_fd, (int) socket_fd, 0);
+        if (copy < 0 && pid_fd >= 0)
+            ne_end ("pidfd_getfd(%d, %u): %s", pid_fd, (unsigned int) socket_fd, strerror (errno));
         if (copy < 0)
             nr_fail ("cannot duplicate file descriptor of the target");
         fd[NR_NET] = ioctl (copy, 0x894c /* SIOCGSKNS */);
