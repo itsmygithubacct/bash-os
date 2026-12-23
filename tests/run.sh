@@ -352,6 +352,7 @@ check 'ext2, ext3 and ext4 tools beside those of Debian' python3 tests/ext-tools
 check 'filesystems mounted through a loop device' python3 tests/ext-in-use.py out/bash
 check 'network tools beside those of Debian' python3 tests/net-tools-smoke.py out/bash
 check 'ss beside that of Debian' python3 tests/ss-smoke.py out/bash
+check 'ip leaves the shell in its namespace' python3 tests/ip-namespaces.py out/bash
 check 'git parity against real git' python3 tests/git-parity.py out/bash
 check 'index fault shim' "$CC" -O2 -Wall -Wextra -Werror -fPIC -shared tests/sol-index-faults.c -ldl -o "$scratch/index-faults.so"
 check 'index formats' python3 tests/sol-index-formats.py --binary out/bash

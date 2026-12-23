@@ -245,6 +245,16 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "dump_input_and_names",
+      "kind": "contract",
+      "purpose": "Names that a namespace cannot have, and input that is no dump or is cut off, also without an end.",
+      "script": "t () { echo \"## ip $*\"; ip \"$@\" 2>&1 && echo rc=0 || echo rc=$?; }\nfor a in 'netns exec .. true' 'netns exec a/b true' 'netns e . true' 'netns exec nope true' 'netns exec x1'; do t $a; done\nfor a in 'route restore' 'route showdump' 'rule restore'; do t $a < /dev/zero; printf ab | t $a; t $a < /dev/null; done\nprintf '\\44\\22\\61\\105' > d; t route showdump < d\n{ cat d; printf 'cut'; } | t route showdump\n{ cat d; head -c 32 /dev/zero; } | t route showdump",
+      "stdout": "## ip netns exec .. true\nInvalid netns name \"..\"\nrc=255\n## ip netns exec a/b true\nInvalid netns name \"a/b\"\nrc=255\n## ip netns e . true\nInvalid netns name \".\"\nrc=255\n## ip netns exec nope true\nCannot open network namespace \"nope\": No such file or directory\nrc=255\n## ip netns exec x1\nNo command specified\nrc=1\n## ip route restore\nMagic mismatch (1 elems, 0 magic)\nrc=1\n## ip route restore\nMagic mismatch (0 elems, 6261 magic)\nrc=1\n## ip route restore\nMagic mismatch (0 elems, 0 magic)\nrc=1\n## ip route showdump\nMagic mismatch (1 elems, 0 magic)\nrc=1\n## ip route showdump\nMagic mismatch (0 elems, 6261 magic)\nrc=1\n## ip route showdump\nMagic mismatch (0 elems, 0 magic)\nrc=1\n## ip rule restore\nMagic mismatch (1 elems, 0 magic)\nrc=255\n## ip rule restore\nMagic mismatch (0 elems, 6261 magic)\nrc=255\n## ip rule restore\nMagic mismatch (0 elems, 0 magic)\nrc=255\n## ip route showdump\nrc=0\n## ip route showdump\nrtnl-from_file: truncated message\nrc=2\n## ip route showdump\n!!!malformed message: len=0 @0\nrc=2\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

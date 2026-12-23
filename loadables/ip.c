@@ -247,11 +247,19 @@ ip_run (WORD_LIST *list, int apart)
     /* What changes this process, or does not end by itself, gets its own. */
     int own = netns || batch, n = ip.w ? (int) strlen (ip_word ()) : 0;
     if (n > 2 && ip_is (ip_word (), "netns") && ip.w->next)
-        own |= ip_same (ip.w->next->word->word, "add") || ip_same (ip.w->next->word->word, "exec");
+        own |= ip_is (ip.w->next->word->word, "exec");
     if (n && ip_is (ip_word (), "vrf") && ip.w->next)
         own |= ip_is (ip.w->next->word->word, "exec");
     if (n > 1 && ip_is (ip_word (), "monitor"))
         own = 1;
+    /* These read the input, and ^C has to end that. */
+    if (n && ip.w->next) {
+        const char *word = ip.w->next->word->word;
+        if (ip_is (ip_word (), "route"))
+            own |= (strlen (word) > 2 && ip_is (word, "restore")) || (strlen (word) > 4 && ip_is (word, "showdump"));
+        else if (ip_is (ip_word (), "rule"))
+            own |= ip_is (word, "restore");
+    }
     if (own && !apart) {
         ip_all_words = list;
         return bos_run_apart (list, ip_apart_main);

@@ -451,9 +451,9 @@ ix_header (const char *word, int type, int spare, unsigned key, size_t *size)
     char *all = ip_copy (word), *rest = all, *one;
     for (const char *s = word; (s = strchr (s, ',')); s++)
         n++;
-    if (n > 127)
-        ip_bad (word, "too many segments");
     *size = 8 + 16 * (size_t) n + (key ? 40 : 0);
+    if ((*size - 8) / 8 > UINT8_MAX)
+        ip_bad (word, "too many segments");
     uint8_t *b = ip_alloc (*size);
     b[1] = (uint8_t) ((*size - 8) / 8);
     b[2] = (uint8_t) type;

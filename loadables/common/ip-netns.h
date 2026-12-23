@@ -10,6 +10,8 @@
 #include <sys/statvfs.h>
 #include <sys/wait.h>
 
+#include "child-wait.h"
+
 #define IN_DIR "/run/netns"
 
 static const char *
@@ -63,28 +65,65 @@ in_need_id (const char *word)
     return id;
 }
 
+/* Run WHAT in a process of its own and wait for it: its status, or 128 and
+   the signal. A mistake there jumps to a place of the child, which ends it;
+   it must never come back into the script. */
+static int
+in_fork (int (*what) (void *), void *data)
+{
+    bos_child_wait guard;
+    int status = 0, error = 0;
+    fflush (stdout);
+    fflush (stderr);
+    if (bos_child_wait_begin (&guard) < 0)
+        ip_fail (1, "SIGCHLD: %s", strerror (errno));
+    pid_t pid = fork (), got = -1;
+    if (!pid) {
+        int stopped = setjmp (ip.stop);
+        if (!stopped) {
+            bos_child_wait_child (&guard);
+            signal (SIGCHLD, SIG_DFL);
+            /* The socket belongs to the namespace, and to the parent. */
+            ip.fd = -1;
+            stopped = what (data) + 1;
+        }
+        fflush (stdout);
+        fflush (stderr);
+        _exit (stopped - 1);
+    }
+    if (pid > 0)
+        while ((got = waitpid (pid, &status, 0)) < 0 && errno == EINTR)
+            ;
+    error = errno;
+    bos_child_wait_end (&guard);
+    if (got < 0)
+        ip_fail (1, "%s: %s", pid < 0 ? "fork" : "wait", strerror (error));
+    return WIFEXITED (status) ? WEXITSTATUS (status) : 128 + WTERMSIG (status);
+}
+
+struct in_there { int fd, end; const char *word; };
+
+static int
+in_ask_there (void *data)
+{
+    const struct in_there *t = data;
+    int id = setns (t->fd, CLONE_NEWNET) == 0 ? in_need_id (t->word) : -1;
+    return write (t->end, &id, sizeof id) != sizeof id;
+}
+
 /* The same as the namespace in the file THERE sees it. */
 static int
 in_id_there (const char *there, const char *word)
 {
     int ends[2], id = -1, fd = open (there, O_RDONLY | O_CLOEXEC);
-    if (fd < 0 || pipe (ends) < 0)
+    if (fd < 0 || pipe2 (ends, O_CLOEXEC) < 0)
         return fd < 0 ? -1 : (close (fd), -1);
-    fflush (stdout);
-    pid_t pid = fork ();
-    if (!pid) {
-        ip.fd = -1;
-        if (setns (fd, CLONE_NEWNET) == 0)
-            id = in_need_id (word);
-        _exit (write (ends[1], &id, sizeof id) != sizeof id);
-    }
+    struct in_there t = { fd, ends[1], word };
+    int status = in_fork (in_ask_there, &t);
     close (fd);
     close (ends[1]);
-    if (pid > 0) {
-        if (read (ends[0], &id, sizeof id) != sizeof id)
-            id = -1;
-        waitpid (pid, NULL, 0);
-    }
+    if (status || read (ends[0], &id, sizeof id) != sizeof id)
+        id = -1;
     close (ends[0]);
     return id;
 }
@@ -282,25 +321,21 @@ in_run_enter (const char *name, unsigned number)
     return in_enter (name);
 }
 
+struct in_program { int (*enter) (const char *, unsigned); const char *name; unsigned number; };
+
+static int
+in_run_program (void *data)
+{
+    const struct in_program *p = data;
+    return p->enter (p->name, p->number) < 0 ? 255 : in_exec ();
+}
+
 /* Run it as a program of its own, after ENTER, and wait. */
 static int
 in_run (int (*enter) (const char *, unsigned), const char *name, unsigned number)
 {
-    int status;
-    fflush (stdout);
-    pid_t pid = fork ();
-    if (pid < 0)
-        ip_fail (1, "fork: %s", strerror (errno));
-    if (!pid) {
-        int rc = enter (name, number) < 0 ? 255 : in_exec ();
-        fflush (stdout);
-        fflush (stderr);
-        _exit (rc);
-    }
-    while (waitpid (pid, &status, 0) < 0)
-        if (errno != EINTR)
-            return 1;
-    return WIFEXITED (status) ? WEXITSTATUS (status) : 128 + WTERMSIG (status);
+    struct in_program p = { enter, name, number };
+    return in_fork (in_run_program, &p);
 }
 
 static int
@@ -326,11 +361,28 @@ in_bad_name (const char *name)
     return !*name || strlen (name) > NAME_MAX || strchr (name, '/') || !strcmp (name, ".") || !strcmp (name, "..");
 }
 
+/* Bind the namespace in the file FROM, or a new one, to PATH. */
+struct in_new { const char *name, *path, *from; };
+
+static int
+in_bind (void *data)
+{
+    const struct in_new *n = data;
+    const char *from = n->from ? n->from : "/proc/self/ns/net", *what = NULL;
+    if (!n->from && unshare (CLONE_NEWNET) < 0)
+        what = ip_text ("Failed to create a new network namespace \"%s\"", n->name);
+    else if (mount (from, n->path, "none", MS_BIND, NULL) < 0)
+        what = ip_text ("Bind %s -> %s failed", from, n->path);
+    if (what)
+        ip_fail (1, "%s: %s", what, strerror (errno));
+    return 0;
+}
+
 /* A new namespace, or that of the process PID, under a name. */
 static int
 in_add (int attach)
 {
-    const char *name = NULL, *from = "/proc/self/ns/net";
+    const char *name = NULL, *from = NULL;
     if (attach) {
         unsigned long long pid;
         if (ip.w) {
@@ -362,21 +414,15 @@ in_add (int attach)
     if (fd < 0)
         ip_fail (1, "Cannot create namespace file \"%s\": %s", path, strerror (errno));
     close (fd);
-    const char *what = NULL;
-    if (!attach && unshare (CLONE_NEWNET) < 0)
-        what = ip_text ("Failed to create a new network namespace \"%s\"", name);
-    else if (mount (from, path, "none", MS_BIND, NULL) < 0)
-        what = ip_text ("Bind %s -> %s failed", from, path);
-    if (what) {
-        int e = errno;
+    /* Only a child goes into the new one: this may be the shell, or a batch
+       with more lines for the old one. */
+    struct in_new n = { name, path, from };
+    int status = in_fork (in_bind, &n);
+    if (status) {
         umount2 (path, MNT_DETACH);
         unlink (path);
-        ip_fail (1, "%s: %s", what, strerror (e));
     }
-    if (ip.fd >= 0)
-        close (ip.fd);
-    ip.fd = -1;
-    return 0;
+    return status;
 }
 
 static int
@@ -517,6 +563,8 @@ in_netns (void)
             name = in_name ();
         if (!ip.w)
             ip_fail (1, "No command specified");
+        if (name && in_bad_name (name))
+            ip_fail (255, "Invalid netns name \"%s\"", name);
         if (ip.all) {
             in_each (in_run_one, NULL);
             return 0;
