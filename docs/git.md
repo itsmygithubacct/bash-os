@@ -36,12 +36,13 @@ git status       [-s | --short | --long | --porcelain[=<version>]] [-b]
                  [--ignored[=<mode>]] [--ignore-submodules[=<when>]]
                  [--no-renames | --find-renames[=<n>]] [--column[=<options>]]
                  [-z] [--] [<path>...]
-git diff         [-p] [--raw] [--word-diff[=plain|porcelain|none]]
+git diff         [-p] [--binary] [--raw] [--word-diff[=plain|porcelain|none]]
                  [--stat[=<width>[,<name>[,<count>]]]] [--numstat]
                  [--shortstat] [--summary]
                  [--name-only] [--name-status] [-s] [-U<n>] [--cached]
                  [-R] [--no-prefix] [--src-prefix=<text>]
                  [--dst-prefix=<text>] [--line-prefix=<text>]
+                 [--default-prefix]
                  [--color[=<when>] | --no-color] [--color-words[=<regex>]]
                  [--word-diff-regex=<regex>] [--ws-error-highlight=<kinds>]
                  [-a | --text] [--binary] [--full-index] [-M[<n>]] [-C[<n>]]
@@ -58,6 +59,7 @@ git diff         [-p] [--raw] [--word-diff[=plain|porcelain|none]]
                  [--stat-graph-width=<n>] [--stat-count=<n>]
                  [<commit>... | <commit>..<commit> | <commit>...<commit>]
                  [-- <path>...]
+git diff         [<option>...] --no-index <path> <path>
 git log          [--oneline] [--format=<format>] [-p] [--stat] [-<n>]
                  [-n <number>] [--skip=<n>] [--reverse] [--first-parent]
                  [--date=<format>] [--decorate[=short|full|auto|no]]
@@ -85,10 +87,11 @@ git show         [-p | -s | --stat] [--oneline] [--format=<format>]
                  [--clear-decorations]
                  [--show-signature] [--inter-hunk-context=<n>] [--exit-code]
                  [<options of git log>] [<object> | <range>]... [[--] <path>...]
-git am           [-q] [-s] [--empty=(stop|drop|keep)] [<mbox>...]
+git am           [-q] [-3 | --3way | --no-3way] [-s] [--empty=(stop|drop|keep)] [<mbox>...]
 git am           --continue | --skip | --abort | --quit | --allow-empty | --show-current-patch
 git format-patch [--stdout] [-o <dir>] [-<n>] [--numbered | --no-numbered]
                  [--start-number=<n>] [-v <n>] [--subject-prefix=<prefix>] [--root]
+                 [--no-binary]
                  [<since> | <range>]
 git blame        [-s] [-l] [-c] [-w] [-L (<start>[,<end>] | :<funcname>)] [<rev>]
                  [--] <file>
@@ -100,13 +103,15 @@ git fsck         [--unreachable] [--[no-]dangling] [--root] [--tags]
 git prune        [-n | --dry-run] [-v] [--expire <time>] [<head>...]
 git repack       [-a] [-d] [-q] [-l] [-f] [--window=<n>] [--depth=<n>]
 git gc           [-q] [--auto] [--aggressive] [--prune=<date> | --no-prune]
+git pack-refs    [--all] [--no-prune] [--auto] [--include <pattern>]...
+                 [--exclude <pattern>]...
 git archive      [--format=tar] [--prefix=<prefix>] [-o <file>] [-l]
                  <tree-ish> [<path>...]
 git bundle       (create <file> (--all | <rev>... | <since>..<tip>)
                  | verify <file> | list-heads <file> | unbundle <file>)
 git bisect       (start [--term-new=<t>] [--term-old=<t>] [<bad> [<good>...]]
-                 | bad [<rev>] | good [<rev>] | skip [<rev>...] | terms
-                 | log | replay <file> | run <cmd>... | reset [<commit>])
+                 | bad [<rev>] | good [<rev>] | skip [<rev>...] | next
+                 | terms | log | replay <file> | run <cmd>... | reset [<commit>])
 git notes        [--ref <ref>] (list [<object>] | add [-f] [-m <msg>]
                  [-F <file>] [<object>] | append [-m <msg>] [<object>] |
                  copy [-f] <from> <to> | show [<object>] |
@@ -114,8 +119,8 @@ git notes        [--ref <ref>] (list [<object>] | add [-f] [-m <msg>]
                  get-ref)
 git apply        [--check] [--stat] [--numstat] [--summary] [--apply] [-R] [-p<n>] [--unidiff-zero] [--allow-empty]
                  [--index] [--cached] [<patch>...]
-git grep         [-i] [-n] [-l] [-c] [-h] [-w] [-v] [-E | -F]
-                 [-e <pattern>] [--cached] [<pattern>] [<tree-ish>]
+git grep         [-i] [-n] [-l | -L] [-c] [-h] [-w] [-v] [-E | -F]
+                 [-e <pattern>] [--cached | --untracked] [<pattern>] [<tree-ish>]
                  [-- <path>...]
 git shortlog     [-n] [-s] [-e] [-c] [-<number>] [--skip=<n>] [--no-merges]
                  [--group=(author | committer)] [--first-parent] [--all]
@@ -156,7 +161,7 @@ git merge-file   [-p] [-L <label>]... <current> <base> <other>
 git merge        [-n | --stat] [--log[=<n>]] [--no-commit] [--squash]
                  [--no-ff | --ff-only] [-e | --no-edit] [-s <strategy>]
                  [-X (ours | theirs)] [--allow-unrelated-histories]
-                 [--signoff] [-q] [-m <message>] [-F <file>]
+                 [--signoff] [--[no-]autostash] [-q] [-m <message>] [-F <file>]
                  [--into-name <branch>] [<commit>]
                  | --abort | --continue | --quit
 git check-attr   [--cached] [--source=<tree-ish>] [-a | --all | <attr>...]
@@ -185,7 +190,7 @@ git stash        [push] [-k] [-S] [-u | -a] [-q] [-m <message>]
                  | drop [-q] [<stash>] | clear | branch <name> [<stash>]
                  | create [<message>] | store [-m <message>] [-q] <commit>
 git rebase       [-i] [-r | --rebase-merges[=(no-)rebase-cousins]]
-                 [--update-refs] [--reapply-cherry-picks] [-x <command>]
+                 [--update-refs] [--reapply-cherry-picks] [--[no-]autostash] [-x <command>]
                  <upstream> [<branch>] | --continue | --abort | --skip
                  | --quit
 git worktree     add [-f] [-q] [-d | --detach] [--[no-]checkout]
@@ -196,20 +201,20 @@ git worktree     add [-f] [-q] [-d | --detach] [--[no-]checkout]
                  remove [-f] <path> | prune [-n] [-v] [--expire <time>] |
                  repair [<path>...]
 git remote       [-v] | show [-n] <name> | prune [-n] <name>
-                 | add <name> <url> | remove <name> | set-url <name>
+                 | add <name> <url> | rename <old> <new> | remove <name> | set-url <name>
                  <url> | get-url [--push] [--all] <name>
-git clone        [-q] [-l|--local] [--no-local] [--bare]
+git clone        [-q] [-l|--[no-]local] [--no-hardlinks] [--bare]
                  [-n|--no-checkout] [-b|--branch <name>] [-o|--origin <name>]
                  [--[no-]single-branch] [--no-tags] [--depth <n>]
                  [--shallow-since=<date>] [--shallow-exclude=<ref>]
-                 <path> | <file or http url> [<directory>]
+                 (<path> | <url>) [<directory>]
 git fetch        [-q] [-p|--prune] [-t|--tags | -n|--no-tags] [-f|--force]
                  [-a|--append] [-u|--update-head-ok]
                  [--depth <n>] [--deepen <n>] [--unshallow]
                  [--shallow-since=<date>] [--shallow-exclude=<ref>]
                  [--update-shallow] [--upload-pack=<command>]
                  [<remote> | <path> [<refspec>... | tag <tag>]]
-git pull         [-q] [--ff-only] [--no-ff] [--rebase]
+git pull         [-q] [--ff-only] [--no-ff] [--rebase] [--[no-]autostash]
                  [--depth <n> and the others of git fetch]
                  [<remote> | <path> [<refspec>...]]
 git push         [-q] [-v] [-n|--dry-run] [-f|--force] [-d|--delete]
@@ -229,7 +234,8 @@ git tag          [-a] [-s] [-u <key>] [-m <message> | -F <file>] [-e] [-f]
                  [--no-contains [<commit>]] [--merged [<commit>]]
                  [--no-merged [<commit>]] [--points-at <object>]
                  [<pattern>...]
-git init         [-q] [--bare] [-b <branch>] [<directory>]
+git init         [-q] [--bare] [-b <branch>] [--shared[=<permissions>]]
+                 [<directory>]
 git rev-parse    [--git-dir] [--git-common-dir] [--absolute-git-dir]
                  [--git-path <path>] [--show-toplevel] [--show-prefix]
                  [--show-cdup] [--path-format=(absolute | relative)]
@@ -261,14 +267,19 @@ git config       [--global | --local | --file <file>] [-z] [--name-only]
                  [--type=<type> | --bool | --int | --path]
                  [--default <value>]
                  (--list | --get <key> | --get-all <key>
-                  | --get-regexp <pattern> | --unset <key>
+                  | --get-regexp <pattern> | --get-urlmatch <name> <url>
+                  | --unset <key>
                   | --unset-all <key> | --remove-section <name>
                   | --add <key> <value> | <key> [<value>])
 git update-index [--add] [--remove] [--replace] [--refresh] [-q]
                  [--really-refresh] [--unmerged] [--ignore-missing]
                  [--force-remove] [--chmod=(+|-)x] [--verbose]
+                 [--[no-]assume-unchanged] [--[no-]skip-worktree]
                  [--cacheinfo <mode>,<object>,<path>]
-                 [--index-info] [--] [<file>...]
+                 [--index-info] [-g | --again] [--stdin [-z]] [--] [<file>...]
+git checkout-index [-u] [-q] [-a] [-f] [-n] [--prefix=<string>] [--temp]
+                 [--stage=(<number> | all)] [--ignore-skip-worktree-bits]
+                 [-z] [--stdin] [--] [<file>...]
 git ls-files     [-c] [-d] [-m] [-o] [-i] [-u] [-k] [-t] [-v] [-f] [-s] [-z]
                  [--eol] [--directory] [--no-empty-directory] [--deduplicate]
                  [-x <pattern>] [-X <file>] [--exclude-per-directory=<file>]
@@ -293,6 +304,10 @@ git rev-list     [--count] [-n <number>] [--skip=<n>] [--objects]
                  [--remotes] <commit>... [[--] <path>...]
 git var          (GIT_AUTHOR_IDENT | GIT_COMMITTER_IDENT)
 git check-ignore [-v] [--non-matching] [<pathname>...]
+git credential   (fill | approve | reject)
+git credential-cache [--timeout <seconds>] [--socket <path>]
+                 (get | store | erase | exit)
+git credential-store [--file <path>] (get | store | erase)
 git pack-objects [-q] <base-name> < <object-list>
 git index-pack   [-v] [-o <index-file>] <pack-file>
 git unpack-objects [-q] < <pack-file>
@@ -543,9 +558,13 @@ the top of the working tree with `GIT_PREFIX` saying where it was called. An
 alias cannot replace a command of git. Similar names are not suggested when
 nothing is found.
 
-Configuration is read in git's order — the system file unless
-`GIT_CONFIG_NOSYSTEM`, then `GIT_CONFIG_GLOBAL` or `~/.gitconfig` and
-`~/.config/git/config`, then the repository's, then `GIT_CONFIG_COUNT` and
+The repository is looked for from the current folder upwards, up to the folders
+in `GIT_CEILING_DIRECTORIES`, whose links are followed unless an empty name
+stands before them. File systems are crossed on the way.
+
+Configuration is read in git's order — `GIT_CONFIG_SYSTEM` or
+`/etc/gitconfig` unless `GIT_CONFIG_NOSYSTEM` says yes, then `GIT_CONFIG_GLOBAL` or `~/.config/git/config` and
+`~/.gitconfig`, then the repository's, then `GIT_CONFIG_COUNT` and
 `GIT_CONFIG_PARAMETERS`, then `-c` — with git's
 syntax: subsections, a valueless key meaning true, comments, continued
 lines, quoted values with escapes, and `include.path`. A section and a
@@ -775,6 +794,12 @@ transcript `git bisect log` prints is what `git bisect replay` reads back.
 ends words of one's own, which the refs and the transcript then use.
 `reset` puts HEAD back where `start` found it.
 
+A good commit need not be behind the bad one. Where it is not, the commit the
+two part from is tested first: if that one is good the search goes on between it
+and the bad one, and if it is bad the fault was repaired on the other branch,
+which is said with status 3. Asked once, unless a verdict is given on another
+commit than the one that was put out.
+
 Which commit is offered next is git's own choice: the one that halves
 what is left best, counted as how many of the remaining commits each one
 reaches. Of two alike the older is taken. That count is worked out parents
@@ -903,8 +928,10 @@ say what a patch would do, `-R` turns it around, `-p<n>` says how much of
 each path to drop (`rename from` and `rename to` have already lost the
 `a/` and `b/` prefix, so they drop one fewer component), and `--index`
 and `--cached` carry it into the index
-as well, or into the index alone. A binary file is taken from the
-repository where the patch names its whole id (`--full-index`).
+as well, or into the index alone. A binary file comes from the data in the
+patch, or from the repository if it has what the patch names. A patch with
+damaged data is refused as a whole; Git leaves out the file and what follows
+it, and says so on standard error alone.
 
 In a subfolder, the names of a plain patch begin there, or at the top if they
 lead to the folder that way; what a patch has for other folders is left out
@@ -930,6 +957,9 @@ with nothing in it. White space at the end of lines is not warned about, and
 `git grep` searches what the repository tracks, and nothing else: the
 files in the working tree by default, the index with `--cached`, or a
 tree named on the command line, whose paths are written with it in front.
+`--untracked` adds the files the repository does not know and does not ignore.
+A file marked `--assume-unchanged` is searched as the index has it, one marked
+`--skip-worktree` only with `--cached`. `-L` names the files without a match.
 `-i`, `-w`, `-v`, `-E` and `-F` decide what counts as a match, and `-n`,
 `-l`, `-c` and `-h` the shape of what is written. A file with a NUL near
 its start is binary, and then git says only that it matches; each run of
@@ -1117,6 +1147,10 @@ own. Near or far is counted in days on the calendar, not in seconds, so
 the same commit reads differently either side of the reader's midnight —
 which is git's own arithmetic, checked against it across five zones.
 
+Branches, tags, remote branches and the stash are shown beside a commit; other
+refs, those of a bisection among them, only with `--clear-decorations` or
+`log.initialDecorationSet=all`.
+
 The names that point at a commit go where git puts them: `--decorate`
 after the id, `--decorate=full` with every ref written out whole, and with
 neither option a terminal is decorated and a pipe is not, which is what
@@ -1142,8 +1176,54 @@ conflict for the user to look at. A file on one side and a directory, or a
 link, of the same name on the other are parted: the file is left beside it as
 `NAME~HEAD` or `NAME~BRANCH`. The same goes for `cherry-pick`, `revert`,
 `rebase` and `stash pop`. `ort` (or `recursive`) and `ours` are the
-strategies there are; merging several commits at once is refused, as are
-`--autostash` and signing.
+strategies there are; merging several commits at once is refused, as is
+signing.
+
+A merge that ends in a conflict in a file with changes that are not staged is refused
+before anything is touched, also where git would leave the file as it is, as for one
+that the other side deleted: `--abort` writes such a file anew, and the changes
+would be gone.
+
+With `--autostash`, or `merge.autoStash` and `rebase.autoStash` in the
+configuration, `merge`, `rebase` and `pull` put changes that are not committed
+aside before they begin and bring them back when they are through, also after
+`--abort`. Where the changes do not fit any more they stay in the stash, and
+that is said. They are on the disk before a file is touched, and `git gc` keeps
+them. An untracked file that stands in the place of a tracked one, or a folder with
+such files, is in no stash: the command then ends with 128 and touches nothing.
+Unlike git's it does so for ignored files as well. After `merge --squash` or
+`--no-commit` the changes come back with the commit.
+
+`git am -3` (or `am.threeWay`) merges a letter whose patch does not fit: the
+files it was made for are looked up by the ids in the patch, which have to be in
+the repository, and what the patch did to them is merged into HEAD. Conflicts are
+left as those of a merge are.
+
+`git diff --binary` and `git format-patch` give the bytes of a file that is not
+text, whole or as what changed in it, whichever is shorter. `git apply` checks
+that the file is the one the patch was made for, and that what comes out is what
+the patch promises.
+
+`git diff --no-index` compares two files, two folders, or a file with the one of
+its name in a folder, whether a repository knows them or not; `-` is standard
+input. `git diff` does the same without the option outside of a repository, and
+where one of two paths lies outside of it. The status is 1 when they differ.
+
+`git update-index --assume-unchanged` has a file passed over when changes are
+looked for, `--skip-worktree` has it left alone altogether; a command that would
+have to write over a changed one stops and says so. `git commit <file>` and
+`git checkout -- <file>` go by the name they are given, so they do look at a file
+marked the first way; one marked the second way counts as not there for them.
+`--again` takes in those files anew whose index entry is not that of HEAD.
+
+`git checkout-index` writes files as the index has them, to their places or with
+`--prefix` to others, or with `--temp` to new files whose names it prints. It writes
+over a file only with `-f`. A folder with files in it stays then too, where git
+deletes it.
+
+A command that would write files looks first whether every object it needs is
+here. When one is not, it names the file and the object, ends with 128, and has
+changed nothing.
 
 `git cherry-pick` and `git revert` are the same operation with the sides
 swapped: both take what one commit changed against its parent and merge it
@@ -1255,6 +1335,18 @@ submodule the way git shows one, as the `Subproject commit` line
 changing. A submodule that was never cloned has nothing to say, which is
 also git's answer. `checkout` and `restore` of a path that is a submodule set
 the commit in the index and leave its folder as it is.
+
+Where two sides moved a submodule, `merge`, `cherry-pick`, `revert`, `rebase`
+and `stash pop` look into its repository: the commit that contains the other is
+taken, and anything else is a conflict with a hint of what to do. Nothing is
+changed in the submodule; `git submodule update` brings it to the new commit.
+
+`rm` and `mv` take a submodule as they take a file, and keep its three parts
+together: the index, its section in `.gitmodules`, and the paths by which the
+folder and its git directory find each other. Both stop when `.gitmodules`
+has changes that are not staged. The git directory stays in `.git/modules`.
+A file is not moved into the folder of a submodule; Git does that and drops
+the submodule from the index.
 
 Reading the files of a submodule runs the filters its settings name, so only
 `status`, `diff`, `describe --dirty`, `commit` and `submodule deinit` do that.
@@ -1559,13 +1651,62 @@ talking — the builtin when this build has it, and the command otherwise,
 which is how `pkg` fetches — so TLS, and everything else about reaching
 a host, is settled in one place. What comes back is read from memory
 rather than from a descriptor, which the pkt-line reader does either way.
-A far end that asks for a name and secret is answered from the file
-`credential.helper store` keeps them in, after the first request comes
-back without one — which is when git asks too. With nothing to answer
-with, it says so in git's words rather than waiting for a terminal it
-has not got. `http.extraHeader` is said with every request, and a
-redirect is followed on the first request and no other, which is what
-git means by `http.followRedirects = initial`.
+A far end that asks for a name and secret is answered from the address, by
+the helpers of `credential.helper`, by a program that asks, or at the
+terminal, in this order. None goes with the first request, only once that
+came back without an answer, which is when git asks too.
+
+- `store` keeps them in a file, and `cache` in the memory of a process of its
+  own, for 15 minutes or `--timeout=<seconds>`. Any other helper is a program:
+  `!command` is a line for the shell, a path is that program, and a name stands
+  for `git-credential-<name>` beside git's own programs or in `PATH`. It is told
+  `get`, and afterwards `store` for what was accepted or `erase` for what was
+  refused, and reads and writes lines of `name=value` as git's helpers do
+  (gitcredentials(7)). It is not offered `authtype`, so it answers with a name
+  and a password.
+- `GIT_ASKPASS`, `core.askPass` or `SSH_ASKPASS`, the first of them that is
+  set, is a program that gets the question as its argument.
+- The terminal is asked last, whatever standard input is, and does not show the
+  password. `GIT_TERMINAL_PROMPT=0` and `credential.interactive=false` turn the
+  questions off; then it says so and ends with 128.
+
+`credential.<address>.*`, `username`, `useHttpPath`, `sanitizePrompt` and
+`protectProtocol` are read. `git credential fill`, `approve` and `reject`,
+`git credential-store` and `git credential-cache` do the same for scripts;
+`git credential-cache exit` forgets all at once.
+
+A redirect is followed on the first request and no other, which is what
+git means by `http.followRedirects = initial`; `true` and `false` are taken too: what follows goes to the
+address it ended up at, and a name and password are asked and sent for that one.
+
+These settings of `http.*` are read: `sslVerify`, `sslCAInfo`, `sslCAPath`,
+`sslCert`, `sslKey`, `sslVersion`, `proxy` (and `remote.<name>.proxy`),
+`extraHeader`, `userAgent`, `cookieFile`, `saveCookies`, `lowSpeedLimit`,
+`lowSpeedTime` and `followRedirects`, with the variables that go before them,
+such as `GIT_SSL_CAINFO`. As `http.<address>.<name>` one is for what lies below
+that address, compared as git does it; `git config --get-urlmatch http.<name>
+<address>` shows which one counts.
+
+**A setting for one address is never used for another**, and here this goes
+further than git: where a server sends on to another one, the request to that one
+has what the settings say of its own address, while git keeps to those of the
+first, an `sslVerify = false`, a client certificate and a header with a token among
+them. An `Authorization` or `Cookie` in an `http.extraHeader` for all addresses is
+left out there too; a header of any other name, such as `X-Token`, is sent on, as
+by git: one that is a secret belongs in `http.<address>.extraHeader`.
+
+A server that asks for a login gets the one `~/.netrc` has for its host, before
+any helper is asked; with a name in the address only the password of that name
+will do. With `http.cookieFile` set, even to nothing, cookies a server sets are
+kept for the other requests of the same command, and with `http.saveCookies` in
+that file. A proxy too gets a login only once it asks for one.
+
+`pinnedPubkey` and `sslCipherList` cannot be done here, so that a request they are
+for is refused. A key with a password is not opened, a proxy is not spoken to by
+https, and one that wants a login gets it as `Basic`. `.curlrc` is not read.
+
+`core.sharedRepository` and `git init --shared` give the files of the repository the
+modes git gives them, for others of the group or for all.
 
 Both ends stand on their own. git's client clones and fetches through
 this build's `upload-pack` and gets the history it would get from git's;
@@ -1791,6 +1932,18 @@ files, configurations and reflogs have any length, and so have quoted paths
 in a patch. A commit may have 1024 parents and an author's name or address
 4095 bytes; with more, a command that would make another commit out of it
 ends with 128. A line of a rebase's todo list holds 1199 bytes.
+
+## Which addresses may be used
+
+A repository is named by a path, `file://`, `ssh://`, `[user@]host:path`,
+`http://` or `https://`. In a `file://` address `%XX` stands for a byte, and
+what is between the slashes in front of the path is not looked at. Each kind
+may be allowed or not, as in Git: `GIT_ALLOW_PROTOCOL` lists the kinds, and
+without it `protocol.<kind>.allow` and then `protocol.allow` say `always`,
+`never` or `user`. `user` is for addresses the user gives and not for those
+of a submodule, and it is what a path and `file://` are when nothing is set:
+a repository from elsewhere could otherwise have another one on this disk
+copied. `git -c protocol.file.allow=always submodule update` allows it once.
 
 ## Each call runs in a child
 

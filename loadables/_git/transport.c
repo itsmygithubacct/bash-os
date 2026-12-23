@@ -23,6 +23,7 @@
 #include "loadables.h"
 
 #include "idset.h"
+#include "lock.h"
 #include "odb.h"
 #include "revision.h"
 #include "transport.h"
@@ -578,9 +579,9 @@ bgit_connected (bgit_odb *odb, const char *const *roots, size_t n_roots,
 
 /* One file of a store into another. 1 is a file that is no longer there. */
 static int
-bgit_link_file (const char *from, const char *to)
+bgit_link_file (const char *from, const char *to, int copy)
 {
-    if (link (from, to) == 0 || errno == EEXIST) return 0;
+    if (!copy && (link (from, to) == 0 || errno == EEXIST)) return 0;
     if (access (from, F_OK) < 0 && errno == ENOENT) return 1;
     /* Another file system, or a file whose owner is somebody else. */
     int in = open (from, O_RDONLY | O_CLOEXEC | O_NOFOLLOW), rc = -1;
@@ -602,7 +603,8 @@ bgit_link_file (const char *from, const char *to)
             }
         }
         if (close (out) < 0) rc = -1;
-    }
+        if (!rc) bgit_share (to);
+    } else if (in >= 0 && errno == EEXIST) rc = 0;
     int problem = errno;
     if (in >= 0) close (in);
     errno = problem;
@@ -634,7 +636,7 @@ bgit_link_wants (const char *name)
    is not. With INTO they are put there; 0 is then for one that has gone in the
    meantime. -1 is a failure. */
 static int
-bgit_link_directory (const char *objects, const char *name, const char *into)
+bgit_link_directory (const char *objects, const char *name, const char *into, int copy)
 {
     char path[4096], to[4096];
     int packs = !strcmp (name, "pack"), rc = 1;
@@ -643,7 +645,7 @@ bgit_link_directory (const char *objects, const char *name, const char *into)
     DIR *dir = opendir (path);
     if (!dir) return errno == ENOENT;
     if (into && (snprintf (to, sizeof to, "%s/%s", into, name) >= (int) sizeof to ||
-                 (mkdir (to, 0777) < 0 && errno != EEXIST))) {
+                 (bgit_mkdir (to) < 0 && errno != EEXIST))) {
         closedir (dir);
         return -1;
     }
@@ -659,7 +661,7 @@ bgit_link_directory (const char *objects, const char *name, const char *into)
             int put = -1;
             if (snprintf (to, sizeof to, "%s/%s/%s", into, name, file) <
                 (int) sizeof to)
-                put = bgit_link_file (path, to);
+                put = bgit_link_file (path, to, copy);
             if (put) rc = put < 0 ? -1 : 0;
             continue;
         }
@@ -682,26 +684,26 @@ bgit_link_directory (const char *objects, const char *name, const char *into)
 }
 
 static int
-bgit_link_store (const char *objects, const char *into)
+bgit_link_store (const char *objects, const char *into, int copy)
 {
-    int rc = bgit_link_directory (objects, "pack", into);
+    int rc = bgit_link_directory (objects, "pack", into, copy);
     for (int i = 0; rc == 1 && i < 256; i++) {
         char name[3];
         snprintf (name, sizeof name, "%02x", i);
-        rc = bgit_link_directory (objects, name, into);
+        rc = bgit_link_directory (objects, name, into, copy);
     }
     return rc;
 }
 
 int
 bgit_link_objects (bgit_odb *from, const char *into, const char *const *roots,
-                   size_t n_roots)
+                   size_t n_roots, int copy)
 {
     char (*ids)[41] = NULL;
     size_t n = 0;
     int rc = bgit_odb_packs_sound (from);
     for (size_t i = 0; rc == 1 && i < from->n_object_dirs; i++)
-        rc = bgit_link_store (from->object_dirs[i], NULL);
+        rc = bgit_link_store (from->object_dirs[i], NULL, copy);
     for (size_t i = 0; rc == 1 && i < n_roots; i++)
         rc = bgit_odb_has (from, roots[i]);
     if (rc != 1) return 0;
@@ -711,7 +713,7 @@ bgit_link_objects (bgit_odb *from, const char *into, const char *const *roots,
         return -1;
     for (size_t i = 0; rc == 1 && i < n; i++) rc = bgit_odb_has (from, ids[i]);
     for (size_t i = 0; rc == 1 && i < from->n_object_dirs; i++)
-        rc = bgit_link_store (from->object_dirs[i], into);
+        rc = bgit_link_store (from->object_dirs[i], into, copy);
     /* A gc over there can have moved things while they were being linked, out
        of a folder not read yet into one that was. So what came is looked at. */
     if (rc == 1) {

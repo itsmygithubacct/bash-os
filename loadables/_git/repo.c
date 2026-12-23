@@ -368,6 +368,55 @@ bgit_repo_enter (const char *git_dir, bgit_repo *out)
     return rc;
 }
 
+/* Take "//", "." and ".." out of PATH, which begins with a slash, and a slash
+   at its end; links are left as they are. */
+static void
+bgit_tidy_path (char *path)
+{
+    char *to = path;
+    for (const char *from = path; *from; ) {
+        while (*from == '/') from++;
+        size_t len = strcspn (from, "/");
+        if (len == 2 && !strncmp (from, "..", 2)) {
+            while (to > path && *--to != '/') ;
+        } else if (len && !(len == 1 && *from == '.')) {
+            *to++ = '/';
+            memmove (to, from, len);
+            to += len;
+        }
+        from += len;
+    }
+    *to = '\0';
+}
+
+/* How long the longest name in GIT_CEILING_DIRECTORIES is that DIR, a real
+   path, lies below; -1 when it lies below none. That folder and those above
+   it are not looked at. Behind an empty name the rest are not followed when
+   they are links. */
+static long
+bgit_ceiling (const char *dir)
+{
+    const char *set = getenv ("GIT_CEILING_DIRECTORIES");
+    char *held = set ? strdup (set) : NULL;
+    long longest = -1;
+    int follow = 1;
+    for (char *name = held, *next; name; name = next) {
+        if ((next = strchr (name, ':')) != NULL) *next++ = '\0';
+        if (!*name) follow = 0;
+        if (*name != '/') continue;
+        char *real = follow ? realpath (name, NULL) : strdup (name);
+        if (!real) continue;
+        bgit_tidy_path (real);                  /* "/" becomes "" */
+        size_t len = strlen (real);
+        if (!strncmp (real, dir, len) && dir[len] == '/' && dir[len + 1] &&
+            (long) len > longest)
+            longest = (long) len;
+        free (real);
+    }
+    free (held);
+    return longest;
+}
+
 int
 bgit_repo_discover (const char *start, bgit_repo *out)
 {
@@ -386,6 +435,7 @@ bgit_repo_discover (const char *start, bgit_repo *out)
     }
     char *cur = realpath (start && *start ? start : ".", NULL);
     if (!cur) return -1;
+    long ceiling = bgit_ceiling (cur);
     for (;;) {
         char *candidate = bgit_join (cur, ".git");
         if (!candidate) { free (cur); return -1; }
@@ -425,7 +475,7 @@ bgit_repo_discover (const char *start, bgit_repo *out)
             return rc;
         }
         char *slash = strrchr (cur, '/');
-        if (!slash || slash == cur) { free (cur); return -1; }
+        if (!slash || slash == cur || slash - cur <= ceiling) { free (cur); return -1; }
         *slash = '\0';
     }
 }

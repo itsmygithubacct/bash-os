@@ -150,17 +150,10 @@ git_setting_quoted (struct git_text *text, const char *s, size_t len)
     git_text_put (text, "'");
 }
 
-/* Make the environment for a program this process is about to become. */
+/* The settings of this command, those of -c among them, for a git it starts. */
 static void
-git_command_environment (void)
+git_settings_environment (void)
 {
-    static const char *const places[] = { "GIT_DIR", "GIT_WORK_TREE" };
-    for (size_t i = 0; i < 2; i++) {
-        const char *value = getenv (places[i]);
-        char *copy = value ? savestring (value) : NULL;
-        if (copy) git_child_variable (places[i], copy);
-        free (copy);
-    }
     if (git_n_overrides) {
         struct git_text text = { NULL, 0, 0 };
         for (size_t i = 0; i < git_n_overrides; i++) {
@@ -174,6 +167,20 @@ git_command_environment (void)
         git_child_variable ("GIT_CONFIG_COUNT", NULL);
         free (text.s);
     }
+}
+
+/* Make the environment for a program this process is about to become. */
+static void
+git_command_environment (void)
+{
+    static const char *const places[] = { "GIT_DIR", "GIT_WORK_TREE" };
+    for (size_t i = 0; i < 2; i++) {
+        const char *value = getenv (places[i]);
+        char *copy = value ? savestring (value) : NULL;
+        if (copy) git_child_variable (places[i], copy);
+        free (copy);
+    }
+    git_settings_environment ();
     array_needs_making = 1;
     maybe_make_export_env ();
 }

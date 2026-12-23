@@ -17,12 +17,11 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <regex.h>
 #include <sys/stat.h>
+#include <zlib.h>
 
 #include "loadables.h"
-
-#include <regex.h>
-#include <zlib.h>
 
 #include "pack.h"
 #include "patch.h"
@@ -527,6 +526,8 @@ bgit_patch_header (FILE *out, bgit_odb *odb, const bgit_diff_entry *entry,
         fprintf (out, "%snew mode %06o\n", lp, entry->new_mode);
     }
     if (identical) return;   /* nothing moved but the name or the mode */
+    /* What came through two pipes has no id to tell. */
+    if (*entry->old_sha && !strncmp (entry->old_sha, entry->new_sha, 39)) return;
 
     int abbrev = options->abbrev < 0 ? bgit_odb_abbrev_auto (odb) : options->abbrev;
     char old_id[41], new_id[41];
@@ -760,6 +761,76 @@ bgit_word_run (FILE *out, const bgit_patch_options *options,
     free (plus_lines);
     bgit_word_side_release (&minus);
     bgit_word_side_release (&plus);
+}
+
+/* ---- files that are not text -------------------------------------------- */
+
+/* Four bytes are five of these, the most significant first; a line holds up to
+   52 bytes and begins with a letter for how many. */
+static const char bgit_base85[] =
+    "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+    "!#$%&()*+-;<=>?@^_`{|}~";
+
+#define BGIT_BINARY_LINE 52
+
+int
+bgit_binary_read (const char **text, const char *end, long *number,
+                  unsigned char **data, size_t *len, int *is_delta)
+{
+    const char *at = *text, *nl = memchr (at, '\n', (size_t) (end - at));
+    unsigned char *packed = NULL;
+    size_t n = 0, cap = 0, used = 0;
+    unsigned long long size = 0;
+    *data = NULL;
+    if (!nl) return -1;
+    *is_delta = !strncmp (at, "delta ", 6);
+    if (!*is_delta && strncmp (at, "literal ", 8)) return -1;
+    at += *is_delta ? 6 : 8;
+    if (at == nl) return -1;
+    for (; at < nl && *at != '\r'; at++) {
+        if (*at < '0' || *at > '9' || size > SIZE_MAX / 20) return -1;
+        size = size * 10 + (unsigned) (*at - '0');
+    }
+    for (;;) {
+        at = nl + 1;
+        ++*number;
+        nl = at < end ? memchr (at, '\n', (size_t) (end - at)) : NULL;
+        size_t width = nl ? (size_t) (nl - at) : (size_t) (end - at);
+        if (width && at[width - 1] == '\r') width--;
+        if (!width) break;
+        size_t bytes = *at >= 'A' && *at <= 'Z' ? (size_t) (*at - 'A' + 1)
+                       : *at >= 'a' && *at <= 'z' ? (size_t) (*at - 'a' + 27) : 0;
+        if (!nl || !bytes || width != 1 + (bytes + 3) / 4 * 5) goto wrong;
+        if (n + BGIT_BINARY_LINE > cap) {
+            cap = cap ? cap * 2 : 4096;
+            unsigned char *grown = realloc (packed, cap);
+            if (!grown) goto wrong;
+            packed = grown;
+        }
+        for (size_t i = 0; i < bytes; i += 4) {
+            uint64_t word = 0;
+            for (size_t k = 0; k < 5; k++) {
+                char digit = at[1 + i / 4 * 5 + k];
+                const char *found = digit ? strchr (bgit_base85, digit) : NULL;
+                if (!found) goto wrong;
+                word = word * 85 + (uint64_t) (found - bgit_base85);
+            }
+            if (word > UINT32_MAX) goto wrong;
+            for (size_t k = 0; k < 4 && i + k < bytes; k++) packed[n++] = word >> (24 - 8 * k);
+        }
+    }
+    if (!n || bgit_pack_inflate (packed, n, size < 1 << 24 ? size : 1 << 24, data, len, &used) < 0 ||
+        *len != size || used != n)
+        goto wrong;
+    free (packed);
+    *text = nl ? nl + 1 : end;
+    ++*number;
+    return 0;
+wrong:
+    free (packed);
+    free (*data);
+    *data = NULL;
+    return -1;
 }
 
 static int
@@ -1052,8 +1123,20 @@ bgit_diffstat (bgit_odb *odb, const bgit_repo *repo,
         stat->entry = &entries[i];
         if (entries[i].status == 'U') continue;
         if (entries[i].status != 'A' && entries[i].status != 'D' &&
-            !strcmp (entries[i].old_sha, entries[i].new_sha))
-            continue;                       /* a mode change counts as nothing */
+            !strcmp (entries[i].old_sha, entries[i].new_sha)) {
+            /* Another name or mode counts as nothing, but a binary file is
+               still called one. */
+            char *data = NULL;
+            size_t len = 0;
+            if (bgit_patch_content (odb, repo, &entries[i], 0, options, &data, &len) == 0) {
+                bgit_xdiff_file file;
+                bgit_xdiff_load (&file, data, len);
+                stat->binary = file.binary;
+                bgit_xdiff_release (&file);
+            }
+            free (data);
+            continue;
+        }
         char *old_data = NULL, *new_data = NULL;
         size_t old_len = 0, new_len = 0;
         if (bgit_patch_content (odb, repo, &entries[i], 0, options,
@@ -1433,6 +1516,10 @@ bgit_diffstat_write (FILE *out, const bgit_diffstat_entry *stats, size_t n,
             fprintf (out, " %*s\n", number_width, "Unmerged");
             continue;
         }
+        if (stats[i].binary && !stats[i].added && !stats[i].removed) {
+            fprintf (out, " %*s\n", number_width, "Bin");
+            continue;
+        }
         if (stats[i].binary) {
             fprintf (out, " %*s %s%zu%s -> %s%zu%s bytes\n", number_width, "Bin",
                      old, stats[i].removed, plain, fresh, stats[i].added, plain);
@@ -1511,7 +1598,6 @@ bgit_diff_summary (FILE *out, const bgit_diff_entry *entries, size_t n,
         const char *name = bgit_quote_path (entries[i].path, quoted,
                                             sizeof quoted);
         if (entries[i].status == 'U') continue;
-        char both[2 * BGIT_QUOTED_PATH + 8];
         if (entries[i].status == 'R' || entries[i].status == 'C') {
             fprintf (out, "%s %s %s (%d%%)\n", line_prefix,
                      entries[i].status == 'C' ? "copy" : "rename",

@@ -59,6 +59,14 @@ typedef struct {
     const char *word_regex;                /* what a word is, or NULL */
 } bgit_patch_options;
 
+/* Read one part of a "GIT binary patch" from the line TEXT points at, which says
+   "literal SIZE" or "delta SIZE", as far as the empty line that ends it. TEXT and
+   NUMBER, the number of the line, go behind that. The bytes go to DATA, which the
+   caller frees, and whether they are a delta to IS_DELTA. Returns 0, or -1 with
+   NUMBER at the line that is wrong. */
+int bgit_binary_read (const char **text, const char *end, long *number,
+                      unsigned char **data, size_t *len, int *is_delta);
+
 /* Split one side of a change into lines, as the options have it. */
 int bgit_patch_load (bgit_xdiff_file *file, const char *text, size_t len,
                      const bgit_patch_options *options);

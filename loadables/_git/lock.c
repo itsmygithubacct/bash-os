@@ -23,6 +23,72 @@
 
 #include "lock.h"
 
+int bgit_shared;
+
+int
+bgit_shared_value (const char *value, int *out)
+{
+    static const struct { const char *name; int mode; } names[] = {
+        { "umask", 0 }, { "group", 0660 }, { "all", 0664 }, { "world", 0664 },
+        { "everybody", 0664 }, { "false", 0 }, { "no", 0 }, { "off", 0 }, { "", 0 },
+        { "true", 0660 }, { "yes", 0660 }, { "on", 0660 } };
+    *out = 0660;
+    if (!value) return 0;
+    char *end;
+    long mode = strtol (value, &end, 8);
+    if (*value && !*end) {
+        if (mode < 0 || mode > 07777) return -1;
+        *out = mode == 0 ? 0 : mode == 1 ? 0660 : mode == 2 ? 0664 : -(int) (mode & 0666);
+        if (mode > 2 && (mode & 0600) != 0600) {
+            *out = (int) mode;
+            return 1;
+        }
+        return 0;
+    }
+    /* The first three are words of their own, a yes or no is in any case. */
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+        if (!(i < 5 ? strcmp : strcasecmp) (value, names[i].name)) {
+            *out = names[i].mode;
+            return 0;
+        }
+    return -1;
+}
+
+void
+bgit_share (const char *path)
+{
+    struct stat st;
+    if (!bgit_shared || lstat (path, &st) < 0 || S_ISLNK (st.st_mode)) return;
+    int more = bgit_shared < 0 ? -bgit_shared : bgit_shared, mode = (int) (st.st_mode & 07777);
+    /* What the owner may not write or run nobody else may. */
+    if (!(mode & 0200)) more &= ~0222;
+    if (mode & 0100) more |= (more & 0444) >> 2;
+    mode = (bgit_shared < 0 ? mode & ~0777 : mode) | more;
+    if (S_ISDIR (st.st_mode)) {
+        mode |= (mode & 0444) >> 2;
+        /* What is made in it is for the same group. */
+        if (mode & 0070) mode |= 02000;
+    }
+    /* One of somebody else cannot be changed, and was made right by them. */
+    if (mode != (int) (st.st_mode & 07777) && chmod (path, (mode_t) mode) < 0) return;
+}
+
+int
+bgit_mkdir (const char *path)
+{
+    if (mkdir (path, 0777) < 0) return -1;
+    bgit_share (path);
+    return 0;
+}
+
+int
+bgit_umask (void)
+{
+    mode_t mask = umask (0);
+    umask (mask);
+    return (int) mask;
+}
+
 /* Locks this process holds, newest first. */
 static bgit_lock *bgit_locks_held;
 
@@ -39,10 +105,10 @@ bgit_lock_mkdir_parents (const char *path)
     for (char *p = buf + 1; *p; p++) {
         if (*p != '/') continue;
         *p = '\0';
-        if (mkdir (buf, 0777) < 0 && errno != EEXIST) return -1;
+        if (bgit_mkdir (buf) < 0 && errno != EEXIST) return -1;
         *p = '/';
     }
-    if (mkdir (buf, 0777) < 0 && errno != EEXIST) return -1;
+    if (bgit_mkdir (buf) < 0 && errno != EEXIST) return -1;
     return 0;
 }
 
@@ -87,7 +153,10 @@ bgit_lock_try (bgit_lock *lock, const char *path, int wait)
             bgit_locks_held = lock;
         }
         sigprocmask (SIG_SETMASK, &before, NULL);
-        if (!why) return 0;
+        if (!why) {
+            bgit_share (lock->lock_path);
+            return 0;
+        }
         if (why != EEXIST || (wait >= 0 && waited >= wait)) break;
         /* Not the same wait for all that wait. */
         int pause = 5 + (int) ((getpid () + waited) % 11);

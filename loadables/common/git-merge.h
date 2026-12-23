@@ -13,7 +13,7 @@ struct git_merge_how {
     int quiet, stat, log;       /* LOG: how many subjects the message lists */
     int commit, squash;
     int ff;                     /* 0 never, 1 where it can be, 2 nothing else */
-    int unrelated, signoff, edit, message;
+    int unrelated, signoff, edit, message, autostash;
 };
 
 /* Run git log with ARGS into FILE. */
@@ -205,6 +205,8 @@ git_merge_forward (git_context *ctx, struct git_state *state,
     git_index_locks = 1;
     git_index_take (ctx);
     if (git_index_moved (ctx)) return GIT_EXIT_FATAL;
+    if (how->autostash && git_autostash_begin (ctx, state, "MERGE_AUTOSTASH") < 0)
+        return GIT_EXIT_FATAL;
     int rc = git_move_to (ctx, state, tree, "merge");
     if (rc > 0) return 1;
     if (rc < 0 || git_index_store (ctx, state->index, state->n_index) < 0)
@@ -266,6 +268,9 @@ git_merge_put_back (git_context *ctx, struct git_state *state)
     }
 }
 
+/* A merge is left for a commit of the user's. */
+static int git_merge_waits;
+
 static int
 git_merge_join (git_context *ctx, struct git_state *state, const struct git_merge_how *how,
                 const char *name, const char *theirs, const char *label,
@@ -320,6 +325,9 @@ git_merge_join (git_context *ctx, struct git_state *state, const struct git_merg
     free (bases);
     if (rc < 0) return GIT_EXIT_FATAL;
 
+    if (how->autostash && git_autostash_begin (ctx, state, "MERGE_AUTOSTASH") < 0)
+        return GIT_EXIT_FATAL;
+
     /* What is staged is no part of either side, and a merge commit made from
        the index would have it. */
     int staged = 0;
@@ -350,8 +358,7 @@ git_merge_join (git_context *ctx, struct git_state *state, const struct git_merg
     size_t n_paths = 0;
     int conflicts = 0;
     if (!ours) {
-        if (bgit_merge_trees (&ctx->odb, ctx->odb.object_dirs[0],
-                              *base_tree ? base_tree : NULL, state->head_tree, tree, "HEAD",
+        if (git_merge_trees (ctx, *base_tree ? base_tree : NULL, state->head_tree, tree, "HEAD",
                               name, &paths, &n_paths) < 0)
             return GIT_EXIT_FATAL;
         if (git_merge_safe (ctx, state, paths, n_paths) < 0) {
@@ -359,7 +366,7 @@ git_merge_join (git_context *ctx, struct git_state *state, const struct git_merg
             fprintf (stderr, "Merge with strategy %s failed.\n", how->strategy);
             return 2;
         }
-        conflicts = git_merge_report (stdout, paths, n_paths);
+        conflicts = git_merge_report (ctx, stdout, paths, n_paths);
         if (git_merge_apply (ctx, state, paths, n_paths) < 0) {
             bgit_merge_paths_free (paths, n_paths);
             return GIT_EXIT_FATAL;
@@ -371,6 +378,7 @@ git_merge_join (git_context *ctx, struct git_state *state, const struct git_merg
         /* It is merged here already: the next commit has to know of what. */
         if (status > 1) git_merge_leave (ctx, theirs, text->s, how->ff == 0, NULL, 0);
     } else {
+        git_merge_waits = 1;
         if (!conflicts) {
             fflush (stdout);
             fprintf (stderr, "Automatic merge went well; stopped before committing as "
@@ -388,6 +396,10 @@ git_merge_join (git_context *ctx, struct git_state *state, const struct git_merg
             printf ("Automatic merge failed; fix conflicts and then commit the result.\n");
             status = status ? status : 1;
         }
+        char held[4096];
+        if (git_autostash_path (ctx, "MERGE_AUTOSTASH", held, sizeof held) == 0 &&
+            access (held, F_OK) == 0)
+            printf ("When finished, apply stashed changes with `git stash pop`\n");
     }
     bgit_merge_paths_free (paths, n_paths);
     return status;
@@ -418,9 +430,12 @@ git_merge_going (git_context *ctx, const char *verb)
     else {
         bgit_reflog_append (&ctx->repo, "HEAD", state.head, state.head,
                             "reset: moving to HEAD");
+        git_autostash_kept = 1;
         git_forget_operation (ctx);
+        git_autostash_kept = 0;
     }
     git_state_release (&state);
+    if (!status) git_autostash_end (ctx, "MERGE_AUTOSTASH", 1);
     return status;
 }
 
@@ -430,10 +445,10 @@ git_cmd_merge (git_context *ctx, WORD_LIST *args)
     const char *usage = "git merge [-n] [--stat] [--log[=<n>]] [--no-commit] [--squash] "
                         "[--no-ff | --ff-only] [-e | --no-edit] [-s <strategy>] "
                         "[-X (ours | theirs)] [--allow-unrelated-histories] [--signoff] "
-                        "[-q] [-m <message>] [-F <file>] [--into-name <branch>] [<commit>]\n"
+                        "[--autostash] [-q] [-m <message>] [-F <file>] [--into-name <branch>] [<commit>]\n"
                         "   or: git merge --abort | --continue | --quit";
     struct git_merge_how how = { .strategy = "ort", .stat = -1, .log = -1, .commit = 1,
-                                 .ff = -1 };
+                                 .ff = -1, .autostash = -1 };
     const char *going = NULL, *names[git_words (args)], *file = NULL, *into = NULL;
     int n_names = 0, no_more = 0, committing = 0, messages = 0, favor = BGIT_FAVOR_NONE;
     struct git_text text = { NULL, 0, 0 };
@@ -474,6 +489,8 @@ git_cmd_merge (git_context *ctx, WORD_LIST *args)
         else if (!strcmp (w, "--log")) how.log = 20;
         else if (!strncmp (w, "--log=", 6) && git_all_digits (w + 6)) how.log = atoi (w + 6);
         else if (!strcmp (w, "--no-log")) how.log = 0;
+        else if (!strcmp (w, "--autostash")) how.autostash = 1;
+        else if (!strcmp (w, "--no-autostash")) how.autostash = 0;
         else if (!strcmp (w, "--signoff")) how.signoff = 1;
         else if (!strcmp (w, "--no-signoff")) how.signoff = 0;
         else if (!strcmp (w, "--allow-unrelated-histories")) how.unrelated = 1;
@@ -484,7 +501,7 @@ git_cmd_merge (git_context *ctx, WORD_LIST *args)
         else if (!strcmp (w, "-e") || !strcmp (w, "--edit")) how.edit = 1;
         else if (!strcmp (w, "--no-verify") || !strcmp (w, "--verify") ||
                  !strcmp (w, "--progress") || !strcmp (w, "--no-progress") ||
-                 !strcmp (w, "--no-gpg-sign") || !strcmp (w, "--no-autostash") ||
+                 !strcmp (w, "--no-gpg-sign") ||
                  !strcmp (w, "--rerere-autoupdate") || !strcmp (w, "--overwrite-ignore") ||
                  !strcmp (w, "--no-rerere-autoupdate") ||
                  !strcmp (w, "--no-verify-signatures") || !strcmp (w, "--cleanup=strip") ||
@@ -538,6 +555,7 @@ git_cmd_merge (git_context *ctx, WORD_LIST *args)
         how.ff = !ff ? 1 : !strcmp (ff, "only") ? 2
                  : bgit_config_bool (&ctx->cfg, "merge.ff", 1);
     }
+    if (how.autostash < 0) how.autostash = bgit_config_bool (&ctx->cfg, "merge.autoStash", 0);
     if (how.stat < 0)
         how.stat = bgit_config_bool (&ctx->cfg, bgit_config_get (&ctx->cfg, "merge.stat")
                                      ? "merge.stat" : "merge.diffstat", 1);
@@ -620,6 +638,9 @@ git_cmd_merge (git_context *ctx, WORD_LIST *args)
         bgit_merge_favor = favor;
         status = git_merge_join (ctx, &state, &how, shown, theirs, shown, &text);
         bgit_merge_favor = BGIT_FAVOR_NONE;
+        /* With a merge left to finish, what was put aside waits for its end. */
+        if (!git_read_state_id (ctx, "MERGE_HEAD", id) && !git_merge_waits)
+            git_autostash_end (ctx, "MERGE_AUTOSTASH", 1);
     }
     free (followed);
     free (text.s);

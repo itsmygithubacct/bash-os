@@ -384,6 +384,8 @@ bgit_diff_index_worktree (const bgit_repo *repo, bgit_odb *odb,
         if ((index[i].flags & 0x8000) || (index[i].flags2 & 0x4000)) continue;
         int module = index[i].mode == 0160000;
         if (module && bgit_submodule_ignored && bgit_submodule_ignored (index[i].path) > 2) continue;
+        /* A file in the place of a submodule is a change like that of any file. */
+        module = module && lstat (full, &st) == 0 && S_ISDIR (st.st_mode);
         /* A directory where the file was is no change to the file. */
         if (bgit_worktree_beyond_link (repo, index[i].path) || lstat (full, &st) < 0 ||
             (S_ISDIR (st.st_mode) && index[i].mode != 0160000)) {
@@ -397,7 +399,7 @@ bgit_diff_index_worktree (const bgit_repo *repo, bgit_odb *odb,
                               : bgit_worktree_matches (odb, full, &index[i], &st))) continue;
         /* A submodule differs by what it has checked out, and is named by
            that rather than by anything read out of the directory. */
-        if (index[i].mode == 0160000) {
+        if (module) {
             char head[41] = "";
             if (bgit_submodule_head (full, head) == 0 &&
                 bgit_diff_push (&build, index[i].path, 'M', 0160000, old_hex,
@@ -459,8 +461,17 @@ bgit_worktree_entries (const bgit_repo *repo, bgit_odb *odb,
         struct stat st;
         if (n && !strcmp (entries[n - 1].path, index[i].path)) continue;
         if (bgit_worktree_beyond_link (repo, index[i].path) || lstat (full, &st) < 0 ||
-            (S_ISDIR (st.st_mode) && index[i].mode != 0160000))
-            continue;                             /* deleted: not in the tree */
+            (S_ISDIR (st.st_mode) && index[i].mode != 0160000)) {
+            /* Deleted: not in the tree, unless nobody is to look at the file. */
+            if (((index[i].flags >> 12) & 3) ||
+                (!(index[i].flags & 0x8000) && !(index[i].flags2 & 0x4000)))
+                continue;
+            entries[n] = index[i];
+            entries[n].path = strdup (index[i].path);
+            if (!entries[n].path) { bgit_index_free_entries (entries, n); return -1; }
+            n++;
+            continue;
+        }
         bgit_index_entry *entry = &entries[n];
         memset (entry, 0, sizeof *entry);
         entry->path = strdup (index[i].path);
@@ -469,7 +480,7 @@ bgit_worktree_entries (const bgit_repo *repo, bgit_odb *odb,
         memcpy (entry->sha, index[i].sha, 20);
         /* A submodule's own HEAD stands for its content: there is nothing
            there to read, and reading it would be reading a directory. */
-        if (index[i].mode == 0160000) {
+        if (index[i].mode == 0160000 && S_ISDIR (st.st_mode)) {
             char head[41];
             entry->mode = 0160000;
             if (bgit_submodule_head (full, head) == 0)

@@ -81,6 +81,22 @@ int bgit_refs_list (const bgit_repo *repo, const char *prefix,
 extern void (*bgit_refs_broken) (const char *name);
 void bgit_refs_free (bgit_ref *refs, size_t n);
 
+/* What bgit_refs_pack is to do. DATA is handed to each of the three. */
+struct bgit_refs_packing {
+    void *data;
+    int (*choose) (void *data, const char *name);
+    /* What the tag SHA stands for, into OUT: 0, also when it is no tag and OUT
+       stays as it is, or -1 when that object is not there. */
+    int (*peel) (void *data, const char *sha, char out[41]);
+    /* How many there have to be at least, PACKED being the file; or NULL. */
+    size_t (*least) (void *data, const char *packed);
+    int prune;                     /* take away the files of those packed */
+};
+
+/* Write the refs that are chosen into packed-refs. Returns 0, or -1 with the
+   reason said; no ref is lost then. */
+int bgit_refs_pack (const bgit_repo *repo, const struct bgit_refs_packing *how);
+
 /* Append "<old> <new> <ident> <time> <tz>\t<message>" to REFNAME's reflog,
    creating it for a branch or HEAD as git does. */
 int bgit_reflog_append (const bgit_repo *repo, const char *refname,

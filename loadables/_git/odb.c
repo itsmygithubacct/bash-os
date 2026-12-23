@@ -30,6 +30,7 @@
 
 #include "loadables.h"
 
+#include "lock.h"
 #include "odb.h"
 
 const char *
@@ -476,7 +477,7 @@ bgit_write_loose_at (const char *objects_dir, const char *sha,
                      const unsigned char *deflated, size_t dlen)
 {
     char dir[4096], path[4096], tmp[4096];
-    mkdir (objects_dir, 0755);
+    bgit_mkdir (objects_dir);
     snprintf (dir, sizeof dir, "%s/%c%c", objects_dir, sha[0], sha[1]);
     snprintf (path, sizeof path, "%s/%s", dir, sha + 2);
     /* If already present, success. */
@@ -486,7 +487,7 @@ bgit_write_loose_at (const char *objects_dir, const char *sha,
         utimensat (AT_FDCWD, path, NULL, 0);
         return 0;
     }
-    if (mkdir (dir, 0755) < 0 && errno != EEXIST) {
+    if (bgit_mkdir (dir) < 0 && errno != EEXIST) {
         builtin_error ("mkdir %s: %s", dir, strerror (errno));
         return -1;
     }
@@ -497,7 +498,9 @@ bgit_write_loose_at (const char *objects_dir, const char *sha,
         builtin_error ("mkstemp %s: %s", tmp, strerror (errno));
         return -1;
     }
-    fchmod (fd, bgit_file_mode (0444));  /* git uses 0444 for loose objects */
+    /* Nobody writes it again. */
+    fchmod (fd, bgit_file_mode (0444));
+    bgit_share (tmp);
     size_t off = 0;
     while (off < dlen) {
         ssize_t w = write (fd, deflated + off, dlen - off);

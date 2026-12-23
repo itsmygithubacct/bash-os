@@ -7,8 +7,8 @@
  * \n \t \b \" \\ escapes, and include.path pulling in another file.
  *
  * Files are read in git's order, each overriding the last: the system file
- * (unless GIT_CONFIG_NOSYSTEM), the user's (GIT_CONFIG_GLOBAL, or
- * ~/.gitconfig and ~/.config/git/config), the repository's, and finally
+ * (GIT_CONFIG_SYSTEM, or none with GIT_CONFIG_NOSYSTEM), the user's (GIT_CONFIG_GLOBAL, or
+ * ~/.config/git/config and ~/.gitconfig), the repository's, and finally
  * anything given with `git -c`.
  *
  * --- LICENSE ---
@@ -90,7 +90,13 @@ int bgit_repo_precious (const bgit_config *cfg);
 
 /* Where `git config` writes without --file: the repository's config. */
 int bgit_config_repo_file (const bgit_repo *repo, char *out, size_t outsz);
-/* And with --global: GIT_CONFIG_GLOBAL, or ~/.gitconfig. */
+/* And with --system: GIT_CONFIG_SYSTEM, or /etc/gitconfig. */
+int bgit_config_system_file (char *out, size_t outsz);
+/* Whether GIT_CONFIG_NOSYSTEM says to do without it: 1 or 0, or -1 when that
+   is neither yes nor no. */
+int bgit_config_no_system (void);
+/* And with --global: GIT_CONFIG_GLOBAL, or ~/.gitconfig, or when only that is
+   there ~/.config/git/config. */
 int bgit_config_global_file (char *out, size_t outsz);
 
 /* The identity for an author or committer line: the GIT_* variables, then

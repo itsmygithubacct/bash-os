@@ -78,6 +78,12 @@ bgit_odb_open (const bgit_repo *repo, bgit_odb *odb)
     return 0;
 }
 
+struct bgit_lent {
+    char sha[41];
+    unsigned char *data;
+    size_t len;
+};
+
 void
 bgit_odb_release (bgit_odb *odb)
 {
@@ -97,6 +103,8 @@ bgit_odb_release (bgit_odb *odb)
     free (odb->listed);
     bgit_commits_forget (odb);
     free (odb->shallow);
+    for (size_t i = 0; i < odb->n_lent; i++) free (odb->lent[i].data);
+    free (odb->lent);
     bgit_repo_free_object_dirs (odb->object_dirs, odb->n_object_dirs);
     memset (odb, 0, sizeof *odb);
 }
@@ -457,6 +465,47 @@ bgit_odb_pack_turn (size_t k, size_t last)
     return k == 0 ? last : k <= last ? k - 1 : k;
 }
 
+static int
+bgit_lent_cmp (const void *a, const void *b)
+{
+    return strcmp (((const struct bgit_lent *) a)->sha, ((const struct bgit_lent *) b)->sha);
+}
+
+static const struct bgit_lent *
+bgit_odb_lent (bgit_odb *odb, const char *sha)
+{
+    struct bgit_lent key;
+    if (!odb->n_lent) return NULL;
+    if (odb->lent_sorted != odb->n_lent) {
+        qsort (odb->lent, odb->n_lent, sizeof *odb->lent, bgit_lent_cmp);
+        odb->lent_sorted = odb->n_lent;
+    }
+    memcpy (key.sha, sha, 41);
+    return bsearch (&key, odb->lent, odb->n_lent, sizeof *odb->lent, bgit_lent_cmp);
+}
+
+int
+bgit_odb_lend (bgit_odb *odb, const unsigned char *data, size_t len, char sha[41], int named)
+{
+    static const unsigned char nothing[1];
+    if (!named && bgit_write_object (NULL, "blob", data ? data : nothing, len, 0, sha) < 0) return -1;
+    if (!(odb->n_lent & (odb->n_lent - 1)) || !odb->n_lent) {
+        size_t room = odb->n_lent ? odb->n_lent * 2 : 1;
+        struct bgit_lent *grown = realloc (odb->lent, room * sizeof *grown);
+        if (!grown) return -1;
+        odb->lent = grown;
+    }
+    struct bgit_lent *lent = &odb->lent[odb->n_lent];
+    memcpy (lent->sha, sha, 41);
+    lent->len = len;
+    if (!(lent->data = malloc (len + 1))) return -1;
+    if (len) memcpy (lent->data, data, len);
+    lent->data[len] = '\0';
+    odb->n_lent++;
+    odb->lent_sorted = 0;
+    return 0;
+}
+
 int
 bgit_odb_built_in (const char *sha)
 {
@@ -473,6 +522,7 @@ int
 bgit_odb_stored (bgit_odb *odb, const char *sha)
 {
     if (!sha || strlen (sha) != 40) return 0;
+    if (bgit_odb_lent (odb, sha)) return 1;
     /* The packs first: they are in memory, and hold nearly everything. */
     if (bgit_odb_packed (odb, sha)) return 1;
     for (size_t i = 0; i < odb->n_object_dirs; i++) {
@@ -793,6 +843,14 @@ bgit_odb_fetch (bgit_odb *odb, const char *name, enum bgit_type *type,
        made whole first. */
     if (strlen (name) == 40 && bgit_all_hex (name)) memcpy (sha, name, 41);
     else if (bgit_odb_resolve (odb, name, sha) < 0) return -1;
+    const struct bgit_lent *lent = bgit_odb_lent (odb, sha);
+    if (lent) {
+        *type = BGIT_BLOB;
+        if (!(*data = malloc (lent->len + 1))) return -1;
+        memcpy (*data, lent->data, lent->len + 1);
+        *len = lent->len;
+        return 0;
+    }
     int rc = bgit_odb_read_packed (odb, sha, type, data, len, &bad);
     if (rc) rc = bgit_odb_read_loose (odb, sha, type, data, len);
     if (rc > 0 && bgit_odb_packs_again (odb))

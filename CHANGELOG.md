@@ -12,6 +12,26 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `git checkout` and `switch` name the commits that are left behind when HEAD goes from commits that no branch or tag leads to, and how to keep them.
+- `git status`, `diff` and `commit -a` show a file in the place of a submodule as a change of type; `git rm -f` leaves it, and `git reset --hard` and `checkout -f` put the folder back.
+- `git restore -s COMMIT FILE` leaves the index alone. It staged a change of the mode or the type of the file, and the folder of a submodule as an entry that Git cannot read.
+- `git checkout-index` is there, with `-a`, `-f`, `-n`, `-u`, `--prefix`, `--stage`, `--temp` and `--stdin`; `git update-index` takes `--again`.
+- `git grep` takes `-L` and `--untracked`, searches a file marked `--assume-unchanged` as the index has it, and passes over one marked `--skip-worktree`.
+- `git diff HEAD`, `reset`, `add -A` and `commit -a` no longer take a file marked `--assume-unchanged` or `--skip-worktree` for deleted when it is not there.
+  `git commit FILE` and `git checkout -- FILE` look at a file marked the first way when it is named.
+- `git switch`, `checkout`, `merge`, `pull`, `cherry-pick`, `rebase`, `reset` and `rm` no longer delete a file of the user's that stands where a submodule was.
+- `git am -3` merges a letter whose patch does not fit, as `am.threeWay` asks for; `git status` tells that `git am` is under way.
+- `git rebase`, `merge` and `pull` take `--autostash`, and heed `rebase.autoStash` and `merge.autoStash`. They stop before anything is touched where an untracked file would be lost.
+- `git diff --binary` gives the bytes of files that are not text, `git format-patch` always does, and `git apply` and `git am` read them. Before, a letter with such a change could only be applied where its objects were already.
+- `git update-index` takes `--assume-unchanged`, `--skip-worktree`, their opposites, `--stdin` and `-z`; `git add` says when it passed over a file marked `--skip-worktree`.
+- `git diff --no-index` compares files and folders outside of a repository. `git diff` takes `--src-prefix`, `--dst-prefix` and `--default-prefix`, `-R` works on changed files, and the names of binary files that moved are right.
+- `git checkout`, `switch`, `reset`, `restore`, `merge`, `rebase` and `cherry-pick` look for every object they need before they write. Before, a missing one could stop them half way, without a word. Now the file and the object are named and nothing is changed.
+- `git merge` calls it a conflict when both sides insert lines at the same place, also where some of these lines are alike. Before, both could go in, in an order nobody chose.
+- `git merge`, `cherry-pick`, `revert`, `rebase`, `stash pop` and `am -3` refuse a conflict in a file with changes that are not staged, also where the file itself would stay as it is. Before, `--abort` undid those changes, as with Git.
+- `git apply --index` and `git am` write a file again that is only not there. `git am` names `git am --show-current-patch=diff` whenever a patch does not fit.
+- `git bisect` tests the commit two branches part from when the good one is not behind the bad one. Before, it stopped half way in histories with side branches. A `start` with ends that do not fit begins nothing, `reset` keeps the bisection when it cannot go back, and there is `git bisect next`.
+- `git log --decorate` and `%D` show branches, tags and the stash; the refs git keeps for its own work only with `--clear-decorations` or `log.initialDecorationSet=all`.
+- `git merge` cuts conflicts as git does, with the histogram, and its summary tells of renames.
 - `git clone`, `git fetch` and `git pull` take `--depth`, `--shallow-since` and `--shallow-exclude`, and a fetch also
   `--deepen`, `--unshallow` and `--update-shallow`. `git upload-pack` answers other Gits that ask for them. A shallow
   repository can be cloned; the copy ends where it does.
@@ -28,7 +48,6 @@ All notable changes to bash-os are recorded here. Versions follow
 - After a merge refused for what is staged, a new file that is staged but gone from the folder is there again, as with Git.
 - `git` is many times faster in a repository with thousands of commits: `git log` with a path, `--follow` and `-S`, `git blame`, reading objects from packs, `git push` (it sent most of the repository again; now only what is missing) and `git clone` of a folder.
 - `git clone FOLDER` takes the packs and objects of the folder by hard link, or as copies where that is not possible, after checking them. `--no-local` asks for the usual way.
-- `git clone`, `fetch`, `push` and `ls-remote` take `file://` addresses.
 - `git gc`, `repack` and `fsck` take seconds in a large repository, not minutes.
 - `git status` and `git diff` write into the index which files they found unchanged, so that the next command need not read them again. They leave the index alone while another command holds its lock, and with `GIT_OPTIONAL_LOCKS=0`.
 - `git fsck` checks packs as Debian's does: their checksums, those of their objects, and that each object is what its name says. A damaged object in a pack could go unnoticed, and so could a damaged loose copy of a packed one.
@@ -40,9 +59,55 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git clone -b BRANCH` leaves `origin/HEAD` on the branch the source stands on, and a clone of an empty repository says so.
 - `git log PATH` leaves out merges and side branches that brought nothing to the path, as Debian's does. `git log -S` passes over a file that only moved.
 - `git blame -L` takes `N,+COUNT`, `N,-COUNT`, `,N`, `/PATTERN/` and may be given several times.
+- `git diff --stat` and `--numstat` call a binary file binary also when only its name or mode has changed. `git apply --stat` and
+  `--summary` show renamed files as Debian's does.
 - `timeout`, `env --ignore-signal` and its sisters, `pkill`, `skill`, `setpriv --pdeathsig` and `unshare --kill-child` take the names of
   signals that Debian's programs take: `BUS`, `XCPU`, `IO`, `CLD` and all others, and `RTMIN+N` (`RTMAX-N` where Debian has it). `timeout -v`
   names them all, `env` accepts more than 32 signals and says when one cannot be changed.
+- `git cherry-pick`, `revert`, `merge`, `rebase` and `stash pop` take a submodule along: of two commits the one that contains the other is used, and otherwise they stop with a conflict and say what to do, as in Git. Before, `cherry-pick` of a commit that moves a submodule ended with 128 and no message, with other files changed already. The folder of a submodule stays when it is not empty, and changing to a branch that has the submodule is no longer refused because of it.
+- `git` asks whether a kind of address may be used, as Git does: `protocol.allow`, `protocol.KIND.allow`, `GIT_ALLOW_PROTOCOL` and
+  `GIT_PROTOCOL_FROM_USER`. **`git submodule add` and `update` no longer clone from a path or a `file://` address** unless
+  `protocol.file.allow` is `always`, since a repository could have another one of the user copied that way.
+- `git submodule` gives the settings of `git -c` to the commands it runs, and tries a clone a second time.
+- **Where the user has both `~/.gitconfig` and `~/.config/git/config`, the first decides, as in Git.** It was the other way round, so
+  that commits could get the name and address of the second. `git config --global` reads the file it writes, and no longer both.
+- **`git config --system NAME VALUE` writes into the system's file**, and no longer into that of the repository. `GIT_CONFIG_SYSTEM`
+  names another one, and `GIT_CONFIG_NOSYSTEM` is a yes or no: with `0` or `false` the file is read.
+- `git` looks for a repository only below the folders in `GIT_CEILING_DIRECTORIES`.
+- `git clone`, `fetch`, `pull`, `push` and `ls-remote` take `file://` addresses.
+- `git rm` and `git mv` take submodules, and folders that hold some: `.gitmodules` and the paths between the folder and its git
+  directory follow, also for submodules within them. A git directory still in the folder is moved to `.git/modules` before `rm`
+  takes the folder away, so that its commits stay. A submodule with other work in it is not removed without `-f`.
+- `git submodule update` passes over submodules that are not initialized; it ended with 128 at the first of them. Submodules of a
+  submodule find their git directory.
+- `git clone --bare NAME` makes `NAME.git`.
+- `git init` in a repository that is there already no longer calls it empty.
+- `git clone --no-hardlinks` copies the files of a folder instead of linking them.
+- `git` no longer lists the lock files of another git at work as refs (`refs/heads/x.lock`).
+- `git pack-refs`, with `--all`, `--no-prune`, `--auto`, `--include` and `--exclude`.
+- `git remote rename OLD NEW`, with the branches kept of it and their logs, and the settings that name it.
+- `git` over http runs credential helpers that are programs (`!command`, a path, `git-credential-NAME`), has a `cache` of its own, asks
+  with `GIT_ASKPASS`, `core.askPass` or `SSH_ASKPASS`, and then at the terminal without showing the password. New: `git credential`,
+  `git credential-store` and `git credential-cache`.
+- `git` goes on at the address an http server sends it to, and asks for and sends a password there, such as `https://` instead of the
+  `http://` that was named. A repository behind such an address could not be cloned.
+  `http.followRedirects` is read.
+- `git` reads `http.sslVerify`, `sslCAInfo`, `sslCAPath`, `sslCert`, `sslKey`, `sslVersion`, `proxy`, `remote.NAME.proxy`, `userAgent`
+  and others, and all of them for one address too: `http.ADDRESS.NAME`. They were passed over in silence, `http.ADDRESS.extraHeader`
+  among them. A setting for one address is never used for another, also not when a server sends on to it. `http.pinnedPubkey` and
+  `sslCipherList`, which cannot be done, are an error. `~/.curlrc` no longer has a say in what `git` does.
+- `git config --get-urlmatch`.
+- A request with a wrong address no longer ends the password cache of `git`.
+- `git` works with standard input, output or errors closed; http failed then.
+- `git` takes a login from `~/.netrc` when a server asks for one, and keeps the cookies of a server for the rest of the command when
+  `http.cookieFile` is set. `clone -q`, `fetch -q` and `ls-remote -q` do not mention a redirect.
+- `core.sharedRepository` and `git init --shared`. New folders of objects were always 755, so that others of the group could not add
+  to a repository even with a umask of 002, and the index and the objects did not follow the umask either.
+- `git` over http sends the name and password of an address only to a server that asks for them.
+- `git` over http takes the name and password in an address, also with `%XX` in them, and `credential.helper store` works as in
+  Git: names and passwords with `%XX`, the name of the address, `--file FILE`, `~/.config/git/credentials`, several helpers,
+  `credential.ADDRESS.helper`, `credential.username` and `credential.useHttpPath`. **What the server accepted is written into the
+  store, and what it refused is taken out.**
 - `sshd` serves all that one connection carries at the same time: up to ten commands, shells and subsystems (as with
   OpenSSH's `MaxSessions 10`) and the forwarded connections. Before, a second command waited for the end of the first, and
   often both stood still for good, for example with a `ControlMaster`. A command or a forward that is not read, or does not

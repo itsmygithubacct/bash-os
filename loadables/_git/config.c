@@ -13,7 +13,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <errno.h>
+#include <limits.h>
 #include <ctype.h>
 #include <time.h>
 #include <sys/stat.h>
@@ -278,6 +280,43 @@ bgit_config_read_at (bgit_config *cfg, const char *path, int level, int depth)
 }
 
 int
+bgit_config_system_file (char *out, size_t outsz)
+{
+    const char *env = getenv ("GIT_CONFIG_SYSTEM");
+    return snprintf (out, outsz, "%s", env ? env : "/etc/gitconfig") < (int) outsz ? 0 : -1;
+}
+
+int
+bgit_config_no_system (void)
+{
+    const char *value = getenv ("GIT_CONFIG_NOSYSTEM");
+    if (!value || !*value || !strcasecmp (value, "false") || !strcasecmp (value, "no") ||
+        !strcasecmp (value, "off"))
+        return 0;
+    if (!strcasecmp (value, "true") || !strcasecmp (value, "yes") || !strcasecmp (value, "on"))
+        return 1;
+    char *end = NULL;
+    errno = 0;
+    long number = strtol (value, &end, 0);
+    if (end == value || errno) return -1;
+    if (*end && (end[1] || !strchr ("kKmMgG", *end))) return -1;
+    long most = INT_MAX;                        /* with the letter counted in */
+    if (*end) most >>= strchr ("kK", *end) ? 10 : strchr ("mM", *end) ? 20 : 30;
+    return number < -most || number > most ? -1 : number != 0;
+}
+
+/* The user's other file, which ~/.gitconfig goes before. */
+static int
+bgit_config_xdg_file (char *out, size_t outsz)
+{
+    char held[4096];
+    const char *dir = bgit_env ("XDG_CONFIG_HOME", held, sizeof held);
+    if (dir) return snprintf (out, outsz, "%s/git/config", dir) < (int) outsz ? 0 : -1;
+    dir = bgit_env ("HOME", held, sizeof held);
+    return dir && snprintf (out, outsz, "%s/.config/git/config", dir) < (int) outsz ? 0 : -1;
+}
+
+int
 bgit_config_read_file (bgit_config *cfg, const char *path, int level)
 {
     return bgit_config_read_at (cfg, path, level, 0);
@@ -293,12 +332,18 @@ bgit_config_read_alone (bgit_config *cfg, const char *path, int level)
 int
 bgit_config_global_file (char *out, size_t outsz)
 {
+    char held[4096];
     const char *env = getenv ("GIT_CONFIG_GLOBAL");
-    if (env && *env)
+    if (env)                                    /* set to nothing: no file */
         return snprintf (out, outsz, "%s", env) < (int) outsz ? 0 : -1;
-    const char *home = getenv ("HOME");
-    if (!home || !*home) return -1;
-    return snprintf (out, outsz, "%s/.gitconfig", home) < (int) outsz ? 0 : -1;
+    const char *home = bgit_env ("HOME", held, sizeof held);
+    if (!home) return -1;
+    if (snprintf (out, outsz, "%s/.gitconfig", home) >= (int) outsz) return -1;
+    char other[4096];
+    if (access (out, R_OK) < 0 && bgit_config_xdg_file (other, sizeof other) == 0 &&
+        access (other, R_OK) == 0)
+        return snprintf (out, outsz, "%s", other) < (int) outsz ? 0 : -1;
+    return 0;
 }
 
 int
@@ -415,23 +460,14 @@ bgit_config_load (bgit_config *cfg, const bgit_repo *repo,
                   const char *const *overrides, size_t n_overrides)
 {
     memset (cfg, 0, sizeof *cfg);
-    if (!getenv ("GIT_CONFIG_NOSYSTEM"))
-        bgit_config_read_file (cfg, "/etc/gitconfig", 0);
     char path[4096];
-    if (bgit_config_global_file (path, sizeof path) == 0)
+    if (bgit_config_no_system () != 1 && bgit_config_system_file (path, sizeof path) == 0)
+        bgit_config_read_file (cfg, path, 0);
+    char other[4096] = "";
+    if (!getenv ("GIT_CONFIG_GLOBAL") && bgit_config_xdg_file (other, sizeof other) == 0)
+        bgit_config_read_file (cfg, other, 1);
+    if (bgit_config_global_file (path, sizeof path) == 0 && strcmp (path, other))
         bgit_config_read_file (cfg, path, 1);
-    char held_xdg[4096], held_home[4096], held_global[4096];
-    const char *xdg = bgit_env ("XDG_CONFIG_HOME", held_xdg, sizeof held_xdg);
-    const char *home = bgit_env ("HOME", held_home, sizeof held_home);
-    if (!bgit_env ("GIT_CONFIG_GLOBAL", held_global, sizeof held_global)) {
-        if (xdg && *xdg) {
-            snprintf (path, sizeof path, "%s/git/config", xdg);
-            bgit_config_read_file (cfg, path, 1);
-        } else if (home && *home) {
-            snprintf (path, sizeof path, "%s/.config/git/config", home);
-            bgit_config_read_file (cfg, path, 1);
-        }
-    }
     if (repo && bgit_config_repo_file (repo, path, sizeof path) == 0)
         bgit_config_read_file (cfg, path, 2);
     /* What only this worktree is told, where the repository says so. */
