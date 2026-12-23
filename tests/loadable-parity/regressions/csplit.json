@@ -186,6 +186,26 @@
       "script": "seq 60 > in\ncsplit in /10/+1 /11/ 2>&1 || echo \"$?\"\ncsplit in /10/+2 '/^1/'\nwc -l xx*\ncsplit -z -f empty- /dev/null /x/ '{*}' >&-",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "write-error-reported",
+      "kind": "contract",
+      "purpose": "A piece that cannot be written ends the command with an error; the pieces go away, or stay with -k.",
+      "requires": [],
+      "script": "set +e; umask 022\nseq 3000 > a\n(trap '' XFSZ; ulimit -f 4; csplit a 100 2000 2>&1; echo \"rc=$?\"); echo *\n(trap '' XFSZ; ulimit -f 4; csplit -k a 100 2000 2>&1; echo \"rc=$?\"); echo *; [[ $(<xx00) == \"$(seq 99)\" ]] && echo first piece whole\n(csplit -f /dev/full/x a 100 2>&1; echo \"rc=$?\")\nexit 0",
+      "expected_status": 0,
+      "stdout": "288\ncsplit: write error for 'xx01': File too large\nrc=1\na\n288\ncsplit: write error for 'xx01': File too large\nrc=1\na xx00 xx01\nfirst piece whole\ncsplit: /dev/full/x00: Not a directory\nrc=1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "many-pieces-removed-after-error",
+      "kind": "contract",
+      "purpose": "After an error all pieces go away, however many there were.",
+      "requires": [],
+      "script": "set +e; umask 022\nseq 1500 > a\ncsplit -s -n 4 a 2 '{1300}' 5000 2>&1; echo \"rc=$?\"; set -- xx*; echo \"$# $1\"\ncsplit -s -k -n 4 a 2 '{1300}' 5000 2>&1; echo \"rc=$?\"; set -- xx*; (($# > 1000)) && echo kept\nexit 0",
+      "expected_status": 0,
+      "stdout": "csplit: '2': line number out of range on repetition 750\nrc=1\n1 xx*\ncsplit: '2': line number out of range on repetition 750\nrc=1\n",
+      "stderr": "empty"
     }
   ]
 }

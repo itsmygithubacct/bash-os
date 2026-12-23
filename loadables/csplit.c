@@ -550,7 +550,8 @@ csplit_main (WORD_LIST *list)
 
     int err = 0;
     int chunk_idx = 0;
-    char **created_names = calloc (1024, sizeof *created_names);
+    char **created_names = NULL;        /* the pieces, to remove them after an error */
+    int created_cap = 0;
 
     /* `cur` is the 1-based number of the first line not yet written.
        Each split emits lines [cur, split) to a new chunk; `split` is the
@@ -565,16 +566,36 @@ csplit_main (WORD_LIST *list)
         if (!nm) { err = 1; goto finish; } \
         FILE *cf = fopen (nm, "w"); \
         if (!cf) { int saved = errno; char *q = bos_quotef (nm); \
+                   if (sizes) fflush (sizes); /* they come before the message */ \
                    builtin_error ("%s: %s", q ? q : nm, strerror (saved)); free (q); \
                    free (nm); err = 1; goto finish; } \
-        if (chunk_idx < 1024) created_names[chunk_idx] = nm; else free (nm); \
+        if (chunk_idx == created_cap) { \
+            int more = created_cap ? 2 * created_cap : 64; \
+            char **grown = realloc (created_names, (size_t) more * sizeof *grown); \
+            if (!grown) { builtin_error ("out of memory"); fclose (cf); if (!keep) unlink (nm); \
+                          free (nm); err = 1; goto finish; } \
+            created_names = grown; created_cap = more; \
+        } \
+        created_names[chunk_idx] = nm; \
         long _li; \
-        for (_li = (from); _li < (to); _li++) \
+        errno = 0; \
+        for (_li = (from); _li < (to) && !ferror (cf); _li++) \
             fwrite (lines[_li - 1].buf, 1, lines[_li - 1].len, cf); \
+        if (ferror (cf) || fflush (cf) == EOF) { \
+            int saved = errno ? errno : EIO; \
+            if (sizes) fflush (sizes); \
+            builtin_error ("write error for %s: %s", bos_qaf (nm), strerror (saved)); \
+            fclose (cf); chunk_idx++; err = 1; goto finish; \
+        } \
         if (sizes_error) write_error = sizes_error; \
         else if (!write_error && cs_print_size (sizes, cf) < 0) \
             write_error = errno ? errno : EIO; \
-        fclose (cf); \
+        if (fclose (cf) == EOF) { \
+            int saved = errno ? errno : EIO; \
+            if (sizes) fflush (sizes); \
+            builtin_error ("write error for %s: %s", bos_qaf (nm), strerror (saved)); \
+            chunk_idx++; err = 1; goto finish; \
+        } \
         chunk_idx++; \
     } while (0)
 
@@ -728,10 +749,10 @@ finish:
         builtin_error ("write error: %s", strerror (write_error));
 
     if (err && !keep) {
-        for (int j = 0; j < chunk_idx && j < 1024; j++)
-            if (created_names[j]) unlink (created_names[j]);
+        for (int j = 0; j < chunk_idx; j++)
+            unlink (created_names[j]);
     }
-    for (int j = 0; j < 1024; j++) free (created_names[j]);
+    for (int j = 0; j < chunk_idx; j++) free (created_names[j]);
     free (created_names);
     for (long j = 0; j < nlines; j++) free (lines[j].buf);
     free (lines);
