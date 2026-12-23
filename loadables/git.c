@@ -24592,10 +24592,14 @@ git_cmd_push (git_context *ctx, WORD_LIST *args)
         for (size_t i = 0; !status && i < n_wants; i++)
             if (wants[i].sent && strcmp (wants[i].id, GIT_NULL_ID))
                 roots[n_roots++] = wants[i].id;
+        /* A push that only deletes sends no pack. The far end waits for
+           none, and may be gone before one could be written. */
+        int deleting = !n_roots;
         char (*send)[41] = NULL;
         size_t n_send = 0;
-        if (!status && bgit_reachable_objects (&ctx->odb, roots, n_roots, stop,
-                                               n_theirs, &send, &n_send) < 0)
+        if (!status && !deleting &&
+            bgit_reachable_objects (&ctx->odb, roots, n_roots, stop, n_theirs, &send,
+                                    &n_send) < 0)
             status = GIT_EXIT_FATAL;
         free (stop);
         free (roots);
@@ -24604,14 +24608,15 @@ git_cmd_push (git_context *ctx, WORD_LIST *args)
         struct bgit_pack_idx_entry *entries = NULL;
         unsigned char checksum[20];
         char checksum_hex[41] = "";
-        if (!status && git_pack_build (&ctx->odb, send, n_send, &pack, &pack_len,
-                                       &entries, checksum, checksum_hex) < 0)
+        if (!status && !deleting &&
+            git_pack_build (&ctx->odb, send, n_send, &pack, &pack_len,
+                            &entries, checksum, checksum_hex) < 0)
             status = GIT_EXIT_FATAL;
         free (send);
         free (entries);
         /* The pack goes over as it is, after the commands; over HTTP the
            two together are the one request, which is sent now. */
-        if (!status && (bgit_proto_raw (&conn.io, pack, pack_len) < 0 ||
+        if (!status && ((!deleting && bgit_proto_raw (&conn.io, pack, pack_len) < 0) ||
                         bgit_proto_done (&conn.io) < 0))
             status = git_far_end_gone ();
         free (pack);

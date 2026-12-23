@@ -256,6 +256,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git checkout NAME` and `git switch NAME` make a branch that only a remote has, and take `-t`, `--no-track`, `--no-guess` and `--ignore-other-worktrees`. `git checkout FILE` works without `--`.
 - `git for-each-ref`, `git branch` and `git tag` have all fields, filters and orders of git but four, which are refused by name; `git branch` has `-c`, `-u`, `--unset-upstream`, `--track`, `--edit-description`, and renames and deletes the settings with the branch; `git tag` has `-F`, `-e`, `-v`, `--trailer` and `--cleanup`.
 - `git config` writes values quoted as git does.
+- `git push` with only deletions no longer fails now and then with "Could not read from remote repository" after the branch is gone.
 - `git stash push FILE` is refused; it saved all changes, not those of FILE. `git stash save TEXT` takes TEXT as the message.
 - `git diff` names the paths of a merge that is not concluded.
 - `rsync` with `--delete` no longer removes a folder at the destination when two sources have a file and a folder of its name; the folder is copied.
