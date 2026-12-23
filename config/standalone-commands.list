@@ -358,6 +358,7 @@ sha1sum
 sha224sum
 sha384sum
 sha512sum
+shasum
 b2sum
 sha256sum
 slabtop

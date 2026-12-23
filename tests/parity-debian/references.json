@@ -3972,6 +3972,16 @@
         "bsd-mailx"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "shasum"
+      ],
+      "kind": "cli",
+      "packages": [
+        "perl"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

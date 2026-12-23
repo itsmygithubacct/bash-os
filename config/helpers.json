@@ -1176,6 +1176,11 @@
         "_mbedtls"
       ]
     },
+    "shasum": {
+      "helpers": [
+        "_mbedtls"
+      ]
+    },
     "sha224sum": {
       "helpers": [
         "_mbedtls"

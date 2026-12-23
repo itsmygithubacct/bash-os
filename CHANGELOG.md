@@ -65,6 +65,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - Commands `lesspipe` and `lessfile`: `less` shows what is in archives, packages and compressed files, after `eval "$(lesspipe)"`.
 - Commands `gzexe` and `bzexe`: compress programs so that they still run.
 - Commands `domainname`, `nisdomainname`, `ypdomainname` and `dnsdomainname`. `hostname -y` prints an empty NIS domain as an empty line, and its message for a missing one goes to standard output, both as in Debian.
+- Command `shasum` with SHA-1 to SHA-512/256, bits (`-0`), files with any line ends (`-U`) and checksum lists.
 - Commands `savelog`, `tempfile`, `ischroot`, `add-shell`, `remove-shell` and `update-shells`, as in debianutils 5.23, and `mawk`.
 - Commands `lesskey` and `lessecho`, as in less 668.
 - `less` follows all of a lesskey file: sequences of keys, all actions, strings after an action (also the exit status after `quit`), `#stop`, `#version`, and in `#env` every variable with `+=`, `${NAME}` and `${NAME/STRING/REPL}`. A file with a wrong line is told of. New command `#`: like `!`, with `%` sequences as in a prompt.
