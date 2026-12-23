@@ -1489,6 +1489,8 @@ left out there too; a header of any other name, such as `X-Token`, is sent on, a
 by git: one that is a secret belongs in `http.<address>.extraHeader`.
 
 
+A proxy gets a login only once it asks for one.
+
 `pinnedPubkey` and `sslCipherList` cannot be done here, so that a request they are
 for is refused. A key with a password is not opened, a proxy is not spoken to by
 https, and one that wants a login gets it as `Basic`. `.curlrc` is not read.

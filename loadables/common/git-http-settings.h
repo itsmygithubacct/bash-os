@@ -171,7 +171,7 @@ git_http_proxy (git_context *ctx, const char *proxy, struct git_credential *logi
     }
     git_credential_clear (&is);
     free (whole);
-    if (!login->username) return 0;
+    if (!login->username || !login->wanted) return 0;
     if (!login->password && git_credential_fill (ctx, login) < 0) return -1;
     char *both = NULL;
     if (asprintf (&both, "%s:%s", login->username, login->password) < 0) return -1;

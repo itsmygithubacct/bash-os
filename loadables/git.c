@@ -23990,6 +23990,11 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
                         (answer[len - 1] - '0') : 0;
     if (from && (status == 407 || !strncmp ((char *) answer + len - 7, "407", 3))) {
         free (answer);
+        /* The proxy gets the login once it asks for it, like a server. */
+        if (!conn->proxy->wanted && conn->proxy->username) {
+            conn->proxy->wanted = 1;
+            return git_http_ask (conn, method, url, content_type, body, body_len);
+        }
         git_credential_tell (conn->ctx, conn->proxy, 0);
         git_fatal ("unable to access '%s': the proxy wants another name or password",
                    shown);
