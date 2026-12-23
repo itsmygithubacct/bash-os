@@ -589,14 +589,15 @@ sx_put (const char *pattern, const char *to, int how)
     return bad;
 }
 
-/* rm, chmod, chown and chgrp: something for every file of a pattern. */
+/* rm, chmod, chown and chgrp: something for every file of a pattern. Where an
+   error ends the session, as in a batch, the first one ends this too. */
 static int
-sx_each (enum sx_what what, const char *pattern, unsigned number, int link)
+sx_each (enum sx_what what, const char *pattern, unsigned number, int link, int stop)
 {
     char *path = sf_absolute (pattern, sx.there);
     struct sf_found f = sf_glob (sx.c, path, SF_SORT);
     int bad = 0;
-    for (size_t i = 0; i < f.l.n && !sf_interrupted; i++) {
+    for (size_t i = 0; i < f.l.n && !sf_interrupted && !(bad && stop); i++) {
         const char *name = f.l.e[i].name;
         struct sf_attr a = { .flags = SF_HAS_MODE, .mode = number };
         if (what == SX_RM) {
@@ -925,10 +926,10 @@ sx_do (const char *line, int stop, int tell)
         bad = sx_copy (a, b);
         break;
     case SX_RM:
-        bad = sx_each (what, v[0], 0, 0);
+        bad = sx_each (what, v[0], 0, 0, stop);
         break;
     case SX_CHMOD: case SX_CHOWN: case SX_CHGRP:
-        bad = sx_each (what, v[1], number, link);
+        bad = sx_each (what, v[1], number, link, stop);
         break;
     case SX_GET: case SX_REGET:
         sx.tree = tree;
