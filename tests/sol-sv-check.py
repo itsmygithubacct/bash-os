@@ -412,6 +412,27 @@ sv log fixture > /dev/null''')
             assert log.read_text() == '-+', log.read_text()
             f.run('down','single')
             f.wait(lambda: not f.text('single','super-pid'), 'single stop')
+            # The whole group counts, not just its first process: a script without exec,
+            # and a worker that outlives a main process that failed.
+            log.write_text('')
+            f.service('single', sys.executable+' "$SV_TEST_ROOT/single.py"; :')
+            f.up('single')
+            f.wait(lambda: log.read_text() == '+', 'script without exec')
+            f.run('restart','single')
+            f.wait(lambda: log.read_text() == '+-+', 'restart without exec')
+            f.run('down','single')
+            f.wait(lambda: not f.text('single','super-pid'), 'single stop')
+            assert log.read_text() == '+-+-', log.read_text()
+            log.write_text('')
+            f.service('single', sys.executable+' "$SV_TEST_ROOT/single.py" & '
+                      'until [ -s "$SV_TEST_ROOT/single.log" ]; do read -t .05 < <(:); done; exit 1', '# restart-delay: 0\n')
+            f.up('single')
+            f.wait(lambda: log.read_text().startswith('+-+-'), 'worker of a failed service')
+            f.run('down','single')
+            f.wait(lambda: not f.text('single','super-pid'), 'single stop')
+            assert '++' not in log.read_text() and log.read_text().endswith('-'), log.read_text()
+            f.service('single', 'exec '+sys.executable+' "$SV_TEST_ROOT/single.py"')
+            log.write_text('-+-')
             # Numbers that belong to a foreign process by now.
             foreign=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)'])
             try:

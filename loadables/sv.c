@@ -645,20 +645,22 @@ bsv_finish_status_arg (int st)
   return 111;
 }
 
+/* Whether a service that has ended with ST is to be started again. */
+static int
+bsv_will_restart (const struct bsv_restart_policy *rp, int st)
+{
+  return rp->mode == BSV_RESTART_ALWAYS ||
+         (rp->mode == BSV_RESTART_ON_FAILURE && !bsv_exit_was_success (st));
+}
+
 static int
 bsv_restart_prepare (const struct bsv_restart_policy *rp, int st,
                      const char *status, const char *transition,
                      time_t *window_start, int *window_count)
 {
   time_t now;
-  int should_restart = 0;
 
-  if (rp->mode == BSV_RESTART_ALWAYS)
-    should_restart = 1;
-  else if (rp->mode == BSV_RESTART_ON_FAILURE)
-    should_restart = !bsv_exit_was_success (st);
-
-  if (!should_restart)
+  if (!bsv_will_restart (rp, st))
     return 0;
 
   if (rp->max >= 0)
@@ -1682,11 +1684,47 @@ bsv_log_wait (int rfd)
     usleep (100000);
 }
 
-/* Stop while still servicing the child's log pipe. A blocking wait before
+/* Whether a process of the group PGID still runs. One that has ended and was
+   not reaped by its parent does not count: it writes nothing any more. */
+static int
+bsv_group_alive (pid_t pgid)
+{
+  if (kill (-pgid, 0) < 0 && errno == ESRCH) return 0;
+  DIR *d = opendir ("/proc");
+  struct dirent *e;
+  int found = 0, seen = 0;
+  if (!d) return 1;
+  while (!found && (e = readdir (d)))
+    {
+      char p[300], buf[1024], state;
+      long group;
+      if (!isdigit ((unsigned char) e->d_name[0])) continue;
+      snprintf (p, sizeof p, "/proc/%s/stat", e->d_name);
+      int fd = open (p, O_RDONLY | O_CLOEXEC);
+      if (fd < 0) continue;
+      ssize_t n = read (fd, buf, sizeof buf - 1);
+      close (fd);
+      if (n <= 0) continue;
+      buf[n] = '\0';
+      char *q = strrchr (buf, ')');
+      if (!q || sscanf (q + 1, " %c %*s %ld", &state, &group) != 2) continue;
+      seen = 1;
+      found = group == (long) pgid && state != 'Z' && state != 'X';
+    }
+  closedir (d);
+  return found || !seen;
+}
+
+/* Stop the service and wait until all of its group has ended: a program that
+   the run script started, or a worker, may still be writing when the first
+   process is gone. PID is that one; with REAPED it has ended by itself and only
+   the others are left.
+   Stop while still servicing the child's log pipe. A blocking wait before
    draining can deadlock a TERM handler that writes more than pipe capacity. */
 static void
 bsv_stop_child (pid_t pid, int *st, int rfd, int lfd,
-                int *line_start, int *log_error, const char *run_script)
+                int *line_start, int *log_error, const char *run_script,
+                int reaped)
 {
   struct timespec start, now;
   long limit = bsv_stop_timeout (run_script);
@@ -1694,20 +1732,26 @@ bsv_stop_child (pid_t pid, int *st, int rfd, int lfd,
   clock_gettime (CLOCK_MONOTONIC, &start);
   /* Once only: many programs take a second one as an order to give up what
      they are doing to end in order. The group may not be there yet. */
-  if (kill (-pid, SIGTERM) < 0) kill (pid, SIGTERM);
+  if (kill (-pid, SIGTERM) < 0 && !reaped) kill (pid, SIGTERM);
   while (1)
     {
       if (rfd >= 0) bsv_drain_log_pipe_once (rfd, lfd, line_start, log_error);
-      pid_t w = waitpid (pid, st, WNOHANG);
-      if (w == pid || (w < 0 && errno != EINTR)) break;
+      if (!reaped)
+        {
+          pid_t w = waitpid (pid, st, WNOHANG);
+          reaped = w == pid || (w < 0 && errno != EINTR);
+        }
+      if (reaped && !bsv_group_alive (pid)) break;
       clock_gettime (CLOCK_MONOTONIC, &now);
       if (limit && (now.tv_sec - start.tv_sec > limit ||
                     (now.tv_sec - start.tv_sec == limit && now.tv_nsec >= start.tv_nsec)))
         {
           kill (-pid, SIGKILL);
-          kill (pid, SIGKILL);
+          if (!reaped) kill (pid, SIGKILL);
         }
-      bsv_log_wait (rfd);
+      /* With the writers gone the pipe is always ready: do not spin. */
+      if (reaped) usleep (20000);
+      else bsv_log_wait (rfd);
     }
 }
 
@@ -1718,7 +1762,7 @@ bsv_end_left (const char *name, pid_t pid, const char *run_script)
   long limit = bsv_stop_timeout (run_script);
   if (limit < 0) limit = BSV_STOP_TIMEOUT_DEFAULT;
   if (kill (-pid, SIGTERM) < 0) kill (pid, SIGTERM);
-  for (long i = 0; bsv_service_pid (name) == pid; i++)
+  for (long i = 0; bsv_service_pid (name) == pid || bsv_group_alive (pid); i++)
     {
       if (limit && i >= limit * 10)
         {
@@ -2511,6 +2555,11 @@ bsv_supervise (const char *name)
       pid_t first = waitpid (pid, &st, WNOHANG);
       if (first == pid)
         {
+          if ((bsv_stop_wanted (down) ||
+               (!oneshot && bsv_will_restart (&restart_policy, st))) &&
+              bsv_group_alive (pid))
+            bsv_stop_child (pid, &st, pipe_read, log_fd, &line_start, &log_error,
+                            run_script, 1);
           if (nstate.fd >= 0) { close (nstate.fd); nstate.fd = -1; }
           if (pipe_read >= 0)
             {
@@ -2610,9 +2659,11 @@ bsv_supervise (const char *name)
             break;
           bsv_log_wait (pipe_read);
         }
-      if (!ended)
+      if (!ended || ((bsv_stop_wanted (down) ||
+                      (!oneshot && bsv_will_restart (&restart_policy, st))) &&
+                     bsv_group_alive (pid)))
         bsv_stop_child (pid, &st, pipe_read, log_fd, &line_start, &log_error,
-                        run_script);
+                        run_script, ended);
       if (nstate.fd >= 0) { close (nstate.fd); nstate.fd = -1; }
       if (pipe_read >= 0)
         {
@@ -2743,10 +2794,12 @@ bsv_wait_stopped (const char *name)
   if (bsv_service_exists (name, run_script, sizeof run_script))
     limit = bsv_stop_timeout (run_script);
   if (limit < 0) limit = BSV_STOP_TIMEOUT_DEFAULT;
+  pid_t left = bsv_super_running (name) ? 0 : bsv_service_pid (name);
   for (long i = 0; !limit || i < (limit + 10) * 20; i++)
     {
       if (access (down, F_OK) < 0 ||
-          (!bsv_super_running (name) && !bsv_service_pid (name)))
+          (!bsv_super_running (name) && !bsv_service_pid (name) &&
+           !(left && bsv_group_alive (left))))
         return 1;
       usleep (50000);
     }
@@ -2809,6 +2862,9 @@ bsv_up_locked (const char *name, int lock)
   if (pid < 0) { close (told[0]); close (told[1]); builtin_error ("fork: %s", strerror (errno)); return EXECUTION_FAILURE; }
   if (pid == 0)
     {
+      /* A group of its own: ^C at the prompt, or the end of another service
+         that has called sv up, is not meant for this one. */
+      setpgid (0, 0);
       bsv_writef (down, "%ld\n", (long) getpid ());
       int fd = open ("/dev/null", O_RDWR);
       if (fd >= 0)
