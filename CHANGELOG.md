@@ -311,6 +311,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `e2fsck` and `tune2fs` see fast commits that wait in the journal of a filesystem with `fast_commit`. They were dropped without a
   word, and with them files that had been synced; now both stop, also with `-y`, since only the kernel can replay them. After
   a transaction with a damaged end `e2fsck` looks at everything, where it said "clean".
+- `git am` stops, as Debian's does, when a file is added with `git add -N`. With `-3` it could take that file away.
 
 ## 0.1.8 — 2026-12-23
 

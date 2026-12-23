@@ -12831,7 +12831,7 @@ git_carried_say (git_context *ctx, struct git_state *state, const char *tree)
         if (entry->untracked || entry->ignored) continue;
         char letter = entry->unmerged ? 'U'
                     : entry->unstaged == 'D' || entry->staged == 'D' ? 'D'
-                    : entry->staged == 'A' ? 'A' : 'M';
+                    : entry->staged == 'A' || entry->unstaged == 'A' ? 'A' : 'M';
         if (entry->unstaged == 'D' && entry->staged == 'A') continue;
         printf ("%c\t%s\n", letter, bgit_quote_path (entry->path, quoted, sizeof quoted));
     }
