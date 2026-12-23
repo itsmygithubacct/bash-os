@@ -19722,7 +19722,7 @@ git_cmd_format_patch (git_context *ctx, WORD_LIST *args)
 
 /* ---- grep -------------------------------------------------------------- */
 
-#include "common/git-grep.h"
+#include "git-grep.h"
 
 static int
 git_cmd_grep (git_context *ctx, WORD_LIST *args)
