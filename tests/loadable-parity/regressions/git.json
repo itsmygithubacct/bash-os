@@ -2012,6 +2012,16 @@
       "expected_status": 0,
       "stdout": "007db5ca43a4b4e838182010731c1e06fee5b46f\n$ git apply --stat p\n f |  Bin\n 1 file changed, 0 insertions(+), 0 deletions(-)\n$ git apply p\n29a6edb9164bfac579e58a416972baeaa547628a\n$ git apply p\nerror: the patch applies to 'f' (29a6edb9164bfac579e58a416972baeaa547628a), which does not match the current contents.\nerror: f: patch does not apply\n= 1\n$ git apply -R p\n007db5ca43a4b4e838182010731c1e06fee5b46f\nf\np\n$ git apply q\n29a6edb9164bfac579e58a416972baeaa547628a\n$ git apply -R q\nerror: cannot reverse-apply a binary patch without the reverse hunk to 'f'\nerror: binary patch does not apply to 'f'\nerror: f: patch does not apply\n= 1\n29a6edb9164bfac579e58a416972baeaa547628a\n$ git apply q\nerror: cannot apply binary patch to 'f' without full index line\nerror: f: patch does not apply\n= 1\n$ git apply q\nerror: missing binary patch data for 'f'\nerror: binary patch does not apply to 'f'\nerror: f: patch does not apply\n= 1\n= 128\nerror: corrupt binary patch at line 7: \n= 128\nerror: unrecognized binary patch at line 3\n= 128\nerror: corrupt binary patch at line 5: zcmYdfNMdASR!CGx%gjktD9<d(P{=RING(!Gsw_z@)=?<V&rOA}6%zAO6ms*6QWf&\n= 128\nerror: corrupt binary patch at line 5: ~cmYdfNMdASR!CGx%gjktD9<d(P{=RING(!Gsw_z@)=?<V&rOA}6%zAO6ms*6QWf&k\n= 128\nerror: corrupt binary patch at line 5: zcm\"dfNMdASR!CGx%gjktD9<d(P{=RING(!Gsw_z@)=?<V&rOA}6%zAO6ms*6QWf&k\n= 128\nerror: corrupt binary patch at line 6: \n= 1\nerror: binary patch to 'f' creates incorrect result (expecting 000000000000000000000000000000000000000a, got 29a6edb9164bfac579e58a416972baeaa547628a)\nerror: f: patch does not apply\n007db5ca43a4b4e838182010731c1e06fee5b46f\nf\np\nq\n",
       "stderr": "empty"
+    },
+    {
+      "id": "git-restore-from-commit",
+      "kind": "contract",
+      "purpose": "git restore from another commit leaves the index as it is, modes and all.",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\ngit init -q -b main r; cd r; echo one > a; echo x > x; ln -s q l; git add a l x; git commit -qm 1\necho two > a; chmod +x x; rm l; echo q > l; git add a l x; git commit -qm 2; git ls-files -s > ../before\ngit restore -s HEAD~1 a l x; git status -s; git ls-files -s | cmp - ../before && echo \"index as it was\"\ncat a; ls -F l x; git restore a l x; git status -s; echo \"= $?\"\n",
+      "expected_status": 0,
+      "stdout": " M a\n T l\n M x\nindex as it was\none\nl@\nx\n= 0\n",
+      "stderr": "empty"
     }
   ]
 }

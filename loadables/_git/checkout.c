@@ -1171,9 +1171,11 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
                     (*index)[(*n)++] = entry;
                 }
             } else if (to_worktree) {
-                /* The file now matches what the index holds. */
+                /* The file now matches what the index holds, unless it came
+                   from another commit: then the index is not to know of it. */
                 for (size_t j = 0; j < *n; j++)
-                    if (!strcmp ((*index)[j].path, path))
+                    if (!strcmp ((*index)[j].path, path) &&
+                        bgit_same_content (&(*index)[j], &from[i]))
                         bgit_checkout_stat (repo, &(*index)[j]);
             }
         }
