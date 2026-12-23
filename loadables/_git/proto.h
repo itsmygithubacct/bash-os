@@ -80,6 +80,15 @@ int bgit_pkt_delim (int fd);
    two ends are one connection and a write goes straight out; over HTTP
    each request is a POST of its own, so what is written is held until
    the request is complete and DONE sends it. */
+struct bgit_proto_shallow {
+    const char *const *ends;     /* where the history here ends */
+    size_t n_ends;
+    int depth, relative;         /* so many commits; 0 for no such wish */
+    const char *since;           /* seconds since 1970, or NULL */
+    const char *const *nots;     /* refs whose commits are left out */
+    size_t n_nots;
+};
+
 typedef struct bgit_proto_io {
     bgit_pkt_reader *reader;
     int fd;                      /* where a pipe's writes go */
@@ -88,7 +97,11 @@ typedef struct bgit_proto_io {
     int (*done) (struct bgit_proto_io *io);
     int ask_unborn;              /* ls-refs: ask for a HEAD without a commit */
     char unborn[1024];           /* the branch such a HEAD names, or "" */
+    int can_shallow;             /* the far end can cut a history short */
+    const struct bgit_proto_shallow *cut; /* what a fetch is to say of that */
     int shallow;                 /* the answer to a fetch told of an end */
+    char (*ends)[41];            /* the ends it told of, then those that */
+    size_t n_ends, n_opened;     /* are none any more */
 } bgit_proto_io;
 
 /* Point IO at a descriptor, where a write is a write and nothing has to

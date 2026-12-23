@@ -3,6 +3,37 @@
 All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
 
+## Unreleased
+
+- `git clone`, `git fetch` and `git pull` take `--depth`, `--shallow-since` and `--shallow-exclude`, and a fetch also
+  `--deepen`, `--unshallow` and `--update-shallow`. `git upload-pack` answers other Gits that ask for them. A shallow
+  repository can be cloned; the copy ends where it does.
+- `git clone` takes `--single-branch`, `--no-single-branch`, `--no-tags`, and the name of a tag after `-b`.
+- `git fetch` from a remote without a `fetch` line writes `FETCH_HEAD` alone, brings a new annotated tag of a commit that is
+  here already, and empties `FETCH_HEAD` before it begins. A bare number is taken for seconds since 1970 where a date is read.
+- `git` takes in packs faster: each object is read once, a large pack is kept as a pack also when it leans on objects that are here
+- `git rev-list --objects` takes a twentieth of the time in a large repository and writes its lines in git's order: the commits, then the objects. `git rev-list` takes paths, `A...B`, `--reverse` and any number of revisions; `git log A..B -- PATH` leaves out a merge that has the path as `A` has it, and a shallow history ends where it ends.
+- `git diff`, `git show`, `git log -p` and `git log --stat` take half the time or less for large files, and the text after the second `@@` no longer ends inside a character.
+- `git grep` is five to ten times faster. It finds empty lines, matches far into a very long line, writes lines with NUL bytes whole, and says so when a file of the repository cannot be read instead of passing it over.
+- `git status` looks at each file once instead of three times. `git status`, `git ls-files -o` and `git clean` pass over pipes, sockets and devices, as git does; `git clean -f` deleted them.
+  already, and many small objects go to the disk together (`git add` of 1500 files 0.3 s, before 1.3 s). Objects, packs and the index
+  follow the umask.
+- After a merge refused for what is staged, a new file that is staged but gone from the folder is there again, as with Git.
+- `git` is many times faster in a repository with thousands of commits: `git log` with a path, `--follow` and `-S`, `git blame`, reading objects from packs, `git push` (it sent most of the repository again; now only what is missing) and `git clone` of a folder.
+- `git clone FOLDER` takes the packs and objects of the folder by hard link, or as copies where that is not possible, after checking them. `--no-local` asks for the usual way.
+- `git clone`, `fetch`, `push` and `ls-remote` take `file://` addresses.
+- `git gc`, `repack` and `fsck` take seconds in a large repository, not minutes.
+- `git status` and `git diff` write into the index which files they found unchanged, so that the next command need not read them again. They leave the index alone while another command holds its lock, and with `GIT_OPTIONAL_LOCKS=0`.
+- `git fsck` checks packs as Debian's does: their checksums, those of their objects, and that each object is what its name says. A damaged object in a pack could go unnoticed, and so could a damaged loose copy of a packed one.
+- `git push` and `git bundle create` fail when an object they should send is missing. Before, `git bundle create` could write a bundle without it.
+- `git clone` of a repository whose HEAD is on no branch works, and the clone's HEAD is at the same commit.
+- `git gc`, `repack`, `push` and `bundle create` compare an object read from a pack with its name before they pack it anew, so that a damaged pack cannot give wrong objects to a new one.
+- `git` finds objects that another `git gc` or `repack` moves into a new pack in the meantime.
+- `git fetch` from this git brings all tags when a tag is of another tag.
+- `git clone -b BRANCH` leaves `origin/HEAD` on the branch the source stands on, and a clone of an empty repository says so.
+- `git log PATH` leaves out merges and side branches that brought nothing to the path, as Debian's does. `git log -S` passes over a file that only moved.
+- `git blame -L` takes `N,+COUNT`, `N,-COUNT`, `,N`, `/PATTERN/` and may be given several times.
+
 ## 0.1.8 — 2026-12-23
 
 **Upgrade if you use `git` or `fsck` of an earlier version.** In 0.1.0 to 0.1.7:
@@ -86,14 +117,6 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git` writes a pack and its index whole to the disk before it names them, and a command that fails leaves alone what another has
   just stored under the same name. `git gc` keeps an old pack that was received anew while it ran, and clears old temporary files
   of packs and objects.
-- `git` takes in packs faster: each object is read once, a large pack is kept as a pack also when it leans on objects that are here
-- `git rev-list --objects` takes a twentieth of the time in a large repository and writes its lines in git's order: the commits, then the objects. `git rev-list` takes paths, `A...B`, `--reverse` and any number of revisions; `git log A..B -- PATH` leaves out a merge that has the path as `A` has it, and a shallow history ends where it ends.
-- `git diff`, `git show`, `git log -p` and `git log --stat` take half the time or less for large files, and the text after the second `@@` no longer ends inside a character.
-- `git grep` is five to ten times faster. It finds empty lines, matches far into a very long line, writes lines with NUL bytes whole, and says so when a file of the repository cannot be read instead of passing it over.
-- `git status` looks at each file once instead of three times. `git status`, `git ls-files -o` and `git clean` pass over pipes, sockets and devices, as git does; `git clean -f` deleted them.
-  already, and many small objects go to the disk together (`git add` of 1500 files 0.3 s, before 1.3 s). Objects, packs and the index
-  follow the umask.
-- After a merge refused for what is staged, a new file that is staged but gone from the folder is there again, as with Git.
 - `git gc`, `git prune` and `git repack -a -d` keep what linked worktrees need: their HEAD, index, reflogs, own refs and a rebase or
   bisect under way, also of worktrees that are locked or gone from their place. ORIG_HEAD, FETCH_HEAD and MERGE_HEAD count as well.
   When a ref, an index or an object in use cannot be read, they stop and delete nothing.
@@ -346,20 +369,6 @@ All notable changes to bash-os are recorded here. Versions follow
 - `grep` with a long list of patterns (`grep -Fvf LIST LOG`) looks for all of them in one pass over the text; 20,000 patterns on 200,000 lines take 0.1 seconds, not 19. `grep -F -o -w` finds a word straight behind the last one, as in Debian.
 - `arp -Ds HOST INTERFACE` names the interface to the kernel only with `pub`, and keeps the type of its hardware address, as in Debian; a line of blanks in a file for `arp -f` is an error, and `--symbolic` is the long name of `-N`.
 - `route` names a wrong netmask as it was given (`bogus netmask 16`) and knows `--symbolic`.
-- `git` is many times faster in a repository with thousands of commits: `git log` with a path, `--follow` and `-S`, `git blame`, reading objects from packs, `git push` (it sent most of the repository again; now only what is missing) and `git clone` of a folder.
-- `git clone FOLDER` takes the packs and objects of the folder by hard link, or as copies where that is not possible, after checking them. `--no-local` asks for the usual way.
-- `git clone`, `fetch`, `push` and `ls-remote` take `file://` addresses.
-- `git gc`, `repack` and `fsck` take seconds in a large repository, not minutes.
-- `git status` and `git diff` write into the index which files they found unchanged, so that the next command need not read them again. They leave the index alone while another command holds its lock, and with `GIT_OPTIONAL_LOCKS=0`.
-- `git fsck` checks packs as Debian's does: their checksums, those of their objects, and that each object is what its name says. A damaged object in a pack could go unnoticed, and so could a damaged loose copy of a packed one.
-- `git push` and `git bundle create` fail when an object they should send is missing. Before, `git bundle create` could write a bundle without it.
-- `git clone` of a repository whose HEAD is on no branch works, and the clone's HEAD is at the same commit.
-- `git gc`, `repack`, `push` and `bundle create` compare an object read from a pack with its name before they pack it anew, so that a damaged pack cannot give wrong objects to a new one.
-- `git` finds objects that another `git gc` or `repack` moves into a new pack in the meantime.
-- `git fetch` from this git brings all tags when a tag is of another tag.
-- `git clone -b BRANCH` leaves `origin/HEAD` on the branch the source stands on, and a clone of an empty repository says so.
-- `git log PATH` leaves out merges and side branches that brought nothing to the path, as Debian's does. `git log -S` passes over a file that only moved.
-- `git blame -L` takes `N,+COUNT`, `N,-COUNT`, `,N`, `/PATTERN/` and may be given several times.
 - `xxd -r` counts its addresses from where the output stands, so it no longer writes over what is already in the file.
 - `vi` and `ex` follow 'backup', 'backupext' and 'backupskip', and keep the set-user-ID and set-group-ID bits of a file they write.
 - `pax` reports an archive or member that it cannot write, with the reason.

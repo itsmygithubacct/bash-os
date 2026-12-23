@@ -174,12 +174,17 @@ git remote       [-v] | show [-n] <name> | prune [-n] <name>
                  <url> | get-url [--push] [--all] <name>
 git clone        [-q] [-l|--local] [--no-local] [--bare]
                  [-n|--no-checkout] [-b|--branch <name>] [-o|--origin <name>]
+                 [--[no-]single-branch] [--no-tags] [--depth <n>]
+                 [--shallow-since=<date>] [--shallow-exclude=<ref>]
                  <path> | <file or http url> [<directory>]
 git fetch        [-q] [-p|--prune] [-t|--tags | -n|--no-tags] [-f|--force]
                  [-a|--append] [-u|--update-head-ok]
-                 [--upload-pack=<command>]
+                 [--depth <n>] [--deepen <n>] [--unshallow]
+                 [--shallow-since=<date>] [--shallow-exclude=<ref>]
+                 [--update-shallow] [--upload-pack=<command>]
                  [<remote> | <path> [<refspec>... | tag <tag>]]
 git pull         [-q] [--ff-only] [--no-ff] [--rebase]
+                 [--depth <n> and the others of git fetch]
                  [<remote> | <path> [<refspec>...]]
 git push         [-q] [-v] [-n|--dry-run] [-f|--force] [-d|--delete]
                  [--tags] [--all] [-u|--set-upstream] [--no-verify]
@@ -1490,10 +1495,26 @@ With nothing else on the machine the whole of it is this build: the
 builtin hosting it, and a far end at the other end. The test does
 exactly that, over the loopback address.
 
-A shallow repository — one git made with `--depth` — cannot be cloned
-from here, over any way there, nor a bundle whose history is cut short:
-`git clone` and `git fetch` end with 128, move no ref, and a clone leaves
-nothing behind. A fetch works where the older history is here already.
+A clone or fetch need not bring the whole history. `--depth <n>` brings so
+many commits down from each branch, `--shallow-since=<date>` those not older
+than the date, and `--shallow-exclude=<ref>` those the ref does not reach. The
+commits such a history ends with are listed in `.git/shallow`, and every
+command takes them for the first ones. Later on, `git fetch --deepen <n>`
+goes further down from there, `--depth <n>` counts anew from the branches,
+and `--unshallow` brings what is missing. All of this works both ways: this
+build asks for it, and answers another git that does.
+
+With any of these a clone takes one branch, that of the far end's HEAD or
+the one `-b` names, and the tags that point into what it brings;
+`--no-single-branch` takes them all. `-b` also takes the name of a tag, which
+leaves HEAD detached there. A clone from a path brings everything and says
+so; `file://` before the path makes it ask for less.
+
+A shallow repository can be cloned: the copy ends where it does. A fetch from
+one leaves out, with a warning, what would cut the history short here;
+`--update-shallow` accepts it. A bundle whose history is cut short cannot be
+cloned or fetched from, a push into a shallow repository is refused when the
+receiving end misses something, and `git submodule` has no `--depth`.
 
 A commit or a tag can be signed with an ssh key, which is what
 `gpg.format = ssh` asks for: `user.signingKey` names the private key,

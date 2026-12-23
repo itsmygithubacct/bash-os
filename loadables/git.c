@@ -3641,6 +3641,10 @@ git_approxidate (const char *text)
     long long now = (long long) time (NULL);
     while (*text == ' ') text++;
     if (*text == '@') return strtoll (text + 1, NULL, 10);
+    /* A number too long for a date is the second itself. */
+    size_t digits = strspn (text, "0123456789");
+    if (digits > 8 && digits < 17 && (!text[digits] || strchr (" .", text[digits])))
+        return strtoll (text, NULL, 10);
     if (!strcmp (text, "now")) return now;
     if (!strcmp (text, "yesterday")) return now - 86400;
     int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
@@ -23024,8 +23028,8 @@ git_local_only (const char *url)
     return !strstr (url, "://") && !git_url_is_ssh (url);
 }
 
-/* Somewhere this build can reach: a path, an address over HTTP, or a host
-   to run the far end on over ssh. git's own port is not done. */
+/* Somewhere this build can reach: a path, also as file://, an address over
+   HTTP, or a host to run the far end on over ssh. git's own port is not done. */
 static int
 git_url_is_file (const char *url)
 {
@@ -23512,7 +23516,7 @@ git_v2_advertise (int unborn)
     if (bgit_pkt_writef (1, "version 2\n") < 0 ||
         bgit_pkt_writef (1, "agent=%s\n", GIT_AGENT_STRING) < 0 ||
         bgit_pkt_writef (1, unborn ? "ls-refs=unborn\n" : "ls-refs\n") < 0 ||
-        bgit_pkt_writef (1, "fetch\n") < 0 ||
+        bgit_pkt_writef (1, "fetch=shallow\n") < 0 ||
         bgit_pkt_writef (1, "object-format=sha1\n") < 0 ||
         bgit_pkt_flush (1) < 0)
         return -1;
@@ -23624,6 +23628,12 @@ git_v2_ls_refs (bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg, char **p
     return bgit_pkt_flush (1);
 }
 
+/* Where a short name for a ref is looked for, and in which order. */
+static const char *const git_ref_places[] = {
+    "%s", "refs/%s", "refs/tags/%s", "refs/heads/%s", "refs/remotes/%s", "refs/remotes/%s/HEAD"
+};
+enum { GIT_REF_PLACES = sizeof git_ref_places / sizeof *git_ref_places };
+
 /* What one request asked for. A v2 request names a command, then its
    arguments, and every command reads the ones it knows. */
 struct git_v2_request {
@@ -23634,13 +23644,34 @@ struct git_v2_request {
     size_t n_wants, n_haves;
     int done;
     int include_tag;             /* send the tags of what is being sent */
+    char **ends;                 /* where the history of the client ends */
+    size_t n_ends;
+    char **nots;                 /* refs whose commits are not to be sent */
+    size_t n_nots;
+    struct bgit_deepen deepen;   /* how far down it wants to go */
 };
+
+/* Keep one more word of a request. */
+static int
+git_v2_keep_word (char ***list, size_t *n, const char *word)
+{
+    char **grown = realloc (*list, (*n + 1) * sizeof *grown);
+    if (!grown) return -1;
+    *list = grown;
+    if (!(grown[*n] = strdup (word))) return -1;
+    (*n)++;
+    return 0;
+}
 
 static void
 git_v2_request_release (struct git_v2_request *request)
 {
     for (size_t i = 0; i < request->n_prefixes; i++) free (request->prefixes[i]);
     free (request->prefixes);
+    for (size_t i = 0; i < request->n_ends; i++) free (request->ends[i]);
+    free (request->ends);
+    for (size_t i = 0; i < request->n_nots; i++) free (request->nots[i]);
+    free (request->nots);
     free (request->ids);
     memset (request, 0, sizeof *request);
 }
@@ -23659,10 +23690,80 @@ git_v2_keep_id (struct git_v2_request *request, const char *id)
     return 0;
 }
 
+/* Tell the client, and whoever reads the messages here, why nothing comes. */
+static int
+git_v2_refuse (const char *why, const char *what)
+{
+    fflush (stdout);
+    fprintf (stderr, "fatal: git upload-pack: %s%s\n", why, what);
+    bgit_pkt_writef (1, "ERR upload-pack: %s%s\n", why, what);
+    return -1;
+}
+
+/* What a request to cut a history short comes down to here. The refs it names
+   have to be ones it could see. */
+static int
+git_v2_shallow (bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
+                struct git_v2_request *request, const char *const *wants,
+                struct bgit_shallow *plan)
+{
+    struct bgit_deepen *how = &request->deepen;
+    int selecting = how->by_date || request->n_nots;
+    if (how->depth && selecting)
+        return git_v2_refuse ("deepen and deepen-since (or deepen-not) cannot be used together", "");
+    char (*ids)[41] = calloc (request->n_nots + 1, sizeof *ids);
+    const char **nots = calloc (request->n_nots + 1, sizeof *nots);
+    int rc = ids && nots ? 0 : -1;
+    for (size_t i = 0; !rc && i < request->n_nots; i++) {
+        int hits = 0;
+        for (int k = 0; k < GIT_REF_PLACES; k++) {
+            char full[4300], id[41];
+            if (snprintf (full, sizeof full, git_ref_places[k], request->nots[i]) >= (int) sizeof full ||
+                (strcmp (full, "HEAD") && (strncmp (full, "refs/", 5) || !bgit_ref_name_ok (full))) ||
+                git_ref_hidden (cfg, "uploadpack.hiderefs", full) ||
+                bgit_ref_read (repo, full, id) != 0)
+                continue;
+            if (!hits++) memcpy (ids[i], id, 41);
+        }
+        nots[i] = ids[i];
+        if (hits != 1) rc = git_v2_refuse ("ambiguous deepen-not: ", request->nots[i]);
+    }
+    how->nots = nots;
+    how->n_nots = request->n_nots;
+    bgit_ref *refs = NULL;
+    size_t n_refs = 0;
+    const char **tips = NULL;
+    char head[41];
+    if (!rc && how->relative) {
+        if (bgit_refs_list (repo, "refs/", &refs, &n_refs) < 0 ||
+            !(tips = calloc (n_refs + 1, sizeof *tips)))
+            rc = -1;
+        for (size_t i = 0; !rc && i < n_refs; i++)
+            if (!git_ref_hidden (cfg, "uploadpack.hiderefs", refs[i].name))
+                tips[how->n_tips++] = refs[i].sha;
+        if (!rc && !git_ref_hidden (cfg, "uploadpack.hiderefs", "HEAD") &&
+            bgit_ref_resolve (repo, "HEAD", head, NULL) == 0)
+            tips[how->n_tips++] = head;
+        how->tips = tips;
+    }
+    if (!rc)
+        rc = bgit_shallow_plan (odb, wants, request->n_wants, (const char *const *) request->ends,
+                                request->n_ends, how->depth || selecting ? how : NULL, plan);
+    if (rc > 0) rc = git_v2_refuse ("no commits selected for shallow requests", "");
+    how->nots = how->tips = NULL;
+    how->n_tips = 0;
+    bgit_refs_free (refs, n_refs);
+    free (tips);
+    free (ids);
+    free (nots);
+    return rc;
+}
+
 /* Answer one fetch: the objects the client asked for, less everything it
    says it already has, in a pack sent down the first side-band channel. */
 static int
-git_v2_fetch (bgit_repo *repo, bgit_odb *odb, struct git_v2_request *request)
+git_v2_fetch (bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
+              struct git_v2_request *request)
 {
     char (*ids)[41] = request->ids;
     const char **wants = calloc (request->n_wants ? request->n_wants : 1,
@@ -23678,11 +23779,18 @@ git_v2_fetch (bgit_repo *repo, bgit_odb *odb, struct git_v2_request *request)
     for (size_t i = 0; i < request->n_haves; i++)
         haves[i] = ids[request->n_wants + i];
 
+    /* Where either history ends, or is to end: both the answer and the pack
+       go by that. */
+    struct bgit_shallow plan;
+    memset (&plan, 0, sizeof plan);
+    int cuts = request->n_ends || request->deepen.depth || request->deepen.by_date ||
+               request->n_nots || bgit_odb_ends (odb)->n;
+    int status = cuts && git_v2_shallow (repo, odb, cfg, request, wants, &plan) < 0 ? -1 : 0;
+
     /* Still negotiating: say which of its haves are here, and that this
        end is ready to send. With nothing in common there is nothing to
        be ready about, and the client asks again with more. */
-    int status = 0;
-    if (!request->done) {
+    if (!status && !request->done) {
         size_t common = 0;
         if (bgit_pkt_writef (1, "acknowledgments\n") < 0) status = -1;
         for (size_t i = 0; !status && i < request->n_haves; i++)
@@ -23695,6 +23803,7 @@ git_v2_fetch (bgit_repo *repo, bgit_odb *odb, struct git_v2_request *request)
                 status = -1;
             free (wants);
             free (haves);
+            bgit_shallow_release (&plan);
             return status;
         }
         if (!status && (bgit_pkt_writef (1, "ready\n") < 0 ||
@@ -23702,13 +23811,24 @@ git_v2_fetch (bgit_repo *repo, bgit_odb *odb, struct git_v2_request *request)
             status = -1;
     }
 
+    if (!status && cuts && bgit_pkt_writef (1, "shallow-info\n") < 0) status = -1;
+    for (size_t i = 0; !status && i < plan.ends.n + plan.opened.n; i++) {
+        char id[41];
+        int ends = i < plan.ends.n;
+        bgit_sha_to_hex (ends ? plan.ends.ids[i] : plan.opened.ids[i - plan.ends.n], id);
+        if (bgit_pkt_writef (1, "%s %s\n", ends ? "shallow" : "unshallow", id) < 0) status = -1;
+    }
+    if (!status && cuts && bgit_pkt_delim (1) < 0) status = -1;
+
     char (*send)[41] = NULL, missing[41] = "";
     uint32_t *names = NULL;
     size_t n_send = 0;
-    if (!status && bgit_reachable_objects (odb, wants, request->n_wants, haves,
-                                           request->n_haves, &send, &names,
-                                           &n_send, missing) < 0)
+    struct bgit_cut cut = { &plan.held, &plan.fresh, &plan.opened };
+    if (!status && bgit_reachable_cut (odb, wants, request->n_wants, haves,
+                                       request->n_haves, &cut, &send, &names,
+                                       &n_send, missing) < 0)
         status = -1;
+    bgit_shallow_release (&plan);
     if (!status && *missing) {
         fprintf (stderr, "fatal: git upload-pack: object %s is missing here; nothing is sent\n", missing);
         bgit_pkt_writef (1, "ERR upload-pack: object %s is missing on the remote side\n", missing);
@@ -23859,6 +23979,31 @@ git_cmd_upload_pack (git_context *ctx, WORD_LIST *args)
                 else if (!strcmp (line, "unborn"))
                     request.unborn = !unborn || strcmp (unborn, "ignore");
                 else if (!strcmp (line, "done")) request.done = 1;
+                else if (!strncmp (line, "shallow ", 8)) {
+                    unsigned char id[20];
+                    if (strlen (line + 8) != 40 || bgit_hex_to_sha (line + 8, id) < 0) {
+                        git_v2_refuse ("invalid shallow line: ", line);
+                        bad = 1;
+                    } else if (git_v2_keep_word (&request.ends, &request.n_ends, line + 8) < 0) bad = 1;
+                }
+                else if (!strncmp (line, "deepen ", 7) || !strncmp (line, "deepen-since ", 13)) {
+                    int since = line[6] == '-';
+                    char *rest = NULL;
+                    const char *number = line + (since ? 13 : 7);
+                    errno = 0;
+                    long long value = strtoll (number, &rest, 10);
+                    if (*number < '0' || *number > '9' || *rest || errno || value < !since) {
+                        git_v2_refuse (since ? "invalid deepen-since: " : "invalid deepen: ", line);
+                        bad = 1;
+                    } else if (since) {
+                        request.deepen.by_date = 1;
+                        request.deepen.since = value;
+                    } else request.deepen.depth = value < BGIT_DEPTH_ALL ? (int) value : BGIT_DEPTH_ALL;
+                }
+                else if (!strcmp (line, "deepen-relative")) request.deepen.relative = 1;
+                else if (!strncmp (line, "deepen-not ", 11)) {
+                    if (git_v2_keep_word (&request.nots, &request.n_nots, line + 11) < 0) bad = 1;
+                }
                 else if (!strncmp (line, "ref-prefix ", 11)) {
                     char **grown = realloc (request.prefixes,
                                             (request.n_prefixes + 1) * sizeof *grown);
@@ -23870,7 +24015,14 @@ git_cmd_upload_pack (git_context *ctx, WORD_LIST *args)
                 }
                 else if (!strncmp (line, "want ", 5) && strlen (line + 5) >= 40) {
                     if (git_v2_keep_id (&request, line + 5) < 0) bad = 1;
-                    else request.n_wants++;
+                    else {
+                        /* The wants stand in front, also when one comes late. */
+                        char id[41], (*ids)[41] = request.ids;
+                        size_t last = request.n_wants + request.n_haves;
+                        memcpy (id, ids[last], 41);
+                        memmove (ids[last], ids[request.n_wants], 41);
+                        memcpy (ids[request.n_wants++], id, 41);
+                    }
                 }
                 else if (!strncmp (line, "have ", 5) && strlen (line + 5) >= 40) {
                     if (git_v2_keep_id (&request, line + 5) < 0) bad = 1;
@@ -23886,7 +24038,7 @@ git_cmd_upload_pack (git_context *ctx, WORD_LIST *args)
                                       request.n_prefixes, request.symrefs,
                                       request.peel, request.unborn) < 0;
             else if (!bad && !strcmp (command, "fetch"))
-                bad = git_v2_fetch (&repo, &odb, &request) < 0;
+                bad = git_v2_fetch (&repo, &odb, &cfg, &request) < 0;
             else if (!bad)
                 status = git_fatal ("this build's git upload-pack does not "
                                     "have the '%s' command", command);
@@ -24504,7 +24656,8 @@ git_conn_open (git_conn *conn, git_context *ctx, const char *url,
         url = folder;
     }
     snprintf (command, sizeof command, "builtin git %s", service + 4);
-    conn->child = git_start_far_end (program, command, url, &conn->to_far,
+    conn->child = git_start_far_end (program, command,
+                                     url, &conn->to_far,
                                      &conn->from_far);
     if (conn->child < 0) {
         git_fatal ("cannot start the far end: %s", strerror (errno));
@@ -24521,6 +24674,8 @@ static int
 git_conn_close (git_conn *conn)
 {
     int rc = 0;
+    free (conn->io.ends);
+    conn->io.ends = NULL;
     if (conn->over_http) {
         free (conn->request);
         free (conn->response);
@@ -24555,6 +24710,8 @@ git_far_end_open (git_conn *conn, git_context *ctx, const char *url,
     }
     const char *listing = bgit_proto_cap (&caps, "ls-refs");
     conn->io.ask_unborn = want_fetch && listing && strstr (listing, "unborn");
+    const char *fetching = bgit_proto_cap (&caps, "fetch");
+    conn->io.can_shallow = fetching && strstr (fetching, "shallow");
     int can = listing != NULL && (!want_fetch || bgit_proto_cap (&caps, "fetch") != NULL);
     bgit_proto_caps_release (&caps);
     if (!can) {
@@ -24732,25 +24889,170 @@ git_store_fetched (git_context *ctx, unsigned char *pack, size_t len, int clone)
                       : "fetch-pack: invalid index-pack output");
 }
 
-/* No ref may point at a history with holes in it: refuse what came when ROOTS
-   reach something that is not here, which HELD does not account for. A far end
-   that is shallow is no reason by itself, since what it lacks may be here. */
-static int
-git_fetched_all (git_context *ctx, const char *const *roots, size_t n_roots,
-                 const char *const *held, size_t n_held)
-{
-    char missing[41] = "";
-    return !n_roots || bgit_connected (&ctx->odb, roots, n_roots, held, n_held, missing) > 0;
-}
+/* What a command line says of how much history is wanted. */
+struct git_depth {
+    int depth, relative, unshallow, update;
+    char since[32];
+    const char *nots[32];
+    size_t n_nots;
+    const char *said[3];         /* the options that came first of each kind */
+};
 
 static int
-git_fetched_whole (git_context *ctx, const char *const *roots, size_t n_roots,
-                   const char *const *held, size_t n_held, int shallow)
+git_depth_wish (const struct git_depth *how)
 {
-    if (git_fetched_all (ctx, roots, n_roots, held, n_held)) return 0;
+    return how->depth || *how->since || how->n_nots;
+}
+
+/* Take the option at *AT when it is one of these, FETCHING when those of a
+   fetch are too. Returns 1, 0 when it is another one, or -1 with a message. */
+static int
+git_depth_option (WORD_LIST **at, struct git_depth *how, int fetching)
+{
+    static const char *const names[] = { "--depth", "--shallow-since", "--shallow-exclude", "--deepen" };
+    const char *w = (*at)->word->word, *value = NULL;
+    int which = 0;
+    if (fetching && !strcmp (w, "--unshallow")) return how->unshallow = 1;
+    if (fetching && !strcmp (w, "--update-shallow")) return how->update = 1;
+    for (; which < 3 + fetching; which++) {
+        size_t len = strlen (names[which]);
+        if (strncmp (w, names[which], len) || (w[len] && w[len] != '=')) continue;
+        if (w[len]) value = w + len + 1;
+        else if ((*at)->next) {
+            *at = (*at)->next;
+            value = (*at)->word->word;
+        } else return git_fatal ("option `%s' requires a value", w + 2), -1;
+        break;
+    }
+    if (!value) return 0;
+    if (which == 1) {
+        snprintf (how->since, sizeof how->since, "%lld", (long long) git_approxidate (value));
+        how->said[1] = names[1];
+    } else if (which == 2) {
+        if (how->n_nots == sizeof how->nots / sizeof *how->nots)
+            return git_fatal ("this build's git takes fewer --shallow-exclude than that"), -1;
+        how->nots[how->n_nots++] = value;
+        how->said[2] = names[2];
+    } else {
+        char *rest = NULL;
+        errno = 0;
+        long long number = strtoll (value, &rest, 10);
+        int good = *value && !*rest && !errno && number <= BGIT_DEPTH_ALL;
+        if (which == 3 && good && number < 0)
+            return git_fatal ("negative depth in --deepen is not supported"), -1;
+        if (!good || (which == 0 && number <= 0))
+            return git_fatal (which ? "%s is not a number of commits" : "depth %s is not a positive number",
+                              value), -1;
+        if (which == 3 && !number) return 1;
+        if (how->depth && how->relative != (which == 3))
+            return git_fatal ("options '--deepen' and '--depth' cannot be used together"), -1;
+        how->depth = (int) number;
+        how->relative = which == 3;
+        how->said[0] = names[which];
+    }
+    return 1;
+}
+
+/* Say to the far end how much is wanted, and where the history here ends. ENDS
+   has room for those. */
+static int
+git_depth_ask (git_conn *conn, const struct git_depth *how, struct bgit_proto_shallow *cut,
+               bgit_odb *odb, char ***ends)
+{
+    const bgit_idset *mine = bgit_odb_ends (odb);
+    memset (cut, 0, sizeof *cut);
+    *ends = NULL;
+    if (!conn->io.can_shallow)
+        return git_depth_wish (how) ? git_fatal ("Server does not support shallow requests") : 0;
+    if (mine->n && !(*ends = calloc (mine->n + 1, sizeof **ends))) return git_fatal ("out of memory");
+    size_t n = 0;
+    for (size_t i = 0; i < mine->n; i++) {
+        char id[41];
+        bgit_sha_to_hex (mine->ids[i], id);
+        if (bgit_odb_has (odb, id) && ((*ends)[n] = strdup (id))) n++;
+    }
+    cut->ends = (const char *const *) *ends;
+    cut->n_ends = n;
+    cut->depth = how->depth;
+    cut->relative = how->depth && how->relative;
+    cut->since = *how->since ? how->since : NULL;
+    cut->nots = how->nots;
+    cut->n_nots = how->n_nots;
+    conn->io.cut = cut;
+    return 0;
+}
+
+/* No ref may point at a history with holes in it: whether all that ROOTS reach
+   is here, up to the ends there are, and with CUT what lies behind an old one.
+   HELD is taken to be whole. */
+static int
+git_fetched_all (git_context *ctx, const char *const *roots, size_t n_roots,
+                 const char *const *held, size_t n_held, const struct bgit_cut *cut)
+{
+    char missing[41] = "";
+    return (!n_roots && !(cut && cut->opened && cut->opened->n)) ||
+           bgit_connected (&ctx->odb, roots, n_roots, held, n_held, cut, missing) > 0;
+}
+
+/* Refuse what came when it is not. A far end that is shallow is no reason by
+   itself, since what it lacks may be here. */
+static int
+git_fetched_whole (git_context *ctx, const char *const *roots, size_t n_roots,
+                   const char *const *held, size_t n_held, const struct bgit_cut *cut, int shallow)
+{
+    if (git_fetched_all (ctx, roots, n_roots, held, n_held, cut)) return 0;
     return git_fatal (shallow ? "the remote is a shallow repository, and what lies behind the end "
                                 "of its history is missing here"
                       : "remote did not send all necessary objects; it may be a shallow repository");
+}
+
+/* The ends the far end told of, those that are none any more with OPENED. */
+static int
+git_told_ends (const bgit_proto_io *io, int opened, bgit_idset *out)
+{
+    unsigned char id[20];
+    size_t from = opened ? io->n_ends : 0, n = opened ? io->n_opened : io->n_ends;
+    memset (out, 0, sizeof *out);
+    for (size_t i = from; i < from + n; i++)
+        if (bgit_hex_to_sha (io->ends[i], id) < 0 || bgit_idset_add (out, id, NULL) < 0) return -1;
+    return 0;
+}
+
+/* The ends after a fetch that asked for some: those there were and those told
+   of, less those that are none any more, and less what is not here at all. */
+static int
+git_ends_joined (git_context *ctx, const bgit_idset *before, const bgit_idset *told,
+                 const bgit_idset *opened)
+{
+    bgit_idset next = { 0 };
+    int rc = 0;
+    for (size_t i = 0; !rc && i < before->n + told->n; i++) {
+        const unsigned char *id = i < before->n ? before->ids[i] : told->ids[i - before->n];
+        char hex[41];
+        bgit_sha_to_hex (id, hex);
+        if ((!opened || bgit_idset_find (opened, id) < 0) && bgit_odb_has (&ctx->odb, hex))
+            rc = bgit_idset_add (&next, id, NULL) < 0 ? -1 : 0;
+    }
+    if (!rc) rc = bgit_odb_ends_set (&ctx->odb, &next);
+    bgit_idset_release (&next);
+    return rc;
+}
+
+/* Of the ends a shallow far end told of, those that are ends here too: what
+   lies behind the others is here. */
+static int
+git_ends_needed (git_context *ctx, const bgit_idset *told, const char *const *held,
+                 size_t n_held, bgit_idset *out)
+{
+    memset (out, 0, sizeof *out);
+    for (size_t i = 0; i < told->n; i++) {
+        char id[41];
+        const char *root = id;
+        bgit_sha_to_hex (told->ids[i], id);
+        if (!git_fetched_all (ctx, &root, 1, held, n_held, NULL) && bgit_idset_add (out, told->ids[i], NULL) < 0)
+            return -1;
+    }
+    return 0;
 }
 
 /* The pack of a bundle. */
@@ -25087,11 +25389,11 @@ git_receive_complete (bgit_repo *repo, bgit_odb *odb, struct git_push_command *c
     for (size_t i = 0; !rc && i < n; i++)
         if (strcmp (commands[i].new_id, GIT_NULL_ID)) roots[n_roots++] = commands[i].new_id;
     /* All at once, and one by one only when something is missing. */
-    int whole = rc ? rc : !n_roots ? 1 : bgit_connected (odb, roots, n_roots, held, n_refs, missing);
+    int whole = rc ? rc : !n_roots ? 1 : bgit_connected (odb, roots, n_roots, held, n_refs, NULL, missing);
     for (size_t i = 0; !whole && i < n; i++) {
         roots[0] = commands[i].new_id;
         if (strcmp (commands[i].new_id, GIT_NULL_ID) &&
-            bgit_connected (odb, roots, 1, held, n_refs, missing) <= 0)
+            bgit_connected (odb, roots, 1, held, n_refs, NULL, missing) <= 0)
             commands[i].refused = "missing necessary objects";
     }
     free (held);
@@ -25707,12 +26009,6 @@ git_refspec_target (const struct git_refspec *spec, const char *rest, char *out,
 }
 
 /* Read one refspec as it was written. */
-/* Where a short name for a ref is looked for, and in which order. */
-static const char *const git_ref_places[] = {
-    "%s", "refs/%s", "refs/tags/%s", "refs/heads/%s", "refs/remotes/%s", "refs/remotes/%s/HEAD"
-};
-enum { GIT_REF_PLACES = sizeof git_ref_places / sizeof *git_ref_places };
-
 /* The ref of the far end that NAME is short for, or NULL. ALL is how many
    there would be. */
 static const bgit_proto_ref *
@@ -25810,12 +26106,100 @@ git_fetch_add (git_context *ctx, struct git_fetch_want **wants, size_t *n, size_
     return 0;
 }
 
+/* Whether what ID reaches is here: objects may have been left by a fetch that
+   was refused. */
+static int
+git_fetch_held (git_context *ctx, const char *id, char (*have_ids)[41], size_t n_haves)
+{
+    for (size_t i = 0; i < n_haves; i++)
+        if (!strcmp (have_ids[i], id)) return 1;
+    const char **held = calloc (n_haves + 1, sizeof *held);
+    for (size_t i = 0; held && i < n_haves; i++) held[i] = have_ids[i];
+    int whole = held && git_fetched_all (ctx, &id, 1, held, n_haves, NULL);
+    free (held);
+    return whole;
+}
+
+/* What came has to be whole up to where a history ends, and where it ends now
+   is written down before any ref follows. The first N_SET of the wants were
+   asked for, the others are tags that came along. One is left out when it
+   would need an end of the far end's that nobody asked for here, and a tag
+   also when it leads to a hole, on objects that a refused fetch left. */
+static int
+git_fetch_ends (git_context *ctx, const bgit_proto_io *io, const struct git_depth *how,
+                char (*have_ids)[41], size_t n_haves, struct git_fetch_want *wants,
+                size_t *n_wants, size_t n_set)
+{
+    bgit_idset before = { 0 }, told = { 0 }, opened = { 0 }, needed = { 0 };
+    const bgit_idset *mine = bgit_odb_ends (&ctx->odb);
+    const char **roots = calloc (*n_wants + 1, sizeof *roots);
+    const char **held = calloc (n_haves + 1, sizeof *held);
+    char *is_new = calloc (*n_wants + 1, 1);
+    int rc = roots && held && is_new && !git_told_ends (io, 0, &told) && !git_told_ends (io, 1, &opened)
+        ? 0 : -1;
+    int wish = git_depth_wish (how), changed = 0, status = 0;
+    size_t n_new = 0, n_new_set = 0, kept = 0;
+    for (size_t i = 0; !rc && i < mine->n; i++)
+        rc = bgit_idset_add (&before, mine->ids[i], NULL) < 0 ? -1 : 0;
+    for (size_t i = 0; !rc && i < n_haves; i++) held[i] = have_ids[i];
+    for (size_t i = 0; !rc && i < *n_wants; i++) {
+        size_t k = 0;
+        while (k < n_haves && strcmp (have_ids[k], wants[i].id)) k++;
+        is_new[i] = k == n_haves;
+        if (is_new[i]) roots[n_new++] = wants[i].id;
+        if (i < n_set) n_new_set = n_new;
+    }
+    if (!rc && wish && (told.n || opened.n)) {
+        rc = git_ends_joined (ctx, &before, &told, &opened);
+        changed = 1;
+    }
+    struct bgit_cut cut = { &before, NULL, wish ? &opened : NULL };
+    if (!rc && !git_fetched_all (ctx, roots, n_new, held, n_haves, &cut)) {
+        if (!wish && told.n) rc = git_ends_needed (ctx, &told, held, n_haves, &needed);
+        for (size_t i = 0; !rc && needed.n && !how->update && i < *n_wants; i++) {
+            const char *id = wants[i].id;
+            if (is_new[i] && !git_fetched_all (ctx, &id, 1, held, n_haves, &cut)) is_new[i] = 2;
+        }
+        if (!rc && needed.n) {
+            rc = git_ends_joined (ctx, &before, &needed, NULL);
+            changed = how->update;
+        }
+        if (!rc) status = git_fetched_whole (ctx, roots, n_new_set, held, n_haves, &cut, io->shallow);
+        for (size_t i = 0; !rc && !status && i < *n_wants; i++) {
+            const char *id = wants[i].id;
+            int hole = i >= n_set && is_new[i] && !git_fetched_all (ctx, &id, 1, held, n_haves, &cut);
+            if (hole)
+                fprintf (stderr, "warning: %s is left out, not all it leads to is here\n", wants[i].src);
+            else if (is_new[i] > 1)
+                fprintf (stderr, "warning: rejected %s because shallow roots are not allowed to be updated\n",
+                         *wants[i].dst ? wants[i].dst : wants[i].src);
+            else if (kept++ != i) wants[kept - 1] = wants[i];
+        }
+        if (!rc && !status) *n_wants = kept;
+        /* The ends nobody asked for go again. */
+        if (!rc && !status && needed.n && !changed) rc = bgit_odb_ends_set (&ctx->odb, &before);
+    }
+    if (!rc && !status && changed && bgit_odb_ends_write (&ctx->odb) < 0) status = GIT_EXIT_FATAL;
+    bgit_idset_release (&before);
+    bgit_idset_release (&told);
+    bgit_idset_release (&opened);
+    bgit_idset_release (&needed);
+    free (roots);
+    free (held);
+    free (is_new);
+    return rc < 0 ? git_fatal ("out of memory") : status;
+}
+
 static int
 git_cmd_fetch (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git fetch [-q] [-p|--prune] [-t|--tags | -n|--no-tags] "
                         "[-f|--force] [-a|--append] [-u|--update-head-ok] "
+                        "[--depth <n>] [--deepen <n>] [--unshallow] "
+                        "[--shallow-since=<date>] [--shallow-exclude=<ref>] [--update-shallow] "
                         "[--upload-pack=<command>] [<remote> [<refspec>...]]";
+    struct git_depth how;
+    memset (&how, 0, sizeof how);
     const char *name = NULL, *program = NULL;
     const char *given[32];
     size_t n_given = 0;
@@ -25824,6 +26208,9 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
+        int taken = git_depth_option (&p, &how, 1);
+        if (taken < 0) return GIT_EXIT_FATAL;
+        if (taken) continue;
         if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) quiet = 1;
         else if (!strcmp (w, "-p") || !strcmp (w, "--prune")) prune = 1;
         else if (!strcmp (w, "-t") || !strcmp (w, "--tags")) with_tags = 1;
@@ -25848,7 +26235,13 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
         else return git_fatal ("this build's git fetch takes fewer refspecs "
                                "than that");
     }
+    if (how.unshallow && how.depth)
+        return git_fatal ("options '%s' and '--unshallow' cannot be used together", how.said[0]);
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    if (how.unshallow && !bgit_odb_ends (&ctx->odb)->n)
+        return git_fatal ("--unshallow on a complete repository does not make sense");
+    if (how.unshallow) how.depth = BGIT_DEPTH_ALL;
+    int wish = git_depth_wish (&how);
     char branch[4096] = "";
     const char *follows = git_branch_remote (ctx, branch, sizeof branch);
     if (!name) name = follows ? follows : "origin";
@@ -25875,6 +26268,10 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
                     bgit_config_get (&ctx->cfg, merge_key) != NULL;
     for (size_t i = 0; i < n_given; i++)
         git_refspec_read (given[i], &specs[n_specs++]);
+    /* A remote with no word on where things go is like an address: what comes
+       is for FETCH_HEAD alone. */
+    snprintf (key_tags, sizeof key_tags, "remote.%s.fetch", name);
+    if (!n_specs && !bgit_config_get (&ctx->cfg, key_tags)) anonymous = 1;
     if (!n_specs && anonymous && following) {
         /* A branch may follow one of this repository, or of a path. */
         for (size_t i = 0; i < ctx->cfg.n && n_specs < 32; i++)
@@ -25894,12 +26291,6 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
             if (n_specs == 32)
                 return git_fatal ("this build's git fetch takes fewer refspecs than that");
             git_refspec_read (ctx->cfg.entries[i].value, &specs[n_specs++]);
-        }
-        if (!n_specs) {
-            char standing[4096];
-            snprintf (standing, sizeof standing,
-                      "+refs/heads/*:refs/remotes/%s/*", name);
-            git_refspec_read (standing, &specs[n_specs++]);
         }
     }
     for (size_t i = 0; i < n_specs; i++) {
@@ -25925,6 +26316,15 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
     if (with_tags == 1) {
         git_refspec_read ("refs/tags/*:refs/tags/*", &specs[n_specs]);
         specs[n_specs++].forced = force;
+    }
+
+    /* What an earlier fetch left is no answer to this one, should it fail. */
+    if (!append) {
+        char path[4200];
+        snprintf (path, sizeof path, "%s/FETCH_HEAD", ctx->repo.git_dir);
+        FILE *out = fopen (path, "w");
+        if (!out || fclose (out) != 0)
+            return git_fatal ("cannot open '%s': %s", path, strerror (errno));
     }
 
     /* The far end is asked over the protocol, the way git asks it, even
@@ -25953,7 +26353,7 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
     bgit_proto_ref *refs = NULL;
     size_t n_refs = 0;
     int status = 0;
-    if (bgit_proto_ls_refs (&conn.io, prefixes, n_prefixes, 0, 0, &refs,
+    if (bgit_proto_ls_refs (&conn.io, prefixes, n_prefixes, 0, auto_tags, &refs,
                             &n_refs) < 0)
         status = git_far_end_gone ();
 
@@ -25992,15 +26392,27 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
        far end sends no more than it must. */
     char (*have_ids)[41] = NULL;
     size_t n_haves = 0;
+    struct bgit_proto_shallow cut;
+    char **my_ends = NULL;
     conn.io.shallow = 0;
+    if (!status) status = git_depth_ask (&conn, &how, &cut, &ctx->odb, &my_ends);
     if (!status && n_wants) {
-        const char **asked = calloc (n_wants, sizeof *asked);
+        const char **asked = calloc (n_wants + n_refs, sizeof *asked);
         size_t n_asked = 0;
         if (!asked || git_local_haves (ctx, &have_ids, &n_haves) < 0)
             status = GIT_EXIT_FATAL;
         for (size_t i = 0; !status && i < n_wants; i++)
-            if (!bgit_odb_has (&ctx->odb, wants[i].id))
+            if (wish || !bgit_odb_has (&ctx->odb, wants[i].id) ||
+                !git_fetch_held (ctx, wants[i].id, have_ids, n_haves))
                 asked[n_asked++] = wants[i].id;
+        /* A new tag of something that is here comes with nothing else. */
+        for (size_t i = 0; !status && auto_tags && i < n_refs; i++) {
+            char here[41];
+            if (!strncmp (refs[i].name, "refs/tags/", 10) && *refs[i].peeled &&
+                !bgit_odb_has (&ctx->odb, refs[i].id) && bgit_odb_has (&ctx->odb, refs[i].peeled) &&
+                bgit_ref_read (&ctx->repo, refs[i].name, here) != 0)
+                asked[n_asked++] = refs[i].id;
+        }
         if (!status && n_asked) {
             const char **haves = calloc (n_haves ? n_haves : 1, sizeof *haves);
             if (!haves) status = GIT_EXIT_FATAL;
@@ -26016,6 +26428,9 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
         }
         free (asked);
     }
+    for (size_t i = 0; my_ends && my_ends[i]; i++) free (my_ends[i]);
+    free (my_ends);
+    conn.io.cut = NULL;
 
     size_t n_set = n_wants;
     /* A tag that came with the objects is written down here, which is
@@ -26028,35 +26443,8 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
             continue;
         status = git_fetch_add (ctx, &wants, &n_wants, &cap_wants, &refs[i], refs[i].name, 0, 0);
     }
-    /* A tag that came along may lead to a hole as well, on objects that a
-       refused fetch left here: that one is left out, the rest is not. */
-    if (!status && n_wants) {
-        const char **new_ids = calloc (n_wants, sizeof *new_ids);
-        const char **held = calloc (n_haves ? n_haves : 1, sizeof *held);
-        size_t n_new = 0, n_new_set = 0;
-        if (!new_ids || !held) status = GIT_EXIT_FATAL;
-        for (size_t i = 0; !status && i < n_haves; i++) held[i] = have_ids[i];
-        for (size_t i = 0; !status && i < n_wants; i++) {
-            size_t k = 0;
-            while (k < n_haves && strcmp (have_ids[k], wants[i].id)) k++;
-            if (k == n_haves) new_ids[n_new++] = wants[i].id;
-            if (i < n_set) n_new_set = n_new;
-        }
-        if (!status && !git_fetched_all (ctx, new_ids, n_new, held, n_haves)) {
-            status = git_fetched_whole (ctx, new_ids, n_new_set, held, n_haves, conn.io.shallow);
-            size_t kept = n_set;
-            for (size_t i = n_set; !status && i < n_wants; i++) {
-                const char *id = wants[i].id;
-                if (!git_fetched_all (ctx, &id, 1, held, n_haves))
-                    fprintf (stderr, "warning: %s is left out, not all it leads to is here\n",
-                             wants[i].src);
-                else if (kept++ != i) wants[kept - 1] = wants[i];
-            }
-            if (!status) n_wants = kept;
-        }
-        free (new_ids);
-        free (held);
-    }
+    if (!status && n_wants) status = git_fetch_ends (ctx, &conn.io, &how, have_ids, n_haves,
+                                                     wants, &n_wants, n_set);
     free (have_ids);
     /* What was asked for by name is also what the remote-tracking branch, if
        there is one, has to know. */
@@ -26138,7 +26526,8 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
        what the branch follows on this remote. Those lines come first,
        since the first one is what FETCH_HEAD stands for. */
     for (size_t i = 0; i < n_wants; i++) {
-        int merges = wants[i].asked > 1 || (anonymous && wants[i].asked);
+        int merges = wants[i].asked > 1 ||
+                     (anonymous && wants[i].asked && strncmp (wants[i].src, "refs/tags/", 10));
         for (size_t c = 0; following && !merges && c < ctx->cfg.n; c++)
             merges = !strcmp (ctx->cfg.entries[c].key, merge_key) &&
                      ctx->cfg.entries[c].value &&
@@ -26388,7 +26777,7 @@ git_clone_bundle (git_context *ctx, const char *absolute, const char *source,
     if (!roots) status = GIT_EXIT_FATAL;
     for (size_t i = 0; !status && i < bundle.n; i++)
         if (bundle.names[i]) roots[n_roots++] = bundle.ids[i];
-    if (!status) status = git_fetched_whole (ctx, roots, n_roots, NULL, 0, 0);
+    if (!status) status = git_fetched_whole (ctx, roots, n_roots, NULL, 0, NULL, 0);
     free (roots);
 
     /* What the bundle says HEAD was, so that the clone stands where the
@@ -26524,14 +26913,25 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     const char *usage = "git clone [-q] [-l|--local] [--no-local] [--bare] "
                         "[-n|--no-checkout] "
                         "[-b|--branch <name>] [-o|--origin <name>] "
+                        "[--[no-]single-branch] [--no-tags] [--depth <n>] "
+                        "[--shallow-since=<date>] [--shallow-exclude=<ref>] "
                         "<path> | <http url> [<directory>]";
     const char *source = NULL, *where = NULL;
     const char *wanted = NULL, *remote_name = "origin";
-    int quiet = 0, bare = 0, no_checkout = 0, local = 1;
+    int quiet = 0, bare = 0, no_checkout = 0, local = 1, single = -1, with_tags = 1;
+    struct git_depth how;
+    memset (&how, 0, sizeof how);
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
+        int taken = git_depth_option (&p, &how, 0);
+        if (taken < 0) return GIT_EXIT_FATAL;
+        if (taken) continue;
         if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) quiet = 1;
+        else if (!strcmp (w, "--single-branch")) single = 1;
+        else if (!strcmp (w, "--no-single-branch")) single = 0;
+        else if (!strcmp (w, "--tags")) with_tags = 1;
+        else if (!strcmp (w, "--no-tags")) with_tags = 0;
         else if (!strcmp (w, "--bare")) bare = 1;
         else if (!strcmp (w, "-l") || !strcmp (w, "--local")) local = 1;
         else if (!strcmp (w, "--no-local")) local = 0;
@@ -26552,6 +26952,7 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         else return git_usage (usage);
     }
     if (!source) return git_usage (usage);
+    if (single < 0) single = git_depth_wish (&how);
     /* A file that is a bundle is cloned from the bundle itself: its header
        says what refs it carries and the rest of it is the pack. */
     int from_bundle = 0;
@@ -26608,6 +27009,8 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     if (!git_can_reach (instead ? instead : source))
         return git_fatal ("this build's git clone takes a path, an ssh "
                           "address or an http URL; git:// is not done");
+    if (from_bundle && (single || !with_tags))
+        return git_fatal ("this build's git clone takes the whole of a bundle");
     if (from_bundle) {
         if (git_clone_source (source, absolute, sizeof absolute) < 0)
             return git_fatal ("cannot work out where '%s' is", source);
@@ -26624,7 +27027,6 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         /* git looks at a local path itself before starting anything, so
            that a missing one is its own message rather than the far
            end's. A URL has no such shortcut: the far end answers. */
-        bgit_repo check;
         if (bgit_repo_open (absolute, &near) < 0)
             return git_fatal ("repository '%s' does not exist", source);
         /* Whom it belongs to is for the far end to say, before anything in it
@@ -26658,6 +27060,13 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     if (!quiet)
         fprintf (stderr, bare ? "Cloning into bare repository '%s'...\n"
                               : "Cloning into '%s'...\n", target);
+    if (by_path) {
+        for (size_t i = 0; i < sizeof how.said / sizeof *how.said; i++)
+            if (how.said[i])
+                fprintf (stderr, "warning: %s is ignored in local clones; use file:// instead.\n",
+                         how.said[i]);
+        if (is_near) memset (&how, 0, sizeof how);
+    }
     git_conn conn;
     int opened = git_far_end_open (&conn, ctx, instead ? instead : absolute, NULL, 1);
     free (instead);
@@ -26726,71 +27135,10 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         memcpy (heads[n_heads].id, refs[i].id, 41);
         n_heads++;
     }
-    /* A bare clone is where the branches live, not a copy of somewhere
-       else's: git writes them as branches and keeps no tracking refs. */
-    if (bare)
-        for (size_t i = 0; i < n_heads; i++)
-            snprintf (heads[i].local, sizeof heads[i].local, "%s", heads[i].name);
-
-    bgit_ref *tags = calloc (n_refs ? n_refs : 1, sizeof *tags);
-    size_t n_tags = 0;
-    if (!tags) status = GIT_EXIT_FATAL;
-    for (size_t i = 0; !status && i < n_refs; i++) {
-        if (strncmp (refs[i].name, "refs/tags/", 10)) continue;
-        tags[n_tags].name = strdup (refs[i].name);
-        if (!tags[n_tags].name) { status = GIT_EXIT_FATAL; break; }
-        memcpy (tags[n_tags].sha, refs[i].id, 41);
-        n_tags++;
-    }
-
-    /* Everything those refs reach, asked for over the connection. A
-       clone has nothing yet, so it tells the far end of no haves. */
-    const char **roots = calloc (n_heads + n_tags + 2, sizeof *roots);
-    if (!status && !roots) status = GIT_EXIT_FATAL;
-    size_t n_roots = 0;
-    for (size_t i = 0; !status && i < n_heads; i++) roots[n_roots++] = heads[i].id;
-    for (size_t i = 0; !status && i < n_tags; i++) roots[n_roots++] = tags[i].sha;
-    /* And what its HEAD is at, when that is on no branch. */
-    for (size_t i = 0; !status && i < n_refs; i++) {
-        if (strcmp (refs[i].name, "HEAD") || refs[i].symref) continue;
-        roots[n_roots++] = refs[i].id;
-        break;
-    }
-    /* A folder on this machine has them as files already, which are taken as
-       they are when they are sound. When something is wrong with them the
-       far end is asked, and finds what it can read or says what it cannot. */
-    int linked = 0;
-    if (is_near && !status && n_roots) {
-        linked = bgit_link_objects (&near_odb, ctx->odb.object_dirs[0], roots,
-                                    n_roots);
-        if (linked < 0) status = GIT_EXIT_FATAL;
-        if (linked > 0) {
-            /* The store was opened before the packs came. */
-            bgit_odb_release (&ctx->odb);
-            if (bgit_odb_open (&ctx->repo, &ctx->odb) < 0) status = GIT_EXIT_FATAL;
-            else ctx->odb.quiet = 1;
-        }
-    }
-    if (is_near) {
-        bgit_odb_release (&near_odb);
-        bgit_repo_release (&near);
-    }
-    if (!status && n_roots && !linked) {
-        unsigned char *pack = NULL;
-        size_t pack_len = 0;
-        if (bgit_proto_fetch (&conn.io, roots, n_roots, NULL, 0, &pack,
-                              &pack_len) < 0)
-            status = git_far_end_gone ();
-        if (!status) status = git_store_fetched (ctx, pack, pack_len, 1);
-        free (pack);
-        if (!status) status = git_fetched_whole (ctx, roots, n_roots, NULL, 0, conn.io.shallow);
-    }
-    free (roots);
-
     /* What the far end's HEAD names is what gets checked out, unless a
        branch was asked for by name. */
-    char *head_ref = NULL, *far_head = NULL;    /* the second is its own */
-    char head_id[41] = "";
+    char *head_ref = NULL, *far_head = NULL;
+    char head_id[41] = "", at_tag[4096] = "";
     for (size_t i = 0; i < n_refs; i++) {
         if (strcmp (refs[i].name, "HEAD")) continue;
         if (refs[i].symref) {
@@ -26799,6 +27147,23 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         }
         memcpy (head_id, refs[i].id, 41);
         break;
+    }
+    /* One that names no branch is taken for the branch at the same commit, the
+       usual one first. */
+    if (!status && *head_id && !head_ref) {
+        char usual[2][1024];
+        const char *begins = bgit_config_get (&ctx->cfg, "init.defaultBranch");
+        const struct git_remote_ref *same = NULL;
+        snprintf (usual[0], sizeof usual[0], "refs/heads/%s", begins ? begins : "master");
+        snprintf (usual[1], sizeof usual[1], "refs/heads/master");
+        for (int k = 0; !same && k < 3; k++)
+            for (size_t i = 0; !same && i < n_heads; i++)
+                if (!strcmp (heads[i].id, head_id) && (k == 2 || !strcmp (heads[i].name, usual[k])))
+                    same = &heads[i];
+        if (same) {
+            head_ref = strdup (same->name);
+            far_head = strdup (same->name);
+        }
     }
     if (!status && wanted) {
         char asked[4096];
@@ -26811,6 +27176,16 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
             memcpy (head_id, refs[i].id, 41);
             found = 1;
         }
+        for (size_t i = 0; (with_tags || single) && i < n_refs && !found; i++) {
+            if (strncmp (refs[i].name, "refs/tags/", 10) || strcmp (refs[i].name + 10, wanted)) continue;
+            free (head_ref);
+            head_ref = NULL;
+            memcpy (head_id, refs[i].id, 41);
+            snprintf (at_tag, sizeof at_tag, "%s", refs[i].name);
+            found = 1;
+        }
+        if (!found && single)
+            fprintf (stderr, "warning: Could not find remote branch %s to clone.\n", wanted);
         if (!found)
             status = git_fatal ("Remote branch %s not found in upstream %s",
                                 wanted, remote_name);
@@ -26836,9 +27211,104 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         }
     }
 
+    /* One branch only: the one to be checked out. */
+    if (!status && single) {
+        size_t kept = 0;
+        for (size_t i = 0; i < n_heads; i++)
+            if (head_ref && !strcmp (heads[i].name, head_ref)) heads[kept++] = heads[i];
+        n_heads = kept;
+    }
+    /* A bare clone is where the branches live, not a copy of somewhere
+       else's: git writes them as branches and keeps no tracking refs. */
+    if (bare)
+        for (size_t i = 0; i < n_heads; i++)
+            snprintf (heads[i].local, sizeof heads[i].local, "%s", heads[i].name);
+
+    bgit_ref *tags = calloc (n_refs ? n_refs : 1, sizeof *tags);
+    size_t n_tags = 0;
+    if (!tags) status = GIT_EXIT_FATAL;
+    for (size_t i = 0; !status && i < n_refs; i++) {
+        if (strncmp (refs[i].name, "refs/tags/", 10) ||
+            (!with_tags && !(single && !strcmp (refs[i].name, at_tag)))) continue;
+        tags[n_tags].name = strdup (refs[i].name);
+        if (!tags[n_tags].name) { status = GIT_EXIT_FATAL; break; }
+        memcpy (tags[n_tags].sha, refs[i].id, 41);
+        n_tags++;
+    }
+
+    /* Everything those refs reach, asked for over the connection. A
+       clone has nothing yet, so it tells the far end of no haves. */
+    const char **roots = calloc (n_heads + n_tags + 2, sizeof *roots);
+    if (!status && !roots) status = GIT_EXIT_FATAL;
+    size_t n_roots = 0;
+    for (size_t i = 0; !status && i < n_heads; i++) roots[n_roots++] = heads[i].id;
+    if (!status && *head_id) roots[n_roots++] = head_id;
+    for (size_t i = 0; !status && !single && i < n_tags; i++) roots[n_roots++] = tags[i].sha;
+    /* A folder on this machine has them as files already, which are taken as
+       they are when they are sound. When something is wrong with them the
+       far end is asked, and finds what it can read or says what it cannot. */
+    int linked = 0;
+    if (is_near && !status && n_roots) {
+        linked = bgit_link_objects (&near_odb, ctx->odb.object_dirs[0], roots,
+                                    n_roots);
+        if (linked < 0) status = GIT_EXIT_FATAL;
+        if (linked > 0) {
+            /* The store was opened before the packs came. */
+            bgit_odb_release (&ctx->odb);
+            if (bgit_odb_open (&ctx->repo, &ctx->odb) < 0) status = GIT_EXIT_FATAL;
+            else ctx->odb.quiet = 1;
+        }
+    }
+    if (is_near) {
+        bgit_odb_release (&near_odb);
+        bgit_repo_release (&near);
+    }
+    struct bgit_proto_shallow cut;
+    char **my_ends = NULL;
+    if (!status) status = git_depth_ask (&conn, &how, &cut, &ctx->odb, &my_ends);
+    if (!status && n_roots && !linked) {
+        unsigned char *pack = NULL;
+        size_t pack_len = 0;
+        if (bgit_proto_fetch (&conn.io, roots, n_roots, NULL, 0, &pack,
+                              &pack_len) < 0)
+            status = git_far_end_gone ();
+        if (!status) status = git_store_fetched (ctx, pack, pack_len, 1);
+        free (pack);
+        /* Where the history ends over there, or was asked to, it ends here. */
+        bgit_idset told = { 0 }, none = { 0 };
+        if (!status && (git_told_ends (&conn.io, 0, &told) < 0 ||
+                        (told.n && git_ends_joined (ctx, &none, &told, NULL) < 0)))
+            status = git_fatal ("out of memory");
+        if (!status) status = git_fetched_whole (ctx, roots, n_roots, NULL, 0, NULL, conn.io.shallow);
+        if (!status && told.n && bgit_odb_ends_write (&ctx->odb) < 0) status = GIT_EXIT_FATAL;
+        bgit_idset_release (&told);
+    }
+    free (my_ends);              /* a new repository has none */
+    conn.io.cut = NULL;
+    /* Of the tags, one branch brings those that came along with it. */
+    size_t n_along = 0;
+    for (size_t i = 0; !status && single && i < n_tags; i++) {
+        const char *id = tags[i].sha;
+        if (bgit_odb_has (&ctx->odb, id) && git_fetched_all (ctx, &id, 1, roots, n_roots, NULL)) {
+            bgit_ref along = tags[n_along];
+            tags[n_along++] = tags[i];
+            tags[i] = along;
+        }
+    }
+    size_t n_all_tags = n_tags;
+    if (single) n_tags = n_along;
+    if (!status && *at_tag) {
+        char peeled[41];
+        int rc = git_peel_fully (&ctx->odb, head_id, peeled);
+        if (rc == 0) memcpy (head_id, peeled, 41);
+        if (rc < 0 || bgit_commit_tree (&ctx->odb, head_id, peeled) < 0)
+            status = git_fatal ("%s is not a commit, and cannot be checked out", at_tag);
+    }
+    free (roots);
+
     if (!status && *head_id && !bgit_odb_has (&ctx->odb, head_id))
         status = git_fatal ("remote did not send all necessary objects");
-    int have_refs = n_heads || n_tags;
+    int have_refs = n_heads || n_tags || *head_id;
     if (!status && !have_refs) {
         fflush (stdout);
         fprintf (stderr, "warning: You appear to have cloned an empty repository.\n");
@@ -26861,21 +27331,22 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         snprintf (key, sizeof key, "remote.%s.url", remote_name);
         if (git_config_write (ctx, key, absolute) < 0)
             status = GIT_EXIT_FATAL;
+        snprintf (key, sizeof key, "remote.%s.tagOpt", remote_name);
+        if (!status && !with_tags && git_config_write (ctx, key, "--no-tags") < 0)
+            status = GIT_EXIT_FATAL;
         snprintf (key, sizeof key, "remote.%s.fetch", remote_name);
-        snprintf (value, sizeof value, "+refs/heads/*:refs/remotes/%s/*",
-                  remote_name);
-        if (!status && !bare && git_config_write (ctx, key, value) < 0)
+        const char *only = !single ? NULL : *at_tag ? at_tag : n_heads ? heads[0].name : NULL;
+        if (!single) snprintf (value, sizeof value, "+refs/heads/*:refs/remotes/%s/*", remote_name);
+        else if (*at_tag) snprintf (value, sizeof value, "+%s:%s", at_tag, at_tag);
+        else if (only) snprintf (value, sizeof value, "+%s:%s", only, heads[0].local);
+        if (!status && !bare && (!single || only) && git_config_write (ctx, key, value) < 0)
             status = GIT_EXIT_FATAL;
     }
-    if (!status && !bare && far_head && !strncmp (far_head, "refs/heads/", 11)) {
-        char tracking[4096], head_tracking[4096];
-        snprintf (tracking, sizeof tracking, "refs/remotes/%s/%s", remote_name,
-                  far_head + 11);
-        snprintf (head_tracking, sizeof head_tracking, "refs/remotes/%s/HEAD",
-                  remote_name);
-        if (bgit_symref_write (&ctx->repo, head_tracking, tracking,
-                                        message) < 0)
-            status = GIT_EXIT_FATAL;
+    /* What the far end's HEAD names, where that branch is one of ours. */
+    for (size_t i = 0; !status && !bare && far_head && i < n_heads; i++) {
+        if (strcmp (heads[i].name, far_head)) continue;
+        snprintf (key, sizeof key, "refs/remotes/%s/HEAD", remote_name);
+        if (bgit_symref_write (&ctx->repo, key, heads[i].local, message) < 0) status = GIT_EXIT_FATAL;
     }
     if (!status && head_ref && !strncmp (head_ref, "refs/heads/", 11)) {
         const char *branch = head_ref + 11;
@@ -26924,7 +27395,7 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     free (head_ref);
     free (far_head);
     free (heads);
-    bgit_refs_free (tags, n_tags);
+    bgit_refs_free (tags, n_all_tags);
     bgit_proto_refs_release (refs, n_refs);
     if (git_conn_close (&conn) < 0 && !status) status = git_far_end_gone ();
     if (!status && !quiet && by_path) fprintf (stderr, "done.\n");
@@ -27816,13 +28287,28 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
     /* Fetch, then join what was fetched to this branch — by merging it,
        or by replaying this branch on top of it. */
     const char *usage = "git pull [-q] [--ff-only] [--no-ff] [--rebase] "
-                        "[<remote> [<refspec>...]]";
+                        "[--depth <n>] [--deepen <n>] [--unshallow] [--shallow-since=<date>] "
+                        "[--shallow-exclude=<ref>] [--update-shallow] [<remote> [<refspec>...]]";
     const char *name = NULL;
     const char *given[32];
     size_t n_given = 0;
     int ff_only = 0, no_ff = 0, rebase = -1, quiet = 0;
+    struct git_depth how;
+    memset (&how, 0, sizeof how);
+    const char *passed[64];
+    size_t n_passed = 0;
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
+        /* How much history is wanted is for the fetch to know. */
+        WORD_LIST *first = p;
+        int taken = git_depth_option (&p, &how, 1);
+        if (taken < 0) return GIT_EXIT_FATAL;
+        if (taken && n_passed + 2 > sizeof passed / sizeof *passed) return git_usage (usage);
+        if (taken) {
+            passed[n_passed++] = w;
+            if (p != first) passed[n_passed++] = p->word->word;
+            continue;
+        }
         if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) { quiet = 1; continue; }
         if (!strcmp (w, "--ff-only")) { ff_only = 1; continue; }
         if (!strcmp (w, "--no-ff")) { no_ff = 1; continue; }
@@ -27888,6 +28374,8 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
     for (size_t i = n_given; i-- > 0; )
         fetch_args = make_word_list (make_word ((char *) given[i]), fetch_args);
     if (name) fetch_args = make_word_list (make_word ((char *) name), fetch_args);
+    for (size_t i = n_passed; i-- > 0; )
+        fetch_args = make_word_list (make_word ((char *) passed[i]), fetch_args);
     if (quiet) fetch_args = make_word_list (make_word ("-q"), fetch_args);
     int status = git_cmd_fetch (ctx, fetch_args);
     dispose_words (fetch_args);

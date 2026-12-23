@@ -62,6 +62,7 @@ struct bgit_reach {
     struct bgit_reach_turn *heap;
     size_t n_heap, cap_heap, order;
     size_t n_wanted;             /* of those waiting, still to be sent */
+    const struct bgit_cut *cut;  /* where the histories end besides, or NULL */
     char *missing;               /* where to name what is not here, or NULL */
     int said;                    /* what is wrong has been said */
     size_t *again;               /* commits found late to be left out */
@@ -226,6 +227,17 @@ bgit_reach_commit (struct bgit_reach *walk, const unsigned char id[20],
     return 0;
 }
 
+/* Whether a history ends with a commit for the side that came to it. Where this
+   store itself ends is known to bgit_commit_get. */
+static int
+bgit_reach_is_end (const struct bgit_reach *walk, const unsigned char id[20],
+                   int mark)
+{
+    const bgit_idset *ends = !walk->cut ? NULL
+        : mark == BGIT_REACH_WANTED ? walk->cut->fresh : walk->cut->held;
+    return ends && bgit_idset_find (ends, id) >= 0;
+}
+
 /* On from a commit to its parents. A commit that a shallow history ends with
    has none here. */
 static int
@@ -233,6 +245,7 @@ bgit_reach_parents (struct bgit_reach *walk, size_t which)
 {
     int mark = walk->commits.marks[which] & BGIT_REACH_LEFT_OUT
                ? BGIT_REACH_LEFT_OUT : BGIT_REACH_WANTED;
+    if (bgit_reach_is_end (walk, walk->commits.ids[which], mark)) return 0;
     for (int i = 0; ; i++) {
         unsigned char parent[20];
         /* Asked for anew each time: reading a parent moves what is kept. */
@@ -353,6 +366,31 @@ bgit_reach_start (struct bgit_reach *walk, const char *start, int mark,
     }
 }
 
+/* An end of the far end's history that is none any more: what lies behind it is
+   wanted, while the commit itself is there. */
+static int
+bgit_reach_open (struct bgit_reach *walk, const unsigned char id[20])
+{
+    for (int i = 0; ; i++) {
+        unsigned char parent[20];
+        const bgit_commit_facts *facts = bgit_commit_get (walk->odb, id);
+        if (!facts || i >= facts->n_parents) return 0;
+        memcpy (parent, facts->parents[i], 20);
+        if (bgit_reach_commit (walk, parent, BGIT_REACH_WANTED) < 0) return -1;
+    }
+}
+
+/* The tree of a commit the far end has, with all it holds. */
+static int
+bgit_reach_edge (struct bgit_reach *walk, const unsigned char id[20])
+{
+    unsigned char tree[20];
+    const bgit_commit_facts *facts = bgit_commit_get (walk->odb, id);
+    if (!facts || !facts->has_tree) return 0;
+    memcpy (tree, facts->tree, 20);
+    return bgit_reach_tree (walk, tree, 0, 0, 0);
+}
+
 /* How many commits of the far end are looked at after the last one that is
    wanted. Dates can be wrong: a commit with an old one, whose turn comes late,
    may turn out to have all of what was taken for wanted. */
@@ -372,6 +410,9 @@ bgit_reach_history (struct bgit_reach *walk, const char *const *roots,
         rc = bgit_reach_start (walk, stop[i], BGIT_REACH_LEFT_OUT, 0);
     for (size_t i = 0; !rc && i < n_roots; i++)
         rc = bgit_reach_start (walk, roots[i], BGIT_REACH_WANTED, 0);
+    const bgit_idset *opened = walk->cut ? walk->cut->opened : NULL;
+    for (size_t i = 0; !rc && opened && i < opened->n; i++)
+        rc = bgit_reach_open (walk, opened->ids[i]);
 
     /* Newest first, and only as long as one that is wanted waits, and a few
        more: from there on both histories are the far end's. */
@@ -399,10 +440,10 @@ bgit_reach_history (struct bgit_reach *walk, const char *const *roots,
 }
 
 int
-bgit_reachable_objects (bgit_odb *odb, const char *const *roots, size_t n_roots,
-                        const char *const *stop, size_t n_stop,
-                        char (**ids)[41], uint32_t **names, size_t *n_ids,
-                        char missing[41])
+bgit_reachable_cut (bgit_odb *odb, const char *const *roots, size_t n_roots,
+                    const char *const *stop, size_t n_stop,
+                    const struct bgit_cut *cut, char (**ids)[41],
+                    uint32_t **names, size_t *n_ids, char missing[41])
 {
     struct bgit_reach *walk = calloc (1, sizeof *walk);
     size_t *taken = NULL, n_taken = 0;
@@ -412,6 +453,7 @@ bgit_reachable_objects (bgit_odb *odb, const char *const *roots, size_t n_roots,
     if (names) *names = NULL;
     if (walk) {
         walk->odb = odb;
+        walk->cut = cut;
         walk->missing = missing;
         if (missing) *missing = '\0';
     }
@@ -431,13 +473,11 @@ bgit_reachable_objects (bgit_odb *odb, const char *const *roots, size_t n_roots,
             long at = bgit_idset_find (&walk->commits, parent);
             if (at < 0 || !(walk->commits.marks[at] & BGIT_REACH_LEFT_OUT))
                 continue;
-            facts = bgit_commit_get (odb, parent);
-            if (!facts || !facts->has_tree) continue;
-            unsigned char tree[20];
-            memcpy (tree, facts->tree, 20);
-            rc = bgit_reach_tree (walk, tree, 0, 0, 0);
+            rc = bgit_reach_edge (walk, parent);
         }
     }
+    for (size_t i = 0; !rc && cut && cut->opened && i < cut->opened->n; i++)
+        rc = bgit_reach_edge (walk, cut->opened->ids[i]);
 
     /* The commits, then what they hold, and last what a root named that no
        commit has. */
@@ -513,13 +553,24 @@ bgit_commits_left_out (bgit_odb *odb, const char *const *roots, size_t n_roots,
 }
 
 int
+bgit_reachable_objects (bgit_odb *odb, const char *const *roots, size_t n_roots,
+                        const char *const *stop, size_t n_stop,
+                        char (**ids)[41], uint32_t **names, size_t *n_ids,
+                        char missing[41])
+{
+    return bgit_reachable_cut (odb, roots, n_roots, stop, n_stop, NULL, ids,
+                               names, n_ids, missing);
+}
+
+int
 bgit_connected (bgit_odb *odb, const char *const *roots, size_t n_roots,
-                const char *const *stop, size_t n_stop, char missing[41])
+                const char *const *stop, size_t n_stop,
+                const struct bgit_cut *cut, char missing[41])
 {
     char (*ids)[41] = NULL;
     size_t n = 0;
-    if (bgit_reachable_objects (odb, roots, n_roots, stop, n_stop, &ids, NULL,
-                                &n, missing) < 0)
+    if (bgit_reachable_cut (odb, roots, n_roots, stop, n_stop, cut, &ids, NULL,
+                            &n, missing) < 0)
         return -1;
     free (ids);
     return !*missing;
@@ -678,4 +729,203 @@ bgit_link_objects (bgit_odb *from, const char *into, const char *const *roots,
     }
     free (ids);
     return rc;
+}
+
+/* ---- how far down a shallow history goes --------------------------------- */
+
+enum { PLAN_SEEN = 1, PLAN_THEIRS = 2, PLAN_WITHIN = 4, PLAN_NOT = 8,
+       PLAN_TAKEN = 16 };
+
+struct bgit_planning {
+    bgit_odb *odb;
+    bgit_idset known;            /* with the flags above as marks */
+    bgit_idset within;           /* the commits looked at, in the order found */
+};
+
+static int
+bgit_plan_flags (struct bgit_planning *plan, const unsigned char id[20], int add)
+{
+    long which = bgit_idset_add (&plan->known, id, NULL);
+    if (which < 0) return -1;
+    int before = plan->known.marks[which];
+    plan->known.marks[which] |= (unsigned char) add;
+    return before;
+}
+
+static int
+bgit_ids_put (bgit_idset *ids, const unsigned char id[20])
+{
+    return bgit_idset_add (ids, id, NULL) < 0 ? -1 : 0;
+}
+
+/* The commits ROOTS stand for, tags followed, each once. */
+static int
+bgit_plan_roots (struct bgit_planning *plan, const char *const *roots, size_t n_roots,
+                 bgit_idset *out)
+{
+    for (size_t i = 0; i < n_roots; i++) {
+        unsigned char id[20];
+        char commit[41];
+        if (roots[i] && bgit_peel_to_type (plan->odb, roots[i], BGIT_COMMIT, commit) == 0 &&
+            bgit_hex_to_sha (commit, id) == 0 && bgit_ids_put (out, id) < 0)
+            return -1;
+    }
+    return 0;
+}
+
+/* Go down from FROM level by level, LAST levels or all of them when that is
+   0. MARK is put on every commit that is not the last on its way; the last
+   ones, and those this repository ends with, go to ENDS. With HOW, a commit it
+   leaves out is not gone to. */
+static int
+bgit_plan_down (struct bgit_planning *plan, const bgit_idset *from, long last, int mark,
+                const struct bgit_deepen *how, bgit_idset *ends)
+{
+    const bgit_idset *own = bgit_odb_ends (plan->odb);
+    bgit_idset now, next;
+    int rc = 0;
+    memset (&now, 0, sizeof now);
+    for (size_t i = 0; !rc && i < from->n; i++) {
+        int before = bgit_plan_flags (plan, from->ids[i], PLAN_SEEN);
+        rc = before < 0 ? -1 : before & PLAN_SEEN ? 0 : bgit_ids_put (&now, from->ids[i]);
+    }
+    for (long level = 1; !rc && now.n; level++) {
+        memset (&next, 0, sizeof next);
+        for (size_t i = 0; !rc && i < now.n; i++) {
+            const unsigned char *id = now.ids[i];
+            /* Nothing below asks for another commit while this one is used. */
+            const bgit_commit_facts *facts = bgit_commit_get (plan->odb, id);
+            int flags = bgit_plan_flags (plan, id, 0);
+            if (flags < 0) rc = -1;
+            if (rc || !facts ||
+                (how && (flags & PLAN_NOT || (how->by_date && facts->date < how->since))))
+                continue;
+            if (bgit_ids_put (&plan->within, id) < 0 ||
+                bgit_plan_flags (plan, id, how ? PLAN_TAKEN : 0) < 0)
+                rc = -1;
+            else if ((last && level >= last) || bgit_idset_find (own, id) >= 0)
+                rc = ends ? bgit_ids_put (ends, id) : 0;
+            else if (bgit_plan_flags (plan, id, mark) < 0) rc = -1;
+            else
+                for (int k = 0; !rc && k < facts->n_parents; k++) {
+                    int before = bgit_plan_flags (plan, facts->parents[k], PLAN_SEEN);
+                    rc = before < 0 ? -1 : before & PLAN_SEEN ? 0
+                       : bgit_ids_put (&next, facts->parents[k]);
+                }
+        }
+        bgit_idset_release (&now);
+        now = next;
+    }
+    bgit_idset_release (&now);
+    return rc;
+}
+
+static void
+bgit_plan_forget (struct bgit_planning *plan, int flags)
+{
+    for (size_t i = 0; i < plan->known.n; i++) plan->known.marks[i] &= (unsigned char) ~flags;
+    bgit_idset_release (&plan->within);
+}
+
+/* The commits that are left when some are not wanted, and of those the ones with
+   a parent that is not: these are the ends. */
+static int
+bgit_plan_select (struct bgit_planning *plan, const bgit_idset *roots,
+                  const struct bgit_deepen *how, bgit_idset *ends)
+{
+    int rc = 0;
+    if (how->n_nots) {
+        bgit_idset from, last;
+        memset (&from, 0, sizeof from);
+        memset (&last, 0, sizeof last);
+        rc = bgit_plan_roots (plan, how->nots, how->n_nots, &from);
+        if (!rc) rc = bgit_plan_down (plan, &from, 0, PLAN_NOT, NULL, &last);
+        for (size_t i = 0; !rc && i < last.n; i++)
+            if (bgit_plan_flags (plan, last.ids[i], PLAN_NOT) < 0) rc = -1;
+        bgit_idset_release (&from);
+        bgit_idset_release (&last);
+        bgit_plan_forget (plan, PLAN_SEEN);
+    }
+    if (!rc) rc = bgit_plan_down (plan, roots, 0, PLAN_WITHIN, how, ends);
+    for (size_t i = 0; !rc && i < plan->within.n; i++) {
+        const unsigned char *id = plan->within.ids[i];
+        const bgit_commit_facts *facts = bgit_commit_get (plan->odb, id);
+        int cut = 0, flags = bgit_plan_flags (plan, id, 0);
+        if (flags < 0) rc = -1;
+        for (int k = 0; !rc && facts && flags & PLAN_WITHIN && !cut && k < facts->n_parents; k++) {
+            int its = bgit_plan_flags (plan, facts->parents[k], 0);
+            if (its < 0) rc = -1;
+            cut = !(its & PLAN_TAKEN);
+        }
+        if (!rc && cut) rc = bgit_ids_put (ends, id);
+    }
+    return rc;
+}
+
+int
+bgit_shallow_plan (bgit_odb *odb, const char *const *wants, size_t n_wants,
+                   const char *const *theirs, size_t n_theirs, const struct bgit_deepen *how,
+                   struct bgit_shallow *out)
+{
+    struct bgit_planning plan;
+    bgit_idset roots, ends, from;
+    int own = bgit_odb_ends (odb)->n > 0, none = 0;
+    int whole = how && how->depth == BGIT_DEPTH_ALL;
+    int all = whole && !how->relative && !own;
+    memset (&plan, 0, sizeof plan);
+    memset (&roots, 0, sizeof roots);
+    memset (&ends, 0, sizeof ends);
+    memset (&from, 0, sizeof from);
+    memset (out, 0, sizeof *out);
+    plan.odb = odb;
+    int rc = bgit_plan_roots (&plan, theirs, n_theirs, &out->held);
+    for (size_t i = 0; !rc && i < out->held.n; i++)
+        if (bgit_plan_flags (&plan, out->held.ids[i], PLAN_THEIRS) < 0) rc = -1;
+    if (!rc) rc = bgit_plan_roots (&plan, wants, n_wants, &roots);
+    if (!rc && how && (how->by_date || how->n_nots)) {
+        rc = bgit_plan_select (&plan, &roots, how, &ends);
+        none = !rc && !plan.within.n;
+    } else if (!rc && how && how->relative) {
+        /* Counted from where theirs ends, also on branches that are not wanted
+           now, as far as something that may be seen leads there. */
+        rc = bgit_plan_roots (&plan, how->tips, how->n_tips, &roots);
+        if (!rc) rc = bgit_plan_down (&plan, &roots, 0, 0, NULL, NULL);
+        for (size_t i = 0; !rc && i < plan.within.n; i++) {
+            int flags = bgit_plan_flags (&plan, plan.within.ids[i], 0);
+            if (flags < 0 || (flags & PLAN_THEIRS && bgit_ids_put (&from, plan.within.ids[i]) < 0))
+                rc = -1;
+        }
+        bgit_plan_forget (&plan, PLAN_SEEN);
+        if (!rc)
+            rc = bgit_plan_down (&plan, &from, whole ? 0 : how->depth + 1L, PLAN_WITHIN, NULL, &ends);
+    } else if (!rc && !all && (how || own))
+        rc = bgit_plan_down (&plan, &roots, !how || whole ? 0 : how->depth, PLAN_WITHIN, NULL, &ends);
+
+    /* Tell what they do not know, and open what goes on now. */
+    for (size_t i = 0; !rc && i < ends.n; i++)
+        if (bgit_idset_find (&out->held, ends.ids[i]) < 0) rc = bgit_ids_put (&out->ends, ends.ids[i]);
+    for (size_t i = 0; !rc && i < out->held.n; i++) {
+        const unsigned char *id = out->held.ids[i];
+        int flags = bgit_plan_flags (&plan, id, 0);
+        if (flags < 0) rc = -1;
+        else if (how && (all || flags & PLAN_WITHIN) && bgit_idset_find (&ends, id) < 0)
+            rc = bgit_ids_put (&out->opened, id);
+        else rc = bgit_ids_put (&out->fresh, id);
+    }
+    for (size_t i = 0; !rc && i < ends.n; i++) rc = bgit_ids_put (&out->fresh, ends.ids[i]);
+    bgit_idset_release (&plan.known);
+    bgit_idset_release (&plan.within);
+    bgit_idset_release (&roots);
+    bgit_idset_release (&ends);
+    bgit_idset_release (&from);
+    return rc ? rc : none;
+}
+
+void
+bgit_shallow_release (struct bgit_shallow *plan)
+{
+    bgit_idset_release (&plan->held);
+    bgit_idset_release (&plan->fresh);
+    bgit_idset_release (&plan->ends);
+    bgit_idset_release (&plan->opened);
 }

@@ -10,6 +10,7 @@
 #  include <unistd.h>
 #endif
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +19,7 @@
 #include "loadables.h"
 
 #include "idset.h"
+#include "lock.h"
 #include "odb.h"
 #include "refs.h"
 #include "repo.h"
@@ -162,6 +164,57 @@ bgit_commit_ends (bgit_odb *odb, const char *sha)
     struct bgit_commit_table *table = bgit_commits_of (odb);
     return table && bgit_hex_to_sha (sha, id) == 0 &&
            bgit_idset_find (&table->ends, id) >= 0;
+}
+
+const bgit_idset *
+bgit_odb_ends (bgit_odb *odb)
+{
+    static const bgit_idset none;
+    struct bgit_commit_table *table = bgit_commits_of (odb);
+    return table ? &table->ends : &none;
+}
+
+int
+bgit_odb_ends_set (bgit_odb *odb, const bgit_idset *ends)
+{
+    bgit_idset now;
+    int rc = 0;
+    memset (&now, 0, sizeof now);
+    for (size_t i = 0; !rc && i < ends->n; i++)
+        rc = bgit_idset_add (&now, ends->ids[i], NULL) < 0 ? -1 : 0;
+    /* What was read of a commit goes by where the history ended then. */
+    bgit_commits_forget (odb);
+    if (!rc && !(odb->commits = calloc (1, sizeof *odb->commits))) rc = -1;
+    if (rc) {
+        bgit_idset_release (&now);
+        return -1;
+    }
+    odb->commits->ends = now;
+    odb->commits->ends_read = 1;
+    return 0;
+}
+
+int
+bgit_odb_ends_write (bgit_odb *odb)
+{
+    const char *path = odb->shallow;
+    bgit_lock lock;
+    const bgit_idset *ends = bgit_odb_ends (odb);
+    if (!path || bgit_lock_acquire (&lock, path) < 0) return -1;
+    int rc = 0;
+    for (size_t i = 0; !rc && i < ends->n; i++) {
+        char line[42];
+        bgit_sha_to_hex (ends->ids[i], line);
+        line[40] = '\n';
+        rc = bgit_lock_write (&lock, line, 41);
+    }
+    /* A list with nobody on it is no list: a whole history has none. */
+    if (!rc && !ends->n && unlink (path) < 0 && errno != ENOENT) rc = -1;
+    int why = errno;
+    if (rc || !ends->n) bgit_lock_rollback (&lock);
+    else if ((rc = bgit_lock_commit (&lock)) < 0) why = errno;
+    if (rc) fprintf (stderr, "error: could not write '%s': %s\n", path, strerror (why));
+    return rc;
 }
 
 const bgit_commit_facts *

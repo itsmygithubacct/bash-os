@@ -22,6 +22,7 @@
 
 #include <stddef.h>
 
+#include "idset.h"
 #include "odb.h"
 #include "repo.h"
 
@@ -55,6 +56,13 @@ const bgit_commit_facts *bgit_commit_get (bgit_odb *odb,
 /* Whether a shallow history ends with this commit. It has parents, but they are
    no part of the history: the facts above name none. */
 int bgit_commit_ends (bgit_odb *odb, const char *sha);
+
+/* All commits a shallow history ends with: none in a whole one. SET puts others
+   in their place, for this store only; WRITE puts them into the file, which
+   goes away with the last of them. Both return 0, or -1; WRITE says why. */
+const bgit_idset *bgit_odb_ends (bgit_odb *odb);
+int bgit_odb_ends_set (bgit_odb *odb, const bgit_idset *ends);
+int bgit_odb_ends_write (bgit_odb *odb);
 
 /* Let go of all of them. */
 void bgit_commits_forget (bgit_odb *odb);

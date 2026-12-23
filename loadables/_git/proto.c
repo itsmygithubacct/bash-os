@@ -19,6 +19,7 @@
 
 #include "loadables.h"
 
+#include "odb.h"
 #include "proto.h"
 
 /* ---- reading ------------------------------------------------------------ */
@@ -506,6 +507,48 @@ bgit_proto_read_refs_v0 (bgit_pkt_reader *reader, bgit_proto_ref **out,
     return 0;
 }
 
+/* What a fetch says of a history that is cut short, or is to be. */
+static int
+bgit_proto_cut (bgit_proto_io *io, const struct bgit_proto_shallow *cut)
+{
+    for (size_t i = 0; i < cut->n_ends; i++)
+        if (bgit_proto_writef (io, "shallow %s\n", cut->ends[i]) < 0) return -1;
+    if (cut->depth && bgit_proto_writef (io, "deepen %d\n", cut->depth) < 0) return -1;
+    if (cut->relative && bgit_proto_writef (io, "deepen-relative\n") < 0) return -1;
+    if (cut->since && bgit_proto_writef (io, "deepen-since %s\n", cut->since) < 0) return -1;
+    for (size_t i = 0; i < cut->n_nots; i++)
+        if (bgit_proto_writef (io, "deepen-not %s\n", cut->nots[i]) < 0) return -1;
+    return 0;
+}
+
+/* One line of the far end on that: "shallow <id>" or "unshallow <id>". The
+   first are kept in front of the second. */
+static int
+bgit_proto_end (bgit_proto_io *io, const unsigned char *line, size_t len)
+{
+    while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) len--;
+    size_t opened = len > 10 && !memcmp (line, "unshallow ", 10) ? 10 : 0;
+    size_t skip = opened ? opened : len > 8 && !memcmp (line, "shallow ", 8) ? 8 : 0;
+    char id[41];
+    unsigned char raw[20];
+    if (!skip || len != skip + 40) return 0;
+    memcpy (id, line + skip, 40);
+    id[40] = '\0';
+    if (bgit_hex_to_sha (id, raw) < 0) return 0;
+    size_t n = io->n_ends + io->n_opened;
+    char (*grown)[41] = realloc (io->ends, (n + 1) * sizeof *grown);
+    if (!grown) return -1;
+    io->ends = grown;
+    if (opened) {
+        memcpy (grown[n], id, 41);
+        io->n_opened++;
+    } else {
+        memmove (grown[n], grown[io->n_ends], 41);
+        memcpy (grown[io->n_ends++], id, 41);
+    }
+    return 0;
+}
+
 int
 bgit_proto_fetch (bgit_proto_io *io,
                   const char *const *wants, size_t n_wants,
@@ -515,6 +558,9 @@ bgit_proto_fetch (bgit_proto_io *io,
     *pack = NULL;
     *pack_len = 0;
     io->shallow = 0;
+    free (io->ends);
+    io->ends = NULL;
+    io->n_ends = io->n_opened = 0;
     if (bgit_proto_writef (io, "command=fetch\n") < 0 ||
         bgit_proto_writef (io, "object-format=sha1\n") < 0 ||
         bgit_proto_delim (io) < 0)
@@ -525,6 +571,7 @@ bgit_proto_fetch (bgit_proto_io *io,
         bgit_proto_writef (io, "no-progress\n") < 0 ||
         bgit_proto_writef (io, "include-tag\n") < 0)
         return -1;
+    if (io->cut && io->can_shallow && bgit_proto_cut (io, io->cut) < 0) return -1;
     for (size_t i = 0; i < n_wants; i++)
         if (bgit_proto_writef (io, "want %s\n", wants[i]) < 0) return -1;
     for (size_t i = 0; i < n_haves; i++)
@@ -538,20 +585,24 @@ bgit_proto_fetch (bgit_proto_io *io,
 
     unsigned char *body = NULL;
     size_t len = 0, cap = 0;
-    int in_pack = 0;
+    int in_pack = 0, in_info = 0;
     bgit_proto_aside aside;
     memset (&aside, 0, sizeof aside);
     for (;;) {
         const unsigned char *data = NULL;
         int got = bgit_pkt_read (reader, &data);
         if (got == BGIT_PKT_FLUSH || got == BGIT_PKT_EOF) break;
-        if (got == BGIT_PKT_DELIM) continue;
+        if (got == BGIT_PKT_DELIM) { in_info = 0; continue; }
         if (got < 0) { free (body); return -1; }
         if (!in_pack) {
             /* Section headers, and the acknowledgments of a far end that
                answers one even though this one said it was done. */
             if (bgit_proto_refused (data, got)) { free (body); return -1; }
-            if (got >= 12 && !memcmp (data, "shallow-info", 12)) io->shallow = 1;
+            if (got >= 12 && !memcmp (data, "shallow-info", 12)) in_info = io->shallow = 1;
+            else if (in_info && bgit_proto_end (io, data, (size_t) got) < 0) {
+                free (body);
+                return -1;
+            }
             if (got >= 8 && !memcmp (data, "packfile", 8)) in_pack = 1;
             continue;
         }

@@ -41,11 +41,53 @@ int bgit_reachable_objects (bgit_odb *odb, const char *const *roots,
                             uint32_t **names, size_t *n_ids,
                             char missing[41]);
 
+/* Where histories end besides the ends of this store: HELD for what the stops
+   reach, FRESH for what the roots do. An end in OPENED is one no more: what lies
+   behind it is wanted as a root is, its own files are there. Any of them may be
+   NULL. */
+struct bgit_cut {
+    const bgit_idset *held, *fresh, *opened;
+};
+
+/* The same as bgit_reachable_objects for histories that are CUT short. */
+int bgit_reachable_cut (bgit_odb *odb, const char *const *roots,
+                        size_t n_roots, const char *const *stop,
+                        size_t n_stop, const struct bgit_cut *cut,
+                        char (**ids)[41], uint32_t **names, size_t *n_ids,
+                        char missing[41]);
+
 /* Whether all that ROOTS reach is here; what STOP reaches is taken to be.
    Returns 1, 0 with the first one MISSING, or -1. A submodule's commit is not
-   looked for, nor what lies behind the end of a shallow history. */
+   looked for, nor what lies behind the end of a shallow history. CUT may be
+   NULL. */
 int bgit_connected (bgit_odb *odb, const char *const *roots, size_t n_roots,
-                    const char *const *stop, size_t n_stop, char missing[41]);
+                    const char *const *stop, size_t n_stop,
+                    const struct bgit_cut *cut, char missing[41]);
+
+/* What a fetch asks for that wants less than everything: so many commits down
+   from what it wants, or from where its own history ends when RELATIVE; or
+   the commits not older than SINCE and not reached by NOTS. */
+enum { BGIT_DEPTH_ALL = 0x7fffffff };
+struct bgit_deepen {
+    int depth, relative, by_date;
+    long long since;
+    const char *const *nots;
+    size_t n_nots;
+    const char *const *tips;     /* what may be seen here, for RELATIVE */
+    size_t n_tips;
+};
+
+/* What follows from that for one end that has the history THEIRS cuts short:
+   the ENDS to tell it of, those of its own that are none any more (OPENED),
+   and the two lists a walk needs. Without HOW, only the ends of this store
+   count. Returns 0, 1 when no commit remains, or -1. */
+struct bgit_shallow {
+    bgit_idset held, fresh, ends, opened;
+};
+int bgit_shallow_plan (bgit_odb *odb, const char *const *wants, size_t n_wants,
+                       const char *const *theirs, size_t n_theirs, const struct bgit_deepen *how,
+                       struct bgit_shallow *out);
+void bgit_shallow_release (struct bgit_shallow *plan);
 
 /* Of the commits a walk from ROOTS comes to, those that STOP reaches as well go
    into OUT: all it has to be kept from. The history is only read as far as that
