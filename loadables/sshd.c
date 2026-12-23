@@ -21,6 +21,8 @@
 #include <netdb.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <sys/xattr.h>
+#include <endian.h>
 #include <signal.h>
 #include <dirent.h>
 #include <stdio.h>
@@ -2384,11 +2386,27 @@ bsshd_fields (char *line, char **field, int n)
   return have;
 }
 
+/* Is TEXT the id NUMBER? The C library takes blanks and a + before it, too.
+   -1: it is no clear number. */
 static int
-bsshd_is_number (const char *text, unsigned long number)
+bsshd_is_id (const char *text, unsigned long number)
 {
   char *end;
-  return *text >= '0' && *text <= '9' && strtoul (text, &end, 10) == number && !*end;
+  text += strspn (text, " \t\n\v\f\r");
+  text += *text == '+';
+  if (*text < '0' || *text > '9')
+    return -1;
+  errno = 0;
+  unsigned long value = strtoul (text, &end, 10);
+  return *end || errno || value > UINT32_MAX ? -1 : value == number;
+}
+
+/* An empty line, or a comment. */
+static int
+bsshd_line_says_nothing (const char *line)
+{
+  line += strspn (line, " \t\r");
+  return !*line || *line == '#';
 }
 
 /* Does a line of PATH begin with a +, which takes in accounts of NIS? Also 1
@@ -2403,6 +2421,49 @@ bsshd_names_nis (const char *path)
   return !bsshd_lines_end (&in) || found;
 }
 
+/* Has the folder PATH an entry whose name ends in one of ENDS or, with OTHERS,
+   is none of them? No folder has none; 1 also when that cannot be told. */
+static int
+bsshd_folder_has (const char *path, const char *const *ends, int others)
+{
+  DIR *folder = opendir (path);
+  struct dirent *entry;
+  int found = 0;
+  if (!folder) return errno != ENOENT;
+  while (!found && (errno = 0, entry = readdir (folder)))
+    {
+      size_t len = strlen (entry->d_name);
+      int one = 0;
+      if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
+      for (const char *const *end = ends; *end; end++)
+        one |= others ? !strcmp (entry->d_name, *end)
+                      : len >= strlen (*end) && !strcmp (entry->d_name + len - strlen (*end), *end);
+      found = one != others;
+    }
+  if (!found) found = errno != 0;
+  closedir (folder);
+  return found;
+}
+
+/* Does systemd know accounts that /etc/passwd and /etc/group do not? They come
+   from records in some folders, and from services. Those named here only have
+   users of units and containers, with ids of their own, or pass on what the
+   other places say; systemd-homed counts when it has a home. */
+static int
+bsshd_systemd_has_accounts (void)
+{
+  static const char *const folders[] = { "/etc/userdb", "/run/userdb", "/run/host/userdb", "/usr/local/lib/userdb", "/usr/lib/userdb" };
+  static const char *const records[] = { ".user", ".group", ".membership", NULL };
+  static const char *const harmless[] = { "io.systemd.DynamicUser", "io.systemd.Machine", "io.systemd.Multiplexer", "io.systemd.NameServiceSwitch", "io.systemd.DropIn", "io.systemd.Home", NULL };
+  static const char *const identities[] = { ".identity", NULL }, *const homes[] = { ".home", ".homedir", NULL };
+  struct stat st;
+  for (size_t i = 0; i < sizeof folders / sizeof *folders; i++)
+    if (bsshd_folder_has (folders[i], records, 0)) return 1;
+  if (bsshd_folder_has ("/run/systemd/userdb", harmless, 1)) return 1;
+  if (lstat ("/run/systemd/userdb/io.systemd.Home", &st) < 0) return errno != ENOENT;
+  return bsshd_folder_has ("/var/lib/systemd/home", identities, 0) || bsshd_folder_has ("/home", homes, 0);
+}
+
 /* Are all accounts and groups in /etc/passwd and /etc/group? With LDAP, NIS or
    sssd in /etc/nsswitch.conf somebody may be in a group whom these files do
    not name. Without that file, or a line in it, only they are read. */
@@ -2411,7 +2472,7 @@ bsshd_accounts_in_files (void)
 {
   static const char *const about[] = { "passwd", "group", "initgroups", "passwd_compat", "group_compat" };
   struct bsshd_lines in = { .file = fopen ("/etc/nsswitch.conf", "re") };
-  int known = 1, compat = 0;
+  int known = 1, compat = 0, records = 0;
   if (!in.file) return errno == ENOENT;
   for (char *line; known && (line = bsshd_line_next (&in)); )
     {
@@ -2428,17 +2489,19 @@ bsshd_accounts_in_files (void)
            source = strtok_r (NULL, " \t\r]", &save))
         {
           if (!strcmp (source, "compat")) compat = 1;
-          else if (strcmp (source, "files") && strcmp (source, "systemd")) known = 0;
+          else if (!strcmp (source, "systemd")) records = 1;
+          else if (strcmp (source, "files")) known = 0;
         }
     }
-  return bsshd_lines_end (&in) && known && !(compat && (bsshd_names_nis ("/etc/passwd") || bsshd_names_nis ("/etc/group")));
+  return bsshd_lines_end (&in) && known && !(compat && (bsshd_names_nis ("/etc/passwd") || bsshd_names_nis ("/etc/group")))
+         && !(records && bsshd_systemd_has_accounts ());
 }
 
 /* Is GID the group of UID alone? Debian gives each account a group of its own,
    and with it a umask that lets the group write. All that have it, as their
    own or in its list, are this user, and there has to be one. A name in the
-   list without an account, or a group without a line, is not known to be, and
-   nothing is when the files cannot be read to their end or are not all. */
+   list without an account, a line without a clear number, or a group without a
+   line, is not known to be, and nothing is when the files cannot be read to their end or are not all. */
 static int
 bsshd_group_is_own (gid_t gid, uid_t uid)
 {
@@ -2447,42 +2510,73 @@ bsshd_group_is_own (gid_t gid, uid_t uid)
   if (!bsshd_accounts_in_files ()) return 0;
   struct bsshd_lines accounts = { .file = fopen ("/etc/passwd", "re") };
   for (char *line; !others && (line = bsshd_line_next (&accounts)); )
-    if (bsshd_fields (line, field, 5) >= 4 && bsshd_is_number (field[3], gid))
-      {
-        found = 1;
-        others = !bsshd_is_number (field[2], uid);
-      }
+    {
+      if (bsshd_line_says_nothing (line)) continue;
+      int its = bsshd_fields (line, field, 5) >= 4 ? bsshd_is_id (field[3], gid) : -1;
+      if (!its) continue;
+      found = 1;
+      others = its < 0 || bsshd_is_id (field[2], uid) != 1;
+    }
   others |= !bsshd_lines_end (&accounts);
   if (others) return 0;
   struct bsshd_lines groups = { .file = fopen ("/etc/group", "re") };
   for (char *line; !others && (line = bsshd_line_next (&groups)); )
-    if (bsshd_fields (line, field, 4) == 4 && bsshd_is_number (field[2], gid))
-      {
-        char *save;
-        named = 1;
-        for (char *name = strtok_r (field[3], ", \t\r", &save); name && !others;
-             name = strtok_r (NULL, ", \t\r", &save))
-          {
-            bc_user_info member;
-            found = 1;
-            others = bc_lookup_user_by_name (name, &member) < 0 || member.uid != uid;
-          }
-      }
+    {
+      if (bsshd_line_says_nothing (line)) continue;
+      int have = bsshd_fields (line, field, 4), its = have >= 3 ? bsshd_is_id (field[2], gid) : -1;
+      char *save;
+      if (!its) continue;
+      named = 1;
+      others = its < 0;
+      for (char *name = have == 4 ? strtok_r (field[3], ", \t\r", &save) : NULL; name && !others;
+           name = strtok_r (NULL, ", \t\r", &save))
+        {
+          bc_user_info member;
+          found = 1;
+          others = bc_lookup_user_by_name (name, &member) < 0 || member.uid != uid;
+        }
+    }
   others |= !bsshd_lines_end (&groups);
   return named && found && !others;
 }
 
-/* May somebody else than UID write to this? */
+/* Does the ACL of PATH let a named user or a named group write? 1 also when it
+   cannot be read. What it gives them ends at its mask, which the mode has as
+   the bits of the group: only with S_IWGRP is there something to ask. */
 static int
-bsshd_others_write (const struct stat *st, uid_t uid)
+bsshd_acl_writes (const char *path)
+{
+  struct { uint16_t tag, perm; uint32_t id; } entry;    /* little endian */
+  enum { VERSION = 2, NAMED_USER = 2, NAMED_GROUP = 8, WRITE = 2 };
+  unsigned char acl[4096];
+  uint32_t version;
+  ssize_t n = getxattr (path, "system.posix_acl_access", acl, sizeof acl);
+  if (n < 0)
+    return errno != ENODATA && errno != ENOTSUP;
+  memcpy (&version, acl, sizeof version);
+  if (n < (ssize_t) sizeof version || (n - sizeof version) % sizeof entry || le32toh (version) != VERSION)
+    return 1;
+  for (size_t at = sizeof version; at < (size_t) n; at += sizeof entry)
+    {
+      memcpy (&entry, acl + at, sizeof entry);
+      if (le16toh (entry.tag) & (NAMED_USER | NAMED_GROUP) && le16toh (entry.perm) & WRITE)
+        return 1;
+    }
+  return 0;
+}
+
+/* May somebody else than UID write to PATH, whose state is ST? */
+static int
+bsshd_others_write (const char *path, const struct stat *st, uid_t uid)
 {
   return st->st_mode & S_IWOTH
-         || (st->st_mode & S_IWGRP && !bsshd_group_is_own (st->st_gid, uid));
+         || (st->st_mode & S_IWGRP
+             && (bsshd_acl_writes (path) || !bsshd_group_is_own (st->st_gid, uid)));
 }
 
 /* OpenSSH StrictModes. The key file is a regular file, not group or world
-   writable (a group that only the user is in does not count), owned by the user or (only when it lives under that user's home)
-   by root. Each directory from the file up through the home, or through /
+   writable (a group that only the user is in does not count), owned by the
+   user or (only when it lives under that user's home) by root. Each directory from the file up through the home, or through /
    when the file is outside the home, is owned by the user or root and is not
    group or world writable. Outside the home a sticky directory such as /tmp
    may be writable by others. */
@@ -2496,7 +2590,7 @@ bsshd_strictmodes_ok (const char *path, uid_t uid, const char *home)
 
   if (!path || stat (path, &st) < 0 || !S_ISREG (st.st_mode))
     return 0;
-  if (bsshd_others_write (&st, uid))
+  if (bsshd_others_write (path, &st, uid))
     return 0;
   if (realpath (path, canon) == NULL)
     return 0;
@@ -2520,7 +2614,7 @@ bsshd_strictmodes_ok (const char *path, uid_t uid, const char *home)
       dir = canon[0] ? canon : "/";
       if (stat (dir, &st) < 0 || !S_ISDIR (st.st_mode))
         return 0;
-      writable = bsshd_others_write (&st, uid);
+      writable = bsshd_others_write (dir, &st, uid);
       sticky = (st.st_mode & S_ISVTX) != 0
                && !(have_home && bsshd_path_under (dir, home_canon));
       if ((st.st_uid != uid && st.st_uid != 0) || (writable && !sticky))

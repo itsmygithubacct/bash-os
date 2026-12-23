@@ -217,6 +217,7 @@ def own_group(binary):
     files = {name: Path(f"/etc/{name}").read_text() for name in ("passwd", "group")}
     home, switch = W / "tester", Path("/etc/nsswitch.conf")
     places = home, home / ".ssh", home / ".ssh" / "authorized_keys"
+    mounts = []
     def account(name, gid):
         return f"{name}:x:1000:{gid}::{home}:/bin/bash\n"
     alone = files["passwd"].replace(":1000:1000:", ":1000:1001:").replace(account("tester", 1001), account("tester", 1000))
@@ -237,6 +238,11 @@ def own_group(binary):
             if not binary:
                 return
             # What ours cannot know refuses. Debian's asks all sources.
+            def mount(kind, *where):
+                for place in where:
+                    subprocess.run(["mount", "-t", kind, "none", place], check=True)
+                    mounts.insert(0, place)
+            mount("tmpfs", "/run")
             def shut(home_mode):
                 for place, mode in zip(places, (home_mode, 0o700, 0o600)):
                     place.chmod(mode)
@@ -255,6 +261,64 @@ def own_group(binary):
             switch.write_text("group: compat\n")
             Path("/etc/group").write_text(files["group"] + "+:::\n")
             yield "compat with NIS", server.ssh("echo in")[1], ""
+            switch.write_text("passwd: files\ngroup: files\n")
+            # Numbers as the C library reads them, and lines without one.
+            for name, line, want in (
+                    ("passwd", "other:x:1002: 1000::/:/bin/sh", ""), ("passwd", "other:x:1002:+1000::/:/bin/sh", ""), ("passwd", "other:x:1002:1000x::/:/bin/sh", ""),
+                    ("passwd", "other:x:1002:4294968296::/:/bin/sh", ""), ("passwd", "other:x:1002", ""), ("passwd", "same:x:+1000: 1000::/:/bin/sh", "in"), ("passwd", "\n# other:x:1002:1000::/:", "in"),
+                    ("group", "more:x: +1000:root", ""), ("group", "more:x::root", ""), ("group", "more:x:1000", "in"), ("group", "more:x:+1000:tester", "in"), ("group", "more:x:1001:root", "in")):
+                Path("/etc/passwd").write_text(alone + (line + "\n" if name == "passwd" else ""))
+                Path("/etc/group").write_text(files["group"] + (line + "\n" if name == "group" else ""))
+                yield f"{name} {line!r}", server.ssh("echo in")[1], want
+            Path("/etc/passwd").write_text(alone)
+            Path("/etc/group").write_text(files["group"])
+            # An ACL that lets somebody else write; the mode shows its mask.
+            def acl(*named, group=7, mask=7):
+                entries = (1, 7, NOBODY), *named, (4, group, NOBODY), (16, mask, NOBODY), (32, 5, NOBODY)
+                return struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in sorted(entries))
+            NOBODY = 0xffffffff
+            for place in places:
+                for what, value, want in (("no name", acl(), "in"), ("a user who reads", acl((2, 5, 1000)), "in"), ("a user who writes", acl((2, 7, 1000), group=0), ""),
+                                          ("a group that writes", acl((8, 6, 1000)), ""), ("a user, but the mask", acl((2, 7, 1000), mask=5), "in")):
+                    os.setxattr(place, "system.posix_acl_access", value)
+                    yield f"an ACL of {place.name}, {what}", server.ssh("echo in")[1], want
+                os.removexattr(place, "system.posix_acl_access")
+                shut(0o775)
+            text = places[2].read_text()
+            mount("ramfs", home)
+            places[1].mkdir()
+            places[2].write_text(text)
+            shut(0o775)
+            yield "a filesystem without ACLs", server.ssh("echo in")[1], "in"
+            subprocess.run(["umount", "-l", mounts.pop(0)], check=True)
+            # Accounts that systemd has from elsewhere.
+            switch.write_text("passwd: files systemd\ngroup: files [SUCCESS=merge] systemd\n")
+            yield "systemd, nothing there", server.ssh("echo in")[1], "in"
+            services = Path("/run/systemd/userdb")
+            services.mkdir(parents=True)
+            for name, want in (("/run/userdb/README", "in"), ("/run/userdb/mallory.user", ""), ("/etc/userdb/mallory:tester.membership", ""), ("/run/host/userdb/more.group", ""),
+                               (services / "io.systemd.DynamicUser", "in"), (services / "io.example.Accounts", "")):
+                record = Path(name)
+                record.parent.mkdir(parents=True, exist_ok=True)
+                record.touch()
+                yield f"systemd, {name}", server.ssh("echo in")[1], want
+                record.unlink()
+            Path("/run/userdb").rmdir()
+            Path("/run/userdb").touch()
+            yield "systemd, a folder that cannot be read", server.ssh("echo in")[1], ""
+            Path("/run/userdb").unlink()
+            Path("/run/userdb").mkdir()
+            (services / "io.systemd.Home").touch()
+            yield "systemd-homed without a home", server.ssh("echo in")[1], "in"
+            if Path("/var/lib/systemd").is_dir():
+                mount("tmpfs", "/var/lib/systemd")
+                known = Path("/var/lib/systemd/home")
+                known.mkdir()
+                (known / "mallory.identity").touch()
+                yield "systemd-homed with a home", server.ssh("echo in")[1], ""
+            switch.write_text("passwd: files\ngroup: files\n")
+            Path("/run/userdb/mallory.user").touch()
+            yield "records that nobody asks for", server.ssh("echo in")[1], "in"
             switch.write_text("")
             # A line without an end: there is not enough memory to read on.
             Path("/etc/group").write_text(files["group"])
@@ -267,6 +331,8 @@ def own_group(binary):
             shut(0o755)
             yield "the same, a home of the user alone", server.ssh("echo in")[1], "in"
     finally:
+        for place in mounts:
+            subprocess.run(["umount", "-l", place], check=True)
         switch.unlink(missing_ok=True)
         os.symlink("/mnt/etc/nsswitch.conf", switch)
         for name, text in files.items():
