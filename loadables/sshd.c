@@ -3648,6 +3648,14 @@ bsshd_encrypted_handle_direct_tcpip (ssh_session session,
 	                      ssh_message_free (msg);
 	                      continue;
 	                    }
+	                  /* A key with a command of its own gets that one here too. */
+	                  if (authz && authz->forced_command[0])
+	                    {
+	                      cmd_copy = strdup (authz->forced_command);
+	                      ssh_message_channel_request_reply_success (msg);
+	                      ssh_message_free (msg);
+	                      break;
+	                    }
 	                  ssh_message_channel_request_reply_success (msg);
 	                  ssh_message_free (msg);
 	                  int rc = run_local_stream (ss->command, target, sch,
