@@ -40,6 +40,7 @@
 #include "loadables.h"
 #include "gnu-longopt.h"
 #include "gnu-quote.h"
+#include "run-killable.h"
 
 #ifndef FICLONE
 #  define FICLONE _IOW (0x94, 9, int)
@@ -304,6 +305,25 @@ cp_make_backup (cp_ctx *c, const char *dst)
     free (c->backup_note);
     c->backup_note = name;
     return 0;
+}
+
+static int
+cp_backup_hits_source (cp_ctx *c, const char *src, const char *dst)
+{
+    if (!bos_backup_hits_source (src, dst, c->backup, c->suffix))
+        return 0;
+    cp_err (0, "backing up %s might destroy source;  %s not copied", cp_q (dst), cp_q (src));
+    return 1;
+}
+
+/* The copy failed: DST gets back what was moved aside to NAME. */
+static void
+cp_unbackup (cp_ctx *c, const char *name, const char *dst)
+{
+    if (rename (name, dst) < 0)
+        cp_err (errno, "cannot un-backup %s", cp_q (dst));
+    else if (c->verbose)
+        cp_out ("%s -> %s (unbackup)\n", cp_q (name), cp_q (dst));
 }
 
 /* ---- names -------------------------------------------------------------- */
@@ -840,6 +860,11 @@ cp_regular (cp_ctx *c, const char *src, const char *dst, const struct stat *ss,
         close (sfd);
         return -1;
     }
+    if (!cp_same (&sfst, ss)) {
+        cp_err (0, "skipping file %s, as it was replaced while being copied", cp_q (src));
+        close (sfd);
+        return -1;
+    }
 
     mode_t create_mode = c->no_mode ? 0666
                          : c->p_mode ? (ss->st_mode & S_IRWXU)
@@ -1105,6 +1130,7 @@ static int
 cp_copy (cp_ctx *c, const char *src, const char *dst, int top)
 {
     struct stat ss, dl, ds;
+    char *aside = NULL;         /* what was at DST */
     int follow = c->deref == CP_DEREF_ALWAYS || (c->deref == CP_DEREF_ARGS && top);
 
     if ((follow ? stat (src, &ss) : lstat (src, &ss)) < 0) {
@@ -1233,9 +1259,12 @@ cp_copy (cp_ctx *c, const char *src, const char *dst, int top)
             cp_err (0, "will not overwrite just-created %s with %s", cp_q (dst), cp_q (src));
             return -1;
         }
+        if (cp_backup_hits_source (c, src, dst))
+            return -1;
         if (c->backup != BOS_BACKUP_NONE && !c->attr_only) {
             if (cp_make_backup (c, dst) < 0)
                 return -1;
+            aside = strdup (c->backup_note);
             exists = 0;
         } else if (c->remove_dest && as != CP_AS_HARDLINK && as != CP_AS_SYMBOLIC) {
             if (cp_remove (c, dst) < 0)
@@ -1270,6 +1299,9 @@ cp_copy (cp_ctx *c, const char *src, const char *dst, int top)
     }
     if (rc == 0 && track && !earlier)
         cp_seen_add (c, &ss, dst);
+    if (rc < 0 && aside)
+        cp_unbackup (c, aside, dst);
+    free (aside);
     return rc;
 }
 
@@ -1318,6 +1350,7 @@ cp_dir (cp_ctx *c, const char *src, const char *dst, const struct stat *ss, int 
     struct stat dl;
     int rc = 0, created = 0;
     mode_t made_mode = 0;
+    char *aside = NULL;         /* what was at DST */
 
     if (!c->recursive) {
         cp_err (0, "-r not specified; omitting directory %s", cp_q (src));
@@ -1355,10 +1388,12 @@ cp_dir (cp_ctx *c, const char *src, const char *dst, const struct stat *ss, int 
             cp_err (0, "cannot overwrite non-directory %s with directory %s", cp_q (dst), cp_q (src));
             return -1;
         }
+        if (cp_backup_hits_source (c, src, dst))
+            return -1;
         /* -b moves the file aside; the -v line does not mention it. */
         if (cp_make_backup (c, dst) < 0)
             return -1;
-        free (c->backup_note);
+        aside = c->backup_note;
         c->backup_note = NULL;
         have = 0;
         lstat_errno = ENOENT;
@@ -1376,6 +1411,9 @@ cp_dir (cp_ctx *c, const char *src, const char *dst, const struct stat *ss, int 
                       : (ss->st_mode & 07777);
         if (mkdir (dst, mode) < 0) {
             cp_err (errno, "cannot create directory %s", cp_q (dst));
+            if (aside)
+                cp_unbackup (c, aside, dst);
+            free (aside);
             return -1;
         }
         created = 1;
@@ -1391,6 +1429,7 @@ cp_dir (cp_ctx *c, const char *src, const char *dst, const struct stat *ss, int 
         }
         cp_verbose (c, src, dst);
     }
+    free (aside);
     (void) top;
     if (created)
         cp_mark_add (&c->dirs, dl.st_dev, dl.st_ino, dst);
@@ -1763,8 +1802,8 @@ cp_cleanup (cp_ctx *c)
     cp_ohold = 0;
 }
 
-int
-cp_builtin (WORD_LIST *list)
+static int
+cp_run (WORD_LIST *list)
 {
     cp_ctx c;
     bos_getopt g;
@@ -2060,6 +2099,13 @@ cp_builtin (WORD_LIST *list)
     bos_getopt_free (&g);
     cp_cleanup (&c);
     return sh_chkwrite (rc);
+}
+
+/* ^C must not leave its descriptors and memory in an interactive shell. */
+int
+cp_builtin (WORD_LIST *list)
+{
+    return bos_interrupt_returns () ? bos_run_killable (cp_run, list, NULL) : cp_run (list);
 }
 
 char *cp_doc[] = {

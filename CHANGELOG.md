@@ -222,6 +222,7 @@ All notable changes to bash-os are recorded here. Versions follow
   an entry, and `--noproxy` takes networks such as `10.0.0.0/8`.
 - `prlimit` without a process, and `ionice`, `chrt` and `renice` with process 0, change only their own short life and no longer the shell. `prlimit --pid $$` still changes the shell.
 - `chrt --sched-runtime` works with `--other` and `--batch`.
+- `cp -b` refuses a source that has the name of the backup, and gives the old file its name back when the copy fails. ^C leaves no open files in the shell.
 - `mv -b b~ b` no longer replaces the source by the backup, which lost its text without a word; it refuses, as on Debian.
 
 ### Fixes
