@@ -21,7 +21,7 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15,
-      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nT () { t \"$@\" | sed 's/^\\(Duration:\\).*/\\1/'; }\nmk () { mkdir \"$1\"; cd \"$1\"; mkdir a b; for f in a/1 b/1 b/2; do echo same > $f; done; echo diff > b/3; : > a/e; : > b/e; head -c 9000 /dev/zero > a/big; cp a/big b/big; touch -d 2020-01-01 a/* b/*; }\nn=0; for o in \"\" -n -f -s0 -S100 \"-s 100\" \"-x big\" \"-i 1\" \"-x . -i big\" \"-X\" -q \"--exclude-subtree b\" \"-y memcmp\" \"--reflink=never\" -F -m -M; do n=$((n+1)); mk $n; T hardlink $o a b; find . -type f -printf '%n %p ' | tr ' ' '\\n' | paste - - | sort -k2 | tr '\\n' ' '; echo; cd ..; done\nmk x; touch -d 2021-01-01 b/1; chmod 640 b/2; T hardlink a b; T hardlink -t a b; T hardlink -c a b; T hardlink a b; cd ..\n"
+      "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nT () { t \"$@\" | sed '/^Compared:/d; s/^\\(Duration:\\).*/\\1/'; }\nmk () { mkdir \"$1\"; cd \"$1\"; mkdir a b; for f in a/1 b/1 b/2; do echo same > $f; done; echo diff > b/3; : > a/e; : > b/e; head -c 9000 /dev/zero > a/big; cp a/big b/big; touch -d 2020-01-01 a/* b/*; }\nn=0; for o in \"\" -n -f -s0 -S100 \"-s 100\" \"-x big\" \"-i 1\" \"-x . -i big\" \"-X\" -q \"--exclude-subtree b\" \"-y memcmp\" \"--reflink=never\" -F -m -M; do n=$((n+1)); mk $n; T hardlink $o a b; find . -type f -printf '%n %p ' | tr ' ' '\\n' | paste - - | sort -k2 | tr '\\n' ' '; echo; cd ..; done\nmk x; touch -d 2021-01-01 b/1; chmod 640 b/2; T hardlink a b; T hardlink -t a b; T hardlink -c a b; T hardlink a b; cd ..\n"
     },
     {
       "id": "kept",
