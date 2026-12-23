@@ -63,6 +63,7 @@ gpasswd
 gpasswd --bogus
 grep --color=x a f
 hwclock --date=x --set
+infocmp --bogus
 ip -bogus
 ip -f x addr
 ip addr add x dev lo
