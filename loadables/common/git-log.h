@@ -28,7 +28,10 @@ enum {
     GIT_NODE_HIDDEN = 2048,     /* on the side that was not asked for */
     GIT_NODE_JUDGED = 4096,     /* the filters have been asked */
     GIT_NODE_KEPT = 8192,       /* and let it through */
-    GIT_NODE_REWRITTEN = 16384  /* `line` has been worked out */
+    GIT_NODE_REWRITTEN = 16384, /* `line` has been worked out */
+    GIT_NODE_TWIN = 32768,      /* the other side has the same change */
+    GIT_NODE_BELOW = 65536,     /* comes before one that --ancestry-path names */
+    GIT_NODE_ABOVE = 131072     /* comes from one of those, or is it */
 };
 
 struct git_node {
@@ -39,6 +42,9 @@ struct git_node {
     struct git_node **born;     /* the parents it has */
     struct git_node **parents;  /* those that the paths leave to be walked */
     struct git_node **line;     /* the nearest ones that are shown */
+    struct git_node **children; /* of those that are walked, the last found first */
+    int n_children;
+    struct git_line_file *lines; /* those that are followed, with -L */
     long long date, sort_date;
     const char *source;         /* the name it was first reached from */
     size_t unshown;             /* children that have to come before it */
@@ -63,7 +69,10 @@ struct git_history_word {
 
 enum { GIT_WORD_REVISION, GIT_WORD_RANGE, GIT_WORD_ALL, GIT_WORD_BRANCHES,
        GIT_WORD_TAGS, GIT_WORD_REMOTES, GIT_WORD_GLOB, GIT_WORD_EXCLUDE };
+enum { GIT_CHERRY_NO, GIT_CHERRY_PICK, GIT_CHERRY_MARK };
 enum { GIT_ORDER_FOUND, GIT_ORDER_TOPO, GIT_ORDER_DATE, GIT_ORDER_AUTHOR };
+
+struct git_line_file;
 
 /* One ref whose log is walked, from the newest entry on. */
 struct git_reflog_walk {
@@ -81,9 +90,16 @@ struct git_history {
     int n_words, negated;
     int order, first_parent, full, sparse, parents, graph, boundary, reverse;
     int left_right, left_only, right_only, source, reflog;
+    int cherry;                 /* what becomes of a change both sides have */
+    int children, ancestry;
+    const char **line_words;    /* what every -L says */
+    int n_line_words, lines_stay;       /* with --no-renames in one file */
+    struct git_history_word *through;   /* the commits of --ancestry-path=C */
+    int n_through;
+    struct git_nodes path_ends; /* and the nodes they are */
     int no_walk;                /* 1 in the order of their dates, 2 as given */
     long limit, skip;
-    const struct git_log_filter *filter;
+    struct git_log_filter *filter;
     const char *const *paths;
     int n_paths;
     /* The state of the walk. */
@@ -101,6 +117,10 @@ struct git_history {
     int log_dated;                                    /* --date= was given */
     const struct git_date_format *log_date;
 };
+
+static void git_lines_release (struct git_line_file *file);
+static int git_lines_pass (struct git_history *history, struct git_node *node);
+static int git_lines_begin (struct git_history *history);
 
 static int
 git_nodes_add (struct git_nodes *nodes, struct git_node *node)
@@ -244,6 +264,8 @@ git_history_release (struct git_history *history)
             if (node->line != node->parents) free (node->line);
             if (node->parents != node->born) free (node->parents);
             free (node->born);
+            free (node->children);
+            git_lines_release (node->lines);
             free (node);
         }
     free (history->slots);
@@ -261,6 +283,9 @@ git_history_release (struct git_history *history)
     free (history->log_selector);
     free (history->log_short);
     free (history->words);
+    free (history->through);
+    free (history->line_words);
+    free (history->path_ends.at);
     memset (history, 0, sizeof *history);
 }
 
@@ -388,7 +413,9 @@ git_history_rewrite (struct git_history *history, struct git_node *node)
     node->flags |= GIT_NODE_REWRITTEN;
     node->line = node->parents;
     node->n_line = node->n_parents > 0 ? node->n_parents : 0;
-    if (!history->n_paths || !(history->parents || history->graph)) return;
+    if ((!history->n_paths && !history->n_line_words) ||
+        !(history->parents || history->graph))
+        return;
     node->line = xmalloc ((size_t) (node->n_line + 1) * sizeof *node->line);
     node->n_line = 0;
     for (int i = 0; i < node->n_parents; i++) {
@@ -400,6 +427,8 @@ git_history_rewrite (struct git_history *history, struct git_node *node)
             if (!behind && parent->n_parents > 0) break;
             parent = behind;
         }
+        /* None of the lines that are followed came from there. */
+        if (parent && history->n_line_words && !parent->lines) parent = NULL;
         for (int j = 0; parent && j < node->n_line; j++)
             if (node->line[j] == parent) parent = NULL;
         if (parent) node->line[node->n_line++] = parent;
@@ -470,6 +499,95 @@ git_history_sort (struct git_history *history, struct git_nodes *nodes)
     free (stack.at);
 }
 
+/* A commit of one side and the id of its change. */
+struct git_history_change { struct git_node *node; char id[41]; };
+
+static int
+git_history_change_order (const void *a, const void *b)
+{
+    return strcmp (((const struct git_history_change *) a)->id,
+                   ((const struct git_history_change *) b)->id);
+}
+
+/* Mark the commits of A...B whose change the other side has as well. */
+static void
+git_history_find_twins (struct git_history *history)
+{
+    size_t sides[2] = { 0, 0 }, n = 0;
+    for (size_t i = 0; i < history->list.n; i++)
+        if (!(history->list.at[i]->flags & GIT_NODE_OUT))
+            sides[(history->list.at[i]->flags & GIT_NODE_LEFT) != 0]++;
+    if (!sides[0] || !sides[1]) return;
+    struct git_history_change *changes = xmalloc ((sides[0] + sides[1]) * sizeof *changes);
+    for (size_t i = 0; i < history->list.n; i++) {
+        struct git_node *node = history->list.at[i];
+        if (node->flags & GIT_NODE_OUT || node->n_born > 1) continue;
+        changes[n].node = node;
+        if (git_commit_patch_id (history->ctx, node->id, history->paths, history->n_paths,
+                                 changes[n].id) == 0)
+            n++;
+    }
+    qsort (changes, n, sizeof *changes, git_history_change_order);
+    for (size_t i = 0, end; i < n; i = end) {
+        int left = 0, right = 0;
+        for (end = i; end < n && !strcmp (changes[i].id, changes[end].id); end++)
+            if (changes[end].node->flags & GIT_NODE_LEFT) left = 1;
+            else right = 1;
+        for (size_t j = i; left && right && j < end; j++)
+            changes[j].node->flags |= GIT_NODE_TWIN;
+    }
+    free (changes);
+}
+
+/* Leave only what lies on a way from one of the commits that --ancestry-path
+   is about, or leads to one that it names. */
+static void
+git_history_keep_path (struct git_history *history)
+{
+    struct git_nodes *list = &history->list;
+    for (size_t i = 0; i < history->path_ends.n; i++)
+        history->path_ends.at[i]->flags |= GIT_NODE_ABOVE | (history->n_through ? GIT_NODE_BELOW : 0);
+    /* Children come first as a rule, but the dates may be wrong. */
+    for (int again = 1; again;) {
+        again = 0;
+        for (size_t i = 0; i < 2 * list->n; i++) {
+            struct git_node *node = list->at[i < list->n ? list->n - 1 - i : i - list->n];
+            for (int j = 0; j < node->n_parents; j++) {
+                struct git_node *parent = node->parents[j];
+                unsigned before = node->flags ^ parent->flags;
+                node->flags |= parent->flags & GIT_NODE_ABOVE;
+                parent->flags |= node->flags & GIT_NODE_BELOW;
+                if (before != (node->flags ^ parent->flags)) again = 1;
+            }
+        }
+    }
+    for (size_t i = 0; i < list->n; i++)
+        if (!(list->at[i]->flags & (GIT_NODE_ABOVE | GIT_NODE_BELOW)))
+            list->at[i]->flags |= GIT_NODE_OUT;
+    /* A merge is compared with fewer parents now. */
+    for (size_t i = 0; i < list->n; i++) {
+        list->at[i]->flags &= ~GIT_NODE_SAME;
+        if (!(list->at[i]->flags & GIT_NODE_OUT)) git_history_simplify (history, list->at[i]);
+    }
+}
+
+static void
+git_history_find_children (struct git_history *history)
+{
+    for (size_t i = history->no_walk ? history->list.n : 0; i < history->list.n; i++) {
+        struct git_node *node = history->list.at[i];
+        if (node->flags & GIT_NODE_OUT) continue;
+        for (int j = 0; j < node->n_parents && !(j && history->first_parent); j++) {
+            struct git_node *parent = node->parents[j];
+            parent->children = xrealloc (parent->children, (size_t) (parent->n_children + 1) *
+                                                           sizeof *parent->children);
+            memmove (parent->children + 1, parent->children,
+                     (size_t) parent->n_children++ * sizeof *parent->children);
+            parent->children[0] = node;
+        }
+    }
+}
+
 /* How many commits that are left out are looked at beyond the oldest one
    that is not: a date that is wrong may hide a way that leads back. */
 #define GIT_HISTORY_BEYOND 64
@@ -495,10 +613,15 @@ git_history_list (struct git_history *history)
         if (history->filter->until >= 0 && node->date > history->filter->until) continue;
         git_nodes_add (&history->list, node);
     }
+    if (history->cherry) git_history_find_twins (history);
+    if (history->ancestry) git_history_keep_path (history);
     size_t n = 0;
     for (size_t i = 0; i < history->list.n; i++) {
         node = history->list.at[i];
         if (node->flags & GIT_NODE_OUT) continue;
+        /* This one keeps its place in the order and among the children. */
+        if (history->cherry == GIT_CHERRY_PICK && node->flags & GIT_NODE_TWIN)
+            node->flags |= GIT_NODE_HIDDEN;
         int left = (node->flags & GIT_NODE_LEFT) != 0;
         if ((history->left_only && !left) || (history->right_only && left))
             node->flags |= GIT_NODE_HIDDEN;
@@ -506,6 +629,9 @@ git_history_list (struct git_history *history)
     }
     history->list.n = n;
     if (history->order) git_history_sort (history, &history->list);
+    for (size_t i = 0; history->n_line_words && i < history->list.n; i++)
+        if (git_lines_pass (history, history->list.at[i]) < 0) return -1;
+    if (history->children) git_history_find_children (history);
     return 0;
 }
 
@@ -518,7 +644,9 @@ git_history_shows (struct git_history *history, struct git_node *node)
         return 0;
     if (node->flags & GIT_NODE_SAME && !history->sparse) {
         /* One that ties lines together stays where lines are shown. */
-        if (!history->parents && !history->graph) return 0;
+        if ((!history->parents && !history->graph && !history->children) ||
+            history->n_line_words)
+            return 0;
         int ties = 0;
         for (int i = 0; i < node->n_parents; i++) ties += git_node_counts (node->parents[i]);
         if (ties < 2) return 0;
@@ -578,7 +706,9 @@ git_history_forward (struct git_history *history)
         if (!history->reflog) node->flags |= GIT_NODE_SHOWN;
         for (int i = 0; history->boundary && i < node->n_line; i++) {
             struct git_node *parent = node->line[i];
-            if (parent->flags & (GIT_NODE_CHILD_SHOWN | GIT_NODE_SHOWN)) continue;
+            if (parent->flags & (GIT_NODE_CHILD_SHOWN | GIT_NODE_SHOWN) ||
+                (parent->flags & GIT_NODE_HIDDEN && parent->flags & GIT_NODE_TWIN))
+                continue;
             parent->flags |= GIT_NODE_CHILD_SHOWN;
             git_nodes_add (&history->edges, parent);
         }
@@ -636,7 +766,8 @@ git_history_unshown (struct git_history *history)
 static const char *
 git_history_mark (const struct git_history *history, const struct git_node *node)
 {
-    return node->flags & GIT_NODE_EDGE ? "-"
+    return node->flags & GIT_NODE_EDGE ? "-" : node->flags & GIT_NODE_TWIN ? "="
+         : history->cherry == GIT_CHERRY_MARK && !history->left_right && !history->graph ? "+"
          : !history->left_right ? ""
          : node->flags & GIT_NODE_LEFT ? "<" : ">";
 }
@@ -645,7 +776,7 @@ git_history_mark (const struct git_history *history, const struct git_node *node
 
 static void
 git_history_init (struct git_history *history, git_context *ctx,
-                  const struct git_log_filter *filter)
+                  struct git_log_filter *filter)
 {
     memset (history, 0, sizeof *history);
     history->ctx = ctx;
@@ -692,7 +823,7 @@ git_history_option (struct git_history *history, const char *w, const char *next
         FLAG ("--graph", graph, 1), FLAG ("--no-graph", graph, 0),
         FLAG ("--boundary", boundary, 1), FLAG ("--reverse", reverse, 1),
         FLAG ("--left-right", left_right, 1), FLAG ("--source", source, 1),
-        FLAG ("--left-only", left_only, 1), FLAG ("--right-only", right_only, 1),
+        FLAG ("--children", children, 1), FLAG ("--ancestry-path", ancestry, 1),
         FLAG ("--no-walk", no_walk, 1), FLAG ("--no-walk=sorted", no_walk, 1),
         FLAG ("--no-walk=unsorted", no_walk, 2), FLAG ("--do-walk", no_walk, 0),
         FLAG ("--walk-reflogs", reflog, 1), FLAG ("-g", reflog, 1),
@@ -702,11 +833,53 @@ git_history_option (struct git_history *history, const char *w, const char *next
         if (!strcmp (w, flags[i].name)) {
             int *field = (int *) ((char *) history + flags[i].field);
             *field = field == &history->reverse ? !*field : flags[i].value;
-            if (history->left_only && history->right_only)
-                *bad = git_fatal ("options '--right-only' and '--left-only' cannot be "
-                                  "used together");
             return 1;
         }
+    /* These get in each other's way. --cherry is --right-only --cherry-mark
+       and leaves the merges out, which the filter has seen to. */
+    static const char together[] = "options '%s' and '%s' cannot be used together";
+    int cherry = !strcmp (w, "--cherry");
+    if (!strcmp (w, "--left-only")) {
+        if (history->right_only) *bad = git_fatal (together, w, "--right-only/--cherry");
+        history->left_only = 1;
+        return 1;
+    }
+    if (cherry || !strcmp (w, "--right-only")) {
+        if (history->left_only) *bad = git_fatal (together, w, "--left-only");
+        history->right_only = 1;
+        if (cherry) {
+            history->cherry = GIT_CHERRY_MARK;
+            history->filter->max_parents = 1;
+        }
+        return 1;
+    }
+    if (!strcmp (w, "--cherry-mark") || !strcmp (w, "--cherry-pick")) {
+        int kind = w[9] == 'm' ? GIT_CHERRY_MARK : GIT_CHERRY_PICK;
+        if (history->cherry && history->cherry != kind)
+            *bad = git_fatal (together, w, kind == GIT_CHERRY_MARK ? "--cherry-pick"
+                                                                  : "--cherry-mark");
+        history->cherry = kind;
+        return 1;
+    }
+    if (!strcmp (w, "-L") && !next) {
+        fprintf (stderr, "error: switch `L' requires a value\n");
+        *bad = GIT_EXIT_USAGE;
+        return 1;
+    }
+    if (!strncmp (w, "-L", 2)) {
+        history->line_words = xrealloc (history->line_words,
+                                        (size_t) (history->n_line_words + 1) *
+                                        sizeof *history->line_words);
+        history->line_words[history->n_line_words++] = w[2] ? w + 2 : next;
+        return w[2] ? 1 : 2;
+    }
+    if (!strncmp (w, "--ancestry-path=", 16)) {
+        history->ancestry = 1;
+        history->through = xrealloc (history->through, (size_t) (history->n_through + 1) *
+                                                       sizeof *history->through);
+        history->through[history->n_through++].word = w + 16;
+        return 1;
+    }
     static const struct { const char *name; int kind; } refs[] = {
         { "--all", GIT_WORD_ALL }, { "--branches", GIT_WORD_BRANCHES },
         { "--tags", GIT_WORD_TAGS }, { "--remotes", GIT_WORD_REMOTES }
@@ -782,7 +955,10 @@ git_history_check (const struct git_history *history)
         return git_fatal (together, "--no-walk", "--graph");
     if (history->graph && history->reverse)
         return git_fatal (together, "--graph", "--reverse");
-    if (history->reflog && (history->graph || history->order))
+    if (history->children && (history->parents || history->graph))
+        return git_fatal (together, "--parents", "--children");
+    if (history->reflog && (history->graph || history->order || history->cherry ||
+                            history->children || history->ancestry))
         return git_fatal ("cannot combine --walk-reflogs with history-limiting options");
     return 0;
 }
@@ -1046,8 +1222,10 @@ git_history_begin (struct git_history *history)
     git_context *ctx = history->ctx;
     int bad = git_history_check (history), nothing = 0;
     if (bad) return bad;
-    if (history->graph && !history->order) history->order = GIT_ORDER_TOPO;
+    if ((history->graph || history->n_line_words) && !history->order)
+        history->order = GIT_ORDER_TOPO;
 
+    if (history->ancestry) history->full = 1;
     int said = 0;
     for (int i = 0; i < history->n_words; i++)
         if (history->words[i].kind != GIT_WORD_EXCLUDE) said = 1;
@@ -1106,9 +1284,29 @@ git_history_begin (struct git_history *history)
                      : git_fatal_ambiguous (word.word);
         }
     }
+    if (history->n_line_words) {
+        bad = git_lines_begin (history);
+        if (bad) return bad;
+    }
+    for (int i = 0; i < history->n_through; i++) {
+        struct git_node *node = git_history_find (history, history->through[i].word, &nothing);
+        if (!node) {
+            fflush (stdout);
+            fprintf (stderr, "error: could not get commit for --ancestry-path argument %s\n",
+                     history->through[i].word);
+            return GIT_EXIT_FATAL;
+        }
+        git_nodes_add (&history->path_ends, node);
+    }
+    for (size_t i = 0; history->ancestry && !history->n_through && i < history->tips.n; i++)
+        if (history->tips.at[i]->flags & GIT_NODE_NAMED_OUT)
+            git_nodes_add (&history->path_ends, history->tips.at[i]);
+    if (history->ancestry && !history->path_ends.n)
+        return git_fatal ("--ancestry-path given but there are no bottom commits");
     /* What is left out is only known to be once all has been seen. */
     if (history->any_out) history->no_walk = 0;
-    history->limited = history->any_out || history->order;
+    history->limited = history->any_out || history->order || history->ancestry ||
+                       (history->children && !history->no_walk);
     if (history->reflog && history->limited)
         return git_fatal ("cannot combine --walk-reflogs with history-limiting options");
     if (history->no_walk == 2) {
@@ -1127,6 +1325,7 @@ git_history_begin (struct git_history *history)
 }
 
 #include "git-graph.h"
+#include "git-lines.h"
 
 /* Let the commit's own output say what the walk knows of it; with NULL, no
    more of that. */
@@ -1134,6 +1333,7 @@ static void
 git_history_describe (struct git_history *history, struct git_node *node)
 {
     free (git_walked.parents);
+    free (git_walked.children);
     memset (&git_walked, 0, sizeof git_walked);
     git_expand_source = NULL;
     git_expand_selector = git_expand_selector_full = NULL;
@@ -1141,9 +1341,17 @@ git_history_describe (struct git_history *history, struct git_node *node)
     if (!node) return;
     const char *mark = git_history_mark (history, node);
     git_walked.mark = *mark && !history->graph ? mark : NULL;
-    git_walked.sign = node->flags & GIT_NODE_EDGE ? "-"
+    git_walked.sign = node->flags & GIT_NODE_EDGE ? "-" : node->flags & GIT_NODE_TWIN ? "="
                     : node->flags & GIT_NODE_LEFT ? "<" : ">";
     git_walked.with_parents = history->parents;
+    if (history->children) {
+        git_walked.with_parents = 1;
+        git_walked.children = xmalloc ((size_t) (node->n_children + 1) *
+                                       sizeof *git_walked.children);
+        git_walked.n_children = node->n_children;
+        for (int i = 0; i < node->n_children; i++)
+            memcpy (git_walked.children[i], node->children[i]->id, 41);
+    }
     git_walked.source = history->source ? node->source : NULL;
     git_expand_source = node->source;
     if (node->line != node->parents) {
@@ -1193,7 +1401,8 @@ git_history_ids (git_context *ctx, WORD_LIST *args, const char *usage)
         else if (w[0] == '-' && w[1]) return git_usage (usage);
         else git_history_revision (&history, w);
     }
-    if (!history.n_words || history.graph || history.reflog || history.source)
+    if (!history.n_words || history.graph || history.reflog || history.source ||
+        history.n_line_words)
         return git_usage (usage);
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
     for (int i = 0; i < history.n_words;) {
@@ -1214,16 +1423,19 @@ git_history_ids (git_context *ctx, WORD_LIST *args, const char *usage)
     history.n_paths = n_paths;
     bad = git_history_begin (&history);
     struct git_node *node;
-    long left = 0, right = 0;
+    long left = 0, right = 0, twins = 0;
     while (!bad && (node = git_history_next (&history))) {
-        if (node->flags & GIT_NODE_LEFT) left++;
+        if (node->flags & GIT_NODE_TWIN) twins++;
+        else if (node->flags & GIT_NODE_LEFT) left++;
         else right++;
         if (count_only || quiet) continue;
         char id[41];
         if (timestamp) printf ("%lld ", node->date);
         fputs (git_history_mark (&history, node), stdout);
-        for (int i = -1; i < (history.parents ? node->n_line : 0); i++) {
-            const struct git_node *one = i < 0 ? node : node->line[i];
+        struct git_node *const *kin = history.children ? node->children : node->line;
+        int n_kin = history.children ? node->n_children : history.parents ? node->n_line : 0;
+        for (int i = -1; i < n_kin; i++) {
+            const struct git_node *one = i < 0 ? node : kin[i];
             /* Only the commit's own id is ever shortened. */
             if (abbrev_commit && i < 0) git_abbrev (ctx, one->id, abbrev, id, sizeof id);
             else memcpy (id, one->id, sizeof id);
@@ -1232,8 +1444,12 @@ git_history_ids (git_context *ctx, WORD_LIST *args, const char *usage)
         putchar ('\n');
     }
     if (!bad) bad = history.failed;
-    if (!bad && count_only && history.left_right) printf ("%ld\t%ld\n", left, right);
-    else if (!bad && count_only) printf ("%ld\n", left + right);
+    if (!bad && count_only) {
+        if (history.left_right) printf ("%ld\t%ld", left, right);
+        else printf ("%ld", left + right);
+        if (history.cherry == GIT_CHERRY_MARK) printf ("\t%ld", twins);
+        putchar ('\n');
+    }
     git_history_release (&history);
     return bad;
 }

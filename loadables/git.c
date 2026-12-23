@@ -9732,6 +9732,8 @@ git_rev_print (git_context *ctx, const char *id, int with_parents)
 }
 
 static int git_history_ids (git_context *ctx, WORD_LIST *args, const char *usage);
+static int git_commit_patch_id (git_context *ctx, const char *id, const char *const *paths,
+                                int n_paths, char out[41]);
 
 /* With --objects the walk here names them too; without, git-log.h has it. */
 static int
@@ -9743,7 +9745,9 @@ git_cmd_rev_list (git_context *ctx, WORD_LIST *args)
                         "[--grep=<pattern>] [--author=<pattern>] "
                         "[--merges | --no-merges] [--since=<date>] "
                         "[--topo-order | --date-order] [--reverse] [--boundary] "
-                        "[--left-right] [--all] <commit>... [^<commit>] "
+                        "[--left-right] [--cherry-pick | --cherry-mark | --cherry] "
+                        "[--children] [--ancestry-path[=<commit>]] "
+                        "[--all] <commit>... [^<commit>] "
                         "[-- <path>...]";
     int with_objects = 0;
     for (WORD_LIST *p = args; p && strcmp (p->word->word, "--"); p = p->next)
@@ -10042,12 +10046,17 @@ git_print_commit_all (git_context *ctx, FILE *out, const struct git_commit *comm
    unless asked, so nor does this. */
 static int git_diff_parent;
 
+/* What log -L shows in place of a diff, while it does. */
+static int (*git_diff_instead) (git_context *ctx, FILE *out,
+                                const struct git_diff_format *format);
+
 static int
 git_commit_diff (git_context *ctx, FILE *out, const struct git_commit *commit,
                  const struct git_diff_format *format,
                  const char *const *paths, int n_paths, const char *separator,
                  int said_nothing)
 {
+    if (git_diff_instead) return git_diff_instead (ctx, out, format);
     if (commit->n_parents > 1) {
         if (format->merges <= GIT_MERGES_OFF) return 0;
         if (format->merges == GIT_MERGES_COMBINED ||
@@ -10638,6 +10647,18 @@ git_cmd_log (git_context *ctx, WORD_LIST *args)
         return git_fatal ("too many paths");
     if (follow && n_paths != 1)
         return git_fatal ("--follow requires exactly one pathspec");
+    git_diff_instead = NULL;
+    if (history.n_line_words) {
+        if (n_paths) return git_fatal ("-L<range>:<file> cannot be used with pathspec");
+        diff.patch = 0;
+        if (git_diff_wanted (&diff))
+            return git_fatal ("-L does not yet support diff formats besides -p and -s");
+        diff.patch = !diff.no_patch;
+        diff.merges = GIT_MERGES_OFF;
+        history.lines_stay = diff.no_renames;
+        git_diff_instead = git_lines_show;
+        git_lines_now.history = &history;
+    }
 
     /* git's log looks at no changes when all it has is a filter that only
        leaves kinds out and nothing to print them in, and so shows nothing. */
@@ -10721,6 +10742,7 @@ git_cmd_log (git_context *ctx, WORD_LIST *args)
         FILE *out = history.graph ? git_graph_capture (&graph) : stdout;
         if (!out) return GIT_EXIT_FATAL;
         git_history_describe (&history, node);
+        git_lines_now.node = node;
         git_print_commit_all (ctx, out, &commit, &look.pretty, &date, decorate,
                               show_signature, &diff, against, n_against);
         git_history_describe (&history, NULL);
@@ -11964,16 +11986,26 @@ git_cmd_show (git_context *ctx, WORD_LIST *args)
     git_date_format_init (&date);
     const char *objects[git_words (args)];
     int n_objects = 0;
+    struct git_history history;
+    git_history_init (&history, ctx, NULL);
+    git_diff_instead = NULL;
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
+        int bad = 0;
         if (git_log_look_option (&look, w)) {
             if (look.abbrev) diff.abbrev = diff.patch_abbrev = look.abbrev;
+        }
+        else if (!strncmp (w, "-L", 2)) {
+            option_words = git_history_option (&history, w, p->next ? p->next->word->word
+                                                                    : NULL, &bad);
+            if (bad) return bad;
+            if (option_words == 2) p = p->next;
         }
         else if (!strncmp (w, "--date=", 7) ||
                  (!strcmp (w, "--date") && p->next)) {
             const char *name = w[6] == '=' ? w + 7 : (p = p->next)->word->word;
-            int bad = git_date_format_read (&date, name);
+            bad = git_date_format_read (&date, name);
             if (bad) return bad;
             look.dated = 1;
         }
@@ -12013,9 +12045,18 @@ git_cmd_show (git_context *ctx, WORD_LIST *args)
         else return git_fatal ("too many objects");
     }
     if (!n_objects) objects[n_objects++] = "HEAD";
+    if (history.n_line_words) {
+        if (n_objects > 1)
+            return git_fatal ("More than one commit to dig from: %s and %s?", objects[1],
+                              objects[0]);
+        diff.patch = 0;
+        if (git_diff_wanted (&diff))
+            return git_fatal ("-L does not yet support diff formats besides -p and -s");
+    }
     if (first_parent && (!diff.merges || diff.merges == GIT_MERGES_EACH))
         diff.merges = GIT_MERGES_FIRST;
     if (!diff.merges) diff.merges = GIT_MERGES_DENSE;
+    if (history.n_line_words) diff.merges = GIT_MERGES_OFF;
     /* A patch is what show is for, unless another form was named. */
     if (!git_diff_wanted (&diff) && !diff.no_patch) diff.patch = 1;
     if (diff.merges_patch && !git_diff_wanted (&diff) && !diff.no_patch)
@@ -12030,7 +12071,7 @@ git_cmd_show (git_context *ctx, WORD_LIST *args)
         git_notes_ref (ctx, notes_ref, git_notes_showing,
                        sizeof git_notes_showing);
 
-    int first = 1;
+    int first = 1, bad = 0;
     for (int i = 0; i < n_objects; i++) {
         char id[41];
         if (git_resolve (ctx, objects[i], id, NULL) < 0)
@@ -12041,6 +12082,11 @@ git_cmd_show (git_context *ctx, WORD_LIST *args)
             size_t len = 0;
             if (bgit_odb_read (&ctx->odb, id, &type, &data, &len) < 0)
                 return git_fatal ("bad object %s", objects[i]);
+            if (history.n_line_words && type != BGIT_TAG) {
+                if (type != BGIT_COMMIT) return git_fatal ("Non commit %s?", objects[i]);
+                bad = git_lines_of_one (&history, objects[i], id, &diff);
+                if (bad) return bad;
+            }
             if (type == BGIT_TAG) {
                 char tagged[41] = "";
                 if (!first) putchar ('\n');
@@ -12083,6 +12129,8 @@ git_cmd_show (git_context *ctx, WORD_LIST *args)
         }
         if (git_something_lost (ctx)) return GIT_EXIT_FATAL;
     }
+    git_diff_instead = NULL;
+    git_history_release (&history);
     return git_check_complained ? 2 : 0;
 }
 
@@ -15068,13 +15116,14 @@ done:
 /* The patch id of one commit, as forty hex digits. A merge has none, and
    nor has a commit that changed nothing. Returns 0, or -1. */
 static int
-git_commit_patch_id (git_context *ctx, const char *id, char out[41])
+git_commit_patch_id (git_context *ctx, const char *id, const char *const *paths,
+                     int n_paths, char out[41])
 {
     struct git_commit commit;
     if (git_commit_read (ctx, id, &commit) < 0) return -1;
     bgit_diff_entry *entries = NULL;
     size_t n = 0;
-    int rc = git_commit_changes (ctx, &commit, NULL, 0, &entries, &n);
+    int rc = git_commit_changes (ctx, &commit, paths, n_paths, &entries, &n);
     git_commit_release (&commit);
     if (rc < 0) return -1;
 
@@ -15456,7 +15505,7 @@ git_cmd_cherry (git_context *ctx, WORD_LIST *args)
         if (bgit_commit_parents (&ctx->odb, over_there[i], parents,
                                  BGIT_MAX_PARENTS) > 1)
             continue;
-        if (git_commit_patch_id (ctx, over_there[i], ids[n_ids]) == 0) n_ids++;
+        if (git_commit_patch_id (ctx, over_there[i], NULL, 0, ids[n_ids]) == 0) n_ids++;
     }
     free (over_there);
 
@@ -15478,7 +15527,7 @@ git_cmd_cherry (git_context *ctx, WORD_LIST *args)
             continue;
         char id[41];
         char sign = '+';
-        if (git_commit_patch_id (ctx, sha, id) == 0)
+        if (git_commit_patch_id (ctx, sha, NULL, 0, id) == 0)
             for (size_t j = 0; j < n_ids; j++)
                 if (!memcmp (ids[j], id, 41)) { sign = '-'; break; }
         char shown[41];
@@ -15906,6 +15955,38 @@ git_blame_range_end (const char **text, const bgit_xdiff_file *file, long from,
     return value;
 }
 
+/* The definition whose first line has PATTERN, up to the next one. */
+static int
+git_blame_function (const char *pattern, const bgit_xdiff_file *file, long last,
+                    long *first, long *end)
+{
+    regex_t compiled;
+    const char *text;
+    size_t len;
+    long from = last < (long) file->n ? last : 0, at = from;
+    int bad = regcomp (&compiled, pattern, REG_NEWLINE);
+    if (bad) {
+        char why[256];
+        regerror (bad, &compiled, why, sizeof why);
+        return git_fatal ("-L parameter '%s': %s", pattern, why);
+    }
+    for (; at < (long) file->n; at++) {
+        if (bgit_xdiff_function (file, at, at - 1, &text, &len) < 0) continue;
+        char *line = strndup (file->lines[at], file->lengths[at]);
+        int hit = line && regexec (&compiled, line, 0, NULL, 0) == 0;
+        free (line);
+        if (hit) break;
+    }
+    regfree (&compiled);
+    if (at == (long) file->n)
+        return git_fatal ("-L parameter '%s' starting at line %ld: no match", pattern, from + 1);
+    *first = at + 1;
+    for (at++; at < (long) file->n; at++)
+        if (bgit_xdiff_function (file, at, at - 1, &text, &len) >= 0) break;
+    *end = at;
+    return 0;
+}
+
 /* A range as -L names it, over the lines of FILE. LAST is where the one
    before it ended, which is where a pattern is looked for from. Returns 0
    and the two lines, or a status with the message said. */
@@ -15914,8 +15995,12 @@ git_blame_range (const char *text, const bgit_xdiff_file *file,
                  const char *path, long last, long *first, long *end)
 {
     const char *at = text;
-    if (*at == ':')
-        return git_fatal ("this build's git blame has no -L :<funcname>");
+    /* A pattern is looked for from the top when it has a ^ before it. */
+    if (*at == '^' && (at[1] == '/' || at[1] == ':')) {
+        last = 0;
+        at++;
+    }
+    if (*at == ':') return git_blame_function (at + 1, file, last, first, end);
     *first = git_blame_range_end (&at, file, last + 1 > (long) file->n
                                              ? 1 : last + 1, 0);
     if (*first < 0) return GIT_EXIT_FATAL;
@@ -15986,7 +16071,7 @@ static int
 git_cmd_blame (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git blame [-s] [-l] [-c] [-w] "
-                        "[-L <start>[,<end>]] [<rev>] [--] <file>";
+                        "[-L (<start>[,<end>] | :<funcname>)] [<rev>] [--] <file>";
     int short_form = 0, long_ids = 0, no_more = 0, annotating = 0;
     const char *path = NULL, *rev = NULL, *ranges[32];
     int n_ranges = 0;
@@ -31571,7 +31656,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
                     if (bgit_commit_parents (&ctx->odb, over_there[i], parents,
                                              BGIT_MAX_PARENTS) > 1)
                         continue;
-                    if (git_commit_patch_id (ctx, over_there[i],
+                    if (git_commit_patch_id (ctx, over_there[i], NULL, 0,
                                              applied[n_applied]) == 0)
                         n_applied++;
                 }
@@ -31593,7 +31678,7 @@ git_cmd_rebase (git_context *ctx, WORD_LIST *args)
             if (n_applied) {
                 char id[41];
                 int seen = 0;
-                if (git_commit_patch_id (ctx, commit, id) == 0)
+                if (git_commit_patch_id (ctx, commit, NULL, 0, id) == 0)
                     for (size_t j = 0; j < n_applied && !seen; j++)
                         if (!memcmp (applied[j], id, 41)) seen = 1;
                 if (seen) {
@@ -34870,6 +34955,7 @@ git_run (WORD_LIST *list)
     struct git_alias alias = { 0 };
     git_given_settings ();
     git_painting = git_paint_decided = git_decorate_any = git_stat_on_screen = 0;
+    git_diff_instead = NULL;
 again:
     /* Global options come before the command, as in git. */
     while (list) {

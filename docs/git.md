@@ -74,7 +74,10 @@ git log          [--oneline] [--format=<format>] [-p] [--stat] [-<n>]
                  [--remotes[=<pattern>]] [--glob=<pattern>]
                  [--exclude=<pattern>] [--not] [--boundary] [--parents]
                  [--left-right] [--left-only | --right-only]
+                 [--cherry-pick | --cherry-mark | --cherry]
+                 [--children] [--ancestry-path[=<commit>]]
                  [--full-history] [--sparse] [-g | --walk-reflogs]
+                 [-L (<start>,<end> | :<funcname>):<file>]...
                  [--no-walk[=(sorted | unsorted)]]
                  [<revision>...] [[--] <path>...]
 git show         [-p | -s | --stat] [--oneline] [--format=<format>]
@@ -86,7 +89,7 @@ git am           --continue | --skip | --abort | --quit | --allow-empty | --show
 git format-patch [--stdout] [-o <dir>] [-<n>] [--numbered | --no-numbered]
                  [--start-number=<n>] [-v <n>] [--subject-prefix=<prefix>] [--root]
                  [<since> | <range>]
-git blame        [-s] [-l] [-c] [-w] [-L <start>[,<end>]] [<rev>]
+git blame        [-s] [-l] [-c] [-w] [-L (<start>[,<end>] | :<funcname>)] [<rev>]
                  [--] <file>
 git annotate     [-l] [-L <start>[,<end>]] [<rev>] [--] <file>
 git whatchanged  [<log options>]
@@ -282,7 +285,9 @@ git rev-list     [--count] [-n <number>] [--skip=<n>] [--objects]
                  [--no-merges] [--since=<date>] [--until=<date>]
                  [--topo-order | --date-order | --author-date-order]
                  [--reverse] [--boundary] [--left-right] [--left-only]
-                 [--right-only] [--full-history] [--no-walk] [--timestamp]
+                 [--right-only] [--cherry-pick | --cherry-mark | --cherry]
+                 [--children] [--ancestry-path[=<commit>]]
+                 [--full-history] [--no-walk] [--timestamp]
                  [--abbrev-commit] [--quiet] [--branches] [--tags]
                  [--remotes] <commit>... [[--] <path>...]
 git var          (GIT_AUTHOR_IDENT | GIT_COMMITTER_IDENT)
@@ -325,13 +330,26 @@ from one parent is followed there alone; `--full-history` follows every parent,
 and with `--parents` or `--graph` each commit is shown with its nearest parents
 that are shown. `log -g` goes through the log of a ref in place of a history.
 
-Not there: `--children`, `--simplify-merges`, `--simplify-by-decoration`,
-`--ancestry-path`, `--show-pulls`, `--cherry-pick`, `--cherry-mark`,
-`--decorate-refs`, `-L` and `--stdin`. `rev-list --objects` keeps to the options it
-had. Three things differ from Debian's Git on purpose: commits whose dates run
+For `A...B`, `--cherry-pick` leaves out the commits that change the same on both
+sides, `--cherry-mark` shows them with `=`, and `--cherry` is that for the right
+side without merges. `--children` names after each commit the shown ones that
+stand on it, and `--ancestry-path` keeps to the commits between the two ends of a
+range, or to those a given commit is related to.
+
+`log -L <start>,<end>:<file>` follows lines through the history and shows what
+each commit changed about them. An end can be a number, `+<n>`, `-<n>` or a
+`/<pattern>/`, and `:<funcname>:<file>` is a whole definition. The lines are
+followed through renames, and through the one side of a merge that has them all.
+`show -L` prints the lines as they stand in one commit.
+
+Not there: `--simplify-merges`, `--simplify-by-decoration`, `--show-pulls`,
+`--decorate-refs` and `--stdin`. `rev-list --objects` keeps to the options it
+had. Five things differ from Debian's Git on purpose: commits whose dates run
 backwards never make a range show what it should leave out, `--left-only` and
-`--right-only` also hold for two histories that share nothing, and beside a
-graph every line of a combined diff is set in.
+`--right-only` also hold for two histories that share nothing, beside a graph
+every line of a combined diff and of `-L` is set in, `log -L` shows every one of several
+ranges a first commit brought, where Debian's shows the first one, and
+`--ancestry-path=<commit>` finds the ancestors of a commit whatever the dates say.
 
 A patch is git's: the same hunks, in the same places, down to which of
 several equally short descriptions of a change gets written — how that is

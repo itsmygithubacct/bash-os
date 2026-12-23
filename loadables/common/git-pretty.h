@@ -527,6 +527,8 @@ static struct {
     char (*parents)[41];                /* in place of its own, when not NULL */
     int n_parents;
     int with_parents;                   /* named behind its id */
+    char (*children)[41];               /* named there instead */
+    int n_children;
     const char *source;                 /* where it was reached from, to be shown */
 } git_walked;
 
@@ -1313,6 +1315,10 @@ git_print_commit (git_context *ctx, FILE *out, const struct git_commit *commit,
         if (git_walked.with_parents) {
             const char (*parents)[41];
             int n_parents = git_shown_parents (commit, &parents);
+            if (git_walked.children) {
+                parents = (const char (*)[41]) git_walked.children;
+                n_parents = git_walked.n_children;
+            }
             for (int i = 0; i < n_parents; i++) {
                 if (pretty->abbrev_commit)
                     git_abbrev (ctx, parents[i], pretty->abbrev, id, sizeof id);
