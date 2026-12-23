@@ -28,7 +28,7 @@ TODAY = int(time.time() // 86400)
 ACCOUNTS = {        # name: password field, expiry day, shell
     "tester": ("*", "", "/bin/bash"), "locked": ("!$6$salt$hash", "", "/bin/bash"), "nopass": ("!", "", "/bin/bash"), "keyonly": ("!*", "", "/bin/bash"),
     "gone": ("*", TODAY - 1, "/bin/bash"), "today": ("*", TODAY, "/bin/bash"), "zero": ("*", 0, "/bin/bash"),
-    "closed": ("*", "", "/usr/sbin/nologin"), "noshell": ("*", "", "/no/such/shell"), "odd": ("*", "", f"{W}/odd-shell"),
+    "closed": ("*", "", "/usr/sbin/nologin"), "true": ("*", "", "/bin/true"), "noshell": ("*", "", "/no/such/shell"), "odd": ("*", "", f"{W}/odd-shell"),
 }
 
 

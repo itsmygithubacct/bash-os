@@ -705,7 +705,7 @@ bsshd_reap_children (long window_s)
       if (got > 0 && g_served[i].ip[0])
         {
           int slot = bsshd_peer_slot (g_served[i].ip);
-          int status = WIFEXITED (st) ? WEXITSTATUS (st) : BSSHD_REFUSED;
+          int status = WIFEXITED (st) ? WEXITSTATUS (st) : BSSHD_NOT_TRIED;
           if (status < BSSHD_REFUSED)
             bsshd_peer_clear (slot);
           else if (status == BSSHD_REFUSED)
@@ -1328,7 +1328,7 @@ bsshd_shell_runs (const char *shell)
   pid_t pid = fork ();
   if (pid == 0)
     {
-      char *argv[] = { (char *) shell, "-c", ":", NULL }, *envp[] = { NULL };
+      char *argv[] = { (char *) shell, "-c", "exit 43", NULL }, *envp[] = { NULL };
       bsshd_session_child_signals ();
       execve (shell, argv, envp);
       _exit (127);
@@ -1336,7 +1336,7 @@ bsshd_shell_runs (const char *shell)
   while (pid > 0 && waitpid (pid, &st, 0) < 0)
     if (errno != EINTR)
       return 0;
-  return pid > 0 && WIFEXITED (st) && WEXITSTATUS (st) == 0;
+  return pid > 0 && WIFEXITED (st) && WEXITSTATUS (st) == 43;
 }
 
 static int run_local (const char *cmd, const char *infile,
@@ -3967,8 +3967,12 @@ run_encrypted (const char *addr, const char *port, const char *key,
   sigdelset (&wait_mask, SIGINT);
   sigdelset (&wait_mask, SIGHUP);
   sigdelset (&wait_mask, SIGCHLD);
-  while (!stop_server)
+  for (;;)
     {
+      /* ppoll() lets no signal in while a client is there already. */
+      sigprocmask (SIG_SETMASK, &wait_mask, NULL);
+      sigprocmask (SIG_BLOCK, &held, NULL);
+      if (stop_server) break;
       bsshd_reap_children (auth_fail_window_s);
       int key_explicit = 1;
       bsshd_reload_config_if_requested (config_path, &addr, &port, &key,
