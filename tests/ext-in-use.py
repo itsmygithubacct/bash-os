@@ -27,6 +27,9 @@ CASES = (
     ('e2fsck -fy image', 8, 'Cannot continue, aborting.'),
     ('e2fsck -p image', 8, 'Cannot continue, aborting.'),
     ('fsck.ext4 -n image', 0, 'Warning!  image is mounted.'),
+    ('resize2fs image 2M', 1, 'On-line shrinking not supported'),
+    ('resize2fs -b image', 1, 'Cannot change the 64bit feature while the filesystem is mounted.'),
+    ('resize2fs image 9M', 1, 'Kernel does not support online resizing'),
     ('tune2fs -O quota image', 1, 'The quota feature may only be changed when the filesystem is unmounted'),
 )
 # Settings may be changed, but the journal belongs to the kernel now: only the

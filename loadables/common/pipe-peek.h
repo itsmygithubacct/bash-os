@@ -21,6 +21,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include "utility-signal.h"
 #if defined (__linux__)
 # include <sys/syscall.h>
 #endif
@@ -95,7 +96,7 @@ bos_peek_bytes (bos_peek *p, void *buf, size_t len)
         /* Drain the private copy completely, so the next tee starts empty. */
         for (got = 0; got < n; got += r) {
             r = read (p->scratch[0], (char *) buf + got, (size_t) (n - got));
-            if (r < 0 && errno == EINTR) { r = 0; continue; }
+            if (r < 0 && errno == EINTR && !bos_program_is_dead ()) { r = 0; continue; }
             if (r <= 0) { if (r == 0) errno = EIO; return -1; }
         }
         return n;
@@ -117,7 +118,7 @@ bos_peek_consume (bos_peek *p, void *buf, size_t len)
 
     for (got = 0; got < len; got += (size_t) r) {
         r = read (p->fd, (char *) buf + got, len - got);
-        if (r < 0 && errno == EINTR) { r = 0; continue; }
+        if (r < 0 && errno == EINTR && !bos_program_is_dead ()) { r = 0; continue; }
         if (r <= 0) { if (r == 0) errno = EIO; return -1; }
     }
     return 0;

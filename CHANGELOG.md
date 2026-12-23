@@ -5,6 +5,11 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.9 — unreleased
 
+### New
+
+- Command `resize2fs`, as in e2fsprogs 1.47: makes ext2, ext3 and ext4 filesystems larger or smaller, `-M` as small as possible, `-b` and `-s` switch the 64bit feature; a mounted filesystem can grow. The whole change is worked out and checked before anything in use is overwritten.
+- `e2fsck -c`, `-l`, `-L` and `-k`: look for blocks that cannot be read, or take a list of them, and keep files and folders away from them. A damaged list is put right.
+
 ### Fixes
 
 - `git clone`, `git fetch` and `git pull` take `--depth`, `--shallow-since` and `--shallow-exclude`, and a fetch also
@@ -91,6 +96,17 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git diff`, `log --follow` and others that look for renames: a text that got other line ends (LF, CRLF) with its new name was not found as renamed, and the percentages differed from `git`'s.
   The last of several `-M` and `-C` sets the limit, also without a number.
 - `git log -g` passed over an entry whose commit is damaged as if there were none; it ends with an error now, and passes over those whose commit is gone. `git reflog` is `git log -g --oneline`, as in `git`, and takes the options of `log`.
+- `e2fsck -y` copies the blocks that two files claim, or that are on the list of bad blocks, also when the free blocks lie in short pieces, and finds room in blocks that only the old bitmap calls used. When there is no room at all it changes nothing; the file was deleted.
+- `e2fsck -n` names files that were deleted while open and are not cleared yet, with the messages of e2fsprogs. After a list of them that is broken no inode is left that a later check complains about, and `-p` no longer calls such a filesystem clean. The count of inodes never used at the end of a group is put right.
+- `e2fsck` checks filesystems with `ea_inode` (values of attributes in inodes of their own): the number, flag and hash of the value, how many use it, the blocks counted for it, and values that nothing uses. Before, `-f` was refused with 8. A file that was deleted while open goes together with its values. An orphan file whose inode is not a regular file or has a wrong size is noticed.
+- `e2fsck` with `ea_inode`: when a value inode is damaged, only the attributes that use it go, not all those of the file, and a value whose contents have the right hash gets its file type back. When a deleted file shares a value with a living one and the count of users is too low, the count is put right first, so the living file keeps its attribute.
+- `dumpe2fs -b` shows the bad blocks in order and each once. `mke2fs -l` refuses numbers of more than 32 bits.
+- An ignored `SIGPIPE` (`trap '' PIPE`) stays ignored in `tar`, `apt-cache`, `lsmod`, `kmod`, `modinfo`, `depmod`, `dumpe2fs`, `tune2fs`, `e2fsck`, `e2label`, `mke2fs`, `filefrag`, `chage` and other commands. `tar` reports `Cannot write: Broken pipe` and ends with 2, as on Debian; it ended with 141 and no message.
+- `^\` and a closed pipe end only the tool and the script goes on, with status 131 or 141, as with programs of Debian, for `sleep`, `cat`, `head`, `tail`, `wc`, `tee`, `tr`, `cut`, `uniq`, `md5sum` and the `sha*sum` commands. For other built-in tools `^\` still has no effect, and a closed pipe ends the script that runs them.
+- A script with a trap on `EXIT` ends at once when it gets TERM or HUP while a built-in tool waits, and the trap runs, as with programs of Debian. It went on waiting in `cat`, `tail -f`, `grep`, the checksum commands and others on a FIFO, and in tools that run a command, such as `find -exec`, `xargs`, `awk`, `make`, `env`, `flock` and `git`; `wc` ended without the trap. Such a tool then starts no further command, and what the one that still runs would have said decides nothing: `find ! -exec check {} \; -delete` deletes nothing.
+- `tar` reads an archive from a pipe to the end of its last record, and never further: `git archive ... | tar t` could end with 141 under `pipefail`, and with a small `-b` tar took what followed the archive.
+- `tail -f` ends when it cannot write; it waited for more input forever. `tee` with an ignored `SIGPIPE` says nothing about a closed pipe and ends with 0.
+- `less` and `more`: a `^C` in the moment before they wait for a key or for input is no longer kept until the next key.
 
 ## 0.1.8 — 2026-12-23
 

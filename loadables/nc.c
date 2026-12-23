@@ -70,6 +70,7 @@
 
 #include "loadables.h"
 #include "trap.h"
+#include "utility-signal.h"
 
 #define BASHNC_VERSION "0.2 (TCP/UDP/unix + -z scan; multiplex via epoll)"
 
@@ -111,7 +112,7 @@ bnc_wait (int epfd, struct epoll_event *events, int count, int timeout)
   for (;;)
     {
       int rc = epoll_wait (epfd, events, count, timeout);
-      if (rc >= 0 || errno != EINTR) return rc;
+      if (rc >= 0 || errno != EINTR || bos_program_is_dead ()) return rc;
       if (timeout >= 0)
         {
           if (clock_gettime (CLOCK_MONOTONIC, &now) < 0) return -1;
@@ -195,7 +196,7 @@ bnc_unix_client (const char *path, int udp, struct sockaddr_un *sun, socklen_t *
     }
   int rc;
   do rc = connect (fd, (struct sockaddr *) sun, *len);
-  while (rc < 0 && errno == EINTR);
+  while (rc < 0 && errno == EINTR && !bos_program_is_dead ());
   if (rc < 0)
     { builtin_error ("%s: %s", path, strerror (errno)); close (fd); return -1; }
   return fd;
@@ -229,7 +230,7 @@ bnc_write_all (int fd, const void *buf, size_t n, int socket_output)
       ssize_t w = socket_output ? send (fd, p, n, MSG_NOSIGNAL) : write (fd, p, n);
       if (w <= 0)
         {
-          if (w < 0 && errno == EINTR) continue;
+          if (w < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
           if (w == 0) errno = EIO;
           rc = -1;
           break;
@@ -310,7 +311,7 @@ bnc_tcp_pump (int sock, int wait_secs)
       for (;;)
         {
           ssize_t n = read (STDIN_FILENO, buf, sizeof buf);
-          if (n < 0 && errno == EINTR) continue;
+          if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
           if (n < 0)
             { builtin_error ("read stdin: %s", strerror (errno)); close (epfd); return EXECUTION_FAILURE; }
           if (n == 0) break;
@@ -333,7 +334,7 @@ bnc_tcp_pump (int sock, int wait_secs)
           if (fd == STDIN_FILENO && stdin_open)
             {
               ssize_t r = read (STDIN_FILENO, buf, sizeof buf);
-              if (r < 0 && errno == EINTR) continue;
+              if (r < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
               if (r < 0)
                 { builtin_error ("read stdin: %s", strerror (errno)); close (epfd); return EXECUTION_FAILURE; }
               if (r > 0)
@@ -353,7 +354,7 @@ bnc_tcp_pump (int sock, int wait_secs)
           else if (fd == sock)
             {
               ssize_t r = read (sock, buf, sizeof buf);
-              if (r < 0 && errno == EINTR) continue;
+              if (r < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
               if (r < 0)
                 { builtin_error ("read sock: %s", strerror (errno)); close (epfd); return EXECUTION_FAILURE; }
               if (r > 0)
@@ -426,7 +427,7 @@ bnc_udp_pump (int sock, const struct sockaddr_storage *peer_in,
                 }
               continue;
             }
-          if (r < 0 && errno == EINTR)
+          if (r < 0 && errno == EINTR && !bos_program_is_dead ())
             continue;
           if (r < 0)
             { builtin_error ("read stdin: %s", strerror (errno)); close (epfd); return EXECUTION_FAILURE; }
@@ -452,7 +453,7 @@ bnc_udp_pump (int sock, const struct sockaddr_storage *peer_in,
               ssize_t r = recvfrom (sock, buf, sizeof buf, 0,
                                     (struct sockaddr *) &src, &srclen);
               if (r < 0)
-                { if (errno == EINTR) continue;
+                { if (errno == EINTR && !bos_program_is_dead ()) continue;
                   builtin_error ("recvfrom: %s", strerror (errno)); close (epfd); return EXECUTION_FAILURE; }
               if (!have_peer)
                 { memcpy (&peer, &src, srclen); peerlen = srclen; have_peer = 1; }
@@ -463,7 +464,7 @@ bnc_udp_pump (int sock, const struct sockaddr_storage *peer_in,
           else if (fd == STDIN_FILENO && stdin_open)
             {
               ssize_t r = read (STDIN_FILENO, buf, sizeof buf);
-              if (r < 0 && errno == EINTR)
+              if (r < 0 && errno == EINTR && !bos_program_is_dead ())
                 continue;
               if (r < 0)
                 { builtin_error ("read stdin: %s", strerror (errno)); close (epfd); return EXECUTION_FAILURE; }
@@ -676,7 +677,7 @@ bnc_listen (WORD_LIST *args)
       socklen_t plen = sizeof peer;
       if (verbose && !unix_socket) fprintf (stderr, "Listening on %s %s\n", addr, port);
       do { cfd = accept4 (fd, (struct sockaddr *)&peer, &plen, SOCK_CLOEXEC); }
-      while (cfd < 0 && errno == EINTR);
+      while (cfd < 0 && errno == EINTR && !bos_program_is_dead ());
       close (fd);                /* listener no longer needed for v1 */
       if (cfd < 0) { builtin_error ("accept: %s", strerror (errno)); return EXECUTION_FAILURE; }
       if (verbose && !unix_socket) {

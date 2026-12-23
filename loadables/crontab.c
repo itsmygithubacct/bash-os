@@ -28,6 +28,7 @@
 #include "temp-files.h"
 #include "cron-access.h"
 #include "cron-table.h"
+#include "utility-signal.h"
 
 static const char *
 bct_spool_root (void)
@@ -540,7 +541,7 @@ bct_run_helper (const char *helper, char *const argv[], int input_fd, int output
         close (output_fd);
     int st;
     pid_t waited;
-    while ((waited = waitpid (pid, &st, 0)) < 0 && errno == EINTR)
+    while ((waited = bos_waitpid (pid, &st, 0)) < 0 && errno == EINTR)
         ;
     sigaction (SIGCHLD, &chld_save, NULL);
     sigprocmask (SIG_SETMASK, &prev_mask, NULL);
@@ -692,7 +693,7 @@ bct_run_editor (const char *file)
     int st = 0;
     pid_t waited = pid;
     if (pid > 0)
-        while ((waited = waitpid (pid, &st, 0)) < 0 && errno == EINTR)
+        while ((waited = bos_waitpid (pid, &st, 0)) < 0 && errno == EINTR)
             ;
     int err = errno;
     for (int i = 0; i < 2; i++)

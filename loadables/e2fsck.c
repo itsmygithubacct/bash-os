@@ -118,7 +118,7 @@ enum { CK_PREEN = 1, CK_NO_OK = 2, CK_QUIET = 4 };      /* safe to repair; decli
 
 struct ck_word { const char *ask, *done; };
 static const struct ck_word ck_fix = { "Fix", "FIXED" }, ck_clear = { "Clear", "CLEARED" }, ck_connect = { "Connect to /lost+found", "RECONNECTED" },
-    ck_recreate = { "Recreate", "RECREATED" }, ck_allocate = { "Allocate", "ALLOCATED" }, ck_clone = { "Clone multiply-claimed blocks", "CLONED" },
+    ck_relocate = { "Relocate", "RELOCATED" }, ck_continue = { "Continue", "CONTINUING" }, ck_ignore = { "Ignore error", "IGNORED" }, ck_recreate = { "Recreate", "RECREATED" }, ck_allocate = { "Allocate", "ALLOCATED" }, ck_clone = { "Clone multiply-claimed blocks", "CLONED" },
     ck_delete = { "Delete file", "FILE DELETED" }, ck_clear_flag = { "Clear flag", "FLAG CLEARED" }, ck_create = { "Create", "CREATED" }, ck_salvage = { "Salvage", "SALVAGED" },
     ck_abort = { "Abort", "ABORTED" }, ck_truncate = { "Truncate", "TRUNCATED" }, ck_plain = { "", "RENAMED" }, ck_split = { "Split", "SPLIT" },
     ck_clear_inode = { "Clear inode", "INODE CLEARED" }, ck_index = { "Clear HTree index", "HTREE INDEX CLEARED" },
@@ -637,6 +637,334 @@ ck_name (const unsigned char *e)
     return text;
 }
 
+/* ---- the list of bad blocks: the "file" of inode 1 ---- */
+
+struct ck_list { uint64_t *at; size_t n, room; };
+static struct ck_list ck_bad, ck_bad_old;       /* as it is to be; blocks that the old one had, its map included */
+static const char *ck_bad_file;                 /* -l, -L */
+static int ck_bad_add, ck_bad_test, ck_bad_keep;        /* -l; -c; -k */
+static int ck_bad_near;                         /* they may be read: copies are made of the files that have them */
+static int ck_bad_write, ck_bad_store = -1;     /* the inode is to be written; what -c found, for another round */
+
+static void
+ck_list_add (struct ck_list *l, uint64_t at)
+{
+    if (l->n == l->room)
+    {
+        uint64_t *more = realloc (l->at, (l->room = l->room ? 2 * l->room : 256) * sizeof *more);
+
+        if (more == NULL)
+            ck_die ("out of memory");
+        l->at = more;
+    }
+    l->at[l->n++] = at;
+}
+
+static int
+ck_list_order (const void *a, const void *b)
+{
+    uint64_t x = *(const uint64_t *) a, y = *(const uint64_t *) b;
+
+    return x < y ? -1 : x > y;
+}
+
+static void
+ck_list_sort (struct ck_list *l)
+{
+    size_t to = 0;
+
+    if (l->n)
+        qsort (l->at, l->n, sizeof *l->at, ck_list_order);
+    for (size_t i = 0; i < l->n; i++)
+        if (i == 0 || l->at[i] != l->at[to - 1])
+            l->at[to++] = l->at[i];
+    l->n = to;
+}
+
+/* -l and -L: a number in each line. */
+static void
+ck_read_list (void)
+{
+    FILE *in = fopen (ck_bad_file, "re");
+    char *line = NULL;
+    size_t size = 0;
+
+    if (in == NULL)
+    {
+        fflush (stdout);
+        fprintf (stderr, "read_bad_blocks_file: %s while trying to open %s\n", strerror (errno), ck_bad_file);
+        ck_exit (8);
+    }
+    while (getline (&line, &size, in) >= 0)
+    {
+        unsigned long long block;
+
+        if (sscanf (line, "%llu", &block) != 1)
+            continue;
+        if (block > UINT32_MAX)
+        {
+            fflush (stdout);
+            fprintf (stderr, "ext2fs_read_bb_FILE: %s while reading in list of bad blocks from file\n", strerror (EOVERFLOW));
+            ck_exit (8);
+        }
+        if (block < ck_fs.first || block >= ck_fs.blocks)
+            printf ("Bad block %llu out of range; ignored.\n", block);
+        else
+            ck_list_add (&ck_bad, block);
+    }
+    free (line);
+    fclose (in);
+}
+
+/* -c: read the whole device, past the cache where that is possible. */
+static void
+ck_test_blocks (void)
+{
+    static const char start[] = "  0.00% done, 0:00 elapsed. (0/0/0 errors)";
+    size_t bs = ck_fs.bs, many = 65536 / bs;
+    uint64_t at;
+    void *data;
+    int fd;
+
+    while (pread (ck_bad_store, &at, sizeof at, (off_t) (ck_bad.n * sizeof at)) == sizeof at)
+        ck_list_add (&ck_bad, at);
+    if (ck_bad.n)
+    {   /* another round; the last one only says that it is whole */
+        ck_bad.n--;
+        return;
+    }
+    if (posix_memalign (&data, 65536, 65536))
+        ck_die ("out of memory");
+    if (!ck_preen)
+    {
+        fflush (stdout);
+        fputs ("Checking for bad blocks (read-only test): ", stderr);
+        fputs (start, stderr);
+        for (size_t i = 0; i < sizeof start - 1; i++)
+            fputc ('\b', stderr);
+        fflush (stderr);
+    }
+    fd = open (ck_path_name, O_RDONLY | O_DIRECT | O_CLOEXEC);
+    if (fd < 0)
+        fd = open (ck_path_name, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        ck_die ("%s while opening %s", strerror (errno), ck_path_name);
+    for (at = ck_fs.first; at < ck_fs.blocks; at += many - at % many)
+    {
+        size_t n = many - at % many;
+
+        if (n > ck_fs.blocks - at)
+            n = ck_fs.blocks - at;
+        if (ck_signal)
+            ck_cancel ();
+        if (pread (fd, data, n * bs, (off_t) (at * bs)) == (ssize_t) (n * bs))
+            continue;
+        for (size_t i = 0; i < n; i++)
+            if (pread (fd, data, bs, (off_t) ((at + i) * bs)) != (ssize_t) bs)
+            {
+                if (errno == EINVAL && fcntl (fd, F_GETFL) & O_DIRECT)
+                {   /* not in pieces of this size: through the cache */
+                    fcntl (fd, F_SETFL, fcntl (fd, F_GETFL) & ~O_DIRECT);
+                    if (pread (fd, data, bs, (off_t) ((at + i) * bs)) == (ssize_t) bs)
+                        continue;
+                }
+                ck_list_add (&ck_bad, at + i);
+            }
+    }
+    close (fd);
+    free (data);
+    if (!ck_preen)
+        fprintf (stderr, "done%*s\n", 49, "");
+    for (size_t i = 0; i <= ck_bad.n; i++)
+    {
+        uint64_t one = i < ck_bad.n ? ck_bad.at[i] : 0;
+
+        if (pwrite (ck_bad_store, &one, sizeof one, (off_t) (i * sizeof one)) != sizeof one)
+            ck_die ("%s while keeping the list of bad blocks", strerror (errno));
+    }
+}
+
+/* -c, -l and -L: the new list. It gets into the inode when pass 1 knows what is in use. */
+static void
+ck_new_list (void)
+{
+    if (!ck_bad_test && !ck_bad_file)
+        return;
+    if (ck_bad_test)
+        ck_test_blocks ();
+    else
+        ck_read_list ();
+    printf ("%s: Updating bad block inode.\n", ck_device);
+    ck_bad_write = 1;
+}
+
+/* What the old list has. DATA: whether its blocks stay on the new one. */
+static int
+ck_old_list_run (void *data, int kind, uint64_t at, uint64_t logical, uint32_t count, unsigned char *block)
+{
+    (void) logical, (void) block;
+    for (uint32_t i = 0; i < count; i++)
+        if (ck_place (at + i))
+        {
+            ck_list_add (&ck_bad_old, at + i);
+            if (*(const int *) data && kind == XG_DATA)
+                ck_list_add (&ck_bad, at + i);
+        }
+    return 0;
+}
+
+static int ck_in_heads (uint64_t);
+static int ck_kept (uint64_t);
+
+/* Bad block AT is a part of the filesystem itself. 1: it goes off the list; 2: the whole list goes. */
+static int
+ck_bad_in_heads (uint64_t at)
+{
+    const struct xf *x = &ck_fs;
+    static const char last[] = "\nIf the block is really bad, the filesystem can not be fixed.\n",
+                      more[] = "You can remove this block from the bad block list and hope\nthat the block is really OK.  But there are no guarantees.\n\n";
+    uint64_t super, old, single;
+    uint32_t count;
+
+    for (uint32_t g = 0; g < x->groups; g++)
+    {
+        for (int field = GD_BLOCK_MAP; field <= GD_INODE_MAP; field += 4)
+            if (at == xf_gd_block (x, g, field))
+            {
+                if (ck_ask (0, &ck_relocate, "Group %u's %s bitmap (%llu) is bad.  ", g, field == GD_BLOCK_MAP ? "block" : "inode", (unsigned long long) at) && !ck_no)
+                {
+                    printf ("%s: A bitmap cannot be moved here.\n", ck_device);
+                    ck_aborted ();
+                }
+                return 0;
+            }
+        if (at >= xf_gd_block (x, g, GD_TABLE) && at < xf_gd_block (x, g, GD_TABLE) + x->table_blocks)
+            return g == 0 && at == xf_gd_block (x, 0, GD_TABLE) && ck_ask (0, &ck_clear_inode, "Bad block list says the bad block list inode is bad.  ") ? 2 : 0;
+        xf_group_heads (x, g, &super, &old, &single, &count);
+        if (g == 0 && at == x->first + (uint64_t) (x->first == 0 && x->bs == 1024))
+            ck_say ("The primary superblock (%llu) is on the bad block list.\n", (unsigned long long) at);
+        else if (g == 0 && ((old && at >= old && at < old + xf_old_descs (x)) || (single && at == single)))
+            ck_say ("Block %llu in the primary group descriptors is on the bad block list\n", (unsigned long long) at);
+        else if (super && at == super)
+        {
+            if (!ck_preen)
+                printf ("Warning: Group %u's superblock (%llu) is bad.\n", g, (unsigned long long) at);
+            return 0;
+        }
+        else if ((old && at >= old && at < old + xf_old_descs (x)) || (single && at == single))
+        {
+            if (!ck_preen)
+                printf ("Warning: Group %u's copy of the group descriptors has a bad block (%llu).\n", g, (unsigned long long) at);
+            return 0;
+        }
+        else
+            continue;
+        return ck_ask (0, &ck_clear, "%s%s", last, ck_preen ? "" : more);
+    }
+    ck_say ("Programming error?  block #%llu claimed for no reason in process_bad_block.\n", (unsigned long long) at);
+    return 0;
+}
+
+/* The list is known, also what is not changed by -c or -l: its blocks are in use. */
+static void
+ck_claim_bad (void)
+{
+    size_t to = 0;
+    uint64_t last = UINT64_MAX;
+
+    ck_list_sort (&ck_bad);
+    ck_claiming = 1;
+    for (size_t i = 0; i < ck_bad.n; i++)
+    {
+        uint64_t at = ck_bad.at[i];
+        int gone = 0;
+
+        if (ck_in_heads (at) || ck_kept (at))
+            gone = ck_bad_in_heads (at);
+        else if (ck_cluster (at) != last)
+        {
+            ck_claim (at);
+            last = ck_cluster (at);
+        }
+        if (gone == 2)
+        {
+            to = 0;
+            ck_bad_write = 1;
+            break;
+        }
+        if (gone)
+            ck_bad_write = 1;
+        else
+            ck_bad.at[to++] = at;
+    }
+    ck_bad.n = to;
+}
+
+/* Whether unused inode NUMBER lies in a bad block. Beyond the part of a table that is in use nobody looks. */
+static int
+ck_unfit (uint32_t number)
+{
+    const struct xf *x = &ck_fs;
+    uint32_t g = (number - 1) / x->group_inodes, i = (number - 1) % x->group_inodes;
+    uint64_t at = xf_gd_block (x, g, GD_TABLE) + (uint64_t) i * x->inode_size / x->bs;
+
+    if (ck_bad.n == 0 || bsearch (&at, ck_bad.at, ck_bad.n, sizeof at, ck_list_order) == NULL)
+        return 0;
+    return !xw_lazy (x) || (!(xf_g16 (xf_gd (x, g) + GD_FLAGS) & GF_INODE_UNINIT) && i < x->group_inodes - xf_gd_count (x, g, GD_UNUSED));
+}
+
+/* Before pass 5: no new file may get such an inode. */
+static void
+ck_keep_unfit (void)
+{
+    for (uint32_t i = 1; ck_bad.n && i <= ck_fs.inodes; i++)
+        if (!ck_get (ck_inodes, i) && ck_unfit (i))
+            ck_set (ck_inodes, i, 1);
+}
+
+static int
+ck_use_run (void *data, int kind, uint64_t at, uint64_t logical, uint32_t count, unsigned char *block)
+{
+    (void) data, (void) logical, (void) block;
+    for (uint32_t i = 0; kind != XG_DATA && i < count; i++)
+        ck_set (ck_used, ck_cluster (at + i), 1);
+    return 0;
+}
+
+/* Pass 1 has seen all blocks that are in use: write the list. */
+static void
+ck_write_bad (void)
+{
+    struct xf *x = &ck_fs;
+    unsigned char *inode;
+    struct xw_map map;
+
+    if (!ck_bad_write || ck_no)
+        return;
+    inode = xf_alloc (x->inode_size);
+    if (xf_inode (x, 1, inode))
+        ck_aborted ();
+    for (size_t i = 0; i < ck_bad_old.n; i++)
+        if (!ck_get (ck_used, ck_cluster (ck_bad_old.at[i])))
+            xw_mark (&ck_w, ck_bad_old.at[i], 0);
+    for (size_t i = 0; i < ck_bad.n; i++)
+        xw_mark (&ck_w, ck_bad.at[i], 1);
+    memset (inode + 40, 0, 60);
+    xf_p32 (inode + 32, 0);
+    xw_map_begin (&map, &ck_w, inode, x->first);
+    for (size_t i = 0; i < ck_bad.n; i++)
+        xw_map_put (&map, i, ck_bad.at[i]);
+    xw_map_end (&map);
+    if (ck_w.error)
+        ck_die ("%s while writing the list of bad blocks", strerror (ck_w.error));
+    xw_set_size (inode, (uint64_t) ck_bad.n * x->bs);
+    xw_set_blocks (x, inode, ck_bad.n * x->ratio);
+    xg_walk (x, inode, ck_use_run, NULL);
+    ck_put (1, inode);
+    free (inode);
+    ck_wrote = ck_noted = 1;
+}
+
 /* ---- pass 1: the inodes ---- */
 
 static int ck_in_heads (uint64_t);
@@ -646,7 +974,7 @@ static void ck_inside_wrong (uint32_t, const char *);
 
 /* Attribute blocks: several inodes may have the same. */
 
-struct ck_ea { uint64_t at; uint32_t count, said; };
+struct ck_ea { uint64_t at; uint32_t count, said; uint64_t values; };
 static struct ck_ea *ck_ea;
 static size_t ck_nea;
 static int ck_ea_done;          /* the counts on the disk were compared */
@@ -672,6 +1000,7 @@ struct ck_map
     int dir, regular, asked, clear, changed, stop, depth;
     unsigned long wrong;
     uint64_t blocks, last, before;      /* clusters counted; one more than the last logical block */
+    uint64_t values;                    /* clusters of attributes in inodes of their own */
     uint64_t cluster;                   /* the last one, for bigalloc */
     uint64_t next_piece;                /* of a directory */
     int broken, levels, big;
@@ -750,10 +1079,13 @@ ck_bad_block (struct ck_map *m, uint64_t block, const char *what, long long logi
         return 0;
     if (!m->asked)
     {
-        m->clear = ck_ask (0, &ck_clear, "Inode %u has illegal block(s).  ", m->number);
+        m->clear = m->number == 1 ? ck_ask (0, &ck_clear, "Bad block inode has illegal block(s).  ") : ck_ask (0, &ck_clear, "Inode %u has illegal block(s).  ", m->number);
         m->asked = 1;
     }
-    if (what)
+    if (m->number == 1)
+        what ? ck_say ("Illegal %s (%llu) in bad block inode.  %s.\n", what, (unsigned long long) block, m->clear ? "CLEARED" : "IGNORED")
+             : ck_say ("Illegal block #%lld (%u) in bad block inode.  %s.\n", logical, (uint32_t) block, m->clear ? "CLEARED" : "IGNORED");
+    else if (what)
         ck_say ("Illegal %s (%llu) in inode %u.  %s.\n", what, (unsigned long long) block, m->number, m->clear ? "CLEARED" : "IGNORED");
     else
         ck_say ("Illegal block #%lld (%u) in inode %u.  %s.\n", logical, (uint32_t) block, m->number, m->clear ? "CLEARED" : "IGNORED");
@@ -819,6 +1151,29 @@ ck_note (struct ck_map *m, uint64_t at, uint64_t logical, int data)
         ck_claim (at);
 }
 
+/* Block AT of the list's own map is something else, too: a bad block, or it belongs to the filesystem. */
+static struct xw_bits ck_bad_map, ck_bad_seen;  /* the blocks of the map; what they list */
+static int ck_bad_corrupt;
+
+static int
+ck_bad_twice (struct ck_map *m, unsigned char *slot, uint32_t at)
+{
+    if (!m->asked)
+    {
+        m->clear = ck_ask (0, &ck_clear, "Bad block inode has illegal block(s).  ");
+        m->asked = 1;
+    }
+    if (ck_in_heads (at) || ck_kept (at))
+        ck_say ("Bad block inode has an indirect block (%u) that conflicts with\nfilesystem metadata.  %s.\n", at, m->clear ? "CLEARED" : "IGNORED");
+    else
+        ck_say ("Bad block %u used as bad block inode indirect block.  %s.\n", at, m->clear ? "CLEARED" : "IGNORED");
+    ck_bad_corrupt = 1;
+    if (!m->clear)
+        return 0;
+    xf_p32 (slot, 0);
+    return 1;
+}
+
 /* A block of numbers of the old map. *AT is cleared when it goes. */
 static int
 ck_old (struct ck_map *m, unsigned char *slot, int level, uint64_t logical)
@@ -848,11 +1203,25 @@ ck_old (struct ck_map *m, unsigned char *slot, int level, uint64_t logical)
             xf_p32 (slot, 0);
             return 1;
         }
+        if (m->number == 1)
+        {
+            if (xw_bits_get (&ck_bad_map, at))
+                return ck_bad_twice (m, slot, at);
+            ck_list_add (&ck_bad, at);
+            xw_bits_set (&ck_bad_seen, at);
+            return 0;
+        }
         ck_note (m, at, logical, 1);
         return 0;
     }
     if (++m->nodes > ck_fs.blocks)
         ck_too_much ("The map of an inode goes in circles");
+    if (m->number == 1)
+    {
+        if (ck_in_heads (at) || ck_kept (at) || xw_bits_get (&ck_bad_map, at) || xw_bits_get (&ck_bad_seen, at))
+            return ck_bad_twice (m, slot, at);
+        xw_bits_set (&ck_bad_map, at);
+    }
     if (m->number != 7 && ck_in_heads (at))
     {
         if (m->number < 11)
@@ -1133,67 +1502,199 @@ ck_ea_hash (const unsigned char *entry, const unsigned char *value, size_t size,
     return h;
 }
 
-/* Is inode VALUE one that holds the value of an attribute? */
-static int
-ck_ea_inode_good (uint32_t value)
-{
-    unsigned char *inode;
-    int good;
+/* Attributes with values in inodes of their own (ea_inode). Such an inode has a flag, no name and
+   one link; the hash of its contents is kept as atime, and how many attributes use it as ctime and
+   version. An old form (of Lustre) has the number of its only user as mtime. Its size counts for
+   each inode that uses it. */
 
-    if (value < ck_own || value > ck_fs.inodes)
+static uint32_t *ck_uses;       /* by number, how many attributes lie in the inode; NULL: none do */
+static int ck_with_values;      /* there are attributes of this kind */
+static unsigned char *ck_table; /* the piece of the inode table that pass 1 has read */
+static uint32_t ck_table_first, ck_table_n;
+
+static uint64_t
+ck_uses_said (const unsigned char *inode)
+{
+    return (uint64_t) xf_g32 (inode + 12) << 32 | xf_g32 (inode + 36);
+}
+
+/* Whether ENTRY of the inode NUMBER, OWNER belongs to the value in VALUE. 2: by the old form only. */
+static int
+ck_value_fits (const unsigned char *entry, uint32_t number, const unsigned char *owner, const unsigned char *value)
+{
+    uint32_t hash = xf_g32 (entry + 12);
+
+    if (hash == ck_ea_hash (entry, value + 8, 4, 0) || hash == ck_ea_hash (entry, value + 8, 4, 1))
+        return 1;
+    return xf_g32 (value + 16) == number && xf_g32 (value + 100) == xf_g32 (owner + 100) ? 2 : 0;
+}
+
+/* Whether INODE holds the value of an attribute, whatever its mode says: it has the hash of its contents. */
+static int
+ck_value_whole (const unsigned char *inode)
+{
+    uint64_t size = xg_length (inode);
+    unsigned char *copy, *b;
+    uint32_t crc = ck_fs.seed;
+    int good = xf_g32 (inode + 32) & 0x200000 && xf_g16 (inode + 26) == 1 && xf_g32 (inode + 104) == 0 && size && size <= 65536;
+
+    if (!good)
         return 0;
-    inode = xf_alloc (ck_fs.inode_size);
-    good = xf_inode (&ck_fs, value, inode) == 0 && xf_g32 (inode + 32) & 0x200000 && xf_g16 (inode + 26);
-    free (inode);
+    copy = xf_alloc (ck_fs.inode_size);
+    b = xf_alloc (ck_fs.bs);
+    memcpy (copy, inode, ck_fs.inode_size);
+    xf_p16 (copy, 0100600);
+    for (uint64_t i = 0; good && i * ck_fs.bs < size; i++)
+    {
+        uint64_t at = xf_file_block (&ck_fs, copy, i), part = size - i * ck_fs.bs;
+
+        good = at && ck_place (at) && xf_read (&ck_fs, at, b) == 0;
+        if (good)
+            crc = xf_crc (crc, b, part < ck_fs.bs ? (size_t) part : ck_fs.bs);
+    }
+    good = good && crc == xf_g32 (inode + 8);
+    free (copy);
+    free (b);
     return good;
 }
 
-/* Such inodes have no name, and their blocks count for the files that use them. That
-   is not followed here, so nothing is said about a filesystem that has them. */
-static void
-ck_values_apart (uint32_t number)
+/* VALUE is inode AT, a sound value but for its mode. 1: it is put right. */
+static int
+ck_value_mode (uint32_t at, unsigned char *value)
 {
-    printf ("%s: inode %u holds an attribute of another inode (ea_inode); this cannot be checked here.\n", ck_device, number);
-    ck_aborted ();
+    if (!ck_ask (0, &ck_fix, "Extended attribute inode %u is not a regular file.  ", at))
+        return 0;
+    xf_p16 (value, 0100000 | (xf_g16 (value) & 0777));
+    return 1;
 }
 
-/* Look for them before anything else is found and told. */
+/* Write inode AT of a value, also where pass 1 has read it already. */
 static void
-ck_find_values (void)
+ck_put_value (uint32_t at, unsigned char *value)
+{
+    ck_put (at, value);
+    if (at >= ck_table_first && at - ck_table_first < ck_table_n)
+        memcpy (ck_table + (size_t) (at - ck_table_first) * ck_fs.inode_size, value, ck_fs.inode_size);
+}
+
+/* The value of ENTRY is in an inode of its own. 1: the attributes are to go. */
+static int
+ck_value (uint32_t number, const unsigned char *owner, const unsigned char *entry, uint64_t *clusters)
+{
+    uint32_t at = xf_g32 (entry + 4), flags;
+    unsigned char *value = xf_alloc (ck_fs.inode_size);
+    uint64_t cluster = ck_fs.cluster;
+    int fits, drop = 0;
+
+    ck_with_values = 1;
+    if (at < ck_own || at > ck_fs.inodes || xf_inode (&ck_fs, at, value))
+    {
+        drop = ck_ask (CK_PREEN, &ck_clear, "Inode %u has illegal extended attribute value inode %u.\n", number, at);
+        goto done;
+    }
+    flags = xf_g32 (value + 32);
+    fits = ck_value_fits (entry, number, owner, value);
+    if ((xf_g16 (value) & 0170000) != 0100000 && fits == 1 && ck_value_whole (value) && ck_value_mode (at, value))
+        ck_put_value (at, value);
+    /* What holds a value but is damaged itself is not given up without a question. */
+    if (xf_g16 (value + 26) == 0 || (xf_g16 (value) & 0170000) != 0100000 || (!(flags & 0x200000) && !fits))
+        drop = ck_ask (flags & 0x200000 ? 0 : CK_PREEN, &ck_clear, "Inode %u has illegal extended attribute value inode %u.\n", number, at);
+    else if (!(flags & 0x200000) && !ck_ask (CK_PREEN, &ck_fix, "EA inode %u for parent inode %u missing EA_INODE flag.\n ", at, number))
+        drop = ck_ask (CK_PREEN, &ck_clear, "Inode %u has invalid extended attribute. EA inode %u missing EA_INODE flag.\n", number, at);
+    else if (!fits)
+        drop = ck_ask (CK_PREEN, &ck_clear, "Extended attribute in inode %u has a hash (%u) which is invalid\n", number, xf_g32 (entry + 12));
+    else
+    {
+        if (!(flags & 0x200000))
+        {
+            xf_p32 (value + 32, flags | 0x200000);
+            ck_put_value (at, value);
+        }
+        if (fits == 1)
+            *clusters += (xf_g32 (entry + 8) + cluster - 1) / cluster;
+    }
+done:
+    free (value);
+    return drop;
+}
+
+/* Count the values that the attributes in AREA lead to. */
+static void
+ck_uses_in (const unsigned char *area, size_t size)
+{
+    for (size_t at = 0; size - at >= 20 && xf_g32 (area + at);)
+    {
+        size_t own = (16 + (size_t) area[at] + 3) & ~(size_t) 3;
+        uint32_t value = xf_g32 (area + at + 4);
+
+        if (own > size - at)
+            break;
+        if (value >= ck_own && value <= ck_fs.inodes && ck_uses[value] < UINT32_MAX)
+            ck_uses[value]++;
+        at += own;
+    }
+}
+
+/* Read all inodes in use again and count the attributes that lie in others: some that were
+   seen before are gone by now. */
+static void
+ck_count_uses (int early)
 {
     struct xf *x = &ck_fs;
     size_t chunk = 1024;
-    unsigned char *table;
+    struct xw_bits seen;
+    unsigned char *table, *b;
 
-    if (!(x->incompat & FI_EA_INODE))
+    if (!ck_with_values && !early)
         return;
+    free (ck_uses);
+    ck_uses = calloc ((size_t) x->inodes + 1, sizeof *ck_uses);
+    if (ck_uses == NULL)
+        ck_die ("out of memory");
+    xw_bits_begin (&seen, x->blocks);
     table = xf_alloc (chunk * x->inode_size);
+    b = xf_alloc (x->bs);
     for (uint32_t g = 0; g < x->groups; g++)
         for (uint32_t i = 0; i < x->group_inodes && !(xw_lazy (x) && xf_g16 (xf_gd (x, g) + GD_FLAGS) & GF_INODE_UNINIT); i += (uint32_t) chunk)
         {
             uint32_t part = x->group_inodes - i < chunk ? x->group_inodes - i : (uint32_t) chunk;
 
             if (xf_pread (x->fd, table, (size_t) part * x->inode_size, x->base + xf_gd_block (x, g, GD_TABLE) * x->bs + (uint64_t) i * x->inode_size))
-                break;                  /* pass 1 will tell */
+                ck_aborted ();
             for (uint32_t k = 0; k < part; k++)
             {
                 const unsigned char *inode = table + (size_t) k * x->inode_size;
+                uint32_t extra = x->inode_size > 128 ? xf_g16 (inode + 128) : 0;
+                uint64_t file = xf_g32 (inode + 104) | (x->incompat & FI_64BIT ? (uint64_t) xf_g16 (inode + 118) << 32 : 0);
 
-                if (xf_g32 (inode + 32) & 0x200000 && (xf_g16 (inode) & 0170000) == 0100000 && xf_g16 (inode + 26))
-                    ck_values_apart (g * x->group_inodes + i + k + 1);
+                if (early ? xf_g16 (inode) == 0 || (!xf_bit (xw_inode_map (&ck_w, g), i + k) && (xf_g16 (inode + 26) == 0 || xf_g32 (inode + 20)))
+                    : !ck_get (ck_inodes, g * x->group_inodes + i + k + 1))
+                    continue;
+                if (extra && extra % 4 == 0 && 128 + extra + 8 <= x->inode_size && xf_g32 (inode + 128 + extra) == 0xEA020000)
+                    ck_uses_in (inode + 132 + extra, x->inode_size - 132 - extra);
+                if (file && ck_place (file) && !xw_bits_get (&seen, file))
+                {   /* a block that several have counts once */
+                    xw_bits_set (&seen, file);
+                    if (xf_read (x, file, b) == 0 && xf_g32 (b) == 0xEA020000)
+                        ck_uses_in (b + 32, x->bs - 32);
+                }
             }
         }
+    xw_bits_free (&seen);
     free (table);
+    free (b);
 }
 
 /* The attributes in AREA, SIZE bytes; those of BLOCK, or in inode NUMBER itself when that is 0.
-   The first is at FIRST, the offsets count from AREA. 1: they are to go. */
+   The first is at FIRST, the offsets count from AREA. VALUES gets the clusters of those that lie
+   in inodes of their own. 1: they are to go. When only the inode of a value is damaged, just that
+   attribute is taken out of AREA, and CUT set. */
 static int
-ck_attributes (uint32_t number, uint64_t block, const unsigned char *area, size_t size, size_t first)
+ck_attributes (uint32_t number, const unsigned char *owner, uint64_t block, unsigned char *area, size_t size, size_t first, uint64_t *values, int *cut)
 {
-    unsigned char *taken = xf_alloc (size);
+    unsigned char *taken = xf_alloc (size), *out = xf_alloc (size / 8 + 1);
     size_t at = first, left = size - first;
-    int drop = 0;
+    int drop = 0, whole = 0;
 
 #define CK_EA_BAD(what) (block ? ck_ask (0, &ck_clear, "Extended attribute block %llu is corrupt (%s).  ", (unsigned long long) block, what) \
                                : ck_ask (0, &ck_clear, "Inode %u extended attribute is corrupt (%s).  ", number, what))
@@ -1221,17 +1722,14 @@ ck_attributes (uint32_t number, uint64_t block, const unsigned char *area, size_
         hash = xf_g32 (entry + 12);
         if (inode)
         {
-            if (!(ck_fs.incompat & FI_EA_INODE) && ck_ea_inode_good (inode))
-                ck_values_apart (inode);
             if (!(ck_fs.incompat & FI_EA_INODE)
                 && ck_ask (CK_PREEN, &ck_fix, "Inode %u references EA inode but superblock is missing EA_INODE feature\n", number))
             {
                 ck_fs.incompat |= FI_EA_INODE;
                 xf_p32 (ck_fs.sb + SB_INCOMPAT, ck_fs.incompat);
             }
-            if (!ck_ea_inode_good (inode)
-                && ck_ask (CK_PREEN, &ck_clear, "Inode %u has illegal extended attribute value inode %u.\n", number, inode))
-                drop = 1;
+            if (ck_value (number, owner, entry, values))
+                out[at >> 3] |= (unsigned char) (1u << (at & 7));
         }
         else
         {
@@ -1261,10 +1759,36 @@ ck_attributes (uint32_t number, uint64_t block, const unsigned char *area, size_
             break;
         at += own;
     }
+    whole = size - at < 4 || xf_g32 (area + at) == 0;
     if (!drop && ck_ea_take (taken, size, at, 4))
+    {
         drop = CK_EA_BAD ("allocation collision");
+        whole = 0;
+    }
 #undef CK_EA_BAD
 done:
+    /* Damage that was answered with no: nothing is moved, as the entries lead nowhere. */
+    for (size_t from = first, to = first; whole && !drop && from < size;)
+    {   /* the values that lie in AREA stay where they are */
+        size_t own = size - from >= 4 && xf_g32 (area + from) ? (16 + (size_t) area[from] + 3) & ~(size_t) 3 : 0;
+
+        if (own == 0 || own > size - from)
+        {
+            drop = to == first && from > first;
+            if (from > to)
+                memset (area + to, 0, from - to);
+            break;
+        }
+        if (xf_bit (out, (uint32_t) from))
+            *cut = 1;
+        else
+        {
+            memmove (area + to, area + from, own);
+            to += own;
+        }
+        from += own;
+    }
+    free (out);
     free (taken);
     return drop;
 }
@@ -1316,7 +1840,8 @@ ck_blocks (struct ck_map *m)
     {
         unsigned char *b = xf_alloc (ck_fs.bs);
         struct ck_ea *a = ck_get (ck_used, ck_cluster (file)) ? ck_find_ea (file) : NULL, *more;
-        int good = 1, drop = 0;
+        int good = 1, drop = 0, cut = 0;
+        uint64_t values = 0;
 
         if (a)
             ;                           /* another inode has it, too: it was looked at */
@@ -1331,7 +1856,14 @@ ck_blocks (struct ck_map *m)
             good = 0;
         }
         else
-            drop = ck_attributes (m->number, file, b, ck_fs.bs, 32);
+            drop = ck_attributes (m->number, inode, file, b, ck_fs.bs, 32, &values, &cut);
+        if (cut && !drop)
+        {
+            xf_p32 (b + 12, 0);         /* the hash of all of them: none, so the kernel shares it with nobody else */
+            if (ck_fs.ro_compat & FR_CSUM)
+                xf_p32 (b + 16, ck_ea_sum (file, b));
+            ck_early (file, b);
+        }
         if (!a && good && !drop && ck_fs.ro_compat & FR_CSUM && xf_g32 (b + 8) == 1 && xf_g32 (b + 16) != ck_ea_sum (file, b)
             && ck_ask (0, &ck_fix, "Inode %u extended attribute block %llu passes checks, but checksum does not match block.  ", m->number, (unsigned long long) file))
         {
@@ -1346,8 +1878,8 @@ ck_blocks (struct ck_map *m)
         }
         else if (good)
         {
-
             m->blocks++;
+            m->values += a ? a->values : values;
             if (a)
                 a->count++;             /* several may have the same */
             else
@@ -1357,7 +1889,7 @@ ck_blocks (struct ck_map *m)
                 if (more == NULL)
                     ck_die ("out of memory");
                 ck_ea = more;
-                ck_ea[ck_nea++] = (struct ck_ea) { file, 1, xf_g32 (b + 4) };
+                ck_ea[ck_nea++] = (struct ck_ea) { file, 1, xf_g32 (b + 4), values };
             }
         }
         else
@@ -1410,6 +1942,8 @@ ck_blocks (struct ck_map *m)
     }
     if (m->asked && m->clear)
         m->changed = 1;
+    if (m->number == 1)
+        return 0;                       /* only the map counts */
     if (m->dir && m->last == 0 && m->number == 2 && !(flags & 0x10000000))
         ck_add_piece (2, 0, 0);
     else if (m->dir && m->last == 0 && !(flags & 0x10000000))
@@ -1429,7 +1963,7 @@ ck_blocks (struct ck_map *m)
         }
     unit = ck_fs.ro_compat & FR_HUGE_FILE && flags & 0x40000 ? ck_fs.bs : 512;
     have = xf_g32 (inode + 28) | (ck_fs.ro_compat & FR_HUGE_FILE ? (uint64_t) xf_g16 (inode + 116) << 32 : 0);
-    want = m->blocks * ck_fs.cluster / unit;
+    want = (m->blocks + m->values) * ck_fs.cluster / unit;
     if (have != want && ck_ask (CK_PREEN, &ck_fix, "Inode %u, i_blocks is %llu, should be %llu.  ", m->number, (unsigned long long) have, (unsigned long long) want))
     {
         xf_p32 (inode + 28, (uint32_t) want);
@@ -1643,12 +2177,28 @@ ck_one_inode (uint32_t number, unsigned char *inode)
     int special;
     struct ck_map m = { .number = number, .inode = inode };
     uint32_t own = ck_own, links = xf_g16 (inode + 26), mode, flags, extra;
+    int cut = 0;
     int keep = 0, whole = xf_inode_whole (&ck_fs, number, inode), asked = ck_changed + ck_invalid, reserved = number < own && number != 2,
         hidden = reserved || (ck_fs.compat & FC_ORPHAN_FILE && number == xf_g32 (ck_fs.sb + SB_ORPHAN_FILE))
                  || (ck_fs.ro_compat & FR_PROJECT && number == xf_g32 (ck_fs.sb + SB_PROJECT_QUOTA));
 
     ck_claiming = number;
     mode = xf_g16 (inode) & 0170000;
+    if (xf_g32 (inode + 20) && xf_g32 (inode + 20) < ck_fs.inodes)
+    {   /* no time, but the number of the next one in the list of deleted files */
+        if (ck_orphans_broken ())
+        {
+            xf_p32 (inode + 20, links ? 0 : (uint32_t) ck_w.now);
+            if (links)
+                m.changed = 1;
+            else
+            {
+                ck_put (number, inode);
+                whole = 1;
+            }
+        }
+        ck_say ("Inode %u was part of the orphaned inode list.  %s.\n", number, ck_orphans_broken () ? "FIXED" : "IGNORED");
+    }
     if (links == 0 && !reserved)
     {
         if (xf_g32 (inode + 20) == 0 && xf_g16 (inode) && ck_ask (CK_PREEN, &ck_fix, "Deleted inode %u has zero dtime.  ", number))
@@ -1660,6 +2210,13 @@ ck_one_inode (uint32_t number, unsigned char *inode)
                  && ck_ask (CK_PREEN, &ck_fix, "Inode %u passes checks, but checksum does not match inode.  ", number))
             ck_put (number, inode);
         return;
+    }
+    if (ck_fs.compat & FC_ORPHAN_FILE && number == xf_g32 (ck_fs.sb + SB_ORPHAN_FILE) && number >= own && mode != 0100000
+        && ck_ask (CK_PREEN, &ck_clear, "Orphan file inode %u is not regular file.  ", number))
+    {   /* it is one; what it holds is looked at later */
+        mode = 0100000;
+        xf_p16 (inode, mode);
+        m.changed = 1;
     }
     if (number == 2 && mode != 0040000)
     {   /* everything hangs on it: a new one would only be a guess */
@@ -1673,16 +2230,7 @@ ck_one_inode (uint32_t number, unsigned char *inode)
             ck_put (number, inode);
         return;
     }
-    if (xf_g32 (inode + 20) && xf_g32 (inode + 20) < ck_fs.inodes && links && number >= own)
-    {   /* no time, but the number of the next one in the list of deleted files */
-        if (ck_orphans_broken ())
-        {
-            xf_p32 (inode + 20, 0);
-            m.changed = 1;
-        }
-        ck_say ("Inode %u was part of the orphaned inode list.  %s.\n", number, ck_orphans_broken () ? "FIXED" : "IGNORED");
-    }
-    else if (xf_g32 (inode + 20) && links && ck_ask (CK_PREEN, &ck_fix, "Inode %u is in use, but has dtime set.  ", number))
+    if (xf_g32 (inode + 20) && links && ck_ask (CK_PREEN, &ck_fix, "Inode %u is in use, but has dtime set.  ", number))
     {
         xf_p32 (inode + 20, 0);
         m.changed = 1;
@@ -1697,9 +2245,33 @@ ck_one_inode (uint32_t number, unsigned char *inode)
         {
             memset (inode, 0, 128);
             ck_put (number, inode);
+            ck_claim_bad ();
             return;
         }
+        if (ck_bad_write)
+        {   /* the map is made anew, only what it says counts */
+            int stay = ck_bad_file ? ck_bad_add : ck_bad_keep;
+
+            if (xg_mapped (&ck_fs, inode))
+                xg_walk (&ck_fs, inode, ck_old_list_run, &stay);
+            ck_claim_bad ();
+            return;
+        }
+        xw_bits_begin (&ck_bad_map, ck_fs.blocks);
+        xw_bits_begin (&ck_bad_seen, ck_fs.blocks);
         ck_blocks (&m);
+        if (ck_bad_corrupt && !ck_ask (0, &ck_continue, "The bad block inode has probably been corrupted.  You probably\nshould stop now and run e2fsck -c to scan for bad blocks\nin the filesystem.\n"))
+        {
+            ck_invalid = 1;
+            ck_aborted ();
+        }
+        ck_claim_bad ();
+        if (ck_bad_write && xg_mapped (&ck_fs, inode))
+        {
+            int stay = 0;
+
+            xg_walk (&ck_fs, inode, ck_old_list_run, &stay);
+        }
         if (m.changed || (!whole && asked == ck_changed + ck_invalid
                           && ck_ask (0, &ck_fix, "Inode %u passes checks, but checksum does not match inode.  ", number)))
             ck_put (number, inode);
@@ -1723,6 +2295,11 @@ ck_one_inode (uint32_t number, unsigned char *inode)
             xf_p32 (inode + 32, flags);
             m.changed = 1;
         }
+    }
+    if (flags & 0x200000 && mode != 0100000 && ck_value_whole (inode) && ck_value_mode (number, inode))
+    {
+        mode = 0100000;
+        m.changed = 1;
     }
     if (flags & 0x200000 && mode != 0100000
         && ck_ask (0, &ck_clear_flag, "Inode %u has the ea_inode flag set but is not a regular file.  ", number))
@@ -1841,7 +2418,7 @@ ck_one_inode (uint32_t number, unsigned char *inode)
             }
         }
         else if (extra && extra <= ck_fs.inode_size - 128 - 8 && xf_g32 (inode + 128 + extra) == 0xEA020000
-                 && ck_attributes (number, 0, inode + 128 + extra + 4, ck_fs.inode_size - 128 - extra - 4, 0))
+                 && ck_attributes (number, inode, 0, inode + 128 + extra + 4, ck_fs.inode_size - 128 - extra - 4, 0, &m.values, &cut))
         {
             if (xf_g32 (inode + 32) & 0x10000000)
             {   /* a part of the contents of the file is among them */
@@ -1849,8 +2426,11 @@ ck_one_inode (uint32_t number, unsigned char *inode)
                 ck_invalid = ck_failed = 1;
             }
             xf_p32 (inode + 128 + extra, 0);
+            m.values = 0;
             m.changed = 1;
         }
+        else if (cut)
+            m.changed = 1;
     }
     if (flags & 0x80000 && !(ck_fs.incompat & FI_EXTENTS) && xf_g16 (inode + 40) != 0xF30A
         && ck_ask (0, &ck_clear, "Inode %u has EXTENTS_FL flag set on filesystem without extents support.\n", number))
@@ -2208,20 +2788,42 @@ ck_claim_order (const void *a, const void *b)
 
 static uint64_t ck_near;        /* the last block taken for a copy */
 
+/* COUNT free blocks; when there are none, those that a bitmap calls used and
+   that pass 1 has found with nobody. */
+static uint64_t
+ck_room (uint64_t goal, uint32_t count)
+{
+    uint64_t at = xw_find (&ck_w, goal, count);
+
+    if (at == 0)
+    {
+        ck_w.only_also = 1;
+        at = xw_find (&ck_w, goal, count);
+        ck_w.only_also = 0;
+    }
+    return at;
+}
+
 /* COUNT blocks for a copy of those at AT; 0: no room. */
 static uint64_t
 ck_copy_run (uint64_t at, uint32_t count)
 {
     unsigned char *b;
-    uint64_t to = xw_find (&ck_w, ck_near + 1, count);
+    uint64_t to = ck_room (ck_near + 1, count);
 
     if (to == 0)
         return 0;
     b = xf_alloc (ck_fs.bs);
     for (uint32_t i = 0; i < count; i++)
     {
-        if (xf_read (&ck_fs, at + i, b))
+        int wrong = xf_read (&ck_fs, at + i, b);
+
+        if (wrong)
+        {   /* only one of the bad blocks can come here, see ck_read_done () */
+            if (!ck_ask (0, &ck_ignore, "Error reading block %llu (%s).  ", (unsigned long long) (at + i), strerror (wrong > 0 ? wrong : EIO)))
+                ck_aborted ();
             memset (b, 0, ck_fs.bs);
+        }
         xw_mark (&ck_w, to + i, 1);
         xw_block (&ck_w, to + i, b);
     }
@@ -2324,6 +2926,170 @@ ck_clone_extents (uint32_t number, const unsigned char *inode, unsigned char *no
     return r < 0 ? -1 : changed;
 }
 
+/* The extents of a file that no longer fit where they stand. */
+struct ck_tree
+{
+    struct xw_runs runs;                /* COUNT as in the extent: above 32768 not written yet */
+    uint64_t *node;                     /* the blocks of the old tree */
+    size_t nodes, room;
+};
+
+static int
+ck_tree_add (struct xw_runs *r, uint32_t logical, uint64_t at, uint32_t count, int unwritten)
+{
+    uint32_t most = unwritten ? 32767 : 32768, more = unwritten ? 32768 : 0;
+
+    if (r->n)
+    {
+        struct xw_run *last = r->run + r->n - 1;
+        uint32_t had = last->count > 32768 ? last->count - 32768 : last->count;
+
+        if ((last->count > 32768) == unwritten && last->logical + had == logical && last->at + had == at && had + count <= most)
+        {
+            last->count += count;
+            return 0;
+        }
+    }
+    if (r->n == r->room)
+    {
+        size_t room = r->room ? r->room * 2 : 64;
+        struct xw_run *run = realloc (r->run, room * sizeof *run);
+
+        if (run == NULL)
+            ck_die ("out of memory");
+        r->run = run;
+        r->room = room;
+    }
+    r->run[r->n++] = (struct xw_run) { .logical = logical, .at = at, .count = count + more };
+    return 0;
+}
+
+/* Copies of the shared blocks of one extent, in as many pieces as the free
+   space makes of them. What is not shared stays. -1: no room. */
+static int
+ck_split_extent (struct xw_runs *r, uint32_t logical, uint64_t at, uint32_t count, int unwritten)
+{
+    /* A length that found no room is not tried again: with the free blocks in single
+       pieces the search for it would go through the whole filesystem each time. */
+    static uint32_t most;
+    uint32_t n = 0, piece;
+    int shared = 0;
+
+    if (r->n == 0)
+        most = UINT32_MAX;
+    for (; count; n -= piece)
+    {
+        if (n == 0)
+            for (shared = ck_is_shared (at, 1), n = 1; n < count && ck_is_shared (at + n, 1) == shared; n++)
+                ;
+        if (!shared)
+            ck_tree_add (r, logical, at, piece = n, unwritten);
+        else
+        {
+            uint64_t to = 0;
+
+            for (piece = n < most ? n : most; piece && (to = ck_copy_run (at, piece)) == 0; most = piece /= 2)
+                ;
+            if (to == 0)
+                return -1;
+            ck_tree_add (r, logical, to, piece, unwritten);
+        }
+        logical += piece;
+        at += piece;
+        count -= piece;
+    }
+    return 0;
+}
+
+static int
+ck_tree_read (struct ck_tree *t, const unsigned char *node, int depth)
+{
+    int r = 0;
+
+    for (uint32_t i = 0; i < xf_g16 (node + 2) && r == 0; i++)
+    {
+        const unsigned char *e = node + 12 * (i + 1);
+        uint32_t count = xf_g16 (e + 4);
+        int unwritten = count > 32768;
+        uint64_t at = depth ? xf_g32 (e + 4) | (uint64_t) xf_g16 (e + 8) << 32 : xf_g32 (e + 8) | (uint64_t) xf_g16 (e + 6) << 32;
+        unsigned char *b;
+
+        if (unwritten)
+            count -= 32768;
+        if (depth == 0)
+        {
+            if (count == 0 || !ck_place (at) || !ck_place (at + count - 1))
+                return -1;
+            r = ck_split_extent (&t->runs, xf_g32 (e), at, count, unwritten);
+            continue;
+        }
+        if (!ck_place (at))
+            return -1;
+        b = xf_alloc (ck_fs.bs);
+        if (xf_read (&ck_fs, at, b) || xf_g16 (b) != 0xF30A || xf_g16 (b + 6) != (uint32_t) depth - 1 || xf_g16 (b + 2) > xf_g16 (b + 4)
+            || (xf_g16 (b + 4) + 1u) * 12 > ck_fs.bs)
+            r = -1;
+        else
+        {
+            if (t->nodes == t->room)
+            {
+                t->node = realloc (t->node, (t->room = t->room * 2 + 16) * sizeof *t->node);
+                if (t->node == NULL)
+                    ck_die ("out of memory");
+            }
+            t->node[t->nodes++] = at;
+            r = ck_tree_read (t, b, depth - 1);
+        }
+        free (b);
+    }
+    return r;
+}
+
+/* Copy the shared blocks of a file with extents piece by piece and give it a
+   new tree. -1: no room, or a tree that cannot be read as a whole. */
+static int
+ck_clone_split (uint32_t number, unsigned char *inode)
+{
+    struct xf *x = &ck_fs;
+    struct ck_tree t = { .node = NULL };
+    uint32_t per = (x->bs - 12) / 12, flags = xf_g32 (inode + 32);
+    uint64_t unit = flags & 0x40000 ? 1 : x->bs / 512, blocks = (xf_g32 (inode + 28) | (uint64_t) xf_g16 (inode + 116) << 32), need = 0, taken;
+    int r = ck_tree_read (&t, inode + 40, xf_g16 (inode + 46));
+
+    if (r == 0)
+    {
+        for (size_t i = 0; i < t.nodes; i++)
+            ck_release (t.node[i]);
+        for (size_t n = t.runs.n; n > 4; need += n)
+            n = (n + per - 1) / per;
+        for (uint64_t at = x->first, left = need; left && r == 0; at++)
+        {
+            if (at < x->blocks)
+                left -= !xw_used (&ck_w, at);
+            else if (ck_w.only_also)
+                r = -1;
+            else
+            {
+                ck_w.only_also = 1;
+                at = x->first - 1;
+                left = need;
+            }
+        }
+    }
+    if (r == 0)
+    {
+        taken = xw_map_extents (&ck_w, number, inode, &t.runs, t.runs.n ? t.runs.run[0].at : x->first);
+        blocks += taken * unit;
+        blocks -= blocks < t.nodes * unit ? blocks : t.nodes * unit;
+        xf_p32 (inode + 28, (uint32_t) blocks);
+        xf_p16 (inode + 116, (uint32_t) (blocks >> 32));
+    }
+    ck_w.only_also = 0;
+    free (t.runs.run);
+    free (t.node);
+    return r;
+}
+
 static int
 ck_piece_run (void *data, int kind, uint64_t at, uint64_t logical, uint32_t count, unsigned char *block)
 {
@@ -2342,7 +3108,11 @@ ck_clone_file (uint32_t number)
     if (xf_inode (&ck_fs, number, inode) == 0)
     {
         if (xf_g32 (inode + 32) & 0x80000)
+        {
             r = ck_clone_extents (number, inode, map, xf_g16 (map + 6));
+            if (r < 0)                  /* what has its copies by now is no longer shared */
+                r = ck_clone_split (number, inode);
+        }
         else
         {
             r = 0;
@@ -2432,8 +3202,8 @@ ck_shared (void)
         if (!ck_get (ck_inodes, i) || xf_inode (x, i, inode) || !xg_mapped (x, inode) || (i == 7 && ck_resize_bad))
             continue;
         xg_walk (x, inode, ck_claim_run, &i);
-        if (ck_nclaims == from)
-            continue;
+        if (ck_nclaims == from || i == 1)
+            continue;                   /* bad blocks: the others give way */
         files += i >= ck_own || i == 2;
         ck_say ("Multiply-claimed block(s) in inode %u:", i);
         for (size_t k = from; k < ck_nclaims;)
@@ -2453,6 +3223,7 @@ ck_shared (void)
         memcpy (by_block, ck_claims, ck_nclaims * sizeof *by_block);
         qsort (by_block, ck_nclaims, sizeof *by_block, ck_claim_order);
     }
+    ck_bad_near = 1;
     ck_shares = xf_alloc ((ck_nclaims + 1) * sizeof *ck_shares);
     for (size_t i = 0; i < ck_nclaims; i++)
         if (i && by_block[i].at == by_block[i - 1].at)
@@ -2471,7 +3242,7 @@ ck_shared (void)
         {
             size_t low = 0, high = ck_nclaims;
 
-            if (number == 7)
+            if (number == 7 || number == 1)
                 break;
             meta |= ck_find_share (ck_claims[end].at)->meta;
             still += ck_is_shared (ck_claims[end].at, 1);
@@ -2501,7 +3272,7 @@ ck_shared (void)
                 others[nothers++] = by_block[low].inode;
             }
         }
-        if (number == 7)
+        if (number == 7 || number == 1)
         {   /* the others give way */
             while (end < ck_nclaims && ck_claims[end].inode == number)
                 end++;
@@ -2535,9 +3306,9 @@ ck_shared (void)
             }
             if (ck_clone_file (number) == 0)
                 continue;
-            /* An extent gets its copy in one piece only, so there may be free blocks enough. Who said yes to a copy did
-               not ask for the end of the file. */
-            printf ("%s: Couldn't clone file: not enough free blocks in one piece.\n", ck_device);
+            /* To delete the file for want of room would lose what other tools can still read. */
+            ck_say ("Couldn't clone file: No space left on device\n");
+            printf ("%s: No file is deleted for that. Make room in the filesystem, or make it larger, and check it again.\n", ck_device);
             ck_invalid = 1;
             ck_aborted ();
         }
@@ -2546,6 +3317,7 @@ ck_shared (void)
         else
             ck_invalid = ck_failed = 1;
     }
+    ck_bad_near = 0;
     free (by_block);
     free (inode);
 }
@@ -2733,16 +3505,103 @@ ck_quota_less (const unsigned char *inode, uint64_t bytes, uint32_t inodes)
     free (whole);
 }
 
+/* The values of the attributes of INODE that go together with it, up to N of them into AT. */
+static uint32_t
+ck_values_of (const unsigned char *inode, const unsigned char **entries, uint32_t n, unsigned char *b)
+{
+    uint64_t file = xf_g32 (inode + 104) | (uint64_t) xf_g16 (inode + 118) << 32;
+    uint32_t extra = ck_fs.inode_size > 128 ? xf_g16 (inode + 128) : 0, have = 0;
+    const unsigned char *area[2] = { NULL, NULL };
+    size_t size[2] = { 0, 0 };
+
+    if (extra && 128 + extra + 8 <= ck_fs.inode_size && xf_g32 (inode + 128 + extra) == 0xEA020000)
+    {
+        area[0] = inode + 132 + extra;
+        size[0] = ck_fs.inode_size - 132 - extra;
+    }
+    if (file && ck_place (file) && xf_read (&ck_fs, file, b) == 0 && xf_g32 (b) == 0xEA020000 && xf_g32 (b + 4) <= 1)
+    {   /* when others have the block, it stays, and what it leads to */
+        area[1] = b + 32;
+        size[1] = ck_fs.bs - 32;
+    }
+    for (int k = 0; k < 2; k++)
+        for (size_t at = 0; area[k] && size[k] - at >= 20 && xf_g32 (area[k] + at);)
+        {
+            size_t own = (16 + (size_t) area[k][at] + 3) & ~(size_t) 3;
+
+            if (own > size[k] - at)
+                break;
+            if (xf_g32 (area[k] + at + 4) && have++ < n)
+                entries[have - 1] = area[k] + at;
+            at += own;
+        }
+    return have;
+}
+
+static void ck_orphan_clear (uint32_t, unsigned char *);
+
+/* Attribute inode NUMBER has one user less. */
+static void
+ck_value_less (uint32_t number)
+{
+    unsigned char *value = xf_alloc (ck_fs.inode_size);
+
+    if (xf_inode (&ck_fs, number, value) == 0)
+    {
+        uint64_t count = ck_uses_said (value) - 1;
+
+        if (ck_uses && ck_uses[number])
+            ck_uses[number]--;
+
+        xf_p32 (value + 12, (uint32_t) (count >> 32));
+        xf_p32 (value + 36, (uint32_t) count);
+        if (count)
+            ck_put (number, value);
+        else
+        {
+            xf_p16 (value + 26, 0);
+            ck_orphan_clear (number, value);
+        }
+    }
+    free (value);
+}
+
 /* Finish what the kernel had begun with inode NUMBER. */
 static void
 ck_orphan (uint32_t number, unsigned char *inode)
 {
+    uint32_t n = 0, *at = NULL;
+
+    ck_say ("%s orphaned inode %u (uid=%u, gid=%u, mode=0%o, size=%llu)\n", xf_g16 (inode + 26) ? "Truncating" : "Clearing", number,
+            xf_g16 (inode + 2) | xf_g16 (inode + 120) << 16, xf_g16 (inode + 24) | xf_g16 (inode + 122) << 16, xf_g16 (inode), (unsigned long long) xg_length (inode));
+    if (xf_g16 (inode + 26) == 0 && xq_values (&ck_fs, inode))
+    {
+        unsigned char *b = xf_alloc (ck_fs.bs);
+        const unsigned char **entries;
+
+        n = ck_values_of (inode, NULL, 0, b);
+        entries = xf_alloc ((n + 1) * sizeof *entries);
+        at = xf_alloc ((n + 1) * sizeof *at);
+        ck_values_of (inode, entries, n, b);
+        for (uint32_t i = 0; i < n; i++)
+            at[i] = xf_g32 (entries[i] + 4);
+        free (entries);
+        free (b);
+    }
+    ck_orphan_clear (number, inode);
+    for (uint32_t i = 0; i < n; i++)
+        ck_value_less (at[i]);
+    free (at);
+}
+
+static void
+ck_orphan_clear (uint32_t number, unsigned char *inode)
+{
     uint32_t links = xf_g16 (inode + 26);
     uint64_t size = xg_length (inode), blocks = 0, had = ck_owned (inode), keep = links ? (size + ck_fs.bs - 1) / ck_fs.bs : 0, file = xf_g32 (inode + 104) | (uint64_t) xf_g16 (inode + 118) << 32;
     unsigned char *map = inode + 40;
+    uint32_t values = xq_values (&ck_fs, inode);
 
-    ck_say ("%s orphaned inode %u (uid=%u, gid=%u, mode=0%o, size=%llu)\n", links ? "Truncating" : "Clearing", number,
-            xf_g16 (inode + 2) | xf_g16 (inode + 120) << 16, xf_g16 (inode + 24) | xf_g16 (inode + 122) << 16, xf_g16 (inode), (unsigned long long) size);
     if (xg_mapped (&ck_fs, inode) && xg_walk (&ck_fs, inode, xg_nothing, NULL) == 0)
     {
         ck_given = ck_at_end = 0;
@@ -2770,14 +3629,18 @@ ck_orphan (uint32_t number, unsigned char *inode)
             if (xg_walk (&ck_fs, inode, ck_in_cluster, &cluster) == 0)
                 ck_give (ck_at_end);
         }
-        if (ck_fs.ratio == 1)
+        if (ck_fs.ratio == 1 && values == 0)
+        {
             xg_walk (&ck_fs, inode, ck_count_run, &blocks);
+            blocks += file != 0;
+        }
         else
             blocks = had / ck_fs.bs > ck_given ? had / ck_fs.bs - ck_given : 0;
-        xw_set_blocks (&ck_fs, inode, blocks + (file && ck_fs.ratio == 1 ? 1 : 0));
+        xw_set_blocks (&ck_fs, inode, blocks);
         xf_p32 (inode + 32, xf_g32 (inode + 32) & ~0x40000u);
     }
-    ck_quota_less (inode, links ? had - (ck_owned (inode) < had ? ck_owned (inode) : had) : had, links == 0);
+    if (!(xf_g32 (inode + 32) & 0x200000))      /* a value counts for its users only */
+        ck_quota_less (inode, links ? had - (ck_owned (inode) < had ? ck_owned (inode) : had) : had, links ? 0 : 1 + values);
     if (links == 0)
     {
         if (file && ck_place (file))
@@ -2822,12 +3685,59 @@ ck_orphan_good (uint32_t number, unsigned char *inode)
     return mode == 0100000 || mode == 0040000 || mode == 0120000 || (xf_g16 (inode + 26) == 0 && mode);
 }
 
-/* A file that is gone and has attributes in inodes of their own: these would have to go with it. */
+static int ck_orphans_stay;     /* files that are gone but could not be cleared */
+
+/* A file that is gone and has attributes in inodes of their own, which go with it. When these
+   are not in order it stays, as a wrong one could be cleared. */
 static int
 ck_orphan_stays (uint32_t number, const unsigned char *inode)
 {
+    unsigned char *b, *value;
+    const unsigned char **entries;
+    uint32_t n;
+    int good = 1;
+
     if (xf_g16 (inode + 26) || xq_values (&ck_fs, inode) == 0)
         return 0;
+    b = xf_alloc (ck_fs.bs);
+    value = xf_alloc (ck_fs.inode_size);
+    n = ck_values_of (inode, NULL, 0, b);
+    entries = xf_alloc ((n + 1) * sizeof *entries);
+    ck_values_of (inode, entries, n, b);
+    for (uint32_t i = 0; good && i < n; i++)
+    {
+        uint32_t at = xf_g32 (entries[i] + 4), same = 0;
+
+        for (uint32_t k = 0; k < n; k++)
+            same += xf_g32 (entries[k] + 4) == at;
+        good = at != number && ck_orphan_good (at, value) && xf_inode_whole (&ck_fs, at, value) && xf_g32 (value + 32) & 0x200000
+               && (xf_g16 (value) & 0170000) == 0100000 && xf_g16 (value + 26) == 1 && xf_g32 (value + 104) == 0
+               && ck_value_fits (entries[i], number, inode, value) == 1
+               && xg_mapped (&ck_fs, value) && xg_walk (&ck_fs, value, xg_nothing, NULL) == 0;
+        if (!good)
+            break;
+        /* With a count that is too low the value would go although others have it. */
+        if (ck_uses == NULL)
+            ck_count_uses (1);
+        if (ck_uses_said (value) < ck_uses[at])
+        {
+            good = ck_ask (CK_PREEN, &ck_fix, "Extended attribute inode %u ref count is %llu, should be %u. ", at, (unsigned long long) ck_uses_said (value), ck_uses[at]);
+            if (good)
+            {
+                xf_p32 (value + 12, 0);
+                xf_p32 (value + 36, ck_uses[at]);
+                ck_put (at, value);
+            }
+            ck_force = 1;
+        }
+        good = good && ck_uses_said (value) >= same;
+    }
+    free (entries);
+    free (value);
+    free (b);
+    if (good)
+        return 0;
+    ck_orphans_stay = 1;
     ck_say ("Orphaned inode %u has an attribute in an inode of its own (ea_inode); it stays for the kernel to clear.\n", number);
     return 1;
 }
@@ -2905,15 +3815,20 @@ ck_orphan_file (void)
     struct xf *x = &ck_fs;
     uint32_t file = xf_g32 (x->sb + SB_ORPHAN_FILE);
     unsigned char *own, *b;
-    int refused = 0, hole = 0;
+    int refused = 0, hole = 0, odd = 0;
 
     if (x->compat & FC_ORPHAN_FILE && !(x->compat & FC_HAS_JOURNAL) && ck_ask (CK_PREEN, &ck_clear, "Superblock has orphan file without journal.\n") && !ck_no)
         ck_drop_orphan_file (file);
-    if (!(x->compat & FC_ORPHAN_FILE) || x->ro_compat & FR_ORPHANS || file == 0 || file > x->inodes || !ck_get (ck_inodes, file))
+    if (!(x->compat & FC_ORPHAN_FILE) || (x->ro_compat & FR_ORPHANS && !ck_no) || file == 0 || file > x->inodes || !ck_get (ck_inodes, file))
         return;
     own = xf_alloc (x->inode_size);
     b = xf_alloc (x->bs);
-    if (xf_inode (x, file, own) == 0 && (xf_g16 (own) & 0170000) == 0100000)
+    if (xf_inode (x, file, own) == 0 && (xf_g16 (own) & 0170000) == 0100000 && xg_length (own) % x->bs)
+    {
+        ck_say ("Orphan file (inode %u) size is not multiple of block size.\n", file);
+        odd = 1;
+    }
+    else if (xf_inode (x, file, own) == 0 && (xf_g16 (own) & 0170000) == 0100000)
         for (uint64_t i = 0; i < xg_length (own) / x->bs && i < x->blocks; i++)
         {
             uint64_t at = xf_file_block (x, own, i);
@@ -2937,7 +3852,23 @@ ck_orphan_file (void)
                 xf_p32 (b + x->bs - 4, ck_orphan_sum (own, at, b));
             xw_block (&ck_w, at, b);
         }
-    if (hole)
+    if (odd)
+    {
+        uint32_t count = xw_orphan_blocks (x);
+
+        if (ck_ask (CK_PREEN, &ck_recreate, "Failed to initialize orphan file.\n") && !ck_no)
+        {   /* pass 5 has made the bitmaps right */
+            ck_drop_orphan_file (file);
+            if (xw_free_blocks (x) > count + 8)
+            {
+                printf ("Creating orphan file (%u blocks): ", count);
+                if (xw_make_orphans (&ck_w, count, x->first) == 0 || ck_w.error)
+                    ck_die ("the orphan file could not be written");
+                printf (" Done.\n");
+            }
+        }
+    }
+    else if (hole)
     {
         if (ck_ask (0, &ck_clear, "Failed to initialize orphan file.\n") && !ck_no)
             ck_drop_orphan_file (file);
@@ -2969,7 +3900,10 @@ ck_orphans (void)
         }
     }
     else if (!ck_orphans_whole ())
+    {
         next = 0;
+        ck_force |= !ck_no;     /* nothing is cleared by such a list; the passes find the inodes */
+    }
     for (uint32_t steps = 0; next && !ck_no; steps++)
     {
         uint32_t now = next;
@@ -3033,6 +3967,8 @@ ck_orphans (void)
         free (b);
     }
     free (inode);
+    free (ck_uses);                     /* it is counted again after pass 1 */
+    ck_uses = NULL;
 }
 
 /* ---- the inode with the room for more descriptors ---- */
@@ -3105,8 +4041,8 @@ ck_orphans_left (void)
 
     if (number == 0)
         return;
-    if (ck_no && ck_orphans_whole ())
-        return;
+    if (ck_no)
+        return;                 /* the inodes on it were named already */
     if (ck_orphans_broken () && !ck_no)
         xf_p32 (ck_fs.sb + SB_LAST_ORPHAN, 0);
 }
@@ -3118,7 +4054,11 @@ ck_pass_1 (void)
     size_t chunk = 1024;
     unsigned char *table = xf_alloc (chunk * x->inode_size);
 
-    ck_find_values ();
+    if (ck_orphans_stay)
+    {
+        printf ("%s: the values of their attributes are in use by files that are gone; this cannot be checked here.\n", ck_device);
+        ck_aborted ();
+    }
     ck_pass ("Pass 1: Checking inodes, blocks, and sizes");
     for (uint32_t g = 0; g < x->groups; g++)
     {
@@ -3139,11 +4079,16 @@ ck_pass_1 (void)
                 ck_aborted ();
             }
             ck_doing = NULL;
+            ck_table = table;
+            ck_table_first = g * x->group_inodes + i + 1;
+            ck_table_n = part;
             for (uint32_t k = 0; k < part; k++)
                 ck_one_inode (g * x->group_inodes + i + k + 1, table + (size_t) k * x->inode_size);
         }
     }
     free (table);
+    ck_table_n = 0;
+    ck_write_bad ();
     ck_orphans_left ();
     ck_attribute_counts ();
     ck_shared ();
@@ -3278,7 +4223,9 @@ ck_fill_hole (uint32_t dir, unsigned char *inode, uint32_t logical)
             slot = table + (logical - 12) * 4;
     }
     if (slot)
-        at = xw_take (&ck_w, 0);
+        at = ck_room (x->first, 1);
+    if (at)
+        xw_mark (&ck_w, at, 1);
     if (at == 0)
     {
         ck_say ("Couldn't allocate block #%u of directory inode %u.\n", logical, dir);
@@ -3511,12 +4458,15 @@ ck_names (const struct ck_piece *p)
             n++;
             continue;
         }
-        if (dot)
+        if (dot && !(ck_no && dot == 1 && number == dir && ck_uses && ck_uses[number]))
             ;
-        else if (number > x->inodes || (number < ck_own && number != 2))
+        else if (!dot && (number > x->inodes || (number < ck_own && number != 2)))
             gone = ck_ask (0, &ck_clear, "Entry '%s' in %s (%u) has invalid inode #: %u.\n", ck_name (e), ck_path (dir), dir, number) ? 1 : -1;
-        else if (!ck_get (ck_inodes, number) && ck_unused_area (e, dir, number))
+        else if (!dot && !ck_get (ck_inodes, number) && ck_unused_area (e, dir, number))
             gone = ck_ask (CK_PREEN, &ck_clear, "Entry '%s' in %s (%u) has deleted/unused inode %u.  ", ck_name (e), ck_path (dir), dir, number) ? 1 : -1;
+        else if (ck_uses && ck_uses[number])
+            for (int turn = 0; turn < 2 && !gone; turn++)       /* else it counts as a name */
+                gone = ck_ask (0, &ck_clear, "Entry '%s' in %s (%u) references EA inode %u.\n", ck_name (e), ck_path (dir), dir, number);
         else if (e[6] == 1 && e[8] == '.')
             gone = ck_ask (0, &ck_clear, "Entry '.' in %s (%u) is duplicate '.' entry.\n", ck_path (dir), dir) ? 1 : -1;
         else if (e[6] == 2 && e[8] == '.' && e[9] == '.')
@@ -3978,7 +4928,7 @@ ck_longer (uint32_t dir, unsigned char *inode)
 
     if (x->ratio > 1 || (xf_g32 (inode + 32) & 0x80000 ? xf_g16 (map + 6) != 0 : n >= 12))
         return -1;
-    at = xw_find (&ck_w, last + 1, 1);
+    at = ck_room (last + 1, 1);
     if (at == 0)
         return -1;
     if (xf_g32 (inode + 32) & 0x80000)
@@ -4083,9 +5033,9 @@ ck_need_lost (void)
         return ck_lost != 0;
     if (!ck_ask (CK_PREEN, &ck_create, "/lost+found not found.  ") || ck_no)
         return 0;
-    for (number = ck_own; number <= x->inodes && ck_get (ck_inodes, number); number++)
+    for (number = ck_own; number <= x->inodes && (ck_get (ck_inodes, number) || ck_unfit (number)); number++)
         ;
-    at = xw_find (&ck_w, x->first, 1);
+    at = ck_room (x->first, 1);
     if (number > x->inodes || at == 0)
         return 0;
     inode = xw_new_inode (&ck_w, 0040700, 2);
@@ -4427,10 +5377,27 @@ ck_pass_4 (void)
     {
         if (!ck_get (ck_inodes, i) || i == orphans || (i == project && x->ro_compat & FR_PROJECT))
             continue;
+        if (ck_uses && ck_uses[i])
+        {
+            if (ck_found[i] == 0 && xf_inode (x, i, inode) == 0 && ck_uses_said (inode) != ck_uses[i]
+                && ck_ask (CK_PREEN, &ck_fix, "Extended attribute inode %u ref count is %llu, should be %u. ", i, (unsigned long long) ck_uses_said (inode), ck_uses[i]))
+            {
+                xf_p32 (inode + 12, 0);
+                xf_p32 (inode + 36, ck_uses[i]);
+                ck_put (i, inode);
+            }
+            ck_found[i] = 1;
+        }
         if (ck_found[i] == 0)
         {
             if (xf_inode (x, i, inode))
                 continue;
+            if (xf_g32 (inode + 32) & 0x200000 && (xf_g16 (inode) & 0170000) == 0100000
+                && ck_ask (CK_PREEN, &ck_clear, "Regular filesystem inode %u has EA_INODE flag set. ", i))
+            {
+                xf_p32 (inode + 32, xf_g32 (inode + 32) & ~0x200000u);
+                ck_put (i, inode);
+            }
             if (xf_g32 (inode + 28) == 0 && xf_g16 (inode + 116) == 0 && xg_length (inode) == 0 && (xf_g16 (inode) & 0170000) == 0100000
                 && ck_ask (CK_PREEN, &ck_clear, "Unattached zero-length inode %u.  ", i))
             {
@@ -4452,7 +5419,7 @@ ck_pass_4 (void)
 
 /* ---- pass 5: the bitmaps and counts ---- */
 
-struct ck_runs { const char *title; int asked, sign; uint64_t from, last; };
+struct ck_runs { const char *title; int asked, sign; uint64_t from, last, step; };
 
 static void
 ck_run_end (struct ck_runs *r)
@@ -4479,7 +5446,7 @@ ck_run (struct ck_runs *r, int sign, uint64_t n)
         r->asked = 1;
         r->from = UINT64_MAX;
     }
-    if (r->from != UINT64_MAX && r->sign == sign && r->last + 1 == n)
+    if (r->from != UINT64_MAX && r->sign == sign && r->last + (r->step ? r->step : 1) == n)
     {
         r->last = n;
         return;
@@ -4569,6 +5536,30 @@ ck_map_sums (int kind)
     }
 }
 
+/* How many inodes at the end of each group were never used: up to the last
+   one in use, as Debian's sets it after a check that may write. The next
+   check then has less to read. It says nothing, and is no error. */
+static void
+ck_unused_marks (void)
+{
+    struct xf *x = &ck_fs;
+
+    for (uint32_t g = 0; !ck_no && !ck_invalid && xw_lazy (x) && g < x->groups; g++)
+    {
+        const unsigned char *map = xw_inode_map (&ck_w, g);
+        uint32_t n = x->group_inodes;
+
+        while (n && !xf_bit (map, n - 1) && !ck_get (ck_inodes, g * x->group_inodes + n))
+            n--;
+        if (xf_gd_count (x, g, GD_UNUSED) != x->group_inodes - n)
+        {
+            xw_set_count (x, g, GD_UNUSED, x->group_inodes - n);
+            ck_w.changed[g] |= 4;
+            ck_wrote = 1;
+        }
+    }
+}
+
 /* Groups that are said to be unused, and are not. */
 static void
 ck_not_unused (void)
@@ -4610,13 +5601,14 @@ static void
 ck_pass_5 (void)
 {
     struct xf *x = &ck_fs;
-    struct ck_runs blocks = { .title = "Block bitmap" }, inodes = { .title = "Inode bitmap" };
+    struct ck_runs blocks = { .title = "Block bitmap", .step = ck_fs.ratio }, inodes = { .title = "Inode bitmap" };
     uint32_t *free_blocks = xf_alloc (x->groups * sizeof *free_blocks), *free_inodes = xf_alloc (x->groups * sizeof *free_inodes),
              *directories = xf_alloc (x->groups * sizeof *directories);
     uint64_t all_blocks = 0, had;
     uint32_t all_inodes = 0, per = x->group_blocks / x->ratio;
 
     ck_pass ("Pass 5: Checking group summary information");
+    ck_keep_unfit ();
     ck_not_unused ();
     for (uint32_t g = 0; g < x->groups; g++)
     {
@@ -4733,6 +5725,7 @@ ck_pass_5 (void)
     if (xf_g32 (x->sb + SB_FREE_INODES) != all_inodes
         && ck_ask (CK_PREEN | CK_QUIET | CK_NO_OK, &ck_fix, "Free inodes count wrong (%u, counted=%u).\n", xf_g32 (x->sb + SB_FREE_INODES), all_inodes))
         xf_p32 (x->sb + SB_FREE_INODES, all_inodes);
+    ck_unused_marks ();
     ck_padding ();
     if (x->ro_compat & FR_CSUM)
     {
@@ -4927,7 +5920,7 @@ ck_summary (void)
             break;
         }
     printf ("%12llu block%s used (%2.2f%%, out of %llu)\n", (unsigned long long) blocks, S (blocks), 100.0 * (double) blocks / (double) x->blocks, (unsigned long long) x->blocks);
-    printf ("%12u bad block%s\n", 0u, "s");
+    printf ("%12zu bad block%s\n", ck_bad.n, S (ck_bad.n));
     printf ("%12lu large file%s\n", ck_count.large, S (ck_count.large));
     printf ("\n%12lu regular file%s\n", ck_count.regular, S (ck_count.regular));
     printf ("%12lu director%s\n", ck_count.dirs, ck_count.dirs == 1 ? "y" : "ies");
@@ -5446,6 +6439,15 @@ ck_read_done (int fd, size_t n, uint64_t at, int r)
             }
         free (b);
     }
+    {   /* a file that gets a copy may have bad blocks, for that it gets one */
+        uint64_t block = (at - x->base) / x->bs;
+
+        if (ck_bad_near && ck_bad.n && bsearch (&block, ck_bad.at, ck_bad.n, sizeof block, ck_list_order))
+        {
+            xf_after_read = ck_read_done;
+            return;
+        }
+    }
     printf ("Error reading block %llu (%s)", (unsigned long long) ((at - x->base) / x->bs),
             r < 0 ? "Attempt to read block from filesystem resulted in short read" : strerror (r));
     if (ck_doing)
@@ -5884,7 +6886,7 @@ ck_main (int argc, char **argv)
     size_t clusters;
     int r, given;
 
-    signal (SIGPIPE, SIG_DFL);
+    bos_pipe_as_given ();
     setvbuf (stderr, NULL, _IOLBF, BUFSIZ);
     ck_program = name;
     for (int i = argc - 1; i > 0; i--)
@@ -5917,14 +6919,35 @@ ck_main (int argc, char **argv)
             break;
         case 'B': bs = (uint32_t) strtoul (g.optarg, NULL, 0); break;
         case 'E': extended = g.optarg; break;
-        case 'r': case 'd': case 't': case 'F': case 'k': break;
-        case 'c': case 'j': case 'l': case 'L': case 'D': case 'z':
+        case 'r': case 'd': case 't': case 'F': break;
+        case 'c': ck_bad_test++; break;
+        case 'k': ck_bad_keep = 1; break;
+        case 'l': case 'L':
+            ck_bad_file = g.optarg;
+            ck_bad_add = c == 'l';
+            break;
+        case 'j': case 'D': case 'z':
             fprintf (stderr, "%s: the option -%c is not supported here\n", ck_program, c);
             ck_exit (16);
         default: ck_usage ();
         }
     if (g.noperands != 1 && !version)
         ck_usage ();
+    if (ck_bad_test && ck_bad_file)
+    {
+        fputs ("The -c and the -l/-L options may not be both used at the same time.\n", stderr);
+        ck_exit (16);
+    }
+    if (ck_no && (ck_bad_test || ck_bad_file))
+    {
+        fprintf (stderr, "%s: The -n and %s options are incompatible.\n", ck_program, ck_bad_test ? "-c" : "-l/-L");
+        ck_exit (8);
+    }
+    if (ck_bad_test > 1)
+    {
+        fprintf (stderr, "%s: -c twice is not supported here; \"badblocks -n -b BLOCKSIZE -o LIST DEVICE\" and then -l LIST do the same\n", ck_program);
+        ck_exit (16);
+    }
     if (modes > 1)
     {
         fprintf (stderr, "%s: Only one of the options -p/-a, -n or -y may be specified.\n", ck_program);
@@ -5971,9 +6994,13 @@ ck_main (int argc, char **argv)
     ck_open_device ();
     if (ck_write)
         ck_mmp_take ();
+    if (ck_bad_test && (ck_bad_store = memfd_create ("badblocks", MFD_CLOEXEC)) < 0)
+        ck_die ("%s while starting the check", strerror (errno));
     if (ck_write && ck_divide ())
     {   /* the second look */
         ck_no = ck_force = ck_look = 1;
+        ck_bad_test = 0;
+        ck_bad_file = NULL;
         ck_yes = ck_preen = ck_verbose = ck_write = only_journal = ck_progress = 0;
         super = 0;
     }
@@ -6099,7 +7126,7 @@ ck_main (int argc, char **argv)
     ck_extra_sizes ();
     if (given || xf_g32 (x->sb + SB_INTERVAL))
         ck_force |= ck_times ();
-    if (ck_changed + ck_invalid != r)
+    if (ck_changed + ck_invalid != r || ck_bad_test || ck_bad_file)
         ck_force = 1;
     if (!ck_force)
     {
@@ -6167,6 +7194,7 @@ ck_main (int argc, char **argv)
         xf_p16 (x->sb + SB_RESERVED_GDT, 0);
         ck_wrote = 1;
     }
+    ck_new_list ();
     clusters = (size_t) (x->blocks / x->ratio + x->group_blocks + 8) / 8 + 1;
     ck_used = xf_alloc (clusters);
     ck_twice = xf_alloc (clusters);
@@ -6183,8 +7211,10 @@ ck_main (int argc, char **argv)
     ck_resize_inode ();
     memcpy (ck_used, ck_meta, clusters);
     ck_pass_1 ();
+    ck_count_uses (0);
     ck_pass_2 ();
     ck_pass_3 ();
+    ck_count_uses (0);
     ck_pass_4 ();
     ck_pass_5 ();
     ck_orphan_file ();
@@ -6281,6 +7311,8 @@ char *e2fsck_doc[] = {
     "  -p    repair what is safe to repair without a question, as at boot",
     "  -f    check also when the filesystem seems to be in order",
     "  -b N  use the copy of the superblock in block N; -B SIZE: of this block size",
+    "  -c    look for blocks that cannot be read, and keep them out of use",
+    "  -l FILE  add the blocks in FILE to the list of bad ones; -L FILE: only these",
     "  -v    show more counts at the end",
     "",
     "Exit Status:",

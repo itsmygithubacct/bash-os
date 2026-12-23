@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include "loadables.h"
+#include "utility-signal.h"
 #include "name-error.h"
 #include "base64-codec.h"
 #include "shim-prog-name.h"
@@ -31,7 +32,7 @@ static int base64_decode(int fd, int ignore)
     int count = 0, need_pad = 0, invalid = 0, newline = 0;
     for (;;) {
         ssize_t n = read(fd, input, sizeof input);
-        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (n < 0) { builtin_error("read error: %s", strerror(errno)); return 1; }
         if (!n) break;
         for (ssize_t i = 0; i < n; i++) {

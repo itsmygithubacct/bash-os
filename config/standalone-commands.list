@@ -68,6 +68,7 @@ wget
 make
 openssl
 logger
+resize2fs
 e2fsck
 fsck.ext2
 fsck.ext3

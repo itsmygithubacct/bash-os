@@ -12,6 +12,7 @@
 #include "shim-prog-name.h"
 #include "gnu-longopt.h"
 #include "gnu-quote.h"
+#include "utility-signal.h"
 
 static void cat_operand_error(const char *name, int err)
 {
@@ -47,7 +48,9 @@ static int cat_copy(int fd, const char *name, struct cat_state *s, int *write_er
             *write_errno = errno ? errno : EIO;
             return 1;
         }
+        if (bos_program_is_dead()) return 1;
         ssize_t n = read(fd, buf, sizeof buf);
+        if (bos_program_is_dead()) return 1;
         if (n < 0 && errno == EINTR) continue;
         /* GNU names the operand ("-" for standard input): cat: DIR: Is a directory. */
         if (n < 0) { cat_operand_error(name, errno); return 1; }
@@ -177,12 +180,14 @@ int cat_builtin(WORD_LIST *list)
         }
         rc |= cat_copy(fd, files[i], &s, &write_errno);
         if (!from_stdin && close(fd) < 0) rc = 1;
-        if (write_errno) break;
+        if (write_errno || bos_program_is_dead()) break;
     }
     if (s.pending_cr && !write_errno) putchar('\r');
 done:
     bos_getopt_free(&g);
     int flush_failed = fflush(stdout);
+    if (bos_program_is_dead())
+        return 1;
     if (write_errno || flush_failed || ferror(stdout)) {
         if (!write_errno) write_errno = errno ? errno : EIO;
         /* GNU's line, without the shell's source prefix. */

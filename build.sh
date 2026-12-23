@@ -450,6 +450,11 @@ done
 # ends and before a fork, and lost when a signal ends it.
 patch -p0 -s < "$HERE/patches/utility-stdout-buffer.patch" >>"$LOG" 2>&1 \
   || die "utility-stdout-buffer.patch did not apply (see $LOG)"
+# SIGQUIT and a closed pipe end sleep, cat and a few more built-in tools that
+# stand in for programs, not the script that runs them: they stop as after an
+# error and close what they had open.
+patch -p0 -s < "$HERE/patches/utility-signal.patch" >>"$LOG" 2>&1 \
+  || die "utility-signal.patch did not apply (see $LOG)"
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
 import json, os, sys
 d = sys.argv[1]

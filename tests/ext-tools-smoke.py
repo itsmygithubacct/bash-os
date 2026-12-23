@@ -26,7 +26,7 @@ from pathlib import Path
 SEARCH = "/usr/sbin:/usr/bin:/sbin:/bin"
 ENV = {"PATH": SEARCH, "LC_ALL": "C", "TZ": "UTC", "E2FSPROGS_FAKE_TIME": "1700000000", "E2FSCK_TIME": "1700000000"}
 UUID = "11111111-2222-3333-4444-555555555555"
-COMMANDS = ("dumpe2fs", "e2label", "badblocks", "filefrag", "mke2fs", "mkfs.ext2", "mkfs.ext3", "mkfs.ext4", "tune2fs", "e2fsck", "fsck.ext2", "fsck.ext3", "fsck.ext4")
+COMMANDS = ("dumpe2fs", "e2label", "badblocks", "filefrag", "mke2fs", "mkfs.ext2", "mkfs.ext3", "mkfs.ext4", "tune2fs", "e2fsck", "fsck.ext2", "fsck.ext3", "fsck.ext4", "resize2fs")
 
 IMAGES = {
     "e4": ("20M", "-t ext4 -L four"),
@@ -72,6 +72,11 @@ STEPS = {
     "e2fsck": [["e2fsck", *options.split(), image] for image in ("e4", "e3", "e2", "big", "narrow", "meta", "cluster", "quota", "two", "errors", "nosuch", "badsum", "future", "nomagic")
                for options in ("-n", "-fn", "-p", "-fp", "-fvy") if options != "-fvy" or image not in ("badsum", "nomagic")]
     + [["e2fsck", *line.split()] for line in ("", "-V", "-Z e4", "-n -y e4", "-b 8193 -n e4", "-b x e4", "-C x e4", "-E x e4", "short", "e4 e3")],
+    # The images are compared as well, so nothing is moved here: the places may differ. With checksums
+    # Debian's program leaves one for a bitmap that is not in use when it makes a filesystem larger.
+    "resize2fs": [["resize2fs", *line.split()] for line in (
+        "", "-Z e4", "nosuch", "small", "badsum", "future", "-P e4", "-P e3", "-P e2", "-P big", "-P meta", "-P two", "-P names", "-d 32 -P big", "e4", "e4 18M", "e3 12x", "e3 5", "journal", "nomagic",
+        "-p -f e2 9M", "-f e3 30M", "-f narrow 45M", "-b narrow", "-b -s e4", "-s e4", "-f cluster 150M")],
     "fsck.ext2": [["fsck.ext2", "-fn", "e2"], ["fsck.ext2", "-p", "nosuch"], ["fsck.ext2", "-V"]],
     "fsck.ext3": [["fsck.ext3", "-fn", "e3"], ["fsck.ext3", "-p", "nosuch"], ["fsck.ext3", "-V"]],
     "fsck.ext4": [["fsck.ext4", "-fn", "e4"], ["fsck.ext4", "-p", "nosuch"], ["fsck.ext4", "-V"]],
@@ -238,6 +243,8 @@ def content(path):
             out[start + 1020:start + 1024] = bytes(4)
             out[start + 376:start + 384] = bytes(8)
         at = data.find(b"\x53\xef", at + 2)
+    if out[-1:] == b"0":        # Debian's resize2fs tries with it whether the file is long enough
+        out[-1] = 0
     return bytes(out)
 
 

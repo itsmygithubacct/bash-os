@@ -2937,7 +2937,7 @@ wget_builtin (WORD_LIST *list)
     int status = 0;
     if (pid < 0)
         builtin_error ("fork: %s", strerror (errno));
-    while (pid > 0 && waitpid (pid, &status, 0) < 0)
+    while (pid > 0 && bos_waitpid (pid, &status, 0) < 0)
         if (errno != EINTR) {
             pid = -1;
             break;

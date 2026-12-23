@@ -23,7 +23,7 @@ ls_main (int argc, char **argv)
     bos_getopt g;
     int c, status = 1;
 
-    signal (SIGPIPE, SIG_DFL);
+    bos_pipe_as_given ();
     for (int i = argc - 1; i > 0; i--)
         words = make_word_list (make_word (argv[i]), words);
     bos_getopt_init (&g, "lsmod", "svVh", longs, words);

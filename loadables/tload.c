@@ -197,7 +197,7 @@ tl_main (int argc, char **argv)
     act.sa_handler = tl_signal;
     sigaction (SIGALRM, &act, NULL);
     sigaction (SIGWINCH, &act, NULL);
-    signal (SIGPIPE, SIG_DFL);
+    bos_pipe_as_given ();
     tl_screen ();
     if (!(scale > 0))
         scale = tl.rows;

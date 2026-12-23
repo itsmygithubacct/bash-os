@@ -40,6 +40,7 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -141,7 +142,7 @@ bcm_skip (int fd, uint64_t n, const char *name)
     while (n > 0) {
         size_t want = (n > sizeof buf) ? sizeof buf : (size_t) n;
         ssize_t r = read (fd, buf, want);
-        if (r < 0 && errno == EINTR) continue;
+        if (r < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (r == 0) return 0;
         if (r < 0) {
             builtin_error ("skip in %s: %s", name, strerror (errno));
@@ -331,7 +332,7 @@ cmp_builtin (WORD_LIST *list)
             if (used[j] == available[j] && !eof[j]) {
                 ssize_t n;
                 do { n = read (fd[j], buf[j], sizeof buf[j]); }
-                while (n < 0 && errno == EINTR);
+                while (n < 0 && errno == EINTR && !bos_program_is_dead ());
                 if (n < 0) {
                     fflush (stdout);
                     builtin_error ("%s: %s", paths[j], strerror (errno));

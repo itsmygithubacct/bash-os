@@ -26,6 +26,7 @@
 #include <zlib.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "gnu-longopt.h"
 #include "gzip-stream.h"
 
@@ -70,7 +71,7 @@ bz_write_all (const unsigned char *buf, size_t len)
     while (len > 0) {
         ssize_t n = write (STDOUT_FILENO, buf, len);
         if (n < 0) {
-            if (errno == EINTR) continue;
+            if (errno == EINTR && !bos_program_is_dead ()) continue;
             return -1;
         }
         if (n == 0) {
@@ -93,7 +94,7 @@ bz_read_more (int fd, z_stream *s, unsigned char *buf, size_t size)
     s->next_in = buf;
     do {
         n = read (fd, buf + s->avail_in, size - s->avail_in);
-    } while (n < 0 && errno == EINTR);
+    } while (n < 0 && errno == EINTR && !bos_program_is_dead ());
     if (n > 0) s->avail_in += (uInt) n;
     return n;
 }
@@ -106,7 +107,7 @@ bz_passthrough (int fd, const char *name, const unsigned char *head, size_t len)
     if (bz_write_all (head, len) < 0) goto write_error;
     for (;;) {
         ssize_t n = read (fd, buf, sizeof buf);
-        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (n < 0) { bz_error (0, "%s: %s", name, strerror (errno)); return BZ_FATAL_ERROR; }
         if (n == 0) return BZ_OK;
         if (bz_write_all (buf, (size_t) n) < 0) goto write_error;

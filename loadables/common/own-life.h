@@ -54,7 +54,7 @@ bos_own_life (const char *name, int (*work) (void *), void *arg)
         fflush (stderr);
         _exit (rc);
     }
-    while ((w = waitpid (pid, &status, 0)) < 0 && errno == EINTR)
+    while ((w = bos_waitpid (pid, &status, 0)) < 0 && errno == EINTR)
         ;
     bos_child_wait_end (&guard);
     if (w < 0) {

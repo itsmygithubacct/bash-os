@@ -49,7 +49,7 @@ in_run (const char *self, char *const *argv, char **env, int how, char **text)
     pid = fork ();
     if (!pid) {
         int null = how & (IN_NO_OUT | IN_NO_ERR) ? open ("/dev/null", O_WRONLY | O_CLOEXEC) : -1;
-        signal (SIGPIPE, SIG_DFL);
+        bos_pipe_as_given ();
         if (text)
             dup2 (ends[1], 1);
         if (null >= 0 && how & IN_NO_OUT)

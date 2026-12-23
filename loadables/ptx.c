@@ -58,6 +58,7 @@
 #include <limits.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "name-error.h"
 #include "gnu-longopt.h"
 
@@ -257,7 +258,7 @@ px_slurp (const char *file, px_text *t)
         }
         r = read (fd, buf + len, cap - len);
         if (r < 0) {
-            if (errno == EINTR) continue;
+            if (errno == EINTR && !bos_program_is_dead ()) continue;
             bos_name_error (file && strcmp (file, "-") ? file : "-", errno);
             free (buf); if (fd) close (fd); return -1;
         }

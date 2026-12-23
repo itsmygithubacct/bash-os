@@ -34,6 +34,7 @@
 #include <stdint.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "command-run.h"
 #include "sftp-session.h"
 
@@ -232,7 +233,7 @@ static int run_local_helper (char *const argv[], const blob *in, blob *out, blob
 
   int st = 0;
   pid_t w;
-  while ((w = waitpid (pid, &st, 0)) < 0 && errno == EINTR) ;
+  while ((w = bos_waitpid (pid, &st, 0)) < 0 && errno == EINTR) ;
   bsftp_child_guard_parent_end (&guard);
   if (failed) return 127;
   if (w == pid && WIFEXITED (st)) return WEXITSTATUS (st);

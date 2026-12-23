@@ -12,6 +12,17 @@
 #include "child-wait.h"
 #include "command-run.h"
 
+/* The script ignores SIGPIPE; known in the process bos_run_apart starts. */
+static int bos_pipe_ignored;
+
+/* SIGPIPE as a program of that name would have found it: a reader that has
+   enough ends it, unless the script ignores the signal ("trap '' PIPE"). */
+static inline void
+bos_pipe_as_given (void)
+{
+    signal (SIGPIPE, bos_pipe_ignored ? SIG_IGN : SIG_DFL);
+}
+
 /* Run MAIN in a process of its own, which ends with the shell. When the
    builtin already has a process for itself, that one is used. */
 static int
@@ -44,7 +55,7 @@ bos_run_apart (WORD_LIST *list, void (*main_part) (int, char **))
                 _exit (128 + SIGTERM);
         }
         bos_prepare_child ();
-        signal (SIGPIPE, SIG_IGN);
+        bos_pipe_ignored = signal (SIGPIPE, SIG_IGN) == SIG_IGN;
         signal (SIGCHLD, SIG_DFL);
         /* The programs that this one starts get the variables as they are now. */
         maybe_make_export_env ();

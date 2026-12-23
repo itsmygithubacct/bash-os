@@ -2,6 +2,9 @@
 /* _bl_key/bl_key.c — shared CSI/SS3 keypress decoder (impl).
  * See _bl_key/bl_key.h for API contract + provenance. */
 
+#ifndef _GNU_SOURCE
+#  define _GNU_SOURCE 1
+#endif
 #include "_bl_key_bl_key.h"
 
 #include <errno.h>
@@ -9,6 +12,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <poll.h>
+#include <signal.h>
 #include <time.h>
 
 /* Bracketed-paste mode markers. The terminal wraps pasted content
@@ -65,6 +69,26 @@ bl_key_reset (void)
     bl_mouse_on = 0;
 }
 
+int
+bl_poll_checked (struct pollfd *p, int ms, void (*check) (void))
+{
+    if (!check) return poll (p, 1, ms);
+    sigset_t held, mask;
+    struct timespec left = { ms / 1000, ms % 1000 * 1000000L };
+    sigemptyset (&held);
+    sigaddset (&held, SIGINT);
+    sigaddset (&held, SIGQUIT);
+    sigaddset (&held, SIGWINCH);
+    sigprocmask (SIG_BLOCK, &held, &mask);
+    check ();
+    int r = ppoll (p, 1, ms < 0 ? NULL : &left, &mask);
+    int saved = errno;
+    sigprocmask (SIG_SETMASK, &mask, NULL);
+    check ();
+    errno = saved;
+    return r;
+}
+
 /* Read one byte from fd with a millisecond timeout. Returns 1 on
  * success (byte stored in *out), 0 on timeout, -1 on read error.
  * Uses poll(2) so a bare ESC keypress doesn't hang the loop. */
@@ -72,9 +96,7 @@ static int
 bl_read_byte_to (int fd, int ms, unsigned char *out, void (*check) (void))
 {
     struct pollfd p = { .fd = fd, .events = POLLIN, .revents = 0 };
-    if (check) check ();
-    int r = poll (&p, 1, ms);
-    if (check) check ();
+    int r = bl_poll_checked (&p, ms, check);
     if (r <= 0) return r;
     ssize_t n = read (fd, out, 1);
     if (check) check ();
@@ -104,10 +126,7 @@ bl_read_key_checked (int fd, void (*check) (void))
              * callers keep their original blocking-read path. */
             if (check) {
                 struct pollfd p = { .fd = fd, .events = POLLIN, .revents = 0 };
-                int pr = poll (&p, 1, -1);
-                int poll_errno = errno;
-                check ();
-                errno = poll_errno;
+                int pr = bl_poll_checked (&p, -1, check);
                 if (pr < 0 && errno == EINTR) continue;
                 if (pr < 0) return BL_KEY_NONE;
             }
@@ -120,10 +139,7 @@ bl_read_key_checked (int fd, void (*check) (void))
             if (errno == EINTR) continue;
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
                 struct pollfd p = { .fd = fd, .events = POLLIN, .revents = 0 };
-                int pr = poll (&p, 1, -1);   /* block until ready */
-                int poll_errno = errno;
-                if (check) check ();
-                errno = poll_errno;
+                int pr = bl_poll_checked (&p, -1, check);   /* block until ready */
                 if (pr < 0 && errno != EINTR) return BL_KEY_NONE;
                 continue;
             }

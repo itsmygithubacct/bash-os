@@ -67,6 +67,38 @@
       "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'cat f >&-'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "sigquit_by_name",
+      "purpose": "A tool that is run by name has SIGQUIT as a program would: the default, or ignored when it was ignored before the shell started.",
+      "requires": [
+        "cat",
+        "env"
+      ],
+      "script": "for how in --default-signal=QUIT --ignore-signal=QUIT; do\n  env $how \"$BASH\" -c 'cat /proc/self/status; :' | while read -r name bits; do [ \"$name\" != SigIgn: ] || echo \"$how $((0x$bits >> 2 & 1))\"; done\ndone",
+      "kind": "parity",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "closed_pipe",
+      "purpose": "A pipe that nobody reads any more ends the tool with 141 and not the script that runs it; with SIGPIPE ignored the tool reports it and ends with 1.",
+      "requires": [
+        "cat",
+        "head",
+        "wc",
+        "tee",
+        "cut",
+        "md5sum",
+        "mkfifo",
+        "tail"
+      ],
+      "script": "set +e\nmkfifo p\nexec 7<>p 8>p 7>&-\ni=0; while [ $i -lt 9000 ]; do echo \"line $i\"; i=$((i + 1)); done > big; echo small > small\nfor how in - ''; do trap \"$how\" PIPE\nfor t in 'cat big' 'cat small small' 'cat -n big' 'head small' 'head -n 8000 big' 'wc big small' 'cut -c 1-3 big' 'md5sum small' 'tee out < small' 'tee -p out < small' 'tail -n 3 big' 'tail -f small'; do\n  rm -f out; eval \"$t\" >&8 2> err; r=$?; [ -s err ] && said=told || said=silent; [ -f out ] && read -r x < out || x=\n  echo \"$t: $r $said $x\"\ndone; done\ntrap - PIPE; f () { cat big >&8 || return 7; }; f; echo \"function $?\"; (set -e; cat small >&8; echo no); echo \"set -e $?\"; cat big | :; echo \"${PIPESTATUS[*]}\"\ntrap 'echo err' ERR; cat small >&8; trap - ERR; exec 8>&-; rm p big small err; echo end",
+      "kind": "parity",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }
