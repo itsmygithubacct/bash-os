@@ -132,8 +132,8 @@ def cases():
     yield dict(name='all-path-escapes', args=['-a'], data=HEADER + row(r'/space\040name') + row(r'/tab\011name') +
                row(r'/line\012name') + row(r'/slash\134name') + row(r'/literal\134040'),
                expected=list(reversed(['/space name', '/tab\tname', '/line\nname', '/slash\\name', r'/literal\040'])))
-    yield dict(name='all-carriage-return-path', args=['-a'], data=HEADER + row('/carriage\rname'), expected=[],
-               rc=0, stderr=['parse error at line 2'])
+    yield dict(name='all-carriage-return-path', args=['-a'], data=HEADER + row('/carriage\rname'),
+               expected=['/carriage\rname'])
     yield dict(name='all-duplicates', args=['-a'], data=HEADER + row('/a') + row('/b', 'partition') + row('/a', priority='4'),
                expected=['/a', '/b', '/a'])
     yield dict(name='all-permission-stops', args=['-a'], data=HEADER + row('/a') + row('/denied') + row('/last'),

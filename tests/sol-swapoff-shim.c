@@ -75,7 +75,7 @@ FILE *fopen (const char *path, const char *mode)
 {
     if (strcmp(path, "/proc/swaps")) return real_fopen(path, mode);
     opens++;
-    if (!source || live || strcmp(mode, "r")) _exit(98);
+    if (!source || live || strcmp(mode, "re")) _exit(98);
     if (open_error) { errno = open_error; return NULL; }
     FILE *file = real_fopen(source, mode);
     if (!file) return NULL;

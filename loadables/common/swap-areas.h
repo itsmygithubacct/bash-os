@@ -49,13 +49,14 @@ sa_word (char **line)
     return word;
 }
 
-/* A number at *LINE that ends at a blank or the end of the line. */
+/* A number at *LINE that ends at a blank or the end of the line. One without a
+   sign of its own may have one all the same, as in Debian. */
 static int
 sa_number (char **line, int is_signed, unsigned long long *value)
 {
     char *s = *line + strspn (*line, " \t"), *end;
 
-    if (!isdigit ((unsigned char) *s) && !(is_signed && *s == '-'))
+    if (!isdigit ((unsigned char) s[*s == '-' || *s == '+']))
         return 0;
     errno = 0;
     *value = is_signed ? (unsigned long long) strtol (s, &end, 10) : strtoull (s, &end, 10);
@@ -81,6 +82,17 @@ sa_line (FILE *in, char **line, size_t *room, size_t *number)
             return s;
     }
     return NULL;
+}
+
+static void
+sa_free_areas (struct sa_areas *t)
+{
+    for (size_t i = 0; i < t->n; i++) {
+        free (t->v[i].path);
+        free (t->v[i].type);
+    }
+    free (t->v);
+    memset (t, 0, sizeof *t);
 }
 
 /* The active areas. -1: the table cannot be read. */
@@ -117,19 +129,16 @@ sa_read_areas (struct sa_areas *t)
         t->v[t->n++] = a;
     }
     free (line);
+    if (ferror (in)) {
+        /* Half a table is none. */
+        int why = errno;
+        sa_free_areas (t);
+        fclose (in);
+        errno = why;
+        return -1;
+    }
     fclose (in);
     return 0;
-}
-
-static void
-sa_free_areas (struct sa_areas *t)
-{
-    for (size_t i = 0; i < t->n; i++) {
-        free (t->v[i].path);
-        free (t->v[i].type);
-    }
-    free (t->v);
-    memset (t, 0, sizeof *t);
 }
 
 static int
