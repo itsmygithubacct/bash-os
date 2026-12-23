@@ -409,6 +409,16 @@ static struct
 static int bc_connections;                    /* made in this call */
 static void bc_meter_end (int code);
 
+/* Has ^C come? A trap for it waits until this command is over, as it would
+   for a program that ^C ends. */
+static int bc_cut;                            /* it ended a transfer */
+static int
+bc_stopped (void)
+{
+  if (interrupt_state || signal_is_pending (SIGINT)) bc_cut = 1;
+  return bc_cut;
+}
+
 static char bc_unopened[PATH_MAX + 40];       /* what bc_read_data_file could not open */
 static int bc_read_data_file (const char *arg, char **out, size_t *out_len);
 static void bc_verbose_block (char mark, const char *data, size_t len);
@@ -427,6 +437,7 @@ bc_curl_error (int code, const char *fmt, ...)
   vsnprintf (bc_wo.errormsg, sizeof bc_wo.errormsg, fmt, ap);
   va_end (ap);
   bc_wo.exitcode = code;
+  if (bc_cut) return;
   bc_meter_end (code);
   if (bc_quiet) return;
   fprintf (stderr, "curl: (%d) %s\n", code, bc_wo.errormsg);
@@ -2105,6 +2116,7 @@ bc_wait (int fd, short events, long limit)
       if (n == 0) { bc_meter_step (); continue; }
       if (errno != EINTR) return -1;
       QUIT;
+      if (bc_stopped ()) return -1;
     }
 }
 
@@ -2430,12 +2442,22 @@ bc_send_request (int fd, const bc_opts *o, const char *buf, size_t n, size_t hea
           if (off > head) { bc_meter.up = (long long) (off - head); bc_meter_step (); }
           continue;
         }
-      if (errno == EINTR && !interrupt_state) continue;
+      if (errno == EINTR && !bc_stopped ()) continue;
       if (errno != EAGAIN) { rc = -1; break; }
       int left = bc_left (o->max_time);
       if (left == 0) break;
-      struct pollfd p = { fd, POLLOUT, 0 };
-      if (poll (&p, 1, bc_meter_wait (left)) < 0 && (errno != EINTR || interrupt_state)) { rc = -1; break; }
+      struct pollfd p = { fd, POLLOUT | POLLIN, 0 };
+      if (poll (&p, 1, bc_meter_wait (left)) < 0 && (errno != EINTR || bc_stopped ())) { rc = -1; break; }
+      if ((p.revents & (POLLIN | POLLOUT)) == POLLIN)
+        {
+          /* The server answers before it has all: after a refusal the rest
+             is not sent, as it may never be read. */
+          char head[10];
+          ssize_t k = recv (fd, head, sizeof head, MSG_PEEK | MSG_DONTWAIT);
+          if (k == (ssize_t) sizeof head && !memcmp (head, "HTTP/", 5) && head[9] >= '3') break;
+          p.events = POLLOUT;
+          if (poll (&p, 1, bc_meter_wait (left)) < 0 && (errno != EINTR || bc_stopped ())) { rc = -1; break; }
+        }
       bc_meter_step ();
     }
   int err = errno;
@@ -2576,10 +2598,10 @@ bc_throttle (const struct timespec *start, size_t got)
   clock_gettime (CLOCK_MONOTONIC, &now);
   double spent = (double) (now.tv_sec - start->tv_sec) + (now.tv_nsec - start->tv_nsec) / 1e9;
   double due = (double) got / bc_rate;
-  for (double w = due - spent; w > 0 && !interrupt_state; w -= 1.0)
+  for (double w = due - spent; w > 0 && !bc_stopped (); w -= 1.0)
     {
       struct timespec ts = { w >= 1.0, w >= 1.0 ? 0 : (long) (w * 1e9) };
-      while (nanosleep (&ts, &ts) < 0 && errno == EINTR && !interrupt_state) ;
+      while (nanosleep (&ts, &ts) < 0 && errno == EINTR && !bc_stopped ()) ;
       bc_meter_step ();
     }
 }
@@ -2659,7 +2681,7 @@ bc_read_until_close (int fd, const bc_opts *o, int head_request,
     {
       int left = bc_left (o->max_time);
       if (left == 0) break;
-      if (interrupt_state) { free (buf); return NULL; }
+      if (bc_stopped ()) { free (buf); return NULL; }
       if (o->speed_limit)
         {
           /* Once a second: is the last second's rate too low, and since when? */
@@ -2688,7 +2710,7 @@ bc_read_until_close (int fd, const bc_opts *o, int head_request,
       if (n == 0) bc_meter_step ();
       if (n < 0 && errno != EINTR)
         { bc_error ("poll: %s", strerror (errno)); free (buf); return NULL; }
-      if (n < 0 && interrupt_state) { free (buf); return NULL; }
+      if (n < 0 && bc_stopped ()) { free (buf); return NULL; }
       if (n <= 0) continue;
 
       if (got + BCURL_READ_CHUNK > cap)
@@ -4740,7 +4762,7 @@ bc_netrc_word (const char **pp)
 
 /* -n/--netrc: LOGIN:PASSWORD in *OUT for HOST from FILE or ~/.netrc: the
    first entry of the host, or the default one. With a USER only an entry
-   with this login or without one will do. -1: the file cannot be read. */
+   with this login will do. -1: the file cannot be read. */
 static int
 bc_netrc_lookup (const char *file, const char *host, const char *user, char **out)
 {
@@ -4766,7 +4788,7 @@ bc_netrc_lookup (const char *file, const char *host, const char *user, char **ou
       int fresh = word && (!strcmp (word, "machine") || !strcmp (word, "default"));
       if (!word || fresh)
         {
-          if (here && (login || pass) && (!user || !login || !strcmp (login, user))) { done = 1; continue; }
+          if (here && (login || pass) && (!user || (login && !strcmp (login, user)))) { done = 1; continue; }
           free (login);
           free (pass);
           login = pass = NULL;
@@ -7224,7 +7246,7 @@ bc_ask_password (int kind, const char **login)
       struct pollfd p = { fd, POLLIN, 0 };
       char c;
       int got = poll (&p, 1, 200);
-      stopped = interrupt_state || terminating_signal;
+      stopped = bc_stopped () || terminating_signal;
       if (stopped || got == 0 || (got < 0 && errno == EINTR)) continue;
       ssize_t k = got < 0 ? -1 : read (fd, &c, 1);
       if (k < 0 && errno == EINTR) continue;
@@ -7486,7 +7508,7 @@ bc_run (bc_opts *o, WORD_LIST *list)
       if (bc_parse_url (cur_url, &hop) < 0)
         { bc_url_error (3, "Malformed input to a URL function"); return 3; }
       o->offsite = !o->trusted && !bc_same_origin (&start_url, &hop);
-      o->elsewhere = o->offsite || strcasecmp (start_url.host, hop.host);
+      o->elsewhere = strcasecmp (start_url.host, hop.host) != 0;
       /* As in curl, -u is used again on the way back to the first origin, but
          not once a redirect has led to another port or scheme. */
       if (!o->trusted && (strcasecmp (last_hop.scheme, hop.scheme)
@@ -7505,6 +7527,11 @@ bc_run (bc_opts *o, WORD_LIST *list)
       bc_late.code = 0;
       rc = bc_one_request (o, cur_url, again, &r);
       again = 0;
+      if (bc_cut)
+        {
+          if (rc >= 0) bc_response_free (&r);
+          return 128 + SIGINT;
+        }
       if (rc >= 0) bc_cookies_learn (o, &hop, r.headers);
       /* --retry: timeouts, unknown names and HTTP 408, 429, 500, 502, 503 and 504 are
          transient; refused connections with --retry-connrefused, and any
@@ -7550,6 +7577,7 @@ bc_run (bc_opts *o, WORD_LIST *list)
                 { bc_response_free (&r); return 23; }
               if (rc == 0) bc_response_free (&r);
               if (delay > 0) sleep ((unsigned) delay);
+              if (bc_stopped ()) return 128 + SIGINT;
               if (o->retry_delay == 0 && backoff < 600) backoff *= 2;
               bc_wo.retries = ++retried;
               bc_wo.request_bytes = 0;
@@ -7682,16 +7710,17 @@ bc_main (WORD_LIST *list)
   memset (&bc_last, 0, sizeof bc_last);
   bc_url_next = 0;
   int rc = bc_run (&o, list);
-  bc_meter_close ();
-  if (bc_wo.due && !interrupt_state)
+  if (bc_cut) rc = 128 + SIGINT;
+  else bc_meter_close ();
+  if (bc_wo.due && !bc_cut)
     {
       if (rc != EXECUTION_SUCCESS && !bc_wo.exitcode) bc_wo.exitcode = rc;
       bc_emit_write_out (&o, &bc_last);
     }
   free (bc_last.headers);
   bc_last.headers = NULL;
-  if (o.cookies_used && o.cookie_jar) bc_cookies_write (o.cookie_jar, o.verbose);
-  if (rc != EXECUTION_SUCCESS && o.remove_on_error && o.out_made && o.out_name)
+  if (o.cookies_used && o.cookie_jar && !bc_cut) bc_cookies_write (o.cookie_jar, o.verbose);
+  if (rc != EXECUTION_SUCCESS && !bc_cut && o.remove_on_error && o.out_made && o.out_name)
     {
       struct stat st;
       if (stat (o.out_name, &st) == 0 && S_ISREG (st.st_mode)) unlink (o.out_name);
@@ -7909,7 +7938,7 @@ curl_builtin (WORD_LIST *list)
   bc_cookies_free ();
   bc_asked_free ();
   bc_part = 0;
-  bc_no_meter = bc_bar = bc_urls_before = bc_connections = 0;
+  bc_no_meter = bc_bar = bc_urls_before = bc_connections = bc_cut = 0;
   memset (&bc_sel, 0, sizeof bc_sel);
   bc_sel.check = 1;
   for (;;)
@@ -7935,7 +7964,7 @@ curl_builtin (WORD_LIST *list)
           bc_rate = 0;
           rc = bc_main (part);
           bc_sel.done++;
-          if (rc != EXECUTION_SUCCESS && (bc_sel.fail_early || bc_sel.stop)) break;
+          if (bc_cut || (rc != EXECUTION_SUCCESS && (bc_sel.fail_early || bc_sel.stop))) break;
           if (run + 1 >= bc_sel.total && !bc_sel.has_next) break;
           /* --rate: transfers begin at least so far apart. */
           clock_gettime (CLOCK_MONOTONIC, &now);
@@ -7946,9 +7975,10 @@ curl_builtin (WORD_LIST *list)
               nanosleep (&ts, NULL);
             }
           QUIT;
+          if (bc_stopped ()) { rc = 128 + SIGINT; break; }
           if (run + 1 >= bc_sel.total) break;
         }
-      if (!bc_sel.has_next || (rc != EXECUTION_SUCCESS && (bc_sel.fail_early || bc_sel.stop))) break;
+      if (bc_cut || !bc_sel.has_next || (rc != EXECUTION_SUCCESS && (bc_sel.fail_early || bc_sel.stop))) break;
       part = bc_sel.next;
       bc_urls_before += bc_sel.nurl;
       bc_sel.total = 0;
