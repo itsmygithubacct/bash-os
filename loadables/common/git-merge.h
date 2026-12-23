@@ -9,6 +9,7 @@
  */
 
 struct git_merge_how {
+    const char *unknown;        /* an -X option that there is not */
     const char *strategy;       /* "ort", or "recursive", which is the same; or "ours" */
     int quiet, stat, log;       /* LOG: how many subjects the message lists */
     int commit, squash;
@@ -318,9 +319,15 @@ git_merge_join (git_context *ctx, struct git_state *state, const struct git_merg
     }
     /* Two branches that have merged each other have more than one base, and
        neither on its own is what the merge should be held against. */
+    if (how->unknown && !ours) {
+        free (bases);
+        return git_fatal ("unknown strategy option: -X%s", how->unknown);
+    }
     git_index_locks = 1;
     git_index_take (ctx);
     if (git_index_moved (ctx)) return GIT_EXIT_FATAL;
+    char base_name[41];
+    const char *base_label = git_base_label (ctx, bases, n_bases, base_name);
     int rc = n_bases && !ours ? git_base_tree (ctx, bases, n_bases, base_tree) : 0;
     free (bases);
     if (rc < 0) return GIT_EXIT_FATAL;
@@ -358,6 +365,7 @@ git_merge_join (git_context *ctx, struct git_state *state, const struct git_merg
     size_t n_paths = 0;
     int conflicts = 0;
     if (!ours) {
+        bgit_merge_way.base_label = base_label;
         if (git_merge_trees (ctx, *base_tree ? base_tree : NULL, state->head_tree, tree, "HEAD",
                               name, &paths, &n_paths) < 0)
             return GIT_EXIT_FATAL;
@@ -450,9 +458,9 @@ git_cmd_merge (git_context *ctx, WORD_LIST *args)
     struct git_merge_how how = { .strategy = "ort", .stat = -1, .log = -1, .commit = 1,
                                  .ff = -1, .autostash = -1 };
     const char *going = NULL, *names[git_words (args)], *file = NULL, *into = NULL;
-    int n_names = 0, no_more = 0, committing = 0, messages = 0, favor = BGIT_FAVOR_NONE;
+    int n_names = 0, no_more = 0, committing = 0, messages = 0;
     struct git_text text = { NULL, 0, 0 };
-    const char *unknown = NULL;
+    git_strategy_usual ();
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word, *value;
@@ -466,9 +474,7 @@ git_cmd_merge (git_context *ctx, WORD_LIST *args)
         else if ((value = git_option_value (&p, "-F", "--file"))) file = value;
         else if ((value = git_option_value (&p, "-s", "--strategy"))) how.strategy = value;
         else if ((value = git_option_value (&p, "-X", "--strategy-option"))) {
-            if (!strcmp (value, "ours")) favor = BGIT_FAVOR_OURS;
-            else if (!strcmp (value, "theirs")) favor = BGIT_FAVOR_THEIRS;
-            else unknown = value;
+            if (git_strategy_option (value) < 0) how.unknown = value;
         }
         else if ((value = git_option_value (&p, NULL, "--into-name"))) into = value;
         else if (!strcmp (w, "--no-ff")) how.ff = 0;
@@ -602,10 +608,6 @@ git_cmd_merge (git_context *ctx, WORD_LIST *args)
     git_resolve_quiet = 0;
     if (!status && n_names > 1)
         status = git_fatal ("this build's git merge takes one commit");
-    if (!status && unknown) {
-        git_orig_head (ctx, state.head);
-        status = git_fatal ("unknown strategy option: -X%s", unknown);
-    }
     if (!status) {
         git_merge_label (ctx, name, label, sizeof label, subject, sizeof subject,
                          into ? into : state.branch ? state.branch : "HEAD");
@@ -635,9 +637,7 @@ git_cmd_merge (git_context *ctx, WORD_LIST *args)
         }
         if (how.log > 0 && state.have_head)
             git_merge_subjects (ctx, &text, name, state.head, theirs, how.log);
-        bgit_merge_favor = favor;
         status = git_merge_join (ctx, &state, &how, shown, theirs, shown, &text);
-        bgit_merge_favor = BGIT_FAVOR_NONE;
         /* With a merge left to finish, what was put aside waits for its end. */
         if (!git_read_state_id (ctx, "MERGE_HEAD", id) && !git_merge_waits)
             git_autostash_end (ctx, "MERGE_AUTOSTASH", 1);

@@ -90,6 +90,9 @@ int bgit_xdiff (const bgit_xdiff_file *old, const bgit_xdiff_file *new_file,
 #define BGIT_XDIFF_IGNORE_WS_CHANGE 8   /* -b: how much of it there is */
 #define BGIT_XDIFF_IGNORE_WS_AT_EOL 16  /* whatever trails a line */
 #define BGIT_XDIFF_IGNORE_CR_AT_EOL 32  /* a carriage return before the end */
+/* Is line I of A the same as line J of B, by these flags? */
+int bgit_xdiff_alike (const bgit_xdiff_file *a, size_t i, const bgit_xdiff_file *b, size_t j,
+                      int flags);
 #define BGIT_XDIFF_WS_MASK (BGIT_XDIFF_IGNORE_WS | BGIT_XDIFF_IGNORE_WS_CHANGE \
                             | BGIT_XDIFF_IGNORE_WS_AT_EOL \
                             | BGIT_XDIFF_IGNORE_CR_AT_EOL)

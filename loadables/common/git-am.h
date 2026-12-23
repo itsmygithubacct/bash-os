@@ -793,7 +793,9 @@ git_am_merge (struct git_am *am, const char *text, size_t len, const char *patch
     size_t n = 0;
     int left = -1;
     bgit_merge_plain = 1;
-    if (!bgit_merge_trees (&ctx->odb, store, before, state.head_tree, after, "HEAD", subject,
+    bgit_merge_way.base_label = "constructed merge base";
+    if (git_conflict_style (ctx) == 0 &&
+        !bgit_merge_trees (&ctx->odb, store, before, state.head_tree, after, "HEAD", subject,
                            &paths, &n) &&
         !git_am_gone (ctx, &state, paths, n) && git_merge_safe (ctx, &state, paths, n) == 0) {
         char *said = NULL;

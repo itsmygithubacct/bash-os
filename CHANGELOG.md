@@ -175,6 +175,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `tail -f` ends when it cannot write; it waited for more input forever. `tee` with an ignored `SIGPIPE` says nothing about a closed pipe and ends with 0.
 - `less` and `more`: a `^C` in the moment before they wait for a key or for input is no longer kept until the next key.
 - `git branch -d` no longer deletes a branch with commits of its own when `HEAD` has no commit yet, as after `git switch --orphan`.
+- `git merge`, `cherry-pick`, `revert`, `rebase`, `stash pop`, `am -3` and `merge-file` put the same lines into a conflict as `git` does. In small files with many equal lines the markers could stand elsewhere, and a base made of two carries longer markers and the labels `git` gives it.
+- `merge.conflictStyle` (`diff3`, `zdiff3`) was passed over without a word. `git merge-file` has all its options (`--diff3`, `--zdiff3`, `--ours`, `--theirs`, `--union`, `--marker-size`, `--diff-algorithm`, `--object-id`), refuses binary files, and ends with 255 after an error. `-X` takes the options for whitespace; an unknown one is an error only when there is something to merge.
+- `git cherry-pick` keeps a message that does not end with a line end as it is.
 
 ## 0.1.8 — 2026-12-23
 

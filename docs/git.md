@@ -157,7 +157,9 @@ git clean        [-d] [-f] [-n] [-q] [-e <pattern>] [-x | -X] [--]
                  [<path>...]
 git merge-base   [--all] <commit> <commit>... | --is-ancestor <a> <b>
                  | (--independent | --octopus) <commit>...
-git merge-file   [-p] [-L <label>]... <current> <base> <other>
+git merge-file   [-p] [-q] [--object-id] [--diff3 | --zdiff3] [--ours | --theirs | --union]
+                 [--marker-size=<n>] [--diff-algorithm=<name>] [-L <label>]...
+                 <current> <base> <other>
 git merge        [-n | --stat] [--log[=<n>]] [--no-commit] [--squash]
                  [--no-ff | --ff-only] [-e | --no-edit] [-s <strategy>]
                  [-X (ours | theirs)] [--allow-unrelated-histories]
@@ -1831,19 +1833,23 @@ subject — `Merge branch 'side' into topic` — which is git's rule, and
 `-e` writes the message in the editor over what the merge would have
 said by itself.
 
-The three-way merge behind `merge-file` is git's: what one side changed
-alone is taken, what both changed the same way is taken once, and the rest
-is written between conflict markers. Two conflicts with three or fewer
-settled lines between them stay as one, because moving those lines inside
-costs no more lines than the markers would; and each conflict is then
-refined by comparing the two sides with each other, so whatever they turn
-out to agree on is settled outside the markers.
+The three-way merge of lines behind `merge`, `cherry-pick`, `revert`,
+`rebase`, `stash pop`, `am -3` and `merge-file` is git's: what one side
+changed alone is taken, what both changed the same way is taken once, and
+the rest is a conflict. The two sides of a conflict are compared with each
+other, so that what they agree on is settled outside the markers, and
+conflicts with three or fewer settled lines between them become one, because
+those lines cost no more than the markers would. `merge-file` also joins
+conflicts between which no line has a letter or a digit. In some fifty
+thousand random small files with many equal lines the result was the same as
+git's each time, with every option of `merge-file`.
 
-Over five hundred randomly edited three-way cases the result is identical
-to git's. Where a file holds many identical lines — blank lines, repeated
-boilerplate — several shortest answers exist, and bash-os may pick a
-different one from git's; both describe the same edit in the same number
-of lines.
+`merge.conflictStyle` may be `merge`, `diff3` or `zdiff3`; the last two show
+the base as well, with git's name for it. `-X` of `merge` and `cherry-pick`
+takes `ours`, `theirs`, the four `ignore-...` options for whitespace, and the
+names of the diff algorithms, which change nothing, as in git 2.47: trees are
+merged by the histogram. The options about renames, `subtree` and
+`renormalize` are not there.
 
 Run from a directory inside the working tree, every command works from
 there. A path written on the command line is read from where the command

@@ -15074,6 +15074,7 @@ git_hush_end (const struct git_hush *hush)
     if (hush->err >= 0) { dup2 (hush->err, STDERR_FILENO); close (hush->err); }
 }
 
+#include "git-merge-way.h"
 #include "git-am.h"
 
 /* Is a piece of git's advice still wanted? Each hint has a name under
@@ -30601,9 +30602,12 @@ git_rebase_marked (git_context *ctx, struct git_state *state, const char *verb,
         return 0;
     }
     char base_tree[41] = "";
+    char base_name[41];
+    const char *base_label = git_base_label (ctx, bases, n_bases, base_name);
     int have_base = n_bases && git_base_tree (ctx, bases, n_bases,
                                               base_tree) == 0;
     free (bases);
+    bgit_merge_way.base_label = base_label;
     char our_tree[41], their_tree[41];
     if (bgit_commit_tree (&ctx->odb, state->head, our_tree) < 0 ||
         bgit_commit_tree (&ctx->odb, theirs, their_tree) < 0)
@@ -31706,6 +31710,9 @@ git_rebase_apply (git_context *ctx, struct git_state *state, const char *commit,
     git_subject (&picked, subject, sizeof subject);
     char label[1200];
     snprintf (label, sizeof label, "%s (%s)", abbreviated, subject);
+    char base_label[1240];
+    snprintf (base_label, sizeof base_label, "parent of %s", label);
+    bgit_merge_way.base_label = picked.n_parents ? base_label : "(empty tree)";
 
     bgit_merge_path *paths = NULL;
     size_t n_paths = 0;
@@ -33153,11 +33160,11 @@ git_base_tree (git_context *ctx, char (*bases)[41], size_t n_bases,
        against. Such a commit is reachable from nothing and is left where
        it lies, as git leaves its own. */
     char carried[41];
-    memcpy (carried, bases[0], 41);
-    for (size_t i = 1; i < n_bases; i++) {
+    memcpy (carried, bases[n_bases - 1], 41);       /* the oldest first */
+    for (size_t i = n_bases - 1; i-- > 0;) {
         char tree[41];
         if (git_merge_to_tree (ctx, carried, bases[i], tree) < 0) return -1;
-        if (i + 1 == n_bases) {
+        if (!i) {
             memcpy (out_tree, tree, 41);
             return 0;
         }
@@ -33189,7 +33196,13 @@ git_merge_to_tree (git_context *ctx, const char *ours, const char *theirs,
     const char *twos[1] = { theirs };
     if (bgit_merge_bases_many (&ctx->odb, ours, twos, 1, &bases, &n_bases) < 0)
         return -1;
-    char base_tree[41] = "";
+    char base_tree[41] = "", base_name[41];
+    /* Neither side is preferred in a base, and its markers are longer, so that
+       they are told from those of the merge itself. */
+    enum bgit_merge_side favor = bgit_merge_favor;
+    bgit_merge_favor = BGIT_FAVOR_NONE;
+    bgit_merge_way.depth++;
+    const char *base_label = git_base_label (ctx, bases, n_bases, base_name);
     int have_base = n_bases && git_base_tree (ctx, bases, n_bases,
                                               base_tree) == 0;
     free (bases);
@@ -33200,9 +33213,13 @@ git_merge_to_tree (git_context *ctx, const char *ours, const char *theirs,
         return -1;
     bgit_merge_path *paths = NULL;
     size_t n_paths = 0;
-    if (git_merge_trees (ctx, have_base ? base_tree : NULL, our_tree, their_tree,
-                          "ours", "theirs", &paths, &n_paths) < 0)
-        return -1;
+    bgit_merge_way.base_label = base_label;
+    int merged = git_merge_trees (ctx, have_base ? base_tree : NULL, our_tree, their_tree,
+                                  "Temporary merge branch 1", "Temporary merge branch 2",
+                                  &paths, &n_paths);
+    bgit_merge_way.depth--;
+    bgit_merge_favor = favor;
+    if (merged < 0) return -1;
 
     /* Our side, with what the merge settled written over it. A path that
        did not settle keeps the text with the markers in it, which is what
@@ -34170,66 +34187,195 @@ static int git_cmd_clean (git_context *ctx, WORD_LIST *args);
 static int
 git_cmd_merge_file (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git merge-file [-p] [-q] [-L <label>]... "
-                        "<current> <base> <other>";
-    int to_stdout = 0, quiet = 0;
-    const char *labels[3] = { NULL, NULL, NULL };
-    int n_labels = 0;
-    const char *files[3];
-    int n_files = 0;
+    const char *usage = "git merge-file [<options>] [-L <name1> [-L <orig> [-L <name2>]]] "
+                        "<file1> <orig-file> <file2>";
+    static const char *const names[] = {
+        "stdout", "object-id", "diff3", "zdiff3", "ours", "theirs", "union", "quiet",
+        "diff-algorithm", "marker-size"
+    };
+    enum { STDOUT, OBJECT_ID, DIFF3, ZDIFF3, OURS, THEIRS, UNION, QUIET, ALGORITHM, MARKER, N };
+    const char *labels[3] = { NULL, NULL, NULL }, *files[4];
+    int n_labels = 0, n_files = 0, to_stdout = 0, objects = 0, quiet = 0, no_more = 0;
+    int favor = BGIT_FAVOR_NONE, marker = 7;
+
+    /* With a repository, its settings say how a conflict is shown. */
+    bgit_repo here;
+    memset (&here, 0, sizeof here);
+    bgit_merge_way.style = BGIT_STYLE_MERGE;
+    if (bgit_repo_discover (".", &here) == 0) {
+        bgit_repo_release (&here);
+        if (git_context_open (ctx) != 0 || git_conflict_style (ctx) < 0) return GIT_EXIT_FATAL;
+    }
+    int style = bgit_merge_way.style;
+    bgit_merge_way.algorithm = 0;
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
-        if (!strcmp (w, "-p") || !strcmp (w, "--stdout")) to_stdout = 1;
-        else if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) quiet = 1;
-        else if (!strcmp (w, "-L") && p->next) {
-            if (n_labels < 3) labels[n_labels++] = p->next->word->word;
-            p = p->next;
+        if (no_more || w[0] != '-' || !w[1]) {
+            if (n_files < 4) files[n_files++] = w;
+            continue;
         }
-        else if (w[0] == '-' && w[1]) return git_usage (usage);
-        else if (n_files < 3) files[n_files++] = w;
-        else return git_usage (usage);
+        if (!strcmp (w, "--")) { no_more = 1; continue; }
+        if (w[1] != '-') {
+            for (const char *c = w + 1; *c; c++) {
+                if (*c == 'p') to_stdout = 1;
+                else if (*c == 'q') quiet = 1;
+                else if (*c == 'L') {
+                    const char *label = c[1] ? c + 1 : p->next ? (p = p->next)->word->word : NULL;
+                    if (!label) {
+                        fprintf (stderr, "error: switch `L' requires a value\n");
+                        return GIT_EXIT_USAGE;
+                    }
+                    if (n_labels == 3) {
+                        fprintf (stderr, "error: too many labels on the command line\n");
+                        return GIT_EXIT_USAGE;
+                    }
+                    labels[n_labels++] = label;
+                    break;
+                } else {
+                    if (*c != 'h' && *c != '?') fprintf (stderr, "error: unknown switch `%c'\n", *c);
+                    return git_usage (usage);
+                }
+            }
+            continue;
+        }
+        /* A long option may be cut short as long as it is one only. */
+        int on = strncmp (w, "--no-", 5) != 0, which = -1, many = 0;
+        const char *word = w + (on ? 2 : 5), *value = strchr (word, '=');
+        size_t len = value ? (size_t) (value++ - word) : strlen (word);
+        for (int i = 0; i < N; i++)
+            if (!strncmp (names[i], word, len)) {
+                many++;
+                which = i;
+                if (!names[i][len]) { many = 1; break; }
+            }
+        if (many > 1) {
+            int first = 0, second = N;
+            while (strncmp (names[first], word, len)) first++;
+            while (strncmp (names[--second], word, len)) ;
+            fprintf (stderr, "error: ambiguous option: %s (could be --%s%s or --%s%s)\n", w + 2,
+                     on ? "" : "no-", names[first], on ? "" : "no-", names[second]);
+            return git_usage (usage);
+        }
+        if (many != 1 || !len || (which == ALGORITHM && !on)) {
+            fprintf (stderr, "error: unknown option `%s'\n", w + 2);
+            return git_usage (usage);
+        }
+        if (which < ALGORITHM ? value != NULL : !on && value) {
+            fprintf (stderr, "error: option `%s%s' takes no value\n", on ? "" : "no-", names[which]);
+            return GIT_EXIT_USAGE;
+        }
+        if (which >= ALGORITHM && on && !value) {
+            if (!p->next) {
+                fprintf (stderr, "error: option `%s' requires a value\n", names[which]);
+                return GIT_EXIT_USAGE;
+            }
+            value = (p = p->next)->word->word;
+        }
+        switch (which) {
+        case STDOUT: to_stdout = on; break;
+        case OBJECT_ID: objects = on; break;
+        case QUIET: quiet = on; break;
+        case DIFF3: style = on ? BGIT_STYLE_DIFF3 : BGIT_STYLE_MERGE; break;
+        case ZDIFF3: style = on ? BGIT_STYLE_ZDIFF3 : BGIT_STYLE_MERGE; break;
+        case OURS: favor = on ? BGIT_FAVOR_OURS : BGIT_FAVOR_NONE; break;
+        case THEIRS: favor = on ? BGIT_FAVOR_THEIRS : BGIT_FAVOR_NONE; break;
+        case UNION: favor = on ? BGIT_FAVOR_UNION : BGIT_FAVOR_NONE; break;
+        case MARKER: {
+            char *end = NULL;
+            long size = on ? strtol (value, &end, 10) : 0;
+            if (on && (!*value || *end)) {
+                fprintf (stderr, "error: option `marker-size' expects a numerical value\n");
+                return GIT_EXIT_USAGE;
+            }
+            marker = size > 0 && size < 100000 ? (int) size : 7;
+            break;
+        }
+        case ALGORITHM:
+            if (!strcasecmp (value, "myers") || !strcasecmp (value, "default"))
+                bgit_merge_way.algorithm = 0;
+            else if (!strcasecmp (value, "minimal")) bgit_merge_way.algorithm = BGIT_XDIFF_MINIMAL;
+            else if (!strcasecmp (value, "patience")) bgit_merge_way.algorithm = BGIT_XDIFF_PATIENCE;
+            else if (!strcasecmp (value, "histogram"))
+                bgit_merge_way.algorithm = BGIT_XDIFF_HISTOGRAM;
+            else {
+                fprintf (stderr, "error: option diff-algorithm accepts \"myers\", \"minimal\", "
+                                 "\"patience\" and \"histogram\"\n");
+                return GIT_EXIT_USAGE;
+            }
+        }
     }
+    (void) quiet;                       /* it warns of nothing */
     if (n_files != 3) return git_usage (usage);
-    (void) ctx;
+    if (objects && git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
 
     unsigned char *content[3] = { NULL, NULL, NULL };
     size_t sizes[3] = { 0, 0, 0 };
-    for (int i = 0; i < 3; i++)
-        if (bgit_slurp_file (files[i], &content[i], &sizes[i]) < 0) {
-            for (int j = 0; j < i; j++) free (content[j]);
-            return git_fatal ("Could not open '%s' for reading", files[i]);
-        }
-
-    bgit_merge_result merged;
-    int rc = bgit_merge_content ((const char *) content[1], sizes[1],
-                                 (const char *) content[0], sizes[0],
-                                 (const char *) content[2], sizes[2],
-                                 labels[0] ? labels[0] : files[0],
-                                 labels[2] ? labels[2] : files[2],
-                                 &merged);
-    for (int i = 0; i < 3; i++) free (content[i]);
-    if (rc < 0) return GIT_EXIT_FATAL;
-
-    if (to_stdout) {
-        fwrite (merged.text, 1, merged.len, stdout);
-    } else {
-        FILE *out = fopen (files[0], "w");
-        if (!out) {
-            free (merged.text);
-            return git_fatal ("Could not open '%s' for writing", files[0]);
-        }
-        fwrite (merged.text, 1, merged.len, out);
-        if (fclose (out) != 0) {
-            free (merged.text);
-            return git_fatal ("Could not write '%s'", files[0]);
+    int status = 0;
+    for (int i = 0; i < 3 && !status; i++) {
+        struct stat st;
+        char id[41];
+        enum bgit_type type;
+        if (objects) {
+            if (git_resolve (ctx, files[i], id, NULL) < 0) {
+                fprintf (stderr, "error: object '%s' does not exist\n", files[i]);
+                status = 255;
+            } else if (bgit_odb_read (&ctx->odb, id, &type, &content[i], &sizes[i]) < 0 ||
+                       type != BGIT_BLOB)
+                status = git_fatal ("unable to read blob object %s", id);
+        } else if (stat (files[i], &st) < 0) {
+            fprintf (stderr, "error: Could not stat %s: %s\n", files[i], strerror (errno));
+            status = 255;
+        } else if (S_ISDIR (st.st_mode) || access (files[i], R_OK) < 0) {
+            fprintf (stderr, "error: Could not open %s: %s\n", files[i],
+                     strerror (S_ISDIR (st.st_mode) ? EISDIR : errno));
+            status = 255;
+        } else if (bgit_slurp_file (files[i], &content[i], &sizes[i]) < 0) status = 255;
+        if (!status && sizes[i] && memchr (content[i], 0, sizes[i] < 8000 ? sizes[i] : 8000)) {
+            fprintf (stderr, "error: Cannot merge binary files: %s\n", files[i]);
+            status = 255;
         }
     }
-    int conflicts = merged.conflicts;
+
+    bgit_merge_result merged = { NULL, 0, 0 };
+    if (!status) {
+        bgit_merge_way.style = style;
+        bgit_merge_way.marker = marker;
+        bgit_merge_way.single = 1;
+        bgit_merge_way.base_label = labels[1] ? labels[1] : files[1];
+        bgit_merge_favor = favor;
+        if (bgit_merge_content ((const char *) content[1], sizes[1], (const char *) content[0],
+                                sizes[0], (const char *) content[2], sizes[2],
+                                labels[0] ? labels[0] : files[0],
+                                labels[2] ? labels[2] : files[2], &merged) < 0)
+            status = GIT_EXIT_FATAL;
+        bgit_merge_way.marker = 7;
+        bgit_merge_way.single = 0;
+        bgit_merge_way.base_label = NULL;
+    }
+    git_strategy_usual ();
+    for (int i = 0; i < 3; i++) free (content[i]);
+    if (status) return status;
+
+    if (to_stdout) fwrite (merged.text, 1, merged.len, stdout);
+    else if (objects) {
+        char id[41];
+        if (bgit_write_object (ctx->odb.object_dirs[0], "blob", (const unsigned char *) merged.text,
+                               merged.len, 1, id) < 0) status = 255;
+        else printf ("%s\n", id);
+    } else {
+        FILE *out = fopen (files[0], "w");
+        int wrong = !out || fwrite (merged.text, 1, merged.len, out) != merged.len;
+        if (out && fclose (out)) wrong = 1;
+        if (wrong) {
+            fprintf (stderr, "error: Could not %s %s%s: %s\n", out ? "write to" : "open", files[0],
+                     out ? "" : " for writing", strerror (errno));
+            status = 255;
+        }
+    }
     free (merged.text);
-    (void) quiet;
-    /* git exits with the number of conflicts, up to 127. */
-    return conflicts > 127 ? 127 : conflicts;
+    /* The status is the number of conflicts, up to 127. */
+    return status ? status : merged.conflicts > 127 ? 127 : merged.conflicts;
 }
 
 /* ---- mv and clean ------------------------------------------------------ */
