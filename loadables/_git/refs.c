@@ -266,7 +266,7 @@ bgit_committer_ident (char *out, size_t outsz)
 }
 
 /* A reflog lives beside the ref, under logs/. */
-static int
+int
 bgit_reflog_path (const bgit_repo *repo, const char *refname, char *out,
                   size_t outsz)
 {

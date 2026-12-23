@@ -738,11 +738,19 @@ bgit_config_goes_on (const char *line)
 
 static void bgit_config_heading (const char *name, char *out, size_t size);
 
-/* Rewrite PATH with the key set, added or removed. */
+enum bgit_config_how {
+    BGIT_CONFIG_SET,            /* in the place of what is there */
+    BGIT_CONFIG_ADD,            /* behind it */
+    BGIT_CONFIG_REMOVE,
+    BGIT_CONFIG_ALL             /* all the values there are to be */
+};
+
+/* Rewrite PATH with the key set to VALUES, added or removed. */
 static int
-bgit_config_edit (const char *path, const char *key, const char *value,
-                  int multiple, int remove)
+bgit_config_edit (const char *path, const char *key, const char *const *values,
+                  size_t n_values, enum bgit_config_how how)
 {
+    int multiple = how == BGIT_CONFIG_ADD, remove = how == BGIT_CONFIG_REMOVE || !n_values;
     char section[256], subsection[512], name[256];
     if (bgit_config_split (key, section, sizeof section, subsection,
                            sizeof subsection, name, sizeof name) < 0) {
@@ -784,12 +792,16 @@ bgit_config_edit (const char *path, const char *key, const char *value,
         fclose (f);
     }
 
-    if (value) {
-        size_t size = 2 * strlen (value) + 8;
-        if (!(quoted = malloc (size)) ||
-            !(made = malloc (size + strlen (name) + 8))) goto oom;
-        bgit_config_quote (value, quoted, size);
-        sprintf (made, "\t%s = %s\n", name, quoted);
+    size_t made_len = 0;
+    for (size_t i = 0; i < n_values; i++) {
+        size_t size = 2 * strlen (values[i]) + 8;
+        char *wider = realloc (quoted, size);
+        if (!wider) goto oom;
+        quoted = wider;
+        if (!(wider = realloc (made, made_len + size + strlen (name) + 8))) goto oom;
+        made = wider;
+        bgit_config_quote (values[i], quoted, size);
+        made_len += (size_t) sprintf (made + made_len, "\t%s = %s\n", name, quoted);
     }
 
     int in_section = 0, done = 0;
@@ -825,6 +837,12 @@ bgit_config_edit (const char *path, const char *key, const char *value,
             continue;
         }
         if (multiple) continue;   /* --add leaves existing values alone */
+        if (done && how == BGIT_CONFIG_ALL) {
+            free (lines[i]);
+            memmove (lines + i, lines + i + 1, (n - i - 1) * sizeof *lines);
+            n--; i--;
+            continue;
+        }
         free (lines[i]);
         lines[i] = strdup (made);
         if (!lines[i]) goto oom;
@@ -890,79 +908,25 @@ int
 bgit_config_set_file (const char *path, const char *key, const char *value,
                       int multiple)
 {
-    return bgit_config_edit (path, key, value, multiple, 0);
+    return bgit_config_edit (path, key, &value, 1, multiple ? BGIT_CONFIG_ADD : BGIT_CONFIG_SET);
 }
 
 int
 bgit_config_unset_file (const char *path, const char *key)
 {
-    return bgit_config_edit (path, key, NULL, 0, 1);
+    return bgit_config_edit (path, key, NULL, 0, BGIT_CONFIG_REMOVE);
 }
 
 int
-bgit_config_remove_section_file (const char *path, const char *name)
+bgit_config_set_all_file (const char *path, const char *key, const char *const *values, size_t n)
 {
-    /* The section's name may carry a subsection: "remote.origin" is
-       [remote "origin"], as git reads it here. */
-    char section[256];
-    const char *dot = strchr (name, '.'), *subsection = dot ? dot + 1 : "";
-    if ((size_t) snprintf (section, sizeof section, "%.*s",
-                           (int) (dot ? (size_t) (dot - name) : strlen (name)), name) >=
-        sizeof section)
-        return 1;
-    for (char *at = section; *at; at++) *at = (char) tolower ((unsigned char) *at);
+    return bgit_config_edit (path, key, values, n, BGIT_CONFIG_ALL);
+}
 
-    FILE *f = fopen (path, "r");
-    if (!f) return 1;
-    char **lines = NULL;
-    size_t n = 0, cap = 0;
-    char *buf = NULL;
-    size_t room = 0;
-    while (getline (&buf, &room, f) >= 0) {
-        if (n == cap) {
-            size_t next = cap ? cap * 2 : 64;
-            char **grown = realloc (lines, next * sizeof *grown);
-            if (!grown) { fclose (f); goto oom; }
-            lines = grown;
-            cap = next;
-        }
-        lines[n] = strdup (buf);
-        if (!lines[n]) { fclose (f); goto oom; }
-        n++;
-    }
-    fclose (f);
-
-    int inside = 0, found = 0;
-    size_t kept = 0;
-    for (size_t i = 0; i < n; i++) {
-        const char *at = lines[i];
-        while (*at == ' ' || *at == '\t') at++;
-        if (*at == '[') {
-            inside = bgit_config_is_section (lines[i], section, subsection);
-            if (inside) found = 1;
-        }
-        if (inside) { free (lines[i]); continue; }
-        lines[kept++] = lines[i];
-    }
-    n = kept;
-    int rc = 0;
-    if (found) {
-        FILE *out = fopen (path, "w");
-        if (!out) rc = -1;
-        else {
-            for (size_t i = 0; i < n; i++) fputs (lines[i], out);
-            if (fclose (out) != 0) rc = -1;
-        }
-    }
-    for (size_t i = 0; i < n; i++) free (lines[i]);
-    free (lines);
-    free (buf);
-    return rc < 0 ? -1 : (found ? 0 : 1);
-oom:
-    for (size_t i = 0; i < n; i++) free (lines[i]);
-    free (lines);
-    free (buf);
-    return -1;
+int
+bgit_config_remove_section_file (const char *path, const char *section)
+{
+    return bgit_config_move_section_file (path, section, NULL, 0);
 }
 
 /* One of the zones git writes: "Z", "+hh", "+hhmm" or "+hh:mm". Returns the
@@ -1365,7 +1329,7 @@ bgit_config_move_section_file (const char *path, const char *from, const char *t
     snprintf (section, sizeof section, "%.*s", dot ? (int) (dot - from)
                                                    : (int) strlen (from), from);
     snprintf (subsection, sizeof subsection, "%s", dot ? dot + 1 : "");
-    bgit_config_heading (to, heading, sizeof heading);
+    if (to) bgit_config_heading (to, heading, sizeof heading);
 
     char real[4096];
     bgit_lock lock;
@@ -1397,11 +1361,13 @@ bgit_config_move_section_file (const char *path, const char *from, const char *t
             inside = rest != NULL;
             if (inside) {
                 found = 1;
+                if (!to) continue;
                 fprintf (copy ? second : out, "%s%s", heading, rest);
                 if (copy) fwrite (line, 1, (size_t) len, out);
                 continue;
             }
         }
+        if (inside && !to) continue;
         fwrite (line, 1, (size_t) len, out);
         if (inside && copy) fwrite (line, 1, (size_t) len, second);
     }
