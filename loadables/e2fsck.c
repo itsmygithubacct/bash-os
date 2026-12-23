@@ -2766,12 +2766,28 @@ ck_claim_order (const void *a, const void *b)
 
 static uint64_t ck_near;        /* the last block taken for a copy */
 
+/* COUNT free blocks; when there are none, those that a bitmap calls used and
+   that pass 1 has found with nobody. */
+static uint64_t
+ck_room (uint64_t goal, uint32_t count)
+{
+    uint64_t at = xw_find (&ck_w, goal, count);
+
+    if (at == 0)
+    {
+        ck_w.only_also = 1;
+        at = xw_find (&ck_w, goal, count);
+        ck_w.only_also = 0;
+    }
+    return at;
+}
+
 /* COUNT blocks for a copy of those at AT; 0: no room. */
 static uint64_t
 ck_copy_run (uint64_t at, uint32_t count)
 {
     unsigned char *b;
-    uint64_t to = xw_find (&ck_w, ck_near + 1, count);
+    uint64_t to = ck_room (ck_near + 1, count);
 
     if (to == 0)
         return 0;
@@ -2888,6 +2904,164 @@ ck_clone_extents (uint32_t number, const unsigned char *inode, unsigned char *no
     return r < 0 ? -1 : changed;
 }
 
+/* The extents of a file that no longer fit where they stand. */
+struct ck_tree
+{
+    struct xw_runs runs;                /* COUNT as in the extent: above 32768 not written yet */
+    uint64_t *node;                     /* the blocks of the old tree */
+    size_t nodes, room;
+};
+
+static int
+ck_tree_add (struct xw_runs *r, uint32_t logical, uint64_t at, uint32_t count, int unwritten)
+{
+    uint32_t most = unwritten ? 32767 : 32768, more = unwritten ? 32768 : 0;
+
+    if (r->n)
+    {
+        struct xw_run *last = r->run + r->n - 1;
+        uint32_t had = last->count > 32768 ? last->count - 32768 : last->count;
+
+        if ((last->count > 32768) == unwritten && last->logical + had == logical && last->at + had == at && had + count <= most)
+        {
+            last->count += count;
+            return 0;
+        }
+    }
+    if (r->n == r->room)
+    {
+        size_t room = r->room ? r->room * 2 : 64;
+        struct xw_run *run = realloc (r->run, room * sizeof *run);
+
+        if (run == NULL)
+            ck_die ("out of memory");
+        r->run = run;
+        r->room = room;
+    }
+    r->run[r->n++] = (struct xw_run) { .logical = logical, .at = at, .count = count + more };
+    return 0;
+}
+
+/* Copies of the shared blocks of one extent, in as many pieces as the free
+   space makes of them. What is not shared stays. -1: no room. */
+static int
+ck_split_extent (struct xw_runs *r, uint32_t logical, uint64_t at, uint32_t count, int unwritten)
+{
+    while (count)
+    {
+        int shared = ck_is_shared (at, 1);
+        uint32_t n = 1, piece;
+
+        while (n < count && ck_is_shared (at + n, 1) == shared)
+            n++;
+        if (!shared)
+            ck_tree_add (r, logical, at, piece = n, unwritten);
+        else
+        {
+            uint64_t to = 0;
+
+            for (piece = n; piece && (to = ck_copy_run (at, piece)) == 0; piece /= 2)
+                ;
+            if (to == 0)
+                return -1;
+            ck_tree_add (r, logical, to, piece, unwritten);
+        }
+        logical += piece;
+        at += piece;
+        count -= piece;
+    }
+    return 0;
+}
+
+static int
+ck_tree_read (struct ck_tree *t, const unsigned char *node, int depth)
+{
+    int r = 0;
+
+    for (uint32_t i = 0; i < xf_g16 (node + 2) && r == 0; i++)
+    {
+        const unsigned char *e = node + 12 * (i + 1);
+        uint32_t count = xf_g16 (e + 4);
+        int unwritten = count > 32768;
+        uint64_t at = depth ? xf_g32 (e + 4) | (uint64_t) xf_g16 (e + 8) << 32 : xf_g32 (e + 8) | (uint64_t) xf_g16 (e + 6) << 32;
+        unsigned char *b;
+
+        if (unwritten)
+            count -= 32768;
+        if (depth == 0)
+        {
+            if (count == 0 || !ck_place (at) || !ck_place (at + count - 1))
+                return -1;
+            r = ck_split_extent (&t->runs, xf_g32 (e), at, count, unwritten);
+            continue;
+        }
+        if (!ck_place (at))
+            return -1;
+        b = xf_alloc (ck_fs.bs);
+        if (xf_read (&ck_fs, at, b) || xf_g16 (b) != 0xF30A || xf_g16 (b + 6) != (uint32_t) depth - 1 || xf_g16 (b + 2) > xf_g16 (b + 4)
+            || (xf_g16 (b + 4) + 1u) * 12 > ck_fs.bs)
+            r = -1;
+        else
+        {
+            if (t->nodes == t->room)
+            {
+                t->node = realloc (t->node, (t->room = t->room * 2 + 16) * sizeof *t->node);
+                if (t->node == NULL)
+                    ck_die ("out of memory");
+            }
+            t->node[t->nodes++] = at;
+            r = ck_tree_read (t, b, depth - 1);
+        }
+        free (b);
+    }
+    return r;
+}
+
+/* Copy the shared blocks of a file with extents piece by piece and give it a
+   new tree. -1: no room, or a tree that cannot be read as a whole. */
+static int
+ck_clone_split (uint32_t number, unsigned char *inode)
+{
+    struct xf *x = &ck_fs;
+    struct ck_tree t = { .node = NULL };
+    uint32_t per = (x->bs - 12) / 12, flags = xf_g32 (inode + 32);
+    uint64_t unit = flags & 0x40000 ? 1 : x->bs / 512, blocks = (xf_g32 (inode + 28) | (uint64_t) xf_g16 (inode + 116) << 32), need = 0, taken;
+    int r = ck_tree_read (&t, inode + 40, xf_g16 (inode + 46));
+
+    if (r == 0)
+    {
+        for (size_t i = 0; i < t.nodes; i++)
+            ck_release (t.node[i]);
+        for (size_t n = t.runs.n; n > 4; need += n)
+            n = (n + per - 1) / per;
+        for (uint64_t at = x->first, left = need; left && r == 0; at++)
+        {
+            if (at < x->blocks)
+                left -= !xw_used (&ck_w, at);
+            else if (ck_w.only_also)
+                r = -1;
+            else
+            {
+                ck_w.only_also = 1;
+                at = x->first - 1;
+                left = need;
+            }
+        }
+    }
+    if (r == 0)
+    {
+        taken = xw_map_extents (&ck_w, number, inode, &t.runs, t.runs.n ? t.runs.run[0].at : x->first);
+        blocks += taken * unit;
+        blocks -= blocks < t.nodes * unit ? blocks : t.nodes * unit;
+        xf_p32 (inode + 28, (uint32_t) blocks);
+        xf_p16 (inode + 116, (uint32_t) (blocks >> 32));
+    }
+    ck_w.only_also = 0;
+    free (t.runs.run);
+    free (t.node);
+    return r;
+}
+
 static int
 ck_piece_run (void *data, int kind, uint64_t at, uint64_t logical, uint32_t count, unsigned char *block)
 {
@@ -2906,7 +3080,11 @@ ck_clone_file (uint32_t number)
     if (xf_inode (&ck_fs, number, inode) == 0)
     {
         if (xf_g32 (inode + 32) & 0x80000)
+        {
             r = ck_clone_extents (number, inode, map, xf_g16 (map + 6));
+            if (r < 0)                  /* what has its copies by now is no longer shared */
+                r = ck_clone_split (number, inode);
+        }
         else
         {
             r = 0;
@@ -3091,7 +3269,11 @@ ck_shared (void)
             }
             if (ck_clone_file (number) == 0)
                 continue;
+            /* To delete the file for want of room would lose what other tools can still read. */
             ck_say ("Couldn't clone file: No space left on device\n");
+            printf ("%s: No file is deleted for that. Make room in the filesystem, or make it larger, and check it again.\n", ck_device);
+            ck_invalid = 1;
+            ck_aborted ();
         }
         if (number >= ck_own && ck_ask (0, &ck_delete, "%s", ""))
             ck_kill (number);
@@ -4004,7 +4186,9 @@ ck_fill_hole (uint32_t dir, unsigned char *inode, uint32_t logical)
             slot = table + (logical - 12) * 4;
     }
     if (slot)
-        at = xw_take (&ck_w, 0);
+        at = ck_room (x->first, 1);
+    if (at)
+        xw_mark (&ck_w, at, 1);
     if (at == 0)
     {
         ck_say ("Couldn't allocate block #%u of directory inode %u.\n", logical, dir);
@@ -4707,7 +4891,7 @@ ck_longer (uint32_t dir, unsigned char *inode)
 
     if (x->ratio > 1 || (xf_g32 (inode + 32) & 0x80000 ? xf_g16 (map + 6) != 0 : n >= 12))
         return -1;
-    at = xw_find (&ck_w, last + 1, 1);
+    at = ck_room (last + 1, 1);
     if (at == 0)
         return -1;
     if (xf_g32 (inode + 32) & 0x80000)
@@ -4814,7 +4998,7 @@ ck_need_lost (void)
         return 0;
     for (number = ck_own; number <= x->inodes && (ck_get (ck_inodes, number) || ck_unfit (number)); number++)
         ;
-    at = xw_find (&ck_w, x->first, 1);
+    at = ck_room (x->first, 1);
     if (number > x->inodes || at == 0)
         return 0;
     inode = xw_new_inode (&ck_w, 0040700, 2);

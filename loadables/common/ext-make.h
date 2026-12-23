@@ -62,6 +62,7 @@ struct xw
     uint64_t base;                      /* where the filesystem begins, in bytes */
     uint64_t leaf;                      /* a block taken already for the next leaf of extents */
     unsigned char *also;                /* by cluster: in use, whatever the bitmaps say; or NULL */
+    int only_also;                      /* and what is not there is free, whatever the bitmaps say */
     const struct xw_bits *before;       /* the same, but never changed here; or NULL */
     struct xw_bits again;               /* of those: given back, so that they may be taken again */
     /* Gives a map that was not looked at, in place of the disk. No block is in use then
@@ -246,6 +247,8 @@ xw_used (struct xw *w, uint64_t block)
 
         if ((w->also && w->also[c >> 3] >> (c & 7) & 1) || (w->before && xw_bits_get (w->before, c) && !xw_bits_get (&w->again, c)))
             return 1;
+        if (w->only_also)
+            return 0;
     }
     group = xw_group_of (w->x, block);
     if (w->load && w->block_maps[group] == NULL)

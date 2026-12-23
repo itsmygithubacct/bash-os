@@ -12,6 +12,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixed
 
+- `e2fsck -y` copies the blocks that two files claim, or that are on the list of bad blocks, also when the free blocks lie in short pieces, and finds room in blocks that only the old bitmap calls used. When there is no room at all it changes nothing; the file was deleted.
 - `e2fsck -n` names files that were deleted while open and are not cleared yet, with the messages of e2fsprogs. After a list of them that is broken no inode is left that a later check complains about, and `-p` no longer calls such a filesystem clean. The count of inodes never used at the end of a group is put right.
 - `e2fsck` checks filesystems with `ea_inode` (values of attributes in inodes of their own): the number, flag and hash of the value, how many use it, the blocks counted for it, and values that nothing uses. Before, `-f` was refused with 8. A file that was deleted while open goes together with its values. An orphan file whose inode is not a regular file or has a wrong size is noticed.
 - `e2fsck` with `ea_inode`: when a value inode is damaged, only the attributes that use it go, not all those of the file, and a value whose contents have the right hash gets its file type back. When a deleted file shares a value with a living one and the count of users is too low, the count is put right first, so the living file keeps its attribute.
