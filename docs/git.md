@@ -1489,6 +1489,8 @@ left out there too; a header of any other name, such as `X-Token`, is sent on, a
 by git: one that is a secret belongs in `http.<address>.extraHeader`.
 
 
+With `http.cookieFile` set, even to nothing, cookies a server sets are kept for
+the other requests of the same command, and with `http.saveCookies` in that file.
 A proxy gets a login only once it asks for one.
 
 `pinnedPubkey` and `sslCipherList` cannot be done here, so that a request they are

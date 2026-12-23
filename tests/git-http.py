@@ -196,6 +196,7 @@ def serve(root, wants=None, name_the_service=False):
             for name, value in headers:
                 self.send_header(name, value)
             self.send_header('Content-Length', str(len(payload)))
+            self.send_header('Set-Cookie', 'visit=1; Path=/')
             self.end_headers()
             self.wfile.write(payload)
 
@@ -431,6 +432,24 @@ case $1 in Username*) echo someone;; *) printf 'a-secret\\nmore\\n';; esac
         check(b'terminal prompts disabled' in result.stderr and
               (helped/'asked').read_text() == questions, 'GIT_ASKPASS goes before it',
               result.stderr[:200])
+
+        # Cookies are kept for one command, with http.cookieFile, and may be saved.
+        jar = tmp/'jar'
+        jar.mkdir()
+        for text, sent, kept in (('', [None, None], None),
+                                 ('[http]\n\tcookieFile =\n', [None, 'visit=1'], None),
+                                 (f'[http]\n\tcookieFile = {jar}/a=b\n', ['old=1', 'both'], 'old'),
+                                 (f'[http]\n\tcookieFile = {jar}/a=b\n\tsaveCookies = true\n',
+                                  ['old=1', 'both'], 'visit')):
+            (jar/'a=b').write_text('127.0.0.1\tFALSE\t/\tFALSE\t0\told\t1\n')
+            (jar/'.gitconfig').write_text(text)
+            server.seen.clear()
+            bgit('ls-remote', f'http://{host}/far.git', cwd=jar)
+            got = [h.get('Cookie') for h in server.seen]
+            got = ['both' if one and 'old=1' in one and 'visit=1' in one else one for one in got]
+            check(got == sent, 'cookies of a server', text, got)
+            check(kept != 'visit' or 'visit' in (jar/'a=b').read_text(), 'cookies saved')
+            check(kept != 'old' or 'visit' not in (jar/'a=b').read_text(), 'cookies not saved')
 
         # And at last the terminal, which does not show the password and is
         # left as it was, also by a key that stops git.

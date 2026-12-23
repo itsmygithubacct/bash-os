@@ -18,6 +18,8 @@ struct git_http_words {
     char **at;
     size_t n;
     int secret;
+    char *cookies;              /* the file cookies are taken from, or NULL */
+    int save;                   /* and whether they are written back to it */
 };
 
 static void
@@ -33,6 +35,7 @@ git_http_words_clear (struct git_http_words *words)
 {
     while (words->n) free (words->at[--words->n]);
     free (words->at);
+    free (words->cookies);
     memset (words, 0, sizeof *words);
 }
 
@@ -280,10 +283,26 @@ git_http_settings (git_context *ctx, const char *address, const char *named,
     free (span);
     free (value);
     value = NULL;
-    if (git_http_file (ctx, &form, "cookiefile", NULL, "--cookie", words) < 0) goto done;
+    /* An empty name is for cookies that are only kept as long as this runs. */
     int save = git_http_truth (ctx, &form, "savecookies", 0);
-    if (save < 0 || (save && git_http_file (ctx, &form, "cookiefile", NULL, "--cookie-jar", words) < 0))
+    if (save < 0) goto done;
+    char *file = git_http_value (ctx, &form, "cookiefile", NULL);
+    struct git_http_words named_file = { NULL, 0, 0, NULL, 0 };
+    if (file && !strcmp (file, "-")) {
+        fflush (stdout);
+        fprintf (stderr, "warning: http.cookieFile set to '-' is passed over\n");
+        free (file);
+        file = NULL;
+    }
+    if (file && *file &&
+        git_http_file (ctx, &form, "cookiefile", NULL, "--cookie", &named_file) < 0) {
+        free (file);
         goto done;
+    }
+    if (file) words->cookies = savestring (named_file.n ? named_file.at[1] : "");
+    words->save = save && file && *file;
+    free (file);
+    git_http_words_clear (&named_file);
     git_http_headers (ctx, &form, elsewhere, words);
     rc = 0;
 done:

@@ -221,6 +221,7 @@ struct git_conn {
     char *sent_on;               /* where the last answer sends on to */
     struct git_http_words *words;       /* what http.* means for a request */
     struct git_credential *proxy;       /* the name and password for a proxy */
+    char *jar, *jar_of;          /* the cookies so far, and the file they began with */
     int follow;                  /* whether this request may be redirected */
     unsigned char *request;
     size_t request_len, request_cap;
@@ -23885,6 +23886,25 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
         snprintf (type_header, sizeof type_header, "Content-Type: %s",
                   content_type);
 
+    /* Cookies are for the requests that take them from the same file. */
+    int cookies = -1;
+    if (conn->jar && (!conn->words->cookies || conn->words->save ||
+                      strcmp (conn->jar_of, conn->words->cookies))) {
+        if (conn->words->cookies) {
+            free (conn->jar);
+            free (conn->jar_of);
+            conn->jar = conn->jar_of = NULL;
+        }
+    } else if (conn->jar && (cookies = memfd_create ("cookies", 0)) >= 0) {
+        size_t n = strlen (conn->jar), done = 0;
+        while (done < n) {
+            ssize_t put = write (cookies, conn->jar + done, n - done);
+            if (put <= 0) break;
+            done += (size_t) put;
+        }
+    }
+    char cookies_name[64];
+    snprintf (cookies_name, sizeof cookies_name, "/proc/self/fd/%d", cookies);
     /* The headers go where nobody has to read them meanwhile. */
     int heads = memfd_create ("headers", 0);
     char heads_name[64];
@@ -23894,6 +23914,7 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
         close (into[0]); close (into[1]);
         close (back[0]); close (back[1]);
         if (heads >= 0) close (heads);
+        if (cookies >= 0) close (cookies);
         return -1;
     }
     if (!child) {
@@ -23903,6 +23924,8 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
         if (dup2 (into[0], 0) < 0 || dup2 (back[1], 1) < 0) _exit (127);
         close (into[0]);
         close (back[1]);
+        /* Files are named from the top of the working tree. */
+        if (conn->ctx->repo.work_tree && chdir (conn->ctx->repo.work_tree) < 0) _exit (127);
         char **argv = xmalloc ((conn->words->n + 32) * sizeof *argv);
         int argc = 0;
         argv[argc++] = "curl";
@@ -23922,6 +23945,16 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
             argv[argc++] = type_header;
         }
         for (size_t i = 0; i < conn->words->n; i++) argv[argc++] = conn->words->at[i];
+        if (conn->words->cookies) {
+            /* By number: with a = in it a name would be a cookie itself. */
+            if (cookies < 0 && *conn->words->cookies &&
+                (cookies = open (conn->words->cookies, O_RDONLY)) >= 0)
+                snprintf (cookies_name, sizeof cookies_name, "/proc/self/fd/%d", cookies);
+            argv[argc++] = "--cookie";
+            argv[argc++] = cookies >= 0 ? cookies_name : "";
+            argv[argc++] = "--cookie-jar";
+            argv[argc++] = conn->words->save ? conn->words->cookies : "-";
+        }
         char *secret = NULL;
         if (login) {
             size_t n = strlen (conn->cred->username) + strlen (conn->cred->password) + 2;
@@ -23938,8 +23971,6 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
         argv[argc++] = (char *) method;
         argv[argc++] = (char *) url;
         argv[argc] = NULL;
-        /* Files are named from the top of the working tree. */
-        if (conn->ctx->repo.work_tree && chdir (conn->ctx->repo.work_tree) < 0) _exit (127);
         bos_prepare_child ();
         bos_run_builtin ("curl", argv, NULL);
         /* A secret must not reach the command line of another program;
@@ -23950,6 +23981,7 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
     }
     close (into[0]);
     close (back[1]);
+    if (cookies >= 0) close (cookies);
     if (body && body_len) {
         /* curl reads the whole body before it answers, so writing it all
            and then reading cannot deadlock. */
@@ -23982,6 +24014,18 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
         conn->cred->asked = git_http_asked (heads);
         close (heads);
     }
+    /* Behind all else are the cookies there are now. */
+    static const char begins[] = "# Netscape HTTP Cookie File\n";
+    for (size_t at = len; conn->words->cookies && !conn->words->save && at-- > 3; )
+        if (answer[at] == '#' && len - at >= sizeof begins - 1 &&
+            !memcmp (answer + at, begins, sizeof begins - 1) && isdigit (answer[at - 1])) {
+            free (conn->jar);
+            free (conn->jar_of);
+            conn->jar = substring ((char *) answer, (int) at, (int) len);
+            conn->jar_of = savestring (conn->words->cookies);
+            len = at;
+            break;
+        }
     /* The last three lines are what curl was asked to add: where the answer sends
        on to, what a proxy said to a tunnel, and the status, three digits each. */
     size_t from = len > 8 && answer[len - 4] == '\n' && answer[len - 8] == '\n' ? len - 8 : 0;
