@@ -1189,6 +1189,16 @@
       "expected_status": 0,
       "stdout": "4\n4\neea7d712f503cec2010af8cdae0444eff2bb6a1b\n2\n",
       "stderr": "empty"
+    },
+    {
+      "id": "git-shallow-push",
+      "kind": "contract",
+      "purpose": "a push from a shallow history is refused where its beginning is missing, and taken where it is there",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\ngit config --global init.defaultBranch main\ngit init -q m; cd m; for i in 1 2 3 4; do echo $i > f; git add f; git commit -qm c$i; done\ngit init -q --bare ../empty; git init -q --bare ../full; git push -q ../full main\ngit rev-parse HEAD~1 > .git/shallow; echo n > n; git add n; git commit -qm new\nfor to in empty full; do\n  git push -q --receive-pack='git receive-pack' ../$to HEAD:refs/heads/new 2> /dev/null && echo \"$to: taken\" || echo \"$to: refused\"\n  git -C ../$to for-each-ref; git -C ../$to fsck --no-dangling 2> /dev/null; echo \"fsck: $?\"\ndone\n",
+      "expected_status": 0,
+      "stdout": "empty: refused\nfsck: 0\nfull: taken\n1cd7b8517d975842f22ae962b41f4154a646fbc7 commit\trefs/heads/main\nfbd2ef6de3567df1c271e6106d4dccc910ccb7c9 commit\trefs/heads/new\nfsck: 0\n",
+      "stderr": "empty"
     }
   ]
 }
