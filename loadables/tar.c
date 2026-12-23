@@ -28,7 +28,7 @@
 #include "gzip-stream.h"
 #include "date-parse.h"
 #include "child-wait.h"
-#include "run-killable.h"
+#include "trap.h"
 #include "tar-meter.h"
 
 extern char *this_command_name;
@@ -979,13 +979,33 @@ static void tar_meter_edited(off_t from, off_t end)
 }
 
 /* The unfinished copy of an archive that is being changed. A signal that
-   ends the child of an interactive shell removes it. */
+   ends tar removes it, and then does what it would have done without this. */
 static char *volatile tar_stage_name;
+static const int tar_ends[] = { SIGINT, SIGTERM, SIGHUP };
+#define TAR_ENDS ((int) (sizeof tar_ends / sizeof *tar_ends))
+static struct sigaction tar_end_before[TAR_ENDS];
+static void tar_ends_back(void)
+{
+    for (int i = 0; i < TAR_ENDS; i++) sigaction(tar_ends[i], &tar_end_before[i], NULL);
+}
 static void tar_end_by_signal(int sig)
 {
     if (tar_stage_name) unlink(tar_stage_name);
-    signal(sig, SIG_DFL);
+    tar_ends_back();
     raise(sig);
+}
+static void tar_ends_watch(void)
+{
+    for (int i = 0; i < TAR_ENDS; i++) {
+        sigaction(tar_ends[i], NULL, &tar_end_before[i]);
+        /* ignored, or a trap of the shell this runs in: tar goes on after it */
+        if (tar_end_before[i].sa_handler == SIG_IGN
+            || (signal_is_trapped(tar_ends[i]) && tar_end_before[i].sa_handler != SIG_DFL)) continue;
+        struct sigaction act = tar_end_before[i];
+        act.sa_flags &= ~SA_SIGINFO;
+        act.sa_handler = tar_end_by_signal;
+        sigaction(tar_ends[i], &act, NULL);
+    }
 }
 
 /* Keep the destination open and locked until a complete replacement is
@@ -2738,10 +2758,15 @@ done:
     return rc;
 }
 
-/* ^C must leave nothing of tar behind in the shell, wherever it waited. */
+/* Where ^C comes back to the shell (at a prompt, or with a trap) the shell
+   runs tar in a process of its own: see patches/interactive-utility-jobs.patch
+   and utility-signal-context.patch. */
 int tar_builtin(WORD_LIST *list)
 {
-    return bos_interrupt_returns() ? bos_run_killable(tar_run, list, tar_end_by_signal) : tar_run(list);
+    tar_ends_watch();
+    int rc = tar_run(list);
+    tar_ends_back();
+    return rc;
 }
 
 char *tar_doc[] = {

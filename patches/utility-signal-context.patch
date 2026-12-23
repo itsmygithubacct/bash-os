@@ -11,7 +11,7 @@
 +bashos_utility_needs_child (const char *name)
 +{
 +  static const char *const commands[] = {
-+    "cat", "cp", "grep", "gzip", "md5sum", "sed", "sort", "tail", "tr", "wc",
++    "cat", "cp", "grep", "gzip", "md5sum", "sed", "sort", "tail", "tar", "tr", "wc",
 +    (const char *)0
 +  };
 +  static const int signals[] = { SIGHUP, SIGINT, SIGTERM };

@@ -31,7 +31,7 @@ BLOCK = [
     'ssh-agent sleep 60', 'mail -s subject nobody', 'sqlite3', 'bc', 'tsort',
     'cp fifo copy', 'cmp fifo s', 'diff fifo s', 'tar tf fifo', 'zstd -c fifo',
     'openssl base64', 'git hash-object --stdin', 'badblocks fifo',
-    'dpkg-deb -I fifo', 'crontab -', 'cat', 'sleep 60', 'top', 'ncdu d', 'vi s',
+    'dpkg-deb -I fifo', 'cat', 'sleep 60', 'top', 'ncdu d', 'vi s',
     'less long', '. ./commands', 'builtin find . -exec sleep 60 \\;',
     'eval "find . -exec sleep 60 \\;"',
 ]

@@ -60,6 +60,9 @@ CASES = {
     "append": f"tar -rf a.tar {SLEEP}sleep=30 s",
     "in-a-function": f"f() {{ local x=1; tar -C d -xf a.tar {SLEEP}sleep=30; }}; f",
     "stop-key": f"tar -xf a.tar {SLEEP}sleep=30",
+    "builtin": f"builtin tar -xf a.tar {SLEEP}sleep=30",
+    "read-file": f"echo 'tar -xf a.tar {SLEEP}sleep=30' > f; . ./f",
+    "no-job-control": f"set +m; tar -xf a.tar {SLEEP}sleep=30",
     "trap": f"trap 'echo TRAPPED' INT; state > before; tar -xf a.tar {SLEEP}sleep=30",
 }
 
@@ -115,16 +118,24 @@ def interactive(name):
             if b"\nNEXT" in t.out:
                 return "it does not wait: " + repr(t.out[-300:])
             if name == "stop-key":
+                # A stopped job, as with the program: the line goes on, and
+                # fg takes the job up again.
                 os.write(t.fd, b"\x1a")
-                t.read(None, 0.3)
+                if not t.read(b"NEXT", 8) or b"Stopped" not in t.out[at:]:
+                    return "^Z does not stop it: " + repr(t.out[-300:])
+                t.read(b"P> ", 5)
+                os.write(t.fd, b"fg\n")
+                t.read(None, 1.0)
+                at = len(t.out)
             os.write(t.fd, b"\x03")
             if not t.read(b"P> ", 8):
                 return "^C does not end it: " + repr(t.out[-300:])
             said = t.out[at:]
             if b"NEXT" in said and name != "trap":
                 return "the rest of the line ran: " + repr(said)
-            if name == "trap" and b"TRAPPED" not in said:
-                return "the trap did not run: " + repr(said)
+            if name == "trap" and b"NEXT" not in said:
+                # at a prompt the trap is not for a job that ^C has ended
+                return "the rest of the line did not run: " + repr(said)
             os.write(t.fd, AFTER)
             t.read(b"FINISHED", 20)
             text = t.out[at:].decode(errors="replace").replace("\r", "")
