@@ -1109,6 +1109,26 @@
       "expected_status": 0,
       "stdout": "# a sentence that begins with From\nA <a@example.com> 1699996400 +0100\nhi\ntext\nFrom here at 10:20 2023\nFrom a point:10 2023\nmore\n--\n# two authors in the text\nB <b@example.com> 1699996400 +0100\nhi\nFrom: C <c@example.com>\n\ntext\n--\n# two subjects\nA <a@example.com> 1699996400 +0100\ns1\nSubject: s2\n\ntext\n--\n# two dates\nA <a@example.com> 1700082800 +0100\nhi\nDate: Thu, 16 Nov 2023 22:13:20 +0100\n\ntext\n--\n# a subject by its mark\nA <a@example.com> 1699996400 +0100\ns2\ntext\n--\n# PST\nA <a@example.com> 1700028800 -0800\nhi\ntext\n--\n# PDT\nA <a@example.com> 1700025200 -0700\nhi\ntext\n--\n# MST\nA <a@example.com> 1700025200 -0700\nhi\ntext\n--\n# EST\nA <a@example.com> 1700018000 -0500\nhi\ntext\n--\n",
       "stderr": "empty"
+    },
+    {
+      "id": "git-tag-of-a-tag",
+      "kind": "contract",
+      "purpose": "git fetch brings the tags between a tag and what it leads to",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\ngit config --global init.defaultBranch main\ngit init -q far; cd far; echo 1 > f; git add f; git commit -qm c1; cd ..; git clone -q far own\ncd far; echo 2 > f; git commit -qam c2; git tag -am 1 t1; git tag -am 2 t2 t1 2> /dev/null; git tag -am 3 t3 t2 2> /dev/null; git tag -d t1 > /dev/null; git tag -d t2 > /dev/null; cd ../own\ngit fetch -q; echo \"fetch: $?\"; git tag\nat=$(git rev-parse t3); while git cat-file -p $at; do n=$(git cat-file -p $at | sed -n 's/^object //p'); [ \"$n\" ] || break; at=$n; done\ngit fsck > /dev/null 2>&1 && echo whole || echo broken",
+      "expected_status": 0,
+      "stdout": "fetch: 0\nt3\nobject b3fcf4af0390821b2fceed1b0b427f140ed1dbda\ntype tag\ntag t3\ntagger a <a@example.com> 1700000000 +0000\n\n3\nobject 336eaed9fc59a1d75bf70044fe71a505cfdafa91\ntype tag\ntag t2\ntagger a <a@example.com> 1700000000 +0000\n\n2\nobject 9f474c77ec1a7eebd1cebe421089865c4a050b90\ntype commit\ntag t1\ntagger a <a@example.com> 1700000000 +0000\n\n1\ntree 5956ee4903fed69449888bcf55ff90c287160c8b\nparent 6f03bccadc1191c8a1fcdbc7568b2667a6c9930c\nauthor a <a@example.com> 1700000000 +0000\ncommitter a <a@example.com> 1700000000 +0000\n\nc2\nwhole\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "git-shallow-hole",
+      "kind": "contract",
+      "purpose": "a commit missing inside a shallow history is not taken for its end",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\ngit config --global init.defaultBranch main\ngit init -q cut; cd cut; for i in 1 2 3 4 5; do echo $i > f; git add f; git commit -qm c$i; done\na=$(git rev-parse HEAD~4) b=$(git rev-parse HEAD~3) c=$(git rev-parse HEAD~1)\ngit init -q --bare ../held; git push -q ../held $b:refs/heads/old; echo $b > .git/shallow\ngone () { rm -f .git/objects/${1:0:2}/${1:2}; }\ntry () { \"${@:2}\" > /dev/null 2>&1 && echo \"$1: done\" || echo \"$1: refused\"; }\nall () { try bundle git bundle create ../b main~3..main; cp -r ../held ../held$1; try push git push -q ../held$1 HEAD:refs/heads/new; git init -q --bare ../to$1; git -C ../to$1 fetch -q ../held old:old; try fetch git -C ../to$1 fetch -q ../cut main:main; git -C ../to$1 rev-parse -q --verify main || :; cp -r .git ../again$1; try repack git -C ../again$1 repack -a -d; }\ngone $a; echo \"a history cut short\"; all 1\ngone $c; echo \"a commit gone in the middle of it\"; all 2",
+      "expected_status": 0,
+      "stdout": "a history cut short\nbundle: done\npush: done\nfetch: done\n6d84871cf7e38f77232a28af07f9d41e44ba2312\nrepack: done\na commit gone in the middle of it\nbundle: refused\npush: refused\nfetch: refused\nrepack: refused\n",
+      "stderr": "empty"
     }
   ]
 }

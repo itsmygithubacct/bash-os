@@ -95,6 +95,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git clone` of an empty repository takes the name of the branch from it and notes where that branch goes, so that the first
   `git push` needs no `-u`. `clone -b NAME` leaves `origin/HEAD` on the branch the other side has there.
 - `git clone`, `git fetch`, `git push` and `git bundle create` move and write nothing when an object of the history is missing.
+- `git fetch` and `clone` from this git bring all tags when a tag is of another tag. Before, the ones between were missing, with status 0.
 - `git push` replaces a tag of the remote only with `-f`, takes a short name for what the remote has by it, follows `push.default`,
   `pushRemote`, `pushDefault` and `pushurl`, runs the `pre-push` hook, and has `--force-with-lease`, `--force-if-includes` and `--all`.
 - `git receive-pack` follows `receive.denyDeletes`, `receive.denyDeleteCurrent` and `receive.denyCurrentBranch`.

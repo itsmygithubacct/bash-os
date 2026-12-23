@@ -23274,12 +23274,27 @@ git_v2_fetch (bgit_repo *repo, bgit_odb *odb, struct git_v2_request *request)
                 int wanted = 0;
                 for (size_t k = 0; k < n_send && !wanted; k++)
                     if (!memcmp (send[k], peeled, 40)) wanted = 1;
-                if (!wanted) continue;
-                char (*grown)[41] = realloc (send, (n_send + 1) * sizeof *grown);
-                if (!grown) break;
-                send = grown;
-                memcpy (send[n_send], tags[i].sha, 41);
-                n_send++;
+                /* A tag may be of another tag, which goes with it. */
+                char at[41];
+                memcpy (at, tags[i].sha, 41);
+                while (wanted && strcmp (at, peeled)) {
+                    enum bgit_type type;
+                    unsigned char *data = NULL;
+                    size_t len = 0, k = 0;
+                    while (k < n_send && memcmp (send[k], at, 40)) k++;
+                    char (*grown)[41] = k < n_send ? send : realloc (send, (n_send + 1) * sizeof *grown);
+                    if (!grown || bgit_odb_read (odb, at, &type, &data, &len) < 0) {
+                        if (grown) send = grown;
+                        status = -1;
+                        break;
+                    }
+                    send = grown;
+                    if (k == n_send) memcpy (send[n_send++], at, 41);
+                    int tag = type == BGIT_TAG && len >= 47 && !memcmp (data, "object ", 7);
+                    if (tag) memcpy (at, data + 7, 40);
+                    free (data);
+                    if (!tag) break;
+                }
             }
             bgit_refs_free (tags, n_tags);
         }
