@@ -111,7 +111,7 @@ xq_order (const void *a, const void *b)
 }
 
 static void
-xq_add (struct xq *q, uint32_t id, uint64_t bytes)
+xq_add (struct xq *q, uint32_t id, uint64_t bytes, uint32_t inodes)
 {
     size_t i;
 
@@ -127,7 +127,44 @@ xq_add (struct xq *q, uint32_t id, uint64_t bytes)
         q->use[q->n++] = (struct xq_use) { id, 0, 0 };
     }
     q->use[i].bytes += bytes;
-    q->use[i].inodes++;
+    q->use[i].inodes += inodes;
+}
+
+/* How many attributes in AREA, SIZE bytes, have their value in an inode of its own. */
+static uint32_t
+xq_values_in (const unsigned char *area, size_t size)
+{
+    uint32_t n = 0;
+
+    for (size_t at = 0; size - at >= 20 && xf_g32 (area + at); at += (16u + area[at] + 3) & ~3u)
+    {
+        n += xf_g32 (area + at + 4) != 0;
+        if (((16u + area[at] + 3) & ~3u) > size - at)
+            break;
+    }
+    return n;
+}
+
+/* The same for INODE with its attribute block: its owner answers for them. */
+static uint32_t
+xq_values (const struct xf *x, const unsigned char *inode)
+{
+    uint64_t at = xf_g32 (inode + 104) | (uint64_t) xf_g16 (inode + 118) << 32;
+    uint32_t extra = x->inode_size > 128 ? xf_g16 (inode + 128) : 0, n = 0;
+
+    if (!(x->incompat & FI_EA_INODE))
+        return 0;
+    if (extra && 128 + extra + 8 <= x->inode_size && xf_g32 (inode + 128 + extra) == 0xEA020000)
+        n = xq_values_in (inode + 132 + extra, x->inode_size - 132 - extra);
+    if (at && at < x->blocks)
+    {
+        unsigned char *b = xf_alloc (x->bs);
+
+        if (xf_read (x, at, b) == 0 && xf_g32 (b) == 0xEA020000)
+            n += xq_values_in (b + 32, x->bs - 32);
+        free (b);
+    }
+    return n;
 }
 
 /* Count what every user (0), group (1) or project (2) owns. */
@@ -152,11 +189,11 @@ xq_count (struct xw *w, int kind, struct xq *q)
         }
         if (!xf_bit (xw_inode_map (w, (i - 1) / x->group_inodes), (i - 1) % x->group_inodes) || i == xf_g32 (x->sb + SB_PROJECT_QUOTA)
             || i == xf_g32 (x->sb + SB_ORPHAN_FILE) || xf_inode (x, i, inode) || xf_g16 (inode + 26) == 0
-            || xf_g32 (inode + 32) & 0x200000)  /* holds an attribute of another one */
+            || xf_g32 (inode + 32) & 0x200000)  /* holds an attribute of another one: counted there */
             continue;
         id = kind == 0 ? xf_g16 (inode + 2) | xf_g16 (inode + 120) << 16 : kind == 1 ? xf_g16 (inode + 24) | xf_g16 (inode + 122) << 16
              : x->inode_size > 128 && xf_g16 (inode + 128) >= 32 ? xf_g32 (inode + 156) : 0;
-        xq_add (q, id, (xf_g32 (inode + 28) | (uint64_t) xf_g16 (inode + 116) << 32) * (xf_g32 (inode + 32) & 0x40000 ? x->bs : 512));
+        xq_add (q, id, (xf_g32 (inode + 28) | (uint64_t) xf_g16 (inode + 116) << 32) * (xf_g32 (inode + 32) & 0x40000 ? x->bs : 512), 1 + xq_values (x, inode));
     }
     if (q->n)
         qsort (q->use, q->n, sizeof *q->use, xq_order);
@@ -194,10 +231,7 @@ xq_write (struct xw *w, int kind, uint32_t number)
         for (k = 0; k < had && q.use[k].id != id; k++)
             ;
         if (k == had)
-        {
-            xq_add (&q, id, 0);
-            q.use[had].inodes = 0;
-        }
+            xq_add (&q, id, 0, 0);       /* it has limits only */
     }
     if (xq_before && q.n)
         qsort (q.use, q.n, sizeof *q.use, xq_order);

@@ -678,7 +678,7 @@ struct ck_map
     uint64_t cluster;                   /* the last one, for bigalloc */
     uint64_t next_piece;                /* of a directory */
     int broken, levels, big;
-    uint64_t nodes;                     /* blocks of the map itself */
+    uint64_t nodes;                     /* blocks of the map itself */    uint64_t written;           /* like last, without the blocks that are only kept in reserve */
 };
 
 /* The image asks for more than can be there: end before memory is taken for it. */
@@ -934,11 +934,12 @@ static int
 ck_extents (struct ck_map *m, unsigned char *node, size_t size, int depth, uint64_t from, uint64_t limit)
 {
     int changed = 0;
-    uint64_t next = from;
+    uint64_t next = from, end = m->regular ? (xg_length (m->inode) + ck_fs.bs - 1) / ck_fs.bs : CK_NO_LIMIT;    /* of the file */
 
     for (uint32_t i = 0; i < xf_g16 (node + 2); i++)
     {
         unsigned char *e = node + 12 * (i + 1);
+        uint32_t behind = xf_g16 (node + 2) - 1 - i;
         uint32_t logical = xf_g32 (e), count = depth ? 1 : xf_g16 (e + 4), raw = count;
         uint64_t at = depth ? xf_g32 (e + 4) | (uint64_t) xf_g16 (e + 8) << 32 : xf_g32 (e + 8) | (uint64_t) xf_g16 (e + 6) << 32;
         const char *wrong = NULL;
@@ -957,8 +958,12 @@ ck_extents (struct ck_map *m, unsigned char *node, size_t size, int depth, uint6
             wrong = logical >= m->begin ? "a duplicate extent" : "an out of order extent";
         else if (depth == 0 && (uint64_t) logical + count > limit)
             wrong = "an extent beyond the end";
-        else if (depth == 0 && i + 1 < xf_g16 (node + 2) && xf_g32 (e + 12) >= next && xf_g32 (e + 12) < logical
-                 && i + 2 < xf_g16 (node + 2) && xf_g32 (e + 24) <= logical)
+        else if (depth == 0 && behind && xf_g32 (e + 12) > logical && xf_g32 (e + 12) < (uint64_t) logical + count
+                 && ((uint64_t) logical + count > end
+                     || (behind > 1 && xf_g32 (e + 24) > xf_g32 (e + 12) && xf_g32 (e + 24) < (uint64_t) logical + count)))
+            wrong = "an extent beyond the end"; /* too long: it covers several behind it, or leads out of the file */
+        else if (depth == 0 && behind && xf_g32 (e + 12) >= next && xf_g32 (e + 12) <= logical
+                 && ((behind > 1 && xf_g32 (e + 24) <= logical) || (logical >= end && raw <= 32768)))
             wrong = "an out of order extent";   /* those behind it fit without it */
         else if (depth && !ck_place (at))
             wrong = "an invalid extent node";
@@ -1006,6 +1011,8 @@ ck_extents (struct ck_map *m, unsigned char *node, size_t size, int depth, uint6
         {
             for (uint32_t k = 0; k < count; k++)
                 ck_note (m, at + k, (uint64_t) logical + k, 1);
+            if (raw <= 32768 && (uint64_t) logical + count > m->written)
+                m->written = (uint64_t) logical + count;
             m->begin = logical;
             next = m->end = (uint64_t) logical + count;
         }
@@ -1122,6 +1129,44 @@ ck_ea_inode_good (uint32_t value)
     return good;
 }
 
+/* Such inodes have no name, and their blocks count for the files that use them. That
+   is not followed here, so nothing is said about a filesystem that has them. */
+static void
+ck_values_apart (uint32_t number)
+{
+    printf ("%s: inode %u holds an attribute of another inode (ea_inode); this cannot be checked here.\n", ck_device, number);
+    ck_aborted ();
+}
+
+/* Look for them before anything else is found and told. */
+static void
+ck_find_values (void)
+{
+    struct xf *x = &ck_fs;
+    size_t chunk = 1024;
+    unsigned char *table;
+
+    if (!(x->incompat & FI_EA_INODE))
+        return;
+    table = xf_alloc (chunk * x->inode_size);
+    for (uint32_t g = 0; g < x->groups; g++)
+        for (uint32_t i = 0; i < x->group_inodes && !(xw_lazy (x) && xf_g16 (xf_gd (x, g) + GD_FLAGS) & GF_INODE_UNINIT); i += (uint32_t) chunk)
+        {
+            uint32_t part = x->group_inodes - i < chunk ? x->group_inodes - i : (uint32_t) chunk;
+
+            if (xf_pread (x->fd, table, (size_t) part * x->inode_size, x->base + xf_gd_block (x, g, GD_TABLE) * x->bs + (uint64_t) i * x->inode_size))
+                break;                  /* pass 1 will tell */
+            for (uint32_t k = 0; k < part; k++)
+            {
+                const unsigned char *inode = table + (size_t) k * x->inode_size;
+
+                if (xf_g32 (inode + 32) & 0x200000 && (xf_g16 (inode) & 0170000) == 0100000 && xf_g16 (inode + 26))
+                    ck_values_apart (g * x->group_inodes + i + k + 1);
+            }
+        }
+    free (table);
+}
+
 /* The attributes in AREA, SIZE bytes; those of BLOCK, or in inode NUMBER itself when that is 0.
    The first is at FIRST, the offsets count from AREA. 1: they are to go. */
 static int
@@ -1157,6 +1202,8 @@ ck_attributes (uint32_t number, uint64_t block, const unsigned char *area, size_
         hash = xf_g32 (entry + 12);
         if (inode)
         {
+            if (!(ck_fs.incompat & FI_EA_INODE) && ck_ea_inode_good (inode))
+                ck_values_apart (inode);
             if (!(ck_fs.incompat & FI_EA_INODE)
                 && ck_ask (CK_PREEN, &ck_fix, "Inode %u references EA inode but superblock is missing EA_INODE feature\n", number))
             {
@@ -1339,6 +1386,7 @@ ck_blocks (struct ck_map *m)
                 m->changed |= ck_old (m, map + (11 + level) * 4, level, logical);
                 logical += span;
             }
+            m->written = m->last;
         }
     }
     if (m->asked && m->clear)
@@ -1350,8 +1398,10 @@ ck_blocks (struct ck_map *m)
         if (ck_ask (0, &ck_clear, "Inode %u is a zero-length directory.  ", m->number))
             return 1;
     }
+    /* Blocks in reserve may lie behind the end (fallocate -n), and there fs-verity keeps its tree. */
     if ((m->dir && size != m->last * ck_fs.bs && !(flags & 0x10000000))
-        || (m->regular && (size > ck_most (flags & 0x80000) || (m->last && size < (m->last - 1) * ck_fs.bs && !m->wrong)))
+        || (m->regular && (size > ck_most (flags & 0x80000) || (m->written && size < (m->written - 1) * ck_fs.bs + (m->deep > 0) && (!m->wrong || m->changed)
+                                                                   && !(flags & 0x100000))))
         || (m->regular && m->number == xf_g32 (ck_fs.sb + SB_JOURNAL_INODE) && ck_fs.compat & FC_HAS_JOURNAL && (size % ck_fs.bs || size > m->last * ck_fs.bs || size < 1024 * (uint64_t) ck_fs.bs)))
         if (ck_ask (CK_PREEN, &ck_fix, "Inode %u, i_size is %llu, should be %llu.  ", m->number, (unsigned long long) size, (unsigned long long) (m->last * ck_fs.bs)))
         {
@@ -1428,8 +1478,16 @@ ck_link_good (const unsigned char *inode)
 
     if (size == 0 || flags & 0x1000 || size >= ck_fs.bs)
         return 0;
-    if (flags & (0x800 | 0x10000000))
-        return 1;                       /* encrypted, or beside the inode: not looked at */
+    if (flags & 0x800)
+        return 1;                       /* encrypted: not looked at */
+    if (flags & 0x10000000)
+    {   /* 60 bytes in the map, the rest in the attribute */
+        size_t n;
+        const unsigned char *rest = ck_inside ((unsigned char *) inode, 1, &n);
+        size_t head = strnlen ((const char *) inode + 40, 60);
+
+        return rest == NULL || size == (head < 60 ? head : 60 + strnlen ((const char *) rest, n));
+    }
     if (size < 60)
         return !(flags & 0x80000) && strnlen ((const char *) inode + 40, 60) == size;
     at = xg_mapped (&ck_fs, inode) ? xf_file_block (&ck_fs, inode, 0) : 0;
@@ -1807,6 +1865,12 @@ ck_one_inode (uint32_t number, unsigned char *inode)
 
         if (ck_inside (inode, 1, &n) == NULL)
             ck_inside_wrong (number, "Inode");
+        if (mode == 0040000 && xg_length (inode) != 60 + n
+            && ck_ask (CK_PREEN, &ck_fix, "Inode %u, i_size is %llu, should be %llu.  ", number, (unsigned long long) xg_length (inode), (unsigned long long) (60 + n)))
+        {
+            xw_set_size (inode, 60 + n);
+            m.changed = 1;
+        }
     }
     if (flags & 0x800 && xf_g32 (inode + 104) == 0 && (ck_fs.inode_size < 160 || xf_g16 (inode + 128) > ck_fs.inode_size - 132u
                                                        || xf_g32 (inode + 128 + xf_g16 (inode + 128)) != 0xEA020000)
@@ -2863,6 +2927,7 @@ ck_pass_1 (void)
     size_t chunk = 1024;
     unsigned char *table = xf_alloc (chunk * x->inode_size);
 
+    ck_find_values ();
     ck_pass ("Pass 1: Checking inodes, blocks, and sizes");
     for (uint32_t g = 0; g < x->groups; g++)
     {
