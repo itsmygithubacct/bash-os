@@ -643,6 +643,16 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "file-and-folder-of-one-name",
+      "kind": "contract",
+      "purpose": "Of a file and a folder with one name in two sources, the folder is copied, and --delete leaves it.",
+      "requires": [],
+      "script": "mkdir -p one two/b t/b; echo file > one/b; echo new > two/b/in; echo old > t/b/old\nfor s in 'one/ two/' 'two/ one/'; do rsync -r --delete $s t/; [[ -d t/b ]] && echo t/b/*; read -r l < t/b/in; echo $l; echo old > t/b/old; done\nmkdir -p one/b.x; echo old > t/b/old; rsync -r --delete one/ two/ t/; echo t/* t/b/*",
+      "expected_status": 0,
+      "stdout": "t/b/in\nnew\nt/b/in\nnew\nt/b t/b.x t/b/in\n",
+      "stderr": "empty"
     }
   ]
 }

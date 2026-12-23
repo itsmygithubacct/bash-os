@@ -247,7 +247,12 @@ rs_list_finish (rs_list *l, int prune)
     int at = -1;
     for (int i = 0; i < l->n; i++) {
         rs_file *f = l->f[i];
-        /* a file and a folder of one name are not next to each other */
+        if (prev && !strcmp (prev->name, f->name) && !S_ISDIR (prev->mode) && S_ISDIR (f->mode)) {
+            /* the folder wins over a file, for what is in it */
+            prev->flags |= FF_GONE;
+            prev = f;
+            continue;
+        }
         if (prev && !strcmp (prev->name, f->name)) {
             if (S_ISDIR (prev->mode) && S_ISDIR (f->mode)) {
                 /* the first one stays, as on the other side, and stands for both */
@@ -263,7 +268,7 @@ rs_list_finish (rs_list *l, int prune)
         prev = f;
         (void) at;
     }
-    /* the same name as a file and as a folder: the folder wins */
+    /* the same when other names are between the two */
     for (int i = 0; i < l->n; i++) {
         rs_file *f = l->f[i];
         if (f->flags & FF_GONE || S_ISDIR (f->mode) || !l->n)
