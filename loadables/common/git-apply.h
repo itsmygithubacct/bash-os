@@ -8,11 +8,18 @@
 #ifndef BASH_OS_GIT_APPLY_H
 #define BASH_OS_GIT_APPLY_H
 
-/* One hunk of a patch: the lines as written, each keeping the space, plus
-   or minus in front of it. */
+/* One line of a hunk, in the text of the patch and without its newline: SIGN
+   is the space, plus, minus or backslash in front of it. */
+struct git_apply_written {
+    const char *text;
+    size_t len;
+    char sign;
+};
+
+/* One hunk of a patch. */
 struct git_apply_hunk {
     long old_start, old_count, new_start, new_count;
-    char **lines;
+    struct git_apply_written *lines;
     size_t n_lines;
 };
 
@@ -20,9 +27,11 @@ struct git_apply_hunk {
 struct git_apply_file {
     char *old_path, *new_path;
     int is_new, is_delete, is_rename, is_copy, is_binary;
+    int quiet;                          /* a rename the header does not speak of */
     int maybe_new;                      /* new unless the file is there */
     unsigned was_mode;                  /* of the file the patch meets */
     unsigned mode;                      /* that it is to have */
+    int rewritten;                      /* how much of it is not what it was */
     int score;                          /* how alike the two names' files are */
     unsigned old_mode, new_mode;
     char *name;                         /* from the "diff --git" line */
@@ -46,10 +55,7 @@ struct git_apply_reader {
 static void
 git_apply_drop (struct git_apply_file *file)
 {
-    for (size_t j = 0; j < file->n_hunks; j++) {
-        for (size_t k = 0; k < file->hunks[j].n_lines; k++) free (file->hunks[j].lines[k]);
-        free (file->hunks[j].lines);
-    }
+    for (size_t j = 0; j < file->n_hunks; j++) free (file->hunks[j].lines);
     free (file->hunks);
     free (file->name);
     free (file->old_path);
@@ -112,7 +118,7 @@ git_apply_rest (const struct git_apply_reader *in, size_t skip)
 /* What a path in a patch is called once STRIP leading parts are taken off.
    NULL for /dev/null and for a path that has not that many. */
 static char *
-git_apply_strip (const char *path, int strip)
+git_apply_strip_all (const char *path, int strip)
 {
     char *held = strdup (path);
     if (!held) return NULL;
@@ -126,6 +132,17 @@ git_apply_strip (const char *path, int strip)
     }
     char *name = at && *at ? strdup (at) : NULL;
     free (held);
+    return name;
+}
+
+/* The same, where two slashes are one. */
+static char *
+git_apply_strip (const char *path, int strip)
+{
+    char *name = git_apply_strip_all (path, strip), *to = name;
+    for (const char *from = name; from && *from; from++)
+        if (*from != '/' || to == name || to[-1] != '/') *to++ = *from;
+    if (name) *to = '\0';
     return name;
 }
 
@@ -145,8 +162,8 @@ git_apply_name (const char *names, int strip)
     } else if (!(len & 1)) return NULL;
     if (!half || names[half] != ' ') return NULL;
     char *old = strndup (names, half);
-    char *one = old ? git_apply_strip (old, strip) : NULL;
-    char *two = git_apply_strip (names + half + 1, strip);
+    char *one = old ? git_apply_strip_all (old, strip) : NULL;
+    char *two = git_apply_strip_all (names + half + 1, strip);
     free (old);
     if (!one || !two || strcmp (one, two)) {
         free (one);
@@ -226,13 +243,14 @@ git_apply_read_hunks (struct git_apply_reader *in, struct git_apply_file *file)
                 return git_apply_wrong ("corrupt patch at line %ld", in->number);
             size_t len = in->len;
             if (in->line[len - 1] == '\n') len--;
-            if (memchr (in->line, '\0', len))
-                return git_apply_wrong ("a NUL byte in the patch at line %ld", in->number);
             if (hunk->n_lines == cap) {
                 cap = cap ? cap * 2 : 16;
                 hunk->lines = xrealloc (hunk->lines, cap * sizeof *hunk->lines);
             }
-            hunk->lines[hunk->n_lines++] = len ? strndup (in->line, len) : strdup (" ");
+            struct git_apply_written *line = &hunk->lines[hunk->n_lines++];
+            line->sign = len ? *in->line : ' ';
+            line->text = in->line + (len != 0);
+            line->len = len ? len - 1 : 0;
             git_apply_next (in);
         }
         if (!changes) return git_apply_wrong ("corrupt patch at line %ld", in->number);
@@ -353,7 +371,7 @@ git_apply_git_header (struct git_apply_reader *in)
             file->new_path = git_apply_strip (rest, part);
             free (rest);
         } else if (IS ("similarity index ")) file->score = atoi (in->line + skip);
-        else if (IS ("dissimilarity index ")) ;
+        else if (IS ("dissimilarity index ")) file->rewritten = atoi (in->line + skip);
         else if (IS ("index ")) {
             rest = git_apply_rest (in, skip);
             char *new = strstr (rest, ".."), *mode = strchr (rest, ' ');
@@ -393,8 +411,10 @@ git_apply_git_header (struct git_apply_reader *in)
         return git_apply_wrong ("git diff header lacks filename information (line %ld)",
                                 in->number);
     if (!file->is_copy && file->old_path && file->new_path &&
-        strcmp (file->old_path, file->new_path))
+        strcmp (file->old_path, file->new_path)) {
+        file->quiet = !file->is_rename;
         file->is_rename = 1;
+    }
     return 0;
 }
 

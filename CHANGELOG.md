@@ -18,6 +18,10 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git rebase -i` keeps a list with a mistake for `git rebase --edit-todo`, `--abort` also undoes a rebase that was killed in the editor, a branch that a
   command of the rebase goes to moves along with it, `-r` leaves out what the upstream has already, and a line of the list may have 4000 bytes.
 - Edits in files marked `--assume-unchanged` are kept by `git checkout BRANCH` and `git reset --hard`, and are not staged by `git apply --index` and `git am`.
+- `git am` reads exports of Mercurial, patches and series of StGit and mail folders, has `-k`, `--keep-non-patch`, `-c`, `-m`, `--keep-cr`, `-p`,
+  `--patch-format`, `--quoted-cr`, `--committer-date-is-author-date`, `--ignore-date`, `--resolvemsg` and `--retry`, and takes names, dates and texts as Git does.
+- `git apply` takes patches with NUL bytes, refuses names like `git~1` that are `.git` on Windows, and writes `--stat` and `--summary` as Git does.
+- `git` reads the dates of commits by the rules of Git: numbers that are no zone are passed over, and nothing after 2099 is taken.
 - `git cherry-pick --abort` and `git revert --abort` set `ORIG_HEAD`.
 - `git checkout COMMIT` explains a detached `HEAD` only once the move has worked.
 
