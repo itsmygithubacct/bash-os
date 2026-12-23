@@ -2410,7 +2410,8 @@ git_index_store (git_context *ctx, bgit_index_entry *entries, size_t n)
     int held = git_index_held.lock_path != NULL;
     git_index_take (ctx);
     if (!held && git_index_moved (ctx)) return -1;
-    int rc = bgit_index_write (path, entries, n);
+    /* The index only names objects that are there. */
+    int rc = bgit_loose_settle () < 0 ? -1 : bgit_index_write (path, entries, n);
     if (!rc) git_index_note (path);
     git_convert_forget_index ();
     if (!held && !git_index_locks) git_index_drop ();
@@ -5352,6 +5353,7 @@ git_cmd_add (git_context *ctx, WORD_LIST *args)
     int named = status ? status
         : git_add_named (ctx, &state, &found, &how, said, !how.new_files, missing);
     if (named > 1) status = named;
+    if (!how.dry_run) bgit_loose_hold ();
     if (status < 2) status = git_stage_held (ctx, &state, &how);
     if (status < 2) {
         int more = git_stage_new (ctx, &state, &found, &how);
@@ -5375,6 +5377,10 @@ git_cmd_add (git_context *ctx, WORD_LIST *args)
         }
     }
     if (named == 255) status = 255;
+    if (bgit_loose_settle () < 0) {
+        status = GIT_EXIT_FATAL;
+        store = 0;
+    }
     if (store && git_index_store (ctx, state.index, state.n_index) < 0)
         status = GIT_EXIT_FATAL;
     for (size_t i = 0; i < found.n; i++) free (found.paths[i]);
@@ -20788,7 +20794,38 @@ struct git_pack_entry {
     unsigned char sha[20];
     uint32_t crc;
     int resolved;
+    size_t base;                /* the entry it is a delta of, plus one */
+    unsigned char *held;        /* its bytes inflated, as long as there is room */
 };
+
+/* How much of a pack is held inflated between the two looks at it. */
+#define GIT_PACK_HELD_MOST ((size_t) 128 << 20)
+
+static void
+git_pack_free (struct git_pack_entry *entries, size_t n)
+{
+    for (size_t i = 0; entries && i < n; i++) free (entries[i].held);
+    free (entries);
+}
+
+/* The bytes of ENTRY as the pack has them, a delta or a whole object: those
+   held or, into *ROOM for the caller to free, inflated anew. */
+static const unsigned char *
+git_pack_bytes (const unsigned char *pack, size_t plen,
+                const struct git_pack_entry *entry, unsigned char **room)
+{
+    size_t len = 0, used = 0;
+    *room = NULL;
+    if (entry->held) return entry->held;
+    if (bgit_pack_inflate (pack + entry->data_offset,
+                           (size_t) (plen - 20 - entry->data_offset),
+                           (size_t) entry->size, room, &len, &used) < 0)
+        return NULL;
+    if (len == entry->size) return *room;
+    free (*room);
+    *room = NULL;
+    return NULL;
+}
 
 /* The entry a pack offset names. The scan records them in the order the
    pack holds them, so their offsets are already in order. */
@@ -20811,6 +20848,7 @@ static struct git_pack_entry *
 git_pack_base (struct git_pack_entry *entries, size_t n,
                const struct git_pack_entry *entry)
 {
+    if (entry->base) return &entries[entry->base - 1];
     if (entry->type == BGIT_PACK_OFS_DELTA)
         return git_pack_at (entries, n, entry->base_offset);
     if (entry->type == BGIT_PACK_REF_DELTA)
@@ -20887,6 +20925,7 @@ git_pack_scan (const unsigned char *pack, size_t plen,
     if (!entries) return -1;
 
     uint64_t at = 12;
+    size_t held = 0;
     for (size_t i = 0; i < n; i++) {
         if (at >= plen) goto cut;
         struct git_pack_entry *entry = &entries[i];
@@ -20933,11 +20972,12 @@ git_pack_scan (const unsigned char *pack, size_t plen,
             next += 20;
         }
         entry->data_offset = next;
-        size_t used = 0;
+        unsigned char *data = NULL;
+        size_t len = (size_t) size, used = 0;
         int status;
         const char *says;
         int whole = bgit_pack_inflate_new (pack + next, (size_t) (plen - next), size,
-                                           NULL, &used, &status, &says);
+                                           &data, &used, &status, &says);
         if (!whole) goto cut;
         if (whole < 0) {
             fflush (stdout);
@@ -20956,6 +20996,21 @@ git_pack_scan (const unsigned char *pack, size_t plen,
         entry->end = next + used;
         entry->crc = bgit_pack_crc32 (pack + at, (size_t) (entry->end - at));
         at = entry->end;
+        /* An object that is held whole has its id here already. */
+        if (type != BGIT_PACK_OFS_DELTA && type != BGIT_PACK_REF_DELTA) {
+            char hex[41];
+            if (bgit_write_object (NULL, bgit_pack_type_name (type), data, len, 0,
+                                   hex) < 0) {
+                free (data);
+                goto done;
+            }
+            bgit_hex_to_sha (hex, entry->sha);
+            entry->real_type = type;
+        }
+        if (len <= GIT_PACK_HELD_MOST - held) {
+            held += len;
+            entry->held = data;
+        } else free (data);
     }
     unsigned char sum[20];
     if (plen - at < 20) goto cut;
@@ -20976,7 +21031,7 @@ git_pack_scan (const unsigned char *pack, size_t plen,
 cut:
     git_fatal ("early EOF");
 done:
-    free (entries);
+    git_pack_free (entries, room);
     return rc;
 }
 
@@ -20995,13 +21050,15 @@ git_pack_content (const unsigned char *pack, size_t plen,
     struct git_pack_entry *entry = git_pack_at (entries, n, offset);
     if (!entry) return -1;
 
-    unsigned char *data = NULL;
-    size_t len = 0, used = 0;
-    if (bgit_pack_inflate (pack + entry->data_offset,
-                           (size_t) (plen - 20 - entry->data_offset),
-                           (size_t) entry->size, &data, &len, &used) < 0)
-        return -1;
+    unsigned char *data;
+    size_t len = (size_t) entry->size;
+    const unsigned char *bytes = git_pack_bytes (pack, plen, entry, &data);
+    if (!bytes) return -1;
     if (entry->type != BGIT_PACK_OFS_DELTA && entry->type != BGIT_PACK_REF_DELTA) {
+        if (!data) {
+            if (!(data = malloc (len + 1))) return -1;
+            memcpy (data, bytes, len);
+        }
         *type_out = entry->type;
         *out = data;
         *len_out = len;
@@ -21037,7 +21094,7 @@ git_pack_content (const unsigned char *pack, size_t plen,
     }
     unsigned char *applied = NULL;
     size_t applied_len = 0;
-    int rc = bgit_pack_apply_delta (base, base_len, data, len, &applied,
+    int rc = bgit_pack_apply_delta (base, base_len, bytes, len, &applied,
                                     &applied_len);
     free (base);
     free (data);
@@ -21083,13 +21140,17 @@ git_pack_settle (const unsigned char *pack, size_t plen,
                  struct git_pack_entry *entries, size_t n, size_t at,
                  int type, const unsigned char *content, size_t len,
                  size_t *first, size_t *sibling,
-                 struct git_pack_waiting *table, size_t mask, int depth)
+                 struct git_pack_waiting *table, size_t mask,
+                 const char *objects_dir, int depth)
 {
-    char hex[41];
-    if (bgit_write_object (NULL, bgit_pack_type_name (type), content, len, 0,
-                           hex) < 0)
-        return -1;
-    bgit_hex_to_sha (hex, entries[at].sha);
+    if (objects_dir || entries[at].type == BGIT_PACK_OFS_DELTA ||
+        entries[at].type == BGIT_PACK_REF_DELTA) {
+        char hex[41];
+        if (bgit_write_object (objects_dir, bgit_pack_type_name (type), content,
+                               len, objects_dir != NULL, hex) < 0)
+            return -1;
+        bgit_hex_to_sha (hex, entries[at].sha);
+    }
     entries[at].real_type = type;
     entries[at].resolved = 1;
     if (depth >= BGIT_PACK_MAX_DELTA_DEPTH ||
@@ -21106,23 +21167,21 @@ git_pack_settle (const unsigned char *pack, size_t plen,
         for (size_t child = lists[which]; child; child = sibling[child - 1]) {
             struct git_pack_entry *entry = &entries[child - 1];
             if (entry->resolved) continue;
-            unsigned char *delta = NULL;
-            size_t delta_len = 0, used = 0;
-            if (bgit_pack_inflate (pack + entry->data_offset,
-                                   (size_t) (plen - 20 - entry->data_offset),
-                                   (size_t) entry->size, &delta, &delta_len,
-                                   &used) < 0)
-                return -1;
+            unsigned char *room;
+            const unsigned char *delta = git_pack_bytes (pack, plen, entry, &room);
+            if (!delta) return -1;
             unsigned char *applied = NULL;
             size_t applied_len = 0;
-            int rc = bgit_pack_apply_delta (content, len, delta, delta_len,
-                                            &applied, &applied_len);
-            free (delta);
+            int rc = bgit_pack_apply_delta (content, len, delta,
+                                            (size_t) entry->size, &applied,
+                                            &applied_len);
+            free (room);
             if (rc < 0) return -1;
             git_pack_in_hand += len;
+            entry->base = at + 1;
             rc = git_pack_settle (pack, plen, entries, n, child - 1, type,
                                   applied, applied_len, first, sibling, table,
-                                  mask, depth + 1);
+                                  mask, objects_dir, depth + 1);
             git_pack_in_hand -= len;
             free (applied);
             if (rc < 0) return -1;
@@ -21135,8 +21194,9 @@ git_pack_settle (const unsigned char *pack, size_t plen,
 static int
 git_pack_resolve (const unsigned char *pack, size_t plen,
                   struct git_pack_entry *entries, size_t n, bgit_odb *odb,
-                  int *thin)
+                  const char *objects_dir, int *thin)
 {
+    for (size_t i = 0; i < n; i++) entries[i].resolved = 0;
     size_t *first = calloc (n ? n : 1, sizeof *first);
     size_t *sibling = calloc (n ? n : 1, sizeof *sibling);
     size_t mask = 0, n_waiting = 0;
@@ -21182,18 +21242,23 @@ git_pack_resolve (const unsigned char *pack, size_t plen,
         if (entry->resolved || entry->type == BGIT_PACK_OFS_DELTA ||
             entry->type == BGIT_PACK_REF_DELTA)
             continue;
-        unsigned char *content = NULL;
-        size_t len = 0, used = 0;
-        if (bgit_pack_inflate (pack + entry->data_offset,
-                               (size_t) (plen - 20 - entry->data_offset),
-                               (size_t) entry->size, &content, &len, &used) < 0) {
+        struct git_pack_waiting *waiting =
+            mask ? git_pack_waiting_at (table, mask, entry->sha) : NULL;
+        if (!objects_dir && !first[i] && !(waiting && waiting->head)) {
+            entry->resolved = 1;        /* nothing leans on it */
+            continue;
+        }
+        unsigned char *room;
+        const unsigned char *content = git_pack_bytes (pack, plen, entry, &room);
+        if (!content) {
             failed = 1;
             break;
         }
         if (git_pack_settle (pack, plen, entries, n, i, entry->type, content,
-                             len, first, sibling, table, mask, 0) < 0)
+                             (size_t) entry->size, first, sibling, table, mask,
+                             objects_dir, 0) < 0)
             failed = 1;
-        free (content);
+        free (room);
     }
 
     /* What is left leans on something this pack does not carry, which only
@@ -21210,7 +21275,7 @@ git_pack_resolve (const unsigned char *pack, size_t plen,
                                   &type, &content, &len, 0, odb, thin) < 0)
                 continue;
             if (git_pack_settle (pack, plen, entries, n, i, type, content, len,
-                                 first, sibling, table, mask, 0) < 0)
+                                 first, sibling, table, mask, objects_dir, 0) < 0)
                 failed = 1;
             free (content);
             more = 1;
@@ -21288,8 +21353,6 @@ git_pack_put (const char *base, const unsigned char *pack, size_t len,
     snprintf (tmp, sizeof tmp, "%.*stmp_pack_XXXXXX", slash ? (int) (slash + 1 - base) : 0, base);
     int fd = mkstemp (tmp);
     size_t done = 0;
-    mode_t mask = umask (0);
-    umask (mask);
     if (fd < 0) {
         git_fatal ("cannot write %s: %s", path, strerror (errno));
         return -1;
@@ -21303,7 +21366,7 @@ git_pack_put (const char *base, const unsigned char *pack, size_t len,
         }
         done += (size_t) some;
     }
-    int bad = done < len || fchmod (fd, 0444 & ~mask) < 0 || fsync (fd) < 0;
+    int bad = done < len || fchmod (fd, bgit_file_mode (0444)) < 0 || fsync (fd) < 0;
     int why = errno;
     if (close (fd) < 0 && !bad) {
         bad = 1;
@@ -22298,8 +22361,8 @@ git_cmd_index_pack (git_context *ctx, WORD_LIST *args)
     }
     /* A pack on disk must carry everything it needs; git's index-pack
        completes one only when it is told to. */
-    if (git_pack_resolve (pack, plen, entries, n, NULL, NULL) < 0) {
-        free (entries);
+    if (git_pack_resolve (pack, plen, entries, n, NULL, NULL, NULL) < 0) {
+        git_pack_free (entries, n);
         free (pack);
         return GIT_EXIT_FATAL;
     }
@@ -22307,7 +22370,7 @@ git_cmd_index_pack (git_context *ctx, WORD_LIST *args)
     struct bgit_pack_idx_entry *idx_entries = calloc (n ? n : 1,
                                                       sizeof *idx_entries);
     if (!idx_entries) {
-        free (entries);
+        git_pack_free (entries, n);
         free (pack);
         return GIT_EXIT_FATAL;
     }
@@ -22333,7 +22396,7 @@ git_cmd_index_pack (git_context *ctx, WORD_LIST *args)
         printf ("%s\n", hex);
     }
     free (idx_entries);
-    free (entries);
+    git_pack_free (entries, n);
     free (pack);
     return status;
 }
@@ -22365,34 +22428,23 @@ git_cmd_unpack_objects (git_context *ctx, WORD_LIST *args)
     struct git_pack_entry *entries = NULL;
     size_t n = 0, all = plen;
     int sound = git_pack_scan (pack, plen, GIT_UNPACK_OBJECTS, &entries, &n, &plen);
-    if (sound < 0 || git_pack_resolve (pack, plen, entries, n, &ctx->odb, NULL) < 0) {
-        free (entries);
+    if (sound < 0 || git_pack_resolve (pack, plen, entries, n, &ctx->odb, NULL, NULL) < 0) {
+        git_pack_free (entries, n);
         free (pack);
         return sound == -2 ? 1 : GIT_EXIT_FATAL;
     }
-    int status = 0;
-    for (size_t i = 0; i < n && !status; i++) {
-        int type = 0;
-        unsigned char *content = NULL;
-        size_t len = 0;
-        if (git_pack_content (pack, plen, entries, n, entries[i].offset, &type,
-                              &content, &len, 0, &ctx->odb, NULL) < 0) {
-            status = GIT_EXIT_FATAL;
-            break;
-        }
-        char hex[41];
-        if (bgit_write_object (ctx->odb.object_dirs[0],
-                               bgit_pack_type_name (type), content, len, 1,
-                               hex) < 0)
-            status = GIT_EXIT_FATAL;
-        free (content);
-    }
+    /* All of it is sound; now it is written. */
+    bgit_loose_hold ();
+    int status = git_pack_resolve (pack, plen, entries, n, &ctx->odb,
+                                   ctx->odb.object_dirs[0], NULL) < 0
+                 ? GIT_EXIT_FATAL : 0;
+    if (bgit_loose_settle () < 0) status = GIT_EXIT_FATAL;
     /* Progress is for a person watching: git keeps it off a pipe. */
     if (!status && !quiet && isatty (STDERR_FILENO))
         fprintf (stderr, "Unpacking objects: 100%% (%zu/%zu), done.\n", n, n);
     /* What came behind the pack is for whoever reads on. */
     if (!status && all > plen) fwrite (pack + plen, 1, all - plen, stdout);
-    free (entries);
+    git_pack_free (entries, n);
     free (pack);
     return status;
 }
@@ -22450,7 +22502,7 @@ git_cmd_verify_pack (git_context *ctx, WORD_LIST *args)
         size_t n = 0;
         size_t *chains = NULL;
         if (git_pack_scan (pack, plen, GIT_INDEX_PACK, &entries, &n, NULL) < 0 ||
-            git_pack_resolve (pack, plen, entries, n, NULL, NULL) < 0)
+            git_pack_resolve (pack, plen, entries, n, NULL, NULL, NULL) < 0)
             status = 1;
         if (!status && !(chains = calloc (n + 1, sizeof *chains)))
             status = GIT_EXIT_FATAL;
@@ -22489,7 +22541,7 @@ git_cmd_verify_pack (git_context *ctx, WORD_LIST *args)
                             chains[d] == 1 ? "" : "s");
         }
         free (chains);
-        free (entries);
+        git_pack_free (entries, n);
     }
     if (!status && verbose) printf ("%s: ok\n", pack_path);
     free (pack);
@@ -24151,6 +24203,90 @@ git_far_end_open (git_conn *conn, git_context *ctx, const char *url,
     return 0;
 }
 
+/* Make the thin pack PACK whole: a copy in *WHOLE, for the caller to free, with
+   each object its deltas lean on and it does not carry at the end. PACK, LEN
+   and the entries go along. */
+static int
+git_pack_complete (unsigned char **pack, size_t *len, unsigned char **whole,
+                   struct git_pack_entry **entries, size_t n, size_t *n_all,
+                   bgit_odb *odb)
+{
+    bgit_idset set;
+    memset (&set, 0, sizeof set);
+    size_t cap = *len, at = *len - 20, room = n;
+    unsigned char *all = malloc (cap);
+    int rc = -1, is_new;
+    *n_all = n;
+    *whole = all;
+    if (!all) return -1;
+    memcpy (all, *pack, at);
+    for (size_t i = 0; i < n; i++)
+        if (bgit_idset_add (&set, (*entries)[i].sha, &is_new) < 0) goto done;
+    for (size_t i = 0; i < n; i++) {
+        struct git_pack_entry *entry = &(*entries)[i];
+        if (entry->type != BGIT_PACK_REF_DELTA) continue;
+        if (bgit_idset_add (&set, entry->base_sha, &is_new) < 0) goto done;
+        if (!is_new) continue;
+        char hex[41];
+        enum bgit_type type;
+        unsigned char *content = NULL, *deflated = NULL, header[16];
+        size_t size = 0, packed = 0, h = 0;
+        bgit_sha_to_hex (entry->base_sha, hex);
+        if (bgit_odb_read (odb, hex, &type, &content, &size) < 0) goto done;
+        int kind = type == BGIT_COMMIT ? BGIT_PACK_COMMIT
+                 : type == BGIT_TREE ? BGIT_PACK_TREE
+                 : type == BGIT_BLOB ? BGIT_PACK_BLOB : BGIT_PACK_TAG;
+        int bad = bgit_deflate (content, size, &deflated, &packed) < 0;
+        free (content);
+        if (bad) goto done;
+        header[h] = (unsigned char) (kind << 4 | (size & 15));
+        for (size_t rest = size >> 4; rest; rest >>= 7) {
+            header[h++] |= 0x80;
+            header[h] = (unsigned char) (rest & 0x7f);
+        }
+        h++;
+        if (cap - at < h + packed + 20) {
+            size_t more = cap + cap / 4 + h + packed + 20;
+            unsigned char *grown = realloc (all, more);
+            if (!grown) {
+                free (deflated);
+                goto done;
+            }
+            *whole = all = grown;
+            cap = more;
+        }
+        if (*n_all == room) {
+            struct git_pack_entry *grown =
+                realloc (*entries, (room + room / 2) * sizeof *grown);
+            if (!grown) {
+                free (deflated);
+                goto done;
+            }
+            *entries = grown;
+            room += room / 2;
+        }
+        struct git_pack_entry *put = &(*entries)[*n_all];
+        memset (put, 0, sizeof *put);
+        memcpy (put->sha, (*entries)[i].base_sha, 20);
+        put->offset = at;
+        memcpy (all + at, header, h);
+        memcpy (all + at + h, deflated, packed);
+        free (deflated);
+        put->crc = bgit_pack_crc32 (all + at, h + packed);
+        at += h + packed;
+        ++*n_all;
+    }
+    if (*n_all > UINT32_MAX) goto done;
+    for (int i = 0; i < 4; i++) all[8 + i] = (unsigned char) (*n_all >> (24 - 8 * i));
+    if (bgit_sha1 (all, at, all + at) < 0) goto done;
+    *pack = all;
+    *len = at + 20;
+    rc = 0;
+done:
+    bgit_idset_release (&set);
+    return rc;
+}
+
 /* Keep what a fetch brought back. git explodes a small pack into loose
    objects and keeps a large one as a pack beside a generated index; the
    line between the two is fetch.unpackLimit, a hundred objects. */
@@ -24162,41 +24298,38 @@ git_store_pack_into (bgit_repo *repo, bgit_odb *odb, unsigned char *pack,
     size_t n = 0;
     int thin = 0;
     if (git_pack_scan (pack, len, reader, &entries, &n, NULL) < 0 ||
-        git_pack_resolve (pack, len, entries, n, odb, &thin) < 0) {
-        free (entries);
+        git_pack_resolve (pack, len, entries, n, odb, NULL, &thin) < 0) {
+        git_pack_free (entries, n);
         return -1;
     }
-    /* A thin pack is not a pack this repository could keep: what its
-       deltas lean on is outside it. Written out object by object, every
-       one of them is whole. */
+    /* A few objects are kept one by one. */
     int status = 0;
-    if (n < 100 || thin) {
-        for (size_t i = 0; !status && i < n; i++) {
-            int type = 0;
-            unsigned char *content = NULL;
-            size_t content_len = 0;
-            if (git_pack_content (pack, len, entries, n, entries[i].offset,
-                                  &type, &content, &content_len, 0, odb,
-                                  NULL) < 0) {
-                status = -1;
-                break;
-            }
-            char hex[41];
-            if (bgit_write_object (odb->object_dirs[0],
-                                   bgit_pack_type_name (type), content,
-                                   content_len, 1, hex) < 0)
-                status = -1;
-            free (content);
-        }
-        free (entries);
+    if (n < 100) {
+        bgit_loose_hold ();
+        status = git_pack_resolve (pack, len, entries, n, odb,
+                                   odb->object_dirs[0], NULL);
+        if (bgit_loose_settle () < 0) status = -1;
+        git_pack_free (entries, n);
         return status;
     }
+
+    /* A thin pack leans on objects that are here but not in it. No pack may
+       be kept like that, so they are put at its end. */
+    unsigned char *whole = NULL;
+    size_t n_all = n;
+    if (thin && git_pack_complete (&pack, &len, &whole, &entries, n, &n_all, odb) < 0) {
+        free (whole);
+        git_pack_free (entries, n_all);
+        return -1;
+    }
+    n = n_all;
 
     /* Big enough to keep whole: write it where git keeps packs, with the
        index that makes it readable, and let the store see it. */
     struct bgit_pack_idx_entry *idx_entries = calloc (n, sizeof *idx_entries);
     if (!idx_entries) {
-        free (entries);
+        free (whole);
+        git_pack_free (entries, n);
         return -1;
     }
     for (size_t i = 0; i < n; i++) {
@@ -24212,8 +24345,9 @@ git_store_pack_into (bgit_repo *repo, bgit_odb *odb, unsigned char *pack,
     if (snprintf (base, sizeof base, "%s/pack-%s", dir, hex) >= (int) sizeof base)
         status = git_fatal ("path too long"), -1;
     else status = git_pack_put (base, pack, len, idx_entries, n, pack + len - 20);
+    free (whole);
     free (idx_entries);
-    free (entries);
+    git_pack_free (entries, n);
     /* The store listed the packs when it opened; this is a new one. */
     if (!status) {
         bgit_odb_release (odb);

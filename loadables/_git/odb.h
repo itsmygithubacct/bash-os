@@ -17,6 +17,7 @@
 #define BASH_OS_GIT_ODB_H
 
 #include <stddef.h>
+#include <sys/types.h>
 #include <stdint.h>
 
 #include "repo.h"
@@ -98,6 +99,17 @@ int bgit_read_loose_at (const char *objects_dir, const char *sha,
 
 /* Write deflated bytes as a loose object under OBJECTS_DIR, atomically and
    mode 0444 as git does. An object already present is left alone. */
+/* Many objects at once: after bgit_loose_hold those written are kept under
+   temporary names, and bgit_loose_settle sees all of them onto the disk before
+   any gets its own name. That is as safe as one after the other, without the
+   wait for each. Until then none of them can be read. Settling returns -1 when
+   an object could not be kept; without a hold it does nothing. */
+void bgit_loose_hold (void);
+int bgit_loose_settle (void);
+
+/* MODE without what the umask takes away, for a file made by mkstemp. */
+mode_t bgit_file_mode (mode_t mode);
+
 int bgit_write_loose_at (const char *objects_dir, const char *sha,
                          const unsigned char *deflated, size_t dlen);
 

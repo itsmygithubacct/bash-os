@@ -72,6 +72,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git` writes a pack and its index whole to the disk before it names them, and a command that fails leaves alone what another has
   just stored under the same name. `git gc` keeps an old pack that was received anew while it ran, and clears old temporary files
   of packs and objects.
+- `git` takes in packs faster: each object is read once, a large pack is kept as a pack also when it leans on objects that are here
+  already, and many small objects go to the disk together (`git add` of 1500 files 0.3 s, before 1.3 s). Objects, packs and the index
+  follow the umask.
 - `git gc`, `git prune` and `git repack -a -d` keep what linked worktrees need: their HEAD, index, reflogs, own refs and a rebase or
   bisect under way, also of worktrees that are locked or gone from their place. ORIG_HEAD, FETCH_HEAD and MERGE_HEAD count as well.
   When a ref, an index or an object in use cannot be read, they stop and delete nothing.

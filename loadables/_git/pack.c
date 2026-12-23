@@ -171,7 +171,7 @@ bgit_pack_write_loose (const char *repo, const char *sha,
     snprintf (tmp, sizeof tmp, "%s.tmpXXXXXX", path);
     int fd = mkstemp (tmp);
     if (fd < 0) { builtin_error ("mkstemp %s: %s", tmp, strerror (errno)); return -1; }
-    fchmod (fd, 0444);
+    fchmod (fd, bgit_file_mode (0444));
     size_t off = 0;
     while (off < dlen) {
         ssize_t w = write (fd, deflated + off, dlen - off);
@@ -1632,8 +1632,6 @@ bgit_pack_write_idx_temp (const char *idx_path, struct bgit_pack_idx_entry *ents
         free (idx); free (ofs64);
         return -1;
     }
-    mode_t mask = umask (0);
-    umask (mask);
     size_t off = 0;
     while (off < idx_len) {
         ssize_t w = write (fd, idx + off, idx_len - off);
@@ -1644,7 +1642,7 @@ bgit_pack_write_idx_temp (const char *idx_path, struct bgit_pack_idx_entry *ents
         }
         off += (size_t) w;
     }
-    int bad = off < idx_len || fchmod (fd, 0444 & ~mask) < 0 || fdatasync (fd) < 0;
+    int bad = off < idx_len || fchmod (fd, bgit_file_mode (0444)) < 0 || fdatasync (fd) < 0;
     int why = errno;
     if (close (fd) < 0 && !bad) {
         bad = 1;

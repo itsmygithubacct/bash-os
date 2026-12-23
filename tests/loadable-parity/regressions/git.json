@@ -1092,6 +1092,16 @@
       "stdout": "= 0, index as it was\n= 0, index as it was\n.git/index.lock\n= written\n= 0, index as it was\n f2 | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n= written\n M f2\n= 0, index as it was\nno lock left\n",
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "thin-packs",
+      "kind": "contract",
+      "purpose": "A large thin pack becomes one whole pack, a few objects are kept one by one; files of the store and the index follow the umask and nothing is left over.",
+      "requires": [],
+      "script": "export HOME=$PWD LC_ALL=C GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\numask 027\n# Files that change a little make packs whose deltas lean on what the other side has.\ngit init -q -b main src; cd src; for ((i = 0; i < 130; i++)); do for ((k = 0; k < 60; k++)); do echo \"file $i line $k $((i * k * 7919 % 1009))\"; done > f$i; done; git add .; git commit -qm 1; git tag old\nfor ((i = 0; i < 130; i++)); do echo \"one more\" >> f$i; done; git add .; git commit -qm 2; git tag mid; echo x > f1; git add f1; git commit -qm 3; cd ..\nstate () {\n  echo \"$(find $1/objects/pack -name '*.pack' | wc -l) packs, $(find $1/objects/?? -type f 2> /dev/null | wc -l) loose, $(find $1/objects -name 'tmp*' | wc -l) left over\"\n  find $1/objects -type f ! -name '*.rev' -exec stat -c %a {} + | sort -u; git -C $1 fsck && echo \"whole: $(git -C $1 rev-list --objects new | wc -l)\"\n}\ntake () { git init -q --bare -b none $1; git -C $1 fetch -q ../src refs/tags/old:refs/heads/old; }\necho \"== fetch\"; take f; git -C f fetch -q ../src main:new; state f\necho \"== push\"; take p; git -C src push -q ../p main:new; state p\necho \"== a few objects\"; take s; git -C s fetch -q ../src refs/tags/mid:refs/heads/mid; git -C s fetch -q ../src main:new; state s\necho \"== bundle\"; take b; git -C src bundle create -q ../b.bundle old..main; git -C b bundle unbundle ../b.bundle; git -C b update-ref refs/heads/new $(git -C src rev-parse main); state b\necho \"== index and files\"; cd src; stat -c %a .git/index f1; for ((i = 0; i < 150; i++)); do echo \"new $i\" > n$i; done; git add .; git count-objects | cut -d, -f1; find .git/objects -name 'tmp*' | wc -l; find .git/objects -type f -exec stat -c %a {} + | sort -u; git fsck --no-dangling",
+      "expected_status": 0,
+      "stdout": "== fetch\n2 packs, 0 loose, 0 left over\n440\nnotice: HEAD points to an unborn branch (none)\nwhole: 267\n== push\n2 packs, 0 loose, 0 left over\n440\nnotice: HEAD points to an unborn branch (none)\nwhole: 267\n== a few objects\n2 packs, 3 loose, 0 left over\n440\nnotice: HEAD points to an unborn branch (none)\nwhole: 267\n== bundle\ncaa51137587dd17ae2f236843b4f7732a2a10b21 refs/heads/main\n2 packs, 0 loose, 0 left over\n440\nnotice: HEAD points to an unborn branch (none)\nwhole: 267\n== index and files\n640\n640\n417 objects\n0\n440\n",
+      "stderr": "empty"
     }
   ]
 }

@@ -385,6 +385,84 @@ bgit_read_loose_at (const char *objects_dir, const char *sha,
     return 0;
 }
 
+mode_t
+bgit_file_mode (mode_t mode)
+{
+    mode_t mask = umask (0);
+    umask (mask);
+    return mode & ~mask;
+}
+
+/* The objects written but not named yet. */
+static struct bgit_loose_held {
+    char *tmp, *path;
+} *bgit_loose_held;
+static size_t bgit_loose_n, bgit_loose_cap;
+static int bgit_loose_holding;
+
+void
+bgit_loose_hold (void)
+{
+    bgit_loose_holding = 1;
+}
+
+int
+bgit_loose_settle (void)
+{
+    int rc = 0;
+    bgit_loose_holding = 0;
+    for (size_t i = 0; i < bgit_loose_n && !rc; i++) {
+        const char *tmp = bgit_loose_held[i].tmp;
+        int fd = open (tmp, O_RDONLY | O_CLOEXEC);
+        if (fd < 0 || (fdatasync (fd) < 0 && errno != EINVAL)) {
+            builtin_error ("fdatasync %s: %s", tmp, strerror (errno));
+            rc = -1;
+        }
+        if (fd >= 0) close (fd);
+    }
+    for (size_t i = 0; i < bgit_loose_n; i++) {
+        struct bgit_loose_held *held = &bgit_loose_held[i];
+        if (!rc && rename (held->tmp, held->path) < 0) {
+            builtin_error ("rename %s -> %s: %s", held->tmp, held->path,
+                           strerror (errno));
+            rc = -1;
+        }
+        if (rc) unlink (held->tmp);
+        free (held->tmp);
+        free (held->path);
+    }
+    free (bgit_loose_held);
+    bgit_loose_held = NULL;
+    bgit_loose_n = bgit_loose_cap = 0;
+    return rc;
+}
+
+/* Note a written object for later. Returns 0 when it has to be done now. */
+static int
+bgit_loose_note (int fd, const char *tmp, const char *path)
+{
+    if (!bgit_loose_holding) return 0;
+    if (bgit_loose_n == bgit_loose_cap) {
+        size_t cap = bgit_loose_cap ? bgit_loose_cap * 2 : 64;
+        struct bgit_loose_held *grown = realloc (bgit_loose_held, cap * sizeof *grown);
+        if (!grown) return 0;
+        bgit_loose_held = grown;
+        bgit_loose_cap = cap;
+    }
+    struct bgit_loose_held *held = &bgit_loose_held[bgit_loose_n];
+    held->tmp = strdup (tmp);
+    held->path = strdup (path);
+    if (!held->tmp || !held->path) {
+        free (held->tmp);
+        free (held->path);
+        return 0;
+    }
+    bgit_loose_n++;
+    /* The disk can begin with it. */
+    sync_file_range (fd, 0, 0, SYNC_FILE_RANGE_WRITE);
+    return 1;
+}
+
 int
 bgit_write_loose_at (const char *objects_dir, const char *sha,
                      const unsigned char *deflated, size_t dlen)
@@ -404,13 +482,14 @@ bgit_write_loose_at (const char *objects_dir, const char *sha,
         builtin_error ("mkdir %s: %s", dir, strerror (errno));
         return -1;
     }
-    snprintf (tmp, sizeof tmp, "%s.tmpXXXXXX", path);
+    /* The name under which gc looks for what a stopped command left. */
+    snprintf (tmp, sizeof tmp, "%s/tmp_obj_XXXXXX", dir);
     int fd = mkstemp (tmp);
     if (fd < 0) {
         builtin_error ("mkstemp %s: %s", tmp, strerror (errno));
         return -1;
     }
-    fchmod (fd, 0444);  /* git uses 0444 for loose objects */
+    fchmod (fd, bgit_file_mode (0444));  /* git uses 0444 for loose objects */
     size_t off = 0;
     while (off < dlen) {
         ssize_t w = write (fd, deflated + off, dlen - off);
@@ -422,7 +501,15 @@ bgit_write_loose_at (const char *objects_dir, const char *sha,
         }
         off += w;
     }
-    fdatasync (fd);
+    if (bgit_loose_note (fd, tmp, path)) {
+        close (fd);
+        return 0;
+    }
+    if (fdatasync (fd) < 0 && errno != EINVAL) {
+        builtin_error ("fdatasync %s: %s", tmp, strerror (errno));
+        close (fd); unlink (tmp);
+        return -1;
+    }
     close (fd);
     if (rename (tmp, path) < 0) {
         builtin_error ("rename %s -> %s: %s", tmp, path, strerror (errno));
