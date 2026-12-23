@@ -1445,6 +1445,16 @@
       "expected_status": 0,
       "stdout": "= 0\ngitdir: ../.git/modules/m\n../../../k\n= 0\ngitdir: ../../.git/modules/d/n\n../../../../e/n\ngitdir: ../../../.git/modules/d/n/modules/in\n../../../../../../e/n/in\n[submodule \"m\"]\n\tpath = k\n\turl = ../r\n[submodule \"d/n\"]\n\tpath = e/n\n\turl = ../o\nM  .gitmodules\nR  d/n -> e/n\nR  d/x -> e/x\nR  m -> k\nerror: the following file has local modifications:\n    e/n\n(use --cached to keep the file, or -f to force removal)\n= 1\nfatal: please stage your changes to .gitmodules or stash them to proceed\n= 128\nfatal: Please stage your changes to .gitmodules or stash them to proceed\n= 128\nrm 'k'\n= 0\nrm 'e/n'\nrm 'e/x'\n= 0\n.git\n.gitmodules\nM  .gitmodules\nD  e/n\nD  e/x\nD  k\nd\nm\nMigrating git directory of 'own' from\n'D/s/own/.git' to\n'D/s/.git/modules/a/b'\nrm 'own'\n= 0\n.git\n.gitmodules\nkept\n",
       "stderr": "empty"
+    },
+    {
+      "id": "git-config-user-files",
+      "kind": "contract",
+      "purpose": "Of the two files of the user ~/.gitconfig goes before ~/.config/git/config, and git config --global reads and writes the one that is there",
+      "requires": [],
+      "script": "export HOME=$PWD/h GIT_CONFIG_NOSYSTEM=1; set +e; set +o pipefail\nr () { \"$@\" 2>&1 | sed \"s,$HOME,H,g\"; echo \"= ${PIPESTATUS[0]}\"; }\nmkdir -p h/.config/git x/git\nprintf '[a]\\n\\tv = home\\n' > h/.gitconfig; printf '[a]\\n\\tv = other\\n\\tx = 1\\n' > h/.config/git/config; printf '[a]\\n\\tv = xdg\\n' > x/git/config\nr git config a.v; r git config --get-all a.v; r git config --global -l; r git config --global a.x\nXDG_CONFIG_HOME=$PWD/x r git config --get-all a.v\nGIT_CONFIG_GLOBAL= r git config --get-all a.v; GIT_CONFIG_GLOBAL= r git config --global a.v 1\nrm h/.gitconfig\nr git config --global a.n 2; r git config --global --unset a.x; cat h/.config/git/config; ls -A h\nXDG_CONFIG_HOME=$PWD/none r git config --global a.n 1; cat h/.gitconfig\nrm h/.gitconfig h/.config/git/config; r git config --global -l; r git config --global a.v\n",
+      "expected_status": 0,
+      "stdout": "home\n= 0\nother\nhome\n= 0\na.v=home\n= 0\n= 1\nxdg\nhome\n= 0\n= 1\nerror: could not write config file : Not a directory\n= 4\n= 0\n= 0\n[a]\n\tv = other\n\tn = 2\n.config\n= 0\n[a]\n\tn = 1\nfatal: unable to read config file 'H/.gitconfig': No such file or directory\n= 128\n= 1\n",
+      "stderr": "empty"
     }
   ]
 }

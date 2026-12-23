@@ -12,6 +12,8 @@ All notable changes to bash-os are recorded here. Versions follow
   `GIT_PROTOCOL_FROM_USER`. **`git submodule add` and `update` no longer clone from a path or a `file://` address** unless
   `protocol.file.allow` is `always`, since a repository could have another one of the user copied that way.
 - `git submodule` gives the settings of `git -c` to the commands it runs, and tries a clone a second time.
+- **Where the user has both `~/.gitconfig` and `~/.config/git/config`, the first decides, as in Git.** It was the other way round, so
+  that commits could get the name and address of the second. `git config --global` reads the file it writes, and no longer both.
 
 ### Fixes
 

@@ -8,7 +8,7 @@
  *
  * Files are read in git's order, each overriding the last: the system file
  * (unless GIT_CONFIG_NOSYSTEM), the user's (GIT_CONFIG_GLOBAL, or
- * ~/.gitconfig and ~/.config/git/config), the repository's, and finally
+ * ~/.config/git/config and ~/.gitconfig), the repository's, and finally
  * anything given with `git -c`.
  *
  * --- LICENSE ---
@@ -90,7 +90,8 @@ int bgit_repo_precious (const bgit_config *cfg);
 
 /* Where `git config` writes without --file: the repository's config. */
 int bgit_config_repo_file (const bgit_repo *repo, char *out, size_t outsz);
-/* And with --global: GIT_CONFIG_GLOBAL, or ~/.gitconfig. */
+/* And with --global: GIT_CONFIG_GLOBAL, or ~/.gitconfig, or when only that is
+   there ~/.config/git/config. */
 int bgit_config_global_file (char *out, size_t outsz);
 
 /* The identity for an author or committer line: the GIT_* variables, then

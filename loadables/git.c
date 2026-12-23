@@ -32717,7 +32717,20 @@ git_cmd_config (git_context *ctx, WORD_LIST *args)
     if (!file && !global && !local && !system_scope)
         file = bgit_env ("GIT_CONFIG", held_file, sizeof held_file);
     int loaded;
-    if (file) {
+    char own_file[4096];
+    if (!file && global) {
+        /* The one file that would be written, not all that apply. */
+        if (bgit_config_global_file (own_file, sizeof own_file) < 0) {
+            if (have_repo) bgit_repo_release (&repo);
+            return git_fatal ("$HOME not set");
+        }
+        memset (&cfg, 0, sizeof cfg);
+        loaded = bgit_config_read_file (&cfg, own_file, 1);
+        if (loaded > 0 && list) {
+            if (have_repo) bgit_repo_release (&repo);
+            return git_fatal ("unable to read config file '%s': %s", own_file, strerror (ENOENT));
+        }
+    } else if (file) {
         /* Only what this file has. */
         memset (&cfg, 0, sizeof cfg);
         loaded = bgit_config_read_file (&cfg, strcmp (file, "-") ? file : "/dev/stdin", 2);
@@ -32732,9 +32745,9 @@ git_cmd_config (git_context *ctx, WORD_LIST *args)
         if (have_repo) bgit_repo_release (&repo);
         return git_fatal ("cannot read configuration");
     }
-    /* --system, --global and --local each keep to the file they name. */
-    if (!file && (system_scope || global || local)) {
-        int only = system_scope ? 0 : global ? 1 : 2;
+    /* --system and --local each keep to the file they name. */
+    if (!file && (system_scope || local)) {
+        int only = system_scope ? 0 : 2;
         size_t kept = 0;
         for (size_t i = 0; i < cfg.n; i++)
             if (cfg.entries[i].level == only) {
@@ -32768,8 +32781,11 @@ git_cmd_config (git_context *ctx, WORD_LIST *args)
         if (file) {
             snprintf (path, sizeof path, "%s", file);
         } else if (global) {
-            if (bgit_config_global_file (path, sizeof path) < 0) {
-                status = git_fatal ("$HOME not set");
+            snprintf (path, sizeof path, "%s", own_file);
+            if (!*path) {
+                fflush (stdout);
+                fprintf (stderr, "error: could not write config file : %s\n", strerror (ENOTDIR));
+                status = 4;
                 goto done;
             }
         } else {
