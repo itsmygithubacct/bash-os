@@ -989,6 +989,30 @@ git_am_kept (git_context *ctx, struct git_am_mail *mail)
     return 0;
 }
 
+/* Run a hook before the commit of a letter. What it changes in the index is
+   not taken: am goes on from what it had, as Git's does. BETWEEN is a hook that
+   runs when there is another letter, and has no say. */
+static int
+git_am_hook (git_context *ctx, const char *name, const char *const *args, int between)
+{
+    if (!git_hook_there (ctx, name)) return git_run_hook (ctx, name, args, NULL, 0, NULL);
+    bgit_index_entry *had = NULL;
+    size_t n = 0;
+    char path[4096];
+    struct stat now;
+    if (git_index_load (ctx, &had, &n) < 0) return 1;
+    struct stat before = git_index_seen;
+    int rc = git_run_hook (ctx, name, args, NULL, 0, NULL);
+    memset (&now, 0, sizeof now);
+    if ((!rc || between) && git_index_path (ctx, path, sizeof path) == 0) {
+        git_index_take (ctx);
+        if (stat (path, &now) < 0) memset (&now, 0, sizeof now);
+        if (!git_index_same (&now, &before) && git_index_store (ctx, had, n) < 0) rc = 1;
+    }
+    bgit_index_free_entries (had, n);
+    return rc;
+}
+
 /* Write the commit of a letter with the dates that were asked for. */
 static int
 git_am_record (struct git_am *am, const char *author, const char *message, size_t len,
@@ -1012,7 +1036,7 @@ git_am_record (struct git_am *am, const char *author, const char *message, size_
                   (long long) at, zone);
         author = now;
     }
-    if (!am->unverified && git_run_hook (am->ctx, "pre-applypatch", NULL, NULL, 0, NULL)) return 1;
+    if (!am->unverified && git_am_hook (am->ctx, "pre-applypatch", NULL, 0)) return 1;
     git_am_committed = NULL;
     if (am->committer_date && (stamp = strrchr (author, '>')) && stamp[1]) {
         snprintf (when, sizeof when, "%s", stamp + 2);
@@ -1020,7 +1044,8 @@ git_am_record (struct git_am *am, const char *author, const char *message, size_
     }
     int rc = git_am_commit (am->ctx, author, message, subject);
     git_am_committed = NULL;
-    if (!rc) git_run_hook (am->ctx, "post-applypatch", NULL, NULL, 0, NULL);
+    if (!rc && am->next < am->last) git_am_hook (am->ctx, "post-applypatch", NULL, 1);
+    else if (!rc) git_run_hook (am->ctx, "post-applypatch", NULL, NULL, 0, NULL);
     return rc;
 }
 
@@ -1359,7 +1384,7 @@ known:
             const char *args[2] = { shown, NULL };
             size_t size = 0;
             git_hook_shown (ctx, file, shown, sizeof shown);
-            rc = git_run_hook (ctx, "applypatch-msg", args, NULL, 0, NULL);
+            rc = git_am_hook (ctx, "applypatch-msg", args, 0);
             if (!rc && !(text = git_message_get (ctx, file, &size)))
                 rc = git_fatal ("'%s' was deleted by the applypatch-msg hook", shown);
             if (rc) {
