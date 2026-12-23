@@ -164,7 +164,15 @@ typedef struct {
     /* The first object that was asked for by its whole id and could not be read,
        for a caller that has to know whether something was left out. */
     char lost[41];
+    /* What stands in for objects while a command runs. */
+    struct bgit_lent *lent;
+    size_t n_lent, lent_sorted;
 } bgit_odb;
+
+/* Have the bytes DATA read as if they were a blob of the store, whose id goes to
+   SHA; or under the id already in SHA, when it is NAMED. Nothing is written. */
+int bgit_odb_lend (bgit_odb *odb, const unsigned char *data, size_t len, char sha[41],
+                   int named);
 
 /* Open the store for REPO. Packs are indexed on first use. */
 int bgit_odb_open (const bgit_repo *repo, bgit_odb *odb);

@@ -397,6 +397,8 @@ bgit_patch_header (FILE *out, bgit_odb *odb, const bgit_diff_entry *entry,
         fprintf (out, "%snew mode %06o\n", lp, entry->new_mode);
     }
     if (identical) return;   /* nothing moved but the name or the mode */
+    /* What came through two pipes has no id to tell. */
+    if (*entry->old_sha && !strncmp (entry->old_sha, entry->new_sha, 39)) return;
 
     int abbrev = options->abbrev < 0 ? bgit_odb_abbrev_auto (odb) : options->abbrev;
     char old_id[41], new_id[41];
@@ -588,14 +590,16 @@ bgit_patch_single (FILE *out, bgit_odb *odb, const bgit_repo *repo,
     }
     const char *lp = options->line_prefix;
     if (old_file.binary || new_file.binary) {
-        char quoted[BGIT_QUOTED_PATH];
-        const char *name = bgit_quote_path (entry->path, quoted, sizeof quoted);
+        char old_side[BGIT_QUOTED_PATH], new_side[BGIT_QUOTED_PATH];
+        const char *from = entry->from ? entry->from : entry->path;
         bgit_patch_held (out, &held, held_len);
-        fprintf (out, "%sBinary files %s%s and %s%s differ\n", lp,
-                 entry->status == 'A' ? "" : options->prefix_old,
-                 entry->status == 'A' ? "/dev/null" : name,
-                 entry->status == 'D' ? "" : options->prefix_new,
-                 entry->status == 'D' ? "/dev/null" : name);
+        fprintf (out, "%sBinary files %s and %s differ\n", lp,
+                 entry->status == 'A' ? "/dev/null"
+                 : bgit_quote_two (options->prefix_old, bgit_shown_path (from), old_side,
+                                   sizeof old_side),
+                 entry->status == 'D' ? "/dev/null"
+                 : bgit_quote_two (options->prefix_new, bgit_shown_path (entry->path), new_side,
+                                   sizeof new_side));
         bgit_xdiff_release (&old_file);
         bgit_xdiff_release (&new_file);
         free (old_data);

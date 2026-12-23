@@ -727,6 +727,18 @@ git_write_file (const char *path, const char *content)
     return fclose (f) == 0 ? 0 : -1;
 }
 
+/* Whether there is a repository to open, or one that may not be opened. */
+static int
+git_context_find (const git_context *ctx)
+{
+    char given[8];
+    bgit_repo here;
+    if (ctx->open || bgit_env ("GIT_DIR", given, sizeof given)) return 1;
+    if (bgit_repo_discover (".", &here) < 0) return *bgit_repo_refused != '\0';
+    bgit_repo_release (&here);
+    return 1;
+}
+
 static int
 git_cmd_init (git_context *ctx, WORD_LIST *args)
 {
@@ -11047,6 +11059,12 @@ git_diff_format_option (struct git_diff_format *format, const char *w,
         format->function_context = 1;
     else if (!strcmp (w, "-R")) format->reverse = 1;
     else if (!strcmp (w, "--no-prefix")) format->no_prefix = 1;
+    else if (!strcmp (w, "--default-prefix")) {
+        format->no_prefix = 0;
+        format->prefix_old = format->prefix_new = NULL;
+    }
+    else if (!strncmp (w, "--src-prefix=", 13)) format->prefix_old = w + 13;
+    else if (!strncmp (w, "--dst-prefix=", 13)) format->prefix_new = w + 13;
     else if (!strcmp (w, "--no-renames")) format->no_renames = 1;
     else if (!strcmp (w, "-M") || !strcmp (w, "--find-renames"))
         format->no_renames = 0;
@@ -11233,9 +11251,21 @@ git_diff_emit (git_context *ctx, FILE *out,
         }
         qsort (turned, n, sizeof *turned, git_diff_entry_order);
         entries = turned;
-        if (!format->no_prefix) {
-            options.prefix_old = "b/";
-            options.prefix_new = "a/";
+        const char *prefix = options.prefix_old;
+        options.prefix_old = options.prefix_new;
+        options.prefix_new = prefix;
+        /* What the files hold is the old side now. */
+        for (size_t i = 0; i < n && new_from_worktree; i++) {
+            char *data = NULL;
+            size_t len = 0;
+            const bgit_diff_entry *was = &turned[i];
+            if (was->status == 'A' || was->old_mode == 0160000 || bgit_odb_has (&ctx->odb, was->old_sha))
+                continue;
+            int rc = bgit_read_worktree_file (&ctx->repo, was->from ? was->from : was->path,
+                                              &data, &len) < 0 ||
+                     bgit_odb_lend (&ctx->odb, (unsigned char *) data, len, turned[i].old_sha, 1) < 0;
+            free (data);
+            if (rc) { free (turned); free (kept); return -1; }
         }
         options.new_from_worktree = 0;
     }
@@ -11385,6 +11415,32 @@ git_diff_emit (git_context *ctx, FILE *out,
     return 0;
 }
 
+/* Whether --exit-code has a change to tell. Overlooking whitespace can leave a
+   change with nothing to say, and git counts only what is left to say. Returns
+   -1 when that cannot be told. */
+static int
+git_diff_changed (git_context *ctx, const struct git_diff_format *format,
+                  const bgit_diff_entry *entries, size_t n, int from_worktree)
+{
+    int changed = n > 0;
+    if (!changed || !(format->ignore_ws || format->ignore_blank_lines)) return changed;
+    bgit_patch_options probe;
+    bgit_patch_options_init (&probe);
+    probe.context = format->context;
+    if (git_diff_inter_context (ctx, format, &probe.inter_context) < 0) return -1;
+    probe.new_from_worktree = from_worktree;
+    probe.ignore_ws = format->ignore_ws;
+    probe.ignore_blank_lines = format->ignore_blank_lines;
+    bgit_diffstat_entry *counted = NULL;
+    size_t n_counted = 0;
+    if (bgit_diffstat (&ctx->odb, &ctx->repo, entries, n, &probe, &counted, &n_counted) == 0)
+        changed = n_counted > 0;
+    free (counted);
+    return changed;
+}
+
+#include "git-noindex.h"
+
 /* The parts `git diff` is made of are commands too: diff-index and
    diff-files are the same comparisons told in the form a script reads. */
 enum { GIT_DIFF_ITSELF, GIT_DIFF_INDEX, GIT_DIFF_FILES };
@@ -11398,11 +11454,12 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
         : which == GIT_DIFF_FILES ? "git diff-files [-q] [<option>...] [<path>...]"
         : "git diff [-p] [--stat] [--name-only | --name-status] "
           "[--cached] [--ignore-submodules[=<when>]] "
-          "[<commit> [<commit>]] [-- <path>...]";
+          "[<commit> [<commit>]] [-- <path>...]\n"
+          "   or: git diff [<option>...] --no-index <path> <path>";
     struct git_diff_format format;
     git_diff_format_init (&format);
     if (which) { format.abbrev = 40; format.no_renames = 1; }
-    int cached = 0, no_more = 0, option_words = 0;
+    int cached = 0, no_more = 0, option_words = 0, apart = 0;
     const char *revs[2] = { NULL, NULL };
     int n_revs = 0;
     const char *paths[32];
@@ -11412,6 +11469,7 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
         const char *w = p->word->word;
         if (!no_more && !strcmp (w, "--")) { no_more = 1; continue; }
         if (!no_more && (!strcmp (w, "--cached") || !strcmp (w, "--staged"))) cached = 1;
+        else if (!no_more && !which && !strcmp (w, "--no-index")) apart = 1;
         else if (!no_more && ((which == GIT_DIFF_INDEX && !strcmp (w, "-m")) ||
                               (which == GIT_DIFF_FILES && !strcmp (w, "-q")))) ;
         else if (!no_more &&
@@ -11432,6 +11490,25 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
     if (which && !git_diff_wanted (&format) && !format.no_patch) format.raw = 1;
     if (which == GIT_DIFF_INDEX && !n_revs) return git_usage (usage);
     if (git_diff_format_done (&format) != 0) return GIT_EXIT_FATAL;
+    if (!which) {
+        const char *one = n_revs ? revs[0] : n_paths ? paths[0] : NULL;
+        const char *two = n_revs > 1 ? revs[1] : n_paths > 1 - n_revs ? paths[1 - n_revs] : NULL;
+        int inside = git_context_find (ctx);
+        if (!inside && !apart) {
+            if (n_revs + n_paths != 2) {
+                fflush (stdout);
+                fprintf (stderr, "warning: Not a git repository. Use --no-index to compare "
+                                 "two paths outside a working tree\n");
+            }
+            apart = 1;
+        } else if (inside && git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+        if (!apart && !cached && n_revs + n_paths == 2 && one && two &&
+            git_diff_is_apart (ctx, one, two))
+            apart = 1;
+        if (apart && (cached || n_revs + n_paths != 2))
+            return git_usage ("git diff --no-index [<options>] <path> <path>");
+        if (apart) return git_diff_apart (ctx, &format, one, two);
+    }
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
     if (which == GIT_DIFF_INDEX) {
         char probe[41];
@@ -11546,30 +11623,12 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
                                  from_worktree, "");
     if (emitted < 0) git_something_lost (ctx);
     int status = emitted < 0 ? GIT_EXIT_FATAL : emitted;
-    /* --exit-code says in the status whether anything changed. Overlooking
-       whitespace can leave a change with nothing to say, and git counts
-       only what is left to say. */
     if (status != GIT_EXIT_FATAL && format.exit_code) {
-        int changed = n > 0;
-        if (changed && (format.ignore_ws || format.ignore_blank_lines)) {
-            bgit_patch_options probe;
-            bgit_patch_options_init (&probe);
-            probe.context = format.context;
-            if (git_diff_inter_context (ctx, &format,
-                                        &probe.inter_context) < 0) {
-                bgit_diff_free (entries, n);
-                git_state_release (&state);
-                return GIT_EXIT_FATAL;
-            }
-            probe.new_from_worktree = from_worktree;
-            probe.ignore_ws = format.ignore_ws;
-            probe.ignore_blank_lines = format.ignore_blank_lines;
-            bgit_diffstat_entry *counted = NULL;
-            size_t n_counted = 0;
-            if (bgit_diffstat (&ctx->odb, &ctx->repo, entries, n, &probe,
-                               &counted, &n_counted) == 0)
-                changed = n_counted > 0;
-            free (counted);
+        int changed = git_diff_changed (ctx, &format, entries, n, from_worktree);
+        if (changed < 0) {
+            bgit_diff_free (entries, n);
+            git_state_release (&state);
+            return GIT_EXIT_FATAL;
         }
         if (changed) status |= 1;
     }
