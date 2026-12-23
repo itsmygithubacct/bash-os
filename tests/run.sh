@@ -154,6 +154,7 @@ check 'RTSP private loopback protocol' python3 tests/sol-rtspcat-loopback.py --b
 check 'RTSP root-relative control URI' python3 tests/astra-rtspcat-control.py out/bash
 check 'mail private queue and SMTP' python3 tests/sol-mail-check.py out/bash
 check 'mail closed peer survival' python3 tests/astra-mail-disconnect.py out/bash
+check 'mail reads a mailbox' python3 tests/mail-read.py out/bash
 check 'mkfs private ext2 images' env PATH="$PATH:/usr/sbin:/sbin" python3 tests/sol-mkfs.py --binary out/bash --report "$scratch/mkfs-native.json"
 check 'rngseed owned private files' bash tests/sol-rngseed-check.sh out/bash
 check 'setpgid owned-child contracts' python3 tests/sol-setpgid-check.py --binary out/bash
