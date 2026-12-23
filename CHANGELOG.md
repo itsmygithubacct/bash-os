@@ -39,6 +39,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git worktree` has `lock`, `unlock`, `move` and `repair`, and `add` takes `-B`, `--orphan`, `--lock`, `--no-checkout` and `--track`.
   `remove` keeps a worktree with changed or untracked files or a lock unless forced, and `add` never writes into a folder that
   is not empty. A branch that is being rebased or bisected in another worktree is not deleted, moved or checked out.
+- `git gc`, `git prune` and `git repack -a -d` keep what linked worktrees need: their HEAD, index, reflogs, own refs and a rebase or
+  bisect under way, also of worktrees that are locked or gone from their place. ORIG_HEAD, FETCH_HEAD and MERGE_HEAD count as well.
+  When a ref, an index or an object in use cannot be read, they stop and delete nothing.
 - `git clone` refuses a folder that is not empty; before, it replaced the files and even the history there. A clone that fails
   takes away what it made.
 - `git gc` and `git prune` refuse a date they do not understand; `never` and typing errors meant now before.

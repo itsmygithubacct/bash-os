@@ -15483,6 +15483,8 @@ git_cmd_count_objects (git_context *ctx, WORD_LIST *args)
 /* What fsck comes to know about one object: what it is, whether anything at
    all points at it, and whether a root reaches it. The array is sorted by
    id, so a link is looked up by bisection. */
+#define GIT_NULL_ID "0000000000000000000000000000000000000000"
+
 struct git_fsck_object {
     char sha[41];
     unsigned char type;        /* enum bgit_type */
@@ -15506,7 +15508,23 @@ struct git_fsck {
     int show_unreachable, show_dangling, show_roots, show_tags;
     int verbose, connectivity_only;
     int errors;                /* git's bitmask: 1 an object, 2 reachability */
+    /* For a command that deletes what nothing reaches: GUARD makes it stop
+       when it cannot tell, and UNSURE says why. LAX lets an object be absent,
+       for logs and notes that may outlive what they name. LOOK only asks
+       whether all can be read. */
+    int guard, lax, look;
+    char unsure[4400];
 };
+
+static void
+git_fsck_unsure (struct git_fsck *f, const char *format, ...)
+{
+    va_list args;
+    if (*f->unsure) return;
+    va_start (args, format);
+    vsnprintf (f->unsure, sizeof f->unsure, format, args);
+    va_end (args);
+}
 
 /* git names a loose object by the path it opened, which inside a working
    tree is the relative one. */
@@ -15833,7 +15851,12 @@ git_fsck_absent_note (struct git_fsck *f, const char *sha, enum bgit_type type,
 static void
 git_fsck_push (struct git_fsck *f, struct git_fsck_walk *walk, const char *sha)
 {
+    if (f->look) return;
     long at = git_fsck_find (f, sha);
+    if (at < 0 && f->guard) {
+        if (!f->lax) git_fsck_unsure (f, "object %s is missing", sha);
+        return;
+    }
     /* A head that names an object the store does not have is where fsck
        first hears of it, and it is missing rather than linked to badly. */
     if (at < 0) {
@@ -15845,11 +15868,28 @@ git_fsck_push (struct git_fsck *f, struct git_fsck_walk *walk, const char *sha)
     if (walk->n == walk->cap) {
         size_t next = walk->cap ? walk->cap * 2 : 64;
         char (*grown)[41] = realloc (walk->pending, next * sizeof *grown);
-        if (!grown) return;
+        if (!grown) {
+            git_fsck_unsure (f, "out of memory");
+            return;
+        }
         walk->pending = grown;
         walk->cap = next;
     }
     memcpy (walk->pending[walk->n++], sha, 41);
+}
+
+/* Whether a shallow history ends with this commit. */
+static int
+git_is_shallow (git_context *ctx, const char *sha)
+{
+    char path[4096], line[128];
+    int found = 0;
+    if (snprintf (path, sizeof path, "%s/shallow", ctx->repo.common_dir) >= (int) sizeof path)
+        return 0;
+    FILE *file = fopen (path, "r");
+    while (file && !found && fgets (line, sizeof line, file)) found = !strncmp (line, sha, 40);
+    if (file) fclose (file);
+    return found;
 }
 
 /* A link out of a reachable object: followed if it is there, reported if
@@ -15868,6 +15908,11 @@ git_fsck_follow (struct git_fsck *f, void *arg, const char *child,
     long at = git_fsck_find (f, child);
     if (at >= 0 && f->objects[at].present) {
         git_fsck_push (f, from->walk, child);
+        return;
+    }
+    if (f->guard) {
+        if (!f->lax && !git_is_shallow (f->ctx, from->sha))
+            git_fsck_unsure (f, "object %s is missing", child);
         return;
     }
     /* An object whose file is there but unreadable has been complained
@@ -15897,11 +15942,195 @@ git_fsck_reach (struct git_fsck *f, struct git_fsck_walk *walk)
         enum bgit_type type = BGIT_UNKNOWN;
         unsigned char *data = NULL;
         size_t len = 0;
-        if (bgit_odb_read (&f->ctx->odb, sha, &type, &data, &len) < 0) continue;
+        if (bgit_odb_read (&f->ctx->odb, sha, &type, &data, &len) < 0) {
+            git_fsck_unsure (f, "object %s cannot be read", sha);
+            continue;
+        }
         struct git_fsck_from from = { walk, f->objects[at].sha, type };
         git_fsck_links (f, type, data, len, git_fsck_follow, &from);
         free (data);
     }
+}
+
+/* A folder that is not there holds nothing; one that cannot be opened may. */
+static DIR *
+git_fsck_opendir (struct git_fsck *f, const char *dir)
+{
+    DIR *handle = opendir (dir);
+    if (!handle && errno != ENOENT && errno != ENOTDIR)
+        git_fsck_unsure (f, "cannot read %s: %s", dir, strerror (errno));
+    return handle;
+}
+
+/* The bytes of a small file, with a NUL behind them, or NULL. */
+static char *
+git_fsck_text (struct git_fsck *f, const char *path)
+{
+    unsigned char *data = NULL;
+    size_t len = 0;
+    int fd = open (path, O_RDONLY | O_NONBLOCK);
+    struct stat st;
+    if (fd < 0) {
+        if (errno != ENOENT && errno != ENOTDIR)
+            git_fsck_unsure (f, "cannot read %s: %s", path, strerror (errno));
+        return NULL;
+    }
+    int bad = fstat (fd, &st) < 0 || !S_ISREG (st.st_mode) || bgit_slurp_fd (fd, &data, &len) < 0;
+    close (fd);
+    char *text = bad ? NULL : malloc (len + 1);
+    if (text) {
+        memcpy (text, data, len);
+        text[len] = '\0';
+    } else git_fsck_unsure (f, "cannot read %s", path);
+    free (data);
+    return text;
+}
+
+/* Every full object id that a file names, wherever it stands in it. */
+static void
+git_fsck_named_in (struct git_fsck *f, struct git_fsck_walk *walk, const char *path)
+{
+    char *text = git_fsck_text (f, path);
+    for (const char *p = text; p && *p; ) {
+        size_t run = strspn (p, "0123456789abcdef");
+        if (run == 40) {
+            char sha[41];
+            memcpy (sha, p, 40);
+            sha[40] = '\0';
+            git_fsck_push (f, walk, sha);
+        }
+        p += run ? run : 1;
+    }
+    free (text);
+}
+
+/* One ref file: an id, or the name of another ref. */
+static void
+git_fsck_ref_file (struct git_fsck *f, struct git_fsck_walk *walk, const char *path)
+{
+    char *text = git_fsck_text (f, path);
+    if (!text) return;
+    if (strncmp (text, "ref: ", 5)) {
+        if (strspn (text, "0123456789abcdef") != 40 || (text[40] && !isspace ((unsigned char) text[40])))
+            git_fsck_unsure (f, "%s holds no object id", path);
+        else {
+            text[40] = '\0';
+            if (strcmp (text, GIT_NULL_ID)) git_fsck_push (f, walk, text);
+        }
+    }
+    free (text);
+}
+
+/* All files below DIR, each given to READ. */
+static void
+git_fsck_below (struct git_fsck *f, struct git_fsck_walk *walk, const char *dir,
+                void (*read_one) (struct git_fsck *, struct git_fsck_walk *, const char *))
+{
+    DIR *handle = git_fsck_opendir (f, dir);
+    struct dirent *entry;
+    while (handle && (entry = readdir (handle))) {
+        size_t len = strlen (entry->d_name);
+        if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..") ||
+            (len > 5 && !strcmp (entry->d_name + len - 5, ".lock")))
+            continue;
+        char path[4096];
+        struct stat st;
+        if (snprintf (path, sizeof path, "%s/%s", dir, entry->d_name) >= (int) sizeof path)
+            git_fsck_unsure (f, "path too long in %s", dir);
+        else if (stat (path, &st) < 0) {
+            if (errno != ENOENT) git_fsck_unsure (f, "cannot read %s: %s", path, strerror (errno));
+        } else if (S_ISDIR (st.st_mode)) git_fsck_below (f, walk, path, read_one);
+        else read_one (f, walk, path);
+    }
+    if (handle) closedir (handle);
+}
+
+/* packed-refs, only to see that all of it can be read. */
+static void
+git_fsck_packed_refs (struct git_fsck *f)
+{
+    char path[4096];
+    snprintf (path, sizeof path, "%s/packed-refs", f->ctx->repo.common_dir);
+    char *text = git_fsck_text (f, path);
+    for (char *line = text; line && *line; ) {
+        char *end = strchr (line, '\n');
+        size_t len = end ? (size_t) (end - line) : 0;
+        if (!end || (*line != '#' &&
+                     (len < 41 || strspn (line + (*line == '^'), "0123456789abcdef") != 40 ||
+                      (*line != '^' && (len < 42 || line[40] != ' '))))) {
+            git_fsck_unsure (f, "%s is damaged", path);
+            break;
+        }
+        line = end + 1;
+    }
+    free (text);
+}
+
+/* What one index holds. The sides of a conflict it kept count for fsck; a
+   file without entries of its own was never made. */
+static void
+git_fsck_index (struct git_fsck *f, struct git_fsck_walk *walk, const char *path, int with_undo)
+{
+    struct stat st;
+    if (stat (path, &st) != 0) {
+        if (errno != ENOENT && errno != ENOTDIR)
+            git_fsck_unsure (f, "cannot read %s: %s", path, strerror (errno));
+        return;
+    }
+    bgit_index_entry *entries = NULL;
+    size_t n_entries = 0;
+    if (bgit_index_read (path, &entries, &n_entries) < 0) {
+        git_fsck_unsure (f, "cannot read %s", path);
+        return;
+    }
+    for (size_t i = 0; i < n_entries; i++) {
+        char sha[41];
+        bgit_sha_to_hex (entries[i].sha, sha);
+        /* A submodule's commit is not here, and a file that is only announced
+           stands for the empty one, which need not be either. */
+        if ((entries[i].mode & 0170000) != 0160000 &&
+            strcmp (sha, "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"))
+            git_fsck_push (f, walk, sha);
+    }
+    bgit_index_free_entries (entries, n_entries);
+    char (*held)[41] = NULL;
+    size_t n_held = 0;
+    int was_lax = f->lax;
+    f->lax = 1;
+    if (with_undo && bgit_index_resolve_undo (path, &held, &n_held) == 0) {
+        for (size_t i = 0; i < n_held; i++) git_fsck_push (f, walk, held[i]);
+        free (held);
+    }
+    if (bgit_index_cache_tree (path, &held, &n_held) == 0) {
+        for (size_t i = 0; i < n_held; i++) git_fsck_push (f, walk, held[i]);
+        free (held);
+    }
+    f->lax = was_lax;
+}
+
+/* What a git directory of its own keeps beside refs, HEAD and index while
+   something is under way: ORIG_HEAD, FETCH_HEAD, MERGE_HEAD, BISECT_..., and
+   the folders of a rebase or a series of picks. */
+static void
+git_fsck_under_way (struct git_fsck *f, struct git_fsck_walk *walk, const char *dir)
+{
+    static const char *const folders[] = { "rebase-merge", "rebase-apply", "sequencer" };
+    char path[4096];
+    for (size_t i = 0; i < sizeof folders / sizeof *folders; i++)
+        if (snprintf (path, sizeof path, "%s/%s", dir, folders[i]) < (int) sizeof path)
+            git_fsck_below (f, walk, path, git_fsck_named_in);
+    DIR *handle = git_fsck_opendir (f, dir);
+    struct dirent *entry;
+    while (handle && (entry = readdir (handle))) {
+        size_t len = strlen (entry->d_name);
+        if (strspn (entry->d_name, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_") != len ||
+            !strcmp (entry->d_name, "HEAD") ||
+            (len > 3 && !strcmp (entry->d_name + len - 3, "MSG")))
+            continue;
+        if (snprintf (path, sizeof path, "%s/%s", dir, entry->d_name) < (int) sizeof path)
+            git_fsck_named_in (f, walk, path);
+    }
+    if (handle) closedir (handle);
 }
 
 /* Every reflog under the git directory, whatever it is a log of. */
@@ -15909,7 +16138,7 @@ static void
 git_fsck_reflog_roots (struct git_fsck *f, struct git_fsck_walk *walk,
                        const char *dir)
 {
-    DIR *handle = opendir (dir);
+    DIR *handle = git_fsck_opendir (f, dir);
     if (!handle) return;
     struct dirent *entry;
     while ((entry = readdir (handle))) {
@@ -15917,16 +16146,24 @@ git_fsck_reflog_roots (struct git_fsck *f, struct git_fsck_walk *walk,
             continue;
         char path[4096];
         if ((size_t) snprintf (path, sizeof path, "%s/%s", dir,
-                               entry->d_name) >= sizeof path)
+                               entry->d_name) >= sizeof path) {
+            git_fsck_unsure (f, "path too long in %s", dir);
             continue;
+        }
         struct stat st;
-        if (lstat (path, &st) < 0) continue;
+        if (stat (path, &st) < 0) {
+            if (errno != ENOENT) git_fsck_unsure (f, "cannot read %s: %s", path, strerror (errno));
+            continue;
+        }
         if (S_ISDIR (st.st_mode)) {
             git_fsck_reflog_roots (f, walk, path);
             continue;
         }
         FILE *log = fopen (path, "r");
-        if (!log) continue;
+        if (!log) {
+            if (errno != ENOENT) git_fsck_unsure (f, "cannot read %s: %s", path, strerror (errno));
+            continue;
+        }
         char line[8192];
         while (fgets (line, sizeof line, log)) {
             if (strlen (line) < 82) continue;
@@ -15976,6 +16213,33 @@ git_fsck_collect (struct git_fsck *f)
     return 0;
 }
 
+/* What a worktree holds by its git directory DIR: HEAD, index and its own
+   refs. */
+static void
+git_fsck_worktree (struct git_fsck *f, struct git_fsck_walk *walk, const char *dir, int with_undo)
+{
+    char path[4096];
+    if (snprintf (path, sizeof path, "%s/index", dir) >= (int) sizeof path) {
+        git_fsck_unsure (f, "path too long: %s", dir);
+        return;
+    }
+    git_fsck_index (f, walk, path, with_undo);
+    snprintf (path, sizeof path, "%s/HEAD", dir);
+    if (f->guard) git_fsck_ref_file (f, walk, path);
+    else {
+        char *line = git_fsck_text (f, path);
+        if (line && strspn (line, "0123456789abcdef") == 40) {
+            line[40] = '\0';
+            git_fsck_push (f, walk, line);
+        }
+        free (line);
+    }
+    if (strcmp (dir, f->ctx->repo.common_dir)) {
+        snprintf (path, sizeof path, "%s/refs", dir);
+        git_fsck_below (f, walk, path, git_fsck_ref_file);
+    }
+}
+
 /* The heads a walk starts from: every ref, HEAD, what the index holds, and
    unless told otherwise the reflogs. WITH_UNDO adds the sides of a conflict
    the index kept, which fsck counts as held and prune does not. NOTICES
@@ -15988,7 +16252,16 @@ git_fsck_heads (struct git_fsck *f, struct git_fsck_walk *walk, int reflogs,
     bgit_ref *refs = NULL;
     size_t n_refs = 0;
     int have_refs = 0;
-    if (bgit_refs_list (&ctx->repo, "", &refs, &n_refs) == 0) {
+    if (f->guard) {
+        /* The list leaves out what it cannot read, so look first. */
+        char dir[4096];
+        snprintf (dir, sizeof dir, "%s/refs", ctx->repo.common_dir);
+        git_fsck_below (f, walk, dir, git_fsck_ref_file);
+        git_fsck_packed_refs (f);
+    }
+    if (bgit_refs_list (&ctx->repo, "", &refs, &n_refs) < 0)
+        git_fsck_unsure (f, "cannot list the refs");
+    else {
         have_refs = n_refs > 0;
         for (size_t i = 0; i < n_refs; i++)
             git_fsck_push (f, walk, refs[i].sha);
@@ -16011,41 +16284,54 @@ git_fsck_heads (struct git_fsck *f, struct git_fsck_walk *walk, int reflogs,
     }
     if (notices && !have_refs) fprintf (stderr, "notice: No default references\n");
 
-    char index_path[4096];
-    struct stat index_st;
-    if (git_index_path (ctx, index_path, sizeof index_path) == 0 &&
-        stat (index_path, &index_st) == 0) {
-        bgit_index_entry *entries = NULL;
-        size_t n_entries = 0;
-        if (bgit_index_read (index_path, &entries, &n_entries) == 0) {
-            for (size_t i = 0; i < n_entries; i++) {
-                char sha[41];
-                bgit_sha_to_hex (entries[i].sha, sha);
-                git_fsck_push (f, walk, sha);
+    /* The index in use may be one the environment names. The main worktree
+       and every linked one have their own: also those that are locked, moved
+       or on a disk that is not here. */
+    char path[4096], trees[4096];
+    snprintf (trees, sizeof trees, "%s/index", ctx->repo.common_dir);
+    if (git_index_path (ctx, path, sizeof path) == 0 && strcmp (path, trees))
+        git_fsck_index (f, walk, path, with_undo);
+    git_fsck_worktree (f, walk, ctx->repo.common_dir, with_undo);
+    snprintf (trees, sizeof trees, "%s/worktrees", ctx->repo.common_dir);
+    for (int logs = 0; logs < 2; logs++) {
+        /* A log may name what went long ago; all else has to be here, and is
+           walked first. */
+        if (logs && f->guard) {
+            git_fsck_reach (f, walk);
+            f->lax = 1;
+            git_fsck_under_way (f, walk, ctx->repo.common_dir);
+        }
+        if (logs && reflogs &&
+            snprintf (path, sizeof path, "%s/logs", ctx->repo.common_dir) < (int) sizeof path)
+            git_fsck_reflog_roots (f, walk, path);
+        DIR *handle = git_fsck_opendir (f, trees);
+        struct dirent *entry;
+        while (handle && (entry = readdir (handle))) {
+            char dir[4096];
+            struct stat st;
+            if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
+            if (snprintf (dir, sizeof dir, "%s/%s", trees, entry->d_name) >= (int) sizeof dir ||
+                snprintf (path, sizeof path, "%s/logs", dir) >= (int) sizeof path) {
+                git_fsck_unsure (f, "path too long in %s", trees);
+                continue;
             }
-            bgit_index_free_entries (entries, n_entries);
+            if (stat (dir, &st) == 0 && !S_ISDIR (st.st_mode)) continue;
+            if (!logs) git_fsck_worktree (f, walk, dir, with_undo);
+            else {
+                if (f->guard) git_fsck_under_way (f, walk, dir);
+                if (reflogs) git_fsck_reflog_roots (f, walk, path);
+            }
         }
-        char (*held)[41] = NULL;
-        size_t n_held = 0;
-        if (with_undo &&
-            bgit_index_resolve_undo (index_path, &held, &n_held) == 0) {
-            for (size_t i = 0; i < n_held; i++)
-                git_fsck_push (f, walk, held[i]);
-            free (held);
-        }
-        if (bgit_index_cache_tree (index_path, &held, &n_held) == 0) {
-            for (size_t i = 0; i < n_held; i++)
-                git_fsck_push (f, walk, held[i]);
-            free (held);
-        }
+        if (handle) closedir (handle);
     }
+}
 
-    if (reflogs) {
-        char logs[4096];
-        if ((size_t) snprintf (logs, sizeof logs, "%s/logs",
-                               ctx->repo.common_dir) < sizeof logs)
-            git_fsck_reflog_roots (f, walk, logs);
-    }
+/* Say why nothing is deleted, if there is a reason. */
+static int
+git_fsck_stop (struct git_fsck *f)
+{
+    if (!*f->unsure) return 0;
+    return git_fatal ("%s; nothing is deleted", f->unsure);
 }
 
 static int
@@ -18553,6 +18839,9 @@ git_cmd_notes (git_context *ctx, WORD_LIST *args)
 /* ---- prune -------------------------------------------------------------- */
 
 /* Written out below git prune, which is what asks for it; git gc asks too. */
+/* A date that everything is older than. */
+#define GIT_EXPIRE_ALL ((time_t) 0x7fffffffffffffffLL)
+
 static int git_prune_run (git_context *ctx, int dry_run, int verbose,
                           time_t expire, const char **heads, size_t n_heads);
 
@@ -18564,7 +18853,7 @@ git_expiry (const char *text, time_t *out)
 {
     if (!strcmp (text, "never") || !strcmp (text, "false")) { *out = 0; return 0; }
     if (!strcmp (text, "now") || !strcmp (text, "all")) {
-        *out = (time_t) 0x7fffffffffffffffLL;
+        *out = GIT_EXPIRE_ALL;
         return 0;
     }
     char held[256], unit[32], ago[8], rest[2];
@@ -18648,7 +18937,8 @@ git_prune_run (git_context *ctx, int dry_run, int verbose, time_t expire,
 
     struct git_fsck_walk walk;
     memset (&walk, 0, sizeof walk);
-    git_fsck_heads (&walk_state, &walk, 1, 0, 0);
+    walk_state.guard = 1;
+    git_fsck_heads (&walk_state, &walk, 1, 1, 0);
     for (size_t i = 0; i < n_heads; i++) {
         char full[41];
         if (git_resolve (ctx, heads[i], full, NULL) == 0)
@@ -18661,6 +18951,24 @@ git_prune_run (git_context *ctx, int dry_run, int verbose, time_t expire,
         }
     }
     git_fsck_reach (&walk_state, &walk);
+    /* What is too new to go keeps what it is made of, however old that is. */
+    if (expire && expire != (time_t) -1 && expire != GIT_EXPIRE_ALL)
+        for (size_t i = 0; i < walk_state.n; i++) {
+            char path[4096];
+            struct stat st;
+            if (!walk_state.objects[i].reachable &&
+                bgit_odb_loose_path (&ctx->odb, walk_state.objects[i].sha, path, sizeof path) == 0 &&
+                stat (path, &st) == 0 && st.st_mtime > expire) {
+                git_fsck_push (&walk_state, &walk, walk_state.objects[i].sha);
+                git_fsck_reach (&walk_state, &walk);
+            }
+        }
+    if (git_fsck_stop (&walk_state)) {
+        free (walk.pending);
+        free (walk_state.objects);
+        free (walk_state.absent);
+        return GIT_EXIT_FATAL;
+    }
 
     /* Only the objects this repository writes, loose and in its own
        directory: an alternate's are not ours to remove, and a packed object
@@ -20810,7 +21118,7 @@ git_cmd_pack_objects (git_context *ctx, WORD_LIST *args)
    reflogs reach. UNPACKED_ONLY leaves out what a pack already holds, which
    is what an incremental repack packs. Caller frees *out. */
 static int
-git_repack_objects (git_context *ctx, int unpacked_only, char (**out)[41],
+git_repack_objects (git_context *ctx, int unpacked_only, int guard, char (**out)[41],
                     size_t *n_out)
 {
     *out = NULL;
@@ -20823,9 +21131,15 @@ git_repack_objects (git_context *ctx, int unpacked_only, char (**out)[41],
 
     struct git_fsck_walk walk;
     memset (&walk, 0, sizeof walk);
+    state.guard = guard;
     git_fsck_heads (&state, &walk, 1, 1, 0);
     git_fsck_reach (&state, &walk);
     free (walk.pending);
+    if (git_fsck_stop (&state)) {
+        free (state.objects);
+        free (state.absent);
+        return GIT_EXIT_FATAL;
+    }
 
     char (*ids)[41] = malloc ((state.n ? state.n : 1) * sizeof *ids);
     size_t n = 0;
@@ -20893,8 +21207,8 @@ git_repack_run (git_context *ctx, int all, int remove_redundant)
 
     char (*ids)[41] = NULL;
     size_t n = 0;
-    if (git_repack_objects (ctx, !all, &ids, &n) < 0)
-        return git_fatal ("out of memory");
+    int failed = git_repack_objects (ctx, !all, all && remove_redundant, &ids, &n);
+    if (failed) return failed < 0 ? git_fatal ("out of memory") : failed;
     int packed_now = n > 0;
     if (!packed_now && !all) printf ("Nothing new to pack.\n");
 
@@ -21234,6 +21548,16 @@ git_cmd_gc (git_context *ctx, WORD_LIST *args)
                      (pack_limit && git_pack_count (ctx) > pack_limit);
         if (!enough) return 0;
     }
+
+    /* Before anything goes, all that says what is in use has to be readable. */
+    struct git_fsck look;
+    struct git_fsck_walk none;
+    memset (&look, 0, sizeof look);
+    memset (&none, 0, sizeof none);
+    look.ctx = ctx;
+    look.guard = look.look = 1;
+    git_fsck_heads (&look, &none, 1, 1, 0);
+    if (git_fsck_stop (&look)) return GIT_EXIT_FATAL;
 
     /* First, since an entry that goes may be the only thing holding a
        commit, and the pack that follows should not take it in. */
@@ -23019,7 +23343,6 @@ struct git_push_command {
 
 /* An id of nothing at all: what a push puts where a ref is being made or
    unmade. */
-#define GIT_NULL_ID "0000000000000000000000000000000000000000"
 
 /* The first line of a push carries the client's capabilities after a NUL;
    the rest are plain. */

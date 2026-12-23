@@ -394,6 +394,20 @@ bgit_index_read_views_len (const char *path, bgit_index_view **out,
         off += pad;
     }
 
+    /* An extension with a small letter first changes what the entries mean: a
+       split index has most of them in another file. */
+    for (size_t at = off; at + 8 <= flen - 20; ) {
+        size_t size = bgit_be32 (buf, at + 4);
+        if (size > flen - 20 - at - 8) break;
+        if (buf[at] < 'A' || buf[at] > 'Z') {
+            builtin_error ("index uses %.4s extension, which we do not understand",
+                           (const char *) buf + at);
+            free (buf); free (entries);
+            return -1;
+        }
+        at += 8 + size;
+    }
+
     /* Validate SHA-1 trailer: last 20 bytes = sha1 of buf[0 .. flen-21].
        Git computes the trailer over the entire index body including headers
        and all entries (everything before the trailer itself). */
