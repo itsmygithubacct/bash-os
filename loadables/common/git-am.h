@@ -79,6 +79,7 @@ git_am_is_box (const char *text, size_t len)
 {
     size_t at = 0;
     while (at < len && isspace ((unsigned char) text[at])) at++;
+    if (at == len) return 0;
     if (len - at >= 5 && !memcmp (text + at, "From ", 5)) return 1;
     /* From the line on that is not blank, with what stands in front of it. */
     while (at && text[at - 1] != '\n') at--;
@@ -174,11 +175,11 @@ git_am_words (const char *s, struct git_text *out)
     git_text_put (out, "");
     while ((at = strstr (at, "=?"))) {
         const char *charset = at + 2, *how = strchr (charset, '?');
-        const char *data = how && how[1] && how[2] == '?' ? how + 3 : NULL;
+        if (!how) return -1;
+        const char *data = how[1] && how[2] == '?' ? how + 3 : NULL;
         const char *end = data ? strstr (data, "?=") : NULL;
         /* A word that began has to end. */
-        if (!end && data) return -1;
-        if (!end) break;
+        if (!end) return -1;
         size_t gap = (size_t) (at - s) - kept;
         if (!after || strspn (s + kept, " \t\n") < gap) git_text_add (out, s + kept, gap);
         char name[64];
@@ -356,7 +357,12 @@ git_am_header (struct git_am_reader *in, const char *line, int part)
         else free (bound);
     }
 #undef IS
-    if (keep) { free (*keep); *keep = strdup (value); }
+    if (keep) {
+        struct git_text whole = { NULL, 0, 0 };
+        if (git_am_words (value, &whole) < 0) in->wrong = 1;
+        free (*keep);
+        *keep = whole.s;
+    }
 }
 
 /* The headers down to a blank line, or to a line that is none. */
@@ -437,11 +443,12 @@ git_am_take (struct git_am_reader *in, const char *line, size_t len)
     if (in->stage == 2) { git_text_add (&in->patch, line, len); return; }
     struct git_text now = { NULL, 0, 0 };
     git_text_add (&now, line, len);
-    if (git_am_to_utf8 (&now, 0, in->charset) < 0) { in->wrong = 1; free (now.s); return; }
+    if (in->stage == 1 && git_am_to_utf8 (&now, 0, in->charset) < 0) { in->wrong = 1; free (now.s); return; }
     if (in->stage == 0) {
         size_t size = now.n;
         while (size && isspace ((unsigned char) now.s[size - 1])) size--;
-        if (!size) {
+        int indented = now.n && (*now.s == ' ' || *now.s == '\t');
+        if (!size && !indented) {
             if (in->inner) in->stage = 1;
             in->folding = NULL;
             free (now.s);
@@ -451,9 +458,12 @@ git_am_take (struct git_am_reader *in, const char *line, size_t len)
                     : !strncasecmp (now.s, "Subject:", 8) ? &in->subject
                     : !strncasecmp (now.s, "Date:", 5) ? &in->date : NULL;
         int patch = !strncmp (now.s, "[PATCH]", 7);
-        if (in->folding && (*now.s == ' ' || *now.s == '\t')) {
+        /* Blanks at the end count when the header goes on. */
+        size_t whole_line = now.n;
+        while (whole_line && strchr ("\r\n", now.s[whole_line - 1])) whole_line--;
+        if (in->folding && indented) {
             struct git_text whole = { NULL, 0, 0 };
-            now.s[size] = '\0';
+            now.s[whole_line] = '\0';
             git_text_printf (&whole, "%s%s", in->folding, now.s);
             free (*(in->folding == in->from ? &in->from : in->folding == in->date
                     ? &in->date : &in->subject));
@@ -470,7 +480,7 @@ git_am_take (struct git_am_reader *in, const char *line, size_t len)
         if (patch || (keep && !(in->inner & which))) {
             const char *value = patch ? now.s : strchr (now.s, ':') + 1;
             if (patch) keep = &in->subject;
-            now.s[size] = '\0';
+            now.s[whole_line] = '\0';
             free (*keep);
             in->folding = *keep = strdup (value + strspn (value, " \t"));
             in->inner |= which;
@@ -478,6 +488,7 @@ git_am_take (struct git_am_reader *in, const char *line, size_t len)
             return;
         }
         in->stage = 1;
+        if (git_am_to_utf8 (&now, 0, in->charset) < 0) { in->wrong = 1; free (now.s); return; }
     }
     if (in->how->scissors && git_am_scissors (now.s, now.n)) {
         /* The letter begins anew behind it. */
@@ -508,6 +519,13 @@ git_am_unflow (struct git_am_reader *in, const char *line, size_t len)
         if (size && line[size - 1] == ' ' && !signature) {
             git_text_add (&in->open, line, size - (in->flowed == 2));
             return;
+        }
+        if (signature && in->open.n) {
+            /* What waited is passed on as it is, and does not take this in. */
+            struct git_text before = in->open;
+            memset (&in->open, 0, sizeof in->open);
+            git_am_take (in, before.s, before.n);
+            free (before.s);
         }
     }
     if (!in->open.n) { git_am_take (in, line, len); return; }
@@ -557,7 +575,9 @@ git_am_bound (const struct git_am_reader *in, const char *line, size_t len)
 static int
 git_am_next_part (struct git_am_reader *in, int bound)
 {
-    git_am_flow (in, 1);
+    /* A flowed line that is not complete goes on in the next part. */
+    if (!in->flowed) git_am_flow (in, 1);
+    else if (in->rest.n) git_text_add (&in->open, in->rest.s, in->rest.n);
     in->rest.n = 0;
     in->held = 0;
     in->bits = 0;
@@ -566,7 +586,10 @@ git_am_next_part (struct git_am_reader *in, int bound)
     while (bound != 1) {
         if (bound == 2) {
             free (in->bounds[--in->n_bounds]);
-            if (!in->n_bounds) return 0;
+            if (!in->n_bounds) {
+                git_am_unflow (in, "\n", 1);
+                return 0;
+            }
         }
         if (!git_am_line (in, &line, &len)) return 0;
         bound = git_am_bound (in, line, len);
@@ -589,6 +612,14 @@ git_am_body (struct git_am_reader *in)
             if (!git_am_next_part (in, bound)) return;
             first = 1;
             if (!git_am_line (in, &line, &len)) return;
+        }
+        if (in->coding && in->open.n) {
+            /* What waits for the next line stands in front of what is decoded. */
+            git_text_add (&in->open, in->rest.s, in->rest.n);
+            struct git_text held = in->rest;
+            in->rest = in->open;
+            in->open = held;
+            in->open.n = 0;
         }
         if (in->coding == 'q') git_am_quoted (&in->rest, line, len, 0);
         else if (in->coding == 'b')
@@ -621,9 +652,32 @@ git_am_read (const char *text, size_t len, const struct git_am_how *how,
     if (in.open.n) git_am_take (&in, in.open.s, in.open.n);
 
     struct git_text subject = { NULL, 0, 0 }, from = { NULL, 0, 0 }, said = { NULL, 0, 0 };
-    if (!in.wrong)
-        in.wrong = git_am_words (in.subject ? in.subject : "", &subject) < 0 ||
-                   git_am_words (in.from ? in.from : "", &from) < 0;
+    /* Those of the text were put together line by line and are still as written. */
+    char *held = NULL, *said_there[] = { in.inner & 1 ? in.subject : NULL,
+                                         in.inner & 2 ? in.from : NULL,
+                                         in.inner & 4 ? in.date : NULL };
+    for (int i = 0; i < 3; i++)
+        for (size_t n = said_there[i] ? strlen (said_there[i]) : 0;
+             n && isspace ((unsigned char) said_there[i][n - 1]); )
+            said_there[i][--n] = '\0';
+    for (int i = 0; i < 3; i++)
+        if (said_there[i]) {
+            size_t blank = strspn (said_there[i], " \t");
+            memmove (said_there[i], said_there[i] + blank, strlen (said_there[i]) - blank + 1);
+        }
+    if (!in.wrong) {
+        struct git_text date = { NULL, 0, 0 };
+        if (in.inner & 4) {
+            in.wrong = git_am_words (in.date, &date) < 0;
+            held = in.date;
+            in.date = date.s;
+        }
+        if (in.inner & 1) in.wrong |= git_am_words (in.subject, &subject) < 0;
+        else git_text_put (&subject, in.subject ? in.subject : "");
+        if (in.inner & 2) in.wrong |= git_am_words (in.from, &from) < 0;
+        else git_text_put (&from, in.from ? in.from : "");
+    }
+    free (held);
     int rc = 0;
     if (in.wrong) rc = git_fatal ("could not parse patch");
     else {
@@ -636,8 +690,10 @@ git_am_read (const char *text, size_t len, const struct git_am_how *how,
         if (clean == 1 && *said.s == '\n') said.s[clean = 0] = '\0';
         if (how->message_id && in.id) {
             /* The subject is a paragraph by itself, else it is just one line more. */
+            int worded = 0;
+            for (size_t i = 0; i < in.text.n; i++) worded |= !isspace ((unsigned char) in.text.s[i]);
             said.n = clean;
-            git_text_printf (&said, "%sMessage-ID: %s\n", in.text.n || !clean ? "" : "\n", in.id);
+            git_text_printf (&said, "%sMessage-ID: %s\n", worded || !clean ? "" : "\n", in.id);
             clean = said.n;
         }
         out->message_len = clean;

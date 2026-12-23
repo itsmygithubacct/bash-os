@@ -564,7 +564,8 @@ git_apply_parse (const char *text, size_t len, int strip, int shown, int reverse
             file->is_binary = git_apply_at (&in, "GIT binary patch") ||
                               git_apply_at (&in, "Binary files ") ||
                               git_apply_at (&in, "Files ");
-            if (!shown && !file->is_binary && !file->is_new && !file->is_delete && !file->is_rename &&
+            if (!shown && !file->is_binary && !file->is_new && !file->is_delete &&
+                !(file->is_rename && !file->quiet) &&
                 !file->is_copy &&
                 !(file->old_mode && file->new_mode && file->old_mode != file->new_mode)) {
                 git_apply_wrong ("patch with only garbage at line %ld", in.number);
