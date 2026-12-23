@@ -350,6 +350,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git merge`, `checkout`, `switch` and `reset --keep` stop at a file that was only taken out of the index and that they would remove. `git reset` leaves no conflict in the index.
 - `git clean` leaves repositories inside of untracked directories, and ignored files in them, alone; it removed both. It refuses to remove the current directory and has `-e`.
 - `git mv` refuses to move a file in conflict or one that is not tracked, does not make directories that are missing, checks every move before the first, and notes what was moved if a later one fails.
+- `git stash` keeps what is staged of a new file that is gone from the folder, so that `git stash pop` brings it back; before, only `--index` did.
 - `git am` reads names and subjects that are encoded, headers that are folded or stand in the text, and mails in quoted-printable, base64, other
   encodings or several parts; before, they went into the commit as they stood in the mail. It has `-s`, `--empty`, `--allow-empty`, `--quit` and
   `--show-current-patch`, and `--abort` keeps commits made meanwhile.

@@ -262,6 +262,10 @@ git_stash_gather (git_context *ctx, struct git_state *state,
                          known->path);
                 there = -1;
             } else if (!gone && S_ISDIR (st.st_mode)) changed = changed || held;
+            else if (gone && held && !was && !(held->flags2 & 0x2000)) {
+                /* What is staged as new and stands nowhere else goes along. */
+                changed = 1;
+            }
             else if (gone || !held ||
                      (S_ISREG (st.st_mode) && access (full, R_OK) < 0) ||
                      !bgit_worktree_matches (&ctx->odb, full, held, &st)) {
