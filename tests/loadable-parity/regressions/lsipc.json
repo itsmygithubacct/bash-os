@@ -22,6 +22,18 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nfor o in '-o RESOURCE,DESCRIPTION' '--noheadings -r -o RESOURCE,DESCRIPTION' '-J -o RESOURCE'; do t lsipc $o; done\nfor o in '-m -i 999999999' '-q -i 999999999' '-s -i 999999999' '-m -i x' '-Q -N /nosuch' '-M -N nosuch' '-i 1' '-m -q -i 1' '-o x' '-m -o x' '-J -r' '-J -e' x -x -H; do t lsipc $o; done\n"
+    },
+    {
+      "id": "odd-entries",
+      "kind": "parity",
+      "purpose": "Pipes, links and folders that somebody put among the POSIX objects are passed over and do not block; /dev/shm is the private one of the test.",
+      "requires": [
+        "lsipc"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\ncd /dev/shm; [[ -z $(echo *) || $(echo *) == '*' ]] || exit 9\nmkfifo sem.pipe plain; ln -s /etc/passwd sem.link; ln -s nowhere none; mkdir sem.dir; printf '\\5\\0\\0\\0abcdefgh' > sem.good; printf abc > sem.short; echo x > file\nfor o in '-S -o NAME,SVAL' '-M -o NAME,SIZE' '-S -N pipe' '-S -N link' '-M -N none'; do echo \"## $o\"; lsipc $o 2>&1 || echo \"rc=$?\"; done\nrm -f sem.pipe plain sem.link none sem.good sem.short file; rmdir sem.dir\n"
     }
   ]
 }

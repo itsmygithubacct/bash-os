@@ -381,10 +381,15 @@ li_posix (int kind)
         } else if (kind == LK_PSEM) {
             /* The value is what the semaphore begins with. */
             unsigned value = 0;
-            fd = openat (dirfd (d), e->d_name, O_RDONLY | O_CLOEXEC);
+            /* Anybody can put a link or a pipe there, which would block. */
+            fd = openat (dirfd (d), e->d_name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
             if (fd < 0)
                 continue;
-            if (read (fd, &value, sizeof value) == (ssize_t) sizeof value)
+            if (fstat (fd, &st) || !S_ISREG (st.st_mode)) {
+                close (fd);
+                continue;
+            }
+            if (read (fd, &value, sizeof value) > 0)
                 o.value = value;
             close (fd);
         }
