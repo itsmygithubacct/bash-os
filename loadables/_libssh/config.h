@@ -8,6 +8,7 @@
 #define HAVE_CONFIG_H 1
 #define HAVE_STRTOULL 1
 #define HAVE_SNPRINTF 1
+#define HAVE_STRNDUP 1
 #define HAVE_GETADDRINFO 1
 #define HAVE_GAI_STRERROR 1
 #define HAVE_NETDB_H 1
