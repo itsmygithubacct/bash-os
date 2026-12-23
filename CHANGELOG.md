@@ -11,6 +11,8 @@ All notable changes to bash-os are recorded here. Versions follow
   changes, two commands at once could undo each other's work, and files that need a filter (`git-lfs`, `git-crypt`) were
   stored unfiltered. `git gc` or `git repack -d` in a clone made with `--shared` could delete objects of the repository it
   borrows from. Check such a repository, and the one it borrows from, with `git fsck` of Debian's Git.
+- `git checkout`, `switch`, `merge`, `reset`, `cherry-pick` and `rebase` wrote over an edit in a file marked
+  `--assume-unchanged` or `--skip-worktree`, without a message. They stop now, as Git does.
 - `git` with `credential.helper store` could send a kept password to another server: an address such as
   `http://other.example/x@host.example` was given the one of `host.example`. Such an address can also stand in a
   `.gitmodules` file. If you used the store with addresses you do not trust, change those passwords.

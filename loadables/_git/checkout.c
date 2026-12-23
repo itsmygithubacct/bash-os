@@ -424,6 +424,31 @@ bgit_checkout_entry (const bgit_repo *repo, bgit_odb *odb, bgit_index_entry *ent
     return bgit_checkout_stat (repo, entry);
 }
 
+/* The entry without the marks by which git is told not to look at its file: what
+   is to be written over has to be looked at all the same. */
+static bgit_index_entry
+bgit_checkout_seen (const bgit_index_entry *entry)
+{
+    bgit_index_entry seen = *entry;
+    seen.flags &= ~0x8000;
+    seen.flags2 &= ~0x4000;
+    return seen;
+}
+
+/* Does the file of an entry with such a mark hold an edit? */
+static int
+bgit_checkout_hidden (const bgit_repo *repo, bgit_odb *odb, const bgit_index_entry *entry)
+{
+    char full[4096];
+    struct stat st;
+    if ((!(entry->flags & 0x8000) && !(entry->flags2 & 0x4000)) || entry->mode == 0160000 ||
+        snprintf (full, sizeof full, "%s/%s", repo->work_tree, entry->path) >=
+            (int) sizeof full || lstat (full, &st) < 0)
+        return 0;
+    bgit_index_entry seen = bgit_checkout_seen (entry);
+    return S_ISDIR (st.st_mode) || !bgit_worktree_matches (odb, full, &seen, &st);
+}
+
 /* The first thing in the way: PATH, or the file one of its directories is. */
 static char *
 bgit_lost_name (const struct bgit_lost *lost, const char *path)
@@ -470,11 +495,12 @@ bgit_checkout_lost (const bgit_repo *repo, bgit_odb *odb,
         if (staged) {
             char full[4096];
             struct stat st;
+            bgit_index_entry seen = bgit_checkout_seen (staged);
             if (snprintf (full, sizeof full, "%s/%s", repo->work_tree, path) >=
                 (int) sizeof full) rc = -1;
             else if (staged->mode != 0160000 && lstat (full, &st) == 0 &&
                      (S_ISDIR (st.st_mode) ||
-                      !bgit_worktree_matches (odb, full, staged, &st)))
+                      !bgit_worktree_matches (odb, full, &seen, &st)))
                 rc = bgit_lost_add (&lost->stale, path);
         } else if (changes[i].written) {
             bgit_ignore_on_the_way (&ignore, repo, path);
@@ -606,9 +632,10 @@ bgit_checkout_carry (const bgit_repo *repo, bgit_odb *odb, const char *from,
             struct stat st;
             if (snprintf (full, sizeof full, "%s/%s", repo->work_tree, path) >=
                 (int) sizeof full) goto out;
+            bgit_index_entry seen = bgit_checkout_seen (mine);
             if (lstat (full, &st) == 0)
                 stale = S_ISDIR (st.st_mode) ||
-                        !bgit_worktree_matches (odb, full, mine, &st);
+                        !bgit_worktree_matches (odb, full, &seen, &st);
         }
         if ((stopped && bgit_lost_add (&lost->changed, path) < 0) ||
             (stale && bgit_lost_add (&lost->stale, path) < 0))
@@ -675,6 +702,18 @@ bgit_checkout_tree (const bgit_repo *repo, bgit_odb *odb, const char *tree,
     if (n_target > 1) qsort (target, n_target, sizeof *target, bgit_index_path_cmp);
     if (*n > 1) qsort (*index, *n, sizeof **index, bgit_index_path_cmp);
 
+    /* An edit git was told not to look at is not known to anyone: it stops this. */
+    for (size_t i = 0; i < *n; i++) {
+        const bgit_index_entry *mine = &(*index)[i], *wanted;
+        if (!bgit_checkout_hidden (repo, odb, mine)) continue;
+        wanted = bgit_entry_search (target, n_target, mine->path);
+        if (wanted && bgit_same_content (mine, wanted)) continue;
+        fflush (stdout);
+        fprintf (stderr, "error: Entry '%s' not uptodate. Cannot merge.\n", mine->path);
+        bgit_index_free_entries (target, n_target);
+        return -1;
+    }
+
     /* Remove what the new tree does not have, then write what it does. */
     for (size_t i = 0; i < *n; i++)
         if (!bgit_entry_search (target, n_target, (*index)[i].path))
@@ -686,6 +725,13 @@ bgit_checkout_tree (const bgit_repo *repo, bgit_odb *odb, const char *tree,
         const bgit_index_entry *staged = bgit_entry_search (*index, *n, target[i].path);
         struct stat st;
         int exists = lstat (full, &st) == 0;
+        if (staged && (staged->flags2 & 0x4000) && bgit_same_content (staged, &target[i]) &&
+            bgit_checkout_hidden (repo, odb, staged)) {
+            char *path = target[i].path;
+            target[i] = *staged;
+            target[i].path = path;
+            continue;
+        }
         /* Where the right content is there already, the file is left alone
            and keeps its stat. */
         int right = exists && staged && bgit_same_content (staged, &target[i]) &&

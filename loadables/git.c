@@ -20023,7 +20023,10 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
             if (!marks[i] || stage || entry->mode == 0160000) continue;
             snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, entry->path);
             if (lstat (full, &st) < 0 || S_ISDIR (st.st_mode)) continue;
-            int local = !bgit_worktree_matches (&ctx->odb, full, entry, &st);
+            /* Also a file git is told to do without is looked at before it goes. */
+            bgit_index_entry seen = *entry;
+            seen.flags2 &= ~0x4000;
+            int local = !bgit_worktree_matches (&ctx->odb, full, &seen, &st);
             bgit_index_entry *was = git_index_lookup (old, n_old, entry->path);
             int staged = !was || was->mode != entry->mode ||
                          memcmp (was->sha, entry->sha, sizeof was->sha);
