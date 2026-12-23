@@ -76,7 +76,10 @@ def main():
                         (f.root/(name+'.receipt')).unlink(missing_ok=True)
                         usage=resource.getrusage(resource.RUSAGE_CHILDREN)
                         start=time.perf_counter_ns()
-                        result=f.run('once',name,timeout=60)
+                        # In a build before 0.1.9 the command has the name of runit's once.
+                        word='foreground' if b'sv foreground' in Path(binaries[key]).read_bytes() else 'once'
+                        start=time.perf_counter_ns()
+                        result=f.run(word,name,timeout=60)
                         elapsed=(time.perf_counter_ns()-start)/1e6
                         done=resource.getrusage(resource.RUSAGE_CHILDREN)
                         logged=(f.root/'logs'/name).read_bytes()

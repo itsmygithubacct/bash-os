@@ -172,6 +172,7 @@ check 'rsync with the reference on the other side' python3 tests/rsync-pairs.py 
 check 'rsync damaged streams' python3 tests/rsync-damage.py out/bash --seconds 20
 check 'rsync merged source deletion' python3 tests/astra-rsync-delete.py out/bash
 check 'sv owned readiness and backpressure' python3 tests/astra-sv-readiness.py out/bash
+check 'sv as in runit' python3 tests/sv-runit.py out/bash
 check 'RTSP private loopback protocol' python3 tests/sol-rtspcat-loopback.py --binary out/bash --report "$scratch/rtspcat-native.json"
 check 'RTSP root-relative control URI' python3 tests/astra-rtspcat-control.py out/bash
 check 'mail private queue and SMTP' python3 tests/sol-mail-check.py out/bash

@@ -153,9 +153,11 @@ def checks(binary):
     with tempfile.TemporaryDirectory(prefix='sol-sv-') as root:
         f = Fixture(binary, root)
         try:
-            for args in [(), ('log',), ('up',), ('once',), ('unknown',), ('log','../escape')]:
+            for args in [('log',), ('foreground',), ('log','../escape')]:
                 f.run(*args, rc=2)
-            f.run('once', 'missing', rc=1)
+            for args in [(), ('up',), ('unknown',), ('unknown','fixture')]:
+                f.run(*args, rc=100)
+            f.run('foreground', 'missing', rc=1)
             # Tail output oracle uses LF only, including NUL, long and unterminated rows.
             for payload in (b'', b'one', b'one\n', b'\n\n', b'a\0b\xff\n'+b'x'*100000+b'\nlast',
                             b''.join(bytes([i%256])+b' row\n' for i in range(1000))):
@@ -214,18 +216,18 @@ sv log fixture > /dev/null''')
             for timestamp in (False, True):
                 name = 'capture'+str(int(timestamp))
                 f.producer(name, payload, timestamp)
-                f.run('once',name)
+                f.run('foreground',name)
                 actual = (f.root/'logs'/name).read_bytes()
                 assert (unframe(actual) if timestamp else actual) == payload
                 for n in (2, 200):
                     expected = subprocess.check_output(['/usr/bin/tail','-n',str(n),str(f.root/'logs'/name)])
                     assert f.run('log',name,'-n',str(n)).stdout == expected
                 assert (f.root/(name+'.receipt')).read_text() == str(len(payload))+' '+hashlib.sha256(payload).hexdigest()
-            f.run(script='PATH=\na=(/proc/$$/fd/*); before=${#a[@]}\nfor ((i=0;i<4;i++)); do\n  : > "$BASHSV_LOGDIR/capture1"\n  sv once capture1 > /dev/null || exit\n  sv once capture0 > /dev/null || exit\ndone\na=(/proc/$$/fd/*); [[ ${#a[@]} == "$before" ]] || exit 92\n(exit 7) & child=$!; wait "$child"; [[ $? == 7 ]]\n')
+            f.run(script='PATH=\na=(/proc/$$/fd/*); before=${#a[@]}\nfor ((i=0;i<4;i++)); do\n  : > "$BASHSV_LOGDIR/capture1"\n  sv foreground capture1 > /dev/null || exit\n  sv foreground capture0 > /dev/null || exit\ndone\na=(/proc/$$/fd/*); [[ ${#a[@]} == "$before" ]] || exit 92\n(exit 7) & child=$!; wait "$child"; [[ $? == 7 ]]\n')
             print('capture: binary, long, unterminated, pipe backpressure and FD balance', flush=True)
             # Rotation occurs when opening a service log, not mid-stream.
             f.service('rotate', 'printf 12345678', config='s8\nn3\n')
-            f.run(script='PATH=; for ((i=0;i<5;i++)); do sv once rotate || exit; done')
+            f.run(script='PATH=; for ((i=0;i<5;i++)); do sv foreground rotate || exit; done')
             for suffix in ('','.1','.2','.3'):
                 assert (f.root/'logs'/('rotate'+suffix)).read_bytes() == b'12345678'
             assert not (f.root/'logs/rotate.4').exists()
@@ -240,7 +242,7 @@ sv log fixture > /dev/null''')
             f.wait(lambda: (f.root/'oneshot.count').read_bytes() == b'xx', 'oneshot reenable')
             f.wait(lambda: not f.text('oneshot','pid') and not f.text('oneshot','super-pid'), 'oneshot cleanup')
             f.service('badpolicy','exit 0','# restart: invalid\n')
-            f.run('once','badpolicy',rc=1)
+            f.run('foreground','badpolicy',rc=1)
             f.up('badpolicy')
             f.wait(lambda: f.text('badpolicy','status') == 'policy-error rc=2\n', 'bad policy')
             print('lifecycle: oneshot idempotence, down/up and invalid policy',flush=True)
@@ -309,30 +311,30 @@ sv log fixture > /dev/null''')
             # Failed log output must be reported, while the child still drains and exits.
             f.producer('failed', b'row\n'*10000)
             (f.root/'logs/failed').symlink_to('/dev/full')
-            f.run('once','failed',rc=1)
+            f.run('foreground','failed',rc=1)
             assert (f.root/'failed.receipt').exists()
             f.up('failed')
             f.wait(lambda: 'log-failed errno=' in f.text('failed','status'), 'supervised log error')
             f.wait(lambda: not f.text('failed','pid') and not f.text('failed','super-pid'), 'failed PID cleanup')
             f.producer('directfailed', b'row\n'*10000, timestamp=False)
             (f.root/'logs/directfailed').symlink_to('/dev/full')
-            f.run('once','directfailed',rc=1)
+            f.run('foreground','directfailed',rc=1)
             assert not (f.root/'directfailed.receipt').exists()
             # An open failure must not execute the service or leak its output.
             f.producer('noopen', b'nope')
             (f.root/'logs/noopen').mkdir()
-            f.run('once','noopen',rc=1)
+            f.run('foreground','noopen',rc=1)
             assert not (f.root/'noopen.receipt').exists()
             f.producer('noopen-direct',b'nope',timestamp=False)
             (f.root/'logs/noopen-direct').mkdir()
-            f.run('once','noopen-direct',rc=1)
+            f.run('foreground','noopen-direct',rc=1)
             assert not (f.root/'noopen-direct.receipt').exists()
             if os.environ.get('SV_TEST_WRITE_SHIM'):
                 f.producer('shortwrite', b'short\0record\n'*1000)
                 saved_preload = f.env.get('LD_PRELOAD')
                 f.env['LD_PRELOAD'] = os.environ['SV_TEST_WRITE_SHIM']
                 f.env['SV_TEST_WRITE_TARGET'] = str(f.root/'logs/shortwrite')
-                f.run('once','shortwrite')
+                f.run('foreground','shortwrite')
                 assert unframe((f.root/'logs/shortwrite').read_bytes()) == b'short\0record\n'*1000
                 f.env.pop('SV_TEST_WRITE_TARGET')
                 if saved_preload is None:
@@ -548,7 +550,7 @@ sv log fixture > /dev/null''')
             f.service('both', 'exec '+sys.executable+' "$SV_TEST_ROOT/both.py"', '# restart: never\n', 's100000\nn16\n')
             (f.root/'both.py').write_text("import os,time\nfor k in range(500):\n"
                 " os.write(1,b''.join(b'<%d %06d %s>\\n'%(os.getpid(),k*20+i,b'x'*60) for i in range(20)))\n time.sleep(.003)\n")
-            f.run(script='PATH=; sv once both & sv once both & wait')
+            f.run(script='PATH=; sv foreground both & sv foreground both & wait')
             parts=sorted((f.root/'logs').glob('both*'), key=lambda x: -int(x.suffix[1:] or 0))
             data=b''.join(x.read_bytes() for x in parts)
             seen=re.findall(rb'<(\d+) (\d+) x{60}>', data)
@@ -559,7 +561,7 @@ sv log fixture > /dev/null''')
             f.wait(lambda: f.text('beside','pid') and (f.root/'logs/beside').exists(), 'beside')
             with (f.root/'logs/beside').open('ab') as extra:
                 extra.write((b'x'*99+b'\n')*1200)
-            f.run(script='PATH=; ONCE=1 sv once beside')
+            f.run(script='PATH=; ONCE=1 sv foreground beside')
             assert os.path.samefile(f'/proc/{int(f.text("beside","pid"))}/fd/1', f.root/'logs/beside'), 'the log went away from the service'
             f.run('down','beside')
             f.wait(lambda: not f.text('beside','super-pid'), 'beside stop')

@@ -57,7 +57,7 @@ static struct
 /* The repair is done by a child, whose writes stay in memory. Its parent, that
    has not looked at anything yet, has another child check what came out, and
    only when that finds nothing any more it goes to the device. */
-enum { CK_WRITE = 'w', CK_LOOK = 'l', CK_AGAIN = 99, CK_STOPPED = -2 };
+enum { CK_WRITE = 'w', CK_LOOK = 'l', CK_AGAIN = 99, CK_NO_MEMORY = 98, CK_STOPPED = -2 };
 static int ck_read_fd = -1, ck_write_fd = -1;   /* the device, from the start to the end */
 static struct xf ck_mmp_fs;
 static struct xc_mmp ck_mmp;                    /* multiple mount protection, taken by the parent */
@@ -82,20 +82,113 @@ ck_exit (int status)
     _exit (status);
 }
 
+static unsigned char *ck_claimed;       /* by cluster: what somebody had on the device, at the end of the first pass 1 */
+static unsigned char *ck_shared_before; /* by cluster: what has to be written last because of an earlier round */
+static int ck_rounds = -1;              /* a file in memory: these two for the next round, and all that had an owner in one of them */
+static struct xw_bits ck_first, ck_last;        /* in the parent, by pieces of 1024 bytes */
+#define CK_FIRST ((uint64_t) 1 << 63)
+#define CK_LAST ((uint64_t) 1 << 62)
+
+static int ck_kept_block (uint64_t block);
+static int ck_resize_anew;
+static void ck_die (const char *format, ...) __attribute__ ((noreturn, format (printf, 1, 2)));
+
+/* When a piece of 1024 bytes is written. First the places that nobody had: the copies are there
+   before anything points to them, and before what they were made of is changed. Last what several
+   had, or what a new inode 7 takes from a file: the others have to point to their copies by then. */
+static uint64_t
+ck_when (uint64_t piece)
+{
+    uint64_t block = piece * 1024, c;
+
+    if (ck_claimed == NULL || block < ck_fs.base)
+        return 0;
+    block = (block - ck_fs.base) / ck_fs.bs;
+    if (block < ck_fs.first || block >= ck_fs.blocks)
+        return 0;
+    c = (block - ck_fs.first) / ck_fs.ratio;
+    if (!(ck_claimed[c >> 3] >> (c & 7) & 1))
+        return CK_FIRST;
+    return (ck_twice[c >> 3] | (ck_shared_before ? ck_shared_before[c >> 3] : 0)) >> (c & 7) & 1 || (ck_resize_anew && ck_kept_block (block)) ? CK_LAST : 0;
+}
+
+static size_t
+ck_map_size (void)
+{
+    return (size_t) ((ck_fs.blocks - ck_fs.first) / ck_fs.ratio) / 8 + 1;
+}
+
+/* A check that begins again finds what the round before it has changed, in memory: copies that
+   have an owner, blocks that only one file still has. The device knows nothing of that, and the
+   order of the writing goes by what is on the device. So the first round tells the others. */
+static void
+ck_remember (void)
+{
+    size_t n = ck_map_size ();
+    uint64_t size = n;
+
+    if (ck_rounds < 0 || ck_claimed == NULL)
+        return;
+    for (size_t i = 0; i < n; i++)
+        ck_twice[i] |= ck_shared_before ? ck_shared_before[i] : 0;
+    for (uint64_t b = ck_fs.first; ck_resize_anew && b < ck_fs.blocks; b++)
+        if (ck_kept_block (b))
+            ck_twice[(b - ck_fs.first) / ck_fs.ratio >> 3] |= (unsigned char) (1 << ((b - ck_fs.first) / ck_fs.ratio & 7));
+    if (xf_pwrite_now (ck_rounds, &size, 8, 0) || xf_pwrite_now (ck_rounds, ck_claimed, n, 8) || xf_pwrite_now (ck_rounds, ck_twice, n, 8 + n)
+        || xf_pwrite_now (ck_rounds, ck_w.late, n, 8 + 2 * n))
+        ck_die ("%s while beginning again", strerror (ENOMEM));
+}
+
+/* What has an owner now is not taken for anything new, nor is what had one in an earlier round:
+   the writing can end in the middle. */
+static void
+ck_recall (void)
+{
+    size_t n = ck_map_size ();
+    unsigned char *late = xf_alloc (n);
+    uint64_t size = 0;
+    struct stat st;
+
+    ck_claimed = xf_alloc (n);
+    memcpy (ck_claimed, ck_used, n);
+    memcpy (late, ck_used, n);
+    if (ck_rounds >= 0 && fstat (ck_rounds, &st) == 0 && st.st_size > 0)
+    {
+        unsigned char *before = xf_alloc (n);
+
+        ck_shared_before = xf_alloc (n);
+        if (xf_pread_now (ck_rounds, &size, 8, 0) || size != n || xf_pread_now (ck_rounds, ck_claimed, n, 8) || xf_pread_now (ck_rounds, ck_shared_before, n, 8 + n)
+            || xf_pread_now (ck_rounds, before, n, 8 + 2 * n))
+            ck_die ("%s while beginning again", "The filesystem has another size than before");
+        for (size_t i = 0; i < n; i++)
+            late[i] |= before[i];
+        free (before);
+    }
+    ck_w.late = late;
+}
+
+static int
+ck_stage (uint64_t piece)
+{
+    return xw_bits_get (&ck_first, piece) ? 0 : xw_bits_get (&ck_last, piece) ? 2 : 1;
+}
+
 /* Hand what is held to the parent; what it says: 0 written, -1 still wrong, or an error. */
 static int
 ck_hand_over (int what)
 {
-    struct { int what, replayed; uint64_t n; } say = { what, ck_replayed, 0 };
+    struct { int what, replayed; uint64_t n, last; } say = { what, ck_replayed, 0, 0 };
     int answer = EIO;
 
     for (size_t i = 0; i < xh.room; i++)
         if (xh.piece[i].name)
         {
             static const unsigned char none[1024];
-            uint64_t at = say.n++ * (8 + sizeof none);
+            uint64_t at = say.n++ * (8 + sizeof none), name = xh.piece[i].name;
 
-            if (xf_pwrite_now (ck_store, &xh.piece[i].name, 8, at) || xf_pwrite_now (ck_store, xh.piece[i].data ? xh.piece[i].data : none, sizeof none, at + 8))
+            say.last = name > say.last ? name : say.last;
+            name |= ck_when (name - 1);
+            if (xf_pwrite_now (ck_store, &name, 8, at) || xf_pwrite_now (ck_store, xh.piece[i].data ? xh.piece[i].data : none, sizeof none, at + 8))
                 return ENOMEM;
         }
     fflush (stdout);
@@ -364,6 +457,10 @@ ck_place (uint64_t block)
 
 static uint32_t ck_claiming;            /* the inode in work */
 static int ck_resize_bad;               /* what inode 7 says of blocks is not to be believed */
+static int ck_resize_anew;              /* and it is made anew when all claims are known */
+static void ck_resize_blocks (void (*see) (uint64_t at));
+static void ck_resize_share (uint64_t at);
+static void ck_resize_claim (uint64_t at);
 
 static void
 ck_claim (uint64_t block)
@@ -974,20 +1071,49 @@ static void ck_inside_wrong (uint32_t, const char *);
 
 /* Attribute blocks: several inodes may have the same. */
 
-struct ck_ea { uint64_t at; uint32_t count, said; uint64_t values; };
+struct ck_ea { uint64_t at; uint32_t count, said; uint64_t values; int wrong; };
 static struct ck_ea *ck_ea;
 static size_t ck_nea;
+static size_t *ck_ea_slot, ck_ea_slots, ck_ea_entered;  /* by the block: the number in ck_ea, and one; 0: free */
+
+static size_t
+ck_ea_place (uint64_t at)
+{
+    return (size_t) (at * 0x9E3779B97F4A7C15u >> 20) & (ck_ea_slots - 1);
+}
 static int ck_ea_done;          /* the counts on the disk were compared */
 
 static struct ck_ea *
 ck_find_ea (uint64_t at)
 {
-    for (size_t i = ck_nea; i-- > 0;)
-        if (ck_ea[i].at == at)
-            return ck_ea + i;
+    if (ck_ea_slots)
+        for (size_t i = ck_ea_place (at); ck_ea_slot[i]; i = (i + 1) & (ck_ea_slots - 1))
+            if (ck_ea[ck_ea_slot[i] - 1].at == at)
+                return ck_ea + ck_ea_slot[i] - 1;
     return NULL;
 }
 
+/* Number I is found by its block from now on. A place under its old block stays, and leads to nothing. */
+static void
+ck_ea_enter (size_t i)
+{
+    size_t at;
+
+    if ((ck_ea_entered + 1) * 2 > ck_ea_slots)
+    {
+        free (ck_ea_slot);
+        ck_ea_slots = ck_ea_slots ? ck_ea_slots * 2 : 256;
+        ck_ea_slot = xf_alloc (ck_ea_slots * sizeof *ck_ea_slot);
+        ck_ea_entered = 0;
+        for (size_t k = 0; k < ck_nea; k++)
+            if (k != i)
+                ck_ea_enter (k);
+    }
+    for (at = ck_ea_place (ck_ea[i].at); ck_ea_slot[at]; at = (at + 1) & (ck_ea_slots - 1))
+        ;
+    ck_ea_slot[at] = i + 1;
+    ck_ea_entered++;
+}
 
 struct ck_map
 {
@@ -997,7 +1123,7 @@ struct ck_map
     int deep;                   /* the levels of the map */
     uint32_t number;
     unsigned char *inode;
-    int dir, regular, asked, clear, changed, stop, depth;
+    int dir, regular, link, asked, clear, changed, stop, depth;
     unsigned long wrong;
     uint64_t blocks, last, before;      /* clusters counted; one more than the last logical block */
     uint64_t values;                    /* clusters of attributes in inodes of their own */
@@ -1055,11 +1181,11 @@ ck_dir_blocks (const unsigned char *inode)
     return (uint32_t) (n > ck_fs.blocks ? ck_fs.blocks : n);
 }
 
-/* A block of a directory that would make it too large. 1: it has to go. */
+/* A block of a directory that would make it too large, or the second one of a symbolic link. 1: it has to go. */
 static int
 ck_dir_big (struct ck_map *m, uint64_t logical, uint64_t at)
 {
-    if (!m->dir || logical < ck_dir_most ())
+    if (m->link ? logical == 0 : !m->dir || logical < ck_dir_most ())
         return 0;
     if (!m->big)
     {
@@ -1067,7 +1193,8 @@ ck_dir_big (struct ck_map *m, uint64_t logical, uint64_t at)
         m->asked = 1;
         m->clear = m->big > 0;
     }
-    ck_say ("Block #%llu (%llu) causes directory to be too big.  %s.\n", (unsigned long long) logical + (xf_g32 (m->inode + 32) & 0x80000 ? 1 : 0), (unsigned long long) at, m->big > 0 ? "CLEARED" : "IGNORED");
+    ck_say ("Block #%llu (%llu) causes %s to be too big.  %s.\n", (unsigned long long) logical + (xf_g32 (m->inode + 32) & 0x80000 ? 1 : 0), (unsigned long long) at,
+            m->link ? "symlink" : "directory", m->big > 0 ? "CLEARED" : "IGNORED");
     return 1;
 }
 
@@ -1194,7 +1321,7 @@ ck_old (struct ck_map *m, unsigned char *slot, int level, uint64_t logical)
         xf_p32 (slot, 0);
         return 1;
     }
-    if (level == 0)
+    if (level == 0 || m->link)
     {
         if (ck_dir_big (m, logical, at))
         {
@@ -1392,6 +1519,16 @@ ck_extents (struct ck_map *m, unsigned char *node, size_t size, int depth, uint6
                 i--;
             }
             continue;
+        }
+        if (depth == 0 && ck_fs.ratio > 1 && (at - ck_fs.first) % ck_fs.ratio != logical % ck_fs.ratio)
+        {   /* the kernel frees whole clusters: it would take blocks from others */
+            if (ck_ask (0, &ck_fix, "Inode %u logical block %u (physical block %llu) violates cluster allocation rules.\n", m->number, logical, (unsigned long long) at))
+            {
+                printf ("%s: Blocks that lie wrong in their cluster (bigalloc) cannot be moved here.\n", ck_device);
+                ck_invalid = 1;
+                ck_aborted ();
+            }
+            ck_failed |= !ck_no;
         }
         if (depth && ++m->nodes > ck_fs.blocks)
             ck_too_much ("The map of an inode goes in circles");
@@ -1889,7 +2026,8 @@ ck_blocks (struct ck_map *m)
                 if (more == NULL)
                     ck_die ("out of memory");
                 ck_ea = more;
-                ck_ea[ck_nea++] = (struct ck_ea) { file, 1, xf_g32 (b + 4), values };
+                ck_ea[ck_nea++] = (struct ck_ea) { file, 1, xf_g32 (b + 4), values, 0 };
+                ck_ea_enter (ck_nea - 1);
             }
         }
         else
@@ -2221,6 +2359,13 @@ ck_one_inode (uint32_t number, unsigned char *inode)
                  || (ck_fs.ro_compat & FR_PROJECT && number == xf_g32 (ck_fs.sb + SB_PROJECT_QUOTA));
 
     ck_claiming = number;
+    if (number == 7 && ck_resize_anew)
+    {
+        ck_set (ck_inodes, 7, 1);
+        ck_said[7] = 1;
+        ck_resize_blocks (ck_resize_claim);
+        return;
+    }
     mode = xf_g16 (inode) & 0170000;
     if (xf_g32 (inode + 20) && xf_g32 (inode + 20) < ck_fs.inodes)
     {   /* no time, but the number of the next one in the list of deleted files */
@@ -2535,6 +2680,7 @@ ck_one_inode (uint32_t number, unsigned char *inode)
     }
     m.dir = mode == 0040000;
     m.regular = mode == 0100000;
+    m.link = mode == 0120000 && !(xf_g32 (inode + 32) & 0x80000);
     switch (mode)
     {
     case 0040000: ck_add_dir (number); ck_count.dirs++; break;
@@ -2694,8 +2840,17 @@ ck_attribute_counts (void)
     for (size_t i = 0; i < ck_nea; i++)
         if (ck_ea[i].count != ck_ea[i].said
             && ck_ask (0, &ck_fix, "Extended attribute block %llu has reference count %u, should be %u.  ", (unsigned long long) ck_ea[i].at, ck_ea[i].said, ck_ea[i].count))
-            ck_ea_write (ck_ea + i);
+            ck_ea[i].wrong = 1;
     ck_ea_done = 1;
+}
+
+/* The numbers go into the blocks when each has its own: a file that had one, too, keeps its contents. */
+static void
+ck_attribute_write (void)
+{
+    for (size_t i = 0; i < ck_nea && !ck_no; i++)
+        if (ck_ea[i].wrong && ck_ea[i].count)
+            ck_ea_write (ck_ea + i);
 }
 
 /* ---- blocks that more than one owner claims ---- */
@@ -3205,7 +3360,10 @@ ck_clone_ea (uint32_t number)
         ck_put (other, inode);
     }
     if (a)
+    {
         a->at = to;
+        ck_ea_enter ((size_t) (a - ck_ea));
+    }
     if (a && ck_fs.ro_compat & FR_CSUM)
     {   /* the sum goes by the place */
         unsigned char *b = xf_alloc (ck_fs.bs);
@@ -3358,9 +3516,11 @@ ck_shared (void)
 
         if (!ck_get (ck_inodes, i) || xf_inode (x, i, inode) || (i == 7 && ck_resize_bad))
             continue;
-        if (xg_mapped (x, inode))
+        if (i == 7 && ck_resize_anew)
+            ck_resize_blocks (ck_resize_share);
+        else if (xg_mapped (x, inode))
             xg_walk (x, inode, ck_claim_run, &i);
-        file = ck_ea_block (inode);
+        file = i == 7 && ck_resize_anew ? 0 : ck_ea_block (inode);
         if (file && ck_find_ea (file))
             ck_claim_add (i, file, 1);
         else if (file && !ck_in_heads (file))
@@ -4184,16 +4344,65 @@ ck_resize_inode (void)
         }
     ck_resize_bad = !good;
     if (!good && ck_ask (0, &ck_recreate, "Resize inode not valid.  ") && !ck_no)
-    {
+    {   /* not yet: the bitmap can call a block free that a file has */
         ck_resize_bad = 0;
-        if (ck_place (dind) && !ck_in_heads (dind))
-            xw_mark (&ck_w, dind, 0);
-        xw_make_resize (&ck_w);
+        ck_resize_anew = 1;
     }
 out:
     free (inode);
     free (top);
     free (part);
+}
+
+/* The blocks that a new inode 7 is going to have; SEE gets each of them. */
+static void
+ck_resize_blocks (void (*see) (uint64_t at))
+{
+    struct xf *x = &ck_fs;
+    uint32_t reserved = xf_g16 (x->sb + SB_RESERVED_GDT);
+    uint64_t first = x->first + (uint64_t) (x->first == 0 && x->bs == 1024) + 1 + x->desc_blocks;
+
+    for (uint32_t g = 0; g < x->groups; g++)
+        for (uint32_t i = 0; i < reserved && (g == 0 || xf_has_super (x, g)); i++)
+            if (ck_place (first + i + (uint64_t) g * x->group_blocks))
+                see (first + i + (uint64_t) g * x->group_blocks);
+}
+
+static void
+ck_resize_claim (uint64_t at)
+{
+    ck_claim (at);
+}
+
+static void
+ck_resize_share (uint64_t at)
+{
+    ck_claim_add (7, at, 0);
+}
+
+/* All claims are known, and whoever had one of its blocks has a copy. */
+static void
+ck_resize_make (void)
+{
+    struct xf *x = &ck_fs;
+    unsigned char *inode;
+    uint64_t dind;
+
+    if (!ck_resize_anew || ck_failed)
+        return;
+    inode = xf_alloc (x->inode_size);
+    dind = xf_inode (x, 7, inode) ? 0 : xf_g32 (inode + 40 + 13 * 4);
+    free (inode);
+    if (ck_place (dind) && !ck_get (ck_used, ck_cluster (dind)))
+        xw_mark (&ck_w, dind, 0);       /* its old one, which nobody else has */
+    ck_w.resize_at = ck_room (x->first + 2 + xf_g16 (x->sb + SB_RESERVED_GDT) + x->desc_blocks + x->table_blocks, 1);
+    if (ck_w.resize_at == 0)
+    {
+        printf ("%s: There is no free block for the resize inode. Make room in the filesystem, or make it larger, and check it again.\n", ck_device);
+        ck_invalid = 1;
+        ck_aborted ();
+    }
+    xw_make_resize (&ck_w);
 }
 
 /* What is left of the list of orphans leads nowhere. */
@@ -4254,7 +4463,11 @@ ck_pass_1 (void)
     ck_write_bad ();
     ck_orphans_left ();
     ck_attribute_counts ();
+    if (!ck_no)
+        ck_recall ();
     ck_shared ();
+    ck_attribute_write ();
+    ck_resize_make ();
     if (!ck_get (ck_dirs, 2))
     {
         printf ("Root inode not allocated.\n");
@@ -6502,13 +6715,16 @@ ck_replay (struct xw *w)
 }
 
 /* Write what is held. A superblock without the clean mark goes first and the
-   right one last, so that a power failure between them is noticed. */
+   right one last, so that a power failure between them is noticed. An image with
+   holes gets the room for all of it before the first write. */
 static int
 ck_write_out (int replayed)
 {
     unsigned char sb[1024], last[1024];
     int fd = ck_write_fd, r = xf_pread (fd, last, sizeof last, 1024), no_sum;
 
+    if (r == 0 && (r = xh_reserve (fd)) != 0)
+        fprintf (stderr, "%s: There is no room for the image %s to hold the repair; nothing was changed.\n", ck_program, ck_path_name);
     if (r == 0)
         r = xf_pread_now (fd, sb, sizeof sb, 1024);
     if (r == 0 && replayed)
@@ -6548,6 +6764,7 @@ ck_write_out (int replayed)
         if (r == 0 && fsync (fd) < 0 && errno != EINVAL)
             r = errno;
     }
+    xh_stage = ck_stage;
     if (r == 0)
         r = xh_release (fd);
     if (r == 0 && fsync (fd) < 0 && errno != EINVAL)
@@ -6780,10 +6997,13 @@ ck_leave (int status, int written)
 static int
 ck_divide (void)
 {
+    ck_rounds = memfd_create ("e2fsck", MFD_CLOEXEC);
+    if (ck_rounds < 0)
+        ck_die ("%s while starting the check", strerror (errno));
     for (int round = 0;; round++)
     {
         int ask[2], told[2], status = 0, store = memfd_create ("e2fsck", MFD_CLOEXEC), written = 0;
-        struct { int what, replayed; uint64_t n; } say;
+        struct { int what, replayed; uint64_t n, last; } say;
         pid_t child;
 
         fflush (NULL);
@@ -6814,6 +7034,8 @@ ck_divide (void)
 
             if (!xh.on)
                 xh_begin (1024);
+            xw_bits_begin (&ck_first, say.last + 1);
+            xw_bits_begin (&ck_last, say.last + 1);
             for (uint64_t i = 0; i < say.n && answer == 0; i++)
             {
                 unsigned char piece[8 + 1024];
@@ -6821,6 +7043,13 @@ ck_divide (void)
 
                 answer = xf_pread_now (store, piece, sizeof piece, i * sizeof piece);
                 memcpy (&number, piece, 8);
+                if (answer == 0 && number & (CK_FIRST | CK_LAST))
+                {
+                    struct xw_bits *when = number & CK_FIRST ? &ck_first : &ck_last;
+
+                    number &= ~(CK_FIRST | CK_LAST);
+                    xw_bits_set (when, number - 1);
+                }
                 if (answer == 0)
                     answer = xh_write (-1, piece + 8, 1024, (number - 1) * 1024);
             }
@@ -6834,6 +7063,7 @@ ck_divide (void)
                     int null = open ("/dev/null", O_RDWR);
 
                     ck_signals (SIG_IGN);
+                    xf_no_memory = CK_NO_MEMORY;
                     dup2 (null, 1);
                     dup2 (null, 2);
                     return 1;
@@ -6844,7 +7074,8 @@ ck_divide (void)
                 while (second > 0 && waitpid (second, &status, 0) < 0 && errno == EINTR)
                     ;
                 ck_second = 0;
-                answer = second < 0 ? errno : WIFEXITED (status) && WEXITSTATUS (status) == 0 ? 0 : ck_signal ? CK_STOPPED : -1;
+                answer = second < 0 ? errno : WIFEXITED (status) && WEXITSTATUS (status) == 0 ? 0 : ck_signal ? CK_STOPPED
+                         : WIFEXITED (status) && WEXITSTATUS (status) == CK_NO_MEMORY ? ENOMEM : -1;
             }
             if (answer == 0)
             {
@@ -7414,6 +7645,7 @@ ck_main (int argc, char **argv)
         r = ck_failed ? -1 : ck_hand_over ((ck_changed || ck_wrote) && !ck_invalid ? CK_LOOK : CK_WRITE);
         if (r < 0 && !ck_last_round && !ck_preen)
         {
+            ck_remember ();
             puts ("\nRestarting e2fsck from the beginning...");
             ck_exit (CK_AGAIN);
         }
@@ -7456,6 +7688,7 @@ bos_e2fsck (const char *name, WORD_LIST *list)
             builtin_usage ();
         return EXECUTION_SUCCESS;
     }
+    bos_no_child = xf_no_memory = 8;    /* 1 would say that it is repaired */
     return bos_run_apart (list, ck_main);
 }
 

@@ -18,7 +18,7 @@
       "id": "type-help-metadata",
       "kind": "contract",
       "purpose": "Use only Bash's type and help builtins to check the registered builtin kind and documented sv synopsis entries.",
-      "script": "kind=$(type -t sv)\n[[ $kind == builtin ]] || exit 41\ndoc=$(help sv)\n[[ $doc == *\"Service supervisor for bash-os.\"* ]] || exit 42\n[[ $doc == *\"sv log NAME [-n N]\"* ]] || exit 43\n[[ $doc == *\"sv shutdown\"* ]] || exit 44\nprintf '%s\\n' \"$kind\"",
+      "script": "kind=$(type -t sv)\n[[ $kind == builtin ]] || exit 41\ndoc=$(help sv)\n[[ $doc == *\"Control services:\"* ]] || exit 42\n[[ $doc == *\"sv log NAME [-n N]\"* ]] || exit 43\n[[ $doc == *\"sv shutdown\"* ]] || exit 44\nprintf '%s\\n' \"$kind\"",
       "expected_status": 0,
       "stdout": "builtin\n",
       "stderr": "empty"

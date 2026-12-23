@@ -154,6 +154,47 @@ xh_order (const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
+static int
+xh_name_order (const void *a, const void *b)
+{
+    uint64_t x = *(const uint64_t *) a, y = *(const uint64_t *) b;
+
+    return x < y ? -1 : x > y;
+}
+
+/* Fill the holes of an image where something is going to be written, so that it cannot
+   fail in the middle for want of room; 0, ENOSPC or EDQUOT. */
+static int XF_UNUSED
+xh_reserve (int fd)
+{
+    struct stat st;
+    uint64_t *name;
+    size_t n = 0;
+    int r = 0;
+
+    if (!xh.on || fstat (fd, &st) < 0 || !S_ISREG (st.st_mode))
+        return 0;
+    name = xf_alloc (xh.n * sizeof *name);
+    for (size_t i = 0; i < xh.room; i++)
+        if (xh.piece[i].name)
+            name[n++] = xh.piece[i].name - 1;
+    qsort (name, n, sizeof *name, xh_name_order);
+    for (size_t i = 0, k; i < n && r == 0; i += k)
+    {
+        for (k = 1; i + k < n && name[i + k] == name[i] + k; k++)
+            ;
+        while ((r = fallocate (fd, FALLOC_FL_KEEP_SIZE, (off_t) (name[i] * xh.size), (off_t) (k * xh.size)) < 0 ? errno : 0) == EINTR)
+            ;
+        if (r && r != ENOSPC && r != EDQUOT)
+        {   /* not every filesystem can do it */
+            r = 0;
+            break;
+        }
+    }
+    free (name);
+    return r;
+}
+
 /* Write what is held, in the order of the device; 0 or an error. */
 static int XF_UNUSED
 xh_release (int fd)
