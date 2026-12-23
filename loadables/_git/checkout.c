@@ -738,7 +738,7 @@ bgit_checkout_tree (const bgit_repo *repo, bgit_odb *odb, const char *tree,
         struct stat st;
         int exists = lstat (full, &st) == 0;
         if (staged && (staged->flags2 & 0x4000) && bgit_same_content (staged, &target[i]) &&
-            bgit_checkout_hidden (repo, odb, staged)) {
+            (!exists || bgit_checkout_hidden (repo, odb, staged))) {
             char *path = target[i].path;
             target[i] = *staged;
             target[i].path = path;

@@ -18,6 +18,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git stash`, `git reset --hard`, `git checkout -f` and others took the mark `--assume-unchanged` or `--skip-worktree` off
   a file. The next `git commit -a` could then commit an edit that was meant to stay out, such as a password. The mark
   stays now, as with Git.
+- `git update-index FILE` and a merge with a conflict took in such a hidden edit as well, and a marked file that was missing
+  was committed as deleted. With a folder in the place of a file, `git add` could write a commit that held the name twice,
+  which `git fsck` reports and servers refuse.
 - `git reset --hard COMMIT` wrote over an edit in a file marked `--assume-unchanged` or `--skip-worktree`. It stops now, as
   Git does.
 - `git` with `credential.helper store` could send a kept password to another server: an address such as

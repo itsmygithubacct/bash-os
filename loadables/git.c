@@ -4274,6 +4274,8 @@ git_state_load (git_context *ctx, struct git_state *state)
     return 0;
 }
 
+static int git_index_room (struct git_state *state, const char *path, int replace);
+
 /* Stage one working-tree file, replacing whatever the index held. */
 static int
 git_stage_file (git_context *ctx, struct git_state *state, const char *path,
@@ -4307,6 +4309,9 @@ git_stage_file (git_context *ctx, struct git_state *state, const char *path,
     if (bgit_hex_to_sha (id, entry.sha) < 0) return -1;
     size_t plen = strlen (path);
     entry.flags = (uint16_t) (plen > 0xFFF ? 0xFFF : plen);
+    /* A file and a directory of one name cannot both be there. */
+    if (!git_index_lookup (state->index, state->n_index, path))
+        git_index_room (state, path, 1);
     entry.path = strdup (path);
     if (!entry.path) return -1;
     return git_index_put (&state->index, &state->n_index, &state->cap_index,
@@ -4417,7 +4422,11 @@ git_update_one (git_context *ctx, struct git_state *state, const char *name, int
         return 0;
     }
     int there = lstat (full, &st) == 0 && !git_path_beyond (ctx, path);
-    if (!there && remove) bgit_index_remove_path (&state->index, &state->n_index, path);
+    /* One that git is not to look at is taken as it stands. */
+    int marked = held && !(held->flags & 0x3000) && !(remove && !there) &&
+                 ((held->flags & 0x8000) || (held->flags2 & 0x4000));
+    if (marked) ;
+    else if (!there && remove) bgit_index_remove_path (&state->index, &state->n_index, path);
     else if (!there) why = "does not exist and --remove not passed";
     else if (S_ISDIR (st.st_mode)) {
         char head[41];
@@ -4460,7 +4469,7 @@ git_update_one (git_context *ctx, struct git_state *state, const char *name, int
         return git_fatal ("Unable to process path %s", name);
     }
     if (verbose) printf ("add '%s'\n", path);
-    if (!chmod || !there) return 0;
+    if (!chmod || (!there && !marked)) return 0;
     for (size_t i = 0; i < state->n_index; i++) {
         bgit_index_entry *entry = &state->index[i];
         if (strcmp (entry->path, path)) continue;
@@ -4833,7 +4842,7 @@ git_stage_held (git_context *ctx, struct git_state *state,
     for (size_t i = 0; i < state->n_index; i++)
         if ((!i || strcmp (state->index[i].path, state->index[i - 1].path)) &&
             git_path_named (state->index[i].path, how->paths, how->n_paths) &&
-            !(state->index[i].flags2 & 0x4000) &&
+            !(state->index[i].flags2 & 0x4000) && !(state->index[i].flags & 0x8000) &&
             (names[n] = strdup (state->index[i].path)))
             n++;
     for (size_t i = 0; i < n && status < 2; i++) {
@@ -20372,6 +20381,22 @@ git_merge_goes (const bgit_merge_path *path)
     return path->our_mode && !path->mode && !path->absent && path->kind == BGIT_MERGE_CLEAN;
 }
 
+/* Whether the file PATH has an edit that git was told not to look at: a conflict
+   would take the mark off and show it as one of the merge. */
+static int
+git_merge_hides (git_context *ctx, struct git_state *state, const char *path)
+{
+    const bgit_index_entry *entry = git_index_lookup (state->index, state->n_index, path);
+    if (!entry || (!(entry->flags & 0x8000) && !(entry->flags2 & 0x4000))) return 0;
+    char full[4096];
+    struct stat st;
+    bgit_index_entry seen = *entry;
+    seen.flags &= ~0x8000;
+    seen.flags2 &= ~0x4000;
+    return snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, path) < (int) sizeof full &&
+           lstat (full, &st) == 0 && !bgit_worktree_matches (&ctx->odb, full, &seen, &st);
+}
+
 static int
 git_merge_safe (git_context *ctx, struct git_state *state,
                 const bgit_merge_path *paths, size_t n)
@@ -20382,6 +20407,7 @@ git_merge_safe (git_context *ctx, struct git_state *state,
     for (size_t i = 0; i < n; i++) {
         const bgit_merge_path *path = &paths[i];
         if (!path->absent && !path->stale && !path->text &&
+            (path->kind == BGIT_MERGE_CLEAN || !git_merge_hides (ctx, state, path->path)) &&
             path->mode == path->our_mode &&
             !strcmp (path->sha, path->our_sha))
             continue;
