@@ -142,6 +142,7 @@ typedef struct {
     regex_t *re; int n_re;          /* BG_REGEX: one, or one per arm when that is needed */
     regex_t *re_ns;                 /* the same with REG_NOSUB: a faster yes or no (NULL: none) */
     int as_given;                   /* a misplaced operator is left to the engine: look for no literal */
+    int runs_on;                    /* -w: a match may begin where the last one ended (bg_word_runs_on) */
     int covers;                     /* bg_emit is asking what the matches of a selected line cover */
     regex_t *span;                  /* what a match covers, when not as in re (NULL: the same) */
     char *combined;                 /* the PCRE pattern built for -w, freed at the end */
@@ -377,6 +378,9 @@ struct bg_set {
 #ifndef BG_SET_MIN
 #define BG_SET_MIN 4            /* fewer needles are searched one by one */
 #endif
+#ifndef BG_SET_FEW
+#define BG_SET_FEW 16           /* so few are searched one by one in a block: memchr is faster there */
+#endif
 #define BG_SET_NODES (16u * 1024 * 1024)
 
 static int
@@ -493,22 +497,24 @@ none:
     return NULL;
 }
 
-/* The longest needle at P[N] that is shorter than BELOW: its length, or -1. */
+/* The longest needle at P[N] that is shorter than BELOW: its length, or -1.
+   How far the tree was followed is added to *WORK. */
 static ssize_t
-bg_set_at (const bg_set *set, const char *p, size_t n, size_t below)
+bg_set_at (const bg_set *set, const char *p, size_t n, size_t below, size_t *work)
 {
     ssize_t best = set->empty && below ? 0 : -1;
     if (!n) return best;
     const bg_branch *b = &set->first[(unsigned char) p[0]];
     for (size_t depth = 1; b->to; depth++)
     {
+        ++*work;
         if (b->only)
         {
             const struct bg_key *key = &set->keys[b->key - 1];
             if (key->n > n || key->n >= below) break;
             if (!set->fold)
                 return memcmp (p + depth, key->s + depth, key->n - depth) ? best : (ssize_t) key->n;
-            while (depth < key->n && set->fold[(unsigned char) p[depth]] == key->s[depth]) depth++;
+            while (depth < key->n && set->fold[(unsigned char) p[depth]] == key->s[depth]) depth++, ++*work;
             return depth == key->n ? (ssize_t) depth : best;
         }
         if (depth >= below) break;
@@ -520,9 +526,11 @@ bg_set_at (const bg_set *set, const char *p, size_t n, size_t below)
     return best;
 }
 
-/* bg_kw_find with the tree. */
+/* bg_kw_find with the tree. Where every place in the text begins like long
+   needles do, each is followed far for nothing: -1 when *WORK has become
+   more than MOST. */
 static int
-bg_set_find (const bg_set *set, const char *hay, size_t hlen, size_t from, size_t *at, size_t *len)
+bg_set_find (const bg_set *set, const char *hay, size_t hlen, size_t from, size_t *at, size_t *len, size_t *work, size_t most)
 {
     for (size_t i = from; i <= hlen; i++)
     {
@@ -543,8 +551,9 @@ bg_set_find (const bg_set *set, const char *hay, size_t hlen, size_t from, size_
                 if (!(set->pair[(unsigned char) hay[i]][d >> 3] & (1 << (d & 7)))) continue;
             }
         }
-        ssize_t n = bg_set_at (set, hay + i, hlen - i, (size_t) -1);
+        ssize_t n = bg_set_at (set, hay + i, hlen - i, (size_t) -1, work);
         if (n >= 0) { *at = i; *len = (size_t) n; return 1; }
+        if (*work > most) return -1;
     }
     return 0;
 }
@@ -553,7 +562,13 @@ bg_set_find (const bg_set *set, const char *hay, size_t hlen, size_t from, size_
    needle occurs next, so a needle is searched once per occurrence rather
    than once per call (with many needles and one frequent, a fresh search
    per call would be quadratic). */
-typedef struct { const char *hay; size_t hlen; size_t *next; } bg_kw;
+typedef struct {
+    const char *hay; size_t hlen; size_t *next;
+    int block;                  /* HAY is a block, not a line */
+    int one_by_one;             /* the tree is too slow for this block */
+    int was_slow;               /* and was for the one before */
+    size_t work;                /* bytes followed in the tree in this block */
+} bg_kw;
 
 /* The leftmost, then longest, occurrence of any of the N needles in
    HAY[HLEN] at or after FROM: 1 with the position and length, or 0. Needles are sorted
@@ -563,7 +578,14 @@ bg_kw_find (const bg_opts *o, bg_kw *kw, const bg_str *needles, int n,
             const char *hay, size_t hlen, size_t from, size_t *at, size_t *len)
 {
     const bg_set *set = needles == o->needles ? o->set : o->xset;
-    if (set) return bg_set_find (set, hay, hlen, from, at, len);
+    if (set && !kw->one_by_one && !(kw->block && n <= BG_SET_FEW))
+    {
+        size_t most = hlen * (size_t) (n > 256 ? n / 16 : 16);
+        if (kw->was_slow) most /= 4;
+        int found = bg_set_find (set, hay, hlen, from, at, len, &kw->work, most + 4096);
+        if (found >= 0) return found;
+        kw->one_by_one = 1;
+    }
     if (kw->hay != hay || kw->hlen != hlen)
     {
         kw->hay = hay; kw->hlen = hlen;
@@ -1169,6 +1191,13 @@ bg_span_search (const bg_opts *o, char *line, size_t llen, size_t start, size_t 
     return 1;
 }
 
+/* May a word begin at LINE[AT], when the search began at START? */
+static int
+bg_word_begins (const bg_opts *o, const char *line, size_t at, size_t start)
+{
+    return (o->runs_on && o->covers && start && at == start) || !bg_wordchar_before (o, line, at);
+}
+
 /* The fixed-string search within LINE[LLEN] from START, with -x and -w:
    1 with *M, or 0. -w as GNU: a hit whose left side is a word boundary but
    whose right side is not is retried with the shorter needles at the same
@@ -1176,7 +1205,7 @@ bg_span_search (const bg_opts *o, char *line, size_t llen, size_t start, size_t 
 static int
 bg_fixed_line (const bg_opts *o, const char *line, size_t llen, size_t start, regmatch_t *m)
 {
-    bg_kw kw = { NULL, 0, o->kw_line };
+    bg_kw kw = { .next = o->kw_line };
     size_t from = start;
     for (;;)
     {
@@ -1185,16 +1214,14 @@ bg_fixed_line (const bg_opts *o, const char *line, size_t llen, size_t start, re
         if (o->wrap_l && at != 0) return 0;
         if (o->wrap_r && at + len != llen) { if (at >= llen) return 0; from = at + 1; continue; }
         if (!o->wflag) { m->rm_so = (regoff_t) at; m->rm_eo = (regoff_t) (at + len); return 1; }
-        /* With -F, GNU does not look at what is before START when the last
-           match in a selected line ended there. */
-        if ((o->Fflag && o->covers && start && at == start) || !bg_wordchar_before (o, line, at))
+        if (bg_word_begins (o, line, at, start))
         {
             if (!bg_wordchar_at (o, line, llen, at + len))
             { m->rm_so = (regoff_t) at; m->rm_eo = (regoff_t) (at + len); return 1; }
             if (o->set)
             {
-                ssize_t k = (ssize_t) len;
-                while ((k = bg_set_at (o->set, line + at, llen - at, (size_t) k)) >= 0)
+                ssize_t k = (ssize_t) len; size_t work = 0;
+                while ((k = bg_set_at (o->set, line + at, llen - at, (size_t) k, &work)) >= 0)
                     if (!bg_wordchar_at (o, line, llen, at + (size_t) k))
                     { m->rm_so = (regoff_t) at; m->rm_eo = (regoff_t) (at + (size_t) k); return 1; }
             }
@@ -1241,7 +1268,7 @@ bg_match_line (const bg_opts *o, char *line, size_t llen, size_t start, regmatch
     for (;;)
     {
         size_t s = (size_t) m->rm_so, e = (size_t) m->rm_eo;
-        int left_ok = !bg_wordchar_before (o, line, s);
+        int left_ok = bg_word_begins (o, line, s, start);
         if (left_ok && !bg_wordchar_at (o, line, llen, e)) return 1;
         if (left_ok && e > s)
         {
@@ -1334,6 +1361,8 @@ bg_fill (bg_state *st)
         in->len -= keep; in->off += (off_t) keep; st->pos -= keep;
     }
     st->kw.hay = NULL;
+    st->kw.was_slow = st->kw.one_by_one;
+    st->kw.one_by_one = 0; st->kw.work = 0;
     for (;;)
     {
         if (in->eof)
@@ -1968,7 +1997,7 @@ bg_grep_file (bg_opts *o, int parent_fd, const char *component, const char *path
     if (!st.in.base) { if (!is_stdin) close (fd); builtin_error ("out of memory"); return -1; }
     st.in.buf = st.in.base + 1;
     st.in.base[0] = (char) o->delim;
-    st.kw.next = o->kw_blk;
+    st.kw.next = o->kw_blk; st.kw.block = 1;
     st.need_nl = o->nflag;
     st.last_out = -1;
     st.outleft = o->mflag_set ? o->mflag : -1;
@@ -2247,6 +2276,38 @@ bg_fold_span (const bg_opts *o, bg_str *must)
     }
     memmove (must->s, must->s + bs, bn);
     must->n = bn;
+}
+
+/* Where a match in a selected line ended, GNU grep 3.11 lets the next one
+   begin whatever is before it, but only when it searches for the patterns
+   as fixed strings itself: NEEDLES (every pattern is one string), and in
+   general at least two that differ. */
+static int
+bg_word_runs_on (const bg_opts *o, const bg_str *needles, int n)
+{
+    int differ = 0;
+    if (!n) return 0;
+    for (int i = 0; i < n; i++)
+    {
+        const bg_str *a = &needles[i];
+        if (a->n != needles[0].n || memcmp (a->s, needles[0].s, a->n)) differ = 1;
+        if (!o->mb) continue;
+        if (bg_encoding_error (o, a->s, a->n)) return 0;
+        if (!o->iflag) continue;
+        mbstate_t st; memset (&st, 0, sizeof st);
+        for (size_t j = 0; j < a->n; )
+        {
+            wchar_t wc;
+            size_t k = mbrtowc (&wc, a->s + j, a->n - j, &st);
+            if (k == 0) k = 1;
+            if (k > a->n - j) return 0;
+            if (wc < 0x80 ? wc && strchr ("iIsS", (int) wc) != NULL
+                          : towlower ((wint_t) wc) != (wint_t) wc || towupper ((wint_t) wc) != (wint_t) wc)
+                return 0;
+            j += k;
+        }
+    }
+    return differ || (o->Fflag && o->mb);
 }
 
 static int
@@ -2581,7 +2642,7 @@ bg_setup (bg_opts *o)
     /* Every arm a literal (as given with -F, or with no operator, or an
        alternation of literals): the fixed-string search. */
     bg_str *needles = malloc ((size_t) (o->n_arms + 1) * 8 * sizeof *needles);
-    int n_needles = 0, cap_needles = (o->n_arms + 1) * 8, all_literal = !o->span && !o->as_given, bol = 0, eol = 0;
+    int n_needles = 0, cap_needles = (o->n_arms + 1) * 8, all_literal = !o->span && !o->as_given, bol = 0, eol = 0, whole = 1;
     if (!needles) return -1;
     for (int i = 0; i < o->n_arms && all_literal; i++)
     {
@@ -2591,6 +2652,7 @@ bg_setup (bg_opts *o)
         {
             np = bg_split_alt (&o->arms[i], ere, pieces, 64);
             if (np < 0) { all_literal = 0; break; }
+            if (np > 1) whole = 0;
         }
         for (int j = 0; j < np; j++)
         {
@@ -2609,6 +2671,7 @@ bg_setup (bg_opts *o)
             needles[n_needles++] = lit;
         }
     }
+    if (all_literal && o->wflag && whole && !bol && !eol) o->runs_on = bg_word_runs_on (o, needles, n_needles);
     if (all_literal)
         for (int i = 0; i < n_needles; i++)
             if (!bg_fold_safe (o, needles[i].s, needles[i].n)) { all_literal = 0; break; }

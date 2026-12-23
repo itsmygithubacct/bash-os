@@ -536,6 +536,17 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 10
+    },
+    {
+      "id": "word-runs-on-and-long-starts",
+      "kind": "contract",
+      "purpose": "Where -w lets the next match begin, by the kind and number of patterns; and long patterns that begin like all of the text.",
+      "requires": [],
+      "script": "export LC_ALL=C\ng () { echo \"$* $(printf '%s\\n' \"$t\" | grep \"$@\" | tr '\\n' ' ')\"; }\nt=/b/b; g -Fwo /b; g -Fwo -e /b -e ''; g -Fwo -e /b -e zz; g -wo -e /b -e zz; g -Ewo -e /b -e zz; g -wo -e /b -e 'z.y'\nt=//b//b; g -wo -e //b -e /b -e //; g -Ewo -e /b -e //b -e y\nawk 'BEGIN { a = sprintf (\"%200s\", \"\"); gsub (/ /, \"a\", a); for (i = 0; i < 300; i++) print a i > \"p\"; for (i = 0; i < 20000; i++) print substr (a, 1, 79); print a \"123x\" }' > t\ngrep -cFf p t; head -n 4 p > q; grep -nFf q -e aaab t || echo none; grep -oFf p t | cut -c 199-",
+      "stdout": "-Fwo /b /b \n-Fwo -e /b -e  /b /b \n-Fwo -e /b -e zz /b /b \n-wo -e /b -e zz /b /b \n-Ewo -e /b -e zz /b /b \n-wo -e /b -e z.y /b \n-wo -e //b -e /b -e // //b //b \n-Ewo -e /b -e //b -e y //b //b \n1\n20001:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa123x\naa123\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 10
     }
   ]
 }
