@@ -9,6 +9,9 @@ set -uo pipefail
 bin=$(realpath "${1:?usage: $0 BASH-OS-BINARY}")
 unshare -rm true 2>/dev/null || { echo 'SKIP: unprivileged user namespaces unavailable'; exit 0; }
 ul=$(PATH=/usr/bin:/bin command -v mount) || { echo 'SKIP: no util-linux mount'; exit 0; }
+# Where the machine has a /dev/root of its own, it names that device, whatever
+# the command line says: then only the two listings are compared.
+own=; [[ -e /dev/root || -L /dev/root ]] && own=1
 work=$(mktemp -d) && trap 'rm -rf "$work"' EXIT
 mkdir "$work/one" "$work/two"
 export work ul bin
@@ -23,7 +26,8 @@ check() {
     reference=$("$ul" | pick); ours=$("$bin" --noprofile --norc -c "bashmount -l" | pick)
     [[ $ours == "$reference" ]] || printf "differs from util-linux:\n%s\n" "$reference"
     printf "%s\n" "$ours"') || { echo "SKIP: cannot prepare the namespace ($?)"; exit 0; }
-  if [[ $got == "$want on $work/one"$'\n'"$want on $work/two" ]]; then
+  if [[ $got == "$want on $work/one"$'\n'"$want on $work/two" ]] ||
+     [[ $own && $got == *" on $work/one"$'\n'*" on $work/two" && $got != differs* ]]; then
     pass=$((pass+1))
   else
     fail=$((fail+1)); printf 'FAIL %s\n%s\n' "$name" "$got"
