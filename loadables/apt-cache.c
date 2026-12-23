@@ -14,7 +14,7 @@
 
 #define AC_GRAPH " depends rdepends xvcg dotty "
 #define AC_DEPS " depends rdepends "
-#define AC_SHOWN " show info "
+#define AC_SHOWN " show "
 #define AC_TYPES " depends rdepends unmet dotty xvcg "
 
 static const struct ac_option ap_options[] = {
@@ -115,6 +115,10 @@ ap_main_package (const struct al_group *g)
         if (p && p->versions)
             return p;
     }
+    /* one that only a line of the sources names */
+    for (struct al_pkg *p = g->packages; p; p = p->next)
+        if (p->versions)
+            return p;
     return own ? own : g->packages;
 }
 
@@ -128,7 +132,22 @@ ap_find (const char *word)
         return g ? ap_main_package (g) : NULL;
     if (g && (!strcmp (colon + 1, "any") || !strcmp (colon + 1, "native")))
         return ap_main_package (g);
-    return al_pkg_find (g, colon + 1);
+    return al_pkg_find (g, !strcmp (colon + 1, "all") ? al_native : colon + 1);
+}
+
+/* In the order in which they were read. */
+static int
+ap_id_order (const void *a, const void *b)
+{
+    const struct al_pkg *x = *(struct al_pkg *const *) a, *y = *(struct al_pkg *const *) b;
+    return x->id < y->id ? -1 : x->id > y->id;
+}
+
+static void
+ap_sort (struct ap_list *list, size_t from)
+{
+    if (list->count > from + 1)
+        qsort (list->at + from, list->count - from, sizeof *list->at, ap_id_order);
 }
 
 /* Add the packages that WORD means to LIST; 0 when there are none. */
@@ -138,19 +157,27 @@ ap_packages (const char *word, struct ap_list *list)
     struct al_pkg *p = ap_find (word);
     size_t before = list->count;
     regex_t re;
-    int glob;
+    int glob, pattern = 0;
 
     if (p) {
         ap_add (list, p);
         return 1;
     }
     if (!strncmp (word, "?name(", 6) && word[strlen (word) - 1] == ')')
+        pattern = 1;
+    else if (!strncmp (word, "~n", 2) && word[2] && !strpbrk (word + 1, " ()|&!?~"))
+        pattern = 2;
+    if (pattern == 2)
+        word += 2;
+    else if (pattern)
         word = dp_text ("%.*s", (int) strlen (word) - 7, word + 6);
     else if (*word == '?' || *word == '~') {
         ac_say ('E', "The pattern '%s' is not supported here; ?name(REGEX), names, globs and regular expressions are", word);
         return 0;
     }
-    glob = strpbrk (word, "*?[]") && !strpbrk (word, "^$|+(){}\\");
+    if (pattern)
+        al_open_pins (0);
+    glob = !pattern && strpbrk (word, "*?[]") && !strpbrk (word, "^$|+(){}\\");
     if (glob && *word != '^') {
         for (size_t i = 0; i < al_table_size; i++)
             for (struct al_group *g = al_table[i]; g; g = g->next)
@@ -159,7 +186,7 @@ ap_packages (const char *word, struct ap_list *list)
         if (list->count > before)
             return 1;
     }
-    if (!strpbrk (word, ".?+*|[^$"))
+    if (!pattern && !strpbrk (word, ".?+*|[^$"))
         return 0;
     if (regcomp (&re, word, REG_EXTENDED | REG_ICASE | REG_NOSUB)) {
         char text[256];
@@ -187,7 +214,7 @@ ap_operands (struct ac_words words)
             ac_say ('N', strpbrk (words.at[i], "*?[") ? "Couldn't find any package by glob '%s'"
                     : "Unable to locate package %s", words.at[i]);
         for (size_t k = 0; k < some.count; k++)
-            ap_add_new (&list, some.at[k]);
+            ap_add (&list, some.at[k]);
     }
     return list;
 }
@@ -283,6 +310,8 @@ ap_cmd_show (struct ac_words words)
     size_t count = 0;
     int all = ac_bool ("APT::Cache::AllVersions", 1), names = 0, more = 0;
 
+    if (!all)
+        al_open_pins (0);
     for (size_t i = 1; i < words.count; i++) {
         const char *word = words.at[i];
         size_t n = strcspn (word, "=/");
@@ -295,6 +324,7 @@ ap_cmd_show (struct ac_words words)
             continue;
         }
         names = 1;
+        ap_sort (&list, 0);
         for (size_t k = 0; k < list.count; k++) {
             struct al_pkg *p = list.at[k];
             struct al_ver *only = NULL;
@@ -326,11 +356,6 @@ ap_cmd_show (struct ac_words words)
             if ((mark || !all) && !only)
                 continue;
             for (struct al_ver *v = only ? only : p->versions; v; v = only ? NULL : v->next) {
-                int there = 0;
-                for (size_t q = 0; q < count; q++)
-                    there |= found[q].v == v;
-                if (there)
-                    continue;
                 found = xrealloc (found, (count + 1) * sizeof *found);
                 found[count++].v = v;
             }
@@ -375,6 +400,7 @@ ap_cmd_search (struct ac_words words)
     struct ap_hit *hits = NULL;
     size_t count = 0;
 
+    al_open_pins (0);
     if (words.count < 2) {
         ac_say ('E', "You must give at least one search pattern");
         return 0;
@@ -400,8 +426,10 @@ ap_cmd_search (struct ac_words words)
             words_of = al_desc_field (d->places->text, d->language, &label);
             for (size_t i = 1; i < words.count && good; i++) {
                 good = !regexec (&patterns[i], g->name, 0, NULL, 0);
-                for (const struct al_provide *q = v->provides; q && !good; q = q->next)
-                    good = !regexec (&patterns[i], q->target->group->name, 0, NULL, 0);
+                /* what any of its versions provides counts */
+                for (const struct al_ver *w = p->versions; w && !good; w = w->next)
+                    for (const struct al_provide *q = w->provides; q && !good; q = q->next)
+                        good = !regexec (&patterns[i], q->target->group->name, 0, NULL, 0);
                 if (!good && !names && words_of.at) {
                     if (!text)
                         text = al_dup (words_of);
@@ -428,7 +456,7 @@ ap_cmd_search (struct ac_words words)
         }
         printf ("%s", hits[i].v->pkg->group->name);
         if (d) {
-            text = al_desc_field (d->places->text, d->language, &label);
+            text = al_trim (al_desc_field (d->places->text, d->language, &label));
             fputs (" - ", stdout);
             if (text.at) {
                 const char *stop = memchr (text.at, '\n', text.n);
@@ -572,6 +600,14 @@ ap_madison_source (const char *name, struct al_text p, const struct al_file *f)
 static int
 ap_cmd_madison (struct ac_words words)
 {
+    int sources = 0;
+
+    for (size_t i = 0; i < al_file_count; i++)
+        sources |= al_files[i].kind == AL_SOURCES;
+    if (!sources && al_listed) {        /* nothing is said of the lists then */
+        ac_message_count -= al_listed;
+        memmove (ac_messages, ac_messages + al_listed, ac_message_count * sizeof *ac_messages);
+    }
     for (size_t i = 1; i < words.count; i++) {
         struct al_pkg *p = ap_find (words.at[i]);
         int found = p != NULL;
@@ -579,10 +615,16 @@ ap_cmd_madison (struct ac_words words)
             for (const struct al_place *q = v->places; q; q = q->next)
                 if (al_files[q->file].kind == AL_PACKAGES)
                     printf ("%10s | %10s | %s\n", al_name (p), v->version, al_files[q->file].shown);
-        found |= ap_sources (words.at[i], 0, 0, ap_madison_source);
+        if (ap_sources (words.at[i], 0, 0, ap_madison_source)) {
+            found = 1;
+            if (i == 1)
+                ac_message_count = al_listed;
+        }
         if (!found)
             ac_say ('N', "Unable to locate package %s", words.at[i]);
     }
+    if (words.count < 2)
+        ac_message_count = sources ? al_listed : 0;
     return 1;
 }
 
@@ -698,13 +740,6 @@ ap_later (struct ap_queue *q, struct al_pkg *p)
 }
 
 static int
-ap_id_order (const void *a, const void *b)
-{
-    const struct al_pkg *x = *(struct al_pkg *const *) a, *y = *(struct al_pkg *const *) b;
-    return x->id < y->id ? -1 : x->id > y->id;
-}
-
-static int
 ap_cmd_depends (struct ac_words words, int reverse)
 {
     struct ap_list list = { NULL, 0 };
@@ -713,11 +748,13 @@ ap_cmd_depends (struct ac_words words, int reverse)
     int implicit = ac_bool ("APT::Cache::ShowImplicit", 0), versions = ac_bool ("APT::Cache::ShowVersion", 0);
     int only_first = ac_bool ("APT::Cache::ShowOnlyFirstOr", 0), wanted[AD_ENHANCES + 1];
 
+    al_open_pins (0);
     for (int i = 0; i <= AD_ENHANCES; i++)
         wanted[i] = ap_kind_wanted (i);
     for (size_t i = 1; i < words.count; i++) {
-        size_t n = strcspn (words.at[i], "=/");
+        size_t n = strcspn (words.at[i], "=/"), before = list.count;
         ap_packages (dp_text ("%.*s", (int) n, words.at[i]), &list);
+        ap_sort (&list, before);
     }
     if (!list.count) {
         ac_say ('E', "No packages found");
@@ -817,8 +854,12 @@ ap_print_descs (const struct al_ver *v, int first)
 static int
 ap_cmd_showpkg (struct ac_words words)
 {
-    struct ap_list list = ap_operands (words);
+    struct ap_list first = { NULL, 0 }, list;
+    size_t said = ac_message_count;
+    int good = words.count < 2 || ap_packages (words.at[1], &first);
 
+    ac_message_count = good ? 0 : said; /* the warnings go when the first name is good */
+    list = ap_operands (words);
     for (size_t i = 0; i < list.count; i++) {
         struct al_pkg *p = list.at[i];
         printf ("Package: %s\nVersions: \n", al_name (p));
@@ -1082,11 +1123,10 @@ ap_cmd_graph (struct ac_words words, int xvcg)
     memset (flags, 0, al_pkg_count + 1);
     memset (shapes, 0, al_pkg_count + 1);
     if (words.count > 1) {
-        for (size_t i = 1; i < words.count; i++)
-            ap_packages (words.at[i], &list);
-        if (!list.count) {
-            ac_say ('E', "No packages found");
-            return 0;
+        for (size_t i = 1; i < words.count; i++) {
+            struct al_pkg *p = ap_find (words.at[i]);   /* no patterns here */
+            if (p)
+                ap_add (&list, p);
         }
     }
     for (size_t b = 0; b < al_table_size; b++)
@@ -1159,7 +1199,7 @@ ap_cmd_graph (struct ac_words words, int xvcg)
 
 static const char *const ap_commands[] = {
     "help", "add", "gencaches", "showsrc", "showpkg", "stats", "dump", "dumpavail", "unmet", "search", "depends", "rdepends",
-    "dotty", "xvcg", "show", "info", "pkgnames", "showauto", "policy", "madison", NULL
+    "dotty", "xvcg", "show", "pkgnames", "showauto", "policy", "madison", NULL
 };
 
 static void
@@ -1198,7 +1238,7 @@ ap_main (int argc, char **argv)
         ac_say ('E', "--with-source is not supported by this apt-cache");
         ac_end (0);
     }
-    if (!al_open (AP_IS ("showsrc"), AP_IS ("madison"))) {
+    if (!al_open (AP_IS ("showsrc"))) {
         /* Debian's program asks for the sources more than once here. */
         size_t times = AP_IS ("show") ? 1 + (size_t) al_no_sources
             : AP_IS ("showpkg") || (AP_IS ("madison") && !al_no_sources) ? words.count - 1 : 1;
@@ -1208,9 +1248,9 @@ ap_main (int argc, char **argv)
     }
     signal (SIGPIPE, SIG_DFL);          /* a reader that has enough ends it */
     ac_records = AP_IS ("show") || AP_IS ("dumpavail") || AP_IS ("showsrc");
-    if (AP_IS ("showpkg"))
-        ac_message_count = 0;           /* it forgets the warnings so far */
-    ok = AP_IS ("show") || AP_IS ("info") ? ap_cmd_show (words)
+    if (AP_IS ("showsrc"))
+        ac_message_count = al_listed;   /* it does not read the packages */
+    ok = AP_IS ("show") ? ap_cmd_show (words)
         : AP_IS ("search") ? ap_cmd_search (words)
         : AP_IS ("policy") ? ap_cmd_policy (words)
         : AP_IS ("madison") ? ap_cmd_madison (words)

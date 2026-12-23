@@ -27,7 +27,8 @@ static char *
 al_dup (struct al_text t)
 {
     char *s = xmalloc (t.n + 1);
-    memcpy (s, t.at, t.n);
+    if (t.n)
+        memcpy (s, t.at, t.n);
     s[t.n] = 0;
     return s;
 }
@@ -241,6 +242,7 @@ struct al_source {
     char *uri, *dist, *where;
     int source;                         /* deb-src */
     struct ac_words parts, archs, languages;
+    unsigned int targets;               /* a bit for each of al_target_names */
 };
 
 static struct al_source *al_sources;
@@ -337,7 +339,8 @@ al_replace (const char *text, const char *from, const char *to)
 }
 
 struct al_entry {
-    char *uri, *dist, *arch, *arch_more, *arch_less, *lang, *lang_more, *lang_less;
+    char *uri, *dist, *arch, *arch_more, *arch_less, *lang, *lang_more, *lang_less, *target, *target_more, *target_less;
+    char *wants[3];                     /* yes or no for one kind */
     struct ac_words parts;
 };
 
@@ -358,10 +361,35 @@ al_change (struct ac_words *list, const char *set, const char *more, const char 
         for (w = strtok_r (strdup (less), ", \t\n", &save); w; w = strtok_r (NULL, ", \t\n", &save))
             for (size_t i = 0; i < list->count; i++)
                 if (!strcmp (list->at[i], w)) {
-                    memmove (list->at + i, list->at + i + 1, (list->count - i) * sizeof *list->at);
+                    memmove (list->at + i, list->at + i + 1, (list->count - i - 1) * sizeof *list->at);
                     list->count--;
                     i--;
                 }
+}
+
+/* The kinds of files that a source can be told to have. */
+static const char *const al_target_names[] = { "Packages", "Translations", "Sources" };
+enum { AT_PACKAGES = 1, AT_TRANSLATIONS = 2, AT_SOURCES = 4 };
+
+static unsigned int
+al_targets_of (const struct al_entry *e)
+{
+    struct ac_words list = { NULL, 0 };
+    unsigned int out = 0;
+
+    for (int i = 0; i < 3; i++)
+        ac_push (&list, al_target_names[i]);
+    al_change (&list, e->target, e->target_more, e->target_less);
+    for (int i = 0; i < 3; i++) {
+        int there = 0;
+        for (size_t k = 0; k < list.count; k++)
+            there |= !strcmp (list.at[k], al_target_names[i]);
+        if (e->wants[i])
+            there = ac_truth (e->wants[i], there);
+        if (there)
+            out |= 1u << i;
+    }
+    return out;
 }
 
 static void
@@ -384,6 +412,7 @@ al_source_add (const struct al_entry *e, int source, const char *where)
     al_change (&s->archs, e->arch, e->arch_more, e->arch_less);
     s->languages = ac_list ("Acquire::Languages");
     al_change (&s->languages, e->lang, e->lang_more, e->lang_less);
+    s->targets = al_targets_of (e);
 }
 
 /* A word of a line of sources.list: quotes and [] may have blanks in them. */
@@ -424,11 +453,16 @@ al_option (struct al_entry *e, const char *name, const char *value)
     static const struct { const char *name; size_t at; } known[] = {
         { "arch", offsetof (struct al_entry, arch) }, { "arch+", offsetof (struct al_entry, arch_more) },
         { "arch-", offsetof (struct al_entry, arch_less) }, { "lang", offsetof (struct al_entry, lang) },
-        { "lang+", offsetof (struct al_entry, lang_more) }, { "lang-", offsetof (struct al_entry, lang_less) }
+        { "lang+", offsetof (struct al_entry, lang_more) }, { "lang-", offsetof (struct al_entry, lang_less) },
+        { "target", offsetof (struct al_entry, target) }, { "target+", offsetof (struct al_entry, target_more) },
+        { "target-", offsetof (struct al_entry, target_less) }
     };
     for (size_t i = 0; i < sizeof known / sizeof *known; i++)
         if (!strcmp (name, known[i].name))
             *(char **) ((char *) e + known[i].at) = strdup (value);
+    for (int i = 0; i < 3; i++)
+        if (!strcmp (name, al_target_names[i]))
+            e->wants[i] = strdup (value);
     return 1;
 }
 
@@ -477,13 +511,13 @@ al_read_lines (const char *path)
                 size_t n = strcspn (p, " \t]\n");
                 const char *equals = memchr (p, '=', n);
                 if (!*p || *p == '\n')
-                    AL_BAD ("[option] unparseable");
+                    AL_BAD ("[option] unparsable");
                 if (!equals)
                     AL_BAD ("[option] not assignment");
                 if (equals == p)
                     AL_BAD ("[option] no key");
                 if (equals + 1 == p + n)
-                    AL_BAD (dp_text ("[%.*s] has no value", (int) (equals - p), p));
+                    AL_BAD ("[option] no value");
                 al_option (&e, dp_text ("%.*s", (int) (equals - p), p), dp_text ("%.*s", (int) (p + n - equals - 1), equals + 1));
                 p += n;
             }
@@ -544,7 +578,8 @@ al_read_paragraphs (const char *path)
 {
     static const char *const names[][2] = {
         { "Architectures", "arch" }, { "Architectures-Add", "arch+" }, { "Architectures-Remove", "arch-" },
-        { "Languages", "lang" }, { "Languages-Add", "lang+" }, { "Languages-Remove", "lang-" }
+        { "Languages", "lang" }, { "Languages-Add", "lang+" }, { "Languages-Remove", "lang-" },
+        { "Targets", "target" }, { "Targets-Add", "target+" }, { "Targets-Remove", "target-" }
     };
     struct al_text text, p;
     struct stat st;
@@ -665,18 +700,52 @@ al_read_sources (void)
 
 struct al_release {
     char *archive, *codename, *version, *origin, *label;
-    int not_automatic, upgrades, all, there;
+    int not_automatic, upgrades, there;
 };
+
+/* Leave in T, the file PATH, only what is signed in it, if it is a signed
+   message; the signature itself is not looked at. */
+static int
+al_unsign (const char *path, struct al_text *t)
+{
+    static const char begin[] = "-----BEGIN PGP SIGNED MESSAGE-----", sign[] = "\n-----BEGIN PGP SIGNATURE-----",
+        close[] = "\n-----END PGP SIGNATURE-----";
+    const char *end = t->at + t->n, *body, *stop, *last, *line;
+
+    if (t->n < sizeof begin || memcmp (t->at, begin, sizeof begin - 1)) {
+        char *inside = t->n ? memmem (t->at, t->n, begin, sizeof begin - 1) : NULL;
+        if (inside && inside[-1] == '\n')
+            return ac_say ('E', "Clearsigned file '%s' does not start with a signed message block.", path), 0;
+        if (!t->n)
+            return ac_say ('E', "Splitting of clearsigned file %s failed as it doesn't contain all expected parts", path), 0;
+        return 1;
+    }
+    for (line = memchr (t->at, '\n', t->n); line && line + 1 < end && line[1] != '\n'; line = memchr (line + 1, '\n', (size_t) (end - line - 1)))
+        if (line[1] == '-')
+            return ac_say ('E', "Clearsigned file '%s' contains unexpected line starting with a dash (armor)", path), 0;
+    body = line && line + 1 < end ? line + 1 : end;
+    stop = memmem (body, (size_t) (end - body), sign, sizeof sign - 1);
+    if (!stop)
+        return ac_say ('E', "Splitting of clearsigned file %s failed as it doesn't contain all expected parts", path), 0;
+    last = memmem (stop + 1, (size_t) (end - stop - 1), close, sizeof close - 1);
+    if (!last)
+        return ac_say ('E', "Signature in file %s wasn't closed", path), 0;
+    for (last += sizeof close - 1; last < end; last++)
+        if (!isspace ((unsigned char) *last))
+            return ac_say ('E', "Clearsigned file '%s' contains unsigned lines.", path), 0;
+    for (t->at = body; t->at < stop && *t->at == '\n'; )
+        t->at++;
+    t->n = (size_t) (stop + 1 - t->at);
+    return 1;
+}
 
 /* The Release file of a source; 0 for one that cannot be used. */
 static int
 al_read_release (const char *base, struct al_release *r)
 {
     static const char *const names[] = { "InRelease", "Release" };
-    char *value;
 
     memset (r, 0, sizeof *r);
-    r->all = 1;
     for (int i = 0; i < 2 && !r->there; i++) {
         char *path = dp_text ("%s%s", base, names[i]);
         struct al_text t, p;
@@ -684,30 +753,26 @@ al_read_release (const char *base, struct al_release *r)
         size_t at = 0;
         if (access (path, F_OK) || !al_load (path, &t.at, &t.n, &st))
             continue;
-        if (t.n > 34 && !memcmp (t.at, "-----BEGIN PGP SIGNED MESSAGE-----", 34)) {
-            const char *body = memmem (t.at, t.n, "\n\n", 2);
-            if (!body)
-                body = t.at + t.n;
-            t.n -= (size_t) (body - t.at);
-            t.at = body;
-            if ((body = memmem (t.at, t.n, "\n-----BEGIN PGP SIGNATURE-----", 30)))
-                t.n = (size_t) (body - t.at) + 1;
+        if (!al_unsign (path, &t)) {
+            ac_say ('E', "The package lists or status file could not be parsed or opened.");
+            return 0;
         }
         while (at < t.n && isspace ((unsigned char) t.at[at]))
             at++;
         if (at >= t.n)
             continue;
-        p = (struct al_text) { t.at + at, 0 };
+        at = 0;
+        p = (struct al_text) { t.at, 0 };
         al_loose = 1;
-        for (struct al_text rest = { p.at, t.n - at }, w, x, all; p.n < rest.n && p.at[p.n] != '\n'; )
-            if (al_next_field (rest, &p.n, &w, &x, &all) <= 0)
-                break;
+        for (struct al_text w, x, all; p.n < t.n && (!p.n || p.at[p.n] != '\n'); )
+            if (al_next_field (t, &p.n, &w, &x, &all) <= 0) {
+                /* a name without an end, also behind good fields */
+                al_loose = 0;
+                ac_say ('E', "Unable to parse package file %s (1)", path);
+                ac_say ('E', "The package lists or status file could not be parsed or opened.");
+                return 0;
+            }
         al_loose = 0;
-        if (!p.n) {
-            ac_say ('E', "Unable to parse package file %s (1)", path);
-            ac_say ('E', "The package lists or status file could not be parsed or opened.");
-            return 0;
-        }
         r->there = 1;
         al_loose = 1;
         r->archive = al_field_text (p, "Suite");
@@ -717,15 +782,6 @@ al_read_release (const char *base, struct al_release *r)
         r->label = al_field_text (p, "Label");
         r->not_automatic = al_yes (al_field_text (p, "NotAutomatic"), 0);
         r->upgrades = al_yes (al_field_text (p, "ButAutomaticUpgrades"), 0);
-        if ((value = al_field_text (p, "Architectures"))) {
-            struct ac_words w = al_words ((struct al_text) { value, strlen (value) });
-            r->all = 0;
-            for (size_t k = 0; k < w.count; k++)
-                r->all |= !strcmp (w.at[k], "all");
-            value = al_field_text (p, "No-Support-for-Architecture-all");
-            if (value && !strcmp (value, "Packages"))
-                r->all = 0;
-        }
         al_loose = 0;
     }
     return 1;
@@ -802,31 +858,12 @@ al_target_new (const struct al_source *s, const char *kind, const char *id, cons
     return 1;
 }
 
-/* The languages of the translations that are there. */
-static struct ac_words
-al_more_languages (const char *lists)
-{
-    struct ac_words list = { NULL, 0 };
-    struct dirent **names = NULL;
-    int n = scandir (lists, &names, NULL, alphasort);
-
-    for (int i = 0; i < n; i++) {
-        const char *at = strstr (names[i]->d_name, "_Translation-");
-        if (at)
-            ac_push_new (&list, dp_text ("%.*s", (int) strcspn (at + 13, "."), at + 13));
-        free (names[i]);
-    }
-    free (names);
-    return list;
-}
-
 /* Find the index files of all sources; those with the same address and suite
    are taken together, where the first one is. */
 static int
 al_find_files (void)
 {
     char *lists = ac_dir ("Dir::State::lists");
-    struct ac_words more = al_more_languages (lists);
     char *done = xmalloc (al_source_count + 1);
 
     memset (done, 0, al_source_count + 1);
@@ -859,10 +896,10 @@ al_find_files (void)
             done[k] = 1;
             if (flat) {
                 const char *name = s->source ? "Sources" : "Packages";
-                if (al_target_new (s, name, base, name))
+                if (s->targets & (s->source ? AT_SOURCES : AT_PACKAGES) && al_target_new (s, name, base, name))
                     al_index (s, &release, base, name, s->source ? AL_SOURCES : AL_PACKAGES, NULL, NULL,
                               dp_text ("%s %s %s", site, dist, name), NULL);
-                if (!s->source)
+                if (!s->source && s->targets & AT_TRANSLATIONS)
                     for (size_t l = 0; l < s->languages.count; l++)
                         if (strcmp (s->languages.at[l], "none"))
                             al_index (s, &release, base, s->languages.at[l], AL_TRANSLATION, NULL, NULL,
@@ -872,28 +909,23 @@ al_find_files (void)
             for (size_t c = 0; c < parts.count; c++) {
                 char *part = parts.at[c], *flatpart = al_quote (part);
                 if (s->source) {
-                    if (al_target_new (s, "Sources", base, dp_text ("%s/source/Sources", part)))
+                    if (s->targets & AT_SOURCES && al_target_new (s, "Sources", base, dp_text ("%s/source/Sources", part)))
                         al_index (s, &release, base, dp_text ("%s_source_Sources", flatpart), AL_SOURCES, part, NULL,
                                   dp_text ("%s %s/%s Sources", site, s->dist, part), NULL);
                     continue;
                 }
-                for (size_t a = 0; a <= s->archs.count; a++) {
+                for (size_t a = 0; s->targets & AT_PACKAGES && a <= s->archs.count; a++) {
                     const char *arch = a < s->archs.count ? s->archs.at[a] : "all";
-                    if (al_target_new (s, "Packages", base, dp_text ("%s/binary-%s/Packages", part, arch))
-                        && (a < s->archs.count || release.all))
+                    if (a < s->archs.count && !strcmp (arch, "all"))
+                        continue;           /* it comes last */
+                    if (al_target_new (s, "Packages", base, dp_text ("%s/binary-%s/Packages", part, arch)))
                         al_index (s, &release, base, dp_text ("%s_binary-%s_Packages", flatpart, arch), AL_PACKAGES, part, arch,
                                   dp_text ("%s %s/%s %s Packages", site, s->dist, part, arch), NULL);
                 }
-                size_t known = s->languages.count;
-                for (size_t l = 0; l < known + more.count; l++) {
-                    const char *language = l < known ? s->languages.at[l] : more.at[l - known];
-                    int again = 0;
-                    for (size_t m2 = 0; l >= known && m2 < known; m2++)
-                        again |= !strcmp (s->languages.at[m2], language);
-                    if (again)
-                        continue;
+                for (size_t l = 0; s->targets & AT_TRANSLATIONS && l < s->languages.count; l++) {
+                    const char *language = s->languages.at[l];
                     if (strcmp (language, "none") && al_target_new (s, "Translations", base, dp_text ("%s/i18n/Translation-%s", part, language)))
-                        al_index (s, &release, base, dp_text ("%s_i18n_Translation-%s", flatpart, language), AL_TRANSLATION, part, NULL,
+                        al_index (s, &release, base, dp_text ("%s_i18n_Translation-%s", flatpart, al_quote (language)), AL_TRANSLATION, part, NULL,
                                   dp_text ("%s %s/%s Translation-%s", site, s->dist, part, language), language);
                 }
             }
@@ -1747,7 +1779,7 @@ al_read_packages (int number)
                 v->multi.n = 0;
             }
             v->sum = r.at[AF_SHA256];
-            v->phased = r.at[AF_PHASED].n ? atoi (r.at[AF_PHASED].at) : -1;
+            v->phased = r.at[AF_PHASED].n ? atoi (al_dup (r.at[AF_PHASED])) : -1;
             v->id = (int) al_ver_count++;
             al_text_number (v->version);
             for (int k = 1; r.at[AF_PRIORITY].n; k++)
@@ -1878,10 +1910,11 @@ al_read_translation (int number)
 
 /* ---- all of it ---- */
 
-/* Read the sources and the packages. With SOURCES there has to be an index of source packages; with FORGET
-   nothing is said of targets that are there twice. */
+static size_t al_listed;                /* the messages up to the lists of sources */
+
+/* Read the sources and the packages. With SOURCES there has to be an index of source packages. */
 static int
-al_open (int sources, int forget)
+al_open (int sources)
 {
     char *status = ac_file ("Dir::State::status");
     long buckets = ac_number ("APT::Cache-HashTableSize", 196613);
@@ -1898,8 +1931,7 @@ al_open (int sources, int forget)
     }
     if (!al_find_files ())
         return 0;
-    if (forget)
-        ac_message_count = 0;
+    al_listed = ac_message_count;
     for (size_t i = 0; i < al_file_count; i++)
         sources &= al_files[i].kind != AL_SOURCES;
     if (sources) {
@@ -1956,7 +1988,7 @@ al_fits (const char *pattern, const char *text)
         regex_t re;
         int r;
         if (regcomp (&re, dp_text ("%.*s", (int) n - 2, pattern + 1), REG_EXTENDED | REG_ICASE | REG_NOSUB)) {
-            ac_say ('W', "Invalid regular expression '%s'", pattern);
+            ac_say ('W', "Invalid regular expression: %.*s", (int) n - 2, pattern + 1);
             return 0;
         }
         r = !regexec (&re, text, 0, NULL, 0);
@@ -1976,20 +2008,19 @@ al_pin_file (int type, const char *data, const struct al_file *f)
     }
     if (type != AP_RELEASE)
         return 0;
-    if (!strchr (data, '=')) {
+    if (*data && !strchr (data, '=')) {
         if (isdigit ((unsigned char) *data))
-            return f->version && !fnmatch (dp_text ("%s*", data), f->version, 0);
+            return f->version && al_fits (data, f->version);
         return (f->archive && al_fits (data, f->archive)) || (f->codename && al_fits (data, f->codename));
     }
     char *copy = strdup (data), *save;
+    int conditions = 0;
     for (char *w = strtok_r (copy, ",", &save); w; w = strtok_r (NULL, ",", &save)) {
         const char *have = NULL;
         w = al_dup (al_trim ((struct al_text) { w, strlen (w) }));
-        if (!*w)
-            continue;
-        if (w[1] != '=')
-            return 0;
-        switch (*w) {
+        if (!*w || w[1] != '=' || !w[2])
+            continue;                   /* what is not known is no condition */
+        switch (tolower ((unsigned char) *w)) {
         case 'a': have = f->archive; break;
         case 'n': have = f->codename; break;
         case 'v': have = f->version; break;
@@ -1997,12 +2028,14 @@ al_pin_file (int type, const char *data, const struct al_file *f)
         case 'l': have = f->label; break;
         case 'c': have = f->component; break;
         case 'b': have = f->arch; break;
-        default: return 0;
+        default: continue;
         }
+        conditions++;
         if (!have || !al_fits (w + 2, have))
             return 0;
     }
-    return 1;
+    /* without any condition it is about what is installed */
+    return conditions || f->kind == AL_STATUS;
 }
 
 static int
@@ -2015,17 +2048,17 @@ al_pin_names (const struct al_pin *pin, const struct al_ver *v)
         const char *source = v->source.n ? al_dup (v->source) : v->pkg->group->name;
         return !strcmp (v->pkg->arch, al_native) && al_fits (name + 4, source);
     }
-    if (*name != '/' && (colon = strrchr (name, ':'))) {
+    colon = strrchr (name, ':');
+    if (colon && !strchr (colon, '/')) {
         only = dp_text ("%.*s", (int) (colon - name), name);
-        if (strcmp (colon + 1, "any") && strcmp (colon + 1, !strcmp (colon + 1, "native") ? "native" : v->pkg->arch))
+        if (strcmp (colon + 1, "any") && strcmp (colon + 1, v->pkg->arch))
             return 0;
-        if (!strcmp (colon + 1, "native") && strcmp (v->pkg->arch, al_native))
-            return 0;
-        return al_fits (only, v->pkg->group->name);
+    } else {
+        only = (char *) name;
+        if (*name != '/' && !strpbrk (name, "*?[") && strcmp (v->pkg->arch, al_native))
+            return 0;                   /* a plain name is of this architecture */
     }
-    if (*name != '/' && !strpbrk (name, "*?[") && strcmp (v->pkg->arch, al_native))
-        return 0;                       /* a plain name is of this architecture */
-    return al_fits (name, v->pkg->group->name);
+    return *only != '/' && !strpbrk (only, "*?[") ? !strcmp (only, v->pkg->group->name) : al_fits (only, v->pkg->group->name);
 }
 
 static int
@@ -2036,7 +2069,7 @@ al_pin_fits (const struct al_pin *pin, const struct al_ver *v)
     if (pin->type == AP_VERSION)
         return al_fits (pin->data, v->version);
     for (const struct al_place *p = v->places; p; p = p->next)
-        if (al_files[p->file].kind != AL_STATUS && al_pin_file (pin->type, pin->data, &al_files[p->file]))
+        if (al_pin_file (pin->type, pin->data, &al_files[p->file]))
             return 1;
     return 0;
 }
@@ -2087,7 +2120,10 @@ al_read_pins (const char *path)
             continue;
         }
         value = al_field_text (p, "Pin-Priority");
+        errno = 0;
         level = value ? strtol (value, &end, 10) : 0;
+        if (errno == ERANGE)
+            ac_say ('E', "Cannot convert %s to integer: out of range", value);
         if (level < -32768 || level > 32767) {
             ac_say ('E', "%s: Value %s is outside the range of valid pin priorities (-32768 to 32767)", path, value);
             return 0;
@@ -2099,7 +2135,7 @@ al_read_pins (const char *path)
         pin.priority = (int) level;
         for (size_t i = 0; i < names.count; i++) {
             pin.package = names.at[i];
-            if (!strcmp (pin.package, "*") && pin.type == AP_VERSION) {
+            if (!strcmp (pin.package, "*") && names.count == 1 && pin.type == AP_VERSION) {
                 ac_say ('W', "Did not understand pin type %s", "version");
                 continue;
             }
@@ -2126,8 +2162,8 @@ al_open_pins (int tolerant)
         return;
     if (*wanted) {
         for (size_t i = 0; i < al_file_count; i++)
-            there |= al_files[i].kind == AL_PACKAGES && al_pin_file (AP_RELEASE, wanted, &al_files[i]);
-        if (!there) {
+            there |= al_pin_file (AP_RELEASE, wanted, &al_files[i]);
+        if (!there && !strchr (wanted, '=')) {
             ac_say ('E', "The value '%s' is invalid for APT::Default-Release as such a release is not available in the sources", wanted);
             ac_end (0);
         }
@@ -2143,10 +2179,10 @@ al_open_pins (int tolerant)
         struct al_file *f = &al_files[i];
         int found = 0;
         f->priority = f->kind == AL_STATUS ? 100 : f->not_automatic ? f->upgrades ? 100 : 1 : 500;
-        if (*wanted && f->kind != AL_STATUS && al_pin_file (AP_RELEASE, wanted, f))
+        if (*wanted && al_pin_file (AP_RELEASE, wanted, f))
             f->priority = 990, found = 1;       /* before what is said of "*" */
         for (size_t k = 0; k < al_pin_count && !found; k++)
-            if (!strcmp (al_pins[k].package, "*") && al_pin_file (al_pins[k].type, al_pins[k].data, f)) {
+            if (!strcmp (al_pins[k].package, "*") && al_pins[k].type != AP_VERSION && al_pin_file (al_pins[k].type, al_pins[k].data, f)) {
                 f->priority = al_pins[k].priority;
                 found = 1;
             }
@@ -2160,7 +2196,7 @@ static const struct al_pin *
 al_pin_of (const struct al_ver *v)
 {
     for (size_t i = 0; i < al_pin_count; i++)
-        if (strcmp (al_pins[i].package, "*") && al_pin_fits (&al_pins[i], v))
+        if ((strcmp (al_pins[i].package, "*") || al_pins[i].type == AP_VERSION) && al_pin_fits (&al_pins[i], v))
             return &al_pins[i];
     return NULL;
 }
@@ -2214,7 +2250,7 @@ al_best_desc (const struct al_ver *v)
 
     if (!languages.count)
         languages = ac_list ("Acquire::Languages");
-    for (size_t i = 0; i < languages.count; i++)
+    for (size_t i = 0; i < languages.count && strcmp (languages.at[i], "none"); i++)
         for (const struct al_desc *d = v->descs; d; d = d->next)
             if (!strcmp (d->language, languages.at[i]))
                 return d;
@@ -2238,6 +2274,8 @@ al_desc_field (struct al_text text, const char *language, struct al_text *label)
         if (al_is (name, wanted)) {
             *label = name;
             found = value;
+            while (found.at + found.n < all.at + all.n && found.at[found.n] != '\n')
+                found.n++;              /* with the blanks at its end */
         }
     al_loose = 0;
     return found;
