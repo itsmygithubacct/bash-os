@@ -294,14 +294,23 @@ git reflog       [show] [<log-options>] [<ref>] | list | exists <ref>
                  | delete [--rewrite] [--updateref] [-n] [--verbose] <ref>@{<n>}...
                  | expire [--expire=<time>] [--expire-unreachable=<time>]
                    [--rewrite] [--updateref] [-n] [--verbose] [--all | <ref>...]
-git config       [--global | --local | --file <file>] [-z] [--name-only]
-                 [--type=<type> | --bool | --int | --path]
-                 [--default <value>]
-                 (--list | --get <key> | --get-all <key>
-                  | --get-regexp <pattern> | --get-urlmatch <name> <url>
-                  | --unset <key>
-                  | --unset-all <key> | --remove-section <name>
-                  | --add <key> <value> | <key> [<value>])
+git config       [<file>] [-z] [--name-only] [--show-origin] [--show-scope]
+                 [--show-names] [--[no-]includes] [<type>] [--default <value>]
+                 (--list | --get <key> [<pattern>] | --get-all <key> [<pattern>]
+                  | --get-regexp <pattern> [<pattern>]
+                  | --get-urlmatch <name> <url>
+                  | --get-color <key> [<default>] | --get-colorbool <key> [<tty>])
+git config       [<file>] [<type>] [--fixed-value] [--comment <text>]
+                 (<key> [<value> [<pattern>]] | --add <key> <value>
+                  | --replace-all <key> <value> [<pattern>]
+                  | --unset <key> [<pattern>] | --unset-all <key> [<pattern>]
+                  | --rename-section <old> <new> | --remove-section <name>
+                  | --edit)
+git config       (list | get | set | unset | rename-section | remove-section
+                  | edit) [<file>] [<options>] [<words>]
+                 <file> is --system, --global, --local, --worktree, --file <file>
+                 or --blob <blob>; <type> is --type=<type>, --bool, --int,
+                 --bool-or-int, --bool-or-str or --path
 git update-index [--add] [--remove] [--replace] [--refresh] [-q]
                  [--really-refresh] [--unmerged] [--ignore-missing]
                  [--force-remove] [--chmod=(+|-)x] [--verbose]
@@ -627,14 +636,24 @@ git reads what bash-os writes and the other way round.
 A command or option this build does not have exits 129 and says so. It is
 never silently ignored.
 
-`git config` reads and writes the files git reads and writes: `--list`,
-`--get`, `--get-all` and `--get-regexp`, with `--name-only` for the keys
-alone, `--type=<type>` (or `--bool`, `--int`, `--path`) for a value read
-as git reads it, and `--default` for a key that is not set; `--add`,
-`--unset`, `--unset-all` and `--remove-section` for changing one file,
-which is the repository's unless `--global` or `--file` says otherwise.
-The one difference left is the wording of the complaint about a value
-that is not a number: git names the file it came from and this does not.
+`git config` reads and writes the files git reads and writes, with its options
+(`--get`, `--unset`) and with its verbs (`get`, `set`). `--type` reads a value
+as `bool`, `int`, `bool-or-int`, `bool-or-str`, `path`, `expiry-date` or
+`color`, and writes the first four in one form. A pattern picks among several
+values: an extended regular expression, turned round by a `!` before it, or
+the text itself with `--fixed-value`. `--show-origin` and `--show-scope` say
+where a value stands. A change leaves comments and all other lines as they are,
+and nothing is written into a file that cannot be read as settings.
+
+A file may name others with `include.path`, or with `includeIf.<condition>.path`,
+where the condition is `gitdir:`, `gitdir/i:`, `onbranch:` or
+`hasconfig:remote.*.url:`. `--worktree` keeps settings for one working tree
+where `extensions.worktreeConfig` is on.
+
+A file that is damaged stops every command with the line and the name of the
+file, as git does. Two things still work then, unlike in git: `git --version`,
+and `git config` with a file named, so that the damage can be repaired. A comment
+behind a heading stays there when the section is renamed.
 
 `git branch` and `git tag` list what they have, and the same four tests
 narrow either listing: `--merged` and `--no-merged` for what a commit

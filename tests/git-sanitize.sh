@@ -676,6 +676,8 @@ printf 'a library\n' > library/lib.txt
 git -C library add lib.txt
 git -C library commit -q -m 'the library'
 cd "$HOME/repo"
+# As with Git, a submodule comes from a folder only where that is allowed.
+git config --global protocol.file.allow always
 git submodule add ../library vendor/library
 cat .gitmodules
 git status --short

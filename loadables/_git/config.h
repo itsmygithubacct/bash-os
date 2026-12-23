@@ -18,6 +18,7 @@
 #ifndef BASH_OS_GIT_CONFIG_H
 #define BASH_OS_GIT_CONFIG_H
 
+#include <regex.h>
 #include <stddef.h>
 
 #include "repo.h"
@@ -26,6 +27,9 @@ typedef struct {
     char *key;     /* lowercase section, subsection as written, lowercase key */
     char *value;   /* NULL for a key with no value, which means true */
     int level;     /* 0 system, 1 global, 2 repository, 3 command line */
+    int own;       /* set for this worktree alone */
+    char *origin;  /* the file it is from; NULL for the command line */
+    int line;      /* and the line there that ends it */
 } bgit_config_entry;
 
 typedef struct {
@@ -34,8 +38,9 @@ typedef struct {
     size_t cap;
 } bgit_config;
 
-/* Read one file into CFG at LEVEL. Returns 0, 1 when there is no such file,
-   or -1 with a message for a malformed one. */
+/* Read one file into CFG at LEVEL, "-" being standard input, with the files it
+   includes, or alone. Returns 0, 1 when there is no such file, or -1 with a
+   message for one that cannot be understood. */
 int bgit_config_read_file (bgit_config *cfg, const char *path, int level);
 int bgit_config_key_wrong (const char *key);
 int bgit_config_read_alone (bgit_config *cfg, const char *path, int level);
@@ -45,6 +50,23 @@ int bgit_config_read_alone (bgit_config *cfg, const char *path, int level);
    a line feed, its value. One without a line feed has no value. */
 int bgit_config_load (bgit_config *cfg, const bgit_repo *repo,
                       const char *const *overrides, size_t n_overrides);
+/* The same, and without FOLLOW no file reads another one. */
+int bgit_config_load_how (bgit_config *cfg, const bgit_repo *repo,
+                          const char *const *overrides, size_t n_overrides, int follow);
+/* Has every working tree of the repository settings of its own as well? */
+int bgit_config_apart (const bgit_config *cfg);
+/* One file with those that it includes, where some are for REPO only. */
+int bgit_config_read_for (bgit_config *cfg, const bgit_repo *repo, const char *path, int level);
+/* TEXT as if it were a file, called NAME in messages. */
+int bgit_config_read_text (bgit_config *cfg, const char *name, const char *text, int level,
+                           int follow);
+
+/* PATH as messages show it: from the top of the working tree. */
+const char *bgit_config_shown_path (const char *path, char *out, size_t outsz);
+
+/* VALUE with "~/" or "~user/" at its start written out, for the caller to free;
+   NULL when there is no such user or no home. */
+char *bgit_config_home (const char *value);
 
 void bgit_config_release (bgit_config *cfg);
 
@@ -64,8 +86,39 @@ size_t bgit_config_get_all (const bgit_config *cfg, const char *key,
    false/no/off/0 and an empty value are false. Anything else is DEFAULT. */
 int bgit_config_bool (const bgit_config *cfg, const char *key, int fallback);
 
-/* Set, add to or remove KEY in one file, keeping the rest of the file as it
-   is. With MULTIPLE, an add leaves existing values alone. */
+/* A change to KEY in one file, which else stays as it is. With PATTERN only the
+   values that fit it are meant: an expression, for all others with a '!' before
+   it, or with FIXED the value itself. */
+enum bgit_config_how {
+    BGIT_CONFIG_SET,            /* in the place of the one that is there */
+    BGIT_CONFIG_SET_ALL,        /* in the place of all */
+    BGIT_CONFIG_ADD,            /* behind them */
+    BGIT_CONFIG_LIST,           /* the values are all that is to be there */
+    BGIT_CONFIG_UNSET,
+    BGIT_CONFIG_UNSET_ALL
+};
+
+struct bgit_config_change {
+    enum bgit_config_how how;
+    const char *key;
+    const char *const *values;
+    size_t n_values;
+    const char *pattern;
+    int fixed;
+    const char *comment;        /* what is put behind the value, " # ..." */
+};
+
+/* Returns 0, -1 with a message, or one of these, with nothing changed: there are
+   SEVERAL where one is meant, there is NONE to remove, the PATTERN is no
+   expression, or the file is UNREADABLE, which has been said. */
+enum { BGIT_CONFIG_SEVERAL = 1, BGIT_CONFIG_NONE, BGIT_CONFIG_PATTERN, BGIT_CONFIG_UNREADABLE };
+int bgit_config_change_file (const char *path, const struct bgit_config_change *change);
+
+/* Compile the pattern of a change, without the '!'. 0, or -1. */
+int bgit_config_pattern (regex_t *compiled, const char *pattern);
+
+/* The simple ones: 0, or -1 with a message. KEY gets VALUE in the place of all
+   others or, with MULTIPLE, behind them; or it goes. */
 int bgit_config_set_file (const char *path, const char *key, const char *value,
                           int multiple);
 int bgit_config_unset_file (const char *path, const char *key);

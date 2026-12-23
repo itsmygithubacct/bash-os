@@ -232,6 +232,11 @@ git_color_word (const char *w, size_t len, int background, char *out, size_t out
         snprintf (out, outsz, "%d;2;%u;%u;%u", base, r, g, b);
         return 0;
     }
+    if (len == 4 && word[0] == '#' && sscanf (word + 1, "%1x%1x%1x", &r, &g, &b) == 3 &&
+        strspn (word + 1, "0123456789abcdefABCDEF") == 3) {
+        snprintf (out, outsz, "%d;2;%u;%u;%u", base, r * 17, g * 17, b * 17);
+        return 0;
+    }
     char *end;
     long n = strtol (word, &end, 10);
     if (!len || *end || n < -1 || n > 255) return -1;

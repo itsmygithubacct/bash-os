@@ -146,7 +146,13 @@ bgit_submodule_dirt (const char *full_path, int *changed, int *untracked)
     }
     bgit_config cfg;
     memset (&cfg, 0, sizeof cfg);
-    bgit_config_load (&cfg, &repo, NULL, 0);
+    if (bgit_config_load (&cfg, &repo, NULL, 0) < 0) {
+        bgit_config_release (&cfg);
+        bgit_index_free_entries (index, n_index);
+        bgit_odb_release (&odb);
+        bgit_repo_release (&repo);
+        return -1;
+    }
     bgit_status_entry *entries = NULL;
     size_t n = 0;
     int rc = -1;

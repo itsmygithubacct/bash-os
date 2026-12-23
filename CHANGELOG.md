@@ -207,6 +207,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `tar` reads an archive from a pipe to the end of its last record, and never further: `git archive ... | tar t` could end with 141 under `pipefail`, and with a small `-b` tar took what followed the archive.
 - `tail -f` ends when it cannot write; it waited for more input forever. `tee` with an ignored `SIGPIPE` says nothing about a closed pipe and ends with 0.
 - `less` and `more`: a `^C` in the moment before they wait for a key or for input is no longer kept until the next key.
+- `git config` has the verbs `list`, `get`, `set`, `unset`, `rename-section`, `remove-section` and `edit`, and the options `--replace-all`, `--rename-section`, `--edit`, `--show-origin`, `--show-scope`, `--show-names`, `--fixed-value`, `--comment`, `--includes`, `--no-includes`, `--system`, `--worktree`, `--blob`, `--get-color`, `--get-colorbool`, `--bool-or-int`, `--bool-or-str`, the types `expiry-date` and `color`, value patterns, and `--file -`. Its messages and statuses are those of Git.
+- git reads `includeIf` with `gitdir`, `gitdir/i`, `onbranch` and `hasconfig:remote.*.url`, `~user/` in paths, files with CRLF line ends, headings such as `[section.name]`, and settings on the line of their heading.
+- A damaged configuration file stops git with 128 and "bad config line N in file F". It was read as far as it could be understood, so that settings behind the damage were left out without a word.
 
 ## 0.1.8 — 2026-12-23
 

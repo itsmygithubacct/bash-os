@@ -442,7 +442,7 @@ git_format_wrong (const bgit_repo *repo)
 {
     char why[4096];
     if (!bgit_repo_format (repo, why, sizeof why)) return 0;
-    return git_fatal ("%s", why);
+    return *why ? git_fatal ("%s", why) : GIT_EXIT_FATAL;    /* or it has been said */
 }
 
 static void git_convert_use (git_context *ctx);
@@ -520,7 +520,8 @@ git_context_open (git_context *ctx)
             if (*rest) snprintf (ctx->prefix, sizeof ctx->prefix, "%s/", rest);
         }
     }
-    bgit_config_load (&ctx->cfg, &ctx->repo, git_overrides, git_n_overrides);
+    if (bgit_config_load (&ctx->cfg, &ctx->repo, git_overrides, git_n_overrides) < 0)
+        return GIT_EXIT_FATAL;
     /* Whether a byte outside ASCII is written as an escape in a path. */
     bgit_quote_path_fully = bgit_config_bool (&ctx->cfg, "core.quotePath", 1);
     bgit_sparse_wanted = bgit_config_bool (&ctx->cfg, "core.sparseCheckout", 0);
@@ -870,7 +871,7 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
             return git_fatal ("invalid initial branch name: '%s'", branch);
     } else {
         bgit_config cfg;
-        bgit_config_load (&cfg, NULL, git_overrides, git_n_overrides);
+        if (bgit_config_load (&cfg, NULL, git_overrides, git_n_overrides) < 0) return GIT_EXIT_FATAL;
         const char *set = bgit_config_get (&cfg, "init.defaultbranch");
         branch = savestring (set ? set : "master");
         bgit_config_release (&cfg);
@@ -950,9 +951,9 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
     if (!sharing) {
         bgit_config cfg;
         int again = existed && bgit_repo_open (git_dir, &there) == 0;
-        bgit_config_load (&cfg, again ? &there : NULL, git_overrides, git_n_overrides);
+        int wrong = bgit_config_load (&cfg, again ? &there : NULL, git_overrides, git_n_overrides) < 0;
         if (again) bgit_repo_release (&there);
-        int wrong = git_shared_settings (&cfg) < 0;
+        wrong = wrong || git_shared_settings (&cfg) < 0;
         bgit_config_release (&cfg);
         if (wrong) return GIT_EXIT_FATAL;
     }
@@ -4159,8 +4160,11 @@ git_cmd_var (git_context *ctx, WORD_LIST *args)
     bgit_repo repo;
     int have_repo = bgit_repo_discover (".", &repo) == 0;
     bgit_config cfg;
-    bgit_config_load (&cfg, have_repo ? &repo : NULL, git_overrides,
-                      git_n_overrides);
+    if (bgit_config_load (&cfg, have_repo ? &repo : NULL, git_overrides, git_n_overrides) < 0) {
+        bgit_config_release (&cfg);
+        if (have_repo) bgit_repo_release (&repo);
+        return GIT_EXIT_FATAL;
+    }
     char ident[GIT_WHO_SIZE];
     int status = 0;
     if (!strcmp (name, "GIT_AUTHOR_IDENT") || !strcmp (name, "GIT_COMMITTER_IDENT")) {
@@ -15625,8 +15629,11 @@ git_cmd_patch_id (git_context *ctx, WORD_LIST *args)
     bgit_repo repo;
     int have_repo = bgit_repo_discover (".", &repo) == 0;
     bgit_config cfg;
-    bgit_config_load (&cfg, have_repo ? &repo : NULL,
-                      git_overrides, git_n_overrides);
+    if (bgit_config_load (&cfg, have_repo ? &repo : NULL, git_overrides, git_n_overrides) < 0) {
+        bgit_config_release (&cfg);
+        if (have_repo) bgit_repo_release (&repo);
+        return GIT_EXIT_FATAL;
+    }
     int configured_verbatim, configured_stable;
     if (git_patch_id_config_bool (&cfg, "patchid.verbatim", 0,
                                   &configured_verbatim) < 0 ||
@@ -25473,7 +25480,12 @@ git_cmd_upload_pack (git_context *ctx, WORD_LIST *args)
             : git_fatal ("'%s' does not appear to be a git repository", dir);
 
     bgit_config cfg;
-    bgit_config_load (&cfg, &repo, git_overrides, git_n_overrides);
+    if (bgit_config_load (&cfg, &repo, git_overrides, git_n_overrides) < 0) {
+        bgit_config_release (&cfg);
+        bgit_odb_release (&odb);
+        bgit_repo_release (&repo);
+        return GIT_EXIT_FATAL;
+    }
     const char *unborn = bgit_config_get (&cfg, "lsrefs.unborn");
     int status = 0;
     if ((!stateless || advertise_only) &&
@@ -27308,7 +27320,7 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
         "object-format=sha1 agent=" GIT_AGENT_STRING;
     bgit_config far_config;
     int config_ok = bgit_config_load (&far_config, &repo, NULL, 0) == 0;
-    if (config_ok && git_shared_settings (&far_config) < 0) return GIT_EXIT_FATAL;
+    if (!config_ok || git_shared_settings (&far_config) < 0) return GIT_EXIT_FATAL;
     bgit_ref *refs = NULL;
     size_t n_refs = 0, n_shown = 0;
     int status = 0;
@@ -27577,7 +27589,7 @@ git_cmd_ls_remote (git_context *ctx, WORD_LIST *args)
     } else
         /* Outside a repository there is still a configuration: what the
            far end wants said, and where a credential is kept. */
-        bgit_config_load (&ctx->cfg, NULL, git_overrides, git_n_overrides);
+        if (bgit_config_load (&ctx->cfg, NULL, git_overrides, git_n_overrides) < 0) return GIT_EXIT_FATAL;
     /* Without a repository named on the command line, git says which one
        it went to. */
     int named = where != NULL;
@@ -29086,7 +29098,10 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         snprintf (with_git, sizeof with_git, "%s.git", source);
         if (strchr (source, ':') && stat (source, &st) < 0 && stat (with_git, &st) < 0) {
             bgit_config cfg;
-            bgit_config_load (&cfg, NULL, git_overrides, git_n_overrides);
+            if (bgit_config_load (&cfg, NULL, git_overrides, git_n_overrides) < 0) {
+                bgit_config_release (&cfg);
+                return GIT_EXIT_FATAL;
+            }
             instead = git_url_instead (&cfg, source, "insteadof");
             bgit_config_release (&cfg);
         }
@@ -29145,7 +29160,7 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     /* A clone has no repository of its own yet, but there is still a
        configuration to read: what the far end wants said, and where a
        credential for it is kept. */
-    bgit_config_load (&ctx->cfg, NULL, git_overrides, git_n_overrides);
+    if (bgit_config_load (&ctx->cfg, NULL, git_overrides, git_n_overrides) < 0) return GIT_EXIT_FATAL;
     int placed = git_clone_place (target);
     struct dirent *entry = NULL;
     DIR *there = aside ? opendir (aside) : NULL;
@@ -36109,403 +36124,7 @@ usage_error:
     return git_usage (usage);
 }
 
-/* ---- config ------------------------------------------------------------ */
-
-/* A configured value as the type asked for writes it: git's truth words
-   for a bool, a plain number for an int (with the k, m and g it allows),
-   and the value itself otherwise. */
-static int
-git_config_shown (git_context *ctx, const char *type, const char *key,
-                  const char *value, char *out, size_t outsz)
-{
-    (void) ctx;
-    if (!type || !strcmp (type, "string")) {
-        snprintf (out, outsz, "%s", value);
-        return 0;
-    }
-    if (!strcmp (type, "bool") || !strcmp (type, "bool-or-int")) {
-        static const char *const yes[] = { "true", "yes", "on", "1", NULL };
-        static const char *const no[] = { "false", "no", "off", "0", "", NULL };
-        for (int i = 0; yes[i]; i++)
-            if (!strcasecmp (value, yes[i])) {
-                snprintf (out, outsz, "true");
-                return 0;
-            }
-        for (int i = 0; no[i]; i++)
-            if (!strcasecmp (value, no[i])) {
-                snprintf (out, outsz, "false");
-                return 0;
-            }
-        if (!strcmp (type, "bool"))
-            return git_fatal ("bad boolean config value '%s' for '%s'", value,
-                              key) ? -1 : -1;
-    }
-    if (!strcmp (type, "int") || !strcmp (type, "bool-or-int")) {
-        char *end = NULL;
-        long long number = strtoll (value, &end, 10);
-        long long scale = 1;
-        if (end && *end) {
-            if (!end[1] && (*end == 'k' || *end == 'K')) scale = 1024;
-            else if (!end[1] && (*end == 'm' || *end == 'M')) scale = 1024 * 1024;
-            else if (!end[1] && (*end == 'g' || *end == 'G'))
-                scale = 1024 * 1024 * 1024;
-            else {
-                git_fatal ("bad numeric config value '%s' for '%s': invalid "
-                           "unit", value, key);
-                return -1;
-            }
-        }
-        snprintf (out, outsz, "%lld", number * scale);
-        return 0;
-    }
-    if (!strcmp (type, "path")) {
-        char home[4096];
-        if (value[0] == '~' && value[1] == '/' &&
-            bgit_env ("HOME", home, sizeof home))
-            snprintf (out, outsz, "%s/%s", home, value + 2);
-        else snprintf (out, outsz, "%s", value);
-        return 0;
-    }
-    git_fatal ("unrecognized --type argument, %s", type);
-    return -1;
-}
-
-/* How many values KEY has in the file at PATH itself, not in those it
-   includes: only these can be changed there. */
-static size_t
-git_config_count (const char *path, const char *key)
-{
-    bgit_config one;
-    memset (&one, 0, sizeof one);
-    const char **values = NULL;
-    size_t count = 0;
-    if (bgit_config_read_alone (&one, path, 2) >= 0)
-        count = bgit_config_get_all (&one, key, &values);
-    free (values);
-    bgit_config_release (&one);
-    return count;
-}
-
-/* One value does not take the place of several, and one is not removed for
-   all. Says so. */
-static int
-git_config_several (const char *path, const char *key, int unset)
-{
-    if (git_config_count (path, key) < 2) return 0;
-    fflush (stdout);
-    fprintf (stderr, "warning: %s has multiple values\n", key);
-    if (!unset)
-        fprintf (stderr, "error: cannot overwrite multiple values with a single value\n"
-                         "       Use --unset-all and --add to change %s.\n", key);
-    return 1;
-}
-
-/* config --get-urlmatch: SECTION[.NAME] as it counts for URL. */
-static int
-git_config_for_url (git_context *ctx, const bgit_config *cfg, const char *what, const char *url,
-                    const char *type, const char *fallback, int zero)
-{
-    struct git_url_form form;
-    char *section = savestring (what), *dot = strchr (section, '.');
-    size_t n = 0;
-    if (git_url_form_make (&form, url, 0) < 0) {
-        free (section);
-        return git_fatal ("not an address: %s", url);
-    }
-    if (dot) *dot = '\0';
-    for (char *p = section; *p; p++) *p = (char) tolower ((unsigned char) *p);
-    for (char *p = dot ? dot + 1 : NULL; p && *p; p++) *p = (char) tolower ((unsigned char) *p);
-    /* Of every name the one that counts, in the order of the names. */
-    const char **names = xmalloc ((cfg->n + 1) * sizeof *names), *name;
-    struct git_url_fit fit;
-    if (dot) names[n++] = dot + 1;
-    for (size_t i = 0; !dot && i < cfg->n; i++) {
-        if (!git_url_setting_fits (&cfg->entries[i], section, &form, &name, &fit)) continue;
-        size_t at = 0;
-        while (at < n && strcmp (names[at], name) < 0) at++;
-        if (at < n && !strcmp (names[at], name)) continue;
-        memmove (names + at + 1, names + at, (n++ - at) * sizeof *names);
-        names[at] = name;
-    }
-    int found = 0, bad = 0;
-    for (size_t i = 0; i < n && !bad; i++) {
-        const bgit_config_entry *entry = git_url_setting (cfg, section, names[i], &form);
-        const char *value = entry ? entry->value : fallback;
-        if (!entry && !value) continue;
-        found = 1;
-        size_t room = (value ? strlen (value) : 0) + 4200;
-        char *shown = xmalloc (room);
-        *shown = '\0';
-        if (value || type)
-            bad = git_config_shown (ctx, type, names[i], value ? value : "true", shown, room) < 0;
-        if (!bad && !dot) printf ("%s.%s%s", section, names[i], !value && !type ? "" : zero ? "\n" : " ");
-        if (!bad) printf ("%s%c", shown, zero ? '\0' : '\n');
-        free (shown);
-    }
-    free (names);
-    free (section);
-    git_url_form_clear (&form);
-    return bad ? GIT_EXIT_FATAL : !found;
-}
-
-static int
-git_cmd_config (git_context *ctx, WORD_LIST *args)
-{
-    const char *usage = "git config [--global | --local | -f <file> | --file <file>] [-z] "
-                        "[--name-only] [--type=<type> | --bool | --int] "
-                        "[--default <value>] (--list | --get <key> | "
-                        "--get-all <key> | --get-regexp <pattern> | "
-                        "--get-urlmatch <name> <url> | "
-                        "--unset <key> | --unset-all <key> | "
-                        "--remove-section <name> | --add <key> <value> | "
-                        "<key> [<value>])";
-    int list = 0, get = 0, get_all = 0, unset = 0, add = 0, zero = 0;
-    int urlmatch = 0, get_regexp = 0, remove_section = 0, name_only = 0, unset_all = 0;
-    const char *type = NULL, *fallback = NULL;
-    int global = 0, local = 0, system_scope = 0;
-    const char *file = NULL;
-    const char *positional[2] = { NULL, NULL };
-    int n = 0;
-
-    (void) ctx;
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        /* Behind the key stands the value, whatever it begins with. */
-        if (n == 1) positional[n++] = w;
-        else if (!strcmp (w, "--list") || !strcmp (w, "-l")) list = 1;
-        else if (!strcmp (w, "--get")) get = 1;
-        else if (!strcmp (w, "--get-all")) get_all = 1;
-        else if (!strcmp (w, "--get-urlmatch")) urlmatch = 1;
-        else if (!strcmp (w, "--unset")) unset = 1;
-        else if (!strcmp (w, "--unset-all")) unset = unset_all = 1;
-        else if (!strcmp (w, "--get-regexp")) get_regexp = 1;
-        else if (!strcmp (w, "--remove-section")) remove_section = 1;
-        else if (!strcmp (w, "--name-only")) name_only = 1;
-        else if (!strcmp (w, "--bool")) type = "bool";
-        else if (!strcmp (w, "--int")) type = "int";
-        else if (!strcmp (w, "--path")) type = "path";
-        else if (!strncmp (w, "--type=", 7)) type = w + 7;
-        else if (!strcmp (w, "--default") && p->next)
-            fallback = (p = p->next)->word->word;
-        else if (!strncmp (w, "--default=", 10)) fallback = w + 10;
-        else if (!strcmp (w, "--add")) add = 1;
-        else if (!strcmp (w, "-z") || !strcmp (w, "--null")) zero = 1;
-        else if (!strcmp (w, "--global")) global = 1;
-        else if (!strcmp (w, "--local")) local = 1;
-        else if (!strcmp (w, "--system")) system_scope = 1;
-        else if ((!strcmp (w, "--file") || !strcmp (w, "-f")) && p->next) { file = p->next->word->word; p = p->next; }
-        else if (!strncmp (w, "--file=", 7)) file = w + 7;
-        else if (w[0] == '-' && w[1]) return git_usage (usage);
-        else if (n < 2) positional[n++] = w;
-        else return git_usage (usage);
-    }
-    if (list + get + get_all + urlmatch + unset + add + get_regexp + remove_section > 1 ||
-        (urlmatch && n != 2))
-        return git_usage (usage);
-    if (global + local + system_scope + !!file > 1) {
-        fflush (stdout);
-        fprintf (stderr, "error: only one config file at a time\n");
-        return git_usage (usage);
-    }
-    if (!list && !positional[0]) return git_usage (usage);
-
-    bgit_repo repo;
-    int have_repo = bgit_repo_discover (".", &repo) == 0;
-    /* One that no git may touch counts as none, as git has it here. */
-    char why[4096];
-    if (have_repo && bgit_repo_format (&repo, why, sizeof why) == 1) {
-        fflush (stdout);
-        fprintf (stderr, "warning: %s\n", why);
-        bgit_repo_release (&repo);
-        have_repo = 0;
-    }
-    if (local && !have_repo)
-        return git_fatal ("--local can only be used inside a git repository");
-    bgit_config cfg;
-    char held_file[4096];
-    if (!file && !global && !local && !system_scope)
-        file = bgit_env ("GIT_CONFIG", held_file, sizeof held_file);
-    int loaded;
-    char own_file[4096];
-    if (!file && (global || system_scope)) {
-        /* The one file that would be written, not all that apply. */
-        if ((global ? bgit_config_global_file (own_file, sizeof own_file)
-                    : bgit_config_system_file (own_file, sizeof own_file)) < 0) {
-            if (have_repo) bgit_repo_release (&repo);
-            return git_fatal ("$HOME not set");
-        }
-        memset (&cfg, 0, sizeof cfg);
-        loaded = bgit_config_read_file (&cfg, own_file, global);
-        if (loaded > 0 && list) {
-            if (have_repo) bgit_repo_release (&repo);
-            return git_fatal ("unable to read config file '%s': %s", own_file, strerror (ENOENT));
-        }
-    } else if (file) {
-        /* Only what this file has. */
-        memset (&cfg, 0, sizeof cfg);
-        loaded = bgit_config_read_file (&cfg, strcmp (file, "-") ? file : "/dev/stdin", 2);
-        if (loaded > 0 && list) {
-            if (have_repo) bgit_repo_release (&repo);
-            return git_fatal ("unable to read config file '%s': %s", file, strerror (ENOENT));
-        }
-    } else
-        loaded = bgit_config_load (&cfg, have_repo ? &repo : NULL, git_overrides,
-                                   git_n_overrides);
-    if (loaded < 0) {
-        if (have_repo) bgit_repo_release (&repo);
-        return git_fatal ("cannot read configuration");
-    }
-    /* --local keeps to the repository's. */
-    if (!file && local) {
-        int only = 2;
-        size_t kept = 0;
-        for (size_t i = 0; i < cfg.n; i++)
-            if (cfg.entries[i].level == only) {
-                bgit_config_entry e = cfg.entries[kept];
-                cfg.entries[kept++] = cfg.entries[i];
-                cfg.entries[i] = e;
-            }
-        for (size_t i = kept; i < cfg.n; i++) {
-            free (cfg.entries[i].key);
-            free (cfg.entries[i].value);
-        }
-        cfg.n = kept;
-    }
-
-    int status = 0;
-    int writing = add || unset || remove_section ||
-                  (!list && !get && !get_all && !urlmatch && !get_regexp && positional[1]);
-    if (positional[0] && !list && !urlmatch && !get_regexp && !remove_section &&
-        (status = bgit_config_key_wrong (positional[0]))) {
-        const char *dot = strchr (positional[0], '.');
-        fflush (stdout);
-        fprintf (stderr, status == 1 ? "error: invalid key: %s\n"
-                         : dot && dot > positional[0]
-                         ? "error: key does not contain variable name: %s\n"
-                         : "error: key does not contain a section: %s\n", positional[0]);
-        if (!writing) status = 1;
-        goto done;
-    }
-    if (writing) {
-        char path[4096];
-        if (file) {
-            snprintf (path, sizeof path, "%s", file);
-        } else if (global || system_scope) {
-            snprintf (path, sizeof path, "%s", own_file);
-            if (!*path) {
-                fflush (stdout);
-                fprintf (stderr, "error: could not write config file : %s\n", strerror (ENOTDIR));
-                status = 4;
-                goto done;
-            }
-        } else {
-            if (!have_repo) {
-                status = git_fatal ("not in a git directory");
-                goto done;
-            }
-            bgit_config_repo_file (&repo, path, sizeof path);
-        }
-        if (remove_section) {
-            int rc = bgit_config_remove_section_file (path, positional[0]);
-            /* git says nothing of a section that was not there, and
-               leaves with the status it keeps for that. */
-            status = rc < 0 ? GIT_EXIT_FATAL : rc ? 128 : 0;
-            if (rc > 0) {
-                fflush (stdout);
-                fprintf (stderr, "fatal: no such section: %s\n", positional[0]);
-            }
-        }
-        else if (!unset_all && !add && positional[0] && (unset || positional[1]) &&
-                 git_config_several (path, positional[0], unset))
-            status = 5;
-        else if (unset)
-            status = git_config_count (path, positional[0]) == 0 ? 5
-                   : (bgit_config_unset_file (path, positional[0]) < 0
-                      ? 255 : 0);
-        else if (!positional[1])
-            status = git_usage (usage);
-        else
-            status = bgit_config_set_file (path, positional[0], positional[1],
-                                           add) < 0 ? 255 : 0;
-        goto done;
-    }
-
-    if (list) {
-        for (size_t i = 0; i < cfg.n; i++) {
-            /* A key with no value is listed on its own, as git lists it. */
-            const char *key = cfg.entries[i].key, *value = cfg.entries[i].value;
-            if (name_only)
-                printf (zero ? "%s%c" : "%s\n", key, '\0');
-            else if (zero)
-                printf (value ? "%s\n%s%c" : "%s%.0s%c", key, value ? value : "", '\0');
-            else
-                printf (value ? "%s=%s\n" : "%s%.0s\n", key, value ? value : "");
-        }
-        goto done;
-    }
-    if (get_regexp) {
-        /* The keys a pattern picks out, each with its value beside it. */
-        regex_t compiled;
-        if (regcomp (&compiled, positional[0], 0) != 0) {
-            status = git_fatal ("invalid pattern: %s", positional[0]);
-            goto done;
-        }
-        int found = 0;
-        for (size_t i = 0; i < cfg.n; i++) {
-            const char *key = cfg.entries[i].key, *value = cfg.entries[i].value;
-            if (regexec (&compiled, key, 0, NULL, 0) != 0) continue;
-            found = 1;
-            if (name_only) printf (zero ? "%s%c" : "%s\n", key, '\0');
-            else if (zero)
-                printf (value ? "%s\n%s%c" : "%s%.0s%c", key,
-                        value ? value : "", '\0');
-            else
-                printf (value ? "%s %s\n" : "%s%.0s\n", key,
-                        value ? value : "");
-        }
-        regfree (&compiled);
-        status = found ? 0 : 1;
-        goto done;
-    }
-    if (urlmatch) {
-        status = git_config_for_url (ctx, &cfg, positional[0], positional[1], type, fallback, zero);
-        goto done;
-    }
-    if (get_all) {
-        const char **values = NULL;
-        size_t count = bgit_config_get_all (&cfg, positional[0], &values);
-        for (size_t i = 0; i < count; i++) {
-            size_t room = strlen (values[i]) + 4200;
-            char *shown = xmalloc (room);
-            if (git_config_shown (ctx, type, positional[0], values[i], shown, room) < 0) {
-                free (shown);
-                free (values);
-                status = GIT_EXIT_FATAL;
-                goto done;
-            }
-            printf (zero ? "%s%c" : "%s\n", shown, '\0');
-            free (shown);
-        }
-        free (values);
-        status = count ? 0 : 1;
-        goto done;
-    }
-    /* --get, or a bare key, both read the last value. */
-    const char *value = bgit_config_get (&cfg, positional[0]);
-    if (!value) value = fallback;
-    if (!value) { status = 1; goto done; }
-    size_t room = strlen (value) + 4200;
-    char *shown = xmalloc (room);
-    if (git_config_shown (ctx, type, positional[0], value, shown, room) < 0)
-        status = GIT_EXIT_FATAL;
-    else printf (zero ? "%s%c" : "%s\n", shown, '\0');
-    free (shown);
-
-done:
-    bgit_config_release (&cfg);
-    if (have_repo) bgit_repo_release (&repo);
-    return status;
-}
+#include "git-config-cmd.h"
 
 /* ---- dispatch ---------------------------------------------------------- */
 
@@ -37137,9 +36756,13 @@ char *git_doc[] = {
     "    git show-ref [--head] [--heads] [--tags] [-q] [--verify] [<pattern>...]",
     "    git for-each-ref [--count=<n>] [--format=<format>] [<pattern>...]",
     "    git reflog [show] [<ref>]",
-    "    git config [--global|--local|--file F] [-z] (--list | --get KEY |",
-    "               --get-all KEY | --unset KEY | --add KEY VALUE |",
-    "               KEY [VALUE])",
+    "    git config [--system|--global|--local|--worktree|--file F|--blob B]",
+    "        [--type=TYPE] [-z] [--show-origin] [--show-scope] (--list |",
+    "        --get KEY | --get-all KEY | --get-regexp RE | --unset KEY |",
+    "        --replace-all KEY VALUE | --add KEY VALUE | --rename-section OLD NEW |",
+    "        --remove-section NAME | --edit | KEY [VALUE [PATTERN]])",
+    "    git config (list | get | set | unset | rename-section | remove-section |",
+    "        edit) [OPTIONS] [NAME] [VALUE]",
     "    git update-index [--add] [--remove] [--cacheinfo M,OBJ,PATH]",
     "                     [--[no-]assume-unchanged] [--[no-]skip-worktree]",
     "                     [--index-info] [--stdin [-z]] [--] [FILE...]",
