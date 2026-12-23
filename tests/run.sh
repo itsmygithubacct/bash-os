@@ -251,6 +251,7 @@ check 'where sshd listens for ssh -R' python3 tests/sshd-forward-addresses.py ou
 check 'whom the restrictions of sshd keep out' python3 tests/sshd-restrictions.py out/bash
 check 'who may log in to sshd, and what a session gets' python3 tests/sshd-login.py out/bash
 check 'ssh with input that is not read' python3 tests/ssh-input.py out/bash
+check 'tail -f of what cannot be read or followed' python3 tests/tail-follow.py out/bash
 check 'several sessions on one ssh connection' python3 tests/sshd-sessions.py out/bash
 check 'sshd session leads its own session and group (r77-a3-006)' bash tests/r77-a3-006.sh out/bash
 check 'logname from the sshd session record (r77-a3-012)' bash tests/r77-a3-012.sh out/bash

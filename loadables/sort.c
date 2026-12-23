@@ -3226,7 +3226,6 @@ bs_sort (WORD_LIST *list, const char **files)
     size_t nruns = 0;
     if (!runs)
         return BS_TROUBLE;
-    int bs_rc = EXECUTION_SUCCESS;
     int record_delim = o.zflag ? '\0' : '\n';
 
     clearerr (stdin);
@@ -3234,13 +3233,11 @@ bs_sort (WORD_LIST *list, const char **files)
     if (n_files == 0) {
         size_t start = in.n;
         int r = bs_read_input (&in, stdin, "-", record_delim);
-        if (r < 0) {
+        if (r != 0) {
             free (runs);
             bs_free_input (&in);
             return BS_TROUBLE;
         }
-        if (r > 0)
-            bs_rc = BS_TROUBLE;
         runs[nruns++] = (bs_run) { start, in.n, start, "-" };
     } else {
         for (size_t i = 0; i < n_files; i++) {
@@ -3263,20 +3260,18 @@ bs_sort (WORD_LIST *list, const char **files)
             if (f != stdin)
                 fclose (f);
             /* Nothing is written after a read error: the file of -o would
-               lose what was not read. -c still looks at what there is. */
-            if (r < 0 || (r > 0 && !o.cflag)) {
+               lose what was not read. Nor can -c say anything then. */
+            if (r != 0) {
                 free (runs);
                 bs_free_input (&in);
                 return BS_TROUBLE;
             }
-            if (r > 0)
-                bs_rc = BS_TROUBLE;
             runs[nruns++] = (bs_run) { start, in.n, start, files[i] };
         }
     }
     bs_line *lines = in.lines;
     size_t n = in.n;
-    int rc = bs_rc;
+    int rc = EXECUTION_SUCCESS;
 
     /* Every comparison key, once per line, and the array the sort moves:
        a prefix of the first key beside a pointer to the line. */
