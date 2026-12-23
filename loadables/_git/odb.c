@@ -93,22 +93,29 @@ bgit_sha_to_hex (const unsigned char *sha, char *out)
     out[40] = '\0';
 }
 
+/* What a hexadecimal digit is worth, or -1. */
+static int
+bgit_hex_digit (unsigned char c)
+{
+    static const signed char worth[256] = {
+        ['0'] = 1, ['1'] = 2, ['2'] = 3, ['3'] = 4, ['4'] = 5, ['5'] = 6,
+        ['6'] = 7, ['7'] = 8, ['8'] = 9, ['9'] = 10,
+        ['a'] = 11, ['b'] = 12, ['c'] = 13, ['d'] = 14, ['e'] = 15, ['f'] = 16,
+        ['A'] = 11, ['B'] = 12, ['C'] = 13, ['D'] = 14, ['E'] = 15, ['F'] = 16,
+    };
+    return worth[c] - 1;
+}
+
 int
 bgit_hex_to_sha (const char *hex, unsigned char *sha)
 {
-    if (strlen (hex) != 40) return -1;
     for (int i = 0; i < 20; i++) {
-        int hi = hex[2*i],   lo = hex[2*i+1];
-        hi = (hi >= '0' && hi <= '9') ? hi - '0'
-             : (hi >= 'a' && hi <= 'f') ? hi - 'a' + 10
-             : (hi >= 'A' && hi <= 'F') ? hi - 'A' + 10 : -1;
-        lo = (lo >= '0' && lo <= '9') ? lo - '0'
-             : (lo >= 'a' && lo <= 'f') ? lo - 'a' + 10
-             : (lo >= 'A' && lo <= 'F') ? lo - 'A' + 10 : -1;
-        if (hi < 0 || lo < 0) return -1;
+        int hi = bgit_hex_digit ((unsigned char) hex[2*i]);
+        int lo = hi < 0 ? -1 : bgit_hex_digit ((unsigned char) hex[2*i+1]);
+        if (lo < 0) return -1;
         sha[i] = (unsigned char) ((hi << 4) | lo);
     }
-    return 0;
+    return hex[40] ? -1 : 0;
 }
 
 long
@@ -378,6 +385,84 @@ bgit_read_loose_at (const char *objects_dir, const char *sha,
     return 0;
 }
 
+mode_t
+bgit_file_mode (mode_t mode)
+{
+    mode_t mask = umask (0);
+    umask (mask);
+    return mode & ~mask;
+}
+
+/* The objects written but not named yet. */
+static struct bgit_loose_held {
+    char *tmp, *path;
+} *bgit_loose_held;
+static size_t bgit_loose_n, bgit_loose_cap;
+static int bgit_loose_holding;
+
+void
+bgit_loose_hold (void)
+{
+    bgit_loose_holding = 1;
+}
+
+int
+bgit_loose_settle (void)
+{
+    int rc = 0;
+    bgit_loose_holding = 0;
+    for (size_t i = 0; i < bgit_loose_n && !rc; i++) {
+        const char *tmp = bgit_loose_held[i].tmp;
+        int fd = open (tmp, O_RDONLY | O_CLOEXEC);
+        if (fd < 0 || (fdatasync (fd) < 0 && errno != EINVAL)) {
+            builtin_error ("fdatasync %s: %s", tmp, strerror (errno));
+            rc = -1;
+        }
+        if (fd >= 0) close (fd);
+    }
+    for (size_t i = 0; i < bgit_loose_n; i++) {
+        struct bgit_loose_held *held = &bgit_loose_held[i];
+        if (!rc && rename (held->tmp, held->path) < 0) {
+            builtin_error ("rename %s -> %s: %s", held->tmp, held->path,
+                           strerror (errno));
+            rc = -1;
+        }
+        if (rc) unlink (held->tmp);
+        free (held->tmp);
+        free (held->path);
+    }
+    free (bgit_loose_held);
+    bgit_loose_held = NULL;
+    bgit_loose_n = bgit_loose_cap = 0;
+    return rc;
+}
+
+/* Note a written object for later. Returns 0 when it has to be done now. */
+static int
+bgit_loose_note (int fd, const char *tmp, const char *path)
+{
+    if (!bgit_loose_holding) return 0;
+    if (bgit_loose_n == bgit_loose_cap) {
+        size_t cap = bgit_loose_cap ? bgit_loose_cap * 2 : 64;
+        struct bgit_loose_held *grown = realloc (bgit_loose_held, cap * sizeof *grown);
+        if (!grown) return 0;
+        bgit_loose_held = grown;
+        bgit_loose_cap = cap;
+    }
+    struct bgit_loose_held *held = &bgit_loose_held[bgit_loose_n];
+    held->tmp = strdup (tmp);
+    held->path = strdup (path);
+    if (!held->tmp || !held->path) {
+        free (held->tmp);
+        free (held->path);
+        return 0;
+    }
+    bgit_loose_n++;
+    /* The disk can begin with it. */
+    sync_file_range (fd, 0, 0, SYNC_FILE_RANGE_WRITE);
+    return 1;
+}
+
 int
 bgit_write_loose_at (const char *objects_dir, const char *sha,
                      const unsigned char *deflated, size_t dlen)
@@ -397,13 +482,14 @@ bgit_write_loose_at (const char *objects_dir, const char *sha,
         builtin_error ("mkdir %s: %s", dir, strerror (errno));
         return -1;
     }
-    snprintf (tmp, sizeof tmp, "%s.tmpXXXXXX", path);
+    /* The name under which gc looks for what a stopped command left. */
+    snprintf (tmp, sizeof tmp, "%s/tmp_obj_XXXXXX", dir);
     int fd = mkstemp (tmp);
     if (fd < 0) {
         builtin_error ("mkstemp %s: %s", tmp, strerror (errno));
         return -1;
     }
-    fchmod (fd, 0444);  /* git uses 0444 for loose objects */
+    fchmod (fd, bgit_file_mode (0444));  /* git uses 0444 for loose objects */
     size_t off = 0;
     while (off < dlen) {
         ssize_t w = write (fd, deflated + off, dlen - off);
@@ -415,7 +501,15 @@ bgit_write_loose_at (const char *objects_dir, const char *sha,
         }
         off += w;
     }
-    fdatasync (fd);
+    if (bgit_loose_note (fd, tmp, path)) {
+        close (fd);
+        return 0;
+    }
+    if (fdatasync (fd) < 0 && errno != EINVAL) {
+        builtin_error ("fdatasync %s: %s", tmp, strerror (errno));
+        close (fd); unlink (tmp);
+        return -1;
+    }
     close (fd);
     if (rename (tmp, path) < 0) {
         builtin_error ("rename %s -> %s: %s", tmp, path, strerror (errno));
@@ -423,6 +517,20 @@ bgit_write_loose_at (const char *objects_dir, const char *sha,
         return -1;
     }
     return 0;
+}
+
+int
+bgit_object_id (enum bgit_type type, const unsigned char *content, size_t len,
+                unsigned char digest[20])
+{
+    char header[64];
+    int n = snprintf (header, sizeof header, "%s %zu", bgit_type_name (type), len);
+    SHA1_CTX ctx;
+    SHA1DCInit (&ctx);
+    SHA1DCSetSafeHash (&ctx, 0);
+    SHA1DCUpdate (&ctx, header, (size_t) n + 1);
+    if (len) SHA1DCUpdate (&ctx, (const char *) content, len);
+    return SHA1DCFinal (digest, &ctx) == 0 ? 0 : -1;
 }
 
 int
@@ -498,7 +606,13 @@ bgit_slurp_file (const char *path, unsigned char **out, size_t *out_len)
         return -1;
     }
 
+    /* As much as the file says it has and one more, so that the end is seen
+       with the second read; what it says need not be so. */
+    struct stat st;
     size_t cap = 8192, n = 0;
+    if (fstat (fd, &st) == 0 && S_ISREG (st.st_mode) && st.st_size > 0 &&
+        (uintmax_t) st.st_size < SIZE_MAX / 4)
+        cap = (size_t) st.st_size + 1;
     unsigned char *buf = malloc (cap);
     if (!buf) { close (fd); return -1; }
 
