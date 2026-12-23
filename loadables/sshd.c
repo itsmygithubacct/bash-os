@@ -3008,32 +3008,73 @@ bsshd_auth_pubkey_allowed (const bsshd_target_user *target, const char *user,
   return bsshd_authorized_key_match (authfile, peer, pubkey, opts);
 }
 
+/* Read USER's line of the shadow file into LINE and cut it into its nine
+   fields. Return 0, or -1 when there is none or it cannot be read. */
+static int
+bsshd_shadow_line (const char *user, char *line, size_t size, char *field[9])
+{
+  const char *path = getenv ("PHCLIB_SHADOW");
+  size_t n = strlen (user);
+  int rc = -1;
+  FILE *f = fopen (path && *path ? path : "/etc/shadow", "re");
+  if (!f)
+    return -1;
+  while (rc < 0 && fgets (line, (int) size, f))
+    if (!strncmp (line, user, n) && line[n] == ':')
+      {
+        char *p = line;
+        line[strcspn (line, "\n")] = '\0';
+        for (int i = 0; i < 9; i++)
+          field[i] = p ? strsep (&p, ":") : "";
+        rc = 0;
+      }
+  fclose (f);
+  return rc;
+}
+
 static int
 bsshd_shadow_phc (const char *user, char *out, size_t outsz)
 {
-  const char *path = getenv ("PHCLIB_SHADOW");
-  if (!path || !*path)
-    path = "/etc/shadow";
-  FILE *f = fopen (path, "r");
-  if (!f)
+  char line[8192], *field[9];
+  if (bsshd_shadow_line (user, line, sizeof line, field) < 0)
     return -1;
-  char line[8192];
-  int rc = -1;
-  while (fgets (line, sizeof line, f))
-    {
-      char *save = NULL;
-      char *name = strtok_r (line, ":\n", &save);
-      char *phc = strtok_r (NULL, ":\n", &save);
-      if (!name || !phc || strcmp (name, user) != 0)
-        continue;
-      if (phc[0] == '!' || phc[0] == '*' || phc[0] == '\0' || strlen (phc) >= outsz)
-        break;
-      snprintf (out, outsz, "%s", phc);
-      rc = 0;
-      break;
-    }
-  fclose (f);
-  return rc;
+  const char *phc = field[1];
+  if (phc[0] == '!' || phc[0] == '*' || phc[0] == '\0' || strlen (phc) >= outsz)
+    return -1;
+  snprintf (out, outsz, "%s", phc);
+  return 0;
+}
+
+/* Is there a reason why this account may not log in at all, also with the
+   right key? It is locked when its password was made useless with a ! before
+   it, as passwd -l and usermod -L do. A ! alone is an account that never had
+   a password, whose owner has a key instead. */
+static const char *
+bsshd_account_closed (const bc_user_info *user)
+{
+  char line[8192], *field[9], *end;
+  struct stat st;
+  const char *shell = user->shell[0] ? user->shell : "/bin/sh";
+  if (stat (shell, &st) < 0 || !S_ISREG (st.st_mode) || !(st.st_mode & 0111))
+    return "its shell is no program";
+  if (bsshd_shadow_line (user->name, line, sizeof line, field) < 0)
+    return NULL;
+  if (field[1][0] == '!' && field[1][strspn (field[1], "!*")])
+    return "the account is locked";
+  long day = strtol (field[7], &end, 10);
+  if (end != field[7] && !*end && day >= 0 && day < (long) (time (NULL) / 86400))
+    return "the account has expired";
+  return NULL;
+}
+
+/* The file that closes the system to all but root, or NULL. */
+static FILE *
+bsshd_nologin_file (const bc_user_info *user)
+{
+  FILE *f = NULL;
+  if (user->uid != 0 && !(f = fopen ("/etc/nologin", "re")))
+    f = fopen ("/run/nologin", "re");
+  return f;
 }
 
 static int
@@ -3332,25 +3373,48 @@ bsshd_login_grace_alarm (int sig)
    Best-effort: a missing/oversized file is silently skipped (parity with
    OpenSSH, which logs but does not refuse to serve). */
 static void
-bsshd_send_banner (ssh_session session)
+bsshd_send_text (ssh_session session, FILE *f)
 {
-  if (!g_banner_path[0])
-    return;
-  FILE *bf = fopen (g_banner_path, "r");
-  if (!bf)
-    return;
   char buf[4096];
-  size_t n = fread (buf, 1, sizeof buf - 1, bf);
-  fclose (bf);
+  size_t n = fread (buf, 1, sizeof buf - 1, f);
   buf[n] = '\0';
-  if (n == 0)
-    return;
-  ssh_string s = ssh_string_from_char (buf);
+  ssh_string s = n ? ssh_string_from_char (buf) : NULL;
   if (s)
     {
       ssh_send_issue_banner (session, s);
       ssh_string_free (s);
     }
+}
+
+static void
+bsshd_send_banner (ssh_session session)
+{
+  FILE *f = g_banner_path[0] ? fopen (g_banner_path, "re") : NULL;
+  if (!f)
+    return;
+  bsshd_send_text (session, f);
+  fclose (f);
+}
+
+/* Whoever has shown to be USER is let in, unless the account or the system is
+   closed. */
+static int
+bsshd_account_open (ssh_session session, const char *user, const char *peer)
+{
+  bc_user_info info;
+  const char *why;
+  FILE *f = NULL;
+  if (!user || bc_lookup_user (user, &info) < 0)
+    return 0;
+  if (!(why = bsshd_account_closed (&info)) && (f = bsshd_nologin_file (&info)))
+    {
+      why = "the system is closed (nologin)";
+      bsshd_send_text (session, f);
+      fclose (f);
+    }
+  if (why)
+    fprintf (stderr, "sshd: refused %s from %s: %s\n", user, peer && *peer ? peer : "?", why);
+  return !why;
 }
 
 static int
@@ -3417,7 +3481,8 @@ bsshd_encrypted_auth (ssh_session session, const bsshd_target_user *target,
               ssh_message_free (msg);
               continue;
             }
-          if (ok && state == SSH_PUBLICKEY_STATE_VALID)
+          if (ok && state == SSH_PUBLICKEY_STATE_VALID
+              && bsshd_account_open (session, user, peer))
             {
               if (authed_user && authed_user_sz)
                 snprintf (authed_user, authed_user_sz, "%s", user ? user : "");
@@ -3442,7 +3507,8 @@ bsshd_encrypted_auth (ssh_session session, const bsshd_target_user *target,
           ok = bsshd_root_auth_allowed (target, user, peer, 1) &&
                (g_authority_v2_encoding ?
                 bsshd_auth_password_v2 (session, msg, target, user, password, verified_v2_target) :
-                bsshd_auth_password_allowed (target, user, password));
+                bsshd_auth_password_allowed (target, user, password)) &&
+               bsshd_account_open (session, user, peer);
           if (ok)
             {
               if (authed_user && authed_user_sz)

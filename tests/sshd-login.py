@@ -23,7 +23,12 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 W = Path("/tmp/w")
-ACCOUNTS = {"tester": ("*", "", "/bin/bash")}   # name: password field, expiry day, shell
+TODAY = int(time.time() // 86400)
+ACCOUNTS = {        # name: password field, expiry day, shell
+    "tester": ("*", "", "/bin/bash"), "locked": ("!$6$salt$hash", "", "/bin/bash"), "nopass": ("!", "", "/bin/bash"),
+    "gone": ("*", TODAY - 1, "/bin/bash"), "today": ("*", TODAY, "/bin/bash"), "zero": ("*", 0, "/bin/bash"),
+    "closed": ("*", "", "/usr/sbin/nologin"), "noshell": ("*", "", "/no/such/shell"),
+}
 
 
 def isolate():
@@ -36,13 +41,20 @@ def isolate():
     run("mount", "-t", "tmpfs", "none", "/tmp")
     run("ip", "link", "set", "lo", "up")
     W.mkdir()
+    # An /etc of its own, with links to all that is not made here.
+    made = "passwd", "shadow", "group", "nologin"
+    os.mkdir("/mnt/etc")
+    run("mount", "--rbind", "/etc", "/mnt/etc")
+    run("mount", "-t", "tmpfs", "none", "/etc")
+    for name in os.listdir("/mnt/etc"):
+        if name not in made:
+            os.symlink(f"/mnt/etc/{name}", f"/etc/{name}")
     passwd, shadow = ["root:x:0:0::/root:/bin/sh", "sshd:x:100:65534::/run/sshd:/usr/sbin/nologin"], []
     for name, (password, expiry, shell) in ACCOUNTS.items():
         passwd.append(f"{name}:x:1000:1000::{W}/{name}:{shell}")
         shadow.append(f"{name}:{password}:19000:0:99999:7::{expiry}:")
     for name, lines in ("passwd", passwd), ("shadow", shadow), ("group", ["root:x:0:", "users:x:1000:"]):
-        (W / name).write_text("\n".join(lines) + "\n")
-        run("mount", "--bind", W / name, f"/etc/{name}")
+        Path(f"/etc/{name}").write_text("\n".join(lines) + "\n")
     for key in "host", "id", "other":
         run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", key, "-f", W / key)
     for name in ACCOUNTS:
@@ -90,10 +102,10 @@ class Server:
         self.process.kill()
         self.process.wait()
 
-    def ssh(self, command, *options, user="tester", key="id", program="ssh", text="", timeout=20):
+    def ssh(self, command, *options, user="tester", key="id", program="ssh", text="", level="ERROR", timeout=20):
         """Returns the status, the output and the messages."""
         args = [program, "-F", "none", "-o", "UserKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=no",
-                "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", "-o", f"Port={self.port}", *options]
+                "-o", "BatchMode=yes", "-o", f"LogLevel={level}", "-o", f"Port={self.port}", *options]
         if key:
             args += ["-o", "IdentitiesOnly=yes", "-i", W / key]
         args += [f"{user}@127.0.0.1"] + ([command] if command else [])
@@ -157,7 +169,30 @@ def security_key(binary):
         keys("tester", (W / "id.pub").read_text())
 
 
-CHECKS = [security_key]
+def accounts(binary):
+    """Neither a key nor a password helps with an account that is closed."""
+    with Server(binary, "Subsystem sftp internal-sftp") as server:
+        with ThreadPoolExecutor(4) as pool:
+            names = list(ACCOUNTS)
+            results = dict(zip(names, pool.map(lambda name: server.ssh("echo in", user=name), names)))
+            files = dict(zip(names, pool.map(lambda name: server.ssh("", "-b", "-", user=name, program="sftp", text="pwd\n")[0], names)))
+        for name, want in dict(tester=0, locked=255, nopass=0 if binary else 255, gone=255, today=0, zero=255, closed=1, noshell=255).items():
+            yield name, results[name][0], want
+            yield f"sftp as {name}", files[name], 0 if name == "closed" else want
+
+
+def nologin(binary):
+    """While /etc/nologin is there, only root gets in; the others see why."""
+    with Server(binary) as server:
+        yield "before", server.ssh("echo in")[1], "in"
+        Path("/etc/nologin").write_text("closed until noon\n")
+        status, out, err = server.ssh("echo in", level="INFO")
+        os.unlink("/etc/nologin")
+        yield "with the file", (status > 0, out, "closed until noon" in err), (True, "", True)
+        yield "after", server.ssh("echo in")[1], "in"
+
+
+CHECKS = [security_key, accounts, nologin]
 
 
 def inner(binary):

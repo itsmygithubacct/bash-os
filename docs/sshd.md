@@ -12,6 +12,16 @@ server in this project any more.
 sshd` lists the directives this builtin accepts. A directive it does not
 accept is an error, and the server does not start.
 
+## Accounts that stay outside
+
+The right key or password does not help when `/etc/shadow` says that the
+account has expired, when its shell is no program, or when it is locked: when
+its password was made useless with a `!` before it, as `passwd -l` does. A `!`
+alone, which `useradd` writes for an account without a password, does not stop
+a key. (OpenSSH refuses that one too, unless it uses PAM; with PAM, as Debian
+sets it up, not even a locked password stops a key.) While `/etc/nologin` or
+`/run/nologin` exists only root can log in; the others see what stands in it.
+
 ## Subsystem
 
 SFTP is not implicit. A client subsystem request is accepted only when a
