@@ -128,6 +128,7 @@ rt_set_inet (int adding, char **args)
     struct rtentry r;
     char device[IFNAMSIZ];
     int as = -1, kind, masked = 0;
+    const char *mask_word = "";
     struct in_addr mask = { 0 };
     memset (&r, 0, sizeof r);
     r.rt_flags = RTF_UP;
@@ -169,6 +170,7 @@ rt_set_inet (int adding, char **args)
             int ignored;
             mask = rt_look_up (word, 0, &ignored);
             masked = 1;
+            mask_word = word;
         } else if (!strcmp (word, "gw") || !strcmp (word, "gateway")) {
             word = rt_word (&args, AF_INET);
             if (r.rt_flags & RTF_GATEWAY)
@@ -214,7 +216,7 @@ rt_set_inet (int adding, char **args)
     if (masked) {
         uint32_t m = ntohl (mask.s_addr);
         if (~m & (~m + 1)) {
-            rt_wrong ("bogus netmask %s", inet_ntoa (mask));
+            rt_wrong ("bogus netmask %s", mask_word);
         } else if (kind == NT_IS_HOST && m != UINT32_MAX)
             rt_wrong ("netmask %.8x doesn't make sense with host route", (unsigned) ~m);
         else if (ntohl (to.s_addr) & ~m)
@@ -342,13 +344,14 @@ static void
 rt_main (int argc, char **argv)
 {
     enum { RT_FAMILY = 0x200 };
-    static struct bos_longopt longs[NT_FAMILIES + 10] = {
+    static struct bos_longopt longs[NT_FAMILIES + 11] = {
         { "extend", BOS_NO_ARG, 'e' }, { "verbose", BOS_NO_ARG, 'v' },
         { "version", BOS_NO_ARG, 'V' }, { "numeric", BOS_NO_ARG, 'n' },
         { "protocol", BOS_REQ_ARG, 'A' }, { "cache", BOS_NO_ARG, 'C' },
         { "fib", BOS_NO_ARG, 'F' }, { "help", BOS_NO_ARG, 'h' },
+        { "symbolic", BOS_NO_ARG, 'N' },
     };
-    int n = 8;
+    int n = 9;
     for (int i = 0; i < NT_FAMILIES; i++)
         if (nt_families[i].routes)
             longs[n++] = (struct bos_longopt) { nt_families[i].name, BOS_NO_ARG, RT_FAMILY + i };

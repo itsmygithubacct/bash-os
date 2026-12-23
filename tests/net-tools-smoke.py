@@ -64,9 +64,9 @@ for a in '' -a -s '-s -a' -v eth0 '-s eth0' nosuch '-a eth0' eth0:1 eth0:9 longi
  'dum0 add 2001:db8:9::1/64' 'dum0 add 2001:db8:9::1/64' 'dum0 add 2001:db8:9::3/129' 'dum0 add 10.99.0.1' 'dum0 add' 'dum0 del 2001:db8:9::1/64' 'dum0 del 2001:db8:9::1/64' 'dum0 del 10.99.0.1' 'dum0:7 10.6.0.1' \\
  dum0:7 'dum0:7 down' 'dum0 gw/24' 'longinterface01 name short0' 'short0 10.7.0.1 netmask 255.255.255.0 mtu 900 up' short0 -a; do t ifconfig $a; done"""),
     "route": ("route", """
-for a in '' -n -e -ee '-n -ee' -F -C -v -6 '-6 -n' '-A inet6 -n -ee' '-A bogus' '-A ipx' -V -x --bogus bogus '-n eth0' flush add del 'change x' '-NN' --extend; do t route $a; done
+for a in '' -n -e -ee '-n -ee' -F -C -v -6 '-6 -n' '-A inet6 -n -ee' '-A bogus' '-A ipx' -V -x --bogus bogus '-n eth0' flush add del 'change x' '-NN' --extend '--symbolic -n'; do t route $a; done
 for a in '-net 10.200.0.0 netmask 255.255.0.0 gw 10.1.0.2' '-net 10.201.0.0/16 gw gw' '-net 10.202.0.0 netmask 255.255.0.0 dev dum0' '-net 10.204.0.0 dum0' '-net 172.30.0.0 dum0' '-host 10.205.1.1 dum0' \\
- '10.205.1.3 gw 10.1.0.2' 10.205.1.4 '-net 10.208.1.1 netmask 255.255.0.0 dum0' '-net 10.209.0.0 netmask 255.0.255.0 dum0' '-host 10.210.0.1 netmask 255.255.255.0 dum0' '-net 10.211.0.0/33 dum0' \\
+ '10.205.1.3 gw 10.1.0.2' 10.205.1.4 '-net 10.208.1.1 netmask 255.255.0.0 dum0' '-net 10.209.0.0 netmask 255.0.255.0 dum0' '-host 10.210.0.1 netmask 255.255.255.0 dum0' '-net 10.211.0.0/33 dum0' '-net 10.211.0.0 netmask 16 dum0' \\
  '-net 10.200.0.0/16 gw 10.1.0.2' '-net 10.212.0.0/16 gw 10.99.9.9' '-net 10.214.0.0/16 metric 9 dum0' '-net 10.215.0.0/16 mss 1200 window 900 irtt 300 dum0' '-net 10.216.0.0/16 reject' 'default gw 10.1.0.2 metric 3' \\
  'default dum0 metric 8' default '-net 10.70.0.0/16 mss 64 dum0' '-net 10.73.0.0/16 mss x dum0' '-net 10.76.0.0/16 window' 'nosuch.invalid dum0' '-net labnet dum0' '10.9.9.9 dev nosuch'; do t route add $a; done
 t route; t route -n -ee
