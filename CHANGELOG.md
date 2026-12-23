@@ -8,12 +8,14 @@ All notable changes to bash-os are recorded here. Versions follow
 ### New
 
 - Command `resize2fs`, as in e2fsprogs 1.47: makes ext2, ext3 and ext4 filesystems larger or smaller, `-M` as small as possible, `-b` and `-s` switch the 64bit feature; a mounted filesystem can grow. The whole change is worked out and checked before anything in use is overwritten.
+- `e2fsck -c`, `-l`, `-L` and `-k`: look for blocks that cannot be read, or take a list of them, and keep files and folders away from them. A damaged list is put right.
 
 ### Fixed
 
 - `e2fsck -n` names files that were deleted while open and are not cleared yet, with the messages of e2fsprogs. After a list of them that is broken no inode is left that a later check complains about, and `-p` no longer calls such a filesystem clean. The count of inodes never used at the end of a group is put right.
 - `e2fsck` checks filesystems with `ea_inode` (values of attributes in inodes of their own): the number, flag and hash of the value, how many use it, the blocks counted for it, and values that nothing uses. Before, `-f` was refused with 8. A file that was deleted while open goes together with its values. An orphan file whose inode is not a regular file or has a wrong size is noticed.
 - `e2fsck` with `ea_inode`: when a value inode is damaged, only the attributes that use it go, not all those of the file, and a value whose contents have the right hash gets its file type back. When a deleted file shares a value with a living one and the count of users is too low, the count is put right first, so the living file keeps its attribute.
+- `dumpe2fs -b` shows the bad blocks in order and each once. `mke2fs -l` refuses numbers of more than 32 bits.
 - An ignored `SIGPIPE` (`trap '' PIPE`) stays ignored in `tar`, `apt-cache`, `lsmod`, `kmod`, `modinfo`, `depmod`, `dumpe2fs`, `tune2fs`, `e2fsck`, `e2label`, `mke2fs`, `filefrag`, `chage` and other commands. `tar` reports `Cannot write: Broken pipe` and ends with 2, as on Debian; it ended with 141 and no message.
 - `^\` and a closed pipe end only the tool and the script goes on, with status 131 or 141, as with programs of Debian, for `sleep`, `cat`, `head`, `tail`, `wc`, `tee`, `tr`, `cut`, `uniq`, `md5sum` and the `sha*sum` commands. For other built-in tools `^\` still has no effect, and a closed pipe ends the script that runs them.
 - `tail -f` ends when it cannot write; it waited for more input forever. `tee` with an ignored `SIGPIPE` says nothing about a closed pipe and ends with 0.

@@ -282,7 +282,15 @@ de_table (void)
     }
 }
 
-/* -b: the blocks of inode 1, which are known to be bad. */
+static int
+de_by_number (const void *a, const void *b)
+{
+    uint64_t x = *(const uint64_t *) a, y = *(const uint64_t *) b;
+
+    return x < y ? -1 : x > y;
+}
+
+/* -b: the blocks of inode 1, which are known to be bad, in order and each once. */
 static int
 de_bad_blocks (void)
 {
@@ -295,15 +303,39 @@ de_bad_blocks (void)
         fprintf (stderr, "dumpe2fs: %s while reading bad block inode\n", r < 0 ? "Attempt to read block from filesystem resulted in short read" : strerror (r));
         return 1;
     }
+    uint64_t *list = NULL;
+    size_t n = 0, room = 0;
+
     for (uint64_t i = 0; i * x->bs < xf_g32 (inode + 4); i++)
     {
         uint64_t at = xf_file_block (x, inode, i);
-        if (at)
+
+        if (at == 0)
+            continue;
+        if (n == room)
         {
-            de_number (at);
+            uint64_t *more = realloc (list, (room = room ? 2 * room : 64) * sizeof *list);
+
+            if (more == NULL)
+            {
+                fputs ("dumpe2fs: Memory allocation failed while reading bad block inode\n", stderr);
+                free (list);
+                free (inode);
+                return 1;
+            }
+            list = more;
+        }
+        list[n++] = at;
+    }
+    if (n)
+        qsort (list, n, sizeof *list, de_by_number);
+    for (size_t i = 0; i < n; i++)
+        if (i == 0 || list[i] != list[i - 1])
+        {
+            de_number (list[i]);
             putchar ('\n');
         }
-    }
+    free (list);
     free (inode);
     return 0;
 }

@@ -1507,6 +1507,11 @@ mk_bad_file (void)
 
         if (sscanf (line, "%llu", &block) != 1)
             continue;
+        if (block > UINT32_MAX)
+        {
+            fprintf (stderr, "ext2fs_read_bb_FILE: %s while reading in list of bad blocks from file\n", strerror (EOVERFLOW));
+            mk_exit (1);
+        }
         if (block < mk_fs.first || block >= mk_fs.blocks)
             fprintf (stderr, "Bad block %llu out of range; ignored.\n", block);
         else
