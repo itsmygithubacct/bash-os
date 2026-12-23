@@ -350,6 +350,7 @@ ac_value (const char *text)
 {
     char *out = xmalloc (strlen (text) + 1), *o = out;
     const char *end;
+    int bare = 0;
 
     for (const char *p = text; *p; p++)
         if (*p == '"') {
@@ -365,8 +366,19 @@ ac_value (const char *text)
             *o++ = ' ';
             p--;
         } else
-            *o++ = *p;
+            *o++ = *p, bare = 1;
     *o = 0;
+    if (bare) {                         /* a word, not a text: %41 is A */
+        unsigned int c;
+        o = out;
+        for (const char *p = out; *p; p++)
+            if (*p == '%' && isxdigit ((unsigned char) p[1]) && isxdigit ((unsigned char) p[2])
+                && sscanf (p + 1, "%2x", &c) == 1 && c)
+                *o++ = c, p += 2;
+            else
+                *o++ = *p;
+        *o = 0;
+    }
     return out;
 }
 
@@ -381,6 +393,43 @@ static const char *
 ac_inside (struct ac_reader *r, const char *tag)
 {
     return r->level ? dp_text ("%s::%s", r->in[r->level], tag) : tag;
+}
+
+/* The command TAG with what stands behind it. */
+static int
+ac_directive (struct ac_reader *r, const char *tag, const char *rest)
+{
+    char *value;
+    struct stat st;
+
+    if (!*rest)
+        return ac_syntax (r->path, r->line, "clear directive requires an option tree as argument");
+    if (!(value = ac_value (rest)))
+        return ac_syntax (r->path, r->line, "Extra junk after value");
+    if (r->level)
+        return ac_syntax (r->path, r->line, "Directives can only be done at the top level");
+    if (!strcmp (tag, "#clear")) {
+        ac_clear (value);
+        return 1;
+    }
+    if (!strcmp (tag, "#x-apt-configure-index")) {
+        if (access (value, R_OK) == 0)
+            return 1;
+        ac_say_errno ('W', dp_text ("Unable to read %s", value), "open");
+        ac_say ('W', "Loading the configure index %s in file %s:%d failed!", value, r->path, r->line);
+        return 0;                       /* the rest of the file is not read */
+    }
+    if (strcmp (tag, "#include"))
+        return ac_syntax (r->path, r->line, dp_text ("Unsupported directive '%s'", tag + 1));
+    if (r->depth > 10)
+        return ac_syntax (r->path, r->line, "Too many nested includes");
+    size_t n = strlen (value);
+    int folder = n > 2 && value[n - 1] == '/';
+    if (folder && (stat (value, &st) < 0 || !S_ISDIR (st.st_mode)))
+        ac_say ('E', "List of files can't be created as '%s' is not a directory", value);
+    else if (folder ? ac_read_folder (value, r->depth + 1) : ac_read (value, r->depth + 1))
+        return 1;
+    return ac_syntax (r->path, r->line, "Included from here");
 }
 
 /* What stands between two of ; { and }: SIGN is the one behind it. */
@@ -398,41 +447,11 @@ ac_statement (struct ac_reader *r, char *text, char sign)
             return ac_syntax (r->path, r->line, "Block starts with no name.");
         return 1;
     }
-    if (*text == '#') {
-        char *rest = text, *what = ac_name_word (&rest);
-        int include = what && !strcasecmp (what, "#include");
-        if (what && (include || !strcasecmp (what, "#clear") || !strcasecmp (what, "#x-apt-configure-index"))) {
-            if (!*rest && !strcasecmp (what, "#clear"))
-                return ac_syntax (r->path, r->line, "clear directive requires an option tree as argument");
-            if (r->level)
-                return ac_syntax (r->path, r->line, "Directives can only be done at the top level");
-            if (*rest) {
-                if (!(value = ac_value (rest)))
-                    return ac_syntax (r->path, r->line, "Extra junk after value");
-                if (!include) {
-                    if (!strcasecmp (what, "#clear"))
-                        ac_clear (value);
-                    else if (access (value, R_OK) < 0) {
-                        ac_say_errno ('W', dp_text ("Unable to read %s", value), "open");
-                        ac_say ('W', "Loading the configure index %s in file %s:%d failed!", value, r->path, r->line);
-                    }
-                    return 1;
-                }
-                if (r->depth > 10)
-                    return ac_syntax (r->path, r->line, "Too many nested includes");
-                n = strlen (value);
-                struct stat st;
-                if (n > 2 && value[n - 1] == '/' && (stat (value, &st) < 0 || !S_ISDIR (st.st_mode)))
-                    ac_say ('E', "List of files can't be created as '%s' is not a directory", value);
-                else if (n > 2 && value[n - 1] == '/' ? ac_read_folder (value, r->depth + 1) : ac_read (value, r->depth + 1))
-                    return 1;
-                return ac_syntax (r->path, r->line, "Included from here");
-            }
-        }
-    }
     char *rest = text;
     if (!(tag = ac_name_word (&rest)))
         return ac_syntax (r->path, r->line, "Malformed tag");
+    if (*tag == '#' && sign != '{' && (*rest || !strcmp (tag, "#clear")))
+        return ac_directive (r, tag, rest);
     if (!*rest && sign != '{') {
         /* an entry of a list */
         ac_set (ac_inside (r, ""), tag);
@@ -500,8 +519,8 @@ ac_read (const char *path, int depth)
                     continue;
                 }
                 /* a # begins a comment unless it is one of the commands */
-                if (*p == '#' && strncasecmp (p, "#clear", 6) && strncasecmp (p, "#include", 8)
-                    && strncasecmp (p, "#x-apt-configure-index", 22))
+                if (*p == '#' && strncmp (p, "#clear", 6) && strncmp (p, "#include", 8)
+                    && strncmp (p, "#x-apt-configure-index", 22))
                     break;
                 if (*p == ';' || *p == '{' || *p == '}') {
                     text[used] = 0;
@@ -689,20 +708,19 @@ ac_start (const char *program)
         errno = 0;
         if (stat (first, &st) < 0 || !S_ISREG (st.st_mode))
             ac_say_errno ('W', dp_text ("Unable to read %s", first), "RealFileExists");
-        else if (!ac_read (first, 0))
-            return 0;
+        else
+            ac_read (first, 0);         /* what is wrong is said, and the others are read */
     }
     path = ac_dir ("Dir::Etc::parts");
     if (*ac_find ("Dir::Etc::parts", "") && strcmp (path, "/dev/null")) {
         struct ac_words files = { NULL, 0 };
         ac_folder (path, "conf", &files);
         for (size_t k = 0; k < files.count; k++)
-            if (!ac_read (files.at[k], 0))
-                return 0;
+            ac_read (files.at[k], 0);
     }
     path = ac_file ("Dir::Etc::main");
-    if (!stat (path, &st) && S_ISREG (st.st_mode) && !ac_read (path, 0))
-        return 0;
+    if (!stat (path, &st) && S_ISREG (st.st_mode))
+        ac_read (path, 0);
     ac_set ("Binary", program);
     ac_defaults_set (ac_defaults_binary);
     if ((i = ac_item (own)) && i->child) {
@@ -825,7 +843,7 @@ ac_options (int argc, char **argv, const struct ac_option *own, const char *comm
                 }
             }
             if (!value && o->kind >= AO_VALUE && o->kind != AO_NO) {
-                if (i + 1 >= argc || (argv[i + 1][0] == '-' && o->kind == AO_VALUE)) {
+                if (i + 1 >= argc || argv[i + 1][0] == '-') {
                     ac_say ('E', "Option %s requires an argument.", word);
                     return 0;
                 }
@@ -855,7 +873,7 @@ ac_options (int argc, char **argv, const struct ac_option *own, const char *comm
             } else if (takes && p[1])
                 value = p + 1;
             else if (takes) {
-                if (i + 1 >= argc) {
+                if (i + 1 >= argc || argv[i + 1][0] == '-') {
                     ac_say ('E', "Option %s requires an argument.", word);
                     return 0;
                 }
@@ -942,7 +960,8 @@ ac_architectures (void)
     return out;
 }
 
-/* The languages of descriptions, the best one first; "none" is the last. */
+/* The languages of descriptions, the best one first. Behind "none" come those
+   that there are only lists for. */
 static struct ac_words
 ac_languages (void)
 {
@@ -970,7 +989,30 @@ ac_languages (void)
             ac_push_new (&out, *code ? code : "en");
             ac_push_new (&out, *code ? dp_text ("%.*s", (int) strcspn (code, "_"), code) : "en");
         }
+    if (!out.count) {
+        ac_push (&out, "none");
+        return out;
+    }
+    DIR *lists = opendir (ac_dir ("Dir::State::lists"));
+    if (!lists)
+        return out;
     ac_push (&out, "none");
+    for (struct dirent *e; (e = readdir (lists));) {
+        /* ..._Translation-pt%5fBR: only letters and _ are taken for a language */
+        char *name = e->d_name, *o = name, *dash;
+        for (const char *p = name; *p; p++)
+            if (!strncasecmp (p, "%5f", 3))
+                *o++ = '_', p += 2;
+            else
+                *o++ = *p;
+        *o = 0;
+        dash = strrchr (name, '-');
+        if (!dash || dash - name < 12 || memcmp (dash - 12, "_Translation", 12) || !dash[1] || !strcmp (dash + 1, "en")
+            || dash[1 + strspn (dash + 1, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_")])
+            continue;
+        ac_push_new (&out, dash + 1);
+    }
+    closedir (lists);
     return out;
 }
 
