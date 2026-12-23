@@ -28,9 +28,9 @@
 
 /* Each file the walk reports, relative to the worktree root. FN returning
    non-zero stops the walk. Directories are reported before their contents,
-   and returning 1 from FN for a directory skips it. */
-typedef int (*bgit_walk_fn) (void *ctx, const char *path, int is_dir,
-                             const struct stat *st);
+   and returning 1 from FN for a directory skips it. PLAIN is 0 for what git
+   cannot keep: a socket, a device. */
+typedef int (*bgit_walk_fn) (void *ctx, const char *path, int is_dir, int plain);
 int bgit_worktree_walk (const bgit_repo *repo, bgit_walk_fn fn, void *ctx);
 
 /* One path's standing in the three places git compares. */
@@ -126,6 +126,15 @@ int bgit_submodule_dirt (const char *full_path, int *changed, int *untracked);
    for untracked files, 2 for any change to its files, so that nothing in it is
    looked at but its HEAD, 3 for everything. NULL is 0 for all of them. */
 extern int (*bgit_submodule_ignored) (const char *path);
+
+/* Which entries of the index have just been found to be the same as their file.
+   Only for the one bgit_status that follows, of that very list. */
+struct bgit_status_known {
+    const bgit_index_entry *index;
+    size_t n;
+    const unsigned char *same;
+};
+extern struct bgit_status_known bgit_status_known;
 
 /* Whether the submodule that ENTRY stands for differs from it, as far as that
    counts. Reading its files runs the filters its settings name: only for those

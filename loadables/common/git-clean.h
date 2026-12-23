@@ -150,6 +150,8 @@ git_clean_walk (struct git_clean *clean, const char *dir, int tracked, int ignor
         }
         if (git_index_lookup (clean->state.index, clean->state.n_index, path)) continue;
         if (lstat (full, &st) < 0) continue;
+        /* A pipe or a socket is nothing git knows of. */
+        if (!S_ISDIR (st.st_mode) && !S_ISREG (st.st_mode) && !S_ISLNK (st.st_mode)) continue;
         if (!S_ISDIR (st.st_mode)) {
             int kind = ignored || git_clean_ignored (clean, path, 0) ? CLEAN_IGNORED
                                                                      : CLEAN_UNTRACKED;
