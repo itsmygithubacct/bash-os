@@ -16,6 +16,7 @@ from pathlib import Path
 import select
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -453,6 +454,14 @@ case $1 in Username*) echo someone;; *) printf 'a-secret\\nmore\\n';; esac
             check(not any(b'a-secret' in p.read_bytes() for p in minder.rglob('*')
                           if p.is_file()), 'a cached secret is not on disk')
         finally:
+            # A caller that sends nonsense gets nothing, and ends nothing.
+            with socket.socket(socket.AF_UNIX) as line:
+                line.connect(str(folder/'socket'))
+                line.sendall(b'action=get\ntimeout=9\nurl=http://a%0ab@h\n')
+                line.shutdown(socket.SHUT_WR)
+                line.recv(100)
+            again = bgit('ls-remote', url, cwd=minder)
+            check(b'refs/heads/main' in again.stdout, 'a bad request does not end the cache')
             bgit('credential-cache', 'exit', cwd=minder)
         result = bgit('ls-remote', private, cwd=minder, status=128, GIT_TERMINAL_PROMPT='0')
         check(b'could not read Username' in result.stderr, 'and forgotten', result.stderr[:200])

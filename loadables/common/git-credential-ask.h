@@ -18,7 +18,8 @@
 #include <termios.h>
 
 /* Read lines of NAME=VALUE into CRED, up to an empty one. A name that is not
-   known is passed over. Returns -1 at a line that is none. */
+   known is passed over. Returns -1 at a line that is none, -2 with a message for
+   an address that is none. */
 static int
 git_credential_take (struct git_credential *cred, char *text)
 {
@@ -61,7 +62,8 @@ git_credential_take (struct git_credential *cred, char *text)
                 if (bad) fprintf (stderr, "warning: url contains a newline in its %s component: %s\n",
                                   bad, git_url_shown (value));
                 else fprintf (stderr, "warning: url has no scheme: %s\n", git_url_shown (value));
-                exit (git_fatal ("credential url cannot be parsed: %s", git_url_shown (value)));
+                git_fatal ("credential url cannot be parsed: %s", git_url_shown (value));
+                return -2;
             }
             if (cred->ready && !cred->with_path) {
                 free (from.path);
@@ -262,9 +264,10 @@ git_credential_helper (git_context *ctx, const char *helper, const char *op, str
         free (command.s);
     }
     while (n > 0) free (words[--n]);
-    if (get && said) git_credential_take (cred, said);
+    int wrong = get && said ? git_credential_take (cred, said) : 0;
     free (said);
     free (text);
+    if (wrong == -2) exit (GIT_EXIT_FATAL);
 }
 
 /* A part of an address as a question shows it. It may come from far away, so
@@ -510,9 +513,10 @@ git_credential_input (struct git_credential *cred)
 {
     memset (cred, 0, sizeof *cred);
     char *text = git_cache_read (0, 1 << 24);
-    if (!text || git_credential_take (cred, text) < 0) {
+    int wrong = text ? git_credential_take (cred, text) : -1;
+    if (wrong) {
         free (text);
-        git_fatal ("unable to read credential from stdin");
+        if (wrong == -1) git_fatal ("unable to read credential from stdin");
         return NULL;
     }
     return text;
