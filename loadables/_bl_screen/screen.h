@@ -108,6 +108,7 @@ void  bls_touchwin(bls_win *);   /* force full redraw on next refresh */
 /* --- input (thin wrapper over _bl_key) --------------------------------- */
 int   bls_getch(void);           /* key code, BLS_KEY_NONE on EOF, BLS_ERR on timeout */
 void  bls_timeout(int ms);       /* -1 block (default), 0 nonblock, >0 ms */
+void  bls_stop_key(int on);      /* on: ^Z stops the job, then bls_getch gives BLS_ERR */
 
 /* Prompt for a line at (y,x) in window w (drawn through the cell model so the
    diff engine and curscr stay consistent). Echoes input, handles backspace.

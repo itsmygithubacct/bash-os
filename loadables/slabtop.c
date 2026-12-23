@@ -379,6 +379,7 @@ slab_run_interactive(int delay)
 {
     if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO))
         return slab_run_once();
+    bls_stop_key(1);
     if (bls_init() < 0)
         return slab_run_once();
 

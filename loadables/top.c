@@ -3080,6 +3080,7 @@ btop_run_interactive (int max_iters, int row_cap, int width,
     sigaction (SIGHUP, NULL, &old_hup);
     /* Like procps top, leave the last screen in view when top ends. */
     bls_use_alt_screen (0);
+    bls_stop_key (1);
     int failed = bls_init ();
     bls_use_alt_screen (1);
     if (failed) { builtin_error ("failed tty get"); goto out; }

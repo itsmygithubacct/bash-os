@@ -1065,6 +1065,7 @@ ndu_render (bls_win *win, ndu_node *cur, int sel, int top, const ndu_opt *o)
 static int
 ndu_browse (ndu_node *root, ndu_opt *o)
 {
+    bls_stop_key (1);
     if (bls_init () != 0) { builtin_error ("not a terminal"); return EXECUTION_FAILURE; }
     bls_win *win = bls_stdscr ();
 

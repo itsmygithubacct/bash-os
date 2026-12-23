@@ -2371,6 +2371,21 @@ bv_enter_screen (void)
     bv_read_key (bv_tty);
 }
 
+/* ^Z: give the terminal back and stop, as a job of the shell. Returns 0 when
+   nobody could let it go on again. */
+static int
+bv_stop (int fd)
+{
+    struct sigaction now;
+    if (sigaction (SIGTSTP, NULL, &now) < 0 || now.sa_handler == SIG_IGN)
+        return 0;
+    bv_cooked_mode (fd);
+    bv_writef (fd, "\033[H\033[2J");
+    kill (0, SIGTSTP);
+    bv_raw_mode (fd);
+    return 1;
+}
+
 /* Edit PATH on the terminal, or the text that is loaded already. */
 static int
 bv_interactive (const char *path, int loaded)
@@ -2455,7 +2470,8 @@ bv_interactive (const char *path, int loaded)
         }
         int key = bv_read_key (fd);
         if (key == BV_KEY_NONE) break;
-        bv_dispatch (fd, key);
+        if (key != 0x1a || bv_st.mode != BV_MODE_NORMAL || !bv_stop (fd))
+            bv_dispatch (fd, key);
         bv_render (fd);
     }
     bv_tty = -1;

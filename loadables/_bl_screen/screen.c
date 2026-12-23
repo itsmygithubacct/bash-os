@@ -77,6 +77,7 @@ static struct {
 } S;
 
 static volatile sig_atomic_t g_winch = 0;
+static int stop_key = 0;                 /* ^Z stops the job, see stop_here */
 static int resize_event = 0;
 static int exit_registered = 0;
 
@@ -474,7 +475,7 @@ bls_end(void)
        terminal or it would drop the parent out of raw/alt-screen mid-session.
        Only the process that called bls_init() owns teardown. */
     if (S.owner_pid && getpid() != S.owner_pid) return;
-    S.active = 0;
+    S.active = 0; stop_key = 0;
     sigaction(SIGWINCH, &S.old_winch, NULL);
     sigaction(SIGTERM, &S.old_term, NULL);
     sigaction(SIGHUP, &S.old_hup, NULL);
@@ -894,11 +895,43 @@ void bls_refresh(bls_win *w) { (void) bls_refresh_checked(w); }
 
 void bls_timeout(int ms) { S.timeout_ms = ms; }
 
+void bls_stop_key(int on) { stop_key = on; }
+
+/* ^Z came as a key, as the terminal is raw: stop as the terminal would have
+   it, and draw everything again when the shell goes on with this job. */
+static int
+stop_here(void)
+{
+    struct sigaction now;
+    struct termios raw;
+    if (sigaction(SIGTSTP, NULL, &now) < 0 || now.sa_handler == SIG_IGN
+        || tcgetattr(S.fd, &raw) < 0)
+        return -1;
+    leave_screen();
+    tcsetattr(S.fd, TCSADRAIN, &S.saved);
+    kill(0, SIGTSTP);
+    tcgetattr(S.fd, &S.saved);
+    tcsetattr(S.fd, TCSADRAIN, &raw);
+    ob_puts(S.alt ? "\033[?1049h\033[?25l\033[0m\033[H\033[2J" : "\033[?25l\033[0m\033[H\033[2J");
+    ob_flush();
+    for (size_t i = 0; i < (size_t) S.rows * S.cols; i++) S.curscr[i].ch = UINT32_MAX;
+    S.stdscr->touched = 1; S.cur_attr = 0xFFFF; S.pcursor_known = 0;
+    g_winch = 1;                         /* the size may be another one now */
+    return 0;
+}
+
+static int
+read_key(void)
+{
+    int k = bl_read_key(S.fd);
+    return k == 0x1a && stop_key && S.active && stop_here() == 0 ? BLS_ERR : k;
+}
+
 int
 bls_getch(void)
 {
     if (S.fd < 0) return BLS_KEY_NONE;
-    if (bl_key_pending()) return bl_read_key(S.fd);
+    if (bl_key_pending()) return read_key();
     /* Always poll (timeout_ms = -1 blocks indefinitely) so a SIGWINCH-
        interrupted wait surfaces as BLS_ERR and the caller redraws at the
        fresh size, rather than getting swallowed inside a blocking read(). */
@@ -906,7 +939,7 @@ bls_getch(void)
     int pr = poll(&pfd, 1, S.timeout_ms);
     if (pr < 0) return BLS_ERR;            /* EINTR (e.g. resize) */
     if (pr == 0) return BLS_ERR;           /* timeout */
-    return bl_read_key(S.fd);
+    return read_key();
 }
 
 int
