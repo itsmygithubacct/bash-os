@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "loadable": "remove-shell",
+  "reference": "The same script runs with remove-shell of debianutils 5.23 of Debian.",
+  "coverage": [
+    "Shells that are there, are not there, and with two names."
+  ],
+  "exclusions": [
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "removes",
+      "kind": "parity",
+      "purpose": "A shell goes with both of its names.",
+      "requires": [
+        "remove-shell",
+        "mkdir",
+        "ln",
+        "cat",
+        "chmod",
+        "rm",
+        "stat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\numask 022\nset +e +o pipefail\nr () { DPKG_ROOT=$PWD \"$@\" 2> err; echo \"rc=$?\"; cat etc/shells; }\nmkdir -p etc usr/bin; ln -s usr/bin bin; printf '# list\\n/bin/sh\\n\\n/bin/own # mine\\n' > etc/shells; chmod 640 etc/shells\nprintf '/bin/zsh\\n/usr/bin/zsh\\n/bin/zsh5\\n/bin/zsh\\n' >> etc/shells; r remove-shell /bin/zsh; r remove-shell /nosuch /usr/bin/sh; r remove-shell > /dev/null; echo $?; stat -c %a etc/shells; rm -r etc usr bin err"
+    }
+  ]
+}

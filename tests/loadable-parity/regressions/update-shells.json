@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "loadable": "update-shells",
+  "reference": "The same script runs with update-shells of debianutils 5.23 of Debian.",
+  "coverage": [
+    "Shells of packages that come and go, and changes made by hand."
+  ],
+  "exclusions": [
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "packages",
+      "kind": "parity",
+      "purpose": "What is added and removed, and what stays as the administrator has it.",
+      "requires": [
+        "update-shells",
+        "mkdir",
+        "ln",
+        "cat",
+        "chmod",
+        "rm",
+        "stat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\numask 022\nset +e +o pipefail\nr () { DPKG_ROOT=$PWD \"$@\" 2> err; echo \"rc=$?\"; cat etc/shells; }\nmkdir -p etc usr/bin; ln -s usr/bin bin; printf '# list\\n/bin/sh\\n\\n/bin/own # mine\\n' > etc/shells; chmod 640 etc/shells\nmkdir -p var/lib usr/share/debianutils/shells.d; P=usr/share/debianutils/shells.d; echo /bin/sh > usr/share/debianutils/shells\nu () { echo \"-- $*\"; r update-shells \"$@\"; [ ! -e var/lib/shells.state ] || cat var/lib/shells.state; }\nu; printf '# c\\n/bin/zsh\\n' > $P/zsh; echo /usr/bin/dash > $P/dash; u --no-act --verbose; u --verbose; u --verbose; printf '/bin/sh\\n/bin/own\\n/usr/bin/dash\\n' > etc/shells; u --verbose; rm $P/dash; u --verbose; u -x; update-shells --root \"$PWD\" --verbose; echo $?; rm -r etc usr bin var err"
+    }
+  ]
+}

@@ -8066,16 +8066,20 @@ bawk_stdout_restore (void *unused)
     }
 }
 
+/* The name of the command: awk, or mawk, which is always the mawk dialect. */
+static const char *bawk_self = "awk";
+
 /* Debian's awk and nawk are mawk, so those names run the mawk dialect.
    The variable BASHOS_AWK_DIALECT set to gawk or mawk chooses one
    whatever the name; under any other name the builtin is GNU awk. */
 static int
 bawk_mawk_dialect (void)
 {
+    if (!strcmp (bawk_self, "mawk")) return 1;
     const char *d = get_string_value ("BASHOS_AWK_DIALECT");
     if (d && !strcmp (d, "gawk")) return 0;
     if (d && !strcmp (d, "mawk")) return 1;
-    const char *name = bos_shim_prog_name ("awk");
+    const char *name = bos_shim_prog_name (bawk_self);
     return !strcmp (name, "mawk") || !strcmp (name, "awk") || !strcmp (name, "nawk");
 }
 
@@ -8083,7 +8087,7 @@ static void
 bawk_usage (void)
 {
     fprintf (stderr, "Usage: %s [-F SEP] [-v VAR=VAL] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]\n",
-             bos_shim_prog_name ("awk"));
+             bos_shim_prog_name (bawk_self));
 }
 
 /* An unknown option. mawk names the whole word and exits 2. Otherwise the
@@ -8272,12 +8276,12 @@ bawk_main (WORD_LIST *list)
         if (!exec_operands && !opts_done && w[0] == '-' && w[1] != '\0') {
 	            const char *long_opt = NULL, *pf;
 	            if (!strcmp (w, "--help")) {
-	                puts ("awk: POSIX-subset awk");
-	                puts ("Usage: awk [-F SEP] [-v VAR=VAL] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]");
+	                printf ("%s: POSIX-subset awk\n", bawk_self);
+	                printf ("Usage: %s [-F SEP] [-v VAR=VAL] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]\n", bawk_self);
                     goto option_success;
 	            }
                 if (!strcmp (w, "--version") || !strcmp (w, "-V")) {
-                    puts ("awk 1.0 (bash-loadable)");
+                    puts (strcmp (bawk_self, "mawk") ? "awk 1.0 (bash-loadable)" : "mawk 1.3.4 (bash-os)");
                     goto option_success;
                 }
 	            if (w[1] == '-') {
@@ -8314,7 +8318,7 @@ bawk_main (WORD_LIST *list)
                         }
                         if (!strncasecmp ("help", opt, n) || !strncasecmp ("usage", opt, n)) {
                             free (wlist);
-                            printf ("Usage: %s [Options] [Program] [file ...]\n", bos_shim_prog_name ("awk"));
+                            printf ("Usage: %s [Options] [Program] [file ...]\n", bos_shim_prog_name (bawk_self));
                             puts ("-W exec FILE, interactive, posix, random=NUM, sprintf=NUM, version");
                             goto option_success;
                         }
@@ -8524,7 +8528,7 @@ bawk_main (WORD_LIST *list)
         bawk_val_set_num (&argc->val, (double) (n_files + 1));
         argv->is_array = 1;
         bawk_val *slot = bawk_array_slot_int (&ctx, argv, 0, 1);
-        if (slot) bawk_val_set_str (slot, "awk");
+        if (slot) bawk_val_set_str (slot, bawk_self);
         for (int i = 0; i < n_files; i++) {
             slot = bawk_array_slot_int (&ctx, argv, i + 1, 1);
             if (slot) bawk_val_set_input (slot, files[i]);
@@ -8740,6 +8744,15 @@ char *awk_doc[] = {
     "Use system+ awk for those.",
     (char *)NULL
 };
+
+int
+bashos_awk_as (WORD_LIST *list, const char *self)
+{
+    bawk_self = self;
+    int rc = awk_builtin (list);
+    bawk_self = "awk";
+    return rc;
+}
 
 struct builtin awk_struct = {
     "awk",

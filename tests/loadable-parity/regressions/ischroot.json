@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "ischroot",
+  "reference": "The same script runs with ischroot of debianutils 5.23 of Debian.",
+  "coverage": [
+    "The answer in the system itself, and wrong use."
+  ],
+  "exclusions": [
+    "A chroot without /proc needs privileges.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "uses",
+      "kind": "parity",
+      "purpose": "Each option.",
+      "requires": [
+        "ischroot"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\numask 022\nset +e +o pipefail\nfor o in \"\" -f -t --default-false \"-t -f\" -x; do ischroot $o 2> /dev/null; echo \"$o $?\"; done"
+    }
+  ]
+}
