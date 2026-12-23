@@ -102,14 +102,14 @@ class Server:
         self.process.kill()
         self.process.wait()
 
-    def ssh(self, command, *options, user="tester", key="id", program="ssh", text="", level="ERROR", timeout=20):
+    def ssh(self, command, *options, user="tester", key="id", program="ssh", text="", level="ERROR", term="dumb", timeout=20):
         """Returns the status, the output and the messages."""
         args = [program, "-F", "none", "-o", "UserKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=no",
                 "-o", "BatchMode=yes", "-o", f"LogLevel={level}", "-o", f"Port={self.port}", *options]
         if key:
             args += ["-o", "IdentitiesOnly=yes", "-i", W / key]
         args += [f"{user}@127.0.0.1"] + ([command] if command else [])
-        r = subprocess.run(args, input=text, capture_output=True, text=True, timeout=timeout, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+        r = subprocess.run(args, input=text, capture_output=True, text=True, timeout=timeout, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "TERM": term})
         return r.returncode, r.stdout.strip(), r.stderr.strip()
 
 
@@ -192,7 +192,22 @@ def nologin(binary):
         yield "after", server.ssh("echo in")[1], "in"
 
 
-CHECKS = [security_key, accounts, nologin]
+def environment(binary):
+    """A session does not see what stood in the environment of the server."""
+    secret = dict(MY_TOKEN="secret-of-the-daemon", SSH_AUTH_SOCK="/tmp/of-the-daemon", TERM="daemon", BASH_ENV="/tmp/x", ENV="/tmp/x")
+    known = "HOME LOGNAME MAIL PATH PWD SHELL SHLVL SSH_CLIENT SSH_CONNECTION USER _"
+    with Server(binary, "AcceptEnv *", **secret) as server:
+        out = server.ssh("env", "-o", "SetEnv=SENT=1")[1].split("\n")
+        names = {line.partition("=")[0] for line in out}
+        yield "names", " ".join(sorted(names - {"LC_ALL"})), " ".join(sorted(known.split() + ["SENT"]))
+        have = dict(line.split("=", 1) for line in out)
+        yield "values", [have.get(n) for n in ("HOME", "USER", "LOGNAME", "SHELL", "MAIL")], [f"{W}/tester", "tester", "tester", "/bin/bash", "/var/mail/tester"]
+        for name in "HOME", "PATH", "USER", "SSH_CLIENT":
+            yield f"{name} from the client", server.ssh(f'[ "${name}" = sent ] || echo kept', "-o", f"SetEnv={name}=sent")[1], "kept"
+        yield "with a terminal", server.ssh('echo "$TERM ${SSH_TTY%/*}"', "-tt", term="vt220")[1], "vt220 /dev/pts"
+
+
+CHECKS = [security_key, accounts, nologin, environment]
 
 
 def inner(binary):

@@ -1123,68 +1123,95 @@ bsshd_record_ssh_connection (int fd)
   g_ssh_have_conn = 1;
 }
 
-/* Build the command child's environment as an explicit envp and exec it.
-   NB: in this static-musl bash a forked child's setenv() does NOT reach a
-   subsequent execl()/execve(environ) — the libssh exec child's USER/LOGNAME and
-   the AcceptEnv session vars were silently dropped. So we construct envp by hand
-   from the inherited environ (minus any name we override) plus the target login
-   vars (when enabled) plus the accepted session vars, and execve with it. On
-   success this never returns; on failure it returns and the caller _exit()s. */
+/* The environment of a session is made afresh. Of the daemon's own only what
+   says nothing about whoever started it is passed on: the rest may hold
+   passwords and tokens that are no business of those who log in. It is built
+   by hand, as setenv() in a forked child does not reach execve() in the
+   static build. */
 extern char **environ;
+/* The kind of terminal the client has asked for. */
+static char g_pty_term[128];
+
+static void
+bsshd_env_put (char **envp, int *n, const char *name, const char *value)
+{
+  size_t len = strlen (name);
+  char *s;
+  if (asprintf (&s, "%s=%s", name, value) < 0)
+    return;
+  for (int i = 0; i < *n; i++)
+    if (!strncmp (envp[i], s, len + 1))
+      {
+        envp[i] = s;
+        return;
+      }
+  envp[(*n)++] = s;
+  envp[*n] = NULL;
+}
+
+static char **
+bsshd_session_env (const bsshd_target_user *target, const char *xtra_n,
+                   const char *xtra_v)
+{
+  int n = 0, size = 16 + g_n_sessenv;
+  for (char **e = environ; e && *e; e++)
+    size++;
+  char **envp = calloc ((size_t) size, sizeof *envp);
+  if (!envp)
+    return NULL;
+  /* What the client sends goes before the language of the daemon and behind
+     all else. */
+  for (int i = 0; i < g_n_sessenv; i++)
+    bsshd_env_put (envp, &n, g_sessenv_name[i], g_sessenv_val[i] ? g_sessenv_val[i] : "");
+  int sent = n;
+  bsshd_env_put (envp, &n, "PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+  for (char **e = environ; e && *e; e++)
+    if (!strncmp (*e, "PATH=", 5) || !strncmp (*e, "TZ=", 3)
+        || !strncmp (*e, "LANG=", 5) || !strncmp (*e, "LANGUAGE=", 9)
+        || !strncmp (*e, "LC_", 3))
+      {
+        char *name = strndup (*e, strcspn (*e, "="));
+        int known = 0;
+        for (int i = 0; name && name[0] == 'L' && i < sent; i++)
+          known |= !strncmp (envp[i], *e, strlen (name) + 1);
+        if (name && !known && (*e)[strlen (name)] == '=')
+          bsshd_env_put (envp, &n, name, *e + strlen (name) + 1);
+        free (name);
+      }
+  if (xtra_n)
+    bsshd_env_put (envp, &n, xtra_n, xtra_v ? xtra_v : "");
+  if (g_pty_term[0])
+    bsshd_env_put (envp, &n, "TERM", g_pty_term);
+  if (g_ssh_have_conn)
+    {
+      bsshd_env_put (envp, &n, "SSH_CLIENT", g_ssh_client_env);
+      bsshd_env_put (envp, &n, "SSH_CONNECTION", g_ssh_connection_env);
+    }
+  if (target && target->enabled)
+    {
+      char mail[sizeof target->user.name + 16];
+      snprintf (mail, sizeof mail, "/var/mail/%s", target->user.name);
+      bsshd_env_put (envp, &n, "USER", target->user.name);
+      bsshd_env_put (envp, &n, "LOGNAME", target->user.name);
+      bsshd_env_put (envp, &n, "HOME", target->user.home[0] ? target->user.home : "/");
+      bsshd_env_put (envp, &n, "SHELL", target->user.shell[0] ? target->user.shell : "/bin/bash");
+      bsshd_env_put (envp, &n, "MAIL", mail);
+    }
+  else
+    for (char **e = environ; e && *e; e++)
+      if (!strncmp (*e, "HOME=", 5))
+        bsshd_env_put (envp, &n, "HOME", *e + 5);
+  return envp;
+}
 
 static void bsshd_exec_child (const char *shell, const char *cmd,
                               const bsshd_target_user *target,
                               const char *xtra_n, const char *xtra_v)
 {
   bsshd_session_child_signals ();
-  /* names we set explicitly (skip the inherited copies to avoid duplicates) */
-  const char *over[8 + BSSHD_MAX_SESSENV];
-  int n_over = 0;
-  int login = (target && target->enabled);
-  if (login) { over[n_over++] = "USER"; over[n_over++] = "LOGNAME";
-               over[n_over++] = "HOME"; over[n_over++] = "SHELL"; }
-  if (xtra_n) over[n_over++] = xtra_n;
-  if (g_ssh_have_conn)
-    {
-      over[n_over++] = "SSH_CLIENT";
-      over[n_over++] = "SSH_CONNECTION";
-    }
-  for (int i = 0; i < g_n_sessenv; i++) over[n_over++] = g_sessenv_name[i];
-
-  int base = 0; for (char **e = environ; e && *e; e++) base++;
-  char **envp = calloc ((size_t) base + (size_t) n_over + 1, sizeof *envp);
-  if (!envp) return;
-  int n = 0;
-  for (char **e = environ; e && *e; e++)
-    {
-      int skip = 0;
-      for (int i = 0; i < n_over; i++)
-        { size_t kl = strlen (over[i]);
-          if (!strncmp (*e, over[i], kl) && (*e)[kl] == '=') { skip = 1; break; } }
-      if (!skip) envp[n++] = *e;
-    }
-  /* append helper: "NAME=VALUE" */
-#define BSSHD_ENVP_PUT(nm,vl) do { \
-    const char *_nm = (nm), *_vl = (vl) ? (vl) : ""; \
-    char *_s = malloc (strlen (_nm) + strlen (_vl) + 2); \
-    if (_s) { sprintf (_s, "%s=%s", _nm, _vl); envp[n++] = _s; } } while (0)
-  if (login)
-    {
-      BSSHD_ENVP_PUT ("USER", target->user.name);
-      BSSHD_ENVP_PUT ("LOGNAME", target->user.name);
-      BSSHD_ENVP_PUT ("HOME", target->user.home[0] ? target->user.home : "/");
-      BSSHD_ENVP_PUT ("SHELL", target->user.shell[0] ? target->user.shell : "/bin/bash");
-    }
-  if (xtra_n) BSSHD_ENVP_PUT (xtra_n, xtra_v);
-  if (g_ssh_have_conn)
-    {
-      BSSHD_ENVP_PUT ("SSH_CLIENT", g_ssh_client_env);
-      BSSHD_ENVP_PUT ("SSH_CONNECTION", g_ssh_connection_env);
-    }
-  for (int i = 0; i < g_n_sessenv; i++)
-    BSSHD_ENVP_PUT (g_sessenv_name[i], g_sessenv_val[i]);
-#undef BSSHD_ENVP_PUT
-  envp[n] = NULL;
+  char **envp = bsshd_session_env (target, xtra_n, xtra_v);
+  if (!envp)
+    return;
 
   if (cmd)
     {
@@ -1246,64 +1273,9 @@ static void
 bsshd_exec_direct (char **argv, const bsshd_target_user *target)
 {
   bsshd_session_child_signals ();
-  const char *over[8 + BSSHD_MAX_SESSENV];
-  int n_over = 0;
-  int login = (target && target->enabled);
-  if (login)
-    {
-      over[n_over++] = "USER";
-      over[n_over++] = "LOGNAME";
-      over[n_over++] = "HOME";
-      over[n_over++] = "SHELL";
-    }
-  if (g_ssh_have_conn)
-    {
-      over[n_over++] = "SSH_CLIENT";
-      over[n_over++] = "SSH_CONNECTION";
-    }
-  for (int i = 0; i < g_n_sessenv; i++)
-    over[n_over++] = g_sessenv_name[i];
-
-  int base = 0;
-  for (char **e = environ; e && *e; e++)
-    base++;
-  char **envp = calloc ((size_t) base + (size_t) n_over + 1, sizeof *envp);
-  if (!envp)
-    return;
-  int n = 0;
-  for (char **e = environ; e && *e; e++)
-    {
-      int skip = 0;
-      for (int i = 0; i < n_over; i++)
-        {
-          size_t kl = strlen (over[i]);
-          if (!strncmp (*e, over[i], kl) && (*e)[kl] == '=')
-            { skip = 1; break; }
-        }
-      if (!skip)
-        envp[n++] = *e;
-    }
-#define BSSHD_ENVP_PUT(nm,vl) do { \
-    const char *_nm = (nm), *_vl = (vl) ? (vl) : ""; \
-    char *_s = malloc (strlen (_nm) + strlen (_vl) + 2); \
-    if (_s) { sprintf (_s, "%s=%s", _nm, _vl); envp[n++] = _s; } } while (0)
-  if (login)
-    {
-      BSSHD_ENVP_PUT ("USER", target->user.name);
-      BSSHD_ENVP_PUT ("LOGNAME", target->user.name);
-      BSSHD_ENVP_PUT ("HOME", target->user.home[0] ? target->user.home : "/");
-      BSSHD_ENVP_PUT ("SHELL", target->user.shell[0] ? target->user.shell : "/bin/bash");
-    }
-  if (g_ssh_have_conn)
-    {
-      BSSHD_ENVP_PUT ("SSH_CLIENT", g_ssh_client_env);
-      BSSHD_ENVP_PUT ("SSH_CONNECTION", g_ssh_connection_env);
-    }
-  for (int i = 0; i < g_n_sessenv; i++)
-    BSSHD_ENVP_PUT (g_sessenv_name[i], g_sessenv_val[i]);
-#undef BSSHD_ENVP_PUT
-  envp[n] = NULL;
-  execve (argv[0], argv, envp);
+  char **envp = bsshd_session_env (target, NULL, NULL);
+  if (envp)
+    execve (argv[0], argv, envp);
 }
 
 static int run_local (const char *cmd, const char *infile,
@@ -3685,6 +3657,7 @@ bsshd_encrypted_handle_direct_tcpip (ssh_session session,
 	          char *cmd_copy = NULL;
 	          int pty_rows = 24, pty_cols = 80, pty_granted = 0;
 	          bsshd_sessenv_reset ();          /* fresh AcceptEnv state per session */
+	          g_pty_term[0] = '\0';
 	          for (;;)
 	            {
 	              msg = bsshd_next_message (session);
@@ -3718,6 +3691,8 @@ bsshd_encrypted_handle_direct_tcpip (ssh_session session,
 	                  int h = ssh_message_channel_request_pty_height (msg);
 	                  if (w > 0) pty_cols = w;
 	                  if (h > 0) pty_rows = h;
+	                  const char *term = ssh_message_channel_request_pty_term (msg);
+	                  snprintf (g_pty_term, sizeof g_pty_term, "%s", term ? term : "");
 	                  pty_granted = 1;
 	                  ssh_message_channel_request_reply_success (msg);
 	                  ssh_message_free (msg);
