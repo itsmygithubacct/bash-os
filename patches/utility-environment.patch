@@ -1,0 +1,20 @@
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -6226,6 +6226,17 @@
+     int utility_signals = bashos_utility_signals_begin (words->word->word);
+     int utility_runs = bashos_utility_runs;
+     bashos_utility_runs = interactive_shell == 0 && bashos_standalone_command (words->word->word);
++    /* The programs that a command of ours starts, and what it reads of the
++       environment itself, are to see the variables as they are now. Bash
++       brings `environ' up to date only when it starts a program. An earlier
++       command may also have made it point to a list of its own. */
++    if (env_utility == 0 && (STREQ (words->word->word, "builtin") || bashos_standalone_command (words->word->word)))
++      {
++	extern char **environ;
++	maybe_make_export_env ();
++	if (export_env)
++	  environ = export_env;
++      }
+     result = bashos_gnu_help (words->word->word, words->next);
+     if (result < 0)
+       {

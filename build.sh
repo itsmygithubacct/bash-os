@@ -455,6 +455,10 @@ patch -p0 -s < "$HERE/patches/utility-stdout-buffer.patch" >>"$LOG" 2>&1 \
 # error and close what they had open.
 patch -p0 -s < "$HERE/patches/utility-signal.patch" >>"$LOG" 2>&1 \
   || die "utility-signal.patch did not apply (see $LOG)"
+# A built-in tool, and each program that it starts, has the variables as they
+# are now, and not those that the shell was started with.
+patch -p0 -s < "$HERE/patches/utility-environment.patch" >>"$LOG" 2>&1 \
+  || die "utility-environment.patch did not apply (see $LOG)"
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
 import json, os, sys
 d = sys.argv[1]
