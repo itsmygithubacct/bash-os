@@ -21850,7 +21850,7 @@ git_gc_expire_reflogs (git_context *ctx, const char *dir, const char *prefix,
         char ref[4096];
         bgit_lock lock;
         if (snprintf (ref, sizeof ref, "%s/%s", ctx->repo.common_dir, name) >= (int) sizeof ref ||
-            bgit_lock_acquire (&lock, ref) < 0)
+            bgit_lock_try (&lock, ref, 100) < 0)
             continue;
         git_gc_expire_log (ctx, path, name, rule.keep_after, rule.keep_unreachable_after);
         bgit_lock_rollback (&lock);
@@ -21873,7 +21873,14 @@ git_gc_claim (git_context *ctx, int force, char *path, size_t size, char *who, s
     bgit_lock lock;
     snprintf (path, size, "%s/gc.pid", ctx->repo.common_dir);
     gethostname (host, sizeof host - 1);
-    if (bgit_lock_acquire (&lock, path) < 0) return -1;
+    if (bgit_lock_try (&lock, path, 0) < 0) {
+        char lock_path[4300];
+        int why = errno;
+        snprintf (lock_path, sizeof lock_path, "%s.lock", path);
+        fflush (stdout);
+        bgit_lock_complain ("fatal: ", lock_path, why);
+        return -1;
+    }
     FILE *file = fopen (path, "r");
     int known = file && fstat (fileno (file), &st) == 0 &&
                 fscanf (file, "%ld %255s", &pid, their_host) == 2;
