@@ -18610,12 +18610,30 @@ git_bundle_release (struct git_bundle *bundle)
     memset (bundle, 0, sizeof *bundle);
 }
 
+/* Is PATH a file that begins like a bundle? */
+static int
+git_is_bundle (const char *path)
+{
+    char first[16];
+    struct stat st;
+    if (!strncmp (path, "file://", 7)) path += 7;
+    if (stat (path, &st) < 0 || !S_ISREG (st.st_mode)) return 0;
+    int fd = open (path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    ssize_t got = read (fd, first, sizeof first);
+    close (fd);
+    return got == (ssize_t) sizeof first &&
+           (!memcmp (first, GIT_BUNDLE_SIGNATURE, sizeof first) ||
+            !memcmp (first, "# v3 git bundle\n", sizeof first));
+}
+
 /* Read one, header and all. The pack is left pointing into the file's own
    bytes, which the caller frees with the rest. */
 static int
 git_bundle_read (const char *path, struct git_bundle *bundle)
 {
     memset (bundle, 0, sizeof *bundle);
+    if (!strncmp (path, "file://", 7)) path += 7;
     int fd = open (path, O_RDONLY);
     unsigned char *raw = NULL;
     size_t len = 0;
@@ -18667,7 +18685,16 @@ git_bundle_read (const char *path, struct git_bundle *bundle)
         const char *text = (const char *) raw + at;
         int prerequisite = text[0] == '-';
         const char *id = prerequisite ? text + 1 : text;
-        if (line < 40u + (size_t) prerequisite) break;
+        size_t digits = 0;
+        while (digits < 40 && digits + (size_t) prerequisite < line &&
+               isxdigit ((unsigned char) id[digits])) digits++;
+        char after = line > 40u + (size_t) prerequisite ? id[40] : prerequisite ? ' ' : 0;
+        if (digits < 40 || after != ' ') {
+            fflush (stdout);
+            fprintf (stderr, "error: unrecognized header: %.*s (%zu)\n", (int) line, text, line);
+            git_bundle_release (bundle);
+            return -1;
+        }
         char (*grown)[41] = realloc (bundle->ids, (bundle->n + 1) * sizeof *grown);
         if (!grown) { git_bundle_release (bundle); return -1; }
         bundle->ids = grown;
@@ -18715,6 +18742,23 @@ git_bundle_prerequisites (git_context *ctx, const struct git_bundle *bundle)
     return missing ? -1 : 0;
 }
 
+/* The refs a bundle carries, as a far end would list them. */
+static int
+git_bundle_refs (const struct git_bundle *bundle, bgit_proto_ref **out, size_t *n_out)
+{
+    bgit_proto_ref *refs = calloc (bundle->n + 1, sizeof *refs);
+    size_t n = 0;
+    if (!refs) return -1;
+    for (size_t i = 0; i < bundle->n; i++)
+        if (bundle->names[i]) {
+            refs[n].name = savestring (bundle->names[i]);
+            memcpy (refs[n++].id, bundle->ids[i], 41);
+        }
+    *out = refs;
+    *n_out = n;
+    return 0;
+}
+
 /* The refs a bundle carries, printed as git prints them. */
 static void
 git_bundle_heads (const struct git_bundle *bundle)
@@ -18749,7 +18793,19 @@ git_cmd_bundle (git_context *ctx, WORD_LIST *args)
         else if (n_revs < sizeof revs / sizeof revs[0]) revs[n_revs++] = w;
     }
     if (!file) return git_usage (usage);
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    /* What a bundle holds can be told anywhere; whether it fits, only in a
+       repository. */
+    bgit_repo here;
+    if (!strcmp (verb, "list-heads") || !strcmp (verb, "verify")) {
+        if (bgit_repo_discover (".", &here) == 0) {
+            bgit_repo_release (&here);
+            if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+        } else if (*verb == 'v') {
+            fflush (stdout);
+            fprintf (stderr, "error: need a repository to verify a bundle\n");
+            return 1;
+        }
+    } else if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
 
     if (!strcmp (verb, "list-heads") || !strcmp (verb, "verify") ||
         !strcmp (verb, "unbundle")) {
@@ -25918,12 +25974,19 @@ static int
 git_cmd_ls_remote (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git ls-remote [--heads] [--tags] [--symref] "
-                        "[--upload-pack=<command>] [<repository>]";
-    int heads = 0, tags = 0, symrefs = 0, quiet = 0;
+                        "[--refs] [--get-url] [--exit-code] "
+                        "[--upload-pack=<command>] [<repository> [<pattern>...]]";
+    int heads = 0, tags = 0, symrefs = 0, quiet = 0, plain = 0, only_url = 0, telling = 0;
+    const char *patterns[git_words (args) + 1];
+    int n_patterns = 0;
     const char *program = NULL, *where = NULL;
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
-        if (!strcmp (w, "--heads") || !strcmp (w, "-h")) heads = 1;
+        if (!strcmp (w, "--heads") || !strcmp (w, "--branches") || !strcmp (w, "-h") ||
+            !strcmp (w, "-b")) heads = 1;
+        else if (!strcmp (w, "--refs")) plain = 1;
+        else if (!strcmp (w, "--get-url")) only_url = 1;
+        else if (!strcmp (w, "--exit-code")) telling = 1;
         else if (!strcmp (w, "--tags") || !strcmp (w, "-t")) tags = 1;
         else if (!strcmp (w, "--symref")) symrefs = 1;
         else if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) quiet = 1;
@@ -25934,8 +25997,7 @@ git_cmd_ls_remote (git_context *ctx, WORD_LIST *args)
         }
         else if (w[0] == '-' && w[1]) return git_usage (usage);
         else if (!where) where = w;
-        else return git_fatal ("this build's git ls-remote does not take "
-                               "patterns yet");
+        else patterns[n_patterns++] = w;
     }
 
     /* Inside a repository a name stands for the URL configured for it,
@@ -25958,18 +26020,29 @@ git_cmd_ls_remote (git_context *ctx, WORD_LIST *args)
         return git_fatal ("No remote configured to list refs from.");
     else if ((url = git_url_instead (&ctx->cfg, where, "insteadof"))) where = url;
 
+    if (only_url) {
+        printf ("%s\n", where);
+        return 0;
+    }
     if (!git_can_reach (where))
         return git_fatal ("this build's git ls-remote takes a path, an ssh "
                           "address or an http URL; git:// is not done");
     if (!named && !quiet) fprintf (stderr, "From %s\n", where);
 
     git_conn conn;
-    if (git_far_end_open (&conn, ctx, where, program, 0) < 0) return GIT_EXIT_FATAL;
+    struct git_bundle bundle;
+    int bundled = git_is_bundle (where), listed = 0;
+    if (bundled) {
+        if (git_bundle_read (where, &bundle) < 0)
+            return git_fatal ("could not read bundle '%s'", where);
+    } else if (git_far_end_open (&conn, ctx, where, program, 0) < 0) return GIT_EXIT_FATAL;
     int status = 0;
 
     bgit_proto_ref *refs = NULL;
     size_t n_refs = 0;
-    if (!status) {
+    if (bundled) {
+        if (git_bundle_refs (&bundle, &refs, &n_refs) < 0) status = GIT_EXIT_FATAL;
+    } else {
         const char *prefixes[2];
         size_t n_prefixes = 0;
         if (heads) prefixes[n_prefixes++] = "refs/heads/";
@@ -25980,15 +26053,34 @@ git_cmd_ls_remote (git_context *ctx, WORD_LIST *args)
     }
     if (!status)
         for (size_t i = 0; i < n_refs; i++) {
+            const char *full = refs[i].name;
+            if ((heads || tags) && !(heads && !strncmp (full, "refs/heads/", 11)) &&
+                !(tags && !strncmp (full, "refs/tags/", 10)))
+                continue;
+            if (plain && strncmp (full, "refs/", 5)) continue;
+            /* A pattern stands for the last parts of a name. */
+            int wanted = !n_patterns;
+            char *under = xmalloc (strlen (full) + 2);
+            sprintf (under, "/%s", full);
+            for (int k = 0; k < n_patterns && !wanted; k++) {
+                char *pattern = xmalloc (strlen (patterns[k]) + 3);
+                sprintf (pattern, "*/%s", patterns[k]);
+                wanted = fnmatch (pattern, under, 0) == 0;
+                free (pattern);
+            }
+            free (under);
+            if (!wanted) continue;
+            listed++;
             if (symrefs && refs[i].symref)
                 printf ("ref: %s\t%s\n", refs[i].symref, refs[i].name);
             printf ("%s\t%s\n", refs[i].id, refs[i].name);
-            if (refs[i].peeled[0])
+            if (refs[i].peeled[0] && !plain && !n_patterns)
                 printf ("%s\t%s^{}\n", refs[i].peeled, refs[i].name);
         }
     bgit_proto_refs_release (refs, n_refs);
-    if (git_conn_close (&conn) < 0 && !status) status = git_far_end_gone ();
-    return status;
+    if (bundled) git_bundle_release (&bundle);
+    else if (git_conn_close (&conn) < 0 && !status) status = git_far_end_gone ();
+    return status ? status : telling && !listed ? 2 : 0;
 }
 
 /* ---- clone, fetch and push --------------------------------------------- */
@@ -26586,7 +26678,12 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
     /* The far end is asked over the protocol, the way git asks it, even
        when it is a directory on this machine. */
     git_conn conn;
-    if (git_far_end_open (&conn, ctx, url, program, 1) < 0) return GIT_EXIT_FATAL;
+    struct git_bundle bundle;
+    int bundled = git_is_bundle (url);
+    if (bundled) {
+        if (git_bundle_read (url, &bundle) < 0)
+            return git_fatal ("could not read bundle '%s'", url);
+    } else if (git_far_end_open (&conn, ctx, url, program, 1) < 0) return GIT_EXIT_FATAL;
 
     const char *prefixes[34 * GIT_REF_PLACES + 1];
     size_t n_prefixes = 0;
@@ -26609,8 +26706,10 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
     bgit_proto_ref *refs = NULL;
     size_t n_refs = 0;
     int status = 0;
-    if (bgit_proto_ls_refs (&conn.io, prefixes, n_prefixes, 0, auto_tags, &refs,
-                            &n_refs) < 0)
+    if (bundled) {
+        if (git_bundle_refs (&bundle, &refs, &n_refs) < 0) status = GIT_EXIT_FATAL;
+    } else if (bgit_proto_ls_refs (&conn.io, prefixes, n_prefixes, 0, auto_tags, &refs,
+                                   &n_refs) < 0)
         status = git_far_end_gone ();
 
     /* Which of them each refspec asks for, and where each lands. */
@@ -26675,10 +26774,14 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
             for (size_t i = 0; !status && i < n_haves; i++) haves[i] = have_ids[i];
             unsigned char *pack = NULL;
             size_t pack_len = 0;
-            if (!status && bgit_proto_fetch (&conn.io, asked, n_asked, haves,
-                                             n_haves, &pack, &pack_len) < 0)
+            if (bundled) {
+                if (!status && (git_bundle_prerequisites (ctx, &bundle) < 0 ||
+                                git_store_bundle (ctx, bundle.pack, bundle.pack_len) < 0))
+                    status = git_fatal ("remote transport reported error");
+            } else if (!status && bgit_proto_fetch (&conn.io, asked, n_asked, haves,
+                                                    n_haves, &pack, &pack_len) < 0)
                 status = git_far_end_gone ();
-            if (!status) status = git_store_fetched (ctx, pack, pack_len, 0);
+            if (!status && !bundled) status = git_store_fetched (ctx, pack, pack_len, 0);
             free (pack);
             free (haves);
         }
@@ -26906,7 +27009,8 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
     bgit_proto_refs_release (refs, n_refs);
     free (wants);
     free (gone);
-    if (git_conn_close (&conn) < 0 && !status) status = git_far_end_gone ();
+    if (bundled) git_bundle_release (&bundle);
+    else if (git_conn_close (&conn) < 0 && !status) status = git_far_end_gone ();
     return status ? status : trouble;
 }
 
@@ -27211,23 +27315,7 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     if (single < 0) single = git_depth_wish (&how);
     /* A file that is a bundle is cloned from the bundle itself: its header
        says what refs it carries and the rest of it is the pack. */
-    int from_bundle = 0;
-    {
-        struct stat st;
-        if (stat (source, &st) == 0 && S_ISREG (st.st_mode)) {
-            FILE *probe = fopen (source, "rb");
-            if (probe) {
-                char first[32] = "";
-                size_t got = fread (first, 1, strlen (GIT_BUNDLE_SIGNATURE),
-                                    probe);
-                fclose (probe);
-                if (got == strlen (GIT_BUNDLE_SIGNATURE) &&
-                    (!memcmp (first, GIT_BUNDLE_SIGNATURE, got) ||
-                     !memcmp (first, "# v3 git bundle\n", got)))
-                    from_bundle = 1;
-            }
-        }
-    }
+    int from_bundle = git_is_bundle (source);
 
     /* Where it lands: the last part of the source, without any .git. */
     char target[4096];
