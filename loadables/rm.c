@@ -497,7 +497,7 @@ rm_file (rm_state *s, int dirfd, const char *name, const char *path,
     }
   if (unlinkat (dirfd, name, 0) != 0)
     {
-      if (s->ignore_missing && errno == ENOENT)
+      if (s->ignore_missing && (errno == ENOENT || errno == ENOTDIR))
         return RM_DONE;
       rm_fail (s, path, errno);
       return RM_BLOCKED;
@@ -542,7 +542,7 @@ rm_tree (rm_state *s, int *parent, const struct stat *parent_st,
         {
           if (unlinkat (*parent, name, AT_REMOVEDIR) != 0)
             {
-              if (s->ignore_missing && errno == ENOENT)
+              if (s->ignore_missing && (errno == ENOENT || errno == ENOTDIR))
                 return RM_DONE;
               rm_fail (s, path, errno);
               return RM_BLOCKED;
@@ -663,7 +663,7 @@ rm_tree (rm_state *s, int *parent, const struct stat *parent_st,
     }
   if (unlinkat (*parent, name, AT_REMOVEDIR) != 0)
     {
-      if (s->ignore_missing && errno == ENOENT)
+      if (s->ignore_missing && (errno == ENOENT || errno == ENOTDIR))
         return RM_DONE;
       rm_fail (s, path, errno);
       return RM_BLOCKED;
@@ -681,7 +681,7 @@ rm_entry (rm_state *s, int *dirfd, const struct stat *dirst,
 
   if (fstatat (*dirfd, name, &st, AT_SYMLINK_NOFOLLOW) != 0)
     {
-      if (s->ignore_missing && errno == ENOENT)
+      if (s->ignore_missing && (errno == ENOENT || errno == ENOTDIR))
         return RM_DONE;
       rm_fail (s, path, errno);
       return RM_BLOCKED;
@@ -689,6 +689,24 @@ rm_entry (rm_state *s, int *dirfd, const struct stat *dirst,
   if (S_ISDIR (st.st_mode))
     return rm_tree (s, dirfd, dirst, name, path, &st, depth);
   return rm_file (s, *dirfd, name, path, &st);
+}
+
+/* Whether NAME is a symbolic link written with a slash at its end. */
+static int
+rm_link_slash (const char *name)
+{
+  size_t n = strlen (name), end = n;
+  struct stat st;
+  char *bare;
+  int link;
+
+  while (end > 1 && name[end - 1] == '/')
+    end--;
+  if (end == n || (bare = strndup (name, end)) == NULL)
+    return 0;
+  link = lstat (bare, &st) == 0 && S_ISLNK (st.st_mode);
+  free (bare);
+  return link;
 }
 
 /* A command-line operand. */
@@ -699,6 +717,8 @@ rm_operand (rm_state *s, const char *name)
 
   if (lstat (name, &st) != 0)
     {
+      if (errno == ENOENT && s->ask != RM_ASK_ALWAYS && rm_link_slash (name))
+        errno = ENOTDIR;
       if (s->ignore_missing && (errno == ENOENT || errno == ENOTDIR))
         return;
       rm_fail (s, name, errno);
@@ -793,7 +813,7 @@ rm_operand (rm_state *s, const char *name)
       if (unlinkat (AT_FDCWD, name, AT_REMOVEDIR) != 0)
         {
           int e = errno;
-          if (s->ignore_missing && e == ENOENT)
+          if (s->ignore_missing && (e == ENOENT || e == ENOTDIR))
             return;
           rm_fail (s, name, empty < 0 ? error : e);
           return;

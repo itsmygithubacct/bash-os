@@ -466,6 +466,16 @@
       "script": "n(){ \"$@\" 2>&1 && echo rc=0 || echo \"rc=$?\"; }\nmkdir -p t1/s t2/s t3\n: > t1/s/f; : > t2/s/f; : > t3/f; printf x > plain\nn rm --preserve-root plain\nn rm -rv --preserve-root t1\nn rm -rv --preserve-root=all t2\nn rm -rv --no-preserve-root --preserve-root t3\nls\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "link-with-slash",
+      "kind": "contract",
+      "purpose": "A link to a folder written with a slash: the link and the folder stay, -r empties the folder, and -f does not report the link that is left.",
+      "requires": [],
+      "script": "set +e; umask 022\nn=0\nfor o in -f -r -rf -d -df -rv --; do for t in l/ d/ k/ e/; do n=$((n+1)); mkdir $n; cd $n\nmkdir x y; echo 1 > x/a; ln -s x l; ln -s nowhere d; echo f > f; ln -s f k; ln -s y e\necho \"$o $t\"; rm $o $t 2>&1; echo \"rc=$?\"\nfor i in x/a x l d f k y e; do [[ -e $i || -L $i ]] || echo \"gone: $i\"; done; cd ..; done; done\nexit 0",
+      "expected_status": 0,
+      "stdout": "-f l/\nrm: cannot remove 'l/': Is a directory\nrc=1\n-f d/\nrc=0\n-f k/\nrc=0\n-f e/\nrm: cannot remove 'e/': Is a directory\nrc=1\n-r l/\nrm: cannot remove 'l/': Not a directory\nrc=1\ngone: x/a\n-r d/\nrm: cannot remove 'd/': Not a directory\nrc=1\n-r k/\nrm: cannot remove 'k/': Not a directory\nrc=1\n-r e/\nrm: cannot remove 'e/': Not a directory\nrc=1\n-rf l/\nrc=0\ngone: x/a\n-rf d/\nrc=0\n-rf k/\nrc=0\n-rf e/\nrc=0\n-d l/\nrm: cannot remove 'l/': Directory not empty\nrc=1\n-d d/\nrm: cannot remove 'd/': Not a directory\nrc=1\n-d k/\nrm: cannot remove 'k/': Not a directory\nrc=1\n-d e/\nrm: cannot remove 'e/': Not a directory\nrc=1\n-df l/\nrm: cannot remove 'l/': Directory not empty\nrc=1\n-df d/\nrc=0\n-df k/\nrc=0\n-df e/\nrc=0\n-rv l/\nremoved 'l/a'\nrm: cannot remove 'l/': Not a directory\nrc=1\ngone: x/a\n-rv d/\nrm: cannot remove 'd/': Not a directory\nrc=1\n-rv k/\nrm: cannot remove 'k/': Not a directory\nrc=1\n-rv e/\nrm: cannot remove 'e/': Not a directory\nrc=1\n-- l/\nrm: cannot remove 'l/': Is a directory\nrc=1\n-- d/\nrm: cannot remove 'd/': Not a directory\nrc=1\n-- k/\nrm: cannot remove 'k/': Not a directory\nrc=1\n-- e/\nrm: cannot remove 'e/': Is a directory\nrc=1\n",
+      "stderr": "empty"
     }
   ]
 }
