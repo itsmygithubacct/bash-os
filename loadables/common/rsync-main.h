@@ -227,6 +227,8 @@ static void
 rs_end (const char *where)
 {
     int code = rs_exit_code;
+    if (code)
+        rs_exit (code, o.server ? NULL : where);        /* what the other side says counts */
     if (rs_io_error & IOERR_DEL_LIMIT || rs_del_skipped)
         code = RX_DEL_LIMIT;
     if (rs_io_error & IOERR_VANISHED && !code)

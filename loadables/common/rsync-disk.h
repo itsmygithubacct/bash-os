@@ -53,6 +53,30 @@ rs_links_add (const char *name)
     }
 }
 
+/* Does the way to NAME leave the destination by a link? No option allows
+   that: absolute links and links that go up and come back count as well. */
+static int
+rs_leads_out (const char *name)
+{
+    const char *slash = strrchr (name, '/');
+    char dir[PATH_MAX];
+    if (!slash || slash == name || !(o.keep_dirlinks || (o.relative && !o.implied_dirs)))
+        return 0;
+    if ((size_t) (slash - name) >= sizeof dir)
+        return 1;
+    memcpy (dir, name, (size_t) (slash - name));
+    dir[slash - name] = 0;
+    struct open_how how = { .flags = O_PATH | O_DIRECTORY | O_CLOEXEC, .resolve = RESOLVE_BENEATH };
+    int fd = (int) syscall (SYS_openat2, AT_FDCWD, dir, &how, sizeof how);
+    if (fd >= 0)
+        close (fd);
+    else if (errno == EXDEV) {
+        errno = ELOOP;
+        return 1;
+    }
+    return 0;
+}
+
 /* May something be made at NAME? Its folders have to be real ones; links on
    the way are followed only where an option allows links that were there
    before, and never when this transfer made them. */
@@ -92,6 +116,11 @@ rs_way_ok (const char *name, int asked)
         }
         dir[end] = keep;
         at = end + 1;
+    }
+    if (rs_leads_out (name)) {
+        if (asked)
+            rs_fail (M_ERROR_XFER, "open", name);
+        return 0;
     }
     return 1;
 }
@@ -404,17 +433,20 @@ static int
 rs_delete_item (const char *path, mode_t mode, int how)
 {
     const char *what;
-    int r, in = DR_OK;
+    int r, in = DR_OK, out = rs_leads_out (path);
     /* what is read-only is made writable first; a backup shows that */
-    if (!(mode & S_IWUSR) && !S_ISLNK (mode) && !rs_am_root && !o.dry_run)
+    if (!(mode & S_IWUSR) && !S_ISLNK (mode) && !rs_am_root && !o.dry_run && !out)
         (void) !chmod (path, (mode & 07777) | S_IWUSR);
     if (S_ISDIR (mode) && how & DL_INSIDE) {
         in = rs_delete_inside (path, how & ~DL_WAY);
         if (in != DR_OK) {
             int limited = o.max_delete >= 0 && rs_deleted_all () >= o.max_delete;
             /* rsync says it once more for one below another */
-            for (int i = how & DL_NESTED && !limited && !o.dry_run ? 0 : 1; i < 2 && !(how & DL_WAY) && in != DR_LIMIT; i++)
+            int twice = how & DL_NESTED && !limited && !o.dry_run;
+            for (int i = twice && !out ? 0 : 1; i < 2 && !(how & DL_WAY) && in != DR_LIMIT; i++)
                 rs_msg (M_INFO, "cannot delete non-empty directory: %s\n", path);
+            if (twice && out)
+                rs_msg (M_ERROR_XFER, "rsync: [%s] delete_file: rmdir(%s) failed: %s (%d)\n", rs_whoami (), path, strerror (ELOOP), ELOOP);
             /* and one below another counts for itself */
             if (how & DL_NESTED && limited)
                 rs_del_skipped++;
@@ -433,6 +465,10 @@ rs_delete_item (const char *path, mode_t mode, int how)
             errno = ENOTEMPTY;
             r = -1;
         }
+    } else if (out) {
+        what = S_ISDIR (mode) ? "rmdir" : "unlink";
+        errno = ELOOP;
+        r = -1;
     } else if (S_ISDIR (mode)) {
         what = "rmdir";
         r = rmdir (path);
@@ -515,8 +551,21 @@ rs_delete_in (const char *dir, const rs_list *l)
         return;
     }
     if ((o.keep_dirlinks || !strcmp (dir, ".") ? stat (dir, &st) : lstat (dir, &st)) < 0 || !rs_way_ok (dir, 0)
-        || (!S_ISDIR (st.st_mode) && (S_ISLNK (st.st_mode) || !o.ignore_existing || o.del == DEL_BEFORE || o.del == DEL_AFTER)))
+        || (!S_ISDIR (st.st_mode) && (!o.ignore_existing || o.del == DEL_BEFORE || o.del == DEL_AFTER)))
         return;
+    if (S_ISLNK (st.st_mode)) {
+        /* nothing is deleted through it, but one that leads to no folder is
+           an error, after which nothing more is deleted */
+        struct stat to;
+        int r = stat (dir, &to);
+        if (r == 0 ? S_ISDIR (to.st_mode) : errno == ENOENT)
+            return;
+        if (r == 0)
+            errno = ENOTDIR;
+        rs_fail (M_ERROR_XFER, "opendir", dir);
+        rs_io_error |= IOERR_GENERAL;
+        return;
+    }
     int n = rs_entries (dir, &v, 0, NULL);
     for (int i = n - 1; i >= 0; i--) {
         if (S_ISDIR (v[i].mode) && o.one_fs && v[i].dev != st.st_dev) {

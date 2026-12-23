@@ -725,6 +725,19 @@ rs_times_kept (const rs_file *f)
 
 /* Make PATH look as F says. OLD is where attributes that did not travel can
    be found. Returns 1 if something changed. */
+/* As fchmodat, but not through a link: -K puts files into the folder that a
+   link leads to and leaves that folder as it is. */
+static int
+rs_set_mode (const char *path, mode_t mode)
+{
+    struct stat st;
+    if (strcmp (path, ".") && lstat (path, &st) == 0 && S_ISLNK (st.st_mode)) {
+        errno = ELOOP;
+        return -1;
+    }
+    return fchmodat (AT_FDCWD, path, mode, 0);
+}
+
 static int
 rs_set_attrs (const char *path, const rs_file *f, const struct stat *now, int how, const char *old)
 {
@@ -786,7 +799,7 @@ rs_set_attrs (const char *path, const rs_file *f, const struct stat *now, int ho
                 return 1;
         }
         if ((st.st_mode & 07777) != (f->mode & 07777)) {
-            if (fchmodat (AT_FDCWD, path, f->mode & 07777, 0) < 0)
+            if (rs_set_mode (path, f->mode & 07777) < 0)
                 rs_fail (M_ERROR_XFER, "failed to set permissions on", path);
             else
                 changed = 1;

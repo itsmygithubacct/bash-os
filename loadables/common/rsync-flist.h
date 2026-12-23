@@ -283,7 +283,14 @@ rs_list_finish (rs_list *l, int prune)
             f->flags |= FF_GONE;
     }
     if (prune) {
-        /* from the end: a folder with nothing kept below it goes */
+        /* from the end: a folder with nothing kept below it goes. A name that
+           came twice counts as something: that folder stays, and those above;
+           but not at the end of the list, which rsync cuts off. */
+        char *twice = rs_need (malloc ((size_t) (l->n ? l->n : 1)));
+        for (int i = l->n - 1, more = 0; i >= 0; i--) {
+            twice[i] = more && l->f[i]->flags & FF_GONE;
+            more |= !(l->f[i]->flags & FF_GONE);
+        }
         for (int i = l->n - 1; i >= 0; i--) {
             rs_file *f = l->f[i];
             if (f->flags & FF_GONE || !S_ISDIR (f->mode) || !strcmp (f->name, "."))
@@ -291,15 +298,14 @@ rs_list_finish (rs_list *l, int prune)
             size_t n = strlen (f->name);
             int keep = 0;
             for (int k = i + 1; k < l->n && !keep; k++) {
-                if (!strcmp (l->f[k]->name, f->name))
-                    continue;           /* it came twice */
-                if (strncmp (l->f[k]->name, f->name, n) || l->f[k]->name[n] != '/')
+                if (strncmp (l->f[k]->name, f->name, n) || (l->f[k]->name[n] && l->f[k]->name[n] != '/'))
                     break;
-                keep = !(l->f[k]->flags & FF_GONE);
+                keep = twice[k] || !(l->f[k]->flags & FF_GONE);
             }
             if (!keep)
                 f->flags |= FF_GONE;
         }
+        free (twice);
     }
 }
 

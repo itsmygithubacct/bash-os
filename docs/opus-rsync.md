@@ -35,8 +35,10 @@ the only thing the shell process has to do.
 
 Names in a received list are refused if they are absolute, hold `..`, a zero
 byte, an empty part or a `.` part, or if they were not asked for. Nothing is
-written through a link in the destination, except with `-K` for a link to a
-folder. Sizes, counts and indexes are checked before they are used, and the sum
+written through a link in the destination, except with `-K` or
+`--no-implied-dirs` for a link to a folder that is inside the destination too;
+absolute links and links that go up and come back count as outside, as in
+rsync 3.5.0. Such a folder keeps its own rights and time. Sizes, counts and indexes are checked before they are used, and the sum
 of each file is compared before the file takes its place.
 
 ## Not supported
@@ -60,6 +62,9 @@ earlier versions are accepted and do nothing; `--delta` means
   words, and some code locations at the end of error lines differ.
 - A file is never written through a link in the destination; the reference
   does so with `--ignore-existing` when a link stands where a folder goes.
+- With `-K`, `--delete` and `--backup` the reference moves files out of a folder
+  outside the destination into the backup folder; here they stay.
+- `--temp-dir=..` works; the reference refuses it.
 - Names in error messages of the other side are shown as they are; the
   reference writes the bytes of names that are not ASCII as `\#303\#251`.
 - `-vv` says why names are left out, and `--debug` has output for `del`,

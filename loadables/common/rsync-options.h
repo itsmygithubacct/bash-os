@@ -100,6 +100,7 @@ static const char rs_help[] =
 "--munge-links            make links harmless on the receiving side\n"
 "--copy-dirlinks, -k      copy the folder that a link points to\n"
 "--keep-dirlinks, -K      on the receiving side, use a link to a folder as a folder\n"
+"                         if that folder is inside the destination\n"
 "--hard-links, -H         keep hard links between the files\n"
 "--devices, --specials    copy devices; copy sockets and FIFOs\n"
 "-D                       both of these\n"

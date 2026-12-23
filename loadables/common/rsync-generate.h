@@ -249,7 +249,7 @@ rs_stat_dest (const char *path, struct stat *st)
         errno = ENOENT;
         return -1;
     }
-    return lstat (path, st);
+    return rs_leads_out (path) ? -1 : lstat (path, st);
 }
 
 /* NAME in one of the other places, best one with all as it is in F. */
@@ -729,6 +729,7 @@ rs_under_bad (const char *name)
 }
 
 static char *rs_not_made;               /* the last folder that -n did not make */
+static int rs_no_look;                  /* nothing to delete in the folder just done */
 
 static void
 rs_mark_bad (rs_file *f)
@@ -758,7 +759,7 @@ rs_uptodate (const char *path, rs_file *f, int32_t ndx, const struct stat *st, u
 }
 
 static void
-rs_generate_dir (rs_file *f, int32_t ndx, const char *path, int have, struct stat *st)
+rs_generate_dir (rs_file *f, int32_t ndx, const char *path, int have, int missing, struct stat *st)
 {
     if (have && S_ISLNK (st->st_mode) && (o.keep_dirlinks || !strcmp (path, "."))) {
         struct stat t;
@@ -768,7 +769,7 @@ rs_generate_dir (rs_file *f, int32_t ndx, const char *path, int have, struct sta
     int fresh = rs_dest_new && !strcmp (path, ".");
     if (fresh)
         have = 0;                       /* it was made for this */
-    if (o.existing && !have && !fresh) {
+    if (o.existing && missing && !fresh) {
         if (o.info[I_SKIP])
             rs_msg (M_INFO, "not creating new directory \"%s\"\n", f->name);
         rs_mark_bad (f);
@@ -781,6 +782,7 @@ rs_generate_dir (rs_file *f, int32_t ndx, const char *path, int have, struct sta
                 rs_msg (M_INFO, "%s exists\n", f->name);
             /* only its time is set, as rsync does */
             (rs_inc && f->dir >= 0 ? rs_dirs[f->dir].f : f)->flags |= FF_TOUCH;
+            rs_no_look = !rs_inc;
             return;
         }
         if (!rs_clear_way (path, st->st_mode, "directory")) {
@@ -805,12 +807,13 @@ rs_generate_dir (rs_file *f, int32_t ndx, const char *path, int have, struct sta
         if (!have && !fresh) {
             free (rs_not_made);
             rs_not_made = rs_dup (path);
+            rs_no_look = 1;
         }
         return;
     }
     if (!have && !fresh) {
         mode_t m = (f->mode & 07777) | 0700;
-        int r = rs_way_ok (path, 1) ? mkdir (path, m) : -2;
+        int r = rs_leads_out (path) ? -1 : rs_way_ok (path, 1) ? mkdir (path, m) : -2;
         if (r == -1 && errno == ENOENT && o.relative) {
             rs_make_way (path, 0777);
             r = mkdir (path, m);
@@ -856,11 +859,11 @@ rs_touch_dirs (void)
         if (rs_times_kept (f) && (st.st_mtim.tv_sec != f->mtime || (uint32_t) st.st_mtim.tv_nsec != f->nsec)
             && !rs_same_time (st.st_mtim.tv_sec, (uint32_t) st.st_mtim.tv_nsec, f->mtime, f->nsec)) {
             struct timespec t[2] = { { 0, UTIME_OMIT }, { (time_t) f->mtime, (long) f->nsec } };
-            if (utimensat (AT_FDCWD, path, t, dir ? 0 : AT_SYMLINK_NOFOLLOW) < 0)
+            if (utimensat (AT_FDCWD, path, t, AT_SYMLINK_NOFOLLOW) < 0)
                 rs_fail (M_ERROR_XFER, "failed to set times on", path);
         }
         if (dir && !((f->mode & S_IWUSR) && (f->mode & S_IXUSR)) && (st.st_mode & 07777) != (f->mode & 07777) && !rs_am_root)
-            if (chmod (path, f->mode & 07777) < 0)
+            if (rs_set_mode (path, f->mode & 07777) < 0)
                 rs_fail (M_ERROR_XFER, "failed to set permissions on", path);
     }
 }
@@ -929,6 +932,7 @@ rs_generate (rs_list *l, int32_t ndx, rs_file *f, int again)
         errno = ENOENT;
     } else
         have = rs_stat_dest (path, &st) == 0;
+    int missing = !have && errno == ENOENT;     /* and not below a file */
     if (!have && errno != ENOENT && S_ISREG (f->mode)) {
         rs_fail (M_ERROR_XFER, "recv_generator: failed to stat", path);
         return;
@@ -942,10 +946,10 @@ rs_generate (rs_list *l, int32_t ndx, rs_file *f, int again)
         return;
     }
     if (S_ISDIR (f->mode)) {
-        rs_generate_dir (f, ndx, path, have, &st);
+        rs_generate_dir (f, ndx, path, have, missing, &st);
         return;
     }
-    if (o.existing && !have) {
+    if (o.existing && missing) {
         if (o.info[I_SKIP])
             rs_msg (M_INFO, "not creating new file \"%s\"\n", f->name);
         return;
@@ -1210,8 +1214,9 @@ rs_one (rs_list *l, int32_t ndx, rs_file *f)
             rs_list_line (f);
         return;
     }
+    rs_no_look = 0;
     rs_generate (l, ndx, f, 0);
-    if (S_ISDIR (f->mode) && (o.del == DEL_DURING || o.del == DEL_DELAY) && f->flags & FF_CONTENT
+    if (!rs_no_look && S_ISDIR (f->mode) && (o.del == DEL_DURING || o.del == DEL_DELAY) && f->flags & FF_CONTENT
         && !(f->flags & (FF_BAD_DIR | FF_MOUNT)))
         rs_delete_in (rs_dest_name (f), l);
 }

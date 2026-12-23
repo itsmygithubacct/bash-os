@@ -208,6 +208,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `fold -c` and file operands of `col` are refused.
 - `find` refuses `-exec ... {} +` with more than one `{}` or with other text beside it. `dd` refuses conflicting conversions, and `diff` two different `-S` names.
 - `sh` has no `fc`, refuses syntax that only Bash has, and no longer imports exported Bash functions.
+- `rsync -K` and `--no-implied-dirs` follow links in the destination only when they stay inside it, as in rsync 3.5.0. Before, files outside could be overwritten and, with `--delete`, removed; with `-p` the folder behind the link got other rights.
+- `rsync -m --delete` keeps the empty folders that Debian's rsync keeps when a source is named twice. `--existing`, `--ignore-existing` and `--max-delete` agree with Debian where a file is in the place of a folder and when a source is missing.
 - `tar` keeps a long link target that is stored before a long name, so such hard and symbolic links extract.
 - `tar -cz` and the other compressors wrote an empty archive when one of the named files was missing or unreadable; the others are stored now, as on Debian.
 - `tar` reports an operand that is given twice, or that lies below another one, as not found when nothing is left for it, as GNU tar does; `--occurrence` with a directory selects what is below it.
