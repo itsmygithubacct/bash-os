@@ -178,7 +178,7 @@ typedef struct {
   int         netrc;           /* -n/--netrc */
   const char *netrc_file;      /* --netrc-file FILE */
   int         netrc_optional;  /* --netrc-optional */
-  char       *netrc_alloc;     /* user:password found in ~/.netrc */
+  char       *netrc_alloc;     /* user:password that .netrc has for this hop */
   const char *resolve[BC_MAX_ADDRESSES];     /* --resolve HOST:PORT:ADDR */
   int         nresolve;
   const char *connect_to[BC_MAX_ADDRESSES];  /* --connect-to */
@@ -409,6 +409,7 @@ static struct
 static int bc_connections;                    /* made in this call */
 static void bc_meter_end (int code);
 
+static char bc_unopened[PATH_MAX + 40];       /* what bc_read_data_file could not open */
 static int bc_read_data_file (const char *arg, char **out, size_t *out_len);
 static void bc_verbose_block (char mark, const char *data, size_t len);
 static void bc_verbose_line (char mark, const char *fmt, ...) __attribute__ ((format (printf, 2, 3)));
@@ -790,12 +791,14 @@ bc_same_origin (const bc_url *a, const bc_url *b)
          && strtol (a->port, NULL, 10) == strtol (b->port, NULL, 10);
 }
 
-/* The login for U: -u or .netrc on the first origin (any with
-   --location-trusted), else the one in the URL itself. */
+/* The login for U: what .netrc has for its host; else, on the first origin
+   only (any with --location-trusted), -u or the one in the URL itself. */
 static const char *
 bc_login (const bc_opts *o, const bc_url *u)
 {
-  if (o->userpass && !o->auth_dropped && !o->offsite) return o->userpass;
+  if (o->netrc_alloc) return o->netrc_alloc;
+  if (o->offsite) return NULL;
+  if (o->userpass && !o->auth_dropped) return o->userpass;
   return u->userinfo[0] ? u->userinfo : NULL;
 }
 
@@ -4699,47 +4702,109 @@ bc_parse_date (const char *arg, time_t *out)
   return -1;
 }
 
-/* -n/--netrc: LOGIN:PASSWORD for HOST (or the default entry) from ~/.netrc. */
+/* The next word of a .netrc text at *PP, in a new string: up to a blank, or
+   in double quotes with \\n, \\r, \\t and \\ before another character. A #
+   makes the rest of its line a comment. NULL at the end. */
+static char *
+bc_netrc_word (const char **pp)
+{
+  const char *p = *pp;
+  for (;;)
+    {
+      p += strspn (p, " \t\r\n");
+      if (*p != '#') break;
+      p += strcspn (p, "\n");
+    }
+  char *word = *p ? malloc (strlen (p) + 1) : NULL;
+  size_t n = 0;
+  if (!word) return NULL;
+  if (*p == '"')
+    {
+      for (p++; *p && *p != '"'; p++)
+        {
+          if (*p == '\\' && p[1])
+            {
+              p++;
+              word[n++] = *p == 'n' ? '\n' : *p == 'r' ? '\r' : *p == 't' ? '\t' : *p;
+            }
+          else word[n++] = *p;
+        }
+      if (*p) p++;
+    }
+  else
+    while (*p && !strchr (" \t\r\n", *p)) word[n++] = *p++;
+  word[n] = '\0';
+  *pp = p;
+  return word;
+}
+
+/* -n/--netrc: LOGIN:PASSWORD in *OUT for HOST from FILE or ~/.netrc: the
+   first entry of the host, or the default one. With a USER only an entry
+   with this login or without one will do. -1: the file cannot be read. */
 static int
-bc_netrc_lookup (const char *file, const char *host, char **out)
+bc_netrc_lookup (const char *file, const char *host, const char *user, char **out)
 {
   const char *home = getenv ("HOME");
-  char path[4096];
-  if (file) ;
-  else if (!home || !*home)
+  char at[PATH_MAX + 16], *text;
+  size_t len;
+  if (!file && (!home || !*home))
     {
       struct passwd *pw = getpwuid (getuid ());
-      home = pw ? pw->pw_dir : NULL;
+      if (!pw || !(home = pw->pw_dir)) return -1;
     }
-  if (!file && !home) return -1;
-  if (file) snprintf (path, sizeof path, "%s", file);
-  else snprintf (path, sizeof path, "%s/.netrc", home);
-  FILE *f = fopen (path, "r");
-  if (!f) return -1;
-  char tok[512], login[512] = "", pass[512] = "";
-  int state = 0;   /* 0 looking, 1 in the matching entry, 2 in another */
-  int found = 0;
-  while (fscanf (f, "%511s", tok) == 1)
+  if (file) snprintf (at, sizeof at, "@%s%s", strcmp (file, "-") ? "" : "./", file);
+  else snprintf (at, sizeof at, "@%s/.netrc", home);
+  int rc = bc_read_data_file (at, &text, &len);
+  bc_unopened[0] = '\0';
+  if (rc != EXECUTION_SUCCESS) return -1;
+  char *login = NULL, *pass = NULL, *word = NULL;
+  int here = 0, done = 0;                       /* inside an entry for HOST */
+  for (const char *p = text; !done; )
     {
-      if (!strcmp (tok, "machine") || !strcmp (tok, "default"))
+      free (word);
+      word = bc_netrc_word (&p);
+      int fresh = word && (!strcmp (word, "machine") || !strcmp (word, "default"));
+      if (!word || fresh)
         {
-          if (state == 1) { found = 1; break; }
-          if (!strcmp (tok, "default")) state = 1;
-          else if (fscanf (f, "%511s", tok) == 1)
-            state = strcasecmp (tok, host) == 0 ? 1 : 2;
+          if (here && (login || pass) && (!user || !login || !strcmp (login, user))) { done = 1; continue; }
+          free (login);
+          free (pass);
+          login = pass = NULL;
+          if (!word) break;
+          here = *word == 'd';
+          if (here) continue;
         }
-      else if (state == 1 && !strcmp (tok, "login"))
-        { if (fscanf (f, "%511s", login) != 1) break; }
-      else if (state == 1 && !strcmp (tok, "password"))
-        { if (fscanf (f, "%511s", pass) != 1) break; }
+      if (!strcmp (word, "macdef"))
+        {
+          /* A macro ends with an empty line. */
+          const char *end = strstr (p, "\n\n");
+          p = end ? end : p + strlen (p);
+          continue;
+        }
+      int is_login = !strcmp (word, "login"), is_pass = !strcmp (word, "password");
+      if (!fresh && !is_login && !is_pass && strcmp (word, "account")) continue;
+      char *value = bc_netrc_word (&p);
+      if (fresh) here = value && !strcasecmp (value, host);
+      else if (here && (is_login || is_pass))
+        {
+          char **to = is_login ? &login : &pass;
+          free (*to);
+          *to = value;
+          value = NULL;
+        }
+      free (value);
     }
-  if (state == 1) found = 1;
-  fclose (f);
-  if (!found || !login[0]) return 0;
-  size_t n = strlen (login) + strlen (pass) + 2;
-  char *up = malloc (n);
-  if (up) snprintf (up, n, "%s:%s", login, pass);
-  *out = up;
+  free (word);
+  if (done)
+    {
+      const char *name = user ? user : login ? login : "", *secret = pass ? pass : "";
+      size_t n = strlen (name) + strlen (secret) + 2;
+      if ((*out = malloc (n))) snprintf (*out, n, "%s:%s", name, secret);
+    }
+  free (login);
+  free (pass);
+  memset (text, 0, len);
+  free (text);
   return 0;
 }
 
@@ -4900,7 +4965,6 @@ bc_add_data (bc_opts *o, const char *data, size_t n)
 
 /* Read the bytes named by @- (stdin) or @FILE; the caller says what failed,
    with bc_unopened in front when the file could not be opened. */
-static char bc_unopened[PATH_MAX + 40];
 static const bc_opts *bc_reading;             /* the options being read */
 
 static int
@@ -7180,20 +7244,28 @@ bc_ask_password (int kind, const char **login)
   return EXECUTION_SUCCESS;
 }
 
-/* The login that .netrc has for U. */
+/* Look the host of U up in .netrc, for each request again. */
 static int
 bc_netrc (bc_opts *o, const bc_url *u)
 {
-  if (o->userpass || !(o->netrc || o->netrc_optional || o->netrc_file)) return 0;
-  /* Only --netrc puts the file before a login in the URL. */
-  if (u->userinfo[0] && o->netrc_optional && !o->netrc) return 0;
-  int rc = bc_netrc_lookup (o->netrc_file, u->host, &o->netrc_alloc);
+  free (o->netrc_alloc);
+  o->netrc_alloc = NULL;
+  if (o->userpass || o->bearer || !(o->netrc || o->netrc_optional || o->netrc_file)) return 0;
+  /* Only --netrc puts the file before a whole login in the URL. */
+  const char *colon = strchr (u->userinfo, ':');
+  if (colon && colon[1] && o->netrc_optional && !o->netrc) return 0;
+  char *user = u->userinfo[0] ? strndup (u->userinfo, colon ? (size_t) (colon - u->userinfo) : strlen (u->userinfo)) : NULL;
+  int rc = bc_netrc_lookup (o->netrc_file, u->host, user, &o->netrc_alloc);
+  /* A login in the URL stands when the file has only a user without a word. */
+  size_t n = o->netrc_alloc ? strlen (o->netrc_alloc) : 0;
+  if (user && n && o->netrc_alloc[n - 1] == ':' && colon && colon[1])
+    { free (o->netrc_alloc); o->netrc_alloc = NULL; }
+  free (user);
   if (rc < 0 && o->netrc_file && !o->netrc_optional)
     {
       bc_curl_error (26, ".netrc error: no such file");
       return 26;
     }
-  if (o->netrc_alloc) o->userpass = o->netrc_alloc;
   return 0;
 }
 
@@ -7308,7 +7380,6 @@ bc_run (bc_opts *o, WORD_LIST *list)
   memset (&start_url, 0, sizeof start_url);
   if (!is_file && bc_parse_url (cur_url, &start_url) < 0)
     { bc_url_error (3, "Malformed input to a URL function"); return 3; }
-  if (!is_file && (rc = bc_netrc (o, &start_url)) != 0) return rc;
   if ((rc = bc_etag_header (o)) != EXECUTION_SUCCESS) return rc;
   if (bc_save_etag (o, NULL) < 0)
     {
@@ -7421,7 +7492,15 @@ bc_run (bc_opts *o, WORD_LIST *list)
       if (!o->trusted && (strcasecmp (last_hop.scheme, hop.scheme)
                           || strtol (last_hop.port, NULL, 10) != strtol (hop.port, NULL, 10)))
         o->auth_dropped = 1;
+      if (o->netrc_alloc && !bc_same_origin (&last_hop, &hop) && !o->trusted)
+        {
+          /* Another server, another login: what the last one asked is over. */
+          free (o->challenge);
+          o->challenge = NULL;
+          o->auth_use = 0;
+        }
       last_hop = hop;
+      if ((rc = bc_netrc (o, &hop)) != 0) { bc_wo.accepted = redirects > 0; return rc; }
       bc_errcode = 0;
       bc_late.code = 0;
       rc = bc_one_request (o, cur_url, again, &r);
