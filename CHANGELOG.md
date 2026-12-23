@@ -178,6 +178,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `sshd` gives a session the language of `/etc/environment` and `/etc/default/locale`, and no longer the one the server was started with.
 - `sshd` refuses a key when one of its options has a value without quotes, or a `[` without `]`, and refuses to forward a port above 65535
   in place of cutting the number to a smaller one.
+- `git symbolic-ref HEAD REF` writes a line into the log of `HEAD` also without `-m`, and none when `REF` does not exist.
 
 
 ## 0.1.8 — 2026-12-23

@@ -2048,7 +2048,12 @@ git_cmd_symbolic_ref (git_context *ctx, WORD_LIST *args)
     if (target) {
         if (!strcmp (name, "HEAD") && strncmp (target, "refs/", 5))
             return git_fatal ("Refusing to point HEAD outside of refs/");
-        if (bgit_symref_write (&ctx->repo, name, target, message) < 0)
+        /* The log has a line for it, also without a reason, unless there is
+           nothing behind the new name. */
+        char id[41];
+        if (bgit_symref_write (&ctx->repo, name, target,
+                               bgit_ref_resolve (&ctx->repo, target, id, NULL) != 0 ? NULL
+                               : message ? message : "") < 0)
             return 1;
         return 0;
     }
