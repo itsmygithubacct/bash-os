@@ -2171,6 +2171,44 @@ ck_htree (uint32_t number, unsigned char *inode)
     return drop;
 }
 
+/* Whether attributes stand from ENTRY to END without the one that an encrypted
+   file has. 0 also when they are not in order. */
+static int
+ck_no_key_in (const unsigned char *entry, const unsigned char *end)
+{
+    while (end - entry >= 4 && xf_g32 (entry))
+    {
+        size_t size = 16 + ((entry[0] + 3u) & ~3u);
+
+        if ((size_t) (end - entry) < size + 4 || (entry[0] == 1 && entry[1] == 9 && entry[16] == 'c'))
+            return 0;
+        entry += size;
+    }
+    return end - entry >= 4;
+}
+
+/* An encrypted file without the attribute that says how. What cannot be read is
+   not counted as missing. */
+static int
+ck_without_key (const unsigned char *inode)
+{
+    uint64_t at = xf_g32 (inode + 104);
+    int none = 1;
+
+    if (ck_fs.inode_size >= 160 && xf_g16 (inode + 128) <= ck_fs.inode_size - 132u && xf_g32 (inode + 128 + xf_g16 (inode + 128)) == 0xEA020000)
+        none = ck_no_key_in (inode + 128 + xf_g16 (inode + 128) + 4, inode + ck_fs.inode_size);
+    if (ck_fs.incompat & FI_64BIT)
+        at |= (uint64_t) xf_g16 (inode + 118) << 32;
+    if (none && at)
+    {
+        unsigned char *b = xf_alloc (ck_fs.bs);
+
+        none = ck_place (at) && xf_read (&ck_fs, at, b) == 0 && xf_g32 (b) == 0xEA020000 && ck_no_key_in (b + 32, b + ck_fs.bs);
+        free (b);
+    }
+    return none;
+}
+
 static void
 ck_one_inode (uint32_t number, unsigned char *inode)
 {
@@ -2471,8 +2509,7 @@ ck_one_inode (uint32_t number, unsigned char *inode)
             m.changed = 1;
         }
     }
-    if (flags & 0x800 && xf_g32 (inode + 104) == 0 && (ck_fs.inode_size < 160 || xf_g16 (inode + 128) > ck_fs.inode_size - 132u
-                                                       || xf_g32 (inode + 128 + xf_g16 (inode + 128)) != 0xEA020000)
+    if (flags & 0x800 && ck_without_key (inode)
         && ck_ask (0, &ck_clear_flag, "Inode %u has encrypt flag but no encryption extended attribute.\n", number))
     {
         flags &= ~0x800u;
