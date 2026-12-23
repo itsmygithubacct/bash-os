@@ -1080,6 +1080,16 @@
         "cmp",
         "cp"
       ]
+    },
+    {
+      "id": "empty-backup-suffix",
+      "kind": "contract",
+      "purpose": "An empty suffix is refused before anything is changed.",
+      "requires": [],
+      "script": "set +e; umask 022\nprintf '1\\n2\\n' > a; printf -- '--- a\\n+++ a\\n@@ -1,2 +1,2 @@\\n 1\\n-2\\n+3\\n' > p\npatch -b -z '' a p 2>&1; echo \"rc=$?\"; cat a\npatch -b --suffix= a p 2>&1; echo \"rc=$?\"; cat a\npatch -b -z .o a p 2>&1; echo \"rc=$?\"; cat a a.o\nexit 0",
+      "expected_status": 0,
+      "stdout": "patch: **** backup suffix is empty\nrc=2\n1\n2\npatch: **** backup suffix is empty\nrc=2\n1\n2\npatching file a\nrc=0\n1\n3\n1\n2\n",
+      "stderr": "empty"
     }
   ]
 }

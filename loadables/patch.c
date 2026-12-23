@@ -3045,6 +3045,13 @@ bp_get_option (const char *val)
 /* glibc getopt's missing-argument line, then GNU patch's Try line (which
    patch, unlike coreutils, prefixes with its name). */
 static int
+bp_no_suffix (void)
+{
+    builtin_error ("**** backup suffix is empty");
+    return 2;
+}
+
+static int
 bp_missing_arg (const char *word, int c)
 {
     if (word)
@@ -3456,7 +3463,7 @@ patch_builtin (WORD_LIST *list)
                     o.quote_style = style;
                 }
             }
-            else if (BP_IS ("--suffix")) o.suffix = val;
+            else if (BP_IS ("--suffix")) { if (!*val) return bp_no_suffix (); o.suffix = val; }
             else if (BP_IS ("--fuzz")) { int r = bp_number (val, &o.maxfuzz); if (r < 0) return bp_number_error (&o, "fuzz factor", val, r); }
             else if (BP_IS ("--merge")) {
                 if (!val || !strcmp (val, "merge")) o.merge = 1;
@@ -3515,7 +3522,7 @@ patch_builtin (WORD_LIST *list)
                     else if (c == 'o') o.output = val;
                     else if (c == 'r') o.reject = val;
                     else if (c == 'd') dir = val;
-                    else o.suffix = val;
+                    else { if (!*val) return bp_no_suffix (); o.suffix = val; }
                     break;
                 }
                 switch (c) {

@@ -240,6 +240,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `patch -z ""` is refused, as on Debian.
 - `make -t` returns 2 when it cannot touch a file.
 - `iconv -o FILE` keeps the old text of FILE when an input cannot be opened.
 - `gzip`, `bzip2`, `xz` and `zstd` remove their unfinished output when INT, TERM or HUP ends them.
