@@ -273,6 +273,14 @@ struct bashos_pax_write_context {
     size_t nxattr_include, nxattr_exclude;
     /* pax -i on -w. */
     int interactive;
+    /* tar --remove-files: what has been stored, taken away by
+       bashos_pax_remove_stored() once the archive is safe. cwd_moved: the
+       working directory is another one than at the last member. */
+    int remove_files, cwd_moved;
+    struct bashos_pax_stored *stored;
+    size_t nstored, cstored;
+    int *stored_dirs;
+    size_t nstored_dirs;
 };
 /* tar -j: copy IN to OUT through libbz2. Returns 0, or -1 (reported). */
 int bashos_pax_bzip2(int in, int out, int encode);
@@ -306,6 +314,9 @@ int bashos_pax_add_rule_file(struct bashos_pax_write_context *, const char *, in
 int bashos_pax_tagged(const struct bashos_pax_write_context *, const char *path, const char **tag);
 int bashos_pax_enter_dir(struct bashos_pax_write_context *, int dirfd);
 void bashos_pax_leave_dir(struct bashos_pax_write_context *, struct pax_exclude_rule *previous);
+/* Remove the files stored so far, those that are still the same ones.
+   Returns 0, or -1 when something is left (reported). */
+int bashos_pax_remove_stored(struct bashos_pax_write_context *);
 void bashos_pax_write_clear(struct bashos_pax_write_context *);
 int bashos_pax_write_member_context(FILE *, const char *, struct bashos_pax_write_context *);
 int bashos_pax_write_member(FILE *, const char *, int no_recurse);

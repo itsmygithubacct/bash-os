@@ -1281,7 +1281,7 @@ int tar_builtin(WORD_LIST *list)
         first = 0;
         if (!end_options && !strcmp(w, "--")) { end_options = 1; continue; }
         if (!end_options && !strcmp(w, "--help")) {
-            puts("Usage: tar -c|-t|-x|-d|-r|-u|-A|--delete [-azjJvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]\nCreate, list, extract or compare (-d, --diff) archives, in GNU format unless --format names another. '-' means stdin/stdout.\n-h follows symbolic links; --format=FORMAT (-H) writes gnu, oldgnu, v7, ustar, posix.\n-a chooses gzip, bzip2, xz or zstd from the archive name when creating. -z, -j and -J compress with gzip, bzip2 and xz. --lzma compresses with xz. --lzip runs the lzip program. --lzop runs the lzop program. -Z and --compress run the compress program. --zstd compresses with zstd. --use-compress-program=COMMAND runs COMMAND, and COMMAND -d when reading. --force-local takes HOST:FILE as a file name.\n-O extracts to stdout; --strip-components=N removes leading path components.\n-p preserves permissions; --no-recursion archives only directory entries.\n--same-owner/--no-same-owner restore the archived owner (default for root);\n--numeric-owner uses archived ids rather than names.\n--exclude=PATTERN skips members; --exclude-vcs skips the files of version control systems\nand --exclude-vcs-ignores what their ignore files name; --exclude-caches stores only\nCACHEDIR.TAG of a cache directory, --exclude-tag=FILE the same for another marker\n(-under: not even that file, -all: not the directory either).\n--one-file-system does not enter directories on other file systems.\n --wildcards makes member operands patterns.\n--no-anchored matches a member name after any '/'; --anchored restores that.\n-k, --keep-old-files fails for a file that exists; --skip-old-files passes over it;\n--keep-newer-files keeps one no older than the member. -U, --unlink-first removes it\nbefore extracting; --recursive-unlink removes a whole directory in the way.\n--no-overwrite-dir leaves the mode of existing directories alone; --overwrite writes into\nexisting files.\n--transform=s/RE/REPL/FLAGS rewrites member names; -P keeps a leading '/'.\n-S stores files with holes as sparse members; --acls stores and restores ACLs.\n-T, --files-from=LIST reads names from a file or - for stdin. --null reads NUL-separated names.\n-X, --exclude-from=LIST reads exclusion patterns.\n-W, --verify compares the completed archive with files on disk.\n-r, --append adds files to the end. -u, --update adds new or newer files.\n-A, --catenate and --concatenate join archives. --delete removes named members.\nThese operations require uncompressed input. --to-command=CMD pipes each\nregular member to CMD with GNU's TAR_* variables.\n-g, --listed-incremental=SNAPSHOT makes a level-0 dump when SNAPSHOT does not exist,\nthen dumps what changed since (GNU snapshot format 2); --level=0 forces a full dump.\n-G, --incremental makes a dump with directory contents; -G or -g on -x deletes what\nthe dumped directories no longer held, and -tvv -G lists their contents.\n-N, --newer, --after-date=DATE stores files changed (mtime or ctime) since DATE;\n--newer-mtime=DATE looks at mtime only; a DATE starting with / or . names a file.\n--owner=NAME[:UID], --group=NAME[:GID], --sort=name apply on create.\n-b N, --blocking-factor=N, --record-size=BYTES set the record size (default\n20 blocks of 512 bytes); a created archive fills its last record with zeros."); goto done;
+            puts("Usage: tar -c|-t|-x|-d|-r|-u|-A|--delete [-azjJvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]\nCreate, list, extract or compare (-d, --diff) archives, in GNU format unless --format names another. '-' means stdin/stdout.\n-h follows symbolic links; --format=FORMAT (-H) writes gnu, oldgnu, v7, ustar, posix.\n-a chooses gzip, bzip2, xz or zstd from the archive name when creating. -z, -j and -J compress with gzip, bzip2 and xz. --lzma compresses with xz. --lzip runs the lzip program. --lzop runs the lzop program. -Z and --compress run the compress program. --zstd compresses with zstd. --use-compress-program=COMMAND runs COMMAND, and COMMAND -d when reading. --force-local takes HOST:FILE as a file name.\n-O extracts to stdout; --strip-components=N removes leading path components.\n-p preserves permissions; --no-recursion archives only directory entries.\n--same-owner/--no-same-owner restore the archived owner (default for root);\n--numeric-owner uses archived ids rather than names.\n--exclude=PATTERN skips members; --exclude-vcs skips the files of version control systems\nand --exclude-vcs-ignores what their ignore files name; --exclude-caches stores only\nCACHEDIR.TAG of a cache directory, --exclude-tag=FILE the same for another marker\n(-under: not even that file, -all: not the directory either).\n--one-file-system does not enter directories on other file systems.\n--remove-files deletes what was stored once the whole archive is written.\n --wildcards makes member operands patterns.\n--no-anchored matches a member name after any '/'; --anchored restores that.\n-k, --keep-old-files fails for a file that exists; --skip-old-files passes over it;\n--keep-newer-files keeps one no older than the member. -U, --unlink-first removes it\nbefore extracting; --recursive-unlink removes a whole directory in the way.\n--no-overwrite-dir leaves the mode of existing directories alone; --overwrite writes into\nexisting files.\n--transform=s/RE/REPL/FLAGS rewrites member names; -P keeps a leading '/'.\n-S stores files with holes as sparse members; --acls stores and restores ACLs.\n-T, --files-from=LIST reads names from a file or - for stdin. --null reads NUL-separated names.\n-X, --exclude-from=LIST reads exclusion patterns.\n-W, --verify compares the completed archive with files on disk.\n-r, --append adds files to the end. -u, --update adds new or newer files.\n-A, --catenate and --concatenate join archives. --delete removes named members.\nThese operations require uncompressed input. --to-command=CMD pipes each\nregular member to CMD with GNU's TAR_* variables.\n-g, --listed-incremental=SNAPSHOT makes a level-0 dump when SNAPSHOT does not exist,\nthen dumps what changed since (GNU snapshot format 2); --level=0 forces a full dump.\n-G, --incremental makes a dump with directory contents; -G or -g on -x deletes what\nthe dumped directories no longer held, and -tvv -G lists their contents.\n-N, --newer, --after-date=DATE stores files changed (mtime or ctime) since DATE;\n--newer-mtime=DATE looks at mtime only; a DATE starting with / or . names a file.\n--owner=NAME[:UID], --group=NAME[:GID], --sort=name apply on create.\n-b N, --blocking-factor=N, --record-size=BYTES set the record size (default\n20 blocks of 512 bytes); a created archive fills its last record with zeros."); goto done;
         }
         if (!end_options && !strcmp(w, "--version")) { puts("tar (bash-os) 0.1.1"); goto done; }
         if (!end_options && !strcmp(w, "--create")) opts = "c";
@@ -1538,6 +1538,7 @@ int tar_builtin(WORD_LIST *list)
                     tar_long(w, "--exclude-tag-all") ? BASHOS_PAX_TAG_ALL : BASHOS_PAX_IGNORE) < 0) { rc = 2; goto done; }
             continue;
         }
+        else if (!end_options && !strcmp(w, "--remove-files")) { writer.remove_files = 1; continue; }
         else if (!end_options && !strcmp(w, "--one-file-system")) { writer.one_fs = 1; continue; }
         else if (!end_options && (!strcmp(w, "--exclude") || !strncmp(w, "--exclude=", 10))) {
             if (w[9] == '=') value = w + 10;
@@ -1639,7 +1640,7 @@ int tar_builtin(WORD_LIST *list)
                 "--no-same-permissions", "--same-owner", "--no-same-owner", "--numeric-owner",
                 "--no-recursion", "--wildcards", "--no-wildcards", "--anchored", "--no-anchored", "--ignore-zeros", "--absolute-names", "--sparse",
                 "--null", "--no-null", "--verbatim-files-from", "--no-verbatim-files-from", "--unquote", "--no-unquote",
-                "--exclude-vcs", "--exclude-vcs-ignores", "--exclude-caches", "--exclude-caches-under", "--exclude-caches-all", "--exclude-backups", "--one-file-system",
+                "--exclude-vcs", "--exclude-vcs-ignores", "--exclude-caches", "--exclude-caches-under", "--exclude-caches-all", "--exclude-backups", "--one-file-system", "--remove-files",
                 "--keep-old-files", "--skip-old-files", "--keep-newer-files", "--unlink-first", "--recursive-unlink", "--no-overwrite-dir", "--overwrite-dir", "--overwrite",
                 "--acls", "--no-acls", "--delete", "--help", "--version", NULL };
             for (int i = 0; eq && plain[i]; i++)
@@ -2067,7 +2068,9 @@ int tar_builtin(WORD_LIST *list)
         }
         writer.verbose_out = verbose ? (!strcmp(archive, "-") ? stderr : stdout) : NULL;
         writer.verbose_level = verbose; writer.quoting = read_options.quoting; writer.ugswidth = 19;
-        int warned = 0, member_failed = 0;
+        /* lost: the archive itself is not whole; member_failed: only that
+           some of what was asked for is not in it. */
+        int warned = 0, member_failed = 0, lost = 0;
         writer.many_names = member_count > 1;
         if (incremental_create) {
             if (incr.listed) tar_dump_start(&incr.start);
@@ -2080,10 +2083,11 @@ int tar_builtin(WORD_LIST *list)
             if (args[i].kind == TAR_DIRECTORY) {
                 if (chdir(args[i].text)) {
                     builtin_error("%s: Cannot open: %s", bashos_pax_tar_name(args[i].text, BASHOS_QUOTE_ESCAPE), strerror(errno));
-                    builtin_error("Error is not recoverable: exiting now"); rc = 2;
+                    builtin_error("Error is not recoverable: exiting now"); rc = 2; lost = 1;
                     if (adding) goto done;
                     break;
                 }
+                writer.cwd_moved = 1;
             } else {
                 writer.nexcludes = args[i].nexcludes;
                 writer.no_recurse = args[i].no_recurse;
@@ -2111,8 +2115,11 @@ int tar_builtin(WORD_LIST *list)
         }
         if (tally.err) goto write_failed;
         if (adding) {
-            if (member_failed) builtin_error("Exiting with failure status due to previous errors");
-            if (writer.changed) { if (!rc) rc = 1; goto done; }
+            if (writer.changed) {
+                if (member_failed) builtin_error("Exiting with failure status due to previous errors");
+                if (!rc) rc = 1;
+                goto done;
+            }
             if (fflush(payload) || ferror(payload)) goto edit_error;
             int changed = !edit.scan.size || ftello(payload) != edit.scan.end;
             if (changed && (tar_finish_record(payload, record) || tar_preserve_tail(stream, payload, &edit.scan)))
@@ -2120,9 +2127,12 @@ int tar_builtin(WORD_LIST *list)
             if (verify) {
                 int v = tar_verify(changed ? payload : stream, &read_options, verbose);
                 if (v > rc) rc = v;
+                if (v) lost = 1;
                 if (v == 2) goto done;
             }
             if (changed && tar_edit_install(&edit, stream)) goto edit_error;
+            if (!lost && bashos_pax_remove_stored(&writer) < 0) member_failed = rc = 2;
+            if (member_failed) builtin_error("Exiting with failure status due to previous errors");
             goto done;
         }
         /* The new snapshot, named from where tar started. */
@@ -2130,37 +2140,43 @@ int tar_builtin(WORD_LIST *list)
             if (fchdir(saved) || tar_snapshot_write(&incr) < 0) rc = member_failed = 2;
         }
         unsigned char zero[1024] = {0};
-        if (fwrite(zero, 1, sizeof zero, payload) != sizeof zero) rc = 2;
+        if (fwrite(zero, 1, sizeof zero, payload) != sizeof zero) rc = 2, lost = 1;
         /* GNU tar writes whole records: zero-fill the last one. */
-        if (fflush(payload)) rc = 2;
+        if (fflush(payload)) rc = 2, lost = 1;
         off_t written = counted ? (off_t) tally.bytes : ftello(payload);
         if (written >= 0) {
             size_t pad = (record - (size_t) (written % (off_t) record)) % record;
             char *fill = pad ? calloc(1, pad) : NULL;
-            if (pad && (!fill || fwrite(fill, 1, pad, payload) != pad)) rc = 2;
+            if (pad && (!fill || fwrite(fill, 1, pad, payload) != pad)) rc = 2, lost = 1;
             free(fill);
         }
-        if (fflush(payload)) rc = 2;
+        if (fflush(payload) || ferror(payload)) rc = 2, lost = 1;
         /* The archive's buffered tail fails here, if anywhere. */
         if (counted && !tally.err) {
             errno = 0;
             if (fflush(stream) || ferror(stream)) tally.err = errno ? errno : EIO;
         }
         if (tally.err) goto write_failed;
-        if (member_failed) builtin_error("Exiting with failure status due to previous errors");
         if (!rc && writer.changed) rc = 1;
-        if (verify && rc < 2) {
+        if (verify && !lost) {
             int v = tar_verify(stream, &read_options, verbose);
             if (v > rc) rc = v;
+            if (v) lost = 1;
         }
-        if (rc < 2 && (zip || compress_program)) {
+        if (!lost && (zip || compress_program)) {
             if (fseek(payload, 0, SEEK_SET) ||
                 (compress_program ? bashos_pax_program(fileno(payload), fileno(stream), compress_program, 0) :
                  zip == 'j' ? bashos_pax_bzip2(fileno(payload), fileno(stream), 1) :
                  zip == 'J' ? bashos_pax_xz(fileno(payload), fileno(stream), 1) :
                  zip == 'Z' ? bashos_pax_zstd(fileno(payload), fileno(stream), 1) :
-                              bgz_encode(fileno(payload), fileno(stream), 6, NULL, 0))) rc = 2;
+                              bgz_encode(fileno(payload), fileno(stream), 6, NULL, 0))) rc = 2, lost = 1;
         }
+        /* --remove-files: only now that the whole archive is out. */
+        if (!lost && writer.nstored) {
+            if (fflush(stream) || ferror(stream)) { tally.err = errno ? errno : EIO; goto write_failed; }
+            if (bashos_pax_remove_stored(&writer) < 0) member_failed = rc = 2;
+        }
+        if (member_failed) builtin_error("Exiting with failure status due to previous errors");
     } else {
         /* A -C after a member operand applies to the operands that follow it:
            the reader then changes directory for each member. */

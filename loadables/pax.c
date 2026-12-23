@@ -3972,6 +3972,10 @@ int bashos_pax_enter_dir(struct bashos_pax_write_context *ctx, int dirfd){
     return rc;
 }
 
+/* A member to remove: PATH from directory DIR of stored_dirs; what it was
+   when it was stored (ST; FOLLOW: through a symlink). */
+struct bashos_pax_stored { char *path; size_t dir; dev_t dev; ino_t ino; mode_t mode; off_t size; struct timespec mtime; int follow; };
+
 struct pax_owner_map {
     uid_t from, to;
     char name[33];
@@ -4012,7 +4016,59 @@ void bashos_pax_write_clear(struct bashos_pax_write_context *ctx){
         }
     }
     free(ctx->archived); ctx->archived = NULL;
+    for(size_t i = 0; i < ctx->nstored; i++) free(ctx->stored[i].path);
+    free(ctx->stored); ctx->stored = NULL; ctx->nstored = ctx->cstored = 0;
+    for(size_t i = 0; i < ctx->nstored_dirs; i++) close(ctx->stored_dirs[i]);
+    free(ctx->stored_dirs); ctx->stored_dirs = NULL; ctx->nstored_dirs = 0;
     free(ctx->dotdot_seen); ctx->dotdot_seen = NULL; ctx->dotdot_len = 0;
+}
+
+static int pax_store_note(struct bashos_pax_write_context *ctx, const char *path, const struct stat *st, int follow){
+    if(ctx->cwd_moved || !ctx->nstored_dirs){
+        int *v = realloc(ctx->stored_dirs, (ctx->nstored_dirs + 1) * sizeof *v);
+        if(!v){ builtin_error("out of memory"); return -1; }
+        ctx->stored_dirs = v;
+        int fd = open(".", O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+        if(fd < 0){ builtin_error(".: Cannot open: %s", strerror(errno)); return -1; }
+        v[ctx->nstored_dirs++] = fd; ctx->cwd_moved = 0;
+    }
+    if(ctx->nstored == ctx->cstored){
+        size_t c = ctx->cstored ? ctx->cstored * 2 : 64;
+        struct bashos_pax_stored *v = realloc(ctx->stored, c * sizeof *v);
+        if(!v){ builtin_error("out of memory"); return -1; }
+        ctx->stored = v; ctx->cstored = c;
+    }
+    char *copy = strdup(path);
+    if(!copy){ builtin_error("out of memory"); return -1; }
+    ctx->stored[ctx->nstored++] = (struct bashos_pax_stored){ copy, ctx->nstored_dirs - 1, st->st_dev, st->st_ino,
+        st->st_mode, st->st_size, st->st_mtim, follow };
+    return 0;
+}
+
+/* Files first, then the directories, those below before the ones above. A
+   file that was replaced or changed after it was stored stays. */
+int bashos_pax_remove_stored(struct bashos_pax_write_context *ctx){
+    int rc = 0;
+    for(int dirs = 0; dirs < 2; dirs++) for(size_t i = 0; i < ctx->nstored; i++){
+        struct bashos_pax_stored *e = &ctx->stored[i];
+        struct stat st;
+        if((S_ISDIR(e->mode) ? 1 : 0) != dirs) continue;
+        int at = ctx->stored_dirs[e->dir];
+        size_t n = strlen(e->path);
+        while(dirs && n > 2 && !strcmp(e->path + n - 2, "/.")){ n -= 2; while(n > 1 && e->path[n-1] == '/') n--; e->path[n] = 0; }
+        if(fstatat(at, e->path, &st, e->follow ? 0 : AT_SYMLINK_NOFOLLOW) < 0){
+            if(errno == ENOENT) continue;           /* stored twice, say */
+        } else if(st.st_dev != e->dev || st.st_ino != e->ino || (S_ISREG(e->mode) &&
+                  (st.st_size != e->size || st.st_mtim.tv_sec != e->mtime.tv_sec || st.st_mtim.tv_nsec != e->mtime.tv_nsec))){
+            builtin_error("%s: file changed after it was stored; not removed", bashos_pax_tar_name(e->path, ctx->quoting));
+            rc = -1; continue;
+        }
+        if(unlinkat(at, e->path, dirs ? AT_REMOVEDIR : 0) < 0 && errno != ENOENT){
+            builtin_error("%s: Cannot %s: %s", bashos_pax_tar_name(e->path, ctx->quoting), dirs ? "rmdir" : "unlink", strerror(errno));
+            rc = -1;
+        }
+    }
+    return rc;
 }
 
 static size_t hardlink_bucket(const struct stat *st){
@@ -4394,7 +4450,22 @@ static int write_member_any(FILE *out, const char *path, struct bashos_pax_write
     if(!ctx->interactive || pax_confirm_name(&name)){
         char *renamed = name == arc ? NULL : strdup(name);
         if(name != arc && !renamed) rc = 1;
-        else rc = write_member_named(out, path, renamed ? renamed : arc, &st, ctx);
+        else {
+            size_t first = ctx->nstored;
+            unsigned long written = ctx->written;
+            unsigned changed = ctx->changed;
+            struct stat seen = st;
+            rc = write_member_named(out, path, renamed ? renamed : arc, &st, ctx);
+            if(ctx->remove_files && S_ISDIR(seen.st_mode)){
+                /* The directory was noted before its entries: it goes after them. */
+                if(ctx->nstored > first && ctx->stored[first].ino == seen.st_ino && S_ISDIR(ctx->stored[first].mode)){
+                    struct bashos_pax_stored own = ctx->stored[first];
+                    memmove(ctx->stored + first, ctx->stored + first + 1, (ctx->nstored - first - 1) * sizeof own);
+                    ctx->stored[ctx->nstored-1] = own;
+                }
+            } else if(ctx->remove_files && !rc && ctx->written != written && ctx->changed == changed)
+                rc = pax_store_note(ctx, path, &seen, follow) < 0;
+        }
         free(renamed);
     }
     free(arc);
@@ -4636,7 +4707,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
     hdr_incremental = ctx->incremental;
     if(!skip_header) ctx->written++;
     if(ctx->verbose_out && !skip_header){
-        const char *shown = ctx->tar_words && ctx->xforms && !ctx->show_transformed_names ? path : arc;
+        const char *shown = ctx->tar_words && !ctx->show_transformed_names ? path : arc;
         if(ctx->tar_words && !ctx->pax_words) tar_create_verbose(ctx, path, shown, &st, stp->st_mtime);
         else fprintf(ctx->verbose_out, "%s%s\n", shown, !ctx->pax_words && S_ISDIR(st.st_mode) && shown[strlen(shown)-1] != '/' ? "/" : "");
     }
@@ -4650,6 +4721,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
             }
         }
         free(extra);
+        if(ctx->remove_files && !skip_header && pax_store_note(ctx, path, stp, ctx->dereference) < 0){ if(d) closedir(d); return 1; }
         const char *tag = NULL;
         int tagged = ctx->rule_files ? bashos_pax_tagged(ctx, path, &tag) : 0;
         if(ctx->no_recurse){ if(d) closedir(d); return 0; }
@@ -4930,7 +5002,7 @@ int bashos_pax_write_dumpdir(FILE *out, const char *path, const struct stat *stp
     hdr_orig = ctx->tar_words ? path : NULL;
     hdr_posix = ctx->posix;
     if(ctx->verbose_out){
-        tar_create_verbose(ctx, path, ctx->xforms && !ctx->show_transformed_names ? path : named, &st, stp->st_mtime);
+        tar_create_verbose(ctx, path, !ctx->show_transformed_names ? path : named, &st, stp->st_mtime);
     }
     int numext = pax_numeric_ext(&st, 0);
     if(fmt == BASHOS_PAX_FMT_GNU || fmt == BASHOS_PAX_FMT_OLDGNU){
@@ -4961,6 +5033,7 @@ int bashos_pax_write_dumpdir(FILE *out, const char *path, const struct stat *stp
     }
     free(named); free(arc);
     hdr_format = BASHOS_PAX_FMT_DEFAULT; hdr_incremental = 0; hdr_orig = NULL; hdr_posix = 0;
+    if(!bad && !ferror(out) && ctx->remove_files) bad = pax_store_note(ctx, path, stp, ctx->dereference) < 0;
     return bad || ferror(out) ? 1 : 0;
 }
 
