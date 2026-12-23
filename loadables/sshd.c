@@ -3772,6 +3772,10 @@ run_encrypted (const char *addr, const char *port, const char *key,
                                        &authz, &authed_by_password, &auth_target) == 0)
             {
               alarm (0);   /* authed within grace; disarm the deadline */
+              /* What stops the server signals its process group. A login goes on,
+                 with the command that restarts the server perhaps. */
+              if (!once)
+                setsid ();
               if (g_authority_v2_encoding && authed_by_password)
                 {
                   if (!auth_target.enabled) _exit (126);

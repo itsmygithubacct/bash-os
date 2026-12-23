@@ -52,6 +52,7 @@ All notable changes to bash-os are recorded here. Versions follow
   reads on, as in `exec cat > FILE 2>&1`, sends all of the input and comes to an end, also through a master.
 - `tail` reports an input that cannot be read in every form: from standard input without an operand, and for files whose size is not known. It ended with 0 and said nothing.
 - `ed` keeps the whole lines read before a read error in its buffer, as GNU `ed` does, not none of them.
+- Stopping `sshd` as a service leaves the logins that are open alone, as with OpenSSH. `sv restart sshd` typed over `ssh` ended itself in the middle, and the server stayed down.
 
 ## 0.1.8 — 2026-12-23
 

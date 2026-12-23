@@ -76,7 +76,7 @@ def keys(name, text):
 class Server:
     port = 2200
 
-    def __init__(self, binary, config="", options=(), **env):
+    def __init__(self, binary, config="", options=(), group=False, **env):
         Server.port += 1
         self.port, self.log = str(Server.port), W / f"log{Server.port}"
         conf = W / f"conf{self.port}"
@@ -90,7 +90,7 @@ class Server:
             command = ["/usr/sbin/sshd", "-D", "-e", "-f", conf]
         conf.write_text(config + "\n")
         with open(self.log, "w") as log:
-            self.process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+            self.process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=group)
         for _ in range(200):
             try:
                 socket.create_connection(("127.0.0.1", int(self.port)), 1).close()
@@ -268,6 +268,15 @@ def addresses(binary):
         yield "after the time", good(), 0
 
 
+def group(binary):
+    """What stops a service sends TERM to its process group: the listener ends, a login that is open goes on."""
+    for terminal in [], ["-tt"]:
+        with Server(binary, group=True) as server:
+            text = f"kill -TERM -- -{server.process.pid}; sleep 1; echo still here"
+            yield f"a login {terminal}", server.ssh(text, *terminal)[1].endswith("still here"), True
+            yield f"the server {terminal}", server.process.poll() is not None, True
+
+
 def agent(binary):
     """ssh -A: the keys of the client's agent, with and without a terminal, for several programs at once."""
     path = W / ("agent-new" if binary else "agent-ref")
@@ -331,7 +340,7 @@ def stopping(binary):
     yield "servers that a TERM did not end", lost, 0
 
 
-CHECKS = [stopping, security_key, accounts, nologin, environment, subsystems, host_keys, attempts, addresses, agent]
+CHECKS = [stopping, security_key, accounts, nologin, environment, subsystems, host_keys, attempts, addresses, group, agent]
 
 
 def inner(binary):
