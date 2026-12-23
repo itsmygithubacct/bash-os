@@ -57,7 +57,7 @@ static struct
 /* The repair is done by a child, whose writes stay in memory. Its parent, that
    has not looked at anything yet, has another child check what came out, and
    only when that finds nothing any more it goes to the device. */
-enum { CK_WRITE = 'w', CK_LOOK = 'l', CK_AGAIN = 99, CK_STOPPED = -2 };
+enum { CK_WRITE = 'w', CK_LOOK = 'l', CK_AGAIN = 99, CK_NO_MEMORY = 98, CK_STOPPED = -2 };
 static int ck_read_fd = -1, ck_write_fd = -1;   /* the device, from the start to the end */
 static struct xf ck_mmp_fs;
 static struct xc_mmp ck_mmp;                    /* multiple mount protection, taken by the parent */
@@ -6952,6 +6952,7 @@ ck_divide (void)
                     int null = open ("/dev/null", O_RDWR);
 
                     ck_signals (SIG_IGN);
+                    xf_no_memory = CK_NO_MEMORY;
                     dup2 (null, 1);
                     dup2 (null, 2);
                     return 1;
@@ -6962,7 +6963,8 @@ ck_divide (void)
                 while (second > 0 && waitpid (second, &status, 0) < 0 && errno == EINTR)
                     ;
                 ck_second = 0;
-                answer = second < 0 ? errno : WIFEXITED (status) && WEXITSTATUS (status) == 0 ? 0 : ck_signal ? CK_STOPPED : -1;
+                answer = second < 0 ? errno : WIFEXITED (status) && WEXITSTATUS (status) == 0 ? 0 : ck_signal ? CK_STOPPED
+                         : WIFEXITED (status) && WEXITSTATUS (status) == CK_NO_MEMORY ? ENOMEM : -1;
             }
             if (answer == 0)
             {
@@ -7574,6 +7576,7 @@ bos_e2fsck (const char *name, WORD_LIST *list)
             builtin_usage ();
         return EXECUTION_SUCCESS;
     }
+    bos_no_child = xf_no_memory = 8;    /* 1 would say that it is repaired */
     return bos_run_apart (list, ck_main);
 }
 

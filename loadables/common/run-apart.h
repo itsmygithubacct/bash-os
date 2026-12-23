@@ -23,6 +23,8 @@ bos_pipe_as_given (void)
     signal (SIGPIPE, bos_pipe_ignored ? SIG_IGN : SIG_DFL);
 }
 
+static int bos_no_child = EXECUTION_FAILURE;    /* the status when there is no process for the program */
+
 /* Run MAIN in a process of its own, which ends with the shell. When the
    builtin already has a process for itself, that one is used. */
 static int
@@ -45,7 +47,7 @@ bos_run_apart (WORD_LIST *list, void (*main_part) (int, char **))
     if (!own && bos_child_wait_begin (&guard) < 0) {
         builtin_error ("cannot guard SIGCHLD: %s", strerror (errno));
         free (argv);
-        return EXECUTION_FAILURE;
+        return bos_no_child;
     }
     pid_t shell = getpid (), pid = own ? 0 : fork ();
     if (!pid) {
@@ -64,7 +66,7 @@ bos_run_apart (WORD_LIST *list, void (*main_part) (int, char **))
         fflush (stdout);
         _exit (0);
     }
-    int status = 1 << 8;
+    int status = bos_no_child << 8;
     if (pid < 0)
         builtin_error ("fork: %s", strerror (errno));
     else

@@ -4,7 +4,7 @@
 path that leads to another image while a question waits, a signal at a question,
 another computer that uses the filesystem.
 Usage: e2fsck-faults.py BASH"""
-import ctypes, os, platform, pty, select, shutil, signal, struct, subprocess, sys, tempfile, termios, threading, time
+import ctypes, os, platform, pty, resource, select, shutil, signal, struct, subprocess, sys, tempfile, termios, threading, time
 
 BASH = os.path.abspath(sys.argv[1])
 ENV = {'PATH': '/nonexistent', 'LC_ALL': 'C', 'E2FSPROGS_FAKE_TIME': '1700000000', 'E2FSCK_TIME': '1700000000'}
@@ -258,6 +258,24 @@ def main():
         code = platform.machine() != 'x86_64'
     if code is not None:
         check('the writing ends after each of the writes', code == 1 and not lost, f'lost after {lost} writes')
+
+    # 10. too little memory: never the status that says it is repaired
+    def with_memory(kilobytes):
+        write('p', broken)
+        try:
+            p = subprocess.run(argv('e2fsck -fy', 'p'), env=ENV, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
+                               preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (kilobytes << 10,) * 2))
+        except (OSError, subprocess.SubprocessError):
+            return None, True
+        now = bytearray(read('p'))
+        now[1082] = broken[1082]                # the mark that there are errors
+        return p.returncode, now == broken
+    low, high = 1000, 1000000
+    while high - low > 50:
+        middle = (low + high) // 2
+        low, high = (low, middle) if with_memory(middle) == (1, False) else (middle, high)
+    seen = {n: with_memory(n) for n in range(max(high - 1500, 1000), high, 30)}
+    check('too little memory', with_memory(high + 1000) == (1, False) and not [n for n, (code, same) in seen.items() if code in (0, 1) or not same], str(seen))
 
     # 9. a long symbolic link whose count of blocks is too small is kept
     number = next(n for n in range(12, 20) if struct.unpack_from('<H', whole, inode(n, 0))[0] >> 12 == 10)
