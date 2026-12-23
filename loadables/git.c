@@ -13572,7 +13572,7 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
         bgit_reflog_append (&ctx->repo, "HEAD", state.have_head ? state.head : NULL,
                             commit, message);
     /* Whatever was in progress is over: the next commit is no merge. */
-    if (!status) {
+    if (!status && !git_autostash_kept) {
         static const char *const over[] = { "MERGE_HEAD", "MERGE_MODE", "MERGE_MSG",
                                             "SQUASH_MSG", "CHERRY_PICK_HEAD",
                                             "REVERT_HEAD", "AUTO_MERGE" };
