@@ -3,7 +3,7 @@
 All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
 
-## 0.1.8 — unreleased
+## 0.1.8 — 2026-12-23
 
 **Upgrade if you use `git` or `fsck` of an earlier version.** In 0.1.0 to 0.1.7:
 
