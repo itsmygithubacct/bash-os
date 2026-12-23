@@ -831,6 +831,16 @@
       "stderr": "empty"
     },
     {
+      "id": "command-from-path-and-alias",
+      "kind": "contract",
+      "purpose": "git NAME starts git-NAME from PATH, also in a filter, and follows alias.NAME",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nexport GIT_EDITOR=:\nmkdir bin; PATH=$PWD/bin:$PATH; printf '#!/bin/sh\\necho \"$# $*\"; read x && echo \"in $x\"; exit 7\\n' > bin/git-show-args; printf '#!/bin/sh\\nwhile read -r l; do echo \"<$l>\"; done\\n' > bin/git-upper; printf '#!/bin/sh\\necho no\\n' > bin/git-log; echo x > bin/git-plain; chmod 755 bin/git-show-args bin/git-upper bin/git-log\ngit init -q -b main r; cd r; mkdir d; git commit -q --allow-empty -m first\nt () { echo \"\\$ $*\"; \"$@\" 2>&1 && : || echo \"= $?\"; }\necho hello | t git show-args a 'b c' -x; (cd d; t git -c user.name=z show-args < /dev/null); git plain 2> /dev/null || echo \"plain $?\"; git log --format=%s\necho \"# a filter\"; git config filter.u.clean 'git upper clean %f'; git config filter.u.required true; echo '*.u filter=u' > .gitattributes; echo text > a.u; git add a.u; git cat-file blob :a.u\necho \"# alias\"; git config alias.last 'log -1 \"--format=%s of  it\"'; git config alias.l2 last; t git last; t git l2; t git last --format=%s; git config alias.sa 'show-args one'; t git sa two < /dev/null\ngit config alias.say '!f () { echo \"$#:$1:$GIT_PREFIX:${PWD##*/}\"; }; f'; t git say 'a b' c; (cd d; t git say); git config alias.st '!exit 3'; t git st\ngit config alias.who '!git config user.name'; t git -c user.name=\"o'k!\" who; git config alias.opt '-c user.name=q config user.name'; t git opt; git config alias.log 'status'; t git log --format=%s\ngit config alias.a b; git config alias.b a; t git a; git config alias.me me; t git me; git config alias.no 'nothing x'; t git no; git config alias.q 'log \"x'; t git q\necho \"# settings from outside\"; GIT_CONFIG_PARAMETERS=\"'x.y'='from'\\\\''it'\" git config x.y; GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=x.y GIT_CONFIG_VALUE_0=counted git config x.y; git -c x.Sub.Y=1 config x.Sub.y",
+      "expected_status": 0,
+      "stdout": "$ git show-args a b c -x\n3 a b c -x\nin hello\n= 7\n$ git -c user.name=z show-args\n0 \n= 7\nplain 1\nfirst\n# a filter\n<text>\n# alias\n$ git last\nfirst of  it\n$ git l2\nfirst of  it\n$ git last --format=%s\nfirst\n$ git sa two\n2 one two\n= 7\n$ git say a b c\n2:a b::r\n$ git say\n0::d/:r\n$ git st\n= 3\n$ git -c user.name=o'k! who\no'k!\n$ git opt\nq\n$ git log --format=%s\nfirst\n$ git a\nfatal: alias loop detected: expansion of 'a' does not terminate:\n  a <==\n  b ==>\n= 128\n$ git me\nfatal: recursive alias: me\n= 128\n$ git no\nexpansion of alias 'no' failed; 'nothing' is not a git command\n= 1\n$ git q\nfatal: bad alias.q string: unclosed quote\n= 128\n# settings from outside\nfrom'it\ncounted\n1\n",
+      "stderr": "empty"
+    },
+    {
       "id": "no-memory-left",
       "kind": "contract",
       "purpose": "Without memory git leaves no lock behind and neither records nor writes an unconverted file",

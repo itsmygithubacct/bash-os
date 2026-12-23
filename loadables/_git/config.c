@@ -418,11 +418,10 @@ bgit_config_load (bgit_config *cfg, const bgit_repo *repo,
         } else {
             snprintf (key, sizeof key, "%s", overrides[i]);
         }
-        for (char *p = key; *p; p++) {
-            /* A subsection keeps its case; the rest is folded. */
-            if (*p == '"') break;
-            *p = (char) tolower ((unsigned char) *p);
-        }
+        /* A subsection keeps its case; the rest is folded. */
+        char *first = strchr (key, '.'), *last = strrchr (key, '.');
+        for (char *p = key; *p; p++)
+            if (!first || p < first || p > last) *p = (char) tolower ((unsigned char) *p);
         if (bgit_config_add (cfg, key, eq ? eq + 1 : NULL, 3) < 0) return -1;
     }
     return 0;

@@ -31900,7 +31900,9 @@ git_cmd_config (git_context *ctx, WORD_LIST *args)
     (void) ctx;
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
-        if (!strcmp (w, "--list") || !strcmp (w, "-l")) list = 1;
+        /* Behind the key stands the value, whatever it begins with. */
+        if (n == 1) positional[n++] = w;
+        else if (!strcmp (w, "--list") || !strcmp (w, "-l")) list = 1;
         else if (!strcmp (w, "--get")) get = 1;
         else if (!strcmp (w, "--get-all")) get_all = 1;
         else if (!strcmp (w, "--unset")) unset = 1;
@@ -32491,9 +32493,14 @@ git_split_options (const char *command, WORD_LIST *args)
     return 0;
 }
 
+#include "git-command.h"
+
 static int
 git_run (WORD_LIST *list)
 {
+    struct git_alias alias = { 0 };
+    git_given_settings ();
+again:
     /* Global options come before the command, as in git. */
     while (list) {
         const char *w = list->word->word;
@@ -32593,9 +32600,16 @@ git_run (WORD_LIST *list)
         git_context_close (&ctx);
         return status;
     }
+    git_command_of_path (list);
+    int status = 0;
+    if (git_alias_expand (&alias, &list, &status)) goto again;
+    if (status) return status;
     fflush (stdout);
-    fprintf (stderr, "git: '%s' is not a git command. See 'git --help'.\n",
-             command);
+    if (alias.n)
+        fprintf (stderr, "expansion of alias '%s' failed; '%s' is not a git command\n",
+                 alias.names[0], command);
+    else
+        fprintf (stderr, "git: '%s' is not a git command. See 'git --help'.\n", command);
     return 1;
 }
 

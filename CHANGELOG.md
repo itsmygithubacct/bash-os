@@ -350,6 +350,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git diff` names the paths of a merge that is not concluded.
 - The lines `git` puts around a conflict end with CR LF in a file whose lines do; before, the file had both kinds of line ends afterwards.
 - `git` that runs out of memory leaves no lock file behind, and does not take a file for converted that is not.
+- `git NAME` starts the program `git-NAME` of `PATH`, so that filters like `git lfs clean %f` work, and follows `alias.NAME`. Programs that `git` starts
+  this way get the settings of `-c`, and `git` takes those of `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS`.
+- `git config KEY VALUE` takes a value that begins with `-`, and `git -c` keeps the case of a subsection.
 - `ip netns a NAME` and `ad` left the shell in the new network namespace, and the lines after `netns add` in a batch ran there. The namespace is now made in a process of its own. `^C` ends `ip route restore`, `route showdump` and `rule restore` while they wait for their input, input that is no dump is refused after its first four bytes, and `link add` with `link-netns` and `netns` cannot run the rest of a script twice when it lacks files or memory. A program started by `ip vrf exec` or `ip netns exec` that handles `^C` keeps its own status, `-force` lets a batch go on after a VRF that is not there, and a `SIGINT` sent only to the program of `unshare`, `setpriv`, `ip netns exec` and the like no longer ends the script.
 - `rsync` with `--delete` no longer removes a folder at the destination when two sources have a file and a folder of its name; the folder is copied.
 - `make` sees the environment: variables set for it alone (`CC=clang make`) and exported ones. With `-s` it no longer reports ignored errors.

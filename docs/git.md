@@ -456,9 +456,17 @@ Global options: `-C <path>`, `-c <key>=<value>`, `--git-dir=<path>`,
 `--version`, `--help` and `--list-cmds`, which prints the commands this
 build has.
 
+A command this build does not have is looked for as the program
+`git-<command>` in `PATH`, and then as the setting `alias.<command>`: other
+words for a git command, or behind a `!` a line for the shell, which runs at
+the top of the working tree with `GIT_PREFIX` saying where it was called. An
+alias cannot replace a command of git. Similar names are not suggested when
+nothing is found.
+
 Configuration is read in git's order — the system file unless
 `GIT_CONFIG_NOSYSTEM`, then `GIT_CONFIG_GLOBAL` or `~/.gitconfig` and
-`~/.config/git/config`, then the repository's, then `-c` — with git's
+`~/.config/git/config`, then the repository's, then `GIT_CONFIG_COUNT` and
+`GIT_CONFIG_PARAMETERS`, then `-c` — with git's
 syntax: subsections, a valueless key meaning true, comments, continued
 lines, quoted values with escapes, and `include.path`. A section and a
 variable are matched without regard to case, and the subsection between
