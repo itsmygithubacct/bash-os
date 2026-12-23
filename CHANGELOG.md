@@ -50,6 +50,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - A `ssh master` no longer makes its clients wait for each other: not for one whose command has closed its output and stays, not for one that
   does not read what it gets, and not for a server that takes long to open a channel. `ssh exec` with a command that closes its output and
   reads on, as in `exec cat > FILE 2>&1`, sends all of the input and comes to an end, also through a master.
+- `tail` reports an input that cannot be read in every form: from standard input without an operand, and for files whose size is not known. It ended with 0 and said nothing.
+- `ed` keeps the whole lines read before a read error in its buffer, as GNU `ed` does, not none of them.
 
 ## 0.1.8 — 2026-12-23
 
