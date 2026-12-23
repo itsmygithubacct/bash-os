@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""The power goes in the middle of a git command, at each change of a name: only
+what was synced is on the disk then. And the command is killed at any moment.
+Debian's git has to find the repository sound afterwards, with all that was in
+it before, and the command has to work when it is given again.
+
+usage: git-power-cut.py BASH [MODULE]     MODULE: a git.so to load first
+"""
+import os
+import random
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+SHELL = os.path.abspath(sys.argv[1])
+MODULE = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else ''
+GIT = shutil.which('git', path='/usr/bin:/bin')
+HERE = os.path.dirname(os.path.abspath(__file__))
+failed = []
+
+# what is done
+CASES = (
+    ('add', 'git add .'),
+    ('commit -a', 'git commit -qam next'),
+    ('add and commit', 'git add . && git commit -qm next'),
+    ('amend', 'git add . && git commit -q --amend -m other'),
+    ('stash', 'git stash -q'),
+    ('merge', 'git checkout -q -- . && git merge -q -m merged side'),
+    ('rebase', 'git checkout -q -- . && git rebase -q side'),
+    ('repack', 'git repack -q -a -d'),
+    ('gc', 'git gc -q --prune=now'),
+)
+
+
+def git(line, top, **more):
+    return subprocess.run([GIT] + line.split(), cwd=top, env=ENV, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True, errors='replace', **more)
+
+
+def ours(line, top, more={}, limit=60, wait=None):
+    load = f'enable -f "{MODULE}" git && ' if MODULE else ''
+    p = subprocess.Popen([SHELL, '--norc', '--noprofile', '-c', f'{load}[[ $(type -t git) == builtin ]] || exit 120; {line}'],
+                         cwd=top, env={**ENV, **more}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         start_new_session=True)
+    try:
+        said = p.communicate(timeout=limit if wait is None else wait)[0]
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        said = p.communicate()[0]
+    return p.returncode, said.decode(errors='replace')
+
+
+def prepare(top):
+    """Two branches, a stash, a second worktree with something staged, and a
+    commit that only a reflog knows; and changes that are not added yet."""
+    os.makedirs(top + '/r/a/b')
+    r = top + '/r'
+    git('init -q -b main .', r)
+    for i in range(6):
+        open(f'{r}/a/f{i}', 'w').write(f'{i}\n' * 40)
+        open(f'{r}/a/b/g{i}', 'w').write(f'{i}\n' * 40)
+    git('add .', r), git('commit -qm one', r), git('branch side', r)
+    open(r + '/a/f1', 'a').write('main\n')
+    git('commit -qam two', r), git('checkout -q side', r)
+    open(r + '/a/f2', 'a').write('side\n')
+    open(r + '/new', 'w').write('side\n')
+    git('add .', r), git('commit -qm three', r)
+    open(r + '/new', 'w').write('only in a reflog\n')
+    git('commit -qam lost', r), git('reset -q --hard HEAD~1', r), git('checkout -q main', r)
+    open(r + '/a/f3', 'a').write('stashed\n')
+    git('stash -q', r), git('worktree add -q --detach ../w', r)
+    open(top + '/w/staged', 'w').write('staged\n')
+    git('add staged', top + '/w')
+    for i in range(6):
+        open(f'{r}/a/f{i}', 'a').write('changed\n')
+        open(f'{r}/a/b/new{i}', 'w').write(f'new {i}\n')
+
+
+def held(top):
+    """Every object that has to be there still: reachable from refs, reflogs,
+    the stash and the index of each worktree."""
+    out = set(git('rev-list --objects --all --reflog --no-object-names', top + '/r').stdout.split())
+    for tree in ('/r', '/w'):
+        out |= set(re.findall(r'^\d+ ([0-9a-f]{40})', git('ls-files -s', top + tree).stdout, re.M))
+    return out
+
+
+def sound(name, top, before, line):
+    said = git('fsck --full --strict', top + '/r')
+    wrong = [x for x in said.stdout.split('\n') if x and not re.match(r'dangling |notice:|Checking', x)]
+    if said.returncode or wrong:
+        return f'fsck {said.returncode}: {wrong[:4]}'
+    there = subprocess.run([GIT, 'cat-file', '--batch-check'], cwd=top + '/r', env=ENV, input='\n'.join(before) + '\n',
+                           stdout=subprocess.PIPE, text=True).stdout
+    if ' missing' in there:
+        return 'lost: ' + [x for x in there.split('\n') if 'missing' in x][0]
+    for pack in os.listdir(top + '/r/.git/objects/pack'):
+        if pack.endswith('.idx') and git(f'verify-pack .git/objects/pack/{pack}', top + '/r').returncode:
+            return 'a damaged pack ' + pack
+    for x in ('/r', '/w'):
+        s = git('status --porcelain', top + x)
+        if s.returncode:
+            return 'status: ' + s.stdout[:200]
+    for root, _, files in os.walk(top + '/r/.git'):         # as git says it: nobody uses it any more
+        for f in files:
+            if f.endswith('.lock'):
+                os.unlink(os.path.join(root, f))
+    for state in ('rebase --abort', 'merge --abort'):
+        git(state, top + '/r')
+    if name in ('merge', 'rebase'):         # files may be written already, and are in the way then, as with git
+        shutil.rmtree(top + '/r/.git/rebase-merge', ignore_errors=True)
+        git('reset -q --hard', top + '/r'), git('clean -fdq', top + '/r')
+    code, said = ours(line, top + '/r')
+    if code and not re.search('nothing (added )?to commit|No local changes|working tree clean', said):
+        return f'again: {code} {said[:300]}'
+    return git('fsck --full --strict', top + '/r').returncode and 'fsck after the second try'
+
+
+def main():
+    global ENV
+    top = tempfile.mkdtemp(prefix='git-power-cut.')
+    try:
+        ENV = {'PATH': '/usr/bin:/bin', 'HOME': top + '/home', 'LC_ALL': 'C', 'TZ': 'UTC', 'GIT_CONFIG_NOSYSTEM': '1',
+               'GIT_AUTHOR_NAME': 'T', 'GIT_AUTHOR_EMAIL': 't@example.com', 'GIT_COMMITTER_NAME': 'T',
+               'GIT_COMMITTER_EMAIL': 't@example.com'}
+        os.mkdir(top + '/home')
+        shim = top + '/cut.so'
+        if subprocess.run(['cc', '-O1', '-shared', '-fPIC', '-o', shim, HERE + '/git-power-cut.c', '-ldl']).returncode:
+            sys.exit('git-power-cut: the shim cannot be built')
+        prepare(top + '/base')
+        dice = random.Random(7)
+        only = os.environ.get('GIT_POWER_CUT', '').split(',')
+
+        def once(name, line, at, more=None, wait=None):
+            """0 done, 1 cut or killed; and what is wrong afterwards."""
+            work = tempfile.mkdtemp(dir=top) + '/t'
+            shutil.copytree(top + '/base', work, symlinks=True)
+            for w in (work + '/w/.git', work + '/r/.git/worktrees/w/gitdir'):
+                text = open(w).read().replace(top + '/base', work)
+                open(w, 'w').write(text)
+            before = held(work)
+            if wait is None:
+                with open(work + '/state', 'wb') as f:
+                    f.truncate(8 << 20)
+                more = {'LD_PRELOAD': shim, 'CUT_AT': str(at), 'CUT_STATE': work + '/state', **(more or {})}
+            code, said = ours(line, work + '/r', more or {}, wait=wait)
+            wrong = f'status {code}: {said[:300]}' if code not in (0, -signal.SIGKILL) else sound(name, work, before, line)
+            shutil.rmtree(os.path.dirname(work))
+            return code != 0, wrong
+
+        # As if nothing were ever synced: this has to be seen.
+        if not any(once('control', 'git add . && git commit -qm next', at, {'CUT_DEAF': '1'})[1] for at in range(10, 24, 2)):
+            failed.append('control')
+            print('git-power-cut: FAIL the damage without a sync is not seen')
+        for name, line in CASES:
+            if only != [''] and name not in only:
+                continue
+            cuts, kills, whole = 0, 15, 0
+            for at in range(1, 400):
+                begin = time.time()
+                cut, wrong = once(name, line, at)
+                if wrong:
+                    failed.append(name)
+                    print(f'git-power-cut: FAIL {name}, change {at}: {wrong}')
+                if not cut:
+                    break
+                cuts += 1
+            begin = time.time()
+            ours(line.replace('git ', 'git --version; : ', 1), top)
+            start = time.time() - begin
+            shutil.copytree(top + '/base', top + '/time', symlinks=True)
+            begin = time.time()
+            ours(line, top + '/time/r')
+            whole = max(time.time() - begin, .02)
+            shutil.rmtree(top + '/time')
+            for i in range(kills):
+                cut, wrong = once(name, line, 0, wait=start * .5 + dice.random() * (whole - start * .5))
+                if wrong:
+                    failed.append(name)
+                    print(f'git-power-cut: FAIL {name}, killed: {wrong}')
+            if not cuts:
+                failed.append(name)
+            print(f'git-power-cut: {name}: {cuts} cuts, {kills} kills', flush=True)
+    finally:
+        shutil.rmtree(top, ignore_errors=True)
+    print('git-power-cut:', f'{len(failed)} FAILED' if failed else 'PASS')
+    return bool(failed)
+
+
+sys.exit(main())
