@@ -829,6 +829,16 @@
       "expected_status": 0,
       "stdout": "# merge \\r\\n\nstopped\n1 one CRLF\n2 <<<<<<< HEAD CRLF\n3 ours CRLF\n4 ======= CRLF\n5 theirs CRLF\n6 >>>>>>> side CRLF\n7 three LF\n# cherry-pick \\r\\n\nstopped\n1 one CRLF\n2 <<<<<<< HEAD CRLF\n3 ours CRLF\n4 ======= CRLF\n5 theirs CRLF\n6 >>>>>>> 6ed2301 (side) CRLF\n7 three LF\n# rebase \\r\\n\nstopped\n1 one CRLF\n2 <<<<<<< HEAD CRLF\n3 theirs CRLF\n4 ======= CRLF\n5 ours CRLF\n6 >>>>>>> affb005 (ours) CRLF\n7 three LF\n# lf \\n\n1 one LF\n2 <<<<<<< HEAD LF\n3 ours LF\n4 ======= LF\n5 theirs LF\n6 >>>>>>> side LF\n7 three LF\n# auto \\n true\n1 one CRLF\n2 <<<<<<< HEAD CRLF\n3 ours CRLF\n4 ======= CRLF\n5 theirs CRLF\n6 >>>>>>> side CRLF\n7 three CRLF\n# input \\r\\n input\n1 one LF\n2 <<<<<<< HEAD LF\n3 ours LF\n4 ======= LF\n5 theirs LF\n6 >>>>>>> side LF\n7 three LF\n# without an end\n1 one CRLF\n2 <<<<<<< o CRLF\n3 ours CRLF\n4 ======= CRLF\n5 theirs CRLF\n6 >>>>>>> t CRLF\n# only one side\n1 <<<<<<< o LF\n2 one CRLF\n3 ours CRLF\n4 ======= LF\n5 one LF\n6 theirs LF\n7 >>>>>>> t LF\n",
       "stderr": "empty"
+    },
+    {
+      "id": "no-memory-left",
+      "kind": "contract",
+      "purpose": "Without memory git leaves no lock behind and neither records nor writes an unconverted file",
+      "requires": [],
+      "script": "export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE=\"1700000000 +0000\" GIT_COMMITTER_DATE=\"1700000000 +0000\"\nexport GIT_EDITOR=:\ngit init -q -b main r; cd r; line='one two three $Id$ four five'; printf \"$line\\n%.0s\" 1 2 3 4 5 6 7 8 > ../f; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13; do cat ../f ../f > f; mv f ../f; done\nprintf 'f ident\\ng text eol=crlf\\n' > .gitattributes; cp ../f f; cp ../f g; git add . 2> /dev/null; git commit -qm 1 2> /dev/null; right=$(git rev-parse :f); rm f g; git checkout -q -- f g; f=$(cksum < f); g=$(cksum < g)\nfor k in 46000 48000 50000 52000 54000 57000; do\ncp ../f f; git rm -q --cached f; (ulimit -v $k; git add f) > /dev/null 2>&1 || :\n[ ! -e .git/index.lock ] || { echo \"add: the lock stays\"; rm .git/index.lock; }\nnow=$(git rev-parse -q --verify :f || echo $right); [ $now = $right ] || echo \"add: something else\"\ngit reset -q --hard; rm f g; (ulimit -v $k; git checkout f; git checkout g) > /dev/null 2>&1 || :\n[ ! -e .git/index.lock ] || { echo \"checkout: the lock stays\"; rm .git/index.lock; }\n[ ! -e f ] || [ \"$(cksum < f)\" = \"$f\" ] || echo \"checkout: f is wrong\"\n[ ! -e g ] || [ \"$(cksum < g)\" = \"$g\" ] || echo \"checkout: g is wrong\"\ndone; git reset -q --hard; git status -s; echo done",
+      "expected_status": 0,
+      "stdout": "done\n",
+      "stderr": "empty"
     }
   ]
 }

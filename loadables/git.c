@@ -13998,8 +13998,8 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
                 } else {
                     unsigned char *shown = NULL;
                     size_t shown_len = result_lens[i];
-                    if (bgit_convert_out && file->new_mode != 0120000 &&
-                        (shown = malloc (shown_len + 1))) {
+                    if (bgit_convert_out && file->new_mode != 0120000) {
+                        shown = xmalloc (shown_len + 1);
                         memcpy (shown, results[i], shown_len);
                         bgit_convert_out (full, NULL, 0, &shown, &shown_len);
                     }
@@ -32599,6 +32599,16 @@ git_run (WORD_LIST *list)
     return 1;
 }
 
+/* Where memory runs out the shell's own functions call exit: the locks have
+   to go then too. A child that was started later holds none of them. */
+static pid_t git_exit_owner;
+
+static void
+git_exit_locks (void)
+{
+    if (getpid () == git_exit_owner) bgit_lock_release_all ();
+}
+
 int
 git_builtin (WORD_LIST *list)
 {
@@ -32622,6 +32632,8 @@ git_builtin (WORD_LIST *list)
         bos_prepare_child ();
         bos_stdout_block (NULL);
         bgit_lock_guard ();
+        git_exit_owner = getpid ();
+        atexit (git_exit_locks);
         int status = git_run (list);
         bgit_lock_release_all ();
         git_convert_finish ();

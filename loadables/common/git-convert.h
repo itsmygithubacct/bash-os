@@ -82,6 +82,24 @@ git_convert_die (void)
     _exit (git_convert_status);
 }
 
+/* Content that was not converted must not be taken for the result. */
+static void
+git_convert_short (void)
+{
+    fflush (stdout);
+    fprintf (stderr, "fatal: Out of memory, malloc failed\n");
+    git_convert_die ();
+}
+
+/* Memory for a conversion: OLD grown to SIZE, or all ends here. */
+static void *
+git_convert_memory (void *old, size_t size)
+{
+    void *made = realloc (old, size ? size : 1);
+    if (!made) git_convert_short ();
+    return made;
+}
+
 static void
 git_convert_sources_free (struct git_convert_sources *sources)
 {
@@ -392,15 +410,14 @@ git_convert_strip_cr (const char *path, const struct git_convert_how *how, int f
     *len = to;
 }
 
-static int
+static void
 git_convert_add_cr (const struct git_convert_how *how, unsigned char **data, size_t *len)
 {
-    if (how->text < 0 || !how->crlf || !*len) return 0;
+    if (how->text < 0 || !how->crlf || !*len) return;
     struct git_eol_count count;
     git_eol_count (*data, *len, &count);
-    if (!count.lf || (!how->text && (count.crlf || count.binary))) return 0;
-    unsigned char *out = malloc (*len + count.lf);
-    if (!out) return -1;
+    if (!count.lf || (!how->text && (count.crlf || count.binary))) return;
+    unsigned char *out = git_convert_memory (NULL, *len + count.lf);
     size_t to = 0;
     for (size_t i = 0; i < *len; i++) {
         if ((*data)[i] == '\n' && (!i || (*data)[i - 1] != '\r')) out[to++] = '\r';
@@ -409,7 +426,6 @@ git_convert_add_cr (const struct git_convert_how *how, unsigned char **data, siz
     free (*data);
     *data = out;
     *len = to;
-    return 0;
 }
 
 /* ---- $Id$ --------------------------------------------------------------- */
@@ -556,9 +572,8 @@ git_reencode (const char *encoding, int to_utf8, const unsigned char *data, size
     int order, mark, width = git_utf_name (encoding, &order, &mark);
     if (len > SIZE_MAX / 8 - 16) return -1;
     if (width > 1) {
-        unsigned char *made = malloc (len * 4 + 8);
+        unsigned char *made = git_convert_memory (NULL, len * 4 + 8);
         size_t n = 0, i = 0;
-        if (!made) return -1;
         if (to_utf8) {
             int found = mark ? git_utf_mark (data, len, width) : 0;
             if (found) { i = (size_t) width; if (!order) order = found; }
@@ -601,10 +616,10 @@ git_reencode (const char *encoding, int to_utf8, const unsigned char *data, size
     iconv_t handle = iconv_open (to_utf8 ? "UTF-8" : encoding, to_utf8 ? encoding : "UTF-8");
     if (handle == (iconv_t) -1) return -1;
     size_t cap = len * 2 + 32, n = 0;
-    unsigned char *made = malloc (cap);
+    unsigned char *made = git_convert_memory (NULL, cap);
     char *in = (char *) data;
     size_t left = len;
-    int flush = 0, rc = made ? 0 : -1;
+    int flush = 0, rc = 0;
     while (!rc) {
         char *to = (char *) made + n;
         size_t room = cap - n;
@@ -612,9 +627,7 @@ git_reencode (const char *encoding, int to_utf8, const unsigned char *data, size
         n = cap - room;
         if (got == (size_t) -1) {
             if (errno != E2BIG) { rc = -1; break; }
-            unsigned char *grown = realloc (made, cap * 2);
-            if (!grown) { rc = -1; break; }
-            made = grown;
+            made = git_convert_memory (made, cap * 2);
             cap *= 2;
         } else if (got) rc = -1;            /* a character it only came near to */
         else if (flush) break;
@@ -820,8 +833,8 @@ git_filter_command (const char *command, const char *path, unsigned char **data,
     sigaction (SIGPIPE, &ignore, &before);
     fcntl (in, F_SETFL, fcntl (in, F_GETFL) | O_NONBLOCK);
     size_t sent = 0, got = 0, cap = *len + 4096;
-    unsigned char *made = malloc (cap);
-    int failed = !made;
+    unsigned char *made = git_convert_memory (NULL, cap);
+    int failed = 0;
     if (!*len) { close (in); in = -1; }
     while (!failed) {
         struct pollfd wait[2] = { { out, POLLIN, 0 }, { in, POLLOUT, 0 } };
@@ -841,9 +854,7 @@ git_filter_command (const char *command, const char *path, unsigned char **data,
         }
         if (wait[0].revents) {
             if (got == cap) {
-                unsigned char *grown = realloc (made, cap * 2);
-                if (!grown) { failed = 1; break; }
-                made = grown;
+                made = git_convert_memory (made, cap * 2);
                 cap *= 2;
             }
             ssize_t n = read (out, made + got, cap - got);
@@ -899,7 +910,8 @@ git_packet_line (int fd, const char *name, const char *value)
 {
     char *line = NULL;
     int n = asprintf (&line, "%s%s\n", name, value);
-    int rc = n < 0 ? -1 : git_packet_write (fd, line, (size_t) n);
+    if (n < 0) git_convert_short ();
+    int rc = git_packet_write (fd, line, (size_t) n);
     free (line);
     return rc;
 }
@@ -1085,7 +1097,7 @@ out:
     sigaction (SIGPIPE, &before, NULL);
     if (rc) { free (made.s); return -1; }
     free (*data);
-    *data = made.s ? (unsigned char *) made.s : malloc (1);
+    *data = made.s ? (unsigned char *) made.s : git_convert_memory (NULL, 1);
     *len = made.n;
     return 0;
 }
