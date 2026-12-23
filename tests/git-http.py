@@ -559,6 +559,11 @@ case $1 in Username*) echo someone;; *) printf 'a-secret\\nmore\\n';; esac
                   'a part of a folder name is another folder')
             check(headers_of('[http]\n\textraHeader = X-Bash-Os: all\n\textraHeader =\n') ==
                   ({None}, set()), 'an empty header takes back those before it')
+            # An address with a bare % has no settings of its own, but the others.
+            (scoped/'.gitconfig').write_text('[http]\n\textraHeader = X-Bash-Os: all\n')
+            server.seen.clear()
+            bgit('ls-remote', f'{here}/a%b.git', cwd=scoped, status=128)
+            check([h.get('X-Bash-Os') for h in server.seen] == ['all'], 'a bare % in an address')
             # A proxy for one address: the other server takes the part of it.
             server.seen.clear()
             other.seen.clear()

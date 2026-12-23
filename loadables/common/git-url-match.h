@@ -148,6 +148,8 @@ static int
 git_url_fits (const struct git_url_form *want, const struct git_url_form *url,
               struct git_url_fit *fit)
 {
+    /* An address that is none has no settings of its own. */
+    if (!url->scheme) return 0;
     if (strcmp (want->scheme, url->scheme) || strcmp (want->port, url->port) ||
         (want->user && (!url->user || strcmp (want->user, url->user)))) return 0;
     const char *w = want->host, *h = url->host;

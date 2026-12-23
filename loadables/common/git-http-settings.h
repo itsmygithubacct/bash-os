@@ -44,6 +44,25 @@ git_url_same_server (const struct git_url_form *a, const struct git_url_form *b)
            !strcmp (a->port, b->port);
 }
 
+static int
+git_http_same_server (const char *one, const char *two)
+{
+    /* What is wrong behind the host does not matter here. */
+    struct git_url_form a, b;
+    const char *behind = strstr (one, "://");
+    char *start = substring (one, 0, behind ? (int) (behind + 3 + strcspn (behind + 3, "/?#") - one) : 0);
+    int same = git_url_form_make (&a, start, 0) == 0;
+    free (start);
+    behind = strstr (two, "://");
+    start = substring (two, 0, behind ? (int) (behind + 3 + strcspn (behind + 3, "/?#") - two) : 0);
+    if (git_url_form_make (&b, start, 0) < 0) same = 0;
+    free (start);
+    same = same && git_url_same_server (&a, &b);
+    git_url_form_clear (&a);
+    git_url_form_clear (&b);
+    return same;
+}
+
 /* What the environment says in NAME, else http.KEY for FORM. A copy, or NULL. */
 static char *
 git_http_value (git_context *ctx, const struct git_url_form *form, const char *key,
@@ -197,19 +216,13 @@ static int
 git_http_settings (git_context *ctx, const char *address, const char *named,
                    struct git_credential *proxy, struct git_http_words *words)
 {
-    struct git_url_form form, first;
-    int rc = -1, elsewhere = 1;
+    struct git_url_form form;
+    int rc = -1, elsewhere = !git_http_same_server (address, named);
     char *value = NULL;
     git_http_words_clear (words);
-    if (git_url_form_make (&form, address, 0) < 0) {
-        git_fatal ("the address '%s' has a part that is none", git_url_shown (address));
-        return -1;
-    }
-    if (git_url_form_make (&first, named, 0) == 0) {
-        elsewhere = !git_url_same_server (&form, &first);
-        git_url_form_clear (&first);
-    }
-    int https = !strcmp (form.scheme, "https");
+    /* One that cannot be compared has the settings for all addresses. */
+    git_url_form_make (&form, address, 0);
+    int https = !strncasecmp (address, "https:", 6);
     int check = git_http_truth (ctx, &form, "sslverify", 1);
     if (check < 0 || (https && git_http_cannot (ctx, &form))) goto done;
     if (!check || getenv ("GIT_SSL_NO_VERIFY")) git_http_word (words, "--insecure", NULL);

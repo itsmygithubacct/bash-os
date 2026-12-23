@@ -23826,18 +23826,6 @@ static int git_config_shown (git_context *ctx, const char *type, const char *key
                              const char *value, char *out, size_t outsz);
 #include "git-http-settings.h"
 
-static int
-git_http_same_server (const char *one, const char *two)
-{
-    struct git_url_form a, b;
-    int same = git_url_form_make (&a, one, 0) == 0;
-    if (git_url_form_make (&b, two, 0) < 0) same = 0;
-    same = same && git_url_same_server (&a, &b);
-    git_url_form_clear (&a);
-    git_url_form_clear (&b);
-    return same;
-}
-
 /* What http.ADDRESS.* is compared with for a request to URL: without what the
    request adds to the address, and with the name in it as long as it is the
    server that one was for. */
@@ -24486,14 +24474,19 @@ git_conn_open (git_conn *conn, git_context *ctx, const char *url,
         snprintf (ask, sizeof ask, "%s/info/refs?service=%s", conn->url, service);
         struct git_url_form form;
         char *follow = NULL;
-        if (git_url_form_make (&form, url, 0) == 0)
-            follow = git_http_value (ctx, &form, "followredirects", NULL);
+        git_url_form_make (&form, url, 0);
+        follow = git_http_value (ctx, &form, "followredirects", NULL);
         git_url_form_clear (&form);
-        int always = !follow || !strcasecmp (follow, "initial") ? -1 : git_credential_truth (follow);
+        int always = !follow || !strcmp (follow, "initial") ? 2 : git_credential_truth (follow);
+        if (always < 0) {
+            git_fatal ("bad boolean config value '%s' for 'http.followredirects'", follow);
+            free (follow);
+            return -1;
+        }
         free (follow);
         conn->follow = always != 0;
         int rc = git_http_request (conn, "GET", ask, NULL, NULL, 0);
-        conn->follow = always > 0;
+        conn->follow = always == 1;
         return rc < 0 ? -1 : 0;
     }
 
