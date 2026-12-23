@@ -91,8 +91,8 @@ static int ck_kept_block (uint64_t block);
 static int ck_resize_anew;
 
 /* When a piece of 1024 bytes is written. First the places that nobody had: the copies are there
-   before anything points to them, and before what they were made of is changed. Last what a new
-   inode 7 takes from a file, which has to point to its copy by then. */
+   before anything points to them, and before what they were made of is changed. Last what several
+   had, or what a new inode 7 takes from a file: the others have to point to their copies by then. */
 static uint64_t
 ck_when (uint64_t piece)
 {
@@ -106,7 +106,7 @@ ck_when (uint64_t piece)
     c = (block - ck_fs.first) / ck_fs.ratio;
     if (!(ck_claimed[c >> 3] >> (c & 7) & 1))
         return CK_FIRST;
-    return ck_resize_anew && ck_kept_block (block) ? CK_LAST : 0;
+    return ck_twice[c >> 3] >> (c & 7) & 1 || (ck_resize_anew && ck_kept_block (block)) ? CK_LAST : 0;
 }
 
 static int
