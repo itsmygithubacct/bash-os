@@ -65,14 +65,21 @@ struct gzip_list_state {
     char last_name[4096];
 };
 
-/* The gzip member header at the start of FD (pread, offset 0): its length,
+/* Where reading of FD begins: standard input may have been read already. */
+static long long gzip_start(int fd)
+{
+    off_t at = lseek(fd, 0, SEEK_CUR);
+    return at < 0 ? 0 : (long long)at;
+}
+
+/* The gzip member header where reading of FD begins (pread): its length,
    stored modification time and stored file name. -2 without the gzip magic
    number, -3 when the file ends inside the header, -1 for a header this
    reader cannot follow. */
 static int gzip_header(int fd, long long *len, unsigned long *mtime, char *name, size_t namesz)
 {
     unsigned char b[8192];
-    ssize_t n = pread(fd, b, sizeof b, 0);
+    ssize_t n = pread(fd, b, sizeof b, (off_t)gzip_start(fd));
     if (n < 2) return -3;
     if (n >= 4 && !memcmp(b, "PK\003\004", 4)) return -4;
     if (n >= 3 && b[0] == 0x1f && b[1] == 0x9d) return -5;   /* compress(1) data */
@@ -522,6 +529,10 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
     /* -v needs both byte counts: spool a stream input or output. */
     int src = in, dst = out;
     long long bytes_in = gzip_fd_size(in), bytes_out = -1;
+    if (bytes_in > 0 && from_stdin) {
+        bytes_in -= gzip_start(in);
+        if (bytes_in < 0) bytes_in = 0;
+    }
     if (o->verbose && !o->test && bytes_in < 0) {
         if (!(spool_in = gzip_spool(in))) { rc = 1; goto done; }
         src = fileno(spool_in);
@@ -629,7 +640,7 @@ static int gzip_tree(const char *dir, const struct gzip_options *o, struct gzip_
 /* 1 when a second gzip member follows the first. Inflate stops at the
    member boundary, so a 1f 8b inside compressed bytes is not a member.
    On any decode failure, report a single member and keep that ratio. */
-static int gzip_second_member(int fd, long long size)
+static int gzip_second_member(int fd, long long start, long long size)
 {
     z_stream z;
     unsigned char in[8192], out[8192];
@@ -644,7 +655,7 @@ static int gzip_second_member(int fd, long long size)
             if (pos >= size) break;
             want = sizeof in;
             if ((long long)want > size - pos) want = (size_t)(size - pos);
-            n = pread(fd, in, want, pos);
+            n = pread(fd, in, want, start + pos);
             if (n <= 0) break;
             z.next_in = in;
             z.avail_in = (uInt)n;
@@ -665,7 +676,7 @@ static int gzip_second_member(int fd, long long size)
         unsigned char mag[2];
         if (z.avail_in >= 2)
             second = z.next_in[0] == 0x1f && z.next_in[1] == 0x8b;
-        else if (at + 2 <= size && pread(fd, mag, 2, at) == 2)
+        else if (at + 2 <= size && pread(fd, mag, 2, start + at) == 2)
             second = mag[0] == 0x1f && mag[1] == 0x8b;
     }
     inflateEnd(&z);
@@ -698,13 +709,13 @@ static int gzip_list_one(const char *file, const struct gzip_options *o, struct 
         if (!spool) { if (!from_stdin) close(fd); free(opened); return 1; }
     }
     int src = spool ? fileno(spool) : fd;
-    long long header_len, size = gzip_fd_size(src);
+    long long header_len, start = gzip_start(src), size = gzip_fd_size(src) - start;
     unsigned long stamp;
     char stored[1024];
     unsigned char trailer[8];
     int rc = 0;
     int bad = gzip_header(src, &header_len, &stamp, stored, sizeof stored);
-    if (bad < 0 || size < 18 || pread(src, trailer, 8, size - 8) != 8) {
+    if (bad < 0 || size < 18 || pread(src, trailer, 8, start + size - 8) != 8) {
         fputc('\n', stderr);
         builtin_error("%s: %s", shown, bad == -3 || (bad == 0 && size < 18) ? "unexpected end of file" : "not in gzip format");
         ls->header_bytes = 0;   /* as GNU gzip's totals then count */
@@ -714,7 +725,7 @@ static int gzip_list_one(const char *file, const struct gzip_options *o, struct 
     /* The last 8 bytes are a trailer only in an intact file: decode it all,
        discarding the data. As GNU gzip, a damaged file (status 1) or one
        with trailing data (2 after the warning) is not listed. */
-    if (lseek(src, 0, SEEK_SET) < 0) { builtin_error("%s: %s", shown, strerror(errno)); rc = 1; goto out; }
+    if (lseek(src, (off_t)start, SEEK_SET) < 0) { builtin_error("%s: %s", shown, strerror(errno)); rc = 1; goto out; }
     int decoded = bgz_decode_named(src, -1, NULL, shown, NULL, 0);
     if (decoded) {
         if (decoded == BGZ_TRAILING_GARBAGE || decoded == BGZ_TRAILING_ZEROS)
@@ -760,7 +771,7 @@ static int gzip_list_one(const char *file, const struct gzip_options *o, struct 
     /* A later member drops the header allowance: the ratio is
        100 * (last length - whole file) / last length. One member keeps
        the header and the 8-byte trailer in the allowance. */
-    ls->header_bytes = gzip_second_member(src, size) ? 0 : header_len + 8;
+    ls->header_bytes = gzip_second_member(src, start, size) ? 0 : header_len + 8;
     gzip_ratio(stdout, out_size - (size - ls->header_bytes), out_size);
     printf(" %s\n", name);
     strcpy(ls->last_name, name);
