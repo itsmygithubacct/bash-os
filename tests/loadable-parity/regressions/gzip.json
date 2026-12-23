@@ -452,7 +452,7 @@
         "od",
         "cat"
       ],
-      "script": "echo hi > f; touch -d @1000000000 f\ngzip < f | od -An -tx1 -N10; gzip -n < f | od -An -tx1 -N10; cat f | gzip | od -An -tx1 -N10; gzip - < f | gzip -lvN\n",
+      "script": "echo hi > f; touch -d @1000000000 f\ngzip < f > a; gzip -n < f > b; cat f | gzip > c; for i in a b c; do od -An -tx1 -N10 $i; done; gzip - < f | gzip -lvN\n",
       "expected_status": 0,
       "stderr": "exact"
     },
