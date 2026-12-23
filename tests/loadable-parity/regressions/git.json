@@ -2362,6 +2362,19 @@
       "stderr": "empty",
       "compare_tree": false,
       "timeout": 15
+    },
+    {
+      "id": "git-restore-a-folder-that-was-a-submodule",
+      "kind": "parity",
+      "purpose": "git restore from a commit where the folder is a submodule leaves the files in it.",
+      "requires": [
+        "git"
+      ],
+      "script": "set +e; export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main r; cd r; mkdir -p s/d; echo 2 > s/in; echo 3 > s/d/x; echo f > f; git add .; git commit -qm folder; one=$(git rev-parse HEAD)\ngit rm -rq --cached s; git update-index --add --cacheinfo 160000,$one,s; git commit -qm module; git branch other; git reset -q --hard HEAD~1 2> /dev/null; cd ..\nfor command in 'restore -s other -SW s' 'restore -s other s' 'restore -s other -S s' 'restore -s other -SW .' 'restore -s other s/in' 'restore -s other -SW s/in' 'checkout other -- s'; do\n  for what in clean edited extra; do\n    rm -rf x; cp -R r x; cd x; git update-index -q --refresh\n    [[ $what != edited ]] || echo mine > s/in; [[ $what != extra ]] || echo mine > s/own\n    git $command 2>&1; echo \"== $command, $what: $?\"; for file in s/in s/d/x s/own; do [[ ! -e $file ]] || echo \"$file $(cat $file)\"; done\n    git status --short; git ls-files -s; cd ..\n  done\ndone\ntrue\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "compare_tree": false,
+      "timeout": 15
     }
   ]
 }

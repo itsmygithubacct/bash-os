@@ -1266,6 +1266,25 @@ bgit_checkout_passed (const bgit_index_entry *index, size_t n, const bgit_index_
            bgit_same_content (entry, wanted);
 }
 
+/* Is PATH below what is a submodule in SOURCE, and named as well? Then the folder
+   stays, and what is in it is for the other repository. */
+static int
+bgit_checkout_in_module (const bgit_index_entry *source, size_t n, const char *path,
+                         const char *const *paths, size_t n_paths)
+{
+    char part[4096];
+    if (strlen (path) >= sizeof part) return 0;
+    strcpy (part, path);
+    for (char *slash = strchr (part, '/'); slash; slash = strchr (slash + 1, '/')) {
+        *slash = '\0';
+        const bgit_index_entry *above = bgit_entry_for (source, n, part);
+        for (size_t p = 0; above && above->mode == 0160000 && p < n_paths; p++)
+            if (bgit_specs_name (part, paths, n_paths, p)) return 1;
+        *slash = '/';
+    }
+    return 0;
+}
+
 /* Set while entries are staged back by git reset, where the files stay as they
    are: a path outside of a sparse checkout stays without its file. */
 static int bgit_checkout_staging;
@@ -1354,7 +1373,8 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
         const char *path = (*index)[j].path;
         if ((j && !strcmp ((*index)[j - 1].path, path)) ||
             bgit_entry_for (source, n_source, path) ||
-            (pass && ((*index)[j].flags2 & 0x4000)))
+            (pass && ((*index)[j].flags2 & 0x4000)) ||
+            bgit_checkout_in_module (source, n_source, path, paths, n_paths))
             continue;
         for (size_t p = 0; p < n_paths; p++)
             if (bgit_specs_name (path, paths, n_paths, p)) {
@@ -1540,7 +1560,9 @@ bgit_reset_paths (const bgit_repo *repo, bgit_odb *odb, const char *tree,
             matched[p] = 1;
             char *gone = strdup (path);
             if (!gone) { rc = -1; break; }
-            if (to_worktree) bgit_checkout_remove_entry (repo, gone, (*index)[j].mode);
+            if (to_worktree &&
+                !bgit_checkout_in_module (source, n_source, gone, paths, n_paths))
+                bgit_checkout_remove_entry (repo, gone, (*index)[j].mode);
             bgit_index_remove_path (index, n, gone);
             free (gone);
         }
