@@ -3852,6 +3852,16 @@
         "apt"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "mailx"
+      ],
+      "kind": "cli",
+      "packages": [
+        "bsd-mailx"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

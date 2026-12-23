@@ -1,0 +1,33 @@
+{
+ "version": 1,
+ "loadable": "mailx",
+ "reference": "Text recorded from Debian's bsd-mailx.",
+ "coverage": [
+  "The name in messages, addresses that are subcommands of mail, sending with a sendmail stand-in and reading a file."
+ ],
+ "exclusions": [
+  "No letter is sent and no mailbox of the system is used."
+ ],
+ "cases": [
+  {
+   "id": "builtin_identity",
+   "kind": "contract",
+   "purpose": "mailx is a builtin.",
+   "script": "type -t mailx\n",
+   "expected_status": 0,
+   "stdout": "builtin\n",
+   "stderr": "empty",
+   "timeout": 10
+  },
+  {
+   "id": "debian-mailx",
+   "kind": "contract",
+   "purpose": "mailx sends and reads as mail does, under its own name in messages; the subcommands of mail are addresses. The expected text was recorded from bsd-mailx 8.1.2 of Debian 13.",
+   "script": "export LC_ALL=C HOME=. MAILRC=./rc USER=root\nprintf '#!%s\\necho \"sendmail $*\"\\nwhile IFS= read -r l || [ -n \"$l\" ]; do echo \"> $l\"; done\\n' \"$BASH\" > sm\nchmod 755 sm\necho \"set sendmail=./sm\" > rc\nt() { echo \"## $*\"; if \"$@\" 2>&1; then echo \"rc=0\"; else echo \"rc=$?\"; fi; }\necho text | t mailx -n -s hello submit serve\nt mailx -Z\nt mailx -s\nt mailx -n -f none\nprintf '%s\\n' 'From a@b.example Mon Dec 21 10:00:00 2026' 'Subject: one' '' text '' > f\nprintf '%s\\n' p 'd' q | t mailx -n -f f\n",
+   "expected_status": 0,
+   "stdout": "## mailx -n -s hello submit serve\nsendmail -i -t\n> To: serve, submit\n> Subject: hello\n> MIME-Version: 1.0\n> Content-Type: text/plain; charset=\"ANSI_X3.4-1968\"\n> Content-Transfer-Encoding: 8bit\n> \n> text\nrc=0\n## mailx -Z\nmailx: invalid option -- 'Z'\nusage: mailx [-dEIinv] [-a header] [-b bcc-addr] [-c cc-addr] [-r from-addr] [-s subject] [--] to-addr ...\n       mailx [-dEIiNnv] -f [name]\n       mailx [-dEIiNnv] [-u user]\nrc=1\n## mailx -s\nmailx: option requires an argument -- 's'\nusage: mailx [-dEIinv] [-a header] [-b bcc-addr] [-c cc-addr] [-r from-addr] [-s subject] [--] to-addr ...\n       mailx [-dEIiNnv] -f [name]\n       mailx [-dEIiNnv] [-u user]\nrc=1\n## mailx -n -f none\nmailx: none: No such file or directory\nrc=1\n## mailx -n -f f\nMail version 8.1.2 01/15/2001.  Type ? for help.\n\"f\": 1 message 1 new\n>N  1 a@b.example        Mon Dec 21 10:00    5/62    one\nMessage 1:\nFrom a@b.example Mon Dec 21 10:00:00 2026\nSubject: one\nStatus: R\n\ntext\n\n\"f\" truncated\nrc=0\n",
+   "stderr": "empty",
+   "timeout": 15
+  }
+ ]
+}

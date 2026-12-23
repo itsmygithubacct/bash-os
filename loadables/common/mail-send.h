@@ -16,6 +16,7 @@
 #include <glob.h>
 #include <langinfo.h>
 #include <locale.h>
+#include <poll.h>
 #include <pwd.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -60,6 +61,7 @@ static struct {
 } ms;
 
 static volatile sig_atomic_t ms_intr, ms_hup;
+static const char *ms_name = "mail";     /* or "mailx" */
 
 /* mail-read.h */
 static const char *mr_file_sign (const char *);
@@ -81,7 +83,7 @@ ms_warn (const char *what)
 {
     int e = errno;
     fflush (stdout);
-    fprintf (stderr, "mail: %s: %s\n", what, strerror (e));
+    fprintf (stderr, "%s: %s: %s\n", ms_name, what, strerror (e));
 }
 
 static void
@@ -1241,6 +1243,26 @@ ms_deliver (void)
 
 static struct { char buf[65536]; size_t at, n; int eof; } ms_in;
 
+/* Read from the input. An interrupt just before that is not missed: it comes
+   through only while this waits. */
+static ssize_t
+ms_read (char *buf, size_t n)
+{
+    struct pollfd in = { .fd = 0, .events = POLLIN };
+    sigset_t hold, was;
+    sigemptyset (&hold);
+    sigaddset (&hold, SIGINT);
+    sigaddset (&hold, SIGHUP);
+    sigprocmask (SIG_BLOCK, &hold, &was);
+    int ready = ms_intr || ms_hup ? -1 : ppoll (&in, 1, NULL, &was);
+    sigprocmask (SIG_SETMASK, &was, NULL);
+    if (ready < 0) {
+        errno = EINTR;
+        return -1;
+    }
+    return read (0, buf, n);
+}
+
 /* One line without its end. 1 a line, 0 the end, -1 an interrupt. LINE stays
    valid until the next call. */
 static int
@@ -1255,7 +1277,7 @@ ms_line (char **line)
             if (ms_intr || ms_hup)
                 return -1;
             fflush (stdout);
-            r = read (0, ms_in.buf, sizeof ms_in.buf);
+            r = ms_read (ms_in.buf, sizeof ms_in.buf);
             if (r < 0 && errno == EINTR) {
                 if (ms_intr || ms_hup)
                     return -1;
@@ -1315,7 +1337,7 @@ ms_ask (const char *prompt, const char *old)
         if (ms_in.at < ms_in.n)
             c = ms_in.buf[ms_in.at++];
         else {
-            ssize_t r = ms_intr || ms_hup ? -1 : read (0, &c, 1);
+            ssize_t r = ms_read (&c, 1);
             if (r < 0 && (ms_intr || ms_hup)) {
                 fputs ("^C", stdout);
                 free (s);
@@ -1663,9 +1685,10 @@ ms_collect (void)
 static void
 ms_usage (void)
 {
-    fputs ("usage: mail [-dEIinv] [-a header] [-b bcc-addr] [-c cc-addr] [-r from-addr] [-s subject] [--] to-addr ...\n"
-           "       mail [-dEIiNnv] -f [name]\n"
-           "       mail [-dEIiNnv] [-u user]\n", stderr);
+    fprintf (stderr,
+             "usage: %s [-dEIinv] [-a header] [-b bcc-addr] [-c cc-addr] [-r from-addr] [-s subject] [--] to-addr ...\n"
+             "       %s [-dEIiNnv] -f [name]\n"
+             "       %s [-dEIiNnv] [-u user]\n", ms_name, ms_name, ms_name);
     _exit (1);
 }
 
@@ -1744,12 +1767,12 @@ ms_main (int argc, char **argv)
                 continue;
             }
             if (!strchr (takes, *a)) {
-                fprintf (stderr, "mail: invalid option -- '%c'\n", *a);
+                fprintf (stderr, "%s: invalid option -- '%c'\n", ms_name, *a);
                 ms_usage ();
             }
             char *v = a[1] ? a + 1 : ++i < argc ? argv[i] : NULL;
             if (!v) {
-                fprintf (stderr, "mail: option requires an argument -- '%c'\n", *a);
+                fprintf (stderr, "%s: option requires an argument -- '%c'\n", ms_name, *a);
                 ms_usage ();
             }
             switch (*a) {
@@ -1769,18 +1792,18 @@ ms_main (int argc, char **argv)
         memmove (ms.to.v, ms.to.v + 1, --ms.to.n * sizeof *ms.to.v);
     }
     if (only && !ms.to.n) {
-        fputs ("mail: You must specify to-addr recipients when using -s, -c, -b, or -r\n", stderr);
+        fprintf (stderr, "%s: You must specify to-addr recipients when using -s, -c, -b, or -r\n", ms_name);
         _exit (1);
     }
     if (file && ms.to.n) {
-        fputs ("mail: Cannot give -f and people to send to\n", stderr);
+        fprintf (stderr, "%s: Cannot give -f and people to send to\n", ms_name);
         _exit (1);
     }
 
     struct passwd *pw = getpwuid (getuid ());
     if (user) {
         if (!getpwnam (user)) {
-            fprintf (stderr, "mail: \"%s\" is not a user of this system\n", user);
+            fprintf (stderr, "%s: \"%s\" is not a user of this system\n", ms_name, user);
             _exit (1);
         }
         ms.user = user;

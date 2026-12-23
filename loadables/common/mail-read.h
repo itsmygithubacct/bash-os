@@ -97,7 +97,7 @@ mr_lock (mr_lock_t *l, int fd, const char *path, int system, int write)
     }
 busy:
     fflush (stdout);
-    fprintf (stderr, "mail: %s: another program keeps the mailbox locked\n", path);
+    fprintf (stderr, "%s: %s: another program keeps the mailbox locked\n", ms_name, path);
     close (fd);
     l->fd = -1;
     return -1;
@@ -175,7 +175,7 @@ mr_replace (int fd, const char *old, size_t old_len, const char *s, size_t n)
         return 0;
     int e = errno;
     if (mr_put_at (fd, old, old_len, 0) || ftruncate (fd, old_len))
-        fputs ("mail: the old contents could not be written back\n", stderr);
+        fprintf (stderr, "%s: the old contents could not be written back\n", ms_name);
     errno = e;
     return -1;
 }
@@ -747,7 +747,7 @@ mr_write_back (const char *text, size_t n, int *news)
         ms_warn (mr.path);
     else if (have < mr.orig_len || memcmp (old, mr.orig, mr.orig_len)) {
         fflush (stdout);
-        fprintf (stderr, "mail: %s: changed by another program, left as it is\n", mr.path);
+        fprintf (stderr, "%s: %s: changed by another program, left as it is\n", ms_name, mr.path);
     } else {
         size_t tail = have - mr.orig_len;
         char *all = xmalloc (n + tail + 1);
@@ -900,7 +900,7 @@ mr_leave (void)
             r = mr_write_back (t.s, t.n, &news);
         free (t.s);
         if (r && saved)
-            fprintf (stderr, "mail: %s has a copy of the messages that were read\n", name);
+            fprintf (stderr, "%s: %s has a copy of the messages that were read\n", ms_name, name);
     }
     sigprocmask (SIG_SETMASK, &was, NULL);
     if (r)
@@ -1191,16 +1191,17 @@ mr_top (const mr_list *l)
 {
     const char *set = ms_value ("toplines");
     long n = set ? atol (set) : 5;
-    static char *status = "status";
-    ms_names hide = { &status, 1 };
+    /* The lines as they are in the file, also the old Status. */
     for (size_t i = 0; i < l->n && !ms_intr; i++) {
         mr_message *m = &mr.m[l->v[i] - 1];
+        const char *p = m->text, *end = p + m->len;
         mr.dot = l->v[i];
         printf ("Message %zu:\n", l->v[i]);
-        /* A Status that is only made up here is not shown. */
-        char *has = mr_field (m, "status");
-        mr_put (stdout, m, has ? NULL : &hide, NULL, NULL, n < 0 ? 1 : n + 1, 0);
-        free (has);
+        for (long k = 0; p < end && (!k || k <= n); k++) {
+            const char *next = mr_eol (p, end);
+            fwrite (p, 1, next - p, stdout);
+            p = next;
+        }
     }
 }
 

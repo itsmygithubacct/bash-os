@@ -2438,6 +2438,20 @@ bm_dispatch (WORD_LIST *list)
   return bos_run_apart (list, ms_main);
 }
 
+static void
+bm_mailx (int argc, char **argv)
+{
+  ms_name = "mailx";
+  ms_main (argc, argv);
+}
+
+/* mailx.c: the same program as mail, without the words of bash-os. */
+int
+mail_as_mailx (WORD_LIST *list)
+{
+  return bos_run_apart (list, bm_mailx);
+}
+
 int
 mail_builtin (WORD_LIST *list)
 {

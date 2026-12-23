@@ -1,0 +1,3 @@
+Usage: mailx [-dEIinv] [-a HEADER] [-b ADDR] [-c ADDR] [-r FROM] [-s SUBJECT] [--] ADDR...
+  or:  mailx [-dEIiNnv] -f [FILE]
+  or:  mailx [-dEIiNnv] [-u USER]
