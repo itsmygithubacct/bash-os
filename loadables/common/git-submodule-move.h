@@ -171,7 +171,7 @@ git_submodule_absorb (git_context *ctx, const struct git_submodule *subs, size_t
         char head[4200];
         snprintf (head, sizeof head, "%s/HEAD", to);
         int taken = strlen (to) > len + 8 && access (head, F_OK) == 0;
-        if (!taken) mkdir (to, 0777);
+        if (!taken) bgit_mkdir (to);
         *slash = '/';
         if (taken) return git_fatal ("refusing to move '%s' into an existing git dir", from);
     }

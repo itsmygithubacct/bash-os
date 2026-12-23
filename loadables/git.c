@@ -32274,7 +32274,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         if (interactive || rebase_merges) {
             char path[4096];
             if (git_rebase_path (ctx, "", path, sizeof path) < 0 ||
-                (mkdir (path, 0777) < 0 && errno != EEXIST) ||
+                (bgit_mkdir (path) < 0 && errno != EEXIST) ||
                 git_rebase_path (ctx, "git-rebase-todo", path,
                                  sizeof path) < 0) {
                 git_state_release (&state);
@@ -32419,7 +32419,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
 
         char path[4096];
         if (git_rebase_path (ctx, "", path, sizeof path) < 0 ||
-            (mkdir (path, 0777) < 0 && errno != EEXIST)) {
+            (bgit_mkdir (path) < 0 && errno != EEXIST)) {
             git_state_release (&state);
             return GIT_EXIT_FATAL;
         }
@@ -33679,7 +33679,7 @@ git_submodule_relocate (git_context *ctx, const struct git_submodule *sub)
     snprintf (made, sizeof made, "%s", to);
     for (char *slash = strchr (made + 1, '/'); slash; slash = strchr (slash + 1, '/')) {
         *slash = '\0';
-        mkdir (made, 0777);
+        bgit_mkdir (made);
         *slash = '/';
     }
     if (rename (from, to) < 0) return -1;
