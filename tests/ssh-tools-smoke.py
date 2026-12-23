@@ -66,7 +66,7 @@ printf 'Host h\nHostName 127.0.0.1\nPort 2222\nStrictHostKeyChecking no\nUserKno
 { echo "Port 2222"; echo "ListenAddress 0.0.0.0"; echo "PidFile none"; echo "UsePAM no"; echo "PerSourcePenalties no"
   echo "MaxStartups 200"; echo "StrictModes no"; echo "PasswordAuthentication no"; echo "Subsystem sftp internal-sftp"
   echo "AuthorizedKeysFile .ssh/authorized_keys /tmp/w/boot"; for k in rsa ecdsa ed25519; do echo "HostKey $D/$k"; done; echo "HostCertificate $D/ed25519-cert.pub"; } > c
-/usr/sbin/sshd -D -e -f /tmp/w/c 2> log & for i in $(seq 100); do grep -q listening log && break; sleep .05; done
+: > log; /usr/sbin/sshd -D -e -f /tmp/w/c 2> log & for i in $(seq 100); do grep -q listening log && break; sleep .05; done
 grep -q listening log || stop "sshd did not start: $(cat log)"
 if [ "$2" = new ]; then
   # Without the folder in PATH, as the shell takes a program there before its own.
