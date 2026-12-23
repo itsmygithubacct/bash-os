@@ -91,6 +91,16 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "command-of-a-key",
+      "kind": "contract",
+      "purpose": "a key with a command of its own gets that command for a subsystem too, and no files",
+      "script": "umask 022; mkdir -m 700 h h/.ssh; export HOME=$PWD/h\nssh-keygen -q -t ed25519 -N '' -f hk; ssh-keygen -q -t ed25519 -N '' -f id\necho \"command=\\\"echo only this\\\" $(< id.pub)\" > h/.ssh/authorized_keys; chmod 600 h/.ssh/authorized_keys\nprintf '%s\\n' \"Port 2299\" \"ListenAddress 127.0.0.1\" \"HostKey $PWD/hk\" \"AuthorizedKeysFile $PWD/h/.ssh/authorized_keys\" \"Subsystem sftp internal-sftp\" > cf\nsshd run --encrypted --auth-method publickey -F $PWD/cf > sshd.log 2>&1 &\nfor ((i = 0; i < 80; i++)); do : 2> /dev/null < /dev/tcp/127.0.0.1/2299 && break; read -t .1 < <(:) || :; done\nO=(-q -i \"$PWD/id\" -o StrictHostKeyChecking=no -o \"UserKnownHostsFile=$PWD/kh\")\necho secret > a\nssh \"${O[@]}\" -p 2299 127.0.0.1 \"cat $PWD/a\"\nssh \"${O[@]}\" -p 2299 -s 127.0.0.1 sftp < /dev/null\nssh \"${O[@]}\" -p 2299 -s 127.0.0.1 other < /dev/null 2> /dev/null || echo \"status $?\"\nprintf 'get %s got\\nput %s put\\n' \"$PWD/a\" \"$PWD/a\" | sftp \"${O[@]}\" -b - -P 2299 127.0.0.1 > /dev/null 2>&1 || echo \"status $?\"\n[[ -e got || -e put ]] && echo \"files went over\" || echo \"no files\"\nkill %1; wait || :\n",
+      "stdout": "only this\nonly this\nstatus 255\nstatus 255\nno files\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }
