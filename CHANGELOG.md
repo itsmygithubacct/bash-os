@@ -172,7 +172,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git am --continue` goes on with what another Git has stopped at, and the other way round. `--abort`, `--skip` and `--quit` work whatever
   `mailinfo.quotedCr` says.
 - `git` reads hours with AM and PM in all forms of dates; `2023-11-14 10:13 PM` was taken for the morning.
-- `git cherry-pick --abort` and `git revert --abort` set `ORIG_HEAD`.
+- `git cherry-pick --abort` and `git revert --abort` set `ORIG_HEAD`, the reflogs name `git am --abort`, and the message of a merge by `git pull . BRANCH` leaves out where it came from.
 - `git checkout COMMIT` explains a detached `HEAD` only once the move has worked.
 - `git checkout`, `merge`, `cherry-pick`, `rebase` and `stash` look at a file once more right before they replace or remove it. One that was changed
   in the meantime, by an editor or by a filter, stays as it is, with a warning, where Debian's Git overwrites it without a word.

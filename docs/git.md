@@ -87,8 +87,13 @@ git show         [-p | -s | --stat] [--oneline] [--format=<format>]
                  [--clear-decorations]
                  [--show-signature] [--inter-hunk-context=<n>] [--exit-code]
                  [<options of git log>] [<object> | <range>]... [[--] <path>...]
-git am           [-q] [-3 | --3way | --no-3way] [-s] [--empty=(stop|drop|keep)] [<mbox>...]
-git am           --continue | --skip | --abort | --quit | --allow-empty | --show-current-patch
+git am           [-q] [-3 | --3way | --no-3way] [-s] [--empty=(stop|drop|keep)]
+                 [-k | --keep-non-patch] [-c] [-m] [--keep-cr] [-p<n>]
+                 [--quoted-cr=<action>] [--patch-format=<format>]
+                 [--committer-date-is-author-date] [--ignore-date] [--no-verify]
+                 [<mbox>...]
+git am           --continue | --skip | --abort | --quit | --retry | --allow-empty
+                 | --show-current-patch
 git format-patch [--stdout] [-o <dir>] [-<n>] [--numbered | --no-numbered]
                  [--start-number=<n>] [-v <n>] [--subject-prefix=<prefix>] [--root]
                  [--no-binary]
@@ -298,7 +303,6 @@ git config       [--global | --local | --file <file>] [-z] [--name-only]
                   | --unset-all <key> | --remove-section <name>
                   | --add <key> <value> | <key> [<value>])
 git update-index [--add] [--remove] [--replace] [--refresh] [-q]
-                 [--[no-]assume-unchanged] [--[no-]skip-worktree]
                  [--really-refresh] [--unmerged] [--ignore-missing]
                  [--force-remove] [--chmod=(+|-)x] [--verbose]
                  [--[no-]assume-unchanged] [--[no-]skip-worktree]

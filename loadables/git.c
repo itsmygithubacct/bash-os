@@ -30657,7 +30657,7 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
     /* Fetch, then join what was fetched to this branch — by merging it,
        or by replaying this branch on top of it. */
     const char *usage = "git pull [-q] [--ff | --ff-only | --no-ff] [-r | --rebase[=(false | true | merges)] "
-                        "| --no-rebase] [--no-edit | -e] [--no-commit] [--squash] [-n | --stat] "
+                        "| --no-rebase] [--[no-]autostash] [--no-edit | -e] [--no-commit] [--squash] [-n | --stat] "
                         "[--log[=<n>]] [--signoff] [-s <strategy>] [-X (ours | theirs)] "
                         "[--allow-unrelated-histories] [-v] [--all] [-t | --no-tags] [-p] [-f] "
                         "[--dry-run] [--set-upstream] [--depth <n>] [--deepen <n>] [--unshallow] "
