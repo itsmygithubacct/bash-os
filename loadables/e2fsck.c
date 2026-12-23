@@ -1304,7 +1304,7 @@ ck_attributes (uint32_t number, const unsigned char *owner, uint64_t block, unsi
 {
     unsigned char *taken = xf_alloc (size), *out = xf_alloc (size / 8 + 1);
     size_t at = first, left = size - first;
-    int drop = 0;
+    int drop = 0, whole = 0;
 
 #define CK_EA_BAD(what) (block ? ck_ask (0, &ck_clear, "Extended attribute block %llu is corrupt (%s).  ", (unsigned long long) block, what) \
                                : ck_ask (0, &ck_clear, "Inode %u extended attribute is corrupt (%s).  ", number, what))
@@ -1369,15 +1369,20 @@ ck_attributes (uint32_t number, const unsigned char *owner, uint64_t block, unsi
             break;
         at += own;
     }
+    whole = size - at < 4 || xf_g32 (area + at) == 0;
     if (!drop && ck_ea_take (taken, size, at, 4))
+    {
         drop = CK_EA_BAD ("allocation collision");
+        whole = 0;
+    }
 #undef CK_EA_BAD
 done:
-    for (size_t from = first, to = first; !drop && from < size;)
+    /* Damage that was answered with no: nothing is moved, as the entries lead nowhere. */
+    for (size_t from = first, to = first; whole && !drop && from < size;)
     {   /* the values that lie in AREA stay where they are */
         size_t own = size - from >= 4 && xf_g32 (area + from) ? (16 + (size_t) area[from] + 3) & ~(size_t) 3 : 0;
 
-        if (own == 0)
+        if (own == 0 || own > size - from)
         {
             drop = to == first && from > first;
             if (from > to)
