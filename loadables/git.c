@@ -4501,6 +4501,109 @@ git_index_mode (uint32_t mode)
     return mode & 0100 ? 0100755 : 0100644;
 }
 
+/* Put ENTRY, of one stage, into the index. One without a stage takes the place of
+   all that have one, and only that. */
+static int
+git_index_put_stage (struct git_state *state, bgit_index_entry *entry)
+{
+    int stage = (entry->flags >> 12) & 3;
+    size_t at = git_index_place (state->index, state->n_index, entry->path);
+    if (!stage)
+        return git_index_put (&state->index, &state->n_index, &state->cap_index, entry);
+    while (at < state->n_index && !strcmp (state->index[at].path, entry->path) &&
+           ((state->index[at].flags >> 12) & 3) < stage)
+        at++;
+    if (at < state->n_index && !strcmp (state->index[at].path, entry->path) &&
+        ((state->index[at].flags >> 12) & 3) == stage)
+        free (state->index[at].path);
+    else {
+        if (state->n_index == state->cap_index) {
+            size_t next = state->cap_index ? state->cap_index * 2 : 32;
+            bgit_index_entry *grown = realloc (state->index, next * sizeof *grown);
+            if (!grown) return -1;
+            state->index = grown;
+            state->cap_index = next;
+        }
+        memmove (&state->index[at + 1], &state->index[at],
+                 (state->n_index - at) * sizeof *state->index);
+        state->n_index++;
+    }
+    state->index[at] = *entry;
+    return 0;
+}
+
+/* update-index --cacheinfo: GIVEN is a mode, an object and a path. */
+static int
+git_update_given (struct git_state *state, const char *const given[3], int add, int replace)
+{
+    const char *path = given[2];
+    bgit_index_entry entry;
+    memset (&entry, 0, sizeof entry);
+    if (bgit_index_parse_mode (given[0], &entry.mode) < 0 ||
+        !(entry.mode = git_index_mode (entry.mode)) || bgit_hex_to_sha (given[1], entry.sha) < 0) {
+        fflush (stdout);
+        fprintf (stderr, "error: option 'cacheinfo' expects <mode>,<sha1>,<path>\n");
+        return GIT_EXIT_USAGE;
+    }
+    if (!bgit_index_path_valid (path)) {
+        fflush (stdout);
+        fprintf (stderr, "error: Invalid path '%s'\n", path);
+        return git_fatal ("git update-index: --cacheinfo cannot add %s", path);
+    }
+    int known = 0;
+    for (size_t i = 0; i < state->n_index && !known; i++)
+        known = !strcmp (state->index[i].path, path);
+    if (!known && !(add && git_index_room (state, path, replace))) {
+        fflush (stdout);
+        fprintf (stderr, "error: %s: cannot add to the index - missing --add option?\n", path);
+        return git_fatal ("git update-index: --cacheinfo cannot add %s", path);
+    }
+    size_t len = strlen (path);
+    entry.flags = (uint16_t) (len > 0xFFF ? 0xFFF : len);
+    if (!(entry.path = strdup (path)) || git_index_put_stage (state, &entry) < 0)
+        return GIT_EXIT_FATAL;
+    return 0;
+}
+
+static const char *git_unquote (char *line);
+
+/* update-index --index-info: a line for each entry, on standard input. */
+static int
+git_update_lines (struct git_state *state)
+{
+    char *line = NULL;
+    size_t size = 0;
+    int status = 0;
+    clearerr (stdin);
+    while (!status && getline (&line, &size, stdin) > 0) {
+        bgit_index_entry entry;
+        int gone = 0;
+        line[strcspn (line, "\n")] = '\0';
+        char *given = savestring (line), *tab = strchr (line, '\t');
+        if (tab && tab[1] == '"') {
+            git_unquote (tab + 1);
+        }
+        if (tab && tab[1] && !bgit_index_path_valid (tab + 1)) {
+            fflush (stdout);
+            fprintf (stderr, "Ignoring path %s\n", tab + 1);
+        } else if (bgit_index_info_line_to_entry (line, &entry, &gone) < 0)
+            status = git_fatal ("malformed index info %s", given);
+        else if (gone) {
+            bgit_index_remove_path (&state->index, &state->n_index, entry.path);
+            free (entry.path);
+        } else if (!(entry.mode = git_index_mode (entry.mode))) {
+            free (entry.path);
+            status = git_fatal ("malformed index info %s", given);
+        } else {
+            if (!((entry.flags >> 12) & 3)) git_index_room (state, entry.path, 1);
+            if (git_index_put_stage (state, &entry) < 0) status = GIT_EXIT_FATAL;
+        }
+        free (given);
+    }
+    free (line);
+    return status;
+}
+
 static int
 git_cmd_update_index (git_context *ctx, WORD_LIST *args)
 {
@@ -4518,6 +4621,7 @@ git_cmd_update_index (git_context *ctx, WORD_LIST *args)
     WORD_LIST *again = NULL;
     /* Every --cacheinfo: its mode, object and path. */
     const char *cacheinfo[git_words (args) + 1][3];
+    int behind[git_words (args) + 1];       /* how many files are before it */
     int n_cacheinfo = 0;
     const char *files[git_words (args)];
     int n_files = 0;
@@ -4584,6 +4688,7 @@ git_cmd_update_index (git_context *ctx, WORD_LIST *args)
                 object[-1] = *path++ = '\0';
                 cacheinfo[n_cacheinfo][0] = copy;
                 cacheinfo[n_cacheinfo][1] = object;
+                behind[n_cacheinfo] = n_files;
                 cacheinfo[n_cacheinfo++][2] = path;
             } else {
                 for (int i = 0; i < 3; i++) {
@@ -4591,7 +4696,7 @@ git_cmd_update_index (git_context *ctx, WORD_LIST *args)
                     p = p->next;
                     cacheinfo[n_cacheinfo][i] = p->word->word;
                 }
-                n_cacheinfo++;
+                behind[n_cacheinfo++] = n_files;
             }
         }
         else if (!no_more_options && w[0] == '-' && w[1]) return git_usage (usage);
@@ -4603,87 +4708,17 @@ git_cmd_update_index (git_context *ctx, WORD_LIST *args)
     }
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
 
-    bgit_index_entry *entries = NULL;
-    size_t n = 0, cap = 0;
-    if (git_index_load (ctx, &entries, &n) < 0) return GIT_EXIT_FATAL;
-    cap = n;
-    int status = 0;
-
-    for (int c = 0; c < n_cacheinfo; c++) {
-        const char *mode = cacheinfo[c][0], *object = cacheinfo[c][1], *path = cacheinfo[c][2];
-        bgit_index_entry entry;
-        memset (&entry, 0, sizeof entry);
-        if (bgit_index_parse_mode (mode, &entry.mode) < 0 ||
-            !(entry.mode = git_index_mode (entry.mode)) || bgit_hex_to_sha (object, entry.sha) < 0) {
-            fflush (stdout);
-            fprintf (stderr, "error: option 'cacheinfo' expects <mode>,<sha1>,<path>\n");
-            status = GIT_EXIT_USAGE;
-            goto done;
-        }
-        if (!bgit_index_path_valid (path)) {
-            fflush (stdout);
-            fprintf (stderr, "error: Invalid path '%s'\n", path);
-            status = git_fatal ("git update-index: --cacheinfo cannot add %s", path);
-            goto done;
-        }
-        struct git_state now = { .index = entries, .n_index = n };
-        int known = 0;
-        for (size_t i = 0; i < n && !known; i++) known = !strcmp (entries[i].path, path);
-        int fits = known || (add && git_index_room (&now, path, replace));
-        n = now.n_index;
-        if (!fits) {
-            fflush (stdout);
-            fprintf (stderr, "error: %s: cannot add to the index - missing --add option?\n",
-                     path);
-            status = git_fatal ("git update-index: --cacheinfo cannot add %s", path);
-            goto done;
-        }
-        entry.path = strdup (path);
-        size_t len = strlen (path);
-        entry.flags = (uint16_t) (len > 0xFFF ? 0xFFF : len);
-        if (!entry.path || git_index_put (&entries, &n, &cap, &entry) < 0) {
-            status = GIT_EXIT_FATAL;
-            goto done;
-        }
-    }
-
-    if (index_info) {
-        char *line = NULL;
-        size_t line_cap = 0;
-        clearerr (stdin);
-        while (getline (&line, &line_cap, stdin) > 0) {
-            bgit_index_entry entry;
-            int is_remove = 0;
-            if (bgit_index_info_line_to_entry (line, &entry, &is_remove) < 0) {
-                free (line);
-                status = git_fatal ("malformed --index-info line");
-                goto done;
-            }
-            if (is_remove) {
-                bgit_index_remove_path (&entries, &n, entry.path);
-                free (entry.path);
-                continue;
-            }
-            if (!(entry.mode = git_index_mode (entry.mode))) {
-                free (entry.path);
-                free (line);
-                status = git_fatal ("malformed --index-info line");
-                goto done;
-            }
-            if (git_index_put (&entries, &n, &cap, &entry) < 0) {
-                free (line);
-                status = GIT_EXIT_FATAL;
-                goto done;
-            }
-        }
-        free (line);
-    }
-
     struct git_state state;
     memset (&state, 0, sizeof state);
-    state.index = entries;
-    state.n_index = n;
-    state.cap_index = cap;
+    if (git_index_load (ctx, &state.index, &state.n_index) < 0) return GIT_EXIT_FATAL;
+    state.cap_index = state.n_index;
+    /* What is given stands for itself in the order it is given in. */
+    int status = 0, c = 0;
+    for (; c < n_cacheinfo && !status && !behind[c]; c++)
+        status = git_update_given (&state, cacheinfo[c], add, replace);
+    if (status) goto done;
+    if (index_info && (status = git_update_lines (&state))) goto done;
+
     if (!status && refresh) {
         for (size_t i = 0; i < state.n_index; i++) {
             bgit_index_entry *entry = &state.index[i];
@@ -4718,10 +4753,13 @@ git_cmd_update_index (git_context *ctx, WORD_LIST *args)
             refresh = 2;
         }
     }
-    for (int i = 0; i < n_files && !status; i++)
+    for (int i = 0; i < n_files && !status; i++) {
         status = marks[i] ? git_update_mark (ctx, &state, files[i], marks[i])
                  : git_update_one (ctx, &state, files[i], modes[i], add, remove, gone,
                                    replace, verbose);
+        for (; c < n_cacheinfo && !status && behind[c] <= i + 1; c++)
+            status = git_update_given (&state, cacheinfo[c], add, replace);
+    }
     if (!status && all_again) status = git_update_again (ctx, &state, again, remove, verbose);
     if (!status && from_stdin) {
         const char **named = NULL;
@@ -4735,14 +4773,21 @@ git_cmd_update_index (git_context *ctx, WORD_LIST *args)
         for (int i = 0; i < n_named; i++) free ((char *) named[i]);
         free ((void *) named);
     }
-    entries = state.index;
-    n = state.n_index;
+    if (status) goto done;
+    /* An entry without an object would become a commit nobody can check out. */
+    static const unsigned char none[20];
+    for (size_t i = 0; i < state.n_index && !status; i++)
+        if (!memcmp (state.index[i].sha, none, 20)) {
+            fflush (stdout);
+            fprintf (stderr, "error: cache entry has null sha1: %s\n", state.index[i].path);
+            status = git_fatal ("Unable to write new index file");
+        }
     if (status) goto done;
     status = refresh == 2;
 
-    if (git_index_store (ctx, entries, n) < 0) status = GIT_EXIT_FATAL;
+    if (git_index_store (ctx, state.index, state.n_index) < 0) status = GIT_EXIT_FATAL;
 done:
-    bgit_index_free_entries (entries, n);
+    bgit_index_free_entries (state.index, state.n_index);
     return status;
 }
 
