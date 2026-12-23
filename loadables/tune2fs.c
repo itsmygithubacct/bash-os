@@ -1224,8 +1224,10 @@ tn_release (const unsigned char *before)
             int no_sum;
 
             xh.on = 0;
-            if (xf_open (&y, tn_device, XF_WRITE, 0, 0, &no_sum))
-                return EIO;
+            const char *wrong = xf_open (&y, tn_device, XF_WRITE, 0, 0, &no_sum);
+
+            if (wrong)
+                tn_die (0, "%s while opening %s again to replay its journal; nothing was changed", wrong, tn_device);
             memset (&w, 0, sizeof w);
             xw_init (&w, &y);
             r = tn_replay (&w);

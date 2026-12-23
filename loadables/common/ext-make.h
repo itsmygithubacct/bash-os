@@ -967,6 +967,9 @@ xw_write_supers (struct xw *w)
                 xf_p16 (sb + SB_STATE, xf_g16 (sb + SB_STATE) & ~1u);
             if (x->ro_compat & FR_CSUM)
                 xf_p32 (sb + SB_CSUM, xf_super_csum (sb));
+            /* The first one says that all is well: it goes after the rest, also in a device that sorts its writes. */
+            if (g == 0 && !xh.on && w->error == 0 && fsync (x->fd) < 0 && errno != EINVAL)
+                w->error = errno;
             xw_bytes (w, sb, sizeof sb, g ? xf_group_first (x, g) * x->bs : 1024);
         }
     return w->error;
