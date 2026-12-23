@@ -364,7 +364,7 @@ bgit_reflog_append (const bgit_repo *repo, const char *refname,
 }
 
 /* The id an entry ends at, which the next entry starts from. */
-static void
+void
 bgit_reflog_ids (const char *line, char old_id[41], char new_id[41])
 {
     old_id[0] = new_id[0] = '\0';

@@ -89,6 +89,24 @@ bgit_index_parse_stage (const char *s, int *out)
     return 0;
 }
 
+/* Whether a part of PATH would be the folder .git on a filesystem of Windows,
+   as "git~1", ".git." or ".git::$DATA" would, which git keeps out of what it
+   adds and applies on every system. */
+int
+bgit_path_windows (const char *path)
+{
+    int begins = 1;
+    for (const char *p = path; *p; p++) {
+        if (begins) {
+            size_t len = !strncasecmp (p, ".git", 4) ? 4 : !strncasecmp (p, "git~1", 5) ? 5 : 0;
+            const char *rest = p + len + (len ? strspn (p + len, " .") : 0);
+            if (len && (!*rest || strchr ("/\\:", *rest))) return 1;
+        }
+        begins = *p == '/' || *p == '\\';
+    }
+    return 0;
+}
+
 int
 bgit_index_path_valid (const char *path)
 {

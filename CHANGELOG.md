@@ -132,6 +132,35 @@ All notable changes to bash-os are recorded here. Versions follow
   runs as well. A readiness check, a notice, the finish script or a `sv once` beside it no longer renames the log under a service that is writing to it.
 - `man` shows pages as Debian does: with header, footer and indentation, filled and adjusted lines, tables, and the macros of man(7) and mdoc(7), at the width of `MANWIDTH`, `COLUMNS` or the terminal. It printed little more than the bare text before. Unlike there, words are divided only where the page itself says how, so some lines end elsewhere. On a terminal the page goes through `-P`, `MANPAGER`, `PAGER` or `less`, with bold and underlined text.
 - `man` takes the options of Debian's: `-l` for files, `-M`, `-P`, `-s`/`-S`, `-a`, `-w`, `-e`, `-k`, `-I`, `--regex`, `--wildcard`, `-L`, `-r`, `-E`, `-7`, `--nh`, `--nj` and others. It finds `foo.3`, `foo(3)`, `git log` for `git-log`, and pages packed with gzip, and follows `.so`. **`-f` is now `whatis`, as on Debian; use `-l` for a file.** A page that is not there ends with status 16 (it was 1).
+- `git pull` takes `--no-edit`, `--rebase=VALUE`, `--squash`, `-s`, `-X` and the other options of a merge or a fetch, and the reflogs name the pull as it was given. `GIT_REFLOG_ACTION` is followed by pull, fetch, merge and rebase.
+- `git` keeps to a sparse checkout that Debian's Git has set up: files outside of it no longer come back with `reset`, `checkout`, `merge`, `stash` and the
+  other commands, `git stash` no longer leaves them out of what it saves, and `add`, `rm` and `mv` name such paths and leave them alone without `--sparse`.
+- `git rebase` takes `--onto`, `--keep-base`, `--root`, `--fork-point`, `-f`, `--empty`, `--stat`, `-v`, `--edit-todo` and
+  `--show-current-patch`, and without an upstream it uses the one the branch follows. It and `git pull --rebase` no longer replay commits that were
+  taken out of that branch, and `git merge-base --fork-point` names the commit.
+- `git rebase` keeps commits that were empty from the start and makes no empty commit when a conflict is settled with nothing left.
+- `git rebase -i` keeps a list with a mistake for `git rebase --edit-todo`, `--abort` also undoes a rebase that was killed in the editor, a branch that a
+  command of the rebase goes to moves along with it, `-r` leaves out what the upstream has already, and a line of the list may have 4000 bytes.
+- Edits in files marked `--assume-unchanged` are kept by `git checkout BRANCH` and `git reset --hard`, and are not staged by `git apply --index` and `git am`.
+- `git am` reads exports of Mercurial, patches and series of StGit and mail folders, has `-k`, `--keep-non-patch`, `-c`, `-m`, `--keep-cr`, `-p`,
+  `--patch-format`, `--quoted-cr`, `--committer-date-is-author-date`, `--ignore-date`, `--resolvemsg` and `--retry`, and takes names, dates and texts as Git does.
+- `git apply` takes patches with NUL bytes, refuses names like `git~1` that are `.git` on Windows, and writes `--stat` and `--summary` as Git does.
+- `git` reads the dates of commits by the rules of Git: numbers that are no zone are passed over, and nothing after 2099 is taken.
+- `git am` puts the lines of `format=flowed` letters together again, keeps the CR of Mercurial and StGit patches, reads `mailinfo.quotedCr`, keeps
+  `--quoted-cr` for `--continue` and `--skip`, and takes `--no-keep`, `--no-quiet` and the like. A NUL byte in the first lines of a letter no longer makes it read
+  behind its memory. `git rebase` does not start while an am has stopped.
+- `git` finds the objects a repository borrows from one that borrows itself, as after `git clone --shared` of a
+  shared clone; they were missing. A folder that is not there is named, and `git count-objects -v` lists them.
+- `git merge`, `git cherry-pick`, `git revert` and `git am` run the hooks they have: a `pre-merge-commit`, `commit-msg`, `prepare-commit-msg`,
+  `applypatch-msg` or `pre-applypatch` that refuses stops them, where it was passed over before, and `post-merge`, `post-commit` and
+  `post-applypatch` are told. `--no-verify` leaves out those that may refuse.
+- `git am --continue` goes on with what another Git has stopped at, and the other way round. `--abort`, `--skip` and `--quit` work whatever
+  `mailinfo.quotedCr` says.
+- `git` reads hours with AM and PM in all forms of dates; `2023-11-14 10:13 PM` was taken for the morning.
+- `git cherry-pick --abort` and `git revert --abort` set `ORIG_HEAD`.
+- `git checkout COMMIT` explains a detached `HEAD` only once the move has worked.
+- `git checkout`, `merge`, `cherry-pick`, `rebase` and `stash` look at a file once more right before they replace or remove it. One that was changed
+  in the meantime, by an editor or by a filter, stays as it is, with a warning, where Debian's Git overwrites it without a word.
 
 ## 0.1.8 — 2026-12-23
 

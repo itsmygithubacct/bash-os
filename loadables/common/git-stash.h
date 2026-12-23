@@ -271,10 +271,7 @@ git_stash_gather (git_context *ctx, struct git_state *state,
                                  "fatal: Unable to process path %s\n", known->path,
                          known->path);
                 there = -1;
-            } else if (gone && held && (held->flags2 & 0x4000)) {
-                /* Left out by a sparse checkout, not deleted. */
-                there = 1;
-            }
+            } else if (gone && held && (held->flags2 & BGIT_SKIP_WORKTREE)) ;   /* as staged */
             else if (!gone && S_ISDIR (st.st_mode)) changed = changed || held;
             else if (gone && held && !was && !(held->flags2 & 0x2000)) {
                 /* What is staged as new and stands nowhere else goes along. */
@@ -754,7 +751,8 @@ git_stash_settle_index (git_context *ctx, struct git_state *state, const char *t
     return rc;
 }
 
-/* Bring a stash back. Returns 0 when all of it is, or a status. */
+/* Bring a stash back. Returns 0 when all of it is, or a status. With QUIET 2
+   nothing is said about conflicts either. */
 static int
 git_stash_apply (git_context *ctx, const struct git_stash_entry *entry, int index, int quiet)
 {
@@ -802,7 +800,9 @@ git_stash_apply (git_context *ctx, const struct git_stash_entry *entry, int inde
     bgit_merge_path *paths = NULL;
     size_t n = 0;
     if (status) ;
-    else if (!strcmp (base, entry->commit.tree)) printf ("Already up to date.\n");
+    else if (!strcmp (base, entry->commit.tree)) {
+        if (quiet < 2) printf ("Already up to date.\n");
+    }
     else if (marked) {
         git_stash_complain ("error: Your local changes to the following files would be "
                             "overwritten by merge:");
@@ -819,10 +819,12 @@ git_stash_apply (git_context *ctx, const struct git_stash_entry *entry, int inde
     } else if (git_merge_safe (ctx, &state, paths, n) < 0) status = 1;
     else {
         status = git_merge_report (ctx, stdout, paths, n) != 0;
+        git_merge_brings = 1;
         if (git_merge_apply (ctx, &state, paths, n) < 0) {
             status = GIT_EXIT_FATAL;
             back = 0;
         }
+        git_merge_brings = 0;
     }
     bgit_merge_paths_free (paths, n);
     if (!status && !marked &&

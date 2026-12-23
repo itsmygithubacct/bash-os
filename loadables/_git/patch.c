@@ -452,10 +452,14 @@ bgit_patch_content (bgit_odb *odb, const bgit_repo *repo,
         *len = (size_t) wrote;
         return 0;
     }
-    if (side ? options->new_from_worktree : options->old_from_worktree)
-        return bgit_read_worktree_file (repo, !side && entry->from ? entry->from
-                                                                   : entry->path,
-                                        data, len);
+    const char *name = !side && entry->from ? entry->from : entry->path;
+    char full[4096];
+    struct stat st;
+    /* A file that a sparse checkout leaves out is what the index says. */
+    if ((side ? options->new_from_worktree : options->old_from_worktree) &&
+        !(snprintf (full, sizeof full, "%s/%s", repo->work_tree, name) <
+              (int) sizeof full && lstat (full, &st) < 0 && errno == ENOENT))
+        return bgit_read_worktree_file (repo, name, data, len);
 
     enum bgit_type type;
     unsigned char *content = NULL;

@@ -156,6 +156,7 @@ git mv           [-v] [-f] [-k] [-n] <source>... <destination>
 git clean        [-d] [-f] [-n] [-q] [-e <pattern>] [-x | -X] [--]
                  [<path>...]
 git merge-base   [--all] <commit> <commit>... | --is-ancestor <a> <b>
+                 | --fork-point <ref> [<commit>]
                  | (--independent | --octopus) <commit>...
 git merge-file   [-p] [-L <label>]... <current> <base> <other>
 git merge        [-n | --stat] [--log[=<n>]] [--no-commit] [--squash]
@@ -190,9 +191,12 @@ git stash        [push] [-k] [-S] [-u | -a] [-q] [-m <message>]
                  | drop [-q] [<stash>] | clear | branch <name> [<stash>]
                  | create [<message>] | store [-m <message>] [-q] <commit>
 git rebase       [-i] [-r | --rebase-merges[=(no-)rebase-cousins]]
-                 [--update-refs] [--reapply-cherry-picks] [--[no-]autostash] [-x <command>]
-                 <upstream> [<branch>] | --continue | --abort | --skip
-                 | --quit
+                 [--update-refs] [--[no-]reapply-cherry-picks]
+                 [--onto <newbase> | --keep-base] [--[no-]fork-point] [-f]
+                 [--[no-]autostash] [--empty=(drop | keep | stop)]
+                 [--[no-]keep-empty] [--stat | -n | -v] [-x <command>]
+                 [--root | <upstream>] [<branch>] | --continue | --abort
+                 | --skip | --quit | --edit-todo | --show-current-patch
 git worktree     add [-f] [-q] [-d | --detach] [--[no-]checkout]
                  [--lock [--reason <text>]] [--orphan] [(-b | -B) <branch>]
                  [--[no-]track] [--[no-]guess-remote] <path> [<commit>] |
@@ -214,8 +218,8 @@ git fetch        [-q] [-p|--prune] [-t|--tags | -n|--no-tags] [-f|--force]
                  [--shallow-since=<date>] [--shallow-exclude=<ref>]
                  [--update-shallow] [--upload-pack=<command>]
                  [<remote> | <path> [<refspec>... | tag <tag>]]
-git pull         [-q] [--ff-only] [--no-ff] [--rebase] [--[no-]autostash]
-                 [--depth <n> and the others of git fetch]
+git pull         [-q] [--ff | --ff-only | --no-ff] [--rebase[=VALUE] | --no-rebase]
+                 [--[no-]autostash] [--depth <n> and the others of git fetch]
                  [<remote> | <path> [<refspec>...]]
 git push         [-q] [-v] [-n|--dry-run] [-f|--force] [-d|--delete]
                  [--tags] [--all] [-u|--set-upstream] [--no-verify]
@@ -272,6 +276,7 @@ git config       [--global | --local | --file <file>] [-z] [--name-only]
                   | --unset-all <key> | --remove-section <name>
                   | --add <key> <value> | <key> [<value>])
 git update-index [--add] [--remove] [--replace] [--refresh] [-q]
+                 [--[no-]assume-unchanged] [--[no-]skip-worktree]
                  [--really-refresh] [--unmerged] [--ignore-missing]
                  [--force-remove] [--chmod=(+|-)x] [--verbose]
                  [--[no-]assume-unchanged] [--[no-]skip-worktree]
@@ -1458,6 +1463,18 @@ replay that stops writes the state into `.git/rebase-merge` under git's own
 names, so `git status` reports the commands done and remaining the way git
 reports them, and `--continue`, `--skip` and `--abort` pick it up.
 
+Without an upstream the branch goes onto the one it follows. What that one
+had at some time, going by its reflog, is then not replayed, although it may
+have been taken out since; `--fork-point` asks for this with a named branch,
+`git merge-base --fork-point` shows the commit, and `git pull --rebase` does
+the same. `--onto` names another place to go to, also as `A...B` for where two
+branches parted, `--keep-base` stays where the branch began, and `--root`
+replays all of it. `--autostash` puts changes away first and brings them back
+at the end; if they do not fit any more they stay in the list of stashes.
+`-X`, `--apply`, `--signoff`, `--autosquash` and the options for dates end with
+a message, and so does `--rebase-merges` together with `--onto`, `--keep-base`
+or `--root`.
+
 `git worktree` adds a second checkout of the same repository: a `.git`
 file pointing at an administrative directory under `worktrees/`, with its
 own HEAD, index and logs, and refs and objects shared through `commondir`.
@@ -1897,8 +1914,15 @@ reset.
 or from `core.hooksPath`, at the top of the working tree and with
 `GIT_INDEX_FILE` naming the index the commit is made of; `-n` leaves out the
 first and the third. A hook that is not executable is passed over with a
-hint. `git receive-pack` runs its hooks too. No other command runs one yet:
-a merge, a rebase, a checkout or a push does not.
+hint.
+
+`git merge` runs `pre-merge-commit`, `prepare-commit-msg`, `commit-msg` and
+`post-merge`; `git cherry-pick` and `git revert` run `prepare-commit-msg`
+and `post-commit`; `git am` runs `applypatch-msg`, `pre-applypatch` and
+`post-applypatch`. `--no-verify` of `merge` and `am` leaves out those that
+may refuse, except `prepare-commit-msg`. `git push` runs `pre-push`, and
+`git receive-pack` its own. Not run yet are `pre-rebase`, `post-checkout`
+and those of the commits a rebase makes.
 
 ## Pathspecs
 
@@ -1917,7 +1941,7 @@ Text from a repository is read whole or refused, never cut: lines of ignore
 files, configurations and reflogs have any length, and so have quoted paths
 in a patch. A commit may have 1024 parents and an author's name or address
 4095 bytes; with more, a command that would make another commit out of it
-ends with 128. A line of a rebase's todo list holds 1199 bytes.
+ends with 128. A line of a rebase's todo list holds 4095 bytes.
 
 ## Which addresses may be used
 
@@ -2095,10 +2119,19 @@ unreachable objects into. Nor is the commit-graph, or a `packed-refs`
 written by gc. Nothing reads any of them that this build cannot answer
 another way, and git rebuilds them when it wants them.
 
+A sparse checkout is kept to, but not set up here: there is no
+`git sparse-checkout`. Where `core.sparseCheckout` is set, the patterns of
+`info/sparse-checkout` say which files are in the working tree; the others
+are in the index only, marked skip-worktree, and every command that writes
+files leaves them out, but for one with a conflict.
+`git add`, `git rm` and `git mv` leave such paths alone and say so, with
+status 1; `add` and `rm` take them with `--sparse`. A file that was marked by
+hand with `git update-index --skip-worktree` stays marked, and an edit in it
+stops a move that would overwrite it.
+
 What is left out was left out on purpose. A repository whose objects are
 named by SHA-256 is refused rather than half read. `git://` is not spoken
-at all, and neither is dumb HTTP. Reftable, partial clones, sparse
-checkouts, the split index, `add -p` and GPG signatures — as against
+at all, and neither is dumb HTTP. Reftable, partial clones, the split index, `add -p` and GPG signatures — as against
 the ssh signatures this build does make and check — are all outside what
 this port set out to do.
 
