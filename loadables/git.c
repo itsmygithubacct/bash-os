@@ -25976,7 +25976,9 @@ git_http_request (git_conn *conn, const char *method, const char *url,
         }
     }
     if (rc == 0) {
-        git_credential_tell (conn->ctx, cred, 1);
+        /* Good is what the far end has seen: a password in the address that it did
+           not ask for may be a wrong one, and is not to take the place of another. */
+        if (cred->wanted) git_credential_tell (conn->ctx, cred, 1);
         int more = git_http_moved (conn, url);
         if (more < 0) rc = -1;
         if (more > 0 || (moved && !rc))

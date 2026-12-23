@@ -144,11 +144,12 @@ def send_on(address):
     return server
 
 
-def serve(root, wants=None, name_the_service=False):
+def serve(root, wants=None, name_the_service=False, only=None):
     """git http-backend behind an HTTP server, as git's own tests run it.
 
     Anything under /private.git needs the name and secret in WANTS, so
-    that what this build does about being asked for one can be checked.
+    that what this build does about being asked for one can be checked. With
+    ONLY, a method, any other gets in without them.
 
     With NAME_THE_SERVICE the version-2 advertisement is prefixed with the
     `# service=` line and the flush after it, which git's own backend
@@ -173,7 +174,8 @@ def serve(root, wants=None, name_the_service=False):
 
         def backend(self, body=b''):
             seen.append(dict(self.headers))
-            if wants and self.path.startswith('/private.git'):
+            if (wants and self.path.startswith('/private.git') and
+                    only in (None, self.command)):
                 offered = self.headers.get('Authorization', '')
                 import base64
                 expected = 'Basic ' + base64.b64encode(wants.encode()).decode()
@@ -680,6 +682,29 @@ case $1 in Username*) echo someone;; *) printf 'a-secret\\nmore\\n';; esac
               'a URL with no repository behind it', result.stderr[:200])
     finally:
         server.shutdown()
+
+    # Reading is free there, and only the request after it is asked for a
+    # password. One from the address that was not asked for, or is refused, is
+    # not stored and does not take the place of the one that is there.
+    late = serve(served, wants='someone:a-secret', only='POST')
+    try:
+        host = f'127.0.0.1:{late.server_address[1]}'
+        keeper = tmp/'keeper'
+        keeper.mkdir()
+        store = keeper/'.git-credentials'
+        (keeper/'.gitconfig').write_text('[credential]\n\thelper = store\n')
+        good = f'http://someone:a-secret@{host}\n'
+        for kept in good, '':
+            for path, given, status, after in (
+                    ('private.git', 'someone:not-it', 128, kept),
+                    ('far.git', 'someone:not-it', 0, kept),
+                    ('private.git', 'someone:a-secret', 0, good)):
+                store.write_text(kept)
+                bgit('ls-remote', f'http://{given}@{host}/{path}', cwd=keeper, status=status)
+                now = store.read_text().replace('%3a', ':')
+                check(now == after, 'what is stored', path, given, kept, now)
+    finally:
+        late.shutdown()
 
     # A server that names the service before saying what it can do, which
     # git's own backend does not and the large forges do. The client has
