@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <linux/fib_rules.h>
 #include <linux/if_addr.h>
 #include <linux/if_link.h>
 #include <linux/netlink.h>
@@ -36,6 +37,13 @@
 #endif
 #ifndef RTA_FLOWLABEL
 #define RTA_FLOWLABEL 31
+#endif
+/* Names that headers older than Linux 6.10 lack; the numbers are fixed. */
+#ifndef FRA_DSCP
+#define FRA_DSCP 25
+#endif
+#ifndef IFLA_BOND_COUPLED_CONTROL
+#define IFLA_BOND_COUPLED_CONTROL 32
 #endif
 #ifndef SOL_NETLINK
 #define SOL_NETLINK 270

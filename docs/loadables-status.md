@@ -49,11 +49,11 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **535 loadables** (512 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 535 full-catalog entries.
+Full catalog: **536 loadables** (513 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 536 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 287 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 288 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **287 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **288 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
@@ -61,9 +61,9 @@ Metric kinds: **155 compared** against an external program or a BusyBox applet, 
 | pure | 28 |
 | core | 153 |
 | device | 231 |
-| server | 455 |
+| server | 456 |
 | desktop | 237 |
-| full | 535 |
+| full | 536 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -377,6 +377,7 @@ separate package. Fixture tests use a stand-in
 | `id`* | P C D S T F | [Parity](../tests/loadable-parity/regressions/id.json) | id; id | 5.229 / 89.174 / 90.460; [id-user](#case-id-user), 108 passes; 3 cases total | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`ifconfig`](../loadables/ifconfig.c) | S F | [Contract](../tests/loadable-parity/regressions/ifconfig.json) | ifconfig; ifconfig (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`index`](../loadables/index.c) | S F | [Parity](../tests/sol-index-check.py); [limited](#scope-notes); [S](../tests/sol-index-sanitize.sh) | —; git update-index | 78.713 / — / 40.886; [index-read](#case-index-read), 5 passes | P3 | Remeasure index-read on the current build (1.93× external time in the historical snapshot). |
+| [`infocmp`](../loadables/infocmp.c) | S F | [Parity](../tests/loadable-parity/regressions/infocmp.json) | —; infocmp (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`install`](../loadables/install.c) | F | [Parity](../tests/loadable-parity/regressions/install.json) | install; install | N/M | P3 | Add a matched workload and timing. |
 | [`integrity`](../loadables/integrity.c) | S F | [Contract](../tests/final-smoke.py); [S](../tests/final-sanitize.sh) | —; API fixture | 87.463 / — / —; [integrity-manifest](#case-integrity-manifest), 8 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`invoke-rc.d`](../loadables/invoke-rc.d.c) | S F | [Contract](../tests/loadable-parity/regressions/invoke-rc.d.json) | —; invoke-rc.d (missing) | N/M | P3 | Add a matched workload and timing. |
