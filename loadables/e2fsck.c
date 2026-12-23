@@ -2494,8 +2494,14 @@ ck_shared (void)
             ck_say ("Multiply-claimed blocks already reassigned or cloned.\n\n");
             continue;
         }
-        if (x->ratio == 1 && ck_ask (0, &ck_clone, "%s", ""))
+        if (ck_ask (0, &ck_clone, "%s", ""))
         {
+            if (x->ratio > 1)
+            {   /* and to delete a file for want of a copy would lose it */
+                printf ("%s: Files that share clusters (bigalloc) cannot be given copies here.\n", ck_device);
+                ck_invalid = 1;
+                ck_aborted ();
+            }
             if (ck_clone_file (number) == 0)
                 continue;
             ck_say ("Couldn't clone file: No space left on device\n");
