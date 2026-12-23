@@ -90,6 +90,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                        cookies=('s=1; Secure', '__Host-h=1; Secure; Path=/', 't=1'))
         elif self.path == '/echo':
             self.reply(200, f'{self.headers.get("Cookie")}\n'.encode())
+        elif self.path == '/no-end':            # no length, and no closing word of TLS
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'part\n')
         elif self.path.startswith('/asset?sig='):
             self.reply(200, f'payload {len(self.path) - len("/asset?sig=")}\n'.encode())
         else:
@@ -160,6 +164,8 @@ with tempfile.TemporaryDirectory(prefix='curl-https-') as directory:
              status=60, stdout='', stderr='')
         curl('-fsS', '--cacert', other_ca, f'{base}/asset?sig=wrong-ca',
              status=60, stdout='', stderr='certificate')
+        # A connection that is cut does not pass for the end of the document.
+        curl('-fsS', '--cacert', ca, f'{base}/no-end', status=56, stdout='part\n', stderr='(56)')
         # Client certificates, trust folders and version limits.
         curl('-fsS', '--cacert', ca, '--cert', leaf, '--key', key, f'{mutual}/asset?sig=abc', stdout='payload 3\n')
         curl('-fsS', '--cacert', ca, '--cert', leaf, '--key', other_key, f'{mutual}/asset?sig=abc', status=58,

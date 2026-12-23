@@ -194,6 +194,7 @@ All notable changes to bash-os are recorded here. Versions follow
   has `--cert`, `--key`, `--ca-path`, `--min-tls` and `--max-tls`. Private keys with a password are not supported.
 
 ### Changed behaviour
+- `curl` writes what it receives at once, as Debian's does, and no longer holds the whole answer in memory: a stream without an end shows its events, `-N` writes each piece, ^C and a broken connection leave the part that came, and a download may be larger than memory. An HTTPS connection that is cut off before the server has said that all was sent ends with status 56 when a part may be missing.
 
 - `netstat` is written anew after Debian's: the titles and columns of internet and unix sockets, UDP states, and all of `-r`, `-i`, `-g`, `-s`, `-M`, `-c`, `-e`, `-o`, `-p`, `-n`, `-W`, `-v`, `-4`, `-6` with the long names and statuses. It reads `/proc` itself and no longer needs `ss`.
 - `curl` names itself `curl/8.14.1` in the User-Agent and in `--version`, the curl whose options and messages it follows. `-A ''` sends no User-Agent, and requests to a proxy have `Proxy-Connection`.

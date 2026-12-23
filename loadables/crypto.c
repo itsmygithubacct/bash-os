@@ -2914,6 +2914,8 @@ bc_tls_connect_mbedtls_cmd (WORD_LIST *args)
           int n = mbedtls_ssl_read (&ssl, buf, sizeof buf);
           if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
           if (n == MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE && curl_status) { rc = 56; break; }
+          /* 57: the connection ended without the peer's word that all was sent. */
+          if (n <= 0 && n != MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY && curl_status) { rc = 57; break; }
           if (n == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY || n <= 0) break;
           if (bc_write_all (buf, (size_t) n) < 0) { rc = EXECUTION_FAILURE; goto cleanup; }
       }
