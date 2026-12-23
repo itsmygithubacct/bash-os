@@ -70,6 +70,7 @@
  * share one decoder. See scripts/loadables/_bl_key/bl_key.h. */
 #include "_bl_key_bl_key.h"
 #include "utility-signal.h"
+#include "command-run.h"
 
 /* An interrupt (Ctrl-C) while less pages aborts the current command, as
    in less 668, or with -K quits less with status 2 (r77-a2-009, 010).
@@ -570,6 +571,35 @@ bl_close_input (void *arg)
     fclose ((FILE *) arg);
 }
 
+/* Set in the process that zless and its relatives start: LESSOPEN is theirs
+   and names one of our own decompressors, which need not be there as a
+   program, so this shell runs the command and not sh. */
+int bashos_less_unpack;
+
+static FILE *
+bl_shell_open (char *cmd, pid_t *pid)
+{
+    int fd[2];
+    if (pipe2 (fd, O_CLOEXEC) < 0) return NULL;
+    fflush (stderr);
+    *pid = fork ();
+    if (*pid == 0)
+    {
+        dup2 (fd[1], STDOUT_FILENO);
+        close (fd[0]);
+        if (fd[1] != STDOUT_FILENO) close (fd[1]);
+        bos_prepare_child ();
+        int rc = parse_and_execute (savestring (cmd), "less", SEVAL_NOHIST | SEVAL_NOHISTEXP);
+        fflush (stdout);
+        fflush (stderr);
+        _exit (rc);
+    }
+    close (fd[1]);
+    FILE *f = *pid < 0 ? NULL : fdopen (fd[0], "r");
+    if (!f) close (fd[0]);
+    return f;
+}
+
 /* Run COMMAND with the first %s replaced by NAME (and the second by NAME2),
    each single-quoted, and collect its standard output. Its wait status
    goes to *STATUS when that is set. */
@@ -601,7 +631,8 @@ bl_lessopen_run (const char *fmt, const char *name, const char *name2, size_t *l
     chld_dfl.sa_handler = SIG_DFL;
     sigemptyset (&chld_dfl.sa_mask);
     sigaction (SIGCHLD, &chld_dfl, &chld_save);
-    FILE *pf = popen (cmd, "r");
+    pid_t shell = -1;
+    FILE *pf = bashos_less_unpack ? bl_shell_open (cmd, &shell) : popen (cmd, "r");
     free (cmd);
     if (!pf) { sigaction (SIGCHLD, &chld_save, NULL); return NULL; }
     size_t n = 0, bcap = 4096;
@@ -617,7 +648,14 @@ bl_lessopen_run (const char *fmt, const char *name, const char *name2, size_t *l
         if (!got) break;
         n += got;
     }
-    int st = pclose (pf);
+    int st = 0;
+    if (shell < 0) st = pclose (pf);
+    else
+    {
+        fclose (pf);
+        while (waitpid (shell, &st, 0) < 0 && errno == EINTR)
+            ;
+    }
     sigaction (SIGCHLD, &chld_save, NULL);
     if (status) *status = st;
     *len = n;
@@ -627,6 +665,11 @@ bl_lessopen_run (const char *fmt, const char *name, const char *name2, size_t *l
 /* The wait status of the last LESSOPEN "|" preprocessor, for
    --show-preproc-errors (r93-a2-004). */
 static int bl_preproc_status;
+
+/* The lines of the last file came from a LESSOPEN "|" preprocessor: less
+   takes them for piped input, so it asks nothing about a binary file, and s
+   can save them. */
+static int bl_preproc_lines;
 
 /* -L / --no-lessopen: LESSOPEN is ignored for the files opened while it
    is set (r90-a2-004). Reset by each less invocation. */
@@ -652,6 +695,7 @@ bl_lessopen (const char *path, bl_lines *ls, int *rc)
     if (!out) return 0;
     if (pipe_form) {
         if (len == 0 && (pipe_form == 1 || status)) { free (out); return 0; }
+        bl_preproc_lines = 1;
         bl_preproc_status = status > 0 && strcmp (path, "-") ? status : 0;   /* "-" is not reported */
         FILE *f = len ? fmemopen (out, len, "r") : NULL;
         *rc = f ? (ls ? bl_read_stream (f, ls) : bl_copy_stream (f)) : 0;
@@ -711,7 +755,7 @@ static int
 bl_read_file_operand (const char *path, bl_lines *ls, FILE **follow)
 {
     int pre_rc = 0;
-    bl_preproc_status = 0;
+    bl_preproc_status = bl_preproc_lines = 0;
     if (bl_lessopen (path, ls, &pre_rc)) return pre_rc;
     FILE *f = !strcmp (path, "-") ? stdin : fopen (path, "r");
     if (!f)
@@ -3247,7 +3291,7 @@ typedef struct {
        preprocessor's status (bl_files_open_error). */
     char *ready_name;
     bl_lines ready;
-    int ready_status;
+    int ready_status, ready_piped;
     int binary_ok;         /* the next file looks binary, and is wanted */
     /* Standard input ("-") read once, kept while another file is shown,
        as less 668 keeps it for :n or :p back to it. */
@@ -3593,8 +3637,8 @@ bl_files_open_error (bl_files *f, const char *path, char *buf, size_t sz, const 
     f->binary_ok = 0;
     if (!strcmp (path, "-")) return NULL;
     bl_lines got = { 0 };
-    int rc = 0, keep = bl_preproc_status;
-    bl_preproc_status = 0;
+    int rc = 0, keep = bl_preproc_status, keep_lines = bl_preproc_lines;
+    bl_preproc_status = bl_preproc_lines = 0;
     if (bl_lessopen (path, &got, &rc) && rc >= 0)
     {
         bl_files_unready (f);
@@ -3603,13 +3647,16 @@ bl_files_open_error (bl_files *f, const char *path, char *buf, size_t sz, const 
         {
             f->ready = got;
             f->ready_status = bl_preproc_status;
+            f->ready_piped = bl_preproc_lines;
         }
         else bl_lines_free (&got);
         bl_preproc_status = keep;
+        bl_preproc_lines = keep_lines;
         return NULL;
     }
     bl_lines_free (&got);
     bl_preproc_status = keep;
+    bl_preproc_lines = keep_lines;
     const char *why = bl_examine_error (path, buf, sz);
     return why ? why : bl_binary_refused (f, path, o, tty) ? (buf[0] = '\0', buf) : NULL;
 }
@@ -5021,7 +5068,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
     {
         /* -F only changes when less quits: a binary file is asked about
            first, as in less 668 (r92-a2-013). */
-        if (name && !o->force && !files->binary_ok && bl_looks_binary (ls, o))
+        if (name && !bl_preproc_lines && !o->force && !files->binary_ok && bl_looks_binary (ls, o))
         {
             char q[4200];
             snprintf (q, sizeof q, "\"%s\" may be a binary file.  See it anyway? ", name);
@@ -5072,7 +5119,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
     }
     bl_intr = 0;
     bl_intr_hits = 0;
-    if (name && !o->force && !files->binary_ok && bl_looks_binary (ls, o))
+    if (name && !bl_preproc_lines && !o->force && !files->binary_ok && bl_looks_binary (ls, o))
     {
         /* less asks before painting a file full of control bytes. */
         char q[4200];
@@ -6888,7 +6935,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         {
             static char msg[512];
             int squeezed = o->squeeze, coloured = o->use_color, mouse = o->mouse;
-            notice = bl_option_command (tty, o, c, !name, top.line, msg, sizeof msg);
+            notice = bl_option_command (tty, o, c, !name || bl_preproc_lines, top.line, msg, sizeof msg);
             if (have_termios) tcsetattr (tty, TCSANOW, &raw);
             relayout = redraw = 1;
             /* A short first page is drawn whole before the message. */
@@ -6911,7 +6958,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 found = SIZE_MAX;
             }
         }
-        else if (c == 's' && !name && !getenv ("LESSSECURE"))
+        else if (c == 's' && (!name || bl_preproc_lines) && !getenv ("LESSSECURE"))
         {
             /* Save piped input. */
             char path[4096];
@@ -8089,6 +8136,7 @@ less_builtin (WORD_LIST *list)
                 ls = pages.ready;
                 memset (&pages.ready, 0, sizeof pages.ready);
                 bl_preproc_status = pages.ready_status;
+                bl_preproc_lines = pages.ready_piped;
             }
             bl_files_unready (&pages);
             if (!ready && pages.count && pages.have_input && !strcmp (pages.names[pages.index], "-")) {
@@ -8096,7 +8144,7 @@ less_builtin (WORD_LIST *list)
                 ls = pages.input;
                 memset (&pages.input, 0, sizeof pages.input);
                 pages.have_input = 0;
-                bl_preproc_status = 0;
+                bl_preproc_status = bl_preproc_lines = 0;
                 ready = 1;
             }
             if (!ready && pages.count && bl_less_skip_directory (pages.names[pages.index], o.force)) {

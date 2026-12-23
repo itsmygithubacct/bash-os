@@ -505,6 +505,20 @@
       "script": "set -o pipefail; echo some text > f; n=0; for i in {1..60}; do gzip -n < f | head -c 10 > g || n=$((n + 1)); done; echo \"$n\"; od -An -tx1 g\nfor n in 0 1 32768 300000; do head -c $n /dev/zero > z; gzip -n < z | gzip -dc | cmp - z && echo same; done; rm -f f g z\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "input-read-before",
+      "kind": "parity",
+      "purpose": "Standard input that something else has read a part of: gzip starts where the reader stopped, when it compresses, unpacks, tests and lists.",
+      "requires": [
+        "gzip",
+        "seq",
+        "cksum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nseq 1 3000 > a; { echo one; gzip -cn < a; } > b; { echo one; gzip -cn < a; echo hello | gzip -cn; } > c; { echo one; cat a; } > d\nt () { { read -r x; gzip \"$@\"; } < \"$f\"; }\nfor f in b c; do t -cd | cksum; t -t; echo \"rc=$?\"; t -l | tail -n 1 | { read -r in out rest; echo \"$out\"; }; done\nf=d; t -c 2> /dev/null | gzip -cd | cksum\nrm -f b c\n"
     }
   ]
 }

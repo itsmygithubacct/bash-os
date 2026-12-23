@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "loadable": "gzexe",
+  "reference": "The same script runs with gzexe of Debian's gzip.",
+  "coverage": [
+    "What the made scripts do, the way back, and which files are left as they are."
+  ],
+  "exclusions": [
+    "The script that is made is our own, so its text is not compared.",
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "there-and-back",
+      "kind": "contract",
+      "purpose": "The script gives the program its arguments, input and name and ends with its status; -d gives the program back, and nothing stays behind.",
+      "requires": [
+        "gzexe",
+        "gzip",
+        "stat",
+        "mktemp",
+        "tail",
+        "chmod",
+        "rm",
+        "cksum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C HOME=$PWD\nset +e +o pipefail\numask 022\nf () { sed -e 's/[^ ]*: line [0-9]*: //' -e 's#/usr/bin/##g' -e \"s/[\\`']\\([a-z]*\\) --help'/'\\1 --help'/\"; }\nt () { echo \"## $*\"; \"$@\" < /dev/null > out.txt 2> err.txt; echo \"rc=$?\"; f < out.txt; f < err.txt; rm -f out.txt err.txt; s; }\nmk () { printf '#!/bin/sh\\necho \"$# ${0##*/}\"; for x; do echo \"<$x>\"; done; if read -r x; then echo \"$x\"; fi; exit 3\\n' > \"$1\"; chmod \"$2\" \"$1\"; }\ns () { rm -f gz[0-9]*; for x in *; do printf '   %s %s\\n' \"$x\" \"$(stat -c '%a %h %F' \"$x\")\"; done; }\nTMPDIR=$PWD/tmp; export TMPDIR; mkdir tmp\nmk a 750; cksum < a; gzexe a 2> err; echo \"rc=$?\"; echo in | \"$BASH\" ./a 1 'b c' ''; echo \"rc=$?\"\nls tmp; stat -c '%a %n' a a~; cksum < a~; gzexe a 2> err; echo \"rc=$?\"; gzexe -d a; echo \"rc=$?\"; cksum < a; stat -c %a a\nmk \"c ' d\" 700; gzexe -- \"c ' d\" 2> err; echo \"rc=$?\"; \"$BASH\" \"./c ' d\" x < /dev/null; echo \"rc=$?\"\necho old > a~; ln -s a l; gzexe l 2> err; echo \"rc=$?\"; \"$BASH\" ./l < /dev/null; echo \"rc=$?\"; cksum < l~; ls; rm -r tmp\nrm -f *; :\n",
+      "stdout": "2388468195 100\nrc=0\n3 a\n<1>\n<b c>\n<>\nin\nrc=3\n750 a\n750 a~\n2388468195 100\nrc=0\nrc=0\n2388468195 100\n750\nrc=0\n1 c ' d\n<x>\nrc=3\nrc=0\n0 l\nrc=3\n2388468195 100\na\na~\nc ' d\nc ' d~\nerr\nl\nl~\ntmp\n"
+    },
+    {
+      "id": "left-out",
+      "kind": "parity",
+      "purpose": "Files that are left as they are: with special permissions, needed by the script, not there, or not made by it.",
+      "requires": [
+        "gzexe",
+        "gzip",
+        "stat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C HOME=$PWD\nset +e +o pipefail\numask 022\nf () { sed -e 's/[^ ]*: line [0-9]*: //' -e 's#/usr/bin/##g' -e \"s/[\\`']\\([a-z]*\\) --help'/'\\1 --help'/\"; }\nt () { echo \"## $*\"; \"$@\" < /dev/null > out.txt 2> err.txt; echo \"rc=$?\"; f < out.txt; f < err.txt; rm -f out.txt err.txt; s; }\nmk () { printf '#!/bin/sh\\necho \"$# ${0##*/}\"; for x; do echo \"<$x>\"; done; if read -r x; then echo \"$x\"; fi; exit 3\\n' > \"$1\"; chmod \"$2\" \"$1\"; }\ns () { rm -f gz[0-9]*; for x in *; do printf '   %s %s\\n' \"$x\" \"$(stat -c '%a %h %F' \"$x\")\"; done; }\nTMPDIR=$PWD/tmp; export TMPDIR; mkdir tmp\nf () { sed -e 's/[^ ]*: line [0-9]*: //' -e 's#/usr/bin/##g' -e 's/unchanged\\.$/unchanged/' -e 's/would depend/might depend/' -e '/^$/d' -e '/^gzip: stdin/d'; }\nmk u 4755; mk g 2755; mk sed 755; mk m 644; mkdir dir\nt gzexe u; t gzexe g; t gzexe sed; t gzexe nosuch dir u; t gzexe -d m; t gzexe -d nosuch\nrm -r tmp dir\nrm -f *; :\n"
+    }
+  ]
+}
