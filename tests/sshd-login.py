@@ -13,6 +13,7 @@ import base64
 import hashlib
 import os
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -284,7 +285,26 @@ def host_keys(binary):
     yield "old", (folder / "old").read_text(), "old\n"
 
 
-CHECKS = [security_key, accounts, nologin, environment, subsystems, host_keys, attempts, addresses]
+def stopping(binary):
+    """A TERM ends the server also when it comes while the server is busy, here with reading its settings again."""
+    def once(server, wait):
+        server.process.send_signal(signal.SIGHUP)
+        time.sleep(wait)
+        server.process.terminate()
+        try:
+            server.process.wait(5)
+        except subprocess.TimeoutExpired:
+            return 1
+        return 0
+    servers = [Server(binary, "# a long file\n" * 100000) for _ in range(6)]
+    with ThreadPoolExecutor(6) as pool:
+        lost = sum(pool.map(once, servers, [.001, .002, .004, .006, .01, .02]))
+    for server in servers:
+        server.__exit__()
+    yield "servers that a TERM did not end", lost, 0
+
+
+CHECKS = [stopping, security_key, accounts, nologin, environment, subsystems, host_keys, attempts, addresses]
 
 
 def inner(binary):

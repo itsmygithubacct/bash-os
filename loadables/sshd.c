@@ -3951,6 +3951,21 @@ run_encrypted (const char *addr, const char *port, const char *key,
   if (!once)
     sigaction (SIGCHLD, &on_child, &before);
   int lfd = ssh_bind_get_fd (bind);
+  fcntl (lfd, F_SETFL, fcntl (lfd, F_GETFL) | O_NONBLOCK);
+  /* These arrive only while the server waits, or one that came between the
+     look at stop_server and the waiting would be noticed with the next client. */
+  sigset_t held, shell_mask, wait_mask;
+  sigemptyset (&held);
+  sigaddset (&held, SIGTERM);
+  sigaddset (&held, SIGINT);
+  sigaddset (&held, SIGHUP);
+  sigaddset (&held, SIGCHLD);
+  sigprocmask (SIG_BLOCK, &held, &shell_mask);
+  wait_mask = shell_mask;
+  sigdelset (&wait_mask, SIGTERM);
+  sigdelset (&wait_mask, SIGINT);
+  sigdelset (&wait_mask, SIGHUP);
+  sigdelset (&wait_mask, SIGCHLD);
   while (!stop_server)
     {
       bsshd_reap_children (auth_fail_window_s);
@@ -3963,9 +3978,22 @@ run_encrypted (const char *addr, const char *port, const char *key,
         { fprintf (stderr, "sshd: reached --max-conn limit (%ld)\n", max_conn); break; }
       struct sockaddr_storage peer;
       socklen_t peer_len = sizeof peer;
+      struct pollfd client = { lfd, POLLIN, 0 };
+      if (ppoll (&client, 1, NULL, &wait_mask) < 0)
+        {
+          if (errno == EINTR) continue;
+          break;
+        }
       int cfd = accept4 (lfd, (struct sockaddr *) &peer, &peer_len, SOCK_CLOEXEC);
-      if (cfd < 0 && errno == EINTR) continue;
-      if (cfd < 0) break;
+      if (cfd < 0)
+        {
+          if (errno == EBADF || errno == EINVAL || errno == ENOTSOCK) break;
+          /* A client that has gone is no reason to end, nor is a moment
+             without memory or descriptors, which is given some time. */
+          if (errno == EMFILE || errno == ENFILE || errno == ENOBUFS || errno == ENOMEM)
+            usleep (100000);
+          continue;
+        }
       bsshd_reap_children (auth_fail_window_s);
 
       int slot = -1;
@@ -4010,6 +4038,7 @@ run_encrypted (const char *addr, const char *port, const char *key,
 	        {
 	          bsshd_child_guard_child_end (&guard);
 	          bsshd_install_default_term_handlers ();
+	          sigprocmask (SIG_SETMASK, &wait_mask, NULL);
 	          /* The connection process never accepts: drop its copy of the
 	             listening socket, so the port is free as soon as the listener
 	             itself exits and a restarted server can bind it at once. */
@@ -4122,6 +4151,7 @@ run_encrypted (const char *addr, const char *port, const char *key,
   bsshd_reap_children (auth_fail_window_s);
   if (!once)
     sigaction (SIGCHLD, &before, NULL);
+  sigprocmask (SIG_SETMASK, &shell_mask, NULL);
   bsshd_unlink_pidfile ();
   ssh_bind_free (bind);
   return result;
