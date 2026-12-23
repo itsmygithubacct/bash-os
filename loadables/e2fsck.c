@@ -173,11 +173,15 @@ ck_stage (uint64_t piece)
     return xw_bits_get (&ck_first, piece) ? 0 : xw_bits_get (&ck_last, piece) ? 2 : 1;
 }
 
+/* The copy of the superblock that is used, when the first one is not. */
+static uint64_t ck_copy_at;
+static uint32_t ck_copy_size;
+
 /* Hand what is held to the parent; what it says: 0 written, -1 still wrong, or an error. */
 static int
 ck_hand_over (int what)
 {
-    struct { int what, replayed; uint64_t n, last; } say = { what, ck_replayed, 0, 0 };
+    struct { int what, replayed; uint64_t n, last, copy_at; uint32_t copy_size; } say = { what, ck_replayed, 0, 0, ck_copy_at, ck_copy_size };
     int answer = EIO;
 
     for (size_t i = 0; i < xh.room; i++)
@@ -6409,7 +6413,11 @@ ck_copy (uint32_t bs, int how)
             wrong = "The ext2 superblock is corrupt";
         }
         if (wrong == NULL)
+        {
+            ck_copy_at = (uint64_t) size * 8 + (size == 1024);
+            ck_copy_size = size;
             break;
+        }
     }
     return wrong;
 }
@@ -6748,7 +6756,7 @@ ck_replay (struct xw *w, struct xj_end *say)
 
     if (r == 0)
         r = xf_pread (x->fd, sb, sizeof sb, 1024);
-    if (r)
+    if (r || (ck_copy_at && !xh.on))    /* a damaged one gets no right checksum before it is replaced */
         return r;
     xf_p16 (sb + SB_STATE, xf_g16 (sb + SB_STATE) | mark);
     /* The journal may have held the superblock too. */
@@ -6782,7 +6790,7 @@ ck_write_out (int replayed)
         xh.on = 0;
         memset (&w, 0, sizeof w);
         xf_opened = fd;
-        wrong = xf_open (&y, ck_path_name, XF_WRITE, 0, 0, &no_sum);
+        wrong = xf_open (&y, ck_path_name, XF_WRITE, ck_copy_at, ck_copy_size, &no_sum);
         if (wrong)
         {
             fprintf (stderr, "%s: %s while opening %s again to replay its journal; nothing was changed\n", ck_program, wrong, ck_path_name);
@@ -6799,13 +6807,15 @@ ck_write_out (int replayed)
         if (r == 0)
             r = xf_pread_now (fd, sb, sizeof sb, 1024);
     }
+    if (ck_copy_at)
+        memcpy (sb, last, sizeof sb);
     if (r == 0 && xf_g16 (sb + SB_MAGIC) == 0xEF53)
     {
         xf_p16 (sb + SB_STATE, xf_g16 (sb + SB_STATE) & ~1u);
         if (xf_g32 (sb + SB_RO_COMPAT) & FR_CSUM)
             xf_p32 (sb + SB_CSUM, xf_super_csum (sb));
         r = xf_pwrite (fd, sb, sizeof sb, 1024);        /* held, for what follows */
-        if (r == 0)
+        if (r == 0 && !ck_copy_at)
             r = xf_pwrite_now (fd, sb, sizeof sb, 1024);
         if (r == 0 && fsync (fd) < 0 && errno != EINVAL)
             r = errno;
@@ -7049,7 +7059,7 @@ ck_divide (void)
     for (int round = 0;; round++)
     {
         int ask[2], told[2], status = 0, store = memfd_create ("e2fsck", MFD_CLOEXEC), written = 0;
-        struct { int what, replayed; uint64_t n, last; } say;
+        struct { int what, replayed; uint64_t n, last, copy_at; uint32_t copy_size; } say;
         pid_t child;
 
         fflush (NULL);
@@ -7100,6 +7110,8 @@ ck_divide (void)
                     answer = xh_write (-1, piece + 8, 1024, (number - 1) * 1024);
             }
             ck_replayed |= say.replayed;
+            ck_copy_at = say.copy_at;
+            ck_copy_size = say.copy_size;
             if (answer == 0 && say.what == CK_LOOK)
             {
                 pid_t second = fork ();
@@ -7509,6 +7521,11 @@ ck_main (int argc, char **argv)
         wrong = ck_copy (size, ck_write ? XF_WRITE : 0);
         copied = 1;
     }
+    if (super && !wrong)
+    {
+        ck_copy_at = super;
+        ck_copy_size = x->bs;
+    }
     if (wrong)
         ck_die ("The group descriptors of %s are damaged and no good copy was found", ck_device);
     if (copied && ck_preen)
@@ -7539,6 +7556,13 @@ ck_main (int argc, char **argv)
             struct xj_end say = { .lost = ck_journal_lost };
 
             printf ("%s: recovering journal\n", ck_device);
+            if (ck_copy_at)
+            {   /* it stands for the first one from here on, unless the journal has a newer one */
+                ck_w.first = 1;
+                if (xw_write_groups (&ck_w) || xw_write_supers (&ck_w))
+                    ck_die ("%s while writing out and closing file system", strerror (ck_w.error));
+                ck_w.first = 0;
+            }
             r = ck_replay (&ck_w, &say);
             if (r)
                 ck_die ("%s while recovering journal of %s", r == ENOTSUP ? "The journal is of a kind that is not supported here"

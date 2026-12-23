@@ -67,7 +67,8 @@ All notable changes to bash-os are recorded here. Versions follow
   look like a journal, and these were written over good ones. `e2fsck` asks before it gives such a journal up, `tune2fs` refuses.
   `e2fsck` replays what is whole when one block of the log is damaged, where it ended with 8, finds the journal when the
   superblock names a wrong inode, and uses the superblock's copy of the map when inode 8 is damaged. A filesystem with its
-  journal on another device is refused.
+  journal on another device is refused. A damaged superblock and a journal with changes in it can be repaired together; that
+  ended with 8 every time.
 - `e2fsck -y` no longer writes over a file when it makes the resize inode anew. It took a block for it that the bitmap called
   free, or that the damaged inode pointed to, before it knew which blocks the files have.
 - A repair by `e2fsck` that ends in the middle of its writing (a full disk under an image with holes, an error, a power
