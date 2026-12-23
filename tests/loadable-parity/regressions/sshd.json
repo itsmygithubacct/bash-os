@@ -1,12 +1,12 @@
 {
   "version": 1,
   "loadable": "sshd",
-  "reference": "No GNU/POSIX sshd command implements this Bash builtin's command-stream server contract, so operation parity would be misleading. The runnable contract cases use Bash's documented type/help builtin behavior; expected builtin kind and synopsis come from Bash metadata semantics and the sshd short_doc/sshd_doc entries in loadables/sshd.c. Server operations are deferred with their required isolated protocol, key, or process references stated explicitly.",
+  "reference": "No GNU/POSIX sshd command implements this Bash builtin's server contract, so operation parity would be misleading. The runnable contract cases use Bash's documented type/help builtin behavior; expected builtin kind and synopsis come from Bash metadata semantics and the sshd short_doc/sshd_doc entries in loadables/sshd.c. Server operations are deferred with their required isolated protocol, key, or process references stated explicitly.",
   "coverage": [
     "Bash reports sshd as an enabled builtin through type -t.",
     "Bash help -s exposes the documented sshd synopsis.",
     "Bash help -d exposes the short description registered for sshd.",
-    "Deferred native and encrypted listener interoperability, host-key lifecycle, configuration and authorization policy, session lifecycle, and SFTP/forwarding behavior."
+    "Deferred listener interoperability, host-key lifecycle, configuration and authorization policy, session lifecycle, and SFTP/forwarding behavior."
   ],
   "exclusions": [
     "There is no matching GNU/POSIX CLI for this native Bash server; OpenSSH sshd is a different implementation and protocol surface, so it is not used as a fake parity oracle.",
@@ -37,20 +37,20 @@
       "purpose": "Verify help -d exposes the documented short description registered in sshd_doc[0].",
       "script": "help -d sshd",
       "expected_status": 0,
-      "stdout": "sshd - sshd native command-stream server\n",
+      "stdout": "sshd - ssh server\n",
       "stderr": "empty"
     },
     {
       "id": "hostkey-lifecycle",
       "kind": "deferred",
-      "purpose": "Exercise sshd keygen, explicit missing-key refusal, and lazy native/encrypted host-key creation and permissions.",
+      "purpose": "Exercise sshd keygen, explicit missing-key refusal, and lazy host-key creation and permissions.",
       "reason": "Requires a future disposable writable VM fixture with fresh ephemeral key paths and an independent OpenSSH ssh-keygen/key parser to check key encodings and modes. The task forbids invoking sshd operations here."
     },
     {
       "id": "native-command-stream",
       "kind": "deferred",
-      "purpose": "Check the native framed loopback protocol, --once behavior, stdin/stdout/stderr streaming, remote exit status, and session recording.",
-      "reason": "Requires a future disposable VM with a private loopback peer implementing the documented native frame protocol and a fixture-only command. No listener or network operation is run in this suite."
+      "purpose": "Check one connection with --once: streaming of standard input, output and error, remote exit status, and session recording.",
+      "reason": "Requires a future disposable VM with a private loopback listener and a fixture-only command. No listener or network operation is run in this suite."
     },
     {
       "id": "encrypted-ssh-interoperability",
@@ -98,6 +98,16 @@
       "purpose": "a key with a command of its own gets that command for a subsystem too, and no files",
       "script": "umask 022; mkdir -m 700 h h/.ssh; export HOME=$PWD/h\nssh-keygen -q -t ed25519 -N '' -f hk; ssh-keygen -q -t ed25519 -N '' -f id\necho \"command=\\\"echo only this\\\" $(< id.pub)\" > h/.ssh/authorized_keys; chmod 600 h/.ssh/authorized_keys\nprintf '%s\\n' \"Port 2299\" \"ListenAddress 127.0.0.1\" \"HostKey $PWD/hk\" \"AuthorizedKeysFile $PWD/h/.ssh/authorized_keys\" \"Subsystem sftp internal-sftp\" > cf\nsshd run --encrypted --auth-method publickey -F $PWD/cf > sshd.log 2>&1 &\nfor ((i = 0; i < 80; i++)); do : 2> /dev/null < /dev/tcp/127.0.0.1/2299 && break; read -t .1 < <(:) || :; done\nO=(-q -i \"$PWD/id\" -o StrictHostKeyChecking=no -o \"UserKnownHostsFile=$PWD/kh\")\necho secret > a\nssh \"${O[@]}\" -p 2299 127.0.0.1 \"cat $PWD/a\"\nssh \"${O[@]}\" -p 2299 -s 127.0.0.1 sftp < /dev/null\nssh \"${O[@]}\" -p 2299 -s 127.0.0.1 other < /dev/null 2> /dev/null || echo \"status $?\"\nprintf 'get %s got\\nput %s put\\n' \"$PWD/a\" \"$PWD/a\" | sftp \"${O[@]}\" -b - -P 2299 127.0.0.1 > /dev/null 2>&1 || echo \"status $?\"\n[[ -e got || -e put ]] && echo \"files went over\" || echo \"no files\"\nkill %1; wait || :\n",
       "stdout": "only this\nonly this\nstatus 255\nstatus 255\nno files\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "no-command-without-login",
+      "kind": "contract",
+      "purpose": "sshd run without --encrypted speaks ssh only; nobody runs a command without a login",
+      "script": "umask 022; mkdir -m 700 h h/.ssh; export HOME=$PWD/h\nsshd keygen -f hk; ssh-keygen -q -t ed25519 -N '' -f id; cp id.pub h/.ssh/authorized_keys; chmod 600 h/.ssh/authorized_keys\nprintf '%s\\n' \"Port 2299\" \"ListenAddress 127.0.0.1\" \"HostKey $PWD/hk\" \"AuthorizedKeysFile $PWD/h/.ssh/authorized_keys\" > cf\nsshd run -F $PWD/cf > sshd.log 2>&1 &\nfor ((i = 0; i < 80; i++)); do : 2> /dev/null < /dev/tcp/127.0.0.1/2299 && break; read -t .1 < <(:) || :; done\nc=\"echo in > $PWD/in; echo answer\"\nexec 5<> /dev/tcp/127.0.0.1/2299\nIFS= read -r -t 5 l <&5; echo \"${l%%-libssh*}\"\nprintf 'BASHSSH1\\ncmd-len %d\\nstdin-len 0\\n\\n%s' ${#c} \"$c\" >&5\ntimeout 2 cat <&5 | grep -ac 'answer\\|BASHSSH1' || :; exec 5>&-\n[[ -e in ]] && echo \"a command ran without a login\" || echo \"nothing ran\"\nO=(-q -i \"$PWD/id\" -o StrictHostKeyChecking=no -o \"UserKnownHostsFile=$PWD/kh\" -o BatchMode=yes)\nssh \"${O[@]}\" -p 2299 127.0.0.1 \"$c\"\n[[ -e in ]] && echo \"with the key it ran\"\nkill %1; wait || :\n",
+      "stdout": "SSH-2.0\n0\nnothing ran\nanswer\nwith the key it ran\n",
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15

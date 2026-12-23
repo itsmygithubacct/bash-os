@@ -5,8 +5,12 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.8 — 2026-12-23
 
-**Upgrade if you use `git` or `fsck` of an earlier version.** In 0.1.0 to 0.1.7:
+**Upgrade if you use `sshd`, `git` or `fsck` of an earlier version.** In 0.1.0 to 0.1.7:
 
+- `sshd run` without the word `--encrypted` was not an ssh server: it ran the commands of everybody who reached its port,
+  without a login, as the account that had started it, also with `-F FILE` and whatever `FILE` said about logins. It
+  listened on 127.0.0.1 unless told otherwise. If you started it that way, others with access to that port could do
+  whatever that account may do. `sshd run` always speaks SSH now and always asks for a login; the other protocol is gone.
 - `git` could lose work and still report success. Changing branches, merging or rebasing could throw away uncommitted
   changes, two commands at once could undo each other's work, and files that need a filter (`git-lfs`, `git-crypt`) were
   stored unfiltered. `git gc` or `git repack -d` in a clone made with `--shared` could delete objects of the repository it
@@ -250,6 +254,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `ssh` takes the command line of OpenSSH's client: `ssh [USER@]HOST [COMMAND]`, its options, `~/.ssh/config`, known hosts, keys, agents, passwords, terminals, forwardings, jump hosts and shared connections. The older words such as `connect` and `run` still work; any other first word is now a host name.
 - A command over ssh that closes its output and still reads, as in `ssh HOST 'exec cat > FILE 2>&1'`, gets all of its input. `sshd` cut it after some 64 KB with status 0, and `ssh run` did not come to an end.
 - Command `sftp-server`, and a new `internal-sftp` in `sshd`: all requests and extensions of OpenSSH's server, with its options and log. Uploads with the `scp` and `sftp` of Debian work now, and links are made the right way round.
+- `sshd keygen` makes a real host key also without `--encrypted`, and refuses a link, FIFO or directory in place of either file before it changes the other. `sshd run` replaces the placeholder that older versions wrote at the default path.
 - `sshd`: a key with `command="..."` in authorized_keys gets that command also when it asks for a subsystem. Before, with a `Subsystem sftp` line, such a key could read and write files by `sftp`.
 - `sftp` and `scp` have the command lines of OpenSSH's programs and speak the SFTP protocol, so they work with any SSH server: sessions with all commands, `-b`, `-r`, `-p`, `-a`, patterns, completion and the progress meter; copies between two other hosts, and the older protocol with `-O`, `-t` and `-f`.
 - Command `ssh-keygen`: make keys and work with keys, known hosts, certificates, revocation lists and signatures of files, as on Debian. Security keys and PKCS #11 are not supported.

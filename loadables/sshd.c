@@ -1,11 +1,9 @@
 /* SPDX-License-Identifier: MIT */
-/* sshd.c - Phase 3 Stage 20 native command-stream server.
+/* sshd.c - ssh server.
  *
- * This accepts the framed ssh protocol implemented by ssh.c and
- * executes remote commands, shells, forwarding, and SFTP requests. It is
- * deliberately loopback-oriented by default: wrappers bind 127.0.0.1 unless
- * the operator supplies an explicit listen address. OpenSSH-compatible
- * encrypted transport is provided by the vendored libssh server path.
+ * It serves commands, shells, forwarding and SFTP over the SSH protocol, by
+ * way of the vendored libssh, and only to those who log in. There is no other
+ * protocol. It listens on 127.0.0.1 unless told otherwise.
  */
 #include <config.h>
 #if defined (HAVE_UNISTD_H)
@@ -195,7 +193,7 @@ static volatile sig_atomic_t reload_server;
  * sliding window. When the count reaches --auth-fail-max within
  * --auth-fail-window-sec, the peer enters a cooldown of
  * --auth-fail-cooldown-sec during which new connections from that
- * IP are accepted+closed without entering handle_client. A
+ * IP are accepted+closed before the SSH handshake. A
  * successful handshake clears the counter (the reset/allow path).
  * The table is bounded; when full, the least-recently-active entry
  * is evicted FIFO-style.
@@ -737,37 +735,6 @@ static int write_all (int fd, const void *p, size_t n)
       if (w < 0 && errno == EINTR) continue;
       if (w < 0) return -1;
       s += w; n -= (size_t) w;
-    }
-  return 0;
-}
-
-static int read_line_fd (int fd, char *buf, size_t sz)
-{
-  size_t n = 0;
-  while (n + 1 < sz)
-    {
-      char c;
-      ssize_t r = read (fd, &c, 1);
-      if (r < 0 && errno == EINTR) continue;
-      if (r <= 0) return -1;
-      buf[n++] = c;
-      if (c == '\n') break;
-    }
-  buf[n] = '\0';
-  return 0;
-}
-
-static int read_exact_blob (int fd, blob *b, size_t want)
-{
-  char buf[8192];
-  while (want)
-    {
-      size_t chunk = want < sizeof buf ? want : sizeof buf;
-      ssize_t r = read (fd, buf, chunk);
-      if (r < 0 && errno == EINTR) continue;
-      if (r <= 0) return -1;
-      if (blob_append (b, buf, (size_t) r) < 0) return -1;
-      want -= (size_t) r;
     }
   return 0;
 }
@@ -2113,164 +2080,80 @@ bsshd_forward_request (ssh_session session, ssh_message msg)
 }
 #endif
 
-static int handle_client (int fd, const bsshd_target_user *target)
+/* Open a key file without following a link and without emptying it yet. */
+static int
+bsshd_open_key_file (const char *path)
 {
-  char line[256];
-  size_t cmdlen = 0, inlen = 0;
-  if (read_line_fd (fd, line, sizeof line) < 0 || strcmp (line, "BASHSSH1\n") != 0)
+  int fd = open (path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600);
+  struct stat st;
+  if (fd < 0)
     return -1;
-  while (read_line_fd (fd, line, sizeof line) == 0)
+  if (fstat (fd, &st) == 0 && S_ISREG (st.st_mode))
+    return fd;
+  close (fd);
+  errno = EINVAL;
+  return -1;
+}
+
+static int
+bsshd_fill_key_file (int fd, mode_t mode, const char *text)
+{
+  return fchmod (fd, mode) < 0 || ftruncate (fd, 0) < 0
+         || write_all (fd, text, strlen (text)) < 0 ? -1 : 0;
+}
+
+/* Write a new host key to PATH and its public half to PATH.pub. */
+static int
+bsshd_write_hostkey (const char *path, const char *type)
+{
+#if BSSHD_HAVE_LIBSSH_SERVER
+  /* The three host key types Debian's sshd creates at install time. */
+  enum ssh_keytypes_e kt = SSH_KEYTYPE_ED25519;
+  int parameter = 0, fd = -1, pubfd = -1, rc = -1;
+  if (type && !strcasecmp (type, "rsa"))
+    kt = SSH_KEYTYPE_RSA, parameter = 3072;
+  else if (type && !strcasecmp (type, "ecdsa"))
+    kt = SSH_KEYTYPE_ECDSA_P256, parameter = 256;
+  else if (type && *type && strcasecmp (type, "ed25519"))
+    { errno = EINVAL; return -1; }
+  if (bsshd_libssh_ensure_initialized () < 0)
+    { errno = EIO; return -1; }
+
+  char pub[PATH_MAX], *priv64 = NULL, *pub64 = NULL, *line = NULL;
+  int n = snprintf (pub, sizeof pub, "%s.pub", path);
+  if (n <= 0 || (size_t) n >= sizeof pub)
+    { errno = ENAMETOOLONG; return -1; }
+
+  ssh_key key = NULL;
+  if (ssh_pki_generate (kt, parameter, &key) != SSH_OK || !key
+      || ssh_pki_export_privkey_base64_format (key, NULL, NULL, NULL, &priv64,
+                                               SSH_FILE_FORMAT_OPENSSH) != SSH_OK
+      || ssh_pki_export_pubkey_base64 (key, &pub64) != SSH_OK
+      || asprintf (&line, "%s %s\n", ssh_key_type_to_char (ssh_key_type (key)), pub64) < 0)
     {
-      if (strcmp (line, "\n") == 0) break;
-      if (sscanf (line, "cmd-len %zu", &cmdlen) == 1) continue;
-      if (sscanf (line, "stdin-len %zu", &inlen) == 1) continue;
+      line = NULL;
+      errno = EIO;
+      goto done;
     }
-  blob cmd = {0}, in = {0}, out = {0}, err = {0};
-  int rc = 127;
-  char inpath[64] = "";
-  if (read_exact_blob (fd, &cmd, cmdlen) < 0 || read_exact_blob (fd, &in, inlen) < 0)
-    goto done;
-  if (in.n)
-    {
-      if (write_blob_temp (&in, inpath, sizeof inpath) < 0) goto done;
-    }
-  rc = run_local (cmd.p ? cmd.p : "", in.n ? inpath : NULL, target, &out, &err);
+  /* Both files have to be usable before either is changed. */
+  if ((fd = bsshd_open_key_file (path)) >= 0 && (pubfd = bsshd_open_key_file (pub)) >= 0
+      && bsshd_fill_key_file (fd, 0600, priv64) == 0)
+    rc = bsshd_fill_key_file (pubfd, 0644, line);
 
 done:
   {
-    char hdr[256];
-    int hn = snprintf (hdr, sizeof hdr, "BASHSSH1-RESP\nrc %d\nstdout-len %zu\nstderr-len %zu\n\n",
-                       rc, out.n, err.n);
-    if (hn > 0 && (size_t) hn < sizeof hdr)
-      {
-        write_all (fd, hdr, (size_t) hn);
-        write_all (fd, out.p ? out.p : "", out.n);
-        write_all (fd, err.p ? err.p : "", err.n);
-      }
+    int saved = errno;
+    if (fd >= 0 && close (fd) < 0) rc = -1;
+    if (pubfd >= 0) close (pubfd);
+    if (priv64)
+      explicit_bzero (priv64, strlen (priv64));
+    ssh_string_free_char (priv64);
+    ssh_string_free_char (pub64);
+    free (line);
+    ssh_key_free (key);
+    errno = saved;
   }
-  if (inpath[0]) unlink (inpath);
-  free (cmd.p); free (in.p); free (out.p); free (err.p);
-  return 0;
-}
-
-/* Create each placeholder through its own descriptor, without following a
-   symlink or truncating before the file has been verified and secured. */
-static int
-bsshd_write_placeholder_file (const char *path, const char *format, const char *type)
-{
-  int fd = open (path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600);
-  if (fd < 0) return -1;
-  struct stat st;
-  if (fstat (fd, &st) < 0)
-    { int saved = errno; close (fd); errno = saved; return -1; }
-  if (!S_ISREG (st.st_mode))
-    { close (fd); errno = EINVAL; return -1; }
-  if (fchmod (fd, 0600) < 0 || ftruncate (fd, 0) < 0)
-    { int saved = errno; close (fd); errno = saved; return -1; }
-  FILE *f = fdopen (fd, "w");
-  if (!f)
-    { int saved = errno; close (fd); errno = saved; return -1; }
-  if (fprintf (f, format, type) < 0)
-    { int saved = errno ? errno : EIO; fclose (f); errno = saved; return -1; }
-  if (fclose (f) < 0) return -1;
-  return 0;
-}
-
-/* Both the private placeholder and its public sidecar are required. */
-static int
-bsshd_write_placeholder_key (const char *path, const char *type)
-{
-  if (!path || !*path) { errno = EINVAL; return -1; }
-  char pub[512];
-  int n = snprintf (pub, sizeof pub, "%s.pub", path);
-  if (n <= 0 || (size_t) n >= sizeof pub) { errno = ENAMETOOLONG; return -1; }
-  if (!type) type = "ed25519";
-  if (bsshd_write_placeholder_file (path, "BASHSSHD-HOSTKEY %s\n", type) < 0)
-    return -1;
-  return bsshd_write_placeholder_file (pub, "sshd-%s AAAABASHOSHOSTKEY\n", type);
-}
-
-static int
-bsshd_write_real_hostkey (const char *path, const char *type)
-{
-  /* The three host key types Debian's sshd creates at install time. */
-  const char *kt_arg = "ed25519";
-  const char *bits = NULL;
-  if (type && *type && strcasecmp (type, "ed25519"))
-    {
-      if (!strcasecmp (type, "rsa"))
-        kt_arg = "rsa", bits = "3072";
-      else if (!strcasecmp (type, "ecdsa"))
-        kt_arg = "ecdsa", bits = "256";
-      else
-        { errno = EINVAL; return -1; }
-    }
-  struct bsshd_child_guard guard;
-  bsshd_child_guard_begin (&guard);
-  pid_t pid = fork ();
-  if (pid == 0)
-    {
-      bsshd_child_guard_child_end (&guard);
-      int nullfd = open ("/dev/null", O_RDWR);
-      if (nullfd >= 0)
-        {
-          dup2 (nullfd, STDIN_FILENO);
-          dup2 (nullfd, STDOUT_FILENO);
-          dup2 (nullfd, STDERR_FILENO);
-          if (nullfd > STDERR_FILENO) close (nullfd);
-        }
-      if (bits)
-        execlp ("ssh-keygen", "ssh-keygen", "-q", "-t", kt_arg, "-b", bits,
-                "-N", "", "-f", path, (char *) NULL);
-      else
-        execlp ("ssh-keygen", "ssh-keygen", "-q", "-t", kt_arg,
-                "-N", "", "-f", path, (char *) NULL);
-      _exit (127);
-    }
-  if (pid > 0)
-    {
-      int st = 0;
-      while (waitpid (pid, &st, 0) < 0 && errno == EINTR) ;
-      bsshd_child_guard_parent_end (&guard);
-      if (WIFEXITED (st) && WEXITSTATUS (st) == 0)
-        { chmod (path, 0600); return 0; }
-    }
-  else
-    bsshd_child_guard_parent_end (&guard);
-
-#if BSSHD_HAVE_LIBSSH_SERVER
-  if (bsshd_libssh_ensure_initialized () < 0)
-    { errno = EIO; return -1; }
-  enum ssh_keytypes_e kt = SSH_KEYTYPE_ED25519;
-  int parameter = 0;
-  if (!strcmp (kt_arg, "rsa"))
-    kt = SSH_KEYTYPE_RSA, parameter = 3072;
-  else if (!strcmp (kt_arg, "ecdsa"))
-    kt = SSH_KEYTYPE_ECDSA_P256, parameter = 256;
-
-  ssh_key key = NULL;
-  int rc = ssh_pki_generate (kt, parameter, &key);
-  if (rc != SSH_OK && key)
-    SSH_KEY_FREE (key);
-  if (rc != SSH_OK || !key)
-    { errno = EIO; return -1; }
-  rc = ssh_pki_export_privkey_file_format (key, NULL, NULL, NULL, path,
-                                           SSH_FILE_FORMAT_OPENSSH);
-  if (rc != SSH_OK)
-    rc = ssh_pki_export_privkey_file_format (key, NULL, NULL, NULL, path,
-                                             SSH_FILE_FORMAT_PEM);
-  if (rc == SSH_OK)
-    {
-      chmod (path, 0600);
-      char pub[512];
-      int n = snprintf (pub, sizeof pub, "%s.pub", path);
-      if (n > 0 && (size_t) n < sizeof pub)
-        ssh_pki_export_pubkey_file (key, pub);
-    }
-  ssh_key_free (key);
-  if (rc != SSH_OK)
-    { errno = EIO; return -1; }
-  return 0;
+  return rc;
 #else
   (void) path; (void) type;
   errno = ENOSYS;
@@ -2278,20 +2161,30 @@ bsshd_write_real_hostkey (const char *path, const char *type)
 #endif
 }
 
+/* Versions up to 0.1.7 wrote a file here that is no key. */
+static int
+bsshd_is_placeholder (const char *path)
+{
+  char head[17] = "";
+  int fd = open (path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+  ssize_t n = fd < 0 ? -1 : read (fd, head, sizeof head - 1);
+  if (fd >= 0)
+    close (fd);
+  return n == (ssize_t) sizeof head - 1 && !strcmp (head, "BASHSSHD-HOSTKEY");
+}
+
 static int keygen (WORD_LIST *args)
 {
   const char *path = NULL, *type = "ed25519", *w;
-  int encrypted = 0;
   while ((w = nw (&args)))
     {
       if ((!strcmp (w, "-f") || !strcmp (w, "-k")) && args) path = nw (&args);
       else if (!strcmp (w, "-t") && args) type = nw (&args);
-      else if (!strcmp (w, "--encrypted")) encrypted = 1;
+      else if (!strcmp (w, "--encrypted")) ;   /* always so */
       else if (!path) path = w;
     }
   if (!path) { builtin_error ("keygen -f PATH"); return EX_USAGE; }
-  if ((encrypted ? bsshd_write_real_hostkey (path, type)
-                 : bsshd_write_placeholder_key (path, type)) < 0)
+  if (bsshd_write_hostkey (path, type) < 0)
     {
       builtin_error ("keygen %s: %s", path, strerror (errno));
       return EXECUTION_FAILURE;
@@ -4633,7 +4526,7 @@ static int run (WORD_LIST *args)
   const char *config_path = NULL;
   bsshd_target_user target;
   memset (&target, 0, sizeof target);
-  int once = 0, key_explicit, encrypted = 0;
+  int once = 0, key_explicit;
   int allow_forwarding, allow_agent_forwarding, auth_methods;
   memset (&g_cli, 0, sizeof g_cli);
   long max_conn = 0;  /* 0 = unlimited */
@@ -4658,7 +4551,7 @@ static int run (WORD_LIST *args)
           config_path = nw (&args);
         }
 	      else if ((!strcmp (w, "-u") || !strcmp (w, "--user")) && args) target_user = nw (&args);
-	      else if (!strcmp (w, "--encrypted")) encrypted = 1;
+	      else if (!strcmp (w, "--encrypted")) ;   /* always so */
 	      else if (!strcmp (w, "--authority-v2"))
 	        g_authority_v2_encoding = BASHOS_AUTH_V2_STANDARD_PHC;
 	      else if (!strcmp (w, "--authority-v2-legacy-hex"))
@@ -4679,8 +4572,8 @@ static int run (WORD_LIST *args)
 	          puts ("    [--encrypted]");
 	          puts ("    [--auth-method publickey[,password]]");
 	          puts ("    [--authority-v2 | --authority-v2-legacy-hex] [--authority-v2-qualification]");
-	          puts ("    With --encrypted, password authentication uses the kernel verifier without a");
-	          puts ("    flag whenever /dev/bashos-auth-v2 exists; its refusal or error is final.");
+	          puts ("    Password authentication uses the kernel verifier without a flag whenever");
+	          puts ("    /dev/bashos-auth-v2 exists; its refusal or error is final.");
 	          puts ("    [--allow-forwarding] [--allow-agent-forwarding]");
 	          puts ("    [--auth-fail-max N] [--auth-fail-window-sec SEC] [--auth-fail-cooldown-sec SEC]");
 	          return EXECUTION_SUCCESS;
@@ -4726,12 +4619,11 @@ static int run (WORD_LIST *args)
                            &key_explicit, &auth_methods, &allow_forwarding,
                            &allow_agent_forwarding) < 0)
     return EX_USAGE;
-  if ((g_authority_v2_encoding && !encrypted) ||
-      (g_authority_v2_qualification && !g_authority_v2_encoding)) {
-    builtin_error ("run: versioned authority requires encrypted SSH and explicit --authority-v2");
+  if (g_authority_v2_qualification && !g_authority_v2_encoding) {
+    builtin_error ("run: --authority-v2-qualification requires --authority-v2");
     return EX_USAGE;
   }
-  if (encrypted) bsshd_route_latch ();
+  bsshd_route_latch ();
   if (target_user && target_user[0])
     {
       if (bsshd_fill_target_user (target_user, &target) < 0)
@@ -4742,12 +4634,7 @@ static int run (WORD_LIST *args)
    * is loud.  For the default path (built-in default OR BASHSSHD_HOSTKEY
    * env override), lazy auto-generate an Ed25519 host key on first start
    * so a fresh bash-os boot doesn't refuse without a manual
-   * `sshd keygen` step.  Encrypted mode writes a real libssh-readable
-   * key; native mode keeps the historical placeholder shape.
-   * If the lazy-gen itself fails (parent directory unwritable, etc.),
-   * fall back to the prior warning-and-proceed posture for the native
-   * listener.  Encrypted startup will still fail when libssh cannot load a
-   * host key. */
+   * `sshd keygen` step.  */
   if (key && key[0])
     {
       struct stat st;
@@ -4756,124 +4643,35 @@ static int run (WORD_LIST *args)
           if (key_explicit)
             { builtin_error ("host key %s: %s (run `sshd keygen -f %s` first)",
                              key, strerror (errno), key); return EXECUTION_FAILURE; }
-          if ((encrypted ? bsshd_write_real_hostkey (key, "ed25519")
-                         : bsshd_write_placeholder_key (key, "ed25519")) == 0)
-            fprintf (stderr, "sshd: auto-generated %s host key at %s\n",
-                     encrypted ? "encrypted Ed25519" : "placeholder", key);
-          else
-            fprintf (stderr, "sshd: warning: default host key %s missing (auto-gen failed: %s); v1 transport remains plaintext per docs/SECURITY-SSH.md\n",
-                     key, strerror (errno));
+          if (bsshd_write_hostkey (key, "ed25519") < 0)
+            { builtin_error ("host key %s: missing, and cannot be made: %s", key, strerror (errno));
+              return EXECUTION_FAILURE; }
+          fprintf (stderr, "sshd: made an Ed25519 host key at %s\n", key);
         }
       else if (!S_ISREG (st.st_mode))
         { builtin_error ("host key %s: not a regular file", key); return EXECUTION_FAILURE; }
+      else if (bsshd_is_placeholder (key))
+        {
+          if (key_explicit)
+            { builtin_error ("host key %s: written by an older version and not a key (run `sshd keygen -f %s`)",
+                             key, key); return EXECUTION_FAILURE; }
+          if (bsshd_write_hostkey (key, "ed25519") < 0)
+            { builtin_error ("host key %s: %s", key, strerror (errno)); return EXECUTION_FAILURE; }
+          fprintf (stderr, "sshd: made an Ed25519 host key at %s\n", key);
+        }
       else if (st.st_mode & (S_IRWXG | S_IRWXO))
         fprintf (stderr, "sshd: warning: host key %s mode %04o is group/other-readable (chmod 600)\n",
                  key, (unsigned) (st.st_mode & 07777));
     }
-  if (encrypted)
-    {
 #if BSSHD_HAVE_LIBSSH_SERVER
-	      return run_encrypted (addr, port, key, once, max_conn,
-	                            auth_fail_max, auth_fail_window_s,
-	                            auth_fail_cooldown_s,
-	                            target.enabled ? &target : NULL,
-	                            auth_methods,
-	                            allow_forwarding,
-	                            allow_agent_forwarding,
-	                            config_path);
+  return run_encrypted (addr, port, key, once, max_conn, auth_fail_max,
+                        auth_fail_window_s, auth_fail_cooldown_s,
+                        target.enabled ? &target : NULL, auth_methods,
+                        allow_forwarding, allow_agent_forwarding, config_path);
 #else
-      builtin_error ("run: --encrypted requires the libssh server transport, which is not compiled in");
-      return EXECUTION_FAILURE;
+  builtin_error ("run: the ssh transport is not compiled in");
+  return EXECUTION_FAILURE;
 #endif
-    }
-  int lfd = listen_tcp (addr, port);
-  if (lfd < 0) return EXECUTION_FAILURE;
-  stop_server = 0;
-  reload_server = 0;
-  install_term_handlers ();
-  bsshd_write_pidfile ();
-  fprintf (stderr, "sshd listening addr=%s port=%s\n", addr, port);
-  long served = 0;
-  while (!stop_server)
-    {
-      bsshd_reap_children ();
-      bsshd_reload_config_if_requested (config_path, &addr, &port, &key,
-                                        &key_explicit, &auth_methods,
-                                        &allow_forwarding,
-                                        &allow_agent_forwarding);
-      if (max_conn > 0 && served >= max_conn)
-        { fprintf (stderr, "sshd: reached --max-conn limit (%ld)\n", max_conn); break; }
-      struct sockaddr_storage peer;
-      socklen_t peer_len = sizeof peer;
-      int cfd = accept4 (lfd, (struct sockaddr *) &peer, &peer_len, SOCK_CLOEXEC);
-      if (cfd < 0 && errno == EINTR) continue;
-      if (cfd < 0) break;
-
-      /* Per-IP auth-fail rate-limit pre-handshake gate. */
-      int slot = -1;
-      char peer_ip[48] = "";
-      if (auth_fail_max > 0
-          && bsshd_peer_to_str (&peer, peer_ip, sizeof peer_ip) == 0)
-        {
-          slot = bsshd_peer_slot (peer_ip);
-          time_t now = time (NULL);
-          if (bsshd_peer_blocked (slot, auth_fail_max, auth_fail_window_s,
-                                  auth_fail_cooldown_s, now))
-            {
-              if (!bsshd_fail_tbl[slot].blocked_logged) {
-                fprintf (stderr,
-                         "sshd: rate-limited peer %s after %d failed attempts "
-                         "(window %lds, cooldown %lds)\n",
-                         peer_ip, bsshd_fail_tbl[slot].fails,
-                         auth_fail_window_s, auth_fail_cooldown_s);
-                bsshd_fail_tbl[slot].blocked_logged = 1;
-              }
-              close (cfd);
-              served++;
-              if (once) break;
-              continue;
-            }
-        }
-
-      struct bsshd_child_guard guard;
-      bsshd_child_guard_begin (&guard);
-      pid_t pid = fork ();
-      if (pid < 0)
-        {
-          bsshd_child_guard_parent_end (&guard);
-          close (cfd);
-          served++;
-          if (once) break;
-          continue;
-        }
-	      if (pid == 0)
-	        {
-	          bsshd_child_guard_child_end (&guard);
-	          bsshd_install_default_term_handlers ();
-	          char sid[64], peer_label[64] = "";
-          bsshd_peer_to_str (&peer, peer_label, sizeof peer_label);
-          bsshd_record_ssh_connection (cfd);
-          bsshd_session_record (sid, sizeof sid, "native", peer_label);
-          int hc = handle_client (cfd, target.enabled ? &target : NULL);
-          close (cfd);
-          bsshd_session_remove (sid);
-          _exit (hc < 0 ? 1 : 0);
-        }
-      bsshd_child_guard_parent_end (&guard);
-      close (cfd);
-      served++;
-
-      /* Reset/allow path: clear on success; record on handshake fail. */
-      if (auth_fail_max > 0 && slot >= 0)
-        bsshd_peer_clear (slot);
-
-      if (once) break;
-    }
-  close (lfd);
-  while (waitpid (-1, NULL, WNOHANG) > 0)
-    ;
-  bsshd_unlink_pidfile ();
-  return EXECUTION_SUCCESS;
 }
 
 static int bsshd_read_pidfile (pid_t *pid)
@@ -5026,7 +4824,7 @@ int sshd_builtin (WORD_LIST *list)
 }
 
 char *sshd_doc[] = {
-  "sshd native command-stream server",
+  "ssh server",
   "run [-a ADDR] [-p PORT] [-k HOSTKEY] [-F CONFIG] [-u USER] [--once] [--max-conn N]",
   "    [--encrypted]",
   "    [--auth-method publickey[,password]]",
@@ -5043,7 +4841,7 @@ char *sshd_doc[] = {
   "    --authority-v2 verifies passwords with the kernel's native verifier and",
   "    its pinned account records (--authority-v2-legacy-hex for trusted legacy",
   "    records; --authority-v2-qualification for the disposable test endpoint).",
-  "    With --encrypted the same route is used without a flag whenever",
+  "    The same route is used without a flag whenever",
   "    /dev/bashos-auth-v2 exists. A refusal or error of that authority is",
   "    final: no other password check is tried.",
   "status | stop | reload | sessions | kick SESSION_ID",
@@ -5051,12 +4849,13 @@ char *sshd_doc[] = {
   "    refuse further connections from that IP for the cooldown. Default off.",
   "    Default host-key path: /etc/bash-os/ssh/host_ed25519, overridable",
   "    via BASHSSHD_HOSTKEY in the environment.  Missing default-path key",
-  "    is lazy auto-generated on first start (mode 0600; encrypted uses Ed25519).",
+  "    is lazy auto-generated on first start (mode 0600, Ed25519).",
   "    -k may be repeated to offer several host keys (one per key type).",
   "    Missing explicit -k key still errors out per OpenSSH/Dropbear",
   "    convention; use `sshd keygen -f PATH` to pre-create.",
   "keygen [--encrypted] [-t ed25519|rsa|ecdsa] -f PATH",
-  "    --encrypted makes a real key: Ed25519, RSA 3072 or ECDSA P-256.",
+  "    makes a host key, Ed25519, RSA 3072 or ECDSA P-256, and PATH.pub.",
+  "    --encrypted has no effect, here and for run: the server always speaks SSH.",
   NULL
 };
 struct builtin sshd_struct = {
