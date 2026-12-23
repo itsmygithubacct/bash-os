@@ -25,7 +25,7 @@
       "expected_status": 0,
       "timeout": 60,
       "helpers_sha256": {
-        "helpers/mig-w1-procmock.py": "5e8fdfe486d69db01083d43236a14638b1e0f4167f943ed72ce29b0ad58d1917",
+        "helpers/mig-w1-procmock.py": "9a70c86fbc6766b42846bc9a154748f548b0182b3e1f04865a0d7819a4746a88",
         "helpers/mig-w1-netlib.py": "ce9aa14c904e1a6d02b2970eb9c644b1929fecf513ca0aa76566188616689d74"
       }
     },
@@ -53,7 +53,7 @@
       "expected_status": 0,
       "timeout": 60,
       "helpers_sha256": {
-        "helpers/mig-w1-procmock.py": "5e8fdfe486d69db01083d43236a14638b1e0f4167f943ed72ce29b0ad58d1917",
+        "helpers/mig-w1-procmock.py": "9a70c86fbc6766b42846bc9a154748f548b0182b3e1f04865a0d7819a4746a88",
         "helpers/mig-w1-netlib.py": "ce9aa14c904e1a6d02b2970eb9c644b1929fecf513ca0aa76566188616689d74"
       }
     },
@@ -81,7 +81,7 @@
       "expected_status": 0,
       "timeout": 60,
       "helpers_sha256": {
-        "helpers/mig-w1-procmock.py": "5e8fdfe486d69db01083d43236a14638b1e0f4167f943ed72ce29b0ad58d1917",
+        "helpers/mig-w1-procmock.py": "9a70c86fbc6766b42846bc9a154748f548b0182b3e1f04865a0d7819a4746a88",
         "helpers/mig-w1-netlib.py": "ce9aa14c904e1a6d02b2970eb9c644b1929fecf513ca0aa76566188616689d74"
       }
     },
@@ -109,7 +109,7 @@
       "expected_status": 0,
       "timeout": 60,
       "helpers_sha256": {
-        "helpers/mig-w1-procmock.py": "5e8fdfe486d69db01083d43236a14638b1e0f4167f943ed72ce29b0ad58d1917",
+        "helpers/mig-w1-procmock.py": "9a70c86fbc6766b42846bc9a154748f548b0182b3e1f04865a0d7819a4746a88",
         "helpers/mig-w1-netlib.py": "ce9aa14c904e1a6d02b2970eb9c644b1929fecf513ca0aa76566188616689d74"
       }
     },
@@ -137,7 +137,7 @@
       "expected_status": 0,
       "timeout": 60,
       "helpers_sha256": {
-        "helpers/mig-w1-procmock.py": "5e8fdfe486d69db01083d43236a14638b1e0f4167f943ed72ce29b0ad58d1917",
+        "helpers/mig-w1-procmock.py": "9a70c86fbc6766b42846bc9a154748f548b0182b3e1f04865a0d7819a4746a88",
         "helpers/mig-w1-netlib.py": "ce9aa14c904e1a6d02b2970eb9c644b1929fecf513ca0aa76566188616689d74"
       }
     },
@@ -165,7 +165,7 @@
       "expected_status": 0,
       "timeout": 60,
       "helpers_sha256": {
-        "helpers/mig-w1-procmock.py": "5e8fdfe486d69db01083d43236a14638b1e0f4167f943ed72ce29b0ad58d1917",
+        "helpers/mig-w1-procmock.py": "9a70c86fbc6766b42846bc9a154748f548b0182b3e1f04865a0d7819a4746a88",
         "helpers/mig-w1-netlib.py": "ce9aa14c904e1a6d02b2970eb9c644b1929fecf513ca0aa76566188616689d74"
       }
     }

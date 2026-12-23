@@ -69,15 +69,15 @@ if not args.native_only:
                 assert f'reads={expected_reads}' in p.stderr
             assert f'raw={int(mode != "dgram")}' in p.stderr
             print(f'PASS IPv{family} {mode} request/reply identity and payload')
-        p = summary(run(command, 'loss-duplicates'), 3, 2, 33)
+        p = summary(run(command, 'loss-duplicates'), 3, 2, 33.3333)
         assert 'reads=3' in p.stderr
-        print(f'PASS IPv{family} duplicate cannot satisfy next probe; 33% loss')
+        print(f'PASS IPv{family} duplicate cannot satisfy next probe; a third lost')
         for mode in ['timeout', 'late-reply', 'wrong-id', 'wrong-seq', 'wrong-payload']:
             summary(run(command, mode, rc=1), 3, 0, 100)
-        p = summary(run(f'ping -{family} -c 10 -w .25 -W 1 -i .1 {host}', 'clean'), 3, 3, 0)
-        assert 'elapsed=250.000' in p.stderr, p.stderr
-        p = summary(run(f'ping -{family} -c 10 -w .25 -W 1 -i .1 {host}', 'timeout', rc=1), 3, 0, 100)
-        assert 'elapsed=250.000' in p.stderr
+        p = summary(run(f'ping -{family} -w 1 -W 1 -i .4 {host}', 'clean'), 3, 3, 0)
+        assert 'elapsed=1000.000' in p.stderr, p.stderr
+        p = summary(run(f'ping -{family} -c 1 -w 1 -W .1 -i .4 {host}', 'timeout', rc=1), 3, 0, 100)
+        assert 'elapsed=1000.000' in p.stderr
         p = summary(run(command, 'timeout', rc=1), 3, 0, 100)
         assert 'elapsed=300.000' in p.stderr, p.stderr
         for mode in ['denied', 'denied-access', 'unsupported', 'send-error', 'short-send', 'poll-error',
@@ -101,9 +101,9 @@ if not args.native_only:
     p = summary(run('ping -q -c 1 -W 60 127.0.0.1', 'timeout', rc=1), 1, 0, 100)
     assert 'elapsed=60000.000' in p.stderr
     for option, values, status in [('-c', ['', '0', '-1', '1.5', 'x', '1x', '999999999999999999999'], 1),
-                                   ('-W', ['', '-1', 'nan', 'inf', '1x', '2147484'], 2),
-                                   ('-i', ['', '-1', 'nan', 'inf', '1x', '2147484'], 2),
-                                   ('-w', ['', '-1', 'nan', 'inf', '1x', '2147483648'], 1)]:
+                                   ('-W', ['', '-1', '-1x', 'nan', 'inf', '1e400', '2147483.648'], 2),
+                                   ('-i', ['', '-1', '-1x', 'nan', 'inf', '1e400', '2147483.648'], 2),
+                                   ('-w', ['', '-1', '.5', '1.5', '1.', 'nan', 'inf', '1x', '2147483648'], 1)]:
         for value in values:
             p = run(f'ping {option} {shlex.quote(value)} 127.0.0.1', 'clean', rc=status)
             assert 'FIXTURE' not in p.stderr
@@ -113,7 +113,7 @@ if not args.native_only:
     for command in ['ping', 'ping -c', 'ping -w', 'ping -Z 127.0.0.1',
                     'ping 127.0.0.1 extra', 'ping selftest-checksum extra', 'ping -T -w 1 127.0.0.1']:
         run(command, 'clean', rc=2)
-    for opts, n in [('-c 1 -W 60 -i 60', 1), ('-c 10000 -w .001 -W .1 -i .1', 1),
+    for opts, n in [('-c 1 -W 60 -i 60', 1), ('-c 1 -w 1 -W .1 -i .1', 1),
                     ('-c 10000 -W .1 -i .1', 10000)]:
         summary(run(f'ping -q {opts} 127.0.0.1', 'clean'), n, n, 0)
     p = run('before=(/proc/$$/fd/*); for ((i=0;i<100;i++)); do ping -q -c 1 127.0.0.1 >/dev/null || exit; done; '
@@ -185,8 +185,19 @@ if not args.sanitize:
         assert p.stdout == '' and p.stderr == f'ping: invalid argument: {err}\n', (opts, p.stdout, p.stderr)
     p = run('ping -c 1 -t 0 127.0.0.1', load=False, rc=2)
     assert p.stderr == 'ping: cannot set unicast time-to-live: Invalid argument\n', p.stderr
-    for opts in ['-w 0', '-w 1', '-w .5', '-l 1', '-t 64', '-S 4096']:
+    for opts in ['-w 0', '-w 1', '-m 0', '-l 1', '-t 64', '-S 4096']:
         summary(run(f'ping -q -c 1 -W 1 {opts} 127.0.0.1', load=False), 1, 1, 0)
+    # A -W or -i with text behind the number is warned of and used, as in iputils.
+    for opts, rest in [('-W 1x', 'x'), ('-i x', 'x'), ('-i 1,5', ',5'), ("-W '1 '", ' ')]:
+        p = summary(run(f'ping -q -c 1 {opts} 127.0.0.1', load=False), 1, 1, 0)
+        assert p.stderr == f'ping: option argument contains garbage: {rest}\nping: this will become fatal error in the future\n', p.stderr
+    for opts, err in [('-W -1', 'bad linger time: -1'), ("-i ''", 'bad timing interval: '), ('-W 2147483.648', 'bad linger time: 2147483.648'),
+                      ('-i nan', 'bad timing interval: nan: Numerical result out of range'), ('-M 1', 'invalid -M argument: 1')]:
+        p = run(f'ping -c 1 {opts} 127.0.0.1', load=False, rc=2)
+        assert p.stdout == '' and p.stderr == f'ping: {err}\n', (opts, p.stdout, p.stderr)
+    # The time in the last line ends with the last probe, not with the wait.
+    p = run('ping -q -c 1 127.0.0.1', load=False)
+    assert re.search(r'0% packet loss, time 0ms\nrtt ', p.stdout), p.stdout
     print('PASS -c/-w/-l/-t/-S/-s refuse bad values with iputils wording and status 1')
 if not args.sanitize:
     # Interrupt only this owned shell. Its trap verifies that Bash's unwind
