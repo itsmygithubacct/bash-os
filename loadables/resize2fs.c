@@ -42,10 +42,10 @@ static int rs_late;                     /* the filesystem is being written to */
 static struct { int force, least, show, progress, wide, narrow; unsigned debug; } rs;
 
 /* Bits for clusters, counted from the first block. */
-static unsigned char *rs_used;          /* in use before */
-static unsigned char *rs_files;         /* those that belong to files */
+static struct xw_bits rs_used;          /* in use before */
+static struct xw_bits rs_files;         /* those that belong to files */
 static uint64_t rs_dind;                /* the block that belongs to the resize inode */
-static unsigned char *rs_tables;        /* the tables of inodes afterwards, by block */
+static struct xw_bits rs_tables;        /* the tables of inodes afterwards, by block */
 
 /* What goes elsewhere, in the order of FROM. */
 struct rs_move { uint64_t from, to, n; };
@@ -97,6 +97,15 @@ rs_give_up (const char *why)
     rs_exit (1);
 }
 
+/* Something was found that has to be repaired before. */
+static void __attribute__ ((noreturn))
+rs_damaged (const char *what)
+{
+    fflush (stdout);
+    fprintf (stderr, "%s: %s: %s\nPlease run 'e2fsck -f %s' first.\n\n", rs_program, rs_device, what, rs_device);
+    rs_exit (1);
+}
+
 static const char *
 rs_why (int error)
 {
@@ -133,23 +142,11 @@ rs_clusters (const struct xf *x)
     return (x->blocks - x->first + x->ratio - 1) / x->ratio;
 }
 
-static int
-rs_bit (const unsigned char *map, uint64_t i)
-{
-    return map[i >> 3] >> (i & 7) & 1;
-}
-
-static void
-rs_set (unsigned char *map, uint64_t i)
-{
-    map[i >> 3] |= (unsigned char) (1u << (i & 7));
-}
-
 /* Whether BLOCK was in use before. */
 static int
 rs_was_used (uint64_t block)
 {
-    return block < rs_x.first || (block < rs_x.blocks && rs_bit (rs_used, rs_cluster (&rs_x, block)));
+    return block < rs_x.first || (block < rs_x.blocks && xw_bits_get (&rs_used, rs_cluster (&rs_x, block)));
 }
 
 /* What a group has besides files: its heads, bitmaps and table. */
@@ -307,7 +304,7 @@ rs_size (const char *text, uint64_t *to)
 struct rs_look
 {
     const struct xf *x;
-    unsigned char *claimed, *files, *shared;    /* by cluster */
+    struct xw_bits claimed, files, shared;      /* by cluster */
     uint32_t number;
     const char *wrong;
 };
@@ -325,19 +322,19 @@ rs_claim (struct rs_look *l, uint64_t block, uint64_t n, int file)
             return EUCLEAN;
         }
         c = rs_cluster (l->x, b);
-        if (rs_bit (l->claimed, c) && l->x->ratio == 1)
+        if (xw_bits_get (&l->claimed, c) && l->x->ratio == 1)
         {
             l->wrong = "a block is in use twice";
             return EUCLEAN;
         }
-        if (file && rs_bit (l->claimed, c) && !rs_bit (l->files, c))
+        if (file && xw_bits_get (&l->claimed, c) && !xw_bits_get (&l->files, c))
         {
             l->wrong = "a block of the filesystem itself is in a file";
             return EUCLEAN;
         }
-        rs_set (l->claimed, c);
+        xw_bits_set (&l->claimed, c);
         if (file)
-            rs_set (l->files, c);
+            xw_bits_set (&l->files, c);
     }
     return 0;
 }
@@ -415,25 +412,38 @@ rs_look_inode (struct rs_look *l, unsigned char *inode, int used)
     if ((r = xg_walk (x, inode, rs_claim_part, l)))
         return r;
     at = rs_attributes_at (x, inode);
-    if (at && at < x->blocks && at >= x->first && rs_bit (l->shared, rs_cluster (x, at)))
+    if (at && at < x->blocks && at >= x->first && xw_bits_get (&l->shared, rs_cluster (x, at)))
         return 0;                       /* several inodes may have the same */
     if (at && (r = rs_claim (l, at, 1, 1)) == 0)
-        rs_set (l->shared, rs_cluster (x, at));
+        xw_bits_set (&l->shared, rs_cluster (x, at));
     return r;
+}
+
+/* The bytes of B from bit I on, to the end of its part. */
+static const unsigned char *
+rs_bytes (const struct xw_bits *b, uint64_t i)
+{
+    static const unsigned char none[XW_PART];
+    const unsigned char *part = i / (XW_PART * 8) < b->n ? b->part[i / (XW_PART * 8)] : NULL;
+
+    return part ? part + i / 8 % XW_PART : none;
 }
 
 /* Go through all of X: every block that is in use belongs to one thing, and the
    bitmaps say the same. What files have goes to *FILES, all to *CLAIMED. */
 static int
-rs_look_at (const struct xf *x, unsigned char **files, unsigned char **claimed, const char **wrong)
+rs_look_at (const struct xf *x, struct xw_bits *files, struct xw_bits *claimed, const char **wrong)
 {
-    size_t room = (size_t) (rs_clusters (x) / 8 + 1), size = (size_t) x->group_inodes * x->inode_size;
-    struct rs_look l = { .x = x, .claimed = xf_alloc (room), .files = xf_alloc (room), .shared = xf_alloc (room) };
+    size_t size = (size_t) x->group_inodes * x->inode_size;
+    struct rs_look l = { .x = x };
     unsigned char *table = xf_alloc (size), *map = xf_alloc (x->bs);
     uint64_t free_blocks = 0, free_inodes = 0;
     static char text[100];
     int r = 0;
 
+    xw_bits_begin (&l.claimed, rs_clusters (x));
+    xw_bits_begin (&l.files, rs_clusters (x));
+    xw_bits_begin (&l.shared, rs_clusters (x));
     for (uint32_t g = 0; g < x->groups && r == 0; g++)
     {
         uint64_t super, old, single;
@@ -499,17 +509,31 @@ rs_look_at (const struct xf *x, unsigned char **files, unsigned char **claimed, 
         uint32_t n = (uint32_t) ((xf_group_last (x, g) - xf_group_first (x, g)) / x->ratio + 1), group_free = 0;
 
         r = xf_group_map (x, g, 0, map);
-        for (uint32_t i = 0; i < n && r == 0; i++)
+        for (uint32_t i = 0; i < n && r == 0;)
         {
-            int used = xf_bit (map, i);
+            const unsigned char *mine = rs_bytes (&l.claimed, from + i);
+            uint32_t some = XW_PART - (uint32_t) ((from + i) / 8 % XW_PART);
 
-            group_free += !used;
-            if (used != rs_bit (l.claimed, from + i))
+            if ((from + i) % 8 == 0 && n - i >= 8 && (some = some < (n - i) / 8 ? some : (n - i) / 8, memcmp (map + i / 8, mine, some)) == 0)
             {
-                snprintf (text, sizeof text, used ? "block %llu is noted as in use, but nothing has it" : "block %llu is in use, but noted as free",
-                          (unsigned long long) (x->first + (from + i) * x->ratio));
-                l.wrong = text;
-                r = EUCLEAN;
+                for (uint32_t k = 0; k < some; k++)
+                    group_free += 8 - (uint32_t) __builtin_popcount (mine[k]);
+                i += some * 8;
+                continue;
+            }
+            /* bit by bit: the end, or something is wrong */
+            for (uint32_t end = n - i > 8 ? n - n % 8 : n; i < end && r == 0; i++)
+            {
+                int used = xf_bit (map, i);
+
+                group_free += !used;
+                if (used != xw_bits_get (&l.claimed, from + i))
+                {
+                    snprintf (text, sizeof text, used ? "block %llu is noted as in use, but nothing has it" : "block %llu is in use, but noted as free",
+                              (unsigned long long) (x->first + (from + i) * x->ratio));
+                    l.wrong = text;
+                    r = EUCLEAN;
+                }
             }
         }
         if (r == 0 && group_free != xf_gd_count (x, g, GD_FREE_BLOCKS))
@@ -526,7 +550,7 @@ rs_look_at (const struct xf *x, unsigned char **files, unsigned char **claimed, 
     }
     free (table);
     free (map);
-    free (l.shared);
+    xw_bits_free (&l.shared);
     *files = l.files;
     *claimed = l.claimed;
     *wrong = l.wrong;
@@ -591,7 +615,7 @@ rs_shape (uint64_t blocks)
         table = (groups * (rs.wide ? 64 : rs.narrow ? 32 : x->desc_size) + x->bs - 1) / x->bs;
         if (groups * x->group_inodes > UINT32_MAX)
             return "Too many inodes";
-        if (table >= x->group_blocks)
+        if (table >= x->group_blocks && !(x->incompat & FI_META_BG))
             return "New size results in too many block group descriptors.";
         xf_p32 (y->sb + SB_BLOCKS, (uint32_t) blocks);
         if (xf_g32 (y->sb + SB_INCOMPAT) & FI_64BIT)
@@ -654,16 +678,16 @@ static uint64_t
 rs_place (uint64_t from, uint64_t to, uint64_t n, int strict)
 {
     uint64_t at = 0;
-    unsigned char *also = rs_w.also;
+    const struct xw_bits *before = rs_w.before;
 
     for (int turn = 0; turn < 2 && at == 0; turn++)
     {
-        rs_w.also = turn ? NULL : also;
+        rs_w.before = turn ? NULL : before;
         at = rs_find (from, to, n);
         if (at == 0 && !strict)
             at = rs_find (rs_y.first, rs_y.blocks, n);
     }
-    rs_w.also = also;
+    rs_w.before = before;
     if (at == 0)
         rs_give_up (strerror (ENOSPC));
     xw_mark_run (&rs_w, at, n, 1);
@@ -674,17 +698,36 @@ rs_place (uint64_t from, uint64_t to, uint64_t n, int strict)
 static int
 rs_can_stay (uint64_t at, uint64_t n)
 {
-    unsigned char *also = rs_w.also;
+    const struct xw_bits *before = rs_w.before;
     int r = at >= rs_y.first && at < rs_y.blocks && n <= rs_y.blocks - at;
 
-    rs_w.also = NULL;
+    rs_w.before = NULL;
     for (uint64_t i = 0; i < n && r; i++)
         r = !xw_used (&rs_w, at + i) || rs_y.ratio > 1;
-    rs_w.also = also;
+    rs_w.before = before;
     return r;
 }
 
 static const int rs_fields[3] = { GD_BLOCK_MAP, GD_INODE_MAP, GD_TABLE };
+
+/* The bitmaps before anything is placed: inodes as they were, no blocks. */
+static void
+rs_load (uint32_t group, int inodes, unsigned char *map)
+{
+    struct xf *y = &rs_y;
+    uint32_t n = inodes ? y->group_inodes : (uint32_t) ((xf_group_last (y, group) - xf_group_first (y, group)) / y->ratio + 1);
+
+    if (inodes && group < rs_x.groups)
+    {
+        int on = xh.on;
+
+        xh.on = 0;
+        rs_check (xf_group_map (&rs_x, group, 1, map));
+        xh.on = on;
+    }
+    if (n < y->bs * 8)
+        xf_set_bits (map, n, y->bs * 8 - n);
+}
 
 /* Set up the groups: heads first, then what can stay, then the rest. */
 static void
@@ -693,33 +736,24 @@ rs_groups (void)
     struct xf *x = &rs_x, *y = &rs_y;
     struct xw *w = &rs_w;
     uint32_t both = x->groups < y->groups ? x->groups : y->groups, flex = y->incompat & FI_FLEX_BG ? 1u << y->sb[SB_LOG_FLEX] : 1;
-    size_t room = (size_t) (rs_clusters (y) / 8 + 1), old = (size_t) (rs_clusters (x) / 8 + 1);
 
     y->gdt = xf_alloc ((size_t) y->desc_blocks * y->bs);
     xw_init (w, y);
-    w->also = xf_alloc (room > old ? room : old);
-    memcpy (w->also, rs_used, old);
+    w->before = &rs_used;
+    xw_bits_begin (&w->again, rs_clusters (x) > rs_clusters (y) ? rs_clusters (x) : rs_clusters (y));
+    w->load = rs_load;
     xf_p32 (y->sb + SB_FREE_INODES, 0);
     xw_set_free_blocks (y, 0);
     for (uint32_t g = 0; g < y->groups; g++)
     {
         uint32_t clusters = (uint32_t) ((xf_group_last (y, g) - xf_group_first (y, g)) / y->ratio + 1), free_inodes = y->group_inodes;
 
-        w->block_maps[g] = xf_alloc (y->bs);
-        w->inode_maps[g] = xf_alloc (y->bs);
-        if (clusters < y->bs * 8)
-            xf_set_bits (w->block_maps[g], clusters, y->bs * 8 - clusters);
-        if (y->group_inodes < y->bs * 8)
-            xf_set_bits (w->inode_maps[g], y->group_inodes, y->bs * 8 - y->group_inodes);
         w->changed[g] = 3;
         if (g < both)
         {
             unsigned char *d = xf_gd (y, g);
 
             memcpy (d, xf_gd (x, g), x->desc_size < y->desc_size ? x->desc_size : y->desc_size);
-            rs_check (xf_group_map (x, g, 1, w->inode_maps[g]));
-            if (y->group_inodes < y->bs * 8)
-                xf_set_bits (w->inode_maps[g], y->group_inodes, y->bs * 8 - y->group_inodes);
             for (int i = 0; i < 3; i++)
                 xw_set_block (y, g, rs_fields[i], 0);
             free_inodes = xf_gd_count (x, g, GD_FREE_INODES);
@@ -860,9 +894,9 @@ rs_room_for (uint64_t n, uint64_t *got)
     {
         never = n < never ? n : never;
         at = xw_find (&rs_w, goal, 1);
-        if (at == 0 && rs_w.also)
+        if (at == 0 && rs_w.before)
         {   /* only places are left that something else has today */
-            rs_w.also = NULL;
+            rs_w.before = NULL;
             never = UINT64_MAX;
             return rs_room_for (n, got);
         }
@@ -877,34 +911,61 @@ rs_room_for (uint64_t n, uint64_t *got)
 static uint64_t
 rs_plan_moves (void)
 {
-    uint64_t clusters = rs_clusters (&rs_x), total = 0, inside = rs_clusters (&rs_y);
-    unsigned char *also = rs_w.also, *go = xf_alloc ((size_t) (clusters / 8 + 1));
+    struct xf *y = &rs_y;
+    uint64_t total = 0, clusters = rs_clusters (&rs_x);
+    struct xw_bits go;
 
-    rs_w.also = NULL;
-    for (uint64_t c = 0; c < clusters; c++)
-        if (rs_bit (rs_files, c))
+    xw_bits_begin (&go, clusters);
+    for (size_t p = 0; p < rs_files.n; p++)
+        for (uint32_t k = 0; rs_files.part[p] && k < XW_PART; k++)
         {
-            uint64_t block = rs_x.first + c * rs_x.ratio;
+            unsigned all = rs_files.part[p][k], step = y->group_clusters % 8 ? 1 : 8;
 
-            if (c >= inside || xw_used (&rs_w, block))
-            {
-                rs_set (go, c);
-                total++;
+            for (unsigned b = 0; all && b < 8; b += step)
+            {   /* eight clusters at a time when they are in one group for sure */
+                unsigned files = all & (step == 8 ? 255 : 1u << b), stay = 0;
+                uint64_t c = ((uint64_t) p * XW_PART + k) * 8;
+                uint32_t g = (uint32_t) ((c + b) / y->group_clusters), at = (uint32_t) ((c + b) % y->group_clusters), n;
+
+                if (files == 0)
+                    continue;
+                if (g < y->groups)
+                {
+                    unsigned char *map = xw_block_map (&rs_w, g);
+
+                    stay = step == 8 ? files & ~(unsigned) map[at / 8] : xf_bit (map, at) ? 0 : files;
+                    if (stay)
+                    {
+                        map[at / 8] |= (unsigned char) (step == 8 ? stay : 1u << at % 8);
+                        n = (uint32_t) __builtin_popcount (stay);
+                        xw_set_count (y, g, GD_FREE_BLOCKS, xf_gd_count (y, g, GD_FREE_BLOCKS) - n);
+                        xw_set_free_blocks (y, xw_free_blocks (y) - (uint64_t) n * y->ratio);
+                        if (xw_lazy (y))
+                            xw_flags (y, g, 0, GF_BLOCK_UNINIT);
+                    }
+                }
+                for (int i = 0; i < 8; i++)
+                    if ((files & ~stay) >> i & 1)
+                    {
+                        xw_bits_set (&go, c + i);
+                        total++;
+                    }
             }
         }
-    for (uint64_t c = 0; c < clusters && c < inside; c++)
-        if (rs_bit (rs_files, c) && !rs_bit (go, c))
-            xw_mark (&rs_w, rs_x.first + c * rs_x.ratio, 1);
-    rs_w.also = also;
     if (total && rs_x.ratio > 1)
         rs_give_up ("Contents would have to move, which is not done here with clusters (bigalloc),");
-    if (total > xw_free_blocks (&rs_y))
+    if (total > xw_free_blocks (y))
         rs_give_up (strerror (ENOSPC));
     for (uint64_t c = 0; c < clusters; c++)
     {
         uint64_t n = 0;
 
-        while (c + n < clusters && n < 32768 && rs_bit (go, c + n))
+        if (go.part[c / (XW_PART * 8)] == NULL)
+        {
+            c |= XW_PART * 8 - 1;
+            continue;
+        }
+        while (c + n < clusters && n < 32768 && xw_bits_get (&go, c + n))
             n++;
         for (uint64_t done = 0, got; done < n; done += got)
         {
@@ -918,7 +979,7 @@ rs_plan_moves (void)
         if (n)
             c += n - 1;
     }
-    free (go);
+    xw_bits_free (&go);
     return total;
 }
 
@@ -1152,7 +1213,7 @@ rs_extents (uint32_t number, unsigned char *inode, int renamed)
 
         for (size_t i = 0; i < m.n; i++)
             xw_mark (&rs_w, rs_to_one (m.nodes[i]), 0);
-        if (rs_w.also)
+        if (rs_w.before)
         {   /* rather free blocks, but the old ones of the map will do */
             uint64_t want = m.runs.n / ((rs_x.bs - 12) / 12) * 2 + 8, seen = 0;
 
@@ -1165,7 +1226,7 @@ rs_extents (uint32_t number, unsigned char *inode, int renamed)
                 at = next;
             }
             if (seen < want)
-                rs_w.also = NULL;
+                rs_w.before = NULL;
         }
         nodes = xw_map_extents (&rs_w, number, inode, &m.runs, goal);
         rs_check (rs_w.error);
@@ -1348,6 +1409,31 @@ rs_all_inodes (int pass)
 
 struct rs_folder { int change; };
 
+/* The inode that a name for WAS leads to now. A name for an inode that was free
+   would come to lead to a file that got this number. */
+static uint32_t
+rs_name_to (uint32_t was)
+{
+    uint32_t now = was ? rs_new_name (was) : 0;
+    size_t low = 0, high = rs_nnames;
+
+    if (now != was || was == 0)
+        return now;
+    while (low < high)
+    {   /* the new numbers stand in order, too */
+        size_t middle = (low + high) / 2;
+
+        if (rs_names[middle].to < was)
+            low = middle + 1;
+        else
+            high = middle;
+    }
+    if (was > rs_y.inodes || (low < rs_nnames && rs_names[low].to == was)
+        || !xf_bit (xw_inode_map (&rs_w, (was - 1) / rs_y.group_inodes), (was - 1) % rs_y.group_inodes))
+        rs_damaged ("a name leads to an inode that is not in use");
+    return now;
+}
+
 /* Put new numbers into a block of a directory. */
 static int
 rs_folder_block (void *data, int kind, uint64_t at, uint64_t logical, uint32_t count, unsigned char *block)
@@ -1365,7 +1451,7 @@ rs_folder_block (void *data, int kind, uint64_t at, uint64_t logical, uint32_t c
 
         for (size_t e = 0; r == 0 && e + 8 <= bs;)
         {
-            uint32_t n = xf_g16 (b + e + 4), was = xf_g32 (b + e), now = was ? rs_new_name (was) : 0;
+            uint32_t n = xf_g16 (b + e + 4), was = xf_g32 (b + e), now = rs_name_to (was);
 
             if (n == 0 || n == 65535)
                 n = bs > 65535 ? bs : n;
@@ -1398,7 +1484,7 @@ rs_folder_part (unsigned char *b, size_t n)
 
     for (size_t e = 0; e + 8 <= n;)
     {
-        uint32_t length = xf_g16 (b + e + 4), was = xf_g32 (b + e), now = was ? rs_new_name (was) : 0;
+        uint32_t length = xf_g16 (b + e + 4), was = xf_g32 (b + e), now = rs_name_to (was);
 
         if (length < 8 || length % 4 || e + length > n)
             rs_check (EUCLEAN);
@@ -1417,7 +1503,7 @@ rs_folder_part (unsigned char *b, size_t n)
 static int
 rs_folder_inside (unsigned char *inode)
 {
-    uint32_t extra = xf_g16 (inode + 128), size = rs_y.inode_size, parent = xf_g32 (inode + 40), now = rs_new_name (parent);
+    uint32_t extra = xf_g16 (inode + 128), size = rs_y.inode_size, parent = xf_g32 (inode + 40), now = rs_name_to (parent);
     unsigned char *base = inode + 128 + extra + 4, *end = inode + size;
     int change = parent != now;
 
@@ -1460,7 +1546,7 @@ rs_all_folders (void)
             struct rs_folder f = { 0 };
             uint32_t number = g * y->group_inodes + i + 1;
 
-            if (!xf_bit (rs_w.inode_maps[g], i))
+            if (!xf_bit (xw_inode_map (&rs_w, g), i))
                 continue;
             rs_check (xf_inode (y, number, inode));
             if (xf_g16 (inode) >> 12 != 4 || xf_g16 (inode + 26) == 0)
@@ -1488,7 +1574,7 @@ rs_all_folders (void)
 static int
 rs_stage (uint64_t block)
 {
-    return !rs_was_used (block) ? 0 : block < rs_y.blocks && rs_bit (rs_tables, block) ? 1 : 2;
+    return !rs_was_used (block) ? 0 : block < rs_y.blocks && xw_bits_get (&rs_tables, block) ? 1 : 2;
 }
 
 static int
@@ -1552,16 +1638,12 @@ rs_resize (uint64_t length)
     struct xf *x = &rs_x, *y = &rs_y, z;
     uint64_t moved;
     const char *wrong;
-    unsigned char *files, *claimed;
+    struct xw_bits files, claimed;
     int r;
 
     r = rs_look_at (x, &rs_files, &rs_used, &wrong);
     if (r == EUCLEAN)
-    {
-        fflush (stdout);
-        fprintf (stderr, "%s: %s: %s\nPlease run 'e2fsck -f %s' first.\n\n", rs_program, rs_device, wrong ? wrong : "a map of blocks is damaged", rs_device);
-        rs_exit (1);
-    }
+        rs_damaged (wrong ? wrong : "a map of blocks is damaged");
     rs_check (r);
     if (rs_regular && length * x->bs > rs_length)
     {
@@ -1576,7 +1658,7 @@ rs_resize (uint64_t length)
         if (rs_dind && rs_can_stay (rs_dind, 1))
             rs_w.resize_at = rs_dind;
         if (xw_find (&rs_w, 0, 1) == 0)
-            rs_w.also = NULL;
+            rs_w.before = NULL;
         if (rs_w.resize_at == 0 && xw_find (&rs_w, 0, 1) == 0)
             rs_give_up (strerror (ENOSPC));
         rs_move_tables ();
@@ -1626,8 +1708,8 @@ rs_resize (uint64_t length)
     if (wrong == NULL)
     {
         r = rs_look_at (&z, &files, &claimed, &wrong);
-        free (files);
-        free (claimed);
+        xw_bits_free (&files);
+        xw_bits_free (&claimed);
         if (r && wrong == NULL)
             wrong = rs_why (r);
         xf_close (&z);
@@ -1638,10 +1720,10 @@ rs_resize (uint64_t length)
         fprintf (stderr, "%s: the result would not be in order: %s\n", rs_program, wrong);
         rs_give_up ("Internal error");
     }
-    rs_tables = xf_alloc ((size_t) (y->blocks / 8 + 1));
+    xw_bits_begin (&rs_tables, y->blocks);
     for (uint32_t g = 0; g < y->groups; g++)
         for (uint32_t i = 0; i < y->table_blocks; i++)
-            rs_set (rs_tables, xf_gd_block (y, g, GD_TABLE) + i);
+            xw_bits_set (&rs_tables, xf_gd_block (y, g, GD_TABLE) + i);
     rs_signals (SIG_IGN);
     r = rs_write_out ();
     if (r)
@@ -1761,7 +1843,7 @@ rs_main (int argc, char **argv)
     uint64_t least, blocks, length, room;
     int c, use, explicit;
 
-    signal (SIGPIPE, SIG_DFL);
+    bos_pipe_as_given ();
     setvbuf (stderr, NULL, _IOLBF, BUFSIZ);
     rs_program = name;
     fprintf (stderr, "resize2fs " XF_VERSION "\n");
@@ -1883,8 +1965,9 @@ rs_main (int argc, char **argv)
                      "your own risk!  Use the force option if you want to go ahead anyway.\n\n");
             rs_exit (1);
         }
-        if (x->incompat & FI_RECOVER || xf_g32 (x->sb + SB_LAST_ORPHAN))
-            rs_check_first ();          /* also with -f: what is in the journal would be lost */
+        if (x->incompat & FI_RECOVER || xf_g32 (x->sb + SB_LAST_ORPHAN) || x->ro_compat & FR_ORPHANS)
+            rs_check_first ();          /* also with -f: what is in the journal would be lost,
+                                           and the orphan file has the old numbers of inodes */
         if ((wrong = xc_mmp_begin (x, &rs_mmp, rs_device)))
             rs_die ("%s while trying to open %s", wrong, rs_device);
         rs_locked = rs_mmp.data != NULL;

@@ -11,6 +11,45 @@
 
 #include "ext-fs.h"
 
+/* Bits for very many clusters: parts without any take no memory. */
+enum { XW_PART = 4096 };                /* bytes */
+struct xw_bits { unsigned char **part; size_t n; };
+
+static void XF_UNUSED
+xw_bits_begin (struct xw_bits *b, uint64_t count)
+{
+    b->n = (size_t) (count / (XW_PART * 8) + 1);
+    b->part = xf_alloc (b->n * sizeof *b->part);
+}
+
+static void XF_UNUSED
+xw_bits_free (struct xw_bits *b)
+{
+    for (size_t i = 0; i < b->n; i++)
+        free (b->part[i]);
+    free (b->part);
+    b->part = NULL;
+    b->n = 0;
+}
+
+static int XF_UNUSED
+xw_bits_get (const struct xw_bits *b, uint64_t i)
+{
+    const unsigned char *part = i / (XW_PART * 8) < b->n ? b->part[i / (XW_PART * 8)] : NULL;
+
+    return part ? part[i / 8 % XW_PART] >> (i & 7) & 1 : 0;
+}
+
+static void XF_UNUSED
+xw_bits_set (struct xw_bits *b, uint64_t i)
+{
+    unsigned char **part = b->part + i / (XW_PART * 8);
+
+    if (*part == NULL)
+        *part = xf_alloc (XW_PART);
+    (*part)[i / 8 % XW_PART] |= (unsigned char) (1u << (i & 7));
+}
+
 struct xw
 {
     uint64_t resize_at;         /* a free block for the map of the resize inode; 0: any */
@@ -23,6 +62,11 @@ struct xw
     uint64_t base;                      /* where the filesystem begins, in bytes */
     uint64_t leaf;                      /* a block taken already for the next leaf of extents */
     unsigned char *also;                /* by cluster: in use, whatever the bitmaps say; or NULL */
+    const struct xw_bits *before;       /* the same, but never changed here; or NULL */
+    struct xw_bits again;               /* of those: given back, so that they may be taken again */
+    /* Gives a map that was not looked at, in place of the disk. No block is in use then
+       in groups without a map, and maps are given back when they are written. */
+    void (*load) (uint32_t group, int inodes, unsigned char *map);
     int first;                          /* leave the copies of the superblock and descriptors alone */
 };
 
@@ -157,6 +201,11 @@ xw_block_map (struct xw *w, uint32_t group)
         int r;
 
         w->block_maps[group] = xf_alloc (w->x->bs);
+        if (w->load)
+        {
+            w->load (group, 0, w->block_maps[group]);
+            return w->block_maps[group];
+        }
         r = xf_group_map (w->x, group, 0, w->block_maps[group]);
         if (r && !w->error)
             w->error = r < 0 ? EIO : r;
@@ -172,6 +221,11 @@ xw_inode_map (struct xw *w, uint32_t group)
         int r;
 
         w->inode_maps[group] = xf_alloc (w->x->bs);
+        if (w->load)
+        {
+            w->load (group, 1, w->inode_maps[group]);
+            return w->inode_maps[group];
+        }
         r = xf_group_map (w->x, group, 1, w->inode_maps[group]);
         if (r && !w->error)
             w->error = r < 0 ? EIO : r;
@@ -186,9 +240,16 @@ xw_used (struct xw *w, uint64_t block)
 
     if (block < w->x->first || block >= w->x->blocks)
         return 1;
-    if (w->also && xf_bit (w->also, (uint32_t) ((block - w->x->first) / w->x->ratio)))
-        return 1;
+    if (w->also || w->before)
+    {
+        uint64_t c = (block - w->x->first) / w->x->ratio;
+
+        if ((w->also && w->also[c >> 3] >> (c & 7) & 1) || (w->before && xw_bits_get (w->before, c) && !xw_bits_get (&w->again, c)))
+            return 1;
+    }
     group = xw_group_of (w->x, block);
+    if (w->load && w->block_maps[group] == NULL)
+        return 0;
     return xf_bit (xw_block_map (w, group), (uint32_t) ((block - xf_group_first (w->x, group)) / w->x->ratio));
 }
 
@@ -212,6 +273,8 @@ xw_mark (struct xw *w, uint64_t block, int used)
 
         w->also[c >> 3] = (unsigned char) ((w->also[c >> 3] & ~(1u << (c & 7))) | (used ? 1u << (c & 7) : 0));
     }
+    if (w->before && !used)
+        xw_bits_set (&w->again, (block - x->first) / x->ratio);
     if (!(map[bit >> 3] & mask) == !used)
         return;
     map[bit >> 3] ^= mask;
@@ -918,6 +981,25 @@ xw_map_csum (const struct xf *x, const unsigned char *map, uint32_t bits)
     return xf_crc (x->seed, map, bits / 8);
 }
 
+/* Write a bitmap; not when the disk has it already and memory counts. */
+static void XF_UNUSED
+xw_map_out (struct xw *w, uint64_t block, const unsigned char *map)
+{
+    if (w->load)
+    {
+        unsigned char *now = xf_alloc (w->x->bs);
+        int same = xf_read (w->x, block, now) == 0 && memcmp (now, map, w->x->bs) == 0;
+
+        free (now);
+        if (same)
+        {
+            w->wrote += w->x->bs;       /* the count of kilobytes does not depend on it */
+            return;
+        }
+    }
+    xw_block (w, block, map);
+}
+
 /* Write the changed bitmaps and all descriptors; then the superblocks. */
 static int XF_UNUSED
 xw_write_groups (struct xw *w)
@@ -927,25 +1009,39 @@ xw_write_groups (struct xw *w)
 
     for (uint32_t g = 0; g < x->groups; g++)
     {
-        if (w->changed[g] & 1 && w->block_maps[g])
+        if (w->changed[g] & 1 && (w->block_maps[g] || w->load))
         {
             int lazy = xw_lazy (x) && xf_g16 (xf_gd (x, g) + GD_FLAGS) & GF_BLOCK_UNINIT;
 
+            if (!lazy)
+                xw_block_map (w, g);
             if (x->ro_compat & FR_CSUM)
                 xw_set_count (x, g, GD_BLOCK_CSUM, lazy ? 0 : xw_map_csum (x, w->block_maps[g], x->group_clusters));
             if (!lazy)
-                xw_block (w, xf_gd_block (x, g, GD_BLOCK_MAP), w->block_maps[g]);
+                xw_map_out (w, xf_gd_block (x, g, GD_BLOCK_MAP), w->block_maps[g]);
+            if (w->load)
+            {
+                free (w->block_maps[g]);
+                w->block_maps[g] = NULL;
+            }
         }
-        if (w->changed[g] & 2 && w->inode_maps[g])
+        if (w->changed[g] & 2 && (w->inode_maps[g] || w->load))
         {
             int lazy = xw_lazy (x) && xf_g16 (xf_gd (x, g) + GD_FLAGS) & GF_INODE_UNINIT;
 
-            if (x->group_inodes < x->bs * 8)
+            if (!lazy)
+                xw_inode_map (w, g);
+            if (x->group_inodes < x->bs * 8 && w->inode_maps[g])
                 xf_set_bits (w->inode_maps[g], x->group_inodes, x->bs * 8 - x->group_inodes);
             if (x->ro_compat & FR_CSUM)
                 xw_set_count (x, g, GD_INODE_CSUM, lazy ? 0 : xw_map_csum (x, w->inode_maps[g], x->group_inodes));
             if (!lazy)
-                xw_block (w, xf_gd_block (x, g, GD_INODE_MAP), w->inode_maps[g]);
+                xw_map_out (w, xf_gd_block (x, g, GD_INODE_MAP), w->inode_maps[g]);
+            if (w->load)
+            {
+                free (w->inode_maps[g]);
+                w->inode_maps[g] = NULL;
+            }
         }
         w->changed[g] = 0;
         if (xw_lazy (x))
