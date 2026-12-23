@@ -1485,7 +1485,9 @@ further than git: where a server sends on to another one, the request to that on
 has what the settings say of its own address, while git keeps to those of the
 first, an `sslVerify = false`, a client certificate and a header with a token among
 them. An `Authorization` or `Cookie` in an `http.extraHeader` for all addresses is
-left out there too.
+left out there too; a header of any other name, such as `X-Token`, is sent on, as
+by git: one that is a secret belongs in `http.<address>.extraHeader`.
+
 
 `pinnedPubkey` and `sslCipherList` cannot be done here, so that a request they are
 for is refused. A key with a password is not opened, a proxy is not spoken to by

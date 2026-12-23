@@ -564,6 +564,12 @@ case $1 in Username*) echo someone;; *) printf 'a-secret\\nmore\\n';; esac
             server.seen.clear()
             bgit('ls-remote', f'{here}/a%b.git', cwd=scoped, status=128)
             check([h.get('X-Bash-Os') for h in server.seen] == ['all'], 'a bare % in an address')
+            (scoped/'secret').write_text('X-Secret: 1\n')
+            (scoped/'.gitconfig').write_text(f'[http]\n\textraHeader = @{scoped}/secret\n')
+            server.seen.clear()
+            bgit('ls-remote', url, cwd=scoped)
+            check(server.seen and not any(h.get('X-Secret') for h in server.seen),
+                  'a header is not a file to be sent')
             # A proxy for one address: the other server takes the part of it.
             server.seen.clear()
             other.seen.clear()

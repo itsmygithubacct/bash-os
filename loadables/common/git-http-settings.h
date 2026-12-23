@@ -127,6 +127,12 @@ git_http_headers (git_context *ctx, const struct git_url_form *form, int elsewhe
         }
         if (elsewhere && !fit.host && (!strncasecmp (entry->value, "Authorization:", 14) ||
                                        !strncasecmp (entry->value, "Cookie:", 7))) continue;
+        if (*entry->value == '@') {
+            /* curl would send the lines of a file of that name. */
+            fflush (stdout);
+            fprintf (stderr, "warning: http.extraHeader '%s' is no header and is left out\n", entry->value);
+            continue;
+        }
         git_http_word (words, "-H", entry->value);
     }
     if (words->n > start) words->secret = 1;
