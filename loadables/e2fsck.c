@@ -2791,6 +2791,21 @@ ck_orphan_stays (uint32_t number, const unsigned char *inode)
     return 1;
 }
 
+/* Let the list go on with NEXT after NUMBER. */
+static void
+ck_orphan_next (uint32_t number, uint32_t next)
+{
+    unsigned char *inode = xf_alloc (ck_fs.inode_size);
+
+    if (xf_inode (&ck_fs, number, inode) == 0 && xf_g32 (inode + 20) != next)
+    {
+        xf_p32 (inode + 20, next);
+        ck_put (number, inode);
+        ck_wrote = 1;
+    }
+    free (inode);
+}
+
 /* Whether the list of orphans can be followed to its end. */
 static int
 ck_orphans_whole (void)
@@ -2897,7 +2912,7 @@ ck_orphans (void)
 {
     struct xf *x = &ck_fs;
     unsigned char *inode = xf_alloc (x->inode_size);
-    uint32_t next = xf_g32 (x->sb + SB_LAST_ORPHAN), file = xf_g32 (x->sb + SB_ORPHAN_FILE), kept = 0;
+    uint32_t next = xf_g32 (x->sb + SB_LAST_ORPHAN), file = xf_g32 (x->sb + SB_ORPHAN_FILE), kept = 0, first = 0;
 
     if (next && !ck_orphan_good (next, inode))
     {
@@ -2923,11 +2938,10 @@ ck_orphans (void)
         next = xf_g32 (inode + 20);
         if (ck_orphan_stays (now, inode))
         {
-            if (xf_g32 (inode + 20) != kept)
-            {
-                xf_p32 (inode + 20, kept);
-                ck_put (now, inode);
-            }
+            if (kept)
+                ck_orphan_next (kept, now);
+            else
+                first = now;
             kept = now;
         }
         else
@@ -2935,7 +2949,10 @@ ck_orphans (void)
         xf_p32 (x->sb + SB_LAST_ORPHAN, next);
     }
     if (kept)
-        xf_p32 (x->sb + SB_LAST_ORPHAN, kept);
+    {
+        ck_orphan_next (kept, next);
+        xf_p32 (x->sb + SB_LAST_ORPHAN, first);
+    }
     kept = 0;
     if (!ck_no && x->compat & FC_ORPHAN_FILE && x->ro_compat & FR_ORPHANS && file && file <= x->inodes)
     {

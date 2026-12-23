@@ -433,6 +433,20 @@
       "stdout": "## -p f\nf: Orphaned inode 14 has an attribute in an inode of its own (ea_inode); it stays for the kernel to clear.\nf: clean, 15/384 files, 1190/6144 blocks\nstatus 0\n14\n## -p f\nf: Orphaned inode 14 has an attribute in an inode of its own (ea_inode); it stays for the kernel to clear.\nf: clean, 15/384 files, 1190/6144 blocks\nstatus 0\n14\n"
     },
     {
+      "id": "gone_with_attributes",
+      "kind": "contract",
+      "purpose": "Several deleted files with an attribute in an inode of its own all stay on the list, in its order.",
+      "requires": [
+        "e2fsck",
+        "mke2fs"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000 E2FSCK_TIME=1700000000 MKE2FS_CONFIG=conf\nprintf '%s\\n' '[defaults]' 'blocksize = 1024' 'inode_size = 256' 'inode_ratio = 16384' 'lazy_itable_init = 0' 'base_features = sparse_super,large_file,filetype,resize_inode,dir_index,ext_attr' '[fs_types]' 'ext3 = {' 'features = has_journal' '}' 'ext4 = {' 'features = has_journal,extent,huge_file,flex_bg,metadata_csum,64bit,dir_nlink,extra_isize' '}' 'small = {' 'x = 1' '}' 'floppy = {' 'x = 1' '}' > conf\nU=11111111-2222-3333-4444-555555555555\nmkdir -p t/one/two; printf 'some text\\n' > t/one/two/file; touch -d @1600000000 t/one/two/file t/one/two t/one t\nnew () { rm -f \"$1\"; n=$1; shift; truncate -s \"$1\" $n; shift; mke2fs -q -F -U $U -E hash_seed=$U,root_owner=0:0 -d t \"$@\" $n; }\nnum () { od -An -tu4 -j$2 -N4 $1 | tr -d ' '; }\nino () { echo $(($(num $1 2056) * 1024 + ($2 - 1) * ${S:-256} + $3)); }\nput () { printf \"$3\" | dd of=$1 bs=1 seek=$2 conv=notrunc status=none; }\nfsck () { echo \"## $*\"; e2fsck \"$@\" < /dev/null > .o 2> .e && r=0 || r=$?; cat .o; sed 's/^/2: /; s/^2: .*line [0-9]*: /2: /' .e; echo \"status $r\"; }\nfor v in 1 2 3; do printf 'a value' > t/value$v; echo $v > t/file$v; done; touch -d @1600000000 t/* t; new f 6M -t ext4 -O ea_inode,^metadata_csum\n# Files 14, 15 and 16 are deleted, on the list in this order; each has its attribute in one of 17, 18 and 19.\nlink () { put $1 $(ino $1 $2 20) \"\\\\0$(printf %o $3)\\\\000\\\\000\\\\000\"; }\ngone () { o=$(ino f $1 0); put f $((o + 26)) '\\000'; put f $((o + 2)) '\\000\\000'; put f $((o + 24)) '\\000\\000'; }\nhas () { put f $(ino f $2 34) '\\040'; put f $(($(ino f $1 0) + 160)) \"\\\\000\\\\000\\\\002\\\\352\\\\001\\\\001\\\\000\\\\000\\\\0$(printf %o $2)\\\\000\\\\000\\\\000\\\\012\\\\000\\\\000\\\\000\\\\000\\\\000\\\\000\\\\000a\"; }\nlist () { echo $(num $1 1256) $(num $1 $(ino $1 14 20)) $(num $1 $(ino $1 15 20)) $(num $1 $(ino $1 16 20)); }\nfor n in 14 15 16; do gone $n; has $n $((n + 3)); done; link f 14 15; link f 15 16; link f 16 0; put f 1256 '\\016'; list f\nfor m in -p -p -y; do fsck $m f > .r; list f; done\nrm -f i p f .o .e .r",
+      "stdout": "14 15 16 0\n14 15 16 0\n14 15 16 0\n14 15 16 0\n"
+    },
+    {
       "id": "totals",
       "kind": "parity",
       "purpose": "Wrong totals in the superblock alone, which the kernel leaves behind when it is stopped, are repaired with -p, without a word but with status 1; the message without a terminal.",
