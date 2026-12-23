@@ -820,7 +820,7 @@ bgit_ref_update (const bgit_repo *repo, const char *refname,
               (!exists && bgit_ref_no_room (repo, refname)) ||
               bgit_lock_write (&lock, line, (size_t) len) < 0 ||
               /* The objects first, then the logs, then the ref. */
-              bgit_loose_settle_with (lock.fd, lock.lock_path) < 0;
+              bgit_loose_settle_with (lock.fd, lock.lock_path, BGIT_SYNC_REF) < 0;
     /* A ref set to what it already held has not moved, and git's log of it
        records moves. HEAD is written elsewhere, where a checkout logs the
        move whether the id changed or not. The logs come first, HEAD's as well when
@@ -869,7 +869,7 @@ bgit_ref_set (const bgit_repo *repo, const char *refname, const char *new_sha,
     int rc = bgit_ref_check_old (repo, refname, old_sha, current, &exists) < 0 ||
              (!exists && bgit_ref_no_room (repo, refname)) ||
              bgit_lock_write (&lock, line, (size_t) len) < 0 ||
-             bgit_lock_commit (&lock) < 0 ? -1 : 0;
+             bgit_lock_commit_part (&lock, BGIT_SYNC_REF) < 0 ? -1 : 0;
     if (rc) bgit_lock_rollback (&lock);
     bgit_lock_rollback (&head);
     return rc;
@@ -888,7 +888,7 @@ bgit_reflog_replace (const bgit_repo *repo, const char *refname, const char *tex
         return -1;
     }
     /* The old log stays until the new one is on the disk as a whole. */
-    if (bgit_lock_write (&lock, text, len) < 0 || bgit_lock_commit (&lock) < 0) {
+    if (bgit_lock_write (&lock, text, len) < 0 || bgit_lock_commit_part (&lock, BGIT_SYNC_REF) < 0) {
         bgit_lock_rollback (&lock);
         return -1;
     }
@@ -933,7 +933,7 @@ bgit_reflog_drop (const bgit_repo *repo, const char *refname, size_t index, cons
         if (bgit_lock_write (&lock, line, (size_t) put) < 0) goto done;
     }
     if (bgit_reflog_replace (repo, refname, text, len) < 0) goto done;
-    rc = *new_id ? bgit_lock_commit (&lock) : 0;
+    rc = *new_id ? bgit_lock_commit_part (&lock, BGIT_SYNC_REF) : 0;
 done:
     bgit_lock_rollback (&lock);
     for (size_t i = 0; i < n; i++) free (lines[i]);
@@ -971,7 +971,7 @@ bgit_symref_write (const bgit_repo *repo, const char *name, const char *target,
     int len = snprintf (line, sizeof line, "ref: %s\n", target);
     if (len < 0 || len >= (int) sizeof line ||
         bgit_lock_write (&lock, line, (size_t) len) < 0 ||
-        bgit_lock_commit (&lock) < 0) {
+        bgit_lock_commit_part (&lock, BGIT_SYNC_REF) < 0) {
         bgit_lock_rollback (&lock);
         return -1;
     }
@@ -1038,7 +1038,7 @@ bgit_packed_refs_remove (const bgit_repo *repo, const char *refname, bgit_lock *
     }
     for (size_t i = 0; i < n; i++)
         if (bgit_lock_write (lock, keep[i], strlen (keep[i])) < 0) goto oom;
-    int rc = bgit_lock_commit (lock);
+    int rc = bgit_lock_commit_part (lock, BGIT_SYNC_REF);
     bgit_packed_forget ();
     for (size_t i = 0; i < n; i++) free (keep[i]);
     free (keep);
@@ -1399,7 +1399,7 @@ bgit_packed_put (struct bgit_packed_list *list, bgit_lock *lock, int peeled)
 static int
 bgit_packed_write (struct bgit_packed_list *list, bgit_lock *lock, int peeled)
 {
-    int rc = bgit_packed_put (list, lock, peeled) < 0 ? -1 : bgit_lock_commit (lock);
+    int rc = bgit_packed_put (list, lock, peeled) < 0 ? -1 : bgit_lock_commit_part (lock, BGIT_SYNC_REF);
     bgit_packed_forget ();
     return rc;
 }

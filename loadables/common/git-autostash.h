@@ -59,7 +59,8 @@ git_autostash_begin (git_context *ctx, struct git_state *state, const char *file
     }
     int fd = rc ? -1 : open (path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
     size_t len = strlen (line);
-    rc = fd < 0 || write (fd, line, len) != (ssize_t) len || fsync (fd) < 0;
+    rc = fd < 0 || write (fd, line, len) != (ssize_t) len ||
+         bgit_sync (fd, BGIT_SYNC_REF) < 0;
     if (fd >= 0 && close (fd) < 0) rc = 1;
     if (rc) {
         git_fatal ("could not note the changes put aside in '%s': %s", path, strerror (errno));

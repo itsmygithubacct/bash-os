@@ -217,7 +217,8 @@ static int git_names_whole;
 
 /* A path of the repository's, written from where the command was run: the
    same path where that is the top, and with as many ../ as it takes
-   otherwise. Returns BUF, or PATH where nothing had to change. */
+   otherwise, or ./ for the folder itself. Returns BUF, or PATH where nothing
+   had to change. */
 static const char *
 git_path_from_here (const git_context *ctx, const char *path, char *buf,
                     size_t size)
@@ -577,6 +578,20 @@ git_logs_use (const bgit_config *cfg)
     return 0;
 }
 
+/* What the configuration wants on the disk at once. Where git keeps the pack
+   that a clone gets and has it on the disk, a small one is taken apart here:
+   its objects are to be as safe. */
+static int git_cloning;
+
+static void
+git_sync_use (const bgit_config *cfg)
+{
+    static const char objects[] = "core.fsyncobjectfiles";
+    bgit_sync_use (bgit_config_get (cfg, "core.fsync"), bgit_config_get (cfg, "core.fsyncmethod"),
+                   bgit_config_get (cfg, objects) ? bgit_config_bool (cfg, objects, 0) : -1);
+    if (git_cloning && bgit_sync_wanted (BGIT_SYNC_PACK)) bgit_sync_more (BGIT_SYNC_LOOSE);
+}
+
 static int
 git_context_open (git_context *ctx)
 {
@@ -621,6 +636,7 @@ git_context_open (git_context *ctx)
     if ((wait = bgit_config_get (&ctx->cfg, "core.packedrefstimeout")))
         bgit_wait_packed = atoi (wait);
     if (git_abbrev_refused (&ctx->cfg)) return -1;
+    git_sync_use (&ctx->cfg);
     git_convert_use (ctx);
     git_index_form_use (ctx);
     if (git_shared_settings (&ctx->cfg) < 0) return GIT_EXIT_FATAL;
@@ -1169,6 +1185,7 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
     bgit_config usual;
     int bad = bgit_config_load (&usual, NULL, git_overrides, git_n_overrides) < 0 ||
               git_logs_use (&usual) < 0;
+    if (!bad) git_sync_use (&usual);
     bgit_config_release (&usual);
     if (bad) return GIT_EXIT_FATAL;
     int logs = !bare && bgit_logs_wanted < 0;
@@ -2804,7 +2821,7 @@ git_index_freshen (git_context *ctx, bgit_index_entry *entries, size_t n,
                 git_index_same (&now, &git_index_seen) &&
                 bgit_index_restat (path, entries, n, fresh, git_index_write_lock,
                                    &lock) == 0 &&
-                bgit_lock_commit (&lock) == 0)
+                bgit_lock_commit_part (&lock, BGIT_SYNC_INDEX) == 0)
                 git_index_note (path);
             else bgit_lock_rollback (&lock);
         }
@@ -13744,7 +13761,7 @@ git_head_detach (git_context *ctx, struct git_state *state, const char *commit,
         (message && bgit_reflog_append (&ctx->repo, "HEAD",
                                         state->have_head ? state->head : NULL, commit,
                                         message) < 0) ||
-        bgit_lock_commit (&lock) < 0) {
+        bgit_lock_commit_part (&lock, BGIT_SYNC_REF) < 0) {
         bgit_lock_rollback (&lock);
         return -1;
     }
@@ -20080,7 +20097,6 @@ git_bundle_create (git_context *ctx, const char *file, WORD_LIST *words, long ve
         fwrite (pack, 1, pack_len, stream);
         int bad = fflush (stream) != 0 || ferror (stream);
         if (!to_stdout) {
-            if (!bad && fsync (fd) < 0 && errno != EINVAL) bad = 1;
             int why = errno;
             if (fclose (stream) != 0 && !bad) { bad = 1; why = errno; }
             if (!bad && rename (lock, file) < 0) { bad = 1; why = errno; }
@@ -23988,7 +24004,7 @@ git_pack_put (const char *base, const unsigned char *pack, size_t len,
         }
         done += (size_t) some;
     }
-    int bad = done < len || fchmod (fd, bgit_file_mode (0444)) < 0 || fsync (fd) < 0;
+    int bad = done < len || fchmod (fd, bgit_file_mode (0444)) < 0 || bgit_sync (fd, BGIT_SYNC_PACK) < 0;
     int why = errno;
     if (!bad) bgit_share (tmp);
     if (close (fd) < 0 && !bad) {
@@ -24186,13 +24202,14 @@ git_old_packs (const char *pack_dir, struct git_old_pack **out, size_t *n_out)
     return 0;
 }
 
-/* Have what was written to PATH, a file or a folder, on the disk. */
+/* Have what was written to PATH, a file or a folder, on the disk, if PART is
+   wanted there. */
 static int
-git_sync_path (const char *path)
+git_sync_path (const char *path, int part)
 {
+    if (!bgit_sync_wanted (part)) return 0;
     int fd = open (path, O_RDONLY);
-    int rc = fd < 0 ? -1 : fsync (fd);
-    if (rc < 0 && fd >= 0 && errno == EINVAL) rc = 0;
+    int rc = fd < 0 ? -1 : bgit_sync (fd, part);
     if (fd >= 0) close (fd);
     return rc;
 }
@@ -24385,7 +24402,7 @@ git_repack_promised (git_context *ctx, const struct git_old_pack *old, size_t n_
     if (!status && (git_pack_promise (base, "") < 0 ||
                     git_pack_put (base, body, len, entries, n, checksum) < 0))
         status = GIT_EXIT_FATAL;
-    if (!status && (git_sync_path (path) < 0 || git_sync_path (pack_dir) < 0))
+    if (!status && (git_sync_path (path, BGIT_SYNC_PACK_INDEX) < 0 || git_sync_path (pack_dir, BGIT_SYNC_PACK) < 0))
         status = git_fatal ("cannot write %s: %s", path, strerror (errno));
     free (body);
     free (entries);
@@ -24457,7 +24474,8 @@ git_repack_run (git_context *ctx, int all, int remove_redundant, time_t expire)
         if (git_pack_put (base, body, body_len, entries, n, checksum) < 0)
             status = GIT_EXIT_FATAL;
         snprintf (path, sizeof path, "%s.idx", base);
-        if (!status && (git_sync_path (path) < 0 || git_sync_path (pack_dir) < 0))
+        if (!status && (git_sync_path (path, BGIT_SYNC_PACK_INDEX) < 0 ||
+                        git_sync_path (pack_dir, BGIT_SYNC_PACK) < 0))
             status = git_fatal ("cannot write %s: %s", path, strerror (errno));
     }
     free (body);
@@ -24771,7 +24789,7 @@ git_gc_expire_log (git_context *ctx, const char *path, const char *refname,
             if (out) {
                 int ok = kept_len == 0 ||
                          fwrite (kept, 1, kept_len, out) == kept_len;
-                if (fflush (out) != 0 || (fdatasync (fileno (out)) < 0 && errno != EINVAL)) ok = 0;
+                if (fflush (out) != 0 || bgit_sync (fileno (out), BGIT_SYNC_REF) < 0) ok = 0;
                 if (fclose (out) != 0) ok = 0;
                 bgit_share (temp);
                 if (!ok || rename (temp, path) != 0) unlink (temp);
@@ -30601,6 +30619,8 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
        configuration to read: what the far end wants said, and where a
        credential for it is kept. */
     if (bgit_config_load (&ctx->cfg, NULL, git_overrides, git_n_overrides) < 0) return GIT_EXIT_FATAL;
+    git_cloning = 1;
+    git_sync_use (&ctx->cfg);
     int placed = git_clone_place (target);
     struct dirent *entry = NULL;
     DIR *there = aside ? opendir (aside) : NULL;
@@ -38241,6 +38261,8 @@ git_run (WORD_LIST *list)
     }
     if (!bgit_env ("GIT_REFLOG_ACTION", git_action_given, sizeof git_action_given))
         *git_action_given = '\0';
+    bgit_sync_use (NULL, NULL, -1);
+    git_cloning = 0;
 again:
     /* Global options come before the command, as in git. */
     while (list) {

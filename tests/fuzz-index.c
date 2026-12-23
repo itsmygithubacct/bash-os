@@ -7,17 +7,17 @@
  * commands that only look, and decoded into entries for the ones that
  * edit — out of a file in memory, so a run costs no disk.
  */
-#define _GNU_SOURCE
+#define _GNU_SOURCE 1
 #include <stdarg.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include "../loadables/_git/lock.c"
 #include "../loadables/_git/index.c"
 #include "../loadables/_sha1dc/sha1.h"
 
 void builtin_error (const char *format, ...) { (void) format; }
-void bgit_share (const char *path) { (void) path; }
-mode_t bgit_file_mode (mode_t mode) { return mode; }
-int bgit_loose_settle_with (int with, const char *name) { (void) with; (void) name; return 0; }
+int bgit_loose_settle_with (int with, const char *name, int part) { (void) with; (void) name; (void) part; return 0; }
+void *xmalloc (size_t n) { void *p = malloc (n ? n : 1); if (!p) abort (); return p; }
 
 int
 bgit_sha1 (const unsigned char *data, size_t n, unsigned char digest[20])

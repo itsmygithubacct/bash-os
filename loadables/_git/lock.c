@@ -124,6 +124,14 @@ bgit_lock_abandon (bgit_lock *lock)
     lock->fd = -1;
 }
 
+mode_t
+bgit_file_mode (mode_t mode)
+{
+    mode_t mask = umask (0);
+    umask (mask);
+    return mode & ~mask;
+}
+
 int bgit_wait_ref = 100, bgit_wait_packed = 1000;
 
 int
@@ -273,12 +281,105 @@ bgit_lock_forget (bgit_lock *lock)
     lock->next = NULL;
 }
 
+/* ---- what is flushed ---------------------------------------------------- */
+
+enum { BGIT_SYNC_USUAL = BGIT_SYNC_PACK | BGIT_SYNC_PACK_INDEX | BGIT_SYNC_GRAPH };
+static int bgit_sync_parts = BGIT_SYNC_USUAL;
+static int bgit_sync_start;             /* begin to write, but do not wait for the disk */
+
+int
+bgit_sync_wanted (int part)
+{
+    return bgit_sync_parts & part;
+}
+
+/* The parts a word of LEN bytes stands for. As in git the beginning of a name
+   will do, so that "pack" is for the indexes of packs, too. */
+static int
+bgit_sync_named (const char *word, size_t len)
+{
+    static const struct { const char *name; int parts; } names[] = {
+        { "loose-object", BGIT_SYNC_LOOSE }, { "pack", BGIT_SYNC_PACK },
+        { "pack-metadata", BGIT_SYNC_PACK_INDEX }, { "commit-graph", BGIT_SYNC_GRAPH },
+        { "index", BGIT_SYNC_INDEX }, { "objects", BGIT_SYNC_LOOSE | BGIT_SYNC_PACK },
+        { "reference", BGIT_SYNC_REF },
+        { "derived-metadata", BGIT_SYNC_PACK_INDEX | BGIT_SYNC_GRAPH },
+        { "committed", BGIT_SYNC_LOOSE | BGIT_SYNC_PACK | BGIT_SYNC_REF },
+        { "added", BGIT_SYNC_LOOSE | BGIT_SYNC_PACK | BGIT_SYNC_REF | BGIT_SYNC_INDEX },
+        { "all", BGIT_SYNC_USUAL | BGIT_SYNC_LOOSE | BGIT_SYNC_REF | BGIT_SYNC_INDEX } };
+    int parts = 0;
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+        if (!strncmp (names[i].name, word, len)) parts |= names[i].parts;
+    return parts;
+}
+
+static void
+bgit_sync_warn (const char *text, size_t len, const char *before, const char *after)
+{
+    fflush (stdout);
+    fprintf (stderr, "warning: %s%.*s%s\n", before, (int) len, text, after);
+}
+
+void
+bgit_sync_use (const char *parts, const char *method, int objects)
+{
+    int start = BGIT_SYNC_USUAL, more = 0, less = 0;
+    bgit_sync_start = 0;
+    while (parts && *parts) {
+        size_t len = strcspn (parts, ",");
+        const char *word = parts;
+        parts += len + (parts[len] == ',');
+        int minus = len && *word == '-';
+        size_t size = len - (size_t) minus;
+        /* "none" is only known at the end. */
+        if (!strcmp (word, "none")) start = 0;
+        else if (size) {
+            int some = bgit_sync_named (word + minus, size);
+            if (minus) less |= some;
+            else more |= some;
+            if (!some)
+                bgit_sync_warn (word + minus, size, "ignoring unknown core.fsync component '", "'");
+        }
+    }
+    bgit_sync_parts = (start & ~less) | more;
+    if (objects >= 0) {
+        bgit_sync_warn ("", 0, "core.fsyncObjectFiles is deprecated; use core.fsync instead", "");
+        /* As in git, "false" takes nothing away. */
+        if (objects) bgit_sync_parts |= BGIT_SYNC_LOOSE;
+    }
+    if (!method || !strcmp (method, "fsync") || !strcmp (method, "batch")) ;
+    else if (!strcmp (method, "writeout-only")) bgit_sync_start = 1;
+    else bgit_sync_warn (method, strlen (method), "ignoring unknown core.fsyncMethod value '", "'");
+}
+
+void
+bgit_sync_more (int part)
+{
+    bgit_sync_parts |= part;
+}
+
+int
+bgit_sync (int fd, int part)
+{
+    if (!bgit_sync_wanted (part)) return 0;
+    if (bgit_sync_start &&
+        sync_file_range (fd, 0, 0, SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE |
+                                   SYNC_FILE_RANGE_WAIT_AFTER) == 0) return 0;
+    return fdatasync (fd) < 0 && errno != EINVAL ? -1 : 0;
+}
+
 int
 bgit_lock_commit (bgit_lock *lock)
 {
+    return bgit_lock_commit_part (lock, 0);
+}
+
+int
+bgit_lock_commit_part (bgit_lock *lock, int part)
+{
     if (!lock || lock->fd < 0) return -1;
     /* What it names comes first, if some of that is still held. */
-    if (bgit_loose_settle_with (lock->fd, lock->lock_path) < 0) {
+    if (bgit_loose_settle_with (lock->fd, lock->lock_path, part) < 0) {
         bgit_lock_rollback (lock);
         return -1;
     }

@@ -592,7 +592,7 @@ bgit_form_put_shared (const char *name, const struct bgit_form_out *out)
         if (w <= 0) bad = 1;
         else at += (size_t) w;
     }
-    if (!bad && bgit_loose_settle_with (fd, tmp) < 0) bad = 1;
+    if (!bad && bgit_loose_settle_with (fd, tmp, BGIT_SYNC_INDEX) < 0) bad = 1;
     if (close (fd) < 0) bad = 1;
     if (bad || rename (tmp, name) < 0) {
         int why = errno;

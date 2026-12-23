@@ -62,6 +62,7 @@
 #include "arrayfunc.h"
 
 #include "_git_index.h"
+#include "_git_lock.h"
 #include "_git_odb.h"
 #include "_git_tree.h"
 
@@ -2043,6 +2044,8 @@ int
 index_builtin (WORD_LIST *list)
 {
     if (!list) { builtin_usage (); return EX_USAGE; }
+    /* What this command writes is on the disk when it ends; core.fsync is git's. */
+    bgit_sync_use ("all", NULL, -1);
     const char *cmd = list->word->word;
     WORD_LIST *args = list->next;
     if (!strcmp (cmd, "read"))   return bidx_read_cmd (args);

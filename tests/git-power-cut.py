@@ -6,6 +6,10 @@ what was synced is on the disk then. And the command is killed at any moment.
 Debian's git has to find the repository sound afterwards, with all that was in
 it before, and the command has to work when it is given again.
 
+Power cuts are tried with core.fsync=all: without a setting only packs are
+synced, as with Debian's git, which promises nothing about the last seconds.
+Kills are tried both ways, as a killed program leaves what it wrote.
+
 usage: git-power-cut.py BASH [MODULE]     MODULE: a git.so to load first
 """
 import os
@@ -54,6 +58,9 @@ CASES = (
 def git(line, top, **more):
     return subprocess.run([GIT] + line.split(), cwd=top, env=ENV, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True, errors='replace', **more)
+
+
+SYNCED = {'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'core.fsync', 'GIT_CONFIG_VALUE_0': 'all'}
 
 
 def ours(line, top, more={}, limit=60, wait=None):
@@ -176,7 +183,7 @@ def main():
             if wait is None:
                 with open(work + '/state', 'wb') as f:
                     f.truncate(8 << 20)
-                more = {'LD_PRELOAD': shim, 'CUT_AT': str(at), 'CUT_STATE': work + '/state', **(more or {})}
+                more = {'LD_PRELOAD': shim, 'CUT_AT': str(at), 'CUT_STATE': work + '/state', **SYNCED, **(more or {})}
             code, said = ours(line, work + '/r', more or {}, wait=wait)
             wrong = f'status {code}: {said[:300]}' if code not in (0, -signal.SIGKILL) else sound(name, work, before, line, named)
             shutil.rmtree(os.path.dirname(work))
@@ -208,7 +215,7 @@ def main():
             whole = max(time.time() - begin, .02)
             shutil.rmtree(top + '/time')
             for i in range(kills):
-                cut, wrong = once(name, line, 0, wait=start * .5 + dice.random() * (whole - start * .5))
+                cut, wrong = once(name, line, 0, SYNCED if i % 2 else {}, wait=start * .5 + dice.random() * (whole - start * .5))
                 if wrong:
                     failed.append(name)
                     print(f'git-power-cut: FAIL {name}, killed: {wrong}')

@@ -2583,6 +2583,20 @@ leave files alone that lie behind a link inside `refs/`; git goes through both.
 `obj`, `index` and `pack` stay in-process, for shell loops that call them
 many times.
 
+## What is on the disk
+
+As Git does without a setting, a new pack and its index are on the disk
+before they get their names, and a repack deletes nothing before that.
+Loose objects, refs and the index are written under another name and then
+renamed, but not waited for: a program that ends at any moment leaves
+nothing half written, a computer that loses its power can lose what was
+written in the last seconds. `core.fsync=committed` has loose objects and
+refs on the disk as well, `core.fsync=all` also the index;
+`core.fsyncMethod=writeout-only` and `core.fsyncObjectFiles` are read,
+`batch` is taken as `fsync`. A small pack that a clone or a fetch takes
+apart follows the setting for loose objects; in a clone it is flushed.
+`obj`, `index` and `pack` have what they write on the disk in any case.
+
 ## How it is checked
 
 `tests/git-parity.py` runs a scenario — a plain shell script of git

@@ -21,10 +21,13 @@
 #define _GNU_SOURCE 1
 #include <stdarg.h>
 #include <sys/mman.h>
+#include "../loadables/_git/lock.c"
 #include "../loadables/_git/index.c"
 #include "../loadables/index.c"
 
 void builtin_error (const char *format, ...) { (void) format; }
+void *xmalloc (size_t n) { void *p = malloc (n ? n : 1); if (!p) abort (); return p; }
+int bgit_loose_settle_with (int with, const char *name, int part) { (void) with; (void) name; (void) part; return 0; }
 void builtin_usage (void) {}
 void sh_wrerror (void) {}
 int legal_identifier (const char *name) { (void) name; return 1; }

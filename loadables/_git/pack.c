@@ -27,8 +27,8 @@
 
 #include "loadables.h"
 
-#include "lock.h"
 #include "pack.h"
+#include "lock.h"
 #include "odb.h"
 
 const char *
@@ -183,7 +183,7 @@ bgit_pack_write_loose (const char *repo, const char *sha,
         }
         off += (size_t) w;
     }
-    fdatasync (fd);
+    bgit_sync (fd, BGIT_SYNC_LOOSE);
     close (fd);
     if (rename (tmp, path) < 0) {
         builtin_error ("rename %s -> %s: %s", tmp, path, strerror (errno));
@@ -1643,7 +1643,7 @@ bgit_pack_write_idx_temp (const char *idx_path, struct bgit_pack_idx_entry *ents
         }
         off += (size_t) w;
     }
-    int bad = off < idx_len || fchmod (fd, bgit_file_mode (0444)) < 0 || fdatasync (fd) < 0;
+    int bad = off < idx_len || fchmod (fd, bgit_file_mode (0444)) < 0 || bgit_sync (fd, BGIT_SYNC_PACK_INDEX) < 0;
     int why = errno;
     if (!bad) bgit_share (tmp);
     if (close (fd) < 0 && !bad) {

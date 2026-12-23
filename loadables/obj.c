@@ -58,6 +58,7 @@
 #include "arrayfunc.h"
 
 #include "_git_odb.h"
+#include "_git_lock.h"
 #include "_git_repo.h"
 
 /* git cat-file exits 128 ("fatal") on a missing/unresolvable/malformed
@@ -900,6 +901,8 @@ int
 obj_builtin (WORD_LIST *list)
 {
     if (!list) { builtin_usage (); return EX_USAGE; }
+    /* What this command writes is on the disk when it ends; core.fsync is git's. */
+    bgit_sync_use ("all", NULL, -1);
     /* --batch, --batch-check and hash --stdin-paths read stdin with getline.
        A builtin does not fork, so the stream outlives the call: without this,
        the EOF flag from a previous invocation makes the next one read no

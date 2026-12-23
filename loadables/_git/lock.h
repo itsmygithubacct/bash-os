@@ -16,6 +16,7 @@
 #define BASH_OS_GIT_LOCK_H
 
 #include <stddef.h>
+#include <sys/types.h>
 
 typedef struct bgit_lock bgit_lock;
 
@@ -69,8 +70,31 @@ extern void (*bgit_lock_undo) (void);
 /* Write into the held lock. */
 int bgit_lock_write (bgit_lock *lock, const void *data, size_t n);
 
-/* Flush, close and rename the lock over its file. */
+/* Close the lock and rename it over its file. The second one first has it on
+   the disk if PART is wanted there. */
 int bgit_lock_commit (bgit_lock *lock);
+int bgit_lock_commit_part (bgit_lock *lock, int part);
+
+/* MODE without what the umask takes away, for a file made by mkstemp. */
+mode_t bgit_file_mode (mode_t mode);
+
+/* The parts of a repository that core.fsync tells apart. */
+enum { BGIT_SYNC_LOOSE = 1, BGIT_SYNC_PACK = 2, BGIT_SYNC_PACK_INDEX = 4,
+       BGIT_SYNC_GRAPH = 8, BGIT_SYNC_REF = 16, BGIT_SYNC_INDEX = 32 };
+
+/* What is to be on the disk before it gets its name. As in git these are the
+   packs and their indexes, until a configuration says otherwise. */
+int bgit_sync_wanted (int part);
+
+/* Take over core.fsync, core.fsyncMethod and core.fsyncObjectFiles (-1 where
+   it is not set), or go back to the default with NULL, NULL, -1. */
+void bgit_sync_use (const char *parts, const char *method, int objects);
+
+/* Want PART from now on as well. */
+void bgit_sync_more (int part);
+
+/* Have FD on the disk, if PART is wanted there. 0, or -1 with errno. */
+int bgit_sync (int fd, int part);
 
 /* Drop the lock without touching the file. Safe on a committed lock. */
 void bgit_lock_rollback (bgit_lock *lock);

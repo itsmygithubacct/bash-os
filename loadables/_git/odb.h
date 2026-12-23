@@ -111,12 +111,10 @@ int bgit_read_loose_at (const char *objects_dir, const char *sha,
 int bgit_loose_hold (void);
 int bgit_loose_settle (void);
 
-/* The same, and the open file WITH, called NAME, is on the disk as well then: an
-   index or a ref, which gets its own name only after this. */
-int bgit_loose_settle_with (int with, const char *name);
-
-/* MODE without what the umask takes away, for a file made by mkstemp. */
-mode_t bgit_file_mode (mode_t mode);
+/* The same, and the open file WITH, called NAME, is on the disk as well then if
+   PART is wanted there: an index or a ref, which gets its own name only after
+   this. */
+int bgit_loose_settle_with (int with, const char *name, int part);
 
 int bgit_write_loose_at (const char *objects_dir, const char *sha,
                          const unsigned char *deflated, size_t dlen);

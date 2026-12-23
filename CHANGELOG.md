@@ -55,6 +55,10 @@ smaller builds include each of the 38 new names.
 
 - `sort -g` with `-u` took different lines for equal when one of them was NaN, and lost them.
 
+### Changed
+
+- **`git` follows `core.fsync`, `core.fsyncMethod` and `core.fsyncObjectFiles`, with the defaults of Debian's git**: it waits for the disk only for packs and their indexes, and no longer for each object, ref and index. A program that is killed still leaves nothing half written, but a computer that loses its power can lose the commits of the last seconds. `git config --global core.fsync all` gives the old behaviour.
+
 ### Faster
 
 - `cmp`, `sort -g`, `cksum` and `sha512sum` are 1.7 to twelve times faster with large files. `cmp` and `diff` do not read a file that is

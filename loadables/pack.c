@@ -46,6 +46,7 @@
 #include "loadables.h"
 
 #include "_git_pack.h"
+#include "_git_lock.h"
 #include "_git_odb.h"
 
 /* Static builds retain the verified-pack snapshot until replacement or
@@ -713,6 +714,8 @@ int
 pack_builtin (WORD_LIST *list)
 {
     if (!list) { builtin_usage (); return EX_USAGE; }
+    /* What this command writes is on the disk when it ends; core.fsync is git's. */
+    bgit_sync_use ("all", NULL, -1);
     const char *cmd = list->word->word;
     WORD_LIST *args = list->next;
     if (!strcmp (cmd, "list-objects")) return bp_list_objects_cmd (args);

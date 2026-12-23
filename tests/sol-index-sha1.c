@@ -10,10 +10,13 @@
  */
 #define _GNU_SOURCE 1
 #include <stdarg.h>
+#include "../loadables/_git/lock.c"
 #include "../loadables/_git/index.c"
 #include "../loadables/_sha1dc/sha1.h"
 
 void builtin_error (const char *format, ...) { (void) format; }
+void *xmalloc (size_t n) { void *p = malloc (n ? n : 1); if (!p) abort (); return p; }
+int bgit_loose_settle_with (int with, const char *name, int part) { (void) with; (void) name; (void) part; return 0; }
 int bgit_hex_to_sha (const char *hex, unsigned char *sha) { (void) hex; memset (sha, 0, 20); return 0; }
 void bgit_sha_to_hex (const unsigned char *sha, char *out) { (void) sha; out[0] = 0; }
 

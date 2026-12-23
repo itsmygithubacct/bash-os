@@ -279,8 +279,8 @@ bgit_change_prepare (bgit_changes *set, bgit_change *one)
         if (len >= (int) sizeof line) rc = bgit_change_bad (set, "invalid ref format: %s", one->new_target);
     }
     if (!rc && one->writes) rc = bgit_lock_write (&one->lock, line, (size_t) len);
-    /* On the disk before it takes its place, or a power failure leaves it empty. */
-    if (!rc && one->writes && fdatasync (one->lock.fd) < 0 && errno != EINVAL)
+    /* On the disk before it takes its place, where core.fsync asks for that. */
+    if (!rc && one->writes && bgit_sync (one->lock.fd, BGIT_SYNC_REF) < 0)
         rc = bgit_change_bad (set, "cannot update ref '%s': %s", one->to, strerror (errno));
     /* There can be more of them than files that may be open. */
     if (one->lock.fd >= 0 && close (one->lock.fd) < 0 && !rc)
@@ -405,7 +405,7 @@ bgit_changes_commit (bgit_changes *set)
         if (one->writes && bgit_change_place (&one->lock) < 0)
             rc = bgit_change_bad (set, "cannot update ref '%s': %s", one->to, strerror (errno));
     }
-    if (!rc && set->repack && (rc = bgit_lock_commit (&set->packed)) == 0) bgit_packed_forget ();
+    if (!rc && set->repack && (rc = bgit_lock_commit_part (&set->packed, BGIT_SYNC_REF)) == 0) bgit_packed_forget ();
     for (size_t i = 0; i < set->n && !rc; i++) {
         bgit_change *one = set->all[i];
         if (one->what != BGIT_CHANGE_DELETE || (!one->had && !one->was_target) ||

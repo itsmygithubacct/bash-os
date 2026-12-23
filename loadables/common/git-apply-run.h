@@ -513,7 +513,7 @@ git_apply_wait (struct git_apply_waiting *put, const char *data, size_t len, uns
             if (wrote > 0) off += (size_t) wrote;
             else if (!wrote || errno != EINTR) why = wrote ? errno : ENOSPC;
         }
-        if (!why && git_apply_synced && fsync (fd) < 0) why = errno;
+        if (!why && git_apply_synced && bgit_sync (fd, BGIT_SYNC_LOOSE) < 0) why = errno;
         put->known = fstat (fd, &put->st) == 0 && (size_t) put->st.st_size == len;
         if (close (fd) < 0 && !why) why = errno;
         rc = why ? -1 : 0;

@@ -1241,7 +1241,7 @@ bgit_index_write_ext (const char *path, bgit_index_entry *entries, size_t n,
     }
     /* The index only names objects that are there: any that are held are on the
        disk and have their names before it has its own. */
-    int sync_rc = bgit_loose_settle_with (fd, tmp);
+    int sync_rc = bgit_loose_settle_with (fd, tmp, BGIT_SYNC_INDEX);
     int close_rc = close (fd);
     if (sync_rc < 0 || close_rc < 0) {
         if (!sync_rc) builtin_error ("close %s: %s", tmp, strerror (errno));

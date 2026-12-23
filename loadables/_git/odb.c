@@ -30,8 +30,8 @@
 
 #include "loadables.h"
 
-#include "lock.h"
 #include "odb.h"
+#include "lock.h"
 
 const char *
 bgit_type_name (enum bgit_type t)
@@ -394,14 +394,6 @@ bgit_read_loose_at (const char *objects_dir, const char *sha,
     return 0;
 }
 
-mode_t
-bgit_file_mode (mode_t mode)
-{
-    mode_t mask = umask (0);
-    umask (mask);
-    return mode & ~mask;
-}
-
 /* The objects written but not named yet. */
 static struct bgit_loose_held {
     char *tmp, *path;
@@ -420,21 +412,21 @@ bgit_loose_hold (void)
 /* All are written before the first of them is seen onto the disk here: a file
    system with a journal writes that once then for all, not once for each. */
 int
-bgit_loose_settle_with (int with, const char *name)
+bgit_loose_settle_with (int with, const char *name, int part)
 {
     int rc = 0;
     bgit_loose_holding = 0;
-    if (with >= 0 && bgit_loose_n) sync_file_range (with, 0, 0, SYNC_FILE_RANGE_WRITE);
+    if (with >= 0 && bgit_loose_n && bgit_sync_wanted (part)) sync_file_range (with, 0, 0, SYNC_FILE_RANGE_WRITE);
     for (size_t i = 0; i < bgit_loose_n && !rc; i++) {
         const char *tmp = bgit_loose_held[i].tmp;
         int fd = open (tmp, O_RDONLY | O_CLOEXEC);
-        if (fd < 0 || (fdatasync (fd) < 0 && errno != EINVAL)) {
+        if (fd < 0 || bgit_sync (fd, BGIT_SYNC_LOOSE) < 0) {
             builtin_error ("fdatasync %s: %s", tmp, strerror (errno));
             rc = -1;
         }
         if (fd >= 0) close (fd);
     }
-    if (with >= 0 && !rc && fdatasync (with) < 0 && errno != EINVAL) {
+    if (with >= 0 && !rc && bgit_sync (with, part) < 0) {
         builtin_error ("fdatasync %s: %s", name, strerror (errno));
         rc = -1;
     }
@@ -458,14 +450,14 @@ bgit_loose_settle_with (int with, const char *name)
 int
 bgit_loose_settle (void)
 {
-    return bgit_loose_settle_with (-1, NULL);
+    return bgit_loose_settle_with (-1, NULL, 0);
 }
 
 /* Note a written object for later. Returns 0 when it has to be done now. */
 static int
 bgit_loose_note (int fd, const char *tmp, const char *path)
 {
-    if (!bgit_loose_holding) return 0;
+    if (!bgit_loose_holding || !bgit_sync_wanted (BGIT_SYNC_LOOSE)) return 0;
     if (bgit_loose_n == bgit_loose_cap) {
         size_t cap = bgit_loose_cap ? bgit_loose_cap * 2 : 64;
         struct bgit_loose_held *grown = realloc (bgit_loose_held, cap * sizeof *grown);
@@ -531,7 +523,7 @@ bgit_write_loose_at (const char *objects_dir, const char *sha,
         close (fd);
         return 0;
     }
-    if (fdatasync (fd) < 0 && errno != EINVAL) {
+    if (bgit_sync (fd, BGIT_SYNC_LOOSE) < 0) {
         builtin_error ("fdatasync %s: %s", tmp, strerror (errno));
         close (fd); unlink (tmp);
         return -1;

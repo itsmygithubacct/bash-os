@@ -112,7 +112,7 @@ git_reflog_prune (git_context *ctx, const char *ref, time_t keep_after,
             char line[48];
             snprintf (line, sizeof line, "%s\n", id);
             if (bgit_lock_try (&lock, lock_path, 100) < 0 || bgit_lock_write (&lock, line, 41) < 0 ||
-                bgit_lock_commit (&lock) < 0) {
+                bgit_lock_commit_part (&lock, BGIT_SYNC_REF) < 0) {
                 fflush (stdout);
                 fprintf (stderr, "error: cannot update ref '%s'\n", ref);
                 return 255;
