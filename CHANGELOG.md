@@ -22,6 +22,10 @@ All notable changes to bash-os are recorded here. Versions follow
   `--patch-format`, `--quoted-cr`, `--committer-date-is-author-date`, `--ignore-date`, `--resolvemsg` and `--retry`, and takes names, dates and texts as Git does.
 - `git apply` takes patches with NUL bytes, refuses names like `git~1` that are `.git` on Windows, and writes `--stat` and `--summary` as Git does.
 - `git` reads the dates of commits by the rules of Git: numbers that are no zone are passed over, and nothing after 2099 is taken.
+- `git am` puts the lines of `format=flowed` letters together again, keeps the CR of Mercurial and StGit patches, reads `mailinfo.quotedCr`, keeps
+  `--quoted-cr` for `--continue` and `--skip`, and takes `--no-keep`, `--no-quiet` and the like. A NUL byte in the first lines of a letter no longer makes it read
+  behind its memory. `git status` says that an am has stopped, and `git rebase` does not start then.
+- `git` reads hours with AM and PM in all forms of dates; `2023-11-14 10:13 PM` was taken for the morning.
 - `git cherry-pick --abort` and `git revert --abort` set `ORIG_HEAD`.
 - `git checkout COMMIT` explains a detached `HEAD` only once the move has worked.
 

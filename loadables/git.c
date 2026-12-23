@@ -170,6 +170,18 @@ typedef struct {
     char prefix[4096];
 } git_context;
 
+/* Whether git am has stopped: 1 at a letter, 2 at one without a patch, else 0. */
+static int
+git_am_under_way (const git_context *ctx)
+{
+    char path[4096];
+    struct stat st;
+    snprintf (path, sizeof path, "%s/rebase-apply/applying", ctx->repo.git_dir);
+    if (stat (path, &st) != 0) return 0;
+    snprintf (path, sizeof path, "%s/rebase-apply/patch", ctx->repo.git_dir);
+    return stat (path, &st) == 0 && !st.st_size ? 2 : 1;
+}
+
 /* Set where every path is to be named from the top. */
 static int git_names_whole;
 
@@ -195,7 +207,7 @@ git_path_from_here (const git_context *ctx, const char *path, char *buf,
             memcpy (buf + used, "../", 3);
             used += 3;
         }
-    snprintf (buf + used, size - used, "%s", path + shared);
+    snprintf (buf + used, size - used, "%s", used || path[shared] ? path + shared : "./");
     return buf;
 }
 
@@ -6239,7 +6251,7 @@ git_status_long (git_context *ctx, struct git_state *state,
 
     /* Whatever is under way is said out loud, before anything else. */
     char in_progress[41];
-    int merging = git_read_state_id (ctx, "MERGE_HEAD", in_progress);
+    int merging = git_read_state_id (ctx, "MERGE_HEAD", in_progress), applying;
     int picking = !merging && git_read_state_id (ctx, "CHERRY_PICK_HEAD", in_progress);
     int reverting = !merging && !picking &&
                     git_read_state_id (ctx, "REVERT_HEAD", in_progress);
@@ -6250,6 +6262,16 @@ git_status_long (git_context *ctx, struct git_state *state,
     } else if (merging) {
         printf ("All conflicts fixed but you are still merging.\n");
         git_hint ("  (use \"git commit\" to conclude merge)\n\n");
+    } else if ((applying = git_am_under_way (ctx))) {
+        printf ("You are in the middle of an am session.\n");
+        if (applying == 2) printf ("The current patch is empty.\n");
+        else git_hint ("  (fix conflicts and then run \"git am --continue\")\n");
+        git_hint ("  (use \"git am --skip\" to skip this patch)\n");
+        if (applying == 2)
+            git_hint ("  (use \"git am --allow-empty\" to record this patch as an "
+                      "empty commit)\n");
+        git_hint ("  (use \"git am --abort\" to restore the original branch)\n");
+        printf ("\n");
     } else if (rebasing) {
         char onto[41] = "", head_name[4096] = "", abbreviated[41] = "";
         git_rebase_read (ctx, "onto", onto, sizeof onto);
@@ -6781,7 +6803,7 @@ git_status_show (git_context *ctx, struct git_state *state,
     /* The first porcelain names a path from the top of the tree, so that a
        script reading it need not know where it was run; every other form
        names it from here, as git does. */
-    int from_here = !(porcelain && version == 1);
+    int from_here = !(porcelain && version == 1) && !zero;
     for (size_t i = 0; i < n; i++) {
         const bgit_status_entry *entry = &entries[i];
         char shown_buf[BGIT_QUOTED_PATH], from_buf[BGIT_QUOTED_PATH], here_buf[8192], here_from[8192];
@@ -7390,6 +7412,10 @@ git_commit_template (git_context *ctx, FILE *out, struct git_state *state,
         }
         /* A repository with no commit yet says so, set apart. */
         if (!state->have_head) fprintf (out, "#\n# Initial commit\n#\n");
+        int applying = git_am_under_way (ctx);
+        if (applying)
+            fprintf (out, "# You are in the middle of an am session.\n%s#\n",
+                     applying == 2 ? "# The current patch is empty.\n" : "");
     }
 
     /* What the commit will hold: against HEAD normally, and against what
@@ -14481,7 +14507,7 @@ git_am_commit (git_context *ctx, const char *author, const char *message,
     fprintf (builder, "committer %s\n", committer);
     fprintf (builder, "\n%s", message);
     size_t at = strlen (message);
-    if (!at || message[at - 1] != '\n') fprintf (builder, "\n");
+    if (at && message[at - 1] != '\n') fprintf (builder, "\n");
     fclose (builder);
     char written[41];
     int rc = git_write_commit (ctx, body, body_len, written);
@@ -29771,6 +29797,15 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
     if (want.reapply < 0) want.reapply = want.keep_base;
     if (!want.empty) want.empty = n_after ? 1 : interactive ? 2 : -1;
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    char other[4096];
+    struct stat there;
+    if (git_am_under_way (ctx))
+        return git_fatal ("It looks like 'git am' is in progress. Cannot rebase.");
+    snprintf (other, sizeof other, "%s/rebase-apply", ctx->repo.git_dir);
+    if (stat (other, &there) == 0)
+        return git_fatal ("It seems that there is already a rebase-apply directory, and\n"
+                          "I wonder if you are in the middle of another rebase. This build's "
+                          "git rebase\ncannot go on with one of that kind.");
     if (!ctx->repo.work_tree)
         return git_fatal ("this operation must be run in a work tree");
     if (update_refs < 0)

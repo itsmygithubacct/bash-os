@@ -1076,6 +1076,11 @@ bgit_date_usual (const char *text, struct tm *when, int *zoned, long *offset)
     }
     while (*at == ' ') at++;
     if (hour > 24 || minute > 59 || second > 60) return -1;
+    /* A clock of twelve hours is read below. */
+    for (const char *word = at; *word; word++)
+        if ((word == at || !isalpha ((unsigned char) word[-1])) && strchr ("aApP", *word) &&
+            (word[1] == 'm' || word[1] == 'M') && !isalpha ((unsigned char) word[2]))
+            return -1;
 
     if (*at) {
         size_t read = 0;
