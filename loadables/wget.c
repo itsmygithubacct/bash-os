@@ -2584,13 +2584,14 @@ wg_ask_password (void)
     int hide = tcgetattr (fileno (in), &was) == 0;
     if (!wg.user && !wg.http_user)
         fputs ("WARNING: No username set with --ask-password. This is usually not what you want.\n", stderr);
-    fputs (wg.user ? wg_text ("Password for user %s: ", bos_q (wg.user)) : "Password: ", stderr);
-    fflush (stderr);
     if (hide) {
         quiet = was;
         quiet.c_lflag &= ~(tcflag_t) ECHO;
         tcsetattr (fileno (in), TCSAFLUSH, &quiet);
     }
+    /* Asked once nothing typed is shown or thrown away any more. */
+    fputs (wg.user ? wg_text ("Password for user %s: ", bos_q (wg.user)) : "Password: ", stderr);
+    fflush (stderr);
     ssize_t n = getline (&text, &cap, in);
     if (hide)
         tcsetattr (fileno (in), TCSAFLUSH, &was);
