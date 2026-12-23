@@ -27,6 +27,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git submodule update` passes over submodules that are not initialized; it ended with 128 at the first of them. Submodules of a
   submodule find their git directory.
 - `git clone --bare NAME` makes `NAME.git`.
+- `git` no longer lists the lock files of another git at work as refs (`refs/heads/x.lock`).
 - `git remote rename OLD NEW`, with the branches kept of it and their logs, and the settings that name it.
 - `git` over http takes the name and password in an address, also with `%XX` in them, and `credential.helper store` works as in
   Git: names and passwords with `%XX`, the name of the address, `--file FILE`, `~/.config/git/credentials`, several helpers,

@@ -828,7 +828,9 @@ bgit_refs_walk (struct bgit_ref_collect *c, const char *base,
     struct dirent *entry;
     int rc = 0;
     while ((entry = readdir (handle)) != NULL) {
-        if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, ".."))
+        /* No ref begins with a dot or ends like the lock of one. */
+        size_t end = strlen (entry->d_name);
+        if (*entry->d_name == '.' || (end > 4 && !strcmp (entry->d_name + end - 5, ".lock")))
             continue;
         char name[4096];
         if (snprintf (name, sizeof name, "%s/%s", relative, entry->d_name) >=
