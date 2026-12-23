@@ -145,7 +145,7 @@ vec free "$v"; vec free "$w"; vec free "$n"
             service.chmod(0o700)
             sv_env={**env,'BASHSV_DIR':str(d/'services'),'BASHSV_RUNDIR':str(d/'run'),
                     'BASHSV_LOGDIR':str(d/'logs')}
-            run(name, 'once', 'fixture', env=sv_env)
+            run(name, 'foreground', 'fixture', env=sv_env)
             assert (d/'service-result').read_bytes() == b'supervised'
             run(name,'status','fixture',env=sv_env)
         elif name == 'cron':

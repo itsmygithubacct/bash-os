@@ -115,7 +115,7 @@ def main():
                     (f.root/(name+'.receipt')).unlink(missing_ok=True)
                     usage = resource.getrusage(resource.RUSAGE_CHILDREN)
                     start = time.perf_counter_ns()
-                    result = f.run('once',name,timeout=60)
+                    result = f.run('foreground',name,timeout=60)
                     elapsed = (time.perf_counter_ns()-start)/1e6
                     done = resource.getrusage(resource.RUSAGE_CHILDREN)
                     data=(f.root/'logs'/name).read_bytes()
@@ -134,7 +134,7 @@ def main():
                 if args.profile:
                     profile=out.with_name(out.stem+'-'+name+'-strace.txt')
                     (f.root/'logs'/name).unlink()
-                    cmd=['/usr/bin/strace','-f','-c','-o',str(profile),binary,'-c','PATH=; sv once "$1"','_',name]
+                    cmd=['/usr/bin/strace','-f','-c','-o',str(profile),binary,'-c','PATH=; sv foreground "$1"','_',name]
                     trace=subprocess.run(cmd,env=f.env,capture_output=True,timeout=60)
                     assert trace.returncode == 0 and m.unframe((f.root/'logs'/name).read_bytes()) == payload
                     case['syscall_profile']=str(profile)
