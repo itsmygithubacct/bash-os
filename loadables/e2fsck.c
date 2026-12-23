@@ -6601,13 +6601,19 @@ ck_journal_head (void)
        wanted. Else changes are lost with it, and somebody has to agree. */
     if (wrong && ck_ask (x->incompat & FI_RECOVER ? 0 : CK_PREEN, &ck_fix, "Journal superblock is corrupt.\n"))
     {
-        uint32_t sequence = xf_b32 (b + 24) + (uint32_t) have;
+        uint32_t sequence = xf_b32 (b + 24) + (uint32_t) have, fast = xf_b32 (b + 84);
+        uint64_t all = size >= 1024 && size < have ? size : have;
 
         memset (b, 0, 1024);
+        if (x->compat & FC_FAST_COMMIT && all > 1024)
+        {   /* without room for them the kernel does not mount it */
+            fast = fast ? fast : 256;
+            xw_pb32 (b + 84, (uint32_t) (all - fast >= 1024 && fast < all ? fast : all - 1024));
+        }
         xw_pb32 (b, 0xC03B3998);
         xw_pb32 (b + 4, 4);
         xw_pb32 (b + 12, x->bs);
-        xw_pb32 (b + 16, (uint32_t) (size >= 1024 && size < have ? size : have));
+        xw_pb32 (b + 16, (uint32_t) all);
         xw_pb32 (b + 20, 1);
         xw_pb32 (b + 24, sequence ? sequence : 1);      /* what still stands there is older */
         memcpy (b + 48, x->sb + SB_UUID, 16);
