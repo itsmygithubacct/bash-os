@@ -20381,7 +20381,8 @@ git_merge_safe (git_context *ctx, struct git_state *state,
     size_t n_changes = 0;
     for (size_t i = 0; i < n; i++) {
         const bgit_merge_path *path = &paths[i];
-        if (!path->absent && !path->text && path->mode == path->our_mode &&
+        if (!path->absent && !path->stale && !path->text &&
+            path->mode == path->our_mode &&
             !strcmp (path->sha, path->our_sha))
             continue;
         changes[n_changes].path = path->path;
@@ -20471,7 +20472,7 @@ git_merge_apply (git_context *ctx, struct git_state *state,
                 return -1;
             }
         } else if (path->mode &&
-                   (path->absent || path->mode != path->our_mode ||
+                   (path->absent || path->stale || path->mode != path->our_mode ||
                     strcmp (path->sha, path->our_sha))) {
             if (bgit_checkout_file (&ctx->odb, full, path->sha, path->mode) < 0) {
                 bgit_index_free_entries (entries, n_entries);
