@@ -2201,6 +2201,8 @@ static void git_reflog_formatted (git_context *ctx,
 static struct git_pretty *git_reflog_pretty (git_context *ctx,
                                              const char *format, int *status);
 
+static int git_reflog_verb (git_context *ctx, WORD_LIST *args, int *mine);
+
 static int
 git_cmd_reflog (git_context *ctx, WORD_LIST *args)
 {
@@ -2208,10 +2210,12 @@ git_cmd_reflog (git_context *ctx, WORD_LIST *args)
                         "[<ref>]";
     const char *ref = NULL, *format = NULL;
     long limit = -1;
+    int other = 0, done = git_reflog_verb (ctx, args, &other);
 
+    if (other) return done;
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
-        if (!strcmp (w, "show")) continue;
+        if (!strcmp (w, "show") && p == args) continue;
         if (!strncmp (w, "--format=", 9)) { format = w + 9; continue; }
         if (!strncmp (w, "--pretty=", 9)) { format = w + 9; continue; }
         if (!strcmp (w, "-n") && p->next) {
@@ -23341,17 +23345,38 @@ git_commit_set_walk (git_context *ctx, struct git_commit_set *set, const char *f
     return rc < 0 ? -1 : 0;
 }
 
+/* How a reflog is to be pruned by hand. */
+struct git_reflog_edit {
+    int dry, verbose, rewrite, updateref;
+    const long *drop;                   /* these entries, counted from the newest, and */
+    size_t n_drop;                      /* nothing else; NULL to go by age */
+};
+
+/* The new id of LINE, or nothing. */
+static void
+git_reflog_new_id (const char *line, size_t len, char id[41])
+{
+    *id = '\0';
+    if (len >= 81) snprintf (id, 41, "%.40s", line + 41);
+}
+
 /* One reflog, with the entries that have been there long enough taken out.
    An entry the ref can still be walked back to is kept longer than one it
    cannot, which is the difference between gc's two cutoffs. The file stays
    even when nothing is left in it, as git leaves it. */
 static void
 git_gc_expire_log (git_context *ctx, const char *path, const char *refname,
-                   time_t keep_after, time_t keep_unreachable_after)
+                   time_t keep_after, time_t keep_unreachable_after,
+                   const struct git_reflog_edit *how)
 {
+    static const struct git_reflog_edit plain;
+    if (!how) how = &plain;
     unsigned char *raw = NULL;
     size_t len = 0;
     if (bgit_slurp_file (path, &raw, &len) < 0) return;
+    long left = 0;
+    for (size_t i = 0; i < len; i++) left += raw[i] == '\n' || i + 1 == len;
+    char last[41] = "";
     char tip[41] = "";
     if (bgit_ref_resolve (&ctx->repo, refname, tip, NULL) != 0 ||
         !bgit_all_hex (tip))
@@ -23403,7 +23428,10 @@ git_gc_expire_log (git_context *ctx, const char *path, const char *refname,
             scan = space;
         }
         int keep = 1;
-        if (line_len && fields == 2) {
+        left--;
+        if (how->drop) {
+            for (size_t k = 0; k < how->n_drop; k++) keep &= how->drop[k] != left;
+        } else if (line_len && fields == 2) {
             if (when <= (long long) keep_after) keep = 0;
             else if (when <= (long long) keep_unreachable_after && line_len > 81 && sure && *tip) {
                 /* Both ends count, except for the start from nothing. */
@@ -23416,15 +23444,21 @@ git_gc_expire_log (git_context *ctx, const char *path, const char *refname,
                         keep = 0;
             }
         }
+        if (how->verbose && line_len)
+            printf ("%s %.*s\n", keep ? "keep" : how->dry ? "would prune" : "prune",
+                    tab ? (int) (line + line_len - tab - 1) : 0, tab ? tab + 1 : "");
         if (keep && line_len) {
             memcpy (kept + kept_len, line, line_len);
+            if (how->rewrite && line_len >= 81) memcpy (kept + kept_len, *last ? last : GIT_NULL_ID, 40);
+            git_reflog_new_id (line, line_len, last);
             kept_len += line_len;
             kept[kept_len++] = '\n';
         }
         at = end + 1;
     }
     struct stat now;
-    if (kept_len != len && stat (path, &now) == 0 && (size_t) now.st_size == len) {
+    if (!how->dry && (kept_len != len || how->rewrite) && stat (path, &now) == 0 &&
+        (size_t) now.st_size == len) {
         char temp[4096];
         if ((size_t) snprintf (temp, sizeof temp, "%s.gc-%ld", path,
                                (long) getpid ()) < sizeof temp) {
@@ -23537,11 +23571,13 @@ git_gc_expire_reflogs (git_context *ctx, const char *dir, const char *prefix,
         if (snprintf (ref, sizeof ref, "%s/%s", ctx->repo.common_dir, name) >= (int) sizeof ref ||
             bgit_lock_try (&lock, ref, 100) < 0)
             continue;
-        git_gc_expire_log (ctx, path, name, rule.keep_after, rule.keep_unreachable_after);
+        git_gc_expire_log (ctx, path, name, rule.keep_after, rule.keep_unreachable_after, NULL);
         bgit_lock_rollback (&lock);
     }
     closedir (handle);
 }
+
+#include "git-reflog.h"
 
 /* The housekeeping, in git's order: everything reachable into one pack,
    the loose copies away with it, then what is unreachable and old enough
