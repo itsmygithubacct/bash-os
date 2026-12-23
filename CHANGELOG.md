@@ -42,6 +42,11 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `sdiff`: show two files side by side, or merge them by hand with `-o`, as on Debian.
 - Command `diff3`: compare three files, or merge two changed copies of a file (`-m`, and the ed scripts of `-e`, `-E`, `-A`, `-x`, `-X` and `-3`), as on Debian.
 - Command `which`: show the program file that a command name leads to, as on Debian.
+- `git` refuses a repository that belongs to another user, as Git does ("detected dubious ownership"), unless `safe.directory` names
+  it. Before, `git status` in such a folder ran the filters its owner had put into the settings there, and `git commit` the
+  hooks. `clone`, `fetch` and `push` from and to a path refuse it too, and `safe.bareRepository` is followed.
+- `git submodule foreach` gives its command `GIT_DIR`, and `GIT_DIR` may name a `.git` file. `git config --local` outside a
+  repository ends with 128.
 - `git` refuses a repository whose format or extensions it does not know, as Git does. Those Git knows but this build cannot
   read (SHA-256, reftable, partial clones) are refused too: before, `git gc` or `git add` could ruin them. `prune` and
   `repack -d` delete nothing under `extensions.preciousObjects`, and `config.worktree` is read.

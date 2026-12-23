@@ -26,8 +26,18 @@ typedef struct {
 /* Find the repository containing START (a directory; "." for the current one),
    honouring GIT_DIR and GIT_WORK_TREE, walking parents as git does, and
    following a .git file to its target. Returns 0, or -1 without a message, so
-   the caller can word "not a git repository" its own way. */
+   the caller can word "not a git repository" its own way. A repository that
+   belongs to someone else, or a bare one that safe.bareRepository rules out,
+   is none either; bgit_repo_refused then says why. One that GIT_DIR names is
+   taken as it is. */
 int bgit_repo_discover (const char *start, bgit_repo *out);
+
+/* Why the last repository that was found was not taken, or "". */
+extern char bgit_repo_refused[];
+
+/* Set while a repository is worked on that this command itself made, in a
+   folder that may be another's. */
+extern int bgit_repo_own_work;
 
 /* One variable's value, copied away. bash hands a loadable a single
    buffer for a variable set for this command alone and frees it when the
@@ -37,6 +47,10 @@ const char *bgit_env (const char *name, char *out, size_t outsz);
 
 /* Open a known git directory (or a directory containing .git). */
 int bgit_repo_open (const char *git_dir, bgit_repo *out);
+
+/* The same for the far end of a clone, fetch or push. Returns -2 when the
+   repository belongs to someone else, with the reason in bgit_repo_refused. */
+int bgit_repo_enter (const char *git_dir, bgit_repo *out);
 
 /* Free what discover or open allocated. */
 void bgit_repo_release (bgit_repo *repo);

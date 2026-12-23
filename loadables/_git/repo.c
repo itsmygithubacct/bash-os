@@ -19,7 +19,11 @@
 #include <errno.h>
 #include <ctype.h>
 #include <sys/stat.h>
+#include <sys/types.h>
+#include <pwd.h>
+#include <strings.h>
 
+#include "config.h"
 #include "repo.h"
 
 static char *
@@ -187,9 +191,182 @@ bgit_env (const char *name, char *out, size_t outsz)
     return out;
 }
 
+char bgit_repo_refused[20000];
+int bgit_repo_own_work;
+
+/* Whether PATH belongs to the user this runs as; for root, to the one who
+   called sudo as well. A link counts for itself. */
+static int
+bgit_is_own (const char *path)
+{
+    struct stat st;
+    uid_t user = geteuid ();
+    if (lstat (path, &st) < 0) return 0;
+    if (!user && st.st_uid) {
+        char held[64], *end = NULL;
+        const char *caller = bgit_env ("SUDO_UID", held, sizeof held);
+        errno = 0;
+        unsigned long id = caller ? strtoul (caller, &end, 10) : 0;
+        if (caller && !*end && !errno) user = (uid_t) id;
+    }
+    return st.st_uid == user;
+}
+
+/* Quote PATH for the shell where it needs it, onto the end of OUT. */
+static void
+bgit_put_quoted (char *out, size_t size, const char *path)
+{
+    size_t at = strlen (out);
+    int plain = *path && !path[strspn (path, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                                             "0123456789+,-./:=@_^")];
+    if (plain) {
+        snprintf (out + at, size - at, "%s", path);
+        return;
+    }
+    if (at + 3 > size) return;
+    out[at++] = '\'';
+    for (; *path && at + 7 < size; path++) {
+        if (*path == '\'' || *path == '!') at += (size_t) sprintf (out + at, "'\\%c'", *path);
+        else out[at++] = *path;
+    }
+    out[at++] = '\'';
+    out[at] = '\0';
+}
+
+/* Whether safe.directory of the system, the user or the command line names
+   PLACE. What the repository says for itself does not count. */
+static int
+bgit_is_declared_safe (const char *place)
+{
+    static int said;
+    bgit_config cfg;
+    int safe = 0;
+    char *real = realpath (place, NULL);
+    if (bgit_config_load (&cfg, NULL, bgit_config_given, bgit_config_n_given) < 0) {
+        free (real);
+        return 0;
+    }
+    for (size_t i = 0; i < cfg.n; i++) {
+        if (strcmp (cfg.entries[i].key, "safe.directory")) continue;
+        const char *value = cfg.entries[i].value;
+        char path[8192], home[4096];
+        if (!value || !*value) { safe = 0; continue; }
+        if (!strcmp (value, "*")) { safe = 1; continue; }
+        if (*value == '~') {
+            size_t name = strcspn (value, "/");
+            const char *base = NULL;
+            if (name == 1) base = bgit_env ("HOME", home, sizeof home);
+            else {
+                snprintf (path, sizeof path, "%.*s", (int) name - 1, value + 1);
+                struct passwd *who = getpwnam (path);
+                if (who) base = who->pw_dir;
+            }
+            if (!base) {
+                snprintf (bgit_repo_refused, sizeof bgit_repo_refused,
+                          "failed to expand user dir in: '%s'", value);
+                safe = 0;
+                break;
+            }
+            snprintf (path, sizeof path, "%s%s", base, value + name);
+        } else if (snprintf (path, sizeof path, "%s", value) >= (int) sizeof path) continue;
+        if (!strncmp (path, "%(prefix)/", 10)) continue;
+        if (*path != '/' && strcmp (path, ".")) {
+            if (!said) fprintf (stderr, "warning: safe.directory '%s' not absolute\n", value);
+            continue;
+        }
+        size_t len = strlen (path);
+        int below = len > 1 && !strcmp (path + len - 2, "/*");
+        if (below) path[len - 1] = '\0';
+        char *allowed = real ? realpath (path, NULL) : NULL;
+        if (!allowed) continue;
+        len = strlen (allowed);
+        if (!below) safe |= !strcmp (allowed, real);
+        else safe |= !strncmp (allowed, real, len) && (real[len] == '/' || len == 1);
+        free (allowed);
+    }
+    said = 1;
+    bgit_config_release (&cfg);
+    free (real);
+    return safe;
+}
+
+/* Whether a repository may be used: its .git file, working tree and git
+   directory, as far as they are given, belong to the user, or it is declared
+   safe. Its settings name programs, so nothing of it is read before. Returns
+   0, or -1 with the reason in bgit_repo_refused. NAMED is what to call it. */
+static int
+bgit_check_owner (const char *git_file, const char *work_tree, const char *git_dir,
+                  const char *named)
+{
+    char held[16];
+    const char *test = bgit_env ("GIT_TEST_ASSUME_DIFFERENT_OWNER", held, sizeof held);
+    int others = test && (atoi (test) || !strcasecmp (test, "true") || !strcasecmp (test, "yes") ||
+                          !strcasecmp (test, "on"));
+    if (bgit_repo_own_work) return 0;
+    if (!others && (!git_file || bgit_is_own (git_file)) && (!work_tree || bgit_is_own (work_tree)) &&
+        bgit_is_own (git_dir))
+        return 0;
+    if (bgit_is_declared_safe (work_tree ? work_tree : git_dir)) return 0;
+    if (*bgit_repo_refused) return -1;
+    snprintf (bgit_repo_refused, sizeof bgit_repo_refused,
+              "detected dubious ownership in repository at '%s'\n"
+              "To add an exception for this directory, call:\n\n"
+              "\tgit config --global --add safe.directory ", named);
+    bgit_put_quoted (bgit_repo_refused, sizeof bgit_repo_refused, named);
+    return -1;
+}
+
+/* Whether the bare repository DIR, met on the way up, may be used as far as
+   safe.bareRepository goes. The .git folder of a working tree, and what is
+   below it, is no such one. */
+static int
+bgit_check_bare (const char *dir)
+{
+    bgit_config cfg;
+    if (bgit_config_load (&cfg, NULL, bgit_config_given, bgit_config_n_given) < 0) return 0;
+    int rc = 0;
+    size_t len = strlen (dir);
+    for (size_t i = 0; i < cfg.n && !rc; i++) {
+        const char *value = cfg.entries[i].value;
+        if (strcmp (cfg.entries[i].key, "safe.barerepository") ||
+            (value && (!strcmp (value, "explicit") || !strcmp (value, "all")))) continue;
+        snprintf (bgit_repo_refused, sizeof bgit_repo_refused,
+                  "bad config variable 'safe.barerepository'");
+        rc = -1;
+    }
+    const char *rule = bgit_config_get (&cfg, "safe.barerepository");
+    if (!rc && rule && !strcmp (rule, "explicit") &&
+        !(len > 5 && !strcmp (dir + len - 5, "/.git")) && !strstr (dir, "/.git/modules/") &&
+        !strstr (dir, "/.git/worktrees/")) {
+        snprintf (bgit_repo_refused, sizeof bgit_repo_refused,
+                  "cannot use bare repository '%s' (safe.bareRepository is 'explicit')", dir);
+        rc = -1;
+    }
+    bgit_config_release (&cfg);
+    return rc;
+}
+
+int
+bgit_repo_enter (const char *git_dir, bgit_repo *out)
+{
+    *bgit_repo_refused = '\0';
+    if (bgit_repo_open (git_dir, out) < 0) return -1;
+    char *inner = bgit_join (git_dir, ".git");
+    int file = inner && bgit_is_file (inner), rc = inner ? 0 : -1;
+    if (!rc) {
+        const char *found = file ? out->git_dir : bgit_is_dir (inner) ? inner : git_dir;
+        rc = bgit_check_owner (file ? inner : NULL, NULL, found, found);
+    }
+    free (inner);
+    if (!rc) return 0;
+    bgit_repo_release (out);
+    return -2;
+}
+
 int
 bgit_repo_discover (const char *start, bgit_repo *out)
 {
+    *bgit_repo_refused = '\0';
     char held_dir[4096], held_work[4096];
     const char *env_dir = bgit_env ("GIT_DIR", held_dir, sizeof held_dir);
     if (env_dir) {
@@ -197,7 +374,10 @@ bgit_repo_discover (const char *start, bgit_repo *out)
                                      sizeof held_work);
         if (bgit_is_dir (env_dir))
             return bgit_repo_fill (env_dir, work ? work : ".", out);
-        return -1;
+        char *target = bgit_is_file (env_dir) ? bgit_gitfile_target (env_dir) : NULL;
+        int rc = target ? bgit_repo_fill (target, work ? work : ".", out) : -1;
+        free (target);
+        return rc;
     }
     char *cur = realpath (start && *start ? start : ".", NULL);
     if (!cur) return -1;
@@ -206,15 +386,22 @@ bgit_repo_discover (const char *start, bgit_repo *out)
         if (!candidate) { free (cur); return -1; }
         if (bgit_is_dir (candidate)) {
             int rc = bgit_repo_fill (candidate, cur, out);
+            if (!rc && bgit_check_owner (NULL, cur, candidate, cur) < 0) {
+                bgit_repo_release (out);
+                rc = -1;
+            }
             free (candidate); free (cur);
             return rc;
         }
         if (bgit_is_file (candidate)) {
             char *target = bgit_gitfile_target (candidate);
-            free (candidate);
-            if (!target) { free (cur); return -1; }
+            if (!target) { free (candidate); free (cur); return -1; }
             int rc = bgit_repo_fill (target, cur, out);
-            free (target); free (cur);
+            if (!rc && bgit_check_owner (candidate, cur, target, cur) < 0) {
+                bgit_repo_release (out);
+                rc = -1;
+            }
+            free (candidate); free (target); free (cur);
             return rc;
         }
         free (candidate);
@@ -225,6 +412,10 @@ bgit_repo_discover (const char *start, bgit_repo *out)
         free (head); free (objects);
         if (bare) {
             int rc = bgit_repo_fill (cur, NULL, out);
+            if (!rc && (bgit_check_bare (cur) < 0 || bgit_check_owner (NULL, NULL, cur, cur) < 0)) {
+                bgit_repo_release (out);
+                rc = -1;
+            }
             free (cur);
             return rc;
         }

@@ -1536,6 +1536,26 @@ back out. A pathspec that names nothing is quietly nothing to reset,
 where `restore` and `checkout -- <path>` say `error: pathspec '<path>'
 did not match any file(s) known to git` and leave with 1.
 
+## Whose repository it is
+
+A repository's settings and attributes name programs, so git works only in a
+repository of its own user: the working tree, the `.git` in it and, where
+`.git` is a file, the folder it names have to belong to the effective user.
+For root, a repository of the user in `SUDO_UID` will do too. Any other is
+refused with status 128 before a setting of it is read, in git's words;
+aliases, `config`, `hash-object` and `var` behave there as outside a
+repository. `safe.directory` in the settings of the system or the user, with
+`-c` or in the environment allows it: a folder, a folder and all below it
+(`DIR/*`), `*`, or an empty value, which forgets the ones before. What the
+repository says for itself does not count. `upload-pack` and `receive-pack`,
+and so clone, fetch, push and `ls-remote` of a path, look at the git
+directory, and neither `-c` nor settings in the environment reach them. A
+repository that `GIT_DIR` or `--git-dir` names is taken as it is, and so are
+the submodules of the one that is worked in.
+
+`safe.bareRepository=explicit` refuses a bare repository that is not named
+that way.
+
 ## Changes that are not committed
 
 A command that moves the branch — `checkout`, `switch`, a fast-forward,

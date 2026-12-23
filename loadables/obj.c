@@ -114,6 +114,7 @@ bor_open (const char *repo_arg, bgit_repo *repo, bgit_odb *odb)
                       : bgit_repo_discover (".", repo);
     if (rc < 0) {
         if (repo_arg) builtin_error ("not a git repo: %s", repo_arg);
+        else if (*bgit_repo_refused) builtin_error ("%s", bgit_repo_refused);
         else          builtin_error ("not in a git repo");
         return -1;
     }

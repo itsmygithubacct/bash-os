@@ -379,6 +379,9 @@ bgit_repo_precious (const bgit_config *cfg)
     return bgit_config_own_bool (cfg, "extensions.preciousobjects");
 }
 
+const char *const *bgit_config_given;
+size_t bgit_config_n_given;
+
 int
 bgit_config_load (bgit_config *cfg, const bgit_repo *repo,
                   const char *const *overrides, size_t n_overrides)

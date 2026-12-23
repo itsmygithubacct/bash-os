@@ -45,6 +45,11 @@ int bgit_config_load (bgit_config *cfg, const bgit_repo *repo,
 
 void bgit_config_release (bgit_config *cfg);
 
+/* The settings given with `git -c` and in the environment, for those who read
+   the configuration without being handed them. */
+extern const char *const *bgit_config_given;
+extern size_t bgit_config_n_given;
+
 /* The last value set for KEY ("user.name"), or NULL. */
 const char *bgit_config_get (const bgit_config *cfg, const char *key);
 

@@ -239,6 +239,7 @@ check 'background command with a substitution does not hold the shell (r99-a3-00
 check 'background command keeps a user fd on the exec handshake number (r99-a3-005)' bash tests/async-handshake-fd.sh out/bash
 check 'git object store' python3 tests/git-odb.py out/bash
 check 'git untrusted objects and paths' python3 tests/git-integrity.py out/bash
+check 'git repository of another user' python3 tests/git-owner.py out/bash
 check 'git apply path preflight' python3 tests/git-apply-paths.py out/bash
 check 'git refs across implementations' python3 tests/git-refs.py out/bash
 check 'git packs across implementations' python3 tests/git-packs.py out/bash
@@ -464,6 +465,7 @@ check 'static bsdgames byte and stream contracts' python3 tests/sol-bsdgames-con
 check 'static git parity' python3 tests/git-parity.py out/bash-static \
   basic-commit branches log-diff packs
 check 'static git untrusted objects and paths' python3 tests/git-integrity.py out/bash-static
+check 'static git repository of another user' python3 tests/git-owner.py out/bash-static
 # The fault shim is LD_PRELOAD and does not attach to this static bash.
 check 'static index formats' python3 tests/sol-index-formats.py --binary out/bash-static
 check 'static index regression stages' python3 tests/sol-index-regressions.py --binary out/bash-static --case stages

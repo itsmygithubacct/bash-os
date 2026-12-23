@@ -381,7 +381,8 @@ git_context_open (git_context *ctx)
 {
     if (ctx->open) return 0;
     if (bgit_repo_discover (".", &ctx->repo) < 0)
-        return git_fatal ("not a git repository (or any of the parent directories): .git");
+        return *bgit_repo_refused ? git_fatal ("%s", bgit_repo_refused)
+            : git_fatal ("not a git repository (or any of the parent directories): .git");
     if (git_format_wrong (&ctx->repo)) {
         bgit_repo_release (&ctx->repo);
         return GIT_EXIT_FATAL;
@@ -22593,6 +22594,18 @@ git_open_remote (const char *url, bgit_repo *repo, bgit_odb *odb)
     return 0;
 }
 
+/* The same as the far end of a clone, fetch or push, which takes only a
+   repository of its own user, or one that is declared safe. */
+static int
+git_open_far (const char *url, bgit_repo *repo, bgit_odb *odb)
+{
+    int entered = bgit_repo_enter (url, repo);
+    if (!entered) bgit_repo_release (repo);
+    /* From a folder of a working tree "." is the repository around it. */
+    else if (entered == -2 || strcmp (url, ".")) return -1;
+    return git_open_remote (url, repo, odb);
+}
+
 /* ---- speaking the protocol ---------------------------------------------- */
 
 /* What the server side of this build can do. A client reads this first
@@ -22876,8 +22889,9 @@ git_cmd_upload_pack (git_context *ctx, WORD_LIST *args)
 
     bgit_repo repo;
     bgit_odb odb;
-    if (git_open_remote (dir, &repo, &odb) < 0)
-        return git_fatal ("'%s' does not appear to be a git repository", dir);
+    if (git_open_far (dir, &repo, &odb) < 0)
+        return *bgit_repo_refused ? git_fatal ("%s", bgit_repo_refused)
+            : git_fatal ("'%s' does not appear to be a git repository", dir);
 
     bgit_config cfg;
     bgit_config_load (&cfg, &repo, git_overrides, git_n_overrides);
@@ -23226,7 +23240,7 @@ git_far_end_gone (void)
    name this repository's files, plus the protocol to speak. Returns the
    array, or this process's own environment if there is no room for it. */
 static char **
-git_far_environ (void)
+git_far_environ (int submodule)
 {
     /* Built from the shell's own table, which is where an assignment
        standing before this command is until something outside the shell
@@ -23236,21 +23250,25 @@ git_far_environ (void)
     char **environ = export_env;
     static const char *const leave_behind[] = {
         "GIT_PROTOCOL=", "GIT_DIR=", "GIT_WORK_TREE=", "GIT_INDEX_FILE=",
-        "GIT_OBJECT_DIRECTORY=", "GIT_ALTERNATE_OBJECT_DIRECTORIES=", NULL
+        "GIT_OBJECT_DIRECTORY=", "GIT_ALTERNATE_OBJECT_DIRECTORIES=",
+        "GIT_COMMON_DIR=", "GIT_PREFIX=", "GIT_CONFIG=",
+        /* From here on only for a far end: a submodule keeps these. */
+        "GIT_CONFIG_PARAMETERS=", "GIT_CONFIG_COUNT=", NULL
     };
     size_t n = 0;
     while (environ[n]) n++;
-    char **env = malloc ((n + 2) * sizeof *env);
+    char **env = malloc ((n + 3) * sizeof *env);
     if (!env) return environ;
     size_t at = 0;
     for (size_t i = 0; i < n; i++) {
         int drop = 0;
         for (int k = 0; leave_behind[k] && !drop; k++)
             if (!strncmp (environ[i], leave_behind[k], strlen (leave_behind[k])))
-                drop = 1;
+                drop = !submodule || strncmp (leave_behind[k], "GIT_CONFIG_", 11);
         if (!drop) env[at++] = environ[i];
     }
     env[at++] = (char *) "GIT_PROTOCOL=version=2";
+    if (submodule == 2) env[at++] = (char *) "GIT_DIR=.git";
     env[at] = NULL;
     return env;
 }
@@ -23287,7 +23305,7 @@ git_start_argv (const char *script, const char *const *args, int n_args,
            inherit what points this end at its own files. The shell keeps
            its own table of variables, so the environment is handed over
            whole rather than changed here. */
-        char **env = git_far_environ ();
+        char **env = git_far_environ (0);
         /* The shell running it is the one we are inside: a bash-os machine
            need not have another. */
         const char *argv[16];
@@ -24023,8 +24041,9 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
 
     bgit_repo repo;
     bgit_odb odb;
-    if (git_open_remote (dir, &repo, &odb) < 0)
-        return git_fatal ("'%s' does not appear to be a git repository", dir);
+    if (git_open_far (dir, &repo, &odb) < 0)
+        return *bgit_repo_refused ? git_fatal ("%s", bgit_repo_refused)
+            : git_fatal ("'%s' does not appear to be a git repository", dir);
 
     /* What this repository has, and what it can do. The capabilities ride
        on the first ref after a NUL; a repository with no refs at all says
@@ -25259,6 +25278,7 @@ git_clone_bundle (git_context *ctx, const char *absolute, const char *source,
     if (!status && chdir (target) < 0)
         status = git_fatal ("cannot enter '%s': %s", target, strerror (errno));
     bgit_config_release (&ctx->cfg);
+    bgit_repo_own_work = 1;
     if (!status && git_context_open (ctx) != 0) status = GIT_EXIT_FATAL;
     if (status) { git_bundle_release (&bundle); return status; }
 
@@ -25461,10 +25481,11 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
            that a missing one is its own message rather than the far
            end's. A URL has no such shortcut: the far end answers. */
         bgit_repo check;
-        bgit_odb check_odb;
-        if (git_open_remote (absolute, &check, &check_odb) < 0)
+        if (bgit_repo_open (absolute, &check) < 0)
             return git_fatal ("repository '%s' does not exist", source);
-        bgit_odb_release (&check_odb);
+        /* Whom it belongs to is for the far end to say, before anything in it
+           is read. */
+        instead = savestring (check.git_dir);
         bgit_repo_release (&check);
     }
 
@@ -25507,6 +25528,7 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     if (!status && chdir (target) < 0)
         status = git_fatal ("cannot enter '%s': %s", target, strerror (errno));
     bgit_config_release (&ctx->cfg);      /* the new repository has its own */
+    bgit_repo_own_work = 1;
     if (!status && git_context_open (ctx) != 0) status = GIT_EXIT_FATAL;
     if (status) {
         bgit_proto_refs_release (refs, n_refs);
@@ -29874,7 +29896,7 @@ git_describe_in (const char *repo_path, const char *commit, char *out,
    is another repository, and a command for it wants a context of its own.
    Returns the status, or -1. */
 static int
-git_run_in (const char *directory, const char *const *args, int n_args)
+git_run_in (const char *directory, const char *const *args, int n_args, int submodule)
 {
     fflush (stdout);
     fflush (stderr);
@@ -29882,7 +29904,8 @@ git_run_in (const char *directory, const char *const *args, int n_args)
     if (child < 0) return -1;
     if (!child) {
         git_restore_caller_pipe ();
-        char **env = git_far_environ ();
+        /* A submodule is this repository's, whoever its folder belongs to. */
+        char **env = git_far_environ (submodule ? 2 : 1);
         const char *argv[24];
         int at = 0;
         argv[at++] = "bash";
@@ -30034,7 +30057,7 @@ git_submodule_add (git_context *ctx, struct git_state *state, const char *url,
     snprintf (sub.name, sizeof sub.name, "%s", path);
     snprintf (sub.path, sizeof sub.path, "%s", path);
     snprintf (sub.url, sizeof sub.url, "%s", url);
-    if (git_run_in (ctx->repo.work_tree, clone_args, 4) != 0 ||
+    if (git_run_in (ctx->repo.work_tree, clone_args, 4, 0) != 0 ||
         git_submodule_relocate (ctx, &sub) < 0)
         return git_fatal ("clone of '%s' into submodule path '%s' failed",
                           url, full);
@@ -30059,7 +30082,7 @@ git_submodule_add (git_context *ctx, struct git_state *state, const char *url,
 
     const char *add_args[5] = { "add", "--no-warn-embedded-repo", "--",
                                 ".gitmodules", sub.path };
-    if (git_run_in (ctx->repo.work_tree, add_args, 5) != 0)
+    if (git_run_in (ctx->repo.work_tree, add_args, 5, 0) != 0)
         return git_fatal ("Failed to add submodule '%s'", sub.path);
     return 0;
 }
@@ -30157,8 +30180,8 @@ git_submodule_foreach (git_context *ctx, struct git_state *state,
         git_sq_quote (ctx->repo.work_tree, quoted_top, sizeof quoted_top);
         snprintf (script, sizeof script,
                   "cd %s || exit 1; name=%s; sm_path=%s; displaypath=%s; "
-                  "sha1=%s; toplevel=%s; "
-                  "export name sm_path displaypath sha1 toplevel; %s",
+                  "sha1=%s; toplevel=%s; GIT_DIR=.git; "
+                  "export name sm_path displaypath sha1 toplevel GIT_DIR; %s",
                   quoted_dir, quoted_name, quoted_path, quoted_path,
                   subs[i].sha, quoted_top, command);
         fflush (stdout);
@@ -30313,7 +30336,7 @@ git_submodule_update (git_context *ctx, struct git_state *state, int init,
                 }
                 const char *clone_args[4] = { "clone", "-q", url,
                                               subs[i].path };
-                if (git_run_in (ctx->repo.work_tree, clone_args, 4) != 0 ||
+                if (git_run_in (ctx->repo.work_tree, clone_args, 4, 0) != 0 ||
                     git_submodule_relocate (ctx, &subs[i]) < 0) {
                     status = git_fatal ("clone of '%s' into submodule path "
                                         "'%s' failed", url, subs[i].path);
@@ -30327,7 +30350,7 @@ git_submodule_update (git_context *ctx, struct git_state *state, int init,
                checkout has to be told to lay everything out again. */
             const char *fill_args[4] = { "checkout", "-q", "-f",
                                          subs[i].sha };
-            if (git_run_in (full, fill_args, 4) != 0) {
+            if (git_run_in (full, fill_args, 4, 1) != 0) {
                 status = git_fatal ("Unable to checkout '%s' in submodule path "
                                     "'%s'", subs[i].sha, subs[i].path);
                 break;
@@ -30342,7 +30365,7 @@ git_submodule_update (git_context *ctx, struct git_state *state, int init,
         if (bgit_submodule_head (full, head) == 0 &&
             strcmp (head, subs[i].sha)) {
             const char *checkout_args[3] = { "checkout", "-q", subs[i].sha };
-            if (git_run_in (full, checkout_args, 3) != 0) {
+            if (git_run_in (full, checkout_args, 3, 1) != 0) {
                 status = git_fatal ("Unable to checkout '%s' in submodule "
                                     "path '%s'", subs[i].sha, subs[i].path);
                 break;
@@ -31380,6 +31403,8 @@ git_cmd_config (git_context *ctx, WORD_LIST *args)
         bgit_repo_release (&repo);
         have_repo = 0;
     }
+    if (local && !have_repo)
+        return git_fatal ("--local can only be used inside a git repository");
     bgit_config cfg;
     char held_file[4096];
     if (!file && !global && !local && !system_scope)
@@ -31431,7 +31456,7 @@ git_cmd_config (git_context *ctx, WORD_LIST *args)
             }
         } else {
             if (!have_repo) {
-                status = git_fatal ("--local can only be used inside a git repository");
+                status = git_fatal ("not in a git directory");
                 goto done;
             }
             bgit_config_repo_file (&repo, path, sizeof path);
@@ -31938,6 +31963,7 @@ git_run (WORD_LIST *list)
 {
     struct git_alias alias = { 0 };
     git_given_settings ();
+    bgit_config_given = git_overrides;
 again:
     /* Global options come before the command, as in git. */
     while (list) {
@@ -32018,6 +32044,8 @@ again:
                           "[--work-tree=<path>] <command> [<args>]");
     }
 
+    bgit_config_n_given = git_n_overrides;
+    bgit_repo_own_work = 0;
     const char *command = list->word->word;
     for (int i = 0; git_commands[i].name; i++) {
         if (strcmp (command, git_commands[i].name) != 0) continue;
