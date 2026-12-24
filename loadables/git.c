@@ -3475,7 +3475,7 @@ git_cmd_ls_files (git_context *ctx, WORD_LIST *args)
         else if (GIT_LS_FLAG (0, "debug")) ls.debug = on;
         else if (GIT_LS_FLAG (0, "deduplicate")) ls.once = on;
         else if (GIT_LS_FLAG (0, "recurse-submodules")) submodules = on;
-        /* There is no sparse index here to show in one way or the other. */
+        /* Folders of a sparse index are taken apart when it is read. */
         else if (GIT_LS_FLAG (0, "sparse")) ;
         else if (GIT_LS_FLAG (0, "abbrev")) ls.abbrev = on ? GIT_ABBREV : 40;
         else if (!strncmp (w, "--abbrev=", 9)) {
@@ -5122,7 +5122,7 @@ git_cmd_update_index (git_context *ctx, WORD_LIST *args)
     /* Every --cacheinfo: its mode, object and path. */
     const char *cacheinfo[git_words (args) + 1][3];
     int behind[git_words (args) + 1];       /* how many files are before it */
-    int n_cacheinfo = 0;
+    int n_cacheinfo = 0, refresh_quiet = 0, refresh_missing = 0, refresh_unmerged = 0;
     const char *files[git_words (args)];
     int n_files = 0;
     int no_more_options = 0;
@@ -5139,6 +5139,10 @@ git_cmd_update_index (git_context *ctx, WORD_LIST *args)
         else if (!no_more_options && !strcmp (w, "--unmerged")) unmerged = 1;
         else if (!no_more_options &&
                  (!strcmp (w, "--refresh") || !strcmp (w, "--really-refresh"))) {
+            /* It is done with the options before it, and once here. */
+            refresh_quiet = refresh ? refresh_quiet && quiet : quiet;
+            refresh_missing = missing;
+            refresh_unmerged = unmerged;
             refresh = 1;
             really = w[2] == 'r' && w[4] == 'a';
         }
@@ -5257,7 +5261,7 @@ git_cmd_update_index (git_context *ctx, WORD_LIST *args)
             if ((entry->flags >> 12) & 3) {
                 while (i + 1 < state.n_index && !strcmp (state.index[i + 1].path, entry->path))
                     i++;
-                if (unmerged) continue;
+                if (refresh_unmerged) continue;
                 printf ("%s: needs merge\n", entry->path);
                 refresh = 2;
                 continue;
@@ -5266,7 +5270,7 @@ git_cmd_update_index (git_context *ctx, WORD_LIST *args)
                asks about those taken to be unchanged. */
             if ((entry->flags2 & 0x4000) || ((entry->flags & 0x8000) && !really)) continue;
             int there = lstat (full, &st) == 0 && !git_path_beyond (ctx, entry->path);
-            if (!there && missing) continue;
+            if (!there && refresh_missing) continue;
             bgit_index_entry seen = *entry;
             seen.flags &= (uint16_t) ~0x8000;
             if (there && !(entry->flags2 & 0x2000) &&
@@ -5277,7 +5281,7 @@ git_cmd_update_index (git_context *ctx, WORD_LIST *args)
                 continue;
             }
             entry->flags &= (uint16_t) ~0x8000;
-            if (quiet) continue;
+            if (refresh_quiet) continue;
             printf ("%s: needs update\n", entry->path);
             refresh = 2;
         }
@@ -36283,22 +36287,86 @@ git_is_dir (const char *path)
     return stat (path, &st) == 0 && S_ISDIR (st.st_mode);
 }
 
+/* Has the index files below the folder PATH, and only such as a sparse checkout
+   left out? Then it is a folder for git, though it is not there. */
+static int
+git_sparse_named (const struct git_state *state, const char *path)
+{
+    size_t len = strlen (path), found = 0;
+    for (size_t j = git_index_place (state->index, state->n_index, path); j < state->n_index; j++) {
+        const bgit_index_entry *entry = &state->index[j];
+        if (strncmp (entry->path, path, len)) break;
+        if (entry->path[len] != '/') continue;
+        if (!(entry->flags2 & BGIT_SKIP_WORKTREE)) return 0;
+        found++;
+    }
+    return found > 0;
+}
+
+/* The entry ENTRY was moved, by git mv --sparse, and has its new name. Write
+   its file where the new place is in the sparse checkout and it is not there;
+   take it away where the place is outside, unless STAYS or it was changed.
+   Returns 0, 1 when a changed file was left outside, or -1. */
+static int
+git_sparse_moved (git_context *ctx, bgit_index_entry *entry, int stays)
+{
+    char full[4200];
+    struct stat st;
+    if (snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, entry->path) >= (int) sizeof full)
+        return -1;
+    int marked = (entry->flags2 & BGIT_SKIP_WORKTREE) != 0;
+    int there = !git_path_beyond (ctx, entry->path) && lstat (full, &st) == 0;
+    if (!bgit_sparse_out (bgit_sparse_of (&ctx->repo), entry->path)) {
+        entry->flags2 &= (unsigned) ~BGIT_SKIP_WORKTREE;
+        if (there || !marked) return 0;
+        return bgit_checkout_entry (&ctx->repo, &ctx->odb, entry, NULL) < 0 ? -1 : 0;
+    }
+    if (!there || entry->mode == 0160000 || stays) return 0;
+    entry->flags2 &= (unsigned) ~BGIT_SKIP_WORKTREE;
+    if (bgit_checkout_edited (&ctx->repo, &ctx->odb, entry)) return 1;
+    bgit_checkout_remove_path (&ctx->repo, entry->path);
+    if (lstat (full, &st) == 0) return -1;
+    entry->flags2 |= BGIT_SKIP_WORKTREE;
+    entry->flags |= 0x4000;
+    return 0;
+}
+
 static int
 git_cmd_mv (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git mv [-v] [-f] [-k] [-n] <source>... <destination>";
-    int verbose = 0, force = 0, skip = 0, dry_run = 0, no_more = 0;
+    const char *usage = "git mv [-v] [-f] [-k] [-n] [--sparse] <source>... <destination>";
+    int verbose = 0, force = 0, skip = 0, dry_run = 0, no_more = 0, sparse_too = 0;
     const char *paths[git_words (args)];
     int n_paths = 0;
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
         if (!no_more && !strcmp (w, "--")) { no_more = 1; continue; }
-        if (!no_more && (!strcmp (w, "-v") || !strcmp (w, "--verbose"))) verbose = 1;
-        else if (!no_more && (!strcmp (w, "-f") || !strcmp (w, "--force"))) force = 1;
-        else if (!no_more && !strcmp (w, "-k")) skip = 1;
-        else if (!no_more && (!strcmp (w, "-n") || !strcmp (w, "--dry-run"))) dry_run = 1;
-        else if (!no_more && w[0] == '-' && w[1]) return git_usage (usage);
+        if (!no_more && w[0] == '-' && w[1] == '-') {
+            /* No two begin alike, so one letter is enough. */
+            static const char *const names[] = { "verbose", "dry-run", "force", "sparse" };
+            int *const wanted[] = { &verbose, &dry_run, &force, &sparse_too };
+            int on = strncmp (w, "--no-", 5) != 0, which = 0;
+            const char *name = w + (on ? 2 : 5);
+            while (which < 4 && (!*name || strncmp (names[which], name, strlen (name)))) which++;
+            if (which == 4) {
+                if (strcmp (w, "--help"))
+                    fprintf (stderr, "error: unknown option `%s'\n", w + 2);
+                return git_usage (usage);
+            }
+            *wanted[which] = on;
+        } else if (!no_more && w[0] == '-' && w[1]) {
+            for (const char *c = w + 1; *c; c++) {
+                if (*c == 'v') verbose = 1;
+                else if (*c == 'f') force = 1;
+                else if (*c == 'k') skip = 1;
+                else if (*c == 'n') dry_run = 1;
+                else {
+                    if (*c != 'h') fprintf (stderr, "error: unknown switch `%c'\n", *c);
+                    return git_usage (usage);
+                }
+            }
+        }
         else if (n_paths < (int) (sizeof paths / sizeof *paths)) paths[n_paths++] = w;
         else return git_fatal ("too many paths");
     }
@@ -36332,7 +36400,9 @@ git_cmd_mv (git_context *ctx, WORD_LIST *args)
         if (!strcmp (paths[i], ".")) paths[i] = "";
     }
     snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, destination);
-    int into = lstat (full, &st) == 0 && S_ISDIR (st.st_mode);
+    int real = lstat (full, &st) == 0, into = real && S_ISDIR (st.st_mode);
+    real = into;                        /* and not only in the index */
+    if (!into && len && lstat (full, &st) < 0) into = git_sparse_named (&state, destination);
     if (n_paths > 2 && !into) {
         git_state_release (&state);
         return git_fatal ("destination '%s' is not a directory", destination);
@@ -36345,6 +36415,7 @@ git_cmd_mv (git_context *ctx, WORD_LIST *args)
     size_t n_subs = 0;
     char (*targets)[4096] = xmalloc ((size_t) n * sizeof *targets);
     char *skipped = xmalloc ((size_t) n), *directory = xmalloc ((size_t) n);
+    char *absent = xmalloc ((size_t) n);
     char **out = NULL;
     size_t n_out = 0;
     for (int i = 0; i < n && !status; i++) {
@@ -36376,12 +36447,19 @@ git_cmd_mv (git_context *ctx, WORD_LIST *args)
         /* What a sparse checkout leaves out stays where it is. */
         const bgit_sparse *sparse = bgit_sparse_of (&ctx->repo);
         size_t before = n_out;
-        for (size_t j = at; j < state.n_index &&
+        /* A folder that is not there can only go into one that is. */
+        int there = lstat (full, &st) == 0;
+        absent[i] = !there && *source &&
+                    (held ? (held->flags2 & BGIT_SKIP_WORKTREE) != 0
+                          : real && git_sparse_named (&state, source));
+        /* What is there at the other end is said, or replaced, first. */
+        int met = held && there && !S_ISDIR (st.st_mode) && lstat (other, &st) == 0;
+        for (size_t j = at; !sparse_too && !met && j < state.n_index &&
                             !strncmp (state.index[j].path, source, source_len); j++) {
             const bgit_index_entry *entry = &state.index[j];
             char rest[4096];
             if ((entry->path[source_len] && entry->path[source_len] != '/') ||
-                (!held && lstat (full, &st) < 0) ||
+                (!held && !absent[i] && lstat (full, &st) < 0) ||
                 snprintf (rest, sizeof rest, "%s/%s", ctx->repo.work_tree, entry->path) >=
                     (int) sizeof rest)
                 continue;
@@ -36390,10 +36468,18 @@ git_cmd_mv (git_context *ctx, WORD_LIST *args)
             out = xrealloc (out, (n_out + 2) * sizeof *out);
             if (gone || bgit_sparse_out (sparse, entry->path))
                 out[n_out++] = savestring (entry->path);
-            if (bgit_sparse_out (sparse, rest)) out[n_out++] = savestring (rest);
+            if (!gone && bgit_sparse_out (sparse, rest)) out[n_out++] = savestring (rest);
         }
         if (n_out > before) { skipped[i] = 1; continue; }
-        if (!*source || lstat (full, &st) < 0)
+        const bgit_index_entry *over_there = git_index_lookup (state.index, state.n_index, target);
+        if (absent[i] && !held) {
+            directory[i] = 1;
+            if (lstat (other, &st) == 0) wrong = "destination already exists";
+        } else if (absent[i]) {
+            if (!force && (lstat (other, &st) == 0 || over_there)) wrong = "destination exists";
+            else if (lstat (other, &st) == 0 && S_ISDIR (st.st_mode)) wrong = "Cannot overwrite";
+            else if (!into && slash) wrong = "destination directory does not exist";
+        } else if (!*source || lstat (full, &st) < 0)
             wrong = below && (state.index[at].flags2 & BGIT_SKIP_WORKTREE)
                     ? "not under version control" : "bad source";
         else if (!strncmp (target, source, source_len) &&
@@ -36424,6 +36510,8 @@ git_cmd_mv (git_context *ctx, WORD_LIST *args)
         else if ((held->flags >> 12) & 3) wrong = "conflicted";
         else if (lstat (other, &st) == 0 && (!force || S_ISDIR (st.st_mode)))
             wrong = S_ISDIR (st.st_mode) && force ? "Cannot overwrite" : "destination exists";
+        else if (sparse_too && !force && over_there && (over_there->flags2 & BGIT_SKIP_WORKTREE))
+            wrong = "destination exists in the index";
         else if (!into && slash) {
             /* "nd/" can only be a directory. */
             strcat (targets[i], "/");
@@ -36467,6 +36555,7 @@ git_cmd_mv (git_context *ctx, WORD_LIST *args)
                 printf ("Checking rename of '%s' to '%s%s'\n", state.index[j].path,
                         targets[i], state.index[j].path + above);
     }
+    struct { char **at; size_t n; } edited = { NULL, 0 };
     for (int i = 0; i < n && !status; i++) {
         if (skipped[i]) continue;
         const char *source = paths[i], *target = targets[i];
@@ -36477,7 +36566,8 @@ git_cmd_mv (git_context *ctx, WORD_LIST *args)
         /* The submodules in there and their git directories find each other by
            relative paths: note where these are while they can be read. */
         struct git_moved_repos repos = { NULL, 0 };
-        for (size_t j = 0; j < state.n_index && directory[i] && !dry_run && !status; j++) {
+        for (size_t j = 0; j < state.n_index && directory[i] && !absent[i] && !dry_run && !status;
+             j++) {
             const char *path = state.index[j].path;
             if (state.index[j].mode == 0160000 && !strncmp (path, source, source_len) &&
                 (!path[source_len] || path[source_len] == '/') &&
@@ -36488,7 +36578,15 @@ git_cmd_mv (git_context *ctx, WORD_LIST *args)
             git_moved_release (&repos);
             break;
         }
-        if (!dry_run && rename (full, other) < 0) {
+        /* A folder that is only in the index is made for the time between. */
+        if (!dry_run && sparse_too && !real) git_mkdirs_for (other);
+        /* With -f a file can be in the place of one that has to be written. */
+        if (!dry_run && absent[i] && !directory[i] && lstat (other, &st) == 0 &&
+            unlink (other) < 0) {
+            status = git_fatal ("unable to unlink '%s': %s", target, strerror (errno));
+            break;
+        }
+        if (!dry_run && !absent[i] && rename (full, other) < 0) {
             git_moved_release (&repos);
             if (skip) continue;
             status = git_fatal ("renaming '%s' failed: %s", source, strerror (errno));
@@ -36522,8 +36620,31 @@ git_cmd_mv (git_context *ctx, WORD_LIST *args)
             entry->path = kept;
             entry->flags = (uint16_t) ((entry->flags & ~0xFFF) |
                                        (size - 1 > 0xFFF ? 0xFFF : size - 1));
+            if (!sparse_too || status) continue;
+            int left = git_sparse_moved (ctx, entry, into ? real : directory[i]);
+            if (left < 0) status = git_fatal ("unable to write '%s'", kept);
+            else if (left) {
+                edited.at = xrealloc (edited.at, (edited.n + 1) * sizeof *edited.at);
+                edited.at[edited.n++] = savestring (kept);
+            }
         }
     }
+    if (edited.n) {
+        fflush (stdout);
+        fprintf (stderr, "The following paths have been moved outside the\n"
+                         "sparse-checkout definition but are not sparse due to local\n"
+                         "modifications.\n");
+        for (size_t i = 0; i < edited.n; i++) fprintf (stderr, "%s\n", edited.at[i]);
+        if (git_advice_wanted (ctx, "updateSparsePath"))
+            fprintf (stderr, "hint: To correct the sparsity of these paths, do the following:\n"
+                             "hint: * Use \"git add --sparse <paths>\" to update the index\n"
+                             "hint: * Use \"git sparse-checkout reapply\" to apply the sparsity "
+                             "rules\n"
+                             "hint: Disable this message with \"git config "
+                             "advice.updateSparsePath false\"\n");
+    }
+    for (size_t i = 0; i < edited.n; i++) free (edited.at[i]);
+    free (edited.at);
     /* What was moved is noted, also when a later one failed. */
     if (rewritten && git_gitmodules_stage (ctx, &state) != 0) status = GIT_EXIT_FATAL;
     free (subs);
@@ -36535,6 +36656,7 @@ git_cmd_mv (git_context *ctx, WORD_LIST *args)
     free (targets);
     free (skipped);
     free (directory);
+    free (absent);
     git_state_release (&state);
     return status;
 }

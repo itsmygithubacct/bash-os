@@ -98,6 +98,10 @@ struct bgit_index_form {
 /* Asks for it; NULL where nobody has settings: then it is written plain. */
 extern const struct bgit_index_form *(*bgit_index_form_ask) (void);
 
+/* Reads all files of a tree, for the folders a sparse index has as one entry;
+   NULL where nobody can: such an index is refused then. */
+extern int (*bgit_index_folder_ask) (const char *tree, bgit_index_entry **out, size_t *n);
+
 /* Parse and validate the index at PATH, including its SHA-1 trailer.
    *out and *backing are two allocations a reading caller frees together. */
 int bgit_index_read_views (const char *path, bgit_index_view **out,

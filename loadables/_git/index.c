@@ -385,6 +385,13 @@ again:
                 builtin_error ("truncated index (extended flags)");
                 return -1;
             }
+            /* Skip-worktree and intent-to-add; nobody knows what else means. */
+            uint32_t more = bgit_be16 (buf, off);
+            if (more & ~0x6000u) {
+                free (buf); free (entries);
+                bgit_form_wrong ("unknown index entry format 0x%08x", more << 16);
+                return -1;
+            }
             off += 2;
             extended_len = 2;
         }
@@ -398,6 +405,11 @@ again:
             return -1;
         }
         e->path = (char *) buf + off;
+        /* A whole folder outside a sparse checkout. */
+        if (bgit_be32 (e->disk, 24) == 040000 && bgit_index_folder_ask) {
+            free (entries);
+            goto again;
+        }
         /* One that stands in for an entry of a shared index has no name. */
         if (path_len && !bgit_index_path_valid (e->path)) {
             builtin_error ("invalid index path '%s'", e->path);
@@ -428,14 +440,18 @@ again:
        split index has most of them in another file. */
     for (size_t at = off; at + 8 <= flen - 20; ) {
         size_t size = bgit_be32 (buf, at + 4);
-        if (size > flen - 20 - at - 8) break;
-        if (!memcmp (buf + at, "link", 4)) { free (entries); goto again; }
+        if (!memcmp (buf + at, "link", 4) ||
+            (!memcmp (buf + at, "sdir", 4) && bgit_index_folder_ask)) {
+            free (entries);
+            goto again;
+        }
         if (buf[at] < 'A' || buf[at] > 'Z') {
             builtin_error ("index uses %.4s extension, which we do not understand",
                            (const char *) buf + at);
             free (buf); free (entries);
             return -1;
         }
+        if (size > flen - 20 - at - 8) break;
         at += 8 + size;
     }
 
@@ -1394,6 +1410,7 @@ bgit_index_after_entries (const char *path, unsigned char **buf_out,
     if (flen < 32 || memcmp (buf, "DIRC", 4) != 0) { free (buf); return -1; }
     uint32_t ver = bgit_be32 (buf, 4);
     if (ver == 4) {
+again:
         if (bgit_form_plain (path, &buf, &flen, 0) < 0) { free (buf); return -1; }
         ver = 3;
     }
@@ -1403,6 +1420,7 @@ bgit_index_after_entries (const char *path, unsigned char **buf_out,
     size_t off = 12;
     for (uint32_t i = 0; i < n_entries; i++) {
         if (off + 62 > flen - 20) { free (buf); return -1; }
+        if (bgit_be32 (buf, off + 24) == 040000 && bgit_index_folder_ask) goto again;
         uint16_t flags = bgit_be16 (buf, off + 60);
         off += 62;
         size_t extended_len = 0;

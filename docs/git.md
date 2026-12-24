@@ -160,7 +160,7 @@ git restore      [--staged] [--worktree] [--source=<tree>] [--] <path>...
 git reset        [-q] [--soft | --mixed | --hard | --merge | --keep]
                  [<commit>] [--] [<path>...]
 git rm           [--cached] [-r] [-f] [-q] [--] <path>...
-git mv           [-v] [-f] [-k] [-n] <source>... <destination>
+git mv           [-v] [-f] [-k] [-n] [--sparse] <source>... <destination>
 git clean        [-d] [-f] [-n] [-q] [-e <pattern>] [-x | -X] [--]
                  [<path>...]
 git merge-base   [--all] <commit> <commit>... | --is-ancestor <a> <b>
@@ -2147,6 +2147,9 @@ checksum of zeros, so that one replaces the other; here a shared index always
 has its checksum. And a shared index that the index of the repository
 still names is not deleted, also with `splitIndex.sharedIndexExpire=now`.
 
+An index whose checksum is wrong is refused, where Git reads it and only
+`git fsck` complains. So a damaged index is not written again as a sound one.
+
 ### What cannot be read
 
 A file of the repository counts as missing only when the system says that it is
@@ -2450,13 +2453,17 @@ tree, with the files of the folders above them; `add` takes more in, `disable`
 brings everything back, and `--no-cone` takes patterns as in `.gitignore`
 instead. The setting is for one worktree, in `config.worktree`. A file with
 changes is not taken away, one of yours that stands in the way is not written
-over, and a warning names both. A submodule that is checked out stays. There is
-no sparse index: `--sparse-index` is noted and the index stays whole. Where `core.sparseCheckout` is set, the patterns of
+over, and a warning names both. A submodule that is checked out stays. A sparse
+index, which has one entry for a whole folder that is left out, is read, but
+never written: `--sparse-index` is noted, and Git makes the index sparse again
+the next time it writes it. Where `core.sparseCheckout` is set, the patterns of
 `info/sparse-checkout` say which files are in the working tree; the others
 are in the index only, marked skip-worktree, and every command that writes
 files leaves them out, but for one with a conflict.
 `git add`, `git rm` and `git mv` leave such paths alone and say so, with
-status 1; `add` and `rm` take them with `--sparse`. A file that was marked by
+status 1; they take them with `--sparse`. With it `git mv` also writes the file
+when it moves into the sparse checkout, and takes it away when it moves out,
+unless it has changes. A file that was marked by
 hand with `git update-index --skip-worktree` stays marked, and an edit in it
 stops a move that would overwrite it.
 

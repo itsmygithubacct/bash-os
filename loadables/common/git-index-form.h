@@ -97,9 +97,17 @@ git_index_form (void)
     return form;
 }
 
+/* The files below a folder that a sparse index has as one entry. */
+static int
+git_index_folder (const char *tree, bgit_index_entry **out, size_t *n)
+{
+    return git_index_form_ctx ? bgit_read_tree (&git_index_form_ctx->odb, tree, out, n) : -1;
+}
+
 static void
 git_index_form_use (git_context *ctx)
 {
+    bgit_index_folder_ask = git_index_folder;
     git_index_form_ctx = ctx;
     git_index_form_known = 0;
     bgit_index_form_ask = git_index_form;

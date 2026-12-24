@@ -3736,6 +3736,24 @@
       "timeout": 15
     },
     {
+      "id": "git-index-sparse",
+      "kind": "parity",
+      "purpose": "a sparse index, with whole folders as one entry, is read and its files are kept; git mv --sparse moves into and out of such folders; update-index --refresh goes by the options before it",
+      "requires": [
+        "git",
+        "cat",
+        "ls",
+        "rm",
+        "mkdir",
+        "base64",
+        "chmod"
+      ],
+      "script": "exec 2>&1; set +e; export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit config --global user.name a; git config --global user.email a@x; git config --global init.defaultBranch main; git config --global advice.sparseIndexExpanded false\nt() { echo \"\\$ $*\"; git \"$@\"; echo \"= $?\"; }\nlook() { git ls-files -s -t; git status -s; }\nnew() { cd \"$HOME\"; rm -r -f r; git init -q r; cd r; mkdir -p d/s e k; echo a > a; echo a > d/a; echo b > d/x; chmod +x d/x; echo b > d/s/y; echo a > e/a; echo b > k/b; git add .; git commit -qm 1; git sparse-checkout set --cone k; [ -d d ] && echo d stays\nbase64 -d <<< RElSQwAAAAMAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACBpAAAAAAAAAAAAAAAAHiYGSJhOyr7YCUEL/a9h4rBmU6FAAFhAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAeTpMrk60kxk7cD11LT26EoN3YREACQABkLwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAACq/3SYTMzRVqRpr6fZqxDkd3vrJEACQABlLwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgaQAAAAAAAAAAAAAAABheAeYIo0Xry00/OTPvfNVVoMkcgADay9iAAAAAAAAAHNkaXIAAAAA0B0uXlsyHIIPYaFCkOIPgAhxYQs= > .git/index; }\nnew; look; echo c > a; t add a; look; t commit -qm 2; t ls-tree -r HEAD; t diff --stat HEAD~1; look\nnew; echo c > k/b; t stash -q; look; t stash pop -q; look; t rm -q --cached k/b; look; t reset -q --hard; look\nnew; t sparse-checkout add e; look; cat e/a; t sparse-checkout disable; look; cat d/s/y\nnew; t update-index --index-version=4; look; t write-tree; t fsck; t gc -q --prune=now; look; t checkout -q --detach HEAD; look\necho '## mv --sparse'\nfor m in 'k/b d/n' 'k/b d' '-v d/a k' '-v d k' 'd nd' 'k d' 'k n' 'd/a k/b' '-f d/a k/b' '-f k/b d/a' 'k/b d/a' '-k d/zz k/b a d'; do new; t mv $m; look; t mv --sparse $m; look; ls -d k/* d/* n* 2> /dev/null; done\nnew; echo mine > k/b; t mv --sparse k/b d/n; look; cat d/n; new; t mv --sparse -n d k; look; t mv -kvf --spars d/a new; look; cat new\necho '## -q counts for the --refresh behind it'; echo z > a; t update-index --refresh -q; t update-index -q --refresh; rm a; t update-index --ignore-missing --refresh; t update-index --refresh --ignore-missing\ncd \"$HOME\"; rm -r -f r .gitconfig",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
       "id": "git-index-of-debian",
       "kind": "contract",
       "purpose": "a split index of version 4 that Debian's git 2.47.3 has written is read, and written in one file",

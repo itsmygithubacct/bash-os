@@ -37,6 +37,7 @@ struct bgit_form_out {
 };
 
 const struct bgit_index_form *(*bgit_index_form_ask) (void);
+int (*bgit_index_folder_ask) (const char *tree, bgit_index_entry **out, size_t *n);
 
 static unsigned char *
 bgit_form_room (struct bgit_form_out *out, size_t more)
@@ -392,7 +393,7 @@ bgit_form_add_extensions (struct bgit_form_out *out, const struct bgit_form_file
         const unsigned char *one = file->ext + at;
         size_t size = 8 + (size_t) bgit_be32 (one, 4);
         if (memcmp (one, "link", 4) && memcmp (one, "EOIE", 4) && memcmp (one, "IEOT", 4) &&
-            memcmp (one, "FSMN", 4) && (!not || memcmp (one, not, 4)))
+            memcmp (one, "FSMN", 4) && memcmp (one, "sdir", 4) && (!not || memcmp (one, not, 4)))
             bgit_form_add (out, one, size);
         at += size;
     }
@@ -442,6 +443,78 @@ done:
     return rc;
 }
 
+/* A sparse index has one entry for a whole folder outside the sparse checkout,
+   named "folder/", with the id of its tree. Put the files of each such folder
+   of the plain index OUT in its place, marked as skipped. The tree cache
+   counted the folders and is left out then. */
+static int
+bgit_form_open_folders (struct bgit_form_out *out, uint32_t *count, int loud)
+{
+    struct bgit_form_file file;
+    struct bgit_form_out whole = { 0 };
+    size_t folders = 0, total = 0;
+    if (out->bad) return -1;
+    bgit_put_be32 (out->data + 8, *count);
+    if (bgit_form_parse (out->data, out->len, &file) < 0) return -1;
+    for (size_t i = 0; i < file.n; i++)
+        folders += bgit_be32 (file.entries[i].disk, 24) == 040000;
+    if (!folders) { bgit_form_release (&file); return 0; }
+    int rc = -1;
+    bgit_form_add (&whole, "DIRC", 4);
+    bgit_form_add32 (&whole, 3);
+    bgit_form_add32 (&whole, 0);
+    for (size_t i = 0; i < file.n; i++) {
+        const struct bgit_form_entry *e = &file.entries[i];
+        bgit_index_entry *in = NULL;
+        size_t n = 0;
+        if (bgit_be32 (e->disk, 24) != 040000) {
+            bgit_form_add_plain (&whole, e, e->name, e->name_len);
+            total++;
+            continue;
+        }
+        if (e->name_len < 2 || e->name[e->name_len - 1] != '/' || bgit_form_stage (e)) goto done;
+        char hex[41];
+        bgit_sha_to_hex (e->disk + 40, hex);
+        if (!bgit_index_folder_ask || bgit_index_folder_ask (hex, &in, &n) < 0) {
+            if (loud)
+                bgit_form_wrong ("the tree %s of '%s' in the sparse index cannot be read",
+                                 hex, e->name);
+            bgit_form_release (&file);
+            free (whole.data);
+            return -2;
+        }
+        for (size_t k = 0; k < n; k++) {
+            size_t tail = strlen (in[k].path), len = e->name_len + tail;
+            unsigned char disk[64] = { 0 };
+            struct bgit_form_entry one = { .disk = disk };
+            char *name = malloc (len + 1);
+            if (!name) { whole.bad = 1; break; }
+            memcpy (name, e->name, e->name_len);
+            memcpy (name + e->name_len, in[k].path, tail + 1);
+            bgit_put_be32 (disk + 24, in[k].mode);
+            memcpy (disk + 40, in[k].sha, 20);
+            bgit_put_be16 (disk + 60, 0x4000);
+            bgit_put_be16 (disk + 62, BGIT_SKIP_WORKTREE);
+            bgit_form_add_plain (&whole, &one, name, len);
+            free (name);
+        }
+        total += n;
+        bgit_index_free_entries (in, n);
+    }
+    bgit_form_add_extensions (&whole, &file, "TREE");
+    bgit_form_add_checksum (&whole, 1);
+    if (whole.bad || total > UINT32_MAX) goto done;
+    *count = (uint32_t) total;
+    free (out->data);
+    *out = whole;
+    whole.data = NULL;
+    rc = 0;
+done:
+    bgit_form_release (&file);
+    free (whole.data);
+    return rc;
+}
+
 /* Replace the index *BUF, which PATH holds, by a plain one with the same in it.
    Its new checksum is left out. Returns 0, or -1; says so with LOUD. */
 static int
@@ -482,13 +555,15 @@ bgit_form_plain (const char *path, unsigned char **buf, size_t *len, int loud)
     bgit_form_add_extensions (&out, &file, NULL);
     bgit_form_add_checksum (&out, 1);
     if (out.bad) rc = -1;
+    if (!rc) rc = bgit_form_open_folders (&out, &count, loud);
     if (!rc) {
         bgit_put_be32 (out.data + 8, count);
         free (*buf);
         *buf = out.data;
         *len = out.len;
     } else {
-        if (loud) bgit_form_wrong ("%s: damaged index", path);
+        if (loud && rc != -2) bgit_form_wrong ("%s: damaged index", path);
+        rc = -1;
         free (out.data);
     }
     bgit_form_release (&file);
