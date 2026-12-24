@@ -138,6 +138,24 @@ with tempfile.TemporaryDirectory(prefix='ssh-input-',
                     check((tmp/'there').read_bytes() == data, way, command, 'what arrived')
                     (tmp/'there').unlink()
         shell('ssh -O exit -S "$4"', tmp/'master')
+
+        # A relay that goes on after the end of its input, as nc does: a
+        # signal has to end it, and not only a shell in front of it.
+        (tmp/'relay').write_text("""import os, select, socket, sys
+s = socket.create_connection(('127.0.0.1', int(sys.argv[1])))
+ways = {0: (lambda: os.read(0, 65536), s.sendall), s: (lambda: s.recv(65536), lambda d: os.write(1, d))}
+while s in ways:
+    for f in select.select(list(ways), [], [])[0]:
+        data = ways[f][0]()
+        ways[f][1](data) if data else ways.pop(f)
+""")
+        try:
+            got = shell('ssh -F none -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o IdentitiesOnly=yes '
+                        '-o ProxyCommand="$4 -I $5 %p" -i "$3" -p "$1" -l "$2" 127.0.0.1 "echo in; exit 3" < /dev/null',
+                        sys.executable, tmp/'relay')
+            check(got.returncode == 3 and got.stdout == b'in\n', 'a ProxyCommand', got.returncode, got.stdout, got.stderr[-300:])
+        except subprocess.TimeoutExpired:
+            check(False, 'a ProxyCommand that has to be ended')
     finally:
         if server.poll() is None:
             os.killpg(server.pid, signal.SIGTERM)

@@ -354,8 +354,12 @@ sc_connect_by_helper (void)
             _exit (oc_run (list, 1));
         }
     } else {
-        line = oc_expand (command, "hnpr", 0);
-        oc_say (OC_DEBUG, "Executing proxy command: exec %s", line);
+        /* With exec, so that the signal at the end reaches the command and
+           not only a shell in front of it. */
+        char *plain = oc_expand (command, "hnpr", 0);
+        line = sk_fmt ("exec %s", plain);
+        free (plain);
+        oc_say (OC_DEBUG, "Executing proxy command: %s", line);
         fflush (stdout);
         sc.helper = fork ();
         if (!sc.helper) {
