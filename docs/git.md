@@ -1900,10 +1900,16 @@ answer a client that is waiting to hear before it speaks again.
 
 Both ends work over it: this build clones, fetches and pushes through
 git's `git-upload-pack` and `git-receive-pack`, and git clones and
-pushes through this build's. The far end must be told `GIT_PROTOCOL`,
-since this build speaks version 2 only; that is what `SendEnv` is for,
-and it needs the server to accept it — `AcceptEnv GIT_PROTOCOL` in
-sshd's configuration, which OpenSSH and this build's `sshd` both read.
+pushes through this build's. A fetch asks for protocol version 2, which
+the far end learns from `GIT_PROTOCOL`. An sshd passes that on only with
+`AcceptEnv GIT_PROTOCOL` in its configuration, and Debian's does not
+have it; the far end then answers in version 0, as does an HTTP server
+that knows no other, and the fetch goes on in that. All there is to
+notice is that every ref is listed, however few are wanted.
+`protocol.version` 0 or 1 asks for the older ones from the start, and
+`git upload-pack` here serves all three. In version 0 this build says all
+it has at once and asks for the plain acknowledgment, one line, so
+neither end can wait for the other to read.
 
 With nothing else on the machine the whole of it is this build: the
 `git` builtin reaching out, the `ssh` builtin carrying it, the `sshd`

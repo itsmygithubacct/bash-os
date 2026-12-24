@@ -267,6 +267,9 @@ struct git_conn {
 };
 typedef struct git_conn git_conn;
 
+/* The version of the protocol a far end is asked for. */
+static int git_far_version = 2;
+
 /* Opening and closing one is written out beside the fetching and pushing
    that make one; `remote show` asks the far end too. */
 static int git_far_end_open (git_conn *conn, git_context *ctx, const char *url,
@@ -24968,6 +24971,9 @@ struct git_v2_request {
     char **nots;                 /* refs whose commits are not to be sent */
     size_t n_nots;
     struct bgit_deepen deepen;   /* how far down it wants to go */
+    int old;                     /* v0 or v1: PLAN is made and told already, */
+    int band;                    /* and what a packet of the pack holds, or 0 */
+    struct bgit_shallow plan;
 };
 
 /* Keep one more word of a request. */
@@ -25017,6 +25023,33 @@ git_v2_refuse (const char *why, const char *what)
     fprintf (stderr, "fatal: git upload-pack: %s%s\n", why, what);
     bgit_pkt_writef (1, "ERR upload-pack: %s%s\n", why, what);
     return -1;
+}
+
+/* One line of a request on where the history of the client ends, or is to end.
+   Returns 0, or -1 with a message. */
+static int
+git_v2_cut_line (struct git_v2_request *request, const char *line)
+{
+    if (!strncmp (line, "shallow ", 8)) {
+        unsigned char id[20];
+        if (strlen (line + 8) != 40 || bgit_hex_to_sha (line + 8, id) < 0)
+            return git_v2_refuse ("invalid shallow line: ", line);
+        return git_v2_keep_word (&request->ends, &request->n_ends, line + 8);
+    }
+    if (!strncmp (line, "deepen-not ", 11))
+        return git_v2_keep_word (&request->nots, &request->n_nots, line + 11);
+    int since = line[6] == '-';
+    char *rest = NULL;
+    const char *number = line + (since ? 13 : 7);
+    errno = 0;
+    long long value = strtoll (number, &rest, 10);
+    if (*number < '0' || *number > '9' || *rest || errno || value < !since)
+        return git_v2_refuse (since ? "invalid deepen-since: " : "invalid deepen: ", line);
+    if (since) {
+        request->deepen.by_date = 1;
+        request->deepen.since = value;
+    } else request->deepen.depth = value < BGIT_DEPTH_ALL ? (int) value : BGIT_DEPTH_ALL;
+    return 0;
 }
 
 /* What a request to cut a history short comes down to here. The refs it names
@@ -25102,14 +25135,18 @@ git_v2_fetch (bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
        go by that. */
     struct bgit_shallow plan;
     memset (&plan, 0, sizeof plan);
-    int cuts = request->n_ends || request->deepen.depth || request->deepen.by_date ||
-               request->n_nots || bgit_odb_ends (odb)->n;
+    int cuts = !request->old && (request->n_ends || request->deepen.depth || request->deepen.by_date ||
+                                 request->n_nots || bgit_odb_ends (odb)->n);
+    if (request->old) {
+        plan = request->plan;
+        memset (&request->plan, 0, sizeof request->plan);
+    }
     int status = cuts && git_v2_shallow (repo, odb, cfg, request, wants, &plan) < 0 ? -1 : 0;
 
     /* Still negotiating: say which of its haves are here, and that this
        end is ready to send. With nothing in common there is nothing to
        be ready about, and the client asks again with more. */
-    if (!status && !request->done) {
+    if (!status && !request->done && !request->old) {
         size_t common = 0;
         if (bgit_pkt_writef (1, "acknowledgments\n") < 0) status = -1;
         for (size_t i = 0; !status && i < request->n_haves; i++)
@@ -25131,7 +25168,7 @@ git_v2_fetch (bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
     }
 
     if (!status && cuts && bgit_pkt_writef (1, "shallow-info\n") < 0) status = -1;
-    for (size_t i = 0; !status && i < plan.ends.n + plan.opened.n; i++) {
+    for (size_t i = 0; !status && cuts && i < plan.ends.n + plan.opened.n; i++) {
         char id[41];
         int ends = i < plan.ends.n;
         bgit_sha_to_hex (ends ? plan.ends.ids[i] : plan.opened.ids[i - plan.ends.n], id);
@@ -25218,7 +25255,12 @@ git_v2_fetch (bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
     free (names);
     free (entries);
 
-    if (!status && (bgit_pkt_writef (1, "packfile\n") < 0 ||
+    if (!status && request->old) {
+        for (size_t at = 0; !status && request->band && at < body_len; at += (size_t) request->band)
+            status = bgit_pkt_write_band (1, 1, body + at, body_len - at < (size_t) request->band
+                                                           ? body_len - at : (size_t) request->band);
+        if (!status) status = request->band ? bgit_pkt_flush (1) : bgit_pkt_write_raw (1, body, body_len);
+    } else if (!status && (bgit_pkt_writef (1, "packfile\n") < 0 ||
                     bgit_pkt_write_band (1, 1, body, body_len) < 0 ||
                     bgit_pkt_flush (1) < 0))
         status = -1;
@@ -25226,9 +25268,215 @@ git_v2_fetch (bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
     return status;
 }
 
-/* git upload-pack: the far end of a fetch, over protocol v2. git has
-   asked for v2 by default since 2.26, and it is all this build speaks, so
-   a caller that does not ask for it is told rather than answered wrongly. */
+/* What a client before v2 may ask for besides the refs it was shown. */
+struct git_old_wants {
+    int hidden, reachable, any;
+};
+
+/* The refs, which is what v0 and v1 open with. The first line says after a NUL
+   what this end can do. Keeps the ids that were shown in *SHOWN. */
+static int
+git_old_advertise (bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
+                   const struct git_old_wants *may, int say, bgit_idset *shown)
+{
+    char id[41], *symref = NULL, *caps = NULL;
+    unsigned char raw[20];
+    bgit_ref *refs = NULL;
+    size_t n = 0, told = 0;
+    int head = bgit_ref_resolve (repo, "HEAD", id, &symref) == 0;
+    int status = bgit_refs_list (repo, "refs/", &refs, &n) < 0 ? -1 : 0;
+    int see_head = head && !git_ref_hidden (cfg, "uploadpack.hiderefs", "HEAD");
+    if (asprintf (&caps, "side-band side-band-64k ofs-delta shallow deepen-since deepen-not deepen-relative "
+                         "no-progress include-tag multi_ack_detailed%s%s%s%s object-format=sha1 agent=%s",
+                  may->hidden || may->any ? " allow-tip-sha1-in-want" : "",
+                  may->reachable || may->any ? " allow-reachable-sha1-in-want" : "",
+                  see_head && symref ? " symref=HEAD:" : "", see_head && symref ? symref : "",
+                  GIT_AGENT_STRING) < 0)
+        return -1;
+    for (size_t i = 0; !status && i <= n; i++) {
+        const char *name = i ? refs[i - 1].name : "HEAD", *sha = i ? refs[i - 1].sha : id;
+        char peeled[41];
+        if (!i && !head) continue;
+        int hidden = git_ref_hidden (cfg, "uploadpack.hiderefs", name);
+        if ((!hidden || may->hidden || may->any) &&
+            (bgit_hex_to_sha (sha, raw) < 0 || bgit_idset_add (shown, raw, NULL) < 0))
+            status = -1;
+        if (status || hidden || !say) continue;
+        /* The name of a ref may be longer than one formatted packet. */
+        char *line = NULL;
+        int len = asprintf (&line, "%s %s%c%s\n", sha, name, told ? '\n' : '\0', told ? "" : caps);
+        if (len < 0) status = -1;
+        else status = bgit_pkt_write (1, line, told ? 42 + strlen (name) : (size_t) len);
+        free (line);
+        told++;
+        if (!status && i && git_peel_fully (odb, sha, peeled) == 0)
+            status = bgit_pkt_writef (1, "%s %s^{}\n", peeled, name);
+    }
+    if (!status && say && !told) {
+        char line[1024];
+        int len = snprintf (line, sizeof line, "%s capabilities^{}%c%s\n", GIT_NULL_ID, '\0', caps);
+        status = bgit_pkt_write (1, line, (size_t) len);
+    }
+    const bgit_idset *ends = bgit_odb_ends (odb);
+    for (size_t i = 0; !status && say && i < ends->n; i++) {
+        bgit_sha_to_hex (ends->ids[i], id);
+        status = bgit_pkt_writef (1, "shallow %s\n", id);
+    }
+    if (!status && say) status = bgit_pkt_flush (1);
+    bgit_refs_free (refs, n);
+    free (symref);
+    free (caps);
+    return status < 0 ? -1 : 0;
+}
+
+/* Whether the client may have ID: a ref it was shown, or what the settings
+   let it ask for. */
+static int
+git_old_may_want (bgit_odb *odb, const char *id, const struct git_old_wants *may,
+                  const bgit_idset *shown)
+{
+    unsigned char raw[20];
+    if (bgit_hex_to_sha (id, raw) < 0) return 0;
+    if (bgit_idset_find (shown, raw) >= 0) return 1;
+    if (!bgit_odb_has (odb, id)) return 0;
+    if (may->any) return 1;
+    for (size_t i = 0; may->reachable && i < shown->n; i++) {
+        char tip[41], commit[41];
+        bgit_sha_to_hex (shown->ids[i], tip);
+        if (git_peel_fully (odb, tip, commit)) memcpy (commit, tip, 41);
+        if (bgit_is_ancestor (odb, id, commit) > 0) return 1;
+    }
+    return 0;
+}
+
+/* One conversation in v0 or v1: the refs, the wants up to a flush, the haves
+   in as many rounds as the client likes, and after "done" the pack. */
+static int
+git_old_upload (bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg, int version,
+                int stateless, int advertise_only)
+{
+    struct git_old_wants may = {
+        bgit_config_bool (cfg, "uploadpack.allowTipSHA1InWant", 0),
+        bgit_config_bool (cfg, "uploadpack.allowReachableSHA1InWant", 0),
+        bgit_config_bool (cfg, "uploadpack.allowAnySHA1InWant", 0)
+    };
+    struct git_v2_request request;
+    bgit_idset shown = { 0 };
+    bgit_pkt_reader reader;
+    char *line = NULL, last[41] = "";
+    int got, bad, detailed = 0, common = 0, said = 0;
+    int say = !stateless || advertise_only;
+    memset (&request, 0, sizeof request);
+    request.old = 1;
+    if ((say && version == 1 && bgit_pkt_writef (1, "version 1\n") < 0) ||
+        git_old_advertise (repo, odb, cfg, &may, say, &shown) < 0) {
+        bgit_idset_release (&shown);
+        return GIT_EXIT_FATAL;
+    }
+    bgit_pkt_from_fd (&reader, 0);
+    bad = advertise_only;
+    while (!bad && (got = bgit_pkt_read_line (&reader, &line)) >= 0) {
+        if (!strncmp (line, "want ", 5) && strspn (line + 5, "0123456789abcdef") == 40) {
+            const char *caps = line + 45;
+            if (!request.n_wants) {
+                caps += strspn (caps, " ");
+                detailed = bgit_proto_offers (caps, "multi_ack_detailed");
+                request.include_tag = bgit_proto_offers (caps, "include-tag");
+                request.deepen.relative = bgit_proto_offers (caps, "deepen-relative");
+                request.band = bgit_proto_offers (caps, "side-band-64k") ? 65515
+                               : bgit_proto_offers (caps, "side-band") ? 995 : 0;
+            }
+            line[45] = '\0';
+            if (!git_old_may_want (odb, line + 5, &may, &shown))
+                bad = git_v2_refuse ("not our ref ", line + 5);
+            else if (git_v2_keep_id (&request, line + 5) < 0) bad = 1;
+            else request.n_wants++;
+        } else if (!strncmp (line, "shallow ", 8) || !strncmp (line, "deepen", 6)) {
+            if (!strncmp (line, "shallow ", 8) || !strncmp (line, "deepen ", 7) ||
+                !strncmp (line, "deepen-since ", 13) || !strncmp (line, "deepen-not ", 11))
+                bad = git_v2_cut_line (&request, line) < 0;
+        } else bad = git_v2_refuse ("protocol error, expected to get object ID, not ", line);
+        free (line);
+        line = NULL;
+    }
+    if (!bad && got != BGIT_PKT_FLUSH && got != BGIT_PKT_EOF)
+        bad = git_v2_refuse ("the request is not a pkt-line stream", "");
+    int wanted = !bad && got == BGIT_PKT_FLUSH && request.n_wants;
+
+    /* Where the history is to end is told before the haves are read. */
+    int wish = request.deepen.depth || request.deepen.by_date || request.n_nots;
+    if (wanted && (wish || request.n_ends || bgit_odb_ends (odb)->n)) {
+        const char **wants = calloc (request.n_wants, sizeof *wants);
+        for (size_t i = 0; wants && i < request.n_wants; i++) wants[i] = request.ids[i];
+        bad = !wants || git_v2_shallow (repo, odb, cfg, &request, wants, &request.plan) < 0;
+        free (wants);
+        const struct bgit_shallow *plan = &request.plan;
+        for (size_t i = 0; !bad && wish && i < plan->ends.n + plan->opened.n; i++) {
+            char id[41];
+            int ends = i < plan->ends.n;
+            bgit_sha_to_hex (ends ? plan->ends.ids[i] : plan->opened.ids[i - plan->ends.n], id);
+            bad = bgit_pkt_writef (1, "%s %s\n", ends ? "shallow" : "unshallow", id) < 0;
+        }
+        if (!bad && wish) bad = bgit_pkt_flush (1) < 0;
+    }
+
+    while (wanted && !bad && !request.done) {
+        got = bgit_pkt_read_line (&reader, &line);
+        if (got == BGIT_PKT_FLUSH) {
+            /* With something in common this end can go on. */
+            if (detailed && common && bgit_pkt_writef (1, "ACK %s ready\n", last) < 0) bad = 1;
+            if (!bad && (detailed || !common)) bad = bgit_pkt_writef (1, "NAK\n") < 0;
+            if (stateless) break;
+        } else if (got < 0) {
+            /* A client that has all it wants goes without a word. */
+            if (got != BGIT_PKT_EOF || !stateless) said = bad = 1;
+            break;
+        } else if (!strcmp (line, "done")) request.done = 1;
+        else if (!strncmp (line, "have ", 5) && strspn (line + 5, "0123456789abcdef") == 40) {
+            line[45] = '\0';
+            if (bgit_odb_has (odb, line + 5)) {
+                memcpy (last, line + 5, 41);
+                if (git_v2_keep_id (&request, last) < 0) bad = 1;
+                else request.n_haves++;
+                if (detailed) bad |= bgit_pkt_writef (1, "ACK %s common\n", last) < 0;
+                else if (!common) bad |= bgit_pkt_writef (1, "ACK %s\n", last) < 0;
+                common = 1;
+            }
+        } else bad = git_v2_refuse ("expected SHA1 list, got ", line);
+        free (line);
+        line = NULL;
+    }
+    free (line);
+    if (request.done && !bad) {
+        if (!common) bad = bgit_pkt_writef (1, "NAK\n") < 0;
+        else if (detailed) bad = bgit_pkt_writef (1, "ACK %s\n", last) < 0;
+        if (!bad) bad = git_v2_fetch (repo, odb, cfg, &request) < 0;
+    }
+    if (said) git_fatal ("the remote end hung up unexpectedly");
+    bgit_shallow_release (&request.plan);
+    git_v2_request_release (&request);
+    bgit_idset_release (&shown);
+    bgit_pkt_release (&reader);
+    return bad && !advertise_only ? GIT_EXIT_FATAL : 0;
+}
+
+/* The version the client asks for: the highest that GIT_PROTOCOL names and this
+   end knows. Without a word it is the first one. */
+static int
+git_asked_version (void)
+{
+    int found = 0;
+    for (const char *at = getenv ("GIT_PROTOCOL"); at && *at; at += strspn (at, ":")) {
+        size_t len = strcspn (at, ":");
+        if (len == 9 && !strncmp (at, "version=", 8) && at[8] > '0' + found && at[8] <= '2')
+            found = at[8] - '0';
+        at += len;
+    }
+    return found;
+}
+
+/* git upload-pack: the far end of a fetch. git has asked for v2 by default
+   since 2.26, but an sshd passes that on only when it is told to. */
 static int
 git_cmd_upload_pack (git_context *ctx, WORD_LIST *args)
 {
@@ -25247,11 +25495,6 @@ git_cmd_upload_pack (git_context *ctx, WORD_LIST *args)
     }
     if (!dir) return git_usage (usage);
 
-    const char *protocol = getenv ("GIT_PROTOCOL");
-    if (!protocol || !strstr (protocol, "version=2"))
-        return git_fatal ("this build's git upload-pack speaks protocol "
-                          "version 2 only");
-
     bgit_repo repo;
     bgit_odb odb;
     if (git_open_far (dir, &repo, &odb) < 0)
@@ -25264,6 +25507,14 @@ git_cmd_upload_pack (git_context *ctx, WORD_LIST *args)
         bgit_odb_release (&odb);
         bgit_repo_release (&repo);
         return GIT_EXIT_FATAL;
+    }
+    int version = git_asked_version ();
+    if (version < 2) {
+        int rc = git_old_upload (&repo, &odb, &cfg, version, stateless, advertise_only);
+        bgit_config_release (&cfg);
+        bgit_odb_release (&odb);
+        bgit_repo_release (&repo);
+        return rc;
     }
     const char *unborn = bgit_config_get (&cfg, "lsrefs.unborn");
     int status = 0;
@@ -25303,31 +25554,10 @@ git_cmd_upload_pack (git_context *ctx, WORD_LIST *args)
                 else if (!strcmp (line, "unborn"))
                     request.unborn = !unborn || strcmp (unborn, "ignore");
                 else if (!strcmp (line, "done")) request.done = 1;
-                else if (!strncmp (line, "shallow ", 8)) {
-                    unsigned char id[20];
-                    if (strlen (line + 8) != 40 || bgit_hex_to_sha (line + 8, id) < 0) {
-                        git_v2_refuse ("invalid shallow line: ", line);
-                        bad = 1;
-                    } else if (git_v2_keep_word (&request.ends, &request.n_ends, line + 8) < 0) bad = 1;
-                }
-                else if (!strncmp (line, "deepen ", 7) || !strncmp (line, "deepen-since ", 13)) {
-                    int since = line[6] == '-';
-                    char *rest = NULL;
-                    const char *number = line + (since ? 13 : 7);
-                    errno = 0;
-                    long long value = strtoll (number, &rest, 10);
-                    if (*number < '0' || *number > '9' || *rest || errno || value < !since) {
-                        git_v2_refuse (since ? "invalid deepen-since: " : "invalid deepen: ", line);
-                        bad = 1;
-                    } else if (since) {
-                        request.deepen.by_date = 1;
-                        request.deepen.since = value;
-                    } else request.deepen.depth = value < BGIT_DEPTH_ALL ? (int) value : BGIT_DEPTH_ALL;
-                }
+                else if (!strncmp (line, "shallow ", 8) || !strncmp (line, "deepen ", 7) ||
+                         !strncmp (line, "deepen-since ", 13) || !strncmp (line, "deepen-not ", 11))
+                    bad = git_v2_cut_line (&request, line) < 0;
                 else if (!strcmp (line, "deepen-relative")) request.deepen.relative = 1;
-                else if (!strncmp (line, "deepen-not ", 11)) {
-                    if (git_v2_keep_word (&request.nots, &request.n_nots, line + 11) < 0) bad = 1;
-                }
                 else if (!strncmp (line, "ref-prefix ", 11)) {
                     char **grown = realloc (request.prefixes,
                                             (request.n_prefixes + 1) * sizeof *grown);
@@ -25507,7 +25737,7 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
         return -1;
     }
     char type_header[256] = "", protocol_header[64];
-    snprintf (protocol_header, sizeof protocol_header, "Git-Protocol: version=2");
+    snprintf (protocol_header, sizeof protocol_header, "Git-Protocol: version=%d", git_far_version);
     if (content_type)
         snprintf (type_header, sizeof type_header, "Content-Type: %s",
                   content_type);
@@ -25570,8 +25800,10 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
             argv[argc++] = "-D";
             argv[argc++] = heads_name;
         }
-        argv[argc++] = "-H";
-        argv[argc++] = protocol_header;
+        if (git_far_version) {
+            argv[argc++] = "-H";
+            argv[argc++] = protocol_header;
+        }
         if (*type_header) {
             argv[argc++] = "-H";
             argv[argc++] = type_header;
@@ -25922,6 +26154,19 @@ git_far_end_gone (void)
     return GIT_EXIT_FATAL;
 }
 
+/* What protocol.version says of that. Returns 0, or -1 with a message. */
+static int
+git_far_version_set (git_context *ctx)
+{
+    const char *set = bgit_config_get (&ctx->cfg, "protocol.version");
+    if (set && (set[0] < '0' || set[0] > '2' || set[1])) {
+        git_fatal ("unknown value for config 'protocol.version': %s", set);
+        return -1;
+    }
+    git_far_version = set ? *set - '0' : 2;
+    return 0;
+}
+
 /* The environment the far end gets: this one, without the variables that
    name this repository's files, plus the protocol to speak. Returns the
    array, or this process's own environment if there is no room for it. */
@@ -25953,7 +26198,9 @@ git_far_environ (int submodule)
                 drop = !submodule || strncmp (leave_behind[k], "GIT_CONFIG_", 11);
         if (!drop) env[at++] = environ[i];
     }
-    env[at++] = (char *) "GIT_PROTOCOL=version=2";
+    static char protocol[] = "GIT_PROTOCOL=version=2";
+    protocol[sizeof protocol - 2] = (char) ('0' + git_far_version);
+    if (git_far_version) env[at++] = protocol;
     if (submodule == 2) env[at++] = (char *) "GIT_DIR=.git";
     /* The address of a submodule was written by whoever made the repository. */
     if (submodule) env[at++] = (char *) "GIT_PROTOCOL_FROM_USER=0";
@@ -26191,7 +26438,9 @@ git_conn_open (git_conn *conn, git_context *ctx, const char *url,
        finds out must not take the shell's child with it. The programs
        this process execs restore the disposition from before this ignore. */
     git_ignore_pipe ();
-    if (git_transport_check (ctx, url) < 0) return -1;
+    if (git_transport_check (ctx, url) < 0 || git_far_version_set (ctx) < 0) return -1;
+    /* There is no v2 of pushing. */
+    if (git_far_version == 2 && !strcmp (service, "git-receive-pack")) git_far_version = 0;
 
     if (git_url_is_http (url)) {
         conn->over_http = 1;
@@ -26264,9 +26513,11 @@ git_conn_open (git_conn *conn, git_context *ctx, const char *url,
             /* This build's own ssh: it takes the environment to carry as an
                option rather than by name, since it sends what it is given
                rather than what the machine happens to have. */
-            args[n_args++] = "--setenv";
-            args[n_args++] = "GIT_PROTOCOL=version=2";
-        } else if (openssh) {
+            if (git_far_version) {
+                args[n_args++] = "--setenv";
+                args[n_args++] = git_far_version == 1 ? "GIT_PROTOCOL=version=1" : "GIT_PROTOCOL=version=2";
+            }
+        } else if (openssh && git_far_version) {
             args[n_args++] = "-o";
             args[n_args++] = "SendEnv=GIT_PROTOCOL";
         }
@@ -26333,6 +26584,7 @@ git_conn_close (git_conn *conn)
     int rc = 0;
     free (conn->io.ends);
     conn->io.ends = NULL;
+    bgit_proto_opening_release (&conn->io);
     if (conn->over_http) {
         free (conn->request);
         free (conn->response);
@@ -26360,10 +26612,15 @@ git_far_end_open (git_conn *conn, git_context *ctx, const char *url,
     if (git_conn_open (conn, ctx, url, program, "git-upload-pack") < 0)
         return -1;
     bgit_proto_caps caps;
-    if (bgit_proto_read_caps (conn->io.reader, &caps) < 0) {
-        git_far_end_gone ();
+    if (bgit_proto_open (&conn->io, &caps) < 0) {
+        if (!conn->io.said) git_far_end_gone ();
         git_conn_close (conn);
         return -1;
+    }
+    /* One that speaks no v2 has listed its refs already, and answers one fetch. */
+    if (conn->io.old) {
+        conn->io.can_shallow = bgit_proto_offers (conn->io.old->caps, "shallow");
+        return 0;
     }
     const char *listing = bgit_proto_cap (&caps, "ls-refs");
     conn->io.ask_unborn = want_fetch && listing && strstr (listing, "unborn");
@@ -26621,6 +26878,11 @@ git_depth_ask (git_conn *conn, const struct git_depth *how, struct bgit_proto_sh
     *ends = NULL;
     if (!conn->io.can_shallow)
         return git_depth_wish (how) ? git_fatal ("Server does not support shallow requests") : 0;
+    const char *lacks = !conn->io.old ? NULL
+        : *how->since && !bgit_proto_offers (conn->io.old->caps, "deepen-since") ? "--shallow-since"
+        : how->n_nots && !bgit_proto_offers (conn->io.old->caps, "deepen-not") ? "--shallow-exclude"
+        : how->relative && !bgit_proto_offers (conn->io.old->caps, "deepen-relative") ? "--deepen" : NULL;
+    if (lacks) return git_fatal ("Server does not support %s", lacks);
     if (mine->n && !(*ends = calloc (mine->n + 1, sizeof **ends))) return git_fatal ("out of memory");
     size_t n = 0;
     for (size_t i = 0; i < mine->n; i++) {
@@ -28300,7 +28562,7 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
                     status = 1;
             } else if (!status && bgit_proto_fetch (&conn.io, asked, n_asked, haves,
                                                     n_haves, &pack, &pack_len) < 0)
-                status = git_far_end_gone ();
+                status = conn.io.said ? conn.io.said == 2 ? 1 : GIT_EXIT_FATAL : git_far_end_gone ();
             if (!status && !bundled) status = git_store_fetched (ctx, pack, pack_len, 0);
             free (pack);
             free (haves);
@@ -29391,7 +29653,7 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
             if (bgit_odb_has (&ctx->odb, borrowed.tips[i])) haves[n_haves++] = borrowed.tips[i];
         if (bgit_proto_fetch (&conn.io, roots, n_roots, haves, n_haves, &pack,
                               &pack_len) < 0)
-            status = git_far_end_gone ();
+            status = conn.io.said ? conn.io.said == 2 ? 1 : GIT_EXIT_FATAL : git_far_end_gone ();
         free (haves);
         if (!status && reject > 0 && conn.io.shallow)
             status = git_fatal ("source repository is shallow, reject to clone.");

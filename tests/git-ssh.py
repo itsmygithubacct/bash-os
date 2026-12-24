@@ -180,8 +180,6 @@ with tempfile.TemporaryDirectory(prefix='git-ssh-') as name:
         mine = lines()
         git(named, *args, env=ours)
         theirs_said = lines()
-        mine, theirs_said = ([line.replace('-o SendEnv=GIT_PROTOCOL ', '') for line in said]
-                             for said in (mine, theirs_said))
         check(mine and mine == theirs_said, 'the program the remote names', args, mine, theirs_said)
     git(named, 'push', '-q', 'origin', ':other', env=ours)
     git(named, 'config', '--add', 'remote.origin.uploadpack', 'D=1 git-upload-pack')

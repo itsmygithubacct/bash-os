@@ -429,13 +429,14 @@ with tempfile.TemporaryDirectory(prefix='git-proto-') as name:
     check(git(one_write, 'fsck', '--no-progress', '--strict').returncode == 0,
           'with everything behind it')
 
-    # Without being told which protocol to speak, the server says so rather
-    # than answering in one the caller did not ask for.
-    refused = subprocess.run([str(binary), '--noprofile', '--norc', '-c',
-                              'PATH=; git upload-pack "$@"', 'git-upload-pack', str(repo)],
-                             capture_output=True, timeout=120, input=b'0000',
-                             env={**ENV, 'HOME': str(repo), 'PATH': ''})
-    check(refused.returncode == 128, 'upload-pack without a protocol', refused.returncode)
-    check(b'version 2' in refused.stderr, 'and says which one it speaks', refused.stderr[:200])
+    # Without being told which protocol to speak, the server opens with its
+    # refs, git's first protocol, and a client that wants nothing may go.
+    plain = subprocess.run([str(binary), '--noprofile', '--norc', '-c',
+                            'PATH=; git upload-pack "$@"', 'git-upload-pack', str(repo)],
+                           capture_output=True, timeout=120, input=b'0000',
+                           env={**ENV, 'HOME': str(repo), 'PATH': ''})
+    check(plain.returncode == 0, 'upload-pack without a protocol', plain.returncode, plain.stderr[:200])
+    check(b' HEAD\0' in plain.stdout[:60] and plain.stdout.endswith(b'0000'), 'opens with its refs',
+          plain.stdout[:200])
 
 print(f'git-proto: {checks} checks passed')

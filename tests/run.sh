@@ -273,6 +273,7 @@ check 'git packs across implementations' python3 tests/git-packs.py out/bash
 check 'git protocol across implementations' python3 tests/git-proto.py out/bash
 check 'git over http' python3 tests/git-http.py out/bash
 check 'git over ssh' python3 tests/git-ssh.py out/bash
+check 'git where protocol v2 is not asked for' python3 tests/git-old-protocol.py out/bash
 check 'input for a command over ssh that has closed its output' python3 tests/ssh-closed-output.py out/bash
 check 'where sshd listens for ssh -R' python3 tests/sshd-forward-addresses.py out/bash
 check 'whom the restrictions of sshd keep out' python3 tests/sshd-restrictions.py out/bash
