@@ -998,14 +998,21 @@ bgit_status (const bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
 
     /* A staged deletion and a staged addition of the same content are one
        rename: the same pairing git does, and reported the same way. */
-    for (size_t i = 0; find_renames && i < build.n; i++) {
+    size_t *deleted = NULL, n_deleted = 0, renamed = 0;
+    if (find_renames && build.n) {
+        deleted = malloc (build.n * sizeof *deleted);
+        if (!deleted) goto oom;
+        for (size_t i = 0; i < build.n; i++)
+            if (build.entries[i].staged == 'D') deleted[n_deleted++] = i;
+    }
+    for (size_t i = 0; renamed < n_deleted && i < build.n; i++) {
         bgit_status_entry *added = &build.entries[i];
         if (added->staged != 'A') continue;
         bgit_status_entry *best = NULL;
         int best_score = 0;
-        for (size_t j = 0; j < build.n; j++) {
-            bgit_status_entry *gone = &build.entries[j];
-            if (gone->staged != 'D' || gone->renamed_from) continue;
+        for (size_t j = 0; j < n_deleted; j++) {
+            bgit_status_entry *gone = &build.entries[deleted[j]];
+            if (gone->renamed_from) continue;
             int score = bgit_similarity (odb, gone->head_sha, added->index_sha);
             if (score < (find_renames > 1 ? find_renames
                                           : BGIT_RENAME_THRESHOLD) || score <= best_score) continue;
@@ -1019,26 +1026,31 @@ bgit_status (const bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
         added->renamed_from = strdup (best->path);
         added->head_mode = best->head_mode;
         memcpy (added->head_sha, best->head_sha, 41);
-        if (!added->renamed_from) goto oom;
         /* The deletion has been accounted for. */
         best->staged = 0;
         best->renamed_from = strdup ("");
-        if (!best->renamed_from) goto oom;
-    }
-    for (size_t i = 0; i < build.n; i++)
-        if (build.entries[i].renamed_from && !*build.entries[i].renamed_from &&
-            !build.entries[i].staged && !build.entries[i].unstaged &&
-            !build.entries[i].untracked && !build.entries[i].ignored) {
-            free (build.entries[i].path);
-            free (build.entries[i].renamed_from);
-            memmove (&build.entries[i], &build.entries[i + 1],
-                     (build.n - i - 1) * sizeof *build.entries);
-            build.n--;
-            i--;
-            /* Everything after the gap has moved, so where each path sits
-               has to be said again. */
-            bgit_status_reindex (&build);
+        renamed++;
+        if (!added->renamed_from || !best->renamed_from) {
+            free (deleted);
+            goto oom;
         }
+    }
+    free (deleted);
+    if (renamed) {
+        size_t kept = 0;
+        for (size_t i = 0; i < build.n; i++) {
+            bgit_status_entry *entry = &build.entries[i];
+            if (entry->renamed_from && !*entry->renamed_from && !entry->unstaged &&
+                !entry->untracked && !entry->ignored) {
+                free (entry->path);
+                free (entry->renamed_from);
+            } else
+                build.entries[kept++] = *entry;
+        }
+        build.n = kept;
+        /* Where each path sits has to be said again. */
+        bgit_status_reindex (&build);
+    }
 
     /* The index against the working tree: what is not staged. An unmerged
        path is left alone; its stages already say what happened. */
