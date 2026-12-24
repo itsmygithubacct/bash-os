@@ -1197,9 +1197,11 @@ ve_shell (const char *cmd, const char *in, size_t in_n, char **out, size_t *out_
     sigaction (SIGINT, &old_int, NULL);
     sigaction (SIGQUIT, &old_quit, NULL);
     if (lent) vs_take_back ();
-    if (screen) vs_enter ();
-    if (st) {
-        int code = WIFEXITED (st) ? WEXITSTATUS (st) : 128 + WTERMSIG (st);
+    int code = WIFEXITED (st) ? WEXITSTATUS (st) : 128 + WTERMSIG (st);
+    if (screen) {
+        if (st) { printf ("\nshell returned %d", code); fflush (stdout); }
+        vs_enter ();
+    } else if (st) {
         ve_message ("\nshell returned %d", code);
     }
     return 0;

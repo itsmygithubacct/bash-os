@@ -1098,12 +1098,17 @@ vs_leave (void)
 static void
 vs_enter (void)
 {
-    char key[32];
+    int c;
     if (vs.fd < 0) return;
     vs_puts ("\r\nPress ENTER to continue");
     tcsetattr (vs.fd, TCSANOW, &vs.saved);
     vs_raw ();
-    while (vs_key (key, -1) == -3) vs_winch = 0, vs_size ();
+    while ((c = vs_byte (-1)) == -3) vs_winch = 0, vs_size ();
+    /* Any other key is one for the editor. */
+    if (c >= 0 && c != '\r' && c != '\n' && c != ' ') {
+        memmove (vs.back + 1, vs.back, vs.nback++);
+        vs.back[0] = (unsigned char) c;
+    }
     vs_forget ();
     vs_catch ();
 }

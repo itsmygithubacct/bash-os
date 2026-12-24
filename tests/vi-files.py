@@ -41,6 +41,8 @@ CASES = [
     ('pages', ['f'], lines('l\n' * 100), ['\x06x\x06x\x02xGx', ':w\r', ':q!\r'], None),
     ('ruler later', ['-u', 'NONE', 'f'], lines(T), ['x', ':set ruler\r', ':wq\r'], lines(T[1:])),
     ('first column', ['f'], lines(IN), ['x', ':wq\r'], lines('  a bb\n  dd\n')),
+    (': at the prompt', ['f'], lines(T), ['x', ':w !cat >/dev/null\r', ':wq\r'], lines(T[1:])),
+    ('x at the prompt', ['f'], lines(T), [':!true\r', 'x', ':!false\r', ' x', ':!true\r', '\rx', ':wq\r'], None),
     ('^C in :!', ['f'], lines(T), ['x', ':!sleep 30\r', .5, '\x03', '\r', OUT], {'f': T, 'out': T[1:]}),
     ('^C in :w !', ['f'], lines(T), ['x', ':w !sleep 30\r', .5, '\x03', '\r', OUT], {'f': T, 'out': T[1:]}),
     ('^C in :r !', ['f'], lines(T), ['x', ':r !echo q; sleep 30; echo z\r', .5, '\x03', '\r', OUT],
@@ -163,17 +165,18 @@ def main():
     with ThreadPoolExecutor(4) as pool:
         jobs = [(name, c, pool.submit(session, argv, *c[1:4])) for name, argv in who for c in CASES
                 if name == 'vi' or len(c) == 5]
-        pages = []
+        same = {}               # where no text is given, it is the other's
         for name, c, job in jobs:
             status, files = job.result()
             if c[4] is None:
-                pages.append(files)
+                same.setdefault(c[0], []).append(files)
             elif (status, files) != (0, c[4]):
                 bad += 1
                 print(f'FAIL {name}: {c[0]}: {status} {files!r}\n  want {c[4]!r}')
-    if any(p != pages[0] for p in pages):
-        bad += 1
-        print(f'FAIL pages: {pages!r}')
+    for name, all_ in same.items():
+        if any(f != all_[0] for f in all_):
+            bad += 1
+            print(f'FAIL {name}: {all_!r}')
     print(f'vi-files: {len(jobs)} sessions, {bad} failures')
     return 1 if bad else 0
 
