@@ -63,6 +63,8 @@ void bgit_lock_complain (const char *before, const char *lock_path, int why);
 
 /* Let a signal that ends this process take the held locks along. */
 void bgit_lock_guard (void);
+/* What else a signal that ends git is to undo; it runs in the handler. */
+extern void (*bgit_lock_undo) (void);
 
 /* Write into the held lock. */
 int bgit_lock_write (bgit_lock *lock, const void *data, size_t n);
