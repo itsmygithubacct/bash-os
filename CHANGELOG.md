@@ -386,6 +386,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `openssl`: a signal at a question for a password, as `^C`, left the terminal of a script without echo. `openssl enc` takes an empty answer for none, as Debian's does.
 - `ssh-keygen -p` and `-c` keep the old private key when the new form cannot be written, as on a full disk: before, the only copy was lost. A new key file that cannot be written goes again. A line of `known_hosts` whose key was cut off counts as no key and not as a changed one.
 - `ssh -o ProxyCommand='nc %h %p'` did not come to its end: the signal at the end reached only the shell in front of the command. It is run with `exec` now, as OpenSSH does.
+- `ssh` with a `ProxyCommand` says to the server that it goes and closes the connection before it ends the command, and does not wait for one that goes on, as after
+  `nohup`. Before, `sh -c 'nc %h %p'`, a pipe or a script left `nc` running. Much data both ways at once no longer makes `ssh` and `nc` wait for each other forever.
 - `sftp -b`: `rm`, `chmod`, `chown` and `chgrp` of several files stop at the first error, as OpenSSH's do; they went on, and deleted more. After a dash (`-rm`) and without a batch they go on.
 - `scp`, `sftp`, `ssh sftp`: a copy that ends with status 0 leaves nothing of a longer old target behind the new data, also when the source grows, shrinks or is emptied during the copy. `copy` of `sftp` says so, with status 1, when the source got smaller meanwhile.
 - `more` ends with ^C also when it comes at the very moment the prompt appears; the shell took it then and dropped the rest of the line.
