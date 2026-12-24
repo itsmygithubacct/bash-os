@@ -132,8 +132,12 @@ static int
 bgit_read_side (bgit_odb *odb, const bgit_repo *repo, const char *sha,
                 const char *path, unsigned char **data, size_t *len)
 {
-    if (bgit_read_blob (odb, sha, data, len) == 0) return 0;
-    if (!repo || !repo->work_tree || !path) return -1;
+    /* No promisor is asked for what may only be the id of a file here. */
+    int still = bgit_odb_still, here = repo && repo->work_tree && path;
+    if (here) bgit_odb_still = 1;
+    int rc = bgit_read_blob (odb, sha, data, len);
+    bgit_odb_still = still;
+    if (rc == 0 || !here) return rc == 0 ? 0 : -1;
     char full[4096];
     if (snprintf (full, sizeof full, "%s/%s", repo->work_tree, path) >=
         (int) sizeof full)
@@ -590,7 +594,10 @@ bgit_detect_moves (bgit_odb *odb, const bgit_repo *repo,
                 read[many] = *sources[k].entry;
                 read[many++].new_mode = 0;
             }
-        if (new_ones && many > new_ones) bgit_diff_gather (odb, read, many);
+        /* A side that is the working tree is read from there. */
+        int sides = !repo ? BGIT_DIFF_OLD | BGIT_DIFF_NEW
+                  : options->gone_in_worktree ? BGIT_DIFF_NEW : BGIT_DIFF_OLD;
+        if (new_ones && many > new_ones) bgit_diff_gather (odb, read, many, sides);
         free (read);
     }
     if (!wide &&
