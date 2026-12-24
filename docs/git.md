@@ -199,7 +199,8 @@ git diff-tree    [-r] [-m] [-v] [-s] [--root] [--stdin] [--no-commit-id]
 git diff-index   [-m] [--cached] [<diff-option>...] <tree-ish> [<path>...]
 git diff-files   [-q] [<diff-option>...] [<path>...]
 git patch-id     [--stable | --unstable | --verbatim]
-git help         [-a] [<command>]
+git help         [-a] [-m] [<command>]
+git version      [--build-options]
 git submodule    [-q] [status [--cached] [--recursive] [<path>...]]
                  | init [<path>...]
                  | update [--init [--filter=<spec>]] [--recursive] [--remote]
@@ -622,11 +623,11 @@ commit unless it is UTF-8, and is shown in `--encoding=`, in
 commands, which are not git's and are not grouped as git groups them. Named
 a command, it opens the manual page for it, `git-<command>`, as git does — and
 anything that is not a command it looks for as one of git's guides,
-`git<name>`, which is git's rule too, but `git help git` finds no page here.
-The page comes from whatever this build's `man` can find and show. `git help -a`
+`git<name>`, or by its own name if that begins with `git`. `git <command> --help`
+and `git --help <command>` open the same page. For an alias it says what that
+stands for. The page comes from whatever this build's `man` can find and show. `git help -a`
 prints the same list as `git help`; `-g`, `-c` and the other lists of git are not
-there. `git <command> --help` does not open the page as git does: it prints the
-usage or says that the option is unknown, so ask for `git help <command>`.
+there.
 
 An automatic merge that runs into a conflict leaves `AUTO_MERGE` behind in
 git, a ref standing for the tree the merge arrived at by itself, for

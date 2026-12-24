@@ -423,6 +423,10 @@ git_merge_action (const char *label)
 /* The summary of what this build has, which the help command and --help
    both print, and the command that prints it. */
 static void git_help_summary (void);
+static int git_help_page (const char *name);
+static int git_command_known (const char *name);
+static char *git_alias_text (const char *name);
+static void git_alias_say (FILE *out, const char *name, const char *text);
 /* Pathspecs are read from where the command was run; the commands that take
    them are written out above the code that does it. */
 static int git_paths_from_here (const git_context *ctx, const char **paths,
@@ -431,6 +435,7 @@ static int git_paths_from_here (const git_context *ctx, const char **paths,
 static int git_names_from_here (const git_context *ctx, const char **paths,
                                 int n);
 static int git_paths_from_file (const char *file, int nul, const char ***paths, int *n);
+static int git_cmd_version (git_context *ctx, WORD_LIST *args);
 static int git_cmd_help (git_context *ctx, WORD_LIST *args);
 /* An identity for a new object, or git's complaint about the date in the
    environment: the commands that write objects want both before the code
@@ -6971,7 +6976,7 @@ git_status_long (git_context *ctx, struct git_state *state,
         printf ("%s%.*s%s%s\n", git_paint (PAINT_NOWHERE), (int) said, where,
                 git_unpaint (PAINT_NOWHERE), where + said);
     } else printf ("Unborn HEAD\n");
-    if (!state->have_head) printf ("\nNo commits yet\n\n");
+    if (!state->have_head) printf ("\n%s\n\n", git_status_commits ? "Initial commit" : "No commits yet");
 
     int staged = 0, unstaged = 0, deleted = 0, untracked = 0, ignored = 0;
     int unmerged = 0;
@@ -12476,7 +12481,7 @@ git_diff_changed (git_context *ctx, const struct git_diff_format *format,
        same text of both versions. */
     int as_text = 0;
     if (format->textconv && !git_external_run &&
-        (format->quiet || format->patch || (!git_diff_wanted (format) && !format->no_patch)))
+        (format->quiet || format->patch || !git_diff_wanted (format)))
         for (size_t i = 0; i < n && !as_text; i++) {
             struct bgit_diff_rule rule;
             bgit_diff_rule_of (entries[i].path, entries[i].new_mode, &rule);
@@ -14463,8 +14468,12 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
             fflush (stdout);
             char from[41] = "the index";
             if (target) git_abbrev (ctx, tree, GIT_ABBREV, from, sizeof from);
-            fprintf (stderr, "Updated %zu path%s from %s\n", bgit_checkout_count,
-                     bgit_checkout_count == 1 ? "" : "s", from);
+            size_t made = sided ? git_sides_made : 0, others = bgit_checkout_count - made;
+            if (made)
+                fprintf (stderr, "Recreated %zu merge conflict%s\n", made, made == 1 ? "" : "s");
+            if (others || !made)
+                fprintf (stderr, "Updated %zu path%s from %s\n", others, others == 1 ? "" : "s",
+                         from);
         }
         if (!status) {
             const char *head = state.have_head ? state.head : NULL;
@@ -37582,6 +37591,7 @@ static const struct {
     { "verify-pack",  git_cmd_verify_pack },
     { "verify-tag",   git_cmd_verify_tag },
     { "whatchanged",  git_cmd_whatchanged },
+    { "version",      git_cmd_version },
     { "worktree",     git_cmd_worktree },
     { "write-tree",   git_cmd_write_tree },
     { NULL, NULL }
@@ -37599,24 +37609,58 @@ git_cmd_help (git_context *ctx, WORD_LIST *args)
         if (!strcmp (w, "-a") || !strcmp (w, "--all") ||
             !strcmp (w, "-g") || !strcmp (w, "--guides") ||
             !strcmp (w, "--no-external-commands") ||
-            !strcmp (w, "--no-aliases"))
+            !strcmp (w, "--no-aliases") || !strcmp (w, "-m") || !strcmp (w, "--man"))
             continue;
         if (w[0] == '-' && w[1])
-            return git_usage ("git help [-a] [<command>]");
+            return git_usage ("git help [-a] [-m] [<command>]");
         if (!name) name = w;
-        else return git_usage ("git help [-a] [<command>]");
     }
     if (!name) {
         git_help_summary ();
         return 0;
     }
+    char *stands = git_command_known (name) ? NULL : git_alias_text (name);
+    if (stands) {
+        git_alias_say (stdout, name, stands);
+        free (stands);
+        return 0;
+    }
+    return git_help_page (name);
+}
+
+static int
+git_cmd_version (git_context *ctx, WORD_LIST *args)
+{
+    (void) ctx;
+    int options = 0;
+    for (WORD_LIST *p = args; p; p = p->next)
+        if (!strcmp (p->word->word, "--build-options")) options = 1;
+        else if (!strcmp (p->word->word, "--no-build-options")) options = 0;
+        else if (p->word->word[0] == '-') return git_usage ("git version [--build-options]");
+    printf ("%s\n", GIT_VERSION_STRING);
+    if (options)
+        printf ("sizeof-long: %zu\nsizeof-size_t: %zu\ndefault-hash: sha1\n"
+                "default-ref-format: files\n", sizeof (long), sizeof (size_t));
+    return 0;
+}
+
+static int
+git_command_known (const char *name)
+{
+    for (int i = 0; git_commands[i].name; i++)
+        if (!strcmp (git_commands[i].name, name)) return 1;
+    return 0;
+}
+
+/* Open the manual page for NAME. */
+static int
+git_help_page (const char *name)
+{
     /* A command has a page of its own; anything else git looks for as one
        of its guides, which is the name run together. */
-    int known = 0;
-    for (int i = 0; git_commands[i].name && !known; i++)
-        known = !strcmp (git_commands[i].name, name);
     char page[256];
-    snprintf (page, sizeof page, "git%s%s", known ? "-" : "", name);
+    snprintf (page, sizeof page, "%s%s", git_command_known (name) ? "git-"
+              : strncmp (name, "git", 3) ? "git" : "", name);
     sh_builtin_func_t *reader = find_shell_builtin ("man");
     if (!reader) {
         fflush (stdout);
@@ -37915,13 +37959,15 @@ again:
     /* Global options come before the command, as in git. */
     while (list) {
         const char *w = list->word->word;
-        if (!strcmp (w, "--version")) {
+        if (!strcmp (w, "--version") || !strcmp (w, "-v")) {
             printf ("%s\n", GIT_VERSION_STRING);
             return 0;
         }
         if (!strcmp (w, "--help") || !strcmp (w, "-h")) {
-            git_help_summary ();
-            return 0;
+            WORD_LIST *what = list->next;
+            /* git --help --help asks for the page of git help itself. */
+            if (what && !strcmp (what->word->word, "--help")) return git_help_page ("help");
+            return git_cmd_help (NULL, what);
         }
         if (!strcmp (w, "--list-cmds") || !strncmp (w, "--list-cmds=", 12)) {
             for (int i = 0; git_commands[i].name; i++)
@@ -37999,6 +38045,8 @@ again:
     bgit_repo_own_work = 0;
     for (int i = 0; git_commands[i].name; i++) {
         if (strcmp (command, git_commands[i].name) != 0) continue;
+        if (list->next && !strcmp (list->next->word->word, "--help"))
+            return git_help_page (command);
         git_context ctx;
         memset (&ctx, 0, sizeof ctx);
         git_encoding_shown = 1;
@@ -38019,7 +38067,7 @@ again:
     git_command_of_path (list);
     int status = 0;
     if (git_alias_expand (&alias, &list, &status)) goto again;
-    if (status) return status;
+    if (status) return status > 0 ? status : 0;
     fflush (stdout);
     if (alias.n)
         fprintf (stderr, "expansion of alias '%s' failed; '%s' is not a git command\n",
