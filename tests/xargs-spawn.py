@@ -50,8 +50,9 @@ int main(int argc, char **argv)
     }
     if (!strcmp(argv[1], "notify-parent")) {
         sigset_t mask;
-        if (argc < 4 || sigprocmask(SIG_SETMASK, NULL, &mask) ||
-            kill(getppid(), SIGQUIT)) return 2;
+        if (argc < 4 || sigprocmask(SIG_SETMASK, NULL, &mask)) return 2;
+        /* Says nothing: it may be written after xargs has ended. */
+        if (!strcmp(argv[2], "quit")) return kill(getppid(), SIGQUIT) ? 2 : atoi(argv[3]);
         if (!strcmp(argv[2], "blocked") && kill(getppid(), SIGUSR2)) return 2;
         printf("child:%d:%d:%d\n", sigismember(&mask, SIGQUIT),
                sigismember(&mask, SIGCHLD), sigismember(&mask, SIGUSR2));
@@ -268,8 +269,7 @@ def parent_signal_checks(checks, helper, root):
         signal.signal(signal.SIGCHLD, signal.SIG_DFL)
 
     # Exec preserves the shell process's mask and pending set; a forked
-    # observer would lose the pending set. SIGQUIT is normally ignored by
-    # this noninteractive shell, and must stay harmless after each command.
+    # observer would lose the pending set.
     for child_status, result, children in ((0, 0, 2), (255, 124, 1)):
         checks.check('xargs -n 1 "$1" notify-parent ordinary "$3" < "$2"; '
                      'printf "status:%s\\n" "$?"; '
@@ -278,6 +278,13 @@ def parent_signal_checks(checks, helper, root):
                      setup=setup,
                      output=b"child:0:0:0\n" * children +
                      f"status:{result}\n".encode() + b"child:0:0:0\n" * 2 + clean)
+
+    # SIGQUIT ends xargs, as it ends the program, and not the shell; where the
+    # script ignores it, xargs does so too.
+    for before, result in (("", 131), ("trap '' QUIT; ", 0)):
+        checks.check(before + 'xargs -n 1 "$1" notify-parent quit 0 < "$2"; '
+                     'printf "status:%s\\n" "$?"; exec "$1" mask-pending', helper, fixture,
+                     setup=setup, output=f"status:{result}\n".encode() + clean)
 
     def blocked():
         setup()
