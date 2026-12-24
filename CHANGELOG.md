@@ -13,6 +13,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `git stash push` with files named, and `--staged`, takes nothing out of the working tree that is not in the stash. An own file where a tracked folder was, an ignored file in a folder where a tracked file was, and edits of files marked `skip-worktree` or `assume-unchanged` were lost, without a message.
+- In a sparse checkout a folder that comes back, because the patterns name it again, is not written over a file, a link or a folder of the user, as in Git. `switch`, `merge`, `pull`, `rebase`, `reset --keep` and `--merge`, and the `--abort` of a merge leave it and name it. After `git sparse-checkout disable`, `set` chooses folders again, not patterns.
 - `git submodule deinit` refuses a folder that holds files but no repository, unless `-f` is given.
 - `git submodule deinit -f` and `git rm -f`, given once more after the first try was killed in the middle of moving the submodule's repository, no longer delete the history of a submodule inside it. They join the two again first.
 - `git submodule update` fetches a commit that is missing in the submodule, as after a pull that moved it, and takes `--recursive`, `--remote`, `--merge`, `--rebase`, `--force`, `--no-fetch`, `--depth`, `--reference` and `submodule.<name>.update`; `submodule.active` is followed. New are `submodule sync`, `summary`, `set-url` and `set-branch`; `status`, `foreach` and `sync` take `--recursive`, `add` takes `-b`, `-f`, `--name` and an existing repository. Paths are read and shown from the current folder, and one outside the repository is refused.

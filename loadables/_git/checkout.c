@@ -184,6 +184,9 @@ bgit_checkout_forget (void)
         }
 }
 
+/* Set by a command that has noted the files itself, for one bgit_checkout_tree. */
+int bgit_checkout_noted;
+
 /* Note what is at PATH now, before it is looked at. ENTRY is what the index
    has for it, or NULL. Without memory there is no note, and no check. */
 void
@@ -1025,18 +1028,60 @@ bgit_checkout_edited (const bgit_repo *repo, bgit_odb *odb, const bgit_index_ent
     return S_ISDIR (st.st_mode) || !bgit_worktree_matches (odb, full, &plain, &st);
 }
 
+static void bgit_ignore_on_the_way (bgit_ignore *ignore, const bgit_repo *repo, const char *path);
+
+/* What stands where the file PATH is to come back to a sparse checkout? Returns
+   0: nothing, or a file above it that IGNORE covers, which gives way as with every
+   checkout; 1: something at the path itself; 2: a file or a link in the place of a
+   folder above it, whose name goes to PART; 3: a link there through which a file of that
+   name is reached, which git's users see as there already. Whatever cannot be looked at counts as
+   there. Nothing of it is git's, so the entry is not to be written over it. */
+int
+bgit_sparse_held (const bgit_repo *repo, bgit_ignore *ignore, const char *path,
+                  char *part, size_t size)
+{
+    char full[4200];
+    struct stat st;
+    int base = snprintf (full, sizeof full, "%s/", repo->work_tree);
+    snprintf (part, size, "%s", path);
+    if (snprintf (full + base, sizeof full - (size_t) base, "%s", path) >= (int) sizeof full - base)
+        return 2;
+    for (char *at = full + base; (at = strchr (at, '/')); at++) {
+        *at = '\0';
+        int rc = lstat (full, &st);
+        if (rc < 0 ? errno != ENOENT : !S_ISDIR (st.st_mode)) {
+            snprintf (part, size, "%s", full + base);
+            *at = '/';
+            if (rc < 0) return 2;
+            if (ignore) {
+                bgit_ignore_on_the_way (ignore, repo, path);
+                if (bgit_path_ignored (ignore, part)) return 0;
+            }
+            return lstat (full, &st) == 0 ? 3 : 2;
+        }
+        *at = '/';
+        if (rc < 0) return 0;
+    }
+    return lstat (full, &st) == 0 || errno != ENOENT;
+}
+
+/* Set for reset --keep and --merge, which say each of them in a line of its own. */
+int bgit_sparse_short;
+/* Set by those for whom what is in the way stays also where changes give way. */
+int bgit_sparse_spare;
+
 /* Settle which of the N entries that are to be the index have a file. OLD is
    the index as it was, and WRITE says which files are to be written. In a sparse
    checkout the patterns decide: a file they leave out goes, but with an edit
-   only when FORCE is given, and one they name comes back. Elsewhere an entry
-   that was marked by hand stays so. */
+   only when FORCE is given, and one they name comes back, without FORCE only where
+   nothing stands in its way. Elsewhere an entry that was marked by hand stays so. */
 static void
-bgit_sparse_settle (const bgit_repo *repo, bgit_odb *odb,
+bgit_sparse_settle (const bgit_repo *repo, bgit_odb *odb, bgit_ignore *ignore,
                     const bgit_index_entry *old, size_t n_old,
                     bgit_index_entry *entries, size_t n, char *write, int force)
 {
     const bgit_sparse *sparse = bgit_sparse_of (repo);
-    char *left = NULL;
+    char *left = NULL, *present = NULL;
     for (size_t i = 0; i < n; i++) {
         bgit_index_entry *entry = &entries[i];
         if ((entry->flags >> 12) & 3) continue;
@@ -1047,8 +1092,17 @@ bgit_sparse_settle (const bgit_repo *repo, bgit_odb *odb,
             continue;
         }
         if (!bgit_sparse_out (sparse, entry->path)) {
-            if (had) write[i] = 1;
             entry->flags2 &= ~BGIT_SKIP_WORKTREE;
+            /* One that changes as well has been looked at before. */
+            if (!had || (write[i] && !bgit_same_content (held, entry))) continue;
+            write[i] = 0;
+            char part[4200];
+            bgit_checkout_note (repo, entry->path, held);
+            int there = force ? 0 : bgit_sparse_held (repo, ignore, entry->path, part, sizeof part);
+            if (there == 2) bgit_lost_add (&present, part);
+            else if (!there) write[i] = 1;
+            else if (there == 1 && entry->mode != 0160000 && !bgit_checkout_edited (repo, odb, held))
+                bgit_checkout_stat (repo, entry);
             continue;
         }
         if (held && !had && !force && bgit_checkout_edited (repo, odb, held)) {
@@ -1059,6 +1113,17 @@ bgit_sparse_settle (const bgit_repo *repo, bgit_odb *odb,
             bgit_checkout_remove_path (repo, entry->path);
         entry->flags2 |= BGIT_SKIP_WORKTREE;
         write[i] = 0;
+    }
+    if (present) {
+        fflush (stdout);
+        if (!bgit_sparse_short)
+            fprintf (stderr, "warning: The following paths were already present and thus not updated "
+                             "despite sparse patterns:\n%s\nAfter fixing the above paths, you "
+                             "may want to run `git sparse-checkout reapply`.\n", present);
+        else for (char *at = strtok (present, "\n"); at; at = strtok (NULL, "\n"))
+            fprintf (stderr, "error: Path '%s' already present; will not overwrite with sparse "
+                             "update.\n", at + 1);
+        free (present);
     }
     if (left) {
         fflush (stdout);
@@ -1306,7 +1371,8 @@ bgit_checkout_carry (const bgit_repo *repo, bgit_odb *odb, const char *from,
             whole = 0;
     }
     if (!whole) goto out;
-    bgit_sparse_settle (repo, odb, now, n_now, result, n_result, write, reset);
+    bgit_sparse_settle (repo, odb, &ignore, now, n_now, result, n_result, write,
+                        reset && !bgit_sparse_spare);
 
     for (size_t k = 0; k < n_now; k++)
         if (!bgit_entry_search (result, n_result, now[k].path))
@@ -1420,7 +1486,8 @@ bgit_checkout_tree (const bgit_repo *repo, bgit_odb *odb, const char *tree,
         builtin_error ("this operation must be run in a work tree");
         return -1;
     }
-    bgit_checkout_forget ();
+    if (!bgit_checkout_noted) bgit_checkout_forget ();
+    bgit_checkout_noted = 0;
     bgit_index_entry *target = NULL;
     size_t n_target = 0;
     if (tree && bgit_read_tree (odb, tree, &target, &n_target) < 0) return -1;
@@ -1477,7 +1544,7 @@ bgit_checkout_tree (const bgit_repo *repo, bgit_odb *odb, const char *tree,
             bgit_checkout_remove_entry (repo, (*index)[i].path, (*index)[i].mode);
     if (bgit_convert_result) bgit_convert_result (repo, target, n_target);
     memset (write, 1, n_target + 1);
-    bgit_sparse_settle (repo, odb, *index, *n, target, n_target, write, 1);
+    bgit_sparse_settle (repo, odb, NULL, *index, *n, target, n_target, write, !bgit_sparse_spare);
     struct bgit_checkout_place place;
     place.fd = -1;
     for (size_t i = 0; i < n_target; i++) {

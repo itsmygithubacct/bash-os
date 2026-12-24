@@ -227,13 +227,14 @@ git_stash_made_release (struct git_stash_made *made)
     free (made->message);
 }
 
-/* Whether a file is as in the index, also one marked assume-unchanged. */
+/* Whether a file is as in the index, also one git was told not to look at. */
 static int
 git_stash_matches (git_context *ctx, const char *full, const bgit_index_entry *held,
                    const struct stat *st)
 {
     bgit_index_entry seen = *held;
     seen.flags &= ~0x8000;
+    seen.flags2 &= ~BGIT_SKIP_WORKTREE;
     return bgit_worktree_matches (&ctx->odb, full, &seen, st);
 }
 
@@ -278,6 +279,7 @@ git_stash_gather (git_context *ctx, struct git_state *state,
         if (named && !how->staged && known->mode != 0160000) {
             char full[4096];
             struct stat st;
+            bgit_checkout_note (&ctx->repo, known->path, held);
             snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, known->path);
             int gone = lstat (full, &st) < 0;
             if (bgit_worktree_beyond_link (&ctx->repo, known->path)) {
@@ -286,20 +288,13 @@ git_stash_gather (git_context *ctx, struct git_state *state,
                                  "fatal: Unable to process path %s\n", known->path,
                          known->path);
                 there = -1;
-            } else if (gone && held && (held->flags2 & BGIT_SKIP_WORKTREE)) ;   /* as staged */
+            } else if (held && (held->flags2 & BGIT_SKIP_WORKTREE) &&
+                       (gone || !S_ISDIR (st.st_mode))) ;   /* as staged */
             else if (!gone && S_ISDIR (st.st_mode)) {
                 /* One git was told not to look at is no reason to stash. Else the file
-                   is put back; what a folder in its place holds is saved with -u only,
-                   and with files named it is not thrown away. */
-                if (held && !(held->flags & 0x8000) && !(held->flags2 & BGIT_SKIP_WORKTREE)) {
+                   is put back; what a folder in its place holds is saved with -u only. */
+                if (held && !(held->flags & 0x8000) && !(held->flags2 & BGIT_SKIP_WORKTREE))
                     changed = 1;
-                    if (how->n_paths && !how->untracked && !git_folder_empty (full)) {
-                        fflush (stdout);
-                        fprintf (stderr, "error: unable to write file '%s' mode %o: "
-                                         "Directory not empty\n", known->path, known->mode);
-                        there = -1;
-                    }
-                }
             }
             else if (gone && held && !was && !(held->flags2 & 0x2000)) {
                 /* What is staged as new and stands nowhere else goes along. */
@@ -483,7 +478,8 @@ git_stash_unstage_files (git_context *ctx, struct git_state *state,
                                                    changes[i].path);
         snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, changes[i].path);
         int there = lstat (full, &st) == 0;
-        plain[i] = held ? there && bgit_worktree_matches (&ctx->odb, full, held, &st) : !there;
+        plain[i] = held ? there && !S_ISDIR (st.st_mode) && git_stash_matches (ctx, full, held, &st)
+                        : !there;
         if (!plain[i]) mixed[n_mixed++] = changes[i];
     }
     int rc = git_stash_apply_patch (ctx, "-R", mixed, n_mixed) ? -1 : 0;
@@ -575,6 +571,99 @@ git_stash_hollow (git_context *ctx, bgit_ignore *ignore, const char *path)
     free (names);
 }
 
+/* Is the file PATH, which is there as ST says, in the stash that was MADE, byte for
+   byte? */
+static int
+git_stash_holds (git_context *ctx, struct git_state *state, const struct git_stash_made *made,
+                 const char *path, const struct stat *st)
+{
+    char full[4200];
+    const bgit_index_entry *held = git_index_lookup (state->index, state->n_index, path);
+    const bgit_index_entry *kept = git_index_lookup (made->untracked.entries, made->untracked.n,
+                                                     path);
+    if (!kept) kept = git_index_lookup (made->work.entries, made->work.n, path);
+    if (!kept) return 0;
+    snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, path);
+    if (held && git_stash_same (held, kept)) return git_stash_matches (ctx, full, held, st);
+    /* Without a time, so that the content is read. */
+    bgit_index_entry plain;
+    memset (&plain, 0, sizeof plain);
+    plain.path = kept->path;
+    plain.mode = kept->mode;
+    memcpy (plain.sha, kept->sha, 20);
+    return bgit_worktree_matches (&ctx->odb, full, &plain, st);
+}
+
+/* The same for all that the folder PATH holds. What cannot be looked at is not. */
+static int
+git_stash_holds_all (git_context *ctx, struct git_state *state,
+                     const struct git_stash_made *made, const char *path)
+{
+    char full[4200];
+    snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, path);
+    DIR *dir = opendir (full);
+    if (!dir) return 0;
+    int holds = 1;
+    for (struct dirent *at; holds && (at = bgit_readdir (dir)); ) {
+        char inner[4096];
+        struct stat st;
+        if (!strcmp (at->d_name, ".") || !strcmp (at->d_name, "..")) continue;
+        holds = snprintf (inner, sizeof inner, "%s/%s", path, at->d_name) < (int) sizeof inner &&
+                snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, inner) <
+                    (int) sizeof full &&
+                lstat (full, &st) == 0 &&
+                (S_ISDIR (st.st_mode) ? git_stash_holds_all (ctx, state, made, inner)
+                                      : git_stash_holds (ctx, state, made, inner, &st));
+    }
+    closedir (dir);
+    return holds;
+}
+
+/* Nothing goes that the stash does not have. Where files are named, look at what
+   stands at each of them now, or where a folder above it was, as that is what gives
+   way. Returns 0, or 1 having said what is in the way. */
+static int
+git_stash_uncovered (git_context *ctx, struct git_state *state, const struct git_stash_how *how,
+                     const struct git_stash_made *made)
+{
+    bgit_index_entry *head = NULL;
+    size_t n_head = 0, h = 0, i = 0;
+    int found = 0;
+    if (bgit_read_tree (&ctx->odb, state->head_tree, &head, &n_head) < 0) return 1;
+    if (n_head > 1) qsort (head, n_head, sizeof *head, bgit_index_path_cmp);
+    while (!found && (h < n_head || i < state->n_index)) {
+        int order = h == n_head ? 1 : i == state->n_index ? -1
+                    : strcmp (head[h].path, state->index[i].path);
+        const bgit_index_entry *was = order <= 0 ? &head[h++] : NULL;
+        const bgit_index_entry *held = order >= 0 ? &state->index[i++] : NULL;
+        const bgit_index_entry *back = how->keep ? held : was, *known = held ? held : was;
+        char part[4200], full[4200];
+        struct stat st;
+        const char *why = NULL;
+        if (known->mode == 0160000 || (was && was->mode == 0160000) ||
+            !git_path_named (known->path, how->paths, how->n_paths))
+            continue;
+        int there = bgit_sparse_held (&ctx->repo, NULL, known->path, part, sizeof part);
+        if (!there || (there > 1 && !back)) continue;
+        snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, part);
+        if (lstat (full, &st) < 0) why = strerror (errno);
+        else if (!S_ISDIR (st.st_mode)) {
+            if (git_stash_holds (ctx, state, made, part, &st)) continue;
+            why = there > 1 ? strerror (ENOTDIR) : "";
+        } else if (back && !git_stash_holds_all (ctx, state, made, part))
+            why = strerror (ENOTEMPTY);
+        if (!why) continue;
+        fflush (stdout);
+        if (*why) fprintf (stderr, "error: unable to write file '%s' mode %o: %s\n", known->path,
+                           known->mode, why);
+        else fprintf (stderr, "error: '%s' has a change that would not be in the stash\n",
+                      known->path);
+        found = 1;
+    }
+    bgit_index_free_entries (head, n_head);
+    return found ? git_stash_complain ("Cannot remove worktree changes") : 0;
+}
+
 static int
 git_stash_push (git_context *ctx, struct git_state *state, const struct git_stash_how *how,
                 const char *const *said)
@@ -588,6 +677,10 @@ git_stash_push (git_context *ctx, struct git_state *state, const struct git_stas
         if (how->staged) return git_stash_complain ("No staged changes");
         if (!how->quiet) printf ("No local changes to save\n");
         return 0;
+    }
+    if (how->n_paths && !how->staged && git_stash_uncovered (ctx, state, how, &made)) {
+        git_stash_made_release (&made);
+        return 1;
     }
     if (bgit_ref_update (&ctx->repo, "refs/stash", made.commit, NULL, made.message) < 0) {
         git_stash_made_release (&made);
@@ -616,7 +709,9 @@ git_stash_push (git_context *ctx, struct git_state *state, const struct git_stas
             git_stash_hollow (ctx, how->untracked == 1 ? &ignore : NULL, "");
             bgit_ignore_release (&ignore);
         }
+        bgit_checkout_noted = 1;
         rc = git_stash_run (ctx, git_cmd_reset, hard, 2);
+        bgit_checkout_noted = 0;
         if (!rc && how->keep) {
             struct git_state now;
             if (git_state_load (ctx, &now) < 0) rc = GIT_EXIT_FATAL;

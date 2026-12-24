@@ -12995,8 +12995,10 @@ static int
 git_reset_merge (git_context *ctx, struct git_state *state, const char *tree)
 {
     struct bgit_lost lost;
+    bgit_sparse_short = bgit_sparse_spare = 1;
     int rc = bgit_checkout_reset (&ctx->repo, &ctx->odb, tree, &state->index,
                                   &state->n_index, &lost);
+    bgit_sparse_short = bgit_sparse_spare = 0;
     if (rc > 0) git_lost_first (&lost);
     else bgit_lost_release (&lost);
     if (!rc && git_index_store (ctx, state->index, state->n_index) < 0) rc = -1;
@@ -13090,8 +13092,10 @@ git_go_to (git_context *ctx, struct git_state *state, const char *tree, int forc
         else bgit_lost_release (&lost);
         if (rc) return rc < 0 ? -1 : 2;
     }
-    return bgit_checkout_tree (&ctx->repo, &ctx->odb, tree, &state->index,
-                               &state->n_index);
+    bgit_sparse_short = bgit_sparse_spare = force != 2;
+    int rc = bgit_checkout_tree (&ctx->repo, &ctx->odb, tree, &state->index, &state->n_index);
+    bgit_sparse_short = bgit_sparse_spare = 0;
+    return rc;
 }
 
 /* Whether a conflict is still open, said the way checkout does. */
@@ -14006,6 +14010,7 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
     if (merge || keep) {
         struct bgit_lost lost;
         int rc;
+        bgit_sparse_short = 1;
         if (keep) {
             rc = bgit_checkout_move (&ctx->repo, &ctx->odb, state.have_head
                                      ? state.head_tree : NULL, tree, &state.index,

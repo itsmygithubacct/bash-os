@@ -19,6 +19,7 @@
 #include "index.h"
 #include <sys/stat.h>
 
+#include "ignore.h"
 #include "odb.h"
 #include "repo.h"
 
@@ -134,7 +135,17 @@ int bgit_reset_paths (const bgit_repo *repo, bgit_odb *odb, const char *tree,
                       const char *const *paths, size_t n_paths,
                       int to_worktree, int must_match);
 
+/* What stands where the file PATH is to come back to a sparse checkout? 0: nothing, or
+   a file above it that IGNORE covers; 1: something at the path itself; 2: a file or a
+   link in the place of a folder above it, whose name goes to PART; 3: a link through
+   which a file of that name is reached. */
+int bgit_sparse_held (const bgit_repo *repo, bgit_ignore *ignore, const char *path,
+                      char *part, size_t size);
+extern int bgit_sparse_short;   /* say each of them in a line of its own */
+extern int bgit_sparse_spare;   /* leave them also where changes are thrown away */
+
 /* Remove a file from the working tree, and the directories it leaves empty. */
+extern int bgit_checkout_noted; /* the next bgit_checkout_tree goes by the notes there are */
 void bgit_checkout_note (const bgit_repo *repo, const char *path,
                          const bgit_index_entry *entry);
 void bgit_checkout_remove_path (const bgit_repo *repo, const char *path);

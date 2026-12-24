@@ -154,24 +154,6 @@ git_sparse_left (const char *why, const struct git_sparse_folders *paths)
     fprintf (stderr, "\n");
 }
 
-/* Is one of the folders above PATH there as a file or a link? */
-static int
-git_sparse_blocked (git_context *ctx, const char *path)
-{
-    char full[4200];
-    struct stat st;
-    int base = snprintf (full, sizeof full, "%s/", ctx->repo.work_tree);
-    if (snprintf (full + base, sizeof full - (size_t) base, "%s", path) >= (int) sizeof full - base) return 1;
-    for (char *at = full + base; (at = strchr (at, '/')); at++) {
-        *at = '\0';
-        int rc = lstat (full, &st);
-        *at = '/';
-        if (rc < 0) return errno != ENOENT;
-        if (!S_ISDIR (st.st_mode)) return 1;
-    }
-    return 0;
-}
-
 /* Bring the working tree and the marks in the index to TEXT, or with NULL to
    everything. The index is locked. Returns 0 or a status. */
 static int
@@ -234,11 +216,13 @@ git_sparse_apply (git_context *ctx, const char *text)
         }
         /* What is in the way there, or above, is not git's. */
         entry->flags2 &= (unsigned) ~BGIT_SKIP_WORKTREE;
-        if (there || (beyond && git_sparse_blocked (ctx, entry->path))) {
-            if (!there || bgit_checkout_edited (&ctx->repo, &ctx->odb, entry))
-                git_sparse_put (&present, entry->path, strlen (entry->path));
-            continue;
+        char part[4200];
+        int held = bgit_sparse_held (&ctx->repo, NULL, entry->path, part, sizeof part);
+        if (held == 2) {
+            present.at = xrealloc (present.at, (present.n + 1) * sizeof *present.at);
+            present.at[present.n++] = savestring (part);
         }
+        if (held) continue;
         if (bgit_checkout_entry (&ctx->repo, &ctx->odb, entry, NULL) < 0)
             status = git_fatal ("unable to write '%s'", entry->path);
     }
@@ -488,7 +472,8 @@ git_cmd_sparse_checkout (git_context *ctx, WORD_LIST *args)
         status = git_fatal ("must be in a sparse-checkout to reapply sparsity patterns");
     if (status) goto out;
     int as_it_was = !strcmp (verb, "reapply") && cone < 0 && index < 0;
-    if (cone < 0) cone = was_cone;
+    /* What was once chosen counts only as long as the checkout is sparse. */
+    if (cone < 0) cone = !on || was_cone;
     if (!strcmp (verb, "disable")) {
         git_index_take (ctx);
         if (git_sparse_set_config (ctx, 0, 0, 0) < 0) status = GIT_EXIT_FATAL;
