@@ -350,7 +350,11 @@ git_lines_begin (struct git_history *history)
             const struct git_line_file *known = seen;
             while (known && strcmp (known->path, path)) known = known->next;
             if (known) last = known->at[0].end;
+            struct bgit_diff_rule rule;
+            bgit_diff_rule_of (path, 0100644, &rule);
+            bgit_xdiff_headings = rule.headings;
             bad = git_blame_range (range, &file, path, last, &first, &end);
+            bgit_xdiff_headings = NULL;
             if (bad < 0)
                 bad = git_fatal ("-L argument not 'start,end:file' or ':funcname:file': %s", word);
             if (!bad) {

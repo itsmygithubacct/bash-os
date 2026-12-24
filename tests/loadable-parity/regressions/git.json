@@ -3455,6 +3455,21 @@
       "timeout": 15
     },
     {
+      "id": "git-diff-attributes",
+      "kind": "parity",
+      "purpose": "the attribute diff and the drivers of diff.NAME say how a file is compared: as text, as binary, by a command",
+      "requires": [
+        "git",
+        "cat",
+        "ls",
+        "rm"
+      ],
+      "script": "set +e; exec 2>&1\nexport HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=A GIT_COMMITTER_NAME=A GIT_AUTHOR_EMAIL=a@example.invalid GIT_COMMITTER_EMAIL=a@example.invalid GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000' LC_ALL=C.UTF-8 GIT_EDITOR=: GIT_PAGER=cat TMPDIR=$PWD\nshort () { while IFS= read -r line; do case $line in *git-blob-*) line=${line%%\"$HOME\"/git-blob-*}TEMP/${line##*git-blob-??????/};; esac; printf '%s\\n' \"$line\"; done; }\nsay () { echo \"== $*\"; git \"$@\" > ../out; r=$?; short < ../out; echo \"rc $r\"; }\ngit init -q -b main r; cd r; git config core.abbrev 7\ngit config diff.up.textconv 'while IFS= read -r l; do printf \"%s\\n\" \"UP $l\"; done <'\ngit config diff.tell.command 'printf \"[%s] \" \"$GIT_DIFF_PATH_COUNTER\" \"$GIT_DIFF_PATH_TOTAL\"; printf \"<%s>\" \"$@\"; echo;:'\ngit config diff.head.xfuncname '!^ skip\n^ +([a-z]+)'\ngit config diff.word.wordRegex '[a-z]+'\ngit config diff.blob.binary true\ngit config diff.lines.binary false\ngit config diff.none.command ''\nprintf '%s\\n' 'no -diff' 'bin binary' 'up diff=up' 'tell diff=tell' 'head diff=head' 'word diff=word' 'blob diff=blob' 'lines diff=lines' 'nul diff' 'size conflict-marker-size=9' '*.late diff=nosuch' > .gitattributes\nput () { for f in no bin up blob; do printf 'one\\n%s\\n' \"$1\" > $f; done; printf 'one\\ntell %s\\n' \"$1\" > tell; printf 'a\\n one two\\n skip\\n3\\n4\\n5\\n%s\\n' \"$1\" > head; printf 'ab1%scd2\\n' \"$1\" > word; printf 'x\\0%s\\n' \"$1\" > lines; printf 'x\\0%s\\n' \"$1\" > nul; printf 'x\\0%s\\n' \"$1\" > c.late; printf '<<<<<<< %s\\n<<<<<<<<< %s\\n' \"$1\" \"$1\" > size; }\nput first; git add .; git commit -q -m first; put second; git mv no no2; echo 'no2 -diff' >> .gitattributes\nsay diff; say diff --stat; say diff --no-textconv --no-ext-diff -- up tell; say diff --word-diff -- word; say diff --word-diff --word-diff-regex=. -- word; say diff --check; say diff --text -- bin; say diff-files -p -- up tell; say diff --quiet -- tell; say diff --exit-code -- tell\ngit add -A; say diff --cached -M -- no no2 tell bin; git commit -q -m second\nsay log -p --format=%s -1 -- up tell nul; say log --ext-diff -p --format=%s -1 -- tell; say show --textconv HEAD:up; say show HEAD:up; say cat-file --textconv HEAD:up; say cat-file --textconv --path=up HEAD:tell; say cat-file --textconv HEAD\nsay blame -s up; say blame -s --no-textconv up; say blame -s -L :one head; say diff --quiet HEAD~1 HEAD -- head; say grep -c one; say grep one; say grep -a one -- no2; say grep --textconv UP; say log -S'UP second' --format=%s; say log -G'UP second' --no-textconv --format=%s; say log -Gsecond --format=%s -- no2\necho '== a command that has failed'; echo x >> tell; git config diff.tell.command 'exit 3;'; say diff -- tell; git config diff.tell.command nosuchcommand; say diff -- tell\ngit config diff.tell.command 'echo same;:'; git config diff.tell.trustExitCode true; say diff --exit-code; say diff --quiet; git config --unset diff.tell.command; git config diff.external 'echo OUT $1;:'; say diff -- tell; GIT_EXTERNAL_DIFF='echo ENV $1;:' say diff -- tell; git config --unset diff.external; git reset -q --hard\necho '== no text from a file'; echo x >> up; git config diff.up.textconv 'exit 1;'; say diff -- up; git config diff.up.textconv true; say diff -- up; say diff --quiet -- up; say diff --exit-code --stat -- up; git reset -q --hard\necho '== a merge that is not done'; git config diff.up.textconv 'echo TEXT; cat'; git branch side; put third; git commit -q -a -m third; git checkout -q side; put fourth; git commit -q -a -m fourth; git merge -q main > /dev/null; say diff -- up no2; say diff --ours -- tell\ncd ..; ls -A; rm -r -f r out .gitconfig\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
       "id": "git-merge-attributes",
       "kind": "parity",
       "purpose": "merge, its drivers, merge.default and conflict-marker-size say how the two sides of a file are joined",

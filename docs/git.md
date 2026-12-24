@@ -98,7 +98,7 @@ git format-patch [--stdout] [-o <dir>] [-<n>] [--numbered | --no-numbered]
                  [--start-number=<n>] [-v <n>] [--subject-prefix=<prefix>] [--root]
                  [--no-binary]
                  [<since> | <range>]
-git blame        [-s] [-l] [-c] [-w] [-L (<start>[,<end>] | :<funcname>)] [<rev>]
+git blame        [-s] [-l] [-c] [-w] [--no-textconv] [-L (<start>[,<end>] | :<funcname>)] [<rev>]
                  [--] <file>
 git annotate     [-l] [-L <start>[,<end>]] [<rev>] [--] <file>
 git whatchanged  [<log options>]
@@ -127,8 +127,8 @@ git notes        [--ref <ref>] (list [<object>] | add [-f] [-m <msg>]
                  get-ref)
 git apply        [--check] [--stat] [--numstat] [--summary] [--apply] [-R] [-p<n>] [--unidiff-zero] [--allow-empty]
                  [--index] [--cached] [<patch>...]
-git grep         [-i] [-n] [-l | -L] [-c] [-h] [-w] [-v] [-E | -F]
-                 [-e <pattern>] [--cached | --untracked] [<pattern>] [<tree-ish>]
+git grep         [-i] [-n] [-l | -L] [-c] [-h] [-w] [-v] [-a] [-I] [-E | -F]
+                 [--textconv] [-e <pattern>] [--cached | --untracked] [<pattern>] [<tree-ish>]
                  [-- <path>...]
 git shortlog     [-n] [-s] [-e] [-c] [-<number>] [--skip=<n>] [--no-merges]
                  [--group=(author | committer)] [--first-parent] [--all]
@@ -301,6 +301,7 @@ git rev-parse    [--git-dir] [--git-common-dir] [--absolute-git-dir]
                  [--default <rev>] [--sq] [--verify] [-q] <rev>...
 git rev-parse    --sq-quote [<word>...]
 git cat-file     (-t | -s | -e | -p | <type>) <object>
+git cat-file     (--textconv | --filters) [--path=<path>] <object>
 git cat-file     (--batch | --batch-check) [--batch-all-objects] [--unordered]
 git hash-object  [-t <type>] [-w] [--stdin | --stdin-paths] [<file>...]
 git update-ref   [-m <reason>] (-d <ref> [<old>] | <ref> <new> [<old>])
@@ -748,8 +749,21 @@ every way but `remerge`. `git diff` also takes `A..B`, `A...B`, `A^!`,
 one commit shows a file of the working tree against the index and that commit.
 
 Not there: `-B`, `-O`, `--output-indicator-*`, `--color-moved`, `--anchored`,
-`--ext-diff`, `--textconv`, and a blob against a file. They are refused, not
-passed over.
+and a blob against a file. They are refused, not passed over.
+
+The attribute `diff` of a file says how it is compared. `-diff`, which is also
+part of `binary`, makes a binary file of it, `diff` one of text, and `diff=NAME`
+follows the settings of `diff.NAME`: `textconv`, a command that writes a version
+as text; `command`, one that writes the whole change; `xfuncname` or `funcname`,
+the lines that head a hunk; `wordRegex`, `binary`, `algorithm` and
+`trustExitCode`. `GIT_EXTERNAL_DIFF` and `diff.external` name a command for all
+files. `git diff` uses both kinds of command, `log`, `show`, `commit -v`, `blame`, `-S` and `-G` only `textconv`, and `diff-tree`, `diff-index`,
+`diff-files`, `stash show`, `format-patch`, `cat-file` and `grep` neither. What a
+command makes is for reading: a patch from it cannot be applied. With `--textconv`,
+`--no-textconv`, `--ext-diff` and `--no-ext-diff` it is said for one time.
+The patterns that Git has of its own for languages, as in `diff=python`, are not
+there; such a file has the usual heads, unless `diff.python.xfuncname` is set.
+`diff.NAME.cachetextconv` changes nothing: what was made is not kept.
 
 `git reflog` is `git log -g --abbrev-commit --pretty=oneline` and takes the
 options of `git log`; in a format `%gd` is the entry's name and `%gs` what it
@@ -1065,7 +1079,8 @@ A file marked `--assume-unchanged` is searched as the index has it, one marked
 `--skip-worktree` only with `--cached`. `-L` names the files without a match.
 `-i`, `-w`, `-v`, `-E` and `-F` decide what counts as a match, and `-n`,
 `-l`, `-c` and `-h` the shape of what is written. A file with a NUL near
-its start is binary, and then git says only that it matches; each run of
+its start, or with the attribute `-diff`, is binary, and then git says only that
+it matches; `-a` takes all for text, `-I` passes over what is binary. Each run of
 text between the NUL bytes is searched on its own, so an anchored pattern
 holds to the line it is in.
 
@@ -2360,8 +2375,7 @@ message and changes nothing.
 What this build says no to is named where the command is described. The ones
 met most often:
 
-- the attribute `diff` of `.gitattributes`, and `binary` for what it says about
-  it: `check-attr` tells them, but `diff` shows a file marked `-diff` as text
+- the patterns for languages of the attribute `diff`, as in `diff=python`
 - `core.ignoreCase` in the rules of `.gitignore`: `*.key` does not keep `A.KEY`
   out, whatever the setting is
 - choosing changes by hand: `add -p`, `-i` and `-e`, `commit -p`, `reset -p`,

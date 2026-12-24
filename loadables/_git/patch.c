@@ -39,27 +39,120 @@ bgit_patch_options_init (bgit_patch_options *options)
     options->line_prefix = "";
 }
 
+void (*bgit_diff_rule_for) (const char *path, struct bgit_diff_rule *rule);
+int (*bgit_diff_convert) (const char *command, const bgit_diff_side *side, char **data,
+                          size_t *len);
+int (*bgit_diff_external) (const struct bgit_diff_rule *rule, const char *name,
+                           const bgit_diff_side *sides, char *const data[2],
+                           const size_t len[2], const char *other, const char *said,
+                           size_t number, size_t all, int nowhere);
+
+void
+bgit_diff_rule_of (const char *path, uint32_t mode, struct bgit_diff_rule *rule)
+{
+    memset (rule, 0, sizeof *rule);
+    rule->binary = rule->algorithm = -1;
+    rule->marker = 7;
+    if (bgit_diff_rule_for && (mode & 0170000) == 0100000) bgit_diff_rule_for (path, rule);
+    if (rule->marker <= 0) rule->marker = 7;
+}
+
+/* The rules of both names of a change; most have only one. */
+static void
+bgit_diff_rules_of (const bgit_diff_entry *entry, struct bgit_diff_rule rules[2])
+{
+    uint32_t old = entry->status == 'A' ? entry->new_mode : entry->old_mode;
+    uint32_t new = entry->status == 'D' ? entry->old_mode : entry->new_mode;
+    bgit_diff_rule_of (entry->path, new, &rules[1]);
+    if (old != new || (entry->from && strcmp (entry->from, entry->path)))
+        bgit_diff_rule_of (entry->from ? entry->from : entry->path, old, &rules[0]);
+    else rules[0] = rules[1];
+}
+
+int
+bgit_patch_as_text (const bgit_patch_options *options, const struct bgit_diff_rule *rule,
+                    const bgit_diff_side *side, char **data, size_t *len)
+{
+    if (!options->textconv || !rule->textconv || !bgit_diff_convert ||
+        (side->mode & 0170000) != 0100000)
+        return 0;
+    return bgit_diff_convert (rule->textconv, side, data, len) < 0 ? -1 : 1;
+}
+
+/* The two versions of a change, for a command to read. */
+static void
+bgit_patch_sides (const bgit_diff_entry *entry, const bgit_patch_options *options,
+                  bgit_diff_side sides[2])
+{
+    sides[0] = (bgit_diff_side) { entry->from ? entry->from : entry->path, entry->old_sha,
+                                  entry->status == 'A' ? 0 : entry->old_mode,
+                                  options->old_from_worktree };
+    sides[1] = (bgit_diff_side) { entry->path, entry->new_sha,
+                                  entry->status == 'D' ? 0 : entry->new_mode,
+                                  options->new_from_worktree };
+}
+
 int
 bgit_patch_load (bgit_xdiff_file *file, const char *text, size_t len,
-                 const bgit_patch_options *options)
+                 const bgit_patch_options *options, const struct bgit_diff_rule *rule,
+                 int text_now)
 {
-    return options->text ? bgit_xdiff_load_lines (file, text, len)
-                         : bgit_xdiff_load (file, text, len);
+    if (options->text || text_now || rule->binary == 0)
+        return bgit_xdiff_load_lines (file, text, len);
+    if (rule->binary < 0) return bgit_xdiff_load (file, text, len);
+    memset (file, 0, sizeof *file);
+    file->text = text;
+    file->len = len;
+    file->binary = 1;
+    return 0;
+}
+
+/* The pattern for a word of this file. Returns 1, 0 for the usual words, or -1
+   after it said what is wrong. */
+static int
+bgit_word_pattern (const bgit_patch_options *options, const struct bgit_diff_rule rules[2],
+                   const regex_t **word)
+{
+    static regex_t held;
+    static char *source;
+    const char *wanted = options->word_regex ? options->word_regex
+                         : rules[0].words ? rules[0].words
+                         : rules[1].words ? rules[1].words : options->word_usual;
+    *word = NULL;
+    if (!options->word_diff || !wanted) return 0;
+    if (!source || strcmp (source, wanted)) {
+        if (source) regfree (&held);
+        free (source);
+        source = NULL;
+        if (regcomp (&held, wanted, REG_EXTENDED | REG_NEWLINE)) {
+            fflush (stdout);
+            fprintf (stderr, "fatal: invalid regular expression: %s\n", wanted);
+            return -1;
+        }
+        if (!(source = strdup (wanted))) {
+            regfree (&held);
+            return -1;
+        }
+    }
+    *word = &held;
+    return 1;
 }
 
 /* The flags a comparison of lines goes by. */
 static int
-bgit_patch_flags (const bgit_patch_options *options)
+bgit_patch_flags (const bgit_patch_options *options, const struct bgit_diff_rule *rule)
 {
+    int algorithm = options->algorithm_set || !rule || rule->algorithm < 0
+                    ? options->algorithm : rule->algorithm;
     /* The tail is only set aside where none of it could be shown, and asking
        for the whole definition can show any of it. */
     return (options->no_indent ? 0 : BGIT_XDIFF_INDENT_HEURISTIC) |
            options->ignore_ws |
-           (options->algorithm == BGIT_DIFF_ALGORITHM_MINIMAL
+           (algorithm == BGIT_DIFF_ALGORITHM_MINIMAL
             ? BGIT_XDIFF_MINIMAL :
-            options->algorithm == BGIT_DIFF_ALGORITHM_PATIENCE
+            algorithm == BGIT_DIFF_ALGORITHM_PATIENCE
             ? BGIT_XDIFF_PATIENCE :
-            options->algorithm == BGIT_DIFF_ALGORITHM_HISTOGRAM
+            algorithm == BGIT_DIFF_ALGORITHM_HISTOGRAM
             ? BGIT_XDIFF_HISTOGRAM : 0) |
            (options->ignore_blank_lines ? BGIT_XDIFF_IGNORE_BLANK_LINES : 0) |
            (options->function_context
@@ -841,9 +934,14 @@ wrong:
 
 static int
 bgit_patch_single (FILE *out, bgit_odb *odb, const bgit_repo *repo,
-                   const bgit_diff_entry *entry,
-                   const bgit_patch_options *options, const regex_t *word)
+                   const bgit_diff_entry *entry, const bgit_patch_options *options)
 {
+    struct bgit_diff_rule rules[2];
+    bgit_diff_side sides[2];
+    const regex_t *word;
+    bgit_diff_rules_of (entry, rules);
+    bgit_patch_sides (entry, options, sides);
+    if (bgit_word_pattern (options, rules, &word) < 0) return -1;
     char *old_data = NULL, *new_data = NULL;
     size_t old_len = 0, new_len = 0;
     if (bgit_patch_content (odb, repo, entry, 0, options, &old_data, &old_len) < 0)
@@ -855,10 +953,19 @@ bgit_patch_single (FILE *out, bgit_odb *odb, const bgit_repo *repo,
 
     int identical = entry->status != 'A' && entry->status != 'D' &&
                     !strcmp (entry->old_sha, entry->new_sha);
+    int old_text = bgit_patch_as_text (options, &rules[0], &sides[0], &old_data, &old_len);
+    int new_text = old_text < 0 ? -1 : bgit_patch_as_text (options, &rules[1], &sides[1],
+                                                           &new_data, &new_len);
+    if (new_text < 0) {
+        free (old_data);
+        free (new_data);
+        return -1;
+    }
+    bgit_xdiff_headings = rules[0].headings ? rules[0].headings : rules[1].headings;
     bgit_xdiff_file old_file, new_file;
     memset (&new_file, 0, sizeof new_file);
-    if (bgit_patch_load (&old_file, old_data, old_len, options) < 0 ||
-        bgit_patch_load (&new_file, new_data, new_len, options) < 0) {
+    if (bgit_patch_load (&old_file, old_data, old_len, options, &rules[0], old_text) < 0 ||
+        bgit_patch_load (&new_file, new_data, new_len, options, &rules[1], new_text) < 0) {
         bgit_xdiff_release (&old_file);
         free (old_data);
         free (new_data);
@@ -891,6 +998,15 @@ bgit_patch_single (FILE *out, bgit_odb *odb, const bgit_repo *repo,
     }
 
     const char *lp = options->line_prefix;
+    /* Two versions with nothing in them, of which one is not there. */
+    if (binary && !old_len && !new_len) {
+        free (held);
+        bgit_xdiff_release (&old_file);
+        bgit_xdiff_release (&new_file);
+        free (old_data);
+        free (new_data);
+        return 0;
+    }
     if (binary && options->binary) {
         bgit_patch_held (out, &held, held_len, options);
         fprintf (out, "%sGIT binary patch\n", lp);
@@ -925,7 +1041,7 @@ bgit_patch_single (FILE *out, bgit_odb *odb, const bgit_repo *repo,
     }
 
     bgit_xdiff_result result;
-    int diff_flags = bgit_patch_flags (options);
+    int diff_flags = bgit_patch_flags (options, &rules[0]);
     if (bgit_xdiff_full (&old_file, &new_file, options->context,
                          options->inter_context, diff_flags, &result) < 0) {
         bgit_xdiff_release (&old_file);
@@ -1075,11 +1191,76 @@ bgit_patch_single (FILE *out, bgit_odb *odb, const bgit_repo *repo,
     return 0;
 }
 
+/* How many of how many changes have been shown to a command. */
+struct bgit_patch_count { size_t number, all; };
+
+/* A change as a command writes it, if there is one for it: 1, else 0, or -1. */
+static int
+bgit_patch_by_command (bgit_odb *odb, const bgit_repo *repo, const bgit_diff_entry *entry,
+                       const bgit_patch_options *options, struct bgit_patch_count *count,
+                       int nowhere)
+{
+    if (!options->external || !bgit_diff_external) return 0;
+    struct bgit_diff_rule rule;
+    bgit_diff_side sides[2];
+    char *data[2] = { NULL, NULL }, *said = NULL, *from_first = NULL;
+    size_t len[2] = { 0, 0 }, said_len = 0;
+    const char *old_name = entry->from ? entry->from : entry->path;
+    const char *name = bgit_shown_path (old_name);
+    int moved = entry->from && strcmp (entry->from, entry->path);
+    bgit_diff_rule_of (old_name, 0100644, &rule);
+    if (entry->status == 'U')
+        return bgit_diff_external (&rule, name, NULL, data, len, NULL, NULL,
+                                   ++count->number, count->all, nowhere);
+    /* Asked first without its versions, which may be long. */
+    if (!bgit_diff_external (&rule, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0, nowhere))
+        return 0;
+    bgit_patch_sides (entry, options, sides);
+    int done = bgit_patch_content (odb, repo, entry, 0, options, &data[0], &len[0]) < 0 ||
+               bgit_patch_content (odb, repo, entry, 1, options, &data[1], &len[1]) < 0
+               ? -1 : 0;
+    if (!done && moved) {
+        /* What stands under the first line of its head. */
+        bgit_patch_options plain = *options;
+        plain.paint = NULL;
+        plain.line_prefix = "";
+        if (options->binary) {
+            struct bgit_diff_rule rules[2];
+            bgit_xdiff_file file;
+            bgit_diff_rules_of (entry, rules);
+            for (int i = 0; i < 2; i++)
+                if (bgit_patch_load (&file, data[i], len[i], options, &rules[i], 0) == 0) {
+                    if (file.binary) plain.abbrev = 40;
+                    bgit_xdiff_release (&file);
+                }
+        }
+        FILE *head = open_memstream (&said, &said_len);
+        if (head) {
+            bgit_patch_header (head, odb, entry, &plain,
+                               !strcmp (entry->old_sha, entry->new_sha));
+            if (fclose (head) == 0 && (from_first = strchr (said, '\n'))) from_first++;
+        }
+    }
+    if (!done)
+        done = bgit_diff_external (&rule, name, sides, data, len,
+                                   moved ? bgit_shown_path (entry->path) : NULL, from_first,
+                                   count->number + 1, count->all, nowhere);
+    if (done > 0) count->number++;
+    free (data[0]);
+    free (data[1]);
+    free (said);
+    return done;
+}
+
 static int
 bgit_patch_one (FILE *out, bgit_odb *odb, const bgit_repo *repo,
                 const bgit_diff_entry *entry, const bgit_patch_options *options,
-                const regex_t *word)
+                struct bgit_patch_count *count)
 {
+    if (entry->status != 'T') {
+        int done = bgit_patch_by_command (odb, repo, entry, options, count, 0);
+        if (done) return done < 0 ? -1 : 0;
+    }
     if (entry->status == 'U') {
         fprintf (out, "%s* Unmerged path %s\n", options->line_prefix, entry->path);
         return 0;
@@ -1101,10 +1282,12 @@ bgit_patch_one (FILE *out, bgit_odb *odb, const bgit_repo *repo,
         bgit_diff_entry removed = *entry, added = *entry;
         removed.status = 'D';
         added.status = 'A';
-        return bgit_patch_one (out, odb, repo, &removed, options, word) < 0 ||
-               bgit_patch_one (out, odb, repo, &added, options, word) < 0 ? -1 : 0;
+        return bgit_patch_one (out, odb, repo, &removed, options, count) < 0 ||
+               bgit_patch_one (out, odb, repo, &added, options, count) < 0 ? -1 : 0;
     }
-    return bgit_patch_single (out, odb, repo, entry, options, word);
+    int bad = bgit_patch_single (out, odb, repo, entry, options);
+    bgit_xdiff_headings = NULL;
+    return bad;
 }
 
 int
@@ -1112,19 +1295,22 @@ bgit_patch_write (FILE *out, bgit_odb *odb, const bgit_repo *repo,
                   const bgit_diff_entry *entries, size_t n,
                   const bgit_patch_options *options)
 {
-    regex_t word;
-    int has_word = options->word_diff && options->word_regex, bad = 0;
-    if (has_word && regcomp (&word, options->word_regex, REG_EXTENDED | REG_NEWLINE)) {
-        fflush (out);
-        fprintf (stderr, "fatal: invalid regular expression: %s\n",
-                 options->word_regex);
-        return -1;
-    }
+    struct bgit_patch_count count = { 0, n };
+    int bad = 0;
+    fflush (out);
     for (size_t i = 0; i < n && !bad; i++)
-        bad = bgit_patch_one (out, odb, repo, &entries[i], options,
-                              has_word ? &word : NULL) < 0;
-    if (has_word) regfree (&word);
+        bad = bgit_patch_one (out, odb, repo, &entries[i], options, &count) < 0;
     return bad ? -1 : 0;
+}
+
+int
+bgit_patch_ask (bgit_odb *odb, const bgit_repo *repo, const bgit_diff_entry *entries,
+                size_t n, const bgit_patch_options *options)
+{
+    struct bgit_patch_count count = { 0, n };
+    for (size_t i = 0; i < n; i++)
+        if (bgit_patch_by_command (odb, repo, &entries[i], options, &count, 1) < 0) return -1;
+    return 0;
 }
 
 int
@@ -1141,6 +1327,8 @@ bgit_diffstat (bgit_odb *odb, const bgit_repo *repo,
         memset (stat, 0, sizeof *stat);
         stat->entry = &entries[i];
         if (entries[i].status == 'U') continue;
+        struct bgit_diff_rule rules[2];
+        bgit_diff_rules_of (&entries[i], rules);
         if (entries[i].status != 'A' && entries[i].status != 'D' &&
             !strcmp (entries[i].old_sha, entries[i].new_sha)) {
             /* Another name or mode counts as nothing, but a binary file is
@@ -1150,7 +1338,10 @@ bgit_diffstat (bgit_odb *odb, const bgit_repo *repo,
             if (bgit_patch_content (odb, repo, &entries[i], 0, options, &data, &len) == 0) {
                 bgit_xdiff_file file;
                 bgit_xdiff_load (&file, data, len);
-                stat->binary = file.binary;
+                stat->binary = rules[0].binary < 0 ? file.binary : rules[0].binary;
+                /* A file on disk was not known to be the same before it was read. */
+                if (stat->binary && (options->new_from_worktree || options->old_from_worktree))
+                    stat->added = stat->removed = len;
                 bgit_xdiff_release (&file);
             }
             free (data);
@@ -1168,15 +1359,17 @@ bgit_diffstat (bgit_odb *odb, const bgit_repo *repo,
         }
         bgit_xdiff_file old_file, new_file;
         /* What is binary is counted in bytes, --text or not. */
-        bgit_xdiff_load (&old_file, old_data, old_len);
-        bgit_xdiff_load (&new_file, new_data, new_len);
+        bgit_patch_options counting = *options;
+        counting.text = 0;
+        bgit_patch_load (&old_file, old_data, old_len, &counting, &rules[0], 0);
+        bgit_patch_load (&new_file, new_data, new_len, &counting, &rules[1], 0);
         if (old_file.binary || new_file.binary) {
             stat->binary = 1;
             stat->removed = old_len;
             stat->added = new_len;
         } else {
             bgit_xdiff_result result;
-            int diff_flags = bgit_patch_flags (options);
+            int diff_flags = bgit_patch_flags (options, &rules[0]);
             if (bgit_xdiff_full (&old_file, &new_file, options->context,
                                  options->inter_context, diff_flags,
                                  &result) == 0) {
@@ -1242,12 +1435,11 @@ bgit_ws_check (const char *line, size_t len)
     return found;
 }
 
-/* Does this line look like one side of a conflict git left behind? Seven of
+/* Does this line look like one side of a conflict git left behind? MARKER of
    the same character from <>=| with whitespace, or nothing, after them. */
 static int
-bgit_conflict_marker (const char *line, size_t len)
+bgit_conflict_marker (const char *line, size_t len, size_t marker)
 {
-    const size_t marker = 7;
     if (len < marker) return 0;
     char first = line[0];
     if (first != '<' && first != '>' && first != '=' && first != '|') return 0;
@@ -1286,8 +1478,12 @@ bgit_patch_check (FILE *out, bgit_odb *odb, const bgit_repo *repo,
             return -1;
         }
         bgit_xdiff_file old_file, new_file;
-        bgit_xdiff_load (&old_file, old_data, old_len);
-        bgit_xdiff_load (&new_file, new_data, new_len);
+        struct bgit_diff_rule rules[2];
+        bgit_patch_options checking = *options;
+        checking.text = 0;
+        bgit_diff_rules_of (&entries[i], rules);
+        bgit_patch_load (&old_file, old_data, old_len, &checking, &rules[0], 0);
+        bgit_patch_load (&new_file, new_data, new_len, &checking, &rules[1], 0);
         char quoted[BGIT_QUOTED_PATH];
         const char *name = bgit_quote_path (entries[i].path, quoted,
                                             sizeof quoted);
@@ -1311,7 +1507,7 @@ bgit_patch_check (FILE *out, bgit_odb *odb, const bgit_repo *repo,
                 if (!result.new_changed[j]) continue;
                 const char *line = new_file.lines[j];
                 size_t len = new_file.lengths[j];
-                if (bgit_conflict_marker (line, len)) {
+                if (bgit_conflict_marker (line, len, (size_t) rules[1].marker)) {
                     fprintf (out, "%s%s:%zu: leftover conflict marker\n",
                              options->line_prefix, name, j + 1);
                     found = 1;

@@ -1235,6 +1235,7 @@ git_convert_leave (void *kept)
 }
 
 static void git_merge_attr_use (void);
+static void git_diff_attr_use (void);
 
 /* From here on files of CTX's working tree are converted, and its attributes
    are asked for a merge. */
@@ -1249,6 +1250,7 @@ git_convert_use (git_context *ctx)
     bgit_convert_enter = git_convert_enter;
     bgit_convert_leave = git_convert_leave;
     git_merge_attr_use ();
+    git_diff_attr_use ();
 }
 
 /* ---- the messages of commits -------------------------------------------- */

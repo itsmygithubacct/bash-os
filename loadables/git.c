@@ -453,6 +453,14 @@ git_format_wrong (const bgit_repo *repo)
 }
 
 static void git_convert_use (git_context *ctx);
+/* Of git-diff-attr.h. */
+static git_context *git_diff_ctx;
+static int git_diff_by_index;
+static int git_diff_files_only;
+static void git_diff_attr_alone (const bgit_config *cfg);
+static size_t git_external_same, git_external_run;
+static int git_blob_as_text (const char *path, const char *sha, int worktree,
+                             unsigned char **data, size_t *len);
 static int git_reencode (const char *encoding, int to_utf8, const unsigned char *data,
                          size_t len, unsigned char **out, size_t *out_len);
 static int git_is_utf8 (const char *encoding);
@@ -1877,6 +1885,7 @@ git_cmd_cat_file (git_context *ctx, WORD_LIST *args)
         else if (!strcmp (w, "-e")) want_exists = 1;
         else if (!strcmp (w, "-p")) pretty = 1;
         else if (!strcmp (w, "--filters")) filters = 1;
+        else if (!strcmp (w, "--textconv")) filters = 2;
         else if (!strcmp (w, "--path") && p->next) { path = p->next->word->word; p = p->next; }
         else if (!strncmp (w, "--path=", 7)) path = w + 7;
         else if (w[0] == '-' && w[1]) return git_usage (usage);
@@ -1897,13 +1906,17 @@ git_cmd_cat_file (git_context *ctx, WORD_LIST *args)
     if (all_objects)
         return git_fatal ("'--batch-all-objects' requires a batch mode");
     if (!name) return git_usage (usage);
-    if (want_type + want_size + want_exists + pretty + filters + (as_type ? 1 : 0) != 1 ||
+    if (want_type + want_size + want_exists + pretty + !!filters + (as_type ? 1 : 0) != 1 ||
         (path && !filters))
         return git_usage (usage);
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
 
     char full[41];
     if (git_resolve (ctx, name, full, NULL) < 0) {
+        if (filters && strchr (name, ':')) {
+            int bad = git_rev_path_wrong (ctx, name, 1);
+            return bad ? bad : GIT_EXIT_FATAL;
+        }
         return git_fatal ("Not a valid object name %s", name);
     }
     if (filters && !path) {
@@ -1927,7 +1940,9 @@ git_cmd_cat_file (git_context *ctx, WORD_LIST *args)
     }
     int rc = 0;
     if (filters) {
-        if (type == BGIT_BLOB && bgit_convert_out)
+        if (type == BGIT_BLOB && filters == 2) {
+            if (git_blob_as_text (path, full, 0, &data, &len) < 0) rc = GIT_EXIT_FATAL;
+        } else if (type == BGIT_BLOB && bgit_convert_out)
             bgit_convert_out (path, full, BGIT_CONVERT_NAMED, &data, &len);
         fwrite (data, 1, len, stdout);
     } else if (want_exists) {
@@ -7522,7 +7537,8 @@ struct git_diff_format {
     int copies;                         /* -C, and 2 where given twice */
     int least_alike;                    /* the score behind -M and -C */
     int dirstat, dirstat_by, dirstat_cumulative, dirstat_least;
-    const char *word_regex;
+    const char *word_regex, *word_usual;    /* as asked for, and as configured */
+    int textconv, external;             /* what drivers may do; 2 where asked for */
     int show_space, show_space_set;     /* --ws-error-highlight */
     int no_submodules;                  /* --ignore-submodules */
     int merges;                         /* one of the below */
@@ -9514,6 +9530,8 @@ git_status_patches (git_context *ctx, struct git_state *state,
         size_t n = 0;
         git_diff_format_init (&format);
         format.patch = 1;
+        format.textconv = 1;
+        git_diff_by_index = 1;
         if ((part ? bgit_diff_index_worktree (&ctx->repo, &ctx->odb, state->index,
                                               state->n_index, &entries, &n)
                   : bgit_diff_tree_index (&ctx->odb, state->have_head
@@ -10084,7 +10102,7 @@ git_pickaxe_line (const regex_t *pattern, const char *line, size_t len)
    change that cannot be read ends the command, as nobody would miss it. */
 static int
 git_pickaxe_wants (git_context *ctx, const struct git_log_filter *filter,
-                   const bgit_diff_entry *entry, int text, int files)
+                   const bgit_diff_entry *entry, int text, int textconv, int files)
 {
     regex_t compiled;
     int have_regex = 0, hit = 0;
@@ -10124,6 +10142,21 @@ git_pickaxe_wants (git_context *ctx, const struct git_log_filter *filter,
         exit (unread == files ? git_fatal ("unable to read %s", entry->path)
               : git_fatal ("unable to read %s", unread == 2 ? entry->old_sha : entry->new_sha));
     }
+    struct bgit_diff_rule rules[2];
+    int now[2] = { 0, 0 };
+    options.textconv = textconv;
+    for (int i = 0; i < 2; i++) {
+        const char *path = !i && entry->from ? entry->from : entry->path;
+        bgit_diff_side side = { path, i ? entry->new_sha : entry->old_sha,
+                                entry->status == (i ? 'D' : 'A') ? 0
+                                : i ? entry->new_mode : entry->old_mode,
+                                i ? options.new_from_worktree : options.old_from_worktree };
+        bgit_diff_rule_of (path, side.mode ? side.mode : 0100644, &rules[i]);
+        now[i] = bgit_patch_as_text (&options, &rules[i], &side,
+                                     (char **) (i ? &new_data : &old_data),
+                                     i ? &new_len : &old_len);
+        if (now[i] < 0) exit (GIT_EXIT_FATAL);
+    }
     if (filter->pickaxe)
         hit = git_pickaxe_count (filter, (const char *) old_data, old_len) !=
               git_pickaxe_count (filter, (const char *) new_data, new_len);
@@ -10133,9 +10166,9 @@ git_pickaxe_wants (git_context *ctx, const struct git_log_filter *filter,
         bgit_xdiff_file old_file, new_file;
         /* A file that was added or taken away is the empty side. */
         bgit_patch_load (&old_file, old_data ? (const char *) old_data : "", old_len,
-                         &options);
+                         &options, &rules[0], now[0]);
         bgit_patch_load (&new_file, new_data ? (const char *) new_data : "", new_len,
-                         &options);
+                         &options, &rules[1], now[1]);
         bgit_xdiff_result result;
         /* What is binary on one side has no lines to compare. */
         if (!old_file.binary && !new_file.binary &&
@@ -11062,7 +11095,7 @@ git_pickaxe_changes (git_context *ctx, const struct git_diff_format *format,
     if (!format->pickaxe) return;
     for (size_t i = 0; i < *n; i++) {
         int wanted = git_pickaxe_wants (ctx, format->pickaxe, &entries[i], format->text,
-                                        !from_worktree ? 0 : format->reverse ? 2 : 1);
+                                        format->textconv, !from_worktree ? 0 : format->reverse ? 2 : 1);
         if (wanted && format->pickaxe_all) return;
         if (wanted) entries[kept++] = entries[i];
         else if (!format->pickaxe_all) { free (entries[i].path); free (entries[i].from); }
@@ -11807,9 +11840,11 @@ git_diff_format_option (struct git_diff_format *format, const char *w,
         format->renames_set = 1;
         format->least_alike = 0;        /* also what stood before it */
     }
-    else if (!strcmp (w, "--no-ext-diff") || !strcmp (w, "--no-textconv")) {
-        /* Already how this build behaves. */
-    } else if (!strcmp (w, "--minimal") ||
+    else if (!strcmp (w, "--no-ext-diff")) format->external = 0;
+    else if (!strcmp (w, "--ext-diff")) format->external = 2;
+    else if (!strcmp (w, "--no-textconv")) format->textconv = 0;
+    else if (!strcmp (w, "--textconv")) format->textconv = 2;
+    else if (!strcmp (w, "--minimal") ||
                !strcmp (w, "--diff-algorithm=minimal")) {
         format->algorithm = BGIT_DIFF_ALGORITHM_MINIMAL;
         format->algorithm_set = 1;
@@ -11899,6 +11934,11 @@ git_diff_options (git_context *ctx, const struct git_diff_format *format,
     if (git_diff_inter_context (ctx, format, &options->inter_context) < 0)
         return -1;
     options->algorithm = format->algorithm;
+    options->algorithm_set = format->algorithm_set;
+    options->textconv = format->textconv;
+    options->external = format->external;
+    options->word_usual = format->word_usual;
+    git_diff_ctx = ctx;
     if (!format->algorithm_set) {
         const char *algorithm = bgit_config_get (&ctx->cfg, "diff.algorithm");
         if (algorithm) {
@@ -12181,19 +12221,44 @@ git_diff_changed (git_context *ctx, const struct git_diff_format *format,
                   const bgit_diff_entry *entries, size_t n, int from_worktree)
 {
     int changed = n > 0;
-    if (!changed || !(format->ignore_ws || format->ignore_blank_lines)) return changed;
+    /* What a command says by its status counts. With nothing shown it has not been
+       asked yet. */
+    if (changed && format->external) {
+        bgit_patch_options asked;
+        if (git_diff_options (ctx, format, &asked) < 0) return -1;
+        asked.new_from_worktree = from_worktree && !format->reverse;
+        asked.old_from_worktree = from_worktree && format->reverse;
+        if (!git_external_run && format->no_patch &&
+            bgit_patch_ask (&ctx->odb, &ctx->repo, entries, n, &asked) < 0)
+            return -1;
+        if (git_external_same >= n) return 0;
+    }
+    /* Nor is it a change in a patch, or in nothing at all, when a driver makes the
+       same text of both versions. */
+    int as_text = 0;
+    if (format->textconv && !git_external_run &&
+        (format->quiet || format->patch || (!git_diff_wanted (format) && !format->no_patch)))
+        for (size_t i = 0; i < n && !as_text; i++) {
+            struct bgit_diff_rule rule;
+            bgit_diff_rule_of (entries[i].path, entries[i].new_mode, &rule);
+            as_text = rule.textconv != NULL;
+        }
+    if (!changed || !(format->ignore_ws || format->ignore_blank_lines || as_text))
+        return changed;
     bgit_patch_options probe;
-    bgit_patch_options_init (&probe);
-    probe.context = format->context;
-    if (git_diff_inter_context (ctx, format, &probe.inter_context) < 0) return -1;
-    probe.new_from_worktree = from_worktree;
-    probe.ignore_ws = format->ignore_ws;
-    probe.ignore_blank_lines = format->ignore_blank_lines;
-    bgit_diffstat_entry *counted = NULL;
-    size_t n_counted = 0;
-    if (bgit_diffstat (&ctx->odb, &ctx->repo, entries, n, &probe, &counted, &n_counted) == 0)
-        changed = n_counted > 0;
-    free (counted);
+    if (git_diff_options (ctx, format, &probe) < 0) return -1;
+    probe.new_from_worktree = from_worktree && !format->reverse;
+    probe.old_from_worktree = from_worktree && format->reverse;
+    probe.external = probe.word_diff = 0;
+    probe.paint = NULL;
+    char *shown = NULL;
+    size_t len = 0;
+    FILE *out = open_memstream (&shown, &len);
+    if (!out) return -1;
+    int bad = bgit_patch_write (out, &ctx->odb, &ctx->repo, entries, n, &probe) < 0;
+    if (fclose (out) == EOF || bad) changed = -1;
+    else changed = len > 0;
+    free (shown);
     return changed;
 }
 
@@ -12218,6 +12283,7 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
     struct git_diff_format format;
     git_diff_format_init (&format);
     if (which) { format.abbrev = 40; format.no_renames = 1; }
+    else format.textconv = format.external = 1;
     struct git_log_filter searched;
     git_log_filter_init (&searched);
     int cached = 0, no_more = 0, option_words = 0, stage = -1, apart = 0;
@@ -12371,6 +12437,7 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
     if (n_revs > 2)
         return git_diff_several (ctx, &format, &sides, paths, n_paths);
 
+    git_diff_by_index = n_revs < 2;
     struct git_state state;
     /* The index alone is held against it. */
     git_state_no_head = cached && !n_revs ? 1 : 2;
@@ -12736,6 +12803,7 @@ git_cmd_diff_tree (git_context *ctx, WORD_LIST *args)
     git_pretty_init (&how.pretty);
     how.format.abbrev = 40;
     how.format.no_renames = 1;
+    git_diff_by_index = 1;
     how.pretty.notes = 0;
     const char *names[2] = { NULL, NULL }, *pretty = NULL;
     int n_names = 0, no_more = 0, from_stdin = 0, words = 0;
@@ -16195,8 +16263,11 @@ git_patch_id_text (git_context *ctx, FILE *out, const bgit_diff_entry *entry)
         return -1;
     }
     bgit_xdiff_file old_file, new_file;
-    bgit_xdiff_load (&old_file, old_data, old_len);
-    bgit_xdiff_load (&new_file, new_data, new_len);
+    struct bgit_diff_rule rule;
+    bgit_diff_rule_of (entry->path, entry->status == 'D' ? entry->old_mode
+                                                          : entry->new_mode, &rule);
+    bgit_patch_load (&old_file, old_data, old_len, &options, &rule, 0);
+    bgit_patch_load (&new_file, new_data, new_len, &options, &rule, 0);
     if (old_file.binary || new_file.binary) {
         /* Two binary files are known apart by their ids alone. */
         fputs (entry->old_sha, out);
@@ -16733,7 +16804,7 @@ struct git_blame_suspect {
 
 struct git_blame {
     git_context *ctx;
-    int ignore_ws;
+    int ignore_ws, textconv;
     struct git_blame_suspect *suspects;
     size_t n, cap;
     size_t *whose;               /* by line: the suspect it is, plus one */
@@ -16858,7 +16929,9 @@ git_blame_load (struct git_blame *blame, struct git_blame_suspect *one)
             return -1;
         }
     }
-    if (bgit_xdiff_load_lines (&one->file, (const char *) one->data, len) < 0) {
+    if ((blame->textconv && git_blob_as_text (one->path, one->blob, !*one->blob, &one->data,
+                                              &len) < 0) ||
+        bgit_xdiff_load_lines (&one->file, (const char *) one->data, len) < 0) {
         free (one->data);
         one->data = NULL;
         return -1;
@@ -17237,12 +17310,15 @@ git_cmd_blame (git_context *ctx, WORD_LIST *args)
     struct git_blame blame;
     memset (&blame, 0, sizeof blame);
     blame.ctx = ctx;
+    blame.textconv = 1;
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
         if (!no_more && !strcmp (w, "--")) { no_more = 1; continue; }
         if (!no_more && !strcmp (w, "-s")) short_form = 1;
         else if (!no_more && !strcmp (w, "-l")) long_ids = 1;
+        else if (!no_more && !strcmp (w, "--textconv")) blame.textconv = 1;
+        else if (!no_more && !strcmp (w, "--no-textconv")) blame.textconv = 0;
         /* -c is the older layout, which is all `git annotate` is. */
         else if (!no_more && !strcmp (w, "-c")) annotating = 1;
         /* Whose line it is, overlooking whitespace: a line that only had
@@ -17304,6 +17380,9 @@ git_cmd_blame (git_context *ctx, WORD_LIST *args)
     blame.whose = calloc (text.n + 1, sizeof *blame.whose);
     if (!wanted || !blame.whose) return GIT_EXIT_FATAL;
     long last = 0;
+    struct bgit_diff_rule rule;
+    bgit_diff_rule_of (path, 0100644, &rule);
+    bgit_xdiff_headings = rule.headings;
     for (int i = 0; i < n_ranges; i++) {
         long first, end;
         int bad = git_blame_range (ranges[i], &text, path, last, &first, &end);
@@ -17311,6 +17390,7 @@ git_cmd_blame (git_context *ctx, WORD_LIST *args)
         for (long k = first; k <= end; k++) wanted[k - 1] = 1;
         last = end;
     }
+    bgit_xdiff_headings = NULL;
     int rc = 0;
     for (size_t i = 0; i < text.n && !rc; i++)
         if (!n_ranges || wanted[i])
@@ -21213,8 +21293,8 @@ git_grep_untracked (git_context *ctx, bgit_index_entry **entries, size_t *n)
 static int
 git_cmd_grep (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git grep [-i] [-n] [-l | -L] [-c] [-h] [-w] [-v] "
-                        "[-E | -F] [-e <pattern>] [--cached | --untracked] [<pattern>] "
+    const char *usage = "git grep [-i] [-n] [-l | -L] [-c] [-h] [-w] [-v] [-a] [-I] "
+                        "[-E | -F] [--textconv] [-e <pattern>] [--cached | --untracked] [<pattern>] "
                         "[<tree-ish>] [-- <path>...]";
     struct git_grep grep;
     memset (&grep, 0, sizeof grep);
@@ -21250,6 +21330,8 @@ git_cmd_grep (git_context *ctx, WORD_LIST *args)
                 case 'h': grep.no_name = 1; break;
                 case 'w': grep.word = 1; break;
                 case 'v': grep.invert = 1; break;
+                case 'a': grep.text = 1; break;
+                case 'I': grep.no_binary = 1; break;
                 case 'E': extended = 1; break;
                 case 'F': fixed = 1; break;
                 default: known = 0; break;
@@ -21259,6 +21341,11 @@ git_cmd_grep (git_context *ctx, WORD_LIST *args)
         }
         if (!strcmp (w, "--cached")) { cached = 1; continue; }
         if (!strcmp (w, "--untracked")) { untracked = 1; continue; }
+        if (!strcmp (w, "--text")) { grep.text = 1; continue; }
+        if (!strcmp (w, "--textconv") || !strcmp (w, "--no-textconv")) {
+            grep.textconv = w[2] == 't';
+            continue;
+        }
         if (!strcmp (w, "--files-without-match")) { grep.without = 1; continue; }
         if (!strcmp (w, "--ignore-case")) { grep.ignore_case = 1; continue; }
         if (!strcmp (w, "--line-number")) { grep.line_numbers = 1; continue; }
@@ -21378,7 +21465,26 @@ git_cmd_grep (git_context *ctx, WORD_LIST *args)
             }
             if (bgit_slurp_file (full, &data, &len) < 0) continue;
         }
-        if (git_grep_file (&grep, shown, (const char *) data, len, &matched) < 0)
+        int binary = -1;
+        if (!grep.text) {
+            struct bgit_diff_rule rule;
+            bgit_diff_rule_of (entries[i].path, entries[i].mode, &rule);
+            binary = rule.binary;
+            if (grep.textconv && rule.textconv && entries[i].mode != 0120000) {
+                char id[41];
+                bgit_sha_to_hex (entries[i].sha, id);
+                int on_disk = !(tree_ish || cached || marked);
+                binary = 0;
+                git_diff_ctx = ctx;
+                git_diff_by_index = !tree_ish;
+                if (git_blob_as_text (entries[i].path, id, on_disk, &data, &len) < 0) {
+                    free (data);
+                    status = GIT_EXIT_FATAL;
+                    break;
+                }
+            }
+        }
+        if (git_grep_file (&grep, shown, binary, (const char *) data, len, &matched) < 0)
             status = git_fatal ("out of memory");
         free (data);
     }
@@ -36150,6 +36256,7 @@ git_attr_load (git_context *ctx, const char *path, int cached,
 
 #include "git-convert.h"
 #include "git-merge-attr.h"
+#include "git-diff-attr.h"
 
 /* ---- attributes of an archive -------------------------------------------- */
 
