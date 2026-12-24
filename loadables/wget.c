@@ -686,6 +686,22 @@ static struct wg_connection {
 } wg_c = { -1, -1, 0, NULL, NULL, 0, 0, 0 };
 #define WG_BUFFER 65536
 
+/* Whether what came up to the end of a connection was cut off. TLS has a word
+   for the end; without it anybody on the way can have ended it. The child
+   knows: it has no more to give, so it ends by itself. */
+static int
+wg_cut_off (void)
+{
+    int status = 0;
+    if (wg_c.tls <= 0)
+        return 0;
+    while (waitpid (wg_c.tls, &status, 0) < 0)
+        if (errno != EINTR)
+            return 0;
+    wg_c.tls = 0;
+    return status != 0;
+}
+
 /* The exit status of the TLS child, or 0. */
 static int
 wg_close (void)
@@ -1975,7 +1991,7 @@ wg_fetch (const char *text, const char *from)
                 wg_say ("ERROR: The certificate of %s is not trusted.\n", bos_q (u->host));
                 return WG_TLS;
             }
-            if (tls && left && !error) {
+            if (tls && left && left != 57 && !error) {
                 wg_say ("Unable to establish SSL connection.\n");
                 return WG_NETWORK;
             }
@@ -2137,21 +2153,22 @@ wg_fetch (const char *text, const char *from)
             type[strcspn (type, "; \t")] = 0;
         int html = type && (!strcasecmp (type, "text/html") || !strcasecmp (type, "application/xhtml+xml"));
         time_t modified = changed ? wg_parse_date (changed) : -1;
-        long long skip = 0, total = length;
+        long long skip = 0, passed, total = length;
         if (status == 206) {
-            long long start = 0;
-            if (!range || sscanf (range, "bytes %lld-", &start) != 1 || start > have) {
+            long long start = 0, last = -1;
+            if (!range || sscanf (range, "bytes %lld-%lld", &start, &last) < 1 || start > have) {
                 wg_say ("The server sent another part of the file than was asked for.\n");
                 wg_close ();
                 return WG_PROTOCOL;
             }
             skip = have - start;
-            total = length >= 0 ? start + length : -1;
+            total = length >= 0 ? start + length : last >= start ? last + 1 : -1;
         } else {
             skip = failed ? 0 : have;
             if (failed)
                 have = 0;
         }
+        passed = skip;
         if (!failed && status != 204) {
             wg_tell ("Length: ");
             if (total >= 0) {
@@ -2267,6 +2284,8 @@ wg_fetch (const char *text, const char *from)
                 bad_write = fflush (to) == EOF;
         }
         int read_error = wg_c.error;
+        if (!bad_write && !state && body.form == WG_TO_END && (total < 0 ? wg_cut_off () : have + came - passed < total))
+            state = -1;
         if (unzip)
             inflateEnd (&z);
         if (!bad_write && to)
@@ -2299,7 +2318,7 @@ wg_fetch (const char *text, const char *from)
         wg_bytes += (double) came;
         wg_spent += spent;
         char *speed = wg_speed ((double) wg_p.got, spent);
-        if (state < 0) {
+        if (state < 0 && !failed) {
             have += wg_p.got;
             wg_tell (read_error ? "%s (%s) - Read error at byte %lld (%s). " : "%s (%s) - Connection closed at byte %lld. ",
                      wg_now (), speed, have, read_error == ETIMEDOUT ? "Connection timed out" : strerror (read_error));

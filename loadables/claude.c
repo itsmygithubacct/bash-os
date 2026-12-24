@@ -333,6 +333,7 @@ typedef struct {
   sbuf   csize;          /* chunked size-line accumulator (separate from line!) */
   sbuf   errbuf;         /* buffered non-2xx body (printed once, on the final attempt) */
   int    saw_text;       /* emitted any assistant text */
+  long long length, came; /* of a body that is not chunked; no length: -1 */
 } resp_state;
 
 /* Process one complete body text line (LF-terminated, CR stripped). */
@@ -425,6 +426,10 @@ resp_feed (resp_state *st, const char *buf, size_t n)
                     break;
                   }
               st->chunk_left = st->chunked ? -1 : -2;   /* -2 = identity (read to EOF) */
+              st->length = -1;
+              for (size_t k = 0; k + 17 <= st->hdr.len; k++)
+                if (strncasecmp (st->hdr.b + k, "\r\ncontent-length:", 17) == 0)
+                  st->length = strtoll (st->hdr.b + k + 17, NULL, 10);
               break;
             }
         }
@@ -435,6 +440,7 @@ resp_feed (resp_state *st, const char *buf, size_t n)
   if (!st->chunked)
     {
       if (i < n) resp_body_bytes (st, buf + i, n - i);
+      st->came += (long long) (n - i);
       return;
     }
 
@@ -590,7 +596,7 @@ bcl_attempt (const char *req, size_t reqlen, int raw, int insecure,
   mbedtls_ssl_context ssl; mbedtls_ssl_config conf; mbedtls_x509_crt cacrt;
   mbedtls_ssl_init (&ssl); mbedtls_ssl_config_init (&conf); mbedtls_x509_crt_init (&cacrt);
 
-  int net = 0, hs_ok = 0;
+  int net = 0, hs_ok = 0, cut = 0;
   if (bcl_tls_handshake (fd, host, ca, insecure, &ssl, &conf, &cacrt) != 0) { net = -1; goto done; }
   hs_ok = 1;
 
@@ -608,11 +614,23 @@ bcl_attempt (const char *req, size_t reqlen, int raw, int insecure,
       unsigned char buf[8192];
       int r = mbedtls_ssl_read (&ssl, buf, sizeof buf);
       if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
-      if (r == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY || r <= 0) break;
+      if (r <= 0)
+        {
+          /* Without a length only the word of TLS says that this is all. */
+          cut = !st->headers_done || st->chunked || (st->length >= 0 ? st->came < st->length : r != MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY);
+          break;
+        }
       resp_feed (st, (const char *) buf, (size_t) r);
       if (st->headers_done == 2) break;   /* terminal chunk seen */
     }
   resp_finish (st);
+  if (cut && !st->is_error)
+    {
+      if (st->saw_text && !st->raw) putchar ('\n');
+      fflush (stdout);
+      builtin_error ("the connection was cut off before the end of the answer");
+      net = -1;
+    }
 
  done:
   if (hs_ok) mbedtls_ssl_close_notify (&ssl);
@@ -685,7 +703,8 @@ bcl_send (const char *body, size_t blen, int raw, int insecure)
     {
       int net = bcl_attempt (req.b, req.len, raw, insecure, host, ca, port, &st);
       int retryable = (net < 0) || (st.is_error && bcl_status_retryable (st.status));
-      if (retryable && attempt < max_retries)
+      int shown = st.saw_text || (raw && st.headers_done && !st.is_error);
+      if (retryable && !shown && attempt < max_retries)
         {
           unsigned secs = 1u << attempt; if (secs > 8) secs = 8;
           /* A server Retry-After (429/529) is authoritative over our local
