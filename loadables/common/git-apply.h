@@ -21,6 +21,10 @@ struct git_apply_hunk {
     long old_start, old_count, new_start, new_count;
     struct git_apply_written *lines;
     size_t n_lines;
+    const char *raw;                    /* all of it, as the patch has it */
+    size_t n_raw;
+    long number;                        /* the line it begins at */
+    int rejected;
 };
 
 /* One file's worth of a patch. */
@@ -32,13 +36,13 @@ struct git_apply_file {
     unsigned was_mode;                  /* of the file the patch meets */
     unsigned mode;                      /* that it is to have */
     struct stat seen;                   /* the file as it was when it was read, */
-    int is_seen;                        /* if it was */
+    int is_seen;                        /* if it was: 1 its old name, 2 its new one */
     int rewritten;                      /* how much of it is not what it was */
     int score;                          /* how alike the two names' files are */
     unsigned old_mode, new_mode;
     char *name;                         /* from the "diff --git" line */
     char old_id[41], new_id[41];        /* where the index line has them whole */
-    char base_id[41];                   /* the old one as it stands there */
+    char base_id[41], made_id[41];      /* both as they stand there */
     /* The bytes of a file that is not text, one way and back; and whether they
        are a delta. */
     unsigned char *bytes[2];
@@ -47,7 +51,34 @@ struct git_apply_file {
     struct git_apply_hunk *hunks;
     size_t n_hunks;
     size_t added, removed;
+    const char *input;                  /* what the patch was read from */
+    unsigned rule;                      /* what whitespace is a mistake in it */
+    int crlf;                           /* its old lines end in CR LF */
+    int merge_only;                     /* there already: -3 or not at all */
+    int left;                           /* it did not work out, with --reject */
+    int conflict;                       /* and with -3, with its three sides */
+    char sides[3][41];
 };
+
+/* What git apply was asked for, and what it has found. */
+struct git_apply_want {
+    int check, stat, numstat, summary, reverse, strip, with_index, cached, allow_empty;
+    int loose, apply, nul, threeway, favor, reject, overlap, no_eof, recount, no_add, intent;
+    int spaces_pass;                    /* --ignore-whitespace */
+    int loud;                           /* 1 for -v, -1 for -q */
+    int left_over;                      /* something did not fit, with --reject */
+    long context;                       /* -C, or -1 */
+    char *root;                         /* --directory, with its slash */
+    const char **limits;                /* +PATTERN to take, -PATTERN to leave out */
+    int n_limits, only;                 /* only: there is one of the first kind */
+    int all_spaces;              /* error-all was asked for: each mistake is told */
+    /* --whitespace: 'n'owarn, 'w'arn, 'f'ix, 'e'rror or 'a' for all of them. */
+    int spaces;
+    long wrong, repaired;               /* lines so far */
+    unsigned (*rule_for) (const char *path);
+    unsigned rule;                      /* where there is no repository */
+};
+#define GIT_APPLY_SHOWN 5               /* mistakes of whitespace shown one by one */
 
 struct git_apply_reader {
     const char *text, *end;
@@ -56,6 +87,8 @@ struct git_apply_reader {
     long number;                        /* counted as git counts it */
     int strip, given;                   /* -p, and whether it was given */
     const char *prefix;                 /* the folder this runs in, "d/e/" */
+    struct git_apply_want *want;        /* or NULL */
+    const char *input;
     struct git_apply_file *files;
     size_t n, cap;
 };
@@ -79,17 +112,51 @@ git_apply_release (struct git_apply_file *files, size_t n)
     free (files);
 }
 
+/* Set while nothing is to be said: git apply -q. */
+static int git_apply_silent;
+
+/* Say TEXT on standard error, with a question mark for what could tell the
+   terminal something. */
+static void
+git_apply_plain (const char *text, size_t len)
+{
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char) text[i];
+        putc (iscntrl (c) && c != '\t' && c != '\n' ? '?' : c, stderr);
+    }
+}
+
+static void
+git_apply_print (const char *before, const char *format, va_list args)
+{
+    char *text = NULL;
+    if (git_apply_silent) return;
+    fflush (stdout);
+    fputs (before, stderr);
+    int len = vasprintf (&text, format, args);
+    if (len > 0) git_apply_plain (text, (size_t) len);
+    if (len >= 0) free (text);
+}
+
+/* Say something on standard error, unless nothing is to be said. */
+static void
+git_apply_say (const char *format, ...)
+{
+    va_list args;
+    va_start (args, format);
+    git_apply_print ("", format, args);
+    va_end (args);
+}
+
 /* Say why the patch cannot be read. */
 static int
 git_apply_wrong (const char *format, ...)
 {
     va_list args;
-    fflush (stdout);
-    fputs ("error: ", stderr);
     va_start (args, format);
-    vfprintf (stderr, format, args);
+    git_apply_print ("error: ", format, args);
     va_end (args);
-    fputc ('\n', stderr);
+    if (!git_apply_silent) fputc ('\n', stderr);
     return -1;
 }
 
@@ -255,6 +322,43 @@ git_apply_read_bytes (struct git_apply_reader *in, struct git_apply_file *file)
     return 0;
 }
 
+/* A line with whitespace that is a mistake, FOUND saying which. */
+static void
+git_apply_space_wrong (struct git_apply_want *want, const char *input, long number,
+                       unsigned found, const char *text, size_t len)
+{
+    char why[128];
+    if (!found) return;
+    want->wrong++;
+    if ((!want->all_spaces && want->wrong > GIT_APPLY_SHOWN) || git_apply_silent) return;
+    bgit_space_say (found, why, sizeof why);
+    fflush (stdout);
+    fprintf (stderr, "%s:%ld: %s.\n%.*s\n", input, number, why, (int) len, text);
+}
+
+/* Count the lines of the hunk at hand, whatever its header says. */
+static void
+git_apply_recount (const struct git_apply_reader *in, struct git_apply_hunk *hunk)
+{
+    struct git_apply_reader ahead = *in;
+    long before = 0, after = 0;
+    while (git_apply_next (&ahead)) {
+        char sign = *ahead.line;
+        if (sign == ' ' || sign == '\n') { before++; after++; }
+        else if (sign == '-') before++;
+        else if (sign == '+') after++;
+        else if (sign != '\\') {
+            /* It ends at the next hunk or file, and anything else is no part
+               of a patch: then the header is believed. */
+            if (git_apply_at (&ahead, "@@ -") || git_apply_at (&ahead, "diff ")) break;
+            git_apply_say ("warning: recount: unexpected line: %.*s\n", (int) ahead.len, ahead.line);
+            return;
+        }
+    }
+    hunk->old_count = before;
+    hunk->new_count = after;
+}
+
 /* The hunks of FILE, as long as there are any. */
 static int
 git_apply_read_hunks (struct git_apply_reader *in, struct git_apply_file *file)
@@ -265,6 +369,10 @@ git_apply_read_hunks (struct git_apply_reader *in, struct git_apply_file *file)
         memset (hunk, 0, sizeof *hunk);
         if (git_apply_range (in->line, in->len, hunk) < 0)
             return git_apply_wrong ("corrupt patch at line %ld", in->number);
+        struct git_apply_want *want = in->want;
+        hunk->raw = in->line;
+        hunk->number = in->number;
+        if (want && want->recount) git_apply_recount (in, hunk);
         long before = hunk->old_count, after = hunk->new_count;
         size_t cap = 0, changes = 0;
         git_apply_next (in);
@@ -292,8 +400,21 @@ git_apply_read_hunks (struct git_apply_reader *in, struct git_apply_file *file)
             line->sign = len ? *in->line : ' ';
             line->text = in->line + (len != 0);
             line->len = len ? len - 1 : 0;
+            /* Where the old lines end in CR LF that is no mistake. */
+            if (want && line->len && line->text[line->len - 1] == '\r' &&
+                (sign == ' ' || sign == (want->reverse ? '+' : '-'))) {
+                file->rule |= BGIT_SPACE_CR;
+                file->crlf = 1;
+            }
+            /* What the patch brings in, and with "fix" what is around it. */
+            if (want && want->spaces != 'n' && file->rule &&
+                (want->reverse ? sign == '-' : sign == '+' || (want->spaces == 'f' && sign == ' ')))
+                git_apply_space_wrong (want, in->input, in->number,
+                                       bgit_space_check (line->text, line->len, file->rule),
+                                       line->text, line->len);
             git_apply_next (in);
         }
+        hunk->n_raw = (size_t) (in->line - hunk->raw);
         if (!changes) return git_apply_wrong ("corrupt patch at line %ld", in->number);
         if (file->is_new && hunk->old_count)
             return git_apply_wrong ("new file %s depends on old contents", file->new_path);
@@ -315,10 +436,12 @@ git_apply_canonical (unsigned mode)
 static int
 git_apply_mode (const struct git_apply_reader *in, size_t skip, unsigned *mode)
 {
-    size_t at = skip;
-    for (*mode = 0; at < in->len && in->line[at] >= '0' && in->line[at] <= '7'; at++)
+    size_t at = skip, from;
+    while (at < in->len && bgit_is_space (in->line[at])) at++;
+    if (at < in->len && in->line[at] == '+') at++;
+    for (*mode = 0, from = at; at < in->len && in->line[at] >= '0' && in->line[at] <= '7'; at++)
         *mode = *mode * 8 + (unsigned) (in->line[at] - '0');
-    if (at > skip && (at == in->len || isspace ((unsigned char) in->line[at]))) {
+    if (at > from && (at == in->len || bgit_is_space (in->line[at]))) {
         *mode = git_apply_canonical (*mode);
         return 0;
     }
@@ -415,7 +538,12 @@ git_apply_git_header (struct git_apply_reader *in)
         else if (IS ("dissimilarity index ")) file->rewritten = atoi (in->line + skip);
         else if (IS ("index ")) {
             rest = git_apply_rest (in, skip);
-            char *new = strstr (rest, ".."), *mode = strchr (rest, ' ');
+            char *new = strchr (rest, '.'), *mode = new ? strchr (new, ' ') : NULL;
+            size_t made = new && new[1] == '.' ? strcspn (new + 2, " ") : 41;
+            /* One that is not made of two ids says nothing. */
+            if (new && new[1] == '.' && new - rest <= 40)
+                snprintf (file->base_id, sizeof file->base_id, "%.*s", (int) (new - rest), rest);
+            if (made > 40 || new - rest > 40) { free (rest); continue; }
             /* A mode that did not change stands behind the ids. */
             unsigned both = 0;
             if (mode && git_apply_mode (in, skip + (size_t) (mode - rest) + 1, &both) < 0) {
@@ -424,9 +552,8 @@ git_apply_git_header (struct git_apply_reader *in)
             }
             if (both && !file->old_mode && !file->new_mode)
                 file->old_mode = file->new_mode = both;
-            if (new && new - rest <= 40)
-                snprintf (file->base_id, sizeof file->base_id, "%.*s", (int) (new - rest), rest);
-            if (new && new - rest == 40 && strspn (new + 2, "0123456789abcdef") == 40) {
+            snprintf (file->made_id, sizeof file->made_id, "%.*s", (int) made, new + 2);
+            if (new - rest == 40 && strspn (new + 2, "0123456789abcdef") == 40) {
                 snprintf (file->old_id, sizeof file->old_id, "%.40s", rest);
                 snprintf (file->new_id, sizeof file->new_id, "%.40s", new + 2);
             }
@@ -567,19 +694,63 @@ git_apply_plain_header (struct git_apply_reader *in)
     return 0;
 }
 
+/* Put the folder of --directory in front of *NAME. */
+static void
+git_apply_rooted (const struct git_apply_reader *in, char **name, size_t at)
+{
+    const char *root = in->want ? in->want->root : NULL;
+    if (!*name || !root || !*root) return;
+    size_t size = strlen (root), len = strlen (*name);
+    if (at > len) at = 0;
+    char *full = xmalloc (size + len + 1);
+    memcpy (full, *name, at);
+    memcpy (full + at, root, size);
+    strcpy (full + at + size, *name + at);
+    free (*name);
+    *name = full;
+}
+
+/* Is the file NAME one to take, by the folder this runs in and by --include and
+   --exclude, of which the first that fits says it? */
+static int
+git_apply_taken (const struct git_apply_reader *in, const char *name)
+{
+    const struct git_apply_want *want = in->want;
+    size_t len = strlen (in->prefix);
+    if (len && (strncmp (name, in->prefix, len) || !name[len])) return 0;
+    for (int i = 0; want && i < want->n_limits; i++)
+        if (bgit_glob (want->limits[i] + 1, name, 0)) return *want->limits[i] == '+';
+    return !(want && want->only);
+}
+
+/* A name as the messages have it, for the caller to free. */
+static char *
+git_apply_shown (const struct git_apply_file *file)
+{
+    char one[BGIT_QUOTED_PATH], two[BGIT_QUOTED_PATH];
+    const char *old = file->old_path, *new = file->new_path;
+    if (!old || !new || !strcmp (old, new))
+        return savestring (bgit_quote_path (new ? new : old ? old : "", one, sizeof one));
+    old = bgit_quote_path (old, one, sizeof one);
+    new = bgit_quote_path (new, two, sizeof two);
+    char *both = xmalloc (strlen (old) + strlen (new) + 5);
+    sprintf (both, "%s => %s", old, new);
+    return both;
+}
+
 /* Read a patch into the files and hunks it describes. STRIP below 0 is for one
    that was not given. With SHOWN it is only to be shown, and a file that would
    not change is no fault. REVERSE is for -R. In the folder PREFIX, plain names begin there, and
    what lies outside of it is left out. */
 static int
 git_apply_parse (const char *text, size_t len, int strip, int shown, int reverse,
-                 const char *prefix,
+                 const char *prefix, struct git_apply_want *want, const char *input,
                  struct git_apply_file **out, size_t *n_out, size_t *n_left_out)
 {
     size_t left_out = 0;
     struct git_apply_reader in = { .text = text, .end = text + len, .line = text,
                                    .strip = strip < 0 ? 1 : strip, .given = strip >= 0,
-                                   .prefix = prefix };
+                                   .prefix = prefix, .want = want, .input = input };
     int more = git_apply_next (&in);
     while (more) {
         struct git_apply_hunk hunk;
@@ -596,13 +767,32 @@ git_apply_parse (const char *text, size_t len, int strip, int shown, int reverse
                 more = in.len > 0;
                 continue;
             }
-        } else if (git_apply_at (&in, "--- ")) header = git_apply_plain_header (&in);
+            if (!header) {
+                struct git_apply_file *file = &in.files[in.n - 1];
+                git_apply_rooted (&in, &file->old_path, 0);
+                git_apply_rooted (&in, &file->new_path, 0);
+            }
+        } else if (git_apply_at (&in, "--- ")) {
+            header = git_apply_plain_header (&in);
+            if (!header) {
+                struct git_apply_file *file = &in.files[in.n - 1];
+                git_apply_rooted (&in, &file->old_path, strlen (prefix));
+                git_apply_rooted (&in, &file->new_path, strlen (prefix));
+            }
+        }
         if (header == 1) {
             more = git_apply_next (&in);
             continue;
         }
         struct git_apply_file *file = header ? NULL : &in.files[in.n - 1];
-        if (!file || git_apply_read_hunks (&in, file) < 0) goto wrong;
+        if (!file) goto wrong;
+        /* The name it ends up with counts, which with -R is the old one. */
+        const char *name = reverse ? file->old_path : file->new_path;
+        if (!name) name = reverse ? file->new_path : file->old_path;
+        int taken = !name || git_apply_taken (&in, name);
+        file->input = input;
+        if (want && taken) file->rule = want->rule_for ? want->rule_for (name ? name : "") : want->rule;
+        if (git_apply_read_hunks (&in, file) < 0) goto wrong;
         if (!file->n_hunks) {
             if (git_apply_at (&in, "GIT binary patch") && git_apply_read_bytes (&in, file) < 0)
                 goto wrong;
@@ -617,10 +807,17 @@ git_apply_parse (const char *text, size_t len, int strip, int shown, int reverse
                 goto wrong;
             }
         }
-        /* The name it ends up with counts, which with -R is the old one. */
-        const char *name = reverse ? file->old_path : file->new_path;
-        if (!name) name = reverse ? file->new_path : file->old_path;
-        if (name && strncmp (name, prefix, strlen (prefix))) {
+        if (!taken) {
+            if (want && want->loud > 0) {
+                struct git_apply_file turned = *file;
+                if (reverse) {
+                    turned.old_path = file->new_path;
+                    turned.new_path = file->old_path;
+                }
+                char *shown = git_apply_shown (&turned);
+                git_apply_say ("Skipped patch '%s'.\n", shown);
+                free (shown);
+            }
             git_apply_drop (file);
             in.n--;
             left_out++;

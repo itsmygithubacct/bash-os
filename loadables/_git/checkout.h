@@ -85,8 +85,6 @@ void bgit_checkout_forget (void);
    written last; else as it is now. -1 when there is none, or somebody else's
    file was kept. */
 int bgit_checkout_written (const char *full, struct stat *st);
-/* FULL was written in another way, and is as ST says. */
-void bgit_checkout_is (const char *full, const struct stat *st);
 void bgit_checkout_clear_dir (const char *full);
 /* Write one file as its index entry says, and note its times there. PLACE may be
    NULL. */

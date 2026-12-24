@@ -528,7 +528,9 @@ git_stash_apply_patch (git_context *ctx, const char *option, const bgit_diff_ent
     if (git_stash_patch (ctx, changes, n, path, sizeof path) < 0) return 1;
     const char *args[] = { option, path };
     git_apply_top = git_apply_synced = 1;
+    git_apply_input = "<stdin>";
     int rc = git_stash_run (ctx, git_cmd_apply, args, 2);
+    git_apply_input = NULL;
     git_apply_top = git_apply_synced = 0;
     unlink (path);
     return rc;

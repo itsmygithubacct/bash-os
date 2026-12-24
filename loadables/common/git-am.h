@@ -920,12 +920,13 @@ struct git_am {
     int quiet, signoff, threeway;
     int empty;                   /* what to do without a patch: 0, 'd' or 'k' */
     struct git_am_how how;
-    int strip;                   /* -p, or -1 */
+    WORD_LIST *options;          /* those that are for git apply */
     const char *advice;          /* what to say when it stops, or NULL */
     int committer_date;          /* the author's is the committer's too */
     int unverified;              /* run no hook that may refuse */
     int again;                   /* the next letter was read before */
     int ignore_date;             /* the author's date is the time of the commit */
+    int rebasing;                /* for git rebase: a letter names a commit */
     int fresh;                   /* it has only begun: there is nothing to go back to */
 };
 
@@ -1014,6 +1015,21 @@ git_am_hook (git_context *ctx, const char *name, const char *const *args, int be
     return rc;
 }
 
+/* What a commit was replaced with, for the hook at the end of a rebase. */
+static int
+git_am_replaced (struct git_am *am)
+{
+    char was[64], now[41], path[4096], line[96];
+    if (git_am_state_read (am->ctx, "original-commit", was, sizeof was) < 0 ||
+        bgit_ref_resolve (&am->ctx->repo, "HEAD", now, NULL) < 0) return 0;
+    git_am_state_path (am->ctx, "rewritten", path, sizeof path);
+    int fd = open (path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0666);
+    int len = snprintf (line, sizeof line, "%.40s %s\n", was, now);
+    int bad = fd < 0 || write (fd, line, (size_t) len) != len;
+    if (fd >= 0 && close (fd) < 0) bad = 1;
+    return bad ? git_fatal ("could not write the state of am"), -1 : 0;
+}
+
 /* Write the commit of a letter with the dates that were asked for. */
 static int
 git_am_record (struct git_am *am, const char *author, const char *message, size_t len,
@@ -1043,8 +1059,11 @@ git_am_record (struct git_am *am, const char *author, const char *message, size_
         snprintf (when, sizeof when, "%s", stamp + 2);
         git_am_committed = when;
     }
-    int rc = git_am_commit (am->ctx, author, message, subject);
+    char action[1100];
+    snprintf (action, sizeof action, "%s (pick)", git_action ("rebase"));
+    int rc = git_am_commit (am->ctx, author, message, subject, am->rebasing ? action : git_action ("am"));
     git_am_committed = NULL;
+    if (!rc && am->rebasing) rc = git_am_replaced (am);
     if (!rc && am->next < am->last) git_am_hook (am->ctx, "post-applypatch", NULL, 1);
     else if (!rc) git_run_hook (am->ctx, "post-applypatch", NULL, NULL, 0, NULL);
     return rc;
@@ -1148,14 +1167,30 @@ git_am_announced (git_context *ctx, char **name)
 /* The files as the patch in TEXT found them, by the ids it names. Returns -1
    having said what is missing. */
 static int
-git_am_ancestor (git_context *ctx, const char *text, size_t len, const char *head_tree,
-                 int am_quiet, struct git_state *base)
+git_am_ancestor (git_context *ctx, WORD_LIST *options, const char *text, size_t len,
+                 const char *head_tree, int am_quiet, struct git_state *base)
 {
     struct git_apply_file *files = NULL;
     size_t n = 0, left_out = 0, n_head = 0;
     bgit_index_entry *head = NULL;
     memset (base, 0, sizeof *base);
-    if (git_apply_parse (text, len, -1, 0, 0, "", &files, &n, &left_out) < 0) return -1;
+    /* The names are those that the options make of them. */
+    struct git_apply_want want;
+    const char *none[git_words (options) + 1];
+    int n_none = 0;
+    git_apply_want_start (&want);
+    int parsed = git_apply_options (options, &want, none, &n_none);
+    /* Mistakes of whitespace are told here only where someone asked for it. */
+    const char *set = bgit_config_get (&ctx->cfg, "apply.whitespace");
+    if (!parsed && !want.spaces && set) parsed = git_apply_spaces (&want, set);
+    if (!want.spaces) want.spaces = 'n';
+    want.rule_for = bgit_space_rule_for;
+    want.rule = BGIT_SPACE_USUAL;
+    if (!parsed) parsed = git_apply_parse (text, len, want.strip, 0, 0, "", &want,
+                                           ".git/rebase-apply/patch", &files, &n, &left_out);
+    if (!parsed) parsed = git_apply_spaces_told (&want);
+    git_apply_want_release (&want);
+    if (parsed) return -1;
     int rc = head_tree ? bgit_read_tree (&ctx->odb, head_tree, &head, &n_head) : 0;
     int quiet = ctx->odb.quiet;
     ctx->odb.quiet = 1;
@@ -1244,6 +1279,29 @@ git_am_gone (git_context *ctx, const struct git_state *state, const bgit_merge_p
     return found;
 }
 
+/* Have git apply do the patch in the file PATCH, with the options that am was
+   given and FIRST, if there is one, before them. */
+static int
+git_am_apply (struct git_am *am, const char *first, const char *patch)
+{
+    WORD_LIST *words = make_word_list (make_word (patch), NULL), **end;
+    if (am->options) {
+        WORD_LIST *given = copy_word_list (am->options);
+        for (end = &given; *end; end = &(*end)->next) ;
+        *end = words;
+        words = given;
+    }
+    if (first) words = make_word_list (make_word (first), words);
+    git_apply_top = 1;
+    git_apply_input = ".git/rebase-apply/patch";
+    fflush (stdout);
+    int rc = git_cmd_apply (am->ctx, words);
+    git_apply_input = NULL;
+    git_apply_top = 0;
+    dispose_words (words);
+    return rc;
+}
+
 /* The patch did not fit: work out what it made of the files it was made for,
    and merge that. Returns 0, 1 when it stays with the user, or 2 when all of it
    is here already. */
@@ -1256,7 +1314,7 @@ git_am_merge (struct git_am *am, const char *text, size_t len, const char *patch
     char before[41], after[41], tree[41];
     git_index_locks = 1;
     if (git_state_load (ctx, &state) < 0) return 1;
-    if (git_am_ancestor (ctx, text, len, state.have_head ? state.head_tree : NULL, am->quiet,
+    if (git_am_ancestor (ctx, am->options, text, len, state.have_head ? state.head_tree : NULL, am->quiet,
                          &base) < 0) {
         git_state_release (&state);
         fflush (stdout);
@@ -1266,14 +1324,9 @@ git_am_merge (struct git_am *am, const char *text, size_t len, const char *patch
     const char *store = ctx->odb.object_dirs[0];
     int rc = bgit_write_tree (&ctx->odb, store, base.index, base.n_index, before);
     if (!rc) {
-        WORD_LIST *apply = make_word_list (make_word (patch), NULL);
-        git_apply_top = 1;
         git_apply_onto = &base;
-        fflush (stdout);
-        rc = git_cmd_apply (ctx, apply);
+        rc = git_am_apply (am, NULL, patch);
         git_apply_onto = NULL;
-        git_apply_top = 0;
-        dispose_words (apply);
         if (rc) {
             fflush (stdout);
             fprintf (stderr, "error: Did you hand edit your patch?\nIt does not apply to "
@@ -1349,6 +1402,54 @@ git_am_quoted_cr_set (struct git_am *am)
     return 0;
 }
 
+/* The commit that a letter of a rebase names: its message, its author, and what
+   it changed, as the patch. */
+static int
+git_am_replayed (struct git_am *am, const char *text, size_t len, struct git_am_mail *mail)
+{
+    git_context *ctx = am->ctx;
+    struct git_commit commit;
+    char id[41] = "", line[64];
+    memset (mail, 0, sizeof *mail);
+    if (len > 45 && !strncmp (text, "From ", 5)) memcpy (id, text + 5, 40);
+    if (strspn (id, "0123456789abcdef") != 40 || git_commit_read (ctx, id, &commit) < 0) {
+        git_fatal ("could not parse patch");
+        return -1;
+    }
+    bgit_diff_entry *entries = NULL;
+    size_t n = 0;
+    snprintf (mail->name, sizeof mail->name, "%s", commit.author_name);
+    snprintf (mail->mail, sizeof mail->mail, "%s", commit.author_email);
+    snprintf (mail->date, sizeof mail->date, "@%.1000s", commit.author_date);
+    mail->message = savestring (commit.message ? commit.message : "");
+    mail->message_len = strlen (mail->message);
+    snprintf (mail->subject, sizeof mail->subject, "%.*s", (int) strcspn (mail->message, "\n"),
+              mail->message);
+    git_am_author (mail);
+    int rc = git_commit_author (&commit, mail->author, sizeof mail->author);
+    if (!rc) rc = git_commit_changes (ctx, &commit, NULL, 0, &entries, &n);
+    git_commit_release (&commit);
+    FILE *out = rc ? NULL : open_memstream (&mail->patch, &mail->patch_len);
+    if (out) {
+        bgit_patch_options options;
+        bgit_patch_options_init (&options);
+        options.binary = 1;
+        options.abbrev = 40;
+        rc = bgit_patch_write (out, &ctx->odb, &ctx->repo, entries, n, &options);
+        if (fclose (out)) rc = -1;
+    }
+    bgit_diff_free (entries, n);
+    if (rc || !out) { git_am_release (mail); return -1; }
+    snprintf (line, sizeof line, "%s\n", id);
+    if (git_am_state_write (ctx, "original-commit", line) < 0 ||
+        git_write_state_file (ctx, "REBASE_HEAD", line) < 0) {
+        git_am_release (mail);
+        git_fatal ("could not write the state of am");
+        return -1;
+    }
+    return 0;
+}
+
 /* Take the letters from the next one on. */
 static int
 git_am_run (struct git_am *am)
@@ -1383,7 +1484,8 @@ git_am_run (struct git_am *am)
         }
         am->again = 0;
         int rc = git_am_quoted_cr_set (am);
-        if (!rc) rc = git_am_read ((const char *) raw, len, &am->how, &mail);
+        if (!rc) rc = am->rebasing ? git_am_replayed (am, (const char *) raw, len, &mail)
+                                   : git_am_read ((const char *) raw, len, &am->how, &mail);
         free (raw);
         if (rc < 0) return git_am_mark (am) < 0 ? git_am_unwritten (am) : GIT_EXIT_FATAL;
         if (am->signoff) {
@@ -1443,14 +1545,6 @@ known:
         } else {
             if (!am->quiet) printf ("Applying: %s\n", mail.subject);
             fflush (stdout);
-            WORD_LIST *apply = make_word_list (make_word (patch), NULL);
-            apply = make_word_list (make_word ("--index"), apply);
-            if (am->strip >= 0) {
-                char strip[32];
-                snprintf (strip, sizeof strip, "-p%d", am->strip);
-                apply = make_word_list (make_word (strip), apply);
-            }
-            git_apply_top = 1;
             /* With another way left nobody has to hear why this one failed. */
             int errors = am->threeway ? dup (STDERR_FILENO) : -1, nowhere;
             if (errors >= 0 && (nowhere = open ("/dev/null", O_WRONLY | O_CLOEXEC)) >= 0) {
@@ -1458,15 +1552,25 @@ known:
                 dup2 (nowhere, STDERR_FILENO);
                 close (nowhere);
             }
-            rc = git_cmd_apply (ctx, apply);
+            rc = git_am_apply (am, "--index", patch);
             if (errors >= 0) {
                 fflush (stderr);
                 dup2 (errors, STDERR_FILENO);
                 close (errors);
             }
-            git_apply_top = 0;
-            dispose_words (apply);
-            if (rc && am->threeway)
+            if (rc == GIT_EXIT_USAGE) {     /* the options are wrong, not the patch */
+                git_am_release (&mail);
+                return rc;
+            }
+            if (rc && (git_apply_blocked == ENOSPC || git_apply_blocked == EDQUOT ||
+                       git_apply_blocked == EIO || git_apply_blocked == EFBIG)) {
+                /* It fits: a merge would only come to the same end later. */
+                if (am->threeway) {
+                    fflush (stdout);
+                    fprintf (stderr, "error: could not write what the patch makes: %s\n",
+                             strerror (git_apply_blocked));
+                }
+            } else if (rc && am->threeway)
                 rc = git_am_merge (am, mail.patch, mail.patch_len, patch, mail.subject);
             if (rc == 2) {
                 git_am_release (&mail);
@@ -1483,7 +1587,9 @@ known:
         git_am_release (&mail);
         if (rc) return rc < 0 ? GIT_EXIT_FATAL : rc;
     }
-    git_am_state_clear (ctx);
+    /* The rebase still needs what is there. */
+    if (!am->rebasing) git_am_state_clear (ctx);
+    else if (git_am_mark (am) < 0) return git_am_unwritten (am);
     return 0;
 }
 
@@ -1495,6 +1601,7 @@ git_am_continue (struct git_am *am, int allow_empty)
     char path[4096];
     struct stat st;
     struct git_am_mail mail;
+    if (am->rebasing && am->next > am->last) return 0;
     if (git_am_kept (ctx, &mail) < 0) {
         git_fatal ("cannot resume: %s does not exist.", ".git/rebase-apply/final-commit");
         fprintf (stderr, "hint: Go on with the next patch by \"git am --skip\".\n");
@@ -1695,19 +1802,59 @@ git_am_file (struct git_am *am, int format, const char *name)
     return rc;
 }
 
+/* Write down all that a later --continue goes by. */
+static int
+git_am_note (struct git_am *am)
+{
+    git_context *ctx = am->ctx;
+    char last[64], mode[2] = { am->empty ? (char) am->empty : 's', '\0' };
+    struct git_text option = { NULL, 0, 0 };
+    for (WORD_LIST *p = am->options; p; p = p->next) {
+        size_t size = strlen (p->word->word) * 4 + 3;
+        char *quoted = xmalloc (size);
+        git_sq_quote (p->word->word, quoted, size);
+        git_text_printf (&option, " %s", quoted);
+        free (quoted);
+    }
+    git_text_put (&option, "\n");
+    snprintf (last, sizeof last, "%ld\n", am->last);
+    const char *cr = am->how.quoted_cr == 's' ? "strip\n" : am->how.quoted_cr == 'n' ? "nowarn\n"
+                     : am->how.quoted_cr ? "warn\n" : "\n";
+    int rc = git_am_state_write (ctx, "quoted-cr", cr) < 0 ||
+        git_am_state_write (ctx, "last", last) < 0 ||
+        git_am_state_write (ctx, am->rebasing ? "rebasing" : "applying", "") < 0 ||
+        git_am_state_write (ctx, "quiet", am->quiet ? "t\n" : "f\n") < 0 ||
+        git_am_state_write (ctx, "sign", am->signoff ? "t\n" : "f\n") < 0 ||
+        git_am_state_write (ctx, "empty", mode) < 0 ||
+        git_am_state_write (ctx, "keep", am->how.keep == 'k' ? "t\n" : am->how.keep ? "b\n" : "f\n") < 0 ||
+        git_am_state_write (ctx, "scissors", am->how.scissors ? "t\n" : "f\n") < 0 ||
+        git_am_state_write (ctx, "messageid", am->how.message_id ? "t\n" : "f\n") < 0 ||
+        git_am_state_write (ctx, "apply-opt", option.s) < 0 ||
+        git_am_state_write (ctx, "threeway", am->threeway ? "t\n" : "f\n") < 0 ||
+        /* Git forgets these two at a stop; a rebase goes on as it began. */
+        (am->rebasing && am->committer_date &&
+         git_am_state_write (ctx, "cdate_is_adate", "") < 0) ||
+        (am->rebasing && am->ignore_date && git_am_state_write (ctx, "ignore_date", "") < 0) ||
+        git_am_state_write (ctx, "utf8", "t\n") < 0 || git_am_mark (am) < 0 || git_am_stand (am) < 0;
+    free (option.s);
+    return rc ? -1 : 0;
+}
+
 static int
 git_cmd_am (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git am [-q] [-3 | --3way] [-s | --signoff] [--empty=(stop|drop|keep)] "
-                        "[-k | --keep-non-patch] [-c] [-m] [--keep-cr] [-p<n>] "
+                        "[-k | --keep-non-patch] [-c] [-m] [--keep-cr] [-p<n>] [-C<n>] "
+                        "[--whitespace=<action>] [--ignore-whitespace] [--directory=<folder>] "
+                        "[--include=<pattern>] [--exclude=<pattern>] [--reject] "
                         "[--committer-date-is-author-date] [--ignore-date] "
                         "[--patch-format=(mbox|mboxrd|stgit|stgit-series|hg)] "
                         "[<mbox>...] | [--continue | --allow-empty | --skip | --abort | "
                         "--quit | --show-current-patch[=(diff|raw)]]";
-    struct git_am am = { .ctx = ctx, .strip = -1, .how = { .scissors = -1, .keep_cr = -1,
+    struct git_am am = { .ctx = ctx, .how = { .scissors = -1, .keep_cr = -1,
                                                          .message_id = -1 } };
     int format = 0;
-    const char *action = NULL, *value;
+    const char *action = NULL, *value, *longer;
     const char *names[git_words (args) + 1];
     int n_names = 0, dashes = 0, threeway = -1;
     for (WORD_LIST *p = args; p; p = p->next) {
@@ -1740,7 +1887,18 @@ git_cmd_am (git_context *ctx, WORD_LIST *args)
         else if (!strcmp (w, "--no-ignore-date")) am.ignore_date = 0;
         else if (!strcmp (w, "--no-resolvemsg")) am.advice = NULL;
         else if (!strcmp (w, "--no-patch-format")) format = 0;
-        else if (!strncmp (w, "-p", 2) && w[2] && git_all_digits (w + 2)) am.strip = atoi (w + 2);
+        else if (!strncmp (w, "-p", 2) || !strncmp (w, "-C", 2) || !strcmp (w, "--reject") ||
+                 !strcmp (w, "--ignore-whitespace") || !strcmp (w, "--ignore-space-change"))
+            am.options = make_word_list (make_word (w), am.options);
+        else if (((value = git_option_value (&p, NULL, longer = "--whitespace"))) ||
+                 ((value = git_option_value (&p, NULL, longer = "--directory"))) ||
+                 ((value = git_option_value (&p, NULL, longer = "--exclude"))) ||
+                 ((value = git_option_value (&p, NULL, longer = "--include")))) {
+            char *word = xmalloc (strlen (longer) + strlen (value) + 2);
+            sprintf (word, "%s=%s", longer, value);
+            am.options = make_word_list (make_word (word), am.options);
+            free (word);
+        }
         else if (!strcmp (w, "-u") || !strcmp (w, "--utf8") ||
                  !strcmp (w, "--no-gpg-sign") || !strcmp (w, "--no-reject") ||
                  !strcmp (w, "--no-interactive") ||
@@ -1787,9 +1945,7 @@ git_cmd_am (git_context *ctx, WORD_LIST *args)
                  !strcmp (w, "--show-current-patch=diff")) action = w + 2;
         else {
             static const char *const others[] = {
-                "-i", "--interactive", "--no-utf8", "--reject", "-S", "--gpg-sign",
-                "--whitespace", "--directory", "--exclude", "--include", "-C",
-                "--ignore-whitespace", "--ignore-space-change", NULL };
+                "-i", "--interactive", "--no-utf8", "-S", "--gpg-sign", NULL };
             for (int i = 0; others[i]; i++) {
                 size_t size = strlen (others[i]);
                 if (!strncmp (w, others[i], size) &&
@@ -1799,6 +1955,7 @@ git_cmd_am (git_context *ctx, WORD_LIST *args)
             return git_usage (usage);
         }
     }
+    am.options = REVERSE_LIST (am.options, WORD_LIST *);
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
     char dir[4096], path[4096], held[64], shown[4096];
     struct stat st;
@@ -1832,7 +1989,7 @@ git_cmd_am (git_context *ctx, WORD_LIST *args)
                                   *held == 't';
         /* How the letters are to be read was said when it began. */
         am.how.keep_cr = 1;
-        am.strip = -1;
+        am.options = NULL;
         am.how.keep = git_am_state_read (ctx, "keep", held, sizeof held) < 0 ? 0
                       : *held == 't' ? 'k' : *held == 'b' ? 'b' : 0;
         am.how.scissors = git_am_state_read (ctx, "scissors", held, sizeof held) == 0
@@ -1843,6 +2000,12 @@ git_cmd_am (git_context *ctx, WORD_LIST *args)
                            ? git_am_quoted_cr (held) : 0;
         if (!am.signoff) am.signoff = git_am_state_read (ctx, "sign", held, sizeof held) == 0 &&
                                       *held == 't';
+        git_am_state_path (ctx, "rebasing", path, sizeof path);
+        am.rebasing = lstat (path, &st) == 0;
+        git_am_state_path (ctx, "cdate_is_adate", path, sizeof path);
+        if (lstat (path, &st) == 0) am.committer_date = 1;
+        git_am_state_path (ctx, "ignore_date", path, sizeof path);
+        if (lstat (path, &st) == 0) am.ignore_date = 1;
         am.threeway = threeway >= 0 ? threeway
             : git_am_state_read (ctx, "threeway", held, sizeof held) == 0 && *held == 't';
         if (git_am_state_read (ctx, "empty", held, sizeof held) == 0) am.empty = *held == 's' ? 0 : *held;
@@ -1859,16 +2022,21 @@ git_cmd_am (git_context *ctx, WORD_LIST *args)
         }
         if (git_am_state_read (ctx, "utf8", held, sizeof held) == 0 && *held == 'f')
             return git_fatal ("git am --no-utf8 is not supported here");
-        /* Of the options for git apply there is one here. */
-        char *option = shown;
-        if (git_am_state_read (ctx, "apply-opt", shown, sizeof shown) < 0) *shown = '\0';
-        while (*(option += strspn (option, " "))) {
-            char *end = option + strcspn (option, " ");
-            if (sscanf (option, "'-p%d'", &am.strip) != 1)
-                return git_fatal ("git am %.*s is not supported here", (int) (end - option),
-                                  option);
-            option = end;
+        /* The options for git apply go on as they were given. */
+        git_am_state_path (ctx, "apply-opt", path, sizeof path);
+        unsigned char *kept = NULL;
+        size_t n_kept = 0;
+        int wrong = 0;
+        if (lstat (path, &st) == 0 && bgit_slurp_file (path, &kept, &n_kept) == 0) {
+            while (n_kept && kept[n_kept - 1] == '\n') n_kept--;
+            char *line = xmalloc (n_kept + 1);
+            memcpy (line, kept, n_kept);
+            line[n_kept] = '\0';
+            am.options = git_sq_words (line, &wrong);
+            free (line);
         }
+        free (kept);
+        if (wrong) return git_fatal ("'.git/rebase-apply/apply-opt' does not say with which options");
         if (!strcmp (action, "retry")) {
             am.again = 1;
             return git_am_run (&am);
@@ -1921,27 +2089,10 @@ git_cmd_am (git_context *ctx, WORD_LIST *args)
         git_am_state_clear (ctx);
         return git_fatal ("Failed to split patches.");
     }
-    snprintf (held, sizeof held, "%ld\n", am.last);
-    char id[41] = "", line[64], mode[2] = { am.empty ? (char) am.empty : 's', '\0' };
-    char option[32] = "\n";
-    if (am.strip >= 0) snprintf (option, sizeof option, " '-p%d'\n", am.strip);
+    char id[41] = "";
     if (bgit_ref_resolve (&ctx->repo, "HEAD", id, NULL) < 0) *id = '\0';
-    snprintf (line, sizeof line, "%s\n", id);
     am.next = 1;
-    const char *quoted = am.how.quoted_cr == 's' ? "strip\n" : am.how.quoted_cr == 'n' ? "nowarn\n"
-                         : am.how.quoted_cr ? "warn\n" : "\n";
-    if (rc < 0 || git_am_state_write (ctx, "quoted-cr", quoted) < 0 || git_am_state_write (ctx, "last", held) < 0 ||
-        git_am_state_write (ctx, "applying", "") < 0 ||
-        git_am_state_write (ctx, "quiet", am.quiet ? "t\n" : "f\n") < 0 ||
-        git_am_state_write (ctx, "sign", am.signoff ? "t\n" : "f\n") < 0 ||
-        git_am_state_write (ctx, "empty", mode) < 0 ||
-        git_am_state_write (ctx, "keep", am.how.keep == 'k' ? "t\n" : am.how.keep ? "b\n" : "f\n") < 0 ||
-        git_am_state_write (ctx, "scissors", am.how.scissors ? "t\n" : "f\n") < 0 ||
-        git_am_state_write (ctx, "messageid", am.how.message_id ? "t\n" : "f\n") < 0 ||
-        git_am_state_write (ctx, "apply-opt", option) < 0 ||
-        git_am_state_write (ctx, "threeway", am.threeway ? "t\n" : "f\n") < 0 ||
-        git_am_state_write (ctx, "utf8", "t\n") < 0 || git_am_mark (&am) < 0 ||
-        git_am_stand (&am) < 0) {
+    if (git_am_note (&am) < 0) {
         git_am_state_clear (ctx);
         return git_fatal ("failed to split patches.");
     }

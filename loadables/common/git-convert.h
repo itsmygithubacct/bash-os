@@ -59,6 +59,8 @@ static struct git_convert {
     bgit_index_entry *index;
     size_t n_index;
     int index_read;
+    unsigned spaces;             /* what core.whitespace says, once it was read */
+    int spaces_read;
 } git_convert;
 
 /* What the attributes of one path ask for. */
@@ -311,6 +313,48 @@ git_convert_ask (const char *path, int out, struct git_convert_how *how)
     return how->filter || how->encoding || how->ident || how->text >= 0;
 }
 
+/* RULE as the words in TEXT have it, which must not contradict each other. */
+static unsigned
+git_space_rule_read (const char *text, unsigned rule)
+{
+    if (text && bgit_space_rule (text, &rule) < 0) {
+        git_fatal ("cannot enforce both tab-in-indent and indent-with-non-tab");
+        git_convert_die ();
+    }
+    return rule;
+}
+
+/* What whitespace is a mistake in the file PATH: its attribute says it, or
+   core.whitespace. */
+static unsigned
+git_space_rule_of (const char *path)
+{
+    if (!git_convert.spaces_read)
+        git_convert.spaces = git_space_rule_read (bgit_config_get (git_convert.cfg, "core.whitespace"),
+                                                  BGIT_SPACE_USUAL);
+    git_convert.spaces_read = 1;
+    unsigned rule = git_convert.spaces;
+    git_convert_load_rules (path, 0);
+    struct git_attr_state *rules = &git_convert.rules;
+    for (size_t i = rules->n_rules; i--;)
+        if (git_attr_match (&rules->rules[i], path))
+            git_attr_words (rules, rules->rules[i].words, 0);
+    for (size_t i = 0; i < rules->n_values; i++) {
+        const char *value = rules->values[i].value;
+        if (value && !strcmp (rules->values[i].name, "whitespace")) {
+            if (!rules->values[i].given && !strcmp (value, "set"))
+                rule = (rule & BGIT_SPACE_WIDTH) | BGIT_SPACE_END | BGIT_SPACE_EOF |
+                       BGIT_SPACE_BEFORE_TAB | BGIT_SPACE_NO_TAB;
+            else if (!rules->values[i].given && !strcmp (value, "unset")) rule &= BGIT_SPACE_WIDTH;
+            else rule = git_space_rule_read (value, rule);
+        }
+        free (rules->values[i].name);
+        free (rules->values[i].value);
+    }
+    rules->n_values = 0;
+    return rule;
+}
+
 /* ---- line ends ---------------------------------------------------------- */
 
 struct git_eol_count {
@@ -400,7 +444,7 @@ static void
 git_convert_strip_cr (const char *path, const struct git_convert_how *how, int flags,
                       unsigned char *data, size_t *len)
 {
-    if (how->text < 0 || !*len) return;
+    if (how->text < 0 || !*len || flags & BGIT_CONVERT_CRLF) return;
     struct git_eol_count count;
     git_eol_count (data, *len, &count);
     int strip = count.crlf > 0;
@@ -1249,6 +1293,7 @@ git_convert_use (git_context *ctx)
 {
     git_convert_set (&ctx->repo, &ctx->odb, &ctx->cfg);
     git_convert.prefix = ctx->prefix;
+    git_convert.spaces_read = 0;
     bgit_convert_in = git_convert_in;
     bgit_convert_out = git_convert_out;
     bgit_convert_result = git_convert_result;
@@ -1256,6 +1301,7 @@ git_convert_use (git_context *ctx)
     bgit_convert_leave = git_convert_leave;
     git_merge_attr_use ();
     git_diff_attr_use ();
+    bgit_space_rule_for = git_space_rule_of;
 }
 
 /* ---- the messages of commits -------------------------------------------- */

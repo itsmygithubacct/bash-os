@@ -288,12 +288,6 @@ bgit_written_at (const char *full, const struct stat *st)
     if ((bgit_written.known = st != NULL)) bgit_written.st = *st;
 }
 
-void
-bgit_checkout_is (const char *full, const struct stat *st)
-{
-    bgit_written_at (full, st);
-}
-
 int
 bgit_checkout_written (const char *full, struct stat *st)
 {
@@ -1056,7 +1050,6 @@ bgit_checkout_edited (const bgit_repo *repo, bgit_odb *odb, const bgit_index_ent
         return 0;
     return S_ISDIR (st.st_mode) || !bgit_worktree_matches (odb, full, &plain, &st);
 }
-
 
 /* What stands where the file PATH is to come back to a sparse checkout? Returns
    0: nothing, or a file above it that IGNORE covers, which gives way as with every
