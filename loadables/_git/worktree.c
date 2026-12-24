@@ -146,7 +146,13 @@ bgit_submodule_dirt (const char *full_path, int *changed, int *untracked)
     }
     bgit_config cfg;
     memset (&cfg, 0, sizeof cfg);
-    bgit_config_load (&cfg, &repo, NULL, 0);
+    if (bgit_config_load (&cfg, &repo, NULL, 0) < 0) {
+        bgit_config_release (&cfg);
+        bgit_index_free_entries (index, n_index);
+        bgit_odb_release (&odb);
+        bgit_repo_release (&repo);
+        return -1;
+    }
     bgit_status_entry *entries = NULL;
     size_t n = 0;
     int rc = -1;
@@ -189,6 +195,23 @@ bgit_submodule_differs (const char *full_path, const bgit_index_entry *entry)
     bgit_submodule_dirt (full_path, &changed, &untracked);
     bgit_submodule_ignored = ignored;
     return changed || (untracked && !level);
+}
+
+int
+bgit_submodule_state (const bgit_repo *repo, const char *path)
+{
+    int (*ignored) (const char *) = bgit_submodule_ignored;
+    int level = ignored ? ignored (path) : 0, changed = 0, untracked = 0;
+    char full[4200];
+    struct stat st;
+    if (level > 1 || !repo->work_tree || bgit_worktree_beyond_link (repo, path) ||
+        snprintf (full, sizeof full, "%s/%s", repo->work_tree, path) >= (int) sizeof full ||
+        lstat (full, &st) < 0 || !S_ISDIR (st.st_mode))
+        return 0;
+    bgit_submodule_ignored = NULL;
+    bgit_submodule_dirt (full, &changed, &untracked);
+    bgit_submodule_ignored = ignored;
+    return (changed ? 2 : 0) | (untracked && !level ? 1 : 0);
 }
 
 int
@@ -257,11 +280,19 @@ bgit_walk_at (const bgit_repo *repo, const char *relative, bgit_walk_fn fn,
                   *relative ? "/" : "", relative) >= (int) sizeof dir)
         return -1;
     DIR *handle = opendir (dir);
-    if (!handle) return 0;
+    if (!handle) {
+        if (errno != ENOENT && errno != ENOTDIR) {
+            int why = errno;
+            fflush (stdout);
+            fprintf (stderr, "warning: could not open directory '%s%s': %s\n", relative,
+                     *relative ? "/" : "./", strerror (why));
+        }
+        return 0;
+    }
     char **names = NULL;
     size_t n = 0, cap = 0;
     struct dirent *entry;
-    while ((entry = readdir (handle)) != NULL) {
+    while ((entry = bgit_readdir (handle)) != NULL) {
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
         if (!*relative && !strcmp (entry->d_name, ".git")) continue;
         if (n == cap) {
@@ -293,7 +324,10 @@ bgit_walk_at (const bgit_repo *repo, const char *relative, bgit_walk_fn fn,
         int kind = names[i][strlen (names[i]) + 1];
         if (kind != DT_DIR && kind != DT_REG && kind != DT_LNK) {
             struct stat st;
-            if (lstat (full, &st) < 0) continue;
+            if (lstat (full, &st) < 0) {
+                bgit_worktree_unseen (path);
+                continue;
+            }
             kind = S_ISDIR (st.st_mode) ? DT_DIR : S_ISREG (st.st_mode) ? DT_REG
                    : S_ISLNK (st.st_mode) ? DT_LNK : DT_UNKNOWN;
         }
@@ -323,6 +357,17 @@ bgit_worktree_walk (const bgit_repo *repo, bgit_walk_fn fn, void *ctx)
 {
     if (!repo->work_tree) return 0;
     return bgit_walk_at (repo, "", fn, ctx);
+}
+
+int
+bgit_worktree_unseen (const char *path)
+{
+    int why = errno;
+    if (why == ENOENT || why == ENOTDIR) return 0;
+    fflush (stdout);
+    fprintf (stderr, "%s: %s\n", path, strerror (why));
+    errno = why;
+    return 1;
 }
 
 /* Is a directory on the way to PATH a link? What is behind it is not the
@@ -560,10 +605,18 @@ bgit_dir_has_content (const bgit_repo *repo, const bgit_ignore *ignore,
         (int) sizeof dir)
         return 0;
     DIR *handle = opendir (dir);
-    if (!handle) return 0;
+    if (!handle) {
+        if (errno != ENOENT && errno != ENOTDIR) {
+            int why = errno;
+            fflush (stdout);
+            fprintf (stderr, "warning: could not open directory '%s/': %s\n", relative,
+                     strerror (why));
+        }
+        return 0;
+    }
     struct dirent *entry;
     int found = 0;
-    while (!found && (entry = readdir (handle)) != NULL) {
+    while (!found && (entry = bgit_readdir (handle)) != NULL) {
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
         char path[4096], full[4096];
         if (snprintf (path, sizeof path, "%s/%s", relative, entry->d_name) >=
@@ -573,7 +626,10 @@ bgit_dir_has_content (const bgit_repo *repo, const bgit_ignore *ignore,
             (int) sizeof full)
             continue;
         struct stat st;
-        if (lstat (full, &st) < 0) continue;
+        if (lstat (full, &st) < 0) {
+            bgit_worktree_unseen (path);
+            continue;
+        }
         int is_dir = S_ISDIR (st.st_mode);
         if (!is_dir && !S_ISREG (st.st_mode) && !S_ISLNK (st.st_mode)) continue;
         const bgit_ignore_rule *rule = NULL;
@@ -597,7 +653,7 @@ bgit_dir_has_entries (const bgit_repo *repo, const char *relative)
     if (!handle) return 0;
     struct dirent *entry;
     int found = 0;
-    while (!found && (entry = readdir (handle)) != NULL)
+    while (!found && (entry = bgit_readdir (handle)) != NULL)
         found = strcmp (entry->d_name, ".") && strcmp (entry->d_name, "..");
     closedir (handle);
     return found;
@@ -1002,8 +1058,11 @@ bgit_status (const bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
         if (bgit_status_known.index == index && bgit_status_known.n == n_index &&
             bgit_status_known.same[j] && !module && !(index[j].flags2 & 0x2000))
             continue;
+        int beyond = bgit_worktree_beyond_link (repo, index[j].path);
+        int gone = lstat (full, &st) < 0;
+        if (gone && !beyond && bgit_worktree_unseen (index[j].path)) continue;
         /* A directory where the file was is no change to the file. */
-        if (bgit_worktree_beyond_link (repo, index[j].path) || lstat (full, &st) < 0 ||
+        if (beyond || gone ||
             (S_ISDIR (st.st_mode) && index[j].mode != 0160000)) {
             entry = bgit_status_at (&build, index[j].path);
             if (!entry) goto oom;

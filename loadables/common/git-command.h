@@ -333,7 +333,12 @@ git_alias_expand (struct git_alias *seen, WORD_LIST **list, int *status)
     bgit_repo repo;
     bgit_config cfg;
     int have = bgit_repo_discover (".", &repo) == 0;
-    bgit_config_load (&cfg, have ? &repo : NULL, git_overrides, git_n_overrides);
+    if (bgit_config_load (&cfg, have ? &repo : NULL, git_overrides, git_n_overrides) < 0) {
+        bgit_config_release (&cfg);
+        if (have) bgit_repo_release (&repo);
+        *status = GIT_EXIT_FATAL;
+        return 0;
+    }
     const char *held = bgit_config_get (&cfg, key);
     char *text = held ? savestring (held) : NULL;
     bgit_config_release (&cfg);

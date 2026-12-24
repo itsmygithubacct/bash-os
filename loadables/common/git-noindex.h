@@ -172,7 +172,7 @@ git_apart_list (const char *folder, char ***names, size_t *n)
     }
     struct dirent *entry;
     size_t cap = 0;
-    while ((entry = readdir (handle))) {
+    while ((entry = bgit_readdir (handle))) {
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
         if (*n == cap) {
             cap = cap ? cap * 2 : 32;
@@ -277,7 +277,8 @@ git_diff_apart (git_context *ctx, const struct git_diff_format *format, const ch
     struct git_apart apart = { .ctx = ctx };
     struct git_apart_side old, new;
     char *joined = NULL;
-    if (!ctx->open) bgit_config_load (&ctx->cfg, NULL, git_overrides, git_n_overrides);
+    if (!ctx->open && bgit_config_load (&ctx->cfg, NULL, git_overrides, git_n_overrides) < 0)
+        return GIT_EXIT_FATAL;
     if (git_apart_look (one, 1, &old) < 0 || git_apart_look (two, 1, &new) < 0) return 1;
     /* A file and a folder: the file of that name in the folder is meant. */
     if (old.name && new.name && (old.mode == 040000) != (new.mode == 040000)) {

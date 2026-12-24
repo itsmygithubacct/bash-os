@@ -541,7 +541,8 @@ git_cmd_credential (git_context *ctx, WORD_LIST *args)
     if (bgit_repo_discover (".", &here) == 0) {
         bgit_repo_release (&here);
         if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
-    } else bgit_config_load (&ctx->cfg, NULL, git_overrides, git_n_overrides);
+    } else if (bgit_config_load (&ctx->cfg, NULL, git_overrides, git_n_overrides) < 0)
+        return GIT_EXIT_FATAL;
     struct git_credential cred;
     char *text = git_credential_input (&cred);
     if (!text) return GIT_EXIT_FATAL;

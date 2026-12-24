@@ -122,6 +122,10 @@ int bgit_submodule_head (const char *full_path, char out[41]);
    is no repository there to ask. */
 int bgit_submodule_dirt (const char *full_path, int *changed, int *untracked);
 
+/* The same for the submodule at PATH in REPO, as far as it is not to be
+   ignored: 1 for files that are not tracked, 2 for changed ones, or both. */
+int bgit_submodule_state (const bgit_repo *repo, const char *path);
+
 /* What of the submodule at PATH, seen from the repository, does not count: 1
    for untracked files, 2 for any change to its files, so that nothing in it is
    looked at but its HEAD, 3 for everything. NULL is 0 for all of them. */
@@ -142,6 +146,10 @@ extern struct bgit_status_known bgit_status_known;
 int bgit_submodule_differs (const char *full_path, const bgit_index_entry *entry);
 
 /* Is a directory on the way to PATH, which the work tree has, a link? */
+/* After an lstat of the file PATH that failed: is it there, or may be, and cannot be
+   reached? That is said then, and the file is not to be taken for deleted. */
+int bgit_worktree_unseen (const char *path);
+
 int bgit_worktree_beyond_link (const bgit_repo *repo, const char *path);
 
 int bgit_worktree_matches (bgit_odb *odb, const char *full_path,

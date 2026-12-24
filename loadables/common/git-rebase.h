@@ -372,7 +372,7 @@ git_rebase_todo_whole (git_context *ctx, int editing)
     char path[4096], text[32] = "", (*lines)[GIT_TODO_LINE] = NULL;
     int end = 0, n_did, n = -1;
     FILE *file = git_rebase_path (ctx, "git-rebase-todo", path, sizeof path) == 0
-                 ? fopen (path, "r") : NULL;
+                 ? bgit_fopen (path, "r") : NULL;
     if (file) {
         while (fgetc (file) != EOF) ;
         if (!ferror (file)) n = 0;
@@ -463,9 +463,9 @@ git_rebase_todo_sound (git_context *ctx, const char *last)
     int n = 0, sound = 1, n_did = git_rebase_list (ctx, "done", &did);
     free (did);
     FILE *file = git_rebase_path (ctx, "git-rebase-todo", path, sizeof path) == 0
-                 ? fopen (path, "r") : NULL;
+                 ? bgit_fopen (path, "r") : NULL;
     fflush (stdout);
-    while (file && getline (&text, &size, file) >= 0) {
+    while (file && bgit_getline (&text, &size, file) >= 0) {
         text[strcspn (text, "\r\n")] = '\0';
         git_rebase_room (&lines, n);
         int kept = snprintf (lines[n++], sizeof lines[0], "%s", text) < (int) sizeof lines[0] - 1;
@@ -494,8 +494,8 @@ git_rebase_todo_edit (git_context *ctx)
     git_index_drop ();
     for (int full = 0; full < 2; full++) {
         /* Short names go to the editor, and whole ones come back. */
-        FILE *file = fopen (path, "r");
-        for (n = 0; file && fgets (text, sizeof text, file); ) {
+        FILE *file = bgit_fopen (path, "r");
+        for (n = 0; file && bgit_fgets (text, sizeof text, file); ) {
             text[strcspn (text, "\r\n")] = '\0';
             if (!text[strspn (text, " \t")] || text[strspn (text, " \t")] == '#') continue;
             git_rebase_room (&lines, n);

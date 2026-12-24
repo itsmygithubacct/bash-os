@@ -649,7 +649,7 @@ bgit_link_directory (const char *objects, const char *name, const char *into, in
         closedir (dir);
         return -1;
     }
-    for (struct dirent *entry; rc == 1 && (entry = readdir (dir));) {
+    for (struct dirent *entry; rc == 1 && (entry = bgit_readdir (dir));) {
         const char *file = entry->d_name;
         struct stat st;
         if (packs ? !bgit_link_wants (file)

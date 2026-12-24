@@ -131,7 +131,7 @@ git_autostash_end (git_context *ctx, const char *file, int apply)
 {
     char path[4096], id[41] = "";
     if (git_autostash_kept || git_autostash_path (ctx, file, path, sizeof path) < 0) return;
-    FILE *in = fopen (path, "re");
+    FILE *in = bgit_fopen (path, "re");
     if (!in) return;
     int known = fscanf (in, "%40[0-9a-f]", id) == 1 && strlen (id) == 40;
     /* Ended before it was written: nothing was taken away yet. */

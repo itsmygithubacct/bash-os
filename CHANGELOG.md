@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
+- `git sparse-checkout`, with `init`, `list`, `set`, `add`, `reapply`, `disable` and `check-rules`: only chosen folders in the working tree. A changed file is not taken away, and none of the user is written over.
 - Command `resize2fs`, as in e2fsprogs 1.47: makes ext2, ext3 and ext4 filesystems larger or smaller, `-M` as small as possible, `-b` and `-s` switch the 64bit feature; a mounted filesystem can grow. The whole change is worked out and checked before anything in use is overwritten.
 - `e2fsck -c`, `-l`, `-L` and `-k`: look for blocks that cannot be read, or take a list of them, and keep files and folders away from them. A damaged list is put right.
 - Commands `tic`, `captoinfo` and `infotocap`, as in ncurses 6.5: compile descriptions of terminals and translate them between terminfo and termcap, with the options, output and messages of Debian's programs.
@@ -33,6 +34,39 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `git stash push` with files named, and `--staged`, takes nothing out of the working tree that is not in the stash. An own file where a tracked folder was, an ignored file in a folder where a tracked file was, and edits of files marked `skip-worktree` or `assume-unchanged` were lost, without a message.
+- In a sparse checkout a folder that comes back, because the patterns name it again, is not written over a file, a link or a folder of the user, as in Git. `switch`, `merge`, `pull`, `rebase`, `reset --keep` and `--merge`, and the `--abort` of a merge leave it and name it. After `git sparse-checkout disable`, `set` chooses folders again, not patterns.
+- `git submodule deinit` refuses a folder that holds files but no repository, unless `-f` is given.
+- `git submodule deinit -f` and `git rm -f`, given once more after the first try was killed in the middle of moving the submodule's repository, no longer delete the history of a submodule inside it. They join the two again first.
+- `git submodule update` fetches a commit that is missing in the submodule, as after a pull that moved it, and takes `--recursive`, `--remote`, `--merge`, `--rebase`, `--force`, `--no-fetch`, `--depth`, `--reference` and `submodule.<name>.update`; `submodule.active` is followed. New are `submodule sync`, `summary`, `set-url` and `set-branch`; `status`, `foreach` and `sync` take `--recursive`, `add` takes `-b`, `-f`, `--name` and an existing repository. Paths are read and shown from the current folder, and one outside the repository is refused.
+- `git clone` takes `--reference`, `--reference-if-able`, `--dissociate`, `--sparse`, `--template`, `--filter` (everything is fetched, and it says so), `--reject-shallow`, `--shallow-submodules`, `--remote-submodules`, `--recurse-submodules=PATH`, `--upload-pack`, and short options in one word; `git init` takes `--template`.
+- `git check-ignore` takes `-q`, `--stdin` and `-z`, does not name files that are in the index unless `--no-index` is given, and shows paths as they were typed.
+- `git` over http goes on to a second host that asks as well when the login for the first came from `~/.netrc`, stores a login with `credential.useHttpPath` under the path that was asked for, and no longer prints curl's `CONNECT tunnel failed` when the proxy then takes the login.
+- `git diff`, `show` and `log -p` take `--submodule=log`, `--submodule=diff` and `diff.submodule`, and `--output=FILE`; `git diff` takes `--ita-visible-in-index`. A submodule with changes that are not committed has `-dirty` behind its id, and `git diff HEAD` names it.
+- `git stash list` takes the options of `git log`, such as `--format`, `--stat` and `-p`.
+- `git push` takes `--atomic`, `--mirror`, `--prune`, `--follow-tags`, `--porcelain`, `-o`, `--repo` and `--signed=no`, and heeds `remote.NAME.mirror`, `push.followTags` and `push.pushOption`. `git receive-pack` does atomic pushes.
+- `git fetch` takes `--all`, `--multiple`, groups of remotes, ids of commits, `--prune-tags`, `--dry-run`, `--atomic`, `--porcelain`, `--refmap` and `--set-upstream`, and heeds `fetch.prune`. `git pull` hands on the options of fetch and merge.
+- `git clone` takes `--mirror`, `--shared`, `-c`, `--separate-git-dir`, `--no-hardlinks` and `--recurse-submodules`; `git init` takes `--separate-git-dir`.
+- `git remote` has `update`, `set-head`, `set-branches`, `set-url --add` and `--delete`, and all options of `add`.
+- `git reflog` has `delete`, `expire`, `exists` and `list`.
+- Commands that take a section out of the configuration (`git remote remove`, `git branch -d`, `git config --remove-section`) hold its lock while they write. Before, a setting written at the same moment by another command could be lost.
+- `git config` has the verbs `list`, `get`, `set`, `unset`, `rename-section`, `remove-section` and `edit`, and the options `--replace-all`, `--rename-section`, `--edit`, `--show-origin`, `--show-scope`, `--show-names`, `--fixed-value`, `--comment`, `--includes`, `--no-includes`, `--system`, `--worktree`, `--blob`, `--get-color`, `--get-colorbool`, `--bool-or-int`, `--bool-or-str`, the types `expiry-date` and `color`, value patterns, and `--file -`. Its messages and statuses are those of Git.
+- git reads `includeIf` with `gitdir`, `gitdir/i`, `onbranch` and `hasconfig:remote.*.url`, `~user/` in paths, files with CRLF line ends, headings such as `[section.name]`, and settings on the line of their heading.
+- A damaged configuration file stops git with 128 and "bad config line N in file F". It was read as far as it could be understood, so that settings behind the damage were left out without a word.
+- `ssh master` no longer uses a whole processor after a client left in the middle of the output, or beside one that does not read, and ends when its connection does.
+- `ssh exec` hands the output of a command on while it runs, and no longer keeps all of it in memory first. `| head -1` ends the command, a full disk is an error, Ctrl-C stops one without an end, and a connection that breaks gives 255. More than 64 KB on stderr of a command on this host no longer stop it.
+- `ssh sftp -S` through a master does several files at one time, beside commands and beside a client that stops in the middle, and is faster. A master that was started by an older version has to be started again for it.
+- Files were emptied: `ssh sftp ... put FOLDER FILE` and `get FOLDER FILE` said that it is a folder, but `FILE` had 0 bytes by then, over a master and over a handle. Now a file is opened for writing only when the source can be read, and is written over in its place, as `scp` does; what it had after the new data is cut away at the end. When a copy breaks off and old data can be left behind the new, a message says so. A file that was copied onto itself (through `localhost` or a link, say) was emptied as well, with status 0: by `ssh sftp`, by `put`, `get` and `copy` in `sftp`, by `scp` from one host to another, and all after the first 16 KB by `curl -o FILE file://.../FILE`. It keeps its content now.
+- `git sparse-checkout` looks at the files themselves before it takes them away, also at those marked with `update-index --assume-unchanged` or `--skip-worktree`: an own edit in one stays, and is named.
+- `git stash` leaves an own folder that stands in the place of a marked file, and `git stash push -- PATH` stops when there is one in the place of a tracked file. Both took the folder away with all in it.
+- `git` no longer takes a branch, `HEAD`, `packed-refs`, a reflog or a configuration file that it cannot read for one that is not there. With a `packed-refs` or branch file closed to the user, `git commit` made a first commit and moved the branch to it, so that all earlier commits were gone from the branch, and `git reset --hard` emptied the working tree, both with status 0. All commands now stop with 128 before they write anything. The earlier commits can be found with `git reflog`.
+- `git gc --prune=now`, `git prune` and `git repack -a -d` no longer delete objects that are in use when reading a reflog or a folder fails, as with a faulty disk. They took a failed read for the end of the file or folder.
+- `git stash -u` takes away only the files that it has stored. It looked for untracked files a second time, and deleted what it had not seen the first time.
+- `git add` of new files, `git clean` without `-x` and `git stash -u` refuse when a file with ignore rules cannot be read.
+- `git add -A`, `git add -u`, `git commit -a` and `git stash` no longer take tracked files in a folder that cannot be entered for deleted ones. They named no file and ended with 0, and the next commit was without these files. The files are now named and their entries stay, or the command refuses, as with Debian's git. The same holds for a single failed look at a file, as with a faulty disk.
+- `git stash` no longer leaves out a changed file that it cannot read, before it resets the files.
+- `git` works in a folder below one that can be entered but not listed.
+- `git` warns when a file of attributes is closed to the user, and stops when reading one fails.
 - `date -d`, `touch -d` and `find -newermt` refuse digits that are no day, as Debian's do: `123456` was the year 1234 and
   `1 2 3` the year 1, with status 0. `991231` is a day of 1999 now, not of the year 9912.
 - `mktemp` removes the file or folder it made when it cannot write its name.
@@ -328,7 +362,6 @@ All notable changes to bash-os are recorded here. Versions follow
 - `sshd` refuses a key when one of its options has a value without quotes, or a `[` without `]`, and refuses to forward a port above 65535
   in place of cutting the number to a smaller one.
 - `git symbolic-ref HEAD REF` writes a line into the log of `HEAD` also without `-m`, and none when `REF` does not exist.
-
 
 ## 0.1.8 — 2026-12-23
 

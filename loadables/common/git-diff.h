@@ -227,7 +227,19 @@ git_diff_more_option (struct git_diff_format *format, const char *w)
     else if (!strncmp (w, "--ignore-submodules", 19) && (!w[19] || w[19] == '='))
         format->no_submodules = !w[19] || !strcmp (w + 20, "all");
     /* Already how this build behaves. */
-    else if (!strcmp (w, "--no-color-moved") || !strcmp (w, "--submodule=short")) ;
+    else if (!strcmp (w, "--submodule") || !strncmp (w, "--submodule=", 12)) {
+        format->submodule = w[11] ? git_submodule_form_named (w + 12) : GIT_SUBMODULE_LOG;
+        if (!format->submodule) {
+            fflush (stdout);
+            fprintf (stderr, "error: failed to parse --submodule option parameter: '%s'\n",
+                     w + 12);
+            exit (GIT_EXIT_USAGE);
+        }
+    }
+    else if (!strcmp (w, "--ita-visible-in-index")) format->ita_visible = 1;
+    else if (!strcmp (w, "--ita-invisible-in-index")) format->ita_visible = 0;
+    else if (!strncmp (w, "--output=", 9)) git_diff_output (w + 9);
+    else if (!strcmp (w, "--no-color-moved")) ;
     else return 0;
     return 1;
 }
@@ -246,6 +258,12 @@ git_diff_format_settle (git_context *ctx, struct git_diff_format *format)
         if (!strcasecmp (value, "copies") || !strcasecmp (value, "copy"))
             format->copies = 1;
         else format->no_renames = !yes;
+    }
+    if (!format->submodule && (value = bgit_config_get (&ctx->cfg, "diff.submodule")) &&
+        !(format->submodule = git_submodule_form_named (value))) {
+        fflush (stdout);
+        fprintf (stderr, "warning: Unknown value for 'diff.submodule' config variable: "
+                         "'%s'\n", value);
     }
     if (!format->context_set &&
         (value = bgit_config_get (&ctx->cfg, "diff.context")) &&

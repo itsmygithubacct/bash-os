@@ -163,10 +163,65 @@ git_submodule_borrows_near (const char *store)
     snprintf (path, sizeof path, "%s/objects/info/alternates", store);
     FILE *in = fopen (path, "r");
     int near = !in && errno != ENOENT;
-    while (in && !near && fgets (line, sizeof line, in))
+    while (in && !near && bgit_fgets (line, sizeof line, in))
         near = *line != '/' && *line != '#' && *line != '\n';
     if (in) fclose (in);
     return near;
+}
+
+/* Look for a repository in the folder PATH: one whose git directory would be gone
+   with the folder. At the TOP that is .git itself. Its path goes to OUT. Returns 1,
+   0, or -1 when something cannot be read. */
+static int
+git_folder_has_repo (const char *path, int top, char *out, size_t size)
+{
+    DIR *dir = opendir (path);
+    struct dirent *entry;
+    int found = 0;
+    if (!dir) return -1;
+    while (!found && (errno = 0, entry = bgit_readdir (dir))) {
+        char next[4096];
+        struct stat st;
+        if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
+        if (snprintf (next, sizeof next, "%s/%s", path, entry->d_name) >= (int) sizeof next ||
+            lstat (next, &st) < 0) {
+            found = -1;
+            break;
+        }
+        if (!S_ISDIR (st.st_mode)) continue;
+        if (!strcmp (entry->d_name, ".git")) {
+            snprintf (out, size, "%s", path);
+            found = 1;
+        } else if (!top) found = git_folder_has_repo (next, 0, out, size);
+    }
+    if (!found && errno) found = -1;
+    closedir (dir);
+    return found;
+}
+
+/* Was a move broken off, so that the submodule at FULL has its git directory in
+   STORE but no .git that says so? It matters only when there are repositories in
+   the folder. Returns 1 when the two may be joined again, 0 when there is nothing
+   to do, -1 when STORE belongs to another folder or something cannot be read. */
+static int
+git_submodule_apart (const char *full, const char *store)
+{
+    char path[PATH_MAX + 16], where[4096], tree[PATH_MAX], other[PATH_MAX];
+    struct stat st;
+    snprintf (path, sizeof path, "%s/HEAD", store);
+    if (lstat (full, &st) < 0 || !S_ISDIR (st.st_mode) || access (path, F_OK) < 0) return 0;
+    int found = git_folder_has_repo (full, 0, where, sizeof where);
+    if (found <= 0) return found;
+    bgit_config cfg = { 0 };
+    snprintf (path, sizeof path, "%s/config", store);
+    int rc = bgit_config_read_file (&cfg, path, 2) < 0 ? -1 : 1;
+    const char *named = rc > 0 ? bgit_config_get (&cfg, "core.worktree") : NULL;
+    if (named && (snprintf (path, sizeof path, "%s%s%s", *named == '/' ? "" : store,
+                            *named == '/' ? "" : "/", named) >= (int) sizeof path ||
+                  !realpath (path, other) || !realpath (full, tree) || strcmp (other, tree)))
+        rc = -1;
+    bgit_config_release (&cfg);
+    return rc;
 }
 
 /* Bring the git directory of the submodule at PATH below the one of this
@@ -186,9 +241,9 @@ git_submodule_absorb (git_context *ctx, const struct git_submodule *subs, size_t
         (int) sizeof full)
         return git_fatal ("the path '%s' is too long", shown);
     snprintf (link, sizeof link, "%s/.git", full);
-    if (lstat (link, &st) < 0)
-        return errno == ENOENT || errno == ENOTDIR ? 0
-             : git_fatal ("cannot look into submodule '%s': %s", shown, strerror (errno));
+    int bare = lstat (link, &st) < 0;
+    if (bare && errno != ENOENT && errno != ENOTDIR)
+        return git_fatal ("cannot look into submodule '%s': %s", shown, strerror (errno));
     int is_link = S_ISLNK (st.st_mode), is_folder = S_ISDIR (st.st_mode);
     const struct git_submodule *sub = NULL;
     for (size_t i = 0; i < n && !sub; i++)
@@ -199,6 +254,14 @@ git_submodule_absorb (git_context *ctx, const struct git_submodule *subs, size_t
     if (sub && sub->named &&
         snprintf (to, sizeof to, "%s/modules/%s", common, sub->name) >= (int) sizeof to)
         return git_fatal ("the name of submodule '%s' is too long", shown);
+    if (bare) {
+        int apart = sub && sub->named ? git_submodule_apart (full, to) : 0;
+        if (!apart) return 0;
+        if (apart < 0 || git_submodule_pair (full, to, sub->name) < 0)
+            return git_fatal ("submodule '%s' has repositories in it and is not joined to "
+                              "its git directory '%s'", shown, to);
+        return git_submodule_absorb_below (full, shown);
+    }
     bgit_repo repo;
     if (bgit_repo_open (full, &repo) < 0) {
         /* The one above has moved, and took this one's along. */
@@ -281,36 +344,6 @@ git_submodule_make_safe (git_context *ctx, const struct git_submodule *subs, siz
     return git_submodule_absorb (ctx, subs, n, path);
 }
 
-/* Look for a repository in the folder PATH: one whose git directory would be gone
-   with the folder. At the TOP that is .git itself. Its path goes to OUT. Returns 1,
-   0, or -1 when something cannot be read. */
-static int
-git_folder_has_repo (const char *path, int top, char *out, size_t size)
-{
-    DIR *dir = opendir (path);
-    struct dirent *entry;
-    int found = 0;
-    if (!dir) return -1;
-    while (!found && (errno = 0, entry = readdir (dir))) {
-        char next[4096];
-        struct stat st;
-        if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
-        if (snprintf (next, sizeof next, "%s/%s", path, entry->d_name) >= (int) sizeof next ||
-            lstat (next, &st) < 0) {
-            found = -1;
-            break;
-        }
-        if (!S_ISDIR (st.st_mode)) continue;
-        if (!strcmp (entry->d_name, ".git")) {
-            snprintf (out, size, "%s", path);
-            found = 1;
-        } else if (!top) found = git_folder_has_repo (next, 0, out, size);
-    }
-    if (!found && errno) found = -1;
-    closedir (dir);
-    return found;
-}
-
 /* The last look before the folder FULL of the submodule at PATH goes. With FORCE
    only its own repository, which is never to go, holds it. Returns 0 or a status. */
 static int
@@ -336,7 +369,7 @@ git_submodule_in_use (const char *full, const bgit_index_entry *entry)
     DIR *dir = opendir (full);
     if (!dir) return 1;
     int empty = 1;
-    for (struct dirent *e; empty && (e = readdir (dir)); )
+    for (struct dirent *e; empty && (e = bgit_readdir (dir)); )
         empty = !strcmp (e->d_name, ".") || !strcmp (e->d_name, "..");
     closedir (dir);
     if (empty) return 0;

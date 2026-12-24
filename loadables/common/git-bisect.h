@@ -57,9 +57,9 @@ git_bisect_read_line (git_context *ctx, const char *name, char *out,
 {
     char path[4096];
     if (git_bisect_path (ctx, name, path, sizeof path) < 0) return -1;
-    FILE *f = fopen (path, "r");
+    FILE *f = bgit_fopen (path, "r");
     if (!f) return -1;
-    if (!fgets (out, (int) outsz, f)) { fclose (f); return -1; }
+    if (!bgit_fgets (out, (int) outsz, f)) { fclose (f); return -1; }
     fclose (f);
     size_t len = strlen (out);
     while (len && (out[len - 1] == '\n' || out[len - 1] == '\r')) out[--len] = '\0';
@@ -143,15 +143,15 @@ git_bisect_terms (git_context *ctx, struct git_bisect *state)
     snprintf (state->good_term, sizeof state->good_term, "good");
     char path[4096];
     if (git_bisect_path (ctx, "BISECT_TERMS", path, sizeof path) < 0) return;
-    FILE *f = fopen (path, "r");
+    FILE *f = bgit_fopen (path, "r");
     if (!f) return;
     state->have_terms = 1;
     char line[64];
-    if (fgets (line, sizeof line, f)) {
+    if (bgit_fgets (line, sizeof line, f)) {
         line[strcspn (line, "\r\n")] = '\0';
         if (*line) snprintf (state->bad_term, sizeof state->bad_term, "%s", line);
     }
-    if (fgets (line, sizeof line, f)) {
+    if (bgit_fgets (line, sizeof line, f)) {
         line[strcspn (line, "\r\n")] = '\0';
         if (*line) snprintf (state->good_term, sizeof state->good_term, "%s", line);
     }
@@ -1119,7 +1119,7 @@ git_bisect_replay (git_context *ctx, const char *file)
     char *line = NULL;
     size_t room = 0;
     struct git_bisect state;
-    while (!rc && getline (&line, &room, in) > 0) {
+    while (!rc && bgit_getline (&line, &room, in) > 0) {
         char *word = line + strspn (line, " \t"), *rest;
         if (strncmp (word, "git", 3) || (word[3] != ' ' && word[3] != '-') ||
             strncmp (word + 4, "bisect", 6) || !strchr (" \t\r\n", word[10])) continue;

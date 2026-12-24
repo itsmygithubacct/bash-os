@@ -188,10 +188,22 @@ git diff-index   [-m] [--cached] [<diff-option>...] <tree-ish> [<path>...]
 git diff-files   [-q] [<diff-option>...] [<path>...]
 git patch-id     [--stable | --unstable | --verbatim]
 git help         [-a] [<command>]
-git submodule    [status [--cached]] | init | update [--init] [-q]
-                 | add <url> [<path>] | deinit [-f] [--all]
+git submodule    [-q] [status [--cached] [--recursive] [<path>...]]
+                 | init [<path>...]
+                 | update [--init [--filter=<spec>]] [--recursive] [--remote]
+                   [-N | --no-fetch] [-f] [--checkout | --merge | --rebase]
+                   [--[no-]recommend-shallow] [--depth <n>] [-j <n>]
+                   [--reference <repository>] [--dissociate]
+                   [--[no-]single-branch] [<path>...]
+                 | add [-b <branch>] [-f] [--name <name>] [--depth <n>]
+                   [--reference <repository>] <url> [<path>]
+                 | deinit [-f] (--all | <path>...)
+                 | foreach [--recursive] <command> [<argument>...]
+                 | sync [--recursive] [<path>...]
+                 | summary [--cached | --files] [-n <n>] [<commit>] [<path>...]
+                 | set-url <path> <url>
+                 | set-branch (-b <branch> | -d) <path>
                  | absorbgitdirs [<path>...]
-                 | foreach [-q] <command> [<argument>...]
 git stash        [push] [-k] [-S] [-u | -a] [-q] [-m <message>]
                  [--pathspec-from-file=<file> [--pathspec-file-nul]]
                  [--] [<path>...]
@@ -215,26 +227,49 @@ git worktree     add [-f] [-q] [-d | --detach] [--[no-]checkout]
                  remove [-f] <path> | prune [-n] [-v] [--expire <time>] |
                  repair [<path>...]
 git remote       [-v] | show [-n] <name> | prune [-n] <name>
-                 | add <name> <url> | rename <old> <new> | remove <name> | set-url <name>
-                 <url> | get-url [--push] [--all] <name>
-git clone        [-q] [-l|--[no-]local] [--no-hardlinks] [--bare]
+                 | add [-t <branch>] [-m <branch>] [-f] [--[no-]tags]
+                   [--mirror[=(fetch | push)]] <name> <url>
+                 | rename <old> <new> | remove <name>
+                 | set-url [--push] <name> <url> [<old>]
+                 | set-url [--push] (--add | --delete) <name> <url>
+                 | get-url [--push] [--all] <name>
+                 | set-head <name> (-a | -d | <branch>)
+                 | set-branches [--add] <name> <branch>...
+                 | update [-p] [<name> | <group>]...
+git clone        [-q] [-v] [-l|--[no-]local] [--no-hardlinks]
+                 [-s|--shared] [--reference[-if-able]=<repository>]
+                 [--dissociate] [--separate-git-dir=<path>]
+                 [--template=<directory>] [--bare] [--mirror]
+                 [-c <key>=<value>] [--recurse-submodules[=<path>]]
+                 [--[no-]shallow-submodules] [--[no-]remote-submodules]
+                 [-j <n>] [-u|--upload-pack <command>] [--filter=<spec>]
+                 [--sparse] [--[no-]reject-shallow]
                  [-n|--no-checkout] [-b|--branch <name>] [-o|--origin <name>]
                  [--[no-]single-branch] [--no-tags] [--depth <n>]
                  [--shallow-since=<date>] [--shallow-exclude=<ref>]
                  (<path> | <url>) [<directory>]
-git fetch        [-q] [-p|--prune] [-t|--tags | -n|--no-tags] [-f|--force]
-                 [-a|--append] [-u|--update-head-ok]
+git fetch        [-q] [-v] [-p|--prune] [-P|--prune-tags]
+                 [-t|--tags | -n|--no-tags] [-f|--force]
+                 [-a|--append] [-u|--update-head-ok] [--dry-run] [--atomic]
+                 [--porcelain] [--set-upstream] [--refmap=<refspec>]
+                 [--no-write-fetch-head] [--all | --multiple <name>...]
                  [--depth <n>] [--deepen <n>] [--unshallow]
                  [--shallow-since=<date>] [--shallow-exclude=<ref>]
                  [--update-shallow] [--upload-pack=<command>]
                  [<remote> | <path> [<refspec>... | tag <tag>]]
-git pull         [-q] [--ff | --ff-only | --no-ff] [--rebase[=VALUE] | --no-rebase]
-                 [--[no-]autostash] [--depth <n> and the others of git fetch]
+git pull         [-q] [-v] [--ff | --ff-only | --no-ff]
+                 [--rebase[=VALUE] | --no-rebase] [--[no-]autostash]
+                 [--dry-run] [--all] [--set-upstream] [--[no-]commit] [--squash]
+                 [-n | --stat] [--log[=<n>]] [-s <strategy>] [-X <option>]
+                 [--allow-unrelated-histories]
+                 [--depth <n> and the others of git fetch]
                  [<remote> | <path> [<refspec>...]]
 git push         [-q] [-v] [-n|--dry-run] [-f|--force] [-d|--delete]
                  [--tags] [--all] [-u|--set-upstream] [--no-verify]
                  [--force-with-lease[=<ref>[:<expect>]]] [--force-if-includes]
-                 [--receive-pack=<command>] [<remote> | <path> [<refspec>...]]
+                 [--receive-pack=<command>] [--atomic] [--mirror] [--prune]
+                 [--follow-tags] [--porcelain] [-o <option>] [--repo=<remote>]
+                 [<remote> | <path> [<refspec>...]]
 git ls-remote    [--heads] [--tags] [--symref] [--upload-pack=<command>]
                  [<repository>]
 git revert       [-e | --no-edit] [-n] [-s] [-m <parent>] [-X <option>]
@@ -249,6 +284,7 @@ git tag          [-a] [-s] [-u <key>] [-m <message> | -F <file>] [-e] [-f]
                  [--no-merged [<commit>]] [--points-at <object>]
                  [<pattern>...]
 git init         [-q] [--bare] [-b <branch>] [--shared[=<permissions>]]
+                 [--separate-git-dir <path>]
                  [<directory>]
 git rev-parse    [--git-dir] [--git-common-dir] [--absolute-git-dir]
                  [--git-path <path>] [--show-toplevel] [--show-prefix]
@@ -276,21 +312,35 @@ git for-each-ref [--count=<n>] [--format=<format>] [--sort=<key>]
                  [--points-at=<object>] [--exclude=<pattern>]
                  [--ignore-case] [--omit-empty] [--include-root-refs]
                  [--stdin | <pattern>...]
-git reflog       [show] [<log-options>] [<ref>]
-git config       [--global | --local | --file <file>] [-z] [--name-only]
-                 [--type=<type> | --bool | --int | --path]
-                 [--default <value>]
-                 (--list | --get <key> | --get-all <key>
-                  | --get-regexp <pattern> | --get-urlmatch <name> <url>
-                  | --unset <key>
-                  | --unset-all <key> | --remove-section <name>
-                  | --add <key> <value> | <key> [<value>])
+git reflog       [show] [<log-options>] [<ref>] | list | exists <ref>
+                 | delete [--rewrite] [--updateref] [-n] [--verbose] <ref>@{<n>}...
+                 | expire [--expire=<time>] [--expire-unreachable=<time>]
+                   [--rewrite] [--updateref] [-n] [--verbose] [--all | <ref>...]
+git config       [<file>] [-z] [--name-only] [--show-origin] [--show-scope]
+                 [--show-names] [--[no-]includes] [<type>] [--default <value>]
+                 (--list | --get <key> [<pattern>] | --get-all <key> [<pattern>]
+                  | --get-regexp <pattern> [<pattern>]
+                  | --get-urlmatch <name> <url>
+                  | --get-color <key> [<default>] | --get-colorbool <key> [<tty>])
+git config       [<file>] [<type>] [--fixed-value] [--comment <text>]
+                 (<key> [<value> [<pattern>]] | --add <key> <value>
+                  | --replace-all <key> <value> [<pattern>]
+                  | --unset <key> [<pattern>] | --unset-all <key> [<pattern>]
+                  | --rename-section <old> <new> | --remove-section <name>
+                  | --edit)
+git config       (list | get | set | unset | rename-section | remove-section
+                  | edit) [<file>] [<options>] [<words>]
+                 <file> is --system, --global, --local, --worktree, --file <file>
+                 or --blob <blob>; <type> is --type=<type>, --bool, --int,
+                 --bool-or-int, --bool-or-str or --path
 git update-index [--add] [--remove] [--replace] [--refresh] [-q]
                  [--really-refresh] [--unmerged] [--ignore-missing]
                  [--force-remove] [--chmod=(+|-)x] [--verbose]
                  [--[no-]assume-unchanged] [--[no-]skip-worktree]
                  [--cacheinfo <mode>,<object>,<path>]
                  [--index-info] [-g | --again] [--stdin [-z]] [--] [<file>...]
+git sparse-checkout (init | list | set | add | reapply | disable | check-rules)
+                 [--[no-]cone] [--skip-checks] [--stdin] [<path>...]
 git checkout-index [-u] [-q] [-a] [-f] [-n] [--prefix=<string>] [--temp]
                  [--stage=(<number> | all)] [--ignore-skip-worktree-bits]
                  [-z] [--stdin] [--] [<file>...]
@@ -317,7 +367,7 @@ git rev-list     [--count] [-n <number>] [--skip=<n>] [--objects]
                  [--abbrev-commit] [--quiet] [--branches] [--tags]
                  [--remotes] <commit>... [[--] <path>...]
 git var          (GIT_AUTHOR_IDENT | GIT_COMMITTER_IDENT)
-git check-ignore [-v] [--non-matching] [<pathname>...]
+git check-ignore [-q | -v [-n]] [--no-index] ([-z] --stdin | <pathname>...)
 git credential   (fill | approve | reject)
 git credential-cache [--timeout <seconds>] [--socket <path>]
                  (get | store | erase | exit)
@@ -389,7 +439,14 @@ does not end in a newline says so. `-U<n>` and `--unified=<n>` set how many
 lines of context a hunk carries, three by default, and ask for the patch as
 git does — so `git diff -U0 --stat` gives the summary and the patch both.
 `--stat` scales its graph the way git does, to the width of the screen or
-eighty columns, less what `--graph` takes.
+eighty columns, less what `--graph` takes. `--output=<file>` writes all of it
+into a file, the messages of `git log` and `git show` as well.
+
+A submodule that changed is shown as the two ids it stood at. With
+`--submodule=log`, or `diff.submodule=log`, it is the subjects of the commits
+between them, and with `--submodule=diff` the patch its own repository gives,
+with what is changed there and not committed. Where its folder is empty the
+repository kept under `.git/modules` answers; Debian's says `(diff failed)` there.
 
 `--raw` writes a line for each file instead of a patch — the two modes,
 the two ids as far as they are abbreviated, and what happened to it, as
@@ -610,14 +667,24 @@ git reads what bash-os writes and the other way round.
 A command or option this build does not have exits 129 and says so. It is
 never silently ignored.
 
-`git config` reads and writes the files git reads and writes: `--list`,
-`--get`, `--get-all` and `--get-regexp`, with `--name-only` for the keys
-alone, `--type=<type>` (or `--bool`, `--int`, `--path`) for a value read
-as git reads it, and `--default` for a key that is not set; `--add`,
-`--unset`, `--unset-all` and `--remove-section` for changing one file,
-which is the repository's unless `--global` or `--file` says otherwise.
-The one difference left is the wording of the complaint about a value
-that is not a number: git names the file it came from and this does not.
+`git config` reads and writes the files git reads and writes, with its options
+(`--get`, `--unset`) and with its verbs (`get`, `set`). `--type` reads a value
+as `bool`, `int`, `bool-or-int`, `bool-or-str`, `path`, `expiry-date` or
+`color`, and writes the first four in one form. A pattern picks among several
+values: an extended regular expression, turned round by a `!` before it, or
+the text itself with `--fixed-value`. `--show-origin` and `--show-scope` say
+where a value stands. A change leaves comments and all other lines as they are,
+and nothing is written into a file that cannot be read as settings.
+
+A file may name others with `include.path`, or with `includeIf.<condition>.path`,
+where the condition is `gitdir:`, `gitdir/i:`, `onbranch:` or
+`hasconfig:remote.*.url:`. `--worktree` keeps settings for one working tree
+where `extensions.worktreeConfig` is on.
+
+A file that is damaged stops every command with the line and the name of the
+file, as git does. Two things still work then, unlike in git: `git --version`,
+and `git config` with a file named, so that the damage can be repaired. A comment
+behind a heading stays there when the section is renamed.
 
 `git branch` and `git tag` list what they have, and the same four tests
 narrow either listing: `--merged` and `--no-merged` for what a commit
@@ -751,7 +818,21 @@ would do to each — up to date, fast-forwardable, or with the local out of
 date. `-n` answers from what is already here without asking the far end,
 and says so where it would otherwise have looked. `git remote prune`
 takes away the tracking refs whose branches over there are gone, and with
-`-n` says which it would take.
+`-n` says which it would take. `git remote rename` moves the settings, the
+tracking refs and their logs to the new name, and what other settings say of the
+old one; the old refs go when all is there under the new name.
+
+`git push --atomic` moves every ref or none. The receiving end looks at all of
+them and asks its hooks first, then writes them; where one cannot be written,
+those before it go back to what they were. Somebody who reads in between can see
+some of them moved. `--mirror` makes the far end's refs those of this repository
+and deletes the others; `--prune` does so for what the refspecs with a star
+stand for. `--follow-tags`, or `push.followTags`, sends the annotated tags of the
+commits that are pushed. `-o`, or `push.pushOption`, hands words to the hooks of
+a far end that takes them; `git receive-pack` here does not. No push is signed.
+
+`git reflog delete` and `git reflog expire` take entries out of a reflog. The ref
+is locked meanwhile, so that no entry added at that time is lost.
 
 `git checkout` and `git switch` say what they did, as git says it: the
 branch they landed on, or that HEAD was already there, or that the branch
@@ -1504,6 +1585,24 @@ told to be quiet, and stopping at the first command that fails. A command in
 one word is shell text; one in several words is run with the others as its
 arguments, as they are, and without those variables.
 
+Where the commit the index records is not in the submodule yet, `update`
+fetches it. `--remote` goes to what the branch at the far end has now,
+`--merge` and `--rebase` bring your own commits along, and
+`submodule.<name>.update` may say so for good. A command there (`!command`) is
+run only from your own configuration; a `.gitmodules` with one is refused.
+`--recursive` goes on into the submodules of submodules. With
+`submodule.active`, or `submodule.<name>.active`, only some of them are
+looked after. `-j` is accepted, and they are fetched one after the other.
+
+`git clone --reference` and `--shared` read objects from another repository
+on this machine, whose folder is written to `objects/info/alternates`. Such a
+clone needs that repository: what is deleted and pruned there is gone here,
+as with git. `--dissociate` copies everything and then lets go of it, but
+only after each object has been found here. `--filter` is understood, but this
+build has no partial clones: it says so and fetches everything. `--sparse`
+takes only the files at the top, and `git sparse-checkout add` more. `--server-option` is not sent, and a warning
+says so.
+
 `git add` stages a directory that holds a repository of its own as the
 commit it stands at — a gitlink — and says what git says about adding an
 embedded repository, unless `--no-warn-embedded-repo` says not to, which
@@ -1835,7 +1934,7 @@ A shallow repository can be cloned: the copy ends where it does. A fetch from
 one leaves out, with a warning, what would cut the history short here;
 `--update-shallow` accepts it. A bundle whose history is cut short cannot be
 cloned or fetched from, a push into a shallow repository is refused when the
-receiving end misses something, and `git submodule` has no `--depth`.
+receiving end misses something.
 
 A commit or a tag can be signed with an ssh key, which is what
 `gpg.format = ssh` asks for: `user.signingKey` names the private key,
@@ -1970,6 +2069,22 @@ put back what the merge or the patch touched and leave the rest as it was
 edited. `reset` ends a merge, a cherry-pick or a revert that was under way,
 and `ORIG_HEAD` says where the branch was before a merge, a rebase or a
 reset.
+
+### What cannot be read
+
+A file of the repository counts as missing only when the system says that it is
+not there. When a branch, `HEAD`, `packed-refs`, a reflog, the index or the
+configuration is there but cannot be read, the command stops with 128 and
+writes nothing. git goes on in some of these cases: with a branch file it may
+not read, its `reset --hard` empties the working tree.
+
+When a file with ignore rules cannot be read, `add` of new files, `clean`
+without `-x` and `stash -u` refuse, as nobody can say which files are ignored.
+git only warns, and takes ignored files as well. `status` warns and goes on here
+too.
+
+A file of the working tree that cannot be reached is not a deleted one. `add`,
+`commit -a` and `status` name it and leave its entry as it is, `stash` refuses.
 
 ## Hooks
 
@@ -2224,8 +2339,13 @@ unreachable objects into. Nor is the commit-graph, or a `packed-refs`
 written by gc. Nothing reads any of them that this build cannot answer
 another way, and git rebuilds them when it wants them.
 
-A sparse checkout is kept to, but not set up here: there is no
-`git sparse-checkout`. Where `core.sparseCheckout` is set, the patterns of
+`git sparse-checkout set <folder>...` has only those folders in the working
+tree, with the files of the folders above them; `add` takes more in, `disable`
+brings everything back, and `--no-cone` takes patterns as in `.gitignore`
+instead. The setting is for one worktree, in `config.worktree`. A file with
+changes is not taken away, one of yours that stands in the way is not written
+over, and a warning names both. A submodule that is checked out stays. There is
+no sparse index: `--sparse-index` is noted and the index stays whole. Where `core.sparseCheckout` is set, the patterns of
 `info/sparse-checkout` say which files are in the working tree; the others
 are in the index only, marked skip-worktree, and every command that writes
 files leaves them out, but for one with a conflict.

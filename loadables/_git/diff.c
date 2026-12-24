@@ -386,8 +386,11 @@ bgit_diff_index_worktree (const bgit_repo *repo, bgit_odb *odb,
         if (module && bgit_submodule_ignored && bgit_submodule_ignored (index[i].path) > 2) continue;
         /* A file in the place of a submodule is a change like that of any file. */
         module = module && lstat (full, &st) == 0 && S_ISDIR (st.st_mode);
+        int beyond = bgit_worktree_beyond_link (repo, index[i].path);
+        int gone = lstat (full, &st) < 0;
+        if (gone && !beyond && bgit_worktree_unseen (index[i].path)) continue;
         /* A directory where the file was is no change to the file. */
-        if (bgit_worktree_beyond_link (repo, index[i].path) || lstat (full, &st) < 0 ||
+        if (beyond || gone ||
             (S_ISDIR (st.st_mode) && index[i].mode != 0160000)) {
             if (bgit_diff_push (&build, index[i].path, 'D', index[i].mode,
                                 old_hex, 0, NULL) < 0)
@@ -471,10 +474,14 @@ bgit_worktree_entries (const bgit_repo *repo, bgit_odb *odb,
             n++;
             continue;
         }
-        if (bgit_worktree_beyond_link (repo, index[i].path) || lstat (full, &st) < 0 ||
+        int beyond = bgit_worktree_beyond_link (repo, index[i].path);
+        int gone = lstat (full, &st) < 0;
+        int unseen = gone && !beyond && bgit_worktree_unseen (index[i].path);
+        if (beyond || gone ||
             (S_ISDIR (st.st_mode) && index[i].mode != 0160000)) {
-            /* Deleted: not in the tree, unless nobody is to look at the file. */
-            if (((index[i].flags >> 12) & 3) ||
+            /* Deleted: not in the tree, unless nobody is to look at the file, or
+               can. */
+            if (!unseen) if (((index[i].flags >> 12) & 3) ||
                 (!(index[i].flags & 0x8000) && !(index[i].flags2 & 0x4000)))
                 continue;
             entries[n] = index[i];

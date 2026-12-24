@@ -34,12 +34,21 @@ git_worktree_read (const char *dir, const char *file, int whole, char *out, size
     if (snprintf (path, sizeof path, "%s%s%s", dir, *file ? "/" : "", file) >= (int) sizeof path)
         return -1;
     int fd = open (path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-    if (fd < 0) return -1;
+    if (fd < 0) {
+        bgit_told (path, errno);
+        return -1;
+    }
     size_t len = 0;
     ssize_t got;
     while (len < size - 1 && (got = read (fd, out + len, size - 1 - len)) != 0) {
         if (got < 0 && errno == EINTR) continue;
-        if (got < 0) { int why = errno; close (fd); errno = why; *out = '\0'; return -1; }
+        if (got < 0) {
+            int why = errno;
+            close (fd);
+            *out = '\0';
+            bgit_told (path, why);
+            return -1;
+        }
         len += (size_t) got;
     }
     close (fd);
@@ -96,7 +105,9 @@ git_worktree_abandoned (const char *admin, time_t expire)
     static char because[256];
     char path[4096], line[4096], why[4096];
     struct stat st;
-    if (stat (admin, &st) < 0 || !S_ISDIR (st.st_mode)) return "not a valid directory";
+    int there = stat (admin, &st) == 0;
+    if (!there && errno != ENOENT && errno != ENOTDIR) return NULL;
+    if (!there || !S_ISDIR (st.st_mode)) return "not a valid directory";
     if (git_worktree_locked (admin, why, sizeof why)) return NULL;
     if (snprintf (path, sizeof path, "%s/gitdir", admin) >= (int) sizeof path) return NULL;
     if (stat (path, &st) < 0)
@@ -115,7 +126,8 @@ git_worktree_abandoned (const char *admin, time_t expire)
     /* Only what is known to be missing counts as missing. */
     if (lstat (line, &st) == 0 || (errno != ENOENT && errno != ENOTDIR)) return NULL;
     if (snprintf (path, sizeof path, "%s/index", admin) >= (int) sizeof path) return NULL;
-    if (stat (path, &st) == 0 && st.st_mtime > expire) return NULL;
+    if (stat (path, &st) == 0 ? st.st_mtime > expire : errno != ENOENT && errno != ENOTDIR)
+        return NULL;
     return "gitdir file points to non-existent location";
 }
 
@@ -200,7 +212,7 @@ git_worktree_plain (const struct git_worktree *tree)
     DIR *dir = opendir (path);
     if (dir) {
         struct dirent *entry;
-        while ((entry = readdir (dir)))
+        while ((entry = bgit_readdir (dir)))
             if (strcmp (entry->d_name, ".") && strcmp (entry->d_name, "..")) found = 1;
         closedir (dir);
     }
@@ -235,7 +247,7 @@ git_worktree_place (struct git_worktree *trees, size_t n, const char *path, cons
         DIR *dir = taken ? NULL : opendir (path);
         struct dirent *entry;
         if (!dir) taken = 1;
-        while (dir && (entry = readdir (dir)))
+        while (dir && (entry = bgit_readdir (dir)))
             if (strcmp (entry->d_name, ".") && strcmp (entry->d_name, "..")) taken = 1;
         if (dir) closedir (dir);
         if (taken) return git_fatal ("'%s' already exists", shown);

@@ -77,10 +77,10 @@ bgit_ref_path (const bgit_repo *repo, const char *refname, char *out, size_t out
 static char *
 bgit_first_line (const char *path)
 {
-    FILE *f = fopen (path, "r");
+    FILE *f = bgit_fopen (path, "r");
     if (!f) return NULL;
     char buf[4096];
-    if (!fgets (buf, sizeof buf, f)) { fclose (f); return NULL; }
+    if (!bgit_fgets (buf, sizeof buf, f)) { fclose (f); return NULL; }
     fclose (f);
     size_t n = strlen (buf);
     while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = '\0';
@@ -117,12 +117,12 @@ bgit_packed_refs_look (const bgit_repo *repo, const char *refname, char full[41]
     if (snprintf (path, sizeof path, "%s/packed-refs", repo->common_dir) >=
         (int) sizeof path)
         return -1;
-    FILE *f = fopen (path, "r");
+    FILE *f = bgit_fopen (path, "r");
     if (!f) return 1;
     char *line = NULL;
     size_t room = 0;
     int found = 1;
-    while (getline (&line, &room, f) >= 0) {
+    while (bgit_getline (&line, &room, f) >= 0) {
         if (line[0] == '#' || line[0] == '^') continue;
         size_t n = strlen (line);
         while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r'))
@@ -266,7 +266,7 @@ bgit_committer_ident (char *out, size_t outsz)
 }
 
 /* A reflog lives beside the ref, under logs/. */
-static int
+int
 bgit_reflog_path (const bgit_repo *repo, const char *refname, char *out,
                   size_t outsz)
 {
@@ -299,7 +299,7 @@ bgit_ref_empty_dirs (const char *path)
 {
     DIR *dir = opendir (path);
     struct dirent *entry;
-    while (dir && (entry = readdir (dir))) {
+    while (dir && (entry = bgit_readdir (dir))) {
         char below[4096];
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
         if (snprintf (below, sizeof below, "%s/%s", path, entry->d_name) < (int) sizeof below)
@@ -445,7 +445,7 @@ bgit_reflog_lines (const bgit_repo *repo, const char *refname, char ***lines,
 {
     char path[4096];
     if (bgit_reflog_path (repo, refname, path, sizeof path) < 0) return -1;
-    FILE *f = fopen (path, "r");
+    FILE *f = bgit_fopen (path, "r");
     if (!f) return 1;
     char **out = NULL;
     size_t count = 0, cap = 0;
@@ -453,7 +453,7 @@ bgit_reflog_lines (const bgit_repo *repo, const char *refname, char ***lines,
        many, and every number after it another commit's. */
     char *buf = NULL;
     size_t room = 0;
-    while (getline (&buf, &room, f) >= 0) {
+    while (bgit_getline (&buf, &room, f) >= 0) {
         size_t len = strlen (buf);
         while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r'))
             buf[--len] = '\0';
@@ -683,7 +683,7 @@ bgit_packed_refs_remove (const bgit_repo *repo, const char *refname, bgit_lock *
     if (snprintf (path, sizeof path, "%s/packed-refs", repo->common_dir) >=
         (int) sizeof path)
         return -1;
-    FILE *f = fopen (path, "r");
+    FILE *f = bgit_fopen (path, "r");
     if (!f && errno != ENOENT) {
         builtin_error ("cannot read %s: %s", path, strerror (errno));
         return -1;
@@ -694,7 +694,7 @@ bgit_packed_refs_remove (const bgit_repo *repo, const char *refname, bgit_lock *
     char *line = NULL;
     size_t room = 0;
     int dropped = 0, drop_peel = 0;
-    while (getline (&line, &room, f) >= 0) {
+    while (bgit_getline (&line, &room, f) >= 0) {
         int is_peel = line[0] == '^';
         if (is_peel && drop_peel) { drop_peel = 0; continue; }
         drop_peel = 0;
@@ -841,11 +841,11 @@ bgit_refs_walk (struct bgit_ref_collect *c, const char *base,
     char dir[4096];
     if (snprintf (dir, sizeof dir, "%s/%s", base, relative) >= (int) sizeof dir)
         return -1;
-    DIR *handle = opendir (dir);
+    DIR *handle = bgit_opendir (dir);
     if (!handle) return 0;
     struct dirent *entry;
     int rc = 0;
-    while ((entry = readdir (handle)) != NULL) {
+    while ((entry = bgit_readdir (handle)) != NULL) {
         /* No ref begins with a dot or ends like the lock of one. */
         size_t end = strlen (entry->d_name);
         if (*entry->d_name == '.' || (end > 4 && !strcmp (entry->d_name + end - 5, ".lock")))
@@ -866,6 +866,10 @@ bgit_refs_walk (struct bgit_ref_collect *c, const char *base,
         }
         size_t plen = strlen (prefix);
         if (plen && strncmp (name, prefix, plen) != 0) continue;
+        if (bgit_refs_broken && access (path, R_OK) < 0 && errno == EACCES) {
+            bgit_refs_broken (name);
+            continue;
+        }
         char *line = bgit_first_line (path);
         if (!line) continue;
         if (strlen (line) >= 40 && bgit_all_hex (line)) {
@@ -909,11 +913,11 @@ bgit_refs_list (const bgit_repo *repo, const char *prefix, bgit_ref **out,
     char packed[4096];
     if (snprintf (packed, sizeof packed, "%s/packed-refs", repo->common_dir) <
         (int) sizeof packed) {
-        FILE *f = fopen (packed, "r");
+        FILE *f = bgit_fopen (packed, "r");
         if (f) {
             char *line = NULL;
             size_t room = 0;
-            while (getline (&line, &room, f) >= 0) {
+            while (bgit_getline (&line, &room, f) >= 0) {
                 if (line[0] == '#' || line[0] == '^') continue;
                 size_t len = strlen (line);
                 while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
@@ -993,7 +997,7 @@ bgit_packed_compare (const void *a, const void *b)
 static int
 bgit_packed_read (const char *path, struct bgit_packed_list *list, int *peeled)
 {
-    FILE *f = fopen (path, "r");
+    FILE *f = bgit_fopen (path, "r");
     *peeled = 1;
     if (!f && errno == ENOENT) return 0;
     if (!f) {
@@ -1004,7 +1008,7 @@ bgit_packed_read (const char *path, struct bgit_packed_list *list, int *peeled)
     size_t room = 0;
     int rc = 0;
     *peeled = 0;
-    while (!rc && getline (&line, &room, f) >= 0) {
+    while (!rc && bgit_getline (&line, &room, f) >= 0) {
         size_t len = strlen (line);
         int whole = len && line[len - 1] == '\n';
         while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = '\0';

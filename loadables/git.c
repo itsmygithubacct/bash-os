@@ -442,7 +442,7 @@ git_format_wrong (const bgit_repo *repo)
 {
     char why[4096];
     if (!bgit_repo_format (repo, why, sizeof why)) return 0;
-    return git_fatal ("%s", why);
+    return *why ? git_fatal ("%s", why) : GIT_EXIT_FATAL;    /* or it has been said */
 }
 
 static void git_convert_use (git_context *ctx);
@@ -520,7 +520,8 @@ git_context_open (git_context *ctx)
             if (*rest) snprintf (ctx->prefix, sizeof ctx->prefix, "%s/", rest);
         }
     }
-    bgit_config_load (&ctx->cfg, &ctx->repo, git_overrides, git_n_overrides);
+    if (bgit_config_load (&ctx->cfg, &ctx->repo, git_overrides, git_n_overrides) < 0)
+        return GIT_EXIT_FATAL;
     /* Whether a byte outside ASCII is written as an escape in a path. */
     bgit_quote_path_fully = bgit_config_bool (&ctx->cfg, "core.quotePath", 1);
     bgit_sparse_wanted = bgit_config_bool (&ctx->cfg, "core.sparseCheckout", 0);
@@ -832,14 +833,22 @@ git_context_find (const git_context *ctx)
     return 1;
 }
 
+static int git_clone_source (const char *path, char *out, size_t outsz);
+
+static int git_template_copy (const char *from, const char *to);
+static const char *git_option_value (WORD_LIST **at, const char *shorter, const char *longer);
+static int git_clone_source (const char *path, char *out, size_t outsz);
+
 static int
 git_cmd_init (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git init [-q | --quiet] [--bare] [--shared[=<permissions>]] "
-                        "[-b <branch-name>] [<directory>]";
+                        "[-b <branch-name>] [--separate-git-dir <git-dir>] "
+                        "[--template=<directory>] [<directory>]";
     int quiet = 0, bare = 0, sharing = 0;
+    const char *template = NULL, *value;
     const char *branch = NULL, *where = NULL;
-    char held_dir[4096], held_work[4096], *work = NULL;
+    char held_dir[4096], held_work[4096], *work = NULL, apart[4096] = "";
 
     (void) ctx;
     for (WORD_LIST *p = args; p; p = p->next) {
@@ -854,16 +863,45 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
             branch = p->next->word->word;
             p = p->next;
         } else if (!strncmp (w, "--initial-branch=", 17)) branch = w + 17;
+        else if (!strncmp (w, "--separate-git-dir", 18) && (w[18] == '=' || (!w[18] && p->next))) {
+            if (!w[18]) p = p->next;
+            if (git_clone_source (w[18] ? w + 19 : p->word->word, apart, sizeof apart) < 0)
+                return git_fatal ("path too long: %s", w[18] ? w + 19 : p->word->word);
+        }
+        else if ((value = git_option_value (&p, NULL, "--template"))) template = value;
+        else if (!strcmp (w, "--no-template")) template = NULL;
+        else if ((value = git_option_value (&p, NULL, "--ref-format"))) {
+            if (strcmp (value, "files"))
+                return git_fatal (strcmp (value, "reftable") ? "unknown ref storage format '%s'"
+                                  : "this build keeps refs in files, not in a '%s'", value);
+        }
         else if ((w[0] == '-' && w[1]) || where) return git_usage (usage);
         else where = w;
     }
     int given = branch != NULL;
+    char held_template[4096], pattern[4200] = "";
+    if (!template) template = bgit_env ("GIT_TEMPLATE_DIR", held_template, sizeof held_template);
+    if (!template) {
+        bgit_config cfg;
+        if (bgit_config_load (&cfg, NULL, git_overrides, git_n_overrides) < 0) return GIT_EXIT_FATAL;
+        const char *set = bgit_config_get (&cfg, "init.templatedir");
+        if (set) {
+            const char *home = getenv ("HOME");
+            int below = !strncmp (set, "~/", 2) && home;
+            snprintf (held_template, sizeof held_template, "%s%s", below ? home : "", below ? set + 1 : set);
+            template = held_template;
+        }
+        bgit_config_release (&cfg);
+    }
+    /* The files are read from here, wherever this ends. */
+    if (template && *template && git_clone_source (template, pattern, sizeof pattern) < 0)
+        return git_fatal ("path too long: %s", template);
     if (given) {
         if (!bgit_ref_name_ok (branch))
             return git_fatal ("invalid initial branch name: '%s'", branch);
     } else {
         bgit_config cfg;
-        bgit_config_load (&cfg, NULL, git_overrides, git_n_overrides);
+        if (bgit_config_load (&cfg, NULL, git_overrides, git_n_overrides) < 0) return GIT_EXIT_FATAL;
         const char *set = bgit_config_get (&cfg, "init.defaultbranch");
         branch = savestring (set ? set : "master");
         bgit_config_release (&cfg);
@@ -912,6 +950,26 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
                (int) sizeof git_dir)
         return git_fatal ("path too long: %s", where);
     struct stat st;
+    if (*apart) {
+        /* The repository goes to a place of its own; a file here names it. */
+        char line[4200];
+        if (bare) return git_fatal ("options '--separate-git-dir' and '--bare' cannot be used "
+                                    "together");
+        if (env_dir) return git_fatal ("--separate-git-dir does not go with GIT_DIR");
+        if (lstat (git_dir, &st) == 0)
+            return git_fatal ("'%s' is there already; this build's git does not move a "
+                              "repository", git_dir);
+        if (bgit_mkdir_parents (apart) < 0 || (mkdir (apart, 0777) < 0 && errno != EEXIST))
+            return git_fatal ("cannot mkdir %s: %s", apart, strerror (errno));
+        char *whole = realpath (apart, NULL);
+        if (!whole) return git_fatal ("cannot read %s: %s", apart, strerror (errno));
+        snprintf (apart, sizeof apart, "%s", whole);
+        free (whole);
+        snprintf (line, sizeof line, "gitdir: %s\n", apart);
+        if (git_write_file (git_dir, line) < 0)
+            return git_fatal ("cannot write %s: %s", git_dir, strerror (errno));
+        snprintf (git_dir, sizeof git_dir, "%s", apart);
+    }
     int existed = stat (git_dir, &st) == 0 && S_ISDIR (st.st_mode);
     bgit_repo there;
     if (existed && bgit_repo_open (git_dir, &there) == 0) {
@@ -923,9 +981,9 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
     if (!sharing) {
         bgit_config cfg;
         int again = existed && bgit_repo_open (git_dir, &there) == 0;
-        bgit_config_load (&cfg, again ? &there : NULL, git_overrides, git_n_overrides);
+        int wrong = bgit_config_load (&cfg, again ? &there : NULL, git_overrides, git_n_overrides) < 0;
         if (again) bgit_repo_release (&there);
-        int wrong = git_shared_settings (&cfg) < 0;
+        wrong = wrong || git_shared_settings (&cfg) < 0;
         bgit_config_release (&cfg);
         if (wrong) return GIT_EXIT_FATAL;
     }
@@ -939,6 +997,8 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
         "refs/tags", "info", "hooks", NULL
     };
     for (int i = 0; subdirs[i]; i++) {
+        /* The last two are of the template that is usual. */
+        if (i >= 6 && template) break;
         char path[4096];
         if (snprintf (path, sizeof path, "%s/%s", git_dir, subdirs[i]) >=
             (int) sizeof path)
@@ -949,6 +1009,15 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
 
     char path[4096], content[4096];
     snprintf (path, sizeof path, "%s/HEAD", git_dir);
+    if (*pattern && access (pattern, F_OK) < 0) {
+        fflush (stdout);
+        fprintf (stderr, "warning: templates not found in %s\n", template);
+    } else if (*pattern) {
+        int was = access (path, F_OK) == 0, status = git_template_copy (pattern, git_dir);
+        if (status) return status;
+        /* The branch is for this command to say. */
+        if (!was) unlink (path);
+    }
     /* What has no HEAD is a folder like any other, not a repository. */
     existed = access (path, F_OK) == 0;
     if (given && existed) {
@@ -973,6 +1042,14 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
          (work && bgit_config_set_file (path, "core.worktree", work, 0) < 0)))
         return git_fatal ("cannot write %s: %s", path, strerror (errno));
     free (work);
+    if (!existed && template) {
+        /* The file may be the template's. */
+        if (bgit_config_set_file (path, "core.repositoryformatversion", "0", 0) < 0 ||
+            bgit_config_set_file (path, "core.filemode", "true", 0) < 0 ||
+            bgit_config_set_file (path, "core.bare", bare ? "true" : "false", 0) < 0 ||
+            (!bare && bgit_config_set_file (path, "core.logallrefupdates", "true", 0) < 0))
+            return GIT_EXIT_FATAL;
+    }
     bgit_share (path);
     if (shared) {
         char mode[16];
@@ -984,19 +1061,19 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
     }
 
     snprintf (path, sizeof path, "%s/description", git_dir);
-    if (access (path, F_OK) != 0 &&
+    if (!template && access (path, F_OK) != 0 &&
         git_write_file (path, "Unnamed repository; edit this file "
                               "'description' to name the repository.\n") < 0)
         return git_fatal ("cannot write %s: %s", path, strerror (errno));
-    bgit_share (path);
+    if (!template) bgit_share (path);
 
     snprintf (path, sizeof path, "%s/info/exclude", git_dir);
-    if (access (path, F_OK) != 0 &&
+    if (!template && access (path, F_OK) != 0 &&
         git_write_file (path,
                         "# git ls-files --others --exclude-from=.git/info/exclude\n"
                         "# Lines that start with '#' are comments.\n") < 0)
         return git_fatal ("cannot write %s: %s", path, strerror (errno));
-    bgit_share (path);
+    if (!template) bgit_share (path);
 
     if (!quiet) {
         char *absolute = realpath (git_dir, NULL);
@@ -1743,7 +1820,7 @@ git_cat_file_batch (git_context *ctx, int with_content, int all_objects)
     size_t cap = 0;
     ssize_t got;
     clearerr (stdin);
-    while ((got = getline (&line, &cap, stdin)) > 0) {
+    while ((got = bgit_getline (&line, &cap, stdin)) > 0) {
         while (got > 0 && (line[got - 1] == '\n' || line[got - 1] == '\r'))
             line[--got] = '\0';
         if (!got) continue;
@@ -1956,7 +2033,7 @@ git_cmd_hash_object (git_context *ctx, WORD_LIST *args)
         size_t cap = 0;
         ssize_t got;
         clearerr (stdin);
-        while ((got = getline (&line, &cap, stdin)) > 0) {
+        while ((got = bgit_getline (&line, &cap, stdin)) > 0) {
             while (got > 0 && (line[got - 1] == '\n' || line[got - 1] == '\r'))
                 line[--got] = '\0';
             if (!got) continue;
@@ -2312,16 +2389,15 @@ git_version_cmp (const char *s1, const char *s2)
 /* ---- reflog ------------------------------------------------------------ */
 
 struct git_pretty;
+static int git_reflog_verb (git_context *ctx, WORD_LIST *args, int *mine);
 
 /* The log of a ref is `log -g`, a line for each entry. */
 static int
 git_cmd_reflog (git_context *ctx, WORD_LIST *args)
 {
-    static const char *const others[] = { "expire", "delete", "drop", "exists", "list", "write" };
+    int other = 0, done = git_reflog_verb (ctx, args, &other);
+    if (other) return done;
     if (args && !strcmp (args->word->word, "show")) args = args->next;
-    else for (size_t i = 0; args && i < sizeof others / sizeof *others; i++)
-        if (!strcmp (args->word->word, others[i]))
-            return git_usage ("git reflog [show] [<log-options>] [<ref>]");
     WORD_LIST *oneline = make_word_list (make_word ("--pretty=oneline"), args);
     WORD_LIST *all = make_word_list (make_word ("-g"),
                                      make_word_list (make_word ("--abbrev-commit"), oneline));
@@ -3339,6 +3415,12 @@ git_cmd_ls_files (git_context *ctx, WORD_LIST *args)
             continue;
         struct stat st;
         int gone = lstat (full, &st) < 0;
+        if (gone && errno != ENOENT && errno != ENOTDIR) {
+            int why = errno;
+            fflush (stdout);
+            fprintf (stderr, "error: cannot lstat '%s': %s\n", entries[i].path, strerror (why));
+            continue;
+        }
         if (deleted && gone)
             status = git_ls_show (&ls, entries[i].path, &entries[i], 'R');
         if (modified && !status &&
@@ -4147,8 +4229,11 @@ git_cmd_var (git_context *ctx, WORD_LIST *args)
     bgit_repo repo;
     int have_repo = bgit_repo_discover (".", &repo) == 0;
     bgit_config cfg;
-    bgit_config_load (&cfg, have_repo ? &repo : NULL, git_overrides,
-                      git_n_overrides);
+    if (bgit_config_load (&cfg, have_repo ? &repo : NULL, git_overrides, git_n_overrides) < 0) {
+        bgit_config_release (&cfg);
+        if (have_repo) bgit_repo_release (&repo);
+        return GIT_EXIT_FATAL;
+    }
     char ident[GIT_WHO_SIZE];
     int status = 0;
     if (!strcmp (name, "GIT_AUTHOR_IDENT") || !strcmp (name, "GIT_COMMITTER_IDENT")) {
@@ -4221,6 +4306,20 @@ git_state_load (git_context *ctx, struct git_state *state)
             }
             state->have_head = 0;
             *state->head = *state->head_tree = '\0';
+        }
+    }
+    else {
+        /* Without a commit is only a branch that has no file. One that holds something
+           else is broken, and to go on as if it were new would lose what it had. */
+        char path[4096];
+        struct stat st;
+        if (symref && bgit_ref_path (&ctx->repo, symref, path, sizeof path) == 0 &&
+            stat (path, &st) == 0 && S_ISREG (st.st_mode)) {
+            git_fatal ("cannot lock ref 'HEAD': unable to resolve reference '%s': "
+                       "reference broken", symref);
+            free (symref);
+            git_state_release (state);
+            return -1;
         }
     }
     if (!symref) {
@@ -4320,7 +4419,8 @@ git_path_beyond (const git_context *ctx, const char *path)
         *at = '\0';
         int rc = lstat (full, &st);
         *at = '/';
-        if (rc < 0) return 2;
+        /* Where it cannot be told, the look at the file itself says so. */
+        if (rc < 0) return errno == ENOENT || errno == ENOTDIR ? 2 : 0;
         if (S_ISLNK (st.st_mode)) return 1;
         if (!S_ISDIR (st.st_mode)) return 2;
     }
@@ -4408,7 +4508,13 @@ git_update_one (git_context *ctx, struct git_state *state, const char *name, int
         if (verbose) printf ("remove '%s'\n", path);
         return 0;
     }
-    int there = lstat (full, &st) == 0 && !git_path_beyond (ctx, path);
+    int seen = lstat (full, &st) == 0, cause = errno, beyond = git_path_beyond (ctx, path);
+    int there = seen && !beyond;
+    if (!seen && !beyond && cause != ENOENT && cause != ENOTDIR) {
+        fflush (stdout);
+        fprintf (stderr, "error: lstat(\"%s\"): %s\n", path, strerror (cause));
+        return git_fatal ("Unable to process path %s", path);
+    }
     /* One that git is not to look at is taken as it stands. */
     int marked = held && !(held->flags & 0x3000) && !(remove && !there) &&
                  ((held->flags & 0x8000) || (held->flags2 & 0x4000));
@@ -4594,7 +4700,7 @@ git_update_lines (struct git_state *state)
     size_t size = 0;
     int status = 0;
     clearerr (stdin);
-    while (!status && getline (&line, &size, stdin) > 0) {
+    while (!status && bgit_getline (&line, &size, stdin) > 0) {
         bgit_index_entry entry;
         int gone = 0;
         line[strcspn (line, "\n")] = '\0';
@@ -5014,7 +5120,16 @@ git_stage_held (git_context *ctx, struct git_state *state,
         const char *slash = strrchr (names[i], '/');
         size_t above = slash ? (size_t) (slash - names[i]) : 0;
         int same = above && !strncmp (folder, names[i], above) && !folder[above];
-        int gone = lstat (full, &st) < 0 || (!same && git_path_beyond (ctx, names[i]));
+        int gone = lstat (full, &st) < 0, why = errno;
+        int beyond = !same && git_path_beyond (ctx, names[i]);
+        errno = why;
+        if (gone && !beyond && why != ENOENT && why != ENOTDIR && how->whole) {
+            status = git_fatal ("unable to stat '%s': %s", names[i], strerror (why));
+            continue;
+        }
+        /* What cannot be reached stays as it is, and is not taken for deleted. */
+        if (gone && !beyond && bgit_worktree_unseen (names[i])) continue;
+        gone = gone || beyond;
         if (!gone && !same) {
             memcpy (folder, names[i], above);
             folder[above] = '\0';
@@ -5091,8 +5206,12 @@ git_stage_new (git_context *ctx, struct git_state *state,
             rc = git_stage_repository (ctx, state, path, how);
         }
         else if (snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree,
-                           path) >= (int) sizeof full || lstat (full, &st) < 0)
+                           path) >= (int) sizeof full)
             continue;
+        else if (lstat (full, &st) < 0) {
+            if (bgit_worktree_unseen (path)) status = git_fatal ("adding files failed");
+            continue;
+        }
         else rc = git_stage_one (ctx, state, path, &st, how, 1);
         if (rc < 0) status = GIT_EXIT_FATAL;
         else if (rc && how->skip_errors) status = 1;
@@ -5288,8 +5407,10 @@ git_add_refresh (git_context *ctx, struct git_state *state,
         struct stat st;
         snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, entry->path);
         if ((entry->flags >> 12) & 3) kind = 'U';
-        else if (lstat (full, &st) < 0 || git_path_beyond (ctx, entry->path))
-            kind = 'D';
+        else if (lstat (full, &st) < 0) {
+            if (!bgit_worktree_unseen (entry->path)) kind = 'D';
+        }
+        else if (git_path_beyond (ctx, entry->path)) kind = 'D';
         else if (entry->flags2 & 0x2000) kind = 'A';
         else if (!bgit_worktree_matches (&ctx->odb, full, entry, &st))
             kind = (entry->mode & 0170000) ==
@@ -5447,6 +5568,8 @@ git_cmd_add (git_context *ctx, WORD_LIST *args)
     if (how.new_files &&
         bgit_worktree_walk (&ctx->repo, git_new_file, &found) < 0)
         status = GIT_EXIT_FATAL;
+    if (!status && found.n && bgit_ignore_blind && !how.force)
+        status = git_fatal ("without the rules in it nobody can say what is ignored; make it readable first");
     if (found.n > 1)
         qsort (found.paths, found.n, sizeof *found.paths, git_names_order);
     int named = status ? status
@@ -7081,6 +7204,9 @@ git_cmd_status (git_context *ctx, WORD_LIST *args)
    commit, log, show and diff all take these, so the shape is declared before
    the first of them; the code is written out below, beside git diff. */
 struct git_diff_format {
+    int submodule;                      /* GIT_SUBMODULE_*: how a submodule's change
+                                           is shown, or 0 where nothing said so */
+    int ita_visible;                    /* what add -N noted is an empty file */
     int patch, stat, numstat, shortstat, summary, name_only, name_status;
     int raw;                            /* the :<modes> <ids> <status> lines */
     int check;                          /* --check: the whitespace a change brings */
@@ -7307,11 +7433,11 @@ git_sign_object (git_context *ctx, const char *named, const char *ident,
     rewind (status_file);
     char line[4096];
     int created = 0;
-    while (fgets (line, sizeof line, status_file))
+    while (bgit_fgets (line, sizeof line, status_file))
         if (!strncmp (line, "[GNUPG:] SIG_CREATED ", 21)) created = 1;
     if (waited != child || !WIFEXITED (status) || WEXITSTATUS (status) || !created) {
         rewind (status_file);
-        while (fgets (line, sizeof line, status_file)) fputs (line, stderr);
+        while (bgit_fgets (line, sizeof line, status_file)) fputs (line, stderr);
         fputs ("error: gpg failed to sign the data\n", stderr);
         goto done;
     }
@@ -11215,6 +11341,11 @@ git_diff_format_done (struct git_diff_format *format)
 }
 
 /* Take W if it selects a format, and say whether it did. */
+static int git_run_in_to (const char *directory, const char *const *args, int n_args,
+                          int submodule, FILE *out, int silent);
+static int git_submodule_name_ok (const char *name);
+#include "git-submodule-diff.h"
+
 static int git_diff_more_option (struct git_diff_format *format, const char *w);
 
 static int
@@ -11223,6 +11354,10 @@ git_diff_format_option (struct git_diff_format *format, const char *w,
 {
     if (!strcmp (w, "-p") || !strcmp (w, "-u") || !strcmp (w, "--patch"))
         format->patch = 1;
+    else if (!strcmp (w, "--output") && next) {
+        git_diff_output (next);
+        return 2;
+    }
     else if (!strcmp (w, "--stat")) format->stat = 1;
     else if (!strcmp (w, "--word-diff")) format->word_diff = 1;
     else if (!strncmp (w, "--word-diff=", 12)) {
@@ -11514,6 +11649,11 @@ git_diff_options (git_context *ctx, const struct git_diff_format *format,
     if (format->prefix_old) options->prefix_old = format->prefix_old;
     if (format->prefix_new) options->prefix_new = format->prefix_new;
     if (format->no_prefix) options->prefix_old = options->prefix_new = "";
+    git_submodule_form = format->submodule;
+    if (format->submodule > GIT_SUBMODULE_SHORT) {
+        options->submodule = git_submodule_change;
+        options->submodule_ctx = ctx;
+    }
     return 0;
 }
 
@@ -11791,6 +11931,7 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
         : which == GIT_DIFF_FILES ? "git diff-files [-q] [<option>...] [<path>...]"
         : "git diff [-p] [--stat] [--name-only | --name-status] "
           "[--cached] [--ignore-submodules[=<when>]] "
+          "[--submodule[=(short | log | diff)]] [--output=<file>] "
           "[<commit> [<commit>]] [-- <path>...]\n"
           "   or: git diff [<option>...] --no-index <path> <path>";
     struct git_diff_format format;
@@ -11877,6 +12018,9 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
     if (which) {
         if (format.color == 1) git_paint_start (ctx, "diff", 1);
     } else {
+        /* What is for scripts does not follow the setting. */
+        if (which != GIT_DIFF_ITSELF && !format.submodule)
+            format.submodule = GIT_SUBMODULE_SHORT;
         int bad = git_diff_format_settle (ctx, &format);
         if (bad) return bad;
         const char *named = bgit_config_get (&ctx->cfg, "diff.mnemonicPrefix");
@@ -11950,6 +12094,8 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
     /* The index alone is held against it. */
     git_state_no_head = cached && !n_revs ? 1 : 2;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
+    for (size_t i = 0; format.ita_visible && i < state.n_index; i++)
+        state.index[i].flags2 &= (uint16_t) ~0x2000;
 
     git_submodules_paths = paths;
     git_submodules_n_paths = n_paths;
@@ -12008,6 +12154,28 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
         }
         git_whole_old_tree (ctx, &format, tree);
         rc = bgit_diff_entries (files, n_files, working, n_working, &entries, &n);
+        /* A submodule at the same commit with changes of its own. */
+        size_t n_before = n, at = 0;
+        for (size_t i = 0; rc >= 0 && i < n_working; i++) {
+            if (working[i].mode != 0160000) continue;
+            while (at < n_files && strcmp (files[at].path, working[i].path) < 0) at++;
+            if (at == n_files) break;
+            if (strcmp (files[at].path, working[i].path) || files[at].mode != 0160000 ||
+                memcmp (files[at].sha, working[i].sha, 20) ||
+                !bgit_submodule_state (&ctx->repo, working[i].path)) continue;
+            bgit_diff_entry *grown = realloc (entries, (n + 1) * sizeof *grown);
+            if (!grown) { rc = -1; break; }
+            entries = grown;
+            bgit_diff_entry *entry = &entries[n];
+            memset (entry, 0, sizeof *entry);
+            if (!(entry->path = strdup (working[i].path))) { rc = -1; break; }
+            entry->status = 'M';
+            entry->old_mode = entry->new_mode = 0160000;
+            bgit_sha_to_hex (working[i].sha, entry->old_sha);
+            memcpy (entry->new_sha, entry->old_sha, sizeof entry->new_sha);
+            n++;
+        }
+        if (n > n_before) qsort (entries, n, sizeof *entries, git_diff_entry_order);
         if (rc >= 0 && (format.merges == GIT_MERGES_COMBINED ||
                         format.merges == GIT_MERGES_DENSE))
             git_worktree_sides (ctx, &state, files, n_files, working, n_working, paths,
@@ -12360,7 +12528,7 @@ git_cmd_diff_tree (git_context *ctx, WORD_LIST *args)
     if (from_stdin) {
         char *line = NULL;
         size_t room = 0;
-        while (!rc && getline (&line, &room, stdin) > 0) {
+        while (!rc && bgit_getline (&line, &room, stdin) > 0) {
             char *second;
             line[strcspn (line, "\n")] = '\0';
             second = strchr (line, ' ');
@@ -12827,8 +12995,10 @@ static int
 git_reset_merge (git_context *ctx, struct git_state *state, const char *tree)
 {
     struct bgit_lost lost;
+    bgit_sparse_short = bgit_sparse_spare = 1;
     int rc = bgit_checkout_reset (&ctx->repo, &ctx->odb, tree, &state->index,
                                   &state->n_index, &lost);
+    bgit_sparse_short = bgit_sparse_spare = 0;
     if (rc > 0) git_lost_first (&lost);
     else bgit_lost_release (&lost);
     if (!rc && git_index_store (ctx, state->index, state->n_index) < 0) rc = -1;
@@ -12922,8 +13092,10 @@ git_go_to (git_context *ctx, struct git_state *state, const char *tree, int forc
         else bgit_lost_release (&lost);
         if (rc) return rc < 0 ? -1 : 2;
     }
-    return bgit_checkout_tree (&ctx->repo, &ctx->odb, tree, &state->index,
-                               &state->n_index);
+    bgit_sparse_short = bgit_sparse_spare = force != 2;
+    int rc = bgit_checkout_tree (&ctx->repo, &ctx->odb, tree, &state->index, &state->n_index);
+    bgit_sparse_short = bgit_sparse_spare = 0;
+    return rc;
 }
 
 /* Whether a conflict is still open, said the way checkout does. */
@@ -13701,6 +13873,7 @@ git_reset_report (git_context *ctx, struct git_state *state)
             continue;
         struct stat st;
         int gone = lstat (full, &st) < 0;
+        if (gone && bgit_worktree_unseen (state->index[i].path)) continue;
         /* Without its file on purpose; one that is there is looked at. */
         if ((state->index[i].flags2 & BGIT_SKIP_WORKTREE) &&
             (gone || !bgit_sparse_of (&ctx->repo)->on))
@@ -13837,6 +14010,7 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
     if (merge || keep) {
         struct bgit_lost lost;
         int rc;
+        bgit_sparse_short = 1;
         if (keep) {
             rc = bgit_checkout_move (&ctx->repo, &ctx->odb, state.have_head
                                      ? state.head_tree : NULL, tree, &state.index,
@@ -14600,7 +14774,7 @@ git_apply_clears (const struct git_apply_plan *plan, const char *path, const cha
     DIR *dir = opendir (path);
     if (!dir) return 0;
     int clear = 1;
-    for (struct dirent *entry; clear && (entry = readdir (dir)); ) {
+    for (struct dirent *entry; clear && (entry = bgit_readdir (dir)); ) {
         char below[4096], its[4096];
         struct stat st;
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
@@ -14660,7 +14834,13 @@ git_apply_place (git_context *ctx, const struct git_apply_plan *plan,
                 status = git_fatal ("path too long: '%s'", name);
                 goto out;
             }
-            if (lstat (full, &st) < 0) on_disk = 0;
+            if (lstat (full, &st) < 0) {
+                on_disk = 0;
+                if (errno != ENOENT && errno != ENOTDIR) {
+                    status = git_fatal ("cannot look at '%s': %s", part, strerror (errno));
+                    goto out;
+                }
+            }
             else if (!S_ISDIR (st.st_mode)) {
                 on_disk = 0;
                 if (!gone) mode = S_ISLNK (st.st_mode) ? 0120000 : 0100644;
@@ -14693,7 +14873,7 @@ static void
 git_apply_empty_dir (const char *path)
 {
     DIR *dir = opendir (path);
-    for (struct dirent *entry; dir && (entry = readdir (dir)); ) {
+    for (struct dirent *entry; dir && (entry = bgit_readdir (dir)); ) {
         char below[4096];
         if (strcmp (entry->d_name, ".") && strcmp (entry->d_name, "..") &&
             snprintf (below, sizeof below, "%s/%s", path, entry->d_name) < (int) sizeof below)
@@ -15545,9 +15725,9 @@ git_am_state_read (git_context *ctx, const char *name, char *out, size_t outsz)
 {
     char path[4096];
     git_am_state_path (ctx, name, path, sizeof path);
-    FILE *f = fopen (path, "r");
+    FILE *f = bgit_fopen (path, "r");
     if (!f) return -1;
-    if (!fgets (out, (int) outsz, f)) { fclose (f); return -1; }
+    if (!bgit_fgets (out, (int) outsz, f)) { fclose (f); return -1; }
     fclose (f);
     size_t at = strlen (out);
     while (at && (out[at - 1] == '\n' || out[at - 1] == '\r')) out[--at] = '\0';
@@ -15562,7 +15742,7 @@ git_am_state_clear (git_context *ctx)
     DIR *handle = opendir (path);
     if (handle) {
         struct dirent *entry;
-        while ((entry = readdir (handle))) {
+        while ((entry = bgit_readdir (handle))) {
             if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, ".."))
                 continue;
             char one[4096];
@@ -15956,8 +16136,11 @@ git_cmd_patch_id (git_context *ctx, WORD_LIST *args)
     bgit_repo repo;
     int have_repo = bgit_repo_discover (".", &repo) == 0;
     bgit_config cfg;
-    bgit_config_load (&cfg, have_repo ? &repo : NULL,
-                      git_overrides, git_n_overrides);
+    if (bgit_config_load (&cfg, have_repo ? &repo : NULL, git_overrides, git_n_overrides) < 0) {
+        bgit_config_release (&cfg);
+        if (have_repo) bgit_repo_release (&repo);
+        return GIT_EXIT_FATAL;
+    }
     int configured_verbatim, configured_stable;
     if (git_patch_id_config_bool (&cfg, "patchid.verbatim", 0,
                                   &configured_verbatim) < 0 ||
@@ -15981,7 +16164,7 @@ git_cmd_patch_id (git_context *ctx, WORD_LIST *args)
     ssize_t got;
     int status = 0;
     clearerr (stdin);
-    while ((got = getline (&line, &capacity, stdin)) >= 0) {
+    while ((got = bgit_getline (&line, &capacity, stdin)) >= 0) {
         size_t len = (size_t) got;
         if ((!strncmp (line, "commit ", 7) || !strncmp (line, "From ", 5) ||
              strncmp (line, "\\ ", 2)) &&
@@ -16959,10 +17142,10 @@ git_cmd_count_objects (git_context *ctx, WORD_LIST *args)
     unsigned long long count = 0, size = 0, garbage = 0, garbage_size = 0;
     unsigned long long packable = 0;
     if (objects) {
-        DIR *top = opendir (objects);
+        DIR *top = bgit_opendir (objects);
         if (top) {
             struct dirent *entry;
-            while ((entry = readdir (top))) {
+            while ((entry = bgit_readdir (top))) {
                 if (strlen (entry->d_name) != 2 ||
                     !isxdigit ((unsigned char) entry->d_name[0]) ||
                     !isxdigit ((unsigned char) entry->d_name[1]))
@@ -16971,10 +17154,10 @@ git_cmd_count_objects (git_context *ctx, WORD_LIST *args)
                 if ((size_t) snprintf (dir, sizeof dir, "%s/%s", objects,
                                        entry->d_name) >= sizeof dir)
                     continue;
-                DIR *inner = opendir (dir);
+                DIR *inner = bgit_opendir (dir);
                 if (!inner) continue;
                 struct dirent *one;
-                while ((one = readdir (inner))) {
+                while ((one = bgit_readdir (inner))) {
                     if (one->d_name[0] == '.') continue;
                     char path[4096];
                     if ((size_t) snprintf (path, sizeof path, "%s/%s", dir,
@@ -17012,10 +17195,10 @@ git_cmd_count_objects (git_context *ctx, WORD_LIST *args)
     if (objects &&
         (size_t) snprintf (pack_dir, sizeof pack_dir, "%s/pack",
                            objects) < sizeof pack_dir) {
-        DIR *handle = opendir (pack_dir);
+        DIR *handle = bgit_opendir (pack_dir);
         if (handle) {
             struct dirent *entry;
-            while ((entry = readdir (handle))) {
+            while ((entry = bgit_readdir (handle))) {
                 size_t len = strlen (entry->d_name);
                 if (len < 5 || strcmp (entry->d_name + len - 4, ".idx")) continue;
                 char path[4096];
@@ -17659,7 +17842,7 @@ git_fsck_reach (struct git_fsck *f, struct git_fsck_walk *walk)
 static DIR *
 git_fsck_opendir (struct git_fsck *f, const char *dir)
 {
-    DIR *handle = opendir (dir);
+    DIR *handle = bgit_opendir (dir);
     if (!handle && errno != ENOENT && errno != ENOTDIR)
         git_fsck_unsure (f, "cannot read %s: %s", dir, strerror (errno));
     return handle;
@@ -17731,7 +17914,7 @@ git_fsck_below (struct git_fsck *f, struct git_fsck_walk *walk, const char *dir,
 {
     DIR *handle = git_fsck_opendir (f, dir);
     struct dirent *entry;
-    while (handle && (entry = readdir (handle))) {
+    while (handle && (entry = bgit_readdir (handle))) {
         size_t len = strlen (entry->d_name);
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..") ||
             (len > 5 && !strcmp (entry->d_name + len - 5, ".lock")))
@@ -17824,7 +18007,7 @@ git_fsck_under_way (struct git_fsck *f, struct git_fsck_walk *walk, const char *
             git_fsck_below (f, walk, path, git_fsck_named_in);
     DIR *handle = git_fsck_opendir (f, dir);
     struct dirent *entry;
-    while (handle && (entry = readdir (handle))) {
+    while (handle && (entry = bgit_readdir (handle))) {
         size_t len = strlen (entry->d_name);
         if (strspn (entry->d_name, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_") != len ||
             !strcmp (entry->d_name, "HEAD") ||
@@ -17844,7 +18027,7 @@ git_fsck_reflog_roots (struct git_fsck *f, struct git_fsck_walk *walk,
     DIR *handle = git_fsck_opendir (f, dir);
     if (!handle) return;
     struct dirent *entry;
-    while ((entry = readdir (handle))) {
+    while ((entry = bgit_readdir (handle))) {
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, ".."))
             continue;
         char path[4096];
@@ -17862,14 +18045,14 @@ git_fsck_reflog_roots (struct git_fsck *f, struct git_fsck_walk *walk,
             git_fsck_reflog_roots (f, walk, path);
             continue;
         }
-        FILE *log = fopen (path, "r");
+        FILE *log = bgit_fopen (path, "r");
         if (!log) {
             if (errno != ENOENT) git_fsck_unsure (f, "cannot read %s: %s", path, strerror (errno));
             continue;
         }
         char *line = NULL;
         size_t room = 0;
-        while (getline (&line, &room, log) >= 0) {
+        while (bgit_getline (&line, &room, log) >= 0) {
             if (strlen (line) < 82) continue;
             char old_sha[41], new_sha[41];
             memcpy (old_sha, line, 40);
@@ -18026,7 +18209,7 @@ git_fsck_heads (struct git_fsck *f, struct git_fsck_walk *walk, int reflogs,
             git_fsck_reflog_roots (f, walk, path);
         DIR *handle = git_fsck_opendir (f, trees);
         struct dirent *entry;
-        while (handle && (entry = readdir (handle))) {
+        while (handle && (entry = bgit_readdir (handle))) {
             char dir[4096];
             struct stat st;
             if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
@@ -19548,7 +19731,7 @@ git_cmd_name_rev (git_context *ctx, WORD_LIST *args)
     if (from_stdin) {
         char line[8192];
         clearerr (stdin);
-        while (fgets (line, sizeof line, stdin)) {
+        while (bgit_fgets (line, sizeof line, stdin)) {
             /* Every id in the line is named where it stands, which is what
                annotating a stream means. */
             size_t at = 0;
@@ -20252,9 +20435,9 @@ static void
 git_prune_leftovers (const struct git_fsck *f, const char *dir, int dry_run,
                      int verbose, time_t expire)
 {
-    DIR *handle = opendir (dir);
+    DIR *handle = bgit_opendir (dir);
     struct dirent *entry;
-    while (handle && (entry = readdir (handle))) {
+    while (handle && (entry = bgit_readdir (handle))) {
         char path[4096];
         struct stat st;
         if (strncmp (entry->d_name, "tmp_", 4) &&
@@ -20311,10 +20494,10 @@ git_prune_run (git_context *ctx, int dry_run, int verbose, time_t expire,
         git_prune_leftovers (&walk_state, objects, dry_run, verbose, expire);
         if (snprintf (packs, sizeof packs, "%s/pack", objects) < (int) sizeof packs)
             git_prune_leftovers (&walk_state, packs, dry_run, verbose, expire);
-        DIR *top = opendir (objects);
+        DIR *top = bgit_opendir (objects);
         if (top) {
             struct dirent *entry;
-            while ((entry = readdir (top))) {
+            while ((entry = bgit_readdir (top))) {
                 char path[4096];
                 if (strlen (entry->d_name) != 2 ||
                     !isxdigit ((unsigned char) entry->d_name[0]) ||
@@ -20325,10 +20508,10 @@ git_prune_run (git_context *ctx, int dry_run, int verbose, time_t expire,
                                        entry->d_name) >= sizeof dir)
                     continue;
                 git_prune_leftovers (&walk_state, dir, dry_run, verbose, expire);
-                DIR *inner = opendir (dir);
+                DIR *inner = bgit_opendir (dir);
                 if (!inner) continue;
                 struct dirent *one;
-                while ((one = readdir (inner))) {
+                while ((one = bgit_readdir (inner))) {
                     if (strlen (one->d_name) != 38) continue;
                     char sha[41];
                     sha[0] = entry->d_name[0];
@@ -20781,8 +20964,9 @@ git_cmd_grep (git_context *ctx, WORD_LIST *args)
                                    entries[i].path) >= sizeof full)
                 continue;
             struct stat st;
-            if (lstat (full, &st) < 0 || !S_ISREG (st.st_mode)) continue;
-            if (access (full, R_OK) < 0) {
+            int there = lstat (full, &st) == 0;
+            if (there ? !S_ISREG (st.st_mode) : errno == ENOENT || errno == ENOTDIR) continue;
+            if (!there || access (full, R_OK) < 0) {
                 fflush (stdout);
                 fprintf (stderr, "error: failed to stat '%s': %s\n", shown, strerror (errno));
                 continue;
@@ -20879,7 +21063,7 @@ git_shortlog_read (struct git_shortlog *log, int email)
     char who[GIT_WHO_SIZE] = "";
     int want_subject = 0;
     char subject[4096] = "";
-    while (fgets (line, sizeof line, stdin)) {
+    while (bgit_fgets (line, sizeof line, stdin)) {
         size_t len = strlen (line);
         while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
             line[--len] = '\0';
@@ -21139,6 +21323,7 @@ struct git_submodule {
     char url[4096];      /* as .gitmodules writes it, which may be relative */
     char sha[41];        /* the commit the index records */
     int named;           /* .gitmodules has a section for it */
+    int unmerged;        /* two sides want another commit of it */
 };
 
 static int git_remove_path (const char *full);
@@ -21265,7 +21450,16 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
                 marks[i] = 'l';         /* a file of the user's */
                 continue;
             }
-            if (lstat (full, &st) < 0 || (S_ISDIR (st.st_mode) && !link)) continue;
+            if (lstat (full, &st) < 0) {
+                int why = errno;
+                if (why == ENOENT || why == ENOTDIR) continue;
+                fflush (stdout);
+                fprintf (stderr, "warning: failed to stat '%s': %s\n", entry->path,
+                         strerror (why));
+                if (!cached) status = git_fatal ("git rm: '%s': %s", entry->path, strerror (why));
+                continue;
+            }
+            if (S_ISDIR (st.st_mode) && !link) continue;
             /* Also a file git is told to do without is looked at before it goes. */
             bgit_index_entry seen = *entry;
             seen.flags2 &= ~0x4000;
@@ -21555,11 +21749,11 @@ git_merge_label (git_context *ctx, const char *name,
         char line[8192] = "";
         if (snprintf (path, sizeof path, "%s/FETCH_HEAD", ctx->repo.git_dir) <
             (int) sizeof path) {
-            FILE *file = fopen (path, "r");
+            FILE *file = bgit_fopen (path, "r");
             if (file) {
                 char *held = NULL;
                 size_t room = 0;
-                while (getline (&held, &room, file) >= 0) {
+                while (bgit_getline (&held, &room, file) >= 0) {
                     char *first = strchr (held, '\t');
                     if (!first || strncmp (first + 1, "\t", 1)) continue;
                     snprintf (line, sizeof line, "%s", first + 2);
@@ -22652,7 +22846,7 @@ git_cmd_pack_objects (git_context *ctx, WORD_LIST *args)
     bgit_idset seen;
     memset (&seen, 0, sizeof seen);
     clearerr (stdin);
-    while (fgets (line, sizeof line, stdin)) {
+    while (bgit_fgets (line, sizeof line, stdin)) {
         unsigned char sha[20];
         int is_new = 0;
         size_t id_len = strcspn (line, " \t\n\r");
@@ -22736,11 +22930,11 @@ git_old_packs (const char *pack_dir, struct git_old_pack **out, size_t *n_out)
     struct git_old_pack *packs = NULL;
     *out = NULL;
     *n_out = 0;
-    DIR *handle = opendir (pack_dir);
+    DIR *handle = bgit_opendir (pack_dir);
     if (!handle) return errno == ENOENT ? 0 : git_fatal ("cannot read %s", pack_dir);
     struct dirent *entry;
     int status = 0;
-    while (!status && (entry = readdir (handle))) {
+    while (!status && (entry = bgit_readdir (handle))) {
         size_t len = strlen (entry->d_name);
         char path[8300];
         struct stat st;
@@ -22871,10 +23065,10 @@ git_repack_unpack (git_context *ctx, const struct git_fsck *f, const struct git_
 static void
 git_repack_drop_midx (const char *pack_dir)
 {
-    DIR *handle = opendir (pack_dir);
+    DIR *handle = bgit_opendir (pack_dir);
     struct dirent *entry;
     char path[8300];
-    while (handle && (entry = readdir (handle)))
+    while (handle && (entry = bgit_readdir (handle)))
         if (!strncmp (entry->d_name, "multi-pack-index", 16) &&
             snprintf (path, sizeof path, "%s/%s", pack_dir, entry->d_name) < (int) sizeof path)
             unlink (path);
@@ -23034,16 +23228,16 @@ git_repack_run (git_context *ctx, int all, int remove_redundant, time_t expire)
         return git_fatal ("cannot reopen the object store");
     ctx->odb.quiet = 1;
     objects = ctx->odb.object_dirs[0];
-    DIR *top = opendir (objects);
+    DIR *top = bgit_opendir (objects);
     struct dirent *entry;
-    while (top && (entry = readdir (top))) {
+    while (top && (entry = bgit_readdir (top))) {
         char dir[4096];
         if (strlen (entry->d_name) != 2 || !bgit_all_hex (entry->d_name) ||
             snprintf (dir, sizeof dir, "%s/%s", objects, entry->d_name) >= (int) sizeof dir)
             continue;
-        DIR *inner = opendir (dir);
+        DIR *inner = bgit_opendir (dir);
         struct dirent *one;
-        while (inner && (one = readdir (inner))) {
+        while (inner && (one = bgit_readdir (inner))) {
             char sha[41];
             if (strlen (one->d_name) != 38) continue;
             snprintf (sha, sizeof sha, "%.2s%.38s", entry->d_name, one->d_name);
@@ -23072,10 +23266,10 @@ git_loose_count (git_context *ctx, unsigned long limit)
     if (!ctx->odb.n_object_dirs) return 0;
     const char *objects = ctx->odb.object_dirs[0];
     unsigned long count = 0;
-    DIR *top = opendir (objects);
+    DIR *top = bgit_opendir (objects);
     if (!top) return 0;
     struct dirent *entry;
-    while ((entry = readdir (top)) && count < limit) {
+    while ((entry = bgit_readdir (top)) && count < limit) {
         if (strlen (entry->d_name) != 2 ||
             !isxdigit ((unsigned char) entry->d_name[0]) ||
             !isxdigit ((unsigned char) entry->d_name[1]))
@@ -23084,10 +23278,10 @@ git_loose_count (git_context *ctx, unsigned long limit)
         if ((size_t) snprintf (dir, sizeof dir, "%s/%s", objects,
                                entry->d_name) >= sizeof dir)
             continue;
-        DIR *inner = opendir (dir);
+        DIR *inner = bgit_opendir (dir);
         if (!inner) continue;
         struct dirent *one;
-        while ((one = readdir (inner)) && count < limit)
+        while ((one = bgit_readdir (inner)) && count < limit)
             if (strlen (one->d_name) == 38) count++;
         closedir (inner);
     }
@@ -23104,11 +23298,11 @@ git_pack_count (git_context *ctx)
     if ((size_t) snprintf (dir, sizeof dir, "%s/pack",
                            ctx->odb.object_dirs[0]) >= sizeof dir)
         return 0;
-    DIR *handle = opendir (dir);
+    DIR *handle = bgit_opendir (dir);
     if (!handle) return 0;
     unsigned long count = 0;
     struct dirent *entry;
-    while ((entry = readdir (handle))) {
+    while ((entry = bgit_readdir (handle))) {
         size_t len = strlen (entry->d_name);
         if (len > 5 && !strcmp (entry->d_name + len - 5, ".pack")) count++;
     }
@@ -23187,17 +23381,39 @@ git_commit_set_walk (git_context *ctx, struct git_commit_set *set, const char *f
     return rc < 0 ? -1 : 0;
 }
 
+/* How a reflog is to be pruned by hand. */
+struct git_reflog_edit {
+    int dry, verbose, rewrite, updateref;
+    const long *drop;                   /* these entries, counted from the newest, and */
+    size_t n_drop;                      /* nothing else; NULL to go by age */
+    int expiring;            /* for git reflog expire, whose -n words it the same */
+};
+
+/* The new id of LINE, or nothing. */
+static void
+git_reflog_new_id (const char *line, size_t len, char id[41])
+{
+    *id = '\0';
+    if (len >= 81) snprintf (id, 41, "%.40s", line + 41);
+}
+
 /* One reflog, with the entries that have been there long enough taken out.
    An entry the ref can still be walked back to is kept longer than one it
    cannot, which is the difference between gc's two cutoffs. The file stays
    even when nothing is left in it, as git leaves it. */
 static void
 git_gc_expire_log (git_context *ctx, const char *path, const char *refname,
-                   time_t keep_after, time_t keep_unreachable_after)
+                   time_t keep_after, time_t keep_unreachable_after,
+                   const struct git_reflog_edit *how)
 {
+    static const struct git_reflog_edit plain;
+    if (!how) how = &plain;
     unsigned char *raw = NULL;
     size_t len = 0;
     if (bgit_slurp_file (path, &raw, &len) < 0) return;
+    long left = 0;
+    for (size_t i = 0; i < len; i++) left += raw[i] == '\n' || i + 1 == len;
+    char last[41] = "";
     char tip[41] = "";
     if (bgit_ref_resolve (&ctx->repo, refname, tip, NULL) != 0 ||
         !bgit_all_hex (tip))
@@ -23249,7 +23465,10 @@ git_gc_expire_log (git_context *ctx, const char *path, const char *refname,
             scan = space;
         }
         int keep = 1;
-        if (line_len && fields == 2) {
+        left--;
+        if (how->drop) {
+            for (size_t k = 0; k < how->n_drop; k++) keep &= how->drop[k] != left;
+        } else if (line_len && fields == 2) {
             if (when <= (long long) keep_after) keep = 0;
             else if (when <= (long long) keep_unreachable_after && line_len > 81 && sure && *tip) {
                 /* Both ends count, except for the start from nothing. */
@@ -23262,15 +23481,21 @@ git_gc_expire_log (git_context *ctx, const char *path, const char *refname,
                         keep = 0;
             }
         }
+        if (how->verbose && line_len)
+            printf ("%s %.*s\n", keep ? "keep" : how->dry && !how->expiring ? "would prune" : "prune",
+                    tab ? (int) (line + line_len - tab - 1) : 0, tab ? tab + 1 : "");
         if (keep && line_len) {
             memcpy (kept + kept_len, line, line_len);
+            if (how->rewrite && line_len >= 81) memcpy (kept + kept_len, *last ? last : GIT_NULL_ID, 40);
+            git_reflog_new_id (line, line_len, last);
             kept_len += line_len;
             kept[kept_len++] = '\n';
         }
         at = end + 1;
     }
     struct stat now;
-    if (kept_len != len && stat (path, &now) == 0 && (size_t) now.st_size == len) {
+    if (!how->dry && (kept_len != len || how->rewrite) && stat (path, &now) == 0 &&
+        (size_t) now.st_size == len) {
         char temp[4096];
         if ((size_t) snprintf (temp, sizeof temp, "%s.gc-%ld", path,
                                (long) getpid ()) < sizeof temp) {
@@ -23357,10 +23582,10 @@ static void
 git_gc_expire_reflogs (git_context *ctx, const char *dir, const char *prefix,
                        const struct git_reflog_rule *rules, size_t n_rules)
 {
-    DIR *handle = opendir (dir);
+    DIR *handle = bgit_opendir (dir);
     if (!handle) return;
     struct dirent *entry;
-    while ((entry = readdir (handle))) {
+    while ((entry = bgit_readdir (handle))) {
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, ".."))
             continue;
         char path[4096], name[4096];
@@ -23384,11 +23609,13 @@ git_gc_expire_reflogs (git_context *ctx, const char *dir, const char *prefix,
         if (snprintf (ref, sizeof ref, "%s/%s", ctx->repo.common_dir, name) >= (int) sizeof ref ||
             bgit_lock_try (&lock, ref, 100) < 0)
             continue;
-        git_gc_expire_log (ctx, path, name, rule.keep_after, rule.keep_unreachable_after);
+        git_gc_expire_log (ctx, path, name, rule.keep_after, rule.keep_unreachable_after, NULL);
         bgit_lock_rollback (&lock);
     }
     closedir (handle);
 }
+
+#include "git-reflog.h"
 
 /* The housekeeping, in git's order: everything reachable into one pack,
    the loose copies away with it, then what is unreachable and old enough
@@ -23413,7 +23640,7 @@ git_gc_claim (git_context *ctx, int force, char *path, size_t size, char *who, s
         bgit_lock_complain ("fatal: ", lock_path, why);
         return -1;
     }
-    FILE *file = fopen (path, "r");
+    FILE *file = bgit_fopen (path, "r");
     int known = file && fstat (fileno (file), &st) == 0 &&
                 fscanf (file, "%ld %255s", &pid, their_host) == 2;
     if (file) fclose (file);
@@ -23525,10 +23752,10 @@ git_gc_run (git_context *ctx, int prune, int have_expire, time_t expire)
         char worktrees[4096];
         if ((size_t) snprintf (worktrees, sizeof worktrees, "%s/worktrees",
                                ctx->repo.common_dir) < sizeof worktrees) {
-            DIR *handle = opendir (worktrees);
+            DIR *handle = bgit_opendir (worktrees);
             if (handle) {
                 struct dirent *entry;
-                while ((entry = readdir (handle))) {
+                while ((entry = bgit_readdir (handle))) {
                     if (entry->d_name[0] == '.') continue;
                     char dir[4096], name[4096];
                     if ((size_t) snprintf (dir, sizeof dir, "%s/%s/logs",
@@ -23961,6 +24188,9 @@ git_file_url_path (const char *url, char *out, size_t outsz)
     return 0;
 }
 
+static int git_remote_rename (git_context *ctx, WORD_LIST *args);
+#include "git-remote.h"
+
 /* Somewhere this build can reach: a path, also as file://, an address over
    HTTP, or a host to run the far end on over ssh. git's own port is not done. */
 static int
@@ -23970,16 +24200,30 @@ git_can_reach (const char *url)
            git_url_is_ssh (url) || git_url_is_file (url);
 }
 
-static int git_remote_rename (git_context *ctx, WORD_LIST *args);
-
 static int
 git_cmd_remote (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git remote [-v] | add <name> <url> | rename <old> <new> | remove <name> "
-                        "| set-url <name> <url> | get-url [--push] [--all] <name> "
-                        "| show [-n] <name> | prune [-n] <name>";
+    const char *usage = "git remote [-v | --verbose]\n"
+        "   or: git remote add [-t <branch>] [-m <master>] [-f] [--tags | --no-tags] "
+        "[--mirror=<fetch|push>] <name> <url>\n"
+        "   or: git remote rename [--[no-]progress] <old> <new>\n"
+        "   or: git remote remove <name>\n"
+        "   or: git remote set-head <name> (-a | --auto | -d | --delete | <branch>)\n"
+        "   or: git remote show [-n] <name>\n"
+        "   or: git remote prune [-n | --dry-run] <name>\n"
+        "   or: git remote [-v | --verbose] update [-p | --prune] [(<group> | <remote>)...]\n"
+        "   or: git remote set-branches [--add] <name> <branch>...\n"
+        "   or: git remote get-url [--push] [--all] <name>\n"
+        "   or: git remote set-url [--push] <name> <newurl> [<oldurl>]\n"
+        "   or: git remote set-url --add <name> <newurl>\n"
+        "   or: git remote set-url --delete <name> <url>";
     const char *verb = NULL, *name = NULL, *url = NULL;
     int verbose = 0, no_query = 0, dry_run = 0, of_push = 0, every = 0;
+    WORD_LIST *rest = args;
+    while (rest && (!strcmp (rest->word->word, "-v") || !strcmp (rest->word->word, "--verbose")))
+        rest = rest->next;
+    int changed = rest ? git_remote_change (ctx, rest->word->word, rest->next, rest != args) : -1;
+    if (changed >= 0) return changed;
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
@@ -24035,34 +24279,6 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
             git_urls_release (&to);
         }
         return 0;
-    }
-    if (!strcmp (verb, "add")) {
-        if (!name || !url) return git_usage (usage);
-        if (git_remote_url (ctx, name))
-            return git_fatal ("remote %s already exists.", name);
-        char key[4096], value[4096];
-        snprintf (key, sizeof key, "remote.%s.url", name);
-        if (git_config_write (ctx, key, url) < 0) return GIT_EXIT_FATAL;
-        snprintf (key, sizeof key, "remote.%s.fetch", name);
-        snprintf (value, sizeof value, "+refs/heads/*:refs/remotes/%s/*", name);
-        return git_config_write (ctx, key, value) < 0 ? GIT_EXIT_FATAL : 0;
-    }
-    if (!strcmp (verb, "set-url")) {
-        if (!name || !url) return git_usage (usage);
-        if (!git_remote_url (ctx, name)) {
-            fprintf (stderr, "error: No such remote '%s'\n", name);
-            return 2;
-        }
-        char key[4096];
-        snprintf (key, sizeof key, "remote.%s.url", name);
-        int here = 0;
-        for (size_t i = 0; i < ctx->cfg.n; i++)
-            here += ctx->cfg.entries[i].level == 2 && !strcmp (ctx->cfg.entries[i].key, key);
-        if (here > 1) {
-            fprintf (stderr, "warning: %s has multiple values\n", key);
-            return git_fatal ("could not set '%s' to '%s'", key, url);
-        }
-        return git_config_write (ctx, key, url) < 0 ? GIT_EXIT_FATAL : 0;
     }
     if (!strcmp (verb, "get-url")) {
         if (!name) return git_usage (usage);
@@ -24371,6 +24587,7 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
         snprintf (key, sizeof key, "remote.%s", name);
         return bgit_config_remove_section_file (path, key) < 0 ? GIT_EXIT_FATAL : 0;
     }
+    fprintf (stderr, "error: unknown subcommand: `%s'\n", verb);
     return git_usage (usage);
 }
 
@@ -24407,6 +24624,18 @@ git_open_far (const char *url, bgit_repo *repo, bgit_odb *odb)
 {
     int entered = bgit_repo_enter (url, repo);
     if (!entered) bgit_repo_release (repo);
+    /* "b" is short for b.git, where there is no b itself. */
+    else if (entered == -1 && access (url, F_OK) < 0) {
+        char *full = NULL;
+        if (asprintf (&full, "%s.git", url) < 0) return -1;
+        entered = bgit_repo_enter (full, repo);
+        if (!entered) {
+            bgit_repo_release (repo);
+            entered = git_open_remote (full, repo, odb);
+        }
+        free (full);
+        return entered ? -1 : 0;
+    }
     /* From a folder of a working tree "." is the repository around it. */
     else if (entered == -2 || strcmp (url, ".")) return -1;
     return git_open_remote (url, repo, odb);
@@ -24840,7 +25069,12 @@ git_cmd_upload_pack (git_context *ctx, WORD_LIST *args)
             : git_fatal ("'%s' does not appear to be a git repository", dir);
 
     bgit_config cfg;
-    bgit_config_load (&cfg, &repo, git_overrides, git_n_overrides);
+    if (bgit_config_load (&cfg, &repo, git_overrides, git_n_overrides) < 0) {
+        bgit_config_release (&cfg);
+        bgit_odb_release (&odb);
+        bgit_repo_release (&repo);
+        return GIT_EXIT_FATAL;
+    }
     const char *unborn = bgit_config_get (&cfg, "lsrefs.unborn");
     int status = 0;
     if ((!stateless || advertise_only) &&
@@ -25012,6 +25246,18 @@ git_http_asked (int fd)
     return out.s;
 }
 
+/* -4 or -6: the one kind of address to go by, '4' or '6'. */
+static char git_ip_only;
+
+static int
+git_ip_option (const char *word)
+{
+    if (!strcmp (word, "-4") || !strcmp (word, "--ipv4")) git_ip_only = '4';
+    else if (!strcmp (word, "-6") || !strcmp (word, "--ipv6")) git_ip_only = '6';
+    else return 0;
+    return 1;
+}
+
 static int git_transport_check (git_context *ctx, const char *url);
 static int git_config_shown (git_context *ctx, const char *type, const char *key,
                              const char *value, char *out, size_t outsz);
@@ -25097,6 +25343,9 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
     snprintf (cookies_name, sizeof cookies_name, "/proc/self/fd/%d", cookies);
     /* The headers go where nobody has to read them meanwhile. */
     int heads = memfd_create ("headers", 0);
+    /* A proxy that wants its login first is no mistake to tell of. */
+    int said = !conn->proxy->wanted && conn->proxy->username
+               ? memfd_create ("said", MFD_CLOEXEC) : -1;
     char heads_name[64];
     snprintf (heads_name, sizeof heads_name, "/proc/self/fd/%d", heads);
     pid_t child = fork ();
@@ -25104,6 +25353,7 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
         close (into[0]); close (into[1]);
         close (back[0]); close (back[1]);
         if (heads >= 0) close (heads);
+        if (said >= 0) close (said);
         if (cookies >= 0) close (cookies);
         return -1;
     }
@@ -25111,6 +25361,7 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
         git_restore_caller_pipe ();
         close (into[1]);
         close (back[0]);
+        if (said >= 0) dup2 (said, 2);
         if (dup2 (into[0], 0) < 0 || dup2 (back[1], 1) < 0) _exit (127);
         close (into[0]);
         close (back[1]);
@@ -25122,6 +25373,7 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
         argv[argc++] = "-q";      /* .curlrc is not for git */
         argv[argc++] = "-sS";
         argv[argc++] = "-g";      /* braces in an address are part of it */
+        if (git_ip_only) argv[argc++] = git_ip_only == '4' ? "-4" : "-6";
         argv[argc++] = "-w";
         argv[argc++] = "\\n%{redirect_url}\\n%{http_connect}\\n%{http_code}";
         if (heads >= 0) {
@@ -25205,6 +25457,7 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
         close (back[0]);
         waitpid (child, NULL, 0);
         if (heads >= 0) close (heads);
+        if (said >= 0) close (said);
         return -1;
     }
     (void) cap;
@@ -25234,7 +25487,17 @@ git_http_ask (git_conn *conn, const char *method, const char *url,
     while (from && answer[from - 1] != '\n') from--;
     int status = from ? (answer[len - 3] - '0') * 100 + (answer[len - 2] - '0') * 10 +
                         (answer[len - 1] - '0') : 0;
-    if (from && (status == 407 || !strncmp ((char *) answer + len - 7, "407", 3))) {
+    int refused = from && (status == 407 || !strncmp ((char *) answer + len - 7, "407", 3));
+    if (said >= 0) {
+        char part[4096];
+        ssize_t got;
+        lseek (said, 0, SEEK_SET);
+        fflush (stderr);
+        while (!refused && (got = read (said, part, sizeof part)) > 0)
+            fwrite (part, 1, (size_t) got, stderr);
+        close (said);
+    }
+    if (refused) {
         free (answer);
         /* The proxy gets the login once it asks for it, like a server. */
         if (!conn->proxy->wanted && conn->proxy->username) {
@@ -25346,7 +25609,10 @@ git_http_moved (git_conn *conn, const char *url)
         now.password = old->password;
         now.settled = old->settled;
         now.wanted = old->wanted;
-        old->username = old->password = NULL;
+        /* Where the path counts it is the one that was asked for. */
+        free (now.path);
+        now.path = old->path;
+        old->username = old->password = old->path = NULL;
     }
     git_credential_clear (old);
     *old = now;
@@ -25400,8 +25666,11 @@ git_http_request (git_conn *conn, const char *method, const char *url,
         }
         if (cred->wanted) break;
         conn->netrc = !conn->netrc && !(cred->username && cred->password) && git_http_netrc ();
-        if (conn->netrc && (rc = git_http_go (conn, method, url, content_type, body, body_len)) == 401)
+        if (conn->netrc && (rc = git_http_go (conn, method, url, content_type, body, body_len)) == 401) {
             conn->netrc = 0;
+            /* It may have been good, and the host it was then sent on to refuses. */
+            if (conn->follow && conn->landed && !git_http_same_server (conn->landed, url)) continue;
+        }
         if (rc == 401) {
             cred->wanted = 1;
             if (!(cred->username && cred->password) &&
@@ -25810,6 +26079,15 @@ git_conn_open (git_conn *conn, git_context *ctx, const char *url,
         } else if (openssh) {
             args[n_args++] = "-o";
             args[n_args++] = "SendEnv=GIT_PROTOCOL";
+        }
+        if (git_ip_only) {
+            if (!openssh) {
+                git_fatal (ssh ? "ssh variant 'simple' does not support -%c"
+                               : "this build's ssh run takes no -%c; GIT_SSH_COMMAND=ssh does",
+                           git_ip_only);
+                return -1;
+            }
+            args[n_args++] = git_ip_only == '4' ? "-4" : "-6";
         }
         if (far.port[0]) {
             if (ssh && !openssh) {
@@ -26285,6 +26563,7 @@ struct git_push_command {
     char old_id[41], new_id[41];
     char name[4096];
     const char *refused;         /* git's reason, when it is */
+    int had;                 /* the ref was there, at old_id */
 };
 
 /* An id of nothing at all: what a push puts where a ref is being made or
@@ -26591,6 +26870,51 @@ git_receive_complete (bgit_repo *repo, bgit_odb *odb, struct git_push_command *c
     return whole < 0 ? -1 : 0;
 }
 
+/* Do what COMMAND says to its ref. */
+static int
+git_receive_write (bgit_repo *repo, const struct git_push_command *command, int logged)
+{
+    const char *was = command->had ? command->old_id : "";
+    if (!strcmp (command->new_id, GIT_NULL_ID))
+        return command->had ? bgit_ref_delete (repo, command->name, was, NULL) : 0;
+    return logged ? bgit_ref_update (repo, command->name, command->new_id, was, "push")
+                  : bgit_ref_set (repo, command->name, command->new_id, was);
+}
+
+/* A push with --atomic: every ref moves, or none does. What has moved goes back
+   when a later one cannot. Refs are deleted last, as their logs go with them. */
+static void
+git_receive_all (bgit_repo *repo, struct git_push_command *commands, size_t n, int logged)
+{
+    size_t done = 0, bad = 0;
+    while (bad < n && !commands[bad].refused) bad++;
+    int fits = bad == n;
+    for (size_t turn = 0; fits && turn < 2 * n; turn++) {
+        struct git_push_command *command = &commands[turn % n];
+        if ((turn >= n) != !strcmp (command->new_id, GIT_NULL_ID)) continue;
+        if (git_receive_write (repo, command, logged) == 0) {
+            done = turn + 1;
+            continue;
+        }
+        for (size_t i = 0; i < n; i++) commands[i].refused = "atomic transaction failed";
+        fits = 0;
+        for (size_t back = done; back-- > 0; ) {
+            struct git_push_command moved = commands[back % n];
+            if ((back >= n) != !strcmp (moved.new_id, GIT_NULL_ID)) continue;
+            int there = strcmp (moved.new_id, GIT_NULL_ID) != 0;
+            char id[41];
+            memcpy (id, moved.new_id, 41);
+            memcpy (moved.new_id, moved.had ? moved.old_id : GIT_NULL_ID, 41);
+            memcpy (moved.old_id, id, 41);
+            if (!there && !moved.had) continue;         /* it never was there */
+            moved.had = there;
+            git_receive_write (repo, &moved, logged);
+        }
+    }
+    for (size_t i = 0; !fits && i < n; i++)
+        if (!commands[i].refused) commands[i].refused = "atomic push failure";
+}
+
 /* git receive-pack: the far end of a push. This is git's first protocol,
    and the one it still uses for a push: the refs this repository has,
    then the changes the other end wants, then a pack, then what became of
@@ -26620,11 +26944,11 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
        on the first ref after a NUL; a repository with no refs at all says
        so under a name no ref could have. */
     static const char capabilities[] =
-        "report-status delete-refs side-band-64k ofs-delta "
+        "report-status delete-refs side-band-64k ofs-delta atomic "
         "object-format=sha1 agent=" GIT_AGENT_STRING;
     bgit_config far_config;
     int config_ok = bgit_config_load (&far_config, &repo, NULL, 0) == 0;
-    if (config_ok && git_shared_settings (&far_config) < 0) return GIT_EXIT_FATAL;
+    if (!config_ok || git_shared_settings (&far_config) < 0) return GIT_EXIT_FATAL;
     bgit_ref *refs = NULL;
     size_t n_refs = 0, n_shown = 0;
     int status = 0;
@@ -26657,7 +26981,7 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
     bgit_pkt_from_fd (&reader, 0);
     struct git_push_command *commands = NULL;
     size_t n_commands = 0, cap = 0;
-    int side_band = 0, wants_report = 0, sending_objects = 0;
+    int side_band = 0, wants_report = 0, sending_objects = 0, atomic = 0;
     while (!status) {
         const unsigned char *data = NULL;
         int got = bgit_pkt_read (&reader, &data);
@@ -26667,6 +26991,7 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
             side_band = git_push_wants (data, (size_t) got, "side-band-64k");
             wants_report = git_push_wants (data, (size_t) got, "report-status") ||
                            git_push_wants (data, (size_t) got, "report-status-v2");
+            atomic = git_push_wants (data, (size_t) got, "atomic");
         }
         if (got < 82 || data[40] != ' ' || data[81] != ' ') continue;
         if (n_commands == cap) {
@@ -26778,27 +27103,30 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
             continue;
         }
         struct git_push_command *command = &commands[i];
-        int unmaking = !strcmp (command->new_id, GIT_NULL_ID);
         char current[41] = "";
         int have = bgit_ref_read (&repo, command->name, current) == 0;
         command->refused = git_receive_check (&far, command, have, current, head, aside,
                                               sizeof aside, &aside_len);
-        if (command->refused) continue;
+        if (command->refused) {
+            if (atomic) break;
+            continue;
+        }
         int update_hook = git_receive_hook (&repo, &far_config, "update",
                                             command, 1, side_band);
         if (update_hook < 0) { status = GIT_EXIT_FATAL; break; }
         if (update_hook) {
             command->refused = "hook declined";
+            git_receive_say (aside, sizeof aside, &aside_len, "error: hook declined to update %s\n",
+                             command->name);
+            if (atomic) break;
             continue;
         }
-        int wrote = unmaking && !have ? 0 : unmaking
-            ? bgit_ref_delete (&repo, command->name, have ? current : NULL, NULL)
-            : logged
-            ? bgit_ref_update (&repo, command->name, command->new_id,
-                               have ? current : "", "push")
-            : bgit_ref_set (&repo, command->name, command->new_id, have ? current : "");
-        if (wrote < 0) command->refused = "failed to update ref";
+        command->had = have;
+        memcpy (command->old_id, have ? current : GIT_NULL_ID, 41);
+        if (!atomic && git_receive_write (&repo, command, logged) < 0)
+            command->refused = "failed to update ref";
     }
+    if (atomic && !status) git_receive_all (&repo, commands, n_commands, logged);
     bgit_config_release (&far_config);
     free (head);
 
@@ -26913,7 +27241,7 @@ git_cmd_ls_remote (git_context *ctx, WORD_LIST *args)
     } else
         /* Outside a repository there is still a configuration: what the
            far end wants said, and where a credential is kept. */
-        bgit_config_load (&ctx->cfg, NULL, git_overrides, git_n_overrides);
+        if (bgit_config_load (&ctx->cfg, NULL, git_overrides, git_n_overrides) < 0) return GIT_EXIT_FATAL;
     /* Without a repository named on the command line, git says which one
        it went to. */
     int named = where != NULL;
@@ -27088,6 +27416,10 @@ git_report_fetch (git_context *ctx, const char *name,
         fprintf (stderr, " - %-18s%-*s -> %s\n", "[deleted]", width, from, to);
         return;
     }
+    if (!want->updated) {
+        fprintf (stderr, " = %-18s%-*s -> %s\n", "[up to date]", width, from, to);
+        return;
+    }
     if (want->is_new) {
         snprintf (what, sizeof what, "[new %s]",
                   !strncmp (want->src, "refs/tags/", 10) ? "tag"
@@ -27111,7 +27443,7 @@ git_report_fetch (git_context *ctx, const char *name,
    ref can be unmade, and an update that is not a fast-forward says that
    it was forced. */
 static void
-git_report_push (git_context *ctx, const struct git_push_want *want)
+git_report_push (git_context *ctx, const struct git_push_want *want, int porcelain)
 {
     int gone = !strcmp (want->id, GIT_NULL_ID);
     const char *from = gone ? "(delete)" : git_ref_short (want->src);
@@ -27119,6 +27451,19 @@ git_report_push (git_context *ctx, const struct git_push_want *want)
     /* git pads what stands in brackets to the same eighteen columns,
        whichever of them it is. */
     char what[32];
+    if (porcelain) {
+        char flag = want->refused ? '!' : want->same ? '=' : gone ? '-' : want->is_new ? '*'
+                    : want->forced_update ? '+' : ' ';
+        printf ("%c\t%s:%s\t", flag, gone ? "" : want->src, want->dst);
+        if (want->refused) printf ("[%srejected] (%s)\n", want->remote_refused ? "remote " : "",
+                                   want->refused);
+        else if (want->same) printf ("[up to date]\n");
+        else if (gone) printf ("[deleted]\n");
+        else if (want->is_new)
+            printf ("[new %s]\n", !strncmp (want->dst, "refs/tags/", 10) ? "tag" :
+                    !strncmp (want->dst, "refs/heads/", 11) ? "branch" : "reference");
+    }
+    if (porcelain && (want->refused || want->same || gone || want->is_new)) return;
     if (want->refused) {
         snprintf (what, sizeof what, "[%s]",
                   want->remote_refused ? "remote rejected" : "rejected");
@@ -27148,7 +27493,10 @@ git_report_push (git_context *ctx, const struct git_push_want *want)
         git_abbrev (ctx, want->old, GIT_ABBREV, old_short, sizeof old_short);
     else snprintf (old_short, sizeof old_short, "%.7s", want->old);
     git_abbrev (ctx, want->id, GIT_ABBREV, new_short, sizeof new_short);
-    if (want->forced_update)
+    if (porcelain)
+        printf ("%s%s%s%s\n", old_short, want->forced_update ? "..." : "..", new_short,
+                want->forced_update ? " (forced update)" : "");
+    else if (want->forced_update)
         fprintf (stderr, " + %s...%s %s -> %s (forced update)\n", old_short,
                  new_short, from, to);
     else
@@ -27449,17 +27797,22 @@ git_fetch_ends (git_context *ctx, const bgit_proto_io *io, const struct git_dept
 static int
 git_cmd_fetch (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git fetch [-q] [-p|--prune] [-t|--tags | -n|--no-tags] "
-                        "[-f|--force] [-a|--append] [-u|--update-head-ok] "
+    const char *usage = "git fetch [-q] [-v] [--all] [--multiple] [-p|--prune] [-P|--prune-tags] "
+                        "[-t|--tags | -n|--no-tags] [-f|--force] [-a|--append] "
+                        "[-u|--update-head-ok] [--dry-run] [--no-write-fetch-head] [--atomic] "
+                        "[--porcelain] [--set-upstream] [--refmap=<refspec>] "
                         "[--depth <n>] [--deepen <n>] [--unshallow] "
                         "[--shallow-since=<date>] [--shallow-exclude=<ref>] [--update-shallow] "
-                        "[--upload-pack=<command>] [<remote> [<refspec>...]]";
+                        "[--upload-pack=<command>] [<remote> | <group>] [<refspec>...]";
     struct git_depth how;
     memset (&how, 0, sizeof how);
     const char *name = NULL, *program = NULL;
     const char *given[32];
     size_t n_given = 0;
-    int quiet = 0, prune = 0, with_tags = -1, force = 0, head_too = 0, append = 0;
+    int quiet = 0, prune = -1, with_tags = -1, force = 0, head_too = 0, append = 0;
+    int verbose = 0, dry_run = 0, recorded = 1, porcelain = 0, atomic = 0, prune_tags = -1;
+    int upstream = 0, many = 0, every = -1;
+    const char *refmap = NULL, *value;
     char key_tags[4200];
 
     for (WORD_LIST *p = args; p; p = p->next) {
@@ -27468,7 +27821,30 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
         if (taken < 0) return GIT_EXIT_FATAL;
         if (taken) continue;
         if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) quiet = 1;
+        else if (!strcmp (w, "-v") || !strcmp (w, "--verbose")) verbose = 1;
         else if (!strcmp (w, "-p") || !strcmp (w, "--prune")) prune = 1;
+        else if (!strcmp (w, "--no-prune")) prune = 0;
+        else if (!strcmp (w, "-P") || !strcmp (w, "--prune-tags")) prune_tags = 1;
+        else if (!strcmp (w, "--no-prune-tags")) prune_tags = 0;
+        else if (!strcmp (w, "--all")) every = 1;
+        else if (!strcmp (w, "--no-all")) every = 0;
+        else if (!strcmp (w, "--multiple")) many = 1;
+        else if (!strcmp (w, "--no-multiple")) many = 0;
+        else if (!strcmp (w, "--dry-run")) dry_run = 1;
+        else if (!strcmp (w, "--write-fetch-head")) recorded = 1;
+        else if (!strcmp (w, "--no-write-fetch-head")) recorded = 0;
+        else if (!strcmp (w, "--porcelain")) porcelain = 1;
+        else if (!strcmp (w, "--atomic")) atomic = 1;
+        else if (!strcmp (w, "--set-upstream")) upstream = 1;
+        else if (git_ip_option (w)) ;
+        else if ((value = git_option_value (&p, NULL, "--refmap"))) refmap = value;
+        else if ((value = git_option_value (&p, "-j", "--jobs")) || !strncmp (w, "-j", 2)) ;
+        /* What these are about is always so here, or never shown. */
+        else if (!strcmp (w, "-k") || !strcmp (w, "--keep") || !strcmp (w, "--progress") ||
+                 !strcmp (w, "--no-progress") || !strcmp (w, "--no-auto-gc") ||
+                 !strcmp (w, "--auto-gc") || !strcmp (w, "--no-auto-maintenance") ||
+                 !strcmp (w, "--auto-maintenance") || !strcmp (w, "--no-recurse-submodules") ||
+                 !strcmp (w, "--recurse-submodules=no") || !strcmp (w, "--show-forced-updates")) ;
         else if (!strcmp (w, "-t") || !strcmp (w, "--tags")) with_tags = 1;
         else if (!strcmp (w, "-n") || !strcmp (w, "--no-tags")) with_tags = 0;
         else if (!strcmp (w, "-f") || !strcmp (w, "--force")) force = 1;
@@ -27493,7 +27869,25 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
     }
     if (how.unshallow && how.depth)
         return git_fatal ("options '%s' and '--unshallow' cannot be used together", how.said[0]);
+    if (porcelain && (every > 0 || many)) return git_fatal ("this build's git fetch --porcelain is for "
+                                                            "one remote");
+    if (every > 0 || many) return git_fetch_many (ctx, args, every > 0);
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    if (every < 0 && !name && bgit_config_bool (&ctx->cfg, "fetch.all", 0)) {
+        git_context fresh;
+        memset (&fresh, 0, sizeof fresh);
+        return git_fetch_many (&fresh, args, 1);
+    }
+    if (name && !n_given && !git_remote_url (ctx, name)) {
+        char **group = NULL;
+        size_t in_group = 0;
+        if (git_remote_group (ctx, name, &group, &in_group)) {
+            git_context fresh;
+            memset (&fresh, 0, sizeof fresh);
+            return git_fetch_many (&fresh, args, 0);
+        }
+    }
+    recorded &= !dry_run;
     if (how.unshallow && !bgit_odb_ends (&ctx->odb)->n)
         return git_fatal ("--unshallow on a complete repository does not make sense");
     if (how.unshallow) how.depth = BGIT_DEPTH_ALL;
@@ -27516,7 +27910,7 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
 
     /* What to ask for: the refspecs given, or the one the remote is
        configured with, and the tags when they were asked for. */
-    struct git_refspec specs[34];
+    struct git_refspec specs[36];
     size_t n_specs = 0;
     char merge_key[4200];
     snprintf (merge_key, sizeof merge_key, "branch.%s.merge", branch);
@@ -27559,6 +27953,12 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
         if (*probe && !bgit_ref_name_ok (probe))
             return git_fatal ("invalid refspec '%s'", i < n_given ? given[i] : specs[i].dst);
     }
+    /* What is gone over there goes here when the settings say so, too. */
+    if (prune < 0) prune = git_remote_truth (ctx, name, "prune", bgit_config_bool (&ctx->cfg, "fetch.prune", 0));
+    if (prune_tags < 0)
+        prune_tags = git_remote_truth (ctx, name, "prunetags",
+                                       bgit_config_bool (&ctx->cfg, "fetch.pruneTags", 0));
+    if (prune && prune_tags && !n_given) git_refspec_read ("refs/tags/*:refs/tags/*", &specs[n_specs++]);
     size_t n_asked_specs = n_specs;
     /* Tags come along where refs are kept, and only what is new of them: one
        that is here already stays what it is, unless forced. */
@@ -27575,7 +27975,7 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
     }
 
     /* What an earlier fetch left is no answer to this one, should it fail. */
-    if (!append) {
+    if (!append && recorded) {
         char path[4200];
         snprintf (path, sizeof path, "%s/FETCH_HEAD", ctx->repo.git_dir);
         FILE *out = fopen (path, "w");
@@ -27603,7 +28003,7 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
         }
     } else if (git_far_end_open (&conn, ctx, url, program, 1) < 0) return GIT_EXIT_FATAL;
 
-    const char *prefixes[34 * GIT_REF_PLACES + 1];
+    const char *prefixes[36 * GIT_REF_PLACES + 1];
     size_t n_prefixes = 0;
     for (size_t i = 0; i < n_specs; i++) {
         char held[4300];
@@ -27637,6 +28037,13 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
         int asked = 1 + (k < n_given);
         if (!strchr (specs[k].src, '*')) {
             const bgit_proto_ref *ref = git_far_ref (refs, n_refs, specs[k].src, NULL);
+            bgit_proto_ref by_id = { 0 };
+            if (!ref && !bundled && strlen (specs[k].src) == 40 &&
+                strspn (specs[k].src, "0123456789abcdef") == 40) {
+                by_id.name = specs[k].src;
+                memcpy (by_id.id, specs[k].src, 41);
+                ref = &by_id;
+            }
             if (ref)
                 status = git_fetch_add (ctx, &wants, &n_wants, &cap_wants, ref, specs[k].dst,
                                         specs[k].forced, asked);
@@ -27726,11 +28133,14 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
     /* What was asked for by name is also what the remote-tracking branch, if
        there is one, has to know. */
     size_t n_named = n_wants;
-    for (size_t c = 0; !status && n_given && !anonymous && c < ctx->cfg.n; c++) {
+    for (size_t c = 0; !status && n_given && (!anonymous || refmap) && c < (refmap ? 1 : ctx->cfg.n);
+         c++) {
         struct git_refspec standing;
         snprintf (key_tags, sizeof key_tags, "remote.%s.fetch", name);
-        if (strcmp (ctx->cfg.entries[c].key, key_tags) || !ctx->cfg.entries[c].value) continue;
-        git_refspec_read (ctx->cfg.entries[c].value, &standing);
+        if (!refmap && (strcmp (ctx->cfg.entries[c].key, key_tags) || !ctx->cfg.entries[c].value))
+            continue;
+        if (refmap && !*refmap) break;
+        git_refspec_read (refmap ? refmap : ctx->cfg.entries[c].value, &standing);
         for (size_t i = 0; !status && i < n_named; i++) {
             char rest[4096], dst[4096];
             if (wants[i].asked != 2 || !*standing.dst ||
@@ -27843,16 +28253,20 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
     int width = 10, any = 0;        /* git's own minimum for this column */
     for (size_t i = 0; !status && i < n_wants + n_gone; i++) {
         struct git_fetch_want *want = i < n_wants ? &wants[i] : &gone[i - n_wants];
-        if (!want->updated && !want->refused && *want->dst) continue;
+        if (!want->updated && !want->refused && *want->dst && !verbose) continue;
         any = 1;
         int len = (int) strlen (want->unmade ? "(none)" : git_ref_short (want->src));
         if (len > width) width = len;
     }
     /* What is gone goes first: its name may be in the way of a new one. */
     int trouble = 0, in_the_way = 0;
-    for (size_t i = 0; !status && i < n_gone; i++)
+    /* All of them or none: what one of them is refused for keeps the rest. */
+    for (size_t i = 0; atomic && i < n_wants; i++) trouble |= wants[i].refused;
+    int moving = !status && !dry_run && !trouble;
+    for (size_t i = 0; dry_run && i < n_wants; i++) trouble |= wants[i].refused;
+    for (size_t i = 0; moving && i < n_gone; i++)
         if (bgit_ref_delete (&ctx->repo, gone[i].dst, gone[i].old, NULL) < 0) trouble = 1;
-    for (size_t i = 0; !status && i < n_wants; i++) {
+    for (size_t i = 0; moving && i < n_wants; i++) {
         struct git_fetch_want *want = &wants[i];
         if (want->refused) trouble = 1;
         if (!want->updated) continue;
@@ -27877,11 +28291,21 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
         } else if (bgit_ref_update (&ctx->repo, want->dst, want->id,
                                     want->is_new ? "" : want->old, message) < 0)
             want->failed = trouble = in_the_way = 1;
+        if (!want->failed || !atomic) continue;
+        /* Back to where they were, the last one first. */
+        while (i-- > 0) {
+            want = &wants[i];
+            if (!want->updated) continue;
+            if (want->is_new) bgit_ref_delete (&ctx->repo, want->dst, want->id, NULL);
+            else bgit_ref_update (&ctx->repo, want->dst, want->old, want->id, "fetch: taken back");
+        }
+        for (size_t k = 0; k < n_gone; k++) bgit_ref_set (&ctx->repo, gone[k].dst, gone[k].old, "");
+        break;
     }
 
     /* FETCH_HEAD is what a fetch leaves for a merge to read: every ref
        it brought, and which one of them the current branch follows. */
-    if (!status) {
+    if (!status && recorded) {
         struct git_text record = { NULL, 0, 0 };
         for (size_t at = 0; at < 2 * n_wants; at++) {
             size_t i = at % n_wants;
@@ -27911,12 +28335,44 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
         free (record.s);
     }
 
-    if (!status && any && !quiet) {
+    if (!status && porcelain && !quiet)
+        for (size_t i = 0; i < n_wants + n_gone; i++) {
+            const struct git_fetch_want *want = i < n_gone ? &gone[i] : &wants[i - n_gone];
+            int moved = want->updated || want->refused || !*want->dst;
+            if (!moved && !verbose) continue;
+            printf ("%c %s %s %s\n", want->refused || want->failed ? '!' : want->unmade ? '-'
+                    : !moved ? '=' : want->tag && !want->is_new ? 't' : want->is_new || !*want->dst ? '*'
+                    : want->forced_update ? '+' : ' ',
+                    *want->old ? want->old : GIT_NULL_ID, want->unmade ? GIT_NULL_ID : want->id,
+                    *want->dst ? want->dst : "FETCH_HEAD");
+        }
+    if (!status && any && !quiet && !porcelain) {
         fprintf (stderr, "From %.*s\n", shown, url);
         for (size_t i = 0; i < n_wants + n_gone; i++) {
             struct git_fetch_want *want = i < n_gone ? &gone[i] : &wants[i - n_gone];
-            if (!want->updated && !want->refused && *want->dst) continue;
+            if (!want->updated && !want->refused && *want->dst && !verbose) continue;
             git_report_fetch (ctx, name, want, width);
+        }
+    }
+    if (!status && upstream && !dry_run) {
+        const struct git_fetch_want *one = NULL;
+        size_t n_heads = 0;
+        for (size_t i = 0; i < n_wants; i++)
+            if (wants[i].merges && !strncmp (wants[i].src, "refs/heads/", 11)) {
+                one = &wants[i];
+                n_heads++;
+            }
+        fflush (stdout);
+        if (!*branch) fprintf (stderr, "warning: could not set upstream of HEAD to '%s' from '%s' when "
+                                       "it does not point to any branch.\n", one ? one->src + 11 : "", name);
+        else if (n_heads > 1)
+            fprintf (stderr, "warning: multiple branches detected, incompatible with --set-upstream\n");
+        else if (!one) fprintf (stderr, "warning: no source branch found;\n"
+                                "you need to specify exactly one branch with the --set-upstream option\n");
+        else {
+            snprintf (key_tags, sizeof key_tags, "branch.%s.remote", branch);
+            if (git_config_write (ctx, key_tags, name) < 0 ||
+                git_config_write (ctx, merge_key, one->src) < 0) status = GIT_EXIT_FATAL;
         }
     }
     if (!status && in_the_way) {
@@ -27957,7 +28413,7 @@ git_clone_place (const char *target)
         DIR *dir = opendir (target);
         struct dirent *entry;
         if (!dir) taken = 1;
-        while (dir && !taken && (entry = readdir (dir)))
+        while (dir && !taken && (entry = bgit_readdir (dir)))
             taken = strcmp (entry->d_name, ".") && strcmp (entry->d_name, "..");
         if (dir) closedir (dir);
     }
@@ -27981,7 +28437,7 @@ git_clone_undo (void)
     if (!*git_clone_at.path) return;
     if (chdir ("/") < 0) return;
     DIR *dir = opendir (git_clone_at.path);
-    while (dir && (entry = readdir (dir))) {
+    while (dir && (entry = bgit_readdir (dir))) {
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
         snprintf (child, sizeof child, "%s/%s", git_clone_at.path, entry->d_name);
         git_remove_path (child);
@@ -28198,33 +28654,115 @@ git_clone_checkout (git_context *ctx, const char *ref, const char *commit,
     return status;
 }
 
+static int git_cmd_submodule (git_context *ctx, WORD_LIST *args);
+static int git_repack_run (git_context *ctx, int all, int remove_redundant, time_t expire);
+#include "git-clone-more.h"
+
 static int
 git_clone_run (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git clone [-q] [-l|--[no-]local] [--no-hardlinks] [--bare] "
+    const char *usage = "git clone [-q] [-v] [-l|--[no-]local] [--no-hardlinks] "
+                        "[-s|--shared] [--reference[-if-able]=<repository>] [--dissociate] "
+                        "[--separate-git-dir=<path>] [--template=<directory>] [--bare] [--mirror] "
+                        "[-c <key>=<value>] [--recurse-submodules[=<path>]] [--[no-]shallow-submodules] "
+                        "[--[no-]remote-submodules] [-j <n>] [-u|--upload-pack <command>] [--filter=<spec>] "
                         "[-n|--no-checkout] "
                         "[-b|--branch <name>] [-o|--origin <name>] "
                         "[--[no-]single-branch] [--no-tags] [--depth <n>] "
-                        "[--shallow-since=<date>] [--shallow-exclude=<ref>] "
-                        "(<path> | <url>) [<directory>]";
+                        "[--shallow-since=<date>] [--shallow-exclude=<ref>] [--[no-]reject-shallow] [--sparse] "
+                        "[--] (<path> | <url>) [<directory>]";
     const char *source = NULL, *where = NULL;
     int copy_files = 0;                 /* no hard links to the files of a folder */
     const char *wanted = NULL, *remote_name = "origin";
     int quiet = 0, bare = 0, no_checkout = 0, local = 1, single = -1, with_tags = 1;
+    int mirror = 0, linking = 1, lending = 0, deep = 0;
+    const char *settings[git_words (args) + 1], *setting, *aside = NULL;
+    size_t n_settings = 0, n_active = 0, n_lenders = 0;
+    const char *active[git_words (args) + 1], *lenders[git_words (args) + 1], *value;
+    char maybe[git_words (args) + 1];
+    const char *template = NULL, *program = NULL, *filter = NULL;
+    int no_more = 0, alone = 0, reject = -1, module_shallow = 0, module_remote = 0;
+    int filter_deep = 0, sparse = 0;
+    const char *server_option = NULL;
+    struct git_borrowed borrowed;
+    memset (&borrowed, 0, sizeof borrowed);
     struct git_depth how;
     memset (&how, 0, sizeof how);
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
-        int taken = git_depth_option (&p, &how, 0);
+        if (!no_more && !strcmp (w, "--")) { no_more = 1; continue; }
+        int taken = no_more ? 0 : git_depth_option (&p, &how, 0);
         if (taken < 0) return GIT_EXIT_FATAL;
         if (taken) continue;
-        if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) quiet = 1;
+        if (no_more) {
+            if (where) return git_usage (usage);
+            if (source) where = w; else source = w;
+        }
+        else if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) quiet = 1;
         else if (!strcmp (w, "--single-branch")) single = 1;
         else if (!strcmp (w, "--no-single-branch")) single = 0;
         else if (!strcmp (w, "--tags")) with_tags = 1;
         else if (!strcmp (w, "--no-tags")) with_tags = 0;
         else if (!strcmp (w, "--bare")) bare = 1;
+        else if (!strcmp (w, "--mirror")) bare = mirror = 1;
+        else if (!strcmp (w, "--no-hardlinks")) linking = 0;
+        else if (!strcmp (w, "-s") || !strcmp (w, "--shared")) lending = 1;
+        else if (!strcmp (w, "--recursive") || !strcmp (w, "--recurse-submodules")) {
+            deep = 1;
+            active[n_active++] = ".";
+        }
+        else if (!strncmp (w, "--recursive=", 12) || !strncmp (w, "--recurse-submodules=", 21)) {
+            deep = 1;
+            active[n_active++] = strchr (w, '=') + 1;
+        }
+        else if (!strcmp (w, "--no-recurse-submodules") || !strcmp (w, "--no-recursive"))
+            deep = 0, n_active = 0;
+        else if (!strcmp (w, "--shallow-submodules")) module_shallow = 1;
+        else if (!strcmp (w, "--no-shallow-submodules")) module_shallow = 0;
+        else if (!strcmp (w, "--remote-submodules")) module_remote = 1;
+        else if (!strcmp (w, "--no-remote-submodules")) module_remote = 0;
+        else if (!strcmp (w, "--reject-shallow")) reject = 1;
+        else if (!strcmp (w, "--no-reject-shallow")) reject = 0;
+        else if (!strcmp (w, "--dissociate")) alone = 1;
+        else if (!strcmp (w, "--no-dissociate")) alone = 0;
+        else if ((value = git_option_value (&p, NULL, "--reference")) ||
+                 (value = git_option_value (&p, NULL, "--reference-if-able"))) {
+            maybe[n_lenders] = !strncmp (w, "--reference-", 12);
+            lenders[n_lenders++] = value;
+        }
+        else if ((value = git_option_value (&p, NULL, "--template"))) template = value;
+        else if (!strcmp (w, "--no-template")) template = NULL;
+        else if ((value = git_option_value (&p, "-u", "--upload-pack"))) program = value;
+        else if ((value = git_option_value (&p, NULL, "--ref-format"))) {
+            if (strcmp (value, "files"))
+                return git_fatal (strcmp (value, "reftable") ? "unknown ref storage format '%s'"
+                                  : "this build keeps refs in files, not in a '%s'", value);
+        }
+        else if ((value = git_option_value (&p, NULL, "--filter"))) {
+            if (!git_filter_ok (value)) return git_fatal ("invalid filter-spec '%s'", value);
+            filter = value;
+        }
+        else if (!strcmp (w, "--no-filter")) filter = NULL;
+        else if (!strcmp (w, "--also-filter-submodules")) filter_deep = 1;
+        else if (!strcmp (w, "--no-also-filter-submodules")) filter_deep = 0;
+        else if ((value = git_option_value (&p, NULL, "--server-option"))) server_option = value;
+        else if (!strcmp (w, "--sparse")) sparse = 1;
+        else if (!strcmp (w, "--no-sparse")) sparse = 0;
+        else if (git_ip_option (w)) ;
+        else if (!strcmp (w, "-v") || !strcmp (w, "--verbose")) quiet = 0;
+        else if (!strcmp (w, "--progress") || !strcmp (w, "--no-progress") ||
+                 !strcmp (w, "--no-shared")) ;
+        else if ((value = git_option_value (&p, "-j", "--jobs"))) {
+            /* One after the other. */
+            if (!*value || !git_all_digits (value + (*value == '-'))) {
+                fflush (stdout);
+                fprintf (stderr, "error: option `jobs' expects a numerical value\n");
+                return GIT_EXIT_USAGE;
+            }
+        }
+        else if ((setting = git_option_value (&p, NULL, "--separate-git-dir"))) aside = setting;
+        else if ((setting = git_option_value (&p, "-c", "--config"))) settings[n_settings++] = setting;
         else if (!strcmp (w, "-l") || !strcmp (w, "--local")) local = 1;
         else if (!strcmp (w, "--no-local")) local = 0;
         else if (!strcmp (w, "-n") || !strcmp (w, "--no-checkout")) no_checkout = 1;
@@ -28246,6 +28784,15 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         else return git_usage (usage);
     }
     if (!source) return git_usage (usage);
+    if (mirror && single > 0)
+        return git_fatal ("options '--mirror' and '--single-branch' cannot be used together");
+    for (size_t i = 0; i < n_settings; i++) {
+        char *key = savestring (settings[i]);
+        key[strcspn (key, "=")] = '\0';
+        if (!strchr (key, '.')) continue;          /* said once the folder is there */
+        if (bgit_config_key_wrong (key)) return git_fatal ("invalid key: %s", key);
+        free (key);
+    }
     if (single < 0) single = git_depth_wish (&how);
     /* A file that is a bundle is cloned from the bundle itself: its header
        says what refs it carries and the rest of it is the pack. */
@@ -28275,14 +28822,17 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     char absolute[4096], *instead = NULL;
     bgit_repo near;                     /* the source, when it is a folder */
     bgit_odb near_odb;
-    int is_near = 0;
+    int is_near = 0, shorter = 0;
     {
         struct stat st;
         char with_git[4200];
         snprintf (with_git, sizeof with_git, "%s.git", source);
         if (strchr (source, ':') && stat (source, &st) < 0 && stat (with_git, &st) < 0) {
             bgit_config cfg;
-            bgit_config_load (&cfg, NULL, git_overrides, git_n_overrides);
+            if (bgit_config_load (&cfg, NULL, git_overrides, git_n_overrides) < 0) {
+                bgit_config_release (&cfg);
+                return GIT_EXIT_FATAL;
+            }
             instead = git_url_instead (&cfg, source, "insteadof");
             bgit_config_release (&cfg);
         }
@@ -28290,6 +28840,11 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     if (!git_can_reach (instead ? instead : source))
         return git_fatal ("this build's git clone takes a path, an ssh "
                           "address or an http URL; git:// is not done");
+    if (aside && bare)
+        return git_fatal ("options '--bare' and '--separate-git-dir' cannot be used together");
+    if (from_bundle && (mirror || lending || deep || n_settings || aside || n_lenders || template ||
+                        sparse || alone || module_remote))
+        return git_fatal ("this build's git clone of a bundle has no such option");
     if (from_bundle && (single || !with_tags))
         return git_fatal ("this build's git clone takes the whole of a bundle");
     if (from_bundle) {
@@ -28308,20 +28863,26 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         /* git looks at a local path itself before starting anything, so
            that a missing one is its own message rather than the far
            end's. A URL has no such shortcut: the far end answers. */
-        if (bgit_repo_open (absolute, &near) < 0)
-            return git_fatal ("repository '%s' does not exist", source);
+        char full[4200];
+        int opened = bgit_repo_open (absolute, &near);
+        snprintf (full, sizeof full, "%s.git", absolute);
+        if (opened < 0 && access (absolute, F_OK) < 0 && bgit_repo_open (full, &near) == 0) {
+            opened = 0;
+            shorter = 1;
+        }
+        if (opened < 0) return git_fatal ("repository '%s' does not exist", source);
         /* Whom it belongs to is for the far end to say, before anything in it
            is read. The way there stays as it was given: a link on it may be
            what belongs to the user. */
         char inner[4200];
         struct stat st;
-        snprintf (inner, sizeof inner, "%s/.git", absolute);
+        snprintf (inner, sizeof inner, "%s%s/.git", absolute, shorter ? ".git" : "");
         int inside = stat (inner, &st) == 0;
         /* With a slash at its end the path is what the link leads to. */
         size_t len = strlen (source);
         int through = len && source[len - 1] == '/';
         instead = savestring (inside ? (S_ISDIR (st.st_mode) ? inner : near.git_dir)
-                                     : through ? near.git_dir : absolute);
+                                     : through || shorter ? near.git_dir : absolute);
         char shallow[4096];
         snprintf (shallow, sizeof shallow, "%s/shallow", near.common_dir);
         is_near = local && !git_path_exists (shallow);
@@ -28331,12 +28892,23 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     /* A clone has no repository of its own yet, but there is still a
        configuration to read: what the far end wants said, and where a
        credential for it is kept. */
-    bgit_config_load (&ctx->cfg, NULL, git_overrides, git_n_overrides);
+    if (bgit_config_load (&ctx->cfg, NULL, git_overrides, git_n_overrides) < 0) return GIT_EXIT_FATAL;
     int placed = git_clone_place (target);
+    struct dirent *entry = NULL;
+    DIR *there = aside ? opendir (aside) : NULL;
+    while (there && (entry = readdir (there)) && (!strcmp (entry->d_name, ".") ||
+                                                  !strcmp (entry->d_name, "..")));
+    if (there) closedir (there);
+    if (entry && !placed)
+        placed = git_fatal ("repository path '%s' already exists and is not an empty directory.",
+                            aside);
     if (placed) {
         if (is_near) bgit_repo_release (&near);
         return placed;
     }
+    /* The clone may have taken the short name: then only the long one leads there. */
+    if (shorter && access (absolute, F_OK) == 0)
+        strncat (absolute, ".git", sizeof absolute - strlen (absolute) - 1);
     int by_path = !strstr (source, "://") && !git_url_is_ssh (source) && local;
     if (!quiet)
         fprintf (stderr, bare ? "Cloning into bare repository '%s'...\n"
@@ -28348,9 +28920,30 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
                          how.said[i]);
         if (is_near) memset (&how, 0, sizeof how);
     }
+    int refused = 0;
+    if (filter_deep && !filter)
+        refused = git_fatal ("the option '--also-filter-submodules' requires '--filter'");
+    else if (filter_deep && !deep)
+        refused = git_fatal ("the option '--also-filter-submodules' requires '--recurse-submodules'");
+    if (server_option && !by_path) {
+        fflush (stdout);
+        fprintf (stderr, "warning: this build sends no server options\n");
+    }
+    if (filter && !refused) {
+        fflush (stdout);
+        fprintf (stderr, by_path ? "warning: --filter is ignored in local clones; use file:// instead.\n"
+                                 : "warning: this build has no partial clones; all objects are fetched\n");
+    }
+    if (reject < 0) reject = bgit_config_bool (&ctx->cfg, "clone.rejectShallow", 0);
+    for (size_t i = 0; !refused && i < n_lenders; i++)
+        refused = git_borrow_from (&borrowed, lenders[i], maybe[i]);
+    if (refused) {
+        if (is_near) bgit_repo_release (&near);
+        return refused;
+    }
     git_conn conn;
     git_far_quiet = quiet;
-    int opened = git_far_end_open (&conn, ctx, instead ? instead : absolute, NULL, 1);
+    int opened = git_far_end_open (&conn, ctx, instead ? instead : absolute, program, 1);
     free (instead);
     if (opened < 0) {
         if (is_near) bgit_repo_release (&near);
@@ -28362,7 +28955,8 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     bgit_proto_ref *refs = NULL;
     size_t n_refs = 0;
     const char *prefixes[3] = { "refs/heads/", "refs/tags/", "HEAD" };
-    if (bgit_proto_ls_refs (&conn.io, prefixes, 3, 1, 0, &refs, &n_refs) < 0) {
+    if (mirror) prefixes[0] = "refs/", prefixes[1] = "HEAD";
+    if (bgit_proto_ls_refs (&conn.io, prefixes, mirror ? 2 : 3, 1, 0, &refs, &n_refs) < 0) {
         git_far_end_gone ();
         git_conn_close (&conn);
         if (is_near) bgit_repo_release (&near);
@@ -28379,8 +28973,22 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     }
 
     /* A fresh repository, then everything the far end has. */
+    char inside[4200];
+    snprintf (inside, sizeof inside, "%s", bare ? "." : ".git");
     WORD_LIST *init = make_word_list (make_word ((char *) target), NULL);
+    if (aside) {
+        char option[4300];
+        if (git_clone_source (aside, inside, sizeof inside) < 0) inside[0] = '\0';
+        snprintf (option, sizeof option, "--separate-git-dir=%s", inside);
+        init = make_word_list (make_word (option), init);
+    }
     if (bare) init = make_word_list (make_word ("--bare"), init);
+    if (template) {
+        char *option = xmalloc (strlen (template) + 12);
+        sprintf (option, "--template=%s", template);
+        init = make_word_list (make_word (option), init);
+        free (option);
+    }
     init = make_word_list (make_word ("-q"), init);
     git_context fresh;
     memset (&fresh, 0, sizeof fresh);
@@ -28393,6 +29001,31 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         status = git_fatal ("cannot enter '%s': %s", target, strerror (errno));
     bgit_config_release (&ctx->cfg);      /* the new repository has its own */
     bgit_repo_own_work = 1;
+    for (size_t i = 0; !status && i < n_active; i++) {
+        char path[4300];
+        snprintf (path, sizeof path, "%s/config", inside);
+        if (bgit_config_set_file (path, "submodule.active", active[i], 1) < 0) status = GIT_EXIT_FATAL;
+    }
+    for (size_t i = 0; !status && i < n_settings; i++) {
+        char *key = savestring (settings[i]), *is = strchr (key, '=');
+        if (is) *is++ = '\0';
+        char path[4300];
+        snprintf (path, sizeof path, "%s/config", inside);
+        if (!strchr (key, '.')) {
+            fflush (stdout);
+            fprintf (stderr, "error: key does not contain a section: %s\n", key);
+            status = git_fatal ("unable to write parameters to config file");
+        } else if (bgit_config_set_file (path, key, is ? is : "true", 1) < 0)
+            status = GIT_EXIT_FATAL;
+        free (key);
+    }
+    /* The objects stay where they are, and are read there. */
+    if (is_near && lending) {
+        borrowed.stores = xrealloc (borrowed.stores, (borrowed.n_stores + 1) * sizeof *borrowed.stores);
+        borrowed.stores[borrowed.n_stores++] = savestring (near_odb.object_dirs[0]);
+    }
+    if (!status) status = git_borrowed_note (&borrowed, inside);
+    if (!status && sparse) status = git_clone_sparse (inside, bare);
     if (!status && git_context_open (ctx) != 0) status = GIT_EXIT_FATAL;
     if (status) {
         bgit_proto_refs_release (refs, n_refs);
@@ -28409,7 +29042,8 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     size_t n_heads = 0;
     if (!heads) status = GIT_EXIT_FATAL;
     for (size_t i = 0; !status && i < n_refs; i++) {
-        if (strncmp (refs[i].name, "refs/heads/", 11)) continue;
+        if (mirror ? strncmp (refs[i].name, "refs/", 5) || !strncmp (refs[i].name, "refs/tags/", 10)
+                   : strncmp (refs[i].name, "refs/heads/", 11) != 0) continue;
         snprintf (heads[n_heads].name, sizeof heads[n_heads].name, "%s",
                   refs[i].name);
         snprintf (heads[n_heads].local, sizeof heads[n_heads].local,
@@ -28440,7 +29074,8 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         snprintf (usual[1], sizeof usual[1], "refs/heads/master");
         for (int k = 0; !same && k < 3; k++)
             for (size_t i = 0; !same && i < n_heads; i++)
-                if (!strcmp (heads[i].id, head_id) && (k == 2 || !strcmp (heads[i].name, usual[k])))
+                if (!strcmp (heads[i].id, head_id) && !strncmp (heads[i].name, "refs/heads/", 11) &&
+                    (k == 2 || !strcmp (heads[i].name, usual[k])))
                     same = &heads[i];
         if (same) {
             head_ref = strdup (same->name);
@@ -28530,7 +29165,10 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
        they are when they are sound. When something is wrong with them the
        far end is asked, and finds what it can read or says what it cannot. */
     int linked = 0;
-    if (is_near && !status && n_roots) {
+    if (is_near && lending && !status && n_roots) {
+        linked = 1;
+        status = git_fetched_whole (ctx, roots, n_roots, NULL, 0, NULL, 0);
+    } else if (is_near && linking && !status && n_roots) {
         linked = bgit_link_objects (&near_odb, ctx->odb.object_dirs[0], roots,
                                     n_roots, copy_files);
         if (linked < 0) status = GIT_EXIT_FATAL;
@@ -28551,10 +29189,18 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     if (!status && n_roots && !linked) {
         unsigned char *pack = NULL;
         size_t pack_len = 0;
-        if (bgit_proto_fetch (&conn.io, roots, n_roots, NULL, 0, &pack,
+        /* What the ones it borrows from have need not come. */
+        const char **haves = xmalloc ((borrowed.n_tips + 1) * sizeof *haves);
+        size_t n_haves = 0;
+        for (size_t i = 0; i < borrowed.n_tips; i++)
+            if (bgit_odb_has (&ctx->odb, borrowed.tips[i])) haves[n_haves++] = borrowed.tips[i];
+        if (bgit_proto_fetch (&conn.io, roots, n_roots, haves, n_haves, &pack,
                               &pack_len) < 0)
             status = git_far_end_gone ();
-        if (!status) status = git_store_fetched (ctx, pack, pack_len, 1);
+        free (haves);
+        if (!status && reject > 0 && conn.io.shallow)
+            status = git_fatal ("source repository is shallow, reject to clone.");
+        if (!status && pack_len) status = git_store_fetched (ctx, pack, pack_len, 1);
         free (pack);
         /* Where the history ends over there, or was asked to, it ends here. */
         bgit_idset told = { 0 }, none = { 0 };
@@ -28608,7 +29254,7 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         if (bgit_ref_set (&ctx->repo, tags[i].name, tags[i].sha, NULL) < 0)
             status = GIT_EXIT_FATAL;
 
-    char key[4096], value[4096];
+    char key[4096], spec[4096];
     if (!status) {
         snprintf (key, sizeof key, "remote.%s.url", remote_name);
         if (git_config_write (ctx, key, absolute) < 0)
@@ -28618,11 +29264,14 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
             status = GIT_EXIT_FATAL;
         snprintf (key, sizeof key, "remote.%s.fetch", remote_name);
         const char *only = !single ? NULL : *at_tag ? at_tag : n_heads ? heads[0].name : NULL;
-        if (!single) snprintf (value, sizeof value, "+refs/heads/*:refs/remotes/%s/*", remote_name);
-        else if (*at_tag) snprintf (value, sizeof value, "+%s:%s", at_tag, at_tag);
-        else if (only) snprintf (value, sizeof value, "+%s:%s", only, heads[0].local);
-        if (!status && !bare && (!single || only) && git_config_write (ctx, key, value) < 0)
+        if (!single) snprintf (spec, sizeof spec, "+refs/heads/*:refs/remotes/%s/*", remote_name);
+        else if (*at_tag) snprintf (spec, sizeof spec, "+%s:%s", at_tag, at_tag);
+        else if (only) snprintf (spec, sizeof spec, "+%s:%s", only, heads[0].local);
+        if (mirror) snprintf (spec, sizeof spec, "+refs/*:refs/*");
+        if (!status && (mirror || !bare) && (!single || only) && git_config_write (ctx, key, spec) < 0)
             status = GIT_EXIT_FATAL;
+        snprintf (key, sizeof key, "remote.%s.mirror", remote_name);
+        if (!status && mirror && git_config_write (ctx, key, "true") < 0) status = GIT_EXIT_FATAL;
     }
     /* What the far end's HEAD names, where that branch is one of ours. */
     for (size_t i = 0; !status && !bare && far_head && i < n_heads; i++) {
@@ -28651,6 +29300,8 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
                 status = GIT_EXIT_FATAL;
             if (!status && !bare && !no_checkout)
                 status = git_clone_checkout (ctx, local, head_id, message);
+            if (!status && !bare && no_checkout)
+                bgit_reflog_append (&ctx->repo, "HEAD", GIT_NULL_ID, head_id, message);
         }
     }
     int detached = !status && !head_ref && *head_id;
@@ -28680,6 +29331,8 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     bgit_refs_free (tags, n_all_tags);
     bgit_proto_refs_release (refs, n_refs);
     if (git_conn_close (&conn) < 0 && !status) status = git_far_end_gone ();
+    git_borrowed_release (&borrowed);
+    if (!status && alone) status = git_borrow_no_more (ctx);
     if (!status && !quiet && by_path) fprintf (stderr, "done.\n");
     if (!status && detached && !quiet && !bare && !no_checkout &&
         bgit_config_bool (&ctx->cfg, "advice.detachedHead", 1))
@@ -28688,6 +29341,23 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         fprintf (stderr, "warning: remote HEAD refers to nonexistent ref, "
                          "unable to checkout\n");
     if (*head_id && !bare && !no_checkout) status = git_cloned (ctx, head_id, status);
+    if (!status && deep && !bare && !no_checkout && have_refs) {
+        /* What is here is a whole clone already. */
+        *git_clone_at.path = '\0';
+        git_context fresh;
+        memset (&fresh, 0, sizeof fresh);
+        WORD_LIST *words = make_word_list (make_word ("--recursive"), NULL);
+        words = make_word_list (make_word ("--init"), words);
+        if (quiet) words = make_word_list (make_word ("-q"), words);
+        if (module_shallow) words = make_word_list (make_word ("--depth=1"), words);
+        if (module_remote) {
+            words = make_word_list (make_word ("--no-fetch"), words);
+            words = make_word_list (make_word ("--remote"), words);
+        }
+        words = make_word_list (make_word ("update"), words);
+        status = git_cmd_submodule (&fresh, words);
+        dispose_words (words);
+    }
     return status;
 }
 
@@ -28704,6 +29374,9 @@ struct git_push_job {
     git_context *ctx;
     const char *name, *url;            /* the remote as named, and where it is */
     int by_name, force, wrong;
+    int porcelain, atomic;
+    const char *const *options;        /* what -o says to the far end */
+    size_t n_options;
     bgit_proto_ref *theirs;
     size_t n_theirs;
     struct git_push_want *wants;
@@ -28892,6 +29565,78 @@ git_push_spec (struct git_push_job *job, const char *text, int deleting)
     }
     if (!bgit_ref_name_ok (dst)) return git_fatal ("invalid refspec '%s'", text);
     return git_push_add (job, src, dst, id, forced, 0);
+}
+
+/* With --prune, the refs of the far end that a pattern of SPECS stands for and that
+   nothing here goes to any more. */
+static int
+git_push_prune (struct git_push_job *job, const char *const *specs, size_t n)
+{
+    int status = 0;
+    for (size_t i = 0; !status && i < job->n_theirs; i++) {
+        const char *name = job->theirs[i].name;
+        size_t k = 0;
+        while (k < job->n && strcmp (job->wants[k].dst, name)) k++;
+        if (k < job->n || strncmp (name, "refs/", 5)) continue;
+        for (k = 0; k < n; k++) {
+            const char *spec = specs[k] + (*specs[k] == '+'), *colon = strchr (spec, ':');
+            struct git_refspec back;
+            char rest[4096], source[4096], id[41];
+            int both = !strcmp (spec, ":");
+            if (!both && !strchr (spec, '*')) continue;
+            memset (&back, 0, sizeof back);
+            snprintf (back.dst, sizeof back.dst, "%.*s", colon ? (int) (colon - spec)
+                      : (int) strlen (spec), spec);
+            if (both) snprintf (back.dst, sizeof back.dst, "refs/heads/*");
+            if (!git_refspec_matches (both || !colon ? back.dst : colon + 1, name, rest, sizeof rest))
+                continue;
+            git_refspec_target (&back, rest, source, sizeof source);
+            if (bgit_ref_resolve (&job->ctx->repo, source, id, NULL) != 0)
+                status = git_push_add (job, "", name, GIT_NULL_ID, 0, 1);
+            break;
+        }
+    }
+    return status;
+}
+
+/* With --follow-tags, the tags with a text of their own that the far end lacks and
+   that are of a commit it gets, or has already in what is pushed. */
+static int
+git_push_follow_tags (struct git_push_job *job)
+{
+    git_context *ctx = job->ctx;
+    bgit_ref *refs = NULL;
+    size_t n = 0, sent = job->n;
+    int status = 0;
+    if (bgit_refs_list (&ctx->repo, "refs/tags/", &refs, &n) < 0) return GIT_EXIT_FATAL;
+    for (size_t i = 0; !status && i < n; i++) {
+        enum bgit_type type;
+        char commit[41];
+        size_t k = 0;
+        while (k < job->n_theirs && strcmp (job->theirs[k].name, refs[i].name)) k++;
+        if (k < job->n_theirs || bgit_object_type (&ctx->odb, refs[i].sha, &type) < 0 ||
+            type != BGIT_TAG ||
+            bgit_peel_to_type (&ctx->odb, refs[i].sha, BGIT_COMMIT, commit) != 0) continue;
+        for (k = 0; k < sent; k++) {
+            char tip[41];
+            if (strcmp (job->wants[k].id, GIT_NULL_ID) &&
+                bgit_peel_to_type (&ctx->odb, job->wants[k].id, BGIT_COMMIT, tip) == 0 &&
+                bgit_is_ancestor (&ctx->odb, commit, tip) > 0) break;
+        }
+        if (k < sent) status = git_push_add (job, refs[i].name, refs[i].name, refs[i].sha, 0, 1);
+    }
+    bgit_refs_free (refs, n);
+    return status;
+}
+
+/* Does the far end say it can do NAME? */
+static int
+git_far_can (const char *capabilities, const char *name)
+{
+    size_t len = strlen (name);
+    for (const char *at = capabilities; at && (at = strstr (at, name)); at += len)
+        if ((at == capabilities || at[-1] == ' ') && (!at[len] || strchr (" =\n", at[len]))) return 1;
+    return 0;
 }
 
 /* The ref here that keeps what REF of the remote NAME was last seen at. */
@@ -29128,8 +29873,9 @@ git_push_send (struct git_push_job *job, git_conn *conn, char (*send)[41],
         if (first) {
             line[len++] = '\0';
             len += (size_t) snprintf (line + len, sizeof line - len,
-                                      "report-status side-band-64k agent=%s",
-                                      GIT_AGENT_STRING);
+                                      "report-status side-band-64k%s%s agent=%s",
+                                      job->atomic ? " atomic" : "",
+                                      job->n_options ? " push-options" : "", GIT_AGENT_STRING);
             first = 0;
         }
         if (bgit_proto_write (&conn->io, line, len) < 0)
@@ -29138,6 +29884,10 @@ git_push_send (struct git_push_job *job, git_conn *conn, char (*send)[41],
         if (strcmp (want->id, GIT_NULL_ID)) only_gone = 0;
     }
     if (!status && bgit_proto_flush (&conn->io) < 0) status = git_far_end_gone ();
+    for (size_t i = 0; !status && i < job->n_options; i++)
+        if (bgit_proto_write (&conn->io, job->options[i], strlen (job->options[i])) < 0)
+            status = git_far_end_gone ();
+    if (!status && job->n_options && bgit_proto_flush (&conn->io) < 0) status = git_far_end_gone ();
 
     /* A push that only deletes sends no pack. The far end waits for none, and
        may be gone before one could be written. Over HTTP the commands and the
@@ -29259,6 +30009,10 @@ git_push_run (struct git_push_job *job, git_conn *conn, const char *head, int qu
         refused |= why != NULL;
         moving |= !why;
     }
+    for (size_t i = 0; job->atomic && refused && i < job->n; i++)
+        if (!job->wants[i].refused && !job->wants[i].same)
+            job->wants[i].refused = "atomic push failed";
+    if (job->atomic && refused) moving = 0;
 
     int status = 0;
     char (*send)[41] = NULL;
@@ -29282,13 +30036,16 @@ git_push_run (struct git_push_job *job, git_conn *conn, const char *head, int qu
     }
 
     fflush (stdout);
-    if (refused || (!quiet && (moving || (verbose && job->n)))) fprintf (stderr, "To %s\n", git_url_shown (job->url));
+    if (refused || (!quiet && (moving || ((verbose || job->porcelain) && job->n))))
+        fprintf (job->porcelain ? stdout : stderr, "To %s\n", git_url_shown (job->url));
     for (int turn = 0; turn < 3; turn++)
         for (size_t i = 0; i < job->n; i++) {
             const struct git_push_want *want = &job->wants[i];
             if (turn != (want->refused ? 2 : !want->same)) continue;
-            if (want->same ? verbose && !quiet : want->refused || !quiet) git_report_push (ctx, want);
+            if (want->same ? (verbose || job->porcelain) && !quiet : want->refused || !quiet)
+                git_report_push (ctx, want, job->porcelain);
         }
+    fflush (stdout);
     if (refused) {
         fprintf (stderr, "error: failed to push some refs to '%s'\n", git_url_shown (job->url));
         git_push_rejection_advice (ctx, job->wants, job->n, head);
@@ -29326,7 +30083,8 @@ git_push_run (struct git_push_job *job, git_conn *conn, const char *head, int qu
         if (!quiet) printf ("branch '%s' set up to track '%s/%s'.\n", local + 11, job->name,
                              want->dst + 11);
     }
-    if (!quiet && !moving && !refused) fprintf (stderr, "Everything up-to-date\n");
+    if (job->porcelain) printf ("Done\n");
+    else if (!quiet && !moving && !refused) fprintf (stderr, "Everything up-to-date\n");
     return status ? status : refused;
 }
 
@@ -29378,7 +30136,8 @@ git_cmd_push (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git push [-q] [-v] [-n|--dry-run] [-f|--force] [-d|--delete] [--tags] [--all] "
                         "[-u|--set-upstream] [--no-verify] [--force-with-lease[=<ref>[:<expect>]]] "
-                        "[--force-if-includes] [--receive-pack=<command>] "
+                        "[--force-if-includes] [--receive-pack=<command>] [--atomic] [--mirror] "
+                        "[--prune] [--follow-tags] [--porcelain] [-o <option>] [--repo=<remote>] "
                         "[<remote> | <path> [<refspec>...]]";
     const char *name = NULL, *program = NULL;
     const char *specs[64], *lease_words[32];
@@ -29388,6 +30147,9 @@ git_cmd_push (git_context *ctx, WORD_LIST *args)
     size_t n_specs = 0, n_leases = 0;
     int quiet = 0, force = 0, deleting = 0, with_tags = 0, dry_run = 0, all = 0, verbose = 0;
     int set_upstream = 0, hooks = 1, lease_all = 0, must_include = -1, ended = 0;
+    int porcelain = 0, atomic = 0, prune = 0, mirror = 0, follow_tags = -1, sign = -1;
+    const char *options[git_words (args) + 1], *elsewhere = NULL, *value;
+    size_t n_options = 0;
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
@@ -29431,10 +30193,39 @@ git_cmd_push (git_context *ctx, WORD_LIST *args)
             program = p->next->word->word;
             p = p->next;
         }
+        else if (!strcmp (w, "--porcelain")) porcelain = 1;
+        else if (!strcmp (w, "--no-porcelain")) porcelain = 0;
+        else if (!strcmp (w, "--atomic")) atomic = 1;
+        else if (!strcmp (w, "--no-atomic")) atomic = 0;
+        else if (!strcmp (w, "--prune")) prune = 1;
+        else if (!strcmp (w, "--no-prune")) prune = 0;
+        else if (!strcmp (w, "--mirror")) mirror = 1;
+        else if (!strcmp (w, "--no-mirror")) mirror = 0;
+        else if (!strcmp (w, "--follow-tags")) follow_tags = 1;
+        else if (!strcmp (w, "--no-follow-tags")) follow_tags = 0;
+        else if (!strcmp (w, "--no-tags")) with_tags = 0;
+        else if (!strcmp (w, "--no-all") || !strcmp (w, "--no-branches")) all = 0;
+        else if (!strcmp (w, "--signed")) sign = 1;
+        else if (!strcmp (w, "--no-signed")) sign = 0;
+        else if (!strncmp (w, "--signed=", 9)) {
+            sign = !strcmp (w + 9, "if-asked") ? 2 : git_option_bool (w + 9, strlen (w + 9));
+            if (sign < 0) return git_fatal ("bad signed argument: %s", w + 9);
+        }
+        else if ((value = git_option_value (&p, NULL, "--exec"))) program = value;
+        else if ((value = git_option_value (&p, NULL, "--repo"))) elsewhere = value;
+        else if ((value = git_option_value (&p, "-o", "--push-option"))) options[n_options++] = value;
+        else if (!strncmp (w, "-o", 2) && w[2]) options[n_options++] = w + 2;
+        else if (!strcmp (w, "--thin") || !strcmp (w, "--no-thin") || !strcmp (w, "--progress") ||
+                 !strcmp (w, "--no-progress") || !strcmp (w, "--no-recurse-submodules") ||
+                 !strcmp (w, "--recurse-submodules=no") || git_ip_option (w)) ;
         else return git_usage (usage);
     }
-    if (deleting && (all || with_tags))
+    if (!name) name = elsewhere;
+    if (deleting && (all || with_tags || mirror))
         return git_fatal ("options '--delete' and '%s' cannot be used together",
+                          all ? "--all/--branches" : mirror ? "--mirror" : "--tags");
+    if (mirror && (all || with_tags))
+        return git_fatal ("options '%s' and '--mirror' cannot be used together",
                           all ? "--all/--branches" : "--tags");
     if (deleting && !n_specs) return git_fatal ("--delete doesn't make sense without any refs");
     if (all && with_tags)
@@ -29464,6 +30255,11 @@ git_cmd_push (git_context *ctx, WORD_LIST *args)
         }
     }
     if (must_include < 0) must_include = bgit_config_bool (&ctx->cfg, "push.useForceIfIncludes", 0);
+    if (sign < 0) {
+        const char *set = bgit_config_get (&ctx->cfg, "push.gpgSign");
+        sign = !set ? 0 : !strcasecmp (set, "if-asked") ? 2 : bgit_config_bool (&ctx->cfg, "push.gpgSign", 0);
+    }
+    if (follow_tags < 0) follow_tags = bgit_config_bool (&ctx->cfg, "push.followTags", 0);
 
     /* Where to: the remote named, or the one this branch is pushed to. */
     char *head = NULL, branch[4096], key[4200];
@@ -29485,7 +30281,23 @@ git_cmd_push (git_context *ctx, WORD_LIST *args)
     memset (&job, 0, sizeof job);
     job.ctx = ctx;
     job.name = name;
-    job.force = force;
+    job.porcelain = porcelain;
+    const char **standing_options = n_options ? NULL : xmalloc ((ctx->cfg.n + 1) * sizeof *standing_options);
+    for (size_t i = 0; standing_options && i < ctx->cfg.n; i++) {
+        const char *is = ctx->cfg.entries[i].value;
+        if (strcmp (ctx->cfg.entries[i].key, "push.pushoption") || !is) continue;
+        if (*is) standing_options[n_options++] = is;
+        else n_options = 0;                     /* an empty one drops those before it */
+    }
+    job.options = standing_options ? standing_options : options;
+    job.n_options = n_options;
+    job.atomic = atomic;
+    snprintf (key, sizeof key, "remote.%s.mirror", name);
+    if (!mirror && !all && !with_tags) mirror = bgit_config_bool (&ctx->cfg, key, 0);
+    if (mirror && n_specs) return git_fatal ("--mirror can't be combined with refspecs");
+    if (mirror) specs[n_specs++] = "refs/*:refs/*";
+    prune |= mirror;
+    job.force = force || mirror;
     struct git_urls to;
     job.by_name = git_remote_urls (ctx, name, 1, &to);
     int status = 0, worst = 0;
@@ -29543,6 +30355,21 @@ git_cmd_push (git_context *ctx, WORD_LIST *args)
             for (size_t i = 0; !status && i < n_specs; i++)
                 if (many == (strchr (specs[i], '*') || !strcmp (specs[i], ":") || !strcmp (specs[i], "+:")))
                     status = git_push_spec (&job, specs[i], deleting);
+        if (!status && sign > 0) {
+            int can = git_far_can (capabilities, "push-cert");
+            if (can) status = git_fatal ("this build's git push signs no push");
+            else if (sign == 1)
+                status = git_fatal ("the receiving end does not support --signed push");
+            else fprintf (stderr, "warning: not sending a push certificate since the receiving end "
+                                  "does not support --signed push\n");
+        }
+        if (!status && atomic && !git_far_can (capabilities, "atomic"))
+            status = git_fatal ("the receiving end does not support --atomic push");
+        if (!status && n_options && !git_far_can (capabilities, "push-options"))
+            status = git_fatal ("the receiving end does not support push options");
+        if (!status && !job.wrong && prune) status = git_push_prune (&job, specs, n_specs);
+        if (!status && !job.wrong && follow_tags > 0 && !deleting)
+            status = git_push_follow_tags (&job);
         if (!status && job.wrong) {
             fprintf (stderr, "error: failed to push some refs to '%s'\n", git_url_shown (job.url));
             status = 1;
@@ -29560,6 +30387,7 @@ git_cmd_push (git_context *ctx, WORD_LIST *args)
     }
     git_urls_release (&to);
     free (job.wants);
+    free (standing_options);
     free (head);
     return status ? status : worst;
 }
@@ -29575,18 +30403,25 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
     const char *usage = "git pull [-q] [--ff | --ff-only | --no-ff] [-r | --rebase[=(false | true | merges)] "
                         "| --no-rebase] [--[no-]autostash] [--no-edit | -e] [--no-commit] [--squash] [-n | --stat] "
                         "[--log[=<n>]] [--signoff] [-s <strategy>] [-X (ours | theirs)] "
-                        "[--allow-unrelated-histories] [-t | --no-tags] [-p] [-f] "
+                        "[--allow-unrelated-histories] [-v] [--all] [-t | --no-tags] [-p] [-f] "
+                        "[--dry-run] [--set-upstream] [--depth <n>] [--deepen <n>] [--unshallow] "
+                        "[--shallow-since=<date>] [--shallow-exclude=<ref>] [--update-shallow] "
                         "[--upload-pack=<command>] [<remote> [<refspec>...]]";
+    /* Some of what is said is for the merge, some for the fetch. */
     static const char *const for_merge[] = {
         "--no-edit", "--edit", "-e", "--commit", "--no-commit", "--squash", "--no-squash", "-n", "--stat",
         "--no-stat", "--summary", "--no-summary", "--log", "--no-log", "--signoff", "--no-signoff",
-        "--verify", "--no-verify", "--allow-unrelated-histories", NULL };
+        "--verify", "--no-verify", "--allow-unrelated-histories", "--no-verify-signatures",
+        "--no-gpg-sign", NULL };
     static const char *const for_fetch[] = {
-        "-t", "--tags", "--no-tags", "-p", "--prune", "-f", "--force", NULL };
+        "--all", "-a", "--append", "-p", "--prune", "--no-prune", "-t", "--tags", "--no-tags", "-f",
+        "--force", "--no-force", "-k", "--keep", "--set-upstream", "--atomic", "--progress",
+        "--no-progress", "--no-recurse-submodules", "--recurse-submodules=no", NULL };
     const char *name = NULL, *value;
-    const char *given[32], *merging[2 * git_words (args) + 1], *fetching[git_words (args) + 1];
-    size_t n_given = 0, n_merging = 0, n_fetching = 0;
+    const char *given[32], *merging[2 * git_words (args) + 1], *passed[2 * git_words (args) + 4];
+    size_t n_given = 0, n_merging = 0, n_passed = 0;
     int ff_only = 0, no_ff = 0, ff = 0, rebase = -1, quiet = 0, merges = 0;
+    int verbose = 0, dry_run = 0;
     /* The reflogs name the pull as it was given, but for a name and password. */
     size_t at = *git_action_given ? sizeof git_action_given : 4;
     if (at == 4) strcpy (git_action_given, "pull");
@@ -29596,15 +30431,12 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
     int autostash = -1;
     struct git_depth how;
     memset (&how, 0, sizeof how);
-    const char *passed[64];
-    size_t n_passed = 0;
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
         /* How much history is wanted is for the fetch to know. */
         WORD_LIST *first = p;
         int taken = git_depth_option (&p, &how, 1);
         if (taken < 0) return GIT_EXIT_FATAL;
-        if (taken && n_passed + 2 > sizeof passed / sizeof *passed) return git_usage (usage);
         if (taken) {
             passed[n_passed++] = w;
             if (p != first) passed[n_passed++] = p->word->word;
@@ -29615,6 +30447,7 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
         if (!strcmp (w, "--ff-only")) { ff_only = 1; no_ff = ff = 0; continue; }
         if (!strcmp (w, "--no-ff")) { no_ff = 1; ff_only = ff = 0; continue; }
         if (!strcmp (w, "--ff")) { ff = 1; ff_only = no_ff = 0; continue; }
+        if (git_ip_option (w)) continue;
         if (!strcmp (w, "-r") || !strcmp (w, "--rebase")) { rebase = 1; continue; }
         if (!strcmp (w, "--no-rebase")) { rebase = merges = 0; continue; }
         if (!strcmp (w, "--autostash")) { autostash = 1; continue; }
@@ -29647,10 +30480,27 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
         }
         for (int i = 0; for_merge[i] && !known; i++)
             if (!strcmp (w, for_merge[i])) known = 1;
-        if (known || !strncmp (w, "--log=", 6)) { merging[n_merging++] = w; continue; }
+        if (known || !strncmp (w, "--log=", 6) || !strncmp (w, "--cleanup=", 10)) { merging[n_merging++] = w; continue; }
         for (int i = 0; for_fetch[i] && !known; i++)
             if (!strcmp (w, for_fetch[i])) known = 1;
-        if (known || !strncmp (w, "--upload-pack=", 14)) { fetching[n_fetching++] = w; continue; }
+        if (known) { passed[n_passed++] = w; continue; }
+        if (!strcmp (w, "-v") || !strcmp (w, "--verbose")) { verbose = 1; continue; }
+        if (!strcmp (w, "--dry-run")) { dry_run = 1; continue; }
+        if (!strcmp (w, "-j") || !strcmp (w, "--jobs")) {
+            if (!(p = p->next)) return git_usage (usage);
+            continue;
+        }
+        if (!strncmp (w, "-j", 2) || !strncmp (w, "--jobs=", 7)) continue;
+        if ((value = git_option_value (&p, NULL, "--upload-pack"))) {
+            passed[n_passed++] = "--upload-pack";
+            passed[n_passed++] = value;
+            continue;
+        }
+        if ((value = git_option_value (&p, NULL, "--refmap"))) {
+            passed[n_passed++] = "--refmap";
+            passed[n_passed++] = value;
+            continue;
+        }
         if (w[0] == '-' && w[1]) return git_usage (usage);
         if (!name) name = w;
         else if (n_given < sizeof given / sizeof *given) given[n_given++] = w;
@@ -29740,21 +30590,22 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
     for (size_t i = n_passed; i-- > 0; )
         fetch_args = make_word_list (make_word ((char *) passed[i]), fetch_args);
     if (quiet) fetch_args = make_word_list (make_word ("-q"), fetch_args);
-    for (size_t i = n_fetching; i-- > 0; )
-        fetch_args = make_word_list (make_word ((char *) fetching[i]), fetch_args);
+    if (verbose) fetch_args = make_word_list (make_word ("-v"), fetch_args);
+    if (dry_run) fetch_args = make_word_list (make_word ("--dry-run"), fetch_args);
     int status = git_cmd_fetch (ctx, fetch_args);
     dispose_words (fetch_args);
     if (status) return 1;
+    if (dry_run) return 0;
 
     /* What is there to join: the lines a fetch did not mark otherwise. */
     char fetched[41] = "", path[4200], *line = NULL;
     size_t room = 0;
     int n_fetched = 0;
     snprintf (path, sizeof path, "%s/FETCH_HEAD", ctx->repo.git_dir);
-    FILE *file = fopen (path, "r");
+    FILE *file = bgit_fopen (path, "r");
     if (!file) return git_fatal ("could not open '%s' for reading: %s", path,
                                  strerror (errno));
-    while (getline (&line, &room, file) >= 0)
+    while (bgit_getline (&line, &room, file) >= 0)
         if (strlen (line) > 42 && line[40] == '\t' && line[41] == '\t') {
             if (!n_fetched++) snprintf (fetched, sizeof fetched, "%.40s", line);
         }
@@ -29882,9 +30733,9 @@ git_worktree_head (git_context *ctx, const char *git_dir, struct git_worktree *o
                                          "BISECT_START" };
     for (size_t i = 0; i < 3 && !*out->busy; i++) {
         if (snprintf (path, sizeof path, "%s/%s", git_dir, names[i]) >= (int) sizeof path) continue;
-        FILE *state = fopen (path, "r");
+        FILE *state = bgit_fopen (path, "r");
         if (!state) continue;
-        if (fgets (line, sizeof line, state)) {
+        if (bgit_fgets (line, sizeof line, state)) {
             line[strcspn (line, "\r\n")] = '\0';
             if (!strncmp (line, "refs/heads/", 11) || i == 2)
                 snprintf (out->busy, sizeof out->busy, "%s%.4000s",
@@ -29895,9 +30746,9 @@ git_worktree_head (git_context *ctx, const char *git_dir, struct git_worktree *o
     }
     if (snprintf (path, sizeof path, "%s/HEAD", git_dir) >= (int) sizeof path)
         return;
-    FILE *file = fopen (path, "r");
+    FILE *file = bgit_fopen (path, "r");
     if (!file) return;
-    if (fgets (line, sizeof line, file)) {
+    if (bgit_fgets (line, sizeof line, file)) {
         size_t len = strlen (line);
         while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
             line[--len] = '\0';
@@ -29946,12 +30797,12 @@ git_worktrees (git_context *ctx, struct git_worktree **out, size_t *n_out)
     char dir[4096];
     if (snprintf (dir, sizeof dir, "%s/worktrees", ctx->repo.common_dir) <
         (int) sizeof dir) {
-        DIR *handle = opendir (dir);
+        DIR *handle = bgit_opendir (dir);
         if (handle) {
             char names[GIT_WORKTREES][256];
             size_t n_names = 0;
             struct dirent *entry;
-            while ((entry = readdir (handle)) && n_names < GIT_WORKTREES) {
+            while ((entry = bgit_readdir (handle)) && n_names < GIT_WORKTREES) {
                 if (entry->d_name[0] == '.') continue;
                 snprintf (names[n_names++], sizeof names[0], "%s", entry->d_name);
             }
@@ -29964,9 +30815,9 @@ git_worktrees (git_context *ctx, struct git_worktree **out, size_t *n_out)
                 snprintf (tree->admin, sizeof tree->admin, "%s/%s", dir, names[i]);
                 char gitdir[4096], line[4096];
                 snprintf (gitdir, sizeof gitdir, "%s/gitdir", tree->admin);
-                FILE *file = fopen (gitdir, "r");
+                FILE *file = bgit_fopen (gitdir, "r");
                 if (!file) continue;
-                if (!fgets (line, sizeof line, file)) { fclose (file); continue; }
+                if (!bgit_fgets (line, sizeof line, file)) { fclose (file); continue; }
                 fclose (file);
                 size_t len = strlen (line);
                 while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
@@ -30076,10 +30927,10 @@ git_rebase_read (git_context *ctx, const char *name, char *out, size_t outsz)
 {
     char path[4096];
     if (git_rebase_path (ctx, name, path, sizeof path) < 0) return -1;
-    FILE *file = fopen (path, "r");
+    FILE *file = bgit_fopen (path, "r");
     if (!file) return -1;
     out[0] = '\0';
-    if (!fgets (out, (int) outsz, file)) { fclose (file); return -1; }
+    if (!bgit_fgets (out, (int) outsz, file)) { fclose (file); return -1; }
     fclose (file);
     size_t len = strlen (out);
     while (len && (out[len - 1] == '\n' || out[len - 1] == '\r')) out[--len] = '\0';
@@ -30108,11 +30959,11 @@ git_rebase_list (git_context *ctx, const char *name, char (**lines)[GIT_TODO_LIN
 {
     char path[4096];
     if (git_rebase_path (ctx, name, path, sizeof path) < 0) return 0;
-    FILE *file = fopen (path, "r");
+    FILE *file = bgit_fopen (path, "r");
     if (!file) return 0;
     int n = 0;
     char line[GIT_TODO_LINE];
-    while (fgets (line, sizeof line, file)) {
+    while (bgit_fgets (line, sizeof line, file)) {
         size_t len = strlen (line);
         while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
             line[--len] = '\0';
@@ -30512,19 +31363,19 @@ git_rebase_refs_read (git_context *ctx, char (*names)[4096], char (*was)[41],
 {
     char path[4096];
     if (git_rebase_path (ctx, "update-refs", path, sizeof path) < 0) return 0;
-    FILE *file = fopen (path, "r");
+    FILE *file = bgit_fopen (path, "r");
     if (!file) return 0;
     int n = 0;
     char line[4096];
-    while (n < max && fgets (line, sizeof line, file)) {
+    while (n < max && bgit_fgets (line, sizeof line, file)) {
         size_t len = strlen (line);
         while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
             line[--len] = '\0';
         if (!*line) continue;
         snprintf (names[n], 4096, "%s", line);
-        if (!fgets (line, sizeof line, file)) break;
+        if (!bgit_fgets (line, sizeof line, file)) break;
         snprintf (was[n], 41, "%.40s", line);
-        if (!fgets (line, sizeof line, file)) break;
+        if (!bgit_fgets (line, sizeof line, file)) break;
         snprintf (now[n], 41, "%.40s", line);
         n++;
     }
@@ -32202,10 +33053,10 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         char path[4096];
         n_todo = git_rebase_list (ctx, "git-rebase-todo", &todo);
         if (git_rebase_path (ctx, "done", path, sizeof path) == 0) {
-            FILE *file = fopen (path, "r");
+            FILE *file = bgit_fopen (path, "r");
             if (file) {
                 char line[GIT_TODO_LINE];
-                while (fgets (line, sizeof line, file)) {
+                while (bgit_fgets (line, sizeof line, file)) {
                     size_t len = strlen (line);
                     while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
                         line[--len] = '\0';
@@ -32478,10 +33329,10 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                 return 1;
             }
             n_todo = 0;
-            FILE *file = fopen (path, "r");
+            FILE *file = bgit_fopen (path, "r");
             if (file) {
                 char line[GIT_TODO_LINE];
-                while (fgets (line, sizeof line, file)) {
+                while (bgit_fgets (line, sizeof line, file)) {
                     size_t len = strlen (line);
                     while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
                         line[--len] = '\0';
@@ -33401,6 +34252,8 @@ git_submodules (git_context *ctx, struct git_state *state,
         snprintf (sub->path, sizeof sub->path, "%s", state->index[i].path);
         snprintf (sub->name, sizeof sub->name, "%s", state->index[i].path);
         bgit_sha_to_hex (state->index[i].sha, sub->sha);
+        sub->unmerged = (state->index[i].flags >> 12) & 3;
+        if (n > 1 && sub->unmerged && !strcmp (subs[n - 2].path, sub->path)) { n--; continue; }
         /* Whichever section names this path names the submodule. */
         for (size_t k = 0; k < modules.n; k++) {
             const char *key = modules.entries[k].key;
@@ -33501,107 +34354,43 @@ git_submodule_url (git_context *ctx, const char *url, char *out, size_t outsz)
     git_submodule_url_maybe (ctx, url, out, outsz, 1);
 }
 
-/* What `git describe --all --always` would call COMMIT over there: the
-   nearest ref that has it, and how far back it is. That is what git puts
-   in brackets after a submodule's path. Only the form `--all` gives is
-   made here; a repository with tags in it would have git reach for the
-   tag first. */
-static int
-git_describe_in (const char *repo_path, const char *commit, char *out,
-                 size_t outsz)
-{
-    bgit_repo repo;
-    bgit_odb odb;
-    if (git_open_remote (repo_path, &repo, &odb) < 0) return -1;
-    bgit_ref *refs = NULL;
-    size_t n_refs = 0;
-    bgit_refs_list (&repo, "refs/", &refs, &n_refs);
-
-    char (*seen)[41] = NULL;
-    int *depths = NULL;
-    size_t n_seen = 0, at = 0;
-    int found = -1;
-    const char *name = NULL;
-    int distance = 0;
-    for (;;) {
-        if (at == n_seen) {
-            if (!at) {
-                seen = malloc (sizeof *seen);
-                depths = malloc (sizeof *depths);
-                if (!seen || !depths) break;
-                snprintf (seen[0], 41, "%s", commit);
-                depths[0] = 0;
-                n_seen = 1;
-            } else break;
-        }
-        if (at >= n_seen || n_seen > 4096) break;
-        const char *current = seen[at];
-        int depth = depths[at];
-        /* A tag naming it beats a branch, and a branch beats the rest,
-           which is the order git looks in. */
-        for (int rank = 0; rank < 3 && found < 0; rank++) {
-            const char *prefix = rank == 0 ? "refs/tags/"
-                               : rank == 1 ? "refs/heads/" : "refs/";
-            for (size_t i = 0; i < n_refs; i++) {
-                if (strncmp (refs[i].name, prefix, strlen (prefix))) continue;
-                if (strcmp (refs[i].sha, current)) continue;
-                name = refs[i].name + 5;      /* past "refs/" */
-                distance = depth;
-                found = 1;
-                break;
-            }
-        }
-        if (found > 0) break;
-        char parents[BGIT_MAX_PARENTS][41];
-        int n_parents = bgit_commit_parents (&odb, current, parents,
-                                             BGIT_MAX_PARENTS);
-        for (int i = 0; i < n_parents; i++) {
-            int known = 0;
-            for (size_t k = 0; k < n_seen && !known; k++)
-                if (!strcmp (seen[k], parents[i])) known = 1;
-            if (known) continue;
-            char (*grown)[41] = realloc (seen, (n_seen + 1) * sizeof *seen);
-            int *grown_depths = realloc (depths, (n_seen + 1) * sizeof *depths);
-            if (grown) seen = grown;
-            if (grown_depths) depths = grown_depths;
-            if (!grown || !grown_depths) { n_seen = at + 1; break; }
-            snprintf (seen[n_seen], 41, "%s", parents[i]);
-            depths[n_seen] = depth + 1;
-            n_seen++;
-        }
-        at++;
-    }
-    char near[41];
-    bgit_odb_abbrev (&odb, commit, -1, near);
-    if (found > 0) {
-        if (!distance) snprintf (out, outsz, "%s", name);
-        else snprintf (out, outsz, "%s-%d-g%s", name, distance, near);
-    } else
-        snprintf (out, outsz, "%s", near);
-    free (seen);
-    free (depths);
-    bgit_refs_free (refs, n_refs);
-    bgit_odb_release (&odb);
-    bgit_repo_release (&repo);
-    return 0;
-}
-
 /* Run this build's own git in another directory, as a child: a submodule
    is another repository, and a command for it wants a context of its own.
    Returns the status, or -1. */
 static int
 git_run_in (const char *directory, const char *const *args, int n_args, int submodule)
 {
+    return git_run_in_to (directory, args, n_args, submodule, NULL, 0);
+}
+
+/* The same with what it prints written to OUT, if that is not NULL, and
+   nothing said of what fails where it is to be SILENT. With DIRECTORY NULL
+   it runs here. */
+static int
+git_run_in_to (const char *directory, const char *const *args, int n_args, int submodule,
+               FILE *out, int silent)
+{
+    int back[2] = { -1, -1 };
     fflush (stdout);
     fflush (stderr);
+    if (out && pipe (back) < 0) return -1;
     pid_t child = fork ();
-    if (child < 0) return -1;
+    if (child < 0) {
+        if (out) { close (back[0]); close (back[1]); }
+        return -1;
+    }
     if (!child) {
         git_restore_caller_pipe ();
+        if (out) {
+            close (back[0]);
+            if (back[1] != 1) { dup2 (back[1], 1); close (back[1]); }
+        }
+        int nowhere = silent ? open ("/dev/null", O_WRONLY) : -1;
+        if (nowhere >= 0 && nowhere != 2) { dup2 (nowhere, 2); close (nowhere); }
         git_settings_environment ();
         /* A submodule is this repository's, whoever its folder belongs to. */
         char **env = git_far_environ (submodule ? 2 : 1);
-        const char *argv[24];
+        const char **argv = xmalloc ((size_t) (n_args + 10) * sizeof *argv);
         int at = 0;
         argv[at++] = "bash";
         argv[at++] = "--noprofile";
@@ -33609,83 +34398,27 @@ git_run_in (const char *directory, const char *const *args, int n_args, int subm
         argv[at++] = "-c";
         argv[at++] = "builtin git \"$@\"";
         argv[at++] = "git";
-        argv[at++] = "-C";
-        argv[at++] = directory;
-        for (int i = 0; i < n_args && at < 23; i++) argv[at++] = args[i];
+        if (directory) {
+            argv[at++] = "-C";
+            argv[at++] = directory;
+        }
+        for (int i = 0; i < n_args; i++) argv[at++] = args[i];
         argv[at] = NULL;
         execve ("/proc/self/exe", (char *const *) argv, env);
         _exit (127);
+    }
+    if (out) {
+        char part[16384];
+        ssize_t got;
+        close (back[1]);
+        while ((got = read (back[0], part, sizeof part)) > 0 || (got < 0 && errno == EINTR))
+            if (got > 0) fwrite (part, 1, (size_t) got, out);
+        close (back[0]);
     }
     int status = 0;
     while (bos_waitpid (child, &status, 0) < 0 && errno == EINTR) ;
     return WIFEXITED (status) ? WEXITSTATUS (status) : -1;
 }
-
-static int
-git_submodule_status (git_context *ctx, struct git_state *state, int cached,
-                      const char *const *paths, int n_paths)
-{
-    struct git_submodule *subs = NULL;
-    size_t n = 0;
-    if (git_submodules (ctx, state, &subs, &n) < 0) return GIT_EXIT_FATAL;
-    for (size_t i = 0; i < n; i++) {
-        if (!git_submodule_wanted (&subs[i], paths, n_paths)) continue;
-        char full[4096], head[41];
-        snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree,
-                  subs[i].path);
-        if (bgit_submodule_head (full, head) < 0) {
-            /* Nothing checked out there: git says so with a minus. */
-            printf ("-%s %s\n", subs[i].sha, subs[i].path);
-            continue;
-        }
-        const char *shown = cached ? subs[i].sha : head;
-        char described[256];
-        if (git_describe_in (full, shown, described, sizeof described) < 0)
-            described[0] = '\0';
-        printf ("%c%s %s", strcmp (head, subs[i].sha) ? '+' : ' ', shown,
-                subs[i].path);
-        if (described[0]) printf (" (%s)", described);
-        printf ("\n");
-    }
-    free (subs);
-    return 0;
-}
-
-/* Write submodule.<name>.url into this repository's own configuration,
-   which is what tells update where to clone from. */
-static int
-git_submodule_register (git_context *ctx, const struct git_submodule *sub,
-                        int quiet, char *resolved_out, size_t outsz)
-{
-    if (!sub->url[0]) {
-        git_fatal ("No url found for submodule path '%s' in .gitmodules",
-                   sub->path);
-        return -1;
-    }
-    char resolved[4096];
-    git_submodule_url (ctx, sub->url, resolved, sizeof resolved);
-    char key[4400];
-    snprintf (key, sizeof key, "submodule.%s.url", sub->name);
-    char config_path[4096];
-    snprintf (config_path, sizeof config_path, "%s/config", ctx->repo.git_dir);
-    if (bgit_config_set_file (config_path, key, resolved, 0) < 0) return -1;
-    snprintf (key, sizeof key, "submodule.%s.active", sub->name);
-    if (bgit_config_set_file (config_path, key, "true", 0) < 0) return -1;
-    if (!quiet) {
-        fflush (stdout);
-        fprintf (stderr, "Submodule '%s' (%s) registered for path '%s'\n",
-                 sub->name, resolved, sub->path);
-    }
-    if (resolved_out) snprintf (resolved_out, outsz, "%s", resolved);
-    return 0;
-}
-
-/* Where a submodule's git directory belongs once it is cloned, and the
-   pairing between the two halves on its own. */
-static int git_submodule_relocate (git_context *ctx,
-                                   const struct git_submodule *sub);
-static int git_submodule_link (git_context *ctx,
-                               const struct git_submodule *sub);
 
 /* Everything under a directory, taken away. The directory itself stays,
    which is what git leaves where a submodule was. Returns 0, or -1. */
@@ -33696,7 +34429,7 @@ git_empty_directory (const char *path)
     if (!dir) return -1;
     struct dirent *entry;
     int failed = 0;
-    while ((entry = readdir (dir))) {
+    while ((entry = bgit_readdir (dir))) {
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
         char full[4096];
         if (snprintf (full, sizeof full, "%s/%s", path, entry->d_name) >=
@@ -33715,545 +34448,10 @@ git_empty_directory (const char *path)
     return failed ? -1 : 0;
 }
 
-/* Take a repository in as a submodule: clone it where it is to live, write
-   it down in .gitmodules, say here where it really came from, and stage
-   both the file and the gitlink. */
-static int
-git_submodule_add (git_context *ctx, struct git_state *state, const char *url,
-                   const char *given, int quiet)
-{
-    char path[4096];
-    if (given) snprintf (path, sizeof path, "%s", given);
-    else {
-        /* The last part of the url, without the .git a bare one carries. */
-        const char *base = strrchr (url, '/');
-        base = base ? base + 1 : url;
-        snprintf (path, sizeof path, "%s", base);
-        size_t len = strlen (path);
-        if (len > 4 && !strcmp (path + len - 4, ".git")) path[len - 4] = '\0';
-    }
-    size_t len = strlen (path);
-    while (len && path[len - 1] == '/') path[--len] = '\0';
-    if (!len) return git_fatal ("repo URL: '%s' must be absolute or begin with "
-                               "./|../", url);
-    for (size_t i = 0; i < state->n_index; i++)
-        if (!strcmp (state->index[i].path, path))
-            return git_fatal ("'%s' already exists in the index", path);
-
-    if (git_submodule_through_link (ctx, path)) return 1;
-    if (git_submodule_inside_other (ctx, path)) return GIT_EXIT_FATAL;
-
-    char full[4096];
-    snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, path);
-    if (!quiet) {
-        fflush (stdout);
-        fprintf (stderr, "Cloning into '%s'...\n", full);
-    }
-    const char *clone_args[5] = { "clone", "-q", "-n", url, path };
-    struct git_submodule sub;
-    memset (&sub, 0, sizeof sub);
-    snprintf (sub.name, sizeof sub.name, "%s", path);
-    snprintf (sub.path, sizeof sub.path, "%s", path);
-    snprintf (sub.url, sizeof sub.url, "%s", url);
-    if (git_run_in (ctx->repo.work_tree, clone_args, 5, 0) != 0 ||
-        git_submodule_relocate (ctx, &sub) < 0)
-        return git_fatal ("clone of '%s' into submodule path '%s' failed",
-                          url, full);
-    if (!quiet && git_local_only (url)) fprintf (stderr, "done.\n");
-    char head[41];
-    if (bgit_submodule_head (full, head) < 0) {
-        /* An empty one: there is no commit to record, so nothing is. */
-        git_fatal ("You are on a branch yet to be born");
-        return git_fatal ("unable to checkout submodule '%s'", path);
-    }
-    const char *fill_args[3] = { "checkout", "-f", "-q" };
-    if (git_run_in (full, fill_args, 3, 0) != 0)
-        return git_fatal ("unable to checkout submodule '%s'", path);
-
-    /* What it is called and where it came from, for whoever clones this
-       repository next; the url stays as it was given, relative and all. */
-    char modules[4096], key[4400];
-    snprintf (modules, sizeof modules, "%s/.gitmodules", ctx->repo.work_tree);
-    snprintf (key, sizeof key, "submodule.%s.path", sub.name);
-    if (bgit_config_set_file (modules, key, sub.path, 0) < 0) return -1;
-    snprintf (key, sizeof key, "submodule.%s.url", sub.name);
-    if (bgit_config_set_file (modules, key, sub.url, 0) < 0) return -1;
-
-    /* And where it really is, which is this repository's own business. */
-    char resolved[4096], config_path[4096];
-    git_submodule_url_maybe (ctx, sub.url, resolved, sizeof resolved, 0);
-    snprintf (config_path, sizeof config_path, "%s/config", ctx->repo.git_dir);
-    snprintf (key, sizeof key, "submodule.%s.url", sub.name);
-    if (bgit_config_set_file (config_path, key, resolved, 0) < 0) return -1;
-    snprintf (key, sizeof key, "submodule.%s.active", sub.name);
-    if (bgit_config_set_file (config_path, key, "true", 0) < 0) return -1;
-
-    const char *add_args[5] = { "add", "--no-warn-embedded-repo", "--",
-                                ".gitmodules", sub.path };
-    if (git_run_in (ctx->repo.work_tree, add_args, 5, 0) != 0)
-        return git_fatal ("Failed to add submodule '%s'", sub.path);
-    return 0;
-}
-
-/* Undo what init did: empty the working tree of the submodule and forget
-   where it came from. What is under .git/modules stays, so that taking it
-   up again costs nothing. */
-static int
-git_folder_empty (const char *path)
-{
-    DIR *dir = opendir (path);
-    struct dirent *entry;
-    int empty = dir != NULL;
-    while (empty && (entry = readdir (dir)))
-        empty = !strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..");
-    if (dir) closedir (dir);
-    return empty;
-}
-
-static int
-git_submodule_deinit (git_context *ctx, struct git_state *state, int force,
-                      int all, const char *const *paths, int n_paths)
-{
-    if (!all && !n_paths)
-        return git_fatal ("Use '--all' if you really want to deinitialize all "
-                          "submodules");
-    struct git_submodule *subs = NULL;
-    size_t n = 0;
-    if (git_submodules (ctx, state, &subs, &n) < 0) return GIT_EXIT_FATAL;
-    /* A path that names no submodule is git's usual complaint. */
-    for (int i = 0; i < n_paths; i++) {
-        int known = 0;
-        for (size_t k = 0; k < n && !known; k++)
-            if (!strcmp (subs[k].path, paths[i])) known = 1;
-        if (!known) {
-            free (subs);
-            fflush (stdout);
-            fprintf (stderr, "error: pathspec '%s' did not match any file(s) "
-                             "known to git\n", paths[i]);
-            return 1;
-        }
-    }
-
-    int status = 0;
-    char config_path[4096];
-    snprintf (config_path, sizeof config_path, "%s/config", ctx->repo.git_dir);
-    for (size_t i = 0; i < n && !status; i++) {
-        if (!all && !git_submodule_wanted (&subs[i], paths, n_paths)) continue;
-        char full[4096];
-        snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree,
-                  subs[i].path);
-        char head[41], own[4200];
-        struct stat st;
-        if (git_submodule_through_link (ctx, subs[i].path)) {
-            status = GIT_EXIT_FATAL;
-            break;
-        }
-        /* A link of the user's in its place leads elsewhere, and stays. */
-        int there = lstat (full, &st) == 0 && S_ISDIR (st.st_mode) && !git_folder_empty (full);
-        snprintf (own, sizeof own, "%s/.git", full);
-        if (there && lstat (own, &st) == 0) {
-            /* What is in the folder goes with it, so its history must not be there:
-               not its own, nor that of a submodule it has. */
-            if (S_ISDIR (st.st_mode)) {
-                fflush (stdout);
-                fprintf (stderr, "warning: Submodule work tree '%s' contains a .git directory. This will "
-                                 "be replaced with a .git file by using absorbgitdirs.\n", subs[i].path);
-            }
-            if ((status = git_submodule_make_safe (ctx, subs, n, full, subs[i].path))) break;
-        }
-        if (there && !force) {
-            int changed = 0, untracked = 0;
-            if (bgit_submodule_head (full, head) < 0 || strcmp (head, subs[i].sha) ||
-                bgit_submodule_dirt (full, &changed, &untracked) < 0 || changed || untracked) {
-                fflush (stdout);
-                fprintf (stderr, "error: the following file has local "
-                                 "modifications:\n    %s\n(use --cached to keep "
-                                 "the file, or -f to force removal)\n",
-                         subs[i].path);
-                status = git_fatal ("Submodule work tree '%s' contains local "
-                                    "modifications; use '-f' to discard them",
-                                    subs[i].path);
-                break;
-            }
-        }
-        if (there && (status = git_submodule_may_go (full, subs[i].path, force))) break;
-        if (there && git_empty_directory (full) < 0) {
-            status = git_fatal ("could not empty '%s'", subs[i].path);
-            break;
-        }
-        if (there) printf ("Cleared directory '%s'\n", subs[i].path);
-        char key[4400];
-        snprintf (key, sizeof key, "submodule.%s.url", subs[i].name);
-        bgit_config_unset_file (config_path, key);
-        snprintf (key, sizeof key, "submodule.%s.active", subs[i].name);
-        bgit_config_unset_file (config_path, key);
-        printf ("Submodule '%s' (%s) unregistered for path '%s'\n",
-                subs[i].name, subs[i].url, subs[i].path);
-    }
-    free (subs);
-    return status;
-}
-
-/* git submodule absorbgitdirs. */
-static int
-git_submodule_absorb_all (git_context *ctx, struct git_state *state,
-                          const char *const *paths, int n_paths)
-{
-    struct git_submodule *subs = NULL;
-    size_t n = 0;
-    int status = 0;
-    if (git_submodules (ctx, state, &subs, &n) < 0) return GIT_EXIT_FATAL;
-    for (int i = 0; i < n_paths && !status; i++) {
-        size_t k = 0;
-        while (k < n && !git_submodule_wanted (&subs[k], &paths[i], 1)) k++;
-        if (k < n) continue;
-        fflush (stdout);
-        fprintf (stderr, "error: pathspec '%s' did not match any file(s) known to git\n", paths[i]);
-        status = 1;
-    }
-    for (size_t i = 0; i < n && !status; i++) {
-        if (!git_submodule_wanted (&subs[i], paths, n_paths)) continue;
-        if (git_submodule_through_link (ctx, subs[i].path)) status = 1;
-        else if (git_submodule_inside_other (ctx, subs[i].name)) status = GIT_EXIT_FATAL;
-        else status = git_submodule_absorb (ctx, subs, n, subs[i].path);
-    }
-    free (subs);
-    return status;
-}
-
-/* Run a command in each submodule that is there, with the same handful of
-   variables set that git sets. */
-static int
-git_submodule_foreach (git_context *ctx, struct git_state *state,
-                       const char *const *words, int n_words, int quiet)
-{
-    /* The first word is shell text, those after it are its arguments. */
-    struct git_text command = { NULL, 0, 0 };
-    if (n_words > 1) git_text_put (&command, "set --");
-    for (int i = 1; i < n_words; i++) {
-        size_t size = strlen (words[i]) * 4 + 3;
-        char *quoted = xmalloc (size);
-        git_sq_quote (words[i], quoted, size);
-        git_text_put (&command, " ");
-        git_text_put (&command, quoted);
-        free (quoted);
-    }
-    if (n_words > 1) git_text_put (&command, "; ");
-    git_text_put (&command, words[0]);
-    if (n_words > 1) git_text_put (&command, " \"$@\"");
-    struct git_submodule *subs = NULL;
-    size_t n = 0;
-    if (git_submodules (ctx, state, &subs, &n) < 0) return GIT_EXIT_FATAL;
-    int status = 0;
-    for (size_t i = 0; i < n && !status; i++) {
-        char full[4096], head[41];
-        snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree,
-                  subs[i].path);
-        if (bgit_submodule_head (full, head) < 0) continue;   /* not there */
-        if (!quiet) printf ("Entering '%s'\n", subs[i].path);
-        char quoted_dir[8192], quoted_name[8192], quoted_path[8192];
-        char quoted_top[8192];
-        git_sq_quote (full, quoted_dir, sizeof quoted_dir);
-        git_sq_quote (subs[i].name, quoted_name, sizeof quoted_name);
-        git_sq_quote (subs[i].path, quoted_path, sizeof quoted_path);
-        git_sq_quote (ctx->repo.work_tree, quoted_top, sizeof quoted_top);
-        /* Only a command in one word is told where it is, as in git. */
-        const char *const parts[] = {
-            "cd ", quoted_dir, " || exit 1; export GIT_DIR=.git; ",
-            "export name=", quoted_name, " sm_path=", quoted_path, " displaypath=", quoted_path,
-            " sha1=", subs[i].sha, " toplevel=", quoted_top, "; path=", quoted_path, "; "
-        };
-        struct git_text script = { NULL, 0, 0 };
-        for (size_t k = 0; k < (n_words > 1 ? 3 : sizeof parts / sizeof *parts); k++)
-            git_text_put (&script, parts[k]);
-        git_text_put (&script, command.s);
-        fflush (stdout);
-        int rc = git_run_shell (script.s);
-        free (script.s);
-        if (rc != 0) {
-            fflush (stdout);
-            fprintf (stderr, "fatal: run_command returned non-zero status for "
-                             "%s\n.\n", subs[i].path);
-            status = GIT_EXIT_FATAL;
-        }
-    }
-    free (command.s);
-    free (subs);
-    return status;
-}
-
-static int
-git_submodule_init (git_context *ctx, struct git_state *state, int quiet,
-                    const char *const *paths, int n_paths)
-{
-    struct git_submodule *subs = NULL;
-    size_t n = 0;
-    if (git_submodules (ctx, state, &subs, &n) < 0) return GIT_EXIT_FATAL;
-    int status = 0;
-    for (size_t i = 0; i < n && !status; i++) {
-        if (!git_submodule_wanted (&subs[i], paths, n_paths)) continue;
-        char key[4400];
-        snprintf (key, sizeof key, "submodule.%s.url", subs[i].name);
-        if (bgit_config_get (&ctx->cfg, key)) continue;    /* already known */
-        if (git_submodule_register (ctx, &subs[i], quiet, NULL, 0) < 0)
-            status = GIT_EXIT_FATAL;
-    }
-    free (subs);
-    return status;
-}
 
 #include "git-submodule-move.h"
 
-/* Put the submodule's git directory where git keeps it — .git/modules/<name>
-   under the superproject — and leave a .git file pointing at it. */
-static int
-git_submodule_relocate (git_context *ctx, const struct git_submodule *sub)
-{
-    char from[4096], to[4096];
-    if (snprintf (from, sizeof from, "%s/%s/.git", ctx->repo.work_tree, sub->path) >=
-            (int) sizeof from ||
-        snprintf (to, sizeof to, "%s/modules/%s", ctx->repo.common_dir, sub->name) >=
-            (int) sizeof to)
-        return -1;
-    /* Every directory above it, as mkdir -p would. */
-    char made[4096];
-    snprintf (made, sizeof made, "%s", to);
-    for (char *slash = strchr (made + 1, '/'); slash; slash = strchr (slash + 1, '/')) {
-        *slash = '\0';
-        bgit_mkdir (made);
-        *slash = '/';
-    }
-    if (rename (from, to) < 0) return -1;
-    return git_submodule_link (ctx, sub);
-}
-
-/* Point a submodule's working tree at the git directory kept for it, and
-   that git directory back at the working tree. */
-static int
-git_submodule_link (git_context *ctx, const struct git_submodule *sub)
-{
-    char to[4096], link[4096];
-    if (snprintf (to, sizeof to, "%s/modules/%s", ctx->repo.common_dir, sub->name) >=
-            (int) sizeof to ||
-        snprintf (link, sizeof link, "%s/%s/.git", ctx->repo.work_tree, sub->path) >=
-            (int) sizeof link)
-        return -1;
-    /* The working tree's own directory, and every one above it. */
-    {
-        char made[4096];
-        snprintf (made, sizeof made, "%s/%s", ctx->repo.work_tree, sub->path);
-        for (char *slash = strchr (made + 1, '/'); slash;
-             slash = strchr (slash + 1, '/')) {
-            *slash = '\0';
-            mkdir (made, 0777);
-            *slash = '/';
-        }
-        mkdir (made, 0777);
-    }
-    link[strlen (link) - 5] = '\0';
-    return git_submodule_pair (link, to, sub->name);
-}
-
-static int
-git_submodule_update (git_context *ctx, struct git_state *state, int init,
-                      int quiet, const char *const *paths, int n_paths)
-{
-    struct git_submodule *subs = NULL;
-    size_t n = 0;
-    if (git_submodules (ctx, state, &subs, &n) < 0) return GIT_EXIT_FATAL;
-    int status = 0;
-    for (size_t i = 0; i < n && !status; i++) {
-        if (!git_submodule_wanted (&subs[i], paths, n_paths)) continue;
-        if (git_submodule_through_link (ctx, subs[i].path)) {
-            status = 1;
-            break;
-        }
-        if (git_submodule_inside_other (ctx, subs[i].name)) {
-            status = GIT_EXIT_FATAL;
-            break;
-        }
-        char key[4400];
-        snprintf (key, sizeof key, "submodule.%s.url", subs[i].name);
-        const char *url = bgit_config_get (&ctx->cfg, key);
-        if (!url && init) {
-            /* Registering says where it is; the answer is kept here, since
-               the configuration this command read is already behind. */
-            char resolved[4096];
-            if (git_submodule_register (ctx, &subs[i], quiet, resolved,
-                                        sizeof resolved) < 0) {
-                status = GIT_EXIT_FATAL;
-                break;
-            }
-            snprintf (subs[i].url, sizeof subs[i].url, "%s", resolved);
-            url = subs[i].url;
-        }
-        if (!url) {
-            /* One nobody asked for is passed over; one that was named is said. */
-            if (n_paths) {
-                fflush (stdout);
-                fprintf (stderr, "Submodule path '%s' not initialized\n"
-                                 "Maybe you want to use 'update --init'?\n",
-                         subs[i].path);
-            }
-            continue;
-        }
-        char full[4096], head[41];
-        int moved = 0, empty = 0;
-        snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree,
-                  subs[i].path);
-        if (bgit_submodule_head (full, head) < 0) {
-            /* Its git directory may still be here from before — a deinit
-               leaves it — and then there is nothing to clone: the working
-               tree is pointed back at it and filled from the commit. */
-            char module[4096];
-            struct stat st;
-            snprintf (module, sizeof module, "%s/modules/%s",
-                      ctx->repo.common_dir, subs[i].name);
-            if (lstat (module, &st) == 0 && S_ISDIR (st.st_mode)) {
-                if (git_submodule_link (ctx, &subs[i]) < 0) {
-                    status = git_fatal ("could not reattach submodule path "
-                                        "'%s'", subs[i].path);
-                    break;
-                }
-                empty = 1;
-            } else {
-                if (!quiet) {
-                    fflush (stdout);
-                    fprintf (stderr, "Cloning into '%s'...\n", full);
-                }
-                const char *clone_args[5] = { "clone", "-q", "-n", url,
-                                              subs[i].path };
-                /* git tries each a second time before it gives up. */
-                for (int again = 0; ; again = 1) {
-                    if (git_run_in (ctx->repo.work_tree, clone_args, 5, 0) == 0) break;
-                    git_fatal ("clone of '%s' into submodule path '%s' failed", url, full);
-                    fprintf (stderr, again ? "Failed to clone '%s' a second time, aborting\n"
-                                           : "Failed to clone '%s'. Retry scheduled\n",
-                             subs[i].path);
-                    if (again) { status = 1; break; }
-                    if (!quiet) fprintf (stderr, "Cloning into '%s'...\n", full);
-                }
-                if (status) break;
-                if (git_submodule_relocate (ctx, &subs[i]) < 0) {
-                    status = git_fatal ("could not set up submodule path '%s'", full);
-                    break;
-                }
-                if (!quiet && git_local_only (url)) fprintf (stderr, "done.\n");
-                empty = 1;
-            }
-        }
-        if (empty) {
-            /* The working tree is empty, whatever its HEAD says, so the
-               checkout has to be told to lay everything out. */
-            const char *fill_args[4] = { "checkout", "-q", "-f",
-                                         subs[i].sha };
-            if (git_run_in (full, fill_args, 4, 1) != 0) {
-                git_fatal ("Unable to checkout '%s' in submodule path "
-                           "'%s'", subs[i].sha, subs[i].path);
-                status = 1;
-                break;
-            }
-            if (!quiet)
-                printf ("Submodule path '%s': checked out '%s'\n",
-                        subs[i].path, subs[i].sha);
-            continue;
-        }
-        /* One that was there already is moved to the commit the index records. */
-        if (bgit_submodule_head (full, head) == 0 &&
-            strcmp (head, subs[i].sha)) {
-            const char *checkout_args[3] = { "checkout", "-q", subs[i].sha };
-            if (git_run_in (full, checkout_args, 3, 1) != 0) {
-                git_fatal ("Unable to checkout '%s' in submodule "
-                           "path '%s'", subs[i].sha, subs[i].path);
-                status = 1;
-                break;
-            }
-            moved = 1;
-        }
-        /* Only a submodule that was actually moved is reported, which is
-           what makes a second update say nothing. */
-        if (moved && !quiet)
-            printf ("Submodule path '%s': checked out '%s'\n", subs[i].path,
-                    subs[i].sha);
-    }
-    free (subs);
-    return status;
-}
-
-static int
-git_cmd_submodule (git_context *ctx, WORD_LIST *args)
-{
-    const char *usage = "git submodule [status [--cached]] | init | "
-                        "update [--init] [-q] | add <url> [<path>] | "
-                        "deinit [-f] [--all] | absorbgitdirs [<path>...] | foreach [-q] <command> [<argument>...]";
-    const char *verb = "status";
-    const char *paths[git_words (args) + 1];
-    int n_paths = 0, cached = 0, init = 0, quiet = 0, first = 1;
-    int force = 0, all = 0;
-
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if (first && (!strcmp (w, "status") || !strcmp (w, "init") ||
-                      !strcmp (w, "update") || !strcmp (w, "add") ||
-                      !strcmp (w, "deinit") || !strcmp (w, "foreach") ||
-                      !strcmp (w, "absorbgitdirs"))) {
-            verb = w;
-            first = 0;
-            continue;
-        }
-        if (first && (!strcmp (w, "-q") || !strcmp (w, "--quiet"))) { quiet = 1; continue; }
-        first = 0;
-        /* What foreach is to run is a command, not an option of ours. */
-        if (!strcmp (verb, "foreach") && n_paths) {
-            paths[n_paths++] = w;
-            continue;
-        }
-        if (!strcmp (w, "--cached")) cached = 1;
-        else if (!strncmp (w, "--super-prefix=", 15)) git_submodule_above = w + 15;
-        else if (!strcmp (w, "--init")) init = 1;
-        else if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) quiet = 1;
-        else if (!strcmp (w, "-f") || !strcmp (w, "--force")) force = 1;
-        else if (!strcmp (w, "--all")) all = 1;
-        else if (!strcmp (w, "--")) continue;
-        else if (w[0] == '-' && w[1]) return git_usage (usage);
-        else if (n_paths < (int) (sizeof paths / sizeof *paths))
-            paths[n_paths++] = w;
-        else return git_fatal ("too many paths");
-    }
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
-    if (!ctx->repo.work_tree)
-        return git_fatal ("this operation must be run in a work tree");
-
-    struct git_state state;
-    if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
-    int status;
-    if (!strcmp (verb, "status"))
-        status = git_submodule_status (ctx, &state, cached, paths, n_paths);
-    else if (!strcmp (verb, "init"))
-        status = git_submodule_init (ctx, &state, quiet, paths, n_paths);
-    else if (!strcmp (verb, "add")) {
-        if (!n_paths) {
-            git_state_release (&state);
-            return git_usage (usage);
-        }
-        status = git_submodule_add (ctx, &state, paths[0],
-                                    n_paths > 1 ? paths[1] : NULL, quiet);
-    } else if (!strcmp (verb, "deinit"))
-        status = git_submodule_deinit (ctx, &state, force, all, paths, n_paths);
-    else if (!strcmp (verb, "absorbgitdirs"))
-        status = git_submodule_absorb_all (ctx, &state, paths, n_paths);
-    else if (!strcmp (verb, "foreach")) {
-        if (!n_paths) {
-            git_state_release (&state);
-            return git_usage (usage);
-        }
-        status = git_submodule_foreach (ctx, &state, paths, n_paths, quiet);
-    } else
-        status = git_submodule_update (ctx, &state, init, quiet, paths,
-                                       n_paths);
-    git_state_release (&state);
-    return status;
-}
+#include "git-submodule-cmd.h"
 
 /* ---- cherry-pick and revert -------------------------------------------- */
 
@@ -34766,7 +34964,7 @@ git_remove_path (const char *full)
     if (!dir) return -1;
     struct dirent *entry;
     int rc = 0;
-    while ((entry = readdir (dir))) {
+    while ((entry = bgit_readdir (dir))) {
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
         char child[4096];
         if (snprintf (child, sizeof child, "%s/%s", full, entry->d_name) >=
@@ -34808,64 +35006,11 @@ git_ignore_dirs_for (bgit_ignore *ignore, git_context *ctx, const char *path,
     return 0;
 }
 
-static int
-git_cmd_check_ignore (git_context *ctx, WORD_LIST *args)
-{
-    const char *usage = "git check-ignore [-v] [--non-matching] [--no-index] "
-                        "<pathname>...";
-    int verbose = 0, non_matching = 0;
-    const char *paths[git_words (args)];
-    int n_paths = 0;
+#include "git-check-ignore.h"
 
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if (!strcmp (w, "-v") || !strcmp (w, "--verbose")) verbose = 1;
-        else if (!strcmp (w, "-n") || !strcmp (w, "--non-matching")) non_matching = 1;
-        else if (!strcmp (w, "--no-index")) { /* we never consult the index */ }
-        else if (w[0] == '-' && w[1]) return git_usage (usage);
-        else if (n_paths < (int) (sizeof paths / sizeof *paths)) paths[n_paths++] = w;
-        else return git_fatal ("too many paths");
-    }
-    if (!n_paths) return git_usage (usage);
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
-    /* A path was written from where the command was run. */
-    if (git_paths_from_here (ctx, paths, n_paths) < 0)
-        return git_fatal ("too many paths");
+/* ---- sparse-checkout ----------------------------------------------------- */
 
-    bgit_ignore ignore;
-    if (bgit_ignore_load (&ignore, &ctx->repo, &ctx->cfg) < 0)
-        return git_fatal ("cannot read the exclude files");
-    static char loaded[64][4096];
-    size_t n_loaded = 0;
-    int any = 0, status = 0;
-    for (int i = 0; i < n_paths; i++) {
-        if (git_ignore_dirs_for (&ignore, ctx, paths[i], loaded, &n_loaded,
-                                 sizeof loaded / sizeof loaded[0]) < 0) {
-            status = GIT_EXIT_FATAL;
-            break;
-        }
-        struct stat st;
-        int is_dir = stat (paths[i], &st) == 0 && S_ISDIR (st.st_mode);
-        const bgit_ignore_rule *rule = NULL;
-        bgit_ignore_match (&ignore, paths[i], is_dir, &rule);
-        /* git reports any rule that matched, a negation included, and its
-           status says whether a pattern matched at all. */
-        if (rule) any = 1;
-        if (!rule && !non_matching) continue;
-        if (verbose) {
-            if (rule)
-                printf ("%s:%ld:%s\t%s\n", rule->source, rule->line,
-                        rule->text, paths[i]);
-            else
-                printf ("::\t%s\n", paths[i]);
-        } else {
-            printf ("%s\n", paths[i]);
-        }
-    }
-    bgit_ignore_release (&ignore);
-    if (status) return status;
-    return any ? 0 : 1;
-}
+#include "git-sparse-cmd.h"
 
 /* ---- attributes -------------------------------------------------------- */
 
@@ -34931,7 +35076,7 @@ git_attr_read (struct git_attr_state *s, FILE *f, const char *base)
     char *line = NULL;
     size_t cap = 0;
     int rc = 0;
-    while (getline (&line, &cap, f) >= 0) {
+    while (bgit_getline (&line, &cap, f) >= 0) {
         char *p = line;
         while (*p == ' ' || *p == '\t') p++;
         if (!*p || *p == '#' || *p == '\n') continue;
@@ -35112,7 +35257,7 @@ git_attr_load (git_context *ctx, const char *path, int cached,
 {
     char source[8192];
     git_attr_global (&ctx->cfg, source, sizeof source);
-    if (git_attr_read (s, fopen (source, "r"), "") < 0) return -1;
+    if (git_attr_read (s, bgit_attr_fopen (source), "") < 0) return -1;
     if (git_attr_read (s,
                        git_attr_open (ctx, ".gitattributes", cached,
                                       entries, count), "") < 0) return -1;
@@ -35130,7 +35275,7 @@ git_attr_load (git_context *ctx, const char *path, int cached,
             return -1;
     }
     snprintf (source, sizeof source, "%s/info/attributes", ctx->repo.git_dir);
-    if (git_attr_read (s, fopen (source, "r"), "") < 0) return -1;
+    if (git_attr_read (s, bgit_attr_fopen (source), "") < 0) return -1;
     for (size_t i = 0; i < s->n_rules; i++)
         if (git_attr_match (&s->rules[i], path) &&
             git_attr_words (s, s->rules[i].words, 0) < 0) return -1;
@@ -35290,403 +35435,7 @@ usage_error:
     return git_usage (usage);
 }
 
-/* ---- config ------------------------------------------------------------ */
-
-/* A configured value as the type asked for writes it: git's truth words
-   for a bool, a plain number for an int (with the k, m and g it allows),
-   and the value itself otherwise. */
-static int
-git_config_shown (git_context *ctx, const char *type, const char *key,
-                  const char *value, char *out, size_t outsz)
-{
-    (void) ctx;
-    if (!type || !strcmp (type, "string")) {
-        snprintf (out, outsz, "%s", value);
-        return 0;
-    }
-    if (!strcmp (type, "bool") || !strcmp (type, "bool-or-int")) {
-        static const char *const yes[] = { "true", "yes", "on", "1", NULL };
-        static const char *const no[] = { "false", "no", "off", "0", "", NULL };
-        for (int i = 0; yes[i]; i++)
-            if (!strcasecmp (value, yes[i])) {
-                snprintf (out, outsz, "true");
-                return 0;
-            }
-        for (int i = 0; no[i]; i++)
-            if (!strcasecmp (value, no[i])) {
-                snprintf (out, outsz, "false");
-                return 0;
-            }
-        if (!strcmp (type, "bool"))
-            return git_fatal ("bad boolean config value '%s' for '%s'", value,
-                              key) ? -1 : -1;
-    }
-    if (!strcmp (type, "int") || !strcmp (type, "bool-or-int")) {
-        char *end = NULL;
-        long long number = strtoll (value, &end, 10);
-        long long scale = 1;
-        if (end && *end) {
-            if (!end[1] && (*end == 'k' || *end == 'K')) scale = 1024;
-            else if (!end[1] && (*end == 'm' || *end == 'M')) scale = 1024 * 1024;
-            else if (!end[1] && (*end == 'g' || *end == 'G'))
-                scale = 1024 * 1024 * 1024;
-            else {
-                git_fatal ("bad numeric config value '%s' for '%s': invalid "
-                           "unit", value, key);
-                return -1;
-            }
-        }
-        snprintf (out, outsz, "%lld", number * scale);
-        return 0;
-    }
-    if (!strcmp (type, "path")) {
-        char home[4096];
-        if (value[0] == '~' && value[1] == '/' &&
-            bgit_env ("HOME", home, sizeof home))
-            snprintf (out, outsz, "%s/%s", home, value + 2);
-        else snprintf (out, outsz, "%s", value);
-        return 0;
-    }
-    git_fatal ("unrecognized --type argument, %s", type);
-    return -1;
-}
-
-/* How many values KEY has in the file at PATH itself, not in those it
-   includes: only these can be changed there. */
-static size_t
-git_config_count (const char *path, const char *key)
-{
-    bgit_config one;
-    memset (&one, 0, sizeof one);
-    const char **values = NULL;
-    size_t count = 0;
-    if (bgit_config_read_alone (&one, path, 2) >= 0)
-        count = bgit_config_get_all (&one, key, &values);
-    free (values);
-    bgit_config_release (&one);
-    return count;
-}
-
-/* One value does not take the place of several, and one is not removed for
-   all. Says so. */
-static int
-git_config_several (const char *path, const char *key, int unset)
-{
-    if (git_config_count (path, key) < 2) return 0;
-    fflush (stdout);
-    fprintf (stderr, "warning: %s has multiple values\n", key);
-    if (!unset)
-        fprintf (stderr, "error: cannot overwrite multiple values with a single value\n"
-                         "       Use --unset-all and --add to change %s.\n", key);
-    return 1;
-}
-
-/* config --get-urlmatch: SECTION[.NAME] as it counts for URL. */
-static int
-git_config_for_url (git_context *ctx, const bgit_config *cfg, const char *what, const char *url,
-                    const char *type, const char *fallback, int zero)
-{
-    struct git_url_form form;
-    char *section = savestring (what), *dot = strchr (section, '.');
-    size_t n = 0;
-    if (git_url_form_make (&form, url, 0) < 0) {
-        free (section);
-        return git_fatal ("not an address: %s", url);
-    }
-    if (dot) *dot = '\0';
-    for (char *p = section; *p; p++) *p = (char) tolower ((unsigned char) *p);
-    for (char *p = dot ? dot + 1 : NULL; p && *p; p++) *p = (char) tolower ((unsigned char) *p);
-    /* Of every name the one that counts, in the order of the names. */
-    const char **names = xmalloc ((cfg->n + 1) * sizeof *names), *name;
-    struct git_url_fit fit;
-    if (dot) names[n++] = dot + 1;
-    for (size_t i = 0; !dot && i < cfg->n; i++) {
-        if (!git_url_setting_fits (&cfg->entries[i], section, &form, &name, &fit)) continue;
-        size_t at = 0;
-        while (at < n && strcmp (names[at], name) < 0) at++;
-        if (at < n && !strcmp (names[at], name)) continue;
-        memmove (names + at + 1, names + at, (n++ - at) * sizeof *names);
-        names[at] = name;
-    }
-    int found = 0, bad = 0;
-    for (size_t i = 0; i < n && !bad; i++) {
-        const bgit_config_entry *entry = git_url_setting (cfg, section, names[i], &form);
-        const char *value = entry ? entry->value : fallback;
-        if (!entry && !value) continue;
-        found = 1;
-        size_t room = (value ? strlen (value) : 0) + 4200;
-        char *shown = xmalloc (room);
-        *shown = '\0';
-        if (value || type)
-            bad = git_config_shown (ctx, type, names[i], value ? value : "true", shown, room) < 0;
-        if (!bad && !dot) printf ("%s.%s%s", section, names[i], !value && !type ? "" : zero ? "\n" : " ");
-        if (!bad) printf ("%s%c", shown, zero ? '\0' : '\n');
-        free (shown);
-    }
-    free (names);
-    free (section);
-    git_url_form_clear (&form);
-    return bad ? GIT_EXIT_FATAL : !found;
-}
-
-static int
-git_cmd_config (git_context *ctx, WORD_LIST *args)
-{
-    const char *usage = "git config [--global | --local | -f <file> | --file <file>] [-z] "
-                        "[--name-only] [--type=<type> | --bool | --int] "
-                        "[--default <value>] (--list | --get <key> | "
-                        "--get-all <key> | --get-regexp <pattern> | "
-                        "--get-urlmatch <name> <url> | "
-                        "--unset <key> | --unset-all <key> | "
-                        "--remove-section <name> | --add <key> <value> | "
-                        "<key> [<value>])";
-    int list = 0, get = 0, get_all = 0, unset = 0, add = 0, zero = 0;
-    int urlmatch = 0, get_regexp = 0, remove_section = 0, name_only = 0, unset_all = 0;
-    const char *type = NULL, *fallback = NULL;
-    int global = 0, local = 0, system_scope = 0;
-    const char *file = NULL;
-    const char *positional[2] = { NULL, NULL };
-    int n = 0;
-
-    (void) ctx;
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        /* Behind the key stands the value, whatever it begins with. */
-        if (n == 1) positional[n++] = w;
-        else if (!strcmp (w, "--list") || !strcmp (w, "-l")) list = 1;
-        else if (!strcmp (w, "--get")) get = 1;
-        else if (!strcmp (w, "--get-all")) get_all = 1;
-        else if (!strcmp (w, "--get-urlmatch")) urlmatch = 1;
-        else if (!strcmp (w, "--unset")) unset = 1;
-        else if (!strcmp (w, "--unset-all")) unset = unset_all = 1;
-        else if (!strcmp (w, "--get-regexp")) get_regexp = 1;
-        else if (!strcmp (w, "--remove-section")) remove_section = 1;
-        else if (!strcmp (w, "--name-only")) name_only = 1;
-        else if (!strcmp (w, "--bool")) type = "bool";
-        else if (!strcmp (w, "--int")) type = "int";
-        else if (!strcmp (w, "--path")) type = "path";
-        else if (!strncmp (w, "--type=", 7)) type = w + 7;
-        else if (!strcmp (w, "--default") && p->next)
-            fallback = (p = p->next)->word->word;
-        else if (!strncmp (w, "--default=", 10)) fallback = w + 10;
-        else if (!strcmp (w, "--add")) add = 1;
-        else if (!strcmp (w, "-z") || !strcmp (w, "--null")) zero = 1;
-        else if (!strcmp (w, "--global")) global = 1;
-        else if (!strcmp (w, "--local")) local = 1;
-        else if (!strcmp (w, "--system")) system_scope = 1;
-        else if ((!strcmp (w, "--file") || !strcmp (w, "-f")) && p->next) { file = p->next->word->word; p = p->next; }
-        else if (!strncmp (w, "--file=", 7)) file = w + 7;
-        else if (w[0] == '-' && w[1]) return git_usage (usage);
-        else if (n < 2) positional[n++] = w;
-        else return git_usage (usage);
-    }
-    if (list + get + get_all + urlmatch + unset + add + get_regexp + remove_section > 1 ||
-        (urlmatch && n != 2))
-        return git_usage (usage);
-    if (global + local + system_scope + !!file > 1) {
-        fflush (stdout);
-        fprintf (stderr, "error: only one config file at a time\n");
-        return git_usage (usage);
-    }
-    if (!list && !positional[0]) return git_usage (usage);
-
-    bgit_repo repo;
-    int have_repo = bgit_repo_discover (".", &repo) == 0;
-    /* One that no git may touch counts as none, as git has it here. */
-    char why[4096];
-    if (have_repo && bgit_repo_format (&repo, why, sizeof why) == 1) {
-        fflush (stdout);
-        fprintf (stderr, "warning: %s\n", why);
-        bgit_repo_release (&repo);
-        have_repo = 0;
-    }
-    if (local && !have_repo)
-        return git_fatal ("--local can only be used inside a git repository");
-    bgit_config cfg;
-    char held_file[4096];
-    if (!file && !global && !local && !system_scope)
-        file = bgit_env ("GIT_CONFIG", held_file, sizeof held_file);
-    int loaded;
-    char own_file[4096];
-    if (!file && (global || system_scope)) {
-        /* The one file that would be written, not all that apply. */
-        if ((global ? bgit_config_global_file (own_file, sizeof own_file)
-                    : bgit_config_system_file (own_file, sizeof own_file)) < 0) {
-            if (have_repo) bgit_repo_release (&repo);
-            return git_fatal ("$HOME not set");
-        }
-        memset (&cfg, 0, sizeof cfg);
-        loaded = bgit_config_read_file (&cfg, own_file, global);
-        if (loaded > 0 && list) {
-            if (have_repo) bgit_repo_release (&repo);
-            return git_fatal ("unable to read config file '%s': %s", own_file, strerror (ENOENT));
-        }
-    } else if (file) {
-        /* Only what this file has. */
-        memset (&cfg, 0, sizeof cfg);
-        loaded = bgit_config_read_file (&cfg, strcmp (file, "-") ? file : "/dev/stdin", 2);
-        if (loaded > 0 && list) {
-            if (have_repo) bgit_repo_release (&repo);
-            return git_fatal ("unable to read config file '%s': %s", file, strerror (ENOENT));
-        }
-    } else
-        loaded = bgit_config_load (&cfg, have_repo ? &repo : NULL, git_overrides,
-                                   git_n_overrides);
-    if (loaded < 0) {
-        if (have_repo) bgit_repo_release (&repo);
-        return git_fatal ("cannot read configuration");
-    }
-    /* --local keeps to the repository's. */
-    if (!file && local) {
-        int only = 2;
-        size_t kept = 0;
-        for (size_t i = 0; i < cfg.n; i++)
-            if (cfg.entries[i].level == only) {
-                bgit_config_entry e = cfg.entries[kept];
-                cfg.entries[kept++] = cfg.entries[i];
-                cfg.entries[i] = e;
-            }
-        for (size_t i = kept; i < cfg.n; i++) {
-            free (cfg.entries[i].key);
-            free (cfg.entries[i].value);
-        }
-        cfg.n = kept;
-    }
-
-    int status = 0;
-    int writing = add || unset || remove_section ||
-                  (!list && !get && !get_all && !urlmatch && !get_regexp && positional[1]);
-    if (positional[0] && !list && !urlmatch && !get_regexp && !remove_section &&
-        (status = bgit_config_key_wrong (positional[0]))) {
-        const char *dot = strchr (positional[0], '.');
-        fflush (stdout);
-        fprintf (stderr, status == 1 ? "error: invalid key: %s\n"
-                         : dot && dot > positional[0]
-                         ? "error: key does not contain variable name: %s\n"
-                         : "error: key does not contain a section: %s\n", positional[0]);
-        if (!writing) status = 1;
-        goto done;
-    }
-    if (writing) {
-        char path[4096];
-        if (file) {
-            snprintf (path, sizeof path, "%s", file);
-        } else if (global || system_scope) {
-            snprintf (path, sizeof path, "%s", own_file);
-            if (!*path) {
-                fflush (stdout);
-                fprintf (stderr, "error: could not write config file : %s\n", strerror (ENOTDIR));
-                status = 4;
-                goto done;
-            }
-        } else {
-            if (!have_repo) {
-                status = git_fatal ("not in a git directory");
-                goto done;
-            }
-            bgit_config_repo_file (&repo, path, sizeof path);
-        }
-        if (remove_section) {
-            int rc = bgit_config_remove_section_file (path, positional[0]);
-            /* git says nothing of a section that was not there, and
-               leaves with the status it keeps for that. */
-            status = rc < 0 ? GIT_EXIT_FATAL : rc ? 128 : 0;
-            if (rc > 0) {
-                fflush (stdout);
-                fprintf (stderr, "fatal: no such section: %s\n", positional[0]);
-            }
-        }
-        else if (!unset_all && !add && positional[0] && (unset || positional[1]) &&
-                 git_config_several (path, positional[0], unset))
-            status = 5;
-        else if (unset)
-            status = git_config_count (path, positional[0]) == 0 ? 5
-                   : (bgit_config_unset_file (path, positional[0]) < 0
-                      ? 255 : 0);
-        else if (!positional[1])
-            status = git_usage (usage);
-        else
-            status = bgit_config_set_file (path, positional[0], positional[1],
-                                           add) < 0 ? 255 : 0;
-        goto done;
-    }
-
-    if (list) {
-        for (size_t i = 0; i < cfg.n; i++) {
-            /* A key with no value is listed on its own, as git lists it. */
-            const char *key = cfg.entries[i].key, *value = cfg.entries[i].value;
-            if (name_only)
-                printf (zero ? "%s%c" : "%s\n", key, '\0');
-            else if (zero)
-                printf (value ? "%s\n%s%c" : "%s%.0s%c", key, value ? value : "", '\0');
-            else
-                printf (value ? "%s=%s\n" : "%s%.0s\n", key, value ? value : "");
-        }
-        goto done;
-    }
-    if (get_regexp) {
-        /* The keys a pattern picks out, each with its value beside it. */
-        regex_t compiled;
-        if (regcomp (&compiled, positional[0], 0) != 0) {
-            status = git_fatal ("invalid pattern: %s", positional[0]);
-            goto done;
-        }
-        int found = 0;
-        for (size_t i = 0; i < cfg.n; i++) {
-            const char *key = cfg.entries[i].key, *value = cfg.entries[i].value;
-            if (regexec (&compiled, key, 0, NULL, 0) != 0) continue;
-            found = 1;
-            if (name_only) printf (zero ? "%s%c" : "%s\n", key, '\0');
-            else if (zero)
-                printf (value ? "%s\n%s%c" : "%s%.0s%c", key,
-                        value ? value : "", '\0');
-            else
-                printf (value ? "%s %s\n" : "%s%.0s\n", key,
-                        value ? value : "");
-        }
-        regfree (&compiled);
-        status = found ? 0 : 1;
-        goto done;
-    }
-    if (urlmatch) {
-        status = git_config_for_url (ctx, &cfg, positional[0], positional[1], type, fallback, zero);
-        goto done;
-    }
-    if (get_all) {
-        const char **values = NULL;
-        size_t count = bgit_config_get_all (&cfg, positional[0], &values);
-        for (size_t i = 0; i < count; i++) {
-            size_t room = strlen (values[i]) + 4200;
-            char *shown = xmalloc (room);
-            if (git_config_shown (ctx, type, positional[0], values[i], shown, room) < 0) {
-                free (shown);
-                free (values);
-                status = GIT_EXIT_FATAL;
-                goto done;
-            }
-            printf (zero ? "%s%c" : "%s\n", shown, '\0');
-            free (shown);
-        }
-        free (values);
-        status = count ? 0 : 1;
-        goto done;
-    }
-    /* --get, or a bare key, both read the last value. */
-    const char *value = bgit_config_get (&cfg, positional[0]);
-    if (!value) value = fallback;
-    if (!value) { status = 1; goto done; }
-    size_t room = strlen (value) + 4200;
-    char *shown = xmalloc (room);
-    if (git_config_shown (ctx, type, positional[0], value, shown, room) < 0)
-        status = GIT_EXIT_FATAL;
-    else printf (zero ? "%s%c" : "%s\n", shown, '\0');
-    free (shown);
-
-done:
-    bgit_config_release (&cfg);
-    if (have_repo) bgit_repo_release (&repo);
-    return status;
-}
+#include "git-config-cmd.h"
 
 /* ---- dispatch ---------------------------------------------------------- */
 
@@ -35775,6 +35524,7 @@ static const struct {
     { "unpack-objects", git_cmd_unpack_objects },
     { "update-index", git_cmd_update_index },
     { "checkout-index", git_cmd_checkout_index },
+    { "sparse-checkout", git_cmd_sparse_checkout },
     { "update-ref",   git_cmd_update_ref },
     { "upload-pack",  git_cmd_upload_pack },
     { "var",          git_cmd_var },
@@ -36239,6 +35989,28 @@ git_exit_locks (void)
     if (getpid () == git_exit_owner) bgit_lock_release_all ();
 }
 
+/* What the repository says of itself cannot be read: nothing is to be done that
+   rests on it. This runs in the child of git_builtin only. */
+static void
+git_unread (const char *path, int why)
+{
+    char here[4096];
+    size_t len = getcwd (here, sizeof here) ? strlen (here) : 0;
+    if (len > 1 && !strncmp (path, here, len) && path[len] == '/') path += len + 1;
+    fflush (stdout);
+    len = strlen (path);
+    if (len >= 6 && !strcmp (path + len - 6, "config")) {
+        fprintf (stderr, "warning: unable to access '%s': %s\n", path, strerror (why));
+        fprintf (stderr, "fatal: unable to access '%s': %s\n", path, strerror (why));
+    } else fprintf (stderr, "fatal: couldn't read %s: %s\n", path, strerror (why));
+    if (why == EACCES)
+        fprintf (stderr, "hint: Look at the owner and the rights of that file and of the folders "
+                         "above it.\n");
+    fflush (stderr);
+    bgit_lock_release_all ();
+    _exit (GIT_EXIT_FATAL);
+}
+
 int
 git_builtin (WORD_LIST *list)
 {
@@ -36258,6 +36030,7 @@ git_builtin (WORD_LIST *list)
         return GIT_EXIT_FATAL;
     }
     if (pid == 0) {
+        bgit_unread = git_unread;
         bos_child_wait_child (&guard);
         bos_prepare_child ();
         /* What is opened later must not get the number of a closed 0, 1 or 2. */
@@ -36318,9 +36091,13 @@ char *git_doc[] = {
     "    git show-ref [--head] [--heads] [--tags] [-q] [--verify] [<pattern>...]",
     "    git for-each-ref [--count=<n>] [--format=<format>] [<pattern>...]",
     "    git reflog [show] [<ref>]",
-    "    git config [--global|--local|--file F] [-z] (--list | --get KEY |",
-    "               --get-all KEY | --unset KEY | --add KEY VALUE |",
-    "               KEY [VALUE])",
+    "    git config [--system|--global|--local|--worktree|--file F|--blob B]",
+    "        [--type=TYPE] [-z] [--show-origin] [--show-scope] (--list |",
+    "        --get KEY | --get-all KEY | --get-regexp RE | --unset KEY |",
+    "        --replace-all KEY VALUE | --add KEY VALUE | --rename-section OLD NEW |",
+    "        --remove-section NAME | --edit | KEY [VALUE [PATTERN]])",
+    "    git config (list | get | set | unset | rename-section | remove-section |",
+    "        edit) [OPTIONS] [NAME] [VALUE]",
     "    git update-index [--add] [--remove] [--cacheinfo M,OBJ,PATH]",
     "                     [--[no-]assume-unchanged] [--[no-]skip-worktree]",
     "                     [--index-info] [--stdin [-z]] [--] [FILE...]",

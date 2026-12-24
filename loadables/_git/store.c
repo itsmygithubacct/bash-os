@@ -121,10 +121,10 @@ bgit_odb_add_packs (bgit_odb *odb)
         if (snprintf (dir, sizeof dir, "%s/pack", odb->object_dirs[d]) >=
             (int) sizeof dir)
             continue;
-        DIR *handle = opendir (dir);
+        DIR *handle = bgit_opendir (dir);
         if (!handle) continue;
         struct dirent *entry;
-        while ((entry = readdir (handle)) != NULL) {
+        while ((entry = bgit_readdir (handle)) != NULL) {
             size_t len = strlen (entry->d_name);
             if (len < 5 || strcmp (entry->d_name + len - 4, ".idx") != 0)
                 continue;
@@ -293,10 +293,10 @@ bgit_loose_listing (bgit_odb *odb, size_t dir, const char *prefix)
         return NULL;
     char (*names)[39] = NULL;
     size_t n = 0, cap = 0;
-    DIR *handle = opendir (path);
+    DIR *handle = bgit_opendir (path);
     if (handle) {
         struct dirent *entry;
-        while ((entry = readdir (handle)) != NULL) {
+        while ((entry = bgit_readdir (handle)) != NULL) {
             if (strlen (entry->d_name) != 38) continue;
             if (n == cap) {
                 size_t next = cap ? cap * 2 : 64;

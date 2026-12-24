@@ -15,7 +15,7 @@
 static const char git_stash_usage[] =
     "git stash [push] [-k] [-S] [-u | -a] [-q] [-m <message>] "
     "[--pathspec-from-file=<file> [--pathspec-file-nul]] [--] [<path>...] | "
-    "save [-k] [-S] [-u | -a] [-q] [<message>] | list | "
+    "save [-k] [-S] [-u | -a] [-q] [<message>] | list [<log option>...] | "
     "show [-u | --only-untracked] [<diff option>...] [<stash>] | "
     "(pop | apply) [--index] [-q] [<stash>] | drop [-q] [<stash>] | clear | "
     "branch <name> [<stash>] | create [<message>] | "
@@ -74,11 +74,15 @@ git_stash_file (git_context *ctx, const char *path, bgit_index_entry *entry)
         (int) sizeof full)
         return -1;
     int parent = bgit_worktree_parent (full, 0, &name);
-    if (parent < 0) return 0;
-    if (fstatat (parent, name, &st, AT_SYMLINK_NOFOLLOW) < 0 ||
-        (!S_ISREG (st.st_mode) && !S_ISLNK (st.st_mode))) {
-        close (parent);
-        return 0;
+    int seen = parent >= 0 && fstatat (parent, name, &st, AT_SYMLINK_NOFOLLOW) == 0;
+    int cause = errno;
+    if (!seen || (!S_ISREG (st.st_mode) && !S_ISLNK (st.st_mode))) {
+        if (parent >= 0) close (parent);
+        if (seen || cause == ENOENT || cause == ENOTDIR || cause == ELOOP) return 0;
+        /* It cannot be reached. That is not to be taken for deleted. */
+        fflush (stdout);
+        fprintf (stderr, "error: lstat(\"%s\"): %s\n", path, strerror (cause));
+        return -1;
     }
     unsigned char *content = NULL;
     size_t len = 0;
@@ -150,10 +154,12 @@ git_stash_untracked (git_context *ctx, const struct git_stash_how *how,
         (size_t) snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, name) >=
             sizeof full)
         return -1;
-    if (lstat (full, &st) < 0) return 0;
+    if (lstat (full, &st) < 0) return bgit_worktree_unseen (name) ? -1 : 0;
     if (!S_ISDIR (st.st_mode)) {
         bgit_index_entry entry = { .path = name };
         if (!git_path_named (name, how->paths, how->n_paths)) return 0;
+        /* One that is changed after this is not taken away. */
+        bgit_checkout_note (&ctx->repo, name, NULL);
         int rc = git_stash_file (ctx, name, &entry);
         return rc <= 0 ? rc : git_stash_add (list, &entry);
     }
@@ -171,7 +177,7 @@ git_stash_untracked (git_context *ctx, const struct git_stash_how *how,
         return -1;
     }
     int rc = 0;
-    for (struct dirent *at; !rc && (at = readdir (dir)); ) {
+    for (struct dirent *at; !rc && (at = bgit_readdir (dir)); ) {
         if (!strcmp (at->d_name, ".") || !strcmp (at->d_name, "..")) continue;
         rc = (size_t) snprintf (inner, sizeof inner, "%s/%s", name, at->d_name) >=
                  sizeof inner ? -1
@@ -221,13 +227,14 @@ git_stash_made_release (struct git_stash_made *made)
     free (made->message);
 }
 
-/* Whether a file is as in the index, also one marked assume-unchanged. */
+/* Whether a file is as in the index, also one git was told not to look at. */
 static int
 git_stash_matches (git_context *ctx, const char *full, const bgit_index_entry *held,
                    const struct stat *st)
 {
     bgit_index_entry seen = *held;
     seen.flags &= ~0x8000;
+    seen.flags2 &= ~BGIT_SKIP_WORKTREE;
     return bgit_worktree_matches (&ctx->odb, full, &seen, st);
 }
 
@@ -272,6 +279,7 @@ git_stash_gather (git_context *ctx, struct git_state *state,
         if (named && !how->staged && known->mode != 0160000) {
             char full[4096];
             struct stat st;
+            bgit_checkout_note (&ctx->repo, known->path, held);
             snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, known->path);
             int gone = lstat (full, &st) < 0;
             if (bgit_worktree_beyond_link (&ctx->repo, known->path)) {
@@ -280,8 +288,14 @@ git_stash_gather (git_context *ctx, struct git_state *state,
                                  "fatal: Unable to process path %s\n", known->path,
                          known->path);
                 there = -1;
-            } else if (gone && held && (held->flags2 & BGIT_SKIP_WORKTREE)) ;   /* as staged */
-            else if (!gone && S_ISDIR (st.st_mode)) changed = changed || held;
+            } else if (held && (held->flags2 & BGIT_SKIP_WORKTREE) &&
+                       (gone || !S_ISDIR (st.st_mode))) ;   /* as staged */
+            else if (!gone && S_ISDIR (st.st_mode)) {
+                /* One git was told not to look at is no reason to stash. Else the file
+                   is put back; what a folder in its place holds is saved with -u only. */
+                if (held && !(held->flags & 0x8000) && !(held->flags2 & BGIT_SKIP_WORKTREE))
+                    changed = 1;
+            }
             else if (gone && held && !was && !(held->flags2 & 0x2000)) {
                 /* What is staged as new and stands nowhere else goes along. */
                 changed = 1;
@@ -322,6 +336,10 @@ git_stash_gather (git_context *ctx, struct git_state *state,
         git_submodules_look (ctx, 3);
         rc = bgit_status (&ctx->repo, &ctx->odb, &ctx->cfg, state->index, state->n_index,
                           state->head_tree, 1, how->untracked > 1, 0, &entries, &n);
+        if (!rc && bgit_ignore_blind && how->untracked == 1) {
+            git_fatal ("without the rules in it nobody can say what is ignored; make it readable first");
+            rc = -1;
+        }
         for (size_t k = 0; !rc && k < n; k++)
             if (entries[k].untracked || entries[k].ignored)
                 rc = git_stash_untracked (ctx, how, entries[k].path, &made->untracked);
@@ -460,7 +478,8 @@ git_stash_unstage_files (git_context *ctx, struct git_state *state,
                                                    changes[i].path);
         snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, changes[i].path);
         int there = lstat (full, &st) == 0;
-        plain[i] = held ? there && bgit_worktree_matches (&ctx->odb, full, held, &st) : !there;
+        plain[i] = held ? there && !S_ISDIR (st.st_mode) && git_stash_matches (ctx, full, held, &st)
+                        : !there;
         if (!plain[i]) mixed[n_mixed++] = changes[i];
     }
     int rc = git_stash_apply_patch (ctx, "-R", mixed, n_mixed) ? -1 : 0;
@@ -513,6 +532,138 @@ git_stash_unmatched (git_context *ctx, struct git_state *state,
     return missing ? git_stash_complain ("Did you forget to 'git add'?") : 0;
 }
 
+/* Take away the directories below PATH, "" for the top, that hold nothing but
+   directories, except those IGNORE covers. */
+static void
+git_stash_hollow (git_context *ctx, bgit_ignore *ignore, const char *path)
+{
+    char full[4096], here[4096], **names = NULL;
+    size_t n = 0;
+    snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, path);
+    if (ignore && *path) bgit_ignore_add_dir (ignore, &ctx->repo, path);
+    DIR *dir = opendir (full);
+    if (!dir) return;
+    for (struct dirent *at; (at = bgit_readdir (dir)); ) {
+        struct stat st;
+        char inner[4096], git[4200];
+        if (!strcmp (at->d_name, ".") || !strcmp (at->d_name, "..") ||
+            (!*path && !strcmp (at->d_name, ".git")) ||
+            (size_t) snprintf (inner, sizeof inner, "%s%s%s", path, *path ? "/" : "",
+                               at->d_name) >= sizeof inner ||
+            (size_t) snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, inner) >=
+                sizeof full || lstat (full, &st) < 0 || !S_ISDIR (st.st_mode))
+            continue;
+        snprintf (git, sizeof git, "%s/.git", full);
+        if (access (git, F_OK) == 0 || errno != ENOENT) continue;
+        const bgit_ignore_rule *rule = NULL;
+        if (ignore && bgit_ignore_match (ignore, inner, 1, &rule)) continue;
+        names = xrealloc (names, (n + 1) * sizeof *names);
+        names[n++] = savestring (inner);
+    }
+    closedir (dir);
+    if (!getcwd (here, sizeof here)) *here = '\0';
+    for (size_t i = 0; i < n; i++) {
+        git_stash_hollow (ctx, ignore, names[i]);
+        snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, names[i]);
+        if (strcmp (full, here)) rmdir (full);
+        free (names[i]);
+    }
+    free (names);
+}
+
+/* Is the file PATH, which is there as ST says, in the stash that was MADE, byte for
+   byte? */
+static int
+git_stash_holds (git_context *ctx, struct git_state *state, const struct git_stash_made *made,
+                 const char *path, const struct stat *st)
+{
+    char full[4200];
+    const bgit_index_entry *held = git_index_lookup (state->index, state->n_index, path);
+    const bgit_index_entry *kept = git_index_lookup (made->untracked.entries, made->untracked.n,
+                                                     path);
+    if (!kept) kept = git_index_lookup (made->work.entries, made->work.n, path);
+    if (!kept) return 0;
+    snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, path);
+    if (held && git_stash_same (held, kept)) return git_stash_matches (ctx, full, held, st);
+    /* Without a time, so that the content is read. */
+    bgit_index_entry plain;
+    memset (&plain, 0, sizeof plain);
+    plain.path = kept->path;
+    plain.mode = kept->mode;
+    memcpy (plain.sha, kept->sha, 20);
+    return bgit_worktree_matches (&ctx->odb, full, &plain, st);
+}
+
+/* The same for all that the folder PATH holds. What cannot be looked at is not. */
+static int
+git_stash_holds_all (git_context *ctx, struct git_state *state,
+                     const struct git_stash_made *made, const char *path)
+{
+    char full[4200];
+    snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, path);
+    DIR *dir = opendir (full);
+    if (!dir) return 0;
+    int holds = 1;
+    for (struct dirent *at; holds && (at = bgit_readdir (dir)); ) {
+        char inner[4096];
+        struct stat st;
+        if (!strcmp (at->d_name, ".") || !strcmp (at->d_name, "..")) continue;
+        holds = snprintf (inner, sizeof inner, "%s/%s", path, at->d_name) < (int) sizeof inner &&
+                snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, inner) <
+                    (int) sizeof full &&
+                lstat (full, &st) == 0 &&
+                (S_ISDIR (st.st_mode) ? git_stash_holds_all (ctx, state, made, inner)
+                                      : git_stash_holds (ctx, state, made, inner, &st));
+    }
+    closedir (dir);
+    return holds;
+}
+
+/* Nothing goes that the stash does not have. Where files are named, look at what
+   stands at each of them now, or where a folder above it was, as that is what gives
+   way. Returns 0, or 1 having said what is in the way. */
+static int
+git_stash_uncovered (git_context *ctx, struct git_state *state, const struct git_stash_how *how,
+                     const struct git_stash_made *made)
+{
+    bgit_index_entry *head = NULL;
+    size_t n_head = 0, h = 0, i = 0;
+    int found = 0;
+    if (bgit_read_tree (&ctx->odb, state->head_tree, &head, &n_head) < 0) return 1;
+    if (n_head > 1) qsort (head, n_head, sizeof *head, bgit_index_path_cmp);
+    while (!found && (h < n_head || i < state->n_index)) {
+        int order = h == n_head ? 1 : i == state->n_index ? -1
+                    : strcmp (head[h].path, state->index[i].path);
+        const bgit_index_entry *was = order <= 0 ? &head[h++] : NULL;
+        const bgit_index_entry *held = order >= 0 ? &state->index[i++] : NULL;
+        const bgit_index_entry *back = how->keep ? held : was, *known = held ? held : was;
+        char part[4200], full[4200];
+        struct stat st;
+        const char *why = NULL;
+        if (known->mode == 0160000 || (was && was->mode == 0160000) ||
+            !git_path_named (known->path, how->paths, how->n_paths))
+            continue;
+        int there = bgit_sparse_held (&ctx->repo, NULL, known->path, part, sizeof part);
+        if (!there || (there > 1 && !back)) continue;
+        snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, part);
+        if (lstat (full, &st) < 0) why = strerror (errno);
+        else if (!S_ISDIR (st.st_mode)) {
+            if (git_stash_holds (ctx, state, made, part, &st)) continue;
+            why = there > 1 ? strerror (ENOTDIR) : "";
+        } else if (back && !git_stash_holds_all (ctx, state, made, part))
+            why = strerror (ENOTEMPTY);
+        if (!why) continue;
+        fflush (stdout);
+        if (*why) fprintf (stderr, "error: unable to write file '%s' mode %o: %s\n", known->path,
+                           known->mode, why);
+        else fprintf (stderr, "error: '%s' has a change that would not be in the stash\n",
+                      known->path);
+        found = 1;
+    }
+    bgit_index_free_entries (head, n_head);
+    return found ? git_stash_complain ("Cannot remove worktree changes") : 0;
+}
+
 static int
 git_stash_push (git_context *ctx, struct git_state *state, const struct git_stash_how *how,
                 const char *const *said)
@@ -526,6 +677,10 @@ git_stash_push (git_context *ctx, struct git_state *state, const struct git_stas
         if (how->staged) return git_stash_complain ("No staged changes");
         if (!how->quiet) printf ("No local changes to save\n");
         return 0;
+    }
+    if (how->n_paths && !how->staged && git_stash_uncovered (ctx, state, how, &made)) {
+        git_stash_made_release (&made);
+        return 1;
     }
     if (bgit_ref_update (&ctx->repo, "refs/stash", made.commit, NULL, made.message) < 0) {
         git_stash_made_release (&made);
@@ -547,11 +702,16 @@ git_stash_push (git_context *ctx, struct git_state *state, const struct git_stas
     for (size_t i = 0; i < made.untracked.n; i++)
         git_stash_sweep (ctx, made.untracked.entries[i].path);
     if (!how->n_paths) {
-        /* The directories that hold no file go as well. */
-        const char *clean[] = { "-f", "-q", "-d", "-x", ":/" };
-        if (how->untracked == 1) clean[3] = "-q";
-        if (how->untracked) git_stash_run (ctx, git_cmd_clean, clean, 5);
+        /* The directories that hold no file go as well, but no file that is not in
+           the stash, whatever is seen now. */
+        bgit_ignore ignore;
+        if (how->untracked && bgit_ignore_load (&ignore, &ctx->repo, &ctx->cfg) == 0) {
+            git_stash_hollow (ctx, how->untracked == 1 ? &ignore : NULL, "");
+            bgit_ignore_release (&ignore);
+        }
+        bgit_checkout_noted = 1;
         rc = git_stash_run (ctx, git_cmd_reset, hard, 2);
+        bgit_checkout_noted = 0;
         if (!rc && how->keep) {
             struct git_state now;
             if (git_state_load (ctx, &now) < 0) rc = GIT_EXIT_FATAL;
@@ -952,8 +1112,27 @@ git_stash_show (git_context *ctx, WORD_LIST *args)
 static int
 git_stash_list (git_context *ctx, WORD_LIST *args)
 {
-    /* What else git log could do here, it cannot do on a reflog yet. */
-    if (args) return git_usage (git_stash_usage);
+    if (args) {
+        /* The rest is what git log makes of the reflog. */
+        const char *words[64] = { "--format=%gd: %gs", "-g", "--first-parent" };
+        int n_words = 3;
+        char there[41];
+        if (bgit_ref_read (&ctx->repo, "refs/stash", there) != 0) return 0;
+        for (; args; args = args->next) {
+            const char *w = args->word->word;
+            if (n_words > 61) return git_usage (git_stash_usage);
+            /* A path has no place here: what follows is the stash. */
+            if (!strcmp (w, "--") && args->next) w = args->next->word->word;
+            if (*w != '-' && strcmp (args->word->word, w)) {
+                git_fatal ("bad revision '%s'", w);
+                return 1;
+            }
+            words[n_words++] = w;
+        }
+        words[n_words++] = "refs/stash";
+        words[n_words++] = "--";
+        return git_stash_run (ctx, git_cmd_log, words, n_words) ? 1 : 0;
+    }
     char **lines = NULL;
     size_t n = 0;
     if (bgit_reflog_lines (&ctx->repo, "refs/stash", &lines, &n) < 0) return 0;

@@ -17,28 +17,30 @@
 #include <errno.h>
 #include <limits.h>
 #include <ctype.h>
+#include <pwd.h>
 #include <time.h>
 #include <sys/stat.h>
 
 #include "loadables.h"
 
 #include "config.h"
+#include "ignore.h"
 #include "lock.h"
 #include "repo.h"
 
 #define BGIT_CONFIG_INCLUDE_DEPTH 10
 
-static char *
-bgit_config_join (const char *a, const char *b)
-{
-    size_t n = strlen (a) + 1 + strlen (b) + 1;
-    char *out = malloc (n);
-    if (out) snprintf (out, n, "%s/%s", a, b);
-    return out;
-}
+/* Which file is read, and how. */
+struct bgit_config_source {
+    const char *path;           /* NULL for what the command line says */
+    int level, own;             /* OWN: what only this worktree is told */
+    int depth;                  /* how many files include this one */
+    int follow;                 /* read the files it includes */
+};
 
 static int
-bgit_config_add (bgit_config *cfg, const char *key, const char *value, int level)
+bgit_config_add (bgit_config *cfg, const char *key, const char *value,
+                 const struct bgit_config_source *from, int line)
 {
     if (cfg->n == cfg->cap) {
         size_t next = cfg->cap ? cfg->cap * 2 : 32;
@@ -50,16 +52,18 @@ bgit_config_add (bgit_config *cfg, const char *key, const char *value, int level
     bgit_config_entry *e = &cfg->entries[cfg->n];
     e->key = strdup (key);
     e->value = value ? strdup (value) : NULL;
-    e->level = level;
-    if (!e->key || (value && !e->value)) {
-        free (e->key); free (e->value);
+    e->origin = from->path ? strdup (from->path) : NULL;
+    e->level = from->level;
+    e->own = from->own;
+    e->line = line;
+    if (!e->key || (value && !e->value) || (from->path && !e->origin)) {
+        free (e->key); free (e->value); free (e->origin);
         return -1;
     }
     cfg->n++;
     return 0;
 }
 
-/* A growing string, for values assembled from escapes and continuations. */
 typedef struct { char *data; size_t len, cap; } bgit_buf;
 
 static int
@@ -77,204 +81,402 @@ bgit_buf_putc (bgit_buf *b, char c)
     return 0;
 }
 
-static int bgit_config_parse_with (bgit_config *cfg, const char *path, const char *text,
-                                   int level, int depth, char *names, size_t room);
+static int bgit_config_read_from (bgit_config *cfg, const struct bgit_config_source *from);
 
-/* Parse one file's text. Sections, subsections, values with quotes,
-   escapes, comments and continuations, and include.path. */
-static int
-bgit_config_parse (bgit_config *cfg, const char *path, const char *text,
-                   int level, int depth)
+/* ---- names of files ------------------------------------------------------ */
+
+/* The start of the names that git writes as seen from the top of the working
+   tree, and what stands there in its place. */
+static char bgit_config_top[4096], bgit_config_top_as[4096];
+
+static void
+bgit_config_shown_for (const bgit_repo *repo)
 {
-    /* No name in the text is longer than the text. */
-    size_t room = strlen (text) + 4;
-    char *names = calloc (room, 7);
-    if (!names) return -1;
-    int rc = bgit_config_parse_with (cfg, path, text, level, depth, names, room);
-    free (names);
-    return rc;
+    char held[4096], here[4096];
+    const char *given = bgit_env ("GIT_DIR", held, sizeof held);
+    *bgit_config_top = *bgit_config_top_as = '\0';
+    if (!repo || !repo->git_dir) return;
+    size_t len = strlen (repo->git_dir);
+    size_t top = repo->work_tree ? strlen (repo->work_tree) : 0;
+    if (given) {
+        snprintf (bgit_config_top, sizeof bgit_config_top, "%s/", repo->git_dir);
+        snprintf (bgit_config_top_as, sizeof bgit_config_top_as, "%.4090s%s", given,
+                  given[strlen (given) - 1] == '/' ? "" : "/");
+    } else if (getcwd (here, sizeof here) && !strcmp (here, repo->git_dir))
+        snprintf (bgit_config_top, sizeof bgit_config_top, "%s/", repo->git_dir);
+    else if (top && len == top + 5 && !strncmp (repo->git_dir, repo->work_tree, top) &&
+             !strcmp (repo->git_dir + top, "/.git"))
+        snprintf (bgit_config_top, sizeof bgit_config_top, "%s/", repo->work_tree);
 }
 
-/* The work behind it, with room for seven names of ROOM bytes in NAMES. */
-static int
-bgit_config_parse_with (bgit_config *cfg, const char *path, const char *text,
-                        int level, int depth, char *names, size_t room)
+const char *
+bgit_config_shown_path (const char *path, char *out, size_t outsz)
 {
-    char *name = names, *subsection = names + room, *key = names + 2 * room;
-    char *section = names + 3 * room, *full = names + 5 * room;
-    const char *p = text;
-    while (*p) {
-        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
-        if (!*p) break;
-        if (*p == '#' || *p == ';') {
-            while (*p && *p != '\n') p++;
+    size_t len = strlen (bgit_config_top);
+    if (len && !strncmp (path, bgit_config_top, len))
+        snprintf (out, outsz, "%s%s", bgit_config_top_as, path + len);
+    else snprintf (out, outsz, "%s", path);
+    return out;
+}
+
+/* Say that LINE of the file cannot be read. Returns -1. */
+static int
+bgit_config_bad_line (const struct bgit_config_source *from, int line)
+{
+    char shown[8192];
+    fflush (stdout);
+    if (!from->path) fprintf (stderr, "fatal: unable to parse command-line config\n");
+    else if (!strcmp (from->path, "-"))
+        fprintf (stderr, "fatal: bad config line %d in standard input\n", line);
+    else if (!strncmp (from->path, "blob:", 5))
+        fprintf (stderr, "error: bad config line %d in blob %s\n"
+                         "fatal: error processing config file(s)\n", line, from->path + 5);
+    else fprintf (stderr, "fatal: bad config line %d in file %s\n", line,
+                  bgit_config_shown_path (from->path, shown, sizeof shown));
+    return -1;
+}
+
+char *
+bgit_config_home (const char *value)
+{
+    char held[4096];
+    const char *slash = strchrnul (value, '/'), *home = NULL;
+    if (*value != '~') return strdup (value);
+    if (slash == value + 1) home = bgit_env ("HOME", held, sizeof held);
+    else {
+        char *user = strndup (value + 1, (size_t) (slash - value - 1));
+        const struct passwd *who = user ? getpwnam (user) : NULL;
+        free (user);
+        if (who) home = who->pw_dir;
+    }
+    if (!home) return NULL;
+    char *out = malloc (strlen (home) + strlen (slash) + 1);
+    if (out) sprintf (out, "%s%s", home, slash);
+    return out;
+}
+
+/* ---- files that are read under a condition ------------------------------- */
+
+static const bgit_repo *bgit_config_repo;       /* the one the settings are for */
+static bgit_config *bgit_config_remotes;        /* the addresses of its remotes */
+static int bgit_config_gathering;               /* they are being looked for */
+
+/* PATTERN against TEXT, with or without regard to case. */
+static int
+bgit_config_wild (const char *pattern, const char *text, int icase)
+{
+    char *a = strdup (pattern), *b = strdup (text);
+    for (char *p = a; icase && p && *p; p++) *p = (char) tolower ((unsigned char) *p);
+    for (char *p = b; icase && p && *p; p++) *p = (char) tolower ((unsigned char) *p);
+    int fits = a && b && bgit_wild (a, b);
+    free (a);
+    free (b);
+    return fits;
+}
+
+/* Is the repository in the place that PATTERN names? One that begins with "~/"
+   or "./" is taken from the home or from the file that names it, and a relative
+   one fits anywhere; with a slash at the end it is for all below it. */
+static int
+bgit_config_in_place (const char *pattern, const struct bgit_config_source *from, int icase)
+{
+    if (!bgit_config_repo || !bgit_config_repo->git_dir) return 0;
+    char *start = NULL, *rest = NULL, *real = realpath (bgit_config_repo->git_dir, NULL);
+    int fits = 0;
+    if (!strncmp (pattern, "~/", 2)) {
+        char *home = bgit_config_home ("~/");
+        start = home ? realpath (home, NULL) : NULL;
+        free (home);
+        pattern += 2;
+        if (!start) goto out;
+    } else if (!strncmp (pattern, "./", 2)) {
+        if (!from->path || !(start = realpath (from->path, NULL))) goto out;
+        *strrchr (start, '/') = '\0';
+        pattern += 2;
+    }
+    size_t len = strlen (pattern), begins = start ? strlen (start) : 0;
+    while (begins && start[begins - 1] == '/') begins--;
+    if (!(rest = malloc (len + 8))) goto out;
+    sprintf (rest, "%s%s%s", start || *pattern == '/' ? "" : "**/", pattern,
+             !len || pattern[len - 1] == '/' ? "**" : "");
+    const char *const places[] = { real, bgit_config_repo->git_dir };
+    for (int i = 0; i < 2 && !fits; i++) {
+        const char *at = places[i];
+        if (!at) continue;
+        if (start && ((icase ? strncasecmp (at, start, begins) : strncmp (at, start, begins)) ||
+                      at[begins] != '/'))
             continue;
-        }
-        if (*p == '[') {
-            p++;
-            size_t n = 0;
-            while (*p && *p != ']' && *p != '"' && !isspace ((unsigned char) *p)) {
-                if (n + 1 < room)
-                    name[n++] = (char) tolower ((unsigned char) *p);
-                p++;
-            }
-            name[n] = '\0';
-            while (*p == ' ' || *p == '\t') p++;
-            size_t sn = 0;
-            *subsection = '\0';
-            if (*p == '"') {
-                p++;
-                while (*p && *p != '"') {
-                    if (*p == '\\' && p[1]) p++;
-                    if (sn + 1 < room) subsection[sn++] = *p;
-                    p++;
-                }
-                subsection[sn] = '\0';
-                if (*p == '"') p++;
-                while (*p == ' ' || *p == '\t') p++;
-            }
-            if (*p != ']') {
-                builtin_error ("bad config line in %s", path);
-                return -1;
-            }
-            p++;
-            if (sn)
-                snprintf (section, 2 * room, "%s.%s.", name, subsection);
-            else
-                snprintf (section, 2 * room, "%s.", name);
-            continue;
-        }
-        /* A key, and the value that may follow it. */
-        size_t kn = 0;
-        while (*p && (isalnum ((unsigned char) *p) || *p == '-')) {
-            if (kn + 1 < room)
-                key[kn++] = (char) tolower ((unsigned char) *p);
-            p++;
-        }
-        key[kn] = '\0';
-        if (!kn) {
-            builtin_error ("bad config line in %s", path);
-            return -1;
-        }
-        while (*p == ' ' || *p == '\t') p++;
-        bgit_buf value = {0};
-        int has_value = 0;
-        if (*p == '=') {
-            has_value = 1;
-            p++;
-            while (*p == ' ' || *p == '\t') p++;
-            int quoted = 0;
-            size_t trailing = 0;   /* unquoted whitespace, dropped if the value ends */
-            while (*p) {
-                if (*p == '\n') { p++; break; }
-                if (*p == '\\') {
-                    p++;
-                    if (*p == '\n') { p++; continue; }   /* continuation */
-                    char c = *p;
-                    char decoded = c == 'n' ? '\n' : c == 't' ? '\t'
-                                 : c == 'b' ? '\b' : c;
-                    if (!c) break;
-                    for (size_t i = 0; i < trailing; i++) bgit_buf_putc (&value, ' ');
-                    trailing = 0;
-                    if (bgit_buf_putc (&value, decoded) < 0) { free (value.data); return -1; }
-                    p++;
-                    continue;
-                }
-                if (*p == '"') { quoted = !quoted; p++; continue; }
-                if (!quoted && (*p == '#' || *p == ';')) {
-                    while (*p && *p != '\n') p++;
-                    break;
-                }
-                if (!quoted && (*p == ' ' || *p == '\t')) { trailing++; p++; continue; }
-                for (size_t i = 0; i < trailing; i++) bgit_buf_putc (&value, ' ');
-                trailing = 0;
-                if (bgit_buf_putc (&value, *p) < 0) { free (value.data); return -1; }
-                p++;
-            }
-        } else {
-            while (*p && *p != '\n') {
-                if (*p == '#' || *p == ';') break;
-                if (!isspace ((unsigned char) *p)) {
-                    builtin_error ("bad config line in %s", path);
-                    free (value.data);
-                    return -1;
-                }
-                p++;
-            }
-            while (*p && *p != '\n') p++;
-        }
-        snprintf (full, 2 * room, "%s%s", section, key);
-        if (bgit_config_add (cfg, full, has_value ? (value.data ? value.data : "") : NULL,
-                             level) < 0) {
-            free (value.data);
-            return -1;
-        }
-        /* include.path pulls in another file at this point. */
-        if (strcmp (full, "include.path") == 0 && value.data && depth < BGIT_CONFIG_INCLUDE_DEPTH) {
-            char *included;
-            if (value.data[0] == '/') {
-                included = strdup (value.data);
-            } else if (value.data[0] == '~' && value.data[1] == '/' && getenv ("HOME")) {
-                included = bgit_config_join (getenv ("HOME"), value.data + 2);
-            } else {
-                char dir[4096];
-                snprintf (dir, sizeof dir, "%s", path);
-                char *slash = strrchr (dir, '/');
-                if (slash) *slash = '\0'; else snprintf (dir, sizeof dir, ".");
-                included = bgit_config_join (dir, value.data);
-            }
-            if (included) {
-                char *text2 = NULL;
-                FILE *f = fopen (included, "r");
-                if (f) {
-                    size_t cap = 4096, len = 0;
-                    text2 = malloc (cap);
-                    if (text2) {
-                        size_t got;
-                        while ((got = fread (text2 + len, 1, cap - len - 1, f)) > 0) {
-                            len += got;
-                            if (len + 1 >= cap) {
-                                cap *= 2;
-                                char *grown = realloc (text2, cap);
-                                if (!grown) break;
-                                text2 = grown;
-                            }
-                        }
-                        text2[len] = '\0';
-                    }
-                    fclose (f);
-                }
-                if (text2) bgit_config_parse (cfg, included, text2, level, depth + 1);
-                free (text2);
-                free (included);
-            }
-        }
-        free (value.data);
+        fits = bgit_config_wild (rest, at + (start ? begins + 1 : 0), icase);
+    }
+out:
+    free (start);
+    free (rest);
+    free (real);
+    return fits;
+}
+
+/* Is the branch that is checked out one that fits PATTERN? */
+static int
+bgit_config_on_branch (const char *pattern)
+{
+    char path[4096], line[4096] = "";
+    if (!bgit_config_repo || !bgit_config_repo->git_dir) return 0;
+    if (snprintf (path, sizeof path, "%s/HEAD", bgit_config_repo->git_dir) >= (int) sizeof path)
+        return 0;
+    FILE *head = bgit_fopen (path, "r");
+    if (!head) return 0;
+    if (!bgit_fgets (line, sizeof line, head)) *line = '\0';
+    fclose (head);
+    line[strcspn (line, "\r\n")] = '\0';
+    if (strncmp (line, "ref: refs/heads/", 16)) return 0;
+    size_t len = strlen (pattern);
+    char *all = malloc (len + 3);
+    if (!all) return 0;
+    sprintf (all, "%s%s", pattern, len && pattern[len - 1] == '/' ? "**" : "");
+    int fits = bgit_wild (all, line + 16);
+    free (all);
+    return fits;
+}
+
+/* Has a remote an address that fits PATTERN? All files are gone through for
+   that once, as the remote may be named in one that comes later. */
+static int
+bgit_config_has_remote (const char *pattern)
+{
+    if (bgit_config_gathering) return 0;
+    if (!bgit_config_remotes) {
+        const bgit_repo *repo = bgit_config_repo;
+        bgit_config *all = calloc (1, sizeof *all);
+        if (!all) return 0;
+        bgit_config_gathering = 1;
+        bgit_config_load (all, repo, bgit_config_given, bgit_config_n_given);
+        bgit_config_gathering = 0;
+        bgit_config_repo = repo;
+        bgit_config_remotes = all;
+    }
+    for (size_t i = 0; i < bgit_config_remotes->n; i++) {
+        const bgit_config_entry *entry = &bgit_config_remotes->entries[i];
+        size_t len = strlen (entry->key);
+        if (len > 11 && !strncmp (entry->key, "remote.", 7) &&
+            !strcmp (entry->key + len - 4, ".url") && entry->value &&
+            bgit_wild (pattern, entry->value))
+            return 1;
     }
     return 0;
 }
 
+/* Does the CONDITION of an includeIf hold? One that is not known does not. */
 static int
-bgit_config_read_at (bgit_config *cfg, const char *path, int level, int depth)
+bgit_config_condition (const char *condition, const struct bgit_config_source *from)
 {
-    FILE *f = fopen (path, "r");
-    if (!f) return 1;
-    size_t cap = 4096, len = 0;
-    char *text = malloc (cap);
-    if (!text) { fclose (f); return -1; }
-    size_t got;
-    while ((got = fread (text + len, 1, cap - len - 1, f)) > 0) {
-        len += got;
-        if (len + 1 >= cap) {
-            cap *= 2;
-            char *grown = realloc (text, cap);
-            if (!grown) { free (text); fclose (f); return -1; }
-            text = grown;
-        }
+    if (!strncmp (condition, "gitdir:", 7)) return bgit_config_in_place (condition + 7, from, 0);
+    if (!strncmp (condition, "gitdir/i:", 9)) return bgit_config_in_place (condition + 9, from, 1);
+    if (!strncmp (condition, "onbranch:", 9)) return bgit_config_on_branch (condition + 9);
+    if (!strncmp (condition, "hasconfig:remote.*.url:", 23))
+        return bgit_config_has_remote (condition + 23);
+    return 0;
+}
+
+/* The setting KEY, on LINE, may name another file, which is read here. */
+static int
+bgit_config_include (bgit_config *cfg, const char *key, const char *value,
+                     const struct bgit_config_source *from, int line)
+{
+    size_t len = strlen (key);
+    if (!from->follow) return 0;
+    if (strcmp (key, "include.path")) {
+        if (len < 15 || strncmp (key, "includeif.", 10) || strcmp (key + len - 5, ".path"))
+            return 0;
+        char *condition = strndup (key + 10, len - 15);
+        int holds = condition && bgit_config_condition (condition, from);
+        free (condition);
+        if (!holds) return 0;
     }
+    if (!value) {
+        fflush (stdout);
+        fprintf (stderr, "error: missing value for 'include.path'\n");
+        return bgit_config_bad_line (from, line);
+    }
+    char *named = bgit_config_home (value), *path = NULL;
+    if (!named) {
+        fflush (stdout);
+        fprintf (stderr, "error: could not expand include path '%s'\n", value);
+        return bgit_config_bad_line (from, line);
+    }
+    if (*named == '/' || !from->path) path = named;
+    else {
+        const char *slash = strrchr (from->path, '/');
+        size_t dir = slash ? (size_t) (slash - from->path) + 1 : 0;
+        path = malloc (dir + strlen (named) + 1);
+        if (path) sprintf (path, "%.*s%s", (int) dir, from->path, named);
+        free (named);
+    }
+    if (!path) return -1;
+    struct bgit_config_source next = *from;
+    next.path = path;
+    next.depth++;
+    int rc = 0;
+    if (next.depth > BGIT_CONFIG_INCLUDE_DEPTH) {
+        char shown[8192];
+        fflush (stdout);
+        fprintf (stderr, "fatal: exceeded maximum include depth (%d) while including\n\t%s\n",
+                 BGIT_CONFIG_INCLUDE_DEPTH, bgit_config_shown_path (path, shown, sizeof shown));
+        rc = -1;
+    } else if (bgit_config_read_from (cfg, &next) < 0) rc = -1;
+    free (path);
+    return rc;
+}
+
+/* ---- reading -------------------------------------------------------------- */
+
+/* The text of a file, from which a line end is taken as one character. */
+struct bgit_config_text {
+    const char *at;
+    int line;                   /* of the character that was read last */
+    int ended;                  /* it was the end of that line */
+};
+
+static int
+bgit_config_next (struct bgit_config_text *text)
+{
+    text->line += text->ended;
+    text->ended = 0;
+    if (!*text->at) return EOF;
+    if (*text->at == '\r' && text->at[1] == '\n') text->at++;
+    if (*text->at == '\n') text->ended = 1;
+    return (unsigned char) *text->at++;
+}
+
+/* The heading of a section behind its '[': OUT gets the name as it stands
+   before the names of its settings, with a dot behind it. */
+static int
+bgit_config_read_heading (struct bgit_config_text *text, bgit_buf *out)
+{
+    int c;
+    out->len = 0;
+    while ((c = bgit_config_next (text)) != ']') {
+        if (c == ' ' || c == '\t') break;
+        if (c == EOF || !(isalnum (c) || c == '-' || c == '.')) return -1;
+        if (bgit_buf_putc (out, (char) tolower (c)) < 0) return -1;
+    }
+    if (c != ']') {
+        while (c == ' ' || c == '\t') c = bgit_config_next (text);
+        if (c != '"' || bgit_buf_putc (out, '.') < 0) return -1;
+        while ((c = bgit_config_next (text)) != '"') {
+            if (c == '\\') c = bgit_config_next (text);
+            if (c == EOF || c == '\n' || bgit_buf_putc (out, (char) c) < 0) return -1;
+        }
+        if (bgit_config_next (text) != ']') return -1;
+    }
+    return out->len ? bgit_buf_putc (out, '.') : -1;
+}
+
+/* What stands behind the '=', up to the end of the line. */
+static int
+bgit_config_read_value (struct bgit_config_text *text, bgit_buf *out)
+{
+    int quoted = 0, comment = 0, trailing = 0;
+    size_t kept = 0;            /* what stays when only spaces follow */
+    out->len = 0;
+    for (;;) {
+        int c = bgit_config_next (text);
+        if (c == EOF || c == '\n') break;
+        if (comment) continue;
+        if (!quoted && isspace (c)) {
+            if (!trailing) kept = out->len;
+            trailing = 1;
+            if (out->len && bgit_buf_putc (out, (char) c) < 0) return -1;
+            continue;
+        }
+        if (!quoted && (c == '#' || c == ';')) { comment = 1; continue; }
+        trailing = 0;
+        if (c == '"') { quoted = !quoted; continue; }
+        if (c == '\\') {
+            c = bgit_config_next (text);
+            if (c == EOF) break;
+            if (c == '\n') continue;
+            if (c == 't') c = '\t';
+            else if (c == 'b') c = '\b';
+            else if (c == 'n') c = '\n';
+            else if (c != '\\' && c != '"') return -1;
+        }
+        if (bgit_buf_putc (out, (char) c) < 0) return -1;
+    }
+    if (quoted) return -1;
+    if (trailing) out->len = kept;
+    return bgit_buf_putc (out, '\0');
+}
+
+/* Go through one file's text. */
+static int
+bgit_config_parse (bgit_config *cfg, const char *data, const struct bgit_config_source *from)
+{
+    struct bgit_config_text text = { data, 1, 0 };
+    bgit_buf section = {0}, key = {0}, value = {0};
+    int rc = 0, bad = 0, headed = 0;
+    if (!strncmp (data, "\xef\xbb\xbf", 3)) text.at += 3;
+    while (!rc && !bad) {
+        int c = bgit_config_next (&text);
+        if (c == EOF) break;
+        if (isspace (c)) continue;
+        if (c == '#' || c == ';') {
+            while (c != '\n' && c != EOF) c = bgit_config_next (&text);
+            continue;
+        }
+        if (c == '[') {
+            bad = bgit_config_read_heading (&text, &section) < 0;
+            headed = 1;
+            continue;
+        }
+        if (!isalpha (c) || !headed) { bad = 1; break; }
+        key.len = 0;
+        for (size_t i = 0; i < section.len && !rc; i++) rc = bgit_buf_putc (&key, section.data[i]);
+        while (!rc && (isalnum (c) || c == '-')) {
+            rc = bgit_buf_putc (&key, (char) tolower (c));
+            c = bgit_config_next (&text);
+        }
+        if (rc || (rc = bgit_buf_putc (&key, '\0'))) break;
+        while (c == ' ' || c == '\t') c = bgit_config_next (&text);
+        int has_value = c == '=';
+        if (has_value) bad = bgit_config_read_value (&text, &value) < 0;
+        else bad = c != '\n' && c != EOF;
+        if (bad) break;
+        int line = text.line;
+        rc = bgit_config_add (cfg, key.data, has_value ? value.data : NULL, from, line);
+        if (!rc) rc = bgit_config_include (cfg, key.data, has_value ? value.data : NULL, from, line);
+    }
+    if (bad) rc = bgit_config_bad_line (from, text.line);
+    free (section.data);
+    free (key.data);
+    free (value.data);
+    return rc;
+}
+
+static int
+bgit_config_read_from (bgit_config *cfg, const struct bgit_config_source *from)
+{
+    FILE *f = !strcmp (from->path, "-") ? stdin : fopen (from->path, "r");
+    /* One of the user or the system that is closed to this program counts for nothing. */
+    int why = errno, users = !from->depth && (from->level == 0 || from->level == 1);
+    if (!f && (why != EACCES || !users)) bgit_told (from->path, why);
+    if (!f) return 1;
+    size_t cap = 4096, len = 0, got;
+    char *text = malloc (cap);
+    while (text && (got = fread (text + len, 1, cap - len - 1, f)) > 0) {
+        len += got;
+        if (len + 1 < cap) continue;
+        char *grown = realloc (text, cap *= 2);
+        if (!grown) free (text);
+        text = grown;
+    }
+    int failed = ferror (f);
+    if (failed) bgit_ended (f, errno);
+    if (f != stdin) fclose (f);
+    else clearerr (f);
+    if (!text) return -1;
     text[len] = '\0';
-    fclose (f);
-    int rc = bgit_config_parse (cfg, path, text, level, depth);
+    /* A folder can be opened, but not read. */
+    int rc = failed ? 1 : bgit_config_parse (cfg, text, from);
     free (text);
     return rc;
 }
@@ -319,14 +521,32 @@ bgit_config_xdg_file (char *out, size_t outsz)
 int
 bgit_config_read_file (bgit_config *cfg, const char *path, int level)
 {
-    return bgit_config_read_at (cfg, path, level, 0);
+    struct bgit_config_source from = { .path = path, .level = level, .follow = 1 };
+    return bgit_config_read_from (cfg, &from);
 }
 
 /* The file at PATH without those it includes. */
 int
 bgit_config_read_alone (bgit_config *cfg, const char *path, int level)
 {
-    return bgit_config_read_at (cfg, path, level, BGIT_CONFIG_INCLUDE_DEPTH);
+    struct bgit_config_source from = { .path = path, .level = level };
+    return bgit_config_read_from (cfg, &from);
+}
+
+int
+bgit_config_read_for (bgit_config *cfg, const bgit_repo *repo, const char *path, int level)
+{
+    bgit_config_repo = repo;
+    int rc = bgit_config_read_file (cfg, path, level);
+    bgit_config_repo = NULL;
+    return rc;
+}
+
+int
+bgit_config_read_text (bgit_config *cfg, const char *name, const char *text, int level, int follow)
+{
+    struct bgit_config_source from = { .path = name, .level = level, .follow = follow };
+    return bgit_config_parse (cfg, text, &from);
 }
 
 int
@@ -362,12 +582,13 @@ bgit_repo_format (const bgit_repo *repo, char *why, size_t whysz)
     memset (&cfg, 0, sizeof cfg);
     *why = '\0';
     if (bgit_config_repo_file (repo, path, sizeof path) < 0) return 0;
-    int got = bgit_config_read_file (&cfg, path, 2), rc = 0;
+    bgit_config_shown_for (repo);
+    /* What it includes has no say in this. */
+    int got = bgit_config_read_alone (&cfg, path, 2), rc = 0;
     if (got) {
         bgit_config_release (&cfg);
-        if (got > 0) return 0;
-        snprintf (why, whysz, "cannot read the configuration of the repository");
-        return 1;
+        /* A line that cannot be read has been named already. */
+        return got > 0 ? 0 : 1;
     }
     const char *text = bgit_config_get (&cfg, "core.repositoryformatversion");
     char *end = NULL;
@@ -446,6 +667,17 @@ bgit_config_own_bool (const bgit_config *cfg, const char *key)
     return own.n && bgit_config_bool (&own, key, 1);
 }
 
+/* An extension counts only where the repository names its version. */
+int
+bgit_config_apart (const bgit_config *cfg)
+{
+    int named = 0;
+    for (size_t i = 0; i < cfg->n; i++)
+        named |= cfg->entries[i].level == 2 &&
+                 !strcmp (cfg->entries[i].key, "core.repositoryformatversion");
+    return named && bgit_config_own_bool (cfg, "extensions.worktreeconfig");
+}
+
 int
 bgit_repo_precious (const bgit_config *cfg)
 {
@@ -455,38 +687,63 @@ bgit_repo_precious (const bgit_config *cfg)
 const char *const *bgit_config_given;
 size_t bgit_config_n_given;
 
+/* Read the file at PATH for bgit_config_load. */
+static int
+bgit_config_load_file (bgit_config *cfg, const char *path, int level, int own, int follow)
+{
+    struct bgit_config_source from = { .path = path, .level = level, .own = own, .follow = follow };
+    return bgit_config_read_from (cfg, &from) < 0 ? -1 : 0;
+}
+
 int
 bgit_config_load (bgit_config *cfg, const bgit_repo *repo,
                   const char *const *overrides, size_t n_overrides)
 {
+    return bgit_config_load_how (cfg, repo, overrides, n_overrides, 1);
+}
+
+int
+bgit_config_load_how (bgit_config *cfg, const bgit_repo *repo,
+                      const char *const *overrides, size_t n_overrides, int follow)
+{
+    int rc = 0;
     memset (cfg, 0, sizeof *cfg);
-    char path[4096];
+    bgit_config_repo = repo;
+    bgit_config_shown_for (repo);
+    char path[4096], other[4096] = "";
     if (bgit_config_no_system () != 1 && bgit_config_system_file (path, sizeof path) == 0)
-        bgit_config_read_file (cfg, path, 0);
-    char other[4096] = "";
-    if (!getenv ("GIT_CONFIG_GLOBAL") && bgit_config_xdg_file (other, sizeof other) == 0)
-        bgit_config_read_file (cfg, other, 1);
-    if (bgit_config_global_file (path, sizeof path) == 0 && strcmp (path, other))
-        bgit_config_read_file (cfg, path, 1);
-    if (repo && bgit_config_repo_file (repo, path, sizeof path) == 0)
-        bgit_config_read_file (cfg, path, 2);
+        rc = bgit_config_load_file (cfg, path, 0, 0, follow);
+    if (!rc && !getenv ("GIT_CONFIG_GLOBAL") && bgit_config_xdg_file (other, sizeof other) == 0)
+        rc = bgit_config_load_file (cfg, other, 1, 0, follow);
+    if (!rc && bgit_config_global_file (path, sizeof path) == 0 && strcmp (path, other))
+        rc = bgit_config_load_file (cfg, path, 1, 0, follow);
+    if (!rc && repo && bgit_config_repo_file (repo, path, sizeof path) == 0)
+        rc = bgit_config_load_file (cfg, path, 2, 0, follow);
     /* What only this worktree is told, where the repository says so. */
-    if (repo && bgit_config_own_bool (cfg, "extensions.worktreeconfig") &&
+    if (!rc && repo && bgit_config_apart (cfg) &&
         snprintf (path, sizeof path, "%s/config.worktree", repo->git_dir) < (int) sizeof path)
-        bgit_config_read_file (cfg, path, 2);
-    for (size_t i = 0; i < n_overrides; i++) {
+        rc = bgit_config_load_file (cfg, path, 2, 1, follow);
+    for (size_t i = 0; !rc && i < n_overrides; i++) {
         const char *end = strchrnul (overrides[i], '\n');
         char *key = strndup (overrides[i], (size_t) (end - overrides[i]));
-        if (!key) return -1;
+        if (!key) { rc = -1; break; }
         /* A subsection keeps its case; the rest is folded. */
         char *first = strchr (key, '.'), *last = strrchr (key, '.');
         for (char *p = key; *p; p++)
             if (!first || p < first || p > last) *p = (char) tolower ((unsigned char) *p);
-        int rc = bgit_config_add (cfg, key, *end ? end + 1 : NULL, 3);
+        struct bgit_config_source from = { .level = 3, .follow = follow };
+        const char *value = *end ? end + 1 : NULL;
+        rc = bgit_config_add (cfg, key, value, &from, 0);
+        if (!rc) rc = bgit_config_include (cfg, key, value, &from, 0);
         free (key);
-        if (rc < 0) return -1;
     }
-    return 0;
+    if (!bgit_config_gathering && bgit_config_remotes) {
+        bgit_config_release (bgit_config_remotes);
+        free (bgit_config_remotes);
+        bgit_config_remotes = NULL;
+    }
+    bgit_config_repo = NULL;
+    return rc;
 }
 
 void
@@ -496,6 +753,7 @@ bgit_config_release (bgit_config *cfg)
     for (size_t i = 0; i < cfg->n; i++) {
         free (cfg->entries[i].key);
         free (cfg->entries[i].value);
+        free (cfg->entries[i].origin);
     }
     free (cfg->entries);
     memset (cfg, 0, sizeof *cfg);
@@ -596,102 +854,37 @@ bgit_config_key_wrong (const char *key)
     return 0;
 }
 
-/* Split "section.subsection.key" into its parts. The subsection, if any, is
-   everything between the first and last dot. */
-static int
-bgit_config_split (const char *key, char *section, size_t section_sz,
-                   char *subsection, size_t subsection_sz,
-                   char *name, size_t name_sz)
+/* VALUE as it is written in a file, for the caller to free, or NULL. Quotes keep
+   a space at an end and what would begin a comment; the rest does with a
+   backslash. */
+static char *
+bgit_config_quote (const char *value)
 {
-    const char *first = strchr (key, '.');
-    const char *last = strrchr (key, '.');
-    if (bgit_config_key_wrong (key)) return -1;
-    size_t sn = (size_t) (first - key);
-    if (sn >= section_sz) return -1;
-    memcpy (section, key, sn);
-    section[sn] = '\0';
-    for (char *p = section; *p; p++) *p = (char) tolower ((unsigned char) *p);
-    /* The variable's name keeps the case it was typed in, as git writes it;
-       matching is case-insensitive either way. */
-    snprintf (name, name_sz, "%s", last + 1);
-    if (first == last) {
-        subsection[0] = '\0';
-    } else {
-        size_t len = (size_t) (last - first - 1);
-        if (len >= subsection_sz) return -1;
-        memcpy (subsection, first + 1, len);
-        subsection[len] = '\0';
-    }
-    return 0;
-}
-
-/* A value needs quoting when it has edge whitespace or a comment character. */
-static void
-bgit_config_quote (const char *value, char *out, size_t outsz)
-{
-    /* Quotes keep a space at an end and what would begin a comment; the rest
-       does with a backslash. */
-    int needs = *value && (value[0] == ' ' || value[strlen (value) - 1] == ' ' ||
+    char *out = malloc (2 * strlen (value) + 3), *w = out;
+    if (!out) return NULL;
+    int needs = *value && (*value == ' ' || value[strlen (value) - 1] == ' ' ||
                            strpbrk (value, "#;\r") != NULL);
-    size_t w = 0;
-    if (needs && w + 1 < outsz) out[w++] = '"';
-    for (const char *p = value; *p && w + 3 < outsz; p++) {
-        if (*p == '"' || *p == '\\') { out[w++] = '\\'; out[w++] = *p; }
-        else if (*p == '\n') { out[w++] = '\\'; out[w++] = 'n'; }
-        else if (*p == '\t') { out[w++] = '\\'; out[w++] = 't'; }
-        else out[w++] = *p;
+    if (needs) *w++ = '"';
+    for (const char *p = value; *p; p++) {
+        char plain = *p == '\n' ? 'n' : *p == '\t' ? 't' : *p == '\b' ? 'b' : *p;
+        if (plain != *p || *p == '"' || *p == '\\') *w++ = '\\';
+        *w++ = plain;
     }
-    if (needs && w + 1 < outsz) out[w++] = '"';
-    out[w] = '\0';
+    if (needs) *w++ = '"';
+    *w = '\0';
+    return out;
 }
 
-/* If LINE is the header of the section we want, what follows it on the line,
-   else NULL. A quote and a backslash in the name stand behind a backslash
-   there; a bracket stands as it is. */
+/* What follows the heading of a section on LINE, or NULL when it has none. NAME
+   gets the name of the section with a dot behind it, as names of settings
+   have it. */
 static const char *
-bgit_config_section_rest (const char *line, const char *section,
-                          const char *subsection)
+bgit_config_heading_of (const char *line, bgit_buf *name)
 {
-    const char *p = line;
-    while (*p == ' ' || *p == '\t') p++;
-    if (*p != '[') return NULL;
-    p++;
-    size_t n = strlen (section);
-    if (strncasecmp (p, section, n) != 0) return NULL;
-    p += n;
-    while (*p == ' ' || *p == '\t') p++;
-    if (*subsection) {
-        if (*p != '"') return NULL;
-        p++;
-        for (; *subsection; subsection++, p++) {
-            if (*p == '"') return NULL;
-            if (*p == '\\' && p[1]) p++;
-            if (*p != *subsection) return NULL;
-        }
-        if (*p != '"') return NULL;
-        p++;
-        while (*p == ' ' || *p == '\t') p++;
-    }
-    return *p == ']' ? p + 1 : NULL;
-}
-
-static int
-bgit_config_is_section (const char *line, const char *section, const char *subsection)
-{
-    return bgit_config_section_rest (line, section, subsection) != NULL;
-}
-
-/* Is LINE "name = ..." for the key we want? */
-static int
-bgit_config_is_key (const char *line, const char *name)
-{
-    const char *p = line;
-    while (*p == ' ' || *p == '\t') p++;
-    size_t n = strlen (name);
-    if (strncasecmp (p, name, n) != 0) return 0;
-    p += n;
-    while (*p == ' ' || *p == '\t') p++;
-    return *p == '=' || *p == '\n' || *p == '\0';
+    line += strspn (line, " \t");
+    if (*line != '[') return NULL;
+    struct bgit_config_text text = { line + 1, 1, 0 };
+    return bgit_config_read_heading (&text, name) < 0 ? NULL : text.at;
 }
 
 /* Lock the file PATH names, or the one it is a link to, whose name goes to
@@ -699,14 +892,21 @@ bgit_config_is_key (const char *line, const char *name)
 static int
 bgit_config_lock (bgit_lock *lock, const char *path, char *real, size_t size)
 {
-    char *found = realpath (path, NULL);
+    char *found = realpath (path, NULL), shown[8192];
     struct stat st;
     int fits = snprintf (real, size, "%s", found ? found : path) < (int) size;
     free (found);
     if (!fits) return -1;
-    if (bgit_lock_try (lock, real, 0) < 0) {
+    /* A folder that is not there is not made for it. */
+    char *slash = strrchr (real, '/');
+    if (slash && slash > real) *slash = '\0';
+    int placed = !slash || slash == real || access (real, F_OK) == 0;
+    if (slash && slash > real) *slash = '/';
+    if (!placed || bgit_lock_try (lock, real, 0) < 0) {
+        int why = placed ? errno : ENOENT;
         fflush (stdout);
-        fprintf (stderr, "error: could not lock config file %s: %s\n", path, strerror (errno));
+        fprintf (stderr, "error: could not lock config file %s: %s\n",
+                 bgit_config_shown_path (path, shown, sizeof shown), strerror (why));
         return -1;
     }
     /* What only its owner may read stays so. */
@@ -738,231 +938,342 @@ bgit_config_goes_on (const char *line)
 
 static void bgit_config_heading (const char *name, char *out, size_t size);
 
-/* Rewrite PATH with the key set, added or removed. */
+/* A file to be changed, in pieces: a setting with all its lines, a heading, or a
+   line with neither. A setting that stands behind a heading is a piece of its
+   own; JOINED says that it goes on in the line of the one before. */
+struct bgit_config_piece {
+    char *text;
+    int joined, last;           /* LAST: the file ended with it */
+};
+
+struct bgit_config_pieces {
+    struct bgit_config_piece *all;
+    size_t n, cap;
+};
+
 static int
-bgit_config_edit (const char *path, const char *key, const char *value,
-                  int multiple, int remove)
+bgit_config_piece_put (struct bgit_config_pieces *file, size_t at, const char *text, size_t len,
+                       int joined)
 {
-    char section[256], subsection[512], name[256];
-    if (bgit_config_split (key, section, sizeof section, subsection,
-                           sizeof subsection, name, sizeof name) < 0) {
-        builtin_error ("invalid key: %s", key);
+    if (file->n == file->cap) {
+        size_t next = file->cap ? file->cap * 2 : 64;
+        struct bgit_config_piece *grown = realloc (file->all, next * sizeof *grown);
+        if (!grown) return -1;
+        file->all = grown;
+        file->cap = next;
+    }
+    char *held = strndup (text, len);
+    if (!held) return -1;
+    memmove (file->all + at + 1, file->all + at, (file->n++ - at) * sizeof *file->all);
+    file->all[at] = (struct bgit_config_piece) { held, joined, 0 };
+    return 0;
+}
+
+static void
+bgit_config_piece_drop (struct bgit_config_pieces *file, size_t at)
+{
+    free (file->all[at].text);
+    memmove (file->all + at, file->all + at + 1, (--file->n - at) * sizeof *file->all);
+}
+
+static void
+bgit_config_pieces_free (struct bgit_config_pieces *file)
+{
+    for (size_t i = 0; i < file->n; i++) free (file->all[i].text);
+    free (file->all);
+}
+
+/* Read F into pieces. Returns 0, or -1 with errno set. */
+static int
+bgit_config_pieces_read (struct bgit_config_pieces *file, FILE *f)
+{
+    char *line = NULL;
+    size_t room = 0;
+    ssize_t len;
+    bgit_buf name = {0};
+    int rc = 0;
+    while (!rc && (len = bgit_getline (&line, &room, f)) >= 0) {
+        if (strlen (line) != (size_t) len) { errno = EILSEQ; rc = -1; break; }
+        struct bgit_config_piece *before = file->n ? &file->all[file->n - 1] : NULL;
+        if (before && bgit_config_goes_on (before->text)) {
+            size_t have = strlen (before->text);
+            char *longer = realloc (before->text, have + (size_t) len + 1);
+            if (!longer) { rc = -1; break; }
+            strcpy (longer + have, line);
+            before->text = longer;
+            continue;
+        }
+        const char *at = line, *rest;
+        int joined = 0;
+        while (!rc && (rest = bgit_config_heading_of (at, &name)) &&
+               !strchr ("#;", rest[strspn (rest, " \t\r\n")])) {
+            rc = bgit_config_piece_put (file, file->n, at, (size_t) (rest - at), joined);
+            joined = 1;
+            at = rest;
+        }
+        if (!rc) rc = bgit_config_piece_put (file, file->n, at, strlen (at), joined);
+    }
+    if (ferror (f)) rc = -1;
+    if (file->n) file->all[file->n - 1].last = 1;
+    int saved = errno;
+    free (line);
+    free (name.data);
+    errno = saved;
+    return rc;
+}
+
+/* Is the piece TEXT the setting NAME? */
+static int
+bgit_config_is_key (const char *text, const char *name)
+{
+    size_t n = strlen (name);
+    text += strspn (text, " \t\r\v\f");
+    if (strncasecmp (text, name, n)) return 0;
+    text += n + strspn (text + n, " \t\r");
+    return !*text || strchr ("=\n#;", *text);
+}
+
+/* Is this one of the values that are meant? One without a value fits only what
+   is to have none of them. */
+static int
+bgit_config_value_fits (const struct bgit_config_change *change, const regex_t *pattern,
+                        const char *text)
+{
+    if (!change->pattern) return 1;
+    char *whole = malloc (strlen (text) + 8);
+    bgit_config one;
+    memset (&one, 0, sizeof one);
+    if (!whole) return 0;
+    sprintf (whole, "[a]\n%s", text);
+    int fits = 0;
+    if (bgit_config_read_text (&one, "", whole, 2, 0) == 0 && one.n) {
+        const char *value = one.entries[0].value;
+        if (change->fixed) fits = value && !strcmp (value, change->pattern);
+        else fits = (value && !regexec (pattern, value, 0, NULL, 0)) != (*change->pattern == '!');
+    }
+    bgit_config_release (&one);
+    free (whole);
+    return fits;
+}
+
+int
+bgit_config_pattern (regex_t *compiled, const char *pattern)
+{
+    return regcomp (compiled, pattern + (*pattern == '!'), REG_EXTENDED) ? -1 : 0;
+}
+
+/* The lines that are to be there for the settings that CHANGE makes. */
+static char *
+bgit_config_lines (const struct bgit_config_change *change, const char *name)
+{
+    char *made = NULL;
+    size_t len = 0;
+    FILE *out = open_memstream (&made, &len);
+    for (size_t i = 0; out && i < change->n_values; i++) {
+        char *quoted = bgit_config_quote (change->values[i]);
+        fprintf (out, "\t%s = %s%s\n", name, quoted ? quoted : "",
+                 change->comment ? change->comment : "");
+        free (quoted);
+    }
+    if (out && fclose (out)) { free (made); made = NULL; }
+    return made;
+}
+
+static int
+bgit_config_blank (const char *text)
+{
+    return !text[strspn (text, " \t\r\n")];
+}
+
+/* A setting of SECTION stood before the piece AT and is gone. If it was the last
+   thing under its heading, that goes too, with the empty lines behind it; but
+   one that a comment stands before stays. NAME is room to work in. Returns where
+   something was taken out, or the greatest number there is. */
+static size_t
+bgit_config_tidy (struct bgit_config_pieces *file, size_t at, bgit_buf *name, const char *section)
+{
+    size_t from = at, to = at, heading = at;
+    int own = 1;
+    /* An empty heading of the same section is as good as none. */
+    for (; own && from > 0; from -= own != 0) {
+        const char *text = file->all[from - 1].text;
+        const char *rest = bgit_config_heading_of (text, name);
+        own = !rest ? bgit_config_blank (text)
+              : strcmp (name->data, section) || !bgit_config_blank (rest) ? 0 : 2;
+        if (own == 2) heading = from - 1;
+    }
+    if (heading == at) return SIZE_MAX;
+    size_t before = heading;
+    while (before > 0 && bgit_config_blank (file->all[before - 1].text)) before--;
+    if (before > 0) {
+        const char *text = file->all[before - 1].text;
+        if (strchr ("#;", text[strspn (text, " \t\r\n")])) return SIZE_MAX;
+    }
+    for (own = 1; own && to < file->n; to += own != 0) {
+        const char *text = file->all[to].text;
+        const char *rest = bgit_config_heading_of (text, name);
+        if (rest && strcmp (name->data, section)) break;
+        own = bgit_config_blank (rest ? rest : text);
+    }
+    if (to < file->n && !bgit_config_heading_of (file->all[to].text, name)) return SIZE_MAX;
+    while (to > heading) bgit_config_piece_drop (file, --to);
+    return heading;
+}
+
+/* Change the pieces of a file as CHANGE says. Returns a status of
+   bgit_config_change_file. */
+static int
+bgit_config_change_pieces (struct bgit_config_pieces *file, const struct bgit_config_change *change,
+                           const regex_t *pattern)
+{
+    enum bgit_config_how how = change->how;
+    const char *name = strrchr (change->key, '.') + 1;
+    size_t section = (size_t) (name - change->key), n = 0, end = 0;
+    char *wanted = strndup (change->key, section), *made = bgit_config_lines (change, name);
+    size_t *fitting = calloc (file->n + 1, sizeof *fitting);
+    int rc = -1, inside = 0, headed = 0;
+    bgit_buf heading = {0};
+    if (!wanted || !made || !fitting) goto out;
+    for (char *p = wanted; *p != '.'; p++) *p = (char) tolower ((unsigned char) *p);
+
+    for (size_t i = 0; i < file->n; i++) {
+        const char *text = file->all[i].text;
+        if (bgit_config_heading_of (text, &heading)) {
+            inside = heading.len == section && !memcmp (heading.data, wanted, section);
+            if (inside) { headed = 1; end = i + 1; }
+            continue;
+        }
+        if (!inside || strchr ("#;", text[strspn (text, " \t\r\n")])) continue;
+        end = i + 1;
+        if (how != BGIT_CONFIG_ADD && bgit_config_is_key (text, name) &&
+            bgit_config_value_fits (change, pattern, text))
+            fitting[n++] = i;
+    }
+    if (n > 1 && (how == BGIT_CONFIG_SET || how == BGIT_CONFIG_UNSET)) {
+        rc = BGIT_CONFIG_SEVERAL;
+        goto out;
+    }
+    int removing = how == BGIT_CONFIG_UNSET || how == BGIT_CONFIG_UNSET_ALL;
+    if (removing && !n) { rc = BGIT_CONFIG_NONE; goto out; }
+    if (n) {
+        for (size_t i = n; i-- > 0; ) {
+            bgit_config_piece_drop (file, fitting[i]);
+            /* The new one stands where the last one was; a list, at the first. */
+            if (!removing && *made && i == (how == BGIT_CONFIG_LIST ? 0 : n - 1) &&
+                bgit_config_piece_put (file, fitting[i], made, strlen (made), 0) < 0) goto out;
+        }
+        /* Where a heading went with all that was under it, nothing is left to do. */
+        size_t gone = SIZE_MAX;
+        for (size_t i = n; removing && i-- > 0; ) {
+            size_t at = fitting[i] - i;
+            if (at > gone) continue;
+            size_t now = bgit_config_tidy (file, at, &heading, wanted);
+            if (now < gone) gone = now;
+        }
+    } else if (*made) {
+        if (!headed) {
+            size_t size = 2 * section + 8;
+            char *title = malloc (size), *typed = strndup (change->key, section - 1);
+            if (title && typed) {
+                bgit_config_heading (typed, title, size - 1);
+                strcat (title, "\n");
+            }
+            int put = title && typed
+                      ? bgit_config_piece_put (file, file->n, title, strlen (title), 0) : -1;
+            free (title);
+            free (typed);
+            if (put < 0) goto out;
+            end = file->n;
+        }
+        if (bgit_config_piece_put (file, end, made, strlen (made), 0) < 0) goto out;
+    }
+    rc = 0;
+out:
+    free (wanted);
+    free (made);
+    free (fitting);
+    free (heading.data);
+    return rc;
+}
+
+int
+bgit_config_change_file (const char *path, const struct bgit_config_change *change)
+{
+    char real[4096], shown[8192];
+    struct bgit_config_pieces file = { NULL, 0, 0 };
+    regex_t pattern;
+    int with_pattern = change->pattern && !change->fixed, rc = -1;
+    if (bgit_config_key_wrong (change->key)) {
+        builtin_error ("invalid key: %s", change->key);
         return -1;
     }
-    char **lines = NULL, *buf = NULL, *quoted = NULL, *made = NULL;
-    size_t n = 0, cap = 0, room = 0;
-    char real[4096];
+    if (with_pattern && bgit_config_pattern (&pattern, change->pattern) < 0) return BGIT_CONFIG_PATTERN;
     bgit_lock lock;
-    if (bgit_config_lock (&lock, path, real, sizeof real) < 0) return -1;
+    if (bgit_config_lock (&lock, path, real, sizeof real) < 0) goto out;
+    /* What cannot be read is not changed either. */
+    bgit_config before;
+    memset (&before, 0, sizeof before);
+    int read = bgit_config_read_alone (&before, path, 2);
+    bgit_config_release (&before);
+    if (read < 0) { rc = BGIT_CONFIG_UNREADABLE; goto unlock; }
     FILE *f = fopen (real, "r");
-    if (!f && errno != ENOENT) {
-        fprintf (stderr, "error: could not read config file %s: %s\n", path, strerror (errno));
-        goto oom;
+    if ((!f && errno != ENOENT) || (f && bgit_config_pieces_read (&file, f) < 0)) {
+        int why = errno;
+        fflush (stdout);
+        fprintf (stderr, "error: could not read config file %s: %s\n",
+                 bgit_config_shown_path (path, shown, sizeof shown), strerror (why));
+        if (f) fclose (f);
+        goto unlock;
     }
-    if (f) {
-        while (getline (&buf, &room, f) >= 0) {
-            if (n == cap) {
-                size_t next = cap ? cap * 2 : 64;
-                char **grown = realloc (lines, next * sizeof *grown);
-                if (!grown) { fclose (f); goto oom; }
-                lines = grown;
-                cap = next;
-            }
-            /* A setting over several lines is one here: it stays or goes whole. */
-            if (n && bgit_config_goes_on (lines[n - 1])) {
-                size_t have = strlen (lines[n - 1]);
-                char *longer = realloc (lines[n - 1], have + strlen (buf) + 1);
-                if (!longer) { fclose (f); goto oom; }
-                strcpy (longer + have, buf);
-                lines[n - 1] = longer;
-                continue;
-            }
-            lines[n] = strdup (buf);
-            if (!lines[n]) { fclose (f); goto oom; }
-            n++;
-        }
-        fclose (f);
+    if (f) fclose (f);
+    if ((rc = bgit_config_change_pieces (&file, change, with_pattern ? &pattern : NULL))) goto unlock;
+    int open_line = 0;
+    for (size_t i = 0; i < file.n && !rc; i++) {
+        const struct bgit_config_piece *piece = &file.all[i];
+        size_t len = strlen (piece->text);
+        if (open_line && !piece->joined) rc = bgit_lock_write (&lock, "\n", 1);
+        if (!rc && len) rc = bgit_lock_write (&lock, piece->text, len);
+        if (len) open_line = piece->text[len - 1] != '\n';
+        if (!rc && open_line && i + 1 == file.n && !piece->last) rc = bgit_lock_write (&lock, "\n", 1);
     }
-
-    if (value) {
-        size_t size = 2 * strlen (value) + 8;
-        if (!(quoted = malloc (size)) ||
-            !(made = malloc (size + strlen (name) + 8))) goto oom;
-        bgit_config_quote (value, quoted, size);
-        sprintf (made, "\t%s = %s\n", name, quoted);
-    }
-
-    int in_section = 0, done = 0;
-    size_t section_end = 0;
-    int section_seen = 0;
-    for (size_t i = 0; i < n; i++) {
-        const char *line = lines[i];
-        const char *p = line;
-        while (*p == ' ' || *p == '\t') p++;
-        if (*p == '[') {
-            in_section = bgit_config_is_section (line, section, subsection);
-            if (in_section) { section_seen = 1; section_end = i + 1; }
-            continue;
-        }
-        if (!in_section) continue;
-        section_end = i + 1;
-        if (!bgit_config_is_key (line, name)) continue;
-        if (remove) {
-            free (lines[i]);
-            memmove (lines + i, lines + i + 1, (n - i - 1) * sizeof *lines);
-            n--; i--;
-            done = 1;
-            /* The heading goes with the last setting under it. */
-            const char *next = i + 1 < n ? lines[i + 1] : "[";
-            while (*next == ' ' || *next == '\t') next++;
-            const char *rest = bgit_config_section_rest (lines[i], section, subsection);
-            if (*next == '[' && rest && rest[strspn (rest, " \t\r\n")] == '\0') {
-                free (lines[i]);
-                memmove (lines + i, lines + i + 1, (n - i - 1) * sizeof *lines);
-                n--; i--;
-                in_section = 0;
-            }
-            continue;
-        }
-        if (multiple) continue;   /* --add leaves existing values alone */
-        free (lines[i]);
-        lines[i] = strdup (made);
-        if (!lines[i]) goto oom;
-        done = 1;
-    }
-
-    if (!remove && (!done || multiple)) {
-        size_t at;
-        /* What is added starts a line of its own. */
-        size_t last = n ? strlen (lines[n - 1]) : 0;
-        if (last && lines[n - 1][last - 1] != '\n') {
-            char *whole = realloc (lines[n - 1], last + 2);
-            if (!whole) goto oom;
-            strcpy (whole + last, "\n");
-            lines[n - 1] = whole;
-        }
-        if (section_seen) {
-            at = section_end;
-        } else {
-            char where[sizeof section + sizeof subsection], header[2 * sizeof where];
-            snprintf (where, sizeof where, *subsection ? "%s.%s" : "%s%s", section, subsection);
-            bgit_config_heading (where, header, sizeof header - 1);
-            strcat (header, "\n");
-            if (n == cap) {
-                size_t next = cap ? cap * 2 : 8;
-                char **grown = realloc (lines, next * sizeof *grown);
-                if (!grown) goto oom;
-                lines = grown;
-                cap = next;
-            }
-            lines[n] = strdup (header);
-            if (!lines[n]) goto oom;
-            n++;
-            at = n;
-        }
-        if (n == cap) {
-            size_t next = cap ? cap * 2 : 8;
-            char **grown = realloc (lines, next * sizeof *grown);
-            if (!grown) goto oom;
-            lines = grown;
-            cap = next;
-        }
-        memmove (lines + at + 1, lines + at, (n - at) * sizeof *lines);
-        lines[at] = strdup (made);
-        if (!lines[at]) goto oom;
-        n++;
-    }
-
-    for (size_t i = 0; i < n; i++)
-        if (bgit_lock_write (&lock, lines[i], strlen (lines[i])) < 0) goto oom;
-    int rc = bgit_lock_commit (&lock);
-    for (size_t i = 0; i < n; i++) free (lines[i]);
-    free (lines); free (buf); free (quoted); free (made);
+    rc = rc < 0 ? -1 : bgit_lock_commit (&lock);
+unlock:
+    if (rc) bgit_lock_rollback (&lock);
+    bgit_config_pieces_free (&file);
+out:
+    if (with_pattern) regfree (&pattern);
     return rc;
-oom:
-    bgit_lock_rollback (&lock);
-    for (size_t i = 0; i < n; i++) free (lines[i]);
-    free (lines); free (buf); free (quoted); free (made);
-    return -1;
 }
 
 int
 bgit_config_set_file (const char *path, const char *key, const char *value,
                       int multiple)
 {
-    return bgit_config_edit (path, key, value, multiple, 0);
+    struct bgit_config_change change = { .how = multiple ? BGIT_CONFIG_ADD : BGIT_CONFIG_SET_ALL,
+                                         .key = key, .values = &value, .n_values = 1 };
+    return bgit_config_change_file (path, &change) ? -1 : 0;
 }
 
 int
 bgit_config_unset_file (const char *path, const char *key)
 {
-    return bgit_config_edit (path, key, NULL, 0, 1);
+    struct bgit_config_change change = { .how = BGIT_CONFIG_UNSET_ALL, .key = key };
+    int rc = bgit_config_change_file (path, &change);
+    return rc && rc != BGIT_CONFIG_NONE ? -1 : 0;
 }
 
 int
-bgit_config_remove_section_file (const char *path, const char *name)
+bgit_config_set_all_file (const char *path, const char *key, const char *const *values, size_t n)
 {
-    /* The section's name may carry a subsection: "remote.origin" is
-       [remote "origin"], as git reads it here. */
-    char section[256];
-    const char *dot = strchr (name, '.'), *subsection = dot ? dot + 1 : "";
-    if ((size_t) snprintf (section, sizeof section, "%.*s",
-                           (int) (dot ? (size_t) (dot - name) : strlen (name)), name) >=
-        sizeof section)
-        return 1;
-    for (char *at = section; *at; at++) *at = (char) tolower ((unsigned char) *at);
+    struct bgit_config_change change = { .how = BGIT_CONFIG_LIST, .key = key, .values = values,
+                                         .n_values = n };
+    return n ? bgit_config_change_file (path, &change) ? -1 : 0 : bgit_config_unset_file (path, key);
+}
 
-    FILE *f = fopen (path, "r");
-    if (!f) return 1;
-    char **lines = NULL;
-    size_t n = 0, cap = 0;
-    char *buf = NULL;
-    size_t room = 0;
-    while (getline (&buf, &room, f) >= 0) {
-        if (n == cap) {
-            size_t next = cap ? cap * 2 : 64;
-            char **grown = realloc (lines, next * sizeof *grown);
-            if (!grown) { fclose (f); goto oom; }
-            lines = grown;
-            cap = next;
-        }
-        lines[n] = strdup (buf);
-        if (!lines[n]) { fclose (f); goto oom; }
-        n++;
-    }
-    fclose (f);
-
-    int inside = 0, found = 0;
-    size_t kept = 0;
-    for (size_t i = 0; i < n; i++) {
-        const char *at = lines[i];
-        while (*at == ' ' || *at == '\t') at++;
-        if (*at == '[') {
-            inside = bgit_config_is_section (lines[i], section, subsection);
-            if (inside) found = 1;
-        }
-        if (inside) { free (lines[i]); continue; }
-        lines[kept++] = lines[i];
-    }
-    n = kept;
-    int rc = 0;
-    if (found) {
-        FILE *out = fopen (path, "w");
-        if (!out) rc = -1;
-        else {
-            for (size_t i = 0; i < n; i++) fputs (lines[i], out);
-            if (fclose (out) != 0) rc = -1;
-        }
-    }
-    for (size_t i = 0; i < n; i++) free (lines[i]);
-    free (lines);
-    free (buf);
-    return rc < 0 ? -1 : (found ? 0 : 1);
-oom:
-    for (size_t i = 0; i < n; i++) free (lines[i]);
-    free (lines);
-    free (buf);
-    return -1;
+int
+bgit_config_remove_section_file (const char *path, const char *section)
+{
+    return bgit_config_move_section_file (path, section, NULL, 0);
 }
 
 /* One of the zones git writes: "Z", "+hh", "+hhmm" or "+hh:mm". Returns the
@@ -1360,20 +1671,21 @@ int
 bgit_config_move_section_file (const char *path, const char *from, const char *to,
                                int copy)
 {
-    char section[256], subsection[4200], heading[8600];
-    const char *dot = strchr (from, '.');
-    snprintf (section, sizeof section, "%.*s", dot ? (int) (dot - from)
-                                                   : (int) strlen (from), from);
-    snprintf (subsection, sizeof subsection, "%s", dot ? dot + 1 : "");
-    bgit_config_heading (to, heading, sizeof heading);
+    char heading[8600];
+    size_t name = strlen (from);
+    bgit_buf here = {0};
+    if (to) bgit_config_heading (to, heading, sizeof heading);
 
     char real[4096];
     bgit_lock lock;
     if (access (path, F_OK) < 0) return 1;
     if (bgit_config_lock (&lock, path, real, sizeof real) < 0) return -1;
-    FILE *in = fopen (real, "r");
+    FILE *in = bgit_fopen (real, "r");
     if (!in) {
-        fprintf (stderr, "error: could not read config file %s: %s\n", path, strerror (errno));
+        char shown[8192];
+        int why = errno;
+        fprintf (stderr, "error: could not read config file %s: %s\n",
+                 bgit_config_shown_path (path, shown, sizeof shown), strerror (why));
         bgit_lock_rollback (&lock);
         return -1;
     }
@@ -1384,7 +1696,7 @@ bgit_config_move_section_file (const char *path, const char *from, const char *t
     FILE *second = open_memstream (&again, &again_len);
     int found = 0, inside = 0, rc = -1;
     if (!out || !second) goto done;
-    while ((len = getline (&line, &cap, in)) > 0) {
+    while ((len = bgit_getline (&line, &cap, in)) > 0) {
         const char *at = line + strspn (line, " \t");
         if (*at == '[') {
             /* A copy stands right behind the section it is of. */
@@ -1393,15 +1705,20 @@ bgit_config_move_section_file (const char *path, const char *from, const char *t
                 fwrite (again, 1, again_len, out);
                 rewind (second);
             }
-            const char *rest = bgit_config_section_rest (line, section, subsection);
-            inside = rest != NULL;
+            const char *rest = bgit_config_heading_of (line, &here);
+            /* The first part is to be written the same way, as git wants it. */
+            size_t part = strcspn (from, ".");
+            inside = rest && here.len == name + 1 && !strncmp (at + 1, from, part) &&
+                     !strncmp (here.data + part, from + part, name - part);
             if (inside) {
                 found = 1;
+                if (!to) continue;
                 fprintf (copy ? second : out, "%s%s", heading, rest);
                 if (copy) fwrite (line, 1, (size_t) len, out);
                 continue;
             }
         }
+        if (inside && !to) continue;
         fwrite (line, 1, (size_t) len, out);
         if (inside && copy) fwrite (line, 1, (size_t) len, second);
     }
@@ -1419,5 +1736,6 @@ done:
     free (line);
     free (text);
     free (again);
+    free (here.data);
     return rc;
 }
