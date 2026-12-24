@@ -2774,7 +2774,7 @@ git_dir_may_hold (const char *dir, const char *spec)
     if (icase ? strncasecmp (dir, spec, least) : strncmp (dir, spec, least))
         return 0;
     if (spec[fixed]) return 1;                   /* a pattern begins there */
-    return fixed > len ? spec[len] == '/' : !dir[fixed] || dir[fixed] == '/';
+    return fixed > len ? spec[len] == '/' : !dir[fixed] || dir[fixed] == '/' || (fixed && spec[fixed - 1] == '/');
 }
 
 /* Does one of the paths named on the command line cover this one, with none
@@ -2908,15 +2908,15 @@ git_path_leaves (const char *prefix, const char *path)
     return 0;
 }
 
-/* A pattern that ends in a slash, or in one and a dot, fits no file: joined
-   with where it was written from it has to keep that slash. */
+/* What ends in a slash, or in one and a dot, fits no file: joined with where
+   it was written from it has to keep that slash. */
 static void
 git_spec_keep_slash (const char *path, char *joined, size_t size)
 {
     size_t len = strlen (path), n = strlen (joined);
-    if (len > 1 && path[len - 1] == '.' && path[len - 2] == '/') len--;
-    if (len && path[len - 1] == '/' && strpbrk (path, "*?[") && n && joined[n - 1] != '/' &&
-        n + 1 < size) strcpy (joined + n, "/");
+    int dot = len > 1 && path[len - 1] == '.' && path[len - 2] == '/';
+    if (len && (dot || path[len - 1] == '/') && n && joined[n - 1] != '/' && n + 1 < size)
+        strcpy (joined + n, "/");
 }
 
 static int
@@ -2946,7 +2946,7 @@ git_paths_from_here (const git_context *ctx, const char **paths, int n)
             memcpy (here, how, 4);
             if (git_path_join_prefix (prefix, path, here + 4,
                                       sizeof here - 4) < 0) return -1;
-            if (how[2] != 'l') git_spec_keep_slash (path, here + 4, sizeof here - 4);
+            git_spec_keep_slash (path, here + 4, sizeof here - 4);
             if (!(paths[i] = strdup (here))) return -1;
             continue;
         }
@@ -3403,13 +3403,24 @@ git_cmd_ls_files (git_context *ctx, WORD_LIST *args)
         bgit_others_free (paths, n_others);
     }
 
+    const char *in = "";
+    size_t in_len = 0;
     for (size_t i = 0; i < n && !status &&
                        (cached || deleted || modified || unmerged); i++) {
         int entry_stage = (entries[i].flags >> 12) & 0x3;
         const bgit_ignore_rule *rule = NULL;
         if (unmerged && !entry_stage) continue;
-        if (only_ignored && !bgit_ignore_match (&ignore, entries[i].path, 0, &rule))
-            continue;
+        if (only_ignored) {
+            /* The rules of its folder, when it is another than the last one's. */
+            const char *slash = strrchr (entries[i].path, '/');
+            size_t len = slash ? (size_t) (slash - entries[i].path) : 0;
+            if (len && (len != in_len || strncmp (entries[i].path, in, len))) {
+                bgit_ignore_on_the_way (&ignore, &ctx->repo, entries[i].path);
+                in = entries[i].path;
+                in_len = len;
+            }
+            if (!bgit_ignore_match (&ignore, entries[i].path, 0, &rule)) continue;
+        }
         /* What the path is, then what has happened to it since: git writes
            the index's own line first, then removal, then change. */
         int skipped = (entries[i].flags2 & 0x4000) != 0;
@@ -35553,12 +35564,14 @@ git_attr_words (struct git_attr_state *s, const char *words, int depth)
 
 /* The name of the user's own file of attributes. */
 static void
-git_attr_global (const bgit_config *cfg, char *out, size_t size)
+git_attr_global (const bgit_repo *repo, const bgit_config *cfg, char *out, size_t size)
 {
     const char *named = bgit_config_get (cfg, "core.attributesfile");
     const char *home = getenv ("HOME"), *xdg = getenv ("XDG_CONFIG_HOME");
     if (named && named[0] == '~' && named[1] == '/' && home)
         snprintf (out, size, "%s/%s", home, named + 2);
+    else if (named && *named && *named != '/' && repo->work_tree)      /* from the top */
+        snprintf (out, size, "%s/%s", repo->work_tree, named);
     else if (named) snprintf (out, size, "%s", named);
     else if (xdg && *xdg) snprintf (out, size, "%s/git/attributes", xdg);
     else snprintf (out, size, "%s/.config/git/attributes", home ? home : "");
@@ -35572,7 +35585,7 @@ git_attr_load (git_context *ctx, const char *path, int cached,
                struct git_attr_state *s)
 {
     char source[8192];
-    git_attr_global (&ctx->cfg, source, sizeof source);
+    git_attr_global (&ctx->repo, &ctx->cfg, source, sizeof source);
     if (git_attr_read (s, bgit_attr_fopen (source), "", source) < 0) return -1;
     if (git_attr_read (s,
                        git_attr_open (ctx, ".gitattributes", cached,
@@ -35704,7 +35717,7 @@ git_archive_asks (const char *path, int is_dir, const char *name)
         memset (rules, 0, sizeof *rules);
         free (dir);
         git_archive_from.dir = strndup (path, len);
-        git_attr_global (&git_archive_from.ctx->cfg, source, sizeof source);
+        git_attr_global (repo, &git_archive_from.ctx->cfg, source, sizeof source);
         git_attr_read (rules, bgit_attr_fopen (source), "", source);
         git_archive_read_rules (".gitattributes", "");
         for (size_t at = 0; at < len; at++) {

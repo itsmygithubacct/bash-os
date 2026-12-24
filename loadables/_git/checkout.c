@@ -1028,7 +1028,6 @@ bgit_checkout_edited (const bgit_repo *repo, bgit_odb *odb, const bgit_index_ent
     return S_ISDIR (st.st_mode) || !bgit_worktree_matches (odb, full, &plain, &st);
 }
 
-static void bgit_ignore_on_the_way (bgit_ignore *ignore, const bgit_repo *repo, const char *path);
 
 /* What stands where the file PATH is to come back to a sparse checkout? Returns
    0: nothing, or a file above it that IGNORE covers, which gives way as with every
@@ -1145,17 +1144,6 @@ bgit_lost_name (const struct bgit_lost *lost, const char *path)
 }
 
 /* Read the rules of the directories PATH is in. */
-static void
-bgit_ignore_on_the_way (bgit_ignore *ignore, const bgit_repo *repo, const char *path)
-{
-    for (const char *slash = strchr (path, '/'); slash; slash = strchr (slash + 1, '/')) {
-        char dir[4096];
-        if (slash - path >= (long) sizeof dir) break;
-        snprintf (dir, sizeof dir, "%.*s", (int) (slash - path), path);
-        bgit_ignore_add_once (ignore, repo, dir);
-    }
-}
-
 int
 bgit_checkout_lost (const bgit_repo *repo, bgit_odb *odb,
                     const struct bgit_checkout_change *changes, size_t n_changes,

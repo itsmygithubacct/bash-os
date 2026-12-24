@@ -61,6 +61,8 @@ int bgit_ignore_add_dir (bgit_ignore *ignore, const bgit_repo *repo,
 /* The same, unless its rules are there already: read twice they would come
    behind those of the folders below. */
 int bgit_ignore_add_once (bgit_ignore *ignore, const bgit_repo *repo, const char *relative);
+/* The same for each folder above PATH. */
+void bgit_ignore_on_the_way (bgit_ignore *ignore, const bgit_repo *repo, const char *path);
 
 /* Add one pattern as it was given, or a file of them, to a set that is empty
    or loaded. Whatever the order they come in, a pattern given counts for more

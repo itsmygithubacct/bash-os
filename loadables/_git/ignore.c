@@ -266,7 +266,12 @@ bgit_ignore_load (bgit_ignore *ignore, const bgit_repo *repo,
     else if (excludes) snprintf (user, sizeof user, "%s", excludes);
     else if (xdg && *xdg) snprintf (user, sizeof user, "%s/git/ignore", xdg);
     else if (home) snprintf (user, sizeof user, "%s/.config/git/ignore", home);
-    if (*user) bgit_ignore_read (ignore, user, user, "", 0);
+    /* git goes to the top of the working tree first: a relative name is from
+       there, and is said as it was written. */
+    char full[8200];
+    snprintf (full, sizeof full, "%s%s%s", *user != '/' && repo->work_tree ? repo->work_tree : "",
+              *user != '/' && repo->work_tree ? "/" : "", user);
+    if (*user) bgit_ignore_read (ignore, full, user, "", 0);
     char path[4096];
     snprintf (path, sizeof path, "%s/info/exclude", repo->common_dir);
     bgit_ignore_read (ignore, path, ".git/info/exclude", "", 0);
@@ -316,6 +321,17 @@ bgit_ignore_add_once (bgit_ignore *ignore, const bgit_repo *repo, const char *re
     for (size_t k = 0; k < ignore->n; k++)
         if (!strcmp (ignore->rules[k].base, relative)) return 0;
     return bgit_ignore_add_dir (ignore, repo, relative);
+}
+
+void
+bgit_ignore_on_the_way (bgit_ignore *ignore, const bgit_repo *repo, const char *path)
+{
+    for (const char *slash = strchr (path, '/'); slash; slash = strchr (slash + 1, '/')) {
+        char dir[4096];
+        if (slash - path >= (long) sizeof dir) break;
+        snprintf (dir, sizeof dir, "%.*s", (int) (slash - path), path);
+        bgit_ignore_add_once (ignore, repo, dir);
+    }
 }
 
 void
