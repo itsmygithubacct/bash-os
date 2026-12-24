@@ -227,7 +227,8 @@ git_log_run_begin (struct git_log_run *run, int merges)
     if (run->follow) {
         if (run->n_paths != 1)
             return git_fatal ("--follow requires exactly one pathspec");
-        snprintf (run->followed, sizeof run->followed, "%s", run->paths[0]);
+        snprintf (run->followed, sizeof run->followed, "%s",
+                  git_spec_path (run->paths[0]));
     }
     if (history->n_line_words) {
         if (run->n_paths) return git_fatal ("-L<range>:<file> cannot be used with pathspec");
@@ -359,7 +360,9 @@ git_log_run_show (struct git_log_run *run, struct git_node *node)
     git_context *ctx = run->ctx;
     struct git_history *history = &run->history;
     const struct git_diff_format *diff = &run->diff;
-    const char *const *against = run->paths, *names[2] = { run->followed, NULL };
+    /* What is followed is one file, also where its name looks like a pattern. */
+    char exact[2][sizeof run->followed + GIT_SPEC_HEAD];
+    const char *const *against = run->paths, *names[2] = { exact[0], exact[1] };
     int n_against = run->full_diff ? 0 : run->n_paths;
     char *renamed = NULL;
     struct git_commit commit;
@@ -378,9 +381,12 @@ git_log_run_show (struct git_log_run *run, struct git_node *node)
         if (commit.n_parents == 1)
             renamed = git_blame_renamed_from (ctx, commit.parents[0], commit.id,
                                               run->followed);
+        /* Until it had another name, the path is as it was given. */
+        if (!strcmp (run->followed, git_spec_path (run->paths[0]))) names[0] = run->paths[0];
+        else if (git_spec_exact (run->followed, exact[0], sizeof exact[0]) < 0) return -1;
         /* Both names, so that the change reads as the rename it is rather
            than as a file appearing from nowhere. */
-        if (renamed) names[n_against++] = renamed;
+        if (renamed && git_spec_exact (renamed, exact[1], sizeof exact[1]) == 0) n_against++;
     }
     int rc = 0;
     /* A rename cannot be followed through two parents at once, so --follow

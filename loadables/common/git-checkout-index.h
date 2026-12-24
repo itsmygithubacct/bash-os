@@ -222,7 +222,7 @@ static int
 git_out_named (struct git_out *out, const char *name)
 {
     const char *from = name, *one[2] = { name, NULL };
-    if (git_paths_from_here (out->ctx, one, 1) < 0) return GIT_EXIT_FATAL;
+    if (git_names_from_here (out->ctx, one, 1) < 0) return GIT_EXIT_FATAL;
     name = one[0];
     size_t low = 0, high = out->n;
     while (low < high) {

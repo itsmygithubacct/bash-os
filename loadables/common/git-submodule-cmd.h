@@ -125,12 +125,12 @@ git_submodule_active (git_context *ctx, const struct git_submodule *sub)
     if (n) {
         const char **specs = xmalloc (n * sizeof *specs);
         for (size_t i = 0; i < n; i++) {
-            char how[5] = "";
+            char how[GIT_SPEC_HEAD + 1] = "";
             const char *path = chosen[i];
             int top = 0;
             if (*path == ':' && path[1] && !(path = git_spec_magic (chosen[i], how, &top)))
                 exit (GIT_EXIT_FATAL);
-            char *spec = xmalloc (strlen (path) + 6);
+            char *spec = xmalloc (strlen (path) + sizeof how);
             sprintf (spec, "%s%s", how, path);
             specs[i] = spec;
         }
@@ -1261,7 +1261,7 @@ git_cmd_submodule (git_context *ctx, WORD_LIST *args)
     int from = !strcmp (verb, "foreach") ? n : !strcmp (verb, "add"), status = 0, n_held = 0;
     int to = !strcmp (verb, "set-url") && n > 1 ? 1 : n;
     for (int i = 0; i < n; i++) paths[i] = typed[i];
-    if (to > from && git_paths_from_here (ctx, paths + from, to - from) < 0)
+    if (to > from && git_names_from_here (ctx, paths + from, to - from) < 0)
         status = git_fatal ("path too long");
     for (int i = from; i < to && !status; i++) {
         char path[4096];

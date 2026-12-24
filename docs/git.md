@@ -2178,6 +2178,9 @@ and may begin with git's magic: `:(top)` or `:/`, `:(exclude)`, `:!` or `:^`,
 `:(icase)`, `:(literal)` and `:(glob)`, several of them in one pair of
 parentheses. `:(attr:...)` is refused by name.
 
+Only what was typed is a pattern: the folder the command runs in is taken by
+its name, also in one called `[id]`, and also with `:(icase)`.
+
 ## Statuses and messages
 
 git's: 0, 1, 128 for a fatal error, 129 for a usage error. Messages go to
