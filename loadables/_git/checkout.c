@@ -288,6 +288,12 @@ bgit_written_at (const char *full, const struct stat *st)
     if ((bgit_written.known = st != NULL)) bgit_written.st = *st;
 }
 
+void
+bgit_checkout_is (const char *full, const struct stat *st)
+{
+    bgit_written_at (full, st);
+}
+
 int
 bgit_checkout_written (const char *full, struct stat *st)
 {

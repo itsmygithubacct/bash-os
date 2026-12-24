@@ -15745,7 +15745,15 @@ git_apply_write (const struct git_apply_file *file, const char *full, const char
             bgit_lock_rollback (&lock);
             return -1;
         }
-        return bgit_lock_commit (&lock);
+        struct stat wrote;
+        int known = fstat (lock.fd, &wrote) == 0;
+        if (bgit_lock_commit (&lock) < 0) return -1;
+        /* What the index is to say of it. The new name has changed the ctime. */
+        if (known && lstat (full, &st) == 0 && st.st_ino == wrote.st_ino && st.st_dev == wrote.st_dev &&
+            st.st_size == wrote.st_size && st.st_mtim.tv_sec == wrote.st_mtim.tv_sec &&
+            st.st_mtim.tv_nsec == wrote.st_mtim.tv_nsec) wrote = st;
+        bgit_checkout_is (full, known ? &wrote : NULL);
+        return 0;
     }
     if (git_apply_changed (file, full, name)) return -1;
     return bgit_checkout_write (full, data, len, mode);
