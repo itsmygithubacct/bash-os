@@ -1022,7 +1022,7 @@ git_stash_apply (git_context *ctx, const struct git_stash_entry *entry, int inde
              git_merge_trees (ctx, base, ours,
                                entry->commit.tree, "Updated upstream", "Stashed changes",
                                &paths, &n) < 0) {
-        status = GIT_EXIT_FATAL;
+        status = git_merge_broke ? 1 : GIT_EXIT_FATAL;
         back = 0;
     } else if (git_merge_safe (ctx, &state, paths, n) < 0) status = 1;
     else {

@@ -471,6 +471,8 @@ static void git_convert_in (const char *, int, unsigned char **, size_t *);
 static char git_convert_ref[1024], git_convert_treeish[41];
 /* The status to end with when a filter that is required fails. */
 static int git_convert_status = GIT_EXIT_FATAL;
+/* A merge driver failed: there is no result, not even one with conflicts. */
+static int git_merge_broke;
 
 /* Take VALUE, from KEY, for core.sharedRepository. 0, or -1 with a message. */
 static int
@@ -34504,6 +34506,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             return git_fatal ("cannot %s without a commit to meld into", verb);
         }
         int rc = moved_to ? 0 : git_rebase_apply (ctx, &state, id, &empty, melding ? NULL : verb);
+        if (rc == -1 && git_merge_broke) rc = -2;
         /* What is melded takes its place in the run. Only at the end of one is
            the message asked for, and not for fixups alone. */
         if (melding && rc >= 0 && !(!rc && empty && want.empty != 1 && want.empty != 2) &&
@@ -36146,6 +36149,7 @@ git_attr_load (git_context *ctx, const char *path, int cached,
 }
 
 #include "git-convert.h"
+#include "git-merge-attr.h"
 
 /* ---- attributes of an archive -------------------------------------------- */
 

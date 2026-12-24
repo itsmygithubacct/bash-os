@@ -2020,6 +2020,18 @@ names of the diff algorithms, which change nothing, as in git 2.47: trees are
 merged by the histogram. The options about renames, `subtree` and
 `renormalize` are not there.
 
+The attributes of a file say how it is merged, here and in `cherry-pick`,
+`revert`, `rebase`, `am -3` and `stash pop`. `-merge`, `merge=binary` and
+`binary` keep ours and leave a conflict; `merge=union` takes the lines of both
+sides; `merge=NAME` runs the command of `merge.NAME.driver`, with `%O`, `%A` and
+`%B` for the files of the base, ours and theirs, `%L` for the size of a marker,
+`%P` for the path and `%S`, `%X` and `%Y` for the names of the three. What the
+command leaves in `%A` is the result: with status 0 it is settled, up to 128 a
+conflict, and above that, or where a signal ended it, there is no merge at all.
+A base that is made out of several is merged by `merge.NAME.recursive`, if there
+is one. `merge.default` names the way for files without the attribute, and
+`conflict-marker-size` is how many signs a marker of a conflict has.
+
 Run from a directory inside the working tree, every command works from
 there. A path written on the command line is read from where the command
 was run, and a path printed comes back relative to it — `git status`
@@ -2348,9 +2360,8 @@ message and changes nothing.
 What this build says no to is named where the command is described. The ones
 met most often:
 
-- the attributes `merge` and `diff` of `.gitattributes`, and `binary` for what
-  they say about both: `check-attr` tells them, but a merge joins the lines of a
-  file marked `-merge` all the same, and `diff` shows one marked `-diff` as text
+- the attribute `diff` of `.gitattributes`, and `binary` for what it says about
+  it: `check-attr` tells them, but `diff` shows a file marked `-diff` as text
 - `core.ignoreCase` in the rules of `.gitignore`: `*.key` does not keep `A.KEY`
   out, whatever the setting is
 - choosing changes by hand: `add -p`, `-i` and `-e`, `commit -p`, `reset -p`,

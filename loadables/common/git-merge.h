@@ -342,6 +342,16 @@ git_merge_put_back (git_context *ctx, struct git_state *state)
 /* A merge is left for a commit of the user's. */
 static int git_merge_waits;
 
+/* The status of a merge that could not be made. */
+static int
+git_merge_gave_up (const char *strategy)
+{
+    if (!git_merge_broke) return GIT_EXIT_FATAL;
+    fflush (stdout);
+    fprintf (stderr, "Merge with strategy %s failed.\n", strategy);
+    return 2;
+}
+
 static int
 git_merge_join (git_context *ctx, struct git_state *state, const struct git_merge_how *how,
                 const char *name, const char *theirs, const char *label,
@@ -400,7 +410,7 @@ git_merge_join (git_context *ctx, struct git_state *state, const struct git_merg
     const char *base_label = git_base_label (ctx, bases, n_bases, base_name);
     int rc = n_bases && !ours ? git_base_tree (ctx, bases, n_bases, base_tree) : 0;
     free (bases);
-    if (rc < 0) return GIT_EXIT_FATAL;
+    if (rc < 0) return git_merge_gave_up (how->strategy);
 
     if (how->autostash && git_autostash_begin (ctx, state, "MERGE_AUTOSTASH") < 0)
         return GIT_EXIT_FATAL;
@@ -438,7 +448,7 @@ git_merge_join (git_context *ctx, struct git_state *state, const struct git_merg
         bgit_merge_way.base_label = base_label;
         if (git_merge_trees (ctx, *base_tree ? base_tree : NULL, state->head_tree, tree, "HEAD",
                               name, &paths, &n_paths) < 0)
-            return GIT_EXIT_FATAL;
+            return git_merge_gave_up (how->strategy);
         if (git_merge_safe (ctx, state, paths, n_paths) < 0) {
             bgit_merge_paths_free (paths, n_paths);
             fprintf (stderr, "Merge with strategy %s failed.\n", how->strategy);
@@ -720,7 +730,11 @@ git_cmd_merge (git_context *ctx, WORD_LIST *args)
         }
         if (how.log > 0 && state.have_head)
             git_merge_subjects (ctx, &text, name, state.head, theirs, how.log);
-        status = git_merge_join (ctx, &state, &how, shown, theirs, shown, &text);
+        /* What was fetched is called by its id where a conflict shows it. */
+        char fetched[41];
+        const char *marker = !strcmp (name, "FETCH_HEAD") &&
+                             git_resolve (ctx, name, fetched, NULL) == 0 ? fetched : shown;
+        status = git_merge_join (ctx, &state, &how, marker, theirs, shown, &text);
         /* With a merge left to finish, what was put aside waits for its end. */
         if (!git_read_state_id (ctx, "MERGE_HEAD", id) && !git_merge_waits)
             git_autostash_end (ctx, "MERGE_AUTOSTASH", 1);

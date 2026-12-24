@@ -5,12 +5,18 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.10 — unreleased
 
+### New
+
+- The attribute `merge` is heeded by `git merge`, `cherry-pick`, `revert`, `rebase`, `am -3` and `stash pop`: `-merge` and `merge=binary` keep ours and leave a conflict in place of joining the lines, `merge=union` takes both sides, and `merge=NAME` runs the command of `merge.NAME.driver`. So are `merge.default`, `merge.NAME.recursive` and `conflict-marker-size`. **Before, the lines of a file marked `-merge` were joined all the same**, so a file that must not be merged by lines could come out broken without a conflict.
+
 ### Fixes
 
 - **In a folder named like a pattern, such as `[id]` or `a*`, git commands with a path also took the files of other folders that the name fits**: in `app/[id]`, `git restore p.t` wrote over an edited `app/i/p.t`, and `git clean -f -- '*'` deleted new files in `app/i` and left its own. add, commit, checkout, rm, stash, reset and the commands that only list were wrong in the same way. The folder one stands in is now taken by its name.
 - git checkout, restore, rm, add, commit and stash with the name of a file that looks like a pattern, such as `[id].tsx`, leave the later files alone that the pattern fits too, such as `d.tsx`. `:(icase)a` takes only the first of `A` and `a`, as with Git.
 - A full path behind long pathspec magic is understood: `git clean -f -- . ':(exclude)/full/path/of/x'` spares x, which it did not. (In `:!/x` the slash means the top of the tree, as with Git.)
 - `git ls-files '[id]/'` lists what is in that folder.
+- A conflict after `git pull` names the other side by its id in the marker, as Git does.
+- A merge of a binary file with several bases keeps the version before both in the made-up base.
 - A git path with `:/` or `:(top)` in front is taken as it is written: `git clean -f -- ':/.'` or `':/./d'` names nothing, as with Git.
 - A macro in .gitattributes that a later rule takes back, such as `* binary` and then `*.txt -binary`, leaves nothing behind, as in Git; `-text` stayed before, so line ends were not converted. `git check-attr` reads `info/attributes` in a linked worktree too.
 - `git stash push -u -- . ':!*/'` leaves the new folders alone that such an exclusion names.

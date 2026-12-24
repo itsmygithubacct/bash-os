@@ -92,6 +92,23 @@ struct bgit_merge_way {
 };
 extern struct bgit_merge_way bgit_merge_way;
 
+/* How the versions of one file are merged. The attributes of its path may ask
+   for another way than by its lines: no way at all, the lines of both sides, or
+   a command. */
+struct bgit_merge_rule {
+    enum { BGIT_RULE_TEXT, BGIT_RULE_BINARY, BGIT_RULE_UNION, BGIT_RULE_DRIVER } how;
+    int marker;                 /* signs in a marker of a conflict */
+    const char *command;        /* the driver's; it stays the caller's own */
+};
+/* Fills in RULE, which holds the usual, for PATH. Without it all is usual. */
+extern void (*bgit_merge_rule_for) (const char *path, struct bgit_merge_rule *rule);
+/* Runs a driver over the TEXTS of base, ours and theirs. Returns 0, 1 for a
+   conflict with the text it left, or -1 after it said what is wrong. */
+extern int (*bgit_merge_drive) (const struct bgit_merge_rule *rule, const char *path,
+                                const char *const texts[3], const size_t sizes[3],
+                                const char *const labels[3], int marker, char **out,
+                                size_t *out_len);
+
 /* What became of one path when two trees were merged. */
 enum bgit_merge_kind {
     BGIT_MERGE_CLEAN,          /* settled, nothing to report */

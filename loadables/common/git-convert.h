@@ -1234,7 +1234,10 @@ git_convert_leave (void *kept)
     bgit_no_symlinks = !bgit_config_bool (cfg, "core.symlinks", 1);
 }
 
-/* From here on files of CTX's working tree are converted. */
+static void git_merge_attr_use (void);
+
+/* From here on files of CTX's working tree are converted, and its attributes
+   are asked for a merge. */
 static void
 git_convert_use (git_context *ctx)
 {
@@ -1245,6 +1248,7 @@ git_convert_use (git_context *ctx)
     bgit_convert_result = git_convert_result;
     bgit_convert_enter = git_convert_enter;
     bgit_convert_leave = git_convert_leave;
+    git_merge_attr_use ();
 }
 
 /* ---- the messages of commits -------------------------------------------- */
