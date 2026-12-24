@@ -11,6 +11,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Repairs
 
+- `git remote show` tells what a push would do from what the far end has now. It went by the last fetch, so it said `fast-forwardable` after somebody else had pushed, and it listed branches the far end does not have. A tree or a file fetched by its id is marked `not-for-merge` in FETCH_HEAD.
 - **`git clone`, `fetch`, `pull` and `ls-remote` work with servers that answer in protocol version 0 or 1.** An sshd without `AcceptEnv GIT_PROTOCOL`, which is Debian's default, never tells git that version 2 is asked for, and all of them ended with `Could not read from remote repository`. The same holds for older servers over HTTP. `--upload-pack 'GIT_PROTOCOL=version=2 git-upload-pack'` is not needed any more.
 - `git upload-pack` serves clients that speak version 0 or 1; it refused them. `uploadpack.allowTipSHA1InWant`, `allowReachableSHA1InWant` and `allowAnySHA1InWant` say what these may ask for by id.
 - `protocol.version` is heeded, and `git push` over ssh no longer sends `GIT_PROTOCOL`, as in Debian's.

@@ -24385,6 +24385,18 @@ git_remote_program (git_context *ctx, const char *remote, const char *service,
     return 0;
 }
 
+/* The ref called NAME among those of the far end, or NULL. *NEAR is where the
+   last one was found: both sides mostly go by name. */
+static const bgit_proto_ref *
+git_far_named (const bgit_proto_ref *refs, size_t n, const char *name, size_t *near)
+{
+    for (size_t k = 0; k < n; k++) {
+        size_t at = (*near + k) % n;
+        if (!strcmp (refs[at].name, name)) return &refs[*near = at];
+    }
+    return NULL;
+}
+
 /* http:// and https:// are the URLs this build can reach. */
 static int
 git_url_is_http (const char *url)
@@ -24664,7 +24676,6 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
                          listed[i].state);
         }
         bgit_refs_free (mine, n_mine);
-        bgit_proto_refs_release (theirs, n_theirs);
 
         /* Which of our branches follow one of theirs, and which push where. */
         bgit_ref *branches = NULL;
@@ -24696,49 +24707,32 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
                 printf ("    %-*s merges with remote %s\n", (int) pull_width,
                         pulls[i].local, pulls[i].remote);
         }
-        if (n_pulls) {
-            /* Without asking the far end there is one line to write,
-               whatever the branches are, so git says "ref" and not
-               "refs". */
-            printf ("  Local ref%s configured for 'git push'%s:\n",
-                    (no_query || n_pulls == 1) ? "" : "s",
-                    no_query ? " (status not queried)" : "");
-            if (no_query) printf ("    (matching) pushes to (matching)\n");
-            else {
-                size_t push_width = 0, to_width = 0;
-                for (size_t i = 0; i < n_pulls; i++) {
-                    if (strlen (pulls[i].local) > push_width)
-                        push_width = strlen (pulls[i].local);
-                    if (strlen (pulls[i].remote) > to_width)
-                        to_width = strlen (pulls[i].remote);
-                }
-                for (size_t i = 0; i < n_pulls; i++) {
-                    /* Where the two stand, which is what git says in the
-                       brackets. */
-                    char local_id[41] = "", remote_id[41] = "";
-                    char local_ref[4096], remote_ref[4096];
-                    snprintf (local_ref, sizeof local_ref, "refs/heads/%s",
-                              pulls[i].local);
-                    snprintf (remote_ref, sizeof remote_ref, "%s%s", prefix,
-                              pulls[i].remote);
-                    bgit_ref_read (&ctx->repo, local_ref, local_id);
-                    bgit_ref_read (&ctx->repo, remote_ref, remote_id);
-                    const char *state = "";
-                    if (!*remote_id) state = "create";
-                    else if (!strcmp (local_id, remote_id)) state = "up to date";
-                    else if (bgit_is_ancestor (&ctx->odb, remote_id,
-                                               local_id) > 0)
-                        state = "fast-forwardable";
-                    else
-                        /* Behind, or gone off on its own: either way the
-                           push would not go, which is what git says. */
-                        state = "local out of date";
-                    printf ("    %-*s pushes to %-*s (%s)\n", (int) push_width,
-                            pulls[i].local, (int) to_width, pulls[i].remote,
-                            state);
-                }
-            }
+        /* A push without more words takes the branches that both ends have, and
+           whether it would go is for what the far end has now to say. */
+        size_t n_both = 0, push_width = 0, near = 0;
+        for (size_t i = 0; i < n_branches; i++) {
+            const bgit_proto_ref *far = git_far_named (theirs, n_theirs, branches[i].name, &near);
+            if (!far) continue;
+            size_t len = strlen (branches[i].name + 11);
+            if (len > push_width) push_width = len;
+            n_both++;
         }
+        /* Without asking there is one line, whatever the branches are. */
+        if (no_query || n_both)
+            printf ("  Local ref%s configured for 'git push'%s:\n", no_query || n_both == 1 ? "" : "s",
+                    no_query ? " (status not queried)" : "");
+        if (no_query) printf ("    (matching) pushes to (matching)\n");
+        for (size_t i = 0; n_both && i < n_branches; i++) {
+            const char *at = branches[i].name + 11;
+            const bgit_proto_ref *far = git_far_named (theirs, n_theirs, branches[i].name, &near);
+            if (!far) continue;
+            printf ("    %-*s pushes to %-*s (%s)\n", (int) push_width, at, (int) push_width, at,
+                    !strcmp (branches[i].sha, far->id) ? "up to date"
+                    : bgit_odb_has (&ctx->odb, far->id) &&
+                      bgit_is_ancestor (&ctx->odb, far->id, branches[i].sha) > 0 ? "fast-forwardable"
+                    : "local out of date");
+        }
+        bgit_proto_refs_release (theirs, n_theirs);
         bgit_refs_free (branches, n_branches);
         return 0;
     }
@@ -28751,7 +28745,9 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
         if (!following && !n_given && !anonymous && n_specs && !i &&
             !strchr (specs[0].src, '*'))
             merges = 1;
-        wants[i].merges = merges;
+        /* Only a commit can be merged. */
+        char commit[41];
+        wants[i].merges = merges && bgit_peel_to_type (&ctx->odb, wants[i].id, BGIT_COMMIT, commit) == 0;
     }
     struct git_fetch_want *sorted = calloc (n_wants + 1, sizeof *sorted);
     if (sorted) {
