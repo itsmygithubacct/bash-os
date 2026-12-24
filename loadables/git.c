@@ -563,6 +563,31 @@ git_context_open (git_context *ctx)
     return 0;
 }
 
+/* Whether this repository has no working tree at all: one whose .git the
+   command was run in has one. */
+static int
+git_is_bare (git_context *ctx)
+{
+    size_t len = strlen (ctx->repo.git_dir);
+    int hidden = len > 5 && !strcmp (ctx->repo.git_dir + len - 5, "/.git");
+    return ctx->repo.bare && bgit_config_bool (&ctx->cfg, "core.bare", !hidden);
+}
+
+/* Whether the command was run in the .git of a working tree. */
+static int
+git_inside_git_dir (git_context *ctx)
+{
+    return !ctx->repo.work_tree && !git_is_bare (ctx);
+}
+
+/* Open what is here for a command that has to have a working tree. */
+static int
+git_tree_open (git_context *ctx)
+{
+    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    return ctx->repo.work_tree ? 0 : git_fatal ("this operation must be run in a work tree");
+}
+
 static void
 git_context_close (git_context *ctx)
 {
@@ -1656,12 +1681,7 @@ git_cmd_rev_parse (git_context *ctx, WORD_LIST *args)
             else if (!strcmp (w, "--is-inside-work-tree"))
                 puts (git_in_work_tree (ctx) ? "true" : "false");
             else if (!strcmp (w, "--is-bare-repository")) {
-                /* Run in a .git, that is no bare repository. */
-                size_t len = strlen (ctx->repo.git_dir);
-                int hidden = len > 5 && !strcmp (ctx->repo.git_dir + len - 5, "/.git");
-                puts (ctx->repo.bare &&
-                      bgit_config_bool (&ctx->cfg, "core.bare", !hidden)
-                      ? "true" : "false");
+                puts (git_is_bare (ctx) ? "true" : "false");
             }
             else if (!strcmp (w, "--is-shallow-repository")) {
                 char path[4200];
@@ -5142,6 +5162,7 @@ git_cmd_update_index (git_context *ctx, WORD_LIST *args)
         }
     }
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    if (refresh && git_tree_open (ctx) != 0) return GIT_EXIT_FATAL;
 
     struct git_state state;
     memset (&state, 0, sizeof state);
@@ -12418,7 +12439,8 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
     int n_words = n_revs, n_given = n_paths;
     for (int i = 0; i < n_words; i++) {
         if (n_paths == n_given && git_diff_side_word (ctx, revs[i], &sides) == 0) {
-            if (which == GIT_DIFF_ITSELF && !no_more && git_path_exists (revs[i]))
+            if (which == GIT_DIFF_ITSELF && !no_more && ctx->repo.work_tree &&
+                git_path_exists (revs[i]))
                 return git_fatal ("ambiguous argument '%s': both revision and "
                                   "filename\nUse '--' to separate paths from "
                                   "revisions, like this:\n'git <command> "
@@ -12466,6 +12488,7 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
     if (n_revs > 2)
         return git_diff_several (ctx, &format, &sides, paths, n_paths);
 
+    if (!cached && n_revs < 2 && git_tree_open (ctx) != 0) return GIT_EXIT_FATAL;
     git_diff_by_index = n_revs < 2;
     struct git_state state;
     /* The index alone is held against it. */
@@ -13939,7 +13962,7 @@ git_cmd_switch (git_context *ctx, WORD_LIST *args)
     if (extra) return git_fatal ("only one reference expected");
     if (create && orphan)
         return git_fatal ("options '-c', '-C', and '--orphan' cannot be used together");
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    if (git_tree_open (ctx) != 0) return GIT_EXIT_FATAL;
     char name[4096], start[4200], previous[4096], path[4200];
     if (track > 0 && !create && !orphan) {
         if (!target) return git_fatal ("--track needs a branch name");
@@ -14132,7 +14155,7 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
     }
     if (create && orphan)
         return git_fatal ("options '-b', '-B', and '--orphan' cannot be used together");
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    if (git_tree_open (ctx) != 0) return GIT_EXIT_FATAL;
     char name[4096], start[4200], previous[4096], id[41];
     int first = 0;
     if (track > 0 && !create && !orphan) {
@@ -14360,7 +14383,7 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
     if ((sides.side != 0) + sides.merge + sides.skip > 1)
         return git_fatal ("git restore: --ours/--theirs, --ignore-unmerged and --merge are incompatible when\n"
                           "checking out of the index.");
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    if (git_tree_open (ctx) != 0) return GIT_EXIT_FATAL;
     memcpy (given, paths, (size_t) n_paths * sizeof *paths);
     /* A path was written from where the command was run. */
     if (git_paths_from_here (ctx, paths, n_paths) < 0)
@@ -14488,6 +14511,10 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
         else return git_fatal ("too many paths");
     }
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    if ((hard || merge || keep) && git_tree_open (ctx) != 0) return GIT_EXIT_FATAL;
+    if (!soft && !ctx->repo.work_tree && !git_inside_git_dir (ctx))
+        return git_fatal ("mixed reset is not allowed in a bare repository");
+    if (!ctx->repo.work_tree) quiet = 1;
     /* The word before the paths is a commit, unless it is a file: git reads
        `git reset <file>` as a path. */
     if (commit_name) {
@@ -14869,6 +14896,7 @@ git_cmd_describe (git_context *ctx, WORD_LIST *args)
        which ones may be used. */
     if (any_ref) use_all_tags = 1;
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    if (want_dirty && git_tree_open (ctx) != 0) return GIT_EXIT_FATAL;
 
     /* --contains asks the other question: not which tag is behind this
        commit, but which name reaches it, which is what name-rev works
@@ -17567,6 +17595,7 @@ git_cmd_blame (git_context *ctx, WORD_LIST *args)
        tree, and the lines of it that are in no commit are held against no
        commit — which is what the id of nothing but zeros means. */
     int worktree = !rev && ctx->repo.work_tree;
+    if (!rev && git_inside_git_dir (ctx) && git_tree_open (ctx) != 0) return GIT_EXIT_FATAL;
     if (worktree) {
         /* git asks whether it has ever heard of the path before it asks
            whether there is a file there. */
@@ -21745,6 +21774,7 @@ git_cmd_grep (git_context *ctx, WORD_LIST *args)
             tree_ish = NULL;
         }
     }
+    if (!tree_ish && !cached && git_tree_open (ctx) != 0) return GIT_EXIT_FATAL;
     /* A path was written from where the command was run, and where none was
        written the place itself stands for one: git looks under the
        directory it was run in and names what it finds from there. */
@@ -22250,7 +22280,7 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
     }
     if (!n_paths)
         return git_fatal ("No pathspec was given. Which files should I remove?");
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    if (git_tree_open (ctx) != 0) return GIT_EXIT_FATAL;
     /* A path was written from where the command was run. */
     if (git_paths_from_here (ctx, paths, n_paths) < 0)
         return git_fatal ("cannot read the paths");
@@ -31791,7 +31821,7 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
         else if (n_given < sizeof given / sizeof *given) given[n_given++] = w;
         else return git_usage (usage);
     }
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    if (git_tree_open (ctx) != 0) return GIT_EXIT_FATAL;
     /* What was not said on the command line the configuration may say —
        and when neither says anything, a pull that cannot simply catch up
        is one git refuses to guess about. */
@@ -37039,7 +37069,8 @@ git_cmd_check_attr (git_context *ctx, WORD_LIST *args)
     }
     if ((!all && !n_attrs) || (!input && !n_paths) || (input && n_paths))
         goto usage_error;
-    if (git_context_open (ctx) != 0) {
+    if (git_context_open (ctx) != 0 ||
+        (git_inside_git_dir (ctx) && git_tree_open (ctx) != 0)) {
         free (words);
         return GIT_EXIT_FATAL;
     }

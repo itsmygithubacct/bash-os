@@ -18,6 +18,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- Git commands that need a working tree say so inside `.git` and in a bare repository. `git diff` ended with a crash there or showed all files as deleted, `git rm` took files out of the index, and `git reset` made an index in a bare repository.
 - `git` reads names with a time, such as `HEAD@{yesterday}`, `main@{2 days ago}`, `@{2026-12-01 10:00}` and `stash@{1.hour.ago}`, wherever a revision can stand, and warns when the reflog does not reach that far or has a hole. A number that is too large says how many entries there are.
 - `git` reads dates as Git does: `last friday`, `noon yesterday`, `dec 1 10am`, `3.weeks.2.days.ago` and other mixtures, in `--since`, `--until`, `--date` and the settings. Several of them were taken for the present moment.
 - A conflict after `git pull` names the other side by its id in the marker, as Git does.
