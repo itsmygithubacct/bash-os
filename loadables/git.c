@@ -419,6 +419,9 @@ static void git_help_summary (void);
    them are written out above the code that does it. */
 static int git_paths_from_here (const git_context *ctx, const char **paths,
                                 int n);
+/* The same for what is one file's name and no pattern. */
+static int git_names_from_here (const git_context *ctx, const char **paths,
+                                int n);
 static int git_paths_from_file (const char *file, int nul, const char ***paths, int *n);
 static int git_cmd_help (git_context *ctx, WORD_LIST *args);
 /* An identity for a new object, or git's complaint about the date in the
@@ -2723,8 +2726,49 @@ git_index_put (bgit_index_entry **entries, size_t *n, size_t *cap,
 /* A pathspec with magic in front, ":(icase)x" or ":!x", is kept once it has
    been read as GIT_SPEC_MAGIC, '!' for one that leaves out or '+', a letter
    for how it matches ('g'lob, 'l'iteral or '-'), 'i' or '-' for whether case
-   counts, and the path. */
+   counts, two characters for how much of the path is the folder the command
+   was run in, and the path. That folder is no pattern, whatever it is called,
+   and its case counts: in one named '[id]' a '*' is not about 'i' and 'd'. */
 #define GIT_SPEC_MAGIC '\001'
+#define GIT_SPEC_HEAD 6
+#define GIT_SPEC_DIGIT 255              /* of the length; none of them is 0 */
+
+/* The path of a pathspec without its magic. */
+static const char *
+git_spec_path (const char *spec)
+{
+    return *spec == GIT_SPEC_MAGIC ? spec + GIT_SPEC_HEAD : spec;
+}
+
+/* How much of that path is the folder it was written in. */
+static size_t
+git_spec_kept (const char *spec)
+{
+    if (*spec != GIT_SPEC_MAGIC) return 0;
+    return ((unsigned char) spec[4] - 1u) * GIT_SPEC_DIGIT + (unsigned char) spec[5] - 1u;
+}
+
+static void
+git_spec_keep (char *spec, size_t kept)
+{
+    spec[4] = (char) (kept / GIT_SPEC_DIGIT + 1);
+    spec[5] = (char) (kept % GIT_SPEC_DIGIT + 1);
+}
+
+/* The pathspec for the file PATH and no other, whatever it is called. */
+static int
+git_spec_exact (const char *path, char *out, size_t size)
+{
+    int wrote = snprintf (out, size, "%c+l-\001\001%s", GIT_SPEC_MAGIC, path);
+    return wrote < 0 || (size_t) wrote >= size ? -1 : 0;
+}
+
+/* Could the path stand for others than the one it names? */
+static int
+git_spec_wild (const char *spec)
+{
+    return strpbrk (git_spec_path (spec) + git_spec_kept (spec), "*?[\\") != NULL;
+}
 
 /* Where a command looks that is only told what to leave out: from the top,
    or for some from where it was run. */
@@ -2748,10 +2792,18 @@ git_path_in_spec (const char *path, const char *spec)
     char how = '-';
     int icase = 0, ends = 0;
     if (*spec == GIT_SPEC_MAGIC) {
+        size_t kept = git_spec_kept (spec);
         how = spec[2];
         icase = spec[3] == 'i';
         ends = spec[3] == (git_spec_fresh ? 'n' : 'e');
-        spec += 4;
+        spec += GIT_SPEC_HEAD;
+        if (kept) {
+            if (strncmp (path, spec, kept)) return 0;
+            path += kept;
+            spec += kept;
+            /* The folder itself was meant, without a slash behind it. */
+            if (!*spec && spec[-1] != '/') return !*path || *path == '/';
+        }
     }
     if (!*spec || !strcmp (spec, ".")) return 1;
     size_t len = strlen (spec);
@@ -2769,16 +2821,20 @@ git_dir_may_hold (const char *dir, const char *spec)
 {
     char how = '-';
     int icase = 0;
+    size_t kept = 0;
     if (*spec == GIT_SPEC_MAGIC) {
         if (spec[1] == '!') return 1;
         how = spec[2];
         icase = spec[3] == 'i';
-        spec += 4;
+        kept = git_spec_kept (spec);
+        spec += GIT_SPEC_HEAD;
     }
     if (!*spec || !strcmp (spec, ".")) return 1;
-    size_t fixed = how == 'l' ? strlen (spec) : strcspn (spec, "*?[\\");
+    size_t fixed = kept + (how == 'l' ? strlen (spec + kept)
+                                      : strcspn (spec + kept, "*?[\\"));
     size_t len = strlen (dir), least = fixed < len ? fixed : len;
-    if (icase ? strncasecmp (dir, spec, least) : strncmp (dir, spec, least))
+    if (strncmp (dir, spec, kept < least ? kept : least) ||
+        (icase ? strncasecmp (dir, spec, least) : strncmp (dir, spec, least)))
         return 0;
     if (spec[fixed]) return 1;                   /* a pattern begins there */
     return fixed > len ? spec[len] == '/' : !dir[fixed] || dir[fixed] == '/' || (fixed && spec[fixed - 1] == '/');
@@ -2819,12 +2875,15 @@ git_specs_spare (const char *path, const char *const *paths, int n)
 
 /* A pathspec as it was written from where the command was run, turned into
    one the repository would know: the place in front of it, and any . or ..
-   in it worked out. Returns 0 and fills OUT, or -1. */
+   in it worked out. KEPT, unless NULL, is told how much of OUT is that place.
+   Returns 0 and fills OUT, or -1. */
 static int
-git_path_join_prefix (const char *prefix, const char *spec, char *out,
-                      size_t size)
+git_path_join_kept (const char *prefix, const char *spec, char *out,
+                    size_t size, size_t *kept)
 {
     char joined[8192];
+    const char *typed = joined + strlen (prefix);
+    int still = 0;                  /* the parts that are left of the place */
     if ((size_t) snprintf (joined, sizeof joined, "%s%s", prefix, spec) >=
         sizeof joined)
         return -1;
@@ -2835,22 +2894,34 @@ git_path_join_prefix (const char *prefix, const char *spec, char *out,
         if (slash) *slash = '\0';
         if (!strcmp (at, "..")) {
             if (n) n--;
+            if (still > n) still = n;
         } else if (*at && strcmp (at, ".")) {
             if (n == (int) (sizeof parts / sizeof *parts)) return -1;
             parts[n++] = at;
+            if (at < typed) still = n;
         }
         if (!slash) break;
         at = slash + 1;
     }
     size_t used = 0;
     out[0] = '\0';
+    if (kept) *kept = 0;
     for (int i = 0; i < n; i++) {
         int wrote = snprintf (out + used, size - used, "%s%s",
                               i ? "/" : "", parts[i]);
         if (wrote < 0 || (size_t) wrote >= size - used) return -1;
         used += (size_t) wrote;
+        /* With the slash, where something follows. */
+        if (kept && i < still) *kept = used + (i + 1 < n);
     }
     return 0;
+}
+
+static int
+git_path_join_prefix (const char *prefix, const char *spec, char *out,
+                      size_t size)
+{
+    return git_path_join_kept (prefix, spec, out, size, NULL);
 }
 
 /* Every pathspec a command was given, read from where the command was run.
@@ -2860,9 +2931,9 @@ git_path_join_prefix (const char *prefix, const char *spec, char *out,
    it. Returns the path behind it, or NULL after saying what is wrong. TOP is
    set for one that is read from the top of the tree. */
 static const char *
-git_spec_magic (const char *spec, char how[5], int *top)
+git_spec_magic (const char *spec, char how[GIT_SPEC_HEAD + 1], int *top)
 {
-    strcpy (how, "\001+--");
+    strcpy (how, "\001+--\001\001");
     const char *at = spec + 1;
     if (*at != '(') {
         for (; *at; at++) {
@@ -2959,16 +3030,19 @@ git_spec_roundabout (const char *path)
     return 0;
 }
 
+/* NAMES: the paths are names, and stay without magic unless they were written
+   with some. */
 static int
-git_paths_from_here (const git_context *ctx, const char **paths, int n)
+git_paths_read (const git_context *ctx, const char **paths, int n, int names)
 {
     bgit_checkout_named = git_path_named;
     const char *tree = ctx->repo.work_tree;
     size_t tree_len = tree ? strlen (tree) : 0;
     for (int i = 0; i < n; i++) {
         const char *path = paths[i], *prefix = ctx->prefix;
-        char here[4096], how[5] = "";
+        char here[4096], how[GIT_SPEC_HEAD + 1] = "";
         int top = 0;
+        size_t kept = 0;
         if (!*path)
             exit (git_fatal ("empty string is not a valid pathspec. please use "
                              ". instead if you meant to match all paths"));
@@ -2982,38 +3056,65 @@ git_paths_from_here (const git_context *ctx, const char **paths, int n)
                          : git_path_leaves (prefix, path))
             exit (git_fatal ("%s: '%s' is outside repository at '%s'", paths[i],
                              path, tree ? tree : ctx->repo.git_dir));
+        /* A full path is one from the top of the tree. */
+        if (*path == '/' && !top && tree_len && !strncmp (path, tree, tree_len) &&
+            (path[tree_len] == '/' || !path[tree_len])) {
+            path += tree_len;
+            while (*path == '/') path++;
+            if (!*path) path = ".";
+            prefix = "";
+        }
         if (*how) {
-            memcpy (here, how, 4);
-            if (top && how[1] != '!' && *path != '/' && strlen (path) + 8 < sizeof here &&
+            memcpy (here, how, GIT_SPEC_HEAD);
+            if (top && how[1] != '!' && *path != '/' && strlen (path) + 10 < sizeof here &&
                 git_spec_roundabout (path)) {
                 /* Read from the top a path is taken as it is written, and so
                    "./d" fits no name. */
-                snprintf (here + 4, sizeof here - 4, "%s%s", strcmp (path, ".") ? "" : "./", path);
+                snprintf (here + GIT_SPEC_HEAD, sizeof here - GIT_SPEC_HEAD, "%s%s",
+                          strcmp (path, ".") ? "" : "./", path);
                 if (!(paths[i] = strdup (here))) return -1;
                 continue;
             }
-            if (git_path_join_prefix (prefix, path, here + 4,
-                                      sizeof here - 4) < 0) return -1;
-            git_spec_keep_slash (tree, path, how[2] == 'l', here + 4, sizeof here - 4);
+            if (git_path_join_kept (prefix, path, here + GIT_SPEC_HEAD,
+                                    sizeof here - GIT_SPEC_HEAD, &kept) < 0) return -1;
+            git_spec_keep (here, kept);
+            git_spec_keep_slash (tree, path, how[2] == 'l', here + GIT_SPEC_HEAD,
+                                 sizeof here - GIT_SPEC_HEAD);
             if (!(paths[i] = strdup (here))) return -1;
             continue;
         }
-        if (*path == '/' && tree_len && !strncmp (path, tree, tree_len) &&
-            (path[tree_len] == '/' || !path[tree_len])) {
-            path += tree_len + (path[tree_len] == '/');
-            prefix = "";
-        } else if (!*prefix &&
-                   (!strcmp (path, ".") ||
-                    (strncmp (path, "./", 2) && !strstr (path, "/./") &&
-                     !strstr (path, "..") && !strstr (path, "//") &&
-                     (!*path || path[strlen (path) - 1] != '/') &&
-                     (strlen (path) < 2 || strcmp (path + strlen (path) - 2, "/.")))))
+        if (!*prefix && path == paths[i] &&
+            (!strcmp (path, ".") ||
+             (strncmp (path, "./", 2) && !strstr (path, "/./") &&
+              !strstr (path, "..") && !strstr (path, "//") &&
+              (!*path || path[strlen (path) - 1] != '/') &&
+              (strlen (path) < 2 || strcmp (path + strlen (path) - 2, "/.")))))
             continue;
-        if (git_path_join_prefix (prefix, path, here, sizeof here) < 0) return -1;
-        git_spec_keep_slash (tree, path, 0, here, sizeof here);
-        if (!(paths[i] = strdup (here))) return -1;
+        char *joined = here + GIT_SPEC_HEAD;
+        size_t room = sizeof here - GIT_SPEC_HEAD;
+        if (git_path_join_kept (prefix, path, joined, room, &kept) < 0) return -1;
+        git_spec_keep_slash (tree, path, 0, joined, room);
+        /* A folder called like a pattern has to be told from one. */
+        if (!names && strcspn (joined, "*?[\\") < kept) {
+            memcpy (here, "\001+--", 4);
+            git_spec_keep (here, kept);
+            joined = here;
+        }
+        if (!(paths[i] = strdup (joined))) return -1;
     }
     return 0;
+}
+
+static int
+git_paths_from_here (const git_context *ctx, const char **paths, int n)
+{
+    return git_paths_read (ctx, paths, n, 0);
+}
+
+static int
+git_names_from_here (const git_context *ctx, const char **paths, int n)
+{
+    return git_paths_read (ctx, paths, n, 1);
 }
 
 /* ---- ls-files ----------------------------------------------------------- */
@@ -3388,7 +3489,8 @@ git_cmd_ls_files (git_context *ctx, WORD_LIST *args)
         /* A name with a slash behind it is a directory's. */
         size_t len = strlen (as_given[i]), size = strlen (patterns[i]);
         if (len < 2 || as_given[i][len - 1] != '/' || !size ||
-            *patterns[i] == GIT_SPEC_MAGIC) continue;
+            patterns[i][size - 1] == '/' ||
+            (*as_given[i] == ':' && *patterns[i] == GIT_SPEC_MAGIC)) continue;
         char *held = xmalloc (size + 2);
         sprintf (held, "%s/", patterns[i]);
         patterns[i] = held;
@@ -3397,10 +3499,11 @@ git_cmd_ls_files (git_context *ctx, WORD_LIST *args)
     git_spec_place = ctx->prefix;
     /* Run under a directory of the working tree, git lists what is there:
        the place stands for a pathspec of its own. */
-    char under[4096] = "";
     if (*ctx->prefix && !n_patterns) {
-        snprintf (under, sizeof under, "%s", ctx->prefix);
-        patterns[ls.n_patterns++] = under;
+        patterns[0] = ".";
+        if (git_paths_from_here (ctx, patterns, 1) < 0)
+            return git_fatal ("cannot read the paths");
+        ls.n_patterns = 1;
     }
     ls.patterns = patterns;
     if (unmatched) ls.seen = xmalloc (words), memset (ls.seen, 0, words);
@@ -4341,10 +4444,10 @@ git_specs_settle (const git_context *ctx, const struct git_state *state,
                   const char **paths, int n)
 {
     for (int i = 0; i < n; i++) {
-        const char *spec = paths[i], *path = *spec == GIT_SPEC_MAGIC ? spec + 4 : spec;
+        const char *spec = paths[i], *path = git_spec_path (spec);
         char how = path == spec ? '-' : spec[2], full[8192], mark = 'e';
         struct stat st;
-        if (how == 'l' || !strpbrk (path, "*?[\\") ||
+        if (how == 'l' || !git_spec_wild (spec) ||
             (path != spec && (spec[1] == '!' || spec[3] != '-')))
             continue;
         if (!git_index_lookup (state->index, state->n_index, path)) {
@@ -4354,10 +4457,11 @@ git_specs_settle (const git_context *ctx, const struct git_state *state,
                 continue;
             mark = 'n';
         }
-        size_t size = strlen (path) + 5;
+        size_t size = strlen (path) + GIT_SPEC_HEAD + 1;
         char *marked = malloc (size);
         if (!marked) return -1;
-        snprintf (marked, size, "%c+%c%c%s", GIT_SPEC_MAGIC, how, mark, path);
+        snprintf (marked, size, "%c+%c%c--%s", GIT_SPEC_MAGIC, how, mark, path);
+        git_spec_keep (marked, git_spec_kept (spec));
         paths[i] = marked;
     }
     return 0;
@@ -5441,13 +5545,6 @@ git_paths_given (const char *file, int nul, const char ***paths, int *n)
     return 0;
 }
 
-/* The path of a pathspec without its magic. */
-static const char *
-git_spec_path (const char *spec)
-{
-    return *spec == GIT_SPEC_MAGIC ? spec + 4 : spec;
-}
-
 /* Does every path given name something? FOUND holds the files that are new.
    SAID is what was typed. A path that names nothing ends the command, unless
    it is there and only has nothing in it to take; one that is ignored is
@@ -5677,7 +5774,7 @@ git_cmd_add (git_context *ctx, WORD_LIST *args)
             git_state_release (&state);
             return git_fatal ("pathspec '%s' did not match any files", said[i]);
         }
-        if (*path && !strpbrk (path, "*?[\\") &&
+        if (*path && !git_spec_wild (paths[i]) &&
             git_path_beyond (ctx, through) == 1) {
             git_state_release (&state);
             return git_fatal ("pathspec '%s' is beyond a symbolic link", said[i]);
@@ -12506,11 +12603,12 @@ git_diff_tree_pair (git_context *ctx, struct git_diff_tree *how, const char *bef
     for (size_t i = 0; i < n; i++) {
         int matched = !how->n_paths;
         for (int j = 0; j < how->n_paths && !matched; j++) {
+            const char *named = git_spec_path (how->paths[j]);
             /* A tree that is not gone into stands for what it holds. */
             size_t len = strlen (entries[i].path);
             matched = git_path_in_spec (entries[i].path, how->paths[j]) ||
-                      (!how->recursive && !strncmp (entries[i].path, how->paths[j], len) &&
-                       how->paths[j][len] == '/');
+                      (!how->recursive && !strncmp (entries[i].path, named, len) &&
+                       named[len] == '/');
         }
         if (matched) entries[kept++] = entries[i];
         else { free (entries[i].path); free (entries[i].from); }
@@ -13798,7 +13896,7 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
         char full[8300];
         struct stat st;
         const char *spec = here;
-        int there = !dashes && git_paths_from_here (ctx, &spec, 1) == 0 && *here != ':' &&
+        int there = !dashes && git_names_from_here (ctx, &spec, 1) == 0 && *here != ':' &&
                     (size_t) snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree
                                        ? ctx->repo.work_tree : ".", spec) < sizeof full &&
                     *spec != GIT_SPEC_MAGIC && lstat (full, &st) == 0;
@@ -16644,9 +16742,8 @@ git_blame_renamed_from (git_context *ctx, const char *parent,
     size_t n = 0;
     /* Only a commit that brought the path can have renamed something to it,
        and whether it did takes no more than a look at the path. */
-    char exact[4096 + 4];
-    if ((size_t) snprintf (exact, sizeof exact, "%c+l-%s", GIT_SPEC_MAGIC,
-                           path) >= sizeof exact)
+    char exact[4096 + GIT_SPEC_HEAD];
+    if (git_spec_exact (path, exact, sizeof exact) < 0)
         return NULL;
     const char *only = exact;
     if (git_diff_paths (ctx, old_tree, new_tree, &only, 1, 0, &entries, &n) < 0)
@@ -21164,11 +21261,9 @@ git_cmd_grep (git_context *ctx, WORD_LIST *args)
        directory it was run in and names what it finds from there. */
     if (git_paths_from_here (ctx, paths, n_paths) < 0)
         return git_fatal ("too many paths");
-    char under[4096] = "";
     if (*ctx->prefix && !n_paths) {
-        snprintf (under, sizeof under, "%.*s",
-                  (int) (strlen (ctx->prefix) - 1), ctx->prefix);
-        paths[n_paths++] = under;
+        paths[n_paths++] = ".";
+        if (git_paths_from_here (ctx, paths, 1) < 0) return git_fatal ("too many paths");
     }
 
     grep.n_patterns = n_patterns;
@@ -21568,7 +21663,7 @@ git_cmd_shortlog (git_context *ctx, WORD_LIST *args)
 static int
 git_rm_match (const char *path, const char *spec)
 {
-    const char *plain = *spec == GIT_SPEC_MAGIC ? spec + 4 : spec;
+    const char *plain = git_spec_path (spec);
     size_t len = strlen (plain);
     if (!strcmp (path, plain)) return 3;
     if (!git_path_in_spec (path, spec)) return 0;
@@ -35372,7 +35467,7 @@ git_cmd_mv (git_context *ctx, WORD_LIST *args)
     const char *last = paths[n_paths - 1];
     int slash = *last && last[strlen (last) - 1] == '/';
     /* A path was written from where the command was run. */
-    if (git_paths_from_here (ctx, paths, n_paths) < 0)
+    if (git_names_from_here (ctx, paths, n_paths) < 0)
         return git_fatal ("too many paths");
     if (!ctx->repo.work_tree)
         return git_fatal ("this operation must be run in a work tree");

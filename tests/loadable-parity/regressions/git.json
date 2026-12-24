@@ -3440,6 +3440,21 @@
       "timeout": 15
     },
     {
+      "id": "git-folders-like-patterns",
+      "kind": "parity",
+      "purpose": "in a folder named like a pattern a path is about that folder and not about those the pattern fits",
+      "requires": [
+        "git",
+        "mkdir",
+        "ls",
+        "rm"
+      ],
+      "script": "set +e; exec 2>&1\nexport HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=A GIT_COMMITTER_NAME=A GIT_AUTHOR_EMAIL=a@example.invalid GIT_COMMITTER_EMAIL=a@example.invalid GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000' LC_ALL=C.UTF-8 GIT_PAGER=cat\ngit init -q -b main r; cd r; top=$PWD\nall='app/[id] app/i app/d lib/a* lib/abc'\nset -f\nfill () { for d in $all; do echo \"$1\" > \"$top/$d/p.t\"; done; }\nmkdir app lib; for d in $all; do mkdir \"$d\"; done\nfill 1; git add .; git commit -q -m one; git tag one\nlook () { for d in $all; do printf '%s: ' \"$d\"; for f in p.t n.t; do if [ -e \"$top/$d/$f\" ]; then read -r l < \"$top/$d/$f\"; printf '%s=%s ' \"$f\" \"$l\"; fi; done; echo; done; git -C \"$top\" diff --cached --name-status; git -C \"$top\" stash list; }\nfor w in 'app/[id]' 'lib/a*'; do\nwhile read -r c; do\nfill mine; for d in $all; do echo new > \"$top/$d/n.t\"; done\necho \"== in $w: git $c\"\n(cd \"$w\"; git $c; echo \"rc $?\")\nlook\ngit stash clear; git reset -q --hard; git clean -q -f -d; git reset -q --hard one\ndone <<'E'\nrestore p.t\nrestore *.t\nrestore .\ncheckout -q -- *\ncheckout -q HEAD -- p.t\nrm -q -f p.t\nrm -q -r -f .\nadd p.t\nadd -A .\nadd -u *\ncommit -q -m two -- p.t\nstash push -q -- p.t\nstash push -q -u -- *\nclean -q -f -d -- .\nclean -q -f -- :(glob)*.t\nclean -q -f -- :(icase)N.T\nclean -q -f -- .. :!*\nclean -q -f -- .. :(exclude,glob)n.t\nrestore ../*/p.t\nrestore :(literal)p.t\nls-files\nls-files -o\nls-files -- *.t ../abc\ndiff --name-only -- *.t\nstatus --porcelain -- .\ngrep -l mine\ngrep -l mine -- p.t\nE\ndone\ngit tag -d one > /dev/null\necho '== the top by name'; fill mine; git restore ':(literal)app/[id]/p.t'; look; git reset -q --hard\necho '== moved, followed, by lines, ignored'\ncd 'app/[id]'; git mv p.t q.t; git commit -q -m moved; git log --format=%s --follow --name-only -- q.t; git log --format=%s -s -L1,1:q.t\necho q.t > .gitignore; echo x > ../i/q.t; git check-ignore q.t x/q.t; git rm -q --cached q.t; git check-ignore q.t\necho '== a full path that is left out'\necho new > n.t; git clean -f -- . \":!$top/app/[[]id]/n.t\"; ls\ncd \"$top/..\"; rm -r -f r\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
       "id": "git-names-like-patterns",
       "kind": "contract",
       "purpose": "a tracked file named like a pattern is taken without the later files the pattern fits",

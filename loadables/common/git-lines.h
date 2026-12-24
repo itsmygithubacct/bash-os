@@ -337,7 +337,7 @@ git_lines_begin (struct git_history *history)
         const char *path = colon + 1;
         char tree[41], blob[41], *range = savestring (word);
         range[colon - word] = '\0';
-        if (git_paths_from_here (ctx, &path, 1) < 0 ||
+        if (git_names_from_here (ctx, &path, 1) < 0 ||
             bgit_commit_tree (&ctx->odb, tip->id, tree) < 0 ||
             bgit_tree_find (&ctx->odb, tree, path, blob, NULL) < 0)
             bad = git_fatal ("There is no path %s in the commit", path);

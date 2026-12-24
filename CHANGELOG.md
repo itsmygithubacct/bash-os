@@ -48,6 +48,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- **In a folder named like a pattern, such as `[id]` or `a*`, git commands with a path also took the files of other folders that the name fits**: in `app/[id]`, `git restore p.t` wrote over an edited `app/i/p.t`, and `git clean -f -- '*'` deleted new files in `app/i` and left its own. add, commit, checkout, rm, stash, reset and the commands that only list were wrong in the same way. The folder one stands in is now taken by its name.
+- A full path behind pathspec magic is understood: `git clean -f -- . ':!/full/path/of/x'` spares x, which it did not.
+- `git ls-files '[id]/'` lists what is in that folder.
 - A git path with `:/` or `:(top)` in front is taken as it is written: `git clean -f -- ':/.'` or `':/./d'` names nothing, as with Git.
 - `git clean -- . ':!*/'` keeps the folders that such an exclusion names.
 - **`git ls-files -ci --exclude-standard` listed only what the topmost .gitignore covers**, so tracked files that the rules of a subfolder mean to keep out were not shown.

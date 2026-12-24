@@ -24,7 +24,7 @@ git_ignore_answer (struct git_ignore_ask *ask, const char *typed)
 {
     const char *one[1] = { typed };
     git_context *ctx = ask->ctx;
-    if (git_paths_from_here (ctx, one, 1) < 0) return git_fatal ("path too long: %s", typed);
+    if (git_names_from_here (ctx, one, 1) < 0) return git_fatal ("path too long: %s", typed);
     const char *path = !strcmp (one[0], ".") ? "" : one[0];
     char full[8300], quoted[16500];
     size_t len = strlen (path), typed_len = strlen (typed), deep = 0;
