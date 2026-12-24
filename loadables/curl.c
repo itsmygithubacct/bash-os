@@ -3130,6 +3130,12 @@ bc_out_open (bc_opts *o, const bc_response *r, size_t size)
 {
   if (bc_out.open) return 0;
   if (bc_output_name (o, bc_out_path, r) < 0) { bc_late_error (23, "out of memory"); return -1; }
+  if (o->use_basename == 2 && o->resume_set && o->resume_from > 0)
+    {
+      /* The rest of one document does not belong behind whatever has that name. */
+      bc_late_error (23, "Failed writing received data to disk/application");
+      return -1;
+    }
   bc_out.n = 0;
   bc_out.used = 0;
   bc_out.from = 0;
@@ -7531,6 +7537,13 @@ bc_run (bc_opts *o, WORD_LIST *list)
   if (rc == BC_OPT_DONE) return EXECUTION_SUCCESS;
   if (rc != EXECUTION_SUCCESS) return rc;
   bc_quiet = o->silent && !o->show_error;
+  /* Whose end would -C - go on with, when only the server says the name? */
+  if (bc_sel.check && !bc_sel.has_next && o->header_name && o->resume_set && o->resume_from < 0)
+    {
+      fputs ("curl: --continue-at and --remote-header-name cannot be combined\n"
+             "curl: try 'curl --help' or 'curl --manual' for more information\n", stderr);
+      return 2;
+    }
   /* A last part without a URL is a fault when its turn comes. */
   if (!o->url && bc_sel.check && bc_sel.parts > 0) { bc_sel.parsed = 1; return EXECUTION_SUCCESS; }
   if (!o->url)
