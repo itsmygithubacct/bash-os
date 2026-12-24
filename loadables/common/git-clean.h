@@ -345,6 +345,13 @@ git_cmd_clean (git_context *ctx, WORD_LIST *args)
         status = git_fatal ("options '-x' and '-X' cannot be used together");
     if (!status && git_paths_from_here (ctx, paths, clean.n_paths) < 0)
         status = git_fatal ("too many paths");
+    /* Paths that only leave something out are about the folder it is run in. */
+    int leaving = 0;
+    while (!status && leaving < clean.n_paths && !strncmp (paths[leaving], "\001!", 2)) leaving++;
+    if (!status && leaving && leaving == clean.n_paths && *ctx->prefix) {
+        paths[clean.n_paths] = ".";
+        if (git_paths_from_here (ctx, paths + clean.n_paths++, 1) < 0) status = git_fatal ("too many paths");
+    }
     if (status || git_state_load (ctx, &clean.state) < 0) {
         bgit_ignore_release (&clean.extra);
         return status ? status : GIT_EXIT_FATAL;
