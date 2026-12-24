@@ -13434,7 +13434,8 @@ git_carried_say (git_context *ctx, struct git_state *state, const char *tree)
         const bgit_status_entry *entry = &entries[i];
         char quoted[BGIT_QUOTED_PATH];
         if (entry->untracked || entry->ignored) continue;
-        char letter = entry->unmerged ? 'U'
+        /* 2 is what the commit has: a conflict can be over a file it lacks. */
+        char letter = entry->unmerged ? entry->unmerged & 2 ? 'M' : 'A'
                     : entry->unstaged == 'D' || entry->staged == 'D' ? 'D'
                     : entry->staged == 'A' || entry->unstaged == 'A' ? 'A' : 'M';
         if (entry->unstaged == 'D' && entry->staged == 'A') continue;
@@ -13877,6 +13878,11 @@ git_left_behind (git_context *ctx, const char *was, const char *is)
    are where they should be, so that a refusal has nothing to put back. */
 static const struct git_new_branch { const char *commit, *message; } *git_switch_makes;
 
+/* With -m: how conflicts are shown, and what the commit was called by. */
+static const struct git_switch_merge { const char *style, *name; } *git_switch_merges;
+static int git_switch_merging (git_context *ctx, struct git_state *state, const char *target,
+                               const char *tree, const char *style);
+
 static int
 git_switch_to_saying (git_context *ctx, struct git_state *state,
                       const char *target, int detach, int force, int announce)
@@ -13899,8 +13905,12 @@ git_switch_to_saying (git_context *ctx, struct git_state *state,
         return git_fatal ("cannot read %s", commit);
 
     git_convert_goal (ctx, target, commit);
+    int merged = git_switch_merges && !force
+                 ? git_switch_merging (ctx, state, git_switch_merges->name ? git_switch_merges->name
+                                       : target, tree, git_switch_merges->style) : -1;
+    if (merged > 0) return merged;
     bgit_checkout_all = force == 2;
-    int rc = git_go_to (ctx, state, tree, force);
+    int rc = merged ? git_go_to (ctx, state, tree, force) : 0;
     bgit_checkout_all = 0;
     if (rc == 1) return 1;
     if (rc) return GIT_EXIT_FATAL;
@@ -14018,16 +14028,19 @@ git_checkout_unborn (git_context *ctx, const char *name, int again, int quiet)
     return 0;
 }
 
+#include "git-sides.h"
+
 static int
 git_cmd_switch (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git switch [-q] [-f] [-t | --track[=(direct|inherit)] | "
+    const char *usage = "git switch [-q] [-f | -m | --conflict=<style>] [-t | --track[=(direct|inherit)] | "
                         "--no-track] [--no-guess] [--ignore-other-worktrees] "
                         "(<branch> | -d <commit> | (-c | -C) <new-branch> "
                         "[<start>] | --orphan <new-branch>)";
     const char *create = NULL, *target = NULL, *orphan = NULL;
     int detach = 0, force = 0, again = 0, quiet = 0, track = -1, guess = -1;
     int others = 0, extra = 0;
+    struct git_sides sides = { 0, 0, 0, 0, NULL };
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word, *value;
@@ -14042,6 +14055,8 @@ git_cmd_switch (git_context *ctx, WORD_LIST *args)
         else if (!strcmp (w, "--detach") || !strcmp (w, "-d")) detach = 1;
         else if (!strcmp (w, "-f") || !strcmp (w, "--force")) force = 2;
         else if (!strcmp (w, "--discard-changes")) force = force ? force : 1;
+        else if (!strcmp (w, "-m") || !strcmp (w, "--merge") || !strncmp (w, "--conflict=", 11))
+            trouble = git_sides_option (&sides, w, 0), trouble = trouble == 1 ? 0 : trouble;
         else if (!strcmp (w, "-t")) track = 1;
         else if (!strncmp (w, "--track", 7) || !strcmp (w, "--no-track"))
             trouble = git_track_option (w, &track);
@@ -14054,6 +14069,9 @@ git_cmd_switch (git_context *ctx, WORD_LIST *args)
         else extra = 1;
         if (trouble) return trouble;
     }
+    if (sides.merge && force)
+        return force == 2 ? git_fatal ("'%s' cannot be used with '%s'", "-f", "-m")
+                          : git_fatal ("'%s' cannot be used with '%s'", "--discard-changes", "--merge");
     if (extra) return git_fatal ("only one reference expected");
     if (create && orphan)
         return git_fatal ("options '-c', '-C', and '--orphan' cannot be used together");
@@ -14069,6 +14087,8 @@ git_cmd_switch (git_context *ctx, WORD_LIST *args)
         return git_fatal ("missing branch or commit argument");
     /* A new branch from here needs the index for nothing. */
     if (create && !target && !force) git_index_locks = 0;
+    const struct git_switch_merge merging = { sides.style, target };
+    if (sides.merge) git_switch_merges = &merging;
     git_state_goes_to (ctx, target);
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
@@ -14192,12 +14212,11 @@ git_checkout_orphan (git_context *ctx, struct git_state *state, const char *bran
     return git_post_checkout (ctx, state->have_head ? state->head : NULL, commit, 1) != 0;
 }
 
-#include "git-sides.h"
 
 static int
 git_cmd_checkout (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git checkout [-q] [-f] [--detach | [-t | "
+    const char *usage = "git checkout [-q] [-f | -m | --conflict=<style>] [--detach | [-t | "
                         "--track[=(direct|inherit)] | --no-track] [-l] "
                         "(-b | -B) <new-branch> | --orphan <new-branch>] "
                         "[--no-guess] [--ignore-other-worktrees] [<branch>] "
@@ -14307,10 +14326,10 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
         return git_fatal (target || create || orphan
                           ? "'%s' cannot be used with switching branches"
                           : "'%s' needs the paths to check out", "--ours/--theirs");
-    if (!n_paths && sides.merge) {
-        git_usage (usage);
-        return git_fatal ("switching branches with a merge of what was changed here is not supported");
-    }
+    if (!n_paths && sides.merge && force)
+        return git_fatal ("'%s' cannot be used with '%s'", "-f", "-m");
+    const struct git_switch_merge merging = { sides.style, target };
+    if (!n_paths && sides.merge) git_switch_merges = &merging;
     if (n_paths && target && (sides.side || sides.merge))
         return git_fatal ("'--merge', '--ours', or '--theirs' cannot be used when checking out of a tree");
     if ((sides.side != 0) + (sides.merge != 0) + (n_paths && force) > 1)
@@ -36006,6 +36025,7 @@ git_empty_directory (const char *path)
 static int git_cmd_clean (git_context *ctx, WORD_LIST *args);
 #include "git-stash.h"
 #include "git-autostash.h"
+#include "git-switch-merge.h"
 
 /* ---- merge-file -------------------------------------------------------- */
 

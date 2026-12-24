@@ -163,10 +163,10 @@ git branch       [-v | -vv] [-a | -r] [--show-current] [--color[=<when>]]
                  | (-m | -M | -c | -C) [<old>] <new>
                  | (-u <upstream> | --unset-upstream) [<name>]
                  | --edit-description [<name>]
-git switch       [-q] [-f] [-t | --track[=<how>] | --no-track] [--no-guess]
+git switch       [-q] [-f | -m | --conflict=<style>] [-t | --track[=<how>] | --no-track] [--no-guess]
                  [--ignore-other-worktrees] <branch> | -d <commit>
                  | (-c | -C) <new> [<start>] | --orphan <new>
-git checkout     [-q] [-f] [-t | --track[=<how>] | --no-track] [--no-guess]
+git checkout     [-q] [-f | -m | --conflict=<style>] [-t | --track[=<how>] | --no-track] [--no-guess]
                  [--ignore-other-worktrees] [--detach] [<branch>]
                  | (-b | -B) <new> [<start>] | --orphan <new> [<start>]
                  | [<tree-ish>] [--] <path>...
@@ -916,6 +916,15 @@ before this one, which is also what `@{-1}` names anywhere a revision
 goes, read back out of HEAD's own log. `branch`, `checkout` and `switch` take
 `@{-1}` for the name of that branch as well, so that `git branch -D @{-1}`
 deletes it.
+
+With `-m`, or `--conflict=<style>`, both go to the other branch also when it
+has other versions of files that are changed here: what is changed is merged
+into them, and a conflict is marked with the name of the branch and `local`.
+Changes that are staged are refused. While the files are written the changes
+are in the list of stashes, where they stay if that fails; `git stash pop`
+brings them back. Two things are kept that Git gives up: a file deleted here
+and changed there is a conflict, and where one side has a link and the other a
+file, both are there, the file under the name `FILE~BRANCH`.
 
 Where a word can be a revision or a file and there is both, git does not
 guess: it asks for a `--`, before the files or behind the revisions. After
@@ -2457,8 +2466,7 @@ met most often:
   out, whatever the setting is
 - choosing changes by hand: `add -p`, `-i` and `-e`, `commit -p`, `reset -p`,
   `checkout -p`, `stash -p`, `clean -i`
-- `checkout` and `switch` with `-m` or `--conflict=`, `checkout --ours` and
-  `--theirs`, and `checkout --recurse-submodules`
+- `checkout --recurse-submodules`
 - `rebase` with `--apply`, `--autosquash`, `--signoff` or the options for dates
 - `merge` of several commits at once, or with `-S`
 - `apply` with `-3`, `-v`, `-C<n>`, `--whitespace=`, `--directory=`, `--reject`,
