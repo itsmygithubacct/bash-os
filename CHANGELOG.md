@@ -7,6 +7,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `x=$(ssh -fN HOST)` and `ssh -fN HOST | cat` waited until the `ssh` in the background ended, also with `> /dev/null 2>&1`, `-M`, `ControlPersist` or `-J`. It gives its output up now when it goes into the background, and what the shell had put aside for a redirection; with a command it keeps the output until that ends, as OpenSSH does.
+- `ssh HOST COMMAND <&-` printed nothing and ended with 255, as the connection got the number of the input. `ssh`, `scp` and `sftp` put `/dev/null` where input, output or errors are closed.
 - `git clone` writes all branches and tags into `packed-refs`, as Git does, where it wrote a file for each: a clone of 1250 of them takes 0.07 s in place of 4.6 s. `fetch`, `remote prune`, `remote rm`, `remote rename` and `for-each-ref` read and change that file once and not for each ref.
 - **`git remote show` lists all branches**: those after the 256th were left out without a word.
 - `git gc` packs the refs, and heeds `gc.packRefs`.

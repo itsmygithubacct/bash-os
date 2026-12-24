@@ -7,6 +7,7 @@
 
 #include <ctype.h>
 #include "sftp-client.h"
+#include "std-files.h"
 
 static struct {
     struct sf_args ssh, far;            /* for a connection from here, and for one from another host */
@@ -1031,6 +1032,7 @@ sn_main (int argc, char **argv)
     struct sf_place to;
     char *value;
     int ch, source = 0, sink = 0;
+    bos_hold_std_files ();              /* for the ssh this one starts too */
     memset (&sn, 0, sizeof sn);
     sn.in = sn.out = -1;
     sf_how.prefix = "scp: ";

@@ -9,6 +9,7 @@
 #include <readline/readline.h>
 #include <readline/history.h>
 #include "sftp-client.h"
+#include "std-files.h"
 
 static struct {
     struct sf_conn *c;
@@ -1250,6 +1251,7 @@ sx_main (int argc, char **argv)
     FILE *in = stdin;
     char *value, *program = NULL, *direct = NULL, *subsystem = NULL, *to = NULL;
     int ch, batch = 0, noisy = 0, port = 0, quiet = 0;
+    bos_hold_std_files ();              /* for the ssh this one starts too */
     sf_how.prefix = "";
     memset (&sx, 0, sizeof sx);
     sf_arg (&ssh, "ssh");
