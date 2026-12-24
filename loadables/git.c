@@ -2794,8 +2794,8 @@ git_path_in_spec (const char *path, const char *spec)
     if (*spec == GIT_SPEC_MAGIC) {
         size_t kept = git_spec_kept (spec);
         how = spec[2];
-        icase = spec[3] == 'i';
-        ends = spec[3] == (git_spec_fresh ? 'n' : 'e');
+        icase = strchr ("iEN", spec[3]) != NULL;
+        ends = git_spec_fresh ? spec[3] == 'n' || spec[3] == 'N' : spec[3] == 'e' || spec[3] == 'E';
         spec += GIT_SPEC_HEAD;
         if (kept) {
             if (strncmp (path, spec, kept)) return 0;
@@ -2806,12 +2806,13 @@ git_path_in_spec (const char *path, const char *spec)
         }
     }
     if (!*spec || !strcmp (spec, ".")) return 1;
+    /* Behind the file of that very name nothing more is taken. */
+    if (ends && strcmp (path, spec) > 0) return 0;
     size_t len = strlen (spec);
     if (!(icase ? strncasecmp (path, spec, len) : strncmp (path, spec, len)) &&
         (!path[len] || path[len] == '/' || spec[len - 1] == '/'))
         return 1;
-    /* Behind the file of that very name the pattern takes nothing more. */
-    return how != 'l' && strpbrk (spec, "*?[\\") && !(ends && strcmp (path, spec) > 0) &&
+    return how != 'l' && strpbrk (spec, "*?[\\") &&
            git_spec_glob (spec, path, how == 'g', icase);
 }
 
@@ -2825,7 +2826,7 @@ git_dir_may_hold (const char *dir, const char *spec)
     if (*spec == GIT_SPEC_MAGIC) {
         if (spec[1] == '!') return 1;
         how = spec[2];
-        icase = spec[3] == 'i';
+        icase = strchr ("iEN", spec[3]) != NULL;
         kept = git_spec_kept (spec);
         spec += GIT_SPEC_HEAD;
     }
@@ -4435,36 +4436,68 @@ struct git_state {
     char *branch;           /* the ref HEAD names, or NULL when detached */
 };
 
+/* The first of the ENTRIES, in their order, that is called PATH. ICASE is not
+   about its first KEPT characters. */
+static const char *
+git_entry_called (const bgit_index_entry *entries, size_t n, const char *path, int icase,
+                  size_t kept)
+{
+    if (!icase) {
+        size_t at = git_index_place (entries, n, path);
+        return at < n && !strcmp (entries[at].path, path) ? entries[at].path : NULL;
+    }
+    for (size_t i = 0; i < n; i++)
+        if (!strcasecmp (entries[i].path, path) && !strncmp (entries[i].path, path, kept))
+            return entries[i].path;
+    return NULL;
+}
+
 /* A file can be called '[id].c'. Git, which goes through the names in their
    order, is done with such a path once it met the file, so that d.c, which the
-   pattern fits as well, stays as it is. Marks the PATHS that are files: 'e' for
-   one the index holds, 'n' for a new one. */
+   pattern fits as well, stays as it is; and ':(icase)a' takes A and leaves a.
+   Marks the PATHS that are files: 'e' for one that the index or TREE holds, 'n'
+   for a new one, and the capitals where letters of both kinds count as one. */
 static int
-git_specs_settle (const git_context *ctx, const struct git_state *state,
+git_specs_settle (git_context *ctx, const struct git_state *state, const char *tree,
                   const char **paths, int n)
 {
-    for (int i = 0; i < n; i++) {
+    bgit_index_entry *source = NULL;
+    size_t n_source = 0;
+    int rc = 0, read = 0;
+    for (int i = 0; i < n && !rc; i++) {
         const char *spec = paths[i], *path = git_spec_path (spec);
         char how = path == spec ? '-' : spec[2], full[8192], mark = 'e';
+        int icase = path != spec && spec[3] == 'i';
+        size_t kept = git_spec_kept (spec);
         struct stat st;
-        if (how == 'l' || !git_spec_wild (spec) ||
-            (path != spec && (spec[1] == '!' || spec[3] != '-')))
+        if (!*path || (path != spec && (spec[1] == '!' || !strchr ("-i", spec[3]))) ||
+            (!icase && (how == 'l' || !git_spec_wild (spec))))
             continue;
-        if (!git_index_lookup (state->index, state->n_index, path)) {
+        if (tree && *tree && !read) {
+            read = 1;
+            if (bgit_read_tree (&ctx->odb, tree, &source, &n_source) < 0) { rc = -1; break; }
+        }
+        const char *name = git_entry_called (state->index, state->n_index, path, icase, kept);
+        const char *other = git_entry_called (source, n_source, path, icase, kept);
+        if (!name || (other && strcmp (other, name) < 0)) name = other;
+        if (!name) {
             if (!ctx->repo.work_tree ||
                 (size_t) snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, path) >=
                     sizeof full || lstat (full, &st) < 0 || S_ISDIR (st.st_mode))
                 continue;
+            name = path;
             mark = 'n';
         }
-        size_t size = strlen (path) + GIT_SPEC_HEAD + 1;
+        size_t size = strlen (name) + GIT_SPEC_HEAD + 1;
         char *marked = malloc (size);
-        if (!marked) return -1;
-        snprintf (marked, size, "%c+%c%c--%s", GIT_SPEC_MAGIC, how, mark, path);
-        git_spec_keep (marked, git_spec_kept (spec));
+        if (!marked) { rc = -1; break; }
+        snprintf (marked, size, "%c+%c%c--%s", GIT_SPEC_MAGIC, how,
+                  icase ? mark - 'a' + 'A' : mark, name);
+        git_spec_keep (marked, kept);
         paths[i] = marked;
     }
-    return 0;
+    bgit_index_free_entries (source, n_source);
+    return rc;
 }
 
 static void
@@ -5752,7 +5785,7 @@ git_cmd_add (git_context *ctx, WORD_LIST *args)
     git_index_looked = 1;
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
-    if (git_specs_settle (ctx, &state, paths, n) < 0) {
+    if (git_specs_settle (ctx, &state, NULL, paths, n) < 0) {
         git_state_release (&state);
         return git_fatal ("out of memory");
     }
@@ -8909,7 +8942,7 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
     memcpy ((void *) said, (void *) paths, (size_t) n_paths * sizeof *said);
     if (git_paths_from_here (ctx, paths, n_paths) < 0)
         return git_commit_done (&job, git_fatal ("too many paths"));
-    if (git_specs_settle (ctx, state, paths, n_paths) < 0)
+    if (git_specs_settle (ctx, state, state->have_head ? state->head_tree : NULL, paths, n_paths) < 0)
         return git_commit_done (&job, git_fatal ("out of memory"));
     if (all) {
         /* -a takes in every tracked file that changed or went away. */
@@ -13951,13 +13984,13 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
     if (n_paths) {
         /* Restore files from a tree, or from the index. */
         char tree[41] = "";
-        if (git_specs_settle (ctx, &state, paths, n_paths) < 0) {
-            status = git_fatal ("out of memory");
-            goto done;
-        }
         if (target && (git_resolve (ctx, target, id, NULL) < 0 ||
                        bgit_peel_to_type (&ctx->odb, id, BGIT_TREE, tree) < 0)) {
             status = git_fatal ("unable to read tree (%s)", id);
+            goto done;
+        }
+        if (git_specs_settle (ctx, &state, tree, paths, n_paths) < 0) {
+            status = git_fatal ("cannot read the paths");
             goto done;
         }
         if (target) git_convert_goal (ctx, target, id);
@@ -14079,10 +14112,6 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
     char tree[41] = "";
     int have_tree = 0;
     const char *from = source ? source : (staged ? "HEAD" : NULL);
-    if (git_specs_settle (ctx, &state, paths, n_paths) < 0) {
-        status = git_fatal ("out of memory");
-        goto done;
-    }
     if (from) {
         char id[41];
         if (git_resolve (ctx, from, id, NULL) < 0 ||
@@ -14093,6 +14122,10 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
         }
         if (source) git_convert_goal (ctx, source, id);
         have_tree = 1;
+    }
+    if (git_specs_settle (ctx, &state, tree, paths, n_paths) < 0) {
+        status = git_fatal ("cannot read the paths");
+        goto done;
     }
     /* Staging a path back means the index follows the tree, and a path the
        tree does not have leaves the index altogether. */
@@ -21743,7 +21776,7 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
         return git_fatal ("cannot read the paths");
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
-    if (git_specs_settle (ctx, &state, paths, n_paths) < 0) {
+    if (git_specs_settle (ctx, &state, NULL, paths, n_paths) < 0) {
         git_state_release (&state);
         return git_fatal ("out of memory");
     }

@@ -7,7 +7,13 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
-- git checkout, restore, rm, add, commit and stash with the name of a file that looks like a pattern, such as `[id].tsx`, leave the later files alone that the pattern fits too, such as `d.tsx`.
+- **In a folder named like a pattern, such as `[id]` or `a*`, git commands with a path also took the files of other folders that the name fits**: in `app/[id]`, `git restore p.t` wrote over an edited `app/i/p.t`, and `git clean -f -- '*'` deleted new files in `app/i` and left its own. add, commit, checkout, rm, stash, reset and the commands that only list were wrong in the same way. The folder one stands in is now taken by its name.
+- git checkout, restore, rm, add, commit and stash with the name of a file that looks like a pattern, such as `[id].tsx`, leave the later files alone that the pattern fits too, such as `d.tsx`. `:(icase)a` takes only the first of `A` and `a`, as with Git.
+- A full path behind pathspec magic is understood: `git clean -f -- . ':!/full/path/of/x'` spares x, which it did not.
+- `git ls-files '[id]/'` lists what is in that folder.
+- A git path with `:/` or `:(top)` in front is taken as it is written: `git clean -f -- ':/.'` or `':/./d'` names nothing, as with Git.
+- A macro in .gitattributes that a later rule takes back, such as `* binary` and then `*.txt -binary`, leaves nothing behind, as in Git; `-text` stayed before, so line ends were not converted. `git check-attr` reads `info/attributes` in a linked worktree too.
+- `git stash push -u -- . ':!*/'` leaves the new folders alone that such an exclusion names.
 - `git status` with very many files staged and not committed yet is fast: 100,000 took a minute, and take under a second.
 - `git remote show` tells what a push would do from what the far end has now. It went by the last fetch, so it said `fast-forwardable` after somebody else had pushed, and it listed branches the far end does not have. A tree or a file fetched by its id is marked `not-for-merge` in FETCH_HEAD.
 - **`git clone`, `fetch`, `pull` and `ls-remote` work with servers that answer in protocol version 0 or 1.** An sshd without `AcceptEnv GIT_PROTOCOL`, which is Debian's default, never tells git that version 2 is asked for, and all of them ended with `Could not read from remote repository`. The same holds for older servers over HTTP. `--upload-pack 'GIT_PROTOCOL=version=2 git-upload-pack'` is not needed any more.
@@ -48,10 +54,6 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
-- **In a folder named like a pattern, such as `[id]` or `a*`, git commands with a path also took the files of other folders that the name fits**: in `app/[id]`, `git restore p.t` wrote over an edited `app/i/p.t`, and `git clean -f -- '*'` deleted new files in `app/i` and left its own. add, commit, checkout, rm, stash, reset and the commands that only list were wrong in the same way. The folder one stands in is now taken by its name.
-- A full path behind pathspec magic is understood: `git clean -f -- . ':!/full/path/of/x'` spares x, which it did not.
-- `git ls-files '[id]/'` lists what is in that folder.
-- A git path with `:/` or `:(top)` in front is taken as it is written: `git clean -f -- ':/.'` or `':/./d'` names nothing, as with Git.
 - `git clean -- . ':!*/'` keeps the folders that such an exclusion names.
 - **`git ls-files -ci --exclude-standard` listed only what the topmost .gitignore covers**, so tracked files that the rules of a subfolder mean to keep out were not shown.
 - **A relative `core.excludesFile` or `core.attributesFile` was looked for in the folder one stands in**; it is taken from the top of the working tree, as in Git.
@@ -449,9 +451,6 @@ All notable changes to bash-os are recorded here. Versions follow
 - `sshd` refuses a key when one of its options has a value without quotes, or a `[` without `]`, and refuses to forward a port above 65535
   in place of cutting the number to a smaller one.
 - `git symbolic-ref HEAD REF` writes a line into the log of `HEAD` also without `-m`, and none when `REF` does not exist.
-- A macro in .gitattributes that a later rule takes back, such as `* binary` and then `*.txt -binary`, leaves nothing behind, as in Git; `-text` stayed before, so line ends were not converted. `git check-attr` reads `info/attributes` in a linked worktree too.
-- `git stash push -u -- . ':!*/'` leaves the new folders alone that such an exclusion names.
-- git checkout, restore, rm, add, commit and stash with the name of a file that looks like a pattern, such as `[id].tsx`, leave the later files alone that the pattern fits too, such as `d.tsx`.
 
 ## 0.1.8 — 2026-12-23
 
