@@ -2275,7 +2275,10 @@ heading. An ignored file gives way. `merge` wants an index without staged
 changes unless it only moves forward, `rebase` wants no changes at all, and
 `am` refuses staged ones. `merge --abort`, `am --abort` and `reset --merge`
 put back what the merge or the patch touched and leave the rest as it was
-edited. `reset` ends a merge, a cherry-pick or a revert that was under way,
+edited. What is staged goes with `reset --merge`, as in Git; when the
+index was not brought up to date after the repository was copied, Git may stop
+first with "not uptodate", where this one looks at the contents and goes on.
+`reset` ends a merge, a cherry-pick or a revert that was under way,
 and `ORIG_HEAD` says where the branch was before a merge, a rebase or a
 reset.
 

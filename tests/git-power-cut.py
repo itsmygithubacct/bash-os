@@ -41,6 +41,8 @@ CASES = (
     ('cherry-pick', 'git checkout -q -- . && git cherry-pick side >/dev/null'),
     ('reset', 'git reset -q --hard side'),
     ('update-ref', 'git update-ref -m moved refs/heads/side "$(git commit-tree -p side -m made side^{tree})"'),
+    ('update-ref --stdin', 'printf "option no-deref\\nsymref-update refs/heads/link refs/heads/side\\nupdate refs/heads/side '
+                           'main\\nupdate refs/heads/new main\\ndelete refs/tags/gone\\n" | git update-ref --stdin'),
     ('fetch', 'git fetch -q ../o main:refs/heads/got'),
     ('repack', 'git repack -q -a -d'),
     ('gc', 'git gc -q --prune=now'),
