@@ -2330,7 +2330,7 @@ to one machine's git.
 A scenario names the commands it needs in a `# requires:` line, and whole
 features — patch output, say — in a `# requires-feature:` line, checked
 against `git --list-features`. A scenario is skipped while anything it
-needs is missing, so scenarios for later phases can sit in the tree and
+needs is missing, so scenarios for commands to come can sit in the tree and
 start running as soon as their commands land.
 
 `tests/git-odb.py` checks the object store directly against `git
