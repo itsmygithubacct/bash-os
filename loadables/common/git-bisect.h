@@ -108,34 +108,6 @@ git_bisect_has (git_context *ctx, const char *name)
     return git_bisect_path (ctx, name, path, sizeof path) == 0 && access (path, F_OK) == 0;
 }
 
-/* Words as git_sq_quote writes them, taken apart again: 'it'\''s' 'b'. NULL with
-   *WRONG set when it is anything else. */
-static WORD_LIST *
-git_sq_words (const char *text, int *wrong)
-{
-    WORD_LIST *words = NULL;
-    char *word = xmalloc (strlen (text) + 1);
-    *wrong = 0;
-    for (;;) {
-        while (*text == ' ' || *text == '\t') text++;
-        if (!*text) break;
-        size_t n = 0;
-        while (*text == '\'' || (*text == '\\' && (text[1] == '\'' || text[1] == '!'))) {
-            if (*text++ == '\\') { word[n++] = *text++; continue; }
-            while (*text && *text != '\'') word[n++] = *text++;
-            if (!*text) { *wrong = 1; break; }
-            text++;
-        }
-        if (*wrong || (*text && *text != ' ' && *text != '\t')) { *wrong = 1; break; }
-        word[n] = '\0';
-        words = make_word_list (make_word (word), words);
-    }
-    free (word);
-    if (!*wrong) return REVERSE_LIST (words, WORD_LIST *);
-    dispose_words (words);
-    return NULL;
-}
-
 /* What the two ends are called, which --term-old and --term-new can
    change. */
 static void
@@ -698,7 +670,6 @@ git_bisect_go_on (struct git_bisect *state)
 /* What `git bisect run` runs. git hands the words to the system; here they
    go through this shell, so that a builtin can be the test — which is the
    only kind of command there is in a tree with nothing else in it. */
-static int git_sq_quote (const char *word, char *out, size_t outsz);
 
 static char *
 git_quoted_words (WORD_LIST *words)

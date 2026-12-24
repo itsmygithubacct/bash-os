@@ -193,6 +193,26 @@ bgit_lock_acquire (bgit_lock *lock, const char *path)
     return -1;
 }
 
+void
+bgit_lock_adopt (bgit_lock *lock, const char *path, const char *held)
+{
+    memset (lock, 0, sizeof *lock);
+    lock->fd = -1;
+    lock->path = savestring (path);
+    lock->lock_path = savestring (held);
+    lock->next = bgit_locks_held;
+    bgit_locks_held = lock;
+}
+
+void
+bgit_lock_done (bgit_lock *lock)
+{
+    char *held = lock->lock_path;
+    lock->lock_path = NULL;             /* the file has gone to its place */
+    bgit_lock_rollback (lock);
+    free (held);
+}
+
 static pid_t bgit_lock_owner;
 
 static void

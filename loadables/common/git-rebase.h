@@ -344,17 +344,18 @@ static void
 git_rebase_busy (git_context *ctx)
 {
     char here[4096], path[4200];
+    const char *name = git_rebase_applies ? "rebase-apply" : "rebase-merge";
     if (ctx->repo.work_tree && getcwd (here, sizeof here) &&
         !strcmp (here, ctx->repo.work_tree) &&
         !strncmp (ctx->repo.git_dir, here, strlen (here)))
-        snprintf (path, sizeof path, "%s/rebase-merge", ctx->repo.git_dir + strlen (here) + 1);
-    else snprintf (path, sizeof path, "%s/rebase-merge", ctx->repo.git_dir);
-    git_fatal ("It seems that there is already a rebase-merge directory, and\n"
+        snprintf (path, sizeof path, "%s/%s", ctx->repo.git_dir + strlen (here) + 1, name);
+    else snprintf (path, sizeof path, "%s/%s", ctx->repo.git_dir, name);
+    git_fatal ("It seems that there is already a %s directory, and\n"
                "I wonder if you are in the middle of another rebase.  If that is the\n"
                "case, please try\n\tgit rebase (--continue | --abort | --skip)\n"
                "If that is not the case, please\n\trm -fr \"%s\"\n"
                "and run me again.  I am stopping in case you still have something\n"
-               "valuable there.\n", path);
+               "valuable there.\n", name, path);
 }
 
 static int git_rebase_todo_sound (git_context *ctx, const char *last);

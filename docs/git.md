@@ -91,6 +91,8 @@ git am           [-q] [-3 | --3way | --no-3way] [-s] [--empty=(stop|drop|keep)]
                  [-k | --keep-non-patch] [-c] [-m] [--keep-cr] [-p<n>]
                  [--quoted-cr=<action>] [--patch-format=<format>]
                  [--committer-date-is-author-date] [--ignore-date] [--no-verify]
+                 [--whitespace=<action>] [-C<n>] [--ignore-whitespace] [--reject]
+                 [--directory=<folder>] [--include=<pattern>] [--exclude=<pattern>]
                  [<mbox>...]
 git am           --continue | --skip | --abort | --quit | --retry | --allow-empty
                  | --show-current-patch
@@ -125,8 +127,13 @@ git notes        [--ref <ref>] (list [<object>] | add [-f] [-m <msg>]
                  copy [-f] <from> <to> | show [<object>] |
                  remove [--ignore-missing] [<object>...] | prune [-n] |
                  get-ref)
-git apply        [--check] [--stat] [--numstat] [--summary] [--apply] [-R] [-p<n>] [--unidiff-zero] [--allow-empty]
-                 [--index] [--cached] [<patch>...]
+git apply        [--check] [--stat] [--numstat] [--summary] [-z] [--apply] [-v | -q]
+                 [-R] [-p<n>] [--directory=<folder>] [--include=<pattern>]
+                 [--exclude=<pattern>] [--index | --cached | -N]
+                 [-3 [--ours | --theirs | --union] | --reject] [-C<n>]
+                 [--whitespace=<action>] [--ignore-whitespace] [--no-add]
+                 [--unidiff-zero] [--inaccurate-eof] [--recount] [--allow-overlap]
+                 [--allow-empty] [<patch>...]
 git grep         [-i] [-n] [-l | -L] [-c] [-h] [-w] [-v] [-E | -F]
                  [-e <pattern>] [--cached | --untracked] [<pattern>] [<tree-ish>]
                  [-- <path>...]
@@ -1059,8 +1066,34 @@ at all. Hunks may come in any order but not touch the same lines, a file may
 come twice, and two files may change names with each other. A hunk that is
 cut off, or that has more or fewer lines than it says, is a corrupt patch;
 `--unidiff-zero` allows hunks without context and `--allow-empty` a patch
-with nothing in it. White space at the end of lines is not warned about, and
-`-C<n>`, `--whitespace=`, `--directory=`, `-v` and `-3` are refused.
+with nothing in it. `--recount` counts the lines anew, for a patch that was
+edited by hand; `--allow-overlap` lets hunks touch the same lines; `-C<n>` is
+content with fewer lines of context that fit.
+
+`--directory=` puts a folder before every name, and `--include=` and
+`--exclude=` choose files by pattern, the first that fits deciding. `-3` merges
+a file by way of the version that the patch was made for, when the repository
+has it, and leaves a conflict where both changed the same; `--ours`, `--theirs`
+and `--union` settle one. `--reject` writes the hunks that fit and puts the
+others into `<file>.rej`; the index then stays as it was. Without it a patch
+goes in whole or not at all: everything new is first written beside its place,
+in files named `.apply-` and a number, and takes its place by a rename, so a
+full disk or a folder without permission changes nothing. After a `kill -9` such
+a file can be left over. Several patches in one command count as one, where Git
+writes those before the one that fails.
+
+`--whitespace=` says what happens to mistakes of whitespace in added lines:
+`warn` (as without it), `nowarn`, `fix`, `error` or `error-all`;
+`apply.whitespace` has the same words. `core.whitespace` and the attribute
+`whitespace` say what a mistake is, and `git diff --check` goes by them too.
+`--ignore-whitespace` and `apply.ignoreWhitespace` find lines that differ in
+whitespace only.
+
+In a few places this is not what Git 2.47 does: `apply -N` in a repository notes the new
+files and leaves the rest of the index alone, which Git empties; a merge of two
+links leaves ours and a conflict, not a link to a text with markers;
+`--inaccurate-eof` does not join lines in the middle of a file; and a name that
+leads out of the folder ends with 128 before anything is looked at.
 
 `git grep` searches what the repository tracks, and nothing else: the
 files in the working tree by default, the index with `--cached`, or a
@@ -1650,8 +1683,17 @@ branches parted, `--keep-base` stays where the branch began, and `--root`
 replays all of it. `--autostash` puts changes away first and brings them back
 at the end; if they do not fit any more they stay in the list of stashes.
 `-X` hands an option to the merges, also to those after `--continue`.
-`--apply`, `--signoff`, `--autosquash` and the options for dates end with
-a message, and so does `--rebase-merges` together with `--root`.
+`--autosquash` ends with a message, and so does `--rebase-merges` together with
+`--root`.
+
+`--apply`, `--whitespace=`, `-C<n>` or `rebase.backend=apply` replay by patches
+instead, as `git am -3` does with letters, with the state in
+`.git/rebase-apply` as Git has it: either can go on where the other stopped.
+`--whitespace=fix` goes over all commits even if the branch stands where it
+should. `--signoff`, `--committer-date-is-author-date` and `--reset-author-date`
+go with it, and hold after a stop too, where Git forgets the last two. Where the
+branch was is written down before anything moves, so that `--abort` brings
+everything back after a `kill -9` as well.
 
 `git worktree` adds a second checkout of the same repository: a `.git`
 file pointing at an administrative directory under `worktrees/`, with its
@@ -2373,10 +2415,10 @@ met most often:
   `checkout -p`, `stash -p`, `clean -i`
 - `checkout` and `switch` with `-m` or `--conflict=`, `checkout --ours` and
   `--theirs`, and `checkout --recurse-submodules`
-- `rebase` with `--apply`, `--autosquash`, `--signoff` or the options for dates
+- `rebase` with `--autosquash`, and with `--signoff` or the options for dates
+  but by patches (`--apply`)
 - `merge` of several commits at once, or with `-S`
-- `apply` with `-3`, `-v`, `-C<n>`, `--whitespace=`, `--directory=`, `--reject`,
-  `--recount`, `--include=` or `--exclude=`, and `am --reject`
+- `apply --unsafe-paths` and `--build-fake-ancestor`
 - `log` with `--simplify-merges`, `--decorate-refs=`, `--remerge-diff` or
   `--use-mailmap`
 - `git -P`, `--bare`, `--exec-path`, `--namespace=`, `--no-optional-locks`,

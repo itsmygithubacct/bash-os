@@ -91,6 +91,7 @@ enum {
     BGIT_CONVERT_WRITE = 1,     /* it is kept: what is wrong with it is fatal */
     BGIT_CONVERT_TELL = 2,      /* say when line ends will change */
     BGIT_CONVERT_AGAIN = 4,     /* CRLF in the index does not count */
+    BGIT_CONVERT_CRLF = 16,     /* CRLF stays as it is */
     BGIT_CONVERT_NAMED = 8
 };
 extern void (*bgit_convert_in) (const char *full, int flags, unsigned char **data,
