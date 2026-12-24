@@ -726,12 +726,35 @@ bgit_checkout_stat (const bgit_repo *repo, bgit_index_entry *entry)
     return 0;
 }
 
+/* Where PATH is among N entries in order, or would be: before all of its stages. */
+static size_t
+bgit_entry_place (const bgit_index_entry *entries, size_t n, const char *path)
+{
+    size_t low = 0, high = n;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        if (strcmp (entries[middle].path, path) < 0) low = middle + 1;
+        else high = middle;
+    }
+    return low;
+}
+
 static const bgit_index_entry *
 bgit_entry_for (const bgit_index_entry *entries, size_t n, const char *path)
 {
-    for (size_t i = 0; i < n; i++)
-        if (!strcmp (entries[i].path, path)) return &entries[i];
-    return NULL;
+    size_t at = bgit_entry_place (entries, n, path);
+    return at < n && !strcmp (entries[at].path, path) ? &entries[at] : NULL;
+}
+
+/* An index is in order as it is read; what somebody has put together is made so. */
+static void
+bgit_entries_order (bgit_index_entry *entries, size_t n)
+{
+    for (size_t i = 1; i < n; i++)
+        if (bgit_index_path_cmp (&entries[i - 1], &entries[i]) > 0) {
+            qsort (entries, n, sizeof *entries, bgit_index_path_cmp);
+            return;
+        }
 }
 
 /* ---- moving from one tree to another ------------------------------------ */
@@ -1669,6 +1692,8 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
     bgit_index_entry *source = NULL;
     size_t n_source = 0;
     if (tree && bgit_read_tree (odb, tree, &source, &n_source) < 0) return -1;
+    bgit_entries_order (*index, *n);
+    size_t n_order = *n;        /* what is new comes behind these for the time being */
     const bgit_index_entry *from = tree ? source : *index;
     size_t n_from = tree ? n_source : *n;
     char *passed = calloc (n_from + 1, 1);
@@ -1769,12 +1794,21 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
     }
 
     if (bgit_convert_result && to_worktree) bgit_convert_result (repo, *index, *n);
+    /* What several pathspecs name is done once. */
+    char *done = calloc (n_from + 1, 1);
+    if (!done) {
+        bgit_index_free_entries (source, n_source);
+        free (passed);
+        return -1;
+    }
     for (size_t p = 0; p < n_paths; p++) {
         int found = 0;
         for (size_t i = 0; i < n_from; i++) {
             const char *path = from[i].path;
             if (passed[i] || !bgit_specs_name (path, paths, n_paths, p)) continue;
             found = 1;
+            if (done[i]) continue;
+            done[i] = 1;
             char full[4096];
             snprintf (full, sizeof full, "%s/%s", repo->work_tree, path);
             struct stat st;
@@ -1790,6 +1824,7 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
                 if (bgit_checkout_put (repo, odb, &fresh, NULL, 1) < 0) {
                     bgit_index_free_entries (source, n_source);
                     free (passed);
+                    free (done);
                     return -1;
                 }
                 bgit_checkout_count++;
@@ -1803,38 +1838,54 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
                 if (!entry.path) {
                     bgit_index_free_entries (source, n_source);
                     free (passed);
+                    free (done);
                     return -1;
                 }
                 entry.flags = (uint16_t) (strlen (path) > 0xFFF ? 0xFFF : strlen (path));
                 if (to_worktree) bgit_checkout_stat (repo, &entry);
                 else if (bgit_checkout_staging) {
                     const bgit_sparse *sparse = bgit_sparse_of (repo);
-                    const bgit_index_entry *held = bgit_entry_for (*index, *n, path);
+                    const bgit_index_entry *held = bgit_entry_for (*index, n_order, path);
                     if (sparse->chosen ? bgit_sparse_out (sparse, path)
                                        : held && (held->flags2 & BGIT_SKIP_WORKTREE))
                         entry.flags2 |= BGIT_SKIP_WORKTREE;
                 }
                 /* A file and a directory of one name cannot both be staged. */
-                size_t length = strlen (path);
-                for (size_t j = 0; j < *n;) {
-                    const char *other = (*index)[j].path;
-                    size_t its = strlen (other);
-                    if (!((its > length && other[length] == '/' &&
-                           !strncmp (other, path, length)) ||
-                          (its < length && path[its] == '/' &&
-                           !strncmp (other, path, its)))) {
-                        j++;
-                        continue;
-                    }
-                    char *gone = strdup (other);
+                size_t length = strlen (path), had = *n;
+                char *under = malloc (length + 2);
+                if (!under) {
+                    free (entry.path);
+                    bgit_index_free_entries (source, n_source);
+                    free (passed);
+                    free (done);
+                    return -1;
+                }
+                sprintf (under, "%s/", path);
+                for (;;) {
+                    size_t j = bgit_entry_place (*index, n_order, under);
+                    if (j == n_order || strncmp ((*index)[j].path, under, length + 1)) break;
+                    char *gone = strdup ((*index)[j].path);
                     if (!gone) break;
                     bgit_index_remove_path (index, n, gone);
+                    n_order -= had - *n;
+                    had = *n;
                     free (gone);
                 }
+                for (char *slash = strchr (under, '/'); slash && slash < under + length;
+                     slash = strchr (slash + 1, '/')) {
+                    *slash = '\0';
+                    if (bgit_entry_for (*index, n_order, under)) {
+                        bgit_index_remove_path (index, n, under);
+                        n_order -= had - *n;
+                        had = *n;
+                    }
+                    *slash = '/';
+                }
+                free (under);
                 /* Replace whatever the index held for this path. */
                 int replaced = 0;
-                for (size_t j = 0; j < *n; j++) {
-                    if (strcmp ((*index)[j].path, path)) continue;
+                for (size_t j = bgit_entry_place (*index, n_order, path); j < n_order; j++) {
+                    if (strcmp ((*index)[j].path, path)) break;
                     char *keep = (*index)[j].path;
                     /* The marks stay with the content they are for; git reset
                        leaves a file that is not to be there that way. */
@@ -1849,11 +1900,12 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
                     free (entry.path);
                     replaced = 1;
                     /* The other sides of a conflict go with it. */
-                    while (j + 1 < *n && !strcmp ((*index)[j + 1].path, path)) {
+                    while (j + 1 < n_order && !strcmp ((*index)[j + 1].path, path)) {
                         free ((*index)[j + 1].path);
                         memmove (&(*index)[j + 1], &(*index)[j + 2],
                                  (*n - j - 2) * sizeof **index);
                         (*n)--;
+                        n_order--;
                     }
                     break;
                 }
@@ -1863,6 +1915,7 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
                         free (entry.path);
                         bgit_index_free_entries (source, n_source);
                         free (passed);
+                        free (done);
                         return -1;
                     }
                     *index = grown;
@@ -1871,9 +1924,9 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
             } else if (to_worktree) {
                 /* The file now matches what the index holds, unless it came
                    from another commit: then the index is not to know of it. */
-                for (size_t j = 0; j < *n; j++)
-                    if (!strcmp ((*index)[j].path, path) &&
-                        bgit_same_content (&(*index)[j], &from[i]))
+                for (size_t j = bgit_entry_place (*index, *n, path);
+                     j < *n && !strcmp ((*index)[j].path, path); j++)
+                    if (bgit_same_content (&(*index)[j], &from[i]))
                         bgit_checkout_stat (repo, &(*index)[j]);
             }
         }
@@ -1882,6 +1935,7 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
     if (*n > 1) qsort (*index, *n, sizeof **index, bgit_index_path_cmp);
     bgit_index_free_entries (source, n_source);
     free (passed);
+    free (done);
     return 0;
 }
 
@@ -1937,23 +1991,27 @@ bgit_reset_paths (const bgit_repo *repo, bgit_odb *odb, const char *tree,
     /* A path the index holds and the tree does not is dropped: that is how
        a file that was only just added is taken back out of the index. */
     for (size_t p = 0; p < n_paths && !rc; p++) {
-        for (size_t j = 0; j < *n;) {
-            const char *path = (*index)[j].path;
-            if (!bgit_specs_name (path, paths, n_paths, p) ||
-                bgit_entry_for (source, n_source, path) ||
-                ((must_match || to_worktree) && ((*index)[j].flags2 & 0x4000))) {
-                j++;
+        size_t kept = 0;
+        const char *gone = "";      /* all stages go with the first */
+        for (size_t j = 0; j < *n; j++) {
+            bgit_index_entry *entry = &(*index)[j];
+            int again = !strcmp (entry->path, gone);
+            if (!again && (!bgit_specs_name (entry->path, paths, n_paths, p) ||
+                           bgit_entry_for (source, n_source, entry->path) ||
+                           ((must_match || to_worktree) && (entry->flags2 & 0x4000)))) {
+                (*index)[kept++] = *entry;
                 continue;
             }
             matched[p] = 1;
-            char *gone = strdup (path);
-            if (!gone) { rc = -1; break; }
-            if (to_worktree &&
-                !bgit_checkout_in_module (source, n_source, gone, paths, n_paths))
-                bgit_checkout_remove_entry (repo, gone, (*index)[j].mode);
-            bgit_index_remove_path (index, n, gone);
-            free (gone);
+            if (!again && to_worktree &&
+                !bgit_checkout_in_module (source, n_source, entry->path, paths, n_paths))
+                bgit_checkout_remove_entry (repo, entry->path, entry->mode);
+            if (*gone && !again) free ((char *) gone);
+            if (again) free (entry->path);
+            else gone = entry->path;
         }
+        if (*gone) free ((char *) gone);
+        *n = kept;
     }
     bgit_index_free_entries (source, n_source);
 

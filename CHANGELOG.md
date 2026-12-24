@@ -8,6 +8,7 @@ All notable changes to bash-os are recorded here. Versions follow
 ### Repairs
 
 - `git restore -s REVISION PATHS` during a merge with conflicts no longer deletes a file in conflict that the revision does not have. As with Git, it says that the path is unmerged and changes nothing.
+- `git checkout -- PATHS`, `git restore`, `git reset -- PATHS` and `git check-attr --stdin` no longer slow down with the square of the number of files: with 24,000 files 0.05 to 1 second in place of 3 to 14.
 
 ## 0.1.9 — 2026-12-23
 
