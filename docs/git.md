@@ -2340,6 +2340,8 @@ met most often:
 - the attributes `merge` and `diff` of `.gitattributes`, and `binary` for what
   they say about both: `check-attr` tells them, but a merge joins the lines of a
   file marked `-merge` all the same, and `diff` shows one marked `-diff` as text
+- `core.ignoreCase` in the rules of `.gitignore`: `*.key` does not keep `A.KEY`
+  out, whatever the setting is
 - choosing changes by hand: `add -p`, `-i` and `-e`, `commit -p`, `reset -p`,
   `checkout -p`, `stash -p`, `clean -i`
 - `checkout` and `switch` with `-m` or `--conflict=`, `checkout --ours` and
