@@ -2257,7 +2257,7 @@ bp_reject_open (const bp_opts *o, const char *name, char **tmp)
     }
     mode_t mask = umask (077);
     umask (mask);
-    FILE *fp = fchmod (fd, 0666 & ~mask) < 0 ? NULL : fdopen (fd, "w");
+    FILE *fp = fchmod (fd, there && o->reject ? st.st_mode & 0777 : 0666 & ~mask) < 0 ? NULL : fdopen (fd, "w");
     if (!fp) {
         int e = errno;
         close (fd);
@@ -2308,7 +2308,7 @@ bp_write_link (const char *name, const bp_outbuf *o)
 /* -o OUT: as GNU patch 2.8 does, every patched file of the patch goes to
    OUT in turn. The first one replaces OUT, later ones are appended. */
 static int
-bp_write_output (const bp_opts *o, const char *name, const bp_outbuf *out, mode_t mode)
+bp_write_output (const bp_opts *o, const char *name, const bp_outbuf *out)
 {
     if (!strcmp (o->output, "-")) return bp_write_lines (stdout, out);
     int fd;
@@ -2320,7 +2320,9 @@ bp_write_output (const bp_opts *o, const char *name, const bp_outbuf *out, mode_
            but the file that is read has to stay whole. */
         if (!there || S_ISREG (st.st_mode)
             || (leads && S_ISREG (to.st_mode) && stat (name, &from) == 0 && to.st_dev == from.st_dev && to.st_ino == from.st_ino)) {
-            if (bp_write_file (o->output, out, mode, 0) < 0) return -1;
+            /* The mode of the file that is read does not count: OUT keeps its
+               own, and a new one is for its owner only. */
+            if (bp_write_file (o->output, out, leads && S_ISREG (to.st_mode) ? to.st_mode & 0777 : 0600, 0) < 0) return -1;
             *o->output_started = 1;
             return 0;
         }
@@ -3041,7 +3043,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
                 if (unlink (name) < 0) { builtin_error ("**** Can't remove %s : %s", bp_qname (o, 0, name), strerror (errno)); rc = 2; }
                 else bp_prune_after_unlink (name);
             }
-        } else if ((o->output ? bp_write_output (o, name, &out, mode)
+        } else if ((o->output ? bp_write_output (o, name, &out)
                   : is_link ? bp_write_link (dest, &out) : bp_write_file (dest, &out, mode, transfer)) < 0) {
             builtin_error ("**** Can't create file %s : %s", bp_qname (o, 0, dest), strerror (errno));
             rc = 2;

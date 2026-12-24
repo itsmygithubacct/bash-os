@@ -34,6 +34,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `patch -o NAME` makes a new file for its owner only and keeps the mode of one that is there, as `patch -r NAME` does. It gave NAME the mode of the
+  file that was read, so a private file could become readable for others.
 - `git am` notes a patch as the one at hand only when all about it is written down. When that failed, as on a full disk, a second `git am --skip` left out a patch that nobody had seen, with status 0.
 - `git cherry-pick` and `git revert` of several commits stop when the list of what is left cannot be written. On a full disk the list was cut short, and the next step ended with status 0 without the other commits.
 - `ssh` with a `ProxyCommand` says to the server that it goes and closes the connection before it ends the command, and does not wait for one that goes on, as after
