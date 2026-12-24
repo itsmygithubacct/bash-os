@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Security
 
+- `git` followed `..` in the name of a ref. With a prepared `packed-refs`, as an unpacked archive can bring it, `git gc` and `git pack-refs` could delete a branch of another repository beside it, and `git branch -D`, `git tag -d` and `git update-ref -d` took such names too. Only files that hold nothing but one object id were affected. No name with an empty part, `.` or `..` leads to a file any more, neither to read nor to write nor to delete. `git clone` and `git fetch` pass over such names from the far end and bring the rest; before, the clone failed.
 - A restricted shell (`rbash`, `bash -r`, `set -r`) ran each program that is built into bash-os, whatever `PATH` held: an account limited by a `PATH` with a few links could read files with `cat`, or leave the restriction with `awk` or `env`. It has bash's own builtins only now, for a call by name, `command`, `builtin`, `type`, `hash`, `enable`, `help` and completion. Any other command is run when `PATH` leads to a program of that name.
 - `sshd` starts the shell of a session without a command as a login shell (`-bash`), as OpenSSH does. It did not read `/etc/profile` and `~/.bash_profile`, where the `PATH` of a restricted account is set. Such an account no longer gets `sftp` by the server that is built in where `sftp-server` is missing.
 

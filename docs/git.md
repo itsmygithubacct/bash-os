@@ -2294,6 +2294,12 @@ is the current one, and a deletion holds `packed-refs.lock` as well. Another
 program gets a tenth of a second to give a ref free, and a second for
 `packed-refs`. Where git waits for nothing, this does not either.
 
+No name of a ref leads out of the repository: one with an empty part, `.` or
+`..` stands for nothing, wherever it comes from. `clone` and `fetch` say
+`Ignoring funny ref` and go on with the others. A ref that another one points
+to by such a name is neither changed nor deleted, and `gc` and `pack-refs`
+leave files alone that lie behind a link inside `refs/`; git goes through both.
+
 `obj`, `index` and `pack` stay in-process, for shell loops that call them
 many times.
 

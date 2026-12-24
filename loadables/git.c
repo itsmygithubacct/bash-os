@@ -29037,12 +29037,25 @@ git_branch_remote (git_context *ctx, char *branch, size_t size)
     return bgit_config_get (&ctx->cfg, key);
 }
 
+/* A name that no ref can have, from the far end: say that it is passed over. */
+static int
+git_ref_funny (const char *name)
+{
+    if (bgit_ref_name_ok (name)) return 0;
+    fflush (stdout);
+    fputs ("error: * Ignoring funny ref '", stderr);
+    for (; *name; name++) fputc ((unsigned char) *name < ' ' || *name == 127 ? '?' : *name, stderr);
+    fputs ("' locally\n", stderr);
+    return 1;
+}
+
 /* One more ref to fetch into DST, which may be empty. */
 static int
 git_fetch_add (git_context *ctx, struct git_fetch_want **wants, size_t *n, size_t *cap,
                const bgit_proto_ref *ref, const char *dst, int forced, int asked)
 {
     char src[4096], id[41];
+    if (*dst && git_ref_funny (dst)) return 0;
     snprintf (src, sizeof src, "%s", ref->name);
     memcpy (id, ref->id, 41);
     for (size_t i = 0; *dst && i < *n; i++)
@@ -29921,6 +29934,7 @@ git_clone_bundle (git_context *ctx, const char *absolute, const char *source,
             if (bare) snprintf (local, sizeof local, "%s", name);
             else snprintf (local, sizeof local, "refs/remotes/%s/%s",
                            remote_name, branch);
+            if (git_ref_funny (local)) continue;
             all[n_all].name = savestring (local);
             memcpy (all[n_all++].sha, bundle.ids[i], 41);
             /* The branch to stand on: the one asked for, or one where the
@@ -29931,7 +29945,7 @@ git_clone_bundle (git_context *ctx, const char *absolute, const char *source,
                               : *head_id && !strcmp (bundle.ids[i], head_id) && rank >= best;
             if (take && !wanted) best = rank;
             if (take) snprintf (on_branch, sizeof on_branch, "%s", branch);
-        } else if (!strncmp (name, "refs/tags/", 10)) {
+        } else if (!strncmp (name, "refs/tags/", 10) && !git_ref_funny (name)) {
             all[n_all].name = savestring (name);
             memcpy (all[n_all++].sha, bundle.ids[i], 41);
         }
@@ -30435,7 +30449,7 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         snprintf (heads[n_heads].local, sizeof heads[n_heads].local,
                   "refs/remotes/%s/%s", remote_name, refs[i].name + 11);
         memcpy (heads[n_heads].id, refs[i].id, 41);
-        n_heads++;
+        if (!git_ref_funny (bare ? heads[n_heads].name : heads[n_heads].local)) n_heads++;
     }
     /* What the far end's HEAD names is what gets checked out, unless a
        branch was asked for by name. */
@@ -30532,7 +30546,8 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     if (!tags) status = GIT_EXIT_FATAL;
     for (size_t i = 0; !status && i < n_refs; i++) {
         if (strncmp (refs[i].name, "refs/tags/", 10) ||
-            (!with_tags && !(single && !strcmp (refs[i].name, at_tag)))) continue;
+            (!with_tags && !(single && !strcmp (refs[i].name, at_tag))) ||
+            git_ref_funny (refs[i].name)) continue;
         tags[n_tags].name = strdup (refs[i].name);
         if (!tags[n_tags].name) { status = GIT_EXIT_FATAL; break; }
         memcpy (tags[n_tags].sha, refs[i].id, 41);
