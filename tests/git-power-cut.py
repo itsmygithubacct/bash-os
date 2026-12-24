@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""The power goes in the middle of a git command, at each change of a name: only
+"""The power goes in the middle of a git command, at each change of a name
+and each new entry of a reflog: only
 what was synced is on the disk then. And the command is killed at any moment.
 Debian's git has to find the repository sound afterwards, with all that was in
 it before, and the command has to work when it is given again.
@@ -32,6 +33,10 @@ CASES = (
     ('stash', 'git stash -q'),
     ('merge', 'git checkout -q -- . && git merge -q -m merged side'),
     ('rebase', 'git checkout -q -- . && git rebase -q side'),
+    ('cherry-pick', 'git checkout -q -- . && git cherry-pick side >/dev/null'),
+    ('reset', 'git reset -q --hard side'),
+    ('update-ref', 'git update-ref -m moved refs/heads/side "$(git commit-tree -p side -m made side^{tree})"'),
+    ('fetch', 'git fetch -q ../o main:refs/heads/got'),
     ('repack', 'git repack -q -a -d'),
     ('gc', 'git gc -q --prune=now'),
 )
@@ -76,6 +81,8 @@ def prepare(top):
     git('stash -q', r), git('worktree add -q --detach ../w', r)
     open(top + '/w/staged', 'w').write('staged\n')
     git('add staged', top + '/w')
+    git(f'clone -q --no-local -b main {r} {top}/o', top), open(top + '/o/far', 'w').write('far\n')
+    git('add far', top + '/o'), git('commit -qm far', top + '/o')
     for i in range(6):
         open(f'{r}/a/f{i}', 'a').write('changed\n')
         open(f'{r}/a/b/new{i}', 'w').write(f'new {i}\n')
@@ -110,13 +117,13 @@ def sound(name, top, before, line):
         for f in files:
             if f.endswith('.lock'):
                 os.unlink(os.path.join(root, f))
-    for state in ('rebase --abort', 'merge --abort'):
+    for state in ('rebase --abort', 'merge --abort', 'cherry-pick --abort'):
         git(state, top + '/r')
-    if name in ('merge', 'rebase'):         # files may be written already, and are in the way then, as with git
+    if name in ('merge', 'rebase', 'cherry-pick'):         # files may be written already, and are in the way then, as with git
         shutil.rmtree(top + '/r/.git/rebase-merge', ignore_errors=True)
         git('reset -q --hard', top + '/r'), git('clean -fdq', top + '/r')
     code, said = ours(line, top + '/r')
-    if code and not re.search('nothing (added )?to commit|No local changes|working tree clean', said):
+    if code and not re.search('nothing (added )?to commit|No local changes|working tree clean|cherry-pick is now empty', said):
         return f'again: {code} {said[:300]}'
     return git('fsck --full --strict', top + '/r').returncode and 'fsck after the second try'
 
@@ -160,7 +167,7 @@ def main():
         for name, line in CASES:
             if only != [''] and name not in only:
                 continue
-            cuts, kills, whole = 0, 15, 0
+            cuts, kills, whole = 0, int(os.environ.get('GIT_POWER_CUT_KILLS', 30)), 0
             for at in range(1, 400):
                 begin = time.time()
                 cut, wrong = once(name, line, at)

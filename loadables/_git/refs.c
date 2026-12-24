@@ -358,6 +358,9 @@ bgit_reflog_append (const bgit_repo *repo, const char *refname,
             !strcmp (bgit_head_logged.message, message ? message : "")) return 0;
     }
     if (bgit_reflog_path (repo, refname, path, sizeof path) < 0) return -1;
+    /* No entry names an object that is not on the disk under its name yet: whoever
+       ends the command here would leave a log that fsck calls invalid. */
+    if (bgit_loose_settle () < 0) return -1;
     int always = strcmp (refname, "HEAD") == 0 ||
                  strcmp (refname, "refs/stash") == 0 ||
                  strncmp (refname, "refs/heads/", 11) == 0 ||
@@ -649,7 +652,9 @@ bgit_ref_update (const bgit_repo *repo, const char *refname,
     bgit_head_logged.is = 0;
     int bad = bgit_ref_check_old (repo, refname, old_sha, current, &exists) < 0 ||
               (!exists && bgit_ref_no_room (repo, refname)) ||
-              bgit_lock_write (&lock, line, (size_t) len) < 0;
+              bgit_lock_write (&lock, line, (size_t) len) < 0 ||
+              /* The objects first, then the logs, then the ref. */
+              bgit_loose_settle_with (lock.fd, lock.lock_path) < 0;
     /* A ref set to what it already held has not moved, and git's log of it
        records moves. HEAD is written elsewhere, where a checkout logs the
        move whether the id changed or not. The logs come first, HEAD's as well when
