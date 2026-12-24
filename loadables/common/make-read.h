@@ -1431,6 +1431,8 @@ MK_STATE struct mk_makefile *mk_makefiles, **mk_last_makefile = &mk_makefiles;
 MK_STATE char **mk_include_dirs;
 MK_STATE int mk_n_include_dirs;
 
+static void mk_on_interrupt (void);
+
 static char *
 mk_slurp (int fd, size_t *len)
 {
@@ -1439,8 +1441,10 @@ mk_slurp (int fd, size_t *len)
     ssize_t got;
     while ((got = read (fd, block, sizeof block)) != 0) {
         if (got < 0) {
-            if (errno == EINTR)
+            if (errno == EINTR) {
+                mk_on_interrupt ();
                 continue;
+            }
             return NULL;
         }
         mk_put (&all, block, got);

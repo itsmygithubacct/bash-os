@@ -24,6 +24,7 @@
 #include <utmp.h>
 #include "bos-utmp.h"
 #include "loadables.h"
+#include "utility-signal.h"
 #include "gnu-quote.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -138,7 +139,7 @@ names_from_file (const char *path, int check_pids,
         ssize_t got;
         do
             got = read (fd, &u, sizeof u);
-        while (got < 0 && errno == EINTR);
+        while (got < 0 && errno == EINTR && !bos_program_is_dead ());
         if (got != (ssize_t) sizeof u)
             break;
         char user[sizeof u.ut_user + 1];

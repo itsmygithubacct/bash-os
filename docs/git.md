@@ -919,6 +919,10 @@ can move objects meanwhile. git itself does not look. A `file://` address and `-
 always go over the protocol. A clone goes into a new folder or an empty one
 and nowhere else, and one that fails takes away what it began.
 
+A clone ended by a signal takes away what it has made, and a folder that was
+there before stays, emptied. What is mounted somewhere inside is left alone;
+git deletes the files in it.
+
 `git clone <file>` clones straight from a bundle: the refs come out of the
 header, the objects out of the pack, and what is made is a clone like any
 other — tracking refs, the branch the bundle's HEAD was on, that branch

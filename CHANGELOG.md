@@ -17,6 +17,10 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `^\` (SIGQUIT) ends every built-in command that stands for a program, as it ends programs of Debian: the script goes on with status 131 and says `Quit`, a trap on `QUIT` runs after the command, and `trap '' QUIT` protects it. `grep`, `sed`, `awk`, `sort`, `cp`, `gzip`, `diff`, `yes` and some sixty others ignored it. What such a command has not written is lost, and a file that it would have replaced stays as it was: `sort -o F F`, `sed -i`, `gzip`, `mv` to another disk. `less`, `more`, `vi`, `ed`, `nano`, `su` and `newgrp` keep the key for themselves, and `timeout` runs its command where the key does not reach it. `make` ends while it reads a makefile, and a trap on `QUIT` runs after the program of `env` and `nohup`. `make` ends with status 1, after what it was making has been removed.
+- `env CMD &` in a script: the command ignores `^C` and `^\`, as every command in the background does there.
+- `env nohup CMD &`, `nice env CMD &` and other pairs of built-in commands that run a command: `$!` is CMD, as with programs. `kill $!` ended only the shell in between, and CMD went on. What `env --default-signal` and `--ignore-signal` set holds below the second one too.
+- `git clone` that a signal ends (`^C` too) removes what it made; it left an empty or half filled folder, and the next try said that it "already exists and is not an empty directory".
 - A conflict after `git pull` names the other side by its id in the marker, as Git does.
 - A merge of a binary file with several bases keeps the version before both in the made-up base.
 - `git stash push -u` and `-a` with a path that names nothing, or an ignored one with `-u`, say so with status 1 and leave the files, as Git does. They stashed the other paths without a word. No entry is made in that case.

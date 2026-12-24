@@ -8,6 +8,8 @@
 #ifndef BASHOS_TAR_VOLUME_H
 #define BASHOS_TAR_VOLUME_H
 
+#include "utility-signal.h"
+
 struct tar_volume {
     int on, writing, posix, failed;
     const char **names; size_t nnames, cursor;
@@ -182,7 +184,7 @@ static int tar_volume_ask(struct tar_volume *v)
         fprintf(stderr, "\aPrepare volume #%d for %s and hit return: ", v->first + v->number - 1, q);
         fflush(stderr);
         while (in >= 0 && ((got = read(in, &c, 1)) > 0 || (got < 0 && errno == EINTR))) {
-            if (got < 0) { QUIT; continue; }
+            if (got < 0) { QUIT; if (bos_program_is_dead ()) break; continue; }
             if (c == '\n') break;
             if (n < sizeof line - 1) line[n++] = c;
         }

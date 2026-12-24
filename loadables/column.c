@@ -86,6 +86,7 @@
 #include <sys/ioctl.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "shim-prog-name.h"
 #include "closed-stdout.h"
 #include "gnu-longopt.h"
@@ -156,7 +157,7 @@ bcol_getline (FILE *fp, char **out, size_t *cap)
     }
   size_t len = 0;
   int c;
-  while ((c = fgetc (fp)) != EOF)
+  while (!bos_program_is_dead () && (c = fgetc (fp)) != EOF)
     {
       if (len + 1 >= *cap)
         {

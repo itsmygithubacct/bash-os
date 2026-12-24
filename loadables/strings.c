@@ -12,6 +12,7 @@
 #include <errno.h>
 #include <limits.h>
 #include "loadables.h"
+#include "utility-signal.h"
 #include "gnu-longopt.h"
 
 /* Own stdin's stdio state for this invocation. Bash's persistent stdin FILE
@@ -115,7 +116,7 @@ static int strings_stream(FILE *f, int min, const char *fname,
             if (!nb) { free (data); builtin_error ("realloc"); return 1; }
             data = nb; cap = nc;
         }
-        size_t got = fread (data + n, 1, cap - n, f);
+        size_t got = bos_fread (data + n, 1, cap - n, f);
         n += got;
         if (got == 0) break;
     }

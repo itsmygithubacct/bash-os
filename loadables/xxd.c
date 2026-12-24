@@ -26,6 +26,7 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 
 enum xx_kind { XX_HEX, XX_BITS, XX_LITTLE, XX_PLAIN, XX_INCLUDE };
 
@@ -327,7 +328,7 @@ static long
 xx_read (FILE *fi, unsigned char *buf, long want, long long *left)
 {
     if (*left >= 0 && want > *left) want = (long) *left;
-    long n = (long) fread (buf, 1, (size_t) want, fi);
+    long n = (long) bos_fread (buf, 1, (size_t) want, fi);
     if (*left >= 0) *left -= n;
     return n;
 }
@@ -599,7 +600,7 @@ xxd_builtin (WORD_LIST *list)
                     unsigned char skip[4096];
                     long long n = x.seek;
                     while (n > 0) {
-                        size_t r = fread (skip, 1, n > (long long) sizeof skip ? sizeof skip : (size_t) n, fi);
+                        size_t r = bos_fread (skip, 1, n > (long long) sizeof skip ? sizeof skip : (size_t) n, fi);
                         if (!r) break;
                         n -= (long long) r;
                     }

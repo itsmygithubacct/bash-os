@@ -9,36 +9,100 @@
  #if defined (HAVE_SYS_PARAM_H)
  #  include <sys/param.h>
  #endif
-@@ -5890,6 +5892,203 @@
+@@ -5890,6 +5892,289 @@
    return (result == EXECUTION_SUCCESS) ? bashos_write_failure_status (name) : result;
  }
 
 +/* bash-os: SIGQUIT and SIGPIPE end a program, and the shell that started it
 +   goes on. A builtin that stands in for the program is in the shell's own
-+   process, where SIGQUIT is ignored and SIGPIPE would end the shell. For the
-+   tools listed here a handler only notes the signal. The call that waited or
-+   wrote fails, the tool closes what it has open and returns, and the status
-+   says what a program's would: nothing is left behind in the shell. Only
-+   tools that end soon after a failed call may be listed; all others get the
-+   signals as the shell has them. */
++   process, where SIGQUIT is ignored and SIGPIPE would end the shell. A
++   handler only notes the signal. The call that waited or wrote fails, the
++   tool closes what it has open and returns, and the status says what a
++   program's would: nothing is left behind in the shell. SIGQUIT is noted for
++   every tool but those that have a use of their own for the key; SIGPIPE only
++   for the tools listed, which end soon after a failed write. */
 +volatile sig_atomic_t bashos_utility_signal = 0;
-+static timer_t bashos_utility_timer;
-+static int bashos_utility_timed;
++static int bashos_utility_timer;	/* as the kernel numbers it */
++static volatile sig_atomic_t bashos_utility_timed;
++static pid_t bashos_utility_shell;	/* the process that notes signals now */
++static int bashos_utility_ended;	/* what ended the last tool */
++static volatile int bashos_muted[2] = { -1, -1 };
++static dev_t bashos_null_device;
++extern void trap_handler (int);
++
++/* Nobody sees what a tool still writes for which a signal came that would have
++   ended a program. Only system calls, for handlers. */
++static void
++bashos_mute_output (void)
++{
++  struct stat st;
++  int i, null;
++
++  if (bashos_muted[0] >= 0 || bashos_muted[1] >= 0)
++    return;
++  null = open ("/dev/null", O_WRONLY|O_CLOEXEC);
++  if (null < 0)
++    return;
++  if (fstat (null, &st) == 0)
++    bashos_null_device = st.st_rdev;
++  for (i = 0; i < 2; i++)
++    {
++      bashos_muted[i] = fcntl (i + 1, F_DUPFD_CLOEXEC, 10);
++      if (bashos_muted[i] >= 0)
++	dup2 (null, i + 1);
++    }
++  close (null);
++}
++
++/* The output as it was, but where the tool itself has put it back. */
++static void
++bashos_unmute_output (void)
++{
++  struct stat st;
++  int i;
++
++  for (i = 0; i < 2; i++)
++    if (bashos_muted[i] >= 0)
++      {
++	if (fstat (i + 1, &st) < 0 || (S_ISCHR (st.st_mode) && st.st_rdev == bashos_null_device))
++	  dup2 (bashos_muted[i], i + 1);
++	close (bashos_muted[i]);
++	bashos_muted[i] = -1;
++      }
++}
 +
 +/* A SIGQUIT that comes shortly before a call would leave that call waiting,
-+   so it comes again until the tool is back. */
++   so it comes again until the tool is back. Only system calls here. A process
++   that the tool started and that is still this program ends as it would. */
 +static void
 +bashos_note_signal (int sig)
 +{
 +  static const struct itimerspec again = { { 0, 50000000 }, { 0, 50000000 } };
++  struct sigevent event;
 +  int e;
 +
-+  if (bashos_utility_signal)
-+    return;
-+  bashos_utility_signal = sig;
 +  e = errno;
-+  if (sig == SIGQUIT && bashos_utility_timed)
-+    timer_settime (bashos_utility_timer, 0, &again, (struct itimerspec *)NULL);
++  if (getpid () != bashos_utility_shell)
++    {
++      signal (sig, SIG_DFL);
++      kill (getpid (), sig);
++    }
++  else if (bashos_utility_signal == 0)
++    {
++      bashos_utility_signal = sig;
++      if (sig == SIGQUIT)
++	{
++	  bashos_mute_output ();
++	  memset (&event, 0, sizeof event);
++	  event.sigev_notify = SIGEV_SIGNAL;
++	  event.sigev_signo = SIGQUIT;
++	  if (syscall (SYS_timer_create, CLOCK_MONOTONIC, &event, &bashos_utility_timer) == 0)
++	    {
++	      bashos_utility_timed = 1;
++	      syscall (SYS_timer_settime, bashos_utility_timer, 0, &again, NULL);
++	    }
++	}
++    }
 +  errno = e;
 +}
 +
@@ -47,7 +111,6 @@
 +   here on nobody sees what the tool still writes, and the signal comes again
 +   until the tool has given up the call that it waits in. */
 +static volatile sig_atomic_t bashos_utility_runs;
-+static volatile int bashos_muted[2] = { -1, -1 };
 +static int bashos_mute_timer;
 +static volatile sig_atomic_t bashos_mute_timed;
 +static REDIRECT *bashos_utility_undo;	/* the redirections of the tool */
@@ -58,20 +121,12 @@
 +{
 +  static const struct itimerspec again = { { 0, 50000000 }, { 0, 50000000 } };
 +  struct sigevent event;
-+  int e, i, null;
++  int e;
 +
-+  if (bashos_utility_runs == 0 || bashos_muted[0] >= 0 || bashos_muted[1] >= 0 || bashos_mute_timed)
++  if (bashos_utility_runs == 0 || bashos_mute_timed)
 +    return;
 +  e = errno;
-+  null = open ("/dev/null", O_WRONLY|O_CLOEXEC);
-+  for (i = 0; i < 2 && null >= 0; i++)
-+    {
-+      bashos_muted[i] = fcntl (i + 1, F_DUPFD_CLOEXEC, 10);
-+      if (bashos_muted[i] >= 0)
-+	dup2 (null, i + 1);
-+    }
-+  if (null >= 0)
-+    close (null);
++  bashos_mute_output ();
 +  /* The others end the shell when they come twice. */
 +  if (sig == SIGTERM || sig == SIGHUP || sig == SIGINT)
 +    {
@@ -94,19 +149,13 @@
 +bashos_utility_unmute (int ends)
 +{
 +  REDIRECT *undo = bashos_utility_undo;
-+  int i, runs = bashos_utility_runs;
++  int runs = bashos_utility_runs;
 +
 +  if (bashos_mute_timed)
 +    syscall (SYS_timer_delete, bashos_mute_timer);
 +  bashos_mute_timed = 0;
 +  bashos_utility_runs = 0;
-+  for (i = 0; i < 2; i++)
-+    if (bashos_muted[i] >= 0)
-+      {
-+	dup2 (bashos_muted[i], i + 1);
-+	close (bashos_muted[i]);
-+	bashos_muted[i] = -1;
-+      }
++  bashos_unmute_output ();
 +  if (ends && runs)
 +    {
 +      fpurge (stdout);
@@ -126,8 +175,10 @@
 +{
 +  int i;
 +
++  if (bashos_utility_shell != getpid ())
++    return;
 +  if (bashos_utility_timed)
-+    timer_delete (bashos_utility_timer);
++    syscall (SYS_timer_delete, bashos_utility_timer);
 +  bashos_utility_timed = 0;
 +  for (i = 0; i < 2; i++)
 +    if (bashos_utility_held[i])
@@ -136,29 +187,41 @@
 +	bashos_utility_held[i] = 0;
 +      }
 +  bashos_utility_signal = 0;
++  bashos_utility_shell = 0;
++  bashos_unmute_output ();
 +}
 +
 +/* Before the builtin NAME; 1: bashos_utility_signals_end has to follow. */
 +static int
 +bashos_utility_signals_begin (const char *name)
 +{
++  /* These end soon after a failed write. */
 +  static const char *const noted[] = { "sleep", "cat", "head", "tail", "wc", "tee", "tr", "cut",
 +                                       "uniq", "md5sum", "sha1sum", "sha224sum", "sha256sum",
 +                                       "sha384sum", "sha512sum", 0 };
++  /* These ignore the key, or read it as an order, or hand it on. */
++  static const char *const own[] = { "agetty", "ed", "ex", "less", "login", "make", "more", "nano", "newgrp",
++                                     "sg", "su", "sulogin", "timeout", "vi", "view", 0 };
 +  struct sigaction act;
-+  struct sigevent event;
 +  SigHandler *had;
-+  int i, sig;
++  int i, sig, pipes;
 +
++  /* A tool that another tool runs in this process is a part of that one. */
++  if (interactive_shell || bashos_utility_shell == getpid () || bashos_standalone_command (name) == 0)
++    return 0;
++  for (i = 0; own[i]; i++)
++    if (STREQ (name, own[i]))
++      return 0;
 +  for (i = 0; noted[i] && STREQ (name, noted[i]) == 0; i++)
 +    ;
-+  if (noted[i] == 0 || interactive_shell || bashos_standalone_command (name) == 0)
-+    return 0;
++  pipes = noted[i] != 0;
 +
 +  memset (&act, 0, sizeof act);
 +  sigemptyset (&act.sa_mask);
 +  act.sa_handler = bashos_note_signal;
 +  bashos_utility_signal = 0;
++  bashos_utility_timed = 0;
++  bashos_utility_shell = getpid ();
 +  begin_unwind_frame ("bashos-utility-signals");
 +  add_unwind_protect (bashos_utility_signals_back, (void *)NULL);
 +  for (i = 0; i < 2; i++)
@@ -166,21 +229,14 @@
 +      /* The shell's own ignore of SIGQUIT; the default of SIGPIPE, or the
 +	 handler that is there for a trap on EXIT. */
 +      sig = bashos_utility_signals[i];
-+      bashos_utility_held[i] = sigaction (sig, (struct sigaction *)NULL, &bashos_utility_actions[i]) == 0;
++      bashos_utility_held[i] = (sig != SIGPIPE || pipes) && sigaction (sig, (struct sigaction *)NULL, &bashos_utility_actions[i]) == 0;
 +      had = bashos_utility_actions[i].sa_handler;
 +      bashos_utility_held[i] = bashos_utility_held[i]
-+	&& (sig == SIGQUIT ? had == SIG_IGN : had == SIG_DFL || had == (SigHandler *)termsig_sighandler)
-+	&& signal_is_trapped (sig) == 0
++	&& (sig == SIGQUIT ? (had == SIG_IGN || had == (SigHandler *)trap_handler) && signal_is_ignored (sig) == 0
++			   : (had == SIG_DFL || had == (SigHandler *)termsig_sighandler) && signal_is_trapped (sig) == 0)
 +	&& (sig != SIGQUIT || (signal_is_hard_ignored (sig) == 0 && signal_is_async_ignored (sig) == 0));
 +      if (bashos_utility_held[i])
 +	sigaction (sig, &act, (struct sigaction *)NULL);
-+    }
-+  if (bashos_utility_held[0])
-+    {
-+      memset (&event, 0, sizeof event);
-+      event.sigev_notify = SIGEV_SIGNAL;
-+      event.sigev_signo = SIGQUIT;
-+      bashos_utility_timed = timer_create (CLOCK_MONOTONIC, &event, &bashos_utility_timer) == 0;
 +    }
 +  return 1;
 +}
@@ -189,7 +245,7 @@
 +static int
 +bashos_utility_signals_end (int result)
 +{
-+  int sig;
++  int sig, trapped = bashos_utility_held[0] && signal_is_trapped (SIGQUIT);
 +
 +  if (bashos_utility_held[1] && bashos_utility_signal == 0)
 +    {
@@ -207,13 +263,43 @@
 +  fpurge (stdout);
 +  clearerr (stdout);
 +  bashos_stdout_errno = errno = 0;
++  bashos_utility_ended = sig;
++  /* The trap of the script runs when the command is over. */
++  if (sig == SIGQUIT && trapped)
++    kill (getpid (), SIGQUIT);
 +  return 128 + sig;
++}
++
++/* A signal has ended a tool, whose redirections are undone now. LAST: a program
++   would be the shell's own process, which had nothing left to do. Else the
++   shell says so, as after a program. */
++static void
++bashos_utility_gone (int last)
++{
++  int sig = bashos_utility_ended;
++
++  bashos_utility_ended = 0;
++  if (last && signal_is_trapped (sig) == 0)
++    {
++      signal (sig, SIG_DFL);
++      kill (getpid (), sig);
++    }
++  /* Where a trap runs now, bash says no more than the name of the signal. */
++  if (sig == SIGQUIT && signal_is_trapped (sig))
++    fprintf (stderr, "%s\n", strsignal (sig));
++  else if (sig == SIGQUIT)
++    {
++      fprintf (stderr, "%s: line %d: %5ld %-24s%s\n", get_name_for_error (), executing_line_number (),
++	       (long) getpid (), strsignal (sig),
++	       the_printed_command_except_trap ? the_printed_command_except_trap : "");
++      fflush (stderr);
++    }
 +}
 +
  static int
  execute_builtin (sh_builtin_func_t *builtin, WORD_LIST *words, int flags, int subshell)
  {
-@@ -6024,6 +6223,9 @@
+@@ -6024,6 +6309,9 @@
              free (path);
            }
        }
@@ -223,7 +309,7 @@
      result = bashos_gnu_help (words->word->word, words->next);
      if (result < 0)
        {
-@@ -6038,6 +6240,15 @@
+@@ -6038,6 +6326,15 @@
        result = EXECUTION_SUCCESS;	/* a failed --help write: reported below */
      if (env_utility)
        array_needs_making = 1;
@@ -239,7 +325,7 @@
      if (wcheck)
        result = bashos_write_status (words->word->word, result);
    }
-@@ -6678,7 +6889,12 @@
+@@ -6678,7 +6975,12 @@
      }
 
    if (builtin)
@@ -253,10 +339,13 @@
    else
      result = execute_function (var, words, flags, fds_to_close, 0, 0);
 
-@@ -6740,6 +6956,12 @@
+@@ -6740,6 +7042,15 @@
    discard_unwind_frame ("saved_fifos");
  #endif
 
++  if (bashos_utility_ended && builtin && interactive_shell == 0)
++    bashos_utility_gone (flags & CMD_NO_FORK);
++
 +  /* As after a program: the redirections around the tool still hold for a
 +     trap on EXIT. Not while another tool runs, which has to clean up. */
 +  if (terminating_signal && builtin && bashos_utility_runs == 0 &&
@@ -268,7 +357,7 @@
 
 --- builtins/common.c
 +++ builtins/common.c
-@@ -113,12 +113,15 @@
+@@ -113,12 +116,15 @@
  }
 
  extern void bashos_stdout_error (void);
@@ -284,7 +373,7 @@
    bashos_stdout_error ();
    builtin_error_prolog ();
 
-@@ -134,6 +137,8 @@
+@@ -134,6 +140,8 @@
  {
    va_list args;
 
@@ -293,7 +382,7 @@
    bashos_stdout_error ();
    builtin_error_prolog ();
    fprintf (stderr, _("warning: "));
-@@ -438,6 +443,12 @@
+@@ -438,6 +446,12 @@
  sh_chkwrite (int s)
  {
    QUIT;
@@ -308,7 +397,7 @@
    if (ferror (stdout))
 --- sig.c
 +++ sig.c
-@@ -527,8 +527,12 @@
+@@ -527,8 +530,12 @@
  }
 
  static int handling_termsig = 0;
@@ -321,7 +410,7 @@
  termsig_sighandler (int sig)
  {
    /* If we get called twice with the same signal before handling it,
-@@ -581,8 +585,9 @@
+@@ -581,8 +588,9 @@
    if (handling_termsig)
      kill_shell (sig);		/* just short-circuit now */
 
@@ -331,7 +420,7 @@
    if (terminate_immediately)
      {
  #if defined (HISTORY)
-@@ -620,8 +625,9 @@
+@@ -620,8 +628,9 @@
       block multiple occurrences of the terminating signals while running. */
    if (handling_termsig)
      return;
@@ -341,3 +430,34 @@
    terminating_signal = 0;	/* keep macro from re-testing true. */
 
    if (sig == SIGPIPE && builtin_catch_sigpipe)
+--- trap.c
++++ trap.c
+@@ -1731,6 +1731,28 @@
+   return (sigmodes[sig] & SIG_ASYNCSIG);
+ }
+
++/* A builtin that runs as a program of its own in this process, below a wrapper
++   such as env or nohup, finds the signals as a program does at its start: what
++   is ignored now stays so, and all others are at their default. */
++void
++bashos_signals_at_entry (void)
++{
++  struct sigaction now;
++  int sig;
++
++  for (sig = 1; sig < NSIG; sig++)
++    {
++      if (sig == SIGCHLD || sigaction (sig, (struct sigaction *)NULL, &now) < 0)
++	continue;
++      if (now.sa_handler != SIG_IGN && now.sa_handler != SIG_DFL)
++	continue;
++      sigmodes[sig] &= ~(SIG_ASYNCSIG|SIG_IGNORED|SIG_HARD_IGNORE);
++      original_signals[sig] = now.sa_handler;
++      if (now.sa_handler == SIG_IGN)
++	sigmodes[sig] |= SIG_HARD_IGNORE;
++    }
++}
++
+ int
+ signal_in_progress (int sig)
+ {

@@ -1976,7 +1976,7 @@ bf_ok_prompt (bf_expr *e, const char *path, bf_ctx *ctx)
         if (ctx->ok_pos == ctx->ok_len)
         {
             ssize_t n = read (0, ctx->ok_buf, sizeof ctx->ok_buf);
-            if (n < 0 && errno == EINTR) continue;
+            if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
             if (n <= 0) break;
             ctx->ok_len = (size_t) n;
             ctx->ok_pos = 0;

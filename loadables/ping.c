@@ -82,6 +82,7 @@
 #include <poll.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 
 extern char *this_command_name;
 #include "unwind_prot.h"
@@ -547,6 +548,7 @@ bp_echo_main (int count, double interval_ms, double timeout_ms,
   for (int seq = 1; until ? received < count : seq <= count; seq++)
     {
       QUIT;
+      if (bos_program_is_dead ()) { failed = 1; break; }
       if (signal_is_pending (SIGINT)) goto interrupted;
       double tsend = bp_now_ms ();
       if (!isfinite (tsend)) goto clock_error;
@@ -583,6 +585,7 @@ bp_echo_main (int count, double interval_ms, double timeout_ms,
       for (;;)
         {
           QUIT;
+          if (bos_program_is_dead ()) { failed = 1; break; }
           if (signal_is_pending (SIGINT)) goto interrupted;
           double now = bp_now_ms ();
           if (!isfinite (now)) goto clock_error;
@@ -678,6 +681,7 @@ bp_echo_main (int count, double interval_ms, double timeout_ms,
           for (;;)
             {
               QUIT;
+              if (bos_program_is_dead ()) { failed = 1; break; }
               if (signal_is_pending (SIGINT)) goto interrupted;
               double now = bp_now_ms ();
               if (!isfinite (now)) goto clock_error;

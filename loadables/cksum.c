@@ -51,6 +51,7 @@
 #include "_mbedtls_sha512.h"
 #include "_monocypher_monocypher.h"
 #include "loadables.h"
+#include "utility-signal.h"
 #include "gnu-longopt.h"
 #include "name-error.h"
 #include "gnu-quote.h"
@@ -85,7 +86,7 @@ bck_compute_fd (int fd, uint32_t *crc_out, uint64_t *bytes_out)
     uint64_t bytes = 0;
     unsigned char buf[8192];
     ssize_t n = 0;
-    while ((n = read (fd, buf, sizeof buf)) > 0) {
+    while ((n = bos_read (fd, buf, sizeof buf)) > 0) {
         for (ssize_t i = 0; i < n; i++) {
             crc = (crc << 8) ^ bck_table[((crc >> 24) ^ buf[i]) & 0xFF];
         }
@@ -154,7 +155,7 @@ bck_compute_legacy_fd (int fd, enum bck_alg alg, uint32_t *value, uint64_t *byte
         }
         table_ready = 1;
     }
-    while ((n = read (fd, buf, sizeof buf)) > 0) {
+    while ((n = bos_read (fd, buf, sizeof buf)) > 0) {
         for (ssize_t i = 0; i < n; i++) {
             if (alg == BCK_ALG_BSD) {
                 bsd = (bsd >> 1) + ((bsd & 1) << 15);
@@ -263,11 +264,11 @@ static int bck_pend_cr;
 static ssize_t
 bck_read_digest (int fd, unsigned char *buf, size_t cap)
 {
-    if (!bck_universal && !bck_bits) return read (fd, buf, cap);
+    if (!bck_universal && !bck_bits) return bos_read (fd, buf, cap);
     unsigned char raw[8192];
     for (;;) {
         size_t count = cap - bck_pend_cr;
-        ssize_t n = read (fd, raw, count < sizeof raw ? count : sizeof raw);
+        ssize_t n = bos_read (fd, raw, count < sizeof raw ? count : sizeof raw);
         if (n < 0) return n;
         size_t used = 0;
         if (bck_bits) {

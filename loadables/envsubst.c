@@ -13,6 +13,7 @@
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 #include "exported-env.h"
+#include "utility-signal.h"
 
 static const struct bos_longopt es_options[] = {
     { "help", BOS_NO_ARG, 'h' }, { "variables", BOS_NO_ARG, 'v' }, { "version", BOS_NO_ARG, 'V' }, { NULL, 0, 0 }
@@ -152,7 +153,7 @@ envsubst_builtin (WORD_LIST *list)
     while (!variables) {
         unsigned char block[16384];
         ssize_t n = read (STDIN_FILENO, block, sizeof block);
-        if (n < 0 && errno == EINTR && !interrupt_state && !terminating_signal)
+        if (n < 0 && errno == EINTR && !interrupt_state && !bos_program_is_dead ())
             continue;
         if (n < 0 && errno != EINTR) {
             int why = errno;

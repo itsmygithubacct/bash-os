@@ -49,6 +49,7 @@
 #include "loadables.h"
 #include "gnu-quote.h"
 #include "gnu-longopt.h"
+#include "utility-signal.h"
 
 /* Directories deeper than this give up their parent's descriptor while
    they are processed and reopen it through "..", so a deep tree does not
@@ -219,7 +220,7 @@ rm_fail (rm_state *s, const char *path, int error)
 static int
 rm_interrupted (rm_state *s)
 {
-  if (interrupt_state || terminating_signal)
+  if (interrupt_state || bos_program_is_dead ())
     s->stopped = 1;
   return s->stopped;
 }

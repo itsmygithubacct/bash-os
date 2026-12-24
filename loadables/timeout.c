@@ -392,9 +392,16 @@ timeout_builtin (WORD_LIST *list)
             if (ignored && (signal_is_async_ignored (sk)
                             || signal_is_hard_ignored (sk)))
                 user_only[k] = 1;
+            /* Nor does ^\ reach a program that leads a group of its own. */
+            if (sk == SIGQUIT && !foreground && !bto_share_group && getpgrp () != getpid ())
+                user_only[k] = 1;
             sigaddset (&relay_set, sk);
             continue;
         }
+        /* ^\ and SIGQUIT are nothing to a shell that waits for timeout, and
+           CMD is in a group of its own. A trap runs when timeout has ended. */
+        if (sk == SIGQUIT)
+            continue;
         /* A signal the shell holds blocked, or that `trap ''` has the
            shell ignore, stays the shell's. */
         if (sigismember (&prev_set, sk))

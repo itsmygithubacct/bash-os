@@ -31,6 +31,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include "loadables.h"
+#include "utility-signal.h"
 #include "_lz4_lz4.h"
 #include "_lz4_lz4hc.h"
 #define LZ4F_STATIC_LINKING_ONLY
@@ -120,7 +121,7 @@ write_all (int fd, const void *buf, size_t n)
   while (n)
     {
       ssize_t w = write (fd, p, n);
-      if (w < 0) { if (errno == EINTR) { QUIT; continue; } return -1; }
+      if (w < 0) { if (errno == EINTR && !bos_program_is_dead ()) { QUIT; continue; } return -1; }
       p += w; n -= (size_t) w;
     }
   return 0;
@@ -134,7 +135,7 @@ read_full (int fd, void *buf, size_t n)
   while (got < n)
     {
       ssize_t r = read (fd, (char *) buf + got, n - got);
-      if (r < 0) { if (errno == EINTR) { QUIT; continue; } return -1; }
+      if (r < 0) { if (errno == EINTR && !bos_program_is_dead ()) { QUIT; continue; } return -1; }
       if (r == 0) break;
       got += (size_t) r;
     }
@@ -340,6 +341,7 @@ compress_one (const char *src, const char *dst, const struct lzopt *o)
               lz_progress ("\rRead : %u MiB   ==> %.2f%%   ", (unsigned) (insize >> 20), (double) outsize / (double) insize * 100.);
               if (write_all (out, obuf, c) < 0) { rc = lz_die (46, "Write error : cannot write compressed block"); goto done; }
               QUIT;
+              if (bos_program_is_dead ()) { rc = -1; goto done; }
               n = read_full (in, ibuf, LZ_CHUNK);
               if (n < 0) { rc = lz_die (47, "Error reading %s ", src); goto done; }
               insize += (unsigned long long) n;
@@ -462,7 +464,7 @@ decode_stream (int in, int out, const struct lzopt *o, unsigned long long *total
             {
               size_t pos = 0;
               r = read (in, ib, icap);
-              if (r < 0) { if (errno == EINTR) { QUIT; continue; } rc = lz_die (26, "Read error"); break; }
+              if (r < 0) { if (errno == EINTR && !bos_program_is_dead ()) { QUIT; continue; } rc = lz_die (26, "Read error"); break; }
               if (r == 0) break;
               while (pos < (size_t) r)
                 {
@@ -489,6 +491,7 @@ decode_stream (int in, int out, const struct lzopt *o, unsigned long long *total
                   *total += osz;
                 }
               QUIT;
+              if (rc == 0 && bos_program_is_dead ()) { rc = -1; break; }
             }
           if (rc == 0 && LZ4F_isError (hint))
             rc = lz_die (34, "Decompression error : %s", LZ4F_getErrorName (hint));
@@ -508,7 +511,7 @@ decode_stream (int in, int out, const struct lzopt *o, unsigned long long *total
               *total += 4;
               while ((r = read (in, buf, sizeof buf)) != 0)
                 {
-                  if (r < 0) { if (errno == EINTR) continue; return lz_die (51, "Read Error"); }
+                  if (r < 0) { if (errno == EINTR && !bos_program_is_dead ()) continue; return lz_die (51, "Read Error"); }
                   if (write_all (out, buf, (size_t) r) < 0) return lz_die (50, "Pass-through write error");
                   *total += (unsigned long long) r;
                 }

@@ -340,6 +340,7 @@ static int
 bs_interrupted (void)
 {
     if (terminating_signal) bs_interrupt_signal = terminating_signal;
+    else if (bos_program_is_dead ()) bs_interrupt_signal = SIGQUIT;
     else if (interrupt_state) bs_interrupt_signal = SIGINT;
     /* Noninteractive Bash can queue a trap without setting interrupt_state.
        Defer running it until all invocation-owned resources are released.

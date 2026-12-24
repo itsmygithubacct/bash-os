@@ -160,6 +160,20 @@
       "script": "printf 'a\\\\ b:\\n\\t@echo \"made <$@> of <$(MAKECMDGOALS)>\"\\nx:\\n\\t@echo \"x $(MAKECMDGOALS)\"\\nz: x\\n\\ttouch z\\n' > Makefile\nfor g in 'a b' 'x y=1' ./x .//x '' ' x' 'x ' 'a*' 'no such' 'l(m n)' 'a:b'; do echo \"[$g]\"; make \"$g\" 2>&1 && echo \"0\" || echo \"$?\"; done\nmake x ./x 'a b' 2>&1; touch z; make -o ./x z 2>&1; make -W 'x y' z 2>&1; rm -f z\nexit 0",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "id": "sigquit_while_it_reads",
+      "purpose": "SIGQUIT ends make while it reads a makefile and while $(shell) runs, with status 1 as make ends itself.",
+      "requires": [
+        "make",
+        "env",
+        "setsid"
+      ],
+      "script": "set +e\nmkfifo p; echo x > f; echo y > g\ncat > quits <<'EOF'\n# quits SCRIPT: ^\\ for its whole group, again and again, from the time when it runs until it has ended\nrm -f ready\nenv --default-signal=QUIT setsid \"$BASH\" -c \"exec 9<>p; echo > ready; $1\" 2> said &\nuntil [ -s ready ]; do sleep .1; done\nwhile kill -QUIT -- -$! 2> /dev/null; do sleep .2; done\nwait $!; echo \"ended $?\"\nEOF\nprintf 'a := $(shell sleep 9)\\nall:\\n' > m\n\"$BASH\" quits 'make -f p; echo $?'\n\"$BASH\" quits 'make -f m; echo $?'\nrm -f ready said sig"
     }
   ]
 }

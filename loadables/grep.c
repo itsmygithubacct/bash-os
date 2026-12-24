@@ -1388,7 +1388,7 @@ bg_fill (bg_state *st)
             if (o->on) { fwrite (o->ob, 1, o->on, stdout); o->on = 0; }
             fflush (stdout);
         }
-        ssize_t n = read (in->fd, in->buf + in->len, in->cap - in->len - 1);
+        ssize_t n = bos_read (in->fd, in->buf + in->len, in->cap - in->len - 1);
         if (n < 0)
         {
             if (errno == EINTR && !bos_program_is_dead ()) continue;

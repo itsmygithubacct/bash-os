@@ -24,6 +24,7 @@
 #include "loadables.h"
 #include "gnu-longopt.h"
 #include "temp-files.h"
+#include "utility-signal.h"
 
 extern char *this_command_name;
 extern volatile sig_atomic_t interrupt_state, terminating_signal;
@@ -71,7 +72,7 @@ static const char *xz_out_name;      /* the file being written, for messages */
 
 static int xz_stopped(void)
 {
-    return interrupt_state || terminating_signal;
+    return interrupt_state || bos_program_is_dead ();
 }
 
 /* Status 2 is a warning, which a later error outranks. */

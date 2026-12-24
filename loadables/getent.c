@@ -27,6 +27,7 @@
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
+#include "utility-signal.h"
 
 #ifndef AI_IDN
 #  define AI_IDN 0
@@ -66,7 +67,7 @@ static char *
 ge_line (struct ge_file *f, int plain)
 {
     ssize_t n;
-    if (interrupt_state || terminating_signal || (n = getline (&f->line, &f->room, f->stream)) < 0)
+    if (interrupt_state || bos_program_is_dead () || (n = getline (&f->line, &f->room, f->stream)) < 0)
         return NULL;
     if (n && f->line[n - 1] == '\n')
         f->line[n - 1] = '\0';

@@ -5460,7 +5460,7 @@ bawk_pipe_write (void *cookie, const char *buf, size_t size)
         ssize_t n = write (fd, buf + done, size - done);
         if (n >= 0) { done += (size_t) n; continue; }
         if (errno == EINTR) {
-            if (interrupt_state || terminating_signal) break;
+            if (interrupt_state || bos_program_is_dead ()) break;
             continue;
         }
         if (errno == EPIPE) {

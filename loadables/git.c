@@ -42,6 +42,7 @@
 #include <regex.h>
 #include <signal.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <wchar.h>
@@ -29763,7 +29764,7 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
 
 /* Where a clone is being made, for as long as a failure takes it away again,
    and whether the directory itself is new. */
-static struct { char path[4096]; int made; } git_clone_at;
+static struct git_clone_dir { char path[4096]; int made; } git_clone_at, git_clone_aside;
 
 #include "git-refs-new.h"
 
@@ -29803,23 +29804,57 @@ git_clone_place (const char *target)
     return 0;
 }
 
-/* The clone failed: all that is in the directory came from it. */
+static void
+git_clone_keep (void)
+{
+    *git_clone_at.path = *git_clone_aside.path = '\0';
+}
+
+/* Empty the directory FD, but not what is mounted in it. This may run in a
+   signal handler: system calls only, and no memory but the stack. */
+static void
+git_clone_empty (int fd)
+{
+    struct { unsigned long long ino, off; unsigned short len; unsigned char type; char name[]; } *entry;
+    char block[2048] __attribute__ ((aligned (8)));
+    struct stat here, there;
+    long got;
+    int gone;
+    if (fstat (fd, &here) < 0) return;
+    do {
+        gone = 0;
+        lseek (fd, 0, SEEK_SET);
+        while ((got = syscall (SYS_getdents64, fd, block, sizeof block)) > 0)
+            for (long at = 0; at < got; at += entry->len) {
+                entry = (void *) (block + at);
+                const char *name = entry->name;
+                if (name[0] == '.' && (!name[1] || (name[1] == '.' && !name[2]))) continue;
+                int below = openat (fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+                if (below >= 0) {
+                    if (fstat (below, &there) == 0 && there.st_dev == here.st_dev)
+                        git_clone_empty (below);
+                    close (below);
+                }
+                if (unlinkat (fd, name, below >= 0 ? AT_REMOVEDIR : 0) == 0) gone = 1;
+            }
+    } while (gone);
+}
+
+/* The clone failed or was ended: all that is in its directories came from it. */
 static void
 git_clone_undo (void)
 {
-    char child[4400];
-    struct dirent *entry;
-    if (!*git_clone_at.path) return;
-    if (chdir ("/") < 0) return;
-    DIR *dir = opendir (git_clone_at.path);
-    while (dir && (entry = bgit_readdir (dir))) {
-        if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, "..")) continue;
-        snprintf (child, sizeof child, "%s/%s", git_clone_at.path, entry->d_name);
-        git_remove_path (child);
+    struct git_clone_dir *dirs[] = { &git_clone_aside, &git_clone_at };
+    for (int i = 0; i < 2; i++) {
+        if (!*dirs[i]->path) continue;
+        int fd = open (dirs[i]->path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (fd >= 0) {
+            git_clone_empty (fd);
+            close (fd);
+        }
+        if (dirs[i]->made) rmdir (dirs[i]->path);
+        *dirs[i]->path = '\0';
     }
-    if (dir) closedir (dir);
-    if (git_clone_at.made) rmdir (git_clone_at.path);
-    *git_clone_at.path = '\0';
 }
 
 /* The repository is whole when only the checkout goes wrong. */
@@ -29838,7 +29873,7 @@ static int
 git_cloned (git_context *ctx, const char *commit, int status)
 {
     if (status) return status;
-    *git_clone_at.path = '\0';           /* what is there stays */
+    git_clone_keep ();                   /* what is there stays */
     git_child_variable ("GIT_DIR", ctx->repo.git_dir);
     return git_post_checkout (ctx, NULL, commit, 1);
 }
@@ -29992,7 +30027,7 @@ git_clone_bundle (git_context *ctx, const char *absolute, const char *source,
         /* And what is in that branch, on disk. */
         if (!status && !bare && !no_checkout) {
             struct git_state state;
-            *git_clone_at.path = '\0';
+            git_clone_keep ();
             if (git_state_load (ctx, &state) < 0) status = git_clone_unchecked ();
             else {
                 if (git_switch_to (ctx, &state, on_branch, 0, 1) != 0)
@@ -30027,7 +30062,7 @@ git_clone_checkout (git_context *ctx, const char *ref, const char *commit,
     struct git_state state;
     char tree[41];
     int status = 0;
-    *git_clone_at.path = '\0';
+    git_clone_keep ();
     if (git_state_load (ctx, &state) < 0) return git_clone_unchecked ();
     git_convert_goal (ctx, ref, commit);
     if (bgit_commit_tree (&ctx->odb, commit, tree) < 0 ||
@@ -30365,6 +30400,9 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     if (aside) {
         char option[4300];
         if (git_clone_source (aside, inside, sizeof inside) < 0) inside[0] = '\0';
+        struct stat st;
+        git_clone_aside.made = lstat (inside, &st) < 0;
+        if (strlen (inside) < sizeof git_clone_aside.path) strcpy (git_clone_aside.path, inside);
         snprintf (option, sizeof option, "--separate-git-dir=%s", inside);
         init = make_word_list (make_word (option), init);
     }
@@ -30733,7 +30771,7 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     if (*head_id && !bare && !no_checkout) status = git_cloned (ctx, head_id, status);
     if (!status && deep && !bare && !no_checkout && have_refs) {
         /* What is here is a whole clone already. */
-        *git_clone_at.path = '\0';
+        git_clone_keep ();
         git_context fresh;
         memset (&fresh, 0, sizeof fresh);
         WORD_LIST *words = make_word_list (make_word ("--recursive"), NULL);
@@ -30754,6 +30792,7 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
 static int
 git_cmd_clone (git_context *ctx, WORD_LIST *args)
 {
+    bgit_lock_undo = git_clone_undo;
     int status = git_clone_run (ctx, args);
     if (status) git_clone_undo ();
     return status;
@@ -37820,9 +37859,10 @@ git_builtin (WORD_LIST *list)
     bos_child_wait_end (&guard);
     if (WIFSIGNALED (status)) {
         /* Work may have stopped half way: say so, as the shell does for a
-           program, but not for a reader that left or the user's own ^C. */
+           program, but not for a reader that left or the user's own ^C; for
+           a ^\ the shell says it itself. */
         int number = WTERMSIG (status);
-        if (number != SIGPIPE && number != SIGINT)
+        if (number != SIGPIPE && number != SIGINT && number != SIGQUIT)
             builtin_error ("ended by signal %d (%s)", number, strsignal (number));
         return 128 + number;
     }

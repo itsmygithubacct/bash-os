@@ -906,6 +906,20 @@
       "expected_status": 0,
       "stdout": "== 991231\n./a\n./b\n0\n== 20000101\n./b\n0\n== 260501\n./b\n0\n== 123456\n1\n== 1 2 3\n1\n== 2026 05 01\n1\n0\n1\na 946641600\ne 946598400\na\nb\nc\ne\n",
       "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "id": "sigquit_ends_a_question",
+      "purpose": "SIGQUIT ends find while it waits for the answer to -ok.",
+      "requires": [
+        "find",
+        "env",
+        "setsid"
+      ],
+      "script": "set +e\nmkfifo p; echo x > f; echo y > g\ncat > quits <<'EOF'\n# quits SCRIPT: ^\\ for its whole group, again and again, from the time when it runs until it has ended\nrm -f ready\nenv --default-signal=QUIT setsid \"$BASH\" -c \"exec 9<>p; echo > ready; $1\" 2> said &\nuntil [ -s ready ]; do sleep .1; done\nwhile kill -QUIT -- -$! 2> /dev/null; do sleep .2; done\nwait $!; echo \"ended $?\"\nEOF\n\"$BASH\" quits 'find . -name f -ok true \";\" < p; echo $?'\nrm -f ready said sig"
     }
   ]
 }

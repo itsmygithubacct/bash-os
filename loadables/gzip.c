@@ -121,7 +121,7 @@ static FILE *gzip_spool(int fd)
     if (!t) { builtin_error("temporary file: %s", strerror(errno)); return NULL; }
     unsigned char b[32768];
     for (;;) {
-        ssize_t n = read(fd, b, sizeof b);
+        ssize_t n = bos_read(fd, b, sizeof b);
         if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (n < 0) { builtin_error("read: %s", strerror(errno)); fclose(t); return NULL; }
         if (!n) break;
@@ -155,7 +155,7 @@ static int zip_take(int fd, z_stream *z, unsigned char *dst, size_t len)
     size_t n = z->avail_in < len ? z->avail_in : len;
     if (n) { memcpy(dst, z->next_in, n); z->next_in += n; z->avail_in -= n; }
     while (n < len) {
-        ssize_t r = read(fd, dst + n, len - n);
+        ssize_t r = bos_read(fd, dst + n, len - n);
         if (r < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (r <= 0) return -1;
         n += (size_t)r;
@@ -202,7 +202,7 @@ static int gzip_unzip(int in, int out, const char *name)
     do {
         if (!z.avail_in) {
             ssize_t n;
-            do { n = read(in, buf, sizeof buf); } while (n < 0 && errno == EINTR && !bos_program_is_dead ());
+            do { n = bos_read(in, buf, sizeof buf); } while (n < 0 && errno == EINTR && !bos_program_is_dead ());
             if (n <= 0) { inflateEnd(&z); goto truncated; }
             z.next_in = buf; z.avail_in = (uInt)n;
         }
@@ -236,7 +236,7 @@ static int gzip_decode(int in, int out, unsigned long *mtime, const char *name, 
     unsigned char head[4], buf[32768];
     size_t used = 0;
     while (used < sizeof head) {
-        ssize_t n = read(in, head + used, sizeof head - used);
+        ssize_t n = bos_read(in, head + used, sizeof head - used);
         if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (n < 0) { builtin_error("read: %s", strerror(errno)); return 1; }
         if (!n) break;
@@ -247,7 +247,7 @@ static int gzip_decode(int in, int out, unsigned long *mtime, const char *name, 
     if (force_copy && (used < 2 || head[0] != 0x1f || head[1] != 0x8b)) {
         if (bgz_write(out, head, used)) return 1;
         for (;;) {
-            ssize_t n = read(in, buf, sizeof buf);
+            ssize_t n = bos_read(in, buf, sizeof buf);
             if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
             if (n < 0) { builtin_error("read: %s", strerror(errno)); return 1; }
             if (!n) return 0;

@@ -40,6 +40,7 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "shim-prog-name.h"
 #include "closed-stdout.h"
 
@@ -698,7 +699,7 @@ hd_in_read (hd_in *in, unsigned char *buf, size_t n)
         if (!in->cur && !hd_in_next (in)) { in->done = 1; break; }
         size_t want = n - have;
         if (in->length > 0 && (long long) want > in->length) want = (size_t) in->length;
-        size_t got = fread (buf + have, 1, want, in->cur);
+        size_t got = bos_fread (buf + have, 1, want, in->cur);
         if (got == 0) {
             if (ferror (in->cur)) builtin_error ("%s: %s", in->name, strerror (errno));
             if (in->cur != in->stdin_f) fclose (in->cur);

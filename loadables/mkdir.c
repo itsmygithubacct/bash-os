@@ -26,6 +26,7 @@
 #include <sys/types.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "gnu-longopt.h"
 #include "gnu-quote.h"
 #include "gnu-mode.h"
@@ -369,6 +370,8 @@ mkdir_builtin (WORD_LIST *list)
         const char *dir = g.operands[i];
 
         QUIT;
+        if (bos_program_is_dead ())
+            break;
         if (o.parents)
         {
             if (mkd_parents (&o, dir))

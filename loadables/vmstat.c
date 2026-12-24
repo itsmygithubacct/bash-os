@@ -46,6 +46,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "shim-prog-name.h"
 #include "_bl_proc_slabinfo.h"
 
@@ -714,6 +715,7 @@ vmstat_builtin (WORD_LIST *list)
             fflush (stdout);
             sleep ((unsigned) delay);
             QUIT;
+            if (bos_program_is_dead ()) return EXECUTION_FAILURE;
         }
     }
 
@@ -734,6 +736,7 @@ vmstat_builtin (WORD_LIST *list)
     for (long i = no_first ? 0 : 1; i < count; i++) {
         if (delay > 0) sleep ((unsigned) delay);
         QUIT;
+        if (bos_program_is_dead ()) return EXECUTION_FAILURE;
         bv_sample cur; bv_read_sample (&cur);
         if (!one_header && i && (i % 22) == 0) bv_print_header (wide, a_option, t_option);
         bv_compute (&prev, &cur, delay, a_option, v);

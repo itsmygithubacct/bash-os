@@ -30,6 +30,7 @@
 #include "exported-env.h"
 #include "shim-prog-name.h"
 #include "finish-output.h"
+#include "utility-signal.h"
 
 /* tinfo.c */
 extern int bt_compiled_lookup (const char *term, const char *cap,
@@ -378,7 +379,7 @@ st_resize (void)
     else
         while (n < sizeof answer - 1) {
             ssize_t got = read (STDIN_FILENO, answer + n, 1);
-            if (got < 0 && errno == EINTR && !terminating_signal)
+            if (got < 0 && errno == EINTR && !bos_program_is_dead ())
                 continue;
             if (got <= 0 || answer[n++] == 'R')
                 break;

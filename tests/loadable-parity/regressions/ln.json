@@ -451,6 +451,20 @@
       "expected_status": 0,
       "stdout": "-f b/\nln: failed to access 'b/': Not a directory\nrc=1\n-f l/\nln: failed to access 'l/': Not a directory\nrc=1\n-f b/c\nln: failed to access 'b/c': Not a directory\nrc=1\n-sf b/\nln: failed to access 'b/': Not a directory\nrc=1\n-sf l/\nln: failed to access 'l/': Not a directory\nrc=1\n-sf b/c\nln: failed to access 'b/c': Not a directory\nrc=1\n-sfn b/\nln: failed to access 'b/': Not a directory\nrc=1\n-sfn l/\nln: failed to access 'l/': Not a directory\nrc=1\n-sfn b/c\nln: failed to access 'b/c': Not a directory\nrc=1\n-sfT b/\nln: failed to access 'b/': Not a directory\nrc=1\n-sfT l/\nln: failed to access 'l/': Not a directory\nrc=1\n-sfT b/c\nln: failed to access 'b/c': Not a directory\nrc=1\n-sb b/\nln: failed to access 'b/': Not a directory\nrc=1\n-sb l/\nln: failed to access 'l/': Not a directory\nrc=1\n-sb b/c\nln: failed to access 'b/c': Not a directory\nrc=1\n-s b/\nln: failed to create symbolic link 'b/': File exists\nrc=1\n-s l/\nln: failed to create symbolic link 'l/': File exists\nrc=1\n-s b/c\nln: failed to create symbolic link 'b/c': Not a directory\nrc=1\na\nb\n'a' 1\n'b' 1\n'l' -> 'b' 1\n",
       "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "id": "sigquit_ends_a_question",
+      "purpose": "SIGQUIT ends ln -i while it waits for the answer; the file stays.",
+      "requires": [
+        "ln",
+        "env",
+        "setsid"
+      ],
+      "script": "set +e\nmkfifo p; echo x > f; echo y > g\ncat > quits <<'EOF'\n# quits SCRIPT: ^\\ for its whole group, again and again, from the time when it runs until it has ended\nrm -f ready\nenv --default-signal=QUIT setsid \"$BASH\" -c \"exec 9<>p; echo > ready; $1\" 2> said &\nuntil [ -s ready ]; do sleep .1; done\nwhile kill -QUIT -- -$! 2> /dev/null; do sleep .2; done\nwait $!; echo \"ended $?\"\nEOF\n\"$BASH\" quits 'ln -sf -i f g < p; echo $?'\ncat g\nrm -f ready said sig"
     }
   ]
 }

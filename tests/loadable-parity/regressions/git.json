@@ -3875,6 +3875,21 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "kind": "parity",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "id": "clone_ended_by_a_signal",
+      "purpose": "A clone that a signal ends takes away what it made: the new directory goes, one that was there stays and is empty.",
+      "requires": [
+        "git",
+        "env",
+        "setsid",
+        "sleep"
+      ],
+      "script": "set +e\nexport GIT_SSH_COMMAND='echo > ready; sleep 9; :'\nmkdir old\nfor s in INT QUIT TERM HUP; do for d in new old \"--separate-git-dir=sep new\"; do\nrm -f ready\nenv --default-signal=INT,QUIT setsid \"$BASH\" -c \"git clone -q far:x $d\" 2> said &\nuntil [ -s ready ]; do sleep .1; done\nkill -$s -- -$!; wait $! 2> /dev/null\nwhile kill -0 -- -$! 2> /dev/null; do sleep .1; done\necho \"$s $d:\" *\ndone; done\nls -A old\nrm -f ready said sig"
     }
   ]
 }

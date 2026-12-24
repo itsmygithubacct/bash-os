@@ -194,14 +194,17 @@ bgit_lock_acquire (bgit_lock *lock, const char *path)
 }
 
 static pid_t bgit_lock_owner;
+void (*bgit_lock_undo) (void);
 
 static void
 bgit_lock_signalled (int sig)
 {
     int saved = errno;
-    if (getpid () == bgit_lock_owner)
+    if (getpid () == bgit_lock_owner) {
         for (bgit_lock *lock = bgit_locks_held; lock; lock = lock->next)
             if (lock->lock_path) unlink (lock->lock_path);
+        if (bgit_lock_undo) bgit_lock_undo ();
+    }
     signal (sig, SIG_DFL);
     errno = saved;
     raise (sig);
