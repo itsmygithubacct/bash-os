@@ -1149,7 +1149,13 @@ bgit_sparse_settle (const bgit_repo *repo, bgit_odb *odb, bgit_ignore *ignore,
                              "update.\n", at + 1);
         free (present);
     }
-    if (left) {
+    if (left && bgit_sparse_short) {
+        fflush (stdout);
+        for (char *at = strtok (left, "\n"); at; at = strtok (NULL, "\n"))
+            fprintf (stderr, "error: Path '%s' not uptodate; will not remove from working tree.\n",
+                     at + 1);
+        free (left);
+    } else if (left) {
         fflush (stdout);
         fprintf (stderr, "warning: The following paths are not up to date and were left "
                          "despite sparse patterns:\n%s\nAfter fixing the above paths, you "
