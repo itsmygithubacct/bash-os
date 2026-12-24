@@ -65,9 +65,25 @@ bgit_ref_per_worktree (const char *refname)
            strncmp (refname, "refs/rewritten/", 15) == 0;
 }
 
+/* Whether REFNAME stays where refs are: no part of it is empty, "." or "..".
+   A name can come from a file that others wrote, such as packed-refs. */
+int
+bgit_ref_inside (const char *refname)
+{
+    for (const char *part = refname; ; part++) {
+        size_t len = strcspn (part, "/");
+        if (!len || (*part == '.' && (len == 1 || (len == 2 && part[1] == '.')))) return 0;
+        part += len;
+        if (!*part) return 1;
+    }
+}
+
+/* Every path of a ref and of its log is made here and in bgit_reflog_path, so
+   that no name can lead to a file that is none. */
 int
 bgit_ref_path (const bgit_repo *repo, const char *refname, char *out, size_t outsz)
 {
+    if (!bgit_ref_inside (refname)) return -1;
     const char *base = bgit_ref_per_worktree (refname) ? repo->git_dir
                                                        : repo->common_dir;
     return snprintf (out, outsz, "%s/%s", base, refname) < (int) outsz ? 0 : -1;
@@ -441,6 +457,7 @@ int
 bgit_reflog_path (const bgit_repo *repo, const char *refname, char *out,
                   size_t outsz)
 {
+    if (!bgit_ref_inside (refname)) return -1;
     const char *base = bgit_ref_per_worktree (refname) ? repo->git_dir
                                                        : repo->common_dir;
     return snprintf (out, outsz, "%s/logs/%s", base, refname) < (int) outsz
@@ -1002,9 +1019,12 @@ bgit_ref_remove (const bgit_repo *repo, const char *refname, const char *old_sha
     char current[41] = "";
     int exists = 0;
     char path[4096], packed[4096], lock_path[4200];
-    if (bgit_ref_path (repo, refname, path, sizeof path) < 0 ||
-        bgit_packed_file (repo, packed, sizeof packed) < 0)
+    if (bgit_ref_path (repo, refname, path, sizeof path) < 0) {
+        fflush (stdout);
+        fprintf (stderr, "error: refusing to update ref with bad name '%s'\n", refname);
         return -1;
+    }
+    if (bgit_packed_file (repo, packed, sizeof packed) < 0) return -1;
     bgit_lock lock, head, all;
     memset (&all, 0, sizeof all);
     all.fd = -1;
@@ -1152,7 +1172,7 @@ bgit_refs_walk (struct bgit_ref_collect *c, const char *base,
             /* A symbolic ref is listed too, standing for what it points
                at — refs/remotes/origin/HEAD is one, and git lists it. */
             char sha[41];
-            if (bgit_ref_read (c->repo, line + 5, sha) == 0 &&
+            if (bgit_ref_resolve (c->repo, name, sha, NULL) == 0 &&
                 bgit_ref_collect_add (c, name, sha) < 0)
                 rc = -1;
         } else rc = bgit_ref_collect_broken (c, name);
@@ -1256,6 +1276,23 @@ bgit_packed_says (const char *packed, int *fd, struct bgit_packed_list *now,
     return one && !strcmp (one->sha, sha);
 }
 
+/* Whether a link in one of its folders leads NAME somewhere else. refs/ itself
+   may be a link, for a repository that shares all of them. */
+static int
+bgit_ref_through_link (const bgit_repo *repo, const char *name)
+{
+    char path[4096];
+    struct stat st;
+    if (bgit_ref_path (repo, name, path, sizeof path) < 0) return 1;
+    char *start = path + strlen (path) - strlen (name);
+    for (char *slash = strrchr (path, '/'); slash; slash = strrchr (path, '/')) {
+        *slash = '\0';
+        if (slash <= start || !strchr (start, '/')) return 0;
+        if (lstat (path, &st) == 0 && S_ISLNK (st.st_mode)) return 1;
+    }
+    return 0;
+}
+
 /* Remove the files of the refs in LIST that PACKED speaks for. Since it was
    written the ref may have gone and come back, or another may have packed a
    value it had in between. So a file goes only while nobody else can write
@@ -1271,6 +1308,8 @@ bgit_refs_prune (const bgit_repo *repo, const char *packed, const struct bgit_pa
         char path[4096], before[4200], lock_path[4200];
         bgit_lock own, all;
         if (!list->at[i].loose || bgit_ref_path (repo, name, path, sizeof path) < 0) continue;
+        /* What lies behind a link may be the only copy that others have. */
+        if (bgit_ref_through_link (repo, name)) continue;
         int why = bgit_ref_own (&own, path);
         if (why) {
             snprintf (before, sizeof before, "error: cannot lock ref '%s': ", name);
@@ -1432,7 +1471,11 @@ bgit_refs_delete (const bgit_repo *repo, const bgit_ref *refs, size_t n, int how
     rc = -1;
     for (; held < n; held++) {
         const char *name = refs[held].name;
-        if (bgit_ref_path (repo, name, path, sizeof path) < 0) goto done;
+        if (bgit_ref_path (repo, name, path, sizeof path) < 0) {
+            fflush (stdout);
+            fprintf (stderr, "%srefusing to update ref with bad name '%s'\n", says, name);
+            goto done;
+        }
         int why = bgit_ref_own (&own[held], path);
         if (!why) {
             /* There can be more of them than files that may be open. */

@@ -205,7 +205,7 @@ git_reflog_verb (git_context *ctx, WORD_LIST *args, int *mine)
                 continue;
             }
             snprintf (name, sizeof name, "%.*s", (int) (at - w), w);
-            if (!git_reflog_find (ctx, *name ? name : "HEAD", full, sizeof full)) {
+            if (!*name || !git_reflog_find (ctx, name, full, sizeof full)) {
                 fflush (stdout);
                 fprintf (stderr, "error: no reflog for '%s'\n", w);
                 status = 255;

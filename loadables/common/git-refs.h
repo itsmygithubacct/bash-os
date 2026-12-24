@@ -1701,7 +1701,11 @@ static char *
 git_track_start (const char *start, char *ref)
 {
     const char *at = strstr (start, "@{");
-    if (!strpbrk (start, "^~:") && !(at && isdigit ((unsigned char) at[2]))) return ref;
+    size_t count;
+    long long when;
+    char inside[256];
+    snprintf (inside, sizeof inside, "%.*s", at ? (int) strcspn (at + 2, "}") : 0, at ? at + 2 : "");
+    if (!strpbrk (start, "^~:") && !(at && git_reflog_asks (inside, &count, &when))) return ref;
     free (ref);
     return NULL;
 }
@@ -2569,6 +2573,10 @@ git_cmd_branch (git_context *ctx, WORD_LIST *args)
     loaded = 1;
     const char *here = state.branch && !strncmp (state.branch, "refs/heads/", 11)
                        ? state.branch + 11 : NULL;
+    if (!list && remotes != 2)
+        for (int i = 0; i < n; i++)
+            /* Where a new branch starts can be any revision. */
+            if (i == 0 || delete || move || copy) names[i] = git_branch_called (ctx, names[i]);
     if (list) {
         if (verbose) columns.on = 0;
         else status = git_columns_settle (ctx, &columns, "column.branch");

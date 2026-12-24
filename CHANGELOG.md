@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Security
 
+- `git` followed `..` in the name of a ref. With a prepared `packed-refs`, as an unpacked archive can bring it, `git gc` and `git pack-refs` could delete a branch of another repository beside it, and `git branch -D`, `git tag -d` and `git update-ref -d` took such names too. Only files that hold nothing but one object id were affected. No name with an empty part, `.` or `..` leads to a file any more, neither to read nor to write nor to delete. `git clone` and `git fetch` pass over such names from the far end and bring the rest; before, the clone failed.
 - A restricted shell (`rbash`, `bash -r`, `set -r`) ran each program that is built into bash-os, whatever `PATH` held: an account limited by a `PATH` with a few links could read files with `cat`, or leave the restriction with `awk` or `env`. It has bash's own builtins only now, for a call by name, `command`, `builtin`, `type`, `hash`, `enable`, `help` and completion. Any other command is run when `PATH` leads to a program of that name.
 - `sshd` starts the shell of a session without a command as a login shell (`-bash`), as OpenSSH does. It did not read `/etc/profile` and `~/.bash_profile`, where the `PATH` of a restricted account is set. Such an account no longer gets `sftp` by the server that is built in where `sftp-server` is missing.
 
@@ -14,6 +15,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 - Commands `savelog`, `tempfile`, `ischroot`, `add-shell`, `remove-shell` and `update-shells`, as in debianutils 5.23, and `mawk`.
 - Command `shasum` with SHA-1 to SHA-512/256, bits (`-0`), files with any line ends (`-U`) and checksum lists.
+- `git checkout -m BRANCH` and `git switch -m BRANCH`, or `--conflict=STYLE`, take own changes along by merging them into the files of the other branch.
+- `git range-diff` compares two versions of a series of commits, such as a branch before and after a rebase.
 - The attribute `merge` is heeded by `git merge`, `cherry-pick`, `revert`, `rebase`, `am -3` and `stash pop`: `-merge` and `merge=binary` keep ours and leave a conflict in place of joining the lines, `merge=union` takes both sides, and `merge=NAME` runs the command of `merge.NAME.driver`. So are `merge.default`, `merge.NAME.recursive` and `conflict-marker-size`. **Before, the lines of a file marked `-merge` were joined all the same**, so a file that must not be merged by lines could come out broken without a conflict.
 - The attribute `diff` is heeded by `git diff`, `log`, `show`, `blame`, `grep` and `commit -v`: `-diff` and `binary` show a file as binary, and `diff=NAME` follows `textconv`, `command`, `xfuncname`, `wordRegex`, `binary` and `algorithm` of `diff.NAME`. With it come `--textconv`, `--ext-diff`, `diff.external`, `GIT_EXTERNAL_DIFF`, `git cat-file --textconv`, and `-a` and `-I` of `git grep`.
 - **`-p` lets you choose by hand** what `git add`, `commit`, `reset`, `checkout`, `restore` and `stash` take, hunk by hunk, with Debian's questions, letters and help: splitting, editing a hunk with the check
@@ -43,6 +46,11 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git gc` ended with a segmentation fault when a ref right below `refs/`, such as `refs/x`, had a reflog, before it packed anything.
 - `git update-index --refresh -q` says what needs an update and ends with 1, as with Git: `-q`, `--ignore-missing` and `--unmerged` count for a `--refresh` behind them.
 - In a sparse checkout `git mv` into a folder that is left out was taken for a new name, so the file took the place of that folder.
+- `git update-ref` does not set a ref to an object that is not there, nor a branch to one that is no commit, and refuses to delete by a name that no ref can have. `git switch HEAD` no longer leaves the branch, and `git reflog delete @{N}` no longer takes an entry of `HEAD`. `@{-N}` names a branch in `git branch`, `checkout` and `switch`; `git push` takes `REVISION:FILE:REF`; `git reflog @` and `@{u}` show their logs.
+- `git grep PATTERN REVISION REVISION...` searches each revision; it said that nothing was found. A word that is both a revision and a file is refused without `--`, as Git does: `git reset --hard NAME` threw the own changes away there. After the first file, all words are files.
+- Git commands that need a working tree say so inside `.git` and in a bare repository. `git diff` ended with a crash there or showed all files as deleted, `git rm` took files out of the index, and `git reset` made an index in a bare repository.
+- `git` reads names with a time, such as `HEAD@{yesterday}`, `main@{2 days ago}`, `@{2026-12-01 10:00}` and `stash@{1.hour.ago}`, wherever a revision can stand, and warns when the reflog does not reach that far or has a hole. A number that is too large says how many entries there are.
+- `git` reads dates as Git does: `last friday`, `noon yesterday`, `dec 1 10am`, `3.weeks.2.days.ago` and other mixtures, in `--since`, `--until`, `--date` and the settings. Several of them were taken for the present moment.
 - A conflict after `git pull` names the other side by its id in the marker, as Git does.
 - A merge of a binary file with several bases keeps the version before both in the made-up base.
 - `git stash push -u` and `-a` with a path that names nothing, or an ignored one with `-u`, say so with status 1 and leave the files, as Git does. They stashed the other paths without a word. No entry is made in that case.

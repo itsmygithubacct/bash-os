@@ -27,6 +27,7 @@ typedef struct {
 
 /* 1 if NAME is a ref name git would accept (check-ref-format's rules). */
 int bgit_ref_name_ok (const char *name);
+int bgit_ref_inside (const char *refname);
 
 /* The file holding REFNAME for this repository, per-worktree names in the
    worktree's own git directory and the rest in commondir. Returns 0. */

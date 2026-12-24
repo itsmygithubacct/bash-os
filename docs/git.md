@@ -144,8 +144,14 @@ git apply        [--check] [--stat] [--numstat] [--summary] [-z] [--apply] [-v |
                  [--unidiff-zero] [--inaccurate-eof] [--recount] [--allow-overlap]
                  [--allow-empty] [<patch>...]
 git grep         [-i] [-n] [-l | -L] [-c] [-h] [-w] [-v] [-a] [-I] [-E | -F]
-                 [--textconv] [-e <pattern>] [--cached | --untracked] [<pattern>] [<tree-ish>]
+                 [--textconv] [-e <pattern>] [--cached | --untracked] [<pattern>] [<tree-ish>...]
                  [-- <path>...]
+git range-diff   [-p | -s | --stat | --shortstat | --name-only]
+                 [--creation-factor=<percent>] [--[no-]dual-color]
+                 [--left-only | --right-only] [--[no-]notes[=<ref>]]
+                 (<old base>..<old tip> <new base>..<new tip> |
+                 <old tip>...<new tip> | <base> <old tip> <new tip>)
+                 [[--] <path>...]
 git shortlog     [-n] [-s] [-e] [-c] [-<number>] [--skip=<n>] [--no-merges]
                  [--group=(author | committer)] [--first-parent] [--all]
                  [<revision range>] [-- <path>...]
@@ -165,10 +171,10 @@ git branch       [-v | -vv] [-a | -r] [--show-current] [--color[=<when>]]
                  | (-m | -M | -c | -C) [<old>] <new>
                  | (-u <upstream> | --unset-upstream) [<name>]
                  | --edit-description [<name>]
-git switch       [-q] [-f] [-t | --track[=<how>] | --no-track] [--no-guess]
+git switch       [-q] [-f | -m | --conflict=<style>] [-t | --track[=<how>] | --no-track] [--no-guess]
                  [--ignore-other-worktrees] <branch> | -d <commit>
                  | (-c | -C) <new> [<start>] | --orphan <new>
-git checkout     [-q] [-f] [-t | --track[=<how>] | --no-track] [--no-guess]
+git checkout     [-q] [-f | -m | --conflict=<style>] [-t | --track[=<how>] | --no-track] [--no-guess]
                  [--ignore-other-worktrees] [--detach] [<branch>]
                  | (-b | -B) <new> [<start>] | --orphan <new> [<start>]
                  | [<tree-ish>] [--] <path>...
@@ -412,7 +418,8 @@ Revisions take git's suffixes: `^` and `^<n>` for a parent, `~<n>` for n
 first-parent steps, `^{}` and `^{<type>}` to peel, `@{<n>}` for a ref's nth
 previous value, read from its reflog, and `<rev>:<path>` for what a path
 held in that revision. `HEAD@{<n>}` is read from HEAD's own log, which knows of
-changes of branch, `@{<n>}` from that of the branch.
+changes of branch, `@{<n>}` from that of the branch. `<ref>@{<date>}` is what the
+ref was at that time, in any form `--since` takes.
 
 An id is shortened to seven digits, or more where the packs hold many objects,
 or as many as `core.abbrev` says, and always as far as it takes to tell it from
@@ -761,6 +768,16 @@ together, `--from` sends them in your name and keeps the author in the text, and
 to. `--interdiff`, `--range-diff`, `--graph` and `-B` are not there, and are
 refused.
 
+`git range-diff` compares two versions of a series of commits, say before and
+after a rebase: `=` stands between two that are the same, `!` between two that
+differ, with the difference of their patches below, and `<` or `>` marks one
+that is only in the old or the new series. Commits belong together so that the
+differences between them are the least in all; with a higher
+`--creation-factor` less similar ones are taken for a pair. Git misses the
+least now and then when the old series is the longer one, and pairs others.
+Of the forms of output `-p`, `-s`, `--stat`, `--shortstat` and `--name-only`
+are there.
+
 `git diff -R` shows a change as it would be to undo — the two sides swap,
 and so do the letters in front of the paths — and `--no-prefix` leaves
 those letters off.
@@ -911,7 +928,22 @@ how the two stand — up to date, ahead, behind, or diverged — read through
 the remote's own fetch refspec, so a branch whose remote maps nothing says
 nothing. `-q` leaves all of it out. A lone `-` is the branch HEAD was on
 before this one, which is also what `@{-1}` names anywhere a revision
-goes, read back out of HEAD's own log.
+goes, read back out of HEAD's own log. `branch`, `checkout` and `switch` take
+`@{-1}` for the name of that branch as well, so that `git branch -D @{-1}`
+deletes it.
+
+With `-m`, or `--conflict=<style>`, both go to the other branch also when it
+has other versions of files that are changed here: what is changed is merged
+into them, and a conflict is marked with the name of the branch and `local`.
+Changes that are staged are refused. While the files are written the changes
+are in the list of stashes, where they stay if that fails; `git stash pop`
+brings them back. Two things are kept that Git gives up: a file deleted here
+and changed there is a conflict, and where one side has a link and the other a
+file, both are there, the file under the name `FILE~BRANCH`.
+
+Where a word can be a revision or a file and there is both, git does not
+guess: it asks for a `--`, before the files or behind the revisions. After
+the first file there are only files.
 
 `git bundle` puts the refs and the objects behind them into one file, to
 be carried somewhere there is no network: the header names what it holds
@@ -1148,8 +1180,9 @@ links leaves ours and a conflict, not a link to a text with markers;
 leads out of the folder ends with 128 before anything is looked at.
 
 `git grep` searches what the repository tracks, and nothing else: the
-files in the working tree by default, the index with `--cached`, or a
-tree named on the command line, whose paths are written with it in front.
+files in the working tree by default, the index with `--cached`, or the
+revisions named on the command line, one after the other, whose paths are
+written with the revision in front.
 `--untracked` adds the files the repository does not know and does not ignore.
 A file marked `--assume-unchanged` is searched as the index has it, one marked
 `--skip-worktree` only with `--cached`. `-L` names the files without a match.
@@ -1202,12 +1235,11 @@ with `-E` for the wider ones, `-F` for a pattern that stands for itself,
 `-i` to ignore case, `--invert-grep` and `--all-match`; `--merges`,
 `--no-merges`, `--min-parents=` and `--max-parents=` count parents; and
 `--since=` and `--until=` take a date. A date is read the way git reads
-one — `@<seconds>`, a day or a moment written out, and the common
-relative forms — and what it leaves unsaid is filled in from the present
-moment, so a bare day means that day at this time of it. A month there is
-thirty days and a year three hundred and sixty-five, and a date this
-build cannot place is taken for the present moment, which is what git
-does with one it cannot place either.
+one — `@<seconds>`, a day or a moment written out, relative forms such as
+`3.days.ago`, `last friday` or `noon yesterday`, and mixtures — and what it
+leaves unsaid is filled in from the present moment, so a bare day means that
+day at this time of it. A month back is the same day of the month before. Text
+without any date in it is taken for the present moment, as git does.
 
 Two of the filters read the commit's own diff rather than the commit:
 `-S<string>` keeps the commits that changed how often the string appears
@@ -2423,6 +2455,12 @@ is the current one, and a deletion holds `packed-refs.lock` as well. Another
 program gets a tenth of a second to give a ref free, and a second for
 `packed-refs`. Where git waits for nothing, this does not either.
 
+No name of a ref leads out of the repository: one with an empty part, `.` or
+`..` stands for nothing, wherever it comes from. `clone` and `fetch` say
+`Ignoring funny ref` and go on with the others. A ref that another one points
+to by such a name is neither changed nor deleted, and `gc` and `pack-refs`
+leave files alone that lie behind a link inside `refs/`; git goes through both.
+
 `obj`, `index` and `pack` stay in-process, for shell loops that call them
 many times.
 
@@ -2556,8 +2594,7 @@ met most often:
 - `core.ignoreCase` in the rules of `.gitignore`: `*.key` does not keep `A.KEY`
   out, whatever the setting is
 - `add -e`; `-p` and `-i` are there
-- `checkout -m` and `switch -m` on the way to another branch, and
-  `checkout --recurse-submodules`
+- `checkout --recurse-submodules`
 - `checkout -m <path>` for a conflict that is already resolved: it says `Updated 0
   paths from the index`, where git brings the conflict back
 - `rebase` with `--signoff` or the options for dates, but by patches
@@ -2579,9 +2616,9 @@ These commands of git are not here: `bugreport`, `check-mailmap`,
 `init-db`, `instaweb`, `interpret-trailers`, `mailinfo`, `mailsplit`,
 `maintenance`, `merge-index`, `merge-tree`, `mergetool`, `mktag`, `mktree`,
 `multi-pack-index`, `pack-redundant`, `prune-packed`, `quiltimport`,
-`range-diff`, `refs`, `replace`, `replay`, `request-pull`, `rerere`,
+`refs`, `replace`, `replay`, `request-pull`, `rerere`,
 `send-pack`, `show-branch`, `show-index`, `stage`, `stripspace`, `subtree`,
-`unpack-file`, `update-server-info`, `upload-archive`, `version`, and those
+`unpack-file`, `update-server-info`, `upload-archive`, and those
 that only git itself starts, such as `remote-https` or `merge-recursive`.
 `git --version` is there, `git add` does what `stage` does, and `git init`
 what `init-db` does.

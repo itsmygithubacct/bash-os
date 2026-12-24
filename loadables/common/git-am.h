@@ -1956,7 +1956,7 @@ git_cmd_am (git_context *ctx, WORD_LIST *args)
         }
     }
     am.options = REVERSE_LIST (am.options, WORD_LIST *);
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    if (git_tree_open (ctx) != 0) return GIT_EXIT_FATAL;
     char dir[4096], path[4096], held[64], shown[4096];
     struct stat st;
     git_am_state_path (ctx, "", dir, sizeof dir);

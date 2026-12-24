@@ -932,18 +932,12 @@ git_stash_find (git_context *ctx, const char *name, struct git_stash_entry *entr
     int stack = (base == 5 && !strncmp (entry->name, "stash", 5)) ||
                 (base == 10 && !strncmp (entry->name, "refs/stash", 10));
     if (stack && any && brace) {
-        char *end;
-        long place = strtol (brace + 2, &end, 10);
-        if (isdigit ((unsigned char) brace[2]) && *end == '}') {
-            char **lines = NULL;
-            size_t n = 0;
-            if (bgit_reflog_lines (&ctx->repo, "refs/stash", &lines, &n) < 0) n = 0;
-            for (size_t i = 0; i < n; i++) free (lines[i]);
-            free (lines);
-            if (place && (size_t) place >= n)
-                return git_fatal ("log for '%.*s' only has %zu entries", (int) base,
-                                  entry->name, n);
-            if (!end[1]) entry->place = place;
+        const char *close = strchr (brace, '}');
+        char inside[256], id[41], name_only[16];
+        if (close && !close[1] && (size_t) (close - brace - 2) < sizeof inside) {
+            snprintf (inside, sizeof inside, "%.*s", (int) (close - brace - 2), brace + 2);
+            snprintf (name_only, sizeof name_only, "%.*s", (int) base, entry->name);
+            git_reflog_was (ctx, name_only, inside, id, &entry->place);
         }
     } else if (stack && !brace) entry->place = 0;
     if (git_resolve (ctx, entry->name, entry->id, NULL) < 0) {

@@ -709,6 +709,8 @@ git_cmd_format_patch (git_context *ctx, WORD_LIST *args)
     const char *chosen[n_args], *paths[n_args], *to[n_args], *cc[n_args], *extra[n_args];
     const char *value, *from = NULL, *base = NULL, *reply = NULL, *signature_file = NULL;
     const char *positive = NULL, *attach = NULL;
+    const char *named[n_args];
+    int n_named = 0;
     int n_chosen = 0, n_to = 0, n_cc = 0, n_extra = 0, no_to = 0, no_cc = 0, no_extra = 0;
     int numbered = -1, root = 0, limited = 0, plain = 0, use_from = 0, only_new = 0, words = 0;
     int cover = -1, given_directory = 0, n_revs = 0, n_ranges = 0, prefixed = 0, no_more = 0;
@@ -778,6 +780,7 @@ git_cmd_format_patch (git_context *ctx, WORD_LIST *args)
             git_resolve_quiet--;
             if (!known && git_word_is_path (w)) { paths[all.n_paths++] = w; continue; }
             if (!known) return git_fatal_ambiguous (w);
+            named[n_named++] = w;
             chosen[n_chosen++] = w;
             n_revs++;
             if (strstr (w, "..")) {
@@ -964,10 +967,13 @@ git_cmd_format_patch (git_context *ctx, WORD_LIST *args)
         chosen[n_chosen++] = "--cherry-pick";
         chosen[n_chosen++] = "--right-only";
     }
-    const char *asked[n_chosen + all.n_paths + 1];
+    const char *asked[n_chosen + all.n_paths + 2];
     int n_asked = 0;
     for (int i = 0; i < n_chosen; i++) asked[n_asked++] = chosen[i];
-    if (all.n_paths) asked[n_asked++] = "--";
+    for (int i = 0; i < n_named && !no_more; i++)
+        if (git_word_either (ctx, named[i])) return GIT_EXIT_FATAL;
+    /* HEAD, which nobody wrote, is not to be taken for a file. */
+    if (all.n_paths || no_more || git_path_exists ("HEAD")) asked[n_asked++] = "--";
     for (int i = 0; i < all.n_paths; i++) asked[n_asked++] = paths[i];
     int status = git_letters_list (asked, n_asked, &ids, &all.n, origin);
     if (status) {

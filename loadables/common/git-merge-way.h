@@ -6,10 +6,13 @@
 #define BASH_OS_GIT_MERGE_WAY_H
 
 /* How conflicts are shown, from merge.conflictStyle. */
+static const char *git_style_given;     /* by --conflict, and goes before it */
+
 static int
 git_conflict_style (git_context *ctx)
 {
-    const char *style = bgit_config_get (&ctx->cfg, "merge.conflictstyle");
+    const char *style = git_style_given ? git_style_given
+                      : bgit_config_get (&ctx->cfg, "merge.conflictstyle");
     bgit_merge_way.style = BGIT_STYLE_MERGE;
     if (!style || !strcmp (style, "merge")) return 0;
     if (!strcmp (style, "diff3")) bgit_merge_way.style = BGIT_STYLE_DIFF3;

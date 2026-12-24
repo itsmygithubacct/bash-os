@@ -1381,6 +1381,20 @@ git_history_reflog_add (struct git_history *history, const char *word)
     const char *mark = strstr (word, "@{");
     walk.name = savestring (word);
     if (mark) walk.name[mark - word] = '\0';
+    if (!strcmp (walk.name, "@")) {
+        free (walk.name);
+        walk.name = savestring ("HEAD");
+    }
+    /* What @{u} and @{push} stand for is a ref with a log of its own. */
+    if (mark && !isdigit ((unsigned char) mark[2]) && strchr ("uUpP", mark[2])) {
+        char id[41], *of = NULL;
+        if (git_resolve (ctx, word, id, &of) == 0 && of && !strncmp (of, "refs/remotes/", 13)) {
+            free (walk.name);
+            walk.name = savestring (of);
+            mark = NULL;
+        }
+        free (of);
+    }
     if (!*walk.name) {
         char *on = NULL;
         free (walk.name);
@@ -1511,7 +1525,7 @@ git_history_reflog_next (struct git_history *history)
 static int
 git_history_no_such (git_context *ctx, const char *word)
 {
-    const char *colon = strchr (word, ':');
+    const char *colon = git_rev_colon (word);
     char left[4096], id[41];
     if (!colon || colon == word || strstr (word, "^{") || strstr (word, "@{") ||
         (size_t) snprintf (left, sizeof left, "%.*s", (int) (colon - word), word) >= sizeof left)
@@ -1519,6 +1533,33 @@ git_history_no_such (git_context *ctx, const char *word)
     if (git_resolve (ctx, left, id, NULL) < 0)
         return git_fatal ("invalid object name '%s'.", left);
     return git_rev_lacks (ctx, left, word);
+}
+
+/* A word that is not a revision but names a file is a path, which is how git
+   reads `git log <file>`. The file is looked for from where the command was
+   run, as git looks for it. */
+static int
+git_history_paths (struct git_history *history, const char **paths, int *n_paths)
+{
+    int first = *n_paths;
+    for (int i = 0; i < history->n_words && !history->apart;) {
+        const struct git_history_word *at = &history->words[i];
+        char probe[41];
+        if (at->kind != GIT_WORD_REVISION && at->kind != GIT_WORD_RANGE) { i++; continue; }
+        if (*n_paths > first) {
+            /* After the first path there are only paths. */
+            if (git_word_path_too (at->word)) return GIT_EXIT_FATAL;
+        } else if (at->kind != GIT_WORD_REVISION || *at->word == '^' ||
+                   git_resolve (history->ctx, at->word, probe, NULL) == 0 ||
+                   !git_word_is_path (at->word)) {
+            i++;
+            continue;
+        }
+        paths[(*n_paths)++] = at->word;
+        memmove (history->words + i, history->words + i + 1,
+                 (size_t) (--history->n_words - i) * sizeof *history->words);
+    }
+    return 0;
 }
 
 /* Find what the words name and get ready to walk. Returns 0, or a status. */
@@ -1593,6 +1634,8 @@ git_history_begin (struct git_history *history)
                     node = git_history_find (history, name, &nothing);
                 }
                 free (ref);
+                if ((node || nothing) && !history->apart && git_word_either (ctx, word.word))
+                    return GIT_EXIT_FATAL;
                 if (node) git_history_begin_at (history, node, name, word.out);
                 char named[41];
                 if ((node || nothing) && git_resolve (ctx, name, named, NULL) == 0)
@@ -1749,18 +1792,7 @@ git_history_ids (git_context *ctx, WORD_LIST *args, const char *usage)
         history.n_line_words)
         return git_usage (usage);
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
-    for (int i = 0; i < history.n_words;) {
-        const char *word = history.words[i].word;
-        char probe[41];
-        if (history.words[i].kind != GIT_WORD_REVISION || *word == '^' ||
-            git_resolve (ctx, word, probe, NULL) == 0 || !git_word_is_path (word)) {
-            i++;
-            continue;
-        }
-        paths[n_paths++] = word;
-        memmove (history.words + i, history.words + i + 1,
-                 (size_t) (--history.n_words - i) * sizeof *history.words);
-    }
+    if (git_history_paths (&history, paths, &n_paths)) return GIT_EXIT_FATAL;
     if (!history.n_words) return git_usage (usage);
     if (git_paths_from_here (ctx, paths, n_paths) < 0) return git_fatal ("too many paths");
     history.paths = paths;

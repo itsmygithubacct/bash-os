@@ -624,6 +624,31 @@ git_context_open (git_context *ctx)
     return 0;
 }
 
+/* Whether this repository has no working tree at all: one whose .git the
+   command was run in has one. */
+static int
+git_is_bare (git_context *ctx)
+{
+    size_t len = strlen (ctx->repo.git_dir);
+    int hidden = len > 5 && !strcmp (ctx->repo.git_dir + len - 5, "/.git");
+    return ctx->repo.bare && bgit_config_bool (&ctx->cfg, "core.bare", !hidden);
+}
+
+/* Whether the command was run in the .git of a working tree. */
+static int
+git_inside_git_dir (git_context *ctx)
+{
+    return !ctx->repo.work_tree && !git_is_bare (ctx);
+}
+
+/* Open what is here for a command that has to have a working tree. */
+static int
+git_tree_open (git_context *ctx)
+{
+    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    return ctx->repo.work_tree ? 0 : git_fatal ("this operation must be run in a work tree");
+}
+
 static void
 git_context_close (git_context *ctx)
 {
@@ -669,6 +694,21 @@ git_previous_branch (git_context *ctx, long back, char *out, size_t outsz)
     return rc;
 }
 
+/* The name of the branch NAME where a branch is named: @{-N} at its front is
+   the one that was left N moves ago. Any other is a name as it is. */
+static const char *
+git_branch_called (git_context *ctx, const char *name)
+{
+    char was[4096], full[8300], *end;
+    if (!name || strncmp (name, "@{-", 3) || !isdigit ((unsigned char) name[3])) return name;
+    errno = 0;
+    long back = strtol (name + 3, &end, 10);
+    if (errno || *end != '}' || git_previous_branch (ctx, back, was, sizeof was) != 0 ||
+        (size_t) snprintf (full, sizeof full, "%s%s", was, end + 1) >= sizeof full)
+        return name;
+    return savestring (full);
+}
+
 /* Resolve a revision: an id, an abbreviation, a ref, or any of those with
    git's suffixes (^, ~, ^{type}, @{n}), and `@{-n}` for a branch HEAD was
    on before. */
@@ -687,6 +727,8 @@ static long long git_commit_date (git_context *ctx, const char *sha);
 
 /* Set where a revision that cannot be read is nothing to speak of. */
 static int git_resolve_quiet;
+
+#include "git-reflog-name.h"
 
 /* Put a commit that is not there yet into the list, behind the first DONE:
    in front of the first that is older, or younger when OLDEST go first. */
@@ -831,26 +873,20 @@ git_resolve (git_context *ctx, const char *name, char full[41], char **symref)
     char held[4096], again[4096];
     if (symref) *symref = NULL;
     if (!name) return -1;
-    /* A lone @ is HEAD, and "@{2}" what the branch HEAD is on was. */
+    /* A lone @ is HEAD. */
     if (*name == '@' && (!name[1] || strchr ("^~:", name[1]))) {
         if ((size_t) snprintf (again, sizeof again, "HEAD%s", name + 1) >= sizeof again)
             return -1;
         return git_resolve (ctx, again, full, symref);
     }
-    if (!strncmp (name, "@{", 2) && isdigit ((unsigned char) name[2])) {
-        char *on = NULL;
-        bgit_symref_read (&ctx->repo, "HEAD", &on);
-        size_t size = (size_t) snprintf (again, sizeof again, "%s%s",
-                                         on ? on : "HEAD", name);
-        free (on);
-        return size < sizeof again ? git_resolve (ctx, again, full, symref) : -1;
-    }
+    int was = git_reflog_named (ctx, name, again, sizeof again);
+    if (was) return was < 0 ? -1 : git_resolve (ctx, again, full, NULL);
     if (*name == ':') {
         if (name[1] == '/') return git_resolve_message (ctx, NULL, name + 2, full);
         return git_resolve_staged (ctx, name + 1, full);
     }
     /* What stands in front of a "^{/text}" is where the search begins. */
-    const char *search = strstr (name, "^{/"), *colon = strchr (name, ':');
+    const char *search = strstr (name, "^{/"), *colon = git_rev_colon (name);
     if (search && (!colon || search < colon)) {
         const char *close = strchr (search, '}');
         char start[41];
@@ -913,7 +949,7 @@ git_resolve (git_context *ctx, const char *name, char full[41], char **symref)
             if (git_previous_branch (ctx, back, branch, sizeof branch) == 0 &&
                 (size_t) snprintf (rewritten, sizeof rewritten, "%s%s", branch,
                                    close + 1) < sizeof rewritten)
-                name = rewritten;
+                return git_resolve (ctx, rewritten, full, symref);
         }
     }
     return bgit_rev_parse (&ctx->repo, &ctx->odb, name, full, symref);
@@ -1530,7 +1566,7 @@ git_rev_path_wrong (git_context *ctx, const char *word, int could_be_rev)
                          "that do not exist locally.\n");
         return GIT_EXIT_FATAL;
     }
-    const char *colon = strchr (word, ':');
+    const char *colon = git_rev_colon (word);
     char id[41], rev[4096];
     if (colon && (size_t) (colon - word) < sizeof rev && colon[1]) {
         snprintf (rev, sizeof rev, "%.*s", (int) (colon - word), word);
@@ -1777,12 +1813,7 @@ git_cmd_rev_parse (git_context *ctx, WORD_LIST *args)
             else if (!strcmp (w, "--is-inside-work-tree"))
                 puts (git_in_work_tree (ctx) ? "true" : "false");
             else if (!strcmp (w, "--is-bare-repository")) {
-                /* Run in a .git, that is no bare repository. */
-                size_t len = strlen (ctx->repo.git_dir);
-                int hidden = len > 5 && !strcmp (ctx->repo.git_dir + len - 5, "/.git");
-                puts (ctx->repo.bare &&
-                      bgit_config_bool (&ctx->cfg, "core.bare", !hidden)
-                      ? "true" : "false");
+                puts (git_is_bare (ctx) ? "true" : "false");
             }
             else if (!strcmp (w, "--is-shallow-repository")) {
                 char path[4200];
@@ -1999,6 +2030,7 @@ git_cmd_cat_file (git_context *ctx, WORD_LIST *args)
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
+        if (!strcmp (w, "--")) continue;
         if (!strcmp (w, "--batch")) batch = 1;
         else if (!strcmp (w, "--batch-check")) batch_check = 1;
         else if (!strcmp (w, "--batch-all-objects")) all_objects = 1;
@@ -2037,14 +2069,14 @@ git_cmd_cat_file (git_context *ctx, WORD_LIST *args)
 
     char full[41];
     if (git_resolve (ctx, name, full, NULL) < 0) {
-        if (filters && strchr (name, ':')) {
+        if (filters && git_rev_colon (name)) {
             int bad = git_rev_path_wrong (ctx, name, 1);
             return bad ? bad : GIT_EXIT_FATAL;
         }
         return git_fatal ("Not a valid object name %s", name);
     }
     if (filters && !path) {
-        const char *colon = strchr (name, ':');
+        const char *colon = git_rev_colon (name);
         if (!colon || !colon[1])
             return git_fatal ("<object>:<path> required, only <object> '%s' given", name);
         path = colon + 1;
@@ -2223,6 +2255,30 @@ git_cmd_hash_object (git_context *ctx, WORD_LIST *args)
 
 /* ---- update-ref -------------------------------------------------------- */
 
+/* A name that a ref can be deleted under: one in refs/, or one as FETCH_HEAD. */
+static int
+git_ref_deletable (const char *name)
+{
+    if (!bgit_ref_inside (name)) return 0;
+    return !strncmp (name, "refs/", 5) ||
+           strspn (name, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_") == strlen (name);
+}
+
+/* What a ref is not to be set to: an object that is not there, and for a branch
+   one that is no commit. Returns 0, or a status with the complaint made. */
+static int
+git_ref_wants (git_context *ctx, const char *said, const char *ref, const char *id)
+{
+    unsigned char sha[20];
+    int type = bgit_hex_to_sha (id, sha) < 0 ? -1 : bgit_odb_type (&ctx->odb, sha);
+    if (type < 0 || type == BGIT_UNKNOWN)
+        return git_fatal ("update_ref failed for ref '%s': cannot update ref '%s': trying to "
+                          "write ref '%s' with nonexistent object %s", said, ref, ref, id);
+    if (type == BGIT_COMMIT || strncmp (ref, "refs/heads/", 11)) return 0;
+    return git_fatal ("update_ref failed for ref '%s': cannot update ref '%s': trying to write "
+                      "non-commit object %s to branch '%s'", said, ref, id, ref);
+}
+
 static int
 git_cmd_update_ref (git_context *ctx, WORD_LIST *args)
 {
@@ -2250,18 +2306,37 @@ git_cmd_update_ref (git_context *ctx, WORD_LIST *args)
     if (bgit_symref_read (&ctx->repo, refname, &target) == 0) refname = target;
 
     int rc;
+    char new_id[41];
+    if (!delete_ref) {
+        if (!positional[1]) { free (target); return git_usage (usage); }
+        if (git_resolve (ctx, positional[1], new_id, NULL) < 0) {
+            free (target);
+            return git_fatal ("%s: not a valid SHA1", positional[1]);
+        }
+        /* No object at all is how this is told that the ref is to go. */
+        if (strspn (new_id, "0") == 40) delete_ref = 2;
+    }
     if (delete_ref) {
-        const char *old = positional[1];
+        const char *old = positional[delete_ref];
+        if (!git_ref_deletable (refname)) {
+            fflush (stdout);
+            fprintf (stderr, "%srefusing to update ref with bad name '%s'\n",
+                     delete_ref == 2 ? "fatal: " : "error: ", refname);
+            free (target);
+            return delete_ref == 2 ? GIT_EXIT_FATAL : 1;
+        }
         char now[41];
         /* One that is not there is as it should be, unless it is to hold OLD. */
         rc = !old && bgit_ref_read (&ctx->repo, refname, now) == 1
              ? 0 : bgit_ref_delete (&ctx->repo, refname, old, message);
     } else {
-        if (!positional[1]) { free (target); return git_usage (usage); }
-        char new_id[41];
-        if (git_resolve (ctx, positional[1], new_id, NULL) < 0) {
+        int bad = !bgit_ref_name_ok (refname) || !strcmp (refname, "@")
+                  ? git_fatal ("update_ref failed for ref '%s': refusing to update ref with bad "
+                               "name '%s'", positional[0], refname)
+                  : git_ref_wants (ctx, positional[0], refname, new_id);
+        if (bad) {
             free (target);
-            return git_fatal ("%s: not a valid SHA1", positional[1]);
+            return bad;
         }
         char old_id[41];
         const char *old = NULL;
@@ -2294,7 +2369,7 @@ git_cmd_update_ref (git_context *ctx, WORD_LIST *args)
         bgit_ref_says = "error: ";
     }
     free (target);
-    return rc < 0 ? delete_ref ? 1 : GIT_EXIT_FATAL : 0;
+    return rc < 0 ? delete_ref == 1 ? 1 : GIT_EXIT_FATAL : 0;
 }
 
 /* ---- symbolic-ref ------------------------------------------------------ */
@@ -4220,79 +4295,11 @@ git_date_seconds (const char *raw)
     return strtoll (raw ? raw : "0", NULL, 10);
 }
 
-/* A --since or --until as git reads one: the forms that name a moment
-   outright, and the common relative ones. Anything else is taken for the
-   present moment, which is what git's own reading of a date it cannot
-   place comes to. */
+/* A date as people write it, "2 days ago" or "dec 1 10:00". */
 static long long
 git_approxidate (const char *text)
 {
-    long long now = (long long) time (NULL);
-    while (*text == ' ') text++;
-    if (*text == '@') return strtoll (text + 1, NULL, 10);
-    /* A number too long for a date is the second itself. */
-    size_t digits = strspn (text, "0123456789");
-    if (digits > 8 && digits < 17 && (!text[digits] || strchr (" .", text[digits])))
-        return strtoll (text, NULL, 10);
-    if (!strcmp (text, "now")) return now;
-    if (!strcmp (text, "yesterday")) return now - 86400;
-    int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
-    char rest[64] = "";
-    int read = sscanf (text, "%d-%d-%d%63s", &year, &month, &day, rest);
-    if (read >= 3 && year > 1900) {
-        const char *at = rest;
-        if (*at == 'T' || *at == ' ') at++;
-        /* git fills in what the date does not say from the present
-           moment, so a bare day means that day at this time of it. */
-        struct tm tm;
-        time_t this_moment = (time_t) now;
-        tzset ();
-        if (!localtime_r (&this_moment, &tm)) memset (&tm, 0, sizeof tm);
-        tm.tm_year = year - 1900;
-        tm.tm_mon = month - 1;
-        tm.tm_mday = day;
-        if (sscanf (at, "%d:%d:%d", &hour, &minute, &second) >= 2) {
-            tm.tm_hour = hour;
-            tm.tm_min = minute;
-            tm.tm_sec = second;
-        }
-        tm.tm_isdst = -1;
-        const char *zone = strpbrk (at, "Z+");
-        if (!zone && at[0] && strchr (at + 1, '-')) zone = strchr (at + 1, '-');
-        if (zone) {
-            /* A zone of its own: read the time as UTC and shift it. */
-            long long stamp = (long long) timegm (&tm);
-            if (*zone != 'Z') {
-                int zh = 0, zm = 0;
-                sscanf (zone + 1, "%2d%*[:]%2d", &zh, &zm);
-                long long off = zh * 3600 + zm * 60;
-                stamp += *zone == '-' ? off : -off;
-            }
-            return stamp;
-        }
-        tzset ();
-        return (long long) mktime (&tm);
-    }
-    /* "<n> <unit> ago", written with spaces or with dots. */
-    char held[256];
-    snprintf (held, sizeof held, "%s", text);
-    for (char *at = held; *at; at++) if (*at == '.') *at = ' ';
-    long long count = 0;
-    char unit[32] = "";
-    if (sscanf (held, "%lld %31s", &count, unit) == 2) {
-        size_t len = strlen (unit);
-        if (len && unit[len - 1] == 's') unit[--len] = '\0';
-        long long span = 0;
-        if (!strcmp (unit, "second")) span = 1;
-        else if (!strcmp (unit, "minute")) span = 60;
-        else if (!strcmp (unit, "hour")) span = 3600;
-        else if (!strcmp (unit, "day")) span = 86400;
-        else if (!strcmp (unit, "week")) span = 7 * 86400;
-        else if (!strcmp (unit, "month")) span = 30 * 86400;
-        else if (!strcmp (unit, "year")) span = 365 * 86400;
-        if (span) return now - count * span;
-    }
-    return now;
+    return git_approxidate_at (text, (long long) time (NULL), NULL);
 }
 
 /* The filter options both log and rev-list take. Returns 1 when the word
@@ -4590,6 +4597,35 @@ git_word_is_path (const char *word)
         else if (strchr ("*?[", *c)) return 1;
     }
     return !*word || git_path_exists (word);
+}
+
+/* What an argument that is both a revision and a file is refused with. */
+static int
+git_fatal_either (const char *name)
+{
+    fflush (stdout);
+    fprintf (stderr, "fatal: ambiguous argument '%s': both revision and filename\n"
+                     "Use '--' to separate paths from revisions, like this:\n"
+                     "'git <command> [<revision>...] -- [<file>...]'\n", name);
+    return GIT_EXIT_FATAL;
+}
+
+/* WORD was read as a revision, and no "--" says that it is one: 0, or a status
+   where a file has that name too. */
+static int
+git_word_either (const git_context *ctx, const char *word)
+{
+    return ctx->repo.work_tree && git_path_exists (word) ? git_fatal_either (word) : 0;
+}
+
+/* WORD stands behind a path, so it is one, and has to be there: 0, or a status. */
+static int
+git_word_path_too (const char *word)
+{
+    return git_word_is_path (word) ? 0
+         : git_fatal ("%s: no such path in the working tree.\n"
+                      "Use 'git <command> -- <path>...' to specify paths that do not exist "
+                      "locally.", word);
 }
 
 static int
@@ -5388,6 +5424,7 @@ git_cmd_update_index (git_context *ctx, WORD_LIST *args)
         }
     }
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    if (refresh && git_tree_open (ctx) != 0) return GIT_EXIT_FATAL;
 
     struct git_state state;
     memset (&state, 0, sizeof state);
@@ -6265,7 +6302,9 @@ enum git_paint {
     PAINT_CURRENT, PAINT_LOCAL, PAINT_REMOTE, PAINT_UPSTREAM, PAINT_PLAIN,
     PAINT_WORKTREE,
     PAINT_REF_BRANCH, PAINT_REF_REMOTE, PAINT_REF_TAG, PAINT_REF_STASH, PAINT_REF_GRAFTED,
-    PAINT_REF_HEAD
+    PAINT_REF_HEAD,
+    PAINT_CONTEXT_DIM, PAINT_OLD_DIM, PAINT_NEW_DIM,
+    PAINT_CONTEXT_BOLD, PAINT_OLD_BOLD, PAINT_NEW_BOLD
 };
 
 static struct {
@@ -6299,6 +6338,12 @@ static struct {
     [PAINT_REF_STASH] = { "color.decorate.stash", "\033[1;35m" },
     [PAINT_REF_GRAFTED] = { "color.decorate.grafted", "\033[1;34m" },
     [PAINT_REF_HEAD] = { "color.decorate.head", "\033[1;36m" },
+    [PAINT_CONTEXT_DIM] = { "color.diff.contextDimmed", "\033[2m" },
+    [PAINT_OLD_DIM] = { "color.diff.oldDimmed", "\033[2;31m" },
+    [PAINT_NEW_DIM] = { "color.diff.newDimmed", "\033[2;32m" },
+    [PAINT_CONTEXT_BOLD] = { "color.diff.contextBold", "\033[1m" },
+    [PAINT_OLD_BOLD] = { "color.diff.oldBold", "\033[1;31m" },
+    [PAINT_NEW_BOLD] = { "color.diff.newBold", "\033[1;32m" },
 };
 
 static int git_painting;                  /* are colours shown at all? */
@@ -8522,15 +8567,9 @@ git_author_given (char *author, size_t size, const char *by, const char *date)
     }
     if (date && bgit_date_raw (date, when, sizeof when) < 0) {
         /* "yesterday", "2 days ago", a day without a time. */
-        int count, month, day, read = 0;
-        char unit[16], ago[8];
-        if (strcmp (date, "now") && strcmp (date, "yesterday") &&
-            (sscanf (date, "%d%*[ .]%15[a-z]%*[ .]%7s%n", &count, unit, ago,
-                     &read) < 3 || strcmp (ago, "ago")) &&
-            (sscanf (date, "%d-%d-%d%n", &count, &month, &day, &read) < 3 ||
-             date[read] || month < 1 || month > 12 || day < 1 || day > 31))
-            return git_fatal ("invalid date format: %s", date);
-        time_t stamp_then = (time_t) git_approxidate (date);
+        int known;
+        time_t stamp_then = (time_t) git_approxidate_at (date, (long long) time (NULL), &known);
+        if (!known) return git_fatal ("invalid date format: %s", date);
         struct tm local;
         long offset = localtime_r (&stamp_then, &local) ? local.tm_gmtoff : 0;
         long minutes = labs (offset) / 60;
@@ -10356,6 +10395,15 @@ git_format_date_as (const char *raw, const struct git_date_format *how,
               how->local ? "" : " ", how->local ? "" : zone);
 }
 
+/* A moment as mail has it, in ZONE. */
+static void
+git_date_mail (long long when, const char *zone, char *out, size_t size)
+{
+    char raw[64];
+    snprintf (raw, sizeof raw, "%lld %s", when, zone);
+    git_format_date_mode (raw, GIT_DATE_RFC2822, out, size);
+}
+
 /* One fixed mode, as the %at, %ai, %aI, %as and %ar placeholders each
    name one of their own. */
 static void
@@ -11064,7 +11112,7 @@ git_rev_take (struct git_rev_objects *list, const struct git_rev_named *named, i
             git_fatal ("bad object %s", named->name);
             return -2;
         }
-        const char *path = strchr (named->name, ':');
+        const char *path = git_rev_colon (named->name);
         char *label = NULL, next[41] = "";
         if (type == BGIT_TAG) {
             enum bgit_type is;
@@ -12741,6 +12789,7 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
         char probe[41];
         if (git_resolve (ctx, revs[0], probe, NULL) < 0)
             return git_history_no_such (ctx, revs[0]);
+        if (!no_more && git_word_either (ctx, revs[0])) return GIT_EXIT_FATAL;
     }
 
     /* A word that is not a revision but names a file is a path, which is
@@ -12749,11 +12798,8 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
     int n_words = n_revs, n_given = n_paths;
     for (int i = 0; i < n_words; i++) {
         if (n_paths == n_given && git_diff_side_word (ctx, revs[i], &sides) == 0) {
-            if (which == GIT_DIFF_ITSELF && !no_more && git_path_exists (revs[i]))
-                return git_fatal ("ambiguous argument '%s': both revision and "
-                                  "filename\nUse '--' to separate paths from "
-                                  "revisions, like this:\n'git <command> "
-                                  "[<revision>...] -- [<file>...]'", revs[i]);
+            if (which == GIT_DIFF_ITSELF && !no_more && git_word_either (ctx, revs[i]))
+                return GIT_EXIT_FATAL;
             continue;
         }
         if (no_more) return git_fatal ("bad revision '%s'", revs[i]);
@@ -12797,6 +12843,7 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
     if (n_revs > 2)
         return git_diff_several (ctx, &format, &sides, paths, n_paths);
 
+    if (!cached && n_revs < 2 && git_tree_open (ctx) != 0) return GIT_EXIT_FATAL;
     git_diff_by_index = n_revs < 2;
     struct git_state state;
     /* The index alone is held against it. */
@@ -13217,6 +13264,8 @@ git_cmd_diff_tree (git_context *ctx, WORD_LIST *args)
         else return git_usage (usage);
     }
     if (!n_names && !from_stdin) return git_usage (usage);
+    for (int i = 0; i < n_names && !no_more; i++)
+        if (git_word_either (ctx, names[i])) return GIT_EXIT_FATAL;
     if (git_diff_format_done (&how.format) != 0) return GIT_EXIT_FATAL;
     if (pretty) {
         int bad = git_pretty_read (ctx, pretty, &how.pretty);
@@ -13655,7 +13704,8 @@ git_carried_say (git_context *ctx, struct git_state *state, const char *tree)
         const bgit_status_entry *entry = &entries[i];
         char quoted[BGIT_QUOTED_PATH];
         if (entry->untracked || entry->ignored) continue;
-        char letter = entry->unmerged ? 'U'
+        /* 2 is what the commit has: a conflict can be over a file it lacks. */
+        char letter = entry->unmerged ? entry->unmerged & 2 ? 'M' : 'A'
                     : entry->unstaged == 'D' || entry->staged == 'D' ? 'D'
                     : entry->staged == 'A' || entry->unstaged == 'A' ? 'A' : 'M';
         if (entry->unstaged == 'D' && entry->staged == 'A') continue;
@@ -14098,6 +14148,11 @@ git_left_behind (git_context *ctx, const char *was, const char *is)
    are where they should be, so that a refusal has nothing to put back. */
 static const struct git_new_branch { const char *commit, *message; } *git_switch_makes;
 
+/* With -m: how conflicts are shown, and what the commit was called by. */
+static const struct git_switch_merge { const char *style, *name; } *git_switch_merges;
+static int git_switch_merging (git_context *ctx, struct git_state *state, const char *target,
+                               const char *tree, const char *style);
+
 static int
 git_switch_to_saying (git_context *ctx, struct git_state *state,
                       const char *target, int detach, int force, int announce)
@@ -14120,8 +14175,12 @@ git_switch_to_saying (git_context *ctx, struct git_state *state,
         return git_fatal ("cannot read %s", commit);
 
     git_convert_goal (ctx, target, commit);
+    int merged = git_switch_merges && !force
+                 ? git_switch_merging (ctx, state, git_switch_merges->name ? git_switch_merges->name
+                                       : target, tree, git_switch_merges->style) : -1;
+    if (merged > 0) return merged;
     bgit_checkout_all = force == 2;
-    int rc = git_go_to (ctx, state, tree, force);
+    int rc = merged ? git_go_to (ctx, state, tree, force) : 0;
     bgit_checkout_all = 0;
     if (rc == 1) return 1;
     if (rc) return GIT_EXIT_FATAL;
@@ -14244,16 +14303,19 @@ git_checkout_unborn (git_context *ctx, const char *name, int again, int quiet)
     return 0;
 }
 
+#include "git-sides.h"
+
 static int
 git_cmd_switch (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git switch [-q] [-f] [-t | --track[=(direct|inherit)] | "
+    const char *usage = "git switch [-q] [-f | -m | --conflict=<style>] [-t | --track[=(direct|inherit)] | "
                         "--no-track] [--no-guess] [--ignore-other-worktrees] "
                         "(<branch> | -d <commit> | (-c | -C) <new-branch> "
                         "[<start>] | --orphan <new-branch>)";
     const char *create = NULL, *target = NULL, *orphan = NULL;
     int detach = 0, force = 0, again = 0, quiet = 0, track = -1, guess = -1;
     int others = 0, extra = 0;
+    struct git_sides sides = { 0, 0, 0, 0, NULL };
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word, *value;
@@ -14268,6 +14330,8 @@ git_cmd_switch (git_context *ctx, WORD_LIST *args)
         else if (!strcmp (w, "--detach") || !strcmp (w, "-d")) detach = 1;
         else if (!strcmp (w, "-f") || !strcmp (w, "--force")) force = 2;
         else if (!strcmp (w, "--discard-changes")) force = force ? force : 1;
+        else if (!strcmp (w, "-m") || !strcmp (w, "--merge") || !strncmp (w, "--conflict=", 11))
+            trouble = git_sides_option (&sides, w, 0), trouble = trouble == 1 ? 0 : trouble;
         else if (!strcmp (w, "-t")) track = 1;
         else if (!strncmp (w, "--track", 7) || !strcmp (w, "--no-track"))
             trouble = git_track_option (w, &track);
@@ -14280,10 +14344,13 @@ git_cmd_switch (git_context *ctx, WORD_LIST *args)
         else extra = 1;
         if (trouble) return trouble;
     }
+    if (sides.merge && force)
+        return force == 2 ? git_fatal ("'%s' cannot be used with '%s'", "-f", "-m")
+                          : git_fatal ("'%s' cannot be used with '%s'", "--discard-changes", "--merge");
     if (extra) return git_fatal ("only one reference expected");
     if (create && orphan)
         return git_fatal ("options '-c', '-C', and '--orphan' cannot be used together");
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    if (git_tree_open (ctx) != 0) return GIT_EXIT_FATAL;
     char name[4096], start[4200], previous[4096], path[4200];
     if (track > 0 && !create && !orphan) {
         if (!target) return git_fatal ("--track needs a branch name");
@@ -14295,6 +14362,8 @@ git_cmd_switch (git_context *ctx, WORD_LIST *args)
         return git_fatal ("missing branch or commit argument");
     /* A new branch from here needs the index for nothing. */
     if (create && !target && !force) git_index_locks = 0;
+    const struct git_switch_merge merging = { sides.style, target };
+    if (sides.merge) git_switch_merges = &merging;
     git_state_goes_to (ctx, target);
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
@@ -14310,6 +14379,8 @@ git_cmd_switch (git_context *ctx, WORD_LIST *args)
     if (target && !strcmp (target, "-") &&
         git_previous_branch (ctx, 1, previous, sizeof previous) == 0)
         target = previous;
+    target = git_branch_called (ctx, target);
+    create = git_branch_called (ctx, create);
     char id[41], *ref = NULL;
     if (!create && !orphan && !detach) {
         snprintf (path, sizeof path, "refs/heads/%s", target);
@@ -14327,14 +14398,16 @@ git_cmd_switch (git_context *ctx, WORD_LIST *args)
                                                 strcmp (target, "-") ? target : "@{-1}");
                     goto done;
                 }
-            } else if (strcmp (target, "HEAD") && strcmp (target, "@")) {
+            } else if ((strcmp (target, "HEAD") && strcmp (target, "@")) || state.branch) {
                 /* Only a branch is switched to, unless asked otherwise. */
                 const char *kind = "commit", *shown = target;
-                if (strpbrk (target, "^~:")) ;
+                if (!strcmp (target, "HEAD") || !strcmp (target, "@")) kind = "", shown = state.branch;
+                else if (strpbrk (target, "^~:")) ;
                 else if (ref && !strncmp (ref, "refs/tags/", 10)) kind = "tag", shown = ref + 10;
                 else if (ref && !strncmp (ref, "refs/remotes/", 13))
                     kind = "remote branch", shown = ref + 13;
-                status = git_fatal ("a branch is expected, got %s '%s'", kind, shown);
+                status = git_fatal ("a branch is expected, got %s%s'%s'", kind,
+                                    *kind ? " " : "", shown);
                 if (bgit_config_bool (&ctx->cfg, "advice.suggestDetachingHead", 1))
                     fprintf (stderr, "hint: If you want to detach HEAD at the commit, try "
                                      "again with the --detach option.\n");
@@ -14414,23 +14487,11 @@ git_checkout_orphan (git_context *ctx, struct git_state *state, const char *bran
     return git_post_checkout (ctx, state->have_head ? state->head : NULL, commit, 1) != 0;
 }
 
-/* What an argument that is both a revision and a file is refused with. */
-static int
-git_fatal_either (const char *name)
-{
-    fflush (stdout);
-    fprintf (stderr, "fatal: ambiguous argument '%s': both revision and filename\n"
-                     "Use '--' to separate paths from revisions, like this:\n"
-                     "'git <command> [<revision>...] -- [<file>...]'\n", name);
-    return GIT_EXIT_FATAL;
-}
-
-#include "git-sides.h"
 
 static int
 git_cmd_checkout (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git checkout [-q] [-f] [--detach | [-t | "
+    const char *usage = "git checkout [-q] [-f | -m | --conflict=<style>] [--detach | [-t | "
                         "--track[=(direct|inherit)] | --no-track] [-l] "
                         "(-b | -B) <new-branch> | --orphan <new-branch>] "
                         "[--no-guess] [--ignore-other-worktrees] [<branch>] "
@@ -14480,7 +14541,7 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
     }
     if (create && orphan)
         return git_fatal ("options '-b', '-B', and '--orphan' cannot be used together");
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    if (git_tree_open (ctx) != 0) return GIT_EXIT_FATAL;
     char name[4096], start[4200], previous[4096], id[41];
     int first = 0;
     if (track > 0 && !create && !orphan) {
@@ -14489,6 +14550,7 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
             return git_fatal ("missing branch name; try -b");
         create = name;
     }
+    create = git_branch_called (ctx, create);
     /* The first word is a branch or a commit where there is one of that
        name, and what follows it are paths. */
     if (before) {
@@ -14496,6 +14558,7 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
         if (!strcmp (word, "-") &&
             git_previous_branch (ctx, 1, previous, sizeof previous) == 0)
             word = previous;
+        word = git_branch_called (ctx, word);
         const char *here = paths[0];
         char full[8300];
         struct stat st;
@@ -14565,10 +14628,10 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
         return git_fatal (target || create || orphan
                           ? "'%s' cannot be used with switching branches"
                           : "'%s' needs the paths to check out", "--ours/--theirs");
-    if (!n_paths && sides.merge) {
-        git_usage (usage);
-        return git_fatal ("switching branches with a merge of what was changed here is not supported");
-    }
+    if (!n_paths && sides.merge && force)
+        return git_fatal ("'%s' cannot be used with '%s'", "-f", "-m");
+    const struct git_switch_merge merging = { sides.style, target };
+    if (!n_paths && sides.merge) git_switch_merges = &merging;
     if (n_paths && target && (sides.side || sides.merge))
         return git_fatal ("'--merge', '--ours', or '--theirs' cannot be used when checking out of a tree");
     if ((sides.side != 0) + (sides.merge != 0) + (n_paths && force) > 1)
@@ -14729,7 +14792,6 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
         else if (n_paths < (int) (sizeof paths / sizeof *paths)) paths[n_paths++] = w;
         else return git_fatal ("too many paths");
     }
-    if (!n_paths && !by_hand) return git_usage (usage);
     if (!staged && !worktree) worktree = 1;      /* git's default */
     if (staged && sides.side) return git_fatal ("'%s' or '%s' cannot be used with %s", "--ours", "--theirs", "--staged");
     if (staged && sides.merge) return git_fatal ("'%s' or '%s' cannot be used with %s", "--merge", "--conflict", "--staged");
@@ -14738,15 +14800,13 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
     if ((sides.side != 0) + sides.merge + sides.skip > 1)
         return git_fatal ("git restore: --ours/--theirs, --ignore-unmerged and --merge are incompatible when\n"
                           "checking out of the index.");
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    if (git_tree_open (ctx) != 0) return GIT_EXIT_FATAL;
     if (by_hand) {
         char id[41], made[41];
         const char *rev = source ? source : staged ? "HEAD" : NULL;
         if (sides.skip) return git_fatal ("'%s' cannot be used with updating paths", "--ignore-unmerged");
         if (sides.merge)
             return git_fatal ("options '%s' and '%s' cannot be used together", "--merge", "--patch");
-        if (!ctx->repo.work_tree)
-            return git_fatal ("this operation must be run in a work tree");
         if (rev && (git_resolve (ctx, rev, id, NULL) < 0 ||
                     bgit_peel_to_type (&ctx->odb, id, BGIT_TREE, made) < 0))
             return git_fatal ("could not resolve %s", rev);
@@ -14756,6 +14816,12 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
                                  : !worktree ? head ? HAND_UNSTAGE : HAND_TO_INDEX
                                  : head ? HAND_DISCARD_BOTH : HAND_TO_BOTH,
                             rev && head ? "HEAD" : rev ? id : NULL, paths, n_paths);
+    }
+    if (!n_paths) {
+        char id[41];
+        return source && git_resolve (ctx, source, id, NULL) < 0
+               ? git_fatal ("could not resolve %s", source)
+               : git_fatal ("you must specify path(s) to restore");
     }
     memcpy (given, paths, (size_t) n_paths * sizeof *paths);
     /* A path was written from where the command was run. */
@@ -14862,14 +14928,15 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
     const char *usage = "git reset [--soft | --mixed | --hard | --merge | --keep] [-q] "
                         "[<commit>] [-- <path>...]\n"
                         "       git reset (-p | --patch) [<commit>] [-- <path>...]";
-    int soft = 0, hard = 0, merge = 0, keep = 0, no_more = 0, quiet = 0, mode = 0, by_hand = 0;
+    int soft = 0, hard = 0, merge = 0, keep = 0, no_more = 0, quiet = 0, dashes = 0;
+    int mode = 0, by_hand = 0;
     const char *commit_name = NULL;
     const char *paths[git_words (args)], *given[git_words (args)];
     int n_paths = 0;
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
-        if (!no_more && !strcmp (w, "--")) { no_more = 1; continue; }
+        if (!no_more && !strcmp (w, "--")) { no_more = 1; dashes = 1; continue; }
         if (!no_more && (!strcmp (w, "--soft") || !strcmp (w, "--mixed") ||
                          !strcmp (w, "--hard") || !strcmp (w, "--merge") ||
                          !strcmp (w, "--keep"))) {
@@ -14888,12 +14955,17 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
         else return git_fatal ("too many paths");
     }
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    if ((hard || merge || keep) && git_tree_open (ctx) != 0) return GIT_EXIT_FATAL;
+    if (!soft && !ctx->repo.work_tree && !git_inside_git_dir (ctx))
+        return git_fatal ("mixed reset is not allowed in a bare repository");
+    if (!ctx->repo.work_tree) quiet = 1;
     /* The word before the paths is a commit, unless it is a file: git reads
        `git reset <file>` as a path. */
     if (commit_name) {
         char probe[41];
-        if (git_resolve (ctx, commit_name, probe, NULL) < 0 &&
-            git_path_exists (commit_name) &&
+        int known = git_resolve (ctx, commit_name, probe, NULL) == 0;
+        if (known && !dashes && git_word_either (ctx, commit_name)) return GIT_EXIT_FATAL;
+        if (!known && !dashes && git_path_exists (commit_name) &&
             n_paths < (int) (sizeof paths / sizeof *paths)) {
             for (int k = n_paths; k > 0; k--) paths[k] = paths[k - 1];
             paths[0] = commit_name;
@@ -15255,6 +15327,7 @@ git_cmd_describe (git_context *ctx, WORD_LIST *args)
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
+        if (!strcmp (w, "--")) continue;
         if (!strcmp (w, "--tags")) use_all_tags = 1;
         else if (!strcmp (w, "--long")) long_form = 1;
         else if (!strcmp (w, "--always")) always = 1;
@@ -15284,6 +15357,7 @@ git_cmd_describe (git_context *ctx, WORD_LIST *args)
        which ones may be used. */
     if (any_ref) use_all_tags = 1;
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    if (want_dirty && git_tree_open (ctx) != 0) return GIT_EXIT_FATAL;
 
     /* --contains asks the other question: not which tag is behind this
        commit, but which name reaches it, which is what name-rev works
@@ -17446,6 +17520,7 @@ git_cmd_blame (git_context *ctx, WORD_LIST *args)
        tree, and the lines of it that are in no commit are held against no
        commit — which is what the id of nothing but zeros means. */
     int worktree = !rev && ctx->repo.work_tree;
+    if (!rev && git_inside_git_dir (ctx) && git_tree_open (ctx) != 0) return GIT_EXIT_FATAL;
     if (worktree) {
         /* git asks whether it has ever heard of the path before it asks
            whether there is a file there. */
@@ -19972,7 +20047,13 @@ git_bundle_add (git_context *ctx, struct git_bundle_plan *plan, const char *rev,
         if (snprintf (full, sizeof full, git_ref_places[k], rev) < (int) sizeof full &&
             bgit_ref_resolve (&ctx->repo, full, there, NULL) == 0)
             return strcmp (there, id) ? 0 : git_bundle_name (plan, full, rev, id);
-    return 0;
+    /* @{u} and @{-1} stand for a ref, too. */
+    char *of = NULL;
+    int rc = strstr (rev, "@{") && !strpbrk (rev, "^~:") && git_resolve (ctx, rev, there, &of) == 0 &&
+             of && !strncmp (of, "refs/", 5) && bgit_ref_resolve (&ctx->repo, of, there, NULL) == 0 &&
+             !strcmp (there, id) ? git_bundle_name (plan, of, rev, id) : 0;
+    free (of);
+    return rc;
 }
 
 /* A..B and A...B. Returns 1 when WORD is neither. */
@@ -20028,8 +20109,9 @@ git_bundle_add_refs (git_context *ctx, struct git_bundle_plan *plan, const char 
 static int
 git_bundle_plan_read (git_context *ctx, struct git_bundle_plan *plan, WORD_LIST *words)
 {
-    int out = 0;
+    int out = 0, dashes = 0;
     plan->limit = plan->since = plan->until = -1;
+    for (WORD_LIST *p = words; p && !dashes; p = p->next) dashes = !strcmp (p->word->word, "--");
     for (WORD_LIST *p = words; p; p = p->next) {
         const char *w = p->word->word, *number = NULL;
         int rc = 0;
@@ -20058,6 +20140,7 @@ git_bundle_plan_read (git_context *ctx, struct git_bundle_plan *plan, WORD_LIST 
         } else {
             rc = git_bundle_add_range (ctx, plan, w, out);
             if (rc > 0) rc = git_bundle_add (ctx, plan, w, out);
+            if (rc == 0 && !dashes && git_word_either (ctx, w)) return GIT_EXIT_FATAL;
             if (rc < 0) {
                 git_fatal ("ambiguous argument '%s': unknown revision or path not in the "
                            "working tree.", w);
@@ -20675,6 +20758,7 @@ git_cmd_name_rev (git_context *ctx, WORD_LIST *args)
     size_t n_revs = 0;
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
+        if (!strcmp (w, "--")) continue;
         if (!strcmp (w, "--name-only")) name_only = 1;
         else if (!strcmp (w, "--tags")) only_tags = 1;
         else if (!strncmp (w, "--refs=", 7)) pattern = w + 7;
@@ -20715,7 +20799,8 @@ git_cmd_name_rev (git_context *ctx, WORD_LIST *args)
     for (size_t i = 0; i < n_revs; i++) {
         char id[41];
         if (git_resolve (ctx, revs[i], id, NULL) < 0) {
-            rc = git_fatal ("Could not get sha1 for %s. Skipping.", revs[i]);
+            fflush (stdout);
+            fprintf (stderr, "Could not get sha1 for %s. Skipping.\n", revs[i]);
             continue;
         }
         char commit[41];
@@ -21275,38 +21360,6 @@ git_cmd_notes (git_context *ctx, WORD_LIST *args)
 static int git_prune_run (git_context *ctx, int dry_run, int verbose,
                           time_t expire, const char **heads, size_t n_heads);
 
-static int
-git_day_exists (int year, int month, int day)
-{
-    static const int days[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
-    int leap = month == 2 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    return month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1] + leap;
-}
-
-/* The time behind a date: hours, minutes and perhaps seconds, then perhaps Z
-   or an offset. */
-static int
-git_clock_exists (const char *text)
-{
-    int hour, minute, second = 0, at = 0, more = 0;
-    if (sscanf (text, "%2d:%2d%n", &hour, &minute, &at) != 2 || !at) return 0;
-    if (text[at] == ':') {
-        if (sscanf (text + at, ":%2d%n", &second, &more) != 1) return 0;
-        at += more;
-    }
-    text += at;
-    if (*text == ' ') text++;
-    if (*text == 'Z') text++;
-    else if (*text == '+' || *text == '-') {
-        text++;
-        size_t digits = strspn (text, "0123456789:");
-        if (digits < 4 || digits > 5) return 0;
-        text += digits;
-    }
-    return !*text && hour >= 0 && hour < 24 && minute >= 0 && minute < 60 &&
-           second >= 0 && second <= 60;
-}
-
 /* What must not be guessed: up to when things are old enough to be deleted.
    0 for never, the last moment there is for now, and a complaint about
    anything that is not understood to its end. */
@@ -21318,30 +21371,9 @@ git_expiry_known (const char *text, time_t *out)
         *out = GIT_EXPIRE_ALL;
         return 0;
     }
-    char held[256], unit[32], ago[8], rest[2];
-    long long count;
-    int year, month, day, at = 0;
-    int known = !strcmp (text, "yesterday") ||
-        (*text == '@' && text[1] && !text[1 + strspn (text + 1, "0123456789")]) ||
-        (sscanf (text, "%4d-%2d-%2d%n", &year, &month, &day, &at) == 3 && year > 1969 &&
-         git_day_exists (year, month, day) &&
-         (!text[at] || (strchr ("T ", text[at]) &&
-                        git_clock_exists (text + at + 1))));
-    if (!known && strlen (text) < sizeof held) {
-        strcpy (held, text);
-        for (char *p = held; *p; p++) if (*p == '.') *p = ' ';
-        int got = sscanf (held, "%lld %31s %7s %1s", &count, unit, ago, rest);
-        if ((got == 2 || (got == 3 && !strcmp (ago, "ago"))) && count >= 0) {
-            static const char *const units[] = { "second", "minute", "hour", "day", "week",
-                                                 "month", "year" };
-            size_t len = strlen (unit);
-            if (len && unit[len - 1] == 's') unit[len - 1] = '\0';
-            for (size_t i = 0; i < sizeof units / sizeof *units; i++)
-                known |= !strcmp (unit, units[i]);
-        }
-    }
+    int known;
+    *out = (time_t) git_approxidate_at (text, (long long) time (NULL), &known);
     if (!known) return -1;
-    *out = (time_t) git_approxidate (text);
     return 0;
 }
 
@@ -21606,124 +21638,32 @@ git_grep_untracked (git_context *ctx, bgit_index_entry **entries, size_t *n)
     return all ? 0 : -1;
 }
 
+/* Search TREE_ISH, or the index or the working tree where that is NULL. */
 static int
-git_cmd_grep (git_context *ctx, WORD_LIST *args)
+git_grep_in (git_context *ctx, struct git_grep *grep, const char *tree_ish, int cached,
+             int untracked, const char *const *paths, int n_paths, int *matched)
 {
-    const char *usage = "git grep [-i] [-n] [-l | -L] [-c] [-h] [-w] [-v] [-a] [-I] "
-                        "[-E | -F] [--textconv] [-e <pattern>] [--cached | --untracked] [<pattern>] "
-                        "[<tree-ish>] [-- <path>...]";
-    struct git_grep grep;
-    memset (&grep, 0, sizeof grep);
-    int extended = 0, fixed = 0, cached = 0, untracked = 0, no_more = 0;
-    const char *patterns[git_words (args)];
-    int n_patterns = 0;
-    const char *tree_ish = NULL;
-    const char *paths[git_words (args)];
-    int n_paths = 0;
-
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if (!no_more && !strcmp (w, "--")) { no_more = 1; continue; }
-        if (no_more) {
-            if (n_paths < (int) (sizeof paths / sizeof *paths)) paths[n_paths++] = w;
-            else return git_fatal ("too many paths");
-            continue;
-        }
-        if (!strcmp (w, "-e") && p->next) {
-            if (n_patterns < (int) (sizeof patterns / sizeof *patterns))
-                patterns[n_patterns++] = (p = p->next)->word->word;
-            continue;
-        }
-        if (w[0] == '-' && w[1] && w[1] != '-') {
-            int known = 1;
-            for (const char *flag = w + 1; *flag && known; flag++)
-                switch (*flag) {
-                case 'i': grep.ignore_case = 1; break;
-                case 'n': grep.line_numbers = 1; break;
-                case 'l': grep.names_only = 1; break;
-                case 'L': grep.without = 1; break;
-                case 'c': grep.count_only = 1; break;
-                case 'h': grep.no_name = 1; break;
-                case 'w': grep.word = 1; break;
-                case 'v': grep.invert = 1; break;
-                case 'a': grep.text = 1; break;
-                case 'I': grep.no_binary = 1; break;
-                case 'E': extended = 1; break;
-                case 'F': fixed = 1; break;
-                default: known = 0; break;
-                }
-            if (known) continue;
-            return git_usage (usage);
-        }
-        if (!strcmp (w, "--cached")) { cached = 1; continue; }
-        if (!strcmp (w, "--untracked")) { untracked = 1; continue; }
-        if (!strcmp (w, "--text")) { grep.text = 1; continue; }
-        if (!strcmp (w, "--textconv") || !strcmp (w, "--no-textconv")) {
-            grep.textconv = w[2] == 't';
-            continue;
-        }
-        if (!strcmp (w, "--files-without-match")) { grep.without = 1; continue; }
-        if (!strcmp (w, "--ignore-case")) { grep.ignore_case = 1; continue; }
-        if (!strcmp (w, "--line-number")) { grep.line_numbers = 1; continue; }
-        if (!strcmp (w, "--files-with-matches") || !strcmp (w, "--name-only")) {
-            grep.names_only = 1;
-            continue;
-        }
-        if (!strcmp (w, "--count")) { grep.count_only = 1; continue; }
-        if (!strcmp (w, "--word-regexp")) { grep.word = 1; continue; }
-        if (!strcmp (w, "--invert-match")) { grep.invert = 1; continue; }
-        if (!strcmp (w, "--extended-regexp")) { extended = 1; continue; }
-        if (!strcmp (w, "--fixed-strings")) { fixed = 1; continue; }
-        if (w[0] == '-' && w[1]) return git_usage (usage);
-        if (!n_patterns) { patterns[n_patterns++] = w; continue; }
-        if (!tree_ish) { tree_ish = w; continue; }
-        if (n_paths < (int) (sizeof paths / sizeof *paths)) paths[n_paths++] = w;
-        else return git_fatal ("too many paths");
-    }
-    if (!n_patterns) return git_usage (usage);
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
-    /* The word after the pattern is what to search, if it names something
-       that can be searched; otherwise it is a path, as git reads it. */
-    if (tree_ish && !no_more) {
-        char probe[41];
-        if (git_resolve (ctx, tree_ish, probe, NULL) < 0 &&
-            n_paths < (int) (sizeof paths / sizeof *paths)) {
-            for (int k = n_paths; k > 0; k--) paths[k] = paths[k - 1];
-            paths[0] = tree_ish;
-            n_paths++;
-            tree_ish = NULL;
-        }
-    }
-    /* A path was written from where the command was run, and where none was
-       written the place itself stands for one: git looks under the
-       directory it was run in and names what it finds from there. */
-    if (git_paths_from_here (ctx, paths, n_paths) < 0)
-        return git_fatal ("too many paths");
-    git_spec_place = ctx->prefix;
-    if (*ctx->prefix && !n_paths) {
-        paths[n_paths++] = ".";
-        if (git_paths_from_here (ctx, paths, 1) < 0) return git_fatal ("too many paths");
-    }
-
-    grep.n_patterns = n_patterns;
-    grep.patterns = calloc ((size_t) n_patterns, sizeof *grep.patterns);
-    if (!grep.patterns) return git_fatal ("out of memory");
-    for (int i = 0; i < n_patterns; i++) {
-        int bad = git_grep_compile (&grep, &grep.patterns[i], patterns[i], fixed, extended);
-        if (!bad) continue;
-        git_grep_release (&grep);
-        return bad < 0 ? git_fatal ("out of memory")
-                       : git_fatal ("invalid pattern: %s", patterns[i]);
-    }
-
-    int status = 0, matched = 0;
+    int status = 0;
     bgit_index_entry *entries = NULL;
     size_t n = 0;
     char tree[41];
     if (tree_ish) {
         char id[41];
-        if (git_resolve (ctx, tree_ish, id, NULL) < 0 ||
-            bgit_peel_to_type (&ctx->odb, id, BGIT_TREE, tree) < 0)
+        unsigned char sha[20];
+        int found = git_resolve (ctx, tree_ish, id, NULL) == 0;
+        if (found && bgit_hex_to_sha (id, sha) == 0 && bgit_odb_type (&ctx->odb, sha) == BGIT_BLOB) {
+            /* REV:FILE is that file, and there is nothing for paths to choose. */
+            enum bgit_type type;
+            unsigned char *data = NULL;
+            size_t len = 0;
+            if (bgit_odb_read (&ctx->odb, id, &type, &data, &len) < 0)
+                return git_fatal ("unable to read %s", id);
+            status = git_grep_file (grep, tree_ish, -1, (const char *) data, len, matched) < 0
+                     ? git_fatal ("out of memory") : 0;
+            free (data);
+            return status;
+        }
+        if (!found || bgit_peel_to_type (&ctx->odb, id, BGIT_TREE, tree) < 0)
             status = git_fatal ("bad object %s", tree_ish);
         else if (bgit_read_tree (&ctx->odb, tree, &entries, &n) < 0)
             status = git_fatal ("cannot read %s", tree_ish);
@@ -21783,11 +21723,11 @@ git_cmd_grep (git_context *ctx, WORD_LIST *args)
             if (bgit_slurp_file (full, &data, &len) < 0) continue;
         }
         int binary = -1;
-        if (!grep.text) {
+        if (!grep->text) {
             struct bgit_diff_rule rule;
             bgit_diff_rule_of (entries[i].path, entries[i].mode, &rule);
             binary = rule.binary;
-            if (grep.textconv && rule.textconv && entries[i].mode != 0120000) {
+            if (grep->textconv && rule.textconv && entries[i].mode != 0120000) {
                 char id[41];
                 bgit_sha_to_hex (entries[i].sha, id);
                 int on_disk = !(tree_ish || cached || marked);
@@ -21801,11 +21741,129 @@ git_cmd_grep (git_context *ctx, WORD_LIST *args)
                 }
             }
         }
-        if (git_grep_file (&grep, shown, binary, (const char *) data, len, &matched) < 0)
+        if (git_grep_file (grep, shown, binary, (const char *) data, len, matched) < 0)
             status = git_fatal ("out of memory");
         free (data);
     }
     bgit_index_free_entries (entries, n);
+    return status;
+}
+
+static int
+git_cmd_grep (git_context *ctx, WORD_LIST *args)
+{
+    const char *usage = "git grep [-i] [-n] [-l | -L] [-c] [-h] [-w] [-v] [-a] [-I] "
+                        "[-E | -F] [--textconv] [-e <pattern>] [--cached | --untracked] [<pattern>] "
+                        "[<tree-ish>...] [-- <path>...]";
+    struct git_grep grep;
+    memset (&grep, 0, sizeof grep);
+    int extended = 0, fixed = 0, cached = 0, untracked = 0, no_more = 0;
+    const char *patterns[git_words (args)];
+    int n_patterns = 0;
+    const char *paths[git_words (args)], *words[git_words (args) + 1];
+    int n_paths = 0, n_words = 0, n_trees = 0;
+
+    for (WORD_LIST *p = args; p; p = p->next) {
+        const char *w = p->word->word;
+        if (!no_more && !strcmp (w, "--")) { no_more = 1; continue; }
+        if (no_more) {
+            if (n_paths < (int) (sizeof paths / sizeof *paths)) paths[n_paths++] = w;
+            else return git_fatal ("too many paths");
+            continue;
+        }
+        if (!strcmp (w, "-e") && p->next) {
+            if (n_patterns < (int) (sizeof patterns / sizeof *patterns))
+                patterns[n_patterns++] = (p = p->next)->word->word;
+            continue;
+        }
+        if (w[0] == '-' && w[1] && w[1] != '-') {
+            int known = 1;
+            for (const char *flag = w + 1; *flag && known; flag++)
+                switch (*flag) {
+                case 'i': grep.ignore_case = 1; break;
+                case 'n': grep.line_numbers = 1; break;
+                case 'l': grep.names_only = 1; break;
+                case 'L': grep.without = 1; break;
+                case 'c': grep.count_only = 1; break;
+                case 'h': grep.no_name = 1; break;
+                case 'w': grep.word = 1; break;
+                case 'v': grep.invert = 1; break;
+                case 'a': grep.text = 1; break;
+                case 'I': grep.no_binary = 1; break;
+                case 'E': extended = 1; break;
+                case 'F': fixed = 1; break;
+                default: known = 0; break;
+                }
+            if (known) continue;
+            return git_usage (usage);
+        }
+        if (!strcmp (w, "--cached")) { cached = 1; continue; }
+        if (!strcmp (w, "--untracked")) { untracked = 1; continue; }
+        if (!strcmp (w, "--text")) { grep.text = 1; continue; }
+        if (!strcmp (w, "--textconv") || !strcmp (w, "--no-textconv")) {
+            grep.textconv = w[2] == 't';
+            continue;
+        }
+        if (!strcmp (w, "--files-without-match")) { grep.without = 1; continue; }
+        if (!strcmp (w, "--ignore-case")) { grep.ignore_case = 1; continue; }
+        if (!strcmp (w, "--line-number")) { grep.line_numbers = 1; continue; }
+        if (!strcmp (w, "--files-with-matches") || !strcmp (w, "--name-only")) {
+            grep.names_only = 1;
+            continue;
+        }
+        if (!strcmp (w, "--count")) { grep.count_only = 1; continue; }
+        if (!strcmp (w, "--word-regexp")) { grep.word = 1; continue; }
+        if (!strcmp (w, "--invert-match")) { grep.invert = 1; continue; }
+        if (!strcmp (w, "--extended-regexp")) { extended = 1; continue; }
+        if (!strcmp (w, "--fixed-strings")) { fixed = 1; continue; }
+        if (w[0] == '-' && w[1]) return git_usage (usage);
+        if (!n_patterns) { patterns[n_patterns++] = w; continue; }
+        words[n_words++] = w;
+    }
+    if (!n_patterns) return git_usage (usage);
+    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    /* The words after the pattern are what to search, as long as they name
+       something that can be; from the first that does not they are paths. */
+    for (int i = 0; i < n_words; i++) {
+        char probe[41];
+        if (n_trees == i && git_resolve (ctx, words[i], probe, NULL) == 0) {
+            if (!no_more && git_word_either (ctx, words[i])) return GIT_EXIT_FATAL;
+            n_trees++;
+            continue;
+        }
+        if (no_more) return git_fatal ("unable to resolve revision: %s", words[i]);
+        if (n_trees == i && !git_word_is_path (words[i])) return git_fatal_ambiguous (words[i]);
+        if (git_word_path_too (words[i])) return GIT_EXIT_FATAL;
+        paths[n_paths++] = words[i];
+    }
+    if (cached && n_trees) return git_fatal ("both --cached and trees are given");
+    if (!n_trees && !cached && git_tree_open (ctx) != 0) return GIT_EXIT_FATAL;
+    /* A path was written from where the command was run, and where none was
+       written the place itself stands for one: git looks under the
+       directory it was run in and names what it finds from there. */
+    if (git_paths_from_here (ctx, paths, n_paths) < 0)
+        return git_fatal ("too many paths");
+    git_spec_place = ctx->prefix;
+    if (*ctx->prefix && !n_paths) {
+        paths[n_paths++] = ".";
+        if (git_paths_from_here (ctx, paths, 1) < 0) return git_fatal ("too many paths");
+    }
+
+    grep.n_patterns = n_patterns;
+    grep.patterns = calloc ((size_t) n_patterns, sizeof *grep.patterns);
+    if (!grep.patterns) return git_fatal ("out of memory");
+    for (int i = 0; i < n_patterns; i++) {
+        int bad = git_grep_compile (&grep, &grep.patterns[i], patterns[i], fixed, extended);
+        if (!bad) continue;
+        git_grep_release (&grep);
+        return bad < 0 ? git_fatal ("out of memory")
+                       : git_fatal ("invalid pattern: %s", patterns[i]);
+    }
+
+    int status = 0, matched = 0;
+    for (int i = 0; i < (n_trees ? n_trees : 1) && !status; i++)
+        status = git_grep_in (ctx, &grep, n_trees ? words[i] : NULL, cached, untracked, paths,
+                              n_paths, &matched);
     git_grep_release (&grep);
     return status ? status : (matched ? 0 : 1);
 }
@@ -21982,6 +22040,7 @@ git_cmd_shortlog (git_context *ctx, WORD_LIST *args)
     struct git_log_filter filter;
     git_log_filter_init (&filter);
     const char *revs[16], *excludes[16];
+    int in_range[16];           /* the word was "A..B", which is no file */
     int n_revs = 0, n_excludes = 0;
 
     for (WORD_LIST *p = args; p; p = p->next) {
@@ -22029,9 +22088,10 @@ git_cmd_shortlog (git_context *ctx, WORD_LIST *args)
                 return git_fatal ("too many revisions");
             }
             excludes[n_excludes++] = *range ? range : "HEAD";
+            in_range[n_revs] = 1;
             revs[n_revs++] = dots[2] ? dots + 2 : "HEAD";
         }
-        else if (n_revs < (int) (sizeof revs / sizeof *revs)) revs[n_revs++] = w;
+        else if (n_revs < (int) (sizeof revs / sizeof *revs)) in_range[n_revs] = 0, revs[n_revs++] = w;
         else return git_fatal ("too many revisions");
     }
 
@@ -22047,6 +22107,18 @@ git_cmd_shortlog (git_context *ctx, WORD_LIST *args)
         }
     } else {
         if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+        int kept = 0;
+        for (int i = 0, first = n_paths; i < n_revs && !no_more; i++) {
+            char probe[41];
+            if (in_range[i]) revs[kept++] = revs[i];
+            else if (n_paths == first && (git_resolve (ctx, revs[i], probe, NULL) == 0 ||
+                                     !git_word_is_path (revs[i]))) {
+                if (git_word_either (ctx, revs[i])) return GIT_EXIT_FATAL;
+                revs[kept++] = revs[i];
+            } else if (git_word_path_too (revs[i])) return GIT_EXIT_FATAL;
+            else paths[n_paths++] = revs[i];
+        }
+        if (!no_more) n_revs = kept;
         if (git_paths_from_here (ctx, paths, n_paths) < 0)
             return git_fatal ("too many paths");
         bgit_ref *refs = NULL;
@@ -22119,6 +22191,7 @@ git_cmd_shortlog (git_context *ctx, WORD_LIST *args)
 /* ---- format-patch ------------------------------------------------------ */
 
 #include "git-format-patch.h"
+#include "git-range-diff.h"
 
 /* How well PATH fits SPEC: 0 not at all, 1 as something inside the directory
    it names, 2 as a pattern, 3 as the name itself. */
@@ -22199,7 +22272,7 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
     }
     if (!n_paths)
         return git_fatal ("No pathspec was given. Which files should I remove?");
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    if (git_tree_open (ctx) != 0) return GIT_EXIT_FATAL;
     /* A path was written from where the command was run. */
     if (git_paths_from_here (ctx, paths, n_paths) < 0)
         return git_fatal ("cannot read the paths");
@@ -22423,6 +22496,7 @@ git_cmd_merge_base (git_context *ctx, WORD_LIST *args)
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
+        if (!strcmp (w, "--")) continue;
         if (!strcmp (w, "-a") || !strcmp (w, "--all")) all = 1;
         else if (!strcmp (w, "--is-ancestor")) is_ancestor = 1;
         else if (!strcmp (w, "--independent")) independent = 1;
@@ -28878,12 +28952,25 @@ git_branch_remote (git_context *ctx, char *branch, size_t size)
     return bgit_config_get (&ctx->cfg, key);
 }
 
+/* A name that no ref can have, from the far end: say that it is passed over. */
+static int
+git_ref_funny (const char *name)
+{
+    if (bgit_ref_name_ok (name)) return 0;
+    fflush (stdout);
+    fputs ("error: * Ignoring funny ref '", stderr);
+    for (; *name; name++) fputc ((unsigned char) *name < ' ' || *name == 127 ? '?' : *name, stderr);
+    fputs ("' locally\n", stderr);
+    return 1;
+}
+
 /* One more ref to fetch into DST, which may be empty. */
 static int
 git_fetch_add (git_context *ctx, struct git_fetch_want **wants, size_t *n, size_t *cap,
                const bgit_proto_ref *ref, const char *dst, int forced, int asked)
 {
     char src[4096], id[41];
+    if (*dst && git_ref_funny (dst)) return 0;
     snprintf (src, sizeof src, "%s", ref->name);
     memcpy (id, ref->id, 41);
     for (size_t i = 0; *dst && i < *n; i++)
@@ -29796,6 +29883,7 @@ git_clone_bundle (git_context *ctx, const char *absolute, const char *source,
             if (bare) snprintf (local, sizeof local, "%s", name);
             else snprintf (local, sizeof local, "refs/remotes/%s/%s",
                            remote_name, branch);
+            if (git_ref_funny (local)) continue;
             all[n_all].name = savestring (local);
             memcpy (all[n_all++].sha, bundle.ids[i], 41);
             /* The branch to stand on: the one asked for, or one where the
@@ -29806,7 +29894,7 @@ git_clone_bundle (git_context *ctx, const char *absolute, const char *source,
                               : *head_id && !strcmp (bundle.ids[i], head_id) && rank >= best;
             if (take && !wanted) best = rank;
             if (take) snprintf (on_branch, sizeof on_branch, "%s", branch);
-        } else if (!strncmp (name, "refs/tags/", 10)) {
+        } else if (!strncmp (name, "refs/tags/", 10) && !git_ref_funny (name)) {
             all[n_all].name = savestring (name);
             memcpy (all[n_all++].sha, bundle.ids[i], 41);
         }
@@ -30313,7 +30401,7 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         snprintf (heads[n_heads].local, sizeof heads[n_heads].local,
                   "refs/remotes/%s/%s", remote_name, refs[i].name + 11);
         memcpy (heads[n_heads].id, refs[i].id, 41);
-        n_heads++;
+        if (!git_ref_funny (bare ? heads[n_heads].name : heads[n_heads].local)) n_heads++;
     }
     /* What the far end's HEAD names is what gets checked out, unless a
        branch was asked for by name. */
@@ -30410,7 +30498,8 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
     if (!tags) status = GIT_EXIT_FATAL;
     for (size_t i = 0; !status && i < n_refs; i++) {
         if (strncmp (refs[i].name, "refs/tags/", 10) ||
-            (!with_tags && !(single && !strcmp (refs[i].name, at_tag)))) continue;
+            (!with_tags && !(single && !strcmp (refs[i].name, at_tag))) ||
+            git_ref_funny (refs[i].name)) continue;
         tags[n_tags].name = strdup (refs[i].name);
         if (!tags[n_tags].name) { status = GIT_EXIT_FATAL; break; }
         memcpy (tags[n_tags].sha, refs[i].id, 41);
@@ -30746,7 +30835,7 @@ git_push_spec (struct git_push_job *job, const char *text, int deleting)
     const char *spec = text;
     int forced = *spec == '+';
     spec += forced;
-    const char *colon = deleting ? NULL : strchr (spec, ':');
+    const char *colon = deleting ? NULL : strrchr (spec, ':');
     char source[4096] = "", target[4096] = "", src[4300] = "", dst[4300] = "", id[41] = "";
     if (deleting) snprintf (target, sizeof target, "%s", spec);
     else {
@@ -31506,12 +31595,12 @@ git_cmd_push (git_context *ctx, WORD_LIST *args)
         return git_fatal ("options '--tags' and '--all/--branches' cannot be used together");
     if (all && n_specs) return git_fatal ("--all can't be combined with refspecs");
     for (size_t i = 0; i < n_specs; i++) {
-        const char *spec = specs[i] + (*specs[i] == '+'), *colon = strchr (spec, ':');
+        const char *spec = specs[i] + (*specs[i] == '+'), *colon = strrchr (spec, ':');
         if (deleting && colon) return git_fatal ("--delete only accepts plain target ref names");
         const char *first = strchr (spec, '*'), *last = strrchr (spec, '*');
         int far = colon && last > colon, stars = 0;
         for (const char *c = spec; *c; c++) stars += *c == '*';
-        if ((colon && (strchr (colon + 1, ':') || (!colon[1] && colon > spec))) || !*spec ||
+        if ((colon && !colon[1] && colon > spec) || !*spec ||
             (stars && (deleting || stars != 1 + (colon != NULL) || (colon && (first > colon || !far)))))
             return git_fatal ("invalid refspec '%s'", specs[i]);
     }
@@ -31782,7 +31871,7 @@ git_cmd_pull (git_context *ctx, WORD_LIST *args)
         else if (n_given < sizeof given / sizeof *given) given[n_given++] = w;
         else return git_usage (usage);
     }
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    if (git_tree_open (ctx) != 0) return GIT_EXIT_FATAL;
     /* What was not said on the command line the configuration may say —
        and when neither says anything, a pull that cannot simply catch up
        is one git refuses to guess about. */
@@ -33935,6 +34024,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
+        if (!strcmp (w, "--")) continue;
         if ((value = git_option_value (&p, "-x", "--exec"))) {
             if (strchr (value, '\n'))
                 return git_fatal ("exec commands cannot contain newlines");
@@ -34101,7 +34191,8 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         if (show == 2 && git_rebase_applies)
             return git_fatal ("The --edit-todo action can only be used during interactive rebase.");
         if (show == 2) return git_rebase_todo_edit (ctx);
-        WORD_LIST *stopped = make_word_list (make_word ("REBASE_HEAD"), NULL);
+        WORD_LIST *stopped = make_word_list (make_word ("REBASE_HEAD"),
+                                             make_word_list (make_word ("--"), NULL));
         int shown = git_cmd_show (ctx, stopped);
         dispose_words (stopped);
         return shown;
@@ -35928,6 +36019,7 @@ git_empty_directory (const char *path)
 static int git_cmd_clean (git_context *ctx, WORD_LIST *args);
 #include "git-stash.h"
 #include "git-autostash.h"
+#include "git-switch-merge.h"
 
 /* ---- merge-file -------------------------------------------------------- */
 
@@ -37259,7 +37351,8 @@ git_cmd_check_attr (git_context *ctx, WORD_LIST *args)
     }
     if ((!all && !n_attrs) || (!input && !n_paths) || (input && n_paths))
         goto usage_error;
-    if (git_context_open (ctx) != 0) {
+    if (git_context_open (ctx) != 0 ||
+        (git_inside_git_dir (ctx) && git_tree_open (ctx) != 0)) {
         free (words);
         return GIT_EXIT_FATAL;
     }
@@ -37369,6 +37462,7 @@ static const struct {
     { "prune",        git_cmd_prune },
     { "pull",         git_cmd_pull },
     { "push",         git_cmd_push },
+    { "range-diff",   git_cmd_range_diff },
     { "read-tree",    git_cmd_read_tree },
     { "rebase",       git_cmd_rebase },
     { "receive-pack", git_cmd_receive_pack },
