@@ -34,6 +34,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `git clean -- . ':!*/'` keeps the folders that such an exclusion names.
 - **`git ls-files -ci --exclude-standard` listed only what the topmost .gitignore covers**, so tracked files that the rules of a subfolder mean to keep out were not shown.
 - **A relative `core.excludesFile` or `core.attributesFile` was looked for in the folder one stands in**; it is taken from the top of the working tree, as in Git.
 - `git restore FILE/`, `checkout`, `rm`, `stash push` and `commit` took a file for a name with a slash behind it. They refuse it, as Git does.
