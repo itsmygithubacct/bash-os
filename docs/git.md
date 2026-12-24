@@ -2652,7 +2652,7 @@ These commands of git are not here: `bugreport`, `check-mailmap`,
 `send-pack`, `show-branch`, `show-index`, `stripspace`, `subtree`,
 `unpack-file`, `update-server-info`, `upload-archive`, and those
 that only git itself starts, such as `remote-https` or `merge-recursive`.
-`git --version` is there, and `git init`
+`git --version` is there, and `git init` does
 what `init-db` does.
 
 Three things git writes beside a pack are not written here: the reverse
