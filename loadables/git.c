@@ -18461,6 +18461,9 @@ struct git_archive {
     int n_paths;
     unsigned long long written;
     int failed;                 /* the errno of a write, or 1 */
+    char *folder, *seen;        /* with paths: the last one written, and which fit */
+    char (*ids)[41];            /* and the trees on the way to the present one */
+    size_t n_ids;
 };
 
 static void
@@ -18583,25 +18586,45 @@ git_tar_entry (struct git_archive *ar, const char *path, const char *id,
                     link);
 }
 
-/* Does one of the paths named cover this one? With none named, all are. A
-   directory is also wanted when a named path lies inside it, since the way
-   to that path is written out before the path itself. */
+/* Does one of the paths named cover this one? With none named, all are. */
 static int
-git_archive_wanted (const struct git_archive *ar, const char *path, int tree)
+git_archive_wanted (const struct git_archive *ar, const char *path)
 {
-    if (!ar->n_paths) return 1;
-    size_t path_len = strlen (path);
-    for (int i = 0; i < ar->n_paths; i++) {
-        size_t len = strlen (ar->paths[i]);
-        while (len && ar->paths[i][len - 1] == '/') len--;
-        if (!strncmp (path, ar->paths[i], len) &&
-            (!path[len] || path[len] == '/'))
-            return 1;
-        if (tree && !strncmp (ar->paths[i], path, path_len) &&
-            ar->paths[i][path_len] == '/')
-            return 1;
-    }
+    return !ar->n_paths || git_path_named (path, ar->paths, ar->n_paths);
+}
+
+/* Mark each of the paths that this entry fits. */
+static int
+git_archive_seen (void *data, const char *mode, const char *type,
+                  const char *sha, const char *path)
+{
+    struct git_archive *ar = data;
+    (void) mode; (void) type; (void) sha;
+    for (int i = 0; i < ar->n_paths; i++)
+        if (!ar->seen[i] && git_path_named (path, ar->paths + i, 1)) ar->seen[i] = 1;
     return 0;
+}
+
+/* The folders above PATH that have no entry yet get one, now that something
+   in them does. */
+static void
+git_archive_folders (struct git_archive *ar, const char *path)
+{
+    size_t from = ar->folder ? strlen (ar->folder) : 0;
+    while (from && (strncmp (path, ar->folder, from) || path[from] != '/'))
+        while (from && ar->folder[--from] != '/') ;
+    size_t depth = 0;
+    for (const char *slash = path; (slash = strchr (slash, '/')); slash++, depth++) {
+        if ((size_t) (slash - path) <= from) continue;
+        char full[8192];
+        snprintf (full, sizeof full, "%s%.*s/", ar->prefix ? ar->prefix : "",
+                  (int) (slash - path), path);
+        git_tar_entry (ar, full, ar->ids[depth], 0775, 0, '5', NULL);
+    }
+    const char *end = strrchr (path, '/');
+    free (ar->folder);
+    ar->folder = end ? savestring (path) : NULL;
+    if (end) ar->folder[end - path] = '\0';
 }
 
 static int
@@ -18617,7 +18640,15 @@ git_archive_entry (void *data, const char *mode, const char *type,
         return -1;
     if (!strcmp (type, "commit")) return 0;    /* a gitlink holds nothing */
     if (!strcmp (type, "tree")) {
-        if (!git_archive_wanted (ar, path, 1)) return 0;
+        if (ar->n_paths) {              /* written with what is in it */
+            size_t depth = 0;
+            for (const char *at = path; *at; at++) depth += *at == '/';
+            if (depth >= ar->n_ids)
+                ar->ids = xrealloc (ar->ids, (ar->n_ids = depth + 16) * sizeof *ar->ids);
+            memcpy (ar->ids[depth], sha, 40);
+            ar->ids[depth][40] = '\0';
+            return 0;
+        }
         char directory[8192];
         if ((size_t) snprintf (directory, sizeof directory, "%s/", full) >=
             sizeof directory)
@@ -18626,7 +18657,8 @@ git_archive_entry (void *data, const char *mode, const char *type,
         git_tar_entry (ar, directory, sha, 0775, 0, '5', NULL);
         return 0;
     }
-    if (!git_archive_wanted (ar, path, 0)) return 0;
+    if (!git_archive_wanted (ar, path)) return 0;
+    if (ar->n_paths) git_archive_folders (ar, path);
     enum bgit_type kind;
     unsigned char *content = NULL;
     size_t len = 0;
@@ -18695,6 +18727,8 @@ git_cmd_archive (git_context *ctx, WORD_LIST *args)
     }
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
     /* A path was written from where the command was run. */
+    const char *said[n_paths + 1];
+    memcpy (said, paths, (size_t) n_paths * sizeof *paths);
     if (git_paths_from_here (ctx, paths, n_paths) < 0)
         return git_fatal ("too many paths");
 
@@ -18727,6 +18761,18 @@ git_cmd_archive (git_context *ctx, WORD_LIST *args)
     } else if (type == BGIT_TREE) memcpy (tree, id, 41);
     else return git_fatal ("not a tree object: %s", name);
 
+    /* A path that names nothing is a mistake, not an archive without it. */
+    if (n_paths) {
+        char seen[n_paths];
+        memset (seen, 0, (size_t) n_paths);
+        ar.seen = seen;
+        if (bgit_tree_walk (&ctx->odb, tree, "", 1, 1, git_archive_seen, &ar) < 0)
+            return git_fatal ("cannot read %s", name);
+        for (int i = 0; i < n_paths; i++)
+            if (!seen[i]) return git_fatal ("pathspec '%s' did not match any files", said[i]);
+        ar.seen = NULL;
+    }
+
     ar.out = stdout;
     if (output) {
         ar.out = fopen (output, "w");
@@ -18748,6 +18794,8 @@ git_cmd_archive (git_context *ctx, WORD_LIST *args)
     if (prefix && *prefix && prefix[strlen (prefix) - 1] == '/')
         git_tar_entry (&ar, prefix, tree, 0775, 0, '5', NULL);
     int rc = bgit_tree_walk (&ctx->odb, tree, "", 1, 1, git_archive_entry, &ar);
+    free (ar.folder);
+    free (ar.ids);
     /* Two empty blocks end it, and the whole is rounded to twenty. */
     static const char zeros[512];
     git_tar_put (&ar, zeros, 512);

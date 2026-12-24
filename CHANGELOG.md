@@ -413,6 +413,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git symbolic-ref HEAD REF` writes a line into the log of `HEAD` also without `-m`, and none when `REF` does not exist.
 - **`git archive -o FILE` on a full disk ran on for ever, or left a file that was cut off and ended with 0.** It ends with 128 and names the
   error, as Git does.
+- **`git archive HEAD .` and `git archive HEAD '*.c'` made an empty archive with status 0**, and a path that is not there was left out without a word.
+  Patterns, `.` and `:!PATH` count now as in the other commands, and a path that names nothing ends with 128 before anything is written.
 
 ## 0.1.8 — 2026-12-23
 
