@@ -409,6 +409,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `sshd` refuses a key when one of its options has a value without quotes, or a `[` without `]`, and refuses to forward a port above 65535
   in place of cutting the number to a smaller one.
 - `git symbolic-ref HEAD REF` writes a line into the log of `HEAD` also without `-m`, and none when `REF` does not exist.
+- `patch -o NAME` makes a new file for its owner only and keeps the mode of one that is there, as `patch -r NAME` does. It gave NAME the mode of the
+  file that was read, so a private file could become readable for others.
 
 ## 0.1.8 — 2026-12-23
 
