@@ -90,6 +90,24 @@ git_ref_in_the_way (const char *ref, const char *place)
     return !strncmp (ref, place, len) && place[len] == '/';
 }
 
+/* Take those of REFS away that LATER marks, which have their new names now. */
+static int
+git_remote_rename_drop (git_context *ctx, const bgit_ref *refs, const char *later, size_t n)
+{
+    bgit_ref *old = xmalloc ((n + 1) * sizeof *old);
+    size_t n_old = 0;
+    int status = 0;
+    for (size_t i = 0; i < n; i++)
+        if (later[i]) old[n_old++] = refs[i];
+    bgit_refs_delete_packed (&ctx->repo, old, n_old);
+    for (size_t i = 0; i < n_old; i++) {
+        if (*old[i].sha && bgit_ref_delete_itself (&ctx->repo, old[i].name) < 0) status = GIT_EXIT_FATAL;
+        git_ref_sweep (ctx, "logs/", old[i].name);
+    }
+    free (old);
+    return status;
+}
+
 /* The branches of OLD that are kept here, each with its log. */
 static int
 git_remote_rename_refs (git_context *ctx, const char *old, const char *new)
@@ -113,19 +131,27 @@ git_remote_rename_refs (git_context *ctx, const char *old, const char *new)
     }
     /* Where one name lies within the other, a branch can stand where a folder
        has to be: make that room before the others, or once they are gone. */
-    for (int turn = 0; turn < 3; turn++)
+    char *later = xmalloc (n + 1);
+    memset (later, 0, n + 1);
+    for (int turn = 0; turn < 3; turn++) {
+        if (turn == 2 && !status) status = git_remote_rename_drop (ctx, refs, later, n);
         for (size_t i = 0; i < n && !status; i++) {
             if (points[i]) continue;
             snprintf (ref, sizeof ref, "%s%s", to, refs[i].name + skip);
             int when = git_ref_in_the_way (refs[i].name, to) ? 0
                      : git_ref_in_the_way (ref, from) ? 2 : 1;
             if (when != turn) continue;
-            char existing[41];
+            char existing[41], file[8400];
             snprintf (message, sizeof message, "remote: renamed %s to %s", refs[i].name, ref);
-            if (git_ref_move (ctx, refs[i].name, ref, refs[i].sha, 0,
+            /* Those of packed-refs are made first and taken out of it together. */
+            snprintf (file, sizeof file, "%s/%s", ctx->repo.common_dir, refs[i].name);
+            later[i] = when == 1 && access (file, F_OK) < 0;
+            if (git_ref_move (ctx, refs[i].name, ref, refs[i].sha, later[i],
                               bgit_ref_read (&ctx->repo, ref, existing) == 0, message) < 0)
                 status = git_fatal ("renaming '%s' failed", refs[i].name);
         }
+    }
+    free (later);
     for (size_t i = 0; i < n; i++) {
         if (!points[i]) continue;
         char target[8400];

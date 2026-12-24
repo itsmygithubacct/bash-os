@@ -24503,6 +24503,8 @@ git_cmd_gc (git_context *ctx, WORD_LIST *args)
     return status;
 }
 
+static int git_pack_refs_all (git_context *ctx);
+
 static int
 git_gc_run (git_context *ctx, int prune, int have_expire, time_t expire)
 {
@@ -24564,8 +24566,14 @@ git_gc_run (git_context *ctx, int prune, int have_expire, time_t expire)
 
     free (rules);
 
-    if (bgit_repo_precious (&ctx->cfg)) return 0;
-    int status = git_repack_run (ctx, 1, 1, expire);
+    /* The refs get one file too, unless the settings say not to. */
+    const char *refs_too = bgit_config_get (&ctx->cfg, "gc.packrefs");
+    int bare_stays = refs_too && !strcasecmp (refs_too, "notbare");
+    int status = 0;
+    if (bare_stays ? ctx->repo.work_tree != NULL : bgit_config_bool (&ctx->cfg, "gc.packrefs", 1))
+        status = git_pack_refs_all (ctx);
+    if (status || bgit_repo_precious (&ctx->cfg)) return status;
+    status = git_repack_run (ctx, 1, 1, expire);
     if (status) return status;
     /* The pack that was just written is not one the store knows about yet,
        and prune is about to ask what is where. */
@@ -24953,6 +24961,17 @@ git_far_named (const bgit_proto_ref *refs, size_t n, const char *name, size_t *n
     return NULL;
 }
 
+/* A line of the branches that `git remote show' tells of. */
+struct git_remote_branch {
+    const char *shown, *state;
+};
+
+static int
+git_remote_branch_order (const void *a, const void *b)
+{
+    return strcmp (((const struct git_remote_branch *) a)->shown, ((const struct git_remote_branch *) b)->shown);
+}
+
 /* http:// and https:// are the URLs this build can reach. */
 static int
 git_url_is_http (const char *url)
@@ -25163,59 +25182,35 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
         bgit_ref *mine = NULL;
         size_t n_mine = 0;
         bgit_refs_list (&ctx->repo, prefix, &mine, &n_mine);
-        struct { char shown[4096]; const char *state; } listed[256];
-        size_t n_listed = 0;
-        for (size_t i = 0; i < n_theirs && n_listed < 256; i++) {
+        struct git_remote_branch *listed = xmalloc ((n_theirs + n_mine + 1) * sizeof *listed);
+        size_t n_listed = 0, near_mine = 0;
+        for (size_t i = 0; i < n_theirs; i++) {
             if (strncmp (theirs[i].name, "refs/heads/", 11)) continue;
-            const char *short_name = theirs[i].name + 11;
+            /* Both sides mostly come in the same order. */
             int tracked = 0;
-            for (size_t j = 0; j < n_mine; j++)
-                if (!strcmp (mine[j].name + strlen (prefix), short_name))
-                    tracked = 1;
-            snprintf (listed[n_listed].shown, sizeof listed[n_listed].shown,
-                      "%s", short_name);
-            listed[n_listed].state = tracked ? "tracked"
+            for (size_t k = 0; k < n_mine && !tracked; k++) {
+                size_t at = (near_mine + k) % n_mine;
+                tracked = !strcmp (mine[at].name + strlen (prefix), theirs[i].name + 11);
+                if (tracked) near_mine = at + 1;
+            }
+            listed[n_listed].shown = theirs[i].name + 11;
+            listed[n_listed++].state = tracked ? "tracked"
                 : "new (next fetch will store in remotes/" ;
-            n_listed++;
         }
         /* One we have that they no longer do is stale, and shows under the
            whole name of the ref that holds it. */
-        for (size_t j = 0; j < n_mine && n_listed < 256; j++) {
+        size_t near_theirs = 0;
+        for (size_t j = 0; j < n_mine; j++) {
             const char *short_name = mine[j].name + strlen (prefix);
+            char full[4200];
             if (!strcmp (short_name, "HEAD")) continue;
-            int still_there = no_query;
-            for (size_t i = 0; i < n_theirs && !still_there; i++)
-                if (!strncmp (theirs[i].name, "refs/heads/", 11) &&
-                    !strcmp (theirs[i].name + 11, short_name))
-                    still_there = 1;
-            if (still_there) {
-                if (no_query) {
-                    snprintf (listed[n_listed].shown,
-                              sizeof listed[n_listed].shown, "%s", short_name);
-                    listed[n_listed].state = "";
-                    n_listed++;
-                }
-                continue;
-            }
-            snprintf (listed[n_listed].shown, sizeof listed[n_listed].shown,
-                      "%s", mine[j].name);
-            listed[n_listed].state = "stale (use 'git remote prune' to remove)";
-            n_listed++;
+            snprintf (full, sizeof full, "refs/heads/%s", short_name);
+            if (!no_query && git_far_named (theirs, n_theirs, full, &near_theirs)) continue;
+            listed[n_listed].shown = no_query ? short_name : mine[j].name;
+            listed[n_listed++].state = no_query ? "" : "stale (use 'git remote prune' to remove)";
         }
         /* git lists them by the name it shows, and lines the states up. */
-        for (size_t i = 0; i + 1 < n_listed; i++)
-            for (size_t j = 0; j + 1 < n_listed - i; j++)
-                if (strcmp (listed[j].shown, listed[j + 1].shown) > 0) {
-                    char held[4096];
-                    const char *state = listed[j].state;
-                    snprintf (held, sizeof held, "%s", listed[j].shown);
-                    snprintf (listed[j].shown, sizeof listed[j].shown, "%s",
-                              listed[j + 1].shown);
-                    listed[j].state = listed[j + 1].state;
-                    snprintf (listed[j + 1].shown, sizeof listed[j + 1].shown,
-                              "%s", held);
-                    listed[j + 1].state = state;
-                }
+        qsort (listed, n_listed, sizeof *listed, git_remote_branch_order);
         size_t width = 0;
         for (size_t i = 0; i < n_listed; i++) {
             size_t len = strlen (listed[i].shown);
@@ -25231,26 +25226,24 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
             else printf ("    %-*s %s\n", (int) width, listed[i].shown,
                          listed[i].state);
         }
+        free (listed);
         bgit_refs_free (mine, n_mine);
 
         /* Which of our branches follow one of theirs, and which push where. */
         bgit_ref *branches = NULL;
         size_t n_branches = 0;
         bgit_refs_list (&ctx->repo, "refs/heads/", &branches, &n_branches);
-        struct { char local[4096]; char remote[4096]; } pulls[256];
+        struct { const char *local, *remote; } *pulls = xmalloc ((n_branches + 1) * sizeof *pulls);
         size_t n_pulls = 0;
-        for (size_t i = 0; i < n_branches && n_pulls < 256; i++) {
+        for (size_t i = 0; i < n_branches; i++) {
             const char *short_name = branches[i].name + strlen ("refs/heads/");
             snprintf (key, sizeof key, "branch.%s.remote", short_name);
             const char *its_remote = bgit_config_get (&ctx->cfg, key);
             snprintf (key, sizeof key, "branch.%s.merge", short_name);
             const char *merge = bgit_config_get (&ctx->cfg, key);
             if (!its_remote || !merge || strcmp (its_remote, name)) continue;
-            snprintf (pulls[n_pulls].local, sizeof pulls[n_pulls].local, "%s",
-                      short_name);
-            snprintf (pulls[n_pulls].remote, sizeof pulls[n_pulls].remote, "%s",
-                      !strncmp (merge, "refs/heads/", 11) ? merge + 11 : merge);
-            n_pulls++;
+            pulls[n_pulls].local = short_name;
+            pulls[n_pulls++].remote = !strncmp (merge, "refs/heads/", 11) ? merge + 11 : merge;
         }
         if (n_pulls) {
             size_t pull_width = 0;
@@ -25263,6 +25256,7 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
                 printf ("    %-*s merges with remote %s\n", (int) pull_width,
                         pulls[i].local, pulls[i].remote);
         }
+        free (pulls);
         /* A push without more words takes the branches that both ends have, and
            whether it would go is for what the far end has now to say. */
         size_t n_both = 0, push_width = 0, near = 0;
@@ -25318,6 +25312,7 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
         size_t n_mine = 0;
         bgit_refs_list (&ctx->repo, prefix, &mine, &n_mine);
         int said = 0;
+        size_t near = 0, n_stale = 0;
         for (size_t j = 0; j < n_mine; j++) {
             const char *short_name = mine[j].name + strlen (prefix);
             /* One that names another ref is not a branch of theirs. */
@@ -25327,12 +25322,9 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
                 continue;
             }
             if (!strcmp (short_name, "HEAD")) continue;
-            int still_there = 0;
-            for (size_t i = 0; i < n_theirs && !still_there; i++)
-                if (!strncmp (theirs[i].name, "refs/heads/", 11) &&
-                    !strcmp (theirs[i].name + 11, short_name))
-                    still_there = 1;
-            if (still_there) continue;
+            char full[4200];
+            snprintf (full, sizeof full, "refs/heads/%s", short_name);
+            if (git_far_named (theirs, n_theirs, full, &near)) continue;
             if (!said) {
                 printf ("Pruning %s\n", name);
                 printf ("URL: %s\n", where);
@@ -25342,7 +25334,15 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
                branch, not the whole ref. */
             printf (" * [%s] %s/%s\n", dry_run ? "would prune" : "pruned",
                     name, short_name);
-            if (!dry_run) bgit_ref_delete (&ctx->repo, mine[j].name, NULL, NULL);
+            bgit_ref stale = mine[j];
+            mine[j] = mine[n_stale];
+            mine[n_stale++] = stale;
+        }
+        if (!dry_run) {
+            fflush (stdout);
+            bgit_refs_delete_packed (&ctx->repo, mine, n_stale);
+            for (size_t j = 0; j < n_stale; j++)
+                if (*mine[j].sha) bgit_ref_delete (&ctx->repo, mine[j].name, NULL, NULL);
         }
         bgit_refs_free (mine, n_mine);
         bgit_proto_refs_release (theirs, n_theirs);
@@ -25385,9 +25385,11 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
             free (target);
         }
         if (bgit_refs_list (&ctx->repo, prefix, &refs, &n) == 0) {
+            if (!failed) bgit_refs_delete_packed (&ctx->repo, refs, n);
             for (int symbolic = 1; symbolic >= 0; symbolic--)
                 for (size_t i = 0; i < n && !failed; i++) {
                     char held[41];
+                    if (!*refs[i].sha) continue;
                     target = NULL;
                     int names = bgit_symref_read (&ctx->repo, refs[i].name, &target) == 0;
                     free (target);
@@ -29344,8 +29346,17 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
     for (size_t i = 0; atomic && i < n_wants; i++) trouble |= wants[i].refused;
     int moving = !status && !dry_run && !trouble;
     for (size_t i = 0; dry_run && i < n_wants; i++) trouble |= wants[i].refused;
-    for (size_t i = 0; moving && i < n_gone; i++)
-        if (bgit_ref_delete (&ctx->repo, gone[i].dst, gone[i].old, NULL) < 0) trouble = 1;
+    if (moving && n_gone) {
+        bgit_ref *old = xmalloc (n_gone * sizeof *old);
+        for (size_t i = 0; i < n_gone; i++) {
+            old[i].name = gone[i].dst;
+            memcpy (old[i].sha, gone[i].old, 41);
+        }
+        bgit_refs_delete_packed (&ctx->repo, old, n_gone);
+        for (size_t i = 0; i < n_gone; i++)
+            if (*old[i].sha && bgit_ref_delete (&ctx->repo, gone[i].dst, gone[i].old, NULL) < 0) trouble = 1;
+        free (old);
+    }
     for (size_t i = 0; moving && i < n_wants; i++) {
         struct git_fetch_want *want = &wants[i];
         if (want->refused) trouble = 1;
@@ -29471,6 +29482,8 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
 /* Where a clone is being made, for as long as a failure takes it away again,
    and whether the directory itself is new. */
 static struct { char path[4096]; int made; } git_clone_at;
+
+#include "git-refs-new.h"
 
 /* Take TARGET for a clone: a new directory or an empty one, and nothing else.
    What is there belongs to somebody. */
@@ -29612,6 +29625,11 @@ git_clone_bundle (git_context *ctx, const char *absolute, const char *source,
             memcpy (head_id, bundle.ids[i], 41);
 
     char on_branch[4096] = "";
+    const char *usual = bgit_config_get (&ctx->cfg, "init.defaultBranch");
+    int best = 0;
+    if (!usual) usual = "master";
+    bgit_ref *all = xmalloc ((bundle.n + 1) * sizeof *all);
+    size_t n_all = 0;
     for (size_t i = 0; !status && i < bundle.n; i++) {
         const char *name = bundle.names[i];
         if (!name) continue;                       /* a prerequisite */
@@ -29621,19 +29639,24 @@ git_clone_bundle (git_context *ctx, const char *absolute, const char *source,
             if (bare) snprintf (local, sizeof local, "%s", name);
             else snprintf (local, sizeof local, "refs/remotes/%s/%s",
                            remote_name, branch);
-            if (bgit_ref_set (&ctx->repo, local, bundle.ids[i], NULL) < 0)
-                status = GIT_EXIT_FATAL;
-            /* The branch to stand on: the one asked for, or the one the
-               bundle's HEAD was on. */
+            all[n_all].name = savestring (local);
+            memcpy (all[n_all++].sha, bundle.ids[i], 41);
+            /* The branch to stand on: the one asked for, or one where the
+               bundle's HEAD was. A bundle does not say which that is: git
+               takes the usual one, and else the last. */
+            int rank = !strcmp (branch, usual) ? 2 : !strcmp (branch, "master");
             int take = wanted ? !strcmp (branch, wanted)
-                              : (*head_id && !strcmp (bundle.ids[i], head_id) &&
-                                 !*on_branch);
+                              : *head_id && !strcmp (bundle.ids[i], head_id) && rank >= best;
+            if (take && !wanted) best = rank;
             if (take) snprintf (on_branch, sizeof on_branch, "%s", branch);
         } else if (!strncmp (name, "refs/tags/", 10)) {
-            if (bgit_ref_set (&ctx->repo, name, bundle.ids[i], NULL) < 0)
-                status = GIT_EXIT_FATAL;
+            all[n_all].name = savestring (name);
+            memcpy (all[n_all++].sha, bundle.ids[i], 41);
         }
     }
+    if (!status && git_refs_new (ctx, all, n_all) < 0) status = GIT_EXIT_FATAL;
+    while (n_all) free (all[--n_all].name);
+    free (all);
     if (!status && wanted && !*on_branch)
         status = git_fatal ("Remote branch %s not found in upstream %s",
                             wanted, remote_name);
@@ -29653,14 +29676,15 @@ git_clone_bundle (git_context *ctx, const char *absolute, const char *source,
     }
 
     if (!status && *on_branch) {
-        char local[4096], remote_ref[4096], id[41];
+        char local[4096], remote_ref[4096], id[41], message[4200];
+        snprintf (message, sizeof message, "clone: from %s", absolute);
         snprintf (local, sizeof local, "refs/heads/%s", on_branch);
         if (bare) snprintf (remote_ref, sizeof remote_ref, "%s", local);
         else snprintf (remote_ref, sizeof remote_ref, "refs/remotes/%s/%s",
                        remote_name, on_branch);
         if (bgit_ref_read (&ctx->repo, remote_ref, id) == 0 &&
             bgit_ref_update (&ctx->repo, local, id, NULL,
-                             "clone: from bundle") < 0)
+                             message) < 0)
             status = GIT_EXIT_FATAL;
         if (!status && bgit_symref_write (&ctx->repo, "HEAD", local, NULL) < 0)
             status = GIT_EXIT_FATAL;
@@ -29670,7 +29694,7 @@ git_clone_bundle (git_context *ctx, const char *absolute, const char *source,
             char remote_head[4096];
             snprintf (remote_head, sizeof remote_head, "refs/remotes/%s/HEAD",
                       remote_name);
-            if (bgit_symref_write (&ctx->repo, remote_head, remote_ref, NULL) < 0)
+            if (bgit_symref_write (&ctx->repo, remote_head, remote_ref, message) < 0)
                 status = GIT_EXIT_FATAL;
         }
         if (!status && !bare) {
@@ -30327,12 +30351,16 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
 
     char message[4096];
     snprintf (message, sizeof message, "clone: from %s", git_url_shown (absolute));
-    for (size_t i = 0; !status && i < n_heads; i++)
-        if (bgit_ref_set (&ctx->repo, heads[i].local, heads[i].id, NULL) < 0)
-            status = GIT_EXIT_FATAL;
-    for (size_t i = 0; !status && i < n_tags; i++)
-        if (bgit_ref_set (&ctx->repo, tags[i].name, tags[i].sha, NULL) < 0)
-            status = GIT_EXIT_FATAL;
+    if (!status) {
+        bgit_ref *all = xmalloc ((n_heads + n_tags + 1) * sizeof *all);
+        for (size_t i = 0; i < n_heads; i++) {
+            all[i].name = heads[i].local;
+            memcpy (all[i].sha, heads[i].id, 41);
+        }
+        memcpy (all + n_heads, tags, n_tags * sizeof *all);
+        if (git_refs_new (ctx, all, n_heads + n_tags) < 0) status = GIT_EXIT_FATAL;
+        free (all);
+    }
 
     char key[4096], spec[4096];
     if (!status) {

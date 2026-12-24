@@ -7,6 +7,11 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `git clone` writes all branches and tags into `packed-refs`, as Git does, where it wrote a file for each: a clone of 1250 of them takes 0.07 s in place of 4.6 s. `fetch`, `remote prune`, `remote rm`, `remote rename` and `for-each-ref` read and change that file once and not for each ref.
+- **`git remote show` lists all branches**: those after the 256th were left out without a word.
+- `git gc` packs the refs, and heeds `gc.packRefs`.
+- `git clone` of a bundle stands on the branch that Git takes, where several are at the commit of its HEAD.
+- A `packed-refs` that cannot be read stops a command that lists refs; it went on as if they were gone.
 - `git rebase` that was stopped by a full disk among several fixups goes on with the right message, and moves every branch of `--update-refs`.
   `git cherry-pick --abort` and `git merge --abort` that were killed can be given again: files that are back already are not in the way, where Debian's
   git refuses. `git switch` and `git merge` refuse with an empty `MERGE_HEAD` too.
