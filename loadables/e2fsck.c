@@ -6987,6 +6987,8 @@ ck_write_out (int replayed)
             r = ck_replay (&w, &say);
             if (say.keep && r == ENOSPC)
                 fprintf (stderr, "%s: The journal of %s is too small for all that has to be written at once; nothing was changed. Mount it once.\n", ck_program, ck_path_name);
+            if (say.keep && r == EFBIG)
+                fprintf (stderr, "%s: The journal of %s has no room for the number of a block that has to be written; nothing was changed. Mount it once.\n", ck_program, ck_path_name);
             if (log.at)
             {
                 way.base = y.base;

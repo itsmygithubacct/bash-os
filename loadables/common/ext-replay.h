@@ -643,6 +643,8 @@ xj_takes (const struct xj *j, const struct xj_end *say)
     for (uint64_t i = 0; i < say->n; i++)
         if (say->block[i] >= j->limit || (say->block[i] != j->at[0] && xj_among (j->sorted, j->have, say->block[i], say->block[i] + 1)))
             return EUCLEAN;
+        else if (say->block[i] >> 32 && !(j->incompat & XJ_64BIT))
+            return EFBIG;               /* an entry has no room for such a number */
     return say->n + say->n / many + 1 + 1 < j->length - j->first ? 0 : ENOSPC;
 }
 
