@@ -132,6 +132,7 @@ check 'sh -c keeps the shell for its last command' bash tests/sh-last-command.sh
 check 'dash special built-in redirection exit (r76-a3-007)' bash tests/dash-special-redir.sh out/bash
 check 'dash signal report (r76-a3-002)' bash tests/dash-signal-report.sh out/bash
 check 'SIGQUIT as an exec leaves it (r76-a3-006)' bash tests/exec-sigquit.sh out/bash
+check 'what a restricted shell runs' bash tests/restricted-shell.sh out/bash
 check 'a trap on EXIT and a signal while a tool waits' python3 tests/exit-trap-signals.py out/bash
 check 'blkid low-level probe on image files' python3 tests/blkid-probe.py out/bash
 check 'GNU command compatibility and archive interoperability' python3 tests/gnu-command-compat.py out/bash

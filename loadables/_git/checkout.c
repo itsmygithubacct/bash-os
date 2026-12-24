@@ -1149,7 +1149,13 @@ bgit_sparse_settle (const bgit_repo *repo, bgit_odb *odb, bgit_ignore *ignore,
                              "update.\n", at + 1);
         free (present);
     }
-    if (left) {
+    if (left && bgit_sparse_short) {
+        fflush (stdout);
+        for (char *at = strtok (left, "\n"); at; at = strtok (NULL, "\n"))
+            fprintf (stderr, "error: Path '%s' not uptodate; will not remove from working tree.\n",
+                     at + 1);
+        free (left);
+    } else if (left) {
         fflush (stdout);
         fprintf (stderr, "warning: The following paths are not up to date and were left "
                          "despite sparse patterns:\n%s\nAfter fixing the above paths, you "
@@ -1640,6 +1646,7 @@ bgit_specs_name (const char *path, const char *const *paths, size_t n_paths,
 size_t bgit_checkout_count;
 const char *const *bgit_checkout_given;
 const char *const *bgit_checkout_staged;
+int bgit_checkout_spares;
 
 /* Is the file of WANTED marked as one git is to do without, and the same there as
    in the index? With another content it is one like all others. */
@@ -1674,6 +1681,36 @@ bgit_checkout_in_module (const bgit_index_entry *source, size_t n, const char *p
    are: a path outside of a sparse checkout stays without its file. */
 static int bgit_checkout_staging;
 
+/* Does a file of SOURCE that is taken stand where PATH of the index has a folder, or
+   the other way round? Then the entry is gone before anybody asks which pathspec
+   names it, and with "a/ ." the first names nothing when the tree has a file a.
+   SOURCE is in order. */
+static int
+bgit_checkout_displaced (const bgit_index_entry *source, size_t n_source, const char *path,
+                         const char *const *paths, size_t n_paths)
+{
+    const char *const *all = bgit_checkout_staged ? bgit_checkout_staged : paths;
+    size_t len = strlen (path);
+    char *part = malloc (len + 2);
+    int gone = 0;
+    if (!part) return 0;
+    sprintf (part, "%s/", path);
+    for (size_t i = bgit_entry_place (source, n_source, part);
+         !gone && i < n_source && !strncmp (source[i].path, part, len + 1); i++)
+        for (size_t p = 0; p < n_paths && !gone; p++)
+            gone = bgit_specs_name (source[i].path, all, n_paths, p);
+    for (char *slash = strchr (part, '/'); !gone && slash && slash < part + len;
+         slash = strchr (slash + 1, '/')) {
+        *slash = '\0';
+        const bgit_index_entry *file = bgit_entry_search (source, n_source, part);
+        for (size_t p = 0; file && p < n_paths && !gone; p++)
+            gone = bgit_specs_name (part, all, n_paths, p);
+        *slash = '/';
+    }
+    free (part);
+    return gone;
+}
+
 /* A path in conflict that the tree does not have, when it is named: what somebody
    has made of it so far is only in the file. Says which there are, and returns
    whether there are any. SOURCE is in order. */
@@ -1692,8 +1729,10 @@ bgit_checkout_disputed (const bgit_index_entry *source, size_t n_source,
         while (p < n_paths && !bgit_specs_name (path, paths, n_paths, p)) p++;
         if (p == n_paths) continue;
         fflush (stdout);
-        fprintf (stderr, "error: path '%s' is unmerged\n", path);
-        found = 1;
+        if (bgit_checkout_spares < 2)
+            fprintf (stderr, "%s: path '%s' is unmerged\n",
+                     bgit_checkout_spares ? "warning" : "error", path);
+        found = !bgit_checkout_spares;
     }
     return found;
 }
@@ -1746,7 +1785,8 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
         /* One that names only what the tree does not have is as good. */
         for (size_t j = 0; !found && tree && to_worktree && !to_index && j < *n; j++)
             found = !(pass && ((*index)[j].flags2 & 0x4000)) &&
-                    bgit_specs_name ((*index)[j].path, paths, n_paths, p);
+                    bgit_specs_name ((*index)[j].path, paths, n_paths, p) &&
+                    !bgit_checkout_displaced (source, n_source, (*index)[j].path, paths, n_paths);
         if (!found && !matched) {
             fflush (stdout);
             fprintf (stderr, "error: pathspec '%s' did not match any file(s) "
@@ -1807,6 +1847,7 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
         if ((j && !strcmp ((*index)[j - 1].path, path)) ||
             bgit_entry_for (source, n_source, path) ||
             (pass && ((*index)[j].flags2 & 0x4000)) ||
+            (bgit_checkout_spares && ((*index)[j].flags >> 12) & 3) ||
             bgit_checkout_in_module (source, n_source, path, paths, n_paths))
             continue;
         for (size_t p = 0; p < n_paths; p++)
@@ -2001,7 +2042,8 @@ bgit_reset_paths (const bgit_repo *repo, bgit_odb *odb, const char *tree,
         int found = 0;
         for (size_t j = 0; !found && j < *n; j++)
             found = !((*index)[j].flags2 & 0x4000) &&
-                    bgit_specs_name ((*index)[j].path, paths, n_paths, p);
+                    bgit_specs_name ((*index)[j].path, paths, n_paths, p) &&
+                    !bgit_checkout_displaced (source, n_source, (*index)[j].path, paths, n_paths);
         for (size_t i = 0; !found && i < n_source; i++)
             found = !bgit_checkout_passed (*index, *n, &source[i]) &&
                     bgit_specs_name (source[i].path, paths, n_paths, p);
@@ -2035,6 +2077,7 @@ bgit_reset_paths (const bgit_repo *repo, bgit_odb *odb, const char *tree,
             }
             matched[p] = 1;
             if (!again && to_worktree &&
+                !(bgit_checkout_spares && (entry->flags >> 12) & 3) &&
                 !bgit_checkout_in_module (source, n_source, entry->path, paths, n_paths))
                 bgit_checkout_remove_entry (repo, entry->path, entry->mode);
             if (*gone && !again) free ((char *) gone);

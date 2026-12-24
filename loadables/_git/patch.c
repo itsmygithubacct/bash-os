@@ -488,6 +488,8 @@ bgit_read_worktree_file (const bgit_repo *repo, const char *path,
         *len = (size_t) got;
         return 0;
     }
+    /* To open a pipe would wait for somebody to write into it. */
+    if (!S_ISREG (st.st_mode)) { errno = S_ISDIR (st.st_mode) ? EISDIR : EINVAL; return -1; }
     int fd = open (full, O_RDONLY);
     if (fd < 0) return -1;
     size_t size = (size_t) st.st_size, at = 0;
@@ -554,8 +556,14 @@ bgit_patch_content (bgit_odb *odb, const bgit_repo *repo,
     /* A file that a sparse checkout leaves out is what the index says. */
     if ((side ? options->new_from_worktree : options->old_from_worktree) &&
         !(snprintf (full, sizeof full, "%s/%s", repo->work_tree, name) <
-              (int) sizeof full && lstat (full, &st) < 0 && errno == ENOENT))
-        return bgit_read_worktree_file (repo, name, data, len);
+              (int) sizeof full && lstat (full, &st) < 0 && errno == ENOENT)) {
+        if (bgit_read_worktree_file (repo, name, data, len) == 0) return 0;
+        fflush (stdout);
+        if (errno == EINVAL) fprintf (stderr, "error: %s: unsupported file type\n", name);
+        else fprintf (stderr, "error: open(\"%s\"): %s\n", name, strerror (errno));
+        fprintf (stderr, "fatal: cannot hash %s\n", name);
+        return -1;
+    }
 
     enum bgit_type type;
     unsigned char *content = NULL;

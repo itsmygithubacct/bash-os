@@ -398,8 +398,9 @@ git_pick_reset (git_context *ctx, const char *commit, int aborting)
                         : git_reset_merge (ctx, &state, tree);
     if (rc) git_fatal ("Could not reset index file to revision '%s'.", commit);
     else {
-        char reflog[128];
-        snprintf (reflog, sizeof reflog, "reset: moving to %s", commit);
+        char reflog_text[128];
+        snprintf (reflog_text, sizeof reflog_text, "reset: moving to %s", commit);
+        const char *reflog = git_reset_action (reflog_text);
         git_orig_head (ctx, state.head);
         if (strcmp (commit, state.head) &&
             bgit_ref_update (&ctx->repo, state.branch ? state.branch : "HEAD", commit,
@@ -623,11 +624,11 @@ git_pick_forward (git_context *ctx, struct git_state *state, const char *target,
     if (git_index_store (ctx, state->index, state->n_index) < 0 ||
         bgit_ref_update (&ctx->repo, state->branch ? state->branch : "HEAD", target,
                          state->have_head ? state->head : "",
-                         "cherry-pick: fast-forward") < 0)
+                         git_action_did ("cherry-pick", "fast-forward")) < 0)
         return -1;
     if (state->branch)
         bgit_reflog_append (&ctx->repo, "HEAD", state->have_head ? state->head : NULL,
-                            target, "cherry-pick: fast-forward");
+                            target, git_action_did ("cherry-pick", "fast-forward"));
     return 0;
 }
 
@@ -882,7 +883,8 @@ git_pick_one (git_context *ctx, struct git_pick *pick, const char *target)
     if (!pick->reverting && (git_hook_there (ctx, "prepare-commit-msg") ||
                              git_hook_there (ctx, "post-commit")))
         git_write_state_file (ctx, "CHERRY_PICK_HEAD", id);
-    status = git_pick_commit (ctx, pick, &state, tree, &message, author, verb);
+    status = git_pick_commit (ctx, pick, &state, tree, &message, author,
+                              git_action (verb));
     /* It is applied already: the next commit has to know of what. */
     char now[41] = "";
     bgit_ref_resolve (&ctx->repo, "HEAD", now, NULL);
@@ -990,7 +992,7 @@ git_pick_conclude (git_context *ctx, struct git_pick *pick)
     /* The reflog of a concluded pick says that a commit concluded it. */
     pick->dated = !pick->reverting;
     status = git_pick_commit (ctx, pick, &state, tree, &message, author,
-                              pick->reverting ? "commit" : "commit (cherry-pick)");
+                              git_action (pick->reverting ? "commit" : "commit (cherry-pick)"));
     pick->dated = 1;
     pick->edit = edit;
 done:

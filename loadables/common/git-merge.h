@@ -523,7 +523,7 @@ git_merge_going (git_context *ctx, const char *verb)
         status = git_fatal ("Could not reset index file to revision 'HEAD'.");
     else {
         bgit_reflog_append (&ctx->repo, "HEAD", state.head, state.head,
-                            "reset: moving to HEAD");
+                            git_reset_action ("reset: moving to HEAD"));
         git_autostash_kept = 1;
         git_forget_operation (ctx);
         git_autostash_kept = 0;
@@ -698,8 +698,11 @@ git_cmd_merge (git_context *ctx, WORD_LIST *args)
     if (!status) {
         git_merge_label (ctx, name, label, sizeof label, subject, sizeof subject,
                          into ? into : state.branch ? state.branch : "HEAD");
-        /* The reflog and the conflict markers have the name as it was given. */
-        const char *shown = strcmp (name, "FETCH_HEAD") ? name : label;
+        /* The reflog and the conflict markers have the name as it was given, and
+           for what was fetched its id. */
+        char fetched[41];
+        const char *shown = !strcmp (name, "FETCH_HEAD") &&
+                            git_resolve (ctx, name, fetched, NULL) == 0 ? fetched : name;
         git_hook_action = git_merge_action (shown);
         if (!messages) {
             git_text_printf (&text, "%s\n", subject);
@@ -725,11 +728,7 @@ git_cmd_merge (git_context *ctx, WORD_LIST *args)
         }
         if (how.log > 0 && state.have_head)
             git_merge_subjects (ctx, &text, name, state.head, theirs, how.log);
-        /* What was fetched is called by its id where a conflict shows it. */
-        char fetched[41];
-        const char *marker = !strcmp (name, "FETCH_HEAD") &&
-                             git_resolve (ctx, name, fetched, NULL) == 0 ? fetched : shown;
-        status = git_merge_join (ctx, &state, &how, marker, theirs, shown, &text);
+        status = git_merge_join (ctx, &state, &how, shown, theirs, shown, &text);
         /* With a merge left to finish, what was put aside waits for its end. */
         if (!git_read_state_id (ctx, "MERGE_HEAD", id) && !git_merge_waits)
             git_autostash_end (ctx, "MERGE_AUTOSTASH", 1);

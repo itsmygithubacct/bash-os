@@ -1,0 +1,160 @@
+--- builtins/common.c
++++ builtins/common.c
+@@ -1006,6 +1006,40 @@
+ /*								    */
+ /* **************************************************************** */
+
++/* bash-os: a restricted shell runs a program only when PATH leads to it, and
++   who limits an account does it with that PATH. The builtins that stand in for
++   programs, and the others that bash itself does not have, are not there for
++   such a shell, whatever way it asks: by name, with builtin or command, in a
++   completion or a list. A file that PATH finds runs as ever. Those that were
++   loaded with enable -f, before the shell was restricted, stay, and so do the
++   help topics without a function, such as "for". */
++int
++bashos_builtin_withheld (const struct builtin *b)
++{
++#if defined (RESTRICTED_SHELL)
++  static const char *const own[] = {
++    ".", ":", "[", "alias", "bg", "bind", "break", "builtin", "caller",
++    "cd", "command", "compgen", "complete", "compopt", "continue",
++    "declare", "dirs", "disown", "echo", "enable", "eval", "exec", "exit",
++    "export", "false", "fc", "fg", "getopts", "hash", "help", "history",
++    "jobs", "kill", "let", "local", "logout", "mapfile", "popd", "printf",
++    "pushd", "pwd", "read", "readarray", "readonly", "return", "set",
++    "shift", "shopt", "source", "suspend", "test", "times", "trap", "true",
++    "type", "typeset", "ulimit", "umask", "unalias", "unset", "wait", 0
++  };
++  int i;
++
++  if (restricted == 0 || b->function == 0 || (b->flags & STATIC_BUILTIN) == 0)
++    return 0;
++  for (i = 0; own[i]; i++)
++    if (STREQ (b->name, own[i]))
++      return 0;
++  return 1;
++#else
++  return 0;
++#endif
++}
++
+ /* Perform a binary search and return the address of the builtin function
+    whose name is NAME.  If the function couldn't be found, or the builtin
+    is disabled or has no function associated with it, return NULL.
+@@ -1035,6 +1069,7 @@
+	     and it must not have been deleted. */
+	  if (shell_builtins[mid].function &&
+	      ((shell_builtins[mid].flags & BUILTIN_DELETED) == 0) &&
++	      bashos_builtin_withheld (&shell_builtins[mid]) == 0 &&
+	      ((shell_builtins[mid].flags & BUILTIN_ENABLED) || disabled_okay))
+	    return (&shell_builtins[mid]);
+	  else
+--- builtins/common.h
++++ builtins/common.h
+@@ -169,6 +169,7 @@
+ /* It's OK to declare a function as returning a Function * without
+    providing a definition of what a `Function' is. */
+ extern struct builtin *builtin_address_internal (const char *, int);
++extern int bashos_builtin_withheld (const struct builtin *);
+ extern sh_builtin_func_t *find_shell_builtin (const char *);
+ extern sh_builtin_func_t *builtin_address (const char *);
+ extern sh_builtin_func_t *find_special_builtin (const char *);
+--- builtins/enable.def
++++ builtins/enable.def
+@@ -279,7 +279,8 @@
+
+   for (i = 0; i < num_shell_builtins; i++)
+     {
+-      if (shell_builtins[i].function == 0 || (shell_builtins[i].flags & BUILTIN_DELETED))
++      if (shell_builtins[i].function == 0 || (shell_builtins[i].flags & BUILTIN_DELETED) ||
++	  bashos_builtin_withheld (&shell_builtins[i]))
+	continue;
+
+       if ((filter & SPECIAL) &&
+--- bashline.c
++++ bashline.c
+@@ -2214,6 +2214,7 @@
+	  /* Ignore it if it doesn't have a function pointer or if it
+	     is not currently enabled. */
+	  if (!shell_builtins[local_index].function ||
++	      bashos_builtin_withheld (&shell_builtins[local_index]) ||
+	      (shell_builtins[local_index].flags & BUILTIN_ENABLED) == 0)
+	    continue;
+
+--- pcomplete.c
++++ pcomplete.c
+@@ -434,7 +434,7 @@
+
+   sl = strlist_create (num_shell_builtins);
+   for (i = n = 0; i < num_shell_builtins; i++)
+-    if (shell_builtins[i].function)
++    if (shell_builtins[i].function && bashos_builtin_withheld (&shell_builtins[i]) == 0)
+       sl->list[n++] = shell_builtins[i].name;
+   sl->list[sl->list_len = n] = (char *)NULL;
+   itp->flags |= LIST_DONTFREEMEMBERS;
+@@ -452,7 +452,8 @@
+   sl = strlist_create (num_shell_builtins);
+   for (i = n = 0; i < num_shell_builtins; i++)
+     {
+-      if (shell_builtins[i].function && (shell_builtins[i].flags & BUILTIN_ENABLED))
++      if (shell_builtins[i].function && (shell_builtins[i].flags & BUILTIN_ENABLED) &&
++	  bashos_builtin_withheld (&shell_builtins[i]) == 0)
+	sl->list[n++] = shell_builtins[i].name;
+     }
+   sl->list[sl->list_len = n] = (char *)NULL;
+@@ -471,7 +472,8 @@
+   sl = strlist_create (num_shell_builtins);
+   for (i = n = 0; i < num_shell_builtins; i++)
+     {
+-      if (shell_builtins[i].function && ((shell_builtins[i].flags & BUILTIN_ENABLED) == 0))
++      if (shell_builtins[i].function && ((shell_builtins[i].flags & BUILTIN_ENABLED) == 0) &&
++	  bashos_builtin_withheld (&shell_builtins[i]) == 0)
+	sl->list[n++] = shell_builtins[i].name;
+     }
+   sl->list[sl->list_len = n] = (char *)NULL;
+@@ -505,7 +507,8 @@
+
+   sl = strlist_create (num_shell_builtins);
+   for (i = n = 0; i < num_shell_builtins; i++)
+-    sl->list[n++] = shell_builtins[i].name;
++    if (bashos_builtin_withheld (&shell_builtins[i]) == 0)
++      sl->list[n++] = shell_builtins[i].name;
+   sl->list[sl->list_len = n] = (char *)NULL;
+   itp->flags |= LIST_DONTFREEMEMBERS;
+   itp->slist = sl;
+--- builtins/help.def
++++ builtins/help.def
+@@ -63,6 +63,7 @@
+ #include "../bashintl.h"
+
+ #include "../shell.h"
++#include "../flags.h"
+ #include "../builtins.h"
+ #include "../execute_cmd.h"
+ #include "../pathexp.h"
+@@ -145,6 +146,8 @@
+	  for (i = 0; name = shell_builtins[i].name; i++)
+	    {
+	      QUIT;
++	      if (bashos_builtin_withheld (&shell_builtins[i]))
++		continue;
+
+	      /* First pass: look for exact string or pattern matches.
+		 Second pass: look for prefix matches like bash-4.2 */
+@@ -536,6 +539,16 @@
+     width = sizeof (blurb);
+   if (width <= 3)
+     width = 40;
++#if defined (RESTRICTED_SHELL)
++  /* bash-os: only what is there, one on a line (bashos_builtin_withheld). */
++  if (restricted)
++    {
++      for (i = 0; i < num_shell_builtins; i++)
++	if (shell_builtins[i].function && bashos_builtin_withheld (&shell_builtins[i]) == 0)
++	  printf ("%c%s\n", (shell_builtins[i].flags & BUILTIN_ENABLED) ? ' ' : '*', _(shell_builtins[i].short_doc));
++      return;
++    }
++#endif
+   height = (num_shell_builtins + 1) / 2;	/* number of rows */
+
+   for (i = 0; i < height; i++)

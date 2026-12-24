@@ -71,7 +71,7 @@ struct git_history_word {
 };
 
 enum { GIT_WORD_REVISION, GIT_WORD_RANGE, GIT_WORD_ALL, GIT_WORD_BRANCHES,
-       GIT_WORD_TAGS, GIT_WORD_REMOTES, GIT_WORD_GLOB, GIT_WORD_EXCLUDE };
+       GIT_WORD_TAGS, GIT_WORD_REMOTES, GIT_WORD_GLOB, GIT_WORD_EXCLUDE, GIT_WORD_REFLOGS };
 enum { GIT_CHERRY_NO, GIT_CHERRY_PICK, GIT_CHERRY_MARK };
 enum { GIT_ORDER_FOUND, GIT_ORDER_TOPO, GIT_ORDER_DATE, GIT_ORDER_AUTHOR };
 
@@ -834,8 +834,14 @@ git_history_forward (struct git_history *history)
             if (node->flags & (GIT_NODE_SHOWN | GIT_NODE_EDGE)) continue;
             node->flags |= GIT_NODE_EDGE;
             /* One that was only ever a second parent has none that git knows of. */
-            if (node->flags & GIT_NODE_KNOWN && git_history_open (history, node) < 0)
-                return NULL;
+            if (node->flags & GIT_NODE_KNOWN) {
+                /* What is behind it only matters where that is shown. */
+                int needed = history->parents || history->graph || history->children;
+                if (git_history_open_as (history, node, !needed) < 0) {
+                    if (needed) return NULL;
+                    *history->ctx->odb.lost = '\0';
+                }
+            }
             git_nodes_add (&edges, node);
         }
         free (history->edges.at);
@@ -1021,7 +1027,8 @@ git_history_option (struct git_history *history, const char *w, const char *next
         *bad = GIT_EXIT_FATAL;
         return 1;
     }
-    if (!strncmp (w, "--glob=", 7)) git_history_word (history, w + 7, GIT_WORD_GLOB, 0);
+    if (!strcmp (w, "--reflog")) git_history_word (history, "", GIT_WORD_REFLOGS, 0);
+    else if (!strncmp (w, "--glob=", 7)) git_history_word (history, w + 7, GIT_WORD_GLOB, 0);
     else if (!strcmp (w, "--glob") && next) {
         git_history_word (history, next, GIT_WORD_GLOB, 0);
         return 2;
@@ -1295,6 +1302,72 @@ git_history_refs (struct git_history *history, const struct git_history_word *wo
     return 0;
 }
 
+static size_t git_reflog_all (git_context *ctx, char ***names);
+
+/* The commits in the reflog NAME of REPO. Returns how many there were. */
+static int
+git_history_reflog_ids (struct git_history *history, const bgit_repo *repo, const char *name, int out)
+{
+    static const char none[] = "0000000000000000000000000000000000000000";
+    git_context *ctx = history->ctx;
+    char **lines = NULL;
+    size_t n_lines = 0;
+    int pruned = 0, found = 0, nothing;
+    if (bgit_reflog_lines (repo, name, &lines, &n_lines)) n_lines = 0;
+    for (size_t j = 0; j < n_lines; j++) {
+        char ids[2][41];
+        bgit_reflog_ids (lines[j], ids[0], ids[1]);
+        for (int k = 0; k < 2; k++) {
+            if (!*ids[k] || !strcmp (ids[k], none)) continue;
+            struct git_node *node = git_history_find (history, ids[k], &nothing);
+            if (node) {
+                git_history_begin_at (history, node, "", out);
+                found++;
+                continue;
+            }
+            *ctx->odb.lost = '\0';
+            if (nothing || pruned++) continue;
+            fflush (stdout);
+            fprintf (stderr, "warning: reflog of '%s' references pruned commits\n", name);
+        }
+        free (lines[j]);
+    }
+    free (lines);
+    return found;
+}
+
+/* Every commit that a reflog names, also the HEAD of another working tree:
+   --reflog. */
+static int
+git_history_reflogs (struct git_history *history, int out)
+{
+    git_context *ctx = history->ctx;
+    char **names = NULL, trees[4200], dir[4500];
+    size_t n = git_reflog_all (ctx, &names);
+    int found = 0;
+    for (size_t i = 0; i < n; i++) {
+        found += git_history_reflog_ids (history, &ctx->repo, names[i], out);
+        xfree (names[i]);
+    }
+    free (names);
+    bgit_repo other = ctx->repo;
+    if (strcmp (ctx->repo.git_dir, ctx->repo.common_dir)) {
+        other.git_dir = ctx->repo.common_dir;
+        found += git_history_reflog_ids (history, &other, "HEAD", out);
+    }
+    snprintf (trees, sizeof trees, "%s/worktrees", ctx->repo.common_dir);
+    DIR *handle = bgit_opendir (trees);
+    struct dirent *entry;
+    other.git_dir = dir;
+    while (handle && (entry = bgit_readdir (handle)))
+        if (entry->d_name[0] != '.' &&
+            snprintf (dir, sizeof dir, "%s/%s", trees, entry->d_name) < (int) sizeof dir &&
+            strcmp (dir, ctx->repo.git_dir))
+            found += git_history_reflog_ids (history, &other, "HEAD", out);
+    if (handle) closedir (handle);
+    return found;
+}
+
 /* ---- the log of a ref in place of a history ------------------------------- */
 
 /* Set out along the log of what WORD names. Returns 0, or a status. */
@@ -1464,7 +1537,12 @@ git_history_begin (struct git_history *history)
     int said = 0;
     for (int i = 0; i < history->n_words; i++)
         if (history->words[i].kind != GIT_WORD_EXCLUDE) said = 1;
-    if (!said) {
+    /* Reflogs without a commit are as good as none asked for. */
+    int only_logs = said;
+    for (int i = 0; i < history->n_words; i++)
+        if (history->words[i].kind != GIT_WORD_REFLOGS) only_logs = 0;
+        else if (git_history_reflogs (history, history->words[i].out)) said = 2;
+    if (!said || (only_logs && said < 2)) {
         struct git_node *node = git_history_find (history, "HEAD", &nothing);
         if (!node) {
             char *branch = NULL, id[41];
@@ -1492,6 +1570,8 @@ git_history_begin (struct git_history *history)
                 return history->failed ? history->failed
                      : history->apart ? git_fatal ("bad revision '%s'", word.word)
                      : git_fatal_ambiguous (word.word);
+        } else if (word.kind == GIT_WORD_REFLOGS) {
+            continue;           /* they are there already */
         } else if (word.kind != GIT_WORD_REVISION) {
             bad = git_history_refs (history, &word, first_word, i);
             if (bad) return bad;

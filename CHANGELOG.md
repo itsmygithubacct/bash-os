@@ -5,6 +5,11 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.10 — unreleased
 
+### Security
+
+- A restricted shell (`rbash`, `bash -r`, `set -r`) ran each program that is built into bash-os, whatever `PATH` held: an account limited by a `PATH` with a few links could read files with `cat`, or leave the restriction with `awk` or `env`. It has bash's own builtins only now, for a call by name, `command`, `builtin`, `type`, `hash`, `enable`, `help` and completion. Any other command is run when `PATH` leads to a program of that name.
+- `sshd` starts the shell of a session without a command as a login shell (`-bash`), as OpenSSH does. It did not read `/etc/profile` and `~/.bash_profile`, where the `PATH` of a restricted account is set. Such an account no longer gets `sftp` by the server that is built in where `sftp-server` is missing.
+
 ### New
 
 - The attribute `merge` is heeded by `git merge`, `cherry-pick`, `revert`, `rebase`, `am -3` and `stash pop`: `-merge` and `merge=binary` keep ours and leave a conflict in place of joining the lines, `merge=union` takes both sides, and `merge=NAME` runs the command of `merge.NAME.driver`. So are `merge.default`, `merge.NAME.recursive` and `conflict-marker-size`. **Before, the lines of a file marked `-merge` were joined all the same**, so a file that must not be merged by lines could come out broken without a conflict.
@@ -16,6 +21,22 @@ All notable changes to bash-os are recorded here. Versions follow
 
 - `git update-index --refresh -q` says what needs an update and ends with 1, as with Git: `-q`, `--ignore-missing` and `--unmerged` count for a `--refresh` behind them.
 - In a sparse checkout `git mv` into a folder that is left out was taken for a new name, so the file took the place of that folder.
+- A conflict after `git pull` names the other side by its id in the marker, as Git does.
+- A merge of a binary file with several bases keeps the version before both in the made-up base.
+- `git stash push -u` and `-a` with a path that names nothing, or an ignored one with `-u`, say so with status 1 and leave the files, as Git does. They stashed the other paths without a word. No entry is made in that case.
+- `git restore -s REVISION FOLDER/ .` changes nothing and says that `FOLDER/` names nothing when the revision has a file of that name, as Git does.
+- `git rev-list -N --boundary` does not need the parents of the boundary, which can be missing. `git checkout REVISION -- PATTERN` writes the files also when only the index has a file called like the pattern. `:(top)../x` names nothing in place of an error.
+- `git ls-tree REVISION ':(top)PATH'` no longer writes two bytes past a buffer.
+- `git format-patch`: cover letter, threads, sign-off, addressees, sender, attachments, base commit, signature, names of the files, paths, choice of commits and the options of `git diff`, with the `format.*` settings.
+- `git log --reflog`: also the commits that only the reflogs know.
+- git: `GIT_REFLOG_ACTION` is used by every command that writes a reflog; a merge that leaves a file as it is here no longer minds a change in it; conflicts of a pull are marked with the commit.
+- git and a named pipe that stands in the place of a file it has: `git stash` took the pipe away with status 0, and `add`, `commit -a`, `diff`, `blame`, `apply` and others waited for ever for somebody to write into it. They say what is wrong and leave it.
+- `git diff COMMIT` and `git diff-index COMMIT` name a changed file that they cannot read, and end with an error for its contents. They said nothing, with status 0.
+- `git worktree move` and `remove` work where a submodule is recorded but not checked out. A squash leaves out the subject of a `fixup!`, `squash!` or `amend!` commit. `git stash -u` makes its third commit also when nothing is untracked, as git does.
+- `git checkout` and `git restore` with `--ours`, `--theirs`, `--merge` and `--conflict=STYLE` for the files of a conflict; `git checkout -f -- PATH` and `git restore --ignore-unmerged` pass over them.
+- `git rebase --autosquash` and `rebase.autoSquash`, `fixup -C` and `fixup -c` in the list of a rebase, and `-x` together with `--rebase-merges`. With `--update-refs`, `-x` runs its commands in front of the branch that is carried along, as git does.
+- `sshd` refused a session without a command and a terminal, as `ssh HOST < SCRIPT` or `ssh -T HOST` ask for: it starts the shell now.
+- `git archive` refuses a `tar.umask` that is no number. It counted as 0, so that everybody could write the files of the archive. A `tar.NAME.command` without value is refused as well, `-v` names the entries, `-o ""` is standard output, and a filter that does not exist gives "unable to start".
 - `git branch -d`, `tag -d`, `remote rm`, `remote prune`, `remote rename` and `fetch --prune` delete all the refs they are to delete or none, as Git does: a ref that is locked, also one that is in `packed-refs` only, or a damaged line there keeps them all, and the remote too. `git gc` ends with 128 when a ref is locked.
 - An empty folder in the place of a ref is not in the way of deleting or changing it. `git update-ref -d` of a ref that is not there ends with 0, and `gc.packRefs` with a word that means nothing is refused.
 - **In a folder named like a pattern, such as `[id]` or `a*`, git commands with a path also took the files of other folders that the name fits**: in `app/[id]`, `git restore p.t` wrote over an edited `app/i/p.t`, and `git clean -f -- '*'` deleted new files in `app/i` and left its own. add, commit, checkout, rm, stash, reset and the commands that only list were wrong in the same way. The folder one stands in is now taken by its name.
@@ -53,8 +74,6 @@ All notable changes to bash-os are recorded here. Versions follow
 - `ssh -O stop`: the master ends when its last session is over. It stayed for ever, without a socket to reach it.
 - `x=$(ssh -fN HOST > /dev/null 2>&1)`, the same with `-M` or `ControlPersist`, and with `-J`, waited until the `ssh` in the background ended, as that kept what the shell had put aside for the redirection.
 - `ssh` says `Connection to HOST closed by remote host.` with every `LogLevel`, as OpenSSH does.
-- A conflict after `git pull` names the other side by its id in the marker, as Git does.
-- A merge of a binary file with several bases keeps the version before both in the made-up base.
 - `git status` with very many files staged and not committed yet is fast: 100,000 took a minute, and take under a second.
 - `git remote show` tells what a push would do from what the far end has now. It went by the last fetch, so it said `fast-forwardable` after somebody else had pushed, and it listed branches the far end does not have. A tree or a file fetched by its id is marked `not-for-merge` in FETCH_HEAD.
 - **`git clone`, `fetch`, `pull` and `ls-remote` work with servers that answer in protocol version 0 or 1.** An sshd without `AcceptEnv GIT_PROTOCOL`, which is Debian's default, never tells git that version 2 is asked for, and all of them ended with `Could not read from remote repository`. The same holds for older servers over HTTP. `--upload-pack 'GIT_PROTOCOL=version=2 git-upload-pack'` is not needed any more.

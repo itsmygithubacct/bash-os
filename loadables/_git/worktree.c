@@ -73,6 +73,8 @@ bgit_worktree_read (const char *path, const struct stat *st, int flags,
         *len = (size_t) got;
         return 0;
     }
+    /* To open a pipe would wait for somebody to write into it. */
+    if (!S_ISREG (st->st_mode)) { errno = S_ISDIR (st->st_mode) ? EISDIR : EINVAL; return -1; }
     int fd = open (path, O_RDONLY);
     if (fd < 0) return -1;
     int rc = bgit_slurp_fd (fd, out, len);
@@ -233,6 +235,8 @@ bgit_worktree_matches (bgit_odb *odb, const char *full_path,
         bgit_sha_to_hex (entry->sha, stored);
         return !strcmp (head, stored);
     }
+    /* A folder, a pipe or a device is no file of git's, and to open one may wait. */
+    if (!S_ISREG (st->st_mode) && !S_ISLNK (st->st_mode)) return 0;
     if (entry->mode != bgit_worktree_mode_over (st, entry->mode)) return 0;
     /* The index records stat data; when it still agrees, the file is
        unchanged and need not be read — unless the entry is racy, written in

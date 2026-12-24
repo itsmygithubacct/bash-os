@@ -78,6 +78,11 @@ git_stash_file (git_context *ctx, const char *path, bgit_index_entry *entry)
     int cause = errno;
     if (!seen || (!S_ISREG (st.st_mode) && !S_ISLNK (st.st_mode))) {
         if (parent >= 0) close (parent);
+        if (seen && !S_ISDIR (st.st_mode)) {
+            fflush (stdout);
+            fprintf (stderr, "error: %s: unsupported file type\n", path);
+            return -1;
+        }
         if (seen || cause == ENOENT || cause == ENOTDIR || cause == ELOOP) return 0;
         /* It cannot be reached. That is not to be taken for deleted. */
         fflush (stdout);
@@ -92,7 +97,9 @@ git_stash_file (git_context *ctx, const char *path, bgit_index_entry *entry)
         rc = got < 0 || got == sizeof target ? -1 : 0;
         len = rc ? 0 : (size_t) got;
     } else {
-        rc = bgit_slurp_file (full, &content, &len);
+        int fd = open (full, O_RDONLY | O_CLOEXEC);
+        rc = fd < 0 ? -1 : bgit_slurp_fd (fd, &content, &len);
+        if (fd >= 0) close (fd);
         if (!rc && bgit_convert_in && entry->mode != 0120000)
             bgit_convert_in (full, BGIT_CONVERT_WRITE | BGIT_CONVERT_TELL, &content, &len);
     }
@@ -430,7 +437,7 @@ git_stash_make (git_context *ctx, struct git_state *state,
                               made->index_tree) < 0 ||
              git_stash_commit (ctx, made->index_tree, parents, 1, text, 1, index_commit) < 0;
     }
-    if (!rc && made->untracked.n) {
+    if (!rc && how->untracked) {     /* also when there are none, as git does */
         snprintf (text, size, "untracked files on %s: %s %s", branch, shorter, subject);
         rc = bgit_write_tree (&ctx->odb, store, made->untracked.entries, made->untracked.n,
                               tree) < 0 ||
@@ -439,7 +446,7 @@ git_stash_make (git_context *ctx, struct git_state *state,
     if (!rc)
         rc = bgit_write_tree (&ctx->odb, store, made->work.entries, made->work.n,
                               made->work_tree) < 0 ||
-             git_stash_commit (ctx, made->work_tree, parents, made->untracked.n ? 3 : 2,
+             git_stash_commit (ctx, made->work_tree, parents, how->untracked ? 3 : 2,
                                made->message, 0, made->commit) < 0;
     free (text);
     free (subject);
@@ -530,7 +537,26 @@ git_stash_unstage_files (git_context *ctx, struct git_state *state,
     return rc;
 }
 
-/* A path as git writes it where one names nothing. */
+/* The pathspec SPEC, typed as SAID, as git writes it where it names nothing. */
+static const char *
+git_stash_spec_said (const git_context *ctx, const char *spec, const char *said)
+{
+    static char out[8300];
+    const char *path = git_spec_path (spec), *close = strchr (said, ')');
+    int magic = !strncmp (said, ":(", 2) && close, top = !strncmp (said, ":/", 2);
+    size_t kept = strlen (ctx->prefix);
+    if (magic) top = strstr (said, "top") && strstr (said, "top") < close;
+    if (top) kept = 0;
+    /* Of the place only what is left of it after any .. */
+    while (kept && strncmp (path, ctx->prefix, kept)) {
+        kept--;
+        while (kept && ctx->prefix[kept - 1] != '/') kept--;
+    }
+    snprintf (out, sizeof out, ":(%.*s%sprefix:%zu)%s", magic ? (int) (close - said - 2) : 0,
+              magic ? said + 2 : "", magic ? "," : top ? "top," : "", kept, path);
+    return out;
+}
+
 static int
 git_stash_unmatched (git_context *ctx, struct git_state *state,
                      const struct git_stash_how *how, const char *const *said)
@@ -543,18 +569,67 @@ git_stash_unmatched (git_context *ctx, struct git_state *state,
             seen = git_path_in_spec (state->index[j].path, path);
         if (seen) continue;
         fflush (stdout);
-        if (!strncmp (said[i], ":/", 2))
-            fprintf (stderr, "error: pathspec ':(top,prefix:0)%s' did not match any file(s) "
-                             "known to git\n", git_spec_path (path));
-        else if (*said[i] == ':' && said[i][1])
-            fprintf (stderr, "error: pathspec '%s' did not match any file(s) known to git\n",
-                     said[i]);
-        else
-            fprintf (stderr, "error: pathspec ':(prefix:%zu)%s' did not match any file(s) "
-                             "known to git\n", strlen (ctx->prefix), git_spec_path (path));
+        fprintf (stderr, "error: pathspec '%s' did not match any file(s) known to git\n",
+                 git_stash_spec_said (ctx, path, said[i]));
         missing = 1;
     }
     return missing ? git_stash_complain ("Did you forget to 'git add'?") : 0;
+}
+
+/* The same where new files are taken too, once MADE says which there are. A path
+   that is ignored is not taken in silence either. */
+static int
+git_stash_unfound (git_context *ctx, struct git_state *state, const struct git_stash_how *how,
+                   const struct git_stash_made *made, const char *const *said)
+{
+    bgit_ignore ignore;
+    int bad = 0, loaded = 0;
+    for (int i = 0; i < how->n_paths && !bad; i++) {
+        const char *spec = how->paths[i], *path = git_spec_path (spec);
+        int seen = *spec == GIT_SPEC_MAGIC && spec[1] == '!';
+        for (size_t j = 0; j < state->n_index && !seen; j++)
+            seen = git_path_in_spec (state->index[j].path, spec);
+        for (size_t j = 0; j < made->untracked.n && !seen; j++)
+            seen = git_path_in_spec (made->untracked.entries[j].path, spec);
+        char full[4200], part[4096];
+        struct stat st;
+        if (seen || !*path || !strcmp (path, ".")) continue;
+        /* A pattern, or a name in any case, has to fit something; for any other it
+           is enough that there is such a file. */
+        int loose = *spec == GIT_SPEC_MAGIC && (spec[2] == 'g' || strchr ("iEN", spec[3]));
+        if (loose || (size_t) snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, path) >=
+                sizeof full || lstat (full, &st) < 0) {
+            fflush (stdout);
+            fprintf (stderr, "fatal: pathspec '%s' did not match any files\n",
+                     git_stash_spec_said (ctx, spec, said[i]));
+            bad = 1;
+            break;
+        }
+        if (!loaded && bgit_ignore_load (&ignore, &ctx->repo, &ctx->cfg) < 0) break;
+        loaded = 1;
+        snprintf (part, sizeof part, "%s", path);
+        for (char *at = part; !bad; ) {
+            const bgit_ignore_rule *rule = NULL;
+            char *slash = strchr (at, '/');
+            if (slash) *slash = '\0';
+            if (slash && !slash[1]) slash = NULL;
+            bad = bgit_ignore_match (&ignore, part, slash || S_ISDIR (st.st_mode), &rule);
+            if (!slash || bad) break;
+            bgit_ignore_add_once (&ignore, &ctx->repo, part);
+            *slash = '/';
+            at = slash + 1;
+        }
+        if (!bad) continue;
+        fflush (stdout);
+        fprintf (stderr, "The following paths are ignored by one of your .gitignore files:\n"
+                         "%s\n", part);
+        if (git_advice_wanted (ctx, "addIgnoredFile"))
+            fprintf (stderr, "hint: Use -f if you really want to add them.\n"
+                             "hint: Disable this message with \"git config "
+                             "advice.addIgnoredFile false\"\n");
+    }
+    if (loaded) bgit_ignore_release (&ignore);
+    return bad;
 }
 
 /* Take away the directories below PATH, "" for the top, that hold nothing but
@@ -703,7 +778,11 @@ git_stash_push (git_context *ctx, struct git_state *state, const struct git_stas
         if (!how->quiet) printf ("No local changes to save\n");
         return 0;
     }
-    if (how->n_paths && !how->staged && git_stash_uncovered (ctx, state, how, &made)) {
+    /* Git saves the entry before it finds that a path names nothing; here there is
+       none, as the files stay. */
+    if (how->n_paths && !how->staged &&
+        ((how->untracked && git_stash_unfound (ctx, state, how, &made, said)) ||
+         git_stash_uncovered (ctx, state, how, &made))) {
         git_stash_made_release (&made);
         return 1;
     }

@@ -202,7 +202,7 @@ git_worktree_valid (const struct git_worktree *tree, const char *doing, int miss
 
 /* A worktree with submodules in it is neither moved nor removed. */
 static int
-git_worktree_plain (const struct git_worktree *tree)
+git_worktree_plain (const struct git_worktree *tree, int moves)
 {
     char path[4200];
     bgit_index_entry *index = NULL;
@@ -218,7 +218,16 @@ git_worktree_plain (const struct git_worktree *tree)
     }
     snprintf (path, sizeof path, "%s/index", tree->admin);
     if (!found && access (path, F_OK) == 0 && bgit_index_read (path, &index, &n) == 0) {
-        for (size_t i = 0; i < n; i++) found |= index[i].mode == 0160000;
+        for (size_t i = 0; !found && i < n; i++) {
+            if (index[i].mode != 0160000) continue;
+            /* One that is not checked out here has nothing that a move breaks, and
+               an empty folder nothing that goes with it. */
+            struct stat st;
+            char sub[8300];
+            snprintf (sub, sizeof sub, "%s/%s%s", tree->path, index[i].path, moves ? "/.git" : "");
+            if (lstat (sub, &st) < 0) found = errno != ENOENT && errno != ENOTDIR;
+            else found = moves || (S_ISDIR (st.st_mode) && !git_folder_empty (sub));
+        }
         bgit_index_free_entries (index, n);
     }
     return found ? git_fatal ("working trees containing submodules cannot be moved or removed")
@@ -820,7 +829,7 @@ git_worktree_one (git_context *ctx, const char *verb, WORD_LIST *args)
             snprintf (shown, sizeof shown, "%s%s%s", words[1],
                       len && words[1][len - 1] == '/' ? "" : "/", base ? base + 1 : tree.path);
         }
-        status = git_worktree_plain (&tree);
+        status = git_worktree_plain (&tree, 1);
         if (!status && git_absolute (shown, target, sizeof target) < 0)
             status = git_fatal ("cannot work out where '%s' is", shown);
         if (!status && strcmp (target, tree.path))
@@ -851,7 +860,7 @@ git_worktree_one (git_context *ctx, const char *verb, WORD_LIST *args)
     int there = lstat (tree.path, &st) == 0;
     if (there && !force) {
         int changed = 0, untracked = 0;
-        if ((status = git_worktree_plain (&tree))) return status;
+        if ((status = git_worktree_plain (&tree, 0))) return status;
         if (bgit_submodule_dirt (tree.path, &changed, &untracked) < 0)
             return git_fatal ("failed to run 'git status' on '%s'", words[0]);
         if (changed || untracked)

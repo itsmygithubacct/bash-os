@@ -79,6 +79,7 @@ git log          [--oneline] [--format=<format>] [-p] [--stat] [-<n>]
                  [--cherry-pick | --cherry-mark | --cherry]
                  [--children] [--ancestry-path[=<commit>]]
                  [--full-history] [--sparse] [-g | --walk-reflogs]
+                 [--reflog]
                  [-L (<start>,<end> | :<funcname>):<file>]...
                  [--no-walk[=(sorted | unsorted)]]
                  [<revision>...] [[--] <path>...]
@@ -94,10 +95,17 @@ git am           [-q] [-3 | --3way | --no-3way] [-s] [--empty=(stop|drop|keep)]
                  [<mbox>...]
 git am           --continue | --skip | --abort | --quit | --retry | --allow-empty
                  | --show-current-patch
-git format-patch [--stdout] [-o <dir>] [-<n>] [--numbered | --no-numbered]
-                 [--start-number=<n>] [-v <n>] [--subject-prefix=<prefix>] [--root]
+git format-patch [--stdout | -o <dir> | --output=<file>] [-<n>] [-n | -N] [-k]
+                 [-s] [-v <n>] [--start-number=<n>] [--numbered-files]
+                 [--cover-letter] [--cover-from-description=<mode>]
+                 [--description-file=<file>] [--subject-prefix=<prefix>] [--rfc[=<word>]]
+                 [--to=<who>] [--cc=<who>] [--from[=<who>]] [--add-header=<line>]
+                 [--thread[=<style>]] [--in-reply-to=<id>] [--attach | --inline]
+                 [--base=<commit>] [--signature=<text>] [--signature-file=<file>]
+                 [--suffix=<end>] [--filename-max-length=<n>] [--zero-commit]
+                 [--ignore-if-in-upstream] [--notes[=<ref>]] [--root] [--no-stat]
                  [--no-binary]
-                 [<since> | <range>]
+                 [<diff option>...] [<since> | <range>...] [--] [<path>...]
 git blame        [-s] [-l] [-c] [-w] [--no-textconv] [-L (<start>[,<end>] | :<funcname>)] [<rev>]
                  [--] <file>
 git annotate     [-l] [-L <start>[,<end>]] [<rev>] [--] <file>
@@ -156,7 +164,10 @@ git checkout     [-q] [-f] [-t | --track[=<how>] | --no-track] [--no-guess]
                  [--ignore-other-worktrees] [--detach] [<branch>]
                  | (-b | -B) <new> [<start>] | --orphan <new> [<start>]
                  | [<tree-ish>] [--] <path>...
+                 | (--ours | --theirs | -m | --conflict=<style> | -f) [--] <path>...
 git restore      [--staged] [--worktree] [--source=<tree>] [--] <path>...
+                 | (--ours | --theirs | -m | --conflict=<style>
+                    | --ignore-unmerged) [--] <path>...
 git reset        [-q] [--soft | --mixed | --hard | --merge | --keep]
                  [<commit>] [--] [<path>...]
 git rm           [--cached] [-r] [-f] [-q] [--] <path>...
@@ -214,7 +225,8 @@ git stash        [push] [-k] [-S] [-u | -a] [-q] [-m <message>]
                  | drop [-q] [<stash>] | clear | branch <name> [<stash>]
                  | create [<message>] | store [-m <message>] [-q] <commit>
 git rebase       [-i] [-r | --rebase-merges[=(no-)rebase-cousins]]
-                 [--update-refs] [--[no-]reapply-cherry-picks]
+                 [--[no-]autosquash] [--update-refs]
+                 [--[no-]reapply-cherry-picks]
                  [--onto <newbase> | --keep-base] [--[no-]fork-point] [-f]
                  [--[no-]autostash] [--empty=(drop | keep | stop)]
                  [--[no-]keep-empty] [--stat | -n | -v] [-x <command>]
@@ -729,6 +741,14 @@ thing about the output that is deliberately not the same. Without
 where to put them. A merge is passed over: it is neither written nor
 counted.
 
+With `--cover-letter` there is a letter before the others with the names of the
+commits and an overview of all their changes, for you to fill in; it begins with
+the description of the branch where there is one. `--thread` ties the letters
+together, `--from` sends them in your name and keeps the author in the text, and
+`--base` says what they were made for. The `format.*` settings of git are kept
+to. `--interdiff`, `--range-diff`, `--graph` and `-B` are not there, and are
+refused.
+
 `git diff -R` shows a change as it would be to undo — the two sides swap,
 and so do the letters in front of the paths — and `--no-prefix` leaves
 those letters off.
@@ -769,6 +789,10 @@ file as it stands in the working tree, with its line ends and through `smudge`. 
 The patterns that Git has of its own for languages, as in `diff=python`, are not
 there; such a file has the usual heads, unless `diff.python.xfuncname` is set.
 `diff.NAME.cachetextconv` changes nothing: what was made is not kept.
+
+`git log --reflog` begins at every commit that a reflog names, also those no
+branch has any more. What the reflog says was done is the text of
+`GIT_REFLOG_ACTION`, where a script has set it.
 
 `git reflog` is `git log -g --abbrev-commit --pretty=oneline` and takes the
 options of `git log`; in a format `%gd` is the entry's name and `%gs` what it
@@ -1669,7 +1693,13 @@ branches parted, `--keep-base` stays where the branch began, and `--root`
 replays all of it. `--autostash` puts changes away first and brings them back
 at the end; if they do not fit any more they stay in the list of stashes.
 `-X` hands an option to the merges, also to those after `--continue`.
-`--apply`, `--signoff`, `--autosquash` and the options for dates end with
+`--autosquash`, or `rebase.autoSquash` with `-i`, puts each commit whose
+subject begins with `fixup! `, `squash! ` or `amend! ` behind the one that it
+names, by its subject, its id or how its subject begins; `git commit
+--fixup` and `--squash` make such commits. In the list, `fixup -C` takes the
+message of that commit, and `fixup -c` opens it in the editor. The commands
+of `-x` run behind each commit with all that was melded into it.
+`--apply`, `--signoff` and the options for dates end with
 a message, and so does `--rebase-merges` together with `--root`.
 
 `git worktree` adds a second checkout of the same repository: a `.git`

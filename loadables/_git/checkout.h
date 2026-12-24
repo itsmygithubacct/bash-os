@@ -124,6 +124,9 @@ extern const char *const *bgit_checkout_given; /* the paths as they were typed *
 /* The paths once more, as many, where the index takes more from a tree than
    files are written for; or NULL. */
 extern const char *const *bgit_checkout_staged;
+/* A path in conflict that the tree does not have: 0 to refuse, 1 to pass its
+   file over with a warning, 2 to do so in silence. */
+extern int bgit_checkout_spares;
 int bgit_checkout_paths (const bgit_repo *repo, bgit_odb *odb,
                          const char *tree, bgit_index_entry **index, size_t *n,
                          const char *const *paths, size_t n_paths,
