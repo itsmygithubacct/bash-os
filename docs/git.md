@@ -2649,10 +2649,10 @@ These commands of git are not here: `bugreport`, `check-mailmap`,
 `maintenance`, `merge-index`, `merge-tree`, `mergetool`, `mktag`, `mktree`,
 `multi-pack-index`, `pack-redundant`, `prune-packed`, `quiltimport`,
 `refs`, `replace`, `replay`, `request-pull`, `rerere`,
-`send-pack`, `show-branch`, `show-index`, `stage`, `stripspace`, `subtree`,
+`send-pack`, `show-branch`, `show-index`, `stripspace`, `subtree`,
 `unpack-file`, `update-server-info`, `upload-archive`, and those
 that only git itself starts, such as `remote-https` or `merge-recursive`.
-`git --version` is there, `git add` does what `stage` does, and `git init`
+`git --version` is there, and `git init`
 what `init-db` does.
 
 Three things git writes beside a pack are not written here: the reverse

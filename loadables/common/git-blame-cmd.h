@@ -716,6 +716,10 @@ git_cmd_blame (git_context *ctx, WORD_LIST *args)
             if (none) { bad = git_fatal ("no such ref: HEAD"); goto done; }
         } else memcpy (first, revs.ids[0][0], 41);
         shown = revs.n[0] ? revs.names[0] : "HEAD";
+        if (!contents && !revs.n[0] && git_inside_git_dir (ctx) && git_tree_open (ctx) != 0) {
+            bad = GIT_EXIT_FATAL;
+            goto done;
+        }
         if (contents || (!revs.n[0] && ctx->repo.work_tree)) {
             start = git_blame_unwritten (&b, first, contents, &bad);
             if (!start) goto done;

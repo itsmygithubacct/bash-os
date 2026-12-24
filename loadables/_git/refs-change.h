@@ -155,7 +155,7 @@ bgit_changes_follow (bgit_changes *set, const char *head_at)
             if (bgit_change_note (set, target) < 0 ||
                 !tsearch (set->notes[set->n_notes - 1], &seen, bgit_change_order)) goto no_room;
         }
-        if (bgit_ref_name_ok (one->to)) continue;
+        if (one->what == BGIT_CHANGE_DELETE ? bgit_ref_inside (one->to) : bgit_ref_name_ok (one->to)) continue;
         bgit_change_bad (set, "invalid ref format: %s", one->to);
         goto done;
     }

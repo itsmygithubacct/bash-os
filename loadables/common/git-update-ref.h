@@ -15,6 +15,15 @@ static const char git_update_ref_usage[] =
     "git update-ref [-m <reason>] [--no-deref] [--create-reflog] (-d <ref> [<old>] | <ref> <new> [<old>] "
     "| --stdin [-z])";
 
+/* A name that a ref can be deleted under: one in refs/, or one as FETCH_HEAD. */
+static int
+git_ref_deletable (const char *name)
+{
+    if (!bgit_ref_inside (name)) return 0;
+    return !strncmp (name, "refs/", 5) ||
+           strspn (name, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_") == strlen (name);
+}
+
 /* Whether NAME may hold SHA. */
 static int
 git_update_ref_check (const bgit_changes *set, const char *name, const char *sha)
@@ -121,7 +130,7 @@ git_ref_name (struct git_ref_orders *in, char **at, const char *what, int *bad)
 {
     char *word = git_ref_word (in, at, NULL, bad);
     if (*bad || !word || (what && !*word)) { free (word); return NULL; }
-    if (bgit_ref_name_ok (word)) return word;
+    if (bgit_ref_name_ok (word) && strcmp (word, "@")) return word;
     *bad = git_fatal ("invalid ref format: %s", word);
     free (word);
     return NULL;
@@ -150,7 +159,8 @@ git_ref_order (struct git_ref_orders *in, char *at)
     else { at--; in->name = git_ref_word (in, &at, NULL, &bad); }
     if (bad) return bad;
     if (!in->name || !*in->name) return git_fatal ("%s: missing <ref>", verb);
-    if (!bgit_ref_name_ok (in->name)) return git_fatal ("invalid ref format: %s", in->name);
+    if (!bgit_ref_name_ok (in->name) || !strcmp (in->name, "@"))
+        return git_fatal ("invalid ref format: %s", in->name);
     bgit_change *one = NULL;
 
     if (!strcmp (verb, "update") || !strcmp (verb, "create")) {
@@ -207,6 +217,10 @@ git_ref_order (struct git_ref_orders *in, char *at)
                                   : BGIT_CHANGE_SYMREF);
     }
     if (!one) { free (target); free (old_target); return git_fatal ("out of memory"); }
+    if (one->what == BGIT_CHANGE_DELETE && !git_ref_deletable (in->name)) {
+        free (target); free (old_target);
+        return git_fatal ("refusing to update ref with bad name '%s'", in->name);
+    }
     one->new_target = target;
     one->old_target = old_target;
     one->old = had_old;
@@ -346,7 +360,7 @@ git_cmd_update_ref (git_context *ctx, WORD_LIST *args)
         return git_fatal ("%s: not a valid old SHA1", old);
     snprintf (says, sizeof says, "fatal: update_ref failed for ref '%s': ", given[0]);
     in.set.says = gone ? "error: " : says;
-    if (!bgit_ref_name_ok (given[0])) {
+    if (!*new_id ? !git_ref_deletable (given[0]) : !bgit_ref_name_ok (given[0]) || !strcmp (given[0], "@")) {
         fflush (stdout);
         fprintf (stderr, "%srefusing to update ref with bad name '%s'\n", in.set.says, given[0]);
         return gone ? 1 : GIT_EXIT_FATAL;
