@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: MIT */
 /* git.c — git, as a bash-os builtin.
  *
- * Phase 0 of the porcelain port: the command surface, and the plumbing that
- * the everyday commands will stand on. The formats live in _git/: objects and
- * the store in odb.c and store.c, repository discovery in repo.c, refs and
- * the reflog in refs.c, lock files in lock.c.
+ * The commands, their options and messages. The formats live in _git/: objects
+ * and the store in odb.c and store.c, repository discovery in repo.c, refs and
+ * the reflog in refs.c, lock files in lock.c. Parts of this file are in
+ * common/git-*.h, each included once further down. docs/git-architecture.md
+ * says how it fits together and who writes what.
  *
  * Each invocation runs in a forked child. git's error model reports a fatal
  * problem at any depth and stops; in a child that is an exit, so nothing has
@@ -16,10 +17,9 @@
  * Messages are git's too, on stderr, without a bash-os prefix, so a script
  * written for git sees what it expects.
  *
- * Implemented here: rev-parse, cat-file, hash-object, update-ref,
- * symbolic-ref, show-ref, for-each-ref and reflog. Anything else, including
- * an option outside a command's supported set, exits 129 and says so, rather
- * than pretending to have done the work.
+ * The commands are in git_commands[]. An option outside a command's supported
+ * set ends with 128 or 129 and is named, rather than pretending to have done
+ * the work; docs/git.md lists what is missing.
  *
  * --- LICENSE ---
  * MIT License — same boilerplate as binhex.c.

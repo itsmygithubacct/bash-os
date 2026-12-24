@@ -3,7 +3,8 @@
 bash-os is growing a `git` builtin. It is not a wrapper: the formats are
 implemented in C under `loadables/_git/`, and the builtin is the command
 surface over them. This page tracks what it does today, and how that is
-checked.
+checked. How the sources fit together, and who writes what under which lock, is
+in [git-architecture.md](git-architecture.md).
 
 Nothing here is copied or translated from git, which is GPL-2.0. The
 formats and the protocol come from their published descriptions.
