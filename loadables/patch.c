@@ -132,7 +132,8 @@ typedef struct {
     int merge;                     /* --merge: 1 merge style, 2 diff3 style */
     int format;                    /* 0 any, or 'u', 'c', 'n', 'e' */
     const char *output, *reject, *suffix, *origfile;
-    int *output_started;           /* -o OUT already holds an earlier file */
+    int *output_started;           /* -o OUT already holds an earlier file: 1, or
+                                      2 more than the descriptor of a pipe or device */
     bp_names *patched, *rejected;  /* later diffs for one of these keep its backup, or add to it */
     int *ttyfd;                    /* where answers come from: -2 not yet opened */
     const char *text;              /* the whole patch */
@@ -2323,9 +2324,17 @@ bp_write_output (const bp_opts *o, const char *name, const bp_outbuf *out, mode_
             *o->output_started = 1;
             return 0;
         }
+        /* Whoever reads a pipe is gone when it is closed, so it is opened once,
+           for all files of the patch. */
         fd = open (o->output, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
         *o->output_started = fd >= 0;
-    } else
+        if (fd >= 0 && leads && !S_ISREG (to.st_mode)) {
+            int kept = fcntl (fd, F_DUPFD_CLOEXEC, 3);
+            if (kept >= 0) *o->output_started = kept + 2;
+        }
+    } else if (*o->output_started >= 2)
+        fd = fcntl (*o->output_started - 2, F_DUPFD_CLOEXEC, 3);
+    else
         fd = open (o->output, O_WRONLY | O_APPEND | O_CLOEXEC);
     if (fd < 0) return -1;
     FILE *fp = fdopen (fd, "a");
@@ -3723,8 +3732,11 @@ patch_builtin (WORD_LIST *list)
     o.text_len = text_len;
     if (o.output && strcmp (o.output, "-") && !o.dry_run) {
         /* OUT exists from the start, as with GNU patch. One that is there
-           already keeps its content until there is something to write. */
-        int out = open (o.output, O_WRONLY | O_CREAT | O_CLOEXEC | O_NONBLOCK, 0600);
+           already keeps its content until there is something to write. A pipe
+           is not opened here: its reader would see the end. */
+        struct stat there;
+        int out = stat (o.output, &there) == 0 && !S_ISREG (there.st_mode) ? -1
+                  : open (o.output, O_WRONLY | O_CREAT | O_CLOEXEC | O_NONBLOCK, 0600);
         if (out >= 0) close (out);
     }
     if (o.format == 'e') {
@@ -3775,6 +3787,7 @@ patch_builtin (WORD_LIST *list)
     }
     bp_free_files (files, nfiles);
 done:
+    if (output_started >= 2) close (output_started - 2);
     if (ttyfd >= 0) close (ttyfd);
     bp_free_names (&patched); bp_free_names (&rejected);
     free (quoted[0]); free (quoted[1]);

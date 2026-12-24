@@ -34,6 +34,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `patch -o PIPE` opens a named pipe once, for all files of the patch. It opened it before as a test, and could then wait for ever.
 - `truncate -r REF FILE` measures a folder, pipe or device as Debian's does, and changes nothing when it has no length: `-r FOLDER` cut or padded
   the file to the size of the folder entry, and `-r PIPE` emptied it, both with status 0.
 - `patch` writes the hunks that fail into a new `FILE.rej`. Where that name was a link, or another name of a file, it wrote them into that other
