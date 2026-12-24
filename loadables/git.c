@@ -37806,7 +37806,9 @@ git_builtin (WORD_LIST *list)
         builtin_error ("cannot guard SIGCHLD: %s", strerror (errno));
         return GIT_EXIT_FATAL;
     }
-    pid_t pid = fork ();
+    /* A process that is there for this call alone becomes git, so that $! is
+       git and a signal ends what the shell waits for. */
+    pid_t pid = bos_owns_process () ? 0 : fork ();
     if (pid < 0) {
         bos_child_wait_end (&guard);
         builtin_error ("fork: %s", strerror (errno));
@@ -37837,7 +37839,9 @@ git_builtin (WORD_LIST *list)
         _exit (status);
     }
     int status = 0;
-    while (bos_waitpid (pid, &status, 0) < 0) {
+    /* ^C is for git, as for every program that the shell waits for: a script
+       ends with it, and an editor that git runs may take it. */
+    while (bos_wait_program (pid, &status) < 0) {
         if (errno != EINTR) {
             bos_child_wait_end (&guard);
             builtin_error ("waitpid: %s", strerror (errno));
@@ -37849,7 +37853,7 @@ git_builtin (WORD_LIST *list)
         /* Work may have stopped half way: say so, as the shell does for a
            program, but not for a reader that left or the user's own ^C. */
         int number = WTERMSIG (status);
-        if (number != SIGPIPE && number != SIGINT)
+        if (number != SIGPIPE && number != SIGINT && !terminating_signal)
             builtin_error ("ended by signal %d (%s)", number, strsignal (number));
         return 128 + number;
     }

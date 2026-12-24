@@ -3712,6 +3712,22 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "git-ended-by-a-signal",
+      "kind": "parity",
+      "purpose": "^C ends a script with git in a pipeline, and the process of a git in the background is git itself",
+      "requires": [
+        "git",
+        "cat",
+        "sleep",
+        "mkfifo",
+        "rm"
+      ],
+      "script": "set +e; exec 2>&1\nexport HOME=$PWD GIT_CONFIG_NOSYSTEM=1\ngit init -q g; mkfifo f go; exec 7<> f 8<> go; set -m\nc () { echo \"== $1\"; for i in 1 2 3 4 5 6; do \"$BASH\" --norc -c \"echo x >&8; $1; echo after\" 7<&- > out 2>&1 & read -r x <&8; sleep .2; kill -INT -- -$!; wait $! 2> /dev/null; echo \"$?\"; cat out; done; }\nc 'git -C g cat-file --batch < f | cat'\nc 'git -C g cat-file --batch < f'\nc 'git -C g cat-file --batch < f | git -C g hash-object --stdin'\nset +m\necho '== background'; git -C g cat-file --batch < f > out 2>&1 8>&- & sleep .2; kill $!; wait $! 2> /dev/null; echo $?\necho blob >&7; read -r -t 2 x <&7; echo \"$? $x\"\nexec 7>&- 8>&-; rm -rf g f go out\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }
