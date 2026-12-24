@@ -2,7 +2,9 @@
 /* A power cut for tests/git-power-cut.py, as an LD_PRELOAD. Every file that is
    opened for writing is remembered with the length that a sync has seen. Right
    after change number CUT_AT of a name (rename, link, unlink) each of them is cut to
-   that length, which is what a disk may have kept, and all processes end. With
+   that length, which is what a disk may have kept, and all processes end. An entry
+   added to a reflog counts as a change too, and stays when the cut is right behind
+   it: the disk is free to write that one first. With
    CUT_DEAF no sync counts: the test has to see the damage then. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -80,6 +82,20 @@ moved (const char *from, const char *to)
     errno = saved;
 }
 
+static void
+change (int log)
+{
+    struct stat st;
+    if (__atomic_add_fetch (&s->changes, 1, __ATOMIC_SEQ_CST) != cut_at) return;
+    for (int i = 0; i < s->n; i++)
+        if (!(log && strstr (s->file[i].path, "/logs/")) &&
+            stat (s->file[i].path, &st) == 0 && S_ISREG (st.st_mode) && st.st_ino == s->file[i].ino && st.st_size > s->file[i].safe) {
+            chmod (s->file[i].path, 0600);
+            if (truncate (s->file[i].path, s->file[i].safe) < 0) perror (s->file[i].path);
+        }
+    kill (0, SIGKILL);
+}
+
 /* Only regular files count: a folder can have the number of a file that is gone. */
 static void
 renamed (int newdir, const char *to)
@@ -92,14 +108,7 @@ renamed (int newdir, const char *to)
         for (int i = 0; i < s->n; i++)
             if (s->file[i].ino == st.st_ino && s->file[i].dev == st.st_dev && !realpath (to, s->file[i].path))
                 snprintf (s->file[i].path, sizeof s->file[i].path, "%s", to);
-    if (__atomic_add_fetch (&s->changes, 1, __ATOMIC_SEQ_CST) == cut_at) {
-        for (int i = 0; i < s->n; i++)
-            if (stat (s->file[i].path, &st) == 0 && S_ISREG (st.st_mode) && st.st_ino == s->file[i].ino && st.st_size > s->file[i].safe) {
-                chmod (s->file[i].path, 0600);
-                if (truncate (s->file[i].path, s->file[i].safe) < 0) perror (s->file[i].path);
-            }
-        kill (0, SIGKILL);
-    }
+    change (0);
     errno = saved;
 }
 
@@ -145,6 +154,27 @@ fopen (const char *path, const char *mode)
     return f;
 }
 FILE *fopen64 (const char *path, const char *mode) __attribute__ ((alias ("fopen")));
+
+int
+fclose (FILE *f)
+{
+    REAL (fclose);
+    char link[64], path[PATH_MAX];
+    int saved = errno, log = 0;
+    if (s && f && fileno (f) >= 0) {
+        snprintf (link, sizeof link, "/proc/self/fd/%d", fileno (f));
+        ssize_t got = readlink (link, path, sizeof path - 1);
+        int how = fcntl (fileno (f), F_GETFL);
+        if (got > 0) path[got] = '\0';
+        log = got > 0 && strstr (path, "/.git/logs/") && how >= 0 && (how & O_ACCMODE) != O_RDONLY;
+    }
+    errno = saved;
+    int r = real (f);
+    saved = errno;
+    if (log) change (1);
+    errno = saved;
+    return r;
+}
 
 int fsync (int fd) { REAL (fsync); int r = real (fd); if (!r) note (fd, 0, 1); return r; }
 int fdatasync (int fd) { REAL (fdatasync); int r = real (fd); if (!r) note (fd, 0, 1); return r; }
