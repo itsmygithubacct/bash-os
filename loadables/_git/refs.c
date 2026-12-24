@@ -879,8 +879,9 @@ bgit_reflog_drop (const bgit_repo *repo, const char *refname, size_t index, cons
        changes, so that a full disk leaves both as they are. */
     bgit_reflog_ids (lines[at + 1 == n ? n - 2 : n - 1], old_id, new_id);
     if (*new_id) {
-        strcpy (new_id + 40, "\n");
-        if (bgit_lock_write (&lock, new_id, 41) < 0) goto done;
+        char line[42];
+        int put = snprintf (line, sizeof line, "%s\n", new_id);
+        if (bgit_lock_write (&lock, line, (size_t) put) < 0) goto done;
     }
     if (bgit_reflog_replace (repo, refname, text, len) < 0) goto done;
     rc = *new_id ? bgit_lock_commit (&lock) : 0;
