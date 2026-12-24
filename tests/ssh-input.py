@@ -245,6 +245,28 @@ time.sleep(60)
             if left:
                 os.kill(master, signal.SIGTERM)
             check(not left, start, 'stays after -O stop and its last session')
+        # In the background it holds nobody up who reads its output, and with a
+        # command that comes first
+        path = tmp/'behind'
+        for more, script in (
+                ('', 'x=$(ssh {} -M -fN 127.0.0.1); echo "[$x]"'), ('|', 'ssh {} -M -fN 127.0.0.1 | cat; echo "[]"'),
+                ('2>', 'x=$(ssh {} -M -fN 127.0.0.1 2> /dev/null); echo "[$x]"'),
+                ('command', 'x=$(ssh {} -M -f 127.0.0.1 "echo a; sleep .3; echo b"); echo "[$x]"')):
+            try:
+                got = shell(script.format(there), path)
+                check(got.stdout == (b'[a\nb]\n' if more == 'command' else b'[]\n'), 'in the background', more,
+                      got.stdout, got.stderr[-300:])
+            except subprocess.TimeoutExpired:
+                check(False, 'ssh in the background holds the output', more)
+            shell(f'ssh {there} -O exit h', path)
+        # Closed input, output or errors do not come to stand for the connection
+        for closed in ('<&-', '>&-', '2>&-', '<&- >&- 2>&-'):
+            for begin in ('', f'exec {closed}; '):
+                got = shell(f'{begin}ssh {there} 127.0.0.1 "echo o; echo e >&2; exit 4" {"" if begin else closed}; '
+                            'echo $? > "$5"', '/none', tmp/'status')
+                said = (tmp/'status').read_text(), got.stdout, got.stderr
+                check(said == ('4\n', b'' if ' >' in ' ' + closed.replace('2>', '2') else b'o\n',
+                               b'' if '2>' in closed else b'e\n'), 'closed', begin, closed, said)
     finally:
         if server.poll() is None:
             os.killpg(server.pid, signal.SIGTERM)

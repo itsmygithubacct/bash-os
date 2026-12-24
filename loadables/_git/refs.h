@@ -104,6 +104,23 @@ struct bgit_refs_packing {
    reason said; no ref is lost then. */
 int bgit_refs_pack (const bgit_repo *repo, const struct bgit_refs_packing *how);
 
+/* Make N refs that are not there yet, all in packed-refs, as in a new clone; PEEL
+   is as above. One that cannot be there gets a file. Returns 0, or -1 with the
+   reason said. No log is written. */
+int bgit_refs_new (const bgit_repo *repo, const bgit_ref *refs, size_t n,
+                   int (*peel) (void *data, const char *sha, char out[41]), void *data);
+
+/* Whether every line of packed-refs can be read; says which one cannot. */
+int bgit_packed_whole (const bgit_repo *repo);
+
+/* Take all of REFS away with their logs, or none: each is locked first, whether
+   it has a file or is in packed-refs only. One that names another ref goes
+   itself, and one that is not there any more is no fault. HOW: only those that
+   still hold what REFS says; only find out whether it can be done. Returns 0,
+   -1, or -2 where packed-refs is damaged, having said why. */
+enum { BGIT_DELETE_SAME = 1, BGIT_DELETE_TRY = 2 };
+int bgit_refs_delete (const bgit_repo *repo, const bgit_ref *refs, size_t n, int how);
+
 /* Append "<old> <new> <ident> <time> <tz>\t<message>" to REFNAME's reflog,
    creating it for a branch or HEAD as git does. */
 int bgit_reflog_append (const bgit_repo *repo, const char *refname,

@@ -214,4 +214,192 @@ with tempfile.TemporaryDirectory(prefix='git-refs-') as directory:
         ours, theirs = modes(bgit, 'ours-' + name, umask, *option), modes(git, 'git-' + name, umask, *option)
         check(ours == theirs, f'modes, shared {name}', sorted(ours ^ theirs))
 
+    # Many refs: a clone has them in one file, and each command that goes over
+    # them leaves the same files as git's
+    def told(repo):
+        base = repo if (repo/'HEAD').is_file() else repo/'.git'
+        files = {str(p.relative_to(base)): p.read_text() for p in (base/'refs').rglob('*') if p.is_file()}
+        files['packed-refs'] = (base/'packed-refs').read_text() if (base/'packed-refs').exists() else ''
+        files['logs'] = sorted(str(p.relative_to(base)) for p in (base/'logs').rglob('*') if p.is_file())
+        return files
+
+    def differ(one, two):
+        return [(k, one.get(k), two.get(k)) for k in {**one, **two} if one.get(k) != two.get(k)
+                ] if isinstance(one, dict) else (one[:300], two[:300])
+
+    def stream(run, repo, text):
+        done = subprocess.run([GIT, '-C', str(repo), *run], input=text.encode(), capture_output=True,
+                              env={**os.environ, **ENV, 'HOME': str(tmp)}, timeout=120)
+        assert done.returncode == 0, done.stderr
+
+    far = tmp/'far'
+    git(tmp, 'clone', '-q', str(repo), str(far))
+    stream(('update-ref', '--stdin'), far, ''.join(f'create refs/heads/n/{i:03} {(head, first)[i % 2]}\n'
+                                                    for i in range(600)))
+    git(far, 'tag', '-a', 'v1', '-m', 'v1', first)
+    git(far, 'tag', '-a', 'of-a-tag', '-m', 'again', 'v1')
+    git(far, 'bundle', 'create', '-q', str(tmp/'bundle'), '--all')
+    git(far, 'update-ref', 'refs/other/one', head)
+    for name, source, options in (
+            ('plain', far, ()), ('bare', far, ('--bare',)), ('mirror', far, ('--mirror',)),
+            ('single', far, ('--single-branch',)), ('no-tags', far, ('--no-tags',)),
+            ('at-tag', far, ('-b', 'v1')), ('branch', far, ('-b', 'n/007', '-o', 'up')),
+            ('bundle', tmp/'bundle', ()), ('file', f'file://{far}', ('--depth', '1'))):
+        both = {}
+        for who, run in (('ours', bgit), ('git', git)):
+            run(tmp, 'clone', '-q', *options, str(source), str(tmp/f'{who}-{name}'))
+            both[who] = told(tmp/f'{who}-{name}')
+        # git gives the tags that come along with one branch a file each
+        if name in ('single', 'file'):
+            both = {who: git(tmp/f'{who}-{name}', 'for-each-ref') for who in both}
+        check(both['ours'] == both['git'], 'the refs of a clone', name, differ(both['ours'], both['git']))
+    ours, theirs = tmp/'ours-plain', tmp/'git-plain'
+    check(bgit(ours, 'remote', 'show', 'origin') == git(theirs, 'remote', 'show', 'origin'),
+          'remote show with many branches')
+    check(bgit(ours, 'remote', 'show', '-n', 'origin') == git(theirs, 'remote', 'show', '-n', 'origin'),
+          'remote show -n with many branches')
+    for repo_, run in ((ours, bgit), (theirs, git)):
+        git(repo_, 'config', 'branch.w0.remote', 'origin')
+        run(repo_, 'branch', '-q', 'w0', first)
+        git(repo_, 'config', 'branch.w0.merge', 'refs/heads/n/001')
+    check(bgit(ours, 'remote', 'show', 'origin') == git(theirs, 'remote', 'show', 'origin'),
+          'remote show with a branch of ours')
+
+    def step(what, *args):
+        check(bgit(ours, *args) == git(theirs, *args), what, 'what is said')
+        check(told(ours) == told(theirs), what, 'the files', differ(told(ours), told(theirs)))
+
+    stream(('update-ref', '--stdin'), far, ''.join(f'delete refs/heads/n/{i:03}\n' for i in range(100)))
+    step('prune', 'remote', 'prune', 'origin')
+    stream(('update-ref', '--stdin'), far, ''.join(f'delete refs/heads/n/{i:03}\n' for i in range(100, 200)))
+    stream(('update-ref', '--stdin'), far, f'update refs/heads/n/300 {first}\ncreate refs/heads/n/100/below {first}\n')
+    step('fetch --prune', 'fetch', '-q', '--prune')
+    step('remote rename', 'remote', 'rename', 'origin', 'other')
+    step('remote rename into itself', 'remote', 'rename', 'other', 'other/n')
+    step('pack-refs', 'pack-refs', '--all')
+    step('remote rename when they are packed', 'remote', 'rename', 'other/n', 'other')
+    step('remote rm', 'remote', 'rm', 'other')
+    # gc puts them together, unless it is told not to
+    for value in ('false', 'notbare', 'true'):
+        for name in ('ours-plain', 'ours-bare'):
+            one, two = tmp/name, tmp/name.replace('ours', 'git')
+            for repo_, run in ((one, bgit), (two, git)):
+                git(repo_, 'update-ref', f'refs/heads/{value}', head)
+                git(repo_, 'config', 'gc.packRefs', value)
+                run(repo_, 'gc', '-q')
+            check(told(one) == told(two), 'gc.packRefs', value, name, differ(told(one), told(two)))
+    # A line of a packed file that somebody else wrote since is seen
+    one = tmp/'ours-single'
+    script = ('git rev-parse refs/heads/x; "$1" update-ref refs/heads/x "$2"; "$1" pack-refs --all; '
+              'git rev-parse refs/heads/x; "$1" update-ref refs/heads/x "$3"; "$1" pack-refs --all; '
+              'git rev-parse refs/heads/x')
+    git(one, 'update-ref', 'refs/heads/x', first)
+    git(one, 'pack-refs', '--all')
+    done = subprocess.run([str(binary), '--noprofile', '--norc', '-c', script, '_', GIT, head, first], cwd=one,
+                          env={**ENV, 'HOME': str(tmp)}, capture_output=True, timeout=60)
+    check(done.stdout.decode().split() == [first, head, first], 'packed refs that change', done.stdout, done.stderr)
+    # A far end with names that cannot be beside each other: no clone
+    odd = tmp/'odd'
+    git(tmp, 'clone', '-q', '--bare', str(repo), str(odd))
+    git(odd, 'pack-refs', '--all')
+    with open(odd/'packed-refs', 'w') as f:
+        f.write(f'# pack-refs with: peeled fully-peeled sorted \n{head} refs/heads/main\n{head} refs/heads/main/in\n')
+    done = subprocess.run([str(binary), '--noprofile', '--norc', '-c', 'git clone -q "$1" "$2"', '_',
+                           str(odd), str(tmp/'odd-clone')], env={**ENV, 'HOME': str(tmp)},
+                          capture_output=True, timeout=60)
+    check(done.returncode == 128 and not (tmp/'odd-clone').exists(), 'names in the way of each other',
+          done.returncode, done.stderr)
+
+# What is in the way of a ref counts the same for one with a file and one that
+# is in packed-refs only: a lock of it, a folder with nothing in it, a line of
+# packed-refs that is none.
+with tempfile.TemporaryDirectory(prefix='git-refs.') as folder:
+    tmp = Path(folder)
+    far = tmp/'far'
+    git(tmp, 'init', '-q', '-b', 'main', str(far))
+    git(far, 'commit', '-q', '--allow-empty', '-m', 'one')
+    for name in ('a', 'b', 'd/x'):
+        git(far, 'branch', name)
+    git(tmp, 'clone', '-q', str(far), str(tmp/'start'))
+    for name in ('one', 'two', 'd/s'):
+        git(tmp/'start', 'branch', '--no-track', name)
+        git(tmp/'start', 'tag', f't/{name}')
+    git(far, 'branch', '-D', 'a', 'd/x')
+
+    def state(where):
+        return (git(where, 'for-each-ref'), git(where, 'remote'), git(where, 'symbolic-ref', 'HEAD'))
+
+    def outcome(kind, hinder, words, number):
+        got = []
+        for who in ('ours', 'git'):
+            where = tmp/f'{who}-{number}'
+            subprocess.run(['cp', '-a', str(tmp/'start'), str(where)], check=True)
+            if kind == 'packed':
+                git(where, 'pack-refs', '--all')
+            hinder(where/'.git')
+            program = [GIT] if who == 'git' else [str(binary), '--noprofile', '--norc', '-c',
+                                                  'PATH=; git "$@"', 'git']
+            done = subprocess.run([*program, *words], cwd=where, capture_output=True, timeout=120,
+                                  env={**ENV, 'HOME': str(tmp), 'PATH': '/usr/bin:/bin'})
+            for lock in (where/'.git').rglob('*.lock'):
+                lock.unlink()
+            packed = where/'.git/packed-refs'
+            if packed.exists():
+                packed.write_text(packed.read_text().replace('no line\n', ''))
+            got.append((done.returncode, state(where)))
+        return got
+
+    def lock(name):
+        def make(at):
+            (at/name).parent.mkdir(parents=True, exist_ok=True)
+            (at/f'{name}.lock').touch()
+        return make
+
+    def folder_at(name):
+        def make(at):
+            if not (at/name).is_file():
+                (at/name/'left').mkdir(parents=True)
+        return make
+
+    def bad_line(at):
+        if (at/'packed-refs').exists():
+            with open(at/'packed-refs', 'a') as f:
+                f.write('no line\n')
+
+    one, tag, theirs = 'refs/heads/one', 'refs/tags/t/one', 'refs/remotes/origin/a'
+    cases = [(lock(theirs), words) for words in (
+                 ('remote', 'rm', 'origin'), ('remote', 'rename', 'origin', 'up'), ('remote', 'prune', 'origin'),
+                 ('fetch', '-q', '--prune'), ('gc', '-q'), ('pack-refs', '--all'))]
+    cases += [(lock(one), words) for words in (
+                 ('branch', '-D', 'two', 'one', 'd/s'), ('update-ref', '-d', one), ('branch', '-m', 'one', 'new'))]
+    cases += [(lock(tag), ('tag', '-d', 't/two', 't/one')), (lock('packed-refs'), ('branch', '-D', 'one', 'two')),
+              (lock('packed-refs'), ('remote', 'rm', 'origin'))]
+    cases += [(folder_at(one), words) for words in (
+                 ('branch', '-D', 'd/s', 'one'), ('branch', '-f', 'one', 'HEAD'), ('update-ref', one, 'HEAD'),
+                 ('update-ref', '-d', one), ('branch', '-m', 'one', 'new'), ('branch', '-M', 'two', 'one'))]
+    cases += [(folder_at(tag), ('tag', '-d', 't/one', 't/two')), (folder_at(tag), ('tag', '-f', 't/one', 'HEAD'))]
+    cases += [(folder_at(theirs), words) for words in (
+                 ('fetch', '-q', '--prune'), ('remote', 'prune', 'origin'), ('remote', 'rm', 'origin'),
+                 ('remote', 'rename', 'origin', 'up'))]
+    cases += [(bad_line, words) for words in (
+                 ('fetch', '-q', '--prune'), ('remote', 'prune', 'origin'), ('remote', 'rm', 'origin'),
+                 ('remote', 'rename', 'origin', 'up'), ('branch', '-D', 'one'), ('tag', '-d', 't/one'),
+                 ('pack-refs', '--all'))]
+    nothing = lambda at: None
+    cases += [(nothing, words) for words in (
+                 ('update-ref', '-d', 'refs/heads/nope'), ('update-ref', '-d', 'refs/heads/nope', 'HEAD'),
+                 ('branch', '-D', 'one', 'nope', 'two'), ('branch', '-D', 'one', 'one'),
+                 ('tag', '-d', 't/one', 't/one'), ('-c', 'gc.packRefs=x', 'gc', '-q'),
+                 ('-c', 'gc.packRefs=2', 'gc', '-q'))]
+    number = 0
+    for hinder, words in cases:
+        for kind in ('loose', 'packed'):
+            number += 1
+            ours, theirs_ = outcome(kind, hinder, words, number)
+            # A remote that cannot be renamed stays as it was, where git has
+            # its settings changed already
+            if 'rename' in words and theirs_[0] == 128:
+                theirs_ = (128, state(tmp/'start'))
+            check(ours == theirs_, kind, words, number, ours, theirs_)
+
 print(f'git-refs: {checks} checks passed')

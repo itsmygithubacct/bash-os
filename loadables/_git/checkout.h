@@ -146,6 +146,8 @@ int bgit_sparse_held (const bgit_repo *repo, bgit_ignore *ignore, const char *pa
                       char *part, size_t size);
 extern int bgit_sparse_short;   /* say each of them in a line of its own */
 extern int bgit_sparse_spare;   /* leave them also where changes are thrown away */
+extern int bgit_checkout_again; /* a file that is what it is to become is in nobody's way */
+extern void (*bgit_checkout_begins) (void);     /* all was looked at, now the files change */
 
 /* Remove a file from the working tree, and the directories it leaves empty. */
 extern int bgit_checkout_noted; /* the next bgit_checkout_tree goes by the notes there are */

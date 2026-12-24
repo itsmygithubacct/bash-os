@@ -2770,6 +2770,14 @@ sc_loop (struct sc_channel *main_channel)
                 if (status < 0)
                     status = c->kind == SC_STREAM && !c->dead ? 0 : 255;
                 main_channel = NULL;
+                /* What stays for others in the background has no more to say. */
+                int null = sc.forked ? open ("/dev/null", O_RDWR | O_CLOEXEC) : -1;
+                if (null >= 0) {
+                    dup2 (null, 1);
+                    if (oc.level < OC_DEBUG)
+                        dup2 (null, 2);
+                    close (null);
+                }
             }
             sc_free_channel (c);
             sc.idle_since = sc_now ();
@@ -3785,10 +3793,12 @@ again:
         setsid ();
         int null = open ("/dev/null", O_RDWR);
         if (null >= 0) {
+            /* With a command its output still has to come. */
+            int alone_now = persist || (none && !stream);
             dup2 (null, 0);
-            if (persist)
+            if (alone_now)
                 dup2 (null, 1);
-            if (oc.level < OC_DEBUG && (persist || isatty (2)))
+            if (oc.level < OC_DEBUG && (alone_now || isatty (2)))
                 dup2 (null, 2);
             if (null > 2)
                 close (null);

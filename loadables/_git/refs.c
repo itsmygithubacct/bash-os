@@ -104,12 +104,182 @@ bgit_packed_file (const bgit_repo *repo, char *out, size_t outsz)
     return rc;
 }
 
-/* Whether one name is that of a folder the other one is in. */
-static int
-bgit_ref_in_way (const char *a, const char *b)
+/* ---- the packed refs, all of them ---------------------------------------- */
+
+struct bgit_packed {
+    char *name;
+    char sha[41], peeled[41];      /* PEELED: what a tag stands for, or "" */
+    int loose;                     /* its file has this and is to go */
+};
+
+struct bgit_packed_list {
+    struct bgit_packed *at;
+    size_t n, cap;
+};
+
+static struct bgit_packed *
+bgit_packed_add (struct bgit_packed_list *list, const char *name, const char *sha)
 {
-    size_t x = strlen (a), y = strlen (b);
-    return x < y ? b[x] == '/' && !memcmp (a, b, x) : y < x && a[y] == '/' && !memcmp (a, b, y);
+    if (list->n == list->cap) {
+        size_t next = list->cap ? list->cap * 2 : 64;
+        struct bgit_packed *grown = realloc (list->at, next * sizeof *grown);
+        if (!grown) return NULL;
+        list->at = grown;
+        list->cap = next;
+    }
+    struct bgit_packed *one = &list->at[list->n];
+    memset (one, 0, sizeof *one);
+    if (!(one->name = strdup (name))) return NULL;
+    memcpy (one->sha, sha, 40);
+    list->n++;
+    return one;
+}
+
+static int
+bgit_packed_compare (const void *a, const void *b)
+{
+    return strcmp (((const struct bgit_packed *) a)->name,
+                   ((const struct bgit_packed *) b)->name);
+}
+
+/* The same, and of two with one name the first that was read. */
+static int
+bgit_packed_first (const void *a, const void *b)
+{
+    int order = bgit_packed_compare (a, b);
+    return order ? order : ((const struct bgit_packed *) a)->loose - ((const struct bgit_packed *) b)->loose;
+}
+
+/* All that PATH holds, in order. *PEELED: it says of every tag what it stands
+   for. A line that is none stops this with -2, since it would be lost. */
+static int
+bgit_packed_read (const char *path, struct bgit_packed_list *list, int *peeled)
+{
+    FILE *f = bgit_fopen (path, "r");
+    *peeled = 1;
+    if (!f && errno == ENOENT) return 0;
+    if (!f) {
+        builtin_error ("cannot read %s: %s", path, strerror (errno));
+        return -1;
+    }
+    char *line = NULL;
+    size_t room = 0;
+    int rc = 0;
+    *peeled = 0;
+    while (!rc && bgit_getline (&line, &room, f) >= 0) {
+        size_t len = strlen (line);
+        int whole = len && line[len - 1] == '\n';
+        while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = '\0';
+        if (*line == '#') {
+            if (strstr (line, " fully-peeled")) *peeled = 1;
+        } else if (whole && *line == '^' && len == 41 && bgit_all_hex (line + 1) && list->n) {
+            memcpy (list->at[list->n - 1].peeled, line + 1, 41);
+        } else if (whole && len > 41 && line[40] == ' ') {
+            line[40] = '\0';
+            if (!bgit_all_hex (line)) rc = -2;
+            else if (!bgit_packed_add (list, line + 41, line)) rc = -1;
+        } else rc = -2;
+    }
+    if (rc == -2) {
+        fflush (stdout);
+        fprintf (stderr, "fatal: unexpected line in %s: %s\n", path, line);
+    }
+    if (ferror (f)) {
+        builtin_error ("cannot read %s: %s", path, strerror (errno));
+        rc = -1;
+    }
+    free (line);
+    fclose (f);
+    if (!rc && list->n) qsort (list->at, list->n, sizeof *list->at, bgit_packed_compare);
+    return rc;
+}
+
+static void
+bgit_packed_release (struct bgit_packed_list *list)
+{
+    for (size_t i = 0; i < list->n; i++) free (list->at[i].name);
+    free (list->at);
+    memset (list, 0, sizeof *list);
+}
+
+/* What was read last, kept as long as the file is the same one: a fetch asks for
+   every ref there is, one after the other. */
+static struct {
+    char path[4096];
+    struct stat st;
+    struct bgit_packed_list list;
+} bgit_packed_kept;
+
+static void
+bgit_packed_forget (void)
+{
+    bgit_packed_release (&bgit_packed_kept.list);
+    *bgit_packed_kept.path = '\0';
+}
+
+/* Lines that are none are passed over here, and of two for a ref the first
+   holds. Returns NULL where there is no file that can be read. */
+static const struct bgit_packed_list *
+bgit_packed_now (const bgit_repo *repo)
+{
+    char path[4096];
+    struct stat st, *was = &bgit_packed_kept.st;
+    if (snprintf (path, sizeof path, "%s/packed-refs", repo->common_dir) >= (int) sizeof path)
+        return NULL;
+    FILE *f = NULL;
+    if (stat (path, &st) == 0 && !strcmp (path, bgit_packed_kept.path) &&
+        st.st_dev == was->st_dev && st.st_ino == was->st_ino && st.st_size == was->st_size &&
+        st.st_mtim.tv_sec == was->st_mtim.tv_sec && st.st_mtim.tv_nsec == was->st_mtim.tv_nsec &&
+        st.st_ctim.tv_sec == was->st_ctim.tv_sec && st.st_ctim.tv_nsec == was->st_ctim.tv_nsec)
+        return &bgit_packed_kept.list;
+    bgit_packed_forget ();
+    f = bgit_fopen (path, "r");
+    if (!f) return NULL;
+    struct timespec now;
+    clock_gettime (CLOCK_REALTIME, &now);
+    int known = fstat (fileno (f), was) == 0;
+    struct bgit_packed_list *list = &bgit_packed_kept.list;
+    char *line = NULL;
+    size_t room = 0;
+    int sorted = 1, whole = 1;
+    while (whole && bgit_getline (&line, &room, f) >= 0) {
+        size_t len = strlen (line);
+        while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = '\0';
+        if (*line == '#' || *line == '^' || len < 42 || line[40] != ' ') continue;
+        if (!bgit_packed_add (list, line + 41, line)) { whole = 0; break; }
+        list->at[list->n - 1].loose = (int) (list->n - 1);
+        if (list->n > 1 && strcmp (list->at[list->n - 2].name, line + 41) >= 0) sorted = 0;
+    }
+    if (ferror (f)) whole = 0;
+    free (line);
+    fclose (f);
+    if (!whole) { bgit_packed_forget (); return NULL; }
+    if (!sorted) {
+        qsort (list->at, list->n, sizeof *list->at, bgit_packed_first);
+        size_t kept = 0;
+        for (size_t i = 0; i < list->n; i++)
+            if (kept && !strcmp (list->at[kept - 1].name, list->at[i].name)) free (list->at[i].name);
+            else list->at[kept++] = list->at[i];
+        list->n = kept;
+    }
+    /* One written just now may be followed by another at the same time of the
+       clock, which would look the same. It is read again. */
+    long long age = (now.tv_sec - was->st_mtim.tv_sec) * 1000LL + (now.tv_nsec - was->st_mtim.tv_nsec) / 1000000;
+    if (known && age > 50) snprintf (bgit_packed_kept.path, sizeof bgit_packed_kept.path, "%s", path);
+    return list;
+}
+
+/* The place of the first of LIST that does not come before NAME. */
+static size_t
+bgit_packed_place (const struct bgit_packed_list *list, const char *name)
+{
+    size_t low = 0, high = list->n;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        if (strcmp (list->at[middle].name, name) < 0) low = middle + 1;
+        else high = middle;
+    }
+    return low;
 }
 
 /* Look REFNAME up among the packed refs: 0 when it is there, 1 when not. A ref
@@ -118,34 +288,27 @@ static int
 bgit_packed_refs_look (const bgit_repo *repo, const char *refname, char full[41],
                        char *way, size_t way_size)
 {
-    char path[4096];
-    if (snprintf (path, sizeof path, "%s/packed-refs", repo->common_dir) >=
-        (int) sizeof path)
-        return -1;
-    FILE *f = bgit_fopen (path, "r");
-    if (!f) return 1;
-    char *line = NULL;
-    size_t room = 0;
-    int found = 1;
-    while (bgit_getline (&line, &room, f) >= 0) {
-        if (line[0] == '#' || line[0] == '^') continue;
-        size_t n = strlen (line);
-        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r'))
-            line[--n] = '\0';
-        if (n < 42 || line[40] != ' ') continue;
-        if (strcmp (line + 41, refname) != 0) {
-            if (way && !*way && bgit_ref_in_way (line + 41, refname))
-                snprintf (way, way_size, "%s", line + 41);
-            continue;
-        }
-        memcpy (full, line, 40);
-        full[40] = '\0';
-        found = 0;
-        break;
+    const struct bgit_packed_list *list = bgit_packed_now (repo);
+    if (!list) return 1;
+    size_t at = bgit_packed_place (list, refname);
+    if (at < list->n && !strcmp (list->at[at].name, refname)) {
+        memcpy (full, list->at[at].sha, 41);
+        return 0;
     }
-    free (line);
-    fclose (f);
-    return found;
+    if (!way) return 1;
+    /* A folder above it that is a ref, or else one inside. */
+    char other[4096];
+    if (snprintf (other, sizeof other, "%s/", refname) >= (int) sizeof other) return 1;
+    size_t len = strlen (other);
+    at = bgit_packed_place (list, other);
+    int found = at < list->n && !strncmp (list->at[at].name, other, len);
+    for (char *slash; !found && (slash = strrchr (other, '/')); ) {
+        *slash = '\0';
+        at = bgit_packed_place (list, other);
+        found = at < list->n && !strcmp (list->at[at].name, other);
+    }
+    if (found) snprintf (way, way_size, "%s", list->at[at].name);
+    return 1;
 }
 
 static int
@@ -314,6 +477,27 @@ bgit_ref_empty_dirs (const char *path)
     rmdir (path);
 }
 
+/* Where the file of a ref has its place, folders with nothing in them do not
+   count. They are left when somebody could not make a ref below this one. */
+static void
+bgit_ref_clear_place (const char *path)
+{
+    struct stat st;
+    if (lstat (path, &st) == 0 && S_ISDIR (st.st_mode)) bgit_ref_empty_dirs (path);
+}
+
+/* Lock the file PATH of a ref. Its folder can go away meanwhile, when the refs
+   in it are packed. 0, or why not. */
+static int
+bgit_ref_own (bgit_lock *lock, const char *path)
+{
+    int why = ENOENT;
+    for (int tries = 0; why == ENOENT && tries < 10; tries++)
+        why = bgit_lock_try (lock, path, bgit_wait_ref) == 0 ? 0 : errno;
+    if (!why) bgit_ref_clear_place (path);
+    return why;
+}
+
 const char *bgit_ref_says = "error: ";
 
 /* The move of HEAD that bgit_ref_update has just written into its log along with the
@@ -358,6 +542,9 @@ bgit_reflog_append (const bgit_repo *repo, const char *refname,
             !strcmp (bgit_head_logged.message, message ? message : "")) return 0;
     }
     if (bgit_reflog_path (repo, refname, path, sizeof path) < 0) return -1;
+    /* No entry names an object that is not on the disk under its name yet: whoever
+       ends the command here would leave a log that fsck calls invalid. */
+    if (bgit_loose_settle () < 0) return -1;
     int always = strcmp (refname, "HEAD") == 0 ||
                  strcmp (refname, "refs/stash") == 0 ||
                  strncmp (refname, "refs/heads/", 11) == 0 ||
@@ -603,10 +790,7 @@ bgit_ref_lock (const bgit_repo *repo, const char *refname, bgit_lock *lock, bgit
             bgit_lock_rollback (head);
             return -1;
         }
-        /* Its folder can go away meanwhile, when the refs in it are packed. */
-        int why = ENOENT;
-        for (int tries = 0; why == ENOENT && tries < 10; tries++)
-            why = bgit_lock_try (i ? lock : head, path, bgit_wait_ref) == 0 ? 0 : errno;
+        int why = bgit_ref_own (i ? lock : head, path);
         if (!why) continue;
         /* A folder of the name may be a ref. */
         char part[4096], none[41];
@@ -649,7 +833,9 @@ bgit_ref_update (const bgit_repo *repo, const char *refname,
     bgit_head_logged.is = 0;
     int bad = bgit_ref_check_old (repo, refname, old_sha, current, &exists) < 0 ||
               (!exists && bgit_ref_no_room (repo, refname)) ||
-              bgit_lock_write (&lock, line, (size_t) len) < 0;
+              bgit_lock_write (&lock, line, (size_t) len) < 0 ||
+              /* The objects first, then the logs, then the ref. */
+              bgit_loose_settle_with (lock.fd, lock.lock_path) < 0;
     /* A ref set to what it already held has not moved, and git's log of it
        records moves. HEAD is written elsewhere, where a checkout logs the
        move whether the id changed or not. The logs come first, HEAD's as well when
@@ -789,6 +975,7 @@ bgit_packed_refs_remove (const bgit_repo *repo, const char *refname, bgit_lock *
     for (size_t i = 0; i < n; i++)
         if (bgit_lock_write (lock, keep[i], strlen (keep[i])) < 0) goto oom;
     int rc = bgit_lock_commit (lock);
+    bgit_packed_forget ();
     for (size_t i = 0; i < n; i++) free (keep[i]);
     free (keep);
     return rc;
@@ -866,14 +1053,15 @@ struct bgit_ref_collect {
     bgit_ref *refs;
     size_t n, cap;
     const bgit_repo *repo;     /* to follow a symbolic ref while listing */
+    int twice;                 /* a name may be there already, and holds */
 };
 
 static int
 bgit_ref_collect_add (struct bgit_ref_collect *c, const char *name,
                       const char *sha)
 {
-    for (size_t i = 0; i < c->n; i++)
-        if (strcmp (c->refs[i].name, name) == 0) return 0;   /* loose wins */
+    for (size_t i = 0; c->twice && i < c->n; i++)
+        if (strcmp (c->refs[i].name, name) == 0) return 0;
     if (c->n == c->cap) {
         size_t next = c->cap ? c->cap * 2 : 32;
         bgit_ref *grown = realloc (c->refs, next * sizeof *grown);
@@ -963,37 +1151,25 @@ bgit_refs_list (const bgit_repo *repo, const char *prefix, bgit_ref **out,
     c.repo = repo;
     const char *want = prefix ? prefix : "";
     if (bgit_refs_walk (&c, repo->common_dir, "refs", want) < 0) goto fail;
-    if (strcmp (repo->git_dir, repo->common_dir) != 0 &&
-        bgit_refs_walk (&c, repo->git_dir, "refs", want) < 0)
-        goto fail;
+    c.twice = strcmp (repo->git_dir, repo->common_dir) != 0;
+    if (c.twice && bgit_refs_walk (&c, repo->git_dir, "refs", want) < 0) goto fail;
+    c.twice = 0;
+    if (c.n > 1) qsort (c.refs, c.n, sizeof *c.refs, bgit_ref_compare);
 
     char packed[4096];
-    if (snprintf (packed, sizeof packed, "%s/packed-refs", repo->common_dir) <
-        (int) sizeof packed) {
-        FILE *f = bgit_fopen (packed, "r");
-        if (f) {
-            char *line = NULL;
-            size_t room = 0;
-            while (bgit_getline (&line, &room, f) >= 0) {
-                if (line[0] == '#' || line[0] == '^') continue;
-                size_t len = strlen (line);
-                while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
-                    line[--len] = '\0';
-                if (len < 42 || line[40] != ' ') continue;
-                const char *name = line + 41;
-                if (*want && strncmp (name, want, strlen (want)) != 0) continue;
-                char sha[41];
-                memcpy (sha, line, 40);
-                sha[40] = '\0';
-                if (bgit_ref_collect_add (&c, name, sha) < 0) {
-                    free (line);
-                    fclose (f);
-                    goto fail;
-                }
-            }
-            free (line);
-            fclose (f);
-        }
+    const struct bgit_packed_list *list = bgit_packed_now (repo);
+    if (!list && bgit_packed_file (repo, packed, sizeof packed) == 0 && access (packed, F_OK) == 0) {
+        /* What is not known to be there would count as gone. */
+        builtin_error ("cannot read %s: %s", packed, strerror (errno ? errno : EIO));
+        goto fail;
+    }
+    size_t loose = c.n;
+    for (size_t i = list ? bgit_packed_place (list, want) : 0; list && i < list->n; i++) {
+        bgit_ref key = { .name = list->at[i].name };
+        if (strncmp (key.name, want, strlen (want))) break;
+        /* The file of a ref holds before what is packed. */
+        if (loose && bsearch (&key, c.refs, loose, sizeof key, bgit_ref_compare)) continue;
+        if (bgit_ref_collect_add (&c, key.name, list->at[i].sha) < 0) goto fail;
     }
     if (c.n > 1) qsort (c.refs, c.n, sizeof *c.refs, bgit_ref_compare);
     *out = c.refs;
@@ -1012,83 +1188,6 @@ bgit_refs_free (bgit_ref *refs, size_t n)
 }
 
 /* ---- packing them -------------------------------------------------------- */
-
-struct bgit_packed {
-    char *name;
-    char sha[41], peeled[41];      /* PEELED: what a tag stands for, or "" */
-    int loose;                     /* its file has this and is to go */
-};
-
-struct bgit_packed_list {
-    struct bgit_packed *at;
-    size_t n, cap;
-};
-
-static struct bgit_packed *
-bgit_packed_add (struct bgit_packed_list *list, const char *name, const char *sha)
-{
-    if (list->n == list->cap) {
-        size_t next = list->cap ? list->cap * 2 : 64;
-        struct bgit_packed *grown = realloc (list->at, next * sizeof *grown);
-        if (!grown) return NULL;
-        list->at = grown;
-        list->cap = next;
-    }
-    struct bgit_packed *one = &list->at[list->n];
-    memset (one, 0, sizeof *one);
-    if (!(one->name = strdup (name))) return NULL;
-    memcpy (one->sha, sha, 40);
-    list->n++;
-    return one;
-}
-
-static int
-bgit_packed_compare (const void *a, const void *b)
-{
-    return strcmp (((const struct bgit_packed *) a)->name,
-                   ((const struct bgit_packed *) b)->name);
-}
-
-/* All that PATH holds, in order. *PEELED: it says of every tag what it stands
-   for. A line that is none stops this, since it would be lost. */
-static int
-bgit_packed_read (const char *path, struct bgit_packed_list *list, int *peeled)
-{
-    FILE *f = bgit_fopen (path, "r");
-    *peeled = 1;
-    if (!f && errno == ENOENT) return 0;
-    if (!f) {
-        builtin_error ("cannot read %s: %s", path, strerror (errno));
-        return -1;
-    }
-    char *line = NULL;
-    size_t room = 0;
-    int rc = 0;
-    *peeled = 0;
-    while (!rc && bgit_getline (&line, &room, f) >= 0) {
-        size_t len = strlen (line);
-        int whole = len && line[len - 1] == '\n';
-        while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = '\0';
-        if (*line == '#') {
-            if (strstr (line, " fully-peeled")) *peeled = 1;
-        } else if (whole && *line == '^' && len == 41 && bgit_all_hex (line + 1) && list->n) {
-            memcpy (list->at[list->n - 1].peeled, line + 1, 41);
-        } else if (whole && len > 41 && line[40] == ' ') {
-            line[40] = '\0';
-            if (!bgit_all_hex (line)) rc = -2;
-            else if (!bgit_packed_add (list, line + 41, line)) rc = -1;
-        } else rc = -2;
-    }
-    if (rc == -2) builtin_error ("unexpected line in %s: %s", path, line);
-    if (ferror (f)) {
-        builtin_error ("cannot read %s: %s", path, strerror (errno));
-        rc = -1;
-    }
-    free (line);
-    fclose (f);
-    if (!rc && list->n) qsort (list->at, list->n, sizeof *list->at, bgit_packed_compare);
-    return rc ? -1 : 0;
-}
 
 /* The folders of REFNAME below refs/heads or the like that are empty now. */
 static void
@@ -1146,9 +1245,7 @@ bgit_refs_prune (const bgit_repo *repo, const char *packed, const struct bgit_pa
         char path[4096], before[4200], lock_path[4200];
         bgit_lock own, all;
         if (!list->at[i].loose || bgit_ref_path (repo, name, path, sizeof path) < 0) continue;
-        int why = ENOENT;
-        for (int tries = 0; why == ENOENT && tries < 10; tries++)
-            why = bgit_lock_try (&own, path, bgit_wait_ref) == 0 ? 0 : errno;
+        int why = bgit_ref_own (&own, path);
         if (why) {
             snprintf (before, sizeof before, "error: cannot lock ref '%s': ", name);
             snprintf (lock_path, sizeof lock_path, "%s.lock", path);
@@ -1173,6 +1270,206 @@ bgit_refs_prune (const bgit_repo *repo, const char *packed, const struct bgit_pa
     for (size_t i = 0; i < now.n; i++) free (now.at[i].name);
     free (now.at);
     if (fd >= 0) close (fd);
+    return rc;
+}
+
+/* Put LIST in order into the file that LOCK is for. PEELED: it says of every
+   tag what it stands for. */
+static int
+bgit_packed_write (struct bgit_packed_list *list, bgit_lock *lock, int peeled)
+{
+    const char *head = peeled ? "# pack-refs with: peeled fully-peeled sorted \n"
+                              : "# pack-refs with: sorted \n";
+    if (list->n) qsort (list->at, list->n, sizeof *list->at, bgit_packed_compare);
+    if (bgit_lock_write (lock, head, strlen (head)) < 0) return -1;
+    for (size_t i = 0; i < list->n; i++) {
+        const struct bgit_packed *one = &list->at[i];
+        if (bgit_lock_write (lock, one->sha, 40) < 0 || bgit_lock_write (lock, " ", 1) < 0 ||
+            bgit_lock_write (lock, one->name, strlen (one->name)) < 0 ||
+            bgit_lock_write (lock, "\n", 1) < 0) return -1;
+        if (*one->peeled && (bgit_lock_write (lock, "^", 1) < 0 ||
+                             bgit_lock_write (lock, one->peeled, 40) < 0 ||
+                             bgit_lock_write (lock, "\n", 1) < 0)) return -1;
+    }
+    int rc = bgit_lock_commit (lock);
+    bgit_packed_forget ();
+    return rc;
+}
+
+static int
+bgit_packed_hold (const bgit_repo *repo, bgit_lock *lock, char packed[4096])
+{
+    char path[4200];
+    memset (lock, 0, sizeof *lock);
+    lock->fd = -1;
+    if (bgit_packed_file (repo, packed, 4096) < 0) return -1;
+    if (bgit_lock_try (lock, packed, bgit_wait_packed) == 0) return 0;
+    int why = errno;
+    snprintf (path, sizeof path, "%s.lock", packed);
+    bgit_lock_complain ("fatal: ", path, why);
+    return -1;
+}
+
+int
+bgit_refs_new (const bgit_repo *repo, const bgit_ref *refs, size_t n,
+               int (*peel) (void *, const char *, char [41]), void *data)
+{
+    char packed[4096], path[4096];
+    struct bgit_packed_list list = { NULL, 0, 0 };
+    bgit_lock lock;
+    int rc = -1, peeled;
+    char *alone = calloc (n + 1, 1);      /* those that need a file of their own */
+    if (!alone || bgit_packed_hold (repo, &lock, packed) < 0) { free (alone); return -1; }
+    if (bgit_packed_read (packed, &list, &peeled) < 0) goto done;
+    size_t had = list.n;
+    for (size_t i = 0; !peeled && i < had; i++) {
+        *list.at[i].peeled = '\0';
+        peel (data, list.at[i].sha, list.at[i].peeled);
+    }
+    for (size_t i = 0; i < n; i++) {
+        struct stat st;
+        char tag[41] = "";
+        struct bgit_packed key = { .name = refs[i].name }, *one;
+        /* What is wrong with one is said where it is written alone. */
+        if (!bgit_ref_name_ok (refs[i].name) || strlen (refs[i].sha) != 40 || !bgit_all_hex (refs[i].sha) ||
+            bgit_ref_per_worktree (refs[i].name) || bgit_ref_path (repo, refs[i].name, path, sizeof path) < 0 ||
+            lstat (path, &st) == 0 || errno == ENOTDIR || peel (data, refs[i].sha, tag) < 0) {
+            alone[i] = 1;
+            continue;
+        }
+        one = had ? bsearch (&key, list.at, had, sizeof key, bgit_packed_compare) : NULL;
+        if (!one && !(one = bgit_packed_add (&list, refs[i].name, refs[i].sha))) goto done;
+        memcpy (one->sha, refs[i].sha, 41);
+        memcpy (one->peeled, tag, 41);
+    }
+    /* None can be inside another one, nor there twice. */
+    if (list.n) qsort (list.at, list.n, sizeof *list.at, bgit_packed_compare);
+    for (size_t i = 0; i < list.n; i++) {
+        char above[4096];
+        const char *name = list.at[i].name;
+        size_t at;
+        if (i && !strcmp (list.at[i - 1].name, name)) {
+            fflush (stdout);
+            fprintf (stderr, "error: multiple updates for ref '%s' not allowed\n", name);
+            goto done;
+        }
+        if (snprintf (above, sizeof above, "%s", name) >= (int) sizeof above) goto done;
+        for (char *slash; (slash = strrchr (above, '/')); ) {
+            *slash = '\0';
+            at = bgit_packed_place (&list, above);
+            if (at == list.n || strcmp (list.at[at].name, above)) continue;
+            fflush (stdout);
+            fprintf (stderr, "error: cannot lock ref '%s': '%s' exists; cannot create '%s'\n", name, above, name);
+            goto done;
+        }
+    }
+    rc = list.n ? bgit_packed_write (&list, &lock, 1) : 0;
+done:
+    bgit_lock_rollback (&lock);
+    bgit_packed_release (&list);
+    for (size_t i = 0; i < n && !rc; i++)
+        if (alone[i]) rc = bgit_ref_set (repo, refs[i].name, refs[i].sha, NULL);
+    free (alone);
+    return rc;
+}
+
+int
+bgit_packed_whole (const bgit_repo *repo)
+{
+    char packed[4096];
+    struct bgit_packed_list list = { NULL, 0, 0 };
+    int peeled, rc = bgit_packed_file (repo, packed, sizeof packed) < 0 ? -1
+                   : bgit_packed_read (packed, &list, &peeled);
+    bgit_packed_release (&list);
+    return rc == 0;
+}
+
+int
+bgit_refs_delete (const bgit_repo *repo, const bgit_ref *refs, size_t n, int how)
+{
+    const char *says = how & BGIT_DELETE_TRY ? "error: " : "error: could not delete references: ";
+    char packed[4096], path[4096], before[4400], lock_path[4200], now[41];
+    struct bgit_packed_list list = { NULL, 0, 0 };
+    struct stat st;
+    bgit_lock all;
+    size_t held = 0, kept = 0;
+    int rc = -1, peeled = 1;
+    if (!n) return 0;
+    memset (&all, 0, sizeof all);
+    all.fd = -1;
+    /* The list of the locks that are held goes through these: they stay put. */
+    bgit_lock *own = calloc (n, sizeof *own);
+    if (!own || bgit_packed_file (repo, packed, sizeof packed) < 0) goto done;
+    /* A damaged file is told before anything else, and nothing is changed. */
+    if ((rc = bgit_packed_read (packed, &list, &peeled)) < 0) goto done;
+    bgit_packed_release (&list);
+    rc = -1;
+    for (; held < n; held++) {
+        const char *name = refs[held].name;
+        if (bgit_ref_path (repo, name, path, sizeof path) < 0) goto done;
+        int why = bgit_ref_own (&own[held], path);
+        if (!why) {
+            /* There can be more of them than files that may be open. */
+            close (own[held].fd);
+            own[held].fd = -1;
+            continue;
+        }
+        size_t twice = 0;
+        while (why == EEXIST && twice < held && strcmp (refs[twice].name, name)) twice++;
+        if (why == EEXIST && twice < held) {
+            fflush (stdout);
+            fprintf (stderr, "%smultiple updates for ref '%s' not allowed\n", says, name);
+            goto done;
+        }
+        snprintf (before, sizeof before, "%scannot lock ref '%s': ", says, name);
+        snprintf (lock_path, sizeof lock_path, "%s.lock", path);
+        bgit_lock_complain (before, lock_path, why);
+        goto done;
+    }
+    if (bgit_lock_try (&all, packed, bgit_wait_packed) < 0) {
+        int why = errno;
+        snprintf (lock_path, sizeof lock_path, "%s.lock", packed);
+        bgit_lock_complain (says, lock_path, why);
+        goto done;
+    }
+    /* Nobody else can change one of them from here on. */
+    for (size_t i = 0; how & BGIT_DELETE_SAME && i < n; i++) {
+        if (bgit_ref_read (repo, refs[i].name, now) != 0 || !strcmp (now, refs[i].sha)) continue;
+        fflush (stdout);
+        fprintf (stderr, "%scannot lock ref '%s': is at %s but expected %s\n", says, refs[i].name, now,
+                 refs[i].sha);
+        goto done;
+    }
+    if ((rc = bgit_packed_read (packed, &list, &peeled)) < 0 || how & BGIT_DELETE_TRY) goto done;
+    rc = -1;
+    for (size_t i = 0; list.n && i < n; i++) {
+        struct bgit_packed key = { .name = refs[i].name }, *one =
+            bsearch (&key, list.at, list.n, sizeof key, bgit_packed_compare);
+        if (one) one->loose = 1;
+    }
+    for (size_t i = 0; i < list.n; i++)
+        if (list.at[i].loose) free (list.at[i].name);
+        else list.at[kept++] = list.at[i];
+    /* Packed first: a loose ref that stays hides nothing, one that goes first
+       would let an old value show. */
+    size_t had = list.n;
+    list.n = kept;
+    if (kept < had && bgit_packed_write (&list, &all, peeled) < 0) goto done;
+    rc = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (bgit_ref_path (repo, refs[i].name, path, sizeof path) < 0) continue;
+        if (unlink (path) < 0 && errno != ENOENT && !(lstat (path, &st) == 0 && S_ISDIR (st.st_mode))) {
+            builtin_error ("cannot remove %s: %s", path, strerror (errno));
+            rc = -1;
+        } else if (bgit_reflog_path (repo, refs[i].name, path, sizeof path) == 0) unlink (path);
+    }
+done:
+    bgit_lock_rollback (&all);
+    /* The last one first, as they are listed. */
+    for (size_t i = held; i-- > 0; ) bgit_lock_rollback (&own[i]);
+    for (size_t i = 0; i < held; i++) bgit_ref_leave_dirs (repo, refs[i].name);
+    bgit_packed_release (&list);
+    free (own);
     return rc;
 }
 
@@ -1226,25 +1523,12 @@ bgit_refs_pack (const bgit_repo *repo, const struct bgit_refs_packing *how)
         free (line);
     }
     if (how->least && chosen < how->least (how->data, packed)) { rc = 0; goto done; }
-    if (list.n) qsort (list.at, list.n, sizeof *list.at, bgit_packed_compare);
-    static const char head[] = "# pack-refs with: peeled fully-peeled sorted \n";
-    if (bgit_lock_write (&lock, head, sizeof head - 1) < 0) goto done;
-    for (size_t i = 0; i < list.n; i++) {
-        const struct bgit_packed *one = &list.at[i];
-        if (bgit_lock_write (&lock, one->sha, 40) < 0 || bgit_lock_write (&lock, " ", 1) < 0 ||
-            bgit_lock_write (&lock, one->name, strlen (one->name)) < 0 ||
-            bgit_lock_write (&lock, "\n", 1) < 0) goto done;
-        if (*one->peeled && (bgit_lock_write (&lock, "^", 1) < 0 ||
-                             bgit_lock_write (&lock, one->peeled, 40) < 0 ||
-                             bgit_lock_write (&lock, "\n", 1) < 0)) goto done;
-    }
-    if (bgit_lock_commit (&lock) < 0) goto done;
+    if (bgit_packed_write (&list, &lock, 1) < 0) goto done;
     rc = 0;
     if (how->prune) rc = bgit_refs_prune (repo, packed, &list);
 done:
     bgit_lock_rollback (&lock);
-    for (size_t i = 0; i < list.n; i++) free (list.at[i].name);
-    free (list.at);
+    bgit_packed_release (&list);
     bgit_refs_free (refs, n);
     return rc;
 }
