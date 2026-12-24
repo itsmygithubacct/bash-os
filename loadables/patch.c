@@ -2864,6 +2864,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
     long out_offset = 0;     /* normal mode: net lines added by applied hunks */
     int conflicts = 0;
     char *rejname = NULL, *rejtmp = NULL;
+    int kept = 1;               /* what was in FILE is still there, or in its backup */
     FILE *rej = NULL;
     int rej_errno = 0;
     for (size_t hi = 0; hi < f->nh; hi++) {
@@ -3025,10 +3026,10 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         int untouched = f->nh && failed == f->nh && existed && !transfer && !gone && !is_link && !f->new_mode && !remove && !o->output;
         if (moving && !o->output) bp_noted (o->patched, dest);
         if ((o->backup || (mismatch && o->backup_mismatch)) && !o->output && !again) {
-            if (bp_backup (o, name, untouched) < 0) { builtin_error ("**** Can't back up %s : %s", bp_qname (o, 0, name), strerror (errno)); rc = 2; goto out; }
+            if (bp_backup (o, name, untouched) < 0) { kept = 0; builtin_error ("**** Can't back up %s : %s", bp_qname (o, 0, name), strerror (errno)); rc = 2; goto out; }
             /* The new name was not there, so its backup is empty. It comes
                second: it may take the place of the old name (f.orig to f). */
-            if (moving && bp_backup (o, dest, 0) < 0) { builtin_error ("**** Can't back up %s : %s", bp_qname (o, 0, dest), strerror (errno)); rc = 2; goto out; }
+            if (moving && bp_backup (o, dest, 0) < 0) { kept = 0; builtin_error ("**** Can't back up %s : %s", bp_qname (o, 0, dest), strerror (errno)); rc = 2; goto out; }
         }
         if (untouched) {
             /* Only its backup was asked for. */
@@ -3070,7 +3071,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         rc = 2;
     }
 out:
-    if (rej && bp_reject_done (rej, rejtmp, rejname, 1) < 0) {
+    if (rej && bp_reject_done (rej, rejtmp, rejname, kept) < 0) {
         builtin_error ("**** Can't create file %s : %s", bp_qname (o, 0, rejname), strerror (errno));
         rc = 2;
     }
