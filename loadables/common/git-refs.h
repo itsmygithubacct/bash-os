@@ -2052,7 +2052,13 @@ git_ref_move (git_context *ctx, const char *old_ref, const char *new_ref, const 
     snprintf (away, sizeof away, "%s/logs/" GIT_LOG_AWAY, ctx->repo.common_dir);
     snprintf (to, sizeof to, "%s/logs/%s", ctx->repo.common_dir, new_ref);
     /* The log is moved, not written again: there is no moment without it. */
-    int logged = access (was, F_OK) == 0;
+    struct stat st;
+    int logged = lstat (was, &st) == 0;
+    if (logged && S_ISLNK (st.st_mode)) {
+        fflush (stdout);
+        fprintf (stderr, "error: reflog for %s is a symlink\n", old_ref);
+        return -1;
+    }
     if (copy) {
         if (logged && bgit_slurp_file (was, &log, &log_len) < 0) return -1;
     } else if (logged && rename (was, away) < 0) return git_log_stays (old_ref, GIT_LOG_AWAY);
@@ -2076,7 +2082,12 @@ git_ref_move (git_context *ctx, const char *old_ref, const char *new_ref, const 
         if (!failed && bgit_ref_delete (&ctx->repo, old_ref, NULL, NULL) < 0) {
             failed = 1;
             if (there) bgit_ref_set (&ctx->repo, new_ref, held, NULL);
-            else bgit_ref_delete (&ctx->repo, new_ref, NULL, NULL);
+            else {
+                /* Just written, so it is a file, whoever holds packed-refs. */
+                char path[4096];
+                if (bgit_ref_path (&ctx->repo, new_ref, path, sizeof path) == 0) unlink (path);
+                git_ref_sweep (ctx, "", new_ref);
+            }
         }
         if (!failed) {
             git_ref_sweep (ctx, "", old_ref);
