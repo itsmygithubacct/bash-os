@@ -35891,6 +35891,53 @@ git_eol_attribute (git_context *ctx, const char *path,
     git_attr_release (&state);
 }
 
+/* The names of attributes in the order git got to know them, which is the one it
+   lists them in: those of the macro it has itself, then the names in the files as
+   they are read. The names last as long as the command does. */
+struct git_attr_names {
+    char **names;
+    size_t n, cap;
+};
+
+static int
+git_attr_know (struct git_attr_names *known, const char *name, size_t len)
+{
+    for (size_t i = 0; i < known->n; i++)
+        if (!strncmp (known->names[i], name, len) && !known->names[i][len]) return 0;
+    if (known->n == known->cap) {
+        size_t cap = known->cap ? known->cap * 2 : 32;
+        char **grown = realloc (known->names, cap * sizeof *grown);
+        if (!grown) return -1;
+        known->names = grown;
+        known->cap = cap;
+    }
+    if (!(known->names[known->n] = strndup (name, len))) return -1;
+    known->n++;
+    return 0;
+}
+
+static int
+git_attr_know_all (struct git_attr_names *known, const struct git_attr_state *s)
+{
+    static const char *const own[] = { "binary", "diff", "merge", "text" };
+    for (size_t i = 0; i < 4; i++)
+        if (git_attr_know (known, own[i], strlen (own[i])) < 0) return -1;
+    /* What holds for the whole tree is read before the files in its folders. */
+    for (int deep = 0; deep < 2; deep++)
+        for (size_t i = 0; i < s->n_rules; i++) {
+            const struct git_attr_rule *r = &s->rules[i];
+            if ((r->base && *r->base) != deep) continue;
+            if (r->macro && git_attr_know (known, r->pattern, strlen (r->pattern)) < 0) return -1;
+            for (const char *at = r->words; *(at += strspn (at, " \t\r"));) {
+                size_t whole = strcspn (at, " \t\r"), sign = *at == '-' || *at == '!';
+                size_t len = strcspn (at, "= \t\r");
+                if (len > sign && git_attr_know (known, at + sign, len - sign) < 0) return -1;
+                at += whole;
+            }
+        }
+    return 0;
+}
+
 static int
 git_attr_report (git_context *ctx, const char *shown, const char *const *attrs,
                  int n_attrs, int all, int zero, int cached,
@@ -35909,13 +35956,18 @@ git_attr_report (git_context *ctx, const char *shown, const char *const *attrs,
     const char *display = zero ? shown
                           : bgit_quote_path (shown, quoted, sizeof quoted);
     if (all) {
-        for (size_t i = state.n_values; i--;) {
-            const char *value = state.values[i].value;
-            if (!value) continue;
-            if (zero) printf ("%s%c%s%c%s%c", display, 0,
-                              state.values[i].name, 0, value, 0);
-            else printf ("%s: %s: %s\n", display, state.values[i].name, value);
+        static struct git_attr_names known;
+        if (git_attr_know_all (&known, &state) < 0) {
+            git_attr_release (&state);
+            return git_fatal ("out of memory");
         }
+        for (size_t k = 0; k < known.n; k++)
+            for (size_t i = 0; i < state.n_values; i++) {
+                const char *value = state.values[i].value;
+                if (!value || strcmp (state.values[i].name, known.names[k])) continue;
+                if (zero) printf ("%s%c%s%c%s%c", display, 0, known.names[k], 0, value, 0);
+                else printf ("%s: %s: %s\n", display, known.names[k], value);
+            }
     } else for (int i = 0; i < n_attrs; i++) {
         const char *value = "unspecified";
         for (size_t j = 0; j < state.n_values; j++)
