@@ -5949,7 +5949,7 @@ git_add_named (git_context *ctx, struct git_state *state,
                const struct git_stage_how *how, const char *const *said,
                int only_held, int missing_too)
 {
-    char **ignored = calloc ((size_t) how->n_paths + 1, sizeof *ignored);
+    char **ignored = calloc ((size_t) how->n_paths * 2 + 1, sizeof *ignored);
     size_t n = 0;
     int status = 0;
     if (!ignored) return git_fatal ("out of memory");
@@ -5996,6 +5996,8 @@ git_add_named (git_context *ctx, struct git_state *state,
             size_t j = 0;
             while (j < n && strcmp (ignored[j], part)) j++;
             if (j == n) ignored[n++] = strdup (part);
+            /* One that is not there is named as it was given, too. */
+            if (!there && strcmp (part, path)) ignored[n++] = strdup (path);
         }
         else if (!there && !missing_too)
             status = git_fatal ("pathspec '%s' did not match any files", said[i]);
@@ -6015,6 +6017,38 @@ git_add_named (git_context *ctx, struct git_state *state,
     for (size_t i = 0; i < n; i++) free (ignored[i]);
     free (ignored);
     return status;
+}
+
+/* git add -u: name the paths that nothing in the index is of, though there may be
+   such a file. What is to be left out is named with them, but is not missed by
+   itself. Returns how many are missed. */
+static int
+git_add_unknown (const struct git_state *state, const char *const *paths,
+                 const char *const *said, int n)
+{
+    char *seen = xmalloc ((size_t) n + 1);
+    int unknown = 0;
+    memset (seen, 0, (size_t) n + 1);
+    for (int without = 0; without < 2; without++)
+        for (int i = 0; i < n; i++) {
+            if ((*paths[i] == GIT_SPEC_MAGIC && paths[i][1] == '!') != without) continue;
+            for (size_t j = 0; j < state->n_index && !seen[i]; j++) {
+                seen[i] = git_path_in_spec (state->index[j].path, paths[i]) != 0;
+                if (!seen[i] || !without) continue;
+                seen[i] = 0;
+                for (int k = 0; k < n && !seen[i]; k++)
+                    seen[i] = !(*paths[k] == GIT_SPEC_MAGIC && paths[k][1] == '!') &&
+                              git_path_in_spec (state->index[j].path, paths[k]);
+            }
+            unknown += !seen[i] && !without;
+        }
+    fflush (stdout);
+    for (int i = 0; i < n && unknown; i++)
+        if (!seen[i])
+            fprintf (stderr, "error: pathspec '%s' did not match any file(s) known to git\n",
+                     said[i]);
+    free (seen);
+    return unknown;
 }
 
 /* git add --refresh: only look again at the files the index holds. */
@@ -6208,7 +6242,7 @@ git_cmd_add (git_context *ctx, WORD_LIST *args)
     }
     how.paths = paths;
     how.n_paths = n;
-    how.keep_gone = !all;
+    how.keep_gone = !all && !held_only;
     how.new_files = !held_only && !how.whole;
     if (how.whole) bgit_convert_flags |= BGIT_CONVERT_AGAIN;
     how.skip_errors = skip_errors >= 0 ? skip_errors
@@ -6255,7 +6289,11 @@ git_cmd_add (git_context *ctx, WORD_LIST *args)
     }
     if (named > 1) status = named;
     if (!how.dry_run) bgit_loose_hold ();
+    /* Asked while the index still has the files that are gone. */
+    int unknown = status < 2 && held_only && !how.whole && !how.skip_errors &&
+                  git_add_unknown (&state, paths, said, n);
     if (status < 2) status = git_stage_held (ctx, &state, &how);
+    if (status < 2 && unknown) status = GIT_EXIT_FATAL;
     if (status < 2) {
         int more = git_stage_new (ctx, &state, &found, &how);
         if (more > status) status = more;
@@ -37430,6 +37468,7 @@ again:
     }
 
     const char *command = list->word->word;
+    if (!strcmp (command, "stage")) command = "add";    /* another name for it */
     if (git_settings_wrong && (strcmp (command, "help") || list->next)) {
         fflush (stdout);
         fprintf (stderr, "error: %s\n", git_settings_wrong);
