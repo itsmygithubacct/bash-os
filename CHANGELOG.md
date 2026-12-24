@@ -5,8 +5,16 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.10 — unreleased
 
+### New
+
+- **`git add -p` lets you choose by hand what is staged**, hunk by hunk, with Debian's questions, letters and help: splitting, editing a hunk with the check whether it still applies, the list and the
+  search, new files after `add -N`, deletions, changes of mode, `interactive.singleKey`, `interactive.diffFilter` and the colours of `color.interactive`.
+
 ### Fixes
 
+- `git apply --cached` takes a new file that `git add -N` announced, as Git does.
+- `git commit` and the other commands with an editor say `Terminal is dumb, but EDITOR unset` where there is no terminal to use one. They started `vi`, which waited for ever.
+- `git diff -- PATHS` reads only the files that are named. It read all that had changed, and warned about the line ends of files nobody asked for.
 - `git rebase` that was stopped by a full disk among several fixups goes on with the right message, and moves every branch of `--update-refs`.
   `git cherry-pick --abort` and `git merge --abort` that were killed can be given again: files that are back already are not in the way, where Debian's
   git refuses. `git switch` and `git merge` refuse with an empty `MERGE_HEAD` too.

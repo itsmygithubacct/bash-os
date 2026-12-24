@@ -5554,10 +5554,16 @@ git_add_refresh (git_context *ctx, struct git_state *state,
            ? GIT_EXIT_FATAL : 0;
 }
 
+/* Choosing by hand, in git-by-hand.h: what is asked about, and what becomes of it. */
+enum git_hand_kind { HAND_ADD, HAND_STASH, HAND_UNSTAGE, HAND_TO_INDEX, HAND_DISCARD,
+                     HAND_DISCARD_BOTH, HAND_TO_BOTH, HAND_DISCARD_HEAD, HAND_TO_TREE };
+static int git_by_hand (git_context *ctx, enum git_hand_kind kind, const char *tree,
+                        const char *const *paths, int n_paths);
+
 static int
 git_cmd_add (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git add [-A | --all | --no-all] [-u | --update] "
+    const char *usage = "git add [-p | --patch] [-A | --all | --no-all] [-u | --update] "
                         "[-N | --intent-to-add] [-n | --dry-run] [-v] "
                         "[-f | --force] [--chmod=(+|-)x] [--refresh] "
                         "[--renormalize] [--ignore-errors] [--ignore-missing] "
@@ -5565,7 +5571,7 @@ git_cmd_add (git_context *ctx, WORD_LIST *args)
                         "[--pathspec-from-file=<file> [--pathspec-file-nul]] "
                         "[--] [<pathspec>...]";
     int all = -1, held_only = 0, refresh = 0, missing = 0, no_more = 0;
-    int skip_errors = -1, nul = 0;
+    int skip_errors = -1, nul = 0, by_hand = 0;
     const char *mode = NULL, *file = NULL, *missing_part = NULL;
     const char *room[git_words (args) + 1];
     const char **paths = room;
@@ -5599,7 +5605,7 @@ git_cmd_add (git_context *ctx, WORD_LIST *args)
         else if (!strncmp (w, "--pathspec-from-file=", 21)) file = w + 21;
         else if (!strcmp (name, "pathspec-file-nul")) nul = on;
         else if (GIT_ADD_IS ("-i", "interactive")) missing_part = on ? "--interactive" : NULL;
-        else if (GIT_ADD_IS ("-p", "patch")) missing_part = on ? "--patch" : NULL;
+        else if (GIT_ADD_IS ("-p", "patch")) by_hand = on;
         else if (GIT_ADD_IS ("-e", "edit")) missing_part = on ? "--edit" : NULL;
         else return git_usage (usage);
 #undef GIT_ADD_IS
@@ -5609,6 +5615,10 @@ git_cmd_add (git_context *ctx, WORD_LIST *args)
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
     if (!ctx->repo.work_tree)
         return git_fatal ("this operation must be run in a work tree");
+    if (by_hand && (how.dry_run || file))
+        return git_fatal ("options '%s' and '--interactive/--patch' cannot be used together",
+                          how.dry_run ? "--dry-run" : "--pathspec-from-file");
+    if (by_hand) return git_by_hand (ctx, HAND_ADD, NULL, paths, n);
     if (all > 0 && held_only)
         return git_fatal ("options '-A' and '-u' cannot be used together");
     if (missing && !how.dry_run)
@@ -7596,6 +7606,7 @@ done:
    the editor came back happy, and -1 otherwise. */
 static void git_child_variable (const char *name, const char *value);
 static void git_settings_environment (void);
+static int git_advice_wanted (git_context *ctx, const char *name);
 static const char *git_edit_index;      /* the index git has in there, or NULL */
 
 static int
@@ -7609,11 +7620,24 @@ git_edit_file (git_context *ctx, const char *path, int sequence)
     }
     if (!editor || !*editor) editor = getenv ("GIT_EDITOR");
     if (!editor || !*editor) editor = bgit_config_get (&ctx->cfg, "core.editor");
-    if (!editor || !*editor) editor = getenv ("VISUAL");
+    char held[64];
+    const char *term = bgit_env ("TERM", held, sizeof held);
+    int dumb = !term || !strcmp (term, "dumb");
+    if ((!editor || !*editor) && !dumb) editor = getenv ("VISUAL");
     if (!editor || !*editor) editor = getenv ("EDITOR");
+    if ((!editor || !*editor) && dumb) {
+        fflush (stdout);
+        fprintf (stderr, "error: Terminal is dumb, but EDITOR unset\n");
+        return -1;
+    }
     if (!editor || !*editor) editor = "vi";
     if (!strcmp (editor, ":")) return 0;
     if (!git_index_kept) git_index_drop ();
+    int waiting = isatty (STDERR_FILENO) && git_advice_wanted (ctx, "waitingForEditor");
+    if (waiting) {
+        fflush (stdout);
+        fprintf (stderr, "hint: Waiting for your editor to close the file...%c", dumb ? '\n' : ' ');
+    }
 
     fflush (stdout);
     fflush (stderr);
@@ -7653,6 +7677,7 @@ git_edit_file (git_context *ctx, const char *path, int sequence)
     int status = 0;
     while (bos_waitpid (child, &status, 0) < 0 && errno == EINTR) ;
     for (int i = 0; i < 2; i++) sigaction (keys[i], &before[i], NULL);
+    if (waiting && !dumb) fputs ("\r\033[K", stderr);
     if (!WIFEXITED (status) || WEXITSTATUS (status)) {
         fprintf (stderr, "error: there was a problem with the editor '%s'\n", editor);
         return -1;
@@ -12052,6 +12077,20 @@ git_diff_changed (git_context *ctx, const struct git_diff_format *format,
 
 /* The parts `git diff` is made of are commands too: diff-index and
    diff-files are the same comparisons told in the form a script reads. */
+/* The entries of the index that PATHS name, so that no other file is read. The entries
+   stay with the index. NULL stands for all of them. */
+static bgit_index_entry *
+git_diff_looked (const struct git_state *state, const char *const *paths, int n_paths, size_t *n)
+{
+    *n = state->n_index;
+    if (!n_paths || !state->n_index) return NULL;
+    bgit_index_entry *looked = xmalloc (state->n_index * sizeof *looked);
+    *n = 0;
+    for (size_t i = 0; i < state->n_index; i++)
+        if (git_path_named (state->index[i].path, paths, n_paths)) looked[(*n)++] = state->index[i];
+    return looked;
+}
+
 enum { GIT_DIFF_ITSELF, GIT_DIFF_INDEX, GIT_DIFF_FILES };
 
 static int
@@ -12237,6 +12276,8 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
     size_t n = 0;
     struct git_combined *both = NULL;
     size_t n_both = 0;
+    bgit_index_entry *looked = NULL;
+    size_t n_looked = 0;
     int rc = 0;
     if (of_blobs) {
         entries = blobs;
@@ -12277,9 +12318,11 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
         bgit_index_entry *files = NULL, *working = NULL;
         size_t n_files = 0, n_working = 0;
         git_index_freshen (ctx, state.index, state.n_index, NULL);
+        looked = git_diff_looked (&state, paths, n_paths, &n_looked);
         if (bgit_read_tree (&ctx->odb, tree, &files, &n_files) < 0 ||
-            bgit_worktree_entries (&ctx->repo, &ctx->odb, NULL, state.index,
-                                   state.n_index, &working, &n_working) < 0) {
+            bgit_worktree_entries (&ctx->repo, &ctx->odb, NULL, looked ? looked : state.index,
+                                   n_looked, &working, &n_working) < 0) {
+            free (looked);
             bgit_index_free_entries (files, n_files);
             git_state_release (&state);
             return GIT_EXIT_FATAL;
@@ -12317,9 +12360,11 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
     } else {
         if (format.copies > 1) git_whole_old_add (state.index, state.n_index);
         git_index_freshen (ctx, state.index, state.n_index, NULL);
-        rc = bgit_diff_index_worktree (&ctx->repo, &ctx->odb, state.index,
-                                       state.n_index, &entries, &n);
+        looked = git_diff_looked (&state, paths, n_paths, &n_looked);
+        rc = bgit_diff_index_worktree (&ctx->repo, &ctx->odb, looked ? looked : state.index,
+                                       n_looked, &entries, &n);
     }
+    free (looked);
     if (rc < 0) {
         git_state_release (&state);
         return git_fatal ("cannot compare");
@@ -15179,8 +15224,15 @@ git_apply_in_way (const struct git_apply_plan *plan, const struct git_state *sta
                   const char *full, const char *name, unsigned mode, int with_index, int cached)
 {
     struct stat st;
-    int staged = with_index && git_index_lookup (state->index, state->n_index, name);
+    const bgit_index_entry *entry = with_index ? git_index_lookup (state->index, state->n_index, name) : NULL;
     if (git_apply_gone (plan, name)) return 0;
+    /* One that git add -N only announced has nothing in the index yet. */
+    int announced = entry && entry->flags2 & 0x2000, staged = entry && !announced;
+    if (announced && !cached) {
+        fflush (stdout);
+        fprintf (stderr, "error: %s: does not match index\n", name);
+        return 1;
+    }
     if (!staged && (cached || !git_apply_there (full, &st) ||
                     (S_ISDIR (st.st_mode) &&
                      (mode == 0160000 || git_apply_clears (plan, full, name)))))
@@ -16072,6 +16124,7 @@ git_hush_end (const struct git_hush *hush)
 
 #include "git-merge-way.h"
 #include "git-am.h"
+#include "git-by-hand.h"
 
 /* Is a piece of git's advice still wanted? Each hint has a name under
    advice., and setting it false turns that hint off. */

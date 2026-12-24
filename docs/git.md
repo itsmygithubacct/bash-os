@@ -16,7 +16,7 @@ What is missing is named beside each command below and once more under
 [Still to come](#still-to-come).
 
 ```
-git add          [-A | --no-all | -u] [-n] [-v] [-f] [-N] [--chmod=(+|-)x]
+git add          [-p] [-A | --no-all | -u] [-n] [-v] [-f] [-N] [--chmod=(+|-)x]
                  [--refresh] [--renormalize] [--ignore-errors]
                  [--ignore-missing] [--pathspec-from-file=<file>
                  [--pathspec-file-nul]] [--] [<pathspec>...]
@@ -1346,7 +1346,10 @@ An `--abort` that was cut short can be given again, also that of a merge: a file
 that has its old contents already is not in the way. The first one notes in
 `.git/ABORTING` what it is about to undo, just before it changes the first file;
 the next one goes by it only when nothing was staged and `HEAD` was not moved
-since. Without that note `--abort` is as strict as Git's. Where a file was only half
+since. Without that note `--abort` is as strict as Git's, but for two things: a file
+that git does not know and that holds just what is to be written, or the beginning
+of it, is not in the way of `rebase --abort` and `--skip`; and an `am -3 --abort`
+that was refused leaves the conflict in the index, where Git's has cleared it. Where a file was only half
 written it is named; `git restore` it and give `--abort` again. A state file in
 `.git` that is a symbolic link is replaced; what it leads to is left alone.
 
@@ -2094,6 +2097,24 @@ edited. `reset` ends a merge, a cherry-pick or a revert that was under way,
 and `ORIG_HEAD` says where the branch was before a merge, a rebase or a
 reset.
 
+### Choosing by hand
+
+`git add -p` shows the changes one hunk after the other and asks about each. The
+letters, the questions, the help, the list behind `g` and the search behind `/`
+are those of Debian's git 2.47, as is the file an editor gets for `e`. What was
+chosen of a file goes into the index in one step when the last question about
+that file is answered, and no lock is held while a question is open: a command
+that is ended in the middle has staged the files before, and nothing of this one.
+Where the file changed in the meantime, what was shown is what is staged; where
+the index changed so that a hunk no longer fits, nothing of that file is, and it
+is said.
+
+Three things differ. A hunk that was split and then edited is checked together
+with the hunks chosen so far. Debian's checks it together with all the others and
+refuses it nearly always; the same goes for the parts of a split hunk at the very
+end of a file, which it can fail to stage. And for an odd edit the number of the
+line in `corrupt patch at line N` can be another one.
+
 ### What cannot be read
 
 A file of the repository counts as missing only when the system says that it is
@@ -2365,8 +2386,10 @@ met most often:
   file marked `-merge` all the same, and `diff` shows one marked `-diff` as text
 - `core.ignoreCase` in the rules of `.gitignore`: `*.key` does not keep `A.KEY`
   out, whatever the setting is
-- choosing changes by hand: `add -p`, `-i` and `-e`, `commit -p`, `reset -p`,
-  `checkout -p`, `stash -p`, `clean -i`
+- choosing changes by hand: `add -i` and `-e`, `commit -p`, `reset -p`,
+  `checkout -p`, `stash -p`, `clean -i`; only `add -p` is there
+- `apply --whitespace=` and `apply.whitespace`, and the warnings about spaces at
+  the ends of lines that `apply` gives without them
 - `checkout` and `switch` with `-m` or `--conflict=`, `checkout --ours` and
   `--theirs`, and `checkout --recurse-submodules`
 - `rebase` with `--apply`, `--autosquash`, `--signoff` or the options for dates
