@@ -1267,8 +1267,8 @@ git_history_refs (struct git_history *history, const struct git_history_word *wo
     }
     bgit_ref *refs = NULL;
     size_t n = 0;
-    if (bgit_refs_list (&history->ctx->repo, folder, &refs, &n) < 0)
-        return git_fatal ("cannot read refs");
+    if (git_refs_whole (&history->ctx->repo, folder, &refs, &n, skipped) < 0)
+        return GIT_EXIT_FATAL;
     for (size_t i = 0; i <= n; i++) {
         /* --all has HEAD at its end. */
         if (i == n && word->kind != GIT_WORD_ALL) break;
@@ -1549,8 +1549,12 @@ git_history_begin (struct git_history *history)
             if (git_resolve (ctx, "HEAD", id, NULL) == 0) return git_fatal ("bad object HEAD");
             if (bgit_symref_read (&ctx->repo, "HEAD", &branch) != 0 || !branch)
                 return git_fatal_ambiguous ("HEAD");
-            bad = git_fatal ("your current branch '%s' does not have any commits yet",
-                             branch + (strncmp (branch, "refs/heads/", 11) ? 0 : 11));
+            if (bgit_ref_read (&ctx->repo, branch, id) < 0) {
+                bad = git_fatal ("your current branch appears to be broken");
+                git_state_broken_hint (ctx, branch);
+            } else
+                bad = git_fatal ("your current branch '%s' does not have any commits yet",
+                                 branch + (strncmp (branch, "refs/heads/", 11) ? 0 : 11));
             free (branch);
             return bad;
         }

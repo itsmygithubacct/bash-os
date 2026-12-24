@@ -19,6 +19,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- **A branch whose file is damaged, as after a power failure, is no longer passed over in silence.** A server with this git did not name it, so `git fetch --prune` in a clone deleted `origin/NAME`, the last place that knew its commit. It is named now, and the fetch stops as with Debian's git. `log --all`, `rev-list --all`, `show-ref`, `fsck`, `bundle create --all` and `clone` report it, and `push --mirror`, `--prune` and `--all` refuse it, where Debian's git deletes the branch at the far end. `git log` on such a branch says so and names the last commit of its reflog.
 - `git hash-object` no longer looks into the index, so a file with CRLF gets the same ID as from Debian's. `git ls-files --eol` shows `eol=crlf` beside `crlf=input`, and nothing for a value of `text` that has no meaning.
 - `core.logAllRefUpdates` is heeded: `false` begins no reflogs, `always` begins them for every ref, and a bare repository has none unless it is told to. `git init` leaves the setting to yours, and `git branch --create-reflog` begins a log in any case.
 - `git worktree repair` wrote a `.git` file into the folder above when the file `gitdir` of a worktree did not name one.

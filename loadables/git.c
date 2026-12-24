@@ -520,6 +520,33 @@ git_shared_settings (const bgit_config *cfg)
 
 static int git_option_bool (const char *value, size_t len);
 
+#define GIT_NULL_ID "0000000000000000000000000000000000000000"
+
+/* All refs below PREFIX for a command that must not pass over one whose file is
+   damaged: it would be missing from what is made of them without a word. 0, or -1
+   with a message, in which the name is without its first SKIPPED letters. */
+static int
+git_refs_whole (const bgit_repo *repo, const char *prefix, bgit_ref **refs, size_t *n,
+                size_t skipped)
+{
+    bgit_refs_all = 1;
+    int rc = bgit_refs_list (repo, prefix, refs, n);
+    bgit_refs_all = 0;
+    if (rc < 0) {
+        git_fatal ("cannot read refs");
+        return -1;
+    }
+    for (size_t i = 0; i < *n; i++)
+        if (!strcmp ((*refs)[i].sha, GIT_NULL_ID)) {
+            git_fatal ("bad object %s", (*refs)[i].name + skipped);
+            bgit_refs_free (*refs, *n);
+            *refs = NULL;
+            *n = 0;
+            return -1;
+        }
+    return 0;
+}
+
 /* core.logAllRefUpdates, for which refs new logs are begun. 0, or -1 with a
    message. */
 static int
@@ -2388,8 +2415,10 @@ git_cmd_show_ref (git_context *ctx, WORD_LIST *args)
                        : tags && !heads ? "refs/tags/" : "";
     bgit_ref *refs = NULL;
     size_t count = 0;
-    if (bgit_refs_list (&ctx->repo, prefix, &refs, &count) < 0)
-        return git_fatal ("cannot read refs");
+    bgit_refs_all = 1;
+    int listed = bgit_refs_list (&ctx->repo, prefix, &refs, &count);
+    bgit_refs_all = 0;
+    if (listed < 0) return git_fatal ("cannot read refs");
     for (size_t i = 0; i < count; i++) {
         if (heads && tags &&
             strncmp (refs[i].name, "refs/heads/", 11) != 0 &&
@@ -2407,6 +2436,11 @@ git_cmd_show_ref (git_context *ctx, WORD_LIST *args)
                     matched = 1;
             }
             if (!matched) continue;
+        }
+        if (!bgit_odb_has (&ctx->odb, refs[i].sha)) {
+            int status = git_fatal ("git show-ref: bad ref %s (%s)", refs[i].name, refs[i].sha);
+            bgit_refs_free (refs, count);
+            return status;
         }
         git_show_ref_line (ctx, &how, refs[i].sha, refs[i].name);
         found = 1;
@@ -11136,9 +11170,9 @@ git_cmd_rev_list (git_context *ctx, WORD_LIST *args)
     int status = 0;
     if (all) {
         char head[41];
-        if (bgit_refs_list (&ctx->repo, "refs/", &refs, &n_refs) < 0) {
+        if (git_refs_whole (&ctx->repo, "refs/", &refs, &n_refs, 0) < 0) {
             free (named);
-            return git_fatal ("cannot read refs");
+            return GIT_EXIT_FATAL;
         }
         struct git_rev_named *grown = realloc (named, (n_named + n_refs + 1) * sizeof *grown);
         if (!grown) status = git_fatal ("out of memory");
@@ -18053,7 +18087,6 @@ git_cmd_count_objects (git_context *ctx, WORD_LIST *args)
 /* What fsck comes to know about one object: what it is, whether anything at
    all points at it, and whether a root reaches it. The array is sorted by
    id, so a link is looked up by bisection. */
-#define GIT_NULL_ID "0000000000000000000000000000000000000000"
 
 struct git_fsck_object {
     char sha[41];
@@ -18687,11 +18720,12 @@ git_fsck_ref_file (struct git_fsck *f, struct git_fsck_walk *walk, const char *p
     char *text = git_fsck_text (f, path);
     if (!text) return;
     if (strncmp (text, "ref: ", 5)) {
-        if (strspn (text, "0123456789abcdef") != 40 || (text[40] && !isspace ((unsigned char) text[40])))
+        if (strspn (text, "0123456789abcdef") != 40 || !strncmp (text, GIT_NULL_ID, 40) ||
+            (text[40] && !isspace ((unsigned char) text[40])))
             git_fsck_unsure (f, "%s holds no object id", path);
         else {
             text[40] = '\0';
-            if (strcmp (text, GIT_NULL_ID)) git_fsck_push (f, walk, text);
+            git_fsck_push (f, walk, text);
         }
     }
     free (text);
@@ -18952,12 +18986,22 @@ git_fsck_heads (struct git_fsck *f, struct git_fsck_walk *walk, int reflogs,
         git_fsck_below (f, walk, dir, git_fsck_ref_file);
         git_fsck_packed_refs (f);
     }
-    if (bgit_refs_list (&ctx->repo, "", &refs, &n_refs) < 0)
+    bgit_refs_all = 1;
+    int listed = bgit_refs_list (&ctx->repo, "", &refs, &n_refs);
+    bgit_refs_all = 0;
+    if (listed < 0)
         git_fsck_unsure (f, "cannot list the refs");
     else {
         have_refs = n_refs > 0;
-        for (size_t i = 0; i < n_refs; i++)
-            git_fsck_push (f, walk, refs[i].sha);
+        for (size_t i = 0; i < n_refs; i++) {
+            if (strcmp (refs[i].sha, GIT_NULL_ID)) git_fsck_push (f, walk, refs[i].sha);
+            else if (f->guard) git_fsck_unsure (f, "%s holds no object id", refs[i].name);
+            else {
+                fflush (stdout);
+                fprintf (stderr, "error: %s: invalid sha1 pointer %s\n", refs[i].name, refs[i].sha);
+                f->errors |= 2;
+            }
+        }
         bgit_refs_free (refs, n_refs);
     }
     char head[41];
@@ -20300,7 +20344,7 @@ git_bundle_add_refs (git_context *ctx, struct git_bundle_plan *plan, const char 
 {
     bgit_ref *refs = NULL;
     size_t n = 0;
-    int rc = bgit_refs_list (&ctx->repo, prefix, &refs, &n);
+    int rc = git_refs_whole (&ctx->repo, prefix, &refs, &n, 0);
     for (size_t i = 0; !rc && i < n; i++) rc = git_bundle_add (ctx, plan, refs[i].name, out);
     bgit_refs_free (refs, n);
     char head[41];
@@ -20358,7 +20402,7 @@ git_bundle_plan_read (git_context *ctx, struct git_bundle_plan *plan, WORD_LIST 
             plan->limit = strtol (number, &end, 10);
             if (!*number || *end) return git_fatal ("'%s': not an integer", number);
         }
-        if (rc < 0) return git_fatal ("cannot list the refs");
+        if (rc < 0) return GIT_EXIT_FATAL;
     }
     return 0;
 }
@@ -25925,6 +25969,18 @@ git_ref_hidden (const bgit_config *cfg, const char *key, const char *name)
     return 0;
 }
 
+/* The refs that the far end is told of. One whose file is damaged is among them, with an id
+   of zeros: when it is not named, fetch --prune takes it for deleted, and what
+   the client still has of it goes. */
+static int
+git_refs_told (const bgit_repo *repo, bgit_ref **refs, size_t *n)
+{
+    bgit_refs_all = 1;
+    int rc = bgit_refs_list (repo, "refs/", refs, n);
+    bgit_refs_all = 0;
+    return rc;
+}
+
 /* Answer one ls-refs: every ref asked for, in git's order, HEAD first,
    with what HEAD points at and what a tag points at when those were
    asked for. */
@@ -25956,7 +26012,7 @@ git_v2_ls_refs (bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg, char **p
 
     bgit_ref *refs = NULL;
     size_t n = 0;
-    if (bgit_refs_list (repo, "refs/", &refs, &n) < 0) return -1;
+    if (git_refs_told (repo, &refs, &n) < 0) return -1;
     int status = 0;
     for (size_t i = 0; i < n && !status; i++) {
         if (!git_v2_wanted (refs[i].name, prefixes, n_prefixes) ||
@@ -26302,7 +26358,7 @@ git_old_advertise (bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
     bgit_ref *refs = NULL;
     size_t n = 0, told = 0;
     int head = bgit_ref_resolve (repo, "HEAD", id, &symref) == 0;
-    int status = bgit_refs_list (repo, "refs/", &refs, &n) < 0 ? -1 : 0;
+    int status = git_refs_told (repo, &refs, &n) < 0 ? -1 : 0;
     int see_head = head && !git_ref_hidden (cfg, "uploadpack.hiderefs", "HEAD");
     if (asprintf (&caps, "side-band side-band-64k ofs-delta shallow deepen-since deepen-not deepen-relative "
                          "no-progress include-tag multi_ack_detailed%s%s%s%s object-format=sha1 agent=%s",
@@ -26316,7 +26372,7 @@ git_old_advertise (bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
         char peeled[41];
         if (!i && !head) continue;
         int hidden = git_ref_hidden (cfg, "uploadpack.hiderefs", name);
-        if ((!hidden || may->hidden || may->any) &&
+        if ((!hidden || may->hidden || may->any) && strcmp (sha, GIT_NULL_ID) &&
             (bgit_hex_to_sha (sha, raw) < 0 || bgit_idset_add (shown, raw, NULL) < 0))
             status = -1;
         if (status || hidden || !say) continue;
@@ -30999,12 +31055,17 @@ git_push_spec (struct git_push_job *job, const char *text, int deleting)
         snprintf (many.dst, sizeof many.dst, "%s", *target ? target : many.src);
         bgit_ref *refs = NULL;
         size_t n = 0;
-        if (bgit_refs_list (&ctx->repo, "refs/", &refs, &n) < 0) return GIT_EXIT_FATAL;
+        if (git_refs_told (&ctx->repo, &refs, &n) < 0) return GIT_EXIT_FATAL;
         int status = 0;
         for (size_t i = 0; !status && i < n; i++) {
             char rest[4096], full[4096];
             if (!git_refspec_matches (many.src, refs[i].name, rest, sizeof rest)) continue;
             git_refspec_target (&many, rest, full, sizeof full);
+            /* A damaged one that is passed over would be deleted at the far end. */
+            if (!strcmp (refs[i].sha, GIT_NULL_ID)) {
+                status = git_fatal ("bad object %s", refs[i].name);
+                break;
+            }
             size_t k = 0;
             while (both && k < job->n_theirs && strcmp (job->theirs[k].name, full)) k++;
             if (both && k == job->n_theirs) continue;

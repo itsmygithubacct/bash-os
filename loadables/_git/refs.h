@@ -86,6 +86,8 @@ int bgit_refs_list (const bgit_repo *repo, const char *prefix,
                     bgit_ref **out, size_t *n);
 /* Told of a file among the refs that holds none, while listing them. */
 extern void (*bgit_refs_broken) (const char *name);
+/* While it is set, such a file is in the list too, with an id of zeros. */
+extern int bgit_refs_all;
 void bgit_refs_free (bgit_ref *refs, size_t n);
 
 /* What bgit_refs_pack is to do. DATA is handed to each of the three. */

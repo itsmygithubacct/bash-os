@@ -311,6 +311,8 @@ bgit_packed_refs_look (const bgit_repo *repo, const char *refname, char full[41]
     return 1;
 }
 
+static const char bgit_ref_zeros[] = "0000000000000000000000000000000000000000";
+
 static int
 bgit_packed_refs_read (const bgit_repo *repo, const char *refname, char full[41])
 {
@@ -326,8 +328,9 @@ bgit_ref_read (const bgit_repo *repo, const char *refname, char full[41])
     if (!line)
         return bgit_packed_refs_read (repo, refname, full);
     if (strncmp (line, "ref:", 4) == 0) { free (line); return -1; }
-    if (strlen (line) < 40 || !bgit_all_hex (line)) {
+    if (strlen (line) < 40 || !bgit_all_hex (line) || !strncmp (line, bgit_ref_zeros, 40)) {
         /* Not an object id: a malformed ref, which git also refuses. */
+        if (!strncmp (line, bgit_ref_zeros, 40)) strcpy (full, bgit_ref_zeros);
         free (line);
         return -1;
     }
@@ -1013,6 +1016,9 @@ bgit_ref_remove (const bgit_repo *repo, const char *refname, const char *old_sha
     /* One that names another ref goes itself, wherever it points. */
     char *target = NULL;
     if (symbolic && bgit_symref_read (repo, refname, &target) == 0) exists = 1;
+    /* One of nothing but zeros may go, too, where nothing is said of its id. */
+    else if (!old_sha && bgit_ref_read (repo, refname, current) < 0 &&
+             !strcmp (current, bgit_ref_zeros)) exists = 1;
     else if (bgit_ref_check_old (repo, refname, old_sha, current, &exists) < 0) goto done;
     free (target);
     if (!exists) {
@@ -1081,6 +1087,15 @@ bgit_ref_collect_add (struct bgit_ref_collect *c, const char *name,
 }
 
 void (*bgit_refs_broken) (const char *name);
+int bgit_refs_all;
+
+/* NAME is a file among the refs that holds none. */
+static int
+bgit_ref_collect_broken (struct bgit_ref_collect *c, const char *name)
+{
+    if (bgit_refs_broken) bgit_refs_broken (name);
+    return bgit_refs_all ? bgit_ref_collect_add (c, name, bgit_ref_zeros) : 0;
+}
 
 /* Walk refs/ under one git directory. */
 static int
@@ -1115,13 +1130,17 @@ bgit_refs_walk (struct bgit_ref_collect *c, const char *base,
         }
         size_t plen = strlen (prefix);
         if (plen && strncmp (name, prefix, plen) != 0) continue;
-        if (bgit_refs_broken && access (path, R_OK) < 0 && errno == EACCES) {
-            bgit_refs_broken (name);
+        if ((bgit_refs_broken || bgit_refs_all) && access (path, R_OK) < 0 && errno == EACCES) {
+            if (bgit_ref_collect_broken (c, name) < 0) { rc = -1; break; }
             continue;
         }
         char *line = bgit_first_line (path);
-        if (!line) continue;
-        if (strlen (line) >= 40 && bgit_all_hex (line)) {
+        if (!line) {
+            if (access (path, F_OK) == 0) rc = bgit_ref_collect_broken (c, name);
+            if (rc < 0) break;
+            continue;
+        }
+        if (strlen (line) >= 40 && bgit_all_hex (line) && strncmp (line, bgit_ref_zeros, 40)) {
             char sha[41];
             memcpy (sha, line, 40);
             sha[40] = '\0';
@@ -1133,7 +1152,7 @@ bgit_refs_walk (struct bgit_ref_collect *c, const char *base,
             if (bgit_ref_read (c->repo, line + 5, sha) == 0 &&
                 bgit_ref_collect_add (c, name, sha) < 0)
                 rc = -1;
-        } else if (bgit_refs_broken) bgit_refs_broken (name);
+        } else rc = bgit_ref_collect_broken (c, name);
         free (line);
         if (rc < 0) break;
     }
