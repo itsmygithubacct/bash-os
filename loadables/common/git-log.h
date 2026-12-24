@@ -834,8 +834,14 @@ git_history_forward (struct git_history *history)
             if (node->flags & (GIT_NODE_SHOWN | GIT_NODE_EDGE)) continue;
             node->flags |= GIT_NODE_EDGE;
             /* One that was only ever a second parent has none that git knows of. */
-            if (node->flags & GIT_NODE_KNOWN && git_history_open (history, node) < 0)
-                return NULL;
+            if (node->flags & GIT_NODE_KNOWN) {
+                /* What is behind it only matters where that is shown. */
+                int needed = history->parents || history->graph || history->children;
+                if (git_history_open_as (history, node, !needed) < 0) {
+                    if (needed) return NULL;
+                    *history->ctx->odb.lost = '\0';
+                }
+            }
             git_nodes_add (&edges, node);
         }
         free (history->edges.at);

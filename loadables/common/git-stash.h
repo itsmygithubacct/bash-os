@@ -592,7 +592,10 @@ git_stash_unfound (git_context *ctx, struct git_state *state, const struct git_s
         char full[4200], part[4096];
         struct stat st;
         if (seen || !*path || !strcmp (path, ".")) continue;
-        if ((size_t) snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, path) >=
+        /* A pattern, or a name in any case, has to fit something; for any other it
+           is enough that there is such a file. */
+        int loose = *spec == GIT_SPEC_MAGIC && (spec[2] == 'g' || strchr ("iEN", spec[3]));
+        if (loose || (size_t) snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, path) >=
                 sizeof full || lstat (full, &st) < 0) {
             fflush (stdout);
             fprintf (stderr, "fatal: pathspec '%s' did not match any files\n",

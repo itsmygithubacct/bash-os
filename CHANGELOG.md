@@ -52,6 +52,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git restore -s REVISION PATHS` during a merge with conflicts no longer deletes a file in conflict that the revision does not have. As with Git, it says that the path is unmerged and changes nothing.
 - `git stash push -u` and `-a` with a path that names nothing, or an ignored one with `-u`, say so with status 1 and leave the files, as Git does. They stashed the other paths without a word. No entry is made in that case.
 - `git restore -s REVISION FOLDER/ .` changes nothing and says that `FOLDER/` names nothing when the revision has a file of that name, as Git does.
+- `git rev-list -N --boundary` does not need the parents of the boundary, which can be missing. `git checkout REVISION -- PATTERN` writes the files also when only the index has a file called like the pattern. `:(top)../x` names nothing in place of an error.
 - `git format-patch`: cover letter, threads, sign-off, addressees, sender, attachments, base commit, signature, names of the files, paths, choice of commits and the options of `git diff`, with the `format.*` settings.
 - `git log --reflog`: also the commits that only the reflogs know.
 - git: `GIT_REFLOG_ACTION` is used by every command that writes a reflog; a merge that leaves a file as it is here no longer minds a change in it; conflicts of a pull are marked with the commit.

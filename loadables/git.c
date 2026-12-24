@@ -3087,7 +3087,7 @@ git_paths_read (const git_context *ctx, const char **paths, int n, int names)
         }
         if (over || (*path == '/' ? tree_len && (strncmp (path, tree, tree_len) ||
                                         (path[tree_len] && path[tree_len] != '/'))
-                         : git_path_leaves (prefix, path)))
+                         : !top && git_path_leaves (prefix, path)))
             exit (git_fatal ("%s: '%s' is outside repository at '%s'", paths[i],
                              said, tree ? tree : ctx->repo.git_dir));
         /* A full path is one from the top of the tree. */
@@ -3100,7 +3100,7 @@ git_paths_read (const git_context *ctx, const char **paths, int n, int names)
         }
         if (*how) {
             memcpy (here, how, GIT_SPEC_HEAD);
-            if (top && how[1] != '!' && *path != '/' && strlen (path) + 10 < sizeof here &&
+            if (top && (how[1] != '!' || git_path_leaves ("", path)) && *path != '/' && strlen (path) + 10 < sizeof here &&
                 git_spec_roundabout (path)) {
                 /* Read from the top a path is taken as it is written, and so
                    "./d" fits no name. */
@@ -14225,9 +14225,11 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
         }
         if (target) git_convert_goal (ctx, target, id);
         const char *staged[n_paths];
+        /* A name that only the index has is none of the files a revision brings. */
+        const struct git_state none = { 0 };
         if (git_specs_slash (ctx, &state, tree, given, paths, n_paths) < 0 ||
             !memcpy (staged, paths, (size_t) n_paths * sizeof *paths) ||
-            git_specs_settle (ctx, &state, tree, paths, n_paths) < 0) {
+            git_specs_settle (ctx, target ? &none : &state, tree, paths, n_paths) < 0) {
             status = git_fatal ("out of memory");
             goto done;
         }
