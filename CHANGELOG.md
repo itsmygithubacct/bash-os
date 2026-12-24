@@ -12,6 +12,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
+- `git diff`, `log` and `show` take `-B`, `-O` and `diff.orderFile`, `--rotate-to`, `--skip-to`, `--anchored`, and `--color-moved` with all its modes, `--color-moved-ws`, their settings and colours.
 - Commands `savelog`, `tempfile`, `ischroot`, `add-shell`, `remove-shell` and `update-shells`, as in debianutils 5.23, and `mawk`.
 - Command `shasum` with SHA-1 to SHA-512/256, bits (`-0`), files with any line ends (`-U`) and checksum lists.
 - The attribute `merge` is heeded by `git merge`, `cherry-pick`, `revert`, `rebase`, `am -3` and `stash pop`: `-merge` and `merge=binary` keep ours and leave a conflict in place of joining the lines, `merge=union` takes both sides, and `merge=NAME` runs the command of `merge.NAME.driver`. So are `merge.default`, `merge.NAME.recursive` and `conflict-marker-size`. **Before, the lines of a file marked `-merge` were joined all the same**, so a file that must not be merged by lines could come out broken without a conflict.
@@ -19,6 +20,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `git diff-tree --check` ends with status 2 when it finds something, and `git diff-tree -z` ends the id of the commit with NUL. `--check` looks into a file that was binary before, and names files as `--relative` asks. How alike two files are is measured with Git's own number for a line, so that the shares of `-M`, `-C` and `--dirstat` are the same.
 - `git blame` and `git annotate` read the file from the folder they run in, also with `./` and `../`, and take a full path. In a subfolder they found only what was named from the top. `git blame FILE REVISION` works as well as `REVISION FILE`.
 - `git show HEAD:../file` in a subfolder shows the file; the two dots were taken for a range between two revisions. A path that leads out of the repository is refused, and `git diff HEAD~:../f HEAD:../f` names the file `f`.
 - `^\` (SIGQUIT) ends every built-in command that stands for a program, as it ends programs of Debian: the script goes on with status 131 and says `Quit`, a trap on `QUIT` runs after the command, and `trap '' QUIT` protects it. `grep`, `sed`, `awk`, `sort`, `cp`, `gzip`, `diff`, `yes` and some sixty others ignored it. What such a command has not written is lost, and a file that it would have replaced stays as it was: `sort -o F F`, `sed -i`, `gzip`, `mv` to another disk. `less`, `more`, `vi`, `ed`, `nano`, `su` and `newgrp` keep the key for themselves, and `timeout` runs its command where the key does not reach it. `make` ends while it reads a makefile, and a trap on `QUIT` runs after the program of `env` and `nohup`. `make` ends with status 1, after what it was making has been removed.

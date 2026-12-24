@@ -46,6 +46,7 @@ git_log_run_init (struct git_log_run *run, git_context *ctx, WORD_LIST *args)
     git_history_init (&run->history, ctx, &run->filter);
     git_diff_format_init (&run->diff);
     run->diff.for_log = 1;
+    run->diff.begin_strict = 0;
     run->diff.textconv = 1;
     run->show_signature = -1;
     run->decorate = GIT_DECORATE_UNSAID;

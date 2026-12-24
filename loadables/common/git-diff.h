@@ -239,7 +239,6 @@ git_diff_more_option (struct git_diff_format *format, const char *w)
     else if (!strcmp (w, "--ita-visible-in-index")) format->ita_visible = 1;
     else if (!strcmp (w, "--ita-invisible-in-index")) format->ita_visible = 0;
     else if (!strncmp (w, "--output=", 9)) git_diff_output (w + 9);
-    else if (!strcmp (w, "--no-color-moved")) ;
     else return 0;
     return 1;
 }
@@ -269,6 +268,7 @@ git_diff_format_settle (git_context *ctx, struct git_diff_format *format)
         (value = bgit_config_get (&ctx->cfg, "diff.context")) &&
         git_all_digits (value))
         format->context = atoi (value);
+    if ((bad = git_diff_order_settle (ctx, format))) return bad;
     if (!format->show_space_set &&
         (value = bgit_config_get (&ctx->cfg, "diff.wsErrorHighlight"))) {
         int kinds = git_diff_space_kinds (value);
@@ -306,6 +306,7 @@ git_diff_paint (const struct git_diff_format *format)
     paint.context = git_paint (PAINT_CONTEXT);
     paint.space = git_paint (PAINT_SPACE);
     paint.show_space = format->show_space;
+    for (int i = 0; i < 8; i++) paint.moved[i / 4][i % 4] = git_paint (PAINT_MOVED + i);
     return &paint;
 }
 
@@ -362,6 +363,10 @@ git_find_moves (git_context *ctx, const struct git_diff_format *format,
     memset (&how, 0, sizeof how);
     how.minimum = format->least_alike;
     how.copies = format->copies != 0;
+    how.no_moves = format->no_renames;
+    how.breaks = format->breaks;
+    how.break_at = format->break_at;
+    how.break_stays = format->break_stays;
     how.gone_in_worktree = from_worktree && format->reverse;
     bgit_diff_entry *others = NULL;
     if (format->copies > 1 && git_n_whole_old) {
@@ -456,8 +461,14 @@ git_dirstat_show (git_context *ctx, FILE *out, const struct git_diff_format *for
                   const bgit_patch_options *options)
 {
     struct git_damaged *files = xmalloc ((n + 1) * sizeof *files);
-    size_t n_files = 0;
+    size_t n_files = 0, n_staged = 0;
     unsigned long all = 0;
+    int from_worktree = options->new_from_worktree || options->old_from_worktree;
+    bgit_index_entry *staged = NULL;
+    if (from_worktree && git_index_load (ctx, &staged, &n_staged) < 0) {
+        free (files);
+        return -1;
+    }
     if (format->dirstat_by == 'l') {
         bgit_diffstat_entry *counted = NULL;
         size_t n_counted = 0;
@@ -486,7 +497,10 @@ git_dirstat_show (git_context *ctx, FILE *out, const struct git_diff_format *for
             damage = format->dirstat_by == 'f' ? 1 : len;
             free (data);
         } else if (entries[i].status == 'A' || entries[i].status == 'D' ||
-            strcmp (entries[i].old_sha, entries[i].new_sha)) {
+                   strcmp (entries[i].old_sha, entries[i].new_sha) ||
+                   /* That it is the same is not known without the index. */
+                   (from_worktree && !git_diff_id_known (staged, n_staged, &entries[i],
+                                                         format->reverse))) {
             char *side[2] = { NULL, NULL };
             size_t len[2] = { 0, 0 };
             if (format->dirstat_by != 'f') {
@@ -497,7 +511,9 @@ git_dirstat_show (git_context *ctx, FILE *out, const struct git_diff_format *for
                         free (files);
                         return -1;
                     }
-                damage = bgit_damage (side[0], len[0], side[1], len[1]);
+                /* What is new counts whole, carriage returns too. */
+                damage = entries[i].status == 'A' ? len[1]
+                         : bgit_damage (side[0], len[0], side[1], len[1]);
                 free (side[0]);
                 free (side[1]);
             }
@@ -506,6 +522,10 @@ git_dirstat_show (git_context *ctx, FILE *out, const struct git_diff_format *for
         files[n_files].path = entries[i].path;
         all += files[n_files++].damage = damage;
     }
+    /* Under --relative the folders are those below it. */
+    size_t under = bgit_relative_to ? strlen (bgit_relative_to) : 0;
+    for (size_t i = 0; under && i < n_files; i++)
+        if (!strncmp (files[i].path, bgit_relative_to, under)) files[i].path += under;
     if (all) {
         if (n_files > 1) qsort (files, n_files, sizeof *files, git_damaged_cmp);
         struct git_dirstat walk = { out, options->line_prefix, format, files,
@@ -513,6 +533,7 @@ git_dirstat_show (git_context *ctx, FILE *out, const struct git_diff_format *for
         git_dirstat_folder (&walk, 0);
     }
     free (files);
+    bgit_index_free_entries (staged, n_staged);
     return 0;
 }
 
@@ -1001,13 +1022,24 @@ git_combined_emit (git_context *ctx, FILE *out, const struct git_diff_format *fo
     /* How short the ids are is only for the lines here, not for the patch. */
     if (format->full_index) options.abbrev = format->full_index;
     int lines = format->raw || format->name_only || format->name_status;
+    struct git_combined *ordered = NULL;
+    if (n && format->order && *format->order) {
+        ordered = xmalloc (n * sizeof *ordered);
+        memcpy (ordered, files, n * sizeof *ordered);
+        if (git_diff_put_in_order (format->order, ordered, n, sizeof *ordered) < 0) {
+            free (ordered);
+            return -1;
+        }
+        files = ordered;
+    }
     for (size_t i = 0; lines && i < n; i++)
         git_combined_line (ctx, out, &files[i], format, before);
-    if (!format->patch) return 0;
-    if (n && (lines || said_something)) fprintf (out, "%s\n", prefix);
-    for (size_t i = 0; i < n; i++)
-        if (git_combined_patch (ctx, out, &files[i], &options, dense) < 0) return -1;
-    return 0;
+    int bad = 0;
+    if (format->patch && n && (lines || said_something)) fprintf (out, "%s\n", prefix);
+    for (size_t i = 0; format->patch && i < n && !bad; i++)
+        bad = git_combined_patch (ctx, out, &files[i], &options, dense) < 0;
+    free (ordered);
+    return bad ? -1 : 0;
 }
 
 /* The files a merge left unlike every parent. */
@@ -1020,6 +1052,9 @@ git_combined_files (git_context *ctx, const struct git_commit *commit,
 {
     struct git_combined *files = NULL;
     size_t n = 0;
+    /* They are joined by their names, and put in order after that. */
+    struct git_diff_format plain = *format;
+    plain.order = plain.begin = NULL;
     for (int p = 0; p < commit->n_parents; p++) {
         bgit_diff_entry *entries = NULL;
         size_t n_entries = 0;
@@ -1028,7 +1063,7 @@ git_combined_files (git_context *ctx, const struct git_commit *commit,
             git_combined_free (files, n);
             return -1;
         }
-        git_find_renames (ctx, format, &entries, &n_entries, 0);
+        git_find_renames (ctx, &plain, &entries, &n_entries, 0);
         if (!p) {
             files = xmalloc ((n_entries + 1) * sizeof *files);
             memset (files, 0, (n_entries + 1) * sizeof *files);

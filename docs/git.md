@@ -49,6 +49,9 @@ git diff         [-p] [--binary] [--raw] [--word-diff[=plain|porcelain|none]]
                  [--find-copies-harder] [-l<n>] [-D | --irreversible-delete]
                  [--compact-summary] [--dirstat[=<how>]] [-X[<how>]]
                  [--cumulative] [--patch-with-stat] [--patch-with-raw]
+                 [-B[<n>][/<m>]] [-O<orderfile>] [--anchored=<text>]
+                 [--color-moved[=<mode>]] [--color-moved-ws=<mode>,...]
+                 [--rotate-to=<file> | --skip-to=<file>]
                  [-c | --cc] [--base | --ours | --theirs] [--merge-base]
                  [-w] [-b] [--ignore-space-at-eol]
                  [--ignore-cr-at-eol] [--ignore-blank-lines] [-W]
@@ -759,7 +762,25 @@ versions, as of a conflict or a merge; `--binary` writes a patch that `git
 apply` can put a binary file back with, and `-C` finds copies as well as
 renames, with `--find-copies-harder` among all files. `--compact-summary` puts
 new, gone and mode changes into the stat, and `--dirstat` gives each folder its
-share of the change; that share can be a tenth of a percent beside git's.
+share of the change.
+
+`-B` shows a file that was rewritten as such, all its old lines and then all its
+new ones, and lets `-M` and `-C` find what became of its old contents: `-B<n>/<m>`
+says how much of it has to change for that, and how much has to be gone for it to
+be shown so. `--diff-filter=B` finds such files. `-O<file>`, or `diff.orderFile`,
+names a file with a pattern on each line that says in which order the files come;
+`--rotate-to` begins with one file, and `--skip-to` leaves out those before it. A
+log goes on with the next one where a commit does not have it. `--anchored=<text>`
+keeps a line that begins with the text and is there once in its place.
+
+`--color-moved` gives lines that were only moved, also into another file, colours of
+their own: `plain` all of them, `blocks` only blocks with twenty letters and digits
+or more, `zebra`, the usual, two colours where blocks touch, and `dimmed-zebra`
+makes what is inside of a block faint. `--color-moved-ws` says which white space
+does not matter: `ignore-space-at-eol`, `ignore-space-change`, `ignore-all-space`,
+or `allow-indentation-change` for a block that is indented further as a whole.
+`diff.colorMoved`, `diff.colorMovedWS` and `color.diff.oldMoved`, `newMoved`,
+`oldMovedAlternative`, `oldMovedDimmed` and so on set both.
 
 `git diff` during a merge with conflicts shows the files that are not merged
 against both sides at once, dense (`--cc`) or whole (`-c`), or against one side
@@ -769,8 +790,13 @@ every way but `remerge`. `git diff` also takes `A..B`, `A...B`, `A^!`,
 `--merge-base`, two blobs, and one commit against several. `git diff --cc` with
 one commit shows a file of the working tree against the index and that commit.
 
-Not there: `-B`, `-O`, `--output-indicator-*`, `--color-moved`, `--anchored`,
-and a blob against a file. They are refused, not passed over.
+Not there: `--output-indicator-*` and a blob against a file. They are refused, not
+passed over. A few things come out otherwise than in git: `--binary` can choose other
+steps for the same change, and `git apply` makes the same file of it; `--check` also
+names a file that is one blank line and nothing else; with `--relative` a file that was
+renamed or copied from outside of the folder can be shown as a new one where git
+compares it with what was there; and `--exit-code` with only `--summary` or `--dirstat`
+says 1 for a change, where git 2.47.3 says 0.
 
 The attribute `diff` of a file says how it is compared. `-diff`, which is also
 part of `binary`, makes a binary file of it, `diff` one of text, and `diff=NAME`
