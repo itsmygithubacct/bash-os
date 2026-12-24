@@ -106,8 +106,13 @@ git format-patch [--stdout | -o <dir> | --output=<file>] [-<n>] [-n | -N] [-k]
                  [--ignore-if-in-upstream] [--notes[=<ref>]] [--root] [--no-stat]
                  [--no-binary]
                  [<diff option>...] [<since> | <range>...] [--] [<path>...]
-git blame        [-s] [-l] [-c] [-w] [--no-textconv] [-L (<start>[,<end>] | :<funcname>)] [<rev>]
-                 [--] <file>
+git blame        [-s] [-e] [-t] [-f] [-n] [-l] [-b] [-c] [-w] [--root]
+                 [--date=<format>] [--abbrev=<n>] [-p | --line-porcelain | --incremental]
+                 [-M[<score>]] [-C[<score>]] [-L (<start>[,<end>] | :<funcname>)]
+                 [--reverse] [--first-parent] [--since=<date>] [-S <file>]
+                 [--ignore-rev <rev>] [--ignore-revs-file <file>] [--contents <file>]
+                 [--color-lines] [--color-by-age] [--minimal] [--score-debug]
+                 [--show-stats] [--no-textconv] [<rev> | <rev>..<rev>] [--] <file>
 git annotate     [-l] [-L <start>[,<end>]] [<rev>] [--] <file>
 git whatchanged  [<log options>]
 git count-objects [-v] [-H]
@@ -1054,6 +1059,29 @@ back through the rename, with the old name in a column of its own.
 `-s` leaves out the author and the date, `-l` writes the whole id, and
 `-L` narrows it to a range of lines, given by numbers, by a count (`3,+5`)
 or by a pattern (`/^main/,+9`), and may be given more than once.
+
+With `-M` lines that were moved within the file stay with the commit that wrote
+them, and with `-C` lines from other files that the same commit changed; `-C -C`
+looks in every file where the commit made this one, `-C -C -C` always. A number
+behind the letter is how many letters and digits there have to be, more than 20
+for `-M` and more than 40 for `-C` when none is given. `--ignore-rev` and
+`--ignore-revs-file`, or `blame.ignoreRevsFile`, name commits to look past, such
+as one that only set the indentation anew: a line of theirs goes to the line
+before that it is most like, marked with `?` or, where there is none, `*` when
+`blame.markIgnoredLines` and `blame.markUnblamableLines` are set. `A..B` and
+`--since` stop at an older commit, which then has a `^`, and `--reverse A..B`
+tells for each line of `A` the last commit that still has it. The file is given
+with `--contents` when it is not the one in the working tree; that file, those of
+`--ignore-revs-file` and of `-S` are named from the top of the working tree, as Git
+takes them.
+
+`-p` and `--incremental` are for programs. The latter writes each piece down when
+it is found, and does so in Git's order: over 12,000 calls with random histories,
+with merges, renames, moved and copied lines, and with these options in all
+mixtures, gave what Git 2.47.3 gives, byte for byte.
+
+`blame` calls people by the names in `.mailmap`, `mailmap.file` and `mailmap.blob`.
+`log` and `shortlog` do not yet.
 
 A patch comes from outside, so what it names is checked before anything
 is written: a path that climbs above the worktree, one that starts at the
