@@ -297,3 +297,10 @@ bgit_lock_release_all (void)
     while (bgit_locks_held)
         bgit_lock_rollback (bgit_locks_held);
 }
+
+void
+bgit_lock_disown (void)
+{
+    bgit_locks_held = NULL;
+    bgit_lock_guard ();
+}

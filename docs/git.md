@@ -16,7 +16,7 @@ What is missing is named beside each command below and once more under
 [Still to come](#still-to-come).
 
 ```
-git add          [-A | --no-all | -u] [-n] [-v] [-f] [-N] [--chmod=(+|-)x]
+git add          [-i | -p] [-A | --no-all | -u] [-n] [-v] [-f] [-N] [--chmod=(+|-)x]
                  [--refresh] [--renormalize] [--ignore-errors]
                  [--ignore-missing] [--pathspec-from-file=<file>
                  [--pathspec-file-nul]] [--] [<pathspec>...]
@@ -172,7 +172,7 @@ git reset        [-q] [--soft | --mixed | --hard | --merge | --keep]
                  [<commit>] [--] [<path>...]
 git rm           [--cached] [-r] [-f] [-q] [--] <path>...
 git mv           [-v] [-f] [-k] [-n] <source>... <destination>
-git clean        [-d] [-f] [-n] [-q] [-e <pattern>] [-x | -X] [--]
+git clean        [-d] [-f] [-i] [-n] [-q] [-e <pattern>] [-x | -X] [--]
                  [<path>...]
 git merge-base   [--all] <commit> <commit>... | --is-ancestor <a> <b>
                  | --fork-point <ref> [<commit>]
@@ -1388,7 +1388,10 @@ An `--abort` that was cut short can be given again, also that of a merge: a file
 that has its old contents already is not in the way. The first one notes in
 `.git/ABORTING` what it is about to undo, just before it changes the first file;
 the next one goes by it only when nothing was staged and `HEAD` was not moved
-since. Without that note `--abort` is as strict as Git's. Where a file was only half
+since. Without that note `--abort` is as strict as Git's, but for two things: a file
+that git does not know and that holds just what is to be written, or the beginning
+of it, is not in the way of `rebase --abort` and `--skip`; and an `am -3 --abort`
+that was refused leaves the conflict in the index, where Git's has cleared it. Where a file was only half
 written it is named; `git restore` it and give `--abort` again. A state file in
 `.git` that is a symbolic link is replaced; what it leads to is left alone.
 
@@ -2154,6 +2157,50 @@ edited. `reset` ends a merge, a cherry-pick or a revert that was under way,
 and `ORIG_HEAD` says where the branch was before a merge, a rebase or a
 reset.
 
+### Choosing by hand
+
+`add`, `commit`, `reset`, `checkout`, `restore` and `stash` with `-p` show the
+changes one hunk after the other and ask about each. The letters, the questions,
+the help, the list behind `g` and the search behind `/` are those of Debian's git
+2.47, as is the file an editor gets for `e`. What was chosen of a file is done in
+one step when the last question about that file is answered. `add`, `reset`,
+`checkout` and `restore` hold no lock while a question is open; `commit` and
+`stash` do, as their new index is made from the answers, and it becomes the index
+only with the commit.
+
+No line is to be lost by this. The new version of a file is written beside it and
+takes its place in one step, here and with every `git apply`, where Debian's git
+takes the old file away first: a command that is killed in between leaves the file
+as it was, and perhaps a `.git-apply-NUMBER.lock` beside it, which can be deleted. A
+hunk that no longer fits, because the file or the index was changed
+since, is not applied, nor is anything else of that file, and it is said. An
+edited hunk that does not fit is refused at once, and can be edited again.
+`stash -p` has made the stash before it touches a file.
+
+A few things differ:
+
+- A hunk that was split and then edited is checked together with the hunks chosen
+  so far. Debian's git checks it together with all the others and refuses it nearly
+  always; the same goes for the parts of a split hunk at the very end of a file,
+  which it can fail to apply.
+- Where `checkout -p`, `restore -p` or `stash -p` bring back a file that was deleted,
+  it is a symbolic link or executable again if it was one. Debian's git makes a plain
+  file of it.
+- For an odd edit the number in `corrupt patch at line N` can be another one.
+
+`add -i` and `commit --interactive` have the menu of Debian's git, with its lists,
+numbers, ranges and beginnings of names. What is chosen there is handed on by its
+name; Debian's git takes the name as a pattern, so that choosing a file called `*`
+means every file. An answer such as `1a` is a name here, or nothing; for Debian's
+git it means everything from the first one on. A file in whose place there is now
+a directory is staged as deleted by `update`, where Debian's git refuses.
+
+`clean -i` lists what would go and asks: all of it, less what patterns name, what
+numbers choose, or one after the other. Only what was chosen goes. What was added
+to the index while a question was open stays, and is named. When the input ends in
+the middle of a pattern, that is the end; Debian's git repeats the last pattern for
+ever.
+
 ### What cannot be read
 
 A file of the repository counts as missing only when the system says that it is
@@ -2426,8 +2473,9 @@ met most often:
 - the patterns for languages of the attribute `diff`, as in `diff=python`
 - `core.ignoreCase` in the rules of `.gitignore`: `*.key` does not keep `A.KEY`
   out, whatever the setting is
-- choosing changes by hand: `add -p`, `-i` and `-e`, `commit -p`, `reset -p`,
-  `checkout -p`, `stash -p`, `clean -i`
+- `add -e`; `-p` and `-i` are there
+- `apply --whitespace=` and `apply.whitespace`, and the warnings about spaces at
+  the ends of lines that `apply` gives without them
 - `checkout` and `switch` with `-m` or `--conflict=`, `checkout --ours` and
   `--theirs`, and `checkout --recurse-submodules`
 - `rebase` with `--apply`, `--autosquash`, `--signoff` or the options for dates

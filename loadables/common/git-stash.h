@@ -26,6 +26,8 @@ struct git_stash_how {
     const char *const *paths;           /* as the repository names them */
     int n_paths;
     int quiet, keep, staged;
+    int by_hand;                        /* ask what goes in */
+    const char *const *said;            /* the paths as they were given */
     int untracked;                      /* 1 with -u, 2 with -a */
 };
 
@@ -382,6 +384,35 @@ git_stash_gather (git_context *ctx, struct git_state *state,
     return rc ? -1 : changed;
 }
 
+/* Ask what of the files goes into the stash, which is HEAD with that. Returns 1, 0 when
+   nothing was chosen, or -1. */
+static int
+git_stash_by_hand (git_context *ctx, struct git_state *state, const struct git_stash_how *how,
+                   struct git_stash_made *made)
+{
+    char path[4200];
+    bgit_lock lock;
+    bgit_index_entry *entries = NULL;
+    size_t n = 0;
+    snprintf (path, sizeof path, "%s/index.stash.%ld", ctx->repo.git_dir, (long) getpid ());
+    if (bgit_lock_acquire (&lock, path) < 0) return -1;
+    int rc = bgit_read_tree (&ctx->odb, state->head_tree, &entries, &n);
+    if (rc >= 0 && n > 1) qsort (entries, n, sizeof *entries, bgit_index_path_cmp);
+    if (rc >= 0) rc = bgit_index_write (lock.lock_path, entries, n);
+    bgit_index_free_entries (entries, n);
+    entries = NULL;
+    n = 0;
+    git_hand_index = lock.lock_path;
+    if (rc >= 0 && git_by_hand (ctx, HAND_STASH, NULL, how->said, how->n_paths)) rc = -1;
+    git_hand_index = NULL;
+    if (rc >= 0) rc = bgit_index_read (lock.lock_path, &entries, &n);
+    if (rc >= 0)
+        rc = bgit_write_tree (&ctx->odb, ctx->odb.object_dirs[0], entries, n, made->work_tree);
+    bgit_index_free_entries (entries, n);
+    bgit_lock_rollback (&lock);
+    return rc < 0 ? -1 : strcmp (made->work_tree, state->head_tree) != 0;
+}
+
 /* Make the commits of a stash of STATE. Returns 0; -2 when there is nothing
    to save; or 1, having said why. */
 static int
@@ -399,14 +430,22 @@ git_stash_make (git_context *ctx, struct git_state *state,
             printf ("%s: needs merge\n", state->index[i].path);
     }
     if (open) return 1;
+    /* What is asked about warns of line ends itself. */
+    git_convert_hushed = how->by_hand;
     int changed = git_stash_gather (ctx, state, how, made);
+    git_convert_hushed = 0;
     if (changed < 0) return git_stash_complain ("Cannot save the current worktree state");
     if (!changed) return -2;
-    const char *marked = git_index_marked (state);
+    const char *marked = how->by_hand ? NULL : git_index_marked (state);
     if (marked) {
         fflush (stdout);
         fprintf (stderr, "error: Entry '%s' not uptodate. Cannot merge.\n", marked);
         return git_stash_complain ("Cannot save the current worktree state");
+    }
+    if (how->by_hand) {
+        changed = git_stash_by_hand (ctx, state, how, made);
+        if (changed < 0) return git_stash_complain ("Cannot save the current worktree state");
+        if (!changed) return how->quiet ? 1 : git_stash_complain ("No changes selected");
     }
 
     const char *branch = "(no branch)", *store = ctx->odb.object_dirs[0];
@@ -444,14 +483,17 @@ git_stash_make (git_context *ctx, struct git_state *state,
              git_stash_commit (ctx, tree, NULL, 0, text, 1, untracked_commit) < 0;
     }
     if (!rc)
-        rc = bgit_write_tree (&ctx->odb, store, made->work.entries, made->work.n,
-                              made->work_tree) < 0 ||
+        rc = (!how->by_hand && bgit_write_tree (&ctx->odb, store, made->work.entries,
+                                                made->work.n, made->work_tree) < 0) ||
              git_stash_commit (ctx, made->work_tree, parents, how->untracked ? 3 : 2,
                                made->message, 0, made->commit) < 0;
     free (text);
     free (subject);
     return rc ? git_stash_complain ("Cannot save the current worktree state") : 0;
 }
+
+/* How many lines around a change such a patch has, or -1 for the usual number. */
+static int git_stash_context = -1;
 
 /* Write the patch from one tree to another into a file of its own, whose name
    goes to PATH. */
@@ -472,6 +514,7 @@ git_stash_patch (git_context *ctx, const bgit_diff_entry *changes, size_t n,
     format.patch_abbrev = 40;
     /* It is to be applied: a file that is not shown by lines goes in whole. */
     format.binary = 1;
+    if (git_stash_context >= 0) format.context = git_stash_context;
     git_diff_emit (ctx, file, &format, changes, n, 0, "");
     return fclose (file) ? -1 : 0;
 }
@@ -484,9 +527,9 @@ git_stash_apply_patch (git_context *ctx, const char *option, const bgit_diff_ent
     if (!n) return 0;
     if (git_stash_patch (ctx, changes, n, path, sizeof path) < 0) return 1;
     const char *args[] = { option, path };
-    git_apply_top = 1;
+    git_apply_top = git_apply_synced = 1;
     int rc = git_stash_run (ctx, git_cmd_apply, args, 2);
-    git_apply_top = 0;
+    git_apply_top = git_apply_synced = 0;
     unlink (path);
     return rc;
 }
@@ -780,7 +823,7 @@ git_stash_push (git_context *ctx, struct git_state *state, const struct git_stas
     }
     /* Git saves the entry before it finds that a path names nothing; here there is
        none, as the files stay. */
-    if (how->n_paths && !how->staged &&
+    if (how->n_paths && !how->staged && !how->by_hand &&
         ((how->untracked && git_stash_unfound (ctx, state, how, &made, said)) ||
          git_stash_uncovered (ctx, state, how, &made))) {
         git_stash_made_release (&made);
@@ -795,6 +838,29 @@ git_stash_push (git_context *ctx, struct git_state *state, const struct git_stas
 
     /* All is kept, so that it can go. */
     static const char *const hard[] = { "--hard", "-q" }, *const mixed[] = { "-q" };
+    if (how->by_hand) {
+        /* Only what was chosen is taken out of the files, or nothing where it does not
+           fit any more. */
+        bgit_diff_entry *changes = NULL;
+        size_t n = 0;
+        /* A change that was not chosen can be two lines away. */
+        git_stash_context = 1;
+        rc = bgit_diff_trees (&ctx->odb, state->head_tree, made.work_tree, &changes, &n) < 0 ||
+             git_stash_apply_patch (ctx, "-R", changes, n);
+        git_stash_context = -1;
+        bgit_diff_free (changes, n);
+        if (rc) rc = how->quiet ? 1 : git_stash_complain ("Cannot remove worktree changes");
+        else if (!how->keep) {
+            const char **words = xmalloc ((size_t) (how->n_paths + 2) * sizeof *words);
+            words[0] = "-q";
+            words[1] = "--";
+            for (int i = 0; i < how->n_paths; i++) words[i + 2] = how->said[i];
+            rc = git_stash_run (ctx, git_cmd_reset, words, how->n_paths + 2);
+            free (words);
+        }
+        git_stash_made_release (&made);
+        return rc;
+    }
     if (how->staged) {
         rc = git_stash_unstage_files (ctx, state, &made) < 0
              ? how->quiet ? 1 : git_stash_complain ("Cannot remove worktree changes")
@@ -1386,7 +1452,7 @@ git_stash_save (git_context *ctx, WORD_LIST *args, int save, int assumed)
     struct git_stash_how how = { NULL };
     const char *list[git_words (args) + 1], **paths = list;
     const char *file = NULL, *value;
-    int n = 0, no_more = 0, nul = 0, by_hand = 0;
+    int n = 0, no_more = 0, nul = 0, by_hand = 0, keep_said = -1;
     WORD_LIST *p = args;
     for (; p; p = p->next) {
         const char *w = p->word->word;
@@ -1397,8 +1463,8 @@ git_stash_save (git_context *ctx, WORD_LIST *args, int save, int assumed)
                                   "to unexpected token '%s'", w);
             paths[n++] = w;
         }
-        else if (!strcmp (w, "-k") || !strcmp (w, "--keep-index")) how.keep = 1;
-        else if (!strcmp (w, "--no-keep-index")) how.keep = 0;
+        else if (!strcmp (w, "-k") || !strcmp (w, "--keep-index")) how.keep = keep_said = 1;
+        else if (!strcmp (w, "--no-keep-index")) how.keep = keep_said = 0;
         else if (!strcmp (w, "-S") || !strcmp (w, "--staged")) how.staged = 1;
         else if (!strcmp (w, "--no-staged")) how.staged = 0;
         else if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) how.quiet = 1;
@@ -1422,11 +1488,19 @@ git_stash_save (git_context *ctx, WORD_LIST *args, int save, int assumed)
         how.message = words = git_stash_words (said);
         dispose_words (said);
     }
-    if (by_hand)
-        return git_fatal ("choosing the changes by hand (-p) is not supported here; "
-                          "name the paths");
+    if (by_hand && file)
+        return git_fatal ("options '--pathspec-from-file' and '--patch' cannot be used together");
     int status = git_paths_given (file, nul, &paths, &n);
     if (status) return status;
+    if (by_hand && how.untracked)
+        return git_stash_complain ("Can't use --patch and --include-untracked or --all at the "
+                                   "same time");
+    how.by_hand = by_hand;
+    /* What is staged stays so, unless it is said otherwise. */
+    if (by_hand) {
+        how.staged = 0;
+        if (keep_said < 0) how.keep = 1;
+    }
     if (how.staged && how.untracked)
         return git_stash_complain ("Can't use --staged and --include-untracked or --all at "
                                    "the same time");
@@ -1435,6 +1509,7 @@ git_stash_save (git_context *ctx, WORD_LIST *args, int save, int assumed)
     if (git_paths_from_here (ctx, paths, n) < 0) status = git_fatal ("too many paths");
     how.paths = paths;
     how.n_paths = n;
+    how.said = said;
     struct git_state state;
     if (!status && git_state_load (ctx, &state) < 0) status = GIT_EXIT_FATAL;
     else if (!status) {

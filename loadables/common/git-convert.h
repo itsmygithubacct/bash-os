@@ -373,7 +373,7 @@ git_convert_safe (const char *path, const struct git_convert_how *how, int flags
                   struct git_eol_count before, int strip)
 {
     int wish = git_convert.safecrlf;
-    if (wish == GIT_SAFECRLF_NO || !(flags & BGIT_CONVERT_TELL) ||
+    if (wish == GIT_SAFECRLF_NO || git_convert_hushed || !(flags & BGIT_CONVERT_TELL) ||
         (flags & BGIT_CONVERT_AGAIN))
         return;
     struct git_eol_count after = before;

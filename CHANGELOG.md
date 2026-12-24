@@ -14,6 +14,11 @@ All notable changes to bash-os are recorded here. Versions follow
 
 - The attribute `merge` is heeded by `git merge`, `cherry-pick`, `revert`, `rebase`, `am -3` and `stash pop`: `-merge` and `merge=binary` keep ours and leave a conflict in place of joining the lines, `merge=union` takes both sides, and `merge=NAME` runs the command of `merge.NAME.driver`. So are `merge.default`, `merge.NAME.recursive` and `conflict-marker-size`. **Before, the lines of a file marked `-merge` were joined all the same**, so a file that must not be merged by lines could come out broken without a conflict.
 - The attribute `diff` is heeded by `git diff`, `log`, `show`, `blame`, `grep` and `commit -v`: `-diff` and `binary` show a file as binary, and `diff=NAME` follows `textconv`, `command`, `xfuncname`, `wordRegex`, `binary` and `algorithm` of `diff.NAME`. With it come `--textconv`, `--ext-diff`, `diff.external`, `GIT_EXTERNAL_DIFF`, `git cat-file --textconv`, and `-a` and `-I` of `git grep`.
+- **`-p` lets you choose by hand** what `git add`, `commit`, `reset`, `checkout`, `restore` and `stash` take, hunk by hunk, with Debian's questions, letters and help: splitting, editing a hunk with the check
+  whether it still applies, the list and the search, new files after `add -N`, deletions, changes of mode, `interactive.singleKey`, `interactive.diffFilter` and the colours of `color.interactive`.
+  A command that is killed at any point leaves every line that was not to go.
+- **`git add -i`, `git commit --interactive` and `git clean -i`** show Debian's menus and lists, with numbers, ranges, patterns and beginnings of names. What `clean -i` was not told to remove stays, and so does
+  what was added to the index while it asked.
 
 ### Fixes
 
@@ -52,6 +57,12 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git gc` packs the refs, and heeds `gc.packRefs`.
 - `git clone` of a bundle stands on the branch that Git takes, where several are at the commit of its HEAD.
 - A `packed-refs` that cannot be read stops a command that lists refs; it went on as if they were gone.
+- `git apply` puts a changed file in the place of the old one in one step. It took the old one away first, as Git does, so that one killed in between lost the file. A file that is changed by somebody else at that moment stays, and that is said.
+- `git clean` quotes odd names in its messages, columns of names are as wide as Git's in every locale, and a layout in `column.*` that does not exist is named with its setting.
+- `git diff-index --cached` shows a file that `git add -N` announced, as Git does.
+- `git apply --cached` takes a new file that `git add -N` announced, as Git does.
+- `git commit` and the other commands with an editor say `Terminal is dumb, but EDITOR unset` where there is no terminal to use one. They started `vi`, which waited for ever.
+- `git diff -- PATHS` reads only the files that are named. It read all that had changed, and warned about the line ends of files nobody asked for.
 - `git rebase` that was stopped by a full disk among several fixups goes on with the right message, and moves every branch of `--update-refs`.
   `git cherry-pick --abort` and `git merge --abort` that were killed can be given again: files that are back already are not in the way, where Debian's
   git refuses. `git switch` and `git merge` refuse with an empty `MERGE_HEAD` too.

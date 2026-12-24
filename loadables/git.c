@@ -488,6 +488,7 @@ static char git_convert_ref[1024], git_convert_treeish[41];
 static int git_convert_status = GIT_EXIT_FATAL;
 /* A merge driver failed: there is no result, not even one with conflicts. */
 static int git_merge_broke;
+static int git_convert_hushed;          /* no warnings of line ends now */
 
 /* Take VALUE, from KEY, for core.sharedRepository. 0, or -1 with a message. */
 static int
@@ -5815,10 +5816,18 @@ git_add_refresh (git_context *ctx, struct git_state *state,
            ? GIT_EXIT_FATAL : 0;
 }
 
+/* Choosing by hand, in git-by-hand.h: what is asked about, and what becomes of it. */
+enum git_hand_kind { HAND_ADD, HAND_STASH, HAND_UNSTAGE, HAND_TO_INDEX, HAND_DISCARD,
+                     HAND_DISCARD_BOTH, HAND_TO_BOTH, HAND_DISCARD_HEAD, HAND_TO_TREE };
+static int git_by_hand (git_context *ctx, enum git_hand_kind kind, const char *tree,
+                        const char *const *paths, int n_paths);
+static int git_by_menu (git_context *ctx, const char *const *paths, int n_paths);
+static const char *git_hand_index;      /* the index to work with, if not the usual one */
+
 static int
 git_cmd_add (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git add [-A | --all | --no-all] [-u | --update] "
+    const char *usage = "git add [-i | --interactive] [-p | --patch] [-A | --all | --no-all] [-u | --update] "
                         "[-N | --intent-to-add] [-n | --dry-run] [-v] "
                         "[-f | --force] [--chmod=(+|-)x] [--refresh] "
                         "[--renormalize] [--ignore-errors] [--ignore-missing] "
@@ -5826,8 +5835,8 @@ git_cmd_add (git_context *ctx, WORD_LIST *args)
                         "[--pathspec-from-file=<file> [--pathspec-file-nul]] "
                         "[--] [<pathspec>...]";
     int all = -1, held_only = 0, refresh = 0, missing = 0, no_more = 0;
-    int skip_errors = -1, nul = 0;
-    const char *mode = NULL, *file = NULL, *missing_part = NULL;
+    int skip_errors = -1, nul = 0, by_hand = 0, by_menu = 0, by_editor = 0;
+    const char *mode = NULL, *file = NULL;
     const char *room[git_words (args) + 1];
     const char **paths = room;
     int n = 0;
@@ -5859,17 +5868,22 @@ git_cmd_add (git_context *ctx, WORD_LIST *args)
         else if (!strcmp (w, "--no-pathspec-from-file")) file = NULL;
         else if (!strncmp (w, "--pathspec-from-file=", 21)) file = w + 21;
         else if (!strcmp (name, "pathspec-file-nul")) nul = on;
-        else if (GIT_ADD_IS ("-i", "interactive")) missing_part = on ? "--interactive" : NULL;
-        else if (GIT_ADD_IS ("-p", "patch")) missing_part = on ? "--patch" : NULL;
-        else if (GIT_ADD_IS ("-e", "edit")) missing_part = on ? "--edit" : NULL;
+        else if (GIT_ADD_IS ("-i", "interactive")) by_menu = on;
+        else if (GIT_ADD_IS ("-p", "patch")) by_hand = on;
+        else if (GIT_ADD_IS ("-e", "edit")) by_editor = on;
         else return git_usage (usage);
 #undef GIT_ADD_IS
     }
-    if (missing_part)
-        return git_fatal ("git add %s is not supported here", missing_part);
+    if (by_editor && !by_hand && !by_menu)
+        return git_fatal ("git add --edit is not supported here");
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
     if (!ctx->repo.work_tree)
         return git_fatal ("this operation must be run in a work tree");
+    if ((by_hand || by_menu) && (how.dry_run || file))
+        return git_fatal ("options '%s' and '--interactive/--patch' cannot be used together",
+                          how.dry_run ? "--dry-run" : "--pathspec-from-file");
+    if (by_hand) return git_by_hand (ctx, HAND_ADD, NULL, paths, n);
+    if (by_menu) return git_by_menu (ctx, paths, n);
     if (all > 0 && held_only)
         return git_fatal ("options '-A' and '-u' cannot be used together");
     if (missing && !how.dry_run)
@@ -6212,12 +6226,19 @@ git_columns_settle (git_context *ctx, struct git_columns *columns,
                     const char *key)
 {
     if (columns->on >= 0) return 0;
-    const char *general = bgit_config_get (&ctx->cfg, "column.ui");
-    const char *own = bgit_config_get (&ctx->cfg, key);
-    int bad = general ? git_columns_read (columns, general, 1) : 0;
-    if (!bad && own) bad = git_columns_read (columns, own, 1);
+    const char *const keys[] = { "column.ui", key };
+    for (int i = 0; i < 2; i++) {
+        const char *value = bgit_config_get (&ctx->cfg, keys[i]);
+        if (!value || !git_columns_read (columns, value, 1)) continue;
+        int level = 0;
+        for (size_t at = 0; at < ctx->cfg.n; at++)
+            if (!strcmp (ctx->cfg.entries[at].key, keys[i])) level = ctx->cfg.entries[at].level;
+        fprintf (stderr, "error: invalid %s mode %s\n", keys[i], value);
+        return level == 3 ? git_fatal ("unable to parse '%s' from command-line config", keys[i])
+                          : git_fatal ("bad config variable '%s'", keys[i]);
+    }
     if (columns->on < 0) columns->on = 0;
-    return bad;
+    return 0;
 }
 
 static int
@@ -6232,33 +6253,13 @@ git_screen_width (void)
     return 80;
 }
 
-/* How wide a name is on the screen. */
+static int git_text_width (const char *s, size_t len);
+
+/* How wide a name is on the screen, in UTF-8 whatever the locale, as with git. */
 static int
 git_shown_width (const char *name)
 {
-    int width = 0;
-    mbstate_t state;
-    memset (&state, 0, sizeof state);
-    while (*name) {
-        wchar_t c;
-        if (*name == '\033' && name[1] == '[') {
-            name += 2;
-            while (*name && !isalpha ((unsigned char) *name)) name++;
-            if (*name) name++;
-            continue;
-        }
-        size_t len = mbrtowc (&c, name, strlen (name), &state);
-        if (len == (size_t) -1 || len == (size_t) -2) {
-            memset (&state, 0, sizeof state);
-            len = 1;
-            width++;
-        } else {
-            int cells = wcwidth (c);
-            width += cells > 0 ? cells : 0;
-        }
-        name += len;
-    }
-    return width;
+    return git_text_width (name, strlen (name));
 }
 
 /* Set the widths of the columns that N names in ROWS rows make, and return
@@ -7858,6 +7859,7 @@ done:
    the editor came back happy, and -1 otherwise. */
 static void git_child_variable (const char *name, const char *value);
 static void git_settings_environment (void);
+static int git_advice_wanted (git_context *ctx, const char *name);
 static const char *git_edit_index;      /* the index git has in there, or NULL */
 
 static int
@@ -7871,11 +7873,24 @@ git_edit_file (git_context *ctx, const char *path, int sequence)
     }
     if (!editor || !*editor) editor = getenv ("GIT_EDITOR");
     if (!editor || !*editor) editor = bgit_config_get (&ctx->cfg, "core.editor");
-    if (!editor || !*editor) editor = getenv ("VISUAL");
+    char held[64];
+    const char *term = bgit_env ("TERM", held, sizeof held);
+    int dumb = !term || !strcmp (term, "dumb");
+    if ((!editor || !*editor) && !dumb) editor = getenv ("VISUAL");
     if (!editor || !*editor) editor = getenv ("EDITOR");
+    if ((!editor || !*editor) && dumb) {
+        fflush (stdout);
+        fprintf (stderr, "error: Terminal is dumb, but EDITOR unset\n");
+        return -1;
+    }
     if (!editor || !*editor) editor = "vi";
     if (!strcmp (editor, ":")) return 0;
     if (!git_index_kept) git_index_drop ();
+    int waiting = isatty (STDERR_FILENO) && git_advice_wanted (ctx, "waitingForEditor");
+    if (waiting) {
+        fflush (stdout);
+        fprintf (stderr, "hint: Waiting for your editor to close the file...%c", dumb ? '\n' : ' ');
+    }
 
     fflush (stdout);
     fflush (stderr);
@@ -7915,6 +7930,7 @@ git_edit_file (git_context *ctx, const char *path, int sequence)
     int status = 0;
     while (bos_waitpid (child, &status, 0) < 0 && errno == EINTR) ;
     for (int i = 0; i < 2; i++) sigaction (keys[i], &before[i], NULL);
+    if (waiting && !dumb) fputs ("\r\033[K", stderr);
     if (!WIFEXITED (status) || WEXITSTATUS (status)) {
         fprintf (stderr, "error: there was a problem with the editor '%s'\n", editor);
         return -1;
@@ -8914,9 +8930,9 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
         else if (!strcmp (w, "-o") || !strcmp (w, "--only")) only = 1;
         else if (!strcmp (w, "--no-only")) only = 0;
         else if (!strcmp (w, "-p") || !strcmp (w, "--patch") ||
-                 !strcmp (w, "--interactive")) by_hand = 1;
-        else if (!strcmp (w, "--no-patch") || !strcmp (w, "--no-interactive"))
-            by_hand = 0;
+                 !strcmp (w, "--interactive")) by_hand |= strcmp (w, "--interactive") ? 1 : 2;
+        else if (!strcmp (w, "--no-patch")) by_hand &= ~1;
+        else if (!strcmp (w, "--no-interactive")) by_hand &= ~2;
         else if (!strcmp (w, "--amend")) amend = 1;
         else if (!strcmp (w, "--no-amend")) amend = 0;
         else if (!strcmp (w, "--reset-author")) reset_author = 1;
@@ -9001,9 +9017,9 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
         return git_fatal ("options '%s' and '--interactive/-p/--patch' cannot be "
                           "used together", all ? "-a/--all"
                           : include ? "-i/--include" : "-o/--only");
-    if (by_hand)
-        return git_fatal ("choosing changes by hand (git commit --patch, "
-                          "--interactive) is not supported here");
+    if (by_hand && file)
+        return git_fatal ("options '--pathspec-from-file' and '--interactive/--patch' cannot "
+                          "be used together");
     status = git_paths_given (file, nul, &paths, &n_paths);
     if (status) return status;
     if (!n_paths && (include || (only && !amend)))
@@ -9026,7 +9042,7 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
     if (with_status < 0)
         with_status = bgit_config_bool (&ctx->cfg, "commit.status", 1);
     if (reword) only = allow_empty = 1;
-    if (n_paths && !include) only = 1;
+    if (n_paths && !include && !by_hand) only = 1;
     if (squash && reuse && edit < 0) edit = reedit;
 
     struct git_commit_job job = { .ctx = ctx };
@@ -9063,6 +9079,20 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
         struct git_stage_how stage = { 0 };
         status = git_stage_held (ctx, state, &stage);
     }
+    else if (by_hand && git_index_unmerged (state))
+        return git_commit_done (&job, git_commit_unmerged (state));
+    else if (by_hand) {
+        /* What is chosen goes into the new index behind the lock, and becomes the index
+           with the commit. */
+        git_hand_index = git_index_held.lock_path;
+        if (bgit_index_write (git_hand_index, state->index, state->n_index) < 0 ||
+            (by_hand == 2 ? git_by_menu (ctx, said, n_paths)        /* a -p too goes first */
+                          : git_by_hand (ctx, HAND_ADD, NULL, said, n_paths)) ||
+            git_state_reread (state, git_hand_index) < 0)
+            status = GIT_EXIT_FATAL;
+        git_hand_index = NULL;
+        if (status) git_fatal ("interactive add failed");
+    }
     else if (only || n_paths) {
         if (only) job.now = &job.part;
         for (size_t i = 0; only && i < state->n_index; i++)
@@ -9074,7 +9104,7 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
     }
     if (status) return git_commit_done (&job, status);
     struct git_state *now = job.now;
-    int kept_index = !all && !only && !n_paths;
+    int kept_index = !all && !only && !n_paths && !by_hand;
 
     /* What it stands on: the parents, and the tree it is compared with. */
     char parents[BGIT_MAX_PARENTS][41], before[41] = "";
@@ -12364,6 +12394,20 @@ git_diff_changed (git_context *ctx, const struct git_diff_format *format,
 
 /* The parts `git diff` is made of are commands too: diff-index and
    diff-files are the same comparisons told in the form a script reads. */
+/* The entries of the index that PATHS name, so that no other file is read. The entries
+   stay with the index. NULL stands for all of them. */
+static bgit_index_entry *
+git_diff_looked (const struct git_state *state, const char *const *paths, int n_paths, size_t *n)
+{
+    *n = state->n_index;
+    if (!n_paths || !state->n_index) return NULL;
+    bgit_index_entry *looked = xmalloc (state->n_index * sizeof *looked);
+    *n = 0;
+    for (size_t i = 0; i < state->n_index; i++)
+        if (git_path_named (state->index[i].path, paths, n_paths)) looked[(*n)++] = state->index[i];
+    return looked;
+}
+
 enum { GIT_DIFF_ITSELF, GIT_DIFF_INDEX, GIT_DIFF_FILES };
 
 static int
@@ -12540,6 +12584,8 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
     /* The index alone is held against it. */
     git_state_no_head = cached && !n_revs ? 1 : 2;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
+    /* diff-index --cached shows what add -N noted, where diff --cached does not. */
+    if (which == GIT_DIFF_INDEX && cached) format.ita_visible = 1;
     for (size_t i = 0; format.ita_visible && i < state.n_index; i++)
         state.index[i].flags2 &= (uint16_t) ~0x2000;
 
@@ -12551,6 +12597,8 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
     size_t n = 0;
     struct git_combined *both = NULL;
     size_t n_both = 0;
+    bgit_index_entry *looked = NULL;
+    size_t n_looked = 0;
     int rc = 0;
     if (of_blobs) {
         entries = blobs;
@@ -12591,9 +12639,11 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
         bgit_index_entry *files = NULL, *working = NULL;
         size_t n_files = 0, n_working = 0;
         git_index_freshen (ctx, state.index, state.n_index, NULL);
+        looked = git_diff_looked (&state, paths, n_paths, &n_looked);
         if (bgit_read_tree (&ctx->odb, tree, &files, &n_files) < 0 ||
-            bgit_worktree_entries (&ctx->repo, &ctx->odb, NULL, state.index,
-                                   state.n_index, &working, &n_working) < 0) {
+            bgit_worktree_entries (&ctx->repo, &ctx->odb, NULL, looked ? looked : state.index,
+                                   n_looked, &working, &n_working) < 0) {
+            free (looked);
             bgit_index_free_entries (files, n_files);
             git_state_release (&state);
             return GIT_EXIT_FATAL;
@@ -12631,9 +12681,11 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
     } else {
         if (format.copies > 1) git_whole_old_add (state.index, state.n_index);
         git_index_freshen (ctx, state.index, state.n_index, NULL);
-        rc = bgit_diff_index_worktree (&ctx->repo, &ctx->odb, state.index,
-                                       state.n_index, &entries, &n);
+        looked = git_diff_looked (&state, paths, n_paths, &n_looked);
+        rc = bgit_diff_index_worktree (&ctx->repo, &ctx->odb, looked ? looked : state.index,
+                                       n_looked, &entries, &n);
     }
+    free (looked);
     if (rc < 0) {
         git_state_release (&state);
         return git_fatal ("cannot compare");
@@ -14160,12 +14212,14 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
                         "(-b | -B) <new-branch> | --orphan <new-branch>] "
                         "[--no-guess] [--ignore-other-worktrees] [<branch>] "
                         "| [<tree-ish>] [--] <path>... | (--ours | --theirs | -m | "
-                        "--conflict=<style>) [--] <path>...";
+                        "--conflict=<style>) [--] <path>...\n"
+                        "       git checkout (-p | --patch) [<tree-ish>] [--] [<path>...]";
     struct git_sides sides = { 0, 0, 0, 0, NULL };
     const char *create = NULL, *target = NULL, *orphan = NULL;
     int words = git_words (args), n_paths = 0, dashes = 0, before = 0;
     const char *paths[words + 1], *given[words + 1];
     int again = 0, detach = 0, force = 0, quiet = 0, track = -1, guess = -1, others = 0;
+    int by_hand = 0, overlay = 0, logged = 0;
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word, *value;
@@ -14186,15 +14240,17 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
         else if ((value = git_option_value (&p, NULL, "--orphan"))) orphan = value;
         else if (!strcmp (w, "--detach") || !strcmp (w, "-d")) detach = 1;
         else if (!strcmp (w, "-f") || !strcmp (w, "--force")) force = 2;
-        else if (!strcmp (w, "-l")) ;           /* every branch has a log here */
+        else if (!strcmp (w, "-l")) logged = 1; /* every branch has a log here */
+        else if (!strcmp (w, "-p") || !strcmp (w, "--patch")) by_hand = 1;
+        else if (!strcmp (w, "--no-patch")) by_hand = 0;
         else if (!strcmp (w, "-t")) track = 1;
         else if (!strncmp (w, "--track", 7) || !strcmp (w, "--no-track"))
             trouble = git_track_option (w, &track);
         else if (!strcmp (w, "--guess")) guess = 1;
         else if (!strcmp (w, "--no-guess")) guess = 0;
         else if (!strcmp (w, "--ignore-other-worktrees")) others = 1;
-        else if (!strcmp (w, "--overlay") || !strcmp (w, "--no-progress") ||
-                 !strcmp (w, "--progress")) ;
+        else if (!strcmp (w, "--overlay")) overlay = 1;
+        else if (!strcmp (w, "--no-progress") || !strcmp (w, "--progress")) ;
         else if ((trouble = git_sides_option (&sides, w, 1)) == 1) trouble = 0;
         else if (!trouble) return git_usage (usage);
         if (trouble) return trouble;
@@ -14253,6 +14309,29 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
     n_paths -= first;
     memmove (paths, paths + first, (size_t) n_paths * sizeof *paths);
     memcpy (given, paths, (size_t) n_paths * sizeof *paths);
+    if (by_hand) {
+        char made[41];
+        if (create || orphan)
+            return git_fatal ("Cannot update paths and switch to branch '%s' at the same time.",
+                              create ? create : orphan);
+        if (logged || force || detach)
+            return git_fatal ("'%s' cannot be used with updating paths",
+                              logged ? "-l" : force ? "--force" : "--detach");
+        if (overlay)
+            return git_fatal ("options '%s' and '%s' cannot be used together", "-p", "--overlay");
+        if (target && (sides.side || sides.merge))
+            return git_fatal ("'--merge', '--ours', or '--theirs' cannot be used when checking out of a tree");
+        if (sides.merge)
+            return git_fatal ("options '%s' and '%s' cannot be used together", "--merge", "--patch");
+        if (!ctx->repo.work_tree)
+            return git_fatal ("this operation must be run in a work tree");
+        if (target && (git_resolve (ctx, target, id, NULL) < 0 ||
+                       bgit_peel_to_type (&ctx->odb, id, BGIT_TREE, made) < 0))
+            return git_fatal ("unable to read tree (%s)", target);
+        int head = target && (!strcmp (target, "HEAD") || !strcmp (target, "@"));
+        return git_by_hand (ctx, !target ? HAND_DISCARD : head ? HAND_DISCARD_BOTH : HAND_TO_BOTH,
+                            target ? id : NULL, given, n_paths);
+    }
     if (n_paths && detach)
         return git_fatal ("git checkout: --detach does not take a path argument '%s'",
                           paths[0]);
@@ -14395,9 +14474,10 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git restore [-q] [-S | --staged] [-W | --worktree] "
                         "[-s <tree> | --source=<tree>] [--ours | --theirs | -m | "
-                        "--conflict=<style> | --ignore-unmerged] <path>...";
+                        "--conflict=<style> | --ignore-unmerged] <path>...\n"
+                        "       git restore (-p | --patch) [<options>] [-s <tree>] [<path>...]";
     struct git_sides sides = { 0, 0, 0, 0, NULL };
-    int staged = 0, worktree = 0, no_more = 0;
+    int staged = 0, worktree = 0, no_more = 0, by_hand = 0;
     const char *source = NULL;
     const char *paths[git_words (args)], *given[git_words (args)], *whole[git_words (args)];
     int n_paths = 0;
@@ -14408,6 +14488,8 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
         if (!no_more && (!strcmp (w, "-S") || !strcmp (w, "--staged"))) staged = 1;
         else if (!no_more && (!strcmp (w, "-W") || !strcmp (w, "--worktree"))) worktree = 1;
         else if (!no_more && (!strcmp (w, "-q") || !strcmp (w, "--quiet"))) sides.quiet = 1;
+        else if (!no_more && (!strcmp (w, "-p") || !strcmp (w, "--patch"))) by_hand = 1;
+        else if (!no_more && !strcmp (w, "--no-patch")) by_hand = 0;
         else if (!no_more && !strncmp (w, "--source=", 9)) source = w + 9;
         else if (!no_more && (!strcmp (w, "-s") || !strcmp (w, "--source")) && p->next) {
             source = p->next->word->word; p = p->next;
@@ -14420,7 +14502,7 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
         else if (n_paths < (int) (sizeof paths / sizeof *paths)) paths[n_paths++] = w;
         else return git_fatal ("too many paths");
     }
-    if (!n_paths) return git_usage (usage);
+    if (!n_paths && !by_hand) return git_usage (usage);
     if (!staged && !worktree) worktree = 1;      /* git's default */
     if (staged && sides.side) return git_fatal ("'%s' or '%s' cannot be used with %s", "--ours", "--theirs", "--staged");
     if (staged && sides.merge) return git_fatal ("'%s' or '%s' cannot be used with %s", "--merge", "--conflict", "--staged");
@@ -14430,6 +14512,24 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
         return git_fatal ("git restore: --ours/--theirs, --ignore-unmerged and --merge are incompatible when\n"
                           "checking out of the index.");
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    if (by_hand) {
+        char id[41], made[41];
+        const char *rev = source ? source : staged ? "HEAD" : NULL;
+        if (sides.skip) return git_fatal ("'%s' cannot be used with updating paths", "--ignore-unmerged");
+        if (sides.merge)
+            return git_fatal ("options '%s' and '%s' cannot be used together", "--merge", "--patch");
+        if (!ctx->repo.work_tree)
+            return git_fatal ("this operation must be run in a work tree");
+        if (rev && (git_resolve (ctx, rev, id, NULL) < 0 ||
+                    bgit_peel_to_type (&ctx->odb, id, BGIT_TREE, made) < 0))
+            return git_fatal ("could not resolve %s", rev);
+        int head = rev && (!strcmp (rev, "HEAD") || !strcmp (rev, "@"));
+        return git_by_hand (ctx, !rev ? HAND_DISCARD
+                                 : !staged ? head ? HAND_DISCARD_HEAD : HAND_TO_TREE
+                                 : !worktree ? head ? HAND_UNSTAGE : HAND_TO_INDEX
+                                 : head ? HAND_DISCARD_BOTH : HAND_TO_BOTH,
+                            rev && head ? "HEAD" : rev ? id : NULL, paths, n_paths);
+    }
     memcpy (given, paths, (size_t) n_paths * sizeof *paths);
     /* A path was written from where the command was run. */
     if (git_paths_from_here (ctx, paths, n_paths) < 0)
@@ -14533,8 +14633,9 @@ static int
 git_cmd_reset (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git reset [--soft | --mixed | --hard | --merge | --keep] [-q] "
-                        "[<commit>] [-- <path>...]";
-    int soft = 0, hard = 0, merge = 0, keep = 0, no_more = 0, quiet = 0;
+                        "[<commit>] [-- <path>...]\n"
+                        "       git reset (-p | --patch) [<commit>] [-- <path>...]";
+    int soft = 0, hard = 0, merge = 0, keep = 0, no_more = 0, quiet = 0, mode = 0, by_hand = 0;
     const char *commit_name = NULL;
     const char *paths[git_words (args)], *given[git_words (args)];
     int n_paths = 0;
@@ -14545,12 +14646,15 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
         if (!no_more && (!strcmp (w, "--soft") || !strcmp (w, "--mixed") ||
                          !strcmp (w, "--hard") || !strcmp (w, "--merge") ||
                          !strcmp (w, "--keep"))) {
+            mode = 1;
             soft = w[2] == 's';
             hard = w[2] == 'h';
             keep = w[2] == 'k';
             merge = !strcmp (w, "--merge");
         }
         else if (!no_more && (!strcmp (w, "-q") || !strcmp (w, "--quiet"))) quiet = 1;
+        else if (!no_more && (!strcmp (w, "-p") || !strcmp (w, "--patch"))) by_hand = 1;
+        else if (!no_more && !strcmp (w, "--no-patch")) by_hand = 0;
         else if (!no_more && w[0] == '-' && w[1]) return git_usage (usage);
         else if (!no_more && !commit_name && !n_paths) commit_name = w;
         else if (n_paths < (int) (sizeof paths / sizeof *paths)) paths[n_paths++] = w;
@@ -14569,6 +14673,21 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
             n_paths++;
             commit_name = NULL;
         }
+    }
+    if (by_hand) {
+        const char *rev = commit_name ? commit_name : "HEAD";
+        char at[41], made[41];
+        int head = !strcmp (rev, "HEAD") || !strcmp (rev, "@");
+        if (git_resolve (ctx, rev, at, NULL) < 0) {
+            if (commit_name && !head) return git_fatal_ambiguous (rev);
+            if (commit_name) return git_fatal_ambiguous (rev);
+            strcpy (at, "4b825dc642cb6eb9a060e54bf8d69288fbee4904");
+        } else if (bgit_peel_to_type (&ctx->odb, at, BGIT_TREE, made) < 0)
+            return git_fatal ("Could not parse object '%s'.", rev);
+        if (mode)
+            return git_fatal ("options '--patch' and '--{hard,mixed,soft}' cannot be used "
+                              "together");
+        return git_by_hand (ctx, head ? HAND_UNSTAGE : HAND_TO_INDEX, at, paths, n_paths);
     }
     memcpy (given, paths, (size_t) n_paths * sizeof *paths);
     /* A path was written from where the command was run. */
@@ -15553,8 +15672,15 @@ git_apply_in_way (const struct git_apply_plan *plan, const struct git_state *sta
                   const char *full, const char *name, unsigned mode, int with_index, int cached)
 {
     struct stat st;
-    int staged = with_index && git_index_lookup (state->index, state->n_index, name);
+    const bgit_index_entry *entry = with_index ? git_index_lookup (state->index, state->n_index, name) : NULL;
     if (git_apply_gone (plan, name)) return 0;
+    /* One that git add -N only announced has nothing in the index yet. */
+    int announced = entry && entry->flags2 & 0x2000, staged = entry && !announced;
+    if (announced && !cached) {
+        fflush (stdout);
+        fprintf (stderr, "error: %s: does not match index\n", name);
+        return 1;
+    }
     if (!staged && (cached || !git_apply_there (full, &st) ||
                     (S_ISDIR (st.st_mode) &&
                      (mode == 0160000 || git_apply_clears (plan, full, name)))))
@@ -15563,6 +15689,66 @@ git_apply_in_way (const struct git_apply_plan *plan, const struct git_state *sta
     fprintf (stderr, "error: %s: already exists in %s\n", name,
              staged ? "index" : "working directory");
     return 1;
+}
+
+/* A file that is written in place of one the user has changed goes to the disk before
+   it gets its name. */
+static int git_apply_synced;
+
+/* Did somebody change FULL, the file NAME, since it was read for FILE? Then it stays as
+   it is, and that is said. */
+static int
+git_apply_changed (const struct git_apply_file *file, const char *full, const char *name)
+{
+    struct stat st;
+    if (!file->is_seen || strcmp (file->old_path, name) || (lstat (full, &st) == 0 && st.st_size == file->seen.st_size &&
+                           st.st_ino == file->seen.st_ino && st.st_mode == file->seen.st_mode &&
+                           st.st_mtim.tv_sec == file->seen.st_mtim.tv_sec &&
+                           st.st_mtim.tv_nsec == file->seen.st_mtim.tv_nsec &&
+                           st.st_ctim.tv_sec == file->seen.st_ctim.tv_sec &&
+                           st.st_ctim.tv_nsec == file->seen.st_ctim.tv_nsec)) return 0;
+    fflush (stdout);
+    fprintf (stderr, "error: %s: changed while the patch was applied; it stays as it is\n", name);
+    return 1;
+}
+
+/* Write the file NAME at FULL, for which there may be one with changes that nobody has a
+   copy of: the new one takes its place in one step. */
+static int
+git_apply_write (const struct git_apply_file *file, const char *full, const char *name,
+                 const unsigned char *data, size_t len, unsigned mode)
+{
+    struct stat st;
+    if (S_ISREG (mode) && lstat (full, &st) == 0 && S_ISREG (st.st_mode)) {
+        const char *slash = strrchr (full, '/');
+        char beside[4200];
+        bgit_lock lock;
+        snprintf (beside, sizeof beside, "%.*s/.git-apply-%ld", slash ? (int) (slash - full) : 1,
+                  slash ? full : ".", (long) getpid ());
+        char *own = strdup (full);
+        if (!own || bgit_lock_try (&lock, beside, 0) < 0) {
+            fflush (stdout);
+            fprintf (stderr, "error: unable to write file '%s': %s\n", name, strerror (errno));
+            free (own);
+            return -1;
+        }
+        free (lock.path);
+        lock.path = own;
+        if (fchmod (lock.fd, (mode == 0100755 ? 0777 : 0666) & ~bgit_umask ()) < 0 ||
+            bgit_lock_write (&lock, data, len) < 0 || (git_apply_synced && fsync (lock.fd) < 0)) {
+            fflush (stdout);
+            fprintf (stderr, "error: unable to write file '%s': %s\n", name, strerror (errno));
+            bgit_lock_rollback (&lock);
+            return -1;
+        }
+        if (git_apply_changed (file, full, name)) {
+            bgit_lock_rollback (&lock);
+            return -1;
+        }
+        return bgit_lock_commit (&lock);
+    }
+    if (git_apply_changed (file, full, name)) return -1;
+    return bgit_checkout_write (full, data, len, mode);
 }
 
 /* Take a file away, or the folder of a submodule if it is empty, and the
@@ -16067,6 +16253,8 @@ git_apply_run (git_context *ctx, WORD_LIST *args, char **held)
                     before = git_apply_submodule (file, with_index ? known : NULL, &before_len);
                     goto have_it;
                 }
+                file->seen = st;
+                file->is_seen = 1;
                 const char *source_name;
                 int parent = bgit_worktree_parent (source, 0, &source_name);
                 int fd = -1, read_rc = -1;
@@ -16181,8 +16369,10 @@ have_it:
         *done = 1;
         if (!cached && (git_apply_full_path (ctx, from, source, sizeof source) < 0 ||
                         (git_apply_there (source, &st) &&
-                         git_apply_remove (from, source, files[i].was_mode) < 0)))
-            status = git_fatal ("cannot remove '%s'", from);
+                         ((status = git_apply_changed (&files[i], source, from)) ||
+                          git_apply_remove (from, source, files[i].was_mode) < 0))))
+            status = status ? status : git_fatal ("cannot remove '%s'", from);
+        if (status) break;
         if (with_index) bgit_index_remove_path (&state.index, &state.n_index, (char *) from);
     }
     if (!status && !check) {
@@ -16212,8 +16402,8 @@ have_it:
                     if (!folder) wrote = git_apply_folder (full);
                 } else {
                     if (folder) git_apply_empty_dir (full);
-                    wrote = bgit_checkout_write (full, shown ? shown : (unsigned char *) results[i],
-                                                 shown_len, mode);
+                    wrote = git_apply_write (file, full, target, shown ? shown
+                                             : (unsigned char *) results[i], shown_len, mode);
                 }
                 free (shown);
                 if (wrote < 0) {
@@ -16456,6 +16646,8 @@ git_hush_end (const struct git_hush *hush)
 
 #include "git-merge-way.h"
 #include "git-am.h"
+#include "git-by-hand.h"
+#include "git-by-menu.h"
 
 /* Is a piece of git's advice still wanted? Each hint has a name under
    advice., and setting it false turns that hint off. */

@@ -31,6 +31,8 @@ struct git_apply_file {
     int maybe_new;                      /* new unless the file is there */
     unsigned was_mode;                  /* of the file the patch meets */
     unsigned mode;                      /* that it is to have */
+    struct stat seen;                   /* the file as it was when it was read, */
+    int is_seen;                        /* if it was */
     int rewritten;                      /* how much of it is not what it was */
     int score;                          /* how alike the two names' files are */
     unsigned old_mode, new_mode;
