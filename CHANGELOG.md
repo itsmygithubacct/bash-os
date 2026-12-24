@@ -34,6 +34,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- git attributes: a name in quotes counted only with one blank behind it, so `"my key"  filter=crypt` stored the file as it was, without the filter. A line with a word that cannot be an attribute, such as a comment at its end, is dropped with a message, as git does it, and `export-ignore=set` is a value and not the attribute.
 - **`git add` could change files in subfolders** when `.gitattributes` has a rule with a slash in front, such as `/*.txt text`: it was taken for the
   folders below as well, and line ends were converted there. It holds only for the folder itself, as in Git, also for filters.
 - **`git archive` put files into the archive that were marked `export-ignore`**, and in a subfolder it packed the whole repository.

@@ -35257,7 +35257,10 @@ struct git_attr_rule {
 struct git_attr_state {
     struct git_attr_rule *rules;
     size_t n_rules, cap_rules;
-    struct { char *name, *value; } *values;
+    struct {
+        char *name, *value;
+        int given;          /* the value stood behind a '=': "set" is a word then */
+    } *values;
     size_t n_values, cap_values;
 };
 
@@ -35278,7 +35281,7 @@ git_attr_release (struct git_attr_state *s)
 }
 
 static int
-git_attr_value (struct git_attr_state *s, const char *name, const char *value)
+git_attr_value (struct git_attr_state *s, const char *name, const char *value, int given)
 {
     size_t i = 0;
     while (i < s->n_values && strcmp (s->values[i].name, name)) i++;
@@ -35299,62 +35302,134 @@ git_attr_value (struct git_attr_state *s, const char *name, const char *value)
     if (value && !copy) return -1;
     free (s->values[i].value);
     s->values[i].value = copy;
+    s->values[i].given = given;
     return 0;
 }
 
-/* Keep all rules until every file has been read: a macro may be defined in a
-   stronger file than the rule that uses it. */
+/* Say once what is wrong with a line of attributes. */
+static void
+git_attr_complain (const char *word, size_t len, const char *wrong, const char *source, long number)
+{
+    static struct git_text said;
+    struct git_text now = { NULL, 0, 0 };
+    git_text_put (&now, "\n");
+    git_text_add (&now, word, len);
+    git_text_printf (&now, "%s: %s:%ld\n", wrong, source, number);
+    if (!said.s || !strstr (said.s, now.s)) {
+        git_text_put (&said, now.s);
+        fflush (stdout);
+        fputs (now.s + 1, stderr);
+    }
+    free (now.s);
+}
+
 static int
-git_attr_read (struct git_attr_state *s, FILE *f, const char *base)
+git_attr_name_fits (const char *name, size_t len)
+{
+    for (size_t i = 0; i < len; i++)
+        if (!strchr ("-._0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", name[i])) return 0;
+    return len && *name != '-' && (len < 8 || strncmp (name, "builtin_", 8));
+}
+
+/* Can the words of a line be used? One that is no name spoils the whole line. */
+static int
+git_attr_words_fit (const char *words, const char *source, long number)
+{
+    static const char blank[] = " \t\r\n";
+    for (const char *at = words + strspn (words, blank); *at; at += strspn (at, blank)) {
+        int sign = *at == '-' || *at == '!';
+        size_t whole = strcspn (at, blank), len = whole - (size_t) sign;
+        const char *name = at + sign, *equals = memchr (name, '=', len);
+        if (equals) len = (size_t) (equals - name);
+        if (!git_attr_name_fits (name, len)) {
+            git_attr_complain (name, len, " is not a valid attribute name", source, number);
+            return 0;
+        }
+        at += whole;
+    }
+    return 1;
+}
+
+/* Take the quotes off the word at P. Returns what stands behind it, or NULL
+   where it is not a word in quotes as git writes them. */
+static char *
+git_attr_unquote (char *p)
+{
+    static const char letters[] = "abfnrtv\\\"", bytes[] = "\a\b\f\n\r\t\v\\\"";
+    char *read = p + 1, *write = p;
+    for (const char *at = read; *at != '"'; at++) {
+        if (!*at || *at == '\n') return NULL;
+        if (*at != '\\') continue;
+        at++;
+        if (*at >= '0' && *at <= '3' && at[1] >= '0' && at[1] <= '7' && at[2] >= '0' && at[2] <= '7') at += 2;
+        else if (!*at || !strchr (letters, *at)) return NULL;
+    }
+    while (*read != '"') {
+        if (*read != '\\') {
+            *write++ = *read++;
+            continue;
+        }
+        const char *letter = strchr (letters, *++read);
+        if (letter) *write++ = bytes[letter - letters];
+        else {
+            *write++ = (char) ((read[0] - '0') * 64 + (read[1] - '0') * 8 + read[2] - '0');
+            read += 2;
+        }
+        read++;
+    }
+    *write = '\0';
+    return read + 1;
+}
+
+/* Keep all rules until every file has been read: a macro may be defined in a
+   stronger file than the rule that uses it. SOURCE is the name of the file in
+   messages. A macro counts only in the topmost file, where BASE is empty. */
+static int
+git_attr_read (struct git_attr_state *s, FILE *f, const char *base, const char *source)
 {
     if (!f) return 0;
     char *line = NULL;
     size_t cap = 0;
     int rc = 0;
-    while (bgit_getline (&line, &cap, f) >= 0) {
+    for (long number = 1; bgit_getline (&line, &cap, f) >= 0; number++) {
+        static const char blank[] = " \t\r\n";
         char *p = line;
-        while (*p == ' ' || *p == '\t') p++;
-        if (!*p || *p == '#' || *p == '\n') continue;
-        char *end = p;
-        if (*p == '"') {
-            end++;
-            while (*end && *end != '\n') {
-                if (*end == '\\' && end[1]) { end += 2; continue; }
-                if (*end == '"') break;
-                end++;
+        /* A mark of the encoding is skipped in a file, but not in a blob. */
+        if (number == 1 && fileno (f) >= 0 && !strncmp (p, "\357\273\277", 3)) p += 3;
+        p += strspn (p, blank);
+        if (!*p || *p == '#') continue;
+        if (*base && !strncmp (p, "[attr]", 6) && p[6] && !strchr (blank, p[6])) {
+            git_attr_complain (p, strcspn (p, "\n"), " not allowed", source, number);
+            continue;
+        }
+        char *end = *p == '"' ? git_attr_unquote (p) : NULL;
+        if (!end) {
+            end = p + strcspn (p, blank);
+            if (*end) *end++ = '\0';
+        }
+        int macro = !strncmp (p, "[attr]", 6) && p[6];
+        if (macro && *base) {
+            git_attr_complain (p, strlen (p), " not allowed", source, number);
+            continue;
+        }
+        end += strspn (end, blank);
+        end[strcspn (end, "\n")] = '\0';
+        if (macro) {
+            p += 6;
+            if (!git_attr_name_fits (p, strlen (p))) {
+                git_attr_complain (p, strlen (p), " is not a valid attribute name", source, number);
+                continue;
             }
-            if (*end != '"') continue;
-            end++;
-        } else
-            while (*end && *end != ' ' && *end != '\t' && *end != '\r' &&
-                   *end != '\n') end++;
-        if (!*end) continue;
-        *end++ = '\0';
-        while (*end == ' ' || *end == '\t') end++;
-        end[strcspn (end, "\r\n")] = '\0';
-        if (!*end) continue;
-        if (*p == '"') {
-            char *read = p + 1, *write = p;
-            while (*read && read < end - 2) {
-                if (*read == '\\' && read + 1 < end - 2) {
-                    read++;
-                    if (*read == 'n') *write++ = '\n';
-                    else if (*read == 't') *write++ = '\t';
-                    else if (*read == 'r') *write++ = '\r';
-                    else if (*read >= '0' && *read <= '7') {
-                        int value = 0, digits = 0;
-                        while (digits < 3 && read < end - 2 &&
-                               *read >= '0' && *read <= '7') {
-                            value = value * 8 + (*read++ - '0');
-                            digits++;
-                        }
-                        *write++ = (char) value;
-                        continue;
-                    } else *write++ = *read;
-                    read++;
-                } else *write++ = *read++;
+        }
+        if (!git_attr_words_fit (end, source, number)) continue;
+        if (!macro && *p == '!') {
+            static int told;
+            if (!told++) {
+                fflush (stdout);
+                fputs ("warning: Negative patterns are ignored in git attributes\n"
+                       "Use '\\!' for literal leading exclamation.\n", stderr);
             }
-            *write = '\0';
+            continue;
         }
         if (s->n_rules == s->cap_rules) {
             size_t next = s->cap_rules ? s->cap_rules * 2 : 32;
@@ -35364,8 +35439,8 @@ git_attr_read (struct git_attr_state *s, FILE *f, const char *base)
             s->cap_rules = next;
         }
         struct git_attr_rule *r = &s->rules[s->n_rules];
-        r->macro = !*base && !strncmp (p, "[attr]", 6);
-        r->pattern = strdup (r->macro ? p + 6 : p);
+        r->macro = macro;
+        r->pattern = strdup (p);
         r->words = strdup (end);
         r->base = strdup (base);
         if (!r->pattern || !r->words || !r->base) {
@@ -35443,16 +35518,15 @@ git_attr_words (struct git_attr_state *s, const char *words, int depth)
     char *copy = strdup (words);
     if (!copy) return -1;
     char *save = NULL;
-    for (char *word = strtok_r (copy, " \t", &save); word;
-         word = strtok_r (NULL, " \t", &save)) {
+    for (char *word = strtok_r (copy, " \t\r", &save); word;
+         word = strtok_r (NULL, " \t\r", &save)) {
         const char *name = word, *value = "set";
         int bare = 1;
         if (*name == '-') { name++; value = "unset"; }
         else if (*name == '!') { name++; value = NULL; }
         char *eq = strchr (word, '=');
-        if (eq && name == word) {
-            *eq = '\0'; value = eq + 1; bare = 0;
-        }
+        if (eq) *eq = '\0';             /* with a sign in front what follows says nothing */
+        if (eq && name == word) { value = eq + 1; bare = 0; }
         if (!*name) { free (copy); return -1; }
         if (depth < 8 && bare && name == word) {
             const char *macro = !strcmp (name, "binary")
@@ -35464,7 +35538,7 @@ git_attr_words (struct git_attr_state *s, const char *words, int depth)
                 free (copy); return -1;
             }
         }
-        if (git_attr_value (s, name, value) < 0) {
+        if (git_attr_value (s, name, value, !bare) < 0) {
             free (copy); return -1;
         }
     }
@@ -35494,10 +35568,10 @@ git_attr_load (git_context *ctx, const char *path, int cached,
 {
     char source[8192];
     git_attr_global (&ctx->cfg, source, sizeof source);
-    if (git_attr_read (s, bgit_attr_fopen (source), "") < 0) return -1;
+    if (git_attr_read (s, bgit_attr_fopen (source), "", source) < 0) return -1;
     if (git_attr_read (s,
                        git_attr_open (ctx, ".gitattributes", cached,
-                                      entries, count), "") < 0) return -1;
+                                      entries, count), "", ".gitattributes") < 0) return -1;
     for (const char *slash = strchr (path, '/'); slash;
          slash = strchr (slash + 1, '/')) {
         size_t len = (size_t) (slash - path);
@@ -35508,11 +35582,11 @@ git_attr_load (git_context *ctx, const char *path, int cached,
         memcpy (base, source, len + 1);
         snprintf (source + len, sizeof source - len, "/.gitattributes");
         if (git_attr_read (s, git_attr_open (ctx, source, cached,
-                                                  entries, count), base) < 0)
+                                                  entries, count), base, source) < 0)
             return -1;
     }
     snprintf (source, sizeof source, "%s/info/attributes", ctx->repo.git_dir);
-    if (git_attr_read (s, bgit_attr_fopen (source), "") < 0) return -1;
+    if (git_attr_read (s, bgit_attr_fopen (source), "", source) < 0) return -1;
     for (size_t i = 0; i < s->n_rules; i++)
         if (git_attr_match (&s->rules[i], path) &&
             git_attr_words (s, s->rules[i].words, 0) < 0) return -1;
@@ -35563,7 +35637,7 @@ git_archive_read_rules (const char *path, const char *base)
             lstat (full, &st) < 0 || !S_ISREG (st.st_mode))
             return;
         FILE *file = bgit_attr_fopen (full);
-        bad = !file || git_attr_read (&git_archive_from.rules, file, base) < 0;
+        bad = !file || git_attr_read (&git_archive_from.rules, file, base, path) < 0;
     } else for (size_t i = 0; i < files->n; i++) {
         if (strcmp (files->files[i].path, path)) continue;
         enum bgit_type type;
@@ -35572,16 +35646,11 @@ git_archive_read_rules (const char *path, const char *base)
         bad = bgit_odb_read (&ctx->odb, files->files[i].sha, &type, &data, &n) < 0;
         FILE *file = bad || !n ? NULL : fmemopen (data, n, "r");
         if (!bad && n)
-            bad = !file || git_attr_read (&git_archive_from.rules, file, base) < 0;
+            bad = !file || git_attr_read (&git_archive_from.rules, file, base, path) < 0;
         free (data);
         break;
     }
     if (bad) exit (git_fatal ("cannot read %s", path));
-    /* A macro counts only in the topmost file. */
-    for (size_t i = 0; *base && i < git_archive_from.rules.n_rules; i++) {
-        struct git_attr_rule *rule = &git_archive_from.rules.rules[i];
-        if (rule->macro && *rule->base) *rule->pattern = '\0';
-    }
 }
 
 static void
@@ -35631,7 +35700,7 @@ git_archive_asks (const char *path, int is_dir, const char *name)
         free (dir);
         git_archive_from.dir = strndup (path, len);
         git_attr_global (&git_archive_from.ctx->cfg, source, sizeof source);
-        git_attr_read (rules, bgit_attr_fopen (source), "");
+        git_attr_read (rules, bgit_attr_fopen (source), "", source);
         git_archive_read_rules (".gitattributes", "");
         for (size_t at = 0; at < len; at++) {
             while (at < len && path[at] != '/') at++;
@@ -35642,7 +35711,7 @@ git_archive_asks (const char *path, int is_dir, const char *name)
         }
         snprintf (source, sizeof source, "%s/info/attributes",
                   *repo->common_dir ? repo->common_dir : repo->git_dir);
-        git_attr_read (rules, bgit_attr_fopen (source), "");
+        git_attr_read (rules, bgit_attr_fopen (source), "", source);
     }
     for (size_t i = 0; i < rules->n_rules; i++) {
         struct git_attr_rule *rule = &rules->rules[i];
@@ -35662,7 +35731,7 @@ git_archive_asks (const char *path, int is_dir, const char *name)
     int asked = 0;
     for (size_t i = 0; i < rules->n_values; i++) {
         const char *value = rules->values[i].value;
-        if (value && !strcmp (rules->values[i].name, name)) asked = !strcmp (value, "set");
+        if (value && !strcmp (rules->values[i].name, name)) asked = !rules->values[i].given && !strcmp (value, "set");
         free (rules->values[i].name);
         free (rules->values[i].value);
     }

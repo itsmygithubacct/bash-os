@@ -225,20 +225,20 @@ git_convert_load_rules (const char *path, int out)
     struct git_attr_state *rules = &git_convert.rules;
     char source[8192], base[8192];
     git_attr_global (git_convert.cfg, source, sizeof source);
-    git_attr_read (rules, bgit_attr_fopen (source), "");
-    git_attr_read (rules, git_convert_source (".gitattributes", out), "");
+    git_attr_read (rules, bgit_attr_fopen (source), "", source);
+    git_attr_read (rules, git_convert_source (".gitattributes", out), "", ".gitattributes");
     for (size_t at = 0; at < len; at++) {
         while (at < len && path[at] != '/') at++;
         if (at + 16 >= sizeof source) break;
         memcpy (base, path, at);
         base[at] = '\0';
         snprintf (source, sizeof source, "%.*s/.gitattributes", (int) at, path);
-        git_attr_read (rules, git_convert_source (source, out), base);
+        git_attr_read (rules, git_convert_source (source, out), base, source);
     }
     snprintf (source, sizeof source, "%s/info/attributes",
               *git_convert.repo->common_dir ? git_convert.repo->common_dir
                                             : git_convert.repo->git_dir);
-    git_attr_read (rules, bgit_attr_fopen (source), "");
+    git_attr_read (rules, bgit_attr_fopen (source), "", source);
 }
 
 static void
@@ -260,13 +260,15 @@ git_convert_ask (const char *path, int out, struct git_convert_how *how)
             git_attr_words (rules, rules->rules[i].words, 0);
     for (size_t i = 0; i < rules->n_values; i++) {
         const char *name = rules->values[i].name, *value = rules->values[i].value;
-        if (!value) continue;
+        /* As words of their own these two mean nothing but the name of a filter. */
+        int word = value && rules->values[i].given && (!strcmp (value, "set") || !strcmp (value, "unset"));
+        if (!value || (word && strcmp (name, "filter"))) continue;
         if (!strcmp (name, "text")) text = value;
         else if (!strcmp (name, "crlf")) old = value;
         else if (!strcmp (name, "eol")) eol = value;
         else if (!strcmp (name, "ident")) how->ident = !strcmp (value, "set");
         else if (!strcmp (name, "filter")) {
-            if (strcmp (value, "set") && strcmp (value, "unset") && *value)
+            if (word || (strcmp (value, "set") && strcmp (value, "unset") && *value))
                 how->filter = savestring (value);
         } else if (!strcmp (name, "working-tree-encoding") && strcmp (value, "unset") &&
                    *value)
@@ -283,9 +285,9 @@ git_convert_ask (const char *path, int out, struct git_convert_how *how)
     if (!text) text = old;
     int decided = text != NULL, ends = -1;
     how->text = !text ? 0 : !strcmp (text, "unset") ? -1 : strcmp (text, "auto") != 0;
-    if (text && !strcmp (text, "input")) ends = GIT_EOL_LF;
-    else if (how->text >= 0 && eol && !strcmp (eol, "lf")) ends = GIT_EOL_LF;
+    if (how->text >= 0 && eol && !strcmp (eol, "lf")) ends = GIT_EOL_LF;
     else if (how->text >= 0 && eol && !strcmp (eol, "crlf")) ends = GIT_EOL_CRLF;
+    else if (text && !strcmp (text, "input")) ends = GIT_EOL_LF;
     if (ends >= 0 && !decided) {            /* only text has line ends */
         how->text = 1;
         decided = 1;
