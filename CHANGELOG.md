@@ -50,6 +50,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git fetch`, `pull`, `ls-remote`, `push`, `remote show`, `remote prune` and `remote set-head -a` run the programs that `remote.NAME.uploadpack` and `remote.NAME.receivepack` name on the far end. Both settings were passed over.
 - `git add`, `status`, `ls-files -o`, `clean` and `stash -u` are fast again where many folders have a `.gitignore` of their own: `git add` of 100,000 files with 1,000 such folders takes 2 seconds in place of 7. Rules of a folder that has been left are no longer held against every file after it. `git ls-files` with many patterns like `*.c` is faster too.
 - `git restore -s REVISION PATHS` during a merge with conflicts no longer deletes a file in conflict that the revision does not have. As with Git, it says that the path is unmerged and changes nothing.
+- `git stash push -u` and `-a` with a path that names nothing, or an ignored one with `-u`, say so with status 1 and leave the files, as Git does. They stashed the other paths without a word. No entry is made in that case.
+- `git restore -s REVISION FOLDER/ .` changes nothing and says that `FOLDER/` names nothing when the revision has a file of that name, as Git does.
 
 ## 0.1.9 — 2026-12-23
 
