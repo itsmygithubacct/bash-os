@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `git add -u PATH` ends with an error, and stages nothing, when PATH names no file that git knows, as Git does; it ended with 0 without a word. `git stage` is another name for `git add`. `git add -u --no-all` stages files that are gone, too.
 - `git branch -d`, `tag -d`, `remote rm`, `remote prune`, `remote rename` and `fetch --prune` delete all the refs they are to delete or none, as Git does: a ref that is locked, also one that is in `packed-refs` only, or a damaged line there keeps them all, and the remote too. `git gc` ends with 128 when a ref is locked.
 - An empty folder in the place of a ref is not in the way of deleting or changing it. `git update-ref -d` of a ref that is not there ends with 0, and `gc.packRefs` with a word that means nothing is refused.
 - **In a folder named like a pattern, such as `[id]` or `a*`, git commands with a path also took the files of other folders that the name fits**: in `app/[id]`, `git restore p.t` wrote over an edited `app/i/p.t`, and `git clean -f -- '*'` deleted new files in `app/i` and left its own. add, commit, checkout, rm, stash, reset and the commands that only list were wrong in the same way. The folder one stands in is now taken by its name.

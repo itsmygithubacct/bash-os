@@ -1622,6 +1622,9 @@ build has no partial clones: it says so and fetches everything. `--sparse`
 takes only the files at the top, and `git sparse-checkout add` more. `--server-option` is not sent, and a warning
 says so.
 
+`git add -u` with a path that nothing in the index is of is an error, and stages
+nothing. `git stage` is `git add`.
+
 `git add` stages a directory that holds a repository of its own as the
 commit it stands at — a gitlink — and says what git says about adding an
 embedded repository, unless `--no-warn-embedded-repo` says not to, which
