@@ -3541,6 +3541,17 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "status-many-moved-and-changed",
+      "kind": "contract",
+      "purpose": "git status finds the renames of a folder of files that were moved and changed, without reading each file again for each pair",
+      "requires": [],
+      "script": "set +e; set +o pipefail; exec 2>&1\ngit init -q -b main . ; git config user.name A; git config user.email a@example.invalid\nexport GIT_AUTHOR_DATE='1600000000 +0000' GIT_COMMITTER_DATE='1600000000 +0000'\nmkdir old\nfor ((i = 0; i < 1000; i++)); do for ((k = 0; k < 30; k++)); do echo \"$i line $k\"; done > old/f$i; done\ngit add .; git commit -qm one\ngit mv old new; for ((i = 0; i < 1000; i++)); do echo more >> new/f$i; done; git add .\n(ulimit -t 5; git status -s > .git/out; echo \"status $?\")\nn=0; while read -r kind from arrow to; do [ \"$kind\" = R ] && [ \"${from#old/}\" = \"${to#new/}\" ] && n=$((n + 1)); done < .git/out; echo \"$n renamed\"",
+      "expected_status": 0,
+      "stdout": "status 0\n1000 renamed\n",
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

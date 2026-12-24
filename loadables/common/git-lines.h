@@ -134,7 +134,7 @@ git_line_compare (struct git_history *history, const struct git_node *node,
         if (bgit_tree_find (&ctx->odb, older, path, was, NULL) == 0)
             pair->from = savestring (path);
         else if (!history->lines_stay &&
-                 (pair->from = git_blame_renamed_from (ctx, parent->id, node->id, path)) &&
+                 (pair->from = git_blame_renamed_from (ctx, parent->id, node->id, path, 2)) &&
                  bgit_tree_find (&ctx->odb, older, pair->from, was, NULL) < 0)
             *was = '\0';
     }
@@ -221,7 +221,7 @@ git_lines_left_out (struct git_history *history, const struct git_node *node,
     }
     if (*older && bgit_tree_find (&ctx->odb, older, path, entry->old_sha, NULL) == 0)
         entry->status = 'M';
-    else if (*older && (entry->from = git_blame_renamed_from (ctx, parent->id, node->id, path)) &&
+    else if (*older && (entry->from = git_blame_renamed_from (ctx, parent->id, node->id, path, 2)) &&
              bgit_tree_find (&ctx->odb, older, entry->from, entry->old_sha, NULL) == 0)
         entry->status = 'R';
     if (entry->status != 'A') entry->old_mode = 0100644;

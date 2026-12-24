@@ -818,6 +818,25 @@ bgit_config_get_all (const bgit_config *cfg, const char *key,
 }
 
 int
+bgit_config_number (const char *value, int *number)
+{
+    char *end = NULL;
+    errno = 0;
+    long long amount = value ? strtoll (value, &end, 0) : 0;
+    if (!value || end == value) return 1;
+    int shift = 0;
+    if (*end) {
+        const char *at = strchr ("kmg", tolower ((unsigned char) *end));
+        if (!at || end[1]) return 1;
+        shift = 10 * (*at == 'k' ? 1 : *at == 'm' ? 2 : 3);
+    }
+    long long most = INT_MAX >> shift;
+    if (errno == ERANGE || amount > most || amount < -most) return 2;
+    *number = (int) (amount * (1LL << shift));
+    return 0;
+}
+
+int
 bgit_config_bool (const bgit_config *cfg, const char *key, int fallback)
 {
     const bgit_config_entry *entry = bgit_config_find (cfg, key);

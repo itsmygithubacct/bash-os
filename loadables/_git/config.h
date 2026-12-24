@@ -86,6 +86,10 @@ size_t bgit_config_get_all (const bgit_config *cfg, const char *key,
    false/no/off/0 and an empty value are false. Anything else is DEFAULT. */
 int bgit_config_bool (const bgit_config *cfg, const char *key, int fallback);
 
+/* The number behind VALUE, which can end in k, m or g. Returns 0, 1 where it is no
+   number, or 2 where it is too large. */
+int bgit_config_number (const char *value, int *number);
+
 /* A change to KEY in one file, which else stays as it is. With PATTERN only the
    values that fit it are meant: an expression, for all others with a '!' before
    it, or with FIXED the value itself. */

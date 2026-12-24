@@ -377,7 +377,7 @@ git_log_run_show (struct git_log_run *run, struct git_node *node)
         n_against = 1;
         if (commit.n_parents == 1)
             renamed = git_blame_renamed_from (ctx, commit.parents[0], commit.id,
-                                              run->followed);
+                                              run->followed, 1);
         /* Both names, so that the change reads as the rename it is rather
            than as a file appearing from nowhere. */
         if (renamed) names[n_against++] = renamed;

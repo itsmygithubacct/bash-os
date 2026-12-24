@@ -5,11 +5,29 @@
 #ifndef BASH_OS_GIT_MERGE_WAY_H
 #define BASH_OS_GIT_MERGE_WAY_H
 
-/* How conflicts are shown, from merge.conflictStyle. */
+/* Is one of the limits for a merge no number? */
+static int
+git_limit_wrong (git_context *ctx)
+{
+    static const char *const keys[] = { "merge.renamelimit", "diff.renamelimit" };
+    for (int i = 0, number; i < 2; i++) {
+        const char *value = bgit_config_get (&ctx->cfg, keys[i]);
+        if (value && bgit_config_number (value, &number)) return 1;
+    }
+    return 0;
+}
+
+/* How conflicts are shown, from merge.conflictStyle, and how long renames are looked
+   for, from merge.renameLimit. */
 static int
 git_conflict_style (git_context *ctx)
 {
     const char *style = bgit_config_get (&ctx->cfg, "merge.conflictstyle");
+    if (git_setting_number (ctx, "merge.renamelimit") || git_setting_number (ctx, "diff.renamelimit"))
+        return -1;
+    bgit_merge_rename_limit = bgit_rename_limit (&ctx->cfg, "merge.renamelimit");
+    if (!bgit_merge_rename_limit) bgit_merge_rename_limit = BGIT_MERGE_RENAME_LIMIT;
+    memset (&bgit_rename_cut, 0, sizeof bgit_rename_cut);
     bgit_merge_way.style = BGIT_STYLE_MERGE;
     if (!style || !strcmp (style, "merge")) return 0;
     if (!strcmp (style, "diff3")) bgit_merge_way.style = BGIT_STYLE_DIFF3;

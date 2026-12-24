@@ -172,6 +172,8 @@ git_rebase_say_commit (git_context *ctx, const char *written, const char *messag
     size_t n_entries = 0;
     if (before && bgit_diff_trees (&ctx->odb, *before ? before : NULL, tree,
                                    &entries, &n_entries) == 0) {
+        format.rename_limit = BGIT_RENAME_LIMIT;
+        format.rename_limit_set = 1;
         git_find_renames (ctx, &format, &entries, &n_entries, 0);
         git_diff_emit (ctx, stdout, &format, entries, n_entries, 0, "");
         bgit_diff_free (entries, n_entries);

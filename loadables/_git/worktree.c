@@ -915,6 +915,85 @@ bgit_status_kind (uint32_t mode)
     return mode == 0120000 ? 1 : mode == 0160000 ? 2 : 0;
 }
 
+static int
+bgit_change_cmp (const void *a, const void *b)
+{
+    const bgit_diff_entry *left = a, *right = b;
+    return strcmp (left->path, right->path);
+}
+
+/* Pair what is staged, as git diff --cached does. FIND holds the score that is
+   enough, or 1, and may hold BGIT_STATUS_COPIES. */
+static int
+bgit_status_renames (struct bgit_status_build *build, bgit_odb *odb, const bgit_config *cfg,
+                     int find)
+{
+    size_t n = 0, removed = 0;
+    int gone = 0, added = 0, status = -1;
+    for (size_t i = 0; i < build->n; i++) {
+        gone |= build->entries[i].staged == 'D' ||
+                (find & BGIT_STATUS_COPIES && build->entries[i].staged);
+        added |= build->entries[i].staged == 'A';
+    }
+    if (!gone || !added) return 0;
+    bgit_diff_entry *changes = calloc (build->n, sizeof *changes);
+    if (!changes) return -1;
+    for (size_t i = 0; i < build->n; i++) {
+        const bgit_status_entry *entry = &build->entries[i];
+        if (!entry->staged || entry->unmerged) continue;
+        bgit_diff_entry *change = &changes[n];
+        if (!(change->path = strdup (entry->path))) goto done;
+        n++;
+        change->status = (char) entry->staged;
+        change->old_mode = entry->head_mode;
+        change->new_mode = entry->index_mode;
+        memcpy (change->old_sha, entry->head_sha, 41);
+        memcpy (change->new_sha, entry->index_sha, 41);
+    }
+    if (n > 1) qsort (changes, n, sizeof *changes, bgit_change_cmp);
+    bgit_rename_options how;
+    memset (&how, 0, sizeof how);
+    how.copies = (find & BGIT_STATUS_COPIES) != 0;
+    how.minimum = find & ~BGIT_STATUS_COPIES;
+    if (how.minimum < 2) how.minimum = 0;
+    how.limit = bgit_rename_limit (cfg, "status.renamelimit");
+    if (bgit_detect_moves (odb, NULL, &how, &changes, &n) < 0) goto done;
+    for (size_t i = 0; i < n; i++) {
+        if (changes[i].status != 'R' && changes[i].status != 'C') continue;
+        bgit_status_entry *entry = bgit_status_at (build, changes[i].path), *was;
+        if (!entry || !(entry->renamed_from = strdup (changes[i].from))) goto done;
+        entry->staged = changes[i].status;
+        entry->score = changes[i].score;
+        entry->head_mode = changes[i].old_mode;
+        memcpy (entry->head_sha, changes[i].old_sha, 41);
+        if (!(was = bgit_status_at (build, changes[i].from))) goto done;
+        /* The deletion has been accounted for. */
+        if (was->staged == 'D') {
+            was->staged = 0;
+            removed++;
+        }
+    }
+    status = 0;
+    if (removed) {
+        size_t kept = 0;
+        for (size_t i = 0; i < build->n; i++) {
+            bgit_status_entry *entry = &build->entries[i];
+            if (!entry->staged && !entry->unmerged && !entry->unstaged && !entry->untracked &&
+                !entry->ignored && !*entry->index_sha) {
+                free (entry->path);
+                free (entry->renamed_from);
+            } else
+                build->entries[kept++] = *entry;
+        }
+        build->n = kept;
+        /* Where each path sits has to be said again. */
+        bgit_status_reindex (build);
+    }
+done:
+    bgit_diff_free (changes, n);
+    return status;
+}
+
 struct bgit_status_known bgit_status_known;
 
 int
@@ -996,61 +1075,9 @@ bgit_status (const bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
     head = NULL;
     n_head = 0;
 
-    /* A staged deletion and a staged addition of the same content are one
+    /* A staged deletion and a staged addition of much the same content are one
        rename: the same pairing git does, and reported the same way. */
-    size_t *deleted = NULL, n_deleted = 0, renamed = 0;
-    if (find_renames && build.n) {
-        deleted = malloc (build.n * sizeof *deleted);
-        if (!deleted) goto oom;
-        for (size_t i = 0; i < build.n; i++)
-            if (build.entries[i].staged == 'D') deleted[n_deleted++] = i;
-    }
-    for (size_t i = 0; renamed < n_deleted && i < build.n; i++) {
-        bgit_status_entry *added = &build.entries[i];
-        if (added->staged != 'A') continue;
-        bgit_status_entry *best = NULL;
-        int best_score = 0;
-        for (size_t j = 0; j < n_deleted; j++) {
-            bgit_status_entry *gone = &build.entries[deleted[j]];
-            if (gone->renamed_from) continue;
-            int score = bgit_similarity (odb, gone->head_sha, added->index_sha);
-            if (score < (find_renames > 1 ? find_renames
-                                          : BGIT_RENAME_THRESHOLD) || score <= best_score) continue;
-            best = gone;
-            best_score = score;
-            if (score == BGIT_RENAME_MAX_SCORE) break;
-        }
-        if (!best) continue;
-        added->staged = 'R';
-        added->score = best_score;
-        added->renamed_from = strdup (best->path);
-        added->head_mode = best->head_mode;
-        memcpy (added->head_sha, best->head_sha, 41);
-        /* The deletion has been accounted for. */
-        best->staged = 0;
-        best->renamed_from = strdup ("");
-        renamed++;
-        if (!added->renamed_from || !best->renamed_from) {
-            free (deleted);
-            goto oom;
-        }
-    }
-    free (deleted);
-    if (renamed) {
-        size_t kept = 0;
-        for (size_t i = 0; i < build.n; i++) {
-            bgit_status_entry *entry = &build.entries[i];
-            if (entry->renamed_from && !*entry->renamed_from && !entry->unstaged &&
-                !entry->untracked && !entry->ignored) {
-                free (entry->path);
-                free (entry->renamed_from);
-            } else
-                build.entries[kept++] = *entry;
-        }
-        build.n = kept;
-        /* Where each path sits has to be said again. */
-        bgit_status_reindex (&build);
-    }
+    if (find_renames && bgit_status_renames (&build, odb, cfg, find_renames) < 0) goto oom;
 
     /* The index against the working tree: what is not staged. An unmerged
        path is left alone; its stages already say what happened. */
