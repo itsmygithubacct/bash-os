@@ -2324,14 +2324,8 @@ bp_write_output (const bp_opts *o, const char *name, const bp_outbuf *out, mode_
             *o->output_started = 1;
             return 0;
         }
-        /* Whoever reads a pipe is gone when it is closed, so it is opened once,
-           for all files of the patch. */
         fd = open (o->output, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
         *o->output_started = fd >= 0;
-        if (fd >= 0 && leads && !S_ISREG (to.st_mode)) {
-            int kept = fcntl (fd, F_DUPFD_CLOEXEC, 3);
-            if (kept >= 0) *o->output_started = kept + 2;
-        }
     } else if (*o->output_started >= 2)
         fd = fcntl (*o->output_started - 2, F_DUPFD_CLOEXEC, 3);
     else
@@ -3730,13 +3724,17 @@ patch_builtin (WORD_LIST *list)
     o.partial = whole < text_len && text[whole] != '\\';
     if (o.partial) text_len = whole;
     o.text_len = text_len;
-    if (o.output && strcmp (o.output, "-") && !o.dry_run) {
+    struct stat there;
+    if (o.output && strcmp (o.output, "-") && stat (o.output, &there) == 0 && !S_ISREG (there.st_mode)) {
+        /* Whoever reads a pipe sees its end when it is closed, and waits as long
+           as nobody opens it: so once, for all files of the patch, or for none. */
+        int fd = open (o.output, O_WRONLY | O_CLOEXEC), kept = fd < 0 ? -1 : fcntl (fd, F_DUPFD_CLOEXEC, 3);
+        if (fd >= 0) close (fd);
+        if (kept >= 0) output_started = kept + 2;
+    } else if (o.output && strcmp (o.output, "-") && !o.dry_run) {
         /* OUT exists from the start, as with GNU patch. One that is there
-           already keeps its content until there is something to write. A pipe
-           is not opened here: its reader would see the end. */
-        struct stat there;
-        int out = stat (o.output, &there) == 0 && !S_ISREG (there.st_mode) ? -1
-                  : open (o.output, O_WRONLY | O_CREAT | O_CLOEXEC | O_NONBLOCK, 0600);
+           already keeps its content until there is something to write. */
+        int out = open (o.output, O_WRONLY | O_CREAT | O_CLOEXEC | O_NONBLOCK, 0600);
         if (out >= 0) close (out);
     }
     if (o.format == 'e') {
