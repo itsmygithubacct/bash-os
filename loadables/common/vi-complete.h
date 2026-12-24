@@ -389,6 +389,7 @@ vc_begin (vn_ins *i, int kind, int dir, size_t key)
         vc_put (i, m->orig);
         vc_end (i);
         vc_say (i, kind, "Pattern not found");
+        i->nothing = kind == 'l' ? 0x0c : kind == 'f' ? 0x06 : 0;
         ve_beep ();
         return;
     }

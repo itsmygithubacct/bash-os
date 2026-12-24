@@ -828,5 +828,12 @@
   {"text": 16, "keys": "dis", "end": ["\n   six. seven\n eight\n\nend\n", "@\n   six. seven\n eight\n\nend\n"]},
   {"text": 16, "keys": "7jvisd", "end": ["int main(void)\n{\n\tif (a) {\n\t\tfoo(b, {c});\n\t}\n}\n\n    seven\n eight\n\nend\n", "int main(void)\n{\n\tif (a) {\n\t\tfoo(b, {c});\n\t}\n}\n\n   @ seven\n eight\n\nend\n"]},
   {"text": 16, "keys": "8jvisd", "end": ["int main(void)\n{\n\tif (a) {\n\t\tfoo(b, {c});\n\t}\n}\n\n   six. \n\nend\n", "int main(void)\n{\n\tif (a) {\n\t\tfoo(b, {c});\n\t}\n}\n\n   six.@ \n\nend\n"]},
-  {"text": 16, "keys": "7jlvasd", "end": ["int main(void)\n{\n\tif (a) {\n\t\tfoo(b, {c});\n\t}\n}\n\n   seven\n eight\n\nend\n", "int main(void)\n{\n\tif (a) {\n\t\tfoo(b, {c});\n\t}\n}\n\n   @seven\n eight\n\nend\n"]}
+  {"text": 16, "keys": "7jlvasd", "end": ["int main(void)\n{\n\tif (a) {\n\t\tfoo(b, {c});\n\t}\n}\n\n   seven\n eight\n\nend\n", "int main(void)\n{\n\tif (a) {\n\t\tfoo(b, {c});\n\t}\n}\n\n   @seven\n eight\n\nend\n"]},
+  {"text": 4, "keys": "/\\n\rdgn", "end": ["a\n", "@a\n"]},
+  {"text": 4, "keys": "/a\\n\rcgnQ\u001b", "end": ["Q\n", "@Q\n"]},
+  {"text": 9, "keys": "/d\\n\rgUgn", "end": ["ab cD\nef gh\nij\n", "ab c@D\nef gh\nij\n"]},
+  {"text": 9, "keys": "/\\nef gh\\n\rdgn", "end": ["ab cdij\n", "ab cd@ij\n"]},
+  {"text": 9, "keys": "/d\\n\rdgn", "end": ["ab cef gh\nij\n", "ab c@ef gh\nij\n"]},
+  {"text": 4, "keys": "ozz\u0018\f\f\u001b", "end": ["a\nzz\n", "a\nz@z\n"]},
+  {"text": 4, "keys": "ozz\u0018\u0006\u0006\u001b", "end": ["a\nzz\n", "a\nz@z\n"]}
  ]}
