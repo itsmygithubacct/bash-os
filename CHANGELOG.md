@@ -34,6 +34,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- **`wget` kept only the last piece of a file when a connection broke.** With `--start-pos` each new try emptied the file; with `--content-disposition`,
+  `-E` and `--trust-server-names` it wrote into another file. All with status 0. With `-N` an empty first try counted as an up-to-date file.
+  `-c` with a name that only the answer tells now goes on where the file of that name ends.
 - `scp`, `sftp` and `ssh sftp put` over a longer file on a server that gives sizes that are too small left the old end behind the new data, with status 0. `scp` and `sftp` now also write to a server that takes a file there only when it is emptied, if that is another file for certain.
 - `openssl`: a signal at a question for a password, as `^C`, left the terminal of a script without echo. `openssl enc` takes an empty answer for none, as Debian's does.
 - `ssh-keygen -p` and `-c` keep the old private key when the new form cannot be written, as on a full disk: before, the only copy was lost. A new key file that cannot be written goes again. A line of `known_hosts` whose key was cut off counts as no key and not as a changed one.

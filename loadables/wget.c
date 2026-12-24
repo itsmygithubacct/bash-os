@@ -1771,6 +1771,14 @@ wg_retry_status (int status)
     return 0;
 }
 
+/* How much of a document -c finds in the file NAME. */
+static long long
+wg_size_to_continue (const char *name)
+{
+    struct stat st;
+    return wg.resume && !wg.spider && stat (name, &st) == 0 && S_ISREG (st.st_mode) ? (long long) st.st_size : 0;
+}
+
 static char *
 wg_name_for (const wg_url *u, const char *given, const char *html)
 {
@@ -1808,7 +1816,7 @@ wg_fetch (const char *text, const char *from)
     const char *data = wg.post_data ? wg.post_data : wg.body_data, *data_file = wg.post_file ? wg.post_file : wg.body_file;
     int posting = wg.post_data || wg.post_file, moves = 0, whole_get = 0;
     long long have = 0;         /* bytes of the document that we hold */
-    int resuming = 0;
+    int resuming = 0, held = 0, named = 0; /* HELD: an earlier try has opened NAME */
     struct stat st;
 
     method = wg_dup (wg.method ? wg.method : posting ? "POST" : "GET");
@@ -1824,8 +1832,8 @@ wg_fetch (const char *text, const char *from)
                of two mirrors does not come again behind the first. */
             have = wg_out && wg_out != stdout && fflush (wg_out) == 0 && fstat (fileno (wg_out), &st) == 0 && S_ISREG (st.st_mode)
                    ? (long long) st.st_size : 0;
-        else if (stat (name, &st) == 0 && S_ISREG (st.st_mode))
-            have = (long long) st.st_size;
+        else
+            have = wg_size_to_continue (name);
         resuming = have > 0;
     }
 
@@ -1884,7 +1892,7 @@ wg_fetch (const char *text, const char *from)
             wg_set_field (&f, "Cache-Control", "no-cache");
             wg_set_field (&f, "Pragma", "no-cache");
         }
-        if (wg.timestamping && !wg.output && stat (name, &st) == 0 && S_ISREG (st.st_mode)) {
+        if (wg.timestamping && !wg.output && !held && stat (name, &st) == 0 && S_ISREG (st.st_mode)) {
             local_time = st.st_mtime;
             local_size = (long long) st.st_size;
             if (wg.if_modified && !have) {
@@ -2068,8 +2076,15 @@ wg_fetch (const char *text, const char *from)
                 next->user = u->user, next->password = u->password;
             u = next;
             proxy = wg_proxy_for (u);
-            if (wg.trust_names)
+            if (wg.trust_names) {
                 name = wg_name_for (u, NULL, NULL);
+                /* What we hold is in the file of the other name. */
+                if (!wg.output && wg.start_pos < 0)
+                    have = wg_size_to_continue (name), resuming = have > 0;
+                else if (held && !wg.output)
+                    have = wg.start_pos;
+                held = named = 0;
+            }
             try = 1;
             goto moved;
         }
@@ -2163,8 +2178,19 @@ wg_fetch (const char *text, const char *from)
             return WG_OK;
         }
         char *given = wg.content_disposition && !ancient ? wg_given_name (head) : NULL;
-        if (!wg.output && (given || (wg.adjust_extension && html)))
+        if (!wg.output && !held && !named && (given || (wg.adjust_extension && html))) {
             name = wg_name_for (wg.trust_names ? u : first, given, wg.adjust_extension && html ? "html" : NULL);
+            named = 1;
+            long long size_now = wg_size_to_continue (name);
+            if (wg.resume && size_now != have) {
+                /* The part that was asked for goes on another file. */
+                have = size_now;
+                resuming = have > 0;
+                wg_close ();
+                wg_tell ("\n");
+                goto moved;
+            }
+        }
 
         FILE *to = wg_out;
         int to_stdout = wg.output && !strcmp (wg.output, "-");
@@ -2172,7 +2198,7 @@ wg_fetch (const char *text, const char *from)
             if (wg.unlink_first && !have)
                 unlink (name);
             wg_make_dirs (name);
-            to = fopen (name, have && wg.start_pos < 0 ? "ab" : "wb");
+            to = fopen (name, have && (held || wg.start_pos < 0) ? "ab" : "wb");
             if (!to) {
                 int saved = errno;
                 wg_say ("%s: %s\n", name, strerror (saved));
@@ -2181,6 +2207,7 @@ wg_fetch (const char *text, const char *from)
                 wg_close ();
                 return WG_FILE;
             }
+            held = 1;
         }
         if (status != 204)
             wg_tell ("Saving to: %s\n", bos_q (to_stdout ? "STDOUT" : name));
