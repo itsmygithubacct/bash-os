@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* vi-complete.h: completion in Insert mode, for vi-insert.h.
 
    CTRL-N and CTRL-P for words, CTRL-X CTRL-L for lines and CTRL-X CTRL-F for
