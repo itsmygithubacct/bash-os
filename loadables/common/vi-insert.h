@@ -120,6 +120,7 @@ typedef struct {
     char leave[24];             /* a key that ends it here, to go on elsewhere */
     size_t ended;               /* the keys of the text end here */
     struct vn_comp *comp;       /* a completion that is open */
+    int nothing;                /* the key of one that found nothing */
     char said[120];             /* and what the last line says about it */
 } vn_ins;
 
@@ -589,6 +590,14 @@ vn_typed_keys (vn_ins *i)
         int flag = k->own ? k->flag[was] : 0;
         unsigned char c = (unsigned char) k->k[k->p++];
         if (i->comp && c != 0x18 && vc_key (i, c)) continue;
+        if (i->nothing && c == i->nothing) {
+            /* Once more: there is still nothing. */
+            vn_splice (k, was, 1, "", 0, 0);
+            k->p = i->ended = was;
+            ve_beep ();
+            continue;
+        }
+        i->nothing = 0;
         if (c == 0x18) {
             strcpy (i->said, "-- ^X mode (^F^L^N^P)");
             char name[24];

@@ -43,6 +43,8 @@ CASES = (
     ('update-ref', 'git update-ref -m moved refs/heads/side "$(git commit-tree -p side -m made side^{tree})"'),
     ('update-ref --stdin', 'printf "option no-deref\\nsymref-update refs/heads/link refs/heads/side\\nupdate refs/heads/side '
                            'main\\nupdate refs/heads/new main\\ndelete refs/tags/gone\\n" | git update-ref --stdin'),
+    ('new name', 'printf "delete refs/heads/side\\ncreate refs/heads/other side\\n" | git update-ref --stdin 2>/dev/null '
+                 '|| git rev-parse -q --verify other >/dev/null'),
     ('fetch', 'git fetch -q ../o main:refs/heads/got'),
     ('repack', 'git repack -q -a -d'),
     ('gc', 'git gc -q --prune=now'),
@@ -116,7 +118,7 @@ def sound(name, top, before, line, named):
     heads, stashes = names(top)
     if name != 'stash drop' and [x for x in named[1] if x not in stashes] or len(stashes) < len(named[1]) - (name == 'stash drop'):
         return f'stashes: {len(stashes)} of {len(named[1])}'
-    if name == 'branch -m' and named[0] - heads:
+    if name in ('branch -m', 'new name') and named[0] - heads:
         return 'a branch is gone'
     said = git('fsck --full --strict', top + '/r')
     wrong = [x for x in said.stdout.split('\n') if x and not re.match(r'dangling |notice:|Checking', x)]

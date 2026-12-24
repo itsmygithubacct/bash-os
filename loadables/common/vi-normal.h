@@ -997,6 +997,9 @@ vn_match_here (int dir, ve_pos *a, ve_pos *b)
     b->l = e.l;
     b->c = e.c ? vn_prev (e.l, e.c) : 0;
     if (e.l == a->l && e.c == a->c) b->c = a->c;
+    /* One that ends with a newline ends behind the last sign of that line, for
+       there need not be another one. */
+    else if (!e.c && e.l > a->l) { b->l = e.l - 1; b->c = ve_at (b->l)->n; }
     return 0;
 }
 
@@ -2612,7 +2615,8 @@ vn_command (vn_keys *k, int depth)
         } else if (!alias && mk == 'g' && vn_more (k) && (k->k[k->p] == 'n' || k->k[k->p] == 'N')) {
             int dir = k->k[k->p++] == 'n' ? 1 : -1;
             if (vn_match_here (dir, &a, &b) < 0) { k->fail = 2; return; }
-            b.c = ve_at (b.l)->n ? vn_next (b.l, b.c) : 0;
+            if (b.c < ve_at (b.l)->n) b.c = vn_next (b.l, b.c);
+            else if (b.l < ve->n && (b.l > a.l || b.c > a.c || strstr (ve->pat_search, "\\n"))) { b.l++; b.c = 0; }
         } else if (!alias && (mk == 'i' || mk == 'a')) {
             int empty;
             if (vn_object (k, mk == 'a', &a, &b, &lines, &empty) < 0) { if (!k->fail) k->fail = 1; return; }

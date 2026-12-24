@@ -398,7 +398,14 @@ bgit_changes_commit (bgit_changes *set)
     /* From here on no signal comes in between. */
     sigfillset (&all);
     sigprocmask (SIG_BLOCK, &all, &was);
-    if (set->repack && (rc = bgit_lock_commit (&set->packed)) == 0) bgit_packed_forget ();
+    /* What is new comes before anything goes, so that a commit which changes its
+       name has one at every moment. */
+    for (size_t i = 0; i < set->n && !rc; i++) {
+        bgit_change *one = set->all[i];
+        if (one->writes && bgit_change_place (&one->lock) < 0)
+            rc = bgit_change_bad (set, "cannot update ref '%s': %s", one->to, strerror (errno));
+    }
+    if (!rc && set->repack && (rc = bgit_lock_commit (&set->packed)) == 0) bgit_packed_forget ();
     for (size_t i = 0; i < set->n && !rc; i++) {
         bgit_change *one = set->all[i];
         if (one->what != BGIT_CHANGE_DELETE || (!one->had && !one->was_target) ||
@@ -406,11 +413,6 @@ bgit_changes_commit (bgit_changes *set)
         if (unlink (path) < 0 && errno != ENOENT && !(lstat (path, &st) == 0 && S_ISDIR (st.st_mode)))
             rc = bgit_change_bad (set, "cannot remove '%s': %s", path, strerror (errno));
         else if (bgit_reflog_path (set->repo, one->to, path, sizeof path) == 0) unlink (path);
-    }
-    for (size_t i = 0; i < set->n && !rc; i++) {
-        bgit_change *one = set->all[i];
-        if (one->writes && bgit_change_place (&one->lock) < 0)
-            rc = bgit_change_bad (set, "cannot update ref '%s': %s", one->to, strerror (errno));
     }
     sigprocmask (SIG_SETMASK, &was, NULL);
     return rc;
