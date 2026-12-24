@@ -18461,10 +18461,20 @@ struct git_archive {
     int n_paths;
     unsigned long long written;
     int failed;                 /* the errno of a write, or 1 */
-    char *folder, *seen;        /* with paths: the last one written, and which fit */
+    char *folder, *seen;        /* the last one written, and which paths fit */
     char (*ids)[41];            /* and the trees on the way to the present one */
     size_t n_ids;
+    const char *base;           /* the folder it was run in, or "" */
+    int outside;                /* a path fits something that is not in there */
+    const char *commit;         /* the one archived, or "" */
 };
+
+/* Does an attribute that is only NAME hold for PATH in the archived tree?
+   Written further down, behind the reader of attributes. */
+static int git_archive_asks (const char *path, int is_dir, const char *name);
+static int git_archive_attributes (git_context *ctx, const char *tree, int worktree);
+/* Every $Format:...$ in the file written out for the commit ID. */
+static void git_archive_subst (const char *id, unsigned char **content, size_t *len);
 
 static void
 git_tar_octal (char *field, size_t n, unsigned long long value)
@@ -18593,15 +18603,28 @@ git_archive_wanted (const struct git_archive *ar, const char *path)
     return !ar->n_paths || git_path_named (path, ar->paths, ar->n_paths);
 }
 
+/* Is the folder PATH on the way to the one the command was run in, or that? */
+static int
+git_archive_leads (const struct git_archive *ar, const char *path)
+{
+    size_t len = strlen (path);
+    return !strncmp (ar->base, path, len) && ar->base[len] == '/';
+}
+
 /* Mark each of the paths that this entry fits. */
 static int
 git_archive_seen (void *data, const char *mode, const char *type,
                   const char *sha, const char *path)
 {
     struct git_archive *ar = data;
-    (void) mode; (void) type; (void) sha;
-    for (int i = 0; i < ar->n_paths; i++)
-        if (!ar->seen[i] && git_path_named (path, ar->paths + i, 1)) ar->seen[i] = 1;
+    (void) mode; (void) sha;
+    int inside = !strncmp (path, ar->base, strlen (ar->base));
+    if (!inside && !strcmp (type, "tree") && git_archive_leads (ar, path)) return 0;
+    for (int i = 0; i < ar->n_paths; i++) {
+        if ((ar->seen[i] && inside) || !git_path_named (path, ar->paths + i, 1)) continue;
+        ar->seen[i] = 1;
+        if (!inside && !ar->outside) ar->outside = i + 1;
+    }
     return 0;
 }
 
@@ -18610,15 +18633,16 @@ git_archive_seen (void *data, const char *mode, const char *type,
 static void
 git_archive_folders (struct git_archive *ar, const char *path)
 {
-    size_t from = ar->folder ? strlen (ar->folder) : 0;
+    size_t from = ar->folder ? strlen (ar->folder) : 0, base = strlen (ar->base);
     while (from && (strncmp (path, ar->folder, from) || path[from] != '/'))
         while (from && ar->folder[--from] != '/') ;
+    if (base && from < base - 1) from = base - 1;
     size_t depth = 0;
     for (const char *slash = path; (slash = strchr (slash, '/')); slash++, depth++) {
         if ((size_t) (slash - path) <= from) continue;
         char full[8192];
         snprintf (full, sizeof full, "%s%.*s/", ar->prefix ? ar->prefix : "",
-                  (int) (slash - path), path);
+                  (int) (slash - path - base), path + base);
         git_tar_entry (ar, full, ar->ids[depth], 0775, 0, '5', NULL);
     }
     const char *end = strrchr (path, '/');
@@ -18634,13 +18658,25 @@ git_archive_entry (void *data, const char *mode, const char *type,
     struct git_archive *ar = data;
     if (ar->failed) return -1;
     unsigned long value = strtoul (mode, NULL, 8);
+    int is_tree = !strcmp (type, "tree");
+    size_t base = strlen (ar->base);
+    int above = is_tree && base && git_archive_leads (ar, path);
+    if (!above && strncmp (path, ar->base, base)) return is_tree ? BGIT_TREE_SKIP : 0;
+    int link = !strcmp (type, "commit");    /* a submodule: an empty folder */
+    if (git_archive_asks (path, is_tree || link, "export-ignore")) {
+        /* Named and left out: the way to it is there all the same, as git's. */
+        if (!is_tree && git_archive_wanted (ar, path))
+            git_archive_folders (ar, path);
+        return is_tree ? BGIT_TREE_SKIP : 0;
+    }
     char full[8192];
     if ((size_t) snprintf (full, sizeof full, "%s%s", ar->prefix ? ar->prefix : "",
-                           path) >= sizeof full)
+                           above ? "" : path + base) >= sizeof full)
         return -1;
-    if (!strcmp (type, "commit")) return 0;    /* a gitlink holds nothing */
-    if (!strcmp (type, "tree")) {
-        if (ar->n_paths) {              /* written with what is in it */
+    if (link && !git_archive_wanted (ar, path)) return 0;
+    if (link) git_archive_folders (ar, path);
+    if (is_tree || link) {
+        if (is_tree) {                  /* written with the first file in it */
             size_t depth = 0;
             for (const char *at = path; *at; at++) depth += *at == '/';
             if (depth >= ar->n_ids)
@@ -18658,7 +18694,7 @@ git_archive_entry (void *data, const char *mode, const char *type,
         return 0;
     }
     if (!git_archive_wanted (ar, path)) return 0;
-    if (ar->n_paths) git_archive_folders (ar, path);
+    git_archive_folders (ar, path);
     enum bgit_type kind;
     unsigned char *content = NULL;
     size_t len = 0;
@@ -18676,6 +18712,8 @@ git_archive_entry (void *data, const char *mode, const char *type,
         unsigned out_mode = ((value & 0111) ? 0777 : 0666) & ~0002u;
         if (bgit_convert_out)
             bgit_convert_out (path, sha, BGIT_CONVERT_NAMED, &content, &len);
+        if (*ar->commit && git_archive_asks (path, 0, "export-subst"))
+            git_archive_subst (ar->commit, &content, &len);
         git_tar_entry (ar, full, sha, out_mode, len, '0', NULL);
         git_tar_put (ar, content, len);
         git_tar_pad (ar, len);
@@ -18688,10 +18726,10 @@ static int
 git_cmd_archive (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git archive [--format=tar] [--prefix=<prefix>] "
-                        "[-o <file>] [-l | --list] <tree-ish> [<path>...]";
+                        "[-o <file>] [-l | --list] [--worktree-attributes] <tree-ish> [<path>...]";
     const char *format = NULL, *prefix = NULL, *output = NULL, *name = NULL;
     const char *paths[git_words (args)];
-    int n_paths = 0, list = 0, after_dashes = 0;
+    int n_paths = 0, list = 0, after_dashes = 0, worktree = 0;
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
         if (after_dashes) {
@@ -18706,8 +18744,8 @@ git_cmd_archive (git_context *ctx, WORD_LIST *args)
         else if (!strncmp (w, "--prefix=", 9)) prefix = w + 9;
         else if (!strcmp (w, "-o") && p->next) { output = p->next->word->word; p = p->next; }
         else if (!strncmp (w, "--output=", 9)) output = w + 9;
-        else if (!strcmp (w, "-v") || !strcmp (w, "--verbose") ||
-                 !strcmp (w, "--worktree-attributes")) ;
+        else if (!strcmp (w, "--worktree-attributes")) worktree = 1;
+        else if (!strcmp (w, "-v") || !strcmp (w, "--verbose")) ;
         else if (w[0] == '-' && w[1]) return git_usage (usage);
         else if (!name) name = w;
         else if (n_paths < (int) (sizeof paths / sizeof paths[0]))
@@ -18761,6 +18799,10 @@ git_cmd_archive (git_context *ctx, WORD_LIST *args)
     } else if (type == BGIT_TREE) memcpy (tree, id, 41);
     else return git_fatal ("not a tree object: %s", name);
 
+    ar.base = git_spec_place = ctx->prefix;
+    ar.commit = commit;
+    if (git_archive_attributes (ctx, tree, worktree) < 0)
+        return git_fatal ("cannot read the attributes of %s", name);
     /* A path that names nothing is a mistake, not an archive without it. */
     if (n_paths) {
         char seen[n_paths];
@@ -18769,7 +18811,11 @@ git_cmd_archive (git_context *ctx, WORD_LIST *args)
         if (bgit_tree_walk (&ctx->odb, tree, "", 1, 1, git_archive_seen, &ar) < 0)
             return git_fatal ("cannot read %s", name);
         for (int i = 0; i < n_paths; i++)
-            if (!seen[i]) return git_fatal ("pathspec '%s' did not match any files", said[i]);
+            if (!seen[i] && strncmp (paths[i], "\001!", 2))
+                return git_fatal ("pathspec '%s' did not match any files", said[i]);
+        if (ar.outside)
+            return git_fatal ("pathspec '%s' matches files outside the current directory",
+                              said[ar.outside - 1]);
         ar.seen = NULL;
     }
 
@@ -35472,6 +35518,155 @@ git_attr_load (git_context *ctx, const char *path, int cached,
 }
 
 #include "git-convert.h"
+
+/* ---- attributes of an archive -------------------------------------------- */
+
+/* They are those of the tree that is archived, or with --worktree-attributes
+   those of the working tree; the user's own and info/attributes always count. */
+static struct {
+    git_context *ctx;
+    int worktree;
+    struct git_convert_sources files;
+    struct git_attr_state rules;
+    char *dir;                              /* the folder the rules are for */
+} git_archive_from;
+
+static int
+git_archive_attributes (git_context *ctx, const char *tree, int worktree)
+{
+    git_archive_from.ctx = ctx;
+    git_archive_from.worktree = worktree;
+    if (worktree) return 0;
+    bgit_index_entry *entries = NULL;
+    size_t n = 0;
+    if (bgit_read_tree (&ctx->odb, tree, &entries, &n) < 0) return -1;
+    git_convert_sources_from (&git_archive_from.files, entries, n);
+    bgit_index_free_entries (entries, n);
+    return 0;
+}
+
+/* One file of attributes. What cannot be read could have kept something out of
+   the archive, so that ends it. */
+static void
+git_archive_read_rules (const char *path, const char *base)
+{
+    git_context *ctx = git_archive_from.ctx;
+    const struct git_convert_sources *files = &git_archive_from.files;
+    int bad = 0;
+    if (git_archive_from.worktree) {
+        char full[8192];
+        struct stat st;
+        if (!ctx->repo.work_tree ||
+            (size_t) snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, path) >= sizeof full ||
+            lstat (full, &st) < 0 || !S_ISREG (st.st_mode))
+            return;
+        FILE *file = bgit_attr_fopen (full);
+        bad = !file || git_attr_read (&git_archive_from.rules, file, base) < 0;
+    } else for (size_t i = 0; i < files->n; i++) {
+        if (strcmp (files->files[i].path, path)) continue;
+        enum bgit_type type;
+        unsigned char *data = NULL;
+        size_t n = 0;
+        bad = bgit_odb_read (&ctx->odb, files->files[i].sha, &type, &data, &n) < 0;
+        FILE *file = bad || !n ? NULL : fmemopen (data, n, "r");
+        if (!bad && n)
+            bad = !file || git_attr_read (&git_archive_from.rules, file, base) < 0;
+        free (data);
+        break;
+    }
+    if (bad) exit (git_fatal ("cannot read %s", path));
+    /* A macro counts only in the topmost file. */
+    for (size_t i = 0; *base && i < git_archive_from.rules.n_rules; i++) {
+        struct git_attr_rule *rule = &git_archive_from.rules.rules[i];
+        if (rule->macro && *rule->base) *rule->pattern = '\0';
+    }
+}
+
+static void
+git_archive_subst (const char *id, unsigned char **content, size_t *len)
+{
+    git_context *ctx = git_archive_from.ctx;
+    struct git_commit commit;
+    struct git_date_format date;
+    struct git_text out = { NULL, 0, 0 };
+    const char *at = (const char *) *content, *end = at + *len, *from, *stop;
+    memset (&commit, 0, sizeof commit);
+    git_date_format_init (&date);
+    while ((from = memmem (at, (size_t) (end - at), "$Format:", 8)) &&
+           (stop = memchr (from + 8, '$', (size_t) (end - from - 8)))) {
+        if (!commit.message && git_commit_read (ctx, id, &commit) < 0)
+            exit (git_fatal ("cannot read commit %s", id));
+        size_t n = 0;
+        char *format = strndup (from + 8, (size_t) (stop - from - 8));
+        char *shown = git_format_commit (ctx, &commit, format, &date, 0, GIT_ABBREV, &n);
+        git_text_add (&out, at, (size_t) (from - at));
+        git_text_add (&out, shown, n);
+        free (shown);
+        free (format);
+        at = stop + 1;
+    }
+    if (commit.message) {
+        git_text_add (&out, at, (size_t) (end - at));
+        free (*content);
+        *content = (unsigned char *) out.s;
+        *len = out.n;
+    }
+    git_commit_release (&commit);
+}
+
+static int
+git_archive_asks (const char *path, int is_dir, const char *name)
+{
+    struct git_attr_state *rules = &git_archive_from.rules;
+    const char *slash = strrchr (path, '/');
+    size_t len = slash ? (size_t) (slash - path) : 0;
+    char *dir = git_archive_from.dir;
+    if (!dir || strlen (dir) != len || strncmp (dir, path, len)) {
+        char source[8192], base[8192];
+        const bgit_repo *repo = &git_archive_from.ctx->repo;
+        git_attr_release (rules);
+        memset (rules, 0, sizeof *rules);
+        free (dir);
+        git_archive_from.dir = strndup (path, len);
+        git_attr_global (&git_archive_from.ctx->cfg, source, sizeof source);
+        git_attr_read (rules, bgit_attr_fopen (source), "");
+        git_archive_read_rules (".gitattributes", "");
+        for (size_t at = 0; at < len; at++) {
+            while (at < len && path[at] != '/') at++;
+            memcpy (base, path, at);
+            base[at] = '\0';
+            snprintf (source, sizeof source, "%s/.gitattributes", base);
+            git_archive_read_rules (source, base);
+        }
+        snprintf (source, sizeof source, "%s/info/attributes",
+                  *repo->common_dir ? repo->common_dir : repo->git_dir);
+        git_attr_read (rules, bgit_attr_fopen (source), "");
+    }
+    for (size_t i = 0; i < rules->n_rules; i++) {
+        struct git_attr_rule *rule = &rules->rules[i];
+        size_t end = strlen (rule->pattern);
+        /* A slash at the end: only a folder fits. */
+        int folder = is_dir && end > 1 && rule->pattern[end - 1] == '/';
+        if (folder) rule->pattern[end - 1] = '\0';
+        int fits = git_attr_match (rule, path);
+        /* A slash only in front: the name right here, not further down. */
+        size_t under = *rule->base ? strlen (rule->base) + 1 : 0;
+        if (fits && *rule->pattern == '/' && !strchr (rule->pattern + 1, '/') &&
+            strcmp (rule->pattern, "/**") && strchr (path + under, '/')) fits = 0;
+        if (folder) rule->pattern[end - 1] = '/';
+        if (fits && git_attr_words (rules, rule->words, 0) < 0)
+            exit (git_fatal ("cannot read the attributes of %s", path));
+    }
+    int asked = 0;
+    for (size_t i = 0; i < rules->n_values; i++) {
+        const char *value = rules->values[i].value;
+        if (value && !strcmp (rules->values[i].name, name)) asked = !strcmp (value, "set");
+        free (rules->values[i].name);
+        free (rules->values[i].value);
+    }
+    rules->n_values = 0;
+    return asked;
+}
 
 static void
 git_eol_attribute (git_context *ctx, const char *path,

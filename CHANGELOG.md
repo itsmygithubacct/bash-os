@@ -415,6 +415,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `sshd` refuses a key when one of its options has a value without quotes, or a `[` without `]`, and refuses to forward a port above 65535
   in place of cutting the number to a smaller one.
 - `git symbolic-ref HEAD REF` writes a line into the log of `HEAD` also without `-m`, and none when `REF` does not exist.
+- **`git archive` put files into the archive that were marked `export-ignore`**, and in a subfolder it packed the whole repository.
+  Both are as Git's now: the attributes of the archived tree count, or those of the working tree with `--worktree-attributes`, and in a subfolder only that folder goes in, with names from there. `export-subst` works too, and a submodule leaves its empty folder.
 
 ## 0.1.8 — 2026-12-23
 

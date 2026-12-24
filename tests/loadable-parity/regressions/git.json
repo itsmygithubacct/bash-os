@@ -3227,6 +3227,35 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "archive-attributes",
+      "kind": "parity",
+      "purpose": "git archive leaves out what export-ignore marks, and holds only the folder it is run in",
+      "requires": [
+        "git",
+        "tar",
+        "md5sum"
+      ],
+      "script": "set +e; exec 2>&1\nexport HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=A GIT_COMMITTER_NAME=A GIT_AUTHOR_EMAIL=a@example.org GIT_COMMITTER_EMAIL=a@example.org GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\nq () { echo \"== $*\"; git archive \"$@\" > $HOME/o; echo \"$?\"; tar tf $HOME/o | tr '\\n' ' '; echo; case \"$*\" in *HEAD:* | *HEAD^*) ;; *) md5sum < $HOME/o ;; esac; }\nnew () { cd $HOME; rm -rf r; git init -q -b main r; cd r; mkdir -p d/e d/k x 'o dd'; echo 1 > a.c; echo 2 > b.c; echo 3 > d/f.c; echo 4 > d/e/g; echo 5 > x/y; echo 6 > d/k/key; echo 7 > 'o dd/\u00e4 b'; echo 8 > d/a.c; }\nc () { git add .; git commit -qm 1; }\nfor rule in 'b.c' 'd' 'd/' '/d' '/d/' 'd/*' 'd/**' 'd/e' 'd/e/' 'e' 'e/' '*.c' '/*.c' 'd/*.c' '**/key' 'k' '*' 'a.?' '\"o dd\"' '\"o dd/\"' 'x/y' 'x/' '/**' 'd/k/*' 'nope'; do new; echo \"$rule export-ignore\" > .gitattributes; c; echo \"## $rule\"; q HEAD; done\nnew; printf '* export-ignore\\na.c -export-ignore\\nd !export-ignore\\nd/f.c export-ignore=no\\nx export-ignore=x\\nx/y -export-ignore\\n' > .gitattributes; c; echo '## off again'; q HEAD\nnew; printf '[attr]hide export-ignore\\nb.c hide\\nx hide\\n' > .gitattributes; echo 'f.c export-ignore' > d/.gitattributes; echo 'g export-ignore' > d/e/.gitattributes;  c; echo '## deeper, macro'; q HEAD; q HEAD d; q HEAD d/e; q HEAD b.c; q HEAD b.c a.c; q HEAD x; q HEAD x/y; q HEAD '*.c'; q --prefix=p/ HEAD; q --prefix=p/ HEAD d; q --prefix=p- HEAD d; q HEAD:d; q HEAD:d/e; q 'HEAD^{tree}'\ncd d; echo '## in d'; q HEAD; q HEAD f.c a.c; q HEAD .; q HEAD e; q HEAD k/key; q HEAD a.c; q HEAD ../a.c; q HEAD nope; q HEAD '*.c'; q HEAD ':/a.c'; q HEAD ':/d/a.c'; q HEAD ':!k'; q HEAD . ':!*'; q HEAD ':!*'; q HEAD k ':!nope'; q HEAD ':/'; q --prefix=p/ HEAD; q --prefix=p/ HEAD k; q HEAD:d; q HEAD:d e; q 'HEAD^{tree}'; cd e; q HEAD; q HEAD g; q HEAD ..; cd ../..; mkdir new; cd new; q HEAD; cd ..\necho '## where the attributes come from'; new; c; echo 'b.c export-ignore' > .gitattributes; q HEAD; git add .gitattributes; q HEAD; q --worktree-attributes HEAD; cd d; q --worktree-attributes HEAD; cd ..; git commit -qm 2; q HEAD; q HEAD~1; rm .gitattributes; q HEAD; q --worktree-attributes HEAD; echo 'a.c export-ignore' > .gitattributes; q HEAD; q --worktree-attributes HEAD; rm .gitattributes; mkdir -p .git/info; echo 'x export-ignore' > .git/info/attributes; q HEAD; q --worktree-attributes HEAD; cd d; echo 'f.c export-ignore' > ../.git/info/attributes; q HEAD; echo 'd/f.c export-ignore' > ../.git/info/attributes; q HEAD; cd ..; rm .git/info/attributes; git config core.attributesFile $HOME/ga; echo 'y export-ignore' > $HOME/ga; q HEAD\necho '## root rule, in d'; new; printf 'd/f.c export-ignore\\nd/k export-ignore\\n/a.c export-ignore\\n' > .gitattributes; c; q HEAD; cd d; q HEAD; q HEAD:d; q HEAD k; cd ..; git clone -q --bare . ../b.git; cd ../b.git; q HEAD; rm -rf ../b.git\necho '## a submodule'; new; git add .; git update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,d/sub --cacheinfo 160000,1111111111111111111111111111111111111111,sub; echo 'sub export-ignore' > d/.gitattributes; git add d/.gitattributes; git commit -qm 1; q HEAD; q HEAD sub a.c; echo '/** export-ignore' > .git/info/attributes; q HEAD; q HEAD d/f.c\ncd $HOME; rm -rf r o ga b.git\ntrue\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "archive-export-subst",
+      "kind": "parity",
+      "purpose": "git archive writes out $Format:...$ in files marked export-subst",
+      "requires": [
+        "git",
+        "tar",
+        "md5sum",
+        "od"
+      ],
+      "script": "set +e; exec 2>&1\nexport HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=A GIT_COMMITTER_NAME=A GIT_AUTHOR_EMAIL=a@example.org GIT_COMMITTER_EMAIL=a@example.org GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main r; cd r; printf '%s\\n' '$Format:%H$' 'x $Format:%h %an %ad$ y $Format:$ z' '$Format:%s' '$Format:%n%%$' '$Format:a$$Format:%cd|%ci|%D$' '$Id$' > v; cp v w; printf 'a\\0$Format:%%H$' > bin; ln -s '$Format:%H$' l; mkdir d; cp v d/v; printf '$Format:%%H' > d/open; printf 'v export-subst\\nbin export-subst\\nl export-subst\\nopen export-subst\\n' > .gitattributes; git add .; git commit -qm 'sub $x'; git tag -a -m t t1\nfor a in HEAD t1 'HEAD^{tree}' HEAD:d; do git archive \"$a\" > ../o; echo \"$a $?\"; case $a in *:* | *^*) ;; *) md5sum < ../o ;; esac; tar xOf ../o v; tar xOf ../o bin 2>/dev/null | od -c | tail -4; done; cd d; git archive HEAD | tar xOf - v\ncd ../..; rm -rf r o\ntrue\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }
