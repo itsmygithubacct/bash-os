@@ -1357,7 +1357,7 @@ git_stash_save (git_context *ctx, WORD_LIST *args, int save, int assumed)
     struct git_state state;
     if (!status && git_state_load (ctx, &state) < 0) status = GIT_EXIT_FATAL;
     else if (!status) {
-        status = git_specs_settle (ctx, &state, paths, n) < 0
+        status = git_specs_settle (ctx, &state, NULL, paths, n) < 0
                      ? git_fatal ("out of memory") : git_stash_push (ctx, &state, &how, said);
         git_state_release (&state);
     }
