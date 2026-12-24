@@ -3,6 +3,10 @@
 All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
 
+## Unreleased
+
+- `git status` with very many files staged and not committed yet is fast: 100,000 took a minute, and take under a second.
+
 ## 0.1.9 — 2026-12-23
 
 ### New
