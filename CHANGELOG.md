@@ -48,6 +48,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `rsync --delay-updates` puts a file in its place before it removes the source and before it makes hard links to it. With `-H`, a file could be missing in the destination, with an error.
 - **`wget -c -O FILE` with several addresses damaged the file.** Only the first one was continued: from the second on, as with a list of mirrors, the whole document
   came once more behind what was there, with status 0. Each one now goes on where the file ends, as with Debian's.
+- **`wget` kept only the last piece of a file when a connection broke.** With `--start-pos` each new try emptied the file; with `--content-disposition`,
+  `-E` and `--trust-server-names` it wrote into another file. All with status 0. With `-N` an empty first try counted as an up-to-date file.
+  `-c` with a name that only the answer tells now goes on where the file of that name ends.
 - **`wget -c --compression=auto` damaged the file.** When the server packed the document, packed bytes were written behind the plain ones, with status 0.
   With `-c` or `--start-pos`, `auto` now asks for the plain document, and `gzip` fetches it anew and says so, as Debian's.
 - **`iconv -o FILE` shortened a file that was also its input** when the conversion broke off, at a wrong byte for example. The file stays as it was, as with Debian's.
