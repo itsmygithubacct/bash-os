@@ -540,7 +540,7 @@ git_stash_hollow (git_context *ctx, bgit_ignore *ignore, const char *path)
     char full[4096], here[4096], **names = NULL;
     size_t n = 0;
     snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, path);
-    if (ignore && *path) bgit_ignore_add_dir (ignore, &ctx->repo, path);
+    if (ignore && *path) bgit_ignore_enter (ignore, &ctx->repo, path);
     DIR *dir = opendir (full);
     if (!dir) return;
     for (struct dirent *at; (at = bgit_readdir (dir)); ) {

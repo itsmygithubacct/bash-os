@@ -148,6 +148,11 @@ bgit_wild_rule (const char *pattern, const char *path, int icase)
 int
 bgit_glob (const char *pattern, const char *name, int icase)
 {
+    if (*pattern == '*' && !pattern[1 + strcspn (pattern + 1, WILD)]) {     /* "*.o" */
+        size_t have = strlen (name), need = strlen (pattern + 1);
+        return have >= need && !(icase ? strcasecmp (name + have - need, pattern + 1)
+                                       : strcmp (name + have - need, pattern + 1));
+    }
     return bgit_wild_at (pattern, name, 0, icase);
 }
 
@@ -203,6 +208,7 @@ bgit_ignore_push (bgit_ignore *ignore, const char *line, const char *source,
         free (rule->source); free (rule->base);
         return -1;
     }
+    rule->first = ignore->n && !strcmp (rule[-1].base, base) ? rule[-1].first : ignore->n;
     ignore->n++;
     return 0;
 }
@@ -315,6 +321,29 @@ bgit_ignore_add_dir (bgit_ignore *ignore, const bgit_repo *repo,
     return rc < 0 ? -1 : 0;
 }
 
+/* Forget the rules read last that are not for a folder above PATH. */
+static void
+bgit_ignore_leave (bgit_ignore *ignore, const char *path)
+{
+    while (ignore->n) {
+        bgit_ignore_rule *rule = &ignore->rules[ignore->n - 1];
+        size_t len = rule->base_len;
+        if (!len || (!strncmp (path, rule->base, len) && path[len] == '/')) return;
+        free (rule->pattern);
+        free (rule->text);
+        free (rule->source);
+        free (rule->base);
+        ignore->n--;
+    }
+}
+
+int
+bgit_ignore_enter (bgit_ignore *ignore, const bgit_repo *repo, const char *relative)
+{
+    bgit_ignore_leave (ignore, relative);
+    return bgit_ignore_add_dir (ignore, repo, relative);
+}
+
 int
 bgit_ignore_add_once (bgit_ignore *ignore, const bgit_repo *repo, const char *relative)
 {
@@ -326,6 +355,7 @@ bgit_ignore_add_once (bgit_ignore *ignore, const bgit_repo *repo, const char *re
 void
 bgit_ignore_on_the_way (bgit_ignore *ignore, const bgit_repo *repo, const char *path)
 {
+    bgit_ignore_leave (ignore, path);
     for (const char *slash = strchr (path, '/'); slash; slash = strchr (slash + 1, '/')) {
         char dir[4096];
         if (slash - path >= (long) sizeof dir) break;
@@ -379,10 +409,14 @@ bgit_ignore_last (const bgit_ignore *ignore, const char *path, int is_dir)
 {
     const bgit_ignore_rule *last = NULL;
     const char *slash = strrchr (path, '/'), *name = slash ? slash + 1 : path;
-    for (size_t i = ignore->n; i--;)
-        if ((!last || ignore->rules[i].rank > last->rank) &&
-            bgit_ignore_rule_matches (&ignore->rules[i], path, name, is_dir))
-            last = &ignore->rules[i];
+    for (size_t i = ignore->n; i--;) {
+        const bgit_ignore_rule *rule = &ignore->rules[i];
+        /* Of another directory: none of the rules beside it can match. */
+        if (rule->base_len && (strncmp (path, rule->base, rule->base_len) || path[rule->base_len] != '/'))
+            i = rule->first;
+        else if ((!last || rule->rank > last->rank) && bgit_ignore_rule_matches (rule, path, name, is_dir))
+            last = rule;
+    }
     return last;
 }
 

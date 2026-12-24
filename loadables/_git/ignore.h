@@ -27,6 +27,7 @@ typedef struct {
     long line;         /* its line number there */
     size_t base_len, plain;     /* of the base, and of what has no wildcard in front */
     char *base;        /* the directory the pattern is relative to, "" at the root */
+    size_t first;      /* where the rules begin that stand together for that directory */
     int negated;
     int directory_only;
     int anchored;
@@ -58,6 +59,9 @@ int bgit_ignore_load (bgit_ignore *ignore, const bgit_repo *repo,
    worktree root ("" for the root itself). */
 int bgit_ignore_add_dir (bgit_ignore *ignore, const bgit_repo *repo,
                          const char *relative);
+/* The same for a walk that comes to RELATIVE now: the rules of folders it has
+   left are forgotten, or each file would be held against all of them. */
+int bgit_ignore_enter (bgit_ignore *ignore, const bgit_repo *repo, const char *relative);
 /* The same, unless its rules are there already: read twice they would come
    behind those of the folders below. */
 int bgit_ignore_add_once (bgit_ignore *ignore, const bgit_repo *repo, const char *relative);
