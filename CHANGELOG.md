@@ -34,6 +34,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- **`git archive HEAD .` and `git archive HEAD '*.c'` made an empty archive with status 0**, and a path that is not there was left out without a word.
+  Patterns, `.` and `:!PATH` count now as in the other commands, and a path that names nothing ends with 128 before anything is written.
 - **`git archive -o FILE` on a full disk ran on for ever, or left a file that was cut off and ended with 0.** It ends with 128 and names the
   error, as Git does.
 - `patch -o NAME` makes a new file for its owner only and keeps the mode of one that is there, as `patch -r NAME` does. It gave NAME the mode of the

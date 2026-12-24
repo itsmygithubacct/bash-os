@@ -3214,6 +3214,19 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 20
+    },
+    {
+      "id": "archive-paths",
+      "kind": "parity",
+      "purpose": "git archive with paths takes all that they name, and refuses one that names nothing",
+      "requires": [
+        "git",
+        "md5sum"
+      ],
+      "script": "set +e; exec 2>&1\nexport HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=A GIT_COMMITTER_NAME=A GIT_AUTHOR_EMAIL=a@example.org GIT_COMMITTER_EMAIL=a@example.org GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main r; cd r\nlong=$(printf '%0120d' 0); mkdir -p d/e x $long/$long/$long\necho 1 > a.c; echo 2 > b.c; echo 3 > d/f.c; echo 4 > d/e/g; echo 5 > x/y; echo 6 > $long/$long/$long/z\ngit add .; git commit -qm 1\nq () { echo \"== $*\"; git archive HEAD \"$@\" > ../o; echo \"$?\"; md5sum < ../o; }\nq; q .; q ./; q '*.c'; q 'd/*'; q ':(glob)*.c'; q ':!d'; q ':/a.c'; q d; q d/e/; q d/f.c x a.c; q a.c ':!a.c'\nq d ':!d/e'; q '0*'; q $long/$long/$long; q $long/$long/$long/z a.c; q --prefix=p/ d/e a.c\nq nope; q a.c nope; q d nope b.c; q 'q*'; q -- -x\ncd ..; rm -rf r o\ntrue\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 20
     }
   ]
 }
