@@ -44,6 +44,8 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <wchar.h>
 #include <zlib.h>
@@ -37806,6 +37808,39 @@ git_unread (const char *path, int why)
     _exit (GIT_EXIT_FATAL);
 }
 
+/* Under a limit on the address space (ulimit -v) a stack that has to grow when
+   the memory is used up ends the process with SIGSEGV, where a failed malloc
+   gives a message. So the stack takes its room before anything else does. */
+enum { GIT_STACK_ROOM = 256 * 1024, GIT_STACK_STEP = 4096 };
+
+/* Apart from the caller, whose own frame must stay small until it has asked. */
+static __attribute__ ((noinline)) void
+git_stack_touch (void)
+{
+    volatile char room[GIT_STACK_ROOM];
+    for (size_t at = GIT_STACK_ROOM; at >= GIT_STACK_STEP; at -= GIT_STACK_STEP)
+        room[at - GIT_STACK_STEP] = 0;
+    (void) room[0];
+}
+
+static __attribute__ ((noinline)) void
+git_stack_room (void)
+{
+    struct rlimit most;
+    size_t need = GIT_STACK_ROOM + 16 * GIT_STACK_STEP;
+    if (getrlimit (RLIMIT_AS, &most) != 0 || most.rlim_cur == RLIM_INFINITY) return;
+    if (getrlimit (RLIMIT_STACK, &most) != 0 || most.rlim_cur < 4 * (rlim_t) need) return;
+    void *there = mmap (NULL, need, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (there == MAP_FAILED) {
+        static const char say[] = "fatal: out of memory\n";
+        ssize_t said = write (2, say, sizeof say - 1);
+        (void) said;
+        _exit (GIT_EXIT_FATAL);
+    }
+    munmap (there, need);
+    git_stack_touch ();
+}
+
 int
 git_builtin (WORD_LIST *list)
 {
@@ -37827,6 +37862,7 @@ git_builtin (WORD_LIST *list)
         return GIT_EXIT_FATAL;
     }
     if (pid == 0) {
+        git_stack_room ();
         bgit_unread = git_unread;
         bos_child_wait_child (&guard);
         bos_prepare_child ();

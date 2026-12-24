@@ -84,6 +84,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git restore -s REVISION PATHS` during a merge with conflicts no longer deletes a file in conflict that the revision does not have. As with Git, it says that the path is unmerged and changes nothing.
 - ^C did not always end a script in which `git` stands in a pipeline: the script went on with its next line, or `git` said "ended by signal 15". A `git` in the background or in a pipeline is a process of its own now, so `kill $!` ends it.
 - The shell says which signal ended `git`, or the program that `env`, `nice`, `nohup`, `stdbuf` and the like ran, as it does for a program of its own: "Quit", "Killed", "Segmentation fault". The wrappers said nothing. Errors of `git` itself begin with `git:` in scripts, too.
+- `git` under a limit on memory (`ulimit -v`) says "fatal: out of memory" where it could end with a segmentation fault, because its stack had no room left to grow.
 
 ## 0.1.9 — 2026-12-23
 
