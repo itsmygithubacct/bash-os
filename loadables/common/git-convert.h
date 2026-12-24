@@ -255,6 +255,20 @@ git_convert_how_release (struct git_convert_how *how)
     free (how->encoding);
 }
 
+/* What the attribute text says, or OLD, as it used to be called, where text
+   says nothing that is known. */
+static const char *
+git_convert_text_word (const char *text, const char *old)
+{
+    static const char *const known[] = { "set", "unset", "auto", "input" };
+    for (int pass = 0; pass < 2; pass++) {
+        const char *word = pass ? old : text;
+        for (int i = 0; word && i < 4; i++)
+            if (!strcmp (word, known[i])) return word;
+    }
+    return NULL;
+}
+
 static int
 git_convert_ask (const char *path, int out, struct git_convert_how *how)
 {
@@ -281,15 +295,7 @@ git_convert_ask (const char *path, int out, struct git_convert_how *how)
                    *value)
             how->encoding = savestring (value);
     }
-    /* What text used to be called says something only where text does not. */
-    static const char *const known[] = { "set", "unset", "auto", "input" };
-    for (int pass = 0; pass < 2; pass++) {
-        const char **word = pass ? &old : &text;
-        int found = 0;
-        for (int i = 0; *word && i < 4; i++) found |= !strcmp (*word, known[i]);
-        if (!found) *word = NULL;
-    }
-    if (!text) text = old;
+    text = git_convert_text_word (text, old);
     int decided = text != NULL, ends = -1;
     how->text = !text ? 0 : !strcmp (text, "unset") ? -1 : strcmp (text, "auto") != 0;
     if (how->text >= 0 && eol && !strcmp (eol, "lf")) ends = GIT_EOL_LF;
@@ -380,6 +386,13 @@ git_eol_count (const unsigned char *data, size_t len, struct git_eol_count *coun
     /* The mark DOS ends a text with is none against it. */
     if (len && data[len - 1] == 26) odd--;
     count->binary = count->cr || zero || plain / 128 < odd;
+}
+
+/* From here on nothing that is in the index counts, as for hash-object. */
+static void
+git_convert_without_index (void)
+{
+    git_convert.index_read = 1;
 }
 
 /* Whether the index has PATH with CRLF, so that it is meant to have it. */

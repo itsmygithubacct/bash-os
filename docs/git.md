@@ -179,7 +179,7 @@ git restore      [--staged] [--worktree] [--source=<tree>] [--] <path>...
 git reset        [-q] [--soft | --mixed | --hard | --merge | --keep]
                  [<commit>] [--] [<path>...]
 git rm           [--cached] [-r] [-f] [-q] [--] <path>...
-git mv           [-v] [-f] [-k] [-n] <source>... <destination>
+git mv           [-v] [-f] [-k] [-n] [--sparse] <source>... <destination>
 git clean        [-d] [-f] [-i] [-n] [-q] [-e <pattern>] [-x | -X] [--]
                  [<path>...]
 git merge-base   [--all] <commit> <commit>... | --is-ancestor <a> <b>
@@ -207,7 +207,8 @@ git diff-tree    [-r] [-m] [-v] [-s] [--root] [--stdin] [--no-commit-id]
 git diff-index   [-m] [--cached] [<diff-option>...] <tree-ish> [<path>...]
 git diff-files   [-q] [<diff-option>...] [<path>...]
 git patch-id     [--stable | --unstable | --verbatim]
-git help         [-a] [<command>]
+git help         [-a] [-m] [<command>]
+git version      [--build-options]
 git submodule    [-q] [status [--cached] [--recursive] [<path>...]]
                  | init [<path>...]
                  | update [--init [--filter=<spec>]] [--recursive] [--remote]
@@ -360,6 +361,9 @@ git update-index [--add] [--remove] [--replace] [--refresh] [-q]
                  [--force-remove] [--chmod=(+|-)x] [--verbose]
                  [--[no-]assume-unchanged] [--[no-]skip-worktree]
                  [--cacheinfo <mode>,<object>,<path>]
+                 [--index-version <n>] [--show-index-version]
+                 [--[no-]split-index] [--[no-|force-|test-]untracked-cache]
+                 [--[no-]fsmonitor] [--force-write-index]
                  [--index-info] [-g | --again] [--stdin [-z]] [--] [<file>...]
 git sparse-checkout (init | list | set | add | reapply | disable | check-rules)
                  [--[no-]cone] [--skip-checks] [--stdin] [<path>...]
@@ -627,11 +631,11 @@ commit unless it is UTF-8, and is shown in `--encoding=`, in
 commands, which are not git's and are not grouped as git groups them. Named
 a command, it opens the manual page for it, `git-<command>`, as git does — and
 anything that is not a command it looks for as one of git's guides,
-`git<name>`, which is git's rule too, but `git help git` finds no page here.
-The page comes from whatever this build's `man` can find and show. `git help -a`
-prints the same list as `git help`, and so does `-g`; `-c` and the other lists of
-git are not there. `git <command> --help` does not open the page as git does: it prints the
-usage or says that the option is unknown, so ask for `git help <command>`.
+`git<name>`, or by its own name if that begins with `git`. `git <command> --help`
+and `git --help <command>` open the same page. For an alias it says what that
+stands for. The page comes from whatever this build's `man` can find and show. `git help -a`
+prints the same list as `git help`; `-g`, `-c` and the other lists of git are not
+there.
 
 An automatic merge that runs into a conflict leaves `AUTO_MERGE` behind in
 git, a ref standing for the tree the merge arrived at by itself, for
@@ -1032,8 +1036,7 @@ In use is what any worktree needs, also one that is locked or gone from its
 place: its HEAD, index, reflogs and own refs, and the commits a rebase, a
 bisect, ORIG_HEAD, FETCH_HEAD or MERGE_HEAD names. git does not count the
 last four. When any of it, a ref or an object cannot be read, `gc`, `prune`
-and `repack -a -d` stop with 128 and delete nothing. That goes for a split
-index and one of version 4, too, which this build cannot read.
+and `repack -a -d` stop with 128 and delete nothing.
 
 What a head is, `fsck` takes from git: the refs, HEAD, the index, and the
 reflogs. Two of the index's extensions count as well — the sides of a
@@ -2256,6 +2259,30 @@ to the index while a question was open stays, and is named. When the input ends 
 the middle of a pattern, that is the end; Debian's git repeats the last pattern for
 ever.
 
+### The forms of the index
+
+An index is read and written in each form that Git gives it: version 2, 3 or 4,
+split into `index` and a `sharedindex.*` with most of the entries, and without a
+checksum. A file keeps the form it has, and `index.version`,
+`GIT_INDEX_VERSION`, `core.splitIndex`, `splitIndex.maxPercentChange`,
+`splitIndex.sharedIndexExpire`, `index.skipHash` and `feature.manyFiles` say
+what a new one gets, as do `git update-index --index-version` and
+`--split-index`. A shared index that nobody has used for two weeks, or for as
+long as the setting says, is deleted when a new one is written.
+
+The untracked cache is there for the other Git only. It is kept as an empty one,
+which that Git fills again. What a file system monitor has noted is dropped, and
+no monitor is asked.
+
+Two things differ, since Git loses the index there. With both `core.splitIndex`
+and `index.skipHash` or `feature.manyFiles`, Git names each shared index by a
+checksum of zeros, so that one replaces the other; here a shared index always
+has its checksum. And a shared index that the index of the repository
+still names is not deleted, also with `splitIndex.sharedIndexExpire=now`.
+
+An index whose checksum is wrong is refused, where Git reads it and only
+`git fsck` complains. So a damaged index is not written again as a sound one.
+
 ### What cannot be read
 
 A file of the repository counts as missing only when the system says that it is
@@ -2570,18 +2597,22 @@ tree, with the files of the folders above them; `add` takes more in, `disable`
 brings everything back, and `--no-cone` takes patterns as in `.gitignore`
 instead. The setting is for one worktree, in `config.worktree`. A file with
 changes is not taken away, one of yours that stands in the way is not written
-over, and a warning names both. A submodule that is checked out stays. There is
-no sparse index: `--sparse-index` is noted and the index stays whole. Where `core.sparseCheckout` is set, the patterns of
+over, and a warning names both. A submodule that is checked out stays. A sparse
+index, which has one entry for a whole folder that is left out, is read, but
+never written: `--sparse-index` is noted, and Git makes the index sparse again
+the next time it writes it. Where `core.sparseCheckout` is set, the patterns of
 `info/sparse-checkout` say which files are in the working tree; the others
 are in the index only, marked skip-worktree, and every command that writes
 files leaves them out, but for one with a conflict.
 `git add`, `git rm` and `git mv` leave such paths alone and say so, with
-status 1; `add` and `rm` take them with `--sparse`. A file that was marked by
+status 1; they take them with `--sparse`. With it `git mv` also writes the file
+when it moves into the sparse checkout, and takes it away when it moves out,
+unless it has changes. A file that was marked by
 hand with `git update-index --skip-worktree` stays marked, and an edit in it
 stops a move that would overwrite it.
 
 What is left out was left out on purpose. A repository whose objects are
 named by SHA-256 is refused rather than half read. `git://` is not spoken
-at all, and neither is dumb HTTP. Reftable, partial clones, the split index and
-an index of version 4 are outside what this port set out to do. An OpenPGP
+at all, and neither is dumb HTTP. Reftable and partial clones are outside what
+this port set out to do. An OpenPGP
 signature is made by the program `gpg` where there is one, but not checked.

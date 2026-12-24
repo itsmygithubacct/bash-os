@@ -86,6 +86,8 @@ int bgit_refs_list (const bgit_repo *repo, const char *prefix,
                     bgit_ref **out, size_t *n);
 /* Told of a file among the refs that holds none, while listing them. */
 extern void (*bgit_refs_broken) (const char *name);
+/* While it is set, such a file is in the list too, with an id of zeros. */
+extern int bgit_refs_all;
 void bgit_refs_free (bgit_ref *refs, size_t n);
 
 /* What bgit_refs_pack is to do. DATA is handed to each of the three. */
@@ -120,6 +122,10 @@ int bgit_packed_whole (const bgit_repo *repo);
    -1, or -2 where packed-refs is damaged, having said why. */
 enum { BGIT_DELETE_SAME = 1, BGIT_DELETE_TRY = 2 };
 int bgit_refs_delete (const bgit_repo *repo, const bgit_ref *refs, size_t n, int how);
+
+/* core.logAllRefUpdates: 0 no new logs, 1 for branches and their like, 2 for
+   every ref, -1 not set. */
+extern int bgit_logs_wanted;
 
 /* Append "<old> <new> <ident> <time> <tz>\t<message>" to REFNAME's reflog,
    creating it for a branch or HEAD as git does. */
