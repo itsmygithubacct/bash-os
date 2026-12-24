@@ -18492,6 +18492,11 @@ struct git_archive {
     const char *base;           /* the folder it was run in, or "" */
     int outside;                /* a path fits something that is not in there */
     const char *commit;         /* the one archived, or "" */
+    z_stream *gzip;             /* what is put out goes through it */
+    int zip, level;             /* a zip archive; and its level, -1 for the usual one */
+    unsigned umask;
+    unsigned char *directory;   /* the list at the end of a zip archive */
+    size_t directory_len, directory_cap, n_entries;
 };
 
 /* Does an attribute that is only NAME hold for PATH in the archived tree?
@@ -18507,12 +18512,34 @@ git_tar_octal (char *field, size_t n, unsigned long long value)
     snprintf (field, n, "%0*llo", (int) n - 1, value);
 }
 
+/* Send DATA through the compression; without DATA that is the end of it. */
+static void
+git_archive_gzip (struct git_archive *ar, const void *data, size_t len)
+{
+    unsigned char out[16384];
+    int rc;
+    ar->gzip->next_in = (unsigned char *) data;
+    do {
+        size_t some = len < 1U << 30 ? len : 1U << 30;
+        ar->gzip->avail_in = (uInt) some;
+        len -= some;
+        do {
+            ar->gzip->next_out = out;
+            ar->gzip->avail_out = sizeof out;
+            rc = deflate (ar->gzip, data ? Z_NO_FLUSH : Z_FINISH);
+            size_t n = sizeof out - ar->gzip->avail_out;
+            if (n && fwrite (out, 1, n, ar->out) != n) { ar->failed = errno ? errno : EIO; return; }
+        } while (data ? !ar->gzip->avail_out : rc == Z_OK);
+    } while (len);
+}
+
 static void
 git_tar_put (struct git_archive *ar, const void *data, size_t len)
 {
-    if (ar->failed) return;
-    if (fwrite (data, 1, len, ar->out) != len) { ar->failed = errno ? errno : EIO; return; }
-    ar->written += len;
+    if (ar->failed || !len) return;
+    if (ar->gzip) git_archive_gzip (ar, data, len);
+    else if (fwrite (data, 1, len, ar->out) != len) ar->failed = errno ? errno : EIO;
+    if (!ar->failed) ar->written += len;
 }
 
 /* Pad what has just been written out to the next 512-byte block. */
@@ -18653,6 +18680,168 @@ git_archive_seen (void *data, const char *mode, const char *type,
     return 0;
 }
 
+/* Put the low BYTES bytes of VALUE at AT, the lowest one first. */
+static unsigned char *
+git_zip_number (unsigned char *at, unsigned long long value, int bytes)
+{
+    for (; bytes--; value >>= 8) *at++ = (unsigned char) value;
+    return at;
+}
+
+/* Is this name one with bytes above 127, and good UTF-8? -1 where it is not. */
+static int
+git_zip_utf8 (const char *name)
+{
+    int more = 0, high = 0;
+    for (const unsigned char *c = (const unsigned char *) name; *c; c++) {
+        if (more) {
+            if ((*c & 0xc0) != 0x80) return -1;
+            more--;
+        } else if (*c >= 0x80) {
+            high = 1;
+            if (*c >= 0xc2 && *c < 0xe0) more = 1;
+            else if ((*c & 0xf0) == 0xe0) more = 2;
+            else if (*c >= 0xf0 && *c < 0xf5) more = 3;
+            else return -1;
+        }
+    }
+    return more ? -1 : high;
+}
+
+/* One entry of a zip archive: a header and the content, and the same header
+   again for the list at the end. MODE is git's own. */
+static void
+git_zip_entry (struct git_archive *ar, const char *path, unsigned mode,
+               const unsigned char *content, size_t len)
+{
+    unsigned char head[30], extra[9], *packed = NULL, *at;
+    size_t name_len = strlen (path), kept = len, need = 46 + name_len + sizeof extra;
+    unsigned long long offset = ar->written;
+    int folder = (mode & 0170000) == 0040000, link = (mode & 0170000) == 0120000;
+    int unix_mode = link || (mode & 0111 && !folder), method = 0, utf8 = git_zip_utf8 (path);
+    if (ar->failed) return;
+    if (len > 0xfffffffeULL || offset > 0xfffffffeULL) { ar->failed = EFBIG; return; }
+    if (utf8 < 0) fprintf (stderr, "warning: path is not valid UTF-8: %s\n", path);
+    if (len && ar->level && !link) {
+        z_stream z;
+        memset (&z, 0, sizeof z);
+        if (deflateInit2 (&z, ar->level, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY) != Z_OK) { ar->failed = ENOMEM; return; }
+        size_t bound = deflateBound (&z, len);
+        packed = xmalloc (bound);
+        z.next_in = (unsigned char *) content;
+        z.avail_in = (uInt) len;
+        z.next_out = packed;
+        z.avail_out = bound > UINT_MAX ? UINT_MAX : (uInt) bound;
+        if (deflate (&z, Z_FINISH) == Z_STREAM_END && z.total_out < len) {
+            method = 8;
+            kept = z.total_out;
+        }
+        deflateEnd (&z);
+    }
+    struct tm tm;
+    memset (&tm, 0, sizeof tm);
+    tzset ();
+    localtime_r (&ar->when, &tm);
+    unsigned long crc = crc32 (0, NULL, 0);
+    for (size_t done = 0; done < len; ) {
+        size_t some = len - done < 1U << 30 ? len - done : 1U << 30;
+        crc = crc32 (crc, content + done, (uInt) some);
+        done += some;
+    }
+    at = git_zip_number (head, 0x04034b50, 4);
+    at = git_zip_number (at, 10, 2);
+    at = git_zip_number (at, utf8 > 0 ? 0x800 : 0, 2);
+    at = git_zip_number (at, method, 2);
+    at = git_zip_number (at, tm.tm_sec / 2 + tm.tm_min * 32 + tm.tm_hour * 2048, 2);
+    at = git_zip_number (at, tm.tm_mday + (tm.tm_mon + 1) * 32 + (tm.tm_year - 80) * 512, 2);
+    at = git_zip_number (at, crc, 4);
+    at = git_zip_number (at, kept, 4);
+    at = git_zip_number (at, len, 4);
+    at = git_zip_number (at, name_len, 2);
+    git_zip_number (at, sizeof extra, 2);
+    at = git_zip_number (extra, 0x5455, 2);         /* the time in seconds */
+    at = git_zip_number (at, 5, 2);
+    at = git_zip_number (at, 1, 1);
+    git_zip_number (at, (unsigned long long) ar->when, 4);
+    git_tar_put (ar, head, sizeof head);
+    git_tar_put (ar, path, name_len);
+    git_tar_put (ar, extra, sizeof extra);
+    git_tar_put (ar, method ? packed : content, kept);
+    free (packed);
+    if (ar->directory_len + need > ar->directory_cap) {
+        ar->directory_cap = (ar->directory_len + need) * 2;
+        ar->directory = xrealloc (ar->directory, ar->directory_cap);
+    }
+    size_t look = len < 8000 ? len : 8000;
+    at = git_zip_number (ar->directory + ar->directory_len, 0x02014b50, 4);
+    at = git_zip_number (at, unix_mode ? 0x0317 : 0, 2);
+    memcpy (at, head + 4, sizeof head - 4);
+    at = git_zip_number (at + sizeof head - 4, 0, 4);  /* no comment, the first disk */
+    at = git_zip_number (at, !folder && !(look && memchr (content, 0, look)), 2);   /* a text */
+    at = git_zip_number (at, unix_mode ? (unsigned long long) (link ? mode | 0777 : mode) << 16
+                                       : folder ? 16 : 0, 4);
+    at = git_zip_number (at, offset, 4);
+    memcpy (at, path, name_len);
+    memcpy (at + name_len, extra, sizeof extra);
+    ar->directory_len += need;
+    ar->n_entries++;
+}
+
+/* The list of all entries, and where it is. */
+static void
+git_zip_end (struct git_archive *ar)
+{
+    unsigned char end[98], *at = end;
+    unsigned long long start = ar->written, n = ar->n_entries, len = ar->directory_len;
+    git_tar_put (ar, ar->directory, ar->directory_len);
+    if (n >= 0xffff || start >= 0xffffffffULL || len >= 0xffffffffULL) {
+        unsigned long long here = ar->written;      /* the wider form in front */
+        at = git_zip_number (at, 0x06064b50, 4);
+        at = git_zip_number (at, 44, 8);
+        at = git_zip_number (at, 45, 2);
+        at = git_zip_number (at, 45, 2);
+        at = git_zip_number (at, 0, 8);
+        at = git_zip_number (at, n, 8);
+        at = git_zip_number (at, n, 8);
+        at = git_zip_number (at, len, 8);
+        at = git_zip_number (at, start, 8);
+        at = git_zip_number (at, 0x07064b50, 4);
+        at = git_zip_number (at, 0, 4);
+        at = git_zip_number (at, here, 8);
+        at = git_zip_number (at, 1, 4);
+    }
+    at = git_zip_number (at, 0x06054b50, 4);
+    at = git_zip_number (at, 0, 4);
+    at = git_zip_number (at, n < 0xffff ? n : 0xffff, 2);
+    at = git_zip_number (at, n < 0xffff ? n : 0xffff, 2);
+    at = git_zip_number (at, len < 0xffffffffULL ? len : 0xffffffffULL, 4);
+    at = git_zip_number (at, start < 0xffffffffULL ? start : 0xffffffffULL, 4);
+    at = git_zip_number (at, strlen (ar->commit), 2);
+    git_tar_put (ar, end, (size_t) (at - end));
+    git_tar_put (ar, ar->commit, strlen (ar->commit));
+}
+
+/* One entry in the format that was asked for. MODE is git's own. */
+static void
+git_archive_put (struct git_archive *ar, const char *path, const char *id, unsigned mode,
+                 const unsigned char *content, size_t len)
+{
+    if (ar->zip) git_zip_entry (ar, path, mode, content, len);
+    else if ((mode & 0170000) == 0040000)
+        git_tar_entry (ar, path, id, 0777 & ~ar->umask, 0, '5', NULL);
+    else if ((mode & 0170000) == 0120000) {
+        char *target = xmalloc (len + 1);
+        memcpy (target, content, len);
+        target[len] = '\0';
+        git_tar_entry (ar, path, id, 0777, 0, '2', target);
+        free (target);
+    } else {
+        git_tar_entry (ar, path, id, ((mode & 0111) ? 0777 : 0666) & ~ar->umask, len, '0', NULL);
+        git_tar_put (ar, content, len);
+        git_tar_pad (ar, len);
+    }
+}
+
 /* The folders above PATH that have no entry yet get one, now that something
    in them does. */
 static void
@@ -18668,7 +18857,7 @@ git_archive_folders (struct git_archive *ar, const char *path)
         char full[8192];
         snprintf (full, sizeof full, "%s%.*s/", ar->prefix ? ar->prefix : "",
                   (int) (slash - path - base), path + base);
-        git_tar_entry (ar, full, ar->ids[depth], 0775, 0, '5', NULL);
+        git_archive_put (ar, full, ar->ids[depth], 0040000, NULL, 0);
     }
     const char *end = strrchr (path, '/');
     free (ar->folder);
@@ -18714,8 +18903,7 @@ git_archive_entry (void *data, const char *mode, const char *type,
         if ((size_t) snprintf (directory, sizeof directory, "%s/", full) >=
             sizeof directory)
             return -1;
-        /* git hands a directory 0777 and takes the umask off it. */
-        git_tar_entry (ar, directory, sha, 0775, 0, '5', NULL);
+        git_archive_put (ar, directory, sha, 0040000, NULL, 0);
         return 0;
     }
     if (!git_archive_wanted (ar, path)) return 0;
@@ -18725,36 +18913,149 @@ git_archive_entry (void *data, const char *mode, const char *type,
     size_t len = 0;
     if (bgit_odb_read (&ar->ctx->odb, sha, &kind, &content, &len) < 0)
         return -1;
-    if ((value & 0170000) == 0120000) {
-        char *target = xmalloc (len + 1);
-        memcpy (target, content, len);
-        target[len] = '\0';
-        git_tar_entry (ar, full, sha, 0777, 0, '2', target);
-        free (target);
-    } else {
-        /* A file comes out 0666 or 0777 by its executable bit, less the
-           umask, which is git's own reading of it. */
-        unsigned out_mode = ((value & 0111) ? 0777 : 0666) & ~0002u;
+    if ((value & 0170000) != 0120000) {
         if (bgit_convert_out)
             bgit_convert_out (path, sha, BGIT_CONVERT_NAMED, &content, &len);
         if (*ar->commit && git_archive_asks (path, 0, "export-subst"))
             git_archive_subst (ar->commit, &content, &len);
-        git_tar_entry (ar, full, sha, out_mode, len, '0', NULL);
-        git_tar_put (ar, content, len);
-        git_tar_pad (ar, len);
     }
+    git_archive_put (ar, full, sha, (unsigned) value, content, len);
     free (content);
     return ar->failed ? -1 : 0;
+}
+
+/* The formats there are: tar, the two of gzip, those that tar.<name>.command
+   sets, and zip. Give the name that comes at place I, and its command where the
+   user set one, or NULL behind the last. */
+static const char *
+git_archive_name (const bgit_config *cfg, size_t i, char *name, size_t size, const char **command)
+{
+    static const char *const own[] = { "tar", "tgz", "tar.gz" };
+    *command = NULL;
+    if (i < 3) {
+        char key[32];
+        snprintf (key, sizeof key, "tar.%s.command", own[i]);
+        *command = i ? bgit_config_get (cfg, key) : NULL;
+        if (*command && !strcmp (*command, "git archive gzip")) *command = NULL;
+        return own[i];
+    }
+    size_t at = 3;
+    for (size_t k = 0; k < cfg->n; k++) {
+        const char *key = cfg->entries[k].key;
+        size_t len = strlen (key);
+        if (len < 13 || strncmp (key, "tar.", 4) || strcmp (key + len - 8, ".command") || len - 12 >= size)
+            continue;
+        snprintf (name, size, "%.*s", (int) (len - 12), key + 4);
+        int known = 0;
+        for (int o = 0; o < 3; o++) known |= !strcmp (name, own[o]);
+        for (size_t before = 0; before < k && !known; before++) known = !strcmp (cfg->entries[before].key, key);
+        if (known || at++ < i) continue;
+        *command = bgit_config_get (cfg, key);
+        if (!*command) *command = "";
+        return name;
+    }
+    return at == i ? "zip" : NULL;
+}
+
+static void
+git_archive_list (const bgit_config *cfg)
+{
+    char held[512];
+    const char *name, *command;
+    for (size_t i = 0; (name = git_archive_name (cfg, i, held, sizeof held, &command)); i++) puts (name);
+}
+
+/* Which one is it, by its name or else by how the file is called? 't'ar, 'g'zip,
+   'z'ip, 'c' for a command of the user's, or 0 for a name nobody knows. */
+static int
+git_archive_format (const bgit_config *cfg, const char *format, const char *output, const char **command)
+{
+    char held[512];
+    const char *name;
+    size_t len = output ? strlen (output) : 0;
+    for (size_t i = 0; (name = git_archive_name (cfg, i, held, sizeof held, command)); i++) {
+        size_t n = strlen (name);
+        if (format ? strcmp (format, name)
+                   : len < n + 2 || output[len - n - 1] != '.' || strcmp (output + len - n, name)) continue;
+        return *command ? 'c' : !i ? 't' : i < 3 ? 'g' : 'z';
+    }
+    *command = NULL;
+    return format ? 0 : 't';
+}
+
+/* tar.umask: what is taken off the modes. */
+static unsigned
+git_archive_umask (const bgit_config *cfg)
+{
+    const char *value = bgit_config_get (cfg, "tar.umask");
+    if (!value || !*value) return 0002;
+    if (!strcmp (value, "user")) {
+        mode_t mask = umask (0);
+        umask (mask);
+        return mask;
+    }
+    return (unsigned) strtoul (value, NULL, 0) & 0777;
+}
+
+/* A command of the user's that the archive is sent through. */
+struct git_archive_filter {
+    char *command;
+    pid_t child;
+};
+
+static FILE *
+git_archive_filter_start (struct git_archive_filter *filter, git_context *ctx, const char *command,
+                          int level, FILE *out)
+{
+    int ends[2];
+    filter->command = xmalloc (strlen (command) + 24);
+    if (level < 0) strcpy (filter->command, command);
+    else sprintf (filter->command, "%s -%d", command, level);
+    fflush (out);
+    fflush (stderr);
+    if (pipe2 (ends, O_CLOEXEC) < 0 || (filter->child = fork ()) < 0) return NULL;
+    if (!filter->child) {
+        git_restore_caller_pipe ();
+        if (dup2 (ends[0], 0) < 0 || dup2 (fileno (out), 1) < 0 ||
+            (ctx->repo.work_tree && chdir (ctx->repo.work_tree) < 0)) _exit (127);
+        git_child_variable ("GIT_PREFIX", ctx->prefix);
+        git_settings_environment ();
+        array_needs_making = 1;
+        maybe_make_export_env ();
+        const char *argv[] = { "bash", "--noprofile", "--norc", "-c", filter->command,
+                               filter->command, NULL };
+        execve ("/proc/self/exe", (char *const *) argv, export_env);
+        _exit (127);
+    }
+    close (ends[0]);
+    return fdopen (ends[1], "w");
+}
+
+/* Close it and wait for its end. Returns 0, or the status to end with. */
+static int
+git_archive_filter_end (struct git_archive_filter *filter, struct git_archive *ar)
+{
+    int status = 0;
+    if (fclose (ar->out) == EOF && !ar->failed) ar->failed = errno ? errno : EIO;
+    while (bos_waitpid (filter->child, &status, 0) < 0 && errno == EINTR) ;
+    int sig = WIFSIGNALED (status) ? WTERMSIG (status) : 0;
+    /* It read no further: git gets the signal of the pipe there. */
+    if (ar->failed == EPIPE) return 128 + SIGPIPE;
+    if (sig && sig != SIGINT && sig != SIGQUIT && sig != SIGPIPE)
+        fprintf (stderr, "error: %s died of signal %d\n", filter->command, sig);
+    if (status) return git_fatal ("'%s' filter reported error", filter->command);
+    free (filter->command);
+    return 0;
 }
 
 static int
 git_cmd_archive (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git archive [--format=tar] [--prefix=<prefix>] "
-                        "[-o <file>] [-l | --list] [--worktree-attributes] <tree-ish> [<path>...]";
+    const char *usage = "git archive [--format=<format>] [--prefix=<prefix>] "
+                        "[-o <file>] [-<level>] [-l | --list] [--worktree-attributes] <tree-ish> [<path>...]";
     const char *format = NULL, *prefix = NULL, *output = NULL, *name = NULL;
     const char *paths[git_words (args)];
-    int n_paths = 0, list = 0, after_dashes = 0, worktree = 0;
+    int n_paths = 0, list = 0, after_dashes = 0, worktree = 0, level = -1;
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
         if (after_dashes) {
@@ -18768,7 +19069,11 @@ git_cmd_archive (git_context *ctx, WORD_LIST *args)
         else if (!strcmp (w, "--format") && p->next) { format = p->next->word->word; p = p->next; }
         else if (!strncmp (w, "--prefix=", 9)) prefix = w + 9;
         else if (!strcmp (w, "-o") && p->next) { output = p->next->word->word; p = p->next; }
+        else if (!strncmp (w, "-o", 2) && w[2]) output = w + 2;
+        else if (!strcmp (w, "--output") && p->next) { output = p->next->word->word; p = p->next; }
         else if (!strncmp (w, "--output=", 9)) output = w + 9;
+        else if (*w == '-' && w[1] && strspn (w + 1, "0123456789") == strlen (w + 1) && strlen (w) < 9)
+            level = atoi (w + 1);
         else if (!strcmp (w, "--worktree-attributes")) worktree = 1;
         else if (!strcmp (w, "-v") || !strcmp (w, "--verbose")) ;
         else if (w[0] == '-' && w[1]) return git_usage (usage);
@@ -18777,18 +19082,27 @@ git_cmd_archive (git_context *ctx, WORD_LIST *args)
             paths[n_paths++] = w;
     }
     if (list) {
-        printf ("tar\n");
+        /* Outside a repository there are still the user's settings. */
+        bgit_repo here;
+        if (bgit_repo_discover (".", &here) == 0) {
+            bgit_repo_release (&here);
+            if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+        } else if (bgit_config_load (&ctx->cfg, NULL, git_overrides, git_n_overrides) < 0)
+            return GIT_EXIT_FATAL;
+        git_archive_list (&ctx->cfg);
         return 0;
     }
     if (!name) return git_usage (usage);
-    if (format && strcmp (format, "tar")) {
-        if (!strcmp (format, "zip") || !strcmp (format, "tgz") ||
-            !strcmp (format, "tar.gz"))
-            return git_fatal ("this build's git archive writes tar, not %s",
-                              format);
-        return git_fatal ("Unknown archive format '%s'", format);
-    }
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    const char *command = NULL;
+    int kind = git_archive_format (&ctx->cfg, format, output, &command);
+    if (!kind) return git_fatal ("Unknown archive format '%s'", format);
+    if (level >= 0 && (kind == 't' || (kind == 'z' && level > 9)))
+        return git_fatal ("Argument not supported for format '%s': -%d", kind == 't' ? "tar" : "zip", level);
+    if (kind == 'g' && level > 9)
+        return git_fatal ("deflateInit2: stream consistency error (no message)");
+    if (kind == 'c' && !*command && level < 0)
+        return git_fatal ("unable to start '' filter: %s", strerror (ENOENT));
     /* A path was written from where the command was run. */
     const char *said[n_paths + 1];
     memcpy (said, paths, (size_t) n_paths * sizeof *paths);
@@ -18811,6 +19125,9 @@ git_cmd_archive (git_context *ctx, WORD_LIST *args)
     ar.paths = paths;
     ar.n_paths = n_paths;
     ar.when = time (NULL);
+    ar.zip = kind == 'z';
+    ar.level = level;
+    ar.umask = git_archive_umask (&ctx->cfg);
     char commit[41] = "";
     if (type == BGIT_COMMIT || type == BGIT_TAG) {
         if (bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, commit) < 0 ||
@@ -18847,11 +19164,22 @@ git_cmd_archive (git_context *ctx, WORD_LIST *args)
     ar.out = stdout;
     if (output) {
         ar.out = fopen (output, "w");
-        if (!ar.out) return git_fatal ("cannot create %s", output);
+        if (!ar.out)
+            return git_fatal ("could not open '%s' for writing: %s", output, strerror (errno));
     }
+    FILE *last = ar.out;
+    struct git_archive_filter filter = { NULL, 0 };
+    z_stream gzip;
+    if (kind == 'g') {
+        memset (&gzip, 0, sizeof gzip);
+        if (deflateInit2 (&gzip, level, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK)
+            return git_fatal ("out of memory");
+        ar.gzip = &gzip;
+    } else if (kind == 'c' && !(ar.out = git_archive_filter_start (&filter, ctx, command, level, last)))
+        return git_fatal ("unable to start '%s' filter: %s", command, strerror (errno));
     /* A commit says which one it was, in a header the whole archive
        carries. */
-    if (*commit) {
+    if (*commit && !ar.zip) {
         char record[128];
         int wrote = snprintf (record, sizeof record, "52 comment=%s\n", commit);
         git_tar_header (&ar, "pax_global_header", NULL, 0100666,
@@ -18863,17 +19191,31 @@ git_cmd_archive (git_context *ctx, WORD_LIST *args)
        everything; one that does not is only a string in front of each
        name. */
     if (prefix && *prefix && prefix[strlen (prefix) - 1] == '/')
-        git_tar_entry (&ar, prefix, tree, 0775, 0, '5', NULL);
+        git_archive_put (&ar, prefix, tree, 0040000, NULL, 0);
     int rc = bgit_tree_walk (&ctx->odb, tree, "", 1, 1, git_archive_entry, &ar);
     free (ar.folder);
     free (ar.ids);
-    /* Two empty blocks end it, and the whole is rounded to twenty. */
-    static const char zeros[512];
-    git_tar_put (&ar, zeros, 512);
-    git_tar_put (&ar, zeros, 512);
-    while (!ar.failed && ar.written % 10240) git_tar_put (&ar, zeros, 512);
+    if (ar.zip) git_zip_end (&ar);
+    else {
+        /* Two empty blocks end it, and the whole is rounded to twenty. */
+        static const char zeros[512];
+        git_tar_put (&ar, zeros, 512);
+        git_tar_put (&ar, zeros, 512);
+        while (!ar.failed && ar.written % 10240) git_tar_put (&ar, zeros, 512);
+    }
+    free (ar.directory);
+    if (ar.gzip) {
+        if (!ar.failed) git_archive_gzip (&ar, NULL, 0);
+        deflateEnd (ar.gzip);
+    }
+    if (kind == 'c') {
+        int ended = git_archive_filter_end (&filter, &ar);
+        if (ended) return ended;
+    }
     /* The last piece is only written now, and a full disk may tell it here. */
-    if ((output ? fclose (ar.out) : fflush (stdout)) == EOF && !ar.failed) ar.failed = errno ? errno : EIO;
+    if ((output ? fclose (last) : fflush (stdout)) == EOF && !ar.failed) ar.failed = errno ? errno : EIO;
+    if (ar.failed == EFBIG && ar.zip)
+        return git_fatal ("this git writes no zip archive of 4 GiB or more");
     if (ar.failed > 1) return git_fatal ("write error: %s", strerror (ar.failed));
     if (rc < 0 || ar.failed) return git_fatal ("cannot write the archive");
     return 0;

@@ -430,6 +430,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `sshd` refuses a key when one of its options has a value without quotes, or a `[` without `]`, and refuses to forward a port above 65535
   in place of cutting the number to a smaller one.
 - `git symbolic-ref HEAD REF` writes a line into the log of `HEAD` also without `-m`, and none when `REF` does not exist.
+- **`git archive -o FILE.zip`, `.tgz` and `.tar.gz` write what the ending says**, where a plain tar file was written before. `--format=zip`, `tgz` and `tar.gz`, `-0` to `-9`, `tar.<name>.command`, `tar.umask` and `--list` with the formats of the user's are there too. The zip files are the same as Git's, byte for byte; one of 4 GiB or more is refused.
 
 ## 0.1.8 — 2026-12-23
 
