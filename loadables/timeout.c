@@ -395,6 +395,10 @@ timeout_builtin (WORD_LIST *list)
             sigaddset (&relay_set, sk);
             continue;
         }
+        /* ^\ and SIGQUIT are nothing to a shell that waits for timeout, and
+           CMD is in a group of its own. A trap runs when timeout has ended. */
+        if (sk == SIGQUIT)
+            continue;
         /* A signal the shell holds blocked, or that `trap ''` has the
            shell ignore, stays the shell's. */
         if (sigismember (&prev_set, sk))
