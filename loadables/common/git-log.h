@@ -1266,11 +1266,11 @@ git_history_refs (struct git_history *history, const struct git_history_word *wo
         /* --all has HEAD at its end. */
         if (i == n && word->kind != GIT_WORD_ALL) break;
         const char *name = i == n ? "HEAD" : refs[i].name;
-        if (*pattern && fnmatch (pattern, name, 0) != 0) continue;
+        if (*pattern && !bgit_glob (pattern, name, 0)) continue;
         int excluded = 0, nothing;
         for (int j = first_word; j < this_word; j++)
             if (history->words[j].kind == GIT_WORD_EXCLUDE &&
-                fnmatch (history->words[j].word, i == n ? name : name + skipped, 0) == 0)
+                bgit_glob (history->words[j].word, i == n ? name : name + skipped, 0))
                 excluded = 1;
         if (excluded) continue;
         struct git_node *node = git_history_find (history, name, &nothing);

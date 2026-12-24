@@ -13,9 +13,9 @@ git_pack_refs_choose (void *data, const char *name)
 {
     const struct git_pack_refs *what = data;
     int fits = 0;
-    for (int i = 0; i < what->n_with && !fits; i++) fits = !fnmatch (what->with[i], name, 0);
+    for (int i = 0; i < what->n_with && !fits; i++) fits = bgit_glob (what->with[i], name, 0);
     for (int i = 0; i < what->n_without && fits; i++)
-        fits = fnmatch (what->without[i], name, 0) != 0;
+        fits = !bgit_glob (what->without[i], name, 0);
     return fits;
 }
 

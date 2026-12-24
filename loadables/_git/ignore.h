@@ -25,6 +25,7 @@ typedef struct {
     char *text;        /* the line as written, which check-ignore -v reports */
     char *source;      /* the file it came from, for check-ignore -v */
     long line;         /* its line number there */
+    size_t base_len, plain;     /* of the base, and of what has no wildcard in front */
     char *base;        /* the directory the pattern is relative to, "" at the root */
     int negated;
     int directory_only;
@@ -38,9 +39,14 @@ typedef struct {
     const char *per_directory;  /* the file each directory may hold */
 } bgit_ignore;
 
-/* Match one gitignore-style pattern against a path. Attributes use the same
-   wildcards, though their rule precedence and directory behavior differ. */
+/* Match a whole path: '*', '?' and brackets stop at a '/', and "**" between
+   slashes or at an end stands for any folders. */
 int bgit_wild (const char *pattern, const char *path);
+/* The same for a rule with a slash in it or a pathspec: git compares what is
+   plain in front first, so that "**" behind it stands at the beginning. */
+int bgit_wild_rule (const char *pattern, const char *path, int icase);
+/* A name, or a pathspec without magic: '*', '?' and brackets take a '/' too. */
+int bgit_glob (const char *pattern, const char *name, int icase);
 
 /* Load the exclude files that apply to REPO: info/exclude, core.excludesFile,
    and the .gitignore at the top of the worktree. Directories deeper down are

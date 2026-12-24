@@ -3305,6 +3305,21 @@
       "expected_status": 0,
       "stdout": "== \"my key\" filter=enc\nmy key: ENC:secret\nk1: secret\ns/my key: ENC:secret\nq\"t: secret\n== \"my key\"  filter=enc\nmy key: ENC:secret\nk1: secret\ns/my key: ENC:secret\nq\"t: secret\n== \"my key\"\\t\\tfilter=enc\nmy key: ENC:secret\nk1: secret\ns/my key: ENC:secret\nq\"t: secret\n== \"my key\" \\t filter=enc\\r\nmy key: ENC:secret\nk1: secret\ns/my key: ENC:secret\nq\"t: secret\n== \"/my key\"   filter=enc\nmy key: ENC:secret\nk1: secret\ns/my key: secret\nq\"t: secret\n== \"q\\\\\"t\"  filter=enc\nmy key: secret\nk1: secret\ns/my key: secret\nq\"t: ENC:secret\n== \"\\\\153\\\\061\" \\tfilter=enc\nmy key: secret\nk1: ENC:secret\ns/my key: secret\nq\"t: secret\n== \"my key filter=enc\nmy key: secret\nk1: secret\ns/my key: secret\nq\"t: secret\n== k1 \\t filter=enc\nmy key: secret\nk1: ENC:secret\ns/my key: secret\nq\"t: secret\n== * filter=enc\\n\"my key\"  -filter\nmy key: secret\nk1: ENC:secret\ns/my key: secret\nq\"t: ENC:secret\n== *.bak export-ignore\nb.bak: export-ignore: set\n== *.bak export-ignore # old\n# is not a valid attribute name: .gitattributes:1\nb.bak\n== *.bak export-ignore=set\nb.bak\nb.bak: export-ignore: set\n== *.bak export-ignore, x\nexport-ignore, is not a valid attribute name: .gitattributes:1\nb.bak\n== \"b.bak\"  export-ignore\nb.bak: export-ignore: set\n== *.bak -export-ignore=x\nb.bak\nb.bak: export-ignore: unset\n== [attr]m export-ignore\nb.bak\n",
       "stderr": "empty"
+    },
+    {
+      "id": "patterns",
+      "kind": "parity",
+      "purpose": "patterns in .gitignore, .gitattributes and pathspecs match as in git",
+      "requires": [
+        "git",
+        "wc",
+        "cut",
+        "grep"
+      ],
+      "script": "set +e; exec 2>&1\nexport HOME=$PWD GIT_CONFIG_NOSYSTEM=1\ngit init -q r; cd r\nnames='a\nb\nab\na1\naa.o\na-b\nA\na]\n[a]\na b\n#a\n!a\nx*y\na/x\na/f\nab/x\nab/c/f\na/b/c/f\nb/aa.o\nb/a1/f\nk/m/n/a.o\n\u00e4\na\ntrail '\nn=0\nwhile IFS= read -r p; do\n  printf '%s\\n' \"$p\" > .gitignore\n  printf '%s t\\n' \"$p\" > .gitattributes\n  echo \"== $p\"\n  printf '%s\\n' \"$names\" | git check-ignore -v -n --no-index --stdin | grep -v '^::' | cut -f2\n  case $p in *\\ * | '!'* | '#'* | *$'\\t'*) ;; *) printf '%s\\n' \"$names\" | git check-attr --stdin t | grep ': set$' ;; esac\ndone <<'P'\n[[:alpha:]]\n[[:digit:]]\na[[:digit:]]\n[![:alpha:]]*\n[[:bad:]]\n[[:alpha:]\n[[:upper:][:digit:]b]\n[a\\]f]\na[]]\na[!]]\n[]a]\n[a-]\na[a-c-]b\n[b-a]\n\\[a\\]\n[[]a]\na\\]\nx\\*y\n\\#a\n\\!a\n**.o\n*.o\na**\na**x\n/a**\n/a**/f\n**/f\n***/f\na/**/f\na/***/f\na/**\n**/a1\n**/\n*/\nb/*\n/*/x\n/b\nb/\n?\n*[!a-z]\na b\ntrail\\ \ntrail \n*/*/*/*.o\n[a/]x\na[/]x\na?x\n[!x]\n\u00e4\n??\nP\nprintf 'a\\t\\n' > .gitignore; echo tab; git check-ignore -v a 'a\t'\nprintf 'b\\r\\n' > .gitignore; echo cr; git check-ignore -v b\nmkdir -p a/b/c b k/m; for f in x1 a/f1 a/g.c a/b/h.c b/A k/m/n; do echo 1 > $f; done; rm .gitignore .gitattributes; git add .\nfor s in '*/' '*/.' 'a/*/' '[a-k]/' '**/' ':(glob)**/' '*.c' ':(glob)*.c' ':(glob)**/*.c' ':(icase)*/a' ':(icase)[a]/F1' '[[:alpha:]]/*' 'a*' ':(glob)a*' ':(glob)a/**' '?[[:digit:]]' ':!*.c'; do echo \"== $s\"; git ls-files -- \"$s\"; done\nfor f in x1 a/f1 b/A; do echo 2 > $f; done\nfor s in '*/' '*/.' '**/.'; do git checkout -q -- \"$s\"; echo \"$?\"; git restore \"$s\"; echo \"$?\"; git rm -q --cached \"$s\"; echo \"$?\"; git clean -fdq -- \"$s\"; echo \"$?\"; done\ncat x1 a/f1 b/A; git ls-files | wc -l\ncd ..; rm -rf r; true\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }
