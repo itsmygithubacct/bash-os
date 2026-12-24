@@ -500,12 +500,12 @@ git_merge_going (git_context *ctx, const char *verb)
         git_forget_operation (ctx);
         return 0;
     }
-    /* One that says nothing is what a full disk has left of it. */
+    /* One without a whole id is what a full disk or a crash has left of it: --abort takes
+       it away, and commit says that it is damaged. */
     char path[4096];
     struct stat st;
-    if (!merging && !strcmp (verb, "--abort") &&
-        git_state_file (ctx, "MERGE_HEAD", path, sizeof path) == 0)
-        merging = lstat (path, &st) == 0 && S_ISREG (st.st_mode) && !st.st_size;
+    if (!merging && git_state_file (ctx, "MERGE_HEAD", path, sizeof path) == 0)
+        merging = lstat (path, &st) == 0 && S_ISREG (st.st_mode);
     if (!merging)
         return git_fatal (!strcmp (verb, "--abort")
                           ? "There is no merge to abort (MERGE_HEAD missing)."
