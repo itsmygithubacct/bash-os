@@ -2805,6 +2805,18 @@ git_path_named (const char *path, const char *const *patterns, int n)
                      !strncmp (path, git_spec_place, strlen (git_spec_place)));
 }
 
+/* Is the new directory PATH, written with a slash behind it, left out as a
+   whole? A pattern with a slash at its end fits no file in it, so the files
+   alone do not tell. */
+static int
+git_specs_spare (const char *path, const char *const *paths, int n)
+{
+    for (int i = 0; i < n; i++)
+        if (paths[i][0] == GIT_SPEC_MAGIC && paths[i][1] == '!' && git_path_in_spec (path, paths[i]))
+            return 1;
+    return 0;
+}
+
 /* A pathspec as it was written from where the command was run, turned into
    one the repository would know: the place in front of it, and any . or ..
    in it worked out. Returns 0 and fills OUT, or -1. */
@@ -2935,6 +2947,18 @@ git_spec_keep_slash (const char *tree, const char *path, int literal, char *join
     strcpy (joined + n, "/");
 }
 
+/* Is a '.', a '..' or an empty part in PATH, or is it "." itself? */
+static int
+git_spec_roundabout (const char *path)
+{
+    while (*path) {
+        size_t len = strcspn (path, "/");
+        if (!len || (len == 1 && *path == '.') || (len == 2 && !strncmp (path, "..", 2))) return 1;
+        path += len + (path[len] == '/');
+    }
+    return 0;
+}
+
 static int
 git_paths_from_here (const git_context *ctx, const char **paths, int n)
 {
@@ -2944,11 +2968,11 @@ git_paths_from_here (const git_context *ctx, const char **paths, int n)
     for (int i = 0; i < n; i++) {
         const char *path = paths[i], *prefix = ctx->prefix;
         char here[4096], how[5] = "";
+        int top = 0;
         if (!*path)
             exit (git_fatal ("empty string is not a valid pathspec. please use "
                              ". instead if you meant to match all paths"));
         if (*path == ':' && path[1]) {
-            int top = 0;
             path = git_spec_magic (paths[i], how, &top);
             if (!path) exit (GIT_EXIT_FATAL);
             if (top) prefix = "";
@@ -2960,6 +2984,14 @@ git_paths_from_here (const git_context *ctx, const char **paths, int n)
                              path, tree ? tree : ctx->repo.git_dir));
         if (*how) {
             memcpy (here, how, 4);
+            if (top && how[1] != '!' && *path != '/' && strlen (path) + 8 < sizeof here &&
+                git_spec_roundabout (path)) {
+                /* Read from the top a path is taken as it is written, and so
+                   "./d" fits no name. */
+                snprintf (here + 4, sizeof here - 4, "%s%s", strcmp (path, ".") ? "" : "./", path);
+                if (!(paths[i] = strdup (here))) return -1;
+                continue;
+            }
             if (git_path_join_prefix (prefix, path, here + 4,
                                       sizeof here - 4) < 0) return -1;
             git_spec_keep_slash (tree, path, how[2] == 'l', here + 4, sizeof here - 4);
@@ -35664,30 +35696,31 @@ git_attr_release (struct git_attr_state *s)
     free (s->values);
 }
 
+/* Unless something has been said of NAME already. Returns 1 if not, or -1. */
 static int
 git_attr_value (struct git_attr_state *s, const char *name, const char *value, int given)
 {
     size_t i = 0;
     while (i < s->n_values && strcmp (s->values[i].name, name)) i++;
-    if (i == s->n_values) {
-        if (s->n_values == s->cap_values) {
-            size_t cap = s->cap_values ? s->cap_values * 2 : 16;
-            void *grown = realloc (s->values, cap * sizeof *s->values);
-            if (!grown) return -1;
-            s->values = grown;
-            s->cap_values = cap;
-        }
-        s->values[i].name = strdup (name);
-        s->values[i].value = NULL;
-        if (!s->values[i].name) return -1;
-        s->n_values++;
+    if (i < s->n_values) return 0;
+    if (s->n_values == s->cap_values) {
+        size_t cap = s->cap_values ? s->cap_values * 2 : 16;
+        void *grown = realloc (s->values, cap * sizeof *s->values);
+        if (!grown) return -1;
+        s->values = grown;
+        s->cap_values = cap;
     }
-    char *copy = value ? strdup (value) : NULL;
-    if (value && !copy) return -1;
-    free (s->values[i].value);
+    char *kept = strdup (name), *copy = value ? strdup (value) : NULL;
+    if (!kept || (value && !copy)) {
+        free (kept);
+        free (copy);
+        return -1;
+    }
+    s->values[i].name = kept;
     s->values[i].value = copy;
     s->values[i].given = given;
-    return 0;
+    s->n_values++;
+    return 1;
 }
 
 /* Say once what is wrong with a line of attributes. */
@@ -35896,14 +35929,22 @@ git_attr_match (const struct git_attr_rule *r, const char *path)
     return bgit_wild (pattern, name ? name + 1 : relative);
 }
 
+/* The rules are asked from the last to the first, and so are the words of one:
+   what has been said of an attribute stays. A macro stands for its words only
+   where it is the one that decides about its own name: after "* binary" a
+   "*.txt -binary" leaves nothing of it. */
 static int
 git_attr_words (struct git_attr_state *s, const char *words, int depth)
 {
+    static const char blank[] = " \t\r";
     char *copy = strdup (words);
     if (!copy) return -1;
-    char *save = NULL;
-    for (char *word = strtok_r (copy, " \t\r", &save); word;
-         word = strtok_r (NULL, " \t\r", &save)) {
+    for (size_t end = strlen (copy); end;) {
+        if (strchr (blank, copy[end - 1])) { copy[--end] = '\0'; continue; }
+        size_t at = end;
+        while (at && !strchr (blank, copy[at - 1])) at--;
+        char *word = copy + at;
+        end = at;
         const char *name = word, *value = "set";
         int bare = 1;
         if (*name == '-') { name++; value = "unset"; }
@@ -35911,20 +35952,16 @@ git_attr_words (struct git_attr_state *s, const char *words, int depth)
         char *eq = strchr (word, '=');
         if (eq) *eq = '\0';             /* with a sign in front what follows says nothing */
         if (eq && name == word) { value = eq + 1; bare = 0; }
-        if (!*name) { free (copy); return -1; }
-        if (depth < 8 && bare && name == word) {
+        int fresh = *name ? git_attr_value (s, name, value, !bare) : -1;
+        if (fresh > 0 && depth < 8 && bare && name == word) {
             const char *macro = !strcmp (name, "binary")
                                 ? "-diff -merge -text" : NULL;
             for (size_t i = 0; i < s->n_rules; i++)
                 if (s->rules[i].macro && !strcmp (s->rules[i].pattern, name))
                     macro = s->rules[i].words;
-            if (macro && git_attr_words (s, macro, depth + 1) < 0) {
-                free (copy); return -1;
-            }
+            if (macro && git_attr_words (s, macro, depth + 1) < 0) fresh = -1;
         }
-        if (git_attr_value (s, name, value, !bare) < 0) {
-            free (copy); return -1;
-        }
+        if (fresh < 0) { free (copy); return -1; }
     }
     free (copy);
     return 0;
@@ -35971,9 +36008,10 @@ git_attr_load (git_context *ctx, const char *path, int cached,
                                                   entries, count), base, source) < 0)
             return -1;
     }
-    snprintf (source, sizeof source, "%s/info/attributes", ctx->repo.git_dir);
+    snprintf (source, sizeof source, "%s/info/attributes",
+              *ctx->repo.common_dir ? ctx->repo.common_dir : ctx->repo.git_dir);
     if (git_attr_read (s, bgit_attr_fopen (source), "", source) < 0) return -1;
-    for (size_t i = 0; i < s->n_rules; i++)
+    for (size_t i = s->n_rules; i--;)
         if (git_attr_match (&s->rules[i], path) &&
             git_attr_words (s, s->rules[i].words, 0) < 0) return -1;
     return 0;
@@ -36099,7 +36137,7 @@ git_archive_asks (const char *path, int is_dir, const char *name)
                   *repo->common_dir ? repo->common_dir : repo->git_dir);
         git_attr_read (rules, bgit_attr_fopen (source), "", source);
     }
-    for (size_t i = 0; i < rules->n_rules; i++) {
+    for (size_t i = rules->n_rules; i--;) {
         struct git_attr_rule *rule = &rules->rules[i];
         size_t end = strlen (rule->pattern);
         /* A slash at the end: only a folder fits. */
@@ -36148,6 +36186,53 @@ git_eol_attribute (git_context *ctx, const char *path,
     git_attr_release (&state);
 }
 
+/* The names of attributes in the order git got to know them, which is the one it
+   lists them in: those of the macro it has itself, then the names in the files as
+   they are read. The names last as long as the command does. */
+struct git_attr_names {
+    char **names;
+    size_t n, cap;
+};
+
+static int
+git_attr_know (struct git_attr_names *known, const char *name, size_t len)
+{
+    for (size_t i = 0; i < known->n; i++)
+        if (!strncmp (known->names[i], name, len) && !known->names[i][len]) return 0;
+    if (known->n == known->cap) {
+        size_t cap = known->cap ? known->cap * 2 : 32;
+        char **grown = realloc (known->names, cap * sizeof *grown);
+        if (!grown) return -1;
+        known->names = grown;
+        known->cap = cap;
+    }
+    if (!(known->names[known->n] = strndup (name, len))) return -1;
+    known->n++;
+    return 0;
+}
+
+static int
+git_attr_know_all (struct git_attr_names *known, const struct git_attr_state *s)
+{
+    static const char *const own[] = { "binary", "diff", "merge", "text" };
+    for (size_t i = 0; i < 4; i++)
+        if (git_attr_know (known, own[i], strlen (own[i])) < 0) return -1;
+    /* What holds for the whole tree is read before the files in its folders. */
+    for (int deep = 0; deep < 2; deep++)
+        for (size_t i = 0; i < s->n_rules; i++) {
+            const struct git_attr_rule *r = &s->rules[i];
+            if ((r->base && *r->base) != deep) continue;
+            if (r->macro && git_attr_know (known, r->pattern, strlen (r->pattern)) < 0) return -1;
+            for (const char *at = r->words; *(at += strspn (at, " \t\r"));) {
+                size_t whole = strcspn (at, " \t\r"), sign = *at == '-' || *at == '!';
+                size_t len = strcspn (at, "= \t\r");
+                if (len > sign && git_attr_know (known, at + sign, len - sign) < 0) return -1;
+                at += whole;
+            }
+        }
+    return 0;
+}
+
 static int
 git_attr_report (git_context *ctx, const char *shown, const char *const *attrs,
                  int n_attrs, int all, int zero, int cached,
@@ -36166,13 +36251,18 @@ git_attr_report (git_context *ctx, const char *shown, const char *const *attrs,
     const char *display = zero ? shown
                           : bgit_quote_path (shown, quoted, sizeof quoted);
     if (all) {
-        for (size_t i = 0; i < state.n_values; i++) {
-            const char *value = state.values[i].value;
-            if (!value) continue;
-            if (zero) printf ("%s%c%s%c%s%c", display, 0,
-                              state.values[i].name, 0, value, 0);
-            else printf ("%s: %s: %s\n", display, state.values[i].name, value);
+        static struct git_attr_names known;
+        if (git_attr_know_all (&known, &state) < 0) {
+            git_attr_release (&state);
+            return git_fatal ("out of memory");
         }
+        for (size_t k = 0; k < known.n; k++)
+            for (size_t i = 0; i < state.n_values; i++) {
+                const char *value = state.values[i].value;
+                if (!value || strcmp (state.values[i].name, known.names[k])) continue;
+                if (zero) printf ("%s%c%s%c%s%c", display, 0, known.names[k], 0, value, 0);
+                else printf ("%s: %s: %s\n", display, known.names[k], value);
+            }
     } else for (int i = 0; i < n_attrs; i++) {
         const char *value = "unspecified";
         for (size_t j = 0; j < state.n_values; j++)

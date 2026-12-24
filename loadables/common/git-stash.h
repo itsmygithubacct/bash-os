@@ -173,6 +173,8 @@ git_stash_untracked (git_context *ctx, const struct git_stash_how *how,
         fprintf (stderr, "Ignoring path %s/\n", name);
         return 0;
     }
+    if ((size_t) snprintf (inner, sizeof inner, "%s/", name) >= sizeof inner) return -1;
+    if (git_specs_spare (inner, how->paths, how->n_paths)) return 0;
     DIR *dir = opendir (full);
     if (!dir) {
         fflush (stdout);
@@ -213,6 +215,23 @@ git_stash_commit (git_context *ctx, const char *tree, const char *const *parents
     int rc = git_write_commit (ctx, body, body_len, out);
     free (body);
     return rc < 0 ? -1 : 0;
+}
+
+/* Is the new file PATH in a new directory that is left out as a whole? */
+static int
+git_stash_spared (const struct git_state *state, const struct git_stash_how *how, const char *path)
+{
+    char dir[4096];
+    for (const char *slash = path; how->n_paths && (slash = strchr (slash, '/')); slash++) {
+        size_t len = (size_t) (slash - path) + 1;
+        if (len >= sizeof dir) return 0;
+        memcpy (dir, path, len);
+        dir[len] = '\0';
+        size_t at = git_index_place (state->index, state->n_index, dir);
+        if (at < state->n_index && !strncmp (state->index[at].path, dir, len)) continue;
+        if (git_specs_spare (dir, how->paths, how->n_paths)) return 1;
+    }
+    return 0;
 }
 
 /* Everything a new stash is made of. */
@@ -344,7 +363,8 @@ git_stash_gather (git_context *ctx, struct git_state *state,
             rc = -1;
         }
         for (size_t k = 0; !rc && k < n; k++)
-            if (entries[k].untracked || entries[k].ignored)
+            if ((entries[k].untracked || entries[k].ignored) &&
+                !git_stash_spared (state, how, entries[k].path))
                 rc = git_stash_untracked (ctx, how, entries[k].path, &made->untracked);
         bgit_status_free (entries, n);
         if (made->untracked.n > 1)

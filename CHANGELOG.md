@@ -48,6 +48,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- A git path with `:/` or `:(top)` in front is taken as it is written: `git clean -f -- ':/.'` or `':/./d'` names nothing, as with Git.
 - `git clean -- . ':!*/'` keeps the folders that such an exclusion names.
 - **`git ls-files -ci --exclude-standard` listed only what the topmost .gitignore covers**, so tracked files that the rules of a subfolder mean to keep out were not shown.
 - **A relative `core.excludesFile` or `core.attributesFile` was looked for in the folder one stands in**; it is taken from the top of the working tree, as in Git.
@@ -445,6 +446,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `sshd` refuses a key when one of its options has a value without quotes, or a `[` without `]`, and refuses to forward a port above 65535
   in place of cutting the number to a smaller one.
 - `git symbolic-ref HEAD REF` writes a line into the log of `HEAD` also without `-m`, and none when `REF` does not exist.
+- A macro in .gitattributes that a later rule takes back, such as `* binary` and then `*.txt -binary`, leaves nothing behind, as in Git; `-text` stayed before, so line ends were not converted. `git check-attr` reads `info/attributes` in a linked worktree too.
+- `git stash push -u -- . ':!*/'` leaves the new folders alone that such an exclusion names.
+- git checkout, restore, rm, add, commit and stash with the name of a file that looks like a pattern, such as `[id].tsx`, leave the later files alone that the pattern fits too, such as `d.tsx`.
 
 ## 0.1.8 — 2026-12-23
 

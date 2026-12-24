@@ -255,7 +255,7 @@ git_convert_ask (const char *path, int out, struct git_convert_how *how)
     git_convert_load_rules (path, out);
     struct git_attr_state *rules = &git_convert.rules;
     const char *text = NULL, *old = NULL, *eol = NULL;
-    for (size_t i = 0; i < rules->n_rules; i++)
+    for (size_t i = rules->n_rules; i--;)
         if (git_attr_match (&rules->rules[i], path))
             git_attr_words (rules, rules->rules[i].words, 0);
     for (size_t i = 0; i < rules->n_values; i++) {
