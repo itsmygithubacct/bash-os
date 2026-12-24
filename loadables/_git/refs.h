@@ -18,6 +18,7 @@
 
 #include <stddef.h>
 
+#include "lock.h"
 #include "repo.h"
 
 typedef struct {
@@ -80,6 +81,10 @@ int bgit_ref_delete (const bgit_repo *repo, const char *refname,
    left alone, and need not be there. */
 int bgit_ref_delete_itself (const bgit_repo *repo, const char *refname);
 
+/* Lock the file PATH of a ref. Its folder can go away meanwhile, when the refs
+   in it are packed. 0, or why not. */
+int bgit_ref_own (bgit_lock *lock, const char *path);
+
 /* Every ref whose name starts with PREFIX ("" for all), loose and packed,
    sorted by name, a loose ref hiding the packed one. */
 int bgit_refs_list (const bgit_repo *repo, const char *prefix,
@@ -120,6 +125,51 @@ int bgit_packed_whole (const bgit_repo *repo);
    -1, or -2 where packed-refs is damaged, having said why. */
 enum { BGIT_DELETE_SAME = 1, BGIT_DELETE_TRY = 2 };
 int bgit_refs_delete (const bgit_repo *repo, const bgit_ref *refs, size_t n, int how);
+
+/* Several changes of refs that are made together or not at all. */
+typedef struct {
+    char *name;                 /* the ref as it was given */
+    enum { BGIT_CHANGE_SET, BGIT_CHANGE_SYMREF, BGIT_CHANGE_DELETE, BGIT_CHANGE_VERIFY } what;
+    int itself;                 /* and not the ref that it names */
+    char new_sha[41], *new_target;
+    int old;                    /* it has to hold OLD_SHA, or "": not be there */
+    char old_sha[41], *old_target;
+    /* What bgit_changes_prepare finds. */
+    char *to;                   /* the ref that changes */
+    char **way;                 /* the symbolic refs that lead there, and HEAD */
+    size_t n_way;
+    bgit_lock lock, *ways;
+    char was[41], *was_target;
+    int had, writes;
+} bgit_change;
+
+typedef struct bgit_changes {
+    const bgit_repo *repo;
+    const char *message;        /* for the logs */
+    const char *says;           /* how a line begins that says what is wrong */
+    int logs;                   /* each ref gets a log */
+    int mend;                   /* a file that holds no id is no fault */
+    /* May the ref NAME hold SHA? Returns 0, or -1 with the reason said. */
+    int (*check) (const struct bgit_changes *set, const char *name, const char *sha);
+    void *data;
+    bgit_change **all;
+    size_t n, cap;
+    bgit_lock packed;
+    int repack;
+    char **notes;
+    size_t n_notes;
+} bgit_changes;
+
+/* A new change of SET, or NULL. */
+bgit_change *bgit_changes_add (bgit_changes *set, const char *name);
+
+/* Lock all of them and see that each can be done. Returns 0, or -1 with the
+   reason said; then, too, bgit_changes_free lets go of the locks. */
+int bgit_changes_prepare (bgit_changes *set);
+
+/* Make them, after bgit_changes_prepare. */
+int bgit_changes_commit (bgit_changes *set);
+void bgit_changes_free (bgit_changes *set);
 
 /* Append "<old> <new> <ident> <time> <tz>\t<message>" to REFNAME's reflog,
    creating it for a branch or HEAD as git does. */

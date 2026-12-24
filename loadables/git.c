@@ -2074,79 +2074,7 @@ git_cmd_hash_object (git_context *ctx, WORD_LIST *args)
 
 /* ---- update-ref -------------------------------------------------------- */
 
-static int
-git_cmd_update_ref (git_context *ctx, WORD_LIST *args)
-{
-    const char *usage = "git update-ref [-m <reason>] (-d <ref> [<oldvalue>] "
-                        "| <ref> <newvalue> [<oldvalue>])";
-    const char *message = NULL;
-    int delete_ref = 0;
-    const char *positional[3] = { NULL, NULL, NULL };
-    int n = 0;
-
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if (!strcmp (w, "-d") || !strcmp (w, "--delete")) delete_ref = 1;
-        else if (!strcmp (w, "-m") && p->next) { message = p->next->word->word; p = p->next; }
-        else if (w[0] == '-' && w[1]) return git_usage (usage);
-        else if (n < 3) positional[n++] = w;
-        else return git_usage (usage);
-    }
-    if (!positional[0]) return git_usage (usage);
-    if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
-
-    /* update-ref follows a symbolic ref to the ref it names. */
-    const char *refname = positional[0];
-    char *target = NULL;
-    if (bgit_symref_read (&ctx->repo, refname, &target) == 0) refname = target;
-
-    int rc;
-    if (delete_ref) {
-        const char *old = positional[1];
-        char now[41];
-        /* One that is not there is as it should be, unless it is to hold OLD. */
-        rc = !old && bgit_ref_read (&ctx->repo, refname, now) == 1
-             ? 0 : bgit_ref_delete (&ctx->repo, refname, old, message);
-    } else {
-        if (!positional[1]) { free (target); return git_usage (usage); }
-        char new_id[41];
-        if (git_resolve (ctx, positional[1], new_id, NULL) < 0) {
-            free (target);
-            return git_fatal ("%s: not a valid SHA1", positional[1]);
-        }
-        char old_id[41];
-        const char *old = NULL;
-        if (positional[2]) {
-            if (!*positional[2]) old = "";
-            else if (git_resolve (ctx, positional[2], old_id, NULL) < 0) {
-                free (target);
-                return git_fatal ("%s: not a valid SHA1", positional[2]);
-            } else old = old_id;
-        }
-        char before[41] = "";
-        int had_it = bgit_ref_read (&ctx->repo, refname, before) == 0;
-        /* This is a way to repair a damaged one, unless it is to hold OLD. */
-        if (!old) snprintf (bgit_ref_mend, sizeof bgit_ref_mend, "%s", refname);
-        char says[4200];
-        snprintf (says, sizeof says, "fatal: update_ref failed for ref '%s': ", positional[0]);
-        bgit_ref_says = says;
-        rc = bgit_ref_update (&ctx->repo, refname, new_id, old, message);
-        /* A branch HEAD stands on has moved, so HEAD has moved with it:
-           git writes both logs, with the same message. */
-        if (rc == 0 && (!had_it || strcmp (before, new_id))) {
-            char *head_target = NULL;
-            if (bgit_symref_read (&ctx->repo, "HEAD", &head_target) == 0 &&
-                head_target && !strcmp (head_target, refname))
-                bgit_reflog_append (&ctx->repo, "HEAD",
-                                    had_it ? before : NULL, new_id,
-                                    message ? message : "");
-            free (head_target);
-        }
-        bgit_ref_says = "error: ";
-    }
-    free (target);
-    return rc < 0 ? delete_ref ? 1 : GIT_EXIT_FATAL : 0;
-}
+#include "git-update-ref.h"
 
 /* ---- symbolic-ref ------------------------------------------------------ */
 
@@ -24636,9 +24564,9 @@ git_gc_expire_reflogs (git_context *ctx, const char *dir, const char *prefix,
         char ref[4096];
         bgit_lock lock;
         if (snprintf (ref, sizeof ref, "%s/%s", ctx->repo.common_dir, name) >= (int) sizeof ref) continue;
-        if (bgit_lock_try (&lock, ref, bgit_wait_ref) < 0) {
+        int why = bgit_ref_own (&lock, ref);
+        if (why) {
             char before[4200], lock_path[4200];
-            int why = errno;
             snprintf (before, sizeof before, "error: cannot lock ref '%s': ", name);
             snprintf (lock_path, sizeof lock_path, "%s.lock", ref);
             bgit_lock_complain (before, lock_path, why);

@@ -303,7 +303,8 @@ git rev-parse    --sq-quote [<word>...]
 git cat-file     (-t | -s | -e | -p | <type>) <object>
 git cat-file     (--batch | --batch-check) [--batch-all-objects] [--unordered]
 git hash-object  [-t <type>] [-w] [--stdin | --stdin-paths] [<file>...]
-git update-ref   [-m <reason>] (-d <ref> [<old>] | <ref> <new> [<old>])
+git update-ref   [-m <reason>] [--no-deref] [--create-reflog]
+                 (-d <ref> [<old>] | <ref> <new> [<old>] | --stdin [-z])
 git symbolic-ref [-m <reason>] [-q] [--short] <name> [<ref>]
 git show-ref     [--head] [--heads] [--tags] [-q] [--verify] [<pattern>...]
 git for-each-ref [--count=<n>] [--format=<format>] [--sort=<key>]
