@@ -55,9 +55,15 @@ typedef struct {
     size_t state;               /* the buffer state before (after, if undone) */
     int empty;                  /* and whether it had no line */
     size_t bytes;
+    time_t when;
 } ve_step;
 
 typedef struct { char *s; size_t n; int lines; int set; } ve_reg;
+/* LINES is 1 for whole lines, and more than that for a block of so many
+   columns, whose lines have a newline between them. */
+#define VE_BLOCK(w) ((int) ((w) < 1 << 28 ? (w) : 1 << 28) + 2)
+#define VE_IS_BLOCK(lines) ((lines) > 1)
+#define VE_WIDTH(lines) ((size_t) (lines) - 2)
 
 typedef struct { size_t l, c; } ve_pos;
 
@@ -180,7 +186,8 @@ typedef struct {
     int typed;                  /* the keys come from a file or standard input */
     int unsup;                  /* something unsupported was asked for */
     int romode, nomsg;          /* -R; --ex: errors only */
-    int tostatus;               /* a command typed on the screen */
+    int screen;                 /* the text is on a terminal */
+    int tostatus;               /* messages go to its last line */
     int raw_text;               /* :append reads: no joining of lines */
     ve_src in;                  /* standard input, or its rest */
     char ibuf[8192];
@@ -213,9 +220,18 @@ ve_buf_add (ve_buf *b, const char *s, size_t n)
 }
 
 static int ve_do_lines (char *text, ve_src *src);
+static void ve_note (const char *fmt, ...);
 static int ve_normal (const char *keys, size_t n, int bang);
-static void bv_leave_screen (void);
-static void bv_enter_screen (void);
+static char vi_status[512];      /* the last message, for the screen */
+static unsigned long vi_told;    /* how many there were */
+static void vs_column_told (char *out, size_t size);
+static int vi_printed;           /* a command wrote lines of the text */
+static long vi_sub_lines;        /* lines that the last :substitute changed */
+static void vs_leave (void);
+static void vs_enter (void);
+static void vs_stop (void);
+static int vs_input (void);
+static int vs_confirm (size_t line, size_t col);
 static void ve_trim (char *s);
 static void vw_shift (size_t a, size_t gone, long d);
 static const char *vb_alt (void);
@@ -237,7 +253,8 @@ ve_verror (const char *fmt, va_list ap)
     ve->err = 1;
     if (!ve->abort) ve->abort = 1;
     ve->no_reprint = 1;
-    snprintf (bv_st.status, sizeof bv_st.status, "%.250s", buf);
+    vi_told++;
+    snprintf (vi_status, sizeof vi_status, "%.500s", buf);
     if (ve->silent) ve->col_open = ve->beeped = 0;
     if (ve->silent || ve->tostatus) return;
     ve_newline_if_open ();
@@ -270,7 +287,8 @@ ve_unsupported (const char *fmt, ...)
     }
     ve->err = ve->unsup = 1;
     ve->abort = 2;
-    snprintf (bv_st.status, sizeof bv_st.status, "Not supported: %.200s", buf);
+    vi_told++;
+    snprintf (vi_status, sizeof vi_status, "Not supported: %.200s", buf);
     return -1;
 }
 
@@ -282,11 +300,32 @@ ve_message (const char *fmt, ...)
     va_start (ap, fmt);
     vsnprintf (buf, sizeof buf, fmt, ap);
     va_end (ap);
-    snprintf (bv_st.status, sizeof bv_st.status, "%.250s", buf);
+    vi_told++;
+    snprintf (vi_status, sizeof vi_status, "%.500s", buf);
     if (ve->silent) ve->beeped = 0;
     if (ve->silent || ve->quiet || ve->nomsg || !ve->ex) return;
     ve_newline_if_open ();
     puts (buf);
+}
+
+/* Said on the screen only. */
+static void
+ve_note (const char *fmt, ...)
+{
+    va_list ap;
+    if (!ve->screen) return;
+    va_start (ap, fmt);
+    vi_told++;
+    vsnprintf (vi_status, sizeof vi_status, fmt, ap);
+    va_end (ap);
+}
+
+/* The text has D lines more (or less) now. */
+static void
+ve_note_lines (long d)
+{
+    if (d > 2) ve_note ("%ld more lines", d);
+    else if (d < -2) ve_note ("%ld fewer lines", -d);
 }
 
 static void
@@ -473,6 +512,7 @@ ve_open_step (void)
     s->c = ve->c;
     s->state = ve->state;
     s->seq = ++ve->seq_last;
+    s->when = time (NULL);
     s->empty = ve->empty;
     ve->curstep = ve->nstep;
     ve->open_step = 1;
@@ -604,6 +644,7 @@ ve_delete_lines (size_t a, size_t b)
         ve_lines_addstr (&none, "", 0);
         ve_replace (a, b - a + 1, &none);
         ve->empty = 1;
+        ve_note ("--No lines in buffer--");
         for (int i = 0; i < 256; i++) ve->mark[i].l = 0;
         ve_at (1)->flags &= ~VE_MARKED;
     } else {
@@ -697,7 +738,7 @@ ve_undo_step (int redo)
     ve_step *s = &ve->step[redo ? ve->curstep : ve->curstep - 1];
     size_t top = (size_t) -1, bottom = 0, had = ve->n;
     ve_jump ();
-    size_t line = 0;
+    size_t line = 0, gone = 0, came = 0;
     for (size_t k = 0; k < s->n; k++) {
         ve_change *c = &s->v[redo ? k : s->n - 1 - k];
         size_t put = c->old.n, take = c->now;
@@ -730,8 +771,22 @@ ve_undo_step (int redo)
             vw_shift (c->at + put, (size_t) d, -d);
         } else if (put > take)
             ve_marks_shift (c->at + take - 1, (long) (put - take));
+        gone += take;
+        came += put;
         if (c->at + put > bottom + 1) bottom = c->at + put - 1;
     }
+    char when[40];
+    long ago = (long) (time (NULL) - s->when);
+    if (ago < 100) snprintf (when, sizeof when, "%ld second%s ago", ago, ago == 1 ? "" : "s");
+    else {
+        struct tm tm;
+        localtime_r (&s->when, &tm);
+        strftime (when, sizeof when, ago < 6 * 3600 ? "%H:%M:%S" : "%Y/%m/%d %H:%M:%S", &tm);
+    }
+    size_t many = came > gone ? came - gone : gone > came ? gone - came : came;
+    ve_note ("%zu %s; %s #%zu  %s", many,
+             came > gone ? many == 1 ? "more line" : "more lines" : gone > came ? many == 1 ? "line less" : "fewer lines"
+             : many == 1 ? "change" : "changes", redo ? "after" : "before", s->seq, when);
     size_t was = s->state;
     int was_empty = s->empty;
     s->state = ve->state;
@@ -809,15 +864,15 @@ ve_reg_store (int name, const char *s, size_t n, int lines, int deleted)
         ve_reg *g = &ve->reg[r];
         if (g->set && g->n) {
             /* Lines appended to characters make the whole linewise. */
-            size_t extra = lines && !g->lines;
+            size_t extra = lines && g->lines != 1;
             char *all = xmalloc (g->n + n + 3);
             size_t k = g->n;
             memcpy (all, g->s, g->n);
             if (extra) all[k++] = '\n';
             if (n) memcpy (all + k, s, n);
             k += n;
-            if (g->lines && !lines) all[k++] = '\n';
-            int l = lines || g->lines;
+            int l = lines == 1 || g->lines == 1 ? 1 : lines ? lines : g->lines;
+            if (l == 1 && lines != 1) all[k++] = '\n';
             ve_reg_set (r, all, k, l);
             free (all);
         } else ve_reg_set (r, s, n, lines);
@@ -906,6 +961,7 @@ ve_getc (void)
     if (ve->ipos < ve->ilen) return (unsigned char) ve->ibuf[ve->ipos++];
     if (ve->ieof) return EOF;
     fflush (stdout);
+    if (ve->screen) return vs_input () ? (unsigned char) ve->ibuf[ve->ipos++] : EOF;
     for (;;) {
         ssize_t r = read (STDIN_FILENO, ve->ibuf, sizeof ve->ibuf);
         if (r < 0 && errno == EINTR) { CHECK_TERMSIG; continue; }
@@ -997,9 +1053,7 @@ static void
 ve_print_line (size_t l, int number, int list)
 {
     ve_line *p = ve_at (l);
-    if (ve->tostatus)
-        snprintf (bv_st.status, sizeof bv_st.status, "%.*s", (int) (p->n > 250 ? 250 : p->n), p->s);
-    if (ve->quiet || ve->tostatus) return;
+    if (ve->quiet) return;
     ve_newline_if_open ();
     list = list || ve_on ("list");
     if (number || ve_on ("number")) printf ("%7zu ", l);
@@ -1040,7 +1094,7 @@ ve_shell (const char *cmd, const char *in, size_t in_n, char **out, size_t *out_
     int pi[2] = { -1, -1 }, po[2] = { -1, -1 };
     int screen = ve->tostatus && !out;
     fflush (stdout);
-    if (screen) bv_leave_screen ();
+    if (screen) vs_leave ();
     if (in && ve_on ("shelltemp")) {
         /* A file, so that programs that look at the size of their input print
            the same as with vim's temporary file. */
@@ -1122,7 +1176,7 @@ ve_shell (const char *cmd, const char *in, size_t in_n, char **out, size_t *out_
     int st = 0;
     while (waitpid (pid, &st, 0) < 0 && errno == EINTR) ;
     bos_child_wait_end (&w);
-    if (screen) bv_enter_screen ();
+    if (screen) vs_enter ();
     if (st) {
         int code = WIFEXITED (st) ? WEXITSTATUS (st) : 128 + WTERMSIG (st);
         ve_message ("\nshell returned %d", code);
@@ -1512,6 +1566,7 @@ ve_buffer_set (ve_lines *lines, const ve_format *fm)
         ve_lines none = ve_swap (1, 0, lines);
         ve_lines_free (&none);
     }
+    ve->visual = 0;
     ve->state = ve->saved = ve->next_state++;
     ve->latin1_file = fm->latin1;
     ve_opt_put ("fileformat", fm->dos ? "dos" : "unix");
@@ -1973,6 +2028,7 @@ ve_expand_tilde (const char *s, size_t n, int magic, size_t *out_n)
 static int
 ve_confirm (size_t line, size_t col)
 {
+    if (ve->screen) return vs_confirm (line, col);
     if (!ve->silent) {
         ve_print_line (line, 0, 0);
         printf ("%*s^", (int) (col > 200 ? 200 : col), "");
@@ -1999,6 +2055,7 @@ ve_substitute (vr_prog *g, size_t a, size_t b, int magic, int count_only, size_t
     size_t from = 0, to = 0;
     ve_text_init (&t);
     ve->s_found = 0;
+    vi_sub_lines = 0;
     *lastp = 0;
     for (size_t l = a; l <= b && l <= ve->n && !stop && !ve->quit; l++) {
         if (((l - a) & 1023) == 0 && ve->cwd < 0) QUIT;
@@ -2058,6 +2115,7 @@ ve_substitute (vr_prog *g, size_t a, size_t b, int magic, int count_only, size_t
         }
         if (slow) { free (out.s); break; }
         if (changed) {
+            vi_sub_lines++;
             ve_line *p = ve_at (cur);
             ve_buf_add (&out, p->s + copy, p->n - copy);
             ve_lines new = { NULL, 0, 0 };
@@ -3248,6 +3306,8 @@ ve_cmd_subst (ve_cmd *c, int kind, int force_magic)
         return 0;
     }
     if (last) ve_goto (last);
+    if (hits > 2 && !ve->global)
+        ve_note ("%ld substitutions on %ld line%s", hits, vi_sub_lines, vi_sub_lines == 1 ? "" : "s");
     ve_print_flags (c);
     return 0;
 }
@@ -4902,6 +4962,7 @@ ve_do_one (char *p, ve_src *src)
     char *arg = ve_skipwhite (c.arg);
     switch (id) {
     case X_PRINT: case X_NUMBER: case X_LIST: print: {
+        vi_printed = 1;
         if (sym) { ve_cut (&c, 1); ret = c.next; }
         if (ve_tail (&c, "nf") < 0) break;
         ve_count_range (&c);
@@ -5051,7 +5112,15 @@ ve_do_one (char *p, ve_src *src)
                 ve->notedited = 1;
             } else free (f);
         }
-        ve_message ("\"%s\"%s %zu line%s --%zu%%--", ve->path ? ve->path : "[No Name]",
+        if (ve->screen && !ve_on ("ruler") && !ve->empty) {
+            char col[48];
+            vs_column_told (col, sizeof col);
+            ve_message ("\"%s\"%s line %zu of %zu --%zu%%-- col %s", ve->path ? ve->path : "[No Name]",
+                        ve_modified () ? " [Modified]" : "", ve->l, ve->n, ve->l * 100 / ve->n, col);
+        } else if (ve->screen && ve->empty)
+            ve_message ("\"%s\"%s --No lines in buffer--", ve->path ? ve->path : "[No Name]",
+                        ve_modified () ? " [Modified]" : "");
+        else ve_message ("\"%s\"%s %zu line%s --%zu%%--", ve->path ? ve->path : "[No Name]",
                     ve_modified () ? " [Modified]" : "", ve->empty ? 0 : ve->n,
                     ve->n == 1 ? "" : "s", ve->n ? ve->l * 100 / ve->n : 0);
         ve->no_reprint = 1;
@@ -5215,7 +5284,8 @@ ve_do_one (char *p, ve_src *src)
     case X_QUIET: break;
     case X_STOP:
         if (*arg) { ve_error ("E488: Trailing characters: %s", arg); break; }
-        if (ve->tostatus || (!ve->silent && ve->ex && isatty (STDIN_FILENO))) ve_unsupported (":%.7s", c.cmd);
+        if (ve->screen) vs_stop ();
+        else if ((!ve->silent && ve->ex && isatty (STDIN_FILENO))) ve_unsupported (":%.7s", c.cmd);
         break;
     case X_OPEN:
         if (!ve->ex) break;
@@ -5272,6 +5342,7 @@ out:
 /* ---- starting ----------------------------------------------------- */
 
 #include "vi-normal.h"
+#include "vi-screen.h"
 
 static void
 ve_free (void)
@@ -5335,7 +5406,7 @@ ve_new (const char *who)
 
 typedef struct {
     int ex, silent, readonly, binary, nocp, nowrite, nomodify, restricted, lisp;
-    int from_stdin, batch, clean;
+    int from_stdin, batch, clean, keymode;
     const char *keys, *rc;
     const char *cmd[10], *pre[10];
     unsigned source;            /* bit I: cmd[I] is a file to :source */
@@ -5392,6 +5463,7 @@ ve_parse_args (const char *who, char **v, size_t n, ve_args *a)
                 else if (!strcasecmp (p, "help")) return -2;
                 else if (!strcasecmp (p, "version")) return -3;
                 else if (!strcasecmp (p, "ex")) a->batch = 1;
+                else if (!strcmp (p, "keys") && i + 1 < n && !a->keys) { a->keys = v[++i]; a->keymode = 1; }
                 else if (!strcasecmp (p, "binary")) a->binary = 1;
                 else if (!strcasecmp (p, "readonly")) a->readonly = 1;
                 else if (!strcasecmp (p, "clean")) a->clean = 1;
@@ -5547,63 +5619,6 @@ ve_read_fd (int fd, size_t *n)
     return b.s;
 }
 
-/* Take the text S (freed here) of the screen editor as the buffer. */
-static int
-ve_import (char *s, size_t n, const char *path, size_t cur, int dirty)
-{
-    ve_lines lines = { NULL, 0, 0 };
-    ve_format fm;
-    ve_fileopts fo;
-    memset (&fm, 0, sizeof fm);
-    memset (&fo, 0, sizeof fo);
-    fm.exists = 1;
-    fo.ff = strcmp (ve_opt ("fileformat"), "dos") ? 'u' : 'd';
-    if (ve->latin1_file) fo.enc = 'l';
-    size_t line = 1, col = 0;
-    for (size_t i = 0; i < cur && i < n; i++) if (s[i] == '\n') { line++; col = 0; } else col++;
-    if (path && ve->path && strcmp (path, ve->path)) {
-        /* The screen went to another file by itself. */
-        size_t from = ve->cur, i = vb_get (path, 1);
-        ve_buffer_clear (1);
-        vb_store ();
-        ve->buf[from].loaded = 0;
-        vb_unload (i);
-        vb_load (i);
-        ve->altb = (long) from;
-    } else if (path && !ve->path) ve->path = savestring (path);
-    ve_buffer_clear (1);
-    if (ve_split_file (s, n, &lines, &fm, &fo)) return -1;
-    ve_buffer_set (&lines, &fm);
-    if (dirty) ve->saved = (size_t) -1;
-    ve->l = line;
-    ve->c = col;
-    ve_check_cursor ();
-    return 0;
-}
-
-/* The buffer as the bytes of its file, and where the cursor is in them. */
-static char *
-ve_export (size_t *n, size_t *cur)
-{
-    char *s = NULL;
-    ve_fileopts fo;
-    memset (&fo, 0, sizeof fo);
-    int eol = ve_on ("fixendofline");
-    ve_opt_put ("fixendofline", "0");
-    int rc = ve_file_bytes (1, ve->n, 1, &fo, &s, n);
-    ve_opt_put ("fixendofline", eol ? "1" : "0");
-    if (rc < 0) return NULL;
-    size_t at = 0;
-    for (size_t l = 1; l < ve->l; l++) {
-        char *nl = memchr (s + at, '\n', *n - at);
-        if (!nl) break;
-        at = (size_t) (nl - s) + 1;
-    }
-    *cur = at + ve->c > *n ? *n : at + ve->c;
-    return s;
-}
-
-static int bv_screen (void);
 static ssize_t bv_path_first_nul (const char *path);
 
 /* Edit as WHO with the words V. HELP and VERSION print those texts. */
@@ -5623,8 +5638,8 @@ ve_main (const char *who, char **v, size_t n, int ex, int readonly,
         if (rc == -3) { version (); return EXECUTION_SUCCESS; }
         return rc;
     }
-    if (a.batch && !a.nocp) a.nocp = 1;     /* undo and redo go step by step */
-    ssize_t nul = a.batch && !a.binary && a.nfiles ? bv_path_first_nul (a.files[0]) : -1;
+    if ((a.batch || a.keymode) && !a.nocp) a.nocp = 1;     /* undo and redo go step by step */
+    ssize_t nul = (a.batch || a.keymode) && !a.binary && a.nfiles ? bv_path_first_nul (a.files[0]) : -1;
     if (nul >= 0) {
         fprintf (stderr, "%s: %s: NUL byte at offset %zd; use -b to open anyway\n", who,
                  a.files[0], nul);
@@ -5637,7 +5652,7 @@ ve_main (const char *who, char **v, size_t n, int ex, int readonly,
         if (keyfd < 0) {
             fprintf (stderr, "%s: Cannot open for reading: \"%s\"\n", who, a.keys);
             free (a.files);
-            return 2;
+            return a.keymode ? 1 : 2;
         }
     }
     int tty = isatty (STDIN_FILENO);
@@ -5648,7 +5663,19 @@ ve_main (const char *who, char **v, size_t n, int ex, int readonly,
     ve->romode = a.readonly;
     ve->nowrite = a.nowrite;
     ve->restricted = a.restricted;
+    if (!a.ex && !a.batch && (a.keymode || (tty && !a.keys))) {
+        /* On the screen a file is taken as UTF-8 in every locale: in another
+           one the x of vim cuts a character into pieces. */
+        ve->utf8 = 1;
+        ve_opt_put ("encoding", "utf-8");
+    }
     if (a.nocp > 0 || a.clean) ve_compatible (0);
+    if (!a.ex && !a.nocp && !a.rc && !a.keys && (tty || a.from_stdin)) {
+        /* On the screen, where no startup file sets them. */
+        ve_compatible (0);
+        ve_opt_put ("backspace", "indent,eol,start");
+        ve_opt_put ("ruler", "1");
+    }
     if (a.readonly) ve_opt_put ("readonly", "1");
     if (a.binary) {
         ve_opt_put ("binary", "1");
@@ -5695,6 +5722,11 @@ ve_main (const char *who, char **v, size_t n, int ex, int readonly,
         ve->c = 0;
         ve_opt_put ("fixendofline", "0");
     }
+    if (a.keymode) {            /* the same there, with keys */
+        ve_opt_put ("fixendofline", "0");
+        if (ve->empty) ve_opt_put ("endofline", "0");
+        ve_opt_put ("backspace", "indent,eol,start");
+    }
     if (a.nomodify) ve_opt_put ("modifiable", "0");
     ve_run_commands (&a);
     if (ve->ex && !ve->quit) {
@@ -5716,10 +5748,14 @@ ve_main (const char *who, char **v, size_t n, int ex, int readonly,
             ve_typed_keys (s, k);
             free (s);
         }
+        if (a.keymode) {
+            ve->quit = 1;
+            ve->status = 256 | (ve->status & 255 || ve->err || ve->unsup);
+        }
         if (!ve->quit && !ve->unsup) {
             if (tty || a.from_stdin) {
                 fflush (stdout);
-                rc = bv_screen ();
+                rc = vs_main ();
                 ve->quit = 1;
                 ve->status = rc | 256;
             } else {

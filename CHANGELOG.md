@@ -52,6 +52,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git fetch`, `pull`, `ls-remote`, `push`, `remote show`, `remote prune` and `remote set-head -a` run the programs that `remote.NAME.uploadpack` and `remote.NAME.receivepack` name on the far end. Both settings were passed over.
 - `git add`, `status`, `ls-files -o`, `clean` and `stash -u` are fast again where many folders have a `.gitignore` of their own: `git add` of 100,000 files with 1,000 such folders takes 2 seconds in place of 7. Rules of a folder that has been left are no longer held against every file after it. `git ls-files` with many patterns like `*.c` is faster too.
 - `git restore -s REVISION PATHS` during a merge with conflicts no longer deletes a file in conflict that the revision does not have. As with Git, it says that the path is unmerged and changes nothing.
+- **`vi` on the screen knows the keys of vim.** `dw`, `D`, `d$`, `C`, `r`, `s`, `S`, `~`, `I`, `R`, `V`, `>>`, `<<`, `ciw`, registers, `q` and `@`, `*` and `gU` were passed over without a word, and what was typed behind them changed the file. Operators with motions and text objects, counts, registers, macros, marks, `.`, undo, Visual mode by characters, lines and blocks, and the keys of Insert and Replace mode now work as in Debian's vim.tiny. A key that is still not known says so and takes the keys along that belong to it.
 
 ## 0.1.9 — 2026-12-23
 

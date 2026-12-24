@@ -231,9 +231,7 @@ with tempfile.TemporaryDirectory() as tmp:
     keys_case(d, 'empty', b'', b'dd', b'')
     keys_case(d, 'empty-g', b'', b'Gddx', b'')
     keys_case(d, 'single-newline', b'\n', b'dd', b'')
-    # vi models the empty buffer as zero bytes and writes typed text as
-    # typed; nvim keeps an end-of-line flag and would write "y\n".
-    keys_case(d, 'empty-then-insert', b'x\n', b'ddiy' + ESC, b'y', compare=False)
+    keys_case(d, 'empty-then-insert', b'x\n', b'ddiy' + ESC, b'y\n')
 
     # --- final newline state ---
     keys_case(d, 'noeol-g-dd', b'a\nb\nc', b'Gdd', b'a\nb')

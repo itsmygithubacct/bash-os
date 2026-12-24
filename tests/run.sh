@@ -152,6 +152,7 @@ check 'gpu CPU frame contracts (native device separate)' python3 tests/sol-gpu-f
 check 'buf transactional contracts' python3 tests/sol-buf-check.py out/bash
 check 'screen live relay streams' env TMPDIR=/tmp python3 tests/sol-screen-streams.py --bash out/bash --output "$scratch/screen-streams.json"
 check 'vi unterminated tail deletion' python3 tests/sol-vi-delete.py out/bash
+check 'vi keys on a terminal' python3 tests/vi-screen.py out/bash
 check 'bc call-state and input-base contracts' python3 tests/sol-bc-regression.py out/bash
 check 'pr sol-pr-cli contracts' python3 tests/sol-pr-cli.py out/bash
 check 'pr sol-pr-formfeed contracts' python3 tests/sol-pr-formfeed.py out/bash

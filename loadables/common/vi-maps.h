@@ -168,7 +168,6 @@ vm_define (ve_cmd *c)
     if (what == 'u') while (*e) e++;
     if (what != 'u' && !*r) return 0;           /* a list, for the screen */
     if (e == p) return ve_error ("E474: Invalid argument");
-    if (ve->tostatus) return ve_unsupported ("mappings and abbreviations on the screen");
     size_t ln, rn;
     char *lhs = vm_keys (p, (size_t) (e - p), &ln);
     if (what == 'u') {
