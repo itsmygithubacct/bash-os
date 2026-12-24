@@ -76,4 +76,7 @@ void bgit_lock_rollback (bgit_lock *lock);
 /* Remove every lock this process holds: for a fatal path or a signal. */
 void bgit_lock_release_all (void);
 
+/* In a child that goes on by itself: the locks held so far are the parent's. */
+void bgit_lock_disown (void);
+
 #endif /* BASH_OS_GIT_LOCK_H */

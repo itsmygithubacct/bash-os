@@ -7,11 +7,14 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
-- **`git add -p` lets you choose by hand what is staged**, hunk by hunk, with Debian's questions, letters and help: splitting, editing a hunk with the check whether it still applies, the list and the
-  search, new files after `add -N`, deletions, changes of mode, `interactive.singleKey`, `interactive.diffFilter` and the colours of `color.interactive`.
+- **`-p` lets you choose by hand** what `git add`, `commit`, `reset`, `checkout`, `restore` and `stash` take, hunk by hunk, with Debian's questions, letters and help: splitting, editing a hunk with the check
+  whether it still applies, the list and the search, new files after `add -N`, deletions, changes of mode, `interactive.singleKey`, `interactive.diffFilter` and the colours of `color.interactive`.
+  A command that is killed at any point leaves every line that was not to go.
 
 ### Fixes
 
+- `git apply` puts a changed file in the place of the old one in one step. It took the old one away first, as Git does, so that one killed in between lost the file. A file that is changed by somebody else at that moment stays, and that is said.
+- `git diff-index --cached` shows a file that `git add -N` announced, as Git does.
 - `git apply --cached` takes a new file that `git add -N` announced, as Git does.
 - `git commit` and the other commands with an editor say `Terminal is dumb, but EDITOR unset` where there is no terminal to use one. They started `vi`, which waited for ever.
 - `git diff -- PATHS` reads only the files that are named. It read all that had changed, and warned about the line ends of files nobody asked for.

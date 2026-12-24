@@ -31,6 +31,9 @@ CASES = (
     ('add and commit', 'git add . && git commit -qm next'),
     ('amend', 'git add . && git commit -q --amend -m other'),
     ('stash', 'git stash -q'),
+    ('add -p', 'printf "y\\ny\\ny\\ny\\n" | git add -p >/dev/null'),
+    ('commit -p', 'printf "y\\ny\\ny\\ny\\n" | git commit -p -m next'),
+    ('stash -p', 'printf "y\\ny\\ny\\ny\\n" | git stash push -p >/dev/null'),
     ('merge', 'git checkout -q -- . && git merge -q -m merged side'),
     ('rebase', 'git checkout -q -- . && git rebase -q side'),
     ('cherry-pick', 'git checkout -q -- . && git cherry-pick side >/dev/null'),
@@ -123,7 +126,7 @@ def sound(name, top, before, line):
         shutil.rmtree(top + '/r/.git/rebase-merge', ignore_errors=True)
         git('reset -q --hard', top + '/r'), git('clean -fdq', top + '/r')
     code, said = ours(line, top + '/r')
-    if code and not re.search('nothing (added )?to commit|No local changes|working tree clean|cherry-pick is now empty', said):
+    if code and not re.search('nothing (added )?to commit|no changes added to commit|No local changes|working tree clean|cherry-pick is now empty', said):
         return f'again: {code} {said[:300]}'
     return git('fsck --full --strict', top + '/r').returncode and 'fsck after the second try'
 

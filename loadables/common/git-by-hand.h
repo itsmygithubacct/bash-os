@@ -28,34 +28,33 @@ struct git_hand_way {
     const char *diff[6];        /* the command for the changes */
     int reverse;                /* they are taken back */
     int index, tree;            /* they go into the index, into the files */
-    const char *failed;         /* what git calls the command that failed */
 };
 
 #define GIT_HAND_VERBS(does, end) { does " mode change" end, does " deletion" end, \
                                     does " addition" end, does " this hunk" end }
 static const struct git_hand_way git_hand_ways[] = {
     [HAND_ADD] = { GIT_HAND_VERBS ("Stage", ""), "stage this hunk", "stage", "staging",
-        { "diff-files" }, 0, 1, 0, "apply --cached" },
+        { "diff-files" }, 0, 1, 0 },
     [HAND_STASH] = { GIT_HAND_VERBS ("Stash", ""), "stash this hunk", "stash", "stashing",
-        { "diff-index", "HEAD" }, 0, 1, 0, "apply --cached" },
+        { "diff-index", "HEAD" }, 0, 1, 0 },
     [HAND_UNSTAGE] = { GIT_HAND_VERBS ("Unstage", ""), "unstage this hunk", "unstage", "unstaging",
-        { "diff-index", "--cached" }, 1, 1, 0, "apply -R --cached" },
+        { "diff-index", "--cached" }, 1, 1, 0 },
     [HAND_TO_INDEX] = { GIT_HAND_VERBS ("Apply", " to index"), "apply this hunk to index",
-        "apply", "applying", { "diff-index", "-R", "--cached" }, 0, 1, 0, "apply --cached" },
+        "apply", "applying", { "diff-index", "-R", "--cached" }, 0, 1, 0 },
     [HAND_DISCARD] = { GIT_HAND_VERBS ("Discard", " from worktree"),
         "discard this hunk from worktree", "discard", "discarding",
-        { "diff-files" }, 1, 0, 1, "apply -R" },
+        { "diff-files" }, 1, 0, 1 },
     [HAND_DISCARD_BOTH] = { GIT_HAND_VERBS ("Discard", " from index and worktree"),
         "discard this hunk from index and worktree", "discard", "discarding",
-        { "diff-index" }, 1, 1, 1, "apply -R" },
+        { "diff-index" }, 1, 1, 1 },
     [HAND_TO_BOTH] = { GIT_HAND_VERBS ("Apply", " to index and worktree"),
         "apply this hunk to index and worktree", "apply", "applying",
-        { "diff-index", "-R" }, 0, 1, 1, "apply" },
+        { "diff-index", "-R" }, 0, 1, 1 },
     [HAND_DISCARD_HEAD] = { GIT_HAND_VERBS ("Discard", " from worktree"),
         "discard this hunk from worktree", "discard", "discarding",
-        { "diff-index" }, 1, 0, 1, "apply -R" },
+        { "diff-index" }, 1, 0, 1 },
     [HAND_TO_TREE] = { GIT_HAND_VERBS ("Apply", " to worktree"), "apply this hunk to worktree",
-        "apply", "applying", { "diff-index", "-R" }, 0, 0, 1, "apply" },
+        "apply", "applying", { "diff-index", "-R" }, 0, 0, 1 },
 };
 
 /* A piece of text that belongs to somebody else. */
@@ -107,6 +106,11 @@ git_hand_run (const char *const *words, FILE *in, char **out, size_t *len)
 {
     FILE *kept = out ? tmpfile () : NULL;
     if (out && !kept) return -1;
+    /* No object is to be waiting for its name in both of them. */
+    if (bgit_loose_settle () < 0) {
+        if (kept) fclose (kept);
+        return -1;
+    }
     fflush (stdout);
     fflush (stderr);
     pid_t child = fork ();
@@ -116,6 +120,9 @@ git_hand_run (const char *const *words, FILE *in, char **out, size_t *len)
     }
     if (!child) {
         git_exit_owner = getpid ();
+        bgit_lock_disown ();
+        memset (&git_index_held, 0, sizeof git_index_held);
+        git_index_held.fd = -1;
         if (in && (lseek (fileno (in), 0, SEEK_SET) < 0 || dup2 (fileno (in), 0) < 0)) _exit (127);
         if (kept && dup2 (fileno (kept), 1) < 0) _exit (127);
         WORD_LIST *list = NULL, **end = &list;
@@ -124,7 +131,8 @@ git_hand_run (const char *const *words, FILE *in, char **out, size_t *len)
             end = &(*end)->next;
         }
         git_index_locks = 0;
-        git_apply_top = 1;
+        git_apply_top = git_apply_synced = 1;
+        if (git_hand_index) git_child_variable ("GIT_INDEX_FILE", git_hand_index);
         int status = git_run (list);
         bgit_lock_release_all ();
         git_convert_finish ();
@@ -436,12 +444,16 @@ git_hand_list (const struct git_hand_file *file, size_t i)
 
 /* How the terminal was, for a signal that ends us while it waits for a key. */
 static struct termios git_hand_terminal;
+static const int git_hand_ending[] = { SIGINT, SIGQUIT, SIGTERM, SIGHUP };
+static struct sigaction git_hand_before[4];
 
 static void
 git_hand_ended (int sig)
 {
     tcsetattr (0, TCSANOW, &git_hand_terminal);
-    signal (sig, SIG_DFL);
+    /* Whoever had this signal before has something to put away, too. */
+    for (int i = 0; i < 4; i++)
+        if (git_hand_ending[i] == sig) sigaction (sig, &git_hand_before[i], NULL);
     raise (sig);
 }
 
@@ -449,16 +461,15 @@ git_hand_ended (int sig)
 static char *
 git_hand_key (void)
 {
-    static const int ending[] = { SIGINT, SIGQUIT, SIGTERM, SIGHUP };
-    struct sigaction said = { .sa_handler = git_hand_ended }, was[4];
+    struct sigaction said = { .sa_handler = git_hand_ended };
     char *key = xmalloc (32);
     size_t n = 0;
     fflush (stdout);
     if (tcgetattr (0, &git_hand_terminal) < 0) { free (key); return NULL; }
     struct termios now = git_hand_terminal;
     for (int i = 0; i < 4; i++) {
-        sigaction (ending[i], NULL, &was[i]);
-        if (was[i].sa_handler != SIG_IGN) sigaction (ending[i], &said, NULL);
+        sigaction (git_hand_ending[i], NULL, &git_hand_before[i]);
+        if (git_hand_before[i].sa_handler != SIG_IGN) sigaction (git_hand_ending[i], &said, NULL);
     }
     now.c_lflag &= ~(tcflag_t) (ICANON | ECHO);
     now.c_cc[VMIN] = 1;
@@ -478,7 +489,7 @@ git_hand_key (void)
         }
     }
     tcsetattr (0, TCSANOW, &git_hand_terminal);
-    for (int i = 0; i < 4; i++) sigaction (ending[i], &was[i], NULL);
+    for (int i = 0; i < 4; i++) sigaction (git_hand_ending[i], &git_hand_before[i], NULL);
     if (!n) { free (key); return NULL; }
     key[n] = '\0';
     return key;
@@ -815,14 +826,14 @@ git_hand_edit (struct git_hand *hand, struct git_hand_file *file, struct git_han
             hunk->use = 1;
             struct git_text patch = { 0 };
             git_hand_patch (hand, file, &patch);
-            fits = git_hand_apply (hand, &patch, way->index, 1) == 0;
+            fits = git_hand_apply (hand, &patch, !way->tree, 1) == 0;
             free (patch.s);
             if (fits) {
                 git_hand_repaint (hand, hunk);
                 return 1;
             }
             fflush (stdout);
-            fprintf (stderr, "error: 'git %s' failed\n", way->failed);
+            fprintf (stderr, "error: 'git apply --cached' failed\n");
         }
         *hunk = before;
         if (git_hand_yes (hand, "Your edited hunk does not apply. Edit again "
@@ -1099,7 +1110,10 @@ git_by_hand (git_context *ctx, enum git_hand_kind kind, const char *tree, const 
     memset (&hand, 0, sizeof hand);
     hand.ctx = ctx;
     hand.way = &git_hand_ways[kind];
-    git_index_drop ();
+    /* The editor must not make us let go of the index a commit or a stash holds. */
+    int kept = git_index_kept;
+    if (git_hand_index) git_index_kept = 1;
+    else git_index_drop ();
     git_hand_refresh ();
     const char **words = xmalloc ((size_t) (n_paths + 14) * sizeof *words);
     int n = 0, color_at;
@@ -1116,6 +1130,7 @@ git_by_hand (git_context *ctx, enum git_hand_kind kind, const char *tree, const 
     size_t len = 0, painted_len = 0;
     int status = git_hand_run (words, NULL, &text, &len);
     if (status) {
+        git_index_kept = kept;
         free (text);
         free (words);
         fflush (stdout);
@@ -1123,9 +1138,12 @@ git_by_hand (git_context *ctx, enum git_hand_kind kind, const char *tree, const 
         return 1;
     }
     /* The questions and the patch can each have colours or not. */
-    status = git_paint_start (ctx, "interactive", -1);
+    /* Only add and commit go by color.ui, as with git. */
+    int by_ui = kind == HAND_ADD;
+    status = git_paint_start (ctx, "interactive",
+                              by_ui || bgit_config_get (&ctx->cfg, "color.interactive") ? -1 : 2);
     int asking = hand.asking = git_painting;
-    if (!status) status = git_paint_start (ctx, "ui", -1);
+    if (!status) status = git_paint_start (ctx, "ui", by_ui ? -1 : 2);
     hand.painted = !status && git_painting;
     hand.prompt = asking ? git_hand_color (ctx, "prompt", "\033[1;34m") : savestring ("");
     hand.header = asking ? git_hand_color (ctx, "header", "\033[1m") : savestring ("");
@@ -1178,6 +1196,7 @@ git_by_hand (git_context *ctx, enum git_hand_kind kind, const char *tree, const 
     free (text);
     free (painted);
     free (words);
+    git_index_kept = kept;
     return status;
 }
 

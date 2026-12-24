@@ -2099,21 +2099,33 @@ reset.
 
 ### Choosing by hand
 
-`git add -p` shows the changes one hunk after the other and asks about each. The
-letters, the questions, the help, the list behind `g` and the search behind `/`
-are those of Debian's git 2.47, as is the file an editor gets for `e`. What was
-chosen of a file goes into the index in one step when the last question about
-that file is answered, and no lock is held while a question is open: a command
-that is ended in the middle has staged the files before, and nothing of this one.
-Where the file changed in the meantime, what was shown is what is staged; where
-the index changed so that a hunk no longer fits, nothing of that file is, and it
-is said.
+`add`, `commit`, `reset`, `checkout`, `restore` and `stash` with `-p` show the
+changes one hunk after the other and ask about each. The letters, the questions,
+the help, the list behind `g` and the search behind `/` are those of Debian's git
+2.47, as is the file an editor gets for `e`. What was chosen of a file is done in
+one step when the last question about that file is answered. `add`, `reset`,
+`checkout` and `restore` hold no lock while a question is open; `commit` and
+`stash` do, as their new index is made from the answers, and it becomes the index
+only with the commit.
 
-Three things differ. A hunk that was split and then edited is checked together
-with the hunks chosen so far. Debian's checks it together with all the others and
-refuses it nearly always; the same goes for the parts of a split hunk at the very
-end of a file, which it can fail to stage. And for an odd edit the number of the
-line in `corrupt patch at line N` can be another one.
+No line is to be lost by this. The new version of a file is written beside it and
+takes its place in one step, here and with every `git apply`, where Debian's git
+takes the old file away first: a command that is killed in between leaves the file
+as it was. A hunk that no longer fits, because the file or the index was changed
+since, is not applied, nor is anything else of that file, and it is said. An
+edited hunk that does not fit is refused at once, and can be edited again.
+`stash -p` has made the stash before it touches a file.
+
+A few things differ:
+
+- A hunk that was split and then edited is checked together with the hunks chosen
+  so far. Debian's git checks it together with all the others and refuses it nearly
+  always; the same goes for the parts of a split hunk at the very end of a file,
+  which it can fail to apply.
+- Where `checkout -p`, `restore -p` or `stash -p` bring back a file that was deleted,
+  it is a symbolic link or executable again if it was one. Debian's git makes a plain
+  file of it.
+- For an odd edit the number in `corrupt patch at line N` can be another one.
 
 ### What cannot be read
 
@@ -2386,8 +2398,7 @@ met most often:
   file marked `-merge` all the same, and `diff` shows one marked `-diff` as text
 - `core.ignoreCase` in the rules of `.gitignore`: `*.key` does not keep `A.KEY`
   out, whatever the setting is
-- choosing changes by hand: `add -i` and `-e`, `commit -p`, `reset -p`,
-  `checkout -p`, `stash -p`, `clean -i`; only `add -p` is there
+- `add -i` and `-e`, `commit --interactive` and `clean -i`; `-p` is there
 - `apply --whitespace=` and `apply.whitespace`, and the warnings about spaces at
   the ends of lines that `apply` gives without them
 - `checkout` and `switch` with `-m` or `--conflict=`, `checkout --ours` and
