@@ -3896,7 +3896,7 @@ static char *
 git_ls_tree_spec (const git_context *ctx, const char *place, const char *spec)
 {
     const char *path = spec;
-    char how[5] = "";
+    char how[GIT_SPEC_HEAD + 1] = "";
     int top = 0;
     if (!*spec)
         exit (git_fatal ("empty string is not a valid pathspec. please use "
