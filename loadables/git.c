@@ -5560,12 +5560,13 @@ enum git_hand_kind { HAND_ADD, HAND_STASH, HAND_UNSTAGE, HAND_TO_INDEX, HAND_DIS
                      HAND_DISCARD_BOTH, HAND_TO_BOTH, HAND_DISCARD_HEAD, HAND_TO_TREE };
 static int git_by_hand (git_context *ctx, enum git_hand_kind kind, const char *tree,
                         const char *const *paths, int n_paths);
+static int git_by_menu (git_context *ctx, const char *const *paths, int n_paths);
 static const char *git_hand_index;      /* the index to work with, if not the usual one */
 
 static int
 git_cmd_add (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git add [-p | --patch] [-A | --all | --no-all] [-u | --update] "
+    const char *usage = "git add [-i | --interactive] [-p | --patch] [-A | --all | --no-all] [-u | --update] "
                         "[-N | --intent-to-add] [-n | --dry-run] [-v] "
                         "[-f | --force] [--chmod=(+|-)x] [--refresh] "
                         "[--renormalize] [--ignore-errors] [--ignore-missing] "
@@ -5573,8 +5574,8 @@ git_cmd_add (git_context *ctx, WORD_LIST *args)
                         "[--pathspec-from-file=<file> [--pathspec-file-nul]] "
                         "[--] [<pathspec>...]";
     int all = -1, held_only = 0, refresh = 0, missing = 0, no_more = 0;
-    int skip_errors = -1, nul = 0, by_hand = 0;
-    const char *mode = NULL, *file = NULL, *missing_part = NULL;
+    int skip_errors = -1, nul = 0, by_hand = 0, by_menu = 0, by_editor = 0;
+    const char *mode = NULL, *file = NULL;
     const char *room[git_words (args) + 1];
     const char **paths = room;
     int n = 0;
@@ -5606,21 +5607,22 @@ git_cmd_add (git_context *ctx, WORD_LIST *args)
         else if (!strcmp (w, "--no-pathspec-from-file")) file = NULL;
         else if (!strncmp (w, "--pathspec-from-file=", 21)) file = w + 21;
         else if (!strcmp (name, "pathspec-file-nul")) nul = on;
-        else if (GIT_ADD_IS ("-i", "interactive")) missing_part = on ? "--interactive" : NULL;
+        else if (GIT_ADD_IS ("-i", "interactive")) by_menu = on;
         else if (GIT_ADD_IS ("-p", "patch")) by_hand = on;
-        else if (GIT_ADD_IS ("-e", "edit")) missing_part = on ? "--edit" : NULL;
+        else if (GIT_ADD_IS ("-e", "edit")) by_editor = on;
         else return git_usage (usage);
 #undef GIT_ADD_IS
     }
-    if (missing_part)
-        return git_fatal ("git add %s is not supported here", missing_part);
+    if (by_editor && !by_hand && !by_menu)
+        return git_fatal ("git add --edit is not supported here");
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
     if (!ctx->repo.work_tree)
         return git_fatal ("this operation must be run in a work tree");
-    if (by_hand && (how.dry_run || file))
+    if ((by_hand || by_menu) && (how.dry_run || file))
         return git_fatal ("options '%s' and '--interactive/--patch' cannot be used together",
                           how.dry_run ? "--dry-run" : "--pathspec-from-file");
     if (by_hand) return git_by_hand (ctx, HAND_ADD, NULL, paths, n);
+    if (by_menu) return git_by_menu (ctx, paths, n);
     if (all > 0 && held_only)
         return git_fatal ("options '-A' and '-u' cannot be used together");
     if (missing && !how.dry_run)
@@ -5963,12 +5965,19 @@ git_columns_settle (git_context *ctx, struct git_columns *columns,
                     const char *key)
 {
     if (columns->on >= 0) return 0;
-    const char *general = bgit_config_get (&ctx->cfg, "column.ui");
-    const char *own = bgit_config_get (&ctx->cfg, key);
-    int bad = general ? git_columns_read (columns, general, 1) : 0;
-    if (!bad && own) bad = git_columns_read (columns, own, 1);
+    const char *const keys[] = { "column.ui", key };
+    for (int i = 0; i < 2; i++) {
+        const char *value = bgit_config_get (&ctx->cfg, keys[i]);
+        if (!value || !git_columns_read (columns, value, 1)) continue;
+        int level = 0;
+        for (size_t at = 0; at < ctx->cfg.n; at++)
+            if (!strcmp (ctx->cfg.entries[at].key, keys[i])) level = ctx->cfg.entries[at].level;
+        fprintf (stderr, "error: invalid %s mode %s\n", keys[i], value);
+        return level == 3 ? git_fatal ("unable to parse '%s' from command-line config", keys[i])
+                          : git_fatal ("bad config variable '%s'", keys[i]);
+    }
     if (columns->on < 0) columns->on = 0;
-    return bad;
+    return 0;
 }
 
 static int
@@ -5983,33 +5992,13 @@ git_screen_width (void)
     return 80;
 }
 
-/* How wide a name is on the screen. */
+static int git_text_width (const char *s, size_t len);
+
+/* How wide a name is on the screen, in UTF-8 whatever the locale, as with git. */
 static int
 git_shown_width (const char *name)
 {
-    int width = 0;
-    mbstate_t state;
-    memset (&state, 0, sizeof state);
-    while (*name) {
-        wchar_t c;
-        if (*name == '\033' && name[1] == '[') {
-            name += 2;
-            while (*name && !isalpha ((unsigned char) *name)) name++;
-            if (*name) name++;
-            continue;
-        }
-        size_t len = mbrtowc (&c, name, strlen (name), &state);
-        if (len == (size_t) -1 || len == (size_t) -2) {
-            memset (&state, 0, sizeof state);
-            len = 1;
-            width++;
-        } else {
-            int cells = wcwidth (c);
-            width += cells > 0 ? cells : 0;
-        }
-        name += len;
-    }
-    return width;
+    return git_text_width (name, strlen (name));
 }
 
 /* Set the widths of the columns that N names in ROWS rows make, and return
@@ -8679,9 +8668,9 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
         else if (!strcmp (w, "-o") || !strcmp (w, "--only")) only = 1;
         else if (!strcmp (w, "--no-only")) only = 0;
         else if (!strcmp (w, "-p") || !strcmp (w, "--patch") ||
-                 !strcmp (w, "--interactive")) by_hand = strcmp (w, "--interactive") ? 1 : 2;
-        else if (!strcmp (w, "--no-patch") || !strcmp (w, "--no-interactive"))
-            by_hand = 0;
+                 !strcmp (w, "--interactive")) by_hand |= strcmp (w, "--interactive") ? 1 : 2;
+        else if (!strcmp (w, "--no-patch")) by_hand &= ~1;
+        else if (!strcmp (w, "--no-interactive")) by_hand &= ~2;
         else if (!strcmp (w, "--amend")) amend = 1;
         else if (!strcmp (w, "--no-amend")) amend = 0;
         else if (!strcmp (w, "--reset-author")) reset_author = 1;
@@ -8769,8 +8758,6 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
     if (by_hand && file)
         return git_fatal ("options '--pathspec-from-file' and '--interactive/--patch' cannot "
                           "be used together");
-    if (by_hand > 1)
-        return git_fatal ("git commit --interactive is not supported here");
     status = git_paths_given (file, nul, &paths, &n_paths);
     if (status) return status;
     if (!n_paths && (include || (only && !amend)))
@@ -8830,12 +8817,15 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
         struct git_stage_how stage = { 0 };
         status = git_stage_held (ctx, state, &stage);
     }
+    else if (by_hand && git_index_unmerged (state))
+        return git_commit_done (&job, git_commit_unmerged (state));
     else if (by_hand) {
         /* What is chosen goes into the new index behind the lock, and becomes the index
            with the commit. */
         git_hand_index = git_index_held.lock_path;
         if (bgit_index_write (git_hand_index, state->index, state->n_index) < 0 ||
-            git_by_hand (ctx, HAND_ADD, NULL, said, n_paths) ||
+            (by_hand == 2 ? git_by_menu (ctx, said, n_paths)        /* a -p too goes first */
+                          : git_by_hand (ctx, HAND_ADD, NULL, said, n_paths)) ||
             git_state_reread (state, git_hand_index) < 0)
             status = GIT_EXIT_FATAL;
         git_hand_index = NULL;
@@ -16266,6 +16256,7 @@ git_hush_end (const struct git_hush *hush)
 #include "git-merge-way.h"
 #include "git-am.h"
 #include "git-by-hand.h"
+#include "git-by-menu.h"
 
 /* Is a piece of git's advice still wanted? Each hint has a name under
    advice., and setting it false turns that hint off. */

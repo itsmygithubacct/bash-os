@@ -16,7 +16,7 @@ What is missing is named beside each command below and once more under
 [Still to come](#still-to-come).
 
 ```
-git add          [-p] [-A | --no-all | -u] [-n] [-v] [-f] [-N] [--chmod=(+|-)x]
+git add          [-i | -p] [-A | --no-all | -u] [-n] [-v] [-f] [-N] [--chmod=(+|-)x]
                  [--refresh] [--renormalize] [--ignore-errors]
                  [--ignore-missing] [--pathspec-from-file=<file>
                  [--pathspec-file-nul]] [--] [<pathspec>...]
@@ -161,7 +161,7 @@ git reset        [-q] [--soft | --mixed | --hard | --merge | --keep]
                  [<commit>] [--] [<path>...]
 git rm           [--cached] [-r] [-f] [-q] [--] <path>...
 git mv           [-v] [-f] [-k] [-n] <source>... <destination>
-git clean        [-d] [-f] [-n] [-q] [-e <pattern>] [-x | -X] [--]
+git clean        [-d] [-f] [-i] [-n] [-q] [-e <pattern>] [-x | -X] [--]
                  [<path>...]
 git merge-base   [--all] <commit> <commit>... | --is-ancestor <a> <b>
                  | --fork-point <ref> [<commit>]
@@ -2127,6 +2127,19 @@ A few things differ:
   file of it.
 - For an odd edit the number in `corrupt patch at line N` can be another one.
 
+`add -i` and `commit --interactive` have the menu of Debian's git, with its lists,
+numbers, ranges and beginnings of names. What is chosen there is handed on by its
+name; Debian's git takes the name as a pattern, so that choosing a file called `*`
+means every file. An answer such as `1a` is a name here, or nothing; for Debian's
+git it means everything from the first one on. A file in whose place there is now
+a directory is staged as deleted by `update`, where Debian's git refuses.
+
+`clean -i` lists what would go and asks: all of it, less what patterns name, what
+numbers choose, or one after the other. Only what was chosen goes. What was added
+to the index while a question was open stays, and is named. When the input ends in
+the middle of a pattern, that is the end; Debian's git repeats the last pattern for
+ever.
+
 ### What cannot be read
 
 A file of the repository counts as missing only when the system says that it is
@@ -2398,7 +2411,7 @@ met most often:
   file marked `-merge` all the same, and `diff` shows one marked `-diff` as text
 - `core.ignoreCase` in the rules of `.gitignore`: `*.key` does not keep `A.KEY`
   out, whatever the setting is
-- `add -i` and `-e`, `commit --interactive` and `clean -i`; `-p` is there
+- `add -e`; `-p` and `-i` are there
 - `apply --whitespace=` and `apply.whitespace`, and the warnings about spaces at
   the ends of lines that `apply` gives without them
 - `checkout` and `switch` with `-m` or `--conflict=`, `checkout --ours` and

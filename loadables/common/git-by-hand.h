@@ -17,6 +17,7 @@
 #include <termios.h>
 
 static int git_run (WORD_LIST *list);
+static FILE *git_hand_answers;          /* where the answers come from, when a menu reads them already */
 static pid_t git_exit_owner;
 
 /* What is asked, where the changes come from and where they go. */
@@ -154,16 +155,20 @@ git_hand_run (const char *const *words, FILE *in, char **out, size_t *len)
     return status == -1 || !WIFEXITED (status) ? -1 : WEXITSTATUS (status);
 }
 
-/* What the index says of files that were only touched is made good first. */
+/* What the index says of files that were only touched is made good first. Those with a
+   conflict are named, unless QUIETLY. */
 static void
-git_hand_refresh (void)
+git_hand_refresh (int quietly)
 {
+    char *text = NULL;
+    size_t len;
     static const char *const words[] = { "update-index", "-q", "--refresh", NULL };
     fflush (stderr);
     int said = fcntl (2, F_DUPFD_CLOEXEC, 3), nowhere = open ("/dev/null", O_WRONLY | O_CLOEXEC);
     /* Whoever has the index now is met again when it matters. */
     if (said >= 0 && nowhere >= 0) dup2 (nowhere, 2);
-    git_hand_run (words, NULL, NULL, NULL);
+    git_hand_run (words, NULL, quietly ? &text : NULL, &len);
+    free (text);
     if (said >= 0) { dup2 (said, 2); close (said); }
     if (nowhere >= 0) close (nowhere);
 }
@@ -1079,7 +1084,7 @@ git_hand_file (struct git_hand *hand, struct git_hand_file *file)
             fprintf (stderr, "error: 'git apply' failed\n");
         }
         free (patch.s);
-        git_hand_refresh ();
+        git_hand_refresh (0);
     }
     putchar ('\n');
     return over;
@@ -1114,7 +1119,7 @@ git_by_hand (git_context *ctx, enum git_hand_kind kind, const char *tree, const 
     int kept = git_index_kept;
     if (git_hand_index) git_index_kept = 1;
     else git_index_drop ();
-    git_hand_refresh ();
+    git_hand_refresh (0);
     const char **words = xmalloc ((size_t) (n_paths + 14) * sizeof *words);
     int n = 0, color_at;
     for (int i = 0; i < 6 && hand.way->diff[i]; i++) words[n++] = hand.way->diff[i];
@@ -1165,8 +1170,8 @@ git_by_hand (git_context *ctx, enum git_hand_kind kind, const char *tree, const 
             painted_len = through_len;
         }
     }
-    int fd = fcntl (0, F_DUPFD_CLOEXEC, 3);
-    hand.in = fd < 0 ? NULL : fdopen (fd, "r");
+    int fd = git_hand_answers ? -1 : fcntl (0, F_DUPFD_CLOEXEC, 3);
+    hand.in = git_hand_answers ? git_hand_answers : fd < 0 ? NULL : fdopen (fd, "r");
     if (!status && git_hand_parse (&hand, text, len, painted, painted_len) < 0) {
         fflush (stdout);
         fprintf (stderr, "error: mismatched output from interactive.diffFilter\n"
@@ -1185,7 +1190,7 @@ git_by_hand (git_context *ctx, enum git_hand_kind kind, const char *tree, const 
     }
     for (size_t i = 0; i < hand.n_files; i++) free (hand.files[i].hunks);
     for (size_t i = 0; i < hand.n_held; i++) free (hand.held[i]);
-    if (hand.in) fclose (hand.in);
+    if (hand.in && !git_hand_answers) fclose (hand.in);
     else if (fd >= 0) close (fd);
     free (hand.files);
     free (hand.held);
