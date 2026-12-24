@@ -34,6 +34,22 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `scp`, `sftp`: a log that is copied onto itself keeps its last lines also when it is renamed at that moment, or when the server does not tell sizes.
+- `sftp -b`: `rm`, `chmod`, `chown` and `chgrp` of several files stop at the first error, as OpenSSH's do; they went on, and deleted more. After a dash (`-rm`) and without a batch they go on.
+- `scp`, `sftp`, `ssh sftp`: a copy that ends with status 0 leaves nothing of a longer old target behind the new data, also when the source grows, shrinks or is emptied during the copy. `copy` of `sftp` says so, with status 1, when the source got smaller meanwhile.
+- `more` ends with ^C also when it comes at the very moment the prompt appears; the shell took it then and dropped the rest of the line.
+- `curl -u USER`, `wget --ask-password`, `openssl`, `gpasswd` and `nc` with a proxy ask for a password only when the terminal no longer shows what is typed. One typed or sent at the very moment of the question was shown, and then thrown away.
+- `git diff` takes `-R` with everything, `--color`, `--color-words`, `--text`, `--binary`, `-C`, `--compact-summary`, `--dirstat`, `--patch-with-stat`, `--src-prefix` and more, and shows files with conflicts as a combined diff. `git show` and `git log` show merges with `-c`, `--cc`, `-m`, `--dd` and `--diff-merges=`, and `git show` of a merge its combined diff.
+- `git log --graph` draws histories with merges, in colours too. `git log` and `git rev-list` take `A...B`, `--topo-order`, `--date-order`, `--author-date-order`, `--branches`, `--tags`, `--remotes`, `--glob`, `--exclude`, `--not`, `--boundary`, `--left-right`, `--left-only`, `--right-only`, `--parents`, `--full-history`, `--no-walk` and `A^@`, `A^!`, `A^-`; `git log` also `--source` and `-g`, which walks a reflog, and `git rev-list` paths. `--stat` is as wide as the screen in `git log`, `show` and `diff`.
+- `git log -L START,END:FILE` and `-L :FUNCNAME:FILE` follow lines through the history, renames and merges, `git show -L` shows them in one commit, and `git blame -L` takes `:FUNCNAME` and `^/PATTERN/`. `git log` and `git rev-list` take `--children`, `--ancestry-path`, `--cherry-pick`, `--cherry-mark` and `--cherry`.
+- `git show` takes the options of `git log`, ranges (`git show A..B`) and paths (`git show REV -- FILE`). `git log` and `git show` take `--exit-code`, `--full-diff`, `--pickaxe-all` and `--line-prefix`, and `-S`, `-G` and `--diff-filter` choose files as well as commits, in merges too.
+- `git diff` refuses a range beside another revision, and `--cached` or `--merge-base` with one, as git does. `git diff A B` works where the commit of `HEAD` is missing. Where a commit is missing in the history,
+  `git merge-base`, `A...B` and `git merge` say so and end with an error instead of taking the base that they could find, and `git log -g` shows the entries that are left. `git rev-list --objects` takes `COMMIT^!`, `COMMIT^@` and `COMMIT^-`.
+- Shortened ids in git grow with the number of packed objects, follow `core.abbrev`, and are never ambiguous in a patch. `git ls-tree` takes `--abbrev`. A shallow clone made by another git can be read by every command.
+- `git log --decorate` shows names in colours and leaves out those outside branches, remotes, tags and the stash, as git does; `--clear-decorations` shows all.
+- `git log`, `git show`, `git blame`, `git shortlog`, `git format-patch` and `git rev-list -- PATH` name a commit, tree or file that is missing or
+  damaged and end with 128; before, they ended with 0 without what lies behind it, and `format-patch` wrote a patch without its change.
+  A loose object with bytes behind its end counts as damaged, for `git fsck` too.
 - `git stash push` with files named, and `--staged`, takes nothing out of the working tree that is not in the stash. An own file where a tracked folder was, an ignored file in a folder where a tracked file was, and edits of files marked `skip-worktree` or `assume-unchanged` were lost, without a message.
 - In a sparse checkout a folder that comes back, because the patterns name it again, is not written over a file, a link or a folder of the user, as in Git. `switch`, `merge`, `pull`, `rebase`, `reset --keep` and `--merge`, and the `--abort` of a merge leave it and name it. After `git sparse-checkout disable`, `set` chooses folders again, not patterns.
 - `git submodule deinit` refuses a folder that holds files but no repository, unless `-f` is given.
@@ -423,26 +439,9 @@ All notable changes to bash-os are recorded here. Versions follow
   - `AllowTcpForwarding local` and `remote` allowed both directions. Each allows only its own now.
 - `sshd` with `--allow-agent-forwarding` cut the input of a command of `ssh -A` after a pause of two seconds, with status 0:
   `... | ssh -A HOST 'cat > FILE'` could leave a short file. The command gets its input as it comes now.
-- `ssh master` no longer uses a whole processor after a client left in the middle of the output, or beside one that does not read, and ends when its connection does.
-- `ssh exec` hands the output of a command on while it runs, and no longer keeps all of it in memory first. `| head -1` ends the command, a full disk is an error, Ctrl-C stops one without an end, and a connection that breaks gives 255. More than 64 KB on stderr of a command on this host no longer stop it.
-- `ssh sftp -S` through a master does several files at one time, beside commands and beside a client that stops in the middle, and is faster. A master that was started by an older version has to be started again for it.
-- Files were emptied: `ssh sftp ... put FOLDER FILE` and `get FOLDER FILE` said that it is a folder, but `FILE` had 0 bytes by then, over a master and over a handle. Now a file is opened for writing only when the source can be read, and is written over in its place, as `scp` does; what it had after the new data is cut away at the end. When a copy breaks off and old data can be left behind the new, a message says so. A file that was copied onto itself (through `localhost` or a link, say) was emptied as well, with status 0: by `ssh sftp`, by `put`, `get` and `copy` in `sftp`, by `scp` from one host to another, and all after the first 16 KB by `curl -o FILE file://.../FILE`. It keeps its content now.
-- `scp`, `sftp`: a log that is copied onto itself keeps its last lines also when it is renamed at that moment, or when the server does not tell sizes.
-- `sftp -b`: `rm`, `chmod`, `chown` and `chgrp` of several files stop at the first error, as OpenSSH's do; they went on, and deleted more. After a dash (`-rm`) and without a batch they go on.
-- `scp`, `sftp`, `ssh sftp`: a copy that ends with status 0 leaves nothing of a longer old target behind the new data, also when the source grows, shrinks or is emptied during the copy. `copy` of `sftp` says so, with status 1, when the source got smaller meanwhile.
-- `more` ends with ^C also when it comes at the very moment the prompt appears; the shell took it then and dropped the rest of the line.
-- `curl -u USER`, `wget --ask-password`, `openssl`, `gpasswd` and `nc` with a proxy ask for a password only when the terminal no longer shows what is typed. One typed or sent at the very moment of the question was shown, and then thrown away.
 
 ### New
 
-- `git diff` takes `-R` with everything, `--color`, `--color-words`, `--text`, `--binary`, `-C`, `--compact-summary`, `--dirstat`, `--patch-with-stat`, `--src-prefix` and more, and shows files with conflicts as a combined diff. `git show` and `git log` show merges with `-c`, `--cc`, `-m`, `--dd` and `--diff-merges=`, and `git show` of a merge its combined diff.
-- `git log --graph` draws histories with merges, in colours too. `git log` and `git rev-list` take `A...B`, `--topo-order`, `--date-order`, `--author-date-order`, `--branches`, `--tags`, `--remotes`, `--glob`, `--exclude`, `--not`, `--boundary`, `--left-right`, `--left-only`, `--right-only`, `--parents`, `--full-history`, `--no-walk` and `A^@`, `A^!`, `A^-`; `git log` also `--source` and `-g`, which walks a reflog, and `git rev-list` paths. `--stat` is as wide as the screen in `git log`, `show` and `diff`.
-- `git log -L START,END:FILE` and `-L :FUNCNAME:FILE` follow lines through the history, renames and merges, `git show -L` shows them in one commit, and `git blame -L` takes `:FUNCNAME` and `^/PATTERN/`. `git log` and `git rev-list` take `--children`, `--ancestry-path`, `--cherry-pick`, `--cherry-mark` and `--cherry`.
-- `git show` takes the options of `git log`, ranges (`git show A..B`) and paths (`git show REV -- FILE`). `git log` and `git show` take `--exit-code`, `--full-diff`, `--pickaxe-all` and `--line-prefix`, and `-S`, `-G` and `--diff-filter` choose files as well as commits, in merges too.
-- `git diff` refuses a range beside another revision, and `--cached` or `--merge-base` with one, as git does. `git diff A B` works where the commit of `HEAD` is missing. Where a commit is missing in the history,
-  `git merge-base`, `A...B` and `git merge` say so and end with an error instead of taking the base that they could find, and `git log -g` shows the entries that are left. `git rev-list --objects` takes `COMMIT^!`, `COMMIT^@` and `COMMIT^-`.
-- Shortened ids in git grow with the number of packed objects, follow `core.abbrev`, and are never ambiguous in a patch. `git ls-tree` takes `--abbrev`. A shallow clone made by another git can be read by every command.
-- `git log --decorate` shows names in colours and leaves out those outside branches, remotes, tags and the stash, as git does; `--clear-decorations` shows all.
 - `mail ADDRESS...` sends a letter as on Debian, with `-s`, `-c`, `-b`, `-r`, `-a`, `-E` and the other options, groups and settings from `~/.mailrc`, and the `~` escapes. It hands the letter to `sendmail`. The subcommands `submit`, `serve`, `queue-list` and so on work as before.
 - `mail`, `mail -f FILE` and `mail -u USER` read a mailbox as on Debian: list, show, delete, save, reply, search and move messages at the `&` prompt.
 - `mailx` is the same command as `mail` under its other name on Debian.
@@ -1025,9 +1024,6 @@ All notable changes to bash-os are recorded here. Versions follow
   takes out or replaces a setting over several lines whole; and does not replace or remove several values of a key at once unless
   `--unset-all` says so.
 - `git show` and `git diff` write quoted names of any length, and `git archive` the targets of links longer than 100 bytes.
-- `git log`, `git show`, `git blame`, `git shortlog`, `git format-patch` and `git rev-list -- PATH` name a commit, tree or file that is missing or
-  damaged and end with 128; before, they ended with 0 without what lies behind it, and `format-patch` wrote a patch without its change.
-  A loose object with bytes behind its end counts as damaged, for `git fsck` too.
 
 ### Building and testing
 
