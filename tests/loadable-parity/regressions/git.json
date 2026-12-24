@@ -3698,6 +3698,20 @@
       "expected_status": 0,
       "stdout": "$ :(top)b\n../b\n= 0\n$ :/b\n../b\n= 0\n$ :(top,literal)d/a\na\n= 0\n$ :(icase)B\nfatal: :(icase)B: pathspec magic not supported by this command: 'icase'\n= 128\n$ :!b\nfatal: :!b: pathspec magic not supported by this command: 'exclude' (mnemonic: '!')\n= 128\n$ :(glob)b\nfatal: :(glob)b: pathspec magic not supported by this command: 'glob'\n= 128\n",
       "stderr": "empty"
+    },
+    {
+      "id": "git-binary-against-several",
+      "kind": "parity",
+      "purpose": "-a does not make text of a binary file in a conflict or against both sides of a merge, the attribute diff does",
+      "requires": [
+        "git",
+        "cp",
+        "rm"
+      ],
+      "script": "set +e; exec 2>&1\nexport HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit config --global user.name a; git config --global user.email a@x; git config --global init.defaultBranch main\nsay () { echo \"\\$ git $*\"; git \"$@\" 2>&1; echo \"= $?\"; }\ngit init -q s; cd s; printf 'a\\nb\\0\\nc\\n' > f; printf 'a\\nb\\nc\\n' > g; git add .; git commit -qm 0; git switch -q -c side; printf 'side\\nb\\0\\nc\\n' > f; printf 'side\\nb\\nc\\n' > g; git commit -qam side; git switch -q main; printf 'main\\nb\\0\\nc\\n' > f; printf 'main\\nb\\nc\\n' > g; git commit -qam main; git merge -q side > out 2>&1; rm -f out; cd ..\ncp -r s m; cd m; printf 'both\\nb\\0\\nc\\n' > f; printf 'both\\nb\\nc\\n' > g; git add .; git commit -qm merge; cd ..\nfor a in '' '* diff' '* -diff' 'f diff'; do echo \"== $a\"; for r in s m; do [ -z \"$a\" ] || echo \"$a\" > $r/.gitattributes; done\ncd s; for o in 'diff -U0' 'diff -a -U0' 'diff --text -c -U0' 'diff-files --cc -a -U0' 'diff --no-textconv -a -U0 -- f'; do say $o; done\ncd ../m; for o in 'show --format= -U0' 'show --format= -a -U0' 'log -1 --format= -c -p --text -U0' 'diff-tree --cc -a -U0 HEAD' 'diff -a -U0 HEAD HEAD^1 HEAD^2' 'log -1 --format= -m -p -a -U0 -- f'; do say $o; done; cd ..; done\nrm -rf s m\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

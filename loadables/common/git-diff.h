@@ -850,7 +850,8 @@ git_combined_read (git_context *ctx, const struct git_combined *file, int side,
     bgit_diff_side one = { file->path, entry.new_sha, entry.new_mode,
                            options.new_from_worktree };
     options.textconv = asked->textconv;
-    options.text = asked->text;
+    /* -a counts for a patch against one version only, as with Git; for this
+       one the attribute diff makes text of a binary file. */
     int text = bgit_patch_as_text (&options, rule, &one, data, len);
     return text < 0 ? -1 : bgit_patch_load (lines, *data, *len, &options, rule, text);
 }

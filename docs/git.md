@@ -734,7 +734,8 @@ those letters off.
 only on a terminal, and the `color.diff.<slot>` and `color.decorate.<slot>`
 settings change them. Space at the end of a new line, or before a tab, stands
 out as `--ws-error-highlight` says. `--color-words` and `--word-diff=color`
-mark words. `-a` reads every file as text, `--binary` writes a patch that `git
+mark words. `-a` reads every file as text, but not in a patch against several
+versions, as of a conflict or a merge; `--binary` writes a patch that `git
 apply` can put a binary file back with, and `-C` finds copies as well as
 renames, with `--find-copies-harder` among all files. `--compact-summary` puts
 new, gone and mode changes into the stat, and `--dirstat` gives each folder its
