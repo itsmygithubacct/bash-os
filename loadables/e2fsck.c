@@ -2400,7 +2400,17 @@ ck_folder_inside (uint32_t number, const unsigned char *inode)
     int r;
 
     if (xf_g32 (inode + 32) & 0x10000000)
-        return 0;
+    {   /* the number of the folder above, and names that fill the rest */
+        const unsigned char *names = inode + 44, *e;
+        size_t next = 0;
+
+        if (!(ck_fs.incompat & FI_INLINE) || xf_g32 (inode + 40) == 0 || xf_g32 (inode + 40) > ck_fs.inodes || xg_length (inode) < 60)
+            return 0;
+        while (ck_entry (names, 56, &next, &e))
+            if (xf_g32 (e) > ck_fs.inodes || (xf_g32 (e) && (e[6] == 0 || memchr (e + 8, '/', e[6]) || memchr (e + 8, '\0', e[6]))))
+                return 0;
+        return next == 56;
+    }
     if (!(xf_g32 (inode + 32) & 0x80000))
         at = xf_g32 (inode + 40);
     else if (xf_g16 (inode + 40) == 0xF30A && xf_g16 (inode + 42) && xf_g16 (inode + 42) <= 4 && xf_g16 (inode + 46) <= 5)
@@ -2621,6 +2631,32 @@ ck_one_inode (uint32_t number, unsigned char *inode)
             ck_put (number, inode);
         return;
     }
+    for (int which = 0; which < 4; which++)
+    {   /* A number that nothing reads, but that names a file of somebody: with the
+           feature set one day, the file would be taken for one of the system. */
+        static const struct { int field; const char *what; } left[] = {
+            { SB_ORPHAN_FILE, "orphan file" }, { SB_PROJECT_QUOTA, "project quota file" },
+            { SB_USER_QUOTA, "user quota file" }, { SB_GROUP_QUOTA, "group quota file" } };
+        unsigned char *b;
+        uint64_t at;
+        int its = 0;
+
+        if (number < own || number != xf_g32 (ck_fs.sb + left[which].field)
+            || (which == 0 ? (ck_fs.compat & FC_ORPHAN_FILE) != 0 : ck_fs.ro_compat & FR_QUOTA || (which == 1 && ck_fs.ro_compat & FR_PROJECT)))
+            continue;
+        if (which < 2 && mode == 0100000)
+        {   /* perhaps it is that file; then it goes, below */
+            b = xf_alloc (ck_fs.bs);
+            at = xf_file_block (&ck_fs, inode, 0);
+            its = !ck_place (at) || xf_read (&ck_fs, at, b) || (which ? xf_g32 (b) == 0xD9C03F14 : xf_g32 (b + ck_fs.bs - 8) == 0x0B10CA04);
+            free (b);
+        }
+        if (!its && ck_ask (CK_PREEN, &ck_clear, "The superblock has inode %u as %s, but does not use one.  ", number, left[which].what) && !ck_no)
+        {
+            xf_p32 (ck_fs.sb + left[which].field, 0);
+            ck_wrote = 1;
+        }
+    }
     for (int which = 0; which < 2; which++)
     {
         int field = which ? SB_PROJECT_QUOTA : SB_ORPHAN_FILE, right;
@@ -2828,6 +2864,12 @@ ck_one_inode (uint32_t number, unsigned char *inode)
     }
     if (flags & 0x1000 && m.dir && !(xf_g32 (inode + 32) & 0x10000000) && ck_htree (number, inode))
         m.changed = 1;
+    else if (flags & 0x1000 && m.dir && xf_g32 (inode + 32) & 0x10000000 && !keep
+             && ck_ask (CK_PREEN, &ck_index, "HTREE directory inode %u has an invalid root node.\n", number))
+    {   /* there is no index inside an inode */
+        xf_p32 (inode + 32, xf_g32 (inode + 32) & ~0x1000u);
+        m.changed = 1;
+    }
     if (flags & 0x1000 && !m.dir && ck_ask (CK_PREEN, &ck_index, "Inode %u has INDEX_FL flag set but is not a directory.\n", number))
     {
         xf_p32 (inode + 32, xf_g32 (inode + 32) & ~0x1000u);
