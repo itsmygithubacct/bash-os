@@ -609,7 +609,13 @@ git_worktree_add (git_context *ctx, WORD_LIST *args)
     int there = 0;
     if (created) {
         snprintf (ref, sizeof ref, "refs/heads/%s", created);
-        there = git_branch_name_ok (created) && bgit_ref_resolve (&ctx->repo, ref, was, NULL) == 0;
+        int found = !git_branch_name_ok (created) ? 1
+                    : bgit_ref_resolve (&ctx->repo, ref, was, NULL);
+        there = found == 0;
+        if (found < 0) {
+            git_branch_broken (ref);
+            return 255;
+        }
     }
     if (want.quiet) ;
     else if (created && there && again) {

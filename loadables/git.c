@@ -2038,6 +2038,8 @@ git_cmd_update_ref (git_context *ctx, WORD_LIST *args)
         }
         char before[41] = "";
         int had_it = bgit_ref_read (&ctx->repo, refname, before) == 0;
+        /* This is a way to repair a damaged one, unless it is to hold OLD. */
+        if (!old) snprintf (bgit_ref_mend, sizeof bgit_ref_mend, "%s", refname);
         rc = bgit_ref_update (&ctx->repo, refname, new_id, old, message);
         /* A branch HEAD stands on has moved, so HEAD has moved with it:
            git writes both logs, with the same message. */
@@ -13169,7 +13171,11 @@ git_left_behind (git_context *ctx, const char *was, const char *is)
 /* Move HEAD to another branch or commit, updating the working tree. With
    ANNOUNCE, what git says about the move is said as well: where HEAD was
    when it was on nothing but a commit, where it is now, and how the branch
-   it lands on stands against the one it follows. */
+   it lands on stands against the one it follows. A branch that is to be made or
+   set anew is in git_switch_makes: it is written when the files and the index
+   are where they should be, so that a refusal has nothing to put back. */
+static const struct git_new_branch { const char *commit, *message; } *git_switch_makes;
+
 static int
 git_switch_to_saying (git_context *ctx, struct git_state *state,
                       const char *target, int detach, int force, int announce)
@@ -13177,7 +13183,10 @@ git_switch_to_saying (git_context *ctx, struct git_state *state,
     char ref[4096] = "", id[41], commit[41];
     int is_branch = 0;
     snprintf (ref, sizeof ref, "refs/heads/%s", target);
-    if (bgit_ref_read (&ctx->repo, ref, id) == 0) is_branch = 1;
+    if (git_switch_makes) {
+        memcpy (id, git_switch_makes->commit, 41);
+        is_branch = 1;
+    } else if (bgit_ref_read (&ctx->repo, ref, id) == 0) is_branch = 1;
     if (!is_branch) {
         if (git_resolve (ctx, target, id, NULL) < 0)
             return git_fatal ("invalid reference: %s", target);
@@ -13202,6 +13211,9 @@ git_switch_to_saying (git_context *ctx, struct git_state *state,
         git_detached_advice (target);
     }
 
+    if (git_switch_makes &&
+        bgit_ref_update (&ctx->repo, ref, commit, NULL, git_switch_makes->message) < 0)
+        return GIT_EXIT_FATAL;
     char from[128], message[1200];
     git_head_label (state, from, sizeof from);
     snprintf (message, sizeof message, "checkout: moving from %s to %s", from,
@@ -31750,6 +31762,8 @@ git_rebase_finish (git_context *ctx, struct git_state *state,
                  head_name, was, orig, head_name);
         return 1;
     }
+    /* What the branch had is in orig-head, should its file be damaged. */
+    if (attached && *orig) snprintf (bgit_ref_mend, sizeof bgit_ref_mend, "%s", head_name);
     int moved = !attached ? 0 : bgit_ref_read (&ctx->repo, head_name, was) < 0 ||
                 strcmp (was, state->head);
     if ((moved && bgit_ref_update (&ctx->repo, head_name, state->head, NULL,
@@ -31998,6 +32012,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                hook has moved it, or the end of the rebase was cut short, it goes
                back too; where it was stays in its log. */
             char message[1200], at[41];
+            snprintf (bgit_ref_mend, sizeof bgit_ref_mend, "%s", head_name);
             snprintf (message, sizeof message,
                       "%s (abort): returning to %s", git_action ("rebase"), head_name);
             if (strncmp (head_name, "refs/", 5)) {

@@ -1812,6 +1812,15 @@ git_branch_held (git_context *ctx, const char *name)
     return user ? git_fatal ("'%s' is already used by worktree at '%s'", name, user) : 0;
 }
 
+/* The file of REF is there and holds no id: what it had is not to be lost by
+   writing over it. */
+static int
+git_branch_broken (const char *ref)
+{
+    return git_fatal ("cannot lock ref '%s': unable to resolve reference '%s': "
+                      "reference broken", ref, ref);
+}
+
 /* Make the branch NAME at START, or where HEAD is, and go to it. */
 static int
 git_checkout_new (git_context *ctx, struct git_state *state, const char *name,
@@ -1821,9 +1830,8 @@ git_checkout_new (git_context *ctx, struct git_state *state, const char *name,
     char ref[4200], id[41], commit[41], message[4300];
     snprintf (ref, sizeof ref, "refs/heads/%s", name);
     if (!git_branch_name_ok (name)) return git_branch_misnamed (ctx, name);
-    int there = bgit_ref_read (&ctx->repo, ref, id) == 0;
-    char id_was[41];
-    memcpy (id_was, id, 41);
+    int found = bgit_ref_read (&ctx->repo, ref, id), there = found == 0;
+    if (found < 0 && strcmp (ref, bgit_ref_mend)) return git_branch_broken (ref);
     if (there && !again) return git_fatal ("a branch named '%s' already exists", name);
     if (there) {
         int held = git_branch_held (ctx, name);
@@ -1848,12 +1856,12 @@ git_checkout_new (git_context *ctx, struct git_state *state, const char *name,
     if (status) return status;
     snprintf (message, sizeof message, "branch: %s %s", there ? "Reset to" : "Created from",
               from);
-    if (bgit_ref_update (&ctx->repo, ref, commit, NULL, message) < 0) return GIT_EXIT_FATAL;
     /* From where HEAD is there is nothing to move, and a merge that is not
        concluded goes on over there. git checkout looks
        at it all the same with -q or -B. */
     if (!start && !force && state->have_head && (switching || (!again && !quiet))) {
         char was[128];
+        if (bgit_ref_update (&ctx->repo, ref, commit, NULL, message) < 0) return GIT_EXIT_FATAL;
         git_head_label (state, was, sizeof was);
         snprintf (message, sizeof message, "checkout: moving from %s to %s", was, name);
         if (bgit_symref_write (&ctx->repo, "HEAD", ref, NULL) < 0) return GIT_EXIT_FATAL;
@@ -1864,18 +1872,16 @@ git_checkout_new (git_context *ctx, struct git_state *state, const char *name,
                                    : "Switched to a new branch '%s'\n", name);
         git_operation_over (ctx, quiet);
     } else {
+        const struct git_new_branch made = { commit, message };
         git_convert_goal (ctx, from, commit);
+        git_switch_makes = &made;
         status = git_switch_to_saying (ctx, state, name, 0, force,
                                        quiet ? GIT_SAY_QUIET
                                              : GIT_SAY_MOVE | GIT_SAY_NEW |
                                                (there ? GIT_SAY_RESET : 0));
     }
-    if (status) {
-        /* It could not go there: the branch is not left behind either. */
-        if (!there) bgit_ref_delete (&ctx->repo, ref, NULL, NULL);
-        else bgit_ref_update (&ctx->repo, ref, id_was, NULL, "branch: Reset to where it was");
-        return status;
-    }
+    git_switch_makes = NULL;
+    if (status) return status;
     status = git_track_store (ctx, name, &follows);
     if (!status && !quiet) git_track_say (name, &follows);
     return status;
@@ -1996,9 +2002,13 @@ static int
 git_ref_move (git_context *ctx, const char *old_ref, const char *new_ref, const char *id,
               int copy, int there, const char *message)
 {
-    char log_path[8400];
+    char log_path[8400], held[41];
     unsigned char *log = NULL;
     size_t log_len = 0;
+    if (bgit_ref_read (&ctx->repo, new_ref, held) < 0) {
+        git_branch_broken (new_ref);
+        return -1;
+    }
     snprintf (log_path, sizeof log_path, "%s/logs/%s", ctx->repo.common_dir, old_ref);
     if (bgit_state_slurp (log_path, &log, &log_len) < 0)
         log = NULL;
@@ -2059,7 +2069,8 @@ git_branch_move (git_context *ctx, struct git_state *state, const char *from,
     if (!born && !here) return git_fatal ("no branch named '%s'", from);
     if (!git_branch_name_ok (to)) return git_branch_misnamed (ctx, to);
     int same = !strcmp (old_ref, new_ref);
-    int there = !same && bgit_ref_read (&ctx->repo, new_ref, existing) == 0;
+    int found = same ? 1 : bgit_ref_read (&ctx->repo, new_ref, existing), there = found == 0;
+    if (found < 0) return git_branch_broken (new_ref);
     if (there && !force) return git_fatal ("a branch named '%s' already exists", to);
     const char *user = there ? git_branch_user (ctx, new_ref, 0) : NULL;
     if (user)
@@ -2128,7 +2139,8 @@ git_branch_make (git_context *ctx, struct git_state *state, const char *name,
     char ref[4096], id[41], commit[41], message[4300];
     snprintf (ref, sizeof ref, "refs/heads/%s", name);
     if (!git_branch_name_ok (name)) return git_branch_misnamed (ctx, name);
-    int there = bgit_ref_read (&ctx->repo, ref, id) == 0;
+    int found = bgit_ref_read (&ctx->repo, ref, id), there = found == 0;
+    if (found < 0) return git_branch_broken (ref);
     if (there && !force) return git_fatal ("a branch named '%s' already exists", name);
     const char *user = there ? git_branch_user (ctx, ref, 0) : NULL;
     if (user)
