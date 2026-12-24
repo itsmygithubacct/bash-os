@@ -73,14 +73,19 @@ bgit_ref_path (const bgit_repo *repo, const char *refname, char *out, size_t out
     return snprintf (out, outsz, "%s/%s", base, refname) < (int) outsz ? 0 : -1;
 }
 
-/* The first line of a file, without its newline. NULL if unreadable. */
+/* The first line of a file, without its newline: "" of an empty one, which is
+   not one that is missing. NULL for a folder, or if there is no such file. */
 static char *
 bgit_first_line (const char *path)
 {
     FILE *f = bgit_fopen (path, "r");
     if (!f) return NULL;
     char buf[4096];
-    if (!bgit_fgets (buf, sizeof buf, f)) { fclose (f); return NULL; }
+    struct stat st;
+    if (!bgit_fgets (buf, sizeof buf, f)) {
+        if (fstat (fileno (f), &st) < 0 || S_ISDIR (st.st_mode)) { fclose (f); return NULL; }
+        *buf = '\0';
+    }
     fclose (f);
     size_t n = strlen (buf);
     while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = '\0';
@@ -490,7 +495,9 @@ bgit_ref_check_old (const bgit_repo *repo, const char *refname,
     int rc = bgit_ref_read (repo, refname, current);
     if (rc < 0 && !strcmp (refname, bgit_ref_mend)) rc = 1, *current = '\0';
     if (rc < 0) {
-        builtin_error ("cannot read ref %s", refname);
+        fflush (stdout);
+        fprintf (stderr, "error: cannot lock ref '%s': unable to resolve reference '%s': "
+                 "reference broken\n", refname, refname);
         return -1;
     }
     *exists = (rc == 0);

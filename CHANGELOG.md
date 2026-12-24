@@ -34,6 +34,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- An empty branch file counts as damaged, too, when `packed-refs` holds an older place of the branch. `git commit` went on from that older place, with status 0, and the commits since then were only in the reflog. `git branch -D`, `-M` and `-C`, `git push` and `git update-ref -d` leave the file and the reflog of a damaged branch alone.
+- `git checkout -B` and `git switch -C` write the branch only when the files and the index are where they should be. After a refusal they had to put it back, with two entries more in its reflog.
 - `patch -o PIPE` opens a named pipe once, for all files of the patch. It opened it before as a test, and could then wait for ever.
 - `truncate -r REF FILE` measures a folder, pipe or device as Debian's does, and changes nothing when it has no length: `-r FOLDER` cut or padded
   the file to the size of the folder entry, and `-r PIPE` emptied it, both with status 0.

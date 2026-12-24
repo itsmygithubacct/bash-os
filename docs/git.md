@@ -2083,7 +2083,8 @@ id, as after a power failure, `checkout`, `switch` and `reset` go to a commit
 or another branch that they name, with the usual look at changes of your own.
 `git reset --soft COMMIT` writes the file of the branch again, which git
 refuses. All other commands stop and name the commit that the reflog of the
-branch has last.
+branch has last. `branch -M` and `-C` do not write over a damaged branch either;
+git does, and its reflog is lost.
 
 When a file with ignore rules cannot be read, `add` of new files, `clean`
 without `-x` and `stash -u` refuse, as nobody can say which files are ignored.
