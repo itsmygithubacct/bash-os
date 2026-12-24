@@ -2730,6 +2730,8 @@ met most often:
 - two files with dots between them: `diff REV:a..REV:b` is a "bad object"; write
   `diff REV:a REV:b`
 - `grep --untracked` inside `.git` or in a bare repository finds nothing
+- `blame -S <file>` does not end when the file makes a commit its own ancestor;
+  Git mostly does not either
 - `rev-list --filter=sparse:oid=`, and with `--filter=object:type=` some of the
   objects that `--filter-print-omitted` is to list
 
