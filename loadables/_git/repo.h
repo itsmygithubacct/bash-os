@@ -43,6 +43,10 @@ int bgit_repo_discover (const char *start, bgit_repo *out);
    they answer as fopen, opendir, readdir, getline and fgets do. */
 extern void (*bgit_unread) (const char *path, int why);
 FILE *bgit_fopen (const char *path, const char *how);
+/* Read the whole of a file the repository keeps for itself: 0, or -1 when it is not
+   there, without a word. Any other failure is bgit_unread's. */
+int bgit_state_slurp (const char *path, unsigned char **out, size_t *len);
+
 /* Open a file of attributes, or NULL. One closed to the user is said, once, and
    counts for nothing; any other failure is bgit_unread's. */
 FILE *bgit_attr_fopen (const char *path);

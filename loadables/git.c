@@ -21558,7 +21558,7 @@ git_read_state_id (git_context *ctx, const char *name, char out[41])
         return 0;
     unsigned char *content = NULL;
     size_t len = 0;
-    if (bgit_slurp_file (path, &content, &len) < 0) return 0;
+    if (bgit_state_slurp (path, &content, &len) < 0) return 0;
     int ok = len >= 40;
     if (ok) {
         memcpy (out, content, 40);

@@ -81,6 +81,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git stash` no longer leaves out a changed file that it cannot read, before it resets the files.
 - `git` works in a folder below one that can be entered but not listed.
 - `git` warns when a file of attributes is closed to the user, and stops when reading one fails.
+- `git cherry-pick`, `git revert`, `git am`, `git merge` and `git rebase` stop when they cannot read what they have written down about their state. `git am` left out a patch that it could not read, with status 0; `git cherry-pick --continue` forgot options such as `-x`; `git branch -m` lost a reflog that it could not read.
 - `git update-index --index-info` keeps the stages 1, 2 and 3 of a path side by side and reads quoted names; it kept the last stage alone. `--cacheinfo`, `--index-info` and files count in the order in which they are given, and an entry without an object is refused.
 - A submodule also stays when work is hidden further down in its folder: a marked file in a submodule of its own, a worktree of another repository in an ignored folder, or its own repository. Nothing is written when a file is to go above such a folder or files into it.
 - `git checkout` and `switch` name the commits that are left behind when HEAD goes from commits that no branch or tag leads to, and how to keep them.
