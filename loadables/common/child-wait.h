@@ -53,6 +53,10 @@ bos_child_wait_end (const bos_child_wait *state)
     errno = saved;
 }
 
+/* This process was forked for one tool. */
+extern int bashos_util_child;
+#pragma weak bashos_util_child
+
 static volatile sig_atomic_t bos_interrupted;
 
 static inline void
@@ -86,10 +90,12 @@ bos_wait_program (pid_t pid, int *status)
     int watch = before.sa_handler != SIG_IGN;
     if (watch)
         sigaction (SIGINT, &note, NULL);
-    /* ^\ is for the program too, and the status says what it did. A trap of
+    /* ^\ is for the program too, and the status says what it did, also where
+       this process was forked for the wrapper alone and would end. A trap of
        the script runs after it. */
     sigaction (SIGQUIT, NULL, &quit);
-    int hold = quit.sa_handler != SIG_IGN && quit.sa_handler != SIG_DFL;
+    int hold = quit.sa_handler != SIG_IGN
+        && (quit.sa_handler != SIG_DFL || (&bashos_util_child && bashos_util_child));
     if (hold)
         signal (SIGQUIT, bos_note_quit);
     pid_t got;

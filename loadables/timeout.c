@@ -392,6 +392,9 @@ timeout_builtin (WORD_LIST *list)
             if (ignored && (signal_is_async_ignored (sk)
                             || signal_is_hard_ignored (sk)))
                 user_only[k] = 1;
+            /* Nor does ^\ reach a program that leads a group of its own. */
+            if (sk == SIGQUIT && !foreground && !bto_share_group && getpgrp () != getpid ())
+                user_only[k] = 1;
             sigaddset (&relay_set, sk);
             continue;
         }

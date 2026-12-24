@@ -37778,7 +37778,7 @@ git_builtin (WORD_LIST *list)
            program, but not for a reader that left or the user's own ^C; for
            a ^\ the shell says it itself. */
         int number = WTERMSIG (status);
-        if (number != SIGPIPE && number != SIGINT && !bos_program_is_dead ())
+        if (number != SIGPIPE && number != SIGINT && number != SIGQUIT)
             builtin_error ("ended by signal %d (%s)", number, strsignal (number));
         return 128 + number;
     }

@@ -578,7 +578,7 @@
         "env",
         "setsid"
       ],
-      "script": "set +e\nmkfifo p; printf 'b 2\\na 1\\n' > f\ncat > quits <<'EOF'\n# quits SCRIPT: ^\\ for its whole group, again and again, from the time when it runs until it has ended\nrm -f ready\nenv --default-signal=QUIT setsid \"$BASH\" -c \"exec 9<>p; echo > ready; $1\" 2> said &\nuntil [ -s ready ]; do sleep .1; done\nwhile kill -QUIT -- -$! 2> /dev/null; do sleep .2; done\nwait $!; echo \"ended $?\"\nEOF\n\"$BASH\" quits 'trap \"echo trap; trap - QUIT\" QUIT; sort p; echo $?; trap \"\" QUIT; (sleep 1; echo x 1 >&9) & grep -m1 -c x p; echo $?'\n\"$BASH\" quits 'set -e; trap \"echo exit \\$?\" EXIT; grep x p; echo not here'\n\"$BASH\" quits 'if grep x p; then echo yes; else echo no $?; fi; sort p || echo or; grep x p'\nrm -f ready said sig"
+      "script": "set +e\nmkfifo p; printf 'b 2\\na 1\\n' > f\ncat > quits <<'EOF'\n# quits SCRIPT: ^\\ for its whole group, again and again, from the time when it runs until it has ended\nexec 2> /dev/null; rm -f ready\nenv --default-signal=QUIT setsid \"$BASH\" -c \"exec 9<>p; echo > ready; $1\" 2> said &\nuntil [ -s ready ]; do sleep .1; done\nwhile kill -QUIT -- -$! 2> /dev/null; do sleep .2; done\nwait $!; echo \"ended $?\"\nEOF\n\"$BASH\" quits 'trap \"echo trap; trap - QUIT\" QUIT; sort p; echo $?; trap \"\" QUIT; (sleep 1; echo x 1 >&9) & grep -m1 -c x p; echo $?'\n\"$BASH\" quits 'set -e; trap \"echo exit \\$?\" EXIT; grep x p; echo not here'\n\"$BASH\" quits 'if grep x p; then echo yes; else echo no $?; fi; sort p || echo or; grep x p'\nrm -f ready said sig"
     }
   ]
 }

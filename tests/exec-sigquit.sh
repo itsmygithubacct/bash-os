@@ -113,5 +113,15 @@ done
 check 'SIGQUIT ends sort' $'131\nnext\nrc=0' /usr/bin/timeout -k 2 30 "$d/bin/bash" -c \
   "exec 9<>never; echo a > st; $at { until at; do :; done; sleep 0.2; kill -QUIT \$\$; } & sort never > tool.out; echo \$?; echo next"
 
+# timeout runs its command in a group of its own, which ^\ does not reach. make
+# says how it went, also where a limit gives it a process of its own.
+printf 'all:\n\t@sleep 3\n' > "$d/m"
+for limit in unlimited 4000000; do
+  check "SIGQUIT ends make, limit $limit" $'1\nrc=0' /usr/bin/timeout -k 2 30 "$d/bin/bash" -c \
+    "ulimit -v $limit; env --default-signal=QUIT setsid \"\$BASH\" -c 'make -f m; echo \$?' & sleep 0.6; kill -QUIT -- -\$!; wait \$!"
+done
+check 'SIGQUIT of the group leaves timeout and its command' $'124\n0\nrc=0' /usr/bin/timeout -k 2 30 "$d/bin/bash" -c \
+  "env --default-signal=QUIT setsid \"\$BASH\" -c 'timeout 1 sleep 5; echo \$?; timeout 5 sleep 0.8; echo \$?' & sleep 0.5; kill -QUIT -- -\$!; sleep 0.8; kill -QUIT -- -\$!; wait \$!"
+
 printf 'exec-sigquit: %s passed, %s failed\n' "$pass" "$failc"
 [[ $failc == 0 ]]
