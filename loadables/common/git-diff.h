@@ -1211,7 +1211,7 @@ git_diff_side_word (git_context *ctx, const char *word, struct git_diff_sides *s
     if (git_resolve (ctx, *word == '^' ? word + 1 : word, id, NULL) == 0) {
         git_diff_side (sides, id, *word == '^', 0);
         rc = 0;
-    } else if ((mark = strstr (copy, "..")) != NULL) {
+    } else if ((mark = git_range_dots (copy)) != NULL) {
         int three = mark[2] == '.';
         const char *after = mark + 2 + three;
         *mark = '\0';
@@ -1261,6 +1261,7 @@ static int
 git_diff_blobs (git_context *ctx, const struct git_diff_sides *sides,
                 const char *const *words, bgit_diff_entry **entries, size_t *n)
 {
+    char held[2][4096];
     const char *path[2];
     for (int i = 0; i < 2; i++) {
         enum bgit_type type;
@@ -1269,8 +1270,7 @@ git_diff_blobs (git_context *ctx, const struct git_diff_sides *sides,
         if (bgit_odb_read (&ctx->odb, sides->ids[i], &type, &data, &len) < 0) return 0;
         free (data);
         if (type != BGIT_BLOB) return 0;
-        path[i] = strchr (words[i], ':');
-        path[i] = path[i] ? path[i] + 1 : words[i];
+        path[i] = git_rev_path (ctx, words[i], held[i], sizeof held[i]);
     }
     bgit_diff_entry *entry = xmalloc (sizeof *entry);
     memset (entry, 0, sizeof *entry);

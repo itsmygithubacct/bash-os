@@ -713,6 +713,28 @@ git_resolve_message (git_context *ctx, const char *start, const char *pattern,
 }
 
 /* ":path" and ":2:path", what the index holds under that name. */
+static int git_path_leaves (const char *prefix, const char *path);
+
+static int
+git_path_outside (const git_context *ctx, const char *path)
+{
+    return git_fatal ("'%s' is outside repository at '%s'", path,
+                      ctx->repo.work_tree ? ctx->repo.work_tree : ctx->repo.git_dir);
+}
+
+/* The path behind a revision ("HEAD:./f", ":0:f"), from the top of the tree:
+   in BUF, or in WORD itself. WORD, where there is none. */
+static const char *
+git_rev_path (const git_context *ctx, const char *word, char *buf, size_t size)
+{
+    const char *path = strchr (word, ':');
+    if (!path) return word;
+    path++;
+    if (path == word + 1 && *path >= '0' && *path <= '3' && path[1] == ':') path += 2;
+    if (strncmp (path, "./", 2) && strncmp (path, "../", 3)) return path;
+    return git_path_join_prefix (ctx->prefix, path, buf, size) < 0 ? path : buf;
+}
+
 static int
 git_resolve_staged (git_context *ctx, const char *name, char full[41])
 {
@@ -723,6 +745,7 @@ git_resolve_staged (git_context *ctx, const char *name, char full[41])
         name += 2;
     }
     int here = !strncmp (name, "./", 2) || !strncmp (name, "../", 3);
+    if (here && git_path_leaves (ctx->prefix, name)) exit (git_path_outside (ctx, name));
     if (git_path_join_prefix (here ? ctx->prefix : "", name, path, sizeof path) < 0)
         return -1;
     bgit_index_entry *entries = NULL;
@@ -782,6 +805,7 @@ git_resolve (git_context *ctx, const char *name, char full[41], char **symref)
     }
     /* "rev:./path" is read from here. */
     if (colon && (!strncmp (colon + 1, "./", 2) || !strncmp (colon + 1, "../", 3))) {
+        if (git_path_leaves (ctx->prefix, colon + 1)) exit (git_path_outside (ctx, colon + 1));
         if (git_path_join_prefix (ctx->prefix, colon + 1, held, sizeof held) < 0 ||
             (size_t) snprintf (again, sizeof again, "%.*s:%s",
                                (int) (colon - name), name, held) >= sizeof again)
@@ -1400,6 +1424,30 @@ git_is_rev_option (const char *w)
     return 0;
 }
 
+/* Say that REV has no such file as the path in WORD, which is REV:PATH. */
+static int
+git_rev_lacks (git_context *ctx, const char *rev, const char *word)
+{
+    char held[8192], id[41];
+    const char *path = git_rev_path (ctx, word, held, sizeof held);
+    if (path != held && *ctx->prefix) {
+        /* Meant from here, perhaps, where it was read from the top. */
+        size_t size = strlen (rev) + strlen (ctx->prefix) + strlen (path) + 2;
+        char *meant = xmalloc (size);
+        snprintf (meant, size, "%s:%s%s", rev, ctx->prefix, path);
+        int there = git_resolve (ctx, meant, id, NULL) == 0;
+        if (there) {
+            git_fatal ("path '%s%s' exists, but not '%s'", ctx->prefix, path, path);
+            fprintf (stderr, "hint: Did you mean '%s' aka '%s:./%s'?\n", meant, rev, path);
+        }
+        free (meant);
+        if (there) return GIT_EXIT_FATAL;
+    }
+    return git_fatal (git_path_exists (strchr (word, ':') + 1)
+                      ? "path '%s' exists on disk, but not in '%s'"
+                      : "path '%s' does not exist in '%s'", path, rev);
+}
+
 /* A word that is no revision has to be a path. Returns 0, or a status. */
 static int
 git_rev_path_wrong (git_context *ctx, const char *word, int could_be_rev)
@@ -1419,18 +1467,19 @@ git_rev_path_wrong (git_context *ctx, const char *word, int could_be_rev)
     char id[41], rev[4096];
     if (colon && (size_t) (colon - word) < sizeof rev && colon[1]) {
         snprintf (rev, sizeof rev, "%.*s", (int) (colon - word), word);
-        int there = git_path_exists (colon + 1);
+        char held[8192];
+        const char *path = git_rev_path (ctx, word, held, sizeof held);
+        const char *typed = colon + 1;
+        if (colon == word && typed[0] >= '0' && typed[0] <= '3' && typed[1] == ':') typed += 2;
+        int there = git_path_exists (typed);
         if (colon == word && colon[1] != '/')
             return git_fatal (there ? "path '%s' exists on disk, but not in the "
                                       "index"
                               : "path '%s' does not exist (neither on disk nor "
-                                "in the index)", colon + 1);
+                                "in the index)", path);
         if (colon != word && git_resolve (ctx, rev, id, NULL) < 0)
             return git_fatal ("invalid object name '%s'.", rev);
-        if (colon != word)
-            return git_fatal (there ? "path '%s' exists on disk, but not in '%s'"
-                              : "path '%s' does not exist in '%s'", colon + 1,
-                              rev);
+        if (colon != word) return git_rev_lacks (ctx, rev, word);
     }
     return git_fatal_ambiguous (word);
 }
@@ -4434,6 +4483,18 @@ git_path_exists (const char *path)
 {
     struct stat st;
     return lstat (path, &st) == 0;
+}
+
+/* The two dots that make a range of WORD, or NULL. Those of a path behind a
+   revision, as in "HEAD:../f", make none; "HEAD:.." goes up to HEAD. */
+static char *
+git_range_dots (const char *word)
+{
+    const char *colon = strchr (word, ':');
+    for (const char *at = strstr (word, ".."); at; at = strstr (at + 2, ".."))
+        if (!colon || at < colon || (at[-1] != ':' && at[-1] != '/') || at[2] != '/')
+            return (char *) at;
+    return NULL;
 }
 
 /* Would git take this word for a path, being no revision? A pathspec that is
@@ -10998,10 +11059,10 @@ git_cmd_rev_list (git_context *ctx, WORD_LIST *args)
         else if (w[0] == '^' && w[1]) named[n_named++] = (struct git_rev_named) { w, w + 1, 1, NULL };
         /* Two dots make a range — unless there is a file of that name,
            which is how `git log ../file` reads. */
-        else if (strstr (w, "..") && !git_path_exists (w)) {
+        else if (git_range_dots (w) && !git_path_exists (w)) {
             /* The halves live as long as the command does. Three dots ask for
                what only one of the two has. */
-            char *range = strdup (w), *dots = range ? strstr (range, "..") : NULL;
+            char *range = strdup (w), *dots = range ? git_range_dots (range) : NULL;
             if (!range) return git_fatal ("out of memory");
             int both = dots[2] == '.';
             const char *left = dots == range ? "HEAD" : range;
@@ -12479,7 +12540,7 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
     if (which == GIT_DIFF_INDEX) {
         char probe[41];
         if (git_resolve (ctx, revs[0], probe, NULL) < 0)
-            return git_fatal_ambiguous (revs[0]);
+            return git_history_no_such (ctx, revs[0]);
     }
 
     /* A word that is not a revision but names a file is a path, which is
@@ -12496,7 +12557,7 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
             continue;
         }
         if (no_more) return git_fatal ("bad revision '%s'", revs[i]);
-        if (!git_word_is_path (revs[i])) return git_fatal_ambiguous (revs[i]);
+        if (!git_word_is_path (revs[i])) return git_history_no_such (ctx, revs[i]);
         paths[n_paths++] = revs[i];
     }
     /* Two revisions are all that a range leaves room for, and the index can be
@@ -17109,9 +17170,11 @@ static int
 git_blame_known (git_context *ctx, const char *commit, const char *path)
 {
     char spec[8192], id[41];
+    enum bgit_type type;
     if ((size_t) snprintf (spec, sizeof spec, "%s:%s", commit, path) <
         sizeof spec &&
-        bgit_rev_parse (&ctx->repo, &ctx->odb, spec, id, NULL) == 0)
+        bgit_rev_parse (&ctx->repo, &ctx->odb, spec, id, NULL) == 0 &&
+        (bgit_object_type (&ctx->odb, id, &type) != 0 || type != BGIT_TREE))
         return 1;
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return 0;
@@ -17587,13 +17650,40 @@ git_blame_tell (struct git_blame *blame, struct git_blame_suspect *one,
     snprintf (one->shown, sizeof one->shown, "%s%s", caret ? "^" : "", id);
 }
 
+/* A file named on the command line, from the top of the tree: every sign in it
+   stands for itself. Ends the command where it is outside. */
+static const char *
+git_file_named (const git_context *ctx, const char *word, char *out, size_t size)
+{
+    const char *path = word, *prefix = ctx->prefix, *tree = ctx->repo.work_tree;
+    size_t n = tree ? strlen (tree) : 0, len = strlen (word);
+    char full[4096];
+    if (*path == '/') {
+        *full = '/';
+        if (git_path_leaves ("", path) ||
+            git_path_join_prefix ("", path, full + 1, sizeof full - 1) < 0 || !n ||
+            strncmp (full, tree, n) || (full[n] && full[n] != '/'))
+            exit (git_path_outside (ctx, word));
+        path = full + n + (full[n] == '/');
+        prefix = "";
+    } else if (git_path_leaves (prefix, path))
+        exit (git_path_outside (ctx, word));
+    if (git_path_join_prefix (prefix, path, out, size - 1) < 0)
+        exit (git_fatal ("'%s' is too long", word));
+    /* What is called like a folder stays one: "f/" is not the file f. */
+    const char *last = strrchr (word, '/');
+    last = last ? last + 1 : word;
+    if (len && *out && (!*last || !strcmp (last, ".") || !strcmp (last, ".."))) strcat (out, "/");
+    return out;
+}
+
 static int
 git_cmd_blame (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git blame [-s] [-l] [-c] [-w] "
                         "[-L (<start>[,<end>] | :<funcname>)] [<rev>] [--] <file>";
-    int short_form = 0, long_ids = 0, no_more = 0, annotating = 0;
-    const char *path = NULL, *rev = NULL, *ranges[32];
+    int short_form = 0, long_ids = 0, no_more = 0, annotating = 0, n_words = 0, before = 0;
+    const char *path = NULL, *rev = NULL, *words[2], *ranges[32];
     int n_ranges = 0;
     struct git_blame blame;
     memset (&blame, 0, sizeof blame);
@@ -17602,7 +17692,7 @@ git_cmd_blame (git_context *ctx, WORD_LIST *args)
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
-        if (!no_more && !strcmp (w, "--")) { no_more = 1; continue; }
+        if (!no_more && !strcmp (w, "--")) { no_more = 1; before = n_words; continue; }
         if (!no_more && !strcmp (w, "-s")) short_form = 1;
         else if (!no_more && !strcmp (w, "-l")) long_ids = 1;
         else if (!no_more && !strcmp (w, "--textconv")) blame.textconv = 1;
@@ -17620,18 +17710,27 @@ git_cmd_blame (git_context *ctx, WORD_LIST *args)
             ranges[n_ranges++] = w[2] ? w + 2 : (p = p->next)->word->word;
         }
         else if (!no_more && w[0] == '-' && w[1]) return git_usage (usage);
-        else if (!path) path = w;
-        else if (!rev) { rev = path; path = w; }
+        else if (n_words < 2) words[n_words++] = w;
         else return git_usage (usage);
     }
-    if (!path) return git_usage (usage);
+    if (!n_words || (no_more && before == n_words)) return git_usage (usage);
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
 
-    char head[41] = "", tree[41], blob[41] = "";
-    if (git_resolve (ctx, rev ? rev : "HEAD", head, NULL) < 0 ||
-        bgit_peel_to_type (&ctx->odb, head, BGIT_COMMIT, head) < 0)
-        return rev ? git_fatal_ambiguous (rev)
-                   : git_fatal ("no such ref: HEAD");
+    char head[41] = "", tree[41], blob[41] = "", from_top[4096];
+    path = words[n_words - 1];
+    if (n_words == 2) {
+        /* The file may also stand first, with the revision behind it. */
+        rev = words[0];
+        if (no_more ? !before : git_resolve (ctx, words[1], head, NULL) == 0) {
+            path = words[0];
+            rev = words[1];
+        }
+    }
+    path = git_file_named (ctx, path, from_top, sizeof from_top);
+    if (git_resolve (ctx, rev ? rev : "HEAD", head, NULL) < 0)
+        return rev ? git_fatal ("bad revision '%s'", rev) : git_fatal ("no such ref: HEAD");
+    if (bgit_peel_to_type (&ctx->odb, head, BGIT_COMMIT, head) < 0)
+        return git_fatal ("Non commit %s?", rev ? rev : "HEAD");
 
     /* With no revision named, the file to blame is the one in the working
        tree, and the lines of it that are in no commit are held against no
