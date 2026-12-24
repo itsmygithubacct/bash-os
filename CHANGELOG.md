@@ -34,6 +34,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- **`git add` could change files in subfolders** when `.gitattributes` has a rule with a slash in front, such as `/*.txt text`: it was taken for the
+  folders below as well, and line ends were converted there. It holds only for the folder itself, as in Git, also for `diff`, `merge` and filters.
 - **`git archive` put files into the archive that were marked `export-ignore`**, and in a subfolder it packed the whole repository.
   Both are as Git's now: the attributes of the archived tree count, or those of the working tree with `--worktree-attributes`, and in a subfolder only that folder goes in, with names from there. `export-subst` works too, and a submodule leaves its empty folder.
 - **`git archive HEAD .` and `git archive HEAD '*.c'` made an empty archive with status 0**, and a path that is not there was left out without a word.

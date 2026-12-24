@@ -35428,9 +35428,11 @@ git_attr_match (const struct git_attr_rule *r, const char *path)
         if (strncmp (path, r->base, base) || path[base] != '/') return 0;
         relative = path + base + 1;
     }
+    /* A slash in front or within: the whole path has to fit, from here on. */
     const char *pattern = r->pattern;
+    int whole = strchr (pattern, '/') != NULL;
     if (*pattern == '/') pattern++;
-    if (strchr (pattern, '/')) return bgit_wild (pattern, relative);
+    if (whole) return bgit_wild (pattern, relative);
     const char *name = strrchr (relative, '/');
     return bgit_wild (pattern, name ? name + 1 : relative);
 }

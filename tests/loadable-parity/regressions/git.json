@@ -3256,6 +3256,19 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "attributes-slash-in-front",
+      "kind": "parity",
+      "purpose": "a rule of .gitattributes with a slash in front holds only in that folder; files further down keep their bytes",
+      "requires": [
+        "git",
+        "grep"
+      ],
+      "script": "set +e; exec 2>&1\nexport HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=A GIT_COMMITTER_NAME=A GIT_AUTHOR_EMAIL=a@example.org GIT_COMMITTER_EMAIL=a@example.org GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main r; cd r; mkdir -p s/t\nprintf '%s\\n' '/*.txt text' '/s/*.b text' '/a* one' '/* two' '/** three' 's/*.c four' '*.d five' '/s/ six' > .gitattributes\nprintf '%s\\n' '/*.d seven' '/t/* eight' > s/.gitattributes\nfor d in . s s/t; do for f in a.txt a.b a.c a.d; do printf 'l\\r\\nm\\r\\n' > $d/$f; done; done\nfor d in . s s/t; do for f in a.txt a.b a.c a.d; do git check-attr one two three four five six seven eight text -- $d/$f | grep -v unspecified; done; done\ngit add . 2>/dev/null\nfor d in '' s/ s/t/; do for f in a.txt a.b; do echo \"$d$f $(git cat-file -s :$d$f)\"; done; done\ncd ..; rm -rf r\ntrue\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }
