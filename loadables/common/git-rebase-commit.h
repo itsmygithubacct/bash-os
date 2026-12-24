@@ -353,10 +353,67 @@ git_rebase_message_of (git_context *ctx, const char *commit)
     return text;
 }
 
-/* COMMIT comes into the commit at HEAD, by the command VERB. */
+/* The C or c of `fixup -C` and `fixup -c`, or 0. */
+static int
+git_meld_kind (const char *command)
+{
+    const char *option = strstr (command, " -");
+    return option ? option[2] : 0;
+}
+
+/* Does the message of a run need somebody to look at it? */
+static int
+git_meld_asks (const char *list)
+{
+    return list && (strstr (list, "squash ") || strstr (list, "fixup -c "));
+}
+
+/* MESSAGE under the notes, as one that does not count. */
+static void
+git_meld_skipped (struct git_text *text, const char *message, size_t len)
+{
+    for (const char *at = message, *end = message + len; at < end; ) {
+        size_t line = strcspn (at, "\n");
+        git_text_printf (text, "#%s%.*s\n", line ? " " : "", (int) line, at);
+        at += line + 1;
+    }
+}
+
+/* What came together so far does not count any more: fixup -C has another
+   message. */
+static void
+git_meld_skip_all (struct git_text *out, const char *text)
+{
+    static const char first[] = "# This is the 1st commit message:", other[] = "# This is the commit message #";
+    const char *at = text;
+    while (*at) {
+        size_t line = strcspn (at, "\n");
+        int is_first = !strncmp (at, first, sizeof first - 1), number = 0;
+        if (is_first || (!strncmp (at, other, sizeof other - 1) &&
+                         sscanf (at + sizeof other - 1, "%d:", &number) == 1)) {
+            if (is_first) git_text_put (out, "# The 1st commit message will be skipped:\n\n");
+            else git_text_printf (out, "# The commit message #%d will be skipped:\n\n", number);
+            at += line;
+            while (*at == '\n') at++;
+            /* Up to the blank line in front of the next note, or the end. */
+            const char *end = at;
+            while (*end && strncmp (end, "\n# This is the commit message #", 31) &&
+                   strncmp (end, "\n# The commit message #", 23))
+                end += strcspn (end, "\n") + (end[strcspn (end, "\n")] != 0);
+            git_meld_skipped (out, at, (size_t) (end - at));
+            at = end;
+            continue;
+        }
+        git_text_printf (out, "%.*s\n", (int) line, at);
+        at += line + (at[line] != 0);
+    }
+}
+
+/* COMMIT comes into the commit at HEAD, by the command VERB, of the KIND that
+   git_meld_kind names. */
 static int
 git_meld_add (git_context *ctx, const struct git_state *state, struct git_meld *meld,
-              const char *verb, const char *commit)
+              const char *verb, int kind, const char *commit)
 {
     int fixup = !strcmp (verb, "fixup");
     struct git_text text = { NULL, 0, 0 }, list = { NULL, 0, 0 };
@@ -378,19 +435,34 @@ git_meld_add (git_context *ctx, const struct git_state *state, struct git_meld *
         free (text.s);
         return -1;
     }
-    if (!fixup) {
+    int squashed = meld->n && meld->list && strstr (meld->list, "squash ");
+    if (!fixup || kind) {
+        int asks = !fixup || kind == 'c' || (meld->n && git_meld_asks (meld->list));
         free (meld->first);
         meld->first = NULL;
-        git_text_printf (&text, "\n# This is the commit message #%d:\n\n%s", meld->n + 2, more);
+        if (kind && !squashed) {
+            struct git_text skipped = { NULL, 0, 0 };
+            git_meld_skip_all (&skipped, text.s);
+            free (text.s);
+            text = skipped;
+        }
+        git_text_printf (&text, "\n# This is the commit message #%d:\n\n", meld->n + 2);
+        const char *rest = more;
+        /* The subject only said where the commit belongs. */
+        if (!strncmp (more, "amend!", 6) || ((!kind || squashed) &&
+            (!strncmp (more, "fixup!", 6) || !strncmp (more, "squash!", 7)))) {
+            for (; *rest && *rest != '\n'; rest += strcspn (rest, "\n") + 1)
+                git_text_printf (&text, "# %.*s\n", (int) strcspn (rest, "\n"), rest);
+        }
+        if (!asks) meld->first = savestring (rest + strspn (rest, "\n"));
+        git_text_put (&text, rest);
     } else {
         git_text_printf (&text, "\n# The commit message #%d will be skipped:\n\n", meld->n + 2);
-        for (char *at = more; *at; at += strcspn (at, "\n") + 1)
-            git_text_printf (&text, "#%s%.*s\n", *at == '\n' ? "" : " ",
-                             (int) strcspn (at, "\n"), at);
+        git_meld_skipped (&text, more, strlen (more));
     }
-    git_text_printf (&list, "%s%s%s %s\n", meld->n ? meld->list : "",
+    git_text_printf (&list, "%s%s%s%s%.1s %s\n", meld->n ? meld->list : "",
                      meld->n && meld->list[strlen (meld->list) - 1] != '\n' ? "\n" : "",
-                     verb, commit);
+                     verb, kind ? " -" : "", kind == 'c' ? "c" : kind ? "C" : "", commit);
     free (more);
     free (meld->text);
     free (meld->list);
@@ -413,8 +485,15 @@ git_meld_tidy (git_context *ctx, struct git_state *state, int skipped, int more,
         size_t len = strlen (meld.list);
         if (len && meld.list[len - 1] == '\n') len--;
         while (len && meld.list[len - 1] != '\n') len--;
+        int own = !strncmp (meld.list + len, "fixup -", 7);
         meld.list[len] = '\0';
         meld.n--;
+        /* Its message is not the one any more: the commit before it knows. */
+        if (own) {
+            free (meld.first);
+            meld.first = meld.n && !git_meld_asks (meld.list) ? git_rebase_message_of (ctx, state->head) : NULL;
+            if (meld.first) git_message_clean (meld.first, strlen (meld.first), 1);
+        }
     }
     char *text = meld.n ? git_rebase_message_of (ctx, state->head) : NULL;
     if (text && more && skipped) {
@@ -423,7 +502,7 @@ git_meld_tidy (git_context *ctx, struct git_state *state, int skipped, int more,
         text = NULL;
         rc = git_meld_save (ctx, &meld);
     } else if (text && !more && !strncmp (text, GIT_MELD_BEGIN, strlen (GIT_MELD_BEGIN))) {
-        if (strstr (meld.list, "squash "))
+        if (git_meld_asks (meld.list))
             rc = git_rebase_amend_asked (ctx, state, text, "continue", "commit", 1, 0, quiet);
         else {
             char reflog[2300];

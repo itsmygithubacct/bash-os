@@ -510,6 +510,8 @@ bgit_worktree_entries (const bgit_repo *repo, bgit_odb *odb,
             unsigned char *content = NULL;
             size_t len = 0;
             char hex[41] = "";
+            /* One that cannot be read differs, nobody can say how. */
+            memset (entry->sha, 0, sizeof entry->sha);
             bgit_worktree_read (full, &st, objects_dir ? BGIT_CONVERT_WRITE | BGIT_CONVERT_TELL
                                                        : BGIT_CONVERT_TELL, &content, &len);
             if (content) {

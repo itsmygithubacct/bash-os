@@ -12,6 +12,18 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `git stash push -u` and `-a` with a path that names nothing, or an ignored one with `-u`, say so with status 1 and leave the files, as Git does. They stashed the other paths without a word. No entry is made in that case.
+- `git restore -s REVISION FOLDER/ .` changes nothing and says that `FOLDER/` names nothing when the revision has a file of that name, as Git does.
+- `git rev-list -N --boundary` does not need the parents of the boundary, which can be missing. `git checkout REVISION -- PATTERN` writes the files also when only the index has a file called like the pattern. `:(top)../x` names nothing in place of an error.
+- `git ls-tree REVISION ':(top)PATH'` no longer writes two bytes past a buffer.
+- `git format-patch`: cover letter, threads, sign-off, addressees, sender, attachments, base commit, signature, names of the files, paths, choice of commits and the options of `git diff`, with the `format.*` settings.
+- `git log --reflog`: also the commits that only the reflogs know.
+- git: `GIT_REFLOG_ACTION` is used by every command that writes a reflog; a merge that leaves a file as it is here no longer minds a change in it; conflicts of a pull are marked with the commit.
+- git and a named pipe that stands in the place of a file it has: `git stash` took the pipe away with status 0, and `add`, `commit -a`, `diff`, `blame`, `apply` and others waited for ever for somebody to write into it. They say what is wrong and leave it.
+- `git diff COMMIT` and `git diff-index COMMIT` name a changed file that they cannot read, and end with an error for its contents. They said nothing, with status 0.
+- `git worktree move` and `remove` work where a submodule is recorded but not checked out. A squash leaves out the subject of a `fixup!`, `squash!` or `amend!` commit. `git stash -u` makes its third commit also when nothing is untracked, as git does.
+- `git checkout` and `git restore` with `--ours`, `--theirs`, `--merge` and `--conflict=STYLE` for the files of a conflict; `git checkout -f -- PATH` and `git restore --ignore-unmerged` pass over them.
+- `git rebase --autosquash` and `rebase.autoSquash`, `fixup -C` and `fixup -c` in the list of a rebase, and `-x` together with `--rebase-merges`. With `--update-refs`, `-x` runs its commands in front of the branch that is carried along, as git does.
 - `sshd` refused a session without a command and a terminal, as `ssh HOST < SCRIPT` or `ssh -T HOST` ask for: it starts the shell now.
 - `git archive` refuses a `tar.umask` that is no number. It counted as 0, so that everybody could write the files of the archive. A `tar.NAME.command` without value is refused as well, `-v` names the entries, `-o ""` is standard output, and a filter that does not exist gives "unable to start".
 - `git branch -d`, `tag -d`, `remote rm`, `remote prune`, `remote rename` and `fetch --prune` delete all the refs they are to delete or none, as Git does: a ref that is locked, also one that is in `packed-refs` only, or a damaged line there keeps them all, and the remote too. `git gc` ends with 128 when a ref is locked.

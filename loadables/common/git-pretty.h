@@ -1114,41 +1114,81 @@ git_mail_encode (git_context *ctx, struct git_text *out, const char *s, int name
     git_text_put (out, "?=");
 }
 
-/* The headers of a commit sent as mail. MARK is what stands in brackets
-   before the subject. */
+/* What format-patch adds to the headers of a letter. */
+struct git_mail_more {
+    const char *thread;         /* whole lines before From: */
+    const char *headers;        /* and behind all others */
+    const char *boundary;       /* the patch is a part of its own behind this */
+    const char *sender;         /* "Name <mail>" who sends it, if not the author */
+    int force_from;             /* name the author in the text in any case */
+    int plain;                  /* no encoded words */
+    int zero;                   /* the id of the commit is not said */
+    int whole_subject;          /* the subject keeps its lines */
+    int eight_bit;              /* the text is, whatever the message */
+};
+
+/* NAME <MAIL> as a header or the first line of the text has it. */
 static void
-git_mail_headers (git_context *ctx, const struct git_commit *commit, const char *mark,
-                  struct git_text *out)
+git_mail_person (git_context *ctx, struct git_text *out, const char *name, const char *mail,
+                 int plain)
 {
-    char date[128];
-    size_t room = strlen (commit->message) + 1;
-    char *subject = xmalloc (room);
-    git_subject (commit, subject, room);
-    git_format_date_mode (commit->author_date, GIT_DATE_RFC2822, date, sizeof date);
-    git_text_printf (out, "From %s Mon Sep 17 00:00:00 2001\nFrom: ", commit->id);
-    if (!git_mail_plain (commit->author_name))
-        git_mail_encode (ctx, out, commit->author_name, 1);
-    else if (strpbrk (commit->author_name, "()<>[]:;@\\,.\"")) {
+    if (!plain && !git_mail_plain (name)) git_mail_encode (ctx, out, name, 1);
+    else if (strpbrk (name, "()<>[]:;@\\,.\"")) {
         git_text_put (out, "\"");
-        for (const char *p = commit->author_name; *p; p++) {
+        for (const char *p = name; *p; p++) {
             if (*p == '"' || *p == '\\') git_text_put (out, "\\");
             git_text_add (out, p, 1);
         }
         git_text_put (out, "\"");
-    } else git_text_put (out, commit->author_name);
-    const char *line = strrchr (out->s, '\n') + 1;
-    if (strlen (line) + strlen (commit->author_email) + 3 > 78)
-        git_text_put (out, "\n");
-    git_text_printf (out, " <%s>\nDate: %s\nSubject: %s", commit->author_email,
-                     date, mark);
+    } else git_text_put (out, name);
+    const char *line = strrchr (out->s, '\n');
+    line = line ? line + 1 : out->s;
+    if (strlen (line) + strlen (mail) + 3 > 78) git_text_put (out, "\n");
+    git_text_printf (out, " <%s>\n", mail);
+}
+
+/* The headers of a commit sent as mail. MARK is what stands in brackets
+   before the subject, and MORE may be NULL. Returns whether the text begins with
+   the author, who is not the sender. */
+static int
+git_mail_headers (git_context *ctx, const struct git_commit *commit, const char *mark,
+                  const struct git_mail_more *more, struct git_text *out)
+{
+    static const struct git_mail_more none;
+    char date[128], sender[4096], sender_mail[4096], ignored[64];
+    if (!more) more = &none;
+    size_t room = strlen (commit->message) + 1;
+    char *subject = xmalloc (room);
+    if (more->whole_subject) {
+        const char *from = commit->message + strspn (commit->message, "\n");
+        const char *end = strstr (from, "\n\n");
+        size_t len = end ? (size_t) (end - from) : strlen (from);
+        while (len && from[len - 1] == '\n') len--;
+        memcpy (subject, from, len);
+        subject[len] = '\0';
+    } else git_subject (commit, subject, room);
+    git_format_date_mode (commit->author_date, GIT_DATE_RFC2822, date, sizeof date);
+    git_text_printf (out, "From %s Mon Sep 17 00:00:00 2001\n%sFrom: ",
+                     more->zero ? "0000000000000000000000000000000000000000" : commit->id,
+                     more->thread ? more->thread : "");
+    int other = 0;
+    if (more->sender) {
+        git_split_ident (more->sender, strlen (more->sender), sender, sizeof sender, sender_mail,
+                         sizeof sender_mail, ignored, sizeof ignored);
+        other = more->force_from || strcmp (sender, commit->author_name) ||
+                strcmp (sender_mail, commit->author_email);
+        git_mail_person (ctx, out, sender, sender_mail, more->plain);
+    } else git_mail_person (ctx, out, commit->author_name, commit->author_email, more->plain);
+    git_text_printf (out, "Date: %s\nSubject: %s", date, mark);
     if (!*subject && out->s[out->n - 1] == ' ') out->s[--out->n] = '\0';
-    if (!git_mail_plain (subject)) git_mail_encode (ctx, out, subject, 0);
+    if (!more->plain && !git_mail_plain (subject)) git_mail_encode (ctx, out, subject, 0);
     else {
         /* A long subject goes on in lines that begin with a space. */
         size_t column = strlen ("Subject: ") + strlen (mark);
         for (const char *p = subject; *p;) {
             size_t gap = strspn (p, " "), len = strcspn (p + gap, " ");
-            if (p > subject && column + gap + len > 78) {
+            size_t wide = (size_t) git_text_width (p + gap, len);
+            if (column + gap + wide > 78) {
                 git_text_put (out, "\n ");
                 column = 1;
             } else {
@@ -1156,20 +1196,33 @@ git_mail_headers (git_context *ctx, const struct git_commit *commit, const char 
                 column += gap;
             }
             git_text_add (out, p + gap, len);
-            column += len;
+            column += wide;
             p += gap + len;
         }
     }
     git_text_put (out, "\n");
-    int eight_bit = 0;
+    int eight_bit = more->eight_bit;
     for (const char *p = commit->message; *p; p++)
         if ((unsigned char) *p >= 128) eight_bit = 1;
-    if (eight_bit)
+    for (const char *p = other ? commit->author_name : ""; *p; p++)
+        if ((unsigned char) *p >= 128) eight_bit = 1;
+    if (eight_bit && !more->boundary)
         git_text_printf (out, "MIME-Version: 1.0\n"
                               "Content-Type: text/plain; charset=%s\n"
                               "Content-Transfer-Encoding: 8bit\n", git_mail_charset (ctx));
+    if (more->headers) git_text_put (out, more->headers);
+    if (more->boundary)
+        git_text_printf (out, "MIME-Version: 1.0\n"
+                              "Content-Type: multipart/mixed; boundary=\"%s\"\n\n"
+                              "This is a multi-part message in MIME format.\n--%s\n"
+                              "Content-Type: text/plain; charset=UTF-8; format=fixed\n"
+                              "Content-Transfer-Encoding: 8bit\n", more->boundary, more->boundary);
     git_text_put (out, "\n");
+    if (other) {
+        git_text_printf (out, "%sFrom: %s <%s>\n\n", more->boundary ? "\n" : "", commit->author_name, commit->author_email);
+    }
     free (subject);
+    return other;
 }
 
 /* ---- the named formats -------------------------------------------------- */
@@ -1298,7 +1351,7 @@ git_print_commit (git_context *ctx, FILE *out, const struct git_commit *commit,
         git_message_unended = !len || shown[len - 1] != '\n';
         free (shown);
     } else if (git_pretty_is_mail (pretty)) {
-        git_mail_headers (ctx, commit, "[PATCH] ", &text);
+        git_mail_headers (ctx, commit, "[PATCH] ", NULL, &text);
         size_t head = text.n;
         git_pretty_message (pretty, git_body (commit), &text);
         while (text.n > head && isspace ((unsigned char) text.s[text.n - 1]))
