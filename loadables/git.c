@@ -2288,6 +2288,7 @@ git_cmd_symbolic_ref (git_context *ctx, WORD_LIST *args)
         free (held);
         if (!strcmp (name, "HEAD"))
             return git_fatal ("deleting '%s' is not allowed", name);
+        if (git_ref_refused (name, 1, "error: ")) return 1;
         if (bgit_ref_path (&ctx->repo, name, path, sizeof path) < 0)
             return git_fatal ("ref name too long: %s", name);
         if (unlink (path) < 0)
@@ -2297,6 +2298,9 @@ git_cmd_symbolic_ref (git_context *ctx, WORD_LIST *args)
     if (target) {
         if (!strcmp (name, "HEAD") && strncmp (target, "refs/", 5))
             return git_fatal ("Refusing to point HEAD outside of refs/");
+        if (!bgit_ref_name_ok (target))
+            return git_fatal ("Refusing to set '%s' to invalid ref '%s'", name, target);
+        if (git_ref_refused (name, 0, "error: ")) return 1;
         /* The log has a line for it, also without a reason, unless there is
            nothing behind the new name. */
         char id[41];

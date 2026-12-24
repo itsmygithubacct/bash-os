@@ -30,6 +30,11 @@ typedef struct {
 int bgit_ref_name_ok (const char *name);
 int bgit_ref_inside (const char *refname);
 
+/* Whether a ref may be written or deleted under REFNAME: one in refs/, or one
+   as HEAD, in capital letters. The other files beside HEAD, such as config and
+   packed-refs, are not refs. */
+int bgit_ref_writable (const char *refname);
+
 /* The file holding REFNAME for this repository, per-worktree names in the
    worktree's own git directory and the rest in commondir. Returns 0. */
 int bgit_ref_path (const bgit_repo *repo, const char *refname,

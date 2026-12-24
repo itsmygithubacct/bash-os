@@ -15,13 +15,16 @@ static const char git_update_ref_usage[] =
     "git update-ref [-m <reason>] [--no-deref] [--create-reflog] (-d <ref> [<old>] | <ref> <new> [<old>] "
     "| --stdin [-z])";
 
-/* A name that a ref can be deleted under: one in refs/, or one as FETCH_HEAD. */
+/* Say so behind SAYS, and return 1, when NAME is none that a ref can be written
+   or, with GONE, deleted under. Merge and fetch keep more than an id in theirs. */
 static int
-git_ref_deletable (const char *name)
+git_ref_refused (const char *name, int gone, const char *says)
 {
-    if (!bgit_ref_inside (name)) return 0;
-    return !strncmp (name, "refs/", 5) ||
-           strspn (name, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_") == strlen (name);
+    int pseudo = !strcmp (name, "FETCH_HEAD") || !strcmp (name, "MERGE_HEAD");
+    if (!pseudo && bgit_ref_writable (name) && (gone || bgit_ref_name_ok (name))) return 0;
+    fflush (stdout);
+    fprintf (stderr, "%srefusing to update %s '%s'\n", says, pseudo ? "pseudoref" : "ref with bad name", name);
+    return 1;
 }
 
 /* Whether NAME may hold SHA. */
@@ -217,9 +220,9 @@ git_ref_order (struct git_ref_orders *in, char *at)
                                   : BGIT_CHANGE_SYMREF);
     }
     if (!one) { free (target); free (old_target); return git_fatal ("out of memory"); }
-    if (one->what == BGIT_CHANGE_DELETE && !git_ref_deletable (in->name)) {
+    if (one->what != BGIT_CHANGE_VERIFY && git_ref_refused (in->name, one->what == BGIT_CHANGE_DELETE, "fatal: ")) {
         free (target); free (old_target);
-        return git_fatal ("refusing to update ref with bad name '%s'", in->name);
+        return GIT_EXIT_FATAL;
     }
     one->new_target = target;
     one->old_target = old_target;
@@ -360,11 +363,7 @@ git_cmd_update_ref (git_context *ctx, WORD_LIST *args)
         return git_fatal ("%s: not a valid old SHA1", old);
     snprintf (says, sizeof says, "fatal: update_ref failed for ref '%s': ", given[0]);
     in.set.says = gone ? "error: " : says;
-    if (!*new_id ? !git_ref_deletable (given[0]) : !bgit_ref_name_ok (given[0]) || !strcmp (given[0], "@")) {
-        fflush (stdout);
-        fprintf (stderr, "%srefusing to update ref with bad name '%s'\n", in.set.says, given[0]);
-        return gone ? 1 : GIT_EXIT_FATAL;
-    }
+    if (git_ref_refused (given[0], !*new_id, in.set.says)) return gone ? 1 : GIT_EXIT_FATAL;
     bgit_change *one = bgit_changes_add (&in.set, given[0]);
     if (!one) return git_fatal ("out of memory");
     one->what = *new_id ? BGIT_CHANGE_SET : BGIT_CHANGE_DELETE;
