@@ -34,6 +34,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- git attributes: a name in quotes counted only with one blank behind it, so `"my key"  filter=crypt` stored the file as it was, without the filter. A line with a word that cannot be an attribute, such as a comment at its end, is dropped with a message, as git does it, and `export-ignore=set` is a value and not the attribute.
 - **`git add` did not read the .gitignore of a subfolder**, so files that were meant to stay out were staged and committed, with `git status` showing them as ignored.
   It reads the rules of each folder on the way now, and refuses a file named itself that such a rule covers, as Git does. `git add .` says nothing and ends with 0 when a rule covers everything.
 - **git did not read the user's own list of files to ignore**, `$XDG_CONFIG_HOME/git/ignore` or `~/.config/git/ignore`, unless `core.excludesFile` named it.

@@ -3295,6 +3295,16 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "git-attribute-lines",
+      "kind": "contract",
+      "purpose": "attributes: names in quotes with several blanks behind them, lines with a word that is no attribute, and set as a value; a filter that is asked for is used",
+      "requires": [],
+      "script": "exec 2>&1; set +e; export TERM=dumb HOME=$PWD GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000' LC_ALL=C\nexec < /dev/null; git config --global user.name a; git config --global user.email a@x; git config --global init.defaultBranch main\ngit init -q r; cd r; git config filter.enc.clean 'while IFS= read -r l; do echo \"ENC:$l\"; done'; git config filter.enc.required true\nmkdir s; for f in 'my key' k1 's/my key' 'q\"t' b.bak; do echo secret > \"$f\"; done\nt() { printf '%b\\n' \"$1\" > .gitattributes; rm -f .git/index; echo \"== $1\"; git add 'my key' k1 's/my key' 'q\"t' b.bak .gitattributes; for f in 'my key' k1 's/my key' 'q\"t'; do echo \"$f: $(git cat-file blob \":$f\")\"; done; }\nfor a in '\"my key\" filter=enc' '\"my key\"  filter=enc' '\"my key\"\\t\\tfilter=enc' '\"my key\" \\t filter=enc\\r' '\"/my key\"   filter=enc' '\"q\\\\\"t\"  filter=enc' '\"\\\\153\\\\061\" \\tfilter=enc' '\"my key filter=enc' 'k1 \\t filter=enc' '* filter=enc\\n\"my key\"  -filter'; do t \"$a\"; done\nx() { printf '%s\\n' \"$1\" > .gitattributes; echo \"== $1\"; git add .gitattributes; git commit -q --allow-empty -m x; git archive HEAD | tar t | grep bak; git check-attr -a b.bak 2> /dev/null; }\nfor a in '*.bak export-ignore' '*.bak export-ignore # old' '*.bak export-ignore=set' '*.bak export-ignore, x' '\"b.bak\"  export-ignore' '*.bak -export-ignore=x' '[attr]m export-ignore'; do x \"$a\" 2>&1 | uniq; done\ntrue",
+      "expected_status": 0,
+      "stdout": "== \"my key\" filter=enc\nmy key: ENC:secret\nk1: secret\ns/my key: ENC:secret\nq\"t: secret\n== \"my key\"  filter=enc\nmy key: ENC:secret\nk1: secret\ns/my key: ENC:secret\nq\"t: secret\n== \"my key\"\\t\\tfilter=enc\nmy key: ENC:secret\nk1: secret\ns/my key: ENC:secret\nq\"t: secret\n== \"my key\" \\t filter=enc\\r\nmy key: ENC:secret\nk1: secret\ns/my key: ENC:secret\nq\"t: secret\n== \"/my key\"   filter=enc\nmy key: ENC:secret\nk1: secret\ns/my key: secret\nq\"t: secret\n== \"q\\\\\"t\"  filter=enc\nmy key: secret\nk1: secret\ns/my key: secret\nq\"t: ENC:secret\n== \"\\\\153\\\\061\" \\tfilter=enc\nmy key: secret\nk1: ENC:secret\ns/my key: secret\nq\"t: secret\n== \"my key filter=enc\nmy key: secret\nk1: secret\ns/my key: secret\nq\"t: secret\n== k1 \\t filter=enc\nmy key: secret\nk1: ENC:secret\ns/my key: secret\nq\"t: secret\n== * filter=enc\\n\"my key\"  -filter\nmy key: secret\nk1: ENC:secret\ns/my key: secret\nq\"t: ENC:secret\n== *.bak export-ignore\nb.bak: export-ignore: set\n== *.bak export-ignore # old\n# is not a valid attribute name: .gitattributes:1\nb.bak\n== *.bak export-ignore=set\nb.bak\nb.bak: export-ignore: set\n== *.bak export-ignore, x\nexport-ignore, is not a valid attribute name: .gitattributes:1\nb.bak\n== \"b.bak\"  export-ignore\nb.bak: export-ignore: set\n== *.bak -export-ignore=x\nb.bak\nb.bak: export-ignore: unset\n== [attr]m export-ignore\nb.bak\n",
+      "stderr": "empty"
     }
   ]
 }
