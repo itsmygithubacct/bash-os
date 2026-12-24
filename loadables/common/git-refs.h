@@ -2523,6 +2523,10 @@ git_cmd_branch (git_context *ctx, WORD_LIST *args)
     loaded = 1;
     const char *here = state.branch && !strncmp (state.branch, "refs/heads/", 11)
                        ? state.branch + 11 : NULL;
+    if (!list && remotes != 2)
+        for (int i = 0; i < n; i++)
+            /* Where a new branch starts can be any revision. */
+            if (i == 0 || delete || move || copy) names[i] = git_branch_called (ctx, names[i]);
     if (list) {
         if (verbose) columns.on = 0;
         else status = git_columns_settle (ctx, &columns, "column.branch");

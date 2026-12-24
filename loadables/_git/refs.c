@@ -67,7 +67,7 @@ bgit_ref_per_worktree (const char *refname)
 
 /* Whether REFNAME stays where refs are: no part of it is empty, "." or "..".
    A name can come from a file that others wrote, such as packed-refs. */
-static int
+int
 bgit_ref_inside (const char *refname)
 {
     for (const char *part = refname; ; part++) {
@@ -1146,7 +1146,7 @@ bgit_refs_walk (struct bgit_ref_collect *c, const char *base,
             /* A symbolic ref is listed too, standing for what it points
                at — refs/remotes/origin/HEAD is one, and git lists it. */
             char sha[41];
-            if (bgit_ref_read (c->repo, line + 5, sha) == 0 &&
+            if (bgit_ref_resolve (c->repo, name, sha, NULL) == 0 &&
                 bgit_ref_collect_add (c, name, sha) < 0)
                 rc = -1;
         } else if (bgit_refs_broken) bgit_refs_broken (name);

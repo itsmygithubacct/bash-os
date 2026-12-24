@@ -1381,6 +1381,20 @@ git_history_reflog_add (struct git_history *history, const char *word)
     const char *mark = strstr (word, "@{");
     walk.name = savestring (word);
     if (mark) walk.name[mark - word] = '\0';
+    if (!strcmp (walk.name, "@")) {
+        free (walk.name);
+        walk.name = savestring ("HEAD");
+    }
+    /* What @{u} and @{push} stand for is a ref with a log of its own. */
+    if (mark && !isdigit ((unsigned char) mark[2]) && strchr ("uUpP", mark[2])) {
+        char id[41], *of = NULL;
+        if (git_resolve (ctx, word, id, &of) == 0 && of && !strncmp (of, "refs/remotes/", 13)) {
+            free (walk.name);
+            walk.name = savestring (of);
+            mark = NULL;
+        }
+        free (of);
+    }
     if (!*walk.name) {
         char *on = NULL;
         free (walk.name);

@@ -19,6 +19,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `git update-ref` does not set a ref to an object that is not there, nor a branch to one that is no commit, and refuses to delete by a name that no ref can have. `git switch HEAD` no longer leaves the branch, and `git reflog delete @{N}` no longer takes an entry of `HEAD`. `@{-N}` names a branch in `git branch`, `checkout` and `switch`; `git push` takes `REVISION:FILE:REF`; `git reflog @` and `@{u}` show their logs.
 - `git grep PATTERN REVISION REVISION...` searches each revision; it said that nothing was found. A word that is both a revision and a file is refused without `--`, as Git does: `git reset --hard NAME` threw the own changes away there. After the first file, all words are files.
 - Git commands that need a working tree say so inside `.git` and in a bare repository. `git diff` ended with a crash there or showed all files as deleted, `git rm` took files out of the index, and `git reset` made an index in a bare repository.
 - `git` reads names with a time, such as `HEAD@{yesterday}`, `main@{2 days ago}`, `@{2026-12-01 10:00}` and `stash@{1.hour.ago}`, wherever a revision can stand, and warns when the reflog does not reach that far or has a hole. A number that is too large says how many entries there are.

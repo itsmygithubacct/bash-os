@@ -633,6 +633,21 @@ git_previous_branch (git_context *ctx, long back, char *out, size_t outsz)
     return rc;
 }
 
+/* The name of the branch NAME where a branch is named: @{-N} at its front is
+   the one that was left N moves ago. Any other is a name as it is. */
+static const char *
+git_branch_called (git_context *ctx, const char *name)
+{
+    char was[4096], full[8300], *end;
+    if (!name || strncmp (name, "@{-", 3) || !isdigit ((unsigned char) name[3])) return name;
+    errno = 0;
+    long back = strtol (name + 3, &end, 10);
+    if (errno || *end != '}' || git_previous_branch (ctx, back, was, sizeof was) != 0 ||
+        (size_t) snprintf (full, sizeof full, "%s%s", was, end + 1) >= sizeof full)
+        return name;
+    return savestring (full);
+}
+
 /* Resolve a revision: an id, an abbreviation, a ref, or any of those with
    git's suffixes (^, ~, ^{type}, @{n}), and `@{-n}` for a branch HEAD was
    on before. */
@@ -2122,6 +2137,30 @@ git_cmd_hash_object (git_context *ctx, WORD_LIST *args)
 
 /* ---- update-ref -------------------------------------------------------- */
 
+/* A name that a ref can be deleted under: one in refs/, or one as FETCH_HEAD. */
+static int
+git_ref_deletable (const char *name)
+{
+    if (!bgit_ref_inside (name)) return 0;
+    return !strncmp (name, "refs/", 5) ||
+           strspn (name, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_") == strlen (name);
+}
+
+/* What a ref is not to be set to: an object that is not there, and for a branch
+   one that is no commit. Returns 0, or a status with the complaint made. */
+static int
+git_ref_wants (git_context *ctx, const char *said, const char *ref, const char *id)
+{
+    unsigned char sha[20];
+    int type = bgit_hex_to_sha (id, sha) < 0 ? -1 : bgit_odb_type (&ctx->odb, sha);
+    if (type < 0 || type == BGIT_UNKNOWN)
+        return git_fatal ("update_ref failed for ref '%s': cannot update ref '%s': trying to "
+                          "write ref '%s' with nonexistent object %s", said, ref, ref, id);
+    if (type == BGIT_COMMIT || strncmp (ref, "refs/heads/", 11)) return 0;
+    return git_fatal ("update_ref failed for ref '%s': cannot update ref '%s': trying to write "
+                      "non-commit object %s to branch '%s'", said, ref, id, ref);
+}
+
 static int
 git_cmd_update_ref (git_context *ctx, WORD_LIST *args)
 {
@@ -2149,18 +2188,37 @@ git_cmd_update_ref (git_context *ctx, WORD_LIST *args)
     if (bgit_symref_read (&ctx->repo, refname, &target) == 0) refname = target;
 
     int rc;
+    char new_id[41];
+    if (!delete_ref) {
+        if (!positional[1]) { free (target); return git_usage (usage); }
+        if (git_resolve (ctx, positional[1], new_id, NULL) < 0) {
+            free (target);
+            return git_fatal ("%s: not a valid SHA1", positional[1]);
+        }
+        /* No object at all is how this is told that the ref is to go. */
+        if (strspn (new_id, "0") == 40) delete_ref = 2;
+    }
     if (delete_ref) {
-        const char *old = positional[1];
+        const char *old = positional[delete_ref];
+        if (!git_ref_deletable (refname)) {
+            fflush (stdout);
+            fprintf (stderr, "%srefusing to update ref with bad name '%s'\n",
+                     delete_ref == 2 ? "fatal: " : "error: ", refname);
+            free (target);
+            return delete_ref == 2 ? GIT_EXIT_FATAL : 1;
+        }
         char now[41];
         /* One that is not there is as it should be, unless it is to hold OLD. */
         rc = !old && bgit_ref_read (&ctx->repo, refname, now) == 1
              ? 0 : bgit_ref_delete (&ctx->repo, refname, old, message);
     } else {
-        if (!positional[1]) { free (target); return git_usage (usage); }
-        char new_id[41];
-        if (git_resolve (ctx, positional[1], new_id, NULL) < 0) {
+        int bad = !bgit_ref_name_ok (refname) || !strcmp (refname, "@")
+                  ? git_fatal ("update_ref failed for ref '%s': refusing to update ref with bad "
+                               "name '%s'", positional[0], refname)
+                  : git_ref_wants (ctx, positional[0], refname, new_id);
+        if (bad) {
             free (target);
-            return git_fatal ("%s: not a valid SHA1", positional[1]);
+            return bad;
         }
         char old_id[41];
         const char *old = NULL;
@@ -2193,7 +2251,7 @@ git_cmd_update_ref (git_context *ctx, WORD_LIST *args)
         bgit_ref_says = "error: ";
     }
     free (target);
-    return rc < 0 ? delete_ref ? 1 : GIT_EXIT_FATAL : 0;
+    return rc < 0 ? delete_ref == 1 ? 1 : GIT_EXIT_FATAL : 0;
 }
 
 /* ---- symbolic-ref ------------------------------------------------------ */
@@ -14026,6 +14084,8 @@ git_cmd_switch (git_context *ctx, WORD_LIST *args)
     if (target && !strcmp (target, "-") &&
         git_previous_branch (ctx, 1, previous, sizeof previous) == 0)
         target = previous;
+    target = git_branch_called (ctx, target);
+    create = git_branch_called (ctx, create);
     char id[41], *ref = NULL;
     if (!create && !orphan && !detach) {
         snprintf (path, sizeof path, "refs/heads/%s", target);
@@ -14043,14 +14103,16 @@ git_cmd_switch (git_context *ctx, WORD_LIST *args)
                                                 strcmp (target, "-") ? target : "@{-1}");
                     goto done;
                 }
-            } else if (strcmp (target, "HEAD") && strcmp (target, "@")) {
+            } else if ((strcmp (target, "HEAD") && strcmp (target, "@")) || state.branch) {
                 /* Only a branch is switched to, unless asked otherwise. */
                 const char *kind = "commit", *shown = target;
-                if (strpbrk (target, "^~:")) ;
+                if (!strcmp (target, "HEAD") || !strcmp (target, "@")) kind = "", shown = state.branch;
+                else if (strpbrk (target, "^~:")) ;
                 else if (ref && !strncmp (ref, "refs/tags/", 10)) kind = "tag", shown = ref + 10;
                 else if (ref && !strncmp (ref, "refs/remotes/", 13))
                     kind = "remote branch", shown = ref + 13;
-                status = git_fatal ("a branch is expected, got %s '%s'", kind, shown);
+                status = git_fatal ("a branch is expected, got %s%s'%s'", kind,
+                                    *kind ? " " : "", shown);
                 if (bgit_config_bool (&ctx->cfg, "advice.suggestDetachingHead", 1))
                     fprintf (stderr, "hint: If you want to detach HEAD at the commit, try "
                                      "again with the --detach option.\n");
@@ -14190,6 +14252,7 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
             return git_fatal ("missing branch name; try -b");
         create = name;
     }
+    create = git_branch_called (ctx, create);
     /* The first word is a branch or a commit where there is one of that
        name, and what follows it are paths. */
     if (before) {
@@ -14197,6 +14260,7 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
         if (!strcmp (word, "-") &&
             git_previous_branch (ctx, 1, previous, sizeof previous) == 0)
             word = previous;
+        word = git_branch_called (ctx, word);
         const char *here = paths[0];
         char full[8300];
         struct stat st;
@@ -20145,7 +20209,13 @@ git_bundle_add (git_context *ctx, struct git_bundle_plan *plan, const char *rev,
         if (snprintf (full, sizeof full, git_ref_places[k], rev) < (int) sizeof full &&
             bgit_ref_resolve (&ctx->repo, full, there, NULL) == 0)
             return strcmp (there, id) ? 0 : git_bundle_name (plan, full, rev, id);
-    return 0;
+    /* @{u} and @{-1} stand for a ref, too. */
+    char *of = NULL;
+    int rc = strstr (rev, "@{") && !strpbrk (rev, "^~:") && git_resolve (ctx, rev, there, &of) == 0 &&
+             of && !strncmp (of, "refs/", 5) && bgit_ref_resolve (&ctx->repo, of, there, NULL) == 0 &&
+             !strcmp (there, id) ? git_bundle_name (plan, of, rev, id) : 0;
+    free (of);
+    return rc;
 }
 
 /* A..B and A...B. Returns 1 when WORD is neither. */
@@ -30868,7 +30938,7 @@ git_push_spec (struct git_push_job *job, const char *text, int deleting)
     const char *spec = text;
     int forced = *spec == '+';
     spec += forced;
-    const char *colon = deleting ? NULL : strchr (spec, ':');
+    const char *colon = deleting ? NULL : strrchr (spec, ':');
     char source[4096] = "", target[4096] = "", src[4300] = "", dst[4300] = "", id[41] = "";
     if (deleting) snprintf (target, sizeof target, "%s", spec);
     else {
@@ -31623,12 +31693,12 @@ git_cmd_push (git_context *ctx, WORD_LIST *args)
         return git_fatal ("options '--tags' and '--all/--branches' cannot be used together");
     if (all && n_specs) return git_fatal ("--all can't be combined with refspecs");
     for (size_t i = 0; i < n_specs; i++) {
-        const char *spec = specs[i] + (*specs[i] == '+'), *colon = strchr (spec, ':');
+        const char *spec = specs[i] + (*specs[i] == '+'), *colon = strrchr (spec, ':');
         if (deleting && colon) return git_fatal ("--delete only accepts plain target ref names");
         const char *first = strchr (spec, '*'), *last = strrchr (spec, '*');
         int far = colon && last > colon, stars = 0;
         for (const char *c = spec; *c; c++) stars += *c == '*';
-        if ((colon && (strchr (colon + 1, ':') || (!colon[1] && colon > spec))) || !*spec ||
+        if ((colon && !colon[1] && colon > spec) || !*spec ||
             (stars && (deleting || stars != 1 + (colon != NULL) || (colon && (first > colon || !far)))))
             return git_fatal ("invalid refspec '%s'", specs[i]);
     }
