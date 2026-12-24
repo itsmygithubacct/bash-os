@@ -3380,6 +3380,19 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "mv-with-a-slash-behind",
+      "kind": "parity",
+      "purpose": "git mv takes FILE/ and FOLDER/ as what is moved",
+      "requires": [
+        "git",
+        "find"
+      ],
+      "script": "export HOME=$PWD GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main r; cd r; mkdir -p d/e; for f in f f2 d/x d/e/y; do echo $f > $f; done; ln -s d l; git add .; git commit -qm1\nm () { echo \"== in ${in:-.}: git mv $*\"; (cd ${in:-.}; git mv \"$@\" 2> ../e || cd ..; echo $?); [ ! -s e ] || echo refused; git status --porcelain -uno; find . -path ./.git -prune -o ! -type d ! -name e -print | sort; git reset -q --hard; }\nm f/ g; m f// g; m f/ d/; m -k f/ g; m d/x/ g; m l/ m; m d/ n; m d/e/ .; m f/ f2/ d; m none/ g; m f/ none/; in=d; m x/ z; m e/ ../e2; m ../f/ .\ncd ..; rm -rf r; true\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

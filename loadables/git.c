@@ -35003,8 +35003,16 @@ git_cmd_mv (git_context *ctx, WORD_LIST *args)
     size_t len = strlen (destination);
     while (len && destination[len - 1] == '/') destination[--len] = '\0';
     if (!strcmp (destination, ".")) destination[len = 0] = '\0';
-    for (int i = 0; i < n_paths - 1; i++)
+    for (int i = 0; i < n_paths - 1; i++) {
+        size_t end = strlen (paths[i]);     /* what is moved may have a slash behind it */
+        while (end && paths[i][end - 1] == '/') end--;
+        if (paths[i][end]) {
+            char *name = savestring (paths[i]);
+            name[end] = '\0';
+            paths[i] = name;
+        }
         if (!strcmp (paths[i], ".")) paths[i] = "";
+    }
     snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, destination);
     int into = lstat (full, &st) == 0 && S_ISDIR (st.st_mode);
     if (n_paths > 2 && !into) {
