@@ -189,8 +189,13 @@ git_convert_blob_file (const struct git_convert_sources *sources, const char *pa
     return NULL;
 }
 
-/* On the way in the file of the working tree is asked first, on the way out
-   the one that is being checked out. */
+/* From where attributes are taken: on the way in the file of the working tree
+   is asked first, then the index; on the way out the one that is being checked
+   out. A merge looks at the working tree alone. */
+enum { GIT_ATTR_IN, GIT_ATTR_OUT, GIT_ATTR_TREE };
+/* Content goes out, but nothing is checked out: as on the way in. */
+static int git_convert_shown;
+
 static FILE *
 git_convert_source (const char *path, int out)
 {
@@ -198,11 +203,11 @@ git_convert_source (const char *path, int out)
     struct stat st;
     FILE *file = NULL;
     const struct git_convert_sources *sources = &git_convert.in_result;
-    if (!out || !sources->known) {
+    if (out != GIT_ATTR_TREE && (out == GIT_ATTR_IN || !sources->known)) {
         git_convert_read_index ();
         sources = &git_convert.in_index;
     }
-    if (out && (file = git_convert_blob_file (sources, path))) return file;
+    if (out == GIT_ATTR_OUT && (file = git_convert_blob_file (sources, path))) return file;
     if ((size_t) snprintf (full, sizeof full, "%s/%s", git_convert.tree, path) <
         sizeof full && lstat (full, &st) == 0 && S_ISREG (st.st_mode) &&
         (file = bgit_attr_fopen (full)))
@@ -1161,7 +1166,7 @@ git_convert_out (const char *full, const char *sha, int flags, unsigned char **d
     const char *path = flags & BGIT_CONVERT_NAMED ? full : git_convert_path (full);
     struct git_convert_how how;
     if (!path || !git_convert.repo) return;
-    if (git_convert_ask (path, 1, &how)) {
+    if (git_convert_ask (path, git_convert_shown ? GIT_ATTR_IN : GIT_ATTR_OUT, &how)) {
         char hex[41];
         if (!sha && (how.ident || how.filter)) {
             bgit_write_object (NULL, "blob", *data, *len, 0, hex);

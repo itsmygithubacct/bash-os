@@ -759,7 +759,8 @@ the lines that head a hunk; `wordRegex`, `binary`, `algorithm` and
 `trustExitCode`. `GIT_EXTERNAL_DIFF` and `diff.external` name a command for all
 files. `git diff` uses both kinds of command, `log`, `show`, `commit -v`, `blame`, `-S` and `-G` only `textconv`, and `diff-tree`, `diff-index`,
 `diff-files`, `stash show`, `format-patch`, `cat-file` and `grep` neither. What a
-command makes is for reading: a patch from it cannot be applied. With `--textconv`,
+command makes is for reading: a patch from it cannot be applied. A command gets the
+file as it stands in the working tree, with its line ends and through `smudge`. With `--textconv`,
 `--no-textconv`, `--ext-diff` and `--no-ext-diff` it is said for one time.
 The patterns that Git has of its own for languages, as in `diff=python`, are not
 there; such a file has the usual heads, unless `diff.python.xfuncname` is set.
@@ -969,7 +970,8 @@ same things about it.
 `git gc` is the three of those in git's order. The reflogs go first —
 entries older than ninety days, and thirty for one the ref can no longer
 be walked back to, with the stash's left alone however old it is, and
-what `gc.<pattern>.reflogExpire` says for the refs it fits — then
+what `gc.<pattern>.reflogExpire` says for the refs it fits — then the
+refs are put into `packed-refs`, unless `gc.packRefs` says not to, then
 everything reachable is packed and the loose copies taken away, then what
 is unreachable and older than two weeks, and last the administrative
 directory of a worktree that has been gone three months. `--prune=<date>`
@@ -1356,6 +1358,14 @@ or `REVERT_HEAD` behind for `--continue` or `--abort`, with `git status`
 saying which is under way. A commit puts all of that away afterwards, as
 git's does — the merge it concluded, and the pick or revert whose change it
 carries.
+
+An `--abort` that was cut short can be given again, also that of a merge: a file
+that has its old contents already is not in the way. The first one notes in
+`.git/ABORTING` what it is about to undo, just before it changes the first file;
+the next one goes by it only when nothing was staged and `HEAD` was not moved
+since. Without that note `--abort` is as strict as Git's. Where a file was only half
+written it is named; `git restore` it and give `--abort` again. A state file in
+`.git` that is a symbolic link is replaced; what it leads to is left alone.
 
 Several commits, or a range, are taken in turn, and what is left of them is
 kept in `.git/sequencer` in git's own form, so that `--continue`, `--skip`,
@@ -2408,8 +2418,7 @@ These commands of git are not here: `check-mailmap`, `check-ref-format`,
 
 Three things git writes beside a pack are not written here: the reverse
 index (`.rev`), a bitmap index, and the cruft pack git puts recent
-unreachable objects into. Nor is the commit-graph, or a `packed-refs`
-written by gc. Nothing reads any of them that this build cannot answer
+unreachable objects into. Nor is the commit-graph. Nothing reads any of them that this build cannot answer
 another way, and git rebuilds them when it wants them.
 
 `git sparse-checkout set <folder>...` has only those folders in the working

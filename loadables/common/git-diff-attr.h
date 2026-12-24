@@ -216,11 +216,24 @@ git_diff_file_make (const bgit_diff_side *side, const char *data, size_t len,
     }
     file->name = xmalloc (strlen (file->folder) + strlen (base) + 2);
     sprintf (file->name, "%s/%s", file->folder, base);
+    /* The command sees the file as it would stand in the working tree. */
+    unsigned char *shown = NULL;
+    if (plain && bgit_convert_out) {
+        shown = xmalloc (len + 1);
+        memcpy (shown, data, len);
+        git_convert_shown = 1;
+        bgit_convert_out (side->path, strspn (side->sha, "0") < 40 && strlen (side->sha) == 40
+                                      ? side->sha : NULL,
+                          BGIT_CONVERT_NAMED, &shown, &len);
+        git_convert_shown = 0;
+        data = (const char *) shown;
+    }
     int fd = open (file->name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     FILE *to = fd < 0 ? NULL : fdopen (fd, "w");
     int bad = !to || fwrite (data, 1, len, to) != len;
     if (to && fclose (to) == EOF) bad = 1;
     if (bad) git_fatal ("unable to write temp-file");
+    free (shown);
     return bad ? -1 : 0;
 }
 

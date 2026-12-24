@@ -56,7 +56,7 @@ static void
 git_merge_rule_for (const char *path, struct bgit_merge_rule *rule)
 {
     if (!git_convert.repo) return;
-    git_convert_load_rules (path, 0);
+    git_convert_load_rules (path, GIT_ATTR_TREE);
     struct git_attr_state *rules = &git_convert.rules;
     const char *way = NULL;
     int given = 0;
