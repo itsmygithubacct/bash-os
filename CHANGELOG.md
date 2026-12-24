@@ -58,6 +58,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - git and a named pipe that stands in the place of a file it has: `git stash` took the pipe away with status 0, and `add`, `commit -a`, `diff`, `blame`, `apply` and others waited for ever for somebody to write into it. They say what is wrong and leave it.
 - `git diff COMMIT` and `git diff-index COMMIT` name a changed file that they cannot read, and end with an error for its contents. They said nothing, with status 0.
 - `git worktree move` and `remove` work where a submodule is recorded but not checked out. A squash leaves out the subject of a `fixup!`, `squash!` or `amend!` commit. `git stash -u` makes its third commit also when nothing is untracked, as git does.
+- `git checkout` and `git restore` with `--ours`, `--theirs`, `--merge` and `--conflict=STYLE` for the files of a conflict; `git checkout -f -- PATH` and `git restore --ignore-unmerged` pass over them.
 
 ## 0.1.9 — 2026-12-23
 

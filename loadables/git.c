@@ -14077,6 +14077,8 @@ git_fatal_either (const char *name)
     return GIT_EXIT_FATAL;
 }
 
+#include "git-sides.h"
+
 static int
 git_cmd_checkout (git_context *ctx, WORD_LIST *args)
 {
@@ -14084,7 +14086,9 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
                         "--track[=(direct|inherit)] | --no-track] [-l] "
                         "(-b | -B) <new-branch> | --orphan <new-branch>] "
                         "[--no-guess] [--ignore-other-worktrees] [<branch>] "
-                        "| [<tree-ish>] [--] <path>...";
+                        "| [<tree-ish>] [--] <path>... | (--ours | --theirs | -m | "
+                        "--conflict=<style>) [--] <path>...";
+    struct git_sides sides = { 0, 0, 0, NULL };
     const char *create = NULL, *target = NULL, *orphan = NULL;
     int words = git_words (args), n_paths = 0, dashes = 0, before = 0;
     const char *paths[words + 1], *given[words + 1];
@@ -14118,7 +14122,8 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
         else if (!strcmp (w, "--ignore-other-worktrees")) others = 1;
         else if (!strcmp (w, "--overlay") || !strcmp (w, "--no-progress") ||
                  !strcmp (w, "--progress")) ;
-        else return git_usage (usage);
+        else if ((trouble = git_sides_option (&sides, w, 1)) == 1) trouble = 0;
+        else if (!trouble) return git_usage (usage);
         if (trouble) return trouble;
     }
     if (create && orphan)
@@ -14181,6 +14186,20 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
     if (n_paths && (create || orphan))
         return git_fatal ("'%s' is not a commit and a branch '%s' cannot be created from it",
                           paths[0], create ? create : orphan);
+    if (!n_paths && sides.side)
+        return git_fatal (target || create || orphan
+                          ? "'%s' cannot be used with switching branches"
+                          : "'%s' needs the paths to check out", "--ours/--theirs");
+    if (!n_paths && sides.merge) {
+        git_usage (usage);
+        return git_fatal ("switching branches with a merge of what was changed here is not supported");
+    }
+    if (n_paths && target && (sides.side || sides.merge))
+        return git_fatal ("'--merge', '--ours', or '--theirs' cannot be used when checking out of a tree");
+    if ((sides.side != 0) + (sides.merge != 0) + (n_paths && force) > 1)
+        return git_fatal ("git checkout: --ours/--theirs, --force and --merge are incompatible when\n"
+                          "checking out of the index.");
+    sides.skip = force != 0;
     /* A path was written from where the command was run. */
     if (git_paths_from_here (ctx, paths, n_paths) < 0)
         return git_fatal ("too many paths");
@@ -14213,12 +14232,15 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
         }
         bgit_checkout_given = given;
         bgit_checkout_staged = staged;
-        int rc = bgit_checkout_paths (&ctx->repo, &ctx->odb,
+        int sided = !target && (sides.side || sides.merge || sides.skip);
+        int rc = sided ? git_sides_checkout (ctx, &state, &sides, paths, (size_t) n_paths, 0)
+               : bgit_checkout_paths (&ctx->repo, &ctx->odb,
                                       target ? tree : NULL, &state.index,
                                       &state.n_index, paths,
                                       (size_t) n_paths, target != NULL, 1);
         bgit_checkout_given = bgit_checkout_staged = NULL;
-        if (rc < 0 || git_index_store (ctx, state.index, state.n_index) < 0)
+        if (rc > 0) status = rc;
+        else if (rc < 0 || git_index_store (ctx, state.index, state.n_index) < 0)
             status = rc == -2 ? 1 : GIT_EXIT_FATAL;
         else if (!quiet && !dashes) {
             fflush (stdout);
@@ -14296,7 +14318,9 @@ static int
 git_cmd_restore (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git restore [-q] [-S | --staged] [-W | --worktree] "
-                        "[-s <tree> | --source=<tree>] <path>...";
+                        "[-s <tree> | --source=<tree>] [--ours | --theirs | -m | "
+                        "--conflict=<style> | --ignore-unmerged] <path>...";
+    struct git_sides sides = { 0, 0, 0, NULL };
     int staged = 0, worktree = 0, no_more = 0;
     const char *source = NULL;
     const char *paths[git_words (args)], *given[git_words (args)], *whole[git_words (args)];
@@ -14312,12 +14336,23 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
         else if (!no_more && (!strcmp (w, "-s") || !strcmp (w, "--source")) && p->next) {
             source = p->next->word->word; p = p->next;
         }
-        else if (!no_more && w[0] == '-' && w[1]) return git_usage (usage);
+        else if (!no_more && !strcmp (w, "--ignore-unmerged")) sides.skip = 1;
+        else if (!no_more && w[0] == '-' && w[1]) {
+            int known = git_sides_option (&sides, w, 1);
+            if (known != 1) return known ? known : git_usage (usage);
+        }
         else if (n_paths < (int) (sizeof paths / sizeof *paths)) paths[n_paths++] = w;
         else return git_fatal ("too many paths");
     }
     if (!n_paths) return git_usage (usage);
     if (!staged && !worktree) worktree = 1;      /* git's default */
+    if (staged && sides.side) return git_fatal ("'%s' or '%s' cannot be used with %s", "--ours", "--theirs", "--staged");
+    if (staged && sides.merge) return git_fatal ("'%s' or '%s' cannot be used with %s", "--merge", "--conflict", "--staged");
+    if (source && (sides.side || sides.merge))
+        return git_fatal ("'--merge', '--ours', or '--theirs' cannot be used when checking out of a tree");
+    if ((sides.side != 0) + sides.merge + sides.skip > 1)
+        return git_fatal ("git restore: --ours/--theirs, --ignore-unmerged and --merge are incompatible when\n"
+                          "checking out of the index.");
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
     memcpy (given, paths, (size_t) n_paths * sizeof *paths);
     /* A path was written from where the command was run. */
@@ -14355,11 +14390,14 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
         ? bgit_reset_paths (&ctx->repo, &ctx->odb, have_tree ? tree : NULL,
                             &state.index, &state.n_index, paths,
                             (size_t) n_paths, worktree, 1)
+        : !have_tree && (sides.side || sides.merge || sides.skip)
+        ? git_sides_checkout (ctx, &state, &sides, paths, (size_t) n_paths, 1)
         : bgit_checkout_paths (&ctx->repo, &ctx->odb, have_tree ? tree : NULL,
                                &state.index, &state.n_index, paths,
                                (size_t) n_paths, 0, worktree);
     bgit_checkout_given = bgit_checkout_staged = NULL;
-    if (rc < 0 || git_index_store (ctx, state.index, state.n_index) < 0)
+    if (rc > 0) status = rc;
+    else if (rc < 0 || git_index_store (ctx, state.index, state.n_index) < 0)
         status = rc == -2 ? 1 : GIT_EXIT_FATAL;
     if (!status) {
         const char *head = state.have_head ? state.head : NULL;
