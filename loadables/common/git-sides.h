@@ -71,6 +71,9 @@ git_sides_merge (git_context *ctx, const bgit_index_entry *const side[4], bgit_i
     return rc < 0 ? -1 : 0;
 }
 
+/* How many files were written with their conflict in them. */
+static size_t git_sides_made;
+
 /* Write the files that PATHS name from the index of STATE, and for one that is
    not merged what SIDES says. A file that its side does not have is an error,
    or goes away when that is what GOES asks. Returns 0, or a status. */
@@ -80,6 +83,7 @@ git_sides_checkout (git_context *ctx, struct git_state *state, const struct git_
 {
     size_t n = 0, n_gone = 0;
     int bad = 0;
+    git_sides_made = 0;
     bgit_index_entry *view = xmalloc ((state->n_index + 1) * sizeof *view);
     const bgit_index_entry **gone = xmalloc ((state->n_index + 1) * sizeof *gone);
     if (sides->merge && !sides->style && git_conflict_style (ctx) < 0) bad = GIT_EXIT_FATAL;
@@ -122,9 +126,11 @@ git_sides_checkout (git_context *ctx, struct git_state *state, const struct git_
         } else view[n] = *from;
         if (!(view[n].path = strdup (first->path))) bad = GIT_EXIT_FATAL;
         else n++;
-        if (!bad && !side[0] && view[n - 1].flags2 != BGIT_SKIP_WORKTREE && sides->merge &&
-            git_sides_merge (ctx, side, &view[n - 1]) < 0)
-            bad = git_fatal ("path '%s': cannot merge", first->path);
+        if (!bad && !side[0] && view[n - 1].flags2 != BGIT_SKIP_WORKTREE && sides->merge) {
+            if (git_sides_merge (ctx, side, &view[n - 1]) < 0)
+                bad = git_fatal ("path '%s': cannot merge", first->path);
+            else git_sides_made++;
+        }
     }
     /* A path that names nothing but what was passed over is no mistake. */
     const char **left = xmalloc ((n_paths + 1) * sizeof *left);

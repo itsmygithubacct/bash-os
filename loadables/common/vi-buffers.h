@@ -263,7 +263,9 @@ vb_read (size_t i, const char *path, int fd, const ve_fileopts *fo, int keep, in
     }
     for (int k = 0; k < 256; k++)
         if (ve->mark[k].l > ve->n) ve->mark[k].l = 0;
-    ve_goto (ve->ex || !last ? ve->n : last);
+    ve_goto (ve->ex ? ve->n : last ? last : ve->screen ? 1 : ve->n);
+    if (name && rc == 0) ve_seen (name, &fm.st, fm.sum);
+    else ve->was_read.name = 0;
     if (name) vb_message (name, rc, e, &fm);
     free (name);
     return 0;
@@ -314,6 +316,7 @@ vb_goto (size_t i, int keep)
         vb_load (i);
         vb_recall (1);
     } else if (vb_read (i, ve->buf[i].part.path, -1, &fo, keep, 0) < 0) return -1;
+    else if (ve->screen && !ve->buf[i].left_l) ve->c = 0;
     vb_seen ();
     ve->altb = (long) from;
     return 0;

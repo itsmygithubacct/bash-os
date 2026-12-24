@@ -9,7 +9,7 @@
  #if defined (HAVE_SYS_PARAM_H)
  #  include <sys/param.h>
  #endif
-@@ -5890,6 +5892,289 @@
+@@ -5890,6 +5892,300 @@
    return (result == EXECUTION_SUCCESS) ? bashos_write_failure_status (name) : result;
  }
 
@@ -25,7 +25,8 @@
 +static int bashos_utility_timer;	/* as the kernel numbers it */
 +static volatile sig_atomic_t bashos_utility_timed;
 +static pid_t bashos_utility_shell;	/* the process that notes signals now */
-+static int bashos_utility_ended;	/* what ended the last tool */
++int bashos_utility_ended = 0;	/* what ended the last tool */
++pid_t bashos_utility_pid = 0;	/* the program that it ran, if that was it */
 +static volatile int bashos_muted[2] = { -1, -1 };
 +static dev_t bashos_null_device;
 +extern void trap_handler (int);
@@ -277,20 +278,30 @@
 +bashos_utility_gone (int last)
 +{
 +  int sig = bashos_utility_ended;
++  pid_t pid = bashos_utility_pid ? bashos_utility_pid : getpid ();
 +
 +  bashos_utility_ended = 0;
-+  if (last && signal_is_trapped (sig) == 0)
++  bashos_utility_pid = 0;
++  if (terminating_signal)
++    return;
++  if (last && interactive_shell == 0 && signal_is_trapped (sig) == 0)
 +    {
++      static const struct rlimit none = { 0, 0 };
++
++      if (pid != getpid ())
++	setrlimit (RLIMIT_CORE, &none);	/* the program has left its core */
 +      signal (sig, SIG_DFL);
 +      kill (getpid (), sig);
 +    }
-+  /* Where a trap runs now, bash says no more than the name of the signal. */
-+  if (sig == SIGQUIT && signal_is_trapped (sig))
++  /* Of SIGTERM, at a prompt and where a trap runs now, bash says no more than the name. */
++  if (sig == SIGPIPE || sig == SIGINT)
++    return;
++  if (sig == SIGTERM || interactive_shell || signal_is_trapped (sig))
 +    fprintf (stderr, "%s\n", strsignal (sig));
-+  else if (sig == SIGQUIT)
++  else
 +    {
 +      fprintf (stderr, "%s: line %d: %5ld %-24s%s\n", get_name_for_error (), executing_line_number (),
-+	       (long) getpid (), strsignal (sig),
++	       (long) pid, strsignal (sig),
 +	       the_printed_command_except_trap ? the_printed_command_except_trap : "");
 +      fflush (stderr);
 +    }
@@ -299,7 +310,7 @@
  static int
  execute_builtin (sh_builtin_func_t *builtin, WORD_LIST *words, int flags, int subshell)
  {
-@@ -6024,6 +6309,9 @@
+@@ -6024,6 +6320,9 @@
              free (path);
            }
        }
@@ -309,7 +320,7 @@
      result = bashos_gnu_help (words->word->word, words->next);
      if (result < 0)
        {
-@@ -6038,6 +6326,15 @@
+@@ -6038,6 +6337,15 @@
        result = EXECUTION_SUCCESS;	/* a failed --help write: reported below */
      if (env_utility)
        array_needs_making = 1;
@@ -325,7 +336,7 @@
      if (wcheck)
        result = bashos_write_status (words->word->word, result);
    }
-@@ -6678,7 +6975,12 @@
+@@ -6678,7 +6986,12 @@
      }
 
    if (builtin)
@@ -339,11 +350,11 @@
    else
      result = execute_function (var, words, flags, fds_to_close, 0, 0);
 
-@@ -6740,6 +7042,15 @@
+@@ -6740,6 +7053,15 @@
    discard_unwind_frame ("saved_fifos");
  #endif
 
-+  if (bashos_utility_ended && builtin && interactive_shell == 0)
++  if (bashos_utility_ended && builtin)
 +    bashos_utility_gone (flags & CMD_NO_FORK);
 +
 +  /* As after a program: the redirections around the tool still hold for a

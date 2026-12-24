@@ -217,6 +217,41 @@ void bgit_stat_summary (FILE *out, size_t files, size_t added, size_t removed);
 void bgit_diff_summary (FILE *out, const bgit_diff_entry *entries, size_t n,
                         const char *line_prefix);
 
+/* What Git takes for whitespace: neither a form feed nor a vertical tab. */
+static inline int
+bgit_is_space (char c)
+{
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+/* What whitespace is a mistake: core.whitespace and the attribute of that
+   name. The low bits are how wide a tab is. */
+#define BGIT_SPACE_WIDTH 63u
+#define BGIT_SPACE_END 64u              /* at the end of a line */
+#define BGIT_SPACE_BEFORE_TAB 128u      /* in front of a tab of the indent */
+#define BGIT_SPACE_NO_TAB 256u          /* an indent with spaces for a tab */
+#define BGIT_SPACE_CR 512u              /* a CR at the end is none */
+#define BGIT_SPACE_TAB 1024u            /* a tab in the indent */
+#define BGIT_SPACE_EOF 2048u            /* blank lines at the end of the file */
+#define BGIT_SPACE_USUAL (8u | BGIT_SPACE_END | BGIT_SPACE_BEFORE_TAB | BGIT_SPACE_EOF)
+
+/* The rule TEXT stands for, on top of the usual one. Returns -1 for one that
+   contradicts itself. */
+int bgit_space_rule (const char *text, unsigned *out);
+
+/* The rule for the file PATH; without it the usual one. */
+extern unsigned (*bgit_space_rule_for) (const char *path);
+
+/* What a line without its newline has against RULE, and that in words. */
+unsigned bgit_space_check (const char *line, size_t len, unsigned rule);
+void bgit_space_say (unsigned found, char *out, size_t size);
+
+/* Write a line, with its newline if it has one, to OUT as RULE wants it, which
+   can take as many times its length as a tab is wide. Returns 1 if that changed
+   it, but for a CR. */
+int bgit_space_repair (const char *line, size_t len, unsigned rule, char *out,
+                       size_t *out_len);
+
 /* --check: what whitespace a change brings in and anything that looks like a
    conflict marker left behind, in git's words. Returns 1 when something was
    found, 0 when nothing was, or -1. */

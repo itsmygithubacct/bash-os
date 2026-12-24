@@ -172,8 +172,6 @@ git_diff_more_option (struct git_diff_format *format, const char *w)
         format->no_renames = 0;
         format->copies = 2;
     }
-    /* This build never gives the search up for being long. */
-    else if (!strncmp (w, "-l", 2) && git_all_digits (w + 2)) ;
     else if (!strcmp (w, "-D") || !strcmp (w, "--irreversible-delete"))
         format->headers_only = 1;
     else if (!strncmp (w, "--ws-error-highlight=", 21)) {
@@ -243,6 +241,31 @@ git_diff_more_option (struct git_diff_format *format, const char *w)
     return 1;
 }
 
+/* The number KEY, in small letters, is set to has to be one. */
+static int
+git_setting_number (git_context *ctx, const char *key)
+{
+    int number, bad;
+    const char *value = bgit_config_get (&ctx->cfg, key);
+    if (!value || !(bad = bgit_config_number (value, &number))) return 0;
+    return git_fatal ("bad numeric config value '%s' for '%s': %s", value, key,
+                      bad == 1 ? "invalid unit" : "out of range");
+}
+
+/* Say what a search for renames has left out, once the changes are shown. */
+static void
+git_renames_cut (FILE *out, const char *key)
+{
+    if (!bgit_rename_cut.needed) return;
+    fflush (stdout);
+    fprintf (out, bgit_rename_cut.changed_only
+             ? "warning: only found copies from modified paths due to too many files.\n"
+             : "warning: exhaustive rename detection was skipped due to too many files.\n");
+    fprintf (out, "warning: you may want to set your %s variable to at least %d and retry "
+                     "the command.\n", key, bgit_rename_cut.needed);
+    memset (&bgit_rename_cut, 0, sizeof bgit_rename_cut);
+}
+
 /* What the settings say where no option did, once they can be read, and the
    colours. Returns 0, or a status. */
 static int
@@ -250,6 +273,7 @@ git_diff_format_settle (git_context *ctx, struct git_diff_format *format)
 {
     const char *value;
     int bad = git_paint_start (ctx, "diff", format->color);
+    if (!bad) bad = git_setting_number (ctx, "diff.renamelimit");
     if (bad) return bad;
     if (!format->renames_set &&
         (value = bgit_config_get (&ctx->cfg, "diff.renames"))) {
@@ -368,6 +392,8 @@ git_find_moves (git_context *ctx, const struct git_diff_format *format,
     how.break_at = format->break_at;
     how.break_stays = format->break_stays;
     how.gone_in_worktree = from_worktree && format->reverse;
+    how.limit = format->rename_limit > 0 ? format->rename_limit : -1;
+    if (!format->rename_limit_set) how.limit = bgit_rename_limit (&ctx->cfg, "diff.renamelimit");
     bgit_diff_entry *others = NULL;
     if (format->copies > 1 && git_n_whole_old) {
         /* Those that are changed stand in the list themselves; both are

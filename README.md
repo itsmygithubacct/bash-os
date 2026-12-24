@@ -1,7 +1,7 @@
 # bash-os
 
 GNU bash, plus a curated set of **loadables compiled in as static builtins** —
-so `ls`, `grep`, `sed`, `ps`, `httpd`, `pax`, `flock`, `expr` and 555 more are builtins,
+so `ls`, `grep`, `sed`, `ps`, `httpd`, `pax`, `flock`, `expr` and 563 more are builtins,
 reached with an empty `PATH`, no busybox and no coreutils. One binary is the
 shell and the userland.
 
@@ -316,6 +316,7 @@ tests/
   httpd-host.c  rngseed-host.c  zstd-host.c   ASan+UBSan unit harnesses
   grep-host.c                   grep as a program: the parity cases under ASan+UBSan
 docs/anatomy-of-a-loadable.md   how a builtin is put together, with docs/tutorial/greet.c
+docs/git-architecture.md        how the git builtin is put together, its locks and its order of writing
 docs/loadables-status.md       complete inventory, correctness findings and benchmarks
 docs/loadables-status.csv      filterable loadable status and work priorities
 docs/PROVENANCE.md              where the code came from, and its licences

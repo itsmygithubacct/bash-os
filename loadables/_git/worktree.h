@@ -53,7 +53,10 @@ typedef struct {
    an unborn branch. With UNTRACKED_ALL every untracked file is listed;
    otherwise a directory holding only untracked files is listed once, with a
    trailing '/', as git does. WANT_IGNORED adds ignored paths.
+   FIND_RENAMES is 0, 1, or the score that is enough, with BGIT_STATUS_COPIES
+   added where copies are to be found as well.
    Entries come back sorted by path. */
+#define BGIT_STATUS_COPIES (1 << 20)
 int bgit_status (const bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
                  const bgit_index_entry *index, size_t n_index,
                  const char *head_tree, int untracked_all, int want_ignored,
@@ -91,6 +94,7 @@ enum {
     BGIT_CONVERT_WRITE = 1,     /* it is kept: what is wrong with it is fatal */
     BGIT_CONVERT_TELL = 2,      /* say when line ends will change */
     BGIT_CONVERT_AGAIN = 4,     /* CRLF in the index does not count */
+    BGIT_CONVERT_CRLF = 16,     /* CRLF stays as it is */
     BGIT_CONVERT_NAMED = 8
 };
 extern void (*bgit_convert_in) (const char *full, int flags, unsigned char **data,

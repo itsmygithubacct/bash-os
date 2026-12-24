@@ -1197,6 +1197,23 @@ bgit_item_at (struct bgit_merge_ctx *merge, const char *path)
     return NULL;
 }
 
+int bgit_merge_rename_limit;
+
+/* The base and the side that does not have the renames, for bgit_side_changed. */
+struct bgit_other_side {
+    const struct bgit_merge_ctx *merge;
+    const bgit_index_entry *entries;
+    size_t n;
+};
+
+static int
+bgit_side_changed (void *ctx, const char *path)
+{
+    const struct bgit_other_side *other = ctx;
+    const bgit_index_entry *was = bgit_entry_for_path (other->merge->base, other->merge->n_base, path);
+    return was && !bgit_same_entry (was, bgit_entry_for_path (other->entries, other->n, path));
+}
+
 /* The renames of one side against the base. They only matter where the other
    side changed or deleted a file that is gone here, or added one, so nothing
    is compared otherwise. */
@@ -1219,9 +1236,15 @@ bgit_moves_find (struct bgit_merge_ctx *merge, const bgit_index_entry *side,
     for (size_t i = 0; gone && touched && !fresh && i < n_side; i++)
         fresh = !bgit_entry_for_path (merge->base, merge->n_base, side[i].path);
     if (!fresh) return 0;
+    struct bgit_other_side against = { merge, other, n_other };
+    bgit_rename_options how;
+    memset (&how, 0, sizeof how);
+    how.limit = bgit_merge_rename_limit;
+    how.counts = bgit_side_changed;
+    how.counts_ctx = &against;
     if (bgit_diff_entries (merge->base, merge->n_base, side, n_side, &moves->entries,
                            &moves->n) < 0 ||
-        bgit_detect_renames (merge->odb, &moves->entries, &moves->n) < 0)
+        bgit_detect_moves (merge->odb, NULL, &how, &moves->entries, &moves->n) < 0)
         return -1;
     size_t kept = 0;
     for (size_t i = 0; i < moves->n; i++) {

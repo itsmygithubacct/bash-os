@@ -18,6 +18,7 @@
 
 #include <stddef.h>
 
+#include "lock.h"
 #include "repo.h"
 
 typedef struct {
@@ -27,6 +28,7 @@ typedef struct {
 
 /* 1 if NAME is a ref name git would accept (check-ref-format's rules). */
 int bgit_ref_name_ok (const char *name);
+int bgit_ref_inside (const char *refname);
 
 /* The file holding REFNAME for this repository, per-worktree names in the
    worktree's own git directory and the rest in commondir. Returns 0. */
@@ -80,12 +82,18 @@ int bgit_ref_delete (const bgit_repo *repo, const char *refname,
    left alone, and need not be there. */
 int bgit_ref_delete_itself (const bgit_repo *repo, const char *refname);
 
+/* Lock the file PATH of a ref. Its folder can go away meanwhile, when the refs
+   in it are packed. 0, or why not. */
+int bgit_ref_own (bgit_lock *lock, const char *path);
+
 /* Every ref whose name starts with PREFIX ("" for all), loose and packed,
    sorted by name, a loose ref hiding the packed one. */
 int bgit_refs_list (const bgit_repo *repo, const char *prefix,
                     bgit_ref **out, size_t *n);
 /* Told of a file among the refs that holds none, while listing them. */
 extern void (*bgit_refs_broken) (const char *name);
+/* While it is set, such a file is in the list too, with an id of zeros. */
+extern int bgit_refs_all;
 void bgit_refs_free (bgit_ref *refs, size_t n);
 
 /* What bgit_refs_pack is to do. DATA is handed to each of the three. */
@@ -121,6 +129,55 @@ int bgit_packed_whole (const bgit_repo *repo);
 enum { BGIT_DELETE_SAME = 1, BGIT_DELETE_TRY = 2 };
 int bgit_refs_delete (const bgit_repo *repo, const bgit_ref *refs, size_t n, int how);
 
+/* core.logAllRefUpdates: 0 no new logs, 1 for branches and their like, 2 for
+   every ref, -1 not set. */
+extern int bgit_logs_wanted;
+
+/* Several changes of refs that are made together or not at all. */
+typedef struct {
+    char *name;                 /* the ref as it was given */
+    enum { BGIT_CHANGE_SET, BGIT_CHANGE_SYMREF, BGIT_CHANGE_DELETE, BGIT_CHANGE_VERIFY } what;
+    int itself;                 /* and not the ref that it names */
+    char new_sha[41], *new_target;
+    int old;                    /* it has to hold OLD_SHA, or "": not be there */
+    char old_sha[41], *old_target;
+    /* What bgit_changes_prepare finds. */
+    char *to;                   /* the ref that changes */
+    char **way;                 /* the symbolic refs that lead there, and HEAD */
+    size_t n_way;
+    bgit_lock lock, *ways;
+    char was[41], *was_target;
+    int had, writes;
+} bgit_change;
+
+typedef struct bgit_changes {
+    const bgit_repo *repo;
+    const char *message;        /* for the logs */
+    const char *says;           /* how a line begins that says what is wrong */
+    int logs;                   /* each ref gets a log */
+    int mend;                   /* a file that holds no id is no fault */
+    /* May the ref NAME hold SHA? Returns 0, or -1 with the reason said. */
+    int (*check) (const struct bgit_changes *set, const char *name, const char *sha);
+    void *data;
+    bgit_change **all;
+    size_t n, cap;
+    bgit_lock packed;
+    int repack;
+    char **notes;
+    size_t n_notes;
+} bgit_changes;
+
+/* A new change of SET, or NULL. */
+bgit_change *bgit_changes_add (bgit_changes *set, const char *name);
+
+/* Lock all of them and see that each can be done. Returns 0, or -1 with the
+   reason said; then, too, bgit_changes_free lets go of the locks. */
+int bgit_changes_prepare (bgit_changes *set);
+
+/* Make them, after bgit_changes_prepare. */
+int bgit_changes_commit (bgit_changes *set);
+void bgit_changes_free (bgit_changes *set);
+
 /* Append "<old> <new> <ident> <time> <tz>\t<message>" to REFNAME's reflog,
    creating it for a branch or HEAD as git does. */
 int bgit_reflog_append (const bgit_repo *repo, const char *refname,
@@ -129,6 +186,9 @@ int bgit_reflog_append (const bgit_repo *repo, const char *refname,
 
 /* Make the folders PATH stands in. Returns 0, or -1. */
 int bgit_mkdir_parents (const char *path);
+
+/* Take away the empty folders that are where the file PATH is to be. */
+void bgit_ref_clear_place (const char *path);
 
 /* Where the reflog of REFNAME is kept, whether there is one or not. */
 int bgit_reflog_path (const bgit_repo *repo, const char *refname, char *out, size_t outsz);
@@ -143,8 +203,12 @@ void bgit_reflog_ids (const char *line, char old_id[41], char new_id[41]);
 /* Remove entry INDEX, counting back from the newest, and join the entries
    either side so the chain of ids still reads straight — which is what
    `git stash drop` does to the stash's reflog. With the last entry gone the
-   ref itself goes too. Returns 0, or -1. */
-int bgit_reflog_drop (const bgit_repo *repo, const char *refname, size_t index);
+   ref itself goes too. With ID the entry has to end there. A failure changes
+   nothing. Returns 0, or -1. */
+int bgit_reflog_drop (const bgit_repo *repo, const char *refname, size_t index, const char *id);
+
+/* Give the log of REFNAME the LEN bytes of TEXT, all of them or none. */
+int bgit_reflog_replace (const bgit_repo *repo, const char *refname, const char *text, size_t len);
 
 /* "Name <email> 1750000100 +0000" from GIT_COMMITTER_NAME, _EMAIL and
    _DATE, falling back to a plain identity and the current time. */

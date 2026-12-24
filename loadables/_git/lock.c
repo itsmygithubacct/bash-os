@@ -175,7 +175,7 @@ void
 bgit_lock_complain (const char *before, const char *lock_path, int why)
 {
     fflush (stdout);
-    fprintf (stderr, "%sUnable to create '%s': %s.\n", before, lock_path, strerror (why));
+    fprintf (stderr, "%sUnable to create '%s': %s%s\n", before, lock_path, strerror (why), why == EEXIST ? "." : "");
     if (why != EEXIST) return;
     fputs ("\nAnother git process seems to be running in this repository, or one "
            "was stopped\nand left this file. End the other one, or remove the file "
@@ -191,6 +191,26 @@ bgit_lock_acquire (bgit_lock *lock, const char *path)
     snprintf (lock_path, sizeof lock_path, "%s.lock", path);
     bgit_lock_complain ("fatal: ", lock_path, why);
     return -1;
+}
+
+void
+bgit_lock_adopt (bgit_lock *lock, const char *path, const char *held)
+{
+    memset (lock, 0, sizeof *lock);
+    lock->fd = -1;
+    lock->path = savestring (path);
+    lock->lock_path = savestring (held);
+    lock->next = bgit_locks_held;
+    bgit_locks_held = lock;
+}
+
+void
+bgit_lock_done (bgit_lock *lock)
+{
+    char *held = lock->lock_path;
+    lock->lock_path = NULL;             /* the file has gone to its place */
+    bgit_lock_rollback (lock);
+    free (held);
 }
 
 static pid_t bgit_lock_owner;
@@ -299,4 +319,11 @@ bgit_lock_release_all (void)
 {
     while (bgit_locks_held)
         bgit_lock_rollback (bgit_locks_held);
+}
+
+void
+bgit_lock_disown (void)
+{
+    bgit_locks_held = NULL;
+    bgit_lock_guard ();
 }

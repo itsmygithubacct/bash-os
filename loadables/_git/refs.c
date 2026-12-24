@@ -18,6 +18,9 @@
 #include <unistd.h>
 #include <ctype.h>
 #include <time.h>
+#include <signal.h>
+#include <search.h>
+#include <stdarg.h>
 #include <sys/stat.h>
 #include <dirent.h>
 
@@ -65,9 +68,25 @@ bgit_ref_per_worktree (const char *refname)
            strncmp (refname, "refs/rewritten/", 15) == 0;
 }
 
+/* Whether REFNAME stays where refs are: no part of it is empty, "." or "..".
+   A name can come from a file that others wrote, such as packed-refs. */
+int
+bgit_ref_inside (const char *refname)
+{
+    for (const char *part = refname; ; part++) {
+        size_t len = strcspn (part, "/");
+        if (!len || (*part == '.' && (len == 1 || (len == 2 && part[1] == '.')))) return 0;
+        part += len;
+        if (!*part) return 1;
+    }
+}
+
+/* Every path of a ref and of its log is made here and in bgit_reflog_path, so
+   that no name can lead to a file that is none. */
 int
 bgit_ref_path (const bgit_repo *repo, const char *refname, char *out, size_t outsz)
 {
+    if (!bgit_ref_inside (refname)) return -1;
     const char *base = bgit_ref_per_worktree (refname) ? repo->git_dir
                                                        : repo->common_dir;
     return snprintf (out, outsz, "%s/%s", base, refname) < (int) outsz ? 0 : -1;
@@ -311,6 +330,8 @@ bgit_packed_refs_look (const bgit_repo *repo, const char *refname, char full[41]
     return 1;
 }
 
+static const char bgit_ref_zeros[] = "0000000000000000000000000000000000000000";
+
 static int
 bgit_packed_refs_read (const bgit_repo *repo, const char *refname, char full[41])
 {
@@ -326,8 +347,9 @@ bgit_ref_read (const bgit_repo *repo, const char *refname, char full[41])
     if (!line)
         return bgit_packed_refs_read (repo, refname, full);
     if (strncmp (line, "ref:", 4) == 0) { free (line); return -1; }
-    if (strlen (line) < 40 || !bgit_all_hex (line)) {
+    if (strlen (line) < 40 || !bgit_all_hex (line) || !strncmp (line, bgit_ref_zeros, 40)) {
         /* Not an object id: a malformed ref, which git also refuses. */
+        if (!strncmp (line, bgit_ref_zeros, 40)) strcpy (full, bgit_ref_zeros);
         free (line);
         return -1;
     }
@@ -438,6 +460,7 @@ int
 bgit_reflog_path (const bgit_repo *repo, const char *refname, char *out,
                   size_t outsz)
 {
+    if (!bgit_ref_inside (refname)) return -1;
     const char *base = bgit_ref_per_worktree (refname) ? repo->git_dir
                                                        : repo->common_dir;
     return snprintf (out, outsz, "%s/logs/%s", base, refname) < (int) outsz
@@ -479,16 +502,14 @@ bgit_ref_empty_dirs (const char *path)
 
 /* Where the file of a ref has its place, folders with nothing in them do not
    count. They are left when somebody could not make a ref below this one. */
-static void
+void
 bgit_ref_clear_place (const char *path)
 {
     struct stat st;
     if (lstat (path, &st) == 0 && S_ISDIR (st.st_mode)) bgit_ref_empty_dirs (path);
 }
 
-/* Lock the file PATH of a ref. Its folder can go away meanwhile, when the refs
-   in it are packed. 0, or why not. */
-static int
+int
 bgit_ref_own (bgit_lock *lock, const char *path)
 {
     int why = ENOENT;
@@ -524,14 +545,18 @@ bgit_reflog_failed (const bgit_repo *repo, const char *refname, const char *path
     return -1;
 }
 
+int bgit_logs_wanted = -1;
+
 int
 bgit_reflog_append (const bgit_repo *repo, const char *refname,
                     const char *old_sha, const char *new_sha,
                     const char *message)
 {
     /* git keeps logs for HEAD, for refs under refs/heads, refs/remotes and
-       refs/notes, and for refs/stash — whose log is the stash stack —
-       without being asked; other refs only if a log exists already. */
+       refs/notes in a repository with a working tree, or as it is told by
+       bgit_logs_wanted; for refs/stash, whose log is the stash stack, and
+       where a log exists already in any case. */
+    int wanted = bgit_logs_wanted < 0 ? !repo->bare : bgit_logs_wanted;
     char path[4096];
     const char zeroes[41] = "0000000000000000000000000000000000000000";
     if (!strcmp (refname, "HEAD") && bgit_head_logged.is) {
@@ -545,11 +570,11 @@ bgit_reflog_append (const bgit_repo *repo, const char *refname,
     /* No entry names an object that is not on the disk under its name yet: whoever
        ends the command here would leave a log that fsck calls invalid. */
     if (bgit_loose_settle () < 0) return -1;
-    int always = strcmp (refname, "HEAD") == 0 ||
-                 strcmp (refname, "refs/stash") == 0 ||
-                 strncmp (refname, "refs/heads/", 11) == 0 ||
-                 strncmp (refname, "refs/remotes/", 13) == 0 ||
-                 strncmp (refname, "refs/notes/", 11) == 0;
+    int always = wanted == 2 || strcmp (refname, "refs/stash") == 0 ||
+                 (wanted && (strcmp (refname, "HEAD") == 0 ||
+                             strncmp (refname, "refs/heads/", 11) == 0 ||
+                             strncmp (refname, "refs/remotes/", 13) == 0 ||
+                             strncmp (refname, "refs/notes/", 11) == 0));
     if (!always && access (path, F_OK) != 0) return 0;
     if (bgit_mkdir_parents (path) < 0) {
         builtin_error ("cannot create reflog directory for %s: %s", refname,
@@ -597,70 +622,6 @@ bgit_reflog_ids (const char *line, char old_id[41], char new_id[41])
     old_id[40] = '\0';
     memcpy (new_id, line + 41, 40);
     new_id[40] = '\0';
-}
-
-int
-bgit_reflog_drop (const bgit_repo *repo, const char *refname, size_t index)
-{
-    char **lines = NULL;
-    size_t n = 0;
-    if (bgit_reflog_lines (repo, refname, &lines, &n) != 0 || !n) {
-        free (lines);
-        return -1;
-    }
-    if (index >= n) {
-        for (size_t i = 0; i < n; i++) free (lines[i]);
-        free (lines);
-        return -1;
-    }
-    size_t at = n - 1 - index;      /* the reflog is oldest first */
-
-    /* The entry after the one leaving now starts where it started. */
-    if (at + 1 < n) {
-        char gone_old[41], gone_new[41], next_old[41], next_new[41];
-        bgit_reflog_ids (lines[at], gone_old, gone_new);
-        bgit_reflog_ids (lines[at + 1], next_old, next_new);
-        if (*gone_old && *next_old && strlen (lines[at + 1]) >= 81)
-            memcpy (lines[at + 1], gone_old, 40);
-    }
-
-    char path[4096];
-    int rc = -1;
-    if (bgit_reflog_path (repo, refname, path, sizeof path) == 0) {
-        if (at + 1 == n && n == 1) {
-            /* The last entry: the ref goes with it. */
-            unlink (path);
-            bgit_ref_delete (repo, refname, NULL, NULL);
-            rc = 0;
-        } else {
-            FILE *f = fopen (path, "w");
-            if (f) {
-                for (size_t i = 0; i < n; i++)
-                    if (i != at) fprintf (f, "%s\n", lines[i]);
-                rc = fclose (f) == 0 ? 0 : -1;
-            }
-            /* The ref follows the newest entry left. */
-            if (rc == 0) {
-                size_t newest = n - 1 == at ? n - 2 : n - 1;
-                char old_id[41], new_id[41];
-                bgit_reflog_ids (lines[newest], old_id, new_id);
-                if (*new_id) {
-                    char ref_path[4096];
-                    if (bgit_ref_path (repo, refname, ref_path,
-                                       sizeof ref_path) == 0) {
-                        FILE *out = fopen (ref_path, "w");
-                        if (out) {
-                            fprintf (out, "%s\n", new_id);
-                            if (fclose (out) != 0) rc = -1;
-                        } else rc = -1;
-                    }
-                }
-            }
-        }
-    }
-    for (size_t i = 0; i < n; i++) free (lines[i]);
-    free (lines);
-    return rc;
 }
 
 int
@@ -747,6 +708,8 @@ bgit_ref_check_old (const bgit_repo *repo, const char *refname,
 /* A ref can be neither made inside another one nor in place of a folder of
    them. Says so when REFNAME, which is not there, would be; takes away folders
    that are empty. */
+static const char *bgit_room_says = "error: ";
+
 static int
 bgit_ref_no_room (const bgit_repo *repo, const char *refname)
 {
@@ -768,8 +731,8 @@ bgit_ref_no_room (const bgit_repo *repo, const char *refname)
     }
     if (!*way) return 0;
     fflush (stdout);
-    fprintf (stderr, "error: cannot lock ref '%s': '%s' exists; cannot create '%s'\n", refname, way,
-             refname);
+    fprintf (stderr, "%scannot lock ref '%s': '%s' exists; cannot create '%s'\n", bgit_room_says, refname,
+             way, refname);
     return 1;
 }
 
@@ -891,6 +854,73 @@ bgit_ref_set (const bgit_repo *repo, const char *refname, const char *new_sha,
 }
 
 int
+bgit_reflog_replace (const bgit_repo *repo, const char *refname, const char *text, size_t len)
+{
+    char path[4096], lock_path[4200];
+    bgit_lock lock;
+    if (bgit_reflog_path (repo, refname, path, sizeof path) < 0) return -1;
+    if (bgit_lock_try (&lock, path, bgit_wait_ref) < 0) {
+        int why = errno;
+        snprintf (lock_path, sizeof lock_path, "%s.lock", path);
+        bgit_lock_complain ("error: ", lock_path, why);
+        return -1;
+    }
+    /* The old log stays until the new one is on the disk as a whole. */
+    if (bgit_lock_write (&lock, text, len) < 0 || bgit_lock_commit (&lock) < 0) {
+        bgit_lock_rollback (&lock);
+        return -1;
+    }
+    bgit_share (path);
+    return 0;
+}
+
+int
+bgit_reflog_drop (const bgit_repo *repo, const char *refname, size_t index, const char *id)
+{
+    char **lines = NULL, *text = NULL, old_id[41], new_id[41];
+    size_t n = 0, len = 0, at = 0;
+    int rc = -1;
+    bgit_lock lock, head;
+    /* While the ref is locked nobody adds an entry that would be lost. */
+    if (bgit_ref_lock (repo, refname, &lock, &head) < 0) return -1;
+    bgit_lock_rollback (&head);
+    if (bgit_reflog_lines (repo, refname, &lines, &n) != 0 || index >= n) goto done;
+    at = n - 1 - index;             /* the reflog is oldest first */
+    /* Somebody may have added one since INDEX was looked up. */
+    bgit_reflog_ids (lines[at], old_id, new_id);
+    if (id && strcmp (id, new_id)) goto done;
+    if (n == 1) {
+        /* The last entry: the ref goes with it. */
+        bgit_lock_rollback (&lock);
+        rc = bgit_ref_delete (repo, refname, id, NULL);
+        goto done;
+    }
+    /* The entry after the one leaving now starts where it started. */
+    if (at + 1 < n && *old_id && strlen (lines[at + 1]) >= 81) memcpy (lines[at + 1], old_id, 40);
+    for (size_t i = 0; i < n; i++) len += strlen (lines[i]) + 1;
+    if (!(text = malloc (len + 1))) goto done;
+    len = 0;
+    for (size_t i = 0; i < n; i++)
+        if (i != at) len += (size_t) sprintf (text + len, "%s\n", lines[i]);
+    /* The ref follows the newest entry left. All is written before the log
+       changes, so that a full disk leaves both as they are. */
+    bgit_reflog_ids (lines[at + 1 == n ? n - 2 : n - 1], old_id, new_id);
+    if (*new_id) {
+        char line[42];
+        int put = snprintf (line, sizeof line, "%s\n", new_id);
+        if (bgit_lock_write (&lock, line, (size_t) put) < 0) goto done;
+    }
+    if (bgit_reflog_replace (repo, refname, text, len) < 0) goto done;
+    rc = *new_id ? bgit_lock_commit (&lock) : 0;
+done:
+    bgit_lock_rollback (&lock);
+    for (size_t i = 0; i < n; i++) free (lines[i]);
+    free (lines);
+    free (text);
+    return rc;
+}
+
+int
 bgit_symref_write (const bgit_repo *repo, const char *name, const char *target,
                    const char *message)
 {
@@ -992,9 +1022,12 @@ bgit_ref_remove (const bgit_repo *repo, const char *refname, const char *old_sha
     char current[41] = "";
     int exists = 0;
     char path[4096], packed[4096], lock_path[4200];
-    if (bgit_ref_path (repo, refname, path, sizeof path) < 0 ||
-        bgit_packed_file (repo, packed, sizeof packed) < 0)
+    if (bgit_ref_path (repo, refname, path, sizeof path) < 0) {
+        fflush (stdout);
+        fprintf (stderr, "error: refusing to update ref with bad name '%s'\n", refname);
         return -1;
+    }
+    if (bgit_packed_file (repo, packed, sizeof packed) < 0) return -1;
     bgit_lock lock, head, all;
     memset (&all, 0, sizeof all);
     all.fd = -1;
@@ -1009,6 +1042,9 @@ bgit_ref_remove (const bgit_repo *repo, const char *refname, const char *old_sha
     /* One that names another ref goes itself, wherever it points. */
     char *target = NULL;
     if (symbolic && bgit_symref_read (repo, refname, &target) == 0) exists = 1;
+    /* One of nothing but zeros may go, too, where nothing is said of its id. */
+    else if (!old_sha && bgit_ref_read (repo, refname, current) < 0 &&
+             !strcmp (current, bgit_ref_zeros)) exists = 1;
     else if (bgit_ref_check_old (repo, refname, old_sha, current, &exists) < 0) goto done;
     free (target);
     if (!exists) {
@@ -1077,6 +1113,15 @@ bgit_ref_collect_add (struct bgit_ref_collect *c, const char *name,
 }
 
 void (*bgit_refs_broken) (const char *name);
+int bgit_refs_all;
+
+/* NAME is a file among the refs that holds none. */
+static int
+bgit_ref_collect_broken (struct bgit_ref_collect *c, const char *name)
+{
+    if (bgit_refs_broken) bgit_refs_broken (name);
+    return bgit_refs_all ? bgit_ref_collect_add (c, name, bgit_ref_zeros) : 0;
+}
 
 /* Walk refs/ under one git directory. */
 static int
@@ -1111,13 +1156,17 @@ bgit_refs_walk (struct bgit_ref_collect *c, const char *base,
         }
         size_t plen = strlen (prefix);
         if (plen && strncmp (name, prefix, plen) != 0) continue;
-        if (bgit_refs_broken && access (path, R_OK) < 0 && errno == EACCES) {
-            bgit_refs_broken (name);
+        if ((bgit_refs_broken || bgit_refs_all) && access (path, R_OK) < 0 && errno == EACCES) {
+            if (bgit_ref_collect_broken (c, name) < 0) { rc = -1; break; }
             continue;
         }
         char *line = bgit_first_line (path);
-        if (!line) continue;
-        if (strlen (line) >= 40 && bgit_all_hex (line)) {
+        if (!line) {
+            if (access (path, F_OK) == 0) rc = bgit_ref_collect_broken (c, name);
+            if (rc < 0) break;
+            continue;
+        }
+        if (strlen (line) >= 40 && bgit_all_hex (line) && strncmp (line, bgit_ref_zeros, 40)) {
             char sha[41];
             memcpy (sha, line, 40);
             sha[40] = '\0';
@@ -1126,10 +1175,10 @@ bgit_refs_walk (struct bgit_ref_collect *c, const char *base,
             /* A symbolic ref is listed too, standing for what it points
                at — refs/remotes/origin/HEAD is one, and git lists it. */
             char sha[41];
-            if (bgit_ref_read (c->repo, line + 5, sha) == 0 &&
+            if (bgit_ref_resolve (c->repo, name, sha, NULL) == 0 &&
                 bgit_ref_collect_add (c, name, sha) < 0)
                 rc = -1;
-        } else if (bgit_refs_broken) bgit_refs_broken (name);
+        } else rc = bgit_ref_collect_broken (c, name);
         free (line);
         if (rc < 0) break;
     }
@@ -1230,6 +1279,23 @@ bgit_packed_says (const char *packed, int *fd, struct bgit_packed_list *now,
     return one && !strcmp (one->sha, sha);
 }
 
+/* Whether a link in one of its folders leads NAME somewhere else. refs/ itself
+   may be a link, for a repository that shares all of them. */
+static int
+bgit_ref_through_link (const bgit_repo *repo, const char *name)
+{
+    char path[4096];
+    struct stat st;
+    if (bgit_ref_path (repo, name, path, sizeof path) < 0) return 1;
+    char *start = path + strlen (path) - strlen (name);
+    for (char *slash = strrchr (path, '/'); slash; slash = strrchr (path, '/')) {
+        *slash = '\0';
+        if (slash <= start || !strchr (start, '/')) return 0;
+        if (lstat (path, &st) == 0 && S_ISLNK (st.st_mode)) return 1;
+    }
+    return 0;
+}
+
 /* Remove the files of the refs in LIST that PACKED speaks for. Since it was
    written the ref may have gone and come back, or another may have packed a
    value it had in between. So a file goes only while nobody else can write
@@ -1245,6 +1311,8 @@ bgit_refs_prune (const bgit_repo *repo, const char *packed, const struct bgit_pa
         char path[4096], before[4200], lock_path[4200];
         bgit_lock own, all;
         if (!list->at[i].loose || bgit_ref_path (repo, name, path, sizeof path) < 0) continue;
+        /* What lies behind a link may be the only copy that others have. */
+        if (bgit_ref_through_link (repo, name)) continue;
         int why = bgit_ref_own (&own, path);
         if (why) {
             snprintf (before, sizeof before, "error: cannot lock ref '%s': ", name);
@@ -1273,10 +1341,10 @@ bgit_refs_prune (const bgit_repo *repo, const char *packed, const struct bgit_pa
     return rc;
 }
 
-/* Put LIST in order into the file that LOCK is for. PEELED: it says of every
+/* Put LIST in order into LOCK. PEELED: it says of every
    tag what it stands for. */
 static int
-bgit_packed_write (struct bgit_packed_list *list, bgit_lock *lock, int peeled)
+bgit_packed_put (struct bgit_packed_list *list, bgit_lock *lock, int peeled)
 {
     const char *head = peeled ? "# pack-refs with: peeled fully-peeled sorted \n"
                               : "# pack-refs with: sorted \n";
@@ -1291,7 +1359,13 @@ bgit_packed_write (struct bgit_packed_list *list, bgit_lock *lock, int peeled)
                              bgit_lock_write (lock, one->peeled, 40) < 0 ||
                              bgit_lock_write (lock, "\n", 1) < 0)) return -1;
     }
-    int rc = bgit_lock_commit (lock);
+    return 0;
+}
+
+static int
+bgit_packed_write (struct bgit_packed_list *list, bgit_lock *lock, int peeled)
+{
+    int rc = bgit_packed_put (list, lock, peeled) < 0 ? -1 : bgit_lock_commit (lock);
     bgit_packed_forget ();
     return rc;
 }
@@ -1406,7 +1480,11 @@ bgit_refs_delete (const bgit_repo *repo, const bgit_ref *refs, size_t n, int how
     rc = -1;
     for (; held < n; held++) {
         const char *name = refs[held].name;
-        if (bgit_ref_path (repo, name, path, sizeof path) < 0) goto done;
+        if (bgit_ref_path (repo, name, path, sizeof path) < 0) {
+            fflush (stdout);
+            fprintf (stderr, "%srefusing to update ref with bad name '%s'\n", says, name);
+            goto done;
+        }
         int why = bgit_ref_own (&own[held], path);
         if (!why) {
             /* There can be more of them than files that may be open. */
@@ -1532,3 +1610,5 @@ done:
     bgit_refs_free (refs, n);
     return rc;
 }
+
+#include "refs-change.h"

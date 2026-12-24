@@ -445,6 +445,8 @@ git_pick_summary (git_context *ctx, const struct git_pick *pick,
     bgit_diff_entry *entries = NULL;
     size_t n = 0;
     if (bgit_diff_trees (&ctx->odb, old_tree, new_tree, &entries, &n) == 0) {
+        format.rename_limit = BGIT_RENAME_LIMIT;
+        format.rename_limit_set = !pick->reverting;
         git_find_renames (ctx, &format, &entries, &n, 0);
         git_diff_emit (ctx, stdout, &format, entries, n, 0, "");
         bgit_diff_free (entries, n);

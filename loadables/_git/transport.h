@@ -6,7 +6,7 @@
  * object store, and the refs that name them. Objects already at the far end
  * are not copied again, which is what makes a fetch cheap.
  *
- * Nothing here speaks a protocol; that is for the phase that follows.
+ * Nothing here speaks a protocol; that is in proto.c.
  *
  * --- LICENSE ---
  * MIT License — same boilerplate as binhex.c.

@@ -66,6 +66,25 @@ class ApplyPaths(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, result.stderr)
                 self.assertEqual((self.repo / 'first').read_bytes(), b'one\n')
 
+    def test_no_room_leaves_everything_as_it_was(self):
+        # A limit for the size of a file stands for a full disk.
+        text = b''.join(b'%d some line\n' % i for i in range(9000))
+        (self.repo / 'large').write_bytes(b'one\n' + text)
+        subprocess.run([GIT, 'add', '.'], cwd=self.repo, env=self.env, check=True, timeout=15)
+        large = (b'diff --git a/large b/large\n--- a/large\n+++ b/large\n'
+                 b'@@ -1,4 +1,4 @@\n-one\n+two\n 0 some line\n 1 some line\n 2 some line\n')
+        for option in ('', '--index', '--reject', '-3'):
+            with self.subTest(option=option):
+                result = subprocess.run(
+                    [BINARY, '--noprofile', '--norc', '-c',
+                     'PATH=; trap "" XFSZ; ulimit -f 32; git apply $1', 'apply-test', option],
+                    cwd=self.repo, env=self.env, input=edit('first') + addition('new') + large,
+                    capture_output=True, timeout=15)
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((self.repo / 'first').read_bytes(), b'one\n')
+                self.assertEqual(sorted(p.name for p in self.repo.iterdir()),
+                                 ['.git', 'first', 'large'], result.stderr)
+
     def test_long_rename_source_never_reads_or_removes_a_shorter_name(self):
         directory = self.boundary_directory()
         sentinel = directory / 'abcd'
@@ -140,6 +159,35 @@ class ApplyPaths(unittest.TestCase):
                                          env=self.env)
         self.assertEqual(names, name.encode() + b'\0')
         self.assertFalse((self.repo / ('d' * 200)).exists())
+
+    def test_file_changed_meanwhile_stays(self):
+        # The filter of one file writes into another one, as a person may at that moment.
+        names = ['first', 'second', 'third']
+        for name in names:
+            (self.repo / name).write_bytes(b'one\n')
+        (self.repo / '.gitattributes').write_bytes(b'first filter=meanwhile\n')
+        subprocess.run([GIT, 'add', '.'], cwd=self.repo, env=self.env, check=True, timeout=15)
+        subprocess.run([GIT, '-c', 'user.email=t@example', '-c', 'user.name=t',
+                        'commit', '-q', '-m', 'one'],
+                       cwd=self.repo, env=self.env, check=True, timeout=15)
+        filters = ['-c', 'filter.meanwhile.clean=/usr/bin/cat', '-c',
+                   'filter.meanwhile.smudge=/usr/bin/cat; echo mine > second']
+        removal = (b'diff --git a/second b/second\ndeleted file mode 100644\n'
+                   b'--- a/second\n+++ /dev/null\n@@ -1 +0,0 @@\n-one\n')
+        for change in (edit('second'), removal):
+            for how in ([], ['--index'], ['-3'], ['--reject']):
+                with self.subTest(how=how, change=change[:60]):
+                    subprocess.run([GIT, 'reset', '-q', '--hard'], cwd=self.repo,
+                                   env=self.env, check=True, timeout=15)
+                    result = self.run_git([*filters, 'apply', *how],
+                                          edit('first') + change + edit('third'))
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(b'second: changed while the patch was applied', result.stderr)
+                    self.assertEqual((self.repo / 'second').read_bytes(), b'mine\n')
+                    self.assertEqual((self.repo / 'first').read_bytes(), b'one\n')
+                    self.assertEqual((self.repo / 'third').read_bytes(), b'one\n')
+                    self.assertEqual([], [name for name in os.listdir(self.repo)
+                                          if name.startswith('.apply-')])
 
     def test_nested_rename_strip_matches_git(self):
         nested = self.repo / 'a' / 'b'

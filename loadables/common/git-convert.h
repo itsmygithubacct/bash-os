@@ -59,6 +59,8 @@ static struct git_convert {
     bgit_index_entry *index;
     size_t n_index;
     int index_read;
+    unsigned spaces;             /* what core.whitespace says, once it was read */
+    int spaces_read;
 } git_convert;
 
 /* What the attributes of one path ask for. */
@@ -253,6 +255,20 @@ git_convert_how_release (struct git_convert_how *how)
     free (how->encoding);
 }
 
+/* What the attribute text says, or OLD, as it used to be called, where text
+   says nothing that is known. */
+static const char *
+git_convert_text_word (const char *text, const char *old)
+{
+    static const char *const known[] = { "set", "unset", "auto", "input" };
+    for (int pass = 0; pass < 2; pass++) {
+        const char *word = pass ? old : text;
+        for (int i = 0; word && i < 4; i++)
+            if (!strcmp (word, known[i])) return word;
+    }
+    return NULL;
+}
+
 static int
 git_convert_ask (const char *path, int out, struct git_convert_how *how)
 {
@@ -279,15 +295,7 @@ git_convert_ask (const char *path, int out, struct git_convert_how *how)
                    *value)
             how->encoding = savestring (value);
     }
-    /* What text used to be called says something only where text does not. */
-    static const char *const known[] = { "set", "unset", "auto", "input" };
-    for (int pass = 0; pass < 2; pass++) {
-        const char **word = pass ? &old : &text;
-        int found = 0;
-        for (int i = 0; *word && i < 4; i++) found |= !strcmp (*word, known[i]);
-        if (!found) *word = NULL;
-    }
-    if (!text) text = old;
+    text = git_convert_text_word (text, old);
     int decided = text != NULL, ends = -1;
     how->text = !text ? 0 : !strcmp (text, "unset") ? -1 : strcmp (text, "auto") != 0;
     if (how->text >= 0 && eol && !strcmp (eol, "lf")) ends = GIT_EOL_LF;
@@ -309,6 +317,48 @@ git_convert_ask (const char *path, int out, struct git_convert_how *how)
     }
     rules->n_values = 0;
     return how->filter || how->encoding || how->ident || how->text >= 0;
+}
+
+/* RULE as the words in TEXT have it, which must not contradict each other. */
+static unsigned
+git_space_rule_read (const char *text, unsigned rule)
+{
+    if (text && bgit_space_rule (text, &rule) < 0) {
+        git_fatal ("cannot enforce both tab-in-indent and indent-with-non-tab");
+        git_convert_die ();
+    }
+    return rule;
+}
+
+/* What whitespace is a mistake in the file PATH: its attribute says it, or
+   core.whitespace. */
+static unsigned
+git_space_rule_of (const char *path)
+{
+    if (!git_convert.spaces_read)
+        git_convert.spaces = git_space_rule_read (bgit_config_get (git_convert.cfg, "core.whitespace"),
+                                                  BGIT_SPACE_USUAL);
+    git_convert.spaces_read = 1;
+    unsigned rule = git_convert.spaces;
+    git_convert_load_rules (path, 0);
+    struct git_attr_state *rules = &git_convert.rules;
+    for (size_t i = rules->n_rules; i--;)
+        if (git_attr_match (&rules->rules[i], path))
+            git_attr_words (rules, rules->rules[i].words, 0);
+    for (size_t i = 0; i < rules->n_values; i++) {
+        const char *value = rules->values[i].value;
+        if (value && !strcmp (rules->values[i].name, "whitespace")) {
+            if (!rules->values[i].given && !strcmp (value, "set"))
+                rule = (rule & BGIT_SPACE_WIDTH) | BGIT_SPACE_END | BGIT_SPACE_EOF |
+                       BGIT_SPACE_BEFORE_TAB | BGIT_SPACE_NO_TAB;
+            else if (!rules->values[i].given && !strcmp (value, "unset")) rule &= BGIT_SPACE_WIDTH;
+            else rule = git_space_rule_read (value, rule);
+        }
+        free (rules->values[i].name);
+        free (rules->values[i].value);
+    }
+    rules->n_values = 0;
+    return rule;
 }
 
 /* ---- line ends ---------------------------------------------------------- */
@@ -336,6 +386,13 @@ git_eol_count (const unsigned char *data, size_t len, struct git_eol_count *coun
     /* The mark DOS ends a text with is none against it. */
     if (len && data[len - 1] == 26) odd--;
     count->binary = count->cr || zero || plain / 128 < odd;
+}
+
+/* From here on nothing that is in the index counts, as for hash-object. */
+static void
+git_convert_without_index (void)
+{
+    git_convert.index_read = 1;
 }
 
 /* Whether the index has PATH with CRLF, so that it is meant to have it. */
@@ -373,7 +430,7 @@ git_convert_safe (const char *path, const struct git_convert_how *how, int flags
                   struct git_eol_count before, int strip)
 {
     int wish = git_convert.safecrlf;
-    if (wish == GIT_SAFECRLF_NO || !(flags & BGIT_CONVERT_TELL) ||
+    if (wish == GIT_SAFECRLF_NO || git_convert_hushed || !(flags & BGIT_CONVERT_TELL) ||
         (flags & BGIT_CONVERT_AGAIN))
         return;
     struct git_eol_count after = before;
@@ -400,7 +457,7 @@ static void
 git_convert_strip_cr (const char *path, const struct git_convert_how *how, int flags,
                       unsigned char *data, size_t *len)
 {
-    if (how->text < 0 || !*len) return;
+    if (how->text < 0 || !*len || flags & BGIT_CONVERT_CRLF) return;
     struct git_eol_count count;
     git_eol_count (data, *len, &count);
     int strip = count.crlf > 0;
@@ -1249,6 +1306,7 @@ git_convert_use (git_context *ctx)
 {
     git_convert_set (&ctx->repo, &ctx->odb, &ctx->cfg);
     git_convert.prefix = ctx->prefix;
+    git_convert.spaces_read = 0;
     bgit_convert_in = git_convert_in;
     bgit_convert_out = git_convert_out;
     bgit_convert_result = git_convert_result;
@@ -1256,6 +1314,7 @@ git_convert_use (git_context *ctx)
     bgit_convert_leave = git_convert_leave;
     git_merge_attr_use ();
     git_diff_attr_use ();
+    bgit_space_rule_for = git_space_rule_of;
 }
 
 /* ---- the messages of commits -------------------------------------------- */

@@ -1051,7 +1051,6 @@ bgit_checkout_edited (const bgit_repo *repo, bgit_odb *odb, const bgit_index_ent
     return S_ISDIR (st.st_mode) || !bgit_worktree_matches (odb, full, &plain, &st);
 }
 
-
 /* What stands where the file PATH is to come back to a sparse checkout? Returns
    0: nothing, or a file above it that IGNORE covers, which gives way as with every
    checkout; 1: something at the path itself; 2: a file or a link in the place of a

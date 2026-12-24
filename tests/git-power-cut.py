@@ -31,6 +31,11 @@ CASES = (
     ('add and commit', 'git add . && git commit -qm next'),
     ('amend', 'git add . && git commit -q --amend -m other'),
     ('stash', 'git stash -q'),
+    ('add -p', 'printf "y\\ny\\ny\\ny\\n" | git add -p >/dev/null'),
+    ('commit -p', 'printf "y\\ny\\ny\\ny\\n" | git commit -p -m next'),
+    ('stash -p', 'printf "y\\ny\\ny\\ny\\n" | git stash push -p >/dev/null'),
+    ('stash drop', 'git stash drop -q 1'),
+    ('branch -m', 'git branch -m side other 2>/dev/null || git rev-parse -q --verify other >/dev/null'),
     ('merge', 'git checkout -q -- . && git merge -q -m merged side'),
     ('rebase', 'git checkout -q -- . && git rebase -q side'),
     ('cherry-pick', 'git checkout -q -- . && git cherry-pick side >/dev/null'),
@@ -77,8 +82,10 @@ def prepare(top):
     git('add .', r), git('commit -qm three', r)
     open(r + '/new', 'w').write('only in a reflog\n')
     git('commit -qam lost', r), git('reset -q --hard HEAD~1', r), git('checkout -q main', r)
-    open(r + '/a/f3', 'a').write('stashed\n')
-    git('stash -q', r), git('worktree add -q --detach ../w', r)
+    for i in range(3):
+        open(r + '/a/f3', 'a').write(f'stashed {i}\n')
+        git('stash -q', r)
+    git('worktree add -q --detach ../w', r)
     open(top + '/w/staged', 'w').write('staged\n')
     git('add staged', top + '/w')
     git(f'clone -q --no-local -b main {r} {top}/o', top), open(top + '/o/far', 'w').write('far\n')
@@ -97,7 +104,18 @@ def held(top):
     return out
 
 
-def sound(name, top, before, line):
+def names(top):
+    """What each branch and each stash names."""
+    return set(git('for-each-ref --format=%(objectname) refs/heads', top + '/r').stdout.split()), \
+        git('stash list --format=%H', top + '/r').stdout.split()
+
+
+def sound(name, top, before, line, named):
+    heads, stashes = names(top)
+    if name != 'stash drop' and [x for x in named[1] if x not in stashes] or len(stashes) < len(named[1]) - (name == 'stash drop'):
+        return f'stashes: {len(stashes)} of {len(named[1])}'
+    if name == 'branch -m' and named[0] - heads:
+        return 'a branch is gone'
     said = git('fsck --full --strict', top + '/r')
     wrong = [x for x in said.stdout.split('\n') if x and not re.match(r'dangling |notice:|Checking', x)]
     if said.returncode or wrong:
@@ -123,7 +141,7 @@ def sound(name, top, before, line):
         shutil.rmtree(top + '/r/.git/rebase-merge', ignore_errors=True)
         git('reset -q --hard', top + '/r'), git('clean -fdq', top + '/r')
     code, said = ours(line, top + '/r')
-    if code and not re.search('nothing (added )?to commit|No local changes|working tree clean|cherry-pick is now empty', said):
+    if code and not re.search('nothing (added )?to commit|no changes added to commit|No local changes|working tree clean|cherry-pick is now empty', said):
         return f'again: {code} {said[:300]}'
     return git('fsck --full --strict', top + '/r').returncode and 'fsck after the second try'
 
@@ -150,13 +168,13 @@ def main():
             for w in (work + '/w/.git', work + '/r/.git/worktrees/w/gitdir'):
                 text = open(w).read().replace(top + '/base', work)
                 open(w, 'w').write(text)
-            before = held(work)
+            before, named = held(work), names(work)
             if wait is None:
                 with open(work + '/state', 'wb') as f:
                     f.truncate(8 << 20)
                 more = {'LD_PRELOAD': shim, 'CUT_AT': str(at), 'CUT_STATE': work + '/state', **(more or {})}
             code, said = ours(line, work + '/r', more or {}, wait=wait)
-            wrong = f'status {code}: {said[:300]}' if code not in (0, -signal.SIGKILL) else sound(name, work, before, line)
+            wrong = f'status {code}: {said[:300]}' if code not in (0, -signal.SIGKILL) else sound(name, work, before, line, named)
             shutil.rmtree(os.path.dirname(work))
             return code != 0, wrong
 

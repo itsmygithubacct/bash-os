@@ -180,23 +180,6 @@ bgit_side_read (bgit_odb *odb, const bgit_repo *repo, const char *sha,
     return side->state;
 }
 
-int
-bgit_similarity (bgit_odb *odb, const char *old_sha, const char *new_sha)
-{
-    if (old_sha && new_sha && *old_sha && !strcmp (old_sha, new_sha))
-        return BGIT_RENAME_MAX_SCORE;
-    struct bgit_side was, now;
-    memset (&was, 0, sizeof was);
-    memset (&now, 0, sizeof now);
-    int score = 0;
-    if (bgit_side_read (odb, NULL, old_sha, NULL, &was) > 0 &&
-        bgit_side_read (odb, NULL, new_sha, NULL, &now) > 0)
-        score = bgit_score_chunks (&was.chunks, &now.chunks, BGIT_RENAME_THRESHOLD);
-    free (was.chunks.items);
-    free (now.chunks.items);
-    return score;
-}
-
 unsigned long
 bgit_damage (const char *from, size_t from_len, const char *to, size_t to_len)
 {
@@ -344,6 +327,8 @@ bgit_put_together (bgit_diff_entry *list, size_t *n, int sought)
 struct bgit_source {
     const bgit_diff_entry *entry;
     int used;                 /* how many are from it, itself included */
+    int taken;                /* a new file was paired with it */
+    int same;                 /* one of the same content */
     struct bgit_side side;
 };
 
@@ -371,6 +356,18 @@ bgit_pair_cmp (const void *a, const void *b)
     return left->order < right->order ? -1 : 1;
 }
 
+struct bgit_rename_cut bgit_rename_cut;
+
+int
+bgit_rename_limit (const bgit_config *cfg, const char *key)
+{
+    int limit = 0;
+    const char *value = bgit_config_get (cfg, key);
+    if (!value) value = bgit_config_get (cfg, "diff.renamelimit");
+    if (!value || bgit_config_number (value, &limit)) return 0;
+    return limit > 0 ? limit : -1;
+}
+
 static const char *
 bgit_last_name (const char *path)
 {
@@ -391,7 +388,35 @@ bgit_pair_up (bgit_diff_entry *added, struct bgit_source *source, int score)
     added->old_mode = source->entry->old_mode;
     memcpy (added->old_sha, source->entry->old_sha, 41);
     source->used++;
+    source->taken = 1;
     return 0;
+}
+
+/* One of the sources or of the entries, by what it is looked for with. */
+struct bgit_named {
+    const char *name;
+    size_t at;
+};
+
+static int
+bgit_named_cmp (const void *a, const void *b)
+{
+    const struct bgit_named *left = a, *right = b;
+    int order = strcmp (left->name, right->name);
+    return order ? order : left->at < right->at ? -1 : 1;
+}
+
+/* The first of the N in LIST that has NAME, or would come after it. */
+static size_t
+bgit_named_first (const struct bgit_named *list, size_t n, const char *name)
+{
+    size_t low = 0, high = n;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        if (strcmp (list[middle].name, name) < 0) low = middle + 1;
+        else high = middle;
+    }
+    return low;
 }
 
 /* What a search needs to read files with. */
@@ -400,8 +425,16 @@ struct bgit_search {
     const bgit_repo *repo;
     int minimum;
     int worktree_gone;             /* the working tree is the old side */
+    const char *only;              /* the one new file that counts, or NULL */
     struct bgit_side *added;       /* for each entry */
 };
+
+/* Is ENTRY a new file that nothing was found for yet? */
+static int
+bgit_wanting (const struct bgit_search *search, const bgit_diff_entry *entry)
+{
+    return entry->status == 'A' && (!search->only || !strcmp (search->only, entry->path));
+}
 
 static int
 bgit_score (const struct bgit_search *search, struct bgit_source *source,
@@ -425,27 +458,37 @@ bgit_pair_names (const struct bgit_search *search, bgit_diff_entry *list,
                  size_t count, struct bgit_source *sources, size_t n_sources)
 {
     int enough = search->minimum + (BGIT_RENAME_MAX_SCORE - search->minimum) / 2;
-    for (size_t i = 0; i < n_sources; i++) {
-        if (sources[i].used || !bgit_regular (sources[i].entry->old_mode)) continue;
-        const char *name = bgit_last_name (sources[i].entry->path);
-        size_t found = count, many = 0;
-        for (size_t k = 0; k < n_sources && !many; k++)
-            many = k != i && !sources[k].used &&
-                   !strcmp (bgit_last_name (sources[k].entry->path), name);
-        for (size_t k = 0; k < count && !many; k++) {
-            if (list[k].status != 'A' ||
-                strcmp (bgit_last_name (list[k].path), name))
-                continue;
-            many = found < count;
-            found = k;
-        }
-        if (many || found == count || !bgit_regular (list[found].new_mode))
+    struct bgit_named *gone = malloc ((n_sources + 1) * sizeof *gone),
+                      *fresh = malloc ((count + 1) * sizeof *fresh);
+    size_t n_gone = 0, n_fresh = 0;
+    int status = gone && fresh ? 0 : -1;
+    for (size_t i = 0; !status && i < n_sources; i++)
+        if (!sources[i].used)
+            gone[n_gone++] = (struct bgit_named) { bgit_last_name (sources[i].entry->path), i };
+    for (size_t i = 0; !status && i < count; i++)
+        if (bgit_wanting (search, &list[i]))
+            fresh[n_fresh++] = (struct bgit_named) { bgit_last_name (list[i].path), i };
+    if (n_gone > 1) qsort (gone, n_gone, sizeof *gone, bgit_named_cmp);
+    if (n_fresh > 1) qsort (fresh, n_fresh, sizeof *fresh, bgit_named_cmp);
+    for (size_t i = 0; !status && i < n_gone; i++) {
+        const char *name = gone[i].name;
+        struct bgit_source *source = &sources[gone[i].at];
+        if ((i && !strcmp (gone[i - 1].name, name)) ||
+            (i + 1 < n_gone && !strcmp (gone[i + 1].name, name)))
             continue;
-        int score = bgit_score (search, &sources[i], &list[found], found);
-        if (score >= enough && bgit_pair_up (&list[found], &sources[i], score) < 0)
-            return -1;
+        size_t k = bgit_named_first (fresh, n_fresh, name);
+        if (k == n_fresh || strcmp (fresh[k].name, name) ||
+            (k + 1 < n_fresh && !strcmp (fresh[k + 1].name, name)))
+            continue;
+        bgit_diff_entry *added = &list[fresh[k].at];
+        if (!bgit_regular (source->entry->old_mode) || !bgit_regular (added->new_mode))
+            continue;
+        int score = bgit_score (search, source, added, fresh[k].at);
+        if (score >= enough) status = bgit_pair_up (added, source, score);
     }
-    return 0;
+    free (gone);
+    free (fresh);
+    return status;
 }
 
 int
@@ -465,7 +508,8 @@ bgit_detect_moves (bgit_odb *odb, const bgit_repo *repo,
     int minimum = options->minimum ? options->minimum : BGIT_RENAME_THRESHOLD;
     int broken = 0, status = -1;
     for (size_t i = 0; i < count; i++) {
-        n_added += list[i].status == 'A';
+        n_added += list[i].status == 'A' &&
+                   (!options->only || !strcmp (options->only, list[i].path));
         broken |= list[i].broken;
     }
     if (!n_added) return 0;
@@ -474,8 +518,9 @@ bgit_detect_moves (bgit_odb *odb, const bgit_repo *repo,
     struct bgit_source *sources =
         calloc (count + options->n_others + 1, sizeof *sources);
     struct bgit_pair *pairs = NULL;
+    struct bgit_named *same = NULL;
     size_t n_pairs = 0, cap = 0;
-    struct bgit_search search = { odb, repo, minimum, options->gone_in_worktree,
+    struct bgit_search search = { odb, repo, minimum, options->gone_in_worktree, options->only,
                                   calloc (count + 1, sizeof (struct bgit_side)) };
     if (!sources || !search.added) goto oom;
     for (size_t i = 0; i < count; i++) {
@@ -503,14 +548,21 @@ bgit_detect_moves (bgit_odb *odb, const bgit_repo *repo,
     /* Content that is the same on both sides pairs first, as git pairs it,
        and the search for near matches never reconsiders those. One nothing
        came from yet is preferred, and then one of the same name. */
+    same = malloc ((n_sources + 1) * sizeof *same);
+    if (!same) goto oom;
+    for (size_t k = 0; k < n_sources; k++)
+        same[k] = (struct bgit_named) { sources[k].entry->old_sha, k };
+    if (n_sources > 1) qsort (same, n_sources, sizeof *same, bgit_named_cmp);
     for (size_t added = 0; added < count; added++) {
-        if (list[added].status != 'A') continue;
+        if (!bgit_wanting (&search, &list[added])) continue;
         size_t best = 0;
         int best_worth = -1;
-        for (size_t k = 0; k < n_sources && best_worth < 2; k++) {
+        for (size_t at = bgit_named_first (same, n_sources, list[added].new_sha);
+             *list[added].new_sha && at < n_sources && best_worth < 2 &&
+             !strcmp (same[at].name, list[added].new_sha); at++) {
+            size_t k = same[at].at;
             const bgit_diff_entry *was = sources[k].entry;
-            if (strcmp (was->old_sha, list[added].new_sha) || !*was->old_sha ||
-                (sources[k].used && !options->copies))
+            if ((sources[k].used && !options->copies) || !*was->old_sha)
                 continue;
             if ((!bgit_regular (was->old_mode) ||
                  !bgit_regular (list[added].new_mode)) &&
@@ -521,22 +573,45 @@ bgit_detect_moves (bgit_odb *odb, const bgit_repo *repo,
                                  bgit_last_name (list[added].path));
             if (worth > best_worth) { best = k; best_worth = worth; }
         }
-        if (best_worth >= 0 &&
-            bgit_pair_up (&list[added], &sources[best], BGIT_RENAME_MAX_SCORE) < 0)
-            goto oom;
+        if (best_worth < 0) continue;
+        if (bgit_pair_up (&list[added], &sources[best], BGIT_RENAME_MAX_SCORE) < 0) goto oom;
+        sources[best].same = 1;
     }
     if (minimum >= BGIT_RENAME_MAX_SCORE) goto settle;
     if (!wide &&
         bgit_pair_names (&search, list, count, sources, n_sources) < 0)
         goto oom;
 
+    /* What is left is compared each with each, unless that is too much. Files that
+       nothing happened to are the first to be left out of it. */
+    int limit = options->limit ? options->limit : BGIT_RENAME_LIMIT;
+    size_t left = 0, from = 0, n_near = n_sources;
+    if (options->counts && limit > 0) {
+        /* A file that kept its name and only went elsewhere is not looked at by git
+           where that changes nothing for the merge; the new one still counts. */
+        for (size_t k = 0; k < n_sources; k++) {
+            int counts = options->counts (options->counts_ctx, sources[k].entry->path);
+            if (sources[k].used) left += !counts && !sources[k].same;
+            else from += counts;
+        }
+    } else
+        for (size_t k = 0; k < n_sources; k++) from += options->copies || !sources[k].used;
+    for (size_t i = 0; i < count; i++) left += bgit_wanting (&search, &list[i]);
+    if (limit > 0 && left && from && left > (size_t) limit * (size_t) limit / from) {
+        size_t needed = left > from ? left : from, others = options->copies ? options->n_others : 0;
+        if ((size_t) bgit_rename_cut.needed < needed) bgit_rename_cut.needed = (int) needed;
+        if (!others || left * (from - others) > (size_t) limit * (size_t) limit) goto settle;
+        bgit_rename_cut.changed_only = 1;
+        n_near -= others;
+    }
+
     /* Then the near matches, best first. Of each new file only the four best
        are kept in mind. */
     for (size_t added = 0; added < count; added++) {
-        if (list[added].status != 'A' || !bgit_regular (list[added].new_mode))
+        if (!bgit_wanting (&search, &list[added]) || !bgit_regular (list[added].new_mode))
             continue;
         size_t first = n_pairs;
-        for (size_t k = 0; k < n_sources; k++) {
+        for (size_t k = 0; k < n_near; k++) {
             const bgit_diff_entry *was = sources[k].entry;
             if ((sources[k].used && !wide) || !bgit_regular (was->old_mode))
                 continue;
@@ -568,6 +643,9 @@ bgit_detect_moves (bgit_odb *odb, const bgit_repo *repo,
             pairs[at] = pair;
             if (at == n_pairs) n_pairs++;
         }
+        /* It is not needed again. */
+        free (search.added[added].chunks.items);
+        memset (&search.added[added], 0, sizeof search.added[added]);
     }
     if (n_pairs > 1) qsort (pairs, n_pairs, sizeof *pairs, bgit_pair_cmp);
     /* What is gone goes to one new file before anything is said to have been
@@ -608,17 +686,10 @@ settle:
     /* The deletions that were paired away are no longer changes of their
        own. */
     size_t kept = 0;
-    for (size_t i = 0; i < count; i++) {
-        int away = 0;
-        for (size_t k = 0; list[i].status == 'D' && !list[i].broken && k < count && !away; k++)
-            away = list[k].from && list[k].status != 'D' && k != i &&
-                   (list[k].status == 'R' || list[k].status == 'C') &&
-                   !strcmp (list[k].from, list[i].path);
-        if (away) {
-            /* Out of the way now, dropped when nothing looks at it. */
-            list[i].status = 0;
-        }
-    }
+    for (size_t k = 0; k < n_sources; k++)
+        if (sources[k].taken && sources[k].entry->status == 'D' &&
+            !sources[k].entry->broken)
+            list[sources[k].entry - list].status = 0;
     for (size_t i = 0; i < count; i++) {
         if (!list[i].status) {
             free (list[i].path);
@@ -637,6 +708,7 @@ oom:
         free (search.added[i].chunks.items);
     free (search.added);
     free (pairs);
+    free (same);
     free (sources);
     return status;
 }

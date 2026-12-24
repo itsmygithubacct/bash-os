@@ -18,6 +18,7 @@
 
 #include "bos-gnu-help.h"
 #include "ext-change.h"
+#include "ext-fast.h"
 #include "ext-fill.h"
 #include "ext-fs.h"
 #include "ext-mounted.h"
@@ -89,9 +90,12 @@ static int ck_rounds = -1;              /* a file in memory: these two for the n
 static struct xw_bits ck_first, ck_last;        /* in the parent, by pieces of 1024 bytes */
 #define CK_FIRST ((uint64_t) 1 << 63)
 #define CK_LAST ((uint64_t) 1 << 62)
+enum { CK_LOG = 1, CK_FAST = 2 };       /* what of the journal was replayed */
 
 static int ck_kept_block (uint64_t block);
 static int ck_resize_anew;
+static uint64_t ck_head_at;             /* in the parent: the first piece of the journal, that goes last of all; and how many */
+static uint32_t ck_head_pieces;
 static void ck_die (const char *format, ...) __attribute__ ((noreturn, format (printf, 1, 2)));
 
 /* When a piece of 1024 bytes is written. First the places that nobody had: the copies are there
@@ -171,6 +175,8 @@ ck_recall (void)
 static int
 ck_stage (uint64_t piece)
 {
+    if (piece - ck_head_at < ck_head_pieces)
+        return 3;
     return xw_bits_get (&ck_first, piece) ? 0 : xw_bits_get (&ck_last, piece) ? 2 : 1;
 }
 
@@ -2400,7 +2406,17 @@ ck_folder_inside (uint32_t number, const unsigned char *inode)
     int r;
 
     if (xf_g32 (inode + 32) & 0x10000000)
-        return 0;
+    {   /* the number of the folder above, and names that fill the rest */
+        const unsigned char *names = inode + 44, *e;
+        size_t next = 0;
+
+        if (!(ck_fs.incompat & FI_INLINE) || xf_g32 (inode + 40) == 0 || xf_g32 (inode + 40) > ck_fs.inodes || xg_length (inode) < 60)
+            return 0;
+        while (ck_entry (names, 56, &next, &e))
+            if (xf_g32 (e) > ck_fs.inodes || (xf_g32 (e) && (e[6] == 0 || memchr (e + 8, '/', e[6]) || memchr (e + 8, '\0', e[6]))))
+                return 0;
+        return next == 56;
+    }
     if (!(xf_g32 (inode + 32) & 0x80000))
         at = xf_g32 (inode + 40);
     else if (xf_g16 (inode + 40) == 0xF30A && xf_g16 (inode + 42) && xf_g16 (inode + 42) <= 4 && xf_g16 (inode + 46) <= 5)
@@ -2621,6 +2637,32 @@ ck_one_inode (uint32_t number, unsigned char *inode)
             ck_put (number, inode);
         return;
     }
+    for (int which = 0; which < 4; which++)
+    {   /* A number that nothing reads, but that names a file of somebody: with the
+           feature set one day, the file would be taken for one of the system. */
+        static const struct { int field; const char *what; } left[] = {
+            { SB_ORPHAN_FILE, "orphan file" }, { SB_PROJECT_QUOTA, "project quota file" },
+            { SB_USER_QUOTA, "user quota file" }, { SB_GROUP_QUOTA, "group quota file" } };
+        unsigned char *b;
+        uint64_t at;
+        int its = 0;
+
+        if (number < own || number != xf_g32 (ck_fs.sb + left[which].field)
+            || (which == 0 ? (ck_fs.compat & FC_ORPHAN_FILE) != 0 : ck_fs.ro_compat & FR_QUOTA || (which == 1 && ck_fs.ro_compat & FR_PROJECT)))
+            continue;
+        if (which < 2 && mode == 0100000)
+        {   /* perhaps it is that file; then it goes, below */
+            b = xf_alloc (ck_fs.bs);
+            at = xf_file_block (&ck_fs, inode, 0);
+            its = !ck_place (at) || xf_read (&ck_fs, at, b) || (which ? xf_g32 (b) == 0xD9C03F14 : xf_g32 (b + ck_fs.bs - 8) == 0x0B10CA04);
+            free (b);
+        }
+        if (!its && ck_ask (CK_PREEN, &ck_clear, "The superblock has inode %u as %s, but does not use one.  ", number, left[which].what) && !ck_no)
+        {
+            xf_p32 (ck_fs.sb + left[which].field, 0);
+            ck_wrote = 1;
+        }
+    }
     for (int which = 0; which < 2; which++)
     {
         int field = which ? SB_PROJECT_QUOTA : SB_ORPHAN_FILE, right;
@@ -2828,6 +2870,12 @@ ck_one_inode (uint32_t number, unsigned char *inode)
     }
     if (flags & 0x1000 && m.dir && !(xf_g32 (inode + 32) & 0x10000000) && ck_htree (number, inode))
         m.changed = 1;
+    else if (flags & 0x1000 && m.dir && xf_g32 (inode + 32) & 0x10000000 && !keep
+             && ck_ask (CK_PREEN, &ck_index, "HTREE directory inode %u has an invalid root node.\n", number))
+    {   /* there is no index inside an inode */
+        xf_p32 (inode + 32, xf_g32 (inode + 32) & ~0x1000u);
+        m.changed = 1;
+    }
     if (flags & 0x1000 && !m.dir && ck_ask (CK_PREEN, &ck_index, "Inode %u has INDEX_FL flag set but is not a directory.\n", number))
     {
         xf_p32 (inode + 32, xf_g32 (inode + 32) & ~0x1000u);
@@ -5174,110 +5222,6 @@ static void ck_find_doubles (void);
 
 /* ---- the index of a folder: does each name lie where its hash leads? ---- */
 
-/* COUNT words from the N bytes at NAME; what is missing is filled with the length. */
-static void
-ck_hash_words (const unsigned char *name, size_t n, int plain, uint32_t *words, size_t count)
-{
-    uint32_t fill = (uint32_t) (n & 0xff) * 0x01010101u, word = fill;
-    size_t have = 0;
-
-    for (size_t i = 0; i < count; i++)
-        words[i] = fill;
-    for (size_t i = 0; i < n && i < count * 4; i++)
-    {
-        word = (word << 8) + (plain ? name[i] : (uint32_t) (int32_t) (signed char) name[i]);
-        if (i % 4 == 3)
-        {
-            words[have++] = word;
-            word = fill;
-        }
-    }
-    if (have < count)
-        words[have] = word;
-}
-
-/* Three rounds of MD4 with eight words. */
-static void
-ck_hash_md4 (uint32_t *sum, const uint32_t *words)
-{
-    static const unsigned char order[3][8] = { { 0, 1, 2, 3, 4, 5, 6, 7 }, { 1, 3, 5, 7, 0, 2, 4, 6 }, { 3, 7, 2, 6, 1, 5, 0, 4 } },
-                               turns[3][4] = { { 3, 7, 11, 19 }, { 3, 5, 9, 13 }, { 3, 9, 11, 15 } };
-    static const uint32_t more[3] = { 0, 0x5A827999, 0x6ED9EBA1 };
-    uint32_t v[4] = { sum[0], sum[1], sum[2], sum[3] };
-
-    for (int round = 0; round < 3; round++)
-        for (int i = 0; i < 8; i++)
-        {
-            uint32_t *to = v + (4 - i % 4) % 4, x = v[(5 - i % 4) % 4], y = v[(6 - i % 4) % 4], z = v[(7 - i % 4) % 4], mix;
-            int by = turns[round][i % 4];
-
-            mix = round == 0 ? (x & y) | (~x & z) : round == 1 ? (x & y) | (x & z) | (y & z) : x ^ y ^ z;
-            mix += *to + words[order[round][i]] + more[round];
-            *to = mix << by | mix >> (32 - by);
-        }
-    for (int i = 0; i < 4; i++)
-        sum[i] += v[i];
-}
-
-/* Sixteen rounds of TEA with four words as the key. */
-static void
-ck_hash_tea (uint32_t *sum, const uint32_t *words)
-{
-    uint32_t a = sum[0], b = sum[1], add = 0;
-
-    for (int i = 0; i < 16; i++)
-    {
-        add += 0x9E3779B9;
-        a += ((b << 4) + words[0]) ^ (b + add) ^ ((b >> 5) + words[1]);
-        b += ((a << 4) + words[2]) ^ (a + add) ^ ((a >> 5) + words[3]);
-    }
-    sum[0] += a;
-    sum[1] += b;
-}
-
-/* The hash that the index has for a name. KIND: 0 the old one, 1 half MD4, 2 TEA; PLAIN: the
-   bytes count from 0 to 255. */
-static uint32_t
-ck_name_hash (const unsigned char *name, size_t n, int kind, int plain)
-{
-    uint32_t sum[4] = { 0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476 }, words[8], hash;
-
-    if (!xf_is_zero (ck_fs.sb + SB_HASH_SEED, 16))
-        for (int i = 0; i < 4; i++)
-            sum[i] = xf_g32 (ck_fs.sb + SB_HASH_SEED + i * 4);
-    if (kind == 0)
-    {
-        uint32_t last = 0x12A3FE2D, older = 0x37ABE8F9;
-
-        for (size_t i = 0; i < n; i++)
-        {
-            uint32_t next = older + (last ^ (plain ? name[i] : (uint32_t) (int32_t) (signed char) name[i]) * 7152373u);
-
-            if (next & 0x80000000)
-                next -= 0x7FFFFFFF;
-            older = last;
-            last = next;
-        }
-        hash = last << 1;
-    }
-    else
-    {
-        size_t step = kind == 1 ? 32 : 16;
-
-        for (size_t at = 0; at < n; at += step)
-        {
-            ck_hash_words (name + at, n - at, plain, words, step / 4);
-            if (kind == 1)
-                ck_hash_md4 (sum, words);
-            else
-                ck_hash_tea (sum, words);
-        }
-        hash = sum[kind == 1];
-    }
-    hash &= ~1u;
-    return hash == 0xFFFFFFFE ? 0xFFFFFFFC : hash;     /* that one means the end */
-}
-
 /* The names below BLOCK of an index lie between LOW and HIGH. WRONG, by block: 1 too low, 2 too high. */
 static void
 ck_index_names (const unsigned char *inode, const unsigned char *block, size_t from, int levels, uint32_t low, uint32_t high, int kind, int plain,
@@ -5302,7 +5246,7 @@ ck_index_names (const unsigned char *inode, const unsigned char *block, size_t f
             while (ck_entry (b, ck_fs.bs, &next, &e))
                 if (xf_g32 (e) && e[6])
                 {
-                    uint32_t hash = ck_name_hash (e + 8, e[6], kind, plain);
+                    uint32_t hash = xn_hash (ck_fs.sb, e + 8, e[6], kind, plain);
 
                     if (hash < (first & ~1u))
                         wrong[number] |= 1;
@@ -6917,6 +6861,8 @@ ck_journal_lost (uint64_t block)
     printf ("JBD2: Invalid checksum recovering data block %llu in log\n", (unsigned long long) block);
 }
 
+#define CK_FAST_TEXT "The journal of %s has fast commits that cannot be replayed here (%s): mount it once"
+
 /* What the journal still holds goes to its places. */
 static int
 ck_replay (struct xw *w, struct xj_end *say)
@@ -6932,11 +6878,69 @@ ck_replay (struct xw *w, struct xj_end *say)
         return r;
     xf_p16 (sb + SB_STATE, xf_g16 (sb + SB_STATE) | mark);
     /* The journal may have held the superblock too. */
-    xf_p32 (sb + SB_INCOMPAT, xf_g32 (sb + SB_INCOMPAT) & ~(uint32_t) FI_RECOVER);
+    xf_p32 (sb + SB_INCOMPAT, say->keep ? xf_g32 (sb + SB_INCOMPAT) | FI_RECOVER : xf_g32 (sb + SB_INCOMPAT) & ~(uint32_t) FI_RECOVER);
     if (xf_g32 (sb + SB_RO_COMPAT) & FR_CSUM)
         xf_p32 (sb + SB_CSUM, xf_super_csum (sb));
     r = xf_pwrite (x->fd, sb, sizeof sb, 1024);
     return r == 0 && fsync (x->fd) < 0 && errno != EINVAL ? errno : r;
+}
+
+/* What a transaction of ours is made of: blocks as they are when all is written. */
+struct ck_way { int fd; uint64_t base; uint32_t bs; const unsigned char *super; };
+
+static int
+ck_way_give (void *data, uint64_t block, unsigned char *to)
+{
+    const struct ck_way *way = data;
+    uint64_t at = way->base + block * way->bs;
+    int r = xf_pread (way->fd, to, way->bs, at);
+
+    if (r == 0 && block == 1024 / way->bs)
+        memcpy (to + 1024 % way->bs, way->super, 1024);
+    return r < 0 ? EIO : r;
+}
+
+static int
+ck_way_take (void *data, uint64_t block, unsigned char *to)
+{
+    const struct ck_way *way = data;
+    int r = xf_pread_now (way->fd, to, way->bs, way->base + block * way->bs);
+
+    return r < 0 ? EIO : r;
+}
+
+static int
+ck_way_put (void *data, uint64_t block, const unsigned char *from)
+{
+    const struct ck_way *way = data;
+
+    return xf_pwrite_now (way->fd, from, way->bs, way->base + block * way->bs);
+}
+
+static int
+ck_way_sync (void *data)
+{
+    const struct ck_way *way = data;
+
+    return fsync (way->fd) < 0 && errno != EINVAL ? errno : 0;
+}
+
+/* The blocks of Y that are held, in their order, and the one of the superblock. */
+static uint64_t *
+ck_held_blocks (const struct xf *y, uint64_t *n)
+{
+    uint64_t *block = xf_alloc ((xh.n + 1) * sizeof *block), k = 0;
+
+    block[(*n)++] = 1024 / y->bs;
+    for (size_t i = 0; i < xh.room; i++)
+        if (xh.piece[i].name && (xh.piece[i].name - 1) * 1024 >= y->base)
+            block[(*n)++] = ((xh.piece[i].name - 1) * 1024 - y->base) / y->bs;
+    qsort (block, *n, sizeof *block, xh_name_order);
+    for (uint64_t i = 0; i < *n; i++)
+        if (i == 0 || block[i] != block[i - 1])
+            block[k++] = block[i];
+    *n = k;
+    return block;
 }
 
 /* Write what is held. A superblock without the clean mark goes first and the
@@ -6946,6 +6950,9 @@ static int
 ck_write_out (int replayed)
 {
     unsigned char sb[1024], last[1024];
+    struct xj_log log = { .at = NULL };
+    struct ck_way way = { .fd = ck_write_fd, .super = sb };
+    uint64_t *block = NULL, blocks = 0;
     int fd = ck_write_fd, r = xf_pread (fd, last, sizeof last, 1024), no_sum;
 
     if (r == 0 && (r = xh_reserve (fd)) != 0)
@@ -6956,7 +6963,10 @@ ck_write_out (int replayed)
     {   /* in the order of a journal, and then all of it once more */
         struct xf y;
         struct xw w;
-        struct xj_end say = { .drop = 1 };      /* that was asked the first time */
+        /* That was asked the first time. What the fast commits change makes sense only as a
+           whole, so all goes through the journal once more: it is a journal to replay until the
+           last of it is in its place. */
+        struct xj_end say = { .drop = 1, .keep = (replayed & CK_FAST) != 0, .log = &log };
         const char *wrong;
 
         xh.on = 0;
@@ -6971,16 +6981,61 @@ ck_write_out (int replayed)
         else
         {
             xw_init (&w, &y);
+            if (say.keep)
+                say.block = block = ck_held_blocks (&y, &blocks);
+            say.n = blocks;
             r = ck_replay (&w, &say);
+            if (say.keep && r == ENOSPC)
+                fprintf (stderr, "%s: The journal of %s is too small for all that has to be written at once; nothing was changed. Mount it once.\n", ck_program, ck_path_name);
+            if (say.keep && r == EFBIG)
+                fprintf (stderr, "%s: The journal of %s has no room for the number of a block that has to be written; nothing was changed. Mount it once.\n", ck_program, ck_path_name);
+            if (log.at)
+            {
+                way.base = y.base;
+                way.bs = y.bs;
+                ck_head_at = (y.base + log.at[0] * y.bs) / 1024;
+                ck_head_pieces = y.bs / 1024;
+            }
             xw_free (&w);
             xf_close (&y);
         }
         xh.on = 1;
+        if (r == 0 && log.at)
+        {   /* the empty journal itself does not go through it */
+            uint64_t k = 0;
+
+            for (uint64_t i = 0; i < blocks; i++)
+                if (block[i] != log.at[0])
+                    block[k++] = block[i];
+            memcpy (sb, last, sizeof sb);
+            xf_p32 (sb + SB_INCOMPAT, xf_g32 (sb + SB_INCOMPAT) | FI_RECOVER);
+            if (xf_g32 (sb + SB_RO_COMPAT) & FR_CSUM)
+                xf_p32 (sb + SB_CSUM, xf_super_csum (sb));
+            r = xj_transaction (&log, way.bs, block, k, (uint64_t) xf_g32 (last + SB_WTIME), ck_way_give, ck_way_take, ck_way_put, ck_way_sync, &way);
+            if (r == 0)
+            {   /* what is held empties it, last of all: with a number that is not used yet */
+                unsigned char *head = xf_alloc (way.bs);
+                uint64_t at = way.base + log.at[0] * way.bs;
+
+                r = xf_pread (fd, head, way.bs, at);
+                if (r == 0)
+                {
+                    xj_head_set (head, log.sequence + 2, 0, xf_b32 (head + 40));
+                    r = xf_pwrite (fd, head, way.bs, at);
+                }
+                r = r < 0 ? EIO : r;
+                free (head);
+            }
+        }
+        free (log.at);
+        free (block);
         if (r == 0)
             r = xf_pread_now (fd, sb, sizeof sb, 1024);
     }
     if (ck_copy_at)
         memcpy (sb, last, sizeof sb);
+    if (replayed & CK_FAST)
+        xf_p32 (sb + SB_INCOMPAT, xf_g32 (sb + SB_INCOMPAT) | FI_RECOVER);
     if (r == 0 && xf_g16 (sb + SB_MAGIC) == 0xEF53)
     {
         xf_p16 (sb + SB_STATE, xf_g16 (sb + SB_STATE) & ~1u);
@@ -7729,7 +7784,8 @@ ck_main (int argc, char **argv)
             ck_say ("Warning: skipping journal recovery because doing a read-only filesystem check.\n");
         else
         {
-            struct xj_end say = { .lost = ck_journal_lost };
+            struct xj_end say = { .lost = ck_journal_lost, .collect = 1 };
+            const char *why;
 
             printf ("%s: recovering journal\n", ck_device);
             if (ck_copy_at)
@@ -7740,19 +7796,10 @@ ck_main (int argc, char **argv)
                 ck_w.first = 0;
             }
             r = ck_replay (&ck_w, &say);
-            if (r == XJ_FAST_WAITS)
-            {
-                if (ck_yes)     /* a yes to all is none to the loss of what was synced */
-                    ck_die (XJ_FAST_TEXT ". Nothing was changed.\nWithout them the last changes that were synced are lost; to drop them all the same, run it without -y and answer the question", ck_device);
-                if (!ck_ask (0, &ck_drop, XJ_FAST_TEXT ".\nWithout them the last changes that were synced are lost.\n", ck_device))
-                    ck_die ("The journal of %s was left as it is", ck_device);
-                say.drop = 1;
-                r = ck_replay (&ck_w, &say);
-            }
             if (r)
                 ck_die ("%s while recovering journal of %s", r == ENOTSUP ? "The journal is of a kind that is not supported here"
                         : r == EUCLEAN ? "The journal superblock is corrupt" : strerror (r < 0 ? EIO : r), ck_device);
-            ck_replayed = 1;
+            ck_replayed = CK_LOG;
             xw_free (&ck_w);
             xf_close (x);
             wrong = xf_open (x, ck_path_name, XF_WRITE, 0, 0, &no_sum);
@@ -7763,6 +7810,28 @@ ck_main (int argc, char **argv)
                 printf ("Journal checksum error found in %s\n", ck_device);
             else if (say.hurt & XJ_COMMIT)
                 printf ("Journal transaction %u was corrupt, replay was aborted.\n", say.transaction);
+            if (say.fast || say.odd)
+            {
+                r = say.odd ? XJ_FAST_WAITS : xl_replay (&ck_w, say.records, say.fast, &why);
+                if (r == XJ_FAST_WAITS)
+                {
+                    if (say.odd)
+                        why = "they are of a kind that is not known here";
+                    if (ck_yes)         /* a yes to all is none to the loss of what was synced */
+                        ck_die (CK_FAST_TEXT ". Nothing was changed.\nWithout them the last changes that were synced are lost; to drop them all the same, run it without -y and answer the question", ck_device, why);
+                    if (!ck_ask (0, &ck_drop, CK_FAST_TEXT ".\nWithout them the last changes that were synced are lost.\n", ck_device, why))
+                        ck_die ("The journal of %s was left as it is", ck_device);
+                    say.drop = 1;
+                }
+                else if (r)
+                    ck_die ("%s while recovering journal of %s", strerror (r < 0 ? EIO : r), ck_device);
+                else
+                {
+                    ck_replayed |= CK_FAST;
+                    ck_wrote = ck_force = 1;
+                }
+            }
+            free (say.records);
             if (say.hurt || say.drop)
             {   /* something of it is missing: everything has to be looked at */
                 xf_p16 (x->sb + SB_STATE, xf_g16 (x->sb + SB_STATE) & ~1u);

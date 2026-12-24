@@ -310,8 +310,35 @@ git_alias_shell (const bgit_repo *repo, const char *name, const char *text, WORD
     return GIT_EXIT_FATAL;
 }
 
+/* What alias.NAME says, for the caller to free, or NULL. */
+static char *
+git_alias_text (const char *name)
+{
+    char key[1100];
+    if (!*name || strpbrk (name, "\n=") ||
+        snprintf (key, sizeof key, "alias.%s", name) >= (int) sizeof key) return NULL;
+    for (char *p = key; *p; p++) *p = (char) tolower ((unsigned char) *p);
+    bgit_repo repo;
+    bgit_config cfg;
+    int have = bgit_repo_discover (".", &repo) == 0;
+    const char *held = bgit_config_load (&cfg, have ? &repo : NULL, git_overrides, git_n_overrides) < 0
+                       ? NULL : bgit_config_get (&cfg, key);
+    char *text = held ? savestring (held) : NULL;
+    bgit_config_release (&cfg);
+    if (have) bgit_repo_release (&repo);
+    return text;
+}
+
+static void
+git_alias_say (FILE *out, const char *name, const char *text)
+{
+    fflush (stdout);
+    fprintf (out, "'%s' is aliased to '%s'\n", name, text);
+}
+
 /* Put what alias.NAME says in the place of the first word of *LIST. Returns
-   1 when it did; otherwise *STATUS is what to end with, 0 for no alias. */
+   1 when it did; otherwise *STATUS is what to end with, 0 for no alias
+   and -1 when all is said. */
 static int
 git_alias_expand (struct git_alias *seen, WORD_LIST **list, int *status)
 {
@@ -342,6 +369,17 @@ git_alias_expand (struct git_alias *seen, WORD_LIST **list, int *status)
     const char *held = bgit_config_get (&cfg, key);
     char *text = held ? savestring (held) : NULL;
     bgit_config_release (&cfg);
+    const char *first = (*list)->next ? (*list)->next->word->word : "";
+    int paged = !strcmp (first, "--help");
+    if (text && (paged || !strcmp (first, "-h")))
+        git_alias_say (paged && *text == '!' ? stdout : stderr, name, text);
+    if (text && *text == '!' && paged) {
+        /* It has no page, and is not run to be asked for one. */
+        free (text);
+        if (have) bgit_repo_release (&repo);
+        *status = -1;
+        return 0;
+    }
     if (text && *text == '!')
         *status = git_alias_shell (have ? &repo : NULL, name, text + 1, (*list)->next);
     if (have) bgit_repo_release (&repo);
@@ -357,7 +395,8 @@ git_alias_expand (struct git_alias *seen, WORD_LIST **list, int *status)
     if (*status) return 0;
     seen->names[seen->n++] = name;
     WORD_LIST *last = words;
-    while (last->next) last = last->next;
+    /* The page is that of the command, whatever else the alias says. */
+    while (!paged && last->next) last = last->next;
     last->next = (*list)->next;
     *list = words;
     return 1;

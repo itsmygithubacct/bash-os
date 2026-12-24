@@ -3,7 +3,8 @@
 bash-os is growing a `git` builtin. It is not a wrapper: the formats are
 implemented in C under `loadables/_git/`, and the builtin is the command
 surface over them. This page tracks what it does today, and how that is
-checked.
+checked. How the sources fit together, and who writes what under which lock, is
+in [git-architecture.md](git-architecture.md).
 
 Nothing here is copied or translated from git, which is GPL-2.0. The
 formats and the protocol come from their published descriptions.
@@ -16,7 +17,7 @@ What is missing is named beside each command below and once more under
 [Still to come](#still-to-come).
 
 ```
-git add          [-A | --no-all | -u] [-n] [-v] [-f] [-N] [--chmod=(+|-)x]
+git add          [-i | -p] [-A | --no-all | -u] [-n] [-v] [-f] [-N] [--chmod=(+|-)x]
                  [--refresh] [--renormalize] [--ignore-errors]
                  [--ignore-missing] [--pathspec-from-file=<file>
                  [--pathspec-file-nul]] [--] [<pathspec>...]
@@ -95,6 +96,8 @@ git am           [-q] [-3 | --3way | --no-3way] [-s] [--empty=(stop|drop|keep)]
                  [-k | --keep-non-patch] [-c] [-m] [--keep-cr] [-p<n>]
                  [--quoted-cr=<action>] [--patch-format=<format>]
                  [--committer-date-is-author-date] [--ignore-date] [--no-verify]
+                 [--whitespace=<action>] [-C<n>] [--ignore-whitespace] [--reject]
+                 [--directory=<folder>] [--include=<pattern>] [--exclude=<pattern>]
                  [<mbox>...]
 git am           --continue | --skip | --abort | --quit | --retry | --allow-empty
                  | --show-current-patch
@@ -109,8 +112,13 @@ git format-patch [--stdout | -o <dir> | --output=<file>] [-<n>] [-n | -N] [-k]
                  [--ignore-if-in-upstream] [--notes[=<ref>]] [--root] [--no-stat]
                  [--no-binary]
                  [<diff option>...] [<since> | <range>...] [--] [<path>...]
-git blame        [-s] [-l] [-c] [-w] [--no-textconv] [-L (<start>[,<end>] | :<funcname>)] [<rev>]
-                 [--] <file>
+git blame        [-s] [-e] [-t] [-f] [-n] [-l] [-b] [-c] [-w] [--root]
+                 [--date=<format>] [--abbrev=<n>] [-p | --line-porcelain | --incremental]
+                 [-M[<score>]] [-C[<score>]] [-L (<start>[,<end>] | :<funcname>)]
+                 [--reverse] [--first-parent] [--since=<date>] [-S <file>]
+                 [--ignore-rev <rev>] [--ignore-revs-file <file>] [--contents <file>]
+                 [--color-lines] [--color-by-age] [--minimal] [--score-debug]
+                 [--show-stats] [--no-textconv] [<rev> | <rev>..<rev>] [--] <file>
 git annotate     [-l] [-L <start>[,<end>]] [<rev>] [--] <file>
 git whatchanged  [<log options>]
 git count-objects [-v] [-H]
@@ -136,11 +144,22 @@ git notes        [--ref <ref>] (list [<object>] | add [-f] [-m <msg>]
                  copy [-f] <from> <to> | show [<object>] |
                  remove [--ignore-missing] [<object>...] | prune [-n] |
                  get-ref)
-git apply        [--check] [--stat] [--numstat] [--summary] [--apply] [-R] [-p<n>] [--unidiff-zero] [--allow-empty]
-                 [--index] [--cached] [<patch>...]
+git apply        [--check] [--stat] [--numstat] [--summary] [-z] [--apply] [-v | -q]
+                 [-R] [-p<n>] [--directory=<folder>] [--include=<pattern>]
+                 [--exclude=<pattern>] [--index | --cached | -N]
+                 [-3 [--ours | --theirs | --union] | --reject] [-C<n>]
+                 [--whitespace=<action>] [--ignore-whitespace] [--no-add]
+                 [--unidiff-zero] [--inaccurate-eof] [--recount] [--allow-overlap]
+                 [--allow-empty] [<patch>...]
 git grep         [-i] [-n] [-l | -L] [-c] [-h] [-w] [-v] [-a] [-I] [-E | -F]
-                 [--textconv] [-e <pattern>] [--cached | --untracked] [<pattern>] [<tree-ish>]
+                 [--textconv] [-e <pattern>] [--cached | --untracked] [<pattern>] [<tree-ish>...]
                  [-- <path>...]
+git range-diff   [-p | -s | --stat | --shortstat | --name-only]
+                 [--creation-factor=<percent>] [--[no-]dual-color]
+                 [--left-only | --right-only] [--[no-]notes[=<ref>]]
+                 (<old base>..<old tip> <new base>..<new tip> |
+                 <old tip>...<new tip> | <base> <old tip> <new tip>)
+                 [[--] <path>...]
 git shortlog     [-n] [-s] [-e] [-c] [-<number>] [--skip=<n>] [--no-merges]
                  [--group=(author | committer)] [--first-parent] [--all]
                  [<revision range>] [-- <path>...]
@@ -160,10 +179,10 @@ git branch       [-v | -vv] [-a | -r] [--show-current] [--color[=<when>]]
                  | (-m | -M | -c | -C) [<old>] <new>
                  | (-u <upstream> | --unset-upstream) [<name>]
                  | --edit-description [<name>]
-git switch       [-q] [-f] [-t | --track[=<how>] | --no-track] [--no-guess]
+git switch       [-q] [-f | -m | --conflict=<style>] [-t | --track[=<how>] | --no-track] [--no-guess]
                  [--ignore-other-worktrees] <branch> | -d <commit>
                  | (-c | -C) <new> [<start>] | --orphan <new>
-git checkout     [-q] [-f] [-t | --track[=<how>] | --no-track] [--no-guess]
+git checkout     [-q] [-f | -m | --conflict=<style>] [-t | --track[=<how>] | --no-track] [--no-guess]
                  [--ignore-other-worktrees] [--detach] [<branch>]
                  | (-b | -B) <new> [<start>] | --orphan <new> [<start>]
                  | [<tree-ish>] [--] <path>...
@@ -174,8 +193,8 @@ git restore      [--staged] [--worktree] [--source=<tree>] [--] <path>...
 git reset        [-q] [--soft | --mixed | --hard | --merge | --keep]
                  [<commit>] [--] [<path>...]
 git rm           [--cached] [-r] [-f] [-q] [--] <path>...
-git mv           [-v] [-f] [-k] [-n] <source>... <destination>
-git clean        [-d] [-f] [-n] [-q] [-e <pattern>] [-x | -X] [--]
+git mv           [-v] [-f] [-k] [-n] [--sparse] <source>... <destination>
+git clean        [-d] [-f] [-i] [-n] [-q] [-e <pattern>] [-x | -X] [--]
                  [<path>...]
 git merge-base   [--all] <commit> <commit>... | --is-ancestor <a> <b>
                  | --fork-point <ref> [<commit>]
@@ -202,7 +221,8 @@ git diff-tree    [-r] [-m] [-v] [-s] [--root] [--stdin] [--no-commit-id]
 git diff-index   [-m] [--cached] [<diff-option>...] <tree-ish> [<path>...]
 git diff-files   [-q] [<diff-option>...] [<path>...]
 git patch-id     [--stable | --unstable | --verbatim]
-git help         [-a] [<command>]
+git help         [-a] [-m] [<command>]
+git version      [--build-options]
 git submodule    [-q] [status [--cached] [--recursive] [<path>...]]
                  | init [<path>...]
                  | update [--init [--filter=<spec>]] [--recursive] [--remote]
@@ -319,7 +339,8 @@ git cat-file     (-t | -s | -e | -p | <type>) <object>
 git cat-file     (--textconv | --filters) [--path=<path>] <object>
 git cat-file     (--batch | --batch-check) [--batch-all-objects] [--unordered]
 git hash-object  [-t <type>] [-w] [--stdin | --stdin-paths] [<file>...]
-git update-ref   [-m <reason>] (-d <ref> [<old>] | <ref> <new> [<old>])
+git update-ref   [-m <reason>] [--no-deref] [--create-reflog]
+                 (-d <ref> [<old>] | <ref> <new> [<old>] | --stdin [-z])
 git symbolic-ref [-m <reason>] [-q] [--short] <name> [<ref>]
 git show-ref     [--head] [--heads] [--tags] [-q] [--verify] [<pattern>...]
 git for-each-ref [--count=<n>] [--format=<format>] [--sort=<key>]
@@ -355,6 +376,9 @@ git update-index [--add] [--remove] [--replace] [--refresh] [-q]
                  [--force-remove] [--chmod=(+|-)x] [--verbose]
                  [--[no-]assume-unchanged] [--[no-]skip-worktree]
                  [--cacheinfo <mode>,<object>,<path>]
+                 [--index-version <n>] [--show-index-version]
+                 [--[no-]split-index] [--[no-|force-|test-]untracked-cache]
+                 [--[no-]fsmonitor] [--force-write-index]
                  [--index-info] [-g | --again] [--stdin [-z]] [--] [<file>...]
 git sparse-checkout (init | list | set | add | reapply | disable | check-rules)
                  [--[no-]cone] [--skip-checks] [--stdin] [<path>...]
@@ -403,7 +427,8 @@ Revisions take git's suffixes: `^` and `^<n>` for a parent, `~<n>` for n
 first-parent steps, `^{}` and `^{<type>}` to peel, `@{<n>}` for a ref's nth
 previous value, read from its reflog, and `<rev>:<path>` for what a path
 held in that revision. `HEAD@{<n>}` is read from HEAD's own log, which knows of
-changes of branch, `@{<n>}` from that of the branch.
+changes of branch, `@{<n>}` from that of the branch. `<ref>@{<date>}` is what the
+ref was at that time, in any form `--since` takes.
 
 An id is shortened to seven digits, or more where the packs hold many objects,
 or as many as `core.abbrev` says, and always as far as it takes to tell it from
@@ -622,11 +647,11 @@ commit unless it is UTF-8, and is shown in `--encoding=`, in
 commands, which are not git's and are not grouped as git groups them. Named
 a command, it opens the manual page for it, `git-<command>`, as git does — and
 anything that is not a command it looks for as one of git's guides,
-`git<name>`, which is git's rule too, but `git help git` finds no page here.
-The page comes from whatever this build's `man` can find and show. `git help -a`
+`git<name>`, or by its own name if that begins with `git`. `git <command> --help`
+and `git --help <command>` open the same page. For an alias it says what that
+stands for. The page comes from whatever this build's `man` can find and show. `git help -a`
 prints the same list as `git help`; `-g`, `-c` and the other lists of git are not
-there. `git <command> --help` does not open the page as git does: it prints the
-usage or says that the option is unknown, so ask for `git help <command>`.
+there.
 
 An automatic merge that runs into a conflict leaves `AUTO_MERGE` behind in
 git, a ref standing for the tree the merge arrived at by itself, for
@@ -685,8 +710,11 @@ Ref changes are made under a `.lock` file and append a reflog entry first;
 when that cannot be written, the ref does not move. So git reads what bash-os writes and the other way round.
 
 An option this build does not have is refused, never silently ignored: with
-129 and the usage, or with 128 and a message that names it. A command it does
-not have ends with 1, as git's does.
+129 and the usage, or with 128 and a message that names it. The exceptions
+are options of `gc` and `repack` that only say how to pack, such as
+`--aggressive`, `--window=`, `--write-bitmap-index` or `--max-pack-size=`: they
+are taken and change nothing. `clone --filter=` warns and fetches everything. A
+command it does not have ends with 1, as git's does.
 
 `git config` reads and writes the files git reads and writes, with its options
 (`--get`, `--unset`) and with its verbs (`get`, `set`). `--type` reads a value
@@ -748,6 +776,16 @@ together, `--from` sends them in your name and keeps the author in the text, and
 `--base` says what they were made for. The `format.*` settings of git are kept
 to. `--interdiff`, `--range-diff`, `--graph` and `-B` are not there, and are
 refused.
+
+`git range-diff` compares two versions of a series of commits, say before and
+after a rebase: `=` stands between two that are the same, `!` between two that
+differ, with the difference of their patches below, and `<` or `>` marks one
+that is only in the old or the new series. Commits belong together so that the
+differences between them are the least in all; with a higher
+`--creation-factor` less similar ones are taken for a pair. Git misses the
+least now and then when the old series is the longer one, and pairs others.
+Of the forms of output `-p`, `-s`, `--stat`, `--shortstat` and `--name-only`
+are there.
 
 `git diff -R` shows a change as it would be to undo — the two sides swap,
 and so do the letters in front of the paths — and `--no-prefix` leaves
@@ -922,7 +960,22 @@ how the two stand — up to date, ahead, behind, or diverged — read through
 the remote's own fetch refspec, so a branch whose remote maps nothing says
 nothing. `-q` leaves all of it out. A lone `-` is the branch HEAD was on
 before this one, which is also what `@{-1}` names anywhere a revision
-goes, read back out of HEAD's own log.
+goes, read back out of HEAD's own log. `branch`, `checkout` and `switch` take
+`@{-1}` for the name of that branch as well, so that `git branch -D @{-1}`
+deletes it.
+
+With `-m`, or `--conflict=<style>`, both go to the other branch also when it
+has other versions of files that are changed here: what is changed is merged
+into them, and a conflict is marked with the name of the branch and `local`.
+Changes that are staged are refused. While the files are written the changes
+are in the list of stashes, where they stay if that fails; `git stash pop`
+brings them back. Two things are kept that Git gives up: a file deleted here
+and changed there is a conflict, and where one side has a link and the other a
+file, both are there, the file under the name `FILE~BRANCH`.
+
+Where a word can be a revision or a file and there is both, git does not
+guess: it asks for a `--`, before the files or behind the revisions. After
+the first file there are only files.
 
 `git bundle` puts the refs and the objects behind them into one file, to
 be carried somewhere there is no network: the header names what it holds
@@ -1037,8 +1090,9 @@ accepted and changes nothing.
 
 Where gc leaves the store is not where git leaves it. git puts recent
 unreachable objects into a cruft pack; here they stay loose until they
-are old enough for prune to take them. git also packs the loose refs and
-writes a commit-graph, and this build does neither. What the repository
+are old enough for prune to take them. git also writes a commit-graph, a
+reverse index and, in a bare repository, a bitmap, and this build none of
+them. What the repository
 holds afterwards is the same either way, which is what the parity
 scenario compares.
 
@@ -1046,14 +1100,13 @@ In use is what any worktree needs, also one that is locked or gone from its
 place: its HEAD, index, reflogs and own refs, and the commits a rebase, a
 bisect, ORIG_HEAD, FETCH_HEAD or MERGE_HEAD names. git does not count the
 last four. When any of it, a ref or an object cannot be read, `gc`, `prune`
-and `repack -a -d` stop with 128 and delete nothing. That goes for a split
-index and one of version 4, too, which this build cannot read.
+and `repack -a -d` stop with 128 and delete nothing.
 
 What a head is, `fsck` takes from git: the refs, HEAD, the index, and the
 reflogs. Two of the index's extensions count as well — the sides of a
 conflict that was resolved, and the trees it has already worked out for
 what it holds — so a repository shared with real git is read the way git
-reads it. This build's own index does not write either extension, so an
+reads it. The `git` here writes neither extension, so an
 object held only by one of them can appear here where git left it.
 
 Two things about `fsck` are not git's. The order is one: git lists
@@ -1080,6 +1133,29 @@ back through the rename, with the old name in a column of its own.
 `-s` leaves out the author and the date, `-l` writes the whole id, and
 `-L` narrows it to a range of lines, given by numbers, by a count (`3,+5`)
 or by a pattern (`/^main/,+9`), and may be given more than once.
+
+With `-M` lines that were moved within the file stay with the commit that wrote
+them, and with `-C` lines from other files that the same commit changed; `-C -C`
+looks in every file where the commit made this one, `-C -C -C` always. A number
+behind the letter is how many letters and digits there have to be, more than 20
+for `-M` and more than 40 for `-C` when none is given. `--ignore-rev` and
+`--ignore-revs-file`, or `blame.ignoreRevsFile`, name commits to look past, such
+as one that only set the indentation anew: a line of theirs goes to the line
+before that it is most like, marked with `?` or, where there is none, `*` when
+`blame.markIgnoredLines` and `blame.markUnblamableLines` are set. `A..B` and
+`--since` stop at an older commit, which then has a `^`, and `--reverse A..B`
+tells for each line of `A` the last commit that still has it. The file is given
+with `--contents` when it is not the one in the working tree; that file, those of
+`--ignore-revs-file` and of `-S` are named from the top of the working tree, as Git
+takes them.
+
+`-p` and `--incremental` are for programs. The latter writes each piece down when
+it is found, and does so in Git's order: over 12,000 calls with random histories,
+with merges, renames, moved and copied lines, and with these options in all
+mixtures, gave what Git 2.47.3 gives, byte for byte.
+
+`blame` calls people by the names in `.mailmap`, `mailmap.file` and `mailmap.blob`.
+`log` and `shortlog` do not yet.
 
 A patch comes from outside, so what it names is checked before anything
 is written: a path that climbs above the worktree, one that starts at the
@@ -1129,12 +1205,39 @@ at all. Hunks may come in any order but not touch the same lines, a file may
 come twice, and two files may change names with each other. A hunk that is
 cut off, or that has more or fewer lines than it says, is a corrupt patch;
 `--unidiff-zero` allows hunks without context and `--allow-empty` a patch
-with nothing in it. White space at the end of lines is not warned about, and
-`-C<n>`, `--whitespace=`, `--directory=`, `-v` and `-3` are refused.
+with nothing in it. `--recount` counts the lines anew, for a patch that was
+edited by hand; `--allow-overlap` lets hunks touch the same lines; `-C<n>` is
+content with fewer lines of context that fit.
+
+`--directory=` puts a folder before every name, and `--include=` and
+`--exclude=` choose files by pattern, the first that fits deciding. `-3` merges
+a file by way of the version that the patch was made for, when the repository
+has it, and leaves a conflict where both changed the same; `--ours`, `--theirs`
+and `--union` settle one. `--reject` writes the hunks that fit and puts the
+others into `<file>.rej`; the index then stays as it was. Without it a patch
+goes in whole or not at all: everything new is first written beside its place,
+in files named `.apply-` and a number, and takes its place by a rename, so a
+full disk or a folder without permission changes nothing. After a `kill -9` such
+a file can be left over. Several patches in one command count as one, where Git
+writes those before the one that fails.
+
+`--whitespace=` says what happens to mistakes of whitespace in added lines:
+`warn` (as without it), `nowarn`, `fix`, `error` or `error-all`;
+`apply.whitespace` has the same words. `core.whitespace` and the attribute
+`whitespace` say what a mistake is, and `git diff --check` goes by them too.
+`--ignore-whitespace` and `apply.ignoreWhitespace` find lines that differ in
+whitespace only.
+
+In a few places this is not what Git 2.47 does: `apply -N` in a repository notes the new
+files and leaves the rest of the index alone, which Git empties; a merge of two
+links leaves ours and a conflict, not a link to a text with markers;
+`--inaccurate-eof` does not join lines in the middle of a file; and a name that
+leads out of the folder ends with 128 before anything is looked at.
 
 `git grep` searches what the repository tracks, and nothing else: the
-files in the working tree by default, the index with `--cached`, or a
-tree named on the command line, whose paths are written with it in front.
+files in the working tree by default, the index with `--cached`, or the
+revisions named on the command line, one after the other, whose paths are
+written with the revision in front.
 `--untracked` adds the files the repository does not know and does not ignore.
 A file marked `--assume-unchanged` is searched as the index has it, one marked
 `--skip-worktree` only with `--cached`. `-L` names the files without a match.
@@ -1187,12 +1290,11 @@ with `-E` for the wider ones, `-F` for a pattern that stands for itself,
 `-i` to ignore case, `--invert-grep` and `--all-match`; `--merges`,
 `--no-merges`, `--min-parents=` and `--max-parents=` count parents; and
 `--since=` and `--until=` take a date. A date is read the way git reads
-one — `@<seconds>`, a day or a moment written out, and the common
-relative forms — and what it leaves unsaid is filled in from the present
-moment, so a bare day means that day at this time of it. A month there is
-thirty days and a year three hundred and sixty-five, and a date this
-build cannot place is taken for the present moment, which is what git
-does with one it cannot place either.
+one — `@<seconds>`, a day or a moment written out, relative forms such as
+`3.days.ago`, `last friday` or `noon yesterday`, and mixtures — and what it
+leaves unsaid is filled in from the present moment, so a bare day means that
+day at this time of it. A month back is the same day of the month before. Text
+without any date in it is taken for the present moment, as git does.
 
 Two of the filters read the commit's own diff rather than the commit:
 `-S<string>` keeps the commits that changed how often the string appears
@@ -1418,7 +1520,10 @@ An `--abort` that was cut short can be given again, also that of a merge: a file
 that has its old contents already is not in the way. The first one notes in
 `.git/ABORTING` what it is about to undo, just before it changes the first file;
 the next one goes by it only when nothing was staged and `HEAD` was not moved
-since. Without that note `--abort` is as strict as Git's. Where a file was only half
+since. Without that note `--abort` is as strict as Git's, but for two things: a file
+that git does not know and that holds just what is to be written, or the beginning
+of it, is not in the way of `rebase --abort` and `--skip`; and an `am -3 --abort`
+that was refused leaves the conflict in the index, where Git's has cleared it. Where a file was only half
 written it is named; `git restore` it and give `--abort` again. A state file in
 `.git` that is a symbolic link is replaced; what it leads to is left alone.
 
@@ -1501,12 +1606,15 @@ which is what git does.
 With paths only those are saved and taken back to HEAD. `-S` takes what is
 staged and leaves the rest, `-k` leaves what is staged in place, and
 `--index` brings back what was staged as staged. `git stash branch` starts a
-branch where the stash was taken and pops it there. Choosing the changes by
-hand (`-p`) is refused. `list` takes the options of `git log`.
+branch where the stash was taken and pops it there. `-p` asks for each
+change whether it is to be put aside. `git stash drop` writes the new list
+beside the old one and changes its name then: killed, or on a full disk, it
+leaves the old one as it was. `list` takes the options of `git log`.
 
 `git clean` takes a directory without tracked files as one where all in it
 goes, and else what may go, file by file: ignored files stay without `-x`, and
-so does a repository of its own without a second `-f`. `-i` is refused. Where
+so does a repository of its own without a second `-f`. `-i` asks what
+is to go. Where
 git removes a whole ignored directory although only a part of it was named
 (`git clean -fX build/part`), only that part goes here.
 
@@ -1693,6 +1801,9 @@ build has no partial clones: it says so and fetches everything. `--sparse`
 takes only the files at the top, and `git sparse-checkout add` more. `--server-option` is not sent, and a warning
 says so.
 
+`git add -u` with a path that nothing in the index is of is an error, and stages
+nothing. `git stage` is `git add`.
+
 `git add` stages a directory that holds a repository of its own as the
 commit it stands at — a gitlink — and says what git says about adding an
 embedded repository, unless `--no-warn-embedded-repo` says not to, which
@@ -1726,9 +1837,19 @@ subject begins with `fixup! `, `squash! ` or `amend! ` behind the one that it
 names, by its subject, its id or how its subject begins; `git commit
 --fixup` and `--squash` make such commits. In the list, `fixup -C` takes the
 message of that commit, and `fixup -c` opens it in the editor. The commands
-of `-x` run behind each commit with all that was melded into it.
-`--apply`, `--signoff` and the options for dates end with
-a message, and so does `--rebase-merges` together with `--root`.
+of `-x` run behind each commit with all that was melded into it. A `fixup` or
+`squash` that takes back all that its commit did stops the rebase: `git commit
+--allow-empty` keeps the commit without changes, `git reset HEAD^` drops it.
+`--rebase-merges` together with `--root` ends with a message.
+
+`--apply`, `--whitespace=`, `-C<n>` or `rebase.backend=apply` replay by patches
+instead, as `git am -3` does with letters, with the state in
+`.git/rebase-apply` as Git has it: either can go on where the other stopped.
+`--whitespace=fix` goes over all commits even if the branch stands where it
+should. `--signoff`, `--committer-date-is-author-date` and `--reset-author-date`
+go with it, and hold after a stop too, where Git forgets the last two. Where the
+branch was is written down before anything moves, so that `--abort` brings
+everything back after a `kill -9` as well.
 
 `git worktree` adds a second checkout of the same repository: a `.git`
 file pointing at an administrative directory under `worktrees/`, with its
@@ -2184,6 +2305,74 @@ edited. `reset` ends a merge, a cherry-pick or a revert that was under way,
 and `ORIG_HEAD` says where the branch was before a merge, a rebase or a
 reset.
 
+### Choosing by hand
+
+`add`, `commit`, `reset`, `checkout`, `restore` and `stash` with `-p` show the
+changes one hunk after the other and ask about each. The letters, the questions,
+the help, the list behind `g` and the search behind `/` are those of Debian's git
+2.47, as is the file an editor gets for `e`. What was chosen of a file is done in
+one step when the last question about that file is answered. `add`, `reset`,
+`checkout` and `restore` hold no lock while a question is open; `commit` and
+`stash` do, as their new index is made from the answers, and it becomes the index
+only with the commit.
+
+No line is to be lost by this. The new version of a file is written beside it and
+takes its place in one step, here and with every `git apply`, where Debian's git
+takes the old file away first: a command that is killed in between leaves the file
+as it was, and perhaps a `.apply-NUMBER` beside it, which can be deleted. A
+hunk that no longer fits, because the file or the index was changed
+since, is not applied, nor is anything else of that file, and it is said. An
+edited hunk that does not fit is refused at once, and can be edited again.
+`stash -p` has made the stash before it touches a file.
+
+A few things differ:
+
+- A hunk that was split and then edited is checked together with the hunks chosen
+  so far. Debian's git checks it together with all the others and refuses it nearly
+  always; the same goes for the parts of a split hunk at the very end of a file,
+  which it can fail to apply.
+- Where `checkout -p`, `restore -p` or `stash -p` bring back a file that was deleted,
+  it is a symbolic link or executable again if it was one. Debian's git makes a plain
+  file of it.
+- For an odd edit the number in `corrupt patch at line N` can be another one.
+
+`add -i` and `commit --interactive` have the menu of Debian's git, with its lists,
+numbers, ranges and beginnings of names. What is chosen there is handed on by its
+name; Debian's git takes the name as a pattern, so that choosing a file called `*`
+means every file. An answer such as `1a` is a name here, or nothing; for Debian's
+git it means everything from the first one on. A file in whose place there is now
+a directory is staged as deleted by `update`, where Debian's git refuses.
+
+`clean -i` lists what would go and asks: all of it, less what patterns name, what
+numbers choose, or one after the other. Only what was chosen goes. What was added
+to the index while a question was open stays, and is named. When the input ends in
+the middle of a pattern, that is the end; Debian's git repeats the last pattern for
+ever.
+
+### The forms of the index
+
+An index is read and written in each form that Git gives it: version 2, 3 or 4,
+split into `index` and a `sharedindex.*` with most of the entries, and without a
+checksum. A file keeps the form it has, and `index.version`,
+`GIT_INDEX_VERSION`, `core.splitIndex`, `splitIndex.maxPercentChange`,
+`splitIndex.sharedIndexExpire`, `index.skipHash` and `feature.manyFiles` say
+what a new one gets, as do `git update-index --index-version` and
+`--split-index`. A shared index that nobody has used for two weeks, or for as
+long as the setting says, is deleted when a new one is written.
+
+The untracked cache is there for the other Git only. It is kept as an empty one,
+which that Git fills again. What a file system monitor has noted is dropped, and
+no monitor is asked.
+
+Two things differ, since Git loses the index there. With both `core.splitIndex`
+and `index.skipHash` or `feature.manyFiles`, Git names each shared index by a
+checksum of zeros, so that one replaces the other; here a shared index always
+has its checksum. And a shared index that the index of the repository
+still names is not deleted, also with `splitIndex.sharedIndexExpire=now`.
+
+An index whose checksum is wrong is refused, where Git reads it and only
+`git fsck` complains. So a damaged index is not written again as a sound one.
+
 ### What cannot be read
 
 A file of the repository counts as missing only when the system says that it is
@@ -2324,6 +2513,12 @@ is the current one, and a deletion holds `packed-refs.lock` as well. Another
 program gets a tenth of a second to give a ref free, and a second for
 `packed-refs`. Where git waits for nothing, this does not either.
 
+No name of a ref leads out of the repository: one with an empty part, `.` or
+`..` stands for nothing, wherever it comes from. `clone` and `fetch` say
+`Ignoring funny ref` and go on with the others. A ref that another one points
+to by such a name is neither changed nor deleted, and `gc` and `pack-refs`
+leave files alone that lie behind a link inside `refs/`; git goes through both.
+
 `obj`, `index` and `pack` stay in-process, for shell loops that call them
 many times.
 
@@ -2349,7 +2544,7 @@ to one machine's git.
 A scenario names the commands it needs in a `# requires:` line, and whole
 features — patch output, say — in a `# requires-feature:` line, checked
 against `git --list-features`. A scenario is skipped while anything it
-needs is missing, so scenarios for later phases can sit in the tree and
+needs is missing, so scenarios for commands to come can sit in the tree and
 start running as soon as their commands land.
 
 `tests/git-odb.py` checks the object store directly against `git
@@ -2456,52 +2651,63 @@ met most often:
 - the patterns for languages of the attribute `diff`, as in `diff=python`
 - `core.ignoreCase` in the rules of `.gitignore`: `*.key` does not keep `A.KEY`
   out, whatever the setting is
-- choosing changes by hand: `add -p`, `-i` and `-e`, `commit -p`, `reset -p`,
-  `checkout -p`, `stash -p`, `clean -i`
-- `checkout` and `switch` with `-m` or `--conflict=`, `checkout --ours` and
-  `--theirs`, and `checkout --recurse-submodules`
-- `rebase` with `--apply`, `--autosquash`, `--signoff` or the options for dates
+- `add -e`; `-p` and `-i` are there
+- `checkout --recurse-submodules`
+- `checkout -m <path>` for a conflict that is already resolved: it says `Updated 0
+  paths from the index`, where git brings the conflict back
+- `rebase` with `--signoff` or the options for dates, but by patches
+  (`--apply`), and `--rebase-merges` together with `--root`
+- `pull --rebase=interactive`
 - `merge` of several commits at once, or with `-S`
-- `apply` with `-3`, `-v`, `-C<n>`, `--whitespace=`, `--directory=`, `--reject`,
-  `--recount`, `--include=` or `--exclude=`, and `am --reject`
-- `log` with `--simplify-merges`, `--decorate-refs=`, `--remerge-diff` or
-  `--use-mailmap`
-- `git -P`, `--bare`, `--exec-path`, `--namespace=`, `--no-optional-locks`,
-  `--literal-pathspecs` and the others like it
+- `apply --unsafe-paths` and `--build-fake-ancestor`
+- `log` with `--simplify-merges`, `--decorate-refs=`, `--remerge-diff`,
+  `--stdin` or `--use-mailmap`
+- in front of the command: `-P`, `--bare`, `--exec-path`, `--namespace=`,
+  `--config-env=`, `--no-optional-locks`, `--no-replace-objects`,
+  `--attr-source=`, `--literal-pathspecs` and the others like it
 - `archive --remote=`, `--add-file`, `--mtime`, and a zip archive of 4 GiB or more
 
-These commands of git are not here: `check-mailmap`, `check-ref-format`,
-`commit-graph`, `daemon`, `difftool`, `fast-export`, `fast-import`,
-`filter-branch`, `hook`, `interpret-trailers`, `maintenance`, `merge-tree`,
-`mergetool`, `mktag`, `mktree`, `multi-pack-index`, `range-diff`, `refs`,
-`replace`, `request-pull`, `rerere`, `show-branch`, `stripspace`,
-`update-server-info`, `version`, and a few that only git's own scripts use.
+These commands of git are not here: `bugreport`, `check-mailmap`,
+`check-ref-format`, `column`, `commit-graph`, `daemon`, `diagnose`, `difftool`,
+`fast-export`, `fast-import`, `fetch-pack`, `filter-branch`, `fmt-merge-msg`,
+`for-each-repo`, `get-tar-commit-id`, `hook`, `http-backend`, `imap-send`,
+`init-db`, `instaweb`, `interpret-trailers`, `mailinfo`, `mailsplit`,
+`maintenance`, `merge-index`, `merge-tree`, `mergetool`, `mktag`, `mktree`,
+`multi-pack-index`, `pack-redundant`, `prune-packed`, `quiltimport`,
+`refs`, `replace`, `replay`, `request-pull`, `rerere`,
+`send-pack`, `show-branch`, `show-index`, `stripspace`, `subtree`,
+`unpack-file`, `update-server-info`, `upload-archive`, and those
+that only git itself starts, such as `remote-https` or `merge-recursive`.
+`git --version` is there, and `git init` does
+what `init-db` does.
 
 Three things git writes beside a pack are not written here: the reverse
 index (`.rev`), a bitmap index, and the cruft pack git puts recent
-unreachable objects into. Nor is the commit-graph. Nothing reads any of them that this build cannot answer
-another way, and git rebuilds them when it wants them.
+unreachable objects into. Nor is the commit-graph. But for the
+cruft pack they hold nothing that is not in the packs, and git makes them again
+when it wants them.
 
 `git sparse-checkout set <folder>...` has only those folders in the working
 tree, with the files of the folders above them; `add` takes more in, `disable`
 brings everything back, and `--no-cone` takes patterns as in `.gitignore`
 instead. The setting is for one worktree, in `config.worktree`. A file with
 changes is not taken away, one of yours that stands in the way is not written
-over, and a warning names both. A submodule that is checked out stays. There is
-no sparse index: `--sparse-index` is noted and the index stays whole. Where `core.sparseCheckout` is set, the patterns of
+over, and a warning names both. A submodule that is checked out stays. A sparse
+index, which has one entry for a whole folder that is left out, is read, but
+never written: `--sparse-index` is noted, and Git makes the index sparse again
+the next time it writes it. Where `core.sparseCheckout` is set, the patterns of
 `info/sparse-checkout` say which files are in the working tree; the others
 are in the index only, marked skip-worktree, and every command that writes
 files leaves them out, but for one with a conflict.
 `git add`, `git rm` and `git mv` leave such paths alone and say so, with
-status 1; `add` and `rm` take them with `--sparse`. A file that was marked by
+status 1; they take them with `--sparse`. With it `git mv` also writes the file
+when it moves into the sparse checkout, and takes it away when it moves out,
+unless it has changes. A file that was marked by
 hand with `git update-index --skip-worktree` stays marked, and an edit in it
 stops a move that would overwrite it.
 
 What is left out was left out on purpose. A repository whose objects are
 named by SHA-256 is refused rather than half read. `git://` is not spoken
-at all, and neither is dumb HTTP. Reftable, partial clones, the split index and
-an index of version 4 are outside what this port set out to do. An OpenPGP
+at all, and neither is dumb HTTP. Reftable and partial clones are outside what
+this port set out to do. An OpenPGP
 signature is made by the program `gpg` where there is one, but not checked.
-
-The plan, including what each phase must match, is in the implementation
-document for the port.
