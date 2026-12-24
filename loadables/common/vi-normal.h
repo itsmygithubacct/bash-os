@@ -436,6 +436,60 @@ vn_line (vn_keys *k, int sign, const char *first)
     return text;
 }
 
+/* Move the place P by D characters; the end of a line counts as one. Returns
+   0 when the text ends before that. */
+static int
+vn_step_chars (ve_pos *p, long d)
+{
+    for (; d > 0; d--) {
+        size_t n = ve_at (p->l)->n;
+        if (p->c < n) p->c = vn_next (p->l, p->c);
+        if (p->c >= n) {
+            if (p->l >= ve->n) { p->c = n; return 0; }
+            p->l++;
+            p->c = 0;
+        }
+    }
+    for (; d < 0; d++) {
+        if (p->c) p->c = vn_prev (p->l, p->c);
+        else if (p->l > 1) { p->l--; p->c = ve_at (p->l)->n; if (p->c) p->c = vn_prev (p->l, p->c); }
+        else return 0;
+    }
+    return 1;
+}
+
+static int vn_sooner (ve_pos a, ve_pos b) { return a.l < b.l || (a.l == b.l && a.c < b.c); }
+
+/* The next match in the direction DIR from *P, which becomes its start, or
+   with the offset e its last character. */
+static int
+vn_search_one (vr_prog *g, int dir, ve_pos *p)
+{
+    ve_pos from = *p, m, e, was = { 0, 0 };
+    if (ve->off_kind != 'e') return ve_search (g, dir, p->l, p->c, 0, &p->l, &p->c, NULL, NULL);
+    /* The end counts: a match that starts before the cursor may end behind it. */
+    if (dir > 0) {
+        from.c = (size_t) -1;
+        if (from.l && --from.l == 0 && ve_on ("wrapscan")) from.l = ve->n;
+    }
+    for (int round = 0;; round++) {
+        int rc = ve_search (g, dir, from.l, from.c, 0, &m.l, &m.c, &e.l, &e.c);
+        if (rc <= 0) return rc;
+        if (e.l != m.l || e.c != m.c) {
+            if (e.c) e.c = vn_prev (e.l, e.c);
+            else if (e.l > m.l) { e.l--; e.c = ve_at (e.l)->n; }
+        }
+        if (!round) was = m;
+        /* Round the end of the text any match will do. */
+        int turned = round && (dir > 0 ? !vn_sooner (from, m) : !vn_sooner (m, from));
+        if (turned || (dir > 0 ? vn_sooner (*p, e) || vn_sooner (e, (ve_pos) { p->l, 0 }) : vn_sooner (e, *p) || vn_sooner (*p, m))
+            || (round && m.l == was.l && m.c == was.c)) break;
+        from = m;
+    }
+    *p = e;
+    return 1;
+}
+
 /* Search N times from T. Once the search has come round to its first match, the
    whole rounds need not be made. */
 static int
@@ -443,21 +497,54 @@ vn_search_times (vr_prog *g, int dir, long n, vn_to *t)
 {
     size_t l = 0, c = 0;
     long m = 0;
+    /* The offset is taken off before the search and put on after the last. */
+    ve_pos p = { t->l, t->c };
+    int chars = ve->off_kind && ve->off_kind != '+' && ve->off;
+    if (chars && !vn_step_chars (&p, -ve->off)) {
+        if (ve->off > 0) p.l = 0;
+        p.c = (size_t) -1;
+    }
     while (n-- > 0) {
-        size_t fl = t->l, fc = t->c;
-        int rc = ve_search (g, dir, t->l, t->c, 0, &t->l, &t->c, NULL, NULL);
+        size_t fl = p.l, fc = p.c;
+        int rc = vn_search_one (g, dir, &p);
         if (rc > 0 && ve->screen) {
             /* It came round when it did not go on in its direction. */
-            int on = t->l > fl || (t->l == fl && t->c > fc);
-            if (dir > 0 ? !on : on || (t->l == fl && t->c == fc))
+            int on = p.l > fl || (p.l == fl && p.c > fc);
+            if (dir > 0 ? !on : on || (p.l == fl && p.c == fc))
                 ve_note (dir > 0 ? "search hit BOTTOM, continuing at TOP" : "search hit TOP, continuing at BOTTOM");
         }
         if (rc == 0) return ve_error ("E486: Pattern not found: %s", ve->pat_search);
         if (rc < 0) return rc;
-        if (!l) { l = t->l; c = t->c; }
-        else if (m >= 0 && ++m && t->l == l && t->c == c) { n %= m; m = -1; }
+        if (!l) { l = p.l; c = p.c; }
+        else if (m >= 0 && ++m && p.l == l && p.c == c) { n %= m; m = -1; }
     }
+    if (ve->off_kind == '+') {
+        long to = (long) p.l + ve->off;
+        p.l = to < 1 ? 1 : to > (long) ve->n ? ve->n : (size_t) to;
+        p.c = 0;
+    } else if (chars) vn_step_chars (&p, ve->off);
+    t->l = p.l;
+    t->c = p.c;
+    if (ve->off_kind == '+') t->linewise = 1;
+    if (ve->off_kind == 'e') t->inclusive = 1;
     return 0;
+}
+
+/* The offset at S. Returns what follows it. */
+static char *
+vn_search_offset (char *s)
+{
+    ve->off_kind = 0;
+    ve->off = 0;
+    if (*s == 'e' || *s == 's' || *s == 'b') { ve->off_kind = *s == 'e' ? 'e' : 's'; s++; }
+    int sign = *s == '-' ? -1 : 1, signed_ = *s == '+' || *s == '-';
+    if (!signed_ && !isdigit ((unsigned char) *s)) return s;
+    if (!ve->off_kind) ve->off_kind = '+';
+    if (signed_) s++;
+    long n = isdigit ((unsigned char) *s) ? 0 : 1;
+    for (; isdigit ((unsigned char) *s); s++) if (n < 100000000) n = n * 10 + *s - '0';
+    ve->off = sign * n;
+    return s;
 }
 
 static int
@@ -465,18 +552,28 @@ vn_search_keys (vn_keys *k, vn_to *t, int dir)
 {
     char *text = vn_line (k, dir > 0 ? '/' : '?', "");
     if (!text) return -1;
-    char *e = ve_skip_pattern (text, dir > 0 ? '/' : '?', ve_on ("magic"));
-    if (*e && e[1]) { free (text); return vn_unsupported (k, "/ with an offset"); }
-    char *pat = ve_pattern_text (text, e, dir > 0 ? '/' : '?');
-    free (text);
-    vr_prog g;
-    int rc = ve_compile (&g, pat, '/', 0, -1, 0);
-    free (pat);
-    if (rc < 0) return -1;
-    ve->back = dir < 0;
+    int rc = 0;
     long n = k->count ? k->count : 1;
-    rc = vn_search_times (&g, dir, n, t);
-    vr_free (&g);
+    for (char *s = text;;) {
+        char *e = ve_skip_pattern (s, dir > 0 ? '/' : '?', ve_on ("magic")), *next = NULL;
+        char *pat = ve_pattern_text (s, e, dir > 0 ? '/' : '?');
+        if (*e) next = vn_search_offset (e + 1);
+        else if (*pat) ve->off_kind = 0;
+        vr_prog g;
+        rc = ve_compile (&g, pat, '/', 0, -1, 0);
+        free (pat);
+        if (rc < 0) break;
+        ve->back = dir < 0;
+        t->linewise = t->inclusive = 0;
+        rc = vn_search_times (&g, dir, n, t);
+        vr_free (&g);
+        if (rc < 0 || !next || *next != ';') break;
+        if (next[1] != '/' && next[1] != '?') { rc = ve_error ("E386: Expected '?' or '/' after ';'"); break; }
+        dir = next[1] == '/' ? 1 : -1;
+        s = next + 2;
+        n = 1;
+    }
+    free (text);
     if (rc >= 0) ve_jump ();
     return rc < 0 ? -1 : 0;
 }
@@ -1124,6 +1221,7 @@ vn_motion (vn_keys *k, int key, int op, vn_to *t)
             ve->pat_search = w.s;
             ve->last_was_subst = 0;
             ve->back = key == '#';
+            ve->off_kind = 0;
             t->c = c;
             if (vn_search_again (k, t, 1) < 0) { k->fail = 2; return -1; }
             break;
@@ -1136,6 +1234,7 @@ vn_motion (vn_keys *k, int key, int op, vn_to *t)
         ve->pat_search = w;
         ve->last_was_subst = 0;
         ve->back = key == '#';
+            ve->off_kind = 0;
         t->c = c;
         if (vn_search_again (k, t, 1) < 0) { k->fail = 2; return -1; }
         break;
@@ -1532,6 +1631,14 @@ vn_yanked (vn_keys *k, size_t n)
     char into[24] = "";
     if (k->reg && k->reg != '"') snprintf (into, sizeof into, " into \"%c", k->reg);
     if (n > 2) ve_note ("%zu lines yanked%s", n, into);
+}
+
+/* Is nothing but blanks left of the lines A to B without what is between? */
+static int
+vn_nothing_else (ve_pos a, ve_pos b)
+{
+    ve_line *f = ve_at (a.l), *z = ve_at (b.l);
+    return b.l > a.l && a.c <= vn_blanks (f->s, f->n) && (b.c >= z->n || b.c + vn_blanks (z->s + b.c, z->n - b.c) >= z->n);
 }
 
 /* Do operator OP on A to B: whole lines, or up to but not including B. */
@@ -2513,8 +2620,9 @@ vn_command (vn_keys *k, int depth)
             if (!lines && vo_at_end) { b.c = ve_at (b.l)->n; if (a.c <= strspn (ve_at (a.l)->s, " \t")) lines = 1; }
             else if (!lines && !empty) {
                 b.c = ve_at (b.l)->n ? vn_next (b.l, b.c) : 0;
+                if (op == 'd' && !forced && vn_nothing_else (a, b)) lines = 1;
                 /* An empty line at the end goes too. */
-                if (vo_words_were && (ve->visual || mk == 'a') && !ve_at (b.l)->n && b.l > a.l && b.l < ve->n
+                else if (vo_words_were && (ve->visual || mk == 'a') && !ve_at (b.l)->n && b.l > a.l && b.l < ve->n
                     && (op == 'd' || ve_at (a.l)->n)) b.l++;
             }
             if (empty && op != 'c') { if (op != 'y') change = 1; ve->l = a.l; ve->c = a.c; ve_check_cursor (); goto done; }
@@ -2554,16 +2662,7 @@ vn_command (vn_keys *k, int depth)
                     while (q < f->n && (f->s[q] == ' ' || f->s[q] == '\t')) q++;
                     if (a.c <= q) lines = 1;
                 }
-                size_t rest = b.c;
-                ve_line *z = ve_at (b.l);
-                while (rest < z->n && (z->s[rest] == ' ' || z->s[rest] == '\t')) rest++;
-                if (op == 'd' && !lines && b.l > a.l && rest >= z->n) {
-                    /* Whole lines when nothing else is left of them. */
-                    size_t q = 0;
-                    ve_line *f = ve_at (a.l);
-                    while (q < f->n && (f->s[q] == ' ' || f->s[q] == '\t')) q++;
-                    if (a.c <= q && !forced) lines = 1;
-                }
+                if (op == 'd' && !forced && vn_nothing_else (a, b)) lines = 1;
             }
         }
         if (!lines && !whole && a.l == b.l && a.c >= b.c && strchr ("cdyuU~?", op) && ve_cpo ('E')) {

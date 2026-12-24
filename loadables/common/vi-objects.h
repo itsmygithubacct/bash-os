@@ -6,6 +6,7 @@
    Both ends of a range are part of it. ON: 0 the object at the cursor, 1 on
    from the end of a selection, -1 back from its start. */
 
+static size_t vn_blanks (const char *s, size_t n);
 static int vo_sentence_was, vo_words_were;
 
 /* ---- words -------------------------------------------------------- */
@@ -199,6 +200,7 @@ vo_sentence (ve_pos p, ve_pos *s, ve_pos *e)
     ve_pos start = p;
     if (vo_next (&q) && vn_sentence_back (&q) && !vo_before (p, q)) start = q;
     ve_pos next = start;
+    if (start.l == 1 && start.c <= vn_blanks (ve_at (1)->s, ve_at (1)->n)) start.c = 0;     /* the text begins here */
     if (!vn_sentence_next (&next)) { next.l = ve->n; next.c = ve_at (ve->n)->n; }
     ve_pos gap = vo_blanks_back (next);
     if (vo_before (p, gap)) { *s = start; *e = gap; return 0; }
@@ -213,6 +215,11 @@ vo_sentences (int around, long n, int on, ve_pos *a, ve_pos *b)
     ve_pos p = { ve->l, ve->c }, s, e;
     int blank, white = 0;
     vo_at_end = 0;
+    /* The indentation of a paragraph belongs to its first sentence. */
+    if (!on && p.l > 1 && !vn_void (p.l) && vn_void (p.l - 1)) {
+        size_t in = vn_blanks (ve_at (p.l)->s, ve_at (p.l)->n);
+        if (p.c < in && in < ve_at (p.l)->n) p.c = in;
+    }
     if (on < 0) {
         /* Back from the start, piece by piece. */
         for (long i = 0; i < n; i++)
@@ -252,7 +259,7 @@ vo_sentences (int around, long n, int on, ve_pos *a, ve_pos *b)
     *a = from;
     /* E is behind the end. */
     *b = e;
-    if (!e.c && e.l > from.l) { b->l--; b->c = ve_at (b->l)->n; vo_at_end = !ve->visual; }
+    if (!e.c && e.l > from.l) { b->l--; b->c = ve_at (b->l)->n; vo_at_end = !ve->visual; if (ve->visual && b->c) b->c = vn_prev (b->l, b->c); }
     else if (e.c) b->c = vn_prev (e.l, e.c);
     return 0;
 }

@@ -119,6 +119,8 @@ typedef struct {
     const char *fo;
     char leave[24];             /* a key that ends it here, to go on elsewhere */
     size_t ended;               /* the keys of the text end here */
+    struct vn_comp *comp;       /* a completion that is open */
+    char said[120];             /* and what the last line says about it */
 } vn_ins;
 
 static void vs_typing (vn_ins *i);
@@ -545,10 +547,10 @@ vn_ins_copy (vn_ins *i, int below)
     return 0;
 }
 
-/* Read inserted text up to <Esc> or the end of the keys, applying the editing
-   keys. I->at moves when a line in front of the cursor is broken. */
+#include "vi-complete.h"
+
 static void
-vn_typed (vn_ins *i)
+vn_typed_keys (vn_ins *i)
 {
     vn_keys *k = i->k;
     int ai = ve_on ("autoindent"), et = ve_on ("expandtab"), ended = 0;
@@ -580,10 +582,29 @@ vn_typed (vn_ins *i)
             continue;
         }
         i->ended = k->p;
+        if (k->live && i->comp && vc_special (i)) continue;
+        i->said[0] = '\0';
         if (k->live && vn_special (k, i->leave)) return;
         size_t was = k->p;
         int flag = k->own ? k->flag[was] : 0;
         unsigned char c = (unsigned char) k->k[k->p++];
+        if (i->comp && c != 0x18 && vc_key (i, c)) continue;
+        if (c == 0x18) {
+            strcpy (i->said, "-- ^X mode (^F^L^N^P)");
+            char name[24];
+            if (!vn_more (k)) return;
+            size_t at = k->p;
+            int special = k->live && vn_special (k, name), next = special ? 0 : (unsigned char) k->k[at];
+            i->said[0] = '\0';
+            k->p = at + !special;
+            if (special) { vn_splice (k, was, 1, "", 0, 0); k->p = was; continue; }
+            if (vc_mode (i, next, was)) continue;
+            /* The key goes its own way. */
+            char own = (char) next;
+            vn_splice (k, k->p, 0, &own, 1, 0);
+            continue;
+        }
+        if ((c == 0x0e || c == 0x10) && *ve_opt ("complete")) { vc_begin (i, 'n', c == 0x0e ? 1 : -1, was); continue; }
         /* A key that is no part of a word may complete an abbreviation. */
         if (c == 0x1d || (k->abbr && !flag
                           && (c == 27 || c == '\r' || c == '\n' || c == '\t'
@@ -731,6 +752,7 @@ vn_typed (vn_ins *i)
                 continue;
             }
             break;
+        case 0x0e: case 0x10:
         case 0x02: case 0x06: case 0x0b: case 0x0c: case 0x13: case 0x1a: case 0x1c: case 0x1f: break;
         default:
             if (c < 0x20) {
@@ -748,6 +770,16 @@ vn_typed (vn_ins *i)
         k->p += n - 1;
         vn_ins_char (i, one, n);
     }
+}
+
+/* Read inserted text up to <Esc> or the end of the keys, applying the editing
+   keys. I->at moves when a line in front of the cursor is broken. */
+static void
+vn_typed (vn_ins *i)
+{
+    vn_typed_keys (i);
+    vc_end (i);
+    i->said[0] = '\0';
 }
 
 #define VN_REPEAT_MAX ((size_t) 1 << 26)        /* bytes that a count may make */

@@ -151,6 +151,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - **`vi` asks before it writes over a file that somebody else has changed** since it was read (`:w!` does not ask). A file of the same name that came up meanwhile is not written over without `!` either.
 - **^C while `vi` runs a command (`:!`, `:w !`, `:r !`, `!!`) is for the command.** It ended `vi`, and what was not written was gone. `:r !` and `!!` give the command a normal terminal, so ^D works too.
 - `vi` starts on the first character of an indented line and goes to the first line of the next file (`:n`, `:e`, `:wn`), pages by screen rows, and stays quick on very long lines. New are `U`, `K`, `gn`, `[{`, `[(`, `]}` and `])`. `:w!` gives a file without any permissions back as it was.
+- `vi`: CTRL-N and CTRL-P complete words, CTRL-X CTRL-L lines and CTRL-X CTRL-F file names, with a menu; a search takes an offset (`/x/e`, `/x/+1`, `/x/;/y`). `da{` and the like take whole lines where nothing else is left of them, and left an empty one before. `is` and `as` in the indentation of a paragraph take its first sentence. A key other than Return or Space at "Press ENTER to continue" is for the editor and no longer lost, so `:wq` typed there saves.
 
 ## 0.1.9 — 2026-12-23
 

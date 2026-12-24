@@ -673,6 +673,7 @@ vs_mode (void)
 {
     if (vs.once) return ve->visual ? "-- (insert) VISUAL --" : vs.once == 2 ? "-- (replace) --" : "-- (insert) --";
     if (!ve_on ("showmode")) return "";
+    if (vs.ins && *vs.ins->said) return vs.ins->said;
     if (vs.ins) return vs.ins->over ? "-- REPLACE --" : "-- INSERT --";
     return ve->visual == 'v' ? "-- VISUAL --" : ve->visual == 'V' ? "-- VISUAL LINE --"
          : ve->visual ? "-- VISUAL BLOCK --" : "";
@@ -696,6 +697,8 @@ vs_plain (ve_buf *b, const char *s, size_t n, size_t cols)
     }
     return col;
 }
+
+static void vs_menu (ve_buf *row, int h, int cy, int cx);
 
 static void
 vs_show (void)
@@ -728,6 +731,7 @@ vs_show (void)
         w.rev = 0;
     }
     for (; w.at < h; w.at++) ve_buf_add (&row[w.at], "~", 1);
+    if (vs.ins && vs.ins->comp && vs.ins->comp->menu) vs_menu (row, h, cy, cx);
     ve_buf *last = &row[h];
     ve_buf_add (last, "", 0);
     if (vs.line) {
@@ -777,6 +781,34 @@ vs_show (void)
     ve_buf_add (&o, t, (size_t) snprintf (t, sizeof t, "\033[%d;%dH", cy + 1, (cx < vs.cols ? cx : vs.cols - 1) + 1));
     vs_write (o.s, o.n);
     free (o.s);
+}
+
+/* The matches of a completion, over the H rows below or above the cursor. */
+static void
+vs_menu (ve_buf *row, int h, int cy, int cx)
+{
+    struct vn_comp *m = vs.ins->comp;
+    int below = h - cy - 1, up = below < 3 && cy > below, room = up ? cy : below;
+    size_t show = m->n < (size_t) room ? m->n : (size_t) room, wide = 14, now = vs_column (m->now, strlen (m->now), strlen (m->now));
+    if (!show) return;
+    if (m->sel && m->sel <= m->top) m->top = m->sel - 1;
+    if (m->sel > m->top + show) m->top = m->sel - show;
+    if (m->top + show > m->n) m->top = m->n - show;
+    for (size_t j = m->top; j < m->top + show; j++) {
+        size_t w = vs_column (m->v[j].s, m->v[j].n, m->v[j].n);
+        if (w > wide) wide = w;
+    }
+    if (wide + 1 > (size_t) vs.cols) wide = (size_t) vs.cols - 1;
+    size_t col = (size_t) cx > now ? (size_t) cx - now : 0;
+    if (col + wide + 1 > (size_t) vs.cols) col = (size_t) vs.cols - wide - 1;
+    for (size_t j = 0; j < show; j++) {
+        ve_buf *r = &row[up ? cy - (int) show + (int) j : cy + 1 + (int) j];
+        char t[48];
+        size_t n = m->top + j;
+        ve_buf_add (r, t, (size_t) snprintf (t, sizeof t, "\033[m\033[%zuG\033[30;4%dm", col + 1, n + 1 == m->sel ? 7 : 5));
+        for (size_t c = vs_plain (r, m->v[n].s, m->v[n].n, wide); c <= wide; c++) ve_buf_add (r, " ", 1);
+        ve_buf_add (r, "\033[m", 3);
+    }
 }
 
 /* Put one more key behind those of K: 1, or 0 when there is none any more.
