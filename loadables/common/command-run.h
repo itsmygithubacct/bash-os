@@ -22,6 +22,8 @@ extern sh_builtin_func_t *bashos_sole_builtin;
 extern int bashos_sole_depth;
 #pragma weak bashos_sole_builtin
 #pragma weak bashos_sole_depth
+/* What the wrapper has set for the signals holds for the command. */
+extern void bashos_signals_at_entry (void) __attribute__ ((weak));
 
 /* True, once, when the running builtin is the whole job of this process:
    it is the command bash forked a child for, at that command's own depth
@@ -211,6 +213,8 @@ bos_run_builtin (const char *program, char **argv, char **envp)
             bashos_sole_builtin = entry->function;
             bashos_sole_depth = 1;
         }
+        if (bashos_signals_at_entry)
+            bashos_signals_at_entry ();
         reset_internal_getopt ();
         bos_stdout_block (program);
         status = entry->function (words);

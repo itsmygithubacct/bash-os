@@ -430,3 +430,34 @@
    terminating_signal = 0;	/* keep macro from re-testing true. */
 
    if (sig == SIGPIPE && builtin_catch_sigpipe)
+--- trap.c
++++ trap.c
+@@ -1731,6 +1731,28 @@
+   return (sigmodes[sig] & SIG_ASYNCSIG);
+ }
+
++/* A builtin that runs as a program of its own in this process, below a wrapper
++   such as env or nohup, finds the signals as a program does at its start: what
++   is ignored now stays so, and all others are at their default. */
++void
++bashos_signals_at_entry (void)
++{
++  struct sigaction now;
++  int sig;
++
++  for (sig = 1; sig < NSIG; sig++)
++    {
++      if (sig == SIGCHLD || sigaction (sig, (struct sigaction *)NULL, &now) < 0)
++	continue;
++      if (now.sa_handler != SIG_IGN && now.sa_handler != SIG_DFL)
++	continue;
++      sigmodes[sig] &= ~(SIG_ASYNCSIG|SIG_IGNORED|SIG_HARD_IGNORE);
++      original_signals[sig] = now.sa_handler;
++      if (now.sa_handler == SIG_IGN)
++	sigmodes[sig] |= SIG_HARD_IGNORE;
++    }
++}
++
+ int
+ signal_in_progress (int sig)
+ {
