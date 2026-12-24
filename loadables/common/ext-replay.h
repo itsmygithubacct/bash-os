@@ -21,6 +21,12 @@ struct xj_end
     int hurt, drop;                     /* DROP: go on without the fast commits that wait */
     uint32_t transaction;               /* the one that XJ_COMMIT is about */
     void (*lost) (uint64_t block);      /* called for each block that was left out */
+    int collect;                        /* fast commits that wait go to RECORDS, for the caller */
+    unsigned char *records;
+    size_t fast;                        /* how many bytes */
+    int odd;                            /* they ask for something that is not known here */
+    int keep;                           /* the journal is not emptied; HEAD is its first block */
+    uint64_t head;
 };
 
 struct xj
@@ -537,12 +543,14 @@ xj_turn (struct xj *j, int turn, uint32_t *end)
 }
 
 #define XJ_FAST_WAITS EINPROGRESS
-#define XJ_FAST_TEXT "The journal of %s has fast commits, which only the kernel can replay: mount it once"
+#define XJ_FAST_TEXT "The journal of %s has fast commits: run e2fsck on it, or mount it once"
 
-/* Does a whole fast commit wait behind the log? They are small records of what
+/* Do whole fast commits wait behind the log? They are small records of what
    was synced after the last transaction, whose successor END they carry. They
-   begin in the second block behind the log, each with a head and with an end
-   that has a checksum; one without its end was never confirmed to anybody. */
+   begin in the second block behind the log, the first one with a head, each
+   with an end that has a checksum and fills its block; one without its end was
+   never confirmed to anybody. How many there are; the records of all go to the
+   caller who collects them. */
 static int
 xj_fast_waits (struct xj *j, uint32_t end)
 {
@@ -550,32 +558,54 @@ xj_fast_waits (struct xj *j, uint32_t end)
     unsigned char *b = xf_alloc (bs);
     uint32_t crc = 0;
     int waits = 0, over = !j->fast;
+    struct xj_end *to = j->end && j->end->collect ? j->end : NULL;
+    size_t n = 0;                       /* of a commit whose end was not seen yet */
 
-    for (uint64_t n = (uint64_t) j->length + 1; n < j->have && !over && xf_read (j->w->x, j->at[n], b) == 0; n++)
+    if (to && !over)
+        to->records = xf_alloc ((size_t) j->fast * bs);
+    for (uint64_t i = (uint64_t) j->length + 1; i < j->have && i - j->length < j->fast && !over && xf_read (j->w->x, j->at[i], b) == 0; i++)
         for (size_t at = 0; at + 4 <= bs && !over;)
         {
             uint32_t tag = xf_g16 (b + at), length = xf_g16 (b + at + 2);
 
-            if (at + 4 + length > bs || tag == 0 || tag > 9 || (n == (uint64_t) j->length + 1 && at == 0 && tag != 9))
+            if (at + 4 + length > bs || tag == 0 || tag > 9 || (i == (uint64_t) j->length + 1 && at == 0 && tag != 9))
                 over = 1;
             else if (tag == 9 && (length < 8 || xf_g32 (b + at + 8) != end))
                 over = 1;
             else if (tag == 8)
             {
-                over = 1;
-                waits = length >= 8 && xf_g32 (b + at + 4) == end && xf_crc (crc, b + at, 8) == xf_g32 (b + at + 8);
+                if (length < 8 || xf_g32 (b + at + 4) != end || xf_crc (crc, b + at, 8) != xf_g32 (b + at + 8))
+                    over = 1;
+                else
+                {
+                    waits++;
+                    crc = 0;
+                    if (to)
+                        to->fast = n;
+                }
             }
             else
+            {
                 crc = xf_crc (crc, b + at, 4 + length);
+                if (to && tag == 9)
+                    to->odd |= xf_g32 (b + at + 4) != 0;
+                else if (to && tag != 7)
+                {
+                    memcpy (to->records + n, b + at, 4 + length);
+                    n += 4 + length;
+                }
+            }
             at += 4 + length;
         }
+    if (to && waits == 0)
+        to->odd = 0;                    /* the head of one that is not whole */
     free (b);
     return waits;
 }
 
 /* Bring the filesystem of W up to date. 0 and the journal is empty, or an
    error: EUCLEAN for a damaged journal, ENOTSUP for one we cannot use,
-   XJ_FAST_WAITS when it has fast commits, and then nothing is written. The
+   XJ_FAST_WAITS when it has fast commits that nobody collects, and then nothing is written. The
    superblock and the descriptors in memory are old afterwards. With SAY what is
    whole of a damaged journal is used, wherever xj_find () finds it, and SAY has
    what was wrong. */
@@ -623,8 +653,8 @@ xj_replay (struct xw *w, struct xj_end *say)
     if (r == 0 && j.start)
     {
         r = xj_turn (&j, 0, &end);
-        if (r == 0 && !(say && say->drop) && xj_fast_waits (&j, end))
-            r = XJ_FAST_WAITS;          /* and nothing is written: the kernel can do it */
+        if (r == 0 && !(say && say->drop) && xj_fast_waits (&j, end) && !(say && say->collect))
+            r = XJ_FAST_WAITS;          /* and nothing is written */
         if (r == 0)
             r = xj_turn (&j, 1, &end);
         if (r == 0 && j.count)
@@ -634,7 +664,9 @@ xj_replay (struct xw *w, struct xj_end *say)
         if (r == 0 && fsync (x->fd) < 0 && errno != EINVAL)
             r = errno;
     }
-    if (r == 0)
+    if (say && say->keep && r == 0)
+        say->head = j.at[0];
+    else if (r == 0)
     {   /* empty now, and what is still there is older */
         xw_pb32 (head + 24, end + 1);
         xw_pb32 (head + 28, 0);

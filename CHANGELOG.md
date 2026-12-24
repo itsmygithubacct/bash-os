@@ -8,6 +8,8 @@ All notable changes to bash-os are recorded here. Versions follow
 ### Fixes
 
 - `e2fsck` knows a folder that is kept in its inode (`inline_data`) by its contents, too, when its type is destroyed; it removed the folder, and its files came into lost+found without names. The flag of an index on such a folder is taken off.
+- `e2fsck` replays the fast commits that wait in the journal of a filesystem with `fast_commit`, as a mount by the kernel does, also with
+  `-p`. It refused such a filesystem until it was mounted. When something about the records makes no sense, it still changes nothing and says why.
 - `e2fsck` clears a number of an orphan or quota file in the superblock that names a file of somebody while the feature is not set. Debian's deletes the name of that file, and with it often the file; ours keeps both.
 - `git branch -d`, `tag -d`, `remote rm`, `remote prune`, `remote rename` and `fetch --prune` delete all the refs they are to delete or none, as Git does: a ref that is locked, also one that is in `packed-refs` only, or a damaged line there keeps them all, and the remote too. `git gc` ends with 128 when a ref is locked.
 - An empty folder in the place of a ref is not in the way of deleting or changing it. `git update-ref -d` of a ref that is not there ends with 0, and `gc.packRefs` with a word that means nothing is refused.
