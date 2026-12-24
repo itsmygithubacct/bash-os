@@ -19,6 +19,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `core.logAllRefUpdates` is heeded: `false` begins no reflogs, `always` begins them for every ref, and a bare repository has none unless it is told to. `git init` leaves the setting to yours, and `git branch --create-reflog` begins a log in any case.
+- `git worktree repair` wrote a `.git` file into the folder above when the file `gitdir` of a worktree did not name one.
+- `git gc` ended with a segmentation fault when a ref right below `refs/`, such as `refs/x`, had a reflog, before it packed anything.
 - `git update-index --refresh -q` says what needs an update and ends with 1, as with Git: `-q`, `--ignore-missing` and `--unmerged` count for a `--refresh` behind them.
 - In a sparse checkout `git mv` into a folder that is left out was taken for a new name, so the file took the place of that folder.
 - A conflict after `git pull` names the other side by its id in the marker, as Git does.

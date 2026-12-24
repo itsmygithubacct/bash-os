@@ -524,14 +524,18 @@ bgit_reflog_failed (const bgit_repo *repo, const char *refname, const char *path
     return -1;
 }
 
+int bgit_logs_wanted = -1;
+
 int
 bgit_reflog_append (const bgit_repo *repo, const char *refname,
                     const char *old_sha, const char *new_sha,
                     const char *message)
 {
     /* git keeps logs for HEAD, for refs under refs/heads, refs/remotes and
-       refs/notes, and for refs/stash — whose log is the stash stack —
-       without being asked; other refs only if a log exists already. */
+       refs/notes in a repository with a working tree, or as it is told by
+       bgit_logs_wanted; for refs/stash, whose log is the stash stack, and
+       where a log exists already in any case. */
+    int wanted = bgit_logs_wanted < 0 ? !repo->bare : bgit_logs_wanted;
     char path[4096];
     const char zeroes[41] = "0000000000000000000000000000000000000000";
     if (!strcmp (refname, "HEAD") && bgit_head_logged.is) {
@@ -545,11 +549,11 @@ bgit_reflog_append (const bgit_repo *repo, const char *refname,
     /* No entry names an object that is not on the disk under its name yet: whoever
        ends the command here would leave a log that fsck calls invalid. */
     if (bgit_loose_settle () < 0) return -1;
-    int always = strcmp (refname, "HEAD") == 0 ||
-                 strcmp (refname, "refs/stash") == 0 ||
-                 strncmp (refname, "refs/heads/", 11) == 0 ||
-                 strncmp (refname, "refs/remotes/", 13) == 0 ||
-                 strncmp (refname, "refs/notes/", 11) == 0;
+    int always = wanted == 2 || strcmp (refname, "refs/stash") == 0 ||
+                 (wanted && (strcmp (refname, "HEAD") == 0 ||
+                             strncmp (refname, "refs/heads/", 11) == 0 ||
+                             strncmp (refname, "refs/remotes/", 13) == 0 ||
+                             strncmp (refname, "refs/notes/", 11) == 0));
     if (!always && access (path, F_OK) != 0) return 0;
     if (bgit_mkdir_parents (path) < 0) {
         builtin_error ("cannot create reflog directory for %s: %s", refname,

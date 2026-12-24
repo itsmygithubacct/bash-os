@@ -121,6 +121,10 @@ int bgit_packed_whole (const bgit_repo *repo);
 enum { BGIT_DELETE_SAME = 1, BGIT_DELETE_TRY = 2 };
 int bgit_refs_delete (const bgit_repo *repo, const bgit_ref *refs, size_t n, int how);
 
+/* core.logAllRefUpdates: 0 no new logs, 1 for branches and their like, 2 for
+   every ref, -1 not set. */
+extern int bgit_logs_wanted;
+
 /* Append "<old> <new> <ident> <time> <tz>\t<message>" to REFNAME's reflog,
    creating it for a branch or HEAD as git does. */
 int bgit_reflog_append (const bgit_repo *repo, const char *refname,

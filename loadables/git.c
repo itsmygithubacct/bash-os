@@ -517,6 +517,25 @@ git_shared_settings (const bgit_config *cfg)
     return set ? git_shared_use (value, key) : 0;
 }
 
+static int git_option_bool (const char *value, size_t len);
+
+/* core.logAllRefUpdates, for which refs new logs are begun. 0, or -1 with a
+   message. */
+static int
+git_logs_use (const bgit_config *cfg)
+{
+    const char *key = "core.logallrefupdates", *value = bgit_config_get (cfg, key);
+    int is = !value ? bgit_config_bool (cfg, key, -1)
+             : !strcasecmp (value, "always") ? 2 : !*value ? 0
+             : git_option_bool (value, strlen (value));
+    if (is < 0 && value) {
+        git_fatal ("bad boolean config value '%s' for '%s'", value, key);
+        return -1;
+    }
+    bgit_logs_wanted = is;
+    return 0;
+}
+
 static int
 git_context_open (git_context *ctx)
 {
@@ -555,6 +574,7 @@ git_context_open (git_context *ctx)
     char ident[GIT_WHO_SIZE];
     if (bgit_ident (&ctx->cfg, 1, ident, sizeof ident) == 0)
         bgit_refs_set_ident (ident);
+    if (git_logs_use (&ctx->cfg) < 0) return -1;
     const char *wait = bgit_config_get (&ctx->cfg, "core.filesreflocktimeout");
     if (wait) bgit_wait_ref = atoi (wait);
     if ((wait = bgit_config_get (&ctx->cfg, "core.packedrefstimeout")))
@@ -1015,6 +1035,14 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
         if (wrong) return GIT_EXIT_FATAL;
     }
     int shared = bgit_shared;
+    /* Where the settings of the user say which logs there are, the new
+       repository says nothing about it. */
+    bgit_config usual;
+    int bad = bgit_config_load (&usual, NULL, git_overrides, git_n_overrides) < 0 ||
+              git_logs_use (&usual) < 0;
+    bgit_config_release (&usual);
+    if (bad) return GIT_EXIT_FATAL;
+    int logs = !bare && bgit_logs_wanted < 0;
     if (bgit_mkdir (git_dir) < 0 && errno != EEXIST)
         return git_fatal ("cannot mkdir %s: %s", git_dir, strerror (errno));
     bgit_share (git_dir);   /* also one that was there */
@@ -1063,7 +1091,7 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
               "\tfilemode = true\n"
               "\tbare = %s\n%s",
               bare ? "true" : "false",
-              bare ? "" : "\tlogallrefupdates = true\n");
+              logs ? "\tlogallrefupdates = true\n" : "");
     if (access (path, F_OK) != 0 &&
         (git_write_file (path, content) < 0 ||
          (work && bgit_config_set_file (path, "core.worktree", work, 0) < 0)))
@@ -1074,7 +1102,7 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
         if (bgit_config_set_file (path, "core.repositoryformatversion", "0", 0) < 0 ||
             bgit_config_set_file (path, "core.filemode", "true", 0) < 0 ||
             bgit_config_set_file (path, "core.bare", bare ? "true" : "false", 0) < 0 ||
-            (!bare && bgit_config_set_file (path, "core.logallrefupdates", "true", 0) < 0))
+            (logs && bgit_config_set_file (path, "core.logallrefupdates", "true", 0) < 0))
             return GIT_EXIT_FATAL;
     }
     bgit_share (path);
@@ -1118,7 +1146,6 @@ git_cmd_init (git_context *ctx, WORD_LIST *args)
 /* As many digits of an id as core.abbrev says, or as suit the repository. */
 #define GIT_ABBREV (-1)
 
-static int git_option_bool (const char *value, size_t len);
 
 static int
 git_abbrev_digits (git_context *ctx)
@@ -28522,6 +28549,7 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
     const char *logs = config_ok ? bgit_config_get (&far_config, "core.logAllRefUpdates") : NULL;
     int logged = !logs ? !repo.bare : !strcasecmp (logs, "always") ||
                  bgit_config_bool (&far_config, "core.logAllRefUpdates", 0);
+    bgit_logs_wanted = !logged ? 0 : logs && !strcasecmp (logs, "always") ? 2 : 1;
     int left = 0;
     for (size_t i = 0; i < n_commands; i++) left += !commands[i].refused;
     if (!status && left && !unsupported)
@@ -32299,9 +32327,9 @@ git_worktrees (git_context *ctx, struct git_worktree **out, size_t *n_out)
                 size_t len = strlen (line);
                 while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
                     line[--len] = '\0';
-                /* The file names the worktree's .git; the tree is above it. */
-                char *slash = strrchr (line, '/');
-                if (slash) *slash = '\0';
+                /* The file names the worktree's .git; the tree is above it. With
+                   another name in it, repair may not write one folder higher. */
+                if (len > 5 && !strcmp (line + len - 5, "/.git")) line[len - 5] = '\0';
                 snprintf (tree->path, sizeof tree->path, "%s", line);
                 git_worktree_head (ctx, tree->admin, tree);
                 n++;

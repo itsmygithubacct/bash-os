@@ -2013,6 +2013,7 @@ git_ref_sweep (git_context *ctx, const char *place, const char *ref)
 {
     char path[8400];
     const char *kind = strchr (ref + 5, '/');       /* behind refs/heads */
+    if (!kind) return;                              /* refs/stash or the like */
     snprintf (path, sizeof path, "%s/%s%s", ctx->repo.common_dir, place, ref);
     size_t keep = strlen (path) - strlen (kind);
     for (char *slash; (slash = strrchr (path, '/')) && slash > path + keep; ) {
@@ -2419,7 +2420,7 @@ git_cmd_branch (git_context *ctx, WORD_LIST *args)
     names[0] = names[1] = NULL;
     int verbose = 0, list = 0, quiet = 0, force = 0, remotes = 0, abbrev = GIT_ABBREV;
     int delete = 0, move = 0, copy = 0, show = 0, unset = 0, describe = 0;
-    int track = GIT_TRACK_SETTING, submodules = 0;
+    int track = GIT_TRACK_SETTING, submodules = 0, logged = 0;
     struct git_columns columns = { -1, 0, 0 };
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
     struct git_refs refs;
@@ -2470,8 +2471,8 @@ git_cmd_branch (git_context *ctx, WORD_LIST *args)
         else if (IS ("", "--no-unset-upstream")) unset = 0;
         else if (IS ("", "--edit-description")) describe = 1;
         else if (IS ("", "--no-edit-description")) describe = 0;
-        /* Every branch has a log here. */
-        else if (IS ("", "--create-reflog") || IS ("", "--no-create-reflog")) ;
+        else if (IS ("", "--create-reflog")) logged = 1;
+        else if (IS ("", "--no-create-reflog")) logged = 0;
         else if (IS ("", "--recurse-submodules")) submodules = 1;
         else if (IS ("", "--no-recurse-submodules")) submodules = 0;
         else if (IS ("", "--abbrev")) abbrev = GIT_ABBREV;
@@ -2592,8 +2593,11 @@ git_cmd_branch (git_context *ctx, WORD_LIST *args)
         status = git_fatal ("the -a, and -r, options to 'git branch' do not take a branch "
                             "name.\nDid you mean to use: -a|-r --list <pattern>?");
     else if (n > 2) status = git_usage (usage);
-    else status = git_branch_make (ctx, &state, names[0], n > 1 ? names[1] : NULL, force,
-                                   track, quiet);
+    else {
+        if (logged) bgit_logs_wanted = 2;       /* whatever the settings say */
+        status = git_branch_make (ctx, &state, names[0], n > 1 ? names[1] : NULL, force,
+                                  track, quiet);
+    }
 done:
     if (loaded) git_state_release (&state);
     git_refs_release (&refs);
