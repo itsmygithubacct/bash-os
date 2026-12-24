@@ -30,7 +30,7 @@ All notable changes to bash-os are recorded here. Versions follow
   Three commands had another meaning. `sv status NAME` prints runit's line (`run: web: (pid 71) 5s`); `sv list [NAME]` has the old one, and so has
   `sv status` alone. `sv once NAME` starts the service in the background and does not start it again when it ends; what it did is `sv foreground NAME`,
   which `sv timer` now writes; a line that it wrote before starts the service in the background. `sv restart NAME` waits 7 seconds, or as long as `-w` says, ends with 1 when that was not enough, and goes on in the
-  background; `up`, `down` and `once` print nothing. A wrong command line ends with 100. Under the name `bashsv` all of this is as before.
+  background; `up`, `down` and `once` print nothing. A wrong command line ends with 100. An image that builds the old command as `bashsv` has all of this as before.
 
 ### Fixes
 
