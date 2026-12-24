@@ -7,6 +7,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `git ls-tree` takes `.`, `./`, `../FOLDER/` and `:/FOLDER/` as Git does (it showed nothing), names what lies outside the folder one stands in, and knows `--full-tree`. More than 32 paths are no error any more.
+- `git rm -r ':!x'` removes all but x of the folder one stands in, as Git does, where it did nothing; `git grep PATTERN ':!x'` stays in that folder; `git status ':!x'` names a new folder and not each file in it; `git archive` refuses a path to leave out after which nothing remains.
 - `git checkout -- PATHS`, `git restore`, `git reset -- PATHS` and `git check-attr --stdin` no longer slow down with the square of the number of files: with 24,000 files 0.05 to 1 second in place of 3 to 14.
 - `git cherry-pick` and `git revert` of several commits no longer leave out a commit whose turn it was when the command was killed or the disk was full:
   `--continue` and `--skip` take it up again and name it. The same holds after changes in the way of a commit were put aside: `--continue` makes that commit, where

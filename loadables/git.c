@@ -3657,37 +3657,19 @@ struct git_ls_tree {
     git_context *ctx;
     int recursive, show_trees, dirs_only, name_only, zero, long_form, abbrev;
     int full_name;                /* name everything from the top of the tree */
-    const char *shown_prefix;     /* what to put back in front of a name */
-    struct { const char *name; int slashed; } specs[32];
+    const char *place;            /* the folder the names are said from */
+    char **specs;                 /* from the top; what ends in / is only inside */
     int n_specs;
 };
 
-/* Does one of the paths named cover this one? With none named, all of
-   them are. */
+/* Does SPEC cover PATH, by its name or by a folder above it? */
 static int
-git_ls_tree_matched (const struct git_ls_tree *ls, const char *path)
+git_ls_tree_covers (const char *spec, const char *path)
 {
-    if (!ls->n_specs) return 1;
-    for (int i = 0; i < ls->n_specs; i++) {
-        const char *spec = ls->specs[i].name;
-        size_t len = strlen (spec);
-        if (!ls->specs[i].slashed && !strcmp (path, spec)) return 1;
-        if (!strncmp (path, spec, len) && path[len] == '/') return 1;
-    }
-    return 0;
-}
-
-/* Does one of them name this tree, or something inside it? */
-static int
-git_ls_tree_toward (const struct git_ls_tree *ls, const char *path)
-{
-    size_t len = strlen (path);
-    for (int i = 0; i < ls->n_specs; i++) {
-        const char *spec = ls->specs[i].name;
-        if (!strcmp (spec, path)) return 1;
-        if (!strncmp (spec, path, len) && spec[len] == '/') return 1;
-    }
-    return 0;
+    size_t len = strlen (spec);
+    if (!len) return 1;
+    if (strncmp (path, spec, len)) return 0;
+    return spec[len - 1] == '/' || !path[len] || path[len] == '/';
 }
 
 static void
@@ -3696,9 +3678,15 @@ git_ls_tree_show (struct git_ls_tree *ls, const char *mode, const char *type,
 {
     char end = ls->zero ? '\0' : '\n';
     char quoted[BGIT_QUOTED_PATH], whole[8192];
-    if (ls->shown_prefix && *ls->shown_prefix) {
-        snprintf (whole, sizeof whole, "%s%s", ls->shown_prefix, path);
-        path = whole;
+    if (*ls->place) {
+        /* The folder one is in, and those above it, are ./ and ../ */
+        char folder[4096];
+        size_t len = strlen (path);
+        if (!strncmp (ls->place, path, len) && ls->place[len] == '/') {
+            snprintf (folder, sizeof folder, "%s/", path);
+            path = folder;
+        }
+        path = git_path_from_here (ls->ctx, path, whole, sizeof whole);
     }
     const char *shown = ls->zero ? path
         : bgit_quote_path (path, quoted, sizeof quoted);
@@ -3729,26 +3717,18 @@ git_ls_tree_entry (void *vctx, const char *mode, const char *type,
                    const char *sha, const char *path)
 {
     struct git_ls_tree *ls = vctx;
-    int matched = git_ls_tree_matched (ls, path);
-    if (strcmp (type, "tree")) {
-        if (matched && !ls->dirs_only)
-            git_ls_tree_show (ls, mode, type, sha, path);
-        return 0;
+    size_t len = strlen (path);
+    int tree = !strcmp (type, "tree"), covered = !ls->n_specs, deeper = 0;
+    for (int i = 0; i < ls->n_specs; i++) {
+        covered |= git_ls_tree_covers (ls->specs[i], path);
+        deeper |= tree && !strncmp (ls->specs[i], path, len) && ls->specs[i][len] == '/';
     }
-    if (matched) {
-        /* A tree that was asked for stands for itself, unless -r says to
-           open it. */
-        if (!ls->recursive) {
-            git_ls_tree_show (ls, mode, type, sha, path);
-            return 0;
-        }
-        if (ls->show_trees || ls->dirs_only)
-            git_ls_tree_show (ls, mode, type, sha, path);
-    } else if (ls->n_specs && git_ls_tree_toward (ls, path)) {
-        /* Only passed through on the way to what was asked for. */
-        if (ls->show_trees) git_ls_tree_show (ls, mode, type, sha, path);
-    } else
-        return 0;
+    if (!covered && !deeper) return 0;
+    /* A tree stands for itself, unless -r or a path that goes on opens it. */
+    int open = tree && (ls->recursive || deeper);
+    if (tree ? !open || ls->show_trees || (ls->dirs_only && ls->recursive) : !ls->dirs_only)
+        git_ls_tree_show (ls, mode, type, sha, path);
+    if (!open) return 0;
     char prefix[4096];
     if ((size_t) snprintf (prefix, sizeof prefix, "%s/", path) >= sizeof prefix)
         return 0;
@@ -3756,16 +3736,59 @@ git_ls_tree_entry (void *vctx, const char *mode, const char *type,
                            ls);
 }
 
+/* A path as it was written, from the top of the tree. git knows no patterns
+   here, so of the words in front only "top" and "literal" have a meaning. */
+static char *
+git_ls_tree_spec (const git_context *ctx, const char *place, const char *spec)
+{
+    const char *path = spec;
+    char how[5] = "";
+    int top = 0;
+    if (!*spec)
+        exit (git_fatal ("empty string is not a valid pathspec. please use "
+                         ". instead if you meant to match all paths"));
+    if (!strncmp (spec, ":(attr", 6))
+        exit (git_fatal ("%s: pathspec magic not supported by this command: 'attr'", spec));
+    if (*spec == ':' && !(path = git_spec_magic (spec, how, &top))) exit (GIT_EXIT_FATAL);
+    if (*how) {
+        char words[128];
+        snprintf (words, sizeof words, "%s%s%s", how[2] == 'g' ? ", 'glob'" : "",
+                  how[3] == 'i' ? ", 'icase'" : "",
+                  how[1] == '!' ? ", 'exclude' (mnemonic: '!')" : "");
+        if (*words)
+            exit (git_fatal ("%s: pathspec magic not supported by this command: %s", spec, words + 2));
+    }
+    if (top) return strdup (path);       /* git takes what follows as it is */
+    const char *tree = ctx->repo.work_tree;
+    size_t len = tree ? strlen (tree) : 0;
+    if (*path == '/' && len && !strncmp (path, tree, len) && (path[len] == '/' || !path[len])) {
+        path += len;
+        while (*path == '/') path++;
+        place = "";
+    } else if (*path == '/' || git_path_leaves (place, path))
+        exit (git_fatal ("%s: '%s' is outside repository at '%s'", spec, path,
+                         tree ? tree : ctx->repo.git_dir));
+    char full[8192];
+    if (git_path_join_prefix (place, path, full, sizeof full - 1) < 0) return NULL;
+    const char *last = strrchr (path, '/');
+    last = last ? last + 1 : path;
+    if (*full && (!*last || !strcmp (last, ".") || !strcmp (last, ".."))) strcat (full, "/");
+    return strdup (full);
+}
+
 static int
 git_cmd_ls_tree (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git ls-tree [-d] [-r] [-t] [-l] [-z] [--name-only] "
-                        "[--full-name] [--abbrev[=<n>]] <tree-ish> [<path>...]";
+                        "[--full-name] [--full-tree] [--abbrev[=<n>]] <tree-ish> [<path>...]";
     struct git_ls_tree ls;
     memset (&ls, 0, sizeof ls);
     ls.ctx = ctx;
     const char *name = NULL;
-    int no_more = 0;
+    int no_more = 0, full_tree = 0, n_args = 0;
+    for (WORD_LIST *p = args; p; p = p->next) n_args++;
+    char **specs = ls.specs = malloc ((n_args + 1) * sizeof *specs);
+    if (!specs) return git_fatal ("out of memory");
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
@@ -3780,6 +3803,7 @@ git_cmd_ls_tree (git_context *ctx, WORD_LIST *args)
                               !strcmp (w, "--name-status")))
             ls.name_only = 1;
         else if (!no_more && !strcmp (w, "--full-name")) ls.full_name = 1;
+        else if (!no_more && !strcmp (w, "--full-tree")) full_tree = 1;
         else if (!no_more && !strcmp (w, "--abbrev")) ls.abbrev = GIT_ABBREV;
         else if (!no_more && !strncmp (w, "--abbrev=", 9)) {
             ls.abbrev = atoi (w + 9);
@@ -3788,19 +3812,7 @@ git_cmd_ls_tree (git_context *ctx, WORD_LIST *args)
         }
         else if (!no_more && w[0] == '-' && w[1]) return git_usage (usage);
         else if (!name) name = w;
-        else if (ls.n_specs < (int) (sizeof ls.specs / sizeof *ls.specs)) {
-            /* A path written with a trailing slash names what is inside
-               the tree, not the tree itself. */
-            size_t len = strlen (w);
-            int slashed = len && w[len - 1] == '/';
-            char *held = strdup (w);
-            if (!held) return GIT_EXIT_FATAL;
-            while (len && held[len - 1] == '/') held[--len] = '\0';
-            ls.specs[ls.n_specs].name = held;
-            ls.specs[ls.n_specs].slashed = slashed;
-            ls.n_specs++;
-        }
-        else return git_fatal ("too many paths");
+        else specs[ls.n_specs++] = (char *) w;
     }
     if (!name) return git_usage (usage);
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
@@ -3809,18 +3821,15 @@ git_cmd_ls_tree (git_context *ctx, WORD_LIST *args)
     if (git_resolve (ctx, name, id, NULL) < 0 ||
         bgit_peel_to_type (&ctx->odb, id, BGIT_TREE, tree) < 0)
         return git_fatal ("not a tree object");
-    /* Run under a directory of the working tree, git lists that part of the
-       tree and names what it finds from there — unless --full-name asks for
-       the name from the top, which it then puts back in front. */
-    if (*ctx->prefix) {
-        char spec[8192], inside[41];
-        snprintf (spec, sizeof spec, "%s:%.*s", name,
-                  (int) (strlen (ctx->prefix) - 1), ctx->prefix);
-        if (git_resolve (ctx, spec, inside, NULL) < 0 ||
-            bgit_peel_to_type (&ctx->odb, inside, BGIT_TREE, tree) < 0)
-            return 0;                    /* nothing of it is in this tree */
-        ls.shown_prefix = ls.full_name ? ctx->prefix : "";
-    }
+    /* Under a folder of the working tree git lists that part of the tree, and
+       names what it finds from there. */
+    const char *place = full_tree ? "" : ctx->prefix;
+    ls.place = ls.full_name ? "" : place;
+    for (int i = 0; i < ls.n_specs; i++)
+        if (!(specs[i] = git_ls_tree_spec (ctx, place, specs[i])))
+            return git_fatal ("too long a path");
+    if (!ls.n_specs && *place && !(specs[ls.n_specs++] = strdup (place)))
+        return git_fatal ("out of memory");
     if (bgit_tree_walk (&ctx->odb, tree, "", 0, 1, git_ls_tree_entry, &ls) < 0)
         return git_fatal ("cannot read tree %s", tree);
     return 0;
@@ -6975,7 +6984,8 @@ again:
         }
         if (how->n_paths && !named)
             for (int k = 0; k < how->n_paths; k++)
-                if (git_dir_may_hold (entries[i].path, how->paths[k])) in_there = 1;
+                if (!(*how->paths[k] == GIT_SPEC_MAGIC && how->paths[k][1] == '!') &&
+                    git_dir_may_hold (entries[i].path, how->paths[k])) in_there = 1;
         entries[i].path[len - 1] = '/';
         if (!in_there) continue;
         bgit_status_free (entries, n);
@@ -18717,7 +18727,13 @@ git_archive_seen (void *data, const char *mode, const char *type,
     struct git_archive *ar = data;
     (void) mode; (void) sha;
     int inside = !strncmp (path, ar->base, strlen (ar->base));
-    if (!inside && !strcmp (type, "tree") && git_archive_leads (ar, path)) return 0;
+    if (!inside && !strcmp (type, "tree") && git_archive_leads (ar, path)) {
+        /* The folder one is in counts for what is only to be left out. */
+        for (int i = 0; i < ar->n_paths && strlen (path) + 1 == strlen (ar->base); i++)
+            if (!strncmp (ar->paths[i], "\001!", 2) && !git_path_in_spec (path, ar->paths[i]))
+                ar->seen[i] = 1;
+        return 0;
+    }
     for (int i = 0; i < ar->n_paths; i++) {
         if ((ar->seen[i] && inside) || !git_path_named (path, ar->paths + i, 1)) continue;
         ar->seen[i] = 1;
@@ -18909,7 +18925,7 @@ git_cmd_archive (git_context *ctx, WORD_LIST *args)
         if (bgit_tree_walk (&ctx->odb, tree, "", 1, 1, git_archive_seen, &ar) < 0)
             return git_fatal ("cannot read %s", name);
         for (int i = 0; i < n_paths; i++)
-            if (!seen[i] && strncmp (paths[i], "\001!", 2))
+            if (!seen[i])
                 return git_fatal ("pathspec '%s' did not match any files", said[i]);
         if (ar.outside)
             return git_fatal ("pathspec '%s' matches files outside the current directory",
@@ -21151,6 +21167,7 @@ git_cmd_grep (git_context *ctx, WORD_LIST *args)
     if (git_paths_from_here (ctx, paths, n_paths) < 0)
         return git_fatal ("too many paths");
     char under[4096] = "";
+    git_spec_place = ctx->prefix;
     if (*ctx->prefix && !n_paths) {
         snprintf (under, sizeof under, "%.*s",
                   (int) (strlen (ctx->prefix) - 1), ctx->prefix);
@@ -21559,7 +21576,7 @@ git_rm_match (const char *path, const char *spec)
     if (!strcmp (path, plain)) return 3;
     if (!git_path_in_spec (path, spec)) return 0;
     return !len || !strcmp (plain, ".") ||
-           (!strncasecmp (path, plain, len) && path[len] == '/') ? 1 : 2;
+           (!strncasecmp (path, plain, len) && (path[len] == '/' || plain[len - 1] == '/')) ? 1 : 2;
 }
 
 /* Name the files of one kind that git rm leaves alone, and say why. */
@@ -21610,7 +21627,7 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
                         "[--ignore-unmatch] [--sparse] [-q | --quiet] [--] <path>...";
     int cached = 0, no_more = 0, quiet = 0, force = 0, recursive = 0;
     int dry_run = 0, ignore_unmatch = 0, sparse = 0;
-    const char *paths[git_words (args)], *given[git_words (args)];
+    const char *paths[git_words (args) + 1], *given[git_words (args) + 1];
     int n_paths = 0;
 
     for (WORD_LIST *p = args; p; p = p->next) {
@@ -21632,6 +21649,14 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
     /* A path was written from where the command was run. */
     if (git_paths_from_here (ctx, paths, n_paths) < 0)
         return git_fatal ("cannot read the paths");
+    /* What is only told what to leave out takes the rest of the folder. */
+    int left_out = 0;
+    for (int i = 0; i < n_paths; i++)
+        left_out += *paths[i] == GIT_SPEC_MAGIC && paths[i][1] == '!';
+    if (left_out == n_paths) {
+        given[n_paths] = ".";
+        paths[n_paths++] = ctx->prefix;
+    }
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
     if (git_specs_settle (ctx, &state, paths, n_paths) < 0) {
@@ -21650,15 +21675,23 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
     size_t n_out = 0;
     for (int i = 0; i < n_paths && !status; i++) {
         int seen = 0, outside = 0;
-        if (*paths[i] == GIT_SPEC_MAGIC && paths[i][1] == '!') continue;
+        if (*paths[i] == GIT_SPEC_MAGIC && paths[i][1] == '!') {
+            /* It has nothing to leave out where no other path names anything. */
+            for (size_t j = 0; j < state.n_index && !seen; j++)
+                for (int k = 0; k < n_paths && !seen; k++)
+                    seen = !(*paths[k] == GIT_SPEC_MAGIC && paths[k][1] == '!') &&
+                           git_path_in_spec (state.index[j].path, paths[k]);
+            if (!seen && !ignore_unmatch)
+                status = git_fatal ("pathspec '%s' did not match any files", given[i]);
+            continue;
+        }
         for (size_t j = 0; j < state.n_index; j++) {
-            int fits = git_path_named (state.index[j].path, paths, n_paths)
-                       ? git_rm_match (state.index[j].path, paths[i]) : 0;
+            int fits = git_rm_match (state.index[j].path, paths[i]);
             if (fits && !sparse && git_sparse_entry (ctx, &state.index[j])) {
                 outside = 1;
                 continue;
             }
-            if (fits) marks[j] = 'r';
+            if (fits && git_path_named (state.index[j].path, paths, n_paths)) marks[j] = 'r';
             if (fits > seen) seen = fits;
         }
         if (!seen && outside && !ignore_unmatch) out[n_out++] = given[i];
@@ -36970,7 +37003,8 @@ char *git_doc[] = {
     "                 [--format=<format>] [--] [FILE...]",
     "    git write-tree | git read-tree TREE-ISH",
     "    git commit-tree TREE [-p PARENT]... [-m MSG]... [-F FILE]",
-    "    git ls-tree [-r] [-t] [-z] [--name-only] TREE-ISH",
+    "    git ls-tree [-d] [-r] [-t] [-z] [--name-only] [--full-name] [--full-tree]",
+    "                TREE-ISH [PATH...]",
     "    git rev-list [--count] [-n N] COMMIT...",
     "    git var GIT_AUTHOR_IDENT|GIT_COMMITTER_IDENT",
     "",
