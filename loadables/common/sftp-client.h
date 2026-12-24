@@ -134,6 +134,7 @@ struct sf_conn {
     unsigned id, version, extensions;
     size_t read_size, write_size;
     int requests;
+    int true_sizes;             /* a size it gave was tried and is right */
 };
 
 struct sf_entry { char *name; struct sf_attr a; };
@@ -1024,6 +1025,17 @@ sf_old_size (struct sf_conn *c, const char *path)
     return status == SF_NO_FILE ? 0 : status || !(a.flags & SF_HAS_SIZE) ? UINT64_MAX : a.size;
 }
 
+/* The same for a file that is written over, where a size that is wrong would
+   leave old bytes: until the server has proven itself, any there is counts as
+   longer than all we have. */
+static uint64_t
+sf_had (struct sf_conn *c, const char *path)
+{
+    struct sf_attr a;
+    unsigned status = sf_ask_attr (c, SF_STAT, path, strlen (path), &a);
+    return status == SF_NO_FILE ? 0 : status || !(a.flags & SF_HAS_SIZE) || !c->true_sizes ? UINT64_MAX : a.size;
+}
+
 static void
 sf_ask_read (struct sf_conn *c, const struct sf_buf *handle, struct sf_request *r)
 {
@@ -1188,14 +1200,15 @@ sf_set_times (const struct sf_attr *a, const char *path)
         sf_say ("local set times \"%s\": %s", path, strerror (errno));
 }
 
-/* The target there, whose new data ends at AT. A server that tells no size
-   is asked for a byte behind that. */
+/* The target there, whose new data ends at AT. A server that tells no size,
+   or one that can be too small, is asked for a byte behind that. */
 static struct ce_side
 sf_target_there (struct sf_conn *c, const struct sf_buf *handle, const char *path, uint64_t at)
 {
     struct ce_side side = sf_side_there (c, SF_FSTAT, handle->p, handle->n);
     struct sf_buf reader, b = { 0 };
-    if (side.has_size || sf_open (c, path, SF_FOR_READ, NULL, &reader))
+    int right = side.has_size && side.size == at;
+    if ((side.has_size && side.size > at) || (right && c->true_sizes) || sf_open (c, path, SF_FOR_READ, NULL, &reader))
         return side;
     struct sf_request r = { .at = at, .n = 1 };
     sf_ask_read (c, &reader, &r);
@@ -1204,6 +1217,7 @@ sf_target_there (struct sf_conn *c, const struct sf_buf *handle, const char *pat
     if (id != r.id)
         sf_die ("Unexpected reply %u", id);
     if (answer == SF_DATA || (answer == SF_STATUS && sf_get_number (&b, 4) == SF_EOF)) {
+        c->true_sizes = right && at && answer != SF_DATA;
         side.has_size = CE_AT_LEAST;
         side.size = at + (answer == SF_DATA);
     }
@@ -1336,6 +1350,17 @@ sf_new_attr (struct sf_attr a, int how)
 }
 
 /* Copy a file from here to there. */
+/* Whether PATH there is another file than FD for certain: both its size and
+   its time are other ones, and stay so while FD is looked at. */
+static int
+sf_is_another (struct sf_conn *c, const char *path, int fd)
+{
+    struct ce_side before = sf_side_there (c, SF_STAT, path, strlen (path)), here = sf_side_here (fd),
+                   after = sf_side_there (c, SF_STAT, path, strlen (path));
+    return before.has_size && before.has_time && after.has_size && after.has_time && before.size == after.size &&
+        before.time == after.time && here.size != before.size && here.time != before.time;
+}
+
 static int
 sf_upload (struct sf_conn *c, const char *local, const char *remote, int how)
 {
@@ -1376,8 +1401,12 @@ sf_upload (struct sf_conn *c, const char *local, const char *remote, int how)
         close (fd);
         return -1;
     }
-    uint64_t had = how & (SF_RESUME | SF_ELSEWHERE) ? 0 : sf_old_size (c, remote);
+    uint64_t had = how & (SF_RESUME | SF_ELSEWHERE) ? 0 : sf_had (c, remote);
     unsigned status = sf_open (c, remote, SF_FOR_WRITE | SF_CREATE, &a, &handle);
+    /* A server can take a file there only when it is emptied. */
+    if (status && status != SF_NO_FILE && had && sf_is_another (c, remote, fd) &&
+        !sf_open (c, remote, SF_FOR_WRITE | SF_CREATE | SF_TRUNCATE, &a, &handle))
+        status = had = 0;
     if (status) {
         sf_say ("dest open \"%s\": %s", remote, sf_error (status));
         free (data);

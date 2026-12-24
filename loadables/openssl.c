@@ -30,6 +30,7 @@
 #include <termios.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "trap.h"
 #include "utility-signal.h"
 #include "child-wait.h"
 #include "bos-gnu-help.h"
@@ -346,10 +347,28 @@ os_hex (const char *text, size_t *n)
     return out;
 }
 
-/* Without a terminal the password comes from standard input. */
+static volatile sig_atomic_t os_signal;
+
+static void
+os_note_signal (int number)
+{
+    os_signal = number;
+}
+
+/* Without a terminal the password comes from standard input. A signal ends the
+   question and not the shell before the terminal shows again what is typed;
+   ^C and ^\ are only no answer. */
 static char *
 os_ask_once (const char *prompt)
 {
+    static const int numbers[] = { SIGINT, SIGQUIT, SIGTERM, SIGHUP };
+    enum { SIGNALS = sizeof numbers / sizeof *numbers };
+    struct sigaction old[SIGNALS], note = { .sa_handler = os_note_signal };
+    os_signal = 0;
+    /* A shell ignores SIGQUIT for itself. */
+    for (int i = 0; i < SIGNALS; i++)
+        if (!sigaction (numbers[i], NULL, &old[i]) && (old[i].sa_handler != SIG_IGN || numbers[i] == SIGQUIT))
+            sigaction (numbers[i], &note, NULL);
     FILE *from = fopen ("/dev/tty", "r+e");
     int fd = from ? fileno (from) : STDIN_FILENO;
     struct termios was, quiet;
@@ -365,14 +384,25 @@ os_ask_once (const char *prompt)
     fflush (stderr);
     char *line = NULL;
     size_t room = 0;
-    ssize_t n = getline (&line, &room, from ? from : stdin);
+    ssize_t n = os_signal ? -1 : getline (&line, &room, from ? from : stdin);
     if (terminal)
         tcsetattr (fd, TCSAFLUSH, &was);
+    for (int i = 0; i < SIGNALS; i++)
+        sigaction (numbers[i], &old[i], NULL);
     fputc ('\n', stderr);
     if (from)
         fclose (from);
-    if (n < 0)
+    else if (os_signal)
+        clearerr (stdin);
+    int number = os_signal;
+    if (number == SIGTERM || number == SIGHUP || (number && signal_is_trapped (number)))
+        kill (getpid (), number);
+    if (number && line)
+        explicit_bzero (line, room);
+    if (n < 0 || number) {
+        free (line);
         return NULL;
+    }
     if (n && line[n - 1] == '\n')
         line[n - 1] = '\0';
     return line;
@@ -886,6 +916,8 @@ os_enc (void)
             fputs ("bad password read\n", stderr);
             return 1;
         }
+        if (!*password)
+            return 1;
     }
     if (os_open_out (out) < 0)
         return 1;

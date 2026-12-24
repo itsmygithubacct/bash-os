@@ -34,6 +34,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `scp`, `sftp` and `ssh sftp put` over a longer file on a server that gives sizes that are too small left the old end behind the new data, with status 0. `scp` and `sftp` now also write to a server that takes a file there only when it is emptied, if that is another file for certain.
+- `openssl`: a signal at a question for a password, as `^C`, left the terminal of a script without echo. `openssl enc` takes an empty answer for none, as Debian's does.
+- `ssh-keygen -p` and `-c` keep the old private key when the new form cannot be written, as on a full disk: before, the only copy was lost. A new key file that cannot be written goes again. A line of `known_hosts` whose key was cut off counts as no key and not as a changed one.
 - `scp`, `sftp`: a log that is copied onto itself keeps its last lines also when it is renamed at that moment, or when the server does not tell sizes.
 - `sftp -b`: `rm`, `chmod`, `chown` and `chgrp` of several files stop at the first error, as OpenSSH's do; they went on, and deleted more. After a dash (`-rm`) and without a batch they go on.
 - `scp`, `sftp`, `ssh sftp`: a copy that ends with status 0 leaves nothing of a longer old target behind the new data, also when the source grows, shrinks or is emptied during the copy. `copy` of `sftp` says so, with status 1, when the source got smaller meanwhile.

@@ -87,6 +87,17 @@ sk_field (const unsigned char *blob, size_t len, size_t *at, size_t *n)
     return p + 4;
 }
 
+/* Whether a public key ends where its last field does: one that was cut off
+   is no key. The numbers in a certificate have no length of their own. */
+static int
+sk_is_whole (const unsigned char *blob, size_t len)
+{
+    size_t at = 0, n = 0, fields = 0;
+    while (at < len && sk_field (blob, len, &at, &n))
+        fields++;
+    return at == len && fields > 1;
+}
+
 /* The algorithm a blob names, to be freed. */
 static char *
 sk_algorithm (const unsigned char *blob, size_t len)
@@ -162,7 +173,8 @@ sk_parse_public (const char *text, unsigned char *blob, size_t room, const char 
     size_t n = strcspn (code, " \t\r\n");
     size_t len = name && n ? sk_decode (code, n, blob, room) : 0;
     char *algorithm = len ? sk_algorithm (blob, len) : NULL;
-    int good = algorithm && strlen (algorithm) == name && !strncmp (algorithm, text, name);
+    int good = algorithm && strlen (algorithm) == name && !strncmp (algorithm, text, name) &&
+        (strstr (algorithm, "-cert-v0") || sk_is_whole (blob, len));
     free (algorithm);
     if (rest)
         *rest = code + n;
