@@ -9,7 +9,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 - **In a folder named like a pattern, such as `[id]` or `a*`, git commands with a path also took the files of other folders that the name fits**: in `app/[id]`, `git restore p.t` wrote over an edited `app/i/p.t`, and `git clean -f -- '*'` deleted new files in `app/i` and left its own. add, commit, checkout, rm, stash, reset and the commands that only list were wrong in the same way. The folder one stands in is now taken by its name.
 - git checkout, restore, rm, add, commit and stash with the name of a file that looks like a pattern, such as `[id].tsx`, leave the later files alone that the pattern fits too, such as `d.tsx`. `:(icase)a` takes only the first of `A` and `a`, as with Git.
-- A full path behind pathspec magic is understood: `git clean -f -- . ':!/full/path/of/x'` spares x, which it did not.
+- A full path behind long pathspec magic is understood: `git clean -f -- . ':(exclude)/full/path/of/x'` spares x, which it did not. (In `:!/x` the slash means the top of the tree, as with Git.)
 - `git ls-files '[id]/'` lists what is in that folder.
 - A git path with `:/` or `:(top)` in front is taken as it is written: `git clean -f -- ':/.'` or `':/./d'` names nothing, as with Git.
 - A macro in .gitattributes that a later rule takes back, such as `* binary` and then `*.txt -binary`, leaves nothing behind, as in Git; `-text` stayed before, so line ends were not converted. `git check-attr` reads `info/attributes` in a linked worktree too.
