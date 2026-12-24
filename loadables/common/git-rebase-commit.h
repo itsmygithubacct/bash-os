@@ -381,7 +381,13 @@ git_meld_add (git_context *ctx, const struct git_state *state, struct git_meld *
     if (!fixup) {
         free (meld->first);
         meld->first = NULL;
-        git_text_printf (&text, "\n# This is the commit message #%d:\n\n%s", meld->n + 2, more);
+        git_text_printf (&text, "\n# This is the commit message #%d:\n\n", meld->n + 2);
+        const char *rest = more;
+        /* The subject only said where the commit belongs. */
+        if (!strncmp (more, "fixup!", 6) || !strncmp (more, "squash!", 7) || !strncmp (more, "amend!", 6))
+            for (; *rest && *rest != '\n'; rest += strcspn (rest, "\n") + 1)
+                git_text_printf (&text, "# %.*s\n", (int) strcspn (rest, "\n"), rest);
+        git_text_put (&text, rest);
     } else {
         git_text_printf (&text, "\n# The commit message #%d will be skipped:\n\n", meld->n + 2);
         for (char *at = more; *at; at += strcspn (at, "\n") + 1)

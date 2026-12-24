@@ -2053,6 +2053,11 @@ git_cmd_hash_object (git_context *ctx, WORD_LIST *args)
             if (!got) continue;
             unsigned char *content = NULL;
             size_t len = 0;
+            if (access (line, R_OK) < 0) {
+                int bad = git_fatal ("could not open '%s' for reading: %s", line, strerror (errno));
+                free (line);
+                return bad;
+            }
             if (bgit_slurp_file (line, &content, &len) < 0) { free (line); return GIT_EXIT_FATAL; }
             git_hash_filter (ctx, line, write_object, &content, &len);
             char id[41];
@@ -2067,6 +2072,8 @@ git_cmd_hash_object (git_context *ctx, WORD_LIST *args)
     for (int i = 0; i < n_files; i++) {
         unsigned char *content = NULL;
         size_t len = 0;
+        if (access (files[i], R_OK) < 0)
+            return git_fatal ("could not open '%s' for reading: %s", files[i], strerror (errno));
         if (bgit_slurp_file (files[i], &content, &len) < 0)
             return GIT_EXIT_FATAL;
         git_hash_filter (ctx, path ? path : files[i], write_object, &content, &len);
@@ -5297,6 +5304,12 @@ git_stage_one (git_context *ctx, struct git_state *state, const char *path,
         (int) sizeof full)
         return -1;
     int reads = S_ISLNK (st->st_mode) || access (full, R_OK) == 0;
+    if (!S_ISREG (st->st_mode) && !S_ISLNK (st->st_mode)) {
+        fflush (stdout);
+        fprintf (stderr, "error: %s: can only add regular files, symbolic links or git-directories\n"
+                         "fatal: %s\n", path, is_new ? "adding files failed" : "updating files failed");
+        return -1;
+    }
     if (how->intent && !is_new) return 0;
     if (!how->intent && !reads && !how->dry_run)
         return git_stage_failed (path, full);
@@ -15949,6 +15962,14 @@ git_apply_run (git_context *ctx, WORD_LIST *args, char **held)
                     status = 1;
                     continue;
                 }
+                if (!S_ISREG (st.st_mode) && !S_ISLNK (st.st_mode)) {
+                    /* To open a pipe would wait for somebody to write into it. */
+                    if (parent >= 0) close (parent);
+                    fflush (stdout);
+                    fprintf (stderr, "error: failed to read %s\nerror: %s: patch does not apply\n", from, from);
+                    status = 1;
+                    continue;
+                }
                 if (parent >= 0 && S_ISLNK (st.st_mode)) {
                     before = xmalloc (4096);
                     ssize_t got = readlinkat (parent, source_name, (char *) before, 4096);
@@ -15965,7 +15986,9 @@ git_apply_run (git_context *ctx, WORD_LIST *args, char **held)
                 if (parent >= 0) close (parent);
                 if (fd >= 0) close (fd);
                 if (read_rc < 0) {
-                    fprintf (stderr, "error: cannot read '%s' safely\n", from);
+                    fflush (stdout);
+                    fprintf (stderr, "error: unable to open or read %s\nerror: failed to read %s\n"
+                                     "error: %s: patch does not apply\n", from, from, from);
                     free (before);
                     status = 1;
                     continue;
@@ -17499,6 +17522,10 @@ git_cmd_blame (git_context *ctx, WORD_LIST *args)
         if (snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, path) >=
             (int) sizeof full || lstat (full, &st) < 0)
             return git_fatal ("Cannot lstat '%s': %s", path, strerror (errno));
+        if (S_ISREG (st.st_mode) ? access (full, R_OK) < 0 : !S_ISLNK (st.st_mode))
+            return S_ISREG (st.st_mode)
+                   ? git_fatal ("cannot open or read '%s': %s", path, strerror (errno))
+                   : git_fatal ("unsupported file type %s", path);
     } else if (bgit_commit_tree (&ctx->odb, head, tree) < 0 ||
                bgit_tree_find (&ctx->odb, tree, path, blob, NULL) < 0)
         return git_fatal ("no such path %s in %s", path, rev ? rev : "HEAD");

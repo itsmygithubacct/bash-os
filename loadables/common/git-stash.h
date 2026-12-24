@@ -78,6 +78,11 @@ git_stash_file (git_context *ctx, const char *path, bgit_index_entry *entry)
     int cause = errno;
     if (!seen || (!S_ISREG (st.st_mode) && !S_ISLNK (st.st_mode))) {
         if (parent >= 0) close (parent);
+        if (seen && !S_ISDIR (st.st_mode)) {
+            fflush (stdout);
+            fprintf (stderr, "error: %s: unsupported file type\n", path);
+            return -1;
+        }
         if (seen || cause == ENOENT || cause == ENOTDIR || cause == ELOOP) return 0;
         /* It cannot be reached. That is not to be taken for deleted. */
         fflush (stdout);
@@ -92,7 +97,9 @@ git_stash_file (git_context *ctx, const char *path, bgit_index_entry *entry)
         rc = got < 0 || got == sizeof target ? -1 : 0;
         len = rc ? 0 : (size_t) got;
     } else {
-        rc = bgit_slurp_file (full, &content, &len);
+        int fd = open (full, O_RDONLY | O_CLOEXEC);
+        rc = fd < 0 ? -1 : bgit_slurp_fd (fd, &content, &len);
+        if (fd >= 0) close (fd);
         if (!rc && bgit_convert_in && entry->mode != 0120000)
             bgit_convert_in (full, BGIT_CONVERT_WRITE | BGIT_CONVERT_TELL, &content, &len);
     }
@@ -430,7 +437,7 @@ git_stash_make (git_context *ctx, struct git_state *state,
                               made->index_tree) < 0 ||
              git_stash_commit (ctx, made->index_tree, parents, 1, text, 1, index_commit) < 0;
     }
-    if (!rc && made->untracked.n) {
+    if (!rc && how->untracked) {     /* also when there are none, as git does */
         snprintf (text, size, "untracked files on %s: %s %s", branch, shorter, subject);
         rc = bgit_write_tree (&ctx->odb, store, made->untracked.entries, made->untracked.n,
                               tree) < 0 ||
@@ -439,7 +446,7 @@ git_stash_make (git_context *ctx, struct git_state *state,
     if (!rc)
         rc = bgit_write_tree (&ctx->odb, store, made->work.entries, made->work.n,
                               made->work_tree) < 0 ||
-             git_stash_commit (ctx, made->work_tree, parents, made->untracked.n ? 3 : 2,
+             git_stash_commit (ctx, made->work_tree, parents, how->untracked ? 3 : 2,
                                made->message, 0, made->commit) < 0;
     free (text);
     free (subject);

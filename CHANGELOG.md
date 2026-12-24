@@ -55,6 +55,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git format-patch`: cover letter, threads, sign-off, addressees, sender, attachments, base commit, signature, names of the files, paths, choice of commits and the options of `git diff`, with the `format.*` settings.
 - `git log --reflog`: also the commits that only the reflogs know.
 - git: `GIT_REFLOG_ACTION` is used by every command that writes a reflog; a merge that leaves a file as it is here no longer minds a change in it; conflicts of a pull are marked with the commit.
+- git and a named pipe that stands in the place of a file it has: `git stash` took the pipe away with status 0, and `add`, `commit -a`, `diff`, `blame`, `apply` and others waited for ever for somebody to write into it. They say what is wrong and leave it.
+- `git diff COMMIT` and `git diff-index COMMIT` name a changed file that they cannot read, and end with an error for its contents. They said nothing, with status 0.
+- `git worktree move` and `remove` work where a submodule is recorded but not checked out. A squash leaves out the subject of a `fixup!`, `squash!` or `amend!` commit. `git stash -u` makes its third commit also when nothing is untracked, as git does.
 
 ## 0.1.9 — 2026-12-23
 
