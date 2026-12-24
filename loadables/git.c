@@ -24129,6 +24129,7 @@ git_gc_expire_log (git_context *ctx, const char *path, const char *refname,
             if (out) {
                 int ok = kept_len == 0 ||
                          fwrite (kept, 1, kept_len, out) == kept_len;
+                if (fflush (out) != 0 || (fdatasync (fileno (out)) < 0 && errno != EINVAL)) ok = 0;
                 if (fclose (out) != 0) ok = 0;
                 bgit_share (temp);
                 if (!ok || rename (temp, path) != 0) unlink (temp);

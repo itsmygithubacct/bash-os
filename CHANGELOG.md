@@ -58,6 +58,10 @@ All notable changes to bash-os are recorded here. Versions follow
 - `ssh HOST COMMAND <&-` printed nothing and ended with 255, as the connection got the number of the input. `ssh`, `scp` and `sftp` put `/dev/null` where input, output or errors are closed.
 - `git clone` writes all branches and tags into `packed-refs`, as Git does, where it wrote a file for each: a clone of 1250 of them takes 0.07 s in place of 4.6 s. `fetch`, `remote prune`, `remote rm`, `remote rename` and `for-each-ref` read and change that file once and not for each ref.
 - **`git remote show` lists all branches**: those after the 256th were left out without a word.
+- **`git stash drop` keeps the other entries when it is killed or the disk is full.** It wrote the list of stashes in place, so that all of them could be gone. It heeds
+  the locks of another git now.
+- `git branch -m` and `-c` move the reflog and the `HEAD` of other working trees in one step, with their locks. On a full disk `-m` keeps the branch, where
+  Debian's git can lose it.
 - `git gc` packs the refs, and heeds `gc.packRefs`.
 - `git clone` of a bundle stands on the branch that Git takes, where several are at the commit of its HEAD.
 - A `packed-refs` that cannot be read stops a command that lists refs; it went on as if they were gone.

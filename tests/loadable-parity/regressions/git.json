@@ -3955,6 +3955,26 @@
       "expected_status": 0,
       "stdout": "error: n: does not match index\n1\nmine\n A n\nChecking patch n...\nerror: n: does not match index\n1\nmine\n0\nM  f\nM  g\n A n\n1\ntwo\n3\nx\nwhy\nmine\n",
       "stderr": "empty"
+    },
+    {
+      "id": "git-stash-drop-keeps-the-rest",
+      "kind": "contract",
+      "purpose": "git stash drop on a full disk, or with a lock held by somebody else, keeps all entries",
+      "requires": [],
+      "script": "set +e; set +o pipefail; exec 2>&1\nexport HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=A GIT_AUTHOR_EMAIL=a@example.org GIT_COMMITTER_NAME=A GIT_COMMITTER_EMAIL=a@example.org GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main r; cd r; echo 0 > f; git add f; git commit -qm one\nfor i in 1 2 3 4; do echo $i > f; git stash push -q -m s$i; done\necho \"a full disk\"\n(trap '' XFSZ; ulimit -f 0; git stash drop 1 2> /dev/null; echo \"rc $?\"); git stash list\nl=refs/stash\necho \"$l is locked\"; : > .git/$l.lock\ngit stash drop 1 2> /dev/null; echo \"rc $?\"; git stash list",
+      "expected_status": 0,
+      "stdout": "a full disk\nrc 1\nstash@{0}: On main: s4\nstash@{1}: On main: s3\nstash@{2}: On main: s2\nstash@{3}: On main: s1\nrefs/stash is locked\nrc 1\nstash@{0}: On main: s4\nstash@{1}: On main: s3\nstash@{2}: On main: s2\nstash@{3}: On main: s1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "git-branch-move-log",
+      "kind": "contract",
+      "purpose": "git branch -m and -M keep the log on the way to a nested name, and tell when HEAD of another working tree stays behind",
+      "requires": [],
+      "script": "set +e; set +o pipefail; exec 2>&1\nexport HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=A GIT_AUTHOR_EMAIL=a@example.org GIT_COMMITTER_NAME=A GIT_COMMITTER_EMAIL=a@example.org GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main r; cd r; echo 0 > f; git add f; git commit -qm one; git branch x; git branch z; git worktree add -q ../w x\necho \"into a folder of its name\"; git branch -m x x/y; echo \"rc $?\"; git -C ../w symbolic-ref HEAD; git reflog show x/y\necho \"and back\"; git branch -m x/y x; echo \"rc $?\"; git -C ../w symbolic-ref HEAD; git reflog show x\necho \"in place of another\"; git branch -M z x 2> /dev/null; echo \"rc $?\"; git branch -M x z; echo \"rc $?\"; git reflog show z\necho \"HEAD of the other working tree is locked\"; : > .git/worktrees/w/HEAD.lock\ngit branch -m z q 2>&1 | while read -r l; do [[ $l == fatal:* ]] && echo \"$l\"; done; read -r l < .git/worktrees/w/HEAD; echo \"$l\"; git for-each-ref",
+      "expected_status": 0,
+      "stdout": "into a folder of its name\nrc 0\nrefs/heads/x/y\nbe7d4b3 x/y@{0}: Branch: renamed refs/heads/x to refs/heads/x/y\nbe7d4b3 x/y@{1}: branch: Created from main\nand back\nrc 0\nrefs/heads/x\nbe7d4b3 x@{0}: Branch: renamed refs/heads/x/y to refs/heads/x\nbe7d4b3 x@{1}: Branch: renamed refs/heads/x to refs/heads/x/y\nbe7d4b3 x@{2}: branch: Created from main\nin place of another\nrc 128\nrc 0\nbe7d4b3 z@{0}: Branch: renamed refs/heads/x to refs/heads/z\nbe7d4b3 z@{1}: Branch: renamed refs/heads/x/y to refs/heads/x\nbe7d4b3 z@{2}: Branch: renamed refs/heads/x to refs/heads/x/y\nbe7d4b3 z@{3}: branch: Created from main\nHEAD of the other working tree is locked\nfatal: branch renamed to q, but HEAD is not updated\nref: refs/heads/z\nbe7d4b3f6ceafc39e2a864ae3ab098d7af918eee commit\trefs/heads/main\nbe7d4b3f6ceafc39e2a864ae3ab098d7af918eee commit\trefs/heads/q\n",
+      "stderr": "empty"
     }
   ]
 }

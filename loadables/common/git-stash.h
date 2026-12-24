@@ -964,7 +964,7 @@ git_stash_drop (git_context *ctx, const struct git_stash_entry *entry, int quiet
 {
     /* Only a place in the stack can be dropped, not its whole. */
     int whole = !strstr (entry->name, "@{");
-    if (whole || bgit_reflog_drop (&ctx->repo, "refs/stash", (size_t) entry->place) < 0) {
+    if (whole || bgit_reflog_drop (&ctx->repo, "refs/stash", (size_t) entry->place, entry->id) < 0) {
         fflush (stdout);
         if (whole) fprintf (stderr, "error: not a reflog: %s\n", entry->name);
         fprintf (stderr, "error: %s: Could not drop stash entry\n", entry->name);

@@ -130,6 +130,9 @@ int bgit_reflog_append (const bgit_repo *repo, const char *refname,
 /* Make the folders PATH stands in. Returns 0, or -1. */
 int bgit_mkdir_parents (const char *path);
 
+/* Take away the empty folders that are where the file PATH is to be. */
+void bgit_ref_clear_place (const char *path);
+
 /* Where the reflog of REFNAME is kept, whether there is one or not. */
 int bgit_reflog_path (const bgit_repo *repo, const char *refname, char *out, size_t outsz);
 
@@ -143,8 +146,12 @@ void bgit_reflog_ids (const char *line, char old_id[41], char new_id[41]);
 /* Remove entry INDEX, counting back from the newest, and join the entries
    either side so the chain of ids still reads straight — which is what
    `git stash drop` does to the stash's reflog. With the last entry gone the
-   ref itself goes too. Returns 0, or -1. */
-int bgit_reflog_drop (const bgit_repo *repo, const char *refname, size_t index);
+   ref itself goes too. With ID the entry has to end there. A failure changes
+   nothing. Returns 0, or -1. */
+int bgit_reflog_drop (const bgit_repo *repo, const char *refname, size_t index, const char *id);
+
+/* Give the log of REFNAME the LEN bytes of TEXT, all of them or none. */
+int bgit_reflog_replace (const bgit_repo *repo, const char *refname, const char *text, size_t len);
 
 /* "Name <email> 1750000100 +0000" from GIT_COMMITTER_NAME, _EMAIL and
    _DATE, falling back to a plain identity and the current time. */

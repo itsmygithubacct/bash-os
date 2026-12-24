@@ -175,7 +175,7 @@ void
 bgit_lock_complain (const char *before, const char *lock_path, int why)
 {
     fflush (stdout);
-    fprintf (stderr, "%sUnable to create '%s': %s.\n", before, lock_path, strerror (why));
+    fprintf (stderr, "%sUnable to create '%s': %s%s\n", before, lock_path, strerror (why), why == EEXIST ? "." : "");
     if (why != EEXIST) return;
     fputs ("\nAnother git process seems to be running in this repository, or one "
            "was stopped\nand left this file. End the other one, or remove the file "

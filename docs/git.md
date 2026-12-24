@@ -1507,12 +1507,15 @@ which is what git does.
 With paths only those are saved and taken back to HEAD. `-S` takes what is
 staged and leaves the rest, `-k` leaves what is staged in place, and
 `--index` brings back what was staged as staged. `git stash branch` starts a
-branch where the stash was taken and pops it there. Choosing the changes by
-hand (`-p`) is refused. `list` takes the options of `git log`.
+branch where the stash was taken and pops it there. `-p` asks for each
+change whether it is to be put aside. `git stash drop` writes the new list
+beside the old one and changes its name then: killed, or on a full disk, it
+leaves the old one as it was. `list` takes the options of `git log`.
 
 `git clean` takes a directory without tracked files as one where all in it
 goes, and else what may go, file by file: ignored files stay without `-x`, and
-so does a repository of its own without a second `-f`. `-i` is refused. Where
+so does a repository of its own without a second `-f`. `-i` asks what
+is to go. Where
 git removes a whole ignored directory although only a part of it was named
 (`git clean -fX build/part`), only that part goes here.
 
