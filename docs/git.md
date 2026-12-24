@@ -943,7 +943,8 @@ same things about it.
 `git gc` is the three of those in git's order. The reflogs go first —
 entries older than ninety days, and thirty for one the ref can no longer
 be walked back to, with the stash's left alone however old it is, and
-what `gc.<pattern>.reflogExpire` says for the refs it fits — then
+what `gc.<pattern>.reflogExpire` says for the refs it fits — then the
+refs are put into `packed-refs`, unless `gc.packRefs` says not to, then
 everything reachable is packed and the loose copies taken away, then what
 is unreachable and older than two weeks, and last the administrative
 directory of a worktree that has been gone three months. `--prune=<date>`
@@ -2360,8 +2361,7 @@ These commands of git are not here: `check-mailmap`, `check-ref-format`,
 
 Three things git writes beside a pack are not written here: the reverse
 index (`.rev`), a bitmap index, and the cruft pack git puts recent
-unreachable objects into. Nor is the commit-graph, or a `packed-refs`
-written by gc. Nothing reads any of them that this build cannot answer
+unreachable objects into. Nor is the commit-graph. Nothing reads any of them that this build cannot answer
 another way, and git rebuilds them when it wants them.
 
 `git sparse-checkout set <folder>...` has only those folders in the working

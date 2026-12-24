@@ -12,6 +12,11 @@ All notable changes to bash-os are recorded here. Versions follow
 - `protocol.version` is heeded, and `git push` over ssh no longer sends `GIT_PROTOCOL`, as in Debian's.
 - `git remote show` tells what a push would do from what the far end has now. It went by the last fetch, so it said `fast-forwardable` after somebody else had pushed, and it listed branches the far end does not have. A tree or a file fetched by its id is marked `not-for-merge` in FETCH_HEAD.
 - `git fetch`, `pull`, `ls-remote`, `push`, `remote show`, `remote prune` and `remote set-head -a` run the programs that `remote.NAME.uploadpack` and `remote.NAME.receivepack` name on the far end. Both settings were passed over.
+- `git clone` writes all branches and tags into `packed-refs`, as Git does, where it wrote a file for each: a clone of 1250 of them takes 0.07 s in place of 4.6 s. `fetch`, `remote prune`, `remote rm`, `remote rename` and `for-each-ref` read and change that file once and not for each ref.
+- **`git remote show` lists all branches**: those after the 256th were left out without a word.
+- `git gc` packs the refs, and heeds `gc.packRefs`.
+- `git clone` of a bundle stands on the branch that Git takes, where several are at the commit of its HEAD.
+- A `packed-refs` that cannot be read stops a command that lists refs; it went on as if they were gone.
 
 ## 0.1.9 — 2026-12-23
 

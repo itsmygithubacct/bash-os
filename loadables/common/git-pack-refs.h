@@ -22,23 +22,7 @@ git_pack_refs_choose (void *data, const char *name)
 static int
 git_pack_refs_peel (void *data, const char *sha, char out[41])
 {
-    const struct git_pack_refs *what = data;
-    char at[41];
-    memcpy (at, sha, 41);
-    for (;;) {
-        enum bgit_type type;
-        unsigned char *text = NULL;
-        size_t len = 0;
-        if (!bgit_odb_has (&what->ctx->odb, at) ||
-            bgit_odb_read (&what->ctx->odb, at, &type, &text, &len) < 0) return -1;
-        if (type != BGIT_TAG) { free (text); break; }
-        int ok = len > 48 && !memcmp (text, "object ", 7) && text[47] == '\n';
-        if (ok) memcpy (at, text + 7, 40);
-        free (text);
-        if (!ok) return -1;
-    }
-    if (strcmp (at, sha)) memcpy (out, at, 41);
-    return 0;
+    return git_ref_stands_for (((const struct git_pack_refs *) data)->ctx, sha, out);
 }
 
 /* --auto: the more there are packed, the more loose ones are waited for. */
@@ -51,6 +35,16 @@ git_pack_refs_least (void *data, const char *packed)
     if (stat (packed, &st) == 0)
         for (off_t size = st.st_size / 100; size > 1; size >>= 1) least += 5;
     return least < 16 ? 16 : least;
+}
+
+/* All of them, as git gc does. */
+static int
+git_pack_refs_all (git_context *ctx)
+{
+    const char *all = "*";
+    struct git_pack_refs what = { ctx, &all, NULL, 1, 0 };
+    struct bgit_refs_packing how = { &what, git_pack_refs_choose, git_pack_refs_peel, NULL, 1 };
+    return bgit_refs_pack (&ctx->repo, &how) < 0 ? GIT_EXIT_FATAL : 0;
 }
 
 static int
