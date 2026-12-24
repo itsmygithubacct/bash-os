@@ -627,6 +627,8 @@ static long long git_commit_date (git_context *ctx, const char *sha);
 /* Set where a revision that cannot be read is nothing to speak of. */
 static int git_resolve_quiet;
 
+#include "git-reflog-name.h"
+
 /* Put a commit that is not there yet into the list, behind the first DONE:
    in front of the first that is older, or younger when OLDEST go first. */
 static void
@@ -747,26 +749,20 @@ git_resolve (git_context *ctx, const char *name, char full[41], char **symref)
     char held[4096], again[4096];
     if (symref) *symref = NULL;
     if (!name) return -1;
-    /* A lone @ is HEAD, and "@{2}" what the branch HEAD is on was. */
+    /* A lone @ is HEAD. */
     if (*name == '@' && (!name[1] || strchr ("^~:", name[1]))) {
         if ((size_t) snprintf (again, sizeof again, "HEAD%s", name + 1) >= sizeof again)
             return -1;
         return git_resolve (ctx, again, full, symref);
     }
-    if (!strncmp (name, "@{", 2) && isdigit ((unsigned char) name[2])) {
-        char *on = NULL;
-        bgit_symref_read (&ctx->repo, "HEAD", &on);
-        size_t size = (size_t) snprintf (again, sizeof again, "%s%s",
-                                         on ? on : "HEAD", name);
-        free (on);
-        return size < sizeof again ? git_resolve (ctx, again, full, symref) : -1;
-    }
+    int was = git_reflog_named (ctx, name, again, sizeof again);
+    if (was) return was < 0 ? -1 : git_resolve (ctx, again, full, NULL);
     if (*name == ':') {
         if (name[1] == '/') return git_resolve_message (ctx, NULL, name + 2, full);
         return git_resolve_staged (ctx, name + 1, full);
     }
     /* What stands in front of a "^{/text}" is where the search begins. */
-    const char *search = strstr (name, "^{/"), *colon = strchr (name, ':');
+    const char *search = strstr (name, "^{/"), *colon = git_rev_colon (name);
     if (search && (!colon || search < colon)) {
         const char *close = strchr (search, '}');
         char start[41];
@@ -828,7 +824,7 @@ git_resolve (git_context *ctx, const char *name, char full[41], char **symref)
             if (git_previous_branch (ctx, back, branch, sizeof branch) == 0 &&
                 (size_t) snprintf (rewritten, sizeof rewritten, "%s%s", branch,
                                    close + 1) < sizeof rewritten)
-                name = rewritten;
+                return git_resolve (ctx, rewritten, full, symref);
         }
     }
     return bgit_rev_parse (&ctx->repo, &ctx->odb, name, full, symref);
@@ -1414,7 +1410,7 @@ git_rev_path_wrong (git_context *ctx, const char *word, int could_be_rev)
                          "that do not exist locally.\n");
         return GIT_EXIT_FATAL;
     }
-    const char *colon = strchr (word, ':');
+    const char *colon = git_rev_colon (word);
     char id[41], rev[4096];
     if (colon && (size_t) (colon - word) < sizeof rev && colon[1]) {
         snprintf (rev, sizeof rev, "%.*s", (int) (colon - word), word);
@@ -1920,14 +1916,14 @@ git_cmd_cat_file (git_context *ctx, WORD_LIST *args)
 
     char full[41];
     if (git_resolve (ctx, name, full, NULL) < 0) {
-        if (filters && strchr (name, ':')) {
+        if (filters && git_rev_colon (name)) {
             int bad = git_rev_path_wrong (ctx, name, 1);
             return bad ? bad : GIT_EXIT_FATAL;
         }
         return git_fatal ("Not a valid object name %s", name);
     }
     if (filters && !path) {
-        const char *colon = strchr (name, ':');
+        const char *colon = git_rev_colon (name);
         if (!colon || !colon[1])
             return git_fatal ("<object>:<path> required, only <object> '%s' given", name);
         path = colon + 1;
@@ -4093,79 +4089,11 @@ git_date_seconds (const char *raw)
     return strtoll (raw ? raw : "0", NULL, 10);
 }
 
-/* A --since or --until as git reads one: the forms that name a moment
-   outright, and the common relative ones. Anything else is taken for the
-   present moment, which is what git's own reading of a date it cannot
-   place comes to. */
+/* A date as people write it, "2 days ago" or "dec 1 10:00". */
 static long long
 git_approxidate (const char *text)
 {
-    long long now = (long long) time (NULL);
-    while (*text == ' ') text++;
-    if (*text == '@') return strtoll (text + 1, NULL, 10);
-    /* A number too long for a date is the second itself. */
-    size_t digits = strspn (text, "0123456789");
-    if (digits > 8 && digits < 17 && (!text[digits] || strchr (" .", text[digits])))
-        return strtoll (text, NULL, 10);
-    if (!strcmp (text, "now")) return now;
-    if (!strcmp (text, "yesterday")) return now - 86400;
-    int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
-    char rest[64] = "";
-    int read = sscanf (text, "%d-%d-%d%63s", &year, &month, &day, rest);
-    if (read >= 3 && year > 1900) {
-        const char *at = rest;
-        if (*at == 'T' || *at == ' ') at++;
-        /* git fills in what the date does not say from the present
-           moment, so a bare day means that day at this time of it. */
-        struct tm tm;
-        time_t this_moment = (time_t) now;
-        tzset ();
-        if (!localtime_r (&this_moment, &tm)) memset (&tm, 0, sizeof tm);
-        tm.tm_year = year - 1900;
-        tm.tm_mon = month - 1;
-        tm.tm_mday = day;
-        if (sscanf (at, "%d:%d:%d", &hour, &minute, &second) >= 2) {
-            tm.tm_hour = hour;
-            tm.tm_min = minute;
-            tm.tm_sec = second;
-        }
-        tm.tm_isdst = -1;
-        const char *zone = strpbrk (at, "Z+");
-        if (!zone && at[0] && strchr (at + 1, '-')) zone = strchr (at + 1, '-');
-        if (zone) {
-            /* A zone of its own: read the time as UTC and shift it. */
-            long long stamp = (long long) timegm (&tm);
-            if (*zone != 'Z') {
-                int zh = 0, zm = 0;
-                sscanf (zone + 1, "%2d%*[:]%2d", &zh, &zm);
-                long long off = zh * 3600 + zm * 60;
-                stamp += *zone == '-' ? off : -off;
-            }
-            return stamp;
-        }
-        tzset ();
-        return (long long) mktime (&tm);
-    }
-    /* "<n> <unit> ago", written with spaces or with dots. */
-    char held[256];
-    snprintf (held, sizeof held, "%s", text);
-    for (char *at = held; *at; at++) if (*at == '.') *at = ' ';
-    long long count = 0;
-    char unit[32] = "";
-    if (sscanf (held, "%lld %31s", &count, unit) == 2) {
-        size_t len = strlen (unit);
-        if (len && unit[len - 1] == 's') unit[--len] = '\0';
-        long long span = 0;
-        if (!strcmp (unit, "second")) span = 1;
-        else if (!strcmp (unit, "minute")) span = 60;
-        else if (!strcmp (unit, "hour")) span = 3600;
-        else if (!strcmp (unit, "day")) span = 86400;
-        else if (!strcmp (unit, "week")) span = 7 * 86400;
-        else if (!strcmp (unit, "month")) span = 30 * 86400;
-        else if (!strcmp (unit, "year")) span = 365 * 86400;
-        if (span) return now - count * span;
-    }
-    return now;
+    return git_approxidate_at (text, (long long) time (NULL), NULL);
 }
 
 /* The filter options both log and rev-list take. Returns 1 when the word
@@ -8288,15 +8216,9 @@ git_author_given (char *author, size_t size, const char *by, const char *date)
     }
     if (date && bgit_date_raw (date, when, sizeof when) < 0) {
         /* "yesterday", "2 days ago", a day without a time. */
-        int count, month, day, read = 0;
-        char unit[16], ago[8];
-        if (strcmp (date, "now") && strcmp (date, "yesterday") &&
-            (sscanf (date, "%d%*[ .]%15[a-z]%*[ .]%7s%n", &count, unit, ago,
-                     &read) < 3 || strcmp (ago, "ago")) &&
-            (sscanf (date, "%d-%d-%d%n", &count, &month, &day, &read) < 3 ||
-             date[read] || month < 1 || month > 12 || day < 1 || day > 31))
-            return git_fatal ("invalid date format: %s", date);
-        time_t stamp_then = (time_t) git_approxidate (date);
+        int known;
+        time_t stamp_then = (time_t) git_approxidate_at (date, (long long) time (NULL), &known);
+        if (!known) return git_fatal ("invalid date format: %s", date);
         struct tm local;
         long offset = localtime_r (&stamp_then, &local) ? local.tm_gmtoff : 0;
         long minutes = labs (offset) / 60;
@@ -10108,6 +10030,15 @@ git_format_date_as (const char *raw, const struct git_date_format *how,
               how->local ? "" : " ", how->local ? "" : zone);
 }
 
+/* A moment as mail has it, in ZONE. */
+static void
+git_date_mail (long long when, const char *zone, char *out, size_t size)
+{
+    char raw[64];
+    snprintf (raw, sizeof raw, "%lld %s", when, zone);
+    git_format_date_mode (raw, GIT_DATE_RFC2822, out, size);
+}
+
 /* One fixed mode, as the %at, %ai, %aI, %as and %ar placeholders each
    name one of their own. */
 static void
@@ -10816,7 +10747,7 @@ git_rev_take (struct git_rev_objects *list, const struct git_rev_named *named, i
             git_fatal ("bad object %s", named->name);
             return -2;
         }
-        const char *path = strchr (named->name, ':');
+        const char *path = git_rev_colon (named->name);
         char *label = NULL, next[41] = "";
         if (type == BGIT_TAG) {
             enum bgit_type is;
@@ -21455,38 +21386,6 @@ git_cmd_notes (git_context *ctx, WORD_LIST *args)
 static int git_prune_run (git_context *ctx, int dry_run, int verbose,
                           time_t expire, const char **heads, size_t n_heads);
 
-static int
-git_day_exists (int year, int month, int day)
-{
-    static const int days[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
-    int leap = month == 2 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    return month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1] + leap;
-}
-
-/* The time behind a date: hours, minutes and perhaps seconds, then perhaps Z
-   or an offset. */
-static int
-git_clock_exists (const char *text)
-{
-    int hour, minute, second = 0, at = 0, more = 0;
-    if (sscanf (text, "%2d:%2d%n", &hour, &minute, &at) != 2 || !at) return 0;
-    if (text[at] == ':') {
-        if (sscanf (text + at, ":%2d%n", &second, &more) != 1) return 0;
-        at += more;
-    }
-    text += at;
-    if (*text == ' ') text++;
-    if (*text == 'Z') text++;
-    else if (*text == '+' || *text == '-') {
-        text++;
-        size_t digits = strspn (text, "0123456789:");
-        if (digits < 4 || digits > 5) return 0;
-        text += digits;
-    }
-    return !*text && hour >= 0 && hour < 24 && minute >= 0 && minute < 60 &&
-           second >= 0 && second <= 60;
-}
-
 /* What must not be guessed: up to when things are old enough to be deleted.
    0 for never, the last moment there is for now, and a complaint about
    anything that is not understood to its end. */
@@ -21498,30 +21397,9 @@ git_expiry (const char *text, time_t *out)
         *out = GIT_EXPIRE_ALL;
         return 0;
     }
-    char held[256], unit[32], ago[8], rest[2];
-    long long count;
-    int year, month, day, at = 0;
-    int known = !strcmp (text, "yesterday") ||
-        (*text == '@' && text[1] && !text[1 + strspn (text + 1, "0123456789")]) ||
-        (sscanf (text, "%4d-%2d-%2d%n", &year, &month, &day, &at) == 3 && year > 1969 &&
-         git_day_exists (year, month, day) &&
-         (!text[at] || (strchr ("T ", text[at]) &&
-                        git_clock_exists (text + at + 1))));
-    if (!known && strlen (text) < sizeof held) {
-        strcpy (held, text);
-        for (char *p = held; *p; p++) if (*p == '.') *p = ' ';
-        int got = sscanf (held, "%lld %31s %7s %1s", &count, unit, ago, rest);
-        if ((got == 2 || (got == 3 && !strcmp (ago, "ago"))) && count >= 0) {
-            static const char *const units[] = { "second", "minute", "hour", "day", "week",
-                                                 "month", "year" };
-            size_t len = strlen (unit);
-            if (len && unit[len - 1] == 's') unit[len - 1] = '\0';
-            for (size_t i = 0; i < sizeof units / sizeof *units; i++)
-                known |= !strcmp (unit, units[i]);
-        }
-    }
+    int known;
+    *out = (time_t) git_approxidate_at (text, (long long) time (NULL), &known);
     if (!known) return git_fatal ("malformed expiration date '%s'", text);
-    *out = (time_t) git_approxidate (text);
     return 0;
 }
 

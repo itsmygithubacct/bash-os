@@ -1701,7 +1701,11 @@ static char *
 git_track_start (const char *start, char *ref)
 {
     const char *at = strstr (start, "@{");
-    if (!strpbrk (start, "^~:") && !(at && isdigit ((unsigned char) at[2]))) return ref;
+    size_t count;
+    long long when;
+    char inside[256];
+    snprintf (inside, sizeof inside, "%.*s", at ? (int) strcspn (at + 2, "}") : 0, at ? at + 2 : "");
+    if (!strpbrk (start, "^~:") && !(at && git_reflog_asks (inside, &count, &when))) return ref;
     free (ref);
     return NULL;
 }

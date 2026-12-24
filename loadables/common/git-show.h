@@ -492,7 +492,7 @@ git_show_object (struct git_log_run *run, const char *name, const char *named)
             return git_fatal ("Non commit %s?", name);
         }
         const char *colon = type == BGIT_BLOB && run->diff.textconv > 1
-                            ? strchr (name, ':') : NULL;
+                            ? git_rev_colon (name) : NULL;
         if (colon && colon[1] &&
             git_blob_as_text (colon + 1 + (colon == name && colon[1] >= '0' &&
                                            colon[1] <= '3' && colon[2] == ':' ? 2 : 0),

@@ -1511,7 +1511,7 @@ git_history_reflog_next (struct git_history *history)
 static int
 git_history_no_such (git_context *ctx, const char *word)
 {
-    const char *colon = strchr (word, ':');
+    const char *colon = git_rev_colon (word);
     char left[4096], id[41];
     if (!colon || colon == word || strstr (word, "^{") || strstr (word, "@{") ||
         (size_t) snprintf (left, sizeof left, "%.*s", (int) (colon - word), word) >= sizeof left)

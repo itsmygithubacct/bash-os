@@ -400,7 +400,8 @@ Revisions take git's suffixes: `^` and `^<n>` for a parent, `~<n>` for n
 first-parent steps, `^{}` and `^{<type>}` to peel, `@{<n>}` for a ref's nth
 previous value, read from its reflog, and `<rev>:<path>` for what a path
 held in that revision. `HEAD@{<n>}` is read from HEAD's own log, which knows of
-changes of branch, `@{<n>}` from that of the branch.
+changes of branch, `@{<n>}` from that of the branch. `<ref>@{<date>}` is what the
+ref was at that time, in any form `--since` takes.
 
 An id is shortened to seven digits, or more where the packs hold many objects,
 or as many as `core.abbrev` says, and always as far as it takes to tell it from
@@ -1157,12 +1158,11 @@ with `-E` for the wider ones, `-F` for a pattern that stands for itself,
 `-i` to ignore case, `--invert-grep` and `--all-match`; `--merges`,
 `--no-merges`, `--min-parents=` and `--max-parents=` count parents; and
 `--since=` and `--until=` take a date. A date is read the way git reads
-one — `@<seconds>`, a day or a moment written out, and the common
-relative forms — and what it leaves unsaid is filled in from the present
-moment, so a bare day means that day at this time of it. A month there is
-thirty days and a year three hundred and sixty-five, and a date this
-build cannot place is taken for the present moment, which is what git
-does with one it cannot place either.
+one — `@<seconds>`, a day or a moment written out, relative forms such as
+`3.days.ago`, `last friday` or `noon yesterday`, and mixtures — and what it
+leaves unsaid is filled in from the present moment, so a bare day means that
+day at this time of it. A month back is the same day of the month before. Text
+without any date in it is taken for the present moment, as git does.
 
 Two of the filters read the commit's own diff rather than the commit:
 `-S<string>` keeps the commits that changed how often the string appears
