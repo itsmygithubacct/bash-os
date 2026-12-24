@@ -172,12 +172,15 @@ bgit_ended (FILE *file, int why)
 }
 
 ssize_t
-bgit_getline (char **line, size_t *room, FILE *file)
+bgit_getdelim (char **line, size_t *room, int end, FILE *file)
 {
-    ssize_t n = getline (line, room, file);
+    ssize_t n = getdelim (line, room, end, file);
     if (n < 0) bgit_ended (file, errno);
     return n;
 }
+
+ssize_t
+bgit_getline (char **line, size_t *room, FILE *file) { return bgit_getdelim (line, room, '\n', file); }
 
 char *
 bgit_fgets (char *out, int size, FILE *file)

@@ -53,6 +53,7 @@ FILE *bgit_attr_fopen (const char *path);
 DIR *bgit_opendir (const char *path);
 struct dirent *bgit_readdir (DIR *dir);
 ssize_t bgit_getline (char **line, size_t *room, FILE *file);
+ssize_t bgit_getdelim (char **line, size_t *room, int end, FILE *file);
 char *bgit_fgets (char *out, int size, FILE *file);
 /* The same after a call of another kind that failed with WHY. */
 void bgit_told (const char *path, int why);

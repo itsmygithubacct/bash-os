@@ -18,6 +18,9 @@
 #include <unistd.h>
 #include <ctype.h>
 #include <time.h>
+#include <signal.h>
+#include <search.h>
+#include <stdarg.h>
 #include <sys/stat.h>
 #include <dirent.h>
 
@@ -506,9 +509,7 @@ bgit_ref_clear_place (const char *path)
     if (lstat (path, &st) == 0 && S_ISDIR (st.st_mode)) bgit_ref_empty_dirs (path);
 }
 
-/* Lock the file PATH of a ref. Its folder can go away meanwhile, when the refs
-   in it are packed. 0, or why not. */
-static int
+int
 bgit_ref_own (bgit_lock *lock, const char *path)
 {
     int why = ENOENT;
@@ -707,6 +708,8 @@ bgit_ref_check_old (const bgit_repo *repo, const char *refname,
 /* A ref can be neither made inside another one nor in place of a folder of
    them. Says so when REFNAME, which is not there, would be; takes away folders
    that are empty. */
+static const char *bgit_room_says = "error: ";
+
 static int
 bgit_ref_no_room (const bgit_repo *repo, const char *refname)
 {
@@ -728,8 +731,8 @@ bgit_ref_no_room (const bgit_repo *repo, const char *refname)
     }
     if (!*way) return 0;
     fflush (stdout);
-    fprintf (stderr, "error: cannot lock ref '%s': '%s' exists; cannot create '%s'\n", refname, way,
-             refname);
+    fprintf (stderr, "%scannot lock ref '%s': '%s' exists; cannot create '%s'\n", bgit_room_says, refname,
+             way, refname);
     return 1;
 }
 
@@ -1338,10 +1341,10 @@ bgit_refs_prune (const bgit_repo *repo, const char *packed, const struct bgit_pa
     return rc;
 }
 
-/* Put LIST in order into the file that LOCK is for. PEELED: it says of every
+/* Put LIST in order into LOCK. PEELED: it says of every
    tag what it stands for. */
 static int
-bgit_packed_write (struct bgit_packed_list *list, bgit_lock *lock, int peeled)
+bgit_packed_put (struct bgit_packed_list *list, bgit_lock *lock, int peeled)
 {
     const char *head = peeled ? "# pack-refs with: peeled fully-peeled sorted \n"
                               : "# pack-refs with: sorted \n";
@@ -1356,7 +1359,13 @@ bgit_packed_write (struct bgit_packed_list *list, bgit_lock *lock, int peeled)
                              bgit_lock_write (lock, one->peeled, 40) < 0 ||
                              bgit_lock_write (lock, "\n", 1) < 0)) return -1;
     }
-    int rc = bgit_lock_commit (lock);
+    return 0;
+}
+
+static int
+bgit_packed_write (struct bgit_packed_list *list, bgit_lock *lock, int peeled)
+{
+    int rc = bgit_packed_put (list, lock, peeled) < 0 ? -1 : bgit_lock_commit (lock);
     bgit_packed_forget ();
     return rc;
 }
@@ -1601,3 +1610,5 @@ done:
     bgit_refs_free (refs, n);
     return rc;
 }
+
+#include "refs-change.h"

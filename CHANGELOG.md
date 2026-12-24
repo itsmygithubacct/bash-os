@@ -132,6 +132,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - ^C did not always end a script in which `git` stands in a pipeline: the script went on with its next line, or `git` said "ended by signal 15". A `git` in the background or in a pipeline is a process of its own now, so `kill $!` ends it.
 - The shell says which signal ended `git`, or the program that `env`, `nice`, `nohup`, `stdbuf` and the like ran, as it does for a program of its own: "Quit", "Killed", "Segmentation fault". The wrappers said nothing. Errors of `git` itself begin with `git:` in scripts, too.
 - `git` under a limit on memory (`ulimit -v`) says "fatal: out of memory" where it could end with a segmentation fault, because its stack had no room left to grow.
+- `git update-ref --stdin` reads orders for many refs: `update`, `create`, `delete`, `verify` and their `symref-` forms, `option no-deref`, and `start`, `prepare`, `commit` and `abort`, with `-z` too. All of them come true or none. `--no-deref` and `--create-reflog` are there as well, a branch cannot be set to what is no commit, and a delete that takes away the branch HEAD is on is noted in the log of HEAD.
+- `git gc` beside `git pack-refs` no longer ends with 128 because the folder of a ref went away just then.
 
 ## 0.1.9 — 2026-12-23
 
