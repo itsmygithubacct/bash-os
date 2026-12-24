@@ -2737,14 +2737,17 @@ git_spec_glob (const char *pattern, const char *path, int whole, int icase)
 
 /* Is PATH inside the pathspec: a file, a directory, a pattern, or
    everything? What a pathspec leaves out is for git_path_named to see. */
+static int git_spec_fresh;      /* the names looked at are new files' */
+
 static int
 git_path_in_spec (const char *path, const char *spec)
 {
     char how = '-';
-    int icase = 0;
+    int icase = 0, ends = 0;
     if (*spec == GIT_SPEC_MAGIC) {
         how = spec[2];
         icase = spec[3] == 'i';
+        ends = spec[3] == (git_spec_fresh ? 'n' : 'e');
         spec += 4;
     }
     if (!*spec || !strcmp (spec, ".")) return 1;
@@ -2752,7 +2755,8 @@ git_path_in_spec (const char *path, const char *spec)
     if (!(icase ? strncasecmp (path, spec, len) : strncmp (path, spec, len)) &&
         (!path[len] || path[len] == '/' || spec[len - 1] == '/'))
         return 1;
-    return how != 'l' && strpbrk (spec, "*?[\\") &&
+    /* Behind the file of that very name the pattern takes nothing more. */
+    return how != 'l' && strpbrk (spec, "*?[\\") && !(ends && strcmp (path, spec) > 0) &&
            git_spec_glob (spec, path, how == 'g', icase);
 }
 
@@ -2796,6 +2800,18 @@ git_path_named (const char *path, const char *const *patterns, int n)
     /* What is only told what to leave out takes all the rest. */
     return taken || (left_out == n &&
                      !strncmp (path, git_spec_place, strlen (git_spec_place)));
+}
+
+/* Is the new directory PATH, written with a slash behind it, left out as a
+   whole? A pattern with a slash at its end fits no file in it, so the files
+   alone do not tell. */
+static int
+git_specs_spare (const char *path, const char *const *paths, int n)
+{
+    for (int i = 0; i < n; i++)
+        if (paths[i][0] == GIT_SPEC_MAGIC && paths[i][1] == '!' && git_path_in_spec (path, paths[i]))
+            return 1;
+    return 0;
 }
 
 /* A pathspec as it was written from where the command was run, turned into
@@ -4313,6 +4329,37 @@ struct git_state {
     char *branch;           /* the ref HEAD names, or NULL when detached */
 };
 
+/* A file can be called '[id].c'. Git, which goes through the names in their
+   order, is done with such a path once it met the file, so that d.c, which the
+   pattern fits as well, stays as it is. Marks the PATHS that are files: 'e' for
+   one the index holds, 'n' for a new one. */
+static int
+git_specs_settle (const git_context *ctx, const struct git_state *state,
+                  const char **paths, int n)
+{
+    for (int i = 0; i < n; i++) {
+        const char *spec = paths[i], *path = *spec == GIT_SPEC_MAGIC ? spec + 4 : spec;
+        char how = path == spec ? '-' : spec[2], full[8192], mark = 'e';
+        struct stat st;
+        if (how == 'l' || !strpbrk (path, "*?[\\") ||
+            (path != spec && (spec[1] == '!' || spec[3] != '-')))
+            continue;
+        if (!git_index_lookup (state->index, state->n_index, path)) {
+            if (!ctx->repo.work_tree ||
+                (size_t) snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree, path) >=
+                    sizeof full || lstat (full, &st) < 0 || S_ISDIR (st.st_mode))
+                continue;
+            mark = 'n';
+        }
+        size_t size = strlen (path) + 5;
+        char *marked = malloc (size);
+        if (!marked) return -1;
+        snprintf (marked, size, "%c+%c%c%s", GIT_SPEC_MAGIC, how, mark, path);
+        paths[i] = marked;
+    }
+    return 0;
+}
+
 static void
 git_state_release (struct git_state *state)
 {
@@ -5152,7 +5199,10 @@ git_new_file (void *vctx, const char *path, int is_dir, int plain)
     else if (held || !plain ||
              (!how->force && bgit_ignore_match (found->ignore, path, 0, &rule)))
         return 0;
-    if (!git_path_named (path, how->paths, how->n_paths)) return repository;
+    git_spec_fresh = 1;
+    int named = git_path_named (path, how->paths, how->n_paths);
+    git_spec_fresh = 0;
+    if (!named) return repository;
     if (found->n == found->cap) {
         size_t next = found->cap ? found->cap * 2 : 64;
         char **grown = realloc (found->paths, next * sizeof *grown);
@@ -5602,6 +5652,10 @@ git_cmd_add (git_context *ctx, WORD_LIST *args)
     git_index_looked = 1;
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
+    if (git_specs_settle (ctx, &state, paths, n) < 0) {
+        git_state_release (&state);
+        return git_fatal ("out of memory");
+    }
     if (refresh) {
         status = git_add_refresh (ctx, &state, paths, said, n, how.verbose);
         git_state_release (&state);
@@ -8755,6 +8809,8 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
     memcpy ((void *) said, (void *) paths, (size_t) n_paths * sizeof *said);
     if (git_paths_from_here (ctx, paths, n_paths) < 0)
         return git_commit_done (&job, git_fatal ("too many paths"));
+    if (git_specs_settle (ctx, state, paths, n_paths) < 0)
+        return git_commit_done (&job, git_fatal ("out of memory"));
     if (all) {
         /* -a takes in every tracked file that changed or went away. */
         struct git_stage_how stage = { 0 };
@@ -13794,6 +13850,10 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
     if (n_paths) {
         /* Restore files from a tree, or from the index. */
         char tree[41] = "";
+        if (git_specs_settle (ctx, &state, paths, n_paths) < 0) {
+            status = git_fatal ("out of memory");
+            goto done;
+        }
         if (target && (git_resolve (ctx, target, id, NULL) < 0 ||
                        bgit_peel_to_type (&ctx->odb, id, BGIT_TREE, tree) < 0)) {
             status = git_fatal ("unable to read tree (%s)", id);
@@ -13918,6 +13978,10 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
     char tree[41] = "";
     int have_tree = 0;
     const char *from = source ? source : (staged ? "HEAD" : NULL);
+    if (git_specs_settle (ctx, &state, paths, n_paths) < 0) {
+        status = git_fatal ("out of memory");
+        goto done;
+    }
     if (from) {
         char id[41];
         if (git_resolve (ctx, from, id, NULL) < 0 ||
@@ -21581,6 +21645,10 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
         return git_fatal ("cannot read the paths");
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
+    if (git_specs_settle (ctx, &state, paths, n_paths) < 0) {
+        git_state_release (&state);
+        return git_fatal ("out of memory");
+    }
 
     /* Nothing goes until all of it may: every name has to stand for
        something, and a directory needs -r. */

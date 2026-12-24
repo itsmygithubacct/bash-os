@@ -106,18 +106,6 @@ git_clean_named (const struct git_clean *clean, const char *path)
            (!strncmp (path, prefix, len) && !strcmp (prefix + len, "/"));
 }
 
-/* Is the new directory PATH, written with a slash behind it, left out as a
-   whole? A pattern with a slash at its end fits no file in it, so the files
-   alone do not tell. */
-static int
-git_clean_spared (const struct git_clean *clean, const char *path)
-{
-    for (int i = 0; i < clean->n_paths; i++)
-        if (!strncmp (clean->paths[i], "\001!", 2) && git_path_in_spec (path, clean->paths[i]))
-            return 1;
-    return 0;
-}
-
 static int
 git_clean_ignored (const struct git_clean *clean, const char *path, int directory)
 {
@@ -184,7 +172,7 @@ git_clean_walk (struct git_clean *clean, const char *dir, int tracked, int ignor
         size_t at = git_index_place (clean->state.index, clean->state.n_index, path);
         int holds = at < clean->state.n_index &&
                     !strncmp (clean->state.index[at].path, path, len + 1);
-        int spared = !holds && git_clean_spared (clean, path);
+        int spared = !holds && git_specs_spare (path, clean->paths, clean->n_paths);
         path[len] = '\0';
         if (spared) {
             met |= CLEAN_UNTRACKED | CLEAN_LEFT_OUT;
