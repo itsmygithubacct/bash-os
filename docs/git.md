@@ -2355,6 +2355,14 @@ configuration is there but cannot be read, the command stops with 128 and
 writes nothing. git goes on in some of these cases: with a branch file it may
 not read, its `reset --hard` empties the working tree.
 
+A ref is written or deleted only in `refs/` or under a name of capital letters
+and `_` beside `HEAD`, such as `ORIG_HEAD`, whatever command does it and also
+where a symbolic ref leads there. So `git update-ref config HEAD` is refused. git
+refuses to write over `config`, `index` and `packed-refs` too, but makes
+`.git/main` with `git update-ref main HEAD` and writes over `logs/HEAD`. A name
+that begins with `main-worktree/` or `worktrees/` is refused as well: run the
+command in that working tree.
+
 When the file of the current branch is empty or holds something else than an
 id, as after a power failure, `git reset --soft COMMIT` writes it again and leaves
 the index and the files as they are; so does `git update-ref refs/heads/BRANCH

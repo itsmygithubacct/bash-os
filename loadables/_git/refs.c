@@ -81,6 +81,22 @@ bgit_ref_inside (const char *refname)
     }
 }
 
+int
+bgit_ref_writable (const char *refname)
+{
+    if (!bgit_ref_inside (refname)) return 0;
+    return !strncmp (refname, "refs/", 5) ||
+           strspn (refname, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_") == strlen (refname);
+}
+
+/* Whether a damaged file of REFNAME can only be a ref: COMMIT_EDITMSG is none,
+   and one in refs/ or HEAD may be repaired. */
+static int
+bgit_ref_is_ref (const char *refname)
+{
+    return !strncmp (refname, "refs/", 5) || !strcmp (refname, "HEAD");
+}
+
 /* Every path of a ref and of its log is made here and in bgit_reflog_path, so
    that no name can lead to a file that is none. */
 int
@@ -743,6 +759,12 @@ bgit_ref_lock (const bgit_repo *repo, const char *refname, bgit_lock *lock, bgit
     memset (lock, 0, sizeof *lock);
     memset (head, 0, sizeof *head);
     lock->fd = head->fd = -1;
+    /* The name can come from HEAD or from a refspec. */
+    if (!bgit_ref_writable (refname)) {
+        fflush (stdout);
+        fprintf (stderr, "error: refusing to update ref with bad name '%s'\n", refname);
+        return -1;
+    }
     int through = strcmp (refname, "HEAD") &&
                   bgit_symref_read (repo, "HEAD", &target) == 0 && target &&
                   !strcmp (target, refname);
@@ -932,6 +954,18 @@ bgit_symref_write (const bgit_repo *repo, const char *name, const char *target,
     bgit_lock lock, head;
     if (bgit_ref_lock (repo, name, &lock, &head) < 0) return -1;
     bgit_lock_rollback (&head);
+    char *held = NULL;
+    int broken = !bgit_ref_is_ref (name) && bgit_symref_read (repo, name, &held) != 0 &&
+                 bgit_ref_read (repo, name, before) < 0;
+    free (held);
+    if (broken) {
+        fflush (stdout);
+        fprintf (stderr, "error: cannot lock ref '%s': unable to resolve reference '%s': reference broken\n",
+                 name, name);
+        bgit_lock_rollback (&lock);
+        return -1;
+    }
+    *before = '\0';
     int had = bgit_ref_resolve (repo, name, before, NULL) == 0;
     char line[4200];
     int len = snprintf (line, sizeof line, "ref: %s\n", target);
