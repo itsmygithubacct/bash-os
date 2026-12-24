@@ -4029,6 +4029,21 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "git-grep-options",
+      "kind": "parity",
+      "purpose": "git grep: context, functions, only the match, columns, headings, colours, Perl expressions, --and --or --not, several trees, depth, no index, pager",
+      "requires": [
+        "git",
+        "cat",
+        "rm",
+        "mkdir"
+      ],
+      "script": "exec 2>&1; set +e; export LC_ALL=C.UTF-8 HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@x GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@x GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'; t() { echo \"## $*\"; git grep \"$@\" 2>&1 | cat -v; echo \"= ${PIPESTATUS[0]}\"; }\ngit init -q -b main r; cd r; mkdir -p d/e; printf '#include <x.h>\\n\\n/* first */\\nint\\nfoo (int a)\\n{\\n    int bar = a;\\n    if (bar) return foo (bar - 1);\\n\\n    return bar;\\n}\\n\\n/* second */\\nint bar (void)\\n{\\n    foo (1); foo (2);\\n    return foo (3);\\n}\\n' > a.c\nprintf 'foo bar\\nFoo\\nbar foo foo\\n\\nfoobar\\nfoo_x\\nfoo' > d/t; echo foo > d/e/f; printf 'foo\\0bar\\nfoo\\n' > bin; echo foo > $'\\303\\251'; printf '\\303\\251 foo\\303\\251\\r\\n' > u; git add .; git commit -qm 0; git tag v1; echo 'foo two' >> d/e/f; git commit -qam 1; echo foo > new\nfor o in -A1 -B1 -C1 -2 -p -W '-W -p' '-p -A1' '-o -n' '-o -h' --heading '-z -c' '-m1 -A2' '-v -m2' -c -l -L -q; do t $o -n foo -- a.c d; done\nt --break -C1 foo -- a.c d/t; t --break --heading -n foo a.c d; t --color=always -n --column -p -C1 'foo (' a.c; t --color=always -v -B1 foo d/t; t --color=always -c foo; t --color=always foo bin\nt -P -o '\\w+(?=\\))' a.c; t -P 'foo$' d/t; t -P '(' ; t -E '(foo|bar) \\(' a.c; t -G 'fo\\+b'; t -F 'foo (' a.c; t -i -w Foo d; t '\\(' ; t -e a -e '[a'\nt -e foo --and -e bar; t -e foo --and --not -e bar d; t --not -e foo d/t; t -n \\( -e foo --or -e Foo \\) --and -e '^F'; t --all-match -l -e foo -e second; t --column -e bar --and -e foo d/t; t \\( -e foo; t -e foo --and; t --and -e foo; t --not\nt foo v1 HEAD -- d/e; t foo HEAD:d; t foo HEAD:a.c; t -c foo v1; t --max-depth=0 -l foo; t --max-depth 1 -l foo -- d; t --untracked -l foo; t --no-index -l foo; t --no-index --cached foo; t foo nosuch; t foo a.c nosuch; t foo a.c -n; t nosuch\nprintf 'bar\\n\\nFoo\\n' > p; t -f p d/t; t -f nof; t -A x foo; t --max-count=1k foo; t foo '*.c'\ncd d; t -l foo; t --full-name -l foo; t foo ..; t -l foo v1 -- ../a.c; cd ..; git config grep.lineNumber true; git config grep.patternType perl; t 'fo{2}b'; t -G 'fo\\{2\\}b'; git config color.grep.match blue; t --color=always foo d/t; t -Oecho foo -- a.c d; t '-Oexit 3;' foo\ncd ..; mkdir o; cd o; echo foo > a; t --no-index foo; t --no-index foo ..; cd ..; rm -r -f r o .gitconfig",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

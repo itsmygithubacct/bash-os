@@ -135,9 +135,13 @@ git notes        [--ref <ref>] (list [<object>] | add [-f] [-m <msg>]
                  get-ref)
 git apply        [--check] [--stat] [--numstat] [--summary] [--apply] [-R] [-p<n>] [--unidiff-zero] [--allow-empty]
                  [--index] [--cached] [<patch>...]
-git grep         [-i] [-n] [-l | -L] [-c] [-h] [-w] [-v] [-a] [-I] [-E | -F]
-                 [--textconv] [-e <pattern>] [--cached | --untracked] [<pattern>] [<tree-ish>]
-                 [-- <path>...]
+git grep         [-i] [-w] [-v] [-E | -G | -F | -P] [-n] [--column] [-o] [-h | -H] [--full-name]
+                 [-l | -L | -c | -q] [-z] [-A <n>] [-B <n>] [-C <n>] [-<n>] [-p] [-W] [-m <n>]
+                 [--heading] [--break] [--color[=<when>]] [-O[<pager>]] [-a | -I] [--textconv]
+                 [--cached | --untracked | --no-index] [--[no-]exclude-standard]
+                 [--recurse-submodules] [--max-depth <n>] [-r] [-f <file>] [--all-match]
+                 [-e] <pattern> [--and | --or | --not | ( | ) | -e <pattern>...]
+                 [<revision>...] [[--] <path>...]
 git shortlog     [-n] [-s] [-e] [-c] [-<number>] [--skip=<n>] [--no-merges]
                  [--group=(author | committer)] [--first-parent] [--all]
                  [<revision range>] [-- <path>...]
@@ -1106,17 +1110,34 @@ with nothing in it. White space at the end of lines is not warned about, and
 `-C<n>`, `--whitespace=`, `--directory=`, `-v` and `-3` are refused.
 
 `git grep` searches what the repository tracks, and nothing else: the
-files in the working tree by default, the index with `--cached`, or a
-tree named on the command line, whose paths are written with it in front.
-`--untracked` adds the files the repository does not know and does not ignore.
-A file marked `--assume-unchanged` is searched as the index has it, one marked
-`--skip-worktree` only with `--cached`. `-L` names the files without a match.
-`-i`, `-w`, `-v`, `-E` and `-F` decide what counts as a match, and `-n`,
-`-l`, `-c` and `-h` the shape of what is written. A file with a NUL near
-its start, or with the attribute `-diff`, is binary, and then git says only that
-it matches; `-a` takes all for text, `-I` passes over what is binary. Each run of
-text between the NUL bytes is searched on its own, so an anchored pattern
-holds to the line it is in.
+files in the working tree by default, the index with `--cached`, or the
+trees and files named on the command line, which are written in front of the paths.
+`--untracked` adds the files the repository does not know and does not ignore, and
+`--no-index` takes every file below the folder, also outside a repository.
+`--recurse-submodules` goes into the submodules, `--max-depth` not further down than
+it says below each path. A file marked `--assume-unchanged` is searched as the index
+has it, one marked `--skip-worktree` only with `--cached`.
+
+`-i`, `-w`, `-v` and the kind of pattern decide what counts as a match: `-G` basic,
+`-E` extended, `-F` plain text, `-P` as in Perl. Several patterns fit a line when
+one of them does; `--and`, `--not` and brackets ask for more, and with `--all-match`
+a file has to hold every one of them somewhere. `-l`, `-L`, `-c` and `-q` answer
+about files; for lines there are numbers and columns (`-n`, `--column`), only the
+matches (`-o`), the lines around (`-A`, `-B`, `-C`), the heading of the function a
+line is in (`-p`), and the whole function (`-W`), each heading being what `git diff`
+shows, with `diff=NAME` of the attributes. `--heading` and `--break` set the files
+apart, and the colours follow `color.grep` and its slots. `-O` opens the files in a
+pager. `grep.lineNumber`, `grep.column`, `grep.patternType`, `grep.extendedRegexp`,
+`grep.fullName` and `grep.fallbackToNoIndex` are heeded. The number of threads is
+accepted and makes no difference.
+
+A file with a NUL near its start, or with the attribute `-diff`, is binary, and then
+git says only that it matches; `-a` takes all for text, `-I` passes over what is
+binary. Each run of text between the NUL bytes is searched on its own, so an anchored
+pattern holds to the line it is in. In three things this git differs from Debian's on
+purpose: it says that a binary file matches also with `-A` and `--break`, where
+Debian's says nothing; the column of a second match in a line is the one it is in; and
+paths of a submodule in a tree are written from where the command was run.
 
 `git shortlog` gathers the commits by who wrote them: every subject under
 its author, oldest first, or just the counts with `-s`, ordered by name
