@@ -26,7 +26,7 @@
       "requires": [
         "shuf"
       ],
-      "script": "set +e\nseq 40 > f\nprintf 12 > r\nshuf --random-source=r -o f f 2>&1\necho $?\ncat f\nshuf -o /dev/full f 2>&1\necho $?\nshuf -o f f; echo $?; sort -n f\ntrue",
+      "script": "set +e\nseq 40 > f\nprintf 12 > r\nshuf --random-source=r -o f f 2>&1\necho $?\ncat f\nshuf -o /dev/full f 2>&1\necho $?\nshuf -o f f; echo $?; sort -n f; rm f\ntrue",
       "kind": "parity",
       "expected_status": 0,
       "stderr": "empty",
