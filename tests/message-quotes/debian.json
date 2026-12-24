@@ -1985,7 +1985,7 @@
 "run-parts": {"C.UTF-8": [1, ["Try `run-parts --help' for more information."]]},
 "run-parts --bogus d": {"C.UTF-8": [1, ["run-parts: unrecognized option '--bogus'", "Try `run-parts --help' for more information."]]},
 "tempfile --bogus": {"C.UTF-8": [1, ["tempfile: unrecognized option '--bogus'", "Try `tempfile --help' for more information."]]},
-"savelog nosuch": {"C.UTF-8": [0, ["Rotated `nosuch' at Wed Dec 16 12:44:03 UTC 2026."]]},
+"savelog nosuch": {"C.UTF-8": [0, ["Rotated `nosuch' at WHEN."]]},
 "ischroot --bogus": {"C.UTF-8": [1, ["ischroot: unrecognized option '--bogus'", "Try `ischroot --help' for more information."]]},
 "mkfs --bogus": {"C.UTF-8": [1, ["mkfs.ext2: invalid option -- '-'"]]},
 "start-stop-daemon": {"C.UTF-8": [3, ["Try 'start-stop-daemon --help' for more information."]]},

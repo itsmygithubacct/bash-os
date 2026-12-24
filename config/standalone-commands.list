@@ -24,6 +24,7 @@ apropos
 ar
 at
 awk
+mawk
 base32
 basenc
 base64
@@ -161,6 +162,12 @@ findmnt
 lscpu
 ldd
 run-parts
+savelog
+tempfile
+ischroot
+add-shell
+remove-shell
+update-shells
 fallocate
 tabs
 reset
@@ -351,6 +358,7 @@ sha1sum
 sha224sum
 sha384sum
 sha512sum
+shasum
 b2sum
 sha256sum
 slabtop

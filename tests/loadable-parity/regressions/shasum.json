@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "loadable": "shasum",
+  "reference": "The same script runs with shasum 6.04 of perl 5.40.1 of Debian.",
+  "coverage": [
+    "Checksums of bytes, bits and lines, and lists of them."
+  ],
+  "exclusions": [
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "modes",
+      "kind": "parity",
+      "purpose": "Every algorithm with files as they are, with any line ends, as bits, and in the form of BSD.",
+      "requires": [
+        "shasum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nset +e +o pipefail\nprintf abc > a; printf 'x\\r\\ny\\rz\\r\\r\\n\\n\\r' > nl; printf '0001100' > seven; printf '1011 0111\\n01' > bits; : > e\nfor a in 1 224 256 384 512 512224 512256; do echo \"== $a\"; shasum -a $a a e; shasum -b -a $a a; shasum --tag -a $a a e; shasum -U -a $a nl e; shasum -0 -a $a seven bits e; done; shasum < a; shasum -b - < a"
+    },
+    {
+      "id": "padding",
+      "kind": "parity",
+      "purpose": "Numbers of bits around the ends of the blocks.",
+      "requires": [
+        "shasum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nset +e +o pipefail\ns=; for i in {1..133}; do s=${s}10011010; done; for n in {440..456} 511 512 513 {888..904} 1023 1024 1025; do printf %s \"${s:0:n}\" > b$n; done\nshasum -0 b*; shasum -0 -a 224 b*; shasum -0 -a 512 b*; shasum -0 -a 512224 b*"
+    },
+    {
+      "id": "names",
+      "kind": "parity",
+      "purpose": "Names that need care, files that cannot be read, wrong options.",
+      "requires": [
+        "shasum",
+        "mkdir",
+        "cat",
+        "tee"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nset +e +o pipefail\nprintf 1 > $'new\\nline'; printf 2 > 'back\\slash'; printf 3 > 'sp ace'; mkdir d; shasum $'new\\nline' 'back\\slash' 'sp ace' | tee l; shasum -c l; shasum --tag $'new\\nline' > t; cat t; shasum -c t\nfor o in 'nosuch l' d '-a 2 l' '-a x l' '-b -t l' '--tag -0 l' '--tag -U l' '-q l' '--strict l' -z; do shasum $o 2> /dev/null; echo \"$?\"; done"
+    },
+    {
+      "id": "checks",
+      "kind": "parity",
+      "purpose": "Lists that are right, damaged, or name files that are not there, with every option.",
+      "requires": [
+        "shasum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nset +e +o pipefail\nprintf abc > a; printf 'x\\r\\n' > nl; printf 0110 > bits; A=a9993e364706816aba3e25717850c26c9cd0d89d\n{ shasum a; shasum -a 512224 --tag a; shasum -U nl; shasum -0 bits; echo \"  ${A^^} *a\"; echo '# note'; } > good; echo \"$A  nosuch\" > miss; echo \"${A/a/b}  a\" > bad; { shasum a; echo junk; } > junk; echo \"SHA1 (a) = ${A}x\" > tag; : > none; shasum -a 512224 a > short\nfor f in good miss bad junk tag none short nolist; do for o in '' -q -s --strict '-s --strict' --ignore-missing '-a 512224'; do echo \"== $f $o\"; shasum $o -c $f 2> /dev/null; echo \"$?\"; done; done; shasum -c miss good 2> /dev/null; echo $?; shasum -c < good; echo $?"
+    },
+    {
+      "id": "full",
+      "kind": "contract",
+      "purpose": "A failed write is an error.",
+      "requires": [
+        "shasum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nset +e +o pipefail\nprintf abc > a; shasum a > /dev/full 2> /dev/null; echo $?",
+      "stdout": "1\n"
+    }
+  ]
+}

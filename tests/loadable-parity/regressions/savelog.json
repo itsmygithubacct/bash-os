@@ -1,0 +1,110 @@
+{
+  "version": 1,
+  "loadable": "savelog",
+  "reference": "The same script runs with savelog of debianutils 5.23 of Debian.",
+  "coverage": [
+    "Cycles, compression, new files and names by date."
+  ],
+  "exclusions": [
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "cycle",
+      "kind": "parity",
+      "purpose": "Copies move on, the oldest goes, and each way to compress.",
+      "requires": [
+        "savelog",
+        "gzip",
+        "bzip2",
+        "xz",
+        "stat",
+        "rm",
+        "cat",
+        "chmod"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\numask 022\nset +e +o pipefail\nshow () { for f in log*; do case $f in *.gz) c=$(gzip -dc \"$f\") ;; *.bz2) c=$(bzip2 -dc \"$f\") ;; *.xz) c=$(xz -dc \"$f\") ;; *) c=$(cat \"$f\") ;; esac; echo \"$f $(stat -c %a \"$f\") $c\"; done; }\nr () { savelog \"$@\" > out 2> err; echo \"rc=$?\"; while read -r a b _; do echo \"$a $b\"; done < out; }\nfor o in \"\" -l -j -J \"-c 3\" \"-3 -c 2\"; do echo \"== $o\"; for i in 1 2 3 4 5; do echo $i > log; chmod 640 log; r $o log; done; show; rm -f log*; done\nrm -f log* out err"
+    },
+    {
+      "id": "new-file",
+      "kind": "parity",
+      "purpose": "What becomes of the file itself, with every option for it.",
+      "requires": [
+        "savelog",
+        "gzip",
+        "stat",
+        "rm",
+        "cat",
+        "chmod"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\numask 022\nset +e +o pipefail\nshow () { for f in log*; do case $f in *.gz) c=$(gzip -dc \"$f\") ;; *.bz2) c=$(bzip2 -dc \"$f\") ;; *.xz) c=$(xz -dc \"$f\") ;; *) c=$(cat \"$f\") ;; esac; echo \"$f $(stat -c %a \"$f\") $c\"; done; }\nr () { savelog \"$@\" > out 2> err; echo \"rc=$?\"; while read -r a b _; do echo \"$a $b\"; done < out; }\nfor o in -t -p \"-m 600\" \"-t -p -m 604\" \"-q -t\" -n; do echo \"== $o\"; echo one > log; chmod 640 log; r $o log; : > log; r $o log; show; rm -f log*; done\nr log; show\nrm -f log* out err"
+    },
+    {
+      "id": "names",
+      "kind": "parity",
+      "purpose": "Folders for the copies, several files, a folder in place of a file, and wrong use.",
+      "requires": [
+        "savelog",
+        "stat",
+        "rm",
+        "cat",
+        "mkdir"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\numask 022\nset +e +o pipefail\nmkdir d; echo a > d/x; echo b > y; savelog -q -r old d/x y; echo $?; for f in d/old/x.0 old/y.0; do cat $f; done; savelog -q d 2> /dev/null; echo $?; savelog -c 1 y 2> /dev/null; echo $?; savelog; echo $?; echo c > y; savelog -q -d -D %Y y 2> /dev/null; for f in y.2*; do cat $f; done; [ ! -e y ]; echo $?; rm -r d old y.*"
+    },
+    {
+      "id": "keeps",
+      "kind": "contract",
+      "purpose": "Nothing is moved for a wrong option, nor when there is a copy of that date.",
+      "requires": [
+        "savelog",
+        "rm",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\numask 022\nset +e +o pipefail\necho a > log; for o in \"-m 7x\" \"-u no:such\" \"-g no:such\" \"-c x\"; do savelog $o log 2> err; echo \"$? $(cat log)\"; done; savelog -q -l -d -D day log; echo b > log; savelog -q -l -d -D day log 2> err; echo \"$? $(cat log log.day)\"; rm -f err",
+      "stdout": "1 a\n1 a\n1 a\n2 a\n6 b\na\n"
+    },
+    {
+      "id": "goes-on",
+      "kind": "parity",
+      "purpose": "A file that cannot be moved does not keep the others from it; the last error is the status.",
+      "script": "export LC_ALL=C TZ=UTC\nset +e +o pipefail\numask 022; mkdir s; r () { echo a > a; echo b > b; savelog -l \"$@\" > out 2> err; echo \"rc=$?\"; for f in a.* b.*; do [ -f \"$f\" ] && echo \"$f\" && cat \"$f\"; done; rm -f a a.* b b.* out err; }\nr s a b; r a s b; r no/x a b; r s no/x a; r no/x s a; rmdir s",
+      "requires": [
+        "savelog",
+        "cat",
+        "rm",
+        "mkdir",
+        "rmdir"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "mode-without-owner",
+      "kind": "parity",
+      "purpose": "The mode is set when the owner cannot be changed.",
+      "script": "export LC_ALL=C TZ=UTC\nset +e +o pipefail\numask 022; echo a > a; savelog -q -u 0 -m 600 a 2> err; stat -c \"%n %a\" a a.0; rm -f a a.0 err",
+      "requires": [
+        "savelog",
+        "stat",
+        "rm"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    }
+  ]
+}
