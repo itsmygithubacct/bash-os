@@ -167,7 +167,7 @@ vk_insert (vn_keys *k, int key, size_t a, size_t b, size_t col)
         ve_pos to = { l, ve_at (l)->n };
         if (key != '$') {
             vk_part p = vk_look (l, col, col + 1);
-            if (p.beyond && key != 'A' && (p.gap || key == 'I')) continue;
+            if (p.beyond && key != 'A' && (p.gap || (key != 'I' && col))) continue;
             to.c = vk_open (l, col, key == 'A');
         }
         vn_insert_text (to, text, n);
@@ -248,7 +248,16 @@ vk_command (vn_keys *k, int key, size_t start)
             if (key == 'r') {
                 ve_line *q = ve_at (l);
                 ve_buf o = { NULL, 0, 0 };
-                size_t cells = p.pre + p.post + vn_count (l, p.fa, p.fb);
+                size_t cells = p.pre + p.post + vn_count (l, p.fa, p.fb), v = 0;
+                /* A tab gives as many as it is wide. */
+                for (size_t i = 0; i < p.fb; ) {
+                    int m;
+                    uint32_t ch = vn_at (l, i, &m);
+                    size_t w = ch == '\t' ? (size_t) ve_num ("tabstop") - v % (size_t) ve_num ("tabstop") : ve_cells (ch);
+                    if (ch == '\t' && i >= p.fa) cells += w - 1;
+                    i += (size_t) m;
+                    v += w;
+                }
                 ve_buf_add (&o, q->s, p.a);
                 vk_spaces (&o, p.left);
                 while (cells-- > 0) ve_buf_add (&o, one, len);

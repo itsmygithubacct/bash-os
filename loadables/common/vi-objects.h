@@ -81,6 +81,18 @@ vo_words (int big, int around, long n, int on, ve_pos *a, ve_pos *b, int *empty)
             while (end.l < ve->n && !ve_at (end.l + 1)->n) end.l++;
         if (!i) first = blank;
         if (!around) continue;
+        if (!on && n == 1 && end.l < ve->n && vo_kind (at, big) < 0) {
+            /* An empty line counts as blanks: up to the next one, or the word. */
+            end.l++;
+            end.c = 0;
+            if (vo_kind (end, big) == 0) {
+                ve_pos more = vo_run (end, big, 1);
+                end = more;
+                if (vo_next (&more) && more.l == end.l) end = more;
+            }
+            if (vo_kind (end, big) > 0) end = vo_run (end, big, 1);
+            continue;
+        }
         ve_pos more = end;
         int is = dir > 0 ? vo_next (&more) : vo_prev (&more);
         if (blank) {

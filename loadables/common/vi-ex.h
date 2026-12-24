@@ -86,6 +86,7 @@ typedef struct ve_src {
     size_t undo_bytes; \
     char *path; \
     int notedited, isnew, latin1_file, seen_file; \
+    struct { uint64_t name, sum; struct timespec time; off_t size; } was_read;      /* the file as it was read */ \
     ve_pos mark[256];
 
 typedef struct { VE_PART } ve_part;
@@ -232,6 +233,12 @@ static void vs_enter (void);
 static void vs_stop (void);
 static int vs_input (void);
 static int vs_confirm (size_t line, size_t col);
+static int vs_yes (const char *question);
+static void vs_lend (void);
+static int vs_typing_now (void);
+static const struct sigaction *vs_int_before (void);
+static void vs_take_back (void);
+static uint64_t ve_sum (const char *s, size_t n);
 static void ve_trim (char *s);
 static void vw_shift (size_t a, size_t gone, long d);
 static const char *vb_alt (void);
@@ -1118,8 +1125,18 @@ ve_shell (const char *cmd, const char *in, size_t in_n, char **out, size_t *out_
         if (out) { close (po[0]); close (po[1]); }
         return ve_error ("E79: %s", strerror (errno));
     }
+    /* ^C is for the command, not for the editor. */
+    struct sigaction ign = { 0 }, old, old_int, old_quit;
+    ign.sa_handler = SIG_IGN;
+    sigemptyset (&ign.sa_mask);
+    int lent = !screen && ve->screen;
+    if (lent) vs_lend ();
+    sigaction (SIGINT, &ign, &old_int);
+    sigaction (SIGQUIT, &ign, &old_quit);
     pid_t pid = fork ();
     if (pid == 0) {
+        sigaction (SIGINT, ve->screen ? vs_int_before () : &old_int, NULL);
+        sigaction (SIGQUIT, ve->screen ? vs_int_before () + 1 : &old_quit, NULL);
         bos_child_wait_child (&w);
         restore_original_signals ();
         if (in) dup2 (pi[0], 0);
@@ -1140,11 +1157,12 @@ ve_shell (const char *cmd, const char *in, size_t in_n, char **out, size_t *out_
         if (pi[1] >= 0) close (pi[1]);
         if (out) close (po[0]);
         bos_child_wait_end (&w);
+        sigaction (SIGINT, &old_int, NULL);
+        sigaction (SIGQUIT, &old_quit, NULL);
+        if (lent) vs_take_back ();
+        if (screen) vs_enter ();
         return ve_error ("E79: %s", strerror (e));
     }
-    struct sigaction ign = { 0 }, old;
-    ign.sa_handler = SIG_IGN;
-    sigemptyset (&ign.sa_mask);
     sigaction (SIGPIPE, &ign, &old);
     size_t done = 0, cap = 0;
     if (out) { *out = NULL; *out_n = 0; }
@@ -1176,6 +1194,9 @@ ve_shell (const char *cmd, const char *in, size_t in_n, char **out, size_t *out_
     int st = 0;
     while (waitpid (pid, &st, 0) < 0 && errno == EINTR) ;
     bos_child_wait_end (&w);
+    sigaction (SIGINT, &old_int, NULL);
+    sigaction (SIGQUIT, &old_quit, NULL);
+    if (lent) vs_take_back ();
     if (screen) vs_enter ();
     if (st) {
         int code = WIFEXITED (st) ? WEXITSTATUS (st) : 128 + WTERMSIG (st);
@@ -1201,7 +1222,12 @@ ve_valid_utf8 (const char *s, size_t n)
     return 1;
 }
 
-typedef struct { int dos, latin1, bom, noeol, exists; const char *what; } ve_format;
+typedef struct {
+    int dos, latin1, bom, noeol, exists;
+    const char *what;
+    struct stat st;             /* of the file */
+    uint64_t sum;               /* of its contents */
+} ve_format;
 
 /* ++ff=, ++enc= and ++bin before a file name. */
 typedef struct { char ff; char enc; int bin; } ve_fileopts;
@@ -1320,7 +1346,11 @@ ve_read_file (const char *path, int fd, ve_lines *out, ve_format *fm,
         if (r == 0) break;
         n += (size_t) r;
     }
-    if (path) close (fd);
+    if (path) {
+        fm->st = st;
+        fm->sum = ve_sum (buf, n);
+        close (fd);
+    }
     return ve_split_file (buf, n, out, fm, fo);
 }
 
@@ -1367,167 +1397,7 @@ ve_file_bytes (size_t a, size_t b, int whole_end, const ve_fileopts *fo,
     return 0;
 }
 
-static int
-ve_write_all (int fd, const char *s, size_t n)
-{
-    while (n) {
-        ssize_t r = write (fd, s, n);
-        if (r < 0) { if (errno == EINTR) continue; return -1; }
-        s += r;
-        n -= (size_t) r;
-    }
-    return 0;
-}
-
-/* Does 'backupskip' name PATH? */
-static int
-ve_no_backup (const char *path)
-{
-    char *full = *path == '/' ? strdup (path) : NULL, *list = strdup (ve_opt ("backupskip"));
-    if (!full && list) {
-        char here[PATH_MAX];
-        if (getcwd (here, sizeof here) && asprintf (&full, "%s/%s", here, path) < 0) full = NULL;
-    }
-    int skip = 0;
-    char *rest = list;
-    for (char *p; full && rest && !skip && (p = strsep (&rest, ","));)
-        skip = *p && fnmatch (p, full, 0) == 0;
-    free (full);
-    free (list);
-    return skip;
-}
-
-/* 'backup': keep the N bytes OLD of PATH beside it, with 'backupext'. An
-   older backup goes away only when the new one is complete. */
-static int
-ve_keep_backup (const char *path, const char *old, size_t n, const struct stat *st)
-{
-    char *name, *temp = NULL;
-    if (asprintf (&name, "%s%s", path, ve_opt ("backupext")) < 0) return -1;
-    if (asprintf (&temp, "%s.XXXXXX", name) < 0) temp = NULL;
-    int fd = temp ? mkstemp (temp) : -1, bad = fd < 0;
-    if (!bad) {
-        mode_t mode = st->st_mode & 0777;
-        /* Without its group, the backup is not for more people than the file. */
-        if (st->st_gid != getegid () && fchown (fd, (uid_t) -1, st->st_gid) < 0)
-            mode &= ~070 | (mode & 7) << 3;
-        bad = ve_write_all (fd, old, n) < 0 || fchmod (fd, mode) < 0;
-        if (close (fd) < 0) bad = 1;
-        if (!bad) bad = rename (temp, name) < 0;
-        if (bad) unlink (temp);
-    }
-    free (temp);
-    free (name);
-    return bad ? -1 : 0;
-}
-
-/* Write lines A to B. The file keeps its inode, owner, mode and links; when
-   writing fails, its old contents are put back. */
-static int
-ve_write_file (const char *path, size_t a, size_t b, int append, int bang,
-               const ve_fileopts *fo)
-{
-    if (ve->nowrite) return ve_error ("E142: File not written: Writing is disabled by 'write' option");
-    int own = ve->path && strcmp (path, ve->path) == 0;
-    int whole = a == 1 && b == ve->n;
-    struct stat st;
-    int exists = stat (path, &st) == 0;
-    if (append && !exists && !bang)
-        return ve_error ("E212: Can't open file for writing: %s", path);
-    if (!append) {
-        if (own && !bang && !whole) return ve_error ("E140: Use ! to write partial buffer");
-        if (own && !bang && ve_on ("readonly"))
-            return ve_error ("E45: 'readonly' option is set (add ! to override)");
-        if (exists && !bang && !ve_on ("writeany") && (!own || ve->notedited)) {
-            if (S_ISDIR (st.st_mode)) return ve_error ("E17: \"%s\" is a directory", path);
-            if (S_ISREG (st.st_mode) || S_ISLNK (st.st_mode))
-                return ve_error ("E13: File exists (add ! to override)");
-        }
-    }
-    if (exists && S_ISDIR (st.st_mode)) return ve_error ("E502: \"%s\" is a directory", path);
-    if (exists && access (path, W_OK) < 0) {
-        /* The owner may write with !, unless 'cpoptions' has W. */
-        if (!bang || ve_cpo ('W') || errno != EACCES || st.st_uid != geteuid ())
-            return ve_error ("E505: \"%s\" is read-only (add ! to override)", path);
-    }
-    char *data;
-    size_t n;
-    if (ve_file_bytes (a, b, b == ve->n, fo, &data, &n) < 0) return -1;
-    mode_t restore = 0;
-    if (exists && access (path, W_OK) < 0) {
-        restore = st.st_mode & 07777;
-        if (chmod (path, restore | S_IWUSR) < 0) restore = 0;
-    }
-    int regular = exists && S_ISREG (st.st_mode);
-    int fd = open (path, append ? O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC
-                   : (regular ? O_RDWR : O_WRONLY) | O_CREAT | O_CLOEXEC, 0666);
-    if (fd < 0 && regular && !append)
-        fd = open (path, O_WRONLY | O_CLOEXEC);
-    int e = 0;
-    if (fd < 0) e = errno;
-    else if (append) {
-        if (ve_write_all (fd, data, n) < 0) e = errno;
-    } else {
-        char *old = NULL;
-        size_t have = 0;
-        int refused = 0;
-        if (regular && st.st_size > 0) {
-            old = malloc ((size_t) st.st_size);
-            while (old && have < (size_t) st.st_size) {
-                ssize_t r = read (fd, old + have, (size_t) st.st_size - have);
-                if (r < 0 && errno == EINTR) continue;
-                if (r <= 0) break;
-                have += (size_t) r;
-            }
-            lseek (fd, 0, SEEK_SET);
-        }
-        /* Do not start what could not be undone or lacks its backup. */
-        if (regular && !bang && have != (size_t) st.st_size)
-            refused = 1;
-        if (regular && !refused && ve_on ("backup") && *ve_opt ("backupext") && !ve_no_backup (path)
-            && have == (size_t) st.st_size && ve_keep_backup (path, old, have, &st) < 0 && !bang)
-            refused = 1;
-        if (refused) {
-            free (old);
-            close (fd);
-            if (restore) chmod (path, restore);
-            free (data);
-            return ve_error ("E509: Cannot create backup file (add ! to override)");
-        }
-        if (ve_write_all (fd, data, n) < 0
-            || ((regular || !exists) && ftruncate (fd, (off_t) n) < 0
-                && errno != EINVAL)) {
-            e = errno;
-            if (have) {
-                lseek (fd, 0, SEEK_SET);
-                if (ve_write_all (fd, old, have) == 0)
-                    (void) !ftruncate (fd, (off_t) have);
-            }
-        } else if (regular && ve_on ("fsync"))
-            (void) fdatasync (fd);
-        /* Writing takes the set-user-ID bits away. */
-        if (regular && st.st_mode & 06000 && st.st_uid == geteuid ())
-            (void) !fchmod (fd, st.st_mode & 07777);
-        free (old);
-    }
-    if (fd >= 0 && close (fd) < 0 && !e) e = errno;
-    if (restore) chmod (path, restore);
-    free (data);
-    if (e) {
-        errno = e;
-        return ve_error (fd < 0 ? "E212: Can't open file for writing: %s"
-                                : "E514: Write error: %s", strerror (e));
-    }
-    ve->beeped = 0;
-    ve_message ("\"%s\" %s%zuL, %zuB %s", path, exists ? "" : "[New] ",
-                ve->empty ? 0 : b - a + 1, n, append ? "appended" : "written");
-    if (whole && !append && (own || ve_cpo ('+'))) {
-        ve->saved = ve->state;
-        ve_opt_put ("modified", "0");
-        if (own) ve->notedited = 0;
-    }
-    return 0;
-}
+#include "vi-write.h"
 
 static int ve_modified (void) { return ve->state != ve->saved; }
 
@@ -2730,8 +2600,10 @@ ve_cmd_edit (ve_cmd *c)
     } else {
         char *name = f ? f : savestring (ve->path);
         f = NULL;
+        int other = ve->screen && *arg && *arg != '#' && (!ve->path || strcmp (name, ve->path));
         rc = ve_open (name, -1, &fo);
         free (name);
+        if (rc == 0 && other) ve_goto (1);
         if (rc == 0 && plus) { rc = ve_do_lines (plus, NULL); }
     }
     free (plus);
@@ -5091,7 +4963,15 @@ ve_do_one (char *p, ve_src *src)
         char *f = ve_filename (arg);
         if (!f) break;
         if (ve_write_file (f, 1, ve->n, 0, c.bang, &fo) == 0) {
+            struct stat st;
+            char *data;
+            size_t n;
             vb_rename (f);
+            if (stat (f, &st) == 0 && ve_file_bytes (1, ve->n, 1, &fo, &data, &n) == 0) {
+                ve_seen (f, &st, ve_sum (data, n));
+                free (data);
+            }
+            ve->isnew = 0;
             if (ve->altb >= 0) ve->buf[ve->altb].listed = 1;
             ve->saved = ve->state;
             ve_opt_put ("readonly", "0");
@@ -5589,7 +5469,7 @@ ve_typed_keys (const char *s, size_t n)
         ve->abort = 0;
         ve_sync ();
         ve->mapped = 0;
-        vn_command (&k, 0);
+        vn_one (&k);
         int stop = ve->unsup;
         k.fail = 0;
         ve->err |= (int) errs;
@@ -5706,7 +5586,7 @@ ve_main (const char *who, char **v, size_t n, int ex, int readonly,
             if (ve->empty) ve->saved = ve->state;
         } else if (ve->nfiles) ve_open_arg (0);
         else ve->seen_last = 1;
-        if (!ve->ex) { ve->l = 1; ve->c = 0; }
+        if (!ve->ex) { ve->l = 1; ve->c = ve->n ? ve_first_nonblank (1) : 0; }
         else {
             ve->mark['\''].l = ve->n;
             ve->before.l = 1;

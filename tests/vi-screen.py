@@ -4,6 +4,8 @@
 usage: tests/vi-screen.py [BASH]            check the table in vi-screen.json
        tests/vi-screen.py --record          write it anew from vim.tiny
 
+Each case runs twice: with -u NONE -N, and as people start vi, without
+options (key "plain" of the table where that ends in another way).
 Where vim.tiny is installed, it is asked again, so that the table stays true.
 Everything happens in temporary folders, each run with limits.
 """
@@ -24,7 +26,7 @@ import time
 
 TABLE = Path(__file__).with_suffix('.json')
 VIM = '/usr/bin/vim.tiny'
-WITH = ['-u', 'NONE', '-N']
+MODES = {'end': ['-u', 'NONE', '-N'], 'plain': []}
 
 
 def session(argv, text, keys):
@@ -79,12 +81,12 @@ def session(argv, text, keys):
         return both
 
 
-def ask(argv, table, want):
+def ask(argv, table, mode, want):
     """The cases of TABLE that end in another way; a slow computer gets a second try."""
     def one(case):
         text, keys = (x.encode('latin-1') for x in (table['texts'][case['text']], case['keys']))
         got = session(argv, text, keys)
-        if want and got != case['end']:
+        if want and got != case.get(mode, case['end']):
             got = session(argv, text, keys)
         return got
     with ThreadPoolExecutor(4) as pool:
@@ -93,24 +95,29 @@ def ask(argv, table, want):
 
 def main():
     table = json.loads(TABLE.read_text())
-    vim = [VIM, *WITH, '-i', 'NONE', '-n', '--cmd', 'set ttimeout ttimeoutlen=25']
+    vim = [VIM, '-i', 'NONE', '-n', '--cmd', 'set ttimeout ttimeoutlen=25']
     if sys.argv[1:] == ['--record']:
-        for case, end in zip(table['cases'], ask(vim, table, False)):
-            case['end'] = end
+        for mode, options in MODES.items():
+            for case, end in zip(table['cases'], ask(vim + options, table, mode, False)):
+                case.pop(mode, None)
+                if mode == 'end' or end != case['end']:
+                    case[mode] = end
         lines = ',\n'.join('  ' + json.dumps(c) for c in table['cases'])
         TABLE.write_text('{"texts": %s,\n "cases": [\n%s\n ]}\n' % (json.dumps(table['texts'], indent=1), lines))
         return 0
     shell = str(Path(sys.argv[1] if len(sys.argv) > 1 else 'out/bash').resolve())
     bad = 0
-    who = [('vi', [shell, '--noprofile', '--norc', '-c', 'vi "$@"', 'x', *WITH])]
+    who = [('vi', [shell, '--noprofile', '--norc', '-c', 'vi "$@"', 'x'])]
     if os.path.exists(VIM):
         who.append(('vim.tiny', vim))
     for name, argv in who:
-        for case, end in zip(table['cases'], ask(argv, table, True)):
-            if end != case['end']:
-                bad += 1
-                print('FAIL %s: %r on text %d\n  want %r\n  got  %r'
-                      % (name, case['keys'], case['text'], case['end'], end))
+        for mode, options in MODES.items():
+            for case, end in zip(table['cases'], ask(argv + options, table, mode, True)):
+                want = case.get(mode, case['end'])
+                if end != want:
+                    bad += 1
+                    print('FAIL %s: %r on text %d\n  want %r\n  got  %r'
+                          % (' '.join([name] + options), case['keys'], case['text'], want, end))
     print('vi-screen: %d cases, %s, %d failures'
           % (len(table['cases']), ' and '.join(n for n, _ in who), bad))
     return 1 if bad else 0

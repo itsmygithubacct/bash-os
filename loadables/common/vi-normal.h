@@ -24,6 +24,7 @@ typedef struct {
     int live;                   /* more of them come from the terminal */
     size_t start;               /* where the command begins */
     int kept;                   /* it has set what "." does by itself */
+    int last;                   /* the key of the command */
 } vn_keys;
 
 /* Where a motion ended, and how an operator takes it. */
@@ -159,7 +160,7 @@ vn_unsupported_motion (vn_keys *k, const char *what)
 static int
 vn_given_up (vn_keys *k, int key)
 {
-    if (!key || !key > 255 || !strchr ("fFtTmgz\"", key) || !vn_more (k) || k->k[k->p] != 27) return 0;
+    if (!key || key > 255 || !strchr ("fFtTmgz\"", key) || !vn_more (k) || k->k[k->p] != 27) return 0;
     k->p++;
     return 1;
 }
@@ -723,7 +724,16 @@ static size_t vn_want;
 static size_t
 vn_wanted (size_t l)
 {
-    if (!vn_want_set) { vn_want = vn_vcol (ve->l, ve->c); vn_want_set = 1; }
+    if (!vn_want_set) {
+        vn_want = vn_vcol (ve->l, ve->c);
+        vn_want_set = 1;
+        /* On a tab the cursor stands at its end, but not while typing or at
+           the start of a selection. */
+        ve_line *p = ve_at (ve->l);
+        if (ve->c < p->n && p->s[ve->c] == '\t' && !vs_typing_now () && !ve_on ("list")
+            && !(ve->visual && (ve->l < ve->vis.l || (ve->l == ve->vis.l && ve->c < ve->vis.c))))
+            vn_want = vn_vcol (ve->l, ve->c + 1) - 1;
+    }
     return vn_want_end ? ve_at (l)->n : vn_column (l, vn_want);
 }
 
@@ -737,6 +747,193 @@ vn_to_line (size_t l)
 
 /* The line in the middle of the view. */
 static size_t vs_centre (void);
+
+/* ---- U ------------------------------------------------------------- */
+
+/* The line that U gives back: its text before the commands that changed only
+   it, one after the other. */
+static struct {
+    size_t file, l, c;          /* L is 0 when there is none */
+    char *s;
+    size_t n;
+} vn_u_line;
+
+/* The line in use before a command. */
+typedef struct { size_t file, l, c, lines, tick, n; char *s; } vn_before;
+
+static void
+vn_line_before (vn_before *b)
+{
+    ve_line *p = ve_at (ve->l);
+    b->file = ve->cur;
+    b->l = ve->l;
+    b->c = ve->c;
+    b->lines = ve->n;
+    b->tick = ve->state;
+    b->n = p->n;
+    b->s = NULL;
+    if (vn_u_line.l == b->l && vn_u_line.file == b->file) return;   /* it is there */
+    b->s = xmalloc (p->n + 1);
+    memcpy (b->s, p->s, p->n);
+}
+
+/* KEY has been run. */
+static void
+vn_line_after (vn_before *b, int key)
+{
+    int same = b->file == ve->cur && b->lines == ve->n;
+    if (vn_u_line.l && (vn_u_line.file != ve->cur || vn_u_line.l > ve->n
+                      || (b->file == ve->cur && !same && (key > 255 || !strchr ("Jpu\022", key))))) vn_u_line.l = 0;
+    if (!same && (key == 'o' || key == 'O') && b->file == ve->cur && ve->n == b->lines + 1) {
+        /* What was typed there goes. */
+        free (vn_u_line.s);
+        vn_u_line.file = ve->cur;
+        vn_u_line.l = ve->l;
+        vn_u_line.c = vn_u_line.n = 0;
+        vn_u_line.s = xmalloc (1);
+    }
+    if (b->s && same && b->tick != ve->state && key < 256 && !strchr ("Uu\022:&", key) && !ve->visual
+        && ve->mark['['].l == b->l && ve->mark[']'].l == b->l
+        && (ve_at (b->l)->n != b->n || memcmp (ve_at (b->l)->s, b->s, b->n))) {
+        free (vn_u_line.s);
+        vn_u_line.file = b->file;
+        vn_u_line.l = b->l;
+        vn_u_line.c = b->c;
+        vn_u_line.s = b->s;
+        vn_u_line.n = b->n;
+        return;
+    }
+    free (b->s);
+}
+
+static void vn_command (vn_keys *k, int depth);
+
+/* One command as it is typed. */
+static void
+vn_one (vn_keys *k)
+{
+    vn_before line;
+    vn_line_before (&line);
+    k->last = 0;
+    vn_command (k, 0);
+    vn_line_after (&line, k->last);
+}
+
+static void
+vn_undo_line (vn_keys *k)
+{
+    if (!vn_u_line.l || vn_u_line.file != ve->cur || vn_u_line.l > ve->n) { k->fail = 1; return; }
+    if (!ve_can_change ()) { k->fail = 2; return; }
+    ve_line *p = ve_at (vn_u_line.l);
+    size_t n = p->n, c = ve->c;
+    char *now = xmalloc (n + 1);
+    memcpy (now, p->s, n);
+    ve_open_step ();
+    ve_set_line (vn_u_line.l, vn_u_line.s, vn_u_line.n);
+    ve_changed_range (vn_u_line.l, vn_u_line.l);
+    free (vn_u_line.s);
+    vn_u_line.s = now;
+    vn_u_line.n = n;
+    if (ve->l == vn_u_line.l) { ve->c = vn_u_line.c; vn_u_line.c = c; }
+    ve->l = vn_u_line.l;
+    vn_want_set = vn_want_end = 0;
+    ve_check_cursor ();
+}
+
+/* Is the byte C of the line between double quotes? */
+static int
+vn_quoted (ve_line *p, size_t c)
+{
+    size_t all = 0, before = 0;
+    for (size_t i = 0; i < p->n; i++) {
+        if (p->s[i] == '\\') { i++; continue; }
+        if (p->s[i] == '"') { all++; before += i < c; }
+    }
+    return !(all & 1) && (before & 1);
+}
+
+/* The Nth bracket WHAT around L, C: ( and { before it, ) and } behind it,
+   without those that belong together. */
+static int
+vn_unclosed (size_t *l, size_t *c, int what, long n)
+{
+    int back = what == '(' || what == '{', other = what == '(' ? ')' : what == '{' ? '}' : what == ')' ? '(' : '{';
+    size_t line = *l, at = *c;
+    int quoted = vn_quoted (ve_at (line), at), got = 0;
+    long depth = 0;
+    for (;;) {
+        ve_line *p = ve_at (line);
+        if (back ? at == 0 : at + 1 >= p->n) {
+            if (back ? line == 1 : line == ve->n) return got ? 0 : -1;
+            line = back ? line - 1 : line + 1;
+            p = ve_at (line);
+            if (!p->n) { at = 0; continue; }
+            at = back ? p->n : (size_t) -1;
+        }
+        at = back ? at - 1 : at + 1;
+        int ch = (unsigned char) p->s[at];
+        if ((ch != what && ch != other) || (!quoted && vn_quoted (p, at))) continue;
+        if (ch == other) { depth++; continue; }
+        if (depth) { depth--; continue; }
+        *l = line;
+        *c = at;
+        got = 1;
+        if (--n <= 0) return 0;
+    }
+}
+
+/* gn and gN: the match at the cursor, or the next one in the direction DIR.
+   A is its start, B its last character. */
+static int
+vn_match_here (int dir, ve_pos *a, ve_pos *b)
+{
+    vr_prog g;
+    if (ve_compile (&g, "", '/', 0, -1, 0) < 0) return -1;
+    size_t n = ve_at (ve->l)->n;
+    ve_pos e;
+    int rc = ve_search (&g, -1, ve->l, ve->c < n ? ve->c + 1 : n + 1, 0, &a->l, &a->c, &e.l, &e.c);
+    int here = rc > 0 && (a->l < ve->l || (a->l == ve->l && a->c <= ve->c)) && (e.l > ve->l || (e.l == ve->l && e.c > ve->c));
+    if (rc > 0 && !here && dir > 0) rc = ve_search (&g, 1, ve->l, ve->c, 0, &a->l, &a->c, &e.l, &e.c);
+    vr_free (&g);
+    if (rc == 0) return ve_error ("E486: Pattern not found: %s", ve->pat_search);
+    if (rc < 0) return -1;
+    b->l = e.l;
+    b->c = e.c ? vn_prev (e.l, e.c) : 0;
+    if (e.l == a->l && e.c == a->c) b->c = a->c;
+    return 0;
+}
+
+/* K: the manual page (or what 'keywordprg' is) of the word at the cursor. */
+static void
+vn_manual (vn_keys *k)
+{
+    ve_line *p = ve_at (ve->l);
+    size_t c = ve->c, e;
+    while (c < p->n && vn_class (ve->l, c, 0) != 2) c = vn_next (ve->l, c);
+    int big = c >= p->n;
+    if (big) for (c = ve->c; c < p->n && vn_class (ve->l, c, 1) == 0; ) c = vn_next (ve->l, c);
+    if (c >= p->n) { ve_error ("E349: No identifier under cursor"); k->fail = 2; return; }
+    int kind = big ? 1 : 2;
+#define VN_IN(x) (big ? vn_class (ve->l, x, 1) != 0 : vn_class (ve->l, x, 0) == kind)
+    while (c && VN_IN (vn_prev (ve->l, c))) c = vn_prev (ve->l, c);
+    for (e = c; e < p->n && VN_IN (e); ) e = vn_next (ve->l, e);
+#undef VN_IN
+    ve_buf b = { NULL, 0, 0 };
+    char t[32];
+    const char *with = ve_opt ("keywordprg");
+    ve_buf_add (&b, "!", 1);
+    ve_buf_add (&b, with, strlen (with));
+    if (k->count) ve_buf_add (&b, t, (size_t) snprintf (t, sizeof t, " %ld", k->count));
+    ve_buf_add (&b, p->s[c] == '-' ? " -- '" : " '", p->s[c] == '-' ? 5 : 2);
+    for (; c < e; c++) {
+        if (p->s[c] == '\'') ve_buf_add (&b, "'\\'", 3);
+        else if (strchr ("%#!", p->s[c])) ve_buf_add (&b, "\\", 1);
+        ve_buf_add (&b, p->s + c, 1);
+    }
+    ve_buf_add (&b, "'", 1);
+    if (vs_ex (b.s) < 0) k->fail = 2;
+    free (b.s);
+}
 
 /* A motion that starts with KEY, from the cursor. OP: the operator it is for,
    or 0. Returns 0, 1 when KEY is no motion, or -1 when it fails. */
@@ -1060,6 +1257,12 @@ vn_motion (vn_keys *k, int key, int op, vn_to *t)
     case '[': case ']': {
         int c = vn_key (k), brace = c == key ? '{' : '}';
         if (c < 0) return -1;
+        if (c < 256 && c && strchr (key == '[' ? "({" : ")}", c)) {
+            if (vn_unclosed (&t->l, &t->c, c, n) < 0) return -1;
+            ve_jump ();
+            t->inclusive = op == 0 && ve->visual;
+            break;
+        }
         if (c != '[' && c != ']') {
             char w[3] = { (char) key, (char) c, 0 };
             return vn_unsupported (k, w);
@@ -1615,6 +1818,7 @@ vn_command (vn_keys *k, int depth)
         break;
     }
     body = k->p - 1;
+    k->last = key;
     count1 = k->count;
     long n = k->count ? k->count : 1;
     int change = 0, op = 0;
@@ -1717,6 +1921,15 @@ vn_command (vn_keys *k, int depth)
                 op = g == 'J' ? 'j' : g;
                 if (g == 'q' || g == 'w') { lines = 1; ve->vis = at; }
                 break;
+            }
+            if (g == 'n' || g == 'N') {
+                ve_pos x, y;
+                k->p++;
+                if (vn_match_here (g == 'n' ? 1 : -1, &x, &y) < 0) { k->fail = 2; return; }
+                ve->l = g == 'n' ? y.l : x.l;
+                ve->c = g == 'n' ? y.c : x.c;
+                vn_want_set = vn_want_end = 0;
+                return;
             }
             if (g == 'v') {
                 /* This selection for the last one. */
@@ -1851,7 +2064,9 @@ vn_command (vn_keys *k, int depth)
     case 'Y': alias = "yy"; break;
     case 'd': case 'c': case 'y': case '<': case '>': op = key; break;
     case '!': op = key; break;
-    case '=': case 'Q': case 'K': case 'U': case 'R' + 0x100: {
+    case 'U': vn_undo_line (k); return;
+    case 'K': vn_manual (k); return;
+    case '=': case 'Q': case 'R' + 0x100: {
         char w[2] = { (char) key, 0 };
         if (key == '=') vn_unsupported_motion (k, w);
         else vn_unsupported (k, w);
@@ -2156,6 +2371,17 @@ vn_command (vn_keys *k, int depth)
         int g = vn_more (k) ? (unsigned char) k->k[k->p] : -1;
         if (g < 0) { k->fail = 2; return; }
         if (strchr ("uU~?qw", g) && g) { k->p++; op = g; ve->vis = at; break; }
+        if (g == 'n' || g == 'N') {
+            ve_pos a, b;
+            k->p++;
+            if (vn_match_here (g == 'n' ? 1 : -1, &a, &b) < 0) { k->fail = 2; return; }
+            ve->vis = g == 'n' ? a : b;
+            ve->l = g == 'n' ? b.l : a.l;
+            ve->c = g == 'n' ? b.c : a.c;
+            ve->visual = 'v';
+            vn_want_set = vn_want_end = 0;
+            return;
+        }
         if (g == 'v') {
             k->p++;
             ve_pos a = ve->mark['<'], b = ve->mark['>'];
@@ -2276,6 +2502,10 @@ vn_command (vn_keys *k, int depth)
             }
             b.l = a.l + d;
             lines = 1;
+        } else if (!alias && mk == 'g' && vn_more (k) && (k->k[k->p] == 'n' || k->k[k->p] == 'N')) {
+            int dir = k->k[k->p++] == 'n' ? 1 : -1;
+            if (vn_match_here (dir, &a, &b) < 0) { k->fail = 2; return; }
+            b.c = ve_at (b.l)->n ? vn_next (b.l, b.c) : 0;
         } else if (!alias && (mk == 'i' || mk == 'a')) {
             int empty;
             if (vn_object (k, mk == 'a', &a, &b, &lines, &empty) < 0) { if (!k->fail) k->fail = 1; return; }
@@ -2284,7 +2514,8 @@ vn_command (vn_keys *k, int depth)
             else if (!lines && !empty) {
                 b.c = ve_at (b.l)->n ? vn_next (b.l, b.c) : 0;
                 /* An empty line at the end goes too. */
-                if (vo_words_were && (ve->visual || mk == 'a') && !ve_at (b.l)->n && b.l > a.l && b.l < ve->n) b.l++;
+                if (vo_words_were && (ve->visual || mk == 'a') && !ve_at (b.l)->n && b.l > a.l && b.l < ve->n
+                    && (op == 'd' || ve_at (a.l)->n)) b.l++;
             }
             if (empty && op != 'c') { if (op != 'y') change = 1; ve->l = a.l; ve->c = a.c; ve_check_cursor (); goto done; }
         } else {

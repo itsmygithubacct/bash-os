@@ -15,6 +15,7 @@ typedef struct {
     int fd, out;                /* the terminal; the shell's stdout meanwhile */
     int rows, cols, raw, stopped;
     struct termios saved;
+    struct sigaction before[2];
     unsigned char back[64];     /* bytes that were read and not used */
     size_t nback;
     vn_keys *keys;              /* the typed ones */
@@ -104,6 +105,28 @@ vs_cooked (void)
     if (vs.raw) tcsetattr (vs.fd, TCSANOW, &vs.saved);
     vs.raw = 0;
 }
+
+/* A command gets the terminal as it was before the editor, and may leave it in
+   another state. */
+static void
+vs_lend (void)
+{
+    if (vs.fd < 0) return;
+    vs_puts ("\r\n");
+    vs_cooked ();
+}
+
+static void
+vs_take_back (void)
+{
+    if (vs.fd < 0) return;
+    tcsetattr (vs.fd, TCSANOW, &vs.saved);
+    vs_raw ();
+    vs_forget ();
+}
+
+/* What SIGINT and SIGQUIT did before the screen. */
+static const struct sigaction *vs_int_before (void) { return vs.before; }
 
 /* Output of the ex commands goes into a file of its own, not on the text. */
 static void
@@ -312,8 +335,11 @@ vs_number (void)
 static size_t
 vs_cell (uint32_t ch, size_t col, int list)
 {
-    size_t ts = (size_t) ve_num ("tabstop");
-    return ch == '\t' ? (list ? 2 : ts - col % ts) : ch < 0x20 ? 2 : ve_cells (ch);
+    if (ch == '\t' && !list) {
+        size_t ts = (size_t) ve_num ("tabstop");
+        return ts - col % ts;
+    }
+    return ch < 0x20 ? 2 : ch < 0x7f ? 1 : ve_cells (ch);
 }
 
 /* The screen column that the byte C of a line begins at, without wrapping. */
@@ -441,6 +467,21 @@ vs_fit (void)
     ve->bot_ok = 1;
 }
 
+/* The line that is ROWS rows behind L (or before it, UP): whole lines, and at
+   least one. */
+static size_t
+vs_move (size_t l, size_t rows, int up)
+{
+    size_t first = l, used = 0;
+    while (up ? l > 1 : l < ve->n) {
+        used += vs_rows (up ? l - 1 : l);
+        if (used > rows && l != first) break;
+        l = up ? l - 1 : l + 1;
+        if (used >= rows) break;
+    }
+    return l;
+}
+
 /* CTRL-E CTRL-Y CTRL-D CTRL-U CTRL-F CTRL-B. */
 static int
 vs_scroll (vn_keys *k, int key)
@@ -459,26 +500,33 @@ vs_scroll (vn_keys *k, int key)
         if (key == 4) {
             if (l == ve->n) return -1;
             size_t last = vs_bottom (ve->n);
-            ve->top = ve->top + n <= last ? ve->top + n : last > ve->top ? last : ve->top;
-            l = l + n > ve->n ? ve->n : l + n;
+            size_t to = vs_move (ve->top, n, 0);
+            ve->top = to <= last ? to : last > ve->top ? last : ve->top;
+            l = vs_move (l, n, 0);
         } else {
             if (l == 1) return -1;
-            ve->top = ve->top > n ? ve->top - n : 1;
-            l = l > n ? l - n : 1;
+            ve->top = vs_move (ve->top, n, 1);
+            l = vs_move (l, n, 1);
         }
         break;
     case 0x06: case 0x02: {
         size_t page = h > 2 ? h - 2 : 1;
         if (key == 6) {
             if (ve->top >= ve->n) return -1;
-            ve->top = ve->top + n * page > ve->n ? ve->n : ve->top + n * page;
+            /* From the end only the last line stays. */
+            for (; n && ve->top < ve->n; n--) ve->top = vs_end () > ve->n ? ve->n : vs_move (ve->top, page, 0);
             ve->bot = vs_end ();
             if (l < ve->top) l = ve->top;
         } else {
             if (ve->top <= 1) return -1;
-            ve->top = ve->top > n * page ? ve->top - n * page : 1;
+            for (; n && ve->top > 1; n--) {
+                size_t full = vs_bottom (ve->n);
+                int end = vs_end () > ve->n;
+                ve->top = vs_move (ve->top, page, 1);
+                if (end && ve->top >= full && full > 1) ve->top = full - 1;
+            }
             ve->bot = vs_end ();
-            if (l >= ve->bot) l = ve->bot > ve->top ? ve->bot - 1 : ve->top;
+            l = ve->bot > ve->top ? ve->bot - 1 : ve->top;
         }
         break;
     }
@@ -700,7 +748,7 @@ vs_show (void)
             snprintf (pos, sizeof pos, !n ? "%zu,0-1" : v != at.c + 1 ? "%zu,%zu-%zu" : "%zu,%zu", at.l, at.c + 1, v);
             int all = ve->bot > vs_count ();
             snprintf (t, sizeof t, all ? ve->top == 1 ? "%-13s All" : "%-13s Bot" : ve->top == 1 ? "%-13s Top" : "%-13s %2zu%%",
-                      pos, (ve->top - 1) * 100 / (ve->top - 1 + vs_count () + 1 - ve->bot));
+                      pos, all ? 0 : (ve->top - 1) * 100 / (ve->top - 1 + vs_count () + 1 - ve->bot));
             for (; col < (size_t) vs.cols - 18; col++) ve_buf_add (last, " ", 1);
             ve_buf_add (last, t, strlen (t));
         }
@@ -1053,6 +1101,7 @@ vs_enter (void)
     char key[32];
     if (vs.fd < 0) return;
     vs_puts ("\r\nPress ENTER to continue");
+    tcsetattr (vs.fd, TCSANOW, &vs.saved);
     vs_raw ();
     while (vs_key (key, -1) == -3) vs_winch = 0, vs_size ();
     vs_forget ();
@@ -1090,6 +1139,21 @@ vs_confirm (size_t line, size_t col)
         if (n <= 0) { ve->quit = 1; return 'q'; }
         if (n == 1 && strchr ("ynaql", *key)) return *key;
         if (n == 1 && strchr ("\033\003", *key)) return 'q';
+    }
+}
+
+static int
+vs_yes (const char *question)
+{
+    char key[32];
+    for (;;) {
+        snprintf (vi_status, sizeof vi_status, "%s (y/n)?", question);
+        vs_show ();
+        int n = vs_key (key, -1);
+        if (n == -3) continue;
+        if (n > 0 && !(n == 1 && strchr ("yYnN\033\003", *key))) continue;
+        vi_status[0] = '\0';
+        return n == 1 && (*key == 'y' || *key == 'Y');
     }
 }
 
@@ -1140,6 +1204,7 @@ vs_record (vn_keys *k, int reg)
 }
 
 static void vs_typing (vn_ins *i) { vs.ins = i; vi_status[0] = '\0'; }
+static int vs_typing_now (void) { return vs.ins != NULL; }
 
 /* CTRL-O of Insert mode. */
 static void
@@ -1183,7 +1248,7 @@ vs_loop (void)
         size_t lines = ve->n, top = ve->top;
         int empty = ve->empty;
         if (k.k[k.p] == 0x0c) vi_status[0] = '\0';
-        vn_command (&k, 0);
+        vn_one (&k);
         ve_jump_check ();
         if (!ve->visual) ve_check_cursor ();
         vs_fit ();
@@ -1235,6 +1300,10 @@ vs_main (void)
     vs_winch = 0;
     sigprocmask (SIG_BLOCK, &winch, &old_mask);
     sigaction (SIGWINCH, &sa, &old_sa);
+    /* ^C comes as a key; a signal from elsewhere does not end the editor. */
+    sa.sa_handler = SIG_IGN;
+    sigaction (SIGINT, &sa, &vs.before[0]);
+    sigaction (SIGQUIT, &sa, &vs.before[1]);
     ve->screen = ve->tostatus = 1;
     char num[16];
     snprintf (num, sizeof num, "%d", vs.rows > 1 ? vs.rows - 1 : 1);
@@ -1243,6 +1312,8 @@ vs_main (void)
     ve->top = 1;
     vs_loop ();
     sigaction (SIGWINCH, &old_sa, NULL);
+    sigaction (SIGINT, &vs.before[0], NULL);
+    sigaction (SIGQUIT, &vs.before[1], NULL);
     sigprocmask (SIG_SETMASK, &old_mask, NULL);
     vs_cooked ();
     char t[32];
