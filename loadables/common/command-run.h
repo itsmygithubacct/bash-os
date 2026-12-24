@@ -205,6 +205,12 @@ bos_run_builtin (const char *program, char **argv, char **envp)
         current_builtin = entry;
         this_shell_builtin = entry->function;
         executing_builtin = 1;
+        /* It ends with this process, so a wrapper in a wrapper ("env nohup
+           CMD &") may become its command as well: $! is CMD then. */
+        if (&bashos_sole_builtin && &bashos_sole_depth) {
+            bashos_sole_builtin = entry->function;
+            bashos_sole_depth = 1;
+        }
         reset_internal_getopt ();
         bos_stdout_block (program);
         status = entry->function (words);
