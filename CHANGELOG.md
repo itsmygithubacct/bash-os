@@ -5,6 +5,11 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.10 — unreleased
 
+### New
+
+- Commands `savelog`, `tempfile`, `ischroot`, `add-shell`, `remove-shell` and `update-shells`, as in debianutils 5.23, and `mawk`.
+- Command `shasum` with SHA-1 to SHA-512/256, bits (`-0`), files with any line ends (`-U`) and checksum lists.
+
 ### Fixes
 
 - **In a folder named like a pattern, such as `[id]` or `a*`, git commands with a path also took the files of other folders that the name fits**: in `app/[id]`, `git restore p.t` wrote over an edited `app/i/p.t`, and `git clean -f -- '*'` deleted new files in `app/i` and left its own. add, commit, checkout, rm, stash, reset and the commands that only list were wrong in the same way. The folder one stands in is now taken by its name.
@@ -65,8 +70,6 @@ All notable changes to bash-os are recorded here. Versions follow
 - Commands `lesspipe` and `lessfile`: `less` shows what is in archives, packages and compressed files, after `eval "$(lesspipe)"`.
 - Commands `gzexe` and `bzexe`: compress programs so that they still run.
 - Commands `domainname`, `nisdomainname`, `ypdomainname` and `dnsdomainname`. `hostname -y` prints an empty NIS domain as an empty line, and its message for a missing one goes to standard output, both as in Debian.
-- Command `shasum` with SHA-1 to SHA-512/256, bits (`-0`), files with any line ends (`-U`) and checksum lists.
-- Commands `savelog`, `tempfile`, `ischroot`, `add-shell`, `remove-shell` and `update-shells`, as in debianutils 5.23, and `mawk`.
 - Commands `lesskey` and `lessecho`, as in less 668.
 - `less` follows all of a lesskey file: sequences of keys, all actions, strings after an action (also the exit status after `quit`), `#stop`, `#version`, and in `#env` every variable with `+=`, `${NAME}` and `${NAME/STRING/REPL}`. A file with a wrong line is told of. New command `#`: like `!`, with `%` sequences as in a prompt.
 - `infocmp` prints each line drawing character once when an entry names it twice, as ncurses does, and more parameters of termcap as Debian's.
