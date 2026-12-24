@@ -1210,9 +1210,12 @@ git_history_range (struct git_history *history, const char *word, int out)
     char *right = dots + 2 + both;
     const char *left = *range ? range : "HEAD";
     struct git_node *from = git_history_find (history, left, &nothing);
-    struct git_node *to = from ? git_history_find (history, *right ? right : "HEAD", &nothing)
-                               : NULL;
-    if (!from || !to) goto done;
+    /* A tree or a file in front of two dots leaves no commit out. */
+    int apart = !from && nothing && !both;
+    struct git_node *to = from || apart ? git_history_find (history, *right ? right : "HEAD", &nothing)
+                                        : NULL;
+    if (!to) goto done;
+    if (apart) history->any_out = 1;        /* it is a range all the same */
     rc = 0;
     if (both) {
         const char *others[] = { to->id };
@@ -1233,7 +1236,7 @@ git_history_range (struct git_history *history, const char *word, int out)
     }
     /* What it is said to come from is the word behind the dots; the names
        last as long as the command does. */
-    git_history_begin_at (history, from, both ? savestring (left) : NULL, both ? out : !out);
+    if (from) git_history_begin_at (history, from, both ? savestring (left) : NULL, both ? out : !out);
     git_history_begin_at (history, to, *right ? savestring (right) : "HEAD", out);
 done:
     free (range);

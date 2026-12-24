@@ -12674,7 +12674,9 @@ git_diff_emit (git_context *ctx, FILE *out,
 
     int named = format->name_only || format->name_status;
     int stats = format->stat || format->numstat || format->shortstat;
-    if (stats || (git_diff_wanted (format) && !named && !format->raw)) bgit_diff_gather (&ctx->odb, entries, n);
+    if (stats || (git_diff_wanted (format) && !named && !format->raw))
+        bgit_diff_gather (&ctx->odb, entries, n, (options.old_from_worktree ? 0 : BGIT_DIFF_OLD) |
+                                                 (options.new_from_worktree ? 0 : BGIT_DIFF_NEW));
     bgit_diffstat_layout layout = format->stat_layout;
     layout.paint = options.paint;
     if (!layout.width && git_stat_on_screen) {

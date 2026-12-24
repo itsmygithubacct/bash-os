@@ -2728,7 +2728,7 @@ met most often:
   `--attr-source=`, `--literal-pathspecs` and the others like it
 - `archive --remote=`, `--add-file`, `--mtime`, and a zip archive of 4 GiB or more
 - two files with dots between them: `diff REV:a..REV:b` is a "bad object"; write
-  `diff REV:a REV:b`. `show REV:..`, which stands for a range, is an error
+  `diff REV:a REV:b`
 - `grep --untracked` inside `.git` or in a bare repository finds nothing
 - `rev-list --filter=sparse:oid=`, and with `--filter=object:type=` some of the
   objects that `--filter-print-omitted` is to list

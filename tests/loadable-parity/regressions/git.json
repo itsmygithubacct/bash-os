@@ -4390,6 +4390,41 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "git-partial-clone-changed-files",
+      "kind": "parity",
+      "purpose": "git diff and its kin in a partial clone with a changed, an add -N, and a renamed and changed file: no remote is asked for what only lies here",
+      "requires": [
+        "git",
+        "sed",
+        "grep",
+        "mkdir",
+        "mv",
+        "rm",
+        "cat",
+        "seq"
+      ],
+      "script": "exec 2>&1; set +e; export LC_ALL=C.UTF-8 HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@x GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@x GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'; T=$PWD; t() { echo \"## $*\"; git \"$@\" 2>&1 | sed \"s,$T,T,g\"; echo \"= ${PIPESTATUS[0]}\"; }; miss() { echo \"missing $(git rev-list --objects --all --missing=print | grep -c '^?')\"; }\ngit init -q -b main o; cd o; mkdir -p d/e; for i in 1 2 3; do echo $i > a; echo b$i > d/x; echo e$i > d/e/y; git add .; git commit -qm c$i; done; git tag -am t v1; git config uploadpack.allowFilter true; git config uploadpack.allowAnySHA1InWant true; cd ..\ncd o; git checkout -q -b side v1~2; seq 40 > long; git add .; git commit -qm side; cd ..\nfor k in '' 1 2 3; do git clone -q --filter=blob:none file://$T/o c; cd c; [ \"$k\" != 1 ] || echo w >> a; [ \"$k\" != 2 ] || { seq 9 > new; git add -N new; }; [ \"$k\" != 3 ] || { git checkout -q side; git mv long far; echo k >> far; }\nfor c in 'diff --stat origin/side' 'diff-files -p' 'diff-index -p origin/side' 'diff' 'diff -R' 'diff HEAD' 'diff -M HEAD' 'diff -R -M HEAD' 'diff -C HEAD' 'diff -B -M HEAD' 'diff -M --stat origin/main' 'status -s' 'stash -q' 'stash show -p'; do [ \"$k $c\" = '2 stash -q' ] || t $c; done; cd ..; rm -rf c; done; rm -rf o",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "git-range-from-a-tree",
+      "kind": "parity",
+      "purpose": "REV:.. and REV:d/.. are ranges up to HEAD, REV:../file is a path",
+      "requires": [
+        "git",
+        "sed",
+        "mkdir",
+        "rm",
+        "cat"
+      ],
+      "script": "exec 2>&1; set +e; export LC_ALL=C.UTF-8 HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@x GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@x GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'; T=$PWD; t() { echo \"## $*\"; git \"$@\" 2>&1 | sed \"s,$T,T,g\"; echo \"= ${PIPESTATUS[0]}\"; }; miss() { echo \"missing $(git rev-list --objects --all --missing=print | grep -c '^?')\"; }\ngit init -q -b main o; cd o; mkdir -p d/e; for i in 1 2 3; do echo $i > a; echo b$i > d/x; echo e$i > d/e/y; git add .; git commit -qm c$i; done; git tag -am t v1; git config uploadpack.allowFilter true; git config uploadpack.allowAnySHA1InWant true; cd ..\ncd o; for r in v1~1:.. v1:d/.. v1~1:..v1~1; do for c in 'log --oneline' 'show -s --format=%s' rev-parse 'rev-list --count' 'diff --stat' 'diff-tree --stat'; do t $c $r; done; done; cd d; t show v1~1:../a; t log --oneline v1~1..; cd ../..; rm -rf o",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

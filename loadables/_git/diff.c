@@ -61,16 +61,16 @@ bgit_diff_push (struct bgit_diff_build *build, const char *path, char status,
 }
 
 void
-bgit_diff_gather (bgit_odb *odb, const bgit_diff_entry *entries, size_t n)
+bgit_diff_gather (bgit_odb *odb, const bgit_diff_entry *entries, size_t n, int sides)
 {
     if (!n || !bgit_odb_partial (odb)) return;
     unsigned char (*ids)[20] = malloc (2 * n * sizeof *ids);
     size_t many = 0;
     for (size_t i = 0; ids && i < n; i++) {
-        if (strlen (entries[i].old_sha) == 40 && (entries[i].old_mode & 0170000) != 0160000 &&
+        if ((sides & BGIT_DIFF_OLD) && strlen (entries[i].old_sha) == 40 && (entries[i].old_mode & 0170000) != 0160000 &&
             entries[i].old_mode && bgit_hex_to_sha (entries[i].old_sha, ids[many]) == 0)
             many++;
-        if (strlen (entries[i].new_sha) == 40 && (entries[i].new_mode & 0170000) != 0160000 &&
+        if ((sides & BGIT_DIFF_NEW) && strlen (entries[i].new_sha) == 40 && (entries[i].new_mode & 0170000) != 0160000 &&
             entries[i].new_mode && bgit_hex_to_sha (entries[i].new_sha, ids[many]) == 0)
             many++;
     }
