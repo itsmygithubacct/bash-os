@@ -2269,7 +2269,7 @@ wg_fetch (const char *text, const char *from)
         }
         if (!keep || state < 0 || body.form == WG_TO_END)
             wg_close ();
-        wg_bytes += (double) (unzip ? written : came);
+        wg_bytes += (double) came;
         wg_spent += spent;
         char *speed = wg_speed ((double) wg_p.got, spent);
         if (state < 0) {
@@ -2417,8 +2417,10 @@ wg_set (const struct wg_option *o, const char *name, const char *value, int yes)
         break;
     }
     case WG_COMPRESS:
-        if (!strcasecmp (value, "auto") || !strcasecmp (value, "gzip"))
+        if (!strcasecmp (value, "auto"))
             wg.gzip = 1;
+        else if (!strcasecmp (value, "gzip"))
+            wg.gzip = 2;            /* also at the price of -c */
         else if (!strcasecmp (value, "none"))
             wg.gzip = 0;
         else {
@@ -2876,6 +2878,16 @@ wg_options_and_run (WORD_LIST *list)
     if (wg.body_data && wg.body_file) {
         fputs ("You cannot specify both --body-data and --body-file.\n", stderr);
         return WG_GENERIC;
+    }
+    /* A place in the packed document says nothing about one in the file. */
+    if (wg.gzip && (wg.resume || wg.start_pos >= 0)) {
+        if (wg.gzip == 1)
+            wg.gzip = 0;
+        else {
+            fputs ("Compression does not work with --continue or --start-pos, they will be disabled.\n", stderr);
+            wg.resume = 0;
+            wg.start_pos = -1;
+        }
     }
     if (wg.resume && wg.start_pos >= 0) {
         fputs ("Specifying both --start-pos and --continue is not recommended; --continue will be disabled.\n", stderr);
