@@ -2802,6 +2802,18 @@ git_path_named (const char *path, const char *const *patterns, int n)
                      !strncmp (path, git_spec_place, strlen (git_spec_place)));
 }
 
+/* Is the new directory PATH, written with a slash behind it, left out as a
+   whole? A pattern with a slash at its end fits no file in it, so the files
+   alone do not tell. */
+static int
+git_specs_spare (const char *path, const char *const *paths, int n)
+{
+    for (int i = 0; i < n; i++)
+        if (paths[i][0] == GIT_SPEC_MAGIC && paths[i][1] == '!' && git_path_in_spec (path, paths[i]))
+            return 1;
+    return 0;
+}
+
 /* A pathspec as it was written from where the command was run, turned into
    one the repository would know: the place in front of it, and any . or ..
    in it worked out. Returns 0 and fills OUT, or -1. */
