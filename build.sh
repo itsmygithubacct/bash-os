@@ -459,6 +459,10 @@ patch -p0 -s < "$HERE/patches/utility-signal.patch" >>"$LOG" 2>&1 \
 # are now, and not those that the shell was started with.
 patch -p0 -s < "$HERE/patches/utility-environment.patch" >>"$LOG" 2>&1 \
   || die "utility-environment.patch did not apply (see $LOG)"
+# For a restricted shell (rbash, -r, set -r) only bash's own builtins are there:
+# a program runs when PATH leads to it, and not since it is built in.
+patch -p0 -s < "$HERE/patches/restricted-shell.patch" >>"$LOG" 2>&1 \
+  || die "restricted-shell.patch did not apply (see $LOG)"
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
 import json, os, sys
 d = sys.argv[1]

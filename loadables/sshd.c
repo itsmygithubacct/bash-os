@@ -1470,9 +1470,16 @@ static void bsshd_exec_child (const char *shell, const char *cmd,
   /* An account has the shell of its line in passwd, and no other one when
      that does not start. */
   int only = target && target->enabled && target->user.shell[0];
+  /* A shell for work is a login shell, by the dash before its name: it reads
+     /etc/profile and the profile of the account, where the PATH of a
+     restricted one is set. */
+  const char *base = strrchr (shell, '/');
+  char *name = NULL;
+  if (asprintf (&name, "%s%s", cmd ? "" : "-", base ? base + 1 : shell) < 0)
+    return;
   if (cmd)
     {
-      char *av0[] = { (char *) shell, "-c", (char *) cmd, (char *) 0 };
+      char *av0[] = { name, "-c", (char *) cmd, (char *) 0 };
       execve (shell, av0, envp);
       if (only) return;
       { char *av1[] = { (char *) "bash", "-c", (char *) cmd, (char *) 0 }; execve ("/bin/bash", av1, envp); }
@@ -1480,11 +1487,11 @@ static void bsshd_exec_child (const char *shell, const char *cmd,
     }
   else                                          /* cmd==NULL → interactive login shell */
     {
-      char *av0[] = { (char *) shell, (char *) 0 };
+      char *av0[] = { name, (char *) 0 };
       execve (shell, av0, envp);
       if (only) return;
-      { char *av1[] = { (char *) "bash", (char *) 0 }; execve ("/bin/bash", av1, envp); }
-      { char *av2[] = { (char *) "sh", (char *) 0 }; execve ("/bin/sh", av2, envp); }
+      { char *av1[] = { (char *) "-bash", (char *) 0 }; execve ("/bin/bash", av1, envp); }
+      { char *av2[] = { (char *) "-sh", (char *) 0 }; execve ("/bin/sh", av2, envp); }
     }
 }
 
@@ -1525,7 +1532,8 @@ bsshd_split_command (char *storage, char **argv, int max)
   return n;
 }
 
-/* Would SHELL run a command at all? That of a closed account does not. */
+/* Would SHELL run a program by its path? That of a closed account runs
+   nothing, and a restricted one refuses the path, as it does cd. */
 static int
 bsshd_shell_runs (const char *shell)
 {
@@ -1533,7 +1541,7 @@ bsshd_shell_runs (const char *shell)
   pid_t pid = fork ();
   if (pid == 0)
     {
-      char *argv[] = { (char *) shell, "-c", "exit 43", NULL }, *envp[] = { NULL };
+      char *argv[] = { (char *) shell, "-c", "cd / && exit 43", NULL }, *envp[] = { NULL };
       bsshd_session_child_signals ();
       execve (shell, argv, envp);
       _exit (127);
@@ -3922,8 +3930,8 @@ bsshd_link_message (ssh_session session, ssh_message msg, const bsshd_target_use
           cmd = forced;
           direct = 0;
         }
-      /* A shell needs a terminal, and a subsystem a Subsystem line: SFTP is not implicit. */
-      if (cmd || (subtype == SSH_CHANNEL_REQUEST_SHELL && l->pty))
+      /* A subsystem needs a Subsystem line: SFTP is not implicit. */
+      if (cmd || subtype == SSH_CHANNEL_REQUEST_SHELL)
         {
           char *copy = cmd ? strdup (cmd) : NULL;
           ssh_message_channel_request_reply_success (msg);

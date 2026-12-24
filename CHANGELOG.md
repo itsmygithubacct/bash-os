@@ -5,6 +5,11 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.10 — unreleased
 
+### Security
+
+- A restricted shell (`rbash`, `bash -r`, `set -r`) ran each program that is built into bash-os, whatever `PATH` held: an account limited by a `PATH` with a few links could read files with `cat`, or leave the restriction with `awk` or `env`. It has bash's own builtins only now, for a call by name, `command`, `builtin`, `type`, `hash`, `enable`, `help` and completion. Any other command is run when `PATH` leads to a program of that name.
+- `sshd` starts the shell of a session without a command as a login shell (`-bash`), as OpenSSH does. It did not read `/etc/profile` and `~/.bash_profile`, where the `PATH` of a restricted account is set. Such an account no longer gets `sftp` by the server that is built in where `sftp-server` is missing.
+
 ### Fixes
 
 - `git branch -d`, `tag -d`, `remote rm`, `remote prune`, `remote rename` and `fetch --prune` delete all the refs they are to delete or none, as Git does: a ref that is locked, also one that is in `packed-refs` only, or a damaged line there keeps them all, and the remote too. `git gc` ends with 128 when a ref is locked.
@@ -19,6 +24,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git restore -s REVISION FOLDER/` and `git checkout REVISION -- FOLDER/` (or `.` inside of it) no longer replace a folder and all that is in it with a file of that name in the revision. A name with a slash behind it stands for folders only, as with Git; so also in `git reset`.
 - **git: a full path that leaves the repository with `..`**, such as `git rm -r REPOSITORY/../x` or `git clean -fd REPOSITORY/..`, is refused, as with Git. It was read as if it began inside, so that `x` or everything in the repository was removed.
 - `git checkout REVISION -- PATTERN`, `git restore --staged` and `-SW` with the name of a file that looks like a pattern put every file that fits into the index, and write only the one so called, as Git does.
+- `sshd` refused a session without a command and a terminal, as `ssh HOST < SCRIPT` or `ssh -T HOST` ask for: it starts the shell now.
 - `x=$(ssh -fN HOST)` and `ssh -fN HOST | cat` waited until the `ssh` in the background ended, also with `> /dev/null 2>&1`, `-M`, `ControlPersist` or `-J`. It gives its output up now when it goes into the background, and what the shell had put aside for a redirection; with a command it keeps the output until that ends, as OpenSSH does.
 - `ssh HOST COMMAND <&-` printed nothing and ended with 255, as the connection got the number of the input. `ssh`, `scp` and `sftp` put `/dev/null` where input, output or errors are closed.
 - `git clone` writes all branches and tags into `packed-refs`, as Git does, where it wrote a file for each: a clone of 1250 of them takes 0.07 s in place of 4.6 s. `fetch`, `remote prune`, `remote rm`, `remote rename` and `for-each-ref` read and change that file once and not for each ref.
