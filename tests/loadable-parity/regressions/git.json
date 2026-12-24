@@ -3366,6 +3366,20 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "folders-with-a-slash-behind",
+      "kind": "parity",
+      "purpose": "FOLDER/ names the folder in ls-files, status, clean, diff and restore",
+      "requires": [
+        "git",
+        "find",
+        "ls"
+      ],
+      "script": "set +e; exec 2>&1\nexport HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=A GIT_COMMITTER_NAME=A GIT_AUTHOR_EMAIL=a@example.org GIT_COMMITTER_EMAIL=a@example.org GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main r; cd r; mkdir -p d/e del; for f in top d/a d/e/b del/x; do echo 1 > $f; done; git add .; git commit -qm1\necho 2 >> d/a; echo 2 >> d/e/b; rm -r del; mkdir -p new/n d/newin; echo n > new/n/z; echo n > d/newin/w; echo n > d/u\nfor s in d/ ./d/ d/. d// d/e/ del/ new/ new/n/ ./ . d top/ none/; do for c in 'ls-files' 'ls-files -o' 'ls-files -m' 'status --porcelain' 'clean -n -d' 'diff --name-only'; do echo \"== $c $s\"; git $c -- $s; echo \"= $?\"; done; done\ncd d; for s in e/ ./ ../d/ newin/ ..; do for c in 'ls-files' 'ls-files -o' 'ls-files -m' 'status --porcelain' 'clean -n -d'; do echo \"== in d: $c $s\"; git $c -- $s; echo \"= $?\"; done; done; cd ..\ngit restore del/; echo $?; ls del; git clean -fdq -- new/n/; echo $?; find new; git clean -fdq -- new/; echo $?; ls\ncd ..; rm -rf r; true\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

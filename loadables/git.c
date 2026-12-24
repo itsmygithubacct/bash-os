@@ -2908,15 +2908,24 @@ git_path_leaves (const char *prefix, const char *path)
     return 0;
 }
 
-/* What ends in a slash, or in one and a dot, fits no file: joined with where
-   it was written from it has to keep that slash. */
+/* What ends in a slash, or in one and a dot, fits no file. A pattern joined
+   with where it was written from has to keep that slash, and so has the name of
+   something that is there and no folder; a folder needs none. */
 static void
-git_spec_keep_slash (const char *path, char *joined, size_t size)
+git_spec_keep_slash (const char *tree, const char *path, int literal, char *joined, size_t size)
 {
     size_t len = strlen (path), n = strlen (joined);
     int dot = len > 1 && path[len - 1] == '.' && path[len - 2] == '/';
-    if (len && (dot || path[len - 1] == '/') && n && joined[n - 1] != '/' && n + 1 < size)
-        strcpy (joined + n, "/");
+    if (!len || (!dot && path[len - 1] != '/') || !n || joined[n - 1] == '/' || n + 1 >= size)
+        return;
+    if (literal || !strpbrk (path, "*?[")) {
+        char full[8192];
+        struct stat st;
+        if (!tree || (size_t) snprintf (full, sizeof full, "%s/%s", tree, joined) >= sizeof full ||
+            lstat (full, &st) < 0 || S_ISDIR (st.st_mode))
+            return;
+    }
+    strcpy (joined + n, "/");
 }
 
 static int
@@ -2946,7 +2955,7 @@ git_paths_from_here (const git_context *ctx, const char **paths, int n)
             memcpy (here, how, 4);
             if (git_path_join_prefix (prefix, path, here + 4,
                                       sizeof here - 4) < 0) return -1;
-            git_spec_keep_slash (path, here + 4, sizeof here - 4);
+            git_spec_keep_slash (tree, path, how[2] == 'l', here + 4, sizeof here - 4);
             if (!(paths[i] = strdup (here))) return -1;
             continue;
         }
@@ -2962,7 +2971,7 @@ git_paths_from_here (const git_context *ctx, const char **paths, int n)
                      (strlen (path) < 2 || strcmp (path + strlen (path) - 2, "/.")))))
             continue;
         if (git_path_join_prefix (prefix, path, here, sizeof here) < 0) return -1;
-        git_spec_keep_slash (path, here, sizeof here);
+        git_spec_keep_slash (tree, path, 0, here, sizeof here);
         if (!(paths[i] = strdup (here))) return -1;
     }
     return 0;
