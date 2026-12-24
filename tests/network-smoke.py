@@ -90,8 +90,9 @@ with tempfile.TemporaryDirectory() as tmp:
         worker.join(10); assert not worker.is_alive() and not errors, errors
 
     # The older way runs a command of the shell there for each step, over ssh.
+    # The computer there has a PATH of its own; run() leaves an empty one here.
     there = d / "there"; there.mkdir(); (there / "remote").write_bytes(b"file\x00bytes\n")
-    helper.write_text(f'#!/bin/sh\nfor c; do :; done\ncd "{there}" && exec sh -c "$c"\n'); helper.chmod(0o755)
+    helper.write_text(f'#!/bin/sh\nPATH=/usr/bin:/bin\nfor c; do :; done\ncd "{there}" && exec sh -c "$c"\n'); helper.chmod(0o755)
     (d / "batch").write_text(f"get remote {d / 'download'}\nquit\n")
     run("sftp", "--openssh", "-b", d / "batch", "example.test", env=env)
     assert (d / "download").read_bytes() == b"file\x00bytes\n"
