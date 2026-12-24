@@ -4485,13 +4485,13 @@ git_path_exists (const char *path)
 }
 
 /* The two dots that make a range of WORD, or NULL. Those of a path behind a
-   revision, as in "HEAD:../f", make none. */
+   revision, as in "HEAD:../f", make none; "HEAD:.." goes up to HEAD. */
 static char *
 git_range_dots (const char *word)
 {
     const char *colon = strchr (word, ':');
     for (const char *at = strstr (word, ".."); at; at = strstr (at + 2, ".."))
-        if (!colon || at < colon || (at[-1] != ':' && at[-1] != '/') || (at[2] && at[2] != '/'))
+        if (!colon || at < colon || (at[-1] != ':' && at[-1] != '/') || at[2] != '/')
             return (char *) at;
     return NULL;
 }
