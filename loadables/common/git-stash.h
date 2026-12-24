@@ -157,7 +157,10 @@ git_stash_untracked (git_context *ctx, const struct git_stash_how *how,
     if (lstat (full, &st) < 0) return bgit_worktree_unseen (name) ? -1 : 0;
     if (!S_ISDIR (st.st_mode)) {
         bgit_index_entry entry = { .path = name };
-        if (!git_path_named (name, how->paths, how->n_paths)) return 0;
+        git_spec_fresh = 1;
+        int named = git_path_named (name, how->paths, how->n_paths);
+        git_spec_fresh = 0;
+        if (!named) return 0;
         /* One that is changed after this is not taken away. */
         bgit_checkout_note (&ctx->repo, name, NULL);
         int rc = git_stash_file (ctx, name, &entry);
@@ -521,12 +524,12 @@ git_stash_unmatched (git_context *ctx, struct git_state *state,
         if (!strncmp (said[i], ":/", 2))
             fprintf (stderr, "error: pathspec ':(top,prefix:0)%s' did not match any file(s) "
                              "known to git\n", git_spec_path (path));
-        else if (*path == GIT_SPEC_MAGIC)
+        else if (*said[i] == ':' && said[i][1])
             fprintf (stderr, "error: pathspec '%s' did not match any file(s) known to git\n",
                      said[i]);
         else
             fprintf (stderr, "error: pathspec ':(prefix:%zu)%s' did not match any file(s) "
-                             "known to git\n", strlen (ctx->prefix), path);
+                             "known to git\n", strlen (ctx->prefix), git_spec_path (path));
         missing = 1;
     }
     return missing ? git_stash_complain ("Did you forget to 'git add'?") : 0;
@@ -1334,7 +1337,8 @@ git_stash_save (git_context *ctx, WORD_LIST *args, int save, int assumed)
     struct git_state state;
     if (!status && git_state_load (ctx, &state) < 0) status = GIT_EXIT_FATAL;
     else if (!status) {
-        status = git_stash_push (ctx, &state, &how, said);
+        status = git_specs_settle (ctx, &state, paths, n) < 0
+                     ? git_fatal ("out of memory") : git_stash_push (ctx, &state, &how, said);
         git_state_release (&state);
     }
     free (said);
