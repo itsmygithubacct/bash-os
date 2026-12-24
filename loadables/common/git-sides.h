@@ -130,20 +130,30 @@ git_sides_checkout (git_context *ctx, struct git_state *state, const struct git_
     const char **left = xmalloc ((n_paths + 1) * sizeof *left);
     const char *const *given = bgit_checkout_given;
     const char **left_given = xmalloc ((n_paths + 1) * sizeof *left_given);
-    size_t n_left = 0;
+    size_t n_left = 0, n_named = 0, n_took = 0;
     for (size_t p = 0; p < n_paths; p++) {
         int passed = 0, found = 0;
+        /* What only leaves out goes along, but not alone: it would be about all. */
+        if (*paths[p] == GIT_SPEC_MAGIC && paths[p][1] == '!') {
+            left[n_left] = paths[p];
+            left_given[n_left++] = given ? given[p] : paths[p];
+            continue;
+        }
+        n_named++;
         for (size_t i = 0; i < n; i++)
-            if (git_path_named (view[i].path, &paths[p], 1)) {
+            if (git_path_named (view[i].path, &paths[p], 1) &&
+                git_path_named (view[i].path, paths, (int) n_paths)) {
                 size_t k = 0;
                 while (k < state->n_index && strcmp (state->index[k].path, view[i].path)) k++;
                 if (((state->index[k].flags >> 12) & 3) && view[i].flags2 == BGIT_SKIP_WORKTREE) passed = 1;
                 else if (!(view[i].flags2 & BGIT_SKIP_WORKTREE)) found = 1;
             }
         if (passed && !found) continue;
+        n_took++;
         left[n_left] = paths[p];
         left_given[n_left++] = given ? given[p] : paths[p];
     }
+    if (n_named && !n_took) n_left = 0;
     if (!bad && n_left) {
         bgit_checkout_given = left_given;
         /* A side that stands there already counts as well. */
