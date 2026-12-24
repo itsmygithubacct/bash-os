@@ -94,7 +94,6 @@ enum { CK_LOG = 1, CK_FAST = 2 };       /* what of the journal was replayed */
 
 static int ck_kept_block (uint64_t block);
 static int ck_resize_anew;
-static struct xl_places ck_fast;        /* what the fast commits of the journal have changed */
 static uint64_t ck_head_at;             /* in the parent: the first piece of the journal, that goes last of all; and how many */
 static uint32_t ck_head_pieces;
 static void ck_die (const char *format, ...) __attribute__ ((noreturn, format (printf, 1, 2)));
@@ -171,18 +170,6 @@ ck_recall (void)
         free (before);
     }
     ck_w.late = late;
-    if (ck_fast.fresh.part)
-    {   /* a new part of a folder comes first, and what was in it is taken from its old place last */
-        if (ck_shared_before == NULL)
-            ck_shared_before = xf_alloc (n);
-        for (uint64_t c = 0; c < ck_fs.blocks - ck_fs.first; c++)
-        {
-            if (xw_bits_get (&ck_fast.fresh, c + ck_fs.first))
-                ck_claimed[c >> 3] &= (unsigned char) ~(1u << (c & 7));
-            if (xw_bits_get (&ck_fast.last, c + ck_fs.first))
-                ck_shared_before[c >> 3] |= (unsigned char) (1u << (c & 7));
-        }
-    }
 }
 
 static int
@@ -6898,6 +6885,64 @@ ck_replay (struct xw *w, struct xj_end *say)
     return r == 0 && fsync (x->fd) < 0 && errno != EINVAL ? errno : r;
 }
 
+/* What a transaction of ours is made of: blocks as they are when all is written. */
+struct ck_way { int fd; uint64_t base; uint32_t bs; const unsigned char *super; };
+
+static int
+ck_way_give (void *data, uint64_t block, unsigned char *to)
+{
+    const struct ck_way *way = data;
+    uint64_t at = way->base + block * way->bs;
+    int r = xf_pread (way->fd, to, way->bs, at);
+
+    if (r == 0 && block == 1024 / way->bs)
+        memcpy (to + 1024 % way->bs, way->super, 1024);
+    return r < 0 ? EIO : r;
+}
+
+static int
+ck_way_take (void *data, uint64_t block, unsigned char *to)
+{
+    const struct ck_way *way = data;
+    int r = xf_pread_now (way->fd, to, way->bs, way->base + block * way->bs);
+
+    return r < 0 ? EIO : r;
+}
+
+static int
+ck_way_put (void *data, uint64_t block, const unsigned char *from)
+{
+    const struct ck_way *way = data;
+
+    return xf_pwrite_now (way->fd, from, way->bs, way->base + block * way->bs);
+}
+
+static int
+ck_way_sync (void *data)
+{
+    const struct ck_way *way = data;
+
+    return fsync (way->fd) < 0 && errno != EINVAL ? errno : 0;
+}
+
+/* The blocks of Y that are held, in their order, and the one of the superblock. */
+static uint64_t *
+ck_held_blocks (const struct xf *y, uint64_t *n)
+{
+    uint64_t *block = xf_alloc ((xh.n + 1) * sizeof *block), k = 0;
+
+    block[(*n)++] = 1024 / y->bs;
+    for (size_t i = 0; i < xh.room; i++)
+        if (xh.piece[i].name && (xh.piece[i].name - 1) * 1024 >= y->base)
+            block[(*n)++] = ((xh.piece[i].name - 1) * 1024 - y->base) / y->bs;
+    qsort (block, *n, sizeof *block, xh_name_order);
+    for (uint64_t i = 0; i < *n; i++)
+        if (i == 0 || block[i] != block[i - 1])
+            block[k++] = block[i];
+    *n = k;
+    return block;
+}
+
 /* Write what is held. A superblock without the clean mark goes first and the
    right one last, so that a power failure between them is noticed. An image with
    holes gets the room for all of it before the first write. */
@@ -6905,6 +6950,9 @@ static int
 ck_write_out (int replayed)
 {
     unsigned char sb[1024], last[1024];
+    struct xj_log log = { .at = NULL };
+    struct ck_way way = { .fd = ck_write_fd, .super = sb };
+    uint64_t *block = NULL, blocks = 0;
     int fd = ck_write_fd, r = xf_pread (fd, last, sizeof last, 1024), no_sum;
 
     if (r == 0 && (r = xh_reserve (fd)) != 0)
@@ -6915,9 +6963,10 @@ ck_write_out (int replayed)
     {   /* in the order of a journal, and then all of it once more */
         struct xf y;
         struct xw w;
-        /* That was asked the first time. When it had fast commits, it stays a journal to
-           replay until all that they changed is written, too. */
-        struct xj_end say = { .drop = 1, .keep = (replayed & CK_FAST) != 0 };
+        /* That was asked the first time. What the fast commits change makes sense only as a
+           whole, so all goes through the journal once more: it is a journal to replay until the
+           last of it is in its place. */
+        struct xj_end say = { .drop = 1, .keep = (replayed & CK_FAST) != 0, .log = &log };
         const char *wrong;
 
         xh.on = 0;
@@ -6932,16 +6981,52 @@ ck_write_out (int replayed)
         else
         {
             xw_init (&w, &y);
-            r = ck_replay (&w, &say);
             if (say.keep)
+                say.block = block = ck_held_blocks (&y, &blocks);
+            say.n = blocks;
+            r = ck_replay (&w, &say);
+            if (say.keep && r == ENOSPC)
+                fprintf (stderr, "%s: The journal of %s is too small for all that has to be written at once; nothing was changed. Mount it once.\n", ck_program, ck_path_name);
+            if (log.at)
             {
-                ck_head_at = (y.base + say.head * y.bs) / 1024;
+                way.base = y.base;
+                way.bs = y.bs;
+                ck_head_at = (y.base + log.at[0] * y.bs) / 1024;
                 ck_head_pieces = y.bs / 1024;
             }
             xw_free (&w);
             xf_close (&y);
         }
         xh.on = 1;
+        if (r == 0 && log.at)
+        {   /* the empty journal itself does not go through it */
+            uint64_t k = 0;
+
+            for (uint64_t i = 0; i < blocks; i++)
+                if (block[i] != log.at[0])
+                    block[k++] = block[i];
+            memcpy (sb, last, sizeof sb);
+            xf_p32 (sb + SB_INCOMPAT, xf_g32 (sb + SB_INCOMPAT) | FI_RECOVER);
+            if (xf_g32 (sb + SB_RO_COMPAT) & FR_CSUM)
+                xf_p32 (sb + SB_CSUM, xf_super_csum (sb));
+            r = xj_transaction (&log, way.bs, block, k, (uint64_t) xf_g32 (last + SB_WTIME), ck_way_give, ck_way_take, ck_way_put, ck_way_sync, &way);
+            if (r == 0)
+            {   /* what is held empties it, last of all: with a number that is not used yet */
+                unsigned char *head = xf_alloc (way.bs);
+                uint64_t at = way.base + log.at[0] * way.bs;
+
+                r = xf_pread (fd, head, way.bs, at);
+                if (r == 0)
+                {
+                    xj_head_set (head, log.sequence + 2, 0, xf_b32 (head + 40));
+                    r = xf_pwrite (fd, head, way.bs, at);
+                }
+                r = r < 0 ? EIO : r;
+                free (head);
+            }
+        }
+        free (log.at);
+        free (block);
         if (r == 0)
             r = xf_pread_now (fd, sb, sizeof sb, 1024);
     }
@@ -7725,7 +7810,7 @@ ck_main (int argc, char **argv)
                 printf ("Journal transaction %u was corrupt, replay was aborted.\n", say.transaction);
             if (say.fast || say.odd)
             {
-                r = say.odd ? XJ_FAST_WAITS : xl_replay (&ck_w, say.records, say.fast, &ck_fast, &why);
+                r = say.odd ? XJ_FAST_WAITS : xl_replay (&ck_w, say.records, say.fast, &why);
                 if (r == XJ_FAST_WAITS)
                 {
                     if (say.odd)

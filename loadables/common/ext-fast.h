@@ -37,17 +37,13 @@ struct xl_file
     uint64_t *at;                       /* 0: has no place yet */
 };
 
-/* What goes to a place that was free, by block, and what it was taken from. */
-struct xl_places { struct xw_bits fresh, last; };
-
 struct xl
 {
     struct xw *w;
     struct xf *x;
     struct xl_file **file;              /* by a hash of the number; ROOM is a power of two */
     size_t n, room;
-    struct xw_bits mine, taken, heads;  /* by block */
-    struct xl_places *places;
+    struct xw_bits mine, taken, heads, fresh;   /* by block; FRESH: got a place that was free */
     const char *why;
 };
 
@@ -303,6 +299,8 @@ xl_inode (struct xl *q, uint32_t number, const unsigned char *i, size_t n)
         return xl_no (q, "an inode has no type");
     if (!(flags & XL_EXTENTS) && (type == 0100000 || type == 0040000))
         return xl_no (q, "a file has no extents");
+    if (number == 2 && (type != 0040000 || xf_g32 (f->inode + 100) != xf_g32 (i + 100) || xf_g16 (i + 26) == 0 || !f->was))
+        return xl_no (q, "a record takes the root away");
     if (xf_g32 (f->inode + 100) != xf_g32 (i + 100) || type != (xf_g16 (f->inode) & 0170000u))
     {   /* another file with the number of an old one */
         if (f->was && f->old_attributes)
@@ -735,7 +733,7 @@ xl_split (struct xl *q, struct xl_file *f, struct xl_way *way, int kind)
     hash = list[split].hash | (list[split].hash == list[split - 1].hash);
     fresh = xl_longer (q, f);
     xl_fill (q, f, way->leaf, list, 0, split);
-    f->changed[way->leaf] |= 2;
+    f->changed[way->leaf] |= 1;
     xl_fill (q, f, fresh, list, split, n);
     at = entry + (way->step[level].i + 1) * 8;
     memmove (at + 8, at, (count - way->step[level].i - 1) * 8);
@@ -1106,7 +1104,7 @@ xl_write_dir (struct xl *q, struct xl_file *f)
         {
             f->at[i] = xw_take (q->w, goal);
             if (f->at[i])
-                xw_bits_set (&q->places->fresh, f->at[i]);
+                xw_bits_set (&q->fresh, f->at[i]);
         }
         if (f->at[i] == 0)
             continue;                   /* a hole that was there before */
@@ -1117,8 +1115,6 @@ xl_write_dir (struct xl *q, struct xl_file *f)
 
             if (b && x->ro_compat & FR_CSUM)
                 xg_directory (&s, i, b);
-            if (f->changed[i] & 2)
-                xw_bits_set (&q->places->last, f->at[i]);
             if (b && f->changed[i])
                 xw_block (q->w, f->at[i], b);
         }
@@ -1193,7 +1189,7 @@ xl_write_file (struct xl *q, struct xl_file *f)
             blocks += xw_map_extents (q->w, f->number, f->inode, &runs, f->n ? f->run[0].at : xf_group_first (x, (f->number - 1) / x->group_inodes));
             free (runs.run);
             if (xf_g16 (f->inode + 46))
-                xg_walk (x, f->inode, xl_new_map, &q->places->fresh);
+                xg_walk (x, f->inode, xl_new_map, &q->fresh);
             if (flags & XL_HUGE && x->ro_compat & FR_HUGE_FILE)
             {
                 xf_p32 (f->inode + 28, (uint32_t) blocks);
@@ -1226,8 +1222,7 @@ xl_write (struct xl *q)
     }
     xw_set_free_blocks (x, blocks);
     xf_p32 (x->sb + SB_FREE_INODES, inodes);
-    /* What is new gets places that nobody has, nor had before: so it can be
-       written before anything leads to it. */
+    /* What is new gets places that nobody has, nor had before. */
     for (size_t i = 0; i < q->room; i++)
         for (size_t k = 0; q->file[i] && !q->file[i]->dead && k < q->file[i]->n; k++)
             xw_mark_run (q->w, q->file[i]->run[k].at, q->file[i]->run[k].count, 1);
@@ -1237,7 +1232,7 @@ xl_write (struct xl *q)
     for (size_t i = 0; i < q->room; i++)
         for (size_t k = 0; q->file[i] && k < q->file[i]->old.n; k++)
             for (uint32_t m = 0; m < q->file[i]->old.run[k].count; m++)
-                if (!xw_bits_get (&q->taken, q->file[i]->old.run[k].at + m) && !xw_bits_get (&q->places->fresh, q->file[i]->old.run[k].at + m))
+                if (!xw_bits_get (&q->taken, q->file[i]->old.run[k].at + m) && !xw_bits_get (&q->fresh, q->file[i]->old.run[k].at + m))
                     xw_mark (q->w, q->file[i]->old.run[k].at + m, 0);
     for (size_t i = 0; i < q->room; i++)
         if (q->file[i] && q->file[i]->old_attributes && (q->file[i]->dead || q->file[i]->drop_attributes))
@@ -1246,18 +1241,17 @@ xl_write (struct xl *q)
 
 /* Bring the N bytes of records at P into the filesystem of W, whose log is in
    its places already. 0; XJ_FAST_WAITS, and nothing was changed, with the reason
-   in WHY; or an error. PLACES: for the order in which this is written. */
+   in WHY; or an error. */
 static int
-xl_replay (struct xw *w, const unsigned char *p, size_t n, struct xl_places *places, const char **why)
+xl_replay (struct xw *w, const unsigned char *p, size_t n, const char **why)
 {
     struct xf *x = w->x;
-    struct xl q = { .w = w, .x = x, .places = places };
+    struct xl q = { .w = w, .x = x };
     int r = 0;
 
     if (x->ratio != 1 || x->bs > 32768 || !(x->incompat & FI_EXTENTS))
         r = xl_no (&q, x->ratio != 1 ? "it has clusters" : "it is of a kind that has none");
-    xw_bits_begin (&places->fresh, x->blocks);
-    xw_bits_begin (&places->last, x->blocks);
+    xw_bits_begin (&q.fresh, x->blocks);
     xw_bits_begin (&q.mine, x->blocks);
     xw_bits_begin (&q.taken, x->blocks);
     xw_bits_begin (&q.heads, x->blocks);
@@ -1298,6 +1292,7 @@ xl_replay (struct xw *w, const unsigned char *p, size_t n, struct xl_places *pla
     xw_bits_free (&q.mine);
     xw_bits_free (&q.taken);
     xw_bits_free (&q.heads);
+    xw_bits_free (&q.fresh);
     *why = q.why;
     return r;
 }

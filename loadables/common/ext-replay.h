@@ -25,8 +25,21 @@ struct xj_end
     unsigned char *records;
     size_t fast;                        /* how many bytes */
     int odd;                            /* they ask for something that is not known here */
-    int keep;                           /* the journal is not emptied; HEAD is its first block */
-    uint64_t head;
+    /* The journal is not emptied: the N blocks at BLOCK, in their order, go through it as one
+       more transaction. With no room for them, or one of them its own, nothing is written. */
+    int keep;
+    const uint64_t *block;
+    uint64_t n;
+    struct xj_log *log;
+};
+
+/* Where the next transaction goes. */
+struct xj_log
+{
+    uint64_t *at;                       /* the caller frees it */
+    uint32_t length, first, sequence, compat, incompat, seed;
+    uint64_t time;                      /* of the last transaction */
+    unsigned char uuid[16];
 };
 
 struct xj
@@ -41,6 +54,8 @@ struct xj
     unsigned long written;
     struct xj_end *end;                 /* NULL: any damage is an error */
     int aborted;                        /* the block that ends a transaction is damaged */
+    uint32_t after;                     /* the place behind the last whole transaction */
+    uint64_t time;
 };
 
 /* ---- is it a journal at all ---- */
@@ -508,6 +523,11 @@ xj_turn (struct xj *j, int turn, uint32_t *end)
             crc = ~0u;
             last = xj_commit_time (b);
             sequence++;
+            if (turn == 0)
+            {
+                j->after = n;
+                j->time = last;
+            }
         }
         else if (type == 5)             /* blocks that are not to be written */
         {
@@ -603,6 +623,29 @@ xj_fast_waits (struct xj *j, uint32_t end)
     return waits;
 }
 
+/* The bytes of an entry in a list, those of a list that can be used, and how
+   many entries go into one: the first has the 16 bytes of the name, too. */
+static void
+xj_sizes (uint32_t incompat, size_t bs, size_t *tag, size_t *usable, size_t *many)
+{
+    *tag = incompat & XJ_SUM3 ? 16 : 8 + (incompat & XJ_SUM2 ? 2 : 0) + (incompat & XJ_64BIT ? 4 : 0);
+    *usable = bs - (incompat & (XJ_SUM2 | XJ_SUM3) ? 4 : 0);
+    *many = (*usable - 12 - 16) / *tag;
+}
+
+/* Whether what SAY wants to send through the journal can go there. */
+static int
+xj_takes (const struct xj *j, const struct xj_end *say)
+{
+    size_t tag, usable, many;
+
+    xj_sizes (j->incompat, j->w->x->bs, &tag, &usable, &many);
+    for (uint64_t i = 0; i < say->n; i++)
+        if (say->block[i] >= j->limit || (say->block[i] != j->at[0] && xj_among (j->sorted, j->have, say->block[i], say->block[i] + 1)))
+            return EUCLEAN;
+    return say->n + say->n / many + 1 + 1 < j->length - j->first ? 0 : ENOSPC;
+}
+
 /* Bring the filesystem of W up to date. 0 and the journal is empty, or an
    error: EUCLEAN for a damaged journal, ENOTSUP for one we cannot use,
    XJ_FAST_WAITS when it has fast commits that nobody collects, and then nothing is written. The
@@ -648,6 +691,7 @@ xj_replay (struct xw *w, struct xj_end *say)
             xw_pb32 (head + 20, j.first = 1);           /* only for a log that has come round, and there it is always this */
         j.length -= j.fast;
         j.seed = xf_crc (~0u, j.sb + 48, 16);
+        j.after = j.start;
     }
     end = j.sequence;
     if (r == 0 && j.start)
@@ -655,6 +699,8 @@ xj_replay (struct xw *w, struct xj_end *say)
         r = xj_turn (&j, 0, &end);
         if (r == 0 && !(say && say->drop) && xj_fast_waits (&j, end) && !(say && say->collect))
             r = XJ_FAST_WAITS;          /* and nothing is written */
+        if (r == 0 && say && say->keep)
+            r = xj_takes (&j, say);
         if (r == 0)
             r = xj_turn (&j, 1, &end);
         if (r == 0 && j.count)
@@ -664,12 +710,13 @@ xj_replay (struct xw *w, struct xj_end *say)
         if (r == 0 && fsync (x->fd) < 0 && errno != EINVAL)
             r = errno;
     }
-    if (say && say->keep && r == 0)
-        say->head = j.at[0];
-    else if (r == 0)
-    {   /* empty now, and what is still there is older */
-        xw_pb32 (head + 24, end + 1);
-        xw_pb32 (head + 28, 0);
+    if (r == 0)
+    {   /* empty now, and what is still there is older; or it goes on behind all that is in its
+           place, and the fast commits still count */
+        int keep = say && say->keep;
+
+        xw_pb32 (head + 24, keep ? end : end + 1);
+        xw_pb32 (head + 28, keep ? j.after : 0);
         if (j.aborted && say == NULL)
             xw_pb32 (head + 32, -22);   /* for e2fsck: a full check is wanted */
         if (j.incompat & (XJ_SUM2 | XJ_SUM3))
@@ -679,12 +726,166 @@ xj_replay (struct xw *w, struct xj_end *say)
         }
         xw_block (w, j.at[0], head);
         r = w->error;
+        if (r == 0 && keep)
+        {
+            *say->log = (struct xj_log) { .at = j.at, .length = j.length, .first = j.first, .sequence = end, .compat = j.compat,
+                                          .incompat = j.incompat, .seed = j.seed, .time = j.time };
+            memcpy (say->log->uuid, j.sb + 48, 16);
+            j.at = NULL;
+        }
     }
     free (j.at);
     free (j.sorted);
     free (j.revoked);
     free (inode);
     free (head);
+    return r;
+}
+
+/* The checksum at the end of a list. */
+static void
+xj_seal (const struct xj_log *log, unsigned char *b, size_t bs, size_t at)
+{
+    if (!(log->incompat & (XJ_SUM2 | XJ_SUM3)))
+        return;
+    memset (b + at, 0, 4);
+    xw_pb32 (b + at, xf_crc (log->seed, b, bs));
+}
+
+/* In the first block B of a journal: where it begins, and with which number. */
+static void
+xj_head_set (unsigned char *b, uint32_t sequence, uint32_t start, uint32_t incompat)
+{
+    xw_pb32 (b + 24, sequence);
+    xw_pb32 (b + 28, start);
+    if (xf_b32 (b + 4) != 4)
+        return;                         /* the oldest kind has no features */
+    xw_pb32 (b + 40, incompat);
+    if (incompat & (XJ_SUM2 | XJ_SUM3))
+    {
+        memset (b + 252, 0, 4);
+        xw_pb32 (b + 252, xf_crc (~0u, b, 1024));
+    }
+}
+
+/* Write the N blocks at BLOCK as a transaction of LOG, which has room for them.
+   GIVE has what is to stand in a block; TAKE reads and PUT writes a block of the
+   device, SYNC brings all to it. The head of the journal looks for a transaction
+   with another number until this one is there as a whole. Then one write, all of
+   it in one sector, points to it and switches the fast commits off: whoever
+   replays the journal before that finds what was there, and after it finishes this
+   work. Were they only out of date, Debian's e2fsck would throw all away. The
+   journal has to be emptied, with the number SEQUENCE + 2 or a later one, and with
+   its features, when all is in its place. */
+static int XF_UNUSED
+xj_transaction (const struct xj_log *log, size_t bs, const uint64_t *block, uint64_t n, uint64_t now,
+                int (*give) (void *, uint64_t, unsigned char *), int (*take) (void *, uint64_t, unsigned char *), int (*put) (void *, uint64_t, const unsigned char *),
+                int (*sync) (void *), void *data)
+{
+    size_t tag, usable, many;
+    unsigned char *list = xf_alloc (bs), *b = xf_alloc (bs), id[4];
+    uint32_t place = log->first, sequence = log->sequence + 1, crc = ~0u;
+    int r = 0;
+
+    xj_sizes (log->incompat, bs, &tag, &usable, &many);
+    xw_pb32 (id, sequence);
+    for (uint64_t from = 0, some; from < n && r == 0; from += some)
+    {
+        uint32_t here = place;
+        size_t at = 12;
+
+        some = n - from < many ? n - from : many;
+        memset (list, 0, bs);
+        xw_pb32 (list, 0xC03B3998);
+        xw_pb32 (list + 4, 1);
+        xw_pb32 (list + 8, sequence);
+        /* The oldest checksums go over the list first. */
+        for (int turn = 0; turn < 2 && r == 0; turn++)
+        {
+            uint32_t to = here + 1;
+
+            at = 12;
+            for (uint64_t i = 0; i < some && r == 0; i++)
+            {
+                uint32_t flags = (i ? 2 : 0) | (i + 1 == some ? 8 : 0), sum = 0;
+
+                r = give (data, block[from + i], b);
+                if (r)
+                    break;
+                if (xf_b32 (b) == 0xC03B3998)   /* it would look like a head */
+                {
+                    memset (b, 0, 4);
+                    flags |= 1;
+                }
+                if (turn == 0)
+                {
+                    if (log->incompat & (XJ_SUM2 | XJ_SUM3))
+                        sum = xf_crc (xf_crc (log->seed, id, 4), b, bs);
+                    xw_pb32 (list + at, (uint32_t) block[from + i]);
+                    if (log->incompat & XJ_SUM3)
+                    {
+                        xw_pb32 (list + at + 4, flags);
+                        xw_pb32 (list + at + 12, sum);
+                    }
+                    else
+                    {
+                        list[at + 4] = (unsigned char) (sum >> 8);
+                        list[at + 5] = (unsigned char) sum;
+                        list[at + 7] = (unsigned char) flags;
+                    }
+                    if (log->incompat & XJ_64BIT)
+                        xw_pb32 (list + at + 8, (uint32_t) (block[from + i] >> 32));
+                    if (i == 0)
+                        memcpy (list + at + tag, log->uuid, 16);
+                }
+                else
+                {
+                    crc = xj_crc (crc, b, log->compat & 1 ? bs : 0);
+                    r = put (data, log->at[to++], b);
+                }
+                at += tag + (i ? 0 : 16);
+            }
+            if (turn == 0 && r == 0)
+            {
+                xj_seal (log, list, bs, bs - 4);
+                crc = xj_crc (crc, list, log->compat & 1 ? bs : 0);
+                r = put (data, log->at[here], list);
+            }
+            place = to;
+        }
+    }
+    if (r == 0)
+    {
+        now = now < log->time ? log->time : now;
+        memset (b, 0, bs);
+        xw_pb32 (b, 0xC03B3998);
+        xw_pb32 (b + 4, 2);
+        xw_pb32 (b + 8, sequence);
+        xw_pb32 (b + 48, (uint32_t) (now >> 32));
+        xw_pb32 (b + 52, (uint32_t) now);
+        if (log->incompat & (XJ_SUM2 | XJ_SUM3))
+            xj_seal (log, b, bs, 16);
+        else if (log->compat & 1)
+        {
+            b[12] = 1;
+            b[13] = 4;
+            xw_pb32 (b + 16, crc);
+        }
+        r = put (data, log->at[place], b);
+    }
+    if (r == 0)
+        r = sync (data);
+    if (r == 0)
+        r = take (data, log->at[0], b);
+    if (r == 0)
+    {
+        xj_head_set (b, sequence, log->first, log->incompat & ~(uint32_t) XJ_FAST);
+        r = put (data, log->at[0], b);
+    }
+    if (r == 0)
+        r = sync (data);
+    free (list);
+    free (b);
     return r;
 }
 
