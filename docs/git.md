@@ -603,10 +603,13 @@ commit unless it is UTF-8, and is shown in `--encoding=`, in
 
 `git help` with nothing named prints what `git --help` prints: this build's
 commands, which are not git's and are not grouped as git groups them. Named
-a command, it opens the manual page for it, `git-<command>`, exactly as git
-does — and anything that is not a command it looks for as one of git's
-guides, `git<name>`, which is git's rule too. The page comes from whatever
-this build's `man` can find and show.
+a command, it opens the manual page for it, `git-<command>`, as git does — and
+anything that is not a command it looks for as one of git's guides,
+`git<name>`, which is git's rule too, but `git help git` finds no page here.
+The page comes from whatever this build's `man` can find and show. `git help -a`
+prints the same list as `git help`; `-g`, `-c` and the other lists of git are not
+there. `git <command> --help` does not open the page as git does: it prints the
+usage or says that the option is unknown, so ask for `git help <command>`.
 
 An automatic merge that runs into a conflict leaves `AUTO_MERGE` behind in
 git, a ref standing for the tree the merge arrived at by itself, for
