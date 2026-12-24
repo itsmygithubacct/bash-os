@@ -728,11 +728,7 @@ git_cmd_merge (git_context *ctx, WORD_LIST *args)
         }
         if (how.log > 0 && state.have_head)
             git_merge_subjects (ctx, &text, name, state.head, theirs, how.log);
-        /* What was fetched is called by its id where a conflict shows it. */
-        char fetched[41];
-        const char *marker = !strcmp (name, "FETCH_HEAD") &&
-                             git_resolve (ctx, name, fetched, NULL) == 0 ? fetched : shown;
-        status = git_merge_join (ctx, &state, &how, marker, theirs, shown, &text);
+        status = git_merge_join (ctx, &state, &how, shown, theirs, shown, &text);
         /* With a merge left to finish, what was put aside waits for its end. */
         if (!git_read_state_id (ctx, "MERGE_HEAD", id) && !git_merge_waits)
             git_autostash_end (ctx, "MERGE_AUTOSTASH", 1);
