@@ -34,6 +34,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `git clean -f -- ':!keep'` in a subfolder deleted new files in the whole repository, not only in that folder.
 - **Patterns in .gitignore, .gitattributes and paths given to git matched other files than Git's**: classes such as `[[:digit:]]` matched nothing, `**` within a word went across folders, and a tab at the end of a rule was cut off.
   They follow Git's rules now, byte by byte whatever the locale is, and rules cost less time in a large tree.
 - **`git checkout`, `restore`, `rm`, `clean` and others took a pattern that ends in a slash, such as `'*/'`, for one without it**, so `git restore '*/'` wrote over all changed files. Such a pattern fits no file, as in Git.
