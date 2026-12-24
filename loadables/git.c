@@ -22523,6 +22523,30 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
             status = 1;
     }
 
+    /* All can go, or none does: where a folder cannot be written to, nothing is
+       removed from it. */
+    const char *stuck = NULL;
+    int why = 0;
+    for (size_t i = 0; i < state.n_index && !status && !cached && !dry_run && !stuck; i++) {
+        char full[4096];
+        struct stat st;
+        if (!marks[i] || state.index[i].mode == 0160000 ||
+            (size_t) snprintf (full, sizeof full, "%s/%s", ctx->repo.work_tree,
+                               state.index[i].path) >= sizeof full ||
+            bgit_worktree_beyond_link (&ctx->repo, state.index[i].path) ||
+            lstat (full, &st) < 0 || S_ISDIR (st.st_mode)) continue;
+        *strrchr (full, '/') = '\0';
+        if (faccessat (AT_FDCWD, *full ? full : "/", W_OK | X_OK, AT_EACCESS) == 0) continue;
+        why = errno;
+        stuck = state.index[i].path;
+    }
+    if (stuck) {
+        for (size_t i = 0; i < state.n_index && !quiet; i++)
+            if (marks[i] && (i + 1 == state.n_index || strcmp (state.index[i + 1].path, state.index[i].path)))
+                printf ("rm '%s'\n", state.index[i].path);
+        status = git_fatal ("git rm: '%s': %s", stuck, strerror (why));
+    }
+
     size_t kept = 0;
     for (size_t i = 0; i < state.n_index && !status; i++) {
         bgit_index_entry entry = state.index[i];
@@ -33983,6 +34007,30 @@ git_rebase_finish (git_context *ctx, struct git_state *state,
     return 0;
 }
 
+/* The commit at HEAD would be left with nothing in it. What there is, is held
+   against the commit before that one. Always 1, for a stop. */
+static int
+git_rebase_say_empty (git_context *ctx, const struct git_state *state)
+{
+    struct git_state view = *state;
+    struct git_status_how how;
+    struct git_commit at;
+    git_status_how_init (&how);
+    if (git_commit_read (ctx, state->head, &at) == 0) {
+        if (at.n_parents) bgit_commit_tree (&ctx->odb, at.parents[0], view.head_tree);
+        git_commit_release (&at);
+    }
+    fflush (stdout);
+    fputs ("You asked to amend the most recent commit, but doing so would make\n"
+           "it empty. You can repeat your command with --allow-empty, or you can\n"
+           "remove the commit entirely with \"git reset HEAD^\".\n", stderr);
+    git_status_amends = 1;
+    git_status_show (ctx, &view, &how, NULL);
+    git_status_amends = 0;
+    fflush (stdout);
+    return 1;
+}
+
 static void
 git_rebase_say_amend (void)
 {
@@ -34394,6 +34442,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                     return 1;
                 }
                 git_meld_forget (ctx);
+                git_remove_state_file (ctx, "MERGE_MSG");
                 melded = 1;
                 goto finished;
             }
@@ -35264,7 +35313,12 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                          subject);
                 was_dropped = !melding;
                 if (strcmp (verb, "edit")) git_rebase_rewritten (ctx, &state, id, more);
-                if (melding && !more) {
+                /* What it says still counts for those that follow. */
+                if (melding && more) {
+                    if (git_meld_add (ctx, &state, &meld, verb, git_meld_kind (command), id) == 0)
+                        git_meld_save (ctx, &meld);
+                    git_meld_release (&meld);
+                } else if (melding) {
                     int tidied = git_meld_tidy (ctx, &state, 0, 0, quiet);
                     if (tidied) {
                         git_rebase_stands (ctx, head_name, onto, orig, done_count, total,
@@ -35342,19 +35396,18 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                 memcpy (seen, git_rebase_seen, 41);
                 message = git_rebase_message_of (ctx, state.head);
                 if (git_state_hooked && git_commit_is_empty (ctx, state.head) &&
-                    !git_commit_is_empty (ctx, id)) {
+                    !git_commit_is_empty (ctx, id))
                     /* A hook has put an empty commit there. */
-                    git_cmd_status (ctx, NULL);
-                    fflush (stdout);
-                    fprintf (stderr, "You asked to amend the most recent commit, but doing so "
-                                     "would make\nit empty. You can repeat your command with "
-                                     "--allow-empty, or you can\nremove the commit entirely "
-                                     "with \"git reset HEAD^\".\n");
-                    made = 1;
-                } else made = message ? git_rebase_amend_asked (ctx, &state, message, verb, "commit",
+                    made = git_rebase_say_empty (ctx, &state);
+                else made = message ? git_rebase_amend_asked (ctx, &state, message, verb, "commit",
                                                          1, 1, 0) : -1;
                 if (git_state_hooked) memcpy (git_rebase_seen, seen, 41);
                 free (message);
+            } else if (git_meld_takes_all (ctx, &state, id)) {
+                /* An empty commit is made only when somebody wants it. */
+                git_rebase_must (ctx, "message", meld.text);
+                git_write_state_file (ctx, "MERGE_MSG", meld.text);
+                made = git_rebase_say_empty (ctx, &state);
             } else if (asked)
                 made = git_rebase_amend_asked (ctx, &state, meld.text, verb, "message", 0, 0, 0);
             else {
@@ -35409,6 +35462,10 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             snprintf (content, sizeof content, "%s\n", state.head);
             if (melding) {
                 git_rebase_must (ctx, "amend", content);
+                if (meld.text) {
+                    git_rebase_must (ctx, "message", meld.text);
+                    git_write_state_file (ctx, "MERGE_MSG", meld.text);
+                }
                 git_meld_save (ctx, &meld);
                 git_meld_release (&meld);
             }

@@ -522,6 +522,22 @@ git_meld_tidy (git_context *ctx, struct git_state *state, int skipped, int more,
     return rc;
 }
 
+static int git_commit_is_empty (git_context *ctx, const char *id);
+
+/* Does COMMIT, whose changes are staged, take back all that the one at HEAD has
+   done? One with nothing in it from the start does not. */
+static int
+git_meld_takes_all (git_context *ctx, const struct git_state *state, const char *commit)
+{
+    struct git_commit at;
+    char staged[41], before[41] = "";
+    if (bgit_write_tree (&ctx->odb, ctx->odb.object_dirs[0], state->index, state->n_index, staged) < 0 ||
+        git_commit_is_empty (ctx, commit) || git_commit_read (ctx, state->head, &at) < 0) return 0;
+    if (at.n_parents == 1) bgit_commit_tree (&ctx->odb, at.parents[0], before);
+    git_commit_release (&at);
+    return !strcmp (staged, before);
+}
+
 /* Is what comes behind line I of the todo list a squash or a fixup? */
 static int
 git_meld_follows (char (*todo)[GIT_TODO_LINE], int n_todo, int i)
