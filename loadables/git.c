@@ -14088,7 +14088,7 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
                         "[--no-guess] [--ignore-other-worktrees] [<branch>] "
                         "| [<tree-ish>] [--] <path>... | (--ours | --theirs | -m | "
                         "--conflict=<style>) [--] <path>...";
-    struct git_sides sides = { 0, 0, 0, NULL };
+    struct git_sides sides = { 0, 0, 0, 0, NULL };
     const char *create = NULL, *target = NULL, *orphan = NULL;
     int words = git_words (args), n_paths = 0, dashes = 0, before = 0;
     const char *paths[words + 1], *given[words + 1];
@@ -14200,6 +14200,7 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
         return git_fatal ("git checkout: --ours/--theirs, --force and --merge are incompatible when\n"
                           "checking out of the index.");
     sides.skip = force != 0;
+    sides.quiet = quiet != 0;
     /* A path was written from where the command was run. */
     if (git_paths_from_here (ctx, paths, n_paths) < 0)
         return git_fatal ("too many paths");
@@ -14320,7 +14321,7 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
     const char *usage = "git restore [-q] [-S | --staged] [-W | --worktree] "
                         "[-s <tree> | --source=<tree>] [--ours | --theirs | -m | "
                         "--conflict=<style> | --ignore-unmerged] <path>...";
-    struct git_sides sides = { 0, 0, 0, NULL };
+    struct git_sides sides = { 0, 0, 0, 0, NULL };
     int staged = 0, worktree = 0, no_more = 0;
     const char *source = NULL;
     const char *paths[git_words (args)], *given[git_words (args)], *whole[git_words (args)];
@@ -14331,7 +14332,7 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
         if (!no_more && !strcmp (w, "--")) { no_more = 1; continue; }
         if (!no_more && (!strcmp (w, "-S") || !strcmp (w, "--staged"))) staged = 1;
         else if (!no_more && (!strcmp (w, "-W") || !strcmp (w, "--worktree"))) worktree = 1;
-        else if (!no_more && (!strcmp (w, "-q") || !strcmp (w, "--quiet"))) ;
+        else if (!no_more && (!strcmp (w, "-q") || !strcmp (w, "--quiet"))) sides.quiet = 1;
         else if (!no_more && !strncmp (w, "--source=", 9)) source = w + 9;
         else if (!no_more && (!strcmp (w, "-s") || !strcmp (w, "--source")) && p->next) {
             source = p->next->word->word; p = p->next;
@@ -14384,6 +14385,7 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
     }
     /* Staging a path back means the index follows the tree, and a path the
        tree does not have leaves the index altogether. */
+    bgit_checkout_spares = sides.skip ? 1 + sides.quiet : 0;
     bgit_checkout_given = given;
     bgit_checkout_staged = whole;
     int rc = staged
@@ -14396,6 +14398,7 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
                                &state.index, &state.n_index, paths,
                                (size_t) n_paths, 0, worktree);
     bgit_checkout_given = bgit_checkout_staged = NULL;
+    bgit_checkout_spares = 0;
     if (rc > 0) status = rc;
     else if (rc < 0 || git_index_store (ctx, state.index, state.n_index) < 0)
         status = rc == -2 ? 1 : GIT_EXIT_FATAL;

@@ -11,6 +11,7 @@ struct git_sides {
     int side;                   /* 2 for ours, 3 for theirs, 0 for neither */
     int merge;                  /* the conflict anew */
     int skip;                   /* pass over what is not merged */
+    int quiet;                  /* and do not say so */
     const char *style;          /* of --conflict */
 };
 
@@ -97,7 +98,8 @@ git_sides_checkout (git_context *ctx, struct git_state *state, const struct git_
             if (!named) from = first;
             else if (sides->skip) {
                 fflush (stdout);
-                fprintf (stderr, "warning: path '%s' is unmerged\n", first->path);
+                if (!sides->quiet)
+                    fprintf (stderr, "warning: path '%s' is unmerged\n", first->path);
                 from = first;
             } else if (!from && sides->side && goes) {
                 gone[n_gone++] = first;

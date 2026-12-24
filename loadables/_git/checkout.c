@@ -1646,6 +1646,7 @@ bgit_specs_name (const char *path, const char *const *paths, size_t n_paths,
 size_t bgit_checkout_count;
 const char *const *bgit_checkout_given;
 const char *const *bgit_checkout_staged;
+int bgit_checkout_spares;
 
 /* Is the file of WANTED marked as one git is to do without, and the same there as
    in the index? With another content it is one like all others. */
@@ -1728,8 +1729,10 @@ bgit_checkout_disputed (const bgit_index_entry *source, size_t n_source,
         while (p < n_paths && !bgit_specs_name (path, paths, n_paths, p)) p++;
         if (p == n_paths) continue;
         fflush (stdout);
-        fprintf (stderr, "error: path '%s' is unmerged\n", path);
-        found = 1;
+        if (bgit_checkout_spares < 2)
+            fprintf (stderr, "%s: path '%s' is unmerged\n",
+                     bgit_checkout_spares ? "warning" : "error", path);
+        found = !bgit_checkout_spares;
     }
     return found;
 }
@@ -1844,6 +1847,7 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
         if ((j && !strcmp ((*index)[j - 1].path, path)) ||
             bgit_entry_for (source, n_source, path) ||
             (pass && ((*index)[j].flags2 & 0x4000)) ||
+            (bgit_checkout_spares && ((*index)[j].flags >> 12) & 3) ||
             bgit_checkout_in_module (source, n_source, path, paths, n_paths))
             continue;
         for (size_t p = 0; p < n_paths; p++)
@@ -2073,6 +2077,7 @@ bgit_reset_paths (const bgit_repo *repo, bgit_odb *odb, const char *tree,
             }
             matched[p] = 1;
             if (!again && to_worktree &&
+                !(bgit_checkout_spares && (entry->flags >> 12) & 3) &&
                 !bgit_checkout_in_module (source, n_source, entry->path, paths, n_paths))
                 bgit_checkout_remove_entry (repo, entry->path, entry->mode);
             if (*gone && !again) free ((char *) gone);
