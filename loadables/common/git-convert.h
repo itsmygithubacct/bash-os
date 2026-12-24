@@ -224,7 +224,7 @@ git_convert_load_rules (const char *path, int out)
     git_convert.out = out;
     struct git_attr_state *rules = &git_convert.rules;
     char source[8192], base[8192];
-    git_attr_global (git_convert.cfg, source, sizeof source);
+    git_attr_global (git_convert.repo, git_convert.cfg, source, sizeof source);
     git_attr_read (rules, bgit_attr_fopen (source), "", source);
     git_attr_read (rules, git_convert_source (".gitattributes", out), "", ".gitattributes");
     for (size_t at = 0; at < len; at++) {

@@ -3330,6 +3330,42 @@
       "expected_status": 0,
       "stdout": "== in d: clean -f -- :!keep\nRemoving e/new\nRemoving new\nnew u/new a.o d/a.o d/keep keep t d/e/t \n== in d: clean -fd -- :!keep\nRemoving e/new\nRemoving new\nnew u/new a.o d/a.o d/keep keep t d/e/t \n== in d: clean -fdx -- :!keep\nRemoving a.o\nRemoving e/new\nRemoving new\nnew u/new a.o d/keep keep t d/e/t \n== in d: clean -fX -- :!keep\nRemoving a.o\nnew d/new d/e/new u/new a.o d/keep keep t d/e/t \n== in d: clean -nd -- :!keep\nWould remove e/new\nWould remove new\nnew d/new d/e/new u/new a.o d/a.o d/keep keep t d/e/t \n== in d/e: clean -fdx -- :!keep :!u\nRemoving new\nnew d/new u/new a.o d/a.o d/keep keep t d/e/t \n== in .: clean -fd -- :!keep\nRemoving d/e/new\nRemoving d/keep\nRemoving d/new\nRemoving new\nRemoving u/\na.o d/a.o keep t d/e/t \n== in d: clean -fd -- :(top,exclude)d/keep\nRemoving e/new\nRemoving new\nnew u/new a.o d/a.o d/keep keep t d/e/t \n== in d: clean -fd -- :!keep :/u\nRemoving ../u/\nnew d/new d/e/new a.o d/a.o d/keep keep t d/e/t \n== in d: clean -fd -- . :!keep\nRemoving e/new\nRemoving new\nnew u/new a.o d/a.o d/keep keep t d/e/t \n== in d: clean -fdq\nnew u/new a.o d/a.o keep t d/e/t \n== in d: clean -fd -- :(exclude)keep\nRemoving e/new\nRemoving new\nnew u/new a.o d/a.o d/keep keep t d/e/t \n== in d: clean -fdx -- :(exclude)keep\nRemoving a.o\nRemoving e/new\nRemoving new\nnew u/new a.o d/keep keep t d/e/t \n== in d: clean -fdX -- :(exclude)keep\nRemoving a.o\nnew d/new d/e/new u/new a.o d/keep keep t d/e/t \n== in d: clean -fd -- :^keep\nRemoving e/new\nRemoving new\nnew u/new a.o d/a.o d/keep keep t d/e/t \n== in d: clean -fdx -- :^keep\nRemoving a.o\nRemoving e/new\nRemoving new\nnew u/new a.o d/keep keep t d/e/t \n== in d: clean -fdX -- :^keep\nRemoving a.o\nnew d/new d/e/new u/new a.o d/keep keep t d/e/t \n== in d: clean -fd -- :!/d/keep\nRemoving e/new\nRemoving new\nnew u/new a.o d/a.o d/keep keep t d/e/t \n== in d: clean -fdx -- :!/d/keep\nRemoving a.o\nRemoving e/new\nRemoving new\nnew u/new a.o d/keep keep t d/e/t \n== in d: clean -fdX -- :!/d/keep\nRemoving a.o\nnew d/new d/e/new u/new a.o d/keep keep t d/e/t \n== in d: clean -fd -- :/!d/keep\nRemoving e/new\nRemoving new\nnew u/new a.o d/a.o d/keep keep t d/e/t \n== in d: clean -fdx -- :/!d/keep\nRemoving a.o\nRemoving e/new\nRemoving new\nnew u/new a.o d/keep keep t d/e/t \n== in d: clean -fdX -- :/!d/keep\nRemoving a.o\nnew d/new d/e/new u/new a.o d/keep keep t d/e/t \n== in d: clean -fd -- :(top,exclude)keep\nRemoving e/new\nRemoving keep\nRemoving new\nnew u/new a.o d/a.o keep t d/e/t \n== in d: clean -fdx -- :(top,exclude)keep\nRemoving a.o\nRemoving e/new\nRemoving keep\nRemoving new\nnew u/new a.o keep t d/e/t \n== in d: clean -fdX -- :(top,exclude)keep\nRemoving a.o\nnew d/new d/e/new u/new a.o d/keep keep t d/e/t \n== in d: clean -fd -- :(exclude,glob)*ee*\nRemoving e/new\nRemoving new\nnew u/new a.o d/a.o d/keep keep t d/e/t \n== in d: clean -fdx -- :(exclude,glob)*ee*\nRemoving a.o\nRemoving e/new\nRemoving new\nnew u/new a.o d/keep keep t d/e/t \n== in d: clean -fdX -- :(exclude,glob)*ee*\nRemoving a.o\nnew d/new d/e/new u/new a.o d/keep keep t d/e/t \n== in d: clean -fd -- :!k*\nRemoving e/new\nRemoving new\nnew u/new a.o d/a.o d/keep keep t d/e/t \n== in d: clean -fdx -- :!k*\nRemoving a.o\nRemoving e/new\nRemoving new\nnew u/new a.o d/keep keep t d/e/t \n== in d: clean -fdX -- :!k*\nRemoving a.o\nnew d/new d/e/new u/new a.o d/keep keep t d/e/t \n== in d: clean -fd -- :(exclude,icase)KEEP\nRemoving e/new\nRemoving new\nnew u/new a.o d/a.o d/keep keep t d/e/t \n== in d: clean -fdx -- :(exclude,icase)KEEP\nRemoving a.o\nRemoving e/new\nRemoving new\nnew u/new a.o d/keep keep t d/e/t \n== in d: clean -fdX -- :(exclude,icase)KEEP\nRemoving a.o\nnew d/new d/e/new u/new a.o d/keep keep t d/e/t \n",
       "stderr": "empty"
+    },
+    {
+      "id": "ls-files-ignored-below",
+      "kind": "parity",
+      "purpose": "git ls-files -ci reads the .gitignore of every folder, and a relative core.excludesFile is from the top",
+      "requires": [
+        "git",
+        "find",
+        "sort",
+        "cut",
+        "od",
+        "tr",
+        "sed"
+      ],
+      "script": "set +e; exec 2>&1\nexport HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=A GIT_COMMITTER_NAME=A GIT_AUTHOR_EMAIL=a@example.org GIT_COMMITTER_EMAIL=a@example.org GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q r; cd r; mkdir -p s/t/u out k\nfor f in a.key s/a.key s/b s/t/a.key s/t/c s/t/u/a.key out/x out/y k/z k/own top.o rel at.txt s/at.txt; do echo $f > $f; done\necho '*.key' > s/.gitignore; echo '!a.key' > s/t/.gitignore; echo '*.o' > .gitignore; echo '!x' > out/.gitignore; echo out/ >> .gitignore; echo z > k/.rules; echo z > .git/info/exclude\nmkdir -p $HOME/.config/git; echo own > $HOME/.config/git/ignore\ngit add -f .; git commit -qm1\nl () { echo \"== $PWD $*\" | sed \"s#$HOME#H#\"; git ls-files \"$@\"; echo \"= $?\"; }\nall () {\nl -ci --exclude-standard; l -ci --exclude-standard s; l -c -i -s --exclude-standard; l -c -i -t --exclude-standard; l -ciz --exclude-standard | tr '\\0' ' '; l -ci --exclude-per-directory=.gitignore; l -ci --exclude-per-directory=.rules\nl -ci -x '*.key'; l -ci -x '!a.key' --exclude-standard; l -ci --exclude-standard '*.key'; l -ci --exclude-standard s/a.key s/b; l -oi --exclude-standard; l -oci --exclude-standard\n}\nall; cd s; all; cd t; all; cd ../..\nrm s/a.key; echo 2 >> s/t/u/a.key; echo 2 >> out/x; l -di --exclude-standard; l -mi --exclude-standard; echo n > s/n.key; l -oci --exclude-standard\nprintf 'a.key\\ns/a.key\\ns/b\\n' > $HOME/list; git check-ignore --stdin < $HOME/list; echo $?; git check-ignore --no-index -v --stdin < $HOME/list; echo $?; git check-ignore s/n.key; git grep -l a.key; git rm -q --cached s/a.key; git status -s\necho '## a relative name in the configuration'\ncd $HOME; rm -rf r; git init -q r; cd r; mkdir -p s/ge; echo keep > ge; echo k2 > s/ge/x; echo '*.t eol=crlf' > at; echo '*.t -text' > s/at; git config core.excludesFile ge; git config core.attributesFile at\nfor f in keep s/keep s/k2 a.t s/a.t; do echo 1 > $f; done\ncd s; git add . 2>/dev/null; git ls-files; git check-attr eol text -- a.t; git check-ignore -v keep; git status -s --ignored; cd ..; git add . 2>/dev/null; git ls-files; git commit -qm1; rm a.t s/a.t; cd s; git checkout -q -- a.t ../a.t; od -c a.t; od -c ../a.t; git stash -q -u; ls; git stash pop -q; git clean -nd; git archive HEAD | od -c | grep -c '\\\\r'\ncd $HOME; rm -rf r list .config; true\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "paths-with-a-slash-behind",
+      "kind": "parity",
+      "purpose": "a path that ends in a slash, or a slash and a dot, fits folders only",
+      "requires": [
+        "git",
+        "find",
+        "sort",
+        "cut",
+        "od",
+        "tr",
+        "sed"
+      ],
+      "script": "set +e; exec 2>&1\nexport HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=A GIT_COMMITTER_NAME=A GIT_AUTHOR_EMAIL=a@example.org GIT_COMMITTER_EMAIL=a@example.org GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\nfor spec in '*/.' '*/' 'a*/.' '[a]/.' a/. a/ a.c/. a.c/ . '../a/.' '../a.c/'; do\n for sub in . a; do\n  for c in restore 'restore --staged' 'checkout --' 'rm -rfq --' 'rm --cached -rq --' 'clean -fdq --' 'add --' 'stash push -q --' 'reset -q --' 'commit -qm2 --'; do\n   cd $HOME; rm -rf r; git init -q -b main r; cd r; mkdir -p a/b x; for f in a.c a/f a/b/g ab x/y '[a]'; do echo 1 > \"$f\"; done; git add .; git commit -qm1; for f in a.c a/f a/b/g ab x/y '[a]'; do echo 2 > \"$f\"; done; echo n > a/new; echo n > new; echo 3 > a/b/g; git add a/b/g\n   cd $sub; git $c \"$spec\" > $HOME/out 2>&1; r=$?; cd $HOME/r\n   echo \"$sub $c $spec: $r $(find . -path ./.git -prune -o -type f -print | sort | while read -r f; do echo -n \"$f=$(cat \"$f\") \"; done) $(git ls-files -s | cut -c8-14,49- | tr '\\n' ' ') $(git log --format=%s | tr '\\n' ' ') $(git stash list | wc -l)\"\n  done; done; done\ncd $HOME; rm -rf r out; true\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

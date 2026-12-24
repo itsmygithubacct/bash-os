@@ -34,6 +34,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- **`git ls-files -ci --exclude-standard` listed only what the topmost .gitignore covers**, so tracked files that the rules of a subfolder mean to keep out were not shown.
+- **A relative `core.excludesFile` or `core.attributesFile` was looked for in the folder one stands in**; it is taken from the top of the working tree, as in Git.
+- `git restore FILE/`, `checkout`, `rm`, `stash push` and `commit` took a file for a name with a slash behind it. They refuse it, as Git does.
 - `git clean -f -- ':!keep'` in a subfolder deleted new files in the whole repository, not only in that folder.
 - **Patterns in .gitignore, .gitattributes and paths given to git matched other files than Git's**: classes such as `[[:digit:]]` matched nothing, `**` within a word went across folders, and a tab at the end of a rule was cut off.
   They follow Git's rules now, byte by byte whatever the locale is, and rules cost less time in a large tree.
