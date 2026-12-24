@@ -10,10 +10,10 @@ formats and the protocol come from their published descriptions.
 
 ## What exists today
 
-Phase 0, the foundation: repository discovery, the object store, refs and
-the reflog, the index, trees, configuration and the plumbing commands that
-exercise them. Phase 1, the everyday commands: adding, committing, looking
-at what changed, branching, switching, restoring and tagging.
+The everyday commands, history editing, remotes over a path, ssh and HTTP,
+submodules, worktrees, signing with ssh keys, and the plumbing beneath them.
+What is missing is named beside each command below and once more under
+[Still to come](#still-to-come).
 
 ```
 git add          [-A | --no-all | -u] [-n] [-v] [-f] [-N] [--chmod=(+|-)x]
@@ -664,8 +664,9 @@ repository can be a worktree, a linked worktree (a `.git` file), or bare.
 Ref changes are made under a `.lock` file and append a reflog entry, so
 git reads what bash-os writes and the other way round.
 
-A command or option this build does not have exits 129 and says so. It is
-never silently ignored.
+An option this build does not have is refused, never silently ignored: with
+129 and the usage, or with 128 and a message that names it. A command it does
+not have ends with 1, as git's does.
 
 `git config` reads and writes the files git reads and writes, with its options
 (`--get`, `--unset`) and with its verbs (`get`, `set`). `--type` reads a value
@@ -707,8 +708,8 @@ everything as it is, `--allow-empty` records a mail without a patch, as
 `--empty=keep` does from the start, and `--show-current-patch` shows the one
 it stopped at. Names and subjects may be encoded words, headers may be folded
 or stand at the top of the text, and the text may be quoted-printable or
-base64, in another encoding, or in several parts. With `-3` a patch that does
-not fit stops like any other: nothing is merged here.
+base64, in another encoding, or in several parts. What `-3` does with a patch
+that does not fit is described with the merges below.
 
 `git format-patch` writes each commit out as mail, the way a patch is
 sent: the magic `From <id> Mon Sep 17 00:00:00 2001` line, who wrote it
@@ -742,9 +743,9 @@ every way but `remerge`. `git diff` also takes `A..B`, `A...B`, `A^!`,
 `--merge-base`, two blobs, and one commit against several. `git diff --cc` with
 one commit shows a file of the working tree against the index and that commit.
 
-Not there: `-B`, `-O`, `--output`, `--output-indicator-*`, `--color-moved`,
-`--submodule`, `--anchored`, `--ext-diff`, `--textconv`, `--no-index`, and a
-blob against a file. They are refused, not passed over.
+Not there: `-B`, `-O`, `--output-indicator-*`, `--color-moved`, `--anchored`,
+`--ext-diff`, `--textconv`, and a blob against a file. They are refused, not
+passed over.
 
 `git reflog` is `git log -g --abbrev-commit --pretty=oneline` and takes the
 options of `git log`; in a format `%gd` is the entry's name and `%gs` what it
@@ -996,12 +997,6 @@ back through the rename, with the old name in a column of its own.
 `-s` leaves out the author and the date, `-l` writes the whole id, and
 `-L` narrows it to a range of lines, given by numbers, by a count (`3,+5`)
 or by a pattern (`/^main/,+9`), and may be given more than once.
-
-Over this project's own history blame agrees with git on all but about
-one line in four hundred, and those are almost all blank ones: where a
-change can be lined up equally shortly in more than one place, git's line
-diff picks one and this one picks another. It is the same difference as
-the one the patch output has, from the same cause.
 
 A patch comes from outside, so what it names is checked before anything
 is written: a path that climbs above the worktree, one that starts at the
@@ -1412,7 +1407,7 @@ With paths only those are saved and taken back to HEAD. `-S` takes what is
 staged and leaves the rest, `-k` leaves what is staged in place, and
 `--index` brings back what was staged as staged. `git stash branch` starts a
 branch where the stash was taken and pops it there. Choosing the changes by
-hand (`-p`) is refused, and `list` takes no options of `git log`.
+hand (`-p`) is refused. `list` takes the options of `git log`.
 
 `git clean` takes a directory without tracked files as one where all in it
 goes, and else what may go, file by file: ignored files stay without `-x`, and
@@ -1612,7 +1607,7 @@ repository, so `rev-list --objects` leaves it out, as git's does.
 `git rev-list --objects` writes the commits first and then the tags, trees and
 files, each once and with the path it was found at; it also takes a tree or a
 file by itself (`HEAD:docs`), and with paths names only what lies under them.
-`--parents` cannot be combined with paths yet.
+`--objects`, `--parents` and paths together are refused.
 
 `git rebase` replays what a branch has that its upstream does not, one
 commit at a time, each replay being the same three-way merge a cherry-pick
@@ -1732,9 +1727,8 @@ was last seen here, or as `<expect>` says. The `pre-push` hook is run.
 
 At the far end `receive.denyDeletes`, `receive.denyDeleteCurrent`,
 `receive.denyCurrentBranch` and `receive.denyNonFastForwards` are followed,
-the last but one for linked worktrees too; `updateInstead` is refused. Still
-missing are `--atomic`, `--mirror`, `--prune`, `--porcelain`, `--follow-tags`
-and push options. `transfer.hideRefs`, `receive.hideRefs` and
+the last but one for linked worktrees too; `updateInstead` is refused, and so is
+the push that would need it. `transfer.hideRefs`, `receive.hideRefs` and
 `uploadpack.hideRefs` keep refs from the other side, and a push cannot change
 a hidden one; `receive.maxInputSize` limits a push.
 
@@ -1746,10 +1740,9 @@ The pushing end refuses two things before it sends anything, the way git
 does, and tells them apart the way git does: a tip it has never seen
 wants fetching first, and one it has seen but not built on would lose
 commits. A push may only move a branch forward, and is refused into a branch the far end has checked out,
-with git's words for both. It takes a path as readily as the name of a
-remote, and records a tracking ref only for the one that has a name to
-record it under. A URL is refused rather than half-attempted: the
-protocols over a network are the phase after this one.
+with git's words for both. It takes a path or a URL as readily as the name
+of a remote, and records a tracking ref only for the one that has a name to
+record it under.
 
 A clone takes the branch it was asked for with `-b`, leaves the working
 tree alone with `--no-checkout`, and calls the remote what `--origin`
@@ -2079,12 +2072,15 @@ writes nothing. git goes on in some of these cases: with a branch file it may
 not read, its `reset --hard` empties the working tree.
 
 When the file of the current branch is empty or holds something else than an
-id, as after a power failure, `checkout`, `switch` and `reset` go to a commit
-or another branch that they name, with the usual look at changes of your own.
-`git reset --soft COMMIT` writes the file of the branch again, which git
-refuses. All other commands stop and name the commit that the reflog of the
-branch has last. `branch -M` and `-C` do not write over a damaged branch either;
-git does, and its reflog is lost.
+id, as after a power failure, `git reset --soft COMMIT` writes it again and leaves
+the index and the files as they are; so does `git update-ref refs/heads/BRANCH
+COMMIT`. git refuses both. `status`, `diff`, `add` and `commit` stop and name the
+commit that the reflog of the branch has last. `log`, `show` and `tag` stop
+without naming it. `checkout`, `switch` and `reset` also go to another commit or
+branch that they name. As nobody can say then what you have changed, `checkout`
+and `switch` take every file that is different there for changed, and stop unless
+`-f` is given. `branch -M` and `-C` do not write over a damaged branch either; git
+does when its file is empty, and its reflog is lost.
 
 When a file with ignore rules cannot be read, `add` of new files, `clean`
 without `-x` and `stash -u` refuse, as nobody can say which files are ignored.
@@ -2330,16 +2326,29 @@ message and changes nothing.
 
 ## Still to come
 
-All four phases of the port are in, and so is what each of them named:
-the everyday commands, history editing, remotes over a path and over
-HTTP, and ssh and signing — and, since then, what everyday use asked for
-next: the log's dates, decorations and filters, the two that read a diff,
-the listings in full, and describe, shortlog, grep, apply, format-patch,
-am, blame, `log --follow`, `diff -R`, `reflog --format=`, count-objects,
-fsck, prune, repack, gc, notes, bisect, archive and bundle.
+What this build says no to is named where the command is described. The ones
+met most often:
 
-What is not here yet: the parts of git this build says no to outright,
-which are listed below, and whatever the next use of it turns up.
+- choosing changes by hand: `add -p`, `-i` and `-e`, `commit -p`, `reset -p`,
+  `checkout -p`, `stash -p`, `clean -i`
+- `checkout` and `switch` with `-m` or `--conflict=`, `checkout --ours` and
+  `--theirs`, and `checkout --recurse-submodules`
+- `rebase` with `--apply`, `--autosquash`, `--signoff` or the options for dates
+- `merge` of several commits at once, or with `-S`
+- `apply` with `-3`, `-v`, `-C<n>`, `--whitespace=`, `--directory=`, `--reject`,
+  `--recount`, `--include=` or `--exclude=`, and `am --reject`
+- `log` with `--simplify-merges`, `--decorate-refs=`, `--remerge-diff` or
+  `--use-mailmap`
+- `git -P`, `--bare`, `--exec-path`, `--namespace=`, `--no-optional-locks`,
+  `--literal-pathspecs` and the others like it
+- `archive` in another format than tar, and `archive --remote=`
+
+These commands of git are not here: `check-mailmap`, `check-ref-format`,
+`commit-graph`, `daemon`, `difftool`, `fast-export`, `fast-import`,
+`filter-branch`, `hook`, `interpret-trailers`, `maintenance`, `merge-tree`,
+`mergetool`, `mktag`, `mktree`, `multi-pack-index`, `range-diff`, `refs`,
+`replace`, `request-pull`, `rerere`, `show-branch`, `stripspace`,
+`update-server-info`, `version`, and a few that only git's own scripts use.
 
 Three things git writes beside a pack are not written here: the reverse
 index (`.rev`), a bitmap index, and the cruft pack git puts recent
@@ -2364,9 +2373,9 @@ stops a move that would overwrite it.
 
 What is left out was left out on purpose. A repository whose objects are
 named by SHA-256 is refused rather than half read. `git://` is not spoken
-at all, and neither is dumb HTTP. Reftable, partial clones, the split index, `add -p` and GPG signatures — as against
-the ssh signatures this build does make and check — are all outside what
-this port set out to do.
+at all, and neither is dumb HTTP. Reftable, partial clones, the split index and
+an index of version 4 are outside what this port set out to do. An OpenPGP
+signature is made by the program `gpg` where there is one, but not checked.
 
 The plan, including what each phase must match, is in the implementation
 document for the port.
