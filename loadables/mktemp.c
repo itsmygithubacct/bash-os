@@ -314,18 +314,20 @@ mktemp_builtin (WORD_LIST *list)
                      bos_q (shown ? shown : template), strerror (errno));
         rc = EXECUTION_FAILURE;
     } else {
-        puts (path);
-        if (varname) {
+        /* A name that nobody got to read is of no use: take back what was
+           made for it. */
+        if (puts (path) == EOF || fflush (stdout) == EOF) {
+            mkt_err (0, "write error: %s%s", strerror (errno), "");
+            if (!uflag)
+                remove (path);
+            rc = EXECUTION_FAILURE;
+        } else if (varname) {
             SHELL_VAR *v = builtin_bind_variable ((char *) varname, path, 0);
             if (v == 0 || readonly_p (v) || noassign_p (v)) {
                 builtin_error ("%s: cannot set variable", varname);
                 rc = EXECUTION_FAILURE;
             }
         }
-    }
-    if (fflush (stdout) == EOF) {
-        mkt_err (0, "write error: %s%s", strerror (errno), "");
-        rc = EXECUTION_FAILURE;
     }
     free (shown);
     free (path);

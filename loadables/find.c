@@ -243,9 +243,13 @@ bf_parse_when (const char *s, time_t *out)
     };
     /* strptime's %Y takes "03/01/25" as the year 3. Dates that do not start
        with a four-digit year are left to the shared date parser. */
-    int full_year = strspn (s, "0123456789") >= 4;
+    size_t first = strspn (s, "0123456789");
+    int full_year = first >= 4;
     for (int i = 0; fmts[i]; i++) {
         if (fmts[i][1] == 'Y' && !full_year) continue;
+        /* A day without separators has all its eight digits: "991231" is of
+           1999, and "123456" is no day. */
+        if (!strcmp (fmts[i], "%Y%m%d") && first != 8) continue;
         struct tm tm;
         memset (&tm, 0, sizeof tm);
         int time_only = fmts[i][1] == 'H';

@@ -189,6 +189,16 @@
       "script": "mkdir t && cd t\nf=$(mktemp -p . a.XXXX --suffix=.txt) && [[ $f == ./a.????.txt && -f $f ]] && echo suffix-after\ng=$(mktemp b.XXXX -p .) && [[ $g == ./b.???? && -f $g ]] && echo p-after\nh=$(mktemp c.XXXX -d) && [[ -d $h ]] && echo d-after\nPOSIXLY_CORRECT=1 mktemp e.XXXX -d 2>/dev/null || echo posix-rc=$?\ncd .. && rm -rf t",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "name-that-cannot-be-written",
+      "kind": "contract",
+      "purpose": "What was made is removed again when its name cannot be written.",
+      "requires": [],
+      "script": "set +e; export LC_ALL=C; mkdir t; export TMPDIR=$PWD/t\nn() { set -- t/* t/.[!.]*; c=0; for f; do [ -e \"$f\" ] && c=$((c+1)); done; echo \"left: $c\"; }\nmktemp > /dev/full 2>/dev/null; echo $?; n\nmktemp -d > /dev/full 2>/dev/null; echo $?; n\nmktemp -p t aXXXXXX.x > /dev/full 2>/dev/null; echo $?; n\nmktemp -d t/bXXXXXX > /dev/full 2>/dev/null; echo $?; n\nmktemp -u > /dev/full 2>/dev/null; echo $?; n\nmktemp >&- 2>/dev/null; echo $?; n\nf=$(mktemp); echo $?; [ -f \"$f\" ]; echo $?; n\nexit 0",
+      "expected_status": 0,
+      "stdout": "1\nleft: 0\n1\nleft: 0\n1\nleft: 0\n1\nleft: 0\n1\nleft: 0\n1\nleft: 0\n0\n0\nleft: 1\n",
+      "stderr": "empty"
     }
   ]
 }

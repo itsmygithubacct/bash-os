@@ -1179,6 +1179,10 @@ bd_parse_items (const char *s, const struct timespec *now,
             year_digits = d;
             continue;
         }
+        /* A comma separates words, a weekday or a written-out day from what
+           follows; after a day or a time in bare digits it is an error. */
+        if (*bd_skip_space (p) == ',')
+            return -1;
         if (d > 4) {
             if (dates++)
                 return -1;
@@ -1313,13 +1317,18 @@ bd_parse_d (const char *s, const struct timespec *now,
     const int fmt_zulu[] = { 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0 };
     const int fmt_terminal_ok[] = { 0, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1 };
     /* strptime reads "26-3-1" as year 26. A blank in its format also matches
-       nothing, so "2026-03-210" would be day 21 at hour 0. Both go to
-       bd_parse_items, which sees whole numbers. */
+       nothing, so "2026-03-210" would be day 21 at hour 0. Its numbers may
+       be short and have blanks before them, so "%Y%m%d" would take "123456",
+       "1 2 3" and "991231" for days of the years 1234, 1 and 9912. All these
+       go to bd_parse_items, which sees whole numbers. */
     struct tm probe;
     memset (&probe, 0, sizeof probe);
     const char *day_end = strptime (s, "%Y-%m-%d", &probe);
-    int whole_numbers = (strspn (s, "0123456789") == 2 && s[2] == '-') ||
-                        (day_end && *day_end >= '0' && *day_end <= '9');
+    const char *number = bd_skip_space (s);
+    size_t digits = strspn (number, "0123456789");
+    int whole_numbers = (digits == 2 && number[2] == '-') ||
+                        (day_end && *day_end >= '0' && *day_end <= '9') ||
+                        (digits && digits != 8 && number[digits] != '-');
     for (int i = 0; !whole_numbers && fmts[i]; i++) {
         char *e = strptime (s, fmts[i], &t);
         if (e && fmt_terminal_ok[i] && (*e == '\0' || (*e == 'Z' && e[1] == '\0')

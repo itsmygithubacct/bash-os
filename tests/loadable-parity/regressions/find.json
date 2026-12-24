@@ -896,6 +896,16 @@
         "find",
         "grep"
       ]
+    },
+    {
+      "id": "newermt-days-in-digits",
+      "kind": "contract",
+      "purpose": "-newermt 991231 is a day of 1999, and numbers that are no day are refused.",
+      "requires": [],
+      "script": "set +e; export LC_ALL=C TZ=UTC0\ntouch -d '1999-12-31 12:00' a; touch -d '2026-05-01 12:00' b; touch -d '1990-01-01' c\nfor d in 991231 20000101 260501 123456 '1 2 3' '2026 05 01'; do echo \"== $d\"; find . -type f -newermt \"$d\" 2>/dev/null | sort; echo \"${PIPESTATUS[0]}\"; done\ntouch -d 991231 e; echo $?; touch -d 123456 f 2>/dev/null; echo $?; stat -c '%n %Y' a e; ls\nexit 0",
+      "expected_status": 0,
+      "stdout": "== 991231\n./a\n./b\n0\n== 20000101\n./b\n0\n== 260501\n./b\n0\n== 123456\n1\n== 1 2 3\n1\n== 2026 05 01\n1\n0\n1\na 946641600\ne 946598400\na\nb\nc\ne\n",
+      "stderr": "empty"
     }
   ]
 }

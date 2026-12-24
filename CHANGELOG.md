@@ -33,6 +33,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `date -d`, `touch -d` and `find -newermt` refuse digits that are no day, as Debian's do: `123456` was the year 1234 and
+  `1 2 3` the year 1, with status 0. `991231` is a day of 1999 now, not of the year 9912.
+- `mktemp` removes the file or folder it made when it cannot write its name.
 - **Programs that a built-in command starts get the variables as they are now.** `sort --compress-program`, `tar -I`, `-F`
   and `--checkpoint-action`, `e` of `sed`, `!` of `ex` and `vi`, `LESSOPEN` of `less`, and `ProxyCommand` and `SendEnv` of
   `ssh`, `scp` and `sftp` used those that the shell was started with: a new `export` or `NAME=VALUE COMMAND` was missing,
