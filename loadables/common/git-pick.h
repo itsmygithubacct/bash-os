@@ -95,8 +95,9 @@ git_empty_tree (git_context *ctx, char tree[41])
 static void
 git_sequence_remove (git_context *ctx)
 {
-    static const char *const files[] = { "todo", "head", "opts", "abort-safety",
-                                         NULL };
+    /* The list goes last: as long as it is there, there is something to end. What a
+       write that was cut off has left goes as well. */
+    static const char *const files[] = { "head", "opts", "abort-safety", "todo", NULL };
     char name[64], path[4096];
     for (int i = 0; files[i]; i++) {
         snprintf (name, sizeof name, "sequencer/%s", files[i]);
@@ -110,8 +111,11 @@ git_sequence_exists (git_context *ctx)
 {
     char path[4096];
     struct stat st;
-    return git_state_file (ctx, "sequencer", path, sizeof path) == 0 &&
-           lstat (path, &st) == 0 && S_ISDIR (st.st_mode);
+    /* The list is written last; before it nothing has begun. */
+    if (git_state_file (ctx, "sequencer/todo", path, sizeof path) < 0) return 0;
+    if (lstat (path, &st) == 0) return 1;
+    bgit_told (path, errno);
+    return 0;
 }
 
 /* One of its files as a string the caller frees, or NULL when it is not there. */
@@ -171,7 +175,7 @@ git_sequence_mark (git_context *ctx)
     char head[41] = "", line[64] = "";
     if (bgit_ref_resolve (&ctx->repo, "HEAD", head, NULL) == 0)
         snprintf (line, sizeof line, "%s\n", head);
-    return git_write_state_file (ctx, "sequencer/abort-safety", line);
+    return git_try_state_file (ctx, "sequencer/abort-safety", line);
 }
 
 /* Has HEAD stayed where the last step left it? */
@@ -211,7 +215,7 @@ git_sequence_write_options (git_context *ctx, const struct git_pick *pick)
         git_text_printf (&text, "\tstrategy-option = %s\n", pick->favor[i]);
     if (text.n) {
         git_text_insert (&text, 0, "[options]\n", 10);
-        rc = git_write_state_file (ctx, "sequencer/opts", text.s);
+        rc = git_try_state_file (ctx, "sequencer/opts", text.s);
     }
     free (text.s);
     return rc;
@@ -268,7 +272,7 @@ git_sequence_write_todo (git_context *ctx, const struct git_pick *pick,
         git_text_printf (&text, "%s %s %s\n", pick->reverting ? "revert" : "pick",
                          abbreviated, subject);
     }
-    int rc = git_write_state_file (ctx, "sequencer/todo", text.s);
+    int rc = git_try_state_file (ctx, "sequencer/todo", text.s);
     free (text.s);
     return rc;
 }
@@ -986,8 +990,17 @@ git_pick_abort (git_context *ctx, struct git_pick *pick)
     char head[41], id[41];
     char *start = git_sequence_read (ctx, "sequencer/head");
     if (!start) {
-        if (!git_read_state_id (ctx, "CHERRY_PICK_HEAD", id) &&
-            !git_read_state_id (ctx, "REVERT_HEAD", id)) {
+        int one = git_read_state_id (ctx, "CHERRY_PICK_HEAD", id) ||
+                  git_read_state_id (ctx, "REVERT_HEAD", id);
+        if (!one && git_sequence_exists (ctx)) {
+            /* Something was ending it already, and was ended itself. */
+            fflush (stdout);
+            fputs ("warning: You seem to have moved HEAD. Not rewinding, check your "
+                   "HEAD!\n", stderr);
+            git_sequence_remove (ctx);
+            return 0;
+        }
+        if (!one) {
             git_pick_error ("no cherry-pick or revert in progress");
             return git_pick_failed (pick);
         }
@@ -995,7 +1008,9 @@ git_pick_abort (git_context *ctx, struct git_pick *pick)
             git_pick_error ("cannot abort from a branch yet to be born");
             return git_pick_failed (pick);
         }
-        return git_pick_reset (ctx, head) < 0 ? GIT_EXIT_FATAL : 0;
+        if (git_pick_reset (ctx, head) < 0) return GIT_EXIT_FATAL;
+        git_sequence_remove (ctx);
+        return 0;
     }
     int bad = strlen (start) < 40;
     snprintf (head, sizeof head, "%.40s", start);
@@ -1111,12 +1126,13 @@ git_pick_start (git_context *ctx, struct git_pick *pick, WORD_LIST *names)
         git_unmerged_error (pick->reverting ? "Reverting" : "Cherry-picking");
     else if (!have_head) git_pick_error (pick->reverting ? "can't revert as initial commit"
                                                          : "can't cherry-pick into empty head");
-    else if (git_state_file (ctx, "sequencer", path, sizeof path) < 0 ||
+    else if (git_sequence_remove (ctx),
+             git_state_file (ctx, "sequencer", path, sizeof path) < 0 ||
              mkdir (path, 0777) < 0)
         git_pick_error ("could not create sequencer directory '%s': %s", path,
                         strerror (errno));
     else {
-        status = git_write_state_file (ctx, "sequencer/head", head) < 0 ||
+        status = git_try_state_file (ctx, "sequencer/head", head) < 0 ||
                  git_sequence_write_options (ctx, pick) < 0
                  ? git_sequence_unwritten (ctx, pick, 1) : git_pick_all (ctx, pick, ids, n, 1);
         free (ids);
