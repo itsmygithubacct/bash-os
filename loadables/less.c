@@ -954,6 +954,25 @@ bl_ask (const char *question)
     return key;
 }
 
+/* What to do with the log file NAME: 'O' to write it anew, 'A' to add to it,
+   'D' for no log, 'Q' to leave. One that is there is asked about; without a
+   terminal it stays as it is. */
+static int
+bl_log_question (const char *name)
+{
+    struct stat st;
+    char q[4200];
+    if (stat (name, &st) != 0) return 'O';
+    snprintf (q, sizeof q, "Warning: \"%s\" exists; Overwrite, Append, Don't log, or Quit? ", name);
+    for (int answer = bl_ask (q);; )
+    {
+        if (answer < 0) return 'D';
+        if (answer == BL_KEY_INTR || answer == 'Q') return 'Q';
+        if (answer > 0 && answer < 0x80 && strchr ("OoAaDd", answer)) return answer & ~0x20;
+        answer = bl_ask ("Overwrite, Append, Don't log, or Quit? (Type \"O\", \"A\", \"D\" or \"Q\") ");
+    }
+}
+
 /* Options, from LESS and then the command line, as less(1) reads them. */
 typedef struct {
     int rows, chop, numbers, quit_if_one;
@@ -3597,6 +3616,24 @@ bl_examine_words (const char *text, int *n, char oq, char cq)
     if (v) v[cnt] = NULL;
     *n = cnt;
     return v;
+}
+
+/* The name typed for a log file, in its place: without the blanks around it,
+   "~", a variable and quotes read as the shell reads them. Blanks inside of it
+   belong to it. */
+static void
+bl_log_name (char *name, size_t size)
+{
+    int n = 0;
+    size_t len;
+    char *start = name + strspn (name, " \t");
+    memmove (name, start, strlen (start) + 1);
+    for (len = strlen (name); len && (name[len - 1] == ' ' || name[len - 1] == '\t'); ) name[--len] = '\0';
+    char mark = *name == '\'' && len > 1 && name[len - 1] == '\'' ? '\'' : '"';
+    char **words = bl_examine_words (name, &n, mark, mark);
+    if (n == 1) snprintf (name, size, "%s", words[0]);
+    for (int i = 0; i < n; i++) free (words[i]);
+    free (words);
 }
 
 /* Why :e cannot show PATH, as less 668 says it (r92-a2-009): written to
@@ -7069,14 +7106,21 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         {
             /* Save piped input. */
             char path[4096];
-            if (bl_prompt_files (tty, "log file: ", path, sizeof path) == 0 && path[0])
+            int named = bl_prompt_files (tty, "log file: ", path, sizeof path) == 0, answer = 'D';
+            if (named) bl_log_name (path, sizeof path);
+            if (named && path[0]) answer = bl_log_question (path);
+            if (answer == 'Q') break;
+            if (answer != 'D')
             {
                 if (bl_pending_fd >= 0 && bl_fill_all (file, &input_open) < 0) { change_file = -1; break; }
                 bl_pending_cut = 0;
                 bl_intr = 0;
-                FILE *fp = fopen (path, "w");
-                if (fp) { bl_write_text (fp, file, (bl_spot) { 0, 0 }, (bl_spot) { file->n, 0 }); fclose (fp); }
-                else notice = "Cannot write to file  (press RETURN)";
+                FILE *fp = fopen (path, answer == 'A' ? "a" : "w");
+                int bad = !fp;
+                if (fp) bl_write_text (fp, file, (bl_spot) { 0, 0 }, (bl_spot) { file->n, 0 });
+                if (fp) bad = ferror (fp) != 0;
+                if (fp && fclose (fp) != 0) bad = 1;
+                if (bad) notice = "Cannot write to file  (press RETURN)";
             }
         }
         else if (c == 's')
@@ -8295,26 +8339,11 @@ less_builtin (WORD_LIST *list)
                    asks first, and -O replaces it without asking
                    (r92-a2-008). Without a terminal to ask, nothing is
                    logged. */
-                struct stat lst;
-                int answer = 'O', lfd = -1;
-                if (!o.log_over && stat (o.logfile, &lst) == 0)
-                {
-                    char q[4200];
-                    snprintf (q, sizeof q, "Warning: \"%s\" exists; Overwrite, Append, Don't log, or Quit? ",
-                              o.logfile);
-                    answer = bl_ask (q);
-                    while (!(answer > 0 && answer < 0x100 && strchr ("OoAaDdQ", answer)))
-                    {
-                        if (answer < 0) { answer = 'D'; break; }
-                        if (answer == BL_KEY_INTR) { answer = 'Q'; break; }
-                        answer = bl_ask ("Overwrite, Append, Don't log, or Quit? "
-                                         "(Type \"O\", \"A\", \"D\" or \"Q\") ");
-                    }
-                }
+                int answer = o.log_over ? 'O' : bl_log_question (o.logfile), lfd = -1;
                 if (answer == 'Q') break;
-                if (answer == 'O' || answer == 'o')
+                if (answer == 'O')
                     lfd = open (o.logfile, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-                else if (answer == 'A' || answer == 'a')
+                else if (answer == 'A')
                     lfd = open (o.logfile, O_WRONLY | O_APPEND);
                 if (lfd >= 0)
                 {
@@ -8322,7 +8351,7 @@ less_builtin (WORD_LIST *list)
                         if (write (lfd, ls.v[i], ls.len[i]) < 0) break;
                     close (lfd);
                 }
-                else if (answer != 'D' && answer != 'd')
+                else if (answer != 'D')
                 {
                     char m[4200];
                     snprintf (m, sizeof m, "Cannot write to \"%s\"\nPress RETURN to continue ", o.logfile);

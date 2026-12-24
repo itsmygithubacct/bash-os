@@ -134,6 +134,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git` under a limit on memory (`ulimit -v`) says "fatal: out of memory" where it could end with a segmentation fault, because its stack had no room left to grow.
 - `git update-ref --stdin` reads orders for many refs: `update`, `create`, `delete`, `verify` and their `symref-` forms, `option no-deref`, and `start`, `prepare`, `commit` and `abort`, with `-z` too. All of them come true or none. `--no-deref` and `--create-reflog` are there as well, a branch cannot be set to what is no commit, and a delete that takes away the branch HEAD is on is noted in the log of HEAD.
 - `git gc` beside `git pack-refs` no longer ends with 128 because the folder of a ref went away just then.
+- **`s` in `less` asks before it writes over a file that is there**; it did so without a word. `s out` saves to `out` and no longer to a name with a blank in front, and `~`, `$HOME` and quotes in the name are read as in less 668. A full disk is told.
 
 ## 0.1.9 — 2026-12-23
 
