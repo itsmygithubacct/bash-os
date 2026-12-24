@@ -102,11 +102,11 @@ with tempfile.TemporaryDirectory(prefix='ssh-input-',
             assert time.monotonic() < deadline and server.poll() is None, said
             said.extend(os.read(server.stderr.fileno(), 4096))
 
-        def shell(script, *args, **more):
+        def shell(script, *args, its_env=None, **more):
             return subprocess.run(
                 [str(binary), '--noprofile', '--norc', '-c', script, '_', port,
                  account.pw_name, str(tmp/'id'), *map(str, args)],
-                env=env, capture_output=True, timeout=30, **more)
+                env=its_env or env, capture_output=True, timeout=30, **more)
 
         got = shell('ssh master 127.0.0.1 -p "$1" -l "$2" -i "$3" -S "$4" --persist yes',
                     tmp/'master')
@@ -139,8 +139,10 @@ with tempfile.TemporaryDirectory(prefix='ssh-input-',
                     (tmp/'there').unlink()
         shell('ssh -O exit -S "$4"', tmp/'master')
 
-        # A relay that goes on after the end of its input, as nc does: a
-        # signal has to end it, and not only a shell in front of it.
+        # A relay that goes on after the end of its input, as nc does. What
+        # ends it is the end of the connection at the server, so ssh has to
+        # say that it goes, and must not wait for one that is not ended by a
+        # signal. HERE is written once the relay has come to its end.
         (tmp/'relay').write_text("""import os, select, socket, sys
 s = socket.create_connection(('127.0.0.1', int(sys.argv[1])))
 ways = {0: (lambda: os.read(0, 65536), s.sendall), s: (lambda: s.recv(65536), lambda d: os.write(1, d))}
@@ -148,14 +150,50 @@ while s in ways:
     for f in select.select(list(ways), [], [])[0]:
         data = ways[f][0]()
         ways[f][1](data) if data else ways.pop(f)
+open(sys.argv[2], 'w').close()
 """)
-        try:
-            got = shell('ssh -F none -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o IdentitiesOnly=yes '
-                        '-o ProxyCommand="$4 -I $5 %p" -i "$3" -p "$1" -l "$2" 127.0.0.1 "echo in; exit 3" < /dev/null',
-                        sys.executable, tmp/'relay')
-            check(got.returncode == 3 and got.stdout == b'in\n', 'a ProxyCommand', got.returncode, got.stdout, got.stderr[-300:])
-        except subprocess.TimeoutExpired:
-            check(False, 'a ProxyCommand that has to be ended')
+        relay = f"'{sys.executable}' -I '{tmp}/relay' %p '{tmp}/here'"
+        (tmp/'script').write_text(f"#!/bin/sh\n{relay.replace('%p', '$1')}\n")
+        (tmp/'script').chmod(0o700)
+        big = BIG//2
+        through = ('ssh -F none -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o IdentitiesOnly=yes '
+                   '-o LogLevel=ERROR -o ProxyCommand="$4" -i "$3" -p "$1" -l "$2" 127.0.0.1 "$5"')
+        # Which of them has to come to its end by itself, as no signal reaches it
+        for command, itself in (
+                (relay, False), (f'env A=b {relay}', False),
+                (f'nohup {relay}', True), (f'sh -c "trap \'\' HUP; {relay}; :"', True),
+                (f'sh -c "{relay}; :"', True), (f'{relay} | cat', True), (f"'{tmp}/script' %p", True)):
+            for its_shell in (None, '/bin/sh', '/bin/bash'):
+                (tmp/'here').unlink(missing_ok=True)
+                its_env = {**env, **({'SHELL': its_shell} if its_shell else {})}
+                try:
+                    got = shell(through, command, f'head -c {big} /dev/zero; exit 3', its_env=its_env,
+                                stdin=subprocess.DEVNULL)
+                    check(got.returncode == 3 and got.stdout == bytes(big), 'ProxyCommand', command, its_shell,
+                          got.returncode, len(got.stdout), got.stderr[-300:])
+                except subprocess.TimeoutExpired:
+                    check(False, 'ssh does not end before its ProxyCommand', command, its_shell)
+                if itself:
+                    deadline = time.monotonic() + 10
+                    while not (tmp/'here').exists() and time.monotonic() < deadline:
+                        time.sleep(.02)
+                    check((tmp/'here').exists(), 'a ProxyCommand is left running', command, its_shell)
+        # The last bytes that go there arrive
+        data = b'0123456789abcde\n'*(big//16)
+        (tmp/'in').write_bytes(data)
+        with open(tmp/'in', 'rb') as given:
+            got = shell(through, f'nohup {relay}', f"cat > '{tmp}/there'; exit 5", stdin=given)
+        check(got.returncode == 5 and (tmp/'there').read_bytes() == data, 'input through a ProxyCommand',
+              got.returncode, got.stderr[-300:])
+        # Much both ways at once: the relay writes to us while we write to it
+        for _ in range(8):
+            try:
+                with open(tmp/'in', 'rb') as given:
+                    got = shell(through, relay, 'cat; exit 6', stdin=given)
+                check(got.returncode == 6 and got.stdout == data, 'both ways through a ProxyCommand',
+                      got.returncode, len(got.stdout), got.stderr[-300:])
+            except subprocess.TimeoutExpired:
+                check(False, 'ssh and its ProxyCommand wait for each other')
     finally:
         if server.poll() is None:
             os.killpg(server.pid, signal.SIGTERM)

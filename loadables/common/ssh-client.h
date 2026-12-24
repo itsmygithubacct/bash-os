@@ -3639,6 +3639,10 @@ again:
     oc_say (OC_DEBUG, "Authenticating to %s:%d as '%s'", oc.host, oc.port, oc.user);
     if (ssh_connect (sc.session) != SSH_OK)
         sc_lost ();
+    /* A helper that writes to us does not read from us just then, so a write
+       that waits for it would wait forever. */
+    if (sc.helper)
+        fcntl (sc.fd, F_SETFL, fcntl (sc.fd, F_GETFL) | O_NONBLOCK);
     const char *kex = ssh_get_kex_algo (sc.session), *in = ssh_get_cipher_in (sc.session), *out = ssh_get_cipher_out (sc.session);
     const char *in_mac = ssh_get_hmac_in (sc.session), *out_mac = ssh_get_hmac_out (sc.session);
     oc_say (OC_DEBUG, "kex: algorithm: %s", kex ? kex : "");
@@ -3786,13 +3790,26 @@ oc_run (WORD_LIST *list, int in_child)
         }
         if (sc.session) {
             ssh_set_blocking (sc.session, 1);
+            /* After an error libssh has closed it, and the number may be that
+               of another file by now. */
+            if (ssh_get_fd (sc.session) != sc.fd)
+                sc.fd = -1;
+            /* So the last words are said if there is room for them, and nobody
+               who does not listen is waited for. */
+            if (sc.fd >= 0)
+                fcntl (sc.fd, F_SETFL, fcntl (sc.fd, F_GETFL) | O_NONBLOCK);
             ssh_disconnect (sc.session);
-            ssh_free (sc.session);
-        } else if (sc.fd >= 0)
+        }
+        /* Otherwise libssh leaves a socket open that it was given. */
+        if (sc.fd >= 0)
             close (sc.fd);
+        if (sc.session)
+            ssh_free (sc.session);
         if (sc.helper > 0) {
             kill (sc.helper, SIGHUP);
-            waitpid (sc.helper, NULL, 0);
+            /* One that goes on all the same, as after nohup, is left alone. */
+            for (int i = 0; i < 20 && !waitpid (sc.helper, NULL, WNOHANG); i++)
+                poll (NULL, 0, 10);
         }
     } else
         for (struct sc_listener *l = sc.listeners; l; l = l->next)

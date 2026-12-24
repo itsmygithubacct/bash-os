@@ -25,6 +25,7 @@
 #include <string.h>
 #include <strings.h>
 #include <stdlib.h>
+#include <fcntl.h>
 extern char *strdup(const char *);
 
 #include <stdio.h>
@@ -848,6 +849,14 @@ ssh_disconnect(ssh_session session)
             goto error;
         }
 
+#ifndef _WIN32
+        /* Nothing polls after this, so a client writes it here, or it is never
+         * sent. Not where that could block. */
+        if (session->client &&
+            (fcntl(ssh_socket_get_fd(session->socket), F_GETFL) & O_NONBLOCK)) {
+            ssh_socket_set_write_wontblock(session->socket);
+        }
+#endif
         ssh_packet_send(session);
         ssh_session_socket_close(session);
     }

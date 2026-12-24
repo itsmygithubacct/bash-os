@@ -34,6 +34,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `ssh` with a `ProxyCommand` says to the server that it goes and closes the connection before it ends the command, and does not wait for one that goes on, as after
+  `nohup`. Before, `sh -c 'nc %h %p'`, a pipe or a script left `nc` running. Much data both ways at once no longer makes `ssh` and `nc` wait for each other forever.
 - **`curl -C - -O -J` put the rest of one document behind another file.** It went on where the file named in the address ended, but wrote to the file that the server named, with status 0. As with Debian's curl, `-C -` and `-J` cannot be combined, and with `-C NUMBER` a name from the server ends with status 23; nothing is written.
 - **`wget` kept only the last piece of a file when a connection broke.** With `--start-pos` each new try emptied the file; with `--content-disposition`,
 - **`wget` took a document over https that was cut off for a whole one.** When the server gave no length and the connection ended without the word of TLS for the end, the first part of the document was kept with status 0. It is now asked for again, and the status is 4 when it stays so. A server that gives a length or a last chunk may still just close the connection.
