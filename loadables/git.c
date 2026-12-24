@@ -483,6 +483,7 @@ static void git_commit_shown (git_context *ctx, unsigned char **data, size_t *le
 static const char *git_encoding_wanted;
 static int git_encoding_shown;
 static void git_convert_forget_index (void);
+static void git_convert_without_index (void);
 static void git_convert_finish (void);
 static void git_convert_in (const char *, int, unsigned char **, size_t *);
 static char git_convert_ref[1024], git_convert_treeish[41];
@@ -2019,6 +2020,7 @@ git_hash_filter (git_context *ctx, const char *name, int write, unsigned char **
              git_path_join_prefix (ctx->prefix, name, place, sizeof place) < 0)
         return;
     else name = place;
+    git_convert_without_index ();
     bgit_convert_in (name, BGIT_CONVERT_NAMED |
                      (write ? BGIT_CONVERT_WRITE | BGIT_CONVERT_TELL : 0), data, len);
 }
@@ -37234,9 +37236,9 @@ git_eol_attribute (git_context *ctx, const char *path,
             else if (!strcmp (name, "crlf")) crlf = state.values[i].value;
             else if (!strcmp (name, "eol")) eol = state.values[i].value;
         }
-        if (!text) text = crlf;                  /* what it used to be called */
-        if (text && !strcmp (text, "input")) { text = "set"; eol = "lf"; }
+        text = git_convert_text_word (text, crlf);
         if (eol && strcmp (eol, "lf") && strcmp (eol, "crlf")) eol = NULL;
+        if (text && !strcmp (text, "input") && !eol) eol = "lf";
         if (text && !strcmp (text, "unset")) snprintf (out, size, "-text");
         else if (text || eol)
             snprintf (out, size, "%s%s%s",

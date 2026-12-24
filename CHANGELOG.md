@@ -19,6 +19,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `git hash-object` no longer looks into the index, so a file with CRLF gets the same ID as from Debian's. `git ls-files --eol` shows `eol=crlf` beside `crlf=input`, and nothing for a value of `text` that has no meaning.
 - `core.logAllRefUpdates` is heeded: `false` begins no reflogs, `always` begins them for every ref, and a bare repository has none unless it is told to. `git init` leaves the setting to yours, and `git branch --create-reflog` begins a log in any case.
 - `git worktree repair` wrote a `.git` file into the folder above when the file `gitdir` of a worktree did not name one.
 - `git gc` ended with a segmentation fault when a ref right below `refs/`, such as `refs/x`, had a reflog, before it packed anything.

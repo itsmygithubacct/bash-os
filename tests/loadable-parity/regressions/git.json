@@ -3930,6 +3930,20 @@
       "timeout": 15
     },
     {
+      "id": "git-eol-words-and-hash-object",
+      "kind": "parity",
+      "purpose": "words of text, crlf and eol together; hash-object does not look into the index, neither for CRLF nor for .gitattributes",
+      "requires": [
+        "git",
+        "rm",
+        "tr"
+      ],
+      "script": "exec 2>&1; set +e; export HOME=$PWD GIT_CONFIG_NOSYSTEM=1; git init -q r; cd r; printf 'a\\r\\nb\\r\\n' > cr; printf 'a\\r\\nb\\n' > mix; git add cr mix\nfor a in text=auto text=foo 'crlf=input eol=crlf' 'crlf=input eol=x' 'text=foo crlf=input' 'text=input' '-text eol=lf' 'eol=crlf'; do echo \"* $a\" > .gitattributes; echo \"## $a\"; for c in false true input; do git -c core.autocrlf=$c hash-object cr mix; done; git ls-files --eol cr mix | tr -s ' \\t' ' '; done\necho '* text' > .gitattributes; git add .gitattributes; rm .gitattributes; git -c core.safecrlf=true hash-object -w cr; git -c core.autocrlf=input -c core.safecrlf=true hash-object -w cr; echo $?; git -c core.safecrlf=false add --renormalize cr; git ls-files -s cr; cd ..; rm -r -f r",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
       "id": "git-index-sparse",
       "kind": "parity",
       "purpose": "a sparse index, with whole folders as one entry, is read and its files are kept; git mv --sparse moves into and out of such folders; update-index --refresh goes by the options before it",
