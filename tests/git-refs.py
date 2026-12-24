@@ -310,4 +310,96 @@ with tempfile.TemporaryDirectory(prefix='git-refs-') as directory:
     check(done.returncode == 128 and not (tmp/'odd-clone').exists(), 'names in the way of each other',
           done.returncode, done.stderr)
 
+# What is in the way of a ref counts the same for one with a file and one that
+# is in packed-refs only: a lock of it, a folder with nothing in it, a line of
+# packed-refs that is none.
+with tempfile.TemporaryDirectory(prefix='git-refs.') as folder:
+    tmp = Path(folder)
+    far = tmp/'far'
+    git(tmp, 'init', '-q', '-b', 'main', str(far))
+    git(far, 'commit', '-q', '--allow-empty', '-m', 'one')
+    for name in ('a', 'b', 'd/x'):
+        git(far, 'branch', name)
+    git(tmp, 'clone', '-q', str(far), str(tmp/'start'))
+    for name in ('one', 'two', 'd/s'):
+        git(tmp/'start', 'branch', '--no-track', name)
+        git(tmp/'start', 'tag', f't/{name}')
+    git(far, 'branch', '-D', 'a', 'd/x')
+
+    def state(where):
+        return (git(where, 'for-each-ref'), git(where, 'remote'), git(where, 'symbolic-ref', 'HEAD'))
+
+    def outcome(kind, hinder, words, number):
+        got = []
+        for who in ('ours', 'git'):
+            where = tmp/f'{who}-{number}'
+            subprocess.run(['cp', '-a', str(tmp/'start'), str(where)], check=True)
+            if kind == 'packed':
+                git(where, 'pack-refs', '--all')
+            hinder(where/'.git')
+            program = [GIT] if who == 'git' else [str(binary), '--noprofile', '--norc', '-c',
+                                                  'PATH=; git "$@"', 'git']
+            done = subprocess.run([*program, *words], cwd=where, capture_output=True, timeout=120,
+                                  env={**ENV, 'HOME': str(tmp), 'PATH': '/usr/bin:/bin'})
+            for lock in (where/'.git').rglob('*.lock'):
+                lock.unlink()
+            packed = where/'.git/packed-refs'
+            if packed.exists():
+                packed.write_text(packed.read_text().replace('no line\n', ''))
+            got.append((done.returncode, state(where)))
+        return got
+
+    def lock(name):
+        def make(at):
+            (at/name).parent.mkdir(parents=True, exist_ok=True)
+            (at/f'{name}.lock').touch()
+        return make
+
+    def folder_at(name):
+        def make(at):
+            if not (at/name).is_file():
+                (at/name/'left').mkdir(parents=True)
+        return make
+
+    def bad_line(at):
+        if (at/'packed-refs').exists():
+            with open(at/'packed-refs', 'a') as f:
+                f.write('no line\n')
+
+    one, tag, theirs = 'refs/heads/one', 'refs/tags/t/one', 'refs/remotes/origin/a'
+    cases = [(lock(theirs), words) for words in (
+                 ('remote', 'rm', 'origin'), ('remote', 'rename', 'origin', 'up'), ('remote', 'prune', 'origin'),
+                 ('fetch', '-q', '--prune'), ('gc', '-q'), ('pack-refs', '--all'))]
+    cases += [(lock(one), words) for words in (
+                 ('branch', '-D', 'two', 'one', 'd/s'), ('update-ref', '-d', one), ('branch', '-m', 'one', 'new'))]
+    cases += [(lock(tag), ('tag', '-d', 't/two', 't/one')), (lock('packed-refs'), ('branch', '-D', 'one', 'two')),
+              (lock('packed-refs'), ('remote', 'rm', 'origin'))]
+    cases += [(folder_at(one), words) for words in (
+                 ('branch', '-D', 'd/s', 'one'), ('branch', '-f', 'one', 'HEAD'), ('update-ref', one, 'HEAD'),
+                 ('update-ref', '-d', one), ('branch', '-m', 'one', 'new'), ('branch', '-M', 'two', 'one'))]
+    cases += [(folder_at(tag), ('tag', '-d', 't/one', 't/two')), (folder_at(tag), ('tag', '-f', 't/one', 'HEAD'))]
+    cases += [(folder_at(theirs), words) for words in (
+                 ('fetch', '-q', '--prune'), ('remote', 'prune', 'origin'), ('remote', 'rm', 'origin'),
+                 ('remote', 'rename', 'origin', 'up'))]
+    cases += [(bad_line, words) for words in (
+                 ('fetch', '-q', '--prune'), ('remote', 'prune', 'origin'), ('remote', 'rm', 'origin'),
+                 ('remote', 'rename', 'origin', 'up'), ('branch', '-D', 'one'), ('tag', '-d', 't/one'),
+                 ('pack-refs', '--all'))]
+    nothing = lambda at: None
+    cases += [(nothing, words) for words in (
+                 ('update-ref', '-d', 'refs/heads/nope'), ('update-ref', '-d', 'refs/heads/nope', 'HEAD'),
+                 ('branch', '-D', 'one', 'nope', 'two'), ('branch', '-D', 'one', 'one'),
+                 ('tag', '-d', 't/one', 't/one'), ('-c', 'gc.packRefs=x', 'gc', '-q'),
+                 ('-c', 'gc.packRefs=2', 'gc', '-q'))]
+    number = 0
+    for hinder, words in cases:
+        for kind in ('loose', 'packed'):
+            number += 1
+            ours, theirs_ = outcome(kind, hinder, words, number)
+            # A remote that cannot be renamed stays as it was, where git has
+            # its settings changed already
+            if 'rename' in words and theirs_[0] == 128:
+                theirs_ = (128, state(tmp/'start'))
+            check(ours == theirs_, kind, words, number, ours, theirs_)
+
 print(f'git-refs: {checks} checks passed')

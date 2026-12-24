@@ -151,7 +151,7 @@ bgit_packed_first (const void *a, const void *b)
 }
 
 /* All that PATH holds, in order. *PEELED: it says of every tag what it stands
-   for. A line that is none stops this, since it would be lost. */
+   for. A line that is none stops this with -2, since it would be lost. */
 static int
 bgit_packed_read (const char *path, struct bgit_packed_list *list, int *peeled)
 {
@@ -180,7 +180,10 @@ bgit_packed_read (const char *path, struct bgit_packed_list *list, int *peeled)
             else if (!bgit_packed_add (list, line + 41, line)) rc = -1;
         } else rc = -2;
     }
-    if (rc == -2) builtin_error ("unexpected line in %s: %s", path, line);
+    if (rc == -2) {
+        fflush (stdout);
+        fprintf (stderr, "fatal: unexpected line in %s: %s\n", path, line);
+    }
     if (ferror (f)) {
         builtin_error ("cannot read %s: %s", path, strerror (errno));
         rc = -1;
@@ -188,7 +191,7 @@ bgit_packed_read (const char *path, struct bgit_packed_list *list, int *peeled)
     free (line);
     fclose (f);
     if (!rc && list->n) qsort (list->at, list->n, sizeof *list->at, bgit_packed_compare);
-    return rc ? -1 : 0;
+    return rc;
 }
 
 static void
@@ -472,6 +475,27 @@ bgit_ref_empty_dirs (const char *path)
     }
     if (dir) closedir (dir);
     rmdir (path);
+}
+
+/* Where the file of a ref has its place, folders with nothing in them do not
+   count. They are left when somebody could not make a ref below this one. */
+static void
+bgit_ref_clear_place (const char *path)
+{
+    struct stat st;
+    if (lstat (path, &st) == 0 && S_ISDIR (st.st_mode)) bgit_ref_empty_dirs (path);
+}
+
+/* Lock the file PATH of a ref. Its folder can go away meanwhile, when the refs
+   in it are packed. 0, or why not. */
+static int
+bgit_ref_own (bgit_lock *lock, const char *path)
+{
+    int why = ENOENT;
+    for (int tries = 0; why == ENOENT && tries < 10; tries++)
+        why = bgit_lock_try (lock, path, bgit_wait_ref) == 0 ? 0 : errno;
+    if (!why) bgit_ref_clear_place (path);
+    return why;
 }
 
 const char *bgit_ref_says = "error: ";
@@ -766,10 +790,7 @@ bgit_ref_lock (const bgit_repo *repo, const char *refname, bgit_lock *lock, bgit
             bgit_lock_rollback (head);
             return -1;
         }
-        /* Its folder can go away meanwhile, when the refs in it are packed. */
-        int why = ENOENT;
-        for (int tries = 0; why == ENOENT && tries < 10; tries++)
-            why = bgit_lock_try (i ? lock : head, path, bgit_wait_ref) == 0 ? 0 : errno;
+        int why = bgit_ref_own (i ? lock : head, path);
         if (!why) continue;
         /* A folder of the name may be a ref. */
         char part[4096], none[41];
@@ -1224,9 +1245,7 @@ bgit_refs_prune (const bgit_repo *repo, const char *packed, const struct bgit_pa
         char path[4096], before[4200], lock_path[4200];
         bgit_lock own, all;
         if (!list->at[i].loose || bgit_ref_path (repo, name, path, sizeof path) < 0) continue;
-        int why = ENOENT;
-        for (int tries = 0; why == ENOENT && tries < 10; tries++)
-            why = bgit_lock_try (&own, path, bgit_wait_ref) == 0 ? 0 : errno;
+        int why = bgit_ref_own (&own, path);
         if (why) {
             snprintf (before, sizeof before, "error: cannot lock ref '%s': ", name);
             snprintf (lock_path, sizeof lock_path, "%s.lock", path);
@@ -1254,13 +1273,15 @@ bgit_refs_prune (const bgit_repo *repo, const char *packed, const struct bgit_pa
     return rc;
 }
 
-/* Put LIST in order into the file that LOCK is for. */
+/* Put LIST in order into the file that LOCK is for. PEELED: it says of every
+   tag what it stands for. */
 static int
-bgit_packed_write (struct bgit_packed_list *list, bgit_lock *lock)
+bgit_packed_write (struct bgit_packed_list *list, bgit_lock *lock, int peeled)
 {
-    static const char head[] = "# pack-refs with: peeled fully-peeled sorted \n";
+    const char *head = peeled ? "# pack-refs with: peeled fully-peeled sorted \n"
+                              : "# pack-refs with: sorted \n";
     if (list->n) qsort (list->at, list->n, sizeof *list->at, bgit_packed_compare);
-    if (bgit_lock_write (lock, head, sizeof head - 1) < 0) return -1;
+    if (bgit_lock_write (lock, head, strlen (head)) < 0) return -1;
     for (size_t i = 0; i < list->n; i++) {
         const struct bgit_packed *one = &list->at[i];
         if (bgit_lock_write (lock, one->sha, 40) < 0 || bgit_lock_write (lock, " ", 1) < 0 ||
@@ -1342,7 +1363,7 @@ bgit_refs_new (const bgit_repo *repo, const bgit_ref *refs, size_t n,
             goto done;
         }
     }
-    rc = list.n ? bgit_packed_write (&list, &lock) : 0;
+    rc = list.n ? bgit_packed_write (&list, &lock, 1) : 0;
 done:
     bgit_lock_rollback (&lock);
     bgit_packed_release (&list);
@@ -1352,45 +1373,104 @@ done:
     return rc;
 }
 
-size_t
-bgit_refs_delete_packed (const bgit_repo *repo, bgit_ref *refs, size_t n)
+int
+bgit_packed_whole (const bgit_repo *repo)
 {
-    char packed[4096], path[4096];
+    char packed[4096];
+    struct bgit_packed_list list = { NULL, 0, 0 };
+    int peeled, rc = bgit_packed_file (repo, packed, sizeof packed) < 0 ? -1
+                   : bgit_packed_read (packed, &list, &peeled);
+    bgit_packed_release (&list);
+    return rc == 0;
+}
+
+int
+bgit_refs_delete (const bgit_repo *repo, const bgit_ref *refs, size_t n, int how)
+{
+    const char *says = how & BGIT_DELETE_TRY ? "error: " : "error: could not delete references: ";
+    char packed[4096], path[4096], before[4400], lock_path[4200], now[41];
     struct bgit_packed_list list = { NULL, 0, 0 };
     struct stat st;
-    bgit_lock lock;
-    int peeled;
-    size_t gone = 0, kept = 0;
-    /* It is not worth it for a few. */
-    if (n < 2 || bgit_packed_file (repo, packed, sizeof packed) < 0 || access (packed, F_OK) < 0 ||
-        bgit_packed_hold (repo, &lock, packed) < 0) return 0;
-    char *mine = calloc (n, 1);
-    if (!mine || bgit_packed_read (packed, &list, &peeled) < 0 || !peeled) goto done;
-    for (size_t i = 0; i < n; i++) {
+    bgit_lock all;
+    size_t held = 0, kept = 0;
+    int rc = -1, peeled = 1;
+    if (!n) return 0;
+    memset (&all, 0, sizeof all);
+    all.fd = -1;
+    /* The list of the locks that are held goes through these: they stay put. */
+    bgit_lock *own = calloc (n, sizeof *own);
+    if (!own || bgit_packed_file (repo, packed, sizeof packed) < 0) goto done;
+    /* A damaged file is told before anything else, and nothing is changed. */
+    if ((rc = bgit_packed_read (packed, &list, &peeled)) < 0) goto done;
+    bgit_packed_release (&list);
+    rc = -1;
+    for (; held < n; held++) {
+        const char *name = refs[held].name;
+        if (bgit_ref_path (repo, name, path, sizeof path) < 0) goto done;
+        int why = bgit_ref_own (&own[held], path);
+        if (!why) {
+            /* There can be more of them than files that may be open. */
+            close (own[held].fd);
+            own[held].fd = -1;
+            continue;
+        }
+        size_t twice = 0;
+        while (why == EEXIST && twice < held && strcmp (refs[twice].name, name)) twice++;
+        if (why == EEXIST && twice < held) {
+            fflush (stdout);
+            fprintf (stderr, "%smultiple updates for ref '%s' not allowed\n", says, name);
+            goto done;
+        }
+        snprintf (before, sizeof before, "%scannot lock ref '%s': ", says, name);
+        snprintf (lock_path, sizeof lock_path, "%s.lock", path);
+        bgit_lock_complain (before, lock_path, why);
+        goto done;
+    }
+    if (bgit_lock_try (&all, packed, bgit_wait_packed) < 0) {
+        int why = errno;
+        snprintf (lock_path, sizeof lock_path, "%s.lock", packed);
+        bgit_lock_complain (says, lock_path, why);
+        goto done;
+    }
+    /* Nobody else can change one of them from here on. */
+    for (size_t i = 0; how & BGIT_DELETE_SAME && i < n; i++) {
+        if (bgit_ref_read (repo, refs[i].name, now) != 0 || !strcmp (now, refs[i].sha)) continue;
+        fflush (stdout);
+        fprintf (stderr, "%scannot lock ref '%s': is at %s but expected %s\n", says, refs[i].name, now,
+                 refs[i].sha);
+        goto done;
+    }
+    if ((rc = bgit_packed_read (packed, &list, &peeled)) < 0 || how & BGIT_DELETE_TRY) goto done;
+    rc = -1;
+    for (size_t i = 0; list.n && i < n; i++) {
         struct bgit_packed key = { .name = refs[i].name }, *one =
-            list.n ? bsearch (&key, list.at, list.n, sizeof key, bgit_packed_compare) : NULL;
-        if (!one || one->loose || strcmp (one->sha, refs[i].sha) ||
-            bgit_ref_path (repo, refs[i].name, path, sizeof path) < 0 || lstat (path, &st) == 0) continue;
-        mine[i] = one->loose = 1;
-        gone++;
+            bsearch (&key, list.at, list.n, sizeof key, bgit_packed_compare);
+        if (one) one->loose = 1;
     }
     for (size_t i = 0; i < list.n; i++)
         if (list.at[i].loose) free (list.at[i].name);
         else list.at[kept++] = list.at[i];
+    /* Packed first: a loose ref that stays hides nothing, one that goes first
+       would let an old value show. */
+    size_t had = list.n;
     list.n = kept;
-    if (!gone || bgit_packed_write (&list, &lock) < 0) { gone = 0; goto done; }
+    if (kept < had && bgit_packed_write (&list, &all, peeled) < 0) goto done;
+    rc = 0;
     for (size_t i = 0; i < n; i++) {
-        if (!mine[i]) continue;
-        *refs[i].sha = '\0';
-        /* The log goes too, unless somebody made the ref again. */
-        if (bgit_ref_path (repo, refs[i].name, path, sizeof path) == 0 && lstat (path, &st) < 0 &&
-            bgit_reflog_path (repo, refs[i].name, path, sizeof path) == 0) unlink (path);
+        if (bgit_ref_path (repo, refs[i].name, path, sizeof path) < 0) continue;
+        if (unlink (path) < 0 && errno != ENOENT && !(lstat (path, &st) == 0 && S_ISDIR (st.st_mode))) {
+            builtin_error ("cannot remove %s: %s", path, strerror (errno));
+            rc = -1;
+        } else if (bgit_reflog_path (repo, refs[i].name, path, sizeof path) == 0) unlink (path);
     }
 done:
-    bgit_lock_rollback (&lock);
+    bgit_lock_rollback (&all);
+    /* The last one first, as they are listed. */
+    for (size_t i = held; i-- > 0; ) bgit_lock_rollback (&own[i]);
+    for (size_t i = 0; i < held; i++) bgit_ref_leave_dirs (repo, refs[i].name);
     bgit_packed_release (&list);
-    free (mine);
-    return gone;
+    free (own);
+    return rc;
 }
 
 int
@@ -1443,7 +1523,7 @@ bgit_refs_pack (const bgit_repo *repo, const struct bgit_refs_packing *how)
         free (line);
     }
     if (how->least && chosen < how->least (how->data, packed)) { rc = 0; goto done; }
-    if (bgit_packed_write (&list, &lock) < 0) goto done;
+    if (bgit_packed_write (&list, &lock, 1) < 0) goto done;
     rc = 0;
     if (how->prune) rc = bgit_refs_prune (repo, packed, &list);
 done:
