@@ -165,13 +165,13 @@ git_sequence_committed (git_context *ctx)
     free (todo);
 }
 
-static void
+static int
 git_sequence_mark (git_context *ctx)
 {
     char head[41] = "", line[64] = "";
     if (bgit_ref_resolve (&ctx->repo, "HEAD", head, NULL) == 0)
         snprintf (line, sizeof line, "%s\n", head);
-    git_write_state_file (ctx, "sequencer/abort-safety", line);
+    return git_write_state_file (ctx, "sequencer/abort-safety", line);
 }
 
 /* Has HEAD stayed where the last step left it? */
@@ -187,10 +187,11 @@ git_sequence_safe (git_context *ctx)
     return safe;
 }
 
-static void
+static int
 git_sequence_write_options (git_context *ctx, const struct git_pick *pick)
 {
     struct git_text text = { NULL, 0, 0 };
+    int rc = 0;
     git_text_add (&text, "", 0);
     if (pick->no_commit) git_text_put (&text, "\tno-commit = true\n");
     if (pick->edit >= 0)
@@ -210,9 +211,10 @@ git_sequence_write_options (git_context *ctx, const struct git_pick *pick)
         git_text_printf (&text, "\tstrategy-option = %s\n", pick->favor[i]);
     if (text.n) {
         git_text_insert (&text, 0, "[options]\n", 10);
-        git_write_state_file (ctx, "sequencer/opts", text.s);
+        rc = git_write_state_file (ctx, "sequencer/opts", text.s);
     }
     free (text.s);
+    return rc;
 }
 
 /* The options a list was started with, over what this command was given.
@@ -249,7 +251,7 @@ git_sequence_read_options (git_context *ctx, struct git_pick *pick)
 }
 
 /* What is left to do, the first line being the one at hand. */
-static void
+static int
 git_sequence_write_todo (git_context *ctx, const struct git_pick *pick,
                          char (*ids)[41], size_t n)
 {
@@ -266,8 +268,9 @@ git_sequence_write_todo (git_context *ctx, const struct git_pick *pick,
         git_text_printf (&text, "%s %s %s\n", pick->reverting ? "revert" : "pick",
                          abbreviated, subject);
     }
-    git_write_state_file (ctx, "sequencer/todo", text.s);
+    int rc = git_write_state_file (ctx, "sequencer/todo", text.s);
     free (text.s);
+    return rc;
 }
 
 /* The list as it was left: 0, or -1 when it cannot be read. */
@@ -812,14 +815,26 @@ done:
 
 /* ---- a list of them ----------------------------------------------------- */
 
+/* The state could not be written. The list still has the commit before, which is
+   done, so that --continue comes to the one at hand. */
+static int
+git_sequence_unwritten (git_context *ctx, const struct git_pick *pick, int fresh)
+{
+    int status = git_fatal ("could not write the state of the %s: %s", GIT_PICK_VERB (pick),
+                            strerror (errno));
+    if (fresh) git_sequence_remove (ctx);
+    return status;
+}
+
 /* Work through what is left, the list on disk always beginning with the
    commit at hand. */
 static int
-git_pick_all (git_context *ctx, struct git_pick *pick, char (*ids)[41], size_t n)
+git_pick_all (git_context *ctx, struct git_pick *pick, char (*ids)[41], size_t n, int fresh)
 {
     for (size_t i = 0; i < n; i++) {
-        git_sequence_write_todo (ctx, pick, ids + i, n - i);
-        git_sequence_mark (ctx);
+        if (git_sequence_mark (ctx) < 0 ||
+            git_sequence_write_todo (ctx, pick, ids + i, n - i) < 0)
+            return git_sequence_unwritten (ctx, pick, fresh && !i);
         int status = git_pick_one (ctx, pick, ids[i]);
         if (status) return status;
     }
@@ -936,7 +951,7 @@ git_pick_continue (git_context *ctx, struct git_pick *pick)
             return git_pick_failed (pick);
         }
     }
-    int status = n ? git_pick_all (ctx, pick, ids + 1, n - 1) : 0;
+    int status = n ? git_pick_all (ctx, pick, ids + 1, n - 1, 0) : 0;
     free (ids);
     return status;
 }
@@ -1101,9 +1116,9 @@ git_pick_start (git_context *ctx, struct git_pick *pick, WORD_LIST *names)
         git_pick_error ("could not create sequencer directory '%s': %s", path,
                         strerror (errno));
     else {
-        git_write_state_file (ctx, "sequencer/head", head);
-        git_sequence_write_options (ctx, pick);
-        status = git_pick_all (ctx, pick, ids, n);
+        status = git_write_state_file (ctx, "sequencer/head", head) < 0 ||
+                 git_sequence_write_options (ctx, pick) < 0
+                 ? git_sequence_unwritten (ctx, pick, 1) : git_pick_all (ctx, pick, ids, n, 1);
         free (ids);
         return status;
     }

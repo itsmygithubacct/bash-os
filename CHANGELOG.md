@@ -34,6 +34,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `git am` notes a patch as the one at hand only when all about it is written down. When that failed, as on a full disk, a second `git am --skip` left out a patch that nobody had seen, with status 0.
+- `git cherry-pick` and `git revert` of several commits stop when the list of what is left cannot be written. On a full disk the list was cut short, and the next step ended with status 0 without the other commits.
 - `ssh` with a `ProxyCommand` says to the server that it goes and closes the connection before it ends the command, and does not wait for one that goes on, as after
   `nohup`. Before, `sh -c 'nc %h %p'`, a pipe or a script left `nc` running. Much data both ways at once no longer makes `ssh` and `nc` wait for each other forever.
 - **`curl -C - -O -J` put the rest of one document behind another file.** It went on where the file named in the address ended, but wrote to the file that the server named, with status 0. As with Debian's curl, `-C -` and `-J` cannot be combined, and with `-C NUMBER` a name from the server ends with status 23; nothing is written.

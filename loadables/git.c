@@ -15759,15 +15759,21 @@ git_am_state_shown (git_context *ctx, char *out, size_t outsz)
     snprintf (out, outsz, "%s/rebase-apply", ctx->repo.git_dir);
 }
 
+/* All of it, or what was there before: nobody is to find half a file. */
 static int
 git_am_state_put (git_context *ctx, const char *name, const char *text, size_t len)
 {
-    char path[4096];
+    char path[4096], fresh[4096];
     git_am_state_path (ctx, name, path, sizeof path);
-    FILE *f = fopen (path, "w");
+    git_am_state_path (ctx, "new", fresh, sizeof fresh);
+    unlink (fresh);
+    FILE *f = fopen (fresh, "wxe");
     if (!f) return -1;
     int bad = fwrite (text, 1, len, f) != len;
-    return fclose (f) || bad ? -1 : 0;
+    if (fclose (f)) bad = 1;
+    if (!bad && rename (fresh, path) == 0) return 0;
+    unlink (fresh);
+    return -1;
 }
 
 static int
@@ -21719,15 +21725,22 @@ git_state_file (git_context *ctx, const char *name, char *out, size_t outsz)
 static int
 git_write_state_file (git_context *ctx, const char *name, const char *content)
 {
-    char path[4096];
-    if (git_state_file (ctx, name, path, sizeof path) < 0) return -1;
-    FILE *file = fopen (path, "w");
-    /* One that somebody else of the group left gives way to a new one. */
-    if (!file && errno == EACCES && unlink (path) == 0) file = fopen (path, "w");
+    char path[4096], fresh[4096];
+    if (git_state_file (ctx, name, path, sizeof path) < 0 ||
+        snprintf (fresh, sizeof fresh, "%s.new", path) >= (int) sizeof fresh) return -1;
+    /* All of it or the one before: nobody is to find half of a state. */
+    unlink (fresh);
+    FILE *file = fopen (fresh, "wxe");
     if (!file) return -1;
-    bgit_share (path);
+    bgit_share (fresh);
     fputs (content, file);
-    return fclose (file) == 0 ? 0 : -1;
+    int bad = ferror (file), why = errno;
+    if (fclose (file)) bad = 1, why = errno;
+    if (!bad && rename (fresh, path) == 0) return 0;
+    if (!bad) why = errno;
+    unlink (fresh);
+    errno = why;
+    return -1;
 }
 
 static void

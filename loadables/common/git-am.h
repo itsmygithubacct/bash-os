@@ -926,6 +926,7 @@ struct git_am {
     int unverified;              /* run no hook that may refuse */
     int again;                   /* the next letter was read before */
     int ignore_date;             /* the author's date is the time of the commit */
+    int fresh;                   /* it has only begun: there is nothing to go back to */
 };
 
 /* What becomes of a letter is kept in the files git has for it, so that either
@@ -1083,17 +1084,36 @@ git_am_stopped (struct git_am *am, int shown, int empty)
     return GIT_EXIT_FATAL;
 }
 
-/* Note which letter is next and where the branch stands before it, by which
-   --abort knows whether anything else has moved the branch. */
+/* Note which letter is at hand. */
 static int
 git_am_mark (struct git_am *am)
 {
-    char held[64], id[41] = "";
+    char held[64];
     snprintf (held, sizeof held, "%ld\n", am->next);
-    if (git_am_state_write (am->ctx, "next", held) < 0) return -1;
+    return git_am_state_write (am->ctx, "next", held);
+}
+
+/* Note where the branch stands before a letter, by which --abort knows whether
+   anything else has moved the branch. */
+static int
+git_am_stand (struct git_am *am)
+{
+    char held[64], id[41] = "";
     if (bgit_ref_resolve (&am->ctx->repo, "HEAD", id, NULL) < 0) *id = '\0';
     snprintf (held, sizeof held, "%s\n", id);
     return git_am_state_write (am->ctx, "abort-safety", held);
+}
+
+/* The state could not be written: the letter at hand has not been seen, and
+   "next" still has the one before it, so that --skip comes to it. With the first
+   one nothing has begun yet. */
+static int
+git_am_unwritten (struct git_am *am)
+{
+    int why = errno;
+    if (am->fresh && am->next == 1) git_am_state_clear (am->ctx);
+    errno = why;
+    return git_fatal ("could not write the state of am");
 }
 
 /* What is staged, compared with HEAD: 1 for a change, 2 for a conflict. */
@@ -1336,7 +1356,7 @@ git_am_run (struct git_am *am)
     git_context *ctx = am->ctx;
     for (; am->next <= am->last; am->next++) {
         char name[64], path[4096], patch[4096];
-        if (git_am_mark (am) < 0) return git_fatal ("could not write the state of am");
+        if (git_am_stand (am) < 0) return git_am_unwritten (am);
         snprintf (name, sizeof name, "%04ld", am->next);
         git_am_state_path (ctx, name, path, sizeof path);
         unsigned char *raw = NULL;
@@ -1346,6 +1366,7 @@ git_am_run (struct git_am *am)
         while (blank < len && git_am_blank (raw[blank])) blank++;
         if (blank == len) {
             free (raw);
+            if (git_am_mark (am) < 0) return git_am_unwritten (am);
             git_am_state_shown (ctx, path, sizeof path);
             fflush (stdout);
             fprintf (stderr, "error: empty patch: '%s/patch'\n", path);
@@ -1364,7 +1385,7 @@ git_am_run (struct git_am *am)
         int rc = git_am_quoted_cr_set (am);
         if (!rc) rc = git_am_read ((const char *) raw, len, &am->how, &mail);
         free (raw);
-        if (rc < 0) return GIT_EXIT_FATAL;
+        if (rc < 0) return git_am_mark (am) < 0 ? git_am_unwritten (am) : GIT_EXIT_FATAL;
         if (am->signoff) {
             char committer[GIT_WHO_SIZE];
             size_t size = strlen (mail.message);
@@ -1375,14 +1396,20 @@ git_am_run (struct git_am *am)
                 mail.message_len = strlen (mail.message);
             }
         }
-        FILE *f = fopen (patch, "w");
-        int bad = !f || fwrite (mail.patch, 1, mail.patch_len, f) != mail.patch_len;
-        if (f && fclose (f)) bad = 1;
-        if (bad || git_am_keep (ctx, &mail) < 0) {
+        /* The message goes first and comes last: without it nothing is taken for
+           a letter that is known. */
+        git_am_state_path (ctx, "final-commit", path, sizeof path);
+        if ((unlink (path) < 0 && errno != ENOENT) ||
+            git_am_state_put (ctx, "patch", mail.patch, mail.patch_len) < 0 ||
+            git_am_keep (ctx, &mail) < 0) {
             git_am_release (&mail);
-            return git_fatal ("could not write the state of am");
+            return git_am_unwritten (am);
         }
 known:
+        if (git_am_mark (am) < 0) {
+            git_am_release (&mail);
+            return git_am_unwritten (am);
+        }
         if (!mail.patch_len && am->empty != 'k') {
             int drop = am->empty == 'd';
             if (drop) {
@@ -1468,8 +1495,11 @@ git_am_continue (struct git_am *am, int allow_empty)
     char path[4096];
     struct stat st;
     struct git_am_mail mail;
-    if (git_am_kept (ctx, &mail) < 0)
-        return git_fatal ("cannot resume: %s does not exist.", ".git/rebase-apply/final-commit");
+    if (git_am_kept (ctx, &mail) < 0) {
+        git_fatal ("cannot resume: %s does not exist.", ".git/rebase-apply/final-commit");
+        fprintf (stderr, "hint: Go on with the next patch by \"git am --skip\".\n");
+        return GIT_EXIT_FATAL;
+    }
     if (!am->quiet) printf ("Applying: %s\n", mail.subject);
     git_am_state_path (ctx, "patch", path, sizeof path);
     int patch = stat (path, &st) == 0 && st.st_size > 0, staged = git_am_staged (ctx, NULL);
@@ -1895,7 +1925,8 @@ git_cmd_am (git_context *ctx, WORD_LIST *args)
         git_am_state_write (ctx, "messageid", am.how.message_id ? "t\n" : "f\n") < 0 ||
         git_am_state_write (ctx, "apply-opt", option) < 0 ||
         git_am_state_write (ctx, "threeway", am.threeway ? "t\n" : "f\n") < 0 ||
-        git_am_state_write (ctx, "utf8", "t\n") < 0 || git_am_mark (&am) < 0) {
+        git_am_state_write (ctx, "utf8", "t\n") < 0 || git_am_mark (&am) < 0 ||
+        git_am_stand (&am) < 0) {
         git_am_state_clear (ctx);
         return git_fatal ("failed to split patches.");
     }
@@ -1917,6 +1948,7 @@ git_cmd_am (git_context *ctx, WORD_LIST *args)
         return rc;
     }
     free (staged);
+    am.fresh = 1;
     return git_am_run (&am);
 }
 
