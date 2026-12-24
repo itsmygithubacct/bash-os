@@ -147,6 +147,21 @@
       "script": "nohup </dev/null || echo \"rc=$?\"\nnohup -- </dev/null || echo \"rc=$?\"\nnohup --bogus </dev/null || echo \"rc=$?\"\nnohup -@ </dev/null || echo \"rc=$?\"\nnohup -h </dev/null || echo \"rc=$?\"\nnohup -n true </dev/null || echo \"rc=$?\"\nnohup --help=1 </dev/null || echo \"rc=$?\"\nnohup --bogus=1 </dev/null || echo \"rc=$?\"\nnohup --h >/dev/null </dev/null || echo \"rc=$?\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "kind": "parity",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "id": "sigquit_trap_after_the_command",
+      "purpose": "A trap on QUIT runs when the program of nohup has ended.",
+      "requires": [
+        "env",
+        "nohup",
+        "setsid",
+        "sort"
+      ],
+      "script": "set +e\nmkfifo p; echo x > f; echo y > g\ncat > quits <<'EOF'\n# quits SCRIPT: ^\\ for its whole group, again and again, from the time when it runs until it has ended\nrm -f ready\nenv --default-signal=QUIT setsid \"$BASH\" -c \"exec 9<>p; echo > ready; $1\" 2> said &\nuntil [ -s ready ]; do sleep .1; done\nwhile kill -QUIT -- -$! 2> /dev/null; do sleep .2; done\nwait $!; echo \"ended $?\"\nEOF\n\"$BASH\" quits 'trap \"echo trap\" QUIT; nohup sort p 2> /dev/null; echo $?'\nrm -f ready said sig"
     }
   ]
 }

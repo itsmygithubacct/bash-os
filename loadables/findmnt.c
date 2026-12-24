@@ -29,6 +29,7 @@
 #include "text-table.h"
 #include "table-filter.h"
 #include "exported-env.h"
+#include "utility-signal.h"
 
 /* ---- columns ---- */
 
@@ -1215,7 +1216,7 @@ fm_poll (struct tt *out, const char *file, unsigned actions, int timeout)
         if (n == 0)
             break;
         if (n < 0) {
-            if (errno == EINTR && !interrupt_state && !terminating_signal)
+            if (errno == EINTR && !interrupt_state && !bos_program_is_dead ())
                 continue;
             if (errno != EINTR) {
                 builtin_error ("poll() failed: %s", strerror (errno));
@@ -1251,7 +1252,7 @@ fm_poll (struct tt *out, const char *file, unsigned actions, int timeout)
         fm_free_table (was);
         *was = now;
         if ((hit && fm.first) || out->failed || fm.filter_error || interrupt_state
-            || terminating_signal || ferror (stdout))
+            || bos_program_is_dead () || ferror (stdout))
             break;
     }
     close (fd);

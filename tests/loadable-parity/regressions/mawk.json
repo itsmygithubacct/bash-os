@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "loadable": "mawk",
+  "reference": "The same script runs with mawk 1.3.4 of Debian.",
+  "coverage": [
+    "The name of the program, the dialect and the exit statuses; the language is that of awk."
+  ],
+  "exclusions": [
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "name",
+      "kind": "parity",
+      "purpose": "The dialect of mawk under this name.",
+      "requires": [
+        "mawk"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\numask 022\nset +e +o pipefail\nfor p in 'BEGIN { print ARGV[0], ARGC }' 'BEGIN { print length(\"\\303\\251\") }' 'BEGIN { printf \"%c\\n\", 256 + 65 }' 'BEGIN { exit 3 }' 'BEGIN { $3 = \"x\"; print; print NF }' 'BEGIN { print substr(\"hello\", 0, 3), index(\"abc\", \"c\"), 1e6, 0x10, \"0x10\" + 0 }' 'BEGIN { print 1' 'BEGIN { n = asort(x) }'; do mawk \"$p\" a 2> /dev/null; echo \"rc=$?\"; done\nfor o in -x --nosuch -f; do mawk $o 2> /dev/null; echo \"rc=$?\"; done; mawk -W posix -v x='a\\tb' 'BEGIN { print x }'; printf 'a b\\nc d\\n' | mawk '{ print $2; s = s $1 } END { print NR, s }'\n"
+    },
+    {
+      "id": "dialect",
+      "kind": "contract",
+      "purpose": "The variable that chooses a dialect for awk has no effect.",
+      "requires": [
+        "mawk"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\numask 022\nset +e +o pipefail\nBASHOS_AWK_DIALECT=gawk mawk 'BEGIN { print length(\"\\303\\251\"), ARGV[0]; exit 3 }'; echo $?",
+      "stdout": "2 mawk\n3\n"
+    }
+  ]
+}

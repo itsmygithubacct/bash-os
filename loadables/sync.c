@@ -28,6 +28,7 @@
 #include <string.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "gnu-quote.h"
 #include "gnu-longopt.h"
 
@@ -170,6 +171,7 @@ sync_builtin (WORD_LIST *list)
       for (int i = 0; i < g.noperands; i++)
         {
           QUIT;
+          if (bos_program_is_dead ()) break;
           if (sync_one (g.operands[i], mode) < 0)
             rc = EXECUTION_FAILURE;
         }

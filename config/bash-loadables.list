@@ -221,6 +221,12 @@ findmnt|findmnt [OPTION]... [DEVICE] [MOUNTPOINT]
 lscpu|lscpu [OPTION]...
 ldd|ldd [OPTION]... FILE...
 run-parts|run-parts [OPTION]... FOLDER...
+savelog|savelog [OPTION]... FILE...
+tempfile|tempfile [-d DIR] [-p STRING] [-s STRING] [-m MODE] [-n FILE]
+ischroot|ischroot [-f | -t]
+add-shell|add-shell SHELL...
+remove-shell|remove-shell SHELL...
+update-shells|update-shells [--no-act] [--verbose] [--root DIR]
 fallocate|fallocate [OPTION]... [-o OFFSET] -l LENGTH FILE
 tabs|tabs [-0..9acdfnpsu] [-T NAME] [-V] [+mN] [LIST]
 reset|reset [-cIQqrSsVw] [-e CHAR] [-i CHAR] [-k CHAR] [-m MAP] [TERMINAL]
@@ -483,6 +489,7 @@ write|write
 
 # Additional upstream loadables
 awk|awk
+mawk|mawk [-F SEP] [-v VAR=VAL] [-f FILE] [-W OPTION] [SCRIPT] [FILE...]
 jq|jq [-r] [-e] [-c] [--tab] [--indent N] [-n] [-s|--stream] [--arg NAME VALUE]... [-i INPUT_VAR] [-V OUT_VAR] {FILTER|-f FILTER_FILE} [FILE]
 bc|bc
 vec|vec
@@ -584,6 +591,7 @@ sha1sum|sha1sum [-bctwz] [--tag] [FILE...]
 sha224sum|sha224sum [-bctwz] [--tag] [FILE...]
 sha384sum|sha384sum [-bctwz] [--tag] [FILE...]
 sha512sum|sha512sum [-bctwz] [--tag] [FILE...]
+shasum|shasum [OPTION]... [FILE]...
 b2sum|b2sum [-bctwz] [-l BITS] [--tag] [FILE...]
 md5sum|md5sum [-bctwz] [--tag] [FILE...]
 iconv|iconv [-cs] [-f FROM] [-t TO] [-o FILE] [FILE...]

@@ -422,7 +422,7 @@ bnl_read_line (bnl_input *in, char **line, size_t *cap)
             ssize_t n;
             if (in->eof || in->error)
                 break;
-            n = read (in->fd, in->data, BNL_INPUT_SIZE);
+            n = bos_read (in->fd, in->data, BNL_INPUT_SIZE);
             if (n < 0) {
                 if (errno == EINTR && !bos_program_is_dead ())
                     continue;

@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "loadable": "add-shell",
+  "reference": "The same script runs with add-shell of debianutils 5.23 of Debian.",
+  "coverage": [
+    "Shells that are new, there already, and with two names."
+  ],
+  "exclusions": [
+    "No system or hardware operations are required. Metadata is not counted as operation coverage."
+  ],
+  "cases": [
+    {
+      "id": "adds",
+      "kind": "parity",
+      "purpose": "A shell gets both of its names, once.",
+      "requires": [
+        "add-shell",
+        "mkdir",
+        "ln",
+        "cat",
+        "chmod",
+        "rm",
+        "stat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\numask 022\nset +e +o pipefail\nr () { DPKG_ROOT=$PWD \"$@\" 2> err; echo \"rc=$?\"; cat etc/shells; }\nmkdir -p etc usr/bin; ln -s usr/bin bin; printf '# list\\n/bin/sh\\n\\n/bin/own # mine\\n' > etc/shells; chmod 640 etc/shells\nr add-shell /bin/zsh; r add-shell /bin/zsh; r add-shell /bin/a /usr/bin/b /opt/c /bin/a; r add-shell > /dev/null; echo $?; stat -c %a etc/shells; rm -r etc usr bin err"
+    },
+    {
+      "id": "refuses",
+      "kind": "contract",
+      "purpose": "An error leaves the list as it was, and no other file.",
+      "requires": [
+        "add-shell",
+        "mkdir",
+        "ln",
+        "cat",
+        "chmod",
+        "rm",
+        "stat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\numask 022\nset +e +o pipefail\nr () { DPKG_ROOT=$PWD \"$@\" 2> err; echo \"rc=$?\"; cat etc/shells; }\nmkdir -p etc usr/bin; ln -s usr/bin bin; printf '# list\\n/bin/sh\\n\\n/bin/own # mine\\n' > etc/shells; chmod 640 etc/shells\nr add-shell /bin/zsh zsh > out; read -r l < out; echo $l; echo x > etc/shells.tmp; add-shell /bin/q 2> err; echo $?; cat etc/shells etc/shells.tmp; rm etc/shells.tmp etc/shells; DPKG_ROOT=$PWD add-shell /bin/q 2> err; echo $?; echo etc/*; rm -r etc usr bin err out",
+      "stdout": "rc=1\n1\n# list\n/bin/sh\n\n/bin/own # mine\nx\n1\netc/*\n"
+    },
+    {
+      "id": "at-once",
+      "kind": "contract",
+      "purpose": "What ends with 0 is in the list, also when many are at work.",
+      "script": "export LC_ALL=C TZ=UTC\nset +e +o pipefail\numask 022; mkdir etc; echo /bin/sh > etc/shells; export DPKG_ROOT=$PWD\nfor i in {1..24}; do { add-shell /opt/s$i 2> /dev/null; echo $? > r$i; } & done; wait\nfor i in {1..24}; do if read -r r < r$i && [ $r = 0 ] && ! grep -qx /opt/s$i etc/shells; then echo \"lost $i\"; fi; done; ls -A etc; rm -r etc r*",
+      "requires": [
+        "add-shell",
+        "mkdir",
+        "grep",
+        "ls",
+        "rm"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "stdout": "shells\n"
+    }
+  ]
+}

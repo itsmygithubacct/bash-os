@@ -1078,6 +1078,7 @@ mk_shell_output (const char *command)
     close (fd[0]);
     while (waitpid (pid, &status, 0) < 0 && errno == EINTR)
         ;
+    mk_on_interrupt ();
     if (!text)
         text = savestring ("");
     char number[16];
@@ -1284,6 +1285,9 @@ mk_on_interrupt (void)
     fflush (stderr);
     mk_jobs = NULL;
     mk_n_jobs = 0;
+    /* As make: no core file of it for ^\, only a status. */
+    if (sig == SIGQUIT)
+        mk_exit (1);
     mk.dying = sig;
     mk_exit (2);
 }

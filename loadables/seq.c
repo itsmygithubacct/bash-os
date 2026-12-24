@@ -39,6 +39,7 @@
 #include "gnu-quote.h"
 
 #include "shim-prog-name.h"
+#include "utility-signal.h"
 
 /* coreutils' usage (EXIT_FAILURE) line, in place of bash's usage line. */
 static void
@@ -66,7 +67,7 @@ seq_flush (struct seq_out *o)
   size_t n = o->len;
   o->len = 0;
   if (n && fwrite (o->buf, 1, n, stdout) != n) return -1;
-  return (interrupt_state || terminating_signal) ? -1 : 0;
+  return (interrupt_state || bos_program_is_dead ()) ? -1 : 0;
 }
 
 static int

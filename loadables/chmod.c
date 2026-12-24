@@ -34,6 +34,7 @@
 #include "gnu-longopt.h"
 #include "gnu-quote.h"
 #include "gnu-mode.h"
+#include "utility-signal.h"
 
 enum { CHM_QUIET, CHM_CHANGES, CHM_ALWAYS };
 
@@ -354,7 +355,7 @@ chm_descend (struct chm *o, int dirfd, const char *name, const char *disp,
 
     for (i = 0; i < n; i++)
     {
-        if (!o->stop && !interrupt_state && !terminating_signal)
+        if (!o->stop && !interrupt_state && !bos_program_is_dead ())
         {
             char *child = chm_join (disp, names[i]);
 
@@ -771,6 +772,8 @@ chmod_builtin (WORD_LIST *list)
         char *disp;
 
         QUIT;
+        if (bos_program_is_dead ())
+            break;
         disp = chm_top_name (g.operands[i]);
         if (disp == NULL)
         {

@@ -27,6 +27,7 @@
 #include <unistd.h>
 #include <stdint.h>
 #include "loadables.h"
+#include "utility-signal.h"
 #include "shim-prog-name.h"
 
 #define BR_MAX_BLOCKS 50000
@@ -44,8 +45,9 @@ br_bit (struct br_in *b)
       if (b->pos == b->n)
         {
           ssize_t r;
-          do r = read (b->fd, b->buf, sizeof b->buf); while (r < 0 && errno == EINTR);
+          do r = read (b->fd, b->buf, sizeof b->buf); while (r < 0 && errno == EINTR && !bos_program_is_dead ());
           if (r <= 0) return 2;
+          if (bos_program_is_dead ()) return 2;
           b->n = (size_t) r; b->pos = 0;
         }
       b->bit = 8;

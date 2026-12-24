@@ -1147,7 +1147,7 @@ bic_slurp (int fd, unsigned char **out, size_t *len)
             buf = grown;
             cap *= 2;
         }
-        ssize_t r = read (fd, buf + n, cap - n);
+        ssize_t r = bos_read (fd, buf + n, cap - n);
         if (r < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (r < 0) { int e = errno; free (buf); errno = e; return -1; }
         if (r == 0) break;
@@ -1480,7 +1480,7 @@ iconv_builtin (WORD_LIST *list)
         /* When an input could not be opened, a file that is there keeps its
            text: nothing is written, whatever the other inputs gave. So does
            one for which nothing could be read: it may be the input. */
-        if (unread && !converted_len) missing = 1;
+        if ((unread && !converted_len) || bos_program_is_dead ()) missing = 1;
         /* A conversion that broke off has only the beginning: an input that is
            the output as well stays as it is. */
         struct stat to_st, in_st;

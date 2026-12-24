@@ -256,7 +256,7 @@ px_slurp (const char *file, px_text *t)
             if (!nb) { free (buf); if (fd) close (fd); builtin_error ("memory exhausted"); return -1; }
             buf = nb; cap *= 2;
         }
-        r = read (fd, buf + len, cap - len);
+        r = bos_read (fd, buf + len, cap - len);
         if (r < 0) {
             if (errno == EINTR && !bos_program_is_dead ()) continue;
             bos_name_error (file && strcmp (file, "-") ? file : "-", errno);
@@ -861,6 +861,7 @@ ptx_builtin (WORD_LIST *list)
     for (size_t i = 0; i < st.nocc; i++) {
         px_line (&st, &st.occ[i]);
         QUIT;
+        if (bos_program_is_dead ()) break;
     }
     rc = EXECUTION_SUCCESS;
     if (fflush (st.out) == EOF || ferror (st.out)) {

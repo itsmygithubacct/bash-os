@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include "loadables.h"
 #include "bos-gnu-help.h"
+#include "utility-signal.h"
 
 extern int bt_compiled_lookup (const char *term, const char *cap, int *flag, int32_t *num,
                                char **str, int *npc);
@@ -111,7 +112,7 @@ ts_ask (const char *preset)
             fputs ("Terminal type? ", stderr);
         fflush (stderr);
         while ((got = read (0, &c, 1)) > 0 || (got < 0 && errno == EINTR)) {
-            if (interrupt_state || terminating_signal)
+            if (interrupt_state || bos_program_is_dead ())
                 return NULL;
             if (got < 0)
                 continue;
@@ -120,7 +121,7 @@ ts_ask (const char *preset)
             if (n < sizeof line - 1)
                 line[n++] = c;
         }
-        if (interrupt_state || terminating_signal)
+        if (interrupt_state || bos_program_is_dead ())
             return NULL;
         line[n] = '\0';
         if (got <= 0 && !n)
@@ -221,7 +222,7 @@ ts_run (const char *name, int reset, struct ts_options *o, const char *operand)
     }
     term = ts_type (name, o, operand);
     if (!term) {
-        if (!interrupt_state && !terminating_signal)
+        if (!interrupt_state && !bos_program_is_dead ())
             fputc ('\n', stderr);
         status = 1;
         goto done;

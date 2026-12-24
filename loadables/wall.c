@@ -846,6 +846,7 @@ wall_builtin (WORD_LIST *list)
       while (in && (n = getline (&line, &room, in)) >= 0 && text.n < BW_MSG_HARDCAP)
         {
           QUIT;
+          if (bos_program_is_dead ()) break;
           bw_add_careful (&text, line, strlen (line), 1);
         }
       free (line);

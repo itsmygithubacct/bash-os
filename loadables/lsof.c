@@ -52,6 +52,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "execute_cmd.h"
 
 /* The standalone module may also be loaded by an unpatched shell. */
@@ -1862,7 +1863,7 @@ bl_repeat_sleep (int secs)
     ts.tv_sec = secs;
     ts.tv_nsec = 0;
     while (nanosleep (&ts, &ts) != 0) {
-        if (errno != EINTR) break;
+        if (errno != EINTR || bos_program_is_dead ()) break;
         QUIT;
     }
     QUIT;
@@ -2682,6 +2683,7 @@ lsof_builtin (WORD_LIST *list)
         for (size_t i = 0; i < n_pids && !failed; i++) {
             if (i && pids[i] == pids[i - 1]) continue;
             QUIT;
+            if (bos_program_is_dead ()) break;
             if (bl_process (&run, pids[i]) < 0) failed = 1;
         }
         if (run.any_listed) ever = 1;

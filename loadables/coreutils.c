@@ -139,11 +139,11 @@ bcu_slurp (FILE *fp, char **out)
           if (!nbuf) { free (buf); *out = NULL; return -1; }
           buf = nbuf; cap = ncap;
         }
-      size_t n = fread (buf + len, 1, cap - len - 1, fp);
+      size_t n = bos_fread (buf + len, 1, cap - len - 1, fp);
       len += n;
       if (n == 0) break;
     }
-  if (ferror (fp))
+  if (ferror (fp) || bos_program_is_dead ())
     {
       free (buf);
       *out = NULL;
@@ -254,7 +254,7 @@ bcu_tac_slurp (int fd, char **out)
           cap *= 2;
           buf = xrealloc (buf, cap);
         }
-      ssize_t n = read (fd, buf + len, cap - len);
+      ssize_t n = bos_read (fd, buf + len, cap - len);
       if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
       if (n < 0) { int e = errno; free (buf); errno = e; return -1; }
       if (!n) break;
@@ -845,7 +845,7 @@ bcu_rand_byte (bcu_rand *r, unsigned char *b)
       else
         {
           do
-            n = read (r->fd, r->buf, sizeof r->buf);
+            n = bos_read (r->fd, r->buf, sizeof r->buf);
           while (n < 0 && errno == EINTR && !bos_program_is_dead ());
           if (n <= 0)
             {
@@ -1269,6 +1269,7 @@ bcu_shuf_cmd (WORD_LIST *list)
       goto out;
     }
 
+  if (bos_program_is_dead ()) goto out;
   /* The output may be the input: lines go into memory first, so that the file
      is empty for as short a time as can be. */
   if (outfile && !repeat && !have_range && !echo)
@@ -1423,7 +1424,7 @@ static int bcu_factor_stop;   /* an interrupt arrived: unwind and QUIT */
 static int
 bf_interrupted (void)
 {
-  if (interrupt_state || terminating_signal)
+  if (interrupt_state || bos_program_is_dead ())
     bcu_factor_stop = 1;
   return bcu_factor_stop;
 }
@@ -2640,7 +2641,7 @@ bcu_yes_run (WORD_LIST *list)
       *p = '\0';
       llen = (size_t) (p - line);
     }
-  while (fwrite (line, 1, llen, stdout) == llen)
+  while (!bos_program_is_dead () && fwrite (line, 1, llen, stdout) == llen)
     ;
   /* GNU's yes names standard output, once. */
   int e = errno ? errno : EIO;
@@ -6028,6 +6029,7 @@ bcu_install_run (WORD_LIST *list)
       for (int i = 0; i < n; i++)
         {
           QUIT;
+          if (bos_program_is_dead ()) break;
           char *dst = bcu_inst_join (into, ops[i]);
           if (bcu_inst_file (&o, ops[i], dst, made) < 0)
             rc = EXECUTION_FAILURE;

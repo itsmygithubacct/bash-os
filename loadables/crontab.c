@@ -285,7 +285,7 @@ bct_ask (const char *prompt, const char *complaint, const char *again)
                    Ctrl-C lands here. It cancels the question; the shell then
                    acts on the pending interrupt. Other signals (SIGCHLD,
                    SIGWINCH) just resume the read. */
-                if (interrupt_state || terminating_signal) {
+                if (interrupt_state || bos_program_is_dead ()) {
                     fputc ('\n', stderr);
                     return 0;
                 }

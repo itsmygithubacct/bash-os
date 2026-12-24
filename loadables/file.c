@@ -70,6 +70,7 @@
 
 #include "loadables.h"
 #include "shim-prog-name.h"
+#include "utility-signal.h"
 
 #define BF_PROBE_LEN 512
 #define BF_BYTES_MAX (7 * 1024 * 1024)   /* libmagic's default bytes_max */
@@ -3966,7 +3967,7 @@ bf_read (int fd, unsigned char *buf, size_t cap)
     size_t n = 0;
     while (n < cap) {
         ssize_t r = read (fd, buf + n, cap - n);
-        if (r < 0 && errno == EINTR) continue;
+        if (r < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (r < 0) return n ? (ssize_t) n : -1;
         if (r == 0) break;
         n += (size_t) r;

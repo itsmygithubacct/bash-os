@@ -22,6 +22,8 @@ extern sh_builtin_func_t *bashos_sole_builtin;
 extern int bashos_sole_depth;
 #pragma weak bashos_sole_builtin
 #pragma weak bashos_sole_depth
+/* What the wrapper has set for the signals holds for the command. */
+extern void bashos_signals_at_entry (void) __attribute__ ((weak));
 
 /* True, once, when the running builtin is the whole job of this process:
    it is the command bash forked a child for, at that command's own depth
@@ -50,8 +52,13 @@ bos_prepare_child (void)
     int with_shell = interactive_shell && job_control && getpgrp () == shell_pgrp;
     interactive = interactive_shell = login_shell = 0;
     function_trace_mode = error_trace_mode = 0;
+    /* bash ignores SIGQUIT for itself, not for a program. */
+    int quits = signal_is_ignored (SIGQUIT) == 0 && signal_is_hard_ignored (SIGQUIT) == 0
+                && signal_is_async_ignored (SIGQUIT) == 0;
     reset_terminating_signals ();
     restore_original_signals ();
+    if (quits)
+        signal (SIGQUIT, SIG_DFL);
     without_job_control ();
     if (with_shell)
         signal (SIGTSTP, SIG_IGN);
@@ -200,6 +207,14 @@ bos_run_builtin (const char *program, char **argv, char **envp)
         current_builtin = entry;
         this_shell_builtin = entry->function;
         executing_builtin = 1;
+        /* It ends with this process, so a wrapper in a wrapper ("env nohup
+           CMD &") may become its command as well: $! is CMD then. */
+        if (&bashos_sole_builtin && &bashos_sole_depth) {
+            bashos_sole_builtin = entry->function;
+            bashos_sole_depth = 1;
+        }
+        if (bashos_signals_at_entry)
+            bashos_signals_at_entry ();
         reset_internal_getopt ();
         bos_stdout_block (program);
         status = entry->function (words);

@@ -190,7 +190,7 @@ bp_ask (const bp_opts *o, char *buf, size_t size, const char *fmt, ...)
     fflush (m);
     ssize_t r;
     while ((r = read (*o->ttyfd, buf, size - 1)) < 0 && errno == EINTR && !bos_program_is_dead ()
-           && !interrupt_state && !terminating_signal)
+           && !interrupt_state && !bos_program_is_dead ())
         ;
     if (r > 0) {
         buf[r] = 0;
@@ -206,7 +206,7 @@ bp_ask (const bp_opts *o, char *buf, size_t size, const char *fmt, ...)
     else {
         /* An interrupt or a read error: no more questions, take the defaults;
            the shell acts on a pending interrupt once the builtin returns. */
-        if (!interrupt_state && !terminating_signal) {
+        if (!interrupt_state && !bos_program_is_dead ()) {
             fflush (m);
             fprintf (stderr, "tty read: %s\n", strerror (errno));
         } else
@@ -3778,7 +3778,7 @@ patch_builtin (WORD_LIST *list)
         if (r > rc) rc = r;
         if (r == 2) break;
         /* ^C at a question: no more files; the shell handles the interrupt. */
-        if (interrupt_state || terminating_signal) { if (!rc) rc = 1; break; }
+        if (interrupt_state || bos_program_is_dead ()) { if (!rc) rc = 1; break; }
     }
     if (o.partial && rc < 2 && !files[nfiles - 1].cut) bp_cut_notice (&o);
     if (o.verbosity == BP_VERBOSE && rc < 2) {

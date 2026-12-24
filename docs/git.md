@@ -485,7 +485,7 @@ zeros, with `Not Committed Yet` where the author would be and the present
 moment for its date. The path has to be one git has heard of — in `HEAD` or
 in the index — and there has to be a file there; the two complaints come in
 that order, as git's do. Name a revision and the working tree is left out
-of it.
+of it; it may stand before the file or behind it.
 
 `git annotate` is `git blame -c`: the same work in the older layout, where
 the parts are set apart by tabs, the author and the date each take ten
@@ -925,6 +925,10 @@ what cannot. What has arrived is looked at once more, since a `gc` over there
 can move objects meanwhile. git itself does not look. A `file://` address and `--no-local`
 always go over the protocol. A clone goes into a new folder or an empty one
 and nowhere else, and one that fails takes away what it began.
+
+A clone ended by a signal takes away what it has made, and a folder that was
+there before stays, emptied. What is mounted somewhere inside is left alone;
+git deletes the files in it.
 
 `git clone <file>` clones straight from a bundle: the refs come out of the
 header, the objects out of the pack, and what is made is a clone like any
@@ -1735,7 +1739,9 @@ subject begins with `fixup! `, `squash! ` or `amend! ` behind the one that it
 names, by its subject, its id or how its subject begins; `git commit
 --fixup` and `--squash` make such commits. In the list, `fixup -C` takes the
 message of that commit, and `fixup -c` opens it in the editor. The commands
-of `-x` run behind each commit with all that was melded into it.
+of `-x` run behind each commit with all that was melded into it. A `fixup` or
+`squash` that takes back all that its commit did stops the rebase: `git commit
+--allow-empty` keeps the commit without changes, `git reset HEAD^` drops it.
 `--rebase-merges` together with `--root` ends with a message.
 
 `--apply`, `--whitespace=`, `-C<n>` or `rebase.backend=apply` replay by patches
@@ -2518,8 +2524,8 @@ met most often:
 - `core.ignoreCase` in the rules of `.gitignore`: `*.key` does not keep `A.KEY`
   out, whatever the setting is
 - `add -e`; `-p` and `-i` are there
-- `checkout` and `switch` with `-m` or `--conflict=`, `checkout --ours` and
-  `--theirs`, and `checkout --recurse-submodules`
+- `checkout -m` and `switch -m` on the way to another branch, and
+  `checkout --recurse-submodules`
 - `rebase` with `--signoff` or the options for dates, but by patches (`--apply`)
 - `merge` of several commits at once, or with `-S`
 - `apply --unsafe-paths` and `--build-fake-ancestor`

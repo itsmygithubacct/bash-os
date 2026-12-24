@@ -463,6 +463,23 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C\nmkdir dir\nfor args in '-o data data dir' '-o data dir data' '-u -o data data dir' '-S 64k -o data data dir' '-S 64k -u data dir -o data' 'data dir' 'data - '; do\n  printf 'b\\na\\nc\\n' > data\n  echo \"## $args\"\n  sort $args < dir 2>&1 && echo 0 || echo $?\n  cat data\ndone\nsort -o data < dir 2>&1 || echo $?; cat data\nsort -c data dir 2>&1 || echo $?"
+    },
+    {
+      "kind": "parity",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "id": "sigquit_leaves_the_files",
+      "purpose": "A command that writes over its input leaves it alone when SIGQUIT ends it first, and its temporary file is gone or outside the folder.",
+      "requires": [
+        "sort",
+        "sed",
+        "shuf",
+        "cp",
+        "env",
+        "setsid"
+      ],
+      "script": "set +e\nmkfifo p; printf 'b 2\\na 1\\n' > f\ncat > quits <<'EOF'\n# quits SCRIPT: ^\\ for its whole group, again and again, from the time when it runs until it has ended\nrm -f ready\nenv --default-signal=QUIT setsid \"$BASH\" -c \"exec 9<>p; echo > ready; $1\" 2> said &\nuntil [ -s ready ]; do sleep .1; done\nwhile kill -QUIT -- -$! 2> /dev/null; do sleep .2; done\nwait $!; echo \"ended $?\"\nEOF\ncp f g\nfor c in 'sort -o f f p' 'shuf -o f - < p' 'cp p f' 'tac f p > /dev/null'; do\n  [ \"$c\" = 'cp p f' ] && cp f o && c='cp p o'\n  \"$BASH\" quits \"$c; echo \\$?\"\n  cmp f g && echo same\ndone\nls\nrm -f ready said sig"
     }
   ]
 }

@@ -287,7 +287,8 @@
     },
     {
       "loadables": [
-        "awk"
+        "awk",
+        "mawk"
       ],
       "kind": "cli",
       "packages": [
@@ -2697,7 +2698,13 @@
     },
     {
       "loadables": [
-        "run-parts"
+        "add-shell",
+        "ischroot",
+        "remove-shell",
+        "run-parts",
+        "savelog",
+        "tempfile",
+        "update-shells"
       ],
       "kind": "cli",
       "packages": [
@@ -3963,6 +3970,16 @@
       "kind": "cli",
       "packages": [
         "bsd-mailx"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "shasum"
+      ],
+      "kind": "cli",
+      "packages": [
+        "perl"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
     }

@@ -46,6 +46,7 @@
 #include <sys/types.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "shim-prog-name.h"
 
 #define BBLK_PROBE_LEN (128 * 1024)
@@ -639,7 +640,7 @@ bblk_read_probe (const char *path, unsigned char *buf)
     while (total < (ssize_t) BBLK_PROBE_LEN) {
         ssize_t r = read (fd, buf + total, BBLK_PROBE_LEN - (size_t) total);
         if (r < 0) {
-            if (errno == EINTR) continue;
+            if (errno == EINTR && !bos_program_is_dead ()) continue;
             int e = errno;
             close (fd);
             errno = e;

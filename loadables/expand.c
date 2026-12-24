@@ -32,6 +32,7 @@
 #include <stdint.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "name-error.h"
 #include "shim-prog-name.h"
 #include "tablist.h"
@@ -140,7 +141,7 @@ bx_process_mode (FILE *f, const bx_opts *o, bx_state *state, bx_output *out,
     int c;
 
     clearerr (f);
-    while (!out->error && (c = getc_unlocked (f)) != EOF) {
+    while (!out->error && !bos_program_is_dead () && (c = getc_unlocked (f)) != EOF) {
         if (c == '\t' && (!o->initial_only || !seen_nonblank)) {
             uintmax_t padding = bx_padding (col, o);
             if (padding > UINTMAX_MAX - col) goto overflow;

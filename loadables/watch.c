@@ -65,6 +65,7 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "command-run.h"
 #include "gnu-longopt.h"
 
@@ -142,6 +143,12 @@ bw_stop_handler (int signo)
   pid_t child = bw_child;
   if (child > 0)
     (void) kill (child, SIGTERM);
+}
+
+static int
+bw_ends (void)
+{
+  return bw_stop || bos_program_is_dead ();
 }
 
 static void
@@ -880,7 +887,7 @@ bw_read_output (struct bw_state *s, int fd)
       if (n < 0 && errno == EINTR)
         {
           if (bw_suspended) bw_suspend (s);
-          if (bw_stop) return 0;
+          if (bw_ends ()) return 0;
           continue;
         }
       if (n <= 0)
@@ -974,7 +981,7 @@ bw_run (struct bw_state *s)
   else
     {
       bw_child = pid;
-      if (bw_stop)
+      if (bw_ends ())
         kill (pid, SIGTERM);
       result = bw_read_output (s, pfd[0]);
       while (waitpid (pid, &status, 0) < 0)
@@ -1062,7 +1069,7 @@ bw_wait (struct bw_state *s, const struct timespec *target)
   for (;;)
     {
       struct timespec now, delay;
-      if (bw_stop) { result = 2; break; }
+      if (bw_ends ()) { result = 2; break; }
       if (bw_suspended)
         {
           bw_suspend (s);
@@ -1100,13 +1107,13 @@ bw_failed (struct bw_state *s)
   else
     fprintf (s->term, "%s\n", message);
   fflush (s->term);
-  while (!bw_stop && read (STDIN_FILENO, &key, 1) < 0 && errno == EINTR)
+  while (!bw_ends () && read (STDIN_FILENO, &key, 1) < 0 && errno == EINTR)
     if (bw_suspended)
       {
         bw_suspend (s);
         bw_draw (s);
       }
-  return bw_stop ? EXECUTION_SUCCESS : 8;
+  return bw_ends () ? EXECUTION_SUCCESS : 8;
 }
 
 static void
@@ -1121,7 +1128,7 @@ bw_loop (struct bw_state *s)
 {
   struct timespec next;
   clock_gettime (CLOCK_MONOTONIC, &next);
-  while (!bw_stop)
+  while (!bw_ends ())
     {
       bw_resized = 0;
       if (s->tty)
@@ -1129,7 +1136,7 @@ bw_loop (struct bw_state *s)
       /* Only a new size or a new screen needs all of it drawn. */
       s->fresh = s->shown.rows != s->rows || s->shown.cols != s->cols || !s->entered;
       int status = bw_run (s);
-      if (bw_stop) break;
+      if (bw_ends ()) break;
       if (status < 0) return EXECUTION_FAILURE;
       s->runs++;
       if (status != 0 && s->opt.beep)

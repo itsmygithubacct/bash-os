@@ -33,6 +33,7 @@
 #include <linux/fiemap.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "util-size.h"
@@ -259,6 +260,7 @@ mkswap_write (const struct mkswap_request *r)
         uint8_t *page = malloc ((size_t) ps);
         for (uint64_t i = 0; page && i < npages; i++) {
             QUIT;
+            if (bos_program_is_dead ()) break;
             if (pread (fd, page, (size_t) ps, (off_t) (r->offset + i * ps)) == (ssize_t) ps) continue;
             if (i == 0 || bad == most) {
                 builtin_error (i ? "too many bad pages" : "fatal: first page unreadable");

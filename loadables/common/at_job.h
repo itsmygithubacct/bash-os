@@ -17,6 +17,7 @@
 #include <pwd.h>
 #include <signal.h>
 #include <sys/wait.h>
+#include "utility-signal.h"
 
 static const char *
 bat_spool_root (void)
@@ -80,7 +81,7 @@ bat_read_job (time_t run_at, char **out, size_t *outlen)
         }
         fflush (stderr);
         ssize_t n = read (STDIN_FILENO, buf + len, 2048);
-        if (n < 0 && errno == EINTR && !interrupt_state && !terminating_signal) continue;
+        if (n < 0 && errno == EINTR && !interrupt_state && !bos_program_is_dead ()) continue;
         if (n < 0) {
             if (errno == EINTR) fputc ('\n', stderr);
             else builtin_error ("Input error");

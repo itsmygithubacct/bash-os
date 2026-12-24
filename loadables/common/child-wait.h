@@ -53,6 +53,10 @@ bos_child_wait_end (const bos_child_wait *state)
     errno = saved;
 }
 
+/* This process was forked for one tool. */
+extern int bashos_util_child;
+#pragma weak bashos_util_child
+
 static volatile sig_atomic_t bos_interrupted;
 
 static inline void
@@ -62,6 +66,15 @@ bos_note_interrupt (int signal)
     bos_interrupted = 1;
 }
 
+static volatile sig_atomic_t bos_quit_noted;
+
+static inline void
+bos_note_quit (int signal)
+{
+    (void) signal;
+    bos_quit_noted = 1;
+}
+
 /* Wait for the program of a wrapper, as the shell waits for one. ^C is for
    the program, which may go on after it. Only when it ended the program, or
    when a trap waits for it, does the shell get the signal that it got itself;
@@ -69,24 +82,30 @@ bos_note_interrupt (int signal)
 static inline pid_t
 bos_wait_program (pid_t pid, int *status)
 {
-    extern int signal_is_trapped (int);
+    extern int signal_is_trapped (int), signal_is_ignored (int);
+    extern void trap_handler (int);
     struct sigaction note = { .sa_handler = bos_note_interrupt }, before, quit;
-    bos_interrupted = 0;
+    bos_interrupted = bos_quit_noted = 0;
     sigaction (SIGINT, NULL, &before);
     int watch = before.sa_handler != SIG_IGN;
     if (watch)
         sigaction (SIGINT, &note, NULL);
-    /* ^\ is for the program too, and the status says what it did. */
+    /* ^\ is for the program too, and the status says what it did, also where
+       this process was forked for the wrapper alone and would end. A trap of
+       the script runs after it. */
     sigaction (SIGQUIT, NULL, &quit);
-    int hold = quit.sa_handler != SIG_IGN && quit.sa_handler != SIG_DFL;
+    int hold = quit.sa_handler != SIG_IGN
+        && (quit.sa_handler != SIG_DFL || (&bashos_util_child && bashos_util_child));
     if (hold)
-        signal (SIGQUIT, SIG_IGN);
+        signal (SIGQUIT, bos_note_quit);
     pid_t got;
     while ((got = bos_waitpid (pid, status, 0)) < 0 && errno == EINTR)
         ;
     int error = errno;
     if (hold)
         sigaction (SIGQUIT, &quit, NULL);
+    if (bos_quit_noted && signal_is_trapped (SIGQUIT) && !signal_is_ignored (SIGQUIT))
+        trap_handler (SIGQUIT);
     if (watch)
         sigaction (SIGINT, &before, NULL);
     if (bos_interrupted && got > 0

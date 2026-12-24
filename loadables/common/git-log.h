@@ -1066,7 +1066,7 @@ git_history_revision (struct git_history *history, const char *w)
     if (*w == '^' && w[1]) git_history_word (history, w, GIT_WORD_REVISION, 1);
     /* Two dots make a range — unless there is a file of that name, which is
        how `git log ../file` reads. */
-    else if (strstr (w, "..") && !git_path_exists (w))
+    else if (git_range_dots (w) && !git_path_exists (w))
         git_history_word (history, w, GIT_WORD_RANGE, 0);
     else git_history_word (history, w, GIT_WORD_REVISION, 0);
 }
@@ -1204,7 +1204,7 @@ git_history_get_to_know (struct git_history *history, struct git_node *a, struct
 static int
 git_history_range (struct git_history *history, const char *word, int out)
 {
-    char *range = savestring (word), *dots = strstr (range, "..");
+    char *range = savestring (word), *dots = git_range_dots (range);
     int both = dots[2] == '.', nothing, rc = -1;
     *dots = '\0';
     char *right = dots + 2 + both;
@@ -1518,9 +1518,7 @@ git_history_no_such (git_context *ctx, const char *word)
         return git_fatal_ambiguous (word);
     if (git_resolve (ctx, left, id, NULL) < 0)
         return git_fatal ("invalid object name '%s'.", left);
-    return git_fatal (git_path_exists (colon + 1) ? "path '%s' exists on disk, but not in '%s'"
-                                                  : "path '%s' does not exist in '%s'",
-                      colon + 1, left);
+    return git_rev_lacks (ctx, left, word);
 }
 
 /* Find what the words name and get ready to walk. Returns 0, or a status. */
@@ -1564,7 +1562,7 @@ git_history_begin (struct git_history *history)
         if (word.kind == GIT_WORD_EXCLUDE) continue;
         if (word.kind == GIT_WORD_RANGE) {
             if (history->reflog) return git_fatal ("cannot walk reflogs for %.*s",
-                                                   (int) (strstr (word.word, "..") - word.word),
+                                                   (int) (git_range_dots (word.word) - word.word),
                                                    word.word);
             if (git_history_range (history, word.word, word.out) < 0)
                 return history->failed ? history->failed

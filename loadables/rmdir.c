@@ -38,6 +38,7 @@
 #include "loadables.h"
 #include "gnu-quote.h"
 #include "gnu-longopt.h"
+#include "utility-signal.h"
 
 enum { RMDIR_OPT_IGNORE = BOS_OPT_FIRST };
 
@@ -170,7 +171,7 @@ rmdir_operand (const char *arg, const rmdir_opts *o)
       return 1;
     }
   len = strlen (path);
-  while (!interrupt_state && !terminating_signal)
+  while (!interrupt_state && !bos_program_is_dead ())
     {
       /* Drop trailing slashes, then the last component, then the slashes
          before it; a name of slashes alone has no parent. */

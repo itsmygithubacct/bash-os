@@ -4,6 +4,8 @@
 #ifndef BASHOS_SSH_OUTPUT_H
 #define BASHOS_SSH_OUTPUT_H
 
+#include "utility-signal.h"
+
 extern volatile sig_atomic_t interrupt_state, terminating_signal;
 extern int first_pending_trap (void);
 
@@ -30,7 +32,7 @@ static int bssh_interrupted (void)
 {
   if (bssh_copying && bssh_signals == 1) return 0;
   int trap = first_pending_trap ();
-  return interrupt_state || terminating_signal || trap == SIGINT || trap == SIGQUIT;
+  return interrupt_state || bos_program_is_dead () || trap == SIGINT || trap == SIGQUIT;
 }
 
 /* A reader that has gone is an error of one write here, and does not end the

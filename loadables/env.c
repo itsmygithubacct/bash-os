@@ -163,7 +163,7 @@ bashenv_reset_inherited_job_signals (void)
     static const int job_sigs[] = { SIGINT, SIGQUIT };
     for (size_t i = 0; i < sizeof job_sigs / sizeof job_sigs[0]; i++) {
         int s = job_sigs[i];
-        if (signal_is_trapped (s) || signal_is_hard_ignored (s))
+        if (signal_is_trapped (s) || signal_is_hard_ignored (s) || signal_is_async_ignored (s))
             continue;
         struct sigaction sa;
         memset (&sa, 0, sizeof sa);

@@ -47,6 +47,7 @@
 #include "loadables.h"
 #include "shim-prog-name.h"
 #include "gnu-longopt.h"
+#include "utility-signal.h"
 
 /* The answer is yes when it matches the locale's yes pattern, as rpmatch does
    (musl has no rpmatch). */
@@ -385,7 +386,7 @@ ln_one (const char *src, const char *dst, const ln_opts *o)
             for (;;) {
                 char c;
                 ssize_t nread = read (STDIN_FILENO, &c, 1);
-                if (nread < 0 && errno == EINTR) continue;
+                if (nread < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
                 if (nread <= 0 || c == '\n') break;
                 if (used + 1 >= cap) {
                     size_t next = cap ? cap * 2 : 64;

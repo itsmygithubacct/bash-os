@@ -11,6 +11,7 @@
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <time.h>
+#include "utility-signal.h"
 
 enum { TAR_DO_ECHO, TAR_DO_DOT, TAR_DO_BELL, TAR_DO_TOTALS, TAR_DO_TTY, TAR_DO_SLEEP, TAR_DO_EXEC, TAR_DO_WAIT };
 struct tar_action { int what; const char *text; long number; struct tar_action *next; };
@@ -230,7 +231,7 @@ static void tar_meter_act(struct tar_meter *m)
             sigset_t set, old; int got;
             sigemptyset(&set); sigaddset(&set, (int) a->number);
             sigprocmask(SIG_BLOCK, &set, &old);
-            while ((got = sigwaitinfo(&set, NULL)) < 0 && errno == EINTR && !terminating_signal && !interrupt_state) ;
+            while ((got = sigwaitinfo(&set, NULL)) < 0 && errno == EINTR && !bos_program_is_dead () && !interrupt_state) ;
             sigprocmask(SIG_SETMASK, &old, NULL);
             if (got < 0) QUIT;
             break;

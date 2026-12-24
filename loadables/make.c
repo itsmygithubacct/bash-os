@@ -1168,16 +1168,23 @@ make_builtin (WORD_LIST *list)
     }
     mk_shared = mmap (NULL, sizeof *mk_shared, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     int status = 0, restarts = 0;
+    struct sigaction quit;
     if (mk_shared == MAP_FAILED) {
         builtin_error ("mmap: %s", strerror (errno));
         bos_child_wait_end (&guard);
         return 2;
     }
     mk_input = memfd_create ("makefile", MFD_CLOEXEC);
+    /* Where this is a process of its own, ^\ would end it before the one below
+       it has cleaned up and said how it went. */
+    sigaction (SIGQUIT, NULL, &quit);
+    if (quit.sa_handler == SIG_DFL && &bashos_util_child && bashos_util_child)
+        signal (SIGQUIT, bos_note_quit);
     do {
         mk_shared->again = 0;
         pid_t pid = fork ();
         if (pid == 0) {
+            sigaction (SIGQUIT, &quit, NULL);
             bos_child_wait_child (&guard);
             bos_prepare_child ();
             mk_run (list, restarts);
@@ -1194,6 +1201,7 @@ make_builtin (WORD_LIST *list)
             }
         restarts++;
     } while (mk_shared->again && WIFEXITED (status));
+    sigaction (SIGQUIT, &quit, NULL);
     close (mk_input);
     munmap (mk_shared, sizeof *mk_shared);
     bos_child_wait_end (&guard);

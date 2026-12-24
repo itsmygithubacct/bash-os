@@ -4,6 +4,7 @@
    the length of the text, or all bits set where that is not known. */
 #include <config.h>
 #include "loadables.h"
+#include "utility-signal.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -25,7 +26,7 @@ li_show (int fd, const char *name, const char *title)
 
     while (have < sizeof b) {
         ssize_t n = read (fd, b + have, sizeof b - have);
-        if (n < 0 && errno == EINTR) {
+        if (n < 0 && errno == EINTR && !bos_program_is_dead ()) {
             QUIT;
             continue;
         }
