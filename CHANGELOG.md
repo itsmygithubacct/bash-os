@@ -22,6 +22,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git clone` writes all branches and tags into `packed-refs`, as Git does, where it wrote a file for each: a clone of 1250 of them takes 0.07 s in place of 4.6 s. `fetch`, `remote prune`, `remote rm`, `remote rename` and `for-each-ref` read and change that file once and not for each ref.
 - **`git remote show` lists all branches**: those after the 256th were left out without a word.
 - `git gc` packs the refs, and heeds `gc.packRefs`.
+- `git branch -d`, `tag -d`, `remote rm`, `remote prune`, `remote rename` and `fetch --prune` delete all the refs they are to delete or none, as Git does: a ref that is locked, also one that is in `packed-refs` only, or a damaged line there keeps them all, and the remote too. `git gc` ends with 128 when a ref is locked.
+- An empty folder in the place of a ref is not in the way of deleting or changing it. `git update-ref -d` of a ref that is not there ends with 0, and `gc.packRefs` with a word that means nothing is refused.
 - `git clone` of a bundle stands on the branch that Git takes, where several are at the commit of its HEAD.
 - A `packed-refs` that cannot be read stops a command that lists refs; it went on as if they were gone.
 - `git rebase` that was stopped by a full disk among several fixups goes on with the right message, and moves every branch of `--update-refs`.

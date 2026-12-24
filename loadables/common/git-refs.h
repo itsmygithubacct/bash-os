@@ -1900,13 +1900,13 @@ git_branch_settings (git_context *ctx, const char *name, const char *to, int cop
     else bgit_config_remove_section_file (path, section);
 }
 
-/* Delete a branch, or with REMOTE a remote-tracking one. Unless forced, one
-   that neither the branch it follows nor HEAD has all the commits of stays.
-   0, or -1 once the reason has been given; -2 if the history is not whole
-   enough to tell. */
+/* Whether a branch, or with REMOTE a remote-tracking one, can go. Unless
+   forced, one that neither the branch it follows nor HEAD has all the commits
+   of stays. GONE gets its ref, SHOWN what is told of it. 0, or -1 once the
+   reason has been given; -2 if the history is not whole enough to tell. */
 static int
-git_branch_delete (git_context *ctx, struct git_state *state, const char *name,
-                   int remote, int force, int quiet)
+git_branch_leaves (git_context *ctx, struct git_state *state, const char *name,
+                   int remote, int force, bgit_ref *gone, char **shown)
 {
     const char *kind = remote ? "remote-tracking branch" : "branch";
     char ref[4200], id[41];
@@ -1963,22 +1963,47 @@ git_branch_delete (git_context *ctx, struct git_state *state, const char *name,
             return -1;
         }
     }
-    char shown[4200], path[4200];
-    if (target) {
-        /* Only the name goes, not the branch it stands for. */
-        snprintf (shown, sizeof shown, "%s", target);
-        free (target);
-        if (bgit_ref_path (&ctx->repo, ref, path, sizeof path) < 0 || unlink (path) < 0) {
-            fprintf (stderr, "error: cannot remove %s\n", ref);
-            return -1;
-        }
-    } else {
-        if (bgit_ref_delete (&ctx->repo, ref, NULL, NULL) < 0) return -1;
-        git_abbrev (ctx, id, GIT_ABBREV, shown, 41);
-    }
-    if (!remote) git_branch_settings (ctx, name, NULL, 0);
-    if (!quiet) printf ("Deleted %s %s (was %s).\n", kind, name, shown);
+    /* Of one that names another only the name goes, not the branch. */
+    if (!target) {
+        target = xmalloc (41);
+        git_abbrev (ctx, id, GIT_ABBREV, target, 41);
+        memcpy (gone->sha, id, 41);
+    } else if (bgit_ref_resolve (&ctx->repo, ref, gone->sha, NULL) != 0) *gone->sha = '\0';
+    gone->name = savestring (ref);
+    *shown = target;
     return 0;
+}
+
+/* Delete the branches NAMES. One that cannot go does not stop the others; those
+   that can go together or stay together. Returns the status. */
+static int
+git_branches_delete (git_context *ctx, struct git_state *state, const char *const *names, int n,
+                     int remote, int force, int quiet)
+{
+    bgit_ref *gone = xmalloc ((n + 1) * sizeof *gone);
+    char **shown = xmalloc ((n + 1) * sizeof *shown);
+    const char **named = xmalloc ((n + 1) * sizeof *named);
+    size_t n_gone = 0;
+    int status = 0;
+    for (int i = 0; i < n && status != GIT_EXIT_FATAL; i++) {
+        int rc = git_branch_leaves (ctx, state, names[i], remote, force, &gone[n_gone], &shown[n_gone]);
+        if (rc < 0) status = rc == -2 ? GIT_EXIT_FATAL : 1;
+        else named[n_gone++] = names[i];
+    }
+    int rc = status == GIT_EXIT_FATAL ? -1 : bgit_refs_delete (&ctx->repo, gone, n_gone, BGIT_DELETE_SAME);
+    if (rc < 0 && status != GIT_EXIT_FATAL) status = rc == -2 ? GIT_EXIT_FATAL : 1;
+    for (size_t i = 0; i < n_gone; i++) {
+        if (!rc && !remote) git_branch_settings (ctx, named[i], NULL, 0);
+        if (!rc && !quiet)
+            printf ("Deleted %s %s (was %s).\n", remote ? "remote-tracking branch" : "branch", named[i],
+                    shown[i]);
+        free (gone[i].name);
+        free (shown[i]);
+    }
+    free (gone);
+    free (shown);
+    free (named);
+    return status;
 }
 
 /* The folders REF was in, where nothing else is in them any more. */
@@ -2504,11 +2529,7 @@ git_cmd_branch (git_context *ctx, WORD_LIST *args)
         if (here) puts (here);
     } else if (delete) {
         if (!n) status = git_fatal ("branch name required");
-        /* One that cannot go does not stop the others. */
-        for (int i = 0; i < n && status != GIT_EXIT_FATAL; i++) {
-            int rc = git_branch_delete (ctx, &state, names[i], remotes == 2, force, quiet);
-            if (rc < 0) status = rc == -2 ? GIT_EXIT_FATAL : 1;
-        }
+        else status = git_branches_delete (ctx, &state, names, n, remotes == 2, force, quiet);
     } else if (describe) {
         if (n > 1) status = git_fatal ("cannot edit description of more than one branch");
         else if (!n && !here) status = git_fatal ("cannot give description to detached HEAD");
@@ -2724,19 +2745,28 @@ static int
 git_tag_delete (git_context *ctx, const char *const *names, int n)
 {
     int status = 0;
+    bgit_ref *gone = xmalloc ((n + 1) * sizeof *gone);
+    size_t n_gone = 0;
     for (int i = 0; i < n; i++) {
-        char ref[4200], id[41], shown[41];
+        char ref[4200];
         snprintf (ref, sizeof ref, "refs/tags/%s", names[i]);
-        if (!*names[i] || bgit_ref_read (&ctx->repo, ref, id) != 0) {
+        if (!*names[i] || bgit_ref_read (&ctx->repo, ref, gone[n_gone].sha) != 0) {
             fflush (stdout);
             fprintf (stderr, "error: tag '%s' not found.\n", names[i]);
             status = 1;
             continue;
         }
-        if (bgit_ref_delete (&ctx->repo, ref, NULL, NULL) < 0) return 1;
-        git_abbrev (ctx, id, GIT_ABBREV, shown, sizeof shown);
-        printf ("Deleted tag '%s' (was %s)\n", names[i], shown);
+        gone[n_gone++].name = savestring (ref);
     }
+    int rc = bgit_refs_delete (&ctx->repo, gone, n_gone, 0);
+    if (rc < 0) status = rc == -2 ? GIT_EXIT_FATAL : 1;
+    for (size_t i = 0; i < n_gone; i++) {
+        char shown[41];
+        git_abbrev (ctx, gone[i].sha, GIT_ABBREV, shown, sizeof shown);
+        if (!rc) printf ("Deleted tag '%s' (was %s)\n", gone[i].name + strlen ("refs/tags/"), shown);
+        free (gone[i].name);
+    }
+    free (gone);
     return status;
 }
 

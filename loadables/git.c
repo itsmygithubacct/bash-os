@@ -2103,7 +2103,10 @@ git_cmd_update_ref (git_context *ctx, WORD_LIST *args)
     int rc;
     if (delete_ref) {
         const char *old = positional[1];
-        rc = bgit_ref_delete (&ctx->repo, refname, old, message);
+        char now[41];
+        /* One that is not there is as it should be, unless it is to hold OLD. */
+        rc = !old && bgit_ref_read (&ctx->repo, refname, now) == 1
+             ? 0 : bgit_ref_delete (&ctx->repo, refname, old, message);
     } else {
         if (!positional[1]) { free (target); return git_usage (usage); }
         char new_id[41];
@@ -24600,12 +24603,16 @@ git_reflog_rule_for (const struct git_reflog_rule *rules, size_t n, const char *
     return strcmp (name, "refs/stash") ? rules[0] : never;
 }
 
-static void
+static void git_ref_sweep (git_context *ctx, const char *place, const char *ref);
+
+/* Returns 0, or -1 when a ref was locked by somebody else. */
+static int
 git_gc_expire_reflogs (git_context *ctx, const char *dir, const char *prefix,
                        const struct git_reflog_rule *rules, size_t n_rules)
 {
     DIR *handle = bgit_opendir (dir);
-    if (!handle) return;
+    int rc = 0;
+    if (!handle) return 0;
     struct dirent *entry;
     while ((entry = bgit_readdir (handle))) {
         if (!strcmp (entry->d_name, ".") || !strcmp (entry->d_name, ".."))
@@ -24620,7 +24627,7 @@ git_gc_expire_reflogs (git_context *ctx, const char *dir, const char *prefix,
         struct stat st;
         if (lstat (path, &st) < 0) continue;
         if (S_ISDIR (st.st_mode)) {
-            git_gc_expire_reflogs (ctx, path, name, rules, n_rules);
+            rc |= git_gc_expire_reflogs (ctx, path, name, rules, n_rules);
             continue;
         }
         struct git_reflog_rule rule = git_reflog_rule_for (rules, n_rules, name);
@@ -24628,13 +24635,23 @@ git_gc_expire_reflogs (git_context *ctx, const char *dir, const char *prefix,
         /* While the ref is locked nobody adds an entry that would be lost. */
         char ref[4096];
         bgit_lock lock;
-        if (snprintf (ref, sizeof ref, "%s/%s", ctx->repo.common_dir, name) >= (int) sizeof ref ||
-            bgit_lock_try (&lock, ref, 100) < 0)
+        if (snprintf (ref, sizeof ref, "%s/%s", ctx->repo.common_dir, name) >= (int) sizeof ref) continue;
+        if (bgit_lock_try (&lock, ref, bgit_wait_ref) < 0) {
+            char before[4200], lock_path[4200];
+            int why = errno;
+            snprintf (before, sizeof before, "error: cannot lock ref '%s': ", name);
+            snprintf (lock_path, sizeof lock_path, "%s.lock", ref);
+            bgit_lock_complain (before, lock_path, why);
+            rc = -1;
             continue;
+        }
         git_gc_expire_log (ctx, path, name, rule.keep_after, rule.keep_unreachable_after, NULL);
         bgit_lock_rollback (&lock);
+        /* A ref that is packed needs no folder of its own. */
+        if (!strncmp (name, "refs/", 5)) git_ref_sweep (ctx, "", name);
     }
     closedir (handle);
+    return rc;
 }
 
 #include "git-reflog.h"
@@ -24754,6 +24771,16 @@ git_gc_run (git_context *ctx, int prune, int have_expire, time_t expire)
     struct git_reflog_rule *rules = NULL;
     size_t n_rules = 0;
     time_t trees_expire;
+    /* The refs get one file too, unless the settings say not to. */
+    const char *refs_too = bgit_config_get (&ctx->cfg, "gc.packrefs");
+    int pack_refs = 1, busy = 0;
+    if (refs_too && !strcasecmp (refs_too, "notbare")) pack_refs = ctx->repo.work_tree != NULL;
+    else if (refs_too) {
+        char *end;
+        pack_refs = bgit_config_bool (&ctx->cfg, "gc.packrefs", -1);
+        if (pack_refs < 0 && (pack_refs = strtol (refs_too, &end, 10) != 0, *end))
+            return git_fatal ("bad boolean config value '%s' for 'gc.packrefs'", refs_too);
+    }
     if (!prune) expire = 0;
     else if (!have_expire && git_gc_expiry (ctx, "gc.pruneexpire", "2.weeks.ago", &expire))
         return GIT_EXIT_FATAL;
@@ -24771,7 +24798,7 @@ git_gc_run (git_context *ctx, int prune, int have_expire, time_t expire)
     if (!logs_stay &&
         (size_t) snprintf (logs, sizeof logs, "%s/logs",
                            ctx->repo.common_dir) < sizeof logs) {
-        git_gc_expire_reflogs (ctx, logs, "", rules, n_rules);
+        busy |= git_gc_expire_reflogs (ctx, logs, "", rules, n_rules);
         /* A linked worktree keeps its own HEAD and its own log of it. */
         char worktrees[4096];
         if ((size_t) snprintf (worktrees, sizeof worktrees, "%s/worktrees",
@@ -24789,7 +24816,7 @@ git_gc_run (git_context *ctx, int prune, int have_expire, time_t expire)
                     if ((size_t) snprintf (name, sizeof name, "worktrees/%s",
                                            entry->d_name) >= sizeof name)
                         continue;
-                    git_gc_expire_reflogs (ctx, dir, name, rules, n_rules);
+                    busy |= git_gc_expire_reflogs (ctx, dir, name, rules, n_rules);
                 }
                 closedir (handle);
             }
@@ -24798,12 +24825,8 @@ git_gc_run (git_context *ctx, int prune, int have_expire, time_t expire)
 
     free (rules);
 
-    /* The refs get one file too, unless the settings say not to. */
-    const char *refs_too = bgit_config_get (&ctx->cfg, "gc.packrefs");
-    int bare_stays = refs_too && !strcasecmp (refs_too, "notbare");
-    int status = 0;
-    if (bare_stays ? ctx->repo.work_tree != NULL : bgit_config_bool (&ctx->cfg, "gc.packrefs", 1))
-        status = git_pack_refs_all (ctx);
+    int status = pack_refs ? git_pack_refs_all (ctx) : 0;
+    if (busy && !status) status = git_fatal ("failed to run reflog");
     if (status || bgit_repo_precious (&ctx->cfg)) return status;
     status = git_repack_run (ctx, 1, 1, expire);
     if (status) return status;
@@ -25277,6 +25300,8 @@ git_can_reach (const char *url)
            git_url_is_ssh (url) || git_url_is_file (url);
 }
 
+static int git_remote_refs (git_context *ctx, const char *name, bgit_ref **refs, size_t *n);
+
 static int
 git_cmd_remote (git_context *ctx, WORD_LIST *args)
 {
@@ -25543,6 +25568,12 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
         bgit_ref *mine = NULL;
         size_t n_mine = 0;
         bgit_refs_list (&ctx->repo, prefix, &mine, &n_mine);
+        /* None is called pruned that a damaged file keeps. */
+        if (!dry_run && !bgit_packed_whole (&ctx->repo)) {
+            bgit_refs_free (mine, n_mine);
+            bgit_proto_refs_release (theirs, n_theirs);
+            return GIT_EXIT_FATAL;
+        }
         int said = 0;
         size_t near = 0, n_stale = 0;
         for (size_t j = 0; j < n_mine; j++) {
@@ -25570,17 +25601,13 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
             mine[j] = mine[n_stale];
             mine[n_stale++] = stale;
         }
-        if (!dry_run) {
-            fflush (stdout);
-            bgit_refs_delete_packed (&ctx->repo, mine, n_stale);
-            for (size_t j = 0; j < n_stale; j++)
-                if (*mine[j].sha) bgit_ref_delete (&ctx->repo, mine[j].name, NULL, NULL);
-        }
+        int gone = dry_run ? 0 : bgit_refs_delete (&ctx->repo, mine, n_stale, 0);
         bgit_refs_free (mine, n_mine);
         bgit_proto_refs_release (theirs, n_theirs);
-        return 0;
+        return gone == -2 ? GIT_EXIT_FATAL : gone < 0;
     }
     if (!strcmp (verb, "remove") || !strcmp (verb, "rm")) {
+        /* Those that cannot all go stay, and so does the remote. */
         if (!name) return git_usage (usage);
         if (!git_remote_url (ctx, name)) {
             fflush (stdout);
@@ -25589,6 +25616,10 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
         }
         char path[4096], key[4096];
         bgit_config_repo_file (&ctx->repo, path, sizeof path);
+        bgit_ref *refs = NULL;
+        size_t n = 0;
+        int gone = git_remote_refs (ctx, name, &refs, &n);
+        if (gone < 0) return GIT_EXIT_FATAL;
         /* No branch follows it or is pushed there any more. */
         for (size_t i = 0; i < ctx->cfg.n; i++) {
             const char *set = ctx->cfg.entries[i].key, *value = ctx->cfg.entries[i].value;
@@ -25603,34 +25634,9 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
             bgit_config_unset_file (path, key);
         }
         /* The tracking refs the remote left behind go with it. */
-        char prefix[4096];
-        snprintf (prefix, sizeof prefix, "refs/remotes/%s/", name);
-        bgit_ref *refs = NULL;
-        size_t n = 0;
-        int failed = 0;
-        /* First those that name another one, as HEAD there does: they cannot
-           be read once that one is gone. */
-        char *target = NULL;
-        snprintf (key, sizeof key, "%sHEAD", prefix);
-        if (bgit_symref_read (&ctx->repo, key, &target) == 0) {
-            failed = bgit_ref_delete_itself (&ctx->repo, key) < 0;
-            free (target);
-        }
-        if (bgit_refs_list (&ctx->repo, prefix, &refs, &n) == 0) {
-            if (!failed) bgit_refs_delete_packed (&ctx->repo, refs, n);
-            for (int symbolic = 1; symbolic >= 0; symbolic--)
-                for (size_t i = 0; i < n && !failed; i++) {
-                    char held[41];
-                    if (!*refs[i].sha) continue;
-                    target = NULL;
-                    int names = bgit_symref_read (&ctx->repo, refs[i].name, &target) == 0;
-                    free (target);
-                    if (symbolic ? names : bgit_ref_read (&ctx->repo, refs[i].name, held) <= 0)
-                        failed = bgit_ref_delete_itself (&ctx->repo, refs[i].name) < 0;
-                }
-            bgit_refs_free (refs, n);
-        }
-        if (failed) return failed;
+        gone = bgit_refs_delete (&ctx->repo, refs, n, 0);
+        bgit_refs_free (refs, n);
+        if (gone < 0) return gone == -2 ? GIT_EXIT_FATAL : 1;
         /* The remote itself last, so that a second try can finish the work. */
         snprintf (key, sizeof key, "remote.%s", name);
         return bgit_config_remove_section_file (path, key) < 0 ? GIT_EXIT_FATAL : 0;
@@ -29584,9 +29590,10 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
             old[i].name = gone[i].dst;
             memcpy (old[i].sha, gone[i].old, 41);
         }
-        bgit_refs_delete_packed (&ctx->repo, old, n_gone);
-        for (size_t i = 0; i < n_gone; i++)
-            if (*old[i].sha && bgit_ref_delete (&ctx->repo, gone[i].dst, gone[i].old, NULL) < 0) trouble = 1;
+        int rc = bgit_refs_delete (&ctx->repo, old, n_gone, BGIT_DELETE_SAME);
+        if (rc < 0) trouble = 1;
+        if (rc == -2) status = GIT_EXIT_FATAL;
+        if (rc == -2 || (rc && atomic)) moving = 0;
         free (old);
     }
     for (size_t i = 0; moving && i < n_wants; i++) {
