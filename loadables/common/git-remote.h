@@ -393,16 +393,19 @@ git_remote_set_branches (git_context *ctx, WORD_LIST *args)
     return bad ? GIT_EXIT_FATAL : 0;
 }
 
-/* The branch the far end at URL has checked out, or NULL after a message. */
+/* The branch the far end of the remote NAME, at URL, has checked out, or NULL
+   after a message. */
 static char *
-git_remote_far_head (git_context *ctx, const char *url)
+git_remote_far_head (git_context *ctx, const char *name, const char *url)
 {
     git_conn conn;
     bgit_proto_ref *refs = NULL;
     size_t n = 0;
     char *found = NULL;
     const char *prefixes[] = { "HEAD" };
-    if (git_far_end_open (&conn, ctx, url, NULL, 1) < 0) return NULL;
+    const char *program;
+    if (git_remote_program (ctx, name, "uploadpack", NULL, &program)) return NULL;
+    if (git_far_end_open (&conn, ctx, url, program, 1) < 0) return NULL;
     if (bgit_proto_ls_refs (&conn.io, prefixes, 1, 1, 0, &refs, &n) < 0) {
         git_far_end_gone ();
         git_conn_close (&conn);
@@ -444,7 +447,7 @@ git_remote_set_head (git_context *ctx, WORD_LIST *args)
     }
     if (ask) {
         const char *url = git_remote_url (ctx, words[0]);
-        branch = git_remote_far_head (ctx, url ? url : words[0]);
+        branch = git_remote_far_head (ctx, words[0], url ? url : words[0]);
     } else branch = savestring (words[1]);
     if (!branch || asprintf (&ref, "refs/remotes/%s/%s", words[0], branch) < 0) status = 1;
     else if (bgit_ref_resolve (&ctx->repo, ref, id, NULL) != 0)

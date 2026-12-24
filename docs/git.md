@@ -1873,7 +1873,9 @@ Over ssh the same conversation runs through a command on another
 machine: `ssh://[user@]host[:port]/path` and the scp-style
 `[user@]host:path` both name one, and what runs there is
 `git-upload-pack '<path>'` or `git-receive-pack '<path>'`, the path
-quoted for the far end's shell. Which ssh is used is `GIT_SSH_COMMAND`,
+quoted for the far end's shell. Where those have another name or place,
+`--upload-pack` and `--receive-pack` give it for one command, and
+`remote.<name>.uploadpack` and `remote.<name>.receivepack` for good. Which ssh is used is `GIT_SSH_COMMAND`,
 then `core.sshCommand`, and with neither this build's own — `ssh run`,
 which needs no PATH and no other program on the machine. A command that
 is named is treated as git treats one: this build tells one ssh from

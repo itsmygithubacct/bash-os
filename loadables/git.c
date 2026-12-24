@@ -24287,6 +24287,30 @@ git_remote_url (git_context *ctx, const char *remote)
     return found;
 }
 
+/* The command for one half of the far end of REMOTE, SERVICE being uploadpack or
+   receivepack: GIVEN, or the one the remote is configured with, or NULL for the
+   usual one. The first setting counts. Returns 0, or a status with the message
+   said. */
+static int
+git_remote_program (git_context *ctx, const char *remote, const char *service,
+                    const char *given, const char **program)
+{
+    char key[4200];
+    const char *found = NULL;
+    snprintf (key, sizeof key, "remote.%s.%s", remote, service);
+    for (size_t i = 0; i < ctx->cfg.n; i++) {
+        if (strcmp (ctx->cfg.entries[i].key, key)) continue;
+        const char *value = ctx->cfg.entries[i].value;
+        if (!value) return git_fatal ("missing value for '%s'", key);
+        if (found) {
+            fflush (stdout);
+            fprintf (stderr, "error: more than one %s given, using the first\n", service);
+        } else found = value;
+    }
+    *program = given ? given : found;
+    return 0;
+}
+
 /* http:// and https:// are the URLs this build can reach. */
 static int
 git_url_is_http (const char *url)
@@ -24470,7 +24494,10 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
         char head_branch[4096] = "";
         if (!no_query) {
             git_conn conn;
-            if (git_far_end_open (&conn, ctx, where, NULL, 1) < 0)
+            const char *program;
+            int bad = git_remote_program (ctx, name, "uploadpack", NULL, &program);
+            if (bad) return bad;
+            if (git_far_end_open (&conn, ctx, where, program, 1) < 0)
                 return GIT_EXIT_FATAL;
             const char *prefixes[2] = { "refs/heads/", "HEAD" };
             if (bgit_proto_ls_refs (&conn.io, prefixes, 2, 1, 0, &theirs,
@@ -24646,7 +24673,10 @@ git_cmd_remote (git_context *ctx, WORD_LIST *args)
         const char *where = git_remote_url (ctx, name);
         if (!where) return git_fatal ("No such remote '%s'", name);
         git_conn conn;
-        if (git_far_end_open (&conn, ctx, where, NULL, 1) < 0)
+        const char *program;
+        int bad = git_remote_program (ctx, name, "uploadpack", NULL, &program);
+        if (bad) return bad;
+        if (git_far_end_open (&conn, ctx, where, program, 1) < 0)
             return GIT_EXIT_FATAL;
         bgit_proto_ref *theirs = NULL;
         size_t n_theirs = 0;
@@ -27397,7 +27427,10 @@ git_cmd_ls_remote (git_context *ctx, WORD_LIST *args)
     if (bgit_repo_discover (".", &here) == 0) {
         bgit_repo_release (&here);
         if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
-        url = git_remote_url (ctx, where ? where : git_default_remote (ctx));
+        const char *remote = where ? where : git_default_remote (ctx);
+        url = git_remote_url (ctx, remote);
+        int bad = only_url ? 0 : git_remote_program (ctx, remote, "uploadpack", program, &program);
+        if (bad) return bad;
     } else
         /* Outside a repository there is still a configuration: what the
            far end wants said, and where a credential is kept. */
@@ -28067,6 +28100,8 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
     if (!git_can_reach (url))
         return git_fatal ("this build's git fetch takes a path, an ssh "
                           "address or an http URL; git:// is not done");
+    int bad = git_remote_program (ctx, name, "uploadpack", program, &program);
+    if (bad) return bad;
 
     /* What to ask for: the refspecs given, or the one the remote is
        configured with, and the tags when they were asked for. */
@@ -30458,6 +30493,8 @@ git_cmd_push (git_context *ctx, WORD_LIST *args)
     if (mirror) specs[n_specs++] = "refs/*:refs/*";
     prune |= mirror;
     job.force = force || mirror;
+    int bad = git_remote_program (ctx, name, "receivepack", program, &program);
+    if (bad) return bad;
     struct git_urls to;
     job.by_name = git_remote_urls (ctx, name, 1, &to);
     int status = 0, worst = 0;
