@@ -3269,6 +3269,32 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "add-ignore-below",
+      "kind": "parity",
+      "purpose": "git add heeds the .gitignore of every folder on the way",
+      "requires": [
+        "git",
+        "cut"
+      ],
+      "script": "set +e; exec 2>&1\nexport HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=A GIT_COMMITTER_NAME=A GIT_AUTHOR_EMAIL=a@example.org GIT_COMMITTER_EMAIL=a@example.org GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\nnew () {\n  cd $HOME; rm -rf r w; git init -q -b main r; cd r\n  mkdir -p a/b/c n/in keep/x out sub\n  echo 'key' > a/.gitignore; echo '!key' > a/b/.gitignore; printf '*.o\\n!v.o\\n/top\\nout/\\n' > .gitignore\n  echo '!z' > out/.gitignore; echo z > out/z\n  for f in a/key a/f a/b/key a/b/f a/b/c/key a/x.o a/v.o top a/top keep/x/k sub/s sub/q.o i.x g.x; do echo $f > $f; done\n  echo 'i.x' >> .git/info/exclude; echo 'g.x' > $HOME/gx; git config core.excludesFile $HOME/gx\n}\nold () { new; git add -f a/key sub/s; git commit -qm 1; echo more >> a/key; echo more >> sub/s; }\ns () { echo \"== $*\"; \"$@\"; echo \"= $?\"; git ls-files -s | cut -c51-; }\nnew; s git add .\nnew; s git add -A\nnew; s git add\nnew; s git add a\nnew; s git add a/\nnew; s git add a/b\nnew; s git add a/key; s git add a/b/key a/key a/f; s git add a/b/c/key; s git add out/z; s git add i.x g.x top a/x.o a/v.o\nnew; s git add -n .; s git add -n a/key\nnew; s git add -f a; new; s git add -f .; new; s git add -f a/key out\nnew; s git add '*key'; new; s git add 'a/*'; new; s git add ':!a/b'; new; s git add -- ':(glob)a/**'; new; s git add a ':!a/f'\nnew; s git add --ignore-errors .; new; s git add -v .; new; s git add --ignore-missing -n a/key a/nope\nnew; cd a; s git add .; cd ..; new; cd a; s git add b key; cd ..; new; cd a/b; s git add ../key ..; cd ../..\nold; s git add -u; old; s git add -A; old; s git add .; old; s git add a/key; old; s git add a\nold; s git commit -qam 2; git show --stat --format=%s; old; s git commit -qm 2 a; git show --stat --format=%s; old; s git commit -qm 2 a/key sub\nnew; echo '*' > .gitignore; s git add .; s git add -A; s git add a; echo '.*' > .gitignore; s git add a/.\nnew; echo '/*' > a/.gitignore; s git add a; cd a; s git add .\n\necho \"## the user's own file\"\nown () { new; git config --unset core.excludesFile; mkdir -p $HOME/.config/git $HOME/x/git; echo sub > $HOME/.config/git/ignore; echo keep > $HOME/x/git/ignore; }\nown; s git add .; own; s git check-ignore -v sub/s | sed \"s#$HOME#HOME#\"; own; XDG_CONFIG_HOME=$HOME/x; export XDG_CONFIG_HOME; s git add .; git status -s --ignored; XDG_CONFIG_HOME=; own; s git add .; unset XDG_CONFIG_HOME; own; git config core.excludesFile ''; s git add .; own; git config core.excludesFile '~/gx'; s git add .\ncd $HOME; rm -rf r w gx .config x; true\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "ignore-below-other-commands",
+      "kind": "parity",
+      "purpose": "stash, clean, checkout and merge heed the .gitignore of every folder",
+      "requires": [
+        "git",
+        "cut"
+      ],
+      "script": "set +e; exec 2>&1\nexport HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=A GIT_COMMITTER_NAME=A GIT_AUTHOR_EMAIL=a@example.org GIT_COMMITTER_EMAIL=a@example.org GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\nnew () {\n  cd $HOME; rm -rf r w; git init -q -b main r; cd r\n  mkdir -p a/b/c n/in keep/x out sub\n  echo 'key' > a/.gitignore; echo '!key' > a/b/.gitignore; printf '*.o\\n!v.o\\n/top\\nout/\\n' > .gitignore\n  echo '!z' > out/.gitignore; echo z > out/z\n  for f in a/key a/f a/b/key a/b/f a/b/c/key a/x.o a/v.o top a/top keep/x/k sub/s sub/q.o i.x g.x; do echo $f > $f; done\n  echo 'i.x' >> .git/info/exclude; echo 'g.x' > $HOME/gx; git config core.excludesFile $HOME/gx\n}\nold () { new; git add -f a/key sub/s; git commit -qm 1; echo more >> a/key; echo more >> sub/s; }\ns () { echo \"== $*\"; \"$@\"; echo \"= $?\"; git ls-files -s | cut -c51-; }\ntree () { find . -path ./.git -prune -o -type f -print | LC_ALL=C sort | tr '\\n' ' '; echo; }\nst () { echo \"== $*\"; \"$@\"; echo \"= $?\"; tree; git status -s --ignored; }\nold; st git stash -q -u; st git stash pop -q; old; st git stash -q -a; st git stash pop -q; old; st git stash push -q -u a; st git stash pop -q; old; git stash -q -u; git show --stat --format= 'stash@{0}^3'\nfor o in '-n -d' '-nd a' -nx -ndx -nX -ndX '-ndX a' '-nd -e f' '-fd' '-fdX' '-fdx' '-fX a'; do old; st git clean $o; done\necho '## what an ignored file in the way is worth'\nway () { new; git add .gitignore; git commit -qm 1; git add -f a/.gitignore; git commit -qm 2; git checkout -q -b two; git add -f a/key a/x.o a/b/key out/z; git commit -qm 3; git checkout -q main; mkdir -p a/b out; echo mine > a/key; echo mine > a/x.o; [ \"$1\" ] || rm -f a/b/key; }\nway; st git checkout two; cat a/key; way 1; echo mine > a/b/key; echo '!key' > a/b/.gitignore; st git checkout two; cat a/key a/b/key\nway; st git merge -q two; cat a/key; way; st git switch two; way; st git reset -q --hard two; cat a/key; way; st git cherry-pick two; cat a/key; way; st git rebase -q two; way; st git pull -q . two; way; git stash list\necho '## others'\nnew; git init -q n/in; echo 1 > n/in/f; echo key > n/in/.gitignore; echo 1 > n/in/key; s git add .\nnew; git init -q n/in; (cd n/in; echo 1 > f; git add f; git commit -qm 1); s git -c advice.addEmbeddedRepo=false add -A; new; echo 'in' > n/.gitignore; git init -q n/in;  (cd n/in; echo 1 > f; git add f; git commit -qm 1); s git add .\nold; git worktree add -q ../w; cd ../w; mkdir -p a/b; echo key > a/.gitignore; echo 1 > a/key2; echo 2 > a/b/key; echo 1 > i.x; s git add .; cd ../r\nold; git add -f a/b/f; git commit -qm 2; git sparse-checkout set --no-cone /sub/ /a/f; mkdir -p a/b; echo key > a/.gitignore; echo 1 > a/key; echo 1 > a/f; echo 1 > a/b/f; s git add --sparse .; old;  git add -f a/b/f; git commit -qm 2; git sparse-checkout set --no-cone /sub/ /a/f;mkdir -p a/b; echo key > a/.gitignore; echo 1 > a/b/key; s git add a\nnew; s git status -s --ignored; s git ls-files -o --exclude-standard\n\ncd $HOME; rm -rf r w gx .git*; true\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

@@ -1152,10 +1152,7 @@ bgit_ignore_on_the_way (bgit_ignore *ignore, const bgit_repo *repo, const char *
         char dir[4096];
         if (slash - path >= (long) sizeof dir) break;
         snprintf (dir, sizeof dir, "%.*s", (int) (slash - path), path);
-        int known = 0;
-        for (size_t k = 0; k < ignore->n && !known; k++)
-            known = !strcmp (ignore->rules[k].base, dir);
-        if (!known) bgit_ignore_add_dir (ignore, repo, dir);
+        bgit_ignore_add_once (ignore, repo, dir);
     }
 }
 

@@ -2955,7 +2955,8 @@ git_paths_from_here (const git_context *ctx, const char **paths, int n)
                    (!strcmp (path, ".") ||
                     (strncmp (path, "./", 2) && !strstr (path, "/./") &&
                      !strstr (path, "..") && !strstr (path, "//") &&
-                     (!*path || path[strlen (path) - 1] != '/'))))
+                     (!*path || path[strlen (path) - 1] != '/') &&
+                     (strlen (path) < 2 || strcmp (path + strlen (path) - 2, "/.")))))
             continue;
         if (git_path_join_prefix (prefix, path, here, sizeof here) < 0 ||
             !(paths[i] = strdup (here)))
@@ -5073,7 +5074,7 @@ git_stage_repository (git_context *ctx, struct git_state *state,
 struct git_new_files {
     git_context *ctx;
     struct git_state *state;
-    const bgit_ignore *ignore;
+    bgit_ignore *ignore;            /* gets the rules of each folder on the way */
     const struct git_stage_how *how;
     char **paths;                   /* one with a '/' behind is a repository */
     size_t n, cap;
@@ -5102,7 +5103,7 @@ git_new_file (void *vctx, const char *path, int is_dir, int plain)
                       found->ctx->repo.work_tree, path) >= (int) sizeof nested ||
             access (nested, F_OK) != 0 ||
             git_index_holds_under (found->state, path))
-            return 0;
+            return how->force ? 0 : bgit_ignore_add_dir (found->ignore, &found->ctx->repo, path);
         repository = 1;
     }
     else if (held || !plain ||
@@ -5367,7 +5368,7 @@ git_add_named (git_context *ctx, struct git_state *state,
     if (!ignored) return git_fatal ("out of memory");
     for (int i = 0; i < how->n_paths && !status; i++) {
         const char *spec = how->paths[i], *path = git_spec_path (spec);
-        if ((*spec == GIT_SPEC_MAGIC && spec[1] == '!') || !*path) continue;
+        if ((*spec == GIT_SPEC_MAGIC && spec[1] == '!') || !*path || !strcmp (path, ".")) continue;
         int seen = 0;
         for (size_t j = 0; j < state->n_index && !seen; j++)
             seen = git_path_in_spec (state->index[j].path, spec);
@@ -5400,6 +5401,7 @@ git_add_named (git_context *ctx, struct git_state *state,
                                             slash || (there && S_ISDIR (st.st_mode)),
                                             &rule);
                 if (!slash) break;
+                if (!hidden) bgit_ignore_add_once (found->ignore, &ctx->repo, part);
                 if (!hidden) *slash = '/';
                 at = slash + 1;
             }

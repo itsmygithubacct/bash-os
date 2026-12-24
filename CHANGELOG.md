@@ -34,6 +34,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- **`git add` did not read the .gitignore of a subfolder**, so files that were meant to stay out were staged and committed, with `git status` showing them as ignored.
+  It reads the rules of each folder on the way now, and refuses a file named itself that such a rule covers, as Git does. `git add .` says nothing and ends with 0 when a rule covers everything.
+- **git did not read the user's own list of files to ignore**, `$XDG_CONFIG_HOME/git/ignore` or `~/.config/git/ignore`, unless `core.excludesFile` named it.
 - **`git add` could change files in subfolders** when `.gitattributes` has a rule with a slash in front, such as `/*.txt text`: it was taken for the
   folders below as well, and line ends were converted there. It holds only for the folder itself, as in Git, also for filters.
 - **`git archive` put files into the archive that were marked `export-ignore`**, and in a subfolder it packed the whole repository.
