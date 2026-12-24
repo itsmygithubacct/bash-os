@@ -4344,6 +4344,50 @@ git_specs_settle (const git_context *ctx, const struct git_state *state,
     return 0;
 }
 
+/* Is a submodule at PATH, in the index or in TREE unless that is empty? */
+static int
+git_spec_module (git_context *ctx, const struct git_state *state, const char *tree,
+                 const char *path, int icase)
+{
+    char id[41];
+    uint32_t mode;
+    for (size_t i = 0; i < state->n_index; i++)
+        if (state->index[i].mode == 0160000 &&
+            !(icase ? strcasecmp (state->index[i].path, path)
+                    : strcmp (state->index[i].path, path)))
+            return 1;
+    return *tree && bgit_tree_find (&ctx->odb, tree, path, id, &mode) == 0 && mode == 0160000;
+}
+
+static const char *git_spec_path (const char *spec);
+
+/* PATHS are to be taken from TREE, or from the index where that is empty. What was
+   GIVEN with a slash at its end, or as . or .., names a folder, whatever is there in
+   the working tree now, and is not to bring a file of that name back in the place of
+   a folder. A submodule can be written with a slash too. */
+static int
+git_specs_slash (git_context *ctx, const struct git_state *state, const char *tree,
+                 const char *const *given, const char **paths, int n)
+{
+    for (int i = 0; i < n; i++) {
+        const char *spec = paths[i], *path = git_spec_path (spec);
+        const char *typed = given[i], *magic = strncmp (typed, ":(", 2) ? NULL : strchr (typed, ')');
+        if (magic) typed = magic + 1;
+        else if (*typed == ':') typed += strspn (typed, ":/!^");
+        const char *slash = strrchr (typed, '/'), *last = slash ? slash + 1 : typed;
+        size_t size = strlen (spec) + 2;
+        if (!*path || !strcmp (path, ".") || path[strlen (path) - 1] == '/' ||
+            (*last && strcmp (last, ".") && strcmp (last, "..")) ||
+            git_spec_module (ctx, state, tree, path, path != spec && spec[3] == 'i'))
+            continue;
+        char *longer = malloc (size);
+        if (!longer) return -1;
+        snprintf (longer, size, "%s/", spec);
+        paths[i] = longer;
+    }
+    return 0;
+}
+
 static void
 git_state_release (struct git_state *state)
 {
@@ -13857,6 +13901,10 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
             goto done;
         }
         if (target) git_convert_goal (ctx, target, id);
+        if (git_specs_slash (ctx, &state, tree, given, paths, n_paths) < 0) {
+            status = git_fatal ("out of memory");
+            goto done;
+        }
         bgit_checkout_given = given;
         int rc = bgit_checkout_paths (&ctx->repo, &ctx->odb,
                                       target ? tree : NULL, &state.index,
@@ -13990,6 +14038,10 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
         if (source) git_convert_goal (ctx, source, id);
         have_tree = 1;
     }
+    if (git_specs_slash (ctx, &state, tree, given, paths, n_paths) < 0) {
+        status = git_fatal ("out of memory");
+        goto done;
+    }
     /* Staging a path back means the index follows the tree, and a path the
        tree does not have leaves the index altogether. */
     bgit_checkout_given = given;
@@ -14062,7 +14114,7 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
                         "[<commit>] [-- <path>...]";
     int soft = 0, hard = 0, merge = 0, keep = 0, no_more = 0, quiet = 0;
     const char *commit_name = NULL;
-    const char *paths[git_words (args)];
+    const char *paths[git_words (args)], *given[git_words (args)];
     int n_paths = 0;
 
     for (WORD_LIST *p = args; p; p = p->next) {
@@ -14096,6 +14148,7 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
             commit_name = NULL;
         }
     }
+    memcpy (given, paths, (size_t) n_paths * sizeof *paths);
     /* A path was written from where the command was run. */
     if (git_paths_from_here (ctx, paths, n_paths) < 0)
         return git_fatal ("too many paths");
@@ -14112,7 +14165,8 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
         git_path_known (ctx, &state, commit_name) &&
         n_paths < (int) (sizeof paths / sizeof *paths)) {
         memmove (&paths[1], &paths[0], (size_t) n_paths * sizeof *paths);
-        paths[0] = commit_name;
+        memmove (&given[1], &given[0], (size_t) n_paths * sizeof *given);
+        paths[0] = given[0] = commit_name;
         n_paths++;
         commit_name = NULL;
     }
@@ -14165,6 +14219,10 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
     git_convert_goal (ctx, target, commit);
 
     if (n_paths) {
+        if (git_specs_slash (ctx, &state, tree, given, paths, n_paths) < 0) {
+            status = git_fatal ("out of memory");
+            goto done;
+        }
         /* Only the index moves: the files are left alone. A pathspec that
            names nothing is not an error here, as it is for restore. */
         if (bgit_reset_paths (&ctx->repo, &ctx->odb, tree, &state.index,
