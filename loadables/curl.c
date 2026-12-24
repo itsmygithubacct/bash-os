@@ -420,7 +420,7 @@ static int bc_cut;                            /* it ended a transfer */
 static int
 bc_stopped (void)
 {
-  if (interrupt_state || terminating_signal || signal_is_pending (SIGINT)) bc_cut = 1;
+  if (interrupt_state || bos_program_is_dead () || signal_is_pending (SIGINT)) bc_cut = 1;
   return bc_cut;
 }
 
@@ -7444,7 +7444,7 @@ bc_ask_password (int kind, const char **login)
       struct pollfd p = { fd, POLLIN, 0 };
       char c;
       int got = poll (&p, 1, 200);
-      stopped = bc_stopped () || terminating_signal;
+      stopped = bc_stopped () || bos_program_is_dead ();
       if (stopped || got == 0 || (got < 0 && errno == EINTR)) continue;
       ssize_t k = got < 0 ? -1 : read (fd, &c, 1);
       if (k < 0 && errno == EINTR) continue;

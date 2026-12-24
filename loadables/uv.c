@@ -99,7 +99,7 @@ uv_reset_job_signals (void)
 {
     static const int sigs[] = { SIGINT, SIGQUIT };
     for (size_t i = 0; i < sizeof sigs / sizeof *sigs; i++) {
-        if (signal_is_trapped (sigs[i]) || signal_is_hard_ignored (sigs[i]))
+        if (signal_is_trapped (sigs[i]) || signal_is_hard_ignored (sigs[i]) || signal_is_async_ignored (sigs[i]))
             continue;
         struct sigaction sa;
         memset (&sa, 0, sizeof sa);

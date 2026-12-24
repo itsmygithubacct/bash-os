@@ -38,6 +38,7 @@
 #include <sys/syscall.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "gnu-longopt.h"
 #include "gnu-quote.h"
 
@@ -229,7 +230,7 @@ cp_yes (void)
     for (;;) {
         char ch;
         ssize_t n = read (0, &ch, 1);
-        if (n < 0 && errno == EINTR) {
+        if (n < 0 && errno == EINTR && !bos_program_is_dead ()) {
             QUIT;
             continue;
         }
@@ -626,6 +627,8 @@ cp_put (int fd, const char *buf, size_t len, int holes, const char *dst)
         if (w < 0) {
             if (errno == EINTR) {
                 QUIT;
+                if (bos_program_is_dead ())
+                    return -1;
                 continue;
             }
             cp_err (errno, "error writing %s", cp_q (dst));
@@ -652,6 +655,8 @@ cp_range (int sfd, int dfd, off_t len, int *offload, int holes, cp_report *r,
             done += n;
             r->offload = "yes";
             QUIT;
+            if (bos_program_is_dead ())
+                return -1;
             continue;
         }
         if (n == 0) {
@@ -666,6 +671,8 @@ cp_range (int sfd, int dfd, off_t len, int *offload, int holes, cp_report *r,
         }
         if (errno == EINTR) {
             QUIT;
+            if (bos_program_is_dead ())
+                return -1;
             continue;
         }
         if (errno == ENOSYS || errno == EXDEV || errno == EINVAL || errno == EOPNOTSUPP
@@ -690,6 +697,8 @@ cp_range (int sfd, int dfd, off_t len, int *offload, int holes, cp_report *r,
         if (n < 0) {
             if (errno == EINTR) {
                 QUIT;
+                if (bos_program_is_dead ())
+                    return -1;
                 continue;
             }
             cp_err (errno, "error reading %s", cp_q (src));
@@ -701,6 +710,8 @@ cp_range (int sfd, int dfd, off_t len, int *offload, int holes, cp_report *r,
             return -1;
         done += n;
         QUIT;
+        if (bos_program_is_dead ())
+            return -1;
     }
     return done;
 }
@@ -788,6 +799,8 @@ cp_data (const cp_ctx *c, int sfd, int dfd, const char *src, const char *dst,
                 if (n < hole - data || hole >= end)
                     break;
                 QUIT;
+                if (bos_program_is_dead ())
+                    return -1;
             }
         } else if (lseek (sfd, 0, SEEK_SET) < 0) {
             cp_err (errno, "cannot lseek %s", cp_q (src));
@@ -1506,7 +1519,9 @@ cp_dir (cp_ctx *c, const char *src, const char *dst, const struct stat *ss, int 
             c->chain = &here;
             for (size_t i = 0; i < count; i++) {
                 QUIT;
-                if (!c->abort_arg) {
+                if (bos_program_is_dead ())
+                    rc = -1;
+                else if (!c->abort_arg) {
                     char *s = cp_join (src, list[i].name), *d = s ? cp_join (dst, list[i].name) : NULL;
                     if (!s || !d || cp_copy (c, s, d, 0) < 0)
                         rc = -1;
@@ -2107,6 +2122,8 @@ cp_builtin (WORD_LIST *list)
         for (int i = 0; i < nsrc; i++) {
             const char *src = ops[i];
             QUIT;
+            if (bos_program_is_dead ())
+                break;
             if (c.parents) {
                 if (cp_with_parents (&c, src, dir) < 0)
                     rc = EXECUTION_FAILURE;

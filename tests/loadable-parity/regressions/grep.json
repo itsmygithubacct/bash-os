@@ -547,6 +547,38 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 10
+    },
+    {
+      "kind": "parity",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "id": "sigquit_ends_the_command",
+      "purpose": "SIGQUIT ends a command that waits, as it ends a program, and the script goes on with status 131. What it has not written is lost, and the next call begins anew.",
+      "requires": [
+        "grep",
+        "sort",
+        "sed",
+        "awk",
+        "env",
+        "setsid"
+      ],
+      "script": "set +e\nmkfifo p; printf 'b 2\\na 1\\n' > f\ncat > quits <<'EOF'\n# quits SCRIPT: ^\\ for its whole group, again and again, from the time when it runs until it has ended\nrm -f ready\nenv --default-signal=QUIT setsid \"$BASH\" -c \"exec 9<>p; echo > ready; $1\" 2> said &\nuntil [ -s ready ]; do sleep .1; done\nwhile kill -QUIT -- -$! 2> /dev/null; do sleep .2; done\nwait $!; echo \"ended $?\"\nEOF\nfor c in 'grep -n 2 f p' 'sort f p' 'sed = f p' 'awk \"{print NR, \\$0}\" f p >&2' 'gzip -c p' 'tac f p' 'nl p' 'od -c p' 'xargs echo < p' 'diff f p'; do\n  \"$BASH\" quits \"$c; echo \\$?; grep -n 2 f; sort f; sed = f; awk '{ print NR, \\$2 }' f\"\ndone\nsed 's/^[^:]*: line [0-9]*: *[0-9]* //; s/   */ /' said\nrm -f ready said sig"
+    },
+    {
+      "kind": "parity",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "id": "sigquit_with_a_trap",
+      "purpose": "A trap on SIGQUIT runs after the command that the signal has ended; an ignored SIGQUIT does not end it.",
+      "requires": [
+        "grep",
+        "sort",
+        "env",
+        "setsid"
+      ],
+      "script": "set +e\nmkfifo p; printf 'b 2\\na 1\\n' > f\ncat > quits <<'EOF'\n# quits SCRIPT: ^\\ for its whole group, again and again, from the time when it runs until it has ended\nrm -f ready\nenv --default-signal=QUIT setsid \"$BASH\" -c \"exec 9<>p; echo > ready; $1\" 2> said &\nuntil [ -s ready ]; do sleep .1; done\nwhile kill -QUIT -- -$! 2> /dev/null; do sleep .2; done\nwait $!; echo \"ended $?\"\nEOF\n\"$BASH\" quits 'trap \"echo trap; trap - QUIT\" QUIT; sort p; echo $?; trap \"\" QUIT; (sleep 1; echo x 1 >&9) & grep -m1 -c x p; echo $?'\n\"$BASH\" quits 'set -e; trap \"echo exit \\$?\" EXIT; grep x p; echo not here'\n\"$BASH\" quits 'if grep x p; then echo yes; else echo no $?; fi; sort p || echo or; grep x p'\nrm -f ready said sig"
     }
   ]
 }

@@ -24,6 +24,7 @@
 
 #include "gnu-quote.h"
 #include "gnu-longopt.h"
+#include "utility-signal.h"
 
 #define BOS_CHOWN_KEEP_UID ((uid_t) -1)
 #define BOS_CHOWN_KEEP_GID ((gid_t) -1)
@@ -552,7 +553,7 @@ bos_chown_descend (struct bos_chown_job *job, int dirfd, const char *name, const
     }
     for (i = 0; i < count; i++)
     {
-        if (!job->stopped && (interrupt_state || terminating_signal))
+        if (!job->stopped && (interrupt_state || bos_program_is_dead ()))
             job->stopped = 1;
         if (!job->stopped)
         {
@@ -836,7 +837,7 @@ bos_chown_main (WORD_LIST *list, int chgrp)
         if (path == NULL || bos_chown_entry (&job, AT_FDCWD, path, path, 1, NULL) < 0)
             rc = EXECUTION_FAILURE;
         free (path);
-        if (job.stopped || interrupt_state || terminating_signal)
+        if (job.stopped || interrupt_state || bos_program_is_dead ())
         {
             free (job.to);
             bos_getopt_free (&g);

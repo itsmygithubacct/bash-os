@@ -331,7 +331,7 @@ cmp_builtin (WORD_LIST *list)
         for (int j = 0; j < 2; j++) {
             if (used[j] == available[j] && !eof[j]) {
                 ssize_t n;
-                do { n = read (fd[j], buf[j], sizeof buf[j]); }
+                do { n = bos_read (fd[j], buf[j], sizeof buf[j]); }
                 while (n < 0 && errno == EINTR && !bos_program_is_dead ());
                 if (n < 0) {
                     fflush (stdout);

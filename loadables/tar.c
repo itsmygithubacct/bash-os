@@ -916,7 +916,7 @@ static ssize_t tar_source_read(void *cookie, char *buf, size_t n)
     ssize_t got;
     size_t left = s->record - (size_t) (s->pos % (tar_cookie_off) s->record);
     if (n > left) n = left;
-    while ((got = read(s->fd, buf, n)) < 0 && errno == EINTR) QUIT;
+    while ((got = bos_read(s->fd, buf, n)) < 0 && errno == EINTR && !bos_program_is_dead ()) QUIT;
     if (got > 0) s->pos += got;
     return got;
 }
@@ -942,7 +942,7 @@ static ssize_t tar_metered_read(void *cookie, char *buf, size_t n)
 {
     struct tar_metered *s = cookie;
     ssize_t got;
-    while ((got = read(s->fd, buf, n)) < 0 && errno == EINTR) QUIT;
+    while ((got = bos_read(s->fd, buf, n)) < 0 && errno == EINTR && !bos_program_is_dead ()) QUIT;
     if (got <= 0) return got;
     off_t record = (off_t) tar_meter_now->record, first = s->pos / record, end = (s->pos + got + record - 1) / record;
     if (first > s->ahead) { tar_meter_records((long) (first - s->ahead), 0, s->jumps); s->ahead = first; }

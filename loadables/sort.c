@@ -802,12 +802,12 @@ bs_read_stream (FILE *f, char **bufp, size_t *lenp)
             cap *= 2;
             continue;
         }
-        got = fread (buf + len, 1, want, f);
+        got = bos_fread (buf + len, 1, want, f);
         len += got;
         if (got < want) {
             *bufp = buf;
             *lenp = len;
-            return ferror (f) ? 1 : 0;
+            return ferror (f) || bos_program_is_dead () ? 1 : 0;
         }
     }
 }
@@ -2400,7 +2400,7 @@ bs_ext_read (FILE *f, const char *name, int delim, bs_input *in, size_t *estp,
         carry = NULL;
         size_t len = carry_len;
         carry_len = 0;
-        size_t got = fread (buf + len, 1, block, f);
+        size_t got = bos_fread (buf + len, 1, block, f);
         len += got;
         int at_end = got < block;
         if (at_end && ferror (f)) {
@@ -2678,6 +2678,9 @@ bs_ext_sort (const char **files, size_t n_files, const bs_opts *o, unsigned long
     }
 
     FILE *outf = stdout;
+    /* What was read may not be all, and the output may be the input. */
+    if (bos_program_is_dead ())
+        fatal = 1;
     if (!fatal) {
         /* Like GNU, the output is opened only after every input is read, so
            -o may name an input file. */
@@ -3331,6 +3334,11 @@ bs_sort (WORD_LIST *list, const char **files)
         bs_sort_elements (elems, n, workers);
 
     FILE *outf = stdout;
+    /* What was read may not be all, and the output may be the input. */
+    if (bos_program_is_dead ()) {
+        rc = BS_TROUBLE;
+        goto out;
+    }
     if (output_file && strcmp (output_file, "-") != 0) {
         outf = fopen (output_file, "w");
         if (!outf) {

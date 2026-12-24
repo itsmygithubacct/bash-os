@@ -112,6 +112,7 @@ extern int executing_builtin;
 extern pid_t dollar_dollar_pid;
 #include "shell-copies.h"
 #include "signal-names.h"
+#include "utility-signal.h"
 
 /* ---- /proc helpers ------------------------------------------------------ */
 
@@ -1019,7 +1020,7 @@ bp_wait_all (void)
         struct pollfd one = { .fd = bp_waits[i].fd, .events = POLLIN };
         if (one.fd < 0)
             continue;
-        while (poll (&one, 1, -1) < 0 && errno == EINTR && !interrupt_state && !terminating_signal)
+        while (poll (&one, 1, -1) < 0 && errno == EINTR && !interrupt_state && !bos_program_is_dead ())
             ;
         close (one.fd);
     }

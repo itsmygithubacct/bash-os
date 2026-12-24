@@ -72,6 +72,7 @@
 #endif
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "gnu-longopt.h"
 #include "timestamp.h"
 #include "shim-prog-name.h"
@@ -555,7 +556,7 @@ bd_drain (bd_view *v, int fd, const char *path, int fixture_file, unsigned long 
             if (errno == EAGAIN || errno == EWOULDBLOCK) break;
             /* EPIPE: the record was overwritten while it was read. */
             if (errno == EPIPE) continue;
-            if (errno == EINTR) { QUIT; continue; }
+            if (errno == EINTR && !bos_program_is_dead ()) { QUIT; continue; }
             builtin_error ("read %s: %s", path, strerror (errno));
             free (pending);
             free (buf);
@@ -621,7 +622,7 @@ bd_wait_for_more (int fd, int fixture_file)
         ts.tv_sec = 0;
         ts.tv_nsec = 100000000L;
         while (nanosleep (&ts, &ts) < 0) {
-            if (errno == EINTR) { QUIT; continue; }
+            if (errno == EINTR && !bos_program_is_dead ()) { QUIT; continue; }
             return EXECUTION_FAILURE;
         }
         return EXECUTION_SUCCESS;
@@ -636,7 +637,7 @@ bd_wait_for_more (int fd, int fixture_file)
         pfd.revents = 0;
         prc = poll (&pfd, 1, -1);
         if (prc > 0) return EXECUTION_SUCCESS;
-        if (prc < 0 && errno == EINTR) { QUIT; continue; }
+        if (prc < 0 && errno == EINTR && !bos_program_is_dead ()) { QUIT; continue; }
         if (prc < 0) {
             builtin_error ("poll %s: %s", bd_kmsg_path (), strerror (errno));
             return EXECUTION_FAILURE;

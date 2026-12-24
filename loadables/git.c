@@ -37736,9 +37736,10 @@ git_builtin (WORD_LIST *list)
     bos_child_wait_end (&guard);
     if (WIFSIGNALED (status)) {
         /* Work may have stopped half way: say so, as the shell does for a
-           program, but not for a reader that left or the user's own ^C. */
+           program, but not for a reader that left or the user's own ^C; for
+           a ^\ the shell says it itself. */
         int number = WTERMSIG (status);
-        if (number != SIGPIPE && number != SIGINT)
+        if (number != SIGPIPE && number != SIGINT && !bos_program_is_dead ())
             builtin_error ("ended by signal %d (%s)", number, strsignal (number));
         return 128 + number;
     }

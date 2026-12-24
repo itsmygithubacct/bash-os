@@ -40,6 +40,7 @@
 #include "loadables.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
+#include "utility-signal.h"
 
 typedef enum { BF_K, BF_B, BF_M, BF_G, BF_T, BF_P } bf_unit;
 
@@ -497,8 +498,11 @@ free_builtin (WORD_LIST *list)
         fflush (stdout);
         {
             struct timespec remaining = seconds;
-            while (nanosleep (&remaining, &remaining) < 0 && errno == EINTR)
+            while (nanosleep (&remaining, &remaining) < 0 && errno == EINTR
+                   && !bos_program_is_dead ())
                 ;
+            if (bos_program_is_dead ())
+                break;
         }
     }
 

@@ -41,6 +41,7 @@
 #include <sys/types.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "gnu-longopt.h"
 #include "name-error.h"
 #include "longopt-normalize.h"
@@ -442,7 +443,7 @@ od_read_input (od_input *in, unsigned char *buf, size_t want)
         want = (size_t) in->remaining;
     while (n < want) {
         if (!in->file && !od_next_input (in)) break;
-        size_t got = fread (buf + n, 1, want - n, in->file);
+        size_t got = bos_fread (buf + n, 1, want - n, in->file);
         n += got;
         if (n == want) break;
         if (ferror (in->file)) {
@@ -547,7 +548,7 @@ od_strings (FILE *f, int min)
     int run = 0;
     char run_buf[4096];
     long long off = 0, run_start = 0;
-    while ((n = fread (buf, 1, sizeof buf, f)) > 0) {
+    while ((n = bos_fread (buf, 1, sizeof buf, f)) > 0) {
         for (size_t i = 0; i < n; i++) {
             unsigned char c = buf[i];
             int p = (c >= 0x20 && c < 0x7f) || c == '\t';
@@ -632,7 +633,7 @@ od_skip_file (FILE *f, long long n)
 
         if ((long long)want > n)
             want = (size_t)n;
-        got = fread (discard, 1, want, f);
+        got = bos_fread (discard, 1, want, f);
         if (got == 0)
             return -1;
         n -= (long long)got;

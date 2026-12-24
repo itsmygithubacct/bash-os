@@ -17,6 +17,7 @@
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 #include "finish-output.h"
+#include "utility-signal.h"
 
 enum { WP_TIMEOUT = 3 };
 
@@ -54,7 +55,7 @@ wp_wait (struct pollfd *p, const int *pid, int n, int count, long long limit, in
         long long left = limit ? end - wp_now () : 0;
         struct timespec wait = { left > 0 ? left / 1000000000 : 0, left > 0 ? left % 1000000000 : 0 };
         int r = ppoll (p, (nfds_t) n, limit ? &wait : NULL, NULL);
-        if (interrupt_state || terminating_signal)
+        if (interrupt_state || bos_program_is_dead ())
             return EXECUTION_FAILURE;
         if (r < 0 && errno == EINTR) {
             run_pending_traps ();

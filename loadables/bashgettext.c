@@ -81,6 +81,7 @@
 
 #include "loadables.h"
 #include "iconv-translit.h"
+#include "utility-signal.h"
 
 #define BGT_MAX_FILE (16UL * 1024 * 1024)
 #define BGT_MAX_NAME 255
@@ -889,7 +890,7 @@ bgt_normcs (const char *cs, size_t len, char *out, size_t outsz)
 static int
 bgt_interrupted (void)
 {
-  return interrupt_state || terminating_signal;
+  return interrupt_state || bos_program_is_dead ();
 }
 
 /* Try every name GNU derives from the locale name NAME (LEN bytes). */

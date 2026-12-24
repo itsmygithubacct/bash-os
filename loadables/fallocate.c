@@ -22,6 +22,7 @@
 #include "bos-gnu-help.h"
 #include "util-size.h"
 #include "human-size.h"
+#include "utility-signal.h"
 
 static const char *fa_prog;
 
@@ -40,7 +41,7 @@ fa_say (const char *format, ...)
 static int
 fa_stopped (void)
 {
-    return interrupt_state || terminating_signal;
+    return interrupt_state || bos_program_is_dead ();
 }
 
 /* One call of the kernel, again when a signal came between. */

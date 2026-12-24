@@ -50,8 +50,13 @@ bos_prepare_child (void)
     int with_shell = interactive_shell && job_control && getpgrp () == shell_pgrp;
     interactive = interactive_shell = login_shell = 0;
     function_trace_mode = error_trace_mode = 0;
+    /* bash ignores SIGQUIT for itself, not for a program. */
+    int quits = signal_is_ignored (SIGQUIT) == 0 && signal_is_hard_ignored (SIGQUIT) == 0
+                && signal_is_async_ignored (SIGQUIT) == 0;
     reset_terminating_signals ();
     restore_original_signals ();
+    if (quits)
+        signal (SIGQUIT, SIG_DFL);
     without_job_control ();
     if (with_shell)
         signal (SIGTSTP, SIG_IGN);

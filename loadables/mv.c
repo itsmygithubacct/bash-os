@@ -48,6 +48,7 @@
 #include <sys/xattr.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "gnu-quote.h"
 #include "gnu-longopt.h"
 
@@ -304,7 +305,7 @@ mv_yes (void)
     int first = -1;
     for (;;) {
         ssize_t n = read (0, &c, 1);
-        if (n < 0 && errno == EINTR)
+        if (n < 0 && errno == EINTR && !bos_program_is_dead ())
             continue;
         if (n <= 0 || c == '\n')
             break;
@@ -466,7 +467,7 @@ mv_write_all (int fd, const char *buf, size_t n)
     while (n > 0) {
         ssize_t w = write (fd, buf, n);
         if (w < 0) {
-            if (errno == EINTR)
+            if (errno == EINTR && !bos_program_is_dead ())
                 continue;
             return -1;
         }
@@ -486,6 +487,11 @@ mv_copy_bytes (int sfd, int dfd, off_t length, int *reading)
         size_t want = sizeof buf;
         if (length > 0 && (off_t) want > length)
             want = (size_t) length;
+        if (bos_program_is_dead ()) {
+            errno = EINTR;
+            *reading = 1;
+            return -1;
+        }
         ssize_t n = read (sfd, buf, want);
         if (n < 0) {
             if (errno == EINTR)
@@ -749,6 +755,10 @@ mv_copy_dir (const char *src, const char *dst, const struct stat *sst, mv_opts *
         qsort (by_inode, count, sizeof *by_inode, mv_entry_cmp);
         for (size_t i = 0; i < count; i++) {
             QUIT;
+            if (bos_program_is_dead ()) {
+                rc = -1;
+                break;
+            }
             mv_entry *e = by_inode[i];
             size_t length = strlen (e->name);
             char *sc = mv_join (src, e->name, length);
@@ -1351,6 +1361,8 @@ mv_builtin (WORD_LIST *list)
     }
     for (int i = 0; i < nsrc; i++) {
         QUIT;
+        if (bos_program_is_dead ())
+            break;
         const char *src = operands[i];
         char *src_buf = NULL;
         int stripped = 0;

@@ -31,6 +31,7 @@
 #include <fcntl.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "name-error.h"
 #include "shim-prog-name.h"
 #include "tablist.h"
@@ -196,7 +197,7 @@ bu_process (WORD_LIST *files, const bu_opts *o)
            reads, so output errors and terminal lines don't wait for EOF. */
         if (pos == have) {
             for (;;) {
-                if (!in.stream) { c = EOF; break; }
+                if (!in.stream || bos_program_is_dead ()) { c = EOF; break; }
                 regular = out && in.regular;
                 if (regular) {
                     have = fread (input, 1, sizeof input, in.stream);

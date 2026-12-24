@@ -26,6 +26,8 @@
 #ifndef BASH_OS_SV_RUNIT_H
 #define BASH_OS_SV_RUNIT_H
 
+#include "utility-signal.h"
+
 extern void restore_original_signals (void);
 extern volatile sig_atomic_t interrupt_state, terminating_signal;
 
@@ -448,7 +450,7 @@ svr_check_script (int dir, const char *service)
   pid_t w;
   while (!(w = waitpid (pid, &got, WNOHANG)) || (w < 0 && errno == EINTR))
     {
-      if (interrupt_state || terminating_signal)
+      if (interrupt_state || bos_program_is_dead ())
         { kill (pid, SIGKILL); while (waitpid (pid, &got, 0) < 0 && errno == EINTR) ; return 0; }
       usleep (10000);
     }
@@ -674,7 +676,7 @@ svr_run (const struct svr_command *c, int wait, struct svr_service *list, size_t
   long long limit = ((long long) svr_wait * 1000 / 420 + 2) * 420;
   svr_looks = 0;
   clock_gettime (CLOCK_MONOTONIC, &begin);
-  while (!interrupt_state && !terminating_signal)
+  while (!interrupt_state && !bos_program_is_dead ())
     {
       int left = 0;
       for (size_t i = 0; i < all; i++)
@@ -695,7 +697,7 @@ svr_run (const struct svr_command *c, int wait, struct svr_service *list, size_t
       svr_looks++;
       usleep (210000);
     }
-  for (size_t i = 0; i < all && !interrupt_state && !terminating_signal; i++)
+  for (size_t i = 0; i < all && !interrupt_state && !bos_program_is_dead (); i++)
     {
       struct svr_service *v = &list[i];
       struct svr_state s;

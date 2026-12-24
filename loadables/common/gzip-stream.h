@@ -64,7 +64,7 @@ static int bgz_encode_flags(int in, int out, int level, const char *name, unsign
     unsigned long rsum = 0, seen = 0;
     int rc = 0, done = 0;
     while (!done) {
-        ssize_t n = read(in, src, sizeof src);
+        ssize_t n = bos_read (in, src, sizeof src);
         if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (n < 0) { builtin_error("read: %s", strerror(errno)); rc = 1; break; }
         size_t pos = 0;
@@ -125,7 +125,7 @@ static long bgz_fill2(int in, z_stream *z, unsigned char *src, size_t size)
     while (z->avail_in < 2) {
         if (z->avail_in) memmove(src, z->next_in, z->avail_in);
         z->next_in = src;
-        ssize_t n = read(in, src + z->avail_in, size - z->avail_in);
+        ssize_t n = bos_read (in, src + z->avail_in, size - z->avail_in);
         if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (n < 0) { builtin_error("read: %s", strerror(errno)); return -1; }
         if (!n) break;
@@ -162,7 +162,7 @@ static int bgz_decode_named(int in, int out, unsigned long *mtime, const char *n
                 for (;;) {
                     while (z.avail_in && !z.next_in[0]) { z.next_in++; z.avail_in--; }
                     if (z.avail_in) break;
-                    ssize_t n = read(in, src, sizeof src);
+                    ssize_t n = bos_read (in, src, sizeof src);
                     if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
                     if (n < 0) { builtin_error("read: %s", strerror(errno)); rc = 1; break; }
                     if (!n) break;
@@ -183,7 +183,7 @@ static int bgz_decode_named(int in, int out, unsigned long *mtime, const char *n
             ended = 0;
         }
         if (!z.avail_in) {
-            ssize_t n = read(in, src, sizeof src);
+            ssize_t n = bos_read (in, src, sizeof src);
             if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
             if (n < 0) { builtin_error("read: %s", strerror(errno)); rc = 1; break; }
             if (!n) {
@@ -230,7 +230,7 @@ static inline int bgz_unlzw(int in, int out, const char *name, const unsigned ch
             if (!nd) goto nomem;
             data = nd;
         }
-        ssize_t n = read(in, data + len, cap - len);
+        ssize_t n = bos_read (in, data + len, cap - len);
         if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (n < 0) { builtin_error("read: %s", strerror(errno)); goto done; }
         if (!n) break;

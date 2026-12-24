@@ -135,6 +135,20 @@
       "script": "export LC_ALL=C\nfor s in BUS SYS TRAP XCPU XFSZ VTALRM PROF IO STKFLT IOT CLD POLL URG TTIN EXIT sigrtmin+3 RTMIN1 RTMAX-3 129 137 257; do timeout -s \"$s\" 5 true && echo \"$s runs\"; done\nfor s in RTMIN+31 RTMIN-1 RTMAX+1 65 128x 255 '' SIG LOST ' 9'; do timeout -s \"$s\" 5 true 2>/dev/null || echo \"$s: $?\"; done\nfor s in BUS IO SYS RTMIN RTMIN+15 RTMAX-14 RTMAX 40; do timeout -v -s \"$s\" .05 sleep 5 2>&1 || echo $?; done",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "id": "sigquit_of_the_keyboard",
+      "purpose": "timeout runs its command in a group of its own, which the key does not reach: the script waits for it.",
+      "requires": [
+        "timeout",
+        "env",
+        "setsid"
+      ],
+      "script": "set +e\nmkfifo p; printf 'b 2\\na 1\\n' > f\ncat > quits <<'EOF'\n# quits SCRIPT: ^\\ for its whole group, again and again, from the time when it runs until it has ended\nrm -f ready\nenv --default-signal=QUIT setsid \"$BASH\" -c \"exec 9<>p; echo > ready; $1\" 2> said &\nuntil [ -s ready ]; do sleep .1; done\nwhile kill -QUIT -- -$! 2> /dev/null; do sleep .2; done\nwait $!; echo \"ended $?\"\nEOF\n\"$BASH\" quits 'timeout 1.5 sleep 9; echo $?; timeout 9 sleep .5; echo $?'\nrm -f ready said sig"
     }
   ]
 }

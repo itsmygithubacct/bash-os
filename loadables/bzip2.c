@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include "loadables.h"
 #include "temp-files.h"
+#include "utility-signal.h"
 
 extern char *this_command_name;
 extern volatile sig_atomic_t interrupt_state, terminating_signal;
@@ -35,7 +36,7 @@ struct bz_opt {
 
 static int bz_stopped(void)
 {
-    return interrupt_state || terminating_signal;
+    return interrupt_state || bos_program_is_dead ();
 }
 
 static int bz_write_all(int fd, const char *buf, size_t n)

@@ -20,6 +20,7 @@
 #define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
 #include "loadables.h"
+#include "utility-signal.h"
 
 extern volatile sig_atomic_t interrupt_state, terminating_signal;
 
@@ -36,7 +37,7 @@ struct pz_names { char **v; size_t n, cap; };
 static int
 pz_stopped (void)
 {
-    return interrupt_state || terminating_signal;
+    return interrupt_state || bos_program_is_dead ();
 }
 
 static void

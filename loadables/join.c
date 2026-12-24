@@ -40,6 +40,7 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
 #include "name-error.h"
 #include "gnu-quote.h"
 #include "shim-prog-name.h"
@@ -428,7 +429,7 @@ bj_advance (const bj_opts *o, bj_order *ord, int which, FILE *f,
             ssize_t *n, bj_record *r, int track)
 {
     int field = which ? o->field2 : o->field1;
-    *n = getdelim (&r->line, &r->cap, bj_eol, f);
+    *n = bos_program_is_dead () ? -1 : getdelim (&r->line, &r->cap, bj_eol, f);
     if (*n == -1) {
         if (ferror (f)) {
             int error = errno ? errno : EIO;
