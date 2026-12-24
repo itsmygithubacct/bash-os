@@ -275,7 +275,7 @@ git_diff_format_settle (git_context *ctx, struct git_diff_format *format)
         if (kinds >= 0) format->show_space = kinds;
     }
     if (!format->word_regex)
-        format->word_regex = bgit_config_get (&ctx->cfg, "diff.wordRegex");
+        format->word_usual = bgit_config_get (&ctx->cfg, "diff.wordRegex");
     if (!format->prefix_old && !format->prefix_new && !format->no_prefix) {
         value = bgit_config_get (&ctx->cfg, "diff.noprefix");
         if (value && git_option_bool (value, strlen (value)) == 1)
@@ -833,7 +833,8 @@ git_combined_header (git_context *ctx, FILE *out, const struct git_combined *fil
 /* What one side of the file holds. */
 static int
 git_combined_read (git_context *ctx, const struct git_combined *file, int side,
-                   char **data, size_t *len)
+                   const bgit_patch_options *asked, const struct bgit_diff_rule *rule,
+                   char **data, size_t *len, bgit_xdiff_file *lines)
 {
     bgit_patch_options options;
     bgit_diff_entry entry;
@@ -844,7 +845,15 @@ git_combined_read (git_context *ctx, const struct git_combined *file, int side,
     entry.status = entry.new_mode ? 'M' : 'D';
     memcpy (entry.new_sha, side < 0 ? file->sha : file->was[side].sha, 41);
     options.new_from_worktree = side < 0 && file->from_worktree;
-    return bgit_patch_content (&ctx->odb, &ctx->repo, &entry, 1, &options, data, len);
+    if (bgit_patch_content (&ctx->odb, &ctx->repo, &entry, 1, &options, data, len) < 0)
+        return -1;
+    bgit_diff_side one = { file->path, entry.new_sha, entry.new_mode,
+                           options.new_from_worktree };
+    options.textconv = asked->textconv;
+    /* -a counts for a patch against one version only, as with Git; for this
+       one the attribute diff makes text of a binary file. */
+    int text = bgit_patch_as_text (&options, rule, &one, data, len);
+    return text < 0 ? -1 : bgit_patch_load (lines, *data, *len, &options, rule, text);
 }
 
 /* One file of a merge as a patch against all its parents. */
@@ -858,12 +867,16 @@ git_combined_patch (git_context *ctx, FILE *out, const struct git_combined *file
     struct git_combined_view view;
     int binary = 0, mode_differs = 0, status = 0, n = 0;
     memset (&view, 0, sizeof view);
-    if (git_combined_read (ctx, file, -1, &data, &len) < 0) return -1;
-    if (bgit_xdiff_load (&result, data, len) < 0) { free (data); return -1; }
+    struct bgit_diff_rule rule;
+    bgit_diff_rule_of (file->path, file->mode ? file->mode : file->was[0].mode, &rule);
+    if (git_combined_read (ctx, file, -1, options, &rule, &data, &len, &result) < 0) {
+        free (data);
+        return -1;
+    }
     binary = result.binary;
     for (; n < file->n; n++) {
-        if (git_combined_read (ctx, file, n, &was[n], &was_len) < 0 ||
-            bgit_xdiff_load (&parent[n], was[n], was_len) < 0) {
+        if (git_combined_read (ctx, file, n, options, &rule, &was[n], &was_len,
+                               &parent[n]) < 0) {
             free (was[n]);
             status = -1;
             goto done;

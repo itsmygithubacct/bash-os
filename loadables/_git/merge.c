@@ -1349,6 +1349,10 @@ bgit_path_new (struct bgit_merge_ctx *merge, const char *name)
     return path;
 }
 
+void (*bgit_merge_rule_for) (const char *, struct bgit_merge_rule *);
+int (*bgit_merge_drive) (const struct bgit_merge_rule *, const char *, const char *const[3],
+                         const size_t[3], const char *const[3], int, char **, size_t *);
+
 /* Merge the lines of one file. RESULT gets the text, and its id when the two
    sides could be settled. Returns 1 when they could not. */
 static int
@@ -1365,36 +1369,61 @@ bgit_merge_lines (struct bgit_merge_ctx *merge, const struct bgit_item *item,
         bgit_blob_text (merge->odb, item->theirs, &theirs, &their_len) < 0)
         goto done;
     result->lines = 1;
-#define BGIT_BINARY(text, len) memchr (text, 0, (len) < 8000 ? (len) : 8000)
-    if (BGIT_BINARY (base, base_len) || BGIT_BINARY (ours, our_len) ||
-        BGIT_BINARY (theirs, their_len)) {
-        const bgit_index_entry *kept =
-            bgit_merge_favor == BGIT_FAVOR_THEIRS ? item->theirs : item->ours;
-        bgit_sha_to_hex (kept->sha, result->sha);
-        rc = bgit_merge_favor == BGIT_FAVOR_NONE;
-        if (rc && !(result->warning = bgit_text_of (
-                        "warning: Cannot merge binary files: %s (%s vs. %s)\n", name,
-                        merge->our_label, merge->their_label)))
-            rc = -1;
-        goto done;
-    }
-#undef BGIT_BINARY
+    struct bgit_merge_rule rule = { BGIT_RULE_TEXT, bgit_merge_way.marker, NULL };
+    if (bgit_merge_rule_for) bgit_merge_rule_for (item->path, &rule);
     int named = strcmp (item->our_name, item->their_name);
     our_label = named ? bgit_text_of ("%s:%s", merge->our_label, item->our_name)
                       : strdup (merge->our_label);
     their_label = named ? bgit_text_of ("%s:%s", merge->their_label, item->their_name)
                         : strdup (merge->their_label);
-    bgit_merge_result merged;
     base_label = named ? bgit_text_of ("%s:%s", base_name,
                                        item->base ? item->base->path : item->our_name)
                        : strdup (base_name);
     if (!our_label || !their_label || !base_label) goto done;
-    bgit_merge_way.base_label = base_label;
-    if (!bgit_merge_plain) bgit_merge_flags |= BGIT_XDIFF_HISTOGRAM;
-    int wrong = bgit_merge_content (base, base_len, ours, our_len, theirs, their_len,
+#define BGIT_BINARY(text, len) memchr (text, 0, (len) < 8000 ? (len) : 8000)
+    if (rule.how == BGIT_RULE_BINARY ||
+        (rule.how != BGIT_RULE_DRIVER &&
+         (BGIT_BINARY (base, base_len) || BGIT_BINARY (ours, our_len) ||
+          BGIT_BINARY (theirs, their_len)))) {
+        /* What is made on the way to a base stays as it was before both. */
+        const bgit_index_entry *kept =
+            bgit_merge_favor == BGIT_FAVOR_THEIRS ? item->theirs
+            : bgit_merge_way.depth && item->base ? item->base : item->ours;
+        bgit_sha_to_hex (kept->sha, result->sha);
+        rc = bgit_merge_favor == BGIT_FAVOR_NONE;
+        if (rc && !(result->warning = bgit_text_of (
+                        "warning: Cannot merge binary files: %s (%s vs. %s)\n", name,
+                        our_label, their_label)))
+            rc = -1;
+        goto done;
+    }
+#undef BGIT_BINARY
+    bgit_merge_result merged;
+    int wrong;
+    if (rule.how == BGIT_RULE_DRIVER) {
+        const char *const texts[3] = { base, ours, theirs };
+        const size_t sizes[3] = { base_len, our_len, their_len };
+        const char *const labels[3] = { base_label, our_label, their_label };
+        merged.text = NULL;
+        merged.len = 0;
+        merged.conflicts = bgit_merge_drive (&rule, item->path, texts, sizes, labels,
+                                             rule.marker + 2 * bgit_merge_way.depth,
+                                             &merged.text, &merged.len);
+        wrong = merged.conflicts < 0;
+    } else {
+        enum bgit_merge_side favor = bgit_merge_favor;
+        int marker = bgit_merge_way.marker;
+        if (rule.how == BGIT_RULE_UNION) bgit_merge_favor = BGIT_FAVOR_UNION;
+        bgit_merge_way.marker = rule.marker;
+        bgit_merge_way.base_label = base_label;
+        if (!bgit_merge_plain) bgit_merge_flags |= BGIT_XDIFF_HISTOGRAM;
+        wrong = bgit_merge_content (base, base_len, ours, our_len, theirs, their_len,
                                     our_label, their_label, &merged) < 0;
-    bgit_merge_flags &= ~BGIT_XDIFF_HISTOGRAM;
-    bgit_merge_way.base_label = base_name;
+        bgit_merge_flags &= ~BGIT_XDIFF_HISTOGRAM;
+        bgit_merge_way.base_label = base_name;
+        bgit_merge_way.marker = marker;
+        bgit_merge_favor = favor;
+    }
     if (wrong) goto done;
     if (merged.conflicts) {
         result->text = merged.text;

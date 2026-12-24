@@ -1233,15 +1233,41 @@ bgit_compact (const bgit_xdiff_file *file, const bgit_xdiff_file *text, long n,
     return 0;
 }
 
-/* Does this line look like the start of a definition? git asks only what
-   its first character is, which is what makes a hunk header name the
-   function it sits in. */
+const struct bgit_headings *bgit_xdiff_headings;
+
+/* Does this line open a definition? git asks only what its first character is,
+   unless there are patterns for it. FROM and TO get where the text begins and
+   ends. */
+static int
+bgit_opens (const char *line, size_t len, size_t *from, size_t *to)
+{
+    *from = 0;
+    *to = len;
+    if (!bgit_xdiff_headings) {
+        unsigned char first = len ? (unsigned char) line[0] : 0;
+        return isalpha (first) || first == '_' || first == '$';
+    }
+    char *copy = strndup (line, len);
+    int opens = 0;
+    for (size_t i = 0; copy && i < bgit_xdiff_headings->n; i++) {
+        regmatch_t at[2];
+        if (regexec (&bgit_xdiff_headings->lines[i].pattern, copy, 2, at, 0)) continue;
+        opens = !bgit_xdiff_headings->lines[i].no;
+        int which = at[1].rm_so >= 0;
+        *from = (size_t) at[which].rm_so;
+        *to = (size_t) at[which].rm_eo;
+        break;
+    }
+    free (copy);
+    return opens;
+}
+
 static int
 bgit_is_func_rec (const bgit_xdiff_file *file, long i)
 {
-    if (i < 0 || i >= (long) file->n || !file->lengths[i]) return 0;
-    unsigned char first = (unsigned char) file->lines[i][0];
-    return isalpha (first) || first == '_' || first == '$';
+    size_t from, to;
+    return i >= 0 && i < (long) file->n &&
+           bgit_opens (file->lines[i], file->lengths[i], &from, &to);
 }
 
 /* Is this line blank? git counts a line as blank when there is nothing on
@@ -1734,11 +1760,10 @@ bgit_xdiff_function (const bgit_xdiff_file *file, long start, long limit,
                      const char **text, size_t *len)
 {
     for (long i = start; i > limit && i >= 0 && i < (long) file->n; i--) {
-        const char *line = file->lines[i];
-        size_t length = file->lengths[i];
-        if (!length) continue;
-        unsigned char first = (unsigned char) line[0];
-        if (!isalpha (first) && first != '_' && first != '$') continue;
+        size_t from, to;
+        if (!bgit_opens (file->lines[i], file->lengths[i], &from, &to)) continue;
+        const char *line = file->lines[i] + from;
+        size_t length = to - from;
         if (length > 80) length = 80;
         while (length > 0 && isspace ((unsigned char) line[length - 1])) length--;
         *text = line;

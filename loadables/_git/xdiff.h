@@ -18,6 +18,7 @@
 #ifndef BASH_OS_GIT_XDIFF_H
 #define BASH_OS_GIT_XDIFF_H
 
+#include <regex.h>
 #include <stddef.h>
 
 /* One side of a comparison, split into lines. A file not ending in a
@@ -121,6 +122,16 @@ int bgit_xdiff_full (const bgit_xdiff_file *old, const bgit_xdiff_file *new_file
                      int context, int inter_context, int flags,
                      bgit_xdiff_result *out);
 void bgit_xdiff_result_release (bgit_xdiff_result *result);
+
+/* Which lines open a definition: the first pattern that fits a line decides, and
+   one with NO says that it does not. What stands in the first pair of brackets
+   is the text, or all that fits. */
+struct bgit_headings {
+    size_t n;
+    struct bgit_heading_line { int no; regex_t pattern; } *lines;
+};
+/* In place of the usual rule, where not NULL. */
+extern const struct bgit_headings *bgit_xdiff_headings;
 
 /* The text a hunk header shows after the @@ pair: the nearest line at or
    above START that looks like the start of a definition, searched no further

@@ -37,6 +37,53 @@ typedef struct {
 /* What was begun with a colour ends with this. */
 #define BGIT_PAINT_END "\033[m"
 
+/* How the versions of one file are compared, as the attributes of its path ask. */
+struct bgit_diff_rule {
+    int binary;                 /* 0 not, 1 it is, -1 as its contents say */
+    int algorithm;              /* one of BGIT_DIFF_ALGORITHM_*, or -1 */
+    int marker;                 /* signs in a marker of a conflict */
+    int trusted;                /* the command's status says whether they differ */
+    const char *textconv;       /* a command that makes text of a version */
+    const char *command;        /* one that writes the change itself */
+    const char *words;          /* what a word is */
+    const struct bgit_headings *headings;
+};
+
+/* One version of a file. */
+typedef struct {
+    const char *path, *sha;
+    uint32_t mode;              /* 0 when there is none */
+    int worktree;               /* it is the file on disk */
+} bgit_diff_side;
+
+struct bgit_patch_options;
+
+/* Fills in RULE, which holds the usual, for PATH. Without it all is usual. */
+extern void (*bgit_diff_rule_for) (const char *path, struct bgit_diff_rule *rule);
+/* Puts what COMMAND makes of a version in the place of its DATA. */
+extern int (*bgit_diff_convert) (const char *command, const bgit_diff_side *side,
+                                 char **data, size_t *len);
+/* Lets a command write the change of NAME, the NUMBERth of ALL. Returns 0 when
+   there is none, 1 when it did, -1 after it said what is wrong. SIDES is NULL
+   for a file that is not merged; OTHER is its new name, or NULL, and SAID what
+   the head of a patch would say. With NOWHERE only a command whose status
+   counts is run, and what it writes goes nowhere. Without a NAME nothing is run,
+   and the answer is whether there is one. */
+extern int (*bgit_diff_external) (const struct bgit_diff_rule *rule, const char *name,
+                                  const bgit_diff_side *sides, char *const data[2],
+                                  const size_t len[2], const char *other, const char *said,
+                                  size_t number, size_t all, int nowhere);
+
+/* What the attributes of PATH say of its comparison. They are for files, not for
+   links or submodules. */
+void bgit_diff_rule_of (const char *path, uint32_t mode, struct bgit_diff_rule *rule);
+
+/* Make text of a version, if that is asked for. Returns 1 when it was done, 0
+   when not, or -1. */
+int bgit_patch_as_text (const struct bgit_patch_options *options,
+                        const struct bgit_diff_rule *rule, const bgit_diff_side *side,
+                        char **data, size_t *len);
+
 typedef struct bgit_patch_options {
     int context;          /* lines of context; git's default is 3 */
     int inter_context;    /* extra unchanged lines that may join two hunks */
@@ -57,6 +104,10 @@ typedef struct bgit_patch_options {
     int headers_only;     /* -D: a removed file is named, not shown */
     int no_indent;        /* --no-indent-heuristic */
     const char *word_regex;                /* what a word is, or NULL */
+    const char *word_usual;                /* and where no driver says it */
+    int algorithm_set;    /* the algorithm is none that a driver may change */
+    int textconv;         /* drivers may make text of what they are for */
+    int external;         /* commands may write a change in place of a patch */
     /* Writes the change of a submodule, where not the two ids are wanted.
        DIRT is what bgit_submodule_state says of its working tree. */
     int (*submodule) (void *ctx, FILE *out, const bgit_diff_entry *entry,
@@ -74,9 +125,16 @@ typedef struct bgit_patch_options {
 int bgit_binary_read (const char **text, const char *end, long *number,
                       unsigned char **data, size_t *len, int *is_delta);
 
-/* Split one side of a change into lines, as the options have it. */
+/* Split one side of a change into lines, as the options and RULE have it. TEXT_NOW
+   is set for what a command has made text of. */
 int bgit_patch_load (bgit_xdiff_file *file, const char *text, size_t len,
-                     const bgit_patch_options *options);
+                     const bgit_patch_options *options, const struct bgit_diff_rule *rule,
+                     int text_now);
+
+/* The commands whose status says whether a change is one, run for that alone.
+   Returns 0, or -1. */
+int bgit_patch_ask (bgit_odb *odb, const bgit_repo *repo, const bgit_diff_entry *entries,
+                    size_t n, const bgit_patch_options *options);
 
 /* A line with its sign, coloured as the options say; WHICH is a bit of
    show_space. BLANK_END is set for a blank line added at the end of a file.
