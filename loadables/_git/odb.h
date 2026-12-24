@@ -21,6 +21,7 @@
 #include <sys/types.h>
 #include <stdint.h>
 
+#include "idset.h"
 #include "repo.h"
 
 /* Object types, in the order git's object header names them. */
@@ -174,7 +175,38 @@ typedef struct {
     /* What stands in for objects while a command runs. */
     struct bgit_lent *lent;
     size_t n_lent, lent_sorted;
+    /* Of a partial clone: its folder, and what may be missing in it. */
+    char *common;
+    bgit_idset *promised;
+    size_t promised_by;       /* how many packs that was gathered from */
+    int far;                  /* another's repository: nothing is fetched for it */
 } bgit_odb;
+
+/* ---- partial clones ------------------------------------------------------- */
+
+/* A clone with a filter leaves objects at its far end, the promisor. Each pack
+   that came from there has a file NAME.promisor beside it, and what an object of
+   such a pack leads to may be missing here: it is promised. */
+
+/* Fetches N objects into the store ODB from its promisors. NULL where nobody
+   does. Returns 0 when it did. */
+extern int (*bgit_odb_ask) (bgit_odb *odb, const unsigned char (*ids)[20], size_t n);
+
+/* While this is set what is missing is missing, and nothing is fetched. */
+extern int bgit_odb_still;
+
+/* 1 when a pack here came from a promisor. */
+int bgit_odb_partial (bgit_odb *odb);
+
+/* 1 when such a pack holds the object. */
+int bgit_odb_from_promisor (bgit_odb *odb, const unsigned char sha[20]);
+
+/* 1 when the object may be missing here. */
+int bgit_odb_promised (bgit_odb *odb, const unsigned char sha[20]);
+
+/* Of N objects that are about to be read, fetch those that are missing in one
+   go. Nothing is done outside a partial clone. */
+void bgit_odb_gather (bgit_odb *odb, const unsigned char (*ids)[20], size_t n);
 
 /* Have the bytes DATA read as if they were a blob of the store, whose id goes to
    SHA; or under the id already in SHA, when it is NAMED. Nothing is written. */

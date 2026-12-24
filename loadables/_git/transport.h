@@ -41,12 +41,31 @@ int bgit_reachable_objects (bgit_odb *odb, const char *const *roots,
                             uint32_t **names, size_t *n_ids,
                             char missing[41]);
 
+/* What a partial clone leaves at the far end. Depths count from the tree of a
+   commit, which is at 0; what is at DEPTH or below it stays away. */
+struct bgit_filter {
+    int no_blobs, by_size, by_depth;
+    unsigned long long size;     /* files as large as this, or larger */
+    unsigned long depth;
+    unsigned kinds;              /* 1 << type for each one left out */
+    int sparse;                  /* a "sparse:oid=" is in it, which is not done */
+};
+
+/* Read a filter as --filter names it. Returns 0, or -1 when it is none; the
+   reason goes to WHY. */
+int bgit_filter_read (const char *spec, struct bgit_filter *out, char *why, size_t whysz);
+
+/* Whether FILTER leaves out a file or a tree at DEPTH. */
+int bgit_filter_out (bgit_odb *odb, const struct bgit_filter *filter, const unsigned char id[20],
+                     enum bgit_type type, unsigned long depth);
+
 /* Where histories end besides the ends of this store: HELD for what the stops
    reach, FRESH for what the roots do. An end in OPENED is one no more: what lies
    behind it is wanted as a root is, its own files are there. Any of them may be
    NULL. */
 struct bgit_cut {
     const bgit_idset *held, *fresh, *opened;
+    const struct bgit_filter *filter;    /* what is not to be named, or NULL */
 };
 
 /* The same as bgit_reachable_objects for histories that are CUT short. */
@@ -58,8 +77,8 @@ int bgit_reachable_cut (bgit_odb *odb, const char *const *roots,
 
 /* Whether all that ROOTS reach is here; what STOP reaches is taken to be.
    Returns 1, 0 with the first one MISSING, or -1. A submodule's commit is not
-   looked for, nor what lies behind the end of a shallow history. CUT may be
-   NULL. */
+   looked for, nor what lies behind the end of a shallow history, nor in a partial
+   clone what its far end keeps. CUT may be NULL. */
 int bgit_connected (bgit_odb *odb, const char *const *roots, size_t n_roots,
                     const char *const *stop, size_t n_stop,
                     const struct bgit_cut *cut, char missing[41]);

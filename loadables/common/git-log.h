@@ -1066,7 +1066,7 @@ git_history_revision (struct git_history *history, const char *w)
     if (*w == '^' && w[1]) git_history_word (history, w, GIT_WORD_REVISION, 1);
     /* Two dots make a range — unless there is a file of that name, which is
        how `git log ../file` reads. */
-    else if (strstr (w, "..") && !git_path_exists (w))
+    else if (git_range_dots (w) && !git_path_exists (w))
         git_history_word (history, w, GIT_WORD_RANGE, 0);
     else git_history_word (history, w, GIT_WORD_REVISION, 0);
 }
@@ -1204,7 +1204,7 @@ git_history_get_to_know (struct git_history *history, struct git_node *a, struct
 static int
 git_history_range (struct git_history *history, const char *word, int out)
 {
-    char *range = savestring (word), *dots = strstr (range, "..");
+    char *range = savestring (word), *dots = (char *) git_range_dots (range);
     int both = dots[2] == '.', nothing, rc = -1;
     *dots = '\0';
     char *right = dots + 2 + both;
@@ -1520,7 +1520,7 @@ git_history_no_such (git_context *ctx, const char *word)
         return git_fatal ("invalid object name '%s'.", left);
     return git_fatal (git_path_exists (colon + 1) ? "path '%s' exists on disk, but not in '%s'"
                                                   : "path '%s' does not exist in '%s'",
-                      colon + 1, left);
+                      git_named_path (ctx, colon + 1), left);
 }
 
 /* Find what the words name and get ready to walk. Returns 0, or a status. */

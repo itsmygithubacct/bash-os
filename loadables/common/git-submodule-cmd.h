@@ -1253,7 +1253,9 @@ git_cmd_submodule (git_context *ctx, WORD_LIST *args)
         else if ((add || update) && (!strcmp (w, "--progress") || !strcmp (w, "--no-progress"))) ;
         else if (update && !strcmp (w, "--init")) how.init = 1;
         else if (update && (value = git_option_value (&p, NULL, "--filter"))) {
-            if (!git_filter_ok (value)) return git_fatal ("invalid filter-spec '%s'", value);
+            struct bgit_filter read;
+            char why[300];
+            if (bgit_filter_read (value, &read, why, sizeof why) < 0) return git_fatal ("%s", why);
             how.filter = value;
         }
         else if (update && !strcmp (w, "--remote")) how.remote = 1;

@@ -371,6 +371,21 @@ bgit_detect_moves (bgit_odb *odb, const bgit_repo *repo,
             goto oom;
     }
     if (minimum >= BGIT_RENAME_MAX_SCORE) goto settle;
+    if (bgit_odb_partial (odb)) {
+        /* What may still be alike is read: all that is new, and where it may be from. */
+        size_t new_ones = 0, many = 0;
+        bgit_diff_entry *read = calloc (count + n_sources + 1, sizeof *read);
+        for (size_t i = 0; read && i < count; i++)
+            if (list[i].status == 'A' && bgit_regular (list[i].new_mode)) read[new_ones++] = list[i];
+        many = new_ones;
+        for (size_t k = 0; read && k < n_sources; k++)
+            if ((!sources[k].used || options->copies) && bgit_regular (sources[k].entry->old_mode)) {
+                read[many] = *sources[k].entry;
+                read[many++].new_mode = 0;
+            }
+        if (new_ones && many > new_ones) bgit_diff_gather (odb, read, many);
+        free (read);
+    }
     if (!options->copies &&
         bgit_pair_names (&search, list, count, sources, n_sources) < 0)
         goto oom;

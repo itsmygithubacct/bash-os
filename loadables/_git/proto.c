@@ -724,6 +724,8 @@ bgit_proto_fetch_v0 (bgit_proto_io *io, const char *const *wants, size_t n_wants
     if (cut && cut->since) strcat (asked, " deepen-since");
     if (cut && cut->n_nots) strcat (asked, " deepen-not");
     if (cut && cut->relative) strcat (asked, " deepen-relative");
+    const char *filter = io->can_filter ? io->filter : NULL;
+    if (filter) strcat (asked, " filter");
     /* What it did not name it gives only when it says so. */
     int any = bgit_proto_offers (old->caps, "allow-tip-sha1-in-want") ||
               bgit_proto_offers (old->caps, "allow-reachable-sha1-in-want");
@@ -742,7 +744,9 @@ bgit_proto_fetch_v0 (bgit_proto_io *io, const char *const *wants, size_t n_wants
     }
     for (size_t i = 0; i < n_wants; i++)
         if (bgit_proto_writef (io, "want %s%s\n", wants[i], i ? "" : asked) < 0) return -1;
-    if ((cut && bgit_proto_cut (io, cut) < 0) || bgit_proto_flush (io) < 0) return -1;
+    if ((cut && bgit_proto_cut (io, cut) < 0) ||
+        (filter && bgit_proto_writef (io, "filter %s\n", filter) < 0) || bgit_proto_flush (io) < 0)
+        return -1;
     /* Over a pipe the ends come before the haves are read. */
     int held = io->write != bgit_proto_io_fd_write;
     if (wish && !held && bgit_proto_ends_v0 (io) < 0) return -1;
@@ -838,6 +842,7 @@ bgit_proto_fetch (bgit_proto_io *io,
         bgit_proto_writef (io, "include-tag\n") < 0)
         return -1;
     if (io->cut && io->can_shallow && bgit_proto_cut (io, io->cut) < 0) return -1;
+    if (io->filter && io->can_filter && bgit_proto_writef (io, "filter %s\n", io->filter) < 0) return -1;
     for (size_t i = 0; i < n_wants; i++)
         if (bgit_proto_writef (io, "want %s\n", wants[i]) < 0) return -1;
     for (size_t i = 0; i < n_haves; i++)

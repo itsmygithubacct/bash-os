@@ -274,6 +274,7 @@ git fetch        [-q] [-v] [-p|--prune] [-P|--prune-tags]
                  [--depth <n>] [--deepen <n>] [--unshallow]
                  [--shallow-since=<date>] [--shallow-exclude=<ref>]
                  [--update-shallow] [--upload-pack=<command>]
+                 [--filter=<spec>] [--no-filter] [--refetch]
                  [<remote> | <path> [<refspec>... | tag <tag>]]
 git pull         [-q] [-v] [--ff | --ff-only | --no-ff]
                  [--rebase[=VALUE] | --no-rebase] [--[no-]autostash]
@@ -385,6 +386,9 @@ git rev-list     [--count] [-n <number>] [--skip=<n>] [--objects]
                  [--reverse] [--boundary] [--left-right] [--left-only]
                  [--right-only] [--cherry-pick | --cherry-mark | --cherry]
                  [--children] [--ancestry-path[=<commit>]]
+                 [--missing=<action>] [--exclude-promisor-objects]
+                 [--filter=<spec>] [--no-filter] [--filter-print-omitted]
+                 [--filter-provided-objects]
                  [--full-history] [--no-walk] [--timestamp]
                  [--abbrev-commit] [--quiet] [--branches] [--tags]
                  [--remotes] <commit>... [[--] <path>...]
@@ -1682,8 +1686,8 @@ looked after. `-j` is accepted, and they are fetched one after the other.
 on this machine, whose folder is written to `objects/info/alternates`. Such a
 clone needs that repository: what is deleted and pruned there is gone here,
 as with git. `--dissociate` copies everything and then lets go of it, but
-only after each object has been found here. `--filter` is understood, but this
-build has no partial clones: it says so and fetches everything. `--sparse`
+only after each object has been found here. `--filter` makes a partial clone,
+see [Partial clones](#partial-clones). `--sparse`
 takes only the files at the top, and `git sparse-checkout add` more. `--server-option` is not sent, and a warning
 says so.
 
@@ -2202,6 +2206,32 @@ still names is not deleted, also with `splitIndex.sharedIndexExpire=now`.
 An index whose checksum is wrong is refused, where Git reads it and only
 `git fsck` complains. So a damaged index is not written again as a sound one.
 
+### Partial clones
+
+`git clone --filter=<spec>` and `git fetch --filter=<spec>` leave out part of
+the objects: `blob:none` all files, `blob:limit=<n>[kmg]` those of that size or
+larger, `tree:<depth>` what lies deeper, `object:type=<type>` the other types,
+and `combine:<spec>+<spec>` what any of them leaves out. `sparse:oid=<blob>` is
+known but refused. The remote is noted as `remote.<name>.promisor`, with
+the filter for later fetches in `remote.<name>.partialclonefilter`. A server
+that has no filters sends everything, with a warning.
+
+What is missing is fetched when a command needs it, all files of a checkout, a
+diff or a merge in one request. When that fails, the command stops with "could
+not fetch ... from promisor remote" and status 128. `GIT_NO_LAZY_FETCH=1` turns
+it off. A repository that another one is cloned or fetched from does not fetch
+what it lacks itself, since its settings can name a program to run.
+
+A pack from such a remote is kept with a `.promisor` file beside it. `git gc`,
+`prune`, `repack` and `fsck` accept that what such a pack names is not there,
+and never put its objects into another kind of pack.
+
+`git upload-pack` applies filters where `uploadpack.allowFilter` is set;
+`uploadpackfilter.allow`, `uploadpackfilter.<filter>.allow` and
+`uploadpackfilter.tree.maxDepth` say which ones. The other end asks for single
+objects later, which the older protocol, version 0, only permits with
+`uploadpack.allowAnySHA1InWant`.
+
 ### What cannot be read
 
 A file of the repository counts as missing only when the system says that it is
@@ -2521,7 +2551,7 @@ stops a move that would overwrite it.
 
 What is left out was left out on purpose. A repository whose objects are
 named by SHA-256 is refused rather than half read. `git://` is not spoken
-at all, and neither is dumb HTTP. Reftable and partial clones are outside what
+at all, and neither is dumb HTTP. Reftable is outside what
 this port set out to do. An OpenPGP
 signature is made by the program `gpg` where there is one, but not checked.
 

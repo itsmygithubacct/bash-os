@@ -221,6 +221,12 @@ bgit_lock_guard (void)
     }
 }
 
+void
+bgit_lock_disown (void)
+{
+    bgit_locks_held = NULL;
+}
+
 int
 bgit_lock_write (bgit_lock *lock, const void *data, size_t n)
 {

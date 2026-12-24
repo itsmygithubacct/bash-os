@@ -1861,6 +1861,21 @@ bgit_merge_trees (bgit_odb *odb, const char *objects_dir, const char *base_tree,
         bgit_items_follow (&merge, &ours, &theirs, 1) < 0 ||
         bgit_items_follow (&merge, &theirs, &ours, 0) < 0)
         goto done;
+    /* What has to be merged line by line is read, so it is fetched at once. */
+    unsigned char (*ids)[20] = bgit_odb_partial (odb) ? malloc ((3 * merge.n_items + 1) * sizeof *ids)
+                                                      : NULL;
+    size_t n_ids = 0;
+    for (i = 0; ids && i < merge.n_items; i++) {
+        const bgit_index_entry *side[3] = { merge.items[i].ours, merge.items[i].theirs,
+                                            merge.items[i].base };
+        if (!side[0] || !side[1] || bgit_same_entry (side[0], side[1]) ||
+            bgit_same_entry (side[2], side[0]) || bgit_same_entry (side[2], side[1]))
+            continue;
+        for (int s = 0; s < 3; s++)
+            if (side[s] && side[s]->mode != 0160000) memcpy (ids[n_ids++], side[s]->sha, 20);
+    }
+    bgit_odb_gather (odb, (const unsigned char (*)[20]) ids, n_ids);
+    free (ids);
     for (i = 0; i < merge.n_items; i++)
         if (bgit_item_settle (&merge, &merge.items[i]) < 0) goto done;
     if (bgit_paths_part (&merge) < 0) goto done;

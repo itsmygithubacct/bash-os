@@ -383,6 +383,20 @@ bgit_checkout_unread (const char *path, const char *sha)
     return -1;
 }
 
+void
+bgit_checkout_gather (bgit_odb *odb, const bgit_index_entry *entries, size_t n,
+                      const char *wanted)
+{
+    if (!n || !bgit_odb_partial (odb)) return;
+    unsigned char (*ids)[20] = malloc (n * sizeof *ids);
+    size_t many = 0;
+    for (size_t i = 0; ids && i < n; i++)
+        if ((!wanted || wanted[i]) && entries[i].mode != 0160000)
+            memcpy (ids[many++], entries[i].sha, 20);
+    bgit_odb_gather (odb, (const unsigned char (*)[20]) ids, many);
+    free (ids);
+}
+
 int
 bgit_checkout_there (bgit_odb *odb, const char *path, const unsigned char sha[20],
                      uint32_t mode)
@@ -1393,14 +1407,20 @@ bgit_checkout_carry (const bgit_repo *repo, bgit_odb *odb, const char *from,
     if (lost->first) { rc = 1; goto out; }
     const bgit_sparse *sparse = bgit_sparse_of (repo);
     int whole = 1;
+    char *needs = calloc (n_result + 1, 1);
+    if (!needs) goto out;
     for (size_t k = 0; k < n_result; k++) {
-        int needed = write[k];
+        needs[k] = write[k];
         if (sparse->chosen)
-            needed = (needed || (result[k].flags2 & BGIT_SKIP_WORKTREE)) &&
-                     !bgit_sparse_out (sparse, result[k].path);
-        if (needed && !bgit_checkout_there (odb, result[k].path, result[k].sha, result[k].mode))
+            needs[k] = (write[k] || (result[k].flags2 & BGIT_SKIP_WORKTREE)) &&
+                       !bgit_sparse_out (sparse, result[k].path);
+    }
+    bgit_checkout_gather (odb, result, n_result, needs);
+    for (size_t k = 0; k < n_result; k++) {
+        if (needs[k] && !bgit_checkout_there (odb, result[k].path, result[k].sha, result[k].mode))
             whole = 0;
     }
+    free (needs);
     if (!whole) goto out;
     if (bgit_checkout_begins) bgit_checkout_begins ();
     bgit_sparse_settle (repo, odb, &ignore, now, n_now, result, n_result, write,
@@ -1546,6 +1566,7 @@ bgit_checkout_tree (const bgit_repo *repo, bgit_odb *odb, const char *tree,
     const bgit_sparse *sparse = bgit_sparse_of (repo);
     char *right = calloc (n_target + 1, 1), *write = malloc (n_target + 1);
     int whole = right && write, missing = 0;
+    if (write) memset (write, 0, n_target + 1);
     for (size_t i = 0; whole && i < n_target; i++) {
         char full[4096];
         struct stat st;
@@ -1560,9 +1581,12 @@ bgit_checkout_tree (const bgit_repo *repo, bgit_odb *odb, const char *tree,
                                         : staged && (staged->flags2 & BGIT_SKIP_WORKTREE) &&
                                           bgit_same_content (staged, &target[i])))
             continue;
-        if (!bgit_checkout_there (odb, target[i].path, target[i].sha, target[i].mode))
-            missing = 1;
+        write[i] = 1;
     }
+    if (whole) bgit_checkout_gather (odb, target, n_target, write);
+    for (size_t i = 0; whole && i < n_target; i++)
+        if (write[i] && !bgit_checkout_there (odb, target[i].path, target[i].sha, target[i].mode))
+            missing = 1;
     if (!whole || missing || bgit_checkout_repos (repo, target, n_target, right, *index, *n) < 0) {
         free (right);
         free (write);
@@ -1798,6 +1822,12 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
     if (!held && tree && to_worktree && !to_index)
         held = bgit_checkout_disputed (source, n_source, *index, *n, paths, n_paths);
     /* Nor unless what is to be written can be had. */
+    char *named = !held && to_worktree && bgit_odb_partial (odb) ? calloc (n_from + 1, 1) : NULL;
+    for (size_t i = 0; named && i < n_from; i++)
+        for (size_t p = 0; p < n_paths && !named[i]; p++)
+            named[i] = !passed[i] && bgit_specs_name (from[i].path, paths, n_paths, p);
+    if (named) bgit_checkout_gather (odb, from, n_from, named);
+    free (named);
     for (size_t i = 0; !held && to_worktree && i < n_from; i++) {
         char full[4096], sha[41];
         struct stat st;

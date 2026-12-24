@@ -1211,7 +1211,7 @@ git_diff_side_word (git_context *ctx, const char *word, struct git_diff_sides *s
     if (git_resolve (ctx, *word == '^' ? word + 1 : word, id, NULL) == 0) {
         git_diff_side (sides, id, *word == '^', 0);
         rc = 0;
-    } else if ((mark = strstr (copy, "..")) != NULL) {
+    } else if ((mark = (char *) git_range_dots (copy)) != NULL) {
         int three = mark[2] == '.';
         const char *after = mark + 2 + three;
         *mark = '\0';
@@ -1270,7 +1270,7 @@ git_diff_blobs (git_context *ctx, const struct git_diff_sides *sides,
         free (data);
         if (type != BGIT_BLOB) return 0;
         path[i] = strchr (words[i], ':');
-        path[i] = path[i] ? path[i] + 1 : words[i];
+        path[i] = path[i] ? git_named_path (ctx, path[i] + 1) : words[i];
     }
     bgit_diff_entry *entry = xmalloc (sizeof *entry);
     memset (entry, 0, sizeof *entry);

@@ -770,6 +770,45 @@ git_resolve_message (git_context *ctx, const char *start, const char *pattern,
     return rc;
 }
 
+/* The dots of a range in WORD, or NULL. Those of "rev:../path" are none. */
+static const char *
+git_range_dots (const char *word)
+{
+    const char *colon = strchr (word, ':');
+    for (const char *at = strstr (word, ".."); at; at = strstr (at + 2, "..")) {
+        if (!colon || at < colon) return at;
+        int from = at[-1] == '/' || at[-1] == ':', to = !at[2] || at[2] == '/';
+        if (!from || !to) return at;
+    }
+    return NULL;
+}
+
+/* The PATH of "rev:PATH" as it is called in the repository: one with "./" or
+   "../" in front is read from here, and may not lead out of the working tree. */
+static const char *
+git_named_path (git_context *ctx, const char *path)
+{
+    if (strncmp (path, "./", 2) && strncmp (path, "../", 3)) return path;
+    int deep = 0;
+    for (const char *p = ctx->prefix; *p; p++) deep += *p == '/';
+    for (const char *p = path; *p && deep >= 0; ) {
+        size_t len = strcspn (p, "/");
+        if (len == 2 && !strncmp (p, "..", 2)) deep--;
+        else if (len && !(len == 1 && *p == '.')) deep++;
+        p += len;
+        p += *p == '/';
+    }
+    if (deep < 0) {
+        fflush (stdout);
+        exit (git_fatal ("'%s' is outside repository at '%s'", path,
+                         ctx->repo.work_tree ? ctx->repo.work_tree : ctx->repo.git_dir));
+    }
+    size_t size = strlen (ctx->prefix) + strlen (path) + 1;
+    char *whole = xmalloc (size);           /* lives as long as the command */
+    if (git_path_join_prefix (ctx->prefix, path, whole, size) < 0) *whole = '\0';
+    return whole;
+}
+
 /* ":path" and ":2:path", what the index holds under that name. */
 static int
 git_resolve_staged (git_context *ctx, const char *name, char full[41])
@@ -780,8 +819,7 @@ git_resolve_staged (git_context *ctx, const char *name, char full[41])
         stage = name[0] - '0';
         name += 2;
     }
-    int here = !strncmp (name, "./", 2) || !strncmp (name, "../", 3);
-    if (git_path_join_prefix (here ? ctx->prefix : "", name, path, sizeof path) < 0)
+    if (git_path_join_prefix ("", git_named_path (ctx, name), path, sizeof path) < 0)
         return -1;
     bgit_index_entry *entries = NULL;
     size_t n = 0;
@@ -840,9 +878,8 @@ git_resolve (git_context *ctx, const char *name, char full[41], char **symref)
     }
     /* "rev:./path" is read from here. */
     if (colon && (!strncmp (colon + 1, "./", 2) || !strncmp (colon + 1, "../", 3))) {
-        if (git_path_join_prefix (ctx->prefix, colon + 1, held, sizeof held) < 0 ||
-            (size_t) snprintf (again, sizeof again, "%.*s:%s",
-                               (int) (colon - name), name, held) >= sizeof again)
+        if ((size_t) snprintf (again, sizeof again, "%.*s:%s", (int) (colon - name), name,
+                               git_named_path (ctx, colon + 1)) >= sizeof again)
             return -1;
         return git_resolve (ctx, again, full, symref);
     }
@@ -1378,11 +1415,11 @@ git_rev_several (struct git_revs_shown *how, const char *word)
 {
     git_context *ctx = how->ctx;
     char held[4096], a[41], b[41], parents[BGIT_MAX_PARENTS][41];
-    char *dots = strstr (word, "..") ? held : NULL;
+    char *dots = git_range_dots (word) ? held : NULL;
     if (strlen (word) >= sizeof held) return 0;
     strcpy (held, word);
     if (dots) {
-        dots = strstr (held, "..");
+        dots = (char *) git_range_dots (held);
         *dots = '\0';
         int both = dots[2] == '.';
         const char *left = *held ? held : "HEAD";
@@ -1497,13 +1534,13 @@ git_rev_path_wrong (git_context *ctx, const char *word, int could_be_rev)
             return git_fatal (there ? "path '%s' exists on disk, but not in the "
                                       "index"
                               : "path '%s' does not exist (neither on disk nor "
-                                "in the index)", colon + 1);
+                                "in the index)", git_named_path (ctx, colon + 1));
         if (colon != word && git_resolve (ctx, rev, id, NULL) < 0)
             return git_fatal ("invalid object name '%s'.", rev);
         if (colon != word)
             return git_fatal (there ? "path '%s' exists on disk, but not in '%s'"
-                              : "path '%s' does not exist in '%s'", colon + 1,
-                              rev);
+                              : "path '%s' does not exist in '%s'",
+                              git_named_path (ctx, colon + 1), rev);
     }
     return git_fatal_ambiguous (word);
 }
@@ -2006,6 +2043,7 @@ git_cmd_cat_file (git_context *ctx, WORD_LIST *args)
             return git_fatal ("<object>:<path> required, only <object> '%s' given", name);
         path = colon + 1;
         if (colon == name && path[0] >= '0' && path[0] <= '3' && path[1] == ':') path += 2;
+        path = git_named_path (ctx, path);
     }
     enum bgit_type type;
     unsigned char *data = NULL;
@@ -10862,6 +10900,8 @@ struct git_rev_named {
     const char *against;         /* the B of A...B: what both have is out */
 };
 
+static int git_filter_take (const char **filter, const char *spec);
+
 /* A tag, a tree or a file that was asked for beside the commits. */
 struct git_rev_thing {
     unsigned char id[20];
@@ -10878,7 +10918,70 @@ struct git_rev_objects {
     int count;                   /* only how many */
     long n;
     char path[4096];
+    const struct bgit_filter *filter;    /* what to leave out, or NULL */
+    int too;                     /* also of what was named itself */
+    int own_only;                /* nothing that came from a promisor */
+    int absent;                  /* what to do about what is missing: 0 to stop, 'a' to pass
+                                    over it, 'p' only when it is promised, '?' to list it */
+    int kept_out;                /* list what was left out */
+    char (*later)[42];           /* what is listed at the end */
+    size_t n_later, cap_later;
 };
+
+/* List ID at the end, after MARK. */
+static int
+git_rev_later (struct git_rev_objects *list, char mark, const char *hex)
+{
+    if (list->n_later == list->cap_later) {
+        size_t next = list->cap_later ? list->cap_later * 2 : 64;
+        void *grown = realloc (list->later, next * sizeof *list->later);
+        if (!grown) return git_fatal ("out of memory"), -1;
+        list->later = grown;
+        list->cap_later = next;
+    }
+    list->later[list->n_later][0] = mark;
+    memcpy (list->later[list->n_later++] + 1, hex, 41);
+    return 0;
+}
+
+/* An object that is missing, of the kind WHAT. Returns 0 when that is all right,
+   1 when nobody said so, or -1. */
+static int
+git_rev_absent (struct git_rev_objects *list, const unsigned char id[20], const char *what)
+{
+    char hex[41];
+    bgit_sha_to_hex (id, hex);
+    if (!list->absent) return 1;
+    if (list->absent == '?') return git_rev_later (list, '?', hex);
+    if (list->absent == 'a' || bgit_odb_promised (&list->ctx->odb, id)) return 0;
+    fflush (stdout);
+    return git_fatal ("unexpected missing %s object '%s'", what, hex), -1;
+}
+
+/* Whether the filter leaves out an object at DEPTH. */
+static int
+git_rev_left_out (struct git_rev_objects *list, const unsigned char id[20], enum bgit_type type, int depth)
+{
+    char hex[41];
+    if (!bgit_filter_out (&list->ctx->odb, list->filter, id, type, (unsigned long) depth)) return 0;
+    bgit_sha_to_hex (id, hex);
+    if (list->kept_out && !list->filter->kinds) git_rev_later (list, '~', hex);
+    return 1;
+}
+
+/* Note an object met at DEPTH. 1 when it is new, or stands higher than before where
+   that may count. */
+static int
+git_rev_met (struct git_rev_objects *list, const unsigned char id[20], int depth, long *at)
+{
+    int is_new, now = depth < 125 ? depth + 2 : 127;
+    *at = bgit_idset_add (&list->seen, id, &is_new);
+    if (*at < 0) return git_fatal ("out of memory"), -1;
+    unsigned char *mark = &list->seen.marks[*at];
+    if (!is_new && !(list->filter && list->filter->by_depth && (*mark & 127) > now)) return 0;
+    *mark = (unsigned char) ((*mark & 128) | now);
+    return 1;
+}
 
 static int
 git_rev_bad (const char *what, const char *hex)
@@ -10898,12 +11001,20 @@ git_rev_name (struct git_rev_objects *list, const char *hex, const char *path)
 /* A tree and all in it that is new, named when SHOW is set and only noted
    otherwise. AT is how much of the path is in place. */
 static int
-git_rev_tree (struct git_rev_objects *list, const unsigned char id[20], size_t at, int show)
+git_rev_tree (struct git_rev_objects *list, const unsigned char id[20], size_t at, int show, int depth)
 {
-    int is_new, rc = 0, got = 0;
+    int rc = 0, got = 0;
     char hex[41];
-    if (bgit_idset_add (&list->seen, id, &is_new) < 0) return git_fatal ("out of memory"), -1;
-    if (!is_new) return 0;
+    long place;
+    int is_new = git_rev_met (list, id, show ? depth : -2, &place);
+    if (is_new <= 0 || (list->own_only && bgit_odb_from_promisor (&list->ctx->odb, id)))
+        return is_new < 0 ? -1 : 0;
+    int whole = show == 2 && !list->too;         /* named itself */
+    if (!whole && show && git_rev_left_out (list, id, BGIT_TREE, depth)) {
+        if (!list->kept_out && list->filter->by_depth && (unsigned long) depth >= list->filter->depth)
+            return 0;
+        whole = -1;
+    }
     bgit_sha_to_hex (id, hex);
     enum bgit_type type = BGIT_UNKNOWN;
     unsigned char *data = NULL;
@@ -10912,9 +11023,13 @@ git_rev_tree (struct git_rev_objects *list, const unsigned char id[20], size_t a
     list->path[at] = '\0';
     if (bgit_odb_read (&list->ctx->odb, hex, &type, &data, &scan.len) < 0 || type != BGIT_TREE) {
         free (data);
-        return show ? git_rev_bad ("tree object", hex) : 0;
+        rc = show ? git_rev_absent (list, id, "tree") : 0;
+        return rc > 0 ? git_rev_bad ("tree object", hex) : rc;
     }
-    if (show) git_rev_name (list, hex, list->path);
+    if (show && whole >= 0 && !(list->seen.marks[place] & 128)) {
+        list->seen.marks[place] |= 128;
+        git_rev_name (list, hex, list->path);
+    }
     scan.data = data;
     scan.any_name = 1;           /* nothing is written under these names */
     if (at) list->path[at++] = '/';
@@ -10931,19 +11046,32 @@ git_rev_tree (struct git_rev_objects *list, const unsigned char id[20], size_t a
         if (show && list->wanted.n && !git_paths_want (&list->wanted, list->path, kind == 0040000))
             continue;
         if (kind == 0040000) {
-            rc = git_rev_tree (list, scan.sha, at + scan.name_len, show);
+            rc = git_rev_tree (list, scan.sha, at + scan.name_len, show != 0, depth + 1);
             continue;
         }
-        if (bgit_idset_add (&list->seen, scan.sha, &is_new) < 0) {
-            rc = -1;
-            git_fatal ("out of memory");
-        } else if (is_new && show) {
+        is_new = git_rev_met (list, scan.sha, show ? depth + 1 : -2, &place);
+        if (is_new < 0) rc = -1;
+        else if (is_new && show && !(list->seen.marks[place] & 128)) {
+            if (git_rev_left_out (list, scan.sha, BGIT_BLOB, depth + 1) ||
+                (list->own_only && bgit_odb_from_promisor (&list->ctx->odb, scan.sha)))
+                continue;
             bgit_sha_to_hex (scan.sha, hex);
             if (!bgit_odb_has (&list->ctx->odb, hex)) {
-                fflush (stdout);
-                rc = -1;
-                git_fatal ("missing blob object '%s'", hex);
-            } else git_rev_name (list, hex, list->path);
+                rc = git_rev_absent (list, scan.sha, "blob");
+                if (rc > 0 && !bgit_odb_still && bgit_odb_promised (&list->ctx->odb, scan.sha)) {
+                    bgit_odb_gather (&list->ctx->odb, (const unsigned char (*)[20]) scan.sha, 1);
+                    rc = bgit_odb_has (&list->ctx->odb, hex) ? 0 : 1;
+                    if (!rc) git_rev_name (list, hex, list->path);
+                }
+                if (rc > 0) {
+                    fflush (stdout);
+                    rc = -1;
+                    git_fatal ("missing blob object '%s'", hex);
+                }
+                continue;
+            }
+            list->seen.marks[place] |= 128;
+            git_rev_name (list, hex, list->path);
         }
     }
     if (got < 0 && show && !rc) {
@@ -10962,7 +11090,7 @@ git_rev_commit_tree (struct git_rev_objects *list, const char *commit, int show)
     unsigned char id[20];
     if (bgit_commit_tree (&list->ctx->odb, commit, tree) < 0 || bgit_hex_to_sha (tree, id) < 0)
         return show ? git_rev_bad ("commit object", commit) : 0;
-    return git_rev_tree (list, id, 0, show);
+    return git_rev_tree (list, id, 0, show, 0);
 }
 
 /* What NAME stands for: a commit, whose id goes into COMMIT, or something else,
@@ -10984,7 +11112,7 @@ git_rev_take (struct git_rev_objects *list, const struct git_rev_named *named, i
             git_fatal ("bad object %s", named->name);
             return -2;
         }
-        const char *path = strchr (named->name, ':');
+        const char *path = strchr (named->name, ':'), *place = path ? git_named_path (ctx, path + 1) : "";
         char *label = NULL, next[41] = "";
         if (type == BGIT_TAG) {
             enum bgit_type is;
@@ -11003,11 +11131,11 @@ git_rev_take (struct git_rev_objects *list, const struct git_rev_named *named, i
                 next[40] = '\0';
             }
             free (data);
-        } else label = strdup (path && path[1] != '/' ? path + 1 : "");
+        } else label = strdup (*place != '/' ? place : "");
         if (!label) return -2;
         if (named->out) {
             free (label);
-            if (type == BGIT_TREE) git_rev_tree (list, id, 0, 0);
+            if (type == BGIT_TREE) git_rev_tree (list, id, 0, 0, 0);
             else if (bgit_idset_add (&list->seen, id, NULL) < 0) return -2;
         } else if (objects) {
             if (list->n_things == list->cap_things) {
@@ -11042,8 +11170,9 @@ git_rev_list_objects (struct git_rev_objects *list, char (*ids)[41], size_t n)
         bgit_sha_to_hex (thing->id, hex);
         if (thing->type == BGIT_TREE && len < sizeof list->path) {
             memcpy (list->path, thing->path, len + 1);
-            rc = git_rev_tree (list, thing->id, len, 1);
-        } else if (bgit_idset_add (&list->seen, thing->id, &is_new) < 0) rc = -1;
+            rc = git_rev_tree (list, thing->id, len, 2, list->too ? 0 : -1);
+        } else if (list->too && git_rev_left_out (list, thing->id, thing->type, 0)) continue;
+        else if (bgit_idset_add (&list->seen, thing->id, &is_new) < 0) rc = -1;
         else if (is_new) git_rev_name (list, hex, thing->path);
     }
     for (size_t i = 0; !rc && i < n; i++) rc = git_rev_commit_tree (list, ids[i], 1);
@@ -11120,11 +11249,21 @@ git_cmd_rev_list (git_context *ctx, WORD_LIST *args)
                         "[--topo-order | --date-order] [--reverse] [--boundary] "
                         "[--left-right] [--cherry-pick | --cherry-mark | --cherry] "
                         "[--children] [--ancestry-path[=<commit>]] "
+                        "[--missing=(error|allow-any|allow-promisor|print)] "
+                        "[--exclude-promisor-objects] [--filter=<spec>] [--no-filter] "
+                        "[--filter-print-omitted] [--filter-provided-objects] "
                         "[--all] <commit>... [^<commit>] "
                         "[-- <path>...]";
-    int with_objects = 0;
+    const char *spec = NULL, *value;
+    int with_objects = 0, absent = 0, kept_out = 0, too = 0, own_only = 0;
     for (WORD_LIST *p = args; p && strcmp (p->word->word, "--"); p = p->next)
-        if (!strcmp (p->word->word, "--objects")) with_objects = 1;
+        if (!strcmp (p->word->word, "--objects")) with_objects = 2;
+        else if (!strncmp (p->word->word, "--missing=", 10) ||
+                 !strcmp (p->word->word, "--exclude-promisor-objects"))
+            with_objects |= 1;
+        else if (!strncmp (p->word->word, "--filter=", 9)) spec = p->word->word + 9;
+    if (spec && with_objects < 2) return git_fatal ("object filtering requires --objects");
+    spec = NULL;
     if (!with_objects) return git_history_ids (ctx, args, usage);
     int count_only = 0, objects = 0, with_parents = 0, reverse = 0, all = 0, no_more = 0;
     struct git_log_filter filter;
@@ -11151,6 +11290,17 @@ git_cmd_rev_list (git_context *ctx, WORD_LIST *args)
         else if (!strcmp (w, "--reverse")) reverse = 1;
         else if (!strcmp (w, "--first-parent")) walk.first_parent = 1;
         else if (!strncmp (w, "--skip=", 7)) skip = atol (w + 7);
+        else if ((value = git_option_value (&p, NULL, "--filter"))) {
+            if (git_filter_take (&spec, value)) return GIT_EXIT_FATAL;
+        }
+        else if (!strcmp (w, "--no-filter")) spec = NULL;
+        else if (!strcmp (w, "--filter-print-omitted")) kept_out = 1;
+        else if (!strcmp (w, "--filter-provided-objects")) too = 1;
+        else if (!strcmp (w, "--exclude-promisor-objects")) own_only = 1;
+        else if (!strcmp (w, "--missing=allow-any")) absent = 'a';
+        else if (!strcmp (w, "--missing=allow-promisor")) absent = 'p';
+        else if (!strcmp (w, "--missing=print")) absent = '?';
+        else if (!strncmp (w, "--missing=", 10)) absent = 0;
         else if (git_log_filter_option (&filter, w, &taken)) {
             if (!taken && p->next) p = p->next;
         }
@@ -11165,10 +11315,10 @@ git_cmd_rev_list (git_context *ctx, WORD_LIST *args)
         else if (w[0] == '^' && w[1]) named[n_named++] = (struct git_rev_named) { w, w + 1, 1, NULL };
         /* Two dots make a range — unless there is a file of that name,
            which is how `git log ../file` reads. */
-        else if (strstr (w, "..") && !git_path_exists (w)) {
+        else if (git_range_dots (w) && !git_path_exists (w)) {
             /* The halves live as long as the command does. Three dots ask for
                what only one of the two has. */
-            char *range = strdup (w), *dots = range ? strstr (range, "..") : NULL;
+            char *range = strdup (w), *dots = range ? (char *) git_range_dots (range) : NULL;
             if (!range) return git_fatal ("out of memory");
             int both = dots[2] == '.';
             const char *left = dots == range ? "HEAD" : range;
@@ -11220,7 +11370,21 @@ git_cmd_rev_list (git_context *ctx, WORD_LIST *args)
     size_t n_shown = 0, cap_shown = 0;
     int n_starts = 0, n_stops = 0;
     if (!status && (!list || !commits || !starts || !stops)) status = git_fatal ("out of memory");
+    struct bgit_filter leave;
+    char why[300];
     if (!status) list->ctx = ctx;
+    if (!status && spec) {
+        if (bgit_filter_read (spec, &leave, why, sizeof why) < 0) status = git_fatal ("%s", why);
+        else if (leave.sparse) status = git_fatal ("this build's git rev-list has no sparse:oid filter");
+        list->filter = &leave;
+    }
+    if (list) {
+        list->too = too;
+        list->kept_out = kept_out;
+        list->own_only = own_only;
+        list->absent = own_only && !absent ? 'p' : absent;
+        if (list->absent) bgit_odb_still = 1;
+    }
     for (size_t i = 0; !status && i < n_named; i++) {
         int got = git_rev_take (list, &named[i], objects, commits[i]);
         if (got == -1) {
@@ -11267,6 +11431,8 @@ git_cmd_rev_list (git_context *ctx, WORD_LIST *args)
     /* The commits, as they are found unless the oldest is to be first. What a
        limit leaves out still says what the other side has. */
     int filtering = git_log_filtering (&filter);
+    int no_commits = list && list->filter && (list->filter->kinds & 1u << BGIT_COMMIT);
+    size_t n_passed = 0;
     while (!status) {
         char id[41];
         int over = limit >= 0 && (long) n_shown >= limit;
@@ -11285,9 +11451,19 @@ git_cmd_rev_list (git_context *ctx, WORD_LIST *args)
         /* A commit the filters leave out is still walked through. */
         if (over || (filtering && !git_log_keeps_id (ctx, &filter, id))) continue;
         if (skip > 0) { skip--; continue; }
+        if (own_only && bgit_odb_from_promisor (&ctx->odb, raw)) continue;
         if (git_ids_add (&shown, &n_shown, &cap_shown, id) < 0) {
             status = git_fatal ("out of memory");
             break;
+        }
+        /* A filter by kind leaves the commits out as well, but for those that were named. */
+        if (no_commits) {
+            int is_named = 0;
+            for (int i = 0; !too && !is_named && i < n_starts; i++) is_named = !strcmp (starts[i], id);
+            if (!is_named) {
+                n_passed++;
+                continue;
+            }
         }
         if (!count_only && !reverse) git_rev_print (ctx, id, with_parents);
     }
@@ -11305,11 +11481,13 @@ git_cmd_rev_list (git_context *ctx, WORD_LIST *args)
         git_rev_commit_tree (list, walk.beyond[i], 0);
     if (!status && objects && git_rev_list_objects (list, shown, n_shown) < 0)
         status = GIT_EXIT_FATAL;
-    if (!status && count_only) printf ("%ld\n", (long) n_shown + list->n);
+    for (size_t i = 0; !status && i < list->n_later; i++) puts (list->later[i]);
+    if (!status && count_only) printf ("%ld\n", (long) (n_shown - n_passed) + list->n);
 
     for (size_t i = 0; list && i < list->n_things; i++) free (list->things[i].path);
     if (list) {
         free (list->things);
+        free (list->later);
         bgit_idset_release (&list->seen);
     }
     free (list);
@@ -12318,6 +12496,7 @@ git_diff_emit (git_context *ctx, FILE *out,
 
     int named = format->name_only || format->name_status;
     int stats = format->stat || format->numstat || format->shortstat;
+    if (stats || (git_diff_wanted (format) && !named && !format->raw)) bgit_diff_gather (&ctx->odb, entries, n);
     bgit_diffstat_layout layout = format->stat_layout;
     layout.paint = options.paint;
     if (!layout.width && git_stat_on_screen) {
@@ -13084,7 +13263,7 @@ git_cmd_diff_tree (git_context *ctx, WORD_LIST *args)
             char id[41];
             if (!no_more && !n_names && !from_stdin &&
                 git_resolve (ctx, w, id, NULL) < 0 &&
-                (strstr (w, "..") || strstr (w, "^!")) &&
+                (git_range_dots (w) || strstr (w, "^!")) &&
                 git_diff_side_word (ctx, w, &sides) == 0 && sides.n == 2) {
                 /* A..B, or a commit and its only parent. Git shows nothing
                    for A...B, and so does this. */
@@ -14515,8 +14694,19 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
     if (!target) target = "HEAD";
     if (!detach && (!strcmp (target, "HEAD") || !strcmp (target, "@")) &&
         state.have_head) {
-        /* No move at all, only what has been changed. */
-        if (force) {
+        /* No move at all, only what has been changed. After a clone without a
+           checkout there is no index, and then the files are written. */
+        char index[4096];
+        int fresh = !force && git_index_path (ctx, index, sizeof index) == 0 &&
+                    access (index, F_OK) < 0 && errno == ENOENT;
+        if (fresh) {
+            git_convert_goal (ctx, NULL, state.head);
+            int rc = git_go_to (ctx, &state, state.head_tree, 0);
+            if (rc || git_index_store (ctx, state.index, state.n_index) < 0) {
+                status = rc == 1 ? 1 : GIT_EXIT_FATAL;
+                goto done;
+            }
+        } else if (force) {
             git_convert_goal (ctx, NULL, state.head);
             bgit_checkout_all = 1;
             int rc = git_go_to (ctx, &state, state.head_tree, force);
@@ -18568,6 +18758,10 @@ git_fsck_push_at (struct git_fsck *f, struct git_fsck_walk *walk, const char *sh
                   long at)
 {
     if (f->look) return;
+    unsigned char raw[20];
+    if (at < 0 && bgit_odb_partial (&f->ctx->odb) && bgit_hex_to_sha (sha, raw) == 0 &&
+        bgit_odb_promised (&f->ctx->odb, raw))
+        return;
     if (at < 0 && f->guard) {
         if (bgit_odb_built_in (sha)) {
             f->empty_tree = 1;
@@ -18628,6 +18822,10 @@ git_fsck_follow (struct git_fsck *f, void *arg, const char *child,
         git_fsck_push_at (f, from->walk, child, at);
         return;
     }
+    unsigned char raw[20];
+    if (at < 0 && bgit_odb_partial (&f->ctx->odb) && bgit_hex_to_sha (child, raw) == 0 &&
+        bgit_odb_promised (&f->ctx->odb, raw))
+        return;
     if (f->guard) {
         if (at < 0 && bgit_odb_built_in (child)) f->empty_tree = 1;
         else if (!f->lax && !bgit_commit_ends (&f->ctx->odb, from->sha)) {
@@ -18935,6 +19133,7 @@ git_fsck_collect (struct git_fsck *f)
 {
     char (*names)[41] = NULL;
     size_t n = 0;
+    bgit_odb_still = 1;          /* what is missing is what this is about */
     if (bgit_odb_list (&f->ctx->odb, &names, &n) < 0) {
         fflush (stdout);
         fprintf (stderr, "fatal: out of memory\n");
@@ -20341,7 +20540,7 @@ git_bundle_add (git_context *ctx, struct git_bundle_plan *plan, const char *rev,
 static int
 git_bundle_add_range (git_context *ctx, struct git_bundle_plan *plan, const char *word, int out)
 {
-    const char *dots = strstr (word, "..");
+    const char *dots = git_range_dots (word);
     if (!dots) return 1;
     char *left = substring (word, 0, (int) (dots - word));
     const char *right = dots + 2;
@@ -23620,6 +23819,15 @@ git_merge_safe (git_context *ctx, struct git_state *state,
                                                     sizeof *changes);
     size_t n_changes = 0;
     int whole = 1;
+    /* What a partial clone has to fetch comes in one go. */
+    unsigned char (*ids)[20] = bgit_odb_partial (&ctx->odb) ? malloc ((n + 1) * sizeof *ids) : NULL;
+    size_t n_ids = 0;
+    for (size_t i = 0; ids && i < n; i++)
+        if (!paths[i].text && paths[i].mode && paths[i].mode != 0160000 &&
+            strcmp (paths[i].sha, paths[i].our_sha) && bgit_hex_to_sha (paths[i].sha, ids[n_ids]) == 0)
+            n_ids++;
+    bgit_odb_gather (&ctx->odb, (const unsigned char (*)[20]) ids, n_ids);
+    free (ids);
     for (size_t i = 0; i < n; i++) {
         const bgit_merge_path *path = &paths[i];
         unsigned char sha[20];
@@ -24463,6 +24671,10 @@ git_pack_build_deltas (bgit_odb *odb, char (*ids)[41], const uint32_t *names,
                        unsigned char checksum[20], char hex[41])
 {
     bgit_packing packing;
+    unsigned char (*raw)[20] = bgit_odb_partial (odb) ? malloc ((n + 1) * sizeof *raw) : NULL;
+    for (size_t i = 0; raw && i < n; i++) bgit_hex_to_sha (ids[i], raw[i]);
+    if (raw) bgit_odb_gather (odb, (const unsigned char (*)[20]) raw, n);
+    free (raw);
     memset (&packing, 0, sizeof packing);
     packing.odb = odb;
     packing.ids = ids;
@@ -24642,6 +24854,7 @@ struct git_old_pack {
     dev_t device;
     ino_t inode;
     int kept;                    /* somebody asked to keep it */
+    int promised;                /* it is from a promisor, and goes only into another such */
 };
 
 /* Object I of a pack. An index of the old kind has none here. */
@@ -24689,7 +24902,8 @@ git_old_packs (const char *pack_dir, struct git_old_pack **out, size_t *n_out)
         snprintf (path, sizeof path, "%s.keep", pack->stem);
         pack->kept = access (path, F_OK) == 0;
         snprintf (path, sizeof path, "%s.promisor", pack->stem);
-        pack->kept |= access (path, F_OK) == 0;
+        pack->promised = !pack->kept && access (path, F_OK) == 0;
+        pack->kept |= pack->promised;
         snprintf (path, sizeof path, "%s.pack", pack->stem);
         if (stat (path, &st) < 0) continue;
         pack->when = st.st_mtime;
@@ -24708,6 +24922,7 @@ git_old_packs (const char *pack_dir, struct git_old_pack **out, size_t *n_out)
             if (pack->n <= (pack->idx_len - 1032) / 28) continue;
         }
         pack->n = 0;
+        pack->promised = 0;
         pack->kept = 1;          /* not one to take apart */
     }
     closedir (handle);
@@ -24853,6 +25068,84 @@ git_cmd_repack (git_context *ctx, WORD_LIST *args)
     return git_repack_run (ctx, all, remove_redundant, expire);
 }
 
+static int
+git_from_promisor (bgit_odb *odb, const char *sha)
+{
+    unsigned char raw[20];
+    return bgit_hex_to_sha (sha, raw) == 0 && bgit_odb_from_promisor (odb, raw);
+}
+
+static int git_pack_promise (const char *base, const char *note);
+
+/* Take the pack OLD away, unless somebody asked to keep it meanwhile. One written
+   anew since then is what a fetch has just brought, and a ref may need by now what
+   nothing needed before. Returns 1 when it went. */
+static int
+git_old_pack_drop (const struct git_old_pack *old)
+{
+    static const char *const parts[] = { "idx", "pack", "rev", "bitmap", "mtimes", "promisor" };
+    char path[8300];
+    struct stat now;
+    snprintf (path, sizeof path, "%s.keep", old->stem);
+    if (access (path, F_OK) == 0) return 0;
+    snprintf (path, sizeof path, "%s.pack", old->stem);
+    if (stat (path, &now) < 0 || now.st_ino != old->inode || now.st_dev != old->device ||
+        now.st_mtime != old->when)
+        return 0;
+    for (size_t k = 0; k < sizeof parts / sizeof *parts; k++) {
+        snprintf (path, sizeof path, "%s.%s", old->stem, parts[k]);
+        unlink (path);
+    }
+    return 1;
+}
+
+/* The packs from promisors become one, with everything in them: what they lead to
+   is missing for a reason, so none of it may stand in another kind of pack. */
+static int
+git_repack_promised (git_context *ctx, const struct git_old_pack *old, size_t n_old,
+                     const char *pack_dir)
+{
+    size_t many = 0, room = 0, n = 0;
+    for (size_t i = 0; i < n_old; i++)
+        if (old[i].promised) many++, room += old[i].n;
+    if (many < 2) return 0;
+    char (*ids)[41] = malloc (room * sizeof *ids);
+    bgit_idset seen = { 0 };
+    if (!ids) return git_fatal ("out of memory");
+    for (size_t i = 0; i < n_old; i++)
+        for (size_t k = 0; old[i].promised && k < old[i].n; k++) {
+            int is_new = 0;
+            if (bgit_idset_add (&seen, old[i].idx + 1032 + k * 20, &is_new) < 0) {
+                free (ids);
+                return git_fatal ("out of memory");
+            }
+            if (is_new) git_old_pack_id (&old[i], k, ids[n++]);
+        }
+    bgit_idset_release (&seen);
+    unsigned char *body = NULL, checksum[20];
+    size_t len = 0;
+    struct bgit_pack_idx_entry *entries = NULL;
+    char hex[41] = "", base[8200] = "", path[8300];
+    int status = git_pack_build_deltas (&ctx->odb, ids, NULL, n, 1, &body, &len, &entries, checksum,
+                                        hex) < 0 ? GIT_EXIT_FATAL : 0;
+    free (ids);
+    snprintf (base, sizeof base, "%s/pack-%s", pack_dir, hex);
+    snprintf (path, sizeof path, "%s.idx", base);
+    if (!status && (git_pack_promise (base, "") < 0 ||
+                    git_pack_put (base, body, len, entries, n, checksum) < 0))
+        status = GIT_EXIT_FATAL;
+    if (!status && (git_sync_path (path) < 0 || git_sync_path (pack_dir) < 0))
+        status = git_fatal ("cannot write %s: %s", path, strerror (errno));
+    free (body);
+    free (entries);
+    for (size_t i = 0; !status && i < n_old; i++)
+        if (old[i].promised && strcmp (strrchr (old[i].stem, '/') + 1, strrchr (base, '/') + 1)) {
+            git_repack_drop_midx (pack_dir);
+            git_old_pack_drop (&old[i]);
+        }
+    return status;
+}
+
 /* Written out below git repack, which is what asks for it; git gc asks too. */
 static int
 git_repack_run (git_context *ctx, int all, int remove_redundant, time_t expire)
@@ -24891,7 +25184,8 @@ git_repack_run (git_context *ctx, int all, int remove_redundant, time_t expire)
         strcpy (ids[n++], "4b825dc642cb6eb9a060e54bf8d69288fbee4904");
     for (size_t i = 0; !status && i < state.n; i++)
         if (state.objects[i].reachable &&
-            (all || !bgit_odb_packed (&ctx->odb, state.objects[i].sha)))
+            (all || !bgit_odb_packed (&ctx->odb, state.objects[i].sha)) &&
+            !git_from_promisor (&ctx->odb, state.objects[i].sha))
             memcpy (ids[n++], state.objects[i].sha, 41);
     int packed_now = n > 0;
     if (!status && !packed_now && !all) printf ("Nothing new to pack.\n");
@@ -24932,23 +25226,11 @@ git_repack_run (git_context *ctx, int all, int remove_redundant, time_t expire)
         }
     }
     for (size_t i = 0; !status && replace && packed_now && i < n_old; i++) {
-        static const char *const parts[] = { "idx", "pack", "rev", "bitmap", "mtimes" };
         if (old[i].kept) continue;
-        snprintf (path, sizeof path, "%s.keep", old[i].stem);
-        if (access (path, F_OK) == 0) continue;
-        /* One written anew since then is what a fetch has just brought, and a
-           ref may need by now what nothing needed before. */
-        struct stat now;
-        snprintf (path, sizeof path, "%s.pack", old[i].stem);
-        if (stat (path, &now) < 0 || now.st_ino != old[i].inode ||
-            now.st_dev != old[i].device || now.st_mtime != old[i].when)
-            continue;
         if (!dropped++) git_repack_drop_midx (pack_dir);
-        for (size_t k = 0; k < sizeof parts / sizeof *parts; k++) {
-            snprintf (path, sizeof path, "%s.%s", old[i].stem, parts[k]);
-            unlink (path);
-        }
+        git_old_pack_drop (&old[i]);
     }
+    if (!status && replace) status = git_repack_promised (ctx, old, n_old, pack_dir);
     git_old_packs_free (old, n_old);
     free (state.objects);
     free (state.first);
@@ -26378,6 +26660,8 @@ git_open_remote (const char *url, bgit_repo *repo, bgit_odb *odb)
         return -1;
     }
     odb->quiet = 1;
+    /* Fetching what is missing would run what its settings say. */
+    odb->far = 1;
     return 0;
 }
 
@@ -26410,12 +26694,12 @@ git_open_far (const char *url, bgit_repo *repo, bgit_odb *odb)
 /* What the server side of this build can do. A client reads this first
    and asks only for what it names. */
 static int
-git_v2_advertise (int unborn)
+git_v2_advertise (int unborn, int filters)
 {
     if (bgit_pkt_writef (1, "version 2\n") < 0 ||
         bgit_pkt_writef (1, "agent=%s\n", GIT_AGENT_STRING) < 0 ||
         bgit_pkt_writef (1, unborn ? "ls-refs=unborn\n" : "ls-refs\n") < 0 ||
-        bgit_pkt_writef (1, "fetch=shallow\n") < 0 ||
+        bgit_pkt_writef (1, "fetch=shallow%s\n", filters ? " filter" : "") < 0 ||
         bgit_pkt_writef (1, "object-format=sha1\n") < 0 ||
         bgit_pkt_flush (1) < 0)
         return -1;
@@ -26554,6 +26838,8 @@ struct git_v2_request {
     char **nots;                 /* refs whose commits are not to be sent */
     size_t n_nots;
     struct bgit_deepen deepen;   /* how far down it wants to go */
+    int filtered;                /* it wants less than all, as FILTER says */
+    struct bgit_filter filter;
     int old;                     /* v0 or v1: PLAN is made and told already, */
     int band;                    /* and what a packet of the pack holds, or 0 */
     struct bgit_shallow plan;
@@ -26606,6 +26892,24 @@ git_v2_refuse (const char *why, const char *what)
     fprintf (stderr, "fatal: git upload-pack: %s%s\n", why, what);
     bgit_pkt_writef (1, "ERR upload-pack: %s%s\n", why, what);
     return -1;
+}
+
+static int git_filter_allowed (const bgit_config *cfg, const char *spec);
+
+/* The filter SPEC of a request. Returns 0, or -1 with a message. */
+static int
+git_v2_filter (struct git_v2_request *request, const bgit_config *cfg, const char *spec)
+{
+    char why[300];
+    if (!bgit_config_bool (cfg, "uploadpack.allowfilter", 0))
+        return git_v2_refuse ("filters are not allowed here: ", spec);
+    if (request->filtered) return git_v2_refuse ("more than one filter", "");
+    if (bgit_filter_read (spec, &request->filter, why, sizeof why) < 0)
+        return git_v2_refuse (why, "");
+    if (request->filter.sparse || !git_filter_allowed (cfg, spec))
+        return git_v2_refuse ("filter not supported: ", spec);
+    request->filtered = 1;
+    return 0;
 }
 
 /* One line of a request on where the history of the client ends, or is to end.
@@ -26762,12 +27066,15 @@ git_v2_fetch (bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
     char (*send)[41] = NULL, missing[41] = "";
     uint32_t *names = NULL;
     size_t n_send = 0;
-    struct bgit_cut cut = { &plan.held, &plan.fresh, &plan.opened };
+    struct bgit_cut cut = { &plan.held, &plan.fresh, &plan.opened,
+                            request->filtered ? &request->filter : NULL };
     if (!status && bgit_reachable_cut (odb, wants, request->n_wants, haves,
                                        request->n_haves, &cut, &send, &names,
                                        &n_send, missing) < 0)
         status = -1;
     bgit_shallow_release (&plan);
+    for (size_t i = 0; !status && *missing && i < request->n_wants; i++)
+        if (!strcmp (wants[i], missing)) status = git_v2_refuse ("not our ref ", missing);
     if (!status && *missing) {
         fprintf (stderr, "fatal: git upload-pack: object %s is missing here; nothing is sent\n", missing);
         bgit_pkt_writef (1, "ERR upload-pack: object %s is missing on the remote side\n", missing);
@@ -26870,10 +27177,11 @@ git_old_advertise (bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
     int status = git_refs_told (repo, &refs, &n) < 0 ? -1 : 0;
     int see_head = head && !git_ref_hidden (cfg, "uploadpack.hiderefs", "HEAD");
     if (asprintf (&caps, "side-band side-band-64k ofs-delta shallow deepen-since deepen-not deepen-relative "
-                         "no-progress include-tag multi_ack_detailed%s%s%s%s object-format=sha1 agent=%s",
+                         "no-progress include-tag multi_ack_detailed%s%s%s%s%s object-format=sha1 agent=%s",
                   may->hidden || may->any ? " allow-tip-sha1-in-want" : "",
                   may->reachable || may->any ? " allow-reachable-sha1-in-want" : "",
                   see_head && symref ? " symref=HEAD:" : "", see_head && symref ? symref : "",
+                  bgit_config_bool (cfg, "uploadpack.allowfilter", 0) ? " filter" : "",
                   GIT_AGENT_STRING) < 0)
         return -1;
     for (size_t i = 0; !status && i <= n; i++) {
@@ -26978,7 +27286,8 @@ git_old_upload (bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg, int vers
             if (!strncmp (line, "shallow ", 8) || !strncmp (line, "deepen ", 7) ||
                 !strncmp (line, "deepen-since ", 13) || !strncmp (line, "deepen-not ", 11))
                 bad = git_v2_cut_line (&request, line) < 0;
-        } else bad = git_v2_refuse ("protocol error, expected to get object ID, not ", line);
+        } else if (!strncmp (line, "filter ", 7)) bad = git_v2_filter (&request, cfg, line + 7) < 0;
+        else bad = git_v2_refuse ("protocol error, expected to get object ID, not ", line);
         free (line);
         line = NULL;
     }
@@ -27102,7 +27411,8 @@ git_cmd_upload_pack (git_context *ctx, WORD_LIST *args)
     const char *unborn = bgit_config_get (&cfg, "lsrefs.unborn");
     int status = 0;
     if ((!stateless || advertise_only) &&
-        git_v2_advertise (!unborn || !strcmp (unborn, "advertise")) < 0)
+        git_v2_advertise (!unborn || !strcmp (unborn, "advertise"),
+                          bgit_config_bool (&cfg, "uploadpack.allowfilter", 0)) < 0)
         status = GIT_EXIT_FATAL;
     if (!advertise_only && !status) {
         bgit_pkt_reader reader;
@@ -27141,6 +27451,7 @@ git_cmd_upload_pack (git_context *ctx, WORD_LIST *args)
                          !strncmp (line, "deepen-since ", 13) || !strncmp (line, "deepen-not ", 11))
                     bad = git_v2_cut_line (&request, line) < 0;
                 else if (!strcmp (line, "deepen-relative")) request.deepen.relative = 1;
+                else if (!strncmp (line, "filter ", 7)) bad = git_v2_filter (&request, &cfg, line + 7) < 0;
                 else if (!strncmp (line, "ref-prefix ", 11)) {
                     char **grown = realloc (request.prefixes,
                                             (request.n_prefixes + 1) * sizeof *grown);
@@ -28203,12 +28514,14 @@ git_far_end_open (git_conn *conn, git_context *ctx, const char *url,
     /* One that speaks no v2 has listed its refs already, and answers one fetch. */
     if (conn->io.old) {
         conn->io.can_shallow = bgit_proto_offers (conn->io.old->caps, "shallow");
+        conn->io.can_filter = bgit_proto_offers (conn->io.old->caps, "filter");
         return 0;
     }
     const char *listing = bgit_proto_cap (&caps, "ls-refs");
     conn->io.ask_unborn = want_fetch && listing && strstr (listing, "unborn");
     const char *fetching = bgit_proto_cap (&caps, "fetch");
     conn->io.can_shallow = fetching && strstr (fetching, "shallow");
+    conn->io.can_filter = fetching && bgit_proto_offers (fetching, "filter");
     int can = listing != NULL && (!want_fetch || bgit_proto_cap (&caps, "fetch") != NULL);
     bgit_proto_caps_release (&caps);
     if (!can) {
@@ -28307,6 +28620,32 @@ done:
 /* Keep what a fetch brought back. git explodes a small pack into loose
    objects and keeps a large one as a pack beside a generated index; the
    line between the two is fetch.unpackLimit, a hundred objects. */
+static const char *git_pack_note;        /* what goes beside a pack from a promisor, or NULL */
+
+/* Write NOTE beside the pack BASE, which then is one from a promisor. */
+static int
+git_pack_promise (const char *base, const char *note)
+{
+    char path[4200], made[4232];
+    snprintf (path, sizeof path, "%s.promisor", base);
+    /* The same pack may be there already, and its note cannot be written to. */
+    if (!*note && access (path, F_OK) == 0) return 0;
+    snprintf (made, sizeof made, "%s.%ld", path, (long) getpid ());
+    FILE *out = fopen (made, "w");
+    int bad = !out || fputs (note, out) == EOF;
+    if (out && fclose (out) != 0) bad = 1;
+    if (!bad) {
+        chmod (made, bgit_file_mode (0444));
+        bad = rename (made, path) < 0;
+    }
+    if (bad) {
+        git_fatal ("cannot write %s: %s", path, strerror (errno));
+        if (out) unlink (made);
+        return -1;
+    }
+    return 0;
+}
+
 static int
 git_store_pack_into (bgit_repo *repo, bgit_odb *odb, unsigned char *pack,
                      size_t len, enum git_pack_reader reader)
@@ -28321,7 +28660,7 @@ git_store_pack_into (bgit_repo *repo, bgit_odb *odb, unsigned char *pack,
     }
     /* A few objects are kept one by one. */
     int status = 0;
-    if (n < 100) {
+    if (n < 100 && !git_pack_note) {
         bgit_loose_hold ();
         status = git_pack_resolve (pack, len, entries, n, odb,
                                    odb->object_dirs[0], NULL);
@@ -28361,6 +28700,7 @@ git_store_pack_into (bgit_repo *repo, bgit_odb *odb, unsigned char *pack,
     bgit_mkdir (dir);
     if (snprintf (base, sizeof base, "%s/pack-%s", dir, hex) >= (int) sizeof base)
         status = git_fatal ("path too long"), -1;
+    else if (git_pack_note && git_pack_promise (base, git_pack_note) < 0) status = -1;
     else status = git_pack_put (base, pack, len, idx_entries, n, pack + len - 20);
     free (whole);
     free (idx_entries);
@@ -28385,6 +28725,8 @@ git_store_fetched (git_context *ctx, unsigned char *pack, size_t len, int clone)
     return git_fatal (reader == GIT_UNPACK_OBJECTS ? "unpack-objects failed"
                       : "fetch-pack: invalid index-pack output");
 }
+
+#include "git-partial.h"
 
 /* What a command line says of how much history is wanted. */
 struct git_depth {
@@ -29796,7 +30138,7 @@ git_fetch_ends (git_context *ctx, const bgit_proto_io *io, const struct git_dept
         rc = git_ends_joined (ctx, &before, &told, &opened);
         changed = 1;
     }
-    struct bgit_cut cut = { &before, NULL, wish ? &opened : NULL };
+    struct bgit_cut cut = { &before, NULL, wish ? &opened : NULL, NULL };
     if (!rc && !git_fetched_all (ctx, roots, n_new, held, n_haves, &cut)) {
         if (!wish && told.n) rc = git_ends_needed (ctx, &told, held, n_haves, &needed);
         for (size_t i = 0; !rc && needed.n && !how->update && i < *n_wants; i++) {
@@ -29842,7 +30184,10 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
                         "[--porcelain] [--set-upstream] [--refmap=<refspec>] "
                         "[--depth <n>] [--deepen <n>] [--unshallow] "
                         "[--shallow-since=<date>] [--shallow-exclude=<ref>] [--update-shallow] "
+                        "[--filter=<spec>] [--refetch] "
                         "[--upload-pack=<command>] [<remote> | <group>] [<refspec>...]";
+    const char *filter = NULL;
+    int no_filter = 0, anew = 0;
     struct git_depth how;
     memset (&how, 0, sizeof how);
     const char *name = NULL, *program = NULL;
@@ -29877,6 +30222,11 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
         else if (!strcmp (w, "--set-upstream")) upstream = 1;
         else if (git_ip_option (w)) ;
         else if ((value = git_option_value (&p, NULL, "--refmap"))) refmap = value;
+        else if ((value = git_option_value (&p, NULL, "--filter"))) {
+            if (git_filter_take (&filter, value)) return GIT_EXIT_FATAL;
+        }
+        else if (!strcmp (w, "--no-filter")) filter = NULL, no_filter = 1;
+        else if (!strcmp (w, "--refetch")) anew = 1;
         else if ((value = git_option_value (&p, "-j", "--jobs")) || !strncmp (w, "-j", 2)) ;
         /* What these are about is always so here, or never shown. */
         else if (!strcmp (w, "-k") || !strcmp (w, "--keep") || !strcmp (w, "--progress") ||
@@ -29948,6 +30298,17 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
                           "address or an http URL; git:// is not done");
     int bad = git_remote_program (ctx, name, "uploadpack", program, &program);
     if (bad) return bad;
+    /* What a promisor sends is marked as its own, and by itself leaves out what
+       the clone was made without. */
+    int promisor = !anonymous && git_is_promisor (&ctx->cfg, name);
+    if (!anonymous && filter && !promisor) {
+        if (git_promisor_note (ctx, name, filter)) return GIT_EXIT_FATAL;
+        promisor = 1;
+    } else if (promisor && !filter && !no_filter) {
+        char usual[4200];
+        snprintf (usual, sizeof usual, "remote.%s.partialclonefilter", name);
+        filter = bgit_config_get (&ctx->cfg, usual);
+    }
 
     /* What to ask for: the refspecs given, or the one the remote is
        configured with, and the tags when they were asked for. */
@@ -30123,7 +30484,7 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
         if (!asked || git_local_haves (ctx, &have_ids, &n_haves) < 0)
             status = GIT_EXIT_FATAL;
         for (size_t i = 0; !status && i < n_wants; i++)
-            if (wish || !bgit_odb_has (&ctx->odb, wants[i].id) ||
+            if (wish || anew || !bgit_odb_has (&ctx->odb, wants[i].id) ||
                 !git_fetch_held (ctx, wants[i].id, have_ids, n_haves))
                 asked[n_asked++] = wants[i].id;
         /* A new tag of something that is here comes with nothing else. */
@@ -30138,6 +30499,7 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
             const char **haves = calloc (n_haves ? n_haves : 1, sizeof *haves);
             if (!haves) status = GIT_EXIT_FATAL;
             for (size_t i = 0; !status && i < n_haves; i++) haves[i] = have_ids[i];
+            if (!bundled) git_filter_ask (&conn, filter);
             unsigned char *pack = NULL;
             size_t pack_len = 0;
             if (bundled) {
@@ -30145,9 +30507,14 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
                                 git_store_bundle (ctx, bundle.pack, bundle.pack_len) < 0))
                     status = 1;
             } else if (!status && bgit_proto_fetch (&conn.io, asked, n_asked, haves,
-                                                    n_haves, &pack, &pack_len) < 0)
+                                                    anew ? 0 : n_haves, &pack, &pack_len) < 0)
                 status = conn.io.said ? conn.io.said == 2 ? 1 : GIT_EXIT_FATAL : git_far_end_gone ();
-            if (!status && !bundled) status = git_store_fetched (ctx, pack, pack_len, 0);
+            if (!status && !bundled && promisor) {
+                struct git_promise promise = { savestring (""), 0 };
+                for (size_t i = 0; i < n_wants; i++) git_promise_add (&promise, wants[i].id, wants[i].src);
+                status = git_store_promised (&ctx->repo, &ctx->odb, pack, pack_len, promise.text);
+                free (promise.text);
+            } else if (!status && !bundled) status = git_store_fetched (ctx, pack, pack_len, 0);
             free (pack);
             free (haves);
         }
@@ -30806,8 +31173,7 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
                                   : "this build keeps refs in files, not in a '%s'", value);
         }
         else if ((value = git_option_value (&p, NULL, "--filter"))) {
-            if (!git_filter_ok (value)) return git_fatal ("invalid filter-spec '%s'", value);
-            filter = value;
+            if (git_filter_take (&filter, value)) return GIT_EXIT_FATAL;
         }
         else if (!strcmp (w, "--no-filter")) filter = NULL;
         else if (!strcmp (w, "--also-filter-submodules")) filter_deep = 1;
@@ -30995,10 +31361,9 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         fflush (stdout);
         fprintf (stderr, "warning: this build sends no server options\n");
     }
-    if (filter && !refused) {
+    if (filter && !refused && by_path) {
         fflush (stdout);
-        fprintf (stderr, by_path ? "warning: --filter is ignored in local clones; use file:// instead.\n"
-                                 : "warning: this build has no partial clones; all objects are fetched\n");
+        fprintf (stderr, "warning: --filter is ignored in local clones; use file:// instead.\n");
     }
     if (reject < 0) reject = bgit_config_bool (&ctx->cfg, "clone.rejectShallow", 0);
     for (size_t i = 0; !refused && i < n_lenders; i++)
@@ -31035,7 +31400,7 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         if (git_format_wrong (&near) || bgit_odb_open (&near, &near_odb) < 0) {
             bgit_repo_release (&near);
             is_near = 0;
-        } else near_odb.quiet = 1;
+        } else near_odb.quiet = near_odb.far = 1;
     }
 
     /* A fresh repository, then everything the far end has. */
@@ -31260,13 +31625,22 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         size_t n_haves = 0;
         for (size_t i = 0; i < borrowed.n_tips; i++)
             if (bgit_odb_has (&ctx->odb, borrowed.tips[i])) haves[n_haves++] = borrowed.tips[i];
+        if (!by_path) git_filter_ask (&conn, filter);
         if (bgit_proto_fetch (&conn.io, roots, n_roots, haves, n_haves, &pack,
                               &pack_len) < 0)
             status = conn.io.said ? conn.io.said == 2 ? 1 : GIT_EXIT_FATAL : git_far_end_gone ();
         free (haves);
         if (!status && reject > 0 && conn.io.shallow)
             status = git_fatal ("source repository is shallow, reject to clone.");
-        if (!status && pack_len) status = git_store_fetched (ctx, pack, pack_len, 1);
+        if (!status && pack_len && filter && !by_path) {
+            struct git_promise promise = { savestring (""), 0 };
+            if (*head_id) git_promise_add (&promise, head_id, "HEAD");
+            for (size_t i = 0; i < n_heads; i++) git_promise_add (&promise, heads[i].id, heads[i].name);
+            for (size_t i = 0; !single && i < n_tags; i++)
+                git_promise_add (&promise, tags[i].sha, tags[i].name);
+            status = git_store_promised (&ctx->repo, &ctx->odb, pack, pack_len, promise.text);
+            free (promise.text);
+        } else if (!status && pack_len) status = git_store_fetched (ctx, pack, pack_len, 1);
         free (pack);
         /* Where the history ends over there, or was asked to, it ends here. */
         bgit_idset told = { 0 }, none = { 0 };
@@ -31342,6 +31716,7 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
             status = GIT_EXIT_FATAL;
         snprintf (key, sizeof key, "remote.%s.mirror", remote_name);
         if (!status && mirror && git_config_write (ctx, key, "true") < 0) status = GIT_EXIT_FATAL;
+        if (!status && filter) status = git_promisor_note (ctx, remote_name, filter);
     }
     /* What the far end's HEAD names, where that branch is one of ours. */
     for (size_t i = 0; !status && !bare && far_head && i < n_heads; i++) {
@@ -31423,6 +31798,12 @@ git_clone_run (git_context *ctx, WORD_LIST *args)
         if (module_remote) {
             words = make_word_list (make_word ("--no-fetch"), words);
             words = make_word_list (make_word ("--remote"), words);
+        }
+        if (filter_deep) {
+            char *option = NULL;
+            if (asprintf (&option, "--filter=%s", filter) < 0) return git_fatal ("out of memory");
+            words = make_word_list (make_word (option), words);
+            free (option);
         }
         words = make_word_list (make_word ("update"), words);
         status = git_cmd_submodule (&fresh, words);
@@ -38631,6 +39012,7 @@ git_builtin (WORD_LIST *list)
     }
     if (pid == 0) {
         bgit_unread = git_unread;
+        bgit_odb_ask = git_ask_promisors;
         bos_child_wait_child (&guard);
         bos_prepare_child ();
         /* What is opened later must not get the number of a closed 0, 1 or 2. */
