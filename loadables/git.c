@@ -15630,15 +15630,21 @@ git_am_state_shown (git_context *ctx, char *out, size_t outsz)
     snprintf (out, outsz, "%s/rebase-apply", ctx->repo.git_dir);
 }
 
+/* All of it, or what was there before: nobody is to find half a file. */
 static int
 git_am_state_put (git_context *ctx, const char *name, const char *text, size_t len)
 {
-    char path[4096];
+    char path[4096], fresh[4096];
     git_am_state_path (ctx, name, path, sizeof path);
-    FILE *f = fopen (path, "w");
+    git_am_state_path (ctx, "new", fresh, sizeof fresh);
+    unlink (fresh);
+    FILE *f = fopen (fresh, "wxe");
     if (!f) return -1;
     int bad = fwrite (text, 1, len, f) != len;
-    return fclose (f) || bad ? -1 : 0;
+    if (fclose (f)) bad = 1;
+    if (!bad && rename (fresh, path) == 0) return 0;
+    unlink (fresh);
+    return -1;
 }
 
 static int
