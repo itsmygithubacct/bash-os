@@ -594,6 +594,7 @@ LIBSSH_API const char *ssh_get_disconnect_message(ssh_session session);
 LIBSSH_API const char *ssh_get_error(void *error);
 LIBSSH_API int ssh_get_error_code(void *error);
 LIBSSH_API socket_t ssh_get_fd(ssh_session session);
+LIBSSH_API void ssh_set_write_fd(ssh_session session, socket_t fd);
 LIBSSH_API char *ssh_get_hexa(const unsigned char *what, size_t len);
 LIBSSH_API char *ssh_get_issue_banner(ssh_session session);
 LIBSSH_API int ssh_get_openssh_version(ssh_session session);

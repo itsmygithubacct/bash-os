@@ -80,7 +80,7 @@ struct sc_client {
 static struct {
     ssh_session session;
     ssh_event event;
-    int fd;
+    int fd, out;                        /* OUT is -1 when all goes over FD */
     char *address;                      /* as messages have it */
     int port;
     pid_t helper;                       /* of ProxyCommand or a jump */
@@ -92,6 +92,7 @@ static struct {
     int control;                        /* the socket for other ssh */
     char *control_path;
     int input;                          /* the shell's own, put aside; -1: none, -2: not moved */
+    int stopped;                        /* it takes no more of them */
     int raw, forked, left, next_id, no_passwords, usual_files, asked;
     struct termios before;
     long long last_heard, idle_since;
@@ -305,14 +306,72 @@ sc_connect (void)
 
 static int oc_run (WORD_LIST *list, int in_child);
 
-/* Go through a command or through other hosts: a child with a socket as its
-   input and output. */
+/* Leave the connection, or what is left of it, to somebody else. */
+static void
+sc_close_connection (void)
+{
+    if (sc.fd >= 0)
+        close (sc.fd);
+    if (sc.out >= 0)
+        close (sc.out);
+    sc.fd = sc.out = -1;
+}
+
+/* What the shell holds open for itself when ssh begins, such as the output
+   that a redirection put aside. */
+#define SC_SHELL_FILES 1024
+static unsigned char sc_shell_files[SC_SHELL_FILES / 8];
+
+static void
+sc_note_shell_files (void)
+{
+    memset (sc_shell_files, 0, sizeof sc_shell_files);
+    for (int fd = 3; fd < SC_SHELL_FILES; fd++) {
+        int flags = fcntl (fd, F_GETFD);
+        if (flags >= 0 && flags & FD_CLOEXEC)
+            sc_shell_files[fd / 8] |= 1 << fd % 8;
+    }
+}
+
+/* In a child that goes on without the shell: a program that was started would
+   not have them, and whoever reads the other end of one waits for its end. */
+static void
+sc_leave_shell_files (void)
+{
+    for (int fd = 3; fd < SC_SHELL_FILES; fd++)
+        if (sc_shell_files[fd / 8] & 1 << fd % 8)
+            close (fd);
+    memset (sc_shell_files, 0, sizeof sc_shell_files);
+    if (sc.input >= 0)
+        close (sc.input);
+    sc.input = -2;
+}
+
+/* In the child: its input is TO[1], its output FROM[1]. Any of the numbers can
+   be 0 or 1 already. */
+static void
+sc_helper_ends (const int to[2], const int from[2])
+{
+    int in = fcntl (to[1], F_DUPFD_CLOEXEC, 3), out = fcntl (from[1], F_DUPFD_CLOEXEC, 3);
+    sc_leave_shell_files ();
+    close (to[0]);
+    close (to[1]);
+    close (from[0]);
+    close (from[1]);
+    dup2 (in, 0);
+    dup2 (out, 1);
+    close (in);
+    close (out);
+}
+
+/* Go through a command or through other hosts: a child with one socket as its
+   input and one as its output, so that the end of either is noticed. */
 static void
 sc_connect_by_helper (void)
 {
     const char *command = oc_text (O_ProxyCommand), *jump = oc_text (O_ProxyJump);
-    int pair[2];
-    if (socketpair (AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair))
+    int pair[2], to[2];
+    if (socketpair (AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) || socketpair (AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, to))
         oc_die ("Could not create a socket pair: %s", strerror (errno));
     char *line = NULL, *through = NULL;
     if (jump) {
@@ -347,10 +406,7 @@ sc_connect_by_helper (void)
             words[n++] = host;
             while (n--)
                 list = make_word_list (make_word (words[n]), list);
-            dup2 (pair[1], 0);
-            dup2 (pair[1], 1);
-            close (pair[0]);
-            close (pair[1]);
+            sc_helper_ends (to, pair);
             _exit (oc_run (list, 1));
         }
     } else {
@@ -363,8 +419,7 @@ sc_connect_by_helper (void)
         fflush (stdout);
         sc.helper = fork ();
         if (!sc.helper) {
-            dup2 (pair[1], 0);
-            dup2 (pair[1], 1);
+            sc_helper_ends (to, pair);
             sc_become_shell (line);
         }
         free (line);
@@ -372,7 +427,12 @@ sc_connect_by_helper (void)
     if (sc.helper < 0)
         oc_die ("fork failed: %s", strerror (errno));
     close (pair[1]);
+    close (to[1]);
     sc.fd = pair[0];
+    sc.out = to[0];
+    /* A helper that writes to us does not read from us just then, so a write
+       that waits for it would wait forever. */
+    fcntl (sc.out, F_SETFL, fcntl (sc.out, F_GETFL) | O_NONBLOCK);
     sc.address = sk_fmt ("UNKNOWN");
     sc.port = 65535;
 }
@@ -2015,11 +2075,13 @@ sc_escapes (struct sc_channel *c, char *data, size_t *n)
                 pid_t pid = fork ();
                 if (pid > 0) {
                     sc.left = 1;
-                    close (sc.fd);
+                    sc_close_connection ();
                     oc_end (0);
                 }
-                if (!pid)
+                if (!pid) {
                     sc.forked = oc.in_child = 1;
+                    sc_leave_shell_files ();
+                }
                 c->in_open = 0;
                 kept = 0;
                 break;
@@ -2229,6 +2291,7 @@ sm_take (struct sc_client *m)
     case SM_STOP_LISTENING:
         sm_reply (m->fd, SM_OK, id, 0, 0, NULL);
         sc_stop_listening ();
+        sc.stopped = 1;
         break;
     case SM_OPEN_FORWARD:
     case SM_CLOSE_FORWARD: {
@@ -2578,6 +2641,17 @@ sc_serve (struct sc_channel *c, int readable, int out_ready, int err_ready)
     return 1;
 }
 
+/* The other side has gone. This is said with every LogLevel. */
+static void
+sc_say_closed (void)
+{
+    int level = oc.level;
+    oc.level = OC_INFO > level ? OC_INFO : level;
+    sc_cooked ();
+    oc_say (OC_INFO, "Connection to %s closed by remote host.", oc.host);
+    oc.level = level;
+}
+
 /* Carry everything until the main session ends, or forever with -N. */
 static int
 sc_loop (struct sc_channel *main_channel)
@@ -2605,14 +2679,15 @@ sc_loop (struct sc_channel *main_channel)
             n++;
         for (struct sc_client *m = sc.clients; m; m = m->next)
             n++;
-        if (n + 1 > room) {
+        if (n + 2 > room) {
             room = n + 32;
             p = realloc (p, room * sizeof *p);
         }
         n = 0;
+        /* The socket for writing comes before that for other ssh, the last. */
         int flags = ssh_get_poll_flags (sc.session), again = sc.again;
         sc.again = 0;
-        p[n++] = (struct pollfd) { .fd = sc.fd, .events = POLLIN | (flags & SSH_WRITE_PENDING ? POLLOUT : 0) };
+        p[n++] = (struct pollfd) { .fd = sc.fd, .events = POLLIN | (flags & SSH_WRITE_PENDING && sc.out < 0 ? POLLOUT : 0) };
         for (struct sc_channel *c = sc.channels; c; c = c->next) {
             int take = c->in_open && (c->kind == SC_SOCKS || (!c->opening && !c->up.n));
             p[n++] = (struct pollfd) { .fd = take ? c->in : -1, .events = POLLIN };
@@ -2623,6 +2698,7 @@ sc_loop (struct sc_channel *main_channel)
             p[n++] = (struct pollfd) { .fd = l->fd, .events = POLLIN };
         for (struct sc_client *m = sc.clients; m; m = m->next)
             p[n++] = (struct pollfd) { .fd = m->fd, .events = POLLIN };
+        p[n++] = (struct pollfd) { .fd = flags & SSH_WRITE_PENDING ? sc.out : -1, .events = POLLOUT };
         p[n++] = (struct pollfd) { .fd = sc.control, .events = POLLIN };
         long long now = sc_now (), wait = -1;
         if (every > 0)
@@ -2688,8 +2764,9 @@ sc_loop (struct sc_channel *main_channel)
                 continue;
             if (c == main_channel) {
                 status = c->status;
-                if (!alive && status < 0)
-                    sc.why = sk_fmt ("Connection to %s closed by remote host.", oc.host);
+                /* It can have ended since, while the channel was read. */
+                if (status < 0 && !ssh_is_connected (sc.session))
+                    sc_say_closed ();
                 if (status < 0)
                     status = c->kind == SC_STREAM && !c->dead ? 0 : 255;
                 main_channel = NULL;
@@ -2699,7 +2776,7 @@ sc_loop (struct sc_channel *main_channel)
         }
         if (!alive) {
             if (status < 0) {
-                sc.why = sk_fmt ("Connection to %s closed by remote host.", oc.host);
+                sc_say_closed ();
                 status = 255;
             }
             goto over;
@@ -2745,6 +2822,9 @@ sc_loop (struct sc_channel *main_channel)
            other sessions are open. */
         if (session_only && !main_channel && !sc.channels && !sc.clients)
             goto over;
+        /* So is one that was there for the sake of others and takes no more. */
+        if (sc.stopped && !session_only && !sc.channels && !sc.clients)
+            sc_quit = -1;
     }
     if (sc_quit > 0) {
         oc_say (OC_VERBOSE, "Killed by signal %d.", (int) sc_quit);
@@ -3242,6 +3322,8 @@ sc_prepare (void)
     ssh_options_set (sc.session, SSH_OPTIONS_PORT, &port);
     ssh_options_set (sc.session, SSH_OPTIONS_USER, oc.user);
     ssh_options_set (sc.session, SSH_OPTIONS_FD, &sc.fd);
+    if (sc.out >= 0)
+        ssh_set_write_fd (sc.session, sc.out);
     ssh_options_set (sc.session, SSH_OPTIONS_GSSAPI_AUTH, &off);
     ssh_options_set (sc.session, SSH_OPTIONS_STRICTHOSTKEYCHECK, &strict);
     ssh_options_set (sc.session, SSH_OPTIONS_GLOBAL_KNOWNHOSTS, "/dev/null");
@@ -3639,10 +3721,6 @@ again:
     oc_say (OC_DEBUG, "Authenticating to %s:%d as '%s'", oc.host, oc.port, oc.user);
     if (ssh_connect (sc.session) != SSH_OK)
         sc_lost ();
-    /* A helper that writes to us does not read from us just then, so a write
-       that waits for it would wait forever. */
-    if (sc.helper)
-        fcntl (sc.fd, F_SETFL, fcntl (sc.fd, F_GETFL) | O_NONBLOCK);
     const char *kex = ssh_get_kex_algo (sc.session), *in = ssh_get_cipher_in (sc.session), *out = ssh_get_cipher_out (sc.session);
     const char *in_mac = ssh_get_hmac_in (sc.session), *out_mac = ssh_get_hmac_out (sc.session);
     oc_say (OC_DEBUG, "kex: algorithm: %s", kex ? kex : "");
@@ -3693,7 +3771,7 @@ again:
         if (pid) {
             /* The child has the connection now. */
             sc.left = 1;
-            close (sc.fd);
+            sc_close_connection ();
             if (background)
                 oc_end (0);
             close (sc.control);
@@ -3703,6 +3781,7 @@ again:
         }
         sc.forked = 1;
         oc.in_child = 1;
+        sc_leave_shell_files ();
         setsid ();
         int null = open ("/dev/null", O_RDWR);
         if (null >= 0) {
@@ -3766,8 +3845,9 @@ oc_run (WORD_LIST *list, int in_child)
     memset (&sc, 0, sizeof sc);
     oc.level = OC_INFO;
     oc.in_child = in_child;
-    sc.fd = sc.control = -1;
+    sc.fd = sc.out = sc.control = -1;
     sc.input = -2;
+    sc_note_shell_files ();
     sc_quit = sc_size_changed = 0;
     void (*pipe_before) (int) = signal (SIGPIPE, SIG_DFL);
     signal (SIGPIPE, pipe_before);
@@ -3793,7 +3873,7 @@ oc_run (WORD_LIST *list, int in_child)
             /* After an error libssh has closed it, and the number may be that
                of another file by now. */
             if (ssh_get_fd (sc.session) != sc.fd)
-                sc.fd = -1;
+                sc.fd = sc.out = -1;
             /* So the last words are said if there is room for them, and nobody
                who does not listen is waited for. */
             if (sc.fd >= 0)
@@ -3801,8 +3881,7 @@ oc_run (WORD_LIST *list, int in_child)
             ssh_disconnect (sc.session);
         }
         /* Otherwise libssh leaves a socket open that it was given. */
-        if (sc.fd >= 0)
-            close (sc.fd);
+        sc_close_connection ();
         if (sc.session)
             ssh_free (sc.session);
         if (sc.helper > 0) {

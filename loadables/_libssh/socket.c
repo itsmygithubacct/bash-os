@@ -95,6 +95,9 @@ struct ssh_socket_struct {
   ssh_session session;
   ssh_socket_callbacks callbacks;
   ssh_poll_handle poll_handle;
+  /* Where to write when that is not fd, which then is only read. */
+  socket_t fd_out;
+  ssh_poll_handle out_handle;
 #ifndef _WIN32
   pid_t proxy_pid;
 #endif
@@ -212,6 +215,7 @@ ssh_socket ssh_socket_new(ssh_session session)
     s->write_wontblock = 0;
     s->data_except = 0;
     s->poll_handle = NULL;
+    s->fd_out = SSH_INVALID_SOCKET;
     s->state=SSH_SOCKET_NONE;
     return s;
 }
@@ -236,6 +240,11 @@ void ssh_socket_reset(ssh_socket s)
     s->read_wontblock = 0;
     s->write_wontblock = 0;
     s->data_except = 0;
+    s->fd_out = SSH_INVALID_SOCKET;
+    if (s->out_handle != NULL) {
+        ssh_poll_free(s->out_handle);
+        s->out_handle = NULL;
+    }
     if (s->poll_handle != NULL) {
         ssh_poll_free(s->poll_handle);
         s->poll_handle = NULL;
@@ -244,6 +253,62 @@ void ssh_socket_reset(ssh_socket s)
 #ifndef _WIN32
     s->proxy_pid = 0;
 #endif
+}
+
+/* There is something to write, or there was: tell when more can be. A second
+ * descriptor is polled only while that is wanted, as the end of its other side
+ * would otherwise wake us again and again before anything is to be written. */
+static void ssh_socket_want_write(ssh_socket s)
+{
+    if (s->out_handle != NULL) {
+        if (s->fd_out != SSH_INVALID_SOCKET) {
+            ssh_poll_set_fd(s->out_handle, s->fd_out);
+            ssh_poll_add_events(s->out_handle, POLLOUT);
+        }
+    } else if (s->poll_handle != NULL) {
+        ssh_poll_add_events(s->poll_handle, POLLOUT);
+    }
+}
+
+static int ssh_socket_out_callback(struct ssh_poll_handle_struct *p,
+                                   socket_t fd,
+                                   int revents,
+                                   void *v_s)
+{
+    ssh_poll_set_fd(p, SSH_INVALID_SOCKET);
+    ssh_poll_remove_events(p, POLLOUT);
+    if (revents == 0) {
+        return 0;
+    }
+    /* An error shows itself when something is written. */
+    ssh_socket_pollcallback(p, fd, POLLOUT, v_s);
+    return 0;
+}
+
+/**
+ * @internal
+ * @brief write to another descriptor than the one that is read. It has to be a
+ * socket that does not block, and is closed together with the other.
+ */
+void ssh_socket_set_fd_out(ssh_socket s, socket_t fd)
+{
+    s->fd_out = fd;
+}
+
+socket_t ssh_socket_get_fd_out(ssh_socket s)
+{
+    return s->fd_out != SSH_INVALID_SOCKET ? s->fd_out : s->fd;
+}
+
+/** @internal
+ * @brief the poll handle of the descriptor that is only written, or NULL
+ */
+ssh_poll_handle ssh_socket_get_out_handle(ssh_socket s)
+{
+    if (s->out_handle == NULL && s->fd_out != SSH_INVALID_SOCKET) {
+        s->out_handle = ssh_poll_new(SSH_INVALID_SOCKET, 0, ssh_socket_out_callback, s);
+    }
+    return s->out_handle;
 }
 
 /**
@@ -422,6 +487,15 @@ int ssh_socket_pollcallback(struct ssh_poll_handle_struct *p,
             return 0;
         }
 
+        /* That the one that is read could be written says nothing of the other */
+        if (s->out_handle != NULL && p != s->out_handle) {
+            if (p != NULL) {
+                ssh_poll_remove_events(p, POLLOUT);
+            }
+            ssh_socket_want_write(s);
+            return s->poll_handle == NULL ? -1 : 0;
+        }
+
         /* So, we can write data */
         s->write_wontblock = 1;
         if (p != NULL) {
@@ -480,6 +554,9 @@ void ssh_socket_free(ssh_socket s)
         return;
     }
     ssh_socket_close(s);
+    if (s->out_handle != NULL) {
+        ssh_poll_free(s->out_handle);
+    }
     SSH_BUFFER_FREE(s->in_buffer);
     SSH_BUFFER_FREE(s->out_buffer);
     SAFE_FREE(s);
@@ -558,6 +635,13 @@ void ssh_socket_close(ssh_socket s)
         s->last_errno = errno;
 #endif
     }
+
+    /* Its handle stays until the socket is reset: this may be its callback. */
+    if (s->out_handle != NULL) {
+        ssh_poll_set_fd(s->out_handle, SSH_INVALID_SOCKET);
+        ssh_poll_remove_events(s->out_handle, POLLOUT);
+    }
+    CLOSE_SOCKET(s->fd_out);
 
     if (s->poll_handle != NULL && !ssh_poll_is_locked(s->poll_handle)) {
         ssh_poll_free(s->poll_handle);
@@ -726,7 +810,7 @@ static ssize_t ssh_socket_unbuffered_write(ssh_socket s,
     }
 
     if (s->fd_is_socket) {
-        w = send(s->fd, buffer, len, flags);
+        w = send(ssh_socket_get_fd_out(s), buffer, len, flags);
     } else {
         w = write(s->fd, buffer, len);
     }
@@ -739,7 +823,7 @@ static ssize_t ssh_socket_unbuffered_write(ssh_socket s,
     /* Reactive the POLLOUT detector in the poll multiplexer system */
     if (s->poll_handle) {
         SSH_LOG(SSH_LOG_PACKET, "Enabling POLLOUT for socket");
-        ssh_poll_add_events(s->poll_handle, POLLOUT);
+        ssh_socket_want_write(s);
     }
     if (w < 0) {
         s->data_except = 1;
@@ -868,7 +952,7 @@ int ssh_socket_nonblocking_flush(ssh_socket s)
     len = ssh_buffer_get_len(s->out_buffer);
     if (!s->write_wontblock && s->poll_handle && len > 0) {
         /* force the poll system to catch pollout events */
-        ssh_poll_add_events(s->poll_handle, POLLOUT);
+        ssh_socket_want_write(s);
 
         return SSH_AGAIN;
     }
@@ -911,7 +995,7 @@ int ssh_socket_nonblocking_flush(ssh_socket s)
         SSH_LOG(SSH_LOG_TRACE,
                 "did not send all the data, queuing pollout event");
         /* force the poll system to catch pollout events */
-        ssh_poll_add_events(s->poll_handle, POLLOUT);
+        ssh_socket_want_write(s);
 
         return SSH_AGAIN;
     }
@@ -1063,6 +1147,9 @@ int ssh_socket_get_poll_flags(ssh_socket s)
         r |= SSH_READ_PENDING;
     }
     if (s->poll_handle != NULL && (ssh_poll_get_events (s->poll_handle) & POLLOUT) > 0) {
+        r |= SSH_WRITE_PENDING;
+    }
+    if (s->out_handle != NULL && (ssh_poll_get_events (s->out_handle) & POLLOUT) > 0) {
         r |= SSH_WRITE_PENDING;
     }
     return r;

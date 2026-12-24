@@ -688,7 +688,11 @@ int ssh_poll_ctx_add_socket(ssh_poll_ctx ctx, ssh_socket s)
     if (p == NULL) {
         return -1;
     }
-    return ssh_poll_ctx_add(ctx, p);
+    if (ssh_poll_ctx_add(ctx, p) != SSH_OK) {
+        return -1;
+    }
+    p = ssh_socket_get_out_handle(s);
+    return p == NULL ? SSH_OK : ssh_poll_ctx_add(ctx, p);
 }
 
 /**

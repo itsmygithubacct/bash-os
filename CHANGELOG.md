@@ -3,6 +3,15 @@
 All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
 
+## Unreleased
+
+### Fixes
+
+- `ssh` with a `ProxyCommand` that closes only its output, or only its input, and goes on running waited for ever. The connection is over then, and `ssh` ends with 255.
+- `ssh -O stop`: the master ends when its last session is over. It stayed for ever, without a socket to reach it.
+- `x=$(ssh -fN HOST > /dev/null 2>&1)`, the same with `-M` or `ControlPersist`, and with `-J`, waited until the `ssh` in the background ended, as that kept what the shell had put aside for the redirection.
+- `ssh` says `Connection to HOST closed by remote host.` with every `LogLevel`, as OpenSSH does.
+
 ## 0.1.9 — 2026-12-23
 
 ### New
