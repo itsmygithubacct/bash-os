@@ -42,7 +42,6 @@ All notable changes to bash-os are recorded here. Versions follow
 - `ssh -O stop`: the master ends when its last session is over. It stayed for ever, without a socket to reach it.
 - `x=$(ssh -fN HOST > /dev/null 2>&1)`, the same with `-M` or `ControlPersist`, and with `-J`, waited until the `ssh` in the background ended, as that kept what the shell had put aside for the redirection.
 - `ssh` says `Connection to HOST closed by remote host.` with every `LogLevel`, as OpenSSH does.
-- git checkout, restore, rm, add, commit and stash with the name of a file that looks like a pattern, such as `[id].tsx`, leave the later files alone that the pattern fits too, such as `d.tsx`.
 - `git status` with very many files staged and not committed yet is fast: 100,000 took a minute, and take under a second.
 - `git remote show` tells what a push would do from what the far end has now. It went by the last fetch, so it said `fast-forwardable` after somebody else had pushed, and it listed branches the far end does not have. A tree or a file fetched by its id is marked `not-for-merge` in FETCH_HEAD.
 - **`git clone`, `fetch`, `pull` and `ls-remote` work with servers that answer in protocol version 0 or 1.** An sshd without `AcceptEnv GIT_PROTOCOL`, which is Debian's default, never tells git that version 2 is asked for, and all of them ended with `Could not read from remote repository`. The same holds for older servers over HTTP. `--upload-pack 'GIT_PROTOCOL=version=2 git-upload-pack'` is not needed any more.
