@@ -77,8 +77,9 @@ for flags in '' '-u'; do
   cmp_last '$!r /dev/stdin' "$flags"
   cmp_last '/b/,$r /dev/stdin' "$flags"
   cmp_last 'p;$!R /dev/stdin' "$flags"
-  cmp_last '$!e cat' "$flags"
-  cmp_last '$!s/b/cat/e' "$flags"
+  # Our shell has an empty PATH here, and so has what sed starts.
+  cmp_last '$!e /bin/cat' "$flags"
+  cmp_last '$!s,b,/bin/cat,e' "$flags"
 done
 printf 'x\ny\n' > primary
 for flags in '' '-u'; do
