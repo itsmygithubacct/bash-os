@@ -7,6 +7,16 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- **In a folder named like a pattern, such as `[id]` or `a*`, git commands with a path also took the files of other folders that the name fits**: in `app/[id]`, `git restore p.t` wrote over an edited `app/i/p.t`, and `git clean -f -- '*'` deleted new files in `app/i` and left its own. add, commit, checkout, rm, stash, reset and the commands that only list were wrong in the same way. The folder one stands in is now taken by its name.
+- git checkout, restore, rm, add, commit and stash with the name of a file that looks like a pattern, such as `[id].tsx`, leave the later files alone that the pattern fits too, such as `d.tsx`. `:(icase)a` takes only the first of `A` and `a`, as with Git.
+- A full path behind long pathspec magic is understood: `git clean -f -- . ':(exclude)/full/path/of/x'` spares x, which it did not. (In `:!/x` the slash means the top of the tree, as with Git.)
+- `git ls-files '[id]/'` lists what is in that folder.
+- A git path with `:/` or `:(top)` in front is taken as it is written: `git clean -f -- ':/.'` or `':/./d'` names nothing, as with Git.
+- A macro in .gitattributes that a later rule takes back, such as `* binary` and then `*.txt -binary`, leaves nothing behind, as in Git; `-text` stayed before, so line ends were not converted. `git check-attr` reads `info/attributes` in a linked worktree too.
+- `git stash push -u -- . ':!*/'` leaves the new folders alone that such an exclusion names.
+- `git restore -s REVISION FOLDER/` and `git checkout REVISION -- FOLDER/` (or `.` inside of it) no longer replace a folder and all that is in it with a file of that name in the revision. A name with a slash behind it stands for folders only, as with Git; so also in `git reset`.
+- **git: a full path that leaves the repository with `..`**, such as `git rm -r REPOSITORY/../x` or `git clean -fd REPOSITORY/..`, is refused, as with Git. It was read as if it began inside, so that `x` or everything in the repository was removed.
+- `git checkout REVISION -- PATTERN`, `git restore --staged` and `-SW` with the name of a file that looks like a pattern put every file that fits into the index, and write only the one so called, as Git does.
 - `x=$(ssh -fN HOST)` and `ssh -fN HOST | cat` waited until the `ssh` in the background ended, also with `> /dev/null 2>&1`, `-M`, `ControlPersist` or `-J`. It gives its output up now when it goes into the background, and what the shell had put aside for a redirection; with a command it keeps the output until that ends, as OpenSSH does.
 - `ssh HOST COMMAND <&-` printed nothing and ended with 255, as the connection got the number of the input. `ssh`, `scp` and `sftp` put `/dev/null` where input, output or errors are closed.
 - `git clone` writes all branches and tags into `packed-refs`, as Git does, where it wrote a file for each: a clone of 1250 of them takes 0.07 s in place of 4.6 s. `fetch`, `remote prune`, `remote rm`, `remote rename` and `for-each-ref` read and change that file once and not for each ref.
