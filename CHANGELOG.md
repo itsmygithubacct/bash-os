@@ -34,6 +34,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- **`git archive -o FILE` on a full disk ran on for ever, or left a file that was cut off and ended with 0.** It ends with 128 and names the
+  error, as Git does.
 - `patch -o NAME` makes a new file for its owner only and keeps the mode of one that is there, as `patch -r NAME` does. It gave NAME the mode of the
   file that was read, so a private file could become readable for others.
 - `git am` notes a patch as the one at hand only when all about it is written down. When that failed, as on a full disk, a second `git am --skip` left out a patch that nobody had seen, with status 0.

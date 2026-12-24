@@ -18460,7 +18460,7 @@ struct git_archive {
     const char *const *paths;
     int n_paths;
     unsigned long long written;
-    int failed;
+    int failed;                 /* the errno of a write, or 1 */
 };
 
 static void
@@ -18473,7 +18473,7 @@ static void
 git_tar_put (struct git_archive *ar, const void *data, size_t len)
 {
     if (ar->failed) return;
-    if (fwrite (data, 1, len, ar->out) != len) ar->failed = 1;
+    if (fwrite (data, 1, len, ar->out) != len) { ar->failed = errno ? errno : EIO; return; }
     ar->written += len;
 }
 
@@ -18752,9 +18752,10 @@ git_cmd_archive (git_context *ctx, WORD_LIST *args)
     static const char zeros[512];
     git_tar_put (&ar, zeros, 512);
     git_tar_put (&ar, zeros, 512);
-    while (ar.written % 10240) git_tar_put (&ar, zeros, 512);
-    if (output) fclose (ar.out);
-    else fflush (stdout);
+    while (!ar.failed && ar.written % 10240) git_tar_put (&ar, zeros, 512);
+    /* The last piece is only written now, and a full disk may tell it here. */
+    if ((output ? fclose (ar.out) : fflush (stdout)) == EOF && !ar.failed) ar.failed = errno ? errno : EIO;
+    if (ar.failed > 1) return git_fatal ("write error: %s", strerror (ar.failed));
     if (rc < 0 || ar.failed) return git_fatal ("cannot write the archive");
     return 0;
 }

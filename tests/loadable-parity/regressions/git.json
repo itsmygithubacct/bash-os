@@ -3200,6 +3200,20 @@
       "expected_status": 0,
       "stdout": "== merge\nAuto-merging a\nCONFLICT (content): Merge conflict in a\nfatal: could not write to '.git/MERGE_HEAD': File exists\nstatus 128\nfatal: Corrupt MERGE_HEAD file ()\ncommit 128\nown\nabort 0\nm\nagain 128\nabort 0\nside\n== merge --no-commit\nAutomatic merge went well; stopped before committing as requested\nfatal: could not write to '.git/MERGE_HEAD': File exists\nstatus 128\nfatal: Corrupt MERGE_HEAD file ()\ncommit 128\nabort 0\n== merge --squash, SQUASH_MSG\nAuto-merging a\nCONFLICT (content): Merge conflict in a\nfatal: could not write to '.git/SQUASH_MSG': Is a directory\nstatus 128\n== merge --squash, MERGE_MSG\nAuto-merging a\nCONFLICT (content): Merge conflict in a\nSquash commit -- not updating HEAD\nfatal: could not write to '.git/MERGE_MSG': File exists\nstatus 128\n== cherry-pick, MERGE_MSG\nAuto-merging a\nCONFLICT (content): Merge conflict in a\nfatal: could not write to '.git/MERGE_MSG': File exists\nstatus 128\n== cherry-pick, CHERRY_PICK_HEAD\nAuto-merging a\nCONFLICT (content): Merge conflict in a\nfatal: could not write to '.git/CHERRY_PICK_HEAD': File exists\nstatus 128\n== rebase\nRebasing (1/2)\rAuto-merging a\nCONFLICT (content): Merge conflict in a\nfatal: could not write to '.git/REBASE_HEAD': File exists\nstatus 128\nabort 0\nt\nside\nbase\n== bisect\nfatal: could not write to '.git/BISECT_START': File exists\nstatus 128\nstatus 0\ntopic\n== left behind by a write that was cut off\nmerge 1\nabort 0\n",
       "stderr": "empty"
+    },
+    {
+      "id": "archive-cut-off",
+      "kind": "parity",
+      "purpose": "git archive that cannot write all of its output ends with 128, and ends",
+      "requires": [
+        "git",
+        "stat",
+        "seq"
+      ],
+      "script": "set +e; exec 2>&1\nexport HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=A GIT_COMMITTER_NAME=A GIT_AUTHOR_EMAIL=a@example.org GIT_COMMITTER_EMAIL=a@example.org GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main r; cd r\nseq 5000 > a; git add a; git commit -qm 1\ngit archive -o /dev/full HEAD; echo \"full: $?\"\ngit archive -o ../whole HEAD; echo \"$?\"; size=$(stat -c %s ../whole)\nfor k in 0 1 8 12 23 24 25 26 27 28 29 30 31 40; do\n(trap '' XFSZ; ulimit -f $k; git archive -o ../cut HEAD 2>/dev/null; echo \"$k: $? $([ \"$(stat -c %s ../cut)\" = \"$size\" ] && echo whole)\")\ndone\ngit archive HEAD > /dev/full; echo \"standard output: $?\"\ncd ..; rm -rf r whole cut\ntrue\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 20
     }
   ]
 }
