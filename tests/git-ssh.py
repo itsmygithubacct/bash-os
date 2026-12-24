@@ -164,6 +164,31 @@ with tempfile.TemporaryDirectory(prefix='git-ssh-') as name:
           'refused in git\'s words')
     log.write_text('')
 
+    # --- a remote whose programs have another name -----------------------
+    named = tmp/'named'
+    git(tmp, 'clone', '-q', str(origin), str(named))
+    git(named, 'remote', 'set-url', 'origin', f'example.com:{origin}')
+    git(named, 'config', 'remote.origin.uploadpack', 'A=1 git-upload-pack')
+    git(named, 'config', 'remote.origin.receivepack', 'B=1 git-receive-pack')
+    log.write_text('')
+    for args in (('fetch', '-q'), ('fetch', '-q', '--upload-pack', 'C=1 git-upload-pack'),
+                 ('ls-remote', 'origin'), ('pull', '-q'), ('remote', 'prune', 'origin'),
+                 ('remote', 'show', 'origin'), ('remote', 'set-head', 'origin', '-a'),
+                 ('push', '-q', 'origin', 'main:other'),
+                 ('fetch', '-q', f'example.com:{origin}')):
+        bgit(*args, cwd=named, env=ours)
+        mine = lines()
+        git(named, *args, env=ours)
+        theirs_said = lines()
+        check(mine and mine == theirs_said, 'the program the remote names', args, mine, theirs_said)
+    git(named, 'push', '-q', 'origin', ':other', env=ours)
+    git(named, 'config', '--add', 'remote.origin.uploadpack', 'D=1 git-upload-pack')
+    log.write_text('')
+    twice = bgit('fetch', '-q', cwd=named, env=ours)
+    check(twice.stderr == git(named, 'fetch', '-q', env=ours).stderr and b'more than one' in twice.stderr,
+          'the first of two', twice.stderr)
+    check(all('A=1' in line for line in lines()), 'is the one that runs')
+
     # --- this build reaching out -----------------------------------------
     cloned = tmp/'cloned'
     bgit('clone', f'example.com:{origin}', str(cloned), cwd=tmp, env=ours)

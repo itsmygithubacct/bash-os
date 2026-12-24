@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* _git/proto.h — pkt-line framing, and the shape of protocol v2.
+/* _git/proto.h — pkt-line framing, and the shapes of the protocol.
  *
  * Everything git sends over a connection is a packet: four hexadecimal
  * digits giving the length of the packet including those four digits,
@@ -8,7 +8,10 @@
  * 0002 ends a response.
  *
  * Protocol v2 is a conversation in those packets: the server offers what
- * it can do, and the client asks for one thing at a time by name.
+ * it can do, and the client asks for one thing at a time by name. A server
+ * that is not told of v2, as by an sshd that passes no GIT_PROTOCOL on, opens
+ * with its refs instead (v0, or v1 with one line in front), and then answers
+ * one fetch.
  *
  * --- LICENSE ---
  * MIT License — same boilerplate as binhex.c.
@@ -89,6 +92,23 @@ struct bgit_proto_shallow {
     size_t n_nots;
 };
 
+/* One ref as ls-refs reports it. */
+typedef struct {
+    char id[41];
+    char *name;
+    char *symref;              /* what HEAD points at, when asked */
+    char peeled[41];           /* what a tag points at, when asked */
+} bgit_proto_ref;
+
+/* What a v0 or v1 far end opens with. */
+struct bgit_proto_opening {
+    bgit_proto_ref *refs;
+    size_t n_refs;
+    char *caps;                  /* what it can do, with spaces between */
+    char (*ends)[41];            /* where its own history ends */
+    size_t n_ends;
+};
+
 typedef struct bgit_proto_io {
     bgit_pkt_reader *reader;
     int fd;                      /* where a pipe's writes go */
@@ -102,6 +122,9 @@ typedef struct bgit_proto_io {
     int shallow;                 /* the answer to a fetch told of an end */
     char (*ends)[41];            /* the ends it told of, then those that */
     size_t n_ends, n_opened;     /* are none any more */
+    int said;                    /* why nothing came has been told; 2 when it
+                                    was this end that did not ask */
+    struct bgit_proto_opening *old; /* for v0 and v1, else NULL */
 } bgit_proto_io;
 
 /* Point IO at a descriptor, where a write is a write and nothing has to
@@ -125,26 +148,25 @@ typedef struct {
     size_t n;
 } bgit_proto_caps;
 
-/* Read an advertisement — version, capabilities, flush — from READER.
-   Returns 0, or -1 with a message for the caller to report. */
-int bgit_proto_read_caps (bgit_pkt_reader *reader, bgit_proto_caps *caps);
 void bgit_proto_caps_release (bgit_proto_caps *caps);
 
 /* The value of a capability, or NULL if the server did not offer it. A
    capability offered without a value reads as "". */
 const char *bgit_proto_cap (const bgit_proto_caps *caps, const char *name);
 
-/* One ref as ls-refs reports it. */
-typedef struct {
-    char id[41];
-    char *name;
-    char *symref;              /* what HEAD points at, when asked */
-    char peeled[41];           /* what a tag points at, when asked */
-} bgit_proto_ref;
+/* Read what the far end opens with, whichever version it is: a v2
+   advertisement goes into CAPS, that of an older one into IO->old, and what is
+   asked of IO later goes by that. Returns 0, or -1, with IO->said when a
+   message came with it. */
+int bgit_proto_open (bgit_proto_io *io, bgit_proto_caps *caps);
+void bgit_proto_opening_release (bgit_proto_io *io);
+
+/* Whether NAME, or NAME=something, stands in the capabilities CAPS of v0. */
+int bgit_proto_offers (const char *caps, const char *name);
 
 void bgit_proto_refs_release (bgit_proto_ref *refs, size_t n);
 
-/* Ask for refs over a v2 connection: write the request to OUT, read the
+/* Ask for refs, or take them from what a far end before v2 opened with: write the request to OUT, read the
    answer from READER. PREFIXES names what to list, empty for everything.
    Returns 0, or -1. */
 int bgit_proto_ls_refs (bgit_proto_io *io,

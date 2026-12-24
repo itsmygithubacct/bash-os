@@ -1881,7 +1881,9 @@ Over ssh the same conversation runs through a command on another
 machine: `ssh://[user@]host[:port]/path` and the scp-style
 `[user@]host:path` both name one, and what runs there is
 `git-upload-pack '<path>'` or `git-receive-pack '<path>'`, the path
-quoted for the far end's shell. Which ssh is used is `GIT_SSH_COMMAND`,
+quoted for the far end's shell. Where those have another name or place,
+`--upload-pack` and `--receive-pack` give it for one command, and
+`remote.<name>.uploadpack` and `remote.<name>.receivepack` for good. Which ssh is used is `GIT_SSH_COMMAND`,
 then `core.sshCommand`, and with neither this build's own — `ssh run`,
 which needs no PATH and no other program on the machine. A command that
 is named is treated as git treats one: this build tells one ssh from
@@ -1906,10 +1908,16 @@ answer a client that is waiting to hear before it speaks again.
 
 Both ends work over it: this build clones, fetches and pushes through
 git's `git-upload-pack` and `git-receive-pack`, and git clones and
-pushes through this build's. The far end must be told `GIT_PROTOCOL`,
-since this build speaks version 2 only; that is what `SendEnv` is for,
-and it needs the server to accept it — `AcceptEnv GIT_PROTOCOL` in
-sshd's configuration, which OpenSSH and this build's `sshd` both read.
+pushes through this build's. A fetch asks for protocol version 2, which
+the far end learns from `GIT_PROTOCOL`. An sshd passes that on only with
+`AcceptEnv GIT_PROTOCOL` in its configuration, and Debian's does not
+have it; the far end then answers in version 0, as does an HTTP server
+that knows no other, and the fetch goes on in that. All there is to
+notice is that every ref is listed, however few are wanted.
+`protocol.version` 0 or 1 asks for the older ones from the start, and
+`git upload-pack` here serves all three. In version 0 this build says all
+it has at once and asks for the plain acknowledgment, one line, so
+neither end can wait for the other to read.
 
 With nothing else on the machine the whole of it is this build: the
 `git` builtin reaching out, the `ssh` builtin carrying it, the `sshd`
