@@ -89,7 +89,7 @@ def ask(argv, table, mode, want):
         if want and got != case.get(mode, case['end']):
             got = session(argv, text, keys)
         return got
-    with ThreadPoolExecutor(4) as pool:
+    with ThreadPoolExecutor(12) as pool:         # they wait most of the time
         return list(pool.map(one, table['cases']))
 
 

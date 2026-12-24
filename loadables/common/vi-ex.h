@@ -140,6 +140,8 @@ typedef struct {
     char *pat_search, *pat_subst;
     int last_was_subst;
     int back;                   /* direction of the last search */
+    int off_kind;               /* and its offset: 0, '+' lines, 's' or 'e' */
+    long off;
     char *sub;                  /* the last replacement, ~ expanded */
     size_t sub_n;
     int have_sub, s_found, s_all, s_ask, s_ic, s_err, s_print, s_nu, s_list, s_count;
