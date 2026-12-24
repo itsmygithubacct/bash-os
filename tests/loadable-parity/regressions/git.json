@@ -15,6 +15,37 @@
   ],
   "cases": [
     {
+      "id": "git-index-forms",
+      "kind": "parity",
+      "purpose": "an index of version 4, in two files, without a checksum or under feature.manyFiles is read, kept and changed as Git does it",
+      "requires": [
+        "git",
+        "cat",
+        "ls",
+        "rm",
+        "mkdir",
+        "touch",
+        "tail",
+        "od",
+        "tr",
+        "grep",
+        "sed"
+      ],
+      "script": "exec 2>&1; set +e; export HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit config --global user.name a; git config --global user.email a@x; git config --global init.defaultBranch main\nt() { echo \"\\$ $*\"; git \"$@\" 2>&1; echo \"= $?\"; }\nlook() { git update-index --show-index-version; [ \"$(tail -c 20 .git/index | od -An -tx1 | tr -d ' 0\\n')\" ] && echo checksum; ls .git | grep -q '^sharedindex\\.' && echo shared; [ \"$(ls -A .git | grep -c 'sharedindex_')\" = 0 ] || echo rest; git ls-files -s; git status -s; }\nn=0; for c in index.version=4 core.splitIndex=true index.skipHash=true feature.manyFiles=true 'core.splitIndex=true index.version=4'; do echo \"## $c\"; git init -q r$((++n)); cd r$n; for s in $c; do git config ${s%%=*} ${s#*=}; done\nmkdir -p d/e; for i in 1 2 3 4 5 6 7 8 9; do echo $i > d/e/f$i; done; echo a > a; touch -d '1 hour ago' a d/e/*; t add .; look; t commit -qm 1\necho x > d/e/f3; echo n > d/e/f33; t add -A; look; t rm -q --cached d/e/f7; t stash -q; look; t stash pop -q; look; t commit -qam 2; t checkout -q HEAD~1 -- .; t reset -q --hard; look; t fsck; git config --unset ${c%%=*}; [ $n = 4 ] && git config index.skipHash false; echo z > a; t add a; look; cd ..; done\necho '## options'; cd r1; for o in --index-version=2 '--index-version 4 --verbose' '--index-version 5' '--index-version x' --index-version --split-index '--split-index --verbose --index-version 3' --no-split-index --untracked-cache '--no-untracked-cache --verbose' --fsmonitor --no-fsmonitor --force-write-index '--show-index-version --index-version=4' '--index-version=2 --show-index-version'; do t update-index $o; look; done\nt -c core.splitIndex=false update-index --split-index; t -c core.splitIndex=true update-index --no-split-index; t -c core.untrackedCache=true update-index --no-untracked-cache; t -c core.untrackedCache=false update-index --untracked-cache\nrm -f .git/index .git/sharedindex.*; t update-index --show-index-version; t -c index.version=9 add a; look; rm .git/index; GIT_INDEX_VERSION=4 t add a; look\ngit config core.splitIndex true; t update-index --split-index; rm .git/sharedindex.*; git ls-files > o 2>&1; echo \"$? $(sed 's/.*sharedindex.[0-9a-f]*//' o)\"\ncd \"$HOME\"; rm -r -f r1 r2 r3 r4 r5 .gitconfig",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "git-index-of-debian",
+      "kind": "contract",
+      "purpose": "a split index of version 4 that Debian's git 2.47.3 has written is read, and written in one file",
+      "script": "exec 2>&1; set +e; export HOME=$PWD GIT_CONFIG_NOSYSTEM=1\ngit init -q r; cd r\necho 'RElSQwAAAAQAAAAGayzJCwa6nDVeDFGAAAAAAAABAwYArwyXAACBpAAAA+gAAAPoAAAAAniYGSJhOyr7YCUEL/a9h4rBmU6FAAEAYQBrLMkLBrqcNV4MUYAAAAAAAAEDBgCvDJgAAIGkAAAD6AAAA+gAAAAEHotGiUo1gcFQ/UwICju3/wpk8+MAAwFkL2IAayzJCwa6nDVeDFGAAAAAAAABAwYArwyZAACBpAAAA+gAAAPoAAAABOOoRsVP9npbVo+cTg8T7zvBLp8VAAMBYwBrLMkLBrqcNV4MUYAAAAAAAAEDBgCvDJoAAIGkAAAD6AAAA+gAAAAOmP8KneLwI3/eJBgxVZc369fkyLcADQFsb25nLW5hbWUtMQBrLMkLBrqcNV4MUYAAAAAAAAEDBgCvDJsAAIGkAAAD6AAAA+gAAAAOknpPAz7WdeNqVyuSmWgg8RJKScQADQEyAGssyQsGupw1XgxRgAAAAAAAAQMGAK8MnAAAgaQAAAPoAAAD6AAAAALZBdnagslyZKtvSSDiAkLgiIUM6QABDWUAEutyqIy6/IFKqhVPghCKYYGNsF8=' | base64 -d > .git/sharedindex.12eb72a88cbafc814aaa154f82108a61818db05f\necho 'RElSQwAAAAQAAAADayzJCwc0rjNeDaMAAAAAAAABAwYArwyXAACBpAAAA+gAAAPoAAAAAvcPEOTbGQaPebxDhEtJ8+7ORcToAAAAAGssyQsGupw1XgxRgAAAAAAAAQMGAK8MnAAAgaQAAAPoAAAD6AAAAALZBdnagslyZKtvSSDiAkLgiIUM6UAAQAAAAGssyQsHcbcyayzJCwdxtzIAAQMGAK8MnQAAgaQAAAPoAAAD6AAAAAKLo6FjhKrMN9AVZLKEAXVc6AU/UQADAGQvbgBsaW5rAAAATBLrcqiMuvyBSqoVT4IQimGBjbBfAAAAAwAAAAIAAAACAAAAAAAAAAAAAAAEAAAAAAAAAAYAAAACAAAAAgAAAAAAAAAAAAAAIQAAAACGEyg1/KOcG0NxZi9s7fzhDJyOTg==' | base64 -d > .git/index\ngit ls-files -sv; echo \"= $?\"; git update-index --show-index-version\necho '== written again, in one file'; git update-index --no-split-index; ls .git | grep -c '^index$'; git ls-files -sv; git update-index --show-index-version\ncd ..; rm -r -f r",
+      "expected_status": 0,
+      "stdout": "H 100644 f70f10e4db19068f79bc43844b49f3eece45c4e8 0\ta\nH 100644 1e8b46894a3581c150fd4c080a3bb7ff0a64f3e3 0\td/b\nH 100644 98ff0a9de2f0237fde241831559737ebd7e4c8b7 0\td/long-name-1\nH 100644 927a4f033ed675e36a572b92996820f1124a49c4 0\td/long-name-2\nH 100644 8ba3a16384aacc37d01564b28401755ce8053f51 0\td/n\nS 100644 d905d9da82c97264ab6f4920e20242e088850ce9 0\te\n= 0\n4\n== written again, in one file\n1\nH 100644 f70f10e4db19068f79bc43844b49f3eece45c4e8 0\ta\nH 100644 1e8b46894a3581c150fd4c080a3bb7ff0a64f3e3 0\td/b\nH 100644 98ff0a9de2f0237fde241831559737ebd7e4c8b7 0\td/long-name-1\nH 100644 927a4f033ed675e36a572b92996820f1124a49c4 0\td/long-name-2\nH 100644 8ba3a16384aacc37d01564b28401755ce8053f51 0\td/n\nS 100644 d905d9da82c97264ab6f4920e20242e088850ce9 0\te\n4\n",
+      "stderr": "empty"
+    },
+    {
       "id": "builtin_metadata",
       "kind": "contract",
       "purpose": "Check Bash reports git as a builtin and exposes the documented one-line help description; metadata only, not Git operation coverage.",

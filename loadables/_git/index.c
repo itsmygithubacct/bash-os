@@ -14,6 +14,7 @@
 #  include <unistd.h>
 #endif
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +25,8 @@
 #include <limits.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <dirent.h>
+#include <time.h>
 
 #include "loadables.h"
 
@@ -308,6 +311,8 @@ bgit_index_cache_release (void)
     bgit_index_verified_len = 0;
 }
 
+#include "index-form.h"
+
 int
 bgit_index_read_views (const char *path, bgit_index_view **out, size_t *n_out,
                        unsigned char **backing)
@@ -338,10 +343,15 @@ bgit_index_read_views_len (const char *path, bgit_index_view **out,
         return -1;
     }
     uint32_t ver = bgit_be32 (buf, 4);
-    if (ver != 2 && ver != 3) {
+    if (ver < 2 || ver > 4) {
         free (buf);
-        builtin_error ("unsupported index version %u (only 2,3)", ver);
+        builtin_error ("bad index version %u", ver);
         return -1;
+    }
+    if (ver == 4) {
+again:
+        if (bgit_form_plain (path, &buf, &flen, 1) < 0) { free (buf); return -1; }
+        ver = 3;
     }
     uint32_t n_entries = bgit_be32 (buf, 8);
     if (n_entries > (flen - 32) / 64) {
@@ -388,7 +398,8 @@ bgit_index_read_views_len (const char *path, bgit_index_view **out,
             return -1;
         }
         e->path = (char *) buf + off;
-        if (!bgit_index_path_valid (e->path)) {
+        /* One that stands in for an entry of a shared index has no name. */
+        if (path_len && !bgit_index_path_valid (e->path)) {
             builtin_error ("invalid index path '%s'", e->path);
             free (buf); free (entries);
             return -1;
@@ -418,6 +429,7 @@ bgit_index_read_views_len (const char *path, bgit_index_view **out,
     for (size_t at = off; at + 8 <= flen - 20; ) {
         size_t size = bgit_be32 (buf, at + 4);
         if (size > flen - 20 - at - 8) break;
+        if (!memcmp (buf + at, "link", 4)) { free (entries); goto again; }
         if (buf[at] < 'A' || buf[at] > 'Z') {
             builtin_error ("index uses %.4s extension, which we do not understand",
                            (const char *) buf + at);
@@ -435,7 +447,14 @@ bgit_index_read_views_len (const char *path, bgit_index_view **out,
         builtin_error ("index too short (no trailer)");
         return -1;
     }
-    if (!bgit_index_checksum_cached (buf, flen)) {
+    for (uint32_t i = 0; i < n_entries; i++)
+        if (!*entries[i].path) {
+            free (buf); free (entries);
+            builtin_error ("invalid index path ''");
+            return -1;
+        }
+    static const unsigned char none[20];        /* index.skipHash */
+    if (memcmp (buf + flen - 20, none, 20) && !bgit_index_checksum_cached (buf, flen)) {
         unsigned char computed[20];
         bgit_index_sha1 (buf, flen - 20, computed);
         if (memcmp (computed, buf + flen - 20, 20) != 0) {
@@ -1182,16 +1201,8 @@ bgit_index_write_ext (const char *path, bgit_index_entry *entries, size_t n,
         buf = nb;
     }
     if (ext_len) memcpy (buf + len, ext, ext_len);
-    len += ext_len;
-    unsigned char digest[20];
-    bgit_index_sha1 (buf, len, digest);
-    if (len + 20 > cap) {
-        cap = len + 20;
-        unsigned char *nb = realloc (buf, cap);
-        if (!nb) { free (buf); return -1; }
-        buf = nb;
-    }
-    memcpy (buf + len, digest, 20); len += 20;
+    len += ext_len + 20;
+    if (bgit_form_shape (path, &buf, &len, 1) < 0) { free (buf); return -1; }
 
     /* Atomic write. */
     char tmp[4096];
@@ -1382,6 +1393,10 @@ bgit_index_after_entries (const char *path, unsigned char **buf_out,
     if (!buf) return -1;
     if (flen < 32 || memcmp (buf, "DIRC", 4) != 0) { free (buf); return -1; }
     uint32_t ver = bgit_be32 (buf, 4);
+    if (ver == 4) {
+        if (bgit_form_plain (path, &buf, &flen, 0) < 0) { free (buf); return -1; }
+        ver = 3;
+    }
     if (ver != 2 && ver != 3) { free (buf); return -1; }
     uint32_t n_entries = bgit_be32 (buf, 8);
 
@@ -1606,8 +1621,7 @@ bgit_index_restat (const char *path, const bgit_index_entry *entries, size_t n,
             bgit_put_be32 (disk + 36, 0);
     }
     if (!rc) {
-        bgit_index_sha1 (file, len - 20, file + len - 20);
-        if (write (arg, file, len) < 0) rc = -1;
+        if (bgit_form_shape (path, &file, &len, 0) < 0 || write (arg, file, len) < 0) rc = -1;
     }
     free (views);
     free (file);

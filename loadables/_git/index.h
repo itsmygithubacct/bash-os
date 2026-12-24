@@ -12,8 +12,10 @@
  *           with at least 1 NUL pad byte)
  *   Trailer: 20-byte SHA-1 of all preceding bytes
  *
- * v3 adds a second flags field on entries marked CE_EXTENDED. Reads accept
- * v2 and v3; writes use v3 when extended flags need preserving.
+ * v3 adds a second flags field on entries marked CE_EXTENDED; writes use it
+ * when extended flags need preserving. v4 has shorter names, a split index
+ * keeps most of its entries in a file sharedindex.ID, and the trailer may be
+ * zero in place of a checksum: index-form.h reads and writes these.
  *
  * These functions report their own failures with builtin_error, so a caller
  * only has to choose an exit status.
@@ -27,6 +29,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 #include <sys/stat.h>
 
 /* One decoded index entry, with its own path. */
@@ -75,6 +78,26 @@ void bgit_index_free_entries (bgit_index_entry *e, size_t n);
    racy. */
 int bgit_index_racy (const bgit_index_entry *entry);
 
+/* How an index is to be written, from the settings of the repository and the
+   options of update-index. */
+struct bgit_index_form {
+    int version;                /* 2 to 4, or 0 for the one the file has */
+    int new_version;            /* that of a file that is not there yet */
+    int split;                  /* yes, no, or -1 for as the file has it */
+    int rebase;                 /* begin a new shared index */
+    int percent;                /* how much may differ before one is begun */
+    int expires;                /* old ones are removed: those not used since ... */
+    time_t expire;
+    int skip_hash;
+    int untracked;              /* the untracked cache: yes, no, or -1 */
+    const char *place;          /* what a new one says of where it is valid */
+    const char *git_dir;
+    int refused;                /* a setting is wrong, and that has been said */
+};
+
+/* Asks for it; NULL where nobody has settings: then it is written plain. */
+extern const struct bgit_index_form *(*bgit_index_form_ask) (void);
+
 /* Parse and validate the index at PATH, including its SHA-1 trailer.
    *out and *backing are two allocations a reading caller frees together. */
 int bgit_index_read_views (const char *path, bgit_index_view **out,
@@ -109,7 +132,7 @@ int bgit_index_decode_views (const char *path, bgit_index_view *views,
 void bgit_index_unstamp (void);
 void bgit_index_stamp (const char *path);
 
-/* Write ENTRIES to PATH as index v2, atomically, with the SHA-1 trailer. */
+/* Write ENTRIES to PATH, atomically, in the form it is to have. */
 int bgit_index_write (const char *path, bgit_index_entry *entries, size_t n);
 
 /* The same, with EXT_LEN bytes of complete extension records (signature,

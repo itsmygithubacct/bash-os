@@ -42,6 +42,7 @@
 #include <regex.h>
 #include <signal.h>
 #include <sys/stat.h>
+#include <sys/utsname.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <wchar.h>
@@ -453,6 +454,7 @@ git_format_wrong (const bgit_repo *repo)
 }
 
 static void git_convert_use (git_context *ctx);
+static void git_index_form_use (git_context *ctx);
 static int git_reencode (const char *encoding, int to_utf8, const unsigned char *data,
                          size_t len, unsigned char **out, size_t *out_len);
 static int git_is_utf8 (const char *encoding);
@@ -542,6 +544,7 @@ git_context_open (git_context *ctx)
         bgit_wait_packed = atoi (wait);
     if (git_abbrev_refused (&ctx->cfg)) return -1;
     git_convert_use (ctx);
+    git_index_form_use (ctx);
     if (git_shared_settings (&ctx->cfg) < 0) return GIT_EXIT_FATAL;
     return 0;
 }
@@ -2432,6 +2435,8 @@ git_index_path (git_context *ctx, char *out, size_t outsz)
     return snprintf (out, outsz, "%s/index", ctx->repo.git_dir) < (int) outsz
            ? 0 : -1;
 }
+
+#include "git-index-form.h"
 
 /* The index is locked from before it is read until all has been written, by
    every command that may write it: two that read the same one would each
@@ -5091,6 +5096,8 @@ git_cmd_update_index (git_context *ctx, WORD_LIST *args)
        be unchanged, 's' for one that need not be there, capital to undo it. */
     char marks[git_words (args) + 1], valid = 0, skip = 0;
     int from_stdin = 0, nul = 0, really = 0, all_again = 0;
+    int test_untracked = 0, monitor = 0;
+    long version = 0;                       /* -1: only asked for */
     WORD_LIST *again = NULL;
     /* Every --cacheinfo: its mode, object and path. */
     const char *cacheinfo[git_words (args) + 1][3];
@@ -5125,6 +5132,35 @@ git_cmd_update_index (git_context *ctx, WORD_LIST *args)
             all_again = 1;
             break;
         }
+        else if (!no_more_options && !strcmp (w, "--show-index-version")) version = -1;
+        else if (!no_more_options && (!strcmp (w, "--index-version") ||
+                                      !strncmp (w, "--index-version=", 16))) {
+            const char *text = w[15] ? w + 16 : p->next ? p->next->word->word : NULL;
+            char *end;
+            if (!text) {
+                fflush (stdout);
+                fprintf (stderr, "error: option `index-version' requires a value\n");
+                return GIT_EXIT_USAGE;
+            }
+            if (!w[15]) p = p->next;
+            version = strtol (text, &end, 10);
+            if (!*text || *end) {
+                fflush (stdout);
+                fprintf (stderr, "error: option `index-version' expects a numerical value\n");
+                return GIT_EXIT_USAGE;
+            }
+        }
+        else if (!no_more_options && !strcmp (w, "--split-index")) git_index_wish.split = 1;
+        else if (!no_more_options && !strcmp (w, "--no-split-index")) git_index_wish.split = -1;
+        else if (!no_more_options && (!strcmp (w, "--untracked-cache") ||
+                                      !strcmp (w, "--force-untracked-cache")))
+            git_index_wish.untracked = 1;
+        else if (!no_more_options && !strcmp (w, "--no-untracked-cache"))
+            git_index_wish.untracked = -1;
+        else if (!no_more_options && !strcmp (w, "--test-untracked-cache")) test_untracked = 1;
+        else if (!no_more_options && !strcmp (w, "--fsmonitor")) monitor = 1;
+        else if (!no_more_options && !strcmp (w, "--no-fsmonitor")) monitor = -1;
+        else if (!no_more_options && !strcmp (w, "--force-write-index")) ;
         else if (!no_more_options && !strcmp (w, "-z")) nul = 1;
         else if (!no_more_options && !strcmp (w, "--stdin")) {
             if (p->next) {
@@ -5258,6 +5294,44 @@ git_cmd_update_index (git_context *ctx, WORD_LIST *args)
     if (status) goto done;
     status = refresh == 2;
 
+    int had = git_index_version (ctx);
+    if (version == -1) printf ("%d\n", had);
+    else if (version) {
+        if (version < 2 || version > 4) {
+            status = git_fatal ("index-version %ld not in range: 2..4", version);
+            goto done;
+        }
+        if (verbose) printf ("index-version: was %d, set to %ld\n", had, version);
+        git_index_wish.version = (int) version;
+    }
+    git_index_wish.again = git_index_wish.split > 0;
+    git_index_wish_warn (&ctx->cfg, "core.splitindex", "core.splitIndex",
+                         git_index_wish.split, "split index");
+    if (test_untracked) {
+        status = git_untracked_test (ctx);
+        goto done;
+    }
+    git_index_wish_warn (&ctx->cfg, "core.untrackedcache", "core.untrackedCache",
+                         git_index_wish.untracked, "the untracked cache");
+    if (verbose && git_index_wish.untracked > 0)
+        printf ("Untracked cache enabled for '%s'\n", ctx->repo.work_tree);
+    else if (verbose && git_index_wish.untracked < 0) puts ("Untracked cache disabled");
+    if (monitor) {
+        /* Every file is looked at here, whatever a monitor says. */
+        const char *hook = bgit_config_get (&ctx->cfg, "core.fsmonitor");
+        int on = hook && *hook && bgit_config_bool (&ctx->cfg, "core.fsmonitor", 1);
+        fflush (stdout);
+        if (monitor > 0 && !on)
+            fprintf (stderr, "warning: core.fsmonitor is unset; set it if you really want to "
+                             "enable fsmonitor\n");
+        else if (monitor < 0 && on)
+            fprintf (stderr, "warning: core.fsmonitor is set; remove it if you really want to "
+                             "disable fsmonitor\n");
+        if (verbose) printf ("fsmonitor %s\n", monitor > 0 ? "enabled" : "disabled");
+    }
+
+    /* Where there is no index, asking about it does not make one. */
+    if (!had && !state.n_index) goto done;
     if (git_index_store (ctx, state.index, state.n_index) < 0) status = GIT_EXIT_FATAL;
 done:
     bgit_index_free_entries (state.index, state.n_index);
@@ -21274,7 +21348,7 @@ git_clock_exists (const char *text)
    0 for never, the last moment there is for now, and a complaint about
    anything that is not understood to its end. */
 static int
-git_expiry (const char *text, time_t *out)
+git_expiry_known (const char *text, time_t *out)
 {
     if (!strcmp (text, "never") || !strcmp (text, "false")) { *out = 0; return 0; }
     if (!strcmp (text, "now") || !strcmp (text, "all")) {
@@ -21303,9 +21377,16 @@ git_expiry (const char *text, time_t *out)
                 known |= !strcmp (unit, units[i]);
         }
     }
-    if (!known) return git_fatal ("malformed expiration date '%s'", text);
+    if (!known) return -1;
     *out = (time_t) git_approxidate (text);
     return 0;
+}
+
+static int
+git_expiry (const char *text, time_t *out)
+{
+    return git_expiry_known (text, out) < 0
+           ? git_fatal ("malformed expiration date '%s'", text) : 0;
 }
 
 /* One of gc's own settings, or what git takes without it. */
