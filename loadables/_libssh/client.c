@@ -853,7 +853,7 @@ ssh_disconnect(ssh_session session)
         /* Nothing polls after this, so a client writes it here, or it is never
          * sent. Not where that could block. */
         if (session->client &&
-            (fcntl(ssh_socket_get_fd(session->socket), F_GETFL) & O_NONBLOCK)) {
+            (fcntl(ssh_socket_get_fd_out(session->socket), F_GETFL) & O_NONBLOCK)) {
             ssh_socket_set_write_wontblock(session->socket);
         }
 #endif

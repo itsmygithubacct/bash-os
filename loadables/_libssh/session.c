@@ -729,6 +729,24 @@ socket_t ssh_get_fd(ssh_session session) {
 }
 
 /**
+ * @brief Write to another descriptor than the one given as SSH_OPTIONS_FD.
+ *
+ * To be called before ssh_connect(). A program that is to carry the connection
+ * can so be given two sockets, one for its input and one for its output, and
+ * the end of either is noticed.
+ *
+ * @param[in] session   The session.
+ * @param[in] fd        A connected socket that does not block. An error closes
+ *                      it together with the other one.
+ */
+void ssh_set_write_fd(ssh_session session, socket_t fd)
+{
+  if (session != NULL) {
+    ssh_socket_set_fd_out(session->socket, fd);
+  }
+}
+
+/**
  * @brief Tell the session it has data to read on the file descriptor without
  * blocking.
  *
@@ -814,7 +832,7 @@ int ssh_handle_packets(ssh_session session, int timeout)
             ssh_set_error_oom(session);
             return SSH_ERROR;
         }
-        rc = ssh_poll_ctx_add(ctx, spoll);
+        rc = ssh_poll_ctx_add_socket(ctx, session->socket);
         if (rc != SSH_OK) {
             return SSH_ERROR;
         }

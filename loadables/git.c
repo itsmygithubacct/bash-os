@@ -2141,6 +2141,9 @@ git_cmd_update_ref (git_context *ctx, WORD_LIST *args)
         int had_it = bgit_ref_read (&ctx->repo, refname, before) == 0;
         /* This is a way to repair a damaged one, unless it is to hold OLD. */
         if (!old) snprintf (bgit_ref_mend, sizeof bgit_ref_mend, "%s", refname);
+        char says[4200];
+        snprintf (says, sizeof says, "fatal: update_ref failed for ref '%s': ", positional[0]);
+        bgit_ref_says = says;
         rc = bgit_ref_update (&ctx->repo, refname, new_id, old, message);
         /* A branch HEAD stands on has moved, so HEAD has moved with it:
            git writes both logs, with the same message. */
@@ -2153,6 +2156,7 @@ git_cmd_update_ref (git_context *ctx, WORD_LIST *args)
                                     message ? message : "");
             free (head_target);
         }
+        bgit_ref_says = "error: ";
     }
     free (target);
     return rc < 0 ? delete_ref ? 1 : GIT_EXIT_FATAL : 0;
@@ -3016,7 +3020,7 @@ git_path_leaves (const char *prefix, const char *path)
     return 0;
 }
 
-/* What ends in a slash, or in one and a dot, fits no file. A pattern joined
+/* What ends in a slash, or in one and a dot or two, fits no file. A pattern joined
    with where it was written from has to keep that slash, and so has the name of
    something that is there and no folder; a folder needs none. */
 static void
@@ -3024,6 +3028,7 @@ git_spec_keep_slash (const char *tree, const char *path, int literal, char *join
 {
     size_t len = strlen (path), n = strlen (joined);
     int dot = len > 1 && path[len - 1] == '.' && path[len - 2] == '/';
+    if (len > 2 && !strcmp (path + len - 3, "/..")) dot = 1;
     if (!len || (!dot && path[len - 1] != '/') || !n || joined[n - 1] == '/' || n + 1 >= size)
         return;
     if (literal || !strpbrk (path, "*?[")) {
@@ -3069,11 +3074,25 @@ git_paths_read (const git_context *ctx, const char **paths, int n, int names)
             if (!path) exit (GIT_EXIT_FATAL);
             if (top) prefix = "";
         }
-        if (*path == '/' ? tree_len && (strncmp (path, tree, tree_len) ||
+        /* Where a full path leads is worked out before it is held against the
+           tree: TREE/../x is not in it. */
+        const char *said = path;
+        char full[4096];
+        int over = *path == '/' && git_path_leaves ("", path);
+        if (*path == '/' && strstr (path, "/..") && !over) {
+            size_t end = strlen (path);
+            int slash = path[end - 1] == '/' || !strcmp (path + end - 2, "/.") ||
+                        !strcmp (path + end - 3, "/..");
+            *full = '/';
+            if (git_path_join_prefix ("", path, full + 1, sizeof full - 2) < 0) return -1;
+            if (slash && full[1]) strcat (full, "/");
+            path = full;
+        }
+        if (over || (*path == '/' ? tree_len && (strncmp (path, tree, tree_len) ||
                                         (path[tree_len] && path[tree_len] != '/'))
-                         : git_path_leaves (prefix, path))
+                         : git_path_leaves (prefix, path)))
             exit (git_fatal ("%s: '%s' is outside repository at '%s'", paths[i],
-                             path, tree ? tree : ctx->repo.git_dir));
+                             said, tree ? tree : ctx->repo.git_dir));
         /* A full path is one from the top of the tree. */
         if (*path == '/' && !top && tree_len && !strncmp (path, tree, tree_len) &&
             (path[tree_len] == '/' || !path[tree_len])) {
@@ -3806,37 +3825,19 @@ struct git_ls_tree {
     git_context *ctx;
     int recursive, show_trees, dirs_only, name_only, zero, long_form, abbrev;
     int full_name;                /* name everything from the top of the tree */
-    const char *shown_prefix;     /* what to put back in front of a name */
-    struct { const char *name; int slashed; } specs[32];
+    const char *place;            /* the folder the names are said from */
+    char **specs;                 /* from the top; what ends in / is only inside */
     int n_specs;
 };
 
-/* Does one of the paths named cover this one? With none named, all of
-   them are. */
+/* Does SPEC cover PATH, by its name or by a folder above it? */
 static int
-git_ls_tree_matched (const struct git_ls_tree *ls, const char *path)
+git_ls_tree_covers (const char *spec, const char *path)
 {
-    if (!ls->n_specs) return 1;
-    for (int i = 0; i < ls->n_specs; i++) {
-        const char *spec = ls->specs[i].name;
-        size_t len = strlen (spec);
-        if (!ls->specs[i].slashed && !strcmp (path, spec)) return 1;
-        if (!strncmp (path, spec, len) && path[len] == '/') return 1;
-    }
-    return 0;
-}
-
-/* Does one of them name this tree, or something inside it? */
-static int
-git_ls_tree_toward (const struct git_ls_tree *ls, const char *path)
-{
-    size_t len = strlen (path);
-    for (int i = 0; i < ls->n_specs; i++) {
-        const char *spec = ls->specs[i].name;
-        if (!strcmp (spec, path)) return 1;
-        if (!strncmp (spec, path, len) && spec[len] == '/') return 1;
-    }
-    return 0;
+    size_t len = strlen (spec);
+    if (!len) return 1;
+    if (strncmp (path, spec, len)) return 0;
+    return spec[len - 1] == '/' || !path[len] || path[len] == '/';
 }
 
 static void
@@ -3845,9 +3846,15 @@ git_ls_tree_show (struct git_ls_tree *ls, const char *mode, const char *type,
 {
     char end = ls->zero ? '\0' : '\n';
     char quoted[BGIT_QUOTED_PATH], whole[8192];
-    if (ls->shown_prefix && *ls->shown_prefix) {
-        snprintf (whole, sizeof whole, "%s%s", ls->shown_prefix, path);
-        path = whole;
+    if (*ls->place) {
+        /* The folder one is in, and those above it, are ./ and ../ */
+        char folder[4096];
+        size_t len = strlen (path);
+        if (!strncmp (ls->place, path, len) && ls->place[len] == '/') {
+            snprintf (folder, sizeof folder, "%s/", path);
+            path = folder;
+        }
+        path = git_path_from_here (ls->ctx, path, whole, sizeof whole);
     }
     const char *shown = ls->zero ? path
         : bgit_quote_path (path, quoted, sizeof quoted);
@@ -3878,26 +3885,18 @@ git_ls_tree_entry (void *vctx, const char *mode, const char *type,
                    const char *sha, const char *path)
 {
     struct git_ls_tree *ls = vctx;
-    int matched = git_ls_tree_matched (ls, path);
-    if (strcmp (type, "tree")) {
-        if (matched && !ls->dirs_only)
-            git_ls_tree_show (ls, mode, type, sha, path);
-        return 0;
+    size_t len = strlen (path);
+    int tree = !strcmp (type, "tree"), covered = !ls->n_specs, deeper = 0;
+    for (int i = 0; i < ls->n_specs; i++) {
+        covered |= git_ls_tree_covers (ls->specs[i], path);
+        deeper |= tree && !strncmp (ls->specs[i], path, len) && ls->specs[i][len] == '/';
     }
-    if (matched) {
-        /* A tree that was asked for stands for itself, unless -r says to
-           open it. */
-        if (!ls->recursive) {
-            git_ls_tree_show (ls, mode, type, sha, path);
-            return 0;
-        }
-        if (ls->show_trees || ls->dirs_only)
-            git_ls_tree_show (ls, mode, type, sha, path);
-    } else if (ls->n_specs && git_ls_tree_toward (ls, path)) {
-        /* Only passed through on the way to what was asked for. */
-        if (ls->show_trees) git_ls_tree_show (ls, mode, type, sha, path);
-    } else
-        return 0;
+    if (!covered && !deeper) return 0;
+    /* A tree stands for itself, unless -r or a path that goes on opens it. */
+    int open = tree && (ls->recursive || deeper);
+    if (tree ? !open || ls->show_trees || (ls->dirs_only && ls->recursive) : !ls->dirs_only)
+        git_ls_tree_show (ls, mode, type, sha, path);
+    if (!open) return 0;
     char prefix[4096];
     if ((size_t) snprintf (prefix, sizeof prefix, "%s/", path) >= sizeof prefix)
         return 0;
@@ -3905,16 +3904,59 @@ git_ls_tree_entry (void *vctx, const char *mode, const char *type,
                            ls);
 }
 
+/* A path as it was written, from the top of the tree. git knows no patterns
+   here, so of the words in front only "top" and "literal" have a meaning. */
+static char *
+git_ls_tree_spec (const git_context *ctx, const char *place, const char *spec)
+{
+    const char *path = spec;
+    char how[5] = "";
+    int top = 0;
+    if (!*spec)
+        exit (git_fatal ("empty string is not a valid pathspec. please use "
+                         ". instead if you meant to match all paths"));
+    if (!strncmp (spec, ":(attr", 6))
+        exit (git_fatal ("%s: pathspec magic not supported by this command: 'attr'", spec));
+    if (*spec == ':' && !(path = git_spec_magic (spec, how, &top))) exit (GIT_EXIT_FATAL);
+    if (*how) {
+        char words[128];
+        snprintf (words, sizeof words, "%s%s%s", how[2] == 'g' ? ", 'glob'" : "",
+                  how[3] == 'i' ? ", 'icase'" : "",
+                  how[1] == '!' ? ", 'exclude' (mnemonic: '!')" : "");
+        if (*words)
+            exit (git_fatal ("%s: pathspec magic not supported by this command: %s", spec, words + 2));
+    }
+    if (top) return strdup (path);       /* git takes what follows as it is */
+    const char *tree = ctx->repo.work_tree;
+    size_t len = tree ? strlen (tree) : 0;
+    if (*path == '/' && len && !strncmp (path, tree, len) && (path[len] == '/' || !path[len])) {
+        path += len;
+        while (*path == '/') path++;
+        place = "";
+    } else if (*path == '/' || git_path_leaves (place, path))
+        exit (git_fatal ("%s: '%s' is outside repository at '%s'", spec, path,
+                         tree ? tree : ctx->repo.git_dir));
+    char full[8192];
+    if (git_path_join_prefix (place, path, full, sizeof full - 1) < 0) return NULL;
+    const char *last = strrchr (path, '/');
+    last = last ? last + 1 : path;
+    if (*full && (!*last || !strcmp (last, ".") || !strcmp (last, ".."))) strcat (full, "/");
+    return strdup (full);
+}
+
 static int
 git_cmd_ls_tree (git_context *ctx, WORD_LIST *args)
 {
     const char *usage = "git ls-tree [-d] [-r] [-t] [-l] [-z] [--name-only] "
-                        "[--full-name] [--abbrev[=<n>]] <tree-ish> [<path>...]";
+                        "[--full-name] [--full-tree] [--abbrev[=<n>]] <tree-ish> [<path>...]";
     struct git_ls_tree ls;
     memset (&ls, 0, sizeof ls);
     ls.ctx = ctx;
     const char *name = NULL;
-    int no_more = 0;
+    int no_more = 0, full_tree = 0, n_args = 0;
+    for (WORD_LIST *p = args; p; p = p->next) n_args++;
+    char **specs = ls.specs = malloc ((n_args + 1) * sizeof *specs);
+    if (!specs) return git_fatal ("out of memory");
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
@@ -3929,6 +3971,7 @@ git_cmd_ls_tree (git_context *ctx, WORD_LIST *args)
                               !strcmp (w, "--name-status")))
             ls.name_only = 1;
         else if (!no_more && !strcmp (w, "--full-name")) ls.full_name = 1;
+        else if (!no_more && !strcmp (w, "--full-tree")) full_tree = 1;
         else if (!no_more && !strcmp (w, "--abbrev")) ls.abbrev = GIT_ABBREV;
         else if (!no_more && !strncmp (w, "--abbrev=", 9)) {
             ls.abbrev = atoi (w + 9);
@@ -3937,19 +3980,7 @@ git_cmd_ls_tree (git_context *ctx, WORD_LIST *args)
         }
         else if (!no_more && w[0] == '-' && w[1]) return git_usage (usage);
         else if (!name) name = w;
-        else if (ls.n_specs < (int) (sizeof ls.specs / sizeof *ls.specs)) {
-            /* A path written with a trailing slash names what is inside
-               the tree, not the tree itself. */
-            size_t len = strlen (w);
-            int slashed = len && w[len - 1] == '/';
-            char *held = strdup (w);
-            if (!held) return GIT_EXIT_FATAL;
-            while (len && held[len - 1] == '/') held[--len] = '\0';
-            ls.specs[ls.n_specs].name = held;
-            ls.specs[ls.n_specs].slashed = slashed;
-            ls.n_specs++;
-        }
-        else return git_fatal ("too many paths");
+        else specs[ls.n_specs++] = (char *) w;
     }
     if (!name) return git_usage (usage);
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
@@ -3958,18 +3989,15 @@ git_cmd_ls_tree (git_context *ctx, WORD_LIST *args)
     if (git_resolve (ctx, name, id, NULL) < 0 ||
         bgit_peel_to_type (&ctx->odb, id, BGIT_TREE, tree) < 0)
         return git_fatal ("not a tree object");
-    /* Run under a directory of the working tree, git lists that part of the
-       tree and names what it finds from there — unless --full-name asks for
-       the name from the top, which it then puts back in front. */
-    if (*ctx->prefix) {
-        char spec[8192], inside[41];
-        snprintf (spec, sizeof spec, "%s:%.*s", name,
-                  (int) (strlen (ctx->prefix) - 1), ctx->prefix);
-        if (git_resolve (ctx, spec, inside, NULL) < 0 ||
-            bgit_peel_to_type (&ctx->odb, inside, BGIT_TREE, tree) < 0)
-            return 0;                    /* nothing of it is in this tree */
-        ls.shown_prefix = ls.full_name ? ctx->prefix : "";
-    }
+    /* Under a folder of the working tree git lists that part of the tree, and
+       names what it finds from there. */
+    const char *place = full_tree ? "" : ctx->prefix;
+    ls.place = ls.full_name ? "" : place;
+    for (int i = 0; i < ls.n_specs; i++)
+        if (!(specs[i] = git_ls_tree_spec (ctx, place, specs[i])))
+            return git_fatal ("too long a path");
+    if (!ls.n_specs && *place && !(specs[ls.n_specs++] = strdup (place)))
+        return git_fatal ("out of memory");
     if (bgit_tree_walk (&ctx->odb, tree, "", 0, 1, git_ls_tree_entry, &ls) < 0)
         return git_fatal ("cannot read tree %s", tree);
     return 0;
@@ -4515,6 +4543,50 @@ git_specs_settle (git_context *ctx, const struct git_state *state, const char *t
     }
     bgit_index_free_entries (source, n_source);
     return rc;
+}
+
+/* Is a submodule at PATH, in the index or in TREE unless that is empty? */
+static int
+git_spec_module (git_context *ctx, const struct git_state *state, const char *tree,
+                 const char *path, int icase)
+{
+    char id[41];
+    uint32_t mode;
+    for (size_t i = 0; i < state->n_index; i++)
+        if (state->index[i].mode == 0160000 &&
+            !(icase ? strcasecmp (state->index[i].path, path)
+                    : strcmp (state->index[i].path, path)))
+            return 1;
+    return *tree && bgit_tree_find (&ctx->odb, tree, path, id, &mode) == 0 && mode == 0160000;
+}
+
+static const char *git_spec_path (const char *spec);
+
+/* PATHS are to be taken from TREE, or from the index where that is empty. What was
+   GIVEN with a slash at its end, or as . or .., names a folder, whatever is there in
+   the working tree now, and is not to bring a file of that name back in the place of
+   a folder. A submodule can be written with a slash too. */
+static int
+git_specs_slash (git_context *ctx, const struct git_state *state, const char *tree,
+                 const char *const *given, const char **paths, int n)
+{
+    for (int i = 0; i < n; i++) {
+        const char *spec = paths[i], *path = git_spec_path (spec);
+        const char *typed = given[i], *magic = strncmp (typed, ":(", 2) ? NULL : strchr (typed, ')');
+        if (magic) typed = magic + 1;
+        else if (*typed == ':') typed += strspn (typed, ":/!^");
+        const char *slash = strrchr (typed, '/'), *last = slash ? slash + 1 : typed;
+        size_t size = strlen (spec) + 2;
+        if (!*path || !strcmp (path, ".") || path[strlen (path) - 1] == '/' ||
+            (*last && strcmp (last, ".") && strcmp (last, "..")) ||
+            git_spec_module (ctx, state, tree, path, path != spec && spec[3] == 'i'))
+            continue;
+        char *longer = malloc (size);
+        if (!longer) return -1;
+        snprintf (longer, size, "%s/", spec);
+        paths[i] = longer;
+    }
+    return 0;
 }
 
 static void
@@ -7150,7 +7222,8 @@ again:
         }
         if (how->n_paths && !named)
             for (int k = 0; k < how->n_paths; k++)
-                if (git_dir_may_hold (entries[i].path, how->paths[k])) in_there = 1;
+                if (!(*how->paths[k] == GIT_SPEC_MAGIC && how->paths[k][1] == '!') &&
+                    git_dir_may_hold (entries[i].path, how->paths[k])) in_there = 1;
         entries[i].path[len - 1] = '/';
         if (!in_there) continue;
         bgit_status_free (entries, n);
@@ -9437,6 +9510,7 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
     if (!*subject) reflog[strlen (reflog) - 1] = '\0';
     const char *ref = state->branch ? state->branch : "HEAD";
     const char *old = state->have_head ? state->head : "";
+    bgit_ref_says = "fatal: ";
     if (git_hook_ran && !git_head_stands (ctx, state, "fatal: ")) status = GIT_EXIT_FATAL;
     else if (bgit_ref_update (&ctx->repo, ref, commit, old, reflog) < 0)
         status = GIT_EXIT_FATAL;
@@ -13095,15 +13169,23 @@ git_head_detach (git_context *ctx, struct git_state *state, const char *commit,
     char line[42];
     int len = snprintf (line, sizeof line, "%s\n", commit);
     if (bgit_lock_write (&lock, line, (size_t) len) < 0 ||
+        (message && bgit_reflog_append (&ctx->repo, "HEAD",
+                                        state->have_head ? state->head : NULL, commit,
+                                        message) < 0) ||
         bgit_lock_commit (&lock) < 0) {
         bgit_lock_rollback (&lock);
         return -1;
     }
-    if (message)
-        bgit_reflog_append (&ctx->repo, "HEAD",
-                            state->have_head ? state->head : NULL, commit,
-                            message);
     return 0;
+}
+
+/* Put HEAD on the branch REF, which holds NOW. A move that cannot be noted is not made. */
+static int
+git_head_attach (git_context *ctx, const char *ref, const char *was, const char *now,
+                 const char *message)
+{
+    if (bgit_reflog_append (&ctx->repo, "HEAD", was, now, message) < 0) return -1;
+    return bgit_symref_write (&ctx->repo, "HEAD", ref, NULL);
 }
 
 /* What a move says for itself: nothing, or the lines git says about it.
@@ -13650,20 +13732,23 @@ git_switch_to_saying (git_context *ctx, struct git_state *state,
         git_detached_advice (target);
     }
 
+    bgit_ref_says = "fatal: ";
     if (git_switch_makes &&
         bgit_ref_update (&ctx->repo, ref, commit, NULL, git_switch_makes->message) < 0)
         return GIT_EXIT_FATAL;
+    bgit_ref_says = "error: ";
     char from[128], message[1200];
     git_head_label (state, from, sizeof from);
     snprintf (message, sizeof message, "checkout: moving from %s to %s", from,
               target);
     if (is_branch && !detach) {
-        if (bgit_symref_write (&ctx->repo, "HEAD", ref, NULL) < 0)
-            return GIT_EXIT_FATAL;
-        bgit_reflog_append (&ctx->repo, "HEAD", state->have_head ? state->head : NULL,
-                            commit, message);
-    } else if (git_head_detach (ctx, state, commit, message) < 0)
-        return GIT_EXIT_FATAL;
+        if (git_head_attach (ctx, ref, state->have_head ? state->head : NULL, commit,
+                             message) < 0)
+            return git_fatal ("unable to update HEAD");
+    } else {
+        bgit_ref_says = "fatal: update_ref failed for ref 'HEAD': ";
+        if (git_head_detach (ctx, state, commit, message) < 0) return GIT_EXIT_FATAL;
+    }
     if (announce & GIT_SAY_MOVE) {
         fflush (stdout);
         /* Where HEAD was, when it was on nothing but a commit and is about
@@ -14059,17 +14144,21 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
             status = git_fatal ("unable to read tree (%s)", id);
             goto done;
         }
-        if (git_specs_settle (ctx, &state, tree, paths, n_paths) < 0) {
-            status = git_fatal ("cannot read the paths");
+        if (target) git_convert_goal (ctx, target, id);
+        const char *staged[n_paths];
+        if (git_specs_slash (ctx, &state, tree, given, paths, n_paths) < 0 ||
+            !memcpy (staged, paths, (size_t) n_paths * sizeof *paths) ||
+            git_specs_settle (ctx, &state, tree, paths, n_paths) < 0) {
+            status = git_fatal ("out of memory");
             goto done;
         }
-        if (target) git_convert_goal (ctx, target, id);
         bgit_checkout_given = given;
+        bgit_checkout_staged = staged;
         int rc = bgit_checkout_paths (&ctx->repo, &ctx->odb,
                                       target ? tree : NULL, &state.index,
                                       &state.n_index, paths,
                                       (size_t) n_paths, target != NULL, 1);
-        bgit_checkout_given = NULL;
+        bgit_checkout_given = bgit_checkout_staged = NULL;
         if (rc < 0 || git_index_store (ctx, state.index, state.n_index) < 0)
             status = rc == -2 ? 1 : GIT_EXIT_FATAL;
         else if (!quiet && !dashes) {
@@ -14151,7 +14240,7 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
                         "[-s <tree> | --source=<tree>] <path>...";
     int staged = 0, worktree = 0, no_more = 0;
     const char *source = NULL;
-    const char *paths[git_words (args)], *given[git_words (args)];
+    const char *paths[git_words (args)], *given[git_words (args)], *whole[git_words (args)];
     int n_paths = 0;
 
     for (WORD_LIST *p = args; p; p = p->next) {
@@ -14193,13 +14282,16 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
         if (source) git_convert_goal (ctx, source, id);
         have_tree = 1;
     }
-    if (git_specs_settle (ctx, &state, tree, paths, n_paths) < 0) {
+    if (git_specs_slash (ctx, &state, tree, given, paths, n_paths) < 0 ||
+        !memcpy (whole, paths, (size_t) n_paths * sizeof *paths) ||
+        git_specs_settle (ctx, &state, tree, paths, n_paths) < 0) {
         status = git_fatal ("cannot read the paths");
         goto done;
     }
     /* Staging a path back means the index follows the tree, and a path the
        tree does not have leaves the index altogether. */
     bgit_checkout_given = given;
+    bgit_checkout_staged = whole;
     int rc = staged
         ? bgit_reset_paths (&ctx->repo, &ctx->odb, have_tree ? tree : NULL,
                             &state.index, &state.n_index, paths,
@@ -14207,7 +14299,7 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
         : bgit_checkout_paths (&ctx->repo, &ctx->odb, have_tree ? tree : NULL,
                                &state.index, &state.n_index, paths,
                                (size_t) n_paths, 0, worktree);
-    bgit_checkout_given = NULL;
+    bgit_checkout_given = bgit_checkout_staged = NULL;
     if (rc < 0 || git_index_store (ctx, state.index, state.n_index) < 0)
         status = rc == -2 ? 1 : GIT_EXIT_FATAL;
     if (!status) {
@@ -14269,7 +14361,7 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
                         "[<commit>] [-- <path>...]";
     int soft = 0, hard = 0, merge = 0, keep = 0, no_more = 0, quiet = 0;
     const char *commit_name = NULL;
-    const char *paths[git_words (args)];
+    const char *paths[git_words (args)], *given[git_words (args)];
     int n_paths = 0;
 
     for (WORD_LIST *p = args; p; p = p->next) {
@@ -14303,6 +14395,7 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
             commit_name = NULL;
         }
     }
+    memcpy (given, paths, (size_t) n_paths * sizeof *paths);
     /* A path was written from where the command was run. */
     if (git_paths_from_here (ctx, paths, n_paths) < 0)
         return git_fatal ("too many paths");
@@ -14319,7 +14412,8 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
         git_path_known (ctx, &state, commit_name) &&
         n_paths < (int) (sizeof paths / sizeof *paths)) {
         memmove (&paths[1], &paths[0], (size_t) n_paths * sizeof *paths);
-        paths[0] = commit_name;
+        memmove (&given[1], &given[0], (size_t) n_paths * sizeof *given);
+        paths[0] = given[0] = commit_name;
         n_paths++;
         commit_name = NULL;
     }
@@ -14372,6 +14466,10 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
     git_convert_goal (ctx, target, commit);
 
     if (n_paths) {
+        if (git_specs_slash (ctx, &state, tree, given, paths, n_paths) < 0) {
+            status = git_fatal ("out of memory");
+            goto done;
+        }
         /* Only the index moves: the files are left alone. A pathspec that
            names nothing is not an error here, as it is for restore. */
         if (bgit_reset_paths (&ctx->repo, &ctx->odb, tree, &state.index,
@@ -14471,11 +14569,13 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
     int moved = !state.have_head || strcmp (state.head, commit) != 0;
     /* Changes put aside for a rebase or a merge are no reset of the user's. */
     if (state.have_head && !git_autostash_kept) git_orig_head (ctx, state.head);
-    if (moved && bgit_ref_update (&ctx->repo, ref, commit, NULL, message) < 0)
+    bgit_ref_says = "error: update_ref failed for ref 'HEAD': ";
+    if ((moved && bgit_ref_update (&ctx->repo, ref, commit, NULL, message) < 0) ||
+        (state.branch && !git_autostash_kept &&
+         bgit_reflog_append (&ctx->repo, "HEAD", state.have_head ? state.head : NULL,
+                             commit, message) < 0))
         status = 1;
-    if (!status && state.branch && !git_autostash_kept)
-        bgit_reflog_append (&ctx->repo, "HEAD", state.have_head ? state.head : NULL,
-                            commit, message);
+    bgit_ref_says = "error: ";
     /* Whatever was in progress is over: the next commit is no merge. */
     if (!status && !git_autostash_kept) {
         static const char *const over[] = { "MERGE_HEAD", "MERGE_MODE", "MERGE_MSG",
@@ -18791,6 +18891,11 @@ struct git_archive {
     const char *base;           /* the folder it was run in, or "" */
     int outside;                /* a path fits something that is not in there */
     const char *commit;         /* the one archived, or "" */
+    z_stream *gzip;             /* what is put out goes through it */
+    int zip, level;             /* a zip archive; and its level, -1 for the usual one */
+    unsigned umask;
+    unsigned char *directory;   /* the list at the end of a zip archive */
+    size_t directory_len, directory_cap, n_entries;
 };
 
 /* Does an attribute that is only NAME hold for PATH in the archived tree?
@@ -18806,12 +18911,34 @@ git_tar_octal (char *field, size_t n, unsigned long long value)
     snprintf (field, n, "%0*llo", (int) n - 1, value);
 }
 
+/* Send DATA through the compression; without DATA that is the end of it. */
+static void
+git_archive_gzip (struct git_archive *ar, const void *data, size_t len)
+{
+    unsigned char out[16384];
+    int rc;
+    ar->gzip->next_in = (unsigned char *) data;
+    do {
+        size_t some = len < 1U << 30 ? len : 1U << 30;
+        ar->gzip->avail_in = (uInt) some;
+        len -= some;
+        do {
+            ar->gzip->next_out = out;
+            ar->gzip->avail_out = sizeof out;
+            rc = deflate (ar->gzip, data ? Z_NO_FLUSH : Z_FINISH);
+            size_t n = sizeof out - ar->gzip->avail_out;
+            if (n && fwrite (out, 1, n, ar->out) != n) { ar->failed = errno ? errno : EIO; return; }
+        } while (data ? !ar->gzip->avail_out : rc == Z_OK);
+    } while (len);
+}
+
 static void
 git_tar_put (struct git_archive *ar, const void *data, size_t len)
 {
-    if (ar->failed) return;
-    if (fwrite (data, 1, len, ar->out) != len) { ar->failed = errno ? errno : EIO; return; }
-    ar->written += len;
+    if (ar->failed || !len) return;
+    if (ar->gzip) git_archive_gzip (ar, data, len);
+    else if (fwrite (data, 1, len, ar->out) != len) ar->failed = errno ? errno : EIO;
+    if (!ar->failed) ar->written += len;
 }
 
 /* Pad what has just been written out to the next 512-byte block. */
@@ -18943,13 +19070,181 @@ git_archive_seen (void *data, const char *mode, const char *type,
     struct git_archive *ar = data;
     (void) mode; (void) sha;
     int inside = !strncmp (path, ar->base, strlen (ar->base));
-    if (!inside && !strcmp (type, "tree") && git_archive_leads (ar, path)) return 0;
+    if (!inside && !strcmp (type, "tree") && git_archive_leads (ar, path)) {
+        /* The folder one is in counts for what is only to be left out. */
+        for (int i = 0; i < ar->n_paths && strlen (path) + 1 == strlen (ar->base); i++)
+            if (!strncmp (ar->paths[i], "\001!", 2) && !git_path_in_spec (path, ar->paths[i]))
+                ar->seen[i] = 1;
+        return 0;
+    }
     for (int i = 0; i < ar->n_paths; i++) {
         if ((ar->seen[i] && inside) || !git_path_named (path, ar->paths + i, 1)) continue;
         ar->seen[i] = 1;
         if (!inside && !ar->outside) ar->outside = i + 1;
     }
     return 0;
+}
+
+/* Put the low BYTES bytes of VALUE at AT, the lowest one first. */
+static unsigned char *
+git_zip_number (unsigned char *at, unsigned long long value, int bytes)
+{
+    for (; bytes--; value >>= 8) *at++ = (unsigned char) value;
+    return at;
+}
+
+/* Is this name one with bytes above 127, and good UTF-8? -1 where it is not. */
+static int
+git_zip_utf8 (const char *name)
+{
+    int more = 0, high = 0;
+    for (const unsigned char *c = (const unsigned char *) name; *c; c++) {
+        if (more) {
+            if ((*c & 0xc0) != 0x80) return -1;
+            more--;
+        } else if (*c >= 0x80) {
+            high = 1;
+            if (*c >= 0xc2 && *c < 0xe0) more = 1;
+            else if ((*c & 0xf0) == 0xe0) more = 2;
+            else if (*c >= 0xf0 && *c < 0xf5) more = 3;
+            else return -1;
+        }
+    }
+    return more ? -1 : high;
+}
+
+/* One entry of a zip archive: a header and the content, and the same header
+   again for the list at the end. MODE is git's own. */
+static void
+git_zip_entry (struct git_archive *ar, const char *path, unsigned mode,
+               const unsigned char *content, size_t len)
+{
+    unsigned char head[30], extra[9], *packed = NULL, *at;
+    size_t name_len = strlen (path), kept = len, need = 46 + name_len + sizeof extra;
+    unsigned long long offset = ar->written;
+    int folder = (mode & 0170000) == 0040000, link = (mode & 0170000) == 0120000;
+    int unix_mode = link || (mode & 0111 && !folder), method = 0, utf8 = git_zip_utf8 (path);
+    if (ar->failed) return;
+    if (len > 0xfffffffeULL || offset > 0xfffffffeULL) { ar->failed = EFBIG; return; }
+    if (utf8 < 0) fprintf (stderr, "warning: path is not valid UTF-8: %s\n", path);
+    if (len && ar->level && !link) {
+        z_stream z;
+        memset (&z, 0, sizeof z);
+        if (deflateInit2 (&z, ar->level, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY) != Z_OK) { ar->failed = ENOMEM; return; }
+        size_t bound = deflateBound (&z, len);
+        packed = xmalloc (bound);
+        z.next_in = (unsigned char *) content;
+        z.avail_in = (uInt) len;
+        z.next_out = packed;
+        z.avail_out = bound > UINT_MAX ? UINT_MAX : (uInt) bound;
+        if (deflate (&z, Z_FINISH) == Z_STREAM_END && z.total_out < len) {
+            method = 8;
+            kept = z.total_out;
+        }
+        deflateEnd (&z);
+    }
+    struct tm tm;
+    memset (&tm, 0, sizeof tm);
+    tzset ();
+    localtime_r (&ar->when, &tm);
+    unsigned long crc = crc32 (0, NULL, 0);
+    for (size_t done = 0; done < len; ) {
+        size_t some = len - done < 1U << 30 ? len - done : 1U << 30;
+        crc = crc32 (crc, content + done, (uInt) some);
+        done += some;
+    }
+    at = git_zip_number (head, 0x04034b50, 4);
+    at = git_zip_number (at, 10, 2);
+    at = git_zip_number (at, utf8 > 0 ? 0x800 : 0, 2);
+    at = git_zip_number (at, method, 2);
+    at = git_zip_number (at, tm.tm_sec / 2 + tm.tm_min * 32 + tm.tm_hour * 2048, 2);
+    at = git_zip_number (at, tm.tm_mday + (tm.tm_mon + 1) * 32 + (tm.tm_year - 80) * 512, 2);
+    at = git_zip_number (at, crc, 4);
+    at = git_zip_number (at, kept, 4);
+    at = git_zip_number (at, len, 4);
+    at = git_zip_number (at, name_len, 2);
+    git_zip_number (at, sizeof extra, 2);
+    at = git_zip_number (extra, 0x5455, 2);         /* the time in seconds */
+    at = git_zip_number (at, 5, 2);
+    at = git_zip_number (at, 1, 1);
+    git_zip_number (at, (unsigned long long) ar->when, 4);
+    git_tar_put (ar, head, sizeof head);
+    git_tar_put (ar, path, name_len);
+    git_tar_put (ar, extra, sizeof extra);
+    git_tar_put (ar, method ? packed : content, kept);
+    free (packed);
+    if (ar->directory_len + need > ar->directory_cap) {
+        ar->directory_cap = (ar->directory_len + need) * 2;
+        ar->directory = xrealloc (ar->directory, ar->directory_cap);
+    }
+    size_t look = len < 8000 ? len : 8000;
+    at = git_zip_number (ar->directory + ar->directory_len, 0x02014b50, 4);
+    at = git_zip_number (at, unix_mode ? 0x0317 : 0, 2);
+    memcpy (at, head + 4, sizeof head - 4);
+    at = git_zip_number (at + sizeof head - 4, 0, 4);  /* no comment, the first disk */
+    at = git_zip_number (at, !folder && !(look && memchr (content, 0, look)), 2);   /* a text */
+    at = git_zip_number (at, unix_mode ? (unsigned long long) (link ? mode | 0777 : mode) << 16
+                                       : folder ? 16 : 0, 4);
+    at = git_zip_number (at, offset, 4);
+    memcpy (at, path, name_len);
+    memcpy (at + name_len, extra, sizeof extra);
+    ar->directory_len += need;
+    ar->n_entries++;
+}
+
+/* The list of all entries, and where it is. */
+static void
+git_zip_end (struct git_archive *ar)
+{
+    unsigned char end[98], *at = end;
+    unsigned long long start = ar->written, n = ar->n_entries, len = ar->directory_len;
+    git_tar_put (ar, ar->directory, ar->directory_len);
+    if (n >= 0xffff || start >= 0xffffffffULL || len >= 0xffffffffULL) {
+        unsigned long long here = ar->written;      /* the wider form in front */
+        at = git_zip_number (at, 0x06064b50, 4);
+        at = git_zip_number (at, 44, 8);
+        at = git_zip_number (at, 45, 2);
+        at = git_zip_number (at, 45, 2);
+        at = git_zip_number (at, 0, 8);
+        at = git_zip_number (at, n, 8);
+        at = git_zip_number (at, n, 8);
+        at = git_zip_number (at, len, 8);
+        at = git_zip_number (at, start, 8);
+        at = git_zip_number (at, 0x07064b50, 4);
+        at = git_zip_number (at, 0, 4);
+        at = git_zip_number (at, here, 8);
+        at = git_zip_number (at, 1, 4);
+    }
+    at = git_zip_number (at, 0x06054b50, 4);
+    at = git_zip_number (at, 0, 4);
+    at = git_zip_number (at, n < 0xffff ? n : 0xffff, 2);
+    at = git_zip_number (at, n < 0xffff ? n : 0xffff, 2);
+    at = git_zip_number (at, len < 0xffffffffULL ? len : 0xffffffffULL, 4);
+    at = git_zip_number (at, start < 0xffffffffULL ? start : 0xffffffffULL, 4);
+    at = git_zip_number (at, strlen (ar->commit), 2);
+    git_tar_put (ar, end, (size_t) (at - end));
+    git_tar_put (ar, ar->commit, strlen (ar->commit));
+}
+
+/* One entry in the format that was asked for. MODE is git's own. */
+static void
+git_archive_put (struct git_archive *ar, const char *path, const char *id, unsigned mode,
+                 const unsigned char *content, size_t len)
+{
+    if (ar->zip) git_zip_entry (ar, path, mode, content, len);
+    else if ((mode & 0170000) == 0040000)
+        git_tar_entry (ar, path, id, 0777 & ~ar->umask, 0, '5', NULL);
+    else if ((mode & 0170000) == 0120000) {
+        char *target = xmalloc (len + 1);
+        memcpy (target, content, len);
+        target[len] = '\0';
+        git_tar_entry (ar, path, id, 0777, 0, '2', target);
+        free (target);
+    } else {
+        git_tar_entry (ar, path, id, ((mode & 0111) ? 0777 : 0666) & ~ar->umask, len, '0', NULL);
+        git_tar_put (ar, content, len);
+        git_tar_pad (ar, len);
+    }
 }
 
 /* The folders above PATH that have no entry yet get one, now that something
@@ -18967,7 +19262,7 @@ git_archive_folders (struct git_archive *ar, const char *path)
         char full[8192];
         snprintf (full, sizeof full, "%s%.*s/", ar->prefix ? ar->prefix : "",
                   (int) (slash - path - base), path + base);
-        git_tar_entry (ar, full, ar->ids[depth], 0775, 0, '5', NULL);
+        git_archive_put (ar, full, ar->ids[depth], 0040000, NULL, 0);
     }
     const char *end = strrchr (path, '/');
     free (ar->folder);
@@ -19013,8 +19308,7 @@ git_archive_entry (void *data, const char *mode, const char *type,
         if ((size_t) snprintf (directory, sizeof directory, "%s/", full) >=
             sizeof directory)
             return -1;
-        /* git hands a directory 0777 and takes the umask off it. */
-        git_tar_entry (ar, directory, sha, 0775, 0, '5', NULL);
+        git_archive_put (ar, directory, sha, 0040000, NULL, 0);
         return 0;
     }
     if (!git_archive_wanted (ar, path)) return 0;
@@ -19024,36 +19318,149 @@ git_archive_entry (void *data, const char *mode, const char *type,
     size_t len = 0;
     if (bgit_odb_read (&ar->ctx->odb, sha, &kind, &content, &len) < 0)
         return -1;
-    if ((value & 0170000) == 0120000) {
-        char *target = xmalloc (len + 1);
-        memcpy (target, content, len);
-        target[len] = '\0';
-        git_tar_entry (ar, full, sha, 0777, 0, '2', target);
-        free (target);
-    } else {
-        /* A file comes out 0666 or 0777 by its executable bit, less the
-           umask, which is git's own reading of it. */
-        unsigned out_mode = ((value & 0111) ? 0777 : 0666) & ~0002u;
+    if ((value & 0170000) != 0120000) {
         if (bgit_convert_out)
             bgit_convert_out (path, sha, BGIT_CONVERT_NAMED, &content, &len);
         if (*ar->commit && git_archive_asks (path, 0, "export-subst"))
             git_archive_subst (ar->commit, &content, &len);
-        git_tar_entry (ar, full, sha, out_mode, len, '0', NULL);
-        git_tar_put (ar, content, len);
-        git_tar_pad (ar, len);
     }
+    git_archive_put (ar, full, sha, (unsigned) value, content, len);
     free (content);
     return ar->failed ? -1 : 0;
+}
+
+/* The formats there are: tar, the two of gzip, those that tar.<name>.command
+   sets, and zip. Give the name that comes at place I, and its command where the
+   user set one, or NULL behind the last. */
+static const char *
+git_archive_name (const bgit_config *cfg, size_t i, char *name, size_t size, const char **command)
+{
+    static const char *const own[] = { "tar", "tgz", "tar.gz" };
+    *command = NULL;
+    if (i < 3) {
+        char key[32];
+        snprintf (key, sizeof key, "tar.%s.command", own[i]);
+        *command = i ? bgit_config_get (cfg, key) : NULL;
+        if (*command && !strcmp (*command, "git archive gzip")) *command = NULL;
+        return own[i];
+    }
+    size_t at = 3;
+    for (size_t k = 0; k < cfg->n; k++) {
+        const char *key = cfg->entries[k].key;
+        size_t len = strlen (key);
+        if (len < 13 || strncmp (key, "tar.", 4) || strcmp (key + len - 8, ".command") || len - 12 >= size)
+            continue;
+        snprintf (name, size, "%.*s", (int) (len - 12), key + 4);
+        int known = 0;
+        for (int o = 0; o < 3; o++) known |= !strcmp (name, own[o]);
+        for (size_t before = 0; before < k && !known; before++) known = !strcmp (cfg->entries[before].key, key);
+        if (known || at++ < i) continue;
+        *command = bgit_config_get (cfg, key);
+        if (!*command) *command = "";
+        return name;
+    }
+    return at == i ? "zip" : NULL;
+}
+
+static void
+git_archive_list (const bgit_config *cfg)
+{
+    char held[512];
+    const char *name, *command;
+    for (size_t i = 0; (name = git_archive_name (cfg, i, held, sizeof held, &command)); i++) puts (name);
+}
+
+/* Which one is it, by its name or else by how the file is called? 't'ar, 'g'zip,
+   'z'ip, 'c' for a command of the user's, or 0 for a name nobody knows. */
+static int
+git_archive_format (const bgit_config *cfg, const char *format, const char *output, const char **command)
+{
+    char held[512];
+    const char *name;
+    size_t len = output ? strlen (output) : 0;
+    for (size_t i = 0; (name = git_archive_name (cfg, i, held, sizeof held, command)); i++) {
+        size_t n = strlen (name);
+        if (format ? strcmp (format, name)
+                   : len < n + 2 || output[len - n - 1] != '.' || strcmp (output + len - n, name)) continue;
+        return *command ? 'c' : !i ? 't' : i < 3 ? 'g' : 'z';
+    }
+    *command = NULL;
+    return format ? 0 : 't';
+}
+
+/* tar.umask: what is taken off the modes. */
+static unsigned
+git_archive_umask (const bgit_config *cfg)
+{
+    const char *value = bgit_config_get (cfg, "tar.umask");
+    if (!value || !*value) return 0002;
+    if (!strcmp (value, "user")) {
+        mode_t mask = umask (0);
+        umask (mask);
+        return mask;
+    }
+    return (unsigned) strtoul (value, NULL, 0) & 0777;
+}
+
+/* A command of the user's that the archive is sent through. */
+struct git_archive_filter {
+    char *command;
+    pid_t child;
+};
+
+static FILE *
+git_archive_filter_start (struct git_archive_filter *filter, git_context *ctx, const char *command,
+                          int level, FILE *out)
+{
+    int ends[2];
+    filter->command = xmalloc (strlen (command) + 24);
+    if (level < 0) strcpy (filter->command, command);
+    else sprintf (filter->command, "%s -%d", command, level);
+    fflush (out);
+    fflush (stderr);
+    if (pipe2 (ends, O_CLOEXEC) < 0 || (filter->child = fork ()) < 0) return NULL;
+    if (!filter->child) {
+        git_restore_caller_pipe ();
+        if (dup2 (ends[0], 0) < 0 || dup2 (fileno (out), 1) < 0 ||
+            (ctx->repo.work_tree && chdir (ctx->repo.work_tree) < 0)) _exit (127);
+        git_child_variable ("GIT_PREFIX", ctx->prefix);
+        git_settings_environment ();
+        array_needs_making = 1;
+        maybe_make_export_env ();
+        const char *argv[] = { "bash", "--noprofile", "--norc", "-c", filter->command,
+                               filter->command, NULL };
+        execve ("/proc/self/exe", (char *const *) argv, export_env);
+        _exit (127);
+    }
+    close (ends[0]);
+    return fdopen (ends[1], "w");
+}
+
+/* Close it and wait for its end. Returns 0, or the status to end with. */
+static int
+git_archive_filter_end (struct git_archive_filter *filter, struct git_archive *ar)
+{
+    int status = 0;
+    if (fclose (ar->out) == EOF && !ar->failed) ar->failed = errno ? errno : EIO;
+    while (bos_waitpid (filter->child, &status, 0) < 0 && errno == EINTR) ;
+    int sig = WIFSIGNALED (status) ? WTERMSIG (status) : 0;
+    /* It read no further: git gets the signal of the pipe there. */
+    if (ar->failed == EPIPE) return 128 + SIGPIPE;
+    if (sig && sig != SIGINT && sig != SIGQUIT && sig != SIGPIPE)
+        fprintf (stderr, "error: %s died of signal %d\n", filter->command, sig);
+    if (status) return git_fatal ("'%s' filter reported error", filter->command);
+    free (filter->command);
+    return 0;
 }
 
 static int
 git_cmd_archive (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git archive [--format=tar] [--prefix=<prefix>] "
-                        "[-o <file>] [-l | --list] [--worktree-attributes] <tree-ish> [<path>...]";
+    const char *usage = "git archive [--format=<format>] [--prefix=<prefix>] "
+                        "[-o <file>] [-<level>] [-l | --list] [--worktree-attributes] <tree-ish> [<path>...]";
     const char *format = NULL, *prefix = NULL, *output = NULL, *name = NULL;
     const char *paths[git_words (args)];
-    int n_paths = 0, list = 0, after_dashes = 0, worktree = 0;
+    int n_paths = 0, list = 0, after_dashes = 0, worktree = 0, level = -1;
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
         if (after_dashes) {
@@ -19067,7 +19474,11 @@ git_cmd_archive (git_context *ctx, WORD_LIST *args)
         else if (!strcmp (w, "--format") && p->next) { format = p->next->word->word; p = p->next; }
         else if (!strncmp (w, "--prefix=", 9)) prefix = w + 9;
         else if (!strcmp (w, "-o") && p->next) { output = p->next->word->word; p = p->next; }
+        else if (!strncmp (w, "-o", 2) && w[2]) output = w + 2;
+        else if (!strcmp (w, "--output") && p->next) { output = p->next->word->word; p = p->next; }
         else if (!strncmp (w, "--output=", 9)) output = w + 9;
+        else if (*w == '-' && w[1] && strspn (w + 1, "0123456789") == strlen (w + 1) && strlen (w) < 9)
+            level = atoi (w + 1);
         else if (!strcmp (w, "--worktree-attributes")) worktree = 1;
         else if (!strcmp (w, "-v") || !strcmp (w, "--verbose")) ;
         else if (w[0] == '-' && w[1]) return git_usage (usage);
@@ -19076,18 +19487,27 @@ git_cmd_archive (git_context *ctx, WORD_LIST *args)
             paths[n_paths++] = w;
     }
     if (list) {
-        printf ("tar\n");
+        /* Outside a repository there are still the user's settings. */
+        bgit_repo here;
+        if (bgit_repo_discover (".", &here) == 0) {
+            bgit_repo_release (&here);
+            if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+        } else if (bgit_config_load (&ctx->cfg, NULL, git_overrides, git_n_overrides) < 0)
+            return GIT_EXIT_FATAL;
+        git_archive_list (&ctx->cfg);
         return 0;
     }
     if (!name) return git_usage (usage);
-    if (format && strcmp (format, "tar")) {
-        if (!strcmp (format, "zip") || !strcmp (format, "tgz") ||
-            !strcmp (format, "tar.gz"))
-            return git_fatal ("this build's git archive writes tar, not %s",
-                              format);
-        return git_fatal ("Unknown archive format '%s'", format);
-    }
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
+    const char *command = NULL;
+    int kind = git_archive_format (&ctx->cfg, format, output, &command);
+    if (!kind) return git_fatal ("Unknown archive format '%s'", format);
+    if (level >= 0 && (kind == 't' || (kind == 'z' && level > 9)))
+        return git_fatal ("Argument not supported for format '%s': -%d", kind == 't' ? "tar" : "zip", level);
+    if (kind == 'g' && level > 9)
+        return git_fatal ("deflateInit2: stream consistency error (no message)");
+    if (kind == 'c' && !*command && level < 0)
+        return git_fatal ("unable to start '' filter: %s", strerror (ENOENT));
     /* A path was written from where the command was run. */
     const char *said[n_paths + 1];
     memcpy (said, paths, (size_t) n_paths * sizeof *paths);
@@ -19110,6 +19530,9 @@ git_cmd_archive (git_context *ctx, WORD_LIST *args)
     ar.paths = paths;
     ar.n_paths = n_paths;
     ar.when = time (NULL);
+    ar.zip = kind == 'z';
+    ar.level = level;
+    ar.umask = git_archive_umask (&ctx->cfg);
     char commit[41] = "";
     if (type == BGIT_COMMIT || type == BGIT_TAG) {
         if (bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, commit) < 0 ||
@@ -19135,7 +19558,7 @@ git_cmd_archive (git_context *ctx, WORD_LIST *args)
         if (bgit_tree_walk (&ctx->odb, tree, "", 1, 1, git_archive_seen, &ar) < 0)
             return git_fatal ("cannot read %s", name);
         for (int i = 0; i < n_paths; i++)
-            if (!seen[i] && strncmp (paths[i], "\001!", 2))
+            if (!seen[i])
                 return git_fatal ("pathspec '%s' did not match any files", said[i]);
         if (ar.outside)
             return git_fatal ("pathspec '%s' matches files outside the current directory",
@@ -19146,11 +19569,22 @@ git_cmd_archive (git_context *ctx, WORD_LIST *args)
     ar.out = stdout;
     if (output) {
         ar.out = fopen (output, "w");
-        if (!ar.out) return git_fatal ("cannot create %s", output);
+        if (!ar.out)
+            return git_fatal ("could not open '%s' for writing: %s", output, strerror (errno));
     }
+    FILE *last = ar.out;
+    struct git_archive_filter filter = { NULL, 0 };
+    z_stream gzip;
+    if (kind == 'g') {
+        memset (&gzip, 0, sizeof gzip);
+        if (deflateInit2 (&gzip, level, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK)
+            return git_fatal ("out of memory");
+        ar.gzip = &gzip;
+    } else if (kind == 'c' && !(ar.out = git_archive_filter_start (&filter, ctx, command, level, last)))
+        return git_fatal ("unable to start '%s' filter: %s", command, strerror (errno));
     /* A commit says which one it was, in a header the whole archive
        carries. */
-    if (*commit) {
+    if (*commit && !ar.zip) {
         char record[128];
         int wrote = snprintf (record, sizeof record, "52 comment=%s\n", commit);
         git_tar_header (&ar, "pax_global_header", NULL, 0100666,
@@ -19162,17 +19596,31 @@ git_cmd_archive (git_context *ctx, WORD_LIST *args)
        everything; one that does not is only a string in front of each
        name. */
     if (prefix && *prefix && prefix[strlen (prefix) - 1] == '/')
-        git_tar_entry (&ar, prefix, tree, 0775, 0, '5', NULL);
+        git_archive_put (&ar, prefix, tree, 0040000, NULL, 0);
     int rc = bgit_tree_walk (&ctx->odb, tree, "", 1, 1, git_archive_entry, &ar);
     free (ar.folder);
     free (ar.ids);
-    /* Two empty blocks end it, and the whole is rounded to twenty. */
-    static const char zeros[512];
-    git_tar_put (&ar, zeros, 512);
-    git_tar_put (&ar, zeros, 512);
-    while (!ar.failed && ar.written % 10240) git_tar_put (&ar, zeros, 512);
+    if (ar.zip) git_zip_end (&ar);
+    else {
+        /* Two empty blocks end it, and the whole is rounded to twenty. */
+        static const char zeros[512];
+        git_tar_put (&ar, zeros, 512);
+        git_tar_put (&ar, zeros, 512);
+        while (!ar.failed && ar.written % 10240) git_tar_put (&ar, zeros, 512);
+    }
+    free (ar.directory);
+    if (ar.gzip) {
+        if (!ar.failed) git_archive_gzip (&ar, NULL, 0);
+        deflateEnd (ar.gzip);
+    }
+    if (kind == 'c') {
+        int ended = git_archive_filter_end (&filter, &ar);
+        if (ended) return ended;
+    }
     /* The last piece is only written now, and a full disk may tell it here. */
-    if ((output ? fclose (ar.out) : fflush (stdout)) == EOF && !ar.failed) ar.failed = errno ? errno : EIO;
+    if ((output ? fclose (last) : fflush (stdout)) == EOF && !ar.failed) ar.failed = errno ? errno : EIO;
+    if (ar.failed == EFBIG && ar.zip)
+        return git_fatal ("this git writes no zip archive of 4 GiB or more");
     if (ar.failed > 1) return git_fatal ("write error: %s", strerror (ar.failed));
     if (rc < 0 || ar.failed) return git_fatal ("cannot write the archive");
     return 0;
@@ -21383,6 +21831,7 @@ git_cmd_grep (git_context *ctx, WORD_LIST *args)
        directory it was run in and names what it finds from there. */
     if (git_paths_from_here (ctx, paths, n_paths) < 0)
         return git_fatal ("too many paths");
+    git_spec_place = ctx->prefix;
     if (*ctx->prefix && !n_paths) {
         paths[n_paths++] = ".";
         if (git_paths_from_here (ctx, paths, 1) < 0) return git_fatal ("too many paths");
@@ -21809,7 +22258,7 @@ git_rm_match (const char *path, const char *spec)
     if (!strcmp (path, plain)) return 3;
     if (!git_path_in_spec (path, spec)) return 0;
     return !len || !strcmp (plain, ".") ||
-           (!strncasecmp (path, plain, len) && path[len] == '/') ? 1 : 2;
+           (!strncasecmp (path, plain, len) && (path[len] == '/' || plain[len - 1] == '/')) ? 1 : 2;
 }
 
 /* Name the files of one kind that git rm leaves alone, and say why. */
@@ -21860,7 +22309,7 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
                         "[--ignore-unmatch] [--sparse] [-q | --quiet] [--] <path>...";
     int cached = 0, no_more = 0, quiet = 0, force = 0, recursive = 0;
     int dry_run = 0, ignore_unmatch = 0, sparse = 0;
-    const char *paths[git_words (args)], *given[git_words (args)];
+    const char *paths[git_words (args) + 1], *given[git_words (args) + 1];
     int n_paths = 0;
 
     for (WORD_LIST *p = args; p; p = p->next) {
@@ -21882,6 +22331,14 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
     /* A path was written from where the command was run. */
     if (git_paths_from_here (ctx, paths, n_paths) < 0)
         return git_fatal ("cannot read the paths");
+    /* What is only told what to leave out takes the rest of the folder. */
+    int left_out = 0;
+    for (int i = 0; i < n_paths; i++)
+        left_out += *paths[i] == GIT_SPEC_MAGIC && paths[i][1] == '!';
+    if (left_out == n_paths) {
+        given[n_paths] = ".";
+        paths[n_paths++] = ctx->prefix;
+    }
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
     if (git_specs_settle (ctx, &state, NULL, paths, n_paths) < 0) {
@@ -21900,15 +22357,23 @@ git_cmd_rm (git_context *ctx, WORD_LIST *args)
     size_t n_out = 0;
     for (int i = 0; i < n_paths && !status; i++) {
         int seen = 0, outside = 0;
-        if (*paths[i] == GIT_SPEC_MAGIC && paths[i][1] == '!') continue;
+        if (*paths[i] == GIT_SPEC_MAGIC && paths[i][1] == '!') {
+            /* It has nothing to leave out where no other path names anything. */
+            for (size_t j = 0; j < state.n_index && !seen; j++)
+                for (int k = 0; k < n_paths && !seen; k++)
+                    seen = !(*paths[k] == GIT_SPEC_MAGIC && paths[k][1] == '!') &&
+                           git_path_in_spec (state.index[j].path, paths[k]);
+            if (!seen && !ignore_unmatch)
+                status = git_fatal ("pathspec '%s' did not match any files", given[i]);
+            continue;
+        }
         for (size_t j = 0; j < state.n_index; j++) {
-            int fits = git_path_named (state.index[j].path, paths, n_paths)
-                       ? git_rm_match (state.index[j].path, paths[i]) : 0;
+            int fits = git_rm_match (state.index[j].path, paths[i]);
             if (fits && !sparse && git_sparse_entry (ctx, &state.index[j])) {
                 outside = 1;
                 continue;
             }
-            if (fits) marks[j] = 'r';
+            if (fits && git_path_named (state.index[j].path, paths, n_paths)) marks[j] = 'r';
             if (fits > seen) seen = fits;
         }
         if (!seen && outside && !ignore_unmatch) out[n_out++] = given[i];
@@ -33396,11 +33861,19 @@ git_rebase_finish (git_context *ctx, struct git_state *state,
     if (attached && *orig) snprintf (bgit_ref_mend, sizeof bgit_ref_mend, "%s", head_name);
     int moved = !attached ? 0 : bgit_ref_read (&ctx->repo, head_name, was) < 0 ||
                 strcmp (was, state->head);
-    if ((moved && bgit_ref_update (&ctx->repo, head_name, state->head, NULL,
-                                   branch_message) < 0) ||
-        (attached && bgit_symref_write (&ctx->repo, "HEAD", head_name, NULL) < 0))
-        return git_fatal ("could not update %s", head_name);
-    if (attached) bgit_reflog_append (&ctx->repo, "HEAD", state->head, state->head, message);
+    char says[4300];
+    snprintf (says, sizeof says, "error: update_ref failed for ref '%s': ", head_name);
+    bgit_ref_says = says;
+    int left = (moved && bgit_ref_update (&ctx->repo, head_name, state->head, NULL,
+                                          branch_message) < 0) ||
+               (attached && git_head_attach (ctx, head_name, state->head, state->head,
+                                             message) < 0);
+    bgit_ref_says = "error: ";
+    if (left) {
+        fflush (stdout);
+        fprintf (stderr, "error: could not update %s\n", head_name);
+        return 1;
+    }
     git_rebase_labels_clear (ctx);
     char mark[64];
     if (git_rebase_read (ctx, "verbose", mark, sizeof mark) == 0 && *orig)
@@ -33650,10 +34123,8 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                     status = GIT_EXIT_FATAL;
             } else if (((bgit_ref_read (&ctx->repo, head_name, at) < 0 || strcmp (at, orig)) &&
                         bgit_ref_update (&ctx->repo, head_name, orig, NULL, message) < 0) ||
-                       bgit_symref_write (&ctx->repo, "HEAD", head_name, NULL) < 0)
+                       git_head_attach (ctx, head_name, state.head, orig, message) < 0)
                 status = GIT_EXIT_FATAL;
-            else
-                bgit_reflog_append (&ctx->repo, "HEAD", state.head, orig, message);
         }
         if (status) {
             /* What the rebase started from is still written down. */
@@ -34304,13 +34775,16 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         snprintf (start_message, sizeof start_message, "%s (start): checkout %.1000s",
                   git_action ("rebase"), plan.onto_name);
         git_orig_head (ctx, orig);
+        bgit_ref_says = "error: update_ref failed for ref 'HEAD': ";
         if (git_index_store (ctx, state.index, state.n_index) < 0 ||
             git_head_detach (ctx, &state, start_at, start_message) < 0) {
             git_state_release (&state);
             fflush (stdout);
+            fputs ("error: could not detach HEAD\n", stderr);
             fputs (half_way, stderr);
-            return GIT_EXIT_FATAL;
+            return 1;
         }
+        bgit_ref_says = "error: ";
         git_post_checkout (ctx, state.have_head ? state.head : NULL, start_at, 1);
         free (state.branch);
         state.branch = NULL;
@@ -36125,8 +36599,8 @@ git_attr_open (git_context *ctx, const char *path, int cached,
             if (f) return f;
         }
     }
-    for (size_t i = 0; i < count; i++) {
-        if (strcmp (entries[i].path, path)) continue;
+    for (size_t i = git_index_place (entries, count, path);
+         i < count && !strcmp (entries[i].path, path); i++) {
         char hex[41];
         enum bgit_type type;
         unsigned char *data = NULL;
@@ -37272,7 +37746,8 @@ char *git_doc[] = {
     "                 [--format=<format>] [--] [FILE...]",
     "    git write-tree | git read-tree TREE-ISH",
     "    git commit-tree TREE [-p PARENT]... [-m MSG]... [-F FILE]",
-    "    git ls-tree [-r] [-t] [-z] [--name-only] TREE-ISH",
+    "    git ls-tree [-d] [-r] [-t] [-z] [--name-only] [--full-name] [--full-tree]",
+    "                TREE-ISH [PATH...]",
     "    git rev-list [--count] [-n N] COMMIT...",
     "    git var GIT_AUTHOR_IDENT|GIT_COMMITTER_IDENT",
     "",

@@ -22,6 +22,8 @@ struct git_pick {
     int empty;                          /* what to do with one that has
                                            nothing left to change */
     int mainline;
+    int was_empty;                      /* it stopped as nothing is left of it */
+    int told;                           /* why it stopped was said */
     int dated;                          /* say when it was written */
     const char *strategy;
     const char *favor[8];               /* -X, as given */
@@ -92,12 +94,21 @@ git_empty_tree (git_context *ctx, char tree[41])
 
 /* ---- the state of a sequence -------------------------------------------- */
 
+/* Besides git's own files there is `begun`: the commit that is being taken over and
+   where HEAD stood before. The list alone does not say whether its first line is done.
+   It goes when a commit stops for somebody to look at it; whoever goes on after that
+   without CHERRY_PICK_HEAD has left the commit out on purpose. When a commit could not
+   even be tried, as with changes in the way, it stays with the word "seen": --continue
+   tries again and --skip leaves the commit out. Without that word nobody was told of
+   this commit, and --skip does not leave it out. */
+
 static void
 git_sequence_remove (git_context *ctx)
 {
     /* The list goes last: as long as it is there, there is something to end. What a
        write that was cut off has left goes as well. */
-    static const char *const files[] = { "head", "opts", "abort-safety", "todo", NULL };
+    static const char *const files[] = { "head", "opts", "abort-safety", "begun", "todo",
+                                         NULL };
     char name[64], path[4096];
     for (int i = 0; files[i]; i++) {
         snprintf (name, sizeof name, "sequencer/%s", files[i]);
@@ -165,7 +176,9 @@ git_sequence_committed (git_context *ctx)
     char *todo = git_sequence_look (ctx, "sequencer/todo");
     if (!todo) return;
     const char *nl = strchr (todo, '\n');
-    if (!nl || !nl[1]) git_sequence_remove (ctx);
+    char *begun = git_sequence_look (ctx, "sequencer/begun");
+    if (!begun && (!nl || !nl[1])) git_sequence_remove (ctx);
+    free (begun);
     free (todo);
 }
 
@@ -176,6 +189,63 @@ git_sequence_mark (git_context *ctx)
     if (bgit_ref_resolve (&ctx->repo, "HEAD", head, NULL) == 0)
         snprintf (line, sizeof line, "%s\n", head);
     return git_try_state_file (ctx, "sequencer/abort-safety", line);
+}
+
+static int
+git_sequence_begin (git_context *ctx, const char *id, int seen)
+{
+    char head[41] = "", line[100];
+    bgit_ref_resolve (&ctx->repo, "HEAD", head, NULL);
+    snprintf (line, sizeof line, "%s %s%s\n", id, head, seen ? " seen" : "");
+    return git_try_state_file (ctx, "sequencer/begun", line);
+}
+
+/* Is COMMIT what taking over TAKEN made? A pick keeps the author with the date, a
+   revert says what it takes back. */
+static int
+git_sequence_is_of (git_context *ctx, const struct git_commit *commit, const char *taken,
+                    int reverting)
+{
+    static const char says[] = "This reverts commit ";
+    if (reverting) {
+        const char *at = commit->message ? strstr (commit->message, says) : NULL;
+        if (!at) return 0;
+        at += sizeof says - 1;
+        size_t n = strspn (at, "0123456789abcdef");
+        return n >= 4 && n <= 40 && !strncmp (at, taken, n);
+    }
+    struct git_commit from;
+    char one[GIT_WHO_SIZE], other[GIT_WHO_SIZE];
+    if (git_commit_read (ctx, taken, &from) < 0) return 0;
+    int same = git_commit_author (&from, one, sizeof one) == 0 &&
+               git_commit_author (commit, other, sizeof other) == 0 && !strcmp (one, other);
+    git_commit_release (&from);
+    return same;
+}
+
+/* Was FIRST, the first of the list, begun but never made into a commit? */
+static int
+git_sequence_unmade (git_context *ctx, const char *first, int reverting)
+{
+    char *begun = git_sequence_read (ctx, "sequencer/begun");
+    char at[41] = "", before[41] = "";
+    int unmade = begun && !strncmp (begun, first, 40) && begun[40] == ' ';
+    if (unmade) snprintf (before, sizeof before, "%.*s", (int) strcspn (begun + 41, " \n"),
+                          begun + 41);
+    free (begun);
+    if (!unmade || bgit_ref_resolve (&ctx->repo, "HEAD", at, NULL) < 0) return unmade;
+    for (int i = 0; i < 1000 && strcmp (at, before); i++) {
+        struct git_commit commit;
+        if (!strcmp (at, first)) return 0;
+        if (git_commit_read (ctx, at, &commit) < 0) break;
+        int made = git_sequence_is_of (ctx, &commit, first, reverting);
+        if (commit.n_parents) memcpy (at, commit.parents[0], 41);
+        int end = !commit.n_parents;
+        git_commit_release (&commit);
+        if (made) return 0;
+        if (end) break;
+    }
+    return 1;
 }
 
 /* Has HEAD stayed where the last step left it? */
@@ -503,7 +573,7 @@ git_pick_commit (git_context *ctx, struct git_pick *pick, struct git_state *stat
     while (len && isspace ((unsigned char) reflog[len - 1])) reflog[--len] = '\0';
     if (bgit_ref_update (&ctx->repo, state->branch ? state->branch : "HEAD", commit,
                          state->have_head ? state->head : "", reflog) < 0)
-        rc = GIT_EXIT_FATAL;
+        rc = git_pick_failed (pick);
     else {
         char before[41];
         if (state->branch)
@@ -684,17 +754,20 @@ git_pick_one (git_context *ctx, struct git_pick *pick, const char *target)
         git_pick_error ("your local changes would be overwritten by %s.", verb);
         fputs ("hint: commit your changes or stash them to proceed.\n", stderr);
         status = git_pick_failed (pick);
+        pick->told = 1;
         goto done;
     }
 
     if (picked.n_parents > 1 && !pick->mainline) {
         git_pick_error ("commit %s is a merge but no -m option was given.", target);
         status = git_pick_failed (pick);
+        pick->told = 1;
         goto done;
     }
     if (pick->mainline > (picked.n_parents > 1 ? picked.n_parents : 1)) {
         git_pick_error ("commit %s does not have parent %d", target, pick->mainline);
         status = git_pick_failed (pick);
+        pick->told = 1;
         goto done;
     }
     if (picked.n_parents)
@@ -739,6 +812,7 @@ git_pick_one (git_context *ctx, struct git_pick *pick, const char *target)
     if (git_merge_over_staged (ctx, &state, from, paths, n_paths) ||
         git_merge_safe (ctx, &state, paths, n_paths) < 0) {
         status = git_pick_failed (pick);
+        pick->told = 1;
         goto done;
     }
     int conflicts = git_merge_report (ctx, stdout, paths, n_paths);
@@ -790,6 +864,7 @@ git_pick_one (git_context *ctx, struct git_pick *pick, const char *target)
         }
         if (!(was_empty ? pick->allow_empty : pick->empty == GIT_EMPTY_KEEP)) {
             if (!pick->reverting) git_write_state_file (ctx, "CHERRY_PICK_HEAD", id);
+            pick->was_empty = 1;
             status = git_pick_empty (ctx, !pick->reverting);
             goto done;
         }
@@ -839,11 +914,21 @@ static int
 git_pick_all (git_context *ctx, struct git_pick *pick, char (*ids)[41], size_t n, int fresh)
 {
     for (size_t i = 0; i < n; i++) {
-        if (git_sequence_mark (ctx) < 0 ||
+        char id[41];
+        /* In this order, so that what is found after a sudden end can be told apart. */
+        if ((!pick->no_commit && git_sequence_begin (ctx, ids[i], 0) < 0) ||
+            git_sequence_mark (ctx) < 0 ||
             git_sequence_write_todo (ctx, pick, ids + i, n - i) < 0)
             return git_sequence_unwritten (ctx, pick, fresh && !i);
+        pick->was_empty = pick->told = 0;
         int status = git_pick_one (ctx, pick, ids[i]);
-        if (status) return status;
+        if (status) {
+            if (pick->was_empty || git_read_state_id (ctx, "CHERRY_PICK_HEAD", id) ||
+                git_read_state_id (ctx, "REVERT_HEAD", id))
+                git_remove_state_file (ctx, "sequencer/begun");
+            else if (pick->told && !pick->no_commit) git_sequence_begin (ctx, ids[i], 1);
+            return status;
+        }
     }
     git_sequence_remove (ctx);
     return 0;
@@ -938,10 +1023,29 @@ git_pick_continue (git_context *ctx, struct git_pick *pick)
         git_pick_error ("unusable instruction sheet: '.git/sequencer/todo'");
         return git_pick_failed (pick);
     }
+    if (!n) {
+        free (ids);
+        git_pick_error ("no commits parsed.");
+        return git_pick_failed (pick);
+    }
+    size_t done = 1;
     if (stopped) {
         int status = git_pick_conclude (ctx, pick);
         if (status) { free (ids); return status; }
     } else {
+        if (git_sequence_unmade (ctx, ids[0], pick->reverting)) {
+            done = 0;
+            char *begun = git_sequence_read (ctx, "sequencer/begun"), subject[4096] = "";
+            struct git_commit left;
+            if (begun && !strstr (begun, " seen") && git_commit_read (ctx, ids[0], &left) == 0) {
+                git_first_line (&left, subject, sizeof subject);
+                git_commit_release (&left);
+                fflush (stdout);
+                fprintf (stderr, "hint: %.7s (%s) was not finished when the last command ended; "
+                                 "it is taken up again.\n", ids[0], subject);
+            }
+            free (begun);
+        }
         struct git_state state;
         char staged[41];
         if (git_state_load (ctx, &state) < 0) { free (ids); return GIT_EXIT_FATAL; }
@@ -958,7 +1062,7 @@ git_pick_continue (git_context *ctx, struct git_pick *pick)
             return git_pick_failed (pick);
         }
     }
-    int status = n ? git_pick_all (ctx, pick, ids + 1, n - 1, 0) : 0;
+    int status = git_pick_all (ctx, pick, ids + done, n - done, 0);
     free (ids);
     return status;
 }
@@ -984,6 +1088,9 @@ git_pick_skip (git_context *ctx, struct git_pick *pick)
         git_pick_error ("failed to skip the commit");
         return git_pick_failed (pick);
     }
+    char *begun = git_sequence_read (ctx, "sequencer/begun");
+    if (begun && strstr (begun, " seen")) git_remove_state_file (ctx, "sequencer/begun");
+    free (begun);
     return git_sequence_exists (ctx) ? git_pick_continue (ctx, pick) : 0;
 }
 

@@ -12,6 +12,22 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- **`git archive -o FILE.zip`, `.tgz` and `.tar.gz` write what the ending says**, where a plain tar file was written before. `--format=zip`, `tgz` and `tar.gz`, `-0` to `-9`, `tar.<name>.command`, `tar.umask` and `--list` with the formats of the user's are there too. The zip files are the same as Git's, byte for byte; one of 4 GiB or more is refused.
+- `git ls-tree` takes `.`, `./`, `../FOLDER/` and `:/FOLDER/` as Git does (it showed nothing), names what lies outside the folder one stands in, and knows `--full-tree`. More than 32 paths are no error any more.
+- `git rm -r ':!x'` removes all but x of the folder one stands in, as Git does, where it did nothing; `git grep PATTERN ':!x'` stays in that folder; `git status ':!x'` names a new folder and not each file in it; `git archive` refuses a path to leave out after which nothing remains.
+- `git checkout -- PATHS`, `git restore`, `git reset -- PATHS` and `git check-attr --stdin` no longer slow down with the square of the number of files: with 24,000 files 0.05 to 1 second in place of 3 to 14.
+- `git cherry-pick` and `git revert` of several commits no longer leave out a commit whose turn it was when the command was killed or the disk was full:
+  `--continue` and `--skip` take it up again and name it. The same holds after changes in the way of a commit were put aside: `--continue` makes that commit, where
+  Debian's git goes on with the next one; `--skip` leaves it out.
+- `git` does not move a branch or `HEAD` when the reflog cannot be written, and says so. It moved them without an entry, often with status 0.
+- `git am --continue` and `--skip` with a missing or empty `last` in `.git/rebase-apply` left out all patches after the one at hand and ended with 0; now they stop.
+  `git bisect` stops when its list of paths is gone, and takes a list of any length. `git merge --abort` works with a damaged `MERGE_HEAD`.
+- `git checkout -B` and `git switch -C` of the branch one is on write both entries of `HEAD`'s reflog, as Debian's does.
+- `ssh` with a `ProxyCommand` that closes only its output, or only its input, and goes on running waited for ever. The connection is over then, and `ssh` ends with 255.
+- `ssh -O stop`: the master ends when its last session is over. It stayed for ever, without a socket to reach it.
+- `x=$(ssh -fN HOST > /dev/null 2>&1)`, the same with `-M` or `ControlPersist`, and with `-J`, waited until the `ssh` in the background ended, as that kept what the shell had put aside for the redirection.
+- `ssh` says `Connection to HOST closed by remote host.` with every `LogLevel`, as OpenSSH does.
+- git checkout, restore, rm, add, commit and stash with the name of a file that looks like a pattern, such as `[id].tsx`, leave the later files alone that the pattern fits too, such as `d.tsx`.
 - **In a folder named like a pattern, such as `[id]` or `a*`, git commands with a path also took the files of other folders that the name fits**: in `app/[id]`, `git restore p.t` wrote over an edited `app/i/p.t`, and `git clean -f -- '*'` deleted new files in `app/i` and left its own. add, commit, checkout, rm, stash, reset and the commands that only list were wrong in the same way. The folder one stands in is now taken by its name.
 - git checkout, restore, rm, add, commit and stash with the name of a file that looks like a pattern, such as `[id].tsx`, leave the later files alone that the pattern fits too, such as `d.tsx`. `:(icase)a` takes only the first of `A` and `a`, as with Git.
 - A full path behind long pathspec magic is understood: `git clean -f -- . ':(exclude)/full/path/of/x'` spares x, which it did not. (In `:!/x` the slash means the top of the tree, as with Git.)
@@ -29,6 +45,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git fetch`, `pull`, `ls-remote`, `push`, `remote show`, `remote prune` and `remote set-head -a` run the programs that `remote.NAME.uploadpack` and `remote.NAME.receivepack` name on the far end. Both settings were passed over.
 - `git add`, `status`, `ls-files -o`, `clean` and `stash -u` are fast again where many folders have a `.gitignore` of their own: `git add` of 100,000 files with 1,000 such folders takes 2 seconds in place of 7. Rules of a folder that has been left are no longer held against every file after it. `git ls-files` with many patterns like `*.c` is faster too.
 - `git restore -s REVISION PATHS` during a merge with conflicts no longer deletes a file in conflict that the revision does not have. As with Git, it says that the path is unmerged and changes nothing.
+- `git restore -s REVISION FOLDER/` and `git checkout REVISION -- FOLDER/` (or `.` inside of it) no longer replace a folder and all that is in it with a file of that name in the revision. A name with a slash behind it stands for folders only, as with Git; so also in `git reset`.
+- **git: a full path that leaves the repository with `..`**, such as `git rm -r REPOSITORY/../x` or `git clean -fd REPOSITORY/..`, is refused, as with Git. It was read as if it began inside, so that `x` or everything in the repository was removed.
+- `git checkout REVISION -- PATTERN`, `git restore --staged` and `-SW` with the name of a file that looks like a pattern put every file that fits into the index, and write only the one so called, as Git does.
 
 ## 0.1.9 — 2026-12-23
 

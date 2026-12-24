@@ -121,6 +121,9 @@ int bgit_checkout_there (bgit_odb *odb, const char *path, const unsigned char sh
    not with the 128 a real failure gets. */
 extern size_t bgit_checkout_count;             /* the files it had to write */
 extern const char *const *bgit_checkout_given; /* the paths as they were typed */
+/* The paths once more, as many, where the index takes more from a tree than
+   files are written for; or NULL. */
+extern const char *const *bgit_checkout_staged;
 int bgit_checkout_paths (const bgit_repo *repo, bgit_odb *odb,
                          const char *tree, bgit_index_entry **index, size_t *n,
                          const char *const *paths, size_t n_paths,

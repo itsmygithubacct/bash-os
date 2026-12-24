@@ -110,7 +110,7 @@ git repack       [-a] [-d] [-q] [-l] [-f] [--window=<n>] [--depth=<n>]
 git gc           [-q] [--auto] [--aggressive] [--prune=<date> | --no-prune]
 git pack-refs    [--all] [--no-prune] [--auto] [--include <pattern>]...
                  [--exclude <pattern>]...
-git archive      [--format=tar] [--prefix=<prefix>] [-o <file>] [-l]
+git archive      [--format=<format>] [--prefix=<prefix>] [-o <file>] [-<level>] [-l]
                  [--worktree-attributes]
                  <tree-ish> [<path>...]
 git bundle       (create <file> (--all | <rev>... | <since>..<tip>)
@@ -666,8 +666,8 @@ words: `fatal: invalid date format: <what was said>`.
 Reads cover loose objects, every pack, and the alternates named by
 `objects/info/alternates` or `GIT_ALTERNATE_OBJECT_DIRECTORIES`. A
 repository can be a worktree, a linked worktree (a `.git` file), or bare.
-Ref changes are made under a `.lock` file and append a reflog entry, so
-git reads what bash-os writes and the other way round.
+Ref changes are made under a `.lock` file and append a reflog entry first;
+when that cannot be written, the ref does not move. So git reads what bash-os writes and the other way round.
 
 An option this build does not have is refused, never silently ignored: with
 129 and the usage, or with 128 and a message that names it. A command it does
@@ -814,6 +814,10 @@ against git's three, and the pack comes out about one percent larger
 because the delta search settles sooner. What is unreachable and loose is
 left alone; `git prune` is what takes that away.
 
+The format is `tar`, `tgz`, `tar.gz` or `zip`, or one that
+`tar.<name>.command` sets; without `--format` the ending of the `-o` file
+chooses it. A zip archive has to stay below 4 GiB.
+
 `git archive` writes a commit's tree out as a tar: ustar headers, every
 file owned by root and dated by the commit, the mode 0664 or 0775 by its
 executable bit, symbolic links as links, and the commit's own id in a pax
@@ -831,8 +835,8 @@ by the `.gitattributes` of the archived tree, or of the working tree with
 git byte for byte, over this project's own tree and over one made to have
 the awkward names in it.
 
-Only tar is written. `--format=zip`, `tgz` and `tar.gz` say so rather than
-writing something else, and `--list` names the one format this build has.
+`--list` names the formats there are, with those of the user's. A command of
+theirs runs in the top folder and gets the tar archive on its input.
 
 `git remote show <name>` says what is known about a remote: where it is,
 which branch its HEAD is on, which of its branches are tracked here and
@@ -1355,7 +1359,10 @@ carries.
 
 Several commits, or a range, are taken in turn, and what is left of them is
 kept in `.git/sequencer` in git's own form, so that `--continue`, `--skip`,
-`--quit` and `--abort` go on from there. `-x` adds a line that says where a
+`--quit` and `--abort` go on from there. A file of bash-os, `begun`, names the
+commit that is being taken: when the command is killed before that commit is
+made, `--continue` and `--skip` make it, where git goes on with the next one.
+`-x` adds a line that says where a
 pick came from and `-s` a sign-off, after whatever trailers the message has.
 A change that is already there stops the pick unless `--allow-empty`,
 `--keep-redundant-commits` or `--empty=` says what to do with it.
@@ -2390,7 +2397,7 @@ met most often:
   `--use-mailmap`
 - `git -P`, `--bare`, `--exec-path`, `--namespace=`, `--no-optional-locks`,
   `--literal-pathspecs` and the others like it
-- `archive` in another format than tar, and `archive --remote=`
+- `archive --remote=`, `--add-file`, `--mtime`, and a zip archive of 4 GiB or more
 
 These commands of git are not here: `check-mailmap`, `check-ref-format`,
 `commit-graph`, `daemon`, `difftool`, `fast-export`, `fast-import`,

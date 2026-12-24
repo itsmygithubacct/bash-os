@@ -314,6 +314,32 @@ bgit_ref_empty_dirs (const char *path)
     rmdir (path);
 }
 
+const char *bgit_ref_says = "error: ";
+
+/* The move of HEAD that bgit_ref_update has just written into its log along with the
+   branch: whoever moved the branch need not write it again. */
+static struct { int is; char from[41], to[41], *message; } bgit_head_logged;
+
+static int
+bgit_reflog_failed (const bgit_repo *repo, const char *refname, const char *path, int why)
+{
+    const char *dirs[] = { repo->git_dir, repo->common_dir };
+    char shown[4200];
+    snprintf (shown, sizeof shown, "%s", path);
+    /* git names it as below .git. */
+    for (int i = 0; i < 2; i++) {
+        size_t len = strlen (dirs[i]);
+        if (len > 5 && !strcmp (dirs[i] + len - 5, "/.git") && !strncmp (path, dirs[i], len)) {
+            snprintf (shown, sizeof shown, "%s", path + len - 4);
+            break;
+        }
+    }
+    fflush (stdout);
+    fprintf (stderr, "%scannot update the ref '%s': unable to append to '%s': %s\n",
+             bgit_ref_says, refname, shown, strerror (why));
+    return -1;
+}
+
 int
 bgit_reflog_append (const bgit_repo *repo, const char *refname,
                     const char *old_sha, const char *new_sha,
@@ -323,6 +349,14 @@ bgit_reflog_append (const bgit_repo *repo, const char *refname,
        refs/notes, and for refs/stash — whose log is the stash stack —
        without being asked; other refs only if a log exists already. */
     char path[4096];
+    const char zeroes[41] = "0000000000000000000000000000000000000000";
+    if (!strcmp (refname, "HEAD") && bgit_head_logged.is) {
+        bgit_head_logged.is = 0;
+        if (!strcmp (bgit_head_logged.from, old_sha && *old_sha ? old_sha : zeroes) &&
+            !strcmp (bgit_head_logged.to, new_sha && *new_sha ? new_sha : zeroes) &&
+            bgit_head_logged.message &&
+            !strcmp (bgit_head_logged.message, message ? message : "")) return 0;
+    }
     if (bgit_reflog_path (repo, refname, path, sizeof path) < 0) return -1;
     int always = strcmp (refname, "HEAD") == 0 ||
                  strcmp (refname, "refs/stash") == 0 ||
@@ -343,11 +377,8 @@ bgit_reflog_append (const bgit_repo *repo, const char *refname,
     int fresh = access (path, F_OK) < 0;
     FILE *f = fopen (path, "a");
     if (f && fresh) bgit_share (path);
-    if (!f) {
-        builtin_error ("cannot append to %s: %s", path, strerror (errno));
-        return -1;
-    }
-    const char zeroes[41] = "0000000000000000000000000000000000000000";
+    if (!f) return bgit_reflog_failed (repo, refname, path, errno);
+    off_t before = fstat (fileno (f), &st) == 0 ? st.st_size : -1;
     fprintf (f, "%s %s %s", old_sha && *old_sha ? old_sha : zeroes,
              new_sha && *new_sha ? new_sha : zeroes, ident);
     /* An entry is one line, whatever is in the message. */
@@ -362,10 +393,11 @@ bgit_reflog_append (const bgit_repo *repo, const char *refname,
         putc (*p, f);
     }
     putc ('\n', f);
-    int rc = ferror (f) ? -1 : 0;
-    if (fclose (f) != 0) rc = -1;
-    if (rc < 0) builtin_error ("cannot write %s: %s", path, strerror (errno));
-    return rc;
+    int bad = fflush (f) || ferror (f), why = errno;
+    /* Half a line would spoil the next one. */
+    if (bad && before >= 0 && ftruncate (fileno (f), before) < 0) before = -1;
+    if (fclose (f) && !bad) bad = 1, why = errno;
+    return bad ? bgit_reflog_failed (repo, refname, path, why) : 0;
 }
 
 /* The id an entry ends at, which the next entry starts from. */
@@ -613,21 +645,36 @@ bgit_ref_update (const bgit_repo *repo, const char *refname,
     if (bgit_ref_lock (repo, refname, &lock, &head) < 0) return -1;
     char line[42];
     int len = snprintf (line, sizeof line, "%s\n", new_sha);
-    if (bgit_ref_check_old (repo, refname, old_sha, current, &exists) < 0 ||
-        (!exists && bgit_ref_no_room (repo, refname)) ||
-        bgit_lock_write (&lock, line, (size_t) len) < 0 ||
-        bgit_lock_commit (&lock) < 0) {
+    int through = head.fd >= 0;
+    bgit_head_logged.is = 0;
+    int bad = bgit_ref_check_old (repo, refname, old_sha, current, &exists) < 0 ||
+              (!exists && bgit_ref_no_room (repo, refname)) ||
+              bgit_lock_write (&lock, line, (size_t) len) < 0;
+    /* A ref set to what it already held has not moved, and git's log of it
+       records moves. HEAD is written elsewhere, where a checkout logs the
+       move whether the id changed or not. The logs come first, HEAD's as well when
+       it is on this branch: a move that cannot be noted is not made. */
+    if (!bad && !(exists && !strcmp (current, new_sha))) {
+        const char *from = exists ? current : NULL;
+        bad = (through && bgit_reflog_append (repo, "HEAD", from, new_sha, message) < 0) ||
+              bgit_reflog_append (repo, refname, from, new_sha, message) < 0;
+        if (!bad && through) {
+            bgit_head_logged.is = 1;
+            snprintf (bgit_head_logged.from, sizeof bgit_head_logged.from, "%s",
+                      from ? from : "0000000000000000000000000000000000000000");
+            snprintf (bgit_head_logged.to, sizeof bgit_head_logged.to, "%s", new_sha);
+            free (bgit_head_logged.message);
+            bgit_head_logged.message = strdup (message ? message : "");
+        }
+    }
+    if (bad || bgit_lock_commit (&lock) < 0) {
         bgit_lock_rollback (&lock);
         bgit_lock_rollback (&head);
+        bgit_head_logged.is = 0;
         return -1;
     }
     bgit_lock_rollback (&head);
-    /* A ref set to what it already held has not moved, and git's log of it
-       records moves. HEAD is written elsewhere, where a checkout logs the
-       move whether the id changed or not. */
-    if (exists && !strcmp (current, new_sha)) return 0;
-    return bgit_reflog_append (repo, refname, exists ? current : NULL, new_sha,
-                               message);
+    return 0;
 }
 
 int

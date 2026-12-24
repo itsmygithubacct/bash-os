@@ -311,9 +311,9 @@ git_rebase_only_go (git_context *ctx, struct git_state *state,
         git_post_checkout (ctx, state->have_head ? state->head : NULL, plan->tip, 1);
         return 0;
     }
-    if (bgit_symref_write (&ctx->repo, "HEAD", plan->head_name, NULL) < 0) return GIT_EXIT_FATAL;
-    bgit_reflog_append (&ctx->repo, "HEAD", state->have_head ? state->head : NULL, plan->tip,
-                        message);
+    if (git_head_attach (ctx, plan->head_name, state->have_head ? state->head : NULL, plan->tip,
+                         message) < 0)
+        return GIT_EXIT_FATAL;
     git_post_checkout (ctx, state->have_head ? state->head : NULL, plan->tip, 1);
     return 0;
 }

@@ -167,10 +167,27 @@ git_bisect_load (git_context *ctx, struct git_bisect *state)
     memset (state, 0, sizeof *state);
     state->ctx = ctx;
     git_bisect_terms (ctx, state);
-    char names[4096] = "";
+    char path[4096];
+    unsigned char *names = NULL;
+    size_t len = 0;
     int wrong;
-    git_bisect_read_line (ctx, "BISECT_NAMES", names, sizeof names);
-    state->paths = git_sq_words (names, &wrong);
+    if (git_bisect_path (ctx, "BISECT_NAMES", path, sizeof path) == 0 &&
+        bgit_state_slurp (path, &names, &len) < 0) {
+        int why = errno;
+        /* With other paths another commit would be found. */
+        if (git_bisect_running (ctx)) {
+            fflush (stdout);
+            fprintf (stderr, "fatal: could not open '.git/BISECT_NAMES' for reading: %s\n",
+                     strerror (why));
+            fflush (stderr);
+            bgit_lock_release_all ();
+            _exit (GIT_EXIT_FATAL);
+        }
+    }
+    char *line = strndup (names ? (char *) names : "", names ? strcspn ((char *) names, "\n") : 0);
+    free (names);
+    state->paths = line ? git_sq_words (line, &wrong) : NULL;
+    free (line);
     if (state->paths && !strcmp (state->paths->word->word, "--")) {
         WORD_LIST *dashes = state->paths;
         state->paths = dashes->next;
