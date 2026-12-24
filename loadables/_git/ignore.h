@@ -52,6 +52,9 @@ int bgit_ignore_load (bgit_ignore *ignore, const bgit_repo *repo,
    worktree root ("" for the root itself). */
 int bgit_ignore_add_dir (bgit_ignore *ignore, const bgit_repo *repo,
                          const char *relative);
+/* The same, unless its rules are there already: read twice they would come
+   behind those of the folders below. */
+int bgit_ignore_add_once (bgit_ignore *ignore, const bgit_repo *repo, const char *relative);
 
 /* Add one pattern as it was given, or a file of them, to a set that is empty
    or loaded. Whatever the order they come in, a pattern given counts for more

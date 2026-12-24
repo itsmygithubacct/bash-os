@@ -419,6 +419,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `sshd` refuses a key when one of its options has a value without quotes, or a `[` without `]`, and refuses to forward a port above 65535
   in place of cutting the number to a smaller one.
 - `git symbolic-ref HEAD REF` writes a line into the log of `HEAD` also without `-m`, and none when `REF` does not exist.
+- **`git add` did not read the .gitignore of a subfolder**, so files that were meant to stay out were staged and committed, with `git status` showing them as ignored.
+  It reads the rules of each folder on the way now, and refuses a file named itself that such a rule covers, as Git does. `git add .` says nothing and ends with 0 when a rule covers everything.
+- **git did not read the user's own list of files to ignore**, `$XDG_CONFIG_HOME/git/ignore` or `~/.config/git/ignore`, unless `core.excludesFile` named it.
 
 ## 0.1.8 — 2026-12-23
 

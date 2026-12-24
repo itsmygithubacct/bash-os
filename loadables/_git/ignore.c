@@ -186,14 +186,14 @@ bgit_ignore_load (bgit_ignore *ignore, const bgit_repo *repo,
     /* Weakest first: core.excludesFile, then info/exclude, then the
        worktree's own files, deeper directories last. */
     const char *excludes = cfg ? bgit_config_get (cfg, "core.excludesfile") : NULL;
-    if (excludes && *excludes) {
-        char path[4096];
-        if (excludes[0] == '~' && excludes[1] == '/' && getenv ("HOME"))
-            snprintf (path, sizeof path, "%s/%s", getenv ("HOME"), excludes + 2);
-        else
-            snprintf (path, sizeof path, "%s", excludes);
-        bgit_ignore_read (ignore, path, path, "", 0);
-    }
+    const char *home = getenv ("HOME"), *xdg = getenv ("XDG_CONFIG_HOME");
+    char user[4096] = "";
+    if (excludes && excludes[0] == '~' && excludes[1] == '/' && home)
+        snprintf (user, sizeof user, "%s/%s", home, excludes + 2);
+    else if (excludes) snprintf (user, sizeof user, "%s", excludes);
+    else if (xdg && *xdg) snprintf (user, sizeof user, "%s/git/ignore", xdg);
+    else if (home) snprintf (user, sizeof user, "%s/.config/git/ignore", home);
+    if (*user) bgit_ignore_read (ignore, user, user, "", 0);
     char path[4096];
     snprintf (path, sizeof path, "%s/info/exclude", repo->common_dir);
     bgit_ignore_read (ignore, path, ".git/info/exclude", "", 0);
@@ -235,6 +235,14 @@ bgit_ignore_add_dir (bgit_ignore *ignore, const bgit_repo *repo,
     int rc = bgit_ignore_read (ignore, path, source,
                               relative && *relative ? relative : "", 1);
     return rc < 0 ? -1 : 0;
+}
+
+int
+bgit_ignore_add_once (bgit_ignore *ignore, const bgit_repo *repo, const char *relative)
+{
+    for (size_t k = 0; k < ignore->n; k++)
+        if (!strcmp (ignore->rules[k].base, relative)) return 0;
+    return bgit_ignore_add_dir (ignore, repo, relative);
 }
 
 void
