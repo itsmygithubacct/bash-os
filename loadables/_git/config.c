@@ -607,14 +607,8 @@ bgit_repo_format (const bgit_repo *repo, char *why, size_t whysz)
         name += 11;
         /* These count in the oldest format as well. */
         if (!strcmp (name, "noop") || !strcmp (name, "preciousobjects") ||
-            !strcmp (name, "worktreeconfig"))
+            !strcmp (name, "worktreeconfig") || !strcmp (name, "partialclone"))
             continue;
-        if (!strcmp (name, "partialclone")) {
-            rc = 2;
-            snprintf (why, whysz, "this build's git cannot work in a partial clone "
-                      "(extensions.partialClone)");
-            continue;
-        }
         int format = !strcmp (name, "objectformat");
         int storage = !strcmp (name, "refstorage");
         int known = format || storage || !strcmp (name, "noop-v1") ||

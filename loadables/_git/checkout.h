@@ -112,6 +112,9 @@ int bgit_checkout_reset (const bgit_repo *repo, bgit_odb *odb, const char *tree,
 
 /* Whether the content of a file that is to be written is here; if not, that is
    said. Asked for all of them before the first is written. */
+/* Fetch what is missing of the N ENTRIES that WANTED marks, or of all, in one go. */
+void bgit_checkout_gather (bgit_odb *odb, const bgit_index_entry *entries, size_t n,
+                           const char *wanted);
 int bgit_checkout_there (bgit_odb *odb, const char *path, const unsigned char sha[20],
                          uint32_t mode);
 

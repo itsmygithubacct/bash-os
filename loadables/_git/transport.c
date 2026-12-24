@@ -25,6 +25,7 @@
 #include "idset.h"
 #include "lock.h"
 #include "odb.h"
+#include "pack.h"
 #include "revision.h"
 #include "transport.h"
 #include "tree.h"
@@ -66,6 +67,8 @@ struct bgit_reach {
     const struct bgit_cut *cut;  /* where the histories end besides, or NULL */
     char *missing;               /* where to name what is not here, or NULL */
     int said;                    /* what is wrong has been said */
+    int pardon;                  /* what a promisor keeps is as good as here */
+    const struct bgit_filter *filter;
     size_t *again;               /* commits found late to be left out */
     size_t n_again, cap_again;
     char (*ids)[41];
@@ -85,6 +88,7 @@ bgit_reach_missing (struct bgit_reach *walk, const unsigned char id[20],
 {
     char hex[41];
     bgit_sha_to_hex (id, hex);
+    if (walk->pardon && bgit_odb_promised (walk->odb, id)) return 0;
     if (walk->missing) {
         if (!*walk->missing) memcpy (walk->missing, hex, 41);
         return 0;
@@ -118,6 +122,128 @@ bgit_reach_true_commit (bgit_odb *odb, const char *hex)
     int is = type == BGIT_COMMIT && bgit_reach_true (hex, type, data, len);
     free (data);
     return is;
+}
+
+/* ---- filters -------------------------------------------------------------- */
+
+/* The digits and unit of a number, as in "10k". Returns 0 or -1. */
+static int
+bgit_filter_number (const char *text, int units, unsigned long long *out)
+{
+    char *end = NULL;
+    if (*text < '0' || *text > '9') return -1;
+    errno = 0;
+    *out = strtoull (text, &end, 10);
+    int shift = 0;
+    if (units && *end) {
+        shift = strchr ("kK", *end) ? 10 : strchr ("mM", *end) ? 20 : strchr ("gG", *end) ? 30 : -1;
+        if (shift < 0) return -1;
+        end++;
+    }
+    if (*end || errno || (shift && *out > ~0ULL >> shift)) return -1;
+    *out <<= shift;
+    return 0;
+}
+
+/* One filter more into OUT: together they leave out what any of them does. */
+static int
+bgit_filter_add (const char *spec, struct bgit_filter *out, char *why, size_t whysz)
+{
+    unsigned long long number;
+    if (!strcmp (spec, "blob:none")) out->no_blobs = 1;
+    else if (!strncmp (spec, "blob:limit=", 11) && !bgit_filter_number (spec + 11, 1, &number)) {
+        if (!out->by_size || number < out->size) out->size = number;
+        out->by_size = 1;
+    } else if (!strncmp (spec, "tree:", 5)) {
+        if (bgit_filter_number (spec + 5, 1, &number)) {
+            snprintf (why, whysz, "expected 'tree:<depth>'");
+            return -1;
+        }
+        if (!out->by_depth || number < out->depth) out->depth = (unsigned long) number;
+        out->by_depth = 1;
+    } else if (!strncmp (spec, "sparse:oid=", 11)) out->sparse = 1;
+    else if (!strncmp (spec, "sparse:path=", 12)) {
+        snprintf (why, whysz, "sparse:path filters support has been dropped");
+        return -1;
+    } else if (!strncmp (spec, "object:type=", 12)) {
+        unsigned kind = 0;
+        for (int type = BGIT_BLOB; type <= BGIT_TAG; type++)
+            if (!strcmp (spec + 12, bgit_type_name ((enum bgit_type) type))) kind = 1u << type;
+        if (!kind) {
+            snprintf (why, whysz, "'%s' for 'object:type=<type>' is not a valid object type", spec + 12);
+            return -1;
+        }
+        out->kinds |= ~kind;
+    } else if (!strncmp (spec, "combine:", 8)) {
+        char *copy = strdup (spec + 8), *left = copy;
+        int rc = copy ? 0 : -1;
+        if (copy && !*copy) {
+            snprintf (why, whysz, "expected something after combine:");
+            rc = -1;
+        }
+        while (!rc && left) {
+            char *part = strsep (&left, "+"), *to = part;
+            /* What stands for something else is written %XX. */
+            for (const char *from = part; *from; from++) {
+                unsigned code;
+                if (*from == '%' && from[1] && from[2] && sscanf (from + 1, "%2x", &code) == 1 && code) {
+                    *to++ = (char) code;
+                    from += 2;
+                } else *to++ = *from;
+            }
+            *to = '\0';
+            rc = bgit_filter_add (part, out, why, whysz);
+        }
+        free (copy);
+        return rc;
+    } else {
+        snprintf (why, whysz, "invalid filter-spec '%s'", spec);
+        return -1;
+    }
+    return 0;
+}
+
+int
+bgit_filter_read (const char *spec, struct bgit_filter *out, char *why, size_t whysz)
+{
+    memset (out, 0, sizeof *out);
+    *why = '\0';
+    return bgit_filter_add (spec, out, why, whysz);
+}
+
+/* Whether a file has SIZE bytes or more; one that cannot be read has not. */
+static int
+bgit_filter_large (bgit_odb *odb, const unsigned char id[20], unsigned long long size)
+{
+    bgit_packed at;
+    int type = 0;
+    size_t len = 0;
+    char hex[41];
+    if (bgit_odb_locate (odb, id, &at) == 0) {
+        /* A whole object says how long it is; of a delta that has to be worked out. */
+        uint64_t many, next;
+        if (bgit_pack_read_obj_header (at.pack, (size_t) at.end, at.off, &type, &many, &next) == 0 &&
+            type == 3)
+            return many >= size;
+    }
+    enum bgit_type is;
+    unsigned char *data = NULL;
+    bgit_sha_to_hex (id, hex);
+    if (bgit_odb_read (odb, hex, &is, &data, &len) < 0) return 0;
+    free (data);
+    return len >= size;
+}
+
+int
+bgit_filter_out (bgit_odb *odb, const struct bgit_filter *filter, const unsigned char id[20],
+                 enum bgit_type type, unsigned long depth)
+{
+    if (!filter) return 0;
+    if (filter->kinds & 1u << type) return 1;
+    if (type != BGIT_BLOB && type != BGIT_TREE) return 0;
+    if (filter->by_depth && depth >= filter->depth) return 1;
+    return type == BGIT_BLOB && (filter->no_blobs ||
+                                 (filter->by_size && bgit_filter_large (odb, id, filter->size)));
 }
 
 static int
@@ -189,6 +315,8 @@ bgit_reach_commit (struct bgit_reach *walk, const unsigned char id[20],
                    int mark)
 {
     int is_new;
+    /* What came from a promisor is whole, or its far end has the rest. */
+    if (walk->pardon && mark == BGIT_REACH_WANTED && bgit_odb_from_promisor (walk->odb, id)) return 0;
     long which = bgit_idset_add (&walk->commits, id, &is_new);
     if (which < 0) return -1;
     unsigned char *marks = &walk->commits.marks[which];
@@ -260,7 +388,22 @@ bgit_reach_parents (struct bgit_reach *walk, size_t which)
 
 /* Everything in a tree. With OUT it is named; without, it is remembered as
    something the far end has. AT is how much of the path is in place, DEPTH how
-   many trees this one stands in. */
+   many trees this one stands in. Where a filter goes by depth, what was met too far
+   down is looked at again when it turns up higher. */
+enum { BGIT_REACH_NAMED = 128 };         /* a mark of THINGS; below it, 2 + how deep */
+
+static int
+bgit_reach_again (struct bgit_reach *walk, long which, int is_new, int depth)
+{
+    unsigned char *mark = &walk->things.marks[which];
+    int seen = *mark & (BGIT_REACH_NAMED - 1), now = depth < 125 ? depth + 2 : 127;
+    if (is_new || (walk->filter && (walk->filter->by_depth || seen == 127) && seen > now)) {
+        *mark = (unsigned char) ((*mark & BGIT_REACH_NAMED) | now);
+        return 1;
+    }
+    return 0;
+}
+
 static int
 bgit_reach_tree (struct bgit_reach *walk, const unsigned char id[20],
                  size_t at, int depth, int out)
@@ -268,11 +411,19 @@ bgit_reach_tree (struct bgit_reach *walk, const unsigned char id[20],
     int is_new;
     long which = bgit_idset_add (&walk->things, id, &is_new);
     if (which < 0) return -1;
-    if (!is_new) return 0;
+    if (out ? !bgit_reach_again (walk, which, is_new, depth) : !is_new) return 0;
     if (depth > BGIT_REACH_DEPTH) return -1;
+    if (walk->pardon && out && bgit_odb_from_promisor (walk->odb, id)) return 0;
     walk->path[at] = '\0';
-    if (out && bgit_reach_out (walk, id, bgit_name_hash (walk->path)) < 0)
-        return -1;
+    /* A tree that was asked for by its name comes whatever the filter says. */
+    int left_out = out == 1 && bgit_filter_out (walk->odb, walk->filter, id, BGIT_TREE,
+                                                (unsigned long) depth);
+    if (out && !left_out && !(walk->things.marks[which] & BGIT_REACH_NAMED)) {
+        walk->things.marks[which] |= BGIT_REACH_NAMED;
+        if (bgit_reach_out (walk, id, bgit_name_hash (walk->path)) < 0) return -1;
+    }
+    if (out && walk->filter && walk->filter->by_depth && (unsigned long) (depth + 1) >= walk->filter->depth)
+        return 0;                /* all below is too deep */
     char hex[41];
     enum bgit_type type = BGIT_UNKNOWN;
     unsigned char *data = NULL;
@@ -298,16 +449,25 @@ bgit_reach_tree (struct bgit_reach *walk, const unsigned char id[20],
         size_t take = scan.name_len < room ? scan.name_len : room;
         memcpy (walk->path + at, scan.name, take);
         if (kind == 0040000)
-            rc = bgit_reach_tree (walk, scan.sha, at + take, depth + 1, out);
+            rc = bgit_reach_tree (walk, scan.sha, at + take, depth + 1, out ? 1 : 0);
         else {
-            if (bgit_idset_add (&walk->things, scan.sha, &is_new) < 0) rc = -1;
+            long leaf_at = bgit_idset_add (&walk->things, scan.sha, &is_new);
+            if (leaf_at < 0) rc = -1;
             walk->path[at + take] = '\0';
+            if (!rc && out) {
+                is_new = bgit_reach_again (walk, leaf_at, is_new, depth + 1) &&
+                         !(walk->things.marks[leaf_at] & BGIT_REACH_NAMED) &&
+                         !bgit_filter_out (walk->odb, walk->filter, scan.sha, BGIT_BLOB,
+                                           (unsigned long) depth + 1);
+                if (is_new) walk->things.marks[leaf_at] |= BGIT_REACH_NAMED;
+            }
             /* A caller that asks for what is missing hears of files too; for
                the others whoever reads them does. */
             if (!rc && is_new && out && walk->missing) {
                 char leaf[41];
                 bgit_sha_to_hex (scan.sha, leaf);
-                if (!bgit_odb_has (walk->odb, leaf))
+                if (!bgit_odb_has (walk->odb, leaf) &&
+                    (bgit_odb_still || !bgit_odb_promised (walk->odb, scan.sha)))
                     rc = bgit_reach_missing (walk, scan.sha, "object");
             }
             if (!rc && is_new && out)
@@ -334,19 +494,32 @@ bgit_reach_start (struct bgit_reach *walk, const char *start, int mark,
     for (;;) {
         int is_new = 0;
         bgit_sha_to_hex (id, hex);
-        if (late && bgit_idset_find (&walk->things, id) >= 0 &&
-            bgit_odb_type (walk->odb, id) != BGIT_TAG)
-            return 0;
+        if (walk->pardon && out && bgit_odb_from_promisor (walk->odb, id)) return 0;
+        long known = late ? bgit_idset_find (&walk->things, id) : -1;
+        /* What a filter left out below a commit is still asked for here. */
+        if (known >= 0 && walk->filter && !(walk->things.marks[known] & BGIT_REACH_NAMED) &&
+            walk->things.marks[known])
+            walk->things.marks[known] = 127;
+        else if (known >= 0) {
+            /* A tree is gone into again: from here less of it is too deep. */
+            int is = bgit_odb_type (walk->odb, id);
+            if (is != BGIT_TAG && !(is == BGIT_TREE && walk->filter && walk->filter->by_depth)) return 0;
+            known = -1;
+        }
         int type = bgit_odb_type (walk->odb, id);
         if (type < 0) {
             return out ? bgit_reach_missing (walk, id, "object") : 0;
         }
         if (type == BGIT_COMMIT) return bgit_reach_commit (walk, id, mark);
         if (type != BGIT_TAG && out && !late) return 0;
-        if (type == BGIT_TREE) return bgit_reach_tree (walk, id, 0, 0, out);
-        if (bgit_idset_add (&walk->things, id, &is_new) < 0 ||
-            (is_new && out && bgit_reach_out (walk, id, 0) < 0))
-            return -1;
+        /* What it holds is counted from there. */
+        if (type == BGIT_TREE) return bgit_reach_tree (walk, id, 0, out ? -1 : 0, out ? 2 : 0);
+        long which = bgit_idset_add (&walk->things, id, &is_new);
+        if (which < 0) return -1;
+        if (out && (is_new || known >= 0)) {
+            walk->things.marks[which] = BGIT_REACH_NAMED | 1;
+            if (bgit_reach_out (walk, id, 0) < 0) return -1;
+        }
         if (type != BGIT_TAG) return 0;
         enum bgit_type read_type;
         unsigned char *data = NULL;
@@ -440,13 +613,26 @@ bgit_reach_history (struct bgit_reach *walk, const char *const *roots,
     return rc;
 }
 
-int
-bgit_reachable_cut (bgit_odb *odb, const char *const *roots, size_t n_roots,
+/* Whether a root names the commit ID, by itself or as a tag of it. */
+static int
+bgit_reach_is_root (const unsigned char id[20], const char *const *roots, size_t n_roots)
+{
+    char hex[41];
+    bgit_sha_to_hex (id, hex);
+    for (size_t i = 0; i < n_roots; i++)
+        if (roots[i] && !strcmp (roots[i], hex)) return 1;
+    return 0;
+}
+
+static int
+bgit_reachable_with (bgit_odb *odb, const char *const *roots, size_t n_roots,
                     const char *const *stop, size_t n_stop,
                     const struct bgit_cut *cut, char (**ids)[41],
-                    uint32_t **names, size_t *n_ids, char missing[41])
+                    uint32_t **names, size_t *n_ids, char missing[41], int pardon)
 {
     struct bgit_reach *walk = calloc (1, sizeof *walk);
+    int still = bgit_odb_still;
+    if (pardon || odb->far) bgit_odb_still = 1;
     size_t *taken = NULL, n_taken = 0;
     int rc = walk ? 0 : -1;
     *ids = NULL;
@@ -456,13 +642,17 @@ bgit_reachable_cut (bgit_odb *odb, const char *const *roots, size_t n_roots,
         walk->odb = odb;
         walk->cut = cut;
         walk->missing = missing;
+        walk->pardon = pardon;
+        walk->filter = cut ? cut->filter : NULL;
         if (missing) *missing = '\0';
     }
     if (!rc) rc = bgit_reach_history (walk, roots, n_roots, stop, n_stop, &taken,
                                       &n_taken);
 
     /* What stands at the edge is there already with all it holds, so its
-       trees are gone through first. */
+       trees are gone through first; what is missing of it is not worth fetching. */
+    int fetching = bgit_odb_still;
+    bgit_odb_still = 1;
     for (size_t i = 0; !rc && i < n_taken; i++) {
         if (walk->commits.marks[taken[i]] & BGIT_REACH_LEFT_OUT) continue;
         for (int k = 0; !rc; k++) {
@@ -479,11 +669,14 @@ bgit_reachable_cut (bgit_odb *odb, const char *const *roots, size_t n_roots,
     }
     for (size_t i = 0; !rc && cut && cut->opened && i < cut->opened->n; i++)
         rc = bgit_reach_edge (walk, cut->opened->ids[i]);
+    bgit_odb_still = fetching;
 
     /* The commits, then what they hold, and last what a root named that no
        commit has. */
     for (size_t i = 0; !rc && i < n_taken; i++)
-        if (!(walk->commits.marks[taken[i]] & BGIT_REACH_LEFT_OUT))
+        if (!(walk->commits.marks[taken[i]] & BGIT_REACH_LEFT_OUT) &&
+            (!walk->filter || !(walk->filter->kinds & 1u << BGIT_COMMIT) ||
+             bgit_reach_is_root (walk->commits.ids[taken[i]], roots, n_roots)))
             rc = bgit_reach_out (walk, walk->commits.ids[taken[i]], 0);
     for (size_t i = 0; !rc && i < n_taken; i++) {
         if (walk->commits.marks[taken[i]] & BGIT_REACH_LEFT_OUT) continue;
@@ -502,6 +695,7 @@ bgit_reachable_cut (bgit_odb *odb, const char *const *roots, size_t n_roots,
         rc = bgit_reach_start (walk, roots[i], BGIT_REACH_WANTED, 1);
 
     free (taken);
+    bgit_odb_still = still;
     if (walk) {
         if (!rc) {
             *ids = walk->ids;
@@ -523,6 +717,15 @@ bgit_reachable_cut (bgit_odb *odb, const char *const *roots, size_t n_roots,
         free (walk);
     }
     return rc;
+}
+
+int
+bgit_reachable_cut (bgit_odb *odb, const char *const *roots, size_t n_roots,
+                    const char *const *stop, size_t n_stop,
+                    const struct bgit_cut *cut, char (**ids)[41],
+                    uint32_t **names, size_t *n_ids, char missing[41])
+{
+    return bgit_reachable_with (odb, roots, n_roots, stop, n_stop, cut, ids, names, n_ids, missing, 0);
 }
 
 int
@@ -570,8 +773,8 @@ bgit_connected (bgit_odb *odb, const char *const *roots, size_t n_roots,
 {
     char (*ids)[41] = NULL;
     size_t n = 0;
-    if (bgit_reachable_cut (odb, roots, n_roots, stop, n_stop, cut, &ids, NULL,
-                            &n, missing) < 0)
+    if (bgit_reachable_with (odb, roots, n_roots, stop, n_stop, cut, &ids, NULL,
+                             &n, missing, bgit_odb_partial (odb)) < 0)
         return -1;
     free (ids);
     return !*missing;
@@ -707,8 +910,11 @@ bgit_link_objects (bgit_odb *from, const char *into, const char *const *roots,
     for (size_t i = 0; rc == 1 && i < n_roots; i++)
         rc = bgit_odb_has (from, roots[i]);
     if (rc != 1) return 0;
-    /* Whole files are not yet a whole history. */
-    if (bgit_reachable_objects (from, roots, n_roots, NULL, 0, &ids, NULL,
+    /* Whole files are not yet a whole history. That of a partial clone goes on at
+       its far end. */
+    char missing[41];
+    if (bgit_odb_partial (from)) rc = bgit_connected (from, roots, n_roots, NULL, 0, NULL, missing);
+    else if (bgit_reachable_objects (from, roots, n_roots, NULL, 0, &ids, NULL,
                                 &n, NULL) < 0)
         return -1;
     for (size_t i = 0; rc == 1 && i < n; i++) rc = bgit_odb_has (from, ids[i]);

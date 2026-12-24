@@ -65,32 +65,6 @@ git_template_copy (const char *from, const char *to)
     return status;
 }
 
-/* ---- what clone is told in one word --------------------------------------- */
-
-/* Is SPEC a way to leave objects out that --filter knows? */
-static int
-git_filter_ok (const char *spec)
-{
-    if (!strcmp (spec, "blob:none")) return 1;
-    if (!strncmp (spec, "blob:limit=", 11)) {
-        size_t digits = strspn (spec + 11, "0123456789");
-        const char *unit = spec + 11 + digits;
-        return digits && (!*unit || (strchr ("kKmMgG", *unit) && !unit[1]));
-    }
-    if (!strncmp (spec, "tree:", 5)) return git_all_digits (spec + 5) && spec[5];
-    if (!strncmp (spec, "sparse:oid=", 11)) return spec[11] != 0;
-    if (!strncmp (spec, "object:type=", 12))
-        return !strcmp (spec + 12, "blob") || !strcmp (spec + 12, "tree") ||
-               !strcmp (spec + 12, "commit") || !strcmp (spec + 12, "tag");
-    if (strncmp (spec, "combine:", 8)) return 0;
-    char *parts = savestring (spec + 8), *left = NULL;
-    int ok = *parts != 0;
-    for (char *part = strtok_r (parts, "+", &left); part && ok; part = strtok_r (NULL, "+", &left))
-        ok = git_filter_ok (part);
-    free (parts);
-    return ok;
-}
-
 /* ---- borrowed objects ----------------------------------------------------- */
 
 /* The repositories --reference names, and what they have. */

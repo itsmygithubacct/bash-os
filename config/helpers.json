@@ -600,7 +600,8 @@
         "_monocypher"
       ],
       "libs": [
-        "-lz"
+        "-lz",
+        "-lpcre2-8"
       ]
     },
     "git": {
@@ -609,7 +610,8 @@
         "_monocypher"
       ],
       "libs": [
-        "-lz"
+        "-lz",
+        "-lpcre2-8"
       ]
     },
     "pack": {

@@ -36,8 +36,10 @@
 #include "pack.h"
 #include "repo.h"
 #include "revision.h"
+#include "tree.h"
 
 struct bgit_pack_file {
+    int promisor;             /* a far end keeps what this one leads to */
     char *pack_path;
     unsigned char *idx;      /* mapped .idx */
     size_t idx_len;
@@ -75,6 +77,7 @@ bgit_odb_open (const bgit_repo *repo, bgit_odb *odb)
     size_t room = strlen (repo->common_dir) + sizeof "/shallow";
     if ((odb->shallow = malloc (room)))
         snprintf (odb->shallow, room, "%s/shallow", repo->common_dir);
+    odb->common = strdup (repo->common_dir);
     return 0;
 }
 
@@ -103,6 +106,9 @@ bgit_odb_release (bgit_odb *odb)
     free (odb->listed);
     bgit_commits_forget (odb);
     free (odb->shallow);
+    free (odb->common);
+    if (odb->promised) bgit_idset_release (odb->promised);
+    free (odb->promised);
     for (size_t i = 0; i < odb->n_lent; i++) free (odb->lent[i].data);
     free (odb->lent);
     bgit_repo_free_object_dirs (odb->object_dirs, odb->n_object_dirs);
@@ -165,6 +171,9 @@ bgit_odb_add_packs (bgit_odb *odb)
             p->idx = idx;
             p->idx_len = idx_len;
             if (!p->pack_path) { munmap (idx, idx_len); continue; }
+            char beside[4100];
+            snprintf (beside, sizeof beside, "%.*s.promisor", (int) strlen (idx_path) - 4, idx_path);
+            p->promisor = access (beside, F_OK) == 0;
             odb->n_packs++;
         }
         closedir (handle);
@@ -873,9 +882,120 @@ bgit_odb_read (bgit_odb *odb, const char *name, enum bgit_type *type,
                unsigned char **data, size_t *len)
 {
     int rc = bgit_odb_fetch (odb, name, type, data, len);
+    unsigned char raw[1][20];
+    if (rc < 0 && bgit_odb_ask && !bgit_odb_still && !odb->far && name && strlen (name) == 40 &&
+        bgit_hex_to_sha (name, raw[0]) == 0 && bgit_odb_partial (odb) &&
+        !bgit_odb_stored (odb, name) && bgit_odb_ask (odb, raw, 1) == 0 && bgit_odb_packs_again (odb))
+        rc = bgit_odb_fetch (odb, name, type, data, len);
     if (rc < 0 && !*odb->lost && name && strlen (name) == 40 && bgit_all_hex (name))
         memcpy (odb->lost, name, 41);
     return rc;
+}
+
+/* ---- partial clones ------------------------------------------------------ */
+
+int (*bgit_odb_ask) (bgit_odb *odb, const unsigned char (*ids)[20], size_t n);
+int bgit_odb_still;
+
+int
+bgit_odb_partial (bgit_odb *odb)
+{
+    bgit_odb_scan_packs (odb);
+    for (size_t i = 0; i < odb->n_packs; i++)
+        if (odb->packs[i].promisor) return 1;
+    return 0;
+}
+
+int
+bgit_odb_from_promisor (bgit_odb *odb, const unsigned char sha[20])
+{
+    bgit_odb_scan_packs (odb);
+    for (size_t i = 0; i < odb->n_packs; i++)
+        if (odb->packs[i].promisor &&
+            bgit_pack_lookup_offset (odb->packs[i].idx, odb->packs[i].idx_len, sha) != (uint64_t) -1)
+            return 1;
+    return 0;
+}
+
+/* Everything the object SHA names. */
+static int
+bgit_odb_promises (bgit_odb *odb, bgit_idset *set, const unsigned char sha[20])
+{
+    int type = bgit_odb_type (odb, sha), rc = 0;
+    if (type < 0 || type == BGIT_BLOB) return 0;
+    char hex[41];
+    enum bgit_type is;
+    unsigned char *data = NULL, id[20];
+    size_t len = 0;
+    bgit_sha_to_hex (sha, hex);
+    if (bgit_odb_fetch (odb, hex, &is, &data, &len) < 0) return 0;
+    if (is == BGIT_TREE) {
+        bgit_tree_scan scan;
+        memset (&scan, 0, sizeof scan);
+        scan.data = data;
+        scan.len = len;
+        scan.any_name = 1;
+        while (!rc && bgit_tree_next (&scan) == 1)
+            if ((scan.mode & 0170000) != 0160000 && bgit_idset_add (set, scan.sha, NULL) < 0) rc = -1;
+    } else {
+        /* "tree", then each "parent"; or the "object" of a tag. */
+        const char *at = (const char *) data, *end = at + len;
+        while (!rc && end - at >= 41) {
+            size_t word = !strncmp (at, "tree ", 5) ? 5 : !strncmp (at, "parent ", 7) ||
+                                                          !strncmp (at, "object ", 7) ? 7 : 0;
+            if (!word || (size_t) (end - at) < word + 41 || at[word + 40] != '\n') break;
+            memcpy (hex, at + word, 40);
+            hex[40] = '\0';
+            if (bgit_hex_to_sha (hex, id) < 0) break;
+            if (bgit_idset_add (set, id, NULL) < 0) rc = -1;
+            at += word + 41;
+        }
+    }
+    free (data);
+    return rc;
+}
+
+int
+bgit_odb_promised (bgit_odb *odb, const unsigned char sha[20])
+{
+    if (!bgit_odb_partial (odb)) return 0;
+    if (bgit_odb_from_promisor (odb, sha)) return 1;
+    size_t by = 0;
+    for (size_t i = 0; i < odb->n_packs; i++) by += odb->packs[i].promisor;
+    if (!odb->promised || by != odb->promised_by) {
+        int still = bgit_odb_still, rc = 0;
+        if (!odb->promised && !(odb->promised = calloc (1, sizeof *odb->promised))) return 0;
+        bgit_odb_still = 1;
+        for (size_t i = 0; !rc && i < odb->n_packs; i++) {
+            if (!odb->packs[i].promisor) continue;
+            uint32_t n = bgit_pack_be32 (odb->packs[i].idx + 8 + 255 * 4);
+            if (n > (odb->packs[i].idx_len - 1032) / 24) continue;
+            for (uint32_t k = 0; !rc && k < n; k++)
+                rc = bgit_odb_promises (odb, odb->promised, odb->packs[i].idx + 1032 + 20 * (size_t) k);
+        }
+        bgit_odb_still = still;
+        odb->promised_by = by;
+    }
+    return bgit_idset_find (odb->promised, sha) >= 0;
+}
+
+void
+bgit_odb_gather (bgit_odb *odb, const unsigned char (*ids)[20], size_t n)
+{
+    if (!n || !bgit_odb_ask || bgit_odb_still || odb->far || !bgit_odb_partial (odb)) return;
+    bgit_idset wanted;
+    memset (&wanted, 0, sizeof wanted);
+    int rc = 0;
+    for (size_t i = 0; !rc && i < n; i++) {
+        char hex[41];
+        bgit_sha_to_hex (ids[i], hex);
+        if (strspn (hex, "0") < 40 && !bgit_odb_has (odb, hex) &&
+            bgit_idset_add (&wanted, ids[i], NULL) < 0)
+            rc = -1;
+    }
+    if (!rc && wanted.n && bgit_odb_ask (odb, (const unsigned char (*)[20]) wanted.ids, wanted.n) == 0)
+        bgit_odb_packs_again (odb);
+    bgit_idset_release (&wanted);
 }
 
 /* ---- every object at once ---------------------------------------------- */

@@ -119,6 +119,8 @@ typedef struct bgit_proto_io {
     char unborn[1024];           /* the branch such a HEAD names, or "" */
     int can_shallow;             /* the far end can cut a history short */
     const struct bgit_proto_shallow *cut; /* what a fetch is to say of that */
+    int can_filter;              /* and leave objects out, as FILTER says, when */
+    const char *filter;          /* that is not NULL */
     int shallow;                 /* the answer to a fetch told of an end */
     char (*ends)[41];            /* the ends it told of, then those that */
     size_t n_ends, n_opened;     /* are none any more */
