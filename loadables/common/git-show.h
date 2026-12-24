@@ -360,7 +360,7 @@ git_log_run_show (struct git_log_run *run, struct git_node *node)
         n_against = 1;
         if (commit.n_parents == 1)
             renamed = git_blame_renamed_from (ctx, commit.parents[0], commit.id,
-                                              run->followed);
+                                              run->followed, 1);
         /* Until it had another name, the path is as it was given. */
         if (!strcmp (run->followed, git_spec_path (run->paths[0]))) names[0] = run->paths[0];
         else if (git_spec_exact (run->followed, exact[0], sizeof exact[0]) < 0) return -1;

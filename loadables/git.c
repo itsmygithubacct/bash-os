@@ -7480,6 +7480,8 @@ static int git_status_patches (git_context *ctx, struct git_state *state,
 
 /* Show a status of STATE. Returns 0, or a status; *STAGED says whether there
    is anything to commit. */
+static int git_setting_number (git_context *ctx, const char *key);
+
 static int
 git_status_show (git_context *ctx, struct git_state *state,
                  struct git_status_how *how, int *anything)
@@ -7504,10 +7506,15 @@ git_status_show (git_context *ctx, struct git_state *state,
         how->stash = !porcelain && bgit_config_bool (&ctx->cfg, "status.showStash", 0);
     if (how->distance < 0)
         how->distance = porcelain || bgit_config_bool (&ctx->cfg, "status.aheadBehind", 1);
+    int wrong = git_setting_number (ctx, "diff.renamelimit");
+    if (!wrong) wrong = git_setting_number (ctx, "status.renamelimit");
+    if (wrong) return wrong;
     if (how->renames < 0) {
         value = bgit_config_get (&ctx->cfg, "status.renames");
         if (!value) value = bgit_config_get (&ctx->cfg, "diff.renames");
         how->renames = !value || git_option_bool (value, strlen (value)) != 0;
+        if (value && (!strcasecmp (value, "copies") || !strcasecmp (value, "copy")))
+            how->renames |= BGIT_STATUS_COPIES;
     }
     if (!bgit_config_bool (&ctx->cfg, "status.relativePaths", 1)) git_names_whole = 1;
     int bad = git_columns_settle (ctx, &how->columns, "column.status");
@@ -7650,11 +7657,11 @@ git_status_show (git_context *ctx, struct git_state *state,
             git_status_letters (entry, &x, &y, '.');
             char kind[5];
             git_status_kind_field (ctx, entry, kind);
-            printf ("2 %c%c %s %06o %06o %06o %s %s R%d %s%c%s%c", x, y, kind,
+            printf ("2 %c%c %s %06o %06o %06o %s %s %c%d %s%c%s%c", x, y, kind,
                     entry->head_mode, entry->index_mode,
-                    entry->worktree_mode ? entry->worktree_mode
-                                         : entry->index_mode,
-                    entry->head_sha, entry->index_sha,
+                    entry->unstaged == 'D' ? 0 : entry->worktree_mode
+                        ? entry->worktree_mode : entry->index_mode,
+                    entry->head_sha, entry->index_sha, entry->staged,
                     entry->score * 100 / 60000, shown,
                     zero ? '\0' : '\t', came_from, record_end);
             continue;
@@ -7816,6 +7823,7 @@ struct git_diff_format {
     int context_set, renames_set;       /* command line overrides config */
     int copies;                         /* -C, and 2 where given twice */
     int least_alike;                    /* the score behind -M and -C */
+    int rename_limit, rename_limit_set; /* -l */
     int dirstat, dirstat_by, dirstat_cumulative, dirstat_least;
     const char *word_regex, *word_usual;    /* as asked for, and as configured */
     int textconv, external;             /* what drivers may do; 2 where asked for */
@@ -7873,7 +7881,7 @@ static void git_find_renames (git_context *ctx,
 /* What a path was called in the parent, when the change that made this
    commit renamed it — which is what --follow follows. */
 static char *git_blame_renamed_from (git_context *ctx, const char *parent,
-                                     const char *commit, const char *path);
+                                     const char *commit, const char *path, int limited);
 
 /* ---- commit ------------------------------------------------------------ */
 
@@ -9816,6 +9824,8 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
             size_t n_entries = 0;
             if (bgit_diff_trees (&ctx->odb, n_parents ? before : NULL,
                                  tree, &entries, &n_entries) == 0) {
+                format.rename_limit = BGIT_RENAME_LIMIT;       /* whatever the settings say */
+                format.rename_limit_set = 1;
                 git_find_renames (ctx, &format, &entries, &n_entries, 0);
                 git_diff_emit (ctx, stdout, &format, entries, n_entries, 0, "");
                 bgit_diff_free (entries, n_entries);
@@ -12180,6 +12190,20 @@ git_diff_format_option (struct git_diff_format *format, const char *w,
              !strcmp (w, "--diff-algorithm=histogram")) {
         format->algorithm = BGIT_DIFF_ALGORITHM_HISTOGRAM;
         format->algorithm_set = 1;
+    }
+    else if (!strncmp (w, "-l", 2) && (w[2] || next)) {
+        const char *number = w[2] ? w + 2 : next;
+        char *end;
+        errno = 0;
+        long limit = strtol (number, &end, 10);
+        if (end == number || *end || errno || limit != (int) limit) {
+            fflush (stdout);
+            fprintf (stderr, "error: switch `l' expects a numerical value\n");
+            exit (GIT_EXIT_USAGE);
+        }
+        format->rename_limit = (int) limit;
+        format->rename_limit_set = 1;
+        return w[2] ? 1 : 2;
     }
     else return git_diff_more_option (format, w);
     return 1;
@@ -16854,10 +16878,11 @@ git_blame_known (git_context *ctx, const char *commit, const char *path)
 }
 
 /* What the path was called in the parent, when the change that made this
-   commit renamed it. The caller frees the result. */
+   commit renamed it. LIMITED is 1 where diff.renameLimit counts, and 2
+   where that is said too. The caller frees the result. */
 static char *
 git_blame_renamed_from (git_context *ctx, const char *parent,
-                        const char *commit, const char *path)
+                        const char *commit, const char *path, int limited)
 {
     char old_tree[41], new_tree[41];
     if (bgit_commit_tree (&ctx->odb, parent, old_tree) < 0 ||
@@ -16881,10 +16906,14 @@ git_blame_renamed_from (git_context *ctx, const char *parent,
     if (!brought ||
         bgit_diff_trees (&ctx->odb, old_tree, new_tree, &entries, &n) < 0)
         return NULL;
-    struct git_diff_format format;
-    git_diff_format_init (&format);
-    git_find_renames (ctx, &format, &entries, &n, 0);
+    bgit_rename_options how;
+    memset (&how, 0, sizeof how);
+    how.only = path;
+    if (limited) how.limit = bgit_rename_limit (&ctx->cfg, "diff.renamelimit");
     char *from = NULL;
+    struct bgit_rename_cut said = bgit_rename_cut;
+    if (bgit_detect_moves (&ctx->odb, NULL, &how, &entries, &n) < 0) n = 0;
+    if (limited < 2) bgit_rename_cut = said;
     for (size_t i = 0; i < n; i++)
         if (entries[i].from && !strcmp (entries[i].path, path)) {
             from = strdup (entries[i].from);
@@ -33123,6 +33152,7 @@ git_merge_report (git_context *ctx, FILE *out, const bgit_merge_path *paths, siz
         if (path->note) fputs (path->note, out);
         conflicts += path->kind != BGIT_MERGE_CLEAN && path->kind != BGIT_MERGE_AUTO;
     }
+    git_renames_cut (out == stdout ? stderr : out, "merge.renamelimit");
     return conflicts;
 }
 
@@ -34730,7 +34760,9 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                                     content, sizeof content);
             git_rebase_todo_keep (ctx, todo, n_todo, i);
             git_state_release (&state);
-            return git_fatal ("could not replay %s", id);
+            /* A limit that is no number was named already. */
+            return git_limit_wrong (ctx) ? GIT_EXIT_FATAL
+                                                                  : git_fatal ("could not replay %s", id);
         }
         /* A commit that turned out to do nothing is dropped, and git says
            which one and why. */
@@ -37379,7 +37411,23 @@ again:
                 git_encoding_shown = 0;
             }
         int status = git_split_options (command, list->next);
+        /* A bad limit is to stop these before they have begun. */
+        int limits = !strcmp (command, "merge") || !strcmp (command, "stash") || !strcmp (command, "rebase");
+        for (WORD_LIST *word = list->next; limits && word && *command == 'r'; word = word->next)
+            limits = strcmp (word->word->word, "--abort") && strcmp (word->word->word, "--quit");
+        for (WORD_LIST *word = list->next; limits && word; word = word->next)
+            limits = strcmp (word->word->word, "-h") && strcmp (word->word->word, "--help");
+        if (!status && limits) {
+            status = git_context_open (&ctx) ? GIT_EXIT_FATAL : 0;
+            if (!status) status = git_setting_number (&ctx, "diff.renamelimit");
+        }
         if (!status) status = git_commands[i].run (&ctx, list->next);
+        static const char *const viewers[] = {
+            "diff", "diff-tree", "diff-index", "diff-files", "log", "show", "whatchanged", "stash",
+            "reflog"
+        };
+        for (size_t j = 0; j < sizeof viewers / sizeof *viewers; j++)
+            if (!strcmp (command, viewers[j])) git_renames_cut (stderr, "diff.renameLimit");
         git_context_close (&ctx);
         return status;
     }

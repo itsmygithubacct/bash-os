@@ -126,7 +126,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `ssh -O stop`: the master ends when its last session is over. It stayed for ever, without a socket to reach it.
 - `x=$(ssh -fN HOST > /dev/null 2>&1)`, the same with `-M` or `ControlPersist`, and with `-J`, waited until the `ssh` in the background ended, as that kept what the shell had put aside for the redirection.
 - `ssh` says `Connection to HOST closed by remote host.` with every `LogLevel`, as OpenSSH does.
-- `git status` with very many files staged and not committed yet is fast: 100,000 took a minute, and take under a second.
+- `git status` with very many files staged and not committed yet is fast: 100,000 took a minute, and take under a second. So is one with many files moved and changed: 1,000 took 13 seconds.
+- `git` gives up the search for renames above a limit, as Debian's does, and says so: `diff.renameLimit` (1000), `status.renameLimit`, `merge.renameLimit` (7000) and `-l`. Files with the same content or the same name are still found. The limits were not heeded, and `-l` did nothing. A limit that is no number is an error.
+- `git status` knows `status.renames=copies`, and finds the same renames as `git diff --cached -M`.
 - `git remote show` tells what a push would do from what the far end has now. It went by the last fetch, so it said `fast-forwardable` after somebody else had pushed, and it listed branches the far end does not have. A tree or a file fetched by its id is marked `not-for-merge` in FETCH_HEAD.
 - **`git clone`, `fetch`, `pull` and `ls-remote` work with servers that answer in protocol version 0 or 1.** An sshd without `AcceptEnv GIT_PROTOCOL`, which is Debian's default, never tells git that version 2 is asked for, and all of them ended with `Could not read from remote repository`. The same holds for older servers over HTTP. `--upload-pack 'GIT_PROTOCOL=version=2 git-upload-pack'` is not needed any more.
 - `git upload-pack` serves clients that speak version 0 or 1; it refused them. `uploadpack.allowTipSHA1InWant`, `allowReachableSHA1InWant` and `allowAnySHA1InWant` say what these may ask for by id.

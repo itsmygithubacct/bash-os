@@ -109,6 +109,10 @@ extern int (*bgit_merge_drive) (const struct bgit_merge_rule *rule, const char *
                                 const char *const labels[3], int marker, char **out,
                                 size_t *out_len);
 
+/* How many files to compare when renames are looked for, as in bgit_rename_options. */
+#define BGIT_MERGE_RENAME_LIMIT 7000
+extern int bgit_merge_rename_limit;
+
 /* What became of one path when two trees were merged. */
 enum bgit_merge_kind {
     BGIT_MERGE_CLEAN,          /* settled, nothing to report */

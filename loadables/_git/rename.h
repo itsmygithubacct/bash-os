@@ -18,15 +18,13 @@
 
 #include <stddef.h>
 
+#include "config.h"
 #include "diff.h"
 #include "odb.h"
 
 /* git's score scale, and the half of it that counts as a rename. */
 #define BGIT_RENAME_MAX_SCORE 60000
 #define BGIT_RENAME_THRESHOLD 30000
-
-/* How alike two blobs are, on git's scale. Either may be absent. */
-int bgit_similarity (bgit_odb *odb, const char *old_sha, const char *new_sha);
 
 /* Pair the deletions and additions in ENTRIES that are really renames: the
    pair becomes one entry with status 'R', its score, and the path it came
@@ -40,7 +38,25 @@ typedef struct {
     int gone_in_worktree; /* the old side is what the working tree has: -R */
     const bgit_diff_entry *others;     /* files nothing happened to that may be */
     size_t n_others;                   /* copied too: path, old id and mode */
+    const char *only;     /* the one new file that matters, or NULL for all */
+    int (*counts) (void *ctx, const char *path);    /* for a merge: did the other */
+    void *counts_ctx;     /* side change the file that went away? Only those count
+                             against the limit; NULL where all do */
+    int limit;            /* no search each with each where there are more than this
+                             squared; 0 for the usual, less for none */
 } bgit_rename_options;
+
+#define BGIT_RENAME_LIMIT 1000
+
+/* What a search has left out because of its limit, for a warning. */
+extern struct bgit_rename_cut {
+    int needed;           /* the limit that would have done, 0 when nothing was */
+    int changed_only;     /* copies only of files that were changed themselves */
+} bgit_rename_cut;
+
+/* The limit by the configuration, for bgit_rename_options: KEY, all in small
+   letters, or else diff.renameLimit. One that is no number is for the caller. */
+int bgit_rename_limit (const bgit_config *cfg, const char *key);
 
 /* Find renames, and copies when asked for, by OPTIONS (NULL for the usual). */
 int bgit_detect_moves (bgit_odb *odb, const bgit_repo *repo,
