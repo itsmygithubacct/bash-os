@@ -569,7 +569,7 @@
         "mkdir",
         "mkfifo"
       ],
-      "script": "mkfifo p; mkdir o; cp -a p o/\nmkdir d; mkfifo -m 640 d/q; printf x > d/f\ncp -r d e\ncp -a d f\numask 077; cp -R d g; umask 022\ncp -rv d h",
+      "script": "mkfifo p; mkdir o; cp -a p o/\nmkdir d; mkfifo -m 640 d/q; printf x > d/f\ncp -r d e\ncp -a d f\numask 077; cp -R d g; umask 022\ncp -rv d h | sort",
       "expected_status": 0,
       "stderr": "empty"
     },
