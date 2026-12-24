@@ -76,10 +76,19 @@ git_reflog_prune (git_context *ctx, const char *ref, time_t keep_after,
 {
     char path[4300], lock_path[4400];
     bgit_lock lock;
-    int own = !strcmp (ref, "HEAD");
-    if (bgit_reflog_path (&ctx->repo, ref, path, sizeof path) < 0) return GIT_EXIT_FATAL;
-    snprintf (lock_path, sizeof lock_path, "%s/%s",
-              own ? ctx->repo.git_dir : ctx->repo.common_dir, ref);
+    char held[41], *leads = NULL;
+    /* A log can lie beside a file that is no ref, such as config. */
+    int none = !bgit_ref_writable (ref);
+    if (!none && strncmp (ref, "refs/", 5) && bgit_symref_read (&ctx->repo, ref, &leads) != 0)
+        none = bgit_ref_read (&ctx->repo, ref, held) < 0;
+    free (leads);
+    if (none) {
+        fflush (stdout);
+        fprintf (stderr, "error: %s points nowhere!\n", ref);
+        return 255;
+    }
+    if (bgit_reflog_path (&ctx->repo, ref, path, sizeof path) < 0 ||
+        bgit_ref_path (&ctx->repo, ref, lock_path, sizeof lock_path) < 0) return GIT_EXIT_FATAL;
     /* While the ref is locked nobody adds an entry that would be lost. */
     if (bgit_mkdir_parents (lock_path) < 0 || bgit_lock_try (&lock, lock_path, 100) < 0) {
         fflush (stdout);

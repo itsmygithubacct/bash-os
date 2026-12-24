@@ -144,6 +144,38 @@ git_submodule_active (git_context *ctx, const struct git_submodule *sub)
     return bgit_config_get (&ctx->cfg, key) != NULL;
 }
 
+/* The same of the one at PATH. */
+static int
+git_submodule_used (git_context *ctx, const char *path)
+{
+    char where[4200];
+    struct git_submodule sub;
+    bgit_config file;
+    memset (&file, 0, sizeof file);
+    if (!ctx->repo.work_tree ||
+        snprintf (where, sizeof where, "%s/.gitmodules", ctx->repo.work_tree) >= (int) sizeof where ||
+        access (where, F_OK) || bgit_config_read_file (&file, where, 2) < 0) {
+        bgit_config_release (&file);
+        return 0;
+    }
+    int used = 0;
+    for (size_t i = 0; i < file.n && !used; i++) {
+        const char *key = file.entries[i].key;
+        size_t len = strlen (key);
+        if (len < 16 || len > sizeof sub.name || strncmp (key, "submodule.", 10) ||
+            strcmp (key + len - 5, ".path") || !file.entries[i].value ||
+            strcmp (file.entries[i].value, path))
+            continue;
+        memset (&sub, 0, sizeof sub);
+        snprintf (sub.name, sizeof sub.name, "%.*s", (int) len - 15, key + 10);
+        snprintf (sub.path, sizeof sub.path, "%s", path);
+        sub.named = 1;
+        used = git_submodule_active (ctx, &sub);
+    }
+    bgit_config_release (&file);
+    return used;
+}
+
 /* What the first of PATHS that names no submodule is told. Returns 1, or 0. */
 static int
 git_submodule_unknown (const struct git_submodule *subs, size_t n, const char *const *paths,
@@ -1221,7 +1253,9 @@ git_cmd_submodule (git_context *ctx, WORD_LIST *args)
         else if ((add || update) && (!strcmp (w, "--progress") || !strcmp (w, "--no-progress"))) ;
         else if (update && !strcmp (w, "--init")) how.init = 1;
         else if (update && (value = git_option_value (&p, NULL, "--filter"))) {
-            if (!git_filter_ok (value)) return git_fatal ("invalid filter-spec '%s'", value);
+            struct bgit_filter read;
+            char why[300];
+            if (bgit_filter_read (value, &read, why, sizeof why) < 0) return git_fatal ("%s", why);
             how.filter = value;
         }
         else if (update && !strcmp (w, "--remote")) how.remote = 1;

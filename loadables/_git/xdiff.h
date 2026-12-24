@@ -140,6 +140,9 @@ struct bgit_headings {
 /* In place of the usual rule, where not NULL. */
 extern const struct bgit_headings *bgit_xdiff_headings;
 
+/* Does this line open a definition, a function for one? */
+int bgit_xdiff_opens (const char *line, size_t len);
+
 /* The text a hunk header shows after the @@ pair: the nearest line at or
    above START that looks like the start of a definition, searched no further
    up than LIMIT (the previous hunk's, or -1). Returns the line's index, or

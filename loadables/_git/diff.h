@@ -33,6 +33,9 @@ typedef struct {
     int hashed;          /* the search for them had to know its id */
 } bgit_diff_entry;
 
+/* Fetch what is missing of the files on both sides of N changes, in one go. */
+void bgit_diff_gather (bgit_odb *odb, const bgit_diff_entry *entries, size_t n);
+
 /* Compare two trees. Either id may be NULL, meaning an empty tree, so the
    first commit compares against nothing. Entries come back sorted by path. */
 int bgit_diff_trees (bgit_odb *odb, const char *old_tree, const char *new_tree,

@@ -155,8 +155,13 @@ bgit_changes_follow (bgit_changes *set, const char *head_at)
             if (bgit_change_note (set, target) < 0 ||
                 !tsearch (set->notes[set->n_notes - 1], &seen, bgit_change_order)) goto no_room;
         }
-        if (one->what == BGIT_CHANGE_DELETE ? bgit_ref_inside (one->to) : bgit_ref_name_ok (one->to)) continue;
-        bgit_change_bad (set, "invalid ref format: %s", one->to);
+        if (one->what == BGIT_CHANGE_VERIFY ? bgit_ref_name_ok (one->to)
+            : bgit_ref_writable (one->to) && (one->what == BGIT_CHANGE_DELETE || bgit_ref_name_ok (one->to)))
+            continue;
+        if (strcmp (one->name, one->to))
+            bgit_change_bad (set, "cannot lock ref '%s': unable to resolve reference '%s': reference broken",
+                             one->name, one->to);
+        else bgit_change_bad (set, "refusing to update ref with bad name '%s'", one->to);
         goto done;
     }
     rc = 0;
@@ -203,9 +208,12 @@ bgit_change_look (const bgit_changes *set, bgit_change *one)
         one->was_target = target;
         rc = bgit_ref_resolve (set->repo, target, one->was, NULL);
         one->had = rc == 0;
+        if (rc < 0 && one->old)
+            return bgit_change_bad (set, "cannot lock ref '%s': unable to resolve reference '%s': reference broken",
+                                    name, one->to);
     } else {
         rc = bgit_ref_read (set->repo, one->to, one->was);
-        if (rc < 0 && set->mend) rc = 1, *one->was = '\0';
+        if (rc < 0 && set->mend && bgit_ref_is_ref (one->to)) rc = 1, *one->was = '\0';
         if (rc < 0)
             return bgit_change_bad (set, "cannot lock ref '%s': unable to resolve reference '%s': reference broken",
                                     name, one->to);
@@ -271,6 +279,9 @@ bgit_change_prepare (bgit_changes *set, bgit_change *one)
         if (len >= (int) sizeof line) rc = bgit_change_bad (set, "invalid ref format: %s", one->new_target);
     }
     if (!rc && one->writes) rc = bgit_lock_write (&one->lock, line, (size_t) len);
+    /* On the disk before it takes its place, or a power failure leaves it empty. */
+    if (!rc && one->writes && fdatasync (one->lock.fd) < 0 && errno != EINVAL)
+        rc = bgit_change_bad (set, "cannot update ref '%s': %s", one->to, strerror (errno));
     /* There can be more of them than files that may be open. */
     if (one->lock.fd >= 0 && close (one->lock.fd) < 0 && !rc)
         rc = bgit_change_bad (set, "cannot update ref '%s': %s", one->to, strerror (errno));

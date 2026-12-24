@@ -151,9 +151,13 @@ git apply        [--check] [--stat] [--numstat] [--summary] [-z] [--apply] [-v |
                  [--whitespace=<action>] [--ignore-whitespace] [--no-add]
                  [--unidiff-zero] [--inaccurate-eof] [--recount] [--allow-overlap]
                  [--allow-empty] [<patch>...]
-git grep         [-i] [-n] [-l | -L] [-c] [-h] [-w] [-v] [-a] [-I] [-E | -F]
-                 [--textconv] [-e <pattern>] [--cached | --untracked] [<pattern>] [<tree-ish>...]
-                 [-- <path>...]
+git grep         [-i] [-w] [-v] [-E | -G | -F | -P] [-n] [--column] [-o] [-h | -H] [--full-name]
+                 [-l | -L | -c | -q] [-z] [-A <n>] [-B <n>] [-C <n>] [-<n>] [-p] [-W] [-m <n>]
+                 [--heading] [--break] [--color[=<when>]] [-O[<pager>]] [-a | -I] [--textconv]
+                 [--cached | --untracked | --no-index] [--[no-]exclude-standard]
+                 [--recurse-submodules] [--max-depth <n>] [-r] [-f <file>] [--all-match]
+                 [-e] <pattern> [--and | --or | --not | ( | ) | -e <pattern>...]
+                 [<revision>...] [[--] <path>...]
 git range-diff   [-p | -s | --stat | --shortstat | --name-only]
                  [--creation-factor=<percent>] [--[no-]dual-color]
                  [--left-only | --right-only] [--[no-]notes[=<ref>]]
@@ -292,6 +296,7 @@ git fetch        [-q] [-v] [-p|--prune] [-P|--prune-tags]
                  [--depth <n>] [--deepen <n>] [--unshallow]
                  [--shallow-since=<date>] [--shallow-exclude=<ref>]
                  [--update-shallow] [--upload-pack=<command>]
+                 [--filter=<spec>] [--no-filter] [--refetch]
                  [<remote> | <path> [<refspec>... | tag <tag>]]
 git pull         [-q] [-v] [--ff | --ff-only | --no-ff]
                  [--rebase[=VALUE] | --no-rebase] [--[no-]autostash]
@@ -404,6 +409,9 @@ git rev-list     [--count] [-n <number>] [--skip=<n>] [--objects]
                  [--reverse] [--boundary] [--left-right] [--left-only]
                  [--right-only] [--cherry-pick | --cherry-mark | --cherry]
                  [--children] [--ancestry-path[=<commit>]]
+                 [--missing=<action>] [--exclude-promisor-objects]
+                 [--filter=<spec>] [--no-filter] [--filter-print-omitted]
+                 [--filter-provided-objects]
                  [--full-history] [--no-walk] [--timestamp]
                  [--abbrev-commit] [--quiet] [--branches] [--tags]
                  [--remotes] <commit>... [[--] <path>...]
@@ -1236,17 +1244,33 @@ leads out of the folder ends with 128 before anything is looked at.
 
 `git grep` searches what the repository tracks, and nothing else: the
 files in the working tree by default, the index with `--cached`, or the
-revisions named on the command line, one after the other, whose paths are
-written with the revision in front.
-`--untracked` adds the files the repository does not know and does not ignore.
-A file marked `--assume-unchanged` is searched as the index has it, one marked
-`--skip-worktree` only with `--cached`. `-L` names the files without a match.
-`-i`, `-w`, `-v`, `-E` and `-F` decide what counts as a match, and `-n`,
-`-l`, `-c` and `-h` the shape of what is written. A file with a NUL near
-its start, or with the attribute `-diff`, is binary, and then git says only that
-it matches; `-a` takes all for text, `-I` passes over what is binary. Each run of
-text between the NUL bytes is searched on its own, so an anchored pattern
-holds to the line it is in.
+trees and files named on the command line, which are written in front of the paths.
+`--untracked` adds the files the repository does not know and does not ignore, and
+`--no-index` takes every file below the folder, also outside a repository.
+`--recurse-submodules` goes into the submodules, `--max-depth` not further down than
+it says below each path. A file marked `--assume-unchanged` is searched as the index
+has it, one marked `--skip-worktree` only with `--cached`.
+
+`-i`, `-w`, `-v` and the kind of pattern decide what counts as a match: `-G` basic,
+`-E` extended, `-F` plain text, `-P` as in Perl. Several patterns fit a line when
+one of them does; `--and`, `--not` and brackets ask for more, and with `--all-match`
+a file has to hold every one of them somewhere. `-l`, `-L`, `-c` and `-q` answer
+about files; for lines there are numbers and columns (`-n`, `--column`), only the
+matches (`-o`), the lines around (`-A`, `-B`, `-C`), the heading of the function a
+line is in (`-p`), and the whole function (`-W`), each heading being what `git diff`
+shows, with `diff=NAME` of the attributes. `--heading` and `--break` set the files
+apart, and the colours follow `color.grep` and its slots. `-O` opens the files in a
+pager. `grep.lineNumber`, `grep.column`, `grep.patternType`, `grep.extendedRegexp`,
+`grep.fullName` and `grep.fallbackToNoIndex` are heeded. The number of threads is
+accepted and makes no difference.
+
+A file with a NUL near its start, or with the attribute `-diff`, is binary, and then
+git says only that it matches; `-a` takes all for text, `-I` passes over what is
+binary. Each run of text between the NUL bytes is searched on its own, so an anchored
+pattern holds to the line it is in. In three things this git differs from Debian's on
+purpose: it says that a binary file matches also with `-A` and `--break`, where
+Debian's says nothing; the column of a second match in a line is the one it is in; and
+paths of a submodule in a tree are written from where the command was run.
 
 `git shortlog` gathers the commits by who wrote them: every subject under
 its author, oldest first, or just the counts with `-s`, ordered by name
@@ -1796,8 +1820,8 @@ looked after. `-j` is accepted, and they are fetched one after the other.
 on this machine, whose folder is written to `objects/info/alternates`. Such a
 clone needs that repository: what is deleted and pruned there is gone here,
 as with git. `--dissociate` copies everything and then lets go of it, but
-only after each object has been found here. `--filter` is understood, but this
-build has no partial clones: it says so and fetches everything. `--sparse`
+only after each object has been found here. `--filter` makes a partial clone,
+see [Partial clones](#partial-clones). `--sparse`
 takes only the files at the top, and `git sparse-checkout add` more. `--server-option` is not sent, and a warning
 says so.
 
@@ -2301,7 +2325,10 @@ heading. An ignored file gives way. `merge` wants an index without staged
 changes unless it only moves forward, `rebase` wants no changes at all, and
 `am` refuses staged ones. `merge --abort`, `am --abort` and `reset --merge`
 put back what the merge or the patch touched and leave the rest as it was
-edited. `reset` ends a merge, a cherry-pick or a revert that was under way,
+edited. What is staged goes with `reset --merge`, as in Git; when the
+index was not brought up to date after the repository was copied, Git may stop
+first with "not uptodate", where this one looks at the contents and goes on.
+`reset` ends a merge, a cherry-pick or a revert that was under way,
 and `ORIG_HEAD` says where the branch was before a merge, a rebase or a
 reset.
 
@@ -2373,6 +2400,32 @@ still names is not deleted, also with `splitIndex.sharedIndexExpire=now`.
 An index whose checksum is wrong is refused, where Git reads it and only
 `git fsck` complains. So a damaged index is not written again as a sound one.
 
+### Partial clones
+
+`git clone --filter=<spec>` and `git fetch --filter=<spec>` leave out part of
+the objects: `blob:none` all files, `blob:limit=<n>[kmg]` those of that size or
+larger, `tree:<depth>` what lies deeper, `object:type=<type>` the other types,
+and `combine:<spec>+<spec>` what any of them leaves out. `sparse:oid=<blob>` is
+known but refused. The remote is noted as `remote.<name>.promisor`, with
+the filter for later fetches in `remote.<name>.partialclonefilter`. A server
+that has no filters sends everything, with a warning.
+
+What is missing is fetched when a command needs it, all files of a checkout, a
+diff or a merge in one request. When that fails, the command stops with "could
+not fetch ... from promisor remote" and status 128. `GIT_NO_LAZY_FETCH=1` turns
+it off. A repository that another one is cloned or fetched from does not fetch
+what it lacks itself, since its settings can name a program to run.
+
+A pack from such a remote is kept with a `.promisor` file beside it. `git gc`,
+`prune`, `repack` and `fsck` accept that what such a pack names is not there,
+and never put its objects into another kind of pack.
+
+`git upload-pack` applies filters where `uploadpack.allowFilter` is set;
+`uploadpackfilter.allow`, `uploadpackfilter.<filter>.allow` and
+`uploadpackfilter.tree.maxDepth` say which ones. The other end asks for single
+objects later, which the older protocol, version 0, only permits with
+`uploadpack.allowAnySHA1InWant`.
+
 ### What cannot be read
 
 A file of the repository counts as missing only when the system says that it is
@@ -2380,6 +2433,14 @@ not there. When a branch, `HEAD`, `packed-refs`, a reflog, the index or the
 configuration is there but cannot be read, the command stops with 128 and
 writes nothing. git goes on in some of these cases: with a branch file it may
 not read, its `reset --hard` empties the working tree.
+
+A ref is written or deleted only in `refs/` or under a name of capital letters
+and `_` beside `HEAD`, such as `ORIG_HEAD`, whatever command does it and also
+where a symbolic ref leads there. So `git update-ref config HEAD` is refused. git
+refuses to write over `config`, `index` and `packed-refs` too, but makes
+`.git/main` with `git update-ref main HEAD` and writes over `logs/HEAD`. A name
+that begins with `main-worktree/` or `worktrees/` is refused as well: run the
+command in that working tree.
 
 When the file of the current branch is empty or holds something else than an
 id, as after a power failure, `git reset --soft COMMIT` writes it again and leaves
@@ -2708,6 +2769,6 @@ stops a move that would overwrite it.
 
 What is left out was left out on purpose. A repository whose objects are
 named by SHA-256 is refused rather than half read. `git://` is not spoken
-at all, and neither is dumb HTTP. Reftable and partial clones are outside what
+at all, and neither is dumb HTTP. Reftable is outside what
 this port set out to do. An OpenPGP
 signature is made by the program `gpg` where there is one, but not checked.

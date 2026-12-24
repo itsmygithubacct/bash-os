@@ -1282,6 +1282,13 @@ bgit_opens (const char *line, size_t len, size_t *from, size_t *to)
     return opens;
 }
 
+int
+bgit_xdiff_opens (const char *line, size_t len)
+{
+    size_t from, to;
+    return bgit_opens (line, len, &from, &to);
+}
+
 static int
 bgit_is_func_rec (const bgit_xdiff_file *file, long i)
 {
