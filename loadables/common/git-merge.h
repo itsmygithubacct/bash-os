@@ -493,20 +493,14 @@ git_merge_join (git_context *ctx, struct git_state *state, const struct git_merg
 static int
 git_merge_going (git_context *ctx, const char *verb)
 {
-    char id[41];
     git_index_locks = 1;
-    int merging = git_read_state_id (ctx, "MERGE_HEAD", id), status = 0;
+    int status = 0;
     if (!strcmp (verb, "--quit")) {
         git_forget_operation (ctx);
         return 0;
     }
-    /* One without a whole id is what a full disk or a crash has left of it: --abort takes
-       it away, and commit says that it is damaged. */
-    char path[4096];
-    struct stat st;
-    if (!merging && git_state_file (ctx, "MERGE_HEAD", path, sizeof path) == 0)
-        merging = lstat (path, &st) == 0 && S_ISREG (st.st_mode);
-    if (!merging)
+    /* Of one without a whole id commit says that it is damaged. */
+    if (!git_merge_going_on (ctx))
         return git_fatal (!strcmp (verb, "--abort")
                           ? "There is no merge to abort (MERGE_HEAD missing)."
                           : "There is no merge in progress (MERGE_HEAD missing).");
@@ -515,7 +509,7 @@ git_merge_going (git_context *ctx, const char *verb)
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
     /* git aborts a merge by a reset to HEAD that keeps what was not part of
        it, and the reflog says so. */
-    if (git_reset_merge (ctx, &state, state.head_tree))
+    if (git_abort_reset (ctx, &state, state.head_tree, "merge", state.head))
         status = git_fatal ("Could not reset index file to revision 'HEAD'.");
     else {
         bgit_reflog_append (&ctx->repo, "HEAD", state.head, state.head,
@@ -664,7 +658,7 @@ git_cmd_merge (git_context *ctx, WORD_LIST *args)
     if (git_index_unmerged (&state)) {
         git_unmerged_error ("Merging");
         status = git_fatal ("Exiting because of an unresolved conflict.");
-    } else if (git_read_state_id (ctx, "MERGE_HEAD", id))
+    } else if (git_merge_going_on (ctx))
         status = git_fatal ("You have not concluded your merge (MERGE_HEAD exists).\n"
                             "Please, commit your changes before you merge.");
     else if (git_read_state_id (ctx, "CHERRY_PICK_HEAD", id))

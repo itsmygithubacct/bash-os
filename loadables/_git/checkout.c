@@ -1091,6 +1091,8 @@ bgit_sparse_held (const bgit_repo *repo, bgit_ignore *ignore, const char *path,
 int bgit_sparse_short;
 /* Set by those for whom what is in the way stays also where changes give way. */
 int bgit_sparse_spare;
+int bgit_checkout_again;
+void (*bgit_checkout_begins) (void);
 
 /* Settle which of the N entries that are to be the index have a file. OLD is
    the index as it was, and WRITE says which files are to be written. In a sparse
@@ -1220,6 +1222,19 @@ bgit_checkout_lost (const bgit_repo *repo, bgit_odb *odb,
     return rc < 0 ? -1 : lost->stale || lost->untracked || lost->directories;
 }
 
+/* Did the same command, ended before it was done, put the file of WANTED back? */
+static int
+bgit_checkout_is_back (const bgit_repo *repo, bgit_odb *odb, const bgit_index_entry *wanted)
+{
+    char full[4096];
+    struct stat st;
+    return bgit_checkout_again && wanted && wanted->mode != 0160000 &&
+           !bgit_worktree_beyond_link (repo, wanted->path) &&
+           snprintf (full, sizeof full, "%s/%s", repo->work_tree, wanted->path) < (int) sizeof full &&
+           lstat (full, &st) == 0 && !S_ISDIR (st.st_mode) &&
+           bgit_worktree_matches (odb, full, wanted, &st);
+}
+
 /* The work behind the two below. With RESET there is no tree to come from:
    whatever the index has gives way, and so do the entries of a merge. */
 static int
@@ -1312,7 +1327,8 @@ bgit_checkout_carry (const bgit_repo *repo, bgit_odb *odb, const char *from,
             }
             if (!old) {
                 bgit_ignore_on_the_way (&ignore, repo, path);
-                if (bgit_in_the_way (repo, &ignore, path, wanted->mode == 0160000, now, n_now, lost) < 0)
+                if (!bgit_checkout_is_back (repo, odb, wanted) &&
+                    bgit_in_the_way (repo, &ignore, path, wanted->mode == 0160000, now, n_now, lost) < 0)
                     goto out;
                 moving = 1;
             } else if (bgit_same_content (old, wanted)) continue;  /* taken out */
@@ -1346,7 +1362,8 @@ bgit_checkout_carry (const bgit_repo *repo, bgit_odb *odb, const char *from,
                 (int) sizeof full) goto out;
             if (lstat (full, &st) == 0)
                 stale = in_place ? !S_ISDIR (st.st_mode)
-                                 : bgit_checkout_edited (repo, odb, mine);
+                                 : bgit_checkout_edited (repo, odb, mine) &&
+                                   !bgit_checkout_is_back (repo, odb, wanted);
             else stale = errno != ENOENT;       /* as in bgit_checkout_lost */
         } else if (moving && !merging && mine) {
             bgit_ignore_on_the_way (&ignore, repo, path);
@@ -1379,6 +1396,7 @@ bgit_checkout_carry (const bgit_repo *repo, bgit_odb *odb, const char *from,
             whole = 0;
     }
     if (!whole) goto out;
+    if (bgit_checkout_begins) bgit_checkout_begins ();
     bgit_sparse_settle (repo, odb, &ignore, now, n_now, result, n_result, write,
                         reset && !bgit_sparse_spare);
 

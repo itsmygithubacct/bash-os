@@ -1342,6 +1342,14 @@ saying which is under way. A commit puts all of that away afterwards, as
 git's does — the merge it concluded, and the pick or revert whose change it
 carries.
 
+An `--abort` that was cut short can be given again, also that of a merge: a file
+that has its old contents already is not in the way. The first one notes in
+`.git/ABORTING` what it is about to undo, just before it changes the first file;
+the next one goes by it only when nothing was staged and `HEAD` was not moved
+since. Without that note `--abort` is as strict as Git's. Where a file was only half
+written it is named; `git restore` it and give `--abort` again. A state file in
+`.git` that is a symbolic link is replaced; what it leads to is left alone.
+
 Several commits, or a range, are taken in turn, and what is left of them is
 kept in `.git/sequencer` in git's own form, so that `--continue`, `--skip`,
 `--quit` and `--abort` go on from there. A file of bash-os, `begun`, names the
