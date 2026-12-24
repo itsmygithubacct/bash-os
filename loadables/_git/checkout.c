@@ -1632,6 +1632,30 @@ bgit_checkout_in_module (const bgit_index_entry *source, size_t n, const char *p
    are: a path outside of a sparse checkout stays without its file. */
 static int bgit_checkout_staging;
 
+/* A path in conflict that the tree does not have, when it is named: what somebody
+   has made of it so far is only in the file. Says which there are, and returns
+   whether there are any. SOURCE is in order. */
+static int
+bgit_checkout_disputed (const bgit_index_entry *source, size_t n_source,
+                        const bgit_index_entry *index, size_t n,
+                        const char *const *paths, size_t n_paths)
+{
+    int found = 0;
+    for (size_t j = 0; j < n; j++) {
+        const char *path = index[j].path;
+        if (!((index[j].flags >> 12) & 3) || (j && !strcmp (index[j - 1].path, path)) ||
+            bgit_entry_search (source, n_source, path))
+            continue;
+        size_t p = 0;
+        while (p < n_paths && !bgit_specs_name (path, paths, n_paths, p)) p++;
+        if (p == n_paths) continue;
+        fflush (stdout);
+        fprintf (stderr, "error: path '%s' is unmerged\n", path);
+        found = 1;
+    }
+    return found;
+}
+
 /* The work behind bgit_checkout_paths. With PASS, a file git is to do without is
    one the pathspecs do not name. With MATCHED, a pathspec that names
    nothing is recorded there instead of being an error: the caller is
@@ -1683,6 +1707,8 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
             held = 1;
         }
     }
+    if (!held && tree && to_worktree && !to_index)
+        held = bgit_checkout_disputed (source, n_source, *index, *n, paths, n_paths);
     /* Nor unless what is to be written can be had. */
     for (size_t i = 0; !held && to_worktree && i < n_from; i++) {
         char full[4096], sha[41];
@@ -1900,6 +1926,9 @@ bgit_reset_paths (const bgit_repo *repo, bgit_odb *odb, const char *tree,
                  bgit_checkout_given ? bgit_checkout_given[p] : paths[p]);
         rc = -2;
     }
+    if (!rc && must_match && tree &&
+        bgit_checkout_disputed (source, n_source, *index, *n, paths, n_paths))
+        rc = -2;
     if (rc) {
         bgit_index_free_entries (source, n_source);
         free (matched);
