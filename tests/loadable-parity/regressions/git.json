@@ -3935,6 +3935,26 @@
       "expected_status": 0,
       "stdout": "Applying: one\nApplying: two\ntime of the last write\nsecond\n",
       "stderr": "empty"
+    },
+    {
+      "id": "git-rebase-backend-merges",
+      "kind": "contract",
+      "purpose": "options that need a merge get one with rebase.backend=apply, and are refused beside --apply or -C",
+      "requires": [],
+      "script": "set +e; set +o pipefail; exec 2>&1\ngit init -qb main .; git config user.name a; git config user.email a@b\nprintf '1\\n2\\n3\\n' > f; git add f; git commit -qm base; git checkout -qb t\necho a > a; git add a; git commit -qm a; echo b > b; git add b; git commit -qm b; echo c >> a; git commit -qam 'fixup! a'\ngit checkout -q main; echo m > m; git add m; git commit -qm m; git checkout -q t\ngit config rebase.backend apply\ngit rebase --autosquash main > /dev/null; echo $?; git log --format=%s\ngit rebase --rebase-merges --onto main~1 main > /dev/null; echo $?; git log --format=%s\ngit rebase --apply --autosquash main; echo $?\ngit rebase -C1 --rebase-merges main; echo $?\ngit rebase main; echo $?; git log --format=%s",
+      "expected_status": 0,
+      "stdout": "Rebasing (1/3)\rRebasing (2/3)\rRebasing (3/3)\rSuccessfully rebased and updated refs/heads/t.\n0\nb\na\nm\nbase\nRebasing (1/4)\rRebasing (2/4)\rRebasing (3/4)\rRebasing (4/4)\rSuccessfully rebased and updated refs/heads/t.\n0\nb\na\nbase\nfatal: --autosquash requires the merge backend\n128\nfatal: --rebase-merges requires the merge backend\n128\nFirst, rewinding head to replay your work on top of it...\nApplying: a\nApplying: b\n0\nb\na\nm\nbase\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "git-apply-announced-file",
+      "kind": "contract",
+      "purpose": "a patch does not make a file that git add -N only announced",
+      "requires": [],
+      "script": "set +e; set +o pipefail; exec 2>&1\ngit init -qb main .; git config user.name a; git config user.email a@b\nprintf '1\\n2\\n3\\n' > f; printf 'x\\ny\\n' > g; git add f g; git commit -qm base\nprintf '1\\ntwo\\n3\\n' > f; printf 'x\\nwhy\\n' > g; git diff > .git/p; git checkout -q .\n# somebody writes a new file with -N, and the patch makes the same one\necho mine > n; git add -N n\nprintf 'diff --git a/n b/n\\nnew file mode 100644\\n--- /dev/null\\n+++ b/n\\n@@ -0,0 +1 @@\\n+theirs\\n' > .git/q\ngit apply --index .git/q; echo $?; cat n; git status --short\ngit apply --reject --index .git/q; echo $?; cat n\ngit apply --index .git/p; echo $?; git status --short; cat f g n",
+      "expected_status": 0,
+      "stdout": "error: n: does not match index\n1\nmine\n A n\nChecking patch n...\nerror: n: does not match index\n1\nmine\n0\nM  f\nM  g\n A n\n1\ntwo\n3\nx\nwhy\nmine\n",
+      "stderr": "empty"
     }
   ]
 }

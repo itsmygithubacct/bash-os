@@ -33686,7 +33686,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         want.branch = want.upstream;
         want.upstream = NULL;
     }
-    if (n_favor) {
+    if (n_favor || strategy) {
         if (way.kind == 'a') return git_rebase_by_merge (&way, "--strategy");
         way.kind = 'm';
     }
@@ -33701,6 +33701,9 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
     if (git_am_under_way (ctx))
         return git_fatal ("It looks like 'git am' is in progress. Cannot rebase.");
     if (!abort_it && !quit_it && !show && !continue_it && !skip_it) {
+        /* What needs a merge gets one, whatever rebase.backend says. */
+        if (!way.kind && !way.options && (rebase_merges || autosquash > 0 || update_refs > 0 || n_after))
+            way.kind = 'm';
         if ((taken = git_rebase_way_settle (ctx, &way, want.root && !want.onto, update_refs < 0)))
             return taken;
         if (rebase_merges && (taken = git_rebase_by_merge (&way, "--rebase-merges"))) return taken;
@@ -33753,7 +33756,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         if (git_rebase_read (ctx, "head-name", head_name, sizeof head_name) < 0 ||
             git_rebase_read (ctx, "orig-head", orig, sizeof orig) < 0) {
             git_state_release (&state);
-            if (!git_rebase_applies && git_rebase_read (ctx, "msgnum", begun, sizeof begun) < 0) {
+            if (git_rebase_read (ctx, git_rebase_applies ? "next" : "msgnum", begun, sizeof begun) < 0) {
                 /* orig-head is there before anything moves. */
                 git_autostash_end (ctx, GIT_REBASE_AUTOSTASH, 1);
                 git_rebase_clear (ctx);

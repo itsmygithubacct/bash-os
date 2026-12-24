@@ -160,6 +160,35 @@ class ApplyPaths(unittest.TestCase):
         self.assertEqual(names, name.encode() + b'\0')
         self.assertFalse((self.repo / ('d' * 200)).exists())
 
+    def test_file_changed_meanwhile_stays(self):
+        # The filter of one file writes into another one, as a person may at that moment.
+        names = ['first', 'second', 'third']
+        for name in names:
+            (self.repo / name).write_bytes(b'one\n')
+        (self.repo / '.gitattributes').write_bytes(b'first filter=meanwhile\n')
+        subprocess.run([GIT, 'add', '.'], cwd=self.repo, env=self.env, check=True, timeout=15)
+        subprocess.run([GIT, '-c', 'user.email=t@example', '-c', 'user.name=t',
+                        'commit', '-q', '-m', 'one'],
+                       cwd=self.repo, env=self.env, check=True, timeout=15)
+        filters = ['-c', 'filter.meanwhile.clean=/usr/bin/cat', '-c',
+                   'filter.meanwhile.smudge=/usr/bin/cat; echo mine > second']
+        removal = (b'diff --git a/second b/second\ndeleted file mode 100644\n'
+                   b'--- a/second\n+++ /dev/null\n@@ -1 +0,0 @@\n-one\n')
+        for change in (edit('second'), removal):
+            for how in ([], ['--index'], ['-3'], ['--reject']):
+                with self.subTest(how=how, change=change[:60]):
+                    subprocess.run([GIT, 'reset', '-q', '--hard'], cwd=self.repo,
+                                   env=self.env, check=True, timeout=15)
+                    result = self.run_git([*filters, 'apply', *how],
+                                          edit('first') + change + edit('third'))
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(b'second: changed while the patch was applied', result.stderr)
+                    self.assertEqual((self.repo / 'second').read_bytes(), b'mine\n')
+                    self.assertEqual((self.repo / 'first').read_bytes(), b'one\n')
+                    self.assertEqual((self.repo / 'third').read_bytes(), b'one\n')
+                    self.assertEqual([], [name for name in os.listdir(self.repo)
+                                          if name.startswith('.apply-')])
+
     def test_nested_rename_strip_matches_git(self):
         nested = self.repo / 'a' / 'b'
         nested.mkdir(parents=True)
