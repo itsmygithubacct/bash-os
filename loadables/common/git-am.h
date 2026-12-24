@@ -962,7 +962,7 @@ git_am_kept (git_context *ctx, struct git_am_mail *mail)
     int found = 0;
     memset (mail, 0, sizeof *mail);
     git_am_state_path (ctx, "author-script", path, sizeof path);
-    if (bgit_slurp_file (path, &text, &len) < 0) return -1;
+    if (bgit_state_slurp (path, &text, &len) < 0) return -1;
     char *script = git_message_room ((char *) text, len);
     for (const char *at = script; at && *at; ) {
         int which = 0;
@@ -981,7 +981,7 @@ git_am_kept (git_context *ctx, struct git_am_mail *mail)
     }
     free (script);
     git_am_state_path (ctx, "final-commit", path, sizeof path);
-    if (found != 7 || bgit_slurp_file (path, &text, &mail->message_len) < 0) return -1;
+    if (found != 7 || bgit_state_slurp (path, &text, &mail->message_len) < 0) return -1;
     if (!(mail->message = git_message_room ((char *) text, mail->message_len))) return -1;
     snprintf (mail->subject, sizeof mail->subject, "%.*s",
               (int) strcspn (mail->message, "\n"), mail->message);
@@ -1341,7 +1341,7 @@ git_am_run (struct git_am *am)
         git_am_state_path (ctx, name, path, sizeof path);
         unsigned char *raw = NULL;
         size_t len = 0;
-        if (bgit_slurp_file (path, &raw, &len) < 0) continue;
+        if (bgit_state_slurp (path, &raw, &len) < 0) continue;
         size_t blank = 0;
         while (blank < len && git_am_blank (raw[blank])) blank++;
         if (blank == len) {

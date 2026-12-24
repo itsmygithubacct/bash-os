@@ -89,6 +89,41 @@ bgit_fopen (const char *path, const char *how)
     return file;
 }
 
+int
+bgit_state_slurp (const char *path, unsigned char **out, size_t *len)
+{
+    struct stat st;
+    FILE *file = bgit_fopen (path, "re");
+    *out = NULL;
+    *len = 0;
+    if (!file) return -1;
+    size_t room = fstat (fileno (file), &st) == 0 && st.st_size > 0 ? (size_t) st.st_size + 2 : 4096;
+    for (;;) {
+        unsigned char *more = realloc (*out, room);
+        if (!more) break;
+        *out = more;
+        *len += fread (*out + *len, 1, room - *len - 1, file);
+        if (*len < room - 1) {
+            int why = errno, bad = ferror (file);
+            if (bad) bgit_told (path, why);
+            fclose (file);
+            (*out)[*len] = '\0';
+            if (!bad) return 0;
+            free (*out);
+            *out = NULL;
+            errno = why;
+            return -1;
+        }
+        room *= 2;
+    }
+    fclose (file);
+    free (*out);
+    *out = NULL;
+    errno = ENOMEM;
+    bgit_told (path, ENOMEM);
+    return -1;
+}
+
 FILE *
 bgit_attr_fopen (const char *path)
 {

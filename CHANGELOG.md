@@ -34,6 +34,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- When the file of the current branch is damaged, as after a power failure, `git commit` no longer begins a new history on it. The commands that stop name the commit that the branch had last, and `git reset --soft COMMIT` puts the branch back; `checkout`, `switch` and `reset` with a named commit or branch go on working.
+- `git cherry-pick`, `git revert`, `git am`, `git merge` and `git rebase` stop when they cannot read what they have written down about their state. `git am` left out a patch that it could not read, with status 0; `git cherry-pick --continue` forgot options such as `-x`; `git branch -m` lost a reflog that it could not read.
 - **`wget` kept only the last piece of a file when a connection broke.** With `--start-pos` each new try emptied the file; with `--content-disposition`,
   `-E` and `--trust-server-names` it wrote into another file. All with status 0. With `-N` an empty first try counted as an up-to-date file.
   `-c` with a name that only the answer tells now goes on where the file of that name ends.

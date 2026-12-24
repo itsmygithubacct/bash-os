@@ -17,8 +17,8 @@ git_rebase_slurp (git_context *ctx, const char *name)
     char path[4096];
     unsigned char *text = NULL;
     size_t len = 0;
-    if (git_rebase_path (ctx, name, path, sizeof path) < 0 || access (path, F_OK) < 0 ||
-        bgit_slurp_file (path, &text, &len) < 0)
+    if (git_rebase_path (ctx, name, path, sizeof path) < 0 ||
+        bgit_state_slurp (path, &text, &len) < 0)
         return NULL;
     return git_message_room ((char *) text, len);
 }

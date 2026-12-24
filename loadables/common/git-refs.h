@@ -2000,7 +2000,7 @@ git_ref_move (git_context *ctx, const char *old_ref, const char *new_ref, const 
     unsigned char *log = NULL;
     size_t log_len = 0;
     snprintf (log_path, sizeof log_path, "%s/logs/%s", ctx->repo.common_dir, old_ref);
-    if (access (log_path, F_OK) < 0 || bgit_slurp_file (log_path, &log, &log_len) < 0)
+    if (bgit_state_slurp (log_path, &log, &log_len) < 0)
         log = NULL;
     if (!copy && bgit_ref_delete (&ctx->repo, old_ref, NULL, NULL) < 0) {
         free (log);

@@ -114,9 +114,20 @@ git_sequence_exists (git_context *ctx)
            lstat (path, &st) == 0 && S_ISDIR (st.st_mode);
 }
 
-/* One of its files as a string the caller frees, or NULL. */
+/* One of its files as a string the caller frees, or NULL when it is not there. */
 static char *
 git_sequence_read (git_context *ctx, const char *name)
+{
+    char path[4096];
+    unsigned char *data = NULL;
+    size_t len = 0;
+    return git_state_file (ctx, name, path, sizeof path) < 0 ||
+           bgit_state_slurp (path, &data, &len) < 0 ? NULL : (char *) data;
+}
+
+/* The same for a word about it only: NULL as well when it cannot be read. */
+static char *
+git_sequence_look (git_context *ctx, const char *name)
 {
     char path[4096];
     unsigned char *data = NULL;
@@ -135,7 +146,7 @@ git_sequence_read (git_context *ctx, const char *name)
 static int
 git_sequence_verb (git_context *ctx)
 {
-    char *todo = git_sequence_read (ctx, "sequencer/todo");
+    char *todo = git_sequence_look (ctx, "sequencer/todo");
     int verb = !todo ? 0 : !strncmp (todo, "pick ", 5) ? 1
              : !strncmp (todo, "revert ", 7) ? 2 : 0;
     free (todo);
@@ -147,7 +158,7 @@ git_sequence_verb (git_context *ctx)
 static void
 git_sequence_committed (git_context *ctx)
 {
-    char *todo = git_sequence_read (ctx, "sequencer/todo");
+    char *todo = git_sequence_look (ctx, "sequencer/todo");
     if (!todo) return;
     const char *nl = strchr (todo, '\n');
     if (!nl || !nl[1]) git_sequence_remove (ctx);

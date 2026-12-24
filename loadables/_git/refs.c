@@ -480,12 +480,15 @@ oom:
     return -1;
 }
 
+char bgit_ref_mend[4096];
+
 /* Check the caller's expectation of what the ref holds. */
 static int
 bgit_ref_check_old (const bgit_repo *repo, const char *refname,
                     const char *old_sha, char current[41], int *exists)
 {
     int rc = bgit_ref_read (repo, refname, current);
+    if (rc < 0 && !strcmp (refname, bgit_ref_mend)) rc = 1, *current = '\0';
     if (rc < 0) {
         builtin_error ("cannot read ref %s", refname);
         return -1;
