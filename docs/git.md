@@ -111,6 +111,7 @@ git gc           [-q] [--auto] [--aggressive] [--prune=<date> | --no-prune]
 git pack-refs    [--all] [--no-prune] [--auto] [--include <pattern>]...
                  [--exclude <pattern>]...
 git archive      [--format=tar] [--prefix=<prefix>] [-o <file>] [-l]
+                 [--worktree-attributes]
                  <tree-ish> [<path>...]
 git bundle       (create <file> (--all | <rev>... | <since>..<tip>)
                  | verify <file> | list-heads <file> | unbundle <file>)
@@ -808,7 +809,11 @@ into an extended header of its own, as git does it; so does the target of
 a link longer than 100 bytes. `--prefix=` puts a
 string in front of every name, and a directory entry of its own ahead of
 them when it ends in a slash; paths named after the tree-ish limit what
-goes in; `-o` writes to a file rather than to the output. Checked against
+goes in, and in a subfolder only that folder does, with names from there;
+`-o` writes to a file rather than to the output. What `export-ignore` marks
+stays out and `$Format:...$` is written out where `export-subst` asks for it,
+by the `.gitattributes` of the archived tree, or of the working tree with
+`--worktree-attributes`, and by `info/attributes`. Checked against
 git byte for byte, over this project's own tree and over one made to have
 the awkward names in it.
 

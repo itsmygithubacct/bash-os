@@ -34,6 +34,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- **`git archive` put files into the archive that were marked `export-ignore`**, and in a subfolder it packed the whole repository.
+  Both are as Git's now: the attributes of the archived tree count, or those of the working tree with `--worktree-attributes`, and in a subfolder only that folder goes in, with names from there. `export-subst` works too, and a submodule leaves its empty folder.
 - **`git archive HEAD .` and `git archive HEAD '*.c'` made an empty archive with status 0**, and a path that is not there was left out without a word.
   Patterns, `.` and `:!PATH` count now as in the other commands, and a path that names nothing ends with 128 before anything is written.
 - **`git archive -o FILE` on a full disk ran on for ever, or left a file that was cut off and ended with 0.** It ends with 128 and names the
