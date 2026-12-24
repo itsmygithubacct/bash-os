@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # git: no command writes a ref over packed-refs, config, index or another file of .git.
 # Run through tests/git-parity.py, never on its own.
-# requires: init add commit tag branch pack-refs rev-parse update-ref symbolic-ref worktree for-each-ref status fsck
+# requires: init add commit tag branch pack-refs rev-parse update-ref symbolic-ref reflog worktree for-each-ref status fsck
 git init -q -b main r; cd r
 echo 1 >f; git add f; git commit -qm 1; git tag t1; git branch side; git pack-refs --all; git branch loose
 echo text >.git/COMMIT_EDITMSG
@@ -38,6 +38,13 @@ t symbolic-ref HEAD refs/heads/a..b
 echo 'ref: config' >.git/HEAD; git commit --allow-empty -qm x >/dev/null 2>&1; echo "= $?"
 git update-ref HEAD "$id" >/dev/null 2>&1; echo "= $?"
 cp ../kept/HEAD .git/HEAD; cmp .git/config ../kept/config
+# A log beside a file that is no ref, as an unpacked archive can bring it.
+for name in config packed-refs index COMMIT_EDITMSG; do
+  cp .git/logs/HEAD ".git/logs/$name"
+  t reflog expire --updateref --expire=never "$name"
+  t reflog delete --updateref "$name@{0}"
+  rm ".git/logs/$name"
+done
 # What is a ref still goes.
 t update-ref ORIG_HEAD HEAD
 t update-ref MY_HEAD HEAD
