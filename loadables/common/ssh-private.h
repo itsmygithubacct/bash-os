@@ -1394,26 +1394,59 @@ sp_check_public (const unsigned char *p, size_t n)
     return at == n ? SP_OK : SP_FORMAT;
 }
 
-/* Write TEXT to a file, new or not. -1 with errno on failure. */
+/* All of the N bytes at AT. */
 static int
-sp_write_file (const char *path, const char *text, int mode)
+sp_write_at (int fd, const char *text, size_t n, off_t at)
 {
-    int fd = open (path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode), saved = 0;
-    if (fd < 0)
-        return -1;
-    for (size_t n = strlen (text); n;) {
-        ssize_t some = write (fd, text, n);
+    while (n) {
+        ssize_t some = at < 0 ? write (fd, text, n) : pwrite (fd, text, n, at);
         if (some < 0 && errno == EINTR)
             continue;
-        if (some < 0) {
-            saved = errno;
-            break;
+        if (some <= 0) {
+            errno = some ? errno : EIO;
+            return -1;
         }
         text += some;
         n -= some;
+        at += at < 0 ? 0 : some;
+    }
+    return 0;
+}
+
+/* Write TEXT to a file, new or not. -1 with errno on failure. What the file
+   held may be the only copy of a key: it is written over in place, so that
+   its owner and its other names stay, but what needs new room comes first.
+   When that does not fit the old text is still whole. A file made here goes
+   again. */
+static int
+sp_write_file (const char *path, const char *text, int mode)
+{
+    size_t n = strlen (text);
+    int made = 1, fd = open (path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode), saved = 0;
+    if (fd < 0 && errno == EEXIST) {
+        made = 0;
+        fd = open (path, O_WRONLY | O_CREAT | O_CLOEXEC, mode);
+    }
+    struct stat st;
+    if (fd < 0)
+        return -1;
+    if (fstat (fd, &st))
+        saved = errno;
+    else if (!S_ISREG (st.st_mode))
+        saved = sp_write_at (fd, text, n, -1) ? errno : 0;
+    else {
+        size_t old = st.st_size < (off_t) n ? st.st_size : n;
+        if (sp_write_at (fd, text + old, n - old, old)) {
+            saved = errno;
+            if (ftruncate (fd, st.st_size) && !saved)
+                saved = errno;
+        } else if (sp_write_at (fd, text, old, 0) || ftruncate (fd, n))
+            saved = errno;
     }
     if (close (fd) && !saved)
         saved = errno;
+    if (saved && made)
+        unlink (path);
     errno = saved;
     return saved ? -1 : 0;
 }
