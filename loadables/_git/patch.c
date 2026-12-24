@@ -203,7 +203,7 @@ bgit_paint_line (FILE *out, const bgit_patch_paint *paint, int which,
     }
     fprintf (out, "%s%c%s", colour, sign, BGIT_PAINT_END);
     size_t end = len, done = 0;
-    while (end && isspace ((unsigned char) line[end - 1])) end--;
+    while (end && bgit_is_space (line[end - 1])) end--;
     /* In the indent, spaces a tab comes after are the stray ones. */
     for (size_t i = 0; i < end && (line[i] == ' ' || line[i] == '\t'); i++) {
         if (line[i] == ' ') continue;
@@ -274,7 +274,7 @@ bgit_word_side_split (bgit_word_side *side)
 {
     for (size_t at = 0; at < side->len;) {
         size_t from = at;
-        while (at < side->len && isspace ((unsigned char) side->text[at])) at++;
+        while (at < side->len && bgit_is_space (side->text[at])) at++;
         if (at >= side->len && !side->word) break;
         size_t begin = at;
         if (side->word) {
@@ -287,7 +287,7 @@ bgit_word_side_split (bgit_word_side *side)
             if (nl) at = (size_t) (nl - side->text);
             if (at == begin) break;
         } else
-            while (at < side->len && !isspace ((unsigned char) side->text[at])) at++;
+            while (at < side->len && !bgit_is_space (side->text[at])) at++;
         if (side->n_words == side->cap_words) {
             size_t next = side->cap_words ? side->cap_words * 2 : 64;
             void *grown = realloc (side->words, next * sizeof *side->words);
@@ -1403,44 +1403,142 @@ bgit_diffstat (bgit_odb *odb, const bgit_repo *repo,
     return 0;
 }
 
-/* --check: what whitespace a change brings in, and anything that looks like
-   a conflict marker left behind. git looks only at the lines a patch adds,
-   with the rules that are on unless told otherwise — whitespace at the end
-   of a line, a space before a tab in the indent, and a new blank line at the
-   end of the file. Returns 1 when something was found, 0 when nothing was,
-   or -1. */
+/* ---- what whitespace may look like ------------------------------------- */
 
-/* The default rules, as bits, so that several can be named at once. */
-#define BGIT_WS_BLANK_AT_EOL 1
-#define BGIT_WS_SPACE_BEFORE_TAB 2
+unsigned (*bgit_space_rule_for) (const char *path);
+
+static const struct { const char *name; unsigned bits; } bgit_space_names[] = {
+    { "trailing-space", BGIT_SPACE_END | BGIT_SPACE_EOF },
+    { "space-before-tab", BGIT_SPACE_BEFORE_TAB },
+    { "indent-with-non-tab", BGIT_SPACE_NO_TAB },
+    { "cr-at-eol", BGIT_SPACE_CR },
+    { "blank-at-eol", BGIT_SPACE_END },
+    { "blank-at-eof", BGIT_SPACE_EOF },
+    { "tab-in-indent", BGIT_SPACE_TAB },
+};
+
+int
+bgit_space_rule (const char *text, unsigned *out)
+{
+    unsigned rule = BGIT_SPACE_USUAL;
+    while (*(text += strspn (text, ", \t\n\r"))) {
+        size_t len = strcspn (text, ",");
+        const char *word = text;
+        text += len;
+        int off = *word == '-';
+        word += off;
+        len -= (size_t) off;
+        if (!len) continue;
+        if (len >= 9 && !strncmp (word, "tabwidth=", 9)) {
+            int width = atoi (word + 9);
+            if (width > 0 && width <= (int) BGIT_SPACE_WIDTH)
+                rule = (rule & ~BGIT_SPACE_WIDTH) | (unsigned) width;
+            else {
+                fflush (stdout);
+                fprintf (stderr, "warning: tabwidth %.*s out of range\n", (int) len - 9, word + 9);
+            }
+        }
+        /* The beginning of a name is enough; the first that fits is meant. */
+        for (size_t i = 0; i < sizeof bgit_space_names / sizeof *bgit_space_names; i++)
+            if (!strncmp (bgit_space_names[i].name, word, len)) {
+                if (off) rule &= ~bgit_space_names[i].bits;
+                else rule |= bgit_space_names[i].bits;
+                break;
+            }
+    }
+    *out = rule;
+    return (rule & BGIT_SPACE_TAB) && (rule & BGIT_SPACE_NO_TAB) ? -1 : 0;
+}
+
+unsigned
+bgit_space_check (const char *line, size_t len, unsigned rule)
+{
+    unsigned found = 0;
+    size_t end = len, from = 0, i;
+    if ((rule & BGIT_SPACE_CR) && end && line[end - 1] == '\r') end--;
+    if (rule & BGIT_SPACE_END)
+        while (end && bgit_is_space (line[end - 1])) {
+            end--;
+            found |= BGIT_SPACE_END;
+        }
+    /* FROM is where the spaces at hand began. */
+    for (i = 0; i < end && (line[i] == ' ' || line[i] == '\t'); i++) {
+        if (line[i] == ' ') continue;
+        if ((rule & BGIT_SPACE_BEFORE_TAB) && from < i) found |= BGIT_SPACE_BEFORE_TAB;
+        else if (rule & BGIT_SPACE_TAB) found |= BGIT_SPACE_TAB;
+        from = i + 1;
+    }
+    if ((rule & BGIT_SPACE_NO_TAB) && i - from >= (rule & BGIT_SPACE_WIDTH)) found |= BGIT_SPACE_NO_TAB;
+    return found;
+}
+
+void
+bgit_space_say (unsigned found, char *out, size_t size)
+{
+    static const struct { unsigned bit; const char *text; } texts[] = {
+        { BGIT_SPACE_END, "trailing whitespace" }, { BGIT_SPACE_EOF, "new blank line at EOF" },
+        { BGIT_SPACE_BEFORE_TAB, "space before tab in indent" },
+        { BGIT_SPACE_NO_TAB, "indent with spaces" }, { BGIT_SPACE_TAB, "tab in indent" } };
+    size_t at = 0;
+    *out = '\0';
+    for (size_t i = 0; i < sizeof texts / sizeof *texts; i++)
+        if (found & texts[i].bit && at < size)
+            at += (size_t) snprintf (out + at, size - at, "%s%s", at ? ", " : "", texts[i].text);
+}
+
+int
+bgit_space_repair (const char *line, size_t len, unsigned rule, char *out, size_t *out_len)
+{
+    size_t width = rule & BGIT_SPACE_WIDTH, end = len, to = 0, indent = 0;
+    size_t after_tab = 0, after_space = 0;
+    int newline = 0, cr = 0, repaired = 0, renew = 0;
+    if (rule & BGIT_SPACE_END) {
+        if (end && line[end - 1] == '\n') { newline = 1; end--; }
+        if (newline && end && line[end - 1] == '\r') { cr = (rule & BGIT_SPACE_CR) != 0; end--; }
+        while (end && bgit_is_space (line[end - 1])) { end--; repaired = 1; }
+    }
+    for (size_t i = 0; i < end && (line[i] == ' ' || line[i] == '\t'); i++)
+        if (line[i] == '\t') {
+            if ((rule & BGIT_SPACE_BEFORE_TAB) && after_space) renew = 1;
+            after_tab = i + 1;
+        } else {
+            after_space = i + 1;
+            if ((rule & BGIT_SPACE_NO_TAB) && i + 1 - after_tab >= width) renew = 1;
+        }
+    if (renew) {
+        /* As many tabs as the spaces fill, and none in front of a tab. */
+        size_t spaces = 0;
+        indent = (rule & BGIT_SPACE_NO_TAB) && after_space > after_tab ? after_space : after_tab;
+        for (size_t i = 0; i < indent; i++)
+            if (line[i] == '\t') { out[to++] = '\t'; spaces = 0; }
+            else if (++spaces == width) { out[to++] = '\t'; spaces = 0; }
+        while (spaces--) out[to++] = ' ';
+        repaired = 1;
+    } else if ((rule & BGIT_SPACE_TAB) && after_tab) {
+        indent = after_tab;
+        for (size_t i = 0; i < indent; i++)
+            do out[to++] = ' '; while (line[i] == '\t' && to % width);
+        repaired = 1;
+    }
+    memcpy (out + to, line + indent, end - indent);
+    to += end - indent;
+    if (cr) out[to++] = '\r';
+    if (newline) out[to++] = '\n';
+    *out_len = to;
+    return repaired;
+}
+
+/* --check: what whitespace a change brings in, and anything that looks like
+   a conflict marker left behind. Only the lines a patch adds are looked at.
+   Returns 1 when something was found, 0 when nothing was, or -1. */
 
 /* Nothing on this line but whitespace. */
 static int
 bgit_ws_blank (const char *line, size_t len)
 {
     for (size_t i = 0; i < len; i++)
-        if (!isspace ((unsigned char) line[i])) return 0;
+        if (!bgit_is_space (line[i])) return 0;
     return 1;
-}
-
-/* Which of the whitespace rules this line breaks. */
-static unsigned
-bgit_ws_check (const char *line, size_t len)
-{
-    unsigned found = 0;
-    size_t end = len;
-    while (end && isspace ((unsigned char) line[end - 1])) {
-        end--;
-        found |= BGIT_WS_BLANK_AT_EOL;
-    }
-    /* A tab in the indent with a space anywhere before it. */
-    int had_space = 0;
-    for (size_t i = 0; i < end; i++) {
-        if (line[i] == ' ') { had_space = 1; continue; }
-        if (line[i] != '\t') break;
-        if (had_space) found |= BGIT_WS_SPACE_BEFORE_TAB;
-    }
-    return found;
 }
 
 /* Does this line look like one side of a conflict git left behind? MARKER of
@@ -1453,7 +1551,7 @@ bgit_conflict_marker (const char *line, size_t len, size_t marker)
     if (first != '<' && first != '>' && first != '=' && first != '|') return 0;
     for (size_t i = 1; i < marker; i++)
         if (line[i] != first) return 0;
-    return len == marker || isspace ((unsigned char) line[marker]);
+    return len == marker || bgit_is_space (line[marker]);
 }
 
 /* How many blank lines a file ends with. */
@@ -1496,6 +1594,8 @@ bgit_patch_check (FILE *out, bgit_odb *odb, const bgit_repo *repo,
         const char *name = bgit_quote_path (entries[i].path, quoted,
                                             sizeof quoted);
         if (old_file.binary || new_file.binary) goto next;
+        unsigned rule = bgit_space_rule_for ? bgit_space_rule_for (entries[i].path)
+                                            : BGIT_SPACE_USUAL;
 
         bgit_xdiff_result result;
         /* git asks for one line of context here, and the line numbers it
@@ -1520,15 +1620,11 @@ bgit_patch_check (FILE *out, bgit_odb *odb, const bgit_repo *repo,
                              options->line_prefix, name, j + 1);
                     found = 1;
                 }
-                unsigned bad = bgit_ws_check (line, len);
+                unsigned bad = bgit_space_check (line, len, rule);
+                char why[128];
                 if (!bad) continue;
-                fprintf (out, "%s%s:%zu: %s%s%s.\n", options->line_prefix, name,
-                         j + 1,
-                         bad & BGIT_WS_BLANK_AT_EOL ? "trailing whitespace" : "",
-                         (bad & BGIT_WS_BLANK_AT_EOL) &&
-                         (bad & BGIT_WS_SPACE_BEFORE_TAB) ? ", " : "",
-                         bad & BGIT_WS_SPACE_BEFORE_TAB
-                         ? "space before tab in indent" : "");
+                bgit_space_say (bad, why, sizeof why);
+                fprintf (out, "%s%s:%zu: %s.\n", options->line_prefix, name, j + 1, why);
                 fputs (options->line_prefix, out);
                 bgit_paint_line (out, options->paint, 1, '+', line, len, 0);
                 fputc ('\n', out);
@@ -1541,7 +1637,7 @@ bgit_patch_check (FILE *out, bgit_odb *odb, const bgit_repo *repo,
            run of them begins, and only when the change made more of them. */
         size_t before = bgit_trailing_blanks (&old_file);
         size_t after = bgit_trailing_blanks (&new_file);
-        if (after > before) {
+        if (after > before && (rule & BGIT_SPACE_EOF)) {
             fprintf (out, "%s%s:%zu: new blank line at EOF.\n",
                      options->line_prefix, name, new_file.n - after + 1);
             found = 1;

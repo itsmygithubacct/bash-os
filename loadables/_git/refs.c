@@ -479,7 +479,7 @@ bgit_ref_empty_dirs (const char *path)
 
 /* Where the file of a ref has its place, folders with nothing in them do not
    count. They are left when somebody could not make a ref below this one. */
-static void
+void
 bgit_ref_clear_place (const char *path)
 {
     struct stat st;
@@ -597,70 +597,6 @@ bgit_reflog_ids (const char *line, char old_id[41], char new_id[41])
     old_id[40] = '\0';
     memcpy (new_id, line + 41, 40);
     new_id[40] = '\0';
-}
-
-int
-bgit_reflog_drop (const bgit_repo *repo, const char *refname, size_t index)
-{
-    char **lines = NULL;
-    size_t n = 0;
-    if (bgit_reflog_lines (repo, refname, &lines, &n) != 0 || !n) {
-        free (lines);
-        return -1;
-    }
-    if (index >= n) {
-        for (size_t i = 0; i < n; i++) free (lines[i]);
-        free (lines);
-        return -1;
-    }
-    size_t at = n - 1 - index;      /* the reflog is oldest first */
-
-    /* The entry after the one leaving now starts where it started. */
-    if (at + 1 < n) {
-        char gone_old[41], gone_new[41], next_old[41], next_new[41];
-        bgit_reflog_ids (lines[at], gone_old, gone_new);
-        bgit_reflog_ids (lines[at + 1], next_old, next_new);
-        if (*gone_old && *next_old && strlen (lines[at + 1]) >= 81)
-            memcpy (lines[at + 1], gone_old, 40);
-    }
-
-    char path[4096];
-    int rc = -1;
-    if (bgit_reflog_path (repo, refname, path, sizeof path) == 0) {
-        if (at + 1 == n && n == 1) {
-            /* The last entry: the ref goes with it. */
-            unlink (path);
-            bgit_ref_delete (repo, refname, NULL, NULL);
-            rc = 0;
-        } else {
-            FILE *f = fopen (path, "w");
-            if (f) {
-                for (size_t i = 0; i < n; i++)
-                    if (i != at) fprintf (f, "%s\n", lines[i]);
-                rc = fclose (f) == 0 ? 0 : -1;
-            }
-            /* The ref follows the newest entry left. */
-            if (rc == 0) {
-                size_t newest = n - 1 == at ? n - 2 : n - 1;
-                char old_id[41], new_id[41];
-                bgit_reflog_ids (lines[newest], old_id, new_id);
-                if (*new_id) {
-                    char ref_path[4096];
-                    if (bgit_ref_path (repo, refname, ref_path,
-                                       sizeof ref_path) == 0) {
-                        FILE *out = fopen (ref_path, "w");
-                        if (out) {
-                            fprintf (out, "%s\n", new_id);
-                            if (fclose (out) != 0) rc = -1;
-                        } else rc = -1;
-                    }
-                }
-            }
-        }
-    }
-    for (size_t i = 0; i < n; i++) free (lines[i]);
-    free (lines);
-    return rc;
 }
 
 int
@@ -887,6 +823,73 @@ bgit_ref_set (const bgit_repo *repo, const char *refname, const char *new_sha,
              bgit_lock_commit (&lock) < 0 ? -1 : 0;
     if (rc) bgit_lock_rollback (&lock);
     bgit_lock_rollback (&head);
+    return rc;
+}
+
+int
+bgit_reflog_replace (const bgit_repo *repo, const char *refname, const char *text, size_t len)
+{
+    char path[4096], lock_path[4200];
+    bgit_lock lock;
+    if (bgit_reflog_path (repo, refname, path, sizeof path) < 0) return -1;
+    if (bgit_lock_try (&lock, path, bgit_wait_ref) < 0) {
+        int why = errno;
+        snprintf (lock_path, sizeof lock_path, "%s.lock", path);
+        bgit_lock_complain ("error: ", lock_path, why);
+        return -1;
+    }
+    /* The old log stays until the new one is on the disk as a whole. */
+    if (bgit_lock_write (&lock, text, len) < 0 || bgit_lock_commit (&lock) < 0) {
+        bgit_lock_rollback (&lock);
+        return -1;
+    }
+    bgit_share (path);
+    return 0;
+}
+
+int
+bgit_reflog_drop (const bgit_repo *repo, const char *refname, size_t index, const char *id)
+{
+    char **lines = NULL, *text = NULL, old_id[41], new_id[41];
+    size_t n = 0, len = 0, at = 0;
+    int rc = -1;
+    bgit_lock lock, head;
+    /* While the ref is locked nobody adds an entry that would be lost. */
+    if (bgit_ref_lock (repo, refname, &lock, &head) < 0) return -1;
+    bgit_lock_rollback (&head);
+    if (bgit_reflog_lines (repo, refname, &lines, &n) != 0 || index >= n) goto done;
+    at = n - 1 - index;             /* the reflog is oldest first */
+    /* Somebody may have added one since INDEX was looked up. */
+    bgit_reflog_ids (lines[at], old_id, new_id);
+    if (id && strcmp (id, new_id)) goto done;
+    if (n == 1) {
+        /* The last entry: the ref goes with it. */
+        bgit_lock_rollback (&lock);
+        rc = bgit_ref_delete (repo, refname, id, NULL);
+        goto done;
+    }
+    /* The entry after the one leaving now starts where it started. */
+    if (at + 1 < n && *old_id && strlen (lines[at + 1]) >= 81) memcpy (lines[at + 1], old_id, 40);
+    for (size_t i = 0; i < n; i++) len += strlen (lines[i]) + 1;
+    if (!(text = malloc (len + 1))) goto done;
+    len = 0;
+    for (size_t i = 0; i < n; i++)
+        if (i != at) len += (size_t) sprintf (text + len, "%s\n", lines[i]);
+    /* The ref follows the newest entry left. All is written before the log
+       changes, so that a full disk leaves both as they are. */
+    bgit_reflog_ids (lines[at + 1 == n ? n - 2 : n - 1], old_id, new_id);
+    if (*new_id) {
+        char line[42];
+        int put = snprintf (line, sizeof line, "%s\n", new_id);
+        if (bgit_lock_write (&lock, line, (size_t) put) < 0) goto done;
+    }
+    if (bgit_reflog_replace (repo, refname, text, len) < 0) goto done;
+    rc = *new_id ? bgit_lock_commit (&lock) : 0;
+done:
+    bgit_lock_rollback (&lock);
+    for (size_t i = 0; i < n; i++) free (lines[i]);
+    free (lines);
+    free (text);
     return rc;
 }
 

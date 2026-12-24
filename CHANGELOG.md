@@ -16,6 +16,11 @@ All notable changes to bash-os are recorded here. Versions follow
 - Command `shasum` with SHA-1 to SHA-512/256, bits (`-0`), files with any line ends (`-U`) and checksum lists.
 - The attribute `merge` is heeded by `git merge`, `cherry-pick`, `revert`, `rebase`, `am -3` and `stash pop`: `-merge` and `merge=binary` keep ours and leave a conflict in place of joining the lines, `merge=union` takes both sides, and `merge=NAME` runs the command of `merge.NAME.driver`. So are `merge.default`, `merge.NAME.recursive` and `conflict-marker-size`. **Before, the lines of a file marked `-merge` were joined all the same**, so a file that must not be merged by lines could come out broken without a conflict.
 - The attribute `diff` is heeded by `git diff`, `log`, `show`, `blame`, `grep` and `commit -v`: `-diff` and `binary` show a file as binary, and `diff=NAME` follows `textconv`, `command`, `xfuncname`, `wordRegex`, `binary` and `algorithm` of `diff.NAME`. With it come `--textconv`, `--ext-diff`, `diff.external`, `GIT_EXTERNAL_DIFF`, `git cat-file --textconv`, and `-a` and `-I` of `git grep`.
+- **`-p` lets you choose by hand** what `git add`, `commit`, `reset`, `checkout`, `restore` and `stash` take, hunk by hunk, with Debian's questions, letters and help: splitting, editing a hunk with the check
+  whether it still applies, the list and the search, new files after `add -N`, deletions, changes of mode, `interactive.singleKey`, `interactive.diffFilter` and the colours of `color.interactive`.
+  A command that is killed at any point leaves every line that was not to go.
+- **`git add -i`, `git commit --interactive` and `git clean -i`** show Debian's menus and lists, with numbers, ranges, patterns and beginnings of names. What `clean -i` was not told to remove stays, and so does
+  what was added to the index while it asked.
 
 ### Fixes
 
@@ -43,6 +48,10 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git rebase --autosquash` and `rebase.autoSquash`, `fixup -C` and `fixup -c` in the list of a rebase, and `-x` together with `--rebase-merges`. With `--update-refs`, `-x` runs its commands in front of the branch that is carried along, as git does.
 - `sshd` refused a session without a command and a terminal, as `ssh HOST < SCRIPT` or `ssh -T HOST` ask for: it starts the shell now.
 - `git archive` refuses a `tar.umask` that is no number. It counted as 0, so that everybody could write the files of the archive. A `tar.NAME.command` without value is refused as well, `-v` names the entries, `-o ""` is standard output, and a filter that does not exist gives "unable to start".
+- `git apply` knows `-3` (with `--ours`, `--theirs` and `--union`), `--reject`, `--directory`, `--include`, `--exclude`, `--whitespace`, `-C`, `--ignore-whitespace`, `--recount`, `--allow-overlap`, `--inaccurate-eof`, `--no-add`, `-N`, `-z`, `-v` and `-q`, and `apply.whitespace` and `apply.ignoreWhitespace`. It warns of mistakes of whitespace as Git does. `git am` takes the same options, keeps them over a stop, and warns too.
+- **A patch is applied whole or not at all, also with a full disk**: everything new is written beside its place first. `git apply` could leave some files changed and others not.
+- `git rebase --apply`, `--whitespace`, `-C`, `--ignore-whitespace` and `rebase.backend=apply` replay a branch by patches, with `--signoff` and the options for dates; a rebase of this kind that Git began can be ended here, and the other way round. After a kill `--abort` brings the branch, the files and changes put aside back, which Git cannot always.
+- `git diff --check` heeds `core.whitespace` and the attribute `whitespace`, and takes a form feed for no whitespace, as Git does.
 - `git branch -d`, `tag -d`, `remote rm`, `remote prune`, `remote rename` and `fetch --prune` delete all the refs they are to delete or none, as Git does: a ref that is locked, also one that is in `packed-refs` only, or a damaged line there keeps them all, and the remote too. `git gc` ends with 128 when a ref is locked.
 - An empty folder in the place of a ref is not in the way of deleting or changing it. `git update-ref -d` of a ref that is not there ends with 0, and `gc.packRefs` with a word that means nothing is refused.
 - **In a folder named like a pattern, such as `[id]` or `a*`, git commands with a path also took the files of other folders that the name fits**: in `app/[id]`, `git restore p.t` wrote over an edited `app/i/p.t`, and `git clean -f -- '*'` deleted new files in `app/i` and left its own. add, commit, checkout, rm, stash, reset and the commands that only list were wrong in the same way. The folder one stands in is now taken by its name.
@@ -59,9 +68,19 @@ All notable changes to bash-os are recorded here. Versions follow
 - `ssh HOST COMMAND <&-` printed nothing and ended with 255, as the connection got the number of the input. `ssh`, `scp` and `sftp` put `/dev/null` where input, output or errors are closed.
 - `git clone` writes all branches and tags into `packed-refs`, as Git does, where it wrote a file for each: a clone of 1250 of them takes 0.07 s in place of 4.6 s. `fetch`, `remote prune`, `remote rm`, `remote rename` and `for-each-ref` read and change that file once and not for each ref.
 - **`git remote show` lists all branches**: those after the 256th were left out without a word.
+- **`git stash drop` keeps the other entries when it is killed or the disk is full.** It wrote the list of stashes in place, so that all of them could be gone. It heeds
+  the locks of another git now.
+- `git branch -m` and `-c` move the reflog and the `HEAD` of other working trees in one step, with their locks. On a full disk `-m` keeps the branch, where
+  Debian's git can lose it.
 - `git gc` packs the refs, and heeds `gc.packRefs`.
 - `git clone` of a bundle stands on the branch that Git takes, where several are at the commit of its HEAD.
 - A `packed-refs` that cannot be read stops a command that lists refs; it went on as if they were gone.
+- `git apply` puts a changed file in the place of the old one in one step. It took the old one away first, as Git does, so that one killed in between lost the file. A file that is changed by somebody else at that moment stays, and that is said.
+- `git clean` quotes odd names in its messages, columns of names are as wide as Git's in every locale, and a layout in `column.*` that does not exist is named with its setting.
+- `git diff-index --cached` shows a file that `git add -N` announced, as Git does.
+- `git apply --cached` takes a new file that `git add -N` announced, as Git does.
+- `git commit` and the other commands with an editor say `Terminal is dumb, but EDITOR unset` where there is no terminal to use one. They started `vi`, which waited for ever.
+- `git diff -- PATHS` reads only the files that are named. It read all that had changed, and warned about the line ends of files nobody asked for.
 - `git rebase` that was stopped by a full disk among several fixups goes on with the right message, and moves every branch of `--update-refs`.
   `git cherry-pick --abort` and `git merge --abort` that were killed can be given again: files that are back already are not in the way, where Debian's
   git refuses. `git switch` and `git merge` refuse with an empty `MERGE_HEAD` too.

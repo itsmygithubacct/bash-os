@@ -78,4 +78,12 @@ void bgit_lock_rollback (bgit_lock *lock);
 /* Remove every lock this process holds: for a fatal path or a signal. */
 void bgit_lock_release_all (void);
 
+/* In a child that goes on by itself: the locks held so far are the parent's. */
+void bgit_lock_disown (void);
+
+/* Look after the file HELD, which is to become PATH, as after a lock: it goes
+   away with a signal or a rollback. Until it is done with. */
+void bgit_lock_adopt (bgit_lock *lock, const char *path, const char *held);
+void bgit_lock_done (bgit_lock *lock);
+
 #endif /* BASH_OS_GIT_LOCK_H */

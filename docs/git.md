@@ -17,7 +17,7 @@ What is missing is named beside each command below and once more under
 [Still to come](#still-to-come).
 
 ```
-git add          [-A | --no-all | -u] [-n] [-v] [-f] [-N] [--chmod=(+|-)x]
+git add          [-i | -p] [-A | --no-all | -u] [-n] [-v] [-f] [-N] [--chmod=(+|-)x]
                  [--refresh] [--renormalize] [--ignore-errors]
                  [--ignore-missing] [--pathspec-from-file=<file>
                  [--pathspec-file-nul]] [--] [<pathspec>...]
@@ -93,6 +93,8 @@ git am           [-q] [-3 | --3way | --no-3way] [-s] [--empty=(stop|drop|keep)]
                  [-k | --keep-non-patch] [-c] [-m] [--keep-cr] [-p<n>]
                  [--quoted-cr=<action>] [--patch-format=<format>]
                  [--committer-date-is-author-date] [--ignore-date] [--no-verify]
+                 [--whitespace=<action>] [-C<n>] [--ignore-whitespace] [--reject]
+                 [--directory=<folder>] [--include=<pattern>] [--exclude=<pattern>]
                  [<mbox>...]
 git am           --continue | --skip | --abort | --quit | --retry | --allow-empty
                  | --show-current-patch
@@ -134,8 +136,13 @@ git notes        [--ref <ref>] (list [<object>] | add [-f] [-m <msg>]
                  copy [-f] <from> <to> | show [<object>] |
                  remove [--ignore-missing] [<object>...] | prune [-n] |
                  get-ref)
-git apply        [--check] [--stat] [--numstat] [--summary] [--apply] [-R] [-p<n>] [--unidiff-zero] [--allow-empty]
-                 [--index] [--cached] [<patch>...]
+git apply        [--check] [--stat] [--numstat] [--summary] [-z] [--apply] [-v | -q]
+                 [-R] [-p<n>] [--directory=<folder>] [--include=<pattern>]
+                 [--exclude=<pattern>] [--index | --cached | -N]
+                 [-3 [--ours | --theirs | --union] | --reject] [-C<n>]
+                 [--whitespace=<action>] [--ignore-whitespace] [--no-add]
+                 [--unidiff-zero] [--inaccurate-eof] [--recount] [--allow-overlap]
+                 [--allow-empty] [<patch>...]
 git grep         [-i] [-n] [-l | -L] [-c] [-h] [-w] [-v] [-a] [-I] [-E | -F]
                  [--textconv] [-e <pattern>] [--cached | --untracked] [<pattern>] [<tree-ish>]
                  [-- <path>...]
@@ -173,7 +180,7 @@ git reset        [-q] [--soft | --mixed | --hard | --merge | --keep]
                  [<commit>] [--] [<path>...]
 git rm           [--cached] [-r] [-f] [-q] [--] <path>...
 git mv           [-v] [-f] [-k] [-n] <source>... <destination>
-git clean        [-d] [-f] [-n] [-q] [-e <pattern>] [-x | -X] [--]
+git clean        [-d] [-f] [-i] [-n] [-q] [-e <pattern>] [-x | -X] [--]
                  [<path>...]
 git merge-base   [--all] <commit> <commit>... | --is-ancestor <a> <b>
                  | --fork-point <ref> [<commit>]
@@ -1108,8 +1115,34 @@ at all. Hunks may come in any order but not touch the same lines, a file may
 come twice, and two files may change names with each other. A hunk that is
 cut off, or that has more or fewer lines than it says, is a corrupt patch;
 `--unidiff-zero` allows hunks without context and `--allow-empty` a patch
-with nothing in it. White space at the end of lines is not warned about, and
-`-C<n>`, `--whitespace=`, `--directory=`, `-v` and `-3` are refused.
+with nothing in it. `--recount` counts the lines anew, for a patch that was
+edited by hand; `--allow-overlap` lets hunks touch the same lines; `-C<n>` is
+content with fewer lines of context that fit.
+
+`--directory=` puts a folder before every name, and `--include=` and
+`--exclude=` choose files by pattern, the first that fits deciding. `-3` merges
+a file by way of the version that the patch was made for, when the repository
+has it, and leaves a conflict where both changed the same; `--ours`, `--theirs`
+and `--union` settle one. `--reject` writes the hunks that fit and puts the
+others into `<file>.rej`; the index then stays as it was. Without it a patch
+goes in whole or not at all: everything new is first written beside its place,
+in files named `.apply-` and a number, and takes its place by a rename, so a
+full disk or a folder without permission changes nothing. After a `kill -9` such
+a file can be left over. Several patches in one command count as one, where Git
+writes those before the one that fails.
+
+`--whitespace=` says what happens to mistakes of whitespace in added lines:
+`warn` (as without it), `nowarn`, `fix`, `error` or `error-all`;
+`apply.whitespace` has the same words. `core.whitespace` and the attribute
+`whitespace` say what a mistake is, and `git diff --check` goes by them too.
+`--ignore-whitespace` and `apply.ignoreWhitespace` find lines that differ in
+whitespace only.
+
+In a few places this is not what Git 2.47 does: `apply -N` in a repository notes the new
+files and leaves the rest of the index alone, which Git empties; a merge of two
+links leaves ours and a conflict, not a link to a text with markers;
+`--inaccurate-eof` does not join lines in the middle of a file; and a name that
+leads out of the folder ends with 128 before anything is looked at.
 
 `git grep` searches what the repository tracks, and nothing else: the
 files in the working tree by default, the index with `--cached`, or a
@@ -1397,7 +1430,10 @@ An `--abort` that was cut short can be given again, also that of a merge: a file
 that has its old contents already is not in the way. The first one notes in
 `.git/ABORTING` what it is about to undo, just before it changes the first file;
 the next one goes by it only when nothing was staged and `HEAD` was not moved
-since. Without that note `--abort` is as strict as Git's. Where a file was only half
+since. Without that note `--abort` is as strict as Git's, but for two things: a file
+that git does not know and that holds just what is to be written, or the beginning
+of it, is not in the way of `rebase --abort` and `--skip`; and an `am -3 --abort`
+that was refused leaves the conflict in the index, where Git's has cleared it. Where a file was only half
 written it is named; `git restore` it and give `--abort` again. A state file in
 `.git` that is a symbolic link is replaced; what it leads to is left alone.
 
@@ -1480,12 +1516,15 @@ which is what git does.
 With paths only those are saved and taken back to HEAD. `-S` takes what is
 staged and leaves the rest, `-k` leaves what is staged in place, and
 `--index` brings back what was staged as staged. `git stash branch` starts a
-branch where the stash was taken and pops it there. Choosing the changes by
-hand (`-p`) is refused. `list` takes the options of `git log`.
+branch where the stash was taken and pops it there. `-p` asks for each
+change whether it is to be put aside. `git stash drop` writes the new list
+beside the old one and changes its name then: killed, or on a full disk, it
+leaves the old one as it was. `list` takes the options of `git log`.
 
 `git clean` takes a directory without tracked files as one where all in it
 goes, and else what may go, file by file: ignored files stay without `-x`, and
-so does a repository of its own without a second `-f`. `-i` is refused. Where
+so does a repository of its own without a second `-f`. `-i` asks what
+is to go. Where
 git removes a whole ignored directory although only a part of it was named
 (`git clean -fX build/part`), only that part goes here.
 
@@ -1708,8 +1747,16 @@ message of that commit, and `fixup -c` opens it in the editor. The commands
 of `-x` run behind each commit with all that was melded into it. A `fixup` or
 `squash` that takes back all that its commit did stops the rebase: `git commit
 --allow-empty` keeps the commit without changes, `git reset HEAD^` drops it.
-`--apply`, `--signoff` and the options for dates end with
-a message, and so does `--rebase-merges` together with `--root`.
+`--rebase-merges` together with `--root` ends with a message.
+
+`--apply`, `--whitespace=`, `-C<n>` or `rebase.backend=apply` replay by patches
+instead, as `git am -3` does with letters, with the state in
+`.git/rebase-apply` as Git has it: either can go on where the other stopped.
+`--whitespace=fix` goes over all commits even if the branch stands where it
+should. `--signoff`, `--committer-date-is-author-date` and `--reset-author-date`
+go with it, and hold after a stop too, where Git forgets the last two. Where the
+branch was is written down before anything moves, so that `--abort` brings
+everything back after a `kill -9` as well.
 
 `git worktree` adds a second checkout of the same repository: a `.git`
 file pointing at an administrative directory under `worktrees/`, with its
@@ -2165,6 +2212,50 @@ edited. `reset` ends a merge, a cherry-pick or a revert that was under way,
 and `ORIG_HEAD` says where the branch was before a merge, a rebase or a
 reset.
 
+### Choosing by hand
+
+`add`, `commit`, `reset`, `checkout`, `restore` and `stash` with `-p` show the
+changes one hunk after the other and ask about each. The letters, the questions,
+the help, the list behind `g` and the search behind `/` are those of Debian's git
+2.47, as is the file an editor gets for `e`. What was chosen of a file is done in
+one step when the last question about that file is answered. `add`, `reset`,
+`checkout` and `restore` hold no lock while a question is open; `commit` and
+`stash` do, as their new index is made from the answers, and it becomes the index
+only with the commit.
+
+No line is to be lost by this. The new version of a file is written beside it and
+takes its place in one step, here and with every `git apply`, where Debian's git
+takes the old file away first: a command that is killed in between leaves the file
+as it was, and perhaps a `.apply-NUMBER` beside it, which can be deleted. A
+hunk that no longer fits, because the file or the index was changed
+since, is not applied, nor is anything else of that file, and it is said. An
+edited hunk that does not fit is refused at once, and can be edited again.
+`stash -p` has made the stash before it touches a file.
+
+A few things differ:
+
+- A hunk that was split and then edited is checked together with the hunks chosen
+  so far. Debian's git checks it together with all the others and refuses it nearly
+  always; the same goes for the parts of a split hunk at the very end of a file,
+  which it can fail to apply.
+- Where `checkout -p`, `restore -p` or `stash -p` bring back a file that was deleted,
+  it is a symbolic link or executable again if it was one. Debian's git makes a plain
+  file of it.
+- For an odd edit the number in `corrupt patch at line N` can be another one.
+
+`add -i` and `commit --interactive` have the menu of Debian's git, with its lists,
+numbers, ranges and beginnings of names. What is chosen there is handed on by its
+name; Debian's git takes the name as a pattern, so that choosing a file called `*`
+means every file. An answer such as `1a` is a name here, or nothing; for Debian's
+git it means everything from the first one on. A file in whose place there is now
+a directory is staged as deleted by `update`, where Debian's git refuses.
+
+`clean -i` lists what would go and asks: all of it, less what patterns name, what
+numbers choose, or one after the other. Only what was chosen goes. What was added
+to the index while a question was open stays, and is named. When the input ends in
+the middle of a pattern, that is the end; Debian's git repeats the last pattern for
+ever.
+
 ### What cannot be read
 
 A file of the repository counts as missing only when the system says that it is
@@ -2437,18 +2528,16 @@ met most often:
 - the patterns for languages of the attribute `diff`, as in `diff=python`
 - `core.ignoreCase` in the rules of `.gitignore`: `*.key` does not keep `A.KEY`
   out, whatever the setting is
-- choosing changes by hand: `add -p`, `-i` and `-e`, `commit -p`, `reset -p`,
-  `checkout -p`, `stash -p`, `clean -i`
+- `add -e`; `-p` and `-i` are there
 - `checkout -m` and `switch -m` on the way to another branch, and
   `checkout --recurse-submodules`
 - `checkout -m <path>` for a conflict that is already resolved: it says `Updated 0
   paths from the index`, where git brings the conflict back
-- `rebase` with `--apply`, `--signoff` or the options for dates, and
-  `--rebase-merges` together with `--root`
+- `rebase` with `--signoff` or the options for dates, but by patches
+  (`--apply`), and `--rebase-merges` together with `--root`
 - `pull --rebase=interactive`
 - `merge` of several commits at once, or with `-S`
-- `apply` with `-3`, `-v`, `-C<n>`, `--whitespace=`, `--directory=`, `--reject`,
-  `--recount`, `--include=` or `--exclude=`, and `am --reject`
+- `apply --unsafe-paths` and `--build-fake-ancestor`
 - `log` with `--simplify-merges`, `--decorate-refs=`, `--remerge-diff`,
   `--stdin` or `--use-mailmap`
 - in front of the command: `-P`, `--bare`, `--exec-path`, `--namespace=`,

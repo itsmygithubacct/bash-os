@@ -2021,6 +2021,19 @@ git_ref_sweep (git_context *ctx, const char *place, const char *ref)
     }
 }
 
+/* The log on its way from one name to another, as git calls it. */
+#define GIT_LOG_AWAY "refs/.tmp-renamed-log"
+
+/* Say why the log FROM cannot go to TO, both as below logs/. */
+static int
+git_log_stays (const char *from, const char *to)
+{
+    int why = errno;
+    fflush (stdout);
+    fprintf (stderr, "error: unable to move logfile logs/%s to logs/%s: %s\n", from, to, strerror (why));
+    return -1;
+}
+
 /* Give OLD_REF, which holds ID, the name NEW_REF, or COPY it, with its log and
    MESSAGE at the end of that. THERE: one of the new name gives way. When it
    cannot be done the old one stays: -1. */
@@ -2028,54 +2041,79 @@ static int
 git_ref_move (git_context *ctx, const char *old_ref, const char *new_ref, const char *id,
               int copy, int there, const char *message)
 {
-    char log_path[8400], held[41];
+    char was[8400], away[8400], to[8400], held[41] = "";
     unsigned char *log = NULL;
-    size_t log_len = 0;
+    size_t log_len = 0, old_len = strlen (old_ref), new_len = strlen (new_ref);
     if (bgit_ref_read (&ctx->repo, new_ref, held) < 0) {
         git_branch_broken (new_ref);
         return -1;
     }
-    snprintf (log_path, sizeof log_path, "%s/logs/%s", ctx->repo.common_dir, old_ref);
-    if (bgit_state_slurp (log_path, &log, &log_len) < 0)
-        log = NULL;
-    if (!copy && bgit_ref_delete (&ctx->repo, old_ref, NULL, NULL) < 0) {
+    snprintf (was, sizeof was, "%s/logs/%s", ctx->repo.common_dir, old_ref);
+    snprintf (away, sizeof away, "%s/logs/" GIT_LOG_AWAY, ctx->repo.common_dir);
+    snprintf (to, sizeof to, "%s/logs/%s", ctx->repo.common_dir, new_ref);
+    /* The log is moved, not written again: there is no moment without it. */
+    struct stat st;
+    int logged = lstat (was, &st) == 0;
+    if (logged && S_ISLNK (st.st_mode)) {
+        fflush (stdout);
+        fprintf (stderr, "error: reflog for %s is a symlink\n", old_ref);
+        return -1;
+    }
+    if (copy) {
+        if (logged && bgit_slurp_file (was, &log, &log_len) < 0) return -1;
+    } else if (logged && rename (was, away) < 0) return git_log_stays (old_ref, GIT_LOG_AWAY);
+    /* Only where one name is a folder of the other the old one has to go
+       first. */
+    int inside = (old_len < new_len && new_ref[old_len] == '/' && !strncmp (old_ref, new_ref, old_len)) ||
+                 (new_len < old_len && old_ref[new_len] == '/' && !strncmp (old_ref, new_ref, new_len));
+    int failed;
+    if (copy) failed = bgit_ref_set (&ctx->repo, new_ref, id, NULL) < 0;
+    else if (inside) {
+        failed = bgit_ref_delete (&ctx->repo, old_ref, NULL, NULL) < 0;
+        if (!failed) {
+            git_ref_sweep (ctx, "", old_ref);
+            git_ref_sweep (ctx, "logs/", old_ref);
+            failed = bgit_ref_set (&ctx->repo, new_ref, id, NULL) < 0;
+            /* What cannot have the new name keeps the old one. */
+            if (failed) bgit_ref_set (&ctx->repo, old_ref, id, NULL);
+        }
+    } else {
+        failed = bgit_ref_set (&ctx->repo, new_ref, id, NULL) < 0;
+        if (!failed && bgit_ref_delete (&ctx->repo, old_ref, NULL, NULL) < 0) {
+            failed = 1;
+            if (there) bgit_ref_set (&ctx->repo, new_ref, held, NULL);
+            else {
+                /* Just written, so it is a file, whoever holds packed-refs. */
+                char path[4096];
+                if (bgit_ref_path (&ctx->repo, new_ref, path, sizeof path) == 0) unlink (path);
+                git_ref_sweep (ctx, "", new_ref);
+            }
+        }
+        if (!failed) {
+            git_ref_sweep (ctx, "", old_ref);
+            git_ref_sweep (ctx, "logs/", old_ref);
+        }
+    }
+    if (failed) {
+        if (!copy && logged && (bgit_mkdir_parents (was) < 0 || rename (away, was) < 0))
+            git_log_stays (GIT_LOG_AWAY, old_ref);
         free (log);
         return -1;
     }
-    if (!copy) {
-        git_ref_sweep (ctx, "", old_ref);
-        git_ref_sweep (ctx, "logs/", old_ref);
-    }
-    if (bgit_ref_set (&ctx->repo, new_ref, id, NULL) < 0) {
-        /* What cannot have the new name keeps the old one. */
-        if (!copy && bgit_ref_set (&ctx->repo, old_ref, id, NULL) == 0 && log) {
-            FILE *file = fopen (log_path, "w");
-            if (file) { fwrite (log, 1, log_len, file); fclose (file); bgit_share (log_path); }
+    /* The log is the one of the branch that takes the name. */
+    if (copy) {
+        if (log && (bgit_mkdir_parents (to) < 0 ||
+                    bgit_reflog_replace (&ctx->repo, new_ref, (char *) log, log_len) < 0)) {
+            free (log);
+            return -1;
         }
         free (log);
-        return -1;
+    } else if (logged) {
+        bgit_ref_clear_place (to);
+        if (bgit_mkdir_parents (to) < 0 || rename (away, to) < 0) git_log_stays (GIT_LOG_AWAY, new_ref);
     }
-    if (there) {
-        /* The log is the one of the branch that takes the name. */
-        snprintf (log_path, sizeof log_path, "%s/logs/%s", ctx->repo.common_dir, new_ref);
-        unlink (log_path);
-    }
+    if (!logged && there) unlink (to);
     bgit_reflog_append (&ctx->repo, new_ref, id, id, message);
-    if (log) {
-        /* The entry just written goes behind the ones there were. */
-        unsigned char *entry = NULL;
-        size_t entry_len = 0;
-        snprintf (log_path, sizeof log_path, "%s/logs/%s", ctx->repo.common_dir, new_ref);
-        FILE *file = bgit_slurp_file (log_path, &entry, &entry_len) < 0
-                     ? NULL : fopen (log_path, "w");
-        if (file) {
-            fwrite (log, 1, log_len, file);
-            fwrite (entry, 1, entry_len, file);
-            fclose (file);
-        }
-        free (entry);
-        free (log);
-    }
     return 0;
 }
 
@@ -2142,6 +2180,7 @@ git_branch_move (git_context *ctx, struct git_state *state, const char *from,
         }
     }
     /* Every other working tree that is on it goes along. */
+    int behind = 0;
     struct git_worktree *trees = NULL;
     size_t n = 0;
     if (git_worktrees (ctx, &trees, &n) < 0) return 0;
@@ -2150,11 +2189,21 @@ git_branch_move (git_context *ctx, struct git_state *state, const char *from,
         if (strcmp (trees[i].branch, old_ref)) continue;
         snprintf (path, sizeof path, "%s/HEAD",
                   *trees[i].admin ? trees[i].admin : ctx->repo.common_dir);
-        FILE *file = fopen (path, "w");
-        if (file) { fprintf (file, "ref: %s\n", new_ref); fclose (file); }
+        char line[4200], lock_path[4300];
+        int len = snprintf (line, sizeof line, "ref: %s\n", new_ref);
+        bgit_lock lock;
+        if (bgit_lock_try (&lock, path, 100) < 0) {
+            int why = errno;
+            snprintf (lock_path, sizeof lock_path, "%s.lock", path);
+            bgit_lock_complain ("error: cannot lock ref 'HEAD': ", lock_path, why);
+        } else if (bgit_lock_write (&lock, line, (size_t) len) < 0 || bgit_lock_commit (&lock) < 0)
+            bgit_lock_rollback (&lock);
+        else continue;
+        fprintf (stderr, "error: HEAD of working tree %s is not updated\n", trees[i].path);
+        behind = 1;
     }
     free (trees);
-    return 0;
+    return behind ? git_fatal ("branch %s to %s, but HEAD is not updated", copy ? "copied" : "renamed", to) : 0;
 }
 
 /* Make the branch NAME at START, or where HEAD is. */

@@ -49,10 +49,13 @@ child.
 | `HEAD` | `bgit_symref_write`, `git_head_detach` | the same | `HEAD.lock` |
 | `packed-refs` | `bgit_refs_new`, `bgit_refs_pack`, `bgit_refs_delete` | the same | `packed-refs.lock` |
 | reflog, a new entry | `bgit_reflog_append` | added at the end, taken back if it does not fit, not synced | that of the ref, but for the entry a checkout adds for `HEAD` |
+| reflog, an entry taken out (`stash drop`) or a copy (`branch -c`) | `bgit_reflog_replace` | the lock file is the new log, synced, renamed | that of the log itself, `logs/REF.lock`; `stash drop` holds the ref's as well |
+| reflog of a renamed branch | `git_ref_move` | moved by way of `logs/refs/.tmp-renamed-log`, never written again | none of its own |
 | configuration | `_git/config.c` | the lock file is the new file, synced, renamed | `config.lock` |
 | `MERGE_HEAD`, `ORIG_HEAD` and the like | `git_write_state_file` | `NAME.new`, renamed, not synced | none of its own |
-| state of a rebase | `git_rebase_write` | `rebase-merge/new`, renamed, not synced | none of its own |
+| state of a rebase or of `am` | `git_rebase_write`, `git_am_state_put` | `new` in `rebase-merge` or `rebase-apply`, renamed, not synced | none of its own |
 | files of the working tree | `bgit_checkout_write` | the old one is removed, the new one written in its place, not synced | `index.lock` is held |
+| the same, by `apply`, `am` and the choices of `-p` | `git_apply_write` | all new files first, as `.apply-*` beside their places, then renamed; synced for `-p` only | `index.lock` where the index changes too |
 
 New code should go through these functions and not open such a file itself.
 
@@ -97,7 +100,8 @@ and compared with the one that was read before it is written; `commit -a` and
 and `clone` what it has made.
 
 **SIGKILL**: a lock file stays, and the next command names it. Files called
-`tmp_obj_*`, `tmp_pack_*`, `index.tmp*` or `NAME.new` can stay; nothing reads them.
+`tmp_obj_*`, `tmp_pack_*`, `index.tmp*`, `NAME.new` or `.apply-*` can stay; nothing
+reads them, and those in the working tree can be deleted by hand.
 Refs, objects and the index are each the old one or the new one.
 
 **The power fails**: what the table calls synced is there. The folder is synced
@@ -110,17 +114,13 @@ touched, and the command ends with an error. A `MERGE_HEAD` that cannot be
 written is left empty if at all possible, for with none the next commit would
 have one parent.
 
-Not covered by any of this:
+Not covered by any of this are **files of the working tree**, but for those that
+`apply`, `am` and `-p` write. They are written in place after the old one is
+gone, so a command that is killed can leave one missing or cut short. What was
+committed or staged is in the store, and `git status` shows the difference.
 
-- **Files of the working tree.** They are written in place after the old one is
-  gone. A command that is killed can leave one missing or cut short. What was
-  committed or staged is in the store, and `git status` shows the difference.
-- **`git stash drop` and `pop` of one stash among several.** `bgit_reflog_drop`
-  empties `logs/refs/stash` and writes it again, without a lock. Killed there, or
-  with a failed write, the list of stashes is gone. The commits stay in the store
-  until `gc` takes them, and `git fsck` names them as dangling.
-
-`tests/git-power-cut.py` checks thirteen commands: the power goes at every rename
-and every new entry of a reflog, and each command is killed thirty times. Debian's
-git has to find the repository sound each time. `stash drop` is not among them.
-A command that writes in a new way belongs into its list `CASES`.
+`tests/git-power-cut.py` checks the commands in its list `CASES`: the power goes
+at every rename and every new entry of a reflog, and each command is killed
+thirty times. Debian's git has to find the repository sound each time, with every
+stash that was there.
+A command that writes in a new way belongs into that list.
