@@ -245,6 +245,18 @@ bt_run (char **files, int nfiles, const char *ref, int got_size, bt_relmode mode
             return EXECUTION_FAILURE;
         }
         ref_size = (long long) rst.st_size;
+        /* What stat says of a folder, a pipe or a device is not a length. */
+        if (!S_ISREG (rst.st_mode)) {
+            int fd = open (ref, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+            off_t end = fd < 0 ? -1 : lseek (fd, 0, SEEK_END);
+            int e = errno;
+            if (fd >= 0) close (fd);
+            if (end < 0) {
+                bt_file_error ("cannot get the size of", ref, "", e);
+                return EXECUTION_FAILURE;
+            }
+            ref_size = (long long) end;
+        }
         if (!got_size) {           /* -r alone: absolute to the reference size */
             mode = RM_ABS;
             mag = ref_size;

@@ -2228,6 +2228,61 @@ bp_write_file (const char *name, const bp_outbuf *o, mode_t mode, int exclusive)
     return bad ? -1 : 0;
 }
 
+/* Open NAME for the hunks that fail. They are written beside it, to *TMP, and
+   bp_reject_done puts them in its place: NAME may be a link, or a second name
+   of another file, which must not get them. */
+static FILE *
+bp_reject_open (const bp_opts *o, const char *name, char **tmp)
+{
+    struct stat st;
+    *tmp = NULL;
+    if (bp_noted (o->rejected, name)) return fopen (name, "ae");
+    int there = lstat (name, &st) == 0;
+    if (there && S_ISLNK (st.st_mode) && o->reject) { errno = ELOOP; return NULL; }
+    if (there && !S_ISREG (st.st_mode) && !S_ISLNK (st.st_mode)) return fopen (name, "we");
+    if (there && o->reject && access (name, W_OK) < 0) return NULL;
+    const char *slash = strrchr (name, '/');
+    if (asprintf (tmp, "%.*s.patchXXXXXX", slash ? (int) (slash - name + 1) : 0, name) < 0) { *tmp = NULL; return NULL; }
+    int fd = bos_temp_open (*tmp);
+    if (fd < 0) {
+        int e = errno;
+        free (*tmp);
+        *tmp = NULL;
+        /* The folder may not take a new file, but an old one may be written. */
+        if ((e == EACCES || e == EROFS || e == EPERM) && there && S_ISREG (st.st_mode) && st.st_nlink == 1)
+            return fopen (name, "we");
+        errno = e;
+        return NULL;
+    }
+    mode_t mask = umask (077);
+    umask (mask);
+    FILE *fp = fchmod (fd, 0666 & ~mask) < 0 ? NULL : fdopen (fd, "w");
+    if (!fp) {
+        int e = errno;
+        close (fd);
+        unlink (*tmp);
+        bos_temp_done (*tmp);
+        free (*tmp);
+        *tmp = NULL;
+        errno = e;
+    }
+    return fp;
+}
+
+static int
+bp_reject_done (FILE *fp, char *tmp, const char *name, int good)
+{
+    int bad = ferror (fp) != 0, e = errno;
+    if (fclose (fp) == EOF) { bad = 1; e = errno; }
+    if (!tmp) { errno = e; return bad ? -1 : 0; }
+    if (!bad && good && rename (tmp, name) < 0) { bad = 1; e = errno; }
+    if (bad || !good) unlink (tmp);
+    bos_temp_done (tmp);
+    free (tmp);
+    errno = e;
+    return bad ? -1 : 0;
+}
+
 /* Make or replace the symbolic link NAME; its target is the patched text. */
 static int
 bp_write_link (const char *name, const bp_outbuf *o)
@@ -2252,15 +2307,26 @@ bp_write_link (const char *name, const bp_outbuf *o)
 /* -o OUT: as GNU patch 2.8 does, every patched file of the patch goes to
    OUT in turn. The first one replaces OUT, later ones are appended. */
 static int
-bp_write_output (const bp_opts *o, const bp_outbuf *out, mode_t mode)
+bp_write_output (const bp_opts *o, const char *name, const bp_outbuf *out, mode_t mode)
 {
     if (!strcmp (o->output, "-")) return bp_write_lines (stdout, out);
+    int fd;
     if (!*o->output_started) {
-        if (bp_write_file (o->output, out, mode, 0) < 0) return -1;
-        *o->output_started = 1;
-        return 0;
-    }
-    int fd = open (o->output, O_WRONLY | O_APPEND | O_CLOEXEC);
+        struct stat st, to, from;
+        int there = lstat (o->output, &st) == 0, leads = stat (o->output, &to) == 0;
+        if (leads && access (o->output, W_OK) < 0) return -1;
+        /* A device, a pipe and what a link leads to are written, not replaced;
+           but the file that is read has to stay whole. */
+        if (!there || S_ISREG (st.st_mode)
+            || (leads && S_ISREG (to.st_mode) && stat (name, &from) == 0 && to.st_dev == from.st_dev && to.st_ino == from.st_ino)) {
+            if (bp_write_file (o->output, out, mode, 0) < 0) return -1;
+            *o->output_started = 1;
+            return 0;
+        }
+        fd = open (o->output, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+        *o->output_started = fd >= 0;
+    } else
+        fd = open (o->output, O_WRONLY | O_APPEND | O_CLOEXEC);
     if (fd < 0) return -1;
     FILE *fp = fdopen (fd, "a");
     if (!fp) { int e = errno; close (fd); errno = e; return -1; }
@@ -2269,8 +2335,9 @@ bp_write_output (const bp_opts *o, const bp_outbuf *out, mode_t mode)
     return bad ? -1 : 0;
 }
 
+/* COPY: the file itself stays, with all its names. */
 static int
-bp_backup (const bp_opts *o, const char *name)
+bp_backup (const bp_opts *o, const char *name, int copy)
 {
     /* GNU patch: -z/-S, else a non-empty SIMPLE_BACKUP_SUFFIX, else .orig.
        An empty SIMPLE_BACKUP_SUFFIX does not become coreutils' "~". */
@@ -2301,7 +2368,7 @@ bp_backup (const bp_opts *o, const char *name)
         numbered = o->backup_kind == BOS_BACKUP_NUMBERED ||
             (o->backup_kind == BOS_BACKUP_EXISTING && strcmp (bak + strlen (name), bos_backup_suffix (suffix)));
     }
-    if (!numbered) unlink (bak);
+    if (!numbered && !copy) unlink (bak);
     if (!bp_exists (name)) {
         /* GNU backs up a file that was not there as an empty one. */
         if (bp_mkdirs (bak) < 0) { free (bak); return -1; }
@@ -2309,11 +2376,18 @@ bp_backup (const bp_opts *o, const char *name)
         free (bak);
         return fd < 0 ? -1 : close (fd);
     }
-    int rc = link (name, bak);
+    struct stat old;
+    if (copy && !numbered && lstat (bak, &old) == 0 && S_ISREG (old.st_mode) && access (bak, W_OK) < 0) {
+        int e = errno;
+        free (bak);
+        errno = e;
+        return -1;
+    }
+    int rc = copy ? -1 : link (name, bak);
     if (rc < 0) {
         /* Never replace a numbered backup another writer just created. */
         if (numbered) {
-            if (errno == EEXIST) { free (bak); return -1; }
+            if (!copy && errno == EEXIST) { free (bak); return -1; }
             int reserved = open (bak, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
             if (reserved < 0) { free (bak); return -1; }
             close (reserved);
@@ -2327,6 +2401,11 @@ bp_backup (const bp_opts *o, const char *name)
             rc = bp_write_file (bak, &out, mode, 0);
             for (size_t i = 0; i < count; i++) free (lines[i].text);
             free (lines);
+            struct stat st;
+            if (!rc && copy && stat (name, &st) == 0) {
+                struct timespec times[2] = {st.st_atim, st.st_mtim};
+                utimensat (AT_FDCWD, bak, times, 0);
+            }
         }
         if (rc < 0 && numbered) { int e = errno; unlink (bak); errno = e; }
     }
@@ -2784,7 +2863,8 @@ bp_patch_file (const bp_opts *o, bp_file *f)
     int mismatch = 0;
     long out_offset = 0;     /* normal mode: net lines added by applied hunks */
     int conflicts = 0;
-    char *rejname = NULL;
+    char *rejname = NULL, *rejtmp = NULL;
+    int kept = 1;               /* what was in FILE is still there, or in its backup */
     FILE *rej = NULL;
     int rej_errno = 0;
     for (size_t hi = 0; hi < f->nh; hi++) {
@@ -2870,7 +2950,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
                         goto out;
                     }
                 }
-                rej = rejname ? fopen (rejname, bp_noted (o->rejected, rejname) ? "a" : "w") : NULL;
+                rej = rejname ? bp_reject_open (o, rejname, &rejtmp) : NULL;
                 if (!rej) rej_errno = errno;
                 if (rej) {
                     char *ro = f->old_null ? NULL : bp_strip (f->old_name, o->strip), *rn = f->new_null ? NULL : bp_strip (f->new_name, o->strip);
@@ -2917,6 +2997,15 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         bp_say (o, "Not deleting file %s as content differs from patch\n", bp_qname (o, 0, name));
         rc = 1;
     }
+    /* Nothing is changed when what did not fit cannot be kept. */
+    if (rej && (fflush (rej) == EOF || ferror (rej))) {
+        fflush (stdout);
+        builtin_error ("**** write error : %s", strerror (errno));
+        bp_reject_done (rej, rejtmp, rejname, 0);
+        rej = NULL;
+        rc = 2;
+        goto out;
+    }
     if (failed) {
         rc = 1;
         fprintf (bp_messages (o), "%zu out of %zu %s %s", failed, f->nh, bp_hunks_word (f->nh), skip ? "ignored" : "FAILED");
@@ -2933,19 +3022,23 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         int remove = !out.n && (gone || (o->remove_empty && !transfer && !o->output));
         /* The backup is of the file as it was before this run. */
         int again = !o->output && bp_noted (o->patched, name);
+        /* No hunk fits: the file is left alone, also when it is a link or has other names. */
+        int untouched = f->nh && failed == f->nh && existed && !transfer && !gone && !is_link && !f->new_mode && !remove && !o->output;
         if (moving && !o->output) bp_noted (o->patched, dest);
         if ((o->backup || (mismatch && o->backup_mismatch)) && !o->output && !again) {
-            if (bp_backup (o, name) < 0) { builtin_error ("**** Can't back up %s : %s", bp_qname (o, 0, name), strerror (errno)); rc = 2; goto out; }
+            if (bp_backup (o, name, untouched) < 0) { kept = 0; builtin_error ("**** Can't back up %s : %s", bp_qname (o, 0, name), strerror (errno)); rc = 2; goto out; }
             /* The new name was not there, so its backup is empty. It comes
                second: it may take the place of the old name (f.orig to f). */
-            if (moving && bp_backup (o, dest) < 0) { builtin_error ("**** Can't back up %s : %s", bp_qname (o, 0, dest), strerror (errno)); rc = 2; goto out; }
+            if (moving && bp_backup (o, dest, 0) < 0) { kept = 0; builtin_error ("**** Can't back up %s : %s", bp_qname (o, 0, dest), strerror (errno)); rc = 2; goto out; }
         }
-        if (remove) {
+        if (untouched) {
+            /* Only its backup was asked for. */
+        } else if (remove) {
             if (existed) {
                 if (unlink (name) < 0) { builtin_error ("**** Can't remove %s : %s", bp_qname (o, 0, name), strerror (errno)); rc = 2; }
                 else bp_prune_after_unlink (name);
             }
-        } else if ((o->output ? bp_write_output (o, &out, mode)
+        } else if ((o->output ? bp_write_output (o, name, &out, mode)
                   : is_link ? bp_write_link (dest, &out) : bp_write_file (dest, &out, mode, transfer)) < 0) {
             builtin_error ("**** Can't create file %s : %s", bp_qname (o, 0, dest), strerror (errno));
             rc = 2;
@@ -2978,7 +3071,10 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         rc = 2;
     }
 out:
-    if (rej && fclose (rej) == EOF) rc = 2;
+    if (rej && bp_reject_done (rej, rejtmp, rejname, kept) < 0) {
+        builtin_error ("**** Can't create file %s : %s", bp_qname (o, 0, rejname), strerror (errno));
+        rc = 2;
+    }
     free (rejname);
     free (out.lines);
 out_noreject:
@@ -3294,6 +3390,13 @@ bp_ed_script (const bp_opts *o)
     if (o->output) {
         /* As GNU patch does, OUT gets each hunk applied to the original,
            one after another. */
+        struct stat to;
+        if (exists && strcmp (dest, "-") && stat (dest, &to) == 0 && to.st_dev == st.st_dev && to.st_ino == st.st_ino) {
+            fflush (stdout);
+            builtin_error ("**** Can't create file %s : it is the file to patch", bp_qname (o, 0, dest));
+            rc = 2;
+            goto out;
+        }
         ofd = !strcmp (dest, "-") ? dup (STDOUT_FILENO) : open (dest, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
         if (ofd < 0) {
             builtin_error ("**** Can't create file %s : %s", bp_qname (o, 0, dest), strerror (errno));
@@ -3347,7 +3450,7 @@ bp_ed_script (const bp_opts *o)
         }
         if (chmod (tmp, st.st_mode & 07777) < 0) { unlink (tmp); rc = 2; break; }
         if (o->backup && !backed_up) {
-            if (bp_backup (o, name) < 0) {
+            if (bp_backup (o, name, 0) < 0) {
                 builtin_error ("**** Can't back up %s : %s", bp_qname (o, 0, name), strerror (errno));
                 unlink (tmp);
                 rc = 2;

@@ -34,6 +34,16 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `truncate -r REF FILE` measures a folder, pipe or device as Debian's does, and changes nothing when it has no length: `-r FOLDER` cut or padded
+  the file to the size of the folder entry, and `-r PIPE` emptied it, both with status 0.
+- `patch` writes the hunks that fail into a new `FILE.rej`. Where that name was a link, or another name of a file, it wrote them into that other
+  file, whose contents were lost; on a full disk an old one was left empty. `-r NAME` refuses a link and a read-only file.
+- `patch` leaves a file alone when no hunk fits: with `--follow-symlinks` it put a file in the place of the link, and it took a file with several
+  names away from the others.
+- `patch -o NAME` writes through a link, into a pipe or a device, and refuses a read-only file; it replaced all of them. With an ed script
+  `-o` onto the file itself is refused, which emptied it first.
+- `shuf -o F F` keeps `F` when the random source is too short, and empties it only when all lines have their new place: a signal while it shuffled
+  left an empty or short file.
 - `ssh -o ProxyCommand='nc %h %p'` did not come to its end: the signal at the end reached only the shell in front of the command. It is run with `exec` now, as OpenSSH does.
 - When the file of the current branch is damaged, as after a power failure, `git commit` no longer begins a new history on it. The commands that stop name the commit that the branch had last, and `git reset --soft COMMIT` puts the branch back; `checkout`, `switch` and `reset` with a named commit or branch go on working.
 - `git cherry-pick`, `git revert`, `git am`, `git merge` and `git rebase` stop when they cannot read what they have written down about their state. `git am` left out a patch that it could not read, with status 0; `git cherry-pick --continue` forgot options such as `-x`; `git branch -m` lost a reflog that it could not read.

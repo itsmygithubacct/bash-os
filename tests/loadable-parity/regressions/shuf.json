@@ -19,6 +19,18 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "output_is_the_input_and_random_ends",
+      "purpose": "shuf -o F F keeps F when the random bytes run out before all lines have a place.",
+      "requires": [
+        "shuf"
+      ],
+      "script": "set +e\nseq 40 > f\nprintf 12 > r\nshuf --random-source=r -o f f 2>&1\necho $?\ncat f\nshuf -o /dev/full f 2>&1\necho $?\nshuf -o f f; echo $?; sort -n f; rm f\ntrue",
+      "kind": "parity",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 10
     }
   ]
 }

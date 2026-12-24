@@ -72,6 +72,7 @@
 
 #include "loadables.h"
 #include "utility-signal.h"
+#include <sys/mman.h>
 #include "error.h"
 #include "bl-output.h"
 #include "gnu-quote.h"
@@ -1069,7 +1070,7 @@ bcu_shuf_cmd (WORD_LIST *list)
   size_t nlines = 0, *loff = NULL, *llen = NULL;
   bcu_rand rnd;
   bcu_umap map;
-  int outfd = -1;
+  int outfd = -1, hold = -1;
 
   memset (&rnd, 0, sizeof rnd);
   rnd.fd = -1;
@@ -1268,9 +1269,12 @@ bcu_shuf_cmd (WORD_LIST *list)
       goto out;
     }
 
-  if (outfile)
-    {
-      outfd = open (outfile, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+  /* The output may be the input: lines go into memory first, so that the file
+     is empty for as short a time as can be. */
+  if (outfile && !repeat && !have_range && !echo)
+    hold = memfd_create ("shuf", MFD_CLOEXEC);
+  if (outfile && hold < 0)
+    {      outfd = open (outfile, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
       if (outfd < 0)
         {
           char *q = bcu_quotef (outfile);
@@ -1279,11 +1283,11 @@ bcu_shuf_cmd (WORD_LIST *list)
           goto out;
         }
     }
-  else
+  else if (!outfile)
     fflush (stdout);
 
   bcu_wbuf *w = xmalloc (sizeof *w);
-  w->fd = outfd >= 0 ? outfd : 1;
+  w->fd = hold >= 0 ? hold : outfd >= 0 ? outfd : 1;
   w->error = 0;
   w->used = 0;
   uintmax_t count = repeat ? head : (head < total ? head : total);
@@ -1321,17 +1325,30 @@ bcu_shuf_cmd (WORD_LIST *list)
     }
   if (!w->error && !rnd.failed)
     bcu_wbuf_flush (w);
-  if (w->error)
+  if (hold >= 0 && !w->error && !rnd.failed)
     {
-      if (outfile)
+      ssize_t n = 0;
+      outfd = open (outfile, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+      if (outfd < 0)
         {
           char *q = bcu_quotef (outfile);
-          bcu_err ("shuf", "%s: %s", q, strerror (w->error));
+          bcu_err ("shuf", "%s: %s", q, strerror (errno));
           free (q);
+          free (w);
+          goto out;
         }
-      else
-        bcu_err ("shuf", "write error: %s", strerror (w->error));
+      lseek (hold, 0, SEEK_SET);
+      w->fd = outfd;
+      while (!w->error && (n = read (hold, w->buf, sizeof w->buf)) > 0)
+        {
+          w->used = (size_t) n;
+          bcu_wbuf_flush (w);
+        }
+      if (n < 0)
+        w->error = errno;
     }
+  if (w->error)
+    bcu_err ("shuf", "write error: %s", strerror (w->error));
   else if (!rnd.failed)
     rc = EXECUTION_SUCCESS;
   free (w);
@@ -1347,6 +1364,8 @@ bcu_shuf_cmd (WORD_LIST *list)
 out:
   if (outfd >= 0)
     close (outfd);
+  if (hold >= 0)
+    close (hold);
   if (rnd.fd >= 0)
     close (rnd.fd);
   free (map.keys);
