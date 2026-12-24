@@ -1700,7 +1700,9 @@ subject begins with `fixup! `, `squash! ` or `amend! ` behind the one that it
 names, by its subject, its id or how its subject begins; `git commit
 --fixup` and `--squash` make such commits. In the list, `fixup -C` takes the
 message of that commit, and `fixup -c` opens it in the editor. The commands
-of `-x` run behind each commit with all that was melded into it.
+of `-x` run behind each commit with all that was melded into it. A `fixup` or
+`squash` that takes back all that its commit did stops the rebase: `git commit
+--allow-empty` keeps the commit without changes, `git reset HEAD^` drops it.
 `--apply`, `--signoff` and the options for dates end with
 a message, and so does `--rebase-merges` together with `--root`.
 
@@ -2432,9 +2434,9 @@ met most often:
   out, whatever the setting is
 - choosing changes by hand: `add -p`, `-i` and `-e`, `commit -p`, `reset -p`,
   `checkout -p`, `stash -p`, `clean -i`
-- `checkout` and `switch` with `-m` or `--conflict=`, `checkout --ours` and
-  `--theirs`, and `checkout --recurse-submodules`
-- `rebase` with `--apply`, `--autosquash`, `--signoff` or the options for dates
+- `checkout -m` and `switch -m` on the way to another branch, and
+  `checkout --recurse-submodules`
+- `rebase` with `--apply`, `--signoff` or the options for dates
 - `merge` of several commits at once, or with `-S`
 - `apply` with `-3`, `-v`, `-C<n>`, `--whitespace=`, `--directory=`, `--reject`,
   `--recount`, `--include=` or `--exclude=`, and `am --reject`

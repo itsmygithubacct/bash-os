@@ -367,5 +367,14 @@ with tempfile.TemporaryDirectory(prefix='git-integrity-') as directory:
                     found = closed(True, name, mode, command)
                     check(found == wanted, 'closed folder', name, oct(mode), command,
                           found, wanted)
+        # git rm takes away all that it is asked to or nothing, whichever file is
+        # the one that cannot go; git only looks at the first.
+        whole = closed(True, 'd/e', 0o755, ('status',))
+        check(whole[0] == 0 and len(whole[1]) == 3, 'nothing removed yet', whole)
+        for name, what in (('d', 'd'), ('d/e', '.'), ('d/e', 'd'), ('.', 'a')):
+            for more in ('-rf', '-rfq'):
+                found = closed(True, name, 0o555, ('rm', more, '--', what))
+                check(found[0] == 128 and found[1:] == whole[1:], 'rm in a closed folder',
+                      name, more, what, found, whole)
 
 print(f'git-integrity: {checks} checks passed')

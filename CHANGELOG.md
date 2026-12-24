@@ -19,6 +19,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- A `fixup` or `squash` that takes back all of its commit stops the rebase and asks, as in Git; before, an empty commit was kept. The message of a squash that is dropped as already upstream stays in the text when others follow.
+- `git rm` looks first whether every file can go: where a folder cannot be written to, it ends with 128 and changes nothing.
 - `git blame` and `git annotate` read the file from the folder they run in, also with `./` and `../`, and take a full path. In a subfolder they found only what was named from the top. `git blame FILE REVISION` works as well as `REVISION FILE`.
 - `git show HEAD:../file` in a subfolder shows the file; the two dots were taken for a range between two revisions. A path that leads out of the repository is refused, and `git diff HEAD~:../f HEAD:../f` names the file `f`.
 - `^\` (SIGQUIT) ends every built-in command that stands for a program, as it ends programs of Debian: the script goes on with status 131 and says `Quit`, a trap on `QUIT` runs after the command, and `trap '' QUIT` protects it. `grep`, `sed`, `awk`, `sort`, `cp`, `gzip`, `diff`, `yes` and some sixty others ignored it. What such a command has not written is lost, and a file that it would have replaced stays as it was: `sort -o F F`, `sed -i`, `gzip`, `mv` to another disk. `less`, `more`, `vi`, `ed`, `nano`, `su` and `newgrp` keep the key for themselves, and `timeout` runs its command where the key does not reach it. `make` ends while it reads a makefile, and a trap on `QUIT` runs after the program of `env` and `nohup`. `make` ends with status 1, after what it was making has been removed.
