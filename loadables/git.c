@@ -18920,6 +18920,7 @@ struct git_archive {
     int outside;                /* a path fits something that is not in there */
     const char *commit;         /* the one archived, or "" */
     z_stream *gzip;             /* what is put out goes through it */
+    int verbose;                /* name each entry on standard error */
     int zip, level;             /* a zip archive; and its level, -1 for the usual one */
     unsigned umask;
     unsigned char *directory;   /* the list at the end of a zip archive */
@@ -19227,11 +19228,11 @@ git_zip_end (struct git_archive *ar)
     unsigned char end[98], *at = end;
     unsigned long long start = ar->written, n = ar->n_entries, len = ar->directory_len;
     git_tar_put (ar, ar->directory, ar->directory_len);
-    if (n >= 0xffff || start >= 0xffffffffULL || len >= 0xffffffffULL) {
+    if (n > 0xffff || start >= 0xffffffffULL || len >= 0xffffffffULL) {
         unsigned long long here = ar->written;      /* the wider form in front */
         at = git_zip_number (at, 0x06064b50, 4);
         at = git_zip_number (at, 44, 8);
-        at = git_zip_number (at, 45, 2);
+        at = git_zip_number (at, 0, 2);
         at = git_zip_number (at, 45, 2);
         at = git_zip_number (at, 0, 8);
         at = git_zip_number (at, n, 8);
@@ -19259,6 +19260,7 @@ static void
 git_archive_put (struct git_archive *ar, const char *path, const char *id, unsigned mode,
                  const unsigned char *content, size_t len)
 {
+    if (ar->verbose) fprintf (stderr, "%s\n", path);
     if (ar->zip) git_zip_entry (ar, path, mode, content, len);
     else if ((mode & 0170000) == 0040000)
         git_tar_entry (ar, path, id, 0777 & ~ar->umask, 0, '5', NULL);
@@ -19416,18 +19418,47 @@ git_archive_format (const bgit_config *cfg, const char *format, const char *outp
     return format ? 0 : 't';
 }
 
-/* tar.umask: what is taken off the modes. */
-static unsigned
-git_archive_umask (const bgit_config *cfg)
+static const char *git_config_number (const char *text, long long most, long long *out);
+
+/* Each setting below tar. is looked at, also one that a later one replaces.
+   MASK is what tar.umask takes off the modes. Returns 0, or the status of a
+   setting that is no good. */
+static int
+git_archive_settings (const bgit_config *cfg, unsigned *mask)
 {
-    const char *value = bgit_config_get (cfg, "tar.umask");
-    if (!value || !*value) return 0002;
-    if (!strcmp (value, "user")) {
-        mode_t mask = umask (0);
-        umask (mask);
-        return mask;
+    *mask = 0002;
+    for (size_t i = 0; i < cfg->n; i++) {
+        const bgit_config_entry *entry = &cfg->entries[i];
+        const char *value = entry->value, *wrong;
+        char shown[4096];
+        size_t len = strlen (entry->key);
+        long long number;
+        if (len > 12 && !value && !strncmp (entry->key, "tar.", 4) &&
+            !strcmp (entry->key + len - 8, ".command")) {
+            fflush (stdout);
+            fprintf (stderr, "error: missing value for '%s'\n", entry->key);
+            if (!entry->origin)
+                return git_fatal ("unable to parse '%s' from command-line config", entry->key);
+            return git_fatal ("bad config variable '%s' in file '%s' at line %d", entry->key,
+                              bgit_config_shown_path (entry->origin, shown, sizeof shown), entry->line);
+        }
+        if (strcmp (entry->key, "tar.umask")) continue;
+        if (value && !strcmp (value, "user")) {
+            mode_t own = umask (0);
+            umask (own);
+            *mask = own;
+            continue;
+        }
+        wrong = value && *value ? git_config_number (value, INT_MAX, &number) : "invalid unit";
+        if (wrong && entry->origin)
+            return git_fatal ("bad numeric config value '%s' for 'tar.umask' in file %s: %s",
+                              value ? value : "",
+                              bgit_config_shown_path (entry->origin, shown, sizeof shown), wrong);
+        if (wrong)
+            return git_fatal ("bad numeric config value '%s' for 'tar.umask': %s", value ? value : "", wrong);
+        *mask = (unsigned) number & 0777;
     }
-    return (unsigned) strtoul (value, NULL, 0) & 0777;
+    return 0;
 }
 
 /* A command of the user's that the archive is sent through. */
@@ -19446,6 +19477,17 @@ git_archive_filter_start (struct git_archive_filter *filter, git_context *ctx, c
     else sprintf (filter->command, "%s -%d", command, level);
     fflush (out);
     fflush (stderr);
+    /* One word that no shell has to look at is started as it is. */
+    if (!command[strcspn (command, "|&;<>()$`\\\"' \t\n*?[#~=%")] && level < 0 && *command) {
+        char *found = strchr (command, '/') ? savestring (command) : find_user_command (command);
+        if (!(found && access (found, F_OK) == 0) &&
+            (strchr (command, '/') || !bos_program_builtin (command))) {
+            free (found);
+            errno = ENOENT;
+            return NULL;
+        }
+        free (found);
+    }
     if (pipe2 (ends, O_CLOEXEC) < 0 || (filter->child = fork ()) < 0) return NULL;
     if (!filter->child) {
         git_restore_caller_pipe ();
@@ -19488,7 +19530,8 @@ git_cmd_archive (git_context *ctx, WORD_LIST *args)
                         "[-o <file>] [-<level>] [-l | --list] [--worktree-attributes] <tree-ish> [<path>...]";
     const char *format = NULL, *prefix = NULL, *output = NULL, *name = NULL;
     const char *paths[git_words (args)];
-    int n_paths = 0, list = 0, after_dashes = 0, worktree = 0, level = -1;
+    int n_paths = 0, list = 0, after_dashes = 0, worktree = 0, level = -1, verbose = 0;
+    unsigned mask;
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
         if (after_dashes) {
@@ -19508,7 +19551,7 @@ git_cmd_archive (git_context *ctx, WORD_LIST *args)
         else if (*w == '-' && w[1] && strspn (w + 1, "0123456789") == strlen (w + 1) && strlen (w) < 9)
             level = atoi (w + 1);
         else if (!strcmp (w, "--worktree-attributes")) worktree = 1;
-        else if (!strcmp (w, "-v") || !strcmp (w, "--verbose")) ;
+        else if (!strcmp (w, "-v") || !strcmp (w, "--verbose")) verbose = 1;
         else if (w[0] == '-' && w[1]) return git_usage (usage);
         else if (!name) name = w;
         else if (n_paths < (int) (sizeof paths / sizeof paths[0]))
@@ -19522,12 +19565,19 @@ git_cmd_archive (git_context *ctx, WORD_LIST *args)
             if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
         } else if (bgit_config_load (&ctx->cfg, NULL, git_overrides, git_n_overrides) < 0)
             return GIT_EXIT_FATAL;
+        int status = git_archive_settings (&ctx->cfg, &mask);
+        if (status) return status;
+        if (name || n_paths)
+            return git_fatal ("extra command line parameter '%s'", name ? name : paths[0]);
         git_archive_list (&ctx->cfg);
         return 0;
     }
     if (!name) return git_usage (usage);
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
     const char *command = NULL;
+    int status = git_archive_settings (&ctx->cfg, &mask);
+    if (status) return status;
+    if (output && !*output) output = NULL;
     int kind = git_archive_format (&ctx->cfg, format, output, &command);
     if (!kind) return git_fatal ("Unknown archive format '%s'", format);
     if (level >= 0 && (kind == 't' || (kind == 'z' && level > 9)))
@@ -19560,7 +19610,8 @@ git_cmd_archive (git_context *ctx, WORD_LIST *args)
     ar.when = time (NULL);
     ar.zip = kind == 'z';
     ar.level = level;
-    ar.umask = git_archive_umask (&ctx->cfg);
+    ar.umask = mask;
+    ar.verbose = verbose;
     char commit[41] = "";
     if (type == BGIT_COMMIT || type == BGIT_TAG) {
         if (bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, commit) < 0 ||
