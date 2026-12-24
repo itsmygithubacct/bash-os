@@ -22,65 +22,133 @@
 #include "ignore.h"
 #include "repo.h"
 
-/* gitignore's globbing: '*' and '?' stop at '/', '**' does not, and a
-   bracket expression works as in a shell. */
-int
-bgit_wild (const char *p, const char *s)
+#define WILD "*?[\\"
+
+/* Does C fit the bracket expression that begins behind P's '['? *END is left
+   behind its ']'. Bytes, whatever the locale is. Returns -1 for one that is not
+   closed or names a class there is none of: such a pattern fits nothing. */
+static int
+bgit_wild_class (const char *p, unsigned char c, int icase, const char **end)
 {
-    while (*p) {
-        if (*p == '*') {
-            if (p[1] == '*') {
-                const char *rest = p + 2;
-                if (*rest == '/') rest++;
-                if (!*rest) return 1;          /* "a/**" takes everything */
-                /* Any number of whole directories may come first. */
-                for (const char *t = s;; ) {
-                    if (bgit_wild (rest, t)) return 1;
-                    const char *slash = strchr (t, '/');
-                    if (!slash) return 0;
-                    t = slash + 1;
-                }
-            }
+    static const struct { const char *name; int (*is) (int); } classes[] = {
+        { "alnum", isalnum }, { "alpha", isalpha }, { "blank", isblank },
+        { "cntrl", iscntrl }, { "digit", isdigit }, { "graph", isgraph },
+        { "lower", islower }, { "print", isprint }, { "punct", ispunct },
+        { "space", isspace }, { "upper", isupper }, { "xdigit", isxdigit } };
+    int negate = *p == '!' || *p == '^', fits = 0;
+    int from = -1;                      /* what a range may begin with */
+    if (icase && c >= 'A' && c <= 'Z') c += 32;
+    unsigned char other = icase && c >= 'a' && c <= 'z' ? (unsigned char) (c - 32) : c;
+    const char *first = p += negate;
+    for (; *p != ']' || p == first; p++) {
+        if (!*p) return -1;
+        if (*p == '-' && from >= 0 && p[1] && p[1] != ']') {
             p++;
-            for (const char *t = s;; t++) {
-                if (bgit_wild (p, t)) return 1;
-                if (!*t || *t == '/') return 0;
-            }
-        }
-        if (*p == '?') {
-            if (!*s || *s == '/') return 0;
-            p++; s++;
+            if (*p == '\\' && !*++p) return -1;
+            unsigned char to = (unsigned char) *p;
+            fits |= (c >= from && c <= to) || (other >= from && other <= to);
+            from = -1;
             continue;
         }
-        if (*p == '[') {
-            if (!*s || *s == '/') return 0;
-            const char *class = p + 1;
-            int negate = 0;
-            if (*class == '!' || *class == '^') { negate = 1; class++; }
-            int matched = 0, first = 1;
-            while (*class && (*class != ']' || first)) {
-                first = 0;
-                if (class[1] == '-' && class[2] && class[2] != ']') {
-                    if ((unsigned char) *s >= (unsigned char) class[0] &&
-                        (unsigned char) *s <= (unsigned char) class[2])
-                        matched = 1;
-                    class += 3;
-                    continue;
-                }
-                if (*class == *s) matched = 1;
-                class++;
+        if (*p == '[' && p[1] == ':') {
+            const char *close = strchr (p + 2, ']');
+            if (!close) return -1;
+            if (close > p + 2 && close[-1] == ':') {
+                size_t len = (size_t) (close - p - 3), k = 0;
+                while (k < 12 && (strlen (classes[k].name) != len ||
+                                  strncmp (classes[k].name, p + 2, len))) k++;
+                if (k == 12) return -1;
+                fits |= c < 128 && (classes[k].is (c) || classes[k].is (other));
+                p = close;
+                from = -1;
+                continue;
             }
-            if (*class != ']') return 0;        /* unterminated: no match */
-            if (matched == negate) return 0;
-            p = class + 1;
-            s++;
-            continue;
         }
-        if (*p == '\\' && p[1]) p++;
-        if (*p != *s) return 0;
-        p++; s++;
+        if (*p == '\\' && !*++p) return -1;
+        from = (unsigned char) *p;
+        fits |= c == from;
     }
-    return *s == '\0';
+    *end = p + 1;
+    return fits != negate;
+}
+
+/* A path against a pattern. With PATHS '*', '?' and brackets stop at a '/',
+   and "**" between slashes or at an end stands for any folders; without it a
+   '*' takes slashes too. The latest star of each kind is all there is to go
+   back to: what an earlier one could give, the later one can take. */
+static int
+bgit_wild_at (const char *pattern, const char *s, int paths, int icase)
+{
+    const char *p = pattern, *star = NULL, *star_at = NULL, *deep = NULL, *deep_at = NULL;
+    for (;;) {
+        if (*p == '*') {
+            int whole = p == pattern || p[-1] == '/', many = p[1] == '*';
+            while (*p == '*') p++;
+            const char *rest = p + (p[0] == '\\' && p[1] == '/');
+            if (paths && many && whole && (!*p || *rest == '/')) {
+                if (!*p) return 1;
+                if (rest > p) {                 /* "**\/": one at least */
+                    if (!(s = strchr (s, '/'))) return 0;
+                    s++;
+                }
+                deep = p = rest + 1;
+                deep_at = s;
+                star = NULL;
+            } else {
+                if (!*p && !paths) return 1;
+                star = p;
+                star_at = s;
+            }
+            continue;
+        }
+        if (!*p && !*s) return 1;
+        const char *next = p + 1;
+        int fits = 0;
+        if (*p && *s) {
+            if (*p == '?') fits = !paths || *s != '/';
+            else if (*p == '[') {
+                fits = bgit_wild_class (p + 1, (unsigned char) *s, icase, &next);
+                if (fits < 0) return 0;
+                if (paths && *s == '/') fits = 0;
+            } else {
+                const char *c = p + (*p == '\\');
+                fits = *c == *s || (icase && *c && tolower ((unsigned char) *c) ==
+                                                   tolower ((unsigned char) *s));
+                next = c + (*c != '\0');
+            }
+        }
+        if (fits) {
+            p = next;
+            s++;
+        } else if (star && *star_at && !(paths && *star_at == '/')) {
+            p = star;
+            s = ++star_at;
+        } else if (deep && (deep_at = strchr (deep_at, '/'))) {
+            p = deep;
+            s = ++deep_at;
+            star = NULL;
+        } else return 0;
+    }
+}
+
+int
+bgit_wild (const char *pattern, const char *path)
+{
+    return bgit_wild_at (pattern, path, 1, 0);
+}
+
+int
+bgit_wild_rule (const char *pattern, const char *path, int icase)
+{
+    size_t plain = strcspn (pattern, WILD);
+    if (icase ? strncasecmp (pattern, path, plain) : strncmp (pattern, path, plain)) return 0;
+    return bgit_wild_at (pattern + plain, path + plain, 1, icase);
+}
+
+int
+bgit_glob (const char *pattern, const char *name, int icase)
+{
+    return bgit_wild_at (pattern, name, 0, icase);
 }
 
 static int
@@ -89,11 +157,14 @@ bgit_ignore_push (bgit_ignore *ignore, const char *line, const char *source,
 {
     char pattern[4096];
     snprintf (pattern, sizeof pattern, "%s", line);
-    /* Trailing whitespace is ignored unless it was escaped. */
-    size_t full = strlen (pattern);
-    while (full > 1 && (pattern[full - 1] == ' ' || pattern[full - 1] == '\t') &&
-           pattern[full - 2] != '\\')
-        pattern[--full] = '\0';
+    /* Blanks at the end do not count unless escaped; a tab does. */
+    char *blanks = NULL;
+    for (char *c = pattern; *c; c++) {
+        if (*c == ' ') { if (!blanks) blanks = c; continue; }
+        blanks = NULL;
+        if (*c == '\\' && !*++c) break;
+    }
+    if (blanks) *blanks = '\0';
     /* Keep the line as written: check-ignore -v reports it, slash and all. */
     char raw[4096];
     snprintf (raw, sizeof raw, "%s", pattern);
@@ -120,6 +191,8 @@ bgit_ignore_push (bgit_ignore *ignore, const char *line, const char *source,
     rule->text = strdup (raw);
     rule->source = strdup (source);
     rule->base = strdup (base);
+    rule->base_len = strlen (base);
+    rule->plain = strcspn (p, WILD);
     rule->line = number;
     rule->rank = rank;
     rule->negated = negated;
@@ -164,8 +237,8 @@ bgit_ignore_read (bgit_ignore *ignore, const char *path, const char *source,
     while (bgit_getline (&line, &room, f) >= 0) {
         number++;
         size_t len = strlen (line);
-        while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
-            line[--len] = '\0';
+        if (len && line[len - 1] == '\n') line[--len] = '\0';
+        if (len && line[len - 1] == '\r') line[--len] = '\0';
         if (!len || line[0] == '#') continue;
         if (bgit_ignore_push (ignore, line, source, number, base, rank) < 0) {
             free (line);
@@ -259,26 +332,28 @@ bgit_ignore_release (bgit_ignore *ignore)
     memset (ignore, 0, sizeof *ignore);
 }
 
+/* NAME is the last part of PATH. */
 static int
 bgit_ignore_rule_matches (const bgit_ignore_rule *rule, const char *path,
-                          int is_dir)
+                          const char *name, int is_dir)
 {
     if (rule->directory_only && !is_dir) return 0;
-    const char *relative = path;
-    if (*rule->base) {
-        size_t len = strlen (rule->base);
-        if (strncmp (path, rule->base, len) != 0 || path[len] != '/') return 0;
-        relative = path + len + 1;
+    const char *pattern = rule->pattern, *at = path;
+    if (rule->base_len) {
+        if (strncmp (path, rule->base, rule->base_len) || path[rule->base_len] != '/') return 0;
+        at = path + rule->base_len + 1;
     }
-    if (rule->anchored)
-        return bgit_wild (rule->pattern, relative);
-    /* Without a slash, a pattern matches a name at any depth. */
-    for (const char *at = relative;;) {
-        if (bgit_wild (rule->pattern, at)) return 1;
-        const char *slash = strchr (at, '/');
-        if (!slash) return 0;
-        at = slash + 1;
+    /* Without a slash, a pattern is for a name at any depth. */
+    if (!rule->anchored) at = name;
+    if (strncmp (at, pattern, rule->plain)) return 0;
+    at += rule->plain;
+    pattern += rule->plain;
+    if (!*pattern) return !*at;
+    if (!rule->anchored && *pattern == '*' && !pattern[1 + strcspn (pattern + 1, WILD)]) {
+        size_t have = strlen (at), need = strlen (pattern + 1);     /* "*.o" */
+        return have >= need && !strcmp (at + have - need, pattern + 1);
     }
+    return bgit_wild_at (pattern, at, 1, 0);
 }
 
 /* The last rule that has anything to say about this path, which is the one
@@ -287,9 +362,10 @@ static const bgit_ignore_rule *
 bgit_ignore_last (const bgit_ignore *ignore, const char *path, int is_dir)
 {
     const bgit_ignore_rule *last = NULL;
-    for (size_t i = 0; i < ignore->n; i++)
-        if ((!last || ignore->rules[i].rank >= last->rank) &&
-            bgit_ignore_rule_matches (&ignore->rules[i], path, is_dir))
+    const char *slash = strrchr (path, '/'), *name = slash ? slash + 1 : path;
+    for (size_t i = ignore->n; i--;)
+        if ((!last || ignore->rules[i].rank > last->rank) &&
+            bgit_ignore_rule_matches (&ignore->rules[i], path, name, is_dir))
             last = &ignore->rules[i];
     return last;
 }

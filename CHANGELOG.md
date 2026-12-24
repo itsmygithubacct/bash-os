@@ -423,6 +423,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `sshd` refuses a key when one of its options has a value without quotes, or a `[` without `]`, and refuses to forward a port above 65535
   in place of cutting the number to a smaller one.
 - `git symbolic-ref HEAD REF` writes a line into the log of `HEAD` also without `-m`, and none when `REF` does not exist.
+- **Patterns in .gitignore, .gitattributes and paths given to git matched other files than Git's**: classes such as `[[:digit:]]` matched nothing, `**` within a word went across folders, and a tab at the end of a rule was cut off.
+  They follow Git's rules now, byte by byte whatever the locale is, and rules cost less time in a large tree.
+- **`git checkout`, `restore`, `rm`, `clean` and others took a pattern that ends in a slash, such as `'*/'` or `'*/.'`, for one without it**, so `git restore '*/.'` wrote over changed files. Such a pattern fits no file, as in Git.
 
 ## 0.1.8 — 2026-12-23
 

@@ -1204,7 +1204,7 @@ git_ref_named (const char *name, const char *const *patterns, int n, int whole,
     for (int i = 0; i < n; i++) {
         size_t len = strlen (patterns[i]);
         if (!whole) {
-            if (!fnmatch (patterns[i], name, ignore_case ? FNM_CASEFOLD : 0)) return 1;
+            if (bgit_glob (patterns[i], name, ignore_case)) return 1;
             continue;
         }
         if (!(ignore_case ? strncasecmp (name, patterns[i], len)

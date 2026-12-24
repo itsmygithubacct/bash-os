@@ -38,7 +38,6 @@
 #include <time.h>
 #include <dirent.h>
 #include <fcntl.h>
-#include <fnmatch.h>
 #include <limits.h>
 #include <regex.h>
 #include <signal.h>
@@ -1346,7 +1345,7 @@ git_rev_several (struct git_revs_shown *how, const char *word)
 static int
 git_ref_globbed (const char *glob, const char *name)
 {
-    if (strpbrk (glob, "*?[")) return fnmatch (glob, name, 0) == 0;
+    if (strpbrk (glob, "*?[")) return bgit_glob (glob, name, 0);
     size_t len = strlen (glob);
     while (len && glob[len - 1] == '/') len--;
     return !strncmp (glob, name, len) && name[len] == '/';
@@ -1693,7 +1692,7 @@ git_cmd_rev_parse (git_context *ctx, WORD_LIST *args)
                 if (under > 5 && (!value || !strncmp (name, kind, under)))
                     name += under;
                 for (int j = 0; j < n_excludes && !skip; j++)
-                    skip = fnmatch (excludes[j], name, 0) == 0;
+                    skip = bgit_glob (excludes[j], name, 0);
                 if (!skip) git_rev_show (&how, 0, refs[i].sha,
                                          how.symbolic > 1 ? refs[i].name : name);
             }
@@ -2733,14 +2732,7 @@ static const char *git_spec_place = "";
 static int
 git_spec_glob (const char *pattern, const char *path, int whole, int icase)
 {
-    if (!whole) return fnmatch (pattern, path, icase ? FNM_CASEFOLD : 0) == 0;
-    if (!icase) return bgit_wild (pattern, path);
-    char low_pattern[4096], low_path[4096];
-    snprintf (low_pattern, sizeof low_pattern, "%s", pattern);
-    snprintf (low_path, sizeof low_path, "%s", path);
-    for (char *c = low_pattern; *c; c++) *c = (char) tolower ((unsigned char) *c);
-    for (char *c = low_path; *c; c++) *c = (char) tolower ((unsigned char) *c);
-    return bgit_wild (low_pattern, low_path);
+    return whole ? bgit_wild_rule (pattern, path, icase) : bgit_glob (pattern, path, icase);
 }
 
 /* Is PATH inside the pathspec: a file, a directory, a pattern, or
@@ -2916,6 +2908,17 @@ git_path_leaves (const char *prefix, const char *path)
     return 0;
 }
 
+/* A pattern that ends in a slash, or in one and a dot, fits no file: joined
+   with where it was written from it has to keep that slash. */
+static void
+git_spec_keep_slash (const char *path, char *joined, size_t size)
+{
+    size_t len = strlen (path), n = strlen (joined);
+    if (len > 1 && path[len - 1] == '.' && path[len - 2] == '/') len--;
+    if (len && path[len - 1] == '/' && strpbrk (path, "*?[") && n && joined[n - 1] != '/' &&
+        n + 1 < size) strcpy (joined + n, "/");
+}
+
 static int
 git_paths_from_here (const git_context *ctx, const char **paths, int n)
 {
@@ -2942,9 +2945,9 @@ git_paths_from_here (const git_context *ctx, const char **paths, int n)
         if (*how) {
             memcpy (here, how, 4);
             if (git_path_join_prefix (prefix, path, here + 4,
-                                      sizeof here - 4) < 0 ||
-                !(paths[i] = strdup (here)))
-                return -1;
+                                      sizeof here - 4) < 0) return -1;
+            if (how[2] != 'l') git_spec_keep_slash (path, here + 4, sizeof here - 4);
+            if (!(paths[i] = strdup (here))) return -1;
             continue;
         }
         if (*path == '/' && tree_len && !strncmp (path, tree, tree_len) &&
@@ -2958,9 +2961,9 @@ git_paths_from_here (const git_context *ctx, const char **paths, int n)
                      (!*path || path[strlen (path) - 1] != '/') &&
                      (strlen (path) < 2 || strcmp (path + strlen (path) - 2, "/.")))))
             continue;
-        if (git_path_join_prefix (prefix, path, here, sizeof here) < 0 ||
-            !(paths[i] = strdup (here)))
-            return -1;
+        if (git_path_join_prefix (prefix, path, here, sizeof here) < 0) return -1;
+        git_spec_keep_slash (path, here, sizeof here);
+        if (!(paths[i] = strdup (here))) return -1;
     }
     return 0;
 }
@@ -14251,7 +14254,7 @@ git_describe_tags (git_context *ctx, const char *match, int any_ref,
             }
             free (data);
         }
-        if (match && *match && fnmatch (match, name, 0) != 0) continue;
+        if (match && *match && !bgit_glob (match, name, 0)) continue;
         char commit[41];
         if (bgit_peel_to_type (&ctx->odb, refs[i].sha, BGIT_COMMIT, commit) < 0)
             continue;
@@ -19685,7 +19688,7 @@ git_name_revs (git_context *ctx, const char *pattern, int only_tags,
 
     for (size_t i = 0; i < n_refs; i++) {
         const char *full = refs[i].name;
-        if (pattern && fnmatch (pattern, full, 0) != 0) continue;
+        if (pattern && !bgit_glob (pattern, full, 0)) continue;
         /* A branch is named by itself; anything else keeps whatever comes
            after refs/, which is how git shortens them here. */
         const char *shown = full;
@@ -23781,7 +23784,7 @@ git_reflog_rule_for (const struct git_reflog_rule *rules, size_t n, const char *
         if (rules[k].len >= sizeof pattern) continue;
         memcpy (pattern, rules[k].pattern, rules[k].len);
         pattern[rules[k].len] = '\0';
-        if (fnmatch (pattern, name, 0) == 0) return rules[k];     /* the first that fits */
+        if (bgit_glob (pattern, name, 0)) return rules[k];     /* the first that fits */
     }
     return strcmp (name, "refs/stash") ? rules[0] : never;
 }
@@ -27505,9 +27508,9 @@ git_cmd_ls_remote (git_context *ctx, WORD_LIST *args)
             for (int k = 0; k < n_patterns && !(wanted && peeled); k++) {
                 char *pattern = xmalloc (strlen (patterns[k]) + 3);
                 sprintf (pattern, "*/%s", patterns[k]);
-                if (fnmatch (pattern, under, 0) == 0) wanted = 1;
+                if (bgit_glob (pattern, under, 0)) wanted = 1;
                 strcat (under, "^{}");
-                if (fnmatch (pattern, under, 0) == 0) peeled = 1;
+                if (bgit_glob (pattern, under, 0)) peeled = 1;
                 under[strlen (under) - 3] = '\0';
                 free (pattern);
             }
@@ -35509,7 +35512,7 @@ git_attr_match (const struct git_attr_rule *r, const char *path)
     const char *pattern = r->pattern;
     int whole = strchr (pattern, '/') != NULL;
     if (*pattern == '/') pattern++;
-    if (whole) return bgit_wild (pattern, relative);
+    if (whole) return bgit_wild_rule (pattern, relative, 0);
     const char *name = strrchr (relative, '/');
     return bgit_wild (pattern, name ? name + 1 : relative);
 }
@@ -35722,10 +35725,6 @@ git_archive_asks (const char *path, int is_dir, const char *name)
         int folder = is_dir && end > 1 && rule->pattern[end - 1] == '/';
         if (folder) rule->pattern[end - 1] = '\0';
         int fits = git_attr_match (rule, path);
-        /* A slash only in front: the name right here, not further down. */
-        size_t under = *rule->base ? strlen (rule->base) + 1 : 0;
-        if (fits && *rule->pattern == '/' && !strchr (rule->pattern + 1, '/') &&
-            strcmp (rule->pattern, "/**") && strchr (path + under, '/')) fits = 0;
         if (folder) rule->pattern[end - 1] = '/';
         if (fits && git_attr_words (rules, rule->words, 0) < 0)
             exit (git_fatal ("cannot read the attributes of %s", path));
