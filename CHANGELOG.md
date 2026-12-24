@@ -323,6 +323,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `sshd` refuses a key when one of its options has a value without quotes, or a `[` without `]`, and refuses to forward a port above 65535
   in place of cutting the number to a smaller one.
 - `git symbolic-ref HEAD REF` writes a line into the log of `HEAD` also without `-m`, and none when `REF` does not exist.
+- `truncate -r REF FILE` measures a folder, pipe or device as Debian's does, and changes nothing when it has no length: `-r FOLDER` cut or padded
+  the file to the size of the folder entry, and `-r PIPE` emptied it, both with status 0.
 
 
 ## 0.1.8 — 2026-12-23

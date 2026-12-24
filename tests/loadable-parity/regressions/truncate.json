@@ -243,6 +243,19 @@
       "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'truncate f; echo $?; truncate -s x f; echo $?; truncate -s; echo $?; truncate -r f -s 1 g; echo $?; truncate -s +5 f; stat -c %s f; truncate -s %4 f; stat -c %s f; truncate -s '\"'\"'<3'\"'\"' f; stat -c %s f; truncate -s / f; echo $?; truncate -s 1 nosuch; stat -c %s nosuch; truncate -c -s 1 nn; ls nn; echo $?'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 10,
+      "id": "reference_without_a_length",
+      "purpose": "A reference that has no length of its own changes nothing.",
+      "requires": [
+        "truncate",
+        "stat"
+      ],
+      "script": "set +e\necho keep > f\n(ulimit -f 1000; trap '' XFSZ; truncate -r . f 2>/dev/null; echo $?); cat f\nmkfifo p; exec 9<>p; truncate -r p f 2>/dev/null; echo $?; cat f\ntruncate -s +1 -r p f 2>/dev/null; echo $?; cat f\ntruncate -r /dev/null f; echo $?; stat -c %s f\ntrue"
     }
   ]
 }
