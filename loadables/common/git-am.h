@@ -1809,10 +1809,25 @@ git_cmd_am (git_context *ctx, WORD_LIST *args)
         if (!busy)
             return git_fatal ("Resolve operation not in progress, we are not resuming.");
         if (!strcmp (action, "quit")) { git_am_state_clear (ctx); return 0; }
+        /* Without these two it is no state of am, or half of one, and which letters are
+           left is not known. */
+        static const char *const both[] = { "next", "last" };
+        for (int i = 0; i < 2; i++) {
+            git_am_state_path (ctx, both[i], path, sizeof path);
+            if (lstat (path, &st) == 0) continue;
+            bgit_told (path, errno);
+            if (!strcmp (action, "abort")) { git_am_state_clear (ctx); return 0; }
+            fflush (stdout);
+            fputs ("fatal: Stray .git/rebase-apply directory found.\n"
+                   "Use \"git am --abort\" to remove it.\n", stderr);
+            return GIT_EXIT_FATAL;
+        }
         if (!strcmp (action, "abort")) return git_am_abort (ctx);
         if (git_am_state_read (ctx, "next", held, sizeof held) == 0) am.next = atol (held);
         if (git_am_state_read (ctx, "last", held, sizeof held) == 0) am.last = atol (held);
-        if (am.next < 1) return git_fatal ("could not read what was being applied");
+        if (am.next < 1 || am.last < 1)
+            return git_fatal ("'.git/rebase-apply/%s' does not say which letters are left",
+                              am.next < 1 ? "next" : "last");
         if (!am.quiet) am.quiet = git_am_state_read (ctx, "quiet", held, sizeof held) == 0 &&
                                   *held == 't';
         /* How the letters are to be read was said when it began. */

@@ -2121,6 +2121,9 @@ git_cmd_update_ref (git_context *ctx, WORD_LIST *args)
         int had_it = bgit_ref_read (&ctx->repo, refname, before) == 0;
         /* This is a way to repair a damaged one, unless it is to hold OLD. */
         if (!old) snprintf (bgit_ref_mend, sizeof bgit_ref_mend, "%s", refname);
+        char says[4200];
+        snprintf (says, sizeof says, "fatal: update_ref failed for ref '%s': ", positional[0]);
+        bgit_ref_says = says;
         rc = bgit_ref_update (&ctx->repo, refname, new_id, old, message);
         /* A branch HEAD stands on has moved, so HEAD has moved with it:
            git writes both logs, with the same message. */
@@ -2133,6 +2136,7 @@ git_cmd_update_ref (git_context *ctx, WORD_LIST *args)
                                     message ? message : "");
             free (head_target);
         }
+        bgit_ref_says = "error: ";
     }
     free (target);
     return rc < 0 ? delete_ref ? 1 : GIT_EXIT_FATAL : 0;
@@ -9257,6 +9261,7 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
     if (!*subject) reflog[strlen (reflog) - 1] = '\0';
     const char *ref = state->branch ? state->branch : "HEAD";
     const char *old = state->have_head ? state->head : "";
+    bgit_ref_says = "fatal: ";
     if (git_hook_ran && !git_head_stands (ctx, state, "fatal: ")) status = GIT_EXIT_FATAL;
     else if (bgit_ref_update (&ctx->repo, ref, commit, old, reflog) < 0)
         status = GIT_EXIT_FATAL;
@@ -12862,15 +12867,23 @@ git_head_detach (git_context *ctx, struct git_state *state, const char *commit,
     char line[42];
     int len = snprintf (line, sizeof line, "%s\n", commit);
     if (bgit_lock_write (&lock, line, (size_t) len) < 0 ||
+        (message && bgit_reflog_append (&ctx->repo, "HEAD",
+                                        state->have_head ? state->head : NULL, commit,
+                                        message) < 0) ||
         bgit_lock_commit (&lock) < 0) {
         bgit_lock_rollback (&lock);
         return -1;
     }
-    if (message)
-        bgit_reflog_append (&ctx->repo, "HEAD",
-                            state->have_head ? state->head : NULL, commit,
-                            message);
     return 0;
+}
+
+/* Put HEAD on the branch REF, which holds NOW. A move that cannot be noted is not made. */
+static int
+git_head_attach (git_context *ctx, const char *ref, const char *was, const char *now,
+                 const char *message)
+{
+    if (bgit_reflog_append (&ctx->repo, "HEAD", was, now, message) < 0) return -1;
+    return bgit_symref_write (&ctx->repo, "HEAD", ref, NULL);
 }
 
 /* What a move says for itself: nothing, or the lines git says about it.
@@ -13417,20 +13430,23 @@ git_switch_to_saying (git_context *ctx, struct git_state *state,
         git_detached_advice (target);
     }
 
+    bgit_ref_says = "fatal: ";
     if (git_switch_makes &&
         bgit_ref_update (&ctx->repo, ref, commit, NULL, git_switch_makes->message) < 0)
         return GIT_EXIT_FATAL;
+    bgit_ref_says = "error: ";
     char from[128], message[1200];
     git_head_label (state, from, sizeof from);
     snprintf (message, sizeof message, "checkout: moving from %s to %s", from,
               target);
     if (is_branch && !detach) {
-        if (bgit_symref_write (&ctx->repo, "HEAD", ref, NULL) < 0)
-            return GIT_EXIT_FATAL;
-        bgit_reflog_append (&ctx->repo, "HEAD", state->have_head ? state->head : NULL,
-                            commit, message);
-    } else if (git_head_detach (ctx, state, commit, message) < 0)
-        return GIT_EXIT_FATAL;
+        if (git_head_attach (ctx, ref, state->have_head ? state->head : NULL, commit,
+                             message) < 0)
+            return git_fatal ("unable to update HEAD");
+    } else {
+        bgit_ref_says = "fatal: update_ref failed for ref 'HEAD': ";
+        if (git_head_detach (ctx, state, commit, message) < 0) return GIT_EXIT_FATAL;
+    }
     if (announce & GIT_SAY_MOVE) {
         fflush (stdout);
         /* Where HEAD was, when it was on nothing but a commit and is about
@@ -14238,11 +14254,13 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
     int moved = !state.have_head || strcmp (state.head, commit) != 0;
     /* Changes put aside for a rebase or a merge are no reset of the user's. */
     if (state.have_head && !git_autostash_kept) git_orig_head (ctx, state.head);
-    if (moved && bgit_ref_update (&ctx->repo, ref, commit, NULL, message) < 0)
+    bgit_ref_says = "error: update_ref failed for ref 'HEAD': ";
+    if ((moved && bgit_ref_update (&ctx->repo, ref, commit, NULL, message) < 0) ||
+        (state.branch && !git_autostash_kept &&
+         bgit_reflog_append (&ctx->repo, "HEAD", state.have_head ? state.head : NULL,
+                             commit, message) < 0))
         status = 1;
-    if (!status && state.branch && !git_autostash_kept)
-        bgit_reflog_append (&ctx->repo, "HEAD", state.have_head ? state.head : NULL,
-                            commit, message);
+    bgit_ref_says = "error: ";
     /* Whatever was in progress is over: the next commit is no merge. */
     if (!status && !git_autostash_kept) {
         static const char *const over[] = { "MERGE_HEAD", "MERGE_MODE", "MERGE_MSG",
@@ -33128,11 +33146,19 @@ git_rebase_finish (git_context *ctx, struct git_state *state,
     if (attached && *orig) snprintf (bgit_ref_mend, sizeof bgit_ref_mend, "%s", head_name);
     int moved = !attached ? 0 : bgit_ref_read (&ctx->repo, head_name, was) < 0 ||
                 strcmp (was, state->head);
-    if ((moved && bgit_ref_update (&ctx->repo, head_name, state->head, NULL,
-                                   branch_message) < 0) ||
-        (attached && bgit_symref_write (&ctx->repo, "HEAD", head_name, NULL) < 0))
-        return git_fatal ("could not update %s", head_name);
-    if (attached) bgit_reflog_append (&ctx->repo, "HEAD", state->head, state->head, message);
+    char says[4300];
+    snprintf (says, sizeof says, "error: update_ref failed for ref '%s': ", head_name);
+    bgit_ref_says = says;
+    int left = (moved && bgit_ref_update (&ctx->repo, head_name, state->head, NULL,
+                                          branch_message) < 0) ||
+               (attached && git_head_attach (ctx, head_name, state->head, state->head,
+                                             message) < 0);
+    bgit_ref_says = "error: ";
+    if (left) {
+        fflush (stdout);
+        fprintf (stderr, "error: could not update %s\n", head_name);
+        return 1;
+    }
     git_rebase_labels_clear (ctx);
     char mark[64];
     if (git_rebase_read (ctx, "verbose", mark, sizeof mark) == 0 && *orig)
@@ -33382,10 +33408,8 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                     status = GIT_EXIT_FATAL;
             } else if (((bgit_ref_read (&ctx->repo, head_name, at) < 0 || strcmp (at, orig)) &&
                         bgit_ref_update (&ctx->repo, head_name, orig, NULL, message) < 0) ||
-                       bgit_symref_write (&ctx->repo, "HEAD", head_name, NULL) < 0)
+                       git_head_attach (ctx, head_name, state.head, orig, message) < 0)
                 status = GIT_EXIT_FATAL;
-            else
-                bgit_reflog_append (&ctx->repo, "HEAD", state.head, orig, message);
         }
         if (status) {
             /* What the rebase started from is still written down. */
@@ -34036,13 +34060,16 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         snprintf (start_message, sizeof start_message, "%s (start): checkout %.1000s",
                   git_action ("rebase"), plan.onto_name);
         git_orig_head (ctx, orig);
+        bgit_ref_says = "error: update_ref failed for ref 'HEAD': ";
         if (git_index_store (ctx, state.index, state.n_index) < 0 ||
             git_head_detach (ctx, &state, start_at, start_message) < 0) {
             git_state_release (&state);
             fflush (stdout);
+            fputs ("error: could not detach HEAD\n", stderr);
             fputs (half_way, stderr);
-            return GIT_EXIT_FATAL;
+            return 1;
         }
+        bgit_ref_says = "error: ";
         git_post_checkout (ctx, state.have_head ? state.head : NULL, start_at, 1);
         free (state.branch);
         state.branch = NULL;

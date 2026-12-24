@@ -7,6 +7,13 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `git cherry-pick` and `git revert` of several commits no longer leave out a commit whose turn it was when the command was killed or the disk was full:
+  `--continue` and `--skip` take it up again and name it. The same holds after changes in the way of a commit were put aside: `--continue` makes that commit, where
+  Debian's git goes on with the next one; `--skip` leaves it out.
+- `git` does not move a branch or `HEAD` when the reflog cannot be written, and says so. It moved them without an entry, often with status 0.
+- `git am --continue` and `--skip` with a missing or empty `last` in `.git/rebase-apply` left out all patches after the one at hand and ended with 0; now they stop.
+  `git bisect` stops when its list of paths is gone, and takes a list of any length. `git merge --abort` works with a damaged `MERGE_HEAD`.
+- `git checkout -B` and `git switch -C` of the branch one is on write both entries of `HEAD`'s reflog, as Debian's does.
 - `ssh` with a `ProxyCommand` that closes only its output, or only its input, and goes on running waited for ever. The connection is over then, and `ssh` ends with 255.
 - `ssh -O stop`: the master ends when its last session is over. It stayed for ever, without a socket to reach it.
 - `x=$(ssh -fN HOST > /dev/null 2>&1)`, the same with `-M` or `ControlPersist`, and with `-J`, waited until the `ssh` in the background ended, as that kept what the shell had put aside for the redirection.

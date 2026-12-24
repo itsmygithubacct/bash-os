@@ -1864,8 +1864,8 @@ git_checkout_new (git_context *ctx, struct git_state *state, const char *name,
         if (bgit_ref_update (&ctx->repo, ref, commit, NULL, message) < 0) return GIT_EXIT_FATAL;
         git_head_label (state, was, sizeof was);
         snprintf (message, sizeof message, "checkout: moving from %s to %s", was, name);
-        if (bgit_symref_write (&ctx->repo, "HEAD", ref, NULL) < 0) return GIT_EXIT_FATAL;
-        bgit_reflog_append (&ctx->repo, "HEAD", commit, commit, message);
+        if (git_head_attach (ctx, ref, commit, commit, message) < 0)
+            return git_fatal ("unable to update HEAD");
         fflush (stdout);
         if (!quiet)
             fprintf (stderr, there ? "Switched to and reset branch '%s'\n"
@@ -2387,6 +2387,7 @@ git_cmd_branch (git_context *ctx, WORD_LIST *args)
                         "| (-m | -M | -c | -C) [<old>] <new> "
                         "| [-r] (-d | -D) <name>... | --edit-description [<name>] "
                         "| --show-current";
+    bgit_ref_says = "fatal: ";
     int words = git_words (args), n = 0, status = 0, no_more = 0;
     const char *names[words + 2], *upstream = NULL;
     names[0] = names[1] = NULL;

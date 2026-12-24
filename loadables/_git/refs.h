@@ -62,6 +62,9 @@ int bgit_ref_set (const bgit_repo *repo, const char *refname,
    this has a commit for it. */
 extern char bgit_ref_mend[4096];
 
+/* How the line begins that says why a ref does not move. */
+extern const char *bgit_ref_says;
+
 /* Create or change REFNAME under a lock, then append to its reflog.
    OLD_SHA, when given, must match what the ref holds: 40 digits for "must
    be this", or "" for "must not exist". NULL skips the check. */
