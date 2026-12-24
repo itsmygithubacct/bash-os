@@ -224,7 +224,8 @@ git stash        [push] [-k] [-S] [-u | -a] [-q] [-m <message>]
                  | drop [-q] [<stash>] | clear | branch <name> [<stash>]
                  | create [<message>] | store [-m <message>] [-q] <commit>
 git rebase       [-i] [-r | --rebase-merges[=(no-)rebase-cousins]]
-                 [--update-refs] [--[no-]reapply-cherry-picks]
+                 [--[no-]autosquash] [--update-refs]
+                 [--[no-]reapply-cherry-picks]
                  [--onto <newbase> | --keep-base] [--[no-]fork-point] [-f]
                  [--[no-]autostash] [--empty=(drop | keep | stop)]
                  [--[no-]keep-empty] [--stat | -n | -v] [-x <command>]
@@ -1672,7 +1673,13 @@ branches parted, `--keep-base` stays where the branch began, and `--root`
 replays all of it. `--autostash` puts changes away first and brings them back
 at the end; if they do not fit any more they stay in the list of stashes.
 `-X` hands an option to the merges, also to those after `--continue`.
-`--apply`, `--signoff`, `--autosquash` and the options for dates end with
+`--autosquash`, or `rebase.autoSquash` with `-i`, puts each commit whose
+subject begins with `fixup! `, `squash! ` or `amend! ` behind the one that it
+names, by its subject, its id or how its subject begins; `git commit
+--fixup` and `--squash` make such commits. In the list, `fixup -C` takes the
+message of that commit, and `fixup -c` opens it in the editor. The commands
+of `-x` run behind each commit with all that was melded into it.
+`--apply`, `--signoff` and the options for dates end with
 a message, and so does `--rebase-merges` together with `--root`.
 
 `git worktree` adds a second checkout of the same repository: a `.git`

@@ -32922,6 +32922,14 @@ git_rebase_todo_parse (const char *line, char *command, size_t command_size,
     command[len] = '\0';
     const char *after = line + strcspn (line, " \t");
     while (*after == ' ' || *after == '\t') after++;
+    /* fixup -C and fixup -c are commands of their own. */
+    if ((!strcmp (command, "fixup") || !strcmp (command, "f")) && after[0] == '-' &&
+        (after[1] == 'C' || after[1] == 'c') && (after[2] == ' ' || after[2] == '\t') &&
+        len + 4 <= command_size) {
+        snprintf (command + len, command_size - len, " %.2s", after);
+        after += 3;
+        while (*after == ' ' || *after == '\t') after++;
+    }
     *rest = after;
     len = strcspn (after, " \t");
     if (len && len < name_size) {
@@ -32938,6 +32946,7 @@ git_rebase_command (const char *word)
     static const char *const names[][2] = {
         { "p", "pick" }, { "r", "reword" }, { "e", "edit" },
         { "s", "squash" }, { "f", "fixup" }, { "x", "exec" },
+        { "f -C", "fixup" }, { "f -c", "fixup" }, { "fixup -C", "fixup" }, { "fixup -c", "fixup" },
         { "b", "break" }, { "d", "drop" },
         /* What a rebase that keeps the merges is written with. */
         { "l", "label" }, { "t", "reset" }, { "m", "merge" },
@@ -33812,10 +33821,12 @@ git_rebase_say_amend (void)
                      "run\n\n  git rebase --continue\n");
 }
 
+#include "git-autosquash.h"
+
 static int
 git_rebase_run (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git rebase [-i] [-r] [--update-refs] [--[no-]reapply-cherry-picks]\n"
+    const char *usage = "git rebase [-i] [-r] [--[no-]autosquash] [--update-refs] [--[no-]reapply-cherry-picks]\n"
                         "                  [--onto <newbase> | --keep-base] [--[no-]fork-point] [-f]\n"
                         "                  [--[no-]autostash] [--empty=(drop | keep)] [--stat | -n | -v]\n"
                         "                  [-x <command>] [-X <option>] [--root | <upstream>] [<branch>]\n"
@@ -33823,10 +33834,11 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                         "--edit-todo | --show-current-patch";
     const char *favor[git_words (args) + 1];
     int n_favor = 0;
+    const char *strategy = NULL;
     struct git_rebase_want want = { .fork = -1, .stat = -1, .autostash = -1, .reapply = -1 };
     struct git_rebase_plan plan;
     int continue_it = 0, abort_it = 0, skip_it = 0, quit_it = 0, quiet = 0, interactive = 0;
-    int rebase_merges = 0, cousins = 0, update_refs = -1, show = 0, unverified = 0;
+    int rebase_merges = 0, cousins = 0, update_refs = -1, show = 0, unverified = 0, autosquash = -1;
 
     const char *commands_after[git_words (args) + 1], *value;
     int n_after = 0;
@@ -33867,6 +33879,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         if ((value = git_option_value (&p, "-s", "--strategy"))) {
             if (strcmp (value, "ort") && strcmp (value, "recursive"))
                 return git_fatal ("the merge strategy '%s' is not supported here", value);
+            strategy = value;
             continue;
         }
         value = git_option_value (&p, "-X", "--strategy-option");
@@ -33900,11 +33913,11 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         else if (!strcmp (w, "--show-current-patch")) show = 1;
         /* What this build does anyway. */
         else if (!strcmp (w, "-m") || !strcmp (w, "--merge") || !strcmp (w, "--no-gpg-sign") ||
-                 !strcmp (w, "--no-autosquash") || !strcmp (w, "--no-signoff") ||
+                 !strcmp (w, "--no-signoff") ||
                  !strcmp (w, "--no-rerere-autoupdate") || !strcmp (w, "--rerere-autoupdate")) ;
         else if (!strcmp (w, "--edit-todo")) show = 2;
         else if (!strcmp (w, "--apply") || !strcmp (w, "--signoff") ||
-                 !strcmp (w, "--autosquash") || !strcmp (w, "--ignore-date") ||
+                 !strcmp (w, "--ignore-date") ||
                  !strcmp (w, "--reset-author-date") || !strcmp (w, "--ignore-whitespace") ||
                  !strcmp (w, "--committer-date-is-author-date") ||
                  !strncmp (w, "--whitespace", 12) ||
@@ -33921,6 +33934,8 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             interactive = 1;
         else if (!strcmp (w, "-r") || !strcmp (w, "--rebase-merges"))
             rebase_merges = 1;
+        else if (!strcmp (w, "--autosquash")) autosquash = 1;
+        else if (!strcmp (w, "--no-autosquash")) autosquash = 0;
         else if (!strcmp (w, "--update-refs")) update_refs = 1;
         else if (!strcmp (w, "--no-update-refs")) update_refs = 0;
         else if (!strcmp (w, "--reapply-cherry-picks")) want.reapply = 1;
@@ -33946,8 +33961,6 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         want.branch = want.upstream;
         want.upstream = NULL;
     }
-    if (n_after && rebase_merges)
-        return git_fatal ("-x together with --rebase-merges is not supported here");
     if (rebase_merges && want.root)
         return git_fatal ("--rebase-merges together with --root is not supported here");
     if (want.reapply < 0) want.reapply = want.keep_base;
@@ -33966,6 +33979,8 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         return git_fatal ("this operation must be run in a work tree");
     if (update_refs < 0)
         update_refs = bgit_config_bool (&ctx->cfg, "rebase.updateRefs", 0);
+    if (autosquash < 0)
+        autosquash = interactive && bgit_config_bool (&ctx->cfg, "rebase.autoSquash", 0);
     if (want.stat < 0) want.stat = !quiet && bgit_config_bool (&ctx->cfg, "rebase.stat", 0);
     if (want.autostash < 0)
         want.autostash = bgit_config_bool (&ctx->cfg, "rebase.autoStash", 0);
@@ -34192,7 +34207,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             if (!*merge_head && amends && melding) {
                 struct git_meld meld;
                 git_meld_load (ctx, &meld);
-                if (!meld.text && git_meld_add (ctx, &state, &meld, verb, stopped) < 0) {
+                if (!meld.text && git_meld_add (ctx, &state, &meld, verb, git_meld_kind (last), stopped) < 0) {
                     git_meld_release (&meld);
                     git_state_release (&state);
                     return GIT_EXIT_FATAL;
@@ -34366,7 +34381,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         /* A branch already sitting on its upstream has nothing to replay —
            unless the point is to go over what it has, which is what -i is
            for. */
-        if (!interactive && !n_after && !want.root && git_rebase_there (ctx, &plan)) {
+        if (!interactive && !autosquash && !n_after && !want.root && git_rebase_there (ctx, &plan)) {
             int branched = !strncmp (head_name, "refs/", 5);
             if (!want.force && want.branch && (status = git_rebase_only_go (ctx, &state, &plan))) {
                 fflush (stdout);
@@ -34496,10 +34511,6 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                     bgit_refs_free (heads, n_heads);
                 }
             }
-            for (int k = 0; k < n_after; k++) {
-                git_rebase_room (&todo, n_todo);
-                snprintf (todo[n_todo++], sizeof todo[0], "exec %s", commands_after[k]);
-            }
         }
         free (applied);
         if (passed_over && git_advice_wanted (ctx, "skippedCherryPicks")) {
@@ -34509,6 +34520,8 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                              "advice.skippedCherryPicks false\"\n");
         }
         free (ordered);
+        if (autosquash && !rebase_merges) git_autosquash (ctx, todo, n_todo);
+        if (n_after) n_todo = git_rebase_commands (&todo, n_todo, commands_after, n_after);
 
         /* Only behind: the branch moves up, reported like any rebase. */
         if (!n_todo) {
@@ -34534,6 +34547,11 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                 return git_fatal ("could not write '%s'", path);
             }
             int commands = n_todo;
+            FILE *file_out = out;
+            char *script = NULL;
+            size_t script_len = 0;
+            if (rebase_merges && (autosquash || n_after) && !(out = open_memstream (&script, &script_len)))
+                out = file_out;
             if (rebase_merges) {
                 commands = git_rebase_merges_script (ctx, orig, onto, plan.upstream, plan.fork,
                                                      cousins, update_refs,
@@ -34541,6 +34559,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                                                      (const char (*)[41]) over, n_over, out);
                 if (commands < 0) {
                     fclose (out);
+                    if (out != file_out) fclose (file_out);
                     git_rebase_clear (ctx);
                     git_state_release (&state);
                     return GIT_EXIT_FATAL;
@@ -34556,6 +34575,25 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                         continue;
                     fprintf (out, "\n");
                 }
+            if (out != file_out) {
+                fclose (out);
+                out = file_out;
+                char (*lines)[GIT_TODO_LINE] = NULL;
+                int n_lines = 0;
+                for (const char *at = script; at && *at; at += strcspn (at, "\n"), at += *at != 0) {
+                    git_rebase_room (&lines, n_lines);
+                    snprintf (lines[n_lines++], sizeof *lines, "%.*s", (int) strcspn (at, "\n"), at);
+                }
+                if (autosquash) git_autosquash (ctx, lines, n_lines);
+                if (n_after) n_lines = git_rebase_commands (&lines, n_lines, commands_after, n_after);
+                commands = 0;
+                for (int i = 0; i < n_lines; i++) {
+                    fprintf (out, "%s\n", lines[i]);
+                    commands += *lines[i] && *lines[i] != '#';
+                }
+                free (lines);
+                free (script);
+            }
             git_rebase_todo_note (out, ctx, want.root ? NULL : want.keep_base ? onto
                                                               : plan.upstream, orig, onto,
                                   commands);
@@ -34726,7 +34764,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             (want.empty != 2 && git_rebase_write (ctx, want.empty == 1 ? "keep_redundant_commits"
                                                   : "drop_redundant_commits", "\n") < 0) ||
             (*git_rebase_nothing && git_rebase_write (ctx, "squash-onto", line) < 0) ||
-            git_rebase_strategy_write (ctx, favor, n_favor) < 0;
+            git_rebase_strategy_write (ctx, strategy, favor, n_favor) < 0;
         git_rebase_strategy_read (ctx);
         /* The branches this list says to carry along, so that a stop and
            a later continue still know about them. */
@@ -34996,7 +35034,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         /* What is melded takes its place in the run. Only at the end of one is
            the message asked for, and not for fixups alone. */
         if (melding && rc >= 0 && !(!rc && empty && want.empty != 1 && want.empty != 2) &&
-            git_meld_add (ctx, &state, &meld, verb, id) < 0)
+            git_meld_add (ctx, &state, &meld, verb, git_meld_kind (command), id) < 0)
             rc = -1;
         int asked = melding && !more && !meld.first;
         if (melding && !rc && meld.n && !asked) {

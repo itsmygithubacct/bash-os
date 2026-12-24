@@ -550,13 +550,15 @@ git_rebase_strategy_read (git_context *ctx)
 
 /* -1 when they could not be written: a --continue would go on without them. */
 static int
-git_rebase_strategy_write (git_context *ctx, const char *const *options, int n)
+git_rebase_strategy_write (git_context *ctx, const char *name, const char *const *options, int n)
 {
-    if (!n) return 0;
+    char line[32];
+    snprintf (line, sizeof line, "%s\n", name ? name : "ort");
+    if (!n) return name ? git_rebase_write (ctx, "strategy", line) : 0;
     struct git_text text = { NULL, 0, 0 };
     for (int i = 0; i < n; i++) git_text_printf (&text, "%s\"%s\"", i ? " " : "", options[i]);
     git_text_put (&text, "\n");
-    int bad = git_rebase_write (ctx, "strategy", "ort\n") < 0 ||
+    int bad = git_rebase_write (ctx, "strategy", line) < 0 ||
         git_rebase_write (ctx, "strategy_opts", text.s) < 0;
     free (text.s);
     return bad ? -1 : 0;

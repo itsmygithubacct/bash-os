@@ -59,6 +59,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git diff COMMIT` and `git diff-index COMMIT` name a changed file that they cannot read, and end with an error for its contents. They said nothing, with status 0.
 - `git worktree move` and `remove` work where a submodule is recorded but not checked out. A squash leaves out the subject of a `fixup!`, `squash!` or `amend!` commit. `git stash -u` makes its third commit also when nothing is untracked, as git does.
 - `git checkout` and `git restore` with `--ours`, `--theirs`, `--merge` and `--conflict=STYLE` for the files of a conflict; `git checkout -f -- PATH` and `git restore --ignore-unmerged` pass over them.
+- `git rebase --autosquash` and `rebase.autoSquash`, `fixup -C` and `fixup -c` in the list of a rebase, and `-x` together with `--rebase-merges`. With `--update-refs`, `-x` runs its commands in front of the branch that is carried along, as git does.
 
 ## 0.1.9 — 2026-12-23
 
