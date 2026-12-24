@@ -58,6 +58,10 @@ int bgit_symref_write (const bgit_repo *repo, const char *name,
 int bgit_ref_set (const bgit_repo *repo, const char *refname,
                   const char *new_sha, const char *old_sha);
 
+/* A ref whose file holds no id, and may be written over all the same: whoever set
+   this has a commit for it. */
+extern char bgit_ref_mend[4096];
+
 /* Create or change REFNAME under a lock, then append to its reflog.
    OLD_SHA, when given, must match what the ref holds: 40 digits for "must
    be this", or "" for "must not exist". NULL skips the check. */

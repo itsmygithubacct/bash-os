@@ -4201,6 +4201,42 @@ static int git_index_looked;
    gone, as if there were none, and 2 also when it is damaged. */
 static int git_state_no_head;
 
+/* Set for a command that names the commit it goes to: it gets out of a branch whose
+   file is damaged, with the index held against no commit at all. */
+static int git_state_broken_goes;
+
+static void
+git_state_goes_to (git_context *ctx, const char *name)
+{
+    char id[41], commit[41];
+    git_state_broken_goes = name && git_resolve (ctx, name, id, NULL) == 0 &&
+                            bgit_peel_to_type (&ctx->odb, id, BGIT_COMMIT, commit) == 0;
+}
+
+/* Where the damaged BRANCH stood last, as far as its reflog says. */
+static void
+git_state_broken_hint (git_context *ctx, const char *branch)
+{
+    char path[8400], last[41] = "", *line = NULL;
+    size_t room = 0;
+    snprintf (path, sizeof path, "%s/logs/%s", ctx->repo.common_dir, branch);
+    FILE *log = fopen (path, "re");
+    while (log && getline (&line, &room, log) > 0) {
+        char id[41];
+        if (strlen (line) < 82 || line[40] != ' ' || line[81] != ' ') continue;
+        snprintf (id, sizeof id, "%.40s", line + 41);
+        if (bgit_all_hex (id) && bgit_odb_has (&ctx->odb, id)) memcpy (last, id, sizeof last);
+    }
+    if (log) fclose (log);
+    free (line);
+    fprintf (stderr, "hint: The file of this branch is damaged, as after a power failure.\n");
+    if (*last)
+        fprintf (stderr, "hint: Its reflog names %s last. To put the branch back there\n"
+                         "hint: and leave the index and the files as they are:\n"
+                         "hint: git reset --soft %s\n", last, last);
+    else fprintf (stderr, "hint: To put it back: git reset --soft <commit>\n");
+}
+
 static int
 git_state_load (git_context *ctx, struct git_state *state)
 {
@@ -4218,7 +4254,7 @@ git_state_load (git_context *ctx, struct git_state *state)
         state->have_head = 1;
         if (bgit_peel_to_type (&ctx->odb, state->head, BGIT_TREE,
                                state->head_tree) < 0) {
-            if (!git_state_no_head ||
+            if ((!git_state_no_head && !git_state_broken_goes) ||
                 (git_state_no_head == 1 && bgit_odb_has (&ctx->odb, state->head))) {
                 free (symref);
                 git_state_release (state);
@@ -4236,11 +4272,16 @@ git_state_load (git_context *ctx, struct git_state *state)
         struct stat st;
         if (symref && bgit_ref_path (&ctx->repo, symref, path, sizeof path) == 0 &&
             stat (path, &st) == 0 && S_ISREG (st.st_mode)) {
-            git_fatal ("cannot lock ref 'HEAD': unable to resolve reference '%s': "
-                       "reference broken", symref);
-            free (symref);
-            git_state_release (state);
-            return -1;
+            if (git_state_broken_goes) {
+                snprintf (bgit_ref_mend, sizeof bgit_ref_mend, "%s", symref);
+            } else {
+                git_fatal ("cannot lock ref 'HEAD': unable to resolve reference '%s': "
+                           "reference broken", symref);
+                git_state_broken_hint (ctx, symref);
+                free (symref);
+                git_state_release (state);
+                return -1;
+            }
         }
     }
     if (!symref) {
@@ -13311,6 +13352,7 @@ git_cmd_switch (git_context *ctx, WORD_LIST *args)
         return git_fatal ("missing branch or commit argument");
     /* A new branch from here needs the index for nothing. */
     if (create && !target && !force) git_index_locks = 0;
+    git_state_goes_to (ctx, target);
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
     if (!state.have_head && !target && !orphan) {
@@ -13549,6 +13591,7 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
         return git_fatal ("too many paths");
     /* A new branch from here needs the index for nothing. */
     if (create && !target && !force && !quiet && !again) git_index_locks = 0;
+    git_state_goes_to (ctx, target);
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
     int status = 0;
@@ -13805,6 +13848,7 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
     if (git_paths_from_here (ctx, paths, n_paths) < 0)
         return git_fatal ("too many paths");
     if (soft) git_index_locks = 0;
+    git_state_goes_to (ctx, merge || keep ? NULL : commit_name);
     struct git_state state;
     if (git_state_load (ctx, &state) < 0) return GIT_EXIT_FATAL;
 
