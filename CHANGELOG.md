@@ -331,6 +331,8 @@ All notable changes to bash-os are recorded here. Versions follow
   names away from the others.
 - `patch -o NAME` writes through a link, into a pipe or a device, and refuses a read-only file; it replaced all of them. With an ed script
   `-o` onto the file itself is refused, which emptied it first.
+- `shuf -o F F` keeps `F` when the random source is too short, and empties it only when all lines have their new place: a signal while it shuffled
+  left an empty or short file.
 
 
 ## 0.1.8 — 2026-12-23
