@@ -18,7 +18,7 @@
 # uuencode, uudecode, at, batch, cal, write, sv, doas, dialog, wg, keyctl),
 # and the loadable takes that command's arguments. Loadables named after a
 # command but driven by bash-os verbs of their own (ssh connect, sshd, cron
-# run, git plumbing, script record, login, passwd) are not listed.
+# run, script record, login, passwd) are not listed.
 
 apropos
 ar
@@ -222,6 +222,7 @@ umount
 mount
 getent
 gettext
+git
 ngettext
 envsubst
 dircolors

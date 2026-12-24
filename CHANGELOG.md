@@ -82,6 +82,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git fetch`, `pull`, `ls-remote`, `push`, `remote show`, `remote prune` and `remote set-head -a` run the programs that `remote.NAME.uploadpack` and `remote.NAME.receivepack` name on the far end. Both settings were passed over.
 - `git add`, `status`, `ls-files -o`, `clean` and `stash -u` are fast again where many folders have a `.gitignore` of their own: `git add` of 100,000 files with 1,000 such folders takes 2 seconds in place of 7. Rules of a folder that has been left are no longer held against every file after it. `git ls-files` with many patterns like `*.c` is faster too.
 - `git restore -s REVISION PATHS` during a merge with conflicts no longer deletes a file in conflict that the revision does not have. As with Git, it says that the path is unmerged and changes nothing.
+- ^C did not always end a script in which `git` stands in a pipeline: the script went on with its next line, or `git` said "ended by signal 15". A `git` in the background or in a pipeline is a process of its own now, so `kill $!` ends it.
+- The shell says which signal ended `git`, or the program that `env`, `nice`, `nohup`, `stdbuf` and the like ran, as it does for a program of its own: "Quit", "Killed", "Segmentation fault". The wrappers said nothing. Errors of `git` itself begin with `git:` in scripts, too.
 
 ## 0.1.9 — 2026-12-23
 
