@@ -430,6 +430,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `sshd` refuses a key when one of its options has a value without quotes, or a `[` without `]`, and refuses to forward a port above 65535
   in place of cutting the number to a smaller one.
 - `git symbolic-ref HEAD REF` writes a line into the log of `HEAD` also without `-m`, and none when `REF` does not exist.
+- `git ls-tree` takes `.`, `./`, `../FOLDER/` and `:/FOLDER/` as Git does (it showed nothing), names what lies outside the folder one stands in, and knows `--full-tree`. More than 32 paths are no error any more.
+- `git rm -r ':!x'` removes all but x of the folder one stands in, as Git does, where it did nothing; `git grep PATTERN ':!x'` stays in that folder; `git status ':!x'` names a new folder and not each file in it; `git archive` refuses a path to leave out after which nothing remains.
 
 ## 0.1.8 — 2026-12-23
 

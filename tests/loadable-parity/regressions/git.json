@@ -3380,6 +3380,72 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "ls-tree-paths-from-here",
+      "kind": "parity",
+      "purpose": "git ls-tree with ./ ../ :/ and folders, from the top and from below",
+      "requires": [
+        "git",
+        "cut",
+        "find",
+        "sort",
+        "cksum",
+        "cat",
+        "cp",
+        "tar",
+        "tr",
+        "xargs",
+        "ls"
+      ],
+      "script": "set +e; exec 2>&1\nexport HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=A GIT_COMMITTER_NAME=A GIT_AUTHOR_EMAIL=a@example.org GIT_COMMITTER_EMAIL=a@example.org GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main r; cd r; mkdir -p d/e/g 'd/s p' dd; for f in top d/a d/e/b d/e/g/h 'd/s p/x' dd/z 'd*' '[a]' d.c; do echo 1 > \"$f\"; done; ln -s d l; git add .; git commit -qm1; mkdir new\nl () { echo \"== ${PWD##*/r} $*\"; git ls-tree \"$@\" | cut -c1-90; echo \"= ${PIPESTATUS[0]}\"; }\nfor w in . d d/e new; do cd $w\nfor s in '' . ./ d d/ d/. d/e/ d/e/b top/ :/d/ :/ ':(top)d/e/' ':(literal)d*' 'd*' ../ ../d/ ../d ../../d e/ l/ none ':!d' ':(glob)d/' ':(icase)D/' ':(attr:x)d' ':^d' ':' ; do for o in '' -t '-d -r' '--full-name -r' --full-tree; do\ncase \"$o$s\" in *'!'*|*'^'*|*glob*|*icase*|*attr*) [ \"$o\" = -r ] || continue;; esac\nif [ -z \"$s\" ]; then l $o HEAD; else l $o HEAD \"$s\"; fi; done; done\nl HEAD d/ top; l HEAD d d/e/b; l -r HEAD e/ ../top; l HEAD d/e/ d; l -t HEAD d/e/b; l HEAD:d; l HEAD:d e; l HEAD:d ./; l HEAD \"$HOME/r/d/\"; l HEAD \"$HOME/r/d\"; l HEAD /nowhere; l HEAD ../../..; l HEAD ''; l -z HEAD d/ | tr '\\0' '~'; l --name-only HEAD \"d/s p/\"\ncd \"$HOME/r\"; done\ncd .git; l HEAD d/; l HEAD ./; l HEAD; cd $HOME; git clone -q --bare r b.git; cd b.git; l HEAD d/; l HEAD ./d/; l HEAD .; cd $HOME; rm -rf r b.git; true\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "only-what-to-leave-out",
+      "kind": "parity",
+      "purpose": "paths that only say what to leave out, with rm, grep, status, add and archive",
+      "requires": [
+        "git",
+        "cut",
+        "find",
+        "sort",
+        "cksum",
+        "cat",
+        "cp",
+        "tar",
+        "tr",
+        "xargs",
+        "ls"
+      ],
+      "script": "set +e; exec 2>&1\nexport HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_PAGER=cat GIT_AUTHOR_NAME=A GIT_COMMITTER_NAME=A GIT_AUTHOR_EMAIL=a@example.org GIT_COMMITTER_EMAIL=a@example.org GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main t; cd t; mkdir -p d/e s; for f in top d/a d/e/b s/y f; do echo 1 > $f; done; git add .; git commit -qm1; for f in top d/a s/y; do echo 2 >> $f; done; mkdir -p new/n d/newin only; echo n > new/n/z; echo n > d/newin/w; echo n > only/z; echo n > only/k; cd ..\nfor c in 'rm -r -f' 'rm -r --cached -q' 'grep -n 1' 'status --porcelain' 'add' 'add -u' 'ls-files' 'ls-files -o' 'reset -q' 'diff --name-only' 'archive HEAD' 'commit -q -m2'; do\nfor w in . d; do for s in \"':!d/'\" \"':!f' ':!s'\" \"':!only/z'\" \"':!*'\" \"':!/d'\" \"':!a'\" \"':!e/' .\" \"':!.'\"; do\ncp -r t r; cd r/$w; echo \"== $w: git $c -- $s\"; case $c in archive*) eval \"git $c -- $s\" | tar t; echo \"= ${PIPESTATUS[0]}\";; *) eval \"git $c -- $s\"; echo \"= $?\";; esac\ncd $HOME/r; git status --porcelain -uall; git ls-files -s | cksum; find . -path ./.git -prune -o -type f -print | sort | xargs -r cat | cksum; git stash list; cd $HOME; rm -rf r; done; done; done; rm -rf t; true\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "rm-what-to-leave-out",
+      "kind": "parity",
+      "purpose": "git rm and grep with ':!x', with and without -r",
+      "requires": [
+        "git",
+        "cut",
+        "find",
+        "sort",
+        "cksum",
+        "cat",
+        "cp",
+        "tar",
+        "tr",
+        "xargs",
+        "ls"
+      ],
+      "script": "set +e; exec 2>&1\nexport HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=A GIT_COMMITTER_NAME=A GIT_AUTHOR_EMAIL=a@example.org GIT_COMMITTER_EMAIL=a@example.org GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main r; cd r; mkdir -p d/e s; for f in top d/a d/e/b s/y f; do echo 1 > $f; done; git add .; git commit -qm1\nfor w in . d; do cd $w; for s in \"':!d'\" \"':!f' ':!s'\" \"':!*'\" \"':!a' ':!e'\" \"':!e' nope\" \"':!e' a\"; do echo \"== $w rm $s\"; eval \"git rm -n -- $s\"; echo \"= $?\"; eval \"git rm -n -r -- $s\"; echo \"= $?\"; eval \"git rm -n -r --ignore-unmatch -- $s\"; echo \"= $?\"; eval \"git grep -c 1 -- $s\"; eval \"git grep -c 1 HEAD -- $s\"; eval \"git status -s -- $s\"; done; cd $HOME/r; done\ncd d; git rm -rq -- ':!e'; echo $?; git status -s; ls; cd $HOME; rm -rf r; true\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }
