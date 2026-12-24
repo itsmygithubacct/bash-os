@@ -3003,7 +3003,7 @@ git_path_leaves (const char *prefix, const char *path)
     return 0;
 }
 
-/* What ends in a slash, or in one and a dot, fits no file. A pattern joined
+/* What ends in a slash, or in one and a dot or two, fits no file. A pattern joined
    with where it was written from has to keep that slash, and so has the name of
    something that is there and no folder; a folder needs none. */
 static void
@@ -3011,6 +3011,7 @@ git_spec_keep_slash (const char *tree, const char *path, int literal, char *join
 {
     size_t len = strlen (path), n = strlen (joined);
     int dot = len > 1 && path[len - 1] == '.' && path[len - 2] == '/';
+    if (len > 2 && !strcmp (path + len - 3, "/..")) dot = 1;
     if (!len || (!dot && path[len - 1] != '/') || !n || joined[n - 1] == '/' || n + 1 >= size)
         return;
     if (literal || !strpbrk (path, "*?[")) {
@@ -3056,11 +3057,25 @@ git_paths_read (const git_context *ctx, const char **paths, int n, int names)
             if (!path) exit (GIT_EXIT_FATAL);
             if (top) prefix = "";
         }
-        if (*path == '/' ? tree_len && (strncmp (path, tree, tree_len) ||
+        /* Where a full path leads is worked out before it is held against the
+           tree: TREE/../x is not in it. */
+        const char *said = path;
+        char full[4096];
+        int over = *path == '/' && git_path_leaves ("", path);
+        if (*path == '/' && strstr (path, "/..") && !over) {
+            size_t end = strlen (path);
+            int slash = path[end - 1] == '/' || !strcmp (path + end - 2, "/.") ||
+                        !strcmp (path + end - 3, "/..");
+            *full = '/';
+            if (git_path_join_prefix ("", path, full + 1, sizeof full - 2) < 0) return -1;
+            if (slash && full[1]) strcat (full, "/");
+            path = full;
+        }
+        if (over || (*path == '/' ? tree_len && (strncmp (path, tree, tree_len) ||
                                         (path[tree_len] && path[tree_len] != '/'))
-                         : git_path_leaves (prefix, path))
+                         : git_path_leaves (prefix, path)))
             exit (git_fatal ("%s: '%s' is outside repository at '%s'", paths[i],
-                             path, tree ? tree : ctx->repo.git_dir));
+                             said, tree ? tree : ctx->repo.git_dir));
         /* A full path is one from the top of the tree. */
         if (*path == '/' && !top && tree_len && !strncmp (path, tree, tree_len) &&
             (path[tree_len] == '/' || !path[tree_len])) {
@@ -14060,17 +14075,20 @@ git_cmd_checkout (git_context *ctx, WORD_LIST *args)
             goto done;
         }
         if (target) git_convert_goal (ctx, target, id);
+        const char *staged[n_paths];
         if (git_specs_slash (ctx, &state, tree, given, paths, n_paths) < 0 ||
+            !memcpy (staged, paths, (size_t) n_paths * sizeof *paths) ||
             git_specs_settle (ctx, &state, tree, paths, n_paths) < 0) {
             status = git_fatal ("out of memory");
             goto done;
         }
         bgit_checkout_given = given;
+        bgit_checkout_staged = staged;
         int rc = bgit_checkout_paths (&ctx->repo, &ctx->odb,
                                       target ? tree : NULL, &state.index,
                                       &state.n_index, paths,
                                       (size_t) n_paths, target != NULL, 1);
-        bgit_checkout_given = NULL;
+        bgit_checkout_given = bgit_checkout_staged = NULL;
         if (rc < 0 || git_index_store (ctx, state.index, state.n_index) < 0)
             status = rc == -2 ? 1 : GIT_EXIT_FATAL;
         else if (!quiet && !dashes) {
@@ -14152,7 +14170,7 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
                         "[-s <tree> | --source=<tree>] <path>...";
     int staged = 0, worktree = 0, no_more = 0;
     const char *source = NULL;
-    const char *paths[git_words (args)], *given[git_words (args)];
+    const char *paths[git_words (args)], *given[git_words (args)], *whole[git_words (args)];
     int n_paths = 0;
 
     for (WORD_LIST *p = args; p; p = p->next) {
@@ -14195,6 +14213,7 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
         have_tree = 1;
     }
     if (git_specs_slash (ctx, &state, tree, given, paths, n_paths) < 0 ||
+        !memcpy (whole, paths, (size_t) n_paths * sizeof *paths) ||
         git_specs_settle (ctx, &state, tree, paths, n_paths) < 0) {
         status = git_fatal ("cannot read the paths");
         goto done;
@@ -14202,6 +14221,7 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
     /* Staging a path back means the index follows the tree, and a path the
        tree does not have leaves the index altogether. */
     bgit_checkout_given = given;
+    bgit_checkout_staged = whole;
     int rc = staged
         ? bgit_reset_paths (&ctx->repo, &ctx->odb, have_tree ? tree : NULL,
                             &state.index, &state.n_index, paths,
@@ -14209,7 +14229,7 @@ git_cmd_restore (git_context *ctx, WORD_LIST *args)
         : bgit_checkout_paths (&ctx->repo, &ctx->odb, have_tree ? tree : NULL,
                                &state.index, &state.n_index, paths,
                                (size_t) n_paths, 0, worktree);
-    bgit_checkout_given = NULL;
+    bgit_checkout_given = bgit_checkout_staged = NULL;
     if (rc < 0 || git_index_store (ctx, state.index, state.n_index) < 0)
         status = rc == -2 ? 1 : GIT_EXIT_FATAL;
     if (!status) {

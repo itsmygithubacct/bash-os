@@ -39,6 +39,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git add`, `status`, `ls-files -o`, `clean` and `stash -u` are fast again where many folders have a `.gitignore` of their own: `git add` of 100,000 files with 1,000 such folders takes 2 seconds in place of 7. Rules of a folder that has been left are no longer held against every file after it. `git ls-files` with many patterns like `*.c` is faster too.
 - `git restore -s REVISION PATHS` during a merge with conflicts no longer deletes a file in conflict that the revision does not have. As with Git, it says that the path is unmerged and changes nothing.
 - `git restore -s REVISION FOLDER/` and `git checkout REVISION -- FOLDER/` (or `.` inside of it) no longer replace a folder and all that is in it with a file of that name in the revision. A name with a slash behind it stands for folders only, as with Git; so also in `git reset`.
+- **git: a full path that leaves the repository with `..`**, such as `git rm -r REPOSITORY/../x` or `git clean -fd REPOSITORY/..`, is refused, as with Git. It was read as if it began inside, so that `x` or everything in the repository was removed.
+- `git checkout REVISION -- PATTERN`, `git restore --staged` and `-SW` with the name of a file that looks like a pattern put every file that fits into the index, and write only the one so called, as Git does.
 
 ## 0.1.9 — 2026-12-23
 

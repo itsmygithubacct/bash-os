@@ -1621,6 +1621,7 @@ bgit_specs_name (const char *path, const char *const *paths, size_t n_paths,
 
 size_t bgit_checkout_count;
 const char *const *bgit_checkout_given;
+const char *const *bgit_checkout_staged;
 
 /* Is the file of WANTED marked as one git is to do without, and the same there as
    in the index? With another content it is one like all others. */
@@ -1696,6 +1697,7 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
     size_t n_order = *n;        /* what is new comes behind these for the time being */
     const bgit_index_entry *from = tree ? source : *index;
     size_t n_from = tree ? n_source : *n;
+    const char *const *also = tree && to_index ? bgit_checkout_staged : NULL;
     char *passed = calloc (n_from + 1, 1);
     if (!passed) {
         bgit_index_free_entries (source, n_source);
@@ -1711,7 +1713,10 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
     for (size_t p = 0; p < n_paths; p++) {
         int found = 0;
         for (size_t i = 0; i < n_from; i++) {
-            if (passed[i] || !bgit_specs_name (from[i].path, paths, n_paths, p)) continue;
+            if (passed[i] ||
+                !(bgit_specs_name (from[i].path, paths, n_paths, p) ||
+                  (also && bgit_specs_name (from[i].path, also, n_paths, p))))
+                continue;
             found = 1;
             if (tree || !((from[i].flags >> 12) & 3) ||
                 (i && !strcmp (from[i - 1].path, from[i].path)))
@@ -1805,10 +1810,18 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
         int found = 0;
         for (size_t i = 0; i < n_from; i++) {
             const char *path = from[i].path;
-            if (passed[i] || !bgit_specs_name (path, paths, n_paths, p)) continue;
+            if (passed[i]) continue;
+            int named = bgit_specs_name (path, paths, n_paths, p);
+            if (!named && !(also && bgit_specs_name (path, also, n_paths, p))) continue;
             found = 1;
-            if (done[i]) continue;
-            done[i] = 1;
+            if (done[i] & (named ? 2 : 1)) continue;
+            done[i] |= named ? 3 : 1;
+            int file = to_worktree && named;
+            if (!named) {
+                const bgit_index_entry *there = bgit_entry_for (*index, n_order, path);
+                if (there && !(there->flags & 0x3000) && bgit_same_content (there, &from[i]))
+                    continue;
+            }
             char full[4096];
             snprintf (full, sizeof full, "%s/%s", repo->work_tree, path);
             struct stat st;
@@ -1817,7 +1830,7 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
             bgit_index_entry plain = from[i];
             plain.flags &= (uint16_t) ~0x8000;
             plain.flags2 &= (uint16_t) ~BGIT_SKIP_WORKTREE;
-            if (to_worktree &&
+            if (file &&
                 !(lstat (full, &st) == 0 && !S_ISDIR (st.st_mode) &&
                   bgit_worktree_matches (odb, full, &plain, &st))) {
                 bgit_index_entry fresh = from[i];
@@ -1842,7 +1855,7 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
                     return -1;
                 }
                 entry.flags = (uint16_t) (strlen (path) > 0xFFF ? 0xFFF : strlen (path));
-                if (to_worktree) bgit_checkout_stat (repo, &entry);
+                if (file) bgit_checkout_stat (repo, &entry);
                 else if (bgit_checkout_staging) {
                     const bgit_sparse *sparse = bgit_sparse_of (repo);
                     const bgit_index_entry *held = bgit_entry_for (*index, n_order, path);
@@ -1921,7 +1934,7 @@ bgit_checkout_core (const bgit_repo *repo, bgit_odb *odb, const char *tree,
                     *index = grown;
                     (*index)[(*n)++] = entry;
                 }
-            } else if (to_worktree) {
+            } else if (file) {
                 /* The file now matches what the index holds, unless it came
                    from another commit: then the index is not to know of it. */
                 for (size_t j = bgit_entry_place (*index, *n, path);
