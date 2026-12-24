@@ -20,6 +20,7 @@ import http.server
 import ipaddress
 import json
 import os
+import re
 from pathlib import Path
 import select
 import socket
@@ -121,6 +122,11 @@ class Origin(http.server.BaseHTTPRequestHandler):
             self.reply(200, gzip.compress(FULL, mtime=0), [('Content-Encoding', 'gzip')])
         elif path == '/deflate':
             self.reply(200, zlib.compress(FULL), [('Content-Encoding', 'deflate')])
+        elif path == '/named':
+            at = re.fullmatch(r'bytes=(\d+)-', self.headers.get('Range', ''))
+            at = int(at[1]) if at else 0
+            self.reply(206 if at else 200, FULL[at:], [('Content-Disposition', 'attachment; filename=named.bin')]
+                       + [('Content-Range', f'bytes {at}-{len(FULL) - 1}/{len(FULL)}')] * bool(at))
         elif path == '/range':
             rng = self.headers.get('Range')
             if rng and rng.startswith('bytes='):
@@ -407,6 +413,12 @@ def main():
             (work / 'part.bin').unlink(missing_ok=True)
         compare('continue new file', ['-s', '-C', '-', '-o', 'part.bin', f'{H}/range'], work,
                 files=['part.bin'], setup=absent)
+        def two():
+            (work / 'named').write_bytes(FULL[:1000])
+            (work / 'named.bin').write_bytes(b'another document')
+        for words in (['-C', '-', '-OJ'], ['-OJ', '-C', '-'], ['-C', '1000', '-OJ']):
+            compare(f'continue under a name from the server {words}', ['-s', *words, f'{H}/named'], work,
+                    files=['named', 'named.bin'], setup=two)
         compare('continue bad', ['-s', '-C', 'x', f'{H}/range'], work)
 
         for server in (plain, secure, proxy):

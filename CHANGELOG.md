@@ -34,6 +34,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- **`curl -C - -O -J` put the rest of one document behind another file.** It went on where the file named in the address ended, but wrote to the file that the server named, with status 0. As with Debian's curl, `-C -` and `-J` cannot be combined, and with `-C NUMBER` a name from the server ends with status 23; nothing is written.
 - `truncate -r REF FILE` measures a folder, pipe or device as Debian's does, and changes nothing when it has no length: `-r FOLDER` cut or padded
   the file to the size of the folder entry, and `-r PIPE` emptied it, both with status 0.
 - `patch` writes the hunks that fail into a new `FILE.rej`. Where that name was a link, or another name of a file, it wrote them into that other
