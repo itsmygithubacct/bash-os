@@ -57,6 +57,13 @@ bos_child_wait_end (const bos_child_wait *state)
 extern int bashos_util_child;
 #pragma weak bashos_util_child
 
+/* For the shell: the program PID, that a tool ran, was ended by a signal. It
+   says so as after a program of its own. */
+extern int bashos_utility_ended;
+extern pid_t bashos_utility_pid;
+#pragma weak bashos_utility_ended
+#pragma weak bashos_utility_pid
+
 static volatile sig_atomic_t bos_interrupted;
 
 static inline void
@@ -111,6 +118,10 @@ bos_wait_program (pid_t pid, int *status)
     if (bos_interrupted && got > 0
         && ((WIFSIGNALED (*status) && WTERMSIG (*status) == SIGINT) || signal_is_trapped (SIGINT)))
         raise (SIGINT);
+    if (got > 0 && WIFSIGNALED (*status) && &bashos_utility_ended && &bashos_utility_pid) {
+        bashos_utility_ended = WTERMSIG (*status);
+        bashos_utility_pid = got;
+    }
     errno = error;
     return got;
 }
