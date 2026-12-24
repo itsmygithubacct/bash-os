@@ -17,7 +17,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
-- A conflict after `git pull` names the other side by its id in the marker, as Git does.
+- `git blame` and `git annotate` read the file from the folder they run in, also with `./` and `../`, and take a full path. In a subfolder they found only what was named from the top. `git blame FILE REVISION` works as well as `REVISION FILE`.
+- `git show HEAD:../file` in a subfolder shows the file; the two dots were taken for a range between two revisions. A path that leads out of the repository is refused, and `git diff HEAD~:../f HEAD:../f` names the file `f`.
 - A merge of a binary file with several bases keeps the version before both in the made-up base.
 - `git stash push -u` and `-a` with a path that names nothing, or an ignored one with `-u`, say so with status 1 and leave the files, as Git does. They stashed the other paths without a word. No entry is made in that case.
 - `git restore -s REVISION FOLDER/ .` changes nothing and says that `FOLDER/` names nothing when the revision has a file of that name, as Git does.

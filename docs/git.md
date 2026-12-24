@@ -478,7 +478,7 @@ zeros, with `Not Committed Yet` where the author would be and the present
 moment for its date. The path has to be one git has heard of — in `HEAD` or
 in the index — and there has to be a file there; the two complaints come in
 that order, as git's do. Name a revision and the working tree is left out
-of it.
+of it; it may stand before the file or behind it.
 
 `git annotate` is `git blame -c`: the same work in the older layout, where
 the parts are set apart by tabs, the author and the date each take ten
