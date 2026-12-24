@@ -36,7 +36,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 - **Patterns in .gitignore, .gitattributes and paths given to git matched other files than Git's**: classes such as `[[:digit:]]` matched nothing, `**` within a word went across folders, and a tab at the end of a rule was cut off.
   They follow Git's rules now, byte by byte whatever the locale is, and rules cost less time in a large tree.
-- **`git checkout`, `restore`, `rm`, `clean` and others took a pattern that ends in a slash, such as `'*/'` or `'*/.'`, for one without it**, so `git restore '*/.'` wrote over changed files. Such a pattern fits no file, as in Git.
+- **`git checkout`, `restore`, `rm`, `clean` and others took a pattern that ends in a slash, such as `'*/'`, for one without it**, so `git restore '*/'` wrote over all changed files. Such a pattern fits no file, as in Git.
 - git attributes: a name in quotes counted only with one blank behind it, so `"my key"  filter=crypt` stored the file as it was, without the filter. A line with a word that cannot be an attribute, such as a comment at its end, is dropped with a message, as git does it, and `export-ignore=set` is a value and not the attribute.
 - **`git add` did not read the .gitignore of a subfolder**, so files that were meant to stay out were staged and committed, with `git status` showing them as ignored.
   It reads the rules of each folder on the way now, and refuses a file named itself that such a rule covers, as Git does. `git add .` says nothing and ends with 0 when a rule covers everything.
