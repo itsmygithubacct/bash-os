@@ -7,6 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- **`git archive -o FILE.zip`, `.tgz` and `.tar.gz` write what the ending says**, where a plain tar file was written before. `--format=zip`, `tgz` and `tar.gz`, `-0` to `-9`, `tar.<name>.command`, `tar.umask` and `--list` with the formats of the user's are there too. The zip files are the same as Git's, byte for byte; one of 4 GiB or more is refused.
 - `git ls-tree` takes `.`, `./`, `../FOLDER/` and `:/FOLDER/` as Git does (it showed nothing), names what lies outside the folder one stands in, and knows `--full-tree`. More than 32 paths are no error any more.
 - `git rm -r ':!x'` removes all but x of the folder one stands in, as Git does, where it did nothing; `git grep PATTERN ':!x'` stays in that folder; `git status ':!x'` names a new folder and not each file in it; `git archive` refuses a path to leave out after which nothing remains.
 - `git checkout -- PATHS`, `git restore`, `git reset -- PATHS` and `git check-attr --stdin` no longer slow down with the square of the number of files: with 24,000 files 0.05 to 1 second in place of 3 to 14.
