@@ -2928,6 +2928,18 @@ git_spec_keep_slash (const char *tree, const char *path, int literal, char *join
     strcpy (joined + n, "/");
 }
 
+/* Is a '.', a '..' or an empty part in PATH, or is it "." itself? */
+static int
+git_spec_roundabout (const char *path)
+{
+    while (*path) {
+        size_t len = strcspn (path, "/");
+        if (!len || (len == 1 && *path == '.') || (len == 2 && !strncmp (path, "..", 2))) return 1;
+        path += len + (path[len] == '/');
+    }
+    return 0;
+}
+
 static int
 git_paths_from_here (const git_context *ctx, const char **paths, int n)
 {
@@ -2937,11 +2949,11 @@ git_paths_from_here (const git_context *ctx, const char **paths, int n)
     for (int i = 0; i < n; i++) {
         const char *path = paths[i], *prefix = ctx->prefix;
         char here[4096], how[5] = "";
+        int top = 0;
         if (!*path)
             exit (git_fatal ("empty string is not a valid pathspec. please use "
                              ". instead if you meant to match all paths"));
         if (*path == ':' && path[1]) {
-            int top = 0;
             path = git_spec_magic (paths[i], how, &top);
             if (!path) exit (GIT_EXIT_FATAL);
             if (top) prefix = "";
@@ -2953,6 +2965,14 @@ git_paths_from_here (const git_context *ctx, const char **paths, int n)
                              path, tree ? tree : ctx->repo.git_dir));
         if (*how) {
             memcpy (here, how, 4);
+            if (top && how[1] != '!' && *path != '/' && strlen (path) + 8 < sizeof here &&
+                git_spec_roundabout (path)) {
+                /* Read from the top a path is taken as it is written, and so
+                   "./d" fits no name. */
+                snprintf (here + 4, sizeof here - 4, "%s%s", strcmp (path, ".") ? "" : "./", path);
+                if (!(paths[i] = strdup (here))) return -1;
+                continue;
+            }
             if (git_path_join_prefix (prefix, path, here + 4,
                                       sizeof here - 4) < 0) return -1;
             git_spec_keep_slash (tree, path, how[2] == 'l', here + 4, sizeof here - 4);

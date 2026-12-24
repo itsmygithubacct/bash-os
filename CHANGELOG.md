@@ -34,6 +34,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- A git path with `:/` or `:(top)` in front is taken as it is written: `git clean -f -- ':/.'` or `':/./d'` names nothing, as with Git.
 - `git clean -- . ':!*/'` keeps the folders that such an exclusion names.
 - **`git ls-files -ci --exclude-standard` listed only what the topmost .gitignore covers**, so tracked files that the rules of a subfolder mean to keep out were not shown.
 - **A relative `core.excludesFile` or `core.attributesFile` was looked for in the folder one stands in**; it is taken from the top of the working tree, as in Git.
