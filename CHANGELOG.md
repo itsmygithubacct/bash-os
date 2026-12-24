@@ -325,6 +325,12 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git symbolic-ref HEAD REF` writes a line into the log of `HEAD` also without `-m`, and none when `REF` does not exist.
 - `truncate -r REF FILE` measures a folder, pipe or device as Debian's does, and changes nothing when it has no length: `-r FOLDER` cut or padded
   the file to the size of the folder entry, and `-r PIPE` emptied it, both with status 0.
+- `patch` writes the hunks that fail into a new `FILE.rej`. Where that name was a link, or another name of a file, it wrote them into that other
+  file, whose contents were lost; on a full disk an old one was left empty. `-r NAME` refuses a link and a read-only file.
+- `patch` leaves a file alone when no hunk fits: with `--follow-symlinks` it put a file in the place of the link, and it took a file with several
+  names away from the others.
+- `patch -o NAME` writes through a link, into a pipe or a device, and refuses a read-only file; it replaced all of them. With an ed script
+  `-o` onto the file itself is refused, which emptied it first.
 
 
 ## 0.1.8 — 2026-12-23

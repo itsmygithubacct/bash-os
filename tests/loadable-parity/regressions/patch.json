@@ -1090,6 +1090,45 @@
       "expected_status": 0,
       "stdout": "patch: **** backup suffix is empty\nrc=2\n1\n2\npatch: **** backup suffix is empty\nrc=2\n1\n2\npatching file a\nrc=0\n1\n3\n1\n2\n",
       "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 10,
+      "id": "rejects_leave_other_files",
+      "purpose": "The hunks that fail go into a new FILE.rej, not through a link or into the other names of an old one; a name given with -r must not be a link or read-only.",
+      "requires": [
+        "patch",
+        "stat"
+      ],
+      "script": "set +e\nprintf -- '--- f\\n+++ f\\n@@ -1,3 +1,3 @@\\n k\\n-l\\n+B\\n m\\n' > bad\nprintf -- '--- f\\n+++ f\\n@@ -1,3 +1,3 @@\\n a\\n-b\\n+B\\n c\\n' > good\nnew () { rm -f f f.* keep out second x; printf 'a\\nb\\nc\\n' > f; echo keep > keep; }\nshow () { echo \"status $?\"; for i in f f.orig f.rej keep out x; do [ -e \"$i\" ] || [ -L \"$i\" ] || continue; stat -c '%n %F' \"$i\"; cat \"$i\"; done; }\nnew; ln -s keep f.rej; patch f bad 2>&1; show\nnew; ln keep f.rej; patch f bad 2>&1; show\nnew; ln -s keep x; patch -r x f bad 2>&1; show\nnew; echo old > f.rej; cat bad bad | patch f 2>&1; show\ntrue"
+    },
+    {
+      "kind": "parity",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 10,
+      "id": "nothing_fits_file_untouched",
+      "purpose": "When no hunk fits the file keeps its other names and stays a link; the backup is a copy.",
+      "requires": [
+        "patch",
+        "stat"
+      ],
+      "script": "set +e\nprintf -- '--- f\\n+++ f\\n@@ -1,3 +1,3 @@\\n k\\n-l\\n+B\\n m\\n' > bad\nprintf -- '--- f\\n+++ f\\n@@ -1,3 +1,3 @@\\n a\\n-b\\n+B\\n c\\n' > good\nnew () { rm -f f f.* keep out second x; printf 'a\\nb\\nc\\n' > f; echo keep > keep; }\nshow () { echo \"status $?\"; for i in f f.orig f.rej keep out x; do [ -e \"$i\" ] || [ -L \"$i\" ] || continue; stat -c '%n %F' \"$i\"; cat \"$i\"; done; }\nnew; ln f second; patch f bad 2>&1; show; stat -c '%n %h' f f.orig second\nnew; cp f target; rm f; ln -s target f; patch --follow-symlinks f bad 2>&1; show; cat target\ntrue"
+    },
+    {
+      "kind": "parity",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 10,
+      "id": "output_through_a_link",
+      "purpose": "-o writes a pipe or what a link leads to, and refuses a file that is read-only.",
+      "requires": [
+        "patch",
+        "stat"
+      ],
+      "script": "set +e\nprintf -- '--- f\\n+++ f\\n@@ -1,3 +1,3 @@\\n k\\n-l\\n+B\\n m\\n' > bad\nprintf -- '--- f\\n+++ f\\n@@ -1,3 +1,3 @@\\n a\\n-b\\n+B\\n c\\n' > good\nnew () { rm -f f f.* keep out second x; printf 'a\\nb\\nc\\n' > f; echo keep > keep; }\nshow () { echo \"status $?\"; for i in f f.orig f.rej keep out x; do [ -e \"$i\" ] || [ -L \"$i\" ] || continue; stat -c '%n %F' \"$i\"; cat \"$i\"; done; }\nnew; ln -s keep out; patch -o out f good 2>&1; show\nnew; ln -s nowhere out; patch -o out f good 2>&1; show; cat nowhere\nnew; ln -s /dev/null out; cat good good | patch -o out f 2>&1; stat -c %F out\nnew; mkfifo x; (patch -o x f good >&2) 2>/dev/null & cat x; wait\ntrue"
     }
   ]
 }
