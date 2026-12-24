@@ -285,6 +285,7 @@ static int write_all (int fd, const void *p, size_t n)
 }
 
 #include "ssh-output.h"
+#include "std-files.h"
 #include "ssh-target.h"
 
 static int connect_tcp (const char *host, const char *port)
@@ -4871,7 +4872,7 @@ static int forward_cmd (WORD_LIST *args)
 # include "ssh-client.h"
 #endif
 
-int ssh_builtin (WORD_LIST *list)
+static int ssh_go (WORD_LIST *list)
 {
 #if BASHSSH_HAVE_LIBSSH
   /* The words of the older form come first; all else is the command line of
@@ -4912,6 +4913,14 @@ int ssh_builtin (WORD_LIST *list)
     }
   builtin_error ("unknown verb: %s", cmd);
   return EX_USAGE;
+}
+
+int ssh_builtin (WORD_LIST *list)
+{
+  int held = bos_hold_std_files ();
+  int status = ssh_go (list);
+  bos_release_std_files (held);
+  return status;
 }
 
 char *ssh_doc[] = {
