@@ -244,6 +244,7 @@ git_merge_commit (git_context *ctx, struct git_state *state,
     char reflog[1200];
     snprintf (reflog, sizeof reflog, "%s: Merge made by the '%s' strategy.", git_merge_action (label),
               how->strategy);
+    bgit_ref_says = "fatal: update_ref failed for ref 'HEAD': ";
     if (bgit_ref_update (&ctx->repo, state->branch ? state->branch : "HEAD", commit,
                          state->head, reflog) < 0)
         return GIT_EXIT_FATAL;

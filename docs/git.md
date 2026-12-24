@@ -661,8 +661,8 @@ words: `fatal: invalid date format: <what was said>`.
 Reads cover loose objects, every pack, and the alternates named by
 `objects/info/alternates` or `GIT_ALTERNATE_OBJECT_DIRECTORIES`. A
 repository can be a worktree, a linked worktree (a `.git` file), or bare.
-Ref changes are made under a `.lock` file and append a reflog entry, so
-git reads what bash-os writes and the other way round.
+Ref changes are made under a `.lock` file and append a reflog entry first;
+when that cannot be written, the ref does not move. So git reads what bash-os writes and the other way round.
 
 An option this build does not have is refused, never silently ignored: with
 129 and the usage, or with 128 and a message that names it. A command it does
@@ -1332,7 +1332,10 @@ carries.
 
 Several commits, or a range, are taken in turn, and what is left of them is
 kept in `.git/sequencer` in git's own form, so that `--continue`, `--skip`,
-`--quit` and `--abort` go on from there. `-x` adds a line that says where a
+`--quit` and `--abort` go on from there. A file of bash-os, `begun`, names the
+commit that is being taken: when the command is killed before that commit is
+made, `--continue` and `--skip` make it, where git goes on with the next one.
+`-x` adds a line that says where a
 pick came from and `-s` a sign-off, after whatever trailers the message has.
 A change that is already there stops the pick unless `--allow-empty`,
 `--keep-redundant-commits` or `--empty=` says what to do with it.

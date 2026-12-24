@@ -3,6 +3,16 @@
 All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
 
+## Unreleased
+
+### Fixes
+
+- `git cherry-pick` and `git revert` of several commits no longer leave out a commit whose turn it was when the command was killed or the disk was full:
+  `--continue` and `--skip` take it up again and name it. The same holds after changes in the way of a commit were put aside: `--continue` makes that commit, where
+  Debian's git goes on with the next one; `--skip` leaves it out.
+- `git` does not move a branch or `HEAD` when the reflog cannot be written, and says so. It moved them without an entry, often with status 0.
+- `git checkout -B` and `git switch -C` of the branch one is on write both entries of `HEAD`'s reflog, as Debian's does.
+
 ## 0.1.9 — 2026-12-23
 
 ### New
