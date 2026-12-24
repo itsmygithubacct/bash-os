@@ -718,7 +718,7 @@ bgit_others_visit (void *vctx, const char *path, int is_dir,
             return 1;        /* the index holds it whole: a submodule */
         /* A directory can hold rules of its own, and they decide what is
            under it. */
-        if (bgit_ignore_add_dir (ctx->ignore, ctx->repo, path) < 0) return -1;
+        if (bgit_ignore_enter (ctx->ignore, ctx->repo, path) < 0) return -1;
         if (bgit_index_covers (ctx->index, ctx->n_index, path, 1,
                                ctx->index_sorted))
             return 0;        /* tracked files inside: whatever the rules say */
@@ -823,7 +823,7 @@ bgit_untracked_visit (void *vctx, const char *path, int is_dir,
     if (is_dir) {
         /* A directory can hold rules of its own, and they decide what is
            under it. */
-        if (bgit_ignore_add_dir (ctx->ignore, ctx->repo, path) < 0) return -1;
+        if (bgit_ignore_enter (ctx->ignore, ctx->repo, path) < 0) return -1;
         if (bgit_index_covers (ctx->index, ctx->n_index, path, 1,
                                ctx->index_sorted))
             return 0;                /* tracked files inside: go on down */

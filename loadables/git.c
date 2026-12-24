@@ -5126,7 +5126,7 @@ git_new_file (void *vctx, const char *path, int is_dir, int plain)
                       found->ctx->repo.work_tree, path) >= (int) sizeof nested ||
             access (nested, F_OK) != 0 ||
             git_index_holds_under (found->state, path))
-            return how->force ? 0 : bgit_ignore_add_dir (found->ignore, &found->ctx->repo, path);
+            return how->force ? 0 : bgit_ignore_enter (found->ignore, &found->ctx->repo, path);
         repository = 1;
     }
     else if (held || !plain ||

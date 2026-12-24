@@ -129,7 +129,7 @@ git_clean_walk (struct git_clean *clean, const char *dir, int tracked, int ignor
         sizeof full)
         return -1;
     if (*dir && !ignored && !clean->with_ignored)
-        bgit_ignore_add_dir (&clean->ignore, &clean->ctx->repo, dir);
+        bgit_ignore_enter (&clean->ignore, &clean->ctx->repo, dir);
     if (git_clean_names (full, &names) < 0) {
         fflush (stdout);
         fprintf (stderr, "warning: could not open directory '%s/': %s\n", dir,
