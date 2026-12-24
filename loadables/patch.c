@@ -2324,7 +2324,7 @@ bp_write_output (const bp_opts *o, const char *name, const bp_outbuf *out, mode_
             *o->output_started = 1;
             return 0;
         }
-        fd = open (o->output, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+        fd = open (o->output, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
         *o->output_started = fd >= 0;
     } else if (*o->output_started >= 2)
         fd = fcntl (*o->output_started - 2, F_DUPFD_CLOEXEC, 3);
