@@ -46,9 +46,7 @@ git_bisect_path (git_context *ctx, const char *name, char *out, size_t outsz)
 static int
 git_bisect_write (git_context *ctx, const char *name, const char *text)
 {
-    char path[4096];
-    if (git_bisect_path (ctx, name, path, sizeof path) < 0) return -1;
-    return git_write_file (path, text);
+    return git_write_state_file (ctx, name, text);
 }
 
 static int
@@ -70,7 +68,10 @@ static void
 git_bisect_remove (git_context *ctx, const char *name)
 {
     char path[4096];
-    if (git_bisect_path (ctx, name, path, sizeof path) == 0) unlink (path);
+    if (git_bisect_path (ctx, name, path, sizeof path - 5) < 0) return;
+    unlink (path);
+    strcat (path, ".new");
+    unlink (path);
 }
 
 /* Add a line to the transcript, which `git bisect log` prints and
@@ -81,12 +82,13 @@ git_bisect_note (git_context *ctx, const char *format, ...)
     char path[4096];
     if (git_bisect_path (ctx, "BISECT_LOG", path, sizeof path) < 0) return;
     FILE *f = fopen (path, "a");
-    if (!f) return;
+    if (!f) git_unwritten (path, errno);
     va_list args;
     va_start (args, format);
     vfprintf (f, format, args);
     va_end (args);
-    fclose (f);
+    int bad = ferror (f);
+    if (fclose (f) || bad) git_unwritten (path, errno);
 }
 
 /* 1 while a bisection is under way. */

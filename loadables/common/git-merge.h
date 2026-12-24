@@ -18,25 +18,33 @@ struct git_merge_how {
     int unverified;             /* run no hook that may refuse */
 };
 
-/* Run git log with ARGS into FILE. */
+/* Run git log with ARGS into FILE; -2, with errno, when it cannot be written. */
 static int
 git_merge_log (git_context *ctx, FILE *file, const char *const *args, int n)
 {
     WORD_LIST *words = NULL;
     while (n-- > 0) words = make_word_list (make_word ((char *) args[n]), words);
     fflush (stdout);
-    fflush (file);
+    if (fflush (file)) {
+        int cause = errno;
+        dispose_words (words);
+        errno = cause;
+        return -2;
+    }
     int held = fcntl (STDOUT_FILENO, F_DUPFD_CLOEXEC, 10);
     int rc = held < 0 || dup2 (fileno (file), STDOUT_FILENO) < 0 ? -1
              : git_cmd_log (ctx, words);
-    fflush (stdout);
+    errno = 0;
+    int bad = fflush (stdout) || ferror (stdout), why = errno ? errno : EIO;
+    if (bad) clearerr (stdout);
     if (held >= 0) {
         dup2 (held, STDOUT_FILENO);
         close (held);
     }
     dispose_words (words);
     fseek (file, 0, SEEK_END);
-    return rc ? -1 : 0;
+    errno = why;
+    return bad ? -2 : rc ? -1 : 0;
 }
 
 /* The message of a squash: every commit that went into it. */
@@ -46,13 +54,22 @@ git_merge_squash_message (git_context *ctx, const char *head, const char *theirs
     char path[4096], range[100];
     if (git_state_file (ctx, "SQUASH_MSG", path, sizeof path) < 0) return -1;
     FILE *file = fopen (path, "w");
-    if (!file) return -1;
+    if (!file) git_unwritten (path, errno);
     fputs ("Squashed commit of the following:\n\n", file);
     snprintf (range, sizeof range, "%s..%s", head, theirs);
     const char *args[] = { "--no-merges", "--no-decorate", "--no-color",
                            "--pretty=medium", range };
-    int rc = git_merge_log (ctx, file, args, 5);
-    return fclose (file) || rc ? -1 : 0;
+    int rc = git_merge_log (ctx, file, args, 5), why = errno;
+    if (fclose (file) && rc != -2) {
+        why = errno;
+        rc = -2;
+    }
+    if (rc == -2) {
+        /* Half a message would be taken for all of it. */
+        unlink (path);
+        git_unwritten (path, why);
+    }
+    return rc ? -1 : 0;
 }
 
 /* --log: the subjects of what is merged, below the message. */
@@ -340,7 +357,7 @@ git_merge_join (git_context *ctx, struct git_state *state, const struct git_merg
                                             "into an empty head");
         return git_merge_first (ctx, state, theirs, tree);
     }
-    git_orig_head (ctx, state->head);
+    if (git_orig_head (ctx, state->head) < 0) return GIT_EXIT_FATAL;
     if (bgit_merge_bases_many (&ctx->odb, state->head, twos, 1, &bases, &n_bases) < 0)
         return GIT_EXIT_FATAL;
     if (!n_bases && !how->unrelated) {
@@ -482,6 +499,12 @@ git_merge_going (git_context *ctx, const char *verb)
         git_forget_operation (ctx);
         return 0;
     }
+    /* One that says nothing is what a full disk has left of it. */
+    char path[4096];
+    struct stat st;
+    if (!merging && !strcmp (verb, "--abort") &&
+        git_state_file (ctx, "MERGE_HEAD", path, sizeof path) == 0)
+        merging = lstat (path, &st) == 0 && S_ISREG (st.st_mode) && !st.st_size;
     if (!merging)
         return git_fatal (!strcmp (verb, "--abort")
                           ? "There is no merge to abort (MERGE_HEAD missing)."

@@ -54,7 +54,7 @@ git_rebase_rewritten (git_context *ctx, const struct git_state *state, const cha
     struct git_text text = { NULL, 0, 0 };
     if (waiting) git_text_put (&text, waiting);
     git_text_printf (&text, "%s\n", old);
-    git_rebase_write (ctx, "rewritten-pending", text.s);
+    git_rebase_must (ctx, "rewritten-pending", text.s);
     free (text.s);
     free (waiting);
     if (!hold) git_rebase_rewritten_now (ctx, state);

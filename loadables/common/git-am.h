@@ -1917,7 +1917,13 @@ git_cmd_am (git_context *ctx, WORD_LIST *args)
         git_am_state_clear (ctx);
         return git_fatal ("failed to split patches.");
     }
-    if (*id) git_orig_head (ctx, id);
+    if (*id) {
+        /* --abort goes by it: an older one would lead somewhere else. */
+        if (git_orig_head (ctx, id) < 0) {
+            git_am_state_clear (ctx);
+            return GIT_EXIT_FATAL;
+        }
+    }
     else {
         git_am_state_path (ctx, "../ORIG_HEAD", path, sizeof path);
         unlink (path);
