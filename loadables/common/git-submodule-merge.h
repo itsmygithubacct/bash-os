@@ -172,7 +172,8 @@ static int
 git_merge_trees (git_context *ctx, const char *base_tree, const char *our_tree, const char *their_tree,
                  const char *our_label, const char *their_label, bgit_merge_path **out, size_t *n_out)
 {
-    if (git_conflict_style (ctx) < 0) return -1;
+    /* A driver that failed for the base leaves nothing to go on with. */
+    if (git_merge_broke || git_conflict_style (ctx) < 0) return -1;
     git_merging = ctx;
     bgit_merge_submodule = git_submodule_settle;
     int rc = bgit_merge_trees (&ctx->odb, ctx->odb.object_dirs[0], base_tree, our_tree, their_tree,

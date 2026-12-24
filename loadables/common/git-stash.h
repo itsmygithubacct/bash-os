@@ -463,6 +463,8 @@ git_stash_patch (git_context *ctx, const bgit_diff_entry *changes, size_t n,
     git_diff_format_init (&format);
     format.patch = format.no_renames = 1;
     format.patch_abbrev = 40;
+    /* It is to be applied: a file that is not shown by lines goes in whole. */
+    format.binary = 1;
     git_diff_emit (ctx, file, &format, changes, n, 0, "");
     return fclose (file) ? -1 : 0;
 }
@@ -1022,7 +1024,7 @@ git_stash_apply (git_context *ctx, const struct git_stash_entry *entry, int inde
              git_merge_trees (ctx, base, ours,
                                entry->commit.tree, "Updated upstream", "Stashed changes",
                                &paths, &n) < 0) {
-        status = GIT_EXIT_FATAL;
+        status = git_merge_broke ? 1 : GIT_EXIT_FATAL;
         back = 0;
     } else if (git_merge_safe (ctx, &state, paths, n) < 0) status = 1;
     else {

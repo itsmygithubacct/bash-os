@@ -98,7 +98,7 @@ git format-patch [--stdout] [-o <dir>] [-<n>] [--numbered | --no-numbered]
                  [--start-number=<n>] [-v <n>] [--subject-prefix=<prefix>] [--root]
                  [--no-binary]
                  [<since> | <range>]
-git blame        [-s] [-l] [-c] [-w] [-L (<start>[,<end>] | :<funcname>)] [<rev>]
+git blame        [-s] [-l] [-c] [-w] [--no-textconv] [-L (<start>[,<end>] | :<funcname>)] [<rev>]
                  [--] <file>
 git annotate     [-l] [-L <start>[,<end>]] [<rev>] [--] <file>
 git whatchanged  [<log options>]
@@ -127,8 +127,8 @@ git notes        [--ref <ref>] (list [<object>] | add [-f] [-m <msg>]
                  get-ref)
 git apply        [--check] [--stat] [--numstat] [--summary] [--apply] [-R] [-p<n>] [--unidiff-zero] [--allow-empty]
                  [--index] [--cached] [<patch>...]
-git grep         [-i] [-n] [-l | -L] [-c] [-h] [-w] [-v] [-E | -F]
-                 [-e <pattern>] [--cached | --untracked] [<pattern>] [<tree-ish>]
+git grep         [-i] [-n] [-l | -L] [-c] [-h] [-w] [-v] [-a] [-I] [-E | -F]
+                 [--textconv] [-e <pattern>] [--cached | --untracked] [<pattern>] [<tree-ish>]
                  [-- <path>...]
 git shortlog     [-n] [-s] [-e] [-c] [-<number>] [--skip=<n>] [--no-merges]
                  [--group=(author | committer)] [--first-parent] [--all]
@@ -301,6 +301,7 @@ git rev-parse    [--git-dir] [--git-common-dir] [--absolute-git-dir]
                  [--default <rev>] [--sq] [--verify] [-q] <rev>...
 git rev-parse    --sq-quote [<word>...]
 git cat-file     (-t | -s | -e | -p | <type>) <object>
+git cat-file     (--textconv | --filters) [--path=<path>] <object>
 git cat-file     (--batch | --batch-check) [--batch-all-objects] [--unordered]
 git hash-object  [-t <type>] [-w] [--stdin | --stdin-paths] [<file>...]
 git update-ref   [-m <reason>] (-d <ref> [<old>] | <ref> <new> [<old>])
@@ -339,6 +340,9 @@ git update-index [--add] [--remove] [--replace] [--refresh] [-q]
                  [--force-remove] [--chmod=(+|-)x] [--verbose]
                  [--[no-]assume-unchanged] [--[no-]skip-worktree]
                  [--cacheinfo <mode>,<object>,<path>]
+                 [--index-version <n>] [--show-index-version]
+                 [--[no-]split-index] [--[no-|force-|test-]untracked-cache]
+                 [--[no-]fsmonitor] [--force-write-index]
                  [--index-info] [-g | --again] [--stdin [-z]] [--] [<file>...]
 git sparse-checkout (init | list | set | add | reapply | disable | check-rules)
                  [--[no-]cone] [--skip-checks] [--stdin] [<path>...]
@@ -733,7 +737,8 @@ those letters off.
 only on a terminal, and the `color.diff.<slot>` and `color.decorate.<slot>`
 settings change them. Space at the end of a new line, or before a tab, stands
 out as `--ws-error-highlight` says. `--color-words` and `--word-diff=color`
-mark words. `-a` reads every file as text, `--binary` writes a patch that `git
+mark words. `-a` reads every file as text, but not in a patch against several
+versions, as of a conflict or a merge; `--binary` writes a patch that `git
 apply` can put a binary file back with, and `-C` finds copies as well as
 renames, with `--find-copies-harder` among all files. `--compact-summary` puts
 new, gone and mode changes into the stat, and `--dirstat` gives each folder its
@@ -748,8 +753,22 @@ every way but `remerge`. `git diff` also takes `A..B`, `A...B`, `A^!`,
 one commit shows a file of the working tree against the index and that commit.
 
 Not there: `-B`, `-O`, `--output-indicator-*`, `--color-moved`, `--anchored`,
-`--ext-diff`, `--textconv`, and a blob against a file. They are refused, not
-passed over.
+and a blob against a file. They are refused, not passed over.
+
+The attribute `diff` of a file says how it is compared. `-diff`, which is also
+part of `binary`, makes a binary file of it, `diff` one of text, and `diff=NAME`
+follows the settings of `diff.NAME`: `textconv`, a command that writes a version
+as text; `command`, one that writes the whole change; `xfuncname` or `funcname`,
+the lines that head a hunk; `wordRegex`, `binary`, `algorithm` and
+`trustExitCode`. `GIT_EXTERNAL_DIFF` and `diff.external` name a command for all
+files. `git diff` uses both kinds of command, `log`, `show`, `commit -v`, `blame`, `-S` and `-G` only `textconv`, and `diff-tree`, `diff-index`,
+`diff-files`, `stash show`, `format-patch`, `cat-file` and `grep` neither. What a
+command makes is for reading: a patch from it cannot be applied. A command gets the
+file as it stands in the working tree, with its line ends and through `smudge`. With `--textconv`,
+`--no-textconv`, `--ext-diff` and `--no-ext-diff` it is said for one time.
+The patterns that Git has of its own for languages, as in `diff=python`, are not
+there; such a file has the usual heads, unless `diff.python.xfuncname` is set.
+`diff.NAME.cachetextconv` changes nothing: what was made is not kept.
 
 `git reflog` is `git log -g --abbrev-commit --pretty=oneline` and takes the
 options of `git log`; in a format `%gd` is the entry's name and `%gs` what it
@@ -976,8 +995,7 @@ In use is what any worktree needs, also one that is locked or gone from its
 place: its HEAD, index, reflogs and own refs, and the commits a rebase, a
 bisect, ORIG_HEAD, FETCH_HEAD or MERGE_HEAD names. git does not count the
 last four. When any of it, a ref or an object cannot be read, `gc`, `prune`
-and `repack -a -d` stop with 128 and delete nothing. That goes for a split
-index and one of version 4, too, which this build cannot read.
+and `repack -a -d` stop with 128 and delete nothing.
 
 What a head is, `fsck` takes from git: the refs, HEAD, the index, and the
 reflogs. Two of the index's extensions count as well — the sides of a
@@ -1070,7 +1088,8 @@ A file marked `--assume-unchanged` is searched as the index has it, one marked
 `--skip-worktree` only with `--cached`. `-L` names the files without a match.
 `-i`, `-w`, `-v`, `-E` and `-F` decide what counts as a match, and `-n`,
 `-l`, `-c` and `-h` the shape of what is written. A file with a NUL near
-its start is binary, and then git says only that it matches; each run of
+its start, or with the attribute `-diff`, is binary, and then git says only that
+it matches; `-a` takes all for text, `-I` passes over what is binary. Each run of
 text between the NUL bytes is searched on its own, so an anchored pattern
 holds to the line it is in.
 
@@ -2036,6 +2055,18 @@ names of the diff algorithms, which change nothing, as in git 2.47: trees are
 merged by the histogram. The options about renames, `subtree` and
 `renormalize` are not there.
 
+The attributes of a file say how it is merged, here and in `cherry-pick`,
+`revert`, `rebase`, `am -3` and `stash pop`. `-merge`, `merge=binary` and
+`binary` keep ours and leave a conflict; `merge=union` takes the lines of both
+sides; `merge=NAME` runs the command of `merge.NAME.driver`, with `%O`, `%A` and
+`%B` for the files of the base, ours and theirs, `%L` for the size of a marker,
+`%P` for the path and `%S`, `%X` and `%Y` for the names of the three. What the
+command leaves in `%A` is the result: with status 0 it is settled, up to 128 a
+conflict, and above that, or where a signal ended it, there is no merge at all.
+A base that is made out of several is merged by `merge.NAME.recursive`, if there
+is one. `merge.default` names the way for files without the attribute, and
+`conflict-marker-size` is how many signs a marker of a conflict has.
+
 Run from a directory inside the working tree, every command works from
 there. A path written on the command line is read from where the command
 was run, and a path printed comes back relative to it — `git status`
@@ -2094,6 +2125,27 @@ put back what the merge or the patch touched and leave the rest as it was
 edited. `reset` ends a merge, a cherry-pick or a revert that was under way,
 and `ORIG_HEAD` says where the branch was before a merge, a rebase or a
 reset.
+
+### The forms of the index
+
+An index is read and written in each form that Git gives it: version 2, 3 or 4,
+split into `index` and a `sharedindex.*` with most of the entries, and without a
+checksum. A file keeps the form it has, and `index.version`,
+`GIT_INDEX_VERSION`, `core.splitIndex`, `splitIndex.maxPercentChange`,
+`splitIndex.sharedIndexExpire`, `index.skipHash` and `feature.manyFiles` say
+what a new one gets, as do `git update-index --index-version` and
+`--split-index`. A shared index that nobody has used for two weeks, or for as
+long as the setting says, is deleted when a new one is written.
+
+The untracked cache is there for the other Git only. It is kept as an empty one,
+which that Git fills again. What a file system monitor has noted is dropped, and
+no monitor is asked.
+
+Two things differ, since Git loses the index there. With both `core.splitIndex`
+and `index.skipHash` or `feature.manyFiles`, Git names each shared index by a
+checksum of zeros, so that one replaces the other; here a shared index always
+has its checksum. And a shared index that the index of the repository
+still names is not deleted, also with `splitIndex.sharedIndexExpire=now`.
 
 ### What cannot be read
 
@@ -2364,9 +2416,7 @@ message and changes nothing.
 What this build says no to is named where the command is described. The ones
 met most often:
 
-- the attributes `merge` and `diff` of `.gitattributes`, and `binary` for what
-  they say about both: `check-attr` tells them, but a merge joins the lines of a
-  file marked `-merge` all the same, and `diff` shows one marked `-diff` as text
+- the patterns for languages of the attribute `diff`, as in `diff=python`
 - `core.ignoreCase` in the rules of `.gitignore`: `*.key` does not keep `A.KEY`
   out, whatever the setting is
 - choosing changes by hand: `add -p`, `-i` and `-e`, `commit -p`, `reset -p`,
@@ -2412,8 +2462,8 @@ stops a move that would overwrite it.
 
 What is left out was left out on purpose. A repository whose objects are
 named by SHA-256 is refused rather than half read. `git://` is not spoken
-at all, and neither is dumb HTTP. Reftable, partial clones, the split index and
-an index of version 4 are outside what this port set out to do. An OpenPGP
+at all, and neither is dumb HTTP. Reftable and partial clones are outside what
+this port set out to do. An OpenPGP
 signature is made by the program `gpg` where there is one, but not checked.
 
 The plan, including what each phase must match, is in the implementation

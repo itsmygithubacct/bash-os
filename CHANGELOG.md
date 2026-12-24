@@ -5,8 +5,16 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.10 — unreleased
 
+### New
+
+- The attribute `merge` is heeded by `git merge`, `cherry-pick`, `revert`, `rebase`, `am -3` and `stash pop`: `-merge` and `merge=binary` keep ours and leave a conflict in place of joining the lines, `merge=union` takes both sides, and `merge=NAME` runs the command of `merge.NAME.driver`. So are `merge.default`, `merge.NAME.recursive` and `conflict-marker-size`. **Before, the lines of a file marked `-merge` were joined all the same**, so a file that must not be merged by lines could come out broken without a conflict.
+- The attribute `diff` is heeded by `git diff`, `log`, `show`, `blame`, `grep` and `commit -v`: `-diff` and `binary` show a file as binary, and `diff=NAME` follows `textconv`, `command`, `xfuncname`, `wordRegex`, `binary` and `algorithm` of `diff.NAME`. With it come `--textconv`, `--ext-diff`, `diff.external`, `GIT_EXTERNAL_DIFF`, `git cat-file --textconv`, and `-a` and `-I` of `git grep`.
+- **git: an index of version 4, a split one and one without a checksum** are read and written, where git stopped in such a repository. So `core.splitIndex`, `index.version`, `index.skipHash` and `feature.manyFiles` can stay set, and `git update-index` has `--index-version`, `--split-index`, `--untracked-cache` and their kin.
+
 ### Fixes
 
+- `git branch -d`, `tag -d`, `remote rm`, `remote prune`, `remote rename` and `fetch --prune` delete all the refs they are to delete or none, as Git does: a ref that is locked, also one that is in `packed-refs` only, or a damaged line there keeps them all, and the remote too. `git gc` ends with 128 when a ref is locked.
+- An empty folder in the place of a ref is not in the way of deleting or changing it. `git update-ref -d` of a ref that is not there ends with 0, and `gc.packRefs` with a word that means nothing is refused.
 - **In a folder named like a pattern, such as `[id]` or `a*`, git commands with a path also took the files of other folders that the name fits**: in `app/[id]`, `git restore p.t` wrote over an edited `app/i/p.t`, and `git clean -f -- '*'` deleted new files in `app/i` and left its own. add, commit, checkout, rm, stash, reset and the commands that only list were wrong in the same way. The folder one stands in is now taken by its name.
 - git checkout, restore, rm, add, commit and stash with the name of a file that looks like a pattern, such as `[id].tsx`, leave the later files alone that the pattern fits too, such as `d.tsx`. `:(icase)a` takes only the first of `A` and `a`, as with Git.
 - A full path behind long pathspec magic is understood: `git clean -f -- . ':(exclude)/full/path/of/x'` spares x, which it did not. (In `:!/x` the slash means the top of the tree, as with Git.)
@@ -42,6 +50,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `ssh -O stop`: the master ends when its last session is over. It stayed for ever, without a socket to reach it.
 - `x=$(ssh -fN HOST > /dev/null 2>&1)`, the same with `-M` or `ControlPersist`, and with `-J`, waited until the `ssh` in the background ended, as that kept what the shell had put aside for the redirection.
 - `ssh` says `Connection to HOST closed by remote host.` with every `LogLevel`, as OpenSSH does.
+- A conflict after `git pull` names the other side by its id in the marker, as Git does.
+- A merge of a binary file with several bases keeps the version before both in the made-up base.
 - `git status` with very many files staged and not committed yet is fast: 100,000 took a minute, and take under a second.
 - `git remote show` tells what a push would do from what the far end has now. It went by the last fetch, so it said `fast-forwardable` after somebody else had pushed, and it listed branches the far end does not have. A tree or a file fetched by its id is marked `not-for-merge` in FETCH_HEAD.
 - **`git clone`, `fetch`, `pull` and `ls-remote` work with servers that answer in protocol version 0 or 1.** An sshd without `AcceptEnv GIT_PROTOCOL`, which is Debian's default, never tells git that version 2 is asked for, and all of them ended with `Could not read from remote repository`. The same holds for older servers over HTTP. `--upload-pack 'GIT_PROTOCOL=version=2 git-upload-pack'` is not needed any more.

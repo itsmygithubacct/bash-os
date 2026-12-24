@@ -807,7 +807,10 @@ git_pick_one (git_context *ctx, struct git_pick *pick, const char *target)
                                    pick->reverting ? parent_tree : picked.tree, "HEAD",
                                    label, &paths, &n_paths);
     git_strategy_usual ();
-    if (merged < 0) goto done;
+    if (merged < 0) {
+        if (git_merge_broke) git_fatal (pick->reverting ? "revert failed" : "cherry-pick failed");
+        goto done;
+    }
     if (git_merge_over_staged (ctx, &state, from, paths, n_paths) ||
         git_merge_safe (ctx, &state, paths, n_paths) < 0) {
         status = git_pick_failed (pick);

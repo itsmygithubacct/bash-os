@@ -29,6 +29,8 @@ struct git_grep {
     int n_patterns;
     int ignore_case, line_numbers, names_only, count_only, no_name;
     int word, invert;
+    int text, no_binary;        /* -a: nothing is binary; -I: and is not looked at */
+    int textconv;               /* look at what a driver makes of a file */
     int without;                /* -L: name the files that have no such line */
     /* The number of the line that begins COUNTED bytes into the file. */
     size_t line_no, counted;
@@ -308,12 +310,14 @@ git_grep_say (struct git_grep *grep, const char *shown, const char *text, size_t
 
 /* One file's content, however it was reached. Returns 0, or -1. */
 static int
-git_grep_file (struct git_grep *grep, const char *shown,
+git_grep_file (struct git_grep *grep, const char *shown, int is_binary,
                const char *text, size_t len, int *matched_any)
 {
     /* git calls a file binary when a NUL turns up near the start of it,
        and then says so instead of writing its lines out. */
-    int binary = len && memchr (text, '\0', len < 8000 ? len : 8000) != NULL;
+    int binary = grep->text ? 0 : is_binary >= 0 ? is_binary
+                 : len && memchr (text, '\0', len < 8000 ? len : 8000) != NULL;
+    if (binary && grep->no_binary) return 0;
     int quiet = grep->names_only || grep->without || grep->count_only || binary, rc = 0;
     int done = 0;
     size_t hits = 0, last_hit = 0;

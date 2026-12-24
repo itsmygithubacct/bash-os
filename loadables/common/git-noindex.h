@@ -274,11 +274,13 @@ static int
 git_diff_apart (git_context *ctx, const struct git_diff_format *format, const char *one,
                 const char *two)
 {
+    git_diff_files_only = 1;
     struct git_apart apart = { .ctx = ctx };
     struct git_apart_side old, new;
     char *joined = NULL;
     if (!ctx->open && bgit_config_load (&ctx->cfg, NULL, git_overrides, git_n_overrides) < 0)
         return GIT_EXIT_FATAL;
+    if (!ctx->open) git_diff_attr_alone (&ctx->cfg);
     if (git_apart_look (one, 1, &old) < 0 || git_apart_look (two, 1, &new) < 0) return 1;
     /* A file and a folder: the file of that name in the folder is meant. */
     if (old.name && new.name && (old.mode == 040000) != (new.mode == 040000)) {

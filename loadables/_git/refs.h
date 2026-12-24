@@ -110,10 +110,16 @@ int bgit_refs_pack (const bgit_repo *repo, const struct bgit_refs_packing *how);
 int bgit_refs_new (const bgit_repo *repo, const bgit_ref *refs, size_t n,
                    int (*peel) (void *data, const char *sha, char out[41]), void *data);
 
-/* Take those of REFS away together that are only in packed-refs, and are still
-   what REFS says. They have no `sha' then; the others are left to
-   bgit_ref_delete. Returns how many there were. */
-size_t bgit_refs_delete_packed (const bgit_repo *repo, bgit_ref *refs, size_t n);
+/* Whether every line of packed-refs can be read; says which one cannot. */
+int bgit_packed_whole (const bgit_repo *repo);
+
+/* Take all of REFS away with their logs, or none: each is locked first, whether
+   it has a file or is in packed-refs only. One that names another ref goes
+   itself, and one that is not there any more is no fault. HOW: only those that
+   still hold what REFS says; only find out whether it can be done. Returns 0,
+   -1, or -2 where packed-refs is damaged, having said why. */
+enum { BGIT_DELETE_SAME = 1, BGIT_DELETE_TRY = 2 };
+int bgit_refs_delete (const bgit_repo *repo, const bgit_ref *refs, size_t n, int how);
 
 /* Append "<old> <new> <ident> <time> <tz>\t<message>" to REFNAME's reflog,
    creating it for a branch or HEAD as git does. */

@@ -46,6 +46,7 @@ git_log_run_init (struct git_log_run *run, git_context *ctx, WORD_LIST *args)
     git_history_init (&run->history, ctx, &run->filter);
     git_diff_format_init (&run->diff);
     run->diff.for_log = 1;
+    run->diff.textconv = 1;
     run->show_signature = -1;
     run->decorate = GIT_DECORATE_UNSAID;
     run->paths = xmalloc ((size_t) git_words (args) * sizeof *run->paths);
@@ -489,6 +490,15 @@ git_show_object (struct git_log_run *run, const char *name, const char *named)
         if (run->history.n_line_words && type != BGIT_COMMIT) {
             free (data);
             return git_fatal ("Non commit %s?", name);
+        }
+        const char *colon = type == BGIT_BLOB && run->diff.textconv > 1
+                            ? strchr (name, ':') : NULL;
+        if (colon && colon[1] &&
+            git_blob_as_text (colon + 1 + (colon == name && colon[1] >= '0' &&
+                                           colon[1] <= '3' && colon[2] == ':' ? 2 : 0),
+                              id, 0, &data, &len) < 0) {
+            free (data);
+            return GIT_EXIT_FATAL;
         }
         if (type == BGIT_BLOB) fwrite (data, 1, len, stdout);
         free (data);
