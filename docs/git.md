@@ -136,7 +136,7 @@ git notes        [--ref <ref>] (list [<object>] | add [-f] [-m <msg>]
 git apply        [--check] [--stat] [--numstat] [--summary] [--apply] [-R] [-p<n>] [--unidiff-zero] [--allow-empty]
                  [--index] [--cached] [<patch>...]
 git grep         [-i] [-n] [-l | -L] [-c] [-h] [-w] [-v] [-a] [-I] [-E | -F]
-                 [--textconv] [-e <pattern>] [--cached | --untracked] [<pattern>] [<tree-ish>]
+                 [--textconv] [-e <pattern>] [--cached | --untracked] [<pattern>] [<tree-ish>...]
                  [-- <path>...]
 git range-diff   [-p | -s | --stat | --shortstat | --name-only]
                  [--creation-factor=<percent>] [--[no-]dual-color]
@@ -913,7 +913,13 @@ how the two stand — up to date, ahead, behind, or diverged — read through
 the remote's own fetch refspec, so a branch whose remote maps nothing says
 nothing. `-q` leaves all of it out. A lone `-` is the branch HEAD was on
 before this one, which is also what `@{-1}` names anywhere a revision
-goes, read back out of HEAD's own log.
+goes, read back out of HEAD's own log. `branch`, `checkout` and `switch` take
+`@{-1}` for the name of that branch as well, so that `git branch -D @{-1}`
+deletes it.
+
+Where a word can be a revision or a file and there is both, git does not
+guess: it asks for a `--`, before the files or behind the revisions. After
+the first file there are only files.
 
 `git bundle` puts the refs and the objects behind them into one file, to
 be carried somewhere there is no network: the header names what it holds
@@ -1120,8 +1126,9 @@ with nothing in it. White space at the end of lines is not warned about, and
 `-C<n>`, `--whitespace=`, `--directory=`, `-v` and `-3` are refused.
 
 `git grep` searches what the repository tracks, and nothing else: the
-files in the working tree by default, the index with `--cached`, or a
-tree named on the command line, whose paths are written with it in front.
+files in the working tree by default, the index with `--cached`, or the
+revisions named on the command line, one after the other, whose paths are
+written with the revision in front.
 `--untracked` adds the files the repository does not know and does not ignore.
 A file marked `--assume-unchanged` is searched as the index has it, one marked
 `--skip-worktree` only with `--cached`. `-L` names the files without a match.

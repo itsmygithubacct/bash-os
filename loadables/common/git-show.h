@@ -147,27 +147,6 @@ git_log_run_read (struct git_log_run *run, WORD_LIST *args)
     return git_diff_format_done (&run->diff);
 }
 
-/* A word that is not a revision but names a file is a path, which is how git
-   reads `git log <file>`. The file is looked for from where the command was
-   run, as git looks for it. */
-static void
-git_log_run_paths (struct git_log_run *run)
-{
-    struct git_history *history = &run->history;
-    for (int i = 0; i < history->n_words;) {
-        const char *word = history->words[i].word;
-        char probe[41];
-        if (history->words[i].kind != GIT_WORD_REVISION || *word == '^' ||
-            git_resolve (run->ctx, word, probe, NULL) == 0 || !git_word_is_path (word)) {
-            i++;
-            continue;
-        }
-        run->paths[run->n_paths++] = word;
-        memmove (history->words + i, history->words + i + 1,
-                 (size_t) (--history->n_words - i) * sizeof *history->words);
-    }
-}
-
 /* All words are read: settle what is shown, find what they name and get ready
    to walk. MERGES is how a merge is shown where nothing says so. */
 static int
@@ -221,7 +200,7 @@ git_log_run_begin (struct git_log_run *run, int merges)
     git_notes_showing[0] = '\0';
     if (run->look.notes)
         git_notes_ref (ctx, run->notes_ref, git_notes_showing, sizeof git_notes_showing);
-    git_log_run_paths (run);
+    if (git_history_paths (&run->history, run->paths, &run->n_paths)) return GIT_EXIT_FATAL;
     /* Every path, however it was given, is read from where it was written. */
     if (git_paths_from_here (ctx, run->paths, run->n_paths) < 0)
         return git_fatal ("too many paths");
