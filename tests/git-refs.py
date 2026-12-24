@@ -96,6 +96,10 @@ with tempfile.TemporaryDirectory(prefix='git-refs-') as directory:
           == git(repo, 'show-ref', '--verify', 'refs/heads/topic'), 'show-ref --verify, packed')
 
     # bash-os updates a packed ref: the new value wins, and git sees it.
+    # To what it holds already nothing is written, as with git.
+    bgit(repo, 'update-ref', 'refs/heads/topic', first)
+    check(not (repo/'.git/refs/heads/topic').exists(), 'no loose ref without a change')
+    bgit(repo, 'update-ref', 'refs/heads/topic', head)
     bgit(repo, 'update-ref', 'refs/heads/topic', first)
     check(git(repo, 'rev-parse', 'topic').strip() == first, 'git reads a ref bash-os updated')
     check((repo/'.git/refs/heads/topic').is_file(), 'the update is a loose ref')
