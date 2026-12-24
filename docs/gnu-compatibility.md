@@ -11,7 +11,7 @@ builds. No host utility is invoked. `clear` and `bashclear` are described in
 | `base64` | Encode or decode a file or stdin with `-d`, `-i`, `-w`, their long names, clustered short options, and `--`. Encoding wraps at 76 columns by default. `-w0` disables wrapping and the final newline. Decoding accepts concatenated padded groups, reports invalid input, and preserves binary bytes. |
 | `b2sum` | BLAKE2b checksums with configurable digest length, tagged output and verification. |
 | `sha1sum`, `sha224sum`, `sha256sum`, `sha384sum`, `sha512sum` | Files or stdin; text/binary markers, `--tag`, `-z`, escaped filenames, and `-c` verification of GNU and BSD checksum files. Check mode supports `--quiet`, `--status`, `--warn`, `--strict`, and `--ignore-missing`. |
-| `gzip`, `gunzip`, `uncompress` | File compression/decompression and stdin/stdout filters; `-c`, `-d`, `-k`, `-f`, `-t`, `-n`, `-q`, `-1` through `-9`, and `-S`. Checks CRCs and truncation and decodes concatenated members. File output is published only after a complete stream; failed decompression retains its input. `gunzip` and `uncompress` are `gzip -d`. |
+| `gzip`, `gunzip`, `uncompress` | File compression/decompression and stdin/stdout filters; `-c`, `-d`, `-k`, `-f`, `-t`, `-l`, `-r`, `-n`, `-N`, `-q`, `-v`, `-1` through `-9`, `-S`, `--rsyncable` and `--synchronous`. Checks CRCs and truncation, decodes concatenated members and files of `compress`, and warns about other data behind the last member with status 2. File output is published only after a complete stream; failed decompression retains its input. `gunzip` and `uncompress` are `gzip -d`. |
 | `bzip2`, `bunzip2`, `bzcat` | Compress and decompress files or standard input with the options of Debian's bzip2, its reports for `-v` and `-t`, and its statuses. Every stream of a file is decompressed. A file becomes `FILE.bz2`; `FILE.tbz2` decompresses to `FILE.tar`. The output replaces an existing file only when it is complete, so `bzip2 -df` keeps that file when decompression fails. |
 | `xz`, `unxz`, `xzcat`, `lzma`, `unlzma`, `lzcat` | Compress and decompress files or standard input with the options of Debian's xz: levels, threads, checks, formats, filter chains, memory limits, `-l` with `-v` and `--robot`, `--files` and `--suffix`. `XZ_DEFAULTS` and `XZ_OPT` are read. `.xz`, `.lzma` and `.lz` files are decompressed. `--block-list` is refused, `--flush-timeout` and `--no-sparse` are accepted without effect. |
 | `zgrep`, `xzgrep`, `lzgrep`, `bzgrep`, `zstdgrep`, and the `e` and `f` names of the first four | Search compressed files with the options of `grep`. Files that are not compressed are searched as they are. `bzgrep` takes several `-e` options and an empty pattern, which Debian's script does not handle. |
@@ -28,7 +28,7 @@ builds. No host utility is invoked. `clear` and `bashclear` are described in
 | `curl` | HTTP and HTTPS with the options, messages and exit statuses of curl 8.14.1. Not supported: other protocols but `file:`, and `--libcurl` (status 2). `--hsts`, `--aws-sigv4`, `--doh-url` and other options for things that are missing here end with status 4. Cookies are kept nearer to their hosts than curl does: a public suffix keeps its own cookie for itself, one of a header file that names no host goes to the first host only, and with `-H Host:` the cookies of that name do not go to another port or scheme of the same host after a redirect, unless `--location-trusted` is given. A login in the URL gets a password from `.netrc` only if the entry is for that user, or has no login and is the last one of the file. The progress meter and the `-#` bar are curl's; `-Z` makes one transfer after the other, each with its own meter, and what moves while the size is not known looks a little different. `-w` counts a new connection for each request, as none is used twice. Without the list of public suffixes in `/usr/share/publicsuffix` a short built-in one is used. `--compressed` asks for gzip and deflate, not for br and zstd. A password that is asked for ends with its line. |
 | `wget` | HTTP and HTTPS with the options of Wget 1.25.0: file names, `-c`, `-N`, retries, redirects, logins (Basic and Digest), cookies, proxies, `-i`, `--spider`, wgetrc files and `-e`. Whole sites (`-r`, `-m`, `-p`, `-k`), FTP and WARC files are not supported: the options that ask for them end with status 2, an FTP address with status 1. HTTPS takes a new connection for each file, and its error details are those of mbed TLS. |
 | `make` | The language, built-in rules and options of GNU Make 4.4.1: pattern, static, grouped and `::` rules, second expansion, conditionals, `define`, all text and file functions, target variables, `vpath`, archives, remade makefiles, `-j` with a job server that GNU make shares in both directions, `-O`, `--trace` and `--shuffle`. `load` ends with an error and Guile is not there, so `.FEATURES` names neither. `-p` lists the same facts in another order and wording, `-d` leaves out process addresses, and a wrong option prints a short usage. With `-q` an existing target is never deleted. |
-| `openssl` | The commands `asn1parse`, `dgst`, `enc`, `mac`, `kdf`, `rand`, `passwd`, `prime`, `genrsa`, `genpkey`, `rsa`, `pkey`, `ec`, `ecparam`, `pkeyutl`, `pkcs7`, `pkcs8`, `pkcs12`, `req`, `x509`, `ca`, `crl`, `crl2pkcs7`, `storeutl`, `rehash`, `rsautl`, `ciphers`, `info`, `verify`, `s_client`, `list` and `version` of OpenSSL 3.5, and the names of digests, ciphers and `base64` as commands. Digests: MD5, SHA-1, SHA-2, SHA-3, SHAKE, BLAKE2, RIPEMD-160 and SM3. Ciphers: AES, Triple DES and ChaCha20 in the modes that `enc` offers, and RC2, RC4 and DES after `-provider legacy`. ARIA, Blowfish, Camellia, CAST5, IDEA, SEED, SM4, key wrapping and `-z` are not supported, MACs are HMAC, CMAC and POLY1305, and key derivations are PBKDF2, HKDF and scrypt. Keys are RSA with two primes and up to 8192 bits, EC on P-256, P-384 and P-521, Ed25519 and X25519, in PEM or DER, as PKCS#8, PKCS#1 or SEC 1, with PBES2, also with scrypt, or in PKCS#12 files, the older password schemes or the older PEM encryption. RSA-PSS, DSA, DH, SM2, X448, Ed448 and post-quantum keys, other curves, X9.31 padding, and `-asn1parse`, `-kdf`, `-encap` and `-decap` of `pkeyutl` are not supported. There are no engines, and of the providers only `default`, `base`, `null` and `legacy` are known; `-provider legacy` alone also leaves the usual ciphers in place. `asn1parse` has no `-item`, and knows the names of the objects that keys and certificates use, others by number. `x509` has no `-vfyopt` or `-CAkeyopt`; an address that is no IP address never matches `-checkip`; and `-x509toreq -text` shows the certificate that was read, not a new one. `req` and `x509` cannot make the extensions `sbgp-ipAddrBlock`, `sbgp-autonomousSysNum`, `proxyCertInfo`, `issuingDistributionPoint`, `privateKeyUsagePeriod` and `crlNumber` from a description. `req -precert` writes the marker of RFC 6962 with its ASN.1 NULL, which OpenSSL 3.5 leaves out, and `req` has no `-verify` together with `-x509`. With a `default_md` that is not known, `req` says so and uses SHA-256. `verify` checks revocation lists, also partial and indirect ones and lists of changes; it refuses a list whose critical issuing distribution point cannot be read, which OpenSSL takes, and `-crl_download` names the address but fetches nothing. It has no policies, proxy certificates, `-x509_strict` or Suite B, and refuses those options. Certificates on the curves named above as not supported cannot be verified. `ca` has no `-spkac` and no `-msie_hack`, also not as a setting. `s_client` supports TLS 1.2 and 1.3, named suites, SNI, ALPN, unencrypted client keys and STARTTLS for SMTP, IMAP, POP3 and FTP. It uses the checks of `verify` and omits message traces, session secrets, tickets and some handshake details. `pkcs12` has all options and reads and writes files with every cipher named above, with the MAC of PKCS#12 or a PBMAC1. A file it cannot read gets a short message. `crl`, `crl2pkcs7` and `pkcs8` have all options. `pkcs7` has no `-print`. `ciphers` knows the suites of OpenSSL 3.5, of which `s_client` can use only a part. `storeutl` reads files and folders with certificates, keys and revocation lists, but no PKCS#12 files or parameters, and ends with status 1 for a file without any, where OpenSSL counts its failed attempts. Other commands (`cms`, `smime` and more) end with a message and status 1. The internal error lines that OpenSSL adds to its messages are left out. |
+| `openssl` | The commands `asn1parse`, `dgst`, `enc`, `mac`, `kdf`, `rand`, `passwd`, `prime`, `genrsa`, `genpkey`, `rsa`, `pkey`, `ec`, `ecparam`, `pkeyutl`, `pkcs7`, `pkcs8`, `pkcs12`, `req`, `x509`, `ca`, `crl`, `crl2pkcs7`, `storeutl`, `rehash`, `rsautl`, `ciphers`, `info`, `verify`, `s_client`, `list` and `version` of OpenSSL 3.5, and the names of digests, ciphers and `base64` as commands. Digests: MD5, SHA-1, SHA-2, SHA-3, SHAKE, BLAKE2, RIPEMD-160 and SM3. Ciphers: AES, Triple DES and ChaCha20 in the modes that `enc` offers, and RC2, RC4 and DES after `-provider legacy`. ARIA, Blowfish, Camellia, CAST5, IDEA, SEED, SM4, key wrapping and `-z` are not supported, MACs are HMAC, CMAC and POLY1305, and key derivations are PBKDF2, HKDF and scrypt. Keys are RSA with two primes and up to 8192 bits, EC on P-256, P-384 and P-521, Ed25519 and X25519, in PEM or DER, as PKCS#8, PKCS#1 or SEC 1, with PBES2, also with scrypt, or in PKCS#12 files, the older password schemes or the older PEM encryption. RSA-PSS, DSA, DH, SM2, X448, Ed448 and post-quantum keys, other curves, X9.31 padding, and `-asn1parse`, `-kdf`, `-encap` and `-decap` of `pkeyutl` are not supported. There are no engines, and of the providers only `default`, `base`, `null` and `legacy` are known; `-provider legacy` alone also leaves the usual ciphers in place. `asn1parse` has no `-item`, and knows the names of the objects that keys and certificates use, others by number. `x509` has no `-vfyopt` or `-CAkeyopt`; an address that is no IP address never matches `-checkip`; and `-x509toreq -text` shows the certificate that was read, not a new one. `req` and `x509` cannot make the extensions `sbgp-ipAddrBlock`, `sbgp-autonomousSysNum`, `proxyCertInfo`, `issuingDistributionPoint`, `privateKeyUsagePeriod` and `crlNumber` from a description. `req -precert` writes the marker of RFC 6962 with its ASN.1 NULL, which OpenSSL 3.5 leaves out, and `req` has no `-verify` together with `-x509`. With a `default_md` that is not known, `req` says so and uses SHA-256. `verify` checks revocation lists, also partial and indirect ones and lists of changes; it refuses a list whose critical issuing distribution point cannot be read, which OpenSSL takes, and `-crl_download` names the address but fetches nothing. It has no policies, proxy certificates, `-x509_strict` or Suite B, and refuses those options, except that `-policy` and `-policy_print` are accepted without effect. Certificates on the curves named above as not supported cannot be verified. `ca` has no `-spkac` and no `-msie_hack`, also not as a setting. `s_client` supports TLS 1.2 and 1.3, named suites, SNI, ALPN, unencrypted client keys and STARTTLS for SMTP, IMAP, POP3 and FTP. It uses the checks of `verify` and omits message traces, session secrets, tickets and some handshake details. `pkcs12` has all options and reads and writes files with every cipher named above, with the MAC of PKCS#12 or a PBMAC1. A file it cannot read gets a short message. `crl`, `crl2pkcs7` and `pkcs8` have all options. `pkcs7` has no `-print`. `ciphers` knows the suites of OpenSSL 3.5, of which `s_client` can use only a part. `storeutl` reads files and folders with certificates, keys and revocation lists, but no PKCS#12 files or parameters, and ends with status 1 for a file without any, where OpenSSL counts its failed attempts. Other commands (`cms`, `smime` and more) end with a message and status 1. The internal error lines that OpenSSL adds to its messages are left out. |
 | `sqlite3` | SQLite's own shell and library, 3.46.1 with the patches and features of Debian's packages, so all options, dot commands, output modes, extensions (FTS3, FTS4, FTS5, R-Tree, sessions and others) and messages are the same, also line editing and `~/.sqlite_history` at a terminal. It runs in a child process. A static build cannot load extensions from files. |
 | `useradd`, `usermod`, `userdel`, `newusers`, `groupadd`, `groupmod`, `groupdel`, `gpasswd`, `chage`, `chpasswd`, `chgpasswd`, `pwck`, `grpck`, `pwconv`, `pwunconv`, `grpconv`, `grpunconv`, `vipw`, `vigr`, `expiry` | The options, messages, exit statuses and files of the shadow 4.17 of Debian 13, with `-R`, `-P` and the settings of `/etc/login.defs` and `/etc/default/useradd`. There is no PAM, SELinux or audit log. New passwords use `ENCRYPT_METHOD`; without that setting they are argon2id, the only kind that the logins of bash-os itself accept. A kind that the C library cannot make, such as YESCRYPT with musl, becomes SHA512 where it is only the default. `MAX_MEMBERS_PER_GROUP` is ignored, `useradd -l` has nothing to do, and `--btrfs-subvolume-home` makes an ordinary directory on btrfs. `pwck` and `pwconv` do not loop on damaged lines of `/etc/shadow`, `vipw` also notices a change made within one second, and a lock that cannot be made is reported at once. |
 | `adduser`, `addgroup`, `deluser`, `delgroup` | The options, settings, messages and exit statuses of adduser 3.152 of Debian 13. A missing or damaged settings file gives a warning and the defaults, where Debian's program ends after the warning. A home directory that `NO_DEL_PATHS` names keeps its files; Debian's `deluser --remove-home` deletes them. Nothing goes to the system log, and `edquota` runs only when it is installed. |
@@ -128,7 +128,7 @@ builds. No host utility is invoked. `clear` and `bashclear` are described in
 | `arp` | The options, words, output, messages and exit statuses of net-tools 2.10. The part of a hardware address that is not given is 0; Debian's sends whatever was in memory. |
 | `nc` | The options of OpenBSD netcat 1.229-1, which Debian installs as `nc`: TCP, UDP, DCCP and Unix sockets, `-l` with `-k`, port ranges with `-z`, and SOCKS and HTTP proxies. TCP MD5 signatures (`-S`) are not supported. A listener on a Unix socket replaces only a socket at its path, never another kind of file. The words `connect`, `listen` and `scan` as first operand select the older form of bash-os. |
 | `ssh` | The command line, configuration files and messages of the client of OpenSSH 10.0: keys, agent, passwords, known hosts, certificates of users, `-L`, `-R`, `-D`, `-W`, `-J`, `ProxyCommand`, escapes, and shared connections (`-M`, `-S`, `-O`, `ControlPersist`) that work with the ssh of OpenSSH in both directions. Not supported: X11 forwarding (`-X`, `-Y`), tunnel devices (`-w`), host certificates, `KnownHostsCommand`, `VerifyHostKeyDNS`, GSSAPI, security keys and PKCS #11, the key exchanges with NIST curves and ML-KEM, and MACs with UMAC or MD5; `-Q` lists what there is. Two `-R` forwardings of socket paths at once cannot be told apart and are refused. The words `connect`, `exec`, `run`, `known-hosts` and the others that `help ssh` lists select the older form of bash-os. |
-| `sftp`, `scp` | The options, session commands and messages of OpenSSH 10.0, over SFTP version 3 with the extensions of its server, and `scp -O` with the older protocol, on both sides (`-t`, `-f`). They run `ssh`, or the program of `-S`, for the connection. In `sftp`, `ls` with a brace that is never closed finds nothing, where Debian's lists the folder. A file that is copied onto itself, under another name, keeps its data also when it grows meanwhile; only `ssh sftp put` to a server that tells no sizes at all can lose what is written to it in the last moment. `sftp -v` and `scp -v` give the messages of `ssh` and a few of their own. The older transport of this project is still there with `--native` or `--openssh`. |
+| `sftp`, `scp` | The options, session commands and messages of OpenSSH 10.0, over SFTP version 3 with the extensions of its server, and `scp -O` with the older protocol, on both sides (`-t`, `-f`). They run `ssh`, or the program of `-S`, for the connection. In `sftp`, `ls` with a brace that is never closed finds nothing, where Debian's lists the folder. A file that is copied onto itself, under another name, keeps its data also when it grows meanwhile; only `ssh sftp put` to a server that tells no sizes at all can lose what is written to it in the last moment. `sftp -v` and `scp -v` give the messages of `ssh` and a few of their own. `--openssh` before the names selects the older form of this project, also over `ssh`; its transport without encryption, `--native`, is gone and ends with a message. |
 | `sftp-server` | The options, answers and log lines of the server of OpenSSH 10.0, whose place in Debian is `/usr/lib/openssh`. `sshd` uses it as `internal-sftp`. When `copy-data` cannot read a file it says so, where Debian's may report success. |
 | `ssh-keygen` | The options and messages of OpenSSH 10.0: keys of the types Ed25519, ECDSA and RSA in the formats of OpenSSH, PKCS#8 and PEM, passphrases, comments, fingerprints, conversions, known hosts, certificates, revocation lists, signatures of files with allowed signers, SSHFP records, and host keys with `-A`. Not supported: security keys (`-t ecdsa-sk`, `-t ed25519-sk`, `-K`), PKCS #11 (`-D`), `-M` for moduli, and `3des-cbc` for `-Z`. Some damaged files get another error text. |
 | `ssh-keyscan` | The options, messages and exit statuses of OpenSSH 10.0. It speaks only the start of the key exchange, with `curve25519-sha256`, `ecdh-sha2-nistp256` and the groups 14, 16 and 18, so a server that allows none of these shows no key; `-v` tells less. Lines of servers that answer at the same time come in any order. |
@@ -139,7 +139,7 @@ builds. No host utility is invoked. `clear` and `bashclear` are described in
 | `host` | The options, layout, messages and exit statuses of the host of BIND 9.20. `-m` does nothing. `-C` also shows the answer of a single server, and `-v` tells the size of an answer once, as with `dig`. |
 | `nslookup` | The options, commands, layout, messages and exit statuses of the nslookup of BIND 9.20, on the command line and as a small shell. `set d2` is shown by `set all`, but the internal steps are not printed. |
 | `zdiff`, `zcmp`, `xzdiff`, `xzcmp`, `lzdiff`, `lzcmp`, `bzdiff`, `bzcmp` | Compare compressed files with `diff` or `cmp` and their options. With one file, compare it with the file of the same name without the suffix. |
-| `tar` | Create, append, update, join, delete, list, and extract with `-c`, `-r`, `-u`, `-A`, `--delete`, `-t`, and `-x`. New archives use GNU format unless `--format` selects another. Supports `-f`, `-C`, `-z`, `-v`, `-O`, `-p`, `--strip-components`, `--no-recursion`, and traditional `tar cf archive files` syntax. `-k`, `--skip-old-files`, `--keep-newer-files`, `-U`, `--recursive-unlink`, `--no-overwrite-dir` and `--overwrite` choose what happens to existing files. `--exclude-vcs`, `--exclude-vcs-ignores`, `--exclude-caches`, `--exclude-tag` and `--one-file-system` leave files out. Volume labels, `TAR_OPTIONS` and the options for the look of a listing work as in GNU tar. `-M` archives can be exchanged with GNU tar; `-r`, `-u`, `-A` and `--delete` change only an archive of one volume. `--backup` works as in GNU tar, but a suffix with a slash means `~`, and an archive that cannot be renamed is not overwritten. `--totals` and `--checkpoint` count records as GNU tar does, except that single records may differ after a skipped member or a `--delete`. `--remove-files` deletes stored files after the archive is complete; unlike GNU tar it keeps one that changed since it was read. `-C` affects member paths and restores the caller's working directory on success and failure. |
+| `tar` | Create, append, update, join, delete, list, and extract with `-c`, `-r`, `-u`, `-A`, `--delete`, `-t`, and `-x`. New archives use GNU format unless `--format` selects another. Supports `-f`, `-C`, `-z`, `-j`, `-J`, `--lzma`, `--zstd`, `-a`, `-v`, `-O`, `-p`, `--strip-components`, `--no-recursion`, and traditional `tar cf archive files` syntax. `-k`, `--skip-old-files`, `--keep-newer-files`, `-U`, `--recursive-unlink`, `--no-overwrite-dir` and `--overwrite` choose what happens to existing files. `--exclude-vcs`, `--exclude-vcs-ignores`, `--exclude-caches`, `--exclude-tag` and `--one-file-system` leave files out. Volume labels, `TAR_OPTIONS` and the options for the look of a listing work as in GNU tar. `-M` archives can be exchanged with GNU tar; `-r`, `-u`, `-A` and `--delete` change only an archive of one volume. `--backup` works as in GNU tar, but a suffix with a slash means `~`, and an archive that cannot be renamed is not overwritten. `--totals` and `--checkpoint` count records as GNU tar does, except that single records may differ after a skipped member or a `--delete`. `--remove-files` deletes stored files after the archive is complete; unlike GNU tar it keeps one that changed since it was read. `-C` affects member paths and restores the caller's working directory on success and failure. |
 
 `bashbase64` keeps its original unwrapped encoding default and extended
 decoding rules. Use `base64` for the GNU interface.
@@ -173,7 +173,7 @@ continuing later roots, and stops traversal at `-maxdepth`.
 environment's `PATH` when launching an external command. `od` treats multiple
 input files as one stream: words, lines, offsets, duplicate suppression and
 GNU `-S` strings can cross file boundaries, and `-j`/`-N` apply to the combined
-input. Its custom `-s` string mode retains its separate per-file contract.
+input. `-s` prints two-byte decimal numbers, as in GNU `od`; strings are `-S`.
 `df` selects the mount containing each operand and reports the original file
 operand separately from the mount target. `du -L` counts a followed inode once
 unless `-l` requests duplicate counting.
@@ -219,9 +219,9 @@ counts display columns, including tabs, backspaces and wide characters;
 `col` decodes multibyte text before filtering C1 controls. `hexdump` emits no
 offset for empty input or a zero byte count. `hd` is `hexdump` with the
 canonical layout as its default. These comparisons use util-linux.
-`tput -T TERM` supports the seven curated terminal profiles, including common
-boolean queries and profile-specific strings. It retains its custom text
-sidecar format; arbitrary compiled terminfo databases remain unsupported.
+`tput -T TERM` reads the compiled terminal descriptions of the system, `TERMINFO`
+and `~/.terminfo`. Seven common terminals are built in for a system without them,
+and the custom text sidecar format still works.
 
 `who` with no FILE operand reads systemd-logind sessions the way GNU coreutils
 9.7 does: boot time from the utmp boot record or the same fallbacks, then one
@@ -235,57 +235,54 @@ files. Its tests check residency bounds and unit conversion without assuming
 the page cache has the same state in separate invocations.
 
 `w -h` suppresses headers; use `w --help` for help. A positional operand selects
-a user. The former positional file interface is now explicit:
-`w --file FILE [USER]`. Private fixtures also set `BASHW_PROC_DIR` and
-`BASHW_DEV_DIR` to their process and terminal roots. Live accounting and the
-procps uptime header remain outside the qualified subset. Historical benchmark
-records retain their original invocation and timings; the current benchmark
-driver uses the explicit file interface.
+a user. The former positional file interface is now explicit: `w --file FILE
+[USER]`. Private fixtures also set `BASHW_PROC_DIR` and `BASHW_DEV_DIR` to their
+process and terminal roots. Sessions come from utmp only: on a system without
+`/var/run/utmp`, such as Debian 13, `w` prints its header and no session, where
+Debian's asks systemd-logind. `who` lists the sessions there. Historical
+benchmark records retain their original invocation and timings; the current
+benchmark driver uses the explicit file interface.
 
 `ar -r` retains unrelated members and their metadata when replacing or adding
-files; missing replacement inputs leave the archive intact. Empty symbol
-indexes are omitted. Automatic populated-index maintenance, thin/BSD archives
-and atomic recovery from a mid-write failure remain unqualified. `file`
-aligns labels across operands and reports filesystem errors on stdout with
-success by default; `-E` makes those errors fail. Its curated magic table is
-not a complete libmagic database. Ordinary descriptions use that table.
-Text also goes through file 5.46's rules for C, C++, Objective-C and Java
-source, makefiles, diffs, troff, TeX and LaTeX, SVG, gettext catalogues,
-mail and news, Python without `#!`, PHP, DOS batch files, M3U playlists,
-m4 macro files, JavaScript, FORTRAN, Lisp, assembler, SubRip and WebVTT
-subtitles and BibTeX, in libmagic's order, so a C file is
-`C source, ASCII text`, a patch `unified diff output text, 1st line ...`, a
-man page `troff or preprocessor input, ASCII text`, a Python module
-`Python script, ASCII text executable` and a Node module
-`JavaScript source, ASCII text` with or without an installed database.
-Windows `.reg` exports are `Windows Registry text (Win2K or above)`. Other
-text rules, such as Ruby or Perl modules without `#!`, are not in the table.
-Zip archives that are OpenDocument, EPUB or Office Open XML documents are
-named by file 5.46's archive and msooxml rules (`OpenDocument Text`,
-`EPUB document`, `Microsoft Word 2007+`) with their MIME types, Android
-packages by their first member (`Android package (APK), with
+files; missing replacement inputs leave the archive intact. Empty symbol indexes
+are omitted. Automatic populated-index maintenance, thin/BSD archives and atomic
+recovery from a mid-write failure remain unqualified. `file` aligns labels
+across operands and reports filesystem errors on stdout with success by default;
+`-E` makes those errors fail. Its curated magic table is not a complete libmagic
+database. Ordinary descriptions use that table. Text also goes through file
+5.46's rules for C, C++, Objective-C and Java source, makefiles, diffs, troff,
+TeX and LaTeX, Ruby, SVG, gettext catalogues, mail and news, Python without
+`#!`, PHP, DOS batch files, M3U playlists, m4 macro files, JavaScript, FORTRAN,
+Lisp, assembler, SubRip and WebVTT subtitles and BibTeX, in libmagic's order, so
+a C file is `C source, ASCII text`, a patch `unified diff output text, 1st line
+...`, a man page `troff or preprocessor input, ASCII text`, a Python module
+`Python script, ASCII text executable` and a Node module `JavaScript source,
+ASCII text` with or without an installed database. Windows `.reg` exports are
+`Windows Registry text (Win2K or above)`. Other text rules, such as those for
+Perl modules and POD, are not in the table. Zip archives that are OpenDocument,
+EPUB or Office Open XML documents are named by file 5.46's archive and msooxml
+rules (`OpenDocument Text`, `EPUB document`, `Microsoft Word 2007+`) with their
+MIME types, Android packages by their first member (`Android package (APK), with
 AndroidManifest.xml`, `..., with APK Signing Block`) and a JAR whose first
-member is `META-INF/MANIFEST.MF` as `Java archive data (JAR)`.
-An XML declaration followed by an XHTML doctype or an `html` element with a
-namespace is `XHTML document text (version 1.0)`, `application/xhtml+xml`,
-as in Debian's database; upstream file 5.46's `sgml` file leaves that rule
-unreachable, and the bashy-box file-magic payload compiles it reattached.
-BMP images, WAVE audio, Java class files and MIDI files carry the header
-fields file 5.46 prints (dimensions and depth, codec, bits, channels and
-rate, class file version, MIDI format, tracks and division). MPEG audio
-and AAC streams that start with a frame header, without an ID3 tag, are
-`MPEG ADTS, layer III, v1, 128 kbps, 44.1 kHz, JntStereo` and
-`MPEG ADTS, AAC, v4 LC, 44.1 kHz, stereo`. FLAC and Ogg Vorbis files
-carry their bits, channels, rate, sample count, bit rates and encoder
-(`FLAC audio bitstream data, 16 bit, stereo, 44.1 kHz, length unknown`,
-`Ogg data, Vorbis audio, stereo, 44100 Hz, ~128000 bps`); other Ogg
-codecs keep the shorter curated names.
-`file --mime`, `--mime-type`, `--mime-encoding`, `-l`, and `-k` read
-`/usr/lib/file/magic.mgc` or `/usr/share/misc/magic.mgc` when that database
-is installed. A path that is missing is skipped, not treated as a loaded
-database. When `MAGIC` is set and `-m` is omitted, that name is the database
-for descriptions and MIME queries. An explicit `-m` still selects its own file.
-`-f` and `--files-from` use that same default database.
+member is `META-INF/MANIFEST.MF` as `Java archive data (JAR)`. An XML
+declaration followed by an XHTML doctype or an `html` element with a namespace
+is `XHTML document text (version 1.0)`, `application/xhtml+xml`, as in Debian's
+database; upstream file 5.46's `sgml` file leaves that rule unreachable, and the
+bashy-box file-magic payload compiles it reattached. BMP images, WAVE audio,
+Java class files and MIDI files carry the header fields file 5.46 prints
+(dimensions and depth, codec, bits, channels and rate, class file version, MIDI
+format, tracks and division). MPEG audio and AAC streams that start with a frame
+header, without an ID3 tag, are `MPEG ADTS, layer III, v1, 128 kbps, 44.1 kHz,
+JntStereo` and `MPEG ADTS, AAC, v4 LC, 44.1 kHz, stereo`. FLAC and Ogg Vorbis
+files carry their bits, channels, rate, sample count, bit rates and encoder
+(`FLAC audio bitstream data, 16 bit, stereo, 44.1 kHz, length unknown`, `Ogg
+data, Vorbis audio, stereo, 44100 Hz, ~128000 bps`); other Ogg codecs keep the
+shorter curated names. `file --mime`, `--mime-type`, `--mime-encoding`, `-l`,
+and `-k` read `/usr/lib/file/magic.mgc` or `/usr/share/misc/magic.mgc` when that
+database is installed. A path that is missing is skipped, not treated as a
+loaded database. When `MAGIC` is set and `-m` is omitted, that name is the
+database for descriptions and MIME queries. An explicit `-m` still selects its
+own file. `-f` and `--files-from` use that same default database.
 
 Repeated `ed` substitutions now use the correct match offsets and preserve
 beginning-of-line anchors. `signal` handles Linux standard aliases and upper
@@ -303,8 +300,8 @@ entry. Device-node creation remains unqualified.
 `zcat` rejects empty input, preserves decoded bytes before checksum/length
 errors, and decodes concatenated gzip members with bounded buffers. It follows
 the reference's distinction between recoverable named-input errors and errors
-that stop later operands. Trailing non-member data and the wider gzip option
-interface remain outside its parity claim.
+that stop later operands. Data that is no member behind the last one gives a
+warning and status 2, as with GNU gzip.
 
 The `zlib` decoder also preserves decoded prefix bytes returned alongside an
 integrity error. Its codec fixtures distinguish round-trip-result comparisons
@@ -357,16 +354,16 @@ Closing an undrained stream retains a cache slot until shell exit, and failures
 can consume input. These are bounded Unicode contracts, not full grapheme or
 terminal-input parity.
 
-`wall -h` and `--help` print its own documentation without broadcasting.
-Invalid options and missing or invalid timeout arguments return status 1.
-Timeout values are parsed but synchronous terminal writes do not enforce a
-deadline. Broadcast behavior has no operational parity claim from these tests.
+`wall -h` and `--help` print its own documentation without broadcasting. Invalid
+options and missing or invalid timeout arguments return status 1. A terminal
+that takes nothing is given up after `--timeout` seconds. Broadcast behavior has
+no operational parity claim from these tests.
 
 `awk` honors assignments to `NR` and `FNR`, including compound updates and
-increments, and resets `FNR` for each named input file. Focused comparisons
-use GNU gawk and cover both expression evaluation paths. Existing differences
-in counters updated by explicit-file and command-pipe `getline`, and broader
-language and numeric limits, remain outside that claim.
+increments, and resets `FNR` for each named input file. Focused comparisons use
+GNU gawk and cover both expression evaluation paths. The counters agree also
+after `getline` from a file and from a command. Broader language and numeric
+limits remain outside that claim.
 
 `bc` treats bare operands as filenames, including missing paths and `-`.
 Expressions use `-e`, and explicit stdin uses `-f -`. Ordinary stdin/file runs
@@ -388,8 +385,9 @@ status 1, and repeated calls reset the selected algorithm and delimiter.
 `strptime` retains the platform C-library interface. Selected complete calendar
 dates are checked against Python; ISO week reconstruction, named timezone
 interpretation and non-C locales are outside that comparison. `realpath -q`
-retains its Bash-specific output suppression. These corrections do not add
-every GNU long option or qualify alternate account databases and filesystems.
+suppresses only messages, as GNU's does; together with `-a ARRAY` it also leaves
+out the output. These corrections do not add every GNU long option or qualify
+alternate account databases and filesystems.
 
 The custom interfaces have separate contracts. `fltexpr` recognizes `&&` and
 `||`; `bashbase64` preserves completed output before an invalid suffix.
@@ -435,8 +433,8 @@ its whitespace, leading-tag and URL-alphabet extensions remain documented.
 used, validates complete canonical UUIDs, truncates labels to 15 bytes with a
 warning, and reports usable bytes excluding the header page. Its selected
 util-linux comparisons use small zero-filled regular images and fixed UUIDs.
-Page sizes are restricted to powers of two from 2048 through 65536 bytes;
-only 4096-byte pages were exercised. Raw devices, swap activation, random UUID
+Page sizes are powers of two from 2048 bytes; 32 MiB, which util-linux takes, is
+refused. Only 4096-byte pages were exercised. Raw devices, swap activation, random UUID
 generation and I/O failure recovery remain unqualified.
 
 `ln` accepts `-n`/`-h` when replacing a symlink to a directory and returns a
@@ -448,9 +446,10 @@ standard input; the last `-f` or `-i` wins. Its bounded fixtures cover ordinary
 files and small recursive trees, without terminal or localized-prompt coverage.
 
 `zstd --no-content-size` omits the original size field in compressed frames.
-Its options must precede file operands. `utf8 slice` returns an empty string
-when a codepoint or grapheme start is at or beyond the end. `whatis` matches a case-insensitive prefix of the whatis line, as the
-installed man-db legacy backend does.
+Options may also follow the file operands. `utf8 slice` returns an empty string
+when a codepoint or grapheme start is at or beyond the end. `whatis` matches a
+case-insensitive prefix of the whatis line, as the installed man-db legacy
+backend does.
 
 `bashkmod weak-modules` creates usable relative links inside an explicitly
 selected module tree. Its tests use synthetic files and do not load modules.
@@ -485,15 +484,16 @@ including ordinary cancelled-string records. Independent `tic`/`tput` fixtures
 cover those records; this does not qualify every database or terminal operation.
 
 These are bounded interfaces, not complete implementations of every GNU option.
-`gzip` does not implement recursive traversal, listing statistics, `-N` filename
-restoration, or legacy compress formats; trailing non-gzip data is an error.
+`gzip` lists, recurses and restores names (`-l`, `-r`, `-N`) and reads files of
+`compress`; it does not write them, and there is no `compress` command.
 Compressed bytes need not match GNU gzip's compression choices.
 `tar` uses the existing pax engine: it reads GNU long-name and PAX headers,
 regular files, directories, symlinks, hard links and FIFO metadata. Creation
 preserves regular hardlinks across recursion and `-C` operands when member names
 do not conflict. Conflicting names can make a later hardlink bind to replacement
 data, matching GNU tar; source topology across such collisions is not preserved.
-Use `-S` for sparse files, `-P` for absolute names, and `-z` for gzip.
+Use `-S` for sparse files, `-P` for absolute names, and `-z`, `-j`, `-J` or
+`--zstd` for gzip, bzip2, xz or zstd.
 Compressed operations need room for a temporary archive.
 
 `tar -rf archive file...` (`--append`) adds files and directories. An existing
