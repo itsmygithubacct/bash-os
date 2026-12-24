@@ -26,6 +26,23 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C TZ=UTC\numask 022\nset +e +o pipefail\nr () { DPKG_ROOT=$PWD \"$@\" 2> err; echo \"rc=$?\"; cat etc/shells; }\nmkdir -p etc usr/bin; ln -s usr/bin bin; printf '# list\\n/bin/sh\\n\\n/bin/own # mine\\n' > etc/shells; chmod 640 etc/shells\nmkdir -p var/lib usr/share/debianutils/shells.d; P=usr/share/debianutils/shells.d; echo /bin/sh > usr/share/debianutils/shells\nu () { echo \"-- $*\"; r update-shells \"$@\"; [ ! -e var/lib/shells.state ] || cat var/lib/shells.state; }\nu; printf '# c\\n/bin/zsh\\n' > $P/zsh; echo /usr/bin/dash > $P/dash; u --no-act --verbose; u --verbose; u --verbose; printf '/bin/sh\\n/bin/own\\n/usr/bin/dash\\n' > etc/shells; u --verbose; rm $P/dash; u --verbose; u -x; update-shells --root \"$PWD\" --verbose; echo $?; rm -r etc usr bin var err"
+    },
+    {
+      "id": "after-a-kill",
+      "kind": "contract",
+      "purpose": "A state file that was left half written is no hindrance, a list that is being changed is.",
+      "script": "export LC_ALL=C TZ=UTC\nset +e +o pipefail\numask 022; mkdir -p etc var/lib usr/share/debianutils/shells.d; export DPKG_ROOT=$PWD; echo /bin/sh > usr/share/debianutils/shells; echo /bin/sh > etc/shells; echo /opt/n > usr/share/debianutils/shells.d/n\necho half > var/lib/shells.state.tmp; update-shells; echo $?; cat etc/shells; : > etc/shells.tmp; echo /opt/m > usr/share/debianutils/shells.d/m; update-shells 2> err; echo $?; cat etc/shells; rm etc/shells.tmp; update-shells; echo $?; cat etc/shells; ls -A etc; ls -A var/lib; rm -r etc var usr err",
+      "requires": [
+        "update-shells",
+        "mkdir",
+        "cat",
+        "rm",
+        "ls"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "stdout": "0\n/bin/sh\n/opt/n\n1\n/bin/sh\n/opt/n\n0\n/bin/sh\n/opt/n\n/opt/m\nshells\nshells.state\nshells.state.tmp\n"
     }
   ]
 }

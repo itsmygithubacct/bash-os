@@ -26,6 +26,23 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C TZ=UTC\numask 022\nset +e +o pipefail\nr () { DPKG_ROOT=$PWD \"$@\" 2> err; echo \"rc=$?\"; cat etc/shells; }\nmkdir -p etc usr/bin; ln -s usr/bin bin; printf '# list\\n/bin/sh\\n\\n/bin/own # mine\\n' > etc/shells; chmod 640 etc/shells\nprintf '/bin/zsh\\n/usr/bin/zsh\\n/bin/zsh5\\n/bin/zsh\\n' >> etc/shells; r remove-shell /bin/zsh; r remove-shell /nosuch /usr/bin/sh; r remove-shell > /dev/null; echo $?; stat -c %a etc/shells; rm -r etc usr bin err"
+    },
+    {
+      "id": "at-once",
+      "kind": "contract",
+      "purpose": "What ends with 0 is out of the list, also when many are at work.",
+      "script": "export LC_ALL=C TZ=UTC\nset +e +o pipefail\numask 022; mkdir etc; echo /bin/sh > etc/shells; export DPKG_ROOT=$PWD\nfor i in {1..24}; do echo /opt/s$i; done >> etc/shells; for i in {1..24}; do { remove-shell /opt/s$i 2> /dev/null; echo $? > r$i; } & done; wait\nfor i in {1..24}; do if read -r r < r$i && [ $r = 0 ] && grep -qx /opt/s$i etc/shells; then echo \"kept $i\"; fi; done; ls -A etc; rm -r etc r*",
+      "requires": [
+        "remove-shell",
+        "mkdir",
+        "grep",
+        "ls",
+        "rm"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "stdout": "shells\n"
     }
   ]
 }

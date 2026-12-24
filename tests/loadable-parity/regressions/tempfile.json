@@ -23,6 +23,21 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C TZ=UTC\numask 022\nset +e +o pipefail\nmkdir t; unset TMPDIR\nr () { f=$(tempfile \"$@\" 2> err); echo \"rc=$?\"; [ -z \"$f\" ] || { stat -c %a:%s \"$f\"; g=${f##*/}; h=${g%.x}; echo \"${f%/*} ${#g} ${h%??????} ${g##*.}\" | while read -r a b c d; do case $d in x) ;; *) d=- ;; esac; echo \"${a##*/} $b $c $d\"; done; rm -f \"$f\"; }; }\nr -d t; r -d t -p abc -s .x; r -d t -m 640; r --directory=t --prefix=q --mode=4711 --suffix=.x; r -d t extra; r -m 9; r -x; r -n; TMPDIR=t r -d nosuch; r -d t -p a/b\ntempfile -n t/given 2> err; echo $?; tempfile -n t/given 2> err; echo $?; rm -r t err"
+    },
+    {
+      "id": "mode-and-folder",
+      "kind": "parity",
+      "purpose": "With a name, the mode is less the umask. A folder that is not there is an error.",
+      "script": "export LC_ALL=C TZ=UTC\nset +e +o pipefail\nunset TMPDIR; for u in 077 022 000; do umask $u; for m in 666 4711 600; do tempfile -n x -m $m 2> err; echo $?; stat -c %a x; rm -f x; done; done; umask 022\nfor d in no/such err; do tempfile -d $d > out 2> err2; echo $?; cat out; done; TMPDIR=no/such tempfile 2> err2; echo $?; TMPDIR=no/such tempfile -d . 2> err2; echo $?; rm -f err err2 out",
+      "requires": [
+        "tempfile",
+        "stat",
+        "rm",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

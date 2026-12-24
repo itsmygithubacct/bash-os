@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "temp-files.h"
@@ -107,27 +108,55 @@ es_other_name (const char *root, const char *shell)
     return savestring (other);
 }
 
-/* Put L in the place of FILE, by way of FILE.tmp, which keeps two of these
-   commands from working at the same time. The mode and the owner stay; a new
+/* Only one of these commands at a time changes FILE: who has made FILE.tmp,
+   whose name goes into LOCK. It is taken before FILE is read, or a change of
+   another command would be lost, and kept to the end. Another one that is at
+   work is waited for a little; a file left by one that was killed stays. */
+static int
+es_lock (const char *file, char *lock)
+{
+    sigset_t before;
+    struct timespec pause = { 0, 20000000 };
+    int fd = -1;
+    if (es_path (lock, file, ".tmp") == 0)
+        for (int i = 0; ; i++) {
+            bos_temp_hold (&before);
+            fd = open (lock, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+            int error = errno;
+            if (fd >= 0) bos_temp_add (AT_FDCWD, lock);
+            sigprocmask (SIG_SETMASK, &before, NULL);
+            errno = error;
+            if (fd >= 0 || error != EEXIST || i == 100) break;
+            nanosleep (&pause, NULL);
+            QUIT;
+        }
+    if (fd >= 0) {
+        close (fd);
+        return 0;
+    }
+    if (errno == EEXIST)
+        builtin_error ("%s is there: another command is changing %s, or one was ended before it was done", lock, file);
+    else builtin_error ("cannot write %s: %s", file, strerror (errno));
+    return -1;
+}
+
+static void
+es_unlock (const char *lock)
+{
+    unlink (lock);
+    bos_temp_done (lock);
+}
+
+/* Put L in the place of FILE in one step. The mode and the owner stay; a new
    file gets MODE. */
 static int
 es_replace (const char *file, const struct es_lines *l, mode_t mode)
 {
     char temp[PATH_MAX];
     struct stat st;
-    sigset_t before;
-    if (es_path (temp, file, ".tmp") < 0) goto failed;
-    int there = stat (file, &st) == 0;
-    bos_temp_hold (&before);
-    int fd = open (temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600), error = errno;
-    if (fd >= 0) bos_temp_add (AT_FDCWD, temp);
-    sigprocmask (SIG_SETMASK, &before, NULL);
-    if (fd < 0) {
-        errno = error;
-        if (error != EEXIST) goto failed;
-        builtin_error ("%s is there: another command is changing %s, or one was ended before it was done", temp, file);
-        return -1;
-    }
+    int fd = -1;
+    if (es_path (temp, file, ".XXXXXX") < 0 || (fd = bos_temp_open (temp)) < 0) goto failed;
+    int there = stat (file, &st) == 0, error;
     FILE *out = fdopen (fd, "w");
     int bad = !out;
     for (size_t i = 0; !bad && i < l->n; i++) bad = fprintf (out, "%s\n", l->v[i]) < 0;
@@ -152,7 +181,7 @@ es_change (WORD_LIST *list, int add)
 {
     struct es_lines have = { 0 };
     const char *root = es_root ();
-    char file[PATH_MAX];
+    char file[PATH_MAX], lock[PATH_MAX];
     int changed = 0, rc = EXECUTION_FAILURE;
 
     if (!list) {
@@ -165,8 +194,13 @@ es_change (WORD_LIST *list, int add)
             builtin_error ("'%s' is not the full name of a shell", w->word->word);
             return EXECUTION_FAILURE;
         }
-    if (es_path (file, root, "/etc/shells") < 0 || es_read (file, &have) < 0) {
-        builtin_error ("cannot read %s/etc/shells: %s", root, strerror (errno));
+    if (es_path (file, root, "/etc/shells") < 0) {
+        builtin_error ("%s/etc/shells: %s", root, strerror (errno));
+        return EXECUTION_FAILURE;
+    }
+    if (es_lock (file, lock) < 0) return EXECUTION_FAILURE;
+    if (es_read (file, &have) < 0) {
+        builtin_error ("cannot read %s: %s", file, strerror (errno));
         goto done;
     }
     for (WORD_LIST *w = list; w; w = w->next) {
@@ -192,6 +226,7 @@ es_change (WORD_LIST *list, int add)
     }
     if (!changed || es_replace (file, &have, 0644) == 0) rc = EXECUTION_SUCCESS;
 done:
+    es_unlock (lock);
     es_free (&have);
     return rc;
 }

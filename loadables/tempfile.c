@@ -26,10 +26,8 @@ tempfile_make (const char *dir, const char *prefix, const char *suffix, const ch
         }
     } else {
         const char *own = get_string_value ("TMPDIR");
-        struct stat st;
         if (own && *own) dir = own;
-        else if (!dir || stat (dir, &st) < 0 || !S_ISDIR (st.st_mode) || access (dir, W_OK | X_OK) < 0)
-            dir = "/tmp";
+        else if (!dir || !*dir) dir = "/tmp";
         size_t len = strlen (dir);
         while (len > 1 && dir[len - 1] == '/') len--;
         int n = snprintf (path, sizeof path, "%.*s/%sXXXXXX%s", (int) len, dir, prefix, suffix);
@@ -44,7 +42,8 @@ tempfile_make (const char *dir, const char *prefix, const char *suffix, const ch
         }
         name = path;
     }
-    if (fchmod (fd, mode) < 0) {
+    /* A file with a name that was given has got the mode less the umask. */
+    if (name == path && fchmod (fd, mode) < 0) {
         builtin_error ("cannot set the mode of '%s': %s", name, strerror (errno));
         close (fd);
         unlink (name);

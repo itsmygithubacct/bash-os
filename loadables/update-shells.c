@@ -45,14 +45,18 @@ static int
 us_update (const char *root, int no_act, int verbose)
 {
     struct es_lines have = { 0 }, state = { 0 }, want = { 0 }, keep = { 0 };
-    char etc[PATH_MAX], list[PATH_MAX], dir[PATH_MAX], saved[PATH_MAX];
+    char etc[PATH_MAX], list[PATH_MAX], dir[PATH_MAX], saved[PATH_MAX], lock[PATH_MAX];
     struct dirent **names = NULL;
-    int n = -1, rc = EXECUTION_FAILURE, changed = 0;
+    int n = -1, rc = EXECUTION_FAILURE, changed = 0, locked = 0;
     const char *wrong = "/etc/shells";
 
     if (es_path (etc, root, "/etc/shells") < 0 || es_path (list, root, US_LIST) < 0
         || es_path (dir, root, US_LIST ".d") < 0 || es_path (saved, root, US_STATE) < 0)
         goto unreadable;
+    if (!no_act) {
+        if (es_lock (etc, lock) < 0) return EXECUTION_FAILURE;
+        locked = 1;
+    }
     if (es_read (etc, &have) < 0) {
         /* A system without the list starts with the one of the package. */
         if (errno != ENOENT) goto unreadable;
@@ -94,6 +98,7 @@ us_update (const char *root, int no_act, int verbose)
 unreadable:
     builtin_error ("cannot read %s%s: %s", root, wrong, strerror (errno));
 done:
+    if (locked) es_unlock (lock);
     for (int i = 0; i < n; i++) free (names[i]);
     free (names);
     es_free (&have), es_free (&state), es_free (&want), es_free (&keep);

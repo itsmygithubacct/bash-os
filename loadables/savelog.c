@@ -72,12 +72,14 @@ static int
 sl_dress (const struct sl_job *job, const char *path)
 {
     struct stat st;
+    int rc = 0;
     if (stat (path, &st) < 0) return sl_fail (1, "%s: %s", path, strerror (errno));
     if ((job->uid != (uid_t) -1 || job->gid != (gid_t) -1) && chown (path, job->uid, job->gid) < 0)
-        return sl_fail (1, "cannot change the owner of %s: %s", path, strerror (errno));
+        rc = sl_fail (1, "cannot change the owner of %s: %s", path, strerror (errno));
+    /* Also when the owner stays: it may take the reading from others. */
     if (job->mode && chmod (path, bos_mode_adjust (st.st_mode, 0, job->umask, job->mode, NULL)) < 0)
-        return sl_fail (1, "cannot change the mode of %s: %s", path, strerror (errno));
-    return 0;
+        rc = sl_fail (1, "cannot change the mode of %s: %s", path, strerror (errno));
+    return rc;
 }
 
 static int
@@ -161,6 +163,11 @@ sl_file (const struct sl_job *job, const char *file)
     else n = snprintf (roll, sizeof roll, "%.*s%s%s", slash ? (int) (slash - file + 1) : 0, file,
                        slash && !job->roll ? "." : "", job->roll ? job->roll : slash ? "" : ".");
     if (n < 0 || (size_t) n + strlen (base) + 2 > sizeof roll) return sl_fail (5, "the name of %s is too long", file);
+    if (!there) {
+        char folder[PATH_MAX];
+        snprintf (folder, sizeof folder, "%.*s.", slash ? (int) (slash - file + 1) : 0, file);
+        if (access (folder, W_OK | X_OK) < 0) return sl_fail (4, "cannot make %s: %s", file, strerror (errno));
+    }
     if (job->roll && mkdir (roll, 0777) < 0 && errno != EEXIST)
         return sl_fail (5, "cannot make the folder %s: %s", roll, strerror (errno));
     if (access (roll, W_OK | X_OK) < 0) return sl_fail (7, "the folder %s is not writable", roll);
@@ -312,7 +319,6 @@ savelog_builtin (WORD_LIST *list)
         for (int i = 0; i < g.noperands; i++) {
             int status = sl_file (&job, g.operands[i]);
             if (status) rc = status;
-            if (status > 1) break;
         }
     }
     free (job.mode);
