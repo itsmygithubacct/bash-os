@@ -15,6 +15,15 @@
 
 void builtin_error (const char *format, ...) { (void) format; }
 
+/* Bash's allocator, which the library uses for its lock files. */
+void *
+xmalloc (size_t n)
+{
+    void *p = malloc (n ? n : 1);
+    if (!p) abort ();
+    return p;
+}
+
 int
 LLVMFuzzerTestOneInput (const uint8_t *data, size_t size)
 {
