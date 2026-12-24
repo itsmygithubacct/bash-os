@@ -31,6 +31,7 @@ ACCOUNTS = {        # name: password field, expiry day, shell
     "tester": ("*", "", "/bin/bash"), "locked": ("!$6$salt$hash", "", "/bin/bash"), "nopass": ("!", "", "/bin/bash"), "keyonly": ("!*", "", "/bin/bash"),
     "gone": ("*", TODAY - 1, "/bin/bash"), "today": ("*", TODAY, "/bin/bash"), "zero": ("*", 0, "/bin/bash"),
     "closed": ("*", "", "/usr/sbin/nologin"), "true": ("*", "", "/bin/true"), "noshell": ("*", "", "/no/such/shell"), "odd": ("*", "", f"{W}/odd-shell"),
+    "narrow": ("*", "", "/bin/rbash"),
 }
 
 
@@ -369,6 +370,13 @@ def environment(binary):
         yield "values", [have.get(n) for n in ("HOME", "USER", "LOGNAME", "SHELL", "MAIL")], [f"{W}/tester", "tester", "tester", "/bin/bash", "/var/mail/tester"]
         for name in "HOME", "PATH", "USER", "SSH_CLIENT":
             yield f"{name} from the client", server.ssh(f'[ "${name}" = sent ] || echo kept', "-o", f"SetEnv={name}=sent")[1], "kept"
+        # The PATH of a restricted account is set in its profile, which only a login shell reads.
+        for user in "tester", "narrow":
+            (W / user / ".bash_profile").write_text("PATH=/only/this; echo profile\n")
+            out = server.ssh("", "-T", user=user, text="shopt -q login_shell; echo $? $0 $PATH; cd / && echo out\n")[1].split("\n")
+            yield f"login shell of {user}", out[-3 if user == "tester" else -2:], ["profile", f"0 -{'bash' if user == 'tester' else 'rbash'} /only/this"] + ["out"] * (user == "tester")
+            yield f"command of {user}", server.ssh("shopt -q login_shell; echo $? $0", user=user)[1], f"1 {'bash' if user == 'tester' else 'rbash'}"
+            (W / user / ".bash_profile").unlink()
         yield "with a terminal", server.ssh('echo "$TERM ${SSH_TTY%/*}"', "-tt", term="vt220")[1], "vt220 /dev/pts"
 
 
@@ -376,7 +384,7 @@ def subsystems(binary):
     """A subsystem program is started by the shell of the account, which may refuse."""
     config = "Subsystem sftp /usr/lib/openssh/sftp-server\nSubsystem say printf '%s,' one 'two three' $USER\nSubsystem in internal-sftp"
     with Server(binary, config) as server:
-        for user, want in ("tester", (0, 0, "one,two three,tester,", 0)), ("closed", (1, 1, None, 0)), ("odd", (1, 1, "", 1)), ("true", (1, 1, "", 0)):
+        for user, want in ("tester", (0, 0, "one,two three,tester,", 0)), ("closed", (1, 1, None, 0)), ("odd", (1, 1, "", 1)), ("narrow", (1, 0, "one,two three,narrow,", 0)), ("true", (1, 1, "", 0)):
             have = [int(server.ssh("", "-b", "-", *more, user=user, program="sftp", text="pwd\n")[0] > 0) for more in ([], ["-s", "in"])]
             say = server.ssh("say", "-s", user=user)[1] if want[2] is not None else None
             run = int(server.ssh("echo in", user=user)[1] != "in")
@@ -385,7 +393,7 @@ def subsystems(binary):
     if binary and not os.path.exists("/usr/lib/sftp-server"):
         # Our own server takes the place of the missing program, but only for whom it could have been run.
         with Server(binary, "Subsystem sftp /usr/lib/sftp-server") as server:
-            for user, want in ("tester", 0), ("closed", 1), ("odd", 1):
+            for user, want in ("tester", 0), ("closed", 1), ("odd", 1), ("narrow", 1):
                 yield f"{user}, program missing", int(server.ssh("", "-b", "-", user=user, program="sftp", text="pwd\n")[0] > 0), want
 
 
