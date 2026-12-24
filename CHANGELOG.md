@@ -7,6 +7,10 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `ssh` with a `ProxyCommand` that closes only its output, or only its input, and goes on running waited for ever. The connection is over then, and `ssh` ends with 255.
+- `ssh -O stop`: the master ends when its last session is over. It stayed for ever, without a socket to reach it.
+- `x=$(ssh -fN HOST > /dev/null 2>&1)`, the same with `-M` or `ControlPersist`, and with `-J`, waited until the `ssh` in the background ended, as that kept what the shell had put aside for the redirection.
+- `ssh` says `Connection to HOST closed by remote host.` with every `LogLevel`, as OpenSSH does.
 - git checkout, restore, rm, add, commit and stash with the name of a file that looks like a pattern, such as `[id].tsx`, leave the later files alone that the pattern fits too, such as `d.tsx`.
 - `git status` with very many files staged and not committed yet is fast: 100,000 took a minute, and take under a second.
 - `git remote show` tells what a push would do from what the far end has now. It went by the last fetch, so it said `fast-forwardable` after somebody else had pushed, and it listed branches the far end does not have. A tree or a file fetched by its id is marked `not-for-merge` in FETCH_HEAD.

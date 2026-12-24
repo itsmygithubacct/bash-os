@@ -52,6 +52,14 @@ assert not folder.is_dir() or not os.listdir(folder), 'the real ~/.ssh is in sig
 checks = 0
 
 
+def lives(pid):
+    """A process that has ended may still wait to be asked for."""
+    try:
+        return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z'
+    except FileNotFoundError:
+        return False
+
+
 def check(condition, *context):
     global checks
     assert condition, context
@@ -194,6 +202,49 @@ open(sys.argv[2], 'w').close()
                       got.returncode, len(got.stdout), got.stderr[-300:])
             except subprocess.TimeoutExpired:
                 check(False, 'ssh and its ProxyCommand wait for each other')
+        # A relay that closes one of its ends in the middle and stays: that
+        # is the end of the connection, not something to wait for
+        (tmp/'half').write_text("""import os, select, socket, sys, time
+s = socket.create_connection(('127.0.0.1', int(sys.argv[1])))
+gone, seen = int(sys.argv[2]), 0
+while seen < 1000000:
+    for f in select.select([0, s], [], [])[0]:
+        data = os.read(0, 65536) if f == 0 else s.recv(65536)
+        if f == 0:
+            s.sendall(data)
+        else:
+            os.write(1, data)
+        if (f == 0) == (gone == 0):
+            seen += len(data)
+os.close(gone)
+time.sleep(60)
+""")
+        for end, command in ((1, f'head -c {big} /dev/zero; exit 3'), (0, 'cat > /dev/null; exit 3')):
+            try:
+                with open(tmp/'in', 'rb') as given:
+                    got = shell(through, f"'{sys.executable}' -I '{tmp}/half' %p {end}", command, stdin=given)
+                check(got.returncode == 255, 'a ProxyCommand that closed', end, got.returncode, got.stderr[-300:])
+            except subprocess.TimeoutExpired:
+                check(False, 'ssh waits for a ProxyCommand that closed', end)
+        # A master that was told to stop takes no more sessions, brings those
+        # that it has to their end, and ends with the last
+        there = ('-F none -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o IdentitiesOnly=yes '
+                 '-o LogLevel=ERROR -i "$3" -p "$1" -l "$2" -S "$4"')
+        for start in ('-M -fN', '-M -o ControlPersist=yes'):
+            path = tmp/'stopped'
+            got = shell(f'ssh {there} {start} 127.0.0.1 {"" if "N" in start else "true"} < /dev/null > /dev/null 2>&1; '
+                        f'ssh {there} -O check h 2>&1', path)
+            check(b'pid=' in got.stdout, start, 'runs', got.stdout, got.stderr[-300:])
+            master = int(got.stdout.split(b'pid=')[1].split(b')')[0])
+            got = shell(f'ssh {there} h "echo a; sleep 1.5; echo b; exit 4" < /dev/null & sleep .7; '
+                        f'ssh {there} -O stop h 2> /dev/null; echo "stop $?"; wait $!; echo "end $?"', path)
+            check(got.stdout == b'a\nstop 0\nb\nend 4\n', start, 'and -O stop', got.stdout, got.stderr[-300:])
+            deadline = time.monotonic() + 10
+            while (left := lives(master)) and time.monotonic() < deadline:
+                time.sleep(.02)
+            if left:
+                os.kill(master, signal.SIGTERM)
+            check(not left, start, 'stays after -O stop and its last session')
     finally:
         if server.poll() is None:
             os.killpg(server.pid, signal.SIGTERM)
