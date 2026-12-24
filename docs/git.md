@@ -621,8 +621,8 @@ a command, it opens the manual page for it, `git-<command>`, as git does — and
 anything that is not a command it looks for as one of git's guides,
 `git<name>`, which is git's rule too, but `git help git` finds no page here.
 The page comes from whatever this build's `man` can find and show. `git help -a`
-prints the same list as `git help`; `-g`, `-c` and the other lists of git are not
-there. `git <command> --help` does not open the page as git does: it prints the
+prints the same list as `git help`, and so does `-g`; `-c` and the other lists of
+git are not there. `git <command> --help` does not open the page as git does: it prints the
 usage or says that the option is unknown, so ask for `git help <command>`.
 
 An automatic merge that runs into a conflict leaves `AUTO_MERGE` behind in
@@ -682,8 +682,11 @@ Ref changes are made under a `.lock` file and append a reflog entry first;
 when that cannot be written, the ref does not move. So git reads what bash-os writes and the other way round.
 
 An option this build does not have is refused, never silently ignored: with
-129 and the usage, or with 128 and a message that names it. A command it does
-not have ends with 1, as git's does.
+129 and the usage, or with 128 and a message that names it. The exceptions
+are options of `gc` and `repack` that only say how to pack, such as
+`--aggressive`, `--window=`, `--write-bitmap-index` or `--max-pack-size=`: they
+are taken and change nothing. `clone --filter=` warns and fetches everything. A
+command it does not have ends with 1, as git's does.
 
 `git config` reads and writes the files git reads and writes, with its options
 (`--get`, `--unset`) and with its verbs (`get`, `set`). `--type` reads a value
@@ -1011,8 +1014,9 @@ accepted and changes nothing.
 
 Where gc leaves the store is not where git leaves it. git puts recent
 unreachable objects into a cruft pack; here they stay loose until they
-are old enough for prune to take them. git also packs the loose refs and
-writes a commit-graph, and this build does neither. What the repository
+are old enough for prune to take them. git also writes a commit-graph, a
+reverse index and, in a bare repository, a bitmap, and this build none of
+them. What the repository
 holds afterwards is the same either way, which is what the parity
 scenario compares.
 
@@ -1027,7 +1031,7 @@ What a head is, `fsck` takes from git: the refs, HEAD, the index, and the
 reflogs. Two of the index's extensions count as well — the sides of a
 conflict that was resolved, and the trees it has already worked out for
 what it holds — so a repository shared with real git is read the way git
-reads it. This build's own index does not write either extension, so an
+reads it. The `git` here writes neither extension, so an
 object held only by one of them can appear here where git left it.
 
 Two things about `fsck` are not git's. The order is one: git lists
@@ -2436,27 +2440,40 @@ met most often:
   `checkout -p`, `stash -p`, `clean -i`
 - `checkout -m` and `switch -m` on the way to another branch, and
   `checkout --recurse-submodules`
-- `rebase` with `--apply`, `--signoff` or the options for dates
+- `checkout -m <path>` for a conflict that is already resolved: it says `Updated 0
+  paths from the index`, where git brings the conflict back
+- `rebase` with `--apply`, `--signoff` or the options for dates, and
+  `--rebase-merges` together with `--root`
+- `pull --rebase=interactive`
 - `merge` of several commits at once, or with `-S`
 - `apply` with `-3`, `-v`, `-C<n>`, `--whitespace=`, `--directory=`, `--reject`,
   `--recount`, `--include=` or `--exclude=`, and `am --reject`
-- `log` with `--simplify-merges`, `--decorate-refs=`, `--remerge-diff` or
-  `--use-mailmap`
-- `git -P`, `--bare`, `--exec-path`, `--namespace=`, `--no-optional-locks`,
-  `--literal-pathspecs` and the others like it
+- `log` with `--simplify-merges`, `--decorate-refs=`, `--remerge-diff`,
+  `--stdin` or `--use-mailmap`
+- in front of the command: `-P`, `--bare`, `--exec-path`, `--namespace=`,
+  `--config-env=`, `--no-optional-locks`, `--no-replace-objects`,
+  `--attr-source=`, `--literal-pathspecs` and the others like it
 - `archive --remote=`, `--add-file`, `--mtime`, and a zip archive of 4 GiB or more
 
-These commands of git are not here: `check-mailmap`, `check-ref-format`,
-`commit-graph`, `daemon`, `difftool`, `fast-export`, `fast-import`,
-`filter-branch`, `hook`, `interpret-trailers`, `maintenance`, `merge-tree`,
-`mergetool`, `mktag`, `mktree`, `multi-pack-index`, `range-diff`, `refs`,
-`replace`, `request-pull`, `rerere`, `show-branch`, `stripspace`,
-`update-server-info`, `version`, and a few that only git's own scripts use.
+These commands of git are not here: `bugreport`, `check-mailmap`,
+`check-ref-format`, `column`, `commit-graph`, `daemon`, `diagnose`, `difftool`,
+`fast-export`, `fast-import`, `fetch-pack`, `filter-branch`, `fmt-merge-msg`,
+`for-each-repo`, `get-tar-commit-id`, `hook`, `http-backend`, `imap-send`,
+`init-db`, `instaweb`, `interpret-trailers`, `mailinfo`, `mailsplit`,
+`maintenance`, `merge-index`, `merge-tree`, `mergetool`, `mktag`, `mktree`,
+`multi-pack-index`, `pack-redundant`, `prune-packed`, `quiltimport`,
+`range-diff`, `refs`, `replace`, `replay`, `request-pull`, `rerere`,
+`send-pack`, `show-branch`, `show-index`, `stage`, `stripspace`, `subtree`,
+`unpack-file`, `update-server-info`, `upload-archive`, `version`, and those
+that only git itself starts, such as `remote-https` or `merge-recursive`.
+`git --version` is there, `git add` does what `stage` does, and `git init`
+what `init-db` does.
 
 Three things git writes beside a pack are not written here: the reverse
 index (`.rev`), a bitmap index, and the cruft pack git puts recent
-unreachable objects into. Nor is the commit-graph. Nothing reads any of them that this build cannot answer
-another way, and git rebuilds them when it wants them.
+unreachable objects into. Nor is the commit-graph. But for the
+cruft pack they hold nothing that is not in the packs, and git makes them again
+when it wants them.
 
 `git sparse-checkout set <folder>...` has only those folders in the working
 tree, with the files of the folders above them; `add` takes more in, `disable`
@@ -2478,6 +2495,3 @@ named by SHA-256 is refused rather than half read. `git://` is not spoken
 at all, and neither is dumb HTTP. Reftable, partial clones, the split index and
 an index of version 4 are outside what this port set out to do. An OpenPGP
 signature is made by the program `gpg` where there is one, but not checked.
-
-The plan, including what each phase must match, is in the implementation
-document for the port.
