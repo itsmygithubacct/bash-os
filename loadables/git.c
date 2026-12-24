@@ -35882,8 +35882,8 @@ git_attr_open (git_context *ctx, const char *path, int cached,
             if (f) return f;
         }
     }
-    for (size_t i = 0; i < count; i++) {
-        if (strcmp (entries[i].path, path)) continue;
+    for (size_t i = git_index_place (entries, count, path);
+         i < count && !strcmp (entries[i].path, path); i++) {
         char hex[41];
         enum bgit_type type;
         unsigned char *data = NULL;
