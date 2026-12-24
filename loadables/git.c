@@ -5989,7 +5989,9 @@ enum git_paint {
     PAINT_CURRENT, PAINT_LOCAL, PAINT_REMOTE, PAINT_UPSTREAM, PAINT_PLAIN,
     PAINT_WORKTREE,
     PAINT_REF_BRANCH, PAINT_REF_REMOTE, PAINT_REF_TAG, PAINT_REF_STASH, PAINT_REF_GRAFTED,
-    PAINT_REF_HEAD
+    PAINT_REF_HEAD,
+    PAINT_CONTEXT_DIM, PAINT_OLD_DIM, PAINT_NEW_DIM,
+    PAINT_CONTEXT_BOLD, PAINT_OLD_BOLD, PAINT_NEW_BOLD
 };
 
 static struct {
@@ -6023,6 +6025,12 @@ static struct {
     [PAINT_REF_STASH] = { "color.decorate.stash", "\033[1;35m" },
     [PAINT_REF_GRAFTED] = { "color.decorate.grafted", "\033[1;34m" },
     [PAINT_REF_HEAD] = { "color.decorate.head", "\033[1;36m" },
+    [PAINT_CONTEXT_DIM] = { "color.diff.contextDimmed", "\033[2m" },
+    [PAINT_OLD_DIM] = { "color.diff.oldDimmed", "\033[2;31m" },
+    [PAINT_NEW_DIM] = { "color.diff.newDimmed", "\033[2;32m" },
+    [PAINT_CONTEXT_BOLD] = { "color.diff.contextBold", "\033[1m" },
+    [PAINT_OLD_BOLD] = { "color.diff.oldBold", "\033[1;31m" },
+    [PAINT_NEW_BOLD] = { "color.diff.newBold", "\033[1;32m" },
 };
 
 static int git_painting;                  /* are colours shown at all? */
@@ -22200,6 +22208,7 @@ git_cmd_shortlog (git_context *ctx, WORD_LIST *args)
 /* ---- format-patch ------------------------------------------------------ */
 
 #include "git-format-patch.h"
+#include "git-range-diff.h"
 
 /* How well PATH fits SPEC: 0 not at all, 1 as something inside the directory
    it names, 2 as a pattern, 3 as the name itself. */
@@ -37180,6 +37189,7 @@ static const struct {
     { "prune",        git_cmd_prune },
     { "pull",         git_cmd_pull },
     { "push",         git_cmd_push },
+    { "range-diff",   git_cmd_range_diff },
     { "read-tree",    git_cmd_read_tree },
     { "rebase",       git_cmd_rebase },
     { "receive-pack", git_cmd_receive_pack },

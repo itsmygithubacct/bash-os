@@ -138,6 +138,12 @@ git apply        [--check] [--stat] [--numstat] [--summary] [--apply] [-R] [-p<n
 git grep         [-i] [-n] [-l | -L] [-c] [-h] [-w] [-v] [-a] [-I] [-E | -F]
                  [--textconv] [-e <pattern>] [--cached | --untracked] [<pattern>] [<tree-ish>]
                  [-- <path>...]
+git range-diff   [-p | -s | --stat | --shortstat | --name-only]
+                 [--creation-factor=<percent>] [--[no-]dual-color]
+                 [--left-only | --right-only] [--[no-]notes[=<ref>]]
+                 (<old base>..<old tip> <new base>..<new tip> |
+                 <old tip>...<new tip> | <base> <old tip> <new tip>)
+                 [[--] <path>...]
 git shortlog     [-n] [-s] [-e] [-c] [-<number>] [--skip=<n>] [--no-merges]
                  [--group=(author | committer)] [--first-parent] [--all]
                  [<revision range>] [-- <path>...]
@@ -746,6 +752,16 @@ together, `--from` sends them in your name and keeps the author in the text, and
 `--base` says what they were made for. The `format.*` settings of git are kept
 to. `--interdiff`, `--range-diff`, `--graph` and `-B` are not there, and are
 refused.
+
+`git range-diff` compares two versions of a series of commits, say before and
+after a rebase: `=` stands between two that are the same, `!` between two that
+differ, with the difference of their patches below, and `<` or `>` marks one
+that is only in the old or the new series. Commits belong together so that the
+differences between them are the least in all; with a higher
+`--creation-factor` less similar ones are taken for a pair. Git misses the
+least now and then when the old series is the longer one, and pairs others.
+Of the forms of output `-p`, `-s`, `--stat`, `--shortstat` and `--name-only`
+are there.
 
 `git diff -R` shows a change as it would be to undo — the two sides swap,
 and so do the letters in front of the paths — and `--no-prefix` leaves
@@ -2449,7 +2465,7 @@ met most often:
 These commands of git are not here: `check-mailmap`, `check-ref-format`,
 `commit-graph`, `daemon`, `difftool`, `fast-export`, `fast-import`,
 `filter-branch`, `hook`, `interpret-trailers`, `maintenance`, `merge-tree`,
-`mergetool`, `mktag`, `mktree`, `multi-pack-index`, `range-diff`, `refs`,
+`mergetool`, `mktag`, `mktree`, `multi-pack-index`, `refs`,
 `replace`, `request-pull`, `rerere`, `show-branch`, `stripspace`,
 `update-server-info`, `version`, and a few that only git's own scripts use.
 

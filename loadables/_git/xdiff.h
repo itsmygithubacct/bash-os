@@ -140,4 +140,7 @@ extern const struct bgit_headings *bgit_xdiff_headings;
 long bgit_xdiff_function (const bgit_xdiff_file *file, long start, long limit,
                           const char **text, size_t *len);
 
+/* How much of the first LEN bytes of TEXT is whole characters. */
+size_t bgit_whole_characters (const char *text, size_t len);
+
 #endif /* BASH_OS_GIT_XDIFF_H */

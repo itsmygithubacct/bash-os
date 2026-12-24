@@ -1735,7 +1735,7 @@ bgit_xdiff_changes (const bgit_xdiff_result *result, size_t n_old, size_t n_new,
 }
 
 /* How much of TEXT is whole characters of UTF-8, counted from its start. */
-static size_t
+size_t
 bgit_whole_characters (const char *text, size_t len)
 {
     size_t at = 0;
