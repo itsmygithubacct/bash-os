@@ -13,6 +13,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `git` does not move a branch or `HEAD` when the reflog cannot be written, and says so. It moved them without an entry, often with status 0.
 - `git am --continue` and `--skip` with a missing or empty `last` in `.git/rebase-apply` left out all patches after the one at hand and ended with 0; now they stop.
   `git bisect` stops when its list of paths is gone, and takes a list of any length. `git merge --abort` works with a damaged `MERGE_HEAD`.
+- `git rebase` that was stopped by a full disk among several fixups goes on with the right message, and moves every branch of `--update-refs`.
+  `git cherry-pick --abort` and `git merge --abort` that were killed can be given again: files that are back already are not in the way, where Debian's
+  git refuses. `git switch` and `git merge` refuse with an empty `MERGE_HEAD` too.
 - `git checkout -B` and `git switch -C` of the branch one is on write both entries of `HEAD`'s reflog, as Debian's does.
 
 ## 0.1.9 — 2026-12-23

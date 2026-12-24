@@ -298,16 +298,45 @@ git_meld_load (git_context *ctx, struct git_meld *meld)
     }
     if (!meld->n) return;
     meld->text = git_rebase_slurp (ctx, "message-squash");
-    meld->first = git_rebase_slurp (ctx, "message-fixup");
+    /* A squash among them needs all of the messages. */
+    if (strncmp (meld->list, "squash ", 7) && !strstr (meld->list, "\nsquash "))
+        meld->first = git_rebase_slurp (ctx, "message-fixup");
+}
+
+/* The files were not written after the last one was melded in, but the commit carries
+   the message with all of git's notes. Take it from there: 1 when it could be. */
+static int
+git_meld_from_head (struct git_meld *meld, char *text)
+{
+    static const char skipped[] = "\n# The commit message #2 will be skipped:\n";
+    if (!text || strncmp (text, GIT_MELD_BEGIN, sizeof GIT_MELD_BEGIN - 1)) return 0;
+    int n = atoi (text + sizeof GIT_MELD_BEGIN - 1) - 1;
+    if (n < 1 || n > 100000) return 0;
+    int squash = strstr (text, "\n# This is the commit message #") != NULL;
+    struct git_text list = { NULL, 0, 0 };
+    for (int i = 0; i < n; i++)
+        git_text_printf (&list, "%s %s\n", squash ? "squash" : "fixup", GIT_NULL_ID);
+    const char *from = strstr (text, "1st commit message:\n\n"), *to = strstr (text, skipped);
+    git_meld_release (meld);
+    if (!squash && from && to && to > from) {
+        from += strlen ("1st commit message:\n\n");
+        meld->first = strndup (from, (size_t) (to - from));
+    }
+    meld->text = text;
+    meld->list = list.s;
+    meld->n = n;
+    return 1;
 }
 
 static int
 git_meld_save (git_context *ctx, const struct git_meld *meld)
 {
+    /* The list goes last: it says how many there are. */
+    if ((meld->first && git_rebase_write (ctx, "message-fixup", meld->first) < 0) ||
+        git_rebase_write (ctx, "message-squash", meld->text) < 0 ||
+        git_rebase_write (ctx, "current-fixups", meld->list) < 0) return -1;
     if (!meld->first) git_rebase_forget (ctx, "message-fixup");
-    return git_rebase_write (ctx, "current-fixups", meld->list) < 0 ||
-           git_rebase_write (ctx, "message-squash", meld->text) < 0 ||
-           (meld->first && git_rebase_write (ctx, "message-fixup", meld->first) < 0) ? -1 : 0;
+    return 0;
 }
 
 /* The message of a commit, with a newline at its end. The caller frees it. */
@@ -333,14 +362,15 @@ git_meld_add (git_context *ctx, const struct git_state *state, struct git_meld *
     struct git_text text = { NULL, 0, 0 }, list = { NULL, 0, 0 };
     git_meld_load (ctx, meld);
     char *more = git_rebase_message_of (ctx, commit);
-    if (!meld->n || !meld->text) {
+    char *head = !meld->n || !meld->text ? git_rebase_message_of (ctx, state->head) : NULL;
+    if (head && !git_meld_from_head (meld, head)) {
         meld->n = 0;
         free (meld->first);
-        meld->first = git_rebase_message_of (ctx, state->head);
+        meld->first = head;
         if (meld->first)
             git_text_printf (&text, GIT_MELD_BEGIN "2 commits.\n# This is the 1st commit message:"
                                     "\n\n%s", meld->first);
-    } else
+    } else if (meld->text)
         git_text_printf (&text, GIT_MELD_BEGIN "%d commits.%s", meld->n + 2,
                          meld->text + strcspn (meld->text, "\n"));
     if (!more || !text.s) {

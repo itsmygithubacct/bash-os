@@ -115,6 +115,7 @@ git_sequence_remove (git_context *ctx)
         git_remove_state_file (ctx, name);
     }
     if (git_state_file (ctx, "sequencer", path, sizeof path) == 0) rmdir (path);
+    git_remove_state_file (ctx, "ABORTING");
 }
 
 static int
@@ -387,13 +388,14 @@ git_sequence_read_todo (git_context *ctx, struct git_pick *pick,
    them. A change that was never staged stays where it is, and one in a file
    that would have to be written over stops the whole. */
 static int
-git_pick_reset (git_context *ctx, const char *commit)
+git_pick_reset (git_context *ctx, const char *commit, int aborting)
 {
     struct git_state state;
     char tree[41];
     if (git_state_load (ctx, &state) < 0) return -1;
-    int rc = bgit_commit_tree (&ctx->odb, commit, tree) < 0
-             ? -1 : git_reset_merge (ctx, &state, tree);
+    int rc = bgit_commit_tree (&ctx->odb, commit, tree) < 0 ? -1
+             : aborting ? git_abort_reset (ctx, &state, tree, "pick", commit)
+                        : git_reset_merge (ctx, &state, tree);
     if (rc) git_fatal ("Could not reset index file to revision '%s'.", commit);
     else {
         char reflog[128];
@@ -1081,7 +1083,7 @@ git_pick_skip (git_context *ctx, struct git_pick *pick)
         }
     }
     if (bgit_ref_resolve (&ctx->repo, "HEAD", head, NULL) < 0 ||
-        git_pick_reset (ctx, head) < 0) {
+        git_pick_reset (ctx, head, 0) < 0) {
         git_pick_error ("failed to skip the commit");
         return git_pick_failed (pick);
     }
@@ -1115,7 +1117,7 @@ git_pick_abort (git_context *ctx, struct git_pick *pick)
             git_pick_error ("cannot abort from a branch yet to be born");
             return git_pick_failed (pick);
         }
-        if (git_pick_reset (ctx, head) < 0) return GIT_EXIT_FATAL;
+        if (git_pick_reset (ctx, head, 1) < 0) return GIT_EXIT_FATAL;
         git_sequence_remove (ctx);
         return 0;
     }
@@ -1128,10 +1130,21 @@ git_pick_abort (git_context *ctx, struct git_pick *pick)
         return git_pick_failed (pick);
     }
     if (!git_sequence_safe (ctx)) {
+        /* HEAD is back already when an --abort was ended itself after that. The files
+           were as well then, and whatever is staged now came later. */
+        struct git_abort now, before;
+        char at[41] = "";
+        if (git_abort_look (ctx, &now, "pick", head) == 0 &&
+            git_abort_noted (ctx, &now, &before) &&
+            bgit_ref_resolve (&ctx->repo, "HEAD", at, NULL) == 0 && !strcmp (at, head)) {
+            git_forget_operation (ctx);
+            git_sequence_remove (ctx);
+            return 0;
+        }
         fflush (stdout);
         fputs ("warning: You seem to have moved HEAD. Not rewinding, check your "
                "HEAD!\n", stderr);
-    } else if (git_pick_reset (ctx, head) < 0) return git_pick_failed (pick);
+    } else if (git_pick_reset (ctx, head, 1) < 0) return git_pick_failed (pick);
     git_sequence_remove (ctx);
     return 0;
 }

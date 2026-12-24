@@ -9211,7 +9211,7 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
     if (!status) {
         static const char *const over[] = {
             "MERGE_HEAD", "MERGE_MODE", "MERGE_MSG", "SQUASH_MSG",
-            "CHERRY_PICK_HEAD", "REVERT_HEAD"
+            "CHERRY_PICK_HEAD", "REVERT_HEAD", "ABORTING"
         };
         for (size_t i = *merging_with ? 0 : 2; i < sizeof over / sizeof *over; i++)
             git_remove_state_file (ctx, over[i]);
@@ -12805,6 +12805,18 @@ git_head_detach (git_context *ctx, struct git_state *state, const char *commit,
     return 0;
 }
 
+/* Is a merge under way? A MERGE_HEAD without a whole id counts: it is what a full disk
+   has left. */
+static int
+git_merge_going_on (git_context *ctx)
+{
+    char id[41], path[4096];
+    struct stat st;
+    return git_read_state_id (ctx, "MERGE_HEAD", id) ||
+           (git_state_file (ctx, "MERGE_HEAD", path, sizeof path) == 0 &&
+            lstat (path, &st) == 0 && S_ISREG (st.st_mode));
+}
+
 /* Put HEAD on the branch REF, which holds NOW. A move that cannot be noted is not made. */
 static int
 git_head_attach (git_context *ctx, const char *ref, const char *was, const char *now,
@@ -12858,7 +12870,7 @@ git_forget_operation (git_context *ctx)
 {
     static const char *const files[] = {
         "MERGE_HEAD", "MERGE_MODE", "MERGE_MSG", "MERGE_RR", "SQUASH_MSG", "AUTO_MERGE",
-        "CHERRY_PICK_HEAD", "REVERT_HEAD"
+        "CHERRY_PICK_HEAD", "REVERT_HEAD", "ABORTING"
     };
     for (size_t i = 0; i < sizeof files / sizeof *files; i++)
         git_remove_state_file (ctx, files[i]);
@@ -13067,6 +13079,101 @@ git_reset_merge (git_context *ctx, struct git_state *state, const char *tree)
     return rc;
 }
 
+/* An --abort that is killed while it puts the files back leaves .git/ABORTING. The next
+   one then knows that files with their old contents are its own work and no edits.
+   It says which operation is ended, where HEAD was, where it goes, and what the index
+   held, so that nothing done since, and no older note, is taken for that. */
+struct git_abort {
+    git_context *ctx;
+    char op[128], from[41], to[41], index[41];
+};
+
+static struct git_abort git_abort_now;
+
+static int
+git_abort_look (git_context *ctx, struct git_abort *abort, const char *verb, const char *to)
+{
+    static const char *const files[] = { "sequencer/todo", "MERGE_HEAD", "CHERRY_PICK_HEAD",
+                                         "REVERT_HEAD" };
+    char path[4096];
+    struct stat st;
+    memset (abort, 0, sizeof *abort);
+    abort->ctx = ctx;
+    snprintf (abort->to, sizeof abort->to, "%s", to);
+    /* The state files were written when the operation began or stopped. */
+    for (size_t i = 0; i < sizeof files / sizeof *files; i++)
+        if (git_state_file (ctx, files[i], path, sizeof path) == 0 && lstat (path, &st) == 0) {
+            snprintf (abort->op, sizeof abort->op, "%s-%zu-%llu-%lld.%09ld", verb, i,
+                      (unsigned long long) st.st_ino, (long long) st.st_mtim.tv_sec,
+                      (long) st.st_mtim.tv_nsec);
+            return 0;
+        }
+    return -1;
+}
+
+/* Read the note of the --abort before this one. Returns 1 if it ended the same. */
+static int
+git_abort_noted (git_context *ctx, const struct git_abort *abort, struct git_abort *before)
+{
+    char path[4096];
+    unsigned char *data = NULL;
+    size_t len = 0;
+    memset (before, 0, sizeof *before);
+    if (!*abort->op || git_state_file (ctx, "ABORTING", path, sizeof path) < 0 ||
+        access (path, F_OK) < 0 || bgit_state_slurp (path, &data, &len) < 0) return 0;
+    int all = sscanf ((char *) data, "%127s %40s %40s %40s", before->op, before->from,
+                      before->to, before->index) == 4;
+    free (data);
+    return all && !strcmp (before->op, abort->op) && !strcmp (before->to, abort->to);
+}
+
+static void
+git_abort_begins (void)
+{
+    char line[300];
+    const struct git_abort *a = &git_abort_now;
+    snprintf (line, sizeof line, "%s %s %s %s\n", a->op, a->from, a->to, a->index);
+    /* Without it the next one is only as strict as the first. */
+    git_try_state_file (a->ctx, "ABORTING", line);
+}
+
+/* What is staged, whatever the times of the files are. */
+static int
+git_abort_staged (const struct git_state *state, char *sha)
+{
+    struct git_text all = { NULL, 0, 0 };
+    char hex[41];
+    git_text_put (&all, "");
+    for (size_t i = 0; i < state->n_index; i++) {
+        const bgit_index_entry *e = &state->index[i];
+        bgit_sha_to_hex (e->sha, hex);
+        git_text_printf (&all, "%o %s %x %x %s\n", (unsigned) e->mode, hex,
+                         (unsigned) (e->flags & 0xb000), (unsigned) (e->flags2 & 0x6000), e->path);
+    }
+    int rc = all.s ? bgit_write_object (NULL, "blob", (unsigned char *) all.s, all.n, 0, sha) : -1;
+    free (all.s);
+    return rc;
+}
+
+/* The reset of an --abort of VERB, to the commit TO with TREE. */
+static int
+git_abort_reset (git_context *ctx, struct git_state *state, const char *tree, const char *verb,
+                 const char *to)
+{
+    struct git_abort before, *now = &git_abort_now;
+    if (git_abort_look (ctx, now, verb, to) == 0 && git_abort_staged (state, now->index) == 0) {
+        snprintf (now->from, sizeof now->from, "%s", state->head);
+        bgit_checkout_again = git_abort_noted (ctx, now, &before) &&
+                              !strcmp (before.from, now->from) &&
+                              !strcmp (before.index, now->index);
+        bgit_checkout_begins = git_abort_begins;
+    }
+    int rc = git_reset_merge (ctx, state, tree);
+    bgit_checkout_again = 0;
+    bgit_checkout_begins = NULL;
+    return rc;
+}
+
 /* Move the files and the index from HEAD to TREE, keeping what was changed
    on the way. Returns 0; 1 after saying what stopped it; or -1. */
 static int
@@ -13204,7 +13311,7 @@ git_switch_blocked (git_context *ctx)
     int verb = git_sequence_verb (ctx);
 #define GIT_THERE(name) (snprintf (path, sizeof path, "%s/" name, ctx->repo.git_dir) > 0 \
                          && lstat (path, &st) == 0)
-    if (git_read_state_id (ctx, "MERGE_HEAD", id)) doing = "while merging", quit = "merge";
+    if (git_merge_going_on (ctx)) doing = "while merging", quit = "merge";
     else if (GIT_THERE ("rebase-merge") || GIT_THERE ("rebase-apply/rebasing"))
         doing = "while rebasing", quit = "rebase";
     else if (GIT_THERE ("rebase-apply"))
@@ -14185,7 +14292,7 @@ git_cmd_reset (git_context *ctx, WORD_LIST *args)
     if (!status && !git_autostash_kept) {
         static const char *const over[] = { "MERGE_HEAD", "MERGE_MODE", "MERGE_MSG",
                                             "SQUASH_MSG", "CHERRY_PICK_HEAD",
-                                            "REVERT_HEAD", "AUTO_MERGE" };
+                                            "REVERT_HEAD", "AUTO_MERGE", "ABORTING" };
         for (size_t j = 0; j < sizeof over / sizeof *over; j++)
             git_remove_state_file (ctx, over[j]);
         git_autostash_end (ctx, "MERGE_AUTOSTASH", 0);
@@ -33771,9 +33878,10 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         /* A branch carried along reaches its place here; it is moved
            when the whole rebase is done, as git moves it. */
         if (!strcmp (verb, "update-ref")) {
+            /* In this order: cut short in between, it is done again. */
+            if (*name) git_rebase_refs_mark (ctx, name, state.head);
             if (git_rebase_record (ctx, &done_lines, &done_count, todo, n_todo, i, 1) < 0)
                 goto unwritten;
-            if (*name) git_rebase_refs_mark (ctx, name, state.head);
             continue;
         }
 
