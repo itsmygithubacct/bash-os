@@ -27,7 +27,10 @@ typedef struct {
     char old_sha[41];
     char new_sha[41];
     char *from;          /* where a rename came from; NULL otherwise */
-    int score;           /* how alike the two were, on git's 60000 scale */
+    int score;           /* how alike the two were, on git's 60000 scale; of a
+                            file that only changed, how much of it is gone */
+    int broken;          /* half of a change taken apart, while moves are sought */
+    int hashed;          /* the search for them had to know its id */
 } bgit_diff_entry;
 
 /* Fetch what is missing of the files on both sides of N changes, in one go. */

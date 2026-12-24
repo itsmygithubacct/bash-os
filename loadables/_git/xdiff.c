@@ -133,7 +133,7 @@ bgit_xdiff_result_release (bgit_xdiff_result *result)
    of whitespace, or one carriage return on a line that had a newline of its
    own to end. Writes to OUT, which needs room for LEN bytes, and returns
    how much it wrote. */
-static size_t
+size_t
 bgit_line_canonical (const char *line, size_t len, int complete, int flags,
                      char *out)
 {
@@ -718,6 +718,23 @@ bgit_xd_myers_fallback (bgit_xd *x, long a0, long a1, long b0, long b1,
     return status;
 }
 
+const char *const *bgit_xdiff_anchors;
+/* The old file as it is, where white space is taken out for the comparison. */
+static const bgit_xdiff_file *bgit_xd_anchor_text;
+
+static int
+bgit_xd_anchored (const bgit_xd *x, long at)
+{
+    size_t line = x->ia[at];
+    for (const char *const *text = bgit_xdiff_anchors; text && *text; text++) {
+        size_t len = strlen (*text);
+        if (bgit_xd_anchor_text->lengths[line] >= len &&
+            !memcmp (bgit_xd_anchor_text->lines[line], *text, len))
+            return 1;
+    }
+    return 0;
+}
+
 /* Find the longest chain of lines unique on each side. Recomputing this in
    each gap is what lets lines repeated in the outer range become anchors
    after the range narrows. */
@@ -767,7 +784,7 @@ bgit_xd_patience (bgit_xd *x, long a0, long a1, long b0, long b1)
     qsort (anchors, n_anchors, sizeof *anchors, bgit_xd_anchor_cmp);
 
     /* Longest strictly increasing sequence of positions in the new file. */
-    size_t length = 0;
+    size_t length = 0, fixed = 0;
     for (size_t i = 0; i < n_anchors; i++) {
         size_t lo = 0, hi = length;
         while (lo < hi) {
@@ -776,8 +793,11 @@ bgit_xd_patience (bgit_xd *x, long a0, long a1, long b0, long b1)
             else hi = mid;
         }
         previous[i] = lo ? tails[lo - 1] : SIZE_MAX;
+        /* Nothing takes the place of a line that is to stay. */
+        if (lo < fixed) continue;
         tails[lo] = i;
-        if (lo == length) length++;
+        if (bgit_xdiff_anchors && bgit_xd_anchored (x, anchors[i].a)) length = fixed = lo + 1;
+        else if (lo == length) length++;
     }
     bgit_xd_anchor *sequence = malloc (length * sizeof *sequence);
     if (!sequence) {
@@ -1284,7 +1304,10 @@ static int
 bgit_blank_line (const bgit_xdiff_file *file, size_t i, int flags)
 {
     if (i >= file->n) return 1;
-    if (!(flags & BGIT_XDIFF_WS_MASK)) return file->lengths[i] == 0;
+    /* git measures a line with its newline, so that one sign without a newline is
+       a blank line as well. */
+    if (!(flags & BGIT_XDIFF_WS_MASK))
+        return file->lengths[i] + !(file->missing_newline && i + 1 == file->n) <= 1;
     for (size_t k = 0; k < file->lengths[i]; k++)
         if (!isspace ((unsigned char) file->lines[i][k])) return 0;
     return 1;
@@ -1340,6 +1363,7 @@ bgit_xdiff_full (const bgit_xdiff_file *old, const bgit_xdiff_file *new_file,
     int indent_heuristic = (flags & BGIT_XDIFF_INDENT_HEURISTIC) != 0;
     memset (out, 0, sizeof *out);
     if (context < 0) context = 0;
+    bgit_xd_anchor_text = old;
 
     /* One spare byte at each end, so a scan may look just past either. */
     char *ca = calloc (old->n + 2, 1);

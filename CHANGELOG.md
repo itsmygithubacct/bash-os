@@ -14,6 +14,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
+- `git diff`, `log` and `show` take `-B`, `-O` and `diff.orderFile`, `--rotate-to`, `--skip-to`, `--anchored`, and `--color-moved` with all its modes, `--color-moved-ws`, their settings and colours.
 - Commands `savelog`, `tempfile`, `ischroot`, `add-shell`, `remove-shell` and `update-shells`, as in debianutils 5.23, and `mawk`.
 - Command `shasum` with SHA-1 to SHA-512/256, bits (`-0`), files with any line ends (`-U`) and checksum lists.
 - `git checkout -m BRANCH` and `git switch -m BRANCH`, or `--conflict=STYLE`, take own changes along by merging them into the files of the other branch.
@@ -33,6 +34,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `git diff-tree --check` ends with status 2 when it finds something, and `git diff-tree -z` ends the id of the commit with NUL. `--check` looks into a file that was binary before, and names files as `--relative` asks. How alike two files are is measured with Git's own number for a line, so that the shares of `-M`, `-C` and `--dirstat` are the same.
 - A `fixup` or `squash` that takes back all of its commit stops the rebase and asks, as in Git; before, an empty commit was kept. The message of a squash that is dropped as already upstream stays in the text when others follow.
 - `git rm` looks first whether every file can go: where a folder cannot be written to, it ends with 128 and changes nothing.
 - `git blame -L 1,9 -L /word/` looks for the word behind the first range also where that ends with the file, and says that there is none, as Git does. It began again at the top.

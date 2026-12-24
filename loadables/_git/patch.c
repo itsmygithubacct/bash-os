@@ -11,6 +11,7 @@
 #  include <unistd.h>
 #endif
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,6 +26,7 @@
 
 #include "pack.h"
 #include "patch.h"
+#include "rename.h"
 #include "worktree.h"
 #include "xdiff.h"
 
@@ -228,6 +230,7 @@ bgit_paint_line (FILE *out, const bgit_patch_paint *paint, int which,
     }
 }
 
+#include "moved.h"
 
 /* ---- word diff ---------------------------------------------------------- */
 
@@ -632,6 +635,9 @@ bgit_patch_header (FILE *out, bgit_odb *odb, const bgit_diff_entry *entry,
         fprintf (out, "%sold mode %06o\n", lp, entry->old_mode);
         fprintf (out, "%snew mode %06o\n", lp, entry->new_mode);
     }
+    if (entry->status == 'M' && entry->score)
+        fprintf (out, "%sdissimilarity index %d%%\n", lp,
+                 entry->score * 100 / BGIT_RENAME_MAX_SCORE);
     if (identical) return;   /* nothing moved but the name or the mode */
     /* What came through two pipes has no id to tell. */
     if (*entry->old_sha && !strncmp (entry->old_sha, entry->new_sha, 39)) return;
@@ -681,12 +687,17 @@ bgit_patch_range (FILE *out, size_t start, size_t count)
 
 static void
 bgit_patch_line (FILE *out, const bgit_patch_options *options, char sign,
-                 const bgit_xdiff_file *file, size_t index, int blank_end)
+                 const bgit_xdiff_file *file, size_t index, int blank_end, int whole)
 {
-    fputs (options->line_prefix, out);
-    bgit_paint_line (out, options->paint, sign == '+' ? 1 : sign == '-' ? 2 : 4,
-                     sign, file->lines[index], file->lengths[index], blank_end);
-    fputc ('\n', out);
+    if (options->lines && sign != ' ')
+        bgit_moved_keep (options->lines, sign, file->lines[index], file->lengths[index],
+                         blank_end, whole && file->missing_newline && index + 1 == file->n);
+    else {
+        fputs (options->line_prefix, out);
+        bgit_paint_line (out, options->paint, sign == '+' ? 1 : sign == '-' ? 2 : 4,
+                         sign, file->lines[index], file->lengths[index], blank_end);
+        fputc ('\n', out);
+    }
     if (file->missing_newline && index + 1 == file->n)
         fprintf (out, "%s%s\\ No newline at end of file%s\n",
                  options->line_prefix,
@@ -940,6 +951,72 @@ wrong:
     return -1;
 }
 
+/* The two names above what changed. */
+static void
+bgit_patch_names (FILE *out, const bgit_diff_entry *entry, const bgit_patch_options *options)
+{
+    const char *lp = options->line_prefix;
+    const char *meta = options->paint ? options->paint->meta : "";
+    const char *plain = options->paint ? BGIT_PAINT_END : "";
+    /* The prefix and the name are quoted together, and a name with a
+       space in it ends in a tab so that the two can be told apart —
+       both of which git does here. */
+    char old_side[BGIT_QUOTED_PATH], new_side[BGIT_QUOTED_PATH];
+    /* A rename's old side is named where it used to live. */
+    const char *from = bgit_quote_two (options->prefix_old,
+                                       bgit_shown_path (entry->from
+                                                        ? entry->from
+                                                        : entry->path),
+                                       old_side, sizeof old_side);
+    const char *name = bgit_quote_two (options->prefix_new,
+                                       bgit_shown_path (entry->path),
+                                       new_side, sizeof new_side);
+    if (entry->status == 'A')
+        fprintf (out, "%s%s--- /dev/null%s\n", lp, meta, plain);
+    else
+        fprintf (out, "%s%s--- %s%s%s\n", lp, meta, from, plain,
+                 strchr (from, ' ') ? "\t" : "");
+    if (entry->status == 'D')
+        fprintf (out, "%s%s+++ /dev/null%s\n", lp, meta, plain);
+    else
+        fprintf (out, "%s%s+++ %s%s%s\n", lp, meta, name, plain,
+                 strchr (name, ' ') ? "\t" : "");
+}
+
+/* How many lines a side of a rewritten file has. */
+static void
+bgit_patch_all (FILE *out, char sign, size_t n)
+{
+    fprintf (out, n == 1 ? " %c1" : n ? " %c1,%zu" : " %c0,0", sign, n);
+}
+
+/* A change that leaves little of a file: all lines of one side, then the other. */
+static void
+bgit_patch_rewrite (FILE *out, const bgit_diff_entry *entry, const bgit_patch_options *options,
+                    const bgit_xdiff_file *old_file, const bgit_xdiff_file *new_file)
+{
+    const char *lp = options->line_prefix;
+    bgit_patch_options named = *options;
+    /* git does not turn these two round for -R, though it does above them. */
+    if (options->turned) {
+        named.prefix_old = options->prefix_new;
+        named.prefix_new = options->prefix_old;
+    }
+    bgit_patch_names (out, entry, &named);
+    fprintf (out, "%s%s@@", lp, options->paint ? options->paint->frag : "");
+    if (options->headers_only) fputs (" -?,?", out);
+    else bgit_patch_all (out, '-', old_file->n);
+    bgit_patch_all (out, '+', new_file->n);
+    fprintf (out, " @@%s\n", options->paint ? BGIT_PAINT_END : "");
+    size_t blanks = bgit_trailing_blanks (new_file), were = bgit_trailing_blanks (old_file);
+    size_t blank_from = blanks > were && (!options->headers_only || old_file->n < were + 1)
+                        ? new_file->n - blanks : new_file->n;
+    for (size_t i = 0; !options->headers_only && i < old_file->n; i++)
+        bgit_patch_line (out, options, '-', old_file, i, 0, 1);
+    for (size_t i = 0; i < new_file->n; i++)
+        bgit_patch_line (out, options, '+', new_file, i, i >= blank_from, 1);
+}
+
 static int
 bgit_patch_single (FILE *out, bgit_odb *odb, const bgit_repo *repo,
                    const bgit_diff_entry *entry, const bgit_patch_options *options)
@@ -988,7 +1065,7 @@ bgit_patch_single (FILE *out, bgit_odb *odb, const bgit_repo *repo,
        now. Any other header waits until there is a line to put under it:
        overlook enough whitespace and there may be none, and then git says
        nothing about the path at all. */
-    int must_show = entry->status != 'M' || entry->old_mode != entry->new_mode;
+    int must_show = entry->status != 'M' || entry->old_mode != entry->new_mode || entry->score;
     char *held = NULL;
     size_t held_len = 0;
     FILE *holder = must_show && !options->paint
@@ -1048,10 +1125,24 @@ bgit_patch_single (FILE *out, bgit_odb *odb, const bgit_repo *repo,
         return 0;
     }
 
+    /* A file that was rewritten is shown so: all that was, and all that is. */
+    if (entry->status == 'M' && entry->score) {
+        bgit_patch_rewrite (out, entry, options, &old_file, &new_file);
+        bgit_xdiff_release (&old_file);
+        bgit_xdiff_release (&new_file);
+        free (held);
+        free (old_data);
+        free (new_data);
+        return 0;
+    }
+
     bgit_xdiff_result result;
     int diff_flags = bgit_patch_flags (options, &rules[0]);
-    if (bgit_xdiff_full (&old_file, &new_file, options->context,
-                         options->inter_context, diff_flags, &result) < 0) {
+    bgit_xdiff_anchors = options->anchors;
+    int failed = bgit_xdiff_full (&old_file, &new_file, options->context,
+                                  options->inter_context, diff_flags, &result) < 0;
+    bgit_xdiff_anchors = NULL;
+    if (failed) {
         bgit_xdiff_release (&old_file);
         bgit_xdiff_release (&new_file);
         free (held);
@@ -1061,32 +1152,10 @@ bgit_patch_single (FILE *out, bgit_odb *odb, const bgit_repo *repo,
     }
 
     const bgit_patch_paint *paint = options->paint;
-    const char *meta = paint ? paint->meta : "", *plain = paint ? BGIT_PAINT_END : "";
+    const char *plain = paint ? BGIT_PAINT_END : "";
     if (result.n_hunks) {
         bgit_patch_held (out, &held, held_len, options);
-        /* The prefix and the name are quoted together, and a name with a
-           space in it ends in a tab so that the two can be told apart —
-           both of which git does here. */
-        char old_side[BGIT_QUOTED_PATH], new_side[BGIT_QUOTED_PATH];
-        /* A rename's old side is named where it used to live. */
-        const char *from = bgit_quote_two (options->prefix_old,
-                                           bgit_shown_path (entry->from
-                                                            ? entry->from
-                                                            : entry->path),
-                                           old_side, sizeof old_side);
-        const char *name = bgit_quote_two (options->prefix_new,
-                                           bgit_shown_path (entry->path),
-                                           new_side, sizeof new_side);
-        if (entry->status == 'A')
-            fprintf (out, "%s%s--- /dev/null%s\n", lp, meta, plain);
-        else
-            fprintf (out, "%s%s--- %s%s%s\n", lp, meta, from, plain,
-                     strchr (from, ' ') ? "\t" : "");
-        if (entry->status == 'D')
-            fprintf (out, "%s%s+++ /dev/null%s\n", lp, meta, plain);
-        else
-            fprintf (out, "%s%s+++ %s%s%s\n", lp, meta, name, plain,
-                     strchr (name, ' ') ? "\t" : "");
+        bgit_patch_names (out, entry, options);
     }
 
     /* From where the added lines are blank ones at the end of the file. */
@@ -1134,9 +1203,12 @@ bgit_patch_single (FILE *out, bgit_odb *odb, const bgit_repo *repo,
                        there is nothing after it, unlike a word that comes
                        out empty. */
                     if (porcelain) {
+                        const char *text = new_file.lines[j];
+                        size_t len = new_file.lengths[j];
+                        int cr = paint && len && text[len - 1] == '\r';
                         fprintf (out, "%s%s ", lp, paint ? paint->context : "");
-                        fwrite (new_file.lines[j], 1, new_file.lengths[j], out);
-                        fprintf (out, "%s\n%s~\n", plain, lp);
+                        fwrite (text, 1, len - (size_t) cr, out);
+                        fprintf (out, "%s%s\n%s~\n", plain, cr ? "\r" : "", lp);
                         at_line_start = 1;
                     } else if (paint) {
                         fputs (lp, out);
@@ -1175,18 +1247,18 @@ bgit_patch_single (FILE *out, bgit_odb *odb, const bgit_repo *repo,
                 /* The new side's copy of a line nothing happened to: with
                    whitespace overlooked the two can differ, and git shows
                    this one. */
-                bgit_patch_line (out, options, ' ', &new_file, j, 0);
+                bgit_patch_line (out, options, ' ', &new_file, j, 0, 0);
                 i++;
                 j++;
                 continue;
             }
             while (i < end_old && result.old_changed[i])
-                bgit_patch_line (out, options, '-', &old_file, i++, 0);
+                bgit_patch_line (out, options, '-', &old_file, i++, 0, 0);
             for (; j < end_new && result.new_changed[j]; j++)
                 bgit_patch_line (out, options, '+', &new_file, j,
                                  j >= blank_from &&
                                  i + (hunk->old_count != 0) >
-                                 old_file.n - old_blanks);
+                                 old_file.n - old_blanks, 0);
         }
     }
 
@@ -1290,6 +1362,8 @@ bgit_patch_one (FILE *out, bgit_odb *odb, const bgit_repo *repo,
         bgit_diff_entry removed = *entry, added = *entry;
         removed.status = 'D';
         added.status = 'A';
+        /* A link can hold the same bytes as the file, and both ids are shown. */
+        *removed.new_sha = *added.old_sha = '\0';
         return bgit_patch_one (out, odb, repo, &removed, options, count) < 0 ||
                bgit_patch_one (out, odb, repo, &added, options, count) < 0 ? -1 : 0;
     }
@@ -1306,6 +1380,26 @@ bgit_patch_write (FILE *out, bgit_odb *odb, const bgit_repo *repo,
     struct bgit_patch_count count = { 0, n };
     int bad = 0;
     fflush (out);
+    if (options->moved && options->paint) {
+        struct bgit_moved moved;
+        bgit_patch_options kept = *options;
+        char *body = NULL;
+        size_t len = 0;
+        memset (&moved, 0, sizeof moved);
+        if (!(moved.body = open_memstream (&body, &len))) return -1;
+        kept.lines = &moved;
+        for (size_t i = 0; i < n && !bad; i++)
+            bad = bgit_patch_one (moved.body, odb, repo, &entries[i], &kept, &count) < 0;
+        if (fclose (moved.body) == EOF || moved.failed ||
+            bgit_moved_find (&moved, options->moved, options->moved_spaces) < 0)
+            bad = 1;
+        if (options->moved == BGIT_MOVED_DIMMED) bgit_moved_dim (&moved);
+        if (body) bgit_moved_write (out, &moved, body, len, options);
+        free (body);
+        free (moved.lines);
+        free (moved.texts);
+        return bad ? -1 : 0;
+    }
     for (size_t i = 0; i < n && !bad; i++)
         bad = bgit_patch_one (out, odb, repo, &entries[i], options, &count) < 0;
     return bad ? -1 : 0;
@@ -1375,9 +1469,13 @@ bgit_diffstat (bgit_odb *odb, const bgit_repo *repo,
             stat->binary = 1;
             stat->removed = old_len;
             stat->added = new_len;
+        } else if (entries[i].status == 'M' && entries[i].score) {
+            stat->removed = old_file.n;
+            stat->added = new_file.n;
         } else {
             bgit_xdiff_result result;
             int diff_flags = bgit_patch_flags (options, &rules[0]);
+            bgit_xdiff_anchors = options->anchors;
             if (bgit_xdiff_full (&old_file, &new_file, options->context,
                                  options->inter_context, diff_flags,
                                  &result) == 0) {
@@ -1385,6 +1483,7 @@ bgit_diffstat (bgit_odb *odb, const bgit_repo *repo,
                 stat->removed = result.removed;
                 bgit_xdiff_result_release (&result);
             }
+            bgit_xdiff_anchors = NULL;
             /* A path git calls modified whose diff says nothing after all —
                which is what overlooking whitespace can leave — is not in
                the stat at all. An added, deleted or renamed path is, and so
@@ -1572,6 +1671,10 @@ bgit_patch_check (FILE *out, bgit_odb *odb, const bgit_repo *repo,
                  const bgit_patch_options *options)
 {
     int found = 0;
+    /* What is said to be stray is marked, whatever is marked in a patch. */
+    bgit_patch_paint paint = { 0 };
+    if (options->paint) paint = *options->paint;
+    paint.show_space = 7;
     for (size_t i = 0; i < n; i++) {
         if (entries[i].status == 'U') continue;
         char *old_data = NULL, *new_data = NULL;
@@ -1588,12 +1691,14 @@ bgit_patch_check (FILE *out, bgit_odb *odb, const bgit_repo *repo,
         bgit_patch_options checking = *options;
         checking.text = 0;
         bgit_diff_rules_of (&entries[i], rules);
+        rules[0].binary = 0;
         bgit_patch_load (&old_file, old_data, old_len, &checking, &rules[0], 0);
         bgit_patch_load (&new_file, new_data, new_len, &checking, &rules[1], 0);
         char quoted[BGIT_QUOTED_PATH];
-        const char *name = bgit_quote_path (entries[i].path, quoted,
+        const char *name = bgit_quote_path (bgit_shown_path (entries[i].path), quoted,
                                             sizeof quoted);
-        if (old_file.binary || new_file.binary) goto next;
+        /* What it was before does not matter, and is lines in any case. */
+        if (new_file.binary) goto next;
         unsigned rule = bgit_space_rule_for ? bgit_space_rule_for (entries[i].path)
                                             : BGIT_SPACE_USUAL;
 
@@ -1626,7 +1731,7 @@ bgit_patch_check (FILE *out, bgit_odb *odb, const bgit_repo *repo,
                 bgit_space_say (bad, why, sizeof why);
                 fprintf (out, "%s%s:%zu: %s.\n", options->line_prefix, name, j + 1, why);
                 fputs (options->line_prefix, out);
-                bgit_paint_line (out, options->paint, 1, '+', line, len, 0);
+                bgit_paint_line (out, options->paint ? &paint : NULL, 1, '+', line, len, 0);
                 fputc ('\n', out);
                 found = 1;
             }
@@ -1933,6 +2038,13 @@ bgit_diff_summary (FILE *out, const bgit_diff_entry *entries, size_t n,
         else if (entries[i].status == 'D')
             fprintf (out, "%s delete mode %06o %s\n", line_prefix,
                      entries[i].old_mode, name);
+        else if (entries[i].score) {
+            fprintf (out, "%s rewrite %s (%d%%)\n", line_prefix, name,
+                     entries[i].score * 100 / BGIT_RENAME_MAX_SCORE);
+            if (entries[i].old_mode != entries[i].new_mode)
+                fprintf (out, "%s mode change %06o => %06o\n", line_prefix,
+                         entries[i].old_mode, entries[i].new_mode);
+        }
         else if (entries[i].old_mode != entries[i].new_mode)
             fprintf (out, "%s mode change %06o => %06o %s\n", line_prefix,
                      entries[i].old_mode, entries[i].new_mode, name);

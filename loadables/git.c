@@ -6266,6 +6266,7 @@ enum git_paint {
     PAINT_HERE, PAINT_THERE,
     PAINT_META, PAINT_FRAG, PAINT_FUNC, PAINT_OLD, PAINT_NEW, PAINT_COMMIT,
     PAINT_CONTEXT, PAINT_SPACE,
+    PAINT_MOVED, PAINT_MOVED_LAST = PAINT_MOVED + 7,
     PAINT_CURRENT, PAINT_LOCAL, PAINT_REMOTE, PAINT_UPSTREAM, PAINT_PLAIN,
     PAINT_WORKTREE,
     PAINT_REF_BRANCH, PAINT_REF_REMOTE, PAINT_REF_TAG, PAINT_REF_STASH, PAINT_REF_GRAFTED,
@@ -6295,6 +6296,14 @@ static struct {
     [PAINT_COMMIT] = { "color.diff.commit", "\033[33m" },
     [PAINT_CONTEXT] = { "color.diff.context color.diff.plain", "" },
     [PAINT_SPACE] = { "color.diff.whitespace", "\033[41m" },
+    [PAINT_MOVED] = { "color.diff.oldMoved", "\033[1;35m" },
+    [PAINT_MOVED + 1] = { "color.diff.oldMovedAlternative", "\033[1;34m" },
+    [PAINT_MOVED + 2] = { "color.diff.oldMovedDimmed", "\033[2m" },
+    [PAINT_MOVED + 3] = { "color.diff.oldMovedAlternativeDimmed", "\033[2;3m" },
+    [PAINT_MOVED + 4] = { "color.diff.newMoved", "\033[1;36m" },
+    [PAINT_MOVED + 5] = { "color.diff.newMovedAlternative", "\033[1;33m" },
+    [PAINT_MOVED + 6] = { "color.diff.newMovedDimmed", "\033[2m" },
+    [PAINT_MOVED + 7] = { "color.diff.newMovedAlternativeDimmed", "\033[2;3m" },
     [PAINT_CURRENT] = { "color.branch.current", "\033[32m" },
     [PAINT_LOCAL] = { "color.branch.local", "" },
     [PAINT_REMOTE] = { "color.branch.remote", "\033[31m" },
@@ -7882,6 +7891,14 @@ struct git_diff_format {
     int dirstat, dirstat_by, dirstat_cumulative, dirstat_least;
     const char *word_regex, *word_usual;    /* as asked for, and as configured */
     int textconv, external;             /* what drivers may do; 2 where asked for */
+    int breaks, break_at, break_stays;  /* -B and its two shares */
+    const char *order;                  /* the file that says the order, -O */
+    int order_set;
+    const char *begin;                  /* --rotate-to or --skip-to: the first file, */
+    int begin_skips, begin_strict;      /* without those before it; it has to be there */
+    const char **anchors;               /* --anchored */
+    int mnemonic;                       /* the prefixes tell what is compared */
+    int moved, moved_spaces;            /* --color-moved and its white space, or -1 */
     int show_space, show_space_set;     /* --ws-error-highlight */
     int no_submodules;                  /* --ignore-submodules */
     int merges;                         /* one of the below */
@@ -7919,6 +7936,14 @@ static int git_diff_format_settle (git_context *ctx,
                                    struct git_diff_format *format);
 static void git_whole_old_tree (git_context *ctx,
                                 const struct git_diff_format *format,
+                                const char *tree);
+static int git_diff_id_known (const bgit_index_entry *staged, size_t n_staged,
+                              const bgit_diff_entry *entry, int reverse);
+static void git_diff_put_forward (const struct git_diff_format *format,
+                                  bgit_diff_entry *entries, size_t *n);
+static void git_diff_under (git_context *ctx, const struct git_diff_format *format, char *out,
+                            size_t size);
+static void git_whole_old_tree (git_context *ctx, const struct git_diff_format *format,
                                 const char *tree);
 static int git_find_moves (git_context *ctx, const struct git_diff_format *format,
                            bgit_diff_entry **entries, size_t *n,
@@ -11587,14 +11612,17 @@ git_filter_changes (const struct git_diff_format *format,
     if (!format->filter && !format->filter_all) return;
     size_t kept = 0;
     int any = 0;
+/* A file that was rewritten is of the kind 'B' and not of 'M'. */
+#define KIND(entry) ((entry).status == 'M' && (entry).score ? 'B' : (entry).status)
 #define WANTED(entry) ((entry).status >= 'A' && (entry).status <= 'Z' && \
-                       (format->filter & GIT_FILTER_KIND ((entry).status)))
+                       (format->filter & GIT_FILTER_KIND (KIND (entry))))
     for (size_t i = 0; i < *n; i++) if (WANTED (entries[i])) any = 1;
     if (format->filter_all && any) return;
     for (size_t i = 0; i < *n; i++)
         if (WANTED (entries[i]) && !format->filter_all) entries[kept++] = entries[i];
         else { free (entries[i].path); free (entries[i].from); }
 #undef WANTED
+#undef KIND
     *n = kept;
 }
 
@@ -11651,9 +11679,10 @@ git_find_renames (git_context *ctx, const struct git_diff_format *format,
         *n = kept;
     }
     if (format->reverse) git_diff_turn (*entries, *n);
-    if (!format->no_renames)
+    if (!format->no_renames || format->breaks)
         git_find_moves (ctx, format, entries, n, from_worktree);
     git_pickaxe_changes (ctx, format, *entries, n, from_worktree);
+    git_diff_put_forward (format, *entries, n);
     git_filter_changes (format, *entries, n);
 }
 
@@ -11737,9 +11766,19 @@ git_commit_diff (git_context *ctx, FILE *out, const struct git_commit *commit,
                             paths, n_paths, &entries, &n) < 0)
         return -1;
     git_find_renames (ctx, format, &entries, &n, 0);
+    int shows = n != 0;
+    if (shows && format->relative) {
+        char under[4200];
+        git_diff_under (ctx, format, under, sizeof under);
+        size_t len = strlen (under);
+        shows = 0;
+        for (size_t i = 0; i < n && !shows; i++)
+            shows = !strncmp (entries[i].path, under, len) ||
+                    (entries[i].from && !strncmp (entries[i].from, under, len));
+    }
     /* A commit that changed nothing gets no diff and no line set aside for
        one, which is what git leaves out. */
-    if (!n) {
+    if (!shows) {
         bgit_diff_free (entries, n);
         return 0;
     }
@@ -12141,6 +12180,8 @@ git_diff_format_init (struct git_diff_format *format)
     format->context = 3;
     format->color = -1;
     format->show_space = 1;
+    format->moved = format->moved_spaces = -1;
+    format->begin_strict = 1;
     format->dirstat_least = 30;
 }
 
@@ -12182,7 +12223,9 @@ static int git_run_in_to (const char *directory, const char *const *args, int n_
 static int git_submodule_name_ok (const char *name);
 #include "git-submodule-diff.h"
 
+static int git_diff_score (const char *text);
 static int git_diff_more_option (struct git_diff_format *format, const char *w);
+#include "git-diff-order.h"
 
 static int
 git_diff_format_option (struct git_diff_format *format, const char *w,
@@ -12378,6 +12421,11 @@ git_diff_format_option (struct git_diff_format *format, const char *w,
     }
     else if (!strcmp (w, "--patience") ||
              !strcmp (w, "--diff-algorithm=patience")) {
+        /* This one lets go of what --anchored before it was to keep. */
+        if (w[2] == 'p') {
+            free (format->anchors);
+            format->anchors = NULL;
+        }
         format->algorithm = BGIT_DIFF_ALGORITHM_PATIENCE;
         format->algorithm_set = 1;
     }
@@ -12400,7 +12448,10 @@ git_diff_format_option (struct git_diff_format *format, const char *w,
         format->rename_limit_set = 1;
         return w[2] ? 1 : 2;
     }
-    else return git_diff_more_option (format, w);
+    else {
+        int took = git_diff_order_option (format, w, next);
+        return took ? took : git_diff_more_option (format, w);
+    }
     return 1;
 }
 
@@ -12474,6 +12525,9 @@ git_diff_options (git_context *ctx, const struct git_diff_format *format,
     options->textconv = format->textconv;
     options->external = format->external;
     options->word_usual = format->word_usual;
+    options->anchors = (const char *const *) format->anchors;
+    options->moved = format->moved > 0 ? format->moved : 0;
+    options->moved_spaces = format->moved_spaces > 0 ? format->moved_spaces : 0;
     git_diff_ctx = ctx;
     if (!format->algorithm_set) {
         const char *algorithm = bgit_config_get (&ctx->cfg, "diff.algorithm");
@@ -12516,6 +12570,41 @@ git_diff_options (git_context *ctx, const struct git_diff_format *format,
 
 #include "git-diff.h"
 
+/* The folder that --relative keeps to, with a slash behind it, or nothing. */
+static void
+git_diff_under (git_context *ctx, const struct git_diff_format *format, char *out, size_t size)
+{
+    const char *to = format->relative_to;
+    if (to && *to)
+        snprintf (out, size, "%s%s%s", ctx->prefix, to, to[strlen (to) - 1] == '/' ? "" : "/");
+    else snprintf (out, size, "%s", ctx->prefix);
+}
+
+/* Is the id of what the working tree has of a file one that the index knows? */
+static int
+git_diff_id_known (const bgit_index_entry *staged, size_t n_staged,
+                   const bgit_diff_entry *entry, int reverse)
+{
+    char id[41];
+    const bgit_index_entry *there = git_index_lookup (staged, n_staged, entry->path);
+    if (!there || there->flags2 & 0x2000 ||
+        there->mode != (reverse ? entry->old_mode : entry->new_mode))
+        return 0;
+    bgit_sha_to_hex (there->sha, id);
+    return !strcmp (id, reverse ? entry->old_sha : entry->new_sha);
+}
+
+/* The letter for a change, and behind it how much of a rewritten file is gone. */
+static const char *
+git_diff_letter (const bgit_diff_entry *entry, char letter[16])
+{
+    if (entry->score && (entry->status == 'M' || entry->status == 'T'))
+        snprintf (letter, 16, "%c%03d", entry->status,
+                  entry->score * 100 / BGIT_RENAME_MAX_SCORE);
+    else snprintf (letter, 16, "%c", entry->status);
+    return letter;
+}
+
 /* Show a list of changed paths in whichever forms were asked for. The new
    side comes from the working tree when NEW_FROM_WORKTREE, so `git diff`
    reads files rather than blobs that were never written. */
@@ -12529,16 +12618,11 @@ git_diff_emit (git_context *ctx, FILE *out,
     if (git_diff_options (ctx, format, &options) < 0) return -1;
     /* --relative leaves out what is not under the place it names, and names
        the rest from there. */
-    char relative[4200] = "";
+    char relative[4200];
     bgit_relative_to = NULL;
     bgit_diff_entry *kept = NULL;
     if (format->relative) {
-        if (format->relative_to && *format->relative_to)
-            snprintf (relative, sizeof relative, "%s%s%s", ctx->prefix,
-                      format->relative_to,
-                      format->relative_to[strlen (format->relative_to) - 1] == '/'
-                      ? "" : "/");
-        else snprintf (relative, sizeof relative, "%s", ctx->prefix);
+        git_diff_under (ctx, format, relative, sizeof relative);
         if (*relative) {
             bgit_relative_to = relative;
             kept = calloc (n ? n : 1, sizeof *kept);
@@ -12563,7 +12647,8 @@ git_diff_emit (git_context *ctx, FILE *out,
             }
             entries = kept;
             n = left;
-            qsort (kept, n, sizeof *kept, git_diff_entry_order);
+            if ((!format->order || !*format->order) && !format->begin)
+                qsort (kept, n, sizeof *kept, git_diff_entry_order);
         }
     }
     options.new_from_worktree = new_from_worktree && !format->reverse;
@@ -12576,6 +12661,7 @@ git_diff_emit (git_context *ctx, FILE *out,
         const char *was = options.prefix_old;
         options.prefix_old = options.prefix_new;
         options.prefix_new = was;
+        options.turned = !format->mnemonic;
     }
 
     if (format->check) {
@@ -12601,7 +12687,7 @@ git_diff_emit (git_context *ctx, FILE *out,
 
     /* With -z a record ends in NUL and a name stands as it is, since there
        is nothing it could be confused with. */
-    char record_end = format->zero ? '\0' : '\n';
+    char record_end = format->zero ? '\0' : '\n', letter[16];
     if (format->raw) {
         int digits = format->abbrev ? format->abbrev : options.abbrev;
         if (digits < 0) digits = git_abbrev_digits (ctx);
@@ -12637,16 +12723,8 @@ git_diff_emit (git_context *ctx, FILE *out,
             char *open_id = format->reverse ? old_id : new_id;
             int gone = format->reverse ? entries[i].status == 'A' ||
                                          entries[i].status == 'U' : unknown;
-            if (new_from_worktree && !gone && !moved) {
-                char index_id[41] = "";
-                const bgit_index_entry *entry =
-                    git_index_lookup (staged, n_staged, entries[i].path);
-                if (entry) bgit_sha_to_hex (entry->sha, index_id);
-                gone = !entry ||
-                       entry->mode != (format->reverse ? entries[i].old_mode
-                                                       : entries[i].new_mode) ||
-                       strcmp (index_id, format->reverse ? entries[i].old_sha
-                                                         : entries[i].new_sha) != 0;
+            if (new_from_worktree && !gone && !moved && !entries[i].hashed) {
+                gone = !git_diff_id_known (staged, n_staged, &entries[i], format->reverse);
             }
             if (gone)
                 snprintf (open_id, sizeof old_id, "%.*s", digits,
@@ -12665,7 +12743,7 @@ git_diff_emit (git_context *ctx, FILE *out,
                          entries[i].score * 100 / 60000,
                          format->zero ? '\0' : '\t', from,
                          format->zero ? '\0' : '\t', name, record_end);
-            } else fprintf (out, "%c%c%s%c", entries[i].status,
+            } else fprintf (out, "%s%c%s%c", git_diff_letter (&entries[i], letter),
                             format->zero ? '\0' : '\t', name, record_end);
         }
         bgit_index_free_entries (staged, n_staged);
@@ -12695,8 +12773,8 @@ git_diff_emit (git_context *ctx, FILE *out,
                          format->zero ? '\0' : '\t', from,
                          format->zero ? '\0' : '\t', name, record_end);
             } else if (format->name_status)
-                fprintf (out, "%s%c%c%s%c", options.line_prefix,
-                         entries[i].status, format->zero ? '\0' : '\t', name,
+                fprintf (out, "%s%s%c%s%c", options.line_prefix,
+                         git_diff_letter (&entries[i], letter), format->zero ? '\0' : '\t', name,
                          record_end);
             else fprintf (out, "%s%s%c", options.line_prefix, name, record_end);
         }
@@ -12926,6 +13004,7 @@ git_diff_command (git_context *ctx, WORD_LIST *args, int which)
             !format.no_prefix && !format.prefix_old && !format.prefix_new) {
             format.prefix_old = cached || n_revs ? "c/" : "i/";
             format.prefix_new = cached ? "i/" : "w/";
+            format.mnemonic = 1;
         }
     }
     if (which == GIT_DIFF_INDEX) {
@@ -13247,6 +13326,7 @@ struct git_diff_tree {
     const char *paths[64];
     int n_paths;
     int changed;
+    int complained;             /* the status of --check */
 };
 
 /* Compare two trees, or a commit with its parent, and say how they differ. */
@@ -13274,6 +13354,7 @@ git_diff_tree_pair (git_context *ctx, struct git_diff_tree *how, const char *bef
         else { free (entries[i].path); free (entries[i].from); }
     }
     n = kept;
+    if (how->recursive) git_whole_old_tree (ctx, &how->format, before);
     git_find_renames (ctx, &how->format, &entries, &n, 0);
     if (n) {
         how->changed = 1;
@@ -13285,9 +13366,12 @@ git_diff_tree_pair (git_context *ctx, struct git_diff_tree *how, const char *bef
             if (how->pretty.kind != GIT_PRETTY_ONELINE &&
                 !git_pretty_is_silent (&how->pretty) && git_diff_wanted (&how->format))
                 putchar ('\n');
-        } else if (commit && !how->no_id) printf ("%s\n", commit->id);
+        } else if (commit && !how->no_id)
+            printf ("%s%s%c", how->format.line_prefix ? how->format.line_prefix : "",
+                    commit->id, how->format.zero ? '\0' : '\n');
         if (git_diff_wanted (&how->format))
             rc = git_diff_emit (ctx, stdout, &how->format, entries, n, 0, "");
+        if (rc > 0) how->complained = rc;
     }
     bgit_diff_free (entries, n);
     return rc < 0 ? GIT_EXIT_FATAL : 0;
@@ -13344,7 +13428,7 @@ git_diff_tree_merge (git_context *ctx, struct git_diff_tree *how,
         git_print_commit (ctx, stdout, commit, &how->pretty, &date, GIT_DECORATE_NO, 0,
                           NULL, NULL, 0);
         if (!git_pretty_is_silent (&how->pretty)) putchar ('\n');
-    } else if (!how->no_id) printf ("%s\n", commit->id);
+    } else if (!how->no_id) printf ("%s%c", commit->id, how->format.zero ? '\0' : '\n');
     return git_combined_commit (ctx, stdout, commit, &how->format, dense, how->paths,
                                 how->n_paths, NULL, 1) < 0 ? GIT_EXIT_FATAL : 0;
 }
@@ -13456,7 +13540,7 @@ git_cmd_diff_tree (git_context *ctx, WORD_LIST *args)
         }
         free (line);
     }
-    return rc ? rc : how.format.exit_code && how.changed;
+    return rc ? rc : how.complained | (how.format.exit_code && how.changed);
 }
 
 /* ---- show -------------------------------------------------------------- */

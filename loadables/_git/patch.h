@@ -32,6 +32,8 @@ typedef struct {
     const char *meta, *frag, *func, *old, *fresh, *context, *space;
     int show_space;       /* the kinds of line whose stray white space is
                              marked: 1 for added, 2 removed, 4 unchanged */
+    const char *moved[2][4];    /* removed and added lines that only moved: 1
+                             the other of two blocks side by side, 2 inside of it */
 } bgit_patch_paint;
 
 /* What was begun with a colour ends with this. */
@@ -57,6 +59,13 @@ typedef struct {
 } bgit_diff_side;
 
 struct bgit_patch_options;
+struct bgit_moved;
+
+/* How moved lines are marked: each line that is somewhere else too; only blocks;
+   blocks in two colours where they touch; and what is inside of them faint. */
+enum { BGIT_MOVED_PLAIN = 1, BGIT_MOVED_BLOCKS, BGIT_MOVED_ZEBRA, BGIT_MOVED_DIMMED };
+/* Beside BGIT_XDIFF_IGNORE_*: a block may be indented further, all of it alike. */
+#define BGIT_MOVED_INDENT 0x10000
 
 /* Fills in RULE, which holds the usual, for PATH. Without it all is usual. */
 extern void (*bgit_diff_rule_for) (const char *path, struct bgit_diff_rule *rule);
@@ -101,11 +110,15 @@ typedef struct bgit_patch_options {
     int old_from_worktree;/* the old side is the file on disk: -R */
     int text;             /* -a: nothing is taken for binary */
     int binary;           /* --binary: a patch that holds such a change */
+    int turned;           /* -R, and the prefixes have changed places for it */
     int headers_only;     /* -D: a removed file is named, not shown */
     int no_indent;        /* --no-indent-heuristic */
     const char *word_regex;                /* what a word is, or NULL */
     const char *word_usual;                /* and where no driver says it */
     int algorithm_set;    /* the algorithm is none that a driver may change */
+    const char *const *anchors;            /* what --anchored keeps in its place */
+    int moved, moved_spaces;               /* BGIT_MOVED_*, and what is overlooked */
+    struct bgit_moved *lines;              /* where changed lines are kept meanwhile */
     int textconv;         /* drivers may make text of what they are for */
     int external;         /* commands may write a change in place of a patch */
     /* Writes the change of a submodule, where not the two ids are wanted.

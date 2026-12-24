@@ -38,6 +38,10 @@ typedef struct {
     int gone_in_worktree; /* the old side is what the working tree has: -R */
     const bgit_diff_entry *others;     /* files nothing happened to that may be */
     size_t n_others;                   /* copied too: path, old id and mode */
+    int breaks;           /* take a file apart that is as good as another one */
+    int break_at;         /* how much of it has to be new for that, and how much */
+    int break_stays;      /* gone for it to be shown so; 0 for the usual */
+    int no_moves;         /* and look for no renames */
     const char *only;     /* the one new file that matters, or NULL for all */
     int (*counts) (void *ctx, const char *path);    /* for a merge: did the other */
     void *counts_ctx;     /* side change the file that went away? Only those count

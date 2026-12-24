@@ -94,6 +94,9 @@ int bgit_xdiff (const bgit_xdiff_file *old, const bgit_xdiff_file *new_file,
 /* Is line I of A the same as line J of B, by these flags? */
 int bgit_xdiff_alike (const bgit_xdiff_file *a, size_t i, const bgit_xdiff_file *b, size_t j,
                       int flags);
+/* A line as a comparison by FLAGS sees it, in OUT, which has room for LEN bytes.
+   COMPLETE says that it had a newline. Returns how long it is. */
+size_t bgit_line_canonical (const char *line, size_t len, int complete, int flags, char *out);
 #define BGIT_XDIFF_WS_MASK (BGIT_XDIFF_IGNORE_WS | BGIT_XDIFF_IGNORE_WS_CHANGE \
                             | BGIT_XDIFF_IGNORE_WS_AT_EOL \
                             | BGIT_XDIFF_IGNORE_CR_AT_EOL)
@@ -110,6 +113,10 @@ int bgit_xdiff_alike (const bgit_xdiff_file *a, size_t i, const bgit_xdiff_file 
 #define BGIT_XDIFF_MINIMAL 256
 #define BGIT_XDIFF_PATIENCE 512
 #define BGIT_XDIFF_HISTOGRAM 1024
+
+/* What lines begin with that --patience keeps where they are, the last one NULL,
+   or NULL itself. */
+extern const char *const *bgit_xdiff_anchors;
 
 /* The same comparison, saying which of those to do. */
 int bgit_xdiff_opts (const bgit_xdiff_file *old, const bgit_xdiff_file *new_file,

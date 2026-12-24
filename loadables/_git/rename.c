@@ -45,6 +45,15 @@ bgit_chunk_cmp (const void *a, const void *b)
     return 0;
 }
 
+/* The number git gives a chunk whose bytes were turned into ONE and TWO. Different
+   chunks can get the same one, and then count as alike: a score is only git's
+   own where this is, too. */
+static unsigned long
+bgit_chunk_number (uint32_t one, uint32_t two)
+{
+    return (uint32_t) (one + two * 97) % 107927;
+}
+
 /* Cut a blob into chunks and count the bytes of each. In a text a CR before a
    newline is left out, so that other line ends do not make another file. */
 static int
@@ -53,13 +62,14 @@ bgit_chunk_file (const unsigned char *data, size_t len, struct bgit_chunks *out)
     memset (out, 0, sizeof *out);
     out->size = (unsigned long) len;
     int text = !memchr (data, 0, len < 8000 ? len : 8000);
-    const unsigned long seed = 1469598103934665603UL;
-    unsigned long hash = seed;
+    uint32_t one = 0, two = 0;
     size_t run = 0;
     for (size_t i = 0; i < len; i++) {
         if (!text || data[i] != '\r' || i + 1 == len || data[i + 1] != '\n') {
-            hash ^= data[i];
-            hash *= 1099511628211UL;
+            /* Both together are turned by seven bits for each byte. */
+            uint32_t was = one;
+            one = (one << 7 ^ two >> 25) + data[i];
+            two = two << 7 ^ was >> 25;
             run++;
             if (data[i] != '\n' && run < 64 && i + 1 < len) continue;
         } else continue;
@@ -70,10 +80,10 @@ bgit_chunk_file (const unsigned char *data, size_t len, struct bgit_chunks *out)
             out->items = grown;
             out->cap = next;
         }
-        out->items[out->n].hash = hash;
+        out->items[out->n].hash = bgit_chunk_number (one, two);
         out->items[out->n].length = (unsigned int) run;
         out->n++;
-        hash = seed;
+        one = two = 0;
         run = 0;
     }
     if (out->n > 1) qsort (out->items, out->n, sizeof *out->items, bgit_chunk_cmp);
@@ -180,10 +190,136 @@ bgit_damage (const char *from, size_t from_len, const char *to, size_t to_len)
         free (src.items);
         return 0;
     }
-    unsigned long copied = bgit_copied (&src, &dst);
+    unsigned long copied = bgit_copied (&src, &dst), left = 0;
+    for (size_t i = 0; i < dst.n; i++) left += dst.items[i].length;
     free (src.items);
     free (dst.items);
-    return (unsigned long) from_len - copied + (unsigned long) to_len - copied;
+    return (unsigned long) from_len - copied + left - copied;
+}
+
+static int
+bgit_regular (uint32_t mode)
+{
+    return (mode & 0170000) == 0100000;
+}
+
+/* The usual shares behind -B, and the least size it is for. */
+#define BGIT_BREAK_AT 30000
+#define BGIT_BREAK_STAYS 36000
+#define BGIT_BREAK_SIZE 400
+
+/* Is what became of a file as good as another file? GONE is how much of the old
+   one is not there any more, on the scale of scores. */
+static int
+bgit_rewritten (bgit_odb *odb, const bgit_repo *repo, const bgit_diff_entry *entry,
+                int worktree_gone, int least, int *gone)
+{
+    struct bgit_side was, now;
+    int yes = 0;
+    *gone = 0;
+    if ((entry->old_mode ^ entry->new_mode) & 0170000 &&
+        (bgit_regular (entry->old_mode) || bgit_regular (entry->new_mode))) {
+        *gone = BGIT_RENAME_MAX_SCORE;
+        return 1;
+    }
+    if (!strcmp (entry->old_sha, entry->new_sha)) return 0;
+    memset (&was, 0, sizeof was);
+    memset (&now, 0, sizeof now);
+    if (bgit_side_read (odb, repo, entry->old_sha, worktree_gone ? entry->path : NULL,
+                        &was) > 0 &&
+        bgit_side_read (odb, repo, entry->new_sha, worktree_gone ? NULL : entry->path,
+                        &now) > 0) {
+        unsigned long old = was.chunks.size, new = now.chunks.size;
+        unsigned long most = old > new ? old : new, fresh = 0;
+        if (old && most >= BGIT_BREAK_SIZE) {
+            unsigned long left = bgit_copied (&was.chunks, &now.chunks);
+            for (size_t i = 0; i < now.chunks.n; i++) fresh += now.chunks.items[i].length;
+            fresh -= left;
+            if (left > old) left = old;
+            if (fresh + left > new) fresh = left < new ? new - left : 0;
+            unsigned long lost = old - left;
+            *gone = (int) (lost * BGIT_RENAME_MAX_SCORE / old);
+            /* A file of which much was taken out and little put in is still the
+               same one, only shorter. */
+            int shorter = old * (unsigned long) least < lost * BGIT_RENAME_MAX_SCORE &&
+                          fresh * 20 < lost && fresh * 20 < left;
+            yes = *gone > least ||
+                  ((lost + fresh) * BGIT_RENAME_MAX_SCORE / most >= (unsigned long) least &&
+                   !shorter);
+        }
+    }
+    free (was.chunks.items);
+    free (now.chunks.items);
+    return yes;
+}
+
+/* Make two entries, one gone and one new, of each file that was rewritten. */
+static int
+bgit_take_apart (bgit_odb *odb, const bgit_repo *repo, const bgit_rename_options *options,
+                 bgit_diff_entry **entries, size_t *n)
+{
+    int least = options->break_at ? options->break_at : BGIT_BREAK_AT;
+    int stays = options->break_stays ? options->break_stays : BGIT_BREAK_STAYS;
+    bgit_diff_entry *list = calloc (*n * 2 + 1, sizeof *list);
+    size_t count = 0;
+    if (!list) return -1;
+    for (size_t i = 0; i < *n; i++) {
+        const bgit_diff_entry *entry = &(*entries)[i];
+        int gone = 0;
+        bgit_diff_entry *old = &list[count++];
+        *old = *entry;
+        if ((entry->status != 'M' && entry->status != 'T') ||
+            entry->old_mode == 0160000 || entry->new_mode == 0160000 ||
+            !bgit_rewritten (odb, repo, entry, options->gone_in_worktree, least, &gone))
+            continue;
+        bgit_diff_entry *new = &list[count];
+        *new = *entry;
+        if (!(new->path = strdup (entry->path))) {
+            /* Both lists name the same paths, so only the copies go. */
+            for (size_t k = 0; k < count; k++)
+                if (list[k].broken && list[k].status == 'A') free (list[k].path);
+            free (list);
+            return -1;
+        }
+        count++;
+        old->status = 'D';
+        new->status = 'A';
+        old->broken = new->broken = 1;
+        old->score = new->score = gone < stays ? 0 : gone;
+        old->new_mode = new->old_mode = 0;
+        *old->new_sha = *new->old_sha = '\0';
+    }
+    free (*entries);
+    *entries = list;
+    *n = count;
+    return 0;
+}
+
+/* Join the halves again where the new one is not from another file. */
+static void
+bgit_put_together (bgit_diff_entry *list, size_t *n, int sought)
+{
+    size_t kept = 0;
+    for (size_t i = 0; i < *n; i++) {
+        bgit_diff_entry *old = &list[i];
+        if (!old->broken || old->status != 'D') {
+            old->broken = 0;
+            list[kept++] = *old;
+            continue;
+        }
+        bgit_diff_entry *new = &list[++i];
+        if (new->status == 'A') {
+            new->status = (old->old_mode ^ new->new_mode) & 0170000 ? 'T' : 'M';
+            new->old_mode = old->old_mode;
+            memcpy (new->old_sha, old->old_sha, 41);
+        }
+        new->broken = 0;
+        new->hashed = sought;
+        free (old->path);
+        free (old->from);
+        list[kept++] = *new;
+    }
+    *n = kept;
 }
 
 /* A file another one can have come from: an entry of the list that went
@@ -202,6 +338,13 @@ struct bgit_pair {
     size_t order;
     int score, same_name;
 };
+
+static int
+bgit_source_cmp (const void *a, const void *b)
+{
+    const struct bgit_source *left = a, *right = b;
+    return strcmp (left->entry->path, right->entry->path);
+}
 
 static int
 bgit_pair_cmp (const void *a, const void *b)
@@ -230,12 +373,6 @@ bgit_last_name (const char *path)
 {
     const char *slash = strrchr (path, '/');
     return slash ? slash + 1 : path;
-}
-
-static int
-bgit_regular (uint32_t mode)
-{
-    return (mode & 0170000) == 0100000;
 }
 
 /* ADDED came from SOURCE. */
@@ -361,14 +498,23 @@ bgit_detect_moves (bgit_odb *odb, const bgit_repo *repo,
 {
     static const bgit_rename_options usual;
     if (!options) options = &usual;
+    if (options->breaks && bgit_take_apart (odb, repo, options, entries, n) < 0) return -1;
+    if (options->no_moves) {
+        if (options->breaks) bgit_put_together (*entries, n, 0);
+        return 0;
+    }
     size_t count = *n, n_sources = 0, n_added = 0;
     bgit_diff_entry *list = *entries;
     int minimum = options->minimum ? options->minimum : BGIT_RENAME_THRESHOLD;
-    for (size_t i = 0; i < count; i++)
-        n_added += list[i].status == 'A' && (!options->only || !strcmp (options->only, list[i].path));
+    int broken = 0, status = -1;
+    for (size_t i = 0; i < count; i++) {
+        n_added += list[i].status == 'A' &&
+                   (!options->only || !strcmp (options->only, list[i].path));
+        broken |= list[i].broken;
+    }
     if (!n_added) return 0;
-    int status = -1;
-
+    /* A file that was taken apart may be where several others are from. */
+    int wide = options->copies || broken;
     struct bgit_source *sources =
         calloc (count + options->n_others + 1, sizeof *sources);
     struct bgit_pair *pairs = NULL;
@@ -383,12 +529,21 @@ bgit_detect_moves (bgit_odb *odb, const bgit_repo *repo,
                       list[i].status == 'U' || !*list[i].old_sha))
             continue;
         sources[n_sources].entry = &list[i];
-        sources[n_sources++].used = !gone;
+        /* One that is not shown as rewritten is still there. */
+        sources[n_sources++].used = !gone || (list[i].broken && !list[i].score);
     }
     for (size_t i = 0; options->copies && i < options->n_others; i++) {
         sources[n_sources].entry = &options->others[i];
         sources[n_sources++].used = 1;
     }
+
+    /* Of two that are as good the one whose path comes first is taken. */
+    if (options->copies && options->n_others && n_sources > 1)
+        qsort (sources, n_sources, sizeof *sources, bgit_source_cmp);
+
+    /* To compare them git works out the ids of all that is new. */
+    for (size_t i = 0; n_sources && i < count; i++)
+        if (list[i].status == 'A' && !list[i].broken) list[i].hashed = 1;
 
     /* Content that is the same on both sides pairs first, as git pairs it,
        and the search for near matches never reconsiders those. One nothing
@@ -431,14 +586,14 @@ bgit_detect_moves (bgit_odb *odb, const bgit_repo *repo,
             if (list[i].status == 'A' && bgit_regular (list[i].new_mode)) read[new_ones++] = list[i];
         many = new_ones;
         for (size_t k = 0; read && k < n_sources; k++)
-            if ((!sources[k].used || options->copies) && bgit_regular (sources[k].entry->old_mode)) {
+            if ((!sources[k].used || wide) && bgit_regular (sources[k].entry->old_mode)) {
                 read[many] = *sources[k].entry;
                 read[many++].new_mode = 0;
             }
         if (new_ones && many > new_ones) bgit_diff_gather (odb, read, many);
         free (read);
     }
-    if (!options->copies &&
+    if (!wide &&
         bgit_pair_names (&search, list, count, sources, n_sources) < 0)
         goto oom;
 
@@ -473,8 +628,7 @@ bgit_detect_moves (bgit_odb *odb, const bgit_repo *repo,
         size_t first = n_pairs;
         for (size_t k = 0; k < n_near; k++) {
             const bgit_diff_entry *was = sources[k].entry;
-            if ((sources[k].used && !options->copies) ||
-                !bgit_regular (was->old_mode))
+            if ((sources[k].used && !wide) || !bgit_regular (was->old_mode))
                 continue;
             struct bgit_pair pair;
             pair.score = bgit_score (&search, &sources[k], &list[added], added);
@@ -520,9 +674,22 @@ bgit_detect_moves (bgit_odb *odb, const bgit_repo *repo,
         }
 
 settle:
+    /* A file that was found again in itself has only changed. */
+    for (size_t i = 0; broken && i < count; i++) {
+        if (list[i].status != 'R' || strcmp (list[i].from, list[i].path)) continue;
+        list[i].status = 'M';
+        list[i].score = list[i - 1].score;
+        free (list[i].from);
+        list[i].from = NULL;
+    }
+    /* What was rewritten and is from nowhere else is one user more of itself. */
+    for (size_t k = 0; broken && k < n_sources; k++)
+        if (sources[k].entry >= list && sources[k].entry < list + count &&
+            sources[k].entry->broken && sources[k].entry[1].status == 'A')
+            sources[k].used++;
     /* Where several files are from one that is gone, the last of them is
        what it was renamed to and the others are copies. */
-    if (options->copies)
+    if (wide)
         for (size_t i = 0; i < count; i++) {
             if (list[i].status != 'R') continue;
             for (size_t k = 0; k < n_sources; k++)
@@ -535,7 +702,8 @@ settle:
        own. */
     size_t kept = 0;
     for (size_t k = 0; k < n_sources; k++)
-        if (sources[k].taken && sources[k].entry->status == 'D')
+        if (sources[k].taken && sources[k].entry->status == 'D' &&
+            !sources[k].entry->broken)
             list[sources[k].entry - list].status = 0;
     for (size_t i = 0; i < count; i++) {
         if (!list[i].status) {
@@ -546,6 +714,7 @@ settle:
         list[kept++] = list[i];
     }
     *n = kept;
+    if (broken) bgit_put_together (list, n, 1);
     status = 0;
 oom:
     for (size_t i = 0; sources && i < n_sources; i++)
