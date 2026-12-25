@@ -36,8 +36,8 @@
     {
       "id": "query_utf8_byte_offsets",
       "kind": "contract",
-      "purpose": "Check that query positions and byte ranges count UTF-8 bytes: the two-byte \u00e9 precedes the number capture on the same line.",
-      "script": "printf '%s' '[\"\u00e9\",2]' | ts query -L json -q '(number) @n'",
+      "purpose": "Check that query positions and byte ranges count UTF-8 bytes: the two-byte é precedes the number capture on the same line.",
+      "script": "printf '%s' '[\"é\",2]' | ts query -L json -q '(number) @n'",
       "expected_status": 0,
       "stdout": "n 1:7-1:8 6-7 2\n",
       "stderr": "empty"
@@ -92,6 +92,26 @@
       "kind": "deferred",
       "purpose": "A full parser/query differential across all five bundled grammars would validate broad compatibility beyond the small documented contracts.",
       "reason": "The runner exposes GNU reference tools but no upstream tree-sitter CLI with the exact bundled grammar revisions. A future comparison needs a disposable VM with a pinned tree-sitter CLI and matching JSON, TOML, Bash, Markdown block, and Markdown inline grammar/query sources; this case executes no operation and is not a pass."
+    },
+    {
+      "id": "lines",
+      "kind": "contract",
+      "purpose": "Without a verb, the time comes before every line",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; export TZ=UTC LC_ALL=C\nprintf 'a\\nb' | ts x | cat -A; echo; printf 'a\\0b\\n\\n' | ts '' | cat -A\necho a | ts | sed 's/[0-9]/N/g;s/^[A-Z][a-z][a-z]/MON/'; echo a | ts '%.s|%.S|%.T|%%' | sed 's/[0-9]/N/g'\nseq 3 | ts -s; seq 2 | ts -i; echo a | ts -s '%F %T'; echo a | ts -m -i %S; echo a | ts -s %.S | cut -c1-3\n[ \"$(echo a | ts %Y-%m-%d)\" = \"$(date +%Y-%m-%d) a\" ] && echo today; [ \"$(echo a | TZ=Asia/Tokyo ts %H)\" = \"$(TZ=Asia/Tokyo date +%H) a\" ] && echo zone\nseq 2 > f; ts q f f; echo a | ts -x 2>&1; echo $?\nseq 100000 | ts z | cksum\n{ echo a; sleep 0.6; echo b; } | ts %.s | uniq -w 12 | wc -l\n",
+      "stdout": "x a$\nx b\n a^@b$\n $\nMON NN NN:NN:NN a\nNNNNNNNNNN.NNNNNN|NN.NNNNNN|NN:NN:NN.NNNNNN|% a\n00:00:00 1\n00:00:00 2\n00:00:00 3\n00:00:00 1\n00:00:00 2\n1970-01-01 00:00:00 a\n00 a\n00.\ntoday\nzone\nq 1\nq 2\nq 1\nq 2\nUnknown option: x\nusage: ts [-r] [-i | -s] [-m] [format]\n255\n2310923779 788895\n2\n"
+    },
+    {
+      "id": "dates",
+      "kind": "contract",
+      "purpose": "The dates in the lines are changed with -r",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; export TZ=UTC LC_ALL=C\nd() { while read -r line; do printf '%s\\n' \"$line\" | ts -r '%F_%T'; done; }\nd <<'X'\na 25 Dec 26 19:10:20 b\na 25 Dec 2026 19:10:20 +0100 b, 25/Dec/2026:19:10:20 +0000\n[25/Dec/2026:19:10:20 -0500] \"GET /\"\nFri, 25 Dec 2026 19:10:20 +0000 (UTC)\nFri 25 Dec 2026 19:10:20\n2026-12-25T19:10:20.123Z x\n2026-12-25T19:10:20Z 2026-12-25 19:10:20 2026/12/25 19:10\nDec 25 19:10 1798066182 19:10:20 Dezember 25 19:10:20 25-Dec-2026 19:10:20 12/25/2026 19:10:20\nxDec 25 19:10:20 Dec 25 19:10:20x\nX\nfor t in '2 days ago' '3 hours ago' '1 minute ago' now '3 weeks ago' '3 hours'; do date -d \"$t\" '+%b %e %H:%M:%S x' | ts -r | sed 's/[0-9]*s ago/ ago/;s/right now/ ago/;s/ 1m/ /;s/59m59s from/60m from/'; done | sed 's/3h from\\|2h60m from/later/'\n",
+      "stdout": "a 2026-12-25_19:10:20 b\na 2026-12-25_18:10:20 b, 2026-12-25_19:10:20\n[2026-12-26_00:10:20] \"GET /\"\n2026-12-25_19:10:20 (UTC)\n2026-12-25_19:10:20\n2026-12-25_19:10:20 x\n2026-12-25T19:10:20Z 2026-12-25 19:10:20 2026/12/25 19:10\nDec 25 19:10 1798066182 19:10:20 Dezember 25 19:10:20 25-Dec-2026 19:10:20 12/25/2026 19:10:20\nxDec 25 19:10:20 Dec 25 19:10:20x\n2d ago x\n3h ago x\n1m ago x\n ago x\n21d ago x\nlater now x\n"
     }
   ]
 }

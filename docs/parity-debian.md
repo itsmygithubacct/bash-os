@@ -44,8 +44,8 @@ The installed tools cover these areas:
   Supporting tools are installed, but an independently specified model, protocol
   peer or separately qualified backend remains necessary.
 
-For 0.1.12, the 631 standard loadables and two optional interpreters have
-633 mappings in total. Of these, 520 use `cli`, 101 use `adapter` and 12 use
+For 0.1.12, the 644 standard loadables and two optional interpreters have
+646 mappings in total. Of these, 533 use `cli`, 101 use `adapter` and 12 use
 `contract-only`. Run `python3 tests/parity-debian/inventory.py --check` to
 verify the counts for a checkout without building either image.
 

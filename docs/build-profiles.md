@@ -10,11 +10,11 @@ dynamic shell.
 |---:|---|---:|---:|---|
 | 0 | `shell` | 0 | 1,593,568 | Bash without injected commands |
 | 1 | `pure` | 28 | 1,878,720 | Small baseline of POSIX utilities |
-| 2 | `core` | 179 | 4,950,952 | Everyday files, text processing and processes |
-| 3 | `device` | 264 | 7,182,840 | Core plus Linux devices, processes and basic networking |
-| 4 | `server` | 528 | 22,775,088 | Device plus services, TLS, SSH, accounts and data |
-| 4 | `desktop` | 285 | 15,217,728 | Core plus editors, terminal graphics and interactive tools |
-| 5 | `full` | 631 | 28,917,808 | Standard collection without the optional interpreters |
+| 2 | `core` | 192 | 4,950,952 | Everyday files, text processing and processes |
+| 3 | `device` | 277 | 7,182,840 | Core plus Linux devices, processes and basic networking |
+| 4 | `server` | 541 | 22,775,088 | Device plus services, TLS, SSH, accounts and data |
+| 4 | `desktop` | 298 | 15,217,728 | Core plus editors, terminal graphics and interactive tools |
+| 5 | `full` | 644 | 28,917,808 | Standard collection without the optional interpreters |
 
 The sizes are for stripped, dynamically linked executables built from
 0.1.12 at `283a204e4` on Debian 13 with GCC 14.2.0, glibc 2.41 and GNU
@@ -48,13 +48,13 @@ tested behavior, known limitations and individual comparison timings. Use its
 
 ## Commands added in 0.1.12
 
-The `full` profile grows from 571 to 631 commands. The table lists every
+The `full` profile grows from 571 to 644 commands. The table lists every
 profile that includes each new name. Both `server` and `desktop` include
 `core`, but only `server` also includes the entire `device` profile.
 
 | New commands | Profiles |
 |---|---|
-| `arch`, `cpio`, `dir`, `dos2unix`, `funzip`, `mac2unix`, `nm`, `ranlib`, `size`, `tree`, `unix2dos`, `unix2mac`, `unzip`, `vdir`, `zip`, `zipcloak`, `zipgrep`, `zipinfo`, `zipnote`, `zipsplit` | `core`, `device`, `server`, `desktop`, `full` |
+| `arch`, `chronic`, `combine`, `cpio`, `dir`, `dos2unix`, `errno`, `funzip`, `ifdata`, `ifne`, `isutf8`, `lckdo`, `mac2unix`, `mispipe`, `nm`, `pee`, `ranlib`, `size`, `sponge`, `tree`, `unix2dos`, `unix2mac`, `unzip`, `vdir`, `vidir`, `vipe`, `zip`, `zipcloak`, `zipgrep`, `zipinfo`, `zipnote`, `zipsplit`, `zrun` | `core`, `device`, `server`, `desktop`, `full` |
 | `capsh`, `getcap`, `getfattr`, `getpcaps`, `netcat`, `setcap`, `setfattr` | `device`, `server`, `full` |
 | `atq`, `atrm`, `bits`, `ctstat`, `fstab-decode`, `gettext.sh`, `gmake`, `insmod`, `lnstat`, `modprobe`, `pldd`, `rmmod`, `rtacct`, `rtstat`, `runlevel`, `systemd-ac-power`, `systemd-detect-virt`, `systemd-escape`, `tzselect`, `zdump` | `server`, `full` |
 | `dc`, `nawk` | `server`, `desktop`, `full` |

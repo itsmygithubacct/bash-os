@@ -7,9 +7,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
-The `full` profile grows from 571 to 631 commands. See the
+The `full` profile grows from 571 to 644 commands. See the
 [profile guide](docs/build-profiles.md#commands-added-in-0112) for which
-smaller builds include each of the 60 new names.
+smaller builds include each of the 73 new names.
 
 - `dir` and `vdir` list files in columns and long format respectively. `arch`
   prints the machine architecture and `factor` prints prime factors, as in
@@ -54,6 +54,18 @@ smaller builds include each of the 60 new names.
   dates, splits, repairs, tests and encrypts. `zipnote` shows and writes the
   comments, `zipsplit` shares an archive out over smaller ones, and
   `zipcloak` encrypts and decrypts the entries of an archive.
+- The commands of moreutils: `sponge` writes a file after all of the input
+  was read, `chronic` shows the output of a command only when it fails,
+  `ifne` runs a command when there is input, `pee` gives the input to several
+  commands, `mispipe` returns the status of the first command of a pipe,
+  `vidir` and `vipe` edit the names of files and what goes through a pipe,
+  `errno` looks up errors, `isutf8` finds wrong bytes, `combine` puts the
+  lines of two files together, `ifdata` tells the facts of a network
+  interface, `lckdo` runs a program with a lock, and `zrun` gives a command
+  uncompressed files. `ts` without one of its verbs puts the time before every
+  line, or with `-r` changes the dates in the lines.
+- `gzip -d`, `-t` and `-l` find `NAME.z`, `NAME-z` and `NAME.Z` when there is
+  no `NAME`, and messages for a missing file such as `x.Z` have its name.
 - `. gettext.sh` gives a script `eval_gettext`, `eval_ngettext`,
   `eval_pgettext` and `eval_npgettext`, as in gettext 0.23.1, without a file.
 - `tzselect` finds a time zone by questions, as in glibc 2.41.

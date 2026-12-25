@@ -24,6 +24,7 @@
     "zipnote": { "libs": ["-lz", "-lbz2"] },
     "zipsplit": { "libs": ["-lz", "-lbz2"] },
     "zipcloak": { "libs": ["-lz", "-lbz2"] },
+    "zrun": { "requires": ["gzip", "bzip2", "xz", "lzma"] },
     "tzselect": { "requires": ["sort", "date", "awk", "iconv", "cat"] },
     "gettext.sh": { "requires": ["ngettext", "envsubst"] },
     "unix2mac": { "requires": ["dos2unix"] },

@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "loadable": "lckdo",
+  "reference": "lckdo of moreutils 0.69 in Debian 13: the expected output is what it wrote in a container.",
+  "coverage": [
+    "Locks that are free and held",
+    "Waiting",
+    "Tests",
+    "Errors"
+  ],
+  "exclusions": [
+    "The text of the usage"
+  ],
+  "cases": [
+    {
+      "id": "lock",
+      "kind": "contract",
+      "purpose": "The program runs while the file is locked, and not when another has the lock",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; umask 022\nlckdo lk echo hi; stat -c '%a %s' lk; lckdo lk /bin/sh -c 'exit 7'; echo $?\nmkfifo go; lckdo lk /bin/sh -c \"echo > up; read x < go\" & until [ -s up ]; do sleep 0.05; done\nlckdo lk echo no 2>&1; echo $?; lckdo -q lk echo no 2>&1; echo $?; lckdo -W 1 lk echo no 2>&1; echo $?\nlckdo -t lk | tr -d 0-9; lckdo -qt lk | wc -l; echo > go; wait\n",
+      "stdout": "hi\n644 0\n7\nlckdo: lockfile `lk' is already locked\n75\n75\nlckdo: lock file `lk' is already locked (timeout waiting)\n75\nlockfile `lk' is locked by process \n1\n"
+    },
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Other options, and wrong use",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nlckdo -e lk echo e; lckdo -E 7 lk /bin/sh -c '[ -e /dev/fd/7 ] && echo open'; lckdo -s lk echo s; lckdo -w -x lk echo -n w; echo\nlckdo -t lk; echo $?; lckdo -t lk2; echo $?; lckdo -n lk3 echo a 2>&1; echo $?; lckdo no/f echo a 2>&1; echo $?\nlckdo lk nosuch 2>&1; echo $?; lckdo -W x lk echo 2>&1; echo $?; lckdo lk 2>&1; echo $?; lckdo -Z lk echo 2>&1; echo $?\nlckdo lk /bin/sh -c 'kill -15 $$' 2>&1; echo $?; lckdo > /dev/null; echo $?\n",
+      "stdout": "e\nopen\ns\nw\nlockfile `lk' is not locked\n0\nlockfile `lk2' is not locked\n0\nlckdo: unable to open `lk3': No such file or directory\n73\nlckdo: unable to open `no/f': No such file or directory\n73\nlckdo: unable to execute nosuch: No such file or directory\n71\nlckdo: invalid wait time `x'\n64\nlckdo: too few arguments given\n64\nlckdo: invalid option -- 'Z'\n64\nlckdo: /bin/sh: Terminated\n70\n0\n"
+    }
+  ]
+}

@@ -4143,6 +4143,28 @@
         "zip"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "chronic",
+        "combine",
+        "errno",
+        "ifdata",
+        "ifne",
+        "isutf8",
+        "lckdo",
+        "mispipe",
+        "pee",
+        "sponge",
+        "vidir",
+        "vipe",
+        "zrun"
+      ],
+      "kind": "cli",
+      "packages": [
+        "moreutils"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

@@ -50,6 +50,14 @@ builds. No host utility is invoked. `clear` and `bashclear` are described in
 | `zipnote` | As in Zip 3.0, for lines of any length. `@=` without a name is refused. |
 | `zipsplit` | As in Zip 3.0. The parts never exceed the size of `-n`; Debian's counts some bytes too few, so near the limit it can make fewer parts. `-p` is refused. |
 | `zipcloak` | As in Zip 3.0. |
+| `sponge` | As in moreutils 0.69. `-a` on a symbolic link adds to the file; Debian's loses what was in it. |
+| `chronic`, `combine`, `errno`, `ifne`, `lckdo`, `mispipe`, `pee` | The options, output and statuses of moreutils 0.69. |
+| `ifdata` | As in moreutils 0.69. The counters are also shown for interfaces with long counts or numbers, where Debian's crashes. |
+| `isutf8` | As in moreutils 0.69; a file that cannot be opened is named in the message. |
+| `vidir` | As in moreutils 0.69. With `-v`, `removed` is only said of files that were removed. |
+| `vipe` | As in moreutils 0.69. |
+| `zrun` | As in moreutils 0.69, under this name only. `.lzo` files need `lzop`. |
+| `ts` | Without a verb of the parser, as in moreutils 0.69; `ts -- parse` uses such a word as the format. With `-r`, the zone of an ISO 8601 time and the seconds, zone and year that `date` shows are taken as part of it, and a date that does not exist stays as it is. |
 | `dc` | All options and commands of dc 1.4.1 (GNU bc 1.07.1), with the same numbers, line lengths, messages and exit statuses. Its arithmetic is shared with `bc`. A loop of any length runs without more memory, also where Debian's `dc` ends with a crash because a macro has text behind the call. |
 | `dos2unix`, `unix2dos`, `mac2unix`, `unix2mac` | All options of dos2unix 7.5.2. Kept different: a file of one or two bytes that begins as a byte order mark is converted like any other; a wrong UTF-16 sequence on standard input gives status 1; half a character at the end of one file does not spoil the next. |
 | `systemd-escape`, `systemd-detect-virt`, `systemd-ac-power` | systemd 257; they work without systemd too. |

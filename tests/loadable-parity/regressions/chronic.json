@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "loadable": "chronic",
+  "reference": "chronic of moreutils 0.69 in Debian 13: the expected output is what it wrote in a container.",
+  "coverage": [
+    "Failure and success",
+    "Output on stderr",
+    "Headings",
+    "Wrong use"
+  ],
+  "exclusions": [
+    "The wording when the command cannot be started"
+  ],
+  "cases": [
+    {
+      "id": "quiet",
+      "kind": "contract",
+      "purpose": "Output is shown when the command fails, and only then",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nchronic echo hi; echo $?\nchronic seq 3 2; echo $?\nchronic cat nosuch /dev/null 2>/dev/null; echo $?\nprintf 'in\\n' | chronic grep -c x; echo $?\nchronic /bin/sh -c 'echo o; echo e >&2; exit 3' 2>&1; echo $?\nchronic /bin/sh -c 'echo a; kill -15 $$'; echo $?\n",
+      "stdout": "0\n0\n1\n0\n1\no\ne\n3\na\n1\n"
+    },
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "What was written to stderr counts with -e, and -v shows headings",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nchronic -e /bin/sh -c 'echo o; echo e >&2' 2>&1; echo $?\nchronic -e echo fine; echo $?\nchronic -v /bin/sh -c 'echo o; echo e >&2; exit 5' 2>/dev/null; echo $?\nchronic -ve /bin/sh -c 'printf x; printf y >&2' 2>/dev/null; echo $?\nchronic -v true; echo $?\nchronic 2>&1; echo $?; chronic nosuch 2>/dev/null; echo $?; chronic -x echo a 2>&1; echo $?\n",
+      "stdout": "o\ne\n2\n0\nSTDOUT:\no\n\nSTDERR:\n\nRETVAL: 5\n5\nSTDOUT:\nx\nSTDERR:\n\nRETVAL: 0\n2\n0\nusage: chronic COMMAND...\n255\n2\nUnknown option: x\n0\n"
+    }
+  ]
+}
