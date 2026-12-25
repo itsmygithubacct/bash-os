@@ -492,6 +492,18 @@ git_stash_make (git_context *ctx, struct git_state *state,
     return rc ? git_stash_complain ("Cannot save the current worktree state") : 0;
 }
 
+/* The tree of the files as they are, when any was changed. */
+static int
+git_files_tree (git_context *ctx, struct git_state *state, char out[41])
+{
+    struct git_stash_how how = { .quiet = 1 };
+    struct git_stash_made made;
+    int rc = git_stash_make (ctx, state, &how, &made);
+    if (!rc) memcpy (out, made.work_tree, 41);
+    git_stash_made_release (&made);
+    return rc ? -1 : 0;
+}
+
 /* How many lines around a change such a patch has, or -1 for the usual number. */
 static int git_stash_context = -1;
 
@@ -1174,7 +1186,7 @@ git_stash_apply (git_context *ctx, const struct git_stash_entry *entry, int inde
         if (git_merge_apply (ctx, &state, paths, n) < 0) {
             status = GIT_EXIT_FATAL;
             back = 0;
-        }
+        } else git_auto_merge (ctx, NULL, paths, n);
         git_merge_brings = 0;
     }
     bgit_merge_paths_free (paths, n);

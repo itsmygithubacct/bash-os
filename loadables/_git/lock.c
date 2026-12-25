@@ -286,6 +286,7 @@ bgit_lock_forget (bgit_lock *lock)
 enum { BGIT_SYNC_USUAL = BGIT_SYNC_PACK | BGIT_SYNC_PACK_INDEX | BGIT_SYNC_GRAPH };
 static int bgit_sync_parts = BGIT_SYNC_USUAL;
 static int bgit_sync_start;             /* begin to write, but do not wait for the disk */
+static int bgit_sync_batched;
 
 int
 bgit_sync_wanted (int part)
@@ -324,7 +325,7 @@ void
 bgit_sync_use (const char *parts, const char *method, int objects)
 {
     int start = BGIT_SYNC_USUAL, more = 0, less = 0;
-    bgit_sync_start = 0;
+    bgit_sync_start = bgit_sync_batched = 0;
     while (parts && *parts) {
         size_t len = strcspn (parts, ",");
         const char *word = parts;
@@ -347,7 +348,8 @@ bgit_sync_use (const char *parts, const char *method, int objects)
         /* As in git, "false" takes nothing away. */
         if (objects) bgit_sync_parts |= BGIT_SYNC_LOOSE;
     }
-    if (!method || !strcmp (method, "fsync") || !strcmp (method, "batch")) ;
+    if (!method || !strcmp (method, "fsync")) ;
+    else if (!strcmp (method, "batch")) bgit_sync_batched = 1;
     else if (!strcmp (method, "writeout-only")) bgit_sync_start = 1;
     else bgit_sync_warn (method, strlen (method), "ignoring unknown core.fsyncMethod value '", "'");
 }
@@ -359,12 +361,37 @@ bgit_sync_more (int part)
 }
 
 int
+bgit_sync_batch (void)
+{
+    return bgit_sync_batched && bgit_sync_wanted (BGIT_SYNC_LOOSE);
+}
+
+int
+bgit_sync_begin (int fd)
+{
+    return sync_file_range (fd, 0, 0, SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE |
+                                      SYNC_FILE_RANGE_WAIT_AFTER);
+}
+
+int
+bgit_sync_all (const char *dir)
+{
+    char path[4096];
+    if (snprintf (path, sizeof path, "%s/bulk_fsync_XXXXXX", dir) >= (int) sizeof path) return -1;
+    int fd = mkostemp (path, O_CLOEXEC);
+    if (fd < 0) return -1;
+    int rc = fsync (fd) < 0 && errno != EINVAL ? -1 : 0, why = errno;
+    close (fd);
+    unlink (path);
+    errno = why;
+    return rc;
+}
+
+int
 bgit_sync (int fd, int part)
 {
     if (!bgit_sync_wanted (part)) return 0;
-    if (bgit_sync_start &&
-        sync_file_range (fd, 0, 0, SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE |
-                                   SYNC_FILE_RANGE_WAIT_AFTER) == 0) return 0;
+    if (bgit_sync_start && bgit_sync_begin (fd) == 0) return 0;
     return fdatasync (fd) < 0 && errno != EINVAL ? -1 : 0;
 }
 

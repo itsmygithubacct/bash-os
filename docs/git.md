@@ -661,9 +661,9 @@ stands for. The page comes from whatever this build's `man` can find and show. `
 prints the same list as `git help`; `-g`, `-c` and the other lists of git are not
 there.
 
-An automatic merge that runs into a conflict leaves `AUTO_MERGE` behind in
-git, a ref standing for the tree the merge arrived at by itself, for
-`git diff AUTO_MERGE` to show. Nothing here writes one. Everything else a
+A merge leaves `AUTO_MERGE` behind as in git, a ref standing for the tree the
+merge arrived at by itself, for `git diff AUTO_MERGE` to show what was done about
+the conflicts since. Unlike git's, `gc` keeps what it names. Everything else a
 command leaves behind to say it is under way — `MERGE_HEAD`, `MERGE_MSG`,
 `MERGE_MODE`, `SQUASH_MSG`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, the bisect
 files, `REBASE_HEAD` and the rebase directories — is written and cleared
@@ -2593,7 +2593,10 @@ nothing half written, a computer that loses its power can lose what was
 written in the last seconds. `core.fsync=committed` has loose objects and
 refs on the disk as well, `core.fsync=all` also the index;
 `core.fsyncMethod=writeout-only` and `core.fsyncObjectFiles` are read,
-`batch` is taken as `fsync`. A small pack that a clone or a fetch takes
+`core.fsyncMethod=batch` waits once for all the objects of an `add`. `ORIG_HEAD`,
+`AUTO_MERGE`, `CHERRY_PICK_HEAD`, `REVERT_HEAD` and `REBASE_HEAD` count as
+refs. Where a setting asks for the index or for refs, the index of a commit,
+the logs and what `--autostash` notes are flushed too, which git leaves out. A small pack that a clone or a fetch takes
 apart follows the setting for loose objects; in a clone it is flushed.
 `obj`, `index` and `pack` have what they write on the disk in any case.
 

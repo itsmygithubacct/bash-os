@@ -9870,7 +9870,7 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
        it concludes, and the cherry-pick or revert whose change it is. */
     if (!status) {
         static const char *const over[] = {
-            "MERGE_HEAD", "MERGE_MODE", "MERGE_MSG", "SQUASH_MSG",
+            "MERGE_HEAD", "MERGE_MODE", "MERGE_MSG", "SQUASH_MSG", "AUTO_MERGE",
             "CHERRY_PICK_HEAD", "REVERT_HEAD", "ABORTING"
         };
         for (size_t i = *merging_with ? 0 : 2; i < sizeof over / sizeof *over; i++)
@@ -22818,11 +22818,26 @@ git_state_file (git_context *ctx, const char *name, char *out, size_t outsz)
            ? -1 : 0;
 }
 
+/* Those files of the state that are refs to git: core.fsync=reference is for
+   them, and they have a log where there is one for every ref. */
+static int
+git_state_is_ref (const char *name)
+{
+    static const char *const refs[] = { "ORIG_HEAD", "AUTO_MERGE", "CHERRY_PICK_HEAD",
+                                        "REVERT_HEAD", "REBASE_HEAD" };
+    for (size_t i = 0; i < sizeof refs / sizeof *refs; i++)
+        if (!strcmp (name, refs[i])) return 1;
+    return 0;
+}
+
 /* Write a file of the state NAME, or return -1 with errno. */
 static int
 git_try_state_file (git_context *ctx, const char *name, const char *content)
 {
-    char path[4096], fresh[4096];
+    char path[4096], fresh[4096], before[41] = "", after[41];
+    int ref = git_state_is_ref (name);
+    if (ref && bgit_loose_settle () < 0) return -1;
+    if (ref && bgit_logs_wanted == 2) git_read_state_id (ctx, name, before);
     if (git_state_file (ctx, name, path, sizeof path) < 0 ||
         snprintf (fresh, sizeof fresh, "%s.new", path) >= (int) sizeof fresh) return -1;
     /* All of it or the one before: nobody is to find half of a state. */
@@ -22832,8 +22847,14 @@ git_try_state_file (git_context *ctx, const char *name, const char *content)
     bgit_share (fresh);
     fputs (content, file);
     int bad = ferror (file), why = errno;
+    if (!bad && ref && (fflush (file) || bgit_sync (fileno (file), BGIT_SYNC_REF) < 0)) bad = 1, why = errno;
     if (fclose (file)) bad = 1, why = errno;
-    if (!bad && rename (fresh, path) == 0) return 0;
+    if (!bad && rename (fresh, path) == 0) {
+        if (ref && bgit_logs_wanted == 2 && git_read_state_id (ctx, name, after))
+            bgit_reflog_append (&ctx->repo, name, before, after,
+                                !strcmp (name, "ORIG_HEAD") ? "updating ORIG_HEAD" : "");
+        return 0;
+    }
     if (!bad) why = errno;
     unlink (fresh);
     errno = why;
@@ -22876,6 +22897,8 @@ git_remove_state_file (git_context *ctx, const char *name)
     char path[4096];
     if (git_state_file (ctx, name, path, sizeof path) < 0) return;
     unlink (path);
+    char log[4096];
+    if (git_state_is_ref (name) && bgit_reflog_path (&ctx->repo, name, log, sizeof log) == 0) unlink (log);
     /* And what a write that was cut off has left of it. */
     if (strlen (path) + 5 > sizeof path) return;
     strcat (path, ".new");
@@ -23228,6 +23251,68 @@ git_merge_attributes (git_context *ctx, const struct git_state *state,
 /* Set while a stash comes back: what it changed gets its file, also outside of
    a sparse checkout. */
 static int git_merge_brings;
+
+/* The tree of the merged PATHS: the files as the merge leaves them, those in
+   conflict with the markers in them. */
+static int
+git_merged_tree (git_context *ctx, const bgit_merge_path *paths, size_t n, char out_tree[41])
+{
+    const char *store = ctx->odb.object_dirs[0];
+    bgit_index_entry *entries = NULL;
+    size_t n_entries = 0, cap = 0;
+    int failed = 0, held = bgit_loose_hold ();
+    for (size_t i = 0; i < n && !failed; i++) {
+        const bgit_merge_path *path = &paths[i];
+        char sha[41];
+        uint32_t mode = path->mode;
+        if (path->kind == BGIT_MERGE_CLEAN && !mode) continue;
+        if (path->text) {
+            if (bgit_write_object (store, "blob", (const unsigned char *) path->text, path->len, 1, sha) < 0) {
+                failed = 1;
+                break;
+            }
+            if (!mode) mode = path->our_mode ? path->our_mode : path->their_mode;
+        } else if (path->sha[0]) memcpy (sha, path->sha, 41);
+        else continue;
+        size_t len = strlen (path->path);
+        bgit_index_entry entry;
+        memset (&entry, 0, sizeof entry);
+        entry.mode = mode ? mode : 0100644;
+        entry.flags = (uint16_t) (len > 0xFFF ? 0xFFF : len);
+        failed = bgit_hex_to_sha (sha, entry.sha) < 0 || !(entry.path = strdup (path->path)) ||
+                 git_index_put (&entries, &n_entries, &cap, &entry) < 0;
+    }
+    if (!failed && n_entries > 1) qsort (entries, n_entries, sizeof *entries, bgit_index_path_cmp);
+    if (!failed) failed = bgit_write_tree (&ctx->odb, store, entries, n_entries, out_tree) < 0;
+    if (!held && bgit_loose_settle () < 0) failed = 1;
+    if (failed || !entries) bgit_index_free_entries (entries, n_entries);
+    else bgit_tree_keep (entries, n_entries, out_tree);
+    return failed ? -1 : 0;
+}
+
+/* AUTO_MERGE names the TREE that a merge left in the files, so that
+   `git diff AUTO_MERGE` shows what was done about the conflicts since. */
+static void
+git_auto_merge_is (git_context *ctx, const char *tree)
+{
+    char line[64];
+    snprintf (line, sizeof line, "%s\n", tree);
+    if (git_try_state_file (ctx, "AUTO_MERGE", line) == 0) return;
+    int why = errno;
+    fflush (stdout);
+    fprintf (stderr, "error: could not write to '.git/AUTO_MERGE': %s\n", strerror (why));
+}
+
+static const char *git_rebase_strategy (git_context *ctx);
+
+/* The same for the merged PATHS. As in git only its usual STRATEGY does so. */
+static void
+git_auto_merge (git_context *ctx, const char *strategy, const bgit_merge_path *paths, size_t n)
+{
+    char tree[41];
+    if (strategy && strcmp (strategy, "ort")) return;
+    if (git_merged_tree (ctx, paths, n, tree) == 0) git_auto_merge_is (ctx, tree);
+}
 
 /* Put the merged tree into the working tree and the index. */
 static int
@@ -32767,6 +32852,9 @@ git_rebase_in_progress (git_context *ctx)
    of stashes: the file that names them goes with the rest of the state. */
 static int git_autostash_over;
 
+/* Set by --quit, after which REBASE_HEAD stays, as with git. */
+static int git_rebase_quits;
+
 static void
 git_rebase_clear (git_context *ctx)
 {
@@ -32796,7 +32884,7 @@ git_rebase_clear (git_context *ctx)
         if (git_rebase_path (ctx, names[i], path, sizeof path) == 0)
             unlink (path);
     if (git_rebase_path (ctx, "", path, sizeof path) == 0) rmdir (path);
-    git_remove_state_file (ctx, "REBASE_HEAD");
+    if (!git_rebase_quits) git_remove_state_file (ctx, "REBASE_HEAD");
 }
 
 static int git_rebase_todo_parse (const char *line, char *command,
@@ -32992,6 +33080,7 @@ git_rebase_marked (git_context *ctx, struct git_state *state, const char *verb,
         bgit_merge_paths_free (paths, n_paths);
         return -1;
     }
+    git_auto_merge (ctx, git_rebase_strategy (ctx), paths, n_paths);
     bgit_merge_paths_free (paths, n_paths);
     /* The message, and who wrote it, are the merge's own: a replayed merge
        keeps its author and is only committed again. */
@@ -33079,6 +33168,7 @@ git_rebase_marked (git_context *ctx, struct git_state *state, const char *verb,
     if (git_rebase_go (ctx, state, written, reflog) < 0) return -1;
     memcpy (state->head, written, 41);
     memcpy (state->head_tree, tree, 41);
+    git_remove_state_file (ctx, "AUTO_MERGE");
     git_commit_hook (ctx, "post-commit", NULL, NULL, 1);
     return 0;
 }
@@ -34176,6 +34266,7 @@ git_rebase_apply (git_context *ctx, struct git_state *state, const char *commit,
         git_commit_release (&picked);
         return -1;
     }
+    git_auto_merge (ctx, git_rebase_strategy (ctx), paths, n_paths);
     if (conflicts && verb) {
         /* Ready for a commit made by hand. */
         struct git_text text = { NULL, 0, 0 };
@@ -34602,8 +34693,10 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         git_state_release (&state);
         if (!running) return git_fatal ("no rebase in progress");
         git_rebase_labels_clear (ctx);
+        git_rebase_quits = 1;
         git_rebase_clear (ctx);
         git_autostash_end (ctx, GIT_REBASE_AUTOSTASH, 0);
+        git_rebase_quits = 0;
         git_autostash_kept = 1;         /* once is enough, also when it failed */
         return 0;
     }
@@ -35008,6 +35101,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                 printf ("%s%s is up to date%s.\n", branched ? "Current branch " : "",
                         branched ? plan.shown : "HEAD", want.force ? ", rebase forced" : "");
             if (!want.force || status) {
+                if (!status) git_remove_state_file (ctx, "REBASE_HEAD");
                 git_state_release (&state);
                 return status;
             }
@@ -35471,6 +35565,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
         if (!quiet) fprintf (stderr, "Rebasing (%d/%d)%c", started_with + i + 1, total,
                              want.verbose ? '\n' : '\r');
         fflush (stderr);
+        git_remove_state_file (ctx, "REBASE_HEAD");     /* one that --quit left */
 
         /* Each commit command says what it is doing, and what it says
            stands until the next one: a merge is committed under it. */
@@ -35737,6 +35832,7 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
             if (want.empty != 2) {
                 fprintf (stderr, "dropping %s %s -- patch contents already upstream\n", id,
                          subject);
+                git_remove_state_file (ctx, "AUTO_MERGE");
                 was_dropped = !melding;
                 if (strcmp (verb, "edit")) git_rebase_rewritten (ctx, &state, id, more);
                 /* What it says still counts for those that follow. */
@@ -36044,58 +36140,10 @@ git_merge_to_tree (git_context *ctx, const char *ours, const char *theirs,
     bgit_merge_favor = favor;
     if (merged < 0) return -1;
 
-    /* Our side, with what the merge settled written over it. A path that
-       did not settle keeps the text with the markers in it, which is what
-       git's own made-up base holds. */
-    bgit_index_entry *entries = NULL;
-    size_t n_entries = 0, cap = 0;
-    if (bgit_read_tree (&ctx->odb, our_tree, &entries, &n_entries) < 0) {
-        bgit_merge_paths_free (paths, n_paths);
-        return -1;
-    }
-    cap = n_entries;
-    int failed = 0;
-    for (size_t i = 0; i < n_paths && !failed; i++) {
-        bgit_merge_path *path = &paths[i];
-        char sha[41];
-        uint32_t mode = path->mode;
-        if (path->kind == BGIT_MERGE_CLEAN && !path->mode) {
-            bgit_index_remove_path (&entries, &n_entries, path->path);
-            continue;
-        }
-        if (path->text) {
-            if (bgit_write_object (ctx->odb.object_dirs[0], "blob",
-                                   (const unsigned char *) path->text,
-                                   path->len, 1, sha) < 0) {
-                failed = 1;
-                break;
-            }
-            if (!mode) mode = path->our_mode ? path->our_mode
-                                             : path->their_mode;
-        } else if (path->sha[0])
-            memcpy (sha, path->sha, 41);
-        else {
-            bgit_index_remove_path (&entries, &n_entries, path->path);
-            continue;
-        }
-        bgit_index_entry entry;
-        memset (&entry, 0, sizeof entry);
-        entry.mode = mode ? mode : 0100644;
-        if (bgit_hex_to_sha (sha, entry.sha) < 0) { failed = 1; break; }
-        size_t len = strlen (path->path);
-        entry.flags = (uint16_t) (len > 0xFFF ? 0xFFF : len);
-        entry.path = strdup (path->path);
-        if (!entry.path ||
-            git_index_put (&entries, &n_entries, &cap, &entry) < 0)
-            failed = 1;
-    }
+    /* A path that did not settle keeps the text with the markers in it, which
+       is what git's own made-up base holds. */
+    int failed = git_merged_tree (ctx, paths, n_paths, out_tree);
     bgit_merge_paths_free (paths, n_paths);
-    if (!failed && n_entries > 1)
-        qsort (entries, n_entries, sizeof *entries, bgit_index_path_cmp);
-    if (!failed)
-        failed = bgit_write_tree (&ctx->odb, ctx->odb.object_dirs[0], entries,
-                                  n_entries, out_tree) < 0;
-    bgit_index_free_entries (entries, n_entries);
     return failed ? -1 : 0;
 }
 
@@ -38262,6 +38310,7 @@ git_run (WORD_LIST *list)
     if (!bgit_env ("GIT_REFLOG_ACTION", git_action_given, sizeof git_action_given))
         *git_action_given = '\0';
     bgit_sync_use (NULL, NULL, -1);
+    bgit_tree_keep (NULL, 0, NULL);
     git_cloning = 0;
 again:
     /* Global options come before the command, as in git. */

@@ -24,6 +24,10 @@
 int bgit_write_tree (bgit_odb *odb, const char *objects_dir,
                      const bgit_index_entry *entries, size_t n, char out[41]);
 
+/* Hand over the ENTRIES of the tree NAME that was just written: the next tree
+   is not written again when it is the same. NULL forgets them. */
+void bgit_tree_keep (bgit_index_entry *entries, size_t n, const char *name);
+
 /* Read a tree recursively into index entries: stage 0, no stat data, sorted
    by path. Caller frees with bgit_index_free_entries. */
 int bgit_read_tree (bgit_odb *odb, const char *tree_sha,

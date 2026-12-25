@@ -14,14 +14,16 @@ if not shutil.which('strace'):
 ENV = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C', 'GIT_CONFIG_NOSYSTEM': '1',
        'GIT_AUTHOR_NAME': 'A', 'GIT_AUTHOR_EMAIL': 'a@example.org',
        'GIT_COMMITTER_NAME': 'C', 'GIT_COMMITTER_EMAIL': 'c@example.org'}
-KINDS = (('loose', r'/tmp_obj_|/objects/[0-9a-f]{2}/'), ('packindex', r'\.idx'),
+KINDS = (('bulk', '/bulk_fsync_'), ('loose', r'/tmp_obj_|/objects/[0-9a-f]{2}/'), ('packindex', r'\.idx'),
          ('pack', r'/objects/pack|tmp_pack'), ('index', r'/index'),
-         ('ref', r'/refs/|/HEAD|packed-refs'))
+         ('head', r'/[A-Z_]+_HEAD'), ('ref', r'/refs/|/HEAD|packed-refs'))
 STEPS = (('add', 'add new'), ('commit', 'commit -q -a -m x'), ('repack', 'repack -a -d -q'),
          ('ref', 'update-ref refs/heads/other HEAD'), ('config', 'config a.b c'),
-         ('bundle', 'bundle create -q ../out.bundle main'), ('reflog', 'reflog expire --expire=now --all'))
+         ('bundle', 'bundle create -q ../out.bundle main'), ('reflog', 'reflog expire --expire=now --all'),
+         ('reset', 'reset -q --hard HEAD~1'))
 PACKS = {'pack', 'packindex'}
-# setting: what is flushed by add, commit, repack and update-ref
+# setting: what is flushed by add, commit, repack and update-ref. With batch the objects of an
+# add are given to the disk one by one, and one file is flushed for all of them.
 TABLE = {
     (): (set(), set(), PACKS, set()),
     ('core.fsync=none',): (set(), set(), set(), set()),
@@ -35,6 +37,8 @@ TABLE = {
     ('core.fsync=loose-object', 'core.fsyncObjectFiles=false'): ({'loose'}, {'loose'}, PACKS, set()),
     ('core.fsync=none', 'core.fsyncObjectFiles=true'): ({'loose'}, {'loose'}, set(), set()),
     ('core.fsync=all', 'core.fsyncMethod=writeout-only'): (set(), set(), set(), set()),
+    ('core.fsync=all', 'core.fsyncMethod=batch'): ({'bulk', 'index'}, {'bulk', 'loose', 'ref'}, PACKS, {'ref'}),
+    ('core.fsync=reference', 'core.fsyncMethod=batch'): (set(), {'ref'}, PACKS, {'ref'}),
 }
 
 def run(where, words, trace=None):
@@ -48,7 +52,7 @@ with tempfile.TemporaryDirectory() as top:
     first = top + '/first'
     os.mkdir(first)
     open(first + '/a', 'w').write('a\n')
-    for words in ('init -q -b main .', 'add a', 'commit -qm base'):
+    for words in ('init -q -b main .', 'add a', 'commit -qm base', 'commit -q --allow-empty -m two'):
         run(first, words.split()).check_returncode()
     for number, (settings, wanted) in enumerate(TABLE.items()):
         for step, (name, words) in enumerate(STEPS):
@@ -62,6 +66,10 @@ with tempfile.TemporaryDirectory() as top:
             for path in re.findall(r'(?:fsync|fdatasync)\(\d+<([^>]*)>', open(trace).read()):
                 seen.add(next((k for k, p in KINDS if re.search(p, path[len(top):])), path))
             want = wanted[step] if step < 4 else set()
+            if name == 'reset' and 'ref' in wanted[3]:
+                want = {'ref', 'head'} | (wanted[0] & {'index'})
+            elif name == 'reset':
+                want = wanted[0] & {'index'}
             if name == 'reflog':
                 seen.clear()                # git never waits for a log; more is no harm
             if name == 'commit':

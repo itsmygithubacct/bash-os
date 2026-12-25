@@ -414,17 +414,27 @@ bgit_loose_hold (void)
 int
 bgit_loose_settle_with (int with, const char *name, int part)
 {
-    int rc = 0;
+    int rc = 0, batch = bgit_loose_n && bgit_sync_batch ();
     bgit_loose_holding = 0;
     if (with >= 0 && bgit_loose_n && bgit_sync_wanted (part)) sync_file_range (with, 0, 0, SYNC_FILE_RANGE_WRITE);
     for (size_t i = 0; i < bgit_loose_n && !rc; i++) {
         const char *tmp = bgit_loose_held[i].tmp;
         int fd = open (tmp, O_RDONLY | O_CLOEXEC);
-        if (fd < 0 || bgit_sync (fd, BGIT_SYNC_LOOSE) < 0) {
+        if (fd < 0 || ((!batch || bgit_sync_begin (fd) < 0) && bgit_sync (fd, BGIT_SYNC_LOOSE) < 0)) {
             builtin_error ("fdatasync %s: %s", tmp, strerror (errno));
             rc = -1;
         }
         if (fd >= 0) close (fd);
+    }
+    if (batch && !rc) {
+        /* The folder of the objects: the last one's, without its two digits. */
+        char dir[4096];
+        snprintf (dir, sizeof dir, "%s", bgit_loose_held[bgit_loose_n - 1].path);
+        for (int up = 0; up < 2; up++) *strrchr (dir, '/') = '\0';
+        if (bgit_sync_all (dir) < 0) {
+            builtin_error ("fsync in %s: %s", dir, strerror (errno));
+            rc = -1;
+        }
     }
     if (with >= 0 && !rc && bgit_sync (with, part) < 0) {
         builtin_error ("fdatasync %s: %s", name, strerror (errno));

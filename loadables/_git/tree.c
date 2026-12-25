@@ -159,6 +159,33 @@ fail:
     return -1;
 }
 
+/* The entries of a tree just written, for the next one to be written: a commit
+   of a clean merge has the tree that the merge has written already. */
+static bgit_index_entry *bgit_tree_kept;
+static size_t bgit_tree_n_kept;
+static char bgit_tree_kept_name[41];
+
+/* Takes ENTRIES over, or forgets those there are when it is NULL. */
+void
+bgit_tree_keep (bgit_index_entry *entries, size_t n, const char *name)
+{
+    bgit_index_free_entries (bgit_tree_kept, bgit_tree_n_kept);
+    bgit_tree_kept = entries;
+    bgit_tree_n_kept = entries ? n : 0;
+    snprintf (bgit_tree_kept_name, sizeof bgit_tree_kept_name, "%s", entries ? name : "");
+}
+
+static int
+bgit_tree_is_kept (const bgit_index_entry *entries, size_t n)
+{
+    if (!bgit_tree_kept || n != bgit_tree_n_kept) return 0;
+    for (size_t i = 0; i < n; i++)
+        if (entries[i].mode != bgit_tree_kept[i].mode || (entries[i].flags2 & 0x2000) ||
+            memcmp (entries[i].sha, bgit_tree_kept[i].sha, 20) ||
+            strcmp (entries[i].path, bgit_tree_kept[i].path)) return 0;
+    return 1;
+}
+
 int
 bgit_write_tree (bgit_odb *odb, const char *objects_dir,
                  const bgit_index_entry *entries, size_t n, char out[41])
@@ -169,6 +196,10 @@ bgit_write_tree (bgit_odb *odb, const char *objects_dir,
             return -1;
         }
     }
+    int kept = bgit_tree_is_kept (entries, n);
+    if (kept) memcpy (out, bgit_tree_kept_name, 41);
+    bgit_tree_keep (NULL, 0, NULL);
+    if (kept) return 0;
     size_t pos = 0;
     int held = bgit_loose_hold ();
     int rc = bgit_write_tree_at (odb, objects_dir, entries, n, &pos, "", 0, out);

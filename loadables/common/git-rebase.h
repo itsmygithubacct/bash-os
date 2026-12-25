@@ -549,6 +549,14 @@ git_rebase_strategy_read (git_context *ctx)
     }
 }
 
+/* The strategy that this rebase was given. */
+static const char *
+git_rebase_strategy (git_context *ctx)
+{
+    static char name[32];
+    return git_rebase_read (ctx, "strategy", name, sizeof name) < 0 || !*name ? NULL : name;
+}
+
 /* -1 when they could not be written: a --continue would go on without them. */
 static int
 git_rebase_strategy_write (git_context *ctx, const char *name, const char *const *options, int n)

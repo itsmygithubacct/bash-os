@@ -44,6 +44,9 @@ smaller builds include each of the 42 new names.
   runlevel. `gmake` and `pico` are names for `make` and `nano`.
 - `lnstat`, `rtstat` and `ctstat` show the counters of the kernel's network
   caches, and `rtacct` the traffic of each routing realm, as in iproute2 6.15.
+- `git` writes `AUTO_MERGE` where Debian's does: after a `merge`, `cherry-pick`,
+  `revert`, `rebase` or `stash pop` with conflicts, `git diff AUTO_MERGE` shows
+  what was done about them since.
 
 ### Fixed
 
@@ -60,7 +63,7 @@ smaller builds include each of the 42 new names.
 
 ### Changed
 
-- **`git` follows `core.fsync`, `core.fsyncMethod` and `core.fsyncObjectFiles`, with the defaults of Debian's git**: it waits for the disk only for packs and their indexes, and no longer for each object, ref and index. A program that is killed still leaves nothing half written, but a computer that loses its power can lose the commits of the last seconds. `git config --global core.fsync all` gives the old behaviour.
+- **`git` follows `core.fsync`, `core.fsyncMethod` and `core.fsyncObjectFiles`, with the defaults of Debian's git**: it waits for the disk only for packs and their indexes, and no longer for each object, ref and index. A program that is killed still leaves nothing half written, but a computer that loses its power can lose the commits of the last seconds. `git config --global core.fsync all` gives the old behaviour. `core.fsyncMethod=batch` waits once for many objects.
 
 ### Faster
 

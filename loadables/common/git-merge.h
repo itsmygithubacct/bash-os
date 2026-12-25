@@ -258,8 +258,8 @@ git_merge_commit (git_context *ctx, struct git_state *state,
         git_merge_leave (ctx, theirs, text->s, how->ff == 0 || !strcmp (how->strategy, "ours"),
                          NULL, 0);
     git_merge_done (ctx, 0);
-    static const char *const over[] = { "MERGE_HEAD", "MERGE_MODE", "MERGE_MSG" };
-    for (int i = 0; i < 3; i++) git_remove_state_file (ctx, over[i]);
+    static const char *const over[] = { "MERGE_HEAD", "MERGE_MODE", "MERGE_MSG", "AUTO_MERGE" };
+    for (int i = 0; i < 4; i++) git_remove_state_file (ctx, over[i]);
     return 0;
 }
 
@@ -338,6 +338,16 @@ git_merge_put_back (git_context *ctx, struct git_state *state)
             continue;
         bgit_checkout_entry (&ctx->repo, &ctx->odb, entry, NULL);
     }
+}
+
+/* After a merge that could not begin git takes the changed files back out of a
+   stash, which is a merge as well. */
+static int git_files_tree (git_context *ctx, struct git_state *state, char out[41]);
+static void
+git_merge_restored (git_context *ctx, struct git_state *state)
+{
+    char tree[41];
+    if (git_files_tree (ctx, state, tree) == 0) git_auto_merge_is (ctx, tree);
 }
 
 /* A merge is left for a commit of the user's. */
@@ -429,6 +439,7 @@ git_merge_join (git_context *ctx, struct git_state *state, const struct git_merg
         free (names);
         git_merge_put_back (ctx, state);
         git_forget_operation (ctx);
+        git_merge_restored (ctx, state);
         snprintf (reflog, sizeof reflog, "%s: updating HEAD", git_merge_action (label));
         bgit_reflog_append (&ctx->repo, "HEAD", state->head, state->head, reflog);
         return 2;
@@ -452,6 +463,7 @@ git_merge_join (git_context *ctx, struct git_state *state, const struct git_merg
             return git_merge_gave_up (how->strategy);
         if (git_merge_safe (ctx, state, paths, n_paths) < 0) {
             bgit_merge_paths_free (paths, n_paths);
+            git_merge_restored (ctx, state);
             fprintf (stderr, "Merge with strategy %s failed.\n", how->strategy);
             return 2;
         }
@@ -460,6 +472,7 @@ git_merge_join (git_context *ctx, struct git_state *state, const struct git_merg
             bgit_merge_paths_free (paths, n_paths);
             return GIT_EXIT_FATAL;
         }
+        git_auto_merge (ctx, how->strategy, paths, n_paths);
     }
     int status = 0;
     if (!conflicts && how->commit && !how->squash) {
@@ -730,8 +743,10 @@ git_cmd_merge (git_context *ctx, WORD_LIST *args)
             git_merge_subjects (ctx, &text, name, state.head, theirs, how.log);
         status = git_merge_join (ctx, &state, &how, shown, theirs, shown, &text);
         /* With a merge left to finish, what was put aside waits for its end. */
-        if (!git_read_state_id (ctx, "MERGE_HEAD", id) && !git_merge_waits)
+        if (!git_read_state_id (ctx, "MERGE_HEAD", id) && !git_merge_waits) {
             git_autostash_end (ctx, "MERGE_AUTOSTASH", 1);
+            if (!status) git_remove_state_file (ctx, "AUTO_MERGE");
+        }
     }
     free (followed);
     free (text.s);

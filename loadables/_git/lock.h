@@ -96,6 +96,13 @@ void bgit_sync_more (int part);
 /* Have FD on the disk, if PART is wanted there. 0, or -1 with errno. */
 int bgit_sync (int fd, int part);
 
+/* With core.fsyncMethod=batch many loose objects are given to the disk one by
+   one, and waited for together: is that so, give it FD, and wait for all that
+   it was given, with a file made and removed in the folder DIR. */
+int bgit_sync_batch (void);
+int bgit_sync_begin (int fd);
+int bgit_sync_all (const char *dir);
+
 /* Drop the lock without touching the file. Safe on a committed lock. */
 void bgit_lock_rollback (bgit_lock *lock);
 

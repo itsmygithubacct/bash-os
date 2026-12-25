@@ -822,6 +822,7 @@ git_pick_one (git_context *ctx, struct git_pick *pick, const char *target)
     }
     int conflicts = git_merge_report (ctx, stdout, paths, n_paths);
     if (git_merge_apply (ctx, &state, paths, n_paths) < 0) goto done;
+    git_auto_merge (ctx, pick->strategy, paths, n_paths);
 
     /* The message the commit will carry, whichever way this went. */
     if (pick->reverting) {
@@ -865,6 +866,7 @@ git_pick_one (git_context *ctx, struct git_pick *pick, const char *target)
             fprintf (stderr, "dropping %s %s -- patch contents already upstream\n",
                      target, subject);
             git_remove_state_file (ctx, "MERGE_MSG");
+            git_remove_state_file (ctx, "AUTO_MERGE");
             goto done;
         }
         if (!(was_empty ? pick->allow_empty : pick->empty == GIT_EMPTY_KEEP)) {
@@ -997,6 +999,7 @@ git_pick_conclude (git_context *ctx, struct git_pick *pick)
                               git_action (pick->reverting ? "commit" : "commit (cherry-pick)"));
     pick->dated = 1;
     pick->edit = edit;
+    if (!status) git_remove_state_file (ctx, "AUTO_MERGE");
 done:
     free (message);
     git_commit_release (&picked);
@@ -1425,6 +1428,7 @@ bad:
         git_remove_state_file (ctx, "CHERRY_PICK_HEAD");
         git_remove_state_file (ctx, "REVERT_HEAD");
         git_remove_state_file (ctx, "MERGE_MSG");
+        git_remove_state_file (ctx, "AUTO_MERGE");
     }
     dispose_words (names);
     return status;

@@ -177,13 +177,11 @@ def worktree(directory):
 
 # What a command leaves behind to say that something is under way. A
 # scenario that ends with one of these still there has left it behind, and
-# the next command will believe it. AUTO_MERGE is not among them: git writes
-# the tree an automatic merge arrived at, for `git diff AUTO_MERGE` to show,
-# and this build does not keep one.
+# the next command will believe it.
 IN_PROGRESS = (
     'MERGE_HEAD', 'MERGE_MSG', 'MERGE_MODE', 'SQUASH_MSG', 'CHERRY_PICK_HEAD',
     'REVERT_HEAD', 'BISECT_LOG', 'BISECT_START', 'BISECT_EXPECTED_REV',
-    'REBASE_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer',
+    'REBASE_HEAD', 'AUTO_MERGE', 'rebase-merge', 'rebase-apply', 'sequencer',
 )
 
 

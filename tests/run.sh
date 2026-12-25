@@ -271,6 +271,7 @@ check 'git object store' python3 tests/git-odb.py out/bash
 check 'git untrusted objects and paths' python3 tests/git-integrity.py out/bash
 check 'git when the power goes or it is killed' python3 tests/git-power-cut.py out/bash
 check 'git flushes what core.fsync names' python3 tests/git-sync.py out/bash
+check 'git AUTO_MERGE beside that of Debian' python3 tests/git-auto-merge.py out/bash
 check 'git repository of another user' python3 tests/git-owner.py out/bash
 check 'git apply path preflight' python3 tests/git-apply-paths.py out/bash
 check 'git refs across implementations' python3 tests/git-refs.py out/bash
