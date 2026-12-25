@@ -13,9 +13,13 @@ All notable changes to bash-os are recorded here. Versions follow
 - Commands `getcap`, `setcap` and `getpcaps`, as in libcap 2.75: the capabilities of files and processes can be shown, set, checked and removed.
 - Commands `sensible-editor`, `sensible-pager`, `sensible-browser` and `select-editor`, and `editor` and `pager`, which are what `update-alternatives` has for these names, or `nano` and `less`.
 - Command `lsb_release`, as in Debian's lsb-release-minimal.
+- Commands `zdump`, `pldd` and `runlevel`, and the names `gmake` and `pico` for `make` and `nano`.
+- Commands `nm` and `size`, as in binutils 2.44, for ELF files of either size and byte order and for archives, also thin ones.
+- Commands `systemd-escape`, `systemd-detect-virt` and `systemd-ac-power`, as in systemd 257, `bits`, as in util-linux 2.41, and `fstab-decode`.
 
 ### Fixed
 
+- `ar` wrote wrong names into a thin archive when the archive was given by a path with `..`, a link or a full path, so that nothing found the files afterwards.
 - `less` said nothing about a device or a FIFO and showed what it read from it. Like less 668 it now says that this is not a regular file, unless `-f` is given.
 
 ## 0.1.11 — 2026-12-24

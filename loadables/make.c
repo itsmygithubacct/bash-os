@@ -957,6 +957,8 @@ mk_remake_makefiles (void)
     return 0;
 }
 
+static const char *mk_called = "make";
+
 static void __attribute__ ((noreturn))
 mk_run (WORD_LIST *list, int restarts)
 {
@@ -965,8 +967,7 @@ mk_run (WORD_LIST *list, int restarts)
     maybe_make_export_env ();
     if (export_env)
         environ = export_env;
-    mk.prog = "make";
-    const char *shown = bos_shim_prog_name ("make");
+    const char *shown = bos_shim_prog_name (mk_called);
     if (strrchr (shown, '/'))
         shown = strrchr (shown, '/') + 1;
     mk.prog = shown;
@@ -998,7 +999,7 @@ mk_run (WORD_LIST *list, int restarts)
     mk_read_options (words, n, 0);
     if (mk_show_help) {
         fflush (stdout);
-        bos_gnu_help ("make");
+        bos_gnu_help (mk_called);
         mk_exit (0);
     }
     if (mk_show_version) {
@@ -1150,8 +1151,8 @@ mk_run (WORD_LIST *list, int restarts)
     mk_exit (status == MK_OK ? 0 : status == MK_NEEDED ? 1 : 2);
 }
 
-int
-make_builtin (WORD_LIST *list)
+static int
+mk_builtin (WORD_LIST *list)
 {
     static char *clean;
     size_t state = __stop_mk_state - __start_mk_state;
@@ -1206,6 +1207,21 @@ make_builtin (WORD_LIST *list)
     munmap (mk_shared, sizeof *mk_shared);
     bos_child_wait_end (&guard);
     return WIFSIGNALED (status) ? 128 + WTERMSIG (status) : WEXITSTATUS (status);
+}
+
+int
+make_builtin (WORD_LIST *list)
+{
+    mk_called = "make";
+    return mk_builtin (list);
+}
+
+/* make under the name gmake, see gmake.c. */
+int
+bashos_make_as (WORD_LIST *list, const char *name)
+{
+    mk_called = name;
+    return mk_builtin (list);
 }
 
 char *make_doc[] = {

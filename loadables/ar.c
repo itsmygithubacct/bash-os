@@ -24,6 +24,9 @@
  * existing library ... to thin format", as GNU ar refuses r and q. GNU ar
  * instead writes a thin archive that refers to the members of the archive
  * it has just replaced, which loses them.
+ * Another: in a thin archive that is given by its full path, files given
+ * by relative ones are named as seen from the archive. GNU ar keeps the names
+ * as they were given, and then nothing finds the files.
  */
 #include <config.h>
 #include <stdio.h>
@@ -542,18 +545,26 @@ static unsigned char *mem_data(struct arc *a, struct mem *m) {
     return m->data;
 }
 
-/* Name a thin archive records for PATH: relative to the archive's directory. */
+/* Name a thin archive records for PATH: relative to the archive's directory,
+   from where both really are, so that it can be found from there. */
 static char *thin_name(const char *dir, const char *path) {
-    if (path[0] == '/' || !*dir) return strdup(path);
-    size_t dl = strlen(dir);
-    if (!strncmp(path, dir, dl)) return strdup(path + dl);
-    size_t ups = 0;
-    for (const char *c = dir; *c; c++) if (*c == '/') ups++;
-    char *r = malloc(ups * 3 + strlen(path) + 1);
-    if (!r) return NULL;
-    r[0] = 0;
-    while (ups--) strcat(r, "../");
-    strcat(r, path);
+    if (path[0] == '/') return strdup(path);
+    char *file = realpath(path, NULL), *base = realpath(*dir ? dir : ".", NULL), *r = NULL;
+    if (file && base) {
+        size_t same = 1, ups = 0, i;
+        if (base[1]) {
+            for (i = 0; base[i] && base[i] == file[i]; i++) if (base[i] == '/') same = i + 1;
+            if (!base[i] && file[i] == '/') same = i + 1;
+            else for (ups = 1, i = same; base[i]; i++) ups += base[i] == '/';
+        }
+        r = malloc(ups * 3 + strlen(file + same) + 1);
+        if (r) {
+            for (i = 0; i < ups; i++) memcpy(r + 3 * i, "../", 3);
+            strcpy(r + 3 * ups, file + same);
+        }
+    } else r = strdup(path);
+    free(file);
+    free(base);
     return r;
 }
 

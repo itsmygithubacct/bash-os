@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "loadable": "bits",
+  "reference": "util-linux 2.41 of Debian 13: the expected output is what it wrote for the same script in a container.",
+  "coverage": [
+    "Lists and masks, right and wrong, put together in each way, and each form of output."
+  ],
+  "exclusions": [
+    "A width of 0, with which util-linux never ends, is refused.",
+    "The wording of the help is bash-os's own."
+  ],
+  "cases": [
+    {
+      "id": "behaviour",
+      "kind": "contract",
+      "purpose": "Lists and masks, right and wrong, put together in each way, and each form of output.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2> messages\nexport LC_ALL=C.UTF-8 HOME=$PWD\nset +e +o pipefail\nr() { while IFS= read -r l; do echo \"> $l\"; eval \"$l\" 2>/dev/null; echo \"= $?\"; done; }\nr <<'X'\nbits -l 0xeec2\nbits -b 0xeec2\nbits -g 0-33\nbits -g 1\nbits -l 0,1,2,4,6,8\nbits 1 2 0x100\nbits 0xff '^0xf'\nbits 0xff '&0xf'\nbits 0xff '~0xf'\nbits 0xff '|0x100'\nbits -w 8 9\nbits -w 8 7\nbits -w 9 1\nbits -w x 1\nbits -w 999999 1\nbits -x\nbits -l 0\nbits -b 0\nbits -l ''\nbits -lm 5\nbits -g 0xffffffffffffffffff\nbits -l 0-8191\nbits ,ff\nbits ',1,2'\nbits ',x'\nbits 0x,1\nbits 0x1,,2\nbits ,,1\nbits -w 9 12\nbits -w 9 8\nbits -w 131073 1\nbits -w '' 1\nbits -w ' 8' 1\nbits -w +8 1\nbits 5 0x 1\nbits '|1' '|' '&'\nbits '|1' '|'\nbits 4294967295\nbits 0x 0\nbits -l 3 5 9\nbits -w 8 -b 1\nbits -b 0-20\nbits 0x0f\nbits 0x00000001,0x3\nbits '0x 1'\nbits 0x1_2\nbits -g 0x100000000\nbits -g 0x\nbits -b 0x\nbits 0,0x1\nbits 1:2\nbits 1-5:0\nbits 1-5:x\nbits -- ~1\nbits 0xf ~1\nbits 0x$(printf %02050d 1)\nbits -w 8 0x1ff\nbits -l 1-2,4-5\nbits 3,x,5\nbits --bogus\nbits --width=8 --list 0-9\nbits --wid\nbits 99999999999\nbits 1,99999999999,3\nbits -w 64k 1\nbits '^^1'\nbits '& 1'\nbits -m -b -g 1\nbits 1-5:x,7\nbits 1-5:0,7\nbits 1-5:\nbits 1-5:2x,7\nbits 1-5:2x\nbits 0x$(printf %02049d 1)\nbits 0x$(printf %02048d 1)\nbits -w 8 0x001\nbits -w 8 0x101\nX\nprintf '1 2\\n0x10\\n5-6\\n^5' | bits; bits < /dev/null; bits 0xg 2>&1; :",
+      "stdout": "> bits -l 0xeec2\n1,6,7,9-11,13-15\n= 0\n> bits -b 0xeec2\n0b1110_1110_1100_0010\n= 0\n> bits -g 0-33\n3,ffffffff\n= 0\n> bits -g 1\n2\n= 0\n> bits -l 0,1,2,4,6,8\n0-2,4,6,8\n= 0\n> bits 1 2 0x100\n0x106\n= 0\n> bits 0xff '^0xf'\n0xf0\n= 0\n> bits 0xff '&0xf'\n0xf\n= 0\n> bits 0xff '~0xf'\n0xf0\n= 0\n> bits 0xff '|0x100'\n0x1ff\n= 0\n> bits -w 8 9\n0x0\n= 0\n> bits -w 8 7\n0x80\n= 0\n> bits -w 9 1\n0x2\n= 0\n> bits -w x 1\n= 1\n> bits -w 999999 1\n= 1\n> bits -x\n= 1\n> bits -l 0\n0\n= 0\n> bits -b 0\n0b1\n= 0\n> bits -l ''\n= 0\n> bits -lm 5\n0x20\n= 0\n> bits -g 0xffffffffffffffffff\nff,ffffffff,ffffffff\n= 0\n> bits -l 0-8191\n0-8191\n= 0\n> bits ,ff\n0xff\n= 0\n> bits ',1,2'\n0x12\n= 0\n> bits ',x'\n= 1\n> bits 0x,1\n= 1\n> bits 0x1,,2\n= 1\n> bits ,,1\n= 1\n> bits -w 9 12\n0x0\n= 0\n> bits -w 9 8\n0x100\n= 0\n> bits -w 131073 1\n= 1\n> bits -w '' 1\n= 1\n> bits -w ' 8' 1\n0x2\n= 0\n> bits -w +8 1\n0x2\n= 0\n> bits 5 0x 1\n0x22\n= 0\n> bits '|1' '|' '&'\n0x0\n= 0\n> bits '|1' '|'\n0x2\n= 0\n> bits 4294967295\n0x0\n= 0\n> bits 0x 0\n0x1\n= 0\n> bits -l 3 5 9\n3,5,9\n= 0\n> bits -w 8 -b 1\n0b10\n= 0\n> bits -b 0-20\n0b1_1111_1111_1111_1111_1111\n= 0\n> bits 0x0f\n0xf\n= 0\n> bits 0x00000001,0x3\n= 1\n> bits '0x 1'\n= 1\n> bits 0x1_2\n= 1\n> bits -g 0x100000000\n1,00000000\n= 0\n> bits -g 0x\n0\n= 0\n> bits -b 0x\n0b0\n= 0\n> bits 0,0x1\n0x1\n= 0\n> bits 1:2\n0x2\n= 0\n> bits 1-5:0\n0x0\n= 0\n> bits 1-5:x\n0x0\n= 0\n> bits -- ~1\n0x0\n= 0\n> bits 0xf ~1\n0xd\n= 0\n> bits 0x$(printf %02050d 1)\n0x1\n= 0\n> bits -w 8 0x1ff\n0xff\n= 0\n> bits -l 1-2,4-5\n1,2,4,5\n= 0\n> bits 3,x,5\n0x8\n= 0\n> bits --bogus\n= 1\n> bits --width=8 --list 0-9\n0-7\n= 0\n> bits --wid\n= 1\n> bits 99999999999\n0x0\n= 0\n> bits 1,99999999999,3\n0x2\n= 0\n> bits -w 64k 1\n= 1\n> bits '^^1'\n0x0\n= 0\n> bits '& 1'\n0x0\n= 0\n> bits -m -b -g 1\n2\n= 0\n> bits 1-5:x,7\n0x0\n= 0\n> bits 1-5:0,7\n0x0\n= 0\n> bits 1-5:\n0x0\n= 0\n> bits 1-5:2x,7\n0xaa\n= 0\n> bits 1-5:2x\n0x2a\n= 0\n> bits 0x$(printf %02049d 1)\n0x1\n= 0\n> bits 0x$(printf %02048d 1)\n0x1\n= 0\n> bits -w 8 0x001\n0x1\n= 0\n> bits -w 8 0x101\n0x1\n= 0\n0x52\n0x0\nbits: error: invalid bit mask: 0xg\n"
+    }
+  ]
+}

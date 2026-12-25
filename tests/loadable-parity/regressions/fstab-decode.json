@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "loadable": "fstab-decode",
+  "reference": "sysvinit-utils 3.14 of Debian 13: the expected output is what it wrote for the same script in a container.",
+  "coverage": [
+    "The codes, the status of the command and a missing one."
+  ],
+  "exclusions": [
+    "A command that a signal ends was compared by hand.",
+    "The wording of the help is bash-os's own."
+  ],
+  "cases": [
+    {
+      "id": "behaviour",
+      "kind": "contract",
+      "purpose": "The codes, the status of the command and a missing one.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2> messages\nexport LC_ALL=C.UTF-8 HOME=$PWD\nset +e +o pipefail\nfstab-decode basename -a 'a\\011b\\012c\\134d\\041e\\\\f\\n\\04' '\\1341' 'x\\0400' '\\040' 'a\\\\\\040'; echo $?; fstab-decode 2>&1; echo $?; fstab-decode no-such-command 2>/dev/null; echo $?; fstab-decode false; echo $?; X='1\\040' fstab-decode printenv X",
+      "stdout": "a\tb\nc\\d\\041e\\f\\n\\04\n\\1\nx 0\n \na\\ \n0\nUsage: fstab-decode command [arguments]\n1\n127\n1\n1\\040\n"
+    }
+  ]
+}

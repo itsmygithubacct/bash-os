@@ -26,6 +26,12 @@ builds. No host utility is invoked. `clear` and `bashclear` are described in
 | `getcap`, `setcap`, `getpcaps` | libcap 2.75. The messages of `setcap` name the file, where those of Debian name `setcap` itself. Capabilities on standard input may take several lines. An empty PID is an error of `getpcaps`. |
 | `sensible-editor`, `sensible-pager`, `sensible-browser`, `select-editor`, `editor`, `pager` | sensible-utils 0.0.25. `editor` and `pager` follow `/etc/alternatives`; without a choice there they are `nano` and `less`. |
 | `lsb_release` | lsb-release-minimal 12.1, without LSB modules. |
+| `zdump` | glibc 2.41. It reads the zone files and TZ strings itself, so that all years are right with any C library. |
+| `pldd` | glibc 2.41. It reads the memory of the process without stopping it. |
+| `runlevel`, `gmake`, `pico` | What the record of logins has, or `unknown`; `make` and `nano`. |
+| `nm`, `size` | binutils 2.44, for ELF files of either size and byte order and archives of them. Names of C++ are not decoded, `nm -l` shows no lines of the source and `nm --synthetic` adds nothing. |
+| `systemd-escape`, `systemd-detect-virt`, `systemd-ac-power` | systemd 257; they work without systemd too. |
+| `bits`, `fstab-decode` | util-linux 2.41 and sysvinit-utils. `bits` refuses a width of 0, with which that of util-linux never ends. |
 | `savelog` | Differs from Debian's: a wrong mode, user or number of copies is told before anything is moved, no copy is written over (with `-d`, the file stays when there is one of that date), and `-C` removes every compressed copy with too high a number. |
 | `add-shell`, `remove-shell`, `update-shells` | A shell has to be given by its full name and is not taken for a pattern; an error leaves the list as it was and no `/etc/shells.tmp` behind. While another one is at work, they wait up to two seconds before they give up. |
 | `shasum` | As in version 6.04 of the Perl program; the texts of errors are its own, and a failed write is an error. |

@@ -61,6 +61,7 @@ csplit
 curl
 cut
 date
+zdump
 dd
 df
 dialog
@@ -70,6 +71,7 @@ diff3
 which
 wget
 make
+gmake
 openssl
 logger
 resize2fs
@@ -165,6 +167,7 @@ mountpoint
 findmnt
 lscpu
 ldd
+pldd
 run-parts
 savelog
 tempfile
@@ -323,6 +326,7 @@ mktemp
 more
 mv
 nano
+pico
 editor
 sensible-editor
 select-editor
@@ -332,6 +336,7 @@ ncdu
 netstat
 nice
 nl
+nm
 nohup
 od
 paste
@@ -382,6 +387,7 @@ shasum
 b2sum
 sha256sum
 slabtop
+size
 sleep
 sort
 split
@@ -449,6 +455,12 @@ whatis
 whiptail
 users
 who
+runlevel
+bits
+systemd-escape
+systemd-detect-virt
+systemd-ac-power
+fstab-decode
 whoami
 wipefs
 write

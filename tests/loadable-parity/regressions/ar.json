@@ -322,6 +322,17 @@
       "script": "printf 'one\\n' > a.o\nprintf 'two\\n' > b.o\nar rc m.a a.o b.o || exit\nprintf '%s\\n' 'directory m.a' 'directory m.a (a.o, b.o, a.o)' 'verbose' 'directory m.a (a.o) listing' 'end' | ar -M || exit\ncat listing\nmkdir sub\nar rcT sub/thin.a a.o b.o || exit\nprintf '%s\\n' 'directory sub/thin.a' 'directory sub/thin.a (sub/../b.o)' 'end' | ar -M",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "thin-names-from-the-archive",
+      "kind": "parity",
+      "purpose": "A thin archive names its files as seen from where it is, also through links and when the archive and the files are in other folders.",
+      "requires": [
+        "ar"
+      ],
+      "script": "mkdir -p d/e f\necho 1 > a; echo 2 > d/b; echo 3 > d/e/c; echo 4 > f/g\nln -s d/e lnk\nn() { ( cd \"$1\"; shift; ar rcT \"$@\"; echo \"$* $?\"; ar tO \"$1\"; ar p \"$1\" ); }\nn . 1.a a d/b ./f/g\nn d ../2.a b ../a e/c\nn d ../d/3.a b ../a e/c\nn d/e ../4.a c ../b ../../a\nn . lnk/5.a a d/b lnk/c\nn lnk ../6.a c ../b\nn . d//e/../7.a a d/b\nn f ../d/e/8.a g ../a ../d/e/c\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

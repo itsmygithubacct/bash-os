@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "loadable": "pico",
+  "reference": "nano 8.4 of Debian 13: the expected output is what it wrote for the same script in a container.",
+  "coverage": [
+    "It wants a terminal and knows its options."
+  ],
+  "exclusions": [
+    "The rest is that of nano.",
+    "The wording of the help is bash-os's own."
+  ],
+  "cases": [
+    {
+      "id": "behaviour",
+      "kind": "contract",
+      "purpose": "It wants a terminal and knows its options.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2> messages\nexport LC_ALL=C.UTF-8 HOME=$PWD\nset +e +o pipefail\npico --nosuch > /dev/null 2>&1; [ $? -ne 0 ] && echo refused; pico f < /dev/null > /dev/null 2>&1; [ $? -ne 0 ] && echo no terminal; ls f 2>/dev/null; :\n",
+      "stdout": "refused\nno terminal\n"
+    }
+  ]
+}

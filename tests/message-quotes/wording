@@ -98,6 +98,7 @@ man
 man --bogus
 mkfs --bogus
 nc -q
+nm --bogus
 passwd --bogus
 passwd -x x root
 peekfd
@@ -129,6 +130,9 @@ sed -s
 setfacl
 setfacl --bogus
 setfacl -m u::r
+size --bogus
+size --format=x f
+size --radix=x f
 slabtop -d x
 ss --bogus
 ss -A x

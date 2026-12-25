@@ -16,6 +16,8 @@
     "fmt": { "requires": ["coreutils"] },
     "tsort": { "requires": ["coreutils"] },
     "yes": { "requires": ["coreutils"] },
+    "pico": { "requires": ["nano"] },
+    "gmake": { "requires": ["make"] },
     "sensible-pager": { "requires": ["pager"] },
     "sensible-editor": { "requires": ["editor"] },
     "pager": { "requires": ["less"] },

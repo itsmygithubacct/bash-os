@@ -173,7 +173,9 @@
     {
       "loadables": [
         "getconf",
-        "iconv"
+        "iconv",
+        "pldd",
+        "zdump"
       ],
       "kind": "cli",
       "packages": [
@@ -214,7 +216,8 @@
     },
     {
       "loadables": [
-        "killall5"
+        "killall5",
+        "fstab-decode"
       ],
       "kind": "cli",
       "packages": [
@@ -370,7 +373,9 @@
     {
       "loadables": [
         "ar",
-        "strings"
+        "strings",
+        "nm",
+        "size"
       ],
       "kind": "cli",
       "packages": [
@@ -533,7 +538,8 @@
     },
     {
       "loadables": [
-        "make"
+        "make",
+        "gmake"
       ],
       "kind": "cli",
       "packages": [
@@ -758,7 +764,8 @@
     {
       "loadables": [
         "nano",
-        "editor"
+        "editor",
+        "pico"
       ],
       "kind": "cli",
       "packages": [
@@ -923,7 +930,8 @@
       "loadables": [
         "reboot",
         "halt",
-        "poweroff"
+        "poweroff",
+        "runlevel"
       ],
       "kind": "cli",
       "packages": [
@@ -3401,7 +3409,8 @@
     },
     {
       "loadables": [
-        "lsirq"
+        "lsirq",
+        "bits"
       ],
       "kind": "cli",
       "packages": [
@@ -3914,6 +3923,18 @@
       "kind": "cli",
       "packages": [
         "init-system-helpers"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "systemd-escape",
+        "systemd-detect-virt",
+        "systemd-ac-power"
+      ],
+      "kind": "cli",
+      "packages": [
+        "systemd"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
     },
