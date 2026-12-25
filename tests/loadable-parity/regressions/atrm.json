@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loadable": "atrm",
+  "reference": "at 3.2.5 of Debian 13: what its atrm prints for the same words. The private spool stands in for the system queue and no job is run.",
+  "coverage": [
+    "Removing jobs, and wrong use."
+  ],
+  "exclusions": [
+    "The daemon that runs the jobs."
+  ],
+  "cases": [
+    {
+      "id": "remove",
+      "kind": "contract",
+      "purpose": "A job goes, a missing one is told, and no other option of at is taken.",
+      "script": "set +e +o pipefail\nexport BASHCRON_SPOOL_DIR=spool BASHCRON_ETC_DIR=etc LC_ALL=C TZ=UTC\nmkdir etc; : > etc/at.deny\necho a | at -t 209901021030 2> /dev/null\necho b | at -t 209901031030 2> /dev/null\natrm 1; echo \"$?\"\natq | wc -l\natrm 1 2 2> /dev/null; echo \"$?\"\natq | wc -l\natrm 2>&1 | head -1 | cut -c1-6\natrm -q a 2>&1 | head -1",
+      "expected_status": 0,
+      "stdout": "0\n1\n1\n0\nUsage:\natrm: invalid option -- 'q'\n",
+      "stderr": "empty",
+      "timeout": 10
+    }
+  ]
+}

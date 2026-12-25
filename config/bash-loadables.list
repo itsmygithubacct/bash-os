@@ -157,6 +157,7 @@ nstat|nstat [-anrszjp] [-d SECONDS] [-t SECONDS] [PATTERN]...
 bridge|bridge [OPTION]... { link | fdb | mdb | mst | vlan | vni | monitor } [COMMAND | help]
 sg|sg [GROUP [[-c] COMMAND]]
 newgrp|newgrp [GROUP [[-c] COMMAND]]
+nologin|nologin [-c COMMAND]
 chfn|chfn [-f NAME] [-r ROOM] [-w NUMBER] [-h NUMBER] [-o TEXT] [-R DIR] [LOGIN]
 chsh|chsh [-s SHELL] [-R DIR] [LOGIN]
 host|host [OPTION]... HOSTNAME [SERVER]
@@ -373,6 +374,8 @@ losetup|Set up and control loop devices
 dmsetup|Low-level device-mapper control
 getfacl|Display POSIX.1e file access control lists
 setfacl|Set POSIX.1e file access control lists
+getfattr|getfattr [-hRLP] [-n NAME | -d] [-e CODE] [-m PATTERN] PATH...
+setfattr|setfattr {-n NAME [-v VALUE] | -x NAME} [-h] FILE... | setfattr --restore=FILE
 fstrim|Discard unused blocks on a mounted filesystem
 prlimit|prlimit --pid PID [-r RES [SOFT[:HARD]]] | --nofile=LIMIT COMMAND
 hwclock|hwclock(8) subset over /dev/rtc0
@@ -405,6 +408,7 @@ tput|tput [-T TERM] CAP [ARGS...] | tput query CAP [-T TERM] [-V VAR] [ARGS...] 
 tinfo|Read compiled terminfo entries
 strings|Print printable character sequences from files or stdin
 ed|ed [-EGlqrsv] [-p PROMPT] [--strip-trailing-cr] [[+LINE] FILE | !COMMAND]
+red|red [-EGlqsv] [-p PROMPT] [--strip-trailing-cr] [[+LINE] FILE]
 ar|ar [-D|-U] [-]{dmpqrstx}[abcDfilMNoOPsSTuUvV] [member-name] [count] archive-file file...
 uuencode|uuencode [-em] [FILE] NAME
 uudecode|Decode traditional uuencode and base64-uuencode streams
@@ -433,6 +437,7 @@ xattr|xattr
 
 # Additional upstream loadables
 nc|nc [OPTION]... [HOST] [PORT]...
+netcat|netcat [OPTION]... [HOST] [PORT]...
 pkt|pkt
 http|http
 pcap|pcap
@@ -455,6 +460,8 @@ notify|notify
 cluster|cluster
 at|at
 batch|batch
+atq|atq [-V] [-q QUEUE] [-o FORMAT] [JOB...]
+atrm|atrm [-V] JOB...
 crontab|crontab
 payload|payload
 fsck|fsck [OPTION]... [--] [FS-OPTION]... [FILESYSTEM]...
@@ -493,6 +500,7 @@ write|write
 # Additional upstream loadables
 awk|awk
 mawk|mawk [-F SEP] [-v VAR=VAL] [-f FILE] [-W OPTION] [SCRIPT] [FILE...]
+nawk|nawk [-F SEP] [-v VAR=VAL] [-f FILE] [SCRIPT] [FILE...]
 jq|jq [-r] [-e] [-c] [--tab] [--indent N] [-n] [-s|--stream] [--arg NAME VALUE]... [-i INPUT_VAR] [-V OUT_VAR] {FILTER|-f FILTER_FILE} [FILE]
 bc|bc
 vec|vec

@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "loadable": "getfattr",
+  "reference": "attr 2.5.2 of Debian 13 in the parity twin: each expected output is what its getfattr and setfattr wrote for the same script. The reference host lacks the package.",
+  "coverage": [
+    "Every option, encoding and form of a message, and walks through folders and links."
+  ],
+  "exclusions": [
+    "Attributes outside of user. need privileges.",
+    "The wording of --help and --version is bash-os's own."
+  ],
+  "cases": [
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "What is shown of one file with each option, and of files without attributes.",
+      "script": "export LC_ALL=C.UTF-8\nset +e +o pipefail\nmkdir ra; cd ra; echo hi > f; echo hi > none; setfattr -n user.a -v x f; setfattr -n user.b -v $'a\\nb\"\\\\' f; setfattr -n user.c f; setfattr -n user.d -v 0x0001 f; setfattr -n user.e -v 0sYWJj f; setfattr -n user.t -v $'a\\tb' f; for o in '' -d '-n user.a' '-n user.zz' '-d -e hex' '-d -e base64' '-d -e text' '--only-values -d' '-m [bc] -d' '-m - -d' '-d -m c$' '-dehex -n user.a' '-d --encoding=hex --match=e'; do echo \"== $o\"; getfattr $o f 2>&1; echo \"$?\"; done; getfattr none f nofile 2>&1; echo \"$?\"; getfattr -d \"$PWD/f\" 2>&1 >/dev/null; getfattr -d --absolute-names \"$PWD/f\" | head -1 | sed 's,/.*/,/,'",
+      "expected_status": 0,
+      "stdout": "== \n# file: f\nuser.a\nuser.b\nuser.c\nuser.d\nuser.e\nuser.t\n\n0\n== -d\n# file: f\nuser.a=\"x\"\nuser.b=0sYQpiIlw=\nuser.c=\"\"\nuser.d=0sAAE=\nuser.e=\"abc\"\nuser.t=0sYQli\n\n0\n== -n user.a\n# file: f\nuser.a=\"x\"\n\n0\n== -n user.zz\nf: user.zz: No such attribute\n1\n== -d -e hex\n# file: f\nuser.a=0x78\nuser.b=0x610a62225c\nuser.c=0x\nuser.d=0x0001\nuser.e=0x616263\nuser.t=0x610962\n\n0\n== -d -e base64\n# file: f\nuser.a=0seA==\nuser.b=0sYQpiIlw=\nuser.c=0s\nuser.d=0sAAE=\nuser.e=0sYWJj\nuser.t=0sYQli\n\n0\n== -d -e text\n# file: f\nuser.a=\"x\"\nuser.b=\"a\\012b\\\"\\\\\"\nuser.c=\"\"\nuser.d=\"\\000\u0001\"\nuser.e=\"abc\"\nuser.t=\"a\tb\"\n\n0\n== --only-values -d\nxa\nb\"\\\u0000\u0001abca\tb0\n== -m [bc] -d\n# file: f\nuser.b=0sYQpiIlw=\nuser.c=\"\"\n\n0\n== -m - -d\n# file: f\nuser.a=\"x\"\nuser.b=0sYQpiIlw=\nuser.c=\"\"\nuser.d=0sAAE=\nuser.e=\"abc\"\nuser.t=0sYQli\n\n0\n== -d -m c$\n# file: f\nuser.c=\"\"\n\n0\n== -dehex -n user.a\n# file: f\nuser.a=0x78\n\n0\n== -d --encoding=hex --match=e\n# file: f\nuser.a=0x78\nuser.b=0x610a62225c\nuser.c=0x\nuser.d=0x0001\nuser.e=0x616263\nuser.t=0x610962\n\n0\ngetfattr: nofile: No such file or directory\n# file: f\nuser.a\nuser.b\nuser.c\nuser.d\nuser.e\nuser.t\n\n1\ngetfattr: Removing leading '/' from absolute path names\n# file: /f\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "walks",
+      "kind": "contract",
+      "purpose": "Folders, links to them and links that lead nowhere, with -R, -L, -P and -h.",
+      "script": "export LC_ALL=C.UTF-8\nset +e +o pipefail\nmkdir -p rd/da/s; cd rd; echo hi > da/s/g; ln -s s da/ls; ln -s nowhere da/s/dang; for f in da da/s da/s/g; do setfattr -n user.k -v \"$f\" \"$f\"; done; for o in -R -RP -RL -Rh -RLh -h '-R --one-file-system' '-RP -L'; do echo \"== $o\"; getfattr $o -d da 2>&1 | grep . | sort; getfattr $o -d da/ls 2>&1 | grep . | sort; done; ln -s ../ da/s/up; getfattr -RL -n user.k da 2>/dev/null | grep -c file; getfattr -R -n user.k /proc/self/status 2>&1; getfattr -d /proc/self/status; echo $?",
+      "expected_status": 0,
+      "stdout": "== -R\n# file: da\n# file: da/ls\n# file: da/s\n# file: da/s/g\ngetfattr: da/s/dang: No such file or directory\nuser.k=\"da\"\nuser.k=\"da/s\"\nuser.k=\"da/s\"\nuser.k=\"da/s/g\"\n# file: da/ls\n# file: da/ls/g\ngetfattr: da/ls/dang: No such file or directory\nuser.k=\"da/s\"\nuser.k=\"da/s/g\"\n== -RP\n# file: da\n# file: da/ls\n# file: da/s\n# file: da/s/g\ngetfattr: da/s/dang: No such file or directory\nuser.k=\"da\"\nuser.k=\"da/s\"\nuser.k=\"da/s\"\nuser.k=\"da/s/g\"\n# file: da/ls\nuser.k=\"da/s\"\n== -RL\n# file: da\n# file: da/ls\n# file: da/ls/g\n# file: da/s\n# file: da/s/g\ngetfattr: da/ls/dang: No such file or directory\ngetfattr: da/s/dang: No such file or directory\nuser.k=\"da\"\nuser.k=\"da/s\"\nuser.k=\"da/s\"\nuser.k=\"da/s/g\"\nuser.k=\"da/s/g\"\n# file: da/ls\n# file: da/ls/g\ngetfattr: da/ls/dang: No such file or directory\nuser.k=\"da/s\"\nuser.k=\"da/s/g\"\n== -Rh\n# file: da\n# file: da/s\n# file: da/s/g\nuser.k=\"da\"\nuser.k=\"da/s\"\nuser.k=\"da/s/g\"\n== -RLh\n# file: da\n# file: da/ls/g\n# file: da/s\n# file: da/s/g\nuser.k=\"da\"\nuser.k=\"da/s\"\nuser.k=\"da/s/g\"\nuser.k=\"da/s/g\"\n# file: da/ls/g\nuser.k=\"da/s/g\"\n== -h\n# file: da\nuser.k=\"da\"\n== -R --one-file-system\n# file: da\n# file: da/ls\n# file: da/s\n# file: da/s/g\ngetfattr: da/s/dang: No such file or directory\nuser.k=\"da\"\nuser.k=\"da/s\"\nuser.k=\"da/s\"\nuser.k=\"da/s/g\"\n# file: da/ls\n# file: da/ls/g\ngetfattr: da/ls/dang: No such file or directory\nuser.k=\"da/s\"\nuser.k=\"da/s/g\"\n== -RP -L\n# file: da\n# file: da/ls\n# file: da/ls/g\n# file: da/s\n# file: da/s/g\ngetfattr: da/ls/dang: No such file or directory\ngetfattr: da/s/dang: No such file or directory\nuser.k=\"da\"\nuser.k=\"da/s\"\nuser.k=\"da/s\"\nuser.k=\"da/s/g\"\nuser.k=\"da/s/g\"\n# file: da/ls\n# file: da/ls/g\ngetfattr: da/ls/dang: No such file or directory\nuser.k=\"da/s\"\nuser.k=\"da/s/g\"\n7\n/proc/self/status: user.k: Operation not supported\n0\n",
+      "stderr": "empty",
+      "timeout": 15
+    }
+  ]
+}

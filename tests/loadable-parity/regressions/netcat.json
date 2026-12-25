@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loadable": "netcat",
+  "reference": "netcat-openbsd 1.229 of Debian 13 in the parity twin, started as netcat.",
+  "coverage": [
+    "The name in messages, and data over TCP."
+  ],
+  "exclusions": [
+    "The options are those of nc."
+  ],
+  "cases": [
+    {
+      "id": "name",
+      "kind": "contract",
+      "purpose": "Messages name the command, the usage names nc.",
+      "script": "set +e +o pipefail\nnetcat -x 2>&1 | head -1\nnetcat -v -z 127.0.0.1 1 2>&1\necho \"$?\"\nnetcat 127.0.0.1 abc 2>&1\nnetcat 2>&1 | head -1 | cut -c1-9\nnc 127.0.0.1 abc 2>&1; :",
+      "expected_status": 0,
+      "stdout": "netcat: option requires an argument -- 'x'\nnetcat: connect to 127.0.0.1 port 1 (tcp) failed: Connection refused\n1\nnetcat: port number invalid: abc\nusage: nc\nnc: port number invalid: abc\n",
+      "stderr": "empty",
+      "timeout": 10
+    }
+  ]
+}

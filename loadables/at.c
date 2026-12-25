@@ -740,11 +740,14 @@ struct bat_options {
 
 static int at_run (const struct bat_options *o, WORD_LIST *list);
 
-int
-at_builtin (WORD_LIST *list)
+/* The command under one of its names. MODE is what the name stands for, 0, l
+   or r; ACCEPTED holds the options that this name takes. */
+static int
+bat_command (WORD_LIST *list, char mode, const char *accepted)
 {
     struct bat_options o;
     memset (&o, 0, sizeof o);
+    o.mode = mode;
     /* Options: -q QUEUE, -f FILE, -t STAMP (x6-037, x6-040), -u USER, -m,
        -M, -v; -l lists, with -o FORMAT as atq has it, -r and -d remove, -c
        prints, -b is batch (a1-135). Options may follow the time words, as
@@ -761,7 +764,7 @@ at_builtin (WORD_LIST *list)
             continue;
         }
         for (const char *c = w + 1; *c; c++) {
-            switch (*c) {
+            switch (strchr (accepted, *c) ? *c : 0) {
             case 'm': o.mail = 1; break;
             case 'M': o.mail = -1; break;
             case 'v': o.verbose = 1; break;
@@ -809,6 +812,25 @@ at_builtin (WORD_LIST *list)
 out:
     while (ops) { WORD_LIST *n = ops->next; free (ops); ops = n; }
     return rc;
+}
+
+int
+at_builtin (WORD_LIST *list)
+{
+    return bat_command (list, 0, "mMvVlrdcbhqftuo");
+}
+
+/* For the builtins atq and atrm, see atq.c and atrm.c. */
+int
+bashos_atq (WORD_LIST *list)
+{
+    return bat_command (list, 'l', "hqVo");
+}
+
+int
+bashos_atrm (WORD_LIST *list)
+{
+    return bat_command (list, 'r', "hV");
 }
 
 /* When the job is to run. Returns 0, or -1 having said what is wrong. */

@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "nologin",
+  "reference": "The same script runs with nologin of util-linux 2.41 of Debian.",
+  "coverage": [
+    "The answer, the options of a login shell, wrong options."
+  ],
+  "exclusions": [
+    "/etc/nologin.txt needs a system file.",
+    "The wording of --help and --version is bash-os's own."
+  ],
+  "cases": [
+    {
+      "id": "uses",
+      "kind": "parity",
+      "purpose": "It always fails, and runs no command.",
+      "requires": [
+        "nologin"
+      ],
+      "expected_status": 0,
+      "stderr": "exact",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\numask 022\nset +e +o pipefail\nfor o in '' -i -l -r --login --norc --noprofile --posix --rcfile '--rcfile x' '--init-file x' --restricted --interactive --verbose -s -il -lc '-lc x' '-c x' --command=x 'a b' '-- -x'; do echo \"== $o\"; nologin $o; echo \"$?\"; done; nologin --help > /dev/null; echo \"$?\"; nologin -V > /dev/null; echo \"$?\""
+    }
+  ]
+}

@@ -37,11 +37,20 @@ nd_end (int status)
     longjmp (nd.out, 1);
 }
 
+extern char *this_command_name;
+
+/* The name in messages: the command is called netcat, too. */
+static const char *
+nd_name (void)
+{
+    return this_command_name && !strcmp (this_command_name, "netcat") ? "netcat" : "nc";
+}
+
 static void
 nd_tell (const char *format, ...)
 {
     va_list args;
-    fputs ("nc: ", stderr);
+    fprintf (stderr, "%s: ", nd_name ());
     va_start (args, format);
     vfprintf (stderr, format, args);
     va_end (args);
@@ -54,7 +63,7 @@ static void
 nd_die (const char *format, ...)
 {
     va_list args;
-    fputs ("nc: ", stderr);
+    fprintf (stderr, "%s: ", nd_name ());
     va_start (args, format);
     vfprintf (stderr, format, args);
     va_end (args);

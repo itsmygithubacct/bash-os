@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loadable": "nawk",
+  "reference": "mawk 1.3.4 of Debian 13, which nawk stands for there.",
+  "coverage": [
+    "The name in messages and in ARGV, and a program."
+  ],
+  "exclusions": [
+    "The language is that of awk."
+  ],
+  "cases": [
+    {
+      "id": "name",
+      "kind": "contract",
+      "purpose": "The dialect of mawk under this name.",
+      "script": "set +e +o pipefail\necho 'a b' | nawk '{ print $2 }'\nnawk 'BEGIN { print ARGV[0]; exit 3 }'; echo \"$?\"\nnawk '{' 2>&1; echo \"$?\"\nnawk -x 2>&1; echo \"$?\"\nnawk 1 nofile 2>&1; echo \"$?\"\nnawk 'BEGIN { printf \"%d\\n\", 2^53 + 1; print length() }' < /dev/null",
+      "expected_status": 0,
+      "stdout": "b\nnawk\n3\nnawk: line 2: missing } near end of file\n2\nnawk: not an option: -x\n2\nnawk: cannot open \"nofile\" (No such file or directory)\n2\n9007199254740992\n0\n",
+      "stderr": "empty",
+      "timeout": 10
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "loadable": "setfattr",
+  "reference": "attr 2.5.2 of Debian 13 in the parity twin: each expected output is what its getfattr and setfattr wrote for the same script. The reference host lacks the package.",
+  "coverage": [
+    "Encodings of a value, wrong use, and restoring what getfattr -d wrote."
+  ],
+  "exclusions": [
+    "Attributes outside of user. need privileges.",
+    "The wording of --help and --version is bash-os's own."
+  ],
+  "cases": [
+    {
+      "id": "values",
+      "kind": "contract",
+      "purpose": "Each way to write a value, right and wrong, and wrong options.",
+      "script": "export LC_ALL=C.UTF-8\nset +e +o pipefail\nmkdir rb; cd rb; echo hi > f; for v in '\"a\"b' '\"ab' 'a\\101b' 'a\\1' 'a\\\\' '\\x' '\\' '\"' '\"\"' 0X41 0SQQ== 0sQQ 0x 0s '0x4 1' 0sQ=Q= '\\400' '\\\"' 0xabc 0xzz '0s!!' '0sQUI=' '0sQUJD' '0sQQ==QQ=='; do echo \"= $v\"; setfattr -n user.q -v \"$v\" f 2>&1; echo \"$?\"; getfattr --only-values -n user.q f | od -An -c; done; setfattr --raw -n user.q -v '0x41\"\\101' f; getfattr -d f; setfattr -x user.q f; echo \"$?\"; for o in '-x user.q' '-n foo -v 1' '-n user.a' '' '-v a' '-x user.q -v a' '-n user.q -n user.r' --bogus; do setfattr $o f 2>&1 | head -1; echo \"${PIPESTATUS[0]}\"; done; setfattr -n user.a nofile 2>&1; echo \"$?\"; setfattr 2>/dev/null; echo \"$?\"",
+      "expected_status": 0,
+      "stdout": "= \"a\"b\n0\n   \"   a   \"   b\n= \"ab\n0\n   \"   a   b\n= a\\101b\n0\n   a   A   b\n= a\\1\n0\n   a 001\n= a\\\\\n0\n   a   \\\n= \\x\n0\n   \\   x\n= \\\n0\n   \\\n= \"\n0\n   \"\n= \"\"\n0\n= 0X41\n0\n   A\n= 0SQQ==\n0\n   A\n= 0sQQ\nbad input encoding\n1\n   A\n= 0x\n0\n= 0s\n0\n= 0x4 1\n0\n   A\n= 0sQ=Q=\nbad input encoding\n1\n   A\n= \\400\n0\n  \\0\n= \\\"\n0\n   \"\n= 0xabc\nbad input encoding\n1\n   \"\n= 0xzz\nbad input encoding\n1\n   \"\n= 0s!!\nbad input encoding\n1\n   \"\n= 0sQUI=\n0\n   A   B\n= 0sQUJD\n0\n   A   B   C\n= 0sQQ==QQ==\nbad input encoding\n1\n   A   B   C\n# file: f\nuser.q=\"0x41\\\"\\\\101\"\n\n0\nsetfattr: f: No such attribute\n1\nsetfattr: f: Operation not supported\n1\n0\nUsage: setfattr {-n name} [-v value] [-h] file...\n2\nUsage: setfattr {-n name} [-v value] [-h] file...\n2\nUsage: setfattr {-n name} [-v value] [-h] file...\n2\nUsage: setfattr {-n name} [-v value] [-h] file...\n2\nsetfattr: unrecognized option '--bogus'\n2\nsetfattr: nofile: No such file or directory\n1\n2\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "restore",
+      "kind": "contract",
+      "purpose": "A dump with odd names comes back, and what a damaged one leads to. Unlike there, a file that fails is still an error when a later one does not.",
+      "script": "export LC_ALL=C.UTF-8\nset +e +o pipefail\nmkdir rc; cd rc; echo hi > g; echo hi > $'n\\nl =\\\\#x'; setfattr -n $'user.a b=c\\n\\\\' -v 1 $'n\\nl =\\\\#x' g; getfattr -d n* > dump; cat dump; setfattr -x $'user.a b=c\\n\\\\' n*; setfattr --restore=dump; echo \"$?\"; getfattr n*; r(){ printf \"$1\" | setfattr --restore=- 2>&1; echo \"$?\"; }; r 'foo\\n'; r '\\n# file: g\\nuser.m=\"1\"\\n\\nuser.n=\"2\"\\n'; r '# file: g\\nuser.m=0xz\\nuser.n=5\\nuser.p\\nfoo\\n'; r '# file: g\\nuser.l=\"7\"'; r '# file: g\\nuser.k=1\\n\\n# file: nofile\\nuser.k=1\\n\\n# file: g\\nuser.j=1\\n'; r ''; setfattr --restore=nofile 2>&1; echo \"$?\"; setfattr --restore=. 2>&1; echo \"$?\"; getfattr -d g",
+      "expected_status": 0,
+      "stdout": "# file: n\\012l =\\134#x\nuser.a b\\075c\\012\\134=\"1\"\n\n0\n# file: n\\012l =\\134#x\nuser.a b\\075c\\012\\134\n\nsetfattr: No filename found in line 0 of standard input, aborting\n1\nsetfattr: No filename found in line 4 of standard input, aborting\n1\nbad input encoding\nsetfattr: g: Operation not supported\n1\n0\nsetfattr: nofile: No such file or directory\n1\n0\nsetfattr: nofile: No such file or directory\n1\nsetfattr: .: Is a directory\n1\n# file: g\nuser.a b\\075c\\012\\134=\"1\"\nuser.j=\"1\"\nuser.k=\"1\"\nuser.l=\"7\"\nuser.m=\"1\"\nuser.n=\"5\"\nuser.p=\"\"\n\n",
+      "stderr": "empty",
+      "timeout": 15
+    }
+  ]
+}

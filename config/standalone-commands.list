@@ -25,12 +25,15 @@ ar
 at
 awk
 mawk
+nawk
 base32
 basenc
 base64
 xxd
 basename
 batch
+atq
+atrm
 bc
 blkid
 blockdev
@@ -95,6 +98,7 @@ nstat
 bridge
 sg
 newgrp
+nologin
 chfn
 chsh
 host
@@ -239,6 +243,7 @@ dmsetup
 doas
 du
 ed
+red
 env
 expand
 expr
@@ -316,6 +321,7 @@ more
 mv
 nano
 nc
+netcat
 ncdu
 netstat
 nice
@@ -355,6 +361,8 @@ scriptreplay
 sed
 seq
 setfacl
+getfattr
+setfattr
 setsid
 sftp
 sha1sum

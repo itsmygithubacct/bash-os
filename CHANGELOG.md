@@ -8,6 +8,8 @@ All notable changes to bash-os are recorded here. Versions follow
 ### New
 
 - Commands `dir`, `vdir`, `arch` and `factor`, as in coreutils 9.7.
+- Commands `getfattr` and `setfattr`, as in attr 2.5.2, with all options: extended attributes can be shown, set, removed, saved with `getfattr -d` and brought back with `setfattr --restore`.
+- Commands `atq` and `atrm`, `nologin`, `red`, and the names `nawk` and `netcat` for `mawk` and `nc`.
 
 ## 0.1.11 — 2026-12-24
 

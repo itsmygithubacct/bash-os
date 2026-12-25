@@ -292,7 +292,8 @@
     {
       "loadables": [
         "awk",
-        "mawk"
+        "mawk",
+        "nawk"
       ],
       "kind": "cli",
       "packages": [
@@ -303,7 +304,8 @@
       "programs": [
         "awk",
         "gawk",
-        "mawk"
+        "mawk",
+        "nawk"
       ]
     },
     {
@@ -378,7 +380,8 @@
     },
     {
       "loadables": [
-        "ed"
+        "ed",
+        "red"
       ],
       "kind": "cli",
       "packages": [
@@ -683,7 +686,9 @@
     {
       "loadables": [
         "at",
-        "batch"
+        "batch",
+        "atq",
+        "atrm"
       ],
       "kind": "cli",
       "packages": [
@@ -1453,7 +1458,8 @@
     },
     {
       "loadables": [
-        "nc"
+        "nc",
+        "netcat"
       ],
       "kind": "adapter",
       "packages": [
@@ -1461,7 +1467,8 @@
       ],
       "notes": "Connect/listen/scan concepts overlap; the bash-os verb CLI needs an adapter.",
       "programs": [
-        "nc"
+        "nc",
+        "netcat"
       ]
     },
     {
@@ -3634,7 +3641,8 @@
     },
     {
       "loadables": [
-        "newgrp"
+        "newgrp",
+        "nologin"
       ],
       "kind": "cli",
       "packages": [
@@ -3984,6 +3992,17 @@
       "kind": "cli",
       "packages": [
         "perl"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "getfattr",
+        "setfattr"
+      ],
+      "kind": "cli",
+      "packages": [
+        "attr"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
     }

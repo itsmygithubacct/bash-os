@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loadable": "red",
+  "reference": "GNU ed 1.21.1 of Debian 13 in the parity twin, whose red gave the same output.",
+  "coverage": [
+    "What is refused, and editing a file of the folder."
+  ],
+  "exclusions": [
+    "The rest of the language is that of ed."
+  ],
+  "cases": [
+    {
+      "id": "restricted",
+      "kind": "contract",
+      "purpose": "Shell commands and other folders are refused, a file of the folder is edited.",
+      "script": "set +e +o pipefail\necho hi > f\nprintf '!ls\\ne /etc/passwd\\ns/hi/ho/p\\nw\\nq\\n' | red -s f\necho \"$?\"\ncat f\nred -s /etc/passwd < /dev/null 2>&1; echo \"$?\"\nred -s '!ls' < /dev/null 2>&1; echo \"$?\"\nred --bogus 2>&1 | head -1",
+      "expected_status": 0,
+      "stdout": "?\n?\nho\n1\nho\n/etc/passwd: Directory access restricted\n1\n!ls: Shell access restricted\n1\ned: unrecognized option '--bogus'\n",
+      "stderr": "empty",
+      "timeout": 10
+    }
+  ]
+}
