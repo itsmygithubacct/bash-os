@@ -49,21 +49,21 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **605 loadables** (582 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 605 full-catalog entries.
+Full catalog: **609 loadables** (586 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 609 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 357 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 361 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **357 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **361 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
 | shell | 0 |
 | pure | 28 |
 | core | 164 |
-| device | 248 |
-| server | 502 |
+| device | 249 |
+| server | 506 |
 | desktop | 269 |
-| full | 605 |
+| full | 609 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -244,6 +244,7 @@ separate package. Fixture tests use a stand-in
 | [`bzmore`](../loadables/bzmore.c) | T F | [Parity](../tests/loadable-parity/regressions/zmore.json) | —; bzmore (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`cal`](../loadables/cal.c) | T F | [Contract](../tests/misc-smoke.py) | cal; cal (missing) | 4.041 / 67.281 / —; [cal](#case-cal), 87 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`caps`](../loadables/caps.c) | S F | [Smoke](../tests/system-smoke.sh) | —; capsh / setpriv | 4.926 / — / —; [caps-probe](#case-caps-probe), 98 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
+| [`capsh`](../loadables/capsh.c) | D S F | [Parity](../tests/loadable-parity/regressions/capsh.json) | —; capsh (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`captoinfo`](../loadables/captoinfo.c) | S F | [Parity](../tests/loadable-parity/regressions/captoinfo.json) | —; captoinfo (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`cat`](../loadables/cat.c) | P C D S T F | [Parity](../tests/gnu-command-compat.py); [S](../tests/gnu-command-sanitize.sh) | cat; cat | 7.979 / 58.076 / 57.517; [cat](#case-cat), 80 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`chage`](../loadables/chage.c) | S F | [Parity](../tests/loadable-parity/regressions/chage.json) | —; chage (missing) | N/M | P3 | Add a matched workload and timing. |
@@ -399,6 +400,7 @@ separate package. Fixture tests use a stand-in
 | [`index`](../loadables/index.c) | S F | [Parity](../tests/sol-index-check.py); [limited](#scope-notes); [S](../tests/sol-index-sanitize.sh) | —; git update-index | 78.713 / — / 40.886; [index-read](#case-index-read), 5 passes | P3 | Remeasure index-read on the current build (1.93× external time in the historical snapshot). |
 | [`infocmp`](../loadables/infocmp.c) | S F | [Parity](../tests/loadable-parity/regressions/infocmp.json) | —; infocmp (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`infotocap`](../loadables/infotocap.c) | S F | [Parity](../tests/loadable-parity/regressions/infotocap.json) | —; infotocap (missing) | N/M | P3 | Add a matched workload and timing. |
+| [`insmod`](../loadables/insmod.c) | S F | [Parity](../tests/loadable-parity/regressions/insmod.json) | insmod; insmod (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`install`](../loadables/install.c) | F | [Parity](../tests/loadable-parity/regressions/install.json) | install; install | N/M | P3 | Add a matched workload and timing. |
 | [`integrity`](../loadables/integrity.c) | S F | [Contract](../tests/final-smoke.py); [S](../tests/final-sanitize.sh) | —; API fixture | 87.463 / — / —; [integrity-manifest](#case-integrity-manifest), 8 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`invoke-rc.d`](../loadables/invoke-rc.d.c) | S F | [Contract](../tests/loadable-parity/regressions/invoke-rc.d.json) | —; invoke-rc.d (missing) | N/M | P3 | Add a matched workload and timing. |
@@ -486,6 +488,7 @@ separate package. Fixture tests use a stand-in
 | [`mktemp`](../loadables/mktemp.c) | P C D S T F | [Parity](../tests/loadable-parity/regressions/mktemp.json) | mktemp; mktemp | 10.779 / 127.203 / 104.423; [mktemp](#case-mktemp), 115 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`mlock`](../loadables/mlock.c) | D S F | [Smoke](../tests/system-smoke.sh) | —; API fixture | 25.498 / — / —; [mlock-trylock](#case-mlock-trylock), 95 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`modinfo`](../loadables/modinfo.c) | S F | [Parity](../tests/loadable-parity/regressions/modinfo.json) | modinfo; modinfo (missing) | N/M | P3 | Add a matched workload and timing. |
+| [`modprobe`](../loadables/modprobe.c) | S F | [Parity](../tests/loadable-parity/regressions/modprobe.json) | modprobe; modprobe (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`more`](../loadables/more.c) | T F | [Parity](../tests/loadable-parity/regressions/more.json); [limited](#scope-notes); [S](../tests/helper-sanitize.sh) | more; more | 44.587 / — / 13.423; [more](#case-more), 12 passes | P3 | Backward scrolling, wrapped-row accounting, full POSIX conformance and physical terminals remain unqualified. |
 | [`mount`](../loadables/mount.c) | S F | [Parity](../tests/loadable-parity/regressions/mount.json) | mount; mount (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`mountpoint`](../loadables/mountpoint.c) | S F | [Parity](../tests/loadable-parity/regressions/mountpoint.json) | —; mountpoint (missing) | N/M | P3 | Add a matched workload and timing. |
@@ -580,6 +583,7 @@ separate package. Fixture tests use a stand-in
 | [`rgrep`](../loadables/rgrep.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/rgrep.json) | —; rgrep (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`rm`](../loadables/rm.c) | P C D S T F | [Parity](../tests/loadable-parity/regressions/rm.json) | rm; rm | 4.760 / 96.093 / 84.547; [rm](#case-rm), 146 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`rmdir`](../loadables/rmdir.c) | P C D S T F | [Parity](../tests/loadable-parity/regressions/rmdir.json) | rmdir; rmdir | 5.591 / 108.131 / 90.280; [rmdir](#case-rmdir), 113 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
+| [`rmmod`](../loadables/rmmod.c) | S F | [Parity](../tests/loadable-parity/regressions/rmmod.json) | rmmod; rmmod (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`rngseed`](../loadables/rngseed.c) | D S F | [Contract](../tests/rngseed-host.c); [limited](#scope-notes); [S](../tests/run.sh) | seedrng (not in build); systemd-random-seed (missing) | N/M | P3 | Historical measurements retain their original source provenance; corrected-code timing and broader platform or hardware qualification are not claimed. |
 | [`route`](../loadables/route.c) | S F | [Contract](../tests/loadable-parity/regressions/route.json) | route; route (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`rsync`](../loadables/rsync.c) | S F | [Parity](../tests/loadable-parity/regressions/rsync.json); [limited](#scope-notes); [S](../tests/final-sanitize.sh) | —; rsync | 83.694 / — / 510.283; [rsync-rsh-shim](#case-rsync-rsh-shim), 11 passes | P3 | Historical measurements retain their original source provenance; corrected-code timing and broader platform or hardware qualification are not claimed. |

@@ -867,6 +867,24 @@
         "-llzma"
       ]
     },
+    "modprobe": {
+      "libs": [
+        "-lzstd",
+        "-llzma"
+      ]
+    },
+    "insmod": {
+      "libs": [
+        "-lzstd",
+        "-llzma"
+      ]
+    },
+    "rmmod": {
+      "libs": [
+        "-lzstd",
+        "-llzma"
+      ]
+    },
     "dumpe2fs": {
       "libs": [
         "-lblkid"

@@ -16,6 +16,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - Commands `zdump`, `pldd` and `runlevel`, and the names `gmake` and `pico` for `make` and `nano`.
 - Commands `nm` and `size`, as in binutils 2.44, for ELF files of either size and byte order and for archives, also thin ones.
 - Commands `systemd-escape`, `systemd-detect-virt` and `systemd-ac-power`, as in systemd 257, `bits`, as in util-linux 2.41, and `fstab-decode`.
+- Commands `modprobe`, `insmod` and `rmmod`, as in kmod 34: load kernel modules with what they need, take them out, and show what would be done, with the aliases, options, soft dependencies and commands of `modprobe.d`.
+- Command `capsh`, as in libcap 2.75: shows and changes the capabilities, user and groups that a command runs with, and explains and decodes capabilities.
 
 ### Fixed
 

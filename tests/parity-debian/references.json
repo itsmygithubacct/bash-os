@@ -3753,7 +3753,10 @@
     },
     {
       "loadables": [
-        "modinfo"
+        "modinfo",
+        "modprobe",
+        "insmod",
+        "rmmod"
       ],
       "kind": "cli",
       "packages": [
@@ -4033,7 +4036,8 @@
       "loadables": [
         "getcap",
         "setcap",
-        "getpcaps"
+        "getpcaps",
+        "capsh"
       ],
       "kind": "cli",
       "packages": [

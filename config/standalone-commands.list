@@ -93,6 +93,9 @@ lsmod
 kmod
 modinfo
 depmod
+modprobe
+insmod
+rmmod
 ifconfig
 route
 arp
@@ -377,6 +380,7 @@ setfattr
 getcap
 setcap
 getpcaps
+capsh
 setsid
 sftp
 sha1sum

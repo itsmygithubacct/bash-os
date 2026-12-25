@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""lsmod, kmod, modinfo and depmod.
+"""lsmod, kmod, modinfo, depmod, modprobe, insmod and rmmod.
 
 Every scenario runs twice, with Debian's programs and with bash-os, on made-up
 modules that this script writes itself: 32 and 64 bits, both byte orders,
-packed, damaged. No module is loaded. Each run has a private mount namespace,
+packed, damaged. No module is loaded: kmod-calls.c answers in place of the
+kernel, where the binary is not static. Each run has a private mount namespace,
 where lsmod gets lists of modules of its own.
 
 usage: kmod-tools-smoke.py [BASH_OS_BINARY]   (needs unprivileged user namespaces)
 """
 import difflib
 import lzma
+import os
 import random
 import re
 import shutil
@@ -83,6 +85,20 @@ def make_tree(folder):
     circle.mkdir(parents=True)
     for name, other in ("p", "q"), ("q", "r"), ("r", "p"):
         (circle / f"{name}.ko").write_bytes(module([], ["s" + name], ["s" + other]))
+    load = folder / "m/lib/modules" / RELEASE / "kernel/a"
+    load.mkdir(parents=True)
+    wants = lambda *names: [(0x1000, name) for name in names]
+    for name, data in {
+        "aa": module(["alias=pci:v1*", "parm=p:int"], ["fa"], versions=[(1, "m")]),
+        "bb": module(["alias=fs-bb"], ["fb"], ["fa"], versions=wants("fa")),
+        "cc": module(["softdep=pre: dd post: ee"], [], ["fa", "fb"], versions=wants("fa", "fb")),
+        "dd": module([], ["fd"]), "ee": module(["alias=fs-bb"], ["fe"]), "f_f": module([], ["ff"], ["fd"]),
+        "gg": module(["weakdep=dd"], [], ["ff", "fb"]), "hold": module([], [], ["fa"]),
+    }.items():
+        (load / f"{name}.ko").write_bytes(data)
+    (load.parent.parent / "modules.order").write_text("")
+    (load.parent.parent / "modules.builtin").write_text("kernel/a/hh.ko\n")
+    (load.parent.parent / "modules.builtin.modinfo").write_bytes(b"hh.alias=fs-hh\0")
     chance = random.Random(7)
     good = [data for name, data in files.items() if name.endswith(".ko") and data[:4] == b"\x7fELF"]
     (folder / "bad").mkdir()
@@ -101,10 +117,25 @@ def make_tree(folder):
 INNER = r"""
 stop () { echo "kmod-tools-smoke: $1"; exit 98; }
 mount --make-rprivate / && mount -t tmpfs t /mnt || stop "no private mounts"
-cp -r "$1" /mnt/w; cp "$2" /mnt/bash; cd /mnt/w; export LC_ALL=C TZ=UTC PATH=/usr/sbin:/usr/bin:/sbin:/bin
+cp -r "$1" /mnt/w; cp "$2" /mnt/bash; ! [ -e "${2%/*}/calls.so" ] || cp "${2%/*}/calls.so" /mnt; cd /mnt/w; export LC_ALL=C TZ=UTC PATH=/usr/sbin:/usr/bin:/sbin:/bin
 side=$3; run () { if [ $side = ref ]; then timeout -s KILL 60 "$@"; else timeout -s KILL 60 /mnt/bash --norc --noprofile -c '[ "$(type -t "$0")" = builtin ] || exit 99; BASHOS_SHIM_COMMAND=$0=$0; "$0" "$@"' "$@"; fi; }
 t () { echo "## $*"; run "$@" > /mnt/o 2> /mnt/e < /dev/null; echo "status $?"; cat /mnt/o; sed 's/^/2: /' /mnt/e; } 2> /dev/null
 V=1.2.3-t; L=lib/modules/$V
+"""
+
+# For modprobe, insmod and rmmod: p runs modprobe on the modules in m, c writes
+# modprobe.d, all and load say what the kernel has. What a command of
+# modprobe.d says goes to standard error, as Debian's program buffers its own.
+LOAD = r"""
+D=$PWD/m/$L/kernel/a; /usr/sbin/depmod -b m $V; mkdir c e; mount -t tmpfs t /sys/module || stop "no mounts"
+live () { [ -e /mnt/calls.so ]; }
+if live && [ $side = new ]; then run () { LD_PRELOAD=/mnt/calls.so timeout -s KILL 60 /mnt/bash --norc --noprofile -c '[ "$(type -t "$0")" = builtin ] || exit 99; "$0" "$@"' "$@"; }
+elif live; then run () { LD_PRELOAD=/mnt/calls.so timeout -s KILL 60 "$@"; }; fi
+p () { t modprobe -S $V -d $PWD/m -C $PWD/c "$@"; }
+c () { rm -rf c/*; [ $# = 0 ] || printf '%s\n' "$@" > c/a.conf; }
+un () { rm -rf /sys/module/*; }
+load () { local m=$1 h; mkdir -p /sys/module/$m/holders; echo $3 > /sys/module/$m/initstate; echo $2 > /sys/module/$m/refcnt; shift 3; for h; do mkdir /sys/module/$m/holders/$h; done; }
+all () { un; load aa 2 live bb cc; load bb 1 live cc; load cc 0 live; load dd 0 live; load ee 0 live; }
 """
 
 SCENARIOS = {
@@ -131,6 +162,33 @@ for a in -e '-e -F sm' '-e -E sv' '-F nosuch' '-C conf' '-C nosuch' '-P _' '-P x
 for a in x 9.9.9 '-b nosuch 1.2.3' --bogus -x '-V' '1.2.3-t a.ko' '1.2.3-t /nosuch.ko' "-n 1.2.3-t $PWD/w/$L/kernel/a/one.ko"; do t depmod -b w $a; done
 t depmod -b c $V; ls c/$L
 for f in bad/*; do t depmod -n -e -E sv -b w $V $PWD/$f; done""",
+    "modprobe": LOAD + r"""
+for m in aa bb cc gg hh fs-hh fs-bb pci:v1x symbol:fa f-f AA aa.ko 'fs-*' nosuch '' 'a]b' ./nosuch $D/cc.ko; do p -D "$m"; p -R "$m"; p -b -D "$m"; p -r -n -v "$m"; done
+p -n -v dd x= 'y=a b' "z='a b'" 'a b' '=q r' ''; p -n -v -a aa nosuch dd; p -c; p -n; p --bogus; p -r --wait=x aa; p -V; p -q -r nosuch; p -q --first-time -n aa nosuch
+c '# c' 'options aa p=1' 'options  cc   z=3  y=4 ' 'options cc	w=5' 'alias al* bb' 'alias two dd' 'alias chain two' 'alias foo aa' 'alias foo dd' 'options two t=2' 'alias x-y[a-b]* f-f' 'blacklist bb' 'install ee true  $CMDLINE_OPTS ; true' 'remove ee true' 'softdep dd pre: f_f' 'softdep aa post: hold' 'bogus line' 'options' ' # x' 'include /x' 'alias a[b c' 'softdep q x pre: a b post: c' 'weakdep q a b' 'install	zz	a	b' 'options aa a\b\\ \' ' q=2'
+p -c; for m in aa bb cc gg alfa two chain foo x-ya ee q zz fs-bb; do p -D $m; p -R $m; p -b -D $m; p -i -D $m; p -n -v $m x=1; p -r -n -v $m; done
+c 'softdep aa pre: bb' 'softdep dd pre: dd ee ee f_f post: nosuch'; p -D aa; p -D dd; c 'alias aa bb' 'softdep cc pre: aa bb post: dd' 'softdep cc pre: ee'; p -D cc
+c; echo 'options aa 1' > c/z.conf; echo 'options aa 2' > c/b.conf; echo 'options aa 3' > c/B.conf; echo 'options aa 4' > c/10.conf; echo 'options aa 5' > c/x.con; ln -s z.conf c/y.conf; mkdir c/d.conf; echo 'options aa 6' > e/b.conf; echo 'options aa 7' > e/c.conf; p -D aa; p -C e -D aa; p -C e/c.conf -D aa; p -C /nosuch -D aa
+c 'options aa c=1'; printf '%s\n' 'root=/x aa.p=1 aa.q="a b" quiet aa.flag b-b.x=2 modprobe.blacklist=aa,dd "bb.s=1 2" bb.t= modprobe.blacklist=f-f' > cmd; mount --bind cmd /proc/cmdline || stop "no mounts"; p -c; p -D bb; p -b -D aa; umount /proc/cmdline
+export MODPROBE_OPTIONS="-n '-v'"; p dd; export MODPROBE_OPTIONS=--bogus; p dd; unset MODPROBE_OPTIONS
+for i in aa cc hold; do for o in modversions exports; do p --show-$o $D/$i.ko; p --show-$o $i; done; done; p --show-exports c/z.conf
+all; for m in aa bb cc dd ee hh; do p -n -v $m; p -n --first-time $m; p -r -n -v $m; p -r -n -v --remove-holders $m; done; p -a -r -n -v bb nosuch hh cc; p -r -n -v bb cc
+if live; then
+c 'options aa o=1' 'options cc a=b c="d e"'; un; p -v cc x=1 'y=a b'; p -v cc; p --first-time cc; for f in -f --force-vermagic --force-modversion; do un; p $f cc; done
+for e in aa=1 aa=17 bb=1 cc=2 cc=3 cc=8 cc=17 cc=22 cc=126 dd=1 ee=1; do un; export FAILINS=$e; p cc; p --first-time cc; done; unset FAILINS
+un; load aa 0 coming; p -v bb; c 'install foo echo "<$CMDLINE_OPTS>" "$MODPROBE_MODULE $MODPROBE_OPTIONS" >&2' 'install bb exit 3' 'install dd kill -9 $$' 'remove dd echo "[$CMDLINE_OPTS]" >&2' 'remove aa exit 1'; un; p -v foo 'a b' c=d 'e=f g'; p -q foo; p bb; p cc; p dd; p -r -v dd; p -i -r dd; p -r aa; p -a -r aa dd
+c 'install aa echo $CMDLINE_OPTSx${CMDLINE_OPTS}$CMDLINE_OPTS >&2'; p aa 1
+c; for a in '-v cc' '--first-time cc' '-f cc' '-v -w 30 aa' '-v --remove-holders bb' '-v --remove-holders aa' '-a -v cc ee dd' '-v ee dd cc bb' 'nosuch ee' '-a nosuch ee' '-a bb dd'; do all; p -r $a; done
+for e in cc=11 bb=11 dd=1 ee=1; do all; export FAILDEL=$e; p -r -v cc; p -r -v ee dd; done; unset FAILDEL
+all; echo 1 > /sys/module/ee/refcnt; p -r -v cc; p -a -r -v cc; c 'softdep dd pre: ee' 'softdep ee pre: cc post: dd'; all; p -r -v dd
+xz -k $D/dd.ko; mv $D/dd.ko x; /usr/sbin/depmod -b m $V; c; un; p dd; un; echo xz > /sys/module/compression; p -v -f dd; rm $D/dd.ko.xz; un; p dd; fi""",
+    "insmod": LOAD + r"""
+t insmod; t insmod -; t insmod nosuch; t insmod --bogus; t insmod -p; t insmod -V; t insmod c; for i in junk junk1; do printf $i > j.ko; t insmod j.ko; done
+if live; then t insmod $D/dd.ko; t insmod -v $D/dd.ko x=1 'y=a b' "z='a b'" 'a b'; t insmod -f $D/dd.ko; for e in 1 2 3 8 17 22 129; do export FAILINS=dd=$e; t insmod $D/dd.ko; t insmod -s $D/dd.ko; done; unset FAILINS
+xz -k $D/dd.ko; t insmod $D/dd.ko.xz a=1; echo xz > /sys/module/compression; t insmod -f $D/dd.ko.xz; gzip -k $D/dd.ko; t insmod $D/dd.ko.gz; fi""",
+    "rmmod": LOAD + r"""
+t rmmod; t rmmod --bogus; t rmmod -V; all; mkdir /sys/module/hh; for m in nosuch aa 'bb aa' hh n-n.ko /x/n-n '' ./ee.ko; do t rmmod $m; done; t rmmod ''; echo x > /sys/module/dd/refcnt; t rmmod dd; rm /sys/module/ee/refcnt; t rmmod ee; t rmmod -s bb
+if live; then all; t rmmod cc; t rmmod -v dd ee.ko; all; t rmmod -f bb; load z_z 0 live; t rmmod z-z.ko.xz; for e in 1 11 2; do export FAILDEL=cc=$e; t rmmod cc; done; fi""",
 }
 
 
@@ -161,6 +219,11 @@ def main():
     failed = 0
     with tempfile.TemporaryDirectory(prefix="kmod-tools-", dir="/var/tmp") as scratch:
         folder = Path(scratch)
+        # A static binary cannot take the stand-ins: then nothing is loaded at all.
+        dynamic = b"/ld-linux" in binary.read_bytes()[:4096]
+        if not dynamic or subprocess.run([os.environ.get("CC", "cc"), "-shared", "-fPIC", "-o", folder / "calls.so",
+                                          Path(__file__).with_name("kmod-calls.c")]).returncode:
+            print("note: without the stand-ins for the kernel's calls")
         shutil.copy(binary, folder / "bash")
         make_tree(folder / "tree")
         jobs = [(side, name) for name in SCENARIOS for side in ("ref", "new")]
