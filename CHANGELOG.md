@@ -7,22 +7,49 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
-- Commands `dir`, `vdir`, `arch` and `factor`, as in coreutils 9.7.
-- Commands `getfattr` and `setfattr`, as in attr 2.5.2, with all options: extended attributes can be shown, set, removed, saved with `getfattr -d` and brought back with `setfattr --restore`.
-- Commands `atq` and `atrm`, `nologin`, `red`, and the names `nawk` and `netcat` for `mawk` and `nc`.
-- Commands `getcap`, `setcap` and `getpcaps`, as in libcap 2.75: the capabilities of files and processes can be shown, set, checked and removed.
-- Commands `sensible-editor`, `sensible-pager`, `sensible-browser` and `select-editor`, and `editor` and `pager`, which are what `update-alternatives` has for these names, or `nano` and `less`.
-- Command `lsb_release`, as in Debian's lsb-release-minimal.
-- Commands `zdump`, `pldd` and `runlevel`, and the names `gmake` and `pico` for `make` and `nano`.
-- Commands `nm` and `size`, as in binutils 2.44, for ELF files of either size and byte order and for archives, also thin ones.
-- Commands `systemd-escape`, `systemd-detect-virt` and `systemd-ac-power`, as in systemd 257, `bits`, as in util-linux 2.41, and `fstab-decode`.
-- Commands `modprobe`, `insmod` and `rmmod`, as in kmod 34: load kernel modules with what they need, take them out, and show what would be done, with the aliases, options, soft dependencies and commands of `modprobe.d`.
-- Command `capsh`, as in libcap 2.75: shows and changes the capabilities, user and groups that a command runs with, and explains and decodes capabilities.
+The `full` profile grows from 571 to 609 commands. See the
+[profile guide](docs/build-profiles.md#commands-added-in-0112) for which
+smaller builds include each of the 38 new names.
+
+- `dir` and `vdir` list files in columns and long format respectively. `arch`
+  prints the machine architecture and `factor` prints prime factors, as in
+  coreutils 9.7.
+- `getfattr` and `setfattr` support all options of attr 2.5.2. Use
+  `getfattr -d` to save `user.*` extended attributes, add `-m -` to select
+  all names, and use `setfattr --restore=FILE` to restore them.
+- `getcap` displays file capabilities, `setcap` sets, verifies or removes
+  them, and `getpcaps` displays process capabilities, as in libcap 2.75.
+- `atq` lists queued jobs and `atrm` removes them by number. `nologin` refuses
+  a login and `red` runs `ed` in restricted mode. `nawk` and `netcat` provide
+  the command names used for `mawk` and `nc` on Debian.
+- `sensible-editor`, `sensible-pager` and `sensible-browser` honor user
+  preferences. `select-editor` saves an editor choice. `editor` and `pager`
+  follow `update-alternatives` and fall back to `nano` and `less`.
+- `lsb_release` reads distribution details from `os-release`, as in Debian's
+  lsb-release-minimal.
+- `modprobe`, `insmod` and `rmmod` load and remove kernel modules, as in
+  kmod 34. `modprobe` handles dependencies and follows the aliases, options,
+  soft dependencies and commands of `modprobe.d`. It can also show what it
+  would do without doing it.
+- `capsh` shows and changes the capabilities, user and groups that a command
+  runs with, and explains and decodes capabilities, as in libcap 2.75.
+- `nm` lists symbols and `size` lists section sizes, as in binutils 2.44.
+  Both read ELF files of either size and byte order, and archives, including
+  thin ones.
+- `systemd-escape`, `systemd-detect-virt` and `systemd-ac-power` work as in
+  systemd 257, `bits` as in util-linux 2.41, and `fstab-decode` as in
+  sysvinit-utils.
+- `zdump` prints time zone data and `pldd` lists the shared objects of a
+  process, as in glibc 2.41. `runlevel` prints the previous and current
+  runlevel. `gmake` and `pico` are names for `make` and `nano`.
 
 ### Fixed
 
-- `ar` wrote wrong names into a thin archive when the archive was given by a path with `..`, a link or a full path, so that nothing found the files afterwards.
-- `less` said nothing about a device or a FIFO and showed what it read from it. Like less 668 it now says that this is not a regular file, unless `-f` is given.
+- `ar` stored wrong member names in a thin archive when the archive was given
+  by an absolute path, a symbolic link or a path with `..`, so its members
+  could not be found afterwards.
+- `less` now warns and skips a device or FIFO named on the command line
+  unless given `-f`, as in less 668. Piping data into `less` still works.
 
 ## 0.1.11 — 2026-12-24
 

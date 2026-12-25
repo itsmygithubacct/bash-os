@@ -107,8 +107,8 @@ The correction to stock `head` is
 [`build.sh`](../build.sh) only when no source override supplies `head`.
 The patch is included in the build cache key, and patch failure stops the
 build. GNU Bash 5.3's source header and GPL-3.0-or-later licence remain intact;
-the patch is distributed on those terms. There is no new `loadables/head.c`:
-the catalog remains **278 commands, 247 local sources and 31 stock sources**.
+the patch is distributed on those terms. The [current catalog](loadables-status.md#full-catalog)
+therefore lists `head` as a stock Bash source.
 
 ```bash
 JOBS=2 ./build.sh --profile core

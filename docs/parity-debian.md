@@ -44,14 +44,17 @@ The installed tools cover these areas:
   Supporting tools are installed, but an independently specified model, protocol
   peer or separately qualified backend remains necessary.
 
-The current catalog has 301 standard and two optional entries: 190 `cli`,
-101 `adapter` and 12 `contract-only` mappings. The contract cases include the
-project authority ABI, package/payload policy, membership protocol, integrity
-policy and shell-local queues/buffers. Presence of a supporting tool never
-changes those entries into CLI parity claims. Tree-sitter fixtures must supply
-independently pinned grammars and queries; candidate grammar sources are not
-copied into the reference image. Physical terminals, protocol peers and device
-fixtures are supplied by the test environment.
+For 0.1.12, the 609 standard loadables and two optional interpreters have
+611 mappings in total. Of these, 498 use `cli`, 101 use `adapter` and 12 use
+`contract-only`. Run `python3 tests/parity-debian/inventory.py --check` to
+verify the counts for a checkout without building either image.
+
+The contract cases include the project authority ABI, package and payload
+policy, membership protocol, integrity policy and shell-local queues and
+buffers. A supporting tool alone cannot establish CLI parity for these
+entries. Tree-sitter fixtures must supply independently pinned grammars and
+queries. The reference image excludes candidate grammar sources. The test
+environment supplies physical terminals, protocol peers and device fixtures.
 
 Build-time validation rejects missing, duplicate or stale catalog mappings,
 undeclared packages, absent executable/API references and an unexpected Bash
@@ -91,11 +94,11 @@ for running the actual static binary.
 
 ## Paired bash-os image
 
-`Dockerfile.parity-bash-os` builds the corresponding candidate directly from
-the checked-out source. Both images use the pinned Bash 5.3.20 source for
-0.1.4 development. It uses the same Debian base digest and signed package
-snapshot during compilation and runtime-library preparation, then assembles a
-`scratch` image with the full static binary and all optional integrations:
+`Dockerfile.parity-bash-os` builds the candidate directly from the checked-out
+source. Both images use the same Bash 5.3.20 source and official patches,
+Debian base digest and signed package snapshot. The candidate build applies
+the bash-os patches and assembles a `scratch` image with the full static
+binary, `bashperl`, `bashpython` and the executable for the built-in `uv` command.
 
 ```sh
 docker build -f Dockerfile.parity-bash-os -t bash-os:parity-bash-os .
@@ -116,10 +119,13 @@ support the corresponding loadable interfaces. Kernel devices and authority
 services remain properties of the external test environment.
 
 The default user is `2000:2000`, the working directory is writable `/work`, and
-`HOME=/tmp`. `/bin/bash` and `/bin/sh` select bash-os. Its `PATH` contains only
-the bash-os shell launchers; command implementations are the compiled builtins.
-The build checks every selected catalog name with `type -t` and verifies that
-disabling `ls` does not expose an external implementation through `PATH`.
+`HOME=/tmp`. `/bin/bash` and `/bin/sh` select bash-os. The default `PATH` is
+`/usr/lib/bash-os/bin:/usr/bin`. The first directory contains the shell
+launchers. Each selected command in `/usr/bin` links to the
+[`exec-builtin` script](../tests/parity-bash-os/exec-builtin.sh), so callers
+that need an executable path can invoke the builtin. The build checks every
+selected name with `type -t` and verifies that after `enable -n ls`,
+`command -v ls` resolves through that link to `/usr/lib/bash-os/exec-builtin`.
 Peer programs or fixture helpers should be supplied explicitly at known paths.
 The Debian image can be run with `--user 2000:2000` for matching user IDs.
 

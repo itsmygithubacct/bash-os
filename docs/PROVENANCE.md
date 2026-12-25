@@ -4,10 +4,13 @@
 
 bash-os is assembled from these sources:
 
-- **GNU bash 5.3** (GPL-3.0-or-later), pinned by sha256 in `config/versions.sh`
-  and fetched at build time. Its own `examples/loadables/*.c` supply the stock
-  builtins a list names but this repo does not carry (`cat`, `head`, …
-  — the pure list except for the MIT replacements described below).
+- **GNU Bash 5.3** (GPL-3.0-or-later) and official patches 001–020 are
+  pinned by SHA-256 in [`config/versions.sh`](../config/versions.sh).
+  Bash's `examples/loadables/` supplies commands such as `head` and
+  `basename` when the repository has no `loadables/NAME.c`. The
+  [catalog](loadables-status.md#full-catalog) marks each such source with
+  an asterisk. The [stock patches](../config/stock-patches.json) apply
+  only to Bash's copies.
 - **An upstream bash-os loadables collection** (MIT, "bash_linux contributors").
   The busybox-replacement loadables — `ls cp mv find sed sort grep ip ps pax`
   and the rest — and the injection technique originate there. This repo carries
@@ -225,8 +228,10 @@ as taken. The patches preserve their upstream GPL headers:
   a private stream, restores unread seekable input, reads pipes in blocks and
   propagates I/O errors. The upstream copyright and GPL header are preserved;
   [behavior and validation](head-sed.md) document the remaining option limits.
-- `mktemp`: invalid options return status 1; `-u` retains the existing fix to
-  generate a name without creating or removing filesystem entries.
+- `asort` returns failure for a missing, non-array or read-only operand
+  even if it can sort the other arrays.
+- `setpgid` checks the two numeric IDs in Bash's form and also supports
+  the util-linux form that starts a command in a new process group.
 - `printenv`: print every requested exported value, continue past missing
   variables with status 1, and support `-0`/`--null`, successful help/version
   requests, and GNU option ordering. Help and version identify this implementation.
@@ -247,6 +252,12 @@ as taken. The patches preserve their upstream GPL headers:
   longest matching common date formats, reset state between parsing attempts,
   and numeric timezone offsets. The C-library date parser's locale and ISO-week
   limitations remain documented.
+
+The [pure profile](../config/bash-loadables-pure.list) uses 17 Bash examples
+and 11 local MIT implementations. In addition to `stat`, `cut` and `seq`
+described above, [`cat`](../loadables/cat.c), [`ln`](../loadables/ln.c)
+and [`mktemp`](../loadables/mktemp.c) replace the corresponding Bash examples.
+The local `mktemp -u` generates a name without creating or removing a file.
 
 `chmod`, `mkdir`, `rm`, `rmdir` and `sync` are no longer patched: since guest
 pass 5 this repository carries MIT replacements (`loadables/NAME.c`), written

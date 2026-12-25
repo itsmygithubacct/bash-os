@@ -2,9 +2,10 @@
 
 This inventory follows the [full build list](../config/bash-loadables.list)
 and profile resolver. The [CSV](loadables-status.csv) contains one row per
-full-catalog loadable; [optional integrations](#optional-integrations) are
-listed separately. Test references describe the behavior exercised by each
-fixture and the implementation reviewed at the revision below.
+name in the full catalog. The two [optional integrations](#optional-integrations)
+are listed separately. See [commands added in 0.1.12](build-profiles.md#commands-added-in-0112)
+for the new names by profile. Test references describe the behavior
+exercised by each fixture.
 
 **Inventory freshness and measurement freshness are separate.** The broad
 command timings remain the **2026-09-12** snapshot at `63cb23d`. They have not
@@ -115,9 +116,13 @@ three times as long. A speed ratio is never published for incorrect output.
   **F** full. The shell profile injects none. Desktop is an alternative to
   server, not its superset. The CSV uses full names and lists required companion
   loadables. See [build profiles](build-profiles.md) for exact inclusion lists.
-- **Parity** means comparisons against a reference for selected fixtures;
-  **Query parity** covers only selected read-only queries. **Contract** means
-  assertions about a defined behavior. **Smoke** covers a small invocation;
+- **Parity** covers selected comparisons with a reference. Some fixtures
+  run both commands, while others check recorded reference output. For
+  example, [`getfattr`](../tests/loadable-parity/regressions/getfattr.json)
+  checks saved Debian output as a `contract` case in the
+  [fixture runner](../tests/loadable-parity/FORMAT.md). **Query parity**
+  covers only selected read-only queries. **Contract** means
+  assertions about a defined behavior. **Smoke** covers a small invocation.
   **Negative checks** only validates rejection paths. **Bench checked** is an
   output check in the recorded benchmark without another mapped command fixture.
   **Build/help** means no more specific behavioral evidence is mapped here.
@@ -150,9 +155,10 @@ three times as long. A speed ratio is never published for incorrect output.
 - An em dash in a reference column therefore means one of two things, separated
   in the CSV: the tool is absent from this host, or no counterpart applies.
   Neither is a measurement and neither is a failure.
-- `*` marks a stock source from Bash's `examples/loadables/`; other names link
-  to local sources. See [provenance](PROVENANCE.md). Helpers, aliases and
-  dispatcher subcommands are not additional catalog entries.
+- `*` marks a stock source from Bash's `examples/loadables/`. Other names link
+  to local sources. See [provenance](PROVENANCE.md). Names such as `nc` and
+  `netcat` have separate rows because each is selectable in a build. Shared
+  helpers and dispatcher subcommands without their own list entry are excluded.
 
 ## Optional integrations
 

@@ -8,9 +8,11 @@ interpreter state reaches the shell.
 
 ## Build
 
-Select it explicitly, by itself or alongside a profile:
+On a fresh checkout, prepare the static libraries first. Then select
+`bashpython` by itself or [add it to a profile](build-profiles.md#optional-interpreters).
 
 ```sh
+JOBS=4 ./build-deps.sh
 JOBS=4 ./build.sh --include bashpython --name python
 ```
 

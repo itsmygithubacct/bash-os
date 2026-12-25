@@ -8,14 +8,29 @@ help text does not prove its operation or option compatibility.
 The [deferral review](parity-deferrals.md) preserves those original scenarios and
 tracks verified migrations and the remaining obligations. Migration work is ongoing.
 
-The scope covers the pinned Bash language, native builtins, all 286 default
-injected commands and three optional commands, and the complete GNU Coreutils
-command set installed in the reference guest. Other utilities use their actual
-upstream implementation (for example curl, OpenSSH, util-linux or procps), rather
-than being described as GNU programs. Project-specific commands use documented
-contracts. Missing GNU commands and unavailable optional commands remain gaps.
+The 0.1.12 scope covers the pinned Bash language and native builtins, the
+609 commands in [`full`](../config/bash-loadables.list), the optional
+[`bashperl` and `bashpython`](../config/bash-loadables-optional.list)
+integrations and every GNU Coreutils command installed in the reference guest.
+The `uv` builtin belongs to `full` and requires a separate executable.
+Other utilities use their own upstream references, such as curl, OpenSSH,
+util-linux or procps. Project-specific commands use documented contracts.
+Missing GNU commands and unavailable optional commands remain gaps.
 
 ## Reproducible inventories
+
+Use these checks to inspect the current source tree without a VM. The first
+shows the resolved profiles, the second checks the [catalog](loadables-status.md)
+against the source and test references, and the third checks the
+[Debian reference mappings](parity-debian.md).
+
+```sh
+./build.sh --list-profiles
+python3 bench/catalog.py --check
+python3 tests/parity-debian/inventory.py --check
+```
+
+### Historical release inventory
 
 The [0.1.3 inventory](data/parity-0.1.3-scope.json) records all 286 default and
 three optional commands, 61 native Bash builtin names, 105 reference Coreutils
@@ -29,13 +44,20 @@ cases. The package inventory describes the 419-package base image of the
 committed image lock, observed by the release static build. Release results
 are in the [validation record](data/release-0.1.3-validation.json).
 
-Generate the source/fixture inventory after a build has unpacked the pinned Bash
-source. This reads files and does not run a candidate:
+### VM fixture inventory
+
+After a build has unpacked the pinned Bash source, the following command
+reads source and fixture definitions without running the candidate.
 
 ```sh
 python3 tests/parity-vm/scope.py --bash-source build/bash-5.3 \
   --output parity-scope.json
 ```
+
+The generator validates [the historical ledger](../tests/parity-vm/deferrals.json)
+before writing the report. In the 0.1.12 tree at `283a204e4`, it stops at
+`mig-w2-acme-lifecycle-r1` because the fixture definition differs from the
+recorded hash. The catalog checks above run independently of the ledger.
 
 Add `--interfaces PATH/TO/interfaces.json` using the VM inventory evidence to
 include observed Coreutils commands/options, package versions and candidate gaps.
@@ -87,8 +109,8 @@ users/groups, filesystem types, kernel capabilities, terminal sizes and types,
 pipe/file/PTY input, POSIX mode and Bash compatibility settings. One observed
 combination is evidence for that combination only.
 
-New language/terminal/network comparisons use an independently built Bash
-5.3.15 shell. The legacy harness uses the guest's Debian Bash, recorded separately.
+New language, terminal and network comparisons use an independently built
+Bash 5.3.20 shell. The legacy harness uses the guest's Debian Bash, recorded separately.
 Reference utility versions and configuration are part of every run's provenance.
 Custom command contracts, metadata checks, harness selfchecks and behavioral
 parity totals must remain distinguishable. Corpus-level totals must include

@@ -2,34 +2,37 @@
 
 `./build.sh` defaults to the full collection. A profile selects which loadables
 are compiled into the executable. GNU Bash's own builtins remain available in
-every profile. Excluded loadables are absent from the binary; this is a build
-choice, not a runtime disable list.
+every profile. To add a loadable that was excluded at build time, rebuild
+with a different selection or load a shared object with `enable -f` in a
+dynamic shell.
 
-| Level | Profile | Injected commands | Native bytes | Intended use |
+| Level | Profile | Injected commands | x86-64 bytes | Intended use |
 |---:|---|---:|---:|---|
-| 0 | `shell` | 0 | 1,364,160 | GNU Bash alone |
-| 1 | `pure` | 28 | 1,447,520 | Small baseline of POSIX utilities |
-| 2 | `core` | 164 | 2,067,616 | Everyday files, text processing and processes |
-| 3 | `device` | 249 | 2,734,528 | Core plus Linux devices, processes and basic networking |
-| 4 | `server` | 506 | — | Device plus services, TLS, SSH, accounts and data |
-| 4 | `desktop` | 269 | — | Core plus editors, terminal graphics and interactive tools |
-| 5 | `full` | 609 | — | Standard collection; optional integrations selected separately |
+| 0 | `shell` | 0 | 1,593,568 | Bash without injected commands |
+| 1 | `pure` | 28 | 1,878,720 | Small baseline of POSIX utilities |
+| 2 | `core` | 164 | 4,950,952 | Everyday files, text processing and processes |
+| 3 | `device` | 249 | 7,182,840 | Core plus Linux devices, processes and basic networking |
+| 4 | `server` | 506 | 22,775,088 | Device plus services, TLS, SSH, accounts and data |
+| 4 | `desktop` | 269 | 15,217,728 | Core plus editors, terminal graphics and interactive tools |
+| 5 | `full` | 609 | 28,917,808 | Standard collection without the optional interpreters |
 
-Sizes are historical stripped x86-64 builds with GCC 14.2 and the default flags. See the
-[benchmarks](../bench/README.md) for static sizes, startup and resident memory.
-The historical core/device sizes predate the added GNU command names and
-`bashclear`/`clear`. See [GNU compatibility](gnu-compatibility.md) and
-[clear](clear.md) for their interfaces and limits.
-Desktop size awaits measurement after adding the native PTY broker; server
-and full sizes await measurement of their current command sets.
-Desktop and full include `ptybroker`; desktop also includes `bashpoll` for
-descriptor readiness. `screen` requires its `ptybroker` companion in custom lists.
+The sizes are for stripped, dynamically linked executables built from
+0.1.12 at `283a204e4` on Debian 13 with GCC 14.2.0, glibc 2.41 and GNU
+binutils 2.44. They exclude shared libraries and separate runtime data.
+The static `full` executable measured 29,814,512 bytes on the same host.
+Check `bytes` in your binary's `.manifest.json` for its exact size. See
+[benchmarks](../bench/README.md#profile-footprint) for the measurement
+method and earlier startup and memory results.
+
+Both `desktop` and `full` include [`ptybroker`](ptybroker.md) and `bashpoll`
+for terminal sessions and descriptor readiness. If you select `screen` in a
+custom list, include `ptybroker` too.
 
 Levels 0–5 select `shell`, `pure`, `core`, `device`, `server`, and `full`.
-`desktop` is an alternative to `server`; select it by name. The definitions in
-[`config/profiles.json`](../config/profiles.json) are authoritative. Profiles
-choose useful command groups; they do not imply that every command implements
-the full corresponding GNU utility.
+`desktop` is an alternative to `server`. Select it by name. The definitions
+in [`config/profiles.json`](../config/profiles.json) are authoritative.
+For supported options and limits, see [GNU compatibility](gnu-compatibility.md)
+and [clearing the terminal](clear.md).
 The [loadable status table](loadables-status.md) records profile membership,
 tested behavior, known limitations and individual comparison timings. Use its
 [CSV](loadables-status.csv) to filter candidates before choosing an inclusion list.
@@ -41,6 +44,36 @@ tested behavior, known limitations and individual comparison timings. Use its
 ./build.sh --profile desktop              # out/bash-desktop
 ./build.sh --profile full --static        # out/bash-static
 ```
+
+## Commands added in 0.1.12
+
+The `full` profile grows from 571 to 609 commands. The table lists every
+profile that includes each new name. Both `server` and `desktop` include
+`core`, but only `server` also includes the entire `device` profile.
+
+| New commands | Profiles |
+|---|---|
+| `arch`, `dir`, `nm`, `size`, `vdir` | `core`, `device`, `server`, `desktop`, `full` |
+| `capsh`, `getcap`, `getfattr`, `getpcaps`, `netcat`, `setcap`, `setfattr` | `device`, `server`, `full` |
+| `atq`, `atrm`, `bits`, `fstab-decode`, `gmake`, `insmod`, `modprobe`, `pldd`, `rmmod`, `runlevel`, `systemd-ac-power`, `systemd-detect-virt`, `systemd-escape`, `zdump` | `server`, `full` |
+| `nawk` | `server`, `desktop`, `full` |
+| `editor`, `pager`, `pico`, `select-editor`, `sensible-browser`, `sensible-editor`, `sensible-pager` | `desktop`, `full` |
+| `factor`, `lsb_release`, `nologin`, `red` | `full` |
+
+For a smaller build, include each command's required companions. The
+[`companion_loadables` column](loadables-status.csv) lists the direct
+dependencies. Follow them until the set is complete. For example,
+`factor` needs `coreutils`, `nawk` needs `awk`, and `sensible-pager` needs
+`pager`, which in turn needs `less`. Check the selection before compiling
+with `--print-list`.
+
+```sh
+./build.sh --profile core --include factor,coreutils --print-list
+./build.sh --include sensible-pager,pager,less --print-list
+```
+
+See the [changelog](../CHANGELOG.md) and [command compatibility guide](gnu-compatibility.md)
+for behavior and limits.
 
 ## Exact inclusion lists
 
@@ -74,12 +107,13 @@ selected automatically from [`config/helpers.json`](../config/helpers.json).
 
 ## Inspecting and reproducing a selection
 
-These commands resolve the selection without invoking a compiler:
+Use `--show-config` to inspect the resolved configuration and `--print-list`
+to save a reusable list. Both options skip compilation.
 
 ```sh
 ./build.sh --profile server --show-config
 ./build.sh --profile core --include nano,ts --print-list > editor.list
-./build.sh --list editor.list
+./build.sh --list editor.list --show-config
 ```
 
 Customized selections get `out/bash-custom-HASH` unless `--name TAG` is set.
@@ -105,14 +139,30 @@ through a lock; use separate worktrees for concurrent builds.
 `EXTRA_LOADABLES="dir …"` adds your own C sources to the catalog. Use their names
 in an inclusion list or `--include`. See the [loadable tutorial](anatomy-of-a-loadable.md).
 
-## Dependency libraries and cross builds
+## Optional interpreters
 
-`bashperl` is an optional integration listed in
-[`config/bash-loadables-optional.list`](../config/bash-loadables-optional.list).
-Add it with `--include bashperl`. Its pinned static Perl installation is built
-by `build-perl.sh`, or supplied using `--perl-prefix DIR`. It can be added to
-any profile; existing profiles do not select it automatically.
-See [Perl inside Bash](perl.md) for module data, runtime loading and checks.
+The [optional list](../config/bash-loadables-optional.list) contains
+[`bashperl`](perl.md) and [`bashpython`](python.md). No profile selects them
+automatically. Add either with `--include`. To build `out/bash-all` with
+the full catalog and both interpreters on the host, first prepare the
+static libraries required by CPython.
+
+```sh
+./build-deps.sh
+./build.sh --profile full --include bashperl,bashpython --name all \
+  --deps-prefix "out/deps/$(cc -dumpmachine)"
+python3 tests/profile-smoke.py out/bash-all
+```
+
+Native builds prepare the pinned interpreters with `build-perl.sh` and
+`build-python.sh`. For a cross build, supply the selected target runtimes
+with `--perl-prefix DIR` and `--python-prefix DIR`.
+
+The `uv` builtin belongs to `full`. It needs the
+[uv executable](packages.md#uv) at runtime and works independently of
+`bashpython`.
+
+## Dependency libraries and cross builds
 
 All builds need a C compiler, make, Python 3.9+, curl, patch, GNU binutils and
 `flock`. The `shell` and `pure` profiles need no extra codec, regex, database
@@ -192,7 +242,7 @@ it does not validate board devices or drivers.
 The [CI workflow](../.github/workflows/test.yml) builds every named profile and
 a custom list, runs native dynamic/static behavior and sanitizer tests, builds
 the pinned dependencies for a full static RISC-V executable and runs it under
-QEMU, and does the same for AArch64. The native job runs
+QEMU, and does the same for AArch64 and 32-bit ARM. The native job runs
 in a privileged Debian 13 container as an ordinary user, because `tests/run.sh`
 compares against the commands Debian 13 ships. Tool versions on other systems
 can make those comparisons fail. The workflow file lists the packages and

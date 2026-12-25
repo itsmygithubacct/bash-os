@@ -1,8 +1,8 @@
-# config/bash-loadables.list — loadables compiled into bash-os as static
-# builtins. NAME[|short-doc], one per line; '#' comments, blanks ignored
-# (config/loadables.sh is the one parser). A NAME resolves to loadables/NAME.c
-# in this repo, or to bash's own examples/loadables/NAME.c from the pinned
-# tarball (the stock set). build.sh injects them; num_shell_builtins self-sizes.
+# config/bash-loadables.list — builtins compiled into the full profile.
+# config/loadables.py reads one NAME[|short-doc] per line, ignoring blank
+# lines and whole-line comments. The build looks for loadables/NAME.c here
+# and falls back to examples/loadables/NAME.c in the pinned Bash tarball.
+# See docs/build-profiles.md for profiles, custom lists and optional commands.
 #
 # Curated 2026-09-05 from the lichee-nano-bashos appliance's inject list, with
 # the four board-coupled managers (bashnpu, bashyolox, bashrtsp, detectlog)
@@ -310,7 +310,7 @@ ping6|ping6 [-c N] HOST
 # archives
 pax|POSIX pax ustar archives: list, -w create, -r extract, -rw copy
 
-# compression (libzstd loaded at run time; no link-time dependency)
+# compression (zstd links libzstd, with an optional BASHOS_ZSTD_LIB override)
 zstd|zstd [-1..-19] [-d|-t|-l] [-c] [-f] [-k|--rm] [-r] [-o OUT] [FILE...]
 unzstd|unzstd [-cdfq] [FILE...]
 zstdmt|zstdmt [-1..-19] [-c] [FILE...]

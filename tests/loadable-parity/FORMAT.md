@@ -17,9 +17,11 @@ pass. These fixtures cover the behavior listed in each file, not complete GNU
 command conformance. `test_runner.py` checks the runner's isolation and result
 classification using the binary named by `BASHOS_TEST_BINARY`.
 
-The full reviewed set has 289 suites and 3,873 cases, including documented
-contracts and deferred operations. Run it explicitly in a separate output
-directory:
+The separate `suites/` directory in 0.1.12 has 294 suites and 4,067 records.
+Of those, 2,026 are parity cases, 1,441 check project contracts and 600
+point to migrated checks. The [loadable catalog](../../docs/loadables-status.md)
+also links to focused regressions outside this set. Run `suites/` explicitly
+in a separate output directory.
 
 ```sh
 systemd-run --user --scope -p CPUQuota=75% -p MemoryMax=1G -p TasksMax=64 \
@@ -58,8 +60,11 @@ Each case has a unique portable `id`, a `purpose`, and a `kind`:
   validated against the reference. Compare stdout bytes and filesystem contents,
   permissions, hardlink relationships and symlink targets. `compare_tree: false`
   requires a specific explanation in `purpose` (for inherently varying artifacts).
-* `contract`: no matching external CLI exists. Supply an independent, documented
-  expected `stdout` string or `stdout_base64`. Do not describe this as GNU parity.
+* `contract` checks a documented expectation without running a live reference
+  command. Supply an independent `stdout` string or `stdout_base64`. For saved
+  reference output, identify its source and version as in
+  [the `getfattr` fixture](regressions/getfattr.json). Report the result as
+  a contract check.
 * `deferred`: supply `reason` describing the current missing assertion, fixture,
   driver capability, hardware or reference dependency. Update obsolete reasons
   when an environment becomes available. No script executes, and this does not

@@ -1,9 +1,8 @@
 # bash-os
 
-GNU bash, plus a curated set of **loadables compiled in as static builtins** —
-so `ls`, `grep`, `sed`, `ps`, `httpd`, `pax`, `flock`, `expr` and 601 more are builtins,
-reached with an empty `PATH`, no busybox and no coreutils. One binary is the
-shell and the userland.
+GNU Bash 5.3.20 with Linux utilities **compiled into the shell as builtins**.
+Commands such as `ls`, `grep`, `sed`, `ps`, `httpd`, `pax`, `flock` and `expr`
+work with an empty `PATH`. One binary supplies the shell and the userland.
 
 ```
 $ out/bash -c 'type -t ls; PATH=; printf "a\nb\n" | grep b'
@@ -28,35 +27,42 @@ Three uses drive it:
 
 ## Build
 
-The full 0.1.12 build includes 609 injected builtins. Optional Perl, Python
-and uv integrations are separate.
+The `full` profile in the 0.1.12 source tree adds **609 builtins** to Bash.
+The [profile guide](docs/build-profiles.md#commands-added-in-0112) lists the
+38 names added since 0.1.11, including `getfattr`, `modprobe`, `nm` and
+`sensible-editor`. See the [changelog](CHANGELOG.md) for the change to
+`less` when reading a named pipe or device.
 
-Find prebuilt Linux x86-64 binaries on the
-[releases page](https://github.com/itsmygithubacct/bash-os/releases).
-Check the version before downloading. Choose the static archive for a
-standalone executable or see the release manifest for the dynamic build's
-library requirements. Verify downloads against the release's `SHA256SUMS`.
+Find prebuilt Linux x86-64 binaries in the
+[latest published release](https://github.com/itsmygithubacct/bash-os/releases/latest).
+Check the version before downloading, as the source tree can be ahead of
+the release. The static archive contains a standalone executable.
+The release manifest lists the dynamic build's library requirements.
+Verify downloads against the release's `SHA256SUMS`.
 
 ```sh
-./build.sh                                     # full collection -> out/bash
-./build.sh --profile core                       # everyday tools -> out/bash-core
+./build.sh                                       # full collection -> out/bash
+./build.sh --profile core                        # everyday tools -> out/bash-core
 ./build.sh --level 3 --static                    # device tools -> out/bash-device-static
 ./build.sh --profile desktop                     # editors and terminal graphics
 ./build.sh --include cut,seq --name small        # exactly two injected builtins
-./build.sh --list selected.list                  # your exact inclusion list
-./build.sh --profile core --include nano,ts       # profile plus selected commands
+./build.sh --profile core --include nano,ts      # profile plus selected commands
 ./build.sh --list-profiles                       # levels, sizes of command sets, purposes
+./build.sh --list-loadables                      # all names, including optional loadables
+./build.sh --profile core --print-list > selected.list
+./build.sh --list selected.list                  # build from the saved list
 ```
 
-Choose `shell`, `pure`, `core`, `device`, `server`, `desktop`, or `full`.
-`--include bashperl` adds an optional real Perl interpreter with `libperl`
-linked into the executable; see [Perl inside Bash](docs/perl.md).
-`--include bashpython` does the same for CPython 3.13 with a static
-`libpython`; see [Python inside Bash](docs/python.md).
-Levels 0–5 range from no injected loadables to the full collection. Lists and
-repeatable `--include`, `--include-list`, and `--exclude` options let you choose
-exactly what goes into a binary. Required companion builtins are checked before
-compilation; shared C helpers and libraries are selected automatically.
+Levels 0–5 select `shell`, `pure`, `core`, `device`, `server` and `full`.
+Select `desktop` by name. Use `--include` or `--include-list` with a profile
+to extend it. Either option on its own starts with an empty selection.
+`--exclude` applies last. The build checks required companion builtins before
+compilation and selects shared C helpers and libraries automatically.
+
+The two optional loadables embed [Perl](docs/perl.md) and [CPython](docs/python.md).
+The [profile guide](docs/build-profiles.md#optional-interpreters) shows how
+to build both. The `full` profile already includes the `uv` builtin, which
+runs the [separately installed uv executable](docs/packages.md#uv).
 
 Outputs are stripped (`--no-strip` keeps symbols). Each binary comes with a
 resolved `.loadables.list`, a `.manifest.json` with its selection and checksum,
@@ -123,8 +129,8 @@ raw-history contract. Both commands are included in `desktop` and `full`.
 
 ## Docker
 
-Build a Debian reference userland covering the full loadable catalog, including
-the optional Perl, Python and uv integrations, for parity testing:
+Build a Debian reference userland for parity testing with the full catalog,
+Perl, Python and the pinned uv executable.
 
 ```sh
 docker build -f Dockerfile.parity -t bash-os:parity-debian .
@@ -212,15 +218,16 @@ not.
 
 ## How it works
 
-bash 5.3 lets a loadable be enabled at runtime with `enable -f`. bash-os instead
-bakes them in at build time (`build.sh`):
+Bash can load a shared object at runtime with `enable -f`. In bash-os,
+[`build.sh`](build.sh) compiles the selected loadables into both dynamic and
+static executables.
 
-1. each listed loadable is copied into bash's `builtins/`, its relative includes
-   rewritten and its `NAME_builtin`/`NAME_doc` un-`static`-ed;
-2. `NAME.o` is added to `OFILES` so it lands in `libbuiltins.a`;
-3. after `mkbuiltins` generates the builtin table, `extern` decls and
-   `shell_builtins[]` rows are spliced in. bash 5.3 sizes `num_shell_builtins`
-   with `sizeof()`, so the count needs no editing.
+1. The build copies each selected source into Bash's `builtins/`, adjusts
+   relative includes and exposes the entry point and help text.
+2. It adds the command and helper objects to `OFILES` for `libbuiltins.a`.
+3. After `mkbuiltins` generates Bash's builtin table, the build adds the
+   declarations and `shell_builtins[]` rows. Bash computes the count from
+   the size of the table.
 
 For injected utilities that stand in for external programs, Bash searches
 PATH first. Put an executable wrapper ahead of the system directories and
@@ -235,6 +242,10 @@ normal builtin table. With the builtin disabled, a missing executable gives
 status 127. With it enabled, a standalone Bash-OS shell can still use its
 builtin when no executable is found and the image's shim is absent.
 
+Restricted Bash (`rbash`, `bash -r` or `set -r`) hides the compiled-in
+loadables. Bash's own builtins remain available, and external commands
+must be reachable through `PATH`.
+
 `env`, `nice`, `nohup`, `xargs`, and `find -exec` run enabled builtins in a
 child process, preserving literal arguments and isolating command state from
 the caller. Explicit executable paths and disabled builtin names use external
@@ -245,7 +256,7 @@ command lookup.
 ```
 build.sh                        the build
 build-deps.sh                   pinned host/target dependency libraries
-build-perl.sh  build-python.sh pinned static Perl and CPython for bashperl and bashpython
+build-perl.sh  build-python.sh  pinned static Perl and CPython for bashperl and bashpython
 build-packages.sh               loadables as pkg packages (config/build-packages.py)
 sign-packages.sh                publisher keys and signed releases (config/sign-packages.py)
 config/
@@ -254,12 +265,19 @@ config/
   loadables.sh                  shell interface to the parser
   profiles.json                 named inclusion profiles
   dependencies.json             pinned external libraries
-  bash-loadables.list           the full set (NAME|short-doc per line), 609 entries
+  helpers.json                  companion builtins, shared helpers and link libraries
+  bash-loadables.list           the full set (NAME|short-doc per line)
+  bash-loadables-optional.list  bashperl and bashpython
   bash-loadables-pure.list      the curated 28-command baseline
+  standalone-commands.list      utilities that follow external command lookup
 loadables/                      the loadable C sources this repo carries
   common/  _jsmn/               shared headers and a vendored JSON tokenizer
+patches/                        Bash changes and fixes to stock example loadables
 tests/
   run.sh                        full, pure, static, runtime and sanitizer checks
+  loadable-parity/              per-command regressions and contract tests
+  parity-debian/                Debian reference tools and catalog mappings
+  parity-bash-os/               candidate image, builtin launchers and inventory
   parity-vm/                    disposable KVM, PTY/network fixtures and normative data
   bash-gnu-parity.sh DIR MODE  collect shell/GNU fixtures in separate environments
   compare-parity.py GNU BX     compare captured bytes, status and filesystem results

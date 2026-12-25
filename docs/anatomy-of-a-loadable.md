@@ -16,8 +16,8 @@ greet: greet [-n TIMES] [-u] [NAME]
 
 ## The four parts of a builtin
 
-Open `docs/tutorial/greet.c` alongside this. Every loadable in `loadables/`
-has the same four parts, whatever else it does.
+Open [`docs/tutorial/greet.c`](tutorial/greet.c) alongside this guide.
+The example shows the four parts of a typical loadable.
 
 **1. The entry point** — `int greet_builtin (WORD_LIST *list)`. bash calls it
 with the command's arguments as a linked list of words; `list->word->word` is
@@ -48,9 +48,13 @@ struct builtin greet_struct = {
 };
 ```
 
-The `NAME_builtin` / `NAME_doc` / `NAME_struct` naming is the contract:
-`enable -f` looks the struct up by name, and `build.sh` splices a row built
-from `NAME_builtin` and `NAME_doc` into bash's own table.
+`enable -f` looks up `NAME_struct` in the shared object. For a compiled-in
+command, `build.sh` builds a row from `NAME_builtin`, `NAME_doc` and the
+short help in the selection list. It replaces hyphens and dots with
+underscores in C identifiers. For example,
+[`sensible-editor.c`](../loadables/sensible-editor.c) defines
+`sensible_editor_builtin` and `sensible_editor_doc`. The command name in
+the shell stays `sensible-editor`.
 
 ## Running it three ways
 
@@ -71,33 +75,40 @@ the loop is seconds.
 
 ### Compiled in
 
-Put the file where the build finds it and name it in a list:
+For a local experiment, point `EXTRA_LOADABLES` at the tutorial directory.
+The following build selects just `greet` alongside Bash's native builtins.
 
 ```sh
-cp docs/tutorial/greet.c loadables/
-printf 'greet|Print a greeting\n' >> config/bash-loadables.list
-./build.sh
-out/bash -c 'greet; type -t greet'
+EXTRA_LOADABLES=docs/tutorial ./build.sh --include greet --name tutorial
+out/bash-tutorial -c 'PATH=; greet; type -t greet'
 ```
 
-Or, without touching the tree, point the build at a directory of your own
-loadables and your own list:
+For custom short help, select the command from a list as
+[`tests/tutorial.sh`](../tests/tutorial.sh) does.
 
 ```sh
-printf 'greet|Print a greeting\n' > /tmp/mine.list
-EXTRA_LOADABLES=docs/tutorial ./build.sh --list /tmp/mine.list    # -> out/bash-mine
+mkdir -p out
+printf 'greet|greet [-n TIMES] [-u] [NAME]\n' > out/mine.list
+EXTRA_LOADABLES=docs/tutorial ./build.sh --list out/mine.list
+out/bash-mine -c 'help greet'
 ```
 
-That binary has exactly one extra builtin, and `PATH=` cannot take it away.
-This is what `tests/tutorial.sh` does.
+For a permanent addition to `full`, put `NAME.c` in `loadables/` and add
+`NAME|SHORT-DOC` to [the full list](../config/bash-loadables.list).
+Check the [profile and dependency rules](build-profiles.md#exact-inclusion-lists),
+add a [reference mapping](parity-debian.md) and [tests](../tests/loadable-parity/FORMAT.md),
+then [refresh the catalog](loadables-status.md#refreshing-the-table).
 
 ### As part of a userland
 
-`./build.sh --static` makes one file that is the shell and every builtin in
-the list. `tests/rootfs-smoke.sh` drops it into an otherwise empty root
-filesystem and runs a script that uses a dozen commands; a loadable you add
-to the list is there too. That is how bash-os replaces busybox on a small
-device: no `/bin` full of applets, one binary, forks only when *you* fork.
+`./build.sh --static` puts the shell and every selected builtin in one
+executable. [`tests/rootfs-smoke.sh`](../tests/rootfs-smoke.sh) runs a script
+with that binary in a minimal root filesystem. To include the tutorial
+command alongside the standard userland in `out/bash-tutorial-static`, run
+
+```sh
+EXTRA_LOADABLES=docs/tutorial ./build.sh --profile full --include greet --static --name tutorial
+```
 
 ## Things a builtin must remember
 
@@ -127,10 +138,12 @@ on a bash-os device it may be PID 1 for months.
 
 ## Reading further
 
-`loadables/stat.c` is a complete, realistic builtin in 400 lines: the
-coreutils `stat` surface with option parsing, formatted output, an error path
-per file, and an associative-array result via `bind_assoc_variable`.
-`loadables/cat.c` in bash's own tree (fetched to `build/bash-5.3/examples/loadables/`)
-is the smallest useful one. bash's `builtins/*.def` are the same shape with a
-preprocessor around them — read `builtins/echo.def` and you will recognise
-every part above.
+Start with [`arch.c`](../loadables/arch.c) for a small standalone command.
+[`dir.c`](../loadables/dir.c) shows how to reuse [`ls.c`](../loadables/ls.c)
+with different defaults. Its `requires` entry in
+[`config/helpers.json`](../config/helpers.json) makes the build check that
+`ls` is selected too.
+
+[`stat.c`](../loadables/stat.c) combines option parsing, formatted output,
+per-file errors and an associative-array result. For a native Bash builtin,
+compare `build/bash-5.3/builtins/echo.def` after a build.

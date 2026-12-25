@@ -1,9 +1,8 @@
-# bash-loadables-pure.list — the POSIX-utility baseline: the 28 loadables from
-# GNU bash's own examples/loadables, taken from the pinned tarball at build
-# time — except stat, cut and seq, which this repo's own MIT sources
-# replace in every variant. The smallest useful bash-os:
+# bash-loadables-pure.list — the 28-command baseline. The build uses
+# loadables/NAME.c when present and GNU Bash's examples/loadables/NAME.c
+# otherwise. See docs/PROVENANCE.md for the local replacements.
 #   ./build.sh --list config/bash-loadables-pure.list   ->  out/bash-pure
-# Same NAME|short-doc grammar as bash-loadables.list (config/loadables.sh).
+# Same NAME[|short-doc] grammar as bash-loadables.list (config/loadables.py).
 
 basename|basename
 cat|cat

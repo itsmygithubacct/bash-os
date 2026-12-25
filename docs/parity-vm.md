@@ -92,7 +92,7 @@ corpus lock is a proposal with verified downloads; those upstream suites have
 not been integrated or executed by this harness.
 
 Preparation verifies the pinned Debian image and GNU Bash source/patch hashes,
-installs reference packages, builds Bash 5.3.15, records installed versions, and
+installs reference packages, builds Bash 5.3.20, records installed versions, and
 seals a flattened image. Reusing the cache checks the image and specification
 hashes. Changed specifications require a new cache. A failed preparation retains
 its scratch disk and logs for diagnosis. Debian Trixie's GRUB configuration needs
@@ -170,7 +170,7 @@ the actual identity is saved with the evidence.
 
 | Group | What it records |
 |---|---|
-| `shell` | Bash language/builtin behavior against the pinned Bash 5.3.15 build. |
+| `shell` | Bash language/builtin behavior against the pinned Bash 5.3.20 build. |
 | `terminal` | Controlling PTY steps, raw bytes, decoded screen assertions, terminal modes, process cleanup, and file effects. |
 | `network` | Deterministic loopback peers, requests, responses, status, bytes, and file effects. |
 | `reference` | Independently derived normative-data assertions, corpus hashes, assertion totals, and explicit exclusions. |

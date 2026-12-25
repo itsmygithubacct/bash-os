@@ -55,7 +55,7 @@ objects.
 ./build.sh --profile shell       # the smallest dynamic bash: out/bash-shell
 ./build-deps.sh                  # pinned static PIC libraries
 ./build-packages.sh              # every command -> out/packages/x86_64/
-./build-packages.sh seq wc awk   # or only these
+./build-packages.sh --out out/examples dir factor sensible-pager
 ```
 
 `build-packages.sh` stages sources as `build.sh` does: this repository's
@@ -64,6 +64,14 @@ the flattened helpers. It compiles them against the Bash tree the last build
 left behind (`--tree`), which must come from a dynamic build for the same
 target. `./build.sh --profile shell` restores that tree when it is missing or
 a different build has replaced it.
+
+The last example builds three packages for [commands added in
+0.1.12](build-profiles.md#commands-added-in-0112). The `dir` module links
+the code it calls from `ls`, and `factor` links code from `coreutils`.
+Loading either module enables just the requested command.
+`sensible-pager` looks up a command at runtime. Make sure it can run
+`$PAGER`, `pager` or `more`. Use a separate `--out` directory for a subset
+because each run replaces the packages and index in its output directory.
 
 Static libraries linked into an object must be position-independent. Debian's
 `libbz2.a` is not, so commands that use bzip2 link the pinned copy. When the
@@ -108,8 +116,10 @@ target's library directory.
 
 ## uv
 
-The optional `uv` package holds a small builtin and upstream's static uv
-executable, pinned by version and SHA-256 in `config/uv.json`:
+The `full` profile already includes the `uv` builtin. It runs a separate
+executable at `/usr/lib/bash-os/libexec/uv/uv` by default. The optional
+`uv` package supplies both the loadable module and upstream's static
+executable, pinned by version and SHA-256 in `config/uv.json`.
 
 ```sh
 python3 config/fetch-uv.py x86_64 --out out/uv/x86_64    # checks the pinned SHA-256
@@ -132,8 +142,9 @@ Apache-2.0.
 The optional `bashpython` package holds `bashpython.so`, with CPython and its
 native modules linked in, and the standard library under
 `share/bashpython/`, where the module finds it relative to its own location.
-The module is linked by `config/build-python-loadable.py` rather than
-compiled here, so `--prebuilt` hands the finished object to the same gates:
+First prepare the dynamic shell and static libraries described in
+[Building packages](#building-packages). Then link the module and pass it to
+the package builder with `--prebuilt` for the same checks.
 
 ```sh
 ./build-python.sh

@@ -1,5 +1,9 @@
 # GNU command compatibility
 
+See the [profile guide](build-profiles.md#commands-added-in-0112) for the
+38 names added in 0.1.12 and the [catalog](loadables-status.md#full-catalog)
+for each command's source, profile membership and test coverage.
+
 The `core` profile and its descendants include `base64`, `sha256sum`, `gzip`, `gunzip`, `uncompress`,
 `bzip2`, `bunzip2`, `bzcat`, `xz`, `unxz`, `xzcat`, and `tar`. They are native builtins, including in static and scratch Docker
 builds. No host utility is invoked. `clear` and `bashclear` are described in
@@ -19,14 +23,19 @@ builds. No host utility is invoked. `clear` and `bashclear` are described in
 | `lesskey` | Turns a file of key bindings into the binary form of old versions of `less`, as less 668 does. `less` reads such a file itself: all actions, keys and sequences of keys, strings after an action, `#line-edit`, `#env`, `#stop` and `#version`. Differs: a section of more than 4095 bytes is refused before the old output is touched, where Debian's `lesskey` leaves five bytes of it; `+=` adds to the variable that it names, where Debian's adds to the last one. For a key that is bound to `invalid`, `less` does nothing; Debian's falls back to its own command. |
 | `lessecho` | As in less 668. |
 | `lesspipe`, `lessfile` | The kinds of files, the output and the exit statuses of the commands that Debian has with less 668, also `~/.lessfilter`. They call the same programs with the same arguments; what is a builtin here needs no program. Differences: other words when a program is missing; a `.doc` file that is text in UTF-8 or Latin-1 is shown without `catdoc`; a name that starts with `-` is a file; `lessfile` prints the name of its file once also with a filter, and as LESSCLOSE it removes only files with a name that it gives. |
-| `dir`, `vdir` | All options of `ls`, with the defaults of coreutils 9.7: columns or the long format, and escapes for odd characters, whether or not the output is a terminal. |
-| `factor`, `arch` | As in coreutils 9.7. The numbers `factor` takes can be of any size. |
-| `getfattr`, `setfattr` | All options of attr 2.5.2. A failed write is an error, `setfattr --restore` ends with 1 when any file failed and not only the last, and `getfattr -L` goes into a folder that a loop of links leads to only once. |
-| `atq`, `atrm`, `nologin`, `red`, `nawk`, `netcat` | `at -l` and `at -r` with the options these names have, the refusal of util-linux 2.41, `ed -r`, `mawk` and `nc`. |
-| `getcap`, `setcap`, `getpcaps` | libcap 2.75. The messages of `setcap` name the file, where those of Debian name `setcap` itself. Capabilities on standard input may take several lines. An empty PID is an error of `getpcaps`. |
+| `dir`, `vdir` | Both take all `ls` options. Like coreutils 9.7, `dir` defaults to `ls -Cb` and `vdir` to `ls -lb`, even with redirected output. |
+| `arch`, `factor` | `arch` prints the same machine name as `uname -m`. `factor` accepts integers of any size as arguments or on standard input. Use `-h` for exponents, as in coreutils 9.7. |
+| `getfattr`, `setfattr` | All options of attr 2.5.2. `getfattr -d` dumps `user.*` attributes by default. Add `-m -` to select all names. `setfattr --restore=FILE` returns 1 if any file fails. Write errors propagate and `getfattr -L` avoids revisiting a directory through a symlink loop. |
+| `atq`, `atrm` | `atq` lists pending jobs like `at -l`, with `-q QUEUE` to select a queue and `-o FORMAT` to format the time. `atrm JOB...` removes jobs like `at -r`. |
+| `nologin` | As in util-linux 2.41, prints the refusal in `/etc/nologin.txt` or a default message and exits with status 1. A command supplied with `-c` is ignored. |
+| `red` | Runs `ed -r`. Restricted mode rejects shell commands and filenames containing a slash. |
+| `nawk`, `netcat` | `nawk` uses the same implementation as `mawk`. `netcat` accepts the options of `nc`. |
+| `getcap`, `setcap`, `getpcaps` | As in libcap 2.75, `getcap` and `setcap` operate on files and `getpcaps` reads process capabilities by PID. `setcap` accepts multiline input and names the file in diagnostics where Debian names `setcap` itself. `getpcaps` rejects an empty PID. |
 | `capsh` | libcap 2.75. The help and the descriptions of capabilities (`--explain`, `--suggest`) are its own; `--print` reports a write error. |
-| `sensible-editor`, `sensible-pager`, `sensible-browser`, `select-editor`, `editor`, `pager` | sensible-utils 0.0.25. `editor` and `pager` follow `/etc/alternatives`; without a choice there they are `nano` and `less`. |
-| `lsb_release` | lsb-release-minimal 12.1, without LSB modules. |
+| `editor`, `pager` | Follow the corresponding link under `/etc/alternatives`, with `nano` and `less` as fallbacks. |
+| `sensible-editor`, `select-editor` | As in sensible-utils 0.0.25, `sensible-editor` tries `VISUAL`, `EDITOR` and `SENSIBLE_EDITOR` before `SELECTED_EDITOR` or the choice saved by `select-editor` in `~/.selected_editor`. |
+| `sensible-pager`, `sensible-browser` | `sensible-pager` tries `PAGER`, then `pager` and `more`. `sensible-browser` tries `BROWSER` before the system choices and requires an available browser. |
+| `lsb_release` | Reports distribution details as in lsb-release-minimal 12.1, without LSB modules. Reads the first available file from `$LSB_OS_RELEASE`, `/etc/os-release` and `/usr/lib/os-release`. Missing fields appear as `n/a`. |
 | `zdump` | glibc 2.41. It reads the zone files and TZ strings itself, so that all years are right with any C library. |
 | `pldd` | glibc 2.41. It reads the memory of the process without stopping it. |
 | `runlevel`, `gmake`, `pico` | What the record of logins has, or `unknown`; `make` and `nano`. |
@@ -339,10 +348,17 @@ are passed on to it.
 notices, skipped missing operands and option-error statuses. `ncdu` diagnoses
 missing operands and incomplete scans instead of reporting a successful zero
 total. Interactive terminal behavior is separate from these file comparisons.
-`less` concatenates file payloads without separator headers when plain output
-is redirected. In that mode, file-open errors appear on stdout, later operands
-are still read, and file-open errors alone leave status 0, matching less 668.
-Its interactive path remains unqualified by these fixtures.
+`less` skips named devices and FIFOs with a warning unless given `-f`.
+This also applies to paths supplied by process substitution, such as
+`less -f <(printf 'one\n')`. A pipe to standard input needs no `-f`.
+With redirected output, `less` concatenates files without separator headers.
+File-open errors appear on stdout, later operands are still read, and
+file-open errors alone leave status 0, matching less 668. Alongside the
+[regression cases](../tests/loadable-parity/regressions/less.json), terminal
+tests exercise [file errors](../tests/less-file-list-errors.py),
+[piped input](../tests/less-pipe-input.py) and
+[search and paging](../tests/less-search-paging.py).
+
 `whatis` uses man-db's no-result status 16 and usage-error status 1. Lookup is
 a case-insensitive prefix of the whatis line, the same rule as the man-db
 legacy text backend, so `tool` also selects `toolbox`. Help text and
