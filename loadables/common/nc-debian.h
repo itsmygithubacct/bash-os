@@ -24,7 +24,7 @@ static struct {
     char *tmp_dir, *tmp_sock;
     int family, udp, dccp, listen, keep, zero, verbose, numeric, no_stdin, crlf, half, pass_fd, telnet, random, debug,
         broadcast, tos, ttl, min_ttl, in_room, out_room, proxy;
-    long wait, interval, quit, most;    /* -1: none */
+    long long wait, interval, quit, most;    /* -1: none */
     const char *source, *source_port, *proxy_at, *proxy_user;
 } nd;
 
@@ -77,12 +77,12 @@ nd_usage (void)
 }
 
 /* A number from MIN to MAX for the option that WHAT names. */
-static long
-nd_number (const char *text, long min, long max, const char *what)
+static long long
+nd_number (const char *text, long long min, long long max, const char *what)
 {
     char *end;
     errno = 0;
-    long n = strtol (text, &end, 10);
+    long long n = strtoll (text, &end, 10);
     if (!*text || *end)
         nd_die ("%s invalid: %s", what, text);
     if (n < min || (errno && n < 0))

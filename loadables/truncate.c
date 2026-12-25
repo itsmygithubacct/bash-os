@@ -109,9 +109,9 @@ bt_parse_size (const char *s, bt_relmode *mode, long long *mag)
     char *end = NULL;
     errno = 0;
     long long n = strtoll (s, &end, 10);
-    if (errno)
+    int implicit_one = end == s;        /* musl sets EINVAL then */
+    if (errno && !implicit_one)
         return errno == ERANGE ? -2 : -1;
-    int implicit_one = end == s;
     if (implicit_one) {
         while (isspace ((unsigned char) *end)) end++;
         n = 1;

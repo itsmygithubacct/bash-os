@@ -169,7 +169,7 @@ tl_main (int argc, char **argv)
                 builtin_error ("delay must be positive integer");
                 tl_exit (1);
             }
-            if (delay > (long) UINT_MAX) {
+            if ((unsigned long) delay > UINT_MAX) {
                 builtin_error ("too large delay value");
                 tl_exit (1);
             }

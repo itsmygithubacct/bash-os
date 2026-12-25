@@ -32,6 +32,7 @@ struct tar_volume {
     unsigned long long next_size; int have_size;
     char special; char *text; size_t text_used, text_size;
     unsigned char block[512]; size_t filled;
+    unsigned char rest[512]; size_t rest_left;   /* read, and not yet handed on */
     char buffer[512];
 };
 
@@ -449,10 +450,17 @@ static ssize_t tar_volume_read(void *cookie, char *buf, size_t n)
     struct tar_volume *v = cookie;
     size_t done = 0;
     if (v->failed) { errno = ECANCELED; return -1; }
-    while (n - done >= 512) {
+    while (done < n) {
+        if (v->rest_left) {             /* musl asks for 511 bytes, then for more */
+            size_t take = v->rest_left < n - done ? v->rest_left : n - done;
+            memcpy(buf + done, v->rest + 512 - v->rest_left, take);
+            v->rest_left -= take; done += take;
+            continue;
+        }
+        unsigned char *to = n - done >= 512 ? (unsigned char *) buf + done : v->rest;
         int got;
-        if (v->filled) { memcpy(buf + done, v->block, 512); v->filled = 0; got = 1; }
-        else got = tar_volume_get(v, (unsigned char *) buf + done);
+        if (v->filled) { memcpy(to, v->block, 512); v->filled = 0; got = 1; }
+        else got = tar_volume_get(v, to);
         if (got < 0) return done ? (ssize_t) done : -1;
         if (!got) {
             if (done || v->ended || !v->pos) break;     /* what is read first */
@@ -463,8 +471,9 @@ static ssize_t tar_volume_read(void *cookie, char *buf, size_t n)
             }
             continue;
         }
-        tar_volume_follow(v, (unsigned char *) buf + done);
-        done += 512; v->pos += 512;
+        tar_volume_follow(v, to);
+        v->pos += 512;
+        if (to == v->rest) v->rest_left = 512; else done += 512;
     }
     return (ssize_t) done;
 }

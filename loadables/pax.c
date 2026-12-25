@@ -4873,12 +4873,12 @@ static void tar_create_verbose(struct bashos_pax_write_context *ctx, const char 
     /* A file already stored under another name goes in as a link to it. */
     const struct bashos_pax_hardlink *stored = S_ISREG(st->st_mode) ? stored_hardlink(ctx, st) : NULL;
     char *ql = tar_quote(stored ? stored->path : target, ctx->quoting);
-    snprintf((char *)fh + 108, 8, "%07lo", (unsigned long long)st->st_uid & 07777777);
-    snprintf((char *)fh + 116, 8, "%07lo", (unsigned long long)st->st_gid & 07777777);
+    snprintf((char *)fh + 108, 8, "%07llo", (unsigned long long)st->st_uid & 07777777);
+    snprintf((char *)fh + 116, 8, "%07llo", (unsigned long long)st->st_gid & 07777777);
     if(hdr_uname) snprintf((char *)fh + 265, 32, "%s", hdr_uname);
     if(hdr_gname) snprintf((char *)fh + 297, 32, "%s", hdr_gname);
-    snprintf((char *)fh + 329, 8, "%07lo", (unsigned long long)major(st->st_rdev) & 07777777);
-    snprintf((char *)fh + 337, 8, "%07lo", (unsigned long long)minor(st->st_rdev) & 07777777);
+    snprintf((char *)fh + 329, 8, "%07llo", (unsigned long long)major(st->st_rdev) & 07777777);
+    snprintf((char *)fh + 337, 8, "%07llo", (unsigned long long)minor(st->st_rdev) & 07777777);
     int type = dir ? '5' : S_ISLNK(st->st_mode) ? '2' : S_ISCHR(st->st_mode) ? '3' :
                S_ISBLK(st->st_mode) ? '4' : S_ISFIFO(st->st_mode) ? '6' : stored ? '1' : '0';
     unsigned long long size = type == '0' ? (unsigned long long)st->st_size : 0;
@@ -5518,7 +5518,7 @@ static int ar_entry(struct pax_cpio_out *c, const char *name, const struct stat 
     int lng = bl > 16 || strchr(base, ' ');
     char h[61], nm[17];
     if(lng) snprintf(nm, sizeof nm, "#1/%zu", bl); else snprintf(nm, sizeof nm, "%s", base);
-    snprintf(h, sizeof h, "%-16s%-12llu%-6lu%-6lu%-8lo%-10llu`\n", nm,
+    snprintf(h, sizeof h, "%-16s%-12llu%-6llu%-6llu%-8llo%-10llu`\n", nm,
              (unsigned long long)st->st_mtime % 1000000000000ULL, (unsigned long long)st->st_uid % 1000000,
              (unsigned long long)st->st_gid % 1000000, (unsigned long long)st->st_mode & 077777777,
              (size + (lng ? bl : 0)) % 10000000000ULL);
@@ -5553,7 +5553,7 @@ static int cpio_entry(struct pax_cpio_out *c, const char *name, const struct sta
     }
     if(c->fmt == PAX_CPIO_ODC){
         if(size > 077777777777ULL){ errno = EFBIG; return -1; }
-        snprintf(h, sizeof h, "070707%06lo%06lo%06lo%06lo%06lo%06lo%06lo%011llo%06lo%011llo",
+        snprintf(h, sizeof h, "070707%06llo%06llo%06llo%06llo%06llo%06llo%06llo%011llo%06llo%011llo",
                  (unsigned long long)st->st_dev & 0777777, (unsigned long long)st->st_ino & 0777777,
                  (unsigned long long)st->st_mode & 0777777, (unsigned long long)st->st_uid & 0777777,
                  (unsigned long long)st->st_gid & 0777777, (unsigned long long)st->st_nlink & 0777777,
@@ -5575,7 +5575,7 @@ static int cpio_entry(struct pax_cpio_out *c, const char *name, const struct sta
         if(cpio_put(c, be, 26) < 0 || cpio_put(c, name, nl) < 0 || cpio_pad(c, 2) < 0) return -1;
     } else {
         if(size > 0xffffffffULL){ errno = EFBIG; return -1; }
-        snprintf(h, sizeof h, "%s%08lx%08lx%08lx%08lx%08lx%08lx%08lx%08lx%08lx%08lx%08lx%08lx%08lx",
+        snprintf(h, sizeof h, "%s%08llx%08llx%08llx%08llx%08llx%08llx%08llx%08llx%08llx%08llx%08llx%08llx%08llx",
                  c->fmt == PAX_CPIO_CRC ? "070702" : "070701",
                  (unsigned long long)st->st_ino & 0xffffffffUL, (unsigned long long)st->st_mode & 0xffffffffUL,
                  (unsigned long long)st->st_uid & 0xffffffffUL, (unsigned long long)st->st_gid & 0xffffffffUL,
