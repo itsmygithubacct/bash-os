@@ -144,6 +144,7 @@ tcpdump
 tree
 tree-sitter-cli
 tzdata
+unzip
 util-linux
 util-linux-extra
 uuid-runtime

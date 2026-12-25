@@ -355,6 +355,10 @@ patch
 pathchk
 pax
 cpio
+unzip
+zipinfo
+funzip
+zipgrep
 pgrep
 pidof
 ping

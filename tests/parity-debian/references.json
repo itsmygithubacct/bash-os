@@ -4117,6 +4117,19 @@
         "cpio"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "unzip",
+        "zipinfo",
+        "funzip",
+        "zipgrep"
+      ],
+      "kind": "cli",
+      "packages": [
+        "unzip"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }
