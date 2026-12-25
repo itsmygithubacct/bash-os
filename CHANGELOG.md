@@ -7,9 +7,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
-The `full` profile grows from 571 to 620 commands. See the
+The `full` profile grows from 571 to 621 commands. See the
 [profile guide](docs/build-profiles.md#commands-added-in-0112) for which
-smaller builds include each of the 49 new names.
+smaller builds include each of the 50 new names.
 
 - `dir` and `vdir` list files in columns and long format respectively. `arch`
   prints the machine architecture and `factor` prints prime factors, as in
@@ -43,6 +43,8 @@ smaller builds include each of the 49 new names.
   text files, also in UTF-16, as in dos2unix 7.5.2.
 - `dc` calculates with numbers of any length, operands first, as dc 1.4.1 of
   GNU bc 1.07.1, with its strings, registers and arrays.
+- `cpio` writes, lists and unpacks archives in all formats of GNU cpio 2.15,
+  and copies trees with `-p`.
 - `systemd-escape`, `systemd-detect-virt` and `systemd-ac-power` work as in
   systemd 257, `bits` as in util-linux 2.41, and `fstab-decode` as in
   sysvinit-utils.

@@ -4105,6 +4105,16 @@
         "dc"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "cpio"
+      ],
+      "kind": "cli",
+      "packages": [
+        "cpio"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

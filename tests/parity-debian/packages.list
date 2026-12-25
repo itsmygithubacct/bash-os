@@ -24,6 +24,7 @@ certbot
 chafa
 chrony
 coreutils
+cpio
 cron
 curl
 dc

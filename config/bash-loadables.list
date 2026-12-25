@@ -318,6 +318,7 @@ ping6|ping6 [-c N] HOST
 
 # archives
 pax|POSIX pax ustar archives: list, -w create, -r extract, -rw copy
+cpio|cpio -o|-i|-t|-p DIR [-0dmuvV] [-H FORMAT] [-F ARCHIVE] [-D DIR] [-R USER:GROUP] [PATTERN...]
 
 # compression (zstd links libzstd, with an optional BASHOS_ZSTD_LIB override)
 zstd|zstd [-1..-19] [-d|-t|-l] [-c] [-f] [-k|--rm] [-r] [-o OUT] [FILE...]

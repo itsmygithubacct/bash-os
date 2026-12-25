@@ -76,6 +76,7 @@
       "diff3",
       "which",
       "pax",
+      "cpio",
       "expand",
       "unexpand",
       "split",

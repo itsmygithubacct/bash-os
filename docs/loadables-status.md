@@ -50,21 +50,21 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **620 loadables** (597 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 620 full-catalog entries.
+Full catalog: **621 loadables** (598 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 621 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 372 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 373 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **372 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **373 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
 | shell | 0 |
 | pure | 28 |
-| core | 170 |
-| device | 255 |
-| server | 517 |
-| desktop | 276 |
-| full | 620 |
+| core | 171 |
+| device | 256 |
+| server | 518 |
+| desktop | 277 |
+| full | 621 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -279,6 +279,7 @@ separate package. Fixture tests use a stand-in
 | [`comm`](../loadables/comm.c) | C D S T F | [Parity](../tests/comm-check.sh) | —; comm | 47.510 / — / 94.195; [comm](#case-comm), 61 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`coreutils`](../loadables/coreutils.c) | F | [Parity](../tests/debian-parity.py); [limited](#scope-notes); [S](../tests/debian-sanitize.sh) | —; Individual coreutils programs | 70.476 / 142.003 / 24.170; [coreutils-tac](#case-coreutils-tac), 30 passes; 8 cases total | P3 | Historical measurements retain their original source provenance; corrected-code timing and broader platform or hardware qualification are not claimed. |
 | [`cp`](../loadables/cp.c) | C D S T F | [Parity](../tests/debian-parity.py); [S](../tests/core-io-sanitize.sh) | cp; cp | 14.260 / 76.472 / 90.361; [cp](#case-cp), 80 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
+| [`cpio`](../loadables/cpio.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/cpio.json) | cpio; cpio (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`cred`](../loadables/cred.c) | S F | [Smoke](../tests/system-smoke.sh) | —; API fixture | 4.779 / — / —; [cred-status](#case-cred-status), 140 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`cron`](../loadables/cron.c) | S F | [Contract](../tests/large-smoke.py) | crond; cron / crond | 85.678 / — / —; [cron-next](#case-cron-next), 7 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`crontab`](../loadables/crontab.c) | S F | [Parity](../tests/loadable-parity/regressions/crontab.json); [S](../tests/spool-sanitize.sh) | crontab; crontab | 29.185 / — / —; [crontab-install](#case-crontab-install), 67 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |

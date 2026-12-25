@@ -352,6 +352,7 @@ paste
 patch
 pathchk
 pax
+cpio
 pgrep
 pidof
 ping
