@@ -463,6 +463,9 @@ patch -p0 -s < "$HERE/patches/utility-environment.patch" >>"$LOG" 2>&1 \
 # a program runs when PATH leads to it, and not since it is built in.
 patch -p0 -s < "$HERE/patches/restricted-shell.patch" >>"$LOG" 2>&1 \
   || die "restricted-shell.patch did not apply (see $LOG)"
+# ". gettext.sh" reads a text in the shell where PATH has no such file.
+patch -p0 -s < "$HERE/patches/gettext-sh.patch" >>"$LOG" 2>&1 \
+  || die "gettext-sh.patch did not apply (see $LOG)"
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
 import json, os, sys
 d = sys.argv[1]

@@ -655,7 +655,8 @@
     },
     {
       "loadables": [
-        "gettext"
+        "gettext",
+        "gettext.sh"
       ],
       "kind": "cli",
       "packages": [

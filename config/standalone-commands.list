@@ -247,6 +247,7 @@ gettext
 git
 ngettext
 envsubst
+gettext.sh
 dircolors
 dirname
 dmesg

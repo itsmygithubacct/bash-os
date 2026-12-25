@@ -446,6 +446,7 @@
       "gettext",
       "ngettext",
       "envsubst",
+      "gettext.sh",
       "dns",
       "ntp",
       "sv",

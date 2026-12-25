@@ -50,11 +50,11 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **621 loadables** (598 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 621 full-catalog entries.
+Full catalog: **622 loadables** (599 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 622 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 373 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 374 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **373 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **374 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
@@ -62,9 +62,9 @@ Metric kinds: **155 compared** against an external program or a BusyBox applet, 
 | pure | 28 |
 | core | 171 |
 | device | 256 |
-| server | 518 |
+| server | 519 |
 | desktop | 277 |
-| full | 621 |
+| full | 622 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -376,6 +376,7 @@ separate package. Fixture tests use a stand-in
 | [`getopt`](../loadables/getopt.c) | T F | [Parity](../tests/loadable-parity/regressions/getopt.json) | getopt; getopt | N/M | P3 | Add a matched workload and timing. |
 | [`getpcaps`](../loadables/getpcaps.c) | D S F | [Parity](../tests/loadable-parity/regressions/getpcaps.json) | —; getpcaps (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`gettext`](../loadables/gettext.c) | S F | [Parity](../tests/loadable-parity/regressions/gettext.json) | —; gettext (missing) | N/M | P3 | Add a matched workload and timing. |
+| [`gettext.sh`](../loadables/gettext.sh.c) | S F | [Parity](../tests/loadable-parity/regressions/gettext.sh.json) | —; gettext.sh (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`git`](../loadables/git.c) | S F | [Parity](../tests/git-parity.py); [S](../tests/git-sanitize.sh); [Fz](../tests/fuzz-pack.c) | —; git | N/M | P3 | No new seven-sample timing claim. Full Git lifecycle was not rerun under ASan. |
 | [`gmake`](../loadables/gmake.c) | S F | [Parity](../tests/loadable-parity/regressions/gmake.json) | —; gmake (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`gpasswd`](../loadables/gpasswd.c) | S F | [Parity](../tests/loadable-parity/regressions/gpasswd.json) | —; gpasswd (missing) | N/M | P3 | Add a matched workload and timing. |
