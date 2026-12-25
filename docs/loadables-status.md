@@ -50,11 +50,11 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **619 loadables** (596 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 619 full-catalog entries.
+Full catalog: **620 loadables** (597 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 620 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 371 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 372 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **371 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **372 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
@@ -62,9 +62,9 @@ Metric kinds: **155 compared** against an external program or a BusyBox applet, 
 | pure | 28 |
 | core | 170 |
 | device | 255 |
-| server | 516 |
-| desktop | 275 |
-| full | 619 |
+| server | 517 |
+| desktop | 276 |
+| full | 620 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -289,6 +289,7 @@ separate package. Fixture tests use a stand-in
 | [`curl`](../loadables/curl.c) | S F | [Contract](../tests/large-smoke.py); [S](../tests/large-sanitize.sh) | —; curl | 75.538 / — / 237.534; [curl-loopback-body](#case-curl-loopback-body), 23 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`cut`](../loadables/cut.c) | P C D S T F | [Parity](../tests/cut-parity.sh) | cut; cut | 31.713 / 351.001 / 171.164; [cut](#case-cut), 80 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`date`](../loadables/date.c) | C D S T F | [Parity](../tests/debian-parity.py); [S](../tests/debian-sanitize.sh) | date; date | 3.498 / 62.097 / 55.546; [date-year](#case-date-year), 84 passes; 2 cases total | P4 | No historical selected-case priority; remeasure current sizes/options. |
+| [`dc`](../loadables/dc.c) | S T F | [Parity](../tests/loadable-parity/regressions/dc.json) | dc; dc (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`dd`](../loadables/dd.c) | C D S T F | [Contract](../tests/dd-safety.py); [S](../tests/core-io-sanitize.sh) | dd; dd | 6.519 / 67.475 / 59.376; [dd](#case-dd), 80 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`deb-systemd-helper`](../loadables/deb-systemd-helper.c) | S F | [Contract](../tests/loadable-parity/regressions/deb-systemd-helper.json) | —; deb-systemd-helper (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`delgroup`](../loadables/delgroup.c) | S F | [Parity](../tests/loadable-parity/regressions/delgroup.json) | —; delgroup (missing) | N/M | P3 | Add a matched workload and timing. |

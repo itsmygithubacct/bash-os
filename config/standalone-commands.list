@@ -35,6 +35,7 @@ batch
 atq
 atrm
 bc
+dc
 blkid
 blockdev
 cal

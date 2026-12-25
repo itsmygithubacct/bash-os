@@ -532,6 +532,7 @@ mawk|mawk [-F SEP] [-v VAR=VAL] [-f FILE] [-W OPTION] [SCRIPT] [FILE...]
 nawk|nawk [-F SEP] [-v VAR=VAL] [-f FILE] [SCRIPT] [FILE...]
 jq|jq [-r] [-e] [-c] [--tab] [--indent N] [-n] [-s|--stream] [--arg NAME VALUE]... [-i INPUT_VAR] [-V OUT_VAR] {FILTER|-f FILTER_FILE} [FILE]
 bc|bc
+dc|dc [-hV] [-e EXPR] [-f FILE] [FILE]...
 vec|vec
 sv|sv
 cron|cron run [--once] [--interval SEC] | cron next [--from EPOCH] {MIN HOUR DOM MONTH DOW|@daily}

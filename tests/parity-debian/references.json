@@ -4095,6 +4095,16 @@
         "dos2unix"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "dc"
+      ],
+      "kind": "cli",
+      "packages": [
+        "dc"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

@@ -26,6 +26,7 @@ chrony
 coreutils
 cron
 curl
+dc
 debianutils
 dhcpcd-base
 dialog
