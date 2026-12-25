@@ -37,8 +37,8 @@ def main():
     parser.add_argument('--prefix', type=Path)
     parser.add_argument('--for-builtins', nargs='*', metavar='NAME',
                         help='prepare only the private libraries for the selected builtins and print their prefix')
-    parser.add_argument('--library', action='append', choices=['bzip2'], default=[],
-                        help='with --for-builtins, also build this archive position-independent')
+    parser.add_argument('--library', action='append', choices=['bzip2', 'openssl'], default=[],
+                        help='with --for-builtins, also build this library position-independent')
     parser.add_argument('--jobs', type=int, default=int(os.environ.get('JOBS', '4')))
     parser.add_argument('--python', action='store_true',
                         help='also build static OpenSSL and libffi, which bashpython links')
@@ -84,6 +84,8 @@ def build(parser, args, cc, target, prefix, needed):
             # not be position-independent.
             selected.update(('zlib', 'xz', 'bzip2'))
         names = [name for name in names if name in selected]
+        if 'openssl' in selected and not python:
+            names.append('openssl')
     if python:
         names = names + ['libffi', 'openssl']
     packages = {name: packages[name] for name in names}
@@ -253,7 +255,8 @@ def build(parser, args, cc, target, prefix, needed):
                 run(['make', 'install'], environment=install_env)
             elif name == 'openssl':
                 machine = {'x86_64': 'linux-x86_64', 'aarch64': 'linux-aarch64',
-                           'riscv64': 'linux64-riscv64'}.get(target.split('-')[0])
+                           'riscv64': 'linux64-riscv64', 'i686': 'linux-x86',
+                           'arm': 'linux-armv4'}.get(target.split('-')[0])
                 if not machine:
                     raise RuntimeError(f'openssl: no configuration for {target}')
                 # Certificates are looked up where Linux distributions keep them.

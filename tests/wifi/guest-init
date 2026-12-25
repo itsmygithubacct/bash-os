@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+export PATH=/bin
+mount -t proc p /proc; mount -t sysfs s /sys; mount -t devtmpfs d /dev; mount -t tmpfs t /tmp; mount -t tmpfs r /run
+for m in /mod/*.ko; do case $m in *hwsim*) busybox insmod $m radios=2;; *) busybox insmod $m;; esac || echo "module $m failed"; done
+ip link set lo up
+bash /test.sh $(sed -n 's/.*part=\([a-z]*\).*/\1/p' /proc/cmdline); echo "ALL DONE"; poweroff -f
