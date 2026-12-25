@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loadable": "pager",
+  "reference": "less 668 and dpkg 1.22 of Debian 13: the expected output is what it wrote for the same script. The reference host lacks the package or has another choice made.",
+  "coverage": [
+    "It is less: files, standard input and its options."
+  ],
+  "exclusions": [
+    "The wording of --help and of messages about a missing command is bash-os's own."
+  ],
+  "cases": [
+    {
+      "id": "behaviour",
+      "kind": "contract",
+      "purpose": "It is less: files, standard input and its options.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "exec 2> messages\nexport LC_ALL=C.UTF-8 HOME=$PWD\nset +e +o pipefail\nprintf 'a\\nb\\n' > f; pager f; echo hi | pager; pager < f; pager -N f | cat; pager nofile 2>/dev/null; echo $?; pager f f | tr -d ':'; pager --nosuch f > /dev/null 2>&1; echo $?\n",
+      "stdout": "a\nb\nhi\na\nb\na\nb\nnofile: No such file or directory\n0\na\nb\n0\n",
+      "timeout": 15
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loadable": "sensible-pager",
+  "reference": "sensible-utils 0.0.25 of Debian 13: the expected output is what it wrote for the same script. The reference host lacks the package or has another choice made.",
+  "coverage": [
+    "Which pager is taken, with what arguments, and what comes of its status."
+  ],
+  "exclusions": [
+    "The wording of --help and of messages about a missing command is bash-os's own."
+  ],
+  "cases": [
+    {
+      "id": "behaviour",
+      "kind": "contract",
+      "purpose": "Which pager is taken, with what arguments, and what comes of its status.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "exec 2> messages\nexport LC_ALL=C.UTF-8 HOME=$PWD\nset +e +o pipefail\nmkdir b; printf '#!/bin/sh\\necho \"${0##*/} args: $*\"; exit ${RC:-0}\\n' > b/p; chmod +x b/p; for x in x-www-browser www-browser gnome-www-browser; do ln -s p b/$x; done; PATH=$PWD/b:/usr/bin:/bin; unset EDITOR VISUAL PAGER BROWSER DISPLAY SENSIBLE_EDITOR SELECTED_EDITOR; q() { \"$@\" 2>/dev/null; echo \"rc $?\"; }\nprintf 'a\\nb\\n' > f; q sensible-pager f; sensible-pager < f; echo hi | sensible-pager; PAGER=nosuch q sensible-pager f; PAGER='cat -n' q sensible-pager f; PAGER=false q sensible-pager f; PAGER='echo \"x y\"' q sensible-pager 'a  b' \"it's\" '$x' '*'; PAGER='exit 5;' q sensible-pager f; q sensible-pager nofile\n",
+      "stdout": "a\nb\nrc 0\na\nb\nhi\na\nb\nrc 0\n     1\ta\n     2\tb\nrc 0\nrc 1\nx y a  b it's $x *\nrc 0\nrc 5\nnofile: No such file or directory\nrc 0\n",
+      "timeout": 15
+    }
+  ]
+}

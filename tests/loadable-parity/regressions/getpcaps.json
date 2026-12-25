@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "loadable": "getpcaps",
+  "reference": "libcap2-bin 2.75 of Debian 13: the expected output is what it wrote for the same script in a container.",
+  "coverage": [
+    "The forms of the line, processes that are not there, and wrong use."
+  ],
+  "exclusions": [
+    "What a process has depends on where the test runs.",
+    "The wording of the help is bash-os's own.",
+    "An empty PID is an error in bash-os; libcap takes it for 0, the program itself."
+  ],
+  "cases": [
+    {
+      "id": "behaviour",
+      "kind": "contract",
+      "purpose": "The forms of the line, processes that are not there, and wrong use.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "exec 2> messages\nexport LC_ALL=C.UTF-8 HOME=$PWD\nset +e +o pipefail\nq() { \"$@\" 2>&1; echo \"rc $?\"; }; q getpcaps x; q getpcaps 1x; q getpcaps -1; q getpcaps -x; q getpcaps 999999999; getpcaps 2>/dev/null; echo $?; getpcaps --help 2>/dev/null; echo $?; sleep 9 & p=$!; getpcaps $p > a; getpcaps --verbose $p > b; getpcaps --legacy $p 2> c; getpcaps $p 999999999 $p > e 2>/dev/null; echo $?; a=$(sed 's/^[0-9]*: //' a); [ \"$(cat b)\" = \"Capabilities for '$p': $a\" ] && echo verbose; [ \"$(cat c)\" = \"Capabilities for \\`$p': $a\" ] && echo legacy; [ \"$(cat e)\" = \"$(cat a a)\" ] && echo both; getpcaps --iab $p | grep -c '^[0-9]*: .*\\[.*\\]$'; kill $p\n",
+      "stdout": "Cannot parse pid x: (Invalid argument)\nrc 1\nCannot parse pid 1x: (Invalid argument)\nrc 1\nCannot parse pid -1: (Value too large for defined data type)\nrc 1\nCannot parse pid -x: (Invalid argument)\nrc 1\nFailed to get cap's for process 999999999: (No such process)\nrc 1\n1\n0\n1\nverbose\nlegacy\nboth\n1\n",
+      "timeout": 15
+    }
+  ]
+}

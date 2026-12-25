@@ -79,6 +79,7 @@ lighttpd
 locales
 login
 lpr
+lsb-release
 lsof
 lz4
 make
@@ -123,6 +124,7 @@ rsyslog
 runit
 screen
 sed
+sensible-utils
 sharutils
 socat
 sqlite3

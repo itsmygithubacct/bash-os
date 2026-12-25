@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loadable": "lsb_release",
+  "reference": "lsb-release-minimal 12.1 of Debian 13: the expected output is what it wrote for the same script. The reference host lacks the package or has another choice made.",
+  "coverage": [
+    "Every option, alone and with others, and what os-release files may hold."
+  ],
+  "exclusions": [
+    "The wording of --help and of messages about a missing command is bash-os's own."
+  ],
+  "cases": [
+    {
+      "id": "behaviour",
+      "kind": "contract",
+      "purpose": "Every option, alone and with others, and what os-release files may hold.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "exec 2> messages\nexport LC_ALL=C.UTF-8 HOME=$PWD\nset +e +o pipefail\nt(){ echo \"\\$ $*\"; \"$@\" 2>/dev/null; echo \"rc $?\"; }\nprintf 'ID=debian\\nPRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\\nVERSION_ID=\"13\"\\nVERSION_CODENAME=trixie\\n' > deb; export LSB_OS_RELEASE=$PWD/deb\nfor o in \"\" -v -i -d -r -c -a -s -sa -is -ds -rs -cs -vs \"-i -r\" \"-r -i\" -x --all --codename --short \"--id --short\" x \"-s -d -c\" \"-a x\" -- \"-- x\" --rel --re --bogus --id=3 \"-i -- \" --version; do t lsb_release $o; done\no(){ printf \"$1\" > osr; LSB_OS_RELEASE=./osr lsb_release -a 2>&1; echo \"rc $?\"; LSB_OS_RELEASE=./osr lsb_release -a -s; }\no 'ID=foo\\nNAME=\"Foo Linux\"\\nPRETTY_NAME=\"Foo Linux 3 (x)\"\\nVERSION_ID=\"3\"\\nVERSION_CODENAME=bar\\n'; o 'ID=foo-bar\\n'; o ''; o 'NAME=X\\nVERSION=\"1 (q)\"\\nID=\"it\"\\nPRETTY_NAME='\"'a b'\"'\\n'; o 'ID=ubuntu\\nVERSION_ID=24.04\\nPRETTY_NAME=\"Ubuntu 24.04.1 LTS\"\\nVERSION_CODENAME=noble\\n'; o 'ID=foo\\nVERSION_ID=\\nPRETTY_NAME=\"\"\\n'; o 'ID=a\\nID=b\\nPRETTY_NAME=\"q \\\\\"x\\\\\" \\\\$y\"\\nVERSION_ID=3'; o '# ID=x\\n ID=sp # note\\nVERSION_ID=\"1\"2\\n'; o 'ID=\"two words\"\\nVERSION_ID=\\\\-3\\n'; \n",
+      "stdout": "$ lsb_release\nrc 0\n$ lsb_release -v\nrc 0\n$ lsb_release -i\nDistributor ID:\tDebian\nrc 0\n$ lsb_release -d\nDescription:\tDebian GNU/Linux 13 (trixie)\nrc 0\n$ lsb_release -r\nRelease:\t13\nrc 0\n$ lsb_release -c\nCodename:\ttrixie\nrc 0\n$ lsb_release -a\nDistributor ID:\tDebian\nDescription:\tDebian GNU/Linux 13 (trixie)\nRelease:\t13\nCodename:\ttrixie\nrc 0\n$ lsb_release -s\nrc 0\n$ lsb_release -sa\nDebian\nDebian GNU/Linux 13 (trixie)\n13\ntrixie\nrc 0\n$ lsb_release -is\nDebian\nrc 0\n$ lsb_release -ds\nDebian GNU/Linux 13 (trixie)\nrc 0\n$ lsb_release -rs\n13\nrc 0\n$ lsb_release -cs\ntrixie\nrc 0\n$ lsb_release -vs\nrc 0\n$ lsb_release -i -r\nDistributor ID:\tDebian\nRelease:\t13\nrc 0\n$ lsb_release -r -i\nDistributor ID:\tDebian\nRelease:\t13\nrc 0\n$ lsb_release -x\nrc 2\n$ lsb_release --all\nDistributor ID:\tDebian\nDescription:\tDebian GNU/Linux 13 (trixie)\nRelease:\t13\nCodename:\ttrixie\nrc 0\n$ lsb_release --codename\nCodename:\ttrixie\nrc 0\n$ lsb_release --short\nrc 0\n$ lsb_release --id --short\nDebian\nrc 0\n$ lsb_release x\nrc 2\n$ lsb_release -s -d -c\nDebian GNU/Linux 13 (trixie)\ntrixie\nrc 0\n$ lsb_release -a x\nrc 2\n$ lsb_release --\nrc 0\n$ lsb_release -- x\nrc 2\n$ lsb_release --rel\nRelease:\t13\nrc 0\n$ lsb_release --re\nRelease:\t13\nrc 0\n$ lsb_release --bogus\nrc 2\n$ lsb_release --id=3\nrc 2\n$ lsb_release -i --\nDistributor ID:\tDebian\nrc 0\n$ lsb_release --version\nrc 0\nDistributor ID:\tFoo\nDescription:\tFoo Linux 3 (x)\nRelease:\t3\nCodename:\tbar\nrc 0\nFoo\nFoo Linux 3 (x)\n3\nbar\nDistributor ID:\tFoo-bar\nDescription:\tn/a\nRelease:\tn/a\nCodename:\tn/a\nrc 0\nFoo-bar\nn/a\nn/a\nn/a\nDistributor ID:\tn/a\nDescription:\tn/a\nRelease:\tn/a\nCodename:\tn/a\nrc 0\nn/a\nn/a\nn/a\nn/a\nDistributor ID:\tIt\nDescription:\ta b\nRelease:\tn/a\nCodename:\tn/a\nrc 0\nIt\na b\nn/a\nn/a\nDistributor ID:\tUbuntu\nDescription:\tUbuntu 24.04.1 LTS\nRelease:\t24.04\nCodename:\tnoble\nrc 0\nUbuntu\nUbuntu 24.04.1 LTS\n24.04\nnoble\nDistributor ID:\tFoo\nDescription:\tn/a\nRelease:\tn/a\nCodename:\tn/a\nrc 0\nFoo\nn/a\nn/a\nn/a\nDistributor ID:\tB\nDescription:\tq \"x\" $y\nRelease:\t3\nCodename:\tn/a\nrc 0\nB\nq \"x\" $y\n3\nn/a\nDistributor ID:\tSp\nDescription:\tn/a\nRelease:\t12\nCodename:\tn/a\nrc 0\nSp\nn/a\n12\nn/a\nDistributor ID:\tTwo words\nDescription:\tn/a\nRelease:\t-3\nCodename:\tn/a\nrc 0\nTwo words\nn/a\n-3\nn/a\n",
+      "timeout": 15
+    }
+  ]
+}

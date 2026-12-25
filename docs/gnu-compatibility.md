@@ -23,6 +23,9 @@ builds. No host utility is invoked. `clear` and `bashclear` are described in
 | `factor`, `arch` | As in coreutils 9.7. The numbers `factor` takes can be of any size. |
 | `getfattr`, `setfattr` | All options of attr 2.5.2. A failed write is an error, `setfattr --restore` ends with 1 when any file failed and not only the last, and `getfattr -L` goes into a folder that a loop of links leads to only once. |
 | `atq`, `atrm`, `nologin`, `red`, `nawk`, `netcat` | `at -l` and `at -r` with the options these names have, the refusal of util-linux 2.41, `ed -r`, `mawk` and `nc`. |
+| `getcap`, `setcap`, `getpcaps` | libcap 2.75. The messages of `setcap` name the file, where those of Debian name `setcap` itself. Capabilities on standard input may take several lines. An empty PID is an error of `getpcaps`. |
+| `sensible-editor`, `sensible-pager`, `sensible-browser`, `select-editor`, `editor`, `pager` | sensible-utils 0.0.25. `editor` and `pager` follow `/etc/alternatives`; without a choice there they are `nano` and `less`. |
+| `lsb_release` | lsb-release-minimal 12.1, without LSB modules. |
 | `savelog` | Differs from Debian's: a wrong mode, user or number of copies is told before anything is moved, no copy is written over (with `-d`, the file stays when there is one of that date), and `-C` removes every compressed copy with too high a number. |
 | `add-shell`, `remove-shell`, `update-shells` | A shell has to be given by its full name and is not taken for a pattern; an error leaves the list as it was and no `/etc/shells.tmp` behind. While another one is at work, they wait up to two seconds before they give up. |
 | `shasum` | As in version 6.04 of the Perl program; the texts of errors are its own, and a failed write is an error. |

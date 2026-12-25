@@ -769,8 +769,14 @@ bl_less_skip_directory (const char *path, int force)
         return 1;
     }
     if (!path || !strcmp (path, "-")) return 0;
-    if (stat (path, &st) != 0 || !S_ISDIR (st.st_mode)) return 0;
-    if (force)
+    if (stat (path, &st) != 0 || S_ISREG (st.st_mode)) return 0;
+    if (!S_ISDIR (st.st_mode))
+    {
+        /* A device or a FIFO, also one of the shell's <(...). */
+        if (force) return 0;
+        fprintf (stdout, "%s is not a regular file (use -f to see it)\n", path);
+    }
+    else if (force)
         fputs ("read error\n", stdout);
     else
         fprintf (stdout, "%s is a directory\n", path);
@@ -3639,12 +3645,14 @@ bl_log_name (char *name, size_t size)
 /* Why :e cannot show PATH, as less 668 says it (r92-a2-009): written to
    BUF and returned, or NULL when it can be read. */
 static const char *
-bl_examine_error (const char *path, char *buf, size_t sz)
+bl_examine_error (const char *path, int force, char *buf, size_t sz)
 {
     struct stat st;
     int fd = -1;
     if (stat (path, &st) == 0 && S_ISDIR (st.st_mode))
         snprintf (buf, sz, "%s is a directory  (press RETURN)", path);
+    else if (!force && stat (path, &st) == 0 && !S_ISREG (st.st_mode))
+        snprintf (buf, sz, "%s is not a regular file (use -f to see it)  (press RETURN)", path);
     else if ((fd = open (path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)) < 0)
         snprintf (buf, sz, "%s: %s  (press RETURN)", path, strerror (errno));
     else
@@ -3721,7 +3729,7 @@ bl_files_open_error (bl_files *f, const char *path, char *buf, size_t sz, const 
     bl_lines_free (&got);
     bl_preproc_status = keep;
     bl_preproc_lines = keep_lines;
-    const char *why = bl_examine_error (path, buf, sz);
+    const char *why = bl_examine_error (path, o->force, buf, sz);
     return why ? why : bl_binary_refused (f, path, o, tty) ? (buf[0] = '\0', buf) : NULL;
 }
 
@@ -6563,7 +6571,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 int at = bl_files_find (files, path);
                 if (at < 0)
                 {
-                    if (bl_examine_error (path, info, sizeof info)) { notice = info; continue; }
+                    if (bl_examine_error (path, o->force, info, sizeof info)) { notice = info; continue; }
                     at = bl_files_insert (files, files->count ? files->index + 1 : 0, path);
                     if (at < 0) continue;
                 }
@@ -6809,7 +6817,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                     for (int w = 0; w < nwords; w++) {
                         int at = bl_files_find (files, words[w]);
                         if (at < 0) {
-                            if (bl_examine_error (words[w], w ? other : why, sizeof why))
+                            if (bl_examine_error (words[w], o->force, w ? other : why, sizeof why))
                                 continue;
                             if (first < 0 && bl_binary_refused (files, words[w], o, tty))
                             {

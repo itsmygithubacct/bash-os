@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loadable": "sensible-editor",
+  "reference": "sensible-utils 0.0.25 of Debian 13: the expected output is what it wrote for the same script. The reference host lacks the package or has another choice made.",
+  "coverage": [
+    "Which editor is taken, with what arguments and environment, and what comes of its status."
+  ],
+  "exclusions": [
+    "The wording of --help and of messages about a missing command is bash-os's own."
+  ],
+  "cases": [
+    {
+      "id": "behaviour",
+      "kind": "contract",
+      "purpose": "Which editor is taken, with what arguments and environment, and what comes of its status.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "exec 2> messages\nexport LC_ALL=C.UTF-8 HOME=$PWD\nset +e +o pipefail\nmkdir b; printf '#!/bin/sh\\necho \"${0##*/} args: $*\"; exit ${RC:-0}\\n' > b/p; chmod +x b/p; for x in x-www-browser www-browser gnome-www-browser; do ln -s p b/$x; done; PATH=$PWD/b:/usr/bin:/bin; unset EDITOR VISUAL PAGER BROWSER DISPLAY SENSIBLE_EDITOR SELECTED_EDITOR; q() { \"$@\" 2>/dev/null; echo \"rc $?\"; }\nfor v in 'echo \"x y\"' 'A=1; echo $A' false 'sh -c \"exit 7\"' 'sh -c \"kill -9 \\$\\$\"' 'exit 5;'; do VISUAL=$v q sensible-editor 'a  b' \"it's\" '$x' '*'; done\nSENSIBLE_EDITOR='echo se' q sensible-editor k; SENSIBLE_EDITOR='echo se' SELECTED_EDITOR='echo sel' q sensible-editor k; SELECTED_EDITOR='echo sel' q sensible-editor k; VISUAL= EDITOR='echo e' q sensible-editor k\nEDITOR=nosuch VISUAL=nosuch2 XX=1 SENSIBLE_EDITOR='sh -c \"echo xx $XX\"' sensible-editor k 2>/dev/null; echo $?\necho 'SELECTED_EDITOR=\"echo file\"' > .selected_editor; q sensible-editor k; SELECTED_EDITOR='echo sel' q sensible-editor k; EDITOR='echo e' q sensible-editor k; echo 'echo noise; SELECTED_EDITOR=true' > .selected_editor; q sensible-editor k\nset -eu; VISUAL='echo \"[$nope]\"' sensible-editor k; EDITOR=nosuch SENSIBLE_EDITOR='echo se' sensible-editor k 2>/dev/null; echo end\n",
+      "stdout": "x y a  b it's $x *\nrc 0\n1 a  b it's $x *\nrc 0\nrc 1\nrc 7\nrc 137\nrc 5\nse k\nrc 0\nse k\nrc 0\nsel k\nrc 0\ne k\nrc 0\nxx 1\n0\nfile k\nrc 0\nsel k\nrc 0\ne k\nrc 0\nnoise\nrc 0\n[] k\nse k\nend\n",
+      "timeout": 15
+    }
+  ]
+}

@@ -746,7 +746,8 @@
         "lessecho",
         "lesskey",
         "lesspipe",
-        "lessfile"
+        "lessfile",
+        "pager"
       ],
       "kind": "cli",
       "packages": [
@@ -756,7 +757,8 @@
     },
     {
       "loadables": [
-        "nano"
+        "nano",
+        "editor"
       ],
       "kind": "cli",
       "packages": [
@@ -4003,6 +4005,41 @@
       "kind": "cli",
       "packages": [
         "attr"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "getcap",
+        "setcap",
+        "getpcaps"
+      ],
+      "kind": "cli",
+      "packages": [
+        "libcap2-bin"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "lsb_release"
+      ],
+      "kind": "cli",
+      "packages": [
+        "lsb-release"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "sensible-editor",
+        "select-editor",
+        "sensible-pager",
+        "sensible-browser"
+      ],
+      "kind": "cli",
+      "packages": [
+        "sensible-utils"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
     }

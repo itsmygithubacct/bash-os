@@ -10,6 +10,13 @@ All notable changes to bash-os are recorded here. Versions follow
 - Commands `dir`, `vdir`, `arch` and `factor`, as in coreutils 9.7.
 - Commands `getfattr` and `setfattr`, as in attr 2.5.2, with all options: extended attributes can be shown, set, removed, saved with `getfattr -d` and brought back with `setfattr --restore`.
 - Commands `atq` and `atrm`, `nologin`, `red`, and the names `nawk` and `netcat` for `mawk` and `nc`.
+- Commands `getcap`, `setcap` and `getpcaps`, as in libcap 2.75: the capabilities of files and processes can be shown, set, checked and removed.
+- Commands `sensible-editor`, `sensible-pager`, `sensible-browser` and `select-editor`, and `editor` and `pager`, which are what `update-alternatives` has for these names, or `nano` and `less`.
+- Command `lsb_release`, as in Debian's lsb-release-minimal.
+
+### Fixed
+
+- `less` said nothing about a device or a FIFO and showed what it read from it. Like less 668 it now says that this is not a regular file, unless `-f` is given.
 
 ## 0.1.11 — 2026-12-24
 

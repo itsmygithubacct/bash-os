@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loadable": "sensible-browser",
+  "reference": "sensible-utils 0.0.25 of Debian 13: the expected output is what it wrote for the same script. The reference host lacks the package or has another choice made.",
+  "coverage": [
+    "Which browser is taken with and without a display, and what is said when there is none."
+  ],
+  "exclusions": [
+    "The wording of --help and of messages about a missing command is bash-os's own."
+  ],
+  "cases": [
+    {
+      "id": "behaviour",
+      "kind": "contract",
+      "purpose": "Which browser is taken with and without a display, and what is said when there is none.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "exec 2> messages\nexport LC_ALL=C.UTF-8 HOME=$PWD\nset +e +o pipefail\nmkdir b; printf '#!/bin/sh\\necho \"${0##*/} args: $*\"; exit ${RC:-0}\\n' > b/p; chmod +x b/p; for x in x-www-browser www-browser gnome-www-browser; do ln -s p b/$x; done; PATH=$PWD/b:/usr/bin:/bin; unset EDITOR VISUAL PAGER BROWSER DISPLAY SENSIBLE_EDITOR SELECTED_EDITOR; q() { \"$@\" 2>/dev/null; echo \"rc $?\"; }\nexport RC; for RC in 0 2 127; do q sensible-browser u 'a  b'; done; RC=0\nq sensible-browser; BROWSER='nosuch:echo' q sensible-browser u; BROWSER='echo %s:foo' q sensible-browser u; BROWSER='echo z' q sensible-browser 'a  b' c; DISPLAY=:9 q sensible-browser u; DISPLAY=:9 GNOME_DESKTOP_SESSION_ID=1 q sensible-browser u\nRC=127; sensible-browser u 2>&1; echo $?\n",
+      "stdout": "www-browser args: u a  b\nrc 0\nwww-browser args: u a  b\nrc 2\nwww-browser args: u a  b\nrc 1\nwww-browser args: \nrc 0\nwww-browser args: u\nrc 0\n%s:foo u\nrc 0\nz a  b c\nrc 0\nx-www-browser args: u\nrc 0\ngnome-www-browser args: u\nrc 0\nwww-browser args: u\nCouldn't find a suitable web browser!\nSet the $BROWSER environment variable to your desired browser.\n1\n",
+      "timeout": 15
+    }
+  ]
+}
