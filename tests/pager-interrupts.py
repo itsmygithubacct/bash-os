@@ -66,7 +66,8 @@ with tempfile.TemporaryDirectory(prefix='pager-interrupts-') as temporary:
         receive(b'PAGER-READY\n')
         for borrowed in (False, True):
             source = '< ' + shlex.quote(str(fifo)) if borrowed else shlex.quote(str(fifo))
-            command('less ' + source + ' > ' + shlex.quote(str(directory / 'output')))
+            # Without -f less refuses a FIFO that is named.
+            command('less -f ' + source + ' > ' + shlex.quote(str(directory / 'output')))
             deadline = time.monotonic() + 5
             while not descriptors(process.pid, fifo):
                 assert time.monotonic() < deadline, errors
