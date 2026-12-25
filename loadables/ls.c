@@ -3865,12 +3865,16 @@ extern char *ls_doc[];
 
 /* ================= the builtin ================= */
 
-int
-ls_builtin (WORD_LIST *list)
+/* What differs between ls and its two other names when no option says
+   otherwise: the layout, and that dir and vdir write escapes as -b does. */
+enum bl_mode { BL_MODE_LS, BL_MODE_DIR, BL_MODE_VDIR };
+
+static int
+bl_run (WORD_LIST *list, const char *self, enum bl_mode mode)
 {
     ls_opts o;
     memset (&o, 0, sizeof o);
-    bl_prog = bos_shim_prog_name ("ls");
+    bl_prog = bos_shim_prog_name (self);
     o.qflag = -1;
     o.print_owner = 1;
     o.print_group = 1;
@@ -3905,7 +3909,7 @@ ls_builtin (WORD_LIST *list)
         builtin_error ("memory exhausted");
         return EXECUTION_FAILURE;
     }
-    argv[0] = (char *) "ls";
+    argv[0] = (char *) self;
     {
         int i = 1;
         for (WORD_LIST *w = list; w; w = w->next)
@@ -4298,7 +4302,8 @@ ls_builtin (WORD_LIST *list)
 
     if (show_help)
     {
-        for (int i = 0; ls_doc[i]; i++)
+        printf ("Usage: %s [OPTION]... [FILE]...\n", self);
+        for (int i = 1; ls_doc[i]; i++)
         {
             fputs (ls_doc[i], stdout);
             putchar ('\n');
@@ -4311,10 +4316,10 @@ ls_builtin (WORD_LIST *list)
 
     if (show_version)
     {
-        printf ("ls (bash-os coreutils) 9.7-compat\n"
+        printf ("%s (bash-os coreutils) 9.7-compat\n"
                 "bashls loadable builtin; output-compatible with GNU"
-                " coreutils 9.7 ls in the C locale.\n"
-                "License MIT (bash-os); not GNU coreutils code.\n");
+                " coreutils 9.7 %s in the C locale.\n"
+                "License MIT (bash-os); not GNU coreutils code.\n", self, self);
         fflush (stdout);
         bl_free_all (&o);
         free (argv);
@@ -4341,6 +4346,8 @@ ls_builtin (WORD_LIST *list)
     }
 
     o.format = (0 <= format_opt ? format_opt
+                : mode == BL_MODE_DIR ? BL_FMT_MANY_PER_LINE
+                : mode == BL_MODE_VDIR ? BL_FMT_LONG
                 : isatty (STDOUT_FILENO) ? BL_FMT_MANY_PER_LINE
                                          : BL_FMT_ONE_PER_LINE);
 
@@ -4401,7 +4408,7 @@ ls_builtin (WORD_LIST *list)
         }
     }
 
-    o.qmark_funny_chars = (o.qflag < 0 ? isatty (STDOUT_FILENO) : o.qflag);
+    o.qmark_funny_chars = (o.qflag < 0 ? mode == BL_MODE_LS && isatty (STDOUT_FILENO) : o.qflag);
     o.qflag = o.qmark_funny_chars;
 
     {
@@ -4420,7 +4427,8 @@ ls_builtin (WORD_LIST *list)
             }
         }
         if (qs < 0)
-            qs = isatty (STDOUT_FILENO) ? BL_Q_SHELL_ESCAPE : BL_Q_LITERAL;
+            qs = mode != BL_MODE_LS ? BL_Q_ESCAPE
+                 : isatty (STDOUT_FILENO) ? BL_Q_SHELL_ESCAPE : BL_Q_LITERAL;
         o.quoting_style = qs;
 
         o.align_variable_outer_quotes =
@@ -4685,6 +4693,19 @@ ls_builtin (WORD_LIST *list)
     bl_free_all (&o);
     free (argv);
     return rc;
+}
+
+int
+ls_builtin (WORD_LIST *list)
+{
+    return bl_run (list, "ls", BL_MODE_LS);
+}
+
+/* For the builtins dir and vdir, see dir.c and vdir.c. */
+int
+bashos_ls_as_dir (WORD_LIST *list, int longer)
+{
+    return longer ? bl_run (list, "vdir", BL_MODE_VDIR) : bl_run (list, "dir", BL_MODE_DIR);
 }
 
 /* ls --help. The option names and the synopsis line follow GNU ls; the

@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "loadable": "factor",
+  "reference": "The same script runs with factor of coreutils 9.7 of Debian.",
+  "coverage": [
+    "Operands and standard input, large numbers, exponents, messages."
+  ],
+  "exclusions": [
+    "The wording of --help and --version is bash-os's own."
+  ],
+  "cases": [
+    {
+      "id": "numbers",
+      "kind": "parity",
+      "purpose": "Small, large and repeated factors, from operands and from standard input.",
+      "requires": [
+        "factor"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\numask 022\nset +e +o pipefail\nfactor 0 1 2 12 97 360 +7 ' 8' 007; factor 1000000007 18446744073709551615 18446744073709551616 100000000000000000000000000000; factor -h 360 1024 7 1; factor --exp 72; printf '12 13\\n\\n14\\t15' | factor; factor < /dev/null; echo \"$?\"; seq 1000 1100 | factor | cksum"
+    },
+    {
+      "id": "errors",
+      "kind": "parity",
+      "purpose": "What is no number, and wrong options.",
+      "requires": [
+        "factor"
+      ],
+      "expected_status": 0,
+      "stderr": "exact",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\numask 022\nset +e +o pipefail\nfactor abc; echo \"$?\"; factor 12 -- -5 1.5 '' 0x10 7; echo \"$?\"; factor -5; echo \"$?\"; factor --bogus; echo \"$?\"; factor --exponents=1; echo \"$?\"; echo '3 x 4 -1' | factor; echo \"$?\"; factor 6 > /dev/full; echo \"$?\""
+    }
+  ]
+}

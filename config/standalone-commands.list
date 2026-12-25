@@ -300,6 +300,8 @@ locale
 logname
 losetup
 ls
+dir
+vdir
 lsattr
 lsblk
 lsof
@@ -387,6 +389,7 @@ nproc
 fmt
 tsort
 yes
+factor
 install
 shred
 mknod
@@ -407,6 +410,7 @@ tty
 uclampset
 ul
 uname
+arch
 unexpand
 uniq
 unlink

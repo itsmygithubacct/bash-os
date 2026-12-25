@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "loadable": "vdir",
+  "reference": "The same script runs with vdir of coreutils 9.7 of Debian.",
+  "coverage": [
+    "The long format and escapes by default, options over them, messages."
+  ],
+  "exclusions": [
+    "The wording of --help and --version is bash-os's own."
+  ],
+  "cases": [
+    {
+      "id": "defaults",
+      "kind": "parity",
+      "purpose": "The layout and the escapes without an option.",
+      "requires": [
+        "vdir"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\numask 022\nset +e +o pipefail\nmkdir d d/sub; cd d; touch -d 2024-05-06 'a b' $'tab\\there' $'new\\nline' 'back\\slash' .hidden 'q\"q' one two three four five six; ln -s one link; touch -hd 2024-05-06 link; chmod 755 two; touch -d 2024-05-06 sub\nvdir; echo \"$?\"; vdir -w 40 | cat -A; vdir -A; vdir sub one 'a b'; echo \"$?\""
+    },
+    {
+      "id": "options",
+      "kind": "parity",
+      "purpose": "Options go before the defaults of the name.",
+      "requires": [
+        "vdir"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\numask 022\nset +e +o pipefail\nmkdir d d/sub; cd d; touch -d 2024-05-06 'a b' $'tab\\there' $'new\\nline' 'back\\slash' .hidden 'q\"q' one two three four five six; ln -s one link; touch -hd 2024-05-06 link; chmod 755 two; touch -d 2024-05-06 sub\nfor o in -1 -l -x -m -N -Q -q -C -F --color=always --quoting-style=shell-escape --quoting-style=literal -r -d '-w 30' -g -p --format=commas --zero; do echo \"== $o\"; vdir $o; echo \"$?\"; done | sed 's/^total.*/total/'; QUOTING_STYLE=c vdir; QUOTING_STYLE=shell vdir; COLUMNS=20 vdir; COLUMNS=20 vdir -C"
+    },
+    {
+      "id": "errors",
+      "kind": "parity",
+      "purpose": "Missing files and wrong options, and the name in the messages.",
+      "requires": [
+        "vdir"
+      ],
+      "expected_status": 0,
+      "stderr": "exact",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\numask 022\nset +e +o pipefail\nvdir nothing; echo \"$?\"; vdir --bogus; echo \"$?\"; vdir -y; echo \"$?\"; vdir --sort=foo; echo \"$?\"; vdir --width; echo \"$?\"; vdir -w x; echo \"$?\"; vdir -- -x; echo \"$?\"; vdir --time-style=foo -l; echo \"$?\""
+    }
+  ]
+}

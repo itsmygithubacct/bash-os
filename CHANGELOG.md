@@ -3,6 +3,12 @@
 All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
 
+## 0.1.12 — unreleased
+
+### New
+
+- Commands `dir`, `vdir`, `arch` and `factor`, as in coreutils 9.7.
+
 ## 0.1.11 — 2026-12-24
 
 ### Fixed

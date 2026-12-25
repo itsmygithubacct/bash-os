@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "loadable": "arch",
+  "reference": "The same script runs with arch of coreutils 9.7 of Debian.",
+  "coverage": [
+    "The name of the machine, and wrong use."
+  ],
+  "exclusions": [
+    "The wording of --help and --version is bash-os's own."
+  ],
+  "cases": [
+    {
+      "id": "uses",
+      "kind": "parity",
+      "purpose": "The name, and wrong options and operands.",
+      "requires": [
+        "arch"
+      ],
+      "expected_status": 0,
+      "stderr": "exact",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\numask 022\nset +e +o pipefail\narch; echo \"$?\"; arch --; echo \"$?\"; for a in x -m --bogus --help=1 '-- x' ''; do arch $a > /dev/null; echo \"$?\"; done; arch ''; echo \"$?\"; arch --he > /dev/null; echo \"$?\"; arch --ver > /dev/null; echo \"$?\"; test \"$(arch)\" = \"$(uname -m)\"; echo \"$?\"; arch > /dev/full; echo \"$?\""
+    }
+  ]
+}
