@@ -320,6 +320,7 @@ losetup
 ls
 dir
 vdir
+tree
 lsattr
 lsblk
 lsof
@@ -396,6 +397,7 @@ b2sum
 sha256sum
 slabtop
 size
+ranlib
 sleep
 sort
 split
@@ -445,6 +447,10 @@ lsb_release
 arch
 unexpand
 uniq
+dos2unix
+unix2dos
+mac2unix
+unix2mac
 unlink
 uptime
 uudecode

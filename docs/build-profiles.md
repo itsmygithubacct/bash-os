@@ -10,11 +10,11 @@ dynamic shell.
 |---:|---|---:|---:|---|
 | 0 | `shell` | 0 | 1,593,568 | Bash without injected commands |
 | 1 | `pure` | 28 | 1,878,720 | Small baseline of POSIX utilities |
-| 2 | `core` | 164 | 4,950,952 | Everyday files, text processing and processes |
-| 3 | `device` | 249 | 7,182,840 | Core plus Linux devices, processes and basic networking |
-| 4 | `server` | 510 | 22,775,088 | Device plus services, TLS, SSH, accounts and data |
-| 4 | `desktop` | 269 | 15,217,728 | Core plus editors, terminal graphics and interactive tools |
-| 5 | `full` | 613 | 28,917,808 | Standard collection without the optional interpreters |
+| 2 | `core` | 170 | 4,950,952 | Everyday files, text processing and processes |
+| 3 | `device` | 255 | 7,182,840 | Core plus Linux devices, processes and basic networking |
+| 4 | `server` | 516 | 22,775,088 | Device plus services, TLS, SSH, accounts and data |
+| 4 | `desktop` | 275 | 15,217,728 | Core plus editors, terminal graphics and interactive tools |
+| 5 | `full` | 619 | 28,917,808 | Standard collection without the optional interpreters |
 
 The sizes are for stripped, dynamically linked executables built from
 0.1.12 at `283a204e4` on Debian 13 with GCC 14.2.0, glibc 2.41 and GNU
@@ -48,13 +48,13 @@ tested behavior, known limitations and individual comparison timings. Use its
 
 ## Commands added in 0.1.12
 
-The `full` profile grows from 571 to 613 commands. The table lists every
+The `full` profile grows from 571 to 619 commands. The table lists every
 profile that includes each new name. Both `server` and `desktop` include
 `core`, but only `server` also includes the entire `device` profile.
 
 | New commands | Profiles |
 |---|---|
-| `arch`, `dir`, `nm`, `size`, `vdir` | `core`, `device`, `server`, `desktop`, `full` |
+| `arch`, `dir`, `dos2unix`, `mac2unix`, `nm`, `ranlib`, `size`, `tree`, `unix2dos`, `unix2mac`, `vdir` | `core`, `device`, `server`, `desktop`, `full` |
 | `capsh`, `getcap`, `getfattr`, `getpcaps`, `netcat`, `setcap`, `setfattr` | `device`, `server`, `full` |
 | `atq`, `atrm`, `bits`, `ctstat`, `fstab-decode`, `gmake`, `insmod`, `lnstat`, `modprobe`, `pldd`, `rmmod`, `rtacct`, `rtstat`, `runlevel`, `systemd-ac-power`, `systemd-detect-virt`, `systemd-escape`, `zdump` | `server`, `full` |
 | `nawk` | `server`, `desktop`, `full` |

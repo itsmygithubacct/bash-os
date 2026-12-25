@@ -375,7 +375,8 @@
         "ar",
         "strings",
         "nm",
-        "size"
+        "size",
+        "ranlib"
       ],
       "kind": "cli",
       "packages": [
@@ -4069,6 +4070,29 @@
       "kind": "cli",
       "packages": [
         "sensible-utils"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "tree"
+      ],
+      "kind": "cli",
+      "packages": [
+        "tree"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "dos2unix",
+        "unix2dos",
+        "mac2unix",
+        "unix2mac"
+      ],
+      "kind": "cli",
+      "packages": [
+        "dos2unix"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
     }

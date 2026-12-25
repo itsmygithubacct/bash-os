@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loadable": "unix2mac",
+  "reference": "dos2unix 7.5.2 of Debian 13: the expected output is what it wrote for the same script in a container.",
+  "coverage": [
+    "Line ends, copies, information and messages"
+  ],
+  "exclusions": [
+    "The wording of --help and --license"
+  ],
+  "cases": [
+    {
+      "id": "behaviour",
+      "kind": "contract",
+      "purpose": "The other way round: line ends, copies, information and messages.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C.UTF-8\nset +e +o pipefail\nq() { echo \"\\$ $*\"; \"$@\" 2>&1; echo \"rc $?\"; }\nmk() { printf 'a\\r\\nb\\r\\n' > d; printf 'a\\nb\\n' > u; printf 'a\\rb\\r' > m; printf 'a\\r\\nb\\nc\\rd\\r\\r\\n' > x; printf 'a\\0b\\n' > b; printf '\\xef\\xbb\\xbfa\\n' > u8; printf '\\xff\\xfea\\0\\n\\0' > le; }\nc=unix2mac; for f in d u m x b u8 le; do mk; q $c $f; od -An -c $f; done; mk; q $c -l x; od -An -c x; q $c < u | od -An -c; q $c -i u d; q $c -ic u d m; q $c none; q $c -m u; od -An -c u\nq $c -n u new; od -An -c new; q $c -f b; q $c -q b; q $c -b u8; q $c -r u8; od -An -c u8\n",
+      "stdout": "$ unix2mac d\nunix2mac: converting file d to Mac format...\nrc 0\n   a  \\r  \\n   b  \\r  \\n\n$ unix2mac u\nunix2mac: converting file u to Mac format...\nrc 0\n   a  \\r   b  \\r\n$ unix2mac m\nunix2mac: converting file m to Mac format...\nrc 0\n   a  \\r   b  \\r\n$ unix2mac x\nunix2mac: converting file x to Mac format...\nrc 0\n   a  \\r  \\n   b  \\r   c  \\r   d  \\r  \\r  \\n\n$ unix2mac b\nunix2mac: Binary symbol 0x00 found at line 1\nunix2mac: Skipping binary file b\nrc 0\n   a  \\0   b  \\n\n$ unix2mac u8\nunix2mac: converting file u8 to Mac format...\nrc 0\n 357 273 277   a  \\r\n$ unix2mac le\nunix2mac: converting UTF-16LE file le to UTF-8 Mac format...\nrc 0\n 357 273 277   a  \\r\n$ unix2mac -l x\nunix2mac: converting file x to Mac format...\nrc 0\n   a  \\r  \\n   b  \\r  \\r   c  \\r   d  \\r  \\r  \\n\n   $       u   n   i   x   2   m   a   c  \\n   a  \\r   b  \\r   r\n   c       0  \\n\n$ unix2mac -i u d\n       0       2       0  no_bom    text    u\n       2       0       0  no_bom    text    d\nrc 0\n$ unix2mac -ic u d m\nu\nrc 0\n$ unix2mac none\nunix2mac: none: No such file or directory\nunix2mac: Skipping none, not a regular file.\nrc 2\n$ unix2mac -m u\nunix2mac: converting file u to Mac format...\nrc 0\n 357 273 277   a  \\r   b  \\r\n$ unix2mac -n u new\nunix2mac: converting file u to file new in Mac format...\nrc 0\n 357 273 277   a  \\r   b  \\r\n$ unix2mac -f b\nunix2mac: converting file b to Mac format...\nrc 0\n$ unix2mac -q b\nrc 0\n$ unix2mac -b u8\nunix2mac: converting file u8 to Mac format...\nrc 0\n$ unix2mac -r u8\nunix2mac: converting file u8 to Mac format...\nrc 0\n   a  \\r\n"
+    }
+  ]
+}
