@@ -3,7 +3,7 @@
 All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
 
-## 0.1.11 — unreleased
+## 0.1.11 — 2026-12-24
 
 ### Fixed
 
