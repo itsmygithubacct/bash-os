@@ -7,9 +7,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
-The `full` profile grows from 571 to 627 commands. See the
+The `full` profile grows from 571 to 631 commands. See the
 [profile guide](docs/build-profiles.md#commands-added-in-0112) for which
-smaller builds include each of the 56 new names.
+smaller builds include each of the 60 new names.
 
 - `dir` and `vdir` list files in columns and long format respectively. `arch`
   prints the machine architecture and `factor` prints prime factors, as in
@@ -49,6 +49,11 @@ smaller builds include each of the 56 new names.
   sizes, old packing methods, bzip2, Deflate64 and passwords, as in
   UnZip 6.00. `funzip` unpacks the first file from a pipe and `zipgrep`
   searches the files of an archive.
+- `zip` makes and changes zip archives, as in Zip 3.0: it adds, updates,
+  freshens, moves, copies and deletes entries, selects them by patterns and
+  dates, splits, repairs, tests and encrypts. `zipnote` shows and writes the
+  comments, `zipsplit` shares an archive out over smaller ones, and
+  `zipcloak` encrypts and decrypts the entries of an archive.
 - `. gettext.sh` gives a script `eval_gettext`, `eval_ngettext`,
   `eval_pgettext` and `eval_npgettext`, as in gettext 0.23.1, without a file.
 - `tzselect` finds a time zone by questions, as in glibc 2.41.

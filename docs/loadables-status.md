@@ -50,21 +50,21 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **627 loadables** (604 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 627 full-catalog entries.
+Full catalog: **631 loadables** (608 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 631 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 379 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 383 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **379 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **383 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
 | shell | 0 |
 | pure | 28 |
-| core | 175 |
-| device | 260 |
-| server | 524 |
-| desktop | 281 |
-| full | 627 |
+| core | 179 |
+| device | 264 |
+| server | 528 |
+| desktop | 285 |
+| full | 631 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -801,8 +801,12 @@ separate package. Fixture tests use a stand-in
 | [`zfgrep`](../loadables/zfgrep.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/zfgrep.json) | —; zfgrep (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`zforce`](../loadables/zforce.c) | S F | [Parity](../tests/loadable-parity/regressions/zforce.json) | —; zforce (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`zgrep`](../loadables/zgrep.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/zgrep.json) | —; zgrep (missing) | N/M | P3 | Add a matched workload and timing. |
+| [`zip`](../loadables/zip.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/zip.json) | —; zip (missing) | N/M | P3 | Add a matched workload and timing. |
+| [`zipcloak`](../loadables/zipcloak.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/zipcloak.json) | —; zipcloak (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`zipgrep`](../loadables/zipgrep.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/zipgrep.json) | —; zipgrep (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`zipinfo`](../loadables/zipinfo.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/zipinfo.json) | —; zipinfo (missing) | N/M | P3 | Add a matched workload and timing. |
+| [`zipnote`](../loadables/zipnote.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/zipnote.json) | —; zipnote (missing) | N/M | P3 | Add a matched workload and timing. |
+| [`zipsplit`](../loadables/zipsplit.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/zipsplit.json) | —; zipsplit (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`zless`](../loadables/zless.c) | T F | [Parity](../tests/loadable-parity/regressions/zmore.json) | —; zless (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`zlib`](../loadables/zlib.c) | S T F | [Parity](../tests/loadable-parity/regressions/zlib.json); [S](../tests/helper-sanitize.sh) | gzip; gzip / xz / zstd / bzip2 | 88.246 / 101.960 / 94.144; [zlib-bzip2](#case-zlib-bzip2), 7 passes; 3 cases total | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`zmore`](../loadables/zmore.c) | T F | [Parity](../tests/loadable-parity/regressions/zmore.json) | —; zmore (missing) | N/M | P3 | Add a matched workload and timing. |

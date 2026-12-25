@@ -353,15 +353,33 @@ uz_file (struct zip_entry *e, uint64_t number)
 {
     static struct zip_source source;
     unsigned char h[ZIP_LOCAL_SIZE], *more = NULL, head[12];
+    static int64_t other;
     uint64_t at = (uint64_t) ((int64_t) e->offset + uz_end.extra), data;
     size_t more_size, got = zip_read (&uz_in, at, h, sizeof h);
     int status = UZ_OK, rc, parents, is_folder, link, made;
     char *path = NULL, *name = e->name;
     if (uz_span_has (at)) return uz_overlap ();
+    if (number == 1) other = 0;
     if (got < sizeof h || zip_32 (h) != ZIP_LOCAL) {
-        uz_say ("file #%llu:  bad zipfile offset (%s):  %lld\n", (unsigned long long) number,
-                !got ? "lseek" : got < 4 || zip_32 (h) != ZIP_LOCAL ? "local header sig" : "EOF", (long long) at);
-        return got ? UZ_ERROR : UZ_SEVERE;
+        const char *why = !got ? "lseek" : got < 4 || zip_32 (h) != ZIP_LOCAL ? "local header sig" : "EOF";
+        uz_say ("file #%llu:  bad zipfile offset (%s):  %lld\n", (unsigned long long) number, why, (long long) at);
+        uz.offset_status = got ? UZ_ERROR : UZ_SEVERE;
+        if (!got || !(uz_end.extra ? number == 1 : other)) return uz.offset_status;
+        /* The offsets may count the bytes in front, or not, for this file and those after it. */
+        uz_say ("  (attempting to re-compensate)\n");
+        if (uz_end.extra) {
+            other = uz_end.extra;
+            uz_end.extra = 0;
+        } else uz_end.extra = other;
+        uint64_t before = at;
+        at = (uint64_t) ((int64_t) e->offset + uz_end.extra);
+        if (uz_span_has (at)) return uz_overlap ();
+        got = zip_read (&uz_in, at, h, sizeof h);
+        if (got < sizeof h || zip_32 (h) != ZIP_LOCAL) {
+            uz_say ("file #%llu:  bad zipfile offset (%s):  %lld\n", (unsigned long long) number, why, (long long) before);
+            return uz.offset_status = UZ_SEVERE;
+        }
+        status = UZ_ERROR;
     }
     more_size = zip_16 (h + 28);
     data = at + sizeof h + zip_16 (h + 26) + more_size;
@@ -378,17 +396,18 @@ uz_file (struct zip_entry *e, uint64_t number)
         if (p && e->size == 0xffffffff && n >= 8) e->size = zip_64 (p), p += 8, n -= 8;
         if (p && e->packed == 0xffffffff && n >= 8) e->packed = zip_64 (p);
     }
-    status = uz_check_name (e, at + sizeof h, zip_16 (h + 26));
+    rc = uz_check_name (e, at + sizeof h, zip_16 (h + 26));
+    if (rc > status) status = rc;
     if (!zip_method_known (e->method)) {
         uz_say ("%s:  unknown compression method\n", uz_show (name));
         free (more);
-        return UZ_WARN;
+        return status > UZ_WARN ? status : UZ_WARN;
     }
     uint64_t net = e->packed - (e->flags & ZIP_FLAG_SECRET && e->packed >= 12 ? 12 : 0);
     if (!e->method && net != e->size) {
         uz_say ("%s:  ucsize %llu <> csize %llu for STORED entry\n         continuing with \"compressed\" size value\n", uz_show (name),
                 (unsigned long long) e->size, (unsigned long long) net);
-        status = UZ_WARN;
+        if (status < UZ_WARN) status = UZ_WARN;
     }
     source = (struct zip_source) { .file = &uz_in, .at = data, .left = e->packed };
     struct zip_keys keys;
@@ -419,7 +438,7 @@ uz_file (struct zip_entry *e, uint64_t number)
         if (*name == '/') {
             uz_say ("warning:  stripped absolute path spec from %s\n", uz_show (name));
             while (*name == '/') name++;
-            status = UZ_WARN;
+            if (status < UZ_WARN) status = UZ_WARN;
         }
         if (e->backslashes) {
             static const char *warned;
@@ -427,7 +446,7 @@ uz_file (struct zip_entry *e, uint64_t number)
             warned = uz.archive;
             for (char *c = name; *c; c++)
                 if (*c == '\\') *c = '/';
-            status = UZ_WARN;
+            if (status < UZ_WARN) status = UZ_WARN;
         }
         for (int renamed = 0;;) {
             free (path);
@@ -690,6 +709,9 @@ uz_extract (void)
             int rc = broken == UZ_OVERLAP ? 0 : uz_file (&group[k], ++number);
             zip_entry_free (&group[k]);
             if (rc == UZ_OVERLAP) broken = rc;
+            /* Of the offsets that were wrong the last one counts. */
+            if (uz.offset_status && status <= UZ_SEVERE) status = uz.offset_status;
+            uz.offset_status = 0;
             if (rc > status) status = rc;
         }
     }

@@ -4130,6 +4130,19 @@
         "unzip"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "zip",
+        "zipnote",
+        "zipsplit",
+        "zipcloak"
+      ],
+      "kind": "cli",
+      "packages": [
+        "zip"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

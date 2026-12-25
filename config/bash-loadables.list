@@ -325,6 +325,10 @@ unzip|unzip [-Z] [-OPTIONS] ARCHIVE[.zip] [FILE]... [-x FILE...] [-d FOLDER]
 zipinfo|zipinfo [-12smlvhtTzCM] ARCHIVE[.zip] [FILE]... [-x FILE...]
 funzip|funzip [-PASSWORD] [FILE]
 zipgrep|zipgrep [-OPTIONS] PATTERN ARCHIVE [MEMBER]...
+zip|zip [-options] [zipfile list] [-xi list]
+zipnote|zipnote [-wqhvL] [-b FOLDER] ZIPFILE
+zipsplit|zipsplit [-tiqshvL] [-n SIZE] [-r SIZE] [-b FOLDER] ZIPFILE
+zipcloak|zipcloak [-dqhvL] [-b FOLDER] [-O FILE] ZIPFILE
 
 # compression (zstd links libzstd, with an optional BASHOS_ZSTD_LIB override)
 zstd|zstd [-1..-19] [-d|-t|-l] [-c] [-f] [-k|--rm] [-r] [-o OUT] [FILE...]

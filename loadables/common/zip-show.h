@@ -9,12 +9,12 @@ uz_info_head (void)
     if (uz.kind > 9) {
         const struct zip_end *z = &uz_end;
         uint64_t hoped = z->offset + z->size;
-        if (z->comment_size)
+        if (z->comment_size) {
             printf ("The zipfile comment is %zu bytes long and contains the following text:\n"
-                    "======================== zipfile comment begins ==========================\n%s%s"
-                    "========================= zipfile comment ends ===========================\n", z->comment_size, z->comment,
-                    z->comment[z->comment_size - 1] == '\n' ? "" : "\n");
-        else puts ("There is no zipfile comment.");
+                    "======================== zipfile comment begins ==========================\n", z->comment_size);
+            uz_put_text ((const char *) z->comment, z->comment_size);
+            puts ("========================= zipfile comment ends ===========================");
+        } else puts ("There is no zipfile comment.");
         printf ("\nEnd-of-central-directory record:\n-------------------------------\n\n"
                 "  Zip archive file size:               %11llu (%016llXh)\n"
                 "  Actual end-cent-dir record offset:   %11llu (%016llXh)\n"

@@ -36,7 +36,7 @@ static struct {
     char *wanted_seen, *left_out_seen;
     unsigned tested, skipped, locked;
     int gave_up;                /* no answer came for a file */
-    int short_of_bytes;
+    int short_of_bytes, offset_status;
 } uz;
 
 static struct zip_file uz_in;
@@ -323,9 +323,12 @@ uz_percent (uint64_t size, uint64_t packed)
 static void
 uz_put_text (const char *text, size_t n)
 {
-    if (!n) return;
-    fwrite (text, 1, n, stdout);
-    if (text[n - 1] != '\n') putchar ('\n');
+    char last = 0;
+    /* Lines end as they do here, a zero ends the text, and an escape is no command for the terminal. */
+    for (size_t i = 0; i < n && text[i]; i++)
+        if (text[i] == 27) fputs ("^[", stdout), last = '[';
+        else if (text[i] != '\r') putchar (last = text[i]);
+    if (last && last != '\n') putchar ('\n');
 }
 
 static int
@@ -390,7 +393,7 @@ uz_list (void)
             printf ("%04u-%02u-%02u %02u:%02u ", d[0], d[1], d[2], d[3], d[4]);
             if (uz.verbose) printf ("%08lx", (unsigned long) e.crc);
             printf ("  %s\n", uz_show (e.name));
-            if (uz.verbose) uz_put_text (e.comment, e.comment_size);
+            if (!uz.quiet) uz_put_text (e.comment, e.comment_size);
         }
         zip_entry_free (&e);
     }

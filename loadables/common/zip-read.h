@@ -18,9 +18,14 @@ enum { ZIP_LOCAL = 0x04034b50, ZIP_CENTRAL = 0x02014b50, ZIP_END = 0x06054b50, Z
 enum { ZIP_CENTRAL_SIZE = 46, ZIP_LOCAL_SIZE = 30, ZIP_END_SIZE = 22 };
 enum { ZIP_FLAG_SECRET = 1, ZIP_FLAG_LATER = 8, ZIP_FLAG_UTF8 = 0x800 };
 
+/* One file of an archive that is split over several. */
+struct zip_part { int fd; uint64_t start, size; };
+
 /* A file that is read here and there, with a buffer. */
 struct zip_file {
     int fd, stream;             /* STREAM: can only be read from its start to its end */
+    struct zip_part *parts;     /* when there are several files; positions then count over all of them */
+    unsigned n_parts;
     uint64_t size;
     uint64_t at;                /* where the buffer starts */
     size_t held;
@@ -53,6 +58,21 @@ static inline unsigned zip_16 (const unsigned char *p) { return p[0] | p[1] << 8
 static inline uint32_t zip_32 (const unsigned char *p) { return zip_16 (p) | (uint32_t) zip_16 (p + 2) << 16; }
 static inline uint64_t zip_64 (const unsigned char *p) { return zip_32 (p) | (uint64_t) zip_32 (p + 4) << 32; }
 
+/* Fill the buffer from AT. */
+static ssize_t
+zip_read_piece (struct zip_file *f, uint64_t at)
+{
+    int fd = f->fd;
+    if (f->stream) return read (fd, f->space, sizeof f->space);
+    for (unsigned i = 0; i < f->n_parts; i++)
+        if (at >= f->parts[i].start && at - f->parts[i].start < f->parts[i].size) {
+            fd = f->parts[i].fd;
+            at -= f->parts[i].start;
+            break;
+        }
+    return pread (fd, f->space, sizeof f->space, (off_t) at);
+}
+
 /* Up to N bytes from AT into TO; how many there were. */
 static size_t
 zip_read (struct zip_file *f, uint64_t at, void *to, size_t n)
@@ -62,7 +82,7 @@ zip_read (struct zip_file *f, uint64_t at, void *to, size_t n)
         if (at < f->at || at >= f->at + f->held) {
             ssize_t got;
             if (at > INT64_MAX) break;
-            do got = f->stream ? read (f->fd, f->space, sizeof f->space) : pread (f->fd, f->space, sizeof f->space, (off_t) at);
+            do got = zip_read_piece (f, at);
             while (got < 0 && errno == EINTR);
             if (got <= 0) break;
             f->at = at;

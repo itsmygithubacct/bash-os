@@ -156,7 +156,7 @@ zip_inflate64 (struct zip_source *s, zip_sink *sink, void *arg)
         }
         for (;;) {
             int c = zip_code_read (s, &text);
-            if (c < 0) return s->dry ? ZIP_ENDED : ZIP_WRONG;
+            if (c < 0 || s->dry) return s->dry ? ZIP_ENDED : ZIP_WRONG;
             if (c == 256) break;
             if (c < 256) {
                 if (zip_ring_put (&r, (unsigned char) c)) return ZIP_STOPPED;
@@ -166,7 +166,7 @@ zip_inflate64 (struct zip_source *s, zip_sink *sink, void *arg)
             c -= 257;
             uint32_t n = length_base[c] + (length_more[c] ? zip_bits (s, length_more[c]) : 0);
             int d = zip_code_read (s, &back);
-            if (d < 0) return s->dry ? ZIP_ENDED : ZIP_WRONG;
+            if (d < 0 || s->dry) return s->dry ? ZIP_ENDED : ZIP_WRONG;
             int more = d < 4 ? 0 : d / 2 - 1;
             uint32_t from = d < 4 ? (uint32_t) d + 1 : (uint32_t) ((2 + (d & 1)) << more) + 1 + (more ? zip_bits (s, more) : 0);
             if (from > r.total) return ZIP_WRONG;
@@ -193,7 +193,7 @@ zip_unshrink (struct zip_source *s, uint64_t size, zip_sink *sink, void *arg)
     }
     while (r.total < size) {
         int word = (int) zip_bits (s, bits);
-        if (s->dry && s->bits_held > 7) { status = ZIP_ENDED; break; }
+        if (s->dry) { status = ZIP_ENDED; break; }
         if (word == 256) {
             int what = (int) zip_bits (s, bits);
             if (what == 1 && bits < 13) bits++;
@@ -292,7 +292,7 @@ zip_explode (struct zip_source *s, const struct zip_entry *e, zip_sink *sink, vo
             if (many > e->size - r.total) many = (uint32_t) (e->size - r.total);
             if (zip_ring_copy (&r, ((uint32_t) high << near | low) + 1, many)) return ZIP_STOPPED;
         }
-        if (s->dry && s->bits_held > 7 && r.total < e->size) return ZIP_ENDED;
+        if (s->dry && r.total < e->size) return ZIP_ENDED;
     }
     return zip_ring_send (&r) ? ZIP_STOPPED : ZIP_FINE;
 }

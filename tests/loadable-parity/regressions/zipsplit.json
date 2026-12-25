@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "loadable": "zipsplit",
+  "reference": "zipsplit of Zip 3.0-15 in Debian 13: the expected output is what it wrote in a container.",
+  "coverage": [
+    "Splitting by size and in order, the list and the count"
+  ],
+  "exclusions": [
+    "The wording of the usage",
+    "Sizes within a few bytes of the limit, which Debian's exceeds"
+  ],
+  "cases": [
+    {
+      "id": "split",
+      "kind": "contract",
+      "purpose": "by size, in order, with a list, and only counting",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "umask 022; export TZ=UTC0 LC_ALL=C.UTF-8; set +e; exec 2>err\nmkdir -p docs/deep; seq 300 > a.txt; echo one > docs/note.txt; echo two > docs/deep/two.c; : > empty; echo \"echo hi\" > run.sh; chmod 755 run.sh; ln -s a.txt link; touch -d \"2021-02-03 04:05:06\" a.txt empty run.sh docs/note.txt docs/deep/two.c docs/deep docs\nfor i in 1 2 3 4 5 6; do head -c $((i * 900)) /dev/zero | tr '\\0' $i > f$i; done; zip -q0 z f?; zipsplit -t -n 7000 z; zipsplit -n 7000 z; for f in z[1-9].zip; do echo $f; unzip -Z1 $f; unzip -tq $f; done; rm z[1-9].zip; zipsplit -sn 7000 z; for f in z[1-9].zip; do echo $f; unzip -Z1 $f; done; rm z[1-9].zip; mkdir o; zipsplit -i -r 500 -b o -n 7000 z; ls . o; cat z.idx o/z.idx\ncat err\n",
+      "stdout": "3 zip files would be made (100% efficiency)\n3 zip files will be made (100% efficiency)\ncreating: z1.zip\ncreating: z2.zip\ncreating: z3.zip\nz1.zip\nf1\nf6\nNo errors detected in compressed data of z1.zip.\nz2.zip\nf2\nf5\nNo errors detected in compressed data of z2.zip.\nz3.zip\nf3\nf4\nNo errors detected in compressed data of z3.zip.\n4 zip files will be made (75% efficiency)\ncreating: z1.zip\ncreating: z2.zip\ncreating: z3.zip\ncreating: z4.zip\nz1.zip\nf1\nf2\nf3\nz2.zip\nf4\nz3.zip\nf5\nz4.zip\nf6\n4 zip files will be made (75% efficiency)\ncreating: o/zipsplit.idx\ncreating: o/z1.zip\ncreating: o/z2.zip\ncreating: o/z3.zip\ncreating: o/z4.zip\n.:\na.txt\ndocs\nempty\nerr\nf1\nf2\nf3\nf4\nf5\nf6\nlink\no\nrun.sh\nz.zip\n\no:\nz1.zip\nz2.zip\nz3.zip\nz4.zip\nzipsplit.idx\ncat: z.idx: No such file or directory\ncat: o/z.idx: No such file or directory\n"
+    },
+    {
+      "id": "wrong",
+      "kind": "contract",
+      "purpose": "files that do not fit, and wrong use",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "umask 022; export TZ=UTC0 LC_ALL=C.UTF-8; set +e; exec 2>err\nmkdir -p docs/deep; seq 300 > a.txt; echo one > docs/note.txt; echo two > docs/deep/two.c; : > empty; echo \"echo hi\" > run.sh; chmod 755 run.sh; ln -s a.txt link; touch -d \"2021-02-03 04:05:06\" a.txt empty run.sh docs/note.txt docs/deep/two.c docs/deep docs\nzip -q0 z a.txt run.sh; zipsplit -n 500 z; echo \"status $?\"; zipsplit -n 20 z; echo \"status $?\"; zipsplit z nosuch; echo \"status $?\"; zipsplit -n; echo \"status $?\"; ls\ncat err\n",
+      "stdout": "zipsplit warning: Entry is larger than max split size of: 478\nzipsplit warning: use -n to set split size\nzipsplit error: Entry too big to split, read, or write (a.txt)\nstatus 6\nzipsplit error: Invalid command arguments (invalid size given. Use option -h for help.)\nstatus 16\nzipsplit error: Invalid command arguments (can only specify one zip file)\nstatus 16\nzipsplit error: Invalid command arguments (need to specify zip file)\nstatus 16\na.txt\ndocs\nempty\nerr\nlink\nrun.sh\nz.zip\n"
+    }
+  ]
+}

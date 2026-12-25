@@ -359,6 +359,10 @@ unzip
 zipinfo
 funzip
 zipgrep
+zip
+zipnote
+zipsplit
+zipcloak
 pgrep
 pidof
 ping
