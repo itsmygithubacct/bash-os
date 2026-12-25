@@ -54,6 +54,8 @@ smaller builds include each of the 38 new names.
 ### Fixed
 
 - `sort -g` with `-u` took different lines for equal when one of them was NaN, and lost them.
+- `httpd accept` answers 400 to a header line whose name is not one, such as `Content-Length : 5` or a folded line. It passed over them, which a proxy in front may read in another way.
+- `fstrim -a` passes over a file system that does not know the call at all, as util-linux does.
 
 ### Changed
 

@@ -878,7 +878,7 @@ bf_trim_fs (const bf_opts *o, const char *path, const char *devname)
     if (ioctl (fd, FITRIM, &range) != 0) {
         int e = errno;
         close (fd);
-        if (e == EBADF || e == ENOTTY || e == EOPNOTSUPP)
+        if (e == EBADF || e == ENOTTY || e == EOPNOTSUPP || e == ENOSYS)
             return 1;
         fprintf (stderr, "fstrim: %s: FITRIM ioctl failed: %s\n", path, strerror (e));
         return -e;

@@ -299,6 +299,16 @@ header_value (char *line, const char *name)
   return line;
 }
 
+/* A field name is one or more token characters, up to the colon (RFC 9110,
+   5.1): no blank in front of the colon, and no folded line. */
+static int
+valid_header_name (const char *line)
+{
+  size_t n = strspn (line, "!#$%&'*+-.^_`|~0123456789"
+			   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
+  return n > 0 && line[n] == ':';
+}
+
 static int
 do_accept (WORD_LIST *list)
 {
@@ -399,7 +409,7 @@ do_accept (WORD_LIST *list)
       next = strchr (line, '\n'); if (next) *next++ = '\0';
       if ((end = strchr (line, '\r'))) *end = '\0';
       if (*line == 0) break;
-      if (strchr (line, ':') == 0)
+      if (!valid_header_name (line))
 	{ refuse (cfd, 400); builtin_error ("accept: malformed header line (400 sent)"); return (EXECUTION_FAILURE); }
       if ((v = header_value (line, "Content-Length")))
 	{
