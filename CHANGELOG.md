@@ -3,6 +3,14 @@
 All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
 
+## 0.1.11 — unreleased
+
+### Fixed
+
+- **On 32-bit machines, such as ARMv5 and ARMv7, `tar` and `pax` recorded every file over 2 MiB as 2097151 bytes and dated every file 25 January 1970**, without a message and with status 0. Unpacking such an archive gave files that were cut off. The contents are complete in the archive; only the size in the header is wrong. Reading archives from elsewhere was right. All earlier versions that were built for such a machine have the fault. 64-bit builds do not.
+- On 32-bit machines `openssl` took a certificate that ends after 19 January 2038 for expired, and could not make one; `strptime` printed wrong numbers; `undo` measured the time between two changes wrongly; `free -b` printed negative sizes from 2 GiB on; `nc -i` refused every interval, and `tload -d` every delay.
+- In a build with musl, `tar -M` could not read an archive of several volumes, and `truncate` refused a unit without a number, as in `-s K`.
+
 ## 0.1.10 — 2026-12-24
 
 ### Security
