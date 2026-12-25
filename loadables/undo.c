@@ -189,13 +189,13 @@ bu_clear_stack (bu_op *stack, size_t n)
     for (size_t i = 0; i < n; i++) free (stack[i].payload);
 }
 
-static long
+static long long
 bu_now_usec (void)
 {
     struct timeval tv;
     if (gettimeofday (&tv, NULL) < 0)
         return 0;
-    return (long) tv.tv_sec * 1000000L + (long) tv.tv_usec;
+    return tv.tv_sec * 1000000LL + tv.tv_usec;
 }
 
 /* ---- Grouping helpers ---- */
@@ -307,13 +307,13 @@ bu_free_subops (bu_op *ops, size_t n)
 }
 
 static int
-bu_try_coalesce_byte_op (bu_state *s, bu_op *op, long now)
+bu_try_coalesce_byte_op (bu_state *s, bu_op *op, long long now)
 {
     if (s->in_group || s->redo_n != 0 || s->undo_n == 0)
         return 0;
     if (op->type != 'A' && op->type != 'R')
         return 0;
-    long last = s->last_record_sec * 1000000L + s->last_record_usec;
+    long long last = s->last_record_sec * 1000000LL + s->last_record_usec;
     if (last <= 0 || now <= 0 || now - last > BU_GROUP_USEC)
         return 0;
 
@@ -379,7 +379,7 @@ bu_try_coalesce_byte_op (bu_state *s, bu_op *op, long now)
 static int
 bu_record_op (bu_state *s, bu_op op)
 {
-    long now = bu_now_usec ();
+    long long now = bu_now_usec ();
     if (s->in_group) {
         if (s->group_n + 1 > s->group_cap) {
             size_t nc = (s->group_cap ? s->group_cap * 2 : 16);

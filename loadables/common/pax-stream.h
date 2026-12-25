@@ -143,7 +143,7 @@ struct bashos_pax_read_options {
     int pax_mode, complement, first_match, keep_old, update, fresh_mtime;
     /* occurrence (tar --occurrence=N): a member operand selects only the
        Nth member it matches; 0 selects them all. */
-    unsigned long occurrence;
+    unsigned long long occurrence;
     /* For that summary: the format's name (ustar when NULL), the bytes
        read when the caller knows them, and the archive's size plus one
        (0 when unknown). */
@@ -215,10 +215,10 @@ struct bashos_pax_write_context {
     /* --pax-option exthdr.name= / globexthdr.name=: the names given to
        extended header blocks (%d %f %p %n %% expanded); NULL: built in. */
     char *exthdr_name, *globexthdr_name;
-    unsigned long global_seq;
+    unsigned long long global_seq;
     struct pax_owner_map *owner_map, *group_map;
     int override_uid, override_gid, set_uname, set_gname, numeric_owner;
-    unsigned long uid, gid;
+    unsigned long long uid, gid;
     const struct bos_mode_change *mode_changes;   /* tar --mode, or NULL */
     mode_t mode_umask;
     char uname[256], gname[256];
@@ -239,7 +239,7 @@ struct bashos_pax_write_context {
     int sparse;
     /* tar --sparse-version=MAJOR.MINOR for posix archives */
     int sparse_set;
-    unsigned long sparse_major, sparse_minor;
+    unsigned long long sparse_major, sparse_minor;
     /* acls (tar --acls): store POSIX ACLs as SCHILY.acl.* records */
     int acls, xattrs;
     /* update (pax -u, tar -u): skip files no newer than their archived copy */
@@ -270,7 +270,7 @@ struct bashos_pax_write_context {
     /* pax -v: verbose_out names without tar's '/' after directories;
        written counts the members archived. */
     int pax_words;
-    unsigned long written;
+    unsigned long long written;
     /* tar --format=ustar: a name or link target ustar cannot hold is an
        error (GNU's "not dumped") rather than a pax extended record.
        tar --format=posix: every member gets mtime, atime and ctime records

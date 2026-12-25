@@ -92,7 +92,7 @@ ob_find_serial (const struct ob_base *base, const char *serial)
 }
 
 /* A time of the database, or -1. Long years only where LONG_YEAR allows. */
-static long
+static long long
 ob_base_time (const char *text, int long_year)
 {
     return !long_year && strlen (text) != 13 ? -1 : om_time (text);
@@ -688,8 +688,8 @@ ou_certify (struct ou_state *s, struct ox_cert *c, int from_cert)
         ok_put (&new.issuer, new.subject.p, new.subject.n);
     else
         ok_put (&new.issuer, s->ca.c[0].subject_all.p, s->ca.c[0].subject_all.n);
-    long now = time (NULL), from = s->from && strcmp (s->from, "today") ? om_time (s->from) : now;
-    long until = !s->until ? now + s->days * 86400 : strcmp (s->until, "today") ? om_time (s->until) : now;
+    long long now = time (NULL), from = s->from && strcmp (s->from, "today") ? om_time (s->from) : now;
+    long long until = !s->until ? now + s->days * 86400LL : strcmp (s->until, "today") ? om_time (s->until) : now;
     if (from == -1 || until == -1) {
         fprintf (stderr, "%s date is invalid, it should be \"today\" or have format [CC]YYMMDDHHMMSSZ\n", from == -1 ? "start" : "end");
         goto out;
@@ -771,7 +771,7 @@ ou_certify (struct ou_state *s, struct ox_cert *c, int from_cert)
     fputs ("Certificate is to be certified until ", stderr);
     ox_show_time (&cert.until, s->iso);
     os_out = before;
-    fprintf (stderr, " (%ld days)\n", s->until ? (until - now) / 86400 : s->days);
+    fprintf (stderr, " (%lld days)\n", s->until ? (until - now) / 86400 : (long long) s->days);
     if (!s->batch) {
         fputs ("Sign the certificate? [y/n]:", stderr);
         int answer = ou_answer ();
@@ -839,7 +839,7 @@ ou_put_revoked (struct ok_buf *out, const struct ob_row *row, int entry)
         *reason++ = '\0';
     if (reason && (more = strchr (reason, ',')))
         *more++ = '\0';
-    long at = ob_base_time (text, 0);
+    long long at = ob_base_time (text, 0);
     if (at == -1) {
         fprintf (stderr, "invalid revocation date %s\n", text);
         goto out;
@@ -912,7 +912,7 @@ ou_by_serial (const void *a, const void *b)
 }
 
 static int
-ou_make_list (struct ou_state *s, const char *extensions, long from, long until, const char *number_file)
+ou_make_list (struct ou_state *s, const char *extensions, long long from, long long until, const char *number_file)
 {
     struct ok_buf b = { 0 }, list = { 0 }, value = { 0 };
     struct om_new new = { 0 };
@@ -1483,7 +1483,7 @@ ou_run (struct ou_state *s)
             fputs ("cannot lookup how long until the next CRL is issued\n", stderr);
             return 1;
         }
-        long from = time (NULL), until = from + days * 86400 + hours * 3600 + seconds;
+        long long from = time (NULL), until = from + days * 86400LL + hours * 3600LL + seconds;
         if (list_from && strcmp (list_from, "today") && (from = om_time (list_from)) == -1) {
             fputs ("error setting CRL lastUpdate\n", stderr);
             return 1;

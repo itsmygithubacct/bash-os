@@ -1195,19 +1195,19 @@ om_sign (struct om_signer *s, struct ok_buf *body)
 struct om_dates { const char *from, *until; long days; };
 
 /* A time as the option gives it, or -1. */
-static long
+static long long
 om_time (const char *text)
 {
     struct tm tm;
     size_t n = strlen (text);
     if ((n != 13 && n != 15) || oa_time_parse ((const uint8_t *) text, n, n == 15, &tm) < 0 || text[n - 1] != 'Z')
         return -1;
-    long at = timegm (&tm);
+    long long at = timegm (&tm);
     return at == -1 ? -2 : at;
 }
 
 static void
-om_put_time (struct ok_buf *b, long at)
+om_put_time (struct ok_buf *b, long long at)
 {
     char text[40];
     struct tm tm;
@@ -1223,12 +1223,12 @@ static int
 om_put_dates (struct ok_buf *b, const struct om_dates *d)
 {
     size_t start = b->n;
-    long now = time (NULL), from = now, until;
+    long long now = time (NULL), from = now, until;
     if (d->from && strcmp (d->from, "today") && (from = om_time (d->from)) == -1) {
         fputs ("start date is invalid, it should be \"today\" or have format [CC]YYMMDDHHMMSSZ\n", stderr);
         return -1;
     }
-    until = now + d->days * 86400;
+    until = now + d->days * 86400LL;
     if (d->until && (until = strcmp (d->until, "today") ? om_time (d->until) : now) == -1) {
         fputs ("end date is invalid, it should be \"today\" or have format [CC]YYMMDDHHMMSSZ\n", stderr);
         return -1;

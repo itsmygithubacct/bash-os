@@ -48,9 +48,9 @@ typedef enum { BF_K, BF_B, BF_M, BF_G, BF_T, BF_P } bf_unit;
 static int bf_lohi, bf_comm;
 
 typedef struct {
-    long total, free, available, buffers, cached, shared, sreclaimable;
-    long swap_total, swap_free;
-    long high_total, high_free, commit_limit, committed;
+    long long total, free, available, buffers, cached, shared, sreclaimable;
+    long long swap_total, swap_free;
+    long long high_total, high_free, commit_limit, committed;
 } bf_meminfo;
 
 static const char *
@@ -78,7 +78,7 @@ bf_read_meminfo (bf_meminfo *m)
     if (n <= 0) return -1;
     buf[n] = '\0';
     /* Each line: "Name:     1234 kB". Values are KiB. */
-    struct { const char *key; long *target; } map[] = {
+    struct { const char *key; long long *target; } map[] = {
         { "MemTotal:",     &m->total     },
         { "MemFree:",      &m->free      },
         { "MemAvailable:", &m->available },
@@ -109,7 +109,7 @@ bf_read_meminfo (bf_meminfo *m)
 }
 
 static void
-bf_print_val (long kib, bf_unit u, int human, int si)
+bf_print_val (long long kib, bf_unit u, int human, int si)
 {
     double bytes;
 
@@ -125,7 +125,7 @@ bf_print_val (long kib, bf_unit u, int human, int si)
                 snprintf (hb, sizeof hb, "%.1f%c%s", (double)(float)v,
                           unit, si ? "" : "i");
                 if (strlen (hb) <= (size_t)(si ? 4 : 5)) break;
-                snprintf (hb, sizeof hb, "%.0f%c%s", (double)(long)v,
+                snprintf (hb, sizeof hb, "%.0f%c%s", (double)(long long)v,
                           unit, si ? "" : "i");
                 if (strlen (hb) <= (size_t)(si ? 4 : 5)) break;
             }
@@ -136,22 +136,22 @@ bf_print_val (long kib, bf_unit u, int human, int si)
 
     bytes = (double) kib * 1024.0;
     switch (u) {
-        case BF_B: printf ("%11ld", kib * 1024L); break;
+        case BF_B: printf ("%11lld", kib * 1024LL); break;
         case BF_M:
-            printf ("%11ld", si ? (long)(bytes / 1000000.0) : kib / 1024L);
+            printf ("%11lld", si ? (long long)(bytes / 1000000.0) : kib / 1024LL);
             break;
         case BF_G:
-            printf ("%11ld", si ? (long)(bytes / 1000000000.0) : kib / 1024L / 1024L);
+            printf ("%11lld", si ? (long long)(bytes / 1000000000.0) : kib / 1024LL / 1024LL);
             break;
         case BF_T:
-            printf ("%11ld", si ? (long)(bytes / 1e12) : kib / 1024L / 1024L / 1024L);
+            printf ("%11lld", si ? (long long)(bytes / 1e12) : kib / 1024LL / 1024LL / 1024LL);
             break;
         case BF_P:
-            printf ("%11ld", si ? (long)(bytes / 1e15) : kib / 1024L / 1024L / 1024L / 1024L);
+            printf ("%11lld", si ? (long long)(bytes / 1e15) : kib / 1024LL / 1024LL / 1024LL / 1024LL);
             break;
         case BF_K:
         default:
-            printf ("%11ld", si ? (long)(bytes / 1000.0) : kib);
+            printf ("%11lld", si ? (long long)(bytes / 1000.0) : kib);
             break;
     }
 }
@@ -194,7 +194,7 @@ static int
 bf_print_snapshot (bf_unit u, int human, int si, int total, int wide, int line)
 {
     bf_meminfo m = { 0 };
-    long used, cache, buff_cache, swap_used;
+    long long used, cache, buff_cache, swap_used;
 
     if (bf_read_meminfo (&m) < 0) {
         builtin_error ("read /proc/meminfo: %s", strerror (errno));
@@ -247,7 +247,7 @@ bf_print_snapshot (bf_unit u, int human, int si, int total, int wide, int line)
     putchar ('\n');
 
     if (bf_lohi) {
-        long low_total = m.total - m.high_total, low_free = m.free - m.high_free;
+        long long low_total = m.total - m.high_total, low_free = m.free - m.high_free;
         printf ("Low:     "); bf_print_val (low_total, u, human, si);
         printf (" "); bf_print_val (low_total - low_free, u, human, si);
         printf (" "); bf_print_val (low_free, u, human, si);

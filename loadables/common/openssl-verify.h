@@ -528,7 +528,7 @@ struct ov_store {
 };
 
 struct ov_rules {
-    long now;
+    long long now;             /* long ends in 2038 on 32-bit machines */
     int partial, no_time, ignore_critical, check_top, purpose, depth, level;
     int crl, crl_all, crl_extended, crl_changes, crl_download, inside;    /* inside the check of who signed a list */
     const struct ol_list *crls;
@@ -589,7 +589,7 @@ ov_error (struct ov_chain *chain, const struct ov_rules *r, int depth, int error
     }
 }
 
-static long
+static long long
 ov_seconds (const struct ox_time *t)
 {
     struct tm tm;

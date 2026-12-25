@@ -305,7 +305,7 @@
  	{
  	  secs = now + date_time_modifiers[i].incr;
 -	  printf ("%ld\n", secs);    
-+	  printf ("%ld\n", secs);
++	  printf ("%lld\n", (long long) secs);
 +	  free (datestr);
  	  return (EXECUTION_SUCCESS);
  	}
@@ -380,7 +380,7 @@
 +    builtin_warning ("%s: not completely converted (%s)", datestr, s);
  
 -  printf ("%ld\n", secs);    
-+  printf ("%ld\n", secs);
++  printf ("%lld\n", (long long) secs);
 +  free (datestr);
    return (EXECUTION_SUCCESS);
  }

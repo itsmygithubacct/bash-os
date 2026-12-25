@@ -55,29 +55,29 @@
 #include "child-wait.h"
 extern char *this_command_name;
 
-static unsigned long octal(const char *s, size_t n){
+static unsigned long long octal(const char *s, size_t n){
     /* GNU's base-256 form for a value too big for the octal digits: the
        first byte's high bit set, then the number big-endian. Bit 0x40 of
        that byte is the sign; a negative value is two's complement in the
        bits below it (r135-a2-024). */
     if(n && ((unsigned char)s[0] & 0x80)){
         int neg = ((unsigned char)s[0] & 0x40) != 0;
-        unsigned long v = neg ? ~0UL : 0;
+        unsigned long long v = neg ? ~0ULL : 0;
         v = (v << 7) | ((unsigned char)s[0] & 0x7f);
         for(size_t i = 1; i < n; i++) v = (v << 8) | (unsigned char)s[i];
         return v;
     }
     char b[32]; size_t j=0;
     for(size_t i=0;i<n&&j<sizeof(b)-1;i++) if(s[i]>='0'&&s[i]<='7') b[j++]=s[i];
-    b[j]=0; return j?strtoul(b,NULL,8):0;
+    b[j]=0; return j?strtoull(b,NULL,8):0;
 }
 /* Write v as n-1 octal digits. A value that does not fit is clamped to the
    field's maximum — write_member has already emitted the exact value in a PAX
    extended header for the fields that can overflow (size, uid, gid). */
-static void put_octal(char *dst, size_t n, unsigned long v){
-    unsigned long max = (1UL << (3 * (n - 1))) - 1;
+static void put_octal(char *dst, size_t n, unsigned long long v){
+    unsigned long long max = (1ULL << (3 * (n - 1))) - 1;
     if(v > max) v = max;
-    snprintf(dst,n,"%0*lo",(int)n-1,v); dst[n-1]='\0';
+    snprintf(dst,n,"%0*llo",(int)n-1,v); dst[n-1]='\0';
 }
 #define PAX_EXT_SIZE 1
 #define PAX_EXT_UID  2
@@ -86,7 +86,7 @@ static void put_octal(char *dst, size_t n, unsigned long v){
 #define PAX_EXT_UNAME 16   /* names longer than the 32-byte fields */
 #define PAX_EXT_GNAME 32
 /* GNU format: a number too big for the octal digits in base-256. */
-static void put_base256(unsigned char *dst, size_t n, unsigned long v){
+static void put_base256(unsigned char *dst, size_t n, unsigned long long v){
     for(size_t i = n; i-- > 1; v >>= 8) dst[i] = (unsigned char)(v & 0xff);
     dst[0] = 0x80;
 }
@@ -94,15 +94,15 @@ static void put_base256(unsigned char *dst, size_t n, unsigned long v){
 static int pax_numeric_ext(const struct stat *st, int regular){
     int f = 0;
     if(regular && (unsigned long long)st->st_size > 077777777777ULL) f |= PAX_EXT_SIZE;   /* 11 octal digits */
-    if((unsigned long)st->st_uid > 07777777UL) f |= PAX_EXT_UID;                            /* 7 octal digits */
-    if((unsigned long)st->st_gid > 07777777UL) f |= PAX_EXT_GID;
+    if((unsigned long long)st->st_uid > 07777777ULL) f |= PAX_EXT_UID;                            /* 7 octal digits */
+    if((unsigned long long)st->st_gid > 07777777ULL) f |= PAX_EXT_GID;
     if(st->st_mtime < 0 || (unsigned long long)st->st_mtime > 077777777777ULL) f |= PAX_EXT_MTIME;
     return f;
 }
 /* GNU format: V in octal when it fits N-1 digits, or else in base-256, a
    negative number in two's complement. */
 static void put_gnu_number(unsigned char *dst, size_t n, long long v){
-    if(v >= 0 && (unsigned long long)v < 1ULL << (3 * (n - 1))){ put_octal((char *)dst, n, (unsigned long)v); return; }
+    if(v >= 0 && (unsigned long long)v < 1ULL << (3 * (n - 1))){ put_octal((char *)dst, n, (unsigned long long)v); return; }
     unsigned long long u = (unsigned long long)v;
     for(size_t i = n; i-- > 1; u >>= 8) dst[i] = i + 8 >= n ? (unsigned char)(u & 0xff) : v < 0 ? 0xff : 0;
     dst[0] = v < 0 ? 0xff : 0x80;
@@ -147,7 +147,7 @@ static void pax_member_cut(off_t pos, unsigned long long n){
 }
 /* Skip N bytes that go beyond the end: 0 when nobody notices, or -1. */
 static off_t pax_tar_size;      /* of the member's data, without padding */
-static int pax_skip_cut(FILE *f, off_t start, unsigned long n){
+static int pax_skip_cut(FILE *f, off_t start, unsigned long long n){
     off_t rest = start % PAX_RECORD ? PAX_RECORD - start % PAX_RECORD : 0;   /* of this record */
     off_t size = (pax_tar_size + 511) / 512 * 512 == (off_t)n ? pax_tar_size : (off_t)n;
     off_t beyond = size - rest * 512, record = PAX_RECORD * 512;
@@ -158,7 +158,7 @@ static int pax_skip_cut(FILE *f, off_t start, unsigned long n){
     pax_truncated(NULL);
     return -1;
 }
-static int skip_bytes(FILE *f, unsigned long n){
+static int skip_bytes(FILE *f, unsigned long long n){
     if(n == 0) return 0;
     if(pax_tar_end >= 0){
         off_t start = (ftello(f) - pax_tar_origin) / 512, blocks = (off_t)((n + 511) / 512);
@@ -201,8 +201,8 @@ static int unsafe_path(const char *name){
    field treated as ASCII spaces during the sum. Returns 1 if the stored
    value matches, 0 if it does not. */
 static int hdr_checksum_ok(const unsigned char *h){
-    unsigned long stored = octal((const char *)h+148, 8);
-    unsigned long sum = 0;
+    unsigned long long stored = octal((const char *)h+148, 8);
+    unsigned long long sum = 0;
     for(int i=0;i<512;i++) sum += (i>=148 && i<156) ? (unsigned char)' ' : h[i];
     return sum == stored;
 }
@@ -529,11 +529,11 @@ static char *acl_text(const char *path, const char *key){
         if(tag == ACL_TAG_USER){
             struct passwd *pw = getpwuid((uid_t)id);
             snprintf(qual, sizeof qual, "%s", pw ? pw->pw_name : "");
-            if(!pw) snprintf(qual, sizeof qual, "%lu", (unsigned long)id);
+            if(!pw) snprintf(qual, sizeof qual, "%llu", (unsigned long long)id);
         } else if(tag == ACL_TAG_GROUP){
             struct group *gr = getgrgid((gid_t)id);
             snprintf(qual, sizeof qual, "%s", gr ? gr->gr_name : "");
-            if(!gr) snprintf(qual, sizeof qual, "%lu", (unsigned long)id);
+            if(!gr) snprintf(qual, sizeof qual, "%llu", (unsigned long long)id);
         }
         char line[128];
         int l = snprintf(line, sizeof line, "%s:%s:%c%c%c\n", kind, qual,
@@ -576,7 +576,7 @@ static int acl_set_text(const char *path, const char *key, const char *text){
         else if(!strcmp(tagname, "other") || !strcmp(tagname, "o")) tag = ACL_TAG_OTHER;
         else { errno = EINVAL; return -1; }
         if(tag == ACL_TAG_USER || tag == ACL_TAG_GROUP){
-            char *end; unsigned long v = strtoul(qual, &end, 10);
+            char *end; unsigned long long v = strtoull(qual, &end, 10);
             if(*qual && !*end) id = (uint32_t)v;
             else if(tag == ACL_TAG_USER){ struct passwd *pw = getpwnam(qual); if(!pw){ errno = EINVAL; return -1; } id = pw->pw_uid; }
             else { struct group *gr = getgrnam(qual); if(!gr){ errno = EINVAL; return -1; } id = gr->gr_gid; }
@@ -637,7 +637,7 @@ struct pax_xattr {
 struct pax_meta {
     struct pax_xattr *attrs, *attrs_tail;
     char *path, *linkpath, *uname, *gname;
-    unsigned long size, uid, gid;
+    unsigned long long size, uid, gid;
     time_t mtime;
     long mtime_nsec;   /* the mtime record's fraction, 0..999999999 */
     int has_size, has_mtime, has_uid, has_gid;
@@ -812,7 +812,7 @@ static int pax_restore_xattrs(int fd, const char *name, const struct pax_meta *m
    reported, unless QUIET, and the record ignored, so the member keeps its
    header's value: 1, or 0 with *OUT set. */
 static int pax_num_record(const char *key, size_t klen, const char *val, size_t vlen,
-                          unsigned long long max, unsigned long *out, int quiet){
+                          unsigned long long max, unsigned long long *out, int quiet){
     size_t i = vlen && val[0] == '-';
     unsigned long long v = 0;
     int over = 0, start = (int)i;
@@ -829,7 +829,7 @@ static int pax_num_record(const char *key, size_t klen, const char *val, size_t 
         if(!quiet) builtin_error("Extended header %.*s=%.*s is out of range 0..%llu", (int)klen, key, (int)vlen, val, max);
         return 1;
     }
-    *out = (unsigned long)v;
+    *out = (unsigned long long)v;
     return 0;
 }
 
@@ -840,7 +840,7 @@ static int pax_parse_records(const char *body, size_t len, struct pax_meta *m, i
     size_t pos = 0;
     int ignored = 0;
     while(pos < len && body[pos]){
-        char *e; errno = 0; unsigned long reclen = strtoul(body + pos, &e, 10);
+        char *e; errno = 0; unsigned long long reclen = strtoull(body + pos, &e, 10);
         if(errno || e == body + pos || *e != ' ' || reclen > len - pos || reclen <= (size_t)(e + 1 - (body + pos))){
             builtin_error("malformed pax extended header record");
             return -1;
@@ -861,7 +861,7 @@ static int pax_parse_records(const char *body, size_t len, struct pax_meta *m, i
             } else if(klen == 8 && !memcmp(kv, "linkpath", 8)){
                 if(pax_set_string(&m->linkpath, val, vlen) < 0) return -1;
             } else if(klen == 4 && !memcmp(kv, "size", 4)){
-                if(pax_num_record(kv, klen, val, vlen, LONG_MAX, &m->size, quiet)) ignored = 1;
+                if(pax_num_record(kv, klen, val, vlen, LLONG_MAX, &m->size, quiet)) ignored = 1;
                 else m->has_size = 1;
             } else if(klen == 5 && !memcmp(kv, "mtime", 5)){
                 char tmp[64]; if(vlen >= sizeof tmp) return -1;
@@ -869,7 +869,7 @@ static int pax_parse_records(const char *body, size_t len, struct pax_meta *m, i
                 if(pax_parse_time(tmp, &m->mtime, &m->mtime_nsec) < 0) return -1;
                 m->has_mtime = 1;
             } else if(klen == 3 && (!memcmp(kv, "uid", 3) || !memcmp(kv, "gid", 3))){
-                unsigned long *id = kv[0] == 'u' ? &m->uid : &m->gid;
+                unsigned long long *id = kv[0] == 'u' ? &m->uid : &m->gid;
                 if(pax_num_record(kv, klen, val, vlen, UINT32_MAX, id, quiet)) ignored = 1;
                 else if(kv[0] == 'u') m->has_uid = 1;
                 else m->has_gid = 1;
@@ -923,16 +923,16 @@ static int pax_parse_records(const char *body, size_t len, struct pax_meta *m, i
     return ignored;
 }
 
-static void trim_gnu_long_body(char *body, unsigned long sz){
+static void trim_gnu_long_body(char *body, unsigned long long sz){
     while(sz > 0 && (body[sz - 1] == '\0' || body[sz - 1] == '\n'))
         body[--sz] = '\0';
 }
 
-static int read_padded_body(FILE *f, unsigned long sz, char **out){
+static int read_padded_body(FILE *f, unsigned long long sz, char **out){
     char *body = calloc(sz + 1, 1);
     if(!body) return -1;
     if(sz && fread(body, 1, sz, f) != sz){ free(body); return -1; }
-    unsigned long pad = (512 - (sz % 512)) % 512;
+    unsigned long long pad = (512 - (sz % 512)) % 512;
     if(pad && skip_bytes(f, pad) < 0){ free(body); return -1; }
     *out = body; return 0;
 }
@@ -1050,12 +1050,12 @@ static void warn_future_timestamp(const char *name, time_t mtime){
 
 /* Ustar device numbers are octal ASCII, optionally padded with spaces or
    NUL. Reject malformed fields before a privileged filesystem operation. */
-static int pax_device_number(const unsigned char *s, size_t len, unsigned long *out){
-    unsigned long n = 0; int digits = 0, ended = 0;
+static int pax_device_number(const unsigned char *s, size_t len, unsigned long long *out){
+    unsigned long long n = 0; int digits = 0, ended = 0;
     for(size_t i = 0; i < len; i++){
         if(s[i] >= '0' && s[i] <= '7'){
-            if(ended || n > (ULONG_MAX - (unsigned long)(s[i] - '0')) / 8){ errno = EINVAL; return -1; }
-            n = n * 8 + (unsigned long)(s[i] - '0'); digits = 1;
+            if(ended || n > (ULLONG_MAX - (unsigned long long)(s[i] - '0')) / 8){ errno = EINVAL; return -1; }
+            n = n * 8 + (unsigned long long)(s[i] - '0'); digits = 1;
         } else if(s[i] == 0 || s[i] == ' '){
             if(digits || s[i] == 0) ended = 1;
         } else { errno = EINVAL; return -1; }
@@ -1088,10 +1088,10 @@ static int pax_device_replace(const char *path, mode_t mode, dev_t dev, time_t m
             close(dfd); dfd = next;
         }
     }
-    static unsigned long sequence;
+    static unsigned long long sequence;
     char tmp[80]; int made = 0, tfd = -1;
     for(unsigned i = 0; i < 128; i++){
-        snprintf(tmp, sizeof tmp, ".pax-node-%ld-%lu", (long)getpid(), ++sequence);
+        snprintf(tmp, sizeof tmp, ".pax-node-%ld-%llu", (long)getpid(), ++sequence);
         mode_t mask = umask(0);
         int r = mkdirat(dfd, tmp, 0700); saved = errno;
         umask(mask); errno = saved;
@@ -1269,9 +1269,9 @@ static char *tar_quote_colon(const char *name, int style){
    owner/group/size field starts 19 columns wide and only grows. */
 struct pax_meta;
 static void tar_verbose_line_to(FILE *out, const unsigned char *h, const struct pax_meta *eff, int typeflag, unsigned mode,
-                                unsigned long sz, time_t mtime, const char *name, const char *raw, const char *ln,
+                                unsigned long long sz, time_t mtime, const char *name, const char *raw, const char *ln,
                                 int *ugswidth);
-static void tar_verbose_line(const unsigned char *h, const struct pax_meta *eff, int typeflag, unsigned mode, unsigned long sz,
+static void tar_verbose_line(const unsigned char *h, const struct pax_meta *eff, int typeflag, unsigned mode, unsigned long long sz,
                              time_t mtime, const char *name, const char *raw, const char *ln, int *ugswidth){
     tar_verbose_line_to(tar_lis(), h, eff, typeflag, mode, sz, mtime, name, raw, ln, ugswidth);
 }
@@ -1283,7 +1283,7 @@ static int tar_list_numeric;
    name does not end in '/' gets one after the quoted name, so the test is
    on RAW (a quoting style's closing quote is not the name's end). */
 static void tar_verbose_line_to(FILE *out, const unsigned char *h, const struct pax_meta *eff, int typeflag, unsigned mode,
-                                unsigned long sz, time_t mtime, const char *name, const char *raw, const char *ln,
+                                unsigned long long sz, time_t mtime, const char *name, const char *raw, const char *ln,
                                 int *ugswidth){
     char perms[12], owner[288], group[288], size[64], when[64];
     perms[0] = typeflag == '5' ? 'd' : typeflag == '2' ? 'l' : typeflag == '3' ? 'c' :
@@ -1310,11 +1310,11 @@ static void tar_verbose_line_to(FILE *out, const unsigned char *h, const struct 
         if(eff && eff->gname) snprintf(group, sizeof group, "%s", eff->gname);
         else snprintf(group, sizeof group, "%.32s", (const char *)h+297);
     }
-    if(!owner[0]) snprintf(owner, sizeof owner, "%lu", eff && eff->has_uid ? eff->uid : octal((char *)h+108, 8));
-    if(!group[0]) snprintf(group, sizeof group, "%lu", eff && eff->has_gid ? eff->gid : octal((char *)h+116, 8));
+    if(!owner[0]) snprintf(owner, sizeof owner, "%llu", eff && eff->has_uid ? eff->uid : octal((char *)h+108, 8));
+    if(!group[0]) snprintf(group, sizeof group, "%llu", eff && eff->has_gid ? eff->gid : octal((char *)h+116, 8));
     if(typeflag == '3' || typeflag == '4')
-        snprintf(size, sizeof size, "%lu,%lu", octal((char *)h+329, 8), octal((char *)h+337, 8));
-    else snprintf(size, sizeof size, "%lu", sz);
+        snprintf(size, sizeof size, "%llu,%llu", octal((char *)h+329, 8), octal((char *)h+337, 8));
+    else snprintf(size, sizeof size, "%llu", sz);
     struct tm tm;
     struct bashos_pax_style *look = bashos_pax_style;
     if(!(look && look->utc ? gmtime_r : localtime_r)(&mtime, &tm) ||
@@ -1337,7 +1337,7 @@ static void tar_verbose_line_to(FILE *out, const unsigned char *h, const struct 
     if(typeflag == '2') fprintf(out, " -> %s", ln);
     else if(typeflag == '1') fprintf(out, " link to %s", ln);
     else if(typeflag == 'V') fputs("--Volume Header--", out);
-    else if(typeflag == 'M') fprintf(out, "--Continued at byte %lu--", octal((const char *)h + 369, 12));
+    else if(typeflag == 'M') fprintf(out, "--Continued at byte %llu--", octal((const char *)h + 369, 12));
     putc('\n', out);
     if(tar_list_level >= 2 && eff) tar_verbose_details(out, eff);
 }
@@ -1346,7 +1346,7 @@ static void tar_verbose_line_to(FILE *out, const unsigned char *h, const struct 
    owner and group (8 wide), size or device numbers, date, name, and
    " == TARGET" for a hard link or " -> TARGET" for a symbolic link. */
 static void pax_ls_line(const unsigned char *h, const struct pax_meta *eff, int typeflag, unsigned mode,
-                        unsigned long sz, time_t mtime, const char *name, const char *ln){
+                        unsigned long long sz, time_t mtime, const char *name, const char *ln){
     char perms[11], owner[80], group[80], when[32];
     perms[0] = typeflag == '5' ? 'd' : typeflag == '2' ? 'l' : typeflag == '3' ? 'c' :
                typeflag == '4' ? 'b' : typeflag == '6' ? 'p' : '-';
@@ -1360,8 +1360,8 @@ static void pax_ls_line(const unsigned char *h, const struct pax_meta *eff, int 
     else snprintf(owner, sizeof owner, "%.32s", (const char *)h+265);
     if(eff && eff->gname) snprintf(group, sizeof group, "%s", eff->gname);
     else snprintf(group, sizeof group, "%.32s", (const char *)h+297);
-    if(!owner[0]) snprintf(owner, sizeof owner, "%lu", eff && eff->has_uid ? (unsigned long)eff->uid : octal((char *)h+108, 8));
-    if(!group[0]) snprintf(group, sizeof group, "%lu", eff && eff->has_gid ? (unsigned long)eff->gid : octal((char *)h+116, 8));
+    if(!owner[0]) snprintf(owner, sizeof owner, "%llu", eff && eff->has_uid ? (unsigned long long)eff->uid : octal((char *)h+108, 8));
+    if(!group[0]) snprintf(group, sizeof group, "%llu", eff && eff->has_gid ? (unsigned long long)eff->gid : octal((char *)h+116, 8));
     /* A date within six months shows the time, an older or future one the year. */
     struct tm tm; time_t now = time(NULL);
     const char *fmt = (mtime > now - 15724800 && mtime <= now + 15724800) ? "%b %e %H:%M" : "%b %e  %Y";
@@ -1369,8 +1369,8 @@ static void pax_ls_line(const unsigned char *h, const struct pax_meta *eff, int 
         snprintf(when, sizeof when, "%lld", (long long)mtime);
     printf("%s %2u %-8s %-8s ", perms, typeflag == '5' || typeflag == '1' ? 2u : 1u, owner, group);
     if(typeflag == '3' || typeflag == '4')
-        printf("%4lu, %4lu ", octal((char *)h+329, 8), octal((char *)h+337, 8));
-    else printf("%9lu ", typeflag == '5' || typeflag == '1' || typeflag == '2' ? 0UL : sz);
+        printf("%4llu, %4llu ", octal((char *)h+329, 8), octal((char *)h+337, 8));
+    else printf("%9llu ", typeflag == '5' || typeflag == '1' || typeflag == '2' ? 0ULL : sz);
     printf("%s %s", when, name);
     if(typeflag == '1') printf(" == %s", ln);
     else if(typeflag == '2') printf(" -> %s", ln);
@@ -1399,8 +1399,8 @@ static void pax_member_owner(const unsigned char *h, const struct pax_meta *eff,
 static int pax_chown(const char *name, uid_t uid, gid_t gid,
                      const struct bashos_pax_read_options *options, int is_symlink){
     if((is_symlink ? lchown(name, uid, gid) : chown(name, uid, gid)) == 0) return 0;
-    builtin_error("%s: Cannot change ownership to uid %lu, gid %lu: %s", name,
-                  (unsigned long)uid, (unsigned long)gid, strerror(errno));
+    builtin_error("%s: Cannot change ownership to uid %llu, gid %llu: %s", name,
+                  (unsigned long long)uid, (unsigned long long)gid, strerror(errno));
     if(options->member_errors) ++*options->member_errors;
     return -1;
 }
@@ -1591,7 +1591,7 @@ static int sparse_map_from_record(const char *text, struct sparse_map *m){
 
 /* Format 1.0: the map heads the member body as decimal lines (count, then
    offset/size pairs), padded to a block. *USED is the bytes it took. */
-static int sparse_map_from_body(FILE *f, struct sparse_map *m, unsigned long *used){
+static int sparse_map_from_body(FILE *f, struct sparse_map *m, unsigned long long *used){
     char block[513]; unsigned long long nums[2]; int have = 0;
     long long count = -1;
     char digits[32]; size_t nd = 0;
@@ -1643,7 +1643,7 @@ static int sparse_map_from_gnu_header(FILE *f, const unsigned char *h, struct sp
 
 /* Write a sparse member's segments (DATA bytes in F) to O; a seekable O
    gets holes, a pipe gets zeros. Returns 0, or -1 on a short archive. */
-static int sparse_write(FILE *f, FILE *o, const struct sparse_map *m, unsigned long data,
+static int sparse_write(FILE *f, FILE *o, const struct sparse_map *m, unsigned long long data,
                         unsigned long long realsize){
     struct stat ost;
     int seekable = fstat(fileno(o), &ost) == 0 && S_ISREG(ost.st_mode);
@@ -1663,7 +1663,7 @@ static int sparse_write(FILE *f, FILE *o, const struct sparse_map *m, unsigned l
             if(fwrite(buf, 1, got, o) != got) return -1;
             left -= got;
         }
-        data -= (unsigned long)g->len;
+        data -= (unsigned long long)g->len;
         pos = g->off + g->len;
     }
     if(data && skip_bytes(f, data) < 0) return -1;
@@ -1680,7 +1680,7 @@ static int pax_read_saw_ext;   /* a pax extended header was read */
 static int pax_to_command(FILE *f, const struct bashos_pax_read_options *options, const char *name,
                           const unsigned char *h, const struct pax_meta *eff, unsigned mode,
                           unsigned long long realsize, time_t mtime, const struct sparse_map *map,
-                          unsigned long data){
+                          unsigned long long data){
     int p[2];
     if(pipe(p) < 0){ builtin_error("pipe: %s", strerror(errno)); return -1; }
     bos_child_wait child_wait;
@@ -1714,8 +1714,8 @@ static int pax_to_command(FILE *f, const struct bashos_pax_read_options *options
         PUT("TAR_REALNAME=%s", name);
         PUT("TAR_UNAME=%s", eff->uname ? eff->uname : uname);
         PUT("TAR_GNAME=%s", eff->gname ? eff->gname : gname);
-        PUT("TAR_UID=%lu", eff->has_uid ? eff->uid : octal((const char *)h + 108, 8));
-        PUT("TAR_GID=%lu", eff->has_gid ? eff->gid : octal((const char *)h + 116, 8));
+        PUT("TAR_UID=%llu", eff->has_uid ? eff->uid : octal((const char *)h + 108, 8));
+        PUT("TAR_GID=%llu", eff->has_gid ? eff->gid : octal((const char *)h + 116, 8));
         PUT("TAR_SIZE=%llu", realsize);
         if(eff->has_mtime && eff->mtime_nsec){
             /* GNU appends the nanoseconds, trailing zeros dropped. */
@@ -1745,7 +1745,7 @@ static int pax_to_command(FILE *f, const struct bashos_pax_read_options *options
     if(o){
         if(map){ if(sparse_write(f, o, map, data, realsize) < 0) bad = 2; }
         else {
-            unsigned char buf[16384]; unsigned long left = data;
+            unsigned char buf[16384]; unsigned long long left = data;
             while(left){
                 size_t want = left > sizeof buf ? sizeof buf : (size_t)left;
                 size_t got = fread(buf, 1, want, f);
@@ -1819,8 +1819,8 @@ static int pax_dumpdir_differs(const char *dir, const char *dd, size_t len,
    F after the member. Returns 0, or -1 when the archive is truncated. */
 static int pax_compare_member(FILE *f, const struct bashos_pax_read_options *options, const char *name,
                               const unsigned char *h, const struct pax_meta *eff, int typeflag,
-                              unsigned mode, time_t mtime, unsigned long sz, unsigned long long realsize,
-                              const char *ln, long body_padded, int sparse){
+                              unsigned mode, time_t mtime, unsigned long long sz, unsigned long long realsize,
+                              const char *ln, long long body_padded, int sparse){
     char shown[4096];
     snprintf(shown, sizeof shown, "%s", name);
     size_t sl = strlen(shown);
@@ -1868,7 +1868,7 @@ static int pax_compare_member(FILE *f, const struct bashos_pax_read_options *opt
             else if(r) PAX_DIFF("Contents differ");
         }
         if(typeflag == '3' || typeflag == '4'){
-            unsigned long maj = 0, mnr = 0;
+            unsigned long long maj = 0, mnr = 0;
             pax_device_number(h+329, 8, &maj); pax_device_number(h+337, 8, &mnr);
             if(major(st.st_rdev) != maj || minor(st.st_rdev) != mnr) PAX_DIFF("Device number differs");
         }
@@ -1890,7 +1890,7 @@ static int pax_compare_member(FILE *f, const struct bashos_pax_read_options *opt
         FILE *in = fopen(shown, "rb");
         if(!in){ builtin_error("%s: Warning: Cannot open: %s", label, strerror(errno)); differs++; break; }
         unsigned char a[16384], b[16384];
-        unsigned long left = sz;
+        unsigned long long left = sz;
         int same = 1;
         while(left){
             size_t want = left > sizeof a ? sizeof a : (size_t)left;
@@ -2054,16 +2054,16 @@ static void pax_list_dumpdir(const char *dd, size_t len){
     putchar('\n');
 }
 
-struct pax_id_list { unsigned long *ids; size_t count; };
+struct pax_id_list { unsigned long long *ids; size_t count; };
 struct pax_owner_filter { struct pax_id_list users, groups; };
 
 static int pax_add_id(struct pax_owner_filter *filter, int user, const char *value){
     struct pax_id_list *list = user ? &filter->users : &filter->groups;
-    unsigned long id;
+    unsigned long long id;
     if(value[0] == '#'){
         char *end;
         errno = 0;
-        id = strtoul(value + 1, &end, 0);
+        id = strtoull(value + 1, &end, 0);
         if(errno || end == value + 1 || *end || id > UINT_MAX) goto invalid;
     } else {
         if(value[0] == '\\' && value[1] == '#') value++;
@@ -2077,7 +2077,7 @@ static int pax_add_id(struct pax_owner_filter *filter, int user, const char *val
             id = gr->gr_gid;
         }
     }
-    unsigned long *ids = realloc(list->ids, (list->count + 1) * sizeof *ids);
+    unsigned long long *ids = realloc(list->ids, (list->count + 1) * sizeof *ids);
     if(!ids){ builtin_error("out of memory"); return -1; }
     list->ids = ids; ids[list->count++] = id;
     return 0;
@@ -2086,12 +2086,12 @@ invalid:
     return -1;
 }
 
-static int pax_id_matches(const struct pax_id_list *list, unsigned long id){
+static int pax_id_matches(const struct pax_id_list *list, unsigned long long id){
     for(size_t i = 0; i < list->count; i++) if(list->ids[i] == id) return 1;
     return !list->count;
 }
 
-static int pax_owner_matches(const struct pax_owner_filter *filter, unsigned long uid, unsigned long gid){
+static int pax_owner_matches(const struct pax_owner_filter *filter, unsigned long long uid, unsigned long long gid){
     return !filter || (pax_id_matches(&filter->users, uid) && pax_id_matches(&filter->groups, gid));
 }
 
@@ -2163,7 +2163,7 @@ static int tar_member_matches(const struct bashos_pax_read_options *o, const cha
 
 /* --occurrence=N: count member I's matches; only the Nth one selects. What
    lies below a directory goes with the directory and is not counted. */
-static int occurrence_hit(const struct bashos_pax_read_options *options, unsigned long *seen, size_t i,
+static int occurrence_hit(const struct bashos_pax_read_options *options, unsigned long long *seen, size_t i,
                           const char *name, int wild){
     const char *want = options->members[i];
     size_t nl = strlen(name), wl = strlen(want);
@@ -2184,7 +2184,7 @@ static int occurrence_hit(const struct bashos_pax_read_options *options, unsigne
    that of the block after the first. With --occurrence GNU stops reading,
    before the marker, once every operand has been found. */
 static void tar_check_end_marker(FILE *f, off_t origin, const struct bashos_pax_read_options *options,
-                                 const unsigned long *seen){
+                                 const unsigned long long *seen){
     unsigned char next[512];
     int reading = !options->occurrence || !options->count;
     for(size_t i = 0; i < options->count && !reading; i++) reading = seen[i] < options->occurrence;
@@ -2281,7 +2281,7 @@ static char *pax_label_record(const char *body, size_t len){
     static const char key[] = "GNU.volume.label=";
     for(size_t at = 0; at < len; ){
         char *end;
-        unsigned long n = strtoul(body + at, &end, 10);
+        unsigned long long n = strtoull(body + at, &end, 10);
         size_t head = (size_t)(end - (body + at)) + 1;
         if(*end != ' ' || n <= head || n > len - at) break;
         if(n - head > sizeof key - 1 && !memcmp(end + 1, key, sizeof key - 1))
@@ -2361,7 +2361,7 @@ static int remember_archived(struct bashos_pax_write_context *ctx, const char *n
 /* The bytes since the preceding member (including any local PAX or GNU
    long-name records) travel with this member. Bound the seek by the size
    of the locked file, even for sparse and very large members. */
-static int pax_scan_member(FILE *f, struct bashos_pax_scan *s, long padded, int drop){
+static int pax_scan_member(FILE *f, struct bashos_pax_scan *s, long long padded, int drop){
     off_t pos = ftello(f);
     if(pos < 0 || pos > s->size || padded > s->size - pos){
         pax_truncated(NULL);
@@ -2517,7 +2517,7 @@ static void tar_label_missing(const char *label){
    names it. */
 static int tar_volume_label(const struct bashos_pax_read_options *options, const char *label,
                             const unsigned char *h, time_t mtime, long long block, unsigned char *found,
-                            unsigned long *seen, int *ugswidth, int *checked){
+                            unsigned long long *seen, int *ugswidth, int *checked){
     struct bashos_pax_style *look = bashos_pax_style;
     size_t bare = strlen(label);
     if(look->volumes){
@@ -2562,10 +2562,10 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
     mode_t mask = umask(0); umask(mask);
     unsigned char *found = calloc(options->count ? options->count : 1, 1);
     char **under = options->first_match ? calloc(options->count ? options->count : 1, sizeof *under) : NULL;
-    unsigned long *seen = calloc(options->count ? options->count : 1, sizeof *seen);
+    unsigned long long *seen = calloc(options->count ? options->count : 1, sizeof *seen);
     if(!seen){ free(found); free(under); builtin_error("out of memory"); return 1; }
     if(!found || (options->first_match && !under)){ free(found); free(under); builtin_error("out of memory"); return 1; }
-    unsigned long members = 0;
+    unsigned long long members = 0;
     unsigned char h[512]; int rc=EXECUTION_SUCCESS; int zero_seen=0;
     struct pax_meta global = {0}, local = {0};
     struct pax_delayed_list dirs = {0};
@@ -2687,8 +2687,8 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         headers++;
 
         char hdrname[257]; name_from_hdr(hdrname, h);
-        unsigned long sz = octal((char*)h+124,12);
-        if(sz > (unsigned long)LONG_MAX - 511UL){
+        unsigned long long sz = octal((char*)h+124,12);
+        if(sz > (unsigned long long)LLONG_MAX - 511ULL){
             builtin_error("%s: member size out of range", hdrname);
             rc = EXECUTION_FAILURE; break;
         }
@@ -2698,7 +2698,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         /* v7 marks directories only by the trailing '/'. */
         if(v7 && typeflag == '0' && hdrname[0] && hdrname[strlen(hdrname)-1] == '/') typeflag = '5';
         char linkname[101]; memcpy(linkname, h+157, 100); linkname[100]=0;
-        long body_padded = ((long)sz+511L)/512L*512L;
+        long long body_padded = ((long long)sz+511)/512*512;
         int has_body = (typeflag=='0' || typeflag=='\0' || typeflag=='7');
 
         if(scan && (typeflag == 'x' || typeflag == 'g' || typeflag == 'L' || typeflag == 'K'))
@@ -2778,8 +2778,8 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         const char *name = eff.path ? eff.path : hdrname;
         const char *ln = eff.linkpath ? eff.linkpath : linkname;
         const char *unstripped_link = ln;
-        if(eff.has_size){ if(eff.size > (unsigned long)LONG_MAX - 1024UL){ builtin_error("%s: member size out of range", name); rc = EXECUTION_FAILURE; pax_meta_free(&eff); break; }
-            sz = eff.size; body_padded = ((long)sz+511L)/512L*512L; has_body = (typeflag=='0' || typeflag=='\0' || typeflag=='7'); }
+        if(eff.has_size){ if(eff.size > (unsigned long long)LLONG_MAX - 1024ULL){ builtin_error("%s: member size out of range", name); rc = EXECUTION_FAILURE; pax_meta_free(&eff); break; }
+            sz = eff.size; body_padded = ((long long)sz+511)/512*512; has_body = (typeflag=='0' || typeflag=='\0' || typeflag=='7'); }
         long mtime_ns = 0;
         if(eff.has_mtime){ mtime = eff.mtime; mtime_ns = eff.mtime_nsec; }
         /* -tv shows a negative time with a fraction rounded toward zero
@@ -2788,7 +2788,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         if(eff.typeflag){ typeflag = eff.typeflag; has_body = (typeflag=='0' || typeflag=='\0' || typeflag=='7'); }
         /* GNU incremental archives: a 'D' member is a directory whose body is
            its dumpdir; a directory with a GNU.dumpdir record is the same. */
-        unsigned long dumpdir_size = 0;
+        unsigned long long dumpdir_size = 0;
         if(typeflag == 'D'){
             char *body = NULL;
             if(read_padded_body(f, sz, &body) < 0){
@@ -2973,7 +2973,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             if(verbose > 1 && options->verify) {
                 char *qn = tar_quote(name, options->quoting), *ql = tar_quote(ln, options->quoting);
                 if(!qn || !ql){ free(qn); free(ql); free(smap.v); pax_meta_free(&eff); builtin_error("out of memory"); rc = 1; break; }
-                tar_verbose_line(h, &eff, typeflag, mode, (unsigned long)realsize, shown_mtime, qn, name, ql, &ugswidth);
+                tar_verbose_line(h, &eff, typeflag, mode, (unsigned long long)realsize, shown_mtime, qn, name, ql, &ugswidth);
                 free(qn); free(ql);
             } else if(verbose) fprintf(tar_lis(), "%s%s\n", name, typeflag == '5' && *name && name[strlen(name)-1] != '/' ? "/" : "");
             if(options->tar_mode && !options->absolute_names){
@@ -3004,16 +3004,16 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                 char *qn = tar_quote(name, options->quoting), *ql = tar_quote(ln, options->quoting);
                 if(!qn || !ql){ free(qn); free(ql); free(smap.v); pax_meta_free(&eff); builtin_error("out of memory"); rc = 1; break; }
                 tar_block(tar_lis(), block);
-                if(verbose) tar_verbose_line(h, &eff, typeflag, mode, (unsigned long)realsize, shown_mtime, qn, name, ql, &ugswidth);
+                if(verbose) tar_verbose_line(h, &eff, typeflag, mode, (unsigned long long)realsize, shown_mtime, qn, name, ql, &ugswidth);
                 else fprintf(tar_lis(), "%s%s\n", qn, typeflag == '5' && name[strlen(name)-1] != '/' ? "/" : "");
                 free(qn); free(ql);
             }
             else if(verbose && options->pax_mode)
-                pax_ls_line(h, &eff, typeflag, mode, (unsigned long)realsize, mtime, name, ln);
+                pax_ls_line(h, &eff, typeflag, mode, (unsigned long long)realsize, mtime, name, ln);
             else if(verbose && (typeflag == '3' || typeflag == '4'))
-                printf("%c %06o %lu,%lu %s\n", typeflag, mode,
+                printf("%c %06o %llu,%llu %s\n", typeflag, mode,
                        octal((char *)h+329, 8), octal((char *)h+337, 8), name);
-            else if(verbose) printf("%c %06o %lu %s\n", typeflag, mode, (unsigned long)realsize, name);
+            else if(verbose) printf("%c %06o %llu %s\n", typeflag, mode, (unsigned long long)realsize, name);
             else printf("%s%s\n", name, options->tar_mode && typeflag == '5' && name[strlen(name)-1] != '/' ? "/" : "");
             if(options->incremental && verbose > 1 && typeflag == '5' && eff.dumpdir)
                 pax_list_dumpdir(eff.dumpdir, eff.dumpdir_len);
@@ -3064,7 +3064,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                 if(options->to_stdout) fflush(stdout);
                 FILE *vout = look && look->out ? look->out : options->to_stdout ? stderr : stdout;
                 tar_block(vout, block + 1);
-                if(verbose > 1) tar_verbose_line_to(vout, h, &eff, typeflag, mode, (unsigned long)realsize, shown_mtime, qn, shown, ql, &ugswidth);
+                if(verbose > 1) tar_verbose_line_to(vout, h, &eff, typeflag, mode, (unsigned long long)realsize, shown_mtime, qn, shown, ql, &ugswidth);
                 else fprintf(vout, "%s%s\n", qn, typeflag == '5' && *shown && shown[strlen(shown)-1] != '/' ? "/" : "");
                 if(!options->to_stdout) fflush(vout);
             }
@@ -3097,14 +3097,14 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             continue;
         }
         if(options->tar_mode && !options->preserve && !options->to_command) mode &= ~mask;
-        unsigned long map_bytes = 0;
+        unsigned long long map_bytes = 0;
         if(sparse == 2 && has_body){
             if(sparse_map_from_body(f, &smap, &map_bytes) < 0 || map_bytes > sz){
                 builtin_error("%s: malformed sparse map", name); rc = EXECUTION_FAILURE;
                 free(smap.v); pax_meta_free(&eff); break;
             }
             sparse = 1;
-            body_padded -= (long)map_bytes;
+            body_padded -= (long long)map_bytes;
         }
         off_t body_at = options->tar_mode ? ftello(f) : 0;
         if(options->to_stdout && sparse && has_body){
@@ -3129,7 +3129,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             continue;
         }
         if(options->to_stdout){
-            unsigned char data[16384]; unsigned long left = sz;
+            unsigned char data[16384]; unsigned long long left = sz;
             /* tar -O: a write error is GNU tar's "NAME: Cannot write: REASON"
                for this member; the rest of its data is read past and the
                next member is tried. pax stops at it. */
@@ -3384,7 +3384,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             break;
         }
         case '3': case '4': {
-            unsigned long devmajor = 0, devminor = 0;
+            unsigned long long devmajor = 0, devminor = 0;
             int result = -1;
             if(pax_device_number(h+329, 8, &devmajor) == 0 &&
                pax_device_number(h+337, 8, &devminor) == 0){
@@ -3473,7 +3473,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                 rc = EXECUTION_FAILURE;
                 skip_bytes(f, body_padded); break;
             }
-            unsigned long left = sparse ? 0 : sz; unsigned char buf[4096]; int short_body = 0;
+            unsigned long long left = sparse ? 0 : sz; unsigned char buf[4096]; int short_body = 0;
             /* tar: one "NAME: Cannot write: REASON" (GNU tar's) for the
                member, whose remaining data is then read past. */
             int werr = 0, said = 0;
@@ -3509,7 +3509,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                 builtin_error("%s: Cannot write: %s", name, strerror(werr));
                 if(options->member_errors) ++*options->member_errors;
             }
-            unsigned long pad = (512 - (sz % 512)) % 512;
+            unsigned long long pad = (512 - (sz % 512)) % 512;
             /* tar: the member's last block must be whole (GNU tar reads blocks). */
             if(options->tar_mode && !short_body && pad && skip_bytes(f, pad) < 0) short_body = 1;
             if(options->tar_mode) pad = 0;
@@ -3569,7 +3569,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                                        pos < 0 ? 0 : ((unsigned long long)pos + 10239) / 10240 * 10240;
             if(options->archive_size && nread > options->archive_size - 1) nread = options->archive_size - 1;
             fflush(stdout);
-            fprintf(stderr, "%s: %s vol 1, %lu files, %llu bytes read, 0 bytes written.\n",
+            fprintf(stderr, "%s: %s vol 1, %llu files, %llu bytes read, 0 bytes written.\n",
                     this_command_name, options->format_name ? options->format_name : "ustar", members, nread);
         }
         if(look && look->backup_from) tar_backup_undo(options->verbose > 0);
@@ -3673,21 +3673,21 @@ static int write_header(FILE *out, const char *path, const struct stat *st, char
     if(hdr_format == BASHOS_PAX_FMT_OLDGNU) h[99] = 0;
     int v7 = hdr_format == BASHOS_PAX_FMT_V7, gnu = hdr_format == BASHOS_PAX_FMT_GNU || hdr_format == BASHOS_PAX_FMT_OLDGNU;
 
-    unsigned long body_size = (typeflag=='0' || typeflag=='x' || typeflag=='g' || typeflag=='L' || typeflag=='K' || typeflag=='D' || typeflag=='S') ? (unsigned long)st->st_size : 0UL;
-    put_octal((char*)h+100, 8, (unsigned long)(st->st_mode & 07777));
+    unsigned long long body_size = (typeflag=='0' || typeflag=='x' || typeflag=='g' || typeflag=='L' || typeflag=='K' || typeflag=='D' || typeflag=='S') ? (unsigned long long)st->st_size : 0ULL;
+    put_octal((char*)h+100, 8, (unsigned long long)(st->st_mode & 07777));
     /* GNU format stores an id over 7 octal digits in base-256, as GNU tar
        does; the others clamp it after a pax uid=/gid= record. */
     int zero = hdr_posix && hdr_format == BASHOS_PAX_FMT_DEFAULT;
-    if(gnu && (unsigned long)st->st_uid > 07777777UL) put_base256(h+108, 8, (unsigned long)st->st_uid);
-    else put_octal((char*)h+108, 8, zero && (unsigned long)st->st_uid > 07777777UL ? 0UL : (unsigned long)st->st_uid);
-    if(gnu && (unsigned long)st->st_gid > 07777777UL) put_base256(h+116, 8, (unsigned long)st->st_gid);
-    else put_octal((char*)h+116, 8, zero && (unsigned long)st->st_gid > 07777777UL ? 0UL : (unsigned long)st->st_gid);
+    if(gnu && (unsigned long long)st->st_uid > 07777777ULL) put_base256(h+108, 8, (unsigned long long)st->st_uid);
+    else put_octal((char*)h+108, 8, zero && (unsigned long long)st->st_uid > 07777777ULL ? 0ULL : (unsigned long long)st->st_uid);
+    if(gnu && (unsigned long long)st->st_gid > 07777777ULL) put_base256(h+116, 8, (unsigned long long)st->st_gid);
+    else put_octal((char*)h+116, 8, zero && (unsigned long long)st->st_gid > 07777777ULL ? 0ULL : (unsigned long long)st->st_gid);
     if(gnu){
         put_gnu_number(h+124, 12, (long long)body_size);
         put_gnu_number(h+136, 12, (long long)st->st_mtime);
     } else {
-    put_octal((char*)h+124, 12, zero && body_size > 077777777777UL ? 0UL : body_size);
-    put_octal((char*)h+136, 12, zero && (st->st_mtime < 0 || (unsigned long long)st->st_mtime > 077777777777ULL) ? 0UL : (unsigned long)st->st_mtime);
+    put_octal((char*)h+124, 12, zero && body_size > 077777777777ULL ? 0ULL : body_size);
+    put_octal((char*)h+136, 12, zero && (st->st_mtime < 0 || (unsigned long long)st->st_mtime > 077777777777ULL) ? 0ULL : (unsigned long long)st->st_mtime);
     }
     memset(h+148, ' ', 8);
     h[156] = v7 && typeflag == '0' ? '\0' : typeflag;   /* v7: regular files have no type */
@@ -3698,8 +3698,8 @@ static int write_header(FILE *out, const char *path, const struct stat *st, char
         memcpy(h+157, linktarget, llen);
     }
     if(typeflag == '3' || typeflag == '4'){
-        unsigned long maj = major(st->st_rdev), min = minor(st->st_rdev);
-        if(maj > 07777777UL || min > 07777777UL){
+        unsigned long long maj = major(st->st_rdev), min = minor(st->st_rdev);
+        if(maj > 07777777ULL || min > 07777777ULL){
             builtin_error("%s: device number too large for ustar", path); return -1;
         }
         put_octal((char *)h+329, 8, maj); put_octal((char *)h+337, 8, min);
@@ -3874,7 +3874,7 @@ static void filter_pax_records(const struct pax_keyword *rules, char *body, size
     size_t kept = 0;
     for(size_t pos = 0; pos < *len; ){
         char *space;
-        size_t n = strtoul(body + pos, &space, 10);
+        size_t n = strtoull(body + pos, &space, 10);
         char *key = space + 1, *eq = memchr(key, '=', n - (key - (body + pos)));
         *eq = 0;
         const struct pax_keyword *r = rules;
@@ -3890,7 +3890,7 @@ static void filter_pax_records(const struct pax_keyword *rules, char *body, size
 /* GNU tar's header name template: %d the member's directory, %f its base
    name, %p the process id, %n the global header's number, %% a '%'.
    A directory's trailing '/' is not part of either ("d/" is ./d). */
-static void pax_header_name(char *out, size_t size, const char *fmt, const char *full, unsigned long seq){
+static void pax_header_name(char *out, size_t size, const char *fmt, const char *full, unsigned long long seq){
     char name[4096];
     snprintf(name, sizeof name, "%s", full);
     size_t nl = strlen(name);
@@ -3904,7 +3904,7 @@ static void pax_header_name(char *out, size_t size, const char *fmt, const char 
             case 'd': if(slash){ add = name; alen = (size_t)(slash - name); } else { add = "."; alen = 1; } break;
             case 'f': add = slash ? slash + 1 : name; alen = strlen(add); break;
             case 'p': snprintf(buf, sizeof buf, "%ld", (long)getpid()); add = buf; alen = strlen(buf); break;
-            case 'n': snprintf(buf, sizeof buf, "%lu", seq); add = buf; alen = strlen(buf); break;
+            case 'n': snprintf(buf, sizeof buf, "%llu", seq); add = buf; alen = strlen(buf); break;
             case '%': add = "%"; alen = 1; break;
             default: buf[0] = '%'; buf[1] = *p; add = buf; alen = 2; break;
             }
@@ -3925,7 +3925,7 @@ static size_t unsafe_prefix_len(const char *name, int *dotdot);
    as ORIG: %d is ORIG's directory (dir_name), made safe as a member name
    is unless ABSOLUTE (-P); %f is its last component, trailing slashes and
    all; %p, %n and %% as above. Trailing slashes of the result go. */
-static void gnu_xhdr_name(char *out, size_t size, const char *fmt, const char *orig, int absolute, unsigned long seq){
+static void gnu_xhdr_name(char *out, size_t size, const char *fmt, const char *orig, int absolute, unsigned long long seq){
     /* last_component: after the last run of slashes followed by a byte. */
     const char *base = orig;
     int was_slash = 0;
@@ -3955,7 +3955,7 @@ static void gnu_xhdr_name(char *out, size_t size, const char *fmt, const char *o
             case 'd': add = d; alen = strlen(d); break;
             case 'f': add = base; alen = strlen(base); break;
             case 'p': snprintf(buf, sizeof buf, "%ld", (long)getpid()); add = buf; alen = strlen(buf); break;
-            case 'n': snprintf(buf, sizeof buf, "%lu", seq); add = buf; alen = strlen(buf); break;
+            case 'n': snprintf(buf, sizeof buf, "%llu", seq); add = buf; alen = strlen(buf); break;
             case '%': add = "%"; alen = 1; break;
             default: buf[0] = '%'; buf[1] = *p; add = buf; alen = 2; break;
             }
@@ -4006,8 +4006,8 @@ static int write_pax_ext_n(struct bashos_pax_write_context *ctx, FILE *out, cons
     if(!extra || times_len > extra_len) times_len = 0;
     if(linktarget && append_pax_record(&body, &len, &cap, "linkpath", linktarget) < 0){ free(body); return -1; }
     if(want_path && append_pax_record(&body, &len, &cap, "path", name) < 0){ free(body); return -1; }
-    if(numext & PAX_EXT_UID){ snprintf(num, sizeof num, "%lu", (unsigned long)st->st_uid); if(append_pax_record(&body, &len, &cap, "uid", num) < 0){ free(body); return -1; } }
-    if(numext & PAX_EXT_GID){ snprintf(num, sizeof num, "%lu", (unsigned long)st->st_gid); if(append_pax_record(&body, &len, &cap, "gid", num) < 0){ free(body); return -1; } }
+    if(numext & PAX_EXT_UID){ snprintf(num, sizeof num, "%llu", (unsigned long long)st->st_uid); if(append_pax_record(&body, &len, &cap, "uid", num) < 0){ free(body); return -1; } }
+    if(numext & PAX_EXT_GID){ snprintf(num, sizeof num, "%llu", (unsigned long long)st->st_gid); if(append_pax_record(&body, &len, &cap, "gid", num) < 0){ free(body); return -1; } }
     if(numext & PAX_EXT_SIZE){ snprintf(num, sizeof num, "%llu", (unsigned long long)st->st_size); if(append_pax_record(&body, &len, &cap, "size", num) < 0){ free(body); return -1; } }
     if(numext & PAX_EXT_MTIME){ snprintf(num, sizeof num, "%lld", (long long)st->st_mtime); if(append_pax_record(&body, &len, &cap, "mtime", num) < 0){ free(body); return -1; } }
     if(times_len && append_bytes(&body, &len, &cap, extra, times_len) < 0){ free(body); return -1; }
@@ -4138,7 +4138,7 @@ struct bashos_pax_hardlink {
     ino_t inode;
     char *path;
     nlink_t links, stored;                 /* tar -l: how many there are, and in the archive */
-    unsigned long order;
+    unsigned long long order;
     struct bashos_pax_hardlink *next;
 };
 
@@ -4579,7 +4579,7 @@ static int map_uid(const char *s, int numeric, uid_t *id){
         if(!*s || s[strspn(s, "0123456789")]) return -1;
         char *end;
         errno = 0;
-        unsigned long n = strtoul(s, &end, 10);
+        unsigned long long n = strtoull(s, &end, 10);
         if(errno || *end || (uid_t)n != n) return -1;
         *id = (uid_t)n;
     } else {
@@ -4786,7 +4786,7 @@ static int write_member_any(FILE *out, const char *path, struct bashos_pax_write
         if(name != arc && !renamed) rc = 1;
         else {
             size_t first = ctx->nstored;
-            unsigned long written = ctx->written;
+            unsigned long long written = ctx->written;
             unsigned changed = ctx->changed;
             struct stat seen = st;
             rc = write_member_named(out, path, renamed ? renamed : arc, &st, ctx);
@@ -4873,19 +4873,19 @@ static void tar_create_verbose(struct bashos_pax_write_context *ctx, const char 
     /* A file already stored under another name goes in as a link to it. */
     const struct bashos_pax_hardlink *stored = S_ISREG(st->st_mode) ? stored_hardlink(ctx, st) : NULL;
     char *ql = tar_quote(stored ? stored->path : target, ctx->quoting);
-    snprintf((char *)fh + 108, 8, "%07lo", (unsigned long)st->st_uid & 07777777);
-    snprintf((char *)fh + 116, 8, "%07lo", (unsigned long)st->st_gid & 07777777);
+    snprintf((char *)fh + 108, 8, "%07lo", (unsigned long long)st->st_uid & 07777777);
+    snprintf((char *)fh + 116, 8, "%07lo", (unsigned long long)st->st_gid & 07777777);
     if(hdr_uname) snprintf((char *)fh + 265, 32, "%s", hdr_uname);
     if(hdr_gname) snprintf((char *)fh + 297, 32, "%s", hdr_gname);
-    snprintf((char *)fh + 329, 8, "%07lo", (unsigned long)major(st->st_rdev) & 07777777);
-    snprintf((char *)fh + 337, 8, "%07lo", (unsigned long)minor(st->st_rdev) & 07777777);
+    snprintf((char *)fh + 329, 8, "%07lo", (unsigned long long)major(st->st_rdev) & 07777777);
+    snprintf((char *)fh + 337, 8, "%07lo", (unsigned long long)minor(st->st_rdev) & 07777777);
     int type = dir ? '5' : S_ISLNK(st->st_mode) ? '2' : S_ISCHR(st->st_mode) ? '3' :
                S_ISBLK(st->st_mode) ? '4' : S_ISFIFO(st->st_mode) ? '6' : stored ? '1' : '0';
-    unsigned long size = type == '0' ? (unsigned long)st->st_size : 0;
+    unsigned long long size = type == '0' ? (unsigned long long)st->st_size : 0;
     /* The ids and names in full, as the archive's records keep them. */
     struct pax_meta m = {0};
     m.has_mtime = 1; m.mtime_nsec = file->st_mtim.tv_nsec;
-    m.uid = (unsigned long)st->st_uid; m.gid = (unsigned long)st->st_gid; m.has_uid = m.has_gid = 1;
+    m.uid = (unsigned long long)st->st_uid; m.gid = (unsigned long long)st->st_gid; m.has_uid = m.has_gid = 1;
     if(hdr_uname && *hdr_uname) m.uname = (char *)hdr_uname;
     if(hdr_gname && *hdr_gname) m.gname = (char *)hdr_gname;
     tar_verbose_line_to(ctx->verbose_out, fh, &m, type, (unsigned)st->st_mode & 07777, size, mtime,
@@ -5018,8 +5018,8 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
 
     /* --format=ustar has no room for a bigger id: GNU's error, not dumped. */
     if(ctx->strict_ustar && fmt == BASHOS_PAX_FMT_DEFAULT && !skip_header && (numext & (PAX_EXT_UID | PAX_EXT_GID))){
-        if(numext & PAX_EXT_UID) builtin_error("value %lu out of uid_t range 0..%lu", (unsigned long)st.st_uid, 07777777UL);
-        else builtin_error("value %lu out of gid_t range 0..%lu", (unsigned long)st.st_gid, 07777777UL);
+        if(numext & PAX_EXT_UID) builtin_error("value %llu out of uid_t range 0..%llu", (unsigned long long)st.st_uid, 07777777ULL);
+        else builtin_error("value %llu out of gid_t range 0..%llu", (unsigned long long)st.st_gid, 07777777ULL);
         free(extra); return 1;
     }
     if((ctx->strict_ustar || (ctx->tar_words && fmt == BASHOS_PAX_FMT_V7)) && !skip_header && (numext & PAX_EXT_MTIME)){
@@ -5281,8 +5281,8 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         snprintf(num, sizeof num, "%llu", (unsigned long long)st.st_size);
         char major[24] = "1", minor[24] = "0";
         if(ctx->sparse_set){
-            snprintf(major, sizeof major, "%lu", ctx->sparse_major);
-            snprintf(minor, sizeof minor, "%lu", ctx->sparse_minor);
+            snprintf(major, sizeof major, "%llu", ctx->sparse_major);
+            snprintf(minor, sizeof minor, "%llu", ctx->sparse_minor);
         }
         failed |= append_pax_record(&recs, &rl, &rcap, "GNU.sparse.major", major) < 0 ||
                   append_pax_record(&recs, &rl, &rcap, "GNU.sparse.minor", minor) < 0 ||
@@ -5330,7 +5330,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
                 remaining -= (off_t)r;
             }
             if(!failed){
-                long pad = (512 - ((long)st.st_size % 512)) % 512;
+                long pad = (512 - (long)(st.st_size % 512)) % 512;
                 for(long i = 0; i < pad; i++) fputc(0, out);
             }
         }
@@ -5470,7 +5470,7 @@ static int pax_norm_parse(const char *v){
         else if(!strcmp(n, "verb") || !strcmp(n, "debug") || !strcmp(n, "lncp") || !strcmp(n, "numid") ||
                 !strcmp(n, "gslash") || !strcmp(n, "set_ugid")) f = 0;
         else if(!off && isdigit((unsigned char)*n)){
-            char *e; unsigned long x = strtoul(n, &e, 0);
+            char *e; unsigned long long x = strtoull(n, &e, 0);
             if(*e) bad = 1; else f = (unsigned)x;
         } else bad = 1;
         if(off) pax_norm_flags &= ~f; else pax_norm_flags |= f;
@@ -5495,7 +5495,7 @@ static const char *pax_cpio_name(int fmt){
            fmt == PAX_CPIO_NEWC ? "sv4cpio" : fmt == PAX_CPIO_CRC ? "sv4crc" : fmt == PAX_CPIO_AR ? "ar" : "ustar";
 }
 
-struct pax_cpio_out { FILE *out; int fmt; unsigned long long pos; unsigned long serial; };
+struct pax_cpio_out { FILE *out; int fmt; unsigned long long pos; unsigned long long serial; };
 
 static int cpio_put(struct pax_cpio_out *c, const void *b, size_t n){
     c->pos += n;
@@ -5519,8 +5519,8 @@ static int ar_entry(struct pax_cpio_out *c, const char *name, const struct stat 
     char h[61], nm[17];
     if(lng) snprintf(nm, sizeof nm, "#1/%zu", bl); else snprintf(nm, sizeof nm, "%s", base);
     snprintf(h, sizeof h, "%-16s%-12llu%-6lu%-6lu%-8lo%-10llu`\n", nm,
-             (unsigned long long)st->st_mtime % 1000000000000ULL, (unsigned long)st->st_uid % 1000000,
-             (unsigned long)st->st_gid % 1000000, (unsigned long)st->st_mode & 077777777,
+             (unsigned long long)st->st_mtime % 1000000000000ULL, (unsigned long long)st->st_uid % 1000000,
+             (unsigned long long)st->st_gid % 1000000, (unsigned long long)st->st_mode & 077777777,
              (size + (lng ? bl : 0)) % 10000000000ULL);
     if(cpio_put(c, h, 60) < 0 || (lng && cpio_put(c, base, bl) < 0)) return -1;
     char buf[8192]; size_t n; unsigned long long left = size;
@@ -5543,7 +5543,7 @@ static int cpio_entry(struct pax_cpio_out *c, const char *name, const struct sta
         if(pax_norm_flags & PAX_NORM_UIDGID){ nst.st_uid = 0; nst.st_gid = 0; }
     }
     if(c->fmt == PAX_CPIO_AR) return ar_entry(c, name, st, size, in);
-    unsigned long crc = 0;
+    unsigned long long crc = 0;
     if(c->fmt == PAX_CPIO_CRC){
         if(data) for(unsigned long long i = 0; i < size; i++) crc += (unsigned char)data[i];
         else if(in){
@@ -5554,16 +5554,16 @@ static int cpio_entry(struct pax_cpio_out *c, const char *name, const struct sta
     if(c->fmt == PAX_CPIO_ODC){
         if(size > 077777777777ULL){ errno = EFBIG; return -1; }
         snprintf(h, sizeof h, "070707%06lo%06lo%06lo%06lo%06lo%06lo%06lo%011llo%06lo%011llo",
-                 (unsigned long)st->st_dev & 0777777, (unsigned long)st->st_ino & 0777777,
-                 (unsigned long)st->st_mode & 0777777, (unsigned long)st->st_uid & 0777777,
-                 (unsigned long)st->st_gid & 0777777, (unsigned long)st->st_nlink & 0777777,
-                 (unsigned long)st->st_rdev & 0777777, (unsigned long long)st->st_mtime & 077777777777ULL,
-                 (unsigned long)nl, size);
+                 (unsigned long long)st->st_dev & 0777777, (unsigned long long)st->st_ino & 0777777,
+                 (unsigned long long)st->st_mode & 0777777, (unsigned long long)st->st_uid & 0777777,
+                 (unsigned long long)st->st_gid & 0777777, (unsigned long long)st->st_nlink & 0777777,
+                 (unsigned long long)st->st_rdev & 0777777, (unsigned long long)st->st_mtime & 077777777777ULL,
+                 (unsigned long long)nl, size);
         if(cpio_put(c, h, 76) < 0 || cpio_put(c, name, nl) < 0) return -1;
     } else if(c->fmt == PAX_CPIO_BIN){
         if(size > 0xffffffffULL){ errno = EFBIG; return -1; }
         unsigned short v[13];
-        unsigned long mt = (unsigned long)st->st_mtime;
+        unsigned long long mt = (unsigned long long)st->st_mtime;
         v[0] = 070707; v[1] = (unsigned short)st->st_dev; v[2] = (unsigned short)st->st_ino;
         v[3] = (unsigned short)st->st_mode; v[4] = (unsigned short)st->st_uid; v[5] = (unsigned short)st->st_gid;
         v[6] = (unsigned short)st->st_nlink; v[7] = (unsigned short)st->st_rdev;
@@ -5577,12 +5577,12 @@ static int cpio_entry(struct pax_cpio_out *c, const char *name, const struct sta
         if(size > 0xffffffffULL){ errno = EFBIG; return -1; }
         snprintf(h, sizeof h, "%s%08lx%08lx%08lx%08lx%08lx%08lx%08lx%08lx%08lx%08lx%08lx%08lx%08lx",
                  c->fmt == PAX_CPIO_CRC ? "070702" : "070701",
-                 (unsigned long)st->st_ino & 0xffffffffUL, (unsigned long)st->st_mode & 0xffffffffUL,
-                 (unsigned long)st->st_uid & 0xffffffffUL, (unsigned long)st->st_gid & 0xffffffffUL,
-                 (unsigned long)st->st_nlink & 0xffffffffUL, (unsigned long)st->st_mtime & 0xffffffffUL,
-                 (unsigned long)size, (unsigned long)major(st->st_dev), (unsigned long)minor(st->st_dev),
-                 (unsigned long)major(st->st_rdev), (unsigned long)minor(st->st_rdev),
-                 (unsigned long)nl, crc & 0xffffffffUL);
+                 (unsigned long long)st->st_ino & 0xffffffffUL, (unsigned long long)st->st_mode & 0xffffffffUL,
+                 (unsigned long long)st->st_uid & 0xffffffffUL, (unsigned long long)st->st_gid & 0xffffffffUL,
+                 (unsigned long long)st->st_nlink & 0xffffffffUL, (unsigned long long)st->st_mtime & 0xffffffffUL,
+                 (unsigned long long)size, (unsigned long long)major(st->st_dev), (unsigned long long)minor(st->st_dev),
+                 (unsigned long long)major(st->st_rdev), (unsigned long long)minor(st->st_rdev),
+                 (unsigned long long)nl, crc & 0xffffffffUL);
         if(cpio_put(c, h, 110) < 0 || cpio_put(c, name, nl) < 0 || cpio_pad(c, 4) < 0) return -1;
     }
     if(data && cpio_put(c, data, (size_t)size) < 0) return -1;
@@ -5992,7 +5992,7 @@ static FILE *pax_gzip_open(const char *archive, int writing){
 }
 
 static int pax_cpio_write(const char *archive, char **files, size_t nfiles, struct bashos_pax_write_context *ctx,
-                          int fmt, unsigned long record, int verbose, int gzip){
+                          int fmt, unsigned long long record, int verbose, int gzip){
     FILE *out = gzip ? pax_gzip_open(archive, 1) : archive ? fopen(archive, "wb") : stdout;
     if(!out){ builtin_error("%s: %s", archive ? archive : "stdout", strerror(errno)); return EXECUTION_FAILURE; }
     struct pax_cpio_out c = { out, fmt, 0, 0 };
@@ -6005,7 +6005,7 @@ static int pax_cpio_write(const char *archive, char **files, size_t nfiles, stru
     while(fmt != PAX_CPIO_AR && c.pos % record){ size_t k = (size_t)(record - c.pos % record); if(cpio_put(&c, zero, k > sizeof zero ? sizeof zero : k) < 0){ rc = 1; break; } }
     if(verbose){
         fflush(stdout);
-        fprintf(stderr, "%s: %s vol 1, %lu files, 0 bytes read, %llu bytes written.\n",
+        fprintf(stderr, "%s: %s vol 1, %llu files, 0 bytes read, %llu bytes written.\n",
                 this_command_name, pax_cpio_name(fmt), ctx->written, c.pos);
     }
     bashos_pax_write_clear(ctx);
@@ -6017,7 +6017,7 @@ static int pax_cpio_write(const char *archive, char **files, size_t nfiles, stru
    that the tar reader then lists or extracts. A later entry for an inode
    already seen becomes a hard link to the first name; GNU cpio's newc
    style, with the data on the last link only, is handled too. */
-struct cpio_seen { unsigned long dev, ino; char *name; int has_data; struct cpio_seen *next; };
+struct cpio_seen { unsigned long long dev, ino; char *name; int has_data; struct cpio_seen *next; };
 
 static int cpio_tar_member(FILE *t, const char *name, struct stat *st, char type, const char *link,
                            FILE *in, unsigned long long size){
@@ -6045,9 +6045,9 @@ static int cpio_skip(FILE *in, unsigned long long *pos, unsigned align){
     return 0;
 }
 
-static unsigned long cpio_num(const char *s, size_t n, int base){
+static unsigned long long cpio_num(const char *s, size_t n, int base){
     char b[16]; memcpy(b, s, n); b[n] = 0;
-    return strtoul(b, NULL, base);
+    return strtoull(b, NULL, base);
 }
 
 /* Convert the cpio archive on IN (whose first 6 bytes, MAGIC, were read)
@@ -6059,10 +6059,10 @@ static int cpio_to_tar(FILE *in, const unsigned char *magic, FILE *t, int *fmt_o
     int swap = fmt == PAX_CPIO_BIN && magic[0] == 0x71 && magic[1] == 0xc7;
     *fmt_out = fmt;
     struct cpio_seen *seen = NULL;
-    struct deferred { char *name; unsigned long dev, ino; struct deferred *next; } *defer = NULL;
+    struct deferred { char *name; unsigned long long dev, ino; struct deferred *next; } *defer = NULL;
     int rc = 0, first = 1;
     for(;;){
-        char h[110]; unsigned long dev, ino, mode, uid, gid, nlink, rdev = 0, rmaj = 0, rmin = 0, namesize;
+        char h[110]; unsigned long long dev, ino, mode, uid, gid, nlink, rdev = 0, rmaj = 0, rmin = 0, namesize;
         unsigned long long size, mtime;
         if(!first){
             if(fread(h, 1, 6, in) != 6){ builtin_error("archive truncated: no cpio trailer"); rc = -1; break; }
@@ -6090,7 +6090,7 @@ static int cpio_to_tar(FILE *in, const unsigned char *magic, FILE *t, int *fmt_o
             for(int i = 0; i < 13; i++) v[i] = swap ? (unsigned short)(b[2*i] << 8 | b[2*i+1])
                                                     : (unsigned short)(b[2*i] | b[2*i+1] << 8);
             dev = v[1]; ino = v[2]; mode = v[3]; uid = v[4]; gid = v[5]; nlink = v[6]; rdev = v[7];
-            mtime = (unsigned long)v[8] << 16 | v[9]; namesize = v[10]; size = (unsigned long)v[11] << 16 | v[12];
+            mtime = (unsigned long long)v[8] << 16 | v[9]; namesize = v[10]; size = (unsigned long long)v[11] << 16 | v[12];
             rmaj = major(rdev); rmin = minor(rdev);
         } else {
             if(fread(h + 6, 1, 104, in) != 104){ builtin_error("archive truncated in cpio header"); rc = -1; break; }
@@ -6277,9 +6277,9 @@ int bashos_pax_seek_end(FILE *out, const char *archive, struct bashos_pax_write_
         if(got != sizeof h){ builtin_error("%s: truncated archive", archive); free(pending); return -1; }
         if(zero_block(h)) break;
         if(!hdr_checksum_ok(h)){ builtin_error("%s: not a ustar archive", archive); free(pending); return -1; }
-        unsigned long sz = octal((char *)h+124, 12);
+        unsigned long long sz = octal((char *)h+124, 12);
         char t = (char)h[156];
-        if(ctx && ctx->update && (t == 'x' || t == 'L') && sz < (1UL << 20)){
+        if(ctx && ctx->update && (t == 'x' || t == 'L') && sz < (1ULL << 20)){
             char *body = NULL;
             if(read_padded_body(out, sz, &body) == 0){
                 struct pax_meta m = {0};
@@ -6336,7 +6336,7 @@ static ssize_t pax_counted_write(void *c, const char *buf, size_t n){
 /* RECORD: pad the archive to a whole number of these (pax's blocking,
    10240 bytes unless -b), or 0 to end after the two zero blocks. */
 static int pax_write(const char *archive, char **files, size_t nfiles, struct bashos_pax_write_context *ctx,
-                     int append, unsigned long record, int verbose, int gzip){
+                     int append, unsigned long long record, int verbose, int gzip){
     if(append && !archive){ builtin_error("-a needs -f ARCHIVE"); return EX_USAGE; }
     FILE *out = gzip ? pax_gzip_open(archive, 1) : archive ? fopen(archive, append ? "r+b" : "wb") : stdout;
     if(!out && append && errno == ENOENT) out = fopen(archive, "w+b");
@@ -6376,7 +6376,7 @@ static int pax_write(const char *archive, char **files, size_t nfiles, struct ba
         /* GNU tar stops at an archive write error. */
         if(tar_check && counted.err) break;
     }
-    unsigned long written = ctx->written;
+    unsigned long long written = ctx->written;
     int changed = ctx->changed;
     bashos_pax_write_clear(ctx);
     unsigned char z[1024]; memset(z, 0, sizeof z);
@@ -6403,7 +6403,7 @@ static int pax_write(const char *archive, char **files, size_t nfiles, struct ba
     if(counted.err) rc = 1;
     if(verbose){
         fflush(stdout);
-        fprintf(stderr, "%s: ustar vol 1, %lu files, 0 bytes read, %llu bytes written.\n",
+        fprintf(stderr, "%s: ustar vol 1, %llu files, 0 bytes read, %llu bytes written.\n",
                 this_command_name, written, total);
     }
     errno = 0;
@@ -6587,12 +6587,12 @@ int bashos_pax_format(const char *name){
     return -1;
 }
 
-static int pax_number(const char *s, unsigned long *out){
+static int pax_number(const char *s, unsigned long long *out){
     char *end;
     if(*s < '0' || *s > '9') return -1;
     errno = 0;
-    unsigned long v = strtoul(s, &end, 10);
-    if(errno || *end || v > 07777777UL) return -1;
+    unsigned long long v = strtoull(s, &end, 10);
+    if(errno || *end || v > 07777777ULL) return -1;
     *out = v;
     return 0;
 }
@@ -6609,13 +6609,13 @@ static const char *pax_optarg(WORD_LIST **list, const char **c){
 }
 
 /* A uid or gid: decimal, at most 32 bits (uid_t). */
-static int pax_id_number(const char *s, unsigned long *out){
+static int pax_id_number(const char *s, unsigned long long *out){
     char *end;
     if(*s < '0' || *s > '9') return -1;
     errno = 0;
     unsigned long long v = strtoull(s, &end, 10);
     if(errno || *end || v > 0xffffffffULL) return -1;
-    *out = (unsigned long)v;
+    *out = (unsigned long long)v;
     return 0;
 }
 
@@ -6736,7 +6736,7 @@ static void pax_usage(void){
 static int pax_main(WORD_LIST *list, struct pax_owner_filter *owners){
     int read_mode=0, write_mode=0, verbose=0, append=0, same_owner=0;
     int complement=0, first_match=0, keep_old=0, link_copy=0, fresh_mtime=0;
-    unsigned long record = 10240;
+    unsigned long long record = 10240;
     int rc = EX_USAGE;
     int cpio_fmt = 0, record_set = 0, gzip = 0, delimiter = '\n';
     struct bashos_pax_xform *subst = NULL;
@@ -6778,7 +6778,7 @@ static int pax_main(WORD_LIST *list, struct pax_owner_filter *owners){
             case 'B': case 'E': {
                 /* Volume size and read retries: archives here are one
                    volume, read without retrying. */
-                char letter = *c; unsigned long n;
+                char letter = *c; unsigned long long n;
                 if(!(v = pax_optarg(&list, &c))){
                     builtin_error("option requires an argument -- '%c'", letter);
                     goto cleanup_options;
@@ -6824,7 +6824,7 @@ static int pax_main(WORD_LIST *list, struct pax_owner_filter *owners){
                     writer.posix = !strcmp(v, "posix") || !strcmp(v, "pax");
                 }
                 else if(letter == 'b'){
-                    unsigned long blocksize;
+                    unsigned long long blocksize;
                     if(pax_number(v, &blocksize) < 0 || !blocksize || blocksize % 512){
                         builtin_error("%s: invalid block size", v); goto cleanup_options;
                     }
