@@ -184,8 +184,10 @@ bk_trim_newline (char *s)
         s[--l] = '\0';
 }
 
+/* A module that is loaded already is an error with LOADED_IS_WRONG only: for
+   modprobe it is what was wanted. */
 static int
-bk_finit_path (const char *verb, const char *path, const char *params)
+bk_finit_path (const char *verb, const char *path, const char *params, int loaded_is_wrong)
 {
     int fd = open (path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
@@ -200,6 +202,8 @@ bk_finit_path (const char *verb, const char *path, const char *params)
                  compressed ? MODULE_INIT_COMPRESSED_FILE : 0) != 0) {
         int e = errno;
         close (fd);
+        if (e == EEXIST && !loaded_is_wrong)
+            return EXECUTION_SUCCESS;
         builtin_error ("%s: %s: %s", verb, path, bk_errno_msg (e));
         return e == EPERM ? EX_USAGE : EXECUTION_FAILURE;
     }
@@ -236,7 +240,7 @@ bk_load_cmd (WORD_LIST *args)
         off += strlen (p->word->word);
         params[off] = '\0';
     }
-    return bk_finit_path ("load", path, params);
+    return bk_finit_path ("load", path, params, 1);
 }
 
 static int
@@ -1288,7 +1292,7 @@ bk_modprobe_apply_chain (struct bk_modprobe_plan *plan, int dry)
                 printf (" %s", params);
             printf ("\n");
         } else {
-            int rc = bk_finit_path ("modprobe", full, params);
+            int rc = bk_finit_path ("modprobe", full, params, 0);
             if (rc != EXECUTION_SUCCESS)
                 return rc;
         }
@@ -1310,6 +1314,9 @@ bk_modprobe_remove_chain (struct bk_modprobe_plan *plan, int dry)
     for (int i = plan->nchain - 1; i >= 0; i--) {
         if (dry) {
             printf ("rmmod %s\n", plan->chain[i]);
+        } else if (i < plan->nchain - 1) {
+            /* What it needed goes too, but for what others use or is gone. */
+            syscall (SYS_delete_module, plan->chain[i], O_NONBLOCK);
         } else {
             int rc = bk_delete_module_name ("modprobe -r", plan->chain[i]);
             if (rc != EXECUTION_SUCCESS)

@@ -393,6 +393,7 @@ check 'sed reports a failed final flush of stdout (r99-a3-004)' bash tests/r99-a
 check 'git signing against ssh-keygen' python3 tests/git-signing.py out/bash
 check 'ssh tools beside those of Debian' python3 tests/ssh-tools-smoke.py out/bash
 check 'DNS tools beside those of Debian' python3 tests/dns-tools-smoke.py out/bash
+check 'bashkmod modprobe with modules that are loaded or in use' python3 tests/bashkmod-loaded.py out/bash
 check 'kernel module tools beside those of Debian' python3 tests/kmod-tools-smoke.py out/bash
 check 'ext2, ext3 and ext4 tools beside those of Debian' python3 tests/ext-tools-smoke.py out/bash
 check 'filesystems mounted through a loop device' python3 tests/ext-in-use.py out/bash

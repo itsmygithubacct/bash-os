@@ -52,12 +52,11 @@ smaller builds include each of the 42 new names.
   could not be found afterwards.
 - `less` now warns and skips a device or FIFO named on the command line
   unless given `-f`, as in less 668. Piping data into `less` still works.
-
-### Fixed
-
 - `sort -g` with `-u` took different lines for equal when one of them was NaN, and lost them.
 - `httpd accept` answers 400 to a header line whose name is not one, such as `Content-Length : 5` or a folded line. It passed over them, which a proxy in front may read in another way.
 - `fstrim -a` passes over a file system that does not know the call at all, as util-linux does.
+- `bashkmod modprobe` goes on when a module that the wanted one needs is loaded
+  already, and `modprobe -r` when another module still uses one.
 
 ### Changed
 
