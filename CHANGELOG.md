@@ -68,6 +68,9 @@ smaller builds include each of the 49 new names.
   unless given `-f`, as in less 668. Piping data into `less` still works.
 - `sort -g` with `-u` took different lines for equal when one of them was NaN, and lost them.
 - `httpd accept` answers 400 to a header line whose name is not one, such as `Content-Length : 5` or a folded line. It passed over them, which a proxy in front may read in another way.
+- A command that read its input to the end no longer leaves the next one
+  without any: after `wc -c < file`, for example, `factor` took nothing from
+  a pipe, and `fuser -i` or `mke2fs` did not see the answer.
 - `fstrim -a` passes over a file system that does not know the call at all, as util-linux does.
 - `bashkmod modprobe` goes on when a module that the wanted one needs is loaded
   already, and `modprobe -r` when another module still uses one.
