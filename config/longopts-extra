@@ -32,6 +32,7 @@ env: argv0 ignore-environment null unset chdir default-signal ignore-signal bloc
 expand: tabs initial help version
 file: help version magic-file uncompress uncompress-noreport brief checking-printout exclude exclude-quiet files-from separator mime apple extension mime-type mime-encoding keep-going list dereference no-dereference no-buffer no-pad print0 preserve-date parameter raw special-files no-sandbox compile debug
 fincore: bytes noheadings output output-all version help json raw
+rfkill: json noheadings output output-all raw version help
 flock: shared exclusive unlock timeout conflict-exit-code close no-fork verbose fcntl help version command nonblock
 fold: bytes spaces width help version
 free: bytes kilo mega giga tera peta kibi mebi gibi tebi pebi human si lohi line total committed seconds count wide help version

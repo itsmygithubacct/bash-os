@@ -50,21 +50,21 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **613 loadables** (590 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 613 full-catalog entries.
+Full catalog: **614 loadables** (591 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 614 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 365 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 366 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **365 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **366 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
 | shell | 0 |
 | pure | 28 |
 | core | 164 |
-| device | 249 |
-| server | 510 |
+| device | 250 |
+| server | 511 |
 | desktop | 269 |
-| full | 613 |
+| full | 614 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -588,6 +588,7 @@ separate package. Fixture tests use a stand-in
 | [`reset`](../loadables/reset.c) | S F | [Parity](../tests/loadable-parity/regressions/reset.json) | reset; reset (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`resize2fs`](../loadables/resize2fs.c) | S F | [Parity](../tests/loadable-parity/regressions/resize2fs.json) | —; resize2fs (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`rev`](../loadables/rev.c) | C D S T F | [Parity](../tests/rev-check.sh) | rev; rev | 75.272 / 40.518 / 142.930; [rev](#case-rev), 16 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
+| [`rfkill`](../loadables/rfkill.c) | D S F | [Parity](../tests/wifi/rfkill-compare.sh) | —; rfkill (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`rgrep`](../loadables/rgrep.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/rgrep.json) | —; rgrep (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`rm`](../loadables/rm.c) | P C D S T F | [Parity](../tests/loadable-parity/regressions/rm.json) | rm; rm | 4.760 / 96.093 / 84.547; [rm](#case-rm), 146 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`rmdir`](../loadables/rmdir.c) | P C D S T F | [Parity](../tests/loadable-parity/regressions/rmdir.json) | rmdir; rmdir | 5.591 / 108.131 / 90.280; [rmdir](#case-rmdir), 113 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |

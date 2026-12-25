@@ -3409,6 +3409,16 @@
     },
     {
       "loadables": [
+        "rfkill"
+      ],
+      "kind": "cli",
+      "packages": [
+        "rfkill"
+      ],
+      "notes": "Compared on invented radios by tests/wifi/rfkill-compare.sh."
+    },
+    {
+      "loadables": [
         "lsirq",
         "bits"
       ],

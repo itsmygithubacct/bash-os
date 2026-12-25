@@ -1,0 +1,2 @@
+Usage:
+ rfkill [options] command [identifier ...]

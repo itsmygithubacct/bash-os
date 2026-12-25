@@ -204,6 +204,7 @@
       "ramdisk",
       "wipefs",
       "fincore",
+      "rfkill",
       "fsfreeze",
       "losetup",
       "dmsetup",

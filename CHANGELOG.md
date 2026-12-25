@@ -7,13 +7,15 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
-The `full` profile grows from 571 to 613 commands. See the
+The `full` profile grows from 571 to 614 commands. See the
 [profile guide](docs/build-profiles.md#commands-added-in-0112) for which
-smaller builds include each of the 42 new names.
+smaller builds include each of the 43 new names.
 
 - `dir` and `vdir` list files in columns and long format respectively. `arch`
   prints the machine architecture and `factor` prints prime factors, as in
   coreutils 9.7.
+- `rfkill` lists radios and switches their software blocks, with the columns,
+  JSON and messages of util-linux 2.41.
 - `getfattr` and `setfattr` support all options of attr 2.5.2. Use
   `getfattr -d` to save `user.*` extended attributes, add `-m -` to select
   all names, and use `setfattr --restore=FILE` to restore them.

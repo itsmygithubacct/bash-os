@@ -26,8 +26,8 @@ Left out: D-Bus, MACsec and smart cards. `config/wpa.config` is the list.
 
 ## rfkill
 
-`loadables/rfkill.c` shows radios and switches their software blocks. It is not in
-a build profile yet.
+`loadables/rfkill.c` shows radios and switches their software blocks. The
+`device`, `server` and `full` profiles have it.
 
 ## Tests
 

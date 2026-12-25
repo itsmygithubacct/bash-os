@@ -85,6 +85,7 @@ builds. No host utility is invoked. `clear` and `bashclear` are described in
 | `pipesz` | All options, messages and statuses of util-linux 2.41, also for the program that it runs. |
 | `hardlink` | The options, messages and summary of util-linux 2.41. Contents are always compared directly, whatever `--method` names; `--skip-reflinks` has no effect. Groups of different sizes may be shown in another order. |
 | `uuidparse` | The columns, messages and output formats of util-linux 2.41. |
+| `rfkill` | The commands, columns, output formats and messages of util-linux 2.41. The help is worded differently. |
 | `lsirq` | The columns, sort orders and output formats of util-linux 2.41. |
 | `lsmem` | The columns, splits, summary and output formats of util-linux 2.41, also below `--sysroot`. With `--summary` a missing file is reported with its reason, where Debian says "Success". |
 | `lslocks` | The columns, holders and output formats of util-linux 2.41. |

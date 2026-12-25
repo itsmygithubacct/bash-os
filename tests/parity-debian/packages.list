@@ -119,6 +119,7 @@ python3-pyte
 python3-regex
 python3-scapy
 python3-venv
+rfkill
 rsync
 rsyslog
 runit
