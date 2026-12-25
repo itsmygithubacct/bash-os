@@ -48,6 +48,10 @@ smaller builds include each of the 42 new names.
   `revert`, `rebase` or `stash pop` with conflicts, `git diff AUTO_MERGE` shows
   what was done about them since.
 
+### Changed behaviour
+
+- `nano` now works like GNU nano 8.4 in Debian: its options and keys, `nanorc` files, the rows of keys at the bottom, questions and messages, the help, the file browser, several files at once, search and replace with regular expressions, soft wrapping, line numbers, macros, anchors, lock files, backups, history and the modes `--minibar`, `--zero`, `--stateflags` and `--modernbindings`. Some keys of the old editor have changed with this: undo is `M-U` and redo `M-E`, the spell checker is `^T ^S` or `F12`, and `^Y` goes a page up. The ring of earlier cuts is gone. The function keys of the Linux console, the keypad and two Escapes in place of Ctrl work as well.
+
 ### Fixed
 
 - `ar` stored wrong member names in a thin archive when the archive was given

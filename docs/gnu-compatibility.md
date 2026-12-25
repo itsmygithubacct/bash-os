@@ -440,10 +440,10 @@ input returns warning status 2 unless `-f` is used. Forced symlink compression
 removes the link entry after successful publication and retains its target.
 These checks cover stable private paths, without a concurrent replacement claim.
 
-`nano -h` and `--help` print the builtin's own documentation. Invalid options
-and fill arguments return failure status 1. Without terminal input and output,
-the editor fails before loading a file or drawing a screen; its help and
-nonterminal output have explicit contracts rather than GNU screen-output parity.
+`nano` has the options, keys, questions, messages and screens of GNU nano 8.4;
+its help is in words of its own, and it colours four languages.
+[nano.md](nano.md) has the differences. Without a terminal it fails like GNU
+nano, but before it writes anything to standard output.
 `slabtop` also returns failure for invalid options and missing option arguments.
 It fails if its selected slabinfo input is unavailable. Its focused fixtures
 use synthetic proc data and do not qualify live counters.
