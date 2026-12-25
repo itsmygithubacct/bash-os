@@ -372,6 +372,7 @@
       "systemd-ac-power",
       "fstab-decode",
       "zdump",
+      "tzselect",
       "pldd",
       "run-parts",
       "savelog",

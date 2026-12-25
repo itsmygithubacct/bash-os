@@ -101,6 +101,7 @@ od|od
 cmp|cmp
 date|date
 zdump|zdump [-iVv] [-c [L,]U] [-t [L,]U] TIMEZONE...
+tzselect|tzselect [-c COORD] [-n LIMIT] [--help] [--version]
 env|env
 xargs|xargs
 truncate|truncate

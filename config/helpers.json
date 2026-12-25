@@ -16,6 +16,7 @@
     "fmt": { "requires": ["coreutils"] },
     "tsort": { "requires": ["coreutils"] },
     "yes": { "requires": ["coreutils"] },
+    "tzselect": { "requires": ["sort", "date", "awk", "iconv", "cat"] },
     "gettext.sh": { "requires": ["ngettext", "envsubst"] },
     "unix2mac": { "requires": ["dos2unix"] },
     "mac2unix": { "requires": ["dos2unix"] },

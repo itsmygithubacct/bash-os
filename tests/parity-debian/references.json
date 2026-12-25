@@ -175,6 +175,7 @@
         "getconf",
         "iconv",
         "pldd",
+        "tzselect",
         "zdump"
       ],
       "kind": "cli",

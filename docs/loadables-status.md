@@ -50,11 +50,11 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **622 loadables** (599 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 622 full-catalog entries.
+Full catalog: **623 loadables** (600 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 623 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 374 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 375 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **374 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **375 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
@@ -62,9 +62,9 @@ Metric kinds: **155 compared** against an external program or a BusyBox applet, 
 | pure | 28 |
 | core | 171 |
 | device | 256 |
-| server | 519 |
+| server | 520 |
 | desktop | 277 |
-| full | 622 |
+| full | 623 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -716,6 +716,7 @@ separate package. Fixture tests use a stand-in
 | [`tui`](../loadables/tui.c) | T F | [Contract](../tests/helper-smoke.py); [limited](#scope-notes); [S](../tests/helper-sanitize.sh) | —; API fixture | N/M | P3 | Retain documented software-path limits and preserve historical measurement provenance. |
 | [`tune2fs`](../loadables/tune2fs.c) | S F | [Parity](../tests/loadable-parity/regressions/tune2fs.json) | —; tune2fs (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`tz`](../loadables/tz.c) | T F | [Contract](../tests/misc-smoke.py) | date; date / Python zoneinfo | 3.934 / 97.291 / 76.610; [tz](#case-tz), 127 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
+| [`tzselect`](../loadables/tzselect.c) | S F | [Parity](../tests/loadable-parity/regressions/tzselect.json) | —; tzselect (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`uclampset`](../loadables/uclampset.c) | D S F | [Contract](../tests/process-numeric.py); [limited](#scope-notes); [S](../tests/system-process-sanitize.sh) | —; uclampset | 4.706 / — / 83.286; [uclampset](#case-uclampset), 136 passes | P3 | Historical measurements retain their original source provenance; corrected-code timing and broader platform or hardware qualification are not claimed. |
 | [`ul`](../loadables/ul.c) | T F | [Parity](../tests/loadable-parity/regressions/ul.json) | —; ul (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`umount`](../loadables/umount.c) | S F | [Parity](../tests/loadable-parity/regressions/umount.json) | umount; umount (missing) | N/M | P3 | Add a matched workload and timing. |
