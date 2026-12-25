@@ -162,11 +162,23 @@ bash tests/cross-smoke.sh out/riscv64-unknown-linux-musl/bash-static
 ```
 
 `CC` must name a single compiler executable. Matching archive tools are derived
-from a `*-gcc` name; `AR` and `RANLIB` can override them. Use `--prefix DIR` for a
+from a `*-gcc` name; `AR`, `RANLIB` and `STRIPTOOL` can override them. Use `--prefix DIR` for a
 different dependency installation location. `CFLAGS` controls dependency builds;
 `CFLAGS`, `CPPFLAGS`, `LDFLAGS_EXTRA`, `LOCAL_LIBS` and `CONFIGURE_EXTRA` also pass
 through to the Bash build. `--host` and Linux configure answers are derived for
 cross compilation.
+
+On 32-bit ARM, GCC has no 128-bit integers, which some files need.
+`tests/arm32-cc` compiles those with clang and all others with GCC:
+
+```bash
+export CC=$PWD/tests/arm32-cc AR=arm-linux-gnueabihf-ar \
+  RANLIB=arm-linux-gnueabihf-ranlib STRIPTOOL=arm-linux-gnueabihf-strip
+./build-deps.sh
+./build.sh --profile full --static --deps-prefix out/deps/arm-linux-gnueabihf
+QEMU_RISCV64=qemu-arm bash tests/cross-smoke.sh out/arm-linux-gnueabihf/bash-static
+bash tests/arm32-numbers.sh out/arm-linux-gnueabihf/bash-static
+```
 
 The cross test needs `qemu-riscv64`, registered RISC-V binfmt support for guest
 self-execution, Python `cryptography`, and host fixture utilities. For a dynamic

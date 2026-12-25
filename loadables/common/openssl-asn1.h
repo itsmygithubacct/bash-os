@@ -910,7 +910,7 @@ oa_parse (const struct oa_view *v, const uint8_t *p, const uint8_t *end, int dep
             int more = n & 0x7f;
             n = 0;
             while (more--) {
-                if (p >= end || n >> 32)
+                if (p >= end || n > (0xffffffffUL >> 8))
                     goto bad;
                 n = n << 8 | *p++;
             }

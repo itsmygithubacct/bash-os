@@ -6229,7 +6229,7 @@ bn_selftest_linecache (void)
 {
     bn_st_fails = bn_st_asserts = 0;
     bn_st_load ("alpha\nbeta\n\ngamma delta\nepsilon");
-    unsigned long seed = 12345;
+    unsigned long long seed = 12345;
     int all_ok = 1, first_bad = -1;
     static const char *const ins[] = { "", "x", "\n", "ab\ncd", "\n\n", "\xe4\xb8\xad", "tail\n" };
     for (int step = 0; step < 2000 && all_ok; step++) {
@@ -6555,7 +6555,7 @@ bn_selftest_highlight (void)
         "\"", "'", "#", "$(", ")", "<<EOF\n", "\nEOF\n", "echo x ", "\n", "{", "}",
         "[", "]", ",", ": ", "*", "`", "```\n", "# ", "- ", "\\", "x", "  ",
     };
-    unsigned long seed = 20261020;
+    unsigned long long seed = 20261020;
     bn_hl_budget_us = -1;               /* every frame settles: exact oracle */
 #define BN_RAND() (seed = seed * 6364136223846793005UL + 1442695040888963407UL, (size_t) (seed >> 33))
     int saved = dup (STDOUT_FILENO);

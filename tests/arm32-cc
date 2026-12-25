@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# The C compiler of a build for 32-bit ARM: CC=tests/arm32-cc ./build.sh ...
+# GCC has no 128-bit integers on a 32-bit machine. Clang can be told to have
+# them, so it compiles the files that use them, and GCC all others.
+# ARM32_CC names the GCC, ARM32_CLANG the clang and ARM32_FLAGS its options.
+set -euo pipefail
+gcc=${ARM32_CC:-arm-linux-gnueabihf-gcc}
+for arg in "$@"; do
+  case ${arg##*/} in
+    zramctl.c|resize2fs.c|lscpu.c|lsblk.c|lslocks.c|partx.c|sfdisk.c|fallocate.c|lsipc.c|lsmem.c|openssl.c|_mbedtls_x25519.c|_mbedtls_rsa_min.c)
+      read -ra flags <<< "${ARM32_FLAGS:---target=arm-linux-gnueabihf -march=armv7-a -mfpu=vfpv3-d16}"
+      exec "${ARM32_CLANG:-clang}" "${flags[@]}" -fforce-enable-int128 -U__SIZEOF_INT128__ "$@" ;;
+  esac
+done
+exec "$gcc" "$@"

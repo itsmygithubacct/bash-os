@@ -132,7 +132,7 @@ bgit_moved_kinds (struct bgit_moved *moved, int spaces, size_t *last)
             len = bgit_line_canonical (text, len, 1, spaces, form);
         else memcpy (form, text, len);
         int open_end = line->open_end && !(spaces & BGIT_XDIFF_WS_MASK);
-        unsigned long hash = 1469598103934665603UL + (unsigned long) open_end;
+        unsigned long hash = (unsigned long) 1469598103934665603ULL + (unsigned long) open_end;
         for (size_t k = 0; k < len; k++)
             hash = (hash ^ (unsigned char) form[k]) * 1099511628211UL;
         size_t slot = (hash ^ hash >> 29) & (size - 1);

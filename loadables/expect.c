@@ -367,7 +367,7 @@ be_poll_read (be_state *st, int64_t deadline, int eof_rc, int timeout_rc)
         { builtin_error ("read: %s", strerror (errno)); return EXECUTION_FAILURE; }
       if (r == 0)
         return eof_rc;
-      if (be_append (st, tmp, (size_t) r) < 0)
+      if ((size_t) r > sizeof tmp || be_append (st, tmp, (size_t) r) < 0)
         return EXECUTION_FAILURE;
       return EXECUTION_SUCCESS;
     }

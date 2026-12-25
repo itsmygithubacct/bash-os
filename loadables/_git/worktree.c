@@ -416,7 +416,7 @@ struct bgit_status_build {
 static unsigned long
 bgit_status_hash (const char *path)
 {
-    unsigned long hash = 1469598103934665603UL;      /* FNV-1a */
+    unsigned long hash = (unsigned long) 1469598103934665603ULL;      /* FNV-1a */
     for (const unsigned char *p = (const unsigned char *) path; *p; p++) {
         hash ^= *p;
         hash *= 1099511628211UL;

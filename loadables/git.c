@@ -4397,7 +4397,7 @@ git_walk_release (struct git_walk *walk)
 static unsigned long
 git_sha_hash (const char *sha)
 {
-    unsigned long hash = 1469598103934665603UL;      /* FNV-1a */
+    unsigned long hash = (unsigned long) 1469598103934665603ULL;      /* FNV-1a */
     for (const unsigned char *p = (const unsigned char *) sha; *p; p++) {
         hash ^= *p;
         hash *= 1099511628211UL;

@@ -368,6 +368,67 @@ jobs:
             out/deps/aarch64-linux-gnu/bash-os-dependencies.json
           retention-days: 14
 
+  # The only build whose `long` has 32 bits.
+  arm32:
+    needs: sources
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      AR: arm-linux-gnueabihf-ar
+      RANLIB: arm-linux-gnueabihf-ranlib
+      STRIPTOOL: arm-linux-gnueabihf-strip
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Take the pinned sources from the cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dl
+          key: sources-${{ hashFiles('config/versions.sh', 'config/dependencies.json') }}
+      - run: |
+          # The runner image adds Microsoft's repositories; an outage there must not fail this.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* /etc/apt/sources.list.d/azure-cli.*
+          sudo apt-get update
+          sudo apt-get install -y build-essential gcc-arm-linux-gnueabihf clang cmake curl \
+            bison bc qemu-user qemu-user-binfmt binfmt-support python3-cryptography openssh-client
+          sudo update-binfmts --enable qemu-arm
+          echo "CC=$PWD/tests/arm32-cc" >> "$GITHUB_ENV"
+      - name: Build pinned target libraries and a static full executable
+        run: |
+          ./build-deps.sh | tee dependencies.log
+          ./build.sh --profile full --static --deps-prefix out/deps/arm-linux-gnueabihf
+      - name: Run the 32-bit ARM executable
+        run: QEMU_RISCV64=qemu-arm bash tests/cross-smoke.sh out/arm-linux-gnueabihf/bash-static | tee cross.log
+      - name: Check numbers past 32 bits
+        run: bash tests/arm32-numbers.sh out/arm-linux-gnueabihf/bash-static | tee numbers.log
+      # Ubuntu 24.04 uses GCC 13. These independent answers also catch wrong
+      # arithmetic when release builders use a different compiler (e.g. GCC 14).
+      - name: Check P-256 arithmetic and independent protocol fixtures
+        run: |
+          "$CC" -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -static \
+            tests/p256-m-check.c -o out/p256-m-check
+          qemu-arm out/p256-m-check | tee p256-unit.log
+          BASH_OS_RUNNER=qemu-arm python3 tests/p256-check.py \
+            out/arm-linux-gnueabihf/bash-static --report p256.json | tee p256.log
+      - name: Preserve cross build evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: arm32-logs
+          path: |
+            dependencies.log
+            cross.log
+            numbers.log
+            p256-unit.log
+            p256.log
+            p256.json
+            out/arm-linux-gnueabihf/*.log
+            out/arm-linux-gnueabihf/*.manifest.*
+            out/deps/arm-linux-gnueabihf/bash-os-dependencies.json
+          retention-days: 14
+
   fuzz:
     needs: sources
     if: ${{ !cancelled() }}

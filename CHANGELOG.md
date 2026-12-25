@@ -11,6 +11,10 @@ All notable changes to bash-os are recorded here. Versions follow
 - On 32-bit machines `openssl` took a certificate that ends after 19 January 2038 for expired, and could not make one; `strptime` printed wrong numbers; `undo` measured the time between two changes wrongly; `free -b` printed negative sizes from 2 GiB on; `nc -i` refused every interval, and `tload -d` every delay.
 - In a build with musl, `tar -M` could not read an archive of several volumes, and `truncate` refused a unit without a number, as in `-s K`.
 
+### Building
+
+- bash-os builds for 32-bit ARM with `CC=tests/arm32-cc`, which gives clang the files that need 128-bit integers and GCC the rest; [build-profiles.md](docs/build-profiles.md) has the commands. `STRIPTOOL` names the `strip` for a compiler that is not called `*-gcc`. CI builds and tests this too.
+
 ## 0.1.10 — 2026-12-24
 
 ### Security

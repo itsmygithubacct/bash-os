@@ -59,7 +59,7 @@ Build options:
 Selecting bashperl builds pinned static libperl automatically on native builds.
 Selecting bashpython builds pinned static libpython automatically on native builds.
 Environment: CC, JOBS, CFLAGS, CPPFLAGS, LOCAL_LIBS, LDFLAGS_EXTRA,
-CONFIGURE_EXTRA, BASH_TARBALL, EXTRA_LOADABLES (space-separated source directories).
+CONFIGURE_EXTRA, STRIPTOOL, BASH_TARBALL, EXTRA_LOADABLES (space-separated source directories).
 BASHOS_KDIR=DIR also builds the kernel authority modules and their native
 helpers against the prepared kernel build tree DIR, into out/authority (or
 BASHOS_AUTHORITY_OUT); see kernel/bashos-auth/DEPLOY.txt. Unset: not built.
@@ -135,7 +135,7 @@ CROSS=0; [[ "$TARGET" != "$HOSTM" || "${CONFIGURE_EXTRA:-}" == *--host=* ]] && C
 NAME="bash${LISTTAG:+-$LISTTAG}"; [[ $STATIC == 1 ]] && NAME="$NAME-static"
 OUTDIR="$HERE/out"; [[ $CROSS == 1 ]] && OUTDIR="$HERE/out/$TARGET"
 OUTBIN="$OUTDIR/$NAME"; LOG="$OUTBIN.log"; STAMPFILE="$OUTBIN.stamp"; MANIFEST="$OUTBIN.manifest.txt"
-STRIPTOOL=strip; [[ "$CC" == *-gcc ]] && STRIPTOOL="${CC%-gcc}-strip"
+if [[ "$CC" == *-gcc ]]; then STRIPTOOL="${STRIPTOOL:-${CC%-gcc}-strip}"; else STRIPTOOL="${STRIPTOOL:-strip}"; fi
 
 # Hardened by default; a consumer overrides CFLAGS/LDFLAGS_EXTRA wholesale.
 CFLAGS="${CFLAGS:--O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2}"
