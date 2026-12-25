@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Build static wpa_supplicant and wpa_cli for Wi-Fi logins.
+"""Build static wpa_supplicant, wpa_cli and iw for Wi-Fi.
 
-The sources are the pinned upstream release in config/wpa.json (BSD licence),
-unchanged. OpenSSL comes from config/build-deps.py. The netlink library is
+The sources are the pinned upstream releases in config/wifi.json (BSD and ISC
+licences), unchanged. OpenSSL comes from config/build-deps.py. The netlink library is
 loadables/_wpa/bos-nl.c, so nothing here links libnl, which is LGPL.
 CC selects the target, as for build.sh.
 """
@@ -49,8 +49,8 @@ def main():
         parser.error('CC is not an executable compiler')
     target = subprocess.check_output([cc, '-dumpmachine'], text=True).strip()
     output = (args.output or ROOT/'out/wifi'/target).resolve()
-    spec = json.loads((ROOT/'config/wpa.json').read_text())
-    archive = fetch(spec)
+    specs = json.loads((ROOT/'config/wifi.json').read_text())
+    archives = {name: fetch(spec) for name, spec in specs.items()}
     prefix = subprocess.run(
         ['python3', str(ROOT/'config/build-deps.py'), '--for-builtins', '--library', 'openssl', '--jobs', str(args.jobs)],
         env=dict(os.environ, CC=cc), check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
@@ -60,9 +60,10 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.wpa-', dir=output.parent) as directory:
         work = Path(directory)
-        with tarfile.open(archive) as bundle:
-            bundle.extractall(work, filter='data')
-        source = work/f'wpa_supplicant-{spec["version"]}'
+        for archive in archives.values():
+            with tarfile.open(archive) as bundle:
+                bundle.extractall(work, filter='data')
+        source, iw = (work/f'{name}-{specs[name]["version"]}' for name in ('wpa_supplicant', 'iw'))
         netlink = work/'netlink'
         for name in HEADERS:
             header = netlink/'netlink'/(name+'.h')
@@ -79,23 +80,27 @@ def main():
             # OpenSSL counts with 64-bit atomics, which older ARM processors do not
             # have. This linker script is found first and adds them after OpenSSL.
             (netlink/'libcrypto.a').write_text(f'INPUT({prefix}/lib/libcrypto.a -latomic)\n')
-        log = work/'build.log'
         env = {k: v for k, v in os.environ.items() if k not in ('CFLAGS', 'LDFLAGS', 'LIBS', 'MAKEFLAGS')}
+        common = f'{flags} -ffile-prefix-map={work}=. -I{netlink}'
         # PKG_CONFIG=false: nothing of the build machine may slip in.
-        command = ['make', '-C', str(source/'wpa_supplicant'), '-j'+str(args.jobs), 'CC='+cc, 'PKG_CONFIG=false',
-                   'LIBNL_INC='+str(netlink), 'BINDIR=/usr/sbin',
-                   f'EXTRA_CFLAGS={flags} -ffile-prefix-map={work}=. -I{netlink} -I{prefix}/include',
-                   f'LDFLAGS=-static -L{netlink} -L{prefix}/lib', *PROGRAMS]
-        with log.open('wb') as stream:
-            if subprocess.run(command, env=env, stdout=stream, stderr=subprocess.STDOUT).returncode:
-                print(log.read_text(errors='replace')[-6000:])
-                raise SystemExit('wpa_supplicant: the build failed')
+        commands = [
+            ['make', '-C', str(source/'wpa_supplicant'), '-j'+str(args.jobs), 'CC='+cc, 'PKG_CONFIG=false',
+             'LIBNL_INC='+str(netlink), 'BINDIR=/usr/sbin', f'EXTRA_CFLAGS={common} -I{prefix}/include',
+             f'LDFLAGS=-static -L{netlink} -L{prefix}/lib', *PROGRAMS],
+            ['make', '-C', str(iw), '-j'+str(args.jobs), 'CC='+cc, 'PKG_CONFIG=false', 'NL3xFOUND=Y', 'NLLIBNAME=bos-nl',
+             f'CFLAGS={common} -DCONFIG_LIBNL30', f'LDFLAGS=-static -L{netlink}', 'LIBS=-lnl-genl-3', 'iw']]
+        for command in commands:
+            result = subprocess.run(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+            if result.returncode:
+                print(result.stdout[-6000:])
+                raise SystemExit(f'{command[2]}: the build failed')
         notices = output/'licenses'
         notices.mkdir(exist_ok=True)
         shutil.copy2(source/'COPYING', notices/'COPYING-wpa_supplicant')
+        shutil.copy2(iw/'COPYING', notices/'COPYING-iw')
         shutil.copy2(Path(prefix)/'share/licenses/openssl/LICENSE.txt', notices/'LICENSE-openssl')
-        for name in PROGRAMS:
-            program = source/'wpa_supplicant'/name
+        for program in (*(source/'wpa_supplicant'/name for name in PROGRAMS), iw/'iw'):
+            name = program.name
             if not args.no_strip:
                 subprocess.run([strip, str(program)], check=True)
             program.chmod(0o755)

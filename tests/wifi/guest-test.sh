@@ -1,32 +1,41 @@
 # SPDX-License-Identifier: MIT
 # The access point is Debian's hostapd in its own network namespace; the client is ours.
+# It gets the second radio: wpa_supplicant ignores rfkill when the first one is
+# hidden in another namespace.
 ok=0 bad=0; pass() { echo "PASS $*"; ok=$((ok+1)); }; fail() { echo "FAIL $*"; bad=$((bad+1)); }
 sleep 1; ls /sys/class/net | tr '\n' ' '; echo; wpa_supplicant -v | head -1
 ip netns add ap 2>/dev/null || { mkdir -p /run/netns; ip netns add ap; }
-iw phy phy0 set netns name ap; ip netns exec ap ip link set lo up
+iw phy phy1 set netns name ap; ip netns exec ap ip link set lo up
 cd /tmp; openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 3650 -subj /CN=radius.test >/dev/null 2>&1
 printf '"tester" PEAP,TTLS,TLS\n"tester" MSCHAPV2,TTLS-MSCHAPV2 "secret" [2]\n"pwd" PWD "secret"\n' > users
-AP="interface=wlan0\nhw_mode=g\nchannel=1\nctrl_interface=/run/hostapd\nieee80211n=1\n"
+AP="interface=wlan1\nhw_mode=g\nchannel=1\nctrl_interface=/run/hostapd\nieee80211n=1\n"
 one() { # NAME expect AP-LINES CLIENT-LINES
   local name=$1 want=$2 i st s; printf "$AP$3" > ap.conf; printf 'ctrl_interface=/run/wpa\npmf=1\nsae_pwe=2\nnetwork={\nscan_ssid=1\n%b}\n' "$4" > c.conf
   ip netns exec ap hostapd -B -P /tmp/ap.pid -f ap.log ap.conf >/dev/null || { fail "$name: hostapd did not start"; cat ap.log; return; }
-  ip netns exec ap ip addr replace 10.9.0.1/24 dev wlan0
-  wpa_supplicant -B -P /tmp/c.pid -dd -f c.log -Dnl80211 -iwlan1 -cc.conf > start.log 2>&1 || { fail "$name: client did not start"; tail -5 start.log c.log; }
-  st=; for i in $(seq 1 ${5:-60}); do st=$(wpa_cli -p /run/wpa -i wlan1 status 2>/dev/null | sed -n 's/^wpa_state=//p'); [ "$st" = COMPLETED ] && break; sleep 0.25; done
-  s=$(wpa_cli -p /run/wpa -i wlan1 status 2>/dev/null | grep -E '^(key_mgmt|pairwise_cipher|pmf|EAP state|selectedMethod)=' | tr '\n' ' ')
+  ip netns exec ap ip addr replace 10.9.0.1/24 dev wlan1
+  wpa_supplicant -B -P /tmp/c.pid -dd -f c.log -Dnl80211 -iwlan0 -cc.conf > start.log 2>&1 || { fail "$name: client did not start"; tail -5 start.log c.log; }
+  st=; for i in $(seq 1 ${5:-60}); do st=$(wpa_cli -p /run/wpa -i wlan0 status 2>/dev/null | sed -n 's/^wpa_state=//p'); [ "$st" = COMPLETED ] && break; sleep 0.25; done
+  s=$(wpa_cli -p /run/wpa -i wlan0 status 2>/dev/null | grep -E '^(key_mgmt|pairwise_cipher|pmf|EAP state|selectedMethod)=' | tr '\n' ' ')
   if [ $want = yes ]; then
-    if [ "$st" = COMPLETED ]; then ip addr replace 10.9.0.2/24 dev wlan1
-      if ping -c 3 -W 2 -I wlan1 10.9.0.1 >/dev/null; then pass "$name: $s"; else fail "$name: logged in, but no data"; fi
+    if [ "$st" = COMPLETED ]; then ip addr replace 10.9.0.2/24 dev wlan0
+      if ping -c 3 -W 2 -I wlan0 10.9.0.1 >/dev/null; then pass "$name: $s"; else fail "$name: logged in, but no data"; fi
     else fail "$name: $st"; grep -vE 'dump|nl80211: Drv' c.log | tail -15; tail -5 ap.log; fi
   else [ "$st" != COMPLETED ] && pass "$name: refused, $st" || fail "$name: was let in"; fi
   [ -n "$6" ] && eval "$6"
-  wpa_cli -p /run/wpa -i wlan1 terminate >/dev/null; kill $(cat ap.pid); sleep 1
+  wpa_cli -p /run/wpa -i wlan0 terminate >/dev/null; kill $(cat ap.pid); sleep 1
   grep -hE "ERROR: AddressSanitizer|LeakSanitizer|runtime error" -A8 start.log c.log /tmp/asan.* 2>/dev/null | head -20
-  rm -f c.log ap.log; ip addr flush dev wlan1
+  rm -f c.log ap.log; ip addr flush dev wlan0
 }
 export ASAN_OPTIONS=log_path=/tmp/asan:detect_leaks=1 UBSAN_OPTIONS=log_path=/tmp/asan
 W2='ssid=net\nwpa=2\nrsn_pairwise=CCMP\nwpa_passphrase=correct horse\n'
-extra() { local i r; for i in "scan" "signal_poll" "reassociate"; do r=$(wpa_cli -p /run/wpa -i wlan1 $i | head -1); echo "  $i: $r"; done; sleep 2; wpa_cli -p /run/wpa -i wlan1 scan_results | tail -n +2; [ "$(wpa_cli -p /run/wpa -i wlan1 status | sed -n 's/^wpa_state=//p')" = COMPLETED ] && pass "scan and login again" || fail "scan and login again"; }
+state() { wpa_cli -p /run/wpa -i wlan0 status | sed -n 's/^wpa_state=//p'; }
+switch() { # the rfkill builtin on the client's radio
+  local n; [ -f /rfkill.so ] || return; enable -f /rfkill.so rfkill; n=$(rfkill -rno ID,DEVICE | sed -n 's/ phy0$//p')
+  rfkill block $n; sleep 1; [ "$(rfkill -rno SOFT list $n)/$(state)" = blocked/INTERFACE_DISABLED ] && pass "radio $n blocked" || fail "block: $(rfkill -rno SOFT list $n) $(state)"
+  rfkill unblock wifi; for i in $(seq 1 60); do [ "$(state)" = COMPLETED ] && break; sleep 0.25; done
+  [ "$(state)" = COMPLETED ] && pass "radio unblocked, logged in again" || fail "unblock: $(state)"
+  iw dev wlan0 link | head -3; }
+extra() { local i r; for i in "scan" "signal_poll" "reassociate"; do r=$(wpa_cli -p /run/wpa -i wlan0 $i | head -1); echo "  $i: $r"; done; sleep 2; wpa_cli -p /run/wpa -i wlan0 scan_results | tail -n +2; [ "$(wpa_cli -p /run/wpa -i wlan0 status | sed -n 's/^wpa_state=//p')" = COMPLETED ] && pass "scan and login again" || fail "scan and login again"; switch; }
 if [ "$1" != company ]; then
 one "open network" yes 'ssid=net\n' 'ssid="net"\nkey_mgmt=NONE\n'
 one "WPA2 password" yes "$W2"'wpa_key_mgmt=WPA-PSK\n' 'ssid="net"\npsk="correct horse"\n' 60 extra

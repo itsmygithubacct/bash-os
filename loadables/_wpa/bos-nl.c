@@ -127,6 +127,7 @@ struct nl_sock *nl_socket_alloc (void) { return nl_socket_alloc_cb (NULL); }
 void nl_close (struct nl_sock *s) { if (s->fd >= 0) close (s->fd); s->fd = -1; }
 void nl_socket_free (struct nl_sock *s) { if (s) { nl_close (s); nl_cb_put (s->cb); free (s); } }
 struct nl_cb *nl_socket_get_cb (const struct nl_sock *s) { return nl_cb_get (s->cb); }
+void nl_socket_set_cb (struct nl_sock *s, struct nl_cb *cb) { nl_cb_get (cb); nl_cb_put (s->cb); s->cb = cb; }
 int nl_socket_get_fd (const struct nl_sock *s) { return s->fd; }
 uint32_t nl_socket_get_local_port (const struct nl_sock *s) { return s->port; }
 

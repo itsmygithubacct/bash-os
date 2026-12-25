@@ -7,8 +7,11 @@
 #include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <linux/genetlink.h>
 #include <linux/netlink.h>
 
@@ -55,6 +58,7 @@ struct nl_sock *nl_socket_alloc (void);
 struct nl_sock *nl_socket_alloc_cb (struct nl_cb *);
 void nl_socket_free (struct nl_sock *);
 struct nl_cb *nl_socket_get_cb (const struct nl_sock *);
+void nl_socket_set_cb (struct nl_sock *, struct nl_cb *);
 int nl_socket_get_fd (const struct nl_sock *);
 int nl_socket_set_nonblocking (const struct nl_sock *);
 int nl_socket_set_buffer_size (struct nl_sock *, int, int);
@@ -143,6 +147,7 @@ BOS_NLA_NUMBER (s64, int64_t)
 #define NLA_PUT_U16(msg, type, v) do { if (nla_put_u16 (msg, type, v) < 0) goto nla_put_failure; } while (0)
 #define NLA_PUT_U32(msg, type, v) do { if (nla_put_u32 (msg, type, v) < 0) goto nla_put_failure; } while (0)
 #define NLA_PUT_U64(msg, type, v) do { if (nla_put_u64 (msg, type, v) < 0) goto nla_put_failure; } while (0)
+#define NLA_PUT_S32(msg, type, v) do { if (nla_put_s32 (msg, type, v) < 0) goto nla_put_failure; } while (0)
 #define NLA_PUT_STRING(msg, type, v) do { if (nla_put_string (msg, type, v) < 0) goto nla_put_failure; } while (0)
 #define NLA_PUT_FLAG(msg, type) do { if (nla_put_flag (msg, type) < 0) goto nla_put_failure; } while (0)
 #endif
