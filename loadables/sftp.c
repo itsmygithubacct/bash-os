@@ -38,6 +38,7 @@
 #include "utility-signal.h"
 #include "command-run.h"
 #include "sftp-session.h"
+#include "ssh-native-gone.h"
 
 /* ---------- shared blob + I/O helpers (mirrors ssh/sshd) ---------- */
 
@@ -813,7 +814,7 @@ bashsftp_private_wanted (WORD_LIST *list)
       yes = 1;
   if (!no)
     return yes;
-  builtin_error ("%s is gone: it had no encryption and no login; without it, ssh makes the connection", no);
+  bos_ssh_native_gone (no);
   return -1;
 }
 

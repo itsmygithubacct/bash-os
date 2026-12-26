@@ -1,12 +1,11 @@
 /* SPDX-License-Identifier: MIT */
-/* ssh.c - Phase 3 Stage 20 native command-stream client.
+/* ssh.c - the ssh client.
  *
  * `ssh [options] host [command]' is the client of OpenSSH and lives in
  * common/ssh-client.h. The words at the end of this file, such as `connect'
  * and `known-hosts', are the older form.
  *
- * This carries three transports:
- *   - ssh:// native ssh<->sshd framed command streams
+ * Those words have two transports:
  *   - libssh:// in-process encrypted SSH sessions using vendored libssh
  *   - openssh:// external ssh(1), for encrypted OpenSSH interoperability
  *     when a real SSH client is present in the image or host environment.
@@ -48,6 +47,7 @@
 
 #include "loadables.h"
 #include "child-wait.h"
+#include "ssh-native-gone.h"
 #include "utility-signal.h"
 #if defined (__has_include)
 # if __has_include ("_libssh_libssh.h")
@@ -87,8 +87,7 @@ typedef struct {
 } blob;
 
 typedef struct {
-  int openssh;
-  int libssh;
+  int libssh;    /* neither this nor mux: openssh:// */
   int mux;       /* F06 ControlMaster: host[] holds the ControlPath */
   int id;
   char user[128];
@@ -225,23 +224,6 @@ static int blob_append (blob *b, const void *p, size_t n)
   return 0;
 }
 
-static int read_file_blob (const char *path, blob *out)
-{
-  int fd = open (path, O_RDONLY);
-  if (fd < 0) { builtin_error ("%s: %s", path, strerror (errno)); return -1; }
-  char buf[8192];
-  for (;;)
-    {
-      ssize_t r = read (fd, buf, sizeof buf);
-      if (r < 0 && errno == EINTR) continue;
-      if (r < 0) { builtin_error ("read %s: %s", path, strerror (errno)); close (fd); return -1; }
-      if (r == 0) break;
-      if (blob_append (out, buf, (size_t) r) < 0) { close (fd); return -1; }
-    }
-  close (fd);
-  return 0;
-}
-
 static int write_all (int fd, const void *p, size_t n)
 {
   const char *s = p;
@@ -307,9 +289,9 @@ static int listen_tcp_local (const char *addr, const char *port)
 static int parse_handle (const char *h, ssh_handle *out)
 {
   memset (out, 0, sizeof *out);
-  const char *p = h, *scheme = "ssh://";
+  const char *p = h;
   if (strncmp (p, "openssh://", 10) == 0)
-    { out->openssh = 1; scheme = "openssh://"; }
+    p += 10;
   else if (strncmp (p, "libssh://", 9) == 0)
     {
       out->libssh = 1;
@@ -329,9 +311,8 @@ static int parse_handle (const char *h, ssh_handle *out)
       snprintf (out->host, sizeof out->host, "%s", p);
       return 0;
     }
-  else if (strncmp (p, "ssh://", 10) == 0)
-    scheme = "ssh://";
-  if (strncmp (p, scheme, strlen (scheme)) == 0) p += strlen (scheme);
+  else
+    return -1;
 
   char tmp[1024];
   snprintf (tmp, sizeof tmp, "%s", p);
@@ -358,116 +339,6 @@ static int parse_handle (const char *h, ssh_handle *out)
   memcpy (out->host, p, hn); out->host[hn] = '\0';
   strcpy (out->port, colon + 1);
   return 0;
-}
-
-static int read_line_fd (int fd, char *buf, size_t sz)
-{
-  size_t n = 0;
-  while (n + 1 < sz)
-    {
-      char c;
-      ssize_t r = read (fd, &c, 1);
-      if (r < 0 && errno == EINTR) continue;
-      if (r <= 0) return -1;
-      buf[n++] = c;
-      if (c == '\n') break;
-    }
-  buf[n] = '\0';
-  return 0;
-}
-
-/* The next WANT bytes of FD, to S. */
-static int read_exact_sink (int fd, bssh_sink *s, size_t want)
-{
-  char buf[16384];
-  while (want)
-    {
-      ssize_t r = read (fd, buf, want < sizeof buf ? want : sizeof buf);
-      if (r < 0 && errno == EINTR && !bssh_interrupted ()) continue;
-      if (r <= 0) return -1;
-      bssh_sink_give (s, buf, (size_t) r);
-      want -= (size_t) r;
-    }
-  return 0;
-}
-
-static int run_local (const char *cmd, const char *infile, bssh_sink sinks[2])
-{
-  int op[2], ep[2];
-  if (pipe (op) < 0 || pipe (ep) < 0) return -1;
-  bos_child_wait guard;
-  bos_child_wait_begin (&guard);
-  pid_t pid = fork ();
-  if (pid < 0) { bos_child_wait_end (&guard); return -1; }
-  if (pid == 0)
-    {
-      bos_child_wait_child (&guard);
-      close (op[0]); close (ep[0]);
-      if (infile)
-        {
-          int in = open (infile, O_RDONLY);
-          if (in < 0) _exit (127);
-          dup2 (in, STDIN_FILENO);
-          close (in);
-        }
-      dup2 (op[1], STDOUT_FILENO);
-      dup2 (ep[1], STDERR_FILENO);
-      close (op[1]); close (ep[1]);
-      execl ("/bin/bash", "bash", "-c", cmd, (char *) 0);
-      execl ("/bin/sh", "sh", "-c", cmd, (char *) 0);
-      _exit (127);
-    }
-  close (op[1]); close (ep[1]);
-  bssh_sinks_begin (sinks);
-  if (bssh_sinks_from_pipes (sinks, op[0], ep[0]))
-    kill (pid, SIGTERM);
-  int st = 0;
-  pid_t w;
-  while ((w = bos_waitpid (pid, &st, 0)) < 0 && errno == EINTR) ;
-  bos_child_wait_end (&guard);
-  if (w == pid && WIFEXITED (st)) return WEXITSTATUS (st);
-  if (w == pid && WIFSIGNALED (st)) return 128 + WTERMSIG (st);
-  return 127;
-}
-
-static int run_remote (const char *host, const char *port, const char *cmd, const char *infile, bssh_sink sinks[2])
-{
-  blob in = {0};
-  if (infile && read_file_blob (infile, &in) < 0) return -1;
-  int fd = connect_tcp (host, port);
-  if (fd < 0) { free (in.p); return -1; }
-  char hdr[256];
-  int hn = snprintf (hdr, sizeof hdr, "BASHSSH1\ncmd-len %zu\nstdin-len %zu\n\n", strlen (cmd), in.n);
-  if (hn < 0 || (size_t) hn >= sizeof hdr ||
-      write_all (fd, hdr, (size_t) hn) < 0 ||
-      write_all (fd, cmd, strlen (cmd)) < 0 ||
-      write_all (fd, in.p ? in.p : "", in.n) < 0)
-    { builtin_error ("write request: %s", strerror (errno)); close (fd); free (in.p); return -1; }
-  free (in.p);
-
-  char line[256];
-  size_t outlen = 0, errlen = 0;
-  int rc = 127;
-  if (read_line_fd (fd, line, sizeof line) < 0 || strcmp (line, "BASHSSH1-RESP\n") != 0)
-    { builtin_error ("bad ssh response"); close (fd); return -1; }
-  while (read_line_fd (fd, line, sizeof line) == 0)
-    {
-      if (strcmp (line, "\n") == 0) break;
-      if (sscanf (line, "rc %d", &rc) == 1) continue;
-      if (sscanf (line, "stdout-len %zu", &outlen) == 1) continue;
-      if (sscanf (line, "stderr-len %zu", &errlen) == 1) continue;
-    }
-  struct sigaction before;
-  bssh_sinks_begin (sinks);
-  bssh_no_sigpipe (&before);
-  if (read_exact_sink (fd, &sinks[0], outlen) < 0 || read_exact_sink (fd, &sinks[1], errlen) < 0)
-    {
-      rc = bssh_interrupted () ? BSSH_STOPPED : BSSH_LOST;
-      if (rc == BSSH_LOST) builtin_error ("short ssh response");
-    }
-  sigaction (SIGPIPE, &before, NULL);
-  close (fd);
-  return rc;
 }
 
 #if BASHSSH_HAVE_LIBSSH
@@ -3892,7 +3763,6 @@ static int connect_cmd (WORD_LIST *args)
   int cm_mode = -1;   /* -1 unset, 0 no, 1 yes, 2 auto */
   int openssh = 0;
   int libssh = 0;
-  int native = 0;     /* the unencrypted protocol of old versions */
   int forward_agent = 0;
   const char *env_transport = getenv ("BASHSSH_TRANSPORT");
   if (env_transport && (!strcmp (env_transport, "openssh") || !strcmp (env_transport, "ssh")))
@@ -3900,7 +3770,7 @@ static int connect_cmd (WORD_LIST *args)
   if (env_transport && (!strcmp (env_transport, "libssh") || !strcmp (env_transport, "encrypted")))
     libssh = 1;
   if (env_transport && !strcmp (env_transport, "native"))
-    native = 1;
+    return bos_ssh_native_gone ("BASHSSH_TRANSPORT=native");
   while ((w = next_word (&args)))
     {
       if (!strcmp (w, "-h") && args) var = next_word (&args);
@@ -3925,19 +3795,18 @@ static int connect_cmd (WORD_LIST *args)
         }
       else if ((!strcmp (w, "-J") || !strcmp (w, "--jump")) && args)
         { jump = next_word (&args); libssh = 1; openssh = 0; }
-      else if (!strcmp (w, "--openssh") || !strcmp (w, "--ssh")) { openssh = 1; native = 0; }
+      else if (!strcmp (w, "--openssh") || !strcmp (w, "--ssh")) openssh = 1;
       else if (!strcmp (w, "--encrypted") || !strcmp (w, "--libssh"))
         { libssh = 1; openssh = 0; }
       else if (!strcmp (w, "-A") || !strcmp (w, "--forward-agent"))
         { forward_agent = 1; libssh = 1; openssh = 0; }
       else if (!strcmp (w, "--native"))
-        { native = 1; openssh = 0; libssh = 0; }
+        return bos_ssh_native_gone (w);
       else if (!strcmp (w, "--help"))
         {
-          puts ("connect HOST [-p PORT] [-l USER] [-i KEY] [-F CONFIG] [-J [user@]jump[:port]] [-A|--forward-agent] [--native|--encrypted|--openssh] [-h VAR]");
+          puts ("connect HOST [-p PORT] [-l USER] [-i KEY] [-F CONFIG] [-J [user@]jump[:port]] [-A|--forward-agent] [--encrypted|--openssh] [-h VAR]");
           puts ("  -J [user@]jump[:port] proxies the (encrypted) connection through a jump host");
           puts ("  --encrypted speaks ssh; this is the default");
-          puts ("  --native speaks the protocol of old versions, without encryption or login");
           puts ("  -A, --forward-agent requests SSH agent forwarding on exec channels");
           puts ("  -F CONFIG resolves HOST as an ssh_config alias (libssh path; else ~/.ssh/config)");
           puts ("  -S CTLPATH, -o ControlMaster=auto|yes|no, -o ControlPath=P route through a live");
@@ -3946,9 +3815,9 @@ static int connect_cmd (WORD_LIST *args)
         }
       else if (!host) host = w;
     }
-  if (!host) { builtin_error ("connect HOST [-p PORT] [-l USER] [-i KEY] [-F CONFIG] [--encrypted|--openssh|--native] [-h VAR]"); return EX_USAGE; }
+  if (!host) { builtin_error ("connect HOST [-p PORT] [-l USER] [-i KEY] [-F CONFIG] [--encrypted|--openssh] [-h VAR]"); return EX_USAGE; }
 
-  if (!openssh && !native)
+  if (!openssh)
     libssh = 1;
 
   /* F06 item 6b: resolve HOST as an ssh_config alias on the libssh path. CLI
@@ -4074,8 +3943,7 @@ static int connect_cmd (WORD_LIST *args)
       snprintf (handle, sizeof handle, "libssh://%d", id);
     }
   else
-    snprintf (handle, sizeof handle, "%s://%s%s%s:%s%s%s",
-              openssh ? "openssh" : "ssh",
+    snprintf (handle, sizeof handle, "openssh://%s%s%s:%s%s%s",
               user ? user : "", user ? "@" : "", host, port,
               key ? "|" : "", key ? key : "");
   return bind_or_print (var, handle);
@@ -4462,12 +4330,8 @@ static int exec_cmd (WORD_LIST *args)
     rc = bssh_mux_exec (sh.host, cmd, ifile, sinks);
   else if (sh.libssh)
     rc = run_libssh_exec (&sh, cmd, ifile, sinks);
-  else if (sh.openssh)
-    rc = run_openssh (&sh, cmd, ifile, sinks);
-  else if ((!strcmp (sh.host, "localhost") || !strcmp (sh.host, "127.0.0.1")) && !strcmp (sh.port, "0"))
-    rc = run_local (cmd, ifile, sinks);
   else
-    rc = run_remote (sh.host, sh.port, cmd, ifile, sinks);
+    rc = run_openssh (&sh, cmd, ifile, sinks);
 
   /* A connection that breaks gives what had come, and 255. */
   int lost = rc == BSSH_LOST, stopped = rc == BSSH_STOPPED;
@@ -4910,8 +4774,7 @@ char *ssh_doc[] = {
   "",
   "The words below select the older form of bash-os; a host of such a name",
   "can be written as USER@HOST.",
-  "connect HOST [-p PORT] [-l USER] [-i KEY] [--native|--encrypted|--openssh] [-h VAR]",
-  "  (ssh is spoken unless --native asks for the old protocol without encryption)",
+  "connect HOST [-p PORT] [-l USER] [-i KEY] [--encrypted|--openssh] [-h VAR]",
   "  (with no -i, the usual keys under ~/.ssh are tried, in ssh's order)",
   "connect HOST ... [-A|--forward-agent]  request agent forwarding on encrypted exec channels",
   "keyscan HOST [-p PORT] [-t TYPES] [-T TIMEOUT] [-H]",
