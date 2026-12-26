@@ -9,7 +9,7 @@ flags=(-O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined
        -DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -Iloadables/common
        -I"$BT/builtins" -I"$BT/examples/loadables")
 printf 'set -e\n' > "$d/load.sh"
-for group in 'buf undo clip nano2' 'fifo escdelay kgetch wgetch wget_wch mouse' \
+for group in 'buf undo clip' 'fifo escdelay kgetch wgetch wget_wch mouse' \
              'termpixel termpixel_pong' 'pty expect watch script' 'wall'; do
   read -r -a names <<< "$group"
   sources=(); for name in "${names[@]}"; do sources+=("loadables/$name.c"); done

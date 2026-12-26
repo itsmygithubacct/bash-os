@@ -584,12 +584,6 @@ def cases():
              "bn_detect_language('cache-test.sh'), which reaches "
              'bashts_compute_sgr_map; the tree-sitter bash highlight query is '
              'cached once per language per shell, amortized across batch calls')
-    add('nano2', ['selftest'], fixture='empty', reference='self',
-        work='23 piece-table assertions: 1,000 single-byte cursor inserts, '
-             'one 64 KiB insert plus a 64 KiB flatten_range round trip, '
-             '100-step undo and 100-step redo, binary-NUL insert and flatten, '
-             'and three pt_save chains (write + fsync(fd) + rename + '
-             'fsync(dir))')
     add('screen', ['remote-frame', 'decode'], fixture='screenframe',
         reference='self',
         work='one 423,010-byte relay frame read from stdin (10-byte header '

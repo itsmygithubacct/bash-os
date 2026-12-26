@@ -566,7 +566,6 @@ scriptreplay|scriptreplay [OPTION]... TIMINGFILE [TYPESCRIPT [DIVISOR]]
 buf|buf
 undo|undo
 clip|clip
-nano2|nano2 selftest
 watch|watch [options] command [arg ...]
 wall|wall [-n|--nobanner] [-t|--timeout N] [-g GROUP|--group GROUP] [-h|--help] [MSG ...]
 write|write

@@ -1,7 +1,7 @@
 # GNU command compatibility
 
 See the [profile guide](build-profiles.md#commands-added-in-0112) for the
-96 names added in 0.1.12 and the [catalog](loadables-status.md#full-catalog)
+100 names added in 0.1.12 and the [catalog](loadables-status.md#full-catalog)
 for each command's source, profile membership and test coverage.
 
 The `core` profile and its descendants include `base64`, `sha256sum`, `gzip`, `gunzip`, `uncompress`,

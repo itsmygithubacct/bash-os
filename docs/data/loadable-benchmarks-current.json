@@ -844,7 +844,6 @@
       "mouse": false,
       "mv": true,
       "nano": true,
-      "nano2": false,
       "nc": true,
       "ncdu": true,
       "netids": false,
@@ -8242,46 +8241,6 @@
           "median_ms": 58.07,
           "min_ms": 55.511,
           "max_ms": 62.941
-        }
-      }
-    },
-    {
-      "id": "nano2",
-      "loadable": "nano2",
-      "args": [
-        "selftest"
-      ],
-      "fixture": "empty",
-      "host": "nano2",
-      "applet": "nano2",
-      "host_args": [
-        "selftest"
-      ],
-      "normalizer": "exact",
-      "output": null,
-      "reference": "bashos",
-      "self_timed": true,
-      "mode": "inprocess",
-      "reset": null,
-      "env": {},
-      "work": "23 piece-table assertions: 1,000 single-byte cursor inserts, one 64 KiB insert plus a 64 KiB flatten_range round trip, 100-step undo and 100-step redo, binary-NUL insert and flatten, and three pt_save chains (write + fsync(fd) + rename + fsync(dir))",
-      "passes": 22,
-      "validation_passes": 22,
-      "date": "2026-09-12T12:26:46Z",
-      "runs": 7,
-      "confirmed": false,
-      "results": {
-        "external": {
-          "status": "not-applicable"
-        },
-        "busybox": {
-          "status": "not-applicable"
-        },
-        "bashos": {
-          "status": "ok",
-          "median_ms": 32.194,
-          "min_ms": 30.549,
-          "max_ms": 33.657
         }
       }
     },

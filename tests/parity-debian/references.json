@@ -1926,21 +1926,6 @@
     },
     {
       "loadables": [
-        "nano2"
-      ],
-      "kind": "adapter",
-      "packages": [
-        "nano",
-        "python3"
-      ],
-      "notes": "GNU nano supplies an editor reference; the internal piece-table API needs a separate independent model.",
-      "programs": [
-        "nano",
-        "python3"
-      ]
-    },
-    {
-      "loadables": [
         "vec"
       ],
       "kind": "adapter",

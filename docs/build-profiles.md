@@ -14,7 +14,7 @@ dynamic shell.
 | 3 | `device` | 293 | 8,223,928 | Core plus Linux devices, processes and basic networking |
 | 4 | `server` | 568 | 24,297,360 | Device plus services, TLS, SSH, accounts and data |
 | 4 | `desktop` | 311 | 16,384,768 | Core plus editors, terminal graphics and interactive tools |
-| 5 | `full` | 671 | 30,595,184 | Standard collection without the optional interpreters |
+| 5 | `full` | 670 | 30,595,184 | Standard collection without the optional interpreters |
 
 The sizes are for stripped, dynamically linked executables built from
 0.1.12 at `0a2a06d75` on Debian 13 with GCC 14.2.0, glibc 2.41 and GNU
@@ -47,8 +47,8 @@ tested behavior, known limitations and individual comparison timings. Use its
 
 ## Commands added in 0.1.12
 
-The `full` profile grows from 571 to 671 commands. The table lists every
-profile that includes each new name. Both `server` and `desktop` include
+The `full` profile grows from 571 to 670 commands: 100 are new, and `nano2`
+is gone. The table lists every profile that includes each new name. Both `server` and `desktop` include
 `core`, but only `server` also includes the entire `device` profile.
 
 | New commands | Profiles |
