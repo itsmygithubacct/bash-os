@@ -37,7 +37,8 @@ class SpoolFixture(unittest.TestCase):
         self.editor = self.directory / "editor"
         self.editor.write_text(f"#!{sys.executable}\n")
         self.editor.chmod(0o700)
-        self.env = ENV | {"BASHCRON_SPOOL_DIR": str(self.spool), "USER": ACCOUNT,
+        (self.directory / "at.deny").touch()          # without one only root may use at
+        self.env = ENV | {"BASHCRON_SPOOL_DIR": str(self.spool), "BASHCRON_ETC_DIR": str(self.directory), "USER": ACCOUNT,
                           "VISUAL": str(self.editor), "EDITOR": str(self.editor)}
 
     def run_shell(self, script, *args):

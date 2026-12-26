@@ -80,7 +80,7 @@ class ManTests(unittest.TestCase):
 
     def test_a_page_in_itself_ends(self):
         (self.root / "man1/self.1").write_text(PAGE + ".so man1/self.1\n")
-        done = subprocess.run([BINARY, "--noprofile", "--norc", "-c", "man self"], capture_output=True,
+        done = subprocess.run([BINARY, "--noprofile", "--norc", "-c", "man self"], capture_output=True, stdin=subprocess.DEVNULL,
                               env={"PATH": "/usr/bin:/bin", "MANPATH": str(self.root)}, timeout=10)
         self.assertEqual(done.returncode, 3, done.stderr)
         self.assertIn(b"recursive", done.stderr)

@@ -114,6 +114,8 @@ def run(shell, name, script):
         elif name.startswith("s:"):
             args, stdin = ["sh"], script.encode()
         env = {"PATH": bindir + ":/usr/bin:/bin", "HOME": work, "LANG": "C.UTF-8", "TERM": "dumb"}
+        if name == "vars3":                       # it prints the zone date sees
+            env["TZ"] = "UTC"
         if name[:2] in ("t:", "i:"):
             status, out = run_terminal(bindir + "/sh", work, env, script if name[0] == "i" else None)
             out = out.replace(work, "WORK").replace(bindir, "BIN")

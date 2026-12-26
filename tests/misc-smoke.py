@@ -53,7 +53,8 @@ with tempfile.TemporaryDirectory() as tmp:
         run("notify", "send", d / "notify", "READY=1")
         assert receiver.recv(1024) == b"READY=1"
     run("cluster", "--version")
-    env = {**os.environ, "BASHCRON_SPOOL_DIR": str(d / "cron"), "USER": "fixture"}
+    (d / "at.deny").touch()                        # without one only root may use at
+    env = {**os.environ, "BASHCRON_SPOOL_DIR": str(d / "cron"), "BASHCRON_ETC_DIR": str(d), "USER": "fixture"}
     run("at", "@2000000000", data=b"echo scheduled\n", env=env)
     jobs = list((d / "cron/atjobs").glob("*")); assert jobs
     run("at", "-l", env=env)

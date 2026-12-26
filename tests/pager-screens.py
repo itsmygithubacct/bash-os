@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -203,7 +204,7 @@ def run(case, shell):
                "HOME": str(root), "LESSHISTFILE": "-", "SHELL": "/bin/sh"}
         env.update(more.get("env", {}))
         screens, status = play([shell, "--noprofile", "--norc", "-c", command], keys, env, root)
-    masked = [[re.sub(r"\S+: \w{3} \w{3} [ \d]\d \S+ \d{4}$", "HOST: DATE", row) for row in screen]
+    masked = [[re.sub(r" *\S+: \w{3} \w{3} [ \d]\d \S+ \d{4}$", "  HOST: DATE", row) for row in screen]
               for screen in screens]
     return {"command": command, "screens": ["\n".join(rows).rstrip("\n") for rows in masked],
             "status": status}
@@ -217,6 +218,11 @@ def main():
     shell = "/bin/bash" if record else os.path.abspath(arguments.pop(0) if arguments else "out/bash")
     cases = [case for case in CASES if not arguments or any(a in case[0] for a in arguments)]
     assert len({case[0] for case in CASES}) == len(CASES), "two cases have one name"
+    if not shutil.which("ed", path="/usr/bin:/bin"):
+        for case in cases:
+            if any(e.get("env", {}).get("VISUAL") == "ed" for e in case[3:]):
+                print(f"  SKIP  {case[0]}: there is no ed here")
+        cases = [case for case in cases if not any(e.get("env", {}).get("VISUAL") == "ed" for e in case[3:])]
     expected = json.loads(RECORDED.read_text()) if RECORDED.exists() else {}
     with ThreadPoolExecutor(4) as pool:
         run_all = lambda: dict(zip((case[0] for case in cases),
