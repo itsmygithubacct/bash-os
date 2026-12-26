@@ -342,6 +342,7 @@ sponge|sponge [-a] [FILE]
 vidir|vidir [--verbose] [FOLDER|FILE|-]...
 vipe|vipe [--suffix=END]
 zrun|zrun COMMAND ARGUMENT...
+pwgen|pwgen [OPTION]... [LENGTH [NUMBER]]
 
 # compression (zstd links libzstd, with an optional BASHOS_ZSTD_LIB override)
 zstd|zstd [-1..-19] [-d|-t|-l] [-c] [-f] [-k|--rm] [-r] [-o OUT] [FILE...]

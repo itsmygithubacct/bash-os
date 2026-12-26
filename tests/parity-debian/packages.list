@@ -114,6 +114,7 @@ pcre2-utils
 perl
 procps
 psmisc
+pwgen
 python3
 python3-cryptography
 python3-numpy

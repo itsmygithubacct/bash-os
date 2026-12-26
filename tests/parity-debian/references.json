@@ -4165,6 +4165,16 @@
         "moreutils"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "pwgen"
+      ],
+      "kind": "cli",
+      "packages": [
+        "pwgen"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }
