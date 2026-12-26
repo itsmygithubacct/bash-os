@@ -7,9 +7,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
-The `full` profile grows from 571 to 646 commands. See the
+The `full` profile grows from 571 to 647 commands. See the
 [profile guide](docs/build-profiles.md#commands-added-in-0112) for which
-smaller builds include each of the 75 new names.
+smaller builds include each of the 76 new names.
 
 - `dir` and `vdir` list files in columns and long format respectively. `arch`
   prints the machine architecture and `factor` prints prime factors, as in
@@ -70,6 +70,13 @@ smaller builds include each of the 75 new names.
 - `pv` copies its input and shows how far it is: the bar, times and rates of pv
   1.9.31, forms of one's own, limits, `-d` for the files of another process, `-R`
   and a line for each `pv` of a pipeline.
+- `dpkg` installs, configures, removes and purges Debian packages and answers
+  questions about them, with all actions and options of dpkg 1.22.22: package
+  scripts, triggers, questions about configuration files, diversions,
+  overrides, `--force-*`, `--root`, hooks, the log and `--status-fd`. Debian's
+  `apt` can use it in place of its own.
+- `dpkg-query` shows triggers that `dpkg-trigger` has set off since dpkg ran
+  last, as Debian's does.
 - `gzip -d`, `-t` and `-l` find `NAME.z`, `NAME-z` and `NAME.Z` when there is
   no `NAME`, and messages for a missing file such as `x.Z` have its name.
 - `. gettext.sh` gives a script `eval_gettext`, `eval_ngettext`,

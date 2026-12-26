@@ -11,7 +11,7 @@
 #include "bos-gnu-help.h"
 #include "exported-env.h"
 #include "run-apart.h"
-#include "dpkg-db.h"
+#include "dpkg-state.h"
 
 static struct {
     const char *dir, *format;
@@ -113,6 +113,12 @@ dq_open (int more)
     if (more)
         dp_join (db, dp_open (dq.dir, 1));
     dp_load_interests (db);
+    /* what dpkg-trigger set off since dpkg ran last */
+    dp_admindir = dq.dir;
+    dp_instdir = "";
+    dk.db = db;
+    dk_list_packages ();
+    dk_incorporate ();
     return db;
 }
 

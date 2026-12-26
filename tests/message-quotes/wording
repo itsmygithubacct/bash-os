@@ -20,6 +20,10 @@ date --r
 date -r nosuch -d now
 dialog --bogus
 doas -Z
+dpkg
+dpkg --bogus
+dpkg --compare-versions 1
+dpkg --compare-versions 1 x 2
 each ': >@; tar cvf a.tar @'
 each 'dmesg -l @'
 each 'du @'

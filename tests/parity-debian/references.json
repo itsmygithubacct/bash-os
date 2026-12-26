@@ -4185,6 +4185,16 @@
         "pv"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "dpkg"
+      ],
+      "kind": "cli",
+      "packages": [
+        "dpkg"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

@@ -347,6 +347,7 @@
       "dpkg-divert",
       "dpkg-deb",
       "dpkg-query",
+      "dpkg",
       "lastlog",
       "last",
       "lastb",

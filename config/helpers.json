@@ -264,6 +264,12 @@
         "dpkg-deb"
       ]
     },
+    "dpkg": {
+      "requires": [
+        "dpkg-deb",
+        "dpkg-query"
+      ]
+    },
     "zcat": {
       "libs": [
         "-lz"

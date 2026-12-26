@@ -110,6 +110,8 @@ def normal(text):
     """TEXT without what depends on the machine, user, time or shell."""
     text = re.sub(r"(?m)^(?:\S*/)?(?:bash|environment): line \d+: ", "SHELL: ", text)
     text = re.sub(r"(?m)^SHELL: (?=[a-z]+: )", "", text)
+    # from a hook of the package needrestart in the machine's /etc/dpkg/dpkg.cfg.d
+    text = re.sub(r"(?m)^.*/run/needrestart.*\n", "", text)
     text = re.sub(r"\b%s\b" % re.escape(pwd.getpwuid(os.getuid()).pw_name), "USER", text)
     text = re.sub(r"\b[A-Z][a-z]{2} [A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d [A-Z]+ \d{4}\b", "WHEN", text)
     return re.sub(r"\d{4}-\d\d-\d\d[ T]\d\d:\d\d(:\d\d)?(\.\d+)?( [+-]\d{4})?", "WHEN", text)
