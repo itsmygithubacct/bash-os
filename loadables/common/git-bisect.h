@@ -759,7 +759,11 @@ git_bisect_verdict (struct git_bisect *state, int bad, const char *id, const cha
     const char *term = bad < 0 ? "skip" : bad ? state->bad_term : state->good_term;
     if (bad > 0) snprintf (ref, sizeof ref, "refs/bisect/%s", term);
     else snprintf (ref, sizeof ref, "refs/bisect/%s-%s", term, id);
-    if (bgit_ref_set (&state->ctx->repo, ref, id, NULL) < 0) return GIT_EXIT_FATAL;
+    /* git bisect does not look at core.fsync when it writes these. */
+    int part = bgit_sync_less (BGIT_SYNC_REF);
+    int failed = bgit_ref_set (&state->ctx->repo, ref, id, NULL) < 0;
+    bgit_sync_more (part);
+    if (failed) return GIT_EXIT_FATAL;
     git_bisect_subject (state->ctx, id, subject, sizeof subject);
     git_bisect_note (state->ctx, "# %s: [%s] %s\n", term, id, subject);
     if (name) git_bisect_note (state->ctx, "git bisect %s %s\n", term, name);

@@ -887,8 +887,8 @@ bgit_reflog_replace (const bgit_repo *repo, const char *refname, const char *tex
         bgit_lock_complain ("error: ", lock_path, why);
         return -1;
     }
-    /* The old log stays until the new one is on the disk as a whole. */
-    if (bgit_lock_write (&lock, text, len) < 0 || bgit_lock_commit_part (&lock, BGIT_SYNC_REF) < 0) {
+    /* The old log stays until the new one is written as a whole. */
+    if (bgit_lock_write (&lock, text, len) < 0 || bgit_lock_commit (&lock) < 0) {
         bgit_lock_rollback (&lock);
         return -1;
     }
@@ -971,7 +971,8 @@ bgit_symref_write (const bgit_repo *repo, const char *name, const char *target,
     int len = snprintf (line, sizeof line, "ref: %s\n", target);
     if (len < 0 || len >= (int) sizeof line ||
         bgit_lock_write (&lock, line, (size_t) len) < 0 ||
-        bgit_lock_commit_part (&lock, BGIT_SYNC_REF) < 0) {
+        /* As git: only a ref that holds an id is waited for. */
+        bgit_lock_commit (&lock) < 0) {
         bgit_lock_rollback (&lock);
         return -1;
     }

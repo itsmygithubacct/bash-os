@@ -2202,7 +2202,7 @@ git_branch_move (git_context *ctx, struct git_state *state, const char *from,
             snprintf (lock_path, sizeof lock_path, "%s.lock", path);
             bgit_lock_complain ("error: cannot lock ref 'HEAD': ", lock_path, why);
         } else if (bgit_lock_write (&lock, line, (size_t) len) < 0 ||
-                   bgit_lock_commit_part (&lock, BGIT_SYNC_REF) < 0)
+                   bgit_lock_commit (&lock) < 0)
             bgit_lock_rollback (&lock);
         else continue;
         fprintf (stderr, "error: HEAD of working tree %s is not updated\n", trees[i].path);

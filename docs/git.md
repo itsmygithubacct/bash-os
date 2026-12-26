@@ -2595,9 +2595,15 @@ refs on the disk as well, `core.fsync=all` also the index;
 `core.fsyncMethod=writeout-only` and `core.fsyncObjectFiles` are read,
 `core.fsyncMethod=batch` waits once for all the objects of an `add`. `ORIG_HEAD`,
 `AUTO_MERGE`, `CHERRY_PICK_HEAD`, `REVERT_HEAD` and `REBASE_HEAD` count as
-refs. Where a setting asks for the index or for refs, the index of a commit,
-the logs and what `--autostash` notes are flushed too, which git leaves out. A small pack that a clone or a fetch takes
-apart follows the setting for loose objects; in a clone it is flushed.
+refs. As in git, no setting waits for the logs, for a `HEAD` that names a
+branch, for the refs of a bisection, for what `rebase --autostash` notes, or
+for the index that `commit -a` and `commit PATH` write. Also with
+`core.fsync=all` a power cut can therefore leave one of these files empty: the
+index (remove `.git/index`, then `git reset`), the list of the stashes after a
+`stash drop`, or `HEAD` after a change of the branch or a rebase (write
+`ref: refs/heads/NAME` into it). The commits are still there. The repository that
+receives a push follows its own setting. A small pack that a clone or a fetch
+takes apart follows the setting for loose objects; in a clone it is flushed.
 `obj`, `index` and `pack` have what they write on the disk in any case.
 
 ## How it is checked

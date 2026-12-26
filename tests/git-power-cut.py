@@ -8,6 +8,7 @@ it before, and the command has to work when it is given again.
 
 Power cuts are tried with core.fsync=all: without a setting only packs are
 synced, as with Debian's git, which promises nothing about the last seconds.
+Some files git waits for with no setting; what it loses with them is in LOSES.
 Kills are tried both ways, as a killed program leaves what it wrote.
 
 usage: git-power-cut.py BASH [MODULE]     MODULE: a git.so to load first
@@ -53,6 +54,11 @@ CASES = (
     ('repack', 'git repack -q -a -d'),
     ('gc', 'git gc -q --prune=now'),
 )
+
+
+# What Debian's git 2.47 loses in the same places, tried with the same cuts: the
+# file that it does not wait for, and whether that is all is checked below.
+LOSES = {'commit -a': 'index', 'commit -p': 'index', 'stash drop': 'logs/refs/stash', 'rebase': 'HEAD'}
 
 
 def git(line, top, **more):
@@ -121,7 +127,23 @@ def names(top):
         git('stash list --format=%H', top + '/r').stdout.split()
 
 
+def mend(name, top):
+    """Put back by hand what git loses as well; is it the list of the stashes?"""
+    path = f'{top}/r/.git/{LOSES.get(name, "")}'
+    if name not in LOSES or not os.path.exists(path) or open(path, 'rb').read().strip(b'\0'):
+        return False
+    if name == 'rebase':
+        open(path, 'w').write('ref: refs/heads/main\n')
+    elif name != 'stash drop':
+        os.unlink(path)
+        git('reset -q', top + '/r')
+    return name == 'stash drop'
+
+
 def sound(name, top, before, line, named):
+    if mend(name, top):
+        named = named[0], []
+        line = 'git stash list'
     heads, stashes = names(top)
     if name != 'stash drop' and [x for x in named[1] if x not in stashes] or len(stashes) < len(named[1]) - (name == 'stash drop'):
         return f'stashes: {len(stashes)} of {len(named[1])}'
