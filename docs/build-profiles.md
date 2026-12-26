@@ -9,17 +9,18 @@ dynamic shell.
 | Level | Profile | Injected commands | x86-64 bytes | Intended use |
 |---:|---|---:|---:|---|
 | 0 | `shell` | 0 | 1,593,568 | Bash without injected commands |
-| 1 | `pure` | 28 | 1,882,816 | Small baseline of POSIX utilities |
-| 2 | `core` | 205 | 5,929,640 | Everyday files, text processing and processes |
-| 3 | `device` | 293 | 8,223,928 | Core plus Linux devices, processes and basic networking |
-| 4 | `server` | 568 | 24,297,360 | Device plus services, TLS, SSH, accounts and data |
-| 4 | `desktop` | 311 | 16,384,768 | Core plus editors, terminal graphics and interactive tools |
-| 5 | `full` | 670 | 30,595,184 | Standard collection without the optional interpreters |
+| 1 | `pure` | 28 | 1,845,952 | Small baseline of POSIX utilities |
+| 2 | `core` | 205 | 5,429,928 | Everyday files, text processing and processes |
+| 3 | `device` | 293 | 7,593,144 | Core plus Linux devices, processes and basic networking |
+| 4 | `server` | 568 | 23,004,176 | Device plus services, TLS, SSH, accounts and data |
+| 4 | `desktop` | 310 | 15,790,656 | Core plus editors, terminal graphics and interactive tools |
+| 5 | `full` | 670 | 29,207,600 | Standard collection without the optional interpreters |
 
 The sizes are for stripped, dynamically linked executables built from
-0.1.12 at `0a2a06d75` on Debian 13 with GCC 14.2.0, glibc 2.41 and GNU
-binutils 2.44. They exclude shared libraries and separate runtime data.
-The static `full` executable measured 31,348,528 bytes on the same host.
+the 0.1.12 source tree on December 26, 2026, before `whois` was added, on
+Debian 13 with GCC 14.2.0, glibc 2.41 and GNU binutils 2.44. They exclude
+shared libraries and separate runtime data. The static `full` executable
+measured 29,997,808 bytes on the same host.
 Check `bytes` in your binary's `.manifest.json` for its exact size. See
 [benchmarks](../bench/README.md#profile-footprint) for the measurement
 method and earlier startup and memory results.
