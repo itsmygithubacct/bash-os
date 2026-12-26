@@ -101,6 +101,8 @@ smaller builds include each of the 96 new names.
 - `diffstat` shows how much a diff changes in each file. It reads unified,
   context and normal diffs, also those of git, Subversion, CVS and Perforce.
 - The twin builds its Debian image again when the package list changes.
+- After a rebuild the twin can move old containers and folders on the build host
+  to another disk and delete its old images and build cache (`archive_old.py`).
 - `time` is there as a program too, for `command time`, `env time`, `xargs` and
   `/usr/bin/time`: `-f`, `-o`, `-a`, `-p`, `-q`, `-v` and `$TIME`. In the shell,
   `time` alone is still the word of the shell, and `help time` tells about that.

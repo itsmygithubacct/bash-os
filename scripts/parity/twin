@@ -498,6 +498,9 @@ def start(tree, rebuild=False):
     if shutil.which("kilix") and not agents:
         subprocess.run(["kilix", "@", "launch", "--type=tab", f"--tab-title=twin {session}", "tmux", "attach", "-t", t])
     print(f"session {session}: tmux attach -t {t}; logs in {d}")
+    if rebuild:
+        # Runs on in the background there; a failure is no reason to give up the session.
+        subprocess.run([sys.executable, str(pathlib.Path(__file__).resolve().with_name("archive_old.py"))])
 
 
 def stop(session, quiet=False):

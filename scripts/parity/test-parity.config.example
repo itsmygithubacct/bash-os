@@ -14,3 +14,12 @@ TWIN_WORK_SIZE="${TWIN_WORK_SIZE:-2g}"
 
 # Optional default per-command timeout in seconds (default 60).
 TWIN_TIMEOUT="${TWIN_TIMEOUT:-60}"
+
+# Optional: after every rebuild, move old work on the build host to this folder, which must
+# exist and be on another disk. Without it nothing is moved. See archive_old.py --help.
+# ARCHIVE_DIR="${ARCHIVE_DIR:-/path/on/another/disk}"
+# ARCHIVE_DAYS="${ARCHIVE_DAYS:-7}"
+# ARCHIVE_CONTAINERS="${ARCHIVE_CONTAINERS:-twin-[0-9]*}"
+# ARCHIVE_FOLDERS="${ARCHIVE_FOLDERS:-old-builds/*}"
+# ARCHIVE_IMAGE="${ARCHIVE_IMAGE:-an-image-with-tar-and-zstd}"
+# ARCHIVE_CACHE_HOURS="${ARCHIVE_CACHE_HOURS:-24}"
