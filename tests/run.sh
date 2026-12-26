@@ -112,6 +112,9 @@ fi
 if [[ -x out/bash-nmcli ]]; then
   check 'nmcli --offline as recorded from NetworkManager' bash tests/nmcli/offline.sh out/bash-nmcli
 fi
+if type -P dbus-daemon busctl gdbus dbus-send "${CC:-cc}" >/dev/null; then
+  check 'D-Bus connections, with a private bus' bash tests/nmcli/bus.sh
+fi
 check 'Debian reference mapping covers every catalog loadable' python3 tests/parity-debian/inventory.py --check
 check 'bashgettext and $"..." read a script catalog (r97-a5-004)' bash tests/gettext-catalog.sh out/bash
 check 'bashgettext and $"..." convert a catalog charset (r98-a5-005)' bash tests/gettext-charset.sh out/bash

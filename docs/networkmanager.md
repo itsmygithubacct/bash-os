@@ -47,7 +47,8 @@ The command is in no build profile, because it would hide a working `nmcli`:
 ./build.sh --include nmcli --name nmcli
 ```
 
-`loadables/_nm` reads, checks, changes and writes connections.
+`loadables/_nm` reads, checks, changes and writes connections. Its `nm-bus.c` and
+`nm-link.c` are the D-Bus messages and connections for the coming service.
 `loadables/_nm/nm-table.h` lists the settings and their properties.
 
 ## Tests
