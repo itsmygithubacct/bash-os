@@ -29,6 +29,12 @@ in_shard(){
   fi
   [[ $mine == "$shard" ]]
 }
+annotate(){
+  local name=$1 text=$2
+  text=${text//'%'/%25}; text=${text//$'\r'/%0D}; text=${text//$'\n'/%0A}
+  name=${name//'%'/%25}; name=${name//:/%3A}; name=${name//,/%2C}
+  printf '::error title=%s::%s\n' "$name" "$text"
+}
 check(){
   in_shard "$@" || return 0
   local label=$1; shift
@@ -39,6 +45,8 @@ check(){
     local rc=$?
     cat "$scratch/check.log"
     printf 'FAIL %s (exit %s)\n' "$label" "$rc"; fail=$((fail+1))
+    # On GitHub a note as well: it can be read without an account, the log cannot.
+    [[ ${GITHUB_ACTIONS-} != true ]] || annotate "$label" "$(tail -n 15 "$scratch/check.log" | cut -c1-300)"
   fi
 }
 phase=${BASHOS_TEST_PHASE:-all}

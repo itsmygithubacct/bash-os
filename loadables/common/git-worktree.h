@@ -72,7 +72,8 @@ git_worktree_write_as (const char *dir, const char *file, const char *before, co
     fprintf (out, "%s%s%s", before, text, len && text[len - 1] == '\n' ? "" : len ? "\n" : "");
     int bad = ferror (out);
     if (!strcmp (file, "HEAD") || !strcmp (file, "ORIG_HEAD")) {
-        if (fflush (out) != 0 || bgit_sync (fileno (out), BGIT_SYNC_REF) < 0) bad = 1;
+        /* A HEAD that names a branch is not waited for, as in git. */
+        if (fflush (out) != 0 || (!*before && bgit_sync (fileno (out), BGIT_SYNC_REF) < 0)) bad = 1;
         bgit_share (path);
     }
     return fclose (out) != 0 || bad ? -1 : 0;

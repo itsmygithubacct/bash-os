@@ -13,6 +13,8 @@ import tempfile
 import time
 from concurrent.futures import ProcessPoolExecutor
 
+from nano_screen import shows
+
 BASH = os.path.abspath(sys.argv[1])
 ENV = {"PATH": "/usr/bin:/bin", "TERM": "xterm", "LC_ALL": "C", "LINES": "24", "COLUMNS": "80"}
 THREE = "printf '1\\n2\\n3\\n' > a; "
@@ -40,13 +42,13 @@ def session(folder, before, name):
                     seen += os.read(fd, 65536)
                 except OSError:
                     break
-            elif word in seen:
+            elif shows(seen, word):
                 break
-        return word in seen
+        return shows(seen, word)
 
     try:
-        ok = until(b"nano ")
-        for keys, answer in ((b"NEW", b"Modified"), (b"\x0f", b"Write to File"), (b"\r", b"\x1b[?25h")):
+        ok = until(b"GNU nano")
+        for keys, answer in ((b"NEW", b" *"), (b"\x0f", b"Write to File"), (b"\r", b"\x1b[?25h")):
             os.write(fd, keys)
             ok = until(answer) and ok
         os.write(fd, b"\x18")

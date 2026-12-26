@@ -4161,7 +4161,12 @@ bf_file (const char *path, unsigned char *buf, int brief, size_t width, int out,
     if (strcmp (path, "-") == 0) {
         ssize_t n = bf_read (STDIN_FILENO, buf, bf_bytes);
         if (n < 0) n = 0;
-        bf_describe (buf, (size_t) n, n >= 4 ? buf + n - 4 : NULL, -1, &res);
+        /* Only a file has an end that can be looked at. */
+        struct stat input;
+        unsigned char tail[4];
+        int ended = !fstat (STDIN_FILENO, &input) && S_ISREG (input.st_mode) && input.st_size >= 4
+                    && pread (STDIN_FILENO, tail, 4, input.st_size - 4) == 4;
+        bf_describe (buf, (size_t) n, ended ? tail : NULL, -1, &res);
         bf_describe_compressed (buf, (size_t) n, &res);
         if (bf_excluded & MAGIC_NO_CHECK_ENCODING) res.charset = "binary";
         bf_emit ("/dev/stdin", brief, width, out, &res);

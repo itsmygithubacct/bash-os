@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "loadable": "vipe",
+  "reference": "vipe of moreutils 0.69 in Debian 13: the expected output is what it wrote in a container.",
+  "coverage": [
+    "The editor and its choice",
+    "Endings",
+    "Errors"
+  ],
+  "exclusions": [
+    "The wording of errors"
+  ],
+  "cases": [
+    {
+      "id": "edit",
+      "kind": "contract",
+      "purpose": "The input goes through the editor to the output",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; stty -onlcr 2>/dev/null\ncat > e <<'X'\necho aa | EDITOR='sed -i s/a/b/' vipe | cat -A\necho aa | VISUAL='sed -i s/a/c/' EDITOR=false vipe --suffix=txt | cat -A\necho aa | EDITOR='sed -i s,.*,,;$a\\\\q' vipe --suffix .md | cat -A\necho aa | EDITOR=false vipe 2>&1 | cat -A\necho aa | EDITOR='rm' vipe 2>/dev/null; echo $?\nvipe --bogus >/dev/null 2>&1; echo $?\nls -A \"$TMPDIR\"\nX\nmkdir t; export TMPDIR=$PWD/t\nunset SHELL; export TEST_BASH=\"$BASH\"; script -qec '\"$TEST_BASH\" ./e' /dev/null | tr -d '\\r'\n",
+      "stdout": "ba$\nca$\n$\nq$\nfalse exited nonzero, aborting$\n2\n255\n"
+    }
+  ]
+}

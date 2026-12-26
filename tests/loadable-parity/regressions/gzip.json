@@ -519,6 +519,16 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C\nseq 1 3000 > a; { echo one; gzip -cn < a; } > b; { echo one; gzip -cn < a; echo hello | gzip -cn; } > c; { echo one; cat a; } > d\nt () { { read -r x; gzip \"$@\"; } < \"$f\"; }\nfor f in b c; do t -cd | cksum; t -t; echo \"rc=$?\"; t -l | tail -n 1 | { read -r in out rest; echo \"$out\"; }; done\nf=d; t -c 2> /dev/null | gzip -cd | cksum\nrm -f b c\n"
+    },
+    {
+      "id": "other_names",
+      "kind": "contract",
+      "purpose": "A name without a suffix stands for the compressed files there are, and messages have the name",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\necho hello > a; gzip -c a > z; cp z b.z; cp z c.Z; cp z d-z; cp z e.gz; cp z f-gz; cp z g.x\nfor n in b c d e; do gzip -dc $n; gzip -t $n; echo $?; done; gzip -dc f 2>&1; gzip -dc -S .x g\nfor n in no no.gz no.Z no.z no.tgz no.taz no-gz no_z no.GZ no.x; do gzip -dc $n 2>&1; gzip -l $n 2>&1 | head -n 1; done\ngzip -d b c d; ls | tr '\\n' ' '\n",
+      "stdout": "hello\n0\nhello\n0\nhello\n0\nhello\n0\ngzip: f.gz: No such file or directory\nhello\ngzip: no.gz: No such file or directory\ngzip: no.gz: No such file or directory\ngzip: no.gz: No such file or directory\ngzip: no.gz: No such file or directory\ngzip: no.Z: No such file or directory\ngzip: no.Z: No such file or directory\ngzip: no.z: No such file or directory\ngzip: no.z: No such file or directory\ngzip: no.tgz: No such file or directory\ngzip: no.tgz: No such file or directory\ngzip: no.taz: No such file or directory\ngzip: no.taz: No such file or directory\ngzip: no-gz: No such file or directory\ngzip: no-gz: No such file or directory\ngzip: no_z: No such file or directory\ngzip: no_z: No such file or directory\ngzip: no.GZ: No such file or directory\ngzip: no.GZ: No such file or directory\ngzip: no.x.gz: No such file or directory\ngzip: no.x.gz: No such file or directory\na b c d e.gz f-gz g.x z "
     }
   ]
 }

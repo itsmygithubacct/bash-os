@@ -476,7 +476,7 @@ def parsing(d):
 
 def terminal(d):
     for suffix in ['', '-piecetable', '-keybindings', '-saveprompt', '-replace', '-search',
-                   '-resize', '-statusbar', '-yank-ring', '-atomic-save', '-undo-redo',
+                   '-resize', '-statusbar', '-atomic-save', '-undo-redo',
                    '-justify', '-spell', '-complete', '-selection', '-linecache',
                    '-input', '-display', '-highlight']:
         output = run('nano','selftest'+suffix)

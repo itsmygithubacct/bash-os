@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "loadable": "ifne",
+  "reference": "ifne of moreutils 0.69 in Debian 13: the expected output is what it wrote in a container.",
+  "coverage": [
+    "Input and no input",
+    "-n",
+    "Large input from pipes and files",
+    "A command that stops reading",
+    "Errors"
+  ],
+  "exclusions": [],
+  "cases": [
+    {
+      "id": "run",
+      "kind": "contract",
+      "purpose": "The command runs when there is input, or with -n when there is none",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\necho a | ifne cat -n; printf '' | ifne echo no; echo $?\nprintf '' | ifne -n echo yes; echo b | ifne -n echo yes; echo $?\nseq 300000 | ifne wc -l; seq 300000 | ifne -n echo no | cksum\nseq 300000 > f; ifne cksum < f; ifne -n echo no < f | cksum\necho a | ifne grep -q z; echo $?; printf '' | ifne -n grep -q z; echo $?\nseq 300000 | ifne head -n 1; echo $?\necho a | ifne 2>&1; echo $?; ifne -n 2>&1; echo $?\necho a | ifne nosuch 2>&1; echo $?; echo a | ifne /tmp 2>&1; echo $?\n",
+      "stdout": "     1\ta\n0\nyes\nb\n0\n300000\n2732413854 1988895\n2732413854 1988895\n2732413854 1988895\n1\n1\n1\n141\nUsage: ifne [-n] command [args]\n1\nUsage: ifne [-n] command [args]\n1\nnosuch: No such file or directory\n1\n/tmp: Permission denied\n1\n"
+    }
+  ]
+}

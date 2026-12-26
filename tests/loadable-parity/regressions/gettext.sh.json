@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "loadable": "gettext.sh",
+  "reference": "gettext-base 0.23.1 of Debian 13: the expected output is what its script wrote in a container.",
+  "coverage": [
+    "The four functions, with every form of variable",
+    "The use as a command"
+  ],
+  "exclusions": [
+    "The wording of --help and --version",
+    "Messages from a catalog, which the tests of gettext cover"
+  ],
+  "cases": [
+    {
+      "id": "functions",
+      "kind": "contract",
+      "purpose": "The four functions, with variables of the shell in the messages.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e +o pipefail; export LC_ALL=C; set --\n. gettext.sh; echo \"rc $? echo=$echo\"; . gettext.sh a b; echo \"rc $? $#\"\nx=1 y=\"a b\"; n=3\neval_gettext 'a $x ${y} $z ${n}x $ $$ ${x'; echo; echo \"rc $?\"\neval_ngettext 'one $x' 'many $n' 1; echo; eval_ngettext 'one $x' 'many $n' 3; echo; eval_pgettext ctx 'c $x'; echo\neval_npgettext ctx 'one $x' 'many $n' 2; echo; eval_npgettext ctx 'one $x' 'many $n' 1; echo\neval_gettext a; echo; eval_gettext 'a\\tb\\n'; echo; eval_gettext \"tail\n\"; echo \"|\"; eval_gettext \"\"; echo \"rc $?\"\nexport TEXTDOMAIN=nosuch TEXTDOMAINDIR=/x; eval_gettext '$TEXTDOMAIN'; echo; echo \"x=$x y=$y\"; (y=2; eval_gettext '$y'); echo\nf() { local q=7; eval_gettext '$q'; }; f; echo; g() { q=8 eval_gettext '$q|'; }; g; echo\nreadonly x; eval_gettext '$x $PATH_NO|'; echo \"rc $?\"; set -u; eval_gettext '$nosuch|'; echo \"rc $?\"; set -e; eval_gettext '$x'; echo\nx_=5; set -- p q; eval_gettext '$x_ ${x}_ $1 ${1} $@'; echo; $echo 'a\\tb'\n",
+      "stdout": "rc 0 echo=echo\nrc 0 0\na 1 a b  3x $ $$ ${x\nrc 0\none 1\nmany 3\nc 1\nmany 3\none 1\na\na\\tb\\n\ntail\n|\nrc 0\nnosuch\nx=1 y=a b\n2\n7\n8|\n1 |rc 0\n|rc 0\n1\n5 1_ $1 ${1} $@\na\\tb\n"
+    },
+    {
+      "id": "command",
+      "kind": "contract",
+      "purpose": "As a command it only tells its use.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e +o pipefail; export LC_ALL=C\nfor a in '' --help --hel -h -x '--help x' --bogus; do echo \"== $a\"; gettext.sh $a 2>/dev/null | tail -1; gettext.sh $a 2>&1 >/dev/null | tail -1; gettext.sh $a >/dev/null 2>&1; echo $?; done\ngettext.sh --version >/dev/null; echo $?\n",
+      "stdout": "== \nUsage: . gettext.sh\n1\n== --help\nUsage: . gettext.sh\n0\n== --hel\nUsage: . gettext.sh\n0\n== -h\nUsage: . gettext.sh\n1\n== -x\nUsage: . gettext.sh\n1\n== --help x\nUsage: . gettext.sh\n1\n== --bogus\nUsage: . gettext.sh\n1\n0\n"
+    }
+  ]
+}

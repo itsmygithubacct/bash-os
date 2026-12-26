@@ -32,6 +32,22 @@
       "stderr": "exact",
       "timeout": 15,
       "script": "export LC_ALL=C TZ=UTC\numask 022\nset +e +o pipefail\nfactor abc; echo \"$?\"; factor 12 -- -5 1.5 '' 0x10 7; echo \"$?\"; factor -5; echo \"$?\"; factor --bogus; echo \"$?\"; factor --exponents=1; echo \"$?\"; echo '3 x 4 -1' | factor; echo \"$?\"; factor 6 > /dev/full; echo \"$?\""
+    },
+    {
+      "id": "after_other_input",
+      "kind": "parity",
+      "purpose": "What another command read to its end before does not count as the end of the input here.",
+      "requires": [
+        "factor",
+        "wc",
+        "sort",
+        "xargs",
+        "tsort"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nset +e +o pipefail\necho x > f\nwc -c < f; echo 12 | factor\nsort < f; echo 13 | factor\nxargs echo < f; echo 14 | factor\necho 15 | factor; echo 16 | factor\nfactor < /dev/null; factor <<< 18\nwc -l < f; echo 'a b' | tsort"
     }
   ]
 }

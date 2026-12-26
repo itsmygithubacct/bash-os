@@ -92,6 +92,9 @@ void bgit_sync_use (const char *parts, const char *method, int objects);
 
 /* Want PART from now on as well. */
 void bgit_sync_more (int part);
+/* Do without PART, for what git does not wait for either: what was wanted of
+   it, to be given to bgit_sync_more afterwards. */
+int bgit_sync_less (int part);
 
 /* Have FD on the disk, if PART is wanted there. 0, or -1 with errno. */
 int bgit_sync (int fd, int part);

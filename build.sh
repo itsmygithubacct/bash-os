@@ -463,6 +463,9 @@ patch -p0 -s < "$HERE/patches/utility-environment.patch" >>"$LOG" 2>&1 \
 # a program runs when PATH leads to it, and not since it is built in.
 patch -p0 -s < "$HERE/patches/restricted-shell.patch" >>"$LOG" 2>&1 \
   || die "restricted-shell.patch did not apply (see $LOG)"
+# ". gettext.sh" reads a text in the shell where PATH has no such file.
+patch -p0 -s < "$HERE/patches/gettext-sh.patch" >>"$LOG" 2>&1 \
+  || die "gettext-sh.patch did not apply (see $LOG)"
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
 import json, os, sys
 d = sys.argv[1]
@@ -602,9 +605,17 @@ assert len(set(standalone)) == len(standalone), 'config/standalone-commands.list
 p = Path('builtins/builtins.c'); text = p.read_text()
 anchor = '  { (char *)0x0,'
 assert text.count(anchor) == 1, 'builtin table anchor not found'
+# Bash has a row without a function for each reserved word that `help` explains.
+# A command of that name (time) gets this row, which keeps the word's help.
+words = set()
+for n in entries:
+    row = '{ '+json.dumps(n)+', (sh_builtin_func_t *)0x0,'
+    if row in text:
+        words.add(n)
+        text = text.replace(row, '{ '+json.dumps(n)+', '+n+'_builtin,')
 # ssh-keygen is ssh_keygen_builtin and ssh_keygen_doc in C; rename.ul is rename_ul_builtin.
 rows = ''.join('  { '+json.dumps(n)+', '+re.sub('[-.]', '_', n)+'_builtin, BUILTIN_ENABLED | STATIC_BUILTIN, '+re.sub('[-.]', '_', n)+'_doc, '
-               +json.dumps(doc, ensure_ascii=False)+', 0 },\n' for n, doc in entries.items())
+               +json.dumps(doc, ensure_ascii=False)+', 0 },\n' for n, doc in entries.items() if n not in words)
 names = ''.join('  '+json.dumps(n)+',\n' for n in entries)
 # pkg load may replace these with a package build, never Bash's own builtins.
 p.write_text(text.replace(anchor, rows+anchor)

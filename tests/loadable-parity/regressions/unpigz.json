@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loadable": "unpigz",
+  "reference": "pigz 2.8 in Debian 13: the expected output is what it wrote in a container.",
+  "coverage": [
+    "gzip, zlib and zip files, their times, -k, -c, -l, -t, stdin and errors"
+  ],
+  "exclusions": [
+    "The wording of --help"
+  ],
+  "cases": [
+    {
+      "id": "expand",
+      "kind": "contract",
+      "purpose": "Files of all kinds are expanded",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexport LC_ALL=C.UTF-8 PATH=/usr/sbin:/usr/bin TZ=UTC; umask 022\nP() { echo \"\\$ $*\"; \"$@\" 2>&1 < ${in:-/dev/null} | head -5; echo \"rc ${PIPESTATUS[0]}\"; }\nseq 1 2000 > f; touch -d 2001-02-03 f; cksum f; gzip -k f; pigz -zk f; pigz -Kk f; rm f\nfor x in gz zz zip; do P unpigz f.$x; cksum f; stat -c %y f; ls; rm -f f; done\nseq 5 > g; gzip g; P unpigz -k g.gz; P unpigz -k g.gz; P unpigz -c g.gz; P unpigz -l g.gz; P unpigz -t g.gz; P unpigz g; P unpigz no.gz; in=g.gz P unpigz; P unpigz -Q\n",
+      "stdout": "852505425 8893 f\n$ unpigz f.gz\nrc 0\n852505425 8893 f\n2001-02-03 00:00:00.000000000 +0000\nf\nf.zip\nf.zz\n$ unpigz f.zz\nrc 0\n852505425 8893 f\n2001-02-03 00:00:00.000000000 +0000\nf\nf.zip\n$ unpigz f.zip\nrc 0\n852505425 8893 f\n2001-02-03 00:00:00.000000000 +0000\nf\n$ unpigz -k g.gz\nrc 0\n$ unpigz -k g.gz\nunpigz: skipping: g exists\nrc 1\n$ unpigz -c g.gz\n1\n2\n3\n4\n5\nrc 0\n$ unpigz -l g.gz\ncompressed   original reduced  name\n        12         10  -20.0%  g\nrc 0\n$ unpigz -t g.gz\nrc 0\n$ unpigz g\nunpigz: skipping: g does not have compressed suffix\nrc 1\n$ unpigz no.gz\nunpigz: skipping: no.gz does not exist\nrc 1\n$ unpigz\n1\n2\n3\n4\n5\nrc 0\n$ unpigz -Q\nunpigz: abort: invalid option: -Q\nrc 22\n"
+    }
+  ]
+}

@@ -175,6 +175,7 @@
         "getconf",
         "iconv",
         "pldd",
+        "tzselect",
         "zdump"
       ],
       "kind": "cli",
@@ -375,7 +376,8 @@
         "ar",
         "strings",
         "nm",
-        "size"
+        "size",
+        "ranlib"
       ],
       "kind": "cli",
       "packages": [
@@ -654,7 +656,8 @@
     },
     {
       "loadables": [
-        "gettext"
+        "gettext",
+        "gettext.sh"
       ],
       "kind": "cli",
       "packages": [
@@ -847,14 +850,26 @@
     },
     {
       "loadables": [
-        "login",
-        "lastlog"
+        "login"
       ],
       "kind": "cli",
       "packages": [
         "login"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "lastlog"
+      ],
+      "kind": "adapter",
+      "packages": [
+        "wtmpdb"
+      ],
+      "programs": [
+        "last"
+      ],
+      "notes": "Debian 13 has no lastlog; compare its times with those of last on the same records."
     },
     {
       "loadables": [
@@ -2771,7 +2786,10 @@
       "packages": [
         "openssh-sftp-server"
       ],
-      "notes": "Compare only the common operations and options selected by each fixture."
+      "notes": "Compare only the common operations and options selected by each fixture.",
+      "programs": [
+        "/usr/lib/openssh/sftp-server"
+      ]
     },
     {
       "loadables": [
@@ -3305,14 +3323,26 @@
     },
     {
       "loadables": [
-        "last",
-        "lastb"
+        "last"
       ],
       "kind": "cli",
       "packages": [
         "wtmpdb"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "lastb"
+      ],
+      "kind": "adapter",
+      "packages": [
+        "wtmpdb"
+      ],
+      "programs": [
+        "last"
+      ],
+      "notes": "Debian 13 has no lastb; compare the form of its lines with that of last."
     },
     {
       "loadables": [
@@ -4089,6 +4119,327 @@
       "kind": "cli",
       "packages": [
         "sensible-utils"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "tree"
+      ],
+      "kind": "cli",
+      "packages": [
+        "tree"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "dos2unix",
+        "unix2dos",
+        "mac2unix",
+        "unix2mac"
+      ],
+      "kind": "cli",
+      "packages": [
+        "dos2unix"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "dc"
+      ],
+      "kind": "cli",
+      "packages": [
+        "dc"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "cpio"
+      ],
+      "kind": "cli",
+      "packages": [
+        "cpio"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "unzip",
+        "zipinfo",
+        "funzip",
+        "zipgrep"
+      ],
+      "kind": "cli",
+      "packages": [
+        "unzip"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "zip",
+        "zipnote",
+        "zipsplit",
+        "zipcloak"
+      ],
+      "kind": "cli",
+      "packages": [
+        "zip"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "chronic",
+        "combine",
+        "errno",
+        "ifdata",
+        "ifne",
+        "isutf8",
+        "lckdo",
+        "mispipe",
+        "pee",
+        "sponge",
+        "vidir",
+        "vipe",
+        "zrun"
+      ],
+      "kind": "cli",
+      "packages": [
+        "moreutils"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "pwgen"
+      ],
+      "kind": "cli",
+      "packages": [
+        "pwgen"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "pv"
+      ],
+      "kind": "cli",
+      "packages": [
+        "pv"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "dpkg"
+      ],
+      "kind": "cli",
+      "packages": [
+        "dpkg"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "dpkg-maintscript-helper"
+      ],
+      "kind": "cli",
+      "packages": [
+        "dpkg"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "update-ca-certificates"
+      ],
+      "kind": "cli",
+      "packages": [
+        "ca-certificates"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "inotifywait"
+      ],
+      "kind": "cli",
+      "packages": [
+        "inotify-tools"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "inotifywatch"
+      ],
+      "kind": "cli",
+      "packages": [
+        "inotify-tools"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "entr"
+      ],
+      "kind": "cli",
+      "packages": [
+        "entr"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "pigz"
+      ],
+      "kind": "cli",
+      "packages": [
+        "pigz"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "unpigz"
+      ],
+      "kind": "cli",
+      "packages": [
+        "pigz"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "rename"
+      ],
+      "kind": "cli",
+      "packages": [
+        "rename"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "file-rename"
+      ],
+      "kind": "cli",
+      "packages": [
+        "rename"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "prename"
+      ],
+      "kind": "cli",
+      "packages": [
+        "rename"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "diffstat"
+      ],
+      "kind": "cli",
+      "packages": [
+        "diffstat"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "time"
+      ],
+      "kind": "cli",
+      "packages": [
+        "time"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "mkpasswd"
+      ],
+      "kind": "cli",
+      "packages": [
+        "whois"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "clear_console"
+      ],
+      "kind": "cli",
+      "packages": [
+        "bash"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "logrotate"
+      ],
+      "kind": "cli",
+      "packages": [
+        "logrotate"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "m4"
+      ],
+      "kind": "cli",
+      "packages": [
+        "m4"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "fdupes"
+      ],
+      "kind": "cli",
+      "packages": [
+        "fdupes"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "traceroute"
+      ],
+      "kind": "cli",
+      "packages": [
+        "traceroute"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "traceroute6"
+      ],
+      "kind": "cli",
+      "packages": [
+        "traceroute"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "tracepath"
+      ],
+      "kind": "cli",
+      "packages": [
+        "iputils-tracepath"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
     }

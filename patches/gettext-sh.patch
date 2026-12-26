@@ -1,0 +1,58 @@
+--- builtins/source.def
++++ builtins/source.def
+@@ -92,6 +92,42 @@
+    is not found in the $PATH. */
+ int source_searches_cwd = 1;
+ 
++/* bash-os: gettext.sh, a file on Debian, is a text in the shell
++   (loadables/gettext.sh.c, when the profile has it). */
++extern const char bashos_gettext_sh[] __attribute__ ((weak));
++
++/* Whether `.' is to take that text for NAME: PATH has no such file, or FOUND
++   is only the entry that starts the shell's builtin of that name. */
++static int
++bashos_wants_gettext_sh (const char *name, const char *found, int search_cwd)
++{
++  const char *base;
++  char line[64];
++  struct stat shell, st;
++  ssize_t n;
++  int fd;
++
++  base = strrchr (name, '/');
++  if (STREQ (base ? base + 1 : name, "gettext.sh") == 0)
++    return 0;
++  if (found == 0)
++    return (search_cwd == 0 || access (name, F_OK) < 0);
++  if (stat (found, &st) < 0)
++    return 0;
++  if (stat ("/proc/self/exe", &shell) == 0 && st.st_dev == shell.st_dev && st.st_ino == shell.st_ino)
++    return 1;
++  fd = open (found, O_RDONLY | O_NONBLOCK);
++  if (fd < 0)
++    return 0;
++  n = read (fd, line, sizeof (line) - 1);
++  close (fd);
++  if (n <= 0)
++    return 0;
++  line[n] = '\0';
++  line[strcspn (line, "\n")] = '\0';
++  return (line[0] == '#' && line[1] == '!' && strstr (line, "bash-os") != 0);
++}
++
+ /* If this . script is supplied arguments, we save the dollar vars and
+    replace them with the script arguments for the duration of the script's
+    execution.  If the script does not change the dollar vars, we restore
+@@ -173,6 +209,12 @@
+   else if (source_uses_path)
+     filename = find_path_file (list->word->word);
+ 
++  if (bashos_gettext_sh && bashos_wants_gettext_sh (list->word->word, filename, search_cwd))
++    {
++      FREE (filename);
++      return (parse_and_execute (savestring (bashos_gettext_sh), "gettext.sh", SEVAL_NOHIST));
++    }
++
+   if (filename == 0)
+     {
+       if (search_cwd == 0)

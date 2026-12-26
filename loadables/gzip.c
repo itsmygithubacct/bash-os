@@ -309,6 +309,24 @@ static int gzip_known_suffix(const char *file, const char *user, size_t *cut, in
     return 0;
 }
 
+/* As GNU gzip, a missing NAME to decompress also means NAME with a suffix.
+   Returns the first such file there is, or for the message NAME.gz; NULL when
+   NAME has a suffix already. */
+static char *gzip_other_name(const char *file, const char *user)
+{
+    const char *const tries[] = { user, ".gz", ".z", "-z", ".Z", user };
+    size_t cut;
+    int tar;
+    if (gzip_known_suffix(file, user, &cut, &tar)) return NULL;
+    char *name = xmalloc(strlen(file) + strlen(user) + 4);
+    struct stat st;
+    for (size_t i = 0; i < sizeof tries / sizeof *tries; i++) {
+        sprintf(name, "%s%s", file, tries[i]);
+        if (lstat(name, &st) == 0) break;
+    }
+    return name;
+}
+
 /* Set *MTIME to the last nonzero time stored in FD's gzip members, the one
    GNU gzip -N restores. The shared decoder reports only the first member's
    time, and a later header can be found only by inflating up to it. FD's
@@ -375,17 +393,13 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
 {
     int from_stdin = !strcmp(file, "-");
     struct stat dirst;
-    /* As GNU gzip, a missing NAME to decompress also means NAME.gz; a
-       failure names NAME.gz. */
-    if (!from_stdin && !o->list && (o->decode || o->test) && lstat(file, &dirst) < 0 && errno == ENOENT) {
-        size_t len = strlen(file), slen = strlen(o->suffix);
-        int has = (len > slen && !strcmp(file + len - slen, o->suffix))
-                  || (!strcmp(o->suffix, ".gz") && len > 4 && !strcmp(file + len - 4, ".tgz"));
-        if (!has) {
-            char *alt = malloc(len + slen + 1);
-            if (!alt) { builtin_error("out of memory"); return 1; }
-            sprintf(alt, "%s%s", file, o->suffix);
+    static int other;           /* FILE is already another name of it */
+    if (!from_stdin && !other && (o->decode || o->test || o->list) && lstat(file, &dirst) < 0 && errno == ENOENT) {
+        char *alt = gzip_other_name(file, o->suffix);
+        if (alt) {
+            other = 1;
             int r = gzip_one(alt, o, ls, in_tree);
+            other = 0;
             free(alt);
             return r;
         }
@@ -692,21 +706,13 @@ static int gzip_list_one(const char *file, const struct gzip_options *o, struct 
     int tgz = !has_suffix && !strcmp(o->suffix, ".gz") && len > 4 && !strcmp(file + len - 4, ".tgz");
     if (in_tree && !has_suffix && !tgz) return 0;
     int from_stdin = !strcmp(file, "-");
-    char *opened = NULL;
     int fd = from_stdin ? 0 : open(file, O_RDONLY | O_CLOEXEC);
-    if (fd < 0 && errno == ENOENT && !has_suffix && !tgz) {
-        /* As GNU gzip, NAME also means NAME.gz; report that name. */
-        opened = malloc(len + slen + 1);
-        if (!opened) { builtin_error("out of memory"); return 1; }
-        sprintf(opened, "%s%s", file, o->suffix);
-        fd = open(opened, O_RDONLY | O_CLOEXEC);
-    }
-    const char *shown = from_stdin ? "stdin" : opened ? opened : file;
-    if (fd < 0) { builtin_error("%s: %s", shown, strerror(errno)); free(opened); return 1; }
+    const char *shown = from_stdin ? "stdin" : file;
+    if (fd < 0) { builtin_error("%s: %s", shown, strerror(errno)); return 1; }
     FILE *spool = NULL;
     if (gzip_fd_size(fd) < 0) {
         spool = gzip_spool(fd);
-        if (!spool) { if (!from_stdin) close(fd); free(opened); return 1; }
+        if (!spool) { if (!from_stdin) close(fd); return 1; }
     }
     int src = spool ? fileno(spool) : fd;
     long long header_len, start = gzip_start(src), size = gzip_fd_size(src) - start;
@@ -779,7 +785,7 @@ static int gzip_list_one(const char *file, const struct gzip_options *o, struct 
 out:
     if (spool) fclose(spool);
     if (!from_stdin) close(fd);
-    free(opened);
+
     return rc;
 }
 

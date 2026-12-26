@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loadable": "traceroute6",
+  "reference": "traceroute6 2.1.6 in Debian 13: the expected output is what it wrote in a container.",
+  "coverage": [
+    "only IPv6 addresses are taken; faults in the options"
+  ],
+  "exclusions": [
+    "Tracing, which needs a network; it was compared over three routers"
+  ],
+  "cases": [
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "IPv6 only, and faults in the options",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; export LC_ALL=C\nt() { echo \"--- $*\"; traceroute6 \"$@\"; echo \"rc $?\"; }\nt -m 0 ::1; t -m 300 ::1; t -s 127.0.0.1 ::1; t ::1 99999; t ::1 20 30; t --foo ::1; t -M foo ::1; t -4; t 127.0.0.1\n",
+      "stdout": "--- -m 0 ::1\nfirst hop out of range\nrc 2\n--- -m 300 ::1\nmax hops cannot be more than 255\nrc 2\n--- -s 127.0.0.1 ::1\n127.0.0.1: Address family for hostname not supported\nCannot handle `-s' option with arg `127.0.0.1' (argc 2)\nrc 2\n--- ::1 99999\ntoo big packetlen 99999 specified\nrc 2\n--- ::1 20 30\nExtra arg `30' (position 3, argc 3)\nrc 2\n--- --foo ::1\nBad option `--foo' (argc 1)\nrc 2\n--- -M foo ::1\nUnknown traceroute module foo\nrc 2\n--- -4\nSpecify \"host\" missing argument.\nrc 2\n--- 127.0.0.1\n127.0.0.1: Address family for hostname not supported\nCannot handle \"host\" cmdline arg `127.0.0.1' on position 1 (argc 1)\nrc 2\n"
+    }
+  ]
+}

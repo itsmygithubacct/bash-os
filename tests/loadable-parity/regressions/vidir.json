@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "loadable": "vidir",
+  "reference": "vidir of moreutils 0.69 in Debian 13: the expected output is what it wrote in a container.",
+  "coverage": [
+    "Renaming, swapping and moving",
+    "Removing",
+    "Broken lists"
+  ],
+  "exclusions": [
+    "A list from stdin, which needs a terminal",
+    "With -v, Debian's also says that it removed what it could not remove"
+  ],
+  "cases": [
+    {
+      "id": "rename",
+      "kind": "contract",
+      "purpose": "Names that were changed in the list are changed on disk, also swapped or into new folders",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nm() { rm -rf w; mkdir -p w/sub/deep; cd w; echo 1 > a; echo 2 > b; echo 3 > 'c d'; ln -s a l; echo 4 > sub/x; }\nl() { find . -printf '%P\\n' | sort | tr '\\n' '|'; echo; cd ..; }\nv() { echo \"- $*\"; e=$1; shift; m; EDITOR=$e vidir \"$@\" 2>&1; echo $?; l; }\nv cat; v cat sub a; v cat sub/ ./b nosuch\nv 'sed -i s,./a$,./new/dir/a,' -v; v 'sed -i s/a$/aa/'\nv 'sed -i s,/a$,/T,;s,/b$,/a,;s,T$,b,' --verbose\nv 'sed -i s/\\tsub/\\tbus/' -v sub; v 'sed -i s,sub$,su,' -v . sub\nv 'sed -i s/\\tb/\\ta/' -v a b; v 'sed -i s/a$/sub/' -v\n",
+      "stdout": "- cat\n0001\t./a\n0002\t./b\n0003\t./c d\n0004\t./l\n0005\t./sub\n0\n|a|b|c d|l|sub|sub/deep|sub/x|\n- cat sub a\n0001\tsub/deep\n0002\tsub/x\n0003\ta\n0\n|a|b|c d|l|sub|sub/deep|sub/x|\n- cat sub/ ./b nosuch\n0001\tsub/deep\n0002\tsub/x\n0003\t./b\n0004\tnosuch\n0\n|a|b|c d|l|sub|sub/deep|sub/x|\n- sed -i s,./a$,./new/dir/a, -v\nmkdir ./new\nmkdir ./new/dir\n'./a' => './new/dir/a'\n0\n|b|c d|l|new|new/dir|new/dir/a|sub|sub/deep|sub/x|\n- sed -i s/a$/aa/\n0\n|aa|b|c d|l|sub|sub/deep|sub/x|\n- sed -i s,/a$,/T,;s,/b$,/a,;s,T$,b, --verbose\n'./b' -> './b~'\n'./a' => './b'\n'./b~' => './a'\n0\n|a|b|c d|l|sub|sub/deep|sub/x|\n- sed -i s/\\tsub/\\tbus/ -v sub\nmkdir bus\n'sub/deep' => 'bus/deep'\n'sub/x' => 'bus/x'\n0\n|a|b|bus|bus/deep|bus/x|c d|l|sub|\n- sed -i s,sub$,su, -v . sub\n'./sub' => './su'\n0\n|a|b|c d|l|su|su/deep|su/x|\n- sed -i s/\\tb/\\ta/ -v a b\n'a' -> 'a~'\n'b' => 'a'\n0\n|a|a~|c d|l|sub|sub/deep|sub/x|\n- sed -i s/a$/sub/ -v\n'./sub' -> './sub~'\n'./a' => './sub'\n'./sub' -> './sub~1'\n'./sub~' => './sub'\n0\n|b|c d|l|sub|sub/deep|sub/x|sub~1|\n"
+    },
+    {
+      "id": "remove",
+      "kind": "contract",
+      "purpose": "What is taken out of the list is removed",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nm() { rm -rf w; mkdir -p w/sub/deep w/e; cd w; echo 1 > a; echo 2 > b; echo 4 > sub/x; }\nl() { find . -printf '%P\\n' | sort | tr '\\n' '|'; echo; cd ..; }\nv() { echo \"- $*\"; e=$1; shift; m; EDITOR=$e vidir \"$@\" 2>/dev/null; echo $?; l; }\nv 'sed -i s,./b$,,' -v; v 'sed -i /b$/d'; v 'sed -i /e$/d' -v; v 'sed -i /x$/d;/deep/d' -v sub; v 'sed -i s/a$//' -v a b\nv 'sed -i /sub/d'; v 'sed -i s/^000//;s/a$/z/' -v; v false; v 'sed -i s/^/x/'; v 'sed -i s/^0001/0009/'; v 'sed -i $d;$!d' a\nmkdir c; touch c/$'n\\tt'; EDITOR=cat vidir c 2>&1; echo $?; vidir -x 2>/dev/null; echo $?\n",
+      "stdout": "- sed -i s,./b$,, -v\nremoved './b'\n0\n|a|e|sub|sub/deep|sub/x|\n- sed -i /b$/d\n1\n|a|e|sub|sub/deep|sub/x|\n- sed -i /e$/d -v\nremoved './e'\n0\n|a|b|sub|sub/deep|sub/x|\n- sed -i /x$/d;/deep/d -v sub\nremoved 'sub/x'\nremoved 'sub/deep'\n0\n|a|b|e|sub|\n- sed -i s/a$// -v a b\nremoved 'a'\n0\n|b|e|sub|sub/deep|sub/x|\n- sed -i /sub/d\n1\n|a|b|e|sub|sub/deep|sub/x|\n- sed -i s/^000//;s/a$/z/ -v\n'./a' => './z'\n0\n|b|e|sub|sub/deep|sub/x|z|\n- false\n2\n|a|b|e|sub|sub/deep|sub/x|\n- sed -i s/^/x/\n25\n|a|b|e|sub|sub/deep|sub/x|\n- sed -i s/^0001/0009/\n25\n|a|b|e|sub|sub/deep|sub/x|\n- sed -i $d;$!d a\n0\n|b|e|sub|sub/deep|sub/x|\nvidir: control characters in filenames are not supported\n255\n255\n"
+    }
+  ]
+}

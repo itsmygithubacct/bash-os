@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loadable": "combine",
+  "reference": "combine of moreutils 0.69 in Debian 13: the expected output is what it wrote in a container.",
+  "coverage": [
+    "and, not, or, xor",
+    "stdin",
+    "Wrong use"
+  ],
+  "exclusions": [],
+  "cases": [
+    {
+      "id": "logic",
+      "kind": "contract",
+      "purpose": "The four operations keep the order and the repeated lines",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nprintf 'z\\nk\\nb\\na\\nq\\nk\\n\\n' > a; printf 'y\\nx\\nb\\nx\\nk' > b\nfor o in and not or xor AND; do echo \"- $o\"; combine a $o b; combine b $o a; done\ncat a | combine - not b; cat a | combine b xor -; combine a and /dev/null; echo $?\ncombine a nope b 2>&1; echo $?; combine a and 2>&1; echo $?; combine a and nosuch 2>&1; echo $?; combine nosuch xor a 2>&1; echo $?\n",
+      "stdout": "- and\nk\nb\nk\nb\nk\n- not\nz\na\nq\n\ny\nx\nx\n- or\nz\nk\nb\na\nq\nk\n\ny\nx\nb\nx\nk\ny\nx\nb\nx\nk\nz\nk\nb\na\nq\nk\n\n- xor\nz\na\nq\n\ny\nx\nx\ny\nx\nx\nz\na\nq\n\n- AND\nk\nb\nk\nb\nk\nz\na\nq\n\ny\nx\nx\nz\na\nq\n\n0\nunknown operation, nope\n255\nUsage: combine file1 OP file2\n255\nnosuch: No such file or directory\n2\nnosuch: No such file or directory\n2\n"
+    }
+  ]
+}

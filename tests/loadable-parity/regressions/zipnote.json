@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "loadable": "zipnote",
+  "reference": "zipnote of Zip 3.0-15 in Debian 13: the expected output is what it wrote in a container.",
+  "coverage": [
+    "The list of comments, and changing comments and names"
+  ],
+  "exclusions": [
+    "The wording of the usage"
+  ],
+  "cases": [
+    {
+      "id": "comments",
+      "kind": "contract",
+      "purpose": "show, change and rename",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "umask 022; export TZ=UTC0 LC_ALL=C.UTF-8; set +e; exec 2>err\nmkdir -p docs/deep; seq 300 > a.txt; echo one > docs/note.txt; echo two > docs/deep/two.c; : > empty; echo \"echo hi\" > run.sh; chmod 755 run.sh; ln -s a.txt link; touch -d \"2021-02-03 04:05:06\" a.txt empty run.sh docs/note.txt docs/deep/two.c docs/deep docs\nzip -q0 z a.txt run.sh empty; printf 'all of it\\n' | zip -qz z; zipnote z; zipnote z | sed 's/^@ run.sh$/&\\n@=go.sh\\nstarts it\\ntwice/; s/^all of it/some of it/' | zipnote -w z; zipnote z; unzip -tq z; zipnote z | sed 's/^@ empty/&\\n@=void/' | zipnote -qw z; unzip -Z1 z\ncat err\n",
+      "stdout": "@ a.txt\n@ (comment above this line)\n@ run.sh\n@ (comment above this line)\n@ empty\n@ (comment above this line)\n@ (zip file comment below this line)\nall of it\n@ a.txt\n@ (comment above this line)\n@ go.sh\nstarts it\ntwice\n@ (comment above this line)\n@ empty\n@ (comment above this line)\n@ (zip file comment below this line)\nsome of it\nNo errors detected in compressed data of z.zip.\na.txt\ngo.sh\nvoid\n"
+    },
+    {
+      "id": "wrong",
+      "kind": "contract",
+      "purpose": "wrong input and archives",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "umask 022; export TZ=UTC0 LC_ALL=C.UTF-8; set +e; exec 2>err\nmkdir -p docs/deep; seq 300 > a.txt; echo one > docs/note.txt; echo two > docs/deep/two.c; : > empty; echo \"echo hi\" > run.sh; chmod 755 run.sh; ln -s a.txt link; touch -d \"2021-02-03 04:05:06\" a.txt empty run.sh docs/note.txt docs/deep/two.c docs/deep docs\nzip -q0 z a.txt; echo '@ nosuch' | zipnote -w z; echo \"status $?\"; echo hello | zipnote -w z; echo \"status $?\"; zipnote z nosuch; echo \"status $?\"; zipnote -w z </dev/null; echo \"status $?\"; echo text > t.zip; zipnote t; echo \"status $?\"\ncat err\n",
+      "stdout": "status 7\nstatus 7\nstatus 16\nstatus 0\nstatus 3\nzipnote error: Invalid comment format (unknown entry name)\nzipnote error: Invalid comment format (unexpected input)\nzipnote error: Invalid command arguments (can only specify one zip file)\nzipnote warning: missing end signature--probably not a zip file (did you\nzipnote warning: remember to use binary mode when you transferred it?)\nzipnote warning: (if you are trying to read a damaged archive try -F)\nzipnote error: Zip file structure invalid (t.zip)\n"
+    },
+    {
+      "id": "marks",
+      "kind": "contract",
+      "purpose": "what is marked with a backslash, control characters, ends of lines and empty lines",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "umask 022; export TZ=UTC0 LC_ALL=C.UTF-8; set +e; exec 2>err\necho 1 > a; echo 2 > b; zip -q0 z a b; printf 'x@y\\\\z\\t.\\r\\n\\033[1mq\\n\\n\\nend' | zip -qz z; printf 'o@n\\\\e\\001\\ntwo\\n' | zip -qc z a b; zipnote z | od -c; zipnote z > n; zipnote -w z < n; zipnote z | cmp - n && echo same\nprintf '@ a\\n\\n\\nt\\\\@x\\\\\\\\\\n@ b\\n@=c\\nu\\n' | zipnote -w z; echo \"status $?\"; zipnote z; printf '@ c\\n@ (comment above this line)\\n@ a\\n' | zipnote -w z; echo \"status $?\"; printf '@ a\\n@x\\n' | zipnote -w z; echo \"status $?\"; printf '@a\\n' | zipnote -w z; echo \"status $?\"\nhead -c 300 /dev/zero | tr '\\0' x | zip -qz z; zipnote z | tail -n 2 | wc -c; head -c 300 /dev/zero | tr '\\0' x | zip -qc z a b; zipnote z | wc -c\ncat err\n",
+      "stdout": "0000000   @       a  \\n   o   \\   @   n   \\   \\   e  \\n   @       (   c\n0000020   o   m   m   e   n   t       a   b   o   v   e       t   h   i\n0000040   s       l   i   n   e   )  \\n   @       b  \\n   t   w   o  \\n\n0000060   @       (   c   o   m   m   e   n   t       a   b   o   v   e\n0000100       t   h   i   s       l   i   n   e   )  \\n   @       (   z\n0000120   i   p       f   i   l   e       c   o   m   m   e   n   t    \n0000140   b   e   l   o   w       t   h   i   s       l   i   n   e   )\n0000160  \\n   x   \\   @   y   \\   \\   z  \\t   .  \\n   [   1   m   q  \\n\n0000200  \\n  \\n   e   n   d  \\n\n0000206\nsame\nstatus 7\n@ a\no\\@n\\\\e\n@ (comment above this line)\n@ b\ntwo\n@ (comment above this line)\n@ (zip file comment below this line)\nx\\@y\\\\z\t.\n[1mq\n\n\nend\nstatus 7\nstatus 0\nstatus 7\n302\n705\nzipnote error: Invalid comment format (unexpected input)\nzipnote error: Invalid comment format (unknown entry name)\nzipnote error: Invalid comment format (unexpected input)\n"
+    }
+  ]
+}

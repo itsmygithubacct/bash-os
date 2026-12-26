@@ -27,7 +27,7 @@ export LSAN_OPTIONS="suppressions=$d/lsan.supp"
 export ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
 fail=0
 for t in '' -piecetable -keybindings -saveprompt -replace -search -resize -statusbar \
-         -yank-ring -atomic-save -undo-redo -justify -spell -complete -selection -linecache \
+         -atomic-save -undo-redo -justify -spell -complete -selection -linecache \
          -input -display -highlight; do
   out=$(env -i PATH= LANG=C.UTF-8 BASH_ENV="$BASH_ENV" LD_PRELOAD="$LD_PRELOAD" \
         ASAN_OPTIONS="$ASAN_OPTIONS" LSAN_OPTIONS="$LSAN_OPTIONS" UBSAN_OPTIONS="$UBSAN_OPTIONS" \

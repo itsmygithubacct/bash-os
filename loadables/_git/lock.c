@@ -361,6 +361,14 @@ bgit_sync_more (int part)
 }
 
 int
+bgit_sync_less (int part)
+{
+    int had = bgit_sync_parts & part;
+    bgit_sync_parts &= ~part;
+    return had;
+}
+
+int
 bgit_sync_batch (void)
 {
     return bgit_sync_batched && bgit_sync_wanted (BGIT_SYNC_LOOSE);

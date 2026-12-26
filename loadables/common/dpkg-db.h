@@ -85,9 +85,13 @@ dp_vsay_to (FILE *out, const char *kind, const char *format, va_list args)
     fprintf (out, "%s\n", text);
 }
 
+static int dp_in_order;                  /* standard output comes before the messages that follow it */
+
 static void
 dp_vsay (const char *kind, const char *format, va_list args)
 {
+    if (dp_in_order)
+        fflush (stdout);
     dp_vsay_to (stderr, kind, format, args);
 }
 
@@ -130,11 +134,23 @@ dp_warning (const char *format, ...)
     va_end (args);
 }
 
+/* Who takes the text of an error instead, or NULL. It does not return when it
+   has a place to go on from. */
+static void (*dp_catch) (const char *text);
+
 /* End with an error. */
 static void __attribute__ ((format (printf, 1, 2), noreturn, unused))
 dp_error (const char *format, ...)
 {
     va_list args;
+    if (dp_catch) {
+        char *text;
+        va_start (args, format);
+        if (vasprintf (&text, format, args) < 0)
+            text = "cannot allocate memory";
+        va_end (args);
+        dp_catch (text);
+    }
     va_start (args, format);
     dp_vsay ("error", format, args);
     va_end (args);
@@ -516,6 +532,7 @@ struct dp_pkg {
     size_t order;                       /* the place in its set as read */
     int entry;                          /* there was an entry, no reference */
     struct dp_pkg *avail;               /* what is known as available */
+    void *own;                          /* for the program */
 };
 
 /* All packages of one name. Those without an entry are only referred to. */
@@ -1015,7 +1032,7 @@ dp_keep (struct dp_parse *in)
     else {
         const char *state = dp_states[p->state];
         if (p->value[DF_CONFIG_VERSION] && (p->state == DP_INSTALLED || p->state == DP_NOT_INSTALLED
-                                            || p->state == DP_TRIGGERS_PENDING || p->state == DP_TRIGGERS_AWAITED))
+                                            || p->state == DP_TRIGGERS_PENDING))
             dp_wrong (in, "'Config-Version' field present for package with inappropriate 'Status' field");
         if (p->state == DP_TRIGGERS_PENDING && !p->value[DF_PENDING])
             dp_wrong (in, "package has status triggers-pending but no triggers pending");
@@ -1069,7 +1086,8 @@ dp_keep (struct dp_parse *in)
 
 enum { DP_CTRL_Z = 26 };                /* ends a line or an entry for dpkg */
 
-/* Read all entries of the file PATH. 0 if there is no such file. */
+/* Read all entries of the file PATH. 0 if there is no such file, else one
+   more than there are entries. */
 static int
 dp_load (struct dp_db *db, const char *path, int updated)
 {
@@ -1096,7 +1114,7 @@ dp_load (struct dp_db *db, const char *path, int updated)
             in.at++;
         }
         if (DP_LAST ())
-            return 1;
+            return entries + 1;
         in.pkg = xmalloc (sizeof *in.pkg);
         *in.pkg = (struct dp_pkg) { .updated = updated, .entry = 1 };
         in.name = NULL;
@@ -1109,7 +1127,7 @@ dp_load (struct dp_db *db, const char *path, int updated)
             int c = *in.at++;
             if (DP_LAST ()) {           /* dpkg does not see a lone last byte */
                 if (!in.pkg->value[DF_PACKAGE] && !in.pkg->extra)
-                    return 1;
+                    return entries + 1;
                 break;
             }
             while (!DP_LAST () && !isspace (c) && c != ':' && c != DP_CTRL_Z)

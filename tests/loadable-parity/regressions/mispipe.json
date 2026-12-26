@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loadable": "mispipe",
+  "reference": "mispipe of moreutils 0.69 in Debian 13: the expected output is what it wrote in a container.",
+  "coverage": [
+    "Statuses",
+    "Signals",
+    "Wrong use"
+  ],
+  "exclusions": [],
+  "cases": [
+    {
+      "id": "status",
+      "kind": "contract",
+      "purpose": "The status is that of the first command",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nmispipe 'echo a; exit 3' 'read x; echo \"got $x\"'; echo $?\nmispipe true 'exit 4'; echo $?; mispipe 'kill -9 $$' 'read x'; echo $?\nmispipe 'echo b' ''; echo $?; echo in | mispipe 'read x; echo \"$x$x\"' 'read y; echo $y'\nmispipe a 2>&1; echo $?; mispipe a b c 2>&1; echo $?\n",
+      "stdout": "got a\n3\n0\n137\n0\ninin\nmispipe: Wrong number of args, aborting\n1\nmispipe: Wrong number of args, aborting\n1\n"
+    }
+  ]
+}

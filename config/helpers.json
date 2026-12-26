@@ -10,12 +10,28 @@
     "hd": { "requires": ["hexdump"] },
     "ping4": { "requires": ["ping"] },
     "ping6": { "requires": ["ping"] },
+    "traceroute6": { "requires": ["traceroute"] },
     "stty": { "requires": ["bashtermraw"] },
     "getopt": { "requires": ["opt"] },
     "nproc": { "requires": ["coreutils"] },
     "fmt": { "requires": ["coreutils"] },
     "tsort": { "requires": ["coreutils"] },
     "yes": { "requires": ["coreutils"] },
+    "unzip": { "libs": ["-lz", "-lbz2"] },
+    "funzip": { "libs": ["-lz", "-lbz2"] },
+    "zipinfo": { "libs": ["-lz", "-lbz2"], "requires": ["unzip"] },
+    "zipgrep": { "requires": ["unzip", "grep", "sed"] },
+    "zip": { "libs": ["-lz", "-lbz2"] },
+    "zipnote": { "libs": ["-lz", "-lbz2"] },
+    "zipsplit": { "libs": ["-lz", "-lbz2"] },
+    "zipcloak": { "libs": ["-lz", "-lbz2"] },
+    "zrun": { "requires": ["gzip", "bzip2", "xz", "lzma"] },
+    "tzselect": { "requires": ["sort", "date", "awk", "iconv", "cat"] },
+    "gettext.sh": { "requires": ["ngettext", "envsubst"] },
+    "unix2mac": { "requires": ["dos2unix"] },
+    "mac2unix": { "requires": ["dos2unix"] },
+    "unix2dos": { "requires": ["dos2unix"] },
+    "ranlib": { "requires": ["ar"] },
     "pico": { "requires": ["nano"] },
     "gmake": { "requires": ["make"] },
     "sensible-pager": { "requires": ["pager"] },
@@ -247,6 +263,12 @@
     "dpkg-split": {
       "requires": [
         "dpkg-deb"
+      ]
+    },
+    "dpkg": {
+      "requires": [
+        "dpkg-deb",
+        "dpkg-query"
       ]
     },
     "zcat": {
@@ -520,6 +542,11 @@
     "expiry": {
       "requires": [
         "useradd"
+      ]
+    },
+    "mkpasswd": {
+      "libs": [
+        "-lcrypt"
       ]
     },
     "crypto": {
@@ -1061,6 +1088,40 @@
       ],
       "requires": [
         "gzip"
+      ]
+    },
+    "pigz": {
+      "libs": [
+        "-lz"
+      ]
+    },
+    "unpigz": {
+      "libs": [
+        "-lz"
+      ],
+      "requires": [
+        "pigz"
+      ]
+    },
+    "rename": {
+      "libs": [
+        "-lpcre2-8"
+      ]
+    },
+    "file-rename": {
+      "libs": [
+        "-lpcre2-8"
+      ],
+      "requires": [
+        "rename"
+      ]
+    },
+    "prename": {
+      "libs": [
+        "-lpcre2-8"
+      ],
+      "requires": [
+        "rename"
       ]
     },
     "uncompress": {

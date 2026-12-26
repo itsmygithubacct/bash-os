@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "loadable": "zipcloak",
+  "reference": "zipcloak of Zip 3.0-15 in Debian 13: the expected output is what it wrote in a container.",
+  "coverage": [
+    "Wrong use, and use without a terminal"
+  ],
+  "exclusions": [
+    "The wording of the usage",
+    "Prompts on a terminal, which the comparison scripts covered"
+  ],
+  "cases": [
+    {
+      "id": "terminal",
+      "kind": "contract",
+      "purpose": "no password can be asked for without a terminal, and the archive stays",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "umask 022; export TZ=UTC0 LC_ALL=C.UTF-8; set +e; exec 2>err\nmkdir -p docs/deep; seq 300 > a.txt; echo one > docs/note.txt; echo two > docs/deep/two.c; : > empty; echo \"echo hi\" > run.sh; chmod 755 run.sh; ln -s a.txt link; touch -d \"2021-02-03 04:05:06\" a.txt empty run.sh docs/note.txt docs/deep/two.c docs/deep docs\nzip -q0 z a.txt; cksum < z.zip > before; zipcloak z </dev/null >out 2>out; echo \"status $?\"; cksum < z.zip | cmp - before && echo same; ls\ncat err\n",
+      "stdout": "status 16\nsame\na.txt\nbefore\ndocs\nempty\nerr\nlink\nout\nrun.sh\nz.zip\n"
+    },
+    {
+      "id": "wrong",
+      "kind": "contract",
+      "purpose": "wrong use",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "umask 022; export TZ=UTC0 LC_ALL=C.UTF-8; set +e; exec 2>err\nmkdir -p docs/deep; seq 300 > a.txt; echo one > docs/note.txt; echo two > docs/deep/two.c; : > empty; echo \"echo hi\" > run.sh; chmod 755 run.sh; ln -s a.txt link; touch -d \"2021-02-03 04:05:06\" a.txt empty run.sh docs/note.txt docs/deep/two.c docs/deep docs\nzipcloak nosuch; echo \"status $?\"; zipcloak -x z; echo \"status $?\"; zipcloak z z; echo \"status $?\"\ncat err\n",
+      "stdout": "zipcloak error: Missing or empty zip file (nosuch.zip)\nstatus 13\nzipcloak error: Invalid command arguments (short option 'x' not supported)\nstatus 16\nzipcloak error: Invalid command arguments (can only specify one zip file)\nstatus 16\n"
+    }
+  ]
+}

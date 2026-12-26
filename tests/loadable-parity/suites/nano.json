@@ -27,10 +27,10 @@
     {
       "id": "help_contract",
       "kind": "contract",
-      "purpose": "Check the documented help text advertises the invocation options and representative editing operations; expected markers come from the nano documentation contract.",
-      "script": "doc=$(help nano)\n[[ $doc == *\"Minimal nano-like text editor\"* ]]\n[[ $doc == *\"Options: -r/--fill\"* ]]\n[[ $doc == *\"^J justify the paragraph\"* ]]\n[[ $doc == *\"^] complete the word\"* ]]\nprintf 'nano help covers options, justify, and completion\\n'",
+      "purpose": "The documentation of the builtin names the most used keys, the settings and the rescue of the text.",
+      "script": "doc=$(help nano)\n[[ $doc == *'^O writes the file'* ]]\n[[ $doc == *'~/.nanorc'* ]]\n[[ $doc == *'SIGHUP and SIGTERM'* ]]\nprintf 'nano help covers keys, settings and rescue\\n'",
       "expected_status": 0,
-      "stdout": "nano help covers options, justify, and completion\n",
+      "stdout": "nano help covers keys, settings and rescue\n",
       "stderr": "empty"
     },
     {
@@ -215,8 +215,8 @@
     {
       "id": "command_help_contract",
       "kind": "contract",
-      "purpose": "Both supported help spellings succeed without a terminal and print the builtin documentation, whose option and key markers are independently declared by its help contract.",
-      "script": "a=$(nano --help)\nb=$(nano -h)\n[[ $a == \"$b\" && $a == *'Minimal nano-like text editor'* && $a == *'Options: -r/--fill'* && $a == *'^J justify the paragraph'* ]]\nprintf 'command help available\\n'",
+      "purpose": "Both spellings of help work without a terminal and list the same options.",
+      "script": "a=$(nano --help)\nb=$(nano -h)\n[[ $a == \"$b\" && $a == Usage:* && $a == *--fill=* && $a == *--modernbindings* ]]\nprintf 'command help available\\n'",
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "command help available\n"
@@ -225,7 +225,7 @@
       "id": "options_without_terminal_contract",
       "kind": "contract",
       "purpose": "Valid supported options reach the documented early terminal requirement, leave stdout empty and preserve a private file; terminal escape rendering is not GNU parity.",
-      "script": "printf 'seed\\n' > note.txt\nrc=0; nano --trimblanks --fill=16 note.txt > output 2> error || rc=$?\n[[ $rc == 1 && ! -s output ]]\nmessage=; IFS= read -r message < error\n[[ $message == *'nano needs a tty'* ]]\nactual=; IFS= read -r -d '' actual < note.txt || :\n[[ $actual == $'seed\\n' ]]\nprintf 'terminal requirement preserved\\n'",
+      "script": "printf 'seed\\n' > note.txt\nrc=0; nano --trimblanks --fill=16 note.txt > output 2> error || rc=$?\n[[ $rc == 1 && ! -s output ]]\nmessage=; IFS= read -r message < error\n[[ $message == *'Standard input is not a terminal'* ]]\nactual=; IFS= read -r -d '' actual < note.txt || :\n[[ $actual == $'seed\\n' ]]\nprintf 'terminal requirement preserved\\n'",
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "terminal requirement preserved\n"
@@ -234,7 +234,7 @@
       "id": "fill_spellings_and_recovery",
       "kind": "contract",
       "purpose": "Documented valid short, attached and long fill spellings reach the early terminal error on a private file and reset options across calls. No editor screen or helper is started.",
-      "script": "printf 'seed\\n' > note.txt\nfor fill in -8 0 +16 16; do\n for form in split attached long; do\n  rc=0\n  case $form in\n   split) nano -M -r \"$fill\" note.txt > output 2> error || rc=$? ;;\n   attached) nano \"-r$fill\" note.txt > output 2> error || rc=$? ;;\n   long) nano \"--fill=$fill\" note.txt > output 2> error || rc=$? ;;\n  esac\n  [[ $rc == 1 && ! -s output ]]\n  message=; IFS= read -r message < error\n  [[ $message == *'nano needs a tty'* ]]\n done\ndone\nprintf 'fill spellings accepted\\n'",
+      "script": "printf 'seed\\n' > note.txt\nfor fill in -8 0 +16 16; do\n for form in split attached long; do\n  rc=0\n  case $form in\n   split) nano -M -r \"$fill\" note.txt > output 2> error || rc=$? ;;\n   attached) nano \"-r$fill\" note.txt > output 2> error || rc=$? ;;\n   long) nano \"--fill=$fill\" note.txt > output 2> error || rc=$? ;;\n  esac\n  [[ $rc == 1 && ! -s output ]]\n  message=; IFS= read -r message < error\n  [[ $message == *'Standard input is not a terminal'* ]]\n done\ndone\nprintf 'fill spellings accepted\\n'",
       "expected_status": 0,
       "stdout": "fill spellings accepted\n",
       "stderr": "empty"

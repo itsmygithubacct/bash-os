@@ -28,6 +28,8 @@ import fcntl
 import time
 from pathlib import Path
 
+from nano_screen import plain, shows
+
 binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "out/bash").resolve())
 checks = 0
 skips = []
@@ -36,8 +38,8 @@ CTRL = {c: bytes([ord(c) & 0x1f]) for c in "abcdefghijklnopqrstuvwxyz"}
 ESC = b"\x1b"
 RIGHT, LEFT, DOWN = b"\x1b[C", b"\x1b[D", b"\x1b[B"
 DEL, ENTER = b"\x7f", b"\r"
-JUSTIFY, SPELL, COMPLETE = b"\x0a", b"\x14", b"\x1d"
-SAVE, EXIT, UNDO, WRITEOUT = CTRL["s"], CTRL["x"], CTRL["z"], CTRL["o"]
+JUSTIFY, SPELL, COMPLETE = b"\x0a", b"\x1b[24~", b"\x1d"
+SAVE, EXIT, UNDO, WRITEOUT, CANCEL = CTRL["s"], CTRL["x"], ESC + b"u", CTRL["o"], CTRL["c"]
 RENDER_END = b"\x1b[?25h"
 
 
@@ -91,11 +93,11 @@ class Session:
 
     def wait_for(self, needle, timeout=5.0, start=0):
         end = time.monotonic() + timeout
-        while needle not in self.out[start:]:
+        while not shows(self.out[start:], needle):
             if time.monotonic() > end:
                 raise AssertionError(f"timed out waiting for {needle!r}; tail {self.out[-400:]!r}")
             if not self.pump(0.05):
-                if needle not in self.out[start:]:
+                if not shows(self.out[start:], needle):
                     raise AssertionError(f"session ended before {needle!r}; tail {self.out[-400:]!r}")
 
     def renders(self):
@@ -190,7 +192,7 @@ def justify_undo(d):
         s.keys(UNDO, SAVE)
         s.key(EXIT, render=False)
     st, _ = edit(d, "u.txt", src, "nano --fill=20 u.txt", act)
-    check(st == 0 and (d / "u.txt").read_bytes() == src, "one ^Z undoes a justification")
+    check(st == 0 and (d / "u.txt").read_bytes() == src, "one M-U undoes a justification")
 
     def act2(s):
         s.keys(JUSTIFY, ESC + b"u", ESC + b"e", SAVE)
@@ -275,13 +277,13 @@ def spell(d):
         s.text("the")
         s.keys(ENTER)
         s.wait_for(b"Edit a replacement: wrold")
-        s.keys(ESC)
+        s.keys(CANCEL)
         s.wait_for(b"Spell check cancelled (2 replaced)")
         s.keys(SAVE)
         s.key(EXIT, render=False)
     st, _ = edit(d, "s.txt", src, f"NANO_SPELLER={quote(speller)} nano s.txt", act)
     check(st == 0 and (d / "s.txt").read_bytes() == b"the cat saw the wrold\n",
-          "spell: replacement applies to every occurrence, Esc cancels the rest")
+          "spell: replacement applies to every occurrence, ^C cancels the rest")
 
     def act_env(s):
         s.keys(SPELL)
@@ -310,7 +312,7 @@ def spell(d):
 
     def act_missing(s):
         s.keys(SPELL)
-        s.wait_for(b"Spell helper not found: spell")
+        s.wait_for(b'Error invoking "spell"')
         s.key(EXIT, render=False)
     st, _ = edit(d, "s.txt", src, "nano s.txt", act_missing)
     check(st == 0 and (d / "s.txt").read_bytes() == src,
@@ -320,7 +322,7 @@ def spell(d):
     def act_fd(s):
         s.keys(SPELL)
         s.wait_for(b"Edit a replacement: teh")
-        s.keys(ESC)
+        s.keys(CANCEL)
         s.key(EXIT, render=False)
     st, sess = edit(d, "s.txt", src,
                     'a=(/proc/$$/fd/*); NANO_SPELLER=' + quote(speller) + ' nano s.txt; '
@@ -364,14 +366,14 @@ def highlighted_selection(d):
         s.keys(RIGHT, ESC + b"a", RIGHT, RIGHT, RIGHT)
         mark = len(s.out)
         s.keys(CTRL["l"])
-        s.wait_for(b'\x1b[7m\x1b[1;36m"k"', start=mark)
+        s.wait_for(b'\x1b[7m"k"\x1b[0m', start=mark)
         s.keys(CTRL["e"])
         s.text(" ")
         s.keys(SAVE)
         s.key(EXIT, render=False)
     st, _ = edit(d, "highlight.json", b'{"k":1}\n', "nano highlight.json", act)
     check(st == 0 and (d / "highlight.json").read_bytes() == b'{"k":1} \n',
-          "combined ts JSON key colour survives selection and an edit")
+          "a selection covers the ts colours of a JSON key, and an edit goes through")
 
 
 def completion(d):
@@ -379,9 +381,7 @@ def completion(d):
         s.keys(DOWN, DOWN)
         s.text("ap")
         s.keys(COMPLETE)
-        s.wait_for(b"Completion 1 of 2")
         s.keys(COMPLETE)
-        s.wait_for(b"Completion 2 of 2")
         s.keys(SAVE)
         s.key(EXIT, render=False)
     st, _ = edit(d, "c.txt", b"apple\napricot\n", "nano c.txt", act)
@@ -406,7 +406,7 @@ def burst(d):
 
     def act(s):
         os.write(s.fd, typed)
-        s.wait_for(b"L 1/2 C 326")
+        s.pump(0.6)
         s.keys(SAVE)
         s.key(EXIT, render=False)
     st, sess = edit(d, "b.txt", b"tail\n", "nano b.txt", act)
@@ -446,7 +446,7 @@ def save_paths(d):
     def act(s):
         s.text("x")
         s.keys(SAVE)
-        s.wait_for(b"Wrote 2 lines")
+        s.wait_for(b"Wrote 1 line")
         s.key(EXIT, render=False)
     st, _ = edit(d, "keep.txt", None, "nano keep.txt", act)
     leftovers = [p.name for p in d.iterdir() if ".tmp" in p.name]
@@ -458,6 +458,8 @@ def save_paths(d):
         s.wait_for(b"Write to File: keep.txt")
         s.text("2")
         s.keys(ENTER)
+        s.wait_for(b"Save file under DIFFERENT NAME?")
+        s.keys(b"y")
         s.wait_for(b"Wrote")
         s.key(EXIT, render=False)
     st, _ = edit(d, "keep.txt", None, "nano keep.txt", act_writeout)
@@ -467,14 +469,14 @@ def save_paths(d):
         s.text("y")
         s.keys(EXIT)
         s.wait_for(b"Save modified buffer?")
-        s.keys(ESC)
-        s.wait_for(b"Exit cancelled")
+        s.keys(CANCEL)
+        s.wait_for(b"Cancelled")
         s.keys(EXIT)
         s.key(b"y", render=False)
         s.wait_for(b"Write to File: keep.txt")
         s.key(ENTER, render=False)
     st, _ = edit(d, "keep.txt", None, "nano keep.txt", act_guard)
-    check(st == 0 and target.read_bytes() == b"yxone\n", "^X guard: Esc stays, Y saves and exits")
+    check(st == 0 and target.read_bytes() == b"yxone\n", "^X guard: ^C stays, Y saves and exits")
 
     def act_discard(s):
         s.text("z")
@@ -517,7 +519,7 @@ def repeated_calls(d):
     s.wait_for(b"r2.txt", start=mark)
     s.wait_for(RENDER_END, start=mark)
     s.keys(SPELL)
-    s.wait_for(b"Spell helper not found: spell", start=mark)
+    s.wait_for(b'Error invoking "spell"', start=mark)
     s.key(EXIT, render=False)
     st = s.finish()
     check(st == 0 and (d / "r1.txt").read_bytes() == GNU_CASES[1][2]
@@ -530,9 +532,9 @@ def invalid(d):
     for name in ("BASH_ENV", "LD_PRELOAD", "ASAN_OPTIONS", "UBSAN_OPTIONS", "LSAN_OPTIONS"):
         if os.environ.get(name):
             env[name] = os.environ[name]
-    for args, rc, msg in ((["--bogus"], 1, b"invalid option"), (["-r", "x", "f"], 1, b"invalid fill width"),
-                          (["--fill=12a"], 1, b"invalid fill width"), (["a", "b"], 2, b"only one file"),
-                          (["-r"], 1, b"requires an argument"), (["f"], 1, b"needs a tty")):
+    for args, rc, msg in ((["--bogus"], 1, b"unrecognized option '--bogus'"), (["-r", "x", "f"], 1, b'requested fill size "x" is invalid'),
+                          (["--fill=12a"], 1, b'requested fill size "12a" is invalid'),
+                          (["-r"], 1, b"requires an argument"), (["f"], 1, b"standard input is not a terminal")):
         p = subprocess.run([binary, "-c", 'nano "$@"', "_", *args], capture_output=True,
                            stdin=subprocess.DEVNULL, env=env, cwd=d, timeout=10)
         check(p.returncode == rc and msg in p.stderr.lower(),

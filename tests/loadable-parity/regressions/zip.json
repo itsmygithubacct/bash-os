@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "loadable": "zip",
+  "reference": "zip of Zip 3.0-15 in Debian 13: the expected output is what it wrote in a container.",
+  "coverage": [
+    "Files, folders, links, lists of names and standard input",
+    "Selection by patterns and dates",
+    "Update, freshen, delete, move, synchronise and copy",
+    "Comments, ends of lines, methods, a password, tests, repair and split archives"
+  ],
+  "exclusions": [
+    "The wording of -h, -h2, -so, -L and -v without an archive",
+    "Prompts on a terminal",
+    "The crash of Debian's after a failed test, and what it says about a cut directory with -FF"
+  ],
+  "cases": [
+    {
+      "id": "add",
+      "kind": "contract",
+      "purpose": "files, folders, links, names from a list and from standard input",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "umask 022; export TZ=UTC0 LC_ALL=C.UTF-8; set +e; exec 2>err\nmkdir -p docs/deep; seq 300 > a.txt; echo one > docs/note.txt; echo two > docs/deep/two.c; : > empty; echo \"echo hi\" > run.sh; chmod 755 run.sh; ln -s a.txt link; touch -d \"2021-02-03 04:05:06\" a.txt empty run.sh docs/note.txt docs/deep/two.c docs/deep docs\nzip z a.txt run.sh; zip -r z docs empty | sort; zip z a.txt; zipinfo -l z.zip | sed 's/ *[0-9]* defN/ defN/' | grep '^[-dl]' | sort; zip -ry y . -x '*.zip' err | sort; unzip -Z1 y.zip | sort; unzip -p y.zip link; echo\nzip -j j docs/note.txt docs/deep/two.c; zip -rD d docs | sort; printf 'empty\\nrun.sh\\n' | zip l -@; echo text | zip i -; unzip -p i; zip -q - a.txt | cat > s.zip; unzip -tq s.zip; zip -k k docs/note.txt; zip -0v v a.txt docs/note.txt\ncat err\n",
+      "stdout": "  adding: a.txt (deflated 53%)\n  adding: run.sh (stored 0%)\n  adding: docs/ (stored 0%)\n  adding: docs/deep/ (stored 0%)\n  adding: docs/deep/two.c (stored 0%)\n  adding: docs/note.txt (stored 0%)\n  adding: empty (stored 0%)\nupdating: a.txt (deflated 53%)\n-rw-r--r--  3.0 unx        0 bx        0 stor 21-Feb-03 04:05 empty\n-rw-r--r--  3.0 unx        4 tx        4 stor 21-Feb-03 04:05 docs/deep/two.c\n-rw-r--r--  3.0 unx        4 tx        4 stor 21-Feb-03 04:05 docs/note.txt\n-rw-r--r--  3.0 unx     1092 tx defN 21-Feb-03 04:05 a.txt\n-rwxr-xr-x  3.0 unx        8 tx        8 stor 21-Feb-03 04:05 run.sh\ndrwxr-xr-x  3.0 unx        0 bx        0 stor 21-Feb-03 04:05 docs/\ndrwxr-xr-x  3.0 unx        0 bx        0 stor 21-Feb-03 04:05 docs/deep/\n  adding: a.txt (deflated 53%)\n  adding: docs/ (stored 0%)\n  adding: docs/deep/ (stored 0%)\n  adding: docs/deep/two.c (stored 0%)\n  adding: docs/note.txt (stored 0%)\n  adding: empty (stored 0%)\n  adding: link (stored 0%)\n  adding: run.sh (stored 0%)\na.txt\ndocs/\ndocs/deep/\ndocs/deep/two.c\ndocs/note.txt\nempty\nlink\nrun.sh\na.txt\n  adding: note.txt (stored 0%)\n  adding: two.c (stored 0%)\n  adding: docs/deep/two.c (stored 0%)\n  adding: docs/note.txt (stored 0%)\n  adding: empty (stored 0%)\n  adding: run.sh (stored 0%)\n  adding: - (stored 0%)\ntext\nNo errors detected in compressed data of s.zip.\n  adding: DOCS/NOTE.TXT (stored 0%)\n  adding: a.txt \t(in=1092) (out=1092) (stored 0%)\n  adding: docs/note.txt \t(in=4) (out=4) (stored 0%)\ntotal bytes=1096, compressed=1096 -> 0% savings\n"
+    },
+    {
+      "id": "select",
+      "kind": "contract",
+      "purpose": "-i, -x, -R, dates, and names that are not there",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "umask 022; export TZ=UTC0 LC_ALL=C.UTF-8; set +e; exec 2>err\nmkdir -p docs/deep; seq 300 > a.txt; echo one > docs/note.txt; echo two > docs/deep/two.c; : > empty; echo \"echo hi\" > run.sh; chmod 755 run.sh; ln -s a.txt link; touch -d \"2021-02-03 04:05:06\" a.txt empty run.sh docs/note.txt docs/deep/two.c docs/deep docs\nzip -r z . -i '*.txt' | sort; zip -r z . -x '*.zip' 'docs/*' err | sort; zip -R r '*.c' '*.txt' | sort; zip -r n docs -x@/dev/null -i 'docs/deep/*'; touch -d 2024-05-06 empty; zip -r t . -i empty a.txt -t 2023-01-01; zip -r u . -i empty a.txt -tt 2023-01-01\nzip z nosuch; echo \"status $?\"; zip z a.txt nosuch; echo \"status $?\"; zip new nosuch; echo \"status $?\"; zip -r z 'q*'; echo \"status $?\"; ls\ncat err\n",
+      "stdout": "  adding: a.txt (deflated 53%)\n  adding: docs/note.txt (stored 0%)\n  adding: empty (stored 0%)\n  adding: link (deflated 53%)\n  adding: run.sh (stored 0%)\nupdating: a.txt (deflated 53%)\n  adding: a.txt (deflated 53%)\n  adding: docs/deep/two.c (stored 0%)\n  adding: docs/note.txt (stored 0%)\n  adding: docs/deep/ (stored 0%)\n  adding: docs/deep/two.c (stored 0%)\n  adding: empty (stored 0%)\n  adding: a.txt (deflated 53%)\n\tzip warning: name not matched: nosuch\n\nzip error: Nothing to do! (z.zip)\nstatus 12\n\tzip warning: name not matched: nosuch\nupdating: a.txt (deflated 53%)\nstatus 0\n\tzip warning: name not matched: nosuch\n\nzip error: Nothing to do! (new.zip)\nstatus 12\n\tzip warning: name not matched: q*\n\nzip error: Nothing to do! (try: zip -r z . -i q*)\nstatus 12\na.txt\ndocs\nempty\nerr\nlink\nn.zip\nr.zip\nrun.sh\nt.zip\nu.zip\nz.zip\n"
+    },
+    {
+      "id": "change",
+      "kind": "contract",
+      "purpose": "-u, -f, -d, -m, -FS, -U, -DF and --out",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "umask 022; export TZ=UTC0 LC_ALL=C.UTF-8; set +e; exec 2>err\nmkdir -p docs/deep; seq 300 > a.txt; echo one > docs/note.txt; echo two > docs/deep/two.c; : > empty; echo \"echo hi\" > run.sh; chmod 755 run.sh; ln -s a.txt link; touch -d \"2021-02-03 04:05:06\" a.txt empty run.sh docs/note.txt docs/deep/two.c docs/deep docs\nzip -q z docs/ docs/note.txt docs/deep/ docs/deep/two.c a.txt; echo new > a.txt; touch -d 2022-01-01 a.txt; zip -u z a.txt docs/note.txt run.sh; echo newer > run.sh; touch -d 2023-01-01 run.sh; zip -f z; unzip -p z run.sh a.txt; zip -f z; echo \"status $?\"\nzip -d z 'docs/*'; zip -d z nosuch; echo \"status $?\"; unzip -Z1 z; rm run.sh; zip -FS z a.txt empty; zip -FS z a.txt empty; zip -U z 'a*' --out o; unzip -Z1 o; echo end >> a.txt; zip -DF z a.txt empty --out p; unzip -Z1 p; zip -m m empty docs/note.txt; ls . docs; zip -rm m docs; ls; zip -d m '*'; ls m.zip\ncat err\n",
+      "stdout": "updating: a.txt (stored 0%)\n  adding: run.sh (stored 0%)\nfreshening: run.sh (stored 0%)\nnew\nnewer\nstatus 12\ndeleting: docs/\ndeleting: docs/note.txt\ndeleting: docs/deep/\ndeleting: docs/deep/two.c\n\tzip warning: name not matched: nosuch\n\nzip error: Nothing to do! (z.zip)\nstatus 12\na.txt\nrun.sh\ndeleting: run.sh\n  adding: empty (stored 0%)\nArchive is current\n copying: a.txt\na.txt\nupdating: a.txt (stored 0%)\na.txt\n  adding: empty (stored 0%)\n  adding: docs/note.txt (stored 0%)\n.:\na.txt\ndocs\nerr\nlink\nm.zip\no.zip\np.zip\nz.zip\n\ndocs:\ndeep\n  adding: docs/ (stored 0%)\n  adding: docs/deep/ (stored 0%)\n  adding: docs/deep/two.c (stored 0%)\na.txt\nerr\nlink\nm.zip\no.zip\np.zip\nz.zip\ndeleting: empty\ndeleting: docs/note.txt\ndeleting: docs/\ndeleting: docs/deep/\ndeleting: docs/deep/two.c\n\tzip warning: zip file empty\nm.zip\n"
+    },
+    {
+      "id": "comments",
+      "kind": "contract",
+      "purpose": "comments of the archive and of entries, and the time of the archive",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "umask 022; export TZ=UTC0 LC_ALL=C.UTF-8; set +e; exec 2>err\nmkdir -p docs/deep; seq 300 > a.txt; echo one > docs/note.txt; echo two > docs/deep/two.c; : > empty; echo \"echo hi\" > run.sh; chmod 755 run.sh; ln -s a.txt link; touch -d \"2021-02-03 04:05:06\" a.txt empty run.sh docs/note.txt docs/deep/two.c docs/deep docs\nprintf 'about it\\nmore\\n.\\n' | zip -z z a.txt; unzip -qz z; printf 'first\\n\\n' | zip -c z a.txt run.sh; zipnote z; echo changed | zip -zq z; unzip -qz z; zip -o z; find z.zip -printf '%TY-%Tm-%Td %TH:%TM:%TS\\n' | cut -c1-19\ncat err\n",
+      "stdout": "  adding: a.txt (deflated 53%)\nenter new zip file comment (end with .):\nabout it\nmore\nupdating: a.txt (deflated 53%)\n  adding: run.sh (stored 0%)\nEnter comment for a.txt:\nEnter comment for run.sh:\n@ a.txt\nfirst\n@ (comment above this line)\n@ run.sh\n@ (comment above this line)\n@ (zip file comment below this line)\nabout it\nmore\nchanged\n2021-02-03 04:05:06\n"
+    },
+    {
+      "id": "lines",
+      "kind": "contract",
+      "purpose": "-l, -ll, -n, -Z, -X, levels, and a password",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "umask 022; export TZ=UTC0 LC_ALL=C.UTF-8; set +e; exec 2>err\nmkdir -p docs/deep; seq 300 > a.txt; echo one > docs/note.txt; echo two > docs/deep/two.c; : > empty; echo \"echo hi\" > run.sh; chmod 755 run.sh; ln -s a.txt link; touch -d \"2021-02-03 04:05:06\" a.txt empty run.sh docs/note.txt docs/deep/two.c docs/deep docs\nprintf 'a\\nb\\n' > u; printf 'a\\r\\nb\\r\\n' > d; printf 'a\\0\\nb\\n' > b; zip -l l u b; unzip -p l | od -c; zip -ll m d; unzip -p m | od -c; zip -n .txt n a.txt run.sh; zip -Z store s a.txt; zip -Z bzip2 -q b a.txt; unzip -p b | cksum; zip -qX x a.txt; zipinfo -v x | grep -c extra; zip -9qP secret e a.txt; unzip -P secret -tq e; unzip -P other -tq e; echo \"status $?\"\ncat err\n",
+      "stdout": "  adding: u (stored 0%)\n  adding: b\n\tzip warning: has binary so -l ignored\n (stored 0%)\n0000000   a  \\r  \\n   b  \\r  \\n   a  \\0  \\n   b  \\n\n0000013\n  adding: d (stored 0%)\n0000000   a  \\n   b  \\n\n0000004\n  adding: a.txt (stored 0%)\n  adding: run.sh (stored 0%)\n  adding: a.txt (stored 0%)\n1351575678 1092\n2\nNo errors detected in compressed data of e.zip.\nCaution:  zero files tested in e.zip.\n1 file skipped because of incorrect password.\nstatus 82\n[b]\n  End-of-central-directory signature not found.  Either this file is not\n  a zipfile, or it constitutes one disk of a multi-part archive.  In the\n  latter case the central directory and zipfile comment will be found on\n  the last disk(s) of this archive.\n"
+    },
+    {
+      "id": "test",
+      "kind": "contract",
+      "purpose": "-T, -TT and -sf, and failed tests leave the archive alone",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "umask 022; export TZ=UTC0 LC_ALL=C.UTF-8; set +e; exec 2>err\nmkdir -p docs/deep; seq 300 > a.txt; echo one > docs/note.txt; echo two > docs/deep/two.c; : > empty; echo \"echo hi\" > run.sh; chmod 755 run.sh; ln -s a.txt link; touch -d \"2021-02-03 04:05:06\" a.txt empty run.sh docs/note.txt docs/deep/two.c docs/deep docs\nzip -T z a.txt; zip -T z; zip -T z empty -TT 'false'; unzip -Z1 z; zip -T z empty -TT 'echo {} | sed s/zi.*/NAME/;:'; unzip -Z1 z; zip -sf z; zip -r -sf q docs/deep; zip -r -su q docs/deep; echo \"status $?\"\ncat err\n",
+      "stdout": "  adding: a.txt (deflated 53%)\ntest of z.zip OK\ntest of z.zip OK\n  adding: empty (stored 0%)\ntest of z.zip FAILED\n\nzip error: Zip file invalid, could not spawn unzip, or wrong unzip (original files unmodified)\na.txt\n  adding: empty (stored 0%)\nNAME\ntest of z.zip OK\na.txt\nempty\nArchive contains:\n  a.txt\n  empty\nTotal 2 entries (1092 bytes)\nWould Add/Update:\n  docs/deep/\n  docs/deep/two.c\nTotal 2 entries (4 bytes)\nWould Add/Update:\n  docs/deep/\n  docs/deep/two.c\nTotal 2 entries (4 bytes)\nstatus 0\n"
+    },
+    {
+      "id": "repair",
+      "kind": "contract",
+      "purpose": "-F, -FF, -A and -J of damaged archives",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "umask 022; export TZ=UTC0 LC_ALL=C.UTF-8; set +e; exec 2>err\nmkdir -p docs/deep; seq 300 > a.txt; echo one > docs/note.txt; echo two > docs/deep/two.c; : > empty; echo \"echo hi\" > run.sh; chmod 755 run.sh; ln -s a.txt link; touch -d \"2021-02-03 04:05:06\" a.txt empty run.sh docs/note.txt docs/deep/two.c docs/deep docs\nzip -q0 z docs/note.txt docs/ run.sh; size=$(stat -c %s z.zip); head -c $((size - 30)) z.zip > cut.zip; zip -F cut --out f; echo \"status $?\"; echo y | zip -FF cut --out g; echo \"status $?\"; unzip -Z1 g; unzip -tq g\n{ echo front; cat z.zip; } > a.zip; zip -A a; unzip -tq a; zip -J a; cmp a.zip z.zip && echo same; echo junk > junk.zip; echo y | zip -FF junk --out h; echo \"status $?\"\ncat err\n",
+      "stdout": "Fix archive (-F) - assume mostly intact archive\n\tzip warning: bad archive - missing end signature\n\tzip warning: (If downloaded, was binary mode used?  If not, the\n\tzip warning:  archive may be scrambled and not recoverable)\n\tzip warning: Can't use -F to fix (try -FF)\n\nzip error: Zip file structure invalid (cut.zip)\nstatus 3\nFix archive (-FF) - salvage what can\n\tzip warning: Missing end (EOCDR) signature - either this archive\n                     is not readable or the end is damaged\nIs this a single-disk archive?  (y/n):   Assuming single-disk archive\nScanning for entries...\n copying: docs/note.txt  (4 bytes)\n copying: docs/  (0 bytes)\n copying: run.sh  (8 bytes)\nCentral Directory found...\nstatus 0\ndocs/note.txt\ndocs/\nrun.sh\nNo errors detected in compressed data of g.zip.\n\nzip error: Missing or empty zip file (a)\nwarning [a.zip]:  6 extra bytes at beginning or within zipfile\n  (attempting to process anyway)\nNo errors detected in compressed data of a.zip.\n\tzip warning: Did not find entry for docs/note.txt\n\nzip error: Zip file structure invalid (was copying docs/note.txt)\na.zip z.zip differ: byte 1, line 1\nFix archive (-FF) - salvage what can\n\tzip warning: Missing end (EOCDR) signature - either this archive\n                     is not readable or the end is damaged\nIs this a single-disk archive?  (y/n):   Assuming single-disk archive\nScanning for entries...\n\tzip warning: zip file empty\nstatus 0\n"
+    },
+    {
+      "id": "split",
+      "kind": "contract",
+      "purpose": "archives in parts, which are put together again",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "umask 022; export TZ=UTC0 LC_ALL=C.UTF-8; set +e; exec 2>err\nmkdir -p docs/deep; seq 300 > a.txt; echo one > docs/note.txt; echo two > docs/deep/two.c; : > empty; echo \"echo hi\" > run.sh; chmod 755 run.sh; ln -s a.txt link; touch -d \"2021-02-03 04:05:06\" a.txt empty run.sh docs/note.txt docs/deep/two.c docs/deep docs\nseq 40000 | sed 's/.*/&&/' > big; zip -0 -s 100k p a.txt big; for f in p.*; do [ $(stat -c %s $f) -le 102400 ] && echo $f; done; zip p run.sh; echo \"status $?\"; zip -s 0 p --out whole; unzip -tq whole; unzip -p whole big | cksum; cksum < big\ncat err\n",
+      "stdout": "  adding: a.txt (stored 0%)\n  adding: big (stored 0%)\np.z01\np.z02\np.z03\np.z04\np.zip\n\tzip warning: cannot update a split archive (use --out option)\n\nzip error: Invalid command arguments (p.zip)\nstatus 16\n copying: a.txt\n copying: big\nNo errors detected in compressed data of whole.zip.\n767274604 417788\n767274604 417788\n"
+    },
+    {
+      "id": "wrong",
+      "kind": "contract",
+      "purpose": "wrong options and files",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "umask 022; export TZ=UTC0 LC_ALL=C.UTF-8; set +e; exec 2>err\nmkdir -p docs/deep; seq 300 > a.txt; echo one > docs/note.txt; echo two > docs/deep/two.c; : > empty; echo \"echo hi\" > run.sh; chmod 755 run.sh; ln -s a.txt link; touch -d \"2021-02-03 04:05:06\" a.txt empty run.sh docs/note.txt docs/deep/two.c docs/deep docs\nfor a in '-Q z a.txt' '-r -R z a.txt' '-b' '-Z none z a.txt' '-s 5 z a.txt' '--nosuch z a.txt' '--re z a.txt' '-FF z' '-u -d z a.txt' '-t x z a.txt' '-U z a.txt' '-d no a.txt' '/nosuch/z a.txt'; do echo \"== $a\"; zip $a; echo \"status $?\"; done; echo text > t.zip; zip t a.txt; echo \"status $?\"; cat t.zip\ncat err\n",
+      "stdout": "== -Q z a.txt\n\nzip error: Invalid command arguments (short option 'Q' not supported)\nstatus 16\n== -r -R z a.txt\n\nzip error: Invalid command arguments (do not specify both -r and -R)\nstatus 16\n== -b\n\nzip error: Invalid command arguments (option 'b' (folder for the unfinished archive) requires a value)\nstatus 16\n== -Z none z a.txt\n\tzip warning: valid compression methods are:  store, deflate, bzip2\n\tzip warning: unknown compression method found:  none\n\nzip error: Invalid command arguments (Option -Z (--compression-method):  unknown method)\nstatus 16\n== -s 5 z a.txt\n  adding: a.txt (deflated 53%)\nstatus 0\n== --nosuch z a.txt\n\nzip error: Invalid command arguments (long option 'nosuch' not supported)\nstatus 16\n== --re z a.txt\n\nzip error: Invalid command arguments (long option 're' ambiguous)\nstatus 16\n== -FF z\n\tzip warning: fix options -F and -FF require --out:\n                     zip -F indamagedarchive --out outfixedarchive\n\nzip error: Invalid command arguments (fix options require --out)\nstatus 16\n== -u -d z a.txt\n\nzip error: Invalid command arguments (specify just one action)\nstatus 16\n== -t x z a.txt\n\nzip error: Invalid command arguments (invalid date entered for -t option - use mmddyyyy or yyyy-mm-dd)\nstatus 16\n== -U z a.txt\n\nzip error: Invalid command arguments (-U (--copy) requires -O (--out))\nstatus 16\n== -d no a.txt\n\tzip warning: no.zip not found or empty\n\nzip error: Nothing to do! (no.zip)\nstatus 12\n== /nosuch/z a.txt\nzip I/O error: No such file or directory\nzip error: Could not create output file (/nosuch/z.zip)\nstatus 15\n\tzip warning: missing end signature--probably not a zip file (did you\n\tzip warning: remember to use binary mode when you transferred it?)\n\tzip warning: (if you are trying to read a damaged archive try -F)\n\nzip error: Zip file structure invalid (t.zip)\nstatus 3\ntext\n"
+    }
+  ]
+}

@@ -7,9 +7,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
-The `full` profile grows from 571 to 614 commands. See the
+The `full` profile grows from 571 to 668 commands. See the
 [profile guide](docs/build-profiles.md#commands-added-in-0112) for which
-smaller builds include each of the 43 new names.
+smaller builds include each of the 97 new names.
 
 - `dir` and `vdir` list files in columns and long format respectively. `arch`
   prints the machine architecture and `factor` prints prime factors, as in
@@ -37,7 +37,94 @@ smaller builds include each of the 43 new names.
   runs with, and explains and decodes capabilities, as in libcap 2.75.
 - `nm` lists symbols and `size` lists section sizes, as in binutils 2.44.
   Both read ELF files of either size and byte order, and archives, including
-  thin ones.
+  thin ones. `ranlib` writes the index of an archive.
+- `tree` shows folders and what is in them as a tree, with all options of
+  tree 2.2.1: patterns, sizes and times, sorting, colors, `.gitignore` and
+  `.info` files, and output as JSON, XML or HTML.
+- `dos2unix`, `unix2dos`, `mac2unix` and `unix2mac` change the line ends of
+  text files, also in UTF-16, as in dos2unix 7.5.2.
+- `dc` calculates with numbers of any length, operands first, as dc 1.4.1 of
+  GNU bc 1.07.1, with its strings, registers and arrays.
+- `cpio` writes, lists and unpacks archives in all formats of GNU cpio 2.15,
+  and copies trees with `-p`.
+- `unzip` and `zipinfo` list, test and unpack zip archives, also with 64-bit
+  sizes, old packing methods, bzip2, Deflate64 and passwords, as in
+  UnZip 6.00. `funzip` unpacks the first file from a pipe and `zipgrep`
+  searches the files of an archive.
+- `zip` makes and changes zip archives, as in Zip 3.0: it adds, updates,
+  freshens, moves, copies and deletes entries, selects them by patterns and
+  dates, splits, repairs, tests and encrypts. `zipnote` shows and writes the
+  comments, `zipsplit` shares an archive out over smaller ones, and
+  `zipcloak` encrypts and decrypts the entries of an archive.
+- The commands of moreutils: `sponge` writes a file after all of the input
+  was read, `chronic` shows the output of a command only when it fails,
+  `ifne` runs a command when there is input, `pee` gives the input to several
+  commands, `mispipe` returns the status of the first command of a pipe,
+  `vidir` and `vipe` edit the names of files and what goes through a pipe,
+  `errno` looks up errors, `isutf8` finds wrong bytes, `combine` puts the
+  lines of two files together, `ifdata` tells the facts of a network
+  interface, `lckdo` runs a program with a lock, and `zrun` gives a command
+  uncompressed files. `ts` without one of its verbs puts the time before every
+  line, or with `-r` changes the dates in the lines.
+- `pwgen` makes passwords that can be said, or random ones with `-s`.
+- `file -` no longer names the original size of gzip data from a pipe.
+- `yes` writes many lines at once and is some fifteen times as fast.
+- `pv` copies its input and shows how far it is: the bar, times and rates of pv
+  1.9.31, forms of one's own, limits, `-d` for the files of another process, `-R`
+  and a line for each `pv` of a pipeline.
+- `dpkg` installs, configures, removes and purges Debian packages and answers
+  questions about them, with all actions and options of dpkg 1.22.22: package
+  scripts, triggers, questions about configuration files, diversions,
+  overrides, `--force-*`, `--root`, hooks, the log and `--status-fd`. Debian's
+  `apt` can use it in place of its own.
+- `dpkg-query` shows triggers that `dpkg-trigger` has set off since dpkg ran
+  last, as Debian's does.
+- `dpkg-maintscript-helper` lets the scripts of a package remove or rename a
+  configuration file and turn a folder into a link or the reverse, on the same
+  files and with the same messages as dpkg 1.22.22.
+- `update-ca-certificates` puts the certificates of
+  `/etc/ca-certificates.conf` and `/usr/local/share/ca-certificates` into
+  `/etc/ssl/certs`, with the links, the file `ca-certificates.crt`, the hooks
+  and the messages of Debian's.
+- `inotifywait` waits for events of files and folders, once or with `-m`, also
+  in new folders with `-r`, and shows them with `--format` or `--csv`.
+- `inotifywatch` counts such events until a time is over or a signal comes, and
+  shows a table of them.
+- `entr` runs a command again when one of the files named on stdin changes, as
+  entr 5.7 does; with `-r` it restarts a server, and with `-d` it notices new
+  files.
+- `pigz` and `unpigz` compress and expand gzip, zlib and zip data with several
+  threads, as pigz 2.8 does, also for `tar -I pigz`.
+- `rename`, `file-rename` and `prename` change file names with a Perl
+  expression, as Debian's `rename` does: `s///`, `y///`, variables, arrays and
+  hashes, conditions, loops and the functions for text and numbers.
+- `ls -m`, `-C` and `-x` place names with invalid bytes or control characters
+  as GNU `ls` does.
+- `diffstat` shows how much a diff changes in each file. It reads unified,
+  context and normal diffs, also those of git, Subversion, CVS and Perforce.
+- The twin builds its Debian image again when the package list changes.
+- After a rebuild the twin can move old containers and folders on the build host
+  to another disk and delete its old images and build cache (`archive_old.py`).
+- `time` is there as a program too, for `command time`, `env time`, `xargs` and
+  `/usr/bin/time`: `-f`, `-o`, `-a`, `-p`, `-q`, `-v` and `$TIME`. In the shell,
+  `time` alone is still the word of the shell, and `help time` tells about that.
+- `mkpasswd` makes password hashes of every method that crypt(3) knows.
+- `clear_console` is there for Debian's `~/.bash_logout`.
+- `logrotate` renames, compresses and removes old logs by the configuration
+  files of Debian, with its state file, scripts, `su` and mail.
+- `m4` expands macros as GNU m4 1.4.19 does, with its traces, synclines,
+  diversions and frozen files. Debian's `autoconf` and `bison` write the same
+  files with it.
+- `fdupes` finds files with the same contents and lists, counts or deletes the
+  copies, as version 2.3.2 does. `-d` asks line by line.
+- `traceroute`, `traceroute6` and `tracepath` show the routers on the way to a
+  host. `traceroute` has every method and option of version 2.1.6; UDP, ICMP
+  and `-M tcpconn` need no privileges.
+- `gzip -d`, `-t` and `-l` find `NAME.z`, `NAME-z` and `NAME.Z` when there is
+  no `NAME`, and messages for a missing file such as `x.Z` have its name.
+- `. gettext.sh` gives a script `eval_gettext`, `eval_ngettext`,
+  `eval_pgettext` and `eval_npgettext`, as in gettext 0.23.1, without a file.
+- `tzselect` finds a time zone by questions, as in glibc 2.41.
 - `systemd-escape`, `systemd-detect-virt` and `systemd-ac-power` work as in
   systemd 257, `bits` as in util-linux 2.41, and `fstab-decode` as in
   sysvinit-utils.
@@ -50,8 +137,15 @@ smaller builds include each of the 43 new names.
   `revert`, `rebase` or `stash pop` with conflicts, `git diff AUTO_MERGE` shows
   what was done about them since.
 
+### Changed behaviour
+
+- `nano` now works like GNU nano 8.4 in Debian: its options and keys, `nanorc` files, the rows of keys at the bottom, questions and messages, the help, the file browser, several files at once, search and replace with regular expressions, soft wrapping, line numbers, macros, anchors, lock files, backups, history and the modes `--minibar`, `--zero`, `--stateflags` and `--modernbindings`. Some keys of the old editor have changed with this: undo is `M-U` and redo `M-E`, the spell checker is `^T ^S` or `F12`, and `^Y` goes a page up. The ring of earlier cuts is gone. The function keys of the Linux console, the keypad and two Escapes in place of Ctrl work as well.
+
 ### Fixed
 
+- `touch` opens a file that exists for writing before it sets the times, as
+  Debian's does, so that programs that wait for a write notice it, and
+  `touch -` sets the times of the file that is standard output.
 - `ar` stored wrong member names in a thin archive when the archive was given
   by an absolute path, a symbolic link or a path with `..`, so its members
   could not be found afterwards.
@@ -59,13 +153,16 @@ smaller builds include each of the 43 new names.
   unless given `-f`, as in less 668. Piping data into `less` still works.
 - `sort -g` with `-u` took different lines for equal when one of them was NaN, and lost them.
 - `httpd accept` answers 400 to a header line whose name is not one, such as `Content-Length : 5` or a folded line. It passed over them, which a proxy in front may read in another way.
+- A command that read its input to the end no longer leaves the next one
+  without any: after `wc -c < file`, for example, `factor` took nothing from
+  a pipe, and `fuser -i` or `mke2fs` did not see the answer.
 - `fstrim -a` passes over a file system that does not know the call at all, as util-linux does.
 - `bashkmod modprobe` goes on when a module that the wanted one needs is loaded
   already, and `modprobe -r` when another module still uses one.
 
 ### Changed
 
-- **`git` follows `core.fsync`, `core.fsyncMethod` and `core.fsyncObjectFiles`, with the defaults of Debian's git**: it waits for the disk only for packs and their indexes, and no longer for each object, ref and index. A program that is killed still leaves nothing half written, but a computer that loses its power can lose the commits of the last seconds. `git config --global core.fsync all` gives the old behaviour. `core.fsyncMethod=batch` waits once for many objects.
+- **`git` follows `core.fsync`, `core.fsyncMethod` and `core.fsyncObjectFiles`, with the defaults of Debian's git**: it waits for the disk only for packs and their indexes, and no longer for each object, ref and index. A program that is killed still leaves nothing half written, but a computer that loses its power can lose the commits of the last seconds. `git config --global core.fsync all` has objects, refs and the index on the disk at once again. As in git, no setting waits for logs, for a `HEAD` that names a branch, or for the index of `commit -a`, so a power cut can still damage one of these; [the guide](docs/git.md#what-is-on-the-disk) says how to put them back. The repository that receives a push follows its own setting. `core.fsyncMethod=batch` waits once for many objects.
 
 ### Faster
 

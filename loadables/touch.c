@@ -218,36 +218,28 @@ bt_resolve_date (const char *s, const struct timespec *base, struct timespec *ou
 static int
 bt_touch (const char *path, struct timespec times[2], int cflag, int hflag)
 {
-    if (utimensat (AT_FDCWD, path, times,
-                   hflag ? AT_SYMLINK_NOFOLLOW : 0) == 0)
-        return 0;
-    int set_errno = errno;
-    /* -c and -h never create: -c suppresses only a missing operand. */
-    if (cflag || hflag) {
-        if (set_errno == ENOENT && cflag)
-            return 0;
-        bt_file_error ("setting times of", path, set_errno);
-        return -1;
+    /* As GNU touch, open the file even if it is there: programs that wait for
+       a write (IN_CLOSE_WRITE) notice it. O_NONBLOCK: a FIFO without a reader
+       must not block the shell. */
+    int fd = -1, open_errno = 0;
+    int is_stdout = !strcmp (path, "-");        /* the file that is stdout */
+    if (!is_stdout && !cflag && !hflag) {
+        fd = open (path, O_WRONLY | O_CREAT | O_NOCTTY | O_NONBLOCK | O_CLOEXEC, 0666);
+        if (fd < 0)
+            open_errno = errno;
     }
-    /* As GNU touch: the open (creating a missing file) decides the
-       "cannot touch" diagnostic; a directory keeps the time-setting error.
-       O_NONBLOCK: a FIFO without a reader must not block the shell. */
-    int fd = open (path, O_WRONLY | O_CREAT | O_NOCTTY | O_NONBLOCK, 0666);
-    if (fd < 0) {
-        if (errno == EISDIR)
-            bt_file_error ("setting times of", path, set_errno);
-        else
-            bt_file_error ("cannot touch", path, errno);
-        return -1;
-    }
-    int rc = futimens (fd, times);
+    int rc = is_stdout || fd >= 0 ? futimens (is_stdout ? 1 : fd, times) : utimensat (AT_FDCWD, path, times, hflag ? AT_SYMLINK_NOFOLLOW : 0);
     int saved = errno;
-    close (fd);
-    if (rc < 0) {
+    if (fd >= 0)
+        close (fd);
+    if (rc == 0 || (cflag && saved == (is_stdout ? EBADF : ENOENT)))
+        return 0;
+    /* A failed open decides the diagnostic, but not that of a directory. */
+    if (open_errno && open_errno != EISDIR)
+        bt_file_error ("cannot touch", path, open_errno);
+    else
         bt_file_error ("setting times of", path, saved);
-        return -1;
-    }
-    return 0;
+    return -1;
 }
 
 int

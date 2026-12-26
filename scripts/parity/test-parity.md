@@ -97,13 +97,30 @@ files in source directories such as `loadables/`. It leaves your staging area
 and branch unchanged. Twin sends the snapshot to the configured Docker host
 and runs Docker build even if the candidate tag exists. Docker can reuse layers.
 
-Twin reuses the previous Debian image when available. Otherwise it uses the
-reference for the selected checkout's HEAD. A failed build leaves the existing
+Twin reuses the previous Debian image while `Dockerfile.parity`, its package
+list and its package snapshot stay the same. Otherwise it builds a new one, which
+takes longer. A failed build leaves the existing
 session running. Once the build succeeds, twin replaces both containers,
 **discarding shell state and temporary files in both /work directories**.
 The wrapper waits for the new prompt and running containers. The pane title
 shows `commit+snapshot`. The session log directory contains `build.log` and
 `session.json` with the full snapshot ID.
+
+### Old work on the build host
+
+With `ARCHIVE_DIR` set, every rebuild ends by starting
+[archive_old.py](archive_old.py) in the background on the Docker host. Stopped
+containers and folders that match your patterns and were left alone for
+`ARCHIVE_DAYS` are packed into `ARCHIVE_DIR`, compared with the archive, and only
+then removed. `INDEX.tsv` there lists each archive with the command that
+restores it. Twin images that no container uses, and twin build cache unused for
+`ARCHIVE_CACHE_HOURS`, are deleted, since they can be built again. Nothing
+happens when `ARCHIVE_DIR` is missing or is not on another disk.
+
+```sh
+./scripts/parity/archive_old.py --dry-run   # what would go
+./scripts/parity/archive_old.py --log       # what went
+```
 
 ## Commit rules
 
@@ -127,6 +144,11 @@ the file or through the environment.
 | `TWIN_READY_TIMEOUT` | Optional prompt wait in seconds, default 3600 |
 | `TWIN_TIMEOUT` | Optional per-command timeout in seconds, default 60 |
 | `TWIN_WORK_SIZE` | Optional size limit of each `/work` tmpfs, default `2g`; also `512m` or `10%` |
+| `ARCHIVE_DIR` | Optional existing folder on another disk of the Docker host for old work |
+| `ARCHIVE_DAYS` | Optional days without use before something counts as old, default 7 |
+| `ARCHIVE_CONTAINERS`, `ARCHIVE_FOLDERS` | Optional patterns of container names, and of folders below the home folder there |
+| `ARCHIVE_IMAGE` | Image with `tar` and `zstd`, needed for `ARCHIVE_FOLDERS` |
+| `ARCHIVE_CACHE_HOURS` | Optional hours to keep unused twin build cache, default 24 |
 
 The twin reads `TWIN_TIMEOUT` and `TWIN_WORK_SIZE` when it starts. To change
 them, run `./twin stop SESSION` and start a new session.

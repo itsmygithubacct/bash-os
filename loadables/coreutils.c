@@ -2641,11 +2641,28 @@ bcu_yes_run (WORD_LIST *list)
       *p = '\0';
       llen = (size_t) (p - line);
     }
-  while (!bos_program_is_dead () && fwrite (line, 1, llen, stdout) == llen)
-    ;
+  /* Many lines go out with one write. */
+  size_t size = llen, room = llen < 1 << 15 ? (1 << 16) / llen * llen : llen;
+  char *many = xmalloc (room);
+  memcpy (many, line, llen);
+  for (size_t part; size < room; size += part)
+    {
+      part = size < room - size ? size : room - size;
+      memcpy (many + size, many, part);
+    }
+  int e = fflush (stdout) ? errno : 0;
+  for (size_t at = 0; !e && !bos_program_is_dead ();)
+    {
+      ssize_t n = write (STDOUT_FILENO, many + at, size - at);
+      if (n < 0 && errno != EINTR)
+        e = errno;
+      else if (n > 0)
+        at = at + n == size ? 0 : at + n;
+    }
+  free (many);
+  if (!e)
+    e = EIO;
   /* GNU's yes names standard output, once. */
-  int e = errno ? errno : EIO;
-  fflush (stdout);
   clearerr (stdout);
   builtin_error ("standard output: %s", strerror (e));
   free (line);

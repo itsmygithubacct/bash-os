@@ -1,8 +1,9 @@
 # ts: capture precedence, handles and incremental edits
 
 `ts` is the tree-sitter runtime builtin ([`loadables/ts.c`](../loadables/ts.c));
-`hl` and nano's renderer use its highlight engine. This is unrelated to the
-moreutils `ts` timestamp filter.
+`hl` and nano's renderer use its highlight engine. Without one of its verbs it
+is the `ts` of moreutils, which puts the time before every line
+([`loadables/common/ts-lines.h`](../loadables/common/ts-lines.h)).
 
 ## Capture precedence
 

@@ -9144,6 +9144,17 @@ git_commit_done (struct git_commit_job *job, int status)
     return status;
 }
 
+/* The index that a commit makes, of -a or of paths, is not waited for: git
+   leaves it out of core.fsync=index. */
+static int
+git_commit_index_write (const char *path, bgit_index_entry *entries, size_t n)
+{
+    int part = bgit_sync_less (BGIT_SYNC_INDEX);
+    int rc = bgit_index_write (path, entries, n);
+    bgit_sync_more (part);
+    return rc;
+}
+
 static int
 git_cmd_commit (git_context *ctx, WORD_LIST *args)
 {
@@ -9370,7 +9381,7 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
         /* What is chosen goes into the new index behind the lock, and becomes the index
            with the commit. */
         git_hand_index = git_index_held.lock_path;
-        if (bgit_index_write (git_hand_index, state->index, state->n_index) < 0 ||
+        if (git_commit_index_write (git_hand_index, state->index, state->n_index) < 0 ||
             (by_hand == 2 ? git_by_menu (ctx, said, n_paths)        /* a -p too goes first */
                           : git_by_hand (ctx, HAND_ADD, NULL, said, n_paths)) ||
             git_state_reread (state, git_hand_index) < 0)
@@ -9538,7 +9549,7 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
                            strerror (EEXIST)));
         }
         job.temporary = only;
-        if (bgit_index_write (job.hook_index, now->index, now->n_index) < 0)
+        if (git_commit_index_write (job.hook_index, now->index, now->n_index) < 0)
             status = GIT_EXIT_FATAL;
     }
     if (!status && hooks &&
@@ -9863,9 +9874,11 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
     if (!status && !kept_index && !only && (hooked || use_editor) &&
         git_state_reread (state, job.hook_index) < 0)
         status = GIT_EXIT_FATAL;
-    if (!status && !kept_index &&
-        git_index_store (ctx, state->index, state->n_index) < 0)
-        status = GIT_EXIT_FATAL;
+    if (!status && !kept_index) {
+        int part = bgit_sync_less (BGIT_SYNC_INDEX);
+        if (git_index_store (ctx, state->index, state->n_index) < 0) status = GIT_EXIT_FATAL;
+        bgit_sync_more (part);
+    }
     /* A commit puts away whatever was in progress, as git's does: the merge
        it concludes, and the cherry-pick or revert whose change it is. */
     if (!status) {
@@ -14399,6 +14412,9 @@ static const struct git_switch_merge { const char *style, *name; } *git_switch_m
 static int git_switch_merging (git_context *ctx, struct git_state *state, const char *target,
                                const char *tree, const char *style);
 
+/* git switch --detach alone goes nowhere: git leaves the index as it is. */
+static int git_switch_stays;
+
 static int
 git_switch_to_saying (git_context *ctx, struct git_state *state,
                       const char *target, int detach, int force, int announce)
@@ -14430,7 +14446,7 @@ git_switch_to_saying (git_context *ctx, struct git_state *state,
     bgit_checkout_all = 0;
     if (rc == 1) return 1;
     if (rc) return GIT_EXIT_FATAL;
-    if (git_index_store (ctx, state->index, state->n_index) < 0)
+    if (!git_switch_stays && git_index_store (ctx, state->index, state->n_index) < 0)
         return GIT_EXIT_FATAL;
     if ((announce & GIT_SAY_MOVE) && !force) git_carried_say (ctx, state, tree);
     if (announce & GIT_SAY_ADVICE) {
@@ -14669,11 +14685,14 @@ git_cmd_switch (git_context *ctx, WORD_LIST *args)
     else if (create)
         status = git_switched (ctx, &state, git_checkout_new (ctx, &state, create, target, again,
                                                               force, quiet, track, 1));
-    else
+    else {
+        git_switch_stays = !target && !force;
         status = git_switched (ctx, &state,
                                git_switch_to_saying (ctx, &state, target ? target : "HEAD",
                                                      detach, force,
                                                      quiet ? GIT_SAY_QUIET : GIT_SAY_MOVE));
+        git_switch_stays = 0;
+    }
 done:
     free (ref);
     git_state_release (&state);
@@ -24874,7 +24893,7 @@ git_gc_expire_log (git_context *ctx, const char *path, const char *refname,
             if (out) {
                 int ok = kept_len == 0 ||
                          fwrite (kept, 1, kept_len, out) == kept_len;
-                if (fflush (out) != 0 || bgit_sync (fileno (out), BGIT_SYNC_REF) < 0) ok = 0;
+                if (fflush (out) != 0) ok = 0;
                 if (fclose (out) != 0) ok = 0;
                 bgit_share (temp);
                 if (!ok || rename (temp, path) != 0) unlink (temp);
@@ -28657,6 +28676,7 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
     bgit_config far_config;
     int config_ok = bgit_config_load (&far_config, &repo, NULL, 0) == 0;
     if (!config_ok || git_shared_settings (&far_config) < 0) return GIT_EXIT_FATAL;
+    git_sync_use (&far_config);
     bgit_ref *refs = NULL;
     size_t n_refs = 0, n_shown = 0;
     int status = 0;

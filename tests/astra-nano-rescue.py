@@ -61,7 +61,7 @@ for sig in (signal.SIGHUP, signal.SIGTERM):
             assert os.waitstatus_to_exitcode(status) == 0
             saved = root / (name + '.save')
             assert saved.read_bytes() == b'Xoriginal\n'
-            assert stat.S_IMODE(saved.stat().st_mode) == 0o600
+            assert stat.S_IMODE(saved.stat().st_mode) == stat.S_IMODE(path.stat().st_mode)
             assert path.read_bytes() == b'original\n'
             expected = 'nano: buffer written to note-^[-^A-^?-^{-é.txt.save\n'.encode()
             actual = diag.read_bytes()

@@ -21,7 +21,7 @@ all_names=list(dict.fromkeys([*parse_list(root/'config/bash-loadables.list'),
                              *parse_list(root/'config/bash-loadables-optional.list'),*names]))
 script='PATH=\n'
 for name in all_names:
-    script+=f'if [[ $(type -t {shlex.quote(name)}) == builtin ]]; then printf "%s\\n" {shlex.quote(name)}; fi\n'
+    script+=f'if [[ $(type -at {shlex.quote(name)}) == *builtin* ]]; then printf "%s\\n" {shlex.quote(name)}; fi\n'
 script+='printf "shell=%s\\n" "$((2+3))"\n'
 command=[*shlex.split(os.environ.get('BASH_OS_RUNNER','')),str(binary),'-c',script]
 p=subprocess.run(command,capture_output=True,text=True,timeout=90)

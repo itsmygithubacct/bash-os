@@ -1,5 +1,9 @@
 # nano: second pass — input framing, display safety, signals, fast highlighting
 
+> Written while these parts were made, with the measurements of that time. Keys,
+> options and screens have changed since: [nano.md](nano.md) has how the editor
+> works now.
+
 This pass started from the justify, spell, completion and selection work in
 `docs/opus-nano.md`. It checked that work again through new PTY and GNU nano
 oracles and found nothing to correct. It also fixed five defects that affect

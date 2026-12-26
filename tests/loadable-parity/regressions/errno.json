@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "errno",
+  "reference": "errno of moreutils 0.69 in Debian 13: the expected output is what it wrote in a container.",
+  "coverage": [
+    "Names and numbers",
+    "Search",
+    "The list",
+    "Wrong use"
+  ],
+  "exclusions": [
+    "The texts of other languages"
+  ],
+  "cases": [
+    {
+      "id": "look",
+      "kind": "contract",
+      "purpose": "Names, numbers and words are looked up",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nerrno ENOENT 2 enoent 13; echo $?\nerrno EAGAIN EWOULDBLOCK 11 EDEADLOCK ENOTSUP 95\nerrno 0; echo $?; errno EFOO 9999 EINTR; echo $?; errno 2x\nerrno -s no such; errno -s 'FILE' exists; errno --search zzz; echo $?\nerrno -l | wc -l; errno --list | cksum\nerrno; echo $?; errno 5y ' 5' 2>/dev/null; echo $?; errno ' 5' 2>&1; errno -x 2>&1; echo $?\n",
+      "stdout": "ENOENT 2 No such file or directory\nENOENT 2 No such file or directory\nENOENT 2 No such file or directory\nEACCES 13 Permission denied\n0\nEAGAIN 11 Resource temporarily unavailable\nEWOULDBLOCK 11 Resource temporarily unavailable\nEAGAIN 11 Resource temporarily unavailable\nEDEADLOCK 35 Resource deadlock avoided\nENOTSUP 95 Operation not supported\nEOPNOTSUPP 95 Operation not supported\n1\nEINTR 4 Interrupted system call\n1\nENOENT 2 No such file or directory\nENOENT 2 No such file or directory\nESRCH 3 No such process\nENXIO 6 No such device or address\nENODEV 19 No such device\nEEXIST 17 File exists\n0\n134\n3800920907 4752\n0\nEIO 5 Input/output error\n1\nERROR: Not understood:  5\nerrno: invalid option -- 'x'\n0\n"
+    }
+  ]
+}

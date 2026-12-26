@@ -1,5 +1,9 @@
 # nano: justify, spell check, word completion and a faster edit path
 
+> Written while these parts were made, with the measurements of that time. Keys,
+> options and screens have changed since: [nano.md](nano.md) has how the editor
+> works now.
+
 The `nano` builtin used to answer `^J`, `^T` and `^]` with "not implemented".
 They now justify, spell check and complete words. The edit path no longer
 re-splits the whole buffer on every keystroke. The marked region is drawn in

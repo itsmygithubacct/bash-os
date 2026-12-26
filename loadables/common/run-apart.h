@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdio_ext.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -59,6 +60,9 @@ bos_run_apart (WORD_LIST *list, void (*main_part) (int, char **))
         bos_prepare_child ();
         bos_pipe_ignored = signal (SIGPIPE, SIG_IGN) == SIG_IGN;
         signal (SIGCHLD, SIG_DFL);
+        /* A builtin before this one may have read stdin to its end. */
+        clearerr (stdin);
+        __fpurge (stdin);
         /* The programs that this one starts get the variables as they are now. */
         maybe_make_export_env ();
         environ = export_env;

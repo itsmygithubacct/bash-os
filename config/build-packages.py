@@ -68,7 +68,7 @@ IN_LIBC = {'-lpthread', '-ldl', '-lrt', '-lutil'}
 # libm.a cannot go into a shared object.
 GLIBC = ('libc.so.6', 'libm.so.6')
 LOAD_CHECK = ('PATH=; enable -f "$1" "$2" || exit 1; '
-              '[[ $(type -t "$2") == builtin ]] || exit 1; help -s "$2" > /dev/null')
+              '[[ $(type -at "$2") == *builtin* ]] || exit 1; help -s "$2" > /dev/null')
 # build.sh's fixups for bash's own example loadables, applied only when this
 # repository has no source of the same name.
 PATCHES = json.loads((ROOT/'config/stock-patches.json').read_text())

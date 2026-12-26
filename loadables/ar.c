@@ -41,6 +41,7 @@
 #include <strings.h>
 #include <stdarg.h>
 #include "loadables.h"
+#include "gnu-longopt.h"
 
 #define AR_MAGIC      "!<arch>\n"
 #define AR_MAGIC_LEN  8
@@ -1444,17 +1445,23 @@ static WORD_LIST *expand_response(WORD_LIST *list, int depth) {
 }
 
 
+/* Whether ARCH is a file with something in it; or say what it is. */
+static int usable_archive(const char *who, const char *arch, struct stat *st) {
+    if (stat(arch, st) < 0) {
+        if (errno == ENOENT) fprintf(stderr, "%s: '%s': No such file\n", who, arch);
+        else fprintf(stderr, "%s: Warning: could not locate '%s'.  reason: %s\n", who, arch, strerror(errno));
+        return 0;
+    }
+    if (S_ISREG(st->st_mode)) return st->st_size > 0;
+    if (S_ISDIR(st->st_mode)) fprintf(stderr, "%s: Warning: '%s' is a directory\n", who, arch);
+    else fprintf(stderr, "%s: Warning: '%s' is not an ordinary file\n", who, arch);
+    return 0;
+}
+
 /* s, and t with s: GNU ar's ranlib_only on the first operand alone. */
 static int op_ranlib(const char *arch, const struct opts *o) {
     struct stat st;
-    if (stat(arch, &st) < 0) {
-        if (errno == ENOENT) fprintf(stderr, "ar: '%s': No such file\n", arch);
-        else fprintf(stderr, "ar: Warning: could not locate '%s'.  reason: %s\n", arch, strerror(errno));
-        return EXECUTION_FAILURE;
-    }
-    if (S_ISDIR(st.st_mode)) { fprintf(stderr, "ar: Warning: '%s' is a directory\n", arch); return EXECUTION_FAILURE; }
-    if (!S_ISREG(st.st_mode)) { fprintf(stderr, "ar: Warning: '%s' is not an ordinary file\n", arch); return EXECUTION_FAILURE; }
-    if (st.st_size < 1) return EXECUTION_FAILURE;
+    if (!usable_archive("ar", arch, &st)) return EXECUTION_FAILURE;
     struct arc a; int missing;
     if (arc_load(arch, &a, &missing) < 0) return EXECUTION_FAILURE;
     if (missing) { fprintf(stderr, "ar: '%s': No such file\n", arch); arc_free(&a); return EXECUTION_FAILURE; }
@@ -1701,6 +1708,70 @@ int ar_builtin(WORD_LIST *list) {
     dispose_words(options);
     dispose_words(exp);
     return rc;
+}
+
+/* ranlib -t: the archive is as new as its index. 1 for an archive without an
+   index, -1 for what is no archive. */
+static int ranlib_touch(const char *arch) {
+    struct ar_hdr h;
+    char magic[AR_MAGIC_LEN];
+    int fd = open(arch, O_RDWR | O_CLOEXEC);
+    if (fd < 0) { fprintf(stderr, "ranlib: %s: %s\n", arch, strerror(errno)); return -1; }
+    int rc = 1;
+    if (read(fd, magic, sizeof magic) != sizeof magic
+        || (memcmp(magic, AR_MAGIC, sizeof magic) && memcmp(magic, "!<thin>\n", sizeof magic))) {
+        fprintf(stderr, "ranlib: %s: file format not recognized\n", arch);
+        rc = -1;
+    } else if (read(fd, &h, sizeof h) != (ssize_t)sizeof h || !member_is_symtab(&h))
+        fprintf(stderr, "ranlib: %s: no archive map to update\n", arch);
+    else if (futimens(fd, NULL) < 0) fprintf(stderr, "ranlib: %s: %s\n", arch, strerror(errno));
+    else rc = 0;
+    close(fd);
+    return rc;
+}
+
+static void ranlib_usage(FILE *to) {
+    fputs("Usage: ranlib [options] archive\n"
+          " Write the index of symbols by which a linker finds the members of an archive.\n"
+          "  -D             the index has the date 0 (the default)\n"
+          "  -U             the index has the date of today\n"
+          "  -t             only make the archive newer than its index\n"
+          "  --plugin NAME  accepted; there are no plugins\n"
+          "  @FILE          read more arguments from FILE\n"
+          "  -h, --help     show this help\n"
+          "  -v, --version  show the version\n", to);
+}
+
+int bos_ranlib_run(WORD_LIST *list) {
+    static const struct bos_longopt longs[] = {
+        { "help", BOS_NO_ARG, 'h' }, { "version", BOS_NO_ARG, 'v' }, { "plugin", BOS_REQ_ARG, 'P' }, { NULL, 0, 0 } };
+    WORD_LIST *words = expand_response(list, 0);
+    struct opts o = { .want_symtab = 1, .deterministic = 1 };
+    bos_getopt g;
+    int c, touch = 0, status = EXECUTION_SUCCESS;
+
+    bos_getopt_init(&g, "ranlib", "DhHUvVt", longs, words);
+    g.no_hint = 1;
+    while ((c = bos_getopt_next(&g)) != -1) {
+        if (c == 'D') o.deterministic = 1;
+        else if (c == 'U') o.deterministic = 0;
+        else if (c == 't') touch = 1;
+        else if (c == 'v' || c == 'V') { printf("GNU ranlib%s", ar_gnu_version + strlen("GNU ar")); goto done; }
+        else if (c == 'h' || c == 'H') { ranlib_usage(stdout); goto done; }
+        else if (c != 'P') { ranlib_usage(stderr); goto done; }     /* GNU's status for this is 0 */
+    }
+    if (!g.noperands) { ranlib_usage(stderr); status = EXECUTION_FAILURE; }
+    for (int i = 0; i < g.noperands; i++) {
+        struct stat st;
+        if (!usable_archive("ranlib", g.operands[i], &st)) { status = EXECUTION_FAILURE; continue; }
+        int bad = touch ? ranlib_touch(g.operands[i]) : op_ranlib(g.operands[i], &o) ? -1 : 0;
+        if (bad) status = EXECUTION_FAILURE;
+        if (bad < 0) break;
+    }
+done:
+    bos_getopt_free(&g);
+    dispose_words(words);
+    return sh_chkwrite(status);
 }
 
 char *ar_doc[] = {

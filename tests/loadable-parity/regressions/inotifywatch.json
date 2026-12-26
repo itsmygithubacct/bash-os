@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "loadable": "inotifywatch",
+  "reference": "inotify-tools 4.23.9.0 in Debian 13: the expected output is what it wrote in a container.",
+  "coverage": [
+    "The table, its order and -z",
+    "Recursion, moved folders and patterns",
+    "The end by time or signal, messages of -v and option errors"
+  ],
+  "exclusions": [
+    "The wording of --help",
+    "-d close and -a close, with which Debian's program crashes"
+  ],
+  "cases": [
+    {
+      "id": "table",
+      "kind": "contract",
+      "purpose": "Counts, sorting, zeros, recursion, signals and errors",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexport LC_ALL=C.UTF-8 PATH=/usr/sbin:/usr/bin; umask 022\nfresh() { rm -rf d e f g; mkdir -p d/sub e; echo a > f; echo b > g; }\nw() {\n  local act=$1 i p; shift; echo \"\\$ inotifywatch $*   ## $act\"; : > err\n  inotifywatch \"$@\" > out 2> err < /dev/null & p=$!\n  for ((i = 0; i < 60; i++)); do grep -q collecting err && break; kill -0 $p 2> /dev/null || break; sleep .05; done\n  eval \"$act\" > /dev/null; sleep .3; kill $p 2> /dev/null; wait $p 2> /dev/null; echo \"rc $?\"; cat -A out; sed 's/^/2: /' err\n}\nfresh\nw 'cat f; cat g; cat f; echo c >> g' f g\nw 'cat f; cat g; cat f; echo c >> g' -a modify f g\nw 'cat f; cat g; cat f; echo c >> g' -d total -z -e open,modify,delete f g d\nw 'echo x > d/sub/a; mkdir d/n; sleep .2; echo y > d/n/b; mv d/sub d/s2; echo z > d/s2/c' -r -e modify,create,move d\nw : -v -r d f\nw 'cat f > /dev/null; sleep 1' -t 1 -v f\nw 'touch d/a d/b d/c.o' -e create --exclude 'o$' d\nfor a in \"\" \"-a bogus f\" \"-a open -e modify f\" \"-a open -d open f\" \"nofile\" \"-t x f\" \"-t -1 f\" \"-e bogus f\" \"-q f\"; do\n  echo \"\\$ $a\"; timeout 5 inotifywatch $a > out 2>&1 < /dev/null; echo \"rc $?\"; cat -A out\ndone\n",
+      "stdout": "$ inotifywatch f g   ## cat f; cat g; cat f; echo c >> g\nrc 0\ntotal  access  modify  close_write  close_nowrite  open  filename$\n6      2       0       0            2              2     f$\n6      1       1       1            1              2     g$\n2: Establishing watches...\n2: Finished establishing watches, now collecting statistics.\n$ inotifywatch -a modify f g   ## cat f; cat g; cat f; echo c >> g\nrc 0\ntotal  access  modify  close_write  close_nowrite  open  filename$\n6      2       0       0            2              2     f$\n6      1       1       1            1              2     g$\n2: Establishing watches...\n2: Finished establishing watches, now collecting statistics.\n$ inotifywatch -d total -z -e open,modify,delete f g d   ## cat f; cat g; cat f; echo c >> g\nrc 0\ntotal  modify  open  delete  filename$\n3      1       2     0       g$\n2      0       2     0       f$\n0      0       0     0       d/$\n2: Establishing watches...\n2: Finished establishing watches, now collecting statistics.\n$ inotifywatch -r -e modify,create,move d   ## echo x > d/sub/a; mkdir d/n; sleep .2; echo y > d/n/b; mv d/sub d/s2; echo z > d/s2/c\nrc 0\ntotal  modify  moved_from  moved_to  create  filename$\n4      2       0           0         2       d/s2/$\n3      0       1           1         1       d/$\n2      1       0           0         1       d/n/$\n2: Establishing watches...\n2: Finished establishing watches, now collecting statistics.\n$ inotifywatch -v -r d f   ## :\nrc 0\n2: Establishing watches...\n2: Setting up watch(es) on d\n2: OK, d is now being watched.\n2: Setting up watch(es) on f\n2: OK, f is now being watched.\n2: Total of 4 watches.\n2: Finished establishing watches, now collecting statistics.\n2: No events occurred.\n$ inotifywatch -t 1 -v f   ## cat f > /dev/null; sleep 1\nrc 0\ntotal  access  close_nowrite  open  filename$\n3      1       1              1     f$\n2: Establishing watches...\n2: Total of 1 watches.\n2: Finished establishing watches, now collecting statistics.\n2: Will listen for events for 1 seconds.\n$ inotifywatch -e create --exclude o$ d   ## touch d/a d/b d/c.o\nrc 0\ntotal  create  filename$\n2      2       d/$\n2: Establishing watches...\n2: Finished establishing watches, now collecting statistics.\n$ \nrc 1\nNo files specified to watch!$\n$ -a bogus f\nrc 1\n'bogus' is not a valid key for sorting!$\n$ -a open -e modify f\nrc 1\nCan't sort by an event which isn't being watched for!$\n$ -a open -d open f\nrc 1\nPlease specify -a or -d once only!$\n$ nofile\nrc 1\nEstablishing watches...$\nFailed to watch nofile: No such file or directory$\n$ -t x f\nrc 1\n'x' is not a valid timeout value.$\nPlease specify a long int value.$\n$ -t -1 f\nrc 1\nEstablishing watches...$\nFinished establishing watches, now collecting statistics.$\nNegative timeout specified - abort!$\n$ -e bogus f\nrc 1\n'bogus' is not a valid event!  Run with the '--help' option to see a list of events.$\n$ -q f\nrc 1\ninotifywatch: invalid option -- 'q'$\n"
+    }
+  ]
+}

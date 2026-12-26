@@ -7,6 +7,7 @@ types through the real terminal input path.  Groups:
   burst      keys that arrive in one write (arrows, Alt keys, UTF-8, editing)
              are framed one key at a time; seeded random bursts must give the
              same file as GNU nano given the same bytes
+  sequences  what the escape sequences of terminals do, as in GNU nano
   movement   up/down keep the screen column across short lines, tabs and
              wide characters, compared with GNU nano
   display    tabs expand, and control sequences inside a file or a file
@@ -18,7 +19,7 @@ types through the real terminal input path.  Groups:
   spell      replace/skip/cancel through the prompt, a helper failure, and a
              hung helper stopped by SIGTERM
   complete   UTF-8 fragment, cycling, wrap and undo
-  selection  the marked text survives edits before it, undo and redo
+  selection  the marked text survives edits before it
   highlight  syntax colours follow an edit and its undo, also deep in a 1 MiB script
   restore    termios and the alternate screen after normal exit
 
@@ -42,6 +43,8 @@ import termios
 import time
 from pathlib import Path
 
+from nano_screen import plain, shows
+
 binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "out/bash").resolve())
 GNU = shutil.which("nano", path="/usr/bin:/bin")
 checks = 0
@@ -51,8 +54,8 @@ ESC = b"\x1b"
 UP, DOWN, RIGHT, LEFT = b"\x1b[A", b"\x1b[B", b"\x1b[C", b"\x1b[D"
 BS, ENTER = b"\x7f", b"\r"
 C = {c: bytes([ord(c) & 0x1f]) for c in "abdefghijklnopqrstuvwxyz"}
-SAVE, EXIT, UNDO = C["s"], C["x"], C["z"]
-JUSTIFY, SPELL, COMPLETE = b"\x0a", b"\x14", b"\x1d"
+SAVE, EXIT, UNDO, CANCEL = C["s"], C["x"], ESC + b"u", b"\x03"
+JUSTIFY, SPELL, COMPLETE = b"\x0a", b"\x1b[24~", b"\x1d"
 FRAME = b"\x1b[?25h"
 
 
@@ -110,10 +113,10 @@ class Session:
 
     def wait_for(self, needle, timeout=8.0, start=0):
         end = time.monotonic() + timeout
-        while needle not in self.out[start:]:
+        while not shows(self.out[start:], needle):
             if time.monotonic() > end:
                 raise AssertionError(f"timed out waiting for {needle!r}; tail {self.out[-300:]!r}")
-            if not self.pump(0.05) and needle not in self.out[start:]:
+            if not self.pump(0.05) and not shows(self.out[start:], needle):
                 raise AssertionError(f"session ended before {needle!r}; tail {self.out[-300:]!r}")
 
     def frames(self):
@@ -211,9 +214,8 @@ def burst(d):
           "Alt keys inside a burst (M-A mark, M-^ copy) are not swallowed")
 
     st, got, _ = ours("b2.txt", DOWN + DOWN + "é".encode() + ESC + ESC + b"[C" + b"\xc3" + b"Z")
-    # ESC alone does nothing, ESC [ C moves over 中, the lone 0xc3 is
-    # dropped, and Z is typed.
-    check(st == 0 and got.split(b"\n")[2] == "é中Z文 wide".encode(),
+    # Two Escapes and Right go to the next word, and the lone 0xc3 is kept.
+    check(st == 0 and got.split(b"\n")[2] == "é中文 ".encode() + b"\xc3Zwide",
           "ESC ESC [ C and a broken UTF-8 lead keep the following keys")
 
     if not GNU:
@@ -251,6 +253,58 @@ def burst(d):
               + ("" if mine == theirs else f" ours={mine!r} gnu={theirs!r}"))
         differing += mine != text
     check(differing >= 12, f"burst oracle changed {differing}/16 files (at least 12 required)")
+
+
+# ---- escape sequences -----------------------------------------------------
+
+# What GNU nano 8.4 does with the sequences that terminals send for a key: the
+# row and column where a letter typed after it lands, from row 3, column 6.
+# "|" is a pause.
+SEQUENCES = {
+    b"\x1b[C": (3, 7), b"\x1bOC": (3, 7), b"\x1b[1;5C": (3, 9), b"\x1bOc": (3, 9), b"\x1bO5C": (3, 9),
+    b"\x1b[1;5D": (3, 5), b"\x1bOa": (2, 0), b"\x1b[1;5B": (6, 0), b"\x1b[1;4C": (3, 22), b"\x1b[1;4A": (0, 0),
+    b"\x1b[7$": (3, 0), b"\x1b[8^": (10, 0), b"\x1bOw": (3, 0), b"\x1bOq": (3, 22), b"\x1bOy": (0, 0),
+    b"\x1b[5C": (3, 6), b"\x1b[1;2~": (3, 6), b"\x1b[1;5P": (3, 6), b"\x1b[31~": (3, 6), b"\x1b[25~": (3, 6),
+    # two Escapes: the control key of what follows, or a far move
+    b"\x1b\x1b[A": (3, 0), b"\x1b\x1b[B": (3, 22), b"\x1b\x1b[C": (3, 9), b"\x1b\x1b[D": (3, 5),
+    b"\x1b\x1b[a": (0, 0), b"\x1b\x1b[b": (10, 0), b"\x1b\x1bOC": (3, 7), b"\x1b\x1b[1;5C": (3, 9),
+    b"\x1b\x1ba": (3, 0), b"\x1b\x1be": (3, 22), b"\x1b|\x1b|e": (3, 22), b"\x1b|\x1b[D": (3, 5),
+    # one, and three
+    b"\x1b|[C": (3, 7), b"\x1b\x1b\x1b[C": (3, 7), b"\x1b\x1b\x1b\x1b[C": (3, 9),
+}
+
+
+def sequences(d):
+    text = b"one two three four\n\nfive six seven eight\nnine ten eleven twelve\n\n\nalpha beta\nmore\n\nlast\n"
+    wrong = []
+    for i, (keys, (row, col)) in enumerate(SEQUENCES.items()):
+        name = f"q{i}.txt"
+        (d / name).write_bytes(text)
+        s = ours_session(d, f"nano -I -L {name}")
+        s.keys(DOWN, DOWN, DOWN, *[RIGHT] * 6)
+        for part in keys.split(b"|"):
+            os.write(s.fd, part)
+            s.pump(0.25)
+        s.keys(b"X", SAVE)
+        s.key(EXIT, frame=False)
+        s.finish()
+        got = (d / name).read_bytes().split(b"\n")
+        where = next(((r, line.index(b"X")) for r, line in enumerate(got) if b"X" in line), None)
+        if where != (row, col):
+            wrong.append((keys, where))
+    check(not wrong, f"{len(SEQUENCES)} escape sequences move as in GNU nano" + (f", not {wrong}" if wrong else ""))
+
+    # The Linux console sends ESC [ [ A for F1; an unknown sequence is told.
+    s = ours_session(d, "nano -I q0.txt")
+    s.key(b"\x1b[[A", frame=False)
+    s.wait_for(b"The first row tells")
+    s.key(EXIT)
+    for keys, words in ((b"\x1b[1;5P", b"[ Unknown sequence ]"), (b"\x1b[1;2P", b"[ Unbound key: F13 ]")):
+        start = len(s.out)
+        s.key(keys)
+        s.wait_for(words, start=start)
+    s.key(EXIT, frame=False)
+    check(s.finish() == 0, "F1 of the Linux console opens the help; unknown and unbound keys are told")
 
 
 # ---- vertical movement ----------------------------------------------------
@@ -317,14 +371,14 @@ def display(d):
           "a file name with an escape sequence is shown in caret form")
 
     s = ours_session(d, "nano evil.txt", cols=40)
-    s.keys(C["g"])
-    st_out = s.out
+    start = len(s.out)
+    s.key(C["g"], frame=False)
+    s.wait_for(b"The first row tells", start=start)
+    rows = [r.rstrip() for r in plain(s.out[start:]).split(b"\n")]
+    s.key(EXIT)
     s.key(EXIT, frame=False)
     s.finish()
-    last = st_out[st_out.rfind(b"\x1b[7m "):]
-    shown = last[len(b"\x1b[7m "):last.find(b" \x1b[K")]
-    check(0 < len(shown) <= 37 and shown.startswith(b"^O/^S Save"),
-          f"^G help on a 40-column terminal is cut to {len(shown)} cells instead of wrapping")
+    check(max(map(len, rows)) <= 40, "the text of ^G is folded to the 40 columns of the terminal")
 
 
 # ---- termination signals --------------------------------------------------
@@ -345,9 +399,9 @@ def signals(d):
     check((d / "before.txt").read_text() == (d / "after.txt").read_text(),
           "termios is restored exactly before the trap runs")
     check(s.out.rfind(b"\x1b[?1049l") > s.out.rfind(FRAME), "the alternate screen is left after the last frame")
-    check(saved.read_bytes() == b"XYoriginal\n" and stat.S_IMODE(saved.stat().st_mode) == 0o600
+    check(saved.read_bytes() == b"XYoriginal\n" and stat.S_IMODE(saved.stat().st_mode) == stat.S_IMODE((d / "t.txt").stat().st_mode)
           and (d / "t.txt").read_bytes() == b"original\n",
-          "the modified buffer is rescued to t.txt.save (0600); t.txt is untouched")
+          "the modified buffer is rescued to t.txt.save with its mode; t.txt is untouched")
     check(b"nano: buffer written to t.txt.save" in s.out, "the rescue file is reported on stderr")
 
     # A second rescue does not overwrite the first; the session is killed by
@@ -357,7 +411,7 @@ def signals(d):
     s.pump(0.2)
     cooked = termios.tcgetattr(s.fd)
     s.key(b"go\r")
-    s.wait_for(b"nano  t.txt")
+    s.wait_for(b"t.txt")
     s.keys(b"Z")
     os.kill(s.pid, signal.SIGHUP)
     st = s.finish()
@@ -372,7 +426,7 @@ def signals(d):
         s = Session(f"{setup}printf 'READY\\n'; read -r go; nano t.txt", d)
         s.wait_for(b"READY")
         s.key(b"go\r")
-        s.wait_for(b"nano  t.txt")
+        s.wait_for(b"t.txt")
         s.keys(key)
         os.close(s.fd)
         end = time.monotonic() + 10
@@ -395,7 +449,7 @@ def signals(d):
     s.pump(0.2)
     cooked = termios.tcgetattr(s.fd)
     s.key(b"go\r")
-    s.wait_for(b"nano  t.txt")
+    s.wait_for(b"t.txt")
     s.keys(RIGHT)
     raw = termios.tcgetattr(s.fd)
     os.kill(s.pid, signal.SIGTERM)
@@ -420,6 +474,18 @@ def signals(d):
     check(st == 0 and b"SECOND=0" in s.out and (d / "t.txt").read_bytes() == b"IJoriginal\n"
           and not (d / "t.txt.save.4").exists(),
           "with TERM ignored the editor keeps running, and the next call is unaffected")
+
+    # The same while a question is open: at the name to write, and at yes or no.
+    for i, keys in enumerate(((C["o"],), (EXIT,))):
+        name = f"v{i}.txt"
+        (d / name).write_bytes(b"v\n")
+        s = ours_session(d, f"trap 'echo CAUGHT' TERM; nano {name} || echo RC=$?")
+        s.keys(b"1", *keys)
+        s.wait_for(b"Cancel")
+        os.kill(s.pid, signal.SIGTERM)
+        s.wait_for(b"RC=143")
+        check(s.finish() == 0 and (d / f"{name}.save").read_bytes() == b"1v\n" and (d / name).read_bytes() == b"v\n",
+              f"SIGTERM at {'the name to write' if i == 0 else 'yes or no'} ends the editor and rescues the text")
 
     # A trapped signal ends only the current call: the next call in the same
     # shell installs fresh handlers and starts clean.  The status is read
@@ -510,16 +576,16 @@ def spell(d):
     s.key(EXIT, frame=False)
     check(s.finish() == 0 and replaced == b"the wrold is the best wrold\n"
           and undone == b"teh wrold is teh best wrold\n",
-          "spell: a replacement edits every whole word once, Enter unchanged skips, one ^Z undoes it")
+          "spell: a replacement edits every whole word once, Enter unchanged skips, one M-U undoes it")
 
     s = ours_session(d, f"NANO_SPELLER={q(cmd)} nano s.txt")
     s.keys(SPELL)
     s.wait_for(b"Edit a replacement: teh")
-    s.keys(ESC)
+    s.keys(CANCEL)
     s.wait_for(b"Spell check cancelled (0 replaced)")
     s.key(EXIT, frame=False)
     check(s.finish() == 0 and (d / "s.txt").read_bytes() == b"teh wrold is teh best wrold\n",
-          "spell: Esc cancels and leaves the buffer unmodified (^X exits without a prompt)")
+          "spell: ^C cancels and leaves the buffer unmodified (^X exits without a prompt)")
 
     bad = d / "bad.sh"
     bad.write_text("echo nope >&2; exit 4\n")
@@ -557,9 +623,7 @@ def completion(d):
     s = ours_session(d, "nano -L c.txt")
     s.keys(DOWN)
     s.keys("ü".encode(), COMPLETE)
-    s.wait_for(b"Completion 1 of 3")
     s.keys(COMPLETE)
-    s.wait_for(b"Completion 2 of 3")
     s.keys(SAVE)
     two = (d / "c.txt").read_bytes()
     s.keys(COMPLETE, COMPLETE)
@@ -574,7 +638,7 @@ def completion(d):
     base = "über übel üppig\n".encode()
     check(s.finish() == 0 and two == base + "übel".encode() and wrapped == base + "ü".encode()
           and again == base + "über".encode() and undone == base + "ü".encode(),
-          "completion: a UTF-8 fragment cycles über, übel, üppig, back to the fragment, then restarts; ^Z steps back")
+          "completion: a UTF-8 fragment cycles über, übel, üppig, back to the fragment, then restarts; M-U takes it away")
 
 
 # ---- selection ------------------------------------------------------------
@@ -584,13 +648,12 @@ def selection(d):
     s = ours_session(d, "nano sel.txt")
     s.keys(*[RIGHT] * 4, ESC + b"a", *[RIGHT] * 6)        # mark "two 中文"
     s.keys(C["a"], b"<<")                                 # edit before the anchor (cursor moves)
-    s.keys(UNDO, ESC + b"e")                              # undo and redo the edit
     s.keys(C["e"], LEFT, LEFT, LEFT, LEFT, LEFT, LEFT)    # cursor back to the end of the region
     s.keys(ESC + b"^", C["e"], b" [", C["u"], b"]", SAVE)
     s.key(EXIT, frame=False)
     got = (d / "sel.txt").read_bytes()
     check(s.finish() == 0 and got == "<<one two 中文 three [two 中文]\n".encode(),
-          "the mark follows its text through an edit before it, undo and redo; M-^ copies the same clusters")
+          "the mark follows its text through an edit before it; M-^ copies the same clusters")
 
 
 # ---- syntax colours follow edits -----------------------------------------
@@ -607,16 +670,15 @@ def highlight(d):
     s.key(EXIT, frame=False)
     check(s.finish() == 0 and b"\x1b[36mecho" in first and b"\x1b[90m# note" in first
           and b"\x1b[90m#echo hi # note" in commented and b"\x1b[36mecho" in undone,
-          "typing # recolours the line as a comment and ^Z restores the command colour")
+          "typing # recolours the line as a comment and M-U restores the command colour")
 
     lines = [f'echo "item {i:07d}" | grep -q item  # c\n'.encode() for i in range(24000)]
     (d / "big.sh").write_bytes(b"".join(lines))
     s = ours_session(d, "nano big.sh")
     s.keys(b"\x1f", *[bytes([c]) for c in b"12000"], ENTER)
-    s.wait_for(b"L 12000/")
     # The first parse runs in frame-budget slices while input is idle;
     # wait for the coloured window around line 12000.
-    s.wait_for(b'\x1b[36mecho\x1b[0m \x1b[32m"item 0011999"', timeout=60, start=s.out.find(b"L 12000/"))
+    s.wait_for(b'\x1b[36mecho\x1b[0m \x1b[32m"item 0011999"', timeout=60)
     mark = len(s.out)
     s.keys(b"#")
     first = s.out[mark:]
@@ -626,7 +688,7 @@ def highlight(d):
     frame = s.out[mark:]
     settled_line = b'\x1b[90m#echo "item 0011999"'
     # From the edited old tree: the typed "#" uncoloured, the command still coloured.
-    stale_line = b'\x1b[K#\x1b[36mecho\x1b[0m \x1b[32m"item 0011999"'
+    stale_line = b'H#\x1b[36mecho\x1b[0m \x1b[32m"item 0011999"'
     stale = stale_line in first
     print(f"# keystroke frame {'drawn from the edited old tree' if stale else 'already settled'}")
     s.keys(SAVE)
@@ -661,7 +723,7 @@ def restore(d):
 
 with tempfile.TemporaryDirectory(prefix="sol-nano-pty.") as tmp:
     root = Path(tmp)
-    groups = (burst, movement, display, signals, justify, spell, completion, selection, highlight, restore)
+    groups = (burst, sequences, movement, display, signals, justify, spell, completion, selection, highlight, restore)
     wanted = sys.argv[2:] or [g.__name__ for g in groups]
     unknown = set(wanted) - {g.__name__ for g in groups}
     if unknown:

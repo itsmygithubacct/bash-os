@@ -6,7 +6,7 @@ set -euo pipefail
 count=0
 while IFS='|' read -r name synopsis; do
     [[ -n $name ]] || continue
-    [[ $(type -t "$name") == builtin ]] || { printf 'missing builtin: %s\n' "$name" >&2; exit 1; }
+    [[ $(type -at "$name") == *builtin* ]] || { printf 'missing builtin: %s\n' "$name" >&2; exit 1; }
     ((count+=1))
 done < /usr/share/bash-os/loadables.list
 # PATH must lead back to the builtin, never to a GNU counterpart.

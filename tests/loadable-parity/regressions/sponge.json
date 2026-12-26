@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "loadable": "sponge",
+  "reference": "sponge of moreutils 0.69 in Debian 13: the expected output is what it wrote in a container.",
+  "coverage": [
+    "Writing a file that is also read",
+    "Adding to a file",
+    "Links, pipes and stdout",
+    "Large input",
+    "Errors"
+  ],
+  "exclusions": [
+    "The text of -h",
+    "sponge -a on a symbolic link, where Debian's loses what was in the file"
+  ],
+  "cases": [
+    {
+      "id": "files",
+      "kind": "contract",
+      "purpose": "A file is read and written in one pipeline, keeps its permissions, and is replaced as a whole",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; umask 022; export TMPDIR=$PWD\nprintf 'b\\na\\n' > f; chmod 640 f; ln f h\nsort f | sponge f; echo $?; cat f; stat -c '%a %h' f; cat h\necho c | sponge -a f; cat f\necho new | sponge n; stat -c %a n; echo more | sponge -a n; cat n\nprintf '' | sponge n; stat -c %s n\n",
+      "stdout": "0\na\nb\n640 1\nb\na\na\nb\nc\n644\nnew\nmore\n0\n"
+    },
+    {
+      "id": "others",
+      "kind": "contract",
+      "purpose": "Links, pipes, stdout and folders are written as they are, and wrong use is told",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\necho x > f; ln -s f l; echo y | sponge l; [ -L l ] && cat f\necho out | sponge; echo a | sponge -a\nmkfifo p; cat p & echo thr | sponge p; wait; [ -p p ] && echo pipe\nmkdir d; echo a | sponge d 2>&1; echo $?; echo a | sponge no/f 2>&1; echo $?\necho z | sponge -x f 2>&1; cat f\n",
+      "stdout": "y\nout\na\nthr\npipe\nerror opening output file: Is a directory\n1\nerror opening output file: No such file or directory\n1\nsponge: invalid option -- 'x'\nz\n"
+    },
+    {
+      "id": "large",
+      "kind": "contract",
+      "purpose": "More than the memory that is set apart goes through a temporary file, which is removed",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; mkdir t; export TMPDIR=$PWD/t\nseq 900000 | sponge big; cksum < big; seq 3 | sponge -a big; cksum < big; ls -A t\necho x > f; echo y | TMPDIR=/nosuch sponge f 2>/dev/null; echo $?; cat f\n",
+      "stdout": "3859277297 6188895\n3887660394 6188901\n1\nx\n"
+    }
+  ]
+}

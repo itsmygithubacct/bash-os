@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "loadable": "zrun",
+  "reference": "zrun of moreutils 0.69 in Debian 13: the expected output is what it wrote in a container.",
+  "coverage": [
+    "gzip, xz and lzma",
+    "Several files",
+    "Statuses",
+    "No files left behind"
+  ],
+  "exclusions": [
+    "The wording of errors",
+    "lzop, which is not there"
+  ],
+  "cases": [
+    {
+      "id": "files",
+      "kind": "contract",
+      "purpose": "Compressed files are given to the command uncompressed",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; mkdir t; export TMPDIR=$PWD/t\nprintf 'hello\\nx\\n' > h; gzip -k h; xz -k h; xz --format=lzma -k h\nzrun cat h.gz; zrun cat -n h.gz h h.lzma h.xz; echo $?\nzrun echo a h 'b c'; zrun cmp h.gz h.xz; echo $?; zrun grep -c z h.gz; echo $?\ncp h.gz 'q r.tar.gz'; zrun ls 'q r.tar.gz' | sed 's,.*/......,,;s/^....-/-/;s/^-/ /'\nls -A t\nzrun cat nosuch.gz 2>/dev/null; echo $?; echo no > bad.gz; zrun cat bad.gz 2>/dev/null; echo $?\nzrun 2>/dev/null; echo $?; zrun nosuch h.gz 2>/dev/null; echo $?; ls -A t\n",
+      "stdout": "hello\nx\n     1\thello\n     2\tx\n     3\thello\n     4\tx\n     5\thello\n     6\tx\n     7\thello\n     8\tx\n0\na h b c\n0\n0\n1\n q r.tar\n25\n25\n255\n2\n"
+    }
+  ]
+}

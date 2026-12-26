@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loadable": "unix2dos",
+  "reference": "dos2unix 7.5.2 of Debian 13: the expected output is what it wrote for the same script in a container.",
+  "coverage": [
+    "Line ends, copies, information and messages"
+  ],
+  "exclusions": [
+    "The wording of --help and --license"
+  ],
+  "cases": [
+    {
+      "id": "behaviour",
+      "kind": "contract",
+      "purpose": "The other way round: line ends, copies, information and messages.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C.UTF-8\nset +e +o pipefail\nq() { echo \"\\$ $*\"; \"$@\" 2>&1; echo \"rc $?\"; }\nmk() { printf 'a\\r\\nb\\r\\n' > d; printf 'a\\nb\\n' > u; printf 'a\\rb\\r' > m; printf 'a\\r\\nb\\nc\\rd\\r\\r\\n' > x; printf 'a\\0b\\n' > b; printf '\\xef\\xbb\\xbfa\\n' > u8; printf '\\xff\\xfea\\0\\n\\0' > le; }\nc=unix2dos; for f in d u m x b u8 le; do mk; q $c $f; od -An -c $f; done; mk; q $c -l x; od -An -c x; q $c < u | od -An -c; q $c -i u d; q $c -ic u d m; q $c none; q $c -m u; od -An -c u\nq $c -n u new; od -An -c new; q $c -f b; q $c -q b; q $c -b u8; q $c -r u8; od -An -c u8\n",
+      "stdout": "$ unix2dos d\nunix2dos: converting file d to DOS format...\nrc 0\n   a  \\r  \\n   b  \\r  \\n\n$ unix2dos u\nunix2dos: converting file u to DOS format...\nrc 0\n   a  \\r  \\n   b  \\r  \\n\n$ unix2dos m\nunix2dos: converting file m to DOS format...\nrc 0\n   a  \\r   b  \\r\n$ unix2dos x\nunix2dos: converting file x to DOS format...\nrc 0\n   a  \\r  \\n   b  \\r  \\n   c  \\r   d  \\r  \\r  \\r  \\n\n$ unix2dos b\nunix2dos: Binary symbol 0x00 found at line 1\nunix2dos: Skipping binary file b\nrc 0\n   a  \\0   b  \\n\n$ unix2dos u8\nunix2dos: converting file u8 to DOS format...\nrc 0\n 357 273 277   a  \\r  \\n\n$ unix2dos le\nunix2dos: converting UTF-16LE file le to UTF-8 DOS format...\nrc 0\n 357 273 277   a  \\r  \\n\n$ unix2dos -l x\nunix2dos: converting file x to DOS format...\nrc 0\n   a  \\r  \\n   b  \\r  \\n  \\r  \\n   c  \\r   d  \\r  \\r  \\r  \\n\n   $       u   n   i   x   2   d   o   s  \\n   a  \\r  \\n   b  \\r\n  \\n   r   c       0  \\n\n$ unix2dos -i u d\n       0       2       0  no_bom    text    u\n       2       0       0  no_bom    text    d\nrc 0\n$ unix2dos -ic u d m\nu\nrc 0\n$ unix2dos none\nunix2dos: none: No such file or directory\nunix2dos: Skipping none, not a regular file.\nrc 2\n$ unix2dos -m u\nunix2dos: converting file u to DOS format...\nrc 0\n 357 273 277   a  \\r  \\n   b  \\r  \\n\n$ unix2dos -n u new\nunix2dos: converting file u to file new in DOS format...\nrc 0\n 357 273 277   a  \\r  \\n   b  \\r  \\n\n$ unix2dos -f b\nunix2dos: converting file b to DOS format...\nrc 0\n$ unix2dos -q b\nrc 0\n$ unix2dos -b u8\nunix2dos: converting file u8 to DOS format...\nrc 0\n$ unix2dos -r u8\nunix2dos: converting file u8 to DOS format...\nrc 0\n   a  \\r  \\n\n"
+    }
+  ]
+}

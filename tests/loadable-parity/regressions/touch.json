@@ -422,6 +422,16 @@
         "touch",
         "stat"
       ]
+    },
+    {
+      "id": "stdout-operand",
+      "kind": "contract",
+      "purpose": "A dash is the file that is standard output, and no file of that name",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexport LC_ALL=C.UTF-8 PATH=/usr/sbin:/usr/bin TZ=UTC\ntouch -d 2001-02-03 - > a; echo \"rc $?\"; stat -c '%y %n' a; ls\ntouch -c -d 2002-02-03 - >> a; echo \"rc $?\"; stat -c '%y %n' a\n(touch - >&-) 2>&1; echo \"rc $?\"\n(touch -c - >&-) 2>&1; echo \"rc $?\"\ntouch f/x a/x 2>&1; echo \"rc $?\"; touch -c f/x 2>&1; echo \"rc $?\"\nls\n",
+      "stdout": "rc 0\n2001-02-03 00:00:00.000000000 +0000 a\na\nrc 0\n2002-02-03 00:00:00.000000000 +0000 a\ntouch: setting times of '-': Bad file descriptor\nrc 1\nrc 0\ntouch: cannot touch 'f/x': No such file or directory\ntouch: cannot touch 'a/x': Not a directory\nrc 1\nrc 0\na\n"
     }
   ]
 }

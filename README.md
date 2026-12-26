@@ -27,10 +27,10 @@ Three uses drive it:
 
 ## Build
 
-The `full` profile in the 0.1.12 source tree adds **614 builtins** to Bash.
+The `full` profile in the 0.1.12 source tree adds **668 builtins** to Bash.
 The [profile guide](docs/build-profiles.md#commands-added-in-0112) lists the
-42 names added since 0.1.11, including `getfattr`, `modprobe`, `nm` and
-`sensible-editor`. See the [changelog](CHANGELOG.md) for the change to
+97 names added since 0.1.11, including `dpkg`, `logrotate`, `modprobe`, `unzip`
+and `zip`. See the [changelog](CHANGELOG.md) for the change to
 `less` when reading a named pipe or device.
 
 Find prebuilt Linux x86-64 binaries in the

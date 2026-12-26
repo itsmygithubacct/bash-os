@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loadable": "clear_console",
+  "reference": "clear_console of bash 5.2.37 in Debian 13: the expected output is what it wrote in a container.",
+  "coverage": [
+    "options, faults and statuses without a console"
+  ],
+  "exclusions": [
+    "Clearing itself, which needs a console"
+  ],
+  "cases": [
+    {
+      "id": "faults",
+      "kind": "contract",
+      "purpose": "What it says where there is no console",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; export LC_ALL=C\nD() { echo \"\\$ clear_console $*\"; clear_console \"$@\"; echo \"rc $?\"; }\nD; D -q; D --quiet; D --q; D -x; D --bogus; D -q a; echo $(clear_console a 2>&1); clear_console --help > /dev/null 2>&1; echo $?; clear_console -V | wc -l\n",
+      "stdout": "$ clear_console \nclear_console: terminal is not a console\nrc 1\n$ clear_console -q\nrc 1\n$ clear_console --quiet\nrc 1\n$ clear_console --q\nrc 1\n$ clear_console -x\nclear_console: invalid option -- 'x'\nclear_console: terminal is not a console\nrc 1\n$ clear_console --bogus\nclear_console: unrecognized option '--bogus'\nclear_console: terminal is not a console\nrc 1\n$ clear_console -q a\nrc 1\nclear_console: no non-option arguments are valid\n0\n1\n"
+    }
+  ]
+}

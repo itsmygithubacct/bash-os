@@ -12,6 +12,8 @@
  * applies a highlight .scm query → SGR ranges (7.D), and nano
  * render-side integration (7.E).
  *
+ * Without a verb it is the ts of moreutils (ts-lines.h).
+ *
  * Verbs:
  *   ts version              print runtime ABI + lib version
  *   ts language-list        compiled-in grammars
@@ -38,6 +40,7 @@
 
 #include "loadables.h"
 #include "_tree_sitter_api.h"
+#include "ts-lines.h"
 
 /* ---- Handle design (Stage 7.C closure) -------------------------------
  *
@@ -1702,7 +1705,8 @@ bashts_free_cmd (WORD_LIST *args)
 int
 ts_builtin (WORD_LIST *list)
 {
-    if (!list) { builtin_usage (); return EX_USAGE; }
+    /* Without a verb it is the ts that puts the time before every line. */
+    if (!list) return tl_run (list);
     const char *cmd = list->word->word;
     WORD_LIST *args = list->next;
 
@@ -1721,15 +1725,23 @@ ts_builtin (WORD_LIST *list)
     if (!strcmp (cmd, "node-text"))       return bashts_node_text_cmd      (args);
     if (!strcmp (cmd, "edit"))            return bashts_edit_cmd           (args);
     if (!strcmp (cmd, "free"))            return bashts_free_cmd           (args);
-    builtin_error ("unknown verb: %s "
-                   "(try version/language-list/parse/query/highlight/"
-                   "cursor-walk/parse-tree/edit/root/node-type/node-range/"
-                   "node-children/node-sexp/node-text/free)", cmd);
-    return EX_USAGE;
+    return tl_run (list);
 }
 
 char *ts_doc[] = {
-    "tree-sitter parsing runtime.",
+    "Put the time before every line of the input, or parse source code.",
+    "",
+    "Without one of the verbs below, each line gets the time at which it came,",
+    "written as FORMAT says; the format is that of strftime(3), \"%b %d %H:%M:%S\"",
+    "if none is given. \"%.S\", \"%.s\" and \"%.T\" have microseconds.",
+    "",
+    "    -s        the time since the start (\"%H:%M:%S\")",
+    "    -i        the time since the line before",
+    "    -m        use a clock that is never set back or forth",
+    "    -r        change the dates in the lines to how long ago they were, or to",
+    "              FORMAT",
+    "",
+    "The verbs of the tree-sitter parser:",
     "",
     "    ts version              print runtime ABI + library version",
     "    ts language-list        names of compiled-in grammars",
@@ -1760,6 +1772,6 @@ struct builtin ts_struct = {
     ts_builtin,
     BUILTIN_ENABLED,
     ts_doc,
-    "ts <verb> [args...]",
+    "ts [-r] [-i|-s] [-m] [FORMAT] or ts VERB [ARGUMENT]...",
     0
 };

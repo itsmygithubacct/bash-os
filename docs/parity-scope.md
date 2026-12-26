@@ -9,7 +9,7 @@ The [deferral review](parity-deferrals.md) preserves those original scenarios an
 tracks verified migrations and the remaining obligations. Migration work is ongoing.
 
 The 0.1.12 scope covers the pinned Bash language and native builtins, the
-614 commands in [`full`](../config/bash-loadables.list), the optional
+668 commands in [`full`](../config/bash-loadables.list), the optional
 [`bashperl`, `bashpython` and `nmcli`](../config/bash-loadables-optional.list)
 integrations and every GNU Coreutils command installed in the reference guest.
 The `uv` builtin belongs to `full` and requires a separate executable.
@@ -55,7 +55,7 @@ python3 tests/parity-vm/scope.py --bash-source build/bash-5.3 \
 ```
 
 The generator validates [the historical ledger](../tests/parity-vm/deferrals.json)
-before writing the report. In the 0.1.12 tree at `283a204e4`, it stops at
+before writing the report. In the 0.1.12 tree at `0a2a06d75`, it stops at
 `mig-w2-acme-lifecycle-r1` because the fixture definition differs from the
 recorded hash. The catalog checks above run independently of the ledger.
 

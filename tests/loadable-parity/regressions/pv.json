@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "loadable": "pv",
+  "reference": "pv 1.9.31 in Debian 13: the expected output is what it wrote in a container.",
+  "coverage": [
+    "What is copied, and every part of the line",
+    "Numbers and bar styles",
+    "A form of one's own",
+    "Limits, signals, -R and -d",
+    "Wrong use"
+  ],
+  "exclusions": [
+    "The rates themselves",
+    "The text of --help",
+    "Lines for more than one pv on a terminal"
+  ],
+  "cases": [
+    {
+      "id": "copy",
+      "kind": "contract",
+      "purpose": "What it copies, and the line at the end for each choice of options",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexec 2>&1\nseq 20000 > f; seq 5 > s; m() { tr '\\r' '\\n' | sed -E 's/[ 0-9.]{4}[KMGTPm]?i?[Bb]?\\/s/RATE/g; s/FIN [0-9:]+/FIN NOW/; s/ +$//; /^$/d'; }\npv s s; pv - < s; pv nosuch s; echo $?; pv < s > o; pv -o p s; cmp o p; pv -q s | wc -l; cat f | pv | cksum; cksum < f; pv -X s; pv -Ss 5 s; echo; pv -lSs 2 s\nfor o in '' -b -t -r -a -p -e -I -fpterab '-N name' '-bN longer-name' -l -lb -8b -kb -k -8 '-w 50' '-w 46' '-w 47' '-s 1k' '-s 1M' '-s 1000 -k' -0b; do echo \"[$o]\"; pv -f $o f 2>&1 >/dev/null | m; done\nfor o in '' -b -p '-pe' '-w 33' '-w 34' '-s 200k' '-g'; do echo \"[$o]\"; cat f | pv -f $o 2>&1 >/dev/null | m; done\npv -n f 2>&1 >/dev/null; pv -nb f 2>&1 >/dev/null; pv -nlb f 2>&1 >/dev/null; pv f > /dev/null; : | pv -f 2>&1 | m; : | pv -Wf 2>&1 | m\n",
+      "stdout": "1\n2\n3\n4\n5\n1\n2\n3\n4\n5\n1\n2\n3\n4\n5\npv: failed to read file: nosuch: No such file or directory\n1\n2\n3\n4\n5\n2\n5\n3231941463 108894\n3231941463 108894\n1\n2\n3\n1\n2\n[]\n 106KiB 0:00:00 [RATE] [================================>] 100%\n[-b]\n 106KiB\n[-t]\n0:00:00\n[-r]\n[RATE]\n[-a]\n(RATE)\n[-p]\n[========================================================================>] 100%\n[-e]\n[-I]\nFIN NOW\n[-fpterab]\n 106KiB 0:00:00 [RATE] (RATE) [====================>] 100%\n[-N name]\n     name:  106KiB 0:00:00 [RATE] [=====================>] 100%\n[-bN longer-name]\nlonger-name:  106KiB\n[-l]\n20.0k 0:00:00 [RATE] [====================================>] 100%\n[-lb]\n20.0k\n[-8b]\n 850Kib\n[-kb]\n 108kB\n[-k]\n 108kB 0:00:00 [RATE] [==================================>] 100%\n[-8]\n 850Kib\n[-w 50]\n 106KiB 0:00:00 [RATE] [==>] 100%\n[-w 46]\n 106KiB 0:00:00 [RATE]\n[-w 47]\n 106KiB 0:00:00 [RATE] [] 100%\n[-s 1k]\n 106KiB 0:00:00 [RATE] [===============================] 10634%\n[-s 1M]\n 106KiB 0:00:00 [RATE] [==>                              ]  10%\n[-s 1000 -k]\n 108kB 0:00:00 [RATE] [=================================] 10889%\n[-0b]\n0.00\n[]\n 106KiB 0:00:00 [RATE] [<=>                                               ]\n[-b]\n 106KiB\n[-p]\n[ <=>                                                                          ]\n[-pe]\n[ <=>                                                                          ]\n[-w 33]\n 106KiB 0:00:00 [RATE]\n[-w 34]\n 106KiB 0:00:00 [RATE] [<=> ]\n[-s 200k]\n 106KiB 0:00:00 [RATE] [================>                ]  53%\n[-g]\n 106KiB 0:00:00 [RATE] [>                                       ]/0.RATE\n100\n108894\n20000\n0.00  B 0:00:00 [0.RATE] [<=>                                               ]\n"
+    },
+    {
+      "id": "numbers",
+      "kind": "contract",
+      "purpose": "The four places of a number, and the bar in its styles",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexport LC_ALL=C.UTF-8\nfor n in 0 1 99 100 999 1000 1023 1024 9999 10239 102399 102400 1000000 1043333 1048575 1048576; do head -c $n /dev/zero > z; for o in '' -k -8 -8k -l0; do pv -fb $o z 2>&1 >/dev/null | tr '\\r' '|' | tr -d '\\n'; done; echo; done\nfor p in 0 1 10 33 50 66 99 100 101 150 1000 10000; do head -c $((p*10)) /dev/zero > z; for u in plain block granular shaded; do pv -fp -u $u -w 30 -s 1000 < z 2>&1 >/dev/null | tr -d '\\r'; done; done\n",
+      "stdout": "0.00  B|0.00 B|0.00  b|0.00 b|0.00 |\n1.00  B|1.00 B|8.00  b|8.00 b|1.00 |\n99.0  B|99.0 B| 792  b| 792 b|99.0 |\n 100  B| 100 B| 800  b| 800 b| 100 |\n 999  B| 999 B|7.80Kib|7.99kb| 999 |\n1000  B|1.00kB|7.81Kib|8.00kb|1.00k|\n1023  B|1.02kB|7.99Kib|8.18kb|1.02k|\n1.00KiB|1.02kB|8.00Kib|8.19kb|1.02k|\n9.76KiB|10.0kB|78.1Kib|80.0kb|10.0k|\n10.0KiB|10.2kB|80.0Kib|81.9kb|10.2k|\n  99KiB| 102kB| 799Kib| 819kb| 102k|\n 100KiB| 102kB| 800Kib| 819kb| 102k|\n 976KiB|1.00MB|7.63Mib|8.00Mb|1.00M|\n1018KiB|1.04MB|7.96Mib|8.35Mb|1.04M|\n1023KiB|1.05MB|8.00Mib|8.39Mb|1.05M|\n1.00MiB|1.05MB|8.00Mib|8.39Mb|1.05M|\n[>                      ]   0%\n[                       ]   0%\n[                       ]   0%\n[░░░░░░░░░░░░░░░░░░░░░░░]   0%\n[>                      ]   1%\n[                       ]   1%\n[▏                      ]   1%\n[░░░░░░░░░░░░░░░░░░░░░░░]   1%\n[=>                     ]  10%\n[██                     ]  10%\n[██▎                    ]  10%\n[██░░░░░░░░░░░░░░░░░░░░░]  10%\n[======>                ]  33%\n[███████                ]  33%\n[███████▌               ]  33%\n[███████▒░░░░░░░░░░░░░░░]  33%\n[==========>            ]  50%\n[███████████            ]  50%\n[███████████▌           ]  50%\n[███████████▒░░░░░░░░░░░]  50%\n[==============>        ]  66%\n[███████████████        ]  66%\n[███████████████▏       ]  66%\n[███████████████░░░░░░░░]  66%\n[=====================> ]  99%\n[██████████████████████ ]  99%\n[██████████████████████▊]  99%\n[██████████████████████▓]  99%\n[======================>] 100%\n[███████████████████████] 100%\n[███████████████████████] 100%\n[███████████████████████] 100%\n[======================>] 101%\n[███████████████████████] 101%\n[███████████████████████] 101%\n[███████████████████████] 101%\n[=======================] 150%\n[███████████████████████] 150%\n[███████████████████████] 150%\n[███████████████████████] 150%\n[======================] 1000%\n[██████████████████████] 1000%\n[██████████████████████] 1000%\n[██████████████████████] 1000%\n[=====================] 10000%\n[█████████████████████] 10000%\n[█████████████████████] 10000%\n[█████████████████████] 10000%\n"
+    },
+    {
+      "id": "form",
+      "kind": "contract",
+      "purpose": "A form of one's own",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nprintf 'one\\ntwo\\nthree\\n' > f; m() { tr '\\r' '\\n' | sed -E 's/[ 0-9.]{4}[KMGTPm]?i?[Bb]?\\/s/RATE/g; s/FIN [0-9:]+/FIN NOW/; s/$/|/' | cat -v; }\nfor F in '%t|%b|%r|%p|%e|%a|%N|%%|%T|%I|%x' '%{progress} %{timer} %{eta} %{bytes} %{rate} %{average-rate} %{name} %{progress-amount-only} %{progress-bar-only} %{fineta}' '%30p|%{sgr:red}x%{sgr:reset}|%{sgr:bold,bg-blue}y|%{bar-plain}|%{sgr:nosuch}' 'a%zb%' '%{nosuch}' ''; do pv -f -F \"$F\" f 2>&1 >/dev/null | m; done\npv -f -N nn -F '%N|%5b|' f 2>&1 >/dev/null | m; pv -x windowtitle:%b -fb f 2>&1 >/dev/null | m\n",
+      "stdout": "0:00:00|14.0  B|[RATE]||           |(RATE)||%|{  0%}|FIN NOW|%x|\n|\n 0:00:00             14.0  B [RATE] (RATE)  100% ===> FIN NOW|\n|\n[======================>] 100%|^[[31mx^[[0m|^[[1;44my|===========================================>|^[[m|\n|\na%zb%|\n|\n%{nosuch}|\n|\n|\n|\n       nn:|14.0  B||\n|\n14.0  B|\n^[]2;14.0  B^[\\|\n"
+    },
+    {
+      "id": "wrong",
+      "kind": "contract",
+      "purpose": "Wrong use and what cannot be read",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexec 2>&1\nseq 5 > s\nfor o in '-s x' '-s 1P' '-s 1kB' '-s -5' '-L x' '-i x' '-i -1' '-B x' '-w x' '-m 1.5' '-D x' '-A x' '-Z x' '-R x' '-s @nosuch' '-d x' '-d 1' '-U /nosuch/x' '-o /nosuch/x' '--si=1' '--rat' '--foo' '-O'; do echo \"[$o]\"; pv $o s 2>&1; echo $?; done\npv . 2>&1; echo $?; pv s >> s; echo $?; pv - <&-; echo $?; pv s > /dev/full; echo $?; pv -E s | wc -l; pv 2>&1 -P nosuch/x s | head -n 1 | sed 's/x\\.[^:]*:/x:/'; pv -s 1.5k s | wc -l; pv -h > /dev/null; echo $?\nyes 2>/dev/null | pv | head -n 1; echo ${PIPESTATUS[1]}\n",
+      "stdout": "[-s x]\npv: -s: x: numeric value not understood\n64\n[-s 1P]\npv: -s: 1P: numeric value not understood\n64\n[-s 1kB]\npv: -s: 1kB: numeric value not understood\n64\n[-s -5]\npv: -s: -5: numeric value not understood\n64\n[-L x]\npv: -L: x: numeric value not understood\n64\n[-i x]\npv: -i: x: numeric argument expected\n64\n[-i -1]\npv: -i: -1: numeric argument expected\n64\n[-B x]\npv: -B: x: numeric value not understood\n64\n[-w x]\npv: -w: x: integer argument expected\n64\n[-m 1.5]\npv: -m: 1.5: integer argument expected\n64\n[-D x]\npv: -D: x: numeric argument expected\n64\n[-A x]\npv: -A: x: integer argument expected\n64\n[-Z x]\npv: -Z: x: numeric value not understood\n64\n[-R x]\npv: -R: x: integer argument expected\n64\n[-s @nosuch]\npv: nosuch: failed to stat file: No such file or directory\n64\n[-d x]\npv: -d: process ID or pid:fd pair expected\n64\n[-d 1]\npv: cannot transfer files when watching file descriptors\n64\n[-U /nosuch/x]\npv: /nosuch/x: No such file or directory\n2\n[-o /nosuch/x]\npv: /nosuch/x: No such file or directory\n2\n[--si=1]\npv: option '--si' doesn't allow an argument\nTry `pv --help' for more information.\n64\n[--rat]\npv: option '--rat' is ambiguous; possibilities: '--rate' '--rate-limit'\nTry `pv --help' for more information.\n64\n[--foo]\npv: unrecognized option '--foo'\nTry `pv --help' for more information.\n64\n[-O]\npv: invalid option -- 'O'\nTry `pv --help' for more information.\n64\npv: .: read failed: Is a directory\n16\npv: input file is output file: s\n4\npv: failed to stat file: -: Bad file descriptor\n2\npv: write failed: No space left on device\n16\n5\npv: nosuch/x: No such file or directory\n5\n0\ny\n0\n"
+    },
+    {
+      "id": "limit",
+      "kind": "contract",
+      "purpose": "A limit, the numbers of a run that takes time, and signals",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexec 2>/dev/null\nseq 20000 > f; m() { tr '\\r' '\\n' | sed -E '/^ *$/d'; }\nSECONDS=0; pv -L 100k f | cksum; [ $SECONDS -ge 1 ] && echo slow; pv -n -i 0.5 -L 100k f 2>&1 >/dev/null | { read a; read b; [ $a -gt 20 ] && [ $b -gt $a ] && echo grows; cat >/dev/null; }\npv -v -L 1M f 2>&1 >/dev/null | sed 's/[0-9.]\\{5,\\}/N/g'; pv -L 5 -P pid f >/dev/null & sleep 0.5; [ \"$(< pid)\" ] && kill $(< pid); wait $!; echo $?; [ -e pid ] || echo gone\npv -fb -i 0.2 -L 1 f 2>e >/dev/null & p=$!; sleep 0.5; pv -R $p -L 10M -F 'now %b'; echo $?; wait $p; tr '\\r' '\\n' < e | sed '/^$/d' | tail -n 1\nsleep 5 & pv -R $! -L 5; echo $?; kill $!; pv -E -Z 512 -Ss 1024 /proc/self/mem 2>/dev/null | cksum\nexec 5< f; sleep 1 & read -r -n 1000 x <&5; pv -fb -i 0.2 -d $!:5 2>&1 | m | sort -u | head -n 1; pv -d $$:77 2>&1 | sed 's/pid [0-9]*/pid N/'; echo ${PIPESTATUS[0]}\n",
+      "stdout": "3231941463 108894\nslow\ngrows\nrate min/avg/max/mdev = N/N/N/N B/s\n32\ngone\n0\nnow  106KiB\n1\n3975907619 1024\n2.00  B\npv: pid N: fd 77: No such file or directory\n2\n"
+    }
+  ]
+}
