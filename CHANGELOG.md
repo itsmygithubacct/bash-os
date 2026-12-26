@@ -7,9 +7,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
-The `full` profile grows from 571 to 652 commands. See the
+The `full` profile grows from 571 to 654 commands. See the
 [profile guide](docs/build-profiles.md#commands-added-in-0112) for which
-smaller builds include each of the 81 new names.
+smaller builds include each of the 83 new names.
 
 - `dir` and `vdir` list files in columns and long format respectively. `arch`
   prints the machine architecture and `factor` prints prime factors, as in
@@ -91,6 +91,8 @@ smaller builds include each of the 81 new names.
 - `entr` runs a command again when one of the files named on stdin changes, as
   entr 5.7 does; with `-r` it restarts a server, and with `-d` it notices new
   files.
+- `pigz` and `unpigz` compress and expand gzip, zlib and zip data with several
+  threads, as pigz 2.8 does, also for `tar -I pigz`.
 - `gzip -d`, `-t` and `-l` find `NAME.z`, `NAME-z` and `NAME.Z` when there is
   no `NAME`, and messages for a missing file such as `x.Z` have its name.
 - `. gettext.sh` gives a script `eval_gettext`, `eval_ngettext`,

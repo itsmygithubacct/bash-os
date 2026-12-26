@@ -1079,6 +1079,19 @@
         "gzip"
       ]
     },
+    "pigz": {
+      "libs": [
+        "-lz"
+      ]
+    },
+    "unpigz": {
+      "libs": [
+        "-lz"
+      ],
+      "requires": [
+        "pigz"
+      ]
+    },
     "uncompress": {
       "libs": [
         "-lz"

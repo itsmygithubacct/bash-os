@@ -4245,6 +4245,26 @@
         "entr"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "pigz"
+      ],
+      "kind": "cli",
+      "packages": [
+        "pigz"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "unpigz"
+      ],
+      "kind": "cli",
+      "packages": [
+        "pigz"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

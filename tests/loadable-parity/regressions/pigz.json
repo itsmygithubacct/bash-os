@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "loadable": "pigz",
+  "reference": "pigz 2.8 with zlib 1.3.1 in Debian 13: the expected output is what it wrote in a container.",
+  "coverage": [
+    "Files, folders, links, names, modes and times",
+    "gzip, zlib and zip data, several members, damaged data",
+    "-l with -v and -t",
+    "Blocks and threads, which gzip can read",
+    "Wrong options, GZIP and PIGZ"
+  ],
+  "exclusions": [
+    "The wording of --help and --license",
+    "Questions on a terminal",
+    "The bytes of data that is made of several blocks"
+  ],
+  "cases": [
+    {
+      "id": "files",
+      "kind": "contract",
+      "purpose": "Compressing, expanding, names, times and what is left alone",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexport LC_ALL=C.UTF-8 PATH=/usr/sbin:/usr/bin TZ=UTC; umask 022\nP() { echo \"\\$ $*\"; \"$@\" > o 2> e < ${in:-/dev/null}; local r=$?; cat -A o | head -4; sed 's/^/2: /' e; echo \"rc $r\"; }\nseq 1 3000 > f; echo hi > g; mkdir -p d/e; echo in > d/x; echo in > d/e/y; touch -d 2001-02-03 f g d/x; chmod 640 f\nP pigz f; stat -c '%a %y %n' f.gz; gzip -dc f.gz | cksum; P pigz f.gz; P pigz -l f.gz; P pigz -lv f.gz; P pigz -lt f.gz; P pigz -tv f.gz\nP unpigz f.gz; stat -c '%a %y %n' f; cksum f; P pigz -d f; P pigz nofile d; P pigz -r d; ls d d/e; P pigz -rd d; ls d d/e\nP pigz -v f g; P pigz -dv f.gz g.gz; P pigz -k g; P pigz -k g; P pigz -kf g; mv g.gz n.gz; rm g; P pigz -dkN n.gz; ls; P pigz -dc n.gz g\nin=g P pigz -cn9; P pigz -c -C note g; P pigz -zc1 g; for s in tgz Z zz zip x; do cp n.gz q.$s; P pigz -d q.$s; rm -f q*; done\nln -s f lf; P pigz lf; ln f hf; P pigz hf; ls hf*\n",
+      "stdout": "$ pigz f\nrc 0\n640 2001-02-03 00:00:00.000000000 +0000 f.gz\n682271793 13893\n$ pigz f.gz\n2: pigz: skipping: f.gz ends with .gz\nrc 0\n$ pigz -l f.gz\ncompressed   original reduced  name$\n      6464      13893   53.5%  f$\nrc 0\n$ pigz -lv f.gz\nmethod    check    timestamp    compressed   original reduced  name$\ngzip 8  2d054fe3  Feb  3  2001        6464      13893   53.5%  f$\nrc 0\n$ pigz -lt f.gz\ncompressed   original reduced  name$\n      6464      13893   53.5%  f$\nrc 0\n$ pigz -tv f.gz\nrc 0\n$ unpigz f.gz\nrc 0\n640 2001-02-03 00:00:00.000000000 +0000 f\n682271793 13893 f\n$ pigz -d f\n2: pigz: skipping: f does not have compressed suffix\nrc 1\n$ pigz nofile d\n2: pigz: skipping: nofile does not exist\n2: pigz: skipping: d is a directory\nrc 1\n$ pigz -r d\nrc 0\nd:\ne\nx.gz\n\nd/e:\ny.gz\n$ pigz -rd d\nrc 0\nd:\ne\nx\n\nd/e:\ny\n$ pigz -v f g\n2: f to f.gz \n2: g to g.gz \nrc 0\n$ pigz -dv f.gz g.gz\n2: f.gz to f \n2: g.gz to g \nrc 0\n$ pigz -k g\nrc 0\n$ pigz -k g\n2: pigz: skipping: g.gz exists\nrc 1\n$ pigz -kf g\nrc 0\n$ pigz -dkN n.gz\nrc 0\nd\ne\nf\ng\nn.gz\no\n$ pigz -dc n.gz g\nhi$\n2: pigz: skipping: g unrecognized format\nrc 1\n$ pigz -cn9\n^_M-^K^H^@^@^@^@^@^B^CM-KM-HM-d^B^@zzoM-m^C^@^@^@rc 0\n$ pigz -c -C note g\n^_M-^K^H^X^@J{:^@^Cg^@note^@M-KM-HM-d^B^@zzoM-m^C^@^@^@rc 0\n$ pigz -zc1 g\nx^AM-KM-HM-d^B^@^B^W^@M-\\rc 0\n$ pigz -d q.tgz\nrc 0\n$ pigz -d q.Z\nrc 0\n$ pigz -d q.zz\nrc 0\n$ pigz -d q.zip\nrc 0\n$ pigz -d q.x\n2: pigz: skipping: q.x does not have compressed suffix\nrc 1\n$ pigz lf\n2: pigz: skipping: lf is a symbolic link\nrc 1\n$ pigz hf\n2: pigz: hf has hard links -- not unlinking\nrc 1\nhf\nhf.gz\n"
+    },
+    {
+      "id": "formats",
+      "kind": "contract",
+      "purpose": "Zlib and zip data, several members, lists and damage",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexport LC_ALL=C.UTF-8 PATH=/usr/sbin:/usr/bin TZ=UTC; umask 022\nP() { echo \"\\$ $*\"; \"$@\" > o 2> e < ${in:-/dev/null}; local r=$?; cat -A o | head -8; sed 's/^/2: /' e; echo \"rc $r\"; }\nseq 1 300 > f; echo hi > g; touch -d 2001-02-03 f g\npigz -kz f g; pigz -kK f g; pigz -k f g; P pigz -l f.gz f.zz f.zip g.zz; P pigz -lvt f.gz f.zz f.zip g.gz; P pigz -Kc -C hello g; in=g P pigz -Kc -A nm\nfor x in gz zz zip; do pigz -dc < f.$x | cksum; done; cat g.gz g.gz f.gz > m.gz; P pigz -lvt m.gz; P pigz -l m.gz; P pigz -t m.gz; pigz -dc m.gz | cksum\ncat g.gz g > j.gz; P pigz -dc j.gz; P pigz -vt j.gz; echo junk > k.gz; P pigz -t k.gz; P pigz -l k.gz; P pigz -dcf k.gz; P pigz -d\nhead -c 100 f.gz > b.gz; P pigz -d b.gz; ls b*; head -c -3 g.gz > b.gz; P pigz -t b.gz; (head -c -4 g.gz; echo abc) > b.gz; P pigz -t b.gz; (head -c -8 g.gz; echo abcdefg) > b.gz; P pigz -t b.gz; (head -c -1 g.zz; echo) > b.zz; P pigz -t b.zz\n",
+      "stdout": "$ pigz -l f.gz f.zz f.zip g.zz\ncompressed   original reduced  name$\n       516       1092   52.7%  f$\n       516          0?  unk    f$\n         0          0?  unk    f$\n         5          0   -inf%  g$\nrc 0\n$ pigz -lvt f.gz f.zz f.zip g.gz\nmethod    check    timestamp    compressed   original reduced  name$\ngzip 8  88a40576  Feb  3  2001         516       1092   52.7%  f$\nzlib 8  1549abf4  ------ -----         516       1092   52.7%  f$\nzip  8  88a40576  Feb  3  2001         516       1092   52.7%  f$\ngzip 8  ed6f7a7a  Feb  3  2001           5          3  -66.7%  g$\nrc 0\n$ pigz -Kc -C hello g\nPK^C^D-^@^H^@^H^@^@^@C*^@^@^@^@M-^?M-^?M-^?M-^?M-^?M-^?M-^?M-^?^A^@^]^@g^A^@^P^@^@^@^@^@^@^@^@^@^@^@^@^@^@^@^@^@UT^E^@^A^@J{:M-KM-HM-d^B^@PK^G^HzzoM-m^E^@^@^@^@^@^@^@^C^@^@^@^@^@^@^@PK^A^B-M-^?-^@^H^@^H^@^@^@C*zzoM-m^E^@^@^@^C^@^@^@^A^@^I^@^E^@^@^@^@^@^@^@^@^@^@^@^@^@gUT^E^@^A^@J{:helloPK^E^F^@^@^@^@^A^@^A^@=^@^@^@Y^@^@^@^@^@rc 0\n$ pigz -Kc -A nm\nPK^C^D-^@^H^@^H^@^@^@C*^@^@^@^@M-^?M-^?M-^?M-^?M-^?M-^?M-^?M-^?^B^@^]^@nm^A^@^P^@^@^@^@^@^@^@^@^@^@^@^@^@^@^@^@^@UT^E^@^A^@J{:M-KM-HM-d^B^@PK^G^HzzoM-m^E^@^@^@^@^@^@^@^C^@^@^@^@^@^@^@PK^A^B-M-^?-^@^H^@^H^@^@^@C*zzoM-m^E^@^@^@^C^@^@^@^B^@^I^@^@^@^@^@^@^@^@^@^@^@^@^@^@^@nmUT^E^@^A^@J{:PK^E^F^@^@^@^@^A^@^A^@9^@^@^@Z^@^@^@^@^@rc 0\n1351575678 1092\n1351575678 1092\n1351575678 1092\n$ pigz -lvt m.gz\nmethod    check    timestamp    compressed   original reduced  name$\ngzip 8  ed6f7a7a  Feb  3  2001           5          3  -66.7%  g$\ngzip 8  ed6f7a7a  ------ -----           5          3  -66.7%  <...>$\ngzip 8  88a40576  ------ -----         516       1092   52.7%  <...>$\n        0a0b045c                       526       1098   52.1%  (total)$\nrc 0\n$ pigz -l m.gz\ncompressed   original reduced  name$\n       566       1092   48.2%  g$\nrc 0\n$ pigz -t m.gz\nrc 0\n3853236710 1098\n$ pigz -dc j.gz\nhi$\nrc 0\n$ pigz -vt j.gz\n2: pigz: warning: j.gz: trailing junk was ignored\nrc 1\n$ pigz -t k.gz\n2: pigz: skipping: k.gz unrecognized format\nrc 1\n$ pigz -l k.gz\n2: pigz: skipping: k.gz unrecognized format\nrc 1\n$ pigz -dcf k.gz\njunk$\nrc 0\n$ pigz -d\n2: pigz: skipping: <stdin> empty\nrc 1\n$ pigz -d b.gz\n2: pigz: skipping: b.gz: corrupted -- incomplete deflate data\nrc 1\nb.gz\n$ pigz -t b.gz\n2: pigz: skipping: b.gz: corrupted -- missing trailer\nrc 1\n$ pigz -t b.gz\n2: pigz: skipping: b.gz: corrupted -- length mismatch\nrc 1\n$ pigz -t b.gz\n2: pigz: skipping: b.gz: corrupted -- crc32 mismatch\nrc 1\n$ pigz -t b.zz\n2: pigz: skipping: b.zz: corrupted -- adler32 mismatch\nrc 1\n"
+    },
+    {
+      "id": "blocks",
+      "kind": "contract",
+      "purpose": "Large input in blocks by several threads",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexport LC_ALL=C.UTF-8 PATH=/usr/sbin:/usr/bin\nseq 1 300000 > f; cksum < f\nfor o in \"\" \"-p 1\" \"-p 4 -b 32\" -i -R \"-R -i\" -z -K -H \"-U -1\" -0 -11; do pigz $o -c f > z; echo \"$o: $(pigz -dc < z | cksum)\"; done\nfor o in \"-p 3\" \"-R -p 2\" -i; do pigz $o -c < f | gzip -dc | cksum; done; set +o pipefail; pigz -c f | head -c 3 | od -An -tx1\n",
+      "stdout": "2732413854 1988895\n: 2732413854 1988895\n-p 1: 2732413854 1988895\n-p 4 -b 32: 2732413854 1988895\n-i: 2732413854 1988895\n-R: 2732413854 1988895\n-R -i: 2732413854 1988895\n-z: 2732413854 1988895\n-K: 2732413854 1988895\n-H: 2732413854 1988895\n-U -1: 2732413854 1988895\n-0: 2732413854 1988895\n-11: 2732413854 1988895\n2732413854 1988895\n2732413854 1988895\n2732413854 1988895\n 1f 8b 08\n"
+    },
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Wrong options and the variables",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexport LC_ALL=C.UTF-8 PATH=/usr/sbin:/usr/bin\nP() { echo \"\\$ $*\"; \"$@\" 2>&1 < /dev/null | cat -A; echo \"rc ${PIPESTATUS[0]}\"; }\necho hi > g; for o in \"-p 0\" \"-p x\" \"-p4k\" -p -kS \"-b 10\" \"-b 1000000\" -12 -Q --bogus --processes=4 --key; do P pigz $o g; done; P pigz -S '' g; P pigz --version\nPIGZ=-nc P pigz g; GZIP=-9 PIGZ=\"-c -n\" P pigz g; PIGZ=g P pigz -c g; P pigz --stdout --no-name -- g; P pigz -nc -- -x; ls\n",
+      "stdout": "$ pigz -p 0 g\npigz: abort: invalid number of processes: 0$\nrc 22\n$ pigz -p x g\npigz: abort: invalid numeric parameter: x$\nrc 22\n$ pigz -p4k g\npigz: abort: invalid numeric parameter: 4k$\nrc 22\n$ pigz -p g\npigz: abort: invalid numeric parameter: g$\nrc 22\n$ pigz -kS g\n^_M-^K^H^@^@^@^@^@^@^C^C^@^@^@^@^@^@^@^@^@rc 0\n$ pigz -b 10 g\npigz: abort: block size too small (must be >= 32K)$\nrc 22\n$ pigz -b 1000000 g\npigz: abort: block size too large: 1000000$\nrc 22\n$ pigz -12 g\npigz: abort: only levels 0..9 and 11 are allowed$\nrc 22\n$ pigz -Q g\npigz: abort: invalid option: -Q$\nrc 22\n$ pigz --bogus g\npigz: abort: invalid option: --bogus$\nrc 22\n$ pigz --processes=4 g\npigz: abort: invalid option: --processes=4$\nrc 22\n$ pigz --key g\npigz: abort: invalid option: --key$\nrc 22\n$ pigz -S  g\npigz: abort: suffix cannot be empty$\nrc 22\n$ pigz --version\npigz 2.8$\nrc 0\n$ pigz g\n^_M-^K^H^@^@^@^@^@^@^CM-KM-HM-d^B^@zzoM-m^C^@^@^@rc 0\n$ pigz g\n^_M-^K^H^@^@^@^@^@^B^CM-KM-HM-d^B^@zzoM-m^C^@^@^@rc 0\n$ pigz -c g\npigz: abort: cannot provide files in PIGZ environment variable$\nrc 22\n$ pigz --stdout --no-name -- g\n^_M-^K^H^@^@^@^@^@^@^CM-KM-HM-d^B^@zzoM-m^C^@^@^@rc 0\n$ pigz -nc -- -x\npigz: skipping: -x does not exist$\nrc 1\ng\n"
+    }
+  ]
+}

@@ -50,21 +50,21 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **652 loadables** (629 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 652 full-catalog entries.
+Full catalog: **654 loadables** (631 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 654 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 404 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 406 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **404 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **406 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
 | shell | 0 |
 | pure | 28 |
-| core | 197 |
-| device | 282 |
-| server | 549 |
-| desktop | 303 |
-| full | 652 |
+| core | 199 |
+| device | 284 |
+| server | 551 |
+| desktop | 305 |
+| full | 654 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -569,6 +569,7 @@ separate package. Fixture tests use a stand-in
 | [`pico`](../loadables/pico.c) | T F | [Parity](../tests/loadable-parity/regressions/pico.json) | —; pico (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`pidof`](../loadables/pidof.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/pidof.json) | pidof; pidof | 70.167 / 145.782 / 188.382; [pidof-kthreadd](#case-pidof-kthreadd), 26 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`pidwait`](../loadables/pidwait.c) | S F | [Parity](../tests/loadable-parity/regressions/pidwait.json) | —; pidwait (missing) | N/M | P3 | Add a matched workload and timing. |
+| [`pigz`](../loadables/pigz.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/pigz.json) | —; pigz (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`ping`](../loadables/ping.c) | D S F | [Contract](../docs/sol-ping.md); [limited](#scope-notes); [S](../tests/sol-ping-build.sh) | ping; ping | N/M | P3 | Historical measurements retain their original source provenance; corrected-code timing and broader platform or hardware qualification are not claimed. |
 | [`ping4`](../loadables/ping4.c) | D S F | [Parity](../tests/loadable-parity/regressions/ping4.json) | —; ping4 (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`ping6`](../loadables/ping6.c) | D S F | [Parity](../tests/loadable-parity/regressions/ping6.json) | ping6; ping6 (missing) | N/M | P3 | Add a matched workload and timing. |
@@ -748,6 +749,7 @@ separate package. Fixture tests use a stand-in
 | `unlink`* | P C D S T F | [Parity](../tests/loadable-parity/regressions/unlink.json) | unlink; unlink | 6.687 / 115.302 / 98.092; [unlink](#case-unlink), 120 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`unlz4`](../loadables/unlz4.c) | S T F | [Contract](../tests/loadable-parity/regressions/lz4c.json) | —; unlz4 (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`unlzma`](../loadables/unlzma.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/unlzma.json) | unlzma; unlzma (missing) | N/M | P3 | Add a matched workload and timing. |
+| [`unpigz`](../loadables/unpigz.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/unpigz.json) | —; unpigz (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`unshare`](../loadables/unshare.c) | S F | [Parity](../tests/loadable-parity/regressions/unshare.json) | unshare; unshare | N/M | P3 | Add a matched workload and timing. |
 | [`unxz`](../loadables/unxz.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/unxz.json) | unxz; unxz (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`unzip`](../loadables/unzip.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/unzip.json) | unzip; unzip (missing) | N/M | P3 | Add a matched workload and timing. |

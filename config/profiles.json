@@ -103,6 +103,8 @@
       "inotifywait",
       "inotifywatch",
       "entr",
+      "pigz",
+      "unpigz",
       "expand",
       "unexpand",
       "split",
