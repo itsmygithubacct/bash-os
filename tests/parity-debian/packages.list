@@ -63,6 +63,7 @@ iproute2
 ipset
 iptables
 iputils-ping
+iputils-tracepath
 isc-dhcp-client
 jq
 kea-dhcp4-server
@@ -152,6 +153,7 @@ tar
 tcl
 tcpdump
 time
+traceroute
 tree
 tree-sitter-cli
 tzdata

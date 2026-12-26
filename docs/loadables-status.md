@@ -50,21 +50,21 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **664 loadables** (641 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 664 full-catalog entries.
+Full catalog: **667 loadables** (644 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 667 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 416 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 419 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **416 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **419 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
 | shell | 0 |
 | pure | 28 |
 | core | 205 |
-| device | 290 |
-| server | 561 |
+| device | 293 |
+| server | 564 |
 | desktop | 311 |
-| full | 664 |
+| full | 667 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -736,6 +736,9 @@ separate package. Fixture tests use a stand-in
 | [`touch`](../loadables/touch.c) | C D S T F | [Parity](../tests/gnu-command-compat.py); [S](../tests/gnu-command-sanitize.sh) | touch; touch | 3.790 / 106.752 / 85.989; [touch](#case-touch), 141 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`tput`](../loadables/tput.c) | S T F | [Parity](../tests/loadable-parity/regressions/tput.json) | —; tput | 3.828 / — / 72.676; [tput](#case-tput), 87 passes; 2 cases total | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`tr`](../loadables/tr.c) | C D S T F | [Parity](../tests/debian-parity.py); [S](../tests/debian-sanitize.sh) | tr; tr | 51.589 / 96.332 / 56.872; [tr](#case-tr), 65 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
+| [`tracepath`](../loadables/tracepath.c) | D S F | [Parity](../tests/loadable-parity/regressions/tracepath.json) | —; tracepath (missing) | N/M | P3 | Add a matched workload and timing. |
+| [`traceroute`](../loadables/traceroute.c) | D S F | [Parity](../tests/loadable-parity/regressions/traceroute.json) | traceroute; traceroute (missing) | N/M | P3 | Add a matched workload and timing. |
+| [`traceroute6`](../loadables/traceroute6.c) | D S F | [Parity](../tests/loadable-parity/regressions/traceroute6.json) | traceroute6; traceroute6 (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`tree`](../loadables/tree.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/tree.json) | —; tree (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`truncate`](../loadables/truncate.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/truncate.json) | truncate; truncate | 4.111 / 79.522 / 70.703; [truncate](#case-truncate), 113 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`ts`](../loadables/ts.c) | T F | [Contract](../tests/final-smoke.py); [limited](#scope-notes); [S](../tests/final-sanitize.sh) | —; tree-sitter (missing) | 92.345 / — / —; [ts-parse](#case-ts-parse), 5 passes; self-timed; 2 cases total | P3 | Historical measurements retain their original source provenance; corrected-code timing and broader platform or hardware qualification are not claimed. |

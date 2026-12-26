@@ -10,6 +10,7 @@
     "hd": { "requires": ["hexdump"] },
     "ping4": { "requires": ["ping"] },
     "ping6": { "requires": ["ping"] },
+    "traceroute6": { "requires": ["traceroute"] },
     "stty": { "requires": ["bashtermraw"] },
     "getopt": { "requires": ["opt"] },
     "nproc": { "requires": ["coreutils"] },

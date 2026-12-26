@@ -399,6 +399,9 @@ pidof
 ping
 ping4
 ping6
+tracepath
+traceroute
+traceroute6
 pinky
 pkill
 poweroff

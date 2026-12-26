@@ -7,9 +7,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
-The `full` profile grows from 571 to 664 commands. See the
+The `full` profile grows from 571 to 667 commands. See the
 [profile guide](docs/build-profiles.md#commands-added-in-0112) for which
-smaller builds include each of the 93 new names.
+smaller builds include each of the 96 new names.
 
 - `dir` and `vdir` list files in columns and long format respectively. `arch`
   prints the machine architecture and `factor` prints prime factors, as in
@@ -113,6 +113,9 @@ smaller builds include each of the 93 new names.
   files with it.
 - `fdupes` finds files with the same contents and lists, counts or deletes the
   copies, as version 2.3.2 does. `-d` asks line by line.
+- `traceroute`, `traceroute6` and `tracepath` show the routers on the way to a
+  host. `traceroute` has every method and option of version 2.1.6; UDP, ICMP
+  and `-M tcpconn` need no privileges.
 - `gzip -d`, `-t` and `-l` find `NAME.z`, `NAME-z` and `NAME.Z` when there is
   no `NAME`, and messages for a missing file such as `x.Z` have its name.
 - `. gettext.sh` gives a script `eval_gettext`, `eval_ngettext`,

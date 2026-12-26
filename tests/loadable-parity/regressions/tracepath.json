@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loadable": "tracepath",
+  "reference": "tracepath of iputils 20240905 in Debian 13: the expected output is what it wrote in a container.",
+  "coverage": [
+    "faults in the options and their values"
+  ],
+  "exclusions": [
+    "Tracing, which needs a network; it was compared over three routers"
+  ],
+  "cases": [
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Faults in the options",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; export LC_ALL=C\nt() { echo \"--- $*\"; tracepath \"$@\"; echo \"rc $?\"; }\nt -m 256 127.0.0.1; t -m x 127.0.0.1; t -m -1 127.0.0.1; t -l 5 127.0.0.1; t -l 28 127.0.0.1; t -l x 127.0.0.1; t -p 99999 127.0.0.1; t -p -n 127.0.0.1; t -4 -6 127.0.0.1; for a in -Z --foo '' '127.0.0.1 20'; do tracepath $a > /dev/null 2>&1; echo \"$a $?\"; done\n",
+      "stdout": "--- -m 256 127.0.0.1\ntracepath: invalid argument: '256': out of range: 0 <= value <= 255\nrc 1\n--- -m x 127.0.0.1\ntracepath: invalid argument: 'x'\nrc 1\n--- -m -1 127.0.0.1\ntracepath: invalid argument: '-1': out of range: 0 <= value <= 255\nrc 1\n--- -l 5 127.0.0.1\ntracepath: pktlen must be within: 28 < value <= 2147483647\nrc 1\n--- -l 28 127.0.0.1\ntracepath: pktlen must be within: 28 < value <= 2147483647\nrc 1\n--- -l x 127.0.0.1\ntracepath: invalid argument: 'x'\nrc 1\n--- -p 99999 127.0.0.1\ntracepath: invalid argument: '99999': out of range: 0 <= value <= 65535\nrc 1\n--- -p -n 127.0.0.1\ntracepath: invalid argument: '-n'\nrc 1\n--- -4 -6 127.0.0.1\ntracepath: Only one -4 or -6 option may be specified\nrc 2\n-Z 255\n--foo 255\n 255\n127.0.0.1 20 255\n"
+    }
+  ]
+}

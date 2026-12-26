@@ -4392,6 +4392,36 @@
         "fdupes"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "traceroute"
+      ],
+      "kind": "cli",
+      "packages": [
+        "traceroute"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "traceroute6"
+      ],
+      "kind": "cli",
+      "packages": [
+        "traceroute"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "tracepath"
+      ],
+      "kind": "cli",
+      "packages": [
+        "iputils-tracepath"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }
