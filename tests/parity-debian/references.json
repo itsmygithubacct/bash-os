@@ -4422,6 +4422,36 @@
         "iputils-tracepath"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "iostat"
+      ],
+      "kind": "cli",
+      "packages": [
+        "sysstat"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "mpstat"
+      ],
+      "kind": "cli",
+      "packages": [
+        "sysstat"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "pidstat"
+      ],
+      "kind": "cli",
+      "packages": [
+        "sysstat"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

@@ -76,6 +76,9 @@ which
 wget
 m4
 fdupes
+iostat
+mpstat
+pidstat
 make
 gmake
 openssl

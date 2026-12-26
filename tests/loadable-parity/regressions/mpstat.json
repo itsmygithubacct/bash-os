@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "loadable": "mpstat",
+  "reference": "mpstat 12.7.5 (sysstat) in Debian 13: the expected output is what it wrote in a container.",
+  "coverage": [
+    "faults in the options and the numbers",
+    "the headings and columns of the tables"
+  ],
+  "exclusions": [
+    "The figures: tests/system-stats.py compares them over made-up files of the kernel",
+    "The wording of the usage and the version"
+  ],
+  "cases": [
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Faults in the options and the numbers",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; set -f; export LC_ALL=C TZ=UTC\n# one line for each line of output, with every number as N; usage and version texts only by name\nt() {\n  local o l w s r\n  o=$(\"$@\" 2>&1); r=$?; echo \"--- $*\"\n  while IFS= read -r l; do\n    case $l in Usage:*) echo usage; break;; Linux*) echo head; continue;; esac\n    s=; for w in $l; do while [[ $w =~ ^([^0-9]*)[0-9][0-9.,:]*(.*)$ ]]; do s+=${BASH_REMATCH[1]}N; w=${BASH_REMATCH[2]}; done; s+=\"$w \"; done\n    echo \"$s\"\n  done <<< \"$o\"\n  echo \"rc $r\"\n}\nt mpstat -Q; t mpstat --foo; t mpstat --dec=3; t mpstat -P; t mpstat -P x; t mpstat -P 99999; t mpstat -I; t mpstat -I FOO; t mpstat -N; t mpstat -N x; t mpstat -o; t mpstat -o XML; t mpstat 1 0; t mpstat 0 1; t mpstat 1 1 1; t mpstat 1x; t mpstat \"\"  1\n",
+      "stdout": "--- mpstat -Q\nusage\nrc 1\n--- mpstat --foo\nusage\nrc 1\n--- mpstat --dec=3\nusage\nrc 1\n--- mpstat -P\nusage\nrc 1\n--- mpstat -P x\nusage\nrc 1\n--- mpstat -P 99999\nusage\nrc 1\n--- mpstat -I\nusage\nrc 1\n--- mpstat -I FOO\nusage\nrc 1\n--- mpstat -N\nusage\nrc 1\n--- mpstat -N x\nusage\nrc 1\n--- mpstat -o\nusage\nrc 1\n--- mpstat -o XML\nusage\nrc 1\n--- mpstat 1 0\nusage\nrc 1\n--- mpstat 0 1\nusage\nrc 1\n--- mpstat 1 1 1\nusage\nrc 1\n--- mpstat 1x\nusage\nrc 1\n--- mpstat  1\nusage\nrc 1\n"
+    },
+    {
+      "id": "layout",
+      "kind": "contract",
+      "purpose": "The tables of one processor",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; set -f; export LC_ALL=C TZ=UTC\n# one line for each line of output, with every number as N; usage and version texts only by name\nt() {\n  local o l w s r\n  o=$(\"$@\" 2>&1); r=$?; echo \"--- $*\"\n  while IFS= read -r l; do\n    case $l in Usage:*) echo usage; break;; Linux*) echo head; continue;; esac\n    s=; for w in $l; do while [[ $w =~ ^([^0-9]*)[0-9][0-9.,:]*(.*)$ ]]; do s+=${BASH_REMATCH[1]}N; w=${BASH_REMATCH[2]}; done; s+=\"$w \"; done\n    echo \"$s\"\n  done <<< \"$o\"\n  echo \"rc $r\"\n}\nt mpstat; t mpstat -P 0; t mpstat -u -P all; t mpstat - ; t mpstat -I SUM; t mpstat -P 0 1 1; t mpstat 1 2; t mpstat -T -P 0\n",
+      "stdout": "--- mpstat\nhead\n\nN CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle \nN all N N N N N N N N N N \nrc 0\n--- mpstat -P 0\nhead\n\nN CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle \nN N N N N N N N N N N N \nrc 0\n--- mpstat -u -P all\nhead\n\nN CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle \nN all N N N N N N N N N N \nrc 0\n--- mpstat -\nhead\n\nN CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle \nN all N N N N N N N N N N \nrc 0\n--- mpstat -I SUM\nhead\n\nN CPU intr/s \nN all N \nrc 0\n--- mpstat -P 0 1 1\nhead\n\nN CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle \nN N N N N N N N N N N N \n\nAverage: CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle \nAverage: N N N N N N N N N N N \nrc 0\n--- mpstat 1 2\nhead\n\nN CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle \nN all N N N N N N N N N N \nN all N N N N N N N N N N \nAverage: all N N N N N N N N N N \nrc 0\n--- mpstat -T -P 0\nhead\n\nN CPU CORE SOCK NODE %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle \nN N N N N N N N N N N N N N N \nrc 0\n"
+    }
+  ]
+}
