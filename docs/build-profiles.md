@@ -12,9 +12,9 @@ dynamic shell.
 | 1 | `pure` | 28 | 1,878,720 | Small baseline of POSIX utilities |
 | 2 | `core` | 205 | 4,950,952 | Everyday files, text processing and processes |
 | 3 | `device` | 290 | 7,182,840 | Core plus Linux devices, processes and basic networking |
-| 4 | `server` | 560 | 22,775,088 | Device plus services, TLS, SSH, accounts and data |
+| 4 | `server` | 561 | 22,775,088 | Device plus services, TLS, SSH, accounts and data |
 | 4 | `desktop` | 311 | 15,217,728 | Core plus editors, terminal graphics and interactive tools |
-| 5 | `full` | 663 | 28,917,808 | Standard collection without the optional interpreters |
+| 5 | `full` | 664 | 28,917,808 | Standard collection without the optional interpreters |
 
 The sizes are for stripped, dynamically linked executables built from
 0.1.12 at `283a204e4` on Debian 13 with GCC 14.2.0, glibc 2.41 and GNU
@@ -48,13 +48,13 @@ tested behavior, known limitations and individual comparison timings. Use its
 
 ## Commands added in 0.1.12
 
-The `full` profile grows from 571 to 663 commands. The table lists every
+The `full` profile grows from 571 to 664 commands. The table lists every
 profile that includes each new name. Both `server` and `desktop` include
 `core`, but only `server` also includes the entire `device` profile.
 
 | New commands | Profiles |
 |---|---|
-| `arch`, `chronic`, `clear_console`, `combine`, `cpio`, `diffstat`, `dir`, `dos2unix`, `dpkg-maintscript-helper`, `dpkg`, `entr`, `errno`, `file-rename`, `funzip`, `ifdata`, `ifne`, `inotifywait`, `inotifywatch`, `isutf8`, `lckdo`, `logrotate`, `m4`, `mac2unix`, `mispipe`, `mkpasswd`, `nm`, `pee`, `pigz`, `prename`, `pv`, `pwgen`, `ranlib`, `rename`, `size`, `sponge`, `time`, `tree`, `unix2dos`, `unix2mac`, `unpigz`, `unzip`, `update-ca-certificates`, `vdir`, `vidir`, `vipe`, `zip`, `zipcloak`, `zipgrep`, `zipinfo`, `zipnote`, `zipsplit`, `zrun` | `core`, `device`, `server`, `desktop`, `full` |
+| `arch`, `chronic`, `clear_console`, `combine`, `cpio`, `diffstat`, `dir`, `dos2unix`, `dpkg-maintscript-helper`, `dpkg`, `entr`, `errno`, `fdupes`, `file-rename`, `funzip`, `ifdata`, `ifne`, `inotifywait`, `inotifywatch`, `isutf8`, `lckdo`, `logrotate`, `m4`, `mac2unix`, `mispipe`, `mkpasswd`, `nm`, `pee`, `pigz`, `prename`, `pv`, `pwgen`, `ranlib`, `rename`, `size`, `sponge`, `time`, `tree`, `unix2dos`, `unix2mac`, `unpigz`, `unzip`, `update-ca-certificates`, `vdir`, `vidir`, `vipe`, `zip`, `zipcloak`, `zipgrep`, `zipinfo`, `zipnote`, `zipsplit`, `zrun` | `core`, `device`, `server`, `desktop`, `full` |
 | `capsh`, `getcap`, `getfattr`, `getpcaps`, `netcat`, `setcap`, `setfattr` | `device`, `server`, `full` |
 | `atq`, `atrm`, `bits`, `ctstat`, `fstab-decode`, `gettext.sh`, `gmake`, `insmod`, `lnstat`, `modprobe`, `pldd`, `rmmod`, `rtacct`, `rtstat`, `runlevel`, `systemd-ac-power`, `systemd-detect-virt`, `systemd-escape`, `tzselect`, `zdump` | `server`, `full` |
 | `dc`, `nawk` | `server`, `desktop`, `full` |

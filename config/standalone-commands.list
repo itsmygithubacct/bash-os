@@ -75,6 +75,7 @@ diff3
 which
 wget
 m4
+fdupes
 make
 gmake
 openssl

@@ -298,6 +298,7 @@
       "wget",
       "make",
       "m4",
+      "fdupes",
       "gmake",
       "openssl",
       "logger",

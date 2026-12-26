@@ -4382,6 +4382,16 @@
         "m4"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "fdupes"
+      ],
+      "kind": "cli",
+      "packages": [
+        "fdupes"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

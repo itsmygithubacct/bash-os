@@ -7,9 +7,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
-The `full` profile grows from 571 to 663 commands. See the
+The `full` profile grows from 571 to 664 commands. See the
 [profile guide](docs/build-profiles.md#commands-added-in-0112) for which
-smaller builds include each of the 92 new names.
+smaller builds include each of the 93 new names.
 
 - `dir` and `vdir` list files in columns and long format respectively. `arch`
   prints the machine architecture and `factor` prints prime factors, as in
@@ -111,6 +111,8 @@ smaller builds include each of the 92 new names.
 - `m4` expands macros as GNU m4 1.4.19 does, with its traces, synclines,
   diversions and frozen files. Debian's `autoconf` and `bison` write the same
   files with it.
+- `fdupes` finds files with the same contents and lists, counts or deletes the
+  copies, as version 2.3.2 does. `-d` asks line by line.
 - `gzip -d`, `-t` and `-l` find `NAME.z`, `NAME-z` and `NAME.Z` when there is
   no `NAME`, and messages for a missing file such as `x.Z` have its name.
 - `. gettext.sh` gives a script `eval_gettext`, `eval_ngettext`,
