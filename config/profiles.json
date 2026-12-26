@@ -102,6 +102,7 @@
       "pv",
       "inotifywait",
       "inotifywatch",
+      "entr",
       "expand",
       "unexpand",
       "split",

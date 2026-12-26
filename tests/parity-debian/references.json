@@ -4235,6 +4235,16 @@
         "inotify-tools"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "entr"
+      ],
+      "kind": "cli",
+      "packages": [
+        "entr"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

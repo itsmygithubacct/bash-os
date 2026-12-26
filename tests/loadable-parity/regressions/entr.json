@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "loadable": "entr",
+  "reference": "entr 5.7 in Debian 13: the expected output is what it wrote in a container.",
+  "coverage": [
+    "Written, replaced and removed files, changed modes and the file of /_ and $0",
+    "-p, -s, -z, -c, -d, -dd and -r with their exit status",
+    "Names that cannot be watched, wrong options and commands that cannot run"
+  ],
+  "exclusions": [
+    "The keys of the terminal",
+    "-x, whose awk script is worded differently"
+  ],
+  "cases": [
+    {
+      "id": "runs",
+      "kind": "contract",
+      "purpose": "When the command runs, its file, shell and status",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexport LC_ALL=C.UTF-8 PATH=/usr/sbin:/usr/bin SHELL=/bin/sh; umask 022; unset PAGER\nfresh() { rm -rf d e f g x; mkdir -p d/sub e; echo a > f; echo b > g; echo c > d/h; }\n# w ACTION NAMES OPTIONS: run it, act, end it\nw() {\n  local act=$1 in=$2 p; shift 2; echo \"\\$ entr $*   ## $act\"\n  printf \"$in\" > in; entr \"$@\" > out 2> err < in & p=$!\n  sleep .3; eval \"$act\" > /dev/null; sleep .3; kill $p 2> /dev/null; wait $p 2> /dev/null; echo \"rc $?\"\n  sed \"s|$PWD|PWD|g\" out; sed 's/^/2: /' err\n}\nfresh\nw 'echo x >> f; sleep .3; echo x >> g' 'f\\ng\\n' -n echo hi /_ x /_ /_y\nw 'echo x >> g; sleep .3; chmod 600 f; sleep .3; chmod 600 f; sleep .3; cat f' './f\\nd/../g\\n' -np echo hi /_\nw 'echo n > n; mv n f; sleep .3; echo x >> f' 'f\\n' -np echo hi /_\nw 'echo x >> f; sleep .3; echo x >> g' 'f\\ng\\n' -nps 'echo \"$0 $1 $PAGER\"; exit 3'\nw : 'f\\n' -nz false\nw : 'f\\n' -nzs 'kill -9 $$'\nw : 'f\\n' -nc echo hi\nw : 'f\\n' -ncc echo hi\n",
+      "stdout": "$ entr -n echo hi /_ x /_ /_y   ## echo x >> f; sleep .3; echo x >> g\nrc 143\nhi PWD/f x /_ /_y\nhi PWD/f x /_ /_y\nhi PWD/g x /_ /_y\n$ entr -np echo hi /_   ## echo x >> g; sleep .3; chmod 600 f; sleep .3; chmod 600 f; sleep .3; cat f\nrc 143\nhi PWD/g\nhi PWD/f\n$ entr -np echo hi /_   ## echo n > n; mv n f; sleep .3; echo x >> f\nrc 143\nhi PWD/f\nhi PWD/f\n$ entr -nps echo \"$0 $1 $PAGER\"; exit 3   ## echo x >> f; sleep .3; echo x >> g\nrc 143\nPWD/f  /bin/cat\nPWD/g  /bin/cat\n$ entr -nz false   ## :\nrc 1\n$ entr -nzs kill -9 $$   ## :\nrc 137\n$ entr -nc echo hi   ## :\nrc 143\n\u001b[2J\u001b[Hhi\n$ entr -ncc echo hi   ## :\nrc 143\n\u001b[2J\u001b[3J\u001b[Hhi\n"
+    },
+    {
+      "id": "folders",
+      "kind": "contract",
+      "purpose": "New files, names that are wrong, -r and errors",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexport LC_ALL=C.UTF-8 PATH=/usr/sbin:/usr/bin SHELL=/bin/sh; umask 022; unset PAGER\nfresh() { rm -rf d e f g x; mkdir -p d/sub e; echo a > f; echo b > g; echo c > d/h; }\nw() {\n  local act=$1 in=$2 p; shift 2; echo \"\\$ entr $*   ## $act\"\n  printf \"$in\" > in; entr \"$@\" > out 2> err < in & p=$!\n  sleep .3; eval \"$act\" > /dev/null; sleep ${T:-.3}; kill $p 2> /dev/null; wait $p 2> /dev/null; echo \"rc $?\"\n  sed \"s|$PWD|PWD|g\" out; sed 's/^/2: /' err\n}\nfresh\nT=1 w 'echo x > d/new' 'd/h\\nf\\n' -nd echo hi /_; fresh\nT=1 w 'echo x > d/.new' 'd/h\\nf\\n' -npd echo hi /_\nT=1 w 'echo x > d/.new2' 'd\\n' -npdd echo hi /_\nT=1.5 w 'rm f' 'f\\n' -np echo hi /_; fresh\nw 'echo x >> f' 'f\\ng\\n' -nr sh -c 'echo start; sleep 5; echo end'\nw 'kill -INT $p' 'f\\n' -np echo hi\nw : 'f\\nno\\nd\\n\\n' -n echo hi\nw : 'd\\n' -n echo hi\nw : '' -n echo hi\nw : 'f\\n' -n nosuch\nw : 'f\\n' -nz ./f\nw : 'f\\n' -ns 'echo $0' /_\nw : 'f\\n' -nrx true\nw : 'f\\n' -n\nw : 'f\\n' -Z true\n",
+      "stdout": "$ entr -nd echo hi /_   ## echo x > d/new\nrc 2\nhi PWD/d/h\nhi PWD/d/h\n2: entr: directory altered\n$ entr -npd echo hi /_   ## echo x > d/.new\nrc 143\n$ entr -npdd echo hi /_   ## echo x > d/.new2\nrc 2\nhi PWD/d\n2: entr: directory altered\n$ entr -np echo hi /_   ## rm f\nrc 1\n2: entr: cannot open 'f': No such file or directory\n$ entr -nr sh -c echo start; sleep 5; echo end   ## echo x >> f\nrc 143\nstart\nstart\n$ entr -np echo hi   ## kill -INT $p\nrc 0\n$ entr -n echo hi   ## :\nrc 143\nhi\n2: entr: unable to stat 'no'\n$ entr -n echo hi   ## :\nrc 1\n2: entr: No regular files to watch\n$ entr -n echo hi   ## :\nrc 1\n2: entr: No regular files to watch\n$ entr -n nosuch   ## :\nrc 143\n2: entr: exec nosuch: No such file or directory\n$ entr -nz ./f   ## :\nrc 1\n2: entr: exec ./f: Permission denied\n$ entr -ns echo $0 /_   ## :\nrc 1\n2: entr: -s requires commands to be formatted as a single argument\n$ entr -nrx true   ## :\nrc 1\n2: entr: -r and -x may not be combined\n$ entr -n   ## :\nrc 1\n2: release: 5.7\n2: usage: entr [-acdnprsxz] utility [argument [/_] ...] < filenames\n$ entr -Z true   ## :\nrc 1\n2: entr: invalid option -- 'Z'\n2: release: 5.7\n2: usage: entr [-acdnprsxz] utility [argument [/_] ...] < filenames\n"
+    }
+  ]
+}

@@ -383,6 +383,7 @@ pwgen
 pv
 inotifywait
 inotifywatch
+entr
 pgrep
 pidof
 ping

@@ -7,9 +7,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
-The `full` profile grows from 571 to 651 commands. See the
+The `full` profile grows from 571 to 652 commands. See the
 [profile guide](docs/build-profiles.md#commands-added-in-0112) for which
-smaller builds include each of the 80 new names.
+smaller builds include each of the 81 new names.
 
 - `dir` and `vdir` list files in columns and long format respectively. `arch`
   prints the machine architecture and `factor` prints prime factors, as in
@@ -88,6 +88,9 @@ smaller builds include each of the 80 new names.
   in new folders with `-r`, and shows them with `--format` or `--csv`.
 - `inotifywatch` counts such events until a time is over or a signal comes, and
   shows a table of them.
+- `entr` runs a command again when one of the files named on stdin changes, as
+  entr 5.7 does; with `-r` it restarts a server, and with `-d` it notices new
+  files.
 - `gzip -d`, `-t` and `-l` find `NAME.z`, `NAME-z` and `NAME.Z` when there is
   no `NAME`, and messages for a missing file such as `x.Z` have its name.
 - `. gettext.sh` gives a script `eval_gettext`, `eval_ngettext`,

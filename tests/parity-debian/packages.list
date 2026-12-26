@@ -38,6 +38,7 @@ dosfstools
 dpkg
 e2fsprogs
 ed
+entr
 exim4-daemon-light
 expect
 fail2ban

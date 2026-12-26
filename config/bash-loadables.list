@@ -313,6 +313,7 @@ mount|mount [OPTION]... [SOURCE] [DIRECTORY]
 getent|getent [OPTION]... DATABASE [KEY]...
 gettext|gettext [OPTION]... [[TEXTDOMAIN] MSGID] | gettext [OPTION]... -s [MSGID]...
 ngettext|ngettext [OPTION]... [TEXTDOMAIN] MSGID MSGID-PLURAL COUNT
+entr|entr [-acdnprsxz] COMMAND [ARGUMENT]... < NAMES
 envsubst|envsubst [OPTION]... [SHELL-FORMAT]
 gettext.sh|. gettext.sh | gettext.sh --help|--version
 ss|ss [-tuln]
