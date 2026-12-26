@@ -30,6 +30,7 @@
 #include <termios.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "base64.h"
 #include "trap.h"
 #include "utility-signal.h"
 #include "child-wait.h"
@@ -486,20 +487,13 @@ os_password (const char *source)
 
 /* ---- base64 ---- */
 
-static const char os_letters[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
 struct os_encoder { uint8_t held[3]; int n, column, one_line; char line[68]; };
 
 static void
 os_encode_group (struct os_encoder *e)
 {
-    uint32_t x = e->held[0] << 16 | (e->n > 1 ? e->held[1] << 8 : 0) | (e->n > 2 ? e->held[2] : 0);
-    char *out = e->line + e->column;
-    out[0] = os_letters[x >> 18];
-    out[1] = os_letters[x >> 12 & 63];
-    out[2] = e->n > 1 ? os_letters[x >> 6 & 63] : '=';
-    out[3] = e->n > 2 ? os_letters[x & 63] : '=';
-    out[4] = '\n';
+    bos_base64_encode (e->held, e->n, e->line + e->column, bos_base64_letters, 1);
+    e->line[e->column + 4] = '\n';
     e->column += 4;
     if (e->column == 64) {
         fwrite (e->line, 1, 64 + !e->one_line, os_out);
@@ -512,6 +506,14 @@ static void
 os_encode (struct os_encoder *e, const uint8_t *data, size_t n)
 {
     while (n--) {
+        if (!e->n && !e->column && n >= 47) {   /* a whole line */
+            bos_base64_encode (data, 48, e->line, bos_base64_letters, 1);
+            e->line[64] = '\n';
+            fwrite (e->line, 1, 64 + !e->one_line, os_out);
+            data += 48;
+            n -= 47;
+            continue;
+        }
         e->held[e->n++] = *data++;
         if (e->n == 3)
             os_encode_group (e);
@@ -539,10 +541,12 @@ os_decode_held (struct os_decoder *d, uint8_t *out)
         fill++;
     if (fill > 2)
         return -1;
-    for (int i = 0; i < d->n; i += 4) {
+    int whole = bos_base64_groups (d->held, d->n, out, 0);
+    out += whole / 4 * 3;
+    for (int i = whole; i < d->n; i += 4) {
         uint32_t bits = 0;
         for (int j = 0; j < 4; j++)
-            bits = bits << 6 | (d->held[i + j] == '=' ? 0 : strchr (os_letters, d->held[i + j]) - os_letters);
+            bits = bits << 6 | (d->held[i + j] == '=' ? 0 : bos_base64_value (d->held[i + j], 0));
         *out++ = bits >> 16;
         *out++ = bits >> 8;
         *out++ = bits;
@@ -568,7 +572,7 @@ os_decode (struct os_decoder *d, const uint8_t *in, size_t n, uint8_t *out, ssiz
             over = 1;
             break;
         }
-        if (!c || (c == '=' ? 0 : filled || !strchr (os_letters, c)))
+        if (!c || (c == '=' ? 0 : filled || bos_base64_value (c, 0) < 0))
             return -1;
         filled |= c == '=';
         d->held[d->n++] = c;

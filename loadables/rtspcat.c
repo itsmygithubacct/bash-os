@@ -29,7 +29,7 @@
  * (GET_PARAMETER) goes every SECS seconds, default 25, because RTSP sessions
  * time out at 60.
  *
- * Standalone test build (host): cc -DRTSPCAT_STANDALONE rtspcat.c -o rtspcat
+ * Standalone test build (host): cc -Icommon -DRTSPCAT_STANDALONE rtspcat.c -o rtspcat
  *
  * MIT-licensed. No vendor code, no third-party code: the MD5 for Digest is
  * the RFC 1321 algorithm written out below.
@@ -38,6 +38,7 @@
 #  include <config.h>
 #  include "loadables.h"
 #endif
+#include "base64.h"
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -111,27 +112,6 @@ static void md5_hex(md5_t *s, char out[33]) {
 static void md5_str(const char *s, char out[33]) { md5_t m; md5_init(&m); md5_update(&m, s, strlen(s)); md5_hex(&m, out); }
 
 /* ---- base64 ------------------------------------------------------------- */
-static const char b64c[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-static size_t b64_encode(const unsigned char *in, size_t n, char *out) {
-    size_t o = 0;
-    for (size_t i = 0; i < n; i += 3) {
-        uint32_t v = (uint32_t)in[i] << 16 | (i+1 < n ? (uint32_t)in[i+1] << 8 : 0) | (i+2 < n ? in[i+2] : 0);
-        out[o++] = b64c[v >> 18]; out[o++] = b64c[(v >> 12) & 63];
-        out[o++] = i+1 < n ? b64c[(v >> 6) & 63] : '='; out[o++] = i+2 < n ? b64c[v & 63] : '=';
-    }
-    out[o] = 0; return o;
-}
-static int b64_val(char c) { const char *p = c ? strchr(b64c, c) : NULL; return p ? (int)(p - b64c) : -1; }
-static size_t b64_decode(const char *in, size_t n, unsigned char *out) {
-    uint32_t v = 0; int bits = 0; size_t o = 0;
-    for (size_t i = 0; i < n && in[i] != '='; i++) {
-        int d = b64_val(in[i]); if (d < 0) continue;
-        v = (v << 6) | (uint32_t)d; bits += 6;
-        if (bits >= 8) { bits -= 8; out[o++] = (unsigned char)(v >> bits); }
-    }
-    return o;
-}
-
 /* ---- the session ---------------------------------------------------------- */
 /* Bounds apply independently to an access unit, a fragmented NAL and SDP. */
 #define RC_MAX_UNIT (8u * 1024u * 1024u)
@@ -376,7 +356,7 @@ static void auth_header(struct rc *c, const char *method, const char *uri, char 
                  c->user, c->realm, c->nonce, uri, resp, suffix);
     } else {
         char up[300], b64[420]; snprintf(up, sizeof up, "%s:%s", c->user, c->pass);
-        b64_encode((unsigned char *)up, strlen(up), b64);
+        bos_base64_encode(up, strlen(up), b64, bos_base64_letters, 1);
         snprintf(out, n, "Authorization: Basic %s\r\n", b64);
     }
 }
@@ -481,7 +461,7 @@ static int parse_sdp(struct rc *c, const char *sdp) {
                             unsigned char *sps = malloc(l1 + 1), *pps = malloc(l2 + 1);
                             if (!sps || !pps) { free(sps); free(pps); free(section); rc_err(c, "oom"); return -1; }
                             free(c->sps); free(c->pps); c->sps = sps; c->pps = pps;
-                            c->sps_len = b64_decode(sp, l1, sps); c->pps_len = b64_decode(comma + 1, l2, pps);
+                            c->sps_len = bos_base64_decode_loose(sp, l1, sps, 1); c->pps_len = bos_base64_decode_loose(comma + 1, l2, pps, 1);
                         }
                     }
                     line = nl ? nl + 1 : NULL;

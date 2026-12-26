@@ -186,17 +186,9 @@
 
 #include "_bashcrypto_aead.h"
 #include "loadables.h"
+#include "hex.h"
 
 /* ---- helpers ----------------------------------------------------- */
-
-static int
-bc_hexval (int c)
-{
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1;
-}
 
 /* Decode a hex string into bytes. Returns the byte count, or -1 on bad
  * input. `out` must be at least strlen(hex)/2 bytes. Tolerates
@@ -209,7 +201,7 @@ bc_unhex (const char *hex, unsigned char *out, size_t outsz)
   for (const char *p = hex; *p; p++)
     {
       if (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') continue;
-      int v = bc_hexval ((unsigned char) *p);
+      int v = bos_hex_value ((unsigned char) *p);
       if (v < 0) return -1;
       if (hi < 0) { hi = v; continue; }
       if (o >= outsz) return -1;

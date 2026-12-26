@@ -7,31 +7,20 @@
 #include <errno.h>
 #include <sys/stat.h>
 #include "loadables.h"
+#include "base64.h"
 #include "gnu-longopt.h"
 
-static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /* base64 body (-m): like sbase/sharutils, wrap every 45 input bytes
    (60 output chars) on its own line. */
-static int enc_b64(FILE *in) {
+static int enc_b64(FILE *in)
+{
     unsigned char buf[45];
+    char line[62];
     size_t n;
     while ((n = fread(buf, 1, sizeof buf, in)) > 0) {
-        size_t i;
-        for (i = 0; i + 3 <= n; i += 3) {
-            unsigned v = ((unsigned)buf[i] << 16) | ((unsigned)buf[i+1] << 8) | buf[i+2];
-            putchar(b64[(v >> 18) & 63]); putchar(b64[(v >> 12) & 63]);
-            putchar(b64[(v >> 6) & 63]);  putchar(b64[v & 63]);
-        }
-        if (i < n) {                       /* 1 or 2 trailing bytes */
-            size_t rem = n - i;
-            unsigned v = ((unsigned)buf[i] << 16) | (rem > 1 ? (unsigned)buf[i+1] << 8 : 0);
-            putchar(b64[(v >> 18) & 63]);
-            putchar(b64[(v >> 12) & 63]);
-            putchar(rem > 1 ? b64[(v >> 6) & 63] : '=');
-            putchar('=');
-        }
-        putchar('\n');
+        bos_base64_encode(buf, n, line, bos_base64_letters, 1);
+        puts(line);
     }
     return ferror(in) ? 1 : 0;
 }
@@ -74,9 +63,9 @@ static void put_encoded_name(const char *name) {
         unsigned v = (unsigned)(unsigned char)name[i] << 16;
         if (i + 1 < n) v |= (unsigned)(unsigned char)name[i+1] << 8;
         if (i + 2 < n) v |= (unsigned char)name[i+2];
-        putchar(b64[v >> 18 & 63]); putchar(b64[v >> 12 & 63]);
-        putchar(i + 1 < n ? b64[v >> 6 & 63] : '=');
-        putchar(i + 2 < n ? b64[v & 63] : '=');
+        putchar(bos_base64_letters[v >> 18 & 63]); putchar(bos_base64_letters[v >> 12 & 63]);
+        putchar(i + 1 < n ? bos_base64_letters[v >> 6 & 63] : '=');
+        putchar(i + 2 < n ? bos_base64_letters[v & 63] : '=');
     }
 }
 

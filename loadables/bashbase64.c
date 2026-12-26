@@ -38,6 +38,7 @@
 #include "loadables.h"
 
 #include "base64-codec.h"
+#include "base64.h"
 
 /* Decode in_fd → out_fd. Tolerates whitespace + leading "0x". Stops
    at the first '=' in a group. */
@@ -80,6 +81,11 @@ b64_decode (int in_fd, int out_fd, int url_safe, int ignore_garbage)
     size_t i = 0;
     if (len >= 2 && buf[0] == '0' && (buf[1] == 'x' || buf[1] == 'X')) i = 2;
     for (; i < len; i++) {
+        if (!n_in_group) {
+            size_t whole = bos_base64_groups (buf + i, len - i, out + olen, url_safe);
+            olen += whole / 4 * 3;
+            if ((i += whole) == len) break;
+        }
         unsigned char c = buf[i];
         if (isspace (c)) continue;
         if (c == '=') {
@@ -119,7 +125,7 @@ b64_decode (int in_fd, int out_fd, int url_safe, int ignore_garbage)
             }
             break;
         }
-        int v = b64_lookup (c, url_safe);
+        int v = bos_base64_value (c, url_safe);
         if (v < 0) {
             if (ignore_garbage)   /* GNU -i: silently drop non-alphabet bytes */
                 continue;

@@ -22,6 +22,7 @@
 
 #ifndef BASHNANO2_STANDALONE
 #  include "loadables.h"
+#include "hex.h"
 #else
 #  define EXECUTION_SUCCESS 0
 #  define EXECUTION_FAILURE 1
@@ -825,15 +826,6 @@ bn2_number (const char *s, const char **end, size_t *value)
 }
 
 static int
-bn2_hex (int c)
-{
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1;
-}
-
-static int
 bn2_edit (pt_buffer *b, pt_history *h, const char *op)
 {
   const char *p;
@@ -859,8 +851,8 @@ bn2_edit (pt_buffer *b, pt_history *h, const char *op)
   if (!bytes) return -1;
   for (size_t i = 0; i < n; i += 2)
     {
-      int hi = bn2_hex ((unsigned char) p[i]);
-      int lo = bn2_hex ((unsigned char) p[i + 1]);
+      int hi = bos_hex_value ((unsigned char) p[i]);
+      int lo = bos_hex_value ((unsigned char) p[i + 1]);
       if (hi < 0 || lo < 0) { free (bytes); return -1; }
       bytes[i / 2] = (char) ((hi << 4) | lo);
     }

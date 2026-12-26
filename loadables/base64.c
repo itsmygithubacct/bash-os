@@ -12,6 +12,7 @@
 #include "utility-signal.h"
 #include "name-error.h"
 #include "base64-codec.h"
+#include "base64.h"
 #include "shim-prog-name.h"
 #include "gnu-longopt.h"
 
@@ -36,10 +37,16 @@ static int base64_decode(int fd, int ignore)
         if (n < 0) { builtin_error("read error: %s", strerror(errno)); return 1; }
         if (!n) break;
         for (ssize_t i = 0; i < n; i++) {
+            if (!count && !need_pad) {
+                size_t whole = bos_base64_groups(input + i, (size_t)(n - i), output + used, 0);
+                used += whole / 4 * 3;
+                if (whole) newline = 0;
+                if ((i += (ssize_t)whole) == n) break;
+            }
             unsigned char c = input[i];
             newline = c == '\n';
             if (newline) continue;
-            int value = b64_lookup(c, 0);
+            int value = bos_base64_value(c, 0);
             if (value < 0 && c != '=' && ignore) continue;
             if (need_pad) {
                 if (c != '=') { invalid = 1; break; }

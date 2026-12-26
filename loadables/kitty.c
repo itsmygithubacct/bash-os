@@ -27,6 +27,7 @@
 
 #include "_stb_stb_image.h"
 #include "loadables.h"
+#include "base64.h"
 
 #define BK_MAX_DIM 10000
 #define BK_DEFAULT_MAX_PIXELS 4194304ULL
@@ -213,38 +214,9 @@ bk_slurp (FILE *f, size_t *len, size_t max)
 static unsigned char *
 bk_b64_decode (const unsigned char *in, size_t inlen, size_t *outlen)
 {
-    static signed char table[256];
-    static int init = 0;
-    unsigned char *out;
-    size_t o = 0;
-    unsigned int val = 0; int bits = 0;
-
-    if (!init) {
-        const char *a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        memset (table, -1, sizeof table);
-        for (int i = 0; i < 64; i++)
-            table[(unsigned char) a[i]] = (signed char) i;
-        init = 1;
-    }
-
-    out = (unsigned char *) malloc (inlen / 4 * 3 + 4);
-    if (!out)
-        return NULL;
-    for (size_t i = 0; i < inlen; i++) {
-        signed char v;
-        if (in[i] == '=')
-            continue;
-        v = table[in[i]];
-        if (v < 0)
-            continue;
-        val = (val << 6) | v;
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            out[o++] = (unsigned char) ((val >> bits) & 0xff);
-        }
-    }
-    *outlen = o;
+    unsigned char *out = malloc (inlen / 4 * 3 + 4);
+    if (out)
+        *outlen = bos_base64_decode_loose (in, inlen, out, 0);
     return out;
 }
 
@@ -466,47 +438,15 @@ bk_scaled_dims (int sw, int sh, unsigned long long max_pixels, int *dw, int *dh)
     return 0;
 }
 
-static size_t
-bk_b64_encode_raw (const unsigned char *in, size_t n, char *out)
-{
-    static const char alpha[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    size_t i = 0, o = 0;
-
-    while (i + 3 <= n) {
-        unsigned int v = ((unsigned int) in[i] << 16) |
-                         ((unsigned int) in[i + 1] << 8) |
-                         (unsigned int) in[i + 2];
-        out[o++] = alpha[(v >> 18) & 63U];
-        out[o++] = alpha[(v >> 12) & 63U];
-        out[o++] = alpha[(v >> 6) & 63U];
-        out[o++] = alpha[v & 63U];
-        i += 3;
-    }
-    if (i < n) {
-        unsigned int v = (unsigned int) in[i] << 16;
-        out[o++] = alpha[(v >> 18) & 63U];
-        if (i + 1 < n) {
-            v |= (unsigned int) in[i + 1] << 8;
-            out[o++] = alpha[(v >> 12) & 63U];
-            out[o++] = alpha[(v >> 6) & 63U];
-        } else {
-            out[o++] = alpha[(v >> 12) & 63U];
-        }
-    }
-    return o;
-}
-
 static int
 bk_write_b64_chunk (const unsigned char *data, size_t len)
 {
-    char out[4096];
+    char out[BK_RAW_CHUNK / 3 * 4 + 1];
     size_t n;
 
     if (len > BK_RAW_CHUNK)
         return -1;
-    n = bk_b64_encode_raw (data, len, out);
-    if (n > sizeof out)
-        return -1;
+    n = bos_base64_encode (data, len, out, bos_base64_letters, 0);
     return fwrite (out, 1, n, stdout) == n ? 0 : -1;
 }
 

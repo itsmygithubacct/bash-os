@@ -26,6 +26,7 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
+#include "hex.h"
 #include "utility-signal.h"
 
 enum xx_kind { XX_HEX, XX_BITS, XX_LITTLE, XX_PLAIN, XX_INCLUDE };
@@ -376,14 +377,19 @@ static void
 xx_plain (struct xx *x, FILE *fi, FILE *fo, long long left)
 {
     unsigned char buf[4096];
+    char text[3 * sizeof buf];      /* at most a newline after every byte */
+    const char *digits = x->upper ? "0123456789ABCDEF" : "0123456789abcdef";
     long col = 0, n;
     int any = 0;
     while ((n = xx_read (fi, buf, sizeof buf, &left)) > 0) {
+        size_t made = 0;
         for (long i = 0; i < n; i++) {
-            fprintf (fo, x->upper ? "%02X" : "%02x", buf[i]);
+            text[made++] = digits[buf[i] >> 4];
+            text[made++] = digits[buf[i] & 15];
             any = 1;
-            if (x->cols > 0 && ++col == x->cols) { fputc ('\n', fo); col = 0; any = 0; }
+            if (x->cols > 0 && ++col == x->cols) { text[made++] = '\n'; col = 0; any = 0; }
         }
+        fwrite (text, 1, made, fo);
     }
     if (any) fputc ('\n', fo);
 }
@@ -435,15 +441,6 @@ xx_include (struct xx *x, FILE *fi, FILE *fo, long long left)
 /* ---- reverting ------------------------------------------------------- */
 
 static int
-xx_hexval (int c)
-{
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
-
-static int
 xx_skip_line (FILE *fi, int c)
 {
     while (c != '\n' && c != EOF) c = getc (fi);
@@ -477,13 +474,13 @@ xx_revert (struct xx *x, FILE *fi, FILE *fo, int seekable)
         if (c == '\r') continue;
         if (plain && (c == ' ' || c == '\n' || c == '\t')) continue;
         d3 = d2; d2 = d1;
-        d1 = xx_hexval (c);
+        d1 = bos_hex_value (c);
         if (bits && !(p >= cols)) d1 = (c == '0' || c == '1') ? c - '0' : -1;
         if (d1 < 0 && lead) continue;
         lead = 0;
         if (!plain && p >= cols) {
             /* the offset, up to the first non-hex character */
-            d1 = xx_hexval (c);
+            d1 = bos_hex_value (c);
             if (d1 < 0) { p = 0; d1 = -1; continue; }
             want = (want << 4) | d1;
             continue;

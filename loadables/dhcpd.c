@@ -82,6 +82,7 @@
 #include <net/if.h>
 
 #include "loadables.h"
+#include "hex.h"
 
 #define BDHCPD_MAGIC 0x63825363U
 #define BDHCPD_MIN 240
@@ -168,15 +169,6 @@ fmt_mac (const unsigned char *p, char *out, size_t n)
 /* ------ hex decode (from dhcp.c, for parse-req verb) ------ */
 
 static int
-hexval (int c)
-{
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1;
-}
-
-static int
 hex_decode (const char *hex, unsigned char *out, size_t outsz)
 {
   size_t n = 0;
@@ -184,7 +176,7 @@ hex_decode (const char *hex, unsigned char *out, size_t outsz)
   for (const char *p = hex; *p; p++)
     {
       if (isspace ((unsigned char) *p)) continue;
-      int v = hexval ((unsigned char) *p);
+      int v = bos_hex_value ((unsigned char) *p);
       if (v < 0) return -1;
       if (hi < 0) hi = v;
       else

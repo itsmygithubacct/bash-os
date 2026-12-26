@@ -83,6 +83,7 @@
 #include "authority-route.h"
 #include "argon2-phc-record.h"
 #include "loadables.h"
+#include "hex.h"
 #include "unwind_prot.h"
 
 /* The UAPI struct, ioctl, and constant definitions live in
@@ -1486,21 +1487,12 @@ ba_open_cmd (WORD_LIST *args)
 }
 
 static int
-ba_hexval (int c)
-{
-	if (c >= '0' && c <= '9') return c - '0';
-	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-	return -1;
-}
-
-static int
 ba_unhex (const char *hex, unsigned char *out, size_t outsz)
 {
 	size_t o = 0;
 	int hi = -1;
 	for (const char *p = hex; *p; p++) {
-		int v = ba_hexval ((unsigned char) *p);
+		int v = bos_hex_value ((unsigned char) *p);
 		if (v < 0) return -1;
 		if (hi < 0) { hi = v; continue; }
 		if (o >= outsz) return -1;

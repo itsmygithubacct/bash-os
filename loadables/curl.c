@@ -84,6 +84,7 @@
 #include <arpa/inet.h>
 
 #include "loadables.h"
+#include "base64.h"
 #include "command-run.h"
 #include "dns-label.h"
 #include "md5-digest.h"
@@ -729,34 +730,11 @@ bc_url_basename (const char *path, char *out, size_t cap)
 }
 
 /* ---- minimal base64 encoder (RFC 4648) for Basic auth ---- */
-static const char bc_b64tab[] =
-  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
 static char *
 bc_b64encode (const unsigned char *in, size_t n)
 {
-  size_t out_len = 4 * ((n + 2) / 3) + 1;
-  char *out = malloc (out_len);
-  if (!out) return NULL;
-  size_t i, j = 0;
-  for (i = 0; i + 3 <= n; i += 3)
-    {
-      unsigned v = (in[i] << 16) | (in[i+1] << 8) | in[i+2];
-      out[j++] = bc_b64tab[(v >> 18) & 0x3F];
-      out[j++] = bc_b64tab[(v >> 12) & 0x3F];
-      out[j++] = bc_b64tab[(v >>  6) & 0x3F];
-      out[j++] = bc_b64tab[ v        & 0x3F];
-    }
-  if (i < n)
-    {
-      unsigned v = in[i] << 16;
-      if (i + 1 < n) v |= in[i+1] << 8;
-      out[j++] = bc_b64tab[(v >> 18) & 0x3F];
-      out[j++] = bc_b64tab[(v >> 12) & 0x3F];
-      out[j++] = (i + 1 < n) ? bc_b64tab[(v >> 6) & 0x3F] : '=';
-      out[j++] = '=';
-    }
-  out[j] = '\0';
+  char *out = malloc (4 * ((n + 2) / 3) + 1);
+  if (out) bos_base64_encode (in, n, out, bos_base64_letters, 1);
   return out;
 }
 
@@ -6730,9 +6708,9 @@ bc_b64decode (const char *text, size_t n, size_t *out_len)
   unsigned acc = 0;
   for (size_t i = 0; i < n; i++)
     {
-      const char *at = i < n - pad ? strchr (bc_b64tab, text[i]) : bc_b64tab;
-      if (!at || !*at) { free (out); return NULL; }
-      acc = acc << 6 | (unsigned) (at - bc_b64tab);
+      int value = i < n - pad ? bos_base64_value (text[i], 0) : 0;
+      if (value < 0) { free (out); return NULL; }
+      acc = acc << 6 | (unsigned) value;
       if (i % 4 == 3)
         {
           out[len++] = (char) (acc >> 16);

@@ -24,6 +24,7 @@
 #include <unistd.h>
 #include <linux/fs.h>
 #include "disk-types.h"
+#include "crc32.h"
 
 enum { DL_NONE, DL_DOS, DL_GPT };
 enum { DL_LOGICALS = 56, DL_DOS_SLOTS = 4 + DL_LOGICALS, DL_GPT_MAX = 1024 };
@@ -88,18 +89,6 @@ dl_note (const char *format, ...)
     vfprintf (stderr, format, ap);
     va_end (ap);
     fputc ('\n', stderr);
-}
-
-static uint32_t
-dl_crc32 (const unsigned char *p, size_t n)
-{
-    uint32_t c = 0xffffffffu;
-    while (n--) {
-        c ^= *p++;
-        for (int k = 0; k < 8; k++)
-            c = c >> 1 ^ (c & 1 ? 0xedb88320u : 0);
-    }
-    return ~c;
 }
 
 /* The bytes of a GUID lie on the disk in another order than they are written. */
@@ -392,7 +381,7 @@ dl_read_header (struct dl_disk *d, uint64_t at, unsigned char **entries)
         goto bad;
     memcpy (copy, h, size);
     memset (copy + 16, 0, 4);
-    int right = dl_crc32 (copy, size) == dl_le32 (h + 16);
+    int right = bos_crc32 (0, copy, size) == dl_le32 (h + 16);
     free (copy);
     count = dl_le32 (h + 80);
     each = dl_le32 (h + 84);
@@ -402,7 +391,7 @@ dl_read_header (struct dl_disk *d, uint64_t at, unsigned char **entries)
         goto bad;
     e = malloc ((size_t) count * each);
     if (!e || dl_read (d, dl_le64 (h + 72), e, (size_t) count * each)
-        || dl_crc32 (e, (size_t) count * each) != dl_le32 (h + 88))
+        || bos_crc32 (0, e, (size_t) count * each) != dl_le32 (h + 88))
         goto bad;
     *entries = e;
     return h;
@@ -697,7 +686,7 @@ dl_write_gpt (struct dl_disk *d)
         for (int k = 0; k < 36; k++)
             dl_put (x + 56 + 2 * k, p->name[k], 2);
     }
-    uint32_t size = dl_le32 (h + 12), crc = dl_crc32 (list, n);
+    uint32_t size = dl_le32 (h + 12), crc = bos_crc32 (0, list, n);
     dl_put (h + 40, d->first, 8);
     dl_put (h + 48, d->last, 8);
     memcpy (h + 56, d->gpt_id, 16);
@@ -712,8 +701,8 @@ dl_write_gpt (struct dl_disk *d)
     dl_put (h2 + 72, d->backup - each, 8);
     dl_put (h + 16, 0, 4);
     dl_put (h2 + 16, 0, 4);
-    dl_put (h + 16, dl_crc32 (h, size), 4);
-    dl_put (h2 + 16, dl_crc32 (h2, size), 4);
+    dl_put (h + 16, bos_crc32 (0, h, size), 4);
+    dl_put (h2 + 16, bos_crc32 (0, h2, size), 4);
     /* The second copy first: one of the two is whole at any time. */
     if (!dl_write (d, d->backup - each, list, each * d->sector) && !dl_write (d, d->backup, h2, d->sector)
         && !dl_write (d, dl_le64 (h + 72), list, each * d->sector) && !dl_write (d, 1, h, d->sector)

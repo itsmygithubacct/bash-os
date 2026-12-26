@@ -50,6 +50,7 @@
 #include <arpa/inet.h>
 #include <net/if.h>
 #include "loadables.h"
+#include "hex.h"
 #include "_d6_hmacmd5.h"
 
 /* msg types / option codes (shared wire constants with dhcp6) */
@@ -105,13 +106,9 @@ static unsigned rd32 (const unsigned char *p)
 { return ((unsigned) p[0] << 24) | ((unsigned) p[1] << 16) | ((unsigned) p[2] << 8) | p[3]; }
 static void wr32 (unsigned char *p, unsigned v)
 { p[0]=(unsigned char)(v>>24); p[1]=(unsigned char)(v>>16); p[2]=(unsigned char)(v>>8); p[3]=(unsigned char)v; }
-static int hexval (int c)
-{ if (c>='0'&&c<='9') return c-'0'; if (c>='a'&&c<='f') return c-'a'+10;
-  if (c>='A'&&c<='F') return c-'A'+10;
-  return -1; }
 static int hex_decode (const char *h, unsigned char *o, size_t cap)
 { size_t n=0; int hi=-1; for (const char *p=h;*p;p++){ if (isspace((unsigned char)*p)) continue;
-    int v=hexval((unsigned char)*p); if (v<0) return -1;
+    int v=bos_hex_value((unsigned char)*p); if (v<0) return -1;
     if (hi<0) hi=v; else { if (n>=cap) return -1; o[n++]=(unsigned char)((hi<<4)|v); hi=-1; } }
   return hi<0?(int)n:-1; }
 static void hex_print (const unsigned char *b, int n, char *o, size_t cap)

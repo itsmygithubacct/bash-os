@@ -26,6 +26,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include "loadables.h"
+#include "base64.h"
 #include "gnu-longopt.h"
 
 #define BU_INVALID   2		/* malformed input: stops the run */
@@ -33,17 +34,6 @@
 #define BU_NO_OUTPUT 8		/* the output cannot be opened or written: stops */
 
 #define BU_LINE 16384
-
-static int
-b64val (int c)
-{
-  if (c >= 'A' && c <= 'Z') return c - 'A';
-  if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-  if (c >= '0' && c <= '9') return c - '0' + 52;
-  if (c == '+') return 62;
-  if (c == '/') return 63;
-  return -1;
-}
 
 /* SRC cannot be decoded, for the reason TEXT. */
 static int
@@ -64,7 +54,7 @@ bu_decode_name (char *s)
 
   for (; *s && *s != '='; s++)
     {
-      int d = b64val ((unsigned char) *s);
+      int d = bos_base64_value ((unsigned char) *s, 0);
       if (d < 0)
 	return -1;
       v = (v << 6 | (unsigned) d) & 0xffffff;
@@ -178,19 +168,19 @@ bu_body_uu (FILE *in, FILE *out, const char *src)
 static int
 bu_quantum (const unsigned char *q, unsigned char *out)
 {
-  int a = b64val (q[0]), b = b64val (q[1]), c, d;
+  int a = bos_base64_value (q[0], 0), b = bos_base64_value (q[1], 0), c, d;
 
   if (a < 0 || b < 0)
     return -1;
   out[0] = (unsigned char) (a << 2 | b >> 4);
   if (q[2] == '=')
     return q[3] == '=' ? 1 : -1;
-  if ((c = b64val (q[2])) < 0)
+  if ((c = bos_base64_value (q[2], 0)) < 0)
     return -1;
   out[1] = (unsigned char) (b << 4 | c >> 2);
   if (q[3] == '=')
     return 2;
-  if ((d = b64val (q[3])) < 0)
+  if ((d = bos_base64_value (q[3], 0)) < 0)
     return -1;
   out[2] = (unsigned char) (c << 6 | d);
   return 3;

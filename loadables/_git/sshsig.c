@@ -18,6 +18,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "base64.h"
 
 #include "_monocypher_monocypher-ed25519.h"
 #include "odb.h"
@@ -83,45 +84,23 @@ bgit_blob_take (struct bgit_blob_reader *reader, const unsigned char **out,
 
 /* ---- base64, which is how a key and a signature are written down -------- */
 
-static const char bgit_b64[] =
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
 static char *
 bgit_b64_encode (const unsigned char *data, size_t len, size_t wrap)
 {
-    size_t groups = (len + 2) / 3;
-    size_t chars = groups * 4;
-    size_t lines = wrap ? (chars + wrap - 1) / wrap : 0;
-    char *out = malloc (chars + lines + 2);
+    size_t chars = (len + 2) / 3 * 4;
+    char *out = malloc (chars + (wrap ? chars / wrap : 0) + 3);
     if (!out) return NULL;
-    size_t at = 0, column = 0;
-    for (size_t i = 0; i < len; i += 3) {
-        unsigned value = (unsigned) data[i] << 16;
-        if (i + 1 < len) value |= (unsigned) data[i + 1] << 8;
-        if (i + 2 < len) value |= data[i + 2];
-        char four[4] = {
-            bgit_b64[(value >> 18) & 0x3f], bgit_b64[(value >> 12) & 0x3f],
-            i + 1 < len ? bgit_b64[(value >> 6) & 0x3f] : '=',
-            i + 2 < len ? bgit_b64[value & 0x3f] : '='
-        };
-        for (int k = 0; k < 4; k++) {
-            out[at++] = four[k];
-            if (wrap && ++column == wrap) {
-                out[at++] = '\n';
-                column = 0;
-            }
-        }
+    bos_base64_encode (data, len, out, bos_base64_letters, 1);
+    if (!wrap || !chars) return out;
+    /* The last line moves to its place first, so that none is overwritten. */
+    size_t lines = (chars - 1) / wrap;
+    for (size_t line = lines + 1; line-- > 0;) {
+        size_t size = line == lines ? chars - line * wrap : wrap;
+        memmove (out + line * (wrap + 1), out + line * wrap, size);
+        out[line * (wrap + 1) + size] = '\n';
     }
-    if (wrap && column) out[at++] = '\n';
-    out[at] = '\0';
+    out[chars + lines + 1] = '\0';
     return out;
-}
-
-static int
-bgit_b64_value (char c)
-{
-    const char *found = memchr (bgit_b64, c, 64);
-    return found ? (int) (found - bgit_b64) : -1;
 }
 
 /* Decode base64, ignoring anything that is not part of it. */
@@ -130,22 +109,7 @@ bgit_b64_decode (const char *text, size_t *out_len)
 {
     size_t len = strlen (text);
     unsigned char *out = malloc (len / 4 * 3 + 4);
-    if (!out) return NULL;
-    size_t at = 0;
-    unsigned value = 0;
-    int bits = 0;
-    for (const char *p = text; *p; p++) {
-        if (*p == '=') break;
-        int digit = bgit_b64_value (*p);
-        if (digit < 0) continue;
-        value = (value << 6) | (unsigned) digit;
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            out[at++] = (unsigned char) ((value >> bits) & 0xff);
-        }
-    }
-    *out_len = at;
+    if (out) *out_len = bos_base64_decode_loose (text, len, out, 1);
     return out;
 }
 

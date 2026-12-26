@@ -36,6 +36,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "child-wait.h"
 #include "cron-table.h"
 
 static int bc_log_level = 1;
@@ -425,39 +426,6 @@ bc_wait_child (pid_t pid)
     return bc_child_status (st);
 }
 
-struct bc_child_guard {
-    struct sigaction old_action;
-    sigset_t old_mask;
-};
-
-static void
-bc_child_guard_begin (struct bc_child_guard *g)
-{
-    struct sigaction chld_dfl;
-    memset (&chld_dfl, 0, sizeof chld_dfl);
-    chld_dfl.sa_handler = SIG_DFL;
-    sigemptyset (&chld_dfl.sa_mask);
-    sigaction (SIGCHLD, &chld_dfl, &g->old_action);
-
-    sigset_t chld_set;
-    sigemptyset (&chld_set);
-    sigaddset (&chld_set, SIGCHLD);
-    sigprocmask (SIG_BLOCK, &chld_set, &g->old_mask);
-}
-
-static void
-bc_child_guard_parent_end (struct bc_child_guard *g)
-{
-    sigprocmask (SIG_SETMASK, &g->old_mask, NULL);
-    sigaction (SIGCHLD, &g->old_action, NULL);
-}
-
-static void
-bc_child_guard_child_end (struct bc_child_guard *g)
-{
-    sigprocmask (SIG_SETMASK, &g->old_mask, NULL);
-}
-
 /* Start a job. The daemon hands it to a process of its own, so a long job
    delays nothing else, and returns 0 at once, or -1 if it cannot; that
    process gets 1. With --once the caller runs the job itself, also as 1. */
@@ -466,11 +434,11 @@ bc_job_begin (void)
 {
     if (!bc_detach)
         return 1;
-    struct bc_child_guard guard;
-    bc_child_guard_begin (&guard);
+    bos_child_wait guard;
+    bos_child_wait_begin (&guard);
     pid_t pid = fork ();
     if (pid == 0) {
-        bc_child_guard_child_end (&guard);
+        bos_child_wait_child (&guard);
         /* The middle process ends at once: init collects the job's. */
         pid = fork ();
         if (pid != 0)
@@ -485,7 +453,7 @@ bc_job_begin (void)
         return 1;
     }
     int rc = pid < 0 ? 1 : bc_wait_child (pid);
-    bc_child_guard_parent_end (&guard);
+    bos_child_wait_end (&guard);
     if (rc != 0) {
         openlog ("cron", LOG_PID, LOG_CRON);
         syslog (LOG_ERR, "(CRON) can't fork");
@@ -909,16 +877,16 @@ bc_exec_command (const char *user, const char *cmd, const struct bc_file_env *en
 /* Fork the job itself, with its output in *TMPFD. Returns 0 in the job, its
    process ID in the caller, or -1. */
 static pid_t
-bc_fork_job (struct bc_child_guard *guard, int tmpfd)
+bc_fork_job (bos_child_wait *guard, int tmpfd)
 {
     fflush (stdout);
-    bc_child_guard_begin (guard);
+    bos_child_wait_begin (guard);
     pid_t pid = fork ();
     if (pid < 0)
-        bc_child_guard_parent_end (guard);
+        bos_child_wait_end (guard);
     if (pid != 0)
         return pid;
-    bc_child_guard_child_end (guard);
+    bos_child_wait_child (guard);
     (void) setsid ();
     if (tmpfd >= 0) {
         (void) dup2 (tmpfd, STDOUT_FILENO);
@@ -939,13 +907,13 @@ bc_run_command (const char *user, const char *cmd, const struct bc_file_env *env
         return;
     char tmppath[PATH_MAX] = "";
     int tmpfd = bc_open_job_tmpfile (tmppath, sizeof tmppath);
-    struct bc_child_guard guard;
+    bos_child_wait guard;
     pid_t pid = bc_fork_job (&guard, tmpfd);
     if (pid == 0)
         bc_exec_command (user, cmd, env);
     if (pid > 0) {
         int rc = bc_wait_child (pid);
-        bc_child_guard_parent_end (&guard);
+        bos_child_wait_end (&guard);
         if ((bc_log_level & 2) || ((bc_log_level & 4) && rc)) {
             openlog ("CRON", LOG_PID, LOG_CRON);
             syslog (rc ? LOG_WARNING : LOG_INFO, "(%s) END (%s) status=%d", user, cmd, rc);
@@ -987,7 +955,7 @@ bc_run_at_job (const char *path, const char *id, char queue)
 
     char tmppath[PATH_MAX] = "";
     int tmpfd = bc_open_job_tmpfile (tmppath, sizeof tmppath);
-    struct bc_child_guard guard;
+    bos_child_wait guard;
     pid_t pid = bc_fork_job (&guard, tmpfd);
     if (pid == 0) {
         /* Queue letters after a run at a lower priority, two steps each. */
@@ -1009,7 +977,7 @@ bc_run_at_job (const char *path, const char *id, char queue)
     }
     if (pid > 0) {
         (void) bc_wait_child (pid);
-        bc_child_guard_parent_end (&guard);
+        bos_child_wait_end (&guard);
     }
     struct bc_env_var mailto = { (char *) "MAILTO", mail < 0 ? (char *) "" : to };
     struct bc_file_env env = { &mailto, mail < 0 || *to };

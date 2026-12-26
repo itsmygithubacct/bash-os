@@ -37,21 +37,14 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "child-wait.h"
+#include "hex.h"
 #include "utility-signal.h"
 
 /* Genuine RFC 6238 secrets are small (keygen emits 20 bytes). Keep a
  * generous decoded-key ceiling so pathological argv input is rejected before
  * decoder/HMAC allocations grow without bound. */
 #define BT_MAX_SECRET_BYTES 8192U
-
-static int
-bt_hexval (int c)
-{
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1;
-}
 
 static void
 bt_to_hex (const unsigned char *buf, size_t n, char *out)
@@ -73,7 +66,7 @@ bt_unhex (const char *hex, unsigned char *out, size_t outsz)
   for (const char *p = hex; *p; p++)
     {
       if (isspace ((unsigned char) *p)) continue;
-      int v = bt_hexval ((unsigned char) *p);
+      int v = bos_hex_value ((unsigned char) *p);
       if (v < 0) return -1;
       if (hi < 0) { hi = v; continue; }
       if (o >= outsz) return -1;
@@ -195,44 +188,6 @@ bt_alg_uri (const char *alg)
   return "SHA1";
 }
 
-struct bt_child_guard {
-  struct sigaction old_chld;
-  sigset_t oldmask;
-};
-
-static int
-bt_child_guard_begin (struct bt_child_guard *g)
-{
-  struct sigaction dfl;
-  sigset_t block;
-  memset (&dfl, 0, sizeof dfl);
-  dfl.sa_handler = SIG_DFL;
-  sigemptyset (&dfl.sa_mask);
-  if (sigaction (SIGCHLD, &dfl, &g->old_chld) < 0)
-    return -1;
-  sigemptyset (&block);
-  sigaddset (&block, SIGCHLD);
-  if (sigprocmask (SIG_BLOCK, &block, &g->oldmask) < 0)
-    {
-      sigaction (SIGCHLD, &g->old_chld, NULL);
-      return -1;
-    }
-  return 0;
-}
-
-static void
-bt_child_guard_parent_end (struct bt_child_guard *g)
-{
-  sigprocmask (SIG_SETMASK, &g->oldmask, NULL);
-  sigaction (SIGCHLD, &g->old_chld, NULL);
-}
-
-static void
-bt_child_guard_child_end (struct bt_child_guard *g)
-{
-  sigprocmask (SIG_SETMASK, &g->oldmask, NULL);
-}
-
 static int
 bt_hmac_hex_via_bashcrypto (const char *alg, const unsigned char *key,
                             size_t key_len, uint64_t counter,
@@ -295,8 +250,8 @@ bt_hmac_hex_via_bashcrypto (const char *alg, const unsigned char *key,
       return -1;
     }
 
-  struct bt_child_guard guard;
-  if (bt_child_guard_begin (&guard) < 0)
+  bos_child_wait guard;
+  if (bos_child_wait_begin (&guard) < 0)
     {
       builtin_error ("SIGCHLD guard: %s", strerror (errno));
       close (p[0]);
@@ -310,7 +265,7 @@ bt_hmac_hex_via_bashcrypto (const char *alg, const unsigned char *key,
   if (pid < 0)
     {
       builtin_error ("fork crypto: %s", strerror (errno));
-      bt_child_guard_parent_end (&guard);
+      bos_child_wait_end (&guard);
       close (p[0]);
       close (p[1]);
       unlink (path);
@@ -319,7 +274,7 @@ bt_hmac_hex_via_bashcrypto (const char *alg, const unsigned char *key,
     }
   if (pid == 0)
     {
-      bt_child_guard_child_end (&guard);
+      bos_child_wait_child (&guard);
       close (p[0]);
       if (dup2 (p[1], STDOUT_FILENO) < 0)
         _exit (127);
@@ -354,7 +309,7 @@ bt_hmac_hex_via_bashcrypto (const char *alg, const unsigned char *key,
   pid_t w;
   while ((w = bos_waitpid (pid, &status, 0)) < 0 && errno == EINTR)
     ;
-  bt_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
   unlink (path);
   if (key_hex != key_hex_stack) free (key_hex);
   if (w < 0)
@@ -656,8 +611,8 @@ bt_uri_pct_decode (char *s)
     {
       if (*r == '%' && r[1] && r[2])
         {
-          int hi = bt_hexval ((unsigned char) r[1]);
-          int lo = bt_hexval ((unsigned char) r[2]);
+          int hi = bos_hex_value ((unsigned char) r[1]);
+          int lo = bos_hex_value ((unsigned char) r[2]);
           if (hi >= 0 && lo >= 0)
             { *w++ = (char) ((hi << 4) | lo); r += 3; continue; }
         }

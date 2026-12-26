@@ -89,6 +89,7 @@
 #include <elf.h>
 
 #include "loadables.h"
+#include "child-wait.h"
 
 #define BASHSTRACE_VERSION "0.6 (x86_64/aarch64 ~50-syscall subset, common flag decoders, attach threads)"
 
@@ -930,44 +931,13 @@ bs_syscall_name(int nr, char *buf, size_t bufsz)
     return buf;
 }
 
-struct bs_child_guard {
-    struct sigaction old_chld;
-    sigset_t oldmask;
-};
-
-static int
-bs_child_guard_begin(struct bs_child_guard *g)
-{
-    struct sigaction dfl;
-    sigset_t block;
-    memset(&dfl, 0, sizeof dfl);
-    dfl.sa_handler = SIG_DFL;
-    sigemptyset(&dfl.sa_mask);
-    if (sigaction(SIGCHLD, &dfl, &g->old_chld) < 0)
-        return -1;
-    sigemptyset(&block);
-    sigaddset(&block, SIGCHLD);
-    if (sigprocmask(SIG_BLOCK, &block, &g->oldmask) < 0) {
-        sigaction(SIGCHLD, &g->old_chld, NULL);
-        return -1;
-    }
-    return 0;
-}
-
 static void
-bs_child_guard_parent_end(struct bs_child_guard *g)
+bs_child_wait_end(bos_child_wait *g)
 {
-    sigaction(SIGCHLD, &g->old_chld, NULL);
-    sigprocmask(SIG_SETMASK, &g->oldmask, NULL);
+    bos_child_wait_end(g);
     /* The tracer took the SIGCHLD notices; let the shell look at its
      * own jobs, which may have finished meanwhile. */
     raise(SIGCHLD);
-}
-
-static void
-bs_child_guard_child_end(struct bs_child_guard *g)
-{
-    sigprocmask(SIG_SETMASK, &g->oldmask, NULL);
 }
 
 static int
@@ -1403,19 +1373,19 @@ bs_trace_loop(struct bs_state *st, pid_t root, int attached_root)
 static int
 bs_run_exec(struct bs_state *st, char **argv)
 {
-    struct bs_child_guard guard;
-    if (bs_child_guard_begin(&guard) < 0) {
+    bos_child_wait guard;
+    if (bos_child_wait_begin(&guard) < 0) {
         builtin_error("SIGCHLD guard: %s", strerror(errno));
         return EXECUTION_FAILURE;
     }
     pid_t child = fork();
     if (child < 0) {
-        bs_child_guard_parent_end(&guard);
+        bs_child_wait_end(&guard);
         builtin_error("fork: %s", strerror(errno));
         return EXECUTION_FAILURE;
     }
     if (child == 0) {
-        bs_child_guard_child_end(&guard);
+        bos_child_wait_child(&guard);
         /* Tracee. */
         if (ptrace(PTRACE_TRACEME, 0, NULL, NULL) < 0) {
             fprintf(stderr, "strace: PTRACE_TRACEME: %s\n", strerror(errno));
@@ -1432,12 +1402,12 @@ bs_run_exec(struct bs_state *st, char **argv)
     int status;
     while (waitpid(child, &status, 0) < 0) {
         if (errno == EINTR) continue;
-        bs_child_guard_parent_end(&guard);
+        bs_child_wait_end(&guard);
         builtin_error("waitpid: %s", strerror(errno));
         return EXECUTION_FAILURE;
     }
     if (!WIFSTOPPED(status)) {
-        bs_child_guard_parent_end(&guard);
+        bs_child_wait_end(&guard);
         builtin_error("child did not stop as expected (status=0x%x)", status);
         return EXECUTION_FAILURE;
     }
@@ -1446,17 +1416,17 @@ bs_run_exec(struct bs_state *st, char **argv)
         kill(child, SIGKILL);
         while (waitpid(child, NULL, 0) < 0 && errno == EINTR)
             ;
-        bs_child_guard_parent_end(&guard);
+        bs_child_wait_end(&guard);
         return EXECUTION_FAILURE;
     }
     if (ptrace(PTRACE_SYSCALL, child, NULL, NULL) < 0) {
-        bs_child_guard_parent_end(&guard);
+        bs_child_wait_end(&guard);
         builtin_error("PTRACE_SYSCALL kick: %s", strerror(errno));
         return EXECUTION_FAILURE;
     }
 
     int exit_code = bs_trace_loop(st, child, 0);
-    bs_child_guard_parent_end(&guard);
+    bs_child_wait_end(&guard);
     return exit_code;
 }
 
@@ -1475,8 +1445,8 @@ bs_run_attach(struct bs_state *st, pid_t pid)
     bs_stop_sig = 0;
     /* As on the exec path, keep bash's SIGCHLD handler from reaping a
        tracee's attach SIGSTOP or a new child's first stop. */
-    struct bs_child_guard guard;
-    if (bs_child_guard_begin(&guard) < 0) {
+    bos_child_wait guard;
+    if (bos_child_wait_begin(&guard) < 0) {
         builtin_error("SIGCHLD guard: %s", strerror(errno));
         return EXECUTION_FAILURE;
     }
@@ -1486,7 +1456,7 @@ bs_run_attach(struct bs_state *st, pid_t pid)
 #define BS_ATTACH_RETURN(_rc) do {                 \
         sigaction(SIGINT, &old_int, NULL);         \
         sigaction(SIGTERM, &old_term, NULL);       \
-        bs_child_guard_parent_end(&guard);         \
+        bs_child_wait_end(&guard);         \
         return (_rc);                              \
     } while (0)
 

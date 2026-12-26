@@ -47,6 +47,7 @@
 #include <strings.h>
 
 #include "loadables.h"
+#include "child-wait.h"
 #include "utility-signal.h"
 #if defined (__has_include)
 # if __has_include ("_libssh_libssh.h")
@@ -180,36 +181,6 @@ typedef struct {
   int in_end;                   /* nothing comes behind it; 2: nobody reads */
 } bssh_mux_client;
 #endif
-
-struct bssh_child_guard {
-  struct sigaction old_action;
-  sigset_t old_mask;
-};
-
-static void bssh_child_guard_begin (struct bssh_child_guard *g)
-{
-  struct sigaction chld_dfl;
-  memset (&chld_dfl, 0, sizeof chld_dfl);
-  chld_dfl.sa_handler = SIG_DFL;
-  sigemptyset (&chld_dfl.sa_mask);
-  sigaction (SIGCHLD, &chld_dfl, &g->old_action);
-
-  sigset_t chld_set;
-  sigemptyset (&chld_set);
-  sigaddset (&chld_set, SIGCHLD);
-  sigprocmask (SIG_BLOCK, &chld_set, &g->old_mask);
-}
-
-static void bssh_child_guard_parent_end (struct bssh_child_guard *g)
-{
-  sigprocmask (SIG_SETMASK, &g->old_mask, NULL);
-  sigaction (SIGCHLD, &g->old_action, NULL);
-}
-
-static void bssh_child_guard_child_end (struct bssh_child_guard *g)
-{
-  sigprocmask (SIG_SETMASK, &g->old_mask, NULL);
-}
 
 /* bash hands a loadable one buffer for a variable set for a single command
    (VAR=x ssh ...) and frees it when the next one is asked for, so a value has
@@ -424,13 +395,13 @@ static int run_local (const char *cmd, const char *infile, bssh_sink sinks[2])
 {
   int op[2], ep[2];
   if (pipe (op) < 0 || pipe (ep) < 0) return -1;
-  struct bssh_child_guard guard;
-  bssh_child_guard_begin (&guard);
+  bos_child_wait guard;
+  bos_child_wait_begin (&guard);
   pid_t pid = fork ();
-  if (pid < 0) { bssh_child_guard_parent_end (&guard); return -1; }
+  if (pid < 0) { bos_child_wait_end (&guard); return -1; }
   if (pid == 0)
     {
-      bssh_child_guard_child_end (&guard);
+      bos_child_wait_child (&guard);
       close (op[0]); close (ep[0]);
       if (infile)
         {
@@ -453,7 +424,7 @@ static int run_local (const char *cmd, const char *infile, bssh_sink sinks[2])
   int st = 0;
   pid_t w;
   while ((w = bos_waitpid (pid, &st, 0)) < 0 && errno == EINTR) ;
-  bssh_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
   if (w == pid && WIFEXITED (st)) return WEXITSTATUS (st);
   if (w == pid && WIFSIGNALED (st)) return 128 + WTERMSIG (st);
   return 127;
@@ -817,11 +788,11 @@ static int libssh_connect_session (const char *host, const char *port,
           ssh_free (session); return -1; }
     }
 
-  struct bssh_child_guard guard;
-  bssh_child_guard_begin (&guard);
+  bos_child_wait guard;
+  bos_child_wait_begin (&guard);
   if (ssh_connect (session) != SSH_OK)
     {
-      bssh_child_guard_parent_end (&guard);
+      bos_child_wait_end (&guard);
       goto fail;
     }
 
@@ -855,7 +826,7 @@ static int libssh_connect_session (const char *host, const char *port,
     }
   if (kh_reject)
     {
-      bssh_child_guard_parent_end (&guard);
+      bos_child_wait_end (&guard);
       builtin_error ("libssh: %s for %s: %s", kh_why, host, ssh_get_error (session));
       ssh_disconnect (session);
       ssh_free (session);
@@ -889,7 +860,7 @@ static int libssh_connect_session (const char *host, const char *port,
       rc = ssh_pki_import_privkey_file (key, NULL, NULL, NULL, &auth_key);
       if (rc != SSH_OK)
         {
-          bssh_child_guard_parent_end (&guard);
+          bos_child_wait_end (&guard);
           builtin_error ("libssh: could not read identity %s: %s",
                          key, ssh_get_error (session));
           ssh_disconnect (session);
@@ -902,7 +873,7 @@ static int libssh_connect_session (const char *host, const char *port,
     }
   else
     rc = ssh_userauth_publickey_auto (session, NULL, NULL);
-  bssh_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
   if (rc != SSH_AUTH_SUCCESS)
     {
       builtin_error ("libssh: public-key authentication failed for %s: rc=%d %s",
@@ -1908,24 +1879,24 @@ static int bssh_forward_spawn_local (const ssh_handle *h, const char *spec)
   if (lfd < 0)
     return -1;
 
-  struct bssh_child_guard guard;
-  bssh_child_guard_begin (&guard);
+  bos_child_wait guard;
+  bos_child_wait_begin (&guard);
   pid_t pid = fork ();
   if (pid < 0)
     {
-      bssh_child_guard_parent_end (&guard);
+      bos_child_wait_end (&guard);
       close (lfd);
       builtin_error ("forward: fork: %s", strerror (errno));
       return -1;
     }
   if (pid == 0)
     {
-      bssh_child_guard_child_end (&guard);
+      bos_child_wait_child (&guard);
       int rc = libssh_forward_local_loop (h, lfd, parts);
       _exit (rc == 0 ? 0 : 1);
     }
   close (lfd);
-  bssh_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
   slot->used = 1;
   slot->id = bssh_next_forward_id++;
   if (bssh_next_forward_id <= 0) bssh_next_forward_id = 1;
@@ -1953,18 +1924,18 @@ static int bssh_forward_spawn_remote (const ssh_handle *h, const char *spec)
   if (!slot)
     { builtin_error ("forward: registry full"); return -1; }
 
-  struct bssh_child_guard guard;
-  bssh_child_guard_begin (&guard);
+  bos_child_wait guard;
+  bos_child_wait_begin (&guard);
   pid_t pid = fork ();
   if (pid < 0)
-    { bssh_child_guard_parent_end (&guard); builtin_error ("forward: fork: %s", strerror (errno)); return -1; }
+    { bos_child_wait_end (&guard); builtin_error ("forward: fork: %s", strerror (errno)); return -1; }
   if (pid == 0)
     {
-      bssh_child_guard_child_end (&guard);
+      bos_child_wait_child (&guard);
       int rc = libssh_forward_remote_loop (h, spec);
       _exit (rc == 0 ? 0 : 1);
     }
-  bssh_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
   slot->used = 1;
   slot->id = bssh_next_forward_id++;
   if (bssh_next_forward_id <= 0) bssh_next_forward_id = 1;
@@ -3115,14 +3086,14 @@ static int run_openssh (const ssh_handle *h, const char *cmd, const char *infile
   int stfd = mkstemp (stpath);
   if (stfd >= 0)
     close (stfd);
-  struct bssh_child_guard guard;
-  bssh_child_guard_begin (&guard);
+  bos_child_wait guard;
+  bos_child_wait_begin (&guard);
   pid_t pid = fork ();
   if (pid < 0)
-    { bssh_child_guard_parent_end (&guard); if (stfd >= 0) unlink (stpath); return -1; }
+    { bos_child_wait_end (&guard); if (stfd >= 0) unlink (stpath); return -1; }
   if (pid == 0)
     {
-      bssh_child_guard_child_end (&guard);
+      bos_child_wait_child (&guard);
       close (op[0]); close (ep[0]);
       if (infile)
         {
@@ -3179,7 +3150,7 @@ static int run_openssh (const ssh_handle *h, const char *cmd, const char *infile
     kill (pid, SIGTERM);
   int st = 0;
   while (bos_waitpid (pid, &st, 0) < 0 && errno == EINTR) ;
-  bssh_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
   int file_rc = -1;
   FILE *sf = fopen (stpath, "r");
   if (sf)
@@ -4252,12 +4223,12 @@ static int master_cmd (WORD_LIST *args)
     }
 
   {
-    struct bssh_child_guard guard;
-    bssh_child_guard_begin (&guard);
+    bos_child_wait guard;
+    bos_child_wait_begin (&guard);
     pid_t pid = fork ();
     if (pid < 0)
       {
-        bssh_child_guard_parent_end (&guard);
+        bos_child_wait_end (&guard);
         builtin_error ("master: fork: %s", strerror (errno));
         close (pfd[0]); close (pfd[1]);
         close (lfd);
@@ -4268,7 +4239,7 @@ static int master_cmd (WORD_LIST *args)
       {
         /* intermediate child: detach the daemon (double fork → no zombie
            in the calling shell; setsid → no controlling tty). */
-        bssh_child_guard_child_end (&guard);
+        bos_child_wait_child (&guard);
         signal (SIGTERM, SIG_DFL);
         signal (SIGINT, SIG_DFL);
         setsid ();
@@ -4326,7 +4297,7 @@ static int master_cmd (WORD_LIST *args)
     lfd = -1;
     while (waitpid (pid, NULL, 0) < 0 && errno == EINTR)
       ;
-    bssh_child_guard_parent_end (&guard);
+    bos_child_wait_end (&guard);
   }
   {
     char b = 0;

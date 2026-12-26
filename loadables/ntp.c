@@ -87,6 +87,7 @@
 #endif
 
 #include "loadables.h"
+#include "hex.h"
 #include "_bashcrypto_aead.h"
 #include "_mbedtls_hmac.h"
 
@@ -2616,15 +2617,6 @@ bntp_serve_encode_leap_fixture (const char *leapfile, int strict_leap,
 }
 
 static int
-bntp_hex_value (int c)
-{
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1;
-}
-
-static int
 bntp_key_parse_secret (const char *s, unsigned char *out, size_t *out_len)
 {
   const char *p = s;
@@ -2636,7 +2628,7 @@ bntp_key_parse_secret (const char *s, unsigned char *out, size_t *out_len)
     {
       hex = 1;
       for (size_t i = 0; i < len; i++)
-        if (bntp_hex_value ((unsigned char) s[i]) < 0)
+        if (bos_hex_value ((unsigned char) s[i]) < 0)
           { hex = 0; break; }
     }
   if (hex)
@@ -2645,8 +2637,8 @@ bntp_key_parse_secret (const char *s, unsigned char *out, size_t *out_len)
         return -1;
       for (size_t i = 0; i < len / 2; i++)
         {
-          int hi = bntp_hex_value ((unsigned char) p[i * 2]);
-          int lo = bntp_hex_value ((unsigned char) p[i * 2 + 1]);
+          int hi = bos_hex_value ((unsigned char) p[i * 2]);
+          int lo = bos_hex_value ((unsigned char) p[i * 2 + 1]);
           if (hi < 0 || lo < 0)
             return -1;
           out[i] = (unsigned char) ((hi << 4) | lo);

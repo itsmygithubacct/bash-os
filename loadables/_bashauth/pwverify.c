@@ -7,6 +7,7 @@
 
 #include "_bashauth_pwverify.h"
 #include "_bashos_authcrypto_argon2id.h"
+#include "hex.h"
 
 typedef struct {
   unsigned int m, t, p;
@@ -25,15 +26,6 @@ bashos_pw_wipe (void *p, size_t n)
 }
 
 static int
-bashos_pw_hexval (int c)
-{
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1;
-}
-
-static int
 bashos_pw_unhex (const char *hex, unsigned char *out, size_t outsz)
 {
   size_t o = 0;
@@ -41,7 +33,7 @@ bashos_pw_unhex (const char *hex, unsigned char *out, size_t outsz)
 
   for (const char *p = hex; *p; p++)
     {
-      int v = bashos_pw_hexval ((unsigned char) *p);
+      int v = bos_hex_value ((unsigned char) *p);
       if (v < 0) return -1;
       if (hi < 0) { hi = v; continue; }
       if (o >= outsz) return -1;

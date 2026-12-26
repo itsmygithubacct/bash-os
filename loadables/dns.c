@@ -134,6 +134,9 @@
 #include <dirent.h>
 
 #include "loadables.h"
+#include "base64.h"
+#include "child-wait.h"
+#include "hex.h"
 #include "command-run.h"
 #include "_mbedtls_ssl.h"
 #include "_mbedtls_x509_crt.h"
@@ -342,47 +345,14 @@ bd_env (const char *name)
   return slot[i].value;
 }
 
-struct bd_child_guard {
-  struct sigaction old_chld;
-  sigset_t oldmask;
-};
-
-static int
-bd_child_guard_begin (struct bd_child_guard *g)
-{
-  struct sigaction dfl;
-  sigset_t block;
-  memset (&dfl, 0, sizeof dfl);
-  dfl.sa_handler = SIG_DFL;
-  sigemptyset (&dfl.sa_mask);
-  if (sigaction (SIGCHLD, &dfl, &g->old_chld) < 0)
-    return -1;
-  sigemptyset (&block);
-  sigaddset (&block, SIGCHLD);
-  if (sigprocmask (SIG_BLOCK, &block, &g->oldmask) < 0)
-    {
-      sigaction (SIGCHLD, &g->old_chld, NULL);
-      return -1;
-    }
-  return 0;
-}
-
+/* In the child of a fork. Bash refreshes the C environ (its export_env) only
+   when it next runs an external command. Until then a child exec'd after
+   `export PATH=...` searches the old PATH and passes the old environment, so a
+   transport stub could not find its commands or see BASHDNS_* settings. */
 static void
-bd_child_guard_parent_end (struct bd_child_guard *g)
+bd_child_start (const bos_child_wait *guard)
 {
-  sigprocmask (SIG_SETMASK, &g->oldmask, NULL);
-  sigaction (SIGCHLD, &g->old_chld, NULL);
-}
-
-static void
-bd_child_guard_child_end (struct bd_child_guard *g)
-{
-  sigprocmask (SIG_SETMASK, &g->oldmask, NULL);
-  /* Bash refreshes the C environ (its export_env) only when it next runs an
-     external command. Until then a child exec'd after `export PATH=...`
-     searches the old PATH and passes the old environment, so a transport
-     stub could not find its commands or see BASHDNS_* settings. Every child
-     of this builtin starts here. */
+  bos_child_wait_child (guard);
   maybe_make_export_env ();
 }
 
@@ -1109,15 +1079,6 @@ bd_valid_hostname (const char *s)
 /* ---- hex / base64 decoders + name canonicalisation ---------------- */
 
 static int
-bd_hexval (int c)
-{
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1;
-}
-
-static int
 bd_unhex (const char *s, unsigned char *out, size_t out_sz, size_t *out_len)
 {
   size_t n = 0;
@@ -1130,8 +1091,8 @@ bd_unhex (const char *s, unsigned char *out, size_t out_sz, size_t *out_len)
          correct hashes. */
       while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') s++;
       if (!*s) break;
-      int hi = bd_hexval ((unsigned char) s[0]);
-      int lo = s[1] ? bd_hexval ((unsigned char) s[1]) : -1;
+      int hi = bos_hex_value ((unsigned char) s[0]);
+      int lo = s[1] ? bos_hex_value ((unsigned char) s[1]) : -1;
       if (hi < 0 || lo < 0) return -1;
       if (n >= out_sz) return -1;
       out[n++] = (unsigned char) ((hi << 4) | lo);
@@ -1139,17 +1100,6 @@ bd_unhex (const char *s, unsigned char *out, size_t out_sz, size_t *out_len)
     }
   *out_len = n;
   return 0;
-}
-
-static int
-bd_b64val (int c)
-{
-  if (c >= 'A' && c <= 'Z') return c - 'A';
-  if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-  if (c >= '0' && c <= '9') return c - '0' + 52;
-  if (c == '+') return 62;
-  if (c == '/') return 63;
-  return -1;
 }
 
 static int
@@ -1163,7 +1113,7 @@ bd_unb64 (const char *s, unsigned char *out, size_t out_sz, size_t *out_len)
       unsigned char c = (unsigned char) *s;
       if (c == ' ' || c == '\t' || c == '\n' || c == '\r') continue;
       if (c == '=') break;
-      int v = bd_b64val (c);
+      int v = bos_base64_value (c, 0);
       if (v < 0) return -1;
       acc = (acc << 6) | (uint32_t) v;
       bits += 6;
@@ -1666,25 +1616,8 @@ typedef struct {
 static int
 bd_b64_to_buf (const unsigned char *in, size_t n, char *out, size_t out_sz)
 {
-  static const char *a =
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  size_t need = ((n + 2) / 3) * 4 + 1;
-  if (need > out_sz) return -1;
-  size_t i = 0, o = 0;
-  for (; i + 3 <= n; i += 3)
-    { uint32_t v = (in[i] << 16) | (in[i+1] << 8) | in[i+2];
-      out[o++] = a[(v>>18)&63]; out[o++] = a[(v>>12)&63];
-      out[o++] = a[(v>>6)&63];  out[o++] = a[v&63]; }
-  if (n - i == 1)
-    { uint32_t v = in[i] << 16;
-      out[o++] = a[(v>>18)&63]; out[o++] = a[(v>>12)&63];
-      out[o++] = '='; out[o++] = '='; }
-  else if (n - i == 2)
-    { uint32_t v = (in[i] << 16) | (in[i+1] << 8);
-      out[o++] = a[(v>>18)&63]; out[o++] = a[(v>>12)&63];
-      out[o++] = a[(v>>6)&63];  out[o++] = '='; }
-  out[o] = '\0';
-  return (int) o;
+  if (((n + 2) / 3) * 4 + 1 > out_sz) return -1;
+  return (int) bos_base64_encode (in, n, out, bos_base64_letters, 1);
 }
 
 /* Render a bd_trust_t DNSKEY as a master-file-style line into buf:
@@ -2610,8 +2543,8 @@ bd_query_dot (const unsigned char *query, size_t qlen, const char *dot_host,
     { close (pin[0]); close (pin[1]);
       builtin_error ("dot: pipe: %s", strerror (errno)); return -1; }
 
-  struct bd_child_guard guard;
-  if (bd_child_guard_begin (&guard) < 0)
+  bos_child_wait guard;
+  if (bos_child_wait_begin (&guard) < 0)
     {
       builtin_error ("dot: SIGCHLD guard: %s", strerror (errno));
       close (pin[0]); close (pin[1]); close (pout[0]); close (pout[1]);
@@ -2622,10 +2555,10 @@ bd_query_dot (const unsigned char *query, size_t qlen, const char *dot_host,
   if (pid < 0)
     { builtin_error ("dot: fork: %s", strerror (errno));
       close (pin[0]); close (pin[1]); close (pout[0]); close (pout[1]);
-      bd_child_guard_parent_end (&guard); return -1; }
+      bos_child_wait_end (&guard); return -1; }
   if (pid == 0)
     {
-      bd_child_guard_child_end (&guard);
+      bd_child_start (&guard);
       close (pin[1]); close (pout[0]);
       if (dup2 (pin[0], 0) < 0) _exit (127);
       if (dup2 (pout[1], 1) < 0) _exit (127);
@@ -2715,7 +2648,7 @@ bd_query_dot (const unsigned char *query, size_t qlen, const char *dot_host,
         wp = waitpid (pid, &st, 0);
       } while (wp < 0 && errno == EINTR);
     }
-  bd_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
 
   if (wp < 0)
     { builtin_error ("dot: waitpid: %s", strerror (errno)); return -1; }
@@ -2780,17 +2713,6 @@ bd_doh_url_valid (const char *url)
 }
 
 static int
-bd_b64urlval (int c)
-{
-  if (c >= 'A' && c <= 'Z') return c - 'A';
-  if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-  if (c >= '0' && c <= '9') return c - '0' + 52;
-  if (c == '-') return 62;
-  if (c == '_') return 63;
-  return -1;
-}
-
-static int
 bd_unb64url (const char *s, size_t slen, unsigned char *out, size_t out_sz,
              size_t *out_len)
 {
@@ -2809,7 +2731,7 @@ bd_unb64url (const char *s, size_t slen, unsigned char *out, size_t out_sz,
           continue;
         }
       if (saw_pad) return -1;
-      int v = bd_b64urlval (c);
+      int v = bos_base64_value (c, 1);
       if (v < 0) return -1;
       significant++;
       acc = (acc << 6) | (uint32_t) v;
@@ -2837,8 +2759,8 @@ bd_pct_decode (const char *s, size_t slen, char *out, size_t out_sz,
       if (c == '%')
         {
           if (i + 2 >= slen) return -1;
-          int hi = bd_hexval ((unsigned char) s[i + 1]);
-          int lo = bd_hexval ((unsigned char) s[i + 2]);
+          int hi = bos_hex_value ((unsigned char) s[i + 1]);
+          int lo = bos_hex_value ((unsigned char) s[i + 2]);
           if (hi < 0 || lo < 0) return -1;
           c = (unsigned char) ((hi << 4) | lo);
           i += 2;
@@ -3004,8 +2926,8 @@ bd_dot_accept_filter (const unsigned char *in, size_t in_len,
   if (pipe (pout) < 0)
     { close (pin[0]); close (pin[1]); return -1; }
 
-  struct bd_child_guard guard;
-  if (bd_child_guard_begin (&guard) < 0)
+  bos_child_wait guard;
+  if (bos_child_wait_begin (&guard) < 0)
     {
       close (pin[0]); close (pin[1]); close (pout[0]); close (pout[1]);
       return -1;
@@ -3014,13 +2936,13 @@ bd_dot_accept_filter (const unsigned char *in, size_t in_len,
   pid_t pid = fork ();
   if (pid < 0)
     {
-      bd_child_guard_parent_end (&guard);
+      bos_child_wait_end (&guard);
       close (pin[0]); close (pin[1]); close (pout[0]); close (pout[1]);
       return -1;
     }
   if (pid == 0)
     {
-      bd_child_guard_child_end (&guard);
+      bd_child_start (&guard);
       close (pin[1]); close (pout[0]);
       if (dup2 (pin[0], 0) < 0) _exit (127);
       if (dup2 (pout[1], 1) < 0) _exit (127);
@@ -3048,7 +2970,7 @@ bd_dot_accept_filter (const unsigned char *in, size_t in_len,
   do {
     wp = waitpid (pid, &st, 0);
   } while (wp < 0 && errno == EINTR);
-  bd_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
 
   if (wp < 0) return -1;
   if (!WIFEXITED (st) || WEXITSTATUS (st) != 0) return -3;
@@ -3072,8 +2994,8 @@ bd_query_doh (const unsigned char *query, size_t qlen, const char *url,
     { close (pin[0]); close (pin[1]);
       builtin_error ("doh: pipe: %s", strerror (errno)); return -1; }
 
-  struct bd_child_guard guard;
-  if (bd_child_guard_begin (&guard) < 0)
+  bos_child_wait guard;
+  if (bos_child_wait_begin (&guard) < 0)
     {
       builtin_error ("doh: SIGCHLD guard: %s", strerror (errno));
       close (pin[0]); close (pin[1]); close (pout[0]); close (pout[1]);
@@ -3084,10 +3006,10 @@ bd_query_doh (const unsigned char *query, size_t qlen, const char *url,
   if (pid < 0)
     { builtin_error ("doh: fork: %s", strerror (errno));
       close (pin[0]); close (pin[1]); close (pout[0]); close (pout[1]);
-      bd_child_guard_parent_end (&guard); return -1; }
+      bos_child_wait_end (&guard); return -1; }
   if (pid == 0)
     {
-      bd_child_guard_child_end (&guard);
+      bd_child_start (&guard);
       close (pin[1]); close (pout[0]);
       if (dup2 (pin[0], 0) < 0) _exit (127);
       if (dup2 (pout[1], 1) < 0) _exit (127);
@@ -3153,7 +3075,7 @@ bd_query_doh (const unsigned char *query, size_t qlen, const char *url,
         wp = waitpid (pid, &st, 0);
       } while (wp < 0 && errno == EINTR);
     }
-  bd_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
 
   if (wp < 0)
     { builtin_error ("doh: waitpid: %s", strerror (errno)); return -1; }
@@ -4162,17 +4084,17 @@ bd_run_verifier (char *const argv[], const unsigned char *msg, size_t msg_len)
 
   int p[2];
   if (pipe (p) < 0) { builtin_warning ("validate: pipe: %s", strerror (errno)); return -1; }
-  struct bd_child_guard guard;
-  if (bd_child_guard_begin (&guard) < 0)
+  bos_child_wait guard;
+  if (bos_child_wait_begin (&guard) < 0)
     { close (p[0]); close (p[1]); return -1; }
   pid_t pid = fork ();
   if (pid < 0)
     { builtin_warning ("validate: fork: %s", strerror (errno));
-      bd_child_guard_parent_end (&guard);
+      bos_child_wait_end (&guard);
       close (p[0]); close (p[1]); return -1; }
   if (pid == 0)
     {
-      bd_child_guard_child_end (&guard);
+      bd_child_start (&guard);
       close (p[1]);
       if (dup2 (p[0], 0) < 0) _exit (127);
       close (p[0]);
@@ -4206,13 +4128,13 @@ bd_run_verifier (char *const argv[], const unsigned char *msg, size_t msg_len)
     { builtin_warning ("validate: write to verifier: %s", strerror (errno));
       close (p[1]);
       int st; while (waitpid (pid, &st, 0) < 0 && errno == EINTR) ;
-      bd_child_guard_parent_end (&guard);
+      bos_child_wait_end (&guard);
       return -1; }
   close (p[1]);
   int st = 0;
   int wrc;
   while ((wrc = waitpid (pid, &st, 0)) < 0 && errno == EINTR) ;
-  bd_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
   if (wrc < 0) return -1;
   if (!WIFEXITED (st)) return -1;
   return WEXITSTATUS (st) == 0 ? 0 : -1;
@@ -4354,17 +4276,17 @@ bd_run_hash_match (const char *hashverb,
   int p[2]; int q[2];
   if (pipe (p) < 0) return -1;
   if (pipe (q) < 0) { close (p[0]); close (p[1]); return -1; }
-  struct bd_child_guard guard;
-  if (bd_child_guard_begin (&guard) < 0)
+  bos_child_wait guard;
+  if (bos_child_wait_begin (&guard) < 0)
     { close (p[0]); close (p[1]); close (q[0]); close (q[1]); return -1; }
   pid_t pid = fork ();
   if (pid < 0) {
-    bd_child_guard_parent_end (&guard);
+    bos_child_wait_end (&guard);
     close (p[0]); close (p[1]); close (q[0]); close (q[1]); return -1;
   }
   if (pid == 0)
     {
-      bd_child_guard_child_end (&guard);
+      bd_child_start (&guard);
       close (p[1]); close (q[0]);
       if (dup2 (p[0], 0) < 0) _exit (127);
       if (dup2 (q[1], 1) < 0) _exit (127);
@@ -4388,7 +4310,7 @@ bd_run_hash_match (const char *hashverb,
       int st;
       while (waitpid (pid, &st, 0) < 0 && errno == EINTR)
         ;
-      bd_child_guard_parent_end (&guard);
+      bos_child_wait_end (&guard);
       return -1;
     }
   close (p[1]);
@@ -4401,7 +4323,7 @@ bd_run_hash_match (const char *hashverb,
   hex[hexlen] = '\0';
   int st = 0; int wrc;
   while ((wrc = waitpid (pid, &st, 0)) < 0 && errno == EINTR) ;
-  bd_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
   if (wrc < 0) return -1;
   if (!WIFEXITED (st) || WEXITSTATUS (st) != 0) return -1;
   /* Strip whitespace, decode hex. */
@@ -4424,17 +4346,17 @@ bd_run_hash_bytes (const char *hashverb,
   int p[2]; int q[2];
   if (pipe (p) < 0) return -1;
   if (pipe (q) < 0) { close (p[0]); close (p[1]); return -1; }
-  struct bd_child_guard guard;
-  if (bd_child_guard_begin (&guard) < 0)
+  bos_child_wait guard;
+  if (bos_child_wait_begin (&guard) < 0)
     { close (p[0]); close (p[1]); close (q[0]); close (q[1]); return -1; }
   pid_t pid = fork ();
   if (pid < 0) {
-    bd_child_guard_parent_end (&guard);
+    bos_child_wait_end (&guard);
     close (p[0]); close (p[1]); close (q[0]); close (q[1]); return -1;
   }
   if (pid == 0)
     {
-      bd_child_guard_child_end (&guard);
+      bd_child_start (&guard);
       close (p[1]); close (q[0]);
       if (dup2 (p[0], 0) < 0) _exit (127);
       if (dup2 (q[1], 1) < 0) _exit (127);
@@ -4458,7 +4380,7 @@ bd_run_hash_bytes (const char *hashverb,
       int st;
       while (waitpid (pid, &st, 0) < 0 && errno == EINTR)
         ;
-      bd_child_guard_parent_end (&guard);
+      bos_child_wait_end (&guard);
       return -1;
     }
   close (p[1]);
@@ -4471,7 +4393,7 @@ bd_run_hash_bytes (const char *hashverb,
   hex[hexlen] = '\0';
   int st = 0; int wrc;
   while ((wrc = waitpid (pid, &st, 0)) < 0 && errno == EINTR) ;
-  bd_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
   if (wrc < 0) return -1;
   if (!WIFEXITED (st) || WEXITSTATUS (st) != 0) return -1;
   return bd_unhex (hex, out, out_sz, out_len);
@@ -7485,16 +7407,16 @@ sz_run_signer (char *const argv[], const unsigned char *msg, size_t msg_len,
   int p[2], q[2];
   if (pipe (p) < 0) return -1;
   if (pipe (q) < 0) { close (p[0]); close (p[1]); return -1; }
-  struct bd_child_guard guard;
-  if (bd_child_guard_begin (&guard) < 0)
+  bos_child_wait guard;
+  if (bos_child_wait_begin (&guard) < 0)
     { close (p[0]); close (p[1]); close (q[0]); close (q[1]); return -1; }
   pid_t pid = fork ();
   if (pid < 0)
-    { bd_child_guard_parent_end (&guard);
+    { bos_child_wait_end (&guard);
       close (p[0]); close (p[1]); close (q[0]); close (q[1]); return -1; }
   if (pid == 0)
     {
-      bd_child_guard_child_end (&guard);
+      bd_child_start (&guard);
       close (p[1]); close (q[0]);
       if (dup2 (p[0], 0) < 0) _exit (127);
       if (dup2 (q[1], 1) < 0) _exit (127);
@@ -7508,7 +7430,7 @@ sz_run_signer (char *const argv[], const unsigned char *msg, size_t msg_len,
   if (bd_write_all (p[1], msg, msg_len) < 0)
     { close (p[1]); close (q[0]); int st;
       while (waitpid (pid, &st, 0) < 0 && errno == EINTR) ;
-      bd_child_guard_parent_end (&guard); return -1; }
+      bos_child_wait_end (&guard); return -1; }
   close (p[1]);
   char hex[16384]; size_t hexlen = 0; ssize_t rn;
   while ((rn = read (q[0], hex + hexlen, sizeof hex - 1 - hexlen)) > 0)
@@ -7517,7 +7439,7 @@ sz_run_signer (char *const argv[], const unsigned char *msg, size_t msg_len,
   hex[hexlen] = '\0';
   int st = 0, wrc;
   while ((wrc = waitpid (pid, &st, 0)) < 0 && errno == EINTR) ;
-  bd_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
   if (wrc < 0 || !WIFEXITED (st) || WEXITSTATUS (st) != 0) return -1;
   return bd_unhex (hex, sig_out, sig_sz, sig_len);
 }
@@ -7690,18 +7612,23 @@ sz_type_bitmap (const uint16_t *types, int ntypes, unsigned char *out, size_t ou
 
 /* ---- master-file emission ------------------------------------------ */
 
+static int
+bda_fprint_b64 (FILE *f, const unsigned char *in, size_t n)
+{
+  char text[1025];
+  for (size_t part; n; in += part, n -= part)
+    {
+      part = n < 768 ? n : 768;
+      size_t size = bos_base64_encode (in, part, text, bos_base64_letters, 1);
+      if (fwrite (text, 1, size, f) != size) return -1;
+    }
+  return 0;
+}
+
 static void
 sz_emit_b64 (const unsigned char *in, size_t n)
 {
-  static const char *a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  size_t i = 0;
-  for (; i + 3 <= n; i += 3)
-    { uint32_t v = (in[i] << 16) | (in[i+1] << 8) | in[i+2];
-      putchar (a[(v>>18)&63]); putchar (a[(v>>12)&63]); putchar (a[(v>>6)&63]); putchar (a[v&63]); }
-  if (n - i == 1)
-    { uint32_t v = in[i] << 16; putchar (a[(v>>18)&63]); putchar (a[(v>>12)&63]); putchar ('='); putchar ('='); }
-  else if (n - i == 2)
-    { uint32_t v = (in[i] << 16) | (in[i+1] << 8); putchar (a[(v>>18)&63]); putchar (a[(v>>12)&63]); putchar (a[(v>>6)&63]); putchar ('='); }
+  bda_fprint_b64 (stdout, in, n);
 }
 
 /* Print one record's RDATA in master-file presentation form. Owner/
@@ -9944,19 +9871,19 @@ bd_tsig_hmac (const bd_tsig_key_t *key, const unsigned char *msg, size_t msg_len
   int p[2], q[2];
   if (pipe (p) < 0) return -1;
   if (pipe (q) < 0) { close (p[0]); close (p[1]); return -1; }
-  struct bd_child_guard guard;
-  if (bd_child_guard_begin (&guard) < 0)
+  bos_child_wait guard;
+  if (bos_child_wait_begin (&guard) < 0)
     { close (p[0]); close (p[1]); close (q[0]); close (q[1]); return -1; }
   pid_t pid = fork ();
   if (pid < 0)
     {
-      bd_child_guard_parent_end (&guard);
+      bos_child_wait_end (&guard);
       close (p[0]); close (p[1]); close (q[0]); close (q[1]);
       return -1;
     }
   if (pid == 0)
     {
-      bd_child_guard_child_end (&guard);
+      bd_child_start (&guard);
       close (p[1]); close (q[0]);
       if (dup2 (p[0], 0) < 0) _exit (127);
       if (dup2 (q[1], 1) < 0) _exit (127);
@@ -9978,7 +9905,7 @@ bd_tsig_hmac (const bd_tsig_key_t *key, const unsigned char *msg, size_t msg_len
       int st;
       while (waitpid (pid, &st, 0) < 0 && errno == EINTR)
         ;
-      bd_child_guard_parent_end (&guard);
+      bos_child_wait_end (&guard);
       return -1;
     }
   close (p[1]);
@@ -9991,7 +9918,7 @@ bd_tsig_hmac (const bd_tsig_key_t *key, const unsigned char *msg, size_t msg_len
   int st = 0, wrc;
   while ((wrc = waitpid (pid, &st, 0)) < 0 && errno == EINTR)
     ;
-  bd_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
   if (wrc < 0 || !WIFEXITED (st) || WEXITSTATUS (st) != 0) return -1;
   if (bd_unhex (hex, mac, mac_sz, mac_len) < 0) return -1;
   return (*mac_len == BD_TSIG_HMAC_SHA256_LEN) ? 0 : -1;
@@ -14261,40 +14188,6 @@ bda_fprint_decoded_name (FILE *f, const unsigned char *p, size_t n, size_t *off)
 }
 
 static int
-bda_fprint_b64 (FILE *f, const unsigned char *in, size_t n)
-{
-  static const char *a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  size_t i = 0;
-  for (; i + 3 <= n; i += 3)
-    {
-      uint32_t v = ((uint32_t) in[i] << 16) | ((uint32_t) in[i + 1] << 8) | in[i + 2];
-      if (fputc (a[(v >> 18) & 63], f) == EOF ||
-          fputc (a[(v >> 12) & 63], f) == EOF ||
-          fputc (a[(v >> 6) & 63], f) == EOF ||
-          fputc (a[v & 63], f) == EOF)
-        return -1;
-    }
-  if (n - i == 1)
-    {
-      uint32_t v = (uint32_t) in[i] << 16;
-      if (fputc (a[(v >> 18) & 63], f) == EOF ||
-          fputc (a[(v >> 12) & 63], f) == EOF ||
-          fputs ("==", f) == EOF)
-        return -1;
-    }
-  else if (n - i == 2)
-    {
-      uint32_t v = ((uint32_t) in[i] << 16) | ((uint32_t) in[i + 1] << 8);
-      if (fputc (a[(v >> 18) & 63], f) == EOF ||
-          fputc (a[(v >> 12) & 63], f) == EOF ||
-          fputc (a[(v >> 6) & 63], f) == EOF ||
-          fputc ('=', f) == EOF)
-        return -1;
-    }
-  return 0;
-}
-
-static int
 bda_fprint_hex (FILE *f, const unsigned char *p, size_t n)
 {
   for (size_t i = 0; i < n; i++)
@@ -16849,7 +16742,7 @@ bd_hex_payload_len (const char *hex, size_t *out_len)
     {
       unsigned char c = (unsigned char) *p;
       if (c == ' ' || c == '\t' || c == '\n' || c == '\r') continue;
-      if (bd_hexval (c) < 0) return -1;
+      if (bos_hex_value (c) < 0) return -1;
       nyb++;
     }
   if ((nyb & 1) != 0) return -1;

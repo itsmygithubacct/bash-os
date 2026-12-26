@@ -33,6 +33,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "hex.h"
 #include "escdelay-resolve.h"
 
 enum {
@@ -178,15 +179,6 @@ bk_add_lit (const char *name, int code, const char *seq)
   (void) bk_add (name, code, (const unsigned char *) seq, strlen (seq));
 }
 
-static int
-hexval (int c)
-{
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1;
-}
-
 static size_t
 bk_unescape (const char *s, unsigned char *out, size_t cap)
 {
@@ -203,11 +195,11 @@ bk_unescape (const char *s, unsigned char *out, size_t cap)
             { out[n++] = '\r'; i++; continue; }
           if (s[i + 1] == 't')
             { out[n++] = '\t'; i++; continue; }
-          if (s[i + 1] == 'x' && hexval ((unsigned char) s[i + 2]) >= 0
-              && hexval ((unsigned char) s[i + 3]) >= 0)
+          if (s[i + 1] == 'x' && bos_hex_value ((unsigned char) s[i + 2]) >= 0
+              && bos_hex_value ((unsigned char) s[i + 3]) >= 0)
             {
-              out[n++] = (unsigned char) ((hexval ((unsigned char) s[i + 2]) << 4)
-                                          | hexval ((unsigned char) s[i + 3]));
+              out[n++] = (unsigned char) ((bos_hex_value ((unsigned char) s[i + 2]) << 4)
+                                          | bos_hex_value ((unsigned char) s[i + 3]));
               i += 3;
               continue;
             }
@@ -406,8 +398,8 @@ parse_hex_args (WORD_LIST *list, unsigned char *buf, size_t *out_len)
         { w += 2; len -= 2; }
       if (len == 2)
         {
-          int hi = hexval ((unsigned char) w[0]);
-          int lo = hexval ((unsigned char) w[1]);
+          int hi = bos_hex_value ((unsigned char) w[0]);
+          int lo = bos_hex_value ((unsigned char) w[1]);
           if (hi < 0 || lo < 0 || n >= 64) return -1;
           buf[n++] = (unsigned char) ((hi << 4) | lo);
         }
@@ -416,8 +408,8 @@ parse_hex_args (WORD_LIST *list, unsigned char *buf, size_t *out_len)
           if (len % 2 != 0) return -1;
           for (size_t i = 0; i < len; i += 2)
             {
-              int hi = hexval ((unsigned char) w[i]);
-              int lo = hexval ((unsigned char) w[i + 1]);
+              int hi = bos_hex_value ((unsigned char) w[i]);
+              int lo = bos_hex_value ((unsigned char) w[i + 1]);
               if (hi < 0 || lo < 0 || n >= 64) return -1;
               buf[n++] = (unsigned char) ((hi << 4) | lo);
             }

@@ -42,6 +42,8 @@
 #include "_bashauth_passwd_lookup.h"
 #include "account-service.h"
 #include "loadables.h"
+#include "base64.h"
+#include "hex.h"
 #include "unwind_prot.h"
 
 #define BPW_MAX_PASSWORD ASV_PASSWORD_MAX
@@ -375,22 +377,13 @@ bpw_secret_export_once (const bpw_secret_ref *s, unsigned char **out, size_t *ou
 }
 
 static int
-bpw_hexval (int c)
-{
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1;
-}
-
-static int
 bpw_unhex (const char *hex, unsigned char *out, size_t outsz)
 {
   size_t o = 0;
   int hi = -1;
   for (const char *p = hex; *p; p++)
     {
-      int v = bpw_hexval ((unsigned char) *p);
+      int v = bos_hex_value ((unsigned char) *p);
       if (v < 0) return -1;
       if (hi < 0) { hi = v; continue; }
       if (o >= outsz) return -1;
@@ -481,23 +474,7 @@ bpw_configured_group_path (void)
 static void
 bpw_print_b64 (const unsigned char *buf, size_t n, char *out)
 {
-  static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  size_t i = 0, j = 0;
-  while (i + 3 <= n)
-    {
-      unsigned int v = ((unsigned int) buf[i] << 16) | ((unsigned int) buf[i+1] << 8) | buf[i+2];
-      out[j++] = alphabet[v >> 18]; out[j++] = alphabet[(v >> 12) & 63];
-      out[j++] = alphabet[(v >> 6) & 63]; out[j++] = alphabet[v & 63];
-      i += 3;
-    }
-  if (i < n)
-    {
-      unsigned int v = (unsigned int) buf[i] << 16;
-      if (i + 1 < n) v |= (unsigned int) buf[i+1] << 8;
-      out[j++] = alphabet[v >> 18]; out[j++] = alphabet[(v >> 12) & 63];
-      if (i + 1 < n) out[j++] = alphabet[(v >> 6) & 63];
-    }
-  out[j] = '\0';
+  bos_base64_encode (buf, n, out, bos_base64_letters, 0);
 }
 
 static int

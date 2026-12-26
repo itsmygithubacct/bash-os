@@ -42,6 +42,7 @@
 #include <sys/syscall.h>
 
 #include "loadables.h"
+#include "child-wait.h"
 #include "bashcred_privdrop.h"
 #include "auth-v2-client.h"
 #include "authority-route.h"
@@ -360,36 +361,6 @@ bsshd_peer_clear (int slot, uint64_t account)
       }
   if (bsshd_fail_tbl[slot].fails <= 0)
     bsshd_peer_forget (slot);
-}
-
-struct bsshd_child_guard {
-  struct sigaction old_action;
-  sigset_t old_mask;
-};
-
-static void bsshd_child_guard_begin (struct bsshd_child_guard *g)
-{
-  struct sigaction chld_dfl;
-  memset (&chld_dfl, 0, sizeof chld_dfl);
-  chld_dfl.sa_handler = SIG_DFL;
-  sigemptyset (&chld_dfl.sa_mask);
-  sigaction (SIGCHLD, &chld_dfl, &g->old_action);
-
-  sigset_t chld_set;
-  sigemptyset (&chld_set);
-  sigaddset (&chld_set, SIGCHLD);
-  sigprocmask (SIG_BLOCK, &chld_set, &g->old_mask);
-}
-
-static void bsshd_child_guard_parent_end (struct bsshd_child_guard *g)
-{
-  sigprocmask (SIG_SETMASK, &g->old_mask, NULL);
-  sigaction (SIGCHLD, &g->old_action, NULL);
-}
-
-static void bsshd_child_guard_child_end (struct bsshd_child_guard *g)
-{
-  sigprocmask (SIG_SETMASK, &g->old_mask, NULL);
 }
 
 static const char *nw (WORD_LIST **p)
@@ -1557,13 +1528,13 @@ static int run_local (const char *cmd, const char *infile,
 {
   int op[2], ep[2];
   if (pipe (op) < 0 || pipe (ep) < 0) return 127;
-  struct bsshd_child_guard guard;
-  bsshd_child_guard_begin (&guard);
+  bos_child_wait guard;
+  bos_child_wait_begin (&guard);
   pid_t pid = fork ();
-  if (pid < 0) { bsshd_child_guard_parent_end (&guard); return 127; }
+  if (pid < 0) { bos_child_wait_end (&guard); return 127; }
   if (pid == 0)
     {
-      bsshd_child_guard_child_end (&guard);
+      bos_child_wait_child (&guard);
       bsshd_session_child_enter (target);
       close (op[0]); close (ep[0]);
       if (infile)
@@ -1628,7 +1599,7 @@ static int run_local (const char *cmd, const char *infile,
   int st = 0;
   pid_t w;
   while ((w = waitpid (pid, &st, 0)) < 0 && errno == EINTR) ;
-  bsshd_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
   if (w == pid && WIFEXITED (st)) return WEXITSTATUS (st);
   if (w == pid && WIFSIGNALED (st)) return 128 + WTERMSIG (st);
   return 127;
@@ -1935,19 +1906,19 @@ bsshd_spawn_pty_shell (const bsshd_target_user *target, int rows, int cols,
     { close (mfd); return -1; }
   bsshd_pty_give (slave, target, owner);
 
-  struct bsshd_child_guard guard;
-  bsshd_child_guard_begin (&guard);
+  bos_child_wait guard;
+  bos_child_wait_begin (&guard);
   pid_t pid = fork ();
   if (pid < 0)
     {
-      bsshd_child_guard_parent_end (&guard);
+      bos_child_wait_end (&guard);
       bsshd_pty_restore (owner);
       close (mfd);
       return -1;
     }
   if (pid == 0)
     {
-      bsshd_child_guard_child_end (&guard);
+      bos_child_wait_child (&guard);
       bsshd_install_default_term_handlers ();
       if (setsid () < 0)
         _exit (126);
@@ -1995,7 +1966,7 @@ bsshd_spawn_pty_shell (const bsshd_target_user *target, int rows, int cols,
       bsshd_exec_child (shell, cmd, target, "SSH_TTY", ttyname);
       _exit (127);
     }
-  bsshd_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
   *master_fd = mfd;
   return pid;
 }
@@ -2839,19 +2810,19 @@ bsshd_auth_password_allowed (const bsshd_target_user *target, const char *user,
       return 0;
     }
 
-  struct bsshd_child_guard guard;
-  bsshd_child_guard_begin (&guard);
+  bos_child_wait guard;
+  bos_child_wait_begin (&guard);
   pid_t pid = fork ();
   if (pid < 0)
     {
-      bsshd_child_guard_parent_end (&guard);
+      bos_child_wait_end (&guard);
       ioctl (afd, BSSHD_AUTH_IOC_CLEAR_SECRET, &h);
       close (afd);
       return 0;
     }
   if (pid == 0)
     {
-      bsshd_child_guard_child_end (&guard);
+      bos_child_wait_child (&guard);
       char fd_s[32], handle_s[32];
       snprintf (fd_s, sizeof fd_s, "%d", afd);
       snprintf (handle_s, sizeof handle_s, "%u", h.id);
@@ -2869,7 +2840,7 @@ bsshd_auth_password_allowed (const bsshd_target_user *target, const char *user,
              "sshd-auth", fd_s, handle_s, user, phc, (char *) 0);
       _exit (127);
     }
-  bsshd_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
   int st = 0;
   pid_t waited;
   do
@@ -2899,24 +2870,6 @@ bsshd_root_auth_allowed (const bsshd_target_user *target, const char *user,
   if (!user || strcmp (target->user.name, user)) return 0;
   bsshd_match_apply (peer, user, &root, &tty, &forwarding, &agent);
   return target->user.uid != 0 || (root != 0 && !(root == 2 && password));
-}
-
-static int
-bsshd_v2_child_guard_begin (struct bsshd_child_guard *guard)
-{
-  struct sigaction action;
-  sigset_t blocked;
-  int saved;
-  memset (&action, 0, sizeof action);
-  action.sa_handler = SIG_DFL;
-  if (sigemptyset (&action.sa_mask) || sigemptyset (&blocked) ||
-      sigaddset (&blocked, SIGCHLD) ||
-      sigprocmask (SIG_BLOCK, &blocked, &guard->old_mask)) return -1;
-  if (!sigaction (SIGCHLD, &action, &guard->old_action)) return 0;
-  saved = errno;
-  (void)sigprocmask (SIG_SETMASK, &guard->old_mask, NULL);
-  errno = saved;
-  return -1;
 }
 
 /* A stalled parent cannot leave the designated connection child blocked
@@ -2954,7 +2907,7 @@ bsshd_auth_password_v2 (ssh_session session, ssh_message message, const bsshd_ta
 #if defined(SYS_pidfd_open) && defined(SYS_pidfd_send_signal)
   struct bashos_auth_v2_identity identity;
   bsshd_target_user found;
-  struct bsshd_child_guard guard;
+  bos_child_wait guard;
   int fd, gate[2], pidfd, status = 0;
   pid_t pid, waited;
   unsigned char go = 'N';
@@ -2975,7 +2928,7 @@ bsshd_auth_password_v2 (ssh_session session, ssh_message message, const bsshd_ta
     { close (fd); bashos_v2_wipe (&identity, sizeof identity); return 0; }
   if (socketpair (AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, gate))
     { close (fd); bashos_v2_wipe (&identity, sizeof identity); return 0; }
-  if (bsshd_v2_child_guard_begin (&guard))
+  if (bos_child_wait_begin (&guard))
     {
       close (gate[0]); close (gate[1]); close (fd);
       bashos_v2_wipe (&identity, sizeof identity);
@@ -2984,14 +2937,14 @@ bsshd_auth_password_v2 (ssh_session session, ssh_message message, const bsshd_ta
   pid = fork ();
   if (pid < 0)
     {
-      bsshd_child_guard_parent_end (&guard);
+      bos_child_wait_end (&guard);
       close (gate[0]); close (gate[1]); close (fd);
       bashos_v2_wipe (&identity, sizeof identity);
       return 0;
     }
   if (!pid)
     {
-      if (sigprocmask (SIG_SETMASK, &guard.old_mask, NULL)) _exit (126);
+      if (sigprocmask (SIG_SETMASK, &guard.previous_mask, NULL)) _exit (126);
       close (gate[0]);
       int gate_ok = !bsshd_v2_wait_gate (gate[1]);
       close (gate[1]);
@@ -3028,7 +2981,7 @@ bsshd_auth_password_v2 (ssh_session session, ssh_message message, const bsshd_ta
       status = 126 << 8;
     }
   if (pidfd >= 0) close (pidfd);
-  bsshd_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
   if (n != 1 || go != 'Y' || waited != pid) _exit (126);
   _exit (WIFEXITED (status) ? WEXITSTATUS (status) :
          WIFSIGNALED (status) ? 128 + WTERMSIG (status) : 126);
@@ -3708,19 +3661,19 @@ bsshd_spawn_command (bsshd_link *l, const char *cmd,
   if (pipe2 (op, O_CLOEXEC) < 0) { close (ip[0]); close (ip[1]); return -1; }
   if (pipe2 (ep, O_CLOEXEC) < 0)
     { close (ip[0]); close (ip[1]); close (op[0]); close (op[1]); return -1; }
-  struct bsshd_child_guard guard;
-  bsshd_child_guard_begin (&guard);
+  bos_child_wait guard;
+  bos_child_wait_begin (&guard);
   pid_t pid = fork ();
   if (pid < 0)
     {
-      bsshd_child_guard_parent_end (&guard);
+      bos_child_wait_end (&guard);
       close (ip[0]); close (ip[1]); close (op[0]);
       close (op[1]); close (ep[0]); close (ep[1]);
       return -1;
     }
   if (pid == 0)
     {
-      bsshd_child_guard_child_end (&guard);
+      bos_child_wait_child (&guard);
       bsshd_session_child_enter (target);
       close (ip[1]); close (op[0]); close (ep[0]);
       bsshd_give_session_fd (ip[0], target);
@@ -3774,7 +3727,7 @@ bsshd_spawn_command (bsshd_link *l, const char *cmd,
       bsshd_exec_child (shell, cmd, target, NULL, NULL);
       _exit (127);
     }
-  bsshd_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
   close (ip[0]); close (op[1]); close (ep[1]);
   l->pid = pid;
   l->in = ip[1];
@@ -4150,7 +4103,7 @@ bsshd_serve (ssh_session session, const bsshd_target_user *target, int allow_for
              int allow_agent_forwarding, const bsshd_authz_options *authz)
 {
   int served = 0;
-  struct bsshd_child_guard guard;
+  bos_child_wait guard;
   struct sigaction ignore = { .sa_handler = SIG_IGN }, before;
 
   if (authz && authz->no_port_forwarding)
@@ -4165,7 +4118,7 @@ bsshd_serve (ssh_session session, const bsshd_target_user *target, int allow_for
     }
   g_fwd_allowed = allow_forwarding;
   g_fwd_uid = target && target->enabled ? target->user.uid : geteuid ();
-  bsshd_child_guard_begin (&guard);     /* the shell's own handler must not take the commands' status */
+  bos_child_wait_begin (&guard);     /* the shell's own handler must not take the commands' status */
   sigaction (SIGPIPE, &ignore, &before);
   for (;;)
     {
@@ -4216,7 +4169,7 @@ bsshd_serve (ssh_session session, const bsshd_target_user *target, int allow_for
   while (g_n_link)
     bsshd_link_free (g_link[--g_n_link], 1);
   sigaction (SIGPIPE, &before, NULL);
-  bsshd_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
   return rc;
 }
 
@@ -4387,18 +4340,18 @@ run_encrypted (const char *addr, const char *port, const char *key,
             }
         }
 
-      struct bsshd_child_guard guard;
+      bos_child_wait guard;
       bsshd_route_latch ();
       if (once)
         {
-          if (bsshd_v2_child_guard_begin (&guard) < 0)
+          if (bos_child_wait_begin (&guard) < 0)
             { close (cfd); result = EXECUTION_FAILURE; break; }
         }
-      else bsshd_child_guard_begin (&guard);
+      else bos_child_wait_begin (&guard);
       pid_t pid = fork ();
       if (pid < 0)
         {
-          bsshd_child_guard_parent_end (&guard);
+          bos_child_wait_end (&guard);
           close (cfd);
           if (!once) { close (news[0]); close (news[1]); }
           served++;
@@ -4407,7 +4360,7 @@ run_encrypted (const char *addr, const char *port, const char *key,
         }
 	      if (pid == 0)
 	        {
-	          bsshd_child_guard_child_end (&guard);
+	          bos_child_wait_child (&guard);
 	          bsshd_install_default_term_handlers ();
 	          sigprocmask (SIG_SETMASK, &wait_mask, NULL);
 	          for (size_t i = 0; i < g_n_served; i++)
@@ -4516,7 +4469,7 @@ run_encrypted (const char *addr, const char *port, const char *key,
           int status = 0;
           pid_t waited;
           do { waited = waitpid (pid, &status, 0); } while (waited < 0 && errno == EINTR);
-          bsshd_child_guard_parent_end (&guard);
+          bos_child_wait_end (&guard);
           result = waited != pid ? EXECUTION_FAILURE :
                    WIFSIGNALED (status) ? 128 + WTERMSIG (status) : EXECUTION_SUCCESS;
           break;
@@ -4527,7 +4480,7 @@ run_encrypted (const char *addr, const char *port, const char *key,
       c->fd = news[0];
       c->logged_in = 0;
       snprintf (c->ip, sizeof c->ip, "%s", peer_ip);
-      bsshd_child_guard_parent_end (&guard);
+      bos_child_wait_end (&guard);
       served++;
     }
   bsshd_reap_children (auth_fail_window_s);

@@ -531,7 +531,7 @@ bic_utf7_end (bic_state *st, int dash)
     if (!st->out_shift) return 0;
     char buf[2];
     size_t n = 0;
-    if (st->out_bits) buf[n++] = b64_std[st->out_carry << (6 - st->out_bits)];
+    if (st->out_bits) buf[n++] = bos_base64_letters[st->out_carry << (6 - st->out_bits)];
     if (dash) buf[n++] = '-';
     st->out_shift = st->out_bits = st->out_carry = 0;
     return bic_put (st, buf, n);
@@ -542,7 +542,7 @@ bic_utf7_encode (bic_state *st, uint32_t cp)
 {
     char out[8];
     size_t n = 0;
-    int digit = cp < 128 ? b64_lookup ((unsigned char) cp, 0) : -1;
+    int digit = cp < 128 ? bos_base64_value ((unsigned char) cp, 0) : -1;
     if ((digit >= 0 && cp != '+') || (cp && cp < 128 && strchr (" \t\r\n'(),-.:?", cp))) {
         if (bic_utf7_end (st, digit >= 0 || cp == '-') < 0) return -1;
         out[0] = (char) cp;
@@ -562,7 +562,7 @@ bic_utf7_encode (bic_state *st, uint32_t cp)
         st->out_bits += 16;
         while (st->out_bits >= 6) {
             st->out_bits -= 6;
-            out[n++] = b64_std[(st->out_carry >> st->out_bits) & 63];
+            out[n++] = bos_base64_letters[(st->out_carry >> st->out_bits) & 63];
         }
         st->out_carry &= (1U << st->out_bits) - 1;
     }
@@ -866,7 +866,7 @@ bic_utf7_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, 
     }
     if (st->in_shift) {
         while (i < n) {
-            int digit = b64_lookup (p[i], 0);
+            int digit = bos_base64_value (p[i], 0);
             if (digit < 0) break;
             i++;
             st->in_carry = (st->in_carry << 6) | digit;

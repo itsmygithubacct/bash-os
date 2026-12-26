@@ -26,6 +26,7 @@
 
 #include "_stb_stb_image.h"
 #include "loadables.h"
+#include "base64.h"
 
 #define BSX_MAX_INPUT_BYTES (64ULL * 1024 * 1024)
 #define BSX_MAX_DIM 4096
@@ -82,19 +83,10 @@ bsx_slurp (FILE *f, size_t *outlen, unsigned long long cap)
 static unsigned char *
 bsx_b64 (const unsigned char *in, size_t inlen, size_t *outlen)
 {
-    static signed char T[256]; static int init = 0;
-    if (!init) { memset (T, -1, sizeof T);
-        const char *a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        for (int i = 0; i < 64; i++) T[(unsigned char) a[i]] = (signed char) i; init = 1; }
-    unsigned char *out = (unsigned char *) malloc (inlen / 4 * 3 + 4);
-    if (!out) return NULL;
-    size_t o = 0; unsigned int val = 0; int bits = 0;
-    for (size_t i = 0; i < inlen; i++) {
-        signed char v = T[in[i]]; if (v < 0) continue;
-        val = (val << 6) | v; bits += 6;
-        if (bits >= 8) { bits -= 8; out[o++] = (unsigned char) ((val >> bits) & 0xff); }
-    }
-    *outlen = o; return out;
+    unsigned char *out = malloc (inlen / 4 * 3 + 4);
+    if (out)
+        *outlen = bos_base64_decode_loose (in, inlen, out, 0);
+    return out;
 }
 
 static void

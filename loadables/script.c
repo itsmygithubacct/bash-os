@@ -50,6 +50,7 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
+#include "child-wait.h"
 #include "command-run.h"
 #include "shim-prog-name.h"
 #include "script-session.h"
@@ -201,43 +202,6 @@ bsc_restore_tio (void)
  * async-signal-safe; everything else lives in the loop. */
 static volatile sig_atomic_t bsc_winch_pending = 0;
 static void bsc_winch_handler (int sig) { (void) sig; bsc_winch_pending = 1; }
-
-struct bsc_child_guard {
-    struct sigaction old_chld;
-    sigset_t oldmask;
-};
-
-static int
-bsc_child_guard_begin (struct bsc_child_guard *g)
-{
-    struct sigaction dfl;
-    sigset_t block;
-    memset (&dfl, 0, sizeof dfl);
-    dfl.sa_handler = SIG_DFL;
-    sigemptyset (&dfl.sa_mask);
-    if (sigaction (SIGCHLD, &dfl, &g->old_chld) < 0)
-        return -1;
-    sigemptyset (&block);
-    sigaddset (&block, SIGCHLD);
-    if (sigprocmask (SIG_BLOCK, &block, &g->oldmask) < 0) {
-        sigaction (SIGCHLD, &g->old_chld, NULL);
-        return -1;
-    }
-    return 0;
-}
-
-static void
-bsc_child_guard_parent_end (struct bsc_child_guard *g)
-{
-    sigprocmask (SIG_SETMASK, &g->oldmask, NULL);
-    sigaction (SIGCHLD, &g->old_chld, NULL);
-}
-
-static void
-bsc_child_guard_child_end (struct bsc_child_guard *g)
-{
-    sigprocmask (SIG_SETMASK, &g->oldmask, NULL);
-}
 
 /* The local time as util-linux writes it in typescript markers and the
    advanced log's START_TIME: "YYYY-MM-DD hh:mm:ss+HH:MM". */
@@ -516,8 +480,8 @@ bsc_record_cmd (WORD_LIST *args)
     }
 
     /* Fork child. */
-    struct bsc_child_guard guard;
-    if (bsc_child_guard_begin (&guard) < 0) {
+    bos_child_wait guard;
+    if (bos_child_wait_begin (&guard) < 0) {
         builtin_error ("SIGCHLD guard: %s", strerror (errno));
         bsc_close_logs (logs, nlogs);
         if (ftim) fclose (ftim);
@@ -527,7 +491,7 @@ bsc_record_cmd (WORD_LIST *args)
     }
     pid_t pid = fork ();
     if (pid < 0) {
-        bsc_child_guard_parent_end (&guard);
+        bos_child_wait_end (&guard);
         builtin_error ("fork: %s", strerror (errno));
         bsc_close_logs (logs, nlogs);
         if (ftim) fclose (ftim);
@@ -536,7 +500,7 @@ bsc_record_cmd (WORD_LIST *args)
         return EXECUTION_FAILURE;
     }
     if (pid == 0) {
-        bsc_child_guard_child_end (&guard);
+        bos_child_wait_child (&guard);
         /* Child: open slave, become session leader, dup to 0/1/2, exec. */
         close (master);
         setsid ();
@@ -722,7 +686,7 @@ bsc_record_cmd (WORD_LIST *args)
         if (errno == EINTR) continue;
         break;
     }
-    bsc_child_guard_parent_end (&guard);
+    bos_child_wait_end (&guard);
     int code = w == pid && WIFEXITED (status) ? WEXITSTATUS (status) :
                w == pid && WIFSIGNALED (status) ? 128 + WTERMSIG (status) : 1;
     if (session_log)

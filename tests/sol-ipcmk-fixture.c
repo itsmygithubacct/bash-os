@@ -60,21 +60,21 @@ static int run(int n, ...) {
     va_end(ap); return ipcmk_builtin(n ? words : NULL);
 }
 int main(void) {
-    /* ipcmk_parse_size is util-linux's parse_size(), checked against
+    /* bashos_parse_size is util-linux's parse_size(), checked against
        util-linux ipcmk: leading space and '+' are accepted, a sign, junk or
        an overflow is not; KiB is 1024 and KB 1000. */
     uintmax_t size;
     const char *bad[] = {"", "-1", "1junk", "18446744073709551616", "1K junk", "1.5", NULL};
-    for(int i=0;bad[i];i++) assert(ipcmk_parse_size(bad[i],&size)<0);
-    assert(ipcmk_parse_size(" 1",&size)==0 && size==1);
-    assert(ipcmk_parse_size("+1",&size)==0 && size==1);
+    for(int i=0;bad[i];i++) assert(bashos_parse_size(bad[i],&size)<0);
+    assert(bashos_parse_size(" 1",&size)==0 && size==1);
+    assert(bashos_parse_size("+1",&size)==0 && size==1);
     char bound[64]; snprintf(bound,sizeof bound,"%ju",UINTMAX_MAX);
-    assert(ipcmk_parse_size(bound,&size)==0 && size==UINTMAX_MAX);
-    assert(ipcmk_parse_size("18446744073709551615K",&size)<0);
-    assert(ipcmk_parse_size("1KiB",&size)==0 && size==1024);
-    assert(ipcmk_parse_size("1KB",&size)==0 && size==1000);
-    assert(ipcmk_parse_size("2tib",&size)==0 && size==2199023255552ULL);
-    assert(ipcmk_parse_size("1.5K",&size)==0 && size==1536);
+    assert(bashos_parse_size(bound,&size)==0 && size==UINTMAX_MAX);
+    assert(bashos_parse_size("18446744073709551615K",&size)<0);
+    assert(bashos_parse_size("1KiB",&size)==0 && size==1024);
+    assert(bashos_parse_size("1KB",&size)==0 && size==1000);
+    assert(bashos_parse_size("2tib",&size)==0 && size==2199023255552ULL);
+    assert(bashos_parse_size("1.5K",&size)==0 && size==1536);
     /* Element counts and modes are parsed by the option handler; util-linux
        rejects these before creating anything. */
     calls=0;
