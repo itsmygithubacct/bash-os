@@ -4295,6 +4295,26 @@
         "rename"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "diffstat"
+      ],
+      "kind": "cli",
+      "packages": [
+        "diffstat"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "time"
+      ],
+      "kind": "cli",
+      "packages": [
+        "time"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

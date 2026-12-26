@@ -389,6 +389,7 @@ unpigz
 rename
 file-rename
 prename
+diffstat
 pgrep
 pidof
 ping
@@ -471,6 +472,7 @@ tail
 tar
 taskset
 tee
+time
 timeout
 top
 touch

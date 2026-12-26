@@ -233,9 +233,10 @@ def run_suite(suite, binary, output):
         (metadata / "group").write_text(f"runner:x:{os.getgid()}:\n")
         (metadata / "nsswitch.conf").write_text("passwd: files\ngroup: files\nhosts: files\n")
         # Availability is checked in the same mandatory isolation as fixtures.
-        probe = {"script": f"type -t {suite['loadable']}", "timeout": 5}
+        # "time" is a word of the shell first, and a builtin after that.
+        probe = {"script": f"type -at {suite['loadable']}", "timeout": 5}
         availability = execute(output / "availability", binary, metadata, "candidate", probe)
-        present = availability["status"] == 0 and base64.b64decode(availability["stdout"]) == b"builtin\n"
+        present = availability["status"] == 0 and b"builtin" in base64.b64decode(availability["stdout"]).splitlines()
         for case in suite["cases"]:
             record = {"id": case["id"], "kind": case["kind"]}
             records.append(record)

@@ -97,8 +97,9 @@ files in source directories such as `loadables/`. It leaves your staging area
 and branch unchanged. Twin sends the snapshot to the configured Docker host
 and runs Docker build even if the candidate tag exists. Docker can reuse layers.
 
-Twin reuses the previous Debian image when available. Otherwise it uses the
-reference for the selected checkout's HEAD. A failed build leaves the existing
+Twin reuses the previous Debian image while `Dockerfile.parity`, its package
+list and its package snapshot stay the same. Otherwise it builds a new one, which
+takes longer. A failed build leaves the existing
 session running. Once the build succeeds, twin replaces both containers,
 **discarding shell state and temporary files in both /work directories**.
 The wrapper waits for the new prompt and running containers. The pane title

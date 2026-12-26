@@ -31,6 +31,7 @@ dc
 debianutils
 dhcpcd-base
 dialog
+diffstat
 diffutils
 dmsetup
 dos2unix
@@ -147,6 +148,7 @@ sysvinit-utils
 tar
 tcl
 tcpdump
+time
 tree
 tree-sitter-cli
 tzdata

@@ -93,6 +93,12 @@ def images_for(commit):
     return {"debian": f"bash-os:twin-debian-{commit}", "bash-os": f"bash-os:twin-bash-os-{commit}"}
 
 
+def debian_inputs(tree, revision):
+    """What the Debian image is made from. It is built again when this changes."""
+    return git(tree, "ls-tree", "-r", revision, "Dockerfile.parity", "tests/parity-debian/packages.list",
+               "tests/parity-debian/apt-snapshot.sh").strip()
+
+
 def have_image(tag):
     return remote(f"docker image inspect {shlex.quote(tag)} >/dev/null 2>&1").returncode == 0
 
@@ -413,7 +419,7 @@ def snapshot(tree):
         index("add", "-A", "--", "Dockerfile.parity-bash-os", "Dockerfile.parity-bash-os.dockerignore",
               "VERSION", "LICENSE", "build.sh", "build-deps.sh", "build-perl.sh", "build-python.sh",
               "config", "patches", "loadables", "docs/PROVENANCE.md", "docs/sol-sed-regex-LGPL-2.1.txt",
-              "tests/parity-debian/apt-snapshot.sh", "tests/parity-bash-os")
+              "Dockerfile.parity", "tests/parity-debian", "tests/parity-bash-os")
         return index("write-tree")
 
 
@@ -438,13 +444,15 @@ def start(tree, rebuild=False):
         log = d / "build.log"
         print(f"Rebuilding bash-os from {tree} at {commit}, snapshot {revision}", flush=True)
         reference = None
+        inputs = debian_inputs(tree, revision)
         if previous:
             prior = json.loads((LOGS / previous / "session.json").read_text())
-            reference = prior.get("images", {}).get("debian")
+            if prior.get("debian_inputs") == inputs:
+                reference = prior.get("images", {}).get("debian")
         if not reference or not have_image(reference):
-            reference = build(tree, commit, log, ("debian",))["debian"]
+            reference = build(tree, revision, log, ("debian",))["debian"]
         candidate = build(tree, revision, log, ("bash-os",), force=True)["bash-os"]
-        extra = {"snapshot": revision, "prepared_images": {"debian": reference, "bash-os": candidate}}
+        extra = {"snapshot": revision, "debian_inputs": inputs, "prepared_images": {"debian": reference, "bash-os": candidate}}
     meta = {**extra, "session": session, "tree": str(tree), "commit": commit,
         "branch": git(tree, "rev-parse", "--abbrev-ref", "HEAD").strip(), "host": HOST,
         "started": datetime.datetime.now().isoformat(timespec="seconds")}
