@@ -7,9 +7,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
-The `full` profile grows from 571 to 659 commands. See the
+The `full` profile grows from 571 to 662 commands. See the
 [profile guide](docs/build-profiles.md#commands-added-in-0112) for which
-smaller builds include each of the 88 new names.
+smaller builds include each of the 91 new names.
 
 - `dir` and `vdir` list files in columns and long format respectively. `arch`
   prints the machine architecture and `factor` prints prime factors, as in
@@ -104,6 +104,10 @@ smaller builds include each of the 88 new names.
 - `time` is there as a program too, for `command time`, `env time`, `xargs` and
   `/usr/bin/time`: `-f`, `-o`, `-a`, `-p`, `-q`, `-v` and `$TIME`. In the shell,
   `time` alone is still the word of the shell, and `help time` tells about that.
+- `mkpasswd` makes password hashes of every method that crypt(3) knows.
+- `clear_console` is there for Debian's `~/.bash_logout`.
+- `logrotate` renames, compresses and removes old logs by the configuration
+  files of Debian, with its state file, scripts, `su` and mail.
 - `gzip -d`, `-t` and `-l` find `NAME.z`, `NAME-z` and `NAME.Z` when there is
   no `NAME`, and messages for a missing file such as `x.Z` have its name.
 - `. gettext.sh` gives a script `eval_gettext`, `eval_ngettext`,

@@ -850,14 +850,26 @@
     },
     {
       "loadables": [
-        "login",
-        "lastlog"
+        "login"
       ],
       "kind": "cli",
       "packages": [
         "login"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "lastlog"
+      ],
+      "kind": "adapter",
+      "packages": [
+        "wtmpdb"
+      ],
+      "programs": [
+        "last"
+      ],
+      "notes": "Debian 13 has no lastlog; compare its times with those of last on the same records."
     },
     {
       "loadables": [
@@ -2774,7 +2786,10 @@
       "packages": [
         "openssh-sftp-server"
       ],
-      "notes": "Compare only the common operations and options selected by each fixture."
+      "notes": "Compare only the common operations and options selected by each fixture.",
+      "programs": [
+        "/usr/lib/openssh/sftp-server"
+      ]
     },
     {
       "loadables": [
@@ -3308,14 +3323,26 @@
     },
     {
       "loadables": [
-        "last",
-        "lastb"
+        "last"
       ],
       "kind": "cli",
       "packages": [
         "wtmpdb"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "lastb"
+      ],
+      "kind": "adapter",
+      "packages": [
+        "wtmpdb"
+      ],
+      "programs": [
+        "last"
+      ],
+      "notes": "Debian 13 has no lastb; compare the form of its lines with that of last."
     },
     {
       "loadables": [
@@ -4313,6 +4340,36 @@
       "kind": "cli",
       "packages": [
         "time"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "mkpasswd"
+      ],
+      "kind": "cli",
+      "packages": [
+        "whois"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "clear_console"
+      ],
+      "kind": "cli",
+      "packages": [
+        "bash"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "logrotate"
+      ],
+      "kind": "cli",
+      "packages": [
+        "logrotate"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
     }

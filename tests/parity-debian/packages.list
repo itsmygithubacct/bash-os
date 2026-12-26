@@ -83,6 +83,7 @@ libsixel-bin
 lighttpd
 locales
 login
+logrotate
 lpr
 lsb-release
 lsof
@@ -159,6 +160,7 @@ uuid-runtime
 vim-tiny
 wget
 whiptail
+whois
 wireguard-tools
 wtmpdb
 xauth

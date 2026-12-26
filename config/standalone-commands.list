@@ -50,6 +50,7 @@ chroot
 chrt
 cksum
 clear
+clear_console
 cmp
 col
 colcrt
@@ -58,6 +59,7 @@ column
 comm
 cp
 crontab
+logrotate
 csplit
 curl
 cut
@@ -465,6 +467,7 @@ factor
 install
 shred
 mknod
+mkpasswd
 groups
 shuf
 tac

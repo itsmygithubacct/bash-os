@@ -538,6 +538,11 @@
         "useradd"
       ]
     },
+    "mkpasswd": {
+      "libs": [
+        "-lcrypt"
+      ]
+    },
     "crypto": {
       "libs": [
         "-lcrypt"

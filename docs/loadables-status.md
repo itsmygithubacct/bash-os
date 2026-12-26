@@ -50,21 +50,21 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **659 loadables** (636 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 659 full-catalog entries.
+Full catalog: **662 loadables** (639 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 662 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 411 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 414 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **411 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **414 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
 | shell | 0 |
 | pure | 28 |
-| core | 204 |
-| device | 289 |
-| server | 556 |
-| desktop | 310 |
-| full | 659 |
+| core | 205 |
+| device | 290 |
+| server | 559 |
+| desktop | 311 |
+| full | 662 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -270,6 +270,7 @@ separate package. Fixture tests use a stand-in
 | [`cksum`](../loadables/cksum.c) | S F | [Parity](../tests/loadable-parity/regressions/cksum.json); [S](../tests/final-sanitize.sh) | —; cksum | 51.604 / — / 87.076; [cksum](#case-cksum), 47 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`claude`](../loadables/claude.c) | F | [Contract](../tests/final-smoke.py); [S](../tests/final-sanitize.sh) | —; API fixture | 73.361 / — / 99.722; [claude-unescape](#case-claude-unescape), 11 passes; 2 cases total | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`clear`](../loadables/clear.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/clear.json); [limited](#scope-notes) | clear; ncurses clear | N/M | P3 | Decide required option scope; see limitations. |
+| [`clear_console`](../loadables/clear_console.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/clear_console.json) | —; clear_console (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`clip`](../loadables/clip.c) | T F | [Contract](../tests/terminal-smoke.py); [S](../tests/terminal-sanitize.sh) | —; API fixture | 50.945 / 70.097 / 34.676; [clip-text](#case-clip-text), 37 passes | P3 | Do not record 0.062x as an equivalent-work speedup or a paired before/after gain. Timed catalog passes discard stdout. Byte-checked timed text output is the adapter in bench/sol-clip.py. Full terminal-smoke and terminal-sanitize stay coordinator-owned. Clip fault coverage does not qualify nano. |
 | [`cluster`](../loadables/cluster.c) | F | [Contract](../tests/sol-cluster-membership.py); [limited](#scope-notes); [S](../tests/sol-cluster-sanitizer-build.sh) | —; API fixture | 19.949 / 33.839 / 37.845; [cluster-members](#case-cluster-members), 40 passes | P3 | Historical measurements retain their original source provenance; corrected-code timing and broader platform or hardware qualification are not claimed. |
 | [`cmp`](../loadables/cmp.c) | C D S T F | [Parity](../tests/cmp-streams.py); [S](../tests/core-io-sanitize.sh) | cmp; cmp | 34.083 / 175.192 / 44.558; [cmp](#case-cmp), 53 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
@@ -465,6 +466,7 @@ separate package. Fixture tests use a stand-in
 | [`logger`](../loadables/logger.c) | S F | [Parity](../tests/loadable-parity/regressions/logger.json) | logger; logger | N/M | P3 | Add a matched workload and timing. |
 | [`login`](../loadables/login.c) | S F | [Contract](../tests/final-smoke.py); [S](../tests/final-sanitize.sh) | login; login | 31.149 / 328.381 / 213.816; [login-lookup](#case-login-lookup), 81 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | `logname`* | P C D S T F | [Parity](../tests/loadable-parity/regressions/logname.json) | logname; logname | 5.657 / 109.838 / 93.747; [logname](#case-logname), 138 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
+| [`logrotate`](../loadables/logrotate.c) | S F | [Parity](../tests/loadable-parity/regressions/logrotate.json) | —; logrotate (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`look`](../loadables/look.c) | S F | [Parity](../tests/loadable-parity/regressions/look.json) | —; look (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`losetup`](../loadables/losetup.c) | D S F | [Contract](../tests/device-fixtures.py); [limited](#scope-notes); [S](../tests/system-process-sanitize.sh) | losetup; losetup | N/M | P3 | The suite attaches no host loop device. Corrected-code timing and broader platform or hardware qualification are not claimed. |
 | [`lpr`](../loadables/lpr.c) | F | [Contract](../tests/opus-lpr-delivery.py); [limited](#scope-notes) | lpr (not in build); lpr (missing) | 52.958 / 156.186 / 87.841; [lpr-list](#case-lpr-list), 25 passes | P3 | No real printer delivery and no new timing claim. The injected directory-read failure was not repeated under ASan. |
@@ -513,6 +515,7 @@ separate package. Fixture tests use a stand-in
 | [`mkfs.ext4`](../loadables/mkfs.ext4.c) | S F | [Parity](../tests/loadable-parity/regressions/mkfs.ext4.json) | —; mkfs.ext4 (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`mkfs.minix`](../loadables/mkfs.minix.c) | S F | [Parity](../tests/loadable-parity/regressions/mkfs.minix.json) | —; mkfs.minix (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`mknod`](../loadables/mknod.c) | F | [Parity](../tests/loadable-parity/regressions/mknod.json) | mknod; mknod (missing) | N/M | P3 | Add a matched workload and timing. |
+| [`mkpasswd`](../loadables/mkpasswd.c) | S F | [Parity](../tests/loadable-parity/regressions/mkpasswd.json) | mkpasswd; mkpasswd (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`mkswap`](../loadables/mkswap.c) | D S F | [Parity](../tests/loadable-parity/regressions/mkswap.json) | mkswap; mkswap | 8.386 / ERROR / 226.295; [mkswap](#case-mkswap), 136 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`mktemp`](../loadables/mktemp.c) | P C D S T F | [Parity](../tests/loadable-parity/regressions/mktemp.json) | mktemp; mktemp | 10.779 / 127.203 / 104.423; [mktemp](#case-mktemp), 115 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`mlock`](../loadables/mlock.c) | D S F | [Smoke](../tests/system-smoke.sh) | —; API fixture | 25.498 / — / —; [mlock-trylock](#case-mlock-trylock), 95 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |

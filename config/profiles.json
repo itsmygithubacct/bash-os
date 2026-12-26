@@ -15,6 +15,7 @@
     "include": [
       "bashclear",
       "clear",
+      "clear_console",
       "ls",
       "dir",
       "vdir",
@@ -454,6 +455,7 @@
       "grpck",
       "pwck",
       "chgpasswd",
+      "mkpasswd",
       "chpasswd",
       "gpasswd",
       "groupdel",
@@ -493,6 +495,7 @@
       "atq",
       "atrm",
       "crontab",
+      "logrotate",
       "ssh",
       "ssh-keygen",
       "sshd",
