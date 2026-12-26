@@ -7,7 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
-The `full` profile grows from 571 to 671 commands. See the
+The `full` profile grows from 571 to 670 commands; `nano2` is gone. See the
 [profile guide](docs/build-profiles.md#commands-added-in-0112) for which
 smaller builds include each of the 100 new names.
 
@@ -163,15 +163,22 @@ smaller builds include each of the 100 new names.
 - `fstrim -a` passes over a file system that does not know the call at all, as util-linux does.
 - `bashkmod modprobe` goes on when a module that the wanted one needs is loaded
   already, and `modprobe -r` when another module still uses one.
+- A background job that ended while `fail2ban` waited for its firewall command stayed in the list of the shell as running, and no `CHLD` trap ran for it.
 
 ### Changed
 
 - **`git` follows `core.fsync`, `core.fsyncMethod` and `core.fsyncObjectFiles`, with the defaults of Debian's git**: it waits for the disk only for packs and their indexes, and no longer for each object, ref and index. A program that is killed still leaves nothing half written, but a computer that loses its power can lose the commits of the last seconds. `git config --global core.fsync all` has objects, refs and the index on the disk at once again. As in git, no setting waits for logs, for a `HEAD` that names a branch, or for the index of `commit -a`, so a power cut can still damage one of these; [the guide](docs/git.md#what-is-on-the-disk) says how to put them back. The repository that receives a push follows its own setting. `core.fsyncMethod=batch` waits once for many objects.
 
+- `nano2` is gone. It gave access to an engine for editing text that no editor used; `nano` has its own.
+- `ssh connect --native` and `BASHSSH_TRANSPORT=native` are refused, as `sftp` and `scp` refuse them since 0.1.9, and so is an `ssh://` handle. They sent commands without encryption or login, to servers of old versions only.
+
 ### Faster
 
 - `cmp`, `sort -g`, `cksum` and `sha512sum` are 1.7 to twelve times faster with large files. `cmp` and `diff` do not read a file that is
   compared with itself, and `diff -q` does not read files of different sizes.
+- `base64 -d`, `basenc -d`, `openssl base64 -d` and `bashbase64 -d` are 5 to 22 times faster with large files, and `basenc --base64`,
+  `openssl base64` and `uuencode -m` two to four times. `xxd -p` is 26 times faster, `cksum -a crc32b` four times and `cat -n` up to twice, with long lines.
+- Code that many commands share is in the shell once, which makes the `full` executable 1.5 MB smaller and saves 4 MB of memory for variables.
 
 ## 0.1.11 — 2026-12-24
 
