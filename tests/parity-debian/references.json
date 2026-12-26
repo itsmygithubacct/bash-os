@@ -3409,6 +3409,16 @@
     },
     {
       "loadables": [
+        "nmcli"
+      ],
+      "kind": "cli",
+      "packages": [
+        "network-manager"
+      ],
+      "notes": "Only --offline, compared by tests/nmcli/offline.sh."
+    },
+    {
+      "loadables": [
         "rfkill"
       ],
       "kind": "cli",

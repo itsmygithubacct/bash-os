@@ -109,6 +109,9 @@ check 'programs that a command starts get the variables of now' bash tests/comma
 if real=$(PATH=$PATH:/usr/sbin type -P rfkill) && command -v "${CC:-cc}" >/dev/null; then
   check 'rfkill as in util-linux, on invented radios' bash tests/wifi/rfkill-compare.sh "$real" out/bash
 fi
+if [[ -x out/bash-nmcli ]]; then
+  check 'nmcli --offline as recorded from NetworkManager' bash tests/nmcli/offline.sh out/bash-nmcli
+fi
 check 'Debian reference mapping covers every catalog loadable' python3 tests/parity-debian/inventory.py --check
 check 'bashgettext and $"..." read a script catalog (r97-a5-004)' bash tests/gettext-catalog.sh out/bash
 check 'bashgettext and $"..." convert a catalog charset (r98-a5-005)' bash tests/gettext-charset.sh out/bash

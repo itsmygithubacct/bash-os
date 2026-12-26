@@ -59,7 +59,8 @@ to extend it. Either option on its own starts with an empty selection.
 `--exclude` applies last. The build checks required companion builtins before
 compilation and selects shared C helpers and libraries automatically.
 
-The two optional loadables embed [Perl](docs/perl.md) and [CPython](docs/python.md).
+Two optional loadables embed [Perl](docs/perl.md) and [CPython](docs/python.md). A
+third, `nmcli`, writes [NetworkManager connection files](docs/networkmanager.md).
 The [profile guide](docs/build-profiles.md#optional-interpreters) shows how
 to build both. The `full` profile already includes the `uv` builtin, which
 runs the [separately installed uv executable](docs/packages.md#uv).
@@ -267,7 +268,7 @@ config/
   dependencies.json             pinned external libraries
   helpers.json                  companion builtins, shared helpers and link libraries
   bash-loadables.list           the full set (NAME|short-doc per line)
-  bash-loadables-optional.list  bashperl and bashpython
+  bash-loadables-optional.list  bashperl, bashpython and nmcli
   bash-loadables-pure.list      the curated 28-command baseline
   standalone-commands.list      utilities that follow external command lookup
 loadables/                      the loadable C sources this repo carries

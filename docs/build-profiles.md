@@ -141,9 +141,11 @@ through a lock; use separate worktrees for concurrent builds.
 `EXTRA_LOADABLES="dir …"` adds your own C sources to the catalog. Use their names
 in an inclusion list or `--include`. See the [loadable tutorial](anatomy-of-a-loadable.md).
 
+`nmcli` is on the optional list because it is [not finished](networkmanager.md).
+
 ## Optional interpreters
 
-The [optional list](../config/bash-loadables-optional.list) contains
+The [optional list](../config/bash-loadables-optional.list) also contains
 [`bashperl`](perl.md) and [`bashpython`](python.md). No profile selects them
 automatically. Add either with `--include`. To build `out/bash-all` with
 the full catalog and both interpreters on the host, first prepare the

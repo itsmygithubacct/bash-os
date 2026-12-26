@@ -10,7 +10,7 @@ tracks verified migrations and the remaining obligations. Migration work is ongo
 
 The 0.1.12 scope covers the pinned Bash language and native builtins, the
 614 commands in [`full`](../config/bash-loadables.list), the optional
-[`bashperl` and `bashpython`](../config/bash-loadables-optional.list)
+[`bashperl`, `bashpython` and `nmcli`](../config/bash-loadables-optional.list)
 integrations and every GNU Coreutils command installed in the reference guest.
 The `uv` builtin belongs to `full` and requires a separate executable.
 Other utilities use their own upstream references, such as curl, OpenSSH,

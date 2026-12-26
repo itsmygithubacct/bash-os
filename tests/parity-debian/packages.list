@@ -95,6 +95,7 @@ ncurses-bin
 ncurses-term
 net-tools
 netcat-openbsd
+network-manager
 nftables
 oathtool
 opendoas

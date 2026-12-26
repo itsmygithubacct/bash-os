@@ -2,7 +2,7 @@
 
 This inventory follows the [full build list](../config/bash-loadables.list)
 and profile resolver. The [CSV](loadables-status.csv) contains one row per
-name in the full catalog. The two [optional integrations](#optional-integrations)
+name in the full catalog. The three [optional integrations](#optional-integrations)
 are listed separately. See [commands added in 0.1.12](build-profiles.md#commands-added-in-0112)
 for the new names by profile. Test references describe the behavior
 exercised by each fixture.
@@ -50,7 +50,7 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **614 loadables** (591 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 614 full-catalog entries.
+Full catalog: **614 loadables** (591 local sources, 23 stock Bash sources), plus **3 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 614 full-catalog entries.
 
 Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 366 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
@@ -175,6 +175,7 @@ the broad command snapshot. See [Perl](perl.md), [Python](python.md) and
 | --- | --- | --- | --- |
 | [`bashperl`](../loadables/bashperl.c) | `--include bashperl` | Embedded Perl; requires an explicit Perl runtime build and package data. | [bashperl.py](../tests/bashperl.py), [interpreter-cache.py](../tests/interpreter-cache.py), [bashperl-sanitize.sh](../tests/bashperl-sanitize.sh) |
 | [`bashpython`](../loadables/bashpython.c) | `--include bashpython` | CPython invocation in a child of the shell; requires an explicit interpreter build and standard-library package data. | [bashpython.py](../tests/bashpython.py), [bashpython-package.py](../tests/bashpython-package.py), [interpreter-cache.py](../tests/interpreter-cache.py) |
+| [`nmcli`](../loadables/nmcli.c) | `--include nmcli` | NetworkManager connection files with --offline; the commands that need the service are not there yet. | [nmcli/offline.sh](../tests/nmcli/offline.sh) |
 <!-- END OPTIONAL -->
 
 `uv` is compiled into the full profile. The upstream executable stays a

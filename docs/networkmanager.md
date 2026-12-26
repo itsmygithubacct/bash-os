@@ -44,7 +44,7 @@ These differ on purpose:
 The command is in no build profile, because it would hide a working `nmcli`:
 
 ```sh
-EXTRA_LOADABLES=loadables ./build.sh --include nmcli --name nmcli
+./build.sh --include nmcli --name nmcli
 ```
 
 `loadables/_nm` reads, checks, changes and writes connections.
@@ -54,4 +54,5 @@ EXTRA_LOADABLES=loadables ./build.sh --include nmcli --name nmcli
 
 `tests/nmcli/offline.sh out/bash-nmcli` runs 254 command lines and compares the
 output and exit status with a recording from NetworkManager 1.52.1. With the path
-of a real nmcli as second argument it compares with that as well.
+of a real nmcli as second argument it compares with that as well. `tests/run.sh`
+includes the test when `out/bash-nmcli` exists.
