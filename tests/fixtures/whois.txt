@@ -1,0 +1,518 @@
+--- example.com
+whois.verisign-grs.com:43 < domain example.com
+whois.registrar.test:43 < example.com
+   Domain Name: EXAMPLE.COM
+   Registrar WHOIS Server: whois.registrar.test
+   Registrar: R
+>>> Last update of whois database: now <<<
+
+NOTICE: The expiration date
+
+TERMS OF USE: You are not authorized
+more
+
+The Registry database contains ONLY .COM domains and
+Registrars.
+answer of whois.registrar.test
+status 0
+--- -H example.com
+whois.verisign-grs.com:43 < domain example.com
+whois.registrar.test:43 < example.com
+   Domain Name: EXAMPLE.COM
+   Registrar WHOIS Server: whois.registrar.test
+   Registrar: R
+>>> Last update of whois database: now <<<
+
+NOTICE: The expiration date
+
+answer of whois.registrar.test
+status 0
+--- --no-recursion example.com
+whois.verisign-grs.com:43 < domain example.com
+   Domain Name: EXAMPLE.COM
+   Registrar WHOIS Server: whois.registrar.test
+   Registrar: R
+>>> Last update of whois database: now <<<
+
+NOTICE: The expiration date
+
+TERMS OF USE: You are not authorized
+more
+
+The Registry database contains ONLY .COM domains and
+Registrars.
+status 0
+--- --verbose example.com
+whois.verisign-grs.com:43 < domain example.com
+whois.registrar.test:43 < example.com
+Using server whois.verisign-grs.com.
+   Domain Name: EXAMPLE.COM
+   Registrar WHOIS Server: whois.registrar.test
+   Registrar: R
+>>> Last update of whois database: now <<<
+
+NOTICE: The expiration date
+
+TERMS OF USE: You are not authorized
+more
+
+The Registry database contains ONLY .COM domains and
+Registrars.
+Using server whois.registrar.test.
+Query string: "example.com"
+
+answer of whois.registrar.test
+status 0
+--- nomatch.com
+whois.verisign-grs.com:43 < domain nomatch.com
+No match for "NOMATCH.COM".
+status 1
+--- www.example.com
+whois.verisign-grs.com:43 < www.example.com
+whois.registrar.test:43 < www.example.com
+   Domain Name: EXAMPLE.COM
+   Registrar WHOIS Server: whois.registrar.test
+   Registrar: R
+>>> Last update of whois database: now <<<
+
+NOTICE: The expiration date
+
+TERMS OF USE: You are not authorized
+more
+
+The Registry database contains ONLY .COM domains and
+Registrars.
+answer of whois.registrar.test
+status 0
+--- EXAMPLE.COM.
+whois.verisign-grs.com:43 < domain example.com
+whois.registrar.test:43 < example.com
+   Domain Name: EXAMPLE.COM
+   Registrar WHOIS Server: whois.registrar.test
+   Registrar: R
+>>> Last update of whois database: now <<<
+
+NOTICE: The expiration date
+
+TERMS OF USE: You are not authorized
+more
+
+The Registry database contains ONLY .COM domains and
+Registrars.
+answer of whois.registrar.test
+status 0
+--- example.org
+whois.pir.org:43 < example.org
+Domain Name: example.org
+Registrar WHOIS Server: whois.registrar.test
+status 0
+--- --verbose example.org
+whois.pir.org:43 < example.org
+Using server whois.pir.org.
+Query string: "example.org"
+
+Domain Name: example.org
+Registrar WHOIS Server: whois.registrar.test
+status 0
+--- example.de
+whois.denic.de:43 < -T dn,ace example.de
+answer of whois.denic.de
+status 0
+--- münchen.de
+whois.denic.de:43 < -T dn,ace xn--mnchen-3ya.de
+answer of whois.denic.de
+status 0
+--- example.dk
+whois.punktum.dk:43 < --charset=utf-8 --show-handles example.dk
+answer of whois.punktum.dk
+status 0
+--- example.jp
+whois.jprs.jp:43 < example.jp/e
+answer of whois.jprs.jp
+status 0
+--- example.ru
+whois.tcinet.ru:43 < -V Md5.6.3 example.ru
+answer of whois.tcinet.ru
+status 0
+--- example.mil
+This TLD has no whois server.
+status 1
+--- a.eu.org
+whois.eu.org:43 < a.eu.org
+answer of whois.eu.org
+status 0
+--- a.gov.uk
+whois.gov.uk:43 < a.gov.uk
+answer of whois.gov.uk
+status 0
+--- x.tv
+whois.nic.tv:43 < x.tv
+whois.registrar.test:43 < x.tv
+Domain Name: x.tv
+Registrar WHOIS Server: whois.registrar.test
+answer of whois.registrar.test
+status 0
+--- com
+whois.iana.org:43 < com
+whois.referred.test:43 < com
+% IANA
+
+refer:        whois.referred.test
+
+domain:       COM
+
+
+Found a referral to whois.referred.test.
+
+answer of whois.referred.test
+status 0
+--- example.int
+whois.iana.org:43 < example.int
+whois.referred.test:43 < example.int
+% IANA
+
+refer:        whois.referred.test
+
+domain:       COM
+
+
+Found a referral to whois.referred.test.
+
+answer of whois.referred.test
+status 0
+--- 8.8.8.8
+whois.arin.net:43 < n + 8.8.8.8
+rwhois.isp.test:4321 < 8.8.8.8
+NetRange: 9
+ReferralServer: rwhois://rwhois.isp.test:4321
+end
+
+
+Found a referral to rwhois.isp.test:4321.
+
+answer of rwhois.isp.test
+status 0
+--- --verbose 8.8.8.8
+whois.arin.net:43 < n + 8.8.8.8
+rwhois.isp.test:4321 < 8.8.8.8
+Using server whois.arin.net.
+Query string: "n + 8.8.8.8"
+
+NetRange: 9
+ReferralServer: rwhois://rwhois.isp.test:4321
+end
+
+
+Found a referral to rwhois.isp.test:4321.
+
+Using server rwhois.isp.test.
+Query string: "8.8.8.8"
+
+answer of rwhois.isp.test
+status 0
+--- --no-recursion 8.8.8.8
+whois.arin.net:43 < n + 8.8.8.8
+NetRange: 9
+ReferralServer: rwhois://rwhois.isp.test:4321
+end
+status 0
+--- 8.8.8.0/24
+whois.arin.net:43 < r + = 8.8.8.0/24
+answer of whois.arin.net
+status 0
+--- 9.9.9.7
+whois.arin.net:43 < n + 9.9.9.7
+whois.ripe.net:43 < -V Md5.6.3 --charset UTF-8 9.9.9.7
+NetRange: 9
+ReferralServer: whois://whois.ripe.net
+end
+
+
+Found a referral to whois.ripe.net.
+
+answer of whois.ripe.net
+status 0
+--- 9.9.9.8
+whois.arin.net:43 < n + 9.9.9.8
+whois.isp.test:4343 < 9.9.9.8
+NetRange: 9
+ReferralServer: whois://whois.isp.test:4343/
+end
+
+
+Found a referral to whois.isp.test:4343.
+
+answer of whois.isp.test
+status 0
+--- 9.9.9.9
+whois.arin.net:43 < n + 9.9.9.9
+NetRange: 9
+ReferralServer: whois://whois.arin.net
+end
+status 0
+--- 193.0.6.139
+whois.ripe.net:43 < -V Md5.6.3 --charset UTF-8 193.0.6.139
+answer of whois.ripe.net
+status 0
+--- 1.1.1.1
+whois.apnic.net:43 < -V Md5.6.3 1.1.1.1
+answer of whois.apnic.net
+status 0
+--- 200.1.1.1
+whois.lacnic.net:43 < 200.1.1.1
+answer of whois.lacnic.net
+status 0
+--- 196.1.1.1
+whois.afrinic.net:43 < -V Md5.6.3 196.1.1.1
+answer of whois.afrinic.net
+status 0
+--- 0.0.0.0
+No whois server is known for this kind of object.
+status 1
+--- 224.0.0.1
+No whois server is known for this kind of object.
+status 1
+--- 2001:4860:4860::8888
+whois.arin.net:43 < n + 2001:4860:4860::8888
+answer of whois.arin.net
+status 0
+--- 2001:4860::/32
+whois.arin.net:43 < r + = 2001:4860::/32
+answer of whois.arin.net
+status 0
+--- 2a00::1
+whois.ripe.net:43 < -V Md5.6.3 --charset UTF-8 2a00::1
+answer of whois.ripe.net
+status 0
+--- 2001:db8::1
+whois.apnic.net:43 < -V Md5.6.3 2001:db8::1
+answer of whois.apnic.net
+status 0
+--- 3000::1
+Unknown AS number or IP network. Please upgrade this program.
+status 1
+--- ::1
+No whois server is known for this kind of object.
+status 1
+--- 2002:808:808::1
+whois.arin.net:43 < n + 8.8.8.8
+rwhois.isp.test:4321 < 8.8.8.8
+
+Querying for the IPv4 endpoint 8.8.8.8 of a 6to4 IPv6 address.
+
+NetRange: 9
+ReferralServer: rwhois://rwhois.isp.test:4321
+end
+
+
+Found a referral to rwhois.isp.test:4321.
+
+answer of rwhois.isp.test
+status 0
+--- 2001:0:102:304:0:0:f7f7:f7f7
+whois.arin.net:43 < n + 8.8.8.8
+rwhois.isp.test:4321 < 8.8.8.8
+
+Querying for the IPv4 endpoint 8.8.8.8 of a Teredo IPv6 address.
+
+NetRange: 9
+ReferralServer: rwhois://rwhois.isp.test:4321
+end
+
+
+Found a referral to rwhois.isp.test:4321.
+
+answer of rwhois.isp.test
+status 0
+--- AS3333
+whois.ripe.net:43 < -V Md5.6.3 --charset UTF-8 as3333
+answer of whois.ripe.net
+status 0
+--- as15169
+whois.arin.net:43 < a 15169
+answer of whois.arin.net
+status 0
+--- AS262144
+whois.lacnic.net:43 < as262144
+answer of whois.lacnic.net
+status 0
+--- AS0
+Unknown AS number or IP network. Please upgrade this program.
+status 1
+--- AS4200000000
+No whois server is known for this kind of object.
+status 1
+--- RIPE-NCC-MNT
+whois.ripe.net:43 < -V Md5.6.3 --charset UTF-8 ripe-ncc-mnt
+answer of whois.ripe.net
+status 0
+--- FOO-ARIN
+whois.arin.net:43 < foo-arin
+answer of whois.arin.net
+status 0
+--- foo-ap
+whois.apnic.net:43 < -V Md5.6.3 foo-ap
+answer of whois.apnic.net
+status 0
+--- net-8-8-8-0-1
+whois.arin.net:43 < net-8-8-8-0-1
+answer of whois.arin.net
+status 0
+--- !XYZ
+whois.networksolutions.com:43 < !XYZ
+answer of whois.networksolutions.com
+status 0
+--- 8.8.8.in-addr.arpa
+whois.arin.net:43 < 8.8.8.in-addr.arpa
+answer of whois.arin.net
+status 0
+--- 8.8.8.8.in-addr.arpa
+No whois server is known for this kind of object.
+status 1
+--- 4.4.e164.arpa
+whois.ripe.net:43 < -V Md5.6.3 --charset UTF-8 4.4.e164.arpa
+answer of whois.ripe.net
+status 0
+--- 1.2.3
+No whois server is known for this kind of object.
+status 1
+--- user@example.com
+No whois server is known for this kind of object.
+status 1
+--- example.com/
+No whois server is known for this kind of object.
+status 1
+--- .
+No whois server is known for this kind of object.
+status 1
+--- ''
+whois.ripe.net:43 < -V Md5.6.3 --charset UTF-8 $
+answer of whois.ripe.net
+status 0
+--- -I example.com
+whois.iana.org:43 < example.com
+whois.referred.test:43 < example.com
+% IANA
+
+refer:        whois.referred.test
+
+domain:       COM
+answer of whois.referred.test
+status 0
+--- -I --verbose 8.8.8.8
+whois.iana.org:43 < 8.8.8.8
+whois.arin.net:43 < n + 8.8.8.8
+rwhois.isp.test:4321 < 8.8.8.8
+Using server whois.iana.org.
+refer:        whois.arin.net
+Using server whois.arin.net.
+Query string: "n + 8.8.8.8"
+
+NetRange: 9
+ReferralServer: rwhois://rwhois.isp.test:4321
+end
+
+
+Found a referral to rwhois.isp.test:4321.
+
+Using server rwhois.isp.test.
+Query string: "8.8.8.8"
+
+answer of rwhois.isp.test
+status 0
+--- -I nothing
+whois.iana.org:43 < nothing
+% This query returned 0 objects.
+status 1
+--- -h b.test Foo Bar
+b.test:43 < Foo bar
+answer of b.test
+status 0
+--- -h B.test:4343 x
+b.test:4343 < x
+answer of b.test
+status 0
+--- -h b.test -p 4343 x
+b.test:4343 < x
+answer of b.test
+status 0
+--- -h b.test -p 4344 x
+connect: Connection refused
+status 2
+--- -h nxdomain.test x
+getaddrinfo(nxdomain.test): Name or service not known
+status 2
+--- -h whois.arin.net as15169
+whois.arin.net:43 < a 15169
+answer of whois.arin.net
+status 0
+--- -h whois.denic.de example.de
+whois.denic.de:43 < -T dn,ace example.de
+answer of whois.denic.de
+status 0
+--- -h whois.iana.org com
+whois.iana.org:43 < com
+whois.referred.test:43 < com
+% IANA
+
+refer:        whois.referred.test
+
+domain:       COM
+
+
+Found a referral to whois.referred.test.
+
+answer of whois.referred.test
+status 0
+--- -B 8.8.8.8
+whois.ripe.net:43 < -V Md5.6.3 -B --charset UTF-8 8.8.8.8
+answer of whois.ripe.net
+status 0
+--- -L -m -T inetnum,route -i mnt-by --no-personal --show-version 2 193.0.0.0/21
+whois.ripe.net:43 < -V Md5.6.3 -L -m -T inetnum,route -i mnt-by --no-personal --show-version 2 --charset UTF-8 193.0.0.0/21
+answer of whois.ripe.net
+status 0
+--- -B -h b.test x
+b.test:43 < -B x
+Warning: RIPE flags used with a traditional server.
+answer of b.test
+status 0
+--- -t person
+whois.ripe.net:43 < -V Md5.6.3 -t person --charset UTF-8 $
+answer of whois.ripe.net
+status 0
+--- -q version
+whois.ripe.net:43 < -V Md5.6.3 -q version --charset UTF-8 $
+answer of whois.ripe.net
+status 0
+--- --types
+whois.ripe.net:43 < -V Md5.6.3 --types --charset UTF-8 $
+answer of whois.ripe.net
+status 0
+--- -h b.test latin
+b.test:43 < latin
+é then a line
+
+  $
+end
+status 0
+--- -h b.test zero
+b.test:43 < zero
+a
+c
+status 0
+--- -h b.test
+(help)
+status 1
+--- -Z x
+whois: invalid option -- 'Z'
+(help)
+status 1
+--- --ver x
+whois: option '--ver' is ambiguous; possibilities: '--version' '--verbose'
+(help)
+status 1
+--- -T
+whois: option requires an argument -- 'T'
+(help)
+status 1

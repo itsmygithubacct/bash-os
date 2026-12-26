@@ -346,6 +346,7 @@
       "host",
       "nslookup",
       "dig",
+      "whois",
       "ssh-copy-id",
       "ssh-add",
       "ssh-agent",

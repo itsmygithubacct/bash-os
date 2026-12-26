@@ -12,9 +12,9 @@ dynamic shell.
 | 1 | `pure` | 28 | 1,882,816 | Small baseline of POSIX utilities |
 | 2 | `core` | 205 | 5,929,640 | Everyday files, text processing and processes |
 | 3 | `device` | 293 | 8,223,928 | Core plus Linux devices, processes and basic networking |
-| 4 | `server` | 567 | 24,297,360 | Device plus services, TLS, SSH, accounts and data |
+| 4 | `server` | 568 | 24,297,360 | Device plus services, TLS, SSH, accounts and data |
 | 4 | `desktop` | 311 | 16,384,768 | Core plus editors, terminal graphics and interactive tools |
-| 5 | `full` | 670 | 30,595,184 | Standard collection without the optional interpreters |
+| 5 | `full` | 671 | 30,595,184 | Standard collection without the optional interpreters |
 
 The sizes are for stripped, dynamically linked executables built from
 0.1.12 at `0a2a06d75` on Debian 13 with GCC 14.2.0, glibc 2.41 and GNU
@@ -47,7 +47,7 @@ tested behavior, known limitations and individual comparison timings. Use its
 
 ## Commands added in 0.1.12
 
-The `full` profile grows from 571 to 670 commands. The table lists every
+The `full` profile grows from 571 to 671 commands. The table lists every
 profile that includes each new name. Both `server` and `desktop` include
 `core`, but only `server` also includes the entire `device` profile.
 
@@ -57,7 +57,7 @@ profile that includes each new name. Both `server` and `desktop` include
 | `capsh`, `getcap`, `getfattr`, `getpcaps`, `netcat`, `setcap`, `setfattr`, `tracepath`, `traceroute`, `traceroute6` | `device`, `server`, `full` |
 | `dc`, `nawk` | `server`, `desktop`, `full` |
 | `editor`, `pager`, `pico`, `select-editor`, `sensible-browser`, `sensible-editor`, `sensible-pager` | `desktop`, `full` |
-| `atq`, `atrm`, `bits`, `ctstat`, `dpkg`, `dpkg-maintscript-helper`, `fdupes`, `fstab-decode`, `gettext.sh`, `gmake`, `insmod`, `lnstat`, `logrotate`, `m4`, `mkpasswd`, `modprobe`, `pldd`, `rmmod`, `rtacct`, `rtstat`, `runlevel`, `systemd-ac-power`, `systemd-detect-virt`, `systemd-escape`, `tzselect`, `update-ca-certificates`, `zdump` | `server`, `full` |
+| `atq`, `atrm`, `bits`, `ctstat`, `dpkg`, `dpkg-maintscript-helper`, `fdupes`, `fstab-decode`, `gettext.sh`, `gmake`, `insmod`, `lnstat`, `logrotate`, `m4`, `mkpasswd`, `modprobe`, `pldd`, `rmmod`, `rtacct`, `rtstat`, `runlevel`, `systemd-ac-power`, `systemd-detect-virt`, `systemd-escape`, `tzselect`, `update-ca-certificates`, `whois`, `zdump` | `server`, `full` |
 | `factor`, `lsb_release`, `nologin`, `red` | `full` |
 
 For a smaller build, include each command's required companions. The

@@ -4452,6 +4452,16 @@
         "sysstat"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "whois"
+      ],
+      "kind": "cli",
+      "packages": [
+        "whois"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

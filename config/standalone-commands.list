@@ -527,6 +527,7 @@ systemd-detect-virt
 systemd-ac-power
 fstab-decode
 whoami
+whois
 wipefs
 write
 xargs

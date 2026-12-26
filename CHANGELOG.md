@@ -7,9 +7,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
-The `full` profile grows from 571 to 670 commands. See the
+The `full` profile grows from 571 to 671 commands. See the
 [profile guide](docs/build-profiles.md#commands-added-in-0112) for which
-smaller builds include each of the 99 new names.
+smaller builds include each of the 100 new names.
 
 - `dir` and `vdir` list files in columns and long format respectively. `arch`
   prints the machine architecture and `factor` prints prime factors, as in
@@ -121,6 +121,9 @@ smaller builds include each of the 99 new names.
 - `iostat`, `mpstat` and `pidstat` show what the disks, the processors and each
   process do, since the start or at intervals, with the options of sysstat
   12.7.5 and its JSON.
+- `whois` asks the right registry about a domain, an address or an AS number
+  and follows its referrals, as version 5.6.3 does. It looks up a top-level
+  domain that it does not know at IANA.
 - `gzip -d`, `-t` and `-l` find `NAME.z`, `NAME-z` and `NAME.Z` when there is
   no `NAME`, and messages for a missing file such as `x.Z` have its name.
 - `. gettext.sh` gives a script `eval_gettext`, `eval_ngettext`,

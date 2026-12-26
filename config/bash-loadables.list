@@ -707,3 +707,4 @@ zdiff|zdiff [OPTION]... FILE1 [FILE2]
 zcmp|zcmp [OPTION]... FILE1 [FILE2]
 tar|tar -c|-t|-x|-d|-r|-u|-A|--delete [-zvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]
 ul|ul [-i] [-t TERMINAL] [FILE...]
+whois|whois [-h HOST] [-p PORT] [-HI] [--verbose] [--no-recursion] [RIPE-FLAG]... OBJECT...
