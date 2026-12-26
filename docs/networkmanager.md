@@ -48,7 +48,9 @@ The command is in no build profile, because it would hide a working `nmcli`:
 ```
 
 `loadables/_nm` reads, checks, changes and writes connections. Its `nm-bus.c` and
-`nm-link.c` are the D-Bus messages and connections for the coming service.
+`nm-link.c` are D-Bus messages and connections. `nm-object.c`, `nm-net.c` and `nm-service.c`
+are the start of the service: it shows devices, addresses and routes on D-Bus,
+but changes nothing and is not a command yet.
 `loadables/_nm/nm-table.h` lists the settings and their properties.
 
 ## Tests
