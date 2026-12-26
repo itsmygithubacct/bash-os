@@ -4205,6 +4205,16 @@
         "dpkg"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "update-ca-certificates"
+      ],
+      "kind": "cli",
+      "packages": [
+        "ca-certificates"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

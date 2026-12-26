@@ -406,6 +406,7 @@
       "add-shell",
       "remove-shell",
       "update-shells",
+      "update-ca-certificates",
       "fallocate",
       "tabs",
       "reset",

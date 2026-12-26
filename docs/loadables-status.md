@@ -50,11 +50,11 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **648 loadables** (625 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 648 full-catalog entries.
+Full catalog: **649 loadables** (626 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 649 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 400 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 401 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **400 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **401 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
@@ -62,9 +62,9 @@ Metric kinds: **155 compared** against an external program or a BusyBox applet, 
 | pure | 28 |
 | core | 194 |
 | device | 279 |
-| server | 545 |
+| server | 546 |
 | desktop | 300 |
-| full | 648 |
+| full | 649 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -750,6 +750,7 @@ separate package. Fixture tests use a stand-in
 | [`unzip`](../loadables/unzip.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/unzip.json) | unzip; unzip (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`unzstd`](../loadables/unzstd.c) | S T F | [Parity](../tests/loadable-parity/regressions/unzstd.json) | —; unzstd (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`update-alternatives`](../loadables/update-alternatives.c) | S F | [Contract](../tests/loadable-parity/regressions/update-alternatives.json) | —; update-alternatives (missing) | N/M | P3 | Add a matched workload and timing. |
+| [`update-ca-certificates`](../loadables/update-ca-certificates.c) | S F | [Parity](../tests/loadable-parity/regressions/update-ca-certificates.json) | —; update-ca-certificates (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`update-rc.d`](../loadables/update-rc.d.c) | S F | [Contract](../tests/loadable-parity/regressions/update-rc.d.json) | —; update-rc.d (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`update-shells`](../loadables/update-shells.c) | S F | [Parity](../tests/loadable-parity/regressions/update-shells.json) | —; update-shells (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`uptime`](../loadables/uptime.c) | D S T F | [Contract](../tests/uptime-check.sh) | uptime; uptime | 8.099 / INVALID / 123.802; [uptime](#case-uptime), 108 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |

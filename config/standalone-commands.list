@@ -185,6 +185,7 @@ tempfile
 ischroot
 add-shell
 remove-shell
+update-ca-certificates
 update-shells
 fallocate
 tabs
