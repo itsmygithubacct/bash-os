@@ -7,9 +7,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
-The `full` profile grows from 571 to 649 commands. See the
+The `full` profile grows from 571 to 651 commands. See the
 [profile guide](docs/build-profiles.md#commands-added-in-0112) for which
-smaller builds include each of the 78 new names.
+smaller builds include each of the 80 new names.
 
 - `dir` and `vdir` list files in columns and long format respectively. `arch`
   prints the machine architecture and `factor` prints prime factors, as in
@@ -84,6 +84,10 @@ smaller builds include each of the 78 new names.
   `/etc/ca-certificates.conf` and `/usr/local/share/ca-certificates` into
   `/etc/ssl/certs`, with the links, the file `ca-certificates.crt`, the hooks
   and the messages of Debian's.
+- `inotifywait` waits for events of files and folders, once or with `-m`, also
+  in new folders with `-r`, and shows them with `--format` or `--csv`.
+- `inotifywatch` counts such events until a time is over or a signal comes, and
+  shows a table of them.
 - `gzip -d`, `-t` and `-l` find `NAME.z`, `NAME-z` and `NAME.Z` when there is
   no `NAME`, and messages for a missing file such as `x.Z` have its name.
 - `. gettext.sh` gives a script `eval_gettext`, `eval_ngettext`,
@@ -107,6 +111,9 @@ smaller builds include each of the 78 new names.
 
 ### Fixed
 
+- `touch` opens a file that exists for writing before it sets the times, as
+  Debian's does, so that programs that wait for a write notice it, and
+  `touch -` sets the times of the file that is standard output.
 - `ar` stored wrong member names in a thin archive when the archive was given
   by an absolute path, a symbolic link or a path with `..`, so its members
   could not be found afterwards.

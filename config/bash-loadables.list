@@ -402,6 +402,8 @@ lzcmp|lzcmp [OPTION]... FILE1 [FILE2]
 # util-linux family (imported 2026-09-06 from the upstream collection)
 flock|flock [-sxun] [-w SECONDS] [-E N] FD | FILE [command [args] | -c CMD]
 setsid|Run a program in a new session
+inotifywait|inotifywait [OPTION]... FILE...
+inotifywatch|inotifywatch [OPTION]... FILE...
 ionice|Get or set the I/O scheduling class and priority of a process
 blockdev|Call block-device ioctls from the command line
 ipcmk|Create System V IPC resources

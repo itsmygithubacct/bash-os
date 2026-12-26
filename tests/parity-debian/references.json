@@ -4215,6 +4215,26 @@
         "ca-certificates"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "inotifywait"
+      ],
+      "kind": "cli",
+      "packages": [
+        "inotify-tools"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "inotifywatch"
+      ],
+      "kind": "cli",
+      "packages": [
+        "inotify-tools"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }
