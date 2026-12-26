@@ -1607,6 +1607,10 @@
     }
   },
   "helpers": {
+    "_runtime": {
+      "license": "MIT",
+      "notice": "LICENSE.txt"
+    },
     "_jsmn": {
       "license": "MIT",
       "notice": "LICENSE.txt"

@@ -5,6 +5,7 @@
 #ifndef BASHOS_CHILD_WAIT_H
 #define BASHOS_CHILD_WAIT_H
 
+#include "runtime.h"
 #include <errno.h>
 #include <signal.h>
 #include <sys/types.h>
@@ -16,7 +17,35 @@ typedef struct {
     struct sigaction previous_action;
 } bos_child_wait;
 
-static inline int
+BOS_SHARED int bos_child_wait_begin (bos_child_wait *state);
+
+BOS_SHARED void bos_child_wait_child (const bos_child_wait *state);
+
+BOS_SHARED void bos_child_wait_end (const bos_child_wait *state);
+
+/* This process was forked for one tool. */
+extern int bashos_util_child;
+#pragma weak bashos_util_child
+
+/* For the shell: the program PID, that a tool ran, was ended by a signal. It
+   says so as after a program of its own. */
+extern int bashos_utility_ended;
+extern pid_t bashos_utility_pid;
+#pragma weak bashos_utility_ended
+#pragma weak bashos_utility_pid
+
+BOS_STATE volatile sig_atomic_t bos_interrupted;
+
+BOS_SHARED void bos_note_interrupt (int signal);
+
+BOS_STATE volatile sig_atomic_t bos_quit_noted;
+
+BOS_SHARED void bos_note_quit (int signal);
+
+BOS_SHARED pid_t bos_wait_program (pid_t pid, int *status);
+
+#ifdef BOS_BODIES
+BOS_SHARED int
 bos_child_wait_begin (bos_child_wait *state)
 {
     sigset_t blocked;
@@ -36,13 +65,13 @@ bos_child_wait_begin (bos_child_wait *state)
     return 0;
 }
 
-static inline void
+BOS_SHARED void
 bos_child_wait_child (const bos_child_wait *state)
 {
     sigprocmask (SIG_SETMASK, &state->previous_mask, NULL);
 }
 
-static inline void
+BOS_SHARED void
 bos_child_wait_end (const bos_child_wait *state)
 {
     int saved = errno;
@@ -53,29 +82,14 @@ bos_child_wait_end (const bos_child_wait *state)
     errno = saved;
 }
 
-/* This process was forked for one tool. */
-extern int bashos_util_child;
-#pragma weak bashos_util_child
-
-/* For the shell: the program PID, that a tool ran, was ended by a signal. It
-   says so as after a program of its own. */
-extern int bashos_utility_ended;
-extern pid_t bashos_utility_pid;
-#pragma weak bashos_utility_ended
-#pragma weak bashos_utility_pid
-
-static volatile sig_atomic_t bos_interrupted;
-
-static inline void
+BOS_SHARED void
 bos_note_interrupt (int signal)
 {
     (void) signal;
     bos_interrupted = 1;
 }
 
-static volatile sig_atomic_t bos_quit_noted;
-
-static inline void
+BOS_SHARED void
 bos_note_quit (int signal)
 {
     (void) signal;
@@ -86,7 +100,7 @@ bos_note_quit (int signal)
    the program, which may go on after it. Only when it ended the program, or
    when a trap waits for it, does the shell get the signal that it got itself;
    a SIGINT for the program alone does not count. Returns PID, or -1. */
-static inline pid_t
+BOS_SHARED pid_t
 bos_wait_program (pid_t pid, int *status)
 {
     extern int signal_is_trapped (int), signal_is_ignored (int);
@@ -125,5 +139,5 @@ bos_wait_program (pid_t pid, int *status)
     errno = error;
     return got;
 }
-
+#endif
 #endif

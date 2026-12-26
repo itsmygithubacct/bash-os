@@ -7,12 +7,41 @@
 #ifndef BASHOS_SHIM_PROG_NAME_H
 #define BASHOS_SHIM_PROG_NAME_H
 
+#include "runtime.h"
 #include <stdio.h>
 #include <string.h>
 
 extern char *this_command_name;
 
-static inline const char *
+BOS_SHARED const char * bos_shim_prog_name (const char *fallback);
+
+/* Whether this builtin runs as a standalone /bin command under the
+   bashy-box shim, which exits as soon as the builtin returns: the
+   unexported BASHOS_SHIM_COMMAND names this builtin and the shell is not
+   interactive. A command that starts a program (setsid, flock -F) may then
+   become that program, keeping its process ID as the exec'd Debian binary
+   does. */
+extern int interactive_shell;
+
+BOS_SHARED int bos_shim_standalone (void);
+
+BOS_SHARED void bos_shim_try_help (const char *fallback);
+
+/* Set by Bash when a word is a prefix of several long options of the
+   builtin: their names, as in config/longopts-extra. Absent when a loadable
+   runs in a Bash without that table. */
+extern const char *bashos_ambiguous_longopts __attribute__ ((weak));
+
+BOS_SHARED void bos_shim_unrecognized (const char *word);
+
+BOS_SHARED void bos_shim_bad_option (const char *word, int c, const char *fallback);
+
+BOS_SHARED void bos_shim_missing_arg (const char *word, int c, const char *fallback);
+
+BOS_SHARED void bos_shim_procps_usage (const char *word, int c, const char *args, const char *section, const char *fallback);
+
+#ifdef BOS_BODIES
+BOS_SHARED const char *
 bos_shim_prog_name (const char *fallback)
 {
     SHELL_VAR *v = find_variable ("BASHOS_SHIM_COMMAND");
@@ -28,15 +57,7 @@ bos_shim_prog_name (const char *fallback)
     return fallback;
 }
 
-/* Whether this builtin runs as a standalone /bin command under the
-   bashy-box shim, which exits as soon as the builtin returns: the
-   unexported BASHOS_SHIM_COMMAND names this builtin and the shell is not
-   interactive. A command that starts a program (setsid, flock -F) may then
-   become that program, keeping its process ID as the exec'd Debian binary
-   does. */
-extern int interactive_shell;
-
-static inline int
+BOS_SHARED int
 bos_shim_standalone (void)
 {
     SHELL_VAR *v = find_variable ("BASHOS_SHIM_COMMAND");
@@ -52,20 +73,15 @@ bos_shim_standalone (void)
 }
 
 /* coreutils' usage (EXIT_FAILURE) line. */
-static inline void
+BOS_SHARED void
 bos_shim_try_help (const char *fallback)
 {
     fflush (stdout);
     fprintf (stderr, "Try '%s --help' for more information.\n", bos_shim_prog_name (fallback));
 }
 
-/* Set by Bash when a word is a prefix of several long options of the
-   builtin: their names, as in config/longopts-extra. Absent when a loadable
-   runs in a Bash without that table. */
-extern const char *bashos_ambiguous_longopts __attribute__ ((weak));
-
 /* The diagnostic for a long option WORD that the command does not have. */
-static inline void
+BOS_SHARED void
 bos_shim_unrecognized (const char *word)
 {
     const char *opts = &bashos_ambiguous_longopts ? bashos_ambiguous_longopts : NULL;
@@ -100,7 +116,7 @@ bos_shim_unrecognized (const char *word)
    "--"), else "invalid option -- 'C'" for the offending character C of a
    short-option cluster. The caller returns its command's usage status
    (1 for most coreutils, 2 for sort, cmp, diff, grep, ...). */
-static inline void
+BOS_SHARED void
 bos_shim_bad_option (const char *word, int c, const char *fallback)
 {
     fflush (stdout);
@@ -115,7 +131,7 @@ bos_shim_bad_option (const char *word, int c, const char *fallback)
    '--name' requires an argument" for a long option WORD (any "=VALUE"
    part is not shown), else "option requires an argument -- 'C'"; then the
    Try line. */
-static inline void
+BOS_SHARED void
 bos_shim_missing_arg (const char *word, int c, const char *fallback)
 {
     fflush (stdout);
@@ -131,7 +147,7 @@ bos_shim_missing_arg (const char *word, int c, const char *fallback)
    blank line, "Usage:", " NAME ARGS" and the manual pointer, all on
    stderr; SECTION is the manual section. The caller returns the tool's
    usage status. */
-static inline void
+BOS_SHARED void
 bos_shim_procps_usage (const char *word, int c, const char *args,
                        const char *section, const char *fallback)
 {
@@ -145,5 +161,5 @@ bos_shim_procps_usage (const char *word, int c, const char *args,
     fprintf (stderr, "\nUsage:\n %s %s\n\nFor more details see %s(%s).\n",
              name, args, name, section);
 }
-
+#endif
 #endif

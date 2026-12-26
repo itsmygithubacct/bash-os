@@ -4,14 +4,28 @@
 #ifndef BASHOS_FINISH_OUTPUT_H
 #define BASHOS_FINISH_OUTPUT_H
 
+#include "runtime.h"
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include "run-apart.h"
 
+BOS_SHARED int bos_finish_output (int rc);
+
+BOS_STATE void (*bos_output_main) (int, char **);
+BOS_STATE char bos_output_space[1 << 16];
+
+/* The shell's; a module can be loaded into one without it. */
+extern int bashos_stdout_errors_apart __attribute__ ((weak));
+
+BOS_SHARED void bos_output_start (int argc, char **argv);
+
+BOS_SHARED int bos_run_apart_output (WORD_LIST *list, void (*main_part) (int, char **));
+
+#ifdef BOS_BODIES
 /* RC, or 1 with a message when standard output could not be written. */
-static inline int
+BOS_SHARED int
 bos_finish_output (int rc)
 {
     errno = 0;
@@ -28,13 +42,7 @@ bos_finish_output (int rc)
     return EXECUTION_FAILURE;
 }
 
-static void (*bos_output_main) (int, char **);
-static char bos_output_space[1 << 16];
-
-/* The shell's; a module can be loaded into one without it. */
-extern int bashos_stdout_errors_apart __attribute__ ((weak));
-
-static inline void
+BOS_SHARED void
 bos_output_start (int argc, char **argv)
 {
     /* util-linux programs do not write their output before a message. */
@@ -57,10 +65,11 @@ bos_output_start (int argc, char **argv)
 }
 
 /* bos_run_apart for a command that prints: SIGPIPE stays as it was. */
-static inline int
+BOS_SHARED int
 bos_run_apart_output (WORD_LIST *list, void (*main_part) (int, char **))
 {
     bos_output_main = main_part;
     return bos_run_apart (list, bos_output_start);
 }
+#endif
 #endif

@@ -551,6 +551,9 @@ if objects:
     with p.open('a') as output:
         output.write('\n# Recompile injected objects when their staged headers change.\n'
                      + ' '.join(objects) + ': $(wildcard *.h *.data)\n')
+    with p.open('a') as output:
+        output.write('\n# The code most commands share is compiled once (loadables/common/runtime.h).\n'
+                     + ' '.join(objects) + ': CPPFLAGS += -DBASHOS_RUNTIME\n')
     with Path('Makefile.in').open('a') as output:
         output.write('\n# Descend into builtins for changes outside Bash\'s stock source list.\n'
                      '$(BUILTINS_LIBRARY): $(wildcard $(DEFDIR)/*.c $(DEFDIR)/*.h $(DEFDIR)/*.data)\n')

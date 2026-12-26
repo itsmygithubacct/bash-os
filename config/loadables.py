@@ -42,6 +42,7 @@ def helpers_for(root, names):
         for dependency in manifest['helpers'][name].get('requires', []):
             require(dependency)
 
+    require('_runtime')
     require('_jsmn')
     for name in names:
         entry = manifest['commands'].get(name, {})

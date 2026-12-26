@@ -1,0 +1,18 @@
+/* SPDX-License-Identifier: MIT */
+/* The one compiled copy of the shared code; see runtime.h. */
+#define BASHOS_RUNTIME_HERE
+#include <config.h>
+#include <unistd.h>
+#include "loadables.h"
+#ifdef BASHOS_RUNTIME
+#include "gnu-quote.h"
+#include "gnu-longopt.h"
+#include "name-error.h"
+#include "shim-prog-name.h"
+#include "command-run.h"
+#include "child-wait.h"
+#include "finish-output.h"
+#include "run-apart.h"
+#include "text-table.h"
+#include "utility-signal.h"
+#endif

@@ -3,6 +3,7 @@
 #ifndef BASHOS_RUN_APART_H
 #define BASHOS_RUN_APART_H
 
+#include "runtime.h"
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
@@ -14,21 +15,26 @@
 #include "command-run.h"
 
 /* The script ignores SIGPIPE; known in the process bos_run_apart starts. */
-static int bos_pipe_ignored;
+BOS_STATE int bos_pipe_ignored;
 
+BOS_SHARED void bos_pipe_as_given (void);
+
+BOS_STATE int bos_no_child;    /* the status when there is no process for the program; 0: EXECUTION_FAILURE */
+
+BOS_SHARED int bos_run_apart (WORD_LIST *list, void (*main_part) (int, char **));
+
+#ifdef BOS_BODIES
 /* SIGPIPE as a program of that name would have found it: a reader that has
    enough ends it, unless the script ignores the signal ("trap '' PIPE"). */
-static inline void
+BOS_SHARED void
 bos_pipe_as_given (void)
 {
     signal (SIGPIPE, bos_pipe_ignored ? SIG_IGN : SIG_DFL);
 }
 
-static int bos_no_child = EXECUTION_FAILURE;    /* the status when there is no process for the program */
-
 /* Run MAIN in a process of its own, which ends with the shell. When the
    builtin already has a process for itself, that one is used. */
-static int
+BOS_SHARED int
 bos_run_apart (WORD_LIST *list, void (*main_part) (int, char **))
 {
     extern char **environ;
@@ -48,7 +54,7 @@ bos_run_apart (WORD_LIST *list, void (*main_part) (int, char **))
     if (!own && bos_child_wait_begin (&guard) < 0) {
         builtin_error ("cannot guard SIGCHLD: %s", strerror (errno));
         free (argv);
-        return bos_no_child;
+        return bos_no_child ? bos_no_child : EXECUTION_FAILURE;
     }
     pid_t shell = getpid (), pid = own ? 0 : fork ();
     if (!pid) {
@@ -70,7 +76,7 @@ bos_run_apart (WORD_LIST *list, void (*main_part) (int, char **))
         fflush (stdout);
         _exit (0);
     }
-    int status = bos_no_child << 8;
+    int status = (bos_no_child ? bos_no_child : EXECUTION_FAILURE) << 8;
     if (pid < 0)
         builtin_error ("fork: %s", strerror (errno));
     else
@@ -79,4 +85,5 @@ bos_run_apart (WORD_LIST *list, void (*main_part) (int, char **))
     free (argv);
     return WIFSIGNALED (status) ? 128 + WTERMSIG (status) : WEXITSTATUS (status);
 }
+#endif
 #endif

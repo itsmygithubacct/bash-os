@@ -8,6 +8,7 @@
 #ifndef BASHOS_TEXT_TABLE_H
 #define BASHOS_TEXT_TABLE_H
 
+#include "runtime.h"
 #include <ctype.h>
 #include <langinfo.h>
 #include <stdio.h>
@@ -56,7 +57,70 @@ struct tt {
     int laid_out, failed;
 };
 
-static void
+BOS_SHARED void tt_free (struct tt *t);
+
+BOS_SHARED int tt_add (struct tt *t, int parent);
+
+BOS_SHARED int tt_locale_ascii (void);
+
+/* ---- text of a cell ---- */
+
+struct tt_text { char *s; size_t n, room; int bad; };
+
+BOS_SHARED void tt_put (struct tt_text *t, const char *s, size_t n);
+
+BOS_SHARED void tt_hex (struct tt_text *t, unsigned char c);
+
+BOS_SHARED size_t tt_character (const char *s, int *wide);
+
+BOS_SHARED size_t tt_width (const char *s, size_t n);
+
+BOS_SHARED void tt_visible (struct tt_text *t, const char *s, int lines);
+
+/* ---- the tree ---- */
+
+BOS_SHARED void tt_branch (const struct tt *t, int r, int below, struct tt_text *out);
+
+BOS_SHARED void tt_relate (struct tt *t);
+
+BOS_SHARED char * tt_cell (struct tt *t, int r, int c);
+
+/* ---- widths ---- */
+
+BOS_SHARED size_t tt_lines_width (const char *s);
+
+BOS_SHARED double tt_root (double v);
+
+BOS_SHARED void tt_narrow (struct tt *t, int c, size_t by, size_t *total, int exact);
+
+BOS_SHARED void tt_fit (struct tt *t);
+
+BOS_SHARED void tt_lay_out (struct tt *t);
+
+/* ---- printing ---- */
+
+BOS_SHARED void tt_blank (size_t n);
+
+BOS_SHARED void tt_skip (struct tt *t, int r, int c);
+
+BOS_SHARED void tt_line (struct tt *t, int r, char **cell);
+
+BOS_SHARED void tt_name (const struct tt *t, int c, int lower, char *out, size_t room);
+
+BOS_SHARED void tt_raw (const char *s);
+
+BOS_SHARED void tt_quoted (const char *s);
+
+BOS_SHARED void tt_json_text (const char *s, size_t n);
+
+BOS_SHARED int tt_json_row (struct tt *t, int r, int in, int joined);
+
+BOS_SHARED void tt_print (struct tt *t);
+
+BOS_SHARED size_t tt_screen (void);
+
+#ifdef BOS_BODIES
+BOS_SHARED void
 tt_free (struct tt *t)
 {
     for (int r = 0; r < t->nrows; r++) {
@@ -70,7 +134,7 @@ tt_free (struct tt *t)
 }
 
 /* A new row below PARENT (or -1); its number, or -1. */
-static int
+BOS_SHARED int
 tt_add (struct tt *t, int parent)
 {
     if (t->nrows == t->room) {
@@ -90,17 +154,13 @@ tt_add (struct tt *t, int parent)
     return t->nrows++;
 }
 
-static int
+BOS_SHARED int
 tt_locale_ascii (void)
 {
     return strcmp (nl_langinfo (CODESET), "UTF-8") != 0;
 }
 
-/* ---- text of a cell ---- */
-
-struct tt_text { char *s; size_t n, room; int bad; };
-
-static void
+BOS_SHARED void
 tt_put (struct tt_text *t, const char *s, size_t n)
 {
     if (t->n + n + 1 > t->room) {
@@ -118,7 +178,7 @@ tt_put (struct tt_text *t, const char *s, size_t n)
     t->s[t->n] = 0;
 }
 
-static void
+BOS_SHARED void
 tt_hex (struct tt_text *t, unsigned char c)
 {
     char b[8];
@@ -127,7 +187,7 @@ tt_hex (struct tt_text *t, unsigned char c)
 
 /* The next character of S: its bytes; *WIDE is its width, -1 when it cannot
    be shown. */
-static size_t
+BOS_SHARED size_t
 tt_character (const char *s, int *wide)
 {
     wchar_t wc;
@@ -147,7 +207,7 @@ tt_character (const char *s, int *wide)
     return n;
 }
 
-static size_t
+BOS_SHARED size_t
 tt_width (const char *s, size_t n)
 {
     size_t width = 0;
@@ -160,7 +220,7 @@ tt_width (const char *s, size_t n)
 }
 
 /* S for a table: what cannot be shown, and a backslash before an x, as \xHH. */
-static void
+BOS_SHARED void
 tt_visible (struct tt_text *t, const char *s, int lines)
 {
     while (*s) {
@@ -175,11 +235,9 @@ tt_visible (struct tt_text *t, const char *s, int lines)
     }
 }
 
-/* ---- the tree ---- */
-
 /* The lines in front of row R's name, or, with BELOW, on further lines of
    the row. */
-static void
+BOS_SHARED void
 tt_branch (const struct tt *t, int r, int below, struct tt_text *out)
 {
     static const char *const art[2][4] = {
@@ -201,7 +259,7 @@ tt_branch (const struct tt *t, int r, int below, struct tt_text *out)
         tt_put (out, a[0], strlen (a[0]));
 }
 
-static void
+BOS_SHARED void
 tt_relate (struct tt *t)
 {
     char *seen = calloc ((size_t) t->nrows + 1, 1);
@@ -219,7 +277,7 @@ tt_relate (struct tt *t)
 }
 
 /* The cell as it is shown; the caller frees it. */
-static char *
+BOS_SHARED char *
 tt_cell (struct tt *t, int r, int c)
 {
     struct tt_text out = { 0 };
@@ -236,9 +294,7 @@ tt_cell (struct tt *t, int r, int c)
     return out.s;
 }
 
-/* ---- widths ---- */
-
-static size_t
+BOS_SHARED size_t
 tt_lines_width (const char *s)
 {
     size_t widest = 0;
@@ -252,7 +308,7 @@ tt_lines_width (const char *s)
     }
 }
 
-static double
+BOS_SHARED double
 tt_root (double v)
 {
     double x = v > 1 ? v : 1;
@@ -262,7 +318,7 @@ tt_root (double v)
 }
 
 /* Narrow column C by up to BY; with EXACT not more than the table needs. */
-static void
+BOS_SHARED void
 tt_narrow (struct tt *t, int c, size_t by, size_t *total, int exact)
 {
     size_t can = t->col[c].width > t->col[c].least ? t->col[c].width - t->col[c].least : 0;
@@ -283,7 +339,7 @@ tt_narrow (struct tt *t, int c, size_t by, size_t *total, int exact)
    3. All columns do the same.
    What was taken too much goes back to the NOEXT columns, and then to the
    last column. */
-static void
+BOS_SHARED void
 tt_fit (struct tt *t)
 {
     int n = t->ncols, order[TT_COLUMNS];
@@ -335,7 +391,7 @@ tt_fit (struct tt *t)
 #undef TT_UNEVEN
 }
 
-static void
+BOS_SHARED void
 tt_lay_out (struct tt *t)
 {
     t->laid_out = 1;
@@ -371,9 +427,7 @@ tt_lay_out (struct tt *t)
         tt_fit (t);
 }
 
-/* ---- printing ---- */
-
-static void
+BOS_SHARED void
 tt_blank (size_t n)
 {
     while (n-- > 0)
@@ -382,7 +436,7 @@ tt_blank (size_t n)
 
 /* Columns 0 to C of a further line of row R (-1: the heading): blank but for
    the tree. */
-static void
+BOS_SHARED void
 tt_skip (struct tt *t, int r, int c)
 {
     for (int i = 0; i <= c; i++) {
@@ -402,7 +456,7 @@ tt_skip (struct tt *t, int r, int c)
 }
 
 /* Row R from CELL; for a cell of several lines the rest follows below. */
-static void
+BOS_SHARED void
 tt_line (struct tt *t, int r, char **cell)
 {
     const char *rest[TT_COLUMNS];
@@ -456,7 +510,7 @@ tt_line (struct tt *t, int r, char **cell)
 }
 
 /* A column's name; with LOWER in small letters. */
-static void
+BOS_SHARED void
 tt_name (const struct tt *t, int c, int lower, char *out, size_t room)
 {
     size_t n = 0;
@@ -471,7 +525,7 @@ tt_name (const struct tt *t, int c, int lower, char *out, size_t room)
     out[n] = 0;
 }
 
-static void
+BOS_SHARED void
 tt_raw (const char *s)
 {
     for (; *s; s++) {
@@ -483,7 +537,7 @@ tt_raw (const char *s)
     }
 }
 
-static void
+BOS_SHARED void
 tt_quoted (const char *s)
 {
     putchar ('"');
@@ -497,7 +551,7 @@ tt_quoted (const char *s)
     putchar ('"');
 }
 
-static void
+BOS_SHARED void
 tt_json_text (const char *s, size_t n)
 {
     putchar ('"');
@@ -517,7 +571,7 @@ tt_json_text (const char *s, size_t n)
 
 /* The object of row R, IN columns from the left; JOINED: it follows another
    one, on the line where that ends. The row after it and its children. */
-static int
+BOS_SHARED int
 tt_json_row (struct tt *t, int r, int in, int joined)
 {
     int next = r + 1;
@@ -561,7 +615,7 @@ tt_json_row (struct tt *t, int r, int in, int joined)
 }
 
 /* Print the rows added since the last call. */
-static void
+BOS_SHARED void
 tt_print (struct tt *t)
 {
     char name[40];
@@ -621,7 +675,7 @@ tt_print (struct tt *t)
 }
 
 /* The width of the terminal on stdout, 0 without one. */
-static size_t
+BOS_SHARED size_t
 tt_screen (void)
 {
     struct winsize ws;
@@ -633,5 +687,5 @@ tt_screen (void)
     int n = s ? atoi (s) : 0;
     return n > 0 ? (size_t) n : 80;
 }
-
+#endif
 #endif

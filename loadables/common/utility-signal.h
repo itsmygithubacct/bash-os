@@ -5,6 +5,7 @@
 #ifndef BASHOS_UTILITY_SIGNAL_H
 #define BASHOS_UTILITY_SIGNAL_H
 
+#include "runtime.h"
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
@@ -44,11 +45,14 @@ bos_fread (void *buf, size_t size, size_t n, FILE *f)
     return bos_program_is_dead () ? 0 : fread (buf, size, n, f);
 }
 
+BOS_SHARED pid_t bos_waitpid (pid_t pid, int *status, int options);
+
+#ifdef BOS_BODIES
 /* waitpid for a child of a tool. When the shell got a signal that ends it, the
    child is no longer waited for and goes on alone, as that of a program would;
    the tool is told that the signal ended it, so that it never goes on as after
    a success. */
-static inline pid_t
+BOS_SHARED pid_t
 bos_waitpid (pid_t pid, int *status, int options)
 {
     pid_t got;
@@ -61,4 +65,5 @@ bos_waitpid (pid_t pid, int *status, int options)
         }
     return got;
 }
+#endif
 #endif

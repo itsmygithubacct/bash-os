@@ -5,6 +5,7 @@
 #ifndef BASHOS_GNU_QUOTE_H
 #define BASHOS_GNU_QUOTE_H
 
+#include "runtime.h"
 #include <errno.h>
 #include <langinfo.h>
 #include <stdlib.h>
@@ -15,10 +16,31 @@
 
 /* Set in a command whose GNU program never reads the locale (patch): its
    messages are those of the C locale everywhere. */
-static int bos_quote_posix;
+BOS_STATE int bos_quote_posix;
 
+BOS_SHARED size_t bos_quote_next (const char *text, size_t left, mbstate_t *state, int *printable);
+
+BOS_SHARED char bos_quote_letter (unsigned char c);
+
+BOS_SHARED char * bos_quoteaf (const char *name);
+
+BOS_SHARED char * bos_quotef (const char *name);
+
+BOS_SHARED int bos_quote_utf8 (void);
+
+BOS_SHARED char * bos_quote (const char *text);
+
+BOS_SHARED const char * bos_quote_keep (char *quoted, const char *text);
+
+BOS_SHARED const char * bos_q (const char *text);
+
+BOS_SHARED const char * bos_qaf (const char *name);
+
+BOS_SHARED const char * bos_qf (const char *name);
+
+#ifdef BOS_BODIES
 /* Byte length of the next character and whether it is printable. */
-static inline size_t
+BOS_SHARED size_t
 bos_quote_next (const char *text, size_t left, mbstate_t *state, int *printable)
 {
     unsigned char c = (unsigned char) *text;
@@ -44,7 +66,7 @@ bos_quote_next (const char *text, size_t left, mbstate_t *state, int *printable)
 }
 
 /* The letter of a C escape for a control character, or 0. */
-static inline char
+BOS_SHARED char
 bos_quote_letter (unsigned char c)
 {
     switch (c) {
@@ -62,7 +84,7 @@ bos_quote_letter (unsigned char c)
 /* A file name between single quotes. Unprintable bytes move into $'...'
    sections; an apostrophe leaves the quotes as \', unless the whole name
    can sit unchanged between double quotes. */
-static inline char *
+BOS_SHARED char *
 bos_quoteaf (const char *name)
 {
     size_t length = strlen (name), at = 0;
@@ -140,7 +162,7 @@ bos_quoteaf (const char *name)
    it, as GNU's diagnostics that start with a file name do: an empty name,
    white space, shell metacharacters, a colon, a leading '#' or '~', a lone
    brace, or an unprintable character. */
-static inline char *
+BOS_SHARED char *
 bos_quotef (const char *name)
 {
     size_t len = strlen (name), i;
@@ -174,7 +196,7 @@ bos_quotef (const char *name)
 /* Whether bos_quote uses the curly quotation marks: a UTF-8 locale that
    a locale variable selects (musl's default with none set is UTF-8,
    coreutils' is the POSIX locale). */
-static inline int
+BOS_SHARED int
 bos_quote_utf8 (void)
 {
     const char *codeset = nl_langinfo (CODESET);
@@ -186,7 +208,7 @@ bos_quote_utf8 (void)
 
 /* A word between the locale's quotation marks: U+2018 and U+2019 under a
    UTF-8 character set, apostrophes otherwise. */
-static inline char *
+BOS_SHARED char *
 bos_quote (const char *text)
 {
     int utf8 = bos_quote_utf8 ();
@@ -234,7 +256,7 @@ bos_quote (const char *text)
    stays valid for the next seven calls; without memory it is TEXT itself.
    Which one a message takes is Debian's choice, per message: see
    tests/message-quotes. */
-static inline const char *
+BOS_SHARED const char *
 bos_quote_keep (char *quoted, const char *text)
 {
     static char *kept[8];
@@ -246,24 +268,24 @@ bos_quote_keep (char *quoted, const char *text)
 }
 
 /* A word or an option's argument, in the locale's quotation marks. */
-static inline const char *
+BOS_SHARED const char *
 bos_q (const char *text)
 {
     return bos_quote_keep (bos_quote (text), text);
 }
 
 /* A file name inside a message, always quoted. */
-static inline const char *
+BOS_SHARED const char *
 bos_qaf (const char *name)
 {
     return bos_quote_keep (bos_quoteaf (name), name);
 }
 
 /* A file name that starts a message, quoted when it needs to be. */
-static inline const char *
+BOS_SHARED const char *
 bos_qf (const char *name)
 {
     return bos_quote_keep (bos_quotef (name), name);
 }
-
+#endif
 #endif

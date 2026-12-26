@@ -4,6 +4,7 @@
 #ifndef BASHOS_COMMAND_RUN_H
 #define BASHOS_COMMAND_RUN_H
 
+#include "runtime.h"
 #include <sys/stat.h>
 #include <unistd.h>
 #include <string.h>
@@ -25,12 +26,40 @@ extern int bashos_sole_depth;
 /* What the wrapper has set for the signals holds for the command. */
 extern void bashos_signals_at_entry (void) __attribute__ ((weak));
 
+BOS_SHARED int bos_owns_process (void);
+
+BOS_SHARED void bos_prepare_child (void);
+
+BOS_SHARED void bos_builtin_environment (char **envp);
+
+BOS_SHARED int bos_program_builtin (const char *program);
+
+/* bos_program_builtin, and PATH also leads to the builtin: a file named
+   PROGRAM earlier in PATH than the system's own entry (a wrapper, a test
+   double, a newer tool) runs instead, as GNU xargs, find -exec and flock
+   execvp it. The shell decides the same way for its own commands
+   (bashos_utility_lookup, findcmd.c); a PATH with no PROGRAM at all on an
+   image that installs it is "not found", as for the program. */
+#ifdef BASHOS_UTIL_BUILTIN
+#pragma weak bashos_utility_lookup
+#endif
+BOS_SHARED int bos_path_builtin (const char *program);
+
+BOS_SHARED void bos_run_builtin (const char *program, char **argv, char **envp);
+
+BOS_SHARED void bos_run_program (const char *program, char **argv, char **envp);
+
+BOS_SHARED void bos_exec_file (const char *file, char **argv, char **envp);
+
+BOS_SHARED void bos_exec_program (const char *program, char **argv, char **envp, int allow_builtin);
+
+#ifdef BOS_BODIES
 /* True, once, when the running builtin is the whole job of this process:
    it is the command bash forked a child for, at that command's own depth
    (not reached through eval, source, command or a function). A wrapper may
    then run its child side here instead of forking, so the command replaces
    this process exactly as GNU env/nice/nohup exec it. */
-static int
+BOS_SHARED int
 bos_owns_process (void)
 {
     if (!&bashos_sole_builtin || !&bashos_sole_depth || !bashos_sole_builtin)
@@ -43,7 +72,7 @@ bos_owns_process (void)
 
 /* A raw fork must not let a builtin jump into the caller's function, loop,
    trap or cleanup stack. Run this before applying child-specific signals. */
-static void
+BOS_SHARED void
 bos_prepare_child (void)
 {
     /* Without a job of its own ("builtin nice CMD") the child is in the
@@ -73,7 +102,7 @@ bos_prepare_child (void)
    removes inherited readonly/nameref attributes and function-local bindings.
    Keep the inherited allocations alive until _exit: argv/envp can refer to
    them, and this process will never return to the calling shell. */
-static void
+BOS_SHARED void
 bos_builtin_environment (char **envp)
 {
     extern HASH_TABLE *invalid_env;
@@ -103,7 +132,7 @@ bos_builtin_environment (char **envp)
    printf (as coreutils printf); bash's own shell builtins (cd, type,
    echo, true, ...) are left to the PATH search, where cd is no program at
    all (guest pass 29, G218). */
-static int
+BOS_SHARED int
 bos_program_builtin (const char *program)
 {
     extern int bashos_standalone_command (const char *) __attribute__ ((weak));
@@ -133,16 +162,7 @@ bos_program_builtin (const char *program)
     return 0;
 }
 
-/* bos_program_builtin, and PATH also leads to the builtin: a file named
-   PROGRAM earlier in PATH than the system's own entry (a wrapper, a test
-   double, a newer tool) runs instead, as GNU xargs, find -exec and flock
-   execvp it. The shell decides the same way for its own commands
-   (bashos_utility_lookup, findcmd.c); a PATH with no PROGRAM at all on an
-   image that installs it is "not found", as for the program. */
-#ifdef BASHOS_UTIL_BUILTIN
-#pragma weak bashos_utility_lookup
-#endif
-static int
+BOS_SHARED int
 bos_path_builtin (const char *program)
 {
     if (!bos_program_builtin (program))
@@ -160,7 +180,7 @@ bos_path_builtin (const char *program)
    its existing exec path, including its own 126/127 error handling. A slash
    always requests an external executable. PROGRAM is separate from argv[0]
    so env --argv0 cannot change which builtin is selected. */
-static void
+BOS_SHARED void
 bos_run_builtin (const char *program, char **argv, char **envp)
 {
     struct builtin *entry;
@@ -229,7 +249,7 @@ bos_run_builtin (const char *program, char **argv, char **envp)
 /* bos_run_builtin for a runner's command: only a builtin that stands in
    for a program and that PATH leads to (bos_path_builtin); otherwise
    returns, and the caller searches PATH. */
-static void
+BOS_SHARED void
 bos_run_program (const char *program, char **argv, char **envp)
 {
     if (bos_path_builtin (program))
@@ -238,7 +258,7 @@ bos_run_program (const char *program, char **argv, char **envp)
 
 /* execvp on musl returns ENOEXEC to its caller. Pass the actual candidate
    path to sh so a PATH lookup, env -C, and env --argv0 all survive. */
-static void
+BOS_SHARED void
 bos_exec_file (const char *file, char **argv, char **envp)
 {
     execve (file, argv, envp);
@@ -263,7 +283,7 @@ bos_exec_file (const char *file, char **argv, char **envp)
 /* Search the command child's environment, after any requested chdir.
    A standalone builtin can supply a missing program in a builtin-only
    rootfs. A file selected by PATH always gets the first chance to run. */
-static void
+BOS_SHARED void
 bos_exec_program (const char *program, char **argv, char **envp, int allow_builtin)
 {
     extern char **environ;
@@ -312,5 +332,5 @@ bos_exec_program (const char *program, char **argv, char **envp, int allow_built
         bos_run_builtin (program, argv, envp);
     errno = denied ? EACCES : ENOENT;
 }
-
+#endif
 #endif

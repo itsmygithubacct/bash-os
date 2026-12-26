@@ -3,6 +3,7 @@
    with this name; this is the program, for `command time`, `env time`, xargs
    and scripts that name /usr/bin/time. Written for bash-os from time(1),
    getrusage(2) and the observed behaviour of GNU time 1.9. */
+#define BOS_OWN_COPY    /* it sets what the shared code keeps: runtime.h */
 #include "moreutils.h"
 #include "gnu-longopt.h"
 #include <time.h>
