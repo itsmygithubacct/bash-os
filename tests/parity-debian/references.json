@@ -4195,6 +4195,16 @@
         "dpkg"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "dpkg-maintscript-helper"
+      ],
+      "kind": "cli",
+      "packages": [
+        "dpkg"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

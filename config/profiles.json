@@ -342,6 +342,7 @@
       "update-alternatives",
       "dpkg-split",
       "dpkg-realpath",
+      "dpkg-maintscript-helper",
       "dpkg-trigger",
       "dpkg-statoverride",
       "dpkg-divert",

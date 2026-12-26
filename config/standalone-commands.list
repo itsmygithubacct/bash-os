@@ -129,6 +129,7 @@ deb-systemd-helper
 start-stop-daemon
 update-alternatives
 dpkg-split
+dpkg-maintscript-helper
 dpkg-realpath
 dpkg-trigger
 dpkg-statoverride
