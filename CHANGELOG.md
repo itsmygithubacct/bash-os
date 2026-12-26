@@ -65,6 +65,7 @@ smaller builds include each of the 75 new names.
   uncompressed files. `ts` without one of its verbs puts the time before every
   line, or with `-r` changes the dates in the lines.
 - `pwgen` makes passwords that can be said, or random ones with `-s`.
+- `file -` no longer names the original size of gzip data from a pipe.
 - `yes` writes many lines at once and is some fifteen times as fast.
 - `pv` copies its input and shows how far it is: the bar, times and rates of pv
   1.9.31, forms of one's own, limits, `-d` for the files of another process, `-R`

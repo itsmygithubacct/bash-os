@@ -571,6 +571,16 @@
       "requires": [
         "file"
       ]
+    },
+    {
+      "id": "gzip_end",
+      "kind": "contract",
+      "purpose": "The original size of gzip data is only known for a file, not for a pipe",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\necho hello | gzip -n > g; file -b - < g; cat g | file -b -; file -b g\n",
+      "stdout": "gzip compressed data, from Unix, original size modulo 2^32 6\ngzip compressed data, from Unix\ngzip compressed data, from Unix, original size modulo 2^32 6\n"
     }
   ]
 }
