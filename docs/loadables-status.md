@@ -50,21 +50,21 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **645 loadables** (622 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 645 full-catalog entries.
+Full catalog: **646 loadables** (623 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 646 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 397 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 398 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **397 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **398 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
 | shell | 0 |
 | pure | 28 |
-| core | 193 |
-| device | 278 |
-| server | 542 |
-| desktop | 299 |
-| full | 645 |
+| core | 194 |
+| device | 279 |
+| server | 543 |
+| desktop | 300 |
+| full | 646 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -587,6 +587,7 @@ separate package. Fixture tests use a stand-in
 | [`ptx`](../loadables/ptx.c) | C D S T F | [Parity](../tests/loadable-parity/suites/ptx.json) | —; ptx (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`pty`](../loadables/pty.c) | T F | [Contract](../tests/pty-primitives.py); [S](../tests/terminal-sanitize.sh) | —; Python pty | 35.534 / — / —; [pty-spawn](#case-pty-spawn), 55 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`ptybroker`](../loadables/ptybroker.c) | T F | [Contract](../tests/ptybroker.py); [limited](#scope-notes); [S](../tests/sol-ptybroker-build-checks.sh) | —; ptybroker (missing) | N/M | P3 | Historical measurements retain their original source provenance; corrected-code timing and broader platform or hardware qualification are not claimed. |
+| [`pv`](../loadables/pv.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/pv.json) | —; pv (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`pwck`](../loadables/pwck.c) | S F | [Parity](../tests/loadable-parity/regressions/pwck.json) | —; pwck (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`pwconv`](../loadables/pwconv.c) | S F | [Parity](../tests/loadable-parity/regressions/pwconv.json) | —; pwconv (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`pwdx`](../loadables/pwdx.c) | S F | [Parity](../tests/loadable-parity/regressions/pwdx.json) | —; pwdx (missing) | N/M | P3 | Add a matched workload and timing. |

@@ -58,6 +58,7 @@ builds. No host utility is invoked. `clear` and `bashclear` are described in
 | `vipe` | As in moreutils 0.69. |
 | `zrun` | As in moreutils 0.69, under this name only. `.lzo` files need `lzop`. |
 | `pwgen` | The options, columns and messages of pwgen 2.08. The passwords are put together in another way, so those of `-H` differ from Debian's. |
+| `pv` | The options, forms, numbers and messages of pv 1.9.31. It always reads and writes (`-C` changes nothing), `%A` and `%L` show the last data also at the end, `-R` refuses a process that is no `pv` where Debian's ends it, and `-x processtitle` sets the short name of the process. |
 | `ts` | Without a verb of the parser, as in moreutils 0.69; `ts -- parse` uses such a word as the format. With `-r`, the zone of an ISO 8601 time and the seconds, zone and year that `date` shows are taken as part of it, and a date that does not exist stays as it is. |
 | `dc` | All options and commands of dc 1.4.1 (GNU bc 1.07.1), with the same numbers, line lengths, messages and exit statuses. Its arithmetic is shared with `bc`. A loop of any length runs without more memory, also where Debian's `dc` ends with a crash because a macro has text behind the call. |
 | `dos2unix`, `unix2dos`, `mac2unix`, `unix2mac` | All options of dos2unix 7.5.2. Kept different: a file of one or two bytes that begins as a byte order mark is converted like any other; a wrong UTF-16 sequence on standard input gives status 1; half a character at the end of one file does not spoil the next. |

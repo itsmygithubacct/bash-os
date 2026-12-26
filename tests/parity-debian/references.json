@@ -4175,6 +4175,16 @@
         "pwgen"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "pv"
+      ],
+      "kind": "cli",
+      "packages": [
+        "pv"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

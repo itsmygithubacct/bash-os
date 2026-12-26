@@ -7,9 +7,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
-The `full` profile grows from 571 to 645 commands. See the
+The `full` profile grows from 571 to 646 commands. See the
 [profile guide](docs/build-profiles.md#commands-added-in-0112) for which
-smaller builds include each of the 74 new names.
+smaller builds include each of the 75 new names.
 
 - `dir` and `vdir` list files in columns and long format respectively. `arch`
   prints the machine architecture and `factor` prints prime factors, as in
@@ -65,6 +65,10 @@ smaller builds include each of the 74 new names.
   uncompressed files. `ts` without one of its verbs puts the time before every
   line, or with `-r` changes the dates in the lines.
 - `pwgen` makes passwords that can be said, or random ones with `-s`.
+- `yes` writes many lines at once and is some fifteen times as fast.
+- `pv` copies its input and shows how far it is: the bar, times and rates of pv
+  1.9.31, forms of one's own, limits, `-d` for the files of another process, `-R`
+  and a line for each `pv` of a pipeline.
 - `gzip -d`, `-t` and `-l` find `NAME.z`, `NAME-z` and `NAME.Z` when there is
   no `NAME`, and messages for a missing file such as `x.Z` have its name.
 - `. gettext.sh` gives a script `eval_gettext`, `eval_ngettext`,
