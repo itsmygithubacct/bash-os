@@ -1092,6 +1092,27 @@
         "pigz"
       ]
     },
+    "rename": {
+      "libs": [
+        "-lpcre2-8"
+      ]
+    },
+    "file-rename": {
+      "libs": [
+        "-lpcre2-8"
+      ],
+      "requires": [
+        "rename"
+      ]
+    },
+    "prename": {
+      "libs": [
+        "-lpcre2-8"
+      ],
+      "requires": [
+        "rename"
+      ]
+    },
     "uncompress": {
       "libs": [
         "-lz"

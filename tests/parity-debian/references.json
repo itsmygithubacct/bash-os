@@ -4265,6 +4265,36 @@
         "pigz"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "rename"
+      ],
+      "kind": "cli",
+      "packages": [
+        "rename"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "file-rename"
+      ],
+      "kind": "cli",
+      "packages": [
+        "rename"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "prename"
+      ],
+      "kind": "cli",
+      "packages": [
+        "rename"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

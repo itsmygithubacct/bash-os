@@ -527,11 +527,9 @@ bl_timespec_cmp (struct timespec a, struct timespec b)
 
 /* ================ quote_name layer (ls.c shape) ================ */
 
-/* Display width of BUF[0..LEN) in a multibyte locale (gnulib mbsnwidth
-   with MBSW_ACCEPT_INVALID): wcwidth per character, an invalid byte 1,
-   a control character 0.  (GNU ls lays out names holding raw control
-   characters, i.e. without -q, with an overflowed width; that quirk is
-   not reproduced.)  */
+/* Display width of BUF[0..LEN) in a multibyte locale. A name with an invalid
+   byte or a control character has the width -1, as in GNU ls: with it, the sums
+   of the layouts wrap round, which decides where columns and lines end.  */
 static size_t
 bl_mb_width (const char *buf, size_t len)
 {
@@ -543,16 +541,12 @@ bl_mb_width (const char *buf, size_t len)
         wchar_t wc;
         size_t bytes = mbrtowc (&wc, buf + i, len - i, &mbs);
         if (bytes == (size_t) -1 || bytes == (size_t) -2)
-        {
-            memset (&mbs, 0, sizeof mbs);
-            w++;
-            i++;
-            continue;
-        }
+            return (size_t) -1;
         if (bytes == 0) bytes = 1;
         int cw = wcwidth (wc);
-        if (cw > 0) w += (size_t) cw;
-        else if (cw < 0 && !iswcntrl ((wint_t) wc)) w++;
+        if (cw < 0)
+            return (size_t) -1;
+        w += (size_t) cw;
         i += bytes;
     }
     return w;
@@ -3375,7 +3369,8 @@ bl_print_with_separator (ls_opts *o, char sep)
             /* coreutils print_with_separator: pos + len + 2 < width.  */
             size_t next_pos = 2 + pos + len;
 
-            if (!o->line_length || next_pos < o->line_length)
+            if (!o->line_length
+                || (next_pos < o->line_length && pos <= SIZE_MAX - len - 2))
             {
                 pos += 2;
                 separator = ' ';

@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loadable": "prename",
+  "reference": "rename (File::Rename) 2.02 in Debian 13: the expected output is what it wrote in a container.",
+  "coverage": [
+    "the command under this name"
+  ],
+  "exclusions": [
+    "Everything rename.json covers"
+  ],
+  "cases": [
+    {
+      "id": "rename",
+      "kind": "contract",
+      "purpose": "The same command as rename",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; touch a.txt b.txt; prename -v 's/a/c/' *; prename -n 'y/a-z/A-Z/' *; prename -Z 2>&1; echo \"rc $?\"; prename 2>&1; echo \"rc $?\"; ls\n",
+      "stdout": "a.txt renamed as c.txt\nrename(b.txt, B.TXT)\nrename(c.txt, C.TXT)\nUnknown option: Z\nUsage:\n    file-rename [ -h|-m|-V ] [ -v ] [ -0 ] [ -n ] [ -f ] [ -d ] [ -u [enc]]\n    [ -e|-E perlexpr]*|perlexpr [ files ]\n\nrc 2\nUsage:\n    file-rename [ -h|-m|-V ] [ -v ] [ -0 ] [ -n ] [ -f ] [ -d ] [ -u [enc]]\n    [ -e|-E perlexpr]*|perlexpr [ files ]\n\nrc 2\nb.txt\nc.txt\n"
+    }
+  ]
+}

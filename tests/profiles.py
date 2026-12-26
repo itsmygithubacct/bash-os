@@ -42,8 +42,8 @@ for profile in ('core', 'device'):
     if profile == 'device':
         libraries.add('-lblkid')
     assert set(p[profile]['libraries']) == libraries | {'-lpcre2-8'}
-    # The commands that run grep go with it.
-    greps = [n for n in p[profile]['names'] if n.endswith('grep') and n != 'pgrep']
+    # The commands that run grep, and those with Perl expressions, go with it.
+    greps = [n for n in p[profile]['names'] if (n.endswith('grep') and n != 'pgrep') or n in ('rename', 'file-rename', 'prename')]
     assert set(plan('--profile', profile, '--exclude', ','.join(greps))['libraries']) == libraries
 assert set(plan('--include', 'jq')['libraries']) == {'-ljq', '-lonig', '-lm'}
 assert plan('--include', 'blkid')['libraries'] == ['-lblkid']

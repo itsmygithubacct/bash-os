@@ -386,6 +386,9 @@ inotifywatch
 entr
 pigz
 unpigz
+rename
+file-rename
+prename
 pgrep
 pidof
 ping

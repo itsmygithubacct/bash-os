@@ -156,12 +156,12 @@
     {
       "id": "utf8_escape_printable",
       "kind": "parity",
-      "purpose": "In a UTF-8 locale ls -b/--escape and the C quoting style escape only non-printable characters (iswprint), so \u00e9 stays as is; -q maps non-printables to '?', and -C/-x/-m layouts count display columns, not bytes (guest pass 3, G50).",
+      "purpose": "In a UTF-8 locale ls -b/--escape and the C quoting style escape only non-printable characters (iswprint), so é stays as is; -q maps non-printables to '?', and -C/-x/-m layouts count display columns, not bytes (guest pass 3, G50).",
       "requires": [
         "ls",
         "touch"
       ],
-      "script": "export LC_ALL=C.UTF-8\ntouch \u00e9 'a b' $'x\\001y' '\u00e7a va' \u65e5\u672c\nls -b\nls --escape -1\nls --quoting-style=c\nls -q\nls -Q \u00e9\nrm $'x\\001y'\nls -C -w 15\nls -C -w 16\nls -x -w 14\nls -m -w 12",
+      "script": "export LC_ALL=C.UTF-8\ntouch é 'a b' $'x\\001y' 'ça va' 日本\nls -b\nls --escape -1\nls --quoting-style=c\nls -q\nls -Q é\nrm $'x\\001y'\nls -C -w 15\nls -C -w 16\nls -x -w 14\nls -m -w 12",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -198,6 +198,16 @@
       "requires": [
         "ls"
       ]
+    },
+    {
+      "id": "width-invalid",
+      "kind": "contract",
+      "purpose": "Names with invalid bytes or control characters in the layouts -m, -C and -x",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; export LC_ALL=C.UTF-8\nL() { rm -rf w; mkdir w; cd w; touch \"$@\"; for o in -m \"-m -w30\" -C \"-C -w14\" -x; do echo \"== $o\"; ls $o | cat -v; done; cd ..; }\nL $'\\343\\211.txt' $'\\343\\237.txt'; L $'x\\211.txt' b $'\\377'; L a b $'x\\211y' $'\\303\\211' c $'\\343z' dd; L $'a\\nb' $'c\\td' e $'f\\001'\n",
+      "stdout": "== -m\nM-cM-^I.txt,\nM-cM-^_.txt\n== -m -w30\nM-cM-^I.txt,\nM-cM-^_.txt\n== -C\nM-cM-^I.txtM-cM-^_.txt\n== -C -w14\nM-cM-^I.txtM-cM-^_.txt\n== -x\nM-cM-^I.txtM-cM-^_.txt\n== -m\nb, xM-^I.txt, M-^?\n== -m -w30\nb, xM-^I.txt, M-^?\n== -C\nb  xM-^I.txt    M-^?\n== -C -w14\nb  xM-^I.txt    M-^?\n== -x\nb  xM-^I.txt    M-^?\n== -m\na, b, c, dd, xM-^Iy, M-CM-^I, M-cz\n== -m -w30\na, b, c, dd, xM-^Iy, M-CM-^I, M-cz\n== -C\na  b  c  dd  xM-^Iy\tM-CM-^I  M-cz\n== -C -w14\na  c   xM-^Iy\t  M-cz\nb  dd  M-CM-^I\n== -x\na  b  c  dd  xM-^Iy\tM-CM-^I  M-cz\n== -m\na\nb,\nc\td,\ne, f^A\n== -m -w30\na\nb,\nc\td,\ne, f^A\n== -C\na\nbc\td    e  f^A\n== -C -w14\na\nbc\td    e  f^A\n== -x\na\nbc\td    e  f^A\n"
     }
   ]
 }

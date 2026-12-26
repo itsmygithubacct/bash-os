@@ -327,6 +327,9 @@ pax|POSIX pax ustar archives: list, -w create, -r extract, -rw copy
 cpio|cpio -o|-i|-t|-p DIR [-0dmuvV] [-H FORMAT] [-F ARCHIVE] [-D DIR] [-R USER:GROUP] [PATTERN...]
 pigz|pigz [-0..-9] [-cdfhikKlmnNqrRtvVz] [-p N] [-b KIB] [-S SUFFIX] [FILE...]
 unpigz|unpigz [-cfhklNqrtv] [FILE...]
+rename|rename [-vnfd0] [-u ENCODING] CODE|-e CODE [FILE]...
+file-rename|file-rename [-vnfd0] [-u ENCODING] CODE|-e CODE [FILE]...
+prename|prename [-vnfd0] [-u ENCODING] CODE|-e CODE [FILE]...
 unzip|unzip [-Z] [-OPTIONS] ARCHIVE[.zip] [FILE]... [-x FILE...] [-d FOLDER]
 zipinfo|zipinfo [-12smlvhtTzCM] ARCHIVE[.zip] [FILE]... [-x FILE...]
 funzip|funzip [-PASSWORD] [FILE]
