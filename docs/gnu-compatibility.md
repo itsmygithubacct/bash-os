@@ -1,7 +1,7 @@
 # GNU command compatibility
 
 See the [profile guide](build-profiles.md#commands-added-in-0112) for the
-38 names added in 0.1.12 and the [catalog](loadables-status.md#full-catalog)
+96 names added in 0.1.12 and the [catalog](loadables-status.md#full-catalog)
 for each command's source, profile membership and test coverage.
 
 The `core` profile and its descendants include `base64`, `sha256sum`, `gzip`, `gunzip`, `uncompress`,
@@ -75,7 +75,7 @@ builds. No host utility is invoked. `clear` and `bashclear` are described in
 | `logrotate` | The configuration, state file, messages and exit statuses of version 3.22. The lines about its hash table are not written with `-v`. A directive that needs a value and ends the file without one is always reported. |
 | `m4` | The built-in macros, options, messages, traces and exit statuses of GNU m4 1.4.19. It reads frozen files of GNU m4; its own have another header and order. With `-s`, damaged input can place a `#line` differently. |
 | `fdupes` | The options, messages, order and log of version 2.3.2. `-d` always asks line by line, as with `-P`, and stops at the end of the input. `-c` is accepted, but no database of signatures is kept. |
-| `traceroute`, `tracepath` | Output, messages and exit statuses of traceroute 2.1.6 and iputils 20240905, compared over a network of three routers with IPv4 and IPv6. `traceroute -M tcpconn` works without privileges, too. |
+| `traceroute`, `traceroute6`, `tracepath` | Output, messages and exit statuses of traceroute 2.1.6 and iputils 20240905, compared over a network of three routers with IPv4 and IPv6. `traceroute -M tcpconn` works without privileges, too. |
 | `ts` | Without a verb of the parser, as in moreutils 0.69; `ts -- parse` uses such a word as the format. With `-r`, the zone of an ISO 8601 time and the seconds, zone and year that `date` shows are taken as part of it, and a date that does not exist stays as it is. |
 | `dc` | All options and commands of dc 1.4.1 (GNU bc 1.07.1), with the same numbers, line lengths, messages and exit statuses. Its arithmetic is shared with `bc`. A loop of any length runs without more memory, also where Debian's `dc` ends with a crash because a macro has text behind the call. |
 | `dos2unix`, `unix2dos`, `mac2unix`, `unix2mac` | All options of dos2unix 7.5.2. Kept different: a file of one or two bytes that begins as a byte order mark is converted like any other; a wrong UTF-16 sequence on standard input gives status 1; half a character at the end of one file does not spoil the next. |

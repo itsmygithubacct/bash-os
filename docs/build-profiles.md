@@ -9,18 +9,17 @@ dynamic shell.
 | Level | Profile | Injected commands | x86-64 bytes | Intended use |
 |---:|---|---:|---:|---|
 | 0 | `shell` | 0 | 1,593,568 | Bash without injected commands |
-| 1 | `pure` | 28 | 1,878,720 | Small baseline of POSIX utilities |
-| 2 | `core` | 205 | 4,950,952 | Everyday files, text processing and processes |
-| 3 | `device` | 293 | 7,182,840 | Core plus Linux devices, processes and basic networking |
-| 4 | `server` | 564 | 22,775,088 | Device plus services, TLS, SSH, accounts and data |
-| 4 | `desktop` | 311 | 15,217,728 | Core plus editors, terminal graphics and interactive tools |
-| 5 | `full` | 667 | 28,917,808 | Standard collection without the optional interpreters |
+| 1 | `pure` | 28 | 1,882,816 | Small baseline of POSIX utilities |
+| 2 | `core` | 205 | 5,929,640 | Everyday files, text processing and processes |
+| 3 | `device` | 293 | 8,223,928 | Core plus Linux devices, processes and basic networking |
+| 4 | `server` | 564 | 24,297,360 | Device plus services, TLS, SSH, accounts and data |
+| 4 | `desktop` | 311 | 16,384,768 | Core plus editors, terminal graphics and interactive tools |
+| 5 | `full` | 667 | 30,595,184 | Standard collection without the optional interpreters |
 
 The sizes are for stripped, dynamically linked executables built from
-0.1.12 at `283a204e4` on Debian 13 with GCC 14.2.0, glibc 2.41 and GNU
-binutils 2.44. They exclude shared libraries and separate runtime data. Those
-of `server` and `full` are from before `lnstat`, `rtstat`, `ctstat` and `rtacct`.
-The static `full` executable measured 29,814,512 bytes on the same host.
+0.1.12 at `0a2a06d75` on Debian 13 with GCC 14.2.0, glibc 2.41 and GNU
+binutils 2.44. They exclude shared libraries and separate runtime data.
+The static `full` executable measured 31,348,528 bytes on the same host.
 Check `bytes` in your binary's `.manifest.json` for its exact size. See
 [benchmarks](../bench/README.md#profile-footprint) for the measurement
 method and earlier startup and memory results.
@@ -54,11 +53,11 @@ profile that includes each new name. Both `server` and `desktop` include
 
 | New commands | Profiles |
 |---|---|
-| `arch`, `chronic`, `clear_console`, `combine`, `cpio`, `diffstat`, `dir`, `dos2unix`, `dpkg-maintscript-helper`, `dpkg`, `entr`, `errno`, `fdupes`, `file-rename`, `funzip`, `ifdata`, `ifne`, `inotifywait`, `inotifywatch`, `isutf8`, `lckdo`, `logrotate`, `m4`, `mac2unix`, `mispipe`, `mkpasswd`, `nm`, `pee`, `pigz`, `prename`, `pv`, `pwgen`, `ranlib`, `rename`, `size`, `sponge`, `time`, `tracepath`, `traceroute6`, `traceroute`, `tree`, `unix2dos`, `unix2mac`, `unpigz`, `unzip`, `update-ca-certificates`, `vdir`, `vidir`, `vipe`, `zip`, `zipcloak`, `zipgrep`, `zipinfo`, `zipnote`, `zipsplit`, `zrun` | `core`, `device`, `server`, `desktop`, `full` |
-| `capsh`, `getcap`, `getfattr`, `getpcaps`, `netcat`, `setcap`, `setfattr` | `device`, `server`, `full` |
-| `atq`, `atrm`, `bits`, `ctstat`, `fstab-decode`, `gettext.sh`, `gmake`, `insmod`, `lnstat`, `modprobe`, `pldd`, `rmmod`, `rtacct`, `rtstat`, `runlevel`, `systemd-ac-power`, `systemd-detect-virt`, `systemd-escape`, `tzselect`, `zdump` | `server`, `full` |
+| `arch`, `chronic`, `clear_console`, `combine`, `cpio`, `diffstat`, `dir`, `dos2unix`, `entr`, `errno`, `file-rename`, `funzip`, `ifdata`, `ifne`, `inotifywait`, `inotifywatch`, `isutf8`, `lckdo`, `mac2unix`, `mispipe`, `nm`, `pee`, `pigz`, `prename`, `pv`, `pwgen`, `ranlib`, `rename`, `size`, `sponge`, `time`, `tree`, `unix2dos`, `unix2mac`, `unpigz`, `unzip`, `vdir`, `vidir`, `vipe`, `zip`, `zipcloak`, `zipgrep`, `zipinfo`, `zipnote`, `zipsplit`, `zrun` | `core`, `device`, `server`, `desktop`, `full` |
+| `capsh`, `getcap`, `getfattr`, `getpcaps`, `netcat`, `setcap`, `setfattr`, `tracepath`, `traceroute`, `traceroute6` | `device`, `server`, `full` |
 | `dc`, `nawk` | `server`, `desktop`, `full` |
 | `editor`, `pager`, `pico`, `select-editor`, `sensible-browser`, `sensible-editor`, `sensible-pager` | `desktop`, `full` |
+| `atq`, `atrm`, `bits`, `ctstat`, `dpkg`, `dpkg-maintscript-helper`, `fdupes`, `fstab-decode`, `gettext.sh`, `gmake`, `insmod`, `lnstat`, `logrotate`, `m4`, `mkpasswd`, `modprobe`, `pldd`, `rmmod`, `rtacct`, `rtstat`, `runlevel`, `systemd-ac-power`, `systemd-detect-virt`, `systemd-escape`, `tzselect`, `update-ca-certificates`, `zdump` | `server`, `full` |
 | `factor`, `lsb_release`, `nologin`, `red` | `full` |
 
 For a smaller build, include each command's required companions. The

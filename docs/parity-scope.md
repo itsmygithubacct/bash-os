@@ -55,7 +55,7 @@ python3 tests/parity-vm/scope.py --bash-source build/bash-5.3 \
 ```
 
 The generator validates [the historical ledger](../tests/parity-vm/deferrals.json)
-before writing the report. In the 0.1.12 tree at `283a204e4`, it stops at
+before writing the report. In the 0.1.12 tree at `0a2a06d75`, it stops at
 `mig-w2-acme-lifecycle-r1` because the fixture definition differs from the
 recorded hash. The catalog checks above run independently of the ledger.
 
