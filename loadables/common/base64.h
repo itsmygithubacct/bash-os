@@ -4,8 +4,8 @@
 #ifndef BASHOS_BASE64_H
 #define BASHOS_BASE64_H
 
+#include "runtime.h"
 #include <stddef.h>
-#include <string.h>
 
 static const char bos_base64_letters[] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -31,7 +31,19 @@ bos_base64_value (int c, int url)
 
 /* N bytes as text in OUT, which has room for (N + 2) / 3 * 4 + 1; returns its
    length. PAD: the last group is filled up with '='. */
-static inline size_t
+BOS_SHARED size_t bos_base64_encode (const void *from, size_t n, char *out, const char *letters, int pad);
+
+/* Decode whole groups of four letters, as far as nothing else comes between.
+   Returns the number of characters used, three bytes in OUT for each four of
+   them. What stops it, and what is left over, is for the caller to judge. */
+BOS_SHARED size_t bos_base64_groups (const void *from, size_t n, unsigned char *out, int url);
+
+/* Decode TEXT and pass over whatever is no letter; returns the number of
+   bytes. TO_PAD: '=' ends it. OUT has room for N / 4 * 3 + 4. */
+BOS_SHARED size_t bos_base64_decode_loose (const void *text, size_t n, unsigned char *out, int to_pad);
+
+#ifdef BOS_BODIES
+BOS_SHARED size_t
 bos_base64_encode (const void *from, size_t n, char *out, const char *letters, int pad)
 {
     const unsigned char *p = from;
@@ -55,10 +67,7 @@ bos_base64_encode (const void *from, size_t n, char *out, const char *letters, i
     return (size_t) (o - out);
 }
 
-/* Decode whole groups of four letters, as far as nothing else comes between.
-   Returns the number of characters used, three bytes in OUT for each four of
-   them. What stops it, and what is left over, is for the caller to judge. */
-static inline size_t
+BOS_SHARED size_t
 bos_base64_groups (const void *from, size_t n, unsigned char *out, int url)
 {
     static unsigned char values[2][256];        /* 64: not a letter */
@@ -81,9 +90,7 @@ bos_base64_groups (const void *from, size_t n, unsigned char *out, int url)
     return i;
 }
 
-/* Decode TEXT and pass over whatever is no letter; returns the number of
-   bytes. TO_PAD: '=' ends it. OUT has room for N / 4 * 3 + 4. */
-static inline size_t
+BOS_SHARED size_t
 bos_base64_decode_loose (const void *text, size_t n, unsigned char *out, int to_pad)
 {
     const unsigned char *in = text;
@@ -104,4 +111,5 @@ bos_base64_decode_loose (const void *text, size_t n, unsigned char *out, int to_
     }
     return made;
 }
+#endif
 #endif

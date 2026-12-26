@@ -4,11 +4,15 @@
 #ifndef BASHOS_CRC32_H
 #define BASHOS_CRC32_H
 
+#include "runtime.h"
 #include <stddef.h>
 #include <stdint.h>
 
 /* CRC of what came before (0 at the start), carried on over N bytes. */
-static uint32_t
+BOS_SHARED uint32_t bos_crc32 (uint32_t crc, const void *data, size_t n);
+
+#ifdef BOS_BODIES
+BOS_SHARED uint32_t
 bos_crc32 (uint32_t crc, const void *data, size_t n)
 {
     static uint32_t table[8][256];
@@ -34,4 +38,5 @@ bos_crc32 (uint32_t crc, const void *data, size_t n)
         crc = crc >> 8 ^ table[0][(crc ^ *p++) & 255];
     return ~crc;
 }
+#endif
 #endif

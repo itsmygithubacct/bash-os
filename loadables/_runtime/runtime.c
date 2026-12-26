@@ -5,6 +5,8 @@
 #include <unistd.h>
 #include "loadables.h"
 #ifdef BASHOS_RUNTIME
+#include "base64.h"
+#include "crc32.h"
 #include "gnu-quote.h"
 #include "gnu-longopt.h"
 #include "name-error.h"
