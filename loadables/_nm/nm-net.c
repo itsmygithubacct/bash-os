@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "nm-net.h"
 #include <errno.h>
+#include <linux/genetlink.h>
 #include <linux/if_link.h>
 #include <linux/rtnetlink.h>
 #include <net/if.h>
@@ -104,6 +105,7 @@ nn_on_link (struct nn *t, const struct nlmsghdr *h)
         nn_attrs (in, IFLA_INFO_MAX, RTA_DATA (a[IFLA_LINKINFO]), RTA_PAYLOAD (a[IFLA_LINKINFO]));
         nn_string (in[IFLA_INFO_KIND], l.kind, sizeof l.kind);
         nn_string (in[IFLA_INFO_SLAVE_KIND], l.port_kind, sizeof l.port_kind);
+        l.infos = nn_bytes (in[IFLA_INFO_DATA], l.info, sizeof l.info);
         if (!strcmp (l.kind, "vlan") && in[IFLA_INFO_DATA]) {
             uint16_t id = 0;
             nn_attrs (v, IFLA_VLAN_MAX, RTA_DATA (in[IFLA_INFO_DATA]), RTA_PAYLOAD (in[IFLA_INFO_DATA]));
@@ -140,7 +142,12 @@ nn_on_addr (struct nn *t, const struct nlmsghdr *h)
         if (i < t->addrs) { memmove (t->addr + i, t->addr + i + 1, (t->addrs - i - 1) * sizeof n); t->addrs--; }
         return;
     }
-    if (i == t->addrs) { t->addr = nn_grow (t->addr, t->addrs, sizeof n); t->addrs++; }
+    if (i == t->addrs) {
+        t->addr = nn_grow (t->addr, t->addrs, sizeof n);
+        t->addrs++;
+        /* The kernel's list has the newest one first. */
+        if (!t->listing) { memmove (t->addr + 1, t->addr, i * sizeof n); i = 0; }
+    }
     t->addr[i] = n;
 }
 
@@ -205,6 +212,7 @@ nn_list (struct nn *t)
 {
     static const int what[] = { RTM_GETLINK, RTM_GETADDR, RTM_GETROUTE };
     t->links = t->addrs = t->routes = 0;
+    t->listing = 1;
     for (int i = 0; i < 3; i++) {
         struct { struct nlmsghdr h; struct rtmsg m; char room[16]; } q = { .h = { NLMSG_LENGTH (sizeof (struct ifinfomsg)), what[i], NLM_F_REQUEST | NLM_F_DUMP, ++t->seq, 0 } };
         int r;
@@ -214,6 +222,14 @@ nn_list (struct nn *t)
             if (poll (&p, 1, 5000) == 0) { errno = ETIMEDOUT; return -1; }
         }
         if (r < 0) return -1;
+    }
+    t->listing = 0;
+    /* Those the kernel made by itself come first. */
+    for (size_t i = 0, k = 0; i < t->routes; i++) {
+        struct nn_route own = t->route[i];
+        if (own.protocol != RTPROT_KERNEL) continue;
+        memmove (t->route + k + 1, t->route + k, (i - k) * sizeof own);
+        t->route[k++] = own;
     }
     return 0;
 }
@@ -253,4 +269,144 @@ nn_mac (const unsigned char *a, int n, char out[97])
 {
     *out = 0;
     for (int i = 0; i < n && i < 32; i++) sprintf (out + (i ? 3 * i - 1 : 0), i ? ":%02X" : "%02X", a[i]);
+}
+
+const unsigned char *
+nn_next (const unsigned char **at, int *left, int *type, int *size)
+{
+    struct nlattr a;
+    const unsigned char *d = *at;
+    int step;
+    if (*left < (int) sizeof a) return NULL;
+    memcpy (&a, d, sizeof a);
+    if (a.nla_len < sizeof a || a.nla_len > *left) return NULL;
+    *type = a.nla_type & NLA_TYPE_MASK;
+    *size = a.nla_len - sizeof a;
+    step = NLA_ALIGN (a.nla_len);
+    if (step > *left) step = *left;
+    *at += step; *left -= step;
+    return d + sizeof a;
+}
+
+int
+nn_info_bytes (const struct nn_link *l, int type, void *to, int max)
+{
+    const unsigned char *at = l->info, *d;
+    int left = l->infos, t, size;
+    while ((d = nn_next (&at, &left, &t, &size))) if (t == type) { memcpy (to, d, size < max ? size : max); return size; }
+    return 0;
+}
+
+uint32_t
+nn_info (const struct nn_link *l, int type, uint32_t other)
+{
+    unsigned char d[8];
+    uint32_t w;
+    uint16_t h;
+    switch (nn_info_bytes (l, type, d, sizeof d)) {
+    case 1: return *d;
+    case 2: memcpy (&h, d, 2); return h;
+    case 4: case 8: memcpy (&w, d, 4); return w;
+    default: return other;
+    }
+}
+
+/* One request on a socket of its own; ON gets the payload of each answer. */
+static int
+nn_request (int protocol, struct nlmsghdr *h, void (*on) (void *, const unsigned char *, int), void *data)
+{
+    static _Alignas (struct nlmsghdr) char d[65536];
+    struct timeval wait = { 5, 0 };
+    int fd = socket (AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, protocol), rc = -1, n, e;
+
+    if (fd < 0) return -1;
+    setsockopt (fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
+    h->nlmsg_seq = 1;
+    h->nlmsg_flags |= NLM_F_REQUEST | (h->nlmsg_flags & NLM_F_DUMP ? 0 : NLM_F_ACK);
+    if (send (fd, h, h->nlmsg_len, 0) < 0) goto out;
+    for (;;) {
+        if ((n = recv (fd, d, sizeof d, 0)) < 0) { if (errno == EINTR) continue; goto out; }
+        for (struct nlmsghdr *m = (void *) d; NLMSG_OK (m, (unsigned) n); m = NLMSG_NEXT (m, n)) {
+            if (m->nlmsg_type == NLMSG_DONE) { rc = 0; goto out; }
+            if (m->nlmsg_type == NLMSG_ERROR) { errno = -((struct nlmsgerr *) NLMSG_DATA (m))->error; rc = errno ? -1 : 0; goto out; }
+            if (on) on (data, NLMSG_DATA (m), m->nlmsg_len - NLMSG_HDRLEN);
+        }
+    }
+out:
+    e = errno;
+    close (fd);
+    errno = e;
+    return rc;
+}
+
+int
+nn_set_up (int index, int up)
+{
+    struct { struct nlmsghdr h; struct ifinfomsg m; } q = { { NLMSG_LENGTH (sizeof q.m), RTM_NEWLINK, 0, 0, 0 }, { .ifi_index = index, .ifi_flags = up ? IFF_UP : 0, .ifi_change = IFF_UP } };
+    return nn_request (NETLINK_ROUTE, &q.h, NULL, NULL);
+}
+
+int
+nn_set_mac (int index, const unsigned char mac[6])
+{
+    struct { struct nlmsghdr h; struct ifinfomsg m; struct rtattr r; unsigned char mac[8]; } q = { { NLMSG_LENGTH (sizeof q.m) + RTA_LENGTH (6), RTM_NEWLINK, 0, 0, 0 }, { .ifi_index = index }, { RTA_LENGTH (6), IFLA_ADDRESS }, { 0 } };
+    memcpy (q.mac, mac, 6);
+    return nn_request (NETLINK_ROUTE, &q.h, NULL, NULL);
+}
+
+int
+nn_delete (int index)
+{
+    struct { struct nlmsghdr h; struct ifinfomsg m; } q = { { NLMSG_LENGTH (sizeof q.m), RTM_DELLINK, 0, 0, 0 }, { .ifi_index = index } };
+    return nn_request (NETLINK_ROUTE, &q.h, NULL, NULL);
+}
+
+int
+nn_flush (const struct nn *t, int index)
+{
+    int rc = 0;
+    for (size_t i = 0; i < t->addrs; i++) {
+        const struct nn_addr *a = &t->addr[i];
+        int size = a->family == AF_INET ? 4 : 16;
+        struct { struct nlmsghdr h; struct ifaddrmsg m; struct rtattr r; unsigned char own[16]; } q = { { 0, RTM_DELADDR, 0, 0, 0 }, { .ifa_family = a->family, .ifa_prefixlen = a->prefix, .ifa_index = index }, { RTA_LENGTH (size), IFA_LOCAL }, { 0 } };
+        if (a->index != index) continue;
+        q.h.nlmsg_len = NLMSG_LENGTH (sizeof q.m) + RTA_LENGTH (size);
+        memcpy (q.own, a->own, size);
+        /* with the first address of a network the kernel takes the others too */
+        if (nn_request (NETLINK_ROUTE, &q.h, NULL, NULL) && errno != EADDRNOTAVAIL) rc = -1;
+    }
+    return rc;
+}
+
+struct nn_family { int id; };
+static void
+nn_on_family (void *data, const unsigned char *d, int n)
+{
+    int type, size;
+    const unsigned char *a;
+    d += GENL_HDRLEN; n -= GENL_HDRLEN;
+    while ((a = nn_next (&d, &n, &type, &size))) if (type == CTRL_ATTR_FAMILY_ID && size >= 2) { uint16_t id; memcpy (&id, a, 2); ((struct nn_family *) data)->id = id; }
+}
+
+int
+nn_ask (const char *family, int cmd, int version, int attr, uint32_t value, int extra, void (*on) (void *, const unsigned char *, int), void *data)
+{
+    struct { struct nlmsghdr h; struct genlmsghdr g; struct nlattr a; char d[32]; } q = { { 0, GENL_ID_CTRL, 0, 0, 0 }, { CTRL_CMD_GETFAMILY, 1, 0 }, { 0, CTRL_ATTR_FAMILY_NAME }, { 0 } };
+    struct nn_family f = { 0 };
+    int size = strlen (family) + 1;
+
+    memcpy (q.d, family, size);
+    q.a.nla_len = NLA_HDRLEN + size;
+    q.h.nlmsg_len = NLMSG_LENGTH (GENL_HDRLEN) + NLA_ALIGN (q.a.nla_len);
+    if (nn_request (NETLINK_GENERIC, &q.h, nn_on_family, &f) || !f.id) return -1;
+    q.h = (struct nlmsghdr) { NLMSG_LENGTH (GENL_HDRLEN) + NLA_HDRLEN + 4, f.id, NLM_F_DUMP, 0, 0 };
+    q.g = (struct genlmsghdr) { cmd, version, 0 };
+    q.a = (struct nlattr) { NLA_HDRLEN + 4, attr };
+    memcpy (q.d, &value, 4);
+    if (extra) {                                   /* a flag */
+        struct nlattr flag = { NLA_HDRLEN, extra };
+        memcpy (q.d + 4, &flag, sizeof flag);
+        q.h.nlmsg_len += NLA_HDRLEN;
+    }
+    return nn_request (NETLINK_GENERIC, &q.h, on, data);
 }

@@ -120,8 +120,10 @@ no_number (struct no_obj *o, const char *property, uint64_t n)
     struct nb_out v = { 0 };
     struct no_value *old;
     char type = no_property (o, property, &old)->in[0];
-    if (type == 't') nb_u64 (&v, n);
+    if (type == 't' || type == 'x') nb_u64 (&v, n);
     else if (type == 'q') nb_u16 (&v, n);
+    else if (type == 'y') nb_u8 (&v, n);
+    else if (type == 'b') nb_u32 (&v, n != 0);
     else nb_u32 (&v, n);
     no_put (o, property, &v);
     free (v.d);
@@ -133,7 +135,7 @@ no_get_number (struct no_obj *o, const char *property)
     struct no_value *v;
     char type = no_property (o, property, &v)->in[0];
     struct nb_in i = { v->d, v->n, 0, 0, 0 };
-    return type == 't' ? nb_get_u64 (&i) : type == 'q' ? nb_get_u16 (&i) : nb_get_u32 (&i);
+    return type == 't' || type == 'x' ? nb_get_u64 (&i) : type == 'q' ? nb_get_u16 (&i) : type == 'y' ? nb_get_u8 (&i) : nb_get_u32 (&i);
 }
 
 void
@@ -395,7 +397,10 @@ void
 no_handle (struct no_tree *t, struct nb_conn *c, struct nb_msg *m)
 {
     if (m->type == NB_CALL) {
-        struct nb_msg *a = no_answer (t, m);
+        struct nb_msg *a;
+        t->from = c;
+        a = no_answer (t, m);
+        t->from = NULL;
         no_flush (t);
         if (a && !(m->flags & NB_NO_REPLY)) nb_send (c, a);
         nb_free (a);

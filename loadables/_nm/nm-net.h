@@ -12,6 +12,8 @@ struct nn_link {
     unsigned char mac[32], permanent[32];
     int mac_len, permanent_len, carrier;
     uint64_t rx, tx;
+    int infos;                                     /* what this kind of link has: attributes */
+    unsigned char info[768];
 };
 struct nn_addr { int index, family, prefix, scope; unsigned flags; unsigned char a[16], own[16]; uint32_t valid, preferred; };
 struct nn_route { int index, family, prefix, table, type, protocol; unsigned flags; unsigned char to[16], via[16], from[16]; uint32_t metric; };
@@ -21,10 +23,25 @@ struct nn {
     struct nn_link *link; size_t links;
     struct nn_addr *addr; size_t addrs;
     struct nn_route *route; size_t routes;
+    int listing;                                   /* the first look, not news */
 };
 int nn_open (struct nn *);                         /* reads everything; -1 and errno */
 int nn_read (struct nn *);                         /* takes what has arrived; sets CHANGED */
 void nn_close (struct nn *);
 struct nn_link *nn_find (struct nn *, int index);
+/* The attribute TYPE of the kind of link L is: a number, or bytes and their count. */
+uint32_t nn_info (const struct nn_link *l, int type, uint32_t other);
+int nn_info_bytes (const struct nn_link *l, int type, void *to, int max);
+/* Changes; 0, or -1 and errno. */
+int nn_set_up (int index, int up);
+int nn_set_mac (int index, const unsigned char mac[6]);
+int nn_delete (int index);
+int nn_flush (const struct nn *, int index);       /* takes away the addresses */
+
+/* Generic netlink: sends CMD with the attribute ATTR (a number) to FAMILY and calls ON with
+   the attributes of every message that comes back. */
+int nn_ask (const char *family, int cmd, int version, int attr, uint32_t value, int extra, void (*on) (void *, const unsigned char *, int), void *data);
+/* Goes through attributes: gives the payload and moves on, NULL at the end. */
+const unsigned char *nn_next (const unsigned char **at, int *left, int *type, int *size);
 void nn_mac (const unsigned char *, int, char out[97]);
 #endif

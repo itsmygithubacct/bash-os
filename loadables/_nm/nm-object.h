@@ -20,6 +20,7 @@ struct no_tree {
     struct no_obj **obj; size_t n;
     struct nb_conn **conn; size_t conns;           /* the first may be the bus */
     no_handler *handler; void *data;
+    struct nb_conn *from;                          /* the call that is being answered came from here */
 };
 /* FACES: names after "org.freedesktop.NetworkManager", with | between them. */
 struct no_obj *no_add (struct no_tree *, const char *path, const char *faces, void *of);

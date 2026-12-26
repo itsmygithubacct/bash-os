@@ -25,6 +25,9 @@ static const struct no_member na_connection_active[] = {
     { 'P', "Controller", "o", "r" },
     { 'P', "Master", "o", "rd" },
     { 0, NULL, NULL, NULL } };
+static const struct no_member na_dhcp4config[] = {
+    { 'P', "Options", "a{sv}", "r" },
+    { 0, NULL, NULL, NULL } };
 static const struct no_member na_device_bond[] = {
     { 'P', "HwAddress", "s", "rd" },
     { 'P', "Carrier", "b", "rd" },
@@ -38,12 +41,46 @@ static const struct no_member na_device_bridge[] = {
 static const struct no_member na_device_dummy[] = {
     { 'P', "HwAddress", "s", "rd" },
     { 0, NULL, NULL, NULL } };
+static const struct no_member na_device_generic[] = {
+    { 'P', "HwAddress", "s", "rd" },
+    { 'P', "TypeDescription", "s", "r" },
+    { 0, NULL, NULL, NULL } };
+static const struct no_member na_device_iptunnel[] = {
+    { 'P', "Mode", "u", "r" },
+    { 'P', "Parent", "o", "r" },
+    { 'P', "Local", "s", "r" },
+    { 'P', "Remote", "s", "r" },
+    { 'P', "Ttl", "y", "r" },
+    { 'P', "Tos", "y", "r" },
+    { 'P', "PathMtuDiscovery", "b", "r" },
+    { 'P', "InputKey", "s", "r" },
+    { 'P', "OutputKey", "s", "r" },
+    { 'P', "EncapsulationLimit", "y", "r" },
+    { 'P', "FlowLabel", "u", "r" },
+    { 'P', "FwMark", "u", "r" },
+    { 'P', "Flags", "u", "r" },
+    { 0, NULL, NULL, NULL } };
 static const struct no_member na_device_loopback[] = {
+    { 0, NULL, NULL, NULL } };
+static const struct no_member na_device_macvlan[] = {
+    { 'P', "Parent", "o", "r" },
+    { 'P', "Mode", "s", "r" },
+    { 'P', "NoPromisc", "b", "r" },
+    { 'P', "Tab", "b", "r" },
     { 0, NULL, NULL, NULL } };
 static const struct no_member na_device_statistics[] = {
     { 'P', "RefreshRateMs", "u", "rw" },
     { 'P', "TxBytes", "t", "r" },
     { 'P', "RxBytes", "t", "r" },
+    { 0, NULL, NULL, NULL } };
+static const struct no_member na_device_tun[] = {
+    { 'P', "Owner", "x", "r" },
+    { 'P', "Group", "x", "r" },
+    { 'P', "Mode", "s", "r" },
+    { 'P', "NoPi", "b", "r" },
+    { 'P', "VnetHdr", "b", "r" },
+    { 'P', "MultiQueue", "b", "r" },
+    { 'P', "HwAddress", "s", "rd" },
     { 0, NULL, NULL, NULL } };
 static const struct no_member na_device_veth[] = {
     { 'P', "Peer", "o", "r" },
@@ -53,6 +90,36 @@ static const struct no_member na_device_vlan[] = {
     { 'P', "Carrier", "b", "rd" },
     { 'P', "Parent", "o", "r" },
     { 'P', "VlanId", "u", "r" },
+    { 0, NULL, NULL, NULL } };
+static const struct no_member na_device_vrf[] = {
+    { 'P', "Table", "u", "r" },
+    { 0, NULL, NULL, NULL } };
+static const struct no_member na_device_vxlan[] = {
+    { 'P', "Parent", "o", "r" },
+    { 'P', "HwAddress", "s", "rd" },
+    { 'P', "Id", "u", "r" },
+    { 'P', "Group", "s", "r" },
+    { 'P', "Local", "s", "r" },
+    { 'P', "Tos", "y", "r" },
+    { 'P', "Ttl", "y", "r" },
+    { 'P', "Learning", "b", "r" },
+    { 'P', "Ageing", "u", "r" },
+    { 'P', "Limit", "u", "r" },
+    { 'P', "DstPort", "q", "r" },
+    { 'P', "SrcPortMin", "q", "r" },
+    { 'P', "SrcPortMax", "q", "r" },
+    { 'P', "Proxy", "b", "r" },
+    { 'P', "Rsc", "b", "r" },
+    { 'P', "L2miss", "b", "r" },
+    { 'P', "L3miss", "b", "r" },
+    { 0, NULL, NULL, NULL } };
+static const struct no_member na_device_wifip2p[] = {
+    { 'M', "StartFind", "a{sv}", "" },
+    { 'M', "StopFind", "", "" },
+    { 'S', "PeerAdded", "o", "" },
+    { 'S', "PeerRemoved", "o", "" },
+    { 'P', "HwAddress", "s", "rd" },
+    { 'P', "Peers", "ao", "r" },
     { 0, NULL, NULL, NULL } };
 static const struct no_member na_device_wireguard[] = {
     { 'P', "PublicKey", "ay", "r" },
@@ -65,6 +132,21 @@ static const struct no_member na_device_wired[] = {
     { 'P', "Speed", "u", "r" },
     { 'P', "S390Subchannels", "as", "r" },
     { 'P', "Carrier", "b", "rd" },
+    { 0, NULL, NULL, NULL } };
+static const struct no_member na_device_wireless[] = {
+    { 'M', "GetAccessPoints", "", "ao" },
+    { 'M', "GetAllAccessPoints", "", "ao" },
+    { 'M', "RequestScan", "a{sv}", "" },
+    { 'S', "AccessPointAdded", "o", "" },
+    { 'S', "AccessPointRemoved", "o", "" },
+    { 'P', "HwAddress", "s", "r" },
+    { 'P', "PermHwAddress", "s", "rd" },
+    { 'P', "Mode", "u", "r" },
+    { 'P', "Bitrate", "u", "r" },
+    { 'P', "AccessPoints", "ao", "r" },
+    { 'P', "ActiveAccessPoint", "o", "r" },
+    { 'P', "WirelessCapabilities", "u", "r" },
+    { 'P', "LastScan", "x", "r" },
     { 0, NULL, NULL, NULL } };
 static const struct no_member na_device[] = {
     { 'M', "Reapply", "a{sa{sv}}tu", "" },
@@ -222,15 +304,24 @@ static const struct no_member na_manager[] = {
 const struct no_api no_apis[] = {
     { "org.freedesktop.NetworkManager.AgentManager", na_agentmanager },
     { "org.freedesktop.NetworkManager.Connection.Active", na_connection_active },
+    { "org.freedesktop.NetworkManager.DHCP4Config", na_dhcp4config },
     { "org.freedesktop.NetworkManager.Device.Bond", na_device_bond },
     { "org.freedesktop.NetworkManager.Device.Bridge", na_device_bridge },
     { "org.freedesktop.NetworkManager.Device.Dummy", na_device_dummy },
+    { "org.freedesktop.NetworkManager.Device.Generic", na_device_generic },
+    { "org.freedesktop.NetworkManager.Device.IPTunnel", na_device_iptunnel },
     { "org.freedesktop.NetworkManager.Device.Loopback", na_device_loopback },
+    { "org.freedesktop.NetworkManager.Device.Macvlan", na_device_macvlan },
     { "org.freedesktop.NetworkManager.Device.Statistics", na_device_statistics },
+    { "org.freedesktop.NetworkManager.Device.Tun", na_device_tun },
     { "org.freedesktop.NetworkManager.Device.Veth", na_device_veth },
     { "org.freedesktop.NetworkManager.Device.Vlan", na_device_vlan },
+    { "org.freedesktop.NetworkManager.Device.Vrf", na_device_vrf },
+    { "org.freedesktop.NetworkManager.Device.Vxlan", na_device_vxlan },
+    { "org.freedesktop.NetworkManager.Device.WifiP2P", na_device_wifip2p },
     { "org.freedesktop.NetworkManager.Device.WireGuard", na_device_wireguard },
     { "org.freedesktop.NetworkManager.Device.Wired", na_device_wired },
+    { "org.freedesktop.NetworkManager.Device.Wireless", na_device_wireless },
     { "org.freedesktop.NetworkManager.Device", na_device },
     { "org.freedesktop.NetworkManager.DnsManager", na_dnsmanager },
     { "org.freedesktop.NetworkManager.IP4Config", na_ip4config },
