@@ -342,7 +342,8 @@ assert sh('ts parse-tree -L json -t T <<<"[1,2]"; ts query -t $T -q "(number) @n
 sh('ts cursor-walk -L json -d x', rc=2, stderr=rb'invalid depth: x')
 sh('ts parse-tree -L json -t 1x', rc=2, stderr=rb'not a valid identifier')
 sh('ts edit', rc=2, stderr=rb'usage: ts edit')
-sh('ts frob', rc=2, stderr=rb'unknown verb: frob')
+# a word that is no verb is the format of the time stamps, as for the ts of moreutils
+assert sh('ts frob <<<line') == b'frob line\n'
 sh('ts node-type T0g1 extra', rc=2, stderr=rb'unexpected arg: extra')
 for script in ['ts highlight -L json', 'ts highlight -L json -S', 'ts highlight -L json -A',
                'ts parse -L json', 'ts query -L json -q "(number) @n"', 'ts cursor-walk -L json',
