@@ -262,6 +262,11 @@
         "-llzma"
       ]
     },
+    "nmcli": {
+      "helpers": [
+        "_nm"
+      ]
+    },
     "more": {
       "helpers": [
         "_bl_key"
@@ -1562,6 +1567,10 @@
       "notice": "LICENSE.txt"
     },
     "_wpa": {
+      "license": "MIT",
+      "notice": "LICENSE.txt"
+    },
+    "_nm": {
       "license": "MIT",
       "notice": "LICENSE.txt"
     },

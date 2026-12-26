@@ -29,6 +29,10 @@ Left out: D-Bus, MACsec and smart cards. `config/wpa.config` is the list.
 `loadables/rfkill.c` shows radios and switches their software blocks. The
 `device`, `server` and `full` profiles have it.
 
+## Saved connections
+
+The format of NetworkManager is covered in [NetworkManager connections](networkmanager.md).
+
 ## Tests
 
 `tests/wifi/logins.sh WIFI-DIR LOG` starts two emulated machines with two

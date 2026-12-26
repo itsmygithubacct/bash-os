@@ -1,0 +1,3368 @@
+=== 'connection.id x' <- '# c\n[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n\n#d\n[ethernet]\n ; x\nmtu=5\n'
+status 1
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ethernet]\n  mtu = 5  \n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+mtu=5
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ethernet]\nmtu=5\nmtu=6\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+mtu=6
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ethernet]\nmtu=5\n[connection]\nzone=z\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+zone=z
+[ethernet]
+mtu=5
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ethernet]\nfoo=5\n[nosuch]\na=b\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[.nmmeta]\nnm-generated=true\n[user]\nfoo.bar=5\nx=1\n'
+status 1
+=== 'connection.id x' <- 'id=a\n[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n'
+status 4
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ethernet]\njunk\n'
+status 1
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ethernet]\n=5\n'
+status 1
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ethernet\nmtu=5\n'
+status 1
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[802-3-ethernet]\nmtu=7\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+mtu=7
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[802-3-ethernet]\nmtu=7\n[ethernet]\nmtu=8\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+mtu=7
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=802-3-ethernet\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\ntype=ethernet\n'
+[connection]
+id=x
+uuid=
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\n'
+status 1
+=== 'connection.id x' <- '[ethernet]\nmtu=5\n'
+[connection]
+id=x
+uuid=
+type=ethernet
+[ethernet]
+mtu=5
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- ''
+status 1
+=== 'connection.id x' <- '[connection]\nid=a\nid[de]=b\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\r\nid=a\r\nuuid=11111111-2222-3333-4444-555555555555\r\ntype=ethernet\r\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\nzone=\377x\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=manual\naddresses1=10.0.0.2;24;10.0.0.1;\naddress2=10.1.1.1/8,10.2.2.2\ndns=1.1.1.1;\nroutes1=10.5.0.0/16,10.0.0.9,3\nroute2=1.2.3.0/24\nroute2_options=mtu=1400,table=5\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+address1=10.0.0.2/24
+address2=10.1.1.1/8
+dns=1.1.1.1;
+gateway=10.0.0.1
+method=manual
+route1=10.5.0.0/16,10.0.0.9,3
+route2=1.2.3.0/24
+route2_options=mtu=1400,table=5
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv6]\nmethod=manual\naddress1=2001:db8::1/64,fe80::1\naddresses2=2001:db8::2/64\ndns=2606:4700::1111;\ndns-search=a.b;c;\nroute1=2001::/16,fe80::2\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+address1=2001:db8::1/64
+address2=2001:db8::2/64
+dns=2606:4700::1111;
+dns-search=a.b;c;
+gateway=fe80::1
+method=manual
+route1=2001::/16,fe80::2
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=manual\naddress7=10.0.0.2/24\naddress3=10.0.0.3\naddress=10.0.0.4/30\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+address1=10.0.0.4/30
+address2=10.0.0.3/24
+address3=10.0.0.2/24
+method=manual
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\nrouting-rule1=priority 5 from 10.0.0.0/8 table 7\nrouting-rule2=priority 6 to 1.2.3.4 table 8 iif eth0\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+routing-rule1=priority 5 from 10.0.0.0/8 table 7
+routing-rule2=priority 6 to 1.2.3.4 iif eth0 table 8
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=bond\ninterface-name=b0\n[bond]\nmiimon=100\nmode=active-backup\nprimary=eth0\nzz=1\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=bond
+interface-name=b0
+[bond]
+miimon=100
+mode=active-backup
+primary=eth0
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=bond\ninterface-name=b0\n[bond]\nmode=4\nlacp_rate=1\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=bond
+interface-name=b0
+[bond]
+lacp_rate=1
+mode=802.3ad
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=vpn\n[vpn]\nservice-type=org.x\nb=1\na=x y\\sz\n[vpn-secrets]\npw=s;t\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=vpn
+[vpn]
+a=x y z
+b=1
+service-type=org.x
+[vpn-secrets]
+pw=s;t
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=wireguard\ninterface-name=w0\n[wireguard]\nprivate-key=aPb0ZR0XTcGvxZgtUpFNEu7GQtEQvXZ5bTcUwJ8UZ2M=\nlisten-port=5\n[wireguard-peer.xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=]\nendpoint=1.2.3.4:55\nallowed-ips=10.0.0.0/8;fe80::/64;\npersistent-keepalive=25\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=wireguard
+interface-name=w0
+[wireguard]
+listen-port=5
+private-key=aPb0ZR0XTcGvxZgtUpFNEu7GQtEQvXZ5bTcUwJ8UZ2M=
+[wireguard-peer.xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=]
+endpoint=1.2.3.4:55
+persistent-keepalive=25
+allowed-ips=10.0.0.0/8;fe80::/64;
+[ipv4]
+method=disabled
+[ipv6]
+addr-gen-mode=default
+method=disabled
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=wifi\n[wifi]\nssid=a\\;b\nseen-bssids=00:11:22:33:44:55;\n[wifi-security]\nkey-mgmt=wpa-psk\npsk= lead\n'
+status 1
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=wifi\n[wifi]\nssid=97;98;\nmac-address=170;187;204;221;238;255;\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=wifi
+[wifi]
+mac-address=AA:BB:CC:DD:EE:FF
+ssid=ab
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[802-1x]\neap=tls;\nidentity=u\nca-cert=/etc/hosts\nclient-cert=/etc/rel.pem\nprivate-key=/k.p12\nprivate-key-password=x\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[802-1x]
+ca-cert=/etc/hosts
+client-cert=/etc/rel.pem
+eap=tls;
+identity=u
+private-key=/k.p12
+private-key-password=x
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[802-1x]\neap=tls;\nidentity=u\nca-cert=data:;base64,AAEC\nclient-cert=pkcs11:a=b\nprivate-key=pkcs11:c\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[802-1x]
+ca-cert=data:;base64,AAEC
+client-cert=pkcs11:a=b
+eap=tls;
+identity=u
+private-key=pkcs11:c
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\npermissions=user:bob:;user:al:;\ntimestamp=1700000000\nread-only=true\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+permissions=user:bob:;user:al:;
+timestamp=1700000000
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ninterface-name=a0\ntype=ethernet\n[proxy]\n[ipv6]\nmethod=auto\n[ipv4]\nmethod=auto\n[user]\na.b=c\n[tc]\nqdisc.root=fq_codel\n[match]\ndriver=e;\n[link]\ntx-queue-length=5\n[hostname]\npriority=5\n[ethtool]\nring-rx=5\n[802-1x]\neap=peap;\nidentity=u\nphase2-auth=mschapv2\n[sriov]\ntotal-vfs=3\n[dcb]\napp-fcoe-flags=1\n[ethernet]\nmtu=5\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+interface-name=a0
+[ethernet]
+mtu=5
+[802-1x]
+eap=peap;
+identity=u
+phase2-auth=mschapv2
+[dcb]
+app-fcoe-flags=1
+priority-bandwidth=0;0;0;0;0;0;0;0;
+priority-flow-control=0;0;0;0;0;0;0;0;
+priority-group-bandwidth=0;0;0;0;0;0;0;0;
+priority-group-id=0;0;0;0;0;0;0;0;
+priority-strict-bandwidth=0;0;0;0;0;0;0;0;
+priority-traffic-class=0;0;0;0;0;0;0;0;
+[sriov]
+total-vfs=3
+[ethtool]
+ring-rx=5
+[link]
+tx-queue-length=5
+[match]
+driver=e;
+[hostname]
+priority=5
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+[tc]
+qdisc.root=fq_codel
+[user]
+a.b=c
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ninterface-name=a0\ntype=wifi\n[proxy]\n[ipv6]\nmethod=auto\n[ipv4]\nmethod=auto\n[user]\na.b=c\n[tc]\nqdisc.root=fq_codel\n[match]\ndriver=e;\n[link]\ntx-queue-length=5\n[hostname]\npriority=5\n[ethtool]\nring-rx=5\n[802-1x]\neap=peap;\nidentity=u\nphase2-auth=mschapv2\n[wifi-security]\nkey-mgmt=wpa-eap\n[wifi]\nssid=a\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=wifi
+interface-name=a0
+[wifi]
+ssid=a
+[wifi-security]
+key-mgmt=wpa-eap
+[802-1x]
+eap=peap;
+identity=u
+phase2-auth=mschapv2
+[ethtool]
+ring-rx=5
+[link]
+tx-queue-length=5
+[match]
+driver=e;
+[hostname]
+priority=5
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+[tc]
+qdisc.root=fq_codel
+[user]
+a.b=c
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ninterface-name=a0\ntype=bridge\n[proxy]\n[ipv6]\nmethod=auto\n[ipv4]\nmethod=auto\n[user]\na.b=c\n[tc]\nqdisc.root=fq_codel\n[match]\ndriver=e;\n[link]\ntx-queue-length=5\n[hostname]\npriority=5\n[ethtool]\nring-rx=5\n[bridge]\n[ethernet]\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=bridge
+interface-name=a0
+[ethernet]
+[bridge]
+[ethtool]
+ring-rx=5
+[link]
+tx-queue-length=5
+[match]
+driver=e;
+[hostname]
+priority=5
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+[tc]
+qdisc.root=fq_codel
+[user]
+a.b=c
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ninterface-name=a0\ntype=bond\n[proxy]\n[ipv6]\nmethod=auto\n[ipv4]\nmethod=auto\n[user]\na.b=c\n[tc]\nqdisc.root=fq_codel\n[match]\ndriver=e;\n[link]\ntx-queue-length=5\n[hostname]\npriority=5\n[ethtool]\nring-rx=5\n[bond]\nmode=balance-rr\n[ethernet]\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=bond
+interface-name=a0
+[ethernet]
+[bond]
+mode=balance-rr
+[ethtool]
+ring-rx=5
+[link]
+tx-queue-length=5
+[match]
+driver=e;
+[hostname]
+priority=5
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+[tc]
+qdisc.root=fq_codel
+[user]
+a.b=c
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ninterface-name=a0\ntype=vlan\n[proxy]\n[ipv6]\nmethod=auto\n[ipv4]\nmethod=auto\n[user]\na.b=c\n[tc]\nqdisc.root=fq_codel\n[match]\ndriver=e;\n[link]\ntx-queue-length=5\n[hostname]\npriority=5\n[ethtool]\nring-rx=5\n[vlan]\nid=5\nparent=e0\n[ethernet]\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=vlan
+interface-name=a0
+[ethernet]
+[vlan]
+flags=1
+id=5
+parent=e0
+[ethtool]
+ring-rx=5
+[link]
+tx-queue-length=5
+[match]
+driver=e;
+[hostname]
+priority=5
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+[tc]
+qdisc.root=fq_codel
+[user]
+a.b=c
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ninterface-name=a0\ntype=pppoe\n[proxy]\n[ipv6]\nmethod=auto\n[ipv4]\nmethod=auto\n[user]\na.b=c\n[tc]\nqdisc.root=fq_codel\n[match]\ndriver=e;\n[link]\ntx-queue-length=5\n[hostname]\npriority=5\n[ethtool]\nring-rx=5\n[802-1x]\neap=peap;\nidentity=u\nphase2-auth=mschapv2\n[ppp]\n[pppoe]\nusername=u\n[ethernet]\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=pppoe
+interface-name=a0
+[ethernet]
+[802-1x]
+eap=peap;
+identity=u
+phase2-auth=mschapv2
+[ethtool]
+ring-rx=5
+[link]
+tx-queue-length=5
+[match]
+driver=e;
+[ppp]
+[pppoe]
+username=u
+[hostname]
+priority=5
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+[tc]
+qdisc.root=fq_codel
+[user]
+a.b=c
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ninterface-name=a0\ntype=gsm\n[proxy]\n[ipv6]\nmethod=auto\n[ipv4]\nmethod=auto\n[user]\na.b=c\n[tc]\nqdisc.root=fq_codel\n[match]\ndriver=e;\n[link]\ntx-queue-length=5\n[hostname]\npriority=5\n[ethtool]\nring-rx=5\n[ppp]\n[serial]\n[gsm]\napn=a\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=gsm
+interface-name=a0
+[gsm]
+apn=a
+[serial]
+[ethtool]
+ring-rx=5
+[link]
+tx-queue-length=5
+[match]
+driver=e;
+[ppp]
+[hostname]
+priority=5
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+[tc]
+qdisc.root=fq_codel
+[user]
+a.b=c
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ninterface-name=a0\ntype=cdma\n[proxy]\n[ipv6]\nmethod=auto\n[ipv4]\nmethod=auto\n[user]\na.b=c\n[tc]\nqdisc.root=fq_codel\n[match]\ndriver=e;\n[link]\ntx-queue-length=5\n[hostname]\npriority=5\n[ethtool]\nring-rx=5\n[ppp]\n[serial]\n[cdma]\nnumber=1\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=cdma
+interface-name=a0
+[cdma]
+number=1
+[serial]
+[ethtool]
+ring-rx=5
+[link]
+tx-queue-length=5
+[match]
+driver=e;
+[ppp]
+[hostname]
+priority=5
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+[tc]
+qdisc.root=fq_codel
+[user]
+a.b=c
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ninterface-name=a0\ntype=bluetooth\n[proxy]\n[ipv6]\nmethod=auto\n[ipv4]\nmethod=auto\n[user]\na.b=c\n[tc]\nqdisc.root=fq_codel\n[match]\ndriver=e;\n[link]\ntx-queue-length=5\n[hostname]\npriority=5\n[ethtool]\nring-rx=5\n[ppp]\n[serial]\n[gsm]\napn=a\n[bluetooth]\ntype=dun\nbdaddr=00:11:22:33:44:55\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=bluetooth
+interface-name=a0
+[gsm]
+apn=a
+[bluetooth]
+bdaddr=00:11:22:33:44:55
+type=dun
+[serial]
+[ethtool]
+ring-rx=5
+[link]
+tx-queue-length=5
+[match]
+driver=e;
+[ppp]
+[hostname]
+priority=5
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+[tc]
+qdisc.root=fq_codel
+[user]
+a.b=c
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ninterface-name=a0\ntype=bluetooth\n[proxy]\n[ipv6]\nmethod=auto\n[ipv4]\nmethod=auto\n[user]\na.b=c\n[tc]\nqdisc.root=fq_codel\n[match]\ndriver=e;\n[link]\ntx-queue-length=5\n[hostname]\npriority=5\n[ethtool]\nring-rx=5\n[bridge]\n[bluetooth]\ntype=nap\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=bluetooth
+interface-name=a0
+[ethernet]
+[bridge]
+[bluetooth]
+type=nap
+[ethtool]
+ring-rx=5
+[link]
+tx-queue-length=5
+[match]
+driver=e;
+[hostname]
+priority=5
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+[tc]
+qdisc.root=fq_codel
+[user]
+a.b=c
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ninterface-name=a0\ntype=macsec\n[proxy]\n[ipv6]\nmethod=auto\n[ipv4]\nmethod=auto\n[user]\na.b=c\n[tc]\nqdisc.root=fq_codel\n[match]\ndriver=e;\n[link]\ntx-queue-length=5\n[hostname]\npriority=5\n[ethtool]\nring-rx=5\n[802-1x]\neap=peap;\nidentity=u\nphase2-auth=mschapv2\n[macsec]\nmode=1\nparent=e0\n[ethernet]\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=macsec
+interface-name=a0
+[ethernet]
+[macsec]
+mode=1
+parent=e0
+[802-1x]
+eap=peap;
+identity=u
+phase2-auth=mschapv2
+[ethtool]
+ring-rx=5
+[link]
+tx-queue-length=5
+[match]
+driver=e;
+[hostname]
+priority=5
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+[tc]
+qdisc.root=fq_codel
+[user]
+a.b=c
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ninterface-name=a0\ntype=team\n[proxy]\n[ipv6]\nmethod=auto\n[ipv4]\nmethod=auto\n[user]\na.b=c\n[tc]\nqdisc.root=fq_codel\n[match]\ndriver=e;\n[link]\ntx-queue-length=5\n[hostname]\npriority=5\n[ethtool]\nring-rx=5\n[team]\n[ethernet]\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=team
+interface-name=a0
+[ethernet]
+[team]
+[ethtool]
+ring-rx=5
+[link]
+tx-queue-length=5
+[match]
+driver=e;
+[hostname]
+priority=5
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+[tc]
+qdisc.root=fq_codel
+[user]
+a.b=c
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ninterface-name=a0\ntype=tun\n[proxy]\n[ipv6]\nmethod=auto\n[ipv4]\nmethod=auto\n[user]\na.b=c\n[tc]\nqdisc.root=fq_codel\n[match]\ndriver=e;\n[link]\ntx-queue-length=5\n[hostname]\npriority=5\n[ethtool]\nring-rx=5\n[tun]\nmode=1\n[ethernet]\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=tun
+interface-name=a0
+[ethernet]
+[tun]
+[ethtool]
+ring-rx=5
+[link]
+tx-queue-length=5
+[match]
+driver=e;
+[hostname]
+priority=5
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+[tc]
+qdisc.root=fq_codel
+[user]
+a.b=c
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ninterface-name=a0\ntype=veth\n[proxy]\n[ipv6]\nmethod=auto\n[ipv4]\nmethod=auto\n[user]\na.b=c\n[tc]\nqdisc.root=fq_codel\n[match]\ndriver=e;\n[link]\ntx-queue-length=5\n[hostname]\npriority=5\n[ethtool]\nring-rx=5\n[veth]\npeer=v1\n[ethernet]\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=veth
+interface-name=a0
+[ethernet]
+[veth]
+peer=v1
+[ethtool]
+ring-rx=5
+[link]
+tx-queue-length=5
+[match]
+driver=e;
+[hostname]
+priority=5
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+[tc]
+qdisc.root=fq_codel
+[user]
+a.b=c
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ninterface-name=a0\ntype=vxlan\n[proxy]\n[ipv6]\nmethod=auto\n[ipv4]\nmethod=auto\n[user]\na.b=c\n[tc]\nqdisc.root=fq_codel\n[match]\ndriver=e;\n[link]\ntx-queue-length=5\n[hostname]\npriority=5\n[ethtool]\nring-rx=5\n[vxlan]\nid=5\nremote=10.0.0.2\n[ethernet]\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=vxlan
+interface-name=a0
+[ethernet]
+[vxlan]
+id=5
+remote=10.0.0.2
+[ethtool]
+ring-rx=5
+[link]
+tx-queue-length=5
+[match]
+driver=e;
+[hostname]
+priority=5
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+[tc]
+qdisc.root=fq_codel
+[user]
+a.b=c
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ninterface-name=a0\ntype=ipvlan\n[proxy]\n[ipv6]\nmethod=auto\n[ipv4]\nmethod=auto\n[user]\na.b=c\n[tc]\nqdisc.root=fq_codel\n[match]\ndriver=e;\n[link]\ntx-queue-length=5\n[hostname]\npriority=5\n[ethtool]\nring-rx=5\n[ipvlan]\nmode=1\nparent=e0\n[ethernet]\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ipvlan
+interface-name=a0
+[ethernet]
+[ipvlan]
+mode=1
+parent=e0
+[ethtool]
+ring-rx=5
+[link]
+tx-queue-length=5
+[match]
+driver=e;
+[hostname]
+priority=5
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+[tc]
+qdisc.root=fq_codel
+[user]
+a.b=c
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ninterface-name=a0\ntype=macvlan\n[proxy]\n[ipv6]\nmethod=auto\n[ipv4]\nmethod=auto\n[user]\na.b=c\n[tc]\nqdisc.root=fq_codel\n[match]\ndriver=e;\n[link]\ntx-queue-length=5\n[hostname]\npriority=5\n[ethtool]\nring-rx=5\n[macvlan]\nmode=1\nparent=e0\n[ethernet]\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=macvlan
+interface-name=a0
+[ethernet]
+[macvlan]
+mode=1
+parent=e0
+[ethtool]
+ring-rx=5
+[link]
+tx-queue-length=5
+[match]
+driver=e;
+[hostname]
+priority=5
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+[tc]
+qdisc.root=fq_codel
+[user]
+a.b=c
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ninterface-name=a0\ntype=dummy\n[proxy]\n[ipv6]\nmethod=auto\n[ipv4]\nmethod=auto\n[user]\na.b=c\n[tc]\nqdisc.root=fq_codel\n[match]\ndriver=e;\n[link]\ntx-queue-length=5\n[hostname]\npriority=5\n[ethtool]\nring-rx=5\n[dummy]\n[ethernet]\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=dummy
+interface-name=a0
+[ethernet]
+[dummy]
+[ethtool]
+ring-rx=5
+[link]
+tx-queue-length=5
+[match]
+driver=e;
+[hostname]
+priority=5
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+[tc]
+qdisc.root=fq_codel
+[user]
+a.b=c
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ninterface-name=a0\ntype=ip-tunnel\n[proxy]\n[ipv6]\nmethod=auto\n[ipv4]\nmethod=auto\n[user]\na.b=c\n[tc]\nqdisc.root=fq_codel\n[match]\ndriver=e;\n[link]\ntx-queue-length=5\n[hostname]\npriority=5\n[ethtool]\nring-rx=5\n[ip-tunnel]\nmode=1\nremote=10.0.0.2\n[ethernet]\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ip-tunnel
+interface-name=a0
+[ip-tunnel]
+mode=1
+remote=10.0.0.2
+[ethtool]
+ring-rx=5
+[link]
+tx-queue-length=5
+[match]
+driver=e;
+[hostname]
+priority=5
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+[tc]
+qdisc.root=fq_codel
+[user]
+a.b=c
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ninterface-name=a0\ntype=infiniband\n[proxy]\n[ipv6]\nmethod=auto\n[ipv4]\nmethod=auto\n[user]\na.b=c\n[tc]\nqdisc.root=fq_codel\n[match]\ndriver=e;\n[link]\ntx-queue-length=5\n[hostname]\npriority=5\n[ethtool]\nring-rx=5\n[sriov]\n[infiniband]\ntransport-mode=datagram\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=infiniband
+interface-name=a0
+[infiniband]
+transport-mode=datagram
+[sriov]
+[ethtool]
+ring-rx=5
+[link]
+tx-queue-length=5
+[match]
+driver=e;
+[hostname]
+priority=5
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+[tc]
+qdisc.root=fq_codel
+[user]
+a.b=c
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ninterface-name=a0\ntype=ethernet\ncontroller=c0\nport-type=bond\n[bond]\n[bond-port]\n[match]\ndriver=e;\n[link]\ntx-queue-length=5\n[ethtool]\nring-rx=5\n[ethernet]\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+controller=c0
+interface-name=a0
+port-type=bond
+[ethernet]
+[bond]
+mode=balance-rr
+[bond-port]
+[ethtool]
+ring-rx=5
+[link]
+tx-queue-length=5
+[match]
+driver=e;
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ninterface-name=a0\ntype=ethernet\ncontroller=c0\nport-type=bridge\n[bridge]\n[bridge-port]\n[match]\ndriver=e;\n[link]\ntx-queue-length=5\n[ethtool]\nring-rx=5\n[ethernet]\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+controller=c0
+interface-name=a0
+port-type=bridge
+[ethernet]
+[bridge]
+[bridge-port]
+[ethtool]
+ring-rx=5
+[link]
+tx-queue-length=5
+[match]
+driver=e;
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ninterface-name=a0\ntype=ethernet\ncontroller=c0\nport-type=team\n[team]\n[team-port]\n[match]\ndriver=e;\n[link]\ntx-queue-length=5\n[ethtool]\nring-rx=5\n[ethernet]\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+controller=c0
+interface-name=a0
+port-type=team
+[ethernet]
+[team]
+[ethtool]
+ring-rx=5
+[link]
+tx-queue-length=5
+[match]
+driver=e;
+[team-port]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ninterface-name=a0\ntype=ethernet\ncontroller=c0\nport-type=vrf\n[vrf]\n[vrf-port]\n[match]\ndriver=e;\n[link]\ntx-queue-length=5\n[ethtool]\nring-rx=5\n[ethernet]\n'
+status 1
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ninterface-name=a0\ntype=ethernet\ncontroller=c0\nport-type=ovs-port\n[ovs-interface]\n[ovs-port-port]\n[match]\ndriver=e;\n[link]\ntx-queue-length=5\n[ethtool]\nring-rx=5\n[ethernet]\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+controller=c0
+interface-name=a0
+port-type=ovs-port
+[ethernet]
+[ovs-interface]
+type=system
+[ethtool]
+ring-rx=5
+[link]
+tx-queue-length=5
+[match]
+driver=e;
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ninterface-name=a0\ntype=ovs-interface\ncontroller=op0\nport-type=ovs-port\n[proxy]\n[ipv6]\nmethod=auto\n[ipv4]\nmethod=auto\n[user]\na.b=c\n[tc]\nqdisc.root=fq_codel\n[match]\ndriver=e;\n[link]\ntx-queue-length=5\n[hostname]\npriority=5\n[ethtool]\nring-rx=5\n[ovs-dpdk]\ndevargs=x\n[ovs-interface]\ntype=dpdk\n[ethernet]\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ovs-interface
+controller=op0
+interface-name=a0
+port-type=ovs-port
+[ethernet]
+[ovs-interface]
+type=dpdk
+[ethtool]
+ring-rx=5
+[link]
+tx-queue-length=5
+[match]
+driver=e;
+[ovs-dpdk]
+devargs=x
+[hostname]
+priority=5
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+[tc]
+qdisc.root=fq_codel
+[user]
+a.b=c
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ninterface-name=a0\ntype=ethernet\n[wifi]\nssid=a\n[vlan]\nid=5\n[gsm]\napn=a\n[bond]\n[wireguard]\n[vpn]\nservice-type=x\n[generic]\n'
+status 1
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\naddress1=10.0.0.1\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+address1=10.0.0.1/24
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\naddress1=10.0.0.1/33\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+address1=10.0.0.1/24
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\naddress1=10.0.0.1/24,10.0.0.9,x\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\naddress1=10.0.0.1/24;10.0.0.9\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+address1=10.0.0.1/24
+gateway=10.0.0.9
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\naddress1=10.0.0.1/8\naddress2=10.0.0.1/24\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+address1=10.0.0.1/8
+address2=10.0.0.1/24
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\naddress1=foo\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\naddress1=10.0.0.1/24,bad\n'
+status 1
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\naddresses=10.0.0.1/24;10.0.0.2/8;\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\naddress01=10.0.0.1/8\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\naddress1=10.0.0.1/8\naddress1_options=x\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+address1=10.0.0.1/8
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\naddress0=10.0.0.5/8\naddress1=10.0.0.6/8\naddress10=10.0.0.7/8\naddress9=10.0.0.8/8\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+address1=10.0.0.5/8
+address2=10.0.0.6/8
+address3=10.0.0.8/8
+address4=10.0.0.7/8
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\ngateway=10.0.0.1\naddress1=10.0.0.3/8,10.0.0.9\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+address1=10.0.0.3/8
+gateway=10.0.0.1
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\naddress1=10.0.0.3/8\naddress2=10.0.0.4/8,10.0.0.9\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+address1=10.0.0.3/8
+address2=10.0.0.4/8
+gateway=10.0.0.9
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\naddress1=10.0.0.3/8,0.0.0.0\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+address1=10.0.0.3/8
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\nroute1=10.0.0.1\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+route1=10.0.0.1/24
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\nroute1=10.0.0.0/8,,5\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+route1=10.0.0.0/8,0.0.0.0,5
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\nroute1=10.0.0.0/8,0.0.0.0,5\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+route1=10.0.0.0/8,0.0.0.0,5
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\nroute1=10.0.0.0/8,5\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\nroute1=10.0.0.0/8,1.1.1.1,x\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\nroute1=10.0.0.0/8;1.1.1.1;6;\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+route1=10.0.0.0/8,1.1.1.1,6
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\nroute1=10.0.0.0/8\nroute1_options=foo=1,mtu=x,onlink=1\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+route1=10.0.0.0/8
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\nroute1=1.0.0.0/8\nroute1_options=type=local,scope=5,tos=7,window=100,initcwnd=1,initrwnd=2,quickack=true,rto_min=5,advmss=6,src=1.2.3.4,table=254,weight=3\n'
+status 1
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\nroute1=0.0.0.0/0,1.1.1.1\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+route1=0.0.0.0/0,1.1.1.1
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\nroutes=1.0.0.0/8;2.0.0.0/8;\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+route1=1.0.0.0/8,2.0.0.0,8
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\nroute2=1.0.0.0/8\nroute1=2.0.0.0/8\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+route1=2.0.0.0/8
+route2=1.0.0.0/8
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\nroute1=1.0.0.0/8\nroute2=1.0.0.0/8\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+route1=1.0.0.0/8
+route2=1.0.0.0/8
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\nroute1=1.0.0.0/8,1.1.1.1,4294967295\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+route1=1.0.0.0/8,1.1.1.1,4294967295
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\nrouting-rule1=foo\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\nrouting-rule1=from 1.1.1.1 priority 7 lookup main\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+routing-rule1=priority 7 from 1.1.1.1 table 254
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\nrouting-rule1=priority 5 from 0.0.0.0/0 table 254\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+routing-rule1=priority 5 from 0.0.0.0/0 table 254
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\nrouting-rule2=priority 5 not from 1.1.1.0/24 to 2.2.2.2 tos 0x10 fwmark 5 ipproto 6 sport 1-2 dport 3 uidrange 1-5 iif a oif b table 9 suppress_prefixlength 0\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+routing-rule1=priority 5 not from 1.1.1.0/24 to 2.2.2.2 tos 0x10 ipproto 6 fwmark 0x5 sport 1-2 dport 3 iif a oif b uidrange 1-5 suppress_prefixlength 0 table 9
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\nrouting-rule1=priority 5 type blackhole\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+routing-rule1=priority 5 from 0.0.0.0/0 type blackhole
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\nrouting-rule1=priority 9 fwmark 0x1/0x1 table 5\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+routing-rule1=priority 9 from 0.0.0.0/0 fwmark 0x1/0x1 table 5
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\nrouting-rule1=priority 9 from all to all table 5 l3mdev\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\ndns=1.1.1.1;foo;\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+dns=1.1.1.1;
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\ndns=1.1.1.1;1.1.1.1;\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+dns=1.1.1.1;
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\ndns=1.1.1.1#a.b;tls://1.2.3.4#x;https://a;udp://1.1.1.1:53;1.1.1.1:55;\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+dns=1.1.1.1#a.b;
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\ndns-search=a;;b;~x;\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+dns-search=a;;b;~x;
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\ndns-options=ndots:2;foo;rotate;ndots:3;\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+dns-options=ndots:2;foo;rotate;
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\nmay-fail=false\nignore-auto-dns=true\nnever-default=1\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+ignore-auto-dns=true
+may-fail=false
+method=auto
+never-default=true
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\ndhcp-iaid=mac\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+dhcp-iaid=mac
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv6]\nmethod=auto\naddress1=FE80::0001/64\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+address1=fe80::1/64
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv6]\nmethod=auto\naddress1=2001:db8::1\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+address1=2001:db8::1/64
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv6]\nmethod=auto\naddress1=2001:db8::1/64,2001:db8::2\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+address1=2001:db8::1/64
+gateway=2001:db8::2
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv6]\nmethod=auto\naddress1=1.1.1.1/8\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv6]\nmethod=auto\nroute1=2001::1/16,::,5\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+route1=2001::1/16,::,5
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv6]\nmethod=auto\ndns=2606:4700::1111;FE80::1%%eth0;fe80:0::2;\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+dns=2606:4700::1111;fe80::2;
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv6]\nmethod=auto\ntoken=::5\naddr-gen-mode=0\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=eui64
+method=auto
+token=::5
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv6]\nmethod=auto\nip6-privacy=5\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv6]\nmethod=auto\naddr-gen-mode=3\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[user]\nfoo.bar=5\nmy.x-y=a;b\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+[user]
+foo.bar=5
+my.x-y=a;b
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ethernet-s390-options]\nlayer2=1\nzz=1\n[ethernet]\ns390-subchannels=0.0.1;0.0.2;0.0.3;\n'
+status 1
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[tc]\nqdisc.root=fq_codel\nqdisc.foo=x\nqdisc.1:=handle 2: sfq\ntfilter.ffff:=matchall\n[sriov]\ntotal-vfs=2\nvf.0=\nvf.1=mac=00:11:22:33:44:55 spoof-check=true min-tx-rate=5 max-tx-rate=6 vlans=1.2.ad;3\nvf.x=1\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[sriov]
+total-vfs=2
+vf.0=
+vf.1=mac=00:11:22:33:44:55 max-tx-rate=6 min-tx-rate=5 spoof-check=true vlans=1.2.ad;3
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+[tc]
+qdisc.root=fq_codel
+qdisc.1:=handle 2: sfq
+tfilter.ffff:=matchall
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[proxy]\nmethod=1\npac-url=http://a/b\nbrowser-only=true\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+browser-only=true
+method=1
+pac-url=http://a/b
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=team\ninterface-name=t\n[team]\nconfig={ "runner": {"name": "lacp"} }\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=team
+interface-name=t
+[team]
+config={ "runner": {"name": "lacp"} }
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=wireguard\ninterface-name=w0\n[wireguard-peer.bad]\nendpoint=1.1.1.1:5\n[wireguard-peer.xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=]\nendpoint=foo\nallowed-ips=1.1.1.1;x;\npreshared-key=aPb0ZR0XTcGvxZgtUpFNEu7GQtEQvXZ5bTcUwJ8UZ2M=\npreshared-key-flags=0\n'
+[connection]
+id=x
+uuid=11111111-2222-3333-4444-555555555555
+type=wireguard
+interface-name=w0
+[wireguard]
+[wireguard-peer.xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=]
+preshared-key=aPb0ZR0XTcGvxZgtUpFNEu7GQtEQvXZ5bTcUwJ8UZ2M=
+preshared-key-flags=0
+allowed-ips=1.1.1.1;
+[ipv4]
+method=disabled
+[ipv6]
+addr-gen-mode=default
+method=disabled
+[proxy]
+status 0
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\n[dcb]\npriority-flow-control=1;0;1;0;1;0;1;0;\npriority-flow-control-flags=1\n'
+status 1
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\n[dcb]\npriority-flow-control=1;0;1;0;1;0;1;0;\n'
+status 1
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\n[dcb]\npriority-group-flags=1\npriority-group-bandwidth=100;0;0;0;0;0;0;0;\npriority-group-id=1;2;3;4;5;6;7;15;\npriority-traffic-class=1;2;3;4;5;6;7;0;\n'
+status 1
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\n[dcb]\npriority-group-id=1;2;3;4;5;6;7;9;\n'
+status 1
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\n[dcb]\npriority-traffic-class=1,2,3,4,5,6,7,8\n'
+status 1
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\npermissions=user:bob\n'
+status 1
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\npermissions=user:bob:x;\n'
+status 1
+=== 'connection.id x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\npermissions=bob;\n'
+status 1
+=== 'ipv4.gateway 10.0.0.1' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=manual\naddress1=10.0.0.2/24\ndns=1.1.1.1;8.8.8.8;\nroute1=1.0.0.0/8,10.0.0.1\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+address1=10.0.0.2/24
+dns=1.1.1.1;8.8.8.8;
+gateway=10.0.0.1
+method=manual
+route1=1.0.0.0/8,10.0.0.1
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== '+ipv4.addresses 10.0.0.3' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=manual\naddress1=10.0.0.2/24\ndns=1.1.1.1;8.8.8.8;\nroute1=1.0.0.0/8,10.0.0.1\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+address1=10.0.0.2/24
+address2=10.0.0.3/32
+dns=1.1.1.1;8.8.8.8;
+method=manual
+route1=1.0.0.0/8,10.0.0.1
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== '-ipv4.dns 1.1.1.1' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=manual\naddress1=10.0.0.2/24\ndns=1.1.1.1;8.8.8.8;\nroute1=1.0.0.0/8,10.0.0.1\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+address1=10.0.0.2/24
+dns=8.8.8.8;
+method=manual
+route1=1.0.0.0/8,10.0.0.1
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== '-ipv4.dns 0' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=manual\naddress1=10.0.0.2/24\ndns=1.1.1.1;8.8.8.8;\nroute1=1.0.0.0/8,10.0.0.1\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+address1=10.0.0.2/24
+dns=8.8.8.8;
+method=manual
+route1=1.0.0.0/8,10.0.0.1
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== '-ipv4.dns 9.9.9.9' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=manual\naddress1=10.0.0.2/24\ndns=1.1.1.1;8.8.8.8;\nroute1=1.0.0.0/8,10.0.0.1\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+address1=10.0.0.2/24
+dns=1.1.1.1;8.8.8.8;
+method=manual
+route1=1.0.0.0/8,10.0.0.1
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== '+ipv4.routes 2.0.0.0/8 10.0.0.9 5 mtu=1400 table=7 onlink=true src=10.0.0.2' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=manual\naddress1=10.0.0.2/24\ndns=1.1.1.1;8.8.8.8;\nroute1=1.0.0.0/8,10.0.0.1\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+address1=10.0.0.2/24
+dns=1.1.1.1;8.8.8.8;
+method=manual
+route1=1.0.0.0/8,10.0.0.1
+route2=2.0.0.0/8,10.0.0.9,5
+route2_options=mtu=1400,onlink=true,src=10.0.0.2,table=7
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== 'ipv4.routes 2.0.0.0/8 type=blackhole' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=manual\naddress1=10.0.0.2/24\ndns=1.1.1.1;8.8.8.8;\nroute1=1.0.0.0/8,10.0.0.1\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+address1=10.0.0.2/24
+dns=1.1.1.1;8.8.8.8;
+method=manual
+route1=2.0.0.0/8
+route1_options=type=blackhole
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== 'ipv4.routes 2.0.0.1/8 lock-mtu=true cwnd=5' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=manual\naddress1=10.0.0.2/24\ndns=1.1.1.1;8.8.8.8;\nroute1=1.0.0.0/8,10.0.0.1\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+address1=10.0.0.2/24
+dns=1.1.1.1;8.8.8.8;
+method=manual
+route1=2.0.0.1/8
+route1_options=cwnd=5,lock-mtu=true
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== 'ipv4.addresses ' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=manual\naddress1=10.0.0.2/24\ndns=1.1.1.1;8.8.8.8;\nroute1=1.0.0.0/8,10.0.0.1\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+dns=1.1.1.1;8.8.8.8;
+method=manual
+route1=1.0.0.0/8,10.0.0.1
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== 'ipv4.method auto' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=manual\naddress1=10.0.0.2/24\ndns=1.1.1.1;8.8.8.8;\nroute1=1.0.0.0/8,10.0.0.1\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+address1=10.0.0.2/24
+dns=1.1.1.1;8.8.8.8;
+method=auto
+route1=1.0.0.0/8,10.0.0.1
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== 'ipv4.method disabled' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=manual\naddress1=10.0.0.2/24\ndns=1.1.1.1;8.8.8.8;\nroute1=1.0.0.0/8,10.0.0.1\n[ipv6]\nmethod=auto\n'
+status 1
+=== 'ipv4.method shared' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=manual\naddress1=10.0.0.2/24\ndns=1.1.1.1;8.8.8.8;\nroute1=1.0.0.0/8,10.0.0.1\n[ipv6]\nmethod=auto\n'
+status 1
+=== 'ipv4.gateway ' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=manual\naddress1=10.0.0.2/24\ndns=1.1.1.1;8.8.8.8;\nroute1=1.0.0.0/8,10.0.0.1\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+address1=10.0.0.2/24
+dns=1.1.1.1;8.8.8.8;
+method=manual
+route1=1.0.0.0/8,10.0.0.1
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== 'ipv4.routing-rules priority 5 from 10.0.0.0/8 table 7, priority 6 to 1.1.1.1 fwmark 0x5/0xff table 9 not iif eth0 oif x ipproto tcp sport 5-9 dport 80 suppress_prefixlength 3' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\n[ipv6]\nmethod=auto\n'
+status 2
+=== 'ipv6.addresses 2001:db8::1/64 ipv6.method manual ipv6.gateway fe80::1 ipv6.routes 2002::/16 fe80::3 9' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+address1=2001:db8::1/64
+gateway=fe80::1
+method=manual
+route1=2002::/16,fe80::3,9
+[proxy]
+status 0
+=== 'tc.qdiscs root fq_codel limit 100, parent 1:2 handle 5: sfq tc.tfilters parent ffff: matchall action simple sdata hi' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+[tc]
+qdisc.root=fq_codel limit 100
+qdisc.1:2=handle 5: sfq
+tfilter.ffff:=matchall action simple sdata hi
+status 0
+=== 'sriov.total-vfs 4 sriov.vfs 0 mac=00:11:22:33:44:55 trust=true, 1 vlans=5.3.q;6' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[sriov]
+total-vfs=4
+vf.0=mac=00:11:22:33:44:55 trust=true
+vf.1=\svlans=5.3;6
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== 'bridge.stp no' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\n[ipv6]\nmethod=auto\n'
+status 2
+=== '802-1x.eap tls 802-1x.identity u 802-1x.ca-cert /etc/hosts 802-1x.client-cert file:///etc/hosts' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\n[ipv6]\nmethod=auto\n'
+status 2
+=== '802-3-ethernet.s390-options layer2=1 ethernet.speed 100 ethernet.duplex full' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+duplex=full
+speed=100
+[ethernet-s390-options]
+layer2=1
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== 'connection.permissions user:bob,al connection.zone a;b c connection.secondaries 11111111-2222-3333-4444-555555555555' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+permissions=user:bob:;user:al:;
+secondaries=11111111-2222-3333-4444-555555555555;
+zone=a;b c
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== 'remove ipv4' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== 'remove ethernet' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\n[ipv6]\nmethod=auto\n'
+status 2
+=== 'match.path a,b\,c d' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[match]
+path=a;b,c;d;
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== 'ethtool.ring-rx 5 ethtool.fec-mode auto,rs' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\n[ipv4]\nmethod=auto\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+[ethernet]
+[ethtool]
+fec-mode=10
+ring-rx=5
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== 'wifi.ssid a;b' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=wifi\n[wifi]\nssid=abc\n[ipv4]\nmethod=auto\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=wifi
+[wifi]
+ssid=a\\;b
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== 'wifi.ssid  lead' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=wifi\n[wifi]\nssid=abc\n[ipv4]\nmethod=auto\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=wifi
+[wifi]
+ssid=\slead
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== 'wifi.ssid tr ' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=wifi\n[wifi]\nssid=abc\n[ipv4]\nmethod=auto\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=wifi
+[wifi]
+ssid=tr
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== 'wifi.ssid a\b' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=wifi\n[wifi]\nssid=abc\n[ipv4]\nmethod=auto\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=wifi
+[wifi]
+ssid=a\\b
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== 'wifi.ssid é' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=wifi\n[wifi]\nssid=abc\n[ipv4]\nmethod=auto\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=wifi
+[wifi]
+ssid=195;169;
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== 'wifi.ssid 1;2;' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=wifi\n[wifi]\nssid=abc\n[ipv4]\nmethod=auto\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=wifi
+[wifi]
+ssid=1\\;2\\;
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== 'wifi.ssid 12' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=wifi\n[wifi]\nssid=abc\n[ipv4]\nmethod=auto\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=wifi
+[wifi]
+ssid=12
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== 'wifi.ssid a	b' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=wifi\n[wifi]\nssid=abc\n[ipv4]\nmethod=auto\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=wifi
+[wifi]
+ssid=97;9;98;
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== 'wifi-sec.key-mgmt wpa-psk wifi-sec.psk x;y=z\ q  wifi-sec.proto rsn wifi-sec.pairwise ccmp,tkip wifi-sec.group ccmp wifi.band a wifi.channel 36 wifi.mode ap wifi.powersave 2 wifi.wake-on-wlan magic,tcp' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=wifi\n[wifi]\nssid=abc\n[ipv4]\nmethod=auto\n[ipv6]\nmethod=auto\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=wifi
+[wifi]
+band=a
+channel=36
+mode=ap
+powersave=2
+ssid=abc
+wake-on-wlan=264
+[wifi-security]
+group=ccmp;
+key-mgmt=wpa-psk
+pairwise=ccmp;tkip;
+proto=rsn;
+psk=x;y=z\\ q
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== 'wifi-sec.key-mgmt none wifi-sec.wep-key0 1234567890' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=wifi\n[wifi]\nssid=abc\n[ipv4]\nmethod=auto\n[ipv6]\nmethod=auto\n'
+Info: WEP key is guessed to be of 1 (key)
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=wifi
+[wifi]
+ssid=abc
+[wifi-security]
+key-mgmt=none
+wep-key-type=1
+wep-key0=1234567890
+[ipv4]
+method=auto
+[ipv6]
+method=auto
+[proxy]
+status 0
+=== '+bond.options updelay=200' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=bond\ninterface-name=b0\n[bond]\nmode=802.3ad\nmiimon=100\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=bond
+interface-name=b0
+[bond]
+miimon=100
+mode=802.3ad
+updelay=200
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== '-bond.options miimon' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=bond\ninterface-name=b0\n[bond]\nmode=802.3ad\nmiimon=100\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=bond
+interface-name=b0
+[bond]
+mode=802.3ad
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'bond.options mode=active-backup,primary=eth0' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=bond\ninterface-name=b0\n[bond]\nmode=802.3ad\nmiimon=100\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=bond
+interface-name=b0
+[bond]
+mode=active-backup
+primary=eth0
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'bond.options foo=1' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=bond\ninterface-name=b0\n[bond]\nmode=802.3ad\nmiimon=100\n'
+status 2
+=== 'bond.options mode=balance-rr,lacp_rate=1' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=bond\ninterface-name=b0\n[bond]\nmode=802.3ad\nmiimon=100\n'
+status 1
+=== '+vpn.data a = b c, d=e vpn.secrets p=q;r vpn.user-name bob vpn.persistent yes' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=vpn\n[vpn]\nservice-type=org.x\nk=v\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=vpn
+[vpn]
+a=b c
+d=e
+k=v
+persistent=true
+service-type=org.x
+user-name=bob
+[vpn-secrets]
+p=q;r
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'bridge.vlans 5 pvid untagged, 7-9 bridge.vlan-protocol 802.1ad bridge.group-address 01:80:C2:00:00:05' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=bridge\ninterface-name=b0\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=bridge
+interface-name=b0
+[ethernet]
+[bridge]
+group-address=01:80:C2:00:00:05
+vlan-protocol=802.1ad
+vlans=5 pvid untagged,7-9
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'vlan.flags 0 vlan.ingress-priority-map 1:2,3:4 vlan.egress-priority-map 0:7' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=vlan\ninterface-name=v0\n[vlan]\nid=5\nparent=e0\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=vlan
+interface-name=v0
+[ethernet]
+[vlan]
+egress-priority-map=0:7;
+flags=0
+id=5
+ingress-priority-map=1:2;3:4;
+parent=e0
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'wireguard.private-key aPb0ZR0XTcGvxZgtUpFNEu7GQtEQvXZ5bTcUwJ8UZ2M= wireguard.listen-port 5 wireguard.fwmark 9' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=wireguard\ninterface-name=w0\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=wireguard
+interface-name=w0
+[wireguard]
+fwmark=9
+listen-port=5
+private-key=aPb0ZR0XTcGvxZgtUpFNEu7GQtEQvXZ5bTcUwJ8UZ2M=
+[ipv4]
+method=disabled
+[ipv6]
+addr-gen-mode=default
+method=disabled
+[proxy]
+status 0
+=== add 'type 6lowpan ifname 6l0 6lowpan.parent eth0'
+[connection]
+id=6lowpan-6l0
+uuid=
+type=6lowpan
+interface-name=6l0
+[6lowpan]
+parent=eth0
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type olpc-mesh ifname m0 ssid abc'
+[connection]
+id=olpc-mesh-m0
+uuid=
+type=802-11-olpc-mesh
+interface-name=m0
+[802-11-olpc-mesh]
+channel=1
+ssid=97;98;99;
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type wifi ssid abc'
+[connection]
+id=wifi
+uuid=
+type=wifi
+[wifi]
+mode=infrastructure
+ssid=abc
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type ethernet'
+[connection]
+id=ethernet
+uuid=
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type adsl username u protocol pppoa encapsulation vcmux'
+[connection]
+id=adsl
+uuid=
+type=adsl
+[adsl]
+encapsulation=vcmux
+protocol=pppoa
+username=u
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type bluetooth bdaddr 00:11:22:33:44:55 bt-type panu'
+status 2
+=== add 'type bluetooth bdaddr 00:11:22:33:44:55 bt-type dun-gsm apn a.b'
+status 2
+=== add 'type bond ifname bond0'
+[connection]
+id=bond-bond0
+uuid=
+type=bond
+interface-name=bond0
+[bond]
+mode=balance-rr
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type bridge ifname br0'
+[connection]
+id=bridge-br0
+uuid=
+type=bridge
+interface-name=br0
+[ethernet]
+[bridge]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type cdma ifname *'
+[connection]
+id=cdma
+uuid=
+type=cdma
+[cdma]
+number=#777
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type dummy ifname d0'
+[connection]
+id=dummy-d0
+uuid=
+type=dummy
+interface-name=d0
+[dummy]
+[ipv4]
+method=disabled
+[ipv6]
+addr-gen-mode=default
+method=disabled
+[proxy]
+status 0
+=== add 'type generic ifname g0'
+[connection]
+id=generic-g0
+uuid=
+type=generic
+interface-name=g0
+[generic]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type gsm ifname * apn a.b'
+[connection]
+id=gsm
+uuid=
+type=gsm
+[gsm]
+apn=a.b
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type hsr ifname h0 hsr.port1 eth0 hsr.port2 eth1'
+[connection]
+id=hsr-h0
+uuid=
+type=hsr
+interface-name=h0
+[hsr]
+port1=eth0
+port2=eth1
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type infiniband ifname ib0'
+[connection]
+id=infiniband-ib0
+uuid=
+type=infiniband
+interface-name=ib0
+[infiniband]
+transport-mode=datagram
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type ip-tunnel ifname t0 mode gre remote 10.0.0.2'
+[connection]
+id=ip-tunnel-t0
+uuid=
+type=ip-tunnel
+interface-name=t0
+[ip-tunnel]
+mode=2
+remote=10.0.0.2
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type ipvlan ifname i0 dev eth0 mode l2'
+[connection]
+id=ipvlan-i0
+uuid=
+type=ipvlan
+interface-name=i0
+[ipvlan]
+mode=1
+parent=eth0
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type loopback ifname lo'
+[connection]
+id=loopback-lo
+uuid=
+type=loopback
+interface-name=lo
+[loopback]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type macsec ifname ms0 dev eth0 mode psk cak 00112233445566778899aabbccddeeff ckn 00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff'
+[connection]
+id=macsec-ms0
+uuid=
+type=macsec
+interface-name=ms0
+[macsec]
+mka-cak=00112233445566778899aabbccddeeff
+mka-ckn=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
+parent=eth0
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type macvlan ifname mv0 dev eth0 mode bridge'
+[connection]
+id=macvlan-mv0
+uuid=
+type=macvlan
+interface-name=mv0
+[macvlan]
+mode=2
+parent=eth0
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type ovs-bridge ifname ob0'
+[connection]
+id=ovs-bridge-ob0
+uuid=
+type=ovs-bridge
+interface-name=ob0
+[ovs-bridge]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type ovs-interface ifname oi0 master op0'
+Warning: controller='op0' doesn't refer to any existing profile.
+[connection]
+id=ovs-interface-oi0
+uuid=
+type=ovs-interface
+controller=op0
+interface-name=oi0
+port-type=ovs-port
+[ovs-interface]
+type=internal
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type ovs-port ifname op0 master ob0'
+Warning: controller='ob0' doesn't refer to any existing profile.
+[connection]
+id=ovs-port-op0
+uuid=
+type=ovs-port
+controller=ob0
+interface-name=op0
+port-type=ovs-bridge
+[ovs-port]
+status 0
+=== add 'type pppoe ifname p0 username u'
+[connection]
+id=pppoe-p0
+uuid=
+type=pppoe
+interface-name=p0
+[ethernet]
+[pppoe]
+username=u
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type team ifname tm0'
+[connection]
+id=team-tm0
+uuid=
+type=team
+interface-name=tm0
+[team]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type tun ifname tn0 mode tap'
+[connection]
+id=tun-tn0
+uuid=
+type=tun
+interface-name=tn0
+[tun]
+mode=2
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type veth ifname v0 peer v1'
+[connection]
+id=veth-v0
+uuid=
+type=veth
+interface-name=v0
+[veth]
+peer=v1
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type vlan ifname vl0 dev eth0 id 5'
+[connection]
+id=vlan-vl0
+uuid=
+type=vlan
+interface-name=vl0
+[ethernet]
+[vlan]
+flags=1
+id=5
+parent=eth0
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type vpn vpn-type openvpn'
+[connection]
+id=vpn
+uuid=
+type=vpn
+[vpn]
+service-type=org.freedesktop.NetworkManager.openvpn
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type vrf ifname vr0 table 5'
+[connection]
+id=vrf-vr0
+uuid=
+type=vrf
+interface-name=vr0
+[vrf]
+table=5
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type vxlan ifname vx0 id 5 remote 10.0.0.2'
+[connection]
+id=vxlan-vx0
+uuid=
+type=vxlan
+interface-name=vx0
+[vxlan]
+id=5
+remote=10.0.0.2
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type wifi-p2p ifname wp0 peer 00:11:22:33:44:55'
+[connection]
+id=wifi-p2p-wp0
+uuid=
+type=wifi-p2p
+interface-name=wp0
+[wifi-p2p]
+peer=00:11:22:33:44:55
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type wimax ifname wm0 nsp abc'
+status 2
+=== add 'type wireguard ifname wg0'
+[connection]
+id=wireguard-wg0
+uuid=
+type=wireguard
+interface-name=wg0
+[wireguard]
+[ipv4]
+method=disabled
+[ipv6]
+addr-gen-mode=default
+method=disabled
+[proxy]
+status 0
+=== add 'type wpan ifname wn0'
+status 2
+=== add 'type ethernet ifname e0 master bond0 slave-type bond'
+Warning: controller='bond0' doesn't refer to any existing profile.
+[connection]
+id=bond-slave-e0
+uuid=
+type=ethernet
+controller=bond0
+interface-name=e0
+port-type=bond
+[ethernet]
+[bond-port]
+status 0
+=== add 'type ethernet ifname e0 master br0 slave-type bridge'
+Warning: controller='br0' doesn't refer to any existing profile.
+[connection]
+id=bridge-slave-e0
+uuid=
+type=ethernet
+controller=br0
+interface-name=e0
+port-type=bridge
+[ethernet]
+[bridge-port]
+status 0
+=== add 'type ethernet ifname e0 master tm0 slave-type team'
+Warning: controller='tm0' doesn't refer to any existing profile.
+[connection]
+id=team-slave-e0
+uuid=
+type=ethernet
+controller=tm0
+interface-name=e0
+port-type=team
+[ethernet]
+[team-port]
+status 0
+=== add 'type ethernet ifname e0 master op0 slave-type ovs-port'
+Warning: controller='op0' doesn't refer to any existing profile.
+[connection]
+id=ovs-slave-e0
+uuid=
+type=ethernet
+controller=op0
+interface-name=e0
+port-type=ovs-port
+[ethernet]
+[ovs-interface]
+type=system
+status 0
+=== add 'type bond-slave ifname e0 master bond0'
+Warning: controller='bond0' doesn't refer to any existing profile.
+[connection]
+id=bond-slave-e0
+uuid=
+type=ethernet
+controller=bond0
+interface-name=e0
+port-type=bond
+[ethernet]
+[bond-port]
+status 0
+=== add 'type wifi ssid abc wifi-sec.key-mgmt wpa-eap 802-1x.eap peap 802-1x.identity u 802-1x.phase2-auth mschapv2 802-1x.password p'
+[connection]
+id=wifi
+uuid=
+type=wifi
+[wifi]
+mode=infrastructure
+ssid=abc
+[wifi-security]
+key-mgmt=wpa-eap
+[802-1x]
+eap=peap;
+identity=u
+password=p
+phase2-auth=mschapv2
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add ''
+status 2
+=== add 'type'
+status 2
+=== add 'type foo'
+status 2
+=== add 'type v'
+status 2
+=== add 'type vl'
+status 2
+=== add 'type vlan dev e'
+status 2
+=== add 'type vlan dev e id 5 -- connection.zone b'
+[connection]
+id=vlan
+uuid=
+type=vlan
+zone=b
+[ethernet]
+[vlan]
+flags=1
+id=5
+parent=e
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type e ifname * con-name n'
+[connection]
+id=n
+uuid=
+type=ethernet
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type bond'
+[connection]
+id=bond-nm-bond
+uuid=
+type=bond
+interface-name=nm-bond
+[bond]
+mode=balance-rr
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type bond type ethernet'
+[connection]
+id=ethernet-nm-bond
+uuid=
+type=ethernet
+interface-name=nm-bond
+[ethernet]
+[bond]
+mode=balance-rr
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type bond ifname b mode 1 miimon 5 primary e'
+[connection]
+id=bond-b
+uuid=
+type=bond
+interface-name=b
+[bond]
+miimon=5
+mode=active-backup
+primary=e
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type bridge ifname b mac 00:11:22:33:44:55'
+status 2
+=== add 'type bluetooth addr 00:11:22:33:44:55 bt-type dun'
+[connection]
+id=bluetooth
+uuid=
+type=bluetooth
+[gsm]
+apn=internet
+[bluetooth]
+bdaddr=00:11:22:33:44:55
+type=dun
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type bluetooth addr 00:11:22:33:44:55 bt-type x'
+status 2
+=== add 'type ethernet ip4 10.0.0.1/8 ip4 10.0.0.2/8 gw4 10.0.0.9 ip6 fe80::1/64'
+[connection]
+id=ethernet
+uuid=
+type=ethernet
+[ethernet]
+[ipv4]
+address1=10.0.0.1/8
+address2=10.0.0.2/8
+gateway=10.0.0.9
+method=manual
+[ipv6]
+addr-gen-mode=default
+address1=fe80::1/64
+method=manual
+[proxy]
+status 0
+=== add 'type ethernet ipv4.method auto ip4 10.0.0.1/8'
+[connection]
+id=ethernet
+uuid=
+type=ethernet
+[ethernet]
+[ipv4]
+address1=10.0.0.1/8
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type ethernet controller ifname/c port-type vrf ifname a'
+Warning: controller='c' doesn't refer to any existing profile.
+[connection]
+id=vrf-slave-a
+uuid=
+type=ethernet
+controller=c
+interface-name=a
+port-type=vrf
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type ethernet controller c port-type ovs-port ifname a'
+Warning: controller='c' doesn't refer to any existing profile.
+[connection]
+id=ovs-slave-a
+uuid=
+type=ethernet
+controller=c
+interface-name=a
+port-type=ovs-port
+[ethernet]
+[ovs-interface]
+type=system
+status 0
+=== add 'type ethernet controller c port-type bridge priority 5'
+Warning: controller='c' doesn't refer to any existing profile.
+status 2
+=== add 'type ethernet controller c port-type bridge path-cost 5'
+Warning: controller='c' doesn't refer to any existing profile.
+[connection]
+id=bridge-slave
+uuid=
+type=ethernet
+controller=c
+port-type=bridge
+[ethernet]
+[bridge-port]
+path-cost=5
+status 0
+=== add 'ifname a type ethernet save no'
+[connection]
+id=ethernet-a
+uuid=
+type=ethernet
+interface-name=a
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type wifi ssid x mode ap wifi.band bg wifi-s.key-m wpa-psk wifi-sec.psk abcdefgh'
+[connection]
+id=wifi
+uuid=
+type=wifi
+[wifi]
+band=bg
+mode=ap
+ssid=x
+[wifi-security]
+key-mgmt=wpa-psk
+psk=abcdefgh
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== add 'type ethernet remove ipv4'
+status 2
+=== add 'type ethernet connection.type wifi'
+status 2
+=== add 'type vpn vpn-type openvpn user u vpn.data a=b'
+[connection]
+id=vpn
+uuid=
+type=vpn
+[vpn]
+a=b
+service-type=org.freedesktop.NetworkManager.openvpn
+user-name=u
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'eth.mtu 5' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\ninterface-name=a0\n'
+status 2
+=== 'ethe.mt 5' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\ninterface-name=a0\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+interface-name=a0
+[ethernet]
+mtu=5
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'c.id' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\ninterface-name=a0\n'
+status 2
+=== 'ip4 10.0.0.1/8' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\ninterface-name=a0\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+interface-name=a0
+[ethernet]
+[ipv4]
+address1=10.0.0.1/8
+method=manual
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'ipv4.meth disabled' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\ninterface-name=a0\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+interface-name=a0
+[ethernet]
+[ipv4]
+method=disabled
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'ip.method auto' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\ninterface-name=a0\n'
+status 2
+=== 'remove 802-1x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\ninterface-name=a0\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+interface-name=a0
+[ethernet]
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'remove connection' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\ninterface-name=a0\n'
+status 2
+=== 'remove wifi' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\ninterface-name=a0\n'
+status 2
+=== 'remove' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\ninterface-name=a0\n'
+status 2
+=== 'type bond' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\ninterface-name=a0\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=bond
+interface-name=a0
+[ethernet]
+[bond]
+mode=balance-rr
+[ipv4]
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'wifi.ssid a' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\ninterface-name=a0\n'
+status 2
+=== 'foo.bar 1' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\ninterface-name=a0\n'
+status 2
+=== 'foo 1' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\ninterface-name=a0\n'
+status 2
+=== '-- con-name x' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\ninterface-name=a0\n'
+status 2
+=== '+ipv4.dns 1.1.1.1 +ipv4.dns 2.2.2.2 -ipv4.dns 0' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\ninterface-name=a0\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+interface-name=a0
+[ethernet]
+[ipv4]
+dns=2.2.2.2;
+method=auto
+[ipv6]
+addr-gen-mode=default
+method=auto
+[proxy]
+status 0
+=== 'connection.port-type bond connection.controller c' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\ninterface-name=a0\n'
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+controller=c
+interface-name=a0
+port-type=bond
+[ethernet]
+[bond-port]
+status 0
+=== 'controller c port-type team team-port.prio 5' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\ninterface-name=a0\n'
+Warning: controller='c' doesn't refer to any existing profile.
+[connection]
+id=a
+uuid=11111111-2222-3333-4444-555555555555
+type=ethernet
+controller=c
+interface-name=a0
+port-type=team
+[ethernet]
+[team-port]
+config={ "prio": 5 }
+status 0
+=== 'user.data a.b=1' <- '[connection]\nid=a\nuuid=11111111-2222-3333-4444-555555555555\ntype=ethernet\ninterface-name=a0\n'
+status 2
