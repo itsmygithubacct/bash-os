@@ -50,11 +50,11 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **662 loadables** (639 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 662 full-catalog entries.
+Full catalog: **663 loadables** (640 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 663 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 414 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 415 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **414 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **415 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
@@ -62,9 +62,9 @@ Metric kinds: **155 compared** against an external program or a BusyBox applet, 
 | pure | 28 |
 | core | 205 |
 | device | 290 |
-| server | 559 |
+| server | 560 |
 | desktop | 311 |
-| full | 662 |
+| full | 663 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -497,6 +497,7 @@ separate package. Fixture tests use a stand-in
 | [`lzma`](../loadables/lzma.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/lzma.json) | lzma; lzma (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`lzmainfo`](../loadables/lzmainfo.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/lzmainfo.json) | —; lzmainfo (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`lzmore`](../loadables/lzmore.c) | T F | [Parity](../tests/loadable-parity/regressions/zmore.json) | —; lzmore (missing) | N/M | P3 | Add a matched workload and timing. |
+| [`m4`](../loadables/m4.c) | S F | [Parity](../tests/loadable-parity/regressions/m4.json) | —; m4 (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`mac2unix`](../loadables/mac2unix.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/mac2unix.json) | —; mac2unix (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`mail`](../loadables/mail.c) | S F | [Contract](../tests/final-smoke.py); [limited](#scope-notes); [S](../tests/final-sanitize.sh) | sendmail (not in build); sendmail / mailq | 74.488 / — / —; [mail-newaliases](#case-mail-newaliases), 32 passes; self-timed | P3 | No message reaches a live mail service. Historical measurements retain their original source provenance; corrected-code timing is not claimed. |
 | [`mailx`](../loadables/mailx.c) | S F | [Contract](../tests/loadable-parity/regressions/mailx.json) | —; mailx (missing) | N/M | P3 | Add a matched workload and timing. |

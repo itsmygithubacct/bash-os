@@ -297,6 +297,7 @@
       "curl",
       "wget",
       "make",
+      "m4",
       "gmake",
       "openssl",
       "logger",

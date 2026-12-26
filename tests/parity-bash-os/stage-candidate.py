@@ -33,7 +33,7 @@ def copy(source, target):
 
 # /bin is a link to usr/bin, as on Debian (stage-libraries.sh makes it).
 copy(binary, '/usr/bin/bash-os').chmod(0o755)
-for name in ('bash', 'sh'):
+for name in ('bash', 'rbash', 'sh'):
     (IMAGE / 'usr/bin' / name).symlink_to('bash-os')
 commands = IMAGE / 'usr/lib/bash-os/bin'
 commands.mkdir(parents=True)

@@ -74,6 +74,7 @@ sdiff
 diff3
 which
 wget
+m4
 make
 gmake
 openssl
