@@ -228,6 +228,16 @@
     },
     {
       "loadables": [
+        "parallel"
+      ],
+      "kind": "cli",
+      "packages": [
+        "parallel"
+      ],
+      "notes": "Use GNU parallel for local shell jobs and argument replacement."
+    },
+    {
+      "loadables": [
         "find",
         "xargs"
       ],

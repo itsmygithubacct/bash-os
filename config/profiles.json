@@ -50,6 +50,7 @@
       "date",
       "env",
       "xargs",
+      "parallel",
       "truncate",
       "hostname",
       "dnsdomainname",

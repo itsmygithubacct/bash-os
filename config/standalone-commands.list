@@ -364,6 +364,7 @@ nm
 nohup
 objdump
 od
+parallel
 paste
 patch
 pathchk

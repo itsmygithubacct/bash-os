@@ -1,0 +1,426 @@
+{
+  "version": 1,
+  "loadable": "parallel",
+  "reference": "Captured from the Debian 13 GNU parallel 20240222 package executed in the reference container with its moreutils executable overlaid.",
+  "coverage": [
+    "Local jobs, argument records and files, placeholders, quoting, grouping, job status and diagnostics."
+  ],
+  "exclusions": [
+    "Remote jobs, resource timing, interactive output and arbitrary Perl evaluation."
+  ],
+  "cases": [
+    {
+      "id": "ordered",
+      "kind": "contract",
+      "purpose": "Run jobs in two slots and keep their output in input order.",
+      "script": "parallel -kj2 'echo {#} {}' ::: one two three four",
+      "expected_status": 0,
+      "stdout": "1 one\n2 two\n3 three\n4 four\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "commands",
+      "kind": "contract",
+      "purpose": "Execute commands read from standard input without a template.",
+      "script": "printf 'echo first\\necho second\\n' | parallel --keep-order",
+      "expected_status": 0,
+      "stdout": "first\nsecond\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "quoted-values",
+      "kind": "contract",
+      "purpose": "Preserve spaces, quotes and metacharacters in a shell argument.",
+      "script": "parallel -k echo ::: 'a b' \"isn't\" 'x;y' '$HOME' ''",
+      "expected_status": 0,
+      "stdout": "a b\nisn't\nx;y\n$HOME\n\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "paths",
+      "kind": "contract",
+      "purpose": "Replace extensions, basenames and directory names.",
+      "script": "parallel -k --dry-run echo '{}' '{/}' '{//}' '{.}' '{/.}' ::: a/b.txt x.tar.gz .hidden",
+      "expected_status": 0,
+      "stdout": "echo a/b.txt b.txt a a/b b\necho x.tar.gz x.tar.gz . x.tar x.tar\necho .hidden .hidden . '' ''\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "product",
+      "kind": "contract",
+      "purpose": "Form a Cartesian product with positional replacements.",
+      "script": "parallel -k echo '{#}:{1}:{2}:{-1}' ::: a b ::: 1 2",
+      "expected_status": 0,
+      "stdout": "1:a:1:1\n2:a:2:2\n3:b:1:1\n4:b:2:2\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "linked",
+      "kind": "contract",
+      "purpose": "Pair adjacent linked arguments through the shortest list.",
+      "script": "parallel -k echo ::: a b c :::+ 1 2",
+      "expected_status": 0,
+      "stdout": "a 1\nb 2\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "cycled",
+      "kind": "contract",
+      "purpose": "Cycle a shorter list with link.",
+      "script": "parallel -k --link echo ::: a b c ::: 1 2",
+      "expected_status": 0,
+      "stdout": "a 1\nb 2\nc 1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "batches",
+      "kind": "contract",
+      "purpose": "Group records with and without context replacement.",
+      "script": "parallel -kn2 echo 'x{}y' ::: a b c\nparallel -kN2 echo 'x{}y' ::: a b c",
+      "expected_status": 0,
+      "stdout": "xa by\nxcy\nxay xby\nxcy\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "nulls",
+      "kind": "contract",
+      "purpose": "Read null-separated arguments including a space.",
+      "script": "printf 'one two\\0three\\0' | parallel -0k --dry-run echo",
+      "expected_status": 0,
+      "stdout": "echo 'one two'\necho three\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "columns",
+      "kind": "contract",
+      "purpose": "Use named fields from a header and trim whitespace.",
+      "script": "printf 'name,path\\n a , dir/x.c\\nb,y.o\\n' | parallel -k --header : --colsep , echo '{name}:{path/.}'",
+      "expected_status": 0,
+      "stdout": "a:x\nb:y\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "tag",
+      "kind": "contract",
+      "purpose": "Tag each line of output with its sequence and input.",
+      "script": "parallel -k --tagstring '{#}:{}' 'echo A; echo B' ::: x y",
+      "expected_status": 0,
+      "stdout": "1:x\tA\n1:x\tB x\n2:y\tA\n2:y\tB y\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "slot",
+      "kind": "contract",
+      "purpose": "Export the sequence, slot and zero-based slot variable.",
+      "script": "parallel -j1 --process-slot-var P 'echo $PARALLEL_SEQ $PARALLEL_JOBSLOT $P {%}' ::: x y",
+      "expected_status": 0,
+      "stdout": "1 1 0 1\n2 1 0 1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "pipe",
+      "kind": "contract",
+      "purpose": "Distribute pairs of records and preserve a final short group.",
+      "script": "printf 'a\\nb\\nc\\n' | parallel -k --pipe -N2 --tagstring '{#}' cat",
+      "expected_status": 0,
+      "stdout": "1\ta\n1\tb\n2\tc\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "failure-count",
+      "kind": "contract",
+      "purpose": "Count unsuccessful jobs.",
+      "script": "parallel -j2 'exit {}' ::: 0 4 0 7",
+      "expected_status": 2,
+      "stdout": "",
+      "stderr": "empty"
+    },
+    {
+      "id": "halt",
+      "kind": "contract",
+      "purpose": "Propagate the first failing status and suppress later jobs.",
+      "script": "parallel -j1 --halt soon,fail=1 'exit {}' ::: 0 7 3",
+      "expected_status": 7,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "parallel: This job failed:\nexit 7\n"
+    },
+    {
+      "id": "missing",
+      "kind": "contract",
+      "purpose": "Reject an absent argument file.",
+      "script": "parallel echo :::: missing-file",
+      "expected_status": 255,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "parallel: Error: Cannot open `missing-file': No such file or directory\n"
+    },
+    {
+      "id": "trim-error",
+      "kind": "contract",
+      "purpose": "Diagnose an unknown trim mode.",
+      "script": "parallel --trim bad echo ::: a",
+      "expected_status": 255,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "parallel: Error: --trim must be one of: r l rl lr.\n"
+    },
+    {
+      "id": "empty",
+      "kind": "contract",
+      "purpose": "Do not launch jobs on empty standard input.",
+      "script": "printf '' | parallel echo",
+      "expected_status": 0,
+      "stdout": "",
+      "stderr": "empty"
+    },
+    {
+      "id": "replace",
+      "kind": "contract",
+      "purpose": "Use custom placeholders and a custom input separator.",
+      "script": "parallel -k --arg-sep XX -I @ --seqreplace NUM echo NUM:@ XX red blue",
+      "expected_status": 0,
+      "stdout": "1:red\n2:blue\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "records",
+      "kind": "contract",
+      "purpose": "Skip a heading, blank records and records past the end marker.",
+      "script": "printf 'heading\\nfirst\\n\\nsecond\\nEND\\nthird\\n' | parallel -kr --skip-first-line -E END echo",
+      "expected_status": 0,
+      "stdout": "first\nsecond\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "file",
+      "kind": "contract",
+      "purpose": "Use a file as an argument source.",
+      "script": "printf 'a\\nb\\n' > input\nparallel -ka input echo ::: 1 2",
+      "expected_status": 0,
+      "stdout": "a 1\na 2\nb 1\nb 2\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "quote-command",
+      "kind": "contract",
+      "purpose": "Quote command words and substitute input values.",
+      "script": "parallel -kq printf '%s\\n' '{}' ::: 'a b' c",
+      "expected_status": 0,
+      "stdout": "a b\nc\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "plus",
+      "kind": "contract",
+      "purpose": "Select multiple extensions and total number of jobs.",
+      "script": "parallel --plus -k --dry-run echo '{#}/{##}' '{..}' '{+..}' '{+/}' ::: dir/name.tgz foo.tar.gz",
+      "expected_status": 0,
+      "stdout": "echo 1/2 dir/name.tgz '' dir\necho 2/2 foo tar.gz ''\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "csv",
+      "kind": "contract",
+      "purpose": "Report the unavailable optional CSV module on the reference installation.",
+      "script": "parallel -k --csv echo '{2}:{1}' ::: 'one,\"x,y\"' 'two,\"a\"\"b\"'",
+      "expected_status": 255,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "parallel: Error: The perl module Text::CSV is not installed.\nparallel: Error: Try installing libtext-csv-perl or perl-Text-CSV.\n"
+    },
+    {
+      "id": "retry",
+      "kind": "contract",
+      "purpose": "Keep output of the last failed attempt.",
+      "script": "parallel -j1 --retries 2 'echo {}; false' ::: x y",
+      "expected_status": 2,
+      "stdout": "x\ny\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "pipe-empty",
+      "kind": "contract",
+      "purpose": "Reject a missing command in pipe mode.",
+      "script": "parallel --pipe < /dev/null",
+      "expected_status": 255,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "parallel: Error: --pipe/--pipepart must have a command to pipe into (e.g. 'cat').\n"
+    },
+    {
+      "id": "version-number",
+      "kind": "contract",
+      "purpose": "Report the compatibility version for minversion.",
+      "script": "parallel --minversion 20200101",
+      "expected_status": 0,
+      "stdout": "20240222\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "block-order",
+      "kind": "contract",
+      "purpose": "Assign alternating records to two worker inputs.",
+      "script": "printf 'a\\nb\\nc\\nd\\n' | parallel --pipe -kj2 --round-robin -N1 --tagstring '{#}' cat",
+      "expected_status": 0,
+      "stdout": "1\ta\n1\tc\n2\tb\n2\td\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "pipe-file",
+      "kind": "contract",
+      "purpose": "Read file blocks ending at record boundaries.",
+      "script": "printf 'one\\ntwo\\nthree\\nfour\\nfive\\nsix\\n' > words\nparallel --pipe-part -k --block 8 -a words 'echo {#}; cat'",
+      "expected_status": 0,
+      "stdout": "1\none\ntwo\nthree\n2\nfour\nfive\n3\nsix\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "pipe-header",
+      "kind": "contract",
+      "purpose": "Repeat the first record at the start of each input block.",
+      "script": "printf 'name\\nA\\nB\\nC\\n' | parallel -k --pipe --header : -N2 cat",
+      "expected_status": 0,
+      "stdout": "name\nA\nB\nname\nC\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "pipe-records",
+      "kind": "contract",
+      "purpose": "Split on a custom separator and remove it.",
+      "script": "printf 'a,b,c,d' | parallel -k --pipe --recend , --rrs -N2 --tagstring '{#}' cat",
+      "expected_status": 0,
+      "stdout": "1\tab2\tcd",
+      "stderr": "empty"
+    },
+    {
+      "id": "size-batch",
+      "kind": "contract",
+      "purpose": "Reduce batches to stay within the command length limit.",
+      "script": "parallel -j1 --dry-run --xargs -s 10 echo ::: a b c d",
+      "expected_status": 0,
+      "stdout": "echo a b\necho c d\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "oversize",
+      "kind": "contract",
+      "purpose": "Reject a single argument beyond the command length limit.",
+      "script": "parallel -j1 --dry-run -s 8 echo ::: abcdefghijk",
+      "expected_status": 255,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "parallel: Error: Command line too long (16 >= 8) at input 0: abcdefghijk\n"
+    },
+    {
+      "id": "joblog",
+      "kind": "contract",
+      "purpose": "Resume an incomplete job log and retry failed sequences.",
+      "script": "set +e\nparallel -j1 --joblog log 'echo {}; exit {}' ::: 1 0\nparallel -j1 --joblog log --resume echo ::: 1 0 3\nparallel -j1 --joblog log --resume-failed echo ::: 1 0 3\ncut -f1,7-9 log",
+      "expected_status": 0,
+      "stdout": "1\n0\n3\n1\nSeq\tExitval\tSignal\tCommand\n1\t1\t0\techo 1; exit 1\n2\t0\t0\techo 0; exit 0\n3\t0\t0\techo 3\n1\t0\t0\techo 1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "results",
+      "kind": "contract",
+      "purpose": "Store standard output, diagnostics and sequence numbers separately.",
+      "script": "parallel -j1 --results result 'echo {}; echo err >&2' ::: a b\ncat result/1/a/stdout result/1/b/stderr result/1/b/seq",
+      "expected_status": 0,
+      "stdout": "a\nerr\n2",
+      "stderr": "empty"
+    },
+    {
+      "id": "resume-error",
+      "kind": "contract",
+      "purpose": "Require a log or results to resume jobs.",
+      "script": "parallel --resume echo ::: a b",
+      "expected_status": 255,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "parallel: Error: --resume and --resume-failed require --joblog or --results.\n"
+    },
+    {
+      "id": "named-transform",
+      "kind": "contract",
+      "purpose": "Apply a named replacement expression.",
+      "script": "parallel -k --rpl '{U} $_=uc' echo '{U}' ::: one two",
+      "expected_status": 0,
+      "stdout": "ONE\nTWO\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "transform",
+      "kind": "contract",
+      "purpose": "Apply a suffix substitution and numeric transformation.",
+      "script": "parallel -k --dry-run echo '{= s/\\.txt$// =}' ::: a.txt b.txt\nparallel -k --dry-run echo '{= $_*=2 =}' ::: 1 2 3",
+      "expected_status": 0,
+      "stdout": "echo a\necho b\necho 2\necho 4\necho 6\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "line-output",
+      "kind": "contract",
+      "purpose": "Prefix complete and partial lines.",
+      "script": "parallel -j1 --line-buffer --tag 'printf %s {}' ::: a b",
+      "expected_status": 0,
+      "stdout": "a\tab\tb",
+      "stderr": "empty"
+    },
+    {
+      "id": "command-trace",
+      "kind": "contract",
+      "purpose": "Write expanded commands to the diagnostic stream.",
+      "script": "parallel -j1 -t echo ::: one two",
+      "expected_status": 0,
+      "stdout": "one\ntwo\n",
+      "stderr": "exact",
+      "stderr_text": "echo one\necho two\n"
+    },
+    {
+      "id": "custom-names",
+      "kind": "contract",
+      "purpose": "Use custom names for path transformations.",
+      "script": "parallel -k --dry-run --bnr B --dnr D --er E echo B D E ::: dir/a.txt b.txt",
+      "expected_status": 0,
+      "stdout": "echo a.txt dir dir/a\necho b.txt . b\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "option-error",
+      "kind": "contract",
+      "purpose": "Report an unrecognized option and a nonzero status.",
+      "script": "set +e\nparallel --not-a-parallel-option >/dev/null 2>err\nstatus=$?\nhead -1 err\nexit \"$status\"",
+      "expected_status": 255,
+      "stdout": "Unknown option: not-a-parallel-option\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "combinations",
+      "kind": "contract",
+      "purpose": "Combine attached options and long options with an equals sign.",
+      "script": "parallel -kj2 --max-args=2 --tagstring='{#}' echo ::: a b c d",
+      "expected_status": 0,
+      "stdout": "1\ta b\n2\tc d\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "keep-output",
+      "kind": "contract",
+      "purpose": "Keep completed output in order when the first job finishes last.",
+      "script": "parallel -kj2 'sleep {}; echo {#}' ::: 0.1 0",
+      "expected_status": 0,
+      "stdout": "1\n2\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "file-link",
+      "kind": "contract",
+      "purpose": "Pair two argument files through the shorter file.",
+      "script": "printf 'foo\\nbar\\nbaz\\n' > words\nprintf '1\\n2\\n' > numbers\nparallel -k echo '{1}:{2}' :::: words ::::+ numbers",
+      "expected_status": 0,
+      "stdout": "foo:1\nbar:2\n",
+      "stderr": "empty"
+    }
+  ]
+}
