@@ -399,6 +399,33 @@
       "script": "printf abcdef | hexdump -s 2 -C || echo \"$?\"\nprintf abcdef | hexdump -s 0 -C\nprintf abc > a\nprintf def > b\nhexdump -s 4 -C a b\nhexdump -s 10 -C a b",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "format-color",
+      "kind": "contract",
+      "purpose": "Exercise format-file comments, addresses, color conditions, and a partial row.",
+      "script": "printf '%s\\n' '  # comment' '' '\"%04_Ax\\n\"' '\"%04_ax \" 4/1 \"%02x_L[red:0x41,green@1-2] \" \"\\n\"' >fmt\nprintf ABACD | hexdump -Lalways -f fmt\nprintf ABACD | hexdump --format-file=fmt --color=never",
+      "expected_status": 0,
+      "stdout": "0000 \u001b[31m41\u001b[0m \u001b[32m42\u001b[0m \u001b[31m41\u001b[0m 43\n0004 44         \n0005\n0000 41 42 41 43\n0004 44         \n0005\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "color-padding",
+      "kind": "contract",
+      "purpose": "Color zero-filled cells on short rows and check the diagnostic for a backwards range.",
+      "script": "exec 2>&1\nprintf ABC | hexdump -Lalways -e '4/1 \"%02x_L[red:0,green] \" \"\\n\"'\nprintf ABC | hexdump -Lalways -e '1/1 \"%x_L[red@3-1]\"' || echo \"$?\"\nprintf ABC | hexdump -Lalways -e '1/1 \"%x_L[red\"' || echo \"$?\"",
+      "expected_status": 0,
+      "stdout": "\u001b[32m41\u001b[0m \u001b[32m42\u001b[0m \u001b[32m43\u001b[0m \u001b[31m  \u001b[0m\nhexdump: bad byte count for conversion character _L\n1\nhexdump: bad conversion character %(null)\n1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "color-names",
+      "kind": "contract",
+      "purpose": "Apply light gray, reduced intensity and reset in a format file.",
+      "script": "printf '%s\\n' '1/1 \"%c_L[lightgray]\" 1/1 \"%c_L[halfbright]\" 1/1 \"%c_L[reset]\" \"\\n\"' >fmt\nprintf abc | hexdump -Lalways -f fmt",
+      "expected_status": 0,
+      "stdout": "\u001b[37ma\u001b[0m\u001b[2mb\u001b[0m\u001b[0mc\u001b[0m\n",
+      "stderr": "empty"
     }
   ]
 }

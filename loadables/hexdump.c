@@ -263,7 +263,8 @@ hd_colors (hd_pr *pr, char *spec)
         { "darkgray", "1;30" }, { "lightred", "1;31" }, { "lightgreen", "1;32" },
         { "yellow", "1;33" }, { "lightblue", "1;34" }, { "lightmagenta", "1;35" },
         { "lightcyan", "1;36" }, { "white", "1;37" }, { "bold", "1" },
-        { "blink", "5" }, { "reverse", "7" },
+        { "blink", "5" }, { "reverse", "7" }, { "halfbright", "2" },
+        { "lightgray", "37" }, { "reset", "0" },
     };
     size_t count = 1;
     for (char *p = spec; *p; p++) if (*p == ',') count++;
@@ -280,13 +281,19 @@ hd_colors (hd_pr *pr, char *spec)
         if (offset) {
             *offset++ = 0;
             c->first = c->last = strtoll (offset, &end, 10);
-            if (end == offset || c->first < 0) continue;
+            if (end == offset && *offset) continue;
             if (*end == '-') {
                 char *limit = end + 1;
                 c->range = 1;
                 c->last = strtoll (limit, &end, 10);
-                if (limit == end) continue;
-                if (c->last < c->first) continue;
+                if (*end || c->first < 0 || c->last < 0) continue;
+                if (c->last < c->first) {
+                    if (c->first - c->last > 1) return hd_bad_count ("_L", 2);
+                    /* An empty range matches either touching conversion. */
+                    c->range = 0;
+                    c->last = c->first;
+                    c->first = c->first > pr->bcnt ? c->first - pr->bcnt : 0;
+                }
             }
             if (*end) continue;
         }
@@ -382,6 +389,7 @@ hd_rewrite (hd_prog *pg, hd_fs *fs)
                     prec_seen = 1;
                 }
             }
+            if (!*p1 && !u->bcnt) return hd_bad_format (u->text);
             const char *p2 = *p1 ? p1 + 1 : p1;
             char cs[4] = { *p1, 0, 0, 0 };
             switch (*p1) {
@@ -445,8 +453,13 @@ hd_rewrite (hd_prog *pg, hd_fs *fs)
             char *colors = NULL;
             if (!strncmp (p2, "_L", 2)) {
                 char *close = strchr (p2, ']');
-                if (!close || p2[2] != '[') return hd_bad_conv ("_L", 2);
-                if (pg->color) { colors = (char *) p2 + 3; *close = 0; }
+                if (!close) return pg->color ? hd_bad_conv ("(null)", 6) : hd_bad_conv ("_L", 2);
+                if (pg->color) {
+                    char *open = strchr (p2, '[');
+                    if (!open || open > close) return hd_bad_conv (close, 1);
+                    colors = open + 1;
+                    *close = 0;
+                }
                 p2 = close + 1;
             }
             size_t lead = (size_t) (p1 - fp), cl = strlen (cs);
@@ -525,7 +538,7 @@ hd_print (hd_pr *pr, const unsigned char *bp, long long address)
         "dle", "dc1", "dc2", "dc3", "dc4", "nak", "syn", "etb",
         "can", "em", "sub", "esc", "fs", "gs", "rs", "us",
     };
-    const char *sgr = pr->kind == PR_PAD ? NULL : hd_match_color (pr, bp, address);
+    const char *sgr = hd_match_color (pr, bp, address);
     if (sgr) printf ("\033[%sm", sgr);
     switch (pr->kind) {
     case PR_TEXT: fputs (pr->fmt, stdout); break;
@@ -878,6 +891,22 @@ hd_add_canonical (hd_prog *pg)
         || hd_add_format (pg, "\"  |\" 16/1 \"%_p\" \"|\\n\"") < 0 ? -1 : 0;
 }
 
+extern int bt_compiled_lookup (const char *, const char *, int *, int32_t *, char **, int *)
+    __attribute__ ((weak));
+
+static int
+hd_auto_color (void)
+{
+    const char *term = getenv ("TERM");
+    int32_t colors = 0;
+    if (!isatty (STDOUT_FILENO) || !term || !*term) return 0;
+    if (bt_compiled_lookup && bt_compiled_lookup (term, "colors", NULL, &colors, NULL, NULL) >= 0)
+        return colors > 1;
+    return !strncmp (term, "xterm", 5) || !strncmp (term, "screen", 6)
+        || !strncmp (term, "tmux", 4) || !strncmp (term, "rxvt", 4)
+        || !strcmp (term, "linux") || !strcmp (term, "ansi");
+}
+
 /* One option, short or long: 0 to go on, 1 when --help or --version
    was printed, -1 on an error. */
 static int
@@ -901,7 +930,7 @@ hd_option (hd_prog *pg, long long *limit, long long *skip, int *verbose,
             builtin_error ("unsupported color mode: '%s'", arg);
             return -1;
         }
-        pg->color = !arg || !strcmp (arg, "auto") ? isatty (STDOUT_FILENO) && !getenv ("NO_COLOR")
+        pg->color = !arg || !strcmp (arg, "auto") ? hd_auto_color ()
                                                  : !strcmp (arg, "always");
         return 0;
     case 'b': preset = "\"%07.7_ax \" 16/1 \"%03o \" \"\\n\""; break;
@@ -927,7 +956,7 @@ hexdump_builtin (WORD_LIST *list)
 {
     hd_prog pg;
     memset (&pg, 0, sizeof pg);
-    pg.color = isatty (STDOUT_FILENO) && !getenv ("NO_COLOR");
+    pg.color = !getenv ("NO_COLOR") && hd_auto_color ();
     long long limit = -1, skip = 0;
     int verbose = 0;
 
