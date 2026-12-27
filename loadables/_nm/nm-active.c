@@ -2,6 +2,7 @@
 /* Connects devices: which connection goes with which device, the steps from one state to the next, and what is connected by itself. */
 #define _GNU_SOURCE
 #include "nm-daemon.h"
+#include <linux/if_link.h>
 #include "nm-variant.h"
 #include <errno.h>
 #include <net/if.h>
@@ -14,10 +15,10 @@
 
 /* METRIC: of the routes, when the connection names none. READY: the kind can be connected here. */
 static const struct { const char *type; int dev, metric, ready; const char *name; } na_types[] = {
-    { "802-3-ethernet", ND_ETHERNET, 100, 1, "Wired" }, { "802-3-ethernet", ND_VETH, 100, 1, "Wired" }, { "veth", ND_VETH, 100, 0, "Veth" }, { "dummy", ND_DUMMY, 550, 1, "Dummy" },
-    { "802-11-wireless", ND_WIFI, 600, 0, "Wi-Fi" }, { "bridge", ND_BRIDGE, 425, 0, "Bridge" }, { "bond", ND_BOND, 300, 0, "Bond" }, { "team", ND_TEAM, 350, 0, "Team" }, { "vlan", ND_VLAN, 400, 0, "VLAN" },
-    { "macvlan", ND_MACVLAN, 410, 0, "MACVLAN" }, { "vxlan", ND_VXLAN, 500, 0, "VXLAN" }, { "tun", ND_TUN, 450, 0, "TUN" }, { "ip-tunnel", ND_IPTUNNEL, 675, 0, "IP tunnel" }, { "vrf", ND_VRF, 480, 0, "VRF" },
-    { "wireguard", ND_WIREGUARD, 50, 0, "WireGuard" }, { "loopback", ND_LOOPBACK, 30, 0, "Loopback" }, { "generic", ND_GENERIC, 950, 0, "Generic" } };
+    { "802-3-ethernet", ND_ETHERNET, 100, 1, "Wired" }, { "802-3-ethernet", ND_VETH, 100, 1, "Wired" }, { "veth", ND_VETH, 100, 1, "Veth" }, { "dummy", ND_DUMMY, 550, 1, "Dummy" },
+    { "802-11-wireless", ND_WIFI, 600, 0, "Wi-Fi" }, { "bridge", ND_BRIDGE, 425, 1, "Bridge" }, { "bond", ND_BOND, 300, 1, "Bond" }, { "team", ND_TEAM, 350, 0, "Team" }, { "vlan", ND_VLAN, 400, 1, "VLAN" },
+    { "macvlan", ND_MACVLAN, 410, 1, "MACVLAN" }, { "vxlan", ND_VXLAN, 500, 1, "VXLAN" }, { "tun", ND_TUN, 450, 1, "TUN" }, { "ip-tunnel", ND_IPTUNNEL, 675, 1, "IP tunnel" }, { "vrf", ND_VRF, 470, 1, "VRF" },
+    { "wireguard", ND_WIREGUARD, 50, 1, "WireGuard" }, { "loopback", ND_LOOPBACK, 30, 0, "Loopback" }, { "generic", ND_GENERIC, 950, 0, "Generic" } };
 #define NA_TYPES (sizeof na_types / sizeof *na_types)
 
 static int
@@ -77,7 +78,8 @@ na_missing (const struct nm_conn *c, const struct nd_dev *v)
     const char *type = nm_text (c, "connection", "type"), *above = nm_text (c, "connection", "controller");
     int t = na_type (v->type, type);
     if (t < 0 || !na_types[t].ready) return "connecting this kind of device is not written yet";
-    if (above && *above) return "connecting ports is not written yet";
+    if (above && *above && !nm_word_in ("bridge,bond,vrf", nm_text (c, "connection", "port-type"))) return "ports of this kind are not written yet";
+    if (!strcmp (type, "wireguard") && !nm_text (c, type, "private-key")) return "the private key is missing";
     if (nm_setting_get (c, "802-1x")) return "802.1X is not written yet";
     if (!na_known (c)) return "this method of addressing is not written yet";
     return NULL;
@@ -98,11 +100,11 @@ nd_available (struct nd *d)
     if (!path) abort ();
     for (size_t i = 0; i < d->devs; i++) {
         struct nd_dev *v = d->dev[i];
-        struct nn_link *l = nn_find (&d->net, v->index);
+        struct nn_link *l = v->index < 0 && !v->was ? NULL : nd_link (d, v);
         size_t n = 0;
         const char *why;
-        for (size_t k = 0; l && no_get_number (v->obj, "State") >= 30 && k < d->conns; k++)
-            if (d->conn[k] == v->conn || (!(d->conn[k]->flags & ND_OTHERS) && nd_fits (d->conn[k]->c, v, l, &why))) path[n++] = d->conn[k]->obj->path;
+        for (size_t k = 0; l && (v->index < 0 || no_get_number (v->obj, "State") >= 30) && k < d->conns; k++)
+            if ((d->conn[k] == v->conn && !v->ours) || (!(d->conn[k]->flags & ND_OTHERS) && nd_fits (d->conn[k]->c, v, l, &why))) path[n++] = d->conn[k]->obj->path;
         no_paths (v->obj, "AvailableConnections", path, n);
     }
     free (path);
@@ -271,6 +273,16 @@ na_fail (struct nd *d, struct nd_dev *v)
     nd_release (d, v, 30, 5, ND_FAILED);
 }
 
+static int
+na_addressed (const struct nm_conn *c)
+{
+    for (int six = 0; six < 2; six++) {
+        const char *m = nm_text (c, six ? "ipv6" : "ipv4", "method");
+        if (m && strcmp (m, "disabled") && strcmp (m, "ignore")) return 1;
+    }
+    return 0;
+}
+
 /* Goes on where something has arrived or its time has come. */
 static void
 na_progress (struct nd *d, struct nd_dev *v)
@@ -290,6 +302,12 @@ na_progress (struct nd *d, struct nd_dev *v)
     flags = (old & ~24u) | (nu_has (v, 0) ? 8 : 0) | (nu_has (v, 1) ? 16 : 0);
     if (state == 100) flags |= old;
     r = nu_ready (v);
+    if (r > 0 && state == 70 && (v->type == ND_BRIDGE || v->type == ND_BOND) && na_addressed (v->applied)) {        /* it waits for a port */
+        struct nn_link *l = nn_find (&d->net, v->index);
+        int ports = 0;
+        for (size_t i = 0; i < d->net.links; i++) ports |= d->net.link[i].controller == v->index;
+        if (l && !l->carrier && (!ports || nd_now () < v->since + 2000)) r = 0;       /* one that is not ready to send will do after a while */
+    }
     if (flags != old) { no_number (v->active, "StateFlags", flags); if (d->tree.conns) no_flush (&d->tree); }
     if (r < 0) { na_fail (d, v); return; }
     if (state == 70 && r) na_finish (d, v);
@@ -301,9 +319,80 @@ na_progress (struct nd *d, struct nd_dev *v)
     }
 }
 
+/* The connection of the controller that C is a port for, by its UUID, its name or that of its link; the best one there is. */
+static struct nd_conn *
+na_above (const struct nd *d, const struct nm_conn *c)
+{
+    const char *want = nm_text (c, "connection", "controller"), *type = nm_text (c, "connection", "port-type");
+    struct nd_conn *best = NULL;
+    if (!want || !*want) return NULL;
+    for (size_t i = 0; i < d->conns; i++) {
+        struct nd_conn *x = d->conn[i];
+        const char *name = nm_text (x->c, "connection", "interface-name"), *id = nm_text (x->c, "connection", "id");
+        if (x->flags & ND_OTHERS || !type || strcmp (nm_text (x->c, "connection", "type"), type)) continue;
+        if (!strcmp (nm_text (x->c, "connection", "uuid"), want)) return x;
+        if ((!name || strcmp (name, want)) && (!id || strcmp (id, want))) continue;
+        if (!best || (na_in_use (d, x) && !na_in_use (d, best)) || (na_in_use (d, x) == na_in_use (d, best) && x->stamp > best->stamp)) best = x;
+    }
+    return best;
+}
+
+/* Its device, as far as it is there. */
+static struct nd_dev *
+na_above_device (const struct nd *d, const struct nm_conn *c)
+{
+    struct nd_conn *x = na_above (d, c);
+    for (size_t i = 0; x && i < d->devs; i++) if (d->dev[i]->conn == x || d->dev[i]->next_conn == x) return d->dev[i];
+    return NULL;
+}
+
+/* Has it no addresses of its own? */
+static int
+na_is_port (const struct nm_conn *c)
+{
+    const char *above = nm_text (c, "connection", "controller"), *type = nm_text (c, "connection", "port-type");
+    return above && *above && type && strcmp (type, "vrf");
+}
+
+static int
+na_attach (struct nd *d, struct nd_dev *v, struct nd_dev *above)
+{
+    const struct nm_conn *c = v->applied;
+    struct nn_info *i = calloc (1, sizeof *i);
+    const char *t;
+    if (!i) abort ();
+    v->controller = above->index;
+    if (above->type == ND_BOND) nn_set_up (v->index, 0);                 /* it takes no link that is up */
+    if (nn_set_controller (v->index, above->index)) {
+        fprintf (stderr, "NetworkManager: %s cannot be a port of %s: %s\n", no_get_text (v->obj, "Interface"), no_get_text (above->obj, "Interface"), strerror (errno));
+        free (i);
+        return -1;
+    }
+    nn_set_up (v->index, 1);
+    if (above->type == ND_BRIDGE) {
+        nn_add16 (i, IFLA_BRPORT_PRIORITY, (t = nm_text (c, "bridge-port", "priority")) ? strtoul (t, NULL, 10) : 32);
+        nn_add32 (i, IFLA_BRPORT_COST, (t = nm_text (c, "bridge-port", "path-cost")) ? strtoul (t, NULL, 10) : 100);
+        nn_add8 (i, IFLA_BRPORT_MODE, nm_number (c, "bridge-port", "hairpin-mode"));
+        nn_set_port (v->index, "bridge", i);
+        nk_vlans (c, "bridge-port", v->index, 0);
+    } else if (above->type == ND_BOND && nm_setting_get (c, "bond-port")) {
+        nn_add16 (i, IFLA_BOND_SLAVE_QUEUE_ID, nm_number (c, "bond-port", "queue-id"));
+        nn_add32 (i, IFLA_BOND_SLAVE_PRIO, nm_number (c, "bond-port", "prio"));
+        nn_set_port (v->index, "bond", i);
+    }
+    free (i);
+    nn_read (&d->net);
+    d->net.changed = 1;
+    no_number (above->active, "StateFlags", no_get_number (above->active, "StateFlags") | 0x20);
+    return 0;
+}
+
 static void
 na_step (struct nd *d, struct nd_dev *v)
 {
+    struct nd_dev *above = na_above_device (d, v->next_conn->c);
+    int port = na_is_port (v->next_conn->c);
+
     struct no_obj *a = v->next;
     struct nd_conn *c = v->next_conn;
     unsigned flags = v->next_flags;
@@ -316,19 +405,88 @@ na_step (struct nd *d, struct nd_dev *v)
     if (!v->applied && !(v->applied = na_copy (c->c))) abort ();         /* it was looked at when it was stored */
     v->applied_version = 1;
     v->metric = na_metric (d, v);
+    if (above) { flags |= 2; no_text (a, "Controller", above->obj->path); no_text (a, "Master", above->obj->path); }
+    if (v->type == ND_BRIDGE || v->type == ND_BOND) flags |= 1;
+    if (v->type == ND_VRF) v->table = nm_number (v->applied, "vrf", "table");
+    if (above && above->type == ND_VRF) v->table = above->table;
+    no_number (a, "StateFlags", flags);
     nd_state (d, v, 30, 39);
     nd_available (d);
     no_text (v->obj, "ActiveConnection", a->path);
     nd_whole (d);
     na_state (d, v, 40);
     nd_active_state (d, a, 1, 0);
-    if ((l = nn_find (&d->net, v->index))) { struct nn_link copy = *l; na_link (d, v, &copy); }
+    if ((l = nn_find (&d->net, v->index))) { struct nn_link copy = *l; if (nk_options (v->applied, &copy, v->type)) fprintf (stderr, "NetworkManager: %s: %s\n", copy.name, strerror (errno)); na_link (d, v, &copy); }
+    if (v->made && (l = nn_find (&d->net, v->index)) && !(l->flags & IFF_UP)) { nd_release (d, v, 30, 4, ND_FAILED); return; }          /* what it is on top of is down */
     na_state (d, v, 50);
     no_number (a, "StateFlags", flags |= 4);
     na_state (d, v, 70);
     v->unplugged = v->plugged = 0;
+    v->since = v->type == ND_BRIDGE || v->type == ND_BOND ? nd_now () : 0;
+    if (above && na_attach (d, v, above)) { nd_release (d, v, 30, 4, ND_FAILED); return; }
+    if (port) {
+        no_number (a, "StateFlags", flags |= 24);
+        if ((l = nn_find (&d->net, v->index))) nd_show (d, v, l);
+        if ((l = nn_find (&d->net, above->index))) nd_show (d, above, l);
+        na_finish (d, v);
+        return;
+    }
     if ((l = nn_find (&d->net, v->index))) v->plugged = l->carrier, nu_start (d, v, l);
     na_progress (d, v);
+}
+
+/* May C go up now as far as its controller is concerned? WITH and X: that one has to be started too. */
+static int
+na_above_goes (struct nd *d, struct nd_conn *c, int asked, const char **why, struct nd_dev **with, struct nd_conn **its)
+{
+    const char *want = nm_text (c->c, "connection", "controller");
+    struct nd_conn *x;
+    struct nd_dev *v = NULL;
+    struct nn_link *l;
+    *with = NULL;
+    if (!want || !*want) return 1;
+    *why = "the controller has no connection";
+    if (!(x = na_above (d, c->c))) return 0;
+    if (na_in_use (d, x)) return 1;
+    *why = "the controller was disconnected";
+    if (!asked && (x->blocked || x->again)) return 0;
+    for (size_t i = 0; !v && i < d->devs; i++) if ((l = nd_link (d, d->dev[i])) && !d->dev[i]->active && !d->dev[i]->next && (asked || !d->dev[i]->blocked) && nd_fits (x->c, d->dev[i], l, why)) v = d->dev[i];
+    if (!v) return 0;
+    if ((*why = na_missing (x->c, v))) return 0;
+    *with = v;
+    *its = x;
+    return 1;
+}
+
+/* C begins with V, and what it is a port of. */
+static int
+na_go (struct nd *d, struct nd_dev *v, struct nd_conn *c, unsigned flags, struct nd_dev *with, struct nd_conn *its, const char **why)
+{
+    if (with && with->index < 0 && nd_make (d, with, its, why)) return -1;
+    na_begin (d, v, c, flags);
+    if (with) {
+        its->blocked = with->blocked = 0;
+        na_begin (d, with, its, 0);
+    }
+    return 0;
+}
+
+/* The ports that come with C. */
+static void
+na_ports_too (struct nd *d, const struct nd_conn *c)
+{
+    const char *why;
+    struct nn_link *l;
+    if (nm_number (c->c, "connection", "autoconnect-ports") != 1) return;
+    for (size_t i = 0; i < d->conns; i++) {
+        struct nd_conn *p = d->conn[i];
+        struct nd_dev *v = NULL;
+        if (na_above (d, p->c) != c || na_in_use (d, p)) continue;
+        for (size_t k = 0; !v && k < d->devs; k++) if ((l = nd_link (d, d->dev[k])) && !d->dev[k]->next && d->dev[k]->managed && nd_fits (p->c, d->dev[k], l, &why)) v = d->dev[k];
+        if (!v || na_missing (p->c, v) || (v->index < 0 && nd_make (d, v, p, &why))) continue;
+        p->blocked = v->blocked = 0;
+        na_begin (d, v, p, 0);
+    }
 }
 
 /* What connects by itself: the highest priority first, then what was there last. */
@@ -337,10 +495,13 @@ na_auto (struct nd *d)
 {
     for (size_t i = 0; i < d->devs; i++) {
         struct nd_dev *v = d->dev[i];
-        struct nn_link *l = nn_find (&d->net, v->index);
+        struct nn_link *l = nd_link (d, v), *below;
         struct nd_conn *best = NULL;
+        struct nd_dev *other, *with;
+        struct nd_conn *its;
         const char *why;
-        if (!l || v->active || v->next || v->blocked || d->asleep || no_get_number (v->obj, "State") != 30 || !no_get_number (v->obj, "Autoconnect")) continue;
+        if (l && v->made && !v->active && no_get_number (v->obj, "State") == 20 && (!l->parent || !(v->type == ND_VLAN || v->type == ND_MACVLAN) || ((below = nn_find (&d->net, l->parent)) && below->flags & IFF_UP))) nd_state (d, v, 30, 0);
+        if (!l || v->active || v->next || v->blocked || d->asleep || (v->index > 0 && no_get_number (v->obj, "State") != 30) || !no_get_number (v->obj, "Autoconnect")) continue;
         for (size_t k = 0; k < d->conns; k++) {
             struct nd_conn *c = d->conn[k];
             int64_t p = nm_number (c->c, "connection", "autoconnect-priority"), q = best ? nm_number (best->c, "connection", "autoconnect-priority") : 0;
@@ -348,7 +509,21 @@ na_auto (struct nd *d)
             if (c->blocked || c->again || c->flags & ND_OTHERS || (wanted && !strcmp (wanted, "false")) || na_in_use (d, c) || !nd_fits (c->c, v, l, &why) || na_missing (c->c, v)) continue;
             if (!best || p > q || (p == q && c->stamp > best->stamp)) best = c;
         }
-        if (best) na_begin (d, v, best, 0x40);
+        if (!best || !na_above_goes (d, best, 0, &why, &with, &its)) continue;
+        if (v->index < 0) {
+            if (nk_type (nm_text (best->c, "connection", "type"), NULL) != v->type) continue;
+            if (nk_parent (d, best->c, &other) < 0) {
+                const char *itself = other ? "" : NULL;
+                struct nd_conn *x = NULL;
+                for (size_t k = 0; itself && k < d->conns; k++) if ((itself = nm_text (d->conn[k]->c, "connection", "interface-name")) && !strcmp (itself, other->plan) && !d->conn[k]->blocked) x = d->conn[k]; else itself = "";
+                if (!x || nd_make (d, other, x, &why)) continue;
+            }
+            if (nd_make (d, v, best, &why)) { fprintf (stderr, "NetworkManager: %s\n", why); best->again = nd_now () + NA_PAUSE; }
+            i = (size_t) -1;                       /* now it may be ready */
+            continue;
+        }
+        if (na_go (d, v, best, 0x40, with, its, &why)) { best->again = nd_now () + NA_PAUSE; continue; }
+        na_ports_too (d, best);
     }
 }
 
@@ -357,11 +532,24 @@ nd_steps (struct nd *d)
 {
     int turns = 0, any;
     for (size_t i = 0; i < d->conns; i++) if (d->conn[i]->again && d->conn[i]->again <= nd_now ()) d->conn[i]->again = 0;
+    nd_plans (d);
     do {
         any = 0;
         na_auto (d);
-        for (size_t i = 0; i < d->devs; i++) if (d->dev[i]->next) { any = 1; no_announce (&d->tree); nd_whole (d); na_step (d, d->dev[i]); }
+        for (size_t i = 0; i < d->devs; i++) if (d->dev[i]->next) {
+            struct nd_dev *above = na_above_device (d, d->dev[i]->next_conn->c);
+            if (above && above->next) continue;                        /* that one first */
+            any = 1;
+            no_announce (&d->tree); nd_whole (d);
+            if (!above && na_is_port (d->dev[i]->next_conn->c)) { no_remove (&d->tree, d->dev[i]->next); d->dev[i]->next = NULL; d->dev[i]->next_conn = NULL; nd_whole (d); continue; }
+            na_step (d, d->dev[i]);
+        }
         for (size_t i = 0; i < d->devs; i++) na_progress (d, d->dev[i]);
+        for (size_t i = d->devs; i-- > 0 && i < d->devs; ) {           /* a link of ours that nobody uses */
+            struct nd_dev *v = d->dev[i];
+            unsigned state = no_get_number (v->obj, "State");
+            if (v->made && v->index > 0 && !v->active && !v->next && !(v->conn) && (state == 30 || d->asleep || (state == 20 && !nd_wanted (d, no_get_text (v->obj, "Interface"), v->type)))) { nd_unmake (d, v); any = 1; }
+        }
     } while (any && ++turns < 8);
 }
 
@@ -380,7 +568,8 @@ nd_activate (struct nd *d, const char *name, struct nb_msg *call, struct nb_in *
     struct nb_in at = *in;
     const char *path = NULL, *device, *why = "", *persist = "disk";
     struct nd_conn *c = NULL;
-    struct nd_dev *v;
+    struct nd_dev *v, *with;
+    struct nd_conn *its;
     struct nn_link *l;
     struct nm_conn *new = NULL;
     struct nb_msg *a;
@@ -409,11 +598,20 @@ nd_activate (struct nd *d, const char *name, struct nb_msg *call, struct nb_in *
         if (!nt_sees (c->c, nd_caller (d, call), &own)) return ND_REFUSE ("PermissionDenied", "the connection is for other users");
     }
     if (!v && strcmp (device, "/")) return ND_REFUSE ("UnknownDevice", "there is no such device");
-    for (size_t i = 0; !v && c && i < d->devs; i++) if ((l = nn_find (&d->net, d->dev[i]->index)) && nd_fits (c->c, d->dev[i], l, &why)) v = d->dev[i];
     ND_ALLOW ("network-control");
-    if (!v) return ND_REFUSE ("UnknownDevice", "there is no device for this connection, and making one is not written yet");
-    if (!(l = nn_find (&d->net, v->index))) return ND_REFUSE ("UnknownDevice", "the device has just gone");
-    if (add) {
+    if (add && !v) {
+        if (!(new = nt_read (d, call, &at, NULL, NULL, &a))) return a;
+        if (nd_conn_find (d, nm_text (new, "connection", "uuid"))) { nm_conn_free (new); return ND_REFUSE ("Settings.UuidExists", "there is a connection with this UUID already"); }
+        if (nk_type (nm_text (new, "connection", "type"), NULL) < 0) { nm_conn_free (new); return ND_REFUSE ("UnknownDevice", "this connection needs a device"); }
+        if (!(c = nd_conn_new (d, new, how, 0))) { nm_conn_free (new); return ND_REFUSE ("Failed", strerror (errno)); }
+        if (*persist == 'v') c->flags |= ND_GOES;
+    }
+    nd_plans (d);
+    for (int planned = 0; planned < 2; planned++)
+        for (size_t i = 0; !v && c && i < d->devs; i++) if ((d->dev[i]->index < 0) == planned && (l = nd_link (d, d->dev[i])) && nd_fits (c->c, d->dev[i], l, &why)) v = d->dev[i];
+    if (!v) return ND_REFUSE ("UnknownDevice", "there is no device for this connection");
+    if (!(l = nd_link (d, v))) return ND_REFUSE ("UnknownDevice", "the device has just gone");
+    if (add && !c) {
         if (!(new = nt_read (d, call, &at, NULL, v, &a))) return a;
         if (!nd_fits (new, v, l, &why)) { nm_conn_free (new); return ND_REFUSE ("UnknownConnection", why); }
         if (nd_conn_find (d, nm_text (new, "connection", "uuid"))) { nm_conn_free (new); return ND_REFUSE ("Settings.UuidExists", "there is a connection with this UUID already"); }
@@ -429,9 +627,23 @@ nd_activate (struct nd *d, const char *name, struct nb_msg *call, struct nb_in *
     v->blocked = c->blocked = c->tries = 0;
     c->again = 0;
     no_number (v->obj, "Autoconnect", 1);
+    if (!na_above_goes (d, c, 1, &why, &with, &its)) return ND_REFUSE ("Failed", why);
+    if (v->index < 0) {
+        struct nd_dev *other;
+        if (nk_parent (d, c->c, &other) < 0 && other) {                 /* that connection comes first */
+            struct nd_conn *x = nd_conn_find (d, nm_text (c->c, nm_text (c->c, "connection", "type"), "parent"));
+            const char *itself = x ? nm_text (x->c, "connection", "autoconnect") : NULL;
+            if (!x || (itself && !strcmp (itself, "false"))) return ND_REFUSE ("Failed", "the device it is to be on top of has no connection that goes up by itself");
+            if (nd_make (d, other, x, &why)) return ND_REFUSE ("Failed", why);
+            na_begin (d, other, x, 0);
+        }
+        if (nk_type (nm_text (c->c, "connection", "type"), NULL) != v->type) return ND_REFUSE ("UnknownDevice", "the connection cannot make its device");
+        if (nd_make (d, v, c, &why)) return ND_REFUSE ("Failed", why);
+    }
     /* It can be connected with one device only. */
     for (size_t i = 0; i < d->devs; i++) if (d->dev[i] != v && d->dev[i]->conn == c) nd_release (d, d->dev[i], 30, 60, ND_ORDERLY);
-    na_begin (d, v, c, 0);
+    if (na_go (d, v, c, 0, with, its, &why)) return ND_REFUSE ("Failed", why);
+    na_ports_too (d, c);
     a = nb_answer (call);
     nb_set (&a->sig, second ? "ooa{sv}" : add ? "oo" : "o");
     if (add) nb_text (&a->body, c->obj->path);

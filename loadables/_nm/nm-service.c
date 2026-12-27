@@ -63,39 +63,60 @@ nd_find (struct nd *d, int index)
     return NULL;
 }
 
+static const char *
+nd_kind (const struct nn_link *l, int *type)
+{
+    char text[64];
+    *type = ND_GENERIC;
+    for (size_t i = 0; i < sizeof nd_kinds / sizeof *nd_kinds; i++) if (!strcmp (l->kind, nd_kinds[i].kind)) { *type = nd_kinds[i].type; return nd_kinds[i].face; }
+    if (l->arp == ARPHRD_LOOPBACK) { *type = ND_LOOPBACK; return "Loopback"; }
+    if (*l->kind || l->arp != ARPHRD_ETHER) return "Generic";
+    snprintf (text, sizeof text, "/sys/class/net/%s/phy80211", l->name);
+    if (!access (text, F_OK)) { *type = ND_WIFI; return "Wireless"; }
+    *type = ND_ETHERNET;
+    return "Wired";
+}
+
+/* A device without a link yet. */
 static struct nd_dev *
-nd_new (struct nd *d, struct nn_link *l)
+nd_new (struct nd *d, int type, const char *face)
 {
     struct nd_dev *v = calloc (1, sizeof *v);
-    char path[96], faces[96] = ".Device|.Device.Statistics", text[1024], real[PATH_MAX];
-    const char *face = NULL;
+    char path[96], faces[128];
+
+    if (!v) abort ();
+    v->index = --d->next_plan;
+    v->type = type;
+    v->managed = -1;
+    snprintf (faces, sizeof faces, ".Device|.Device.Statistics|.Device.%s", face);
+    snprintf (path, sizeof path, ND_PATH "/Devices/%d", ++d->next_dev);
+    v->obj = no_add (&d->tree, path, faces, v);
+    no_number (v->obj, "DeviceType", v->type);
+    no_number (v->obj, "Autoconnect", 1);
+    if (!(d->dev = realloc (d->dev, (d->devs + 1) * sizeof *d->dev))) abort ();
+    d->dev[d->devs++] = v;
+    return v;
+}
+
+/* Now it has the link L. */
+static void
+nd_real (struct nd *d, struct nd_dev *v, struct nn_link *l)
+{
+    char path[96], text[1024], real[PATH_MAX];
     struct ethtool_drvinfo info = { .cmd = ETHTOOL_GDRVINFO };
     struct ifreq r = { 0 };
     int s;
 
-    if (!v) abort ();
     v->index = l->index;
-    v->type = ND_GENERIC;
-    v->managed = -1;
-    face = "Generic";
-    for (size_t i = 0; i < sizeof nd_kinds / sizeof *nd_kinds; i++) if (!strcmp (l->kind, nd_kinds[i].kind)) { v->type = nd_kinds[i].type; face = nd_kinds[i].face; }
-    if (l->arp == ARPHRD_LOOPBACK) { v->type = ND_LOOPBACK; face = "Loopback"; }
-    else if (!*l->kind && l->arp == ARPHRD_ETHER) {
-        snprintf (text, sizeof text, "/sys/class/net/%s/phy80211", l->name);
-        if (!access (text, F_OK)) { v->type = ND_WIFI; face = "Wireless"; } else { v->type = ND_ETHERNET; face = "Wired"; }
-    }
-    if (face) { strcat (faces, "|.Device."); strcat (faces, face); }
-    snprintf (path, sizeof path, ND_PATH "/Devices/%d", ++d->next_dev);
-    v->obj = no_add (&d->tree, path, faces, v);
+    v->was = 1;
+    v->kept = 0;
     d->next_ip++;
     for (int i = 0; i < 2; i++) {
         snprintf (path, sizeof path, ND_PATH "/IP%dConfig/%d", i ? 6 : 4, d->next_ip);
         v->ip[i] = no_add (&d->tree, path, i ? ".IP6Config" : ".IP4Config", v);
         no_text (v->obj, i ? "Ip6Config" : "Ip4Config", path);
     }
-    no_number (v->obj, "DeviceType", v->type);
     no_number (v->obj, "Real", 1);
-    no_number (v->obj, "Autoconnect", 1);
     snprintf (text, sizeof text, "/sys/class/net/%s", l->name);
     if (realpath (text, real)) no_text (v->obj, "Udi", real);
     nd_udev (l->index, "ID_PATH", text, sizeof text);
@@ -127,19 +148,47 @@ nd_new (struct nd *d, struct nn_link *l)
         no_number (v->obj, "WirelessCapabilities", nr_abilities (l->index));
         no_number (v->obj, "LastScan", (uint64_t) -1);
     }
-    d->dev = realloc (d->dev, (d->devs + 1) * sizeof *d->dev);
-    if (!d->dev) abort ();
-    d->dev[d->devs++] = v;
-    return v;
+}
+
+/* The planned device that L is, if somebody wants one like it. */
+static struct nd_dev *
+nd_planned (struct nd *d, const char *name, int type)
+{
+    for (size_t i = 0; i < d->devs; i++) if (d->dev[i]->index < 0 && d->dev[i]->type == type && !strcmp (d->dev[i]->plan, name)) return d->dev[i];
+    return NULL;
+}
+
+int
+nd_wanted (const struct nd *d, const char *name, int type)
+{
+    for (size_t i = 0; i < d->conns; i++) {
+        const struct nm_conn *c = d->conn[i]->c;
+        const char *n = nm_text (c, "connection", "interface-name");
+        if (!(d->conn[i]->flags & ND_OTHERS) && n && !strcmp (n, name) && nk_type (nm_text (c, "connection", "type"), NULL) == type) return 1;
+    }
+    return 0;
+}
+
+static void
+nd_plan_look (struct nd_dev *v, const char *driver)
+{
+    int two = v->type == ND_VETH || v->type == ND_BRIDGE || v->type == ND_BOND || v->type == ND_VLAN || v->type == ND_MACVLAN;
+    no_text (v->obj, "Interface", v->plan);
+    no_text (v->obj, "Driver", driver);
+    no_number (v->obj, "Capabilities", two ? 7 : 5);
+    if (v->type == ND_MACVLAN) no_text (v->obj, "Mode", "unknown");
+    if (v->type == ND_TUN) { no_number (v->obj, "Owner", (uint64_t) -1); no_number (v->obj, "Group", (uint64_t) -1); no_number (v->obj, "NoPi", 1); }
 }
 
 static void
 nd_list (struct nd *d)
 {
     char **path = calloc (d->devs + 1, sizeof *path);
+    size_t n = 0;
     if (!path) abort ();
+    for (size_t i = 0; i < d->devs; i++) if (d->dev[i]->index > 0) path[n++] = d->dev[i]->obj->path;
+    no_paths (d->manager, "Devices", path, n);
     for (size_t i = 0; i < d->devs; i++) path[i] = d->dev[i]->obj->path;
-    no_paths (d->manager, "Devices", path, d->devs);
     no_paths (d->manager, "AllDevices", path, d->devs);
     free (path);
 }
@@ -151,11 +200,14 @@ nd_state (struct nd *d, struct nd_dev *v, unsigned state, unsigned reason)
     struct nn_link *l = nn_find (&d->net, v->index);
     struct nb_out o = { 0 };
     struct nb_msg *m;
-    if (old == state) return;
+    if (old == state && !(state == 10 && v->slept != (reason == 73))) return;
+    if (old == state && reason != 73 && reason != 70) return;
+    v->slept = reason == 73;
     no_number (v->obj, "State", state);
     nb_u32 (&o, state); nb_u32 (&o, reason);
     no_put (v->obj, "StateReason", &o);
     free (o.d);
+    if (old == state) return;
     no_number (v->obj, "Managed", state > 10);
     no_text (v->obj, "IpInterface", l && (state == 10 || state >= 80) ? l->name : "");
     no_number (v->obj, "Metered", state == 100 ? 4 : 0);        /* 4: none has said so, but it seems to cost nothing */
@@ -207,6 +259,35 @@ nd_active_state (struct nd *d, struct no_obj *a, unsigned state, unsigned reason
     no_send_all (&d->tree, m);
 }
 
+/* V leaves its controller, which may have others. */
+static void
+nd_port_gone (struct nd *d, const struct nd_dev *v)
+{
+    struct nd_dev *above = nd_find (d, v->controller);
+    int left = 0;
+    if (!above || !above->active || !above->ours) return;
+    for (size_t i = 0; i < d->devs; i++) left |= d->dev[i] != v && d->dev[i]->ours && d->dev[i]->controller == above->index;
+    if (!left) no_number (above->active, "StateFlags", no_get_number (above->active, "StateFlags") & ~0x20u);
+}
+
+/* The controller is not connected any more: neither are the ports we have given it. */
+void
+nd_ports_leave (struct nd *d, int controller)
+{
+    for (size_t i = 0; i < d->devs; i++) if (d->dev[i]->ours && d->dev[i]->active && d->dev[i]->controller == controller) nd_release (d, d->dev[i], 30, d->asleep ? 37 : 39, d->asleep ? ND_ORDERLY : ND_ASKED);
+}
+
+struct nn_link *
+nd_link (struct nd *d, const struct nd_dev *v)
+{
+    static struct nn_link plan;
+    if (v->index > 0) return nn_find (&d->net, v->index);
+    memset (&plan, 0, sizeof plan);
+    snprintf (plan.name, sizeof plan.name, "%s", v->plan);
+    plan.index = v->index;
+    return &plan;
+}
+
 /* The device is no longer connected and goes to STATE. */
 void
 nd_release (struct nd *d, struct nd_dev *v, unsigned state, unsigned reason, int how)
@@ -217,9 +298,11 @@ nd_release (struct nd *d, struct nd_dev *v, unsigned state, unsigned reason, int
     if (how == ND_ASKED || how == ND_ORDERLY) { nd_state (d, v, 110, reason); nd_active_state (d, a, 3, how == ND_ASKED ? 2 : 0); }
     v->unplugged = 0;
     v->resumed = 0;
+    v->table = 0;
+    v->since = 0;
     if (v->ours) {
         nu_stop (v);
-        if (d->leaving) na_conf_free (v); else { na_apply (d, v, NULL); na_link_back (d, v); }
+        if (d->leaving) na_conf_free (v); else { if (v->controller) { nn_set_controller (v->index, 0); if (!v->made) nn_set_up (v->index, 1); nd_port_gone (d, v); } na_apply (d, v, NULL); na_link_back (d, v); }
         v->ours = 0;
         nm_conn_free (v->applied);
         v->applied = NULL;
@@ -240,6 +323,7 @@ nd_release (struct nd *d, struct nd_dev *v, unsigned state, unsigned reason, int
     if (v->conn && v->conn->flags & ND_GOES && !(d->leaving && v->conn->flags & ND_OTHERS)) nd_conn_delete (d, v->conn);
     v->conn = NULL;
     v->controller = 0;
+    if (!d->leaving) nd_ports_leave (d, v->index);
 }
 
 /* Somebody else has set the link up: it is connected, by a connection that says what is there; OLD, if there was one already. */
@@ -360,6 +444,7 @@ nd_decide (struct nd *d, struct nd_dev *v, struct nn_link *l)
     for (size_t i = 0; i < d->net.links; i++) ports |= d->net.link[i].controller == l->index;
     if (d->asleep) {
         if (v->active) nd_release (d, v, 30, 37, ND_ORDERLY);
+        if (v->made) return;                               /* its link goes */
         nd_state (d, v, 10, 73);
         if (physical && v->kept) { nd_keep (d, v, l, 0); nn_set_up (l->index, 0); nn_read (&d->net); }
         v->kept = 0;
@@ -367,8 +452,9 @@ nd_decide (struct nd *d, struct nd_dev *v, struct nn_link *l)
     }
     if (!v->managed) { int was = v->active != NULL; nd_release (d, v, 10, 75, ND_LOST); if (was) v->kept = 0; else nd_keep (d, v, l, 0); return; }
     if (!d->tree.conns && !v->active && !v->next) {        /* the service has just started */
-        int was;
-        struct nd_conn *c = nz_before (d, v, &was);
+        int was, made;
+        struct nd_conn *c = nz_before (d, v, &was, &made);
+        if (made) v->made = 1;
         if (was && !l->controller && (!c || c->flags & ND_OTHERS)) {
             v->taken = 1 + up;
             v->metric = na_metric (d, v);
@@ -385,6 +471,7 @@ nd_decide (struct nd *d, struct nd_dev *v, struct nn_link *l)
     }
     if (v->managed < 0 && !v->kept && !(v->active && v->taken) && nd_udev (l->index, "NM_UNMANAGED", flag, sizeof flag) && *flag == '1') { nd_release (d, v, 10, 77, ND_LOST); return; }
     if (v->managed < 0 && v->type == ND_GENERIC) { nd_release (d, v, 10, 69, ND_LOST); return; }
+    if (v->made && !v->active) return;                     /* it waits to be used */
     if (v->active) {
         if (!up) { v->kept = 0; if (physical) nd_release (d, v, 20, 40, ND_LOST); else nd_release (d, v, 10, 70, ND_LOST); }
         else if (leads && !has && !ports) { v->kept = 0; nd_release (d, v, 10, 70, ND_LOST); }
@@ -449,34 +536,142 @@ nd_leave (struct nd *d, struct nd_dev *v, unsigned reason, int down)
     return 0;
 }
 
-/* The object goes last, so nobody is told of a path that is no longer there. */
+/* Its link has gone, or was never there. The object goes last, so nobody is told of a path that is no longer there; it stays
+   when a connection could make the link again. */
 static void
 nd_drop (struct nd *d, struct nd_dev *v)
 {
     size_t i = 0;
-    struct nb_msg *m;
-    if (v->index == d->deleting) nd_release (d, v, 10, 39, ND_DELETED); else nd_release (d, v, 10, 3, ND_LOST);
-    m = no_signal (d->manager, ND_NAME, "DeviceRemoved", "o");
-    nb_text (&m->body, v->obj->path);
-    while (d->dev[i] != v) i++;
-    memmove (d->dev + i, d->dev + i + 1, (--d->devs - i) * sizeof *d->dev);
-    for (i = 0; i < d->devs; i++)
+    struct nb_msg *m = NULL;
+    int real = v->index > 0, index = v->index, stays = real && !d->leaving && nk_makes (v->type);
+    const char *driver = "";
+    char name[16];
+
+    if (real) {
+        snprintf (name, sizeof name, "%.15s", no_get_text (v->obj, "Interface"));
+        stays = stays && nd_wanted (d, name, v->type);
+        if (index == d->deleting) nd_release (d, v, 10, 39, ND_DELETED); else nd_release (d, v, 10, 3, ND_LOST);
+        m = no_signal (d->manager, ND_NAME, "DeviceRemoved", "o");
+        nb_text (&m->body, v->obj->path);
+        nz_forget (d, v);
+    }
+    if (stays) {
+        v->index = --d->next_plan;
+        v->made = v->kept = 0;
+        v->managed = -1;
+        snprintf (v->plan, sizeof v->plan, "%s", name);
+    } else {
+        while (d->dev[i] != v) i++;
+        memmove (d->dev + i, d->dev + i + 1, (--d->devs - i) * sizeof *d->dev);
+    }
+    for (i = 0; real && i < d->devs; i++)
         for (int f = 0; f < d->dev[i]->obj->faces; f++) {
-            const char *name = d->dev[i]->obj->face[f].api->name + sizeof "org.freedesktop.NetworkManager.Device" - 1;
+            const char *face = d->dev[i]->obj->face[f].api->name + sizeof "org.freedesktop.NetworkManager.Device" - 1;
             struct nn_link *l = nn_find (&d->net, d->dev[i]->index);
-            if (!l || l->parent != v->index) continue;
-            if (!strcmp (name, ".Vlan")) no_text (d->dev[i]->obj, "Parent", "/");
-            if (!strcmp (name, ".Veth")) no_text (d->dev[i]->obj, "Peer", "/");
-            if (!strcmp (name, ".Macvlan") || !strcmp (name, ".Vxlan") || !strcmp (name, ".IPTunnel")) no_text (d->dev[i]->obj, "Parent", "/");
+            if (!l || l->parent != index) continue;
+            if (!strcmp (face, ".Vlan")) no_text (d->dev[i]->obj, "Parent", "/");
+            if (!strcmp (face, ".Veth")) no_text (d->dev[i]->obj, "Peer", "/");
+            if (!strcmp (face, ".Macvlan") || !strcmp (face, ".Vxlan") || !strcmp (face, ".IPTunnel")) no_text (d->dev[i]->obj, "Parent", "/");
         }
-    no_send_all (&d->tree, m);
+    if (stays) {
+        static const char *const none[] = { "Udi", "Path", "DriverVersion", "FirmwareVersion", "HwAddress", "IpInterface", "PhysicalPortId" };
+        for (i = 0; i < sizeof none / sizeof *none; i++) no_text (v->obj, none[i], "");
+        no_number (v->obj, "Mtu", 0); no_number (v->obj, "Real", 0); no_number (v->obj, "InterfaceFlags", 0); no_number (v->obj, "RxBytes", 0); no_number (v->obj, "TxBytes", 0);
+        no_text (v->obj, "Ip4Config", "/"); no_text (v->obj, "Ip6Config", "/");
+        no_paths (v->obj, "Ports", NULL, 0);
+        if (v->type == ND_BRIDGE || v->type == ND_BOND) no_paths (v->obj, "Slaves", NULL, 0);
+        if (v->type == ND_VETH || v->type == ND_BRIDGE || v->type == ND_BOND || v->type == ND_VLAN) no_number (v->obj, "Carrier", 0);
+        if (v->type == ND_VLAN) { no_text (v->obj, "Parent", "/"); no_number (v->obj, "VlanId", 0); }
+        if (v->type == ND_VETH) no_text (v->obj, "Peer", "/");
+        nd_plan_look (v, driver);
+    }
+    if (m) no_send_all (&d->tree, m);
     nd_list (d);
     if (d->tree.conns) no_flush (&d->tree);
-    nz_forget (d, v);
-    no_remove (&d->tree, v->obj);
-    no_remove (&d->tree, v->ip[0]);
-    no_remove (&d->tree, v->ip[1]);
-    free (v);
+    if (!stays) no_remove (&d->tree, v->obj);
+    for (i = 0; i < 2; i++) if (v->ip[i]) { no_remove (&d->tree, v->ip[i]); v->ip[i] = NULL; }
+    if (!stays) { free (v->noted); free (v); }
+}
+
+/* A device for each connection that would make one, as long as there is no such link. */
+void
+nd_plans (struct nd *d)
+{
+    int new = 0;
+    for (size_t i = d->devs; i--; ) if (d->dev[i]->index < 0 && !nd_wanted (d, d->dev[i]->plan, d->dev[i]->type)) nd_drop (d, d->dev[i]);
+    for (size_t i = 0; i < d->conns; i++) {
+        const struct nm_conn *c = d->conn[i]->c;
+        const char *name = nm_text (c, "connection", "interface-name"), *driver, *face = NULL;
+        int type = nk_type (nm_text (c, "connection", "type"), &driver), there = 0;
+        struct nb_out o = { 0 };
+        struct nd_dev *v;
+        if (type < 0 || !name || !*name || d->conn[i]->flags & ND_OTHERS || nd_planned (d, name, type)) continue;
+        for (size_t k = 0; k < d->devs; k++) there |= d->dev[k]->index > 0 && d->dev[k]->type == type && !strcmp (no_get_text (d->dev[k]->obj, "Interface"), name);
+        if (there) continue;
+        for (size_t k = 0; k < sizeof nd_kinds / sizeof *nd_kinds; k++) if (nd_kinds[k].type == type) { face = nd_kinds[k].face; break; }
+        v = nd_new (d, type, face);
+        snprintf (v->plan, sizeof v->plan, "%s", name);
+        nd_plan_look (v, driver);
+        if (type == ND_IPTUNNEL) no_number (v->obj, "Mode", nm_number (c, "ip-tunnel", "mode"));
+        no_number (v->obj, "State", 10);
+        nb_u32 (&o, 10); nb_u32 (&o, 71);
+        no_put (v->obj, "StateReason", &o);
+        free (o.d);
+        new = 1;
+    }
+    if (!new) return;
+    if (d->tree.conns) no_announce (&d->tree);
+    nd_list (d);
+}
+
+/* Tells of devices that have a link now. */
+static void
+nd_added (struct nd *d, struct nd_dev *v)
+{
+    struct nb_msg *m;
+    if (!d->tree.conns) return;
+    no_announce (&d->tree);
+    no_flush (&d->tree);
+    m = no_signal (d->manager, ND_NAME, "DeviceAdded", "o");
+    nb_text (&m->body, v->obj->path);
+    no_send_all (&d->tree, m);
+    nd_list (d);
+    no_flush (&d->tree);
+}
+
+int
+nd_make (struct nd *d, struct nd_dev *v, struct nd_conn *c, const char **why)
+{
+    struct nd_dev *other;
+    struct nn_link *l = NULL;
+    int parent = nk_parent (d, c->c, &other);
+    static char text[160];
+
+    *why = text;
+    if (parent < 0) { snprintf (text, sizeof text, "the device it is to be on top of is not there"); return -1; }
+    for (size_t i = 0; i < d->net.links; i++) if (!strcmp (d->net.link[i].name, v->plan)) { snprintf (text, sizeof text, "there is a link with the name %s already, of another kind", v->plan); return -1; }
+    if (nk_make (c->c, v->plan, parent)) { snprintf (text, sizeof text, "the link %s cannot be made: %s", v->plan, strerror (errno)); return -1; }
+    nn_read (&d->net);
+    for (size_t i = 0; i < d->net.links; i++) if (!strcmp (d->net.link[i].name, v->plan)) l = &d->net.link[i];
+    if (!l) { snprintf (text, sizeof text, "the link %s has gone at once", v->plan); return -1; }
+    nd_real (d, v, l);
+    v->made = 1;
+    nd_show (d, v, l);
+    nd_added (d, v);
+    v->kept = 1;
+    nd_state (d, v, 20, 2);
+    d->net.changed = 1;
+    return 0;
+}
+
+void
+nd_unmake (struct nd *d, struct nd_dev *v)
+{
+    d->deleting = v->index;
+    if (nn_delete (v->index)) { v->made = 0; return; }             /* it is not ours any more */
+    nn_read (&d->net);
+    if (!nn_find (&d->net, v->index)) nd_drop (d, v);
+    d->net.changed = 1;
 }
 
 void
@@ -667,7 +862,7 @@ nd_show (struct nd *d, struct nd_dev *v, struct nn_link *l)
         nn_mac (l->permanent, l->permanent_len, text);
         no_text (v->obj, "PermHwAddress", text);
         nx_sysfs (l->name, "speed", word, sizeof word);
-        no_number (v->obj, "Speed", atoi (word) > 0 ? atoi (word) : 0);
+        no_number (v->obj, "Speed", atoi (word) > 0 && (l->carrier || v->type != ND_VETH) ? atoi (word) : 0);
     }
     if (v->type == ND_ETHERNET || v->type == ND_VETH || v->type == ND_BRIDGE || v->type == ND_BOND || v->type == ND_VLAN) no_number (v->obj, "Carrier", l->carrier);
     if (v->type == ND_VLAN || v->type == ND_VETH) {
@@ -705,18 +900,23 @@ nd_sync (struct nd *d)
     qsort (order, d->net.links, sizeof *order, nd_order);
     for (size_t i = 0; i < d->net.links; i++) {
         struct nd_dev *v = nd_find (d, order[i]->index);
-        if (!v) v = nd_new (d, order[i]);
-        v->seen = 1;
+        if (!v) {
+            int type;
+            const char *face = nd_kind (order[i], &type);
+            if (!(v = nd_planned (d, order[i]->name, type))) v = nd_new (d, type, face);
+            nd_real (d, v, order[i]);
+            v->seen = 2;
+        } else v->seen = 1;
     }
     free (order);
-    for (size_t i = d->devs; i--; ) if (!d->dev[i]->seen) nd_drop (d, d->dev[i]);
+    for (size_t i = d->devs; i--; ) if (!d->dev[i]->seen && d->dev[i]->index > 0) nd_drop (d, d->dev[i]);
     for (size_t i = 0; i < d->net.links; i++) nd_show (d, nd_find (d, d->net.link[i].index), &d->net.link[i]);
     nd_list (d);
     if (d->tree.conns) {
         size_t fresh = 0;
         struct nb_msg **m = calloc (d->devs + 1, sizeof *m);
         if (!m) abort ();
-        for (size_t i = 0; i < d->devs; i++) if (!d->dev[i]->obj->told) {
+        for (size_t i = 0; i < d->devs; i++) if (d->dev[i]->seen == 2) {
             m[fresh] = no_signal (d->manager, "org.freedesktop.NetworkManager", "DeviceAdded", "o");
             nb_text (&m[fresh++]->body, d->dev[i]->obj->path);
         }
@@ -724,6 +924,7 @@ nd_sync (struct nd *d)
         for (size_t i = 0; i < fresh; i++) no_send_all (&d->tree, m[i]);
         free (m);
     }
+    nd_plans (d);
     d->net.changed = 0;
     nd_settle (d);
     /* ports that were adopted now show up with those they belong to */
@@ -844,6 +1045,7 @@ nd_on_device (struct nd *d, struct nd_dev *v, const char *name, struct nb_msg *c
         if (v->type == ND_ETHERNET || v->type == ND_WIFI || v->type == ND_LOOPBACK || v->type == ND_GENERIC || !l) return ND_REFUSE ("Device.NotSoftware", "only software devices can be deleted");
         d->deleting = v->index;
         if (nn_delete (v->index)) return ND_REFUSE ("Failed", strerror (errno));
+        v->blocked = 1;
         nn_read (&d->net);
         nd_sync (d);
         return nb_answer (call);
@@ -1050,6 +1252,7 @@ nm_service (const char *bus)
         /* Whoever asked for a connection has the answer before anything happens. */
         while ((m = nb_next (c))) { if (nd_reply (&d, m)) nb_free (m); else no_handle (&d.tree, c, m); nd_steps (&d); }
         nd_steps (&d);
+        for (int turns = 0; d.net.changed && turns < 8; turns++) { nd_gone (&d); nd_sync (&d); nd_steps (&d); }       /* what we have done ourselves */
         no_flush (&d.tree);
         nz_note (&d);
         if (c->dead) break;

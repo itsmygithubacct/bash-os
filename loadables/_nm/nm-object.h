@@ -31,6 +31,7 @@ void no_text (struct no_obj *, const char *property, const char *);      /* s an
 void no_number (struct no_obj *, const char *property, uint64_t);        /* b u q t i */
 void no_paths (struct no_obj *, const char *property, char *const *, size_t);
 uint64_t no_get_number (struct no_obj *, const char *property);
+const char *no_get_text (struct no_obj *, const char *property);          /* until it changes */
 struct nb_msg *no_signal (struct no_obj *, const char *interface, const char *member, const char *sig);
 void no_send_all (struct no_tree *, struct nb_msg *);                    /* and frees it */
 void no_announce (struct no_tree *);                                    /* tells of new objects */

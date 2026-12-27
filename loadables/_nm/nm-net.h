@@ -53,6 +53,21 @@ int nn_put_addr (const struct nn_addr *, int add);
 int nn_put_way (const struct nn_way *, int add);
 int nn_put_rule (const struct nn_rule *, int add);
 
+/* Attributes, one inside another where needed. */
+struct nn_info { unsigned char d[8192]; size_t n; int full; };
+void nn_add (struct nn_info *, int type, const void *, size_t);
+void nn_add8 (struct nn_info *, int type, uint8_t);
+void nn_add16 (struct nn_info *, int type, uint16_t);
+void nn_add32 (struct nn_info *, int type, uint32_t);
+size_t nn_into (struct nn_info *, int type);       /* what follows is inside it */
+void nn_out_of (struct nn_info *, size_t);
+/* Makes a link of the kind KIND, on top of PARENT unless that is 0, or changes INDEX. INFO: what this kind of link has. */
+int nn_make (int index, const char *name, const char *kind, int parent, const struct nn_info *);
+int nn_set_controller (int index, int controller);
+int nn_set_port (int index, const char *kind, const struct nn_info *);     /* what the port has there */
+int nn_bridge_vlan (int index, int own, int add, int first, int last, int flags);
+int nn_tell (const char *family, int cmd, int version, const struct nn_info *);
+
 /* Generic netlink: sends CMD with the attribute ATTR (a number) to FAMILY and calls ON with
    the attributes of every message that comes back. */
 int nn_ask (const char *family, int cmd, int version, int attr, uint32_t value, int extra, void (*on) (void *, const unsigned char *, int), void *data);

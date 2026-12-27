@@ -111,7 +111,7 @@ nd_dns (struct nd *d)
 
     if (!all) abort ();
     for (size_t i = 0; i < d->devs; i++)
-        for (int six = 0; six < 2; six++) {
+        for (int six = 0; six < 2 && d->dev[i]->index > 0; six++) {
             struct nd_dev *v = d->dev[i];
             const char *s = six ? "ipv6" : "ipv4", *method = v->ours && v->conf && v->live ? nm_text (v->applied, s, "method") : NULL;
             struct nq_dns x = { .v = v, .six = six };
