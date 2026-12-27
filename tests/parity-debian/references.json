@@ -482,7 +482,8 @@
     {
       "loadables": [
         "ip",
-        "ss"
+        "ss",
+        "tc"
       ],
       "kind": "cli",
       "packages": [

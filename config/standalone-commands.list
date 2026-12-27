@@ -504,6 +504,7 @@ tac
 tail
 tar
 taskset
+tc
 tee
 tftp
 time

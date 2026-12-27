@@ -328,6 +328,7 @@ entr|entr [-acdnprsxz] COMMAND [ARGUMENT]... < NAMES
 envsubst|envsubst [OPTION]... [SHELL-FORMAT]
 gettext.sh|. gettext.sh | gettext.sh --help|--version
 ss|ss [-tuln]
+tc|tc [OPTIONS] { qdisc | class | filter | chain | monitor } [COMMAND] [ARG...]
 netstat|netstat [OPTION]...
 ping|ping [-c N] HOST
 ping4|ping4 [-c N] HOST

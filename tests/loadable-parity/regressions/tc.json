@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "loadable": "tc",
+  "reference": "Debian 13 iproute2 6.15.0 in the disposable VM.",
+  "coverage": [
+    "Command line parsing, option spellings, diagnostics, status and batch processing."
+  ],
+  "exclusions": [
+    "Live traffic control and monitoring are tested in tests/tc-vm.sh.",
+    "Help wording is independent."
+  ],
+  "cases": [
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Version, option spellings, unknown objects and commands.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\ncheck() { tc \"$@\"; echo \"status $?\"; }\ncheck -V\ncheck -Version\ncheck --version\ncheck --help\ncheck -sd qdisc\ncheck -unknown\ncheck unknown\ncheck qdisc nonsense\ncheck class nonsense\ncheck filter nonsense\ncheck monitor nonsense\ncheck -batch\ncheck -batch missing.tc\n",
+      "stdout": "tc utility, iproute2-6.15.0, libbpf 1.5.0\nstatus 0\ntc utility, iproute2-6.15.0, libbpf 1.5.0\nstatus 0\nOption \"--version\" is unknown, try \"tc -help\".\nstatus 255\nOption \"--help\" is unknown, try \"tc -help\".\nstatus 255\nOption \"-sd\" is unknown, try \"tc -help\".\nstatus 255\nOption \"-unknown\" is unknown, try \"tc -help\".\nstatus 255\nObject \"unknown\" is unknown, try \"tc help\".\nstatus 255\nCommand \"nonsense\" is unknown, try \"tc qdisc help\".\nstatus 255\nCommand \"nonsense\" is unknown, try \"tc class help\".\nstatus 255\nCommand \"nonsense\" is unknown, try \"tc filter help\".\nstatus 255\nArgument \"nonsense\" is unknown, try \"tc monitor help\".\nstatus 255\nError: argument \"batch file\" is required\nstatus 255\nCannot open file \"missing.tc\" for reading: No such file or directory\nstatus 1\n"
+    },
+    {
+      "id": "selectors",
+      "kind": "contract",
+      "purpose": "Incomplete or invalid selectors and monitor arguments.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\ncheck() { tc \"$@\"; echo \"status $?\"; }\ncheck qdisc show dev\ncheck qdisc show garbage\ncheck qdisc show parent xyz\ncheck qdisc show handle xyz\ncheck qdisc show root root\ncheck class show classid xyz\ncheck class show xyz\ncheck filter show xyz\ncheck filter show protocol invalid\ncheck filter show pref invalid\ncheck filter get\ncheck filter get protocol ip\ncheck monitor file\ncheck monitor file absent.tc\n",
+      "stdout": "Command line is not complete. Try option \"help\"\nstatus 255\nWhat is \"garbage\"? Try \"tc qdisc help\".\nstatus 255\nError: argument \"xyz\" is wrong: invalid parent ID\nstatus 255\nError: argument \"xyz\" is wrong: invalid handle ID\nstatus 255\nError: argument \"root\" is wrong: parent is already specified\nstatus 255\nError: argument \"xyz\" is wrong: invalid class ID\nstatus 255\nWhat is \"xyz\"? Try \"tc class help\".\nstatus 255\n What is \"xyz\"? Try \"tc filter help\"\nstatus 255\nError: argument \"invalid\" is wrong: invalid protocol\nstatus 255\nError: argument \"invalid\" is wrong: invalid preference\nstatus 255\nMust specify filter protocol\nstatus 255\nMust specify filter priority\nstatus 255\nCommand line is not complete. Try option \"help\"\nstatus 255\nCannot fopen: No such file or directory\nstatus 255\n"
+    },
+    {
+      "id": "batch",
+      "kind": "contract",
+      "purpose": "Continue after errors only with force and report input line numbers.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nprintf '%s\\n' '# comment' 'unknown' 'qdisc invalid' 'class invalid' | tc -force -batch -\necho \"status $?\"\nprintf '%s\\n' 'unknown' 'filter invalid' | tc -batch -\necho \"status $?\"\n",
+      "stdout": "Object \"unknown\" is unknown, try \"tc help\".\nCommand failed -:2\nCommand \"invalid\" is unknown, try \"tc qdisc help\".\nCommand failed -:3\nCommand \"invalid\" is unknown, try \"tc class help\".\nCommand failed -:4\nstatus 1\nObject \"unknown\" is unknown, try \"tc help\".\nCommand failed -:1\nstatus 1\n"
+    }
+  ]
+}

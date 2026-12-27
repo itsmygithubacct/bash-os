@@ -228,6 +228,7 @@
       "ip",
       "bashdhcp",
       "ss",
+      "tc",
       "netstat",
       "ping",
       "ping4",
