@@ -338,6 +338,7 @@ lsattr
 lsblk
 lsof
 man
+manpath
 md5sum
 mkdir
 mkfifo

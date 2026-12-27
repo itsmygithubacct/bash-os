@@ -13,8 +13,8 @@ dynamic shell.
 | 2 | `core` | 205 | 5,429,928 | Everyday files, text processing and processes |
 | 3 | `device` | 293 | 7,593,144 | Core plus Linux devices, processes and basic networking |
 | 4 | `server` | 568 | 23,004,176 | Device plus services, TLS, SSH, accounts and data |
-| 4 | `desktop` | 310 | 15,790,656 | Core plus editors, terminal graphics and interactive tools |
-| 5 | `full` | 670 | 29,207,600 | Standard collection without the optional interpreters |
+| 4 | `desktop` | 311 | 15,790,656 | Core plus editors, terminal graphics and interactive tools |
+| 5 | `full` | 671 | 29,207,600 | Standard collection without the optional interpreters |
 
 The sizes are for stripped, dynamically linked executables built from
 the 0.1.12 source tree on December 26, 2026, before `whois` was added, on

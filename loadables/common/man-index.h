@@ -44,6 +44,8 @@ struct mi_record {
 struct mi_index { struct mi_record *r; size_t n, room; };
 
 static struct {
+    const char *me;                     /* the command */
+    int warn;                           /* about the environment, manpath does */
     int apropos, all, exact, wildcard, regex, whole;
     char *sections, *manpath, *language, *systems, *config;
     int width;
@@ -284,29 +286,61 @@ mi_load (struct mi_index *x, int i)
 
 /* ---- which trees ---- */
 
-/* manpath(5), from PATH. */
+/* What one line of the file manpath(5) says. The word that begins it may go
+   on: man-db takes only the beginning for its name. 0 when it is wrong. */
+static int
+mi_config_line (char *s)
+{
+    static const char *const names[] = { "MANDATORY_MANPATH", "MANPATH_MAP", "MANDB_MAP", "DEFINE", "SECTION" };
+    static const char *const widths[] = { "MINCATWIDTH", "MAXCATWIDTH", "CATWIDTH" };
+    char word[2][512] = { "", "" };
+    size_t i;
+    for (i = 0; i < 3; i++) {
+        size_t n = strlen (widths[i]);
+        if (!strncmp (s, widths[i], n))
+            return sscanf (s + n, "%*d%c", word[0]) == 1;
+    }
+    if (!strncmp (s, "NOCACHE", 7))
+        return 1;
+    for (i = 0; i < 5 && strncmp (s, names[i], strlen (names[i])); i++)
+        ;
+    if (i == 5)
+        return 0;
+    int words = sscanf (s + strlen (names[i]), "%511s %511s", word[0], word[1]);
+    if (words < (i == 1 ? 2 : 1))
+        return 0;
+    if (i == 0 && mi.musts < MI_DIRS)
+        mi.must[mi.musts++] = savestring (word[0]);
+    if (i == 1 && mi.maps < MI_DIRS) {
+        mi.map[mi.maps][0] = savestring (word[0]);
+        mi.map[mi.maps++][1] = savestring (word[1]);
+    }
+    if (i == 2 && mi.dbs < MI_DIRS) {
+        mi.db[mi.dbs][0] = savestring (word[0]);
+        mi.db[mi.dbs++][1] = savestring (word[words - 1]);
+    }
+    return 1;
+}
+
+/* The file manpath(5) at PATH; -1 when there is none. */
 static int
 mi_config (const char *path)
 {
     FILE *f = fopen (path, "re");
-    char line[4096];
+    char *line = NULL;
+    size_t room = 0;
     if (!f)
         return -1;
-    while (fgets (line, sizeof line, f)) {
-        char *save, *word = strtok_r (line, " \t\n", &save), *a = word ? strtok_r (NULL, " \t\n", &save) : NULL;
-        char *b = a ? strtok_r (NULL, " \t\n", &save) : NULL;
-        if (!a || *word == '#')
-            continue;
-        if (!strcmp (word, "MANDATORY_MANPATH") && mi.musts < MI_DIRS)
-            mi.must[mi.musts++] = savestring (a);
-        else if (b && !strcmp (word, "MANPATH_MAP") && mi.maps < MI_DIRS) {
-            mi.map[mi.maps][0] = savestring (a);
-            mi.map[mi.maps++][1] = savestring (b);
-        } else if (b && !strcmp (word, "MANDB_MAP") && mi.dbs < MI_DIRS) {
-            mi.db[mi.dbs][0] = savestring (a);
-            mi.db[mi.dbs++][1] = savestring (b);
+    while (getline (&line, &room, f) > 0) {
+        char *s = line + strspn (line, " \t\n\v\f\r");
+        if (*s && *s != '#' && !mi_config_line (s)) {
+            fflush (stdout);
+            fprintf (stderr, "%s: can't parse directory list `%s'\n", mi.me, s);
+            fprintf (stderr, "%s: can't make sense of the manpath configuration file /etc/manpath.config\n", mi.me);
+            _exit (EXECUTION_FAILURE);
         }
     }
+    free (line);
     fclose (f);
     return 0;
 }
@@ -315,26 +349,187 @@ mi_config (const char *path)
 static void
 mi_usual_config (void)
 {
-    static const char *const maps[][2] = {
-        { "/bin", "/usr/share/man" }, { "/usr/bin", "/usr/share/man" }, { "/sbin", "/usr/share/man" },
-        { "/usr/sbin", "/usr/share/man" }, { "/usr/local/bin", "/usr/local/man" },
-        { "/usr/local/bin", "/usr/local/share/man" }, { "/usr/local/sbin", "/usr/local/man" },
-        { "/usr/local/sbin", "/usr/local/share/man" }
+    static const char *const lines[] = {
+        "MANDATORY_MANPATH /usr/man", "MANDATORY_MANPATH /usr/share/man", "MANDATORY_MANPATH /usr/local/share/man",
+        "MANPATH_MAP /bin /usr/share/man", "MANPATH_MAP /usr/bin /usr/share/man", "MANPATH_MAP /sbin /usr/share/man",
+        "MANPATH_MAP /usr/sbin /usr/share/man", "MANPATH_MAP /usr/local/bin /usr/local/man",
+        "MANPATH_MAP /usr/local/bin /usr/local/share/man", "MANPATH_MAP /usr/local/sbin /usr/local/man",
+        "MANPATH_MAP /usr/local/sbin /usr/local/share/man", "MANPATH_MAP /usr/games /usr/share/man",
+        "MANPATH_MAP /opt/bin /opt/man", "MANPATH_MAP /opt/sbin /opt/man",
+        "MANDB_MAP /usr/man /var/cache/man/fsstnd", "MANDB_MAP /usr/share/man /var/cache/man",
+        "MANDB_MAP /usr/local/man /var/cache/man/oldlocal", "MANDB_MAP /usr/local/share/man /var/cache/man/local",
+        "MANDB_MAP /opt/man /var/cache/man/opt", "MANDB_MAP /snap/man /var/cache/man/snap"
     };
-    static const char *const dbs[][2] = {
-        { "/usr/share/man", "/var/cache/man" }, { "/usr/local/man", "/var/cache/man/oldlocal" },
-        { "/usr/local/share/man", "/var/cache/man/local" }
-    };
-    for (size_t i = 0; i < sizeof maps / sizeof *maps && mi.maps < MI_DIRS; i++, mi.maps++)
-        for (int k = 0; k < 2; k++)
-            mi.map[mi.maps][k] = savestring (maps[i][k]);
-    for (size_t i = 0; i < sizeof dbs / sizeof *dbs && mi.dbs < MI_DIRS; i++, mi.dbs++)
-        for (int k = 0; k < 2; k++)
-            mi.db[mi.dbs][k] = savestring (dbs[i][k]);
-    if (mi.musts + 2 <= MI_DIRS) {
-        mi.must[mi.musts++] = savestring ("/usr/share/man");
-        mi.must[mi.musts++] = savestring ("/usr/local/share/man");
+    for (size_t i = 0; i < sizeof lines / sizeof *lines; i++) {
+        char line[100];
+        snprintf (line, sizeof line, "%s", lines[i]);
+        mi_config_line (line);
     }
+}
+
+static void
+mi_read_config (void)
+{
+    char at[4300];
+    const char *home;
+    if (mi.config)
+        mi_config (mi.config);
+    else if ((home = bos_exported ("HOME"))) {
+        snprintf (at, sizeof at, "%.4000s/.manpath", home);
+        mi_config (at);
+    }
+    if (mi_config ("/etc/manpath.config"))
+        mi_usual_config ();
+}
+
+/* ---- the search path, a list of trees with ':' between them ---- */
+
+static int
+mi_is_folder (const char *path)
+{
+    struct stat st;
+    return !stat (path, &st) && S_ISDIR (st.st_mode);
+}
+
+/* Put N bytes of DIR behind LIST. */
+static void
+mi_append (char **list, const char *dir, size_t n)
+{
+    size_t had = *list ? strlen (*list) : 0;
+    *list = xrealloc (*list, had + n + 2);
+    if (had)
+        (*list)[had++] = ':';
+    memcpy (*list + had, dir, n);
+    (*list)[had + n] = 0;
+}
+
+static int
+mi_listed (const char *list, const char *dir)
+{
+    size_t n = strlen (dir);
+    for (const char *s = list ? list : ""; *s;) {
+        size_t k = strcspn (s, ":");
+        if (k == n && !memcmp (s, dir, n))
+            return 1;
+        s += k + (s[k] == ':');
+    }
+    return 0;
+}
+
+static void
+mi_append_new (char **list, const char *dir)
+{
+    if (mi_is_folder (dir) && !mi_listed (*list, dir))
+        mi_append (list, dir, strlen (dir));
+}
+
+/* The trees that belong to $PATH, and those that are always there. */
+static char *
+mi_usual_trees (void)
+{
+    char *list = NULL, at[4300], *path;
+    const char *s = bos_exported ("PATH");
+    if (mi.warn && (!s || !*s)) {
+        fflush (stdout);
+        fprintf (stderr, "%s: warning: %s\n", mi.me, s ? "empty $PATH" : "$PATH not set");
+    }
+    path = savestring (s ? s : "");
+    for (const char *p = path; *p;) {
+        size_t n = strcspn (p, ":"), all = n;
+        int known = 0;
+        while (n > 1 && p[n - 1] == '/')
+            n--;
+        for (int i = 0; i < mi.maps; i++)
+            if (strlen (mi.map[i][0]) == n && !memcmp (mi.map[i][0], p, n)) {
+                mi_append_new (&list, mi.map[i][1]);
+                known = 1;
+            }
+        if (!known && n && n < 4000) {
+            size_t up = n;
+            while (up && p[up - 1] != '/')
+                up--;
+            for (int i = 0; i < 2; i++) {
+                const char *man = i ? "share/man" : "man";
+                if (up) {
+                    snprintf (at, sizeof at, "%.*s%s", (int) up, p, man);
+                    mi_append_new (&list, at);
+                }
+                snprintf (at, sizeof at, "%.*s/%s", (int) n, p, man);
+                mi_append_new (&list, at);
+            }
+        }
+        p += all + (p[all] == ':');
+    }
+    free (path);
+    for (int i = 0; i < mi.musts; i++)
+        mi_append_new (&list, mi.must[i]);
+    return list ? list : savestring ("");
+}
+
+/* The trees of LIST for the systems of -m: "man" stands for LIST as it is,
+   another one for a folder of that name in each tree. */
+static char *
+mi_for_systems (char *list)
+{
+    char *out = NULL, *seen = NULL, at[4300];
+    for (const char *s = mi.systems ? mi.systems : ""; *s;) {
+        size_t n = strcspn (s, ":,");
+        char *system = mi_copy (s, n);
+        if (n && n < 200 && !mi_listed (seen, system)) {
+            mi_append (&seen, system, n);
+            if (!strcmp (system, "man"))
+                mi_append (&out, list, strlen (list));
+            else
+                for (const char *p = list; *p;) {
+                    size_t k = strcspn (p, ":");
+                    snprintf (at, sizeof at, "%.*s/%s", (int) (k < 4000 ? k : 4000), p, system);
+                    if (k && mi_is_folder (at))
+                        mi_append (&out, at, strlen (at));
+                    p += k + (p[k] == ':');
+                }
+        }
+        free (system);
+        s += n + (s[n] != 0);
+    }
+    return out ? out : list;
+}
+
+/* The search path: $MANPATH, in which a ':' at the beginning or else at the end
+   or else two in the middle stand for the usual trees, or those. */
+static char *
+mi_path (void)
+{
+    const char *s = bos_exported ("MANPATH");
+    if (!s || !*s)
+        return mi_for_systems (mi_usual_trees ());
+    char *given = savestring (s), *two = strstr (given, "::");
+    int where = *given == ':' ? 0 : given[strlen (given) - 1] == ':' ? 1 : two ? 2 : 3;
+    static const char *const does[] = { "prepending", "appending", "inserting", "ignoring" };
+    if (mi.warn) {
+        fflush (stdout);
+        fprintf (stderr, "%s: warning: $MANPATH set, %s /etc/manpath.config\n", mi.me, does[where]);
+    }
+    if (where == 3)
+        return mi_for_systems (given);
+    char *behind = "", *usual = mi_for_systems (mi_usual_trees ()), *all;
+    if (where == 2) {
+        behind = savestring (two + 1);
+        two[1] = 0;
+    }
+    given = mi_for_systems (given);
+    all = xmalloc (strlen (given) + strlen (usual) + strlen (behind) + 1);
+    sprintf (all, "%s%s%s", where ? given : usual, where ? usual : given, behind);
+    return all;
+}
+
+/* The place of the database for the tree DIR. */
+static const char *
+mi_cat_path (const char *dir)
+{
+    for (int i = 0; i < mi.dbs; i++)
+        if (!strcmp (mi.db[i][0], dir))
+            return mi.db[i][1];
+    return NULL;
 }
 
 /* Take the tree DIR when it is there and not yet taken; its database is in
@@ -363,14 +558,7 @@ mi_tree (const char *dir, const char *languages)
     struct stat st;
     if (n > 4000 || stat (dir, &st))
         return -1;
-    if (mi.systems && strcmp (mi.systems, "man")) {
-        snprintf (at, sizeof at, "%s/%.200s", dir, mi.systems);
-        if (!stat (at, &st))
-            return mi_take (at, NULL);
-    }
-    for (int i = 0; i < mi.dbs && !cache; i++)
-        if (!strcmp (mi.db[i][0], dir))
-            cache = mi.db[i][1];
+    cache = mi_cat_path (dir);
     /* A part of such a tree. */
     for (int i = 0; i < mi.dbs && !cache; i++) {
         size_t k = strlen (mi.db[i][0]);
@@ -382,48 +570,20 @@ mi_tree (const char *dir, const char *languages)
     for (const char *l = languages; l && *l;) {
         size_t all = strcspn (l, ":"), base = strcspn (l, ":@"), country = strcspn (l, ":@."), language = strcspn (l, ":@._");
         size_t try[3] = { base, country, language };
+        int there = 0;
         for (int i = 0; i < 3; i++)
             if (try[i] && try[i] < 100 && (!i || try[i] != try[i - 1]) && !memchr (l, '/', try[i])) {
                 snprintf (at, sizeof at, "%s/%.*s", dir, (int) try[i], l);
                 snprintf (cached, sizeof cached, "%.4000s/%.*s", cache ? cache : "", (int) try[i], l);
-                mi_take (at, cache ? cached : NULL);
+                if (!mi_take (at, cache ? cached : NULL))
+                    there = 1;
             }
+        /* A tree has its English pages where those without a language are. */
+        if (!there && language == 2 && !strncmp (l, "en", 2))
+            mi_take (dir, cache);
         l += all + (l[all] == ':');
     }
     return mi_take (dir, cache);
-}
-
-/* The trees that belong to $PATH, and those that are always there. */
-static void
-mi_usual_trees (const char *path, const char *languages)
-{
-    static const char *const near[] = { "man", "../man", "../share/man", "share/man" };
-    char at[4300];
-    for (const char *p = path; p && *p;) {
-        size_t n = strcspn (p, ":");
-        int known = 0;
-        for (int i = 0; i < mi.maps; i++)
-            if (strlen (mi.map[i][0]) == n && !memcmp (mi.map[i][0], p, n)) {
-                mi_tree (mi.map[i][1], languages);
-                known = 1;
-            }
-        for (int i = 0; !known && n && n < 4000 && i < 4; i++) {
-            size_t up = n;
-            const char *tail = near[i];
-            if (!strncmp (tail, "../", 3)) {
-                while (up && p[up - 1] == '/')
-                    up--;
-                while (up && p[up - 1] != '/')
-                    up--;
-                tail += 3;
-            }
-            snprintf (at, sizeof at, "%.*s%s%s", (int) up, p, up && p[up - 1] == '/' ? "" : "/", tail);
-            mi_tree (at, languages);
-        }
-        p += n + (p[n] == ':');
-    }
-    for (int i = 0; i < mi.musts; i++)
-        mi_tree (mi.must[i], languages);
 }
 
 /* Is NAME a locale with a language? */
@@ -438,57 +598,41 @@ mi_has_locale (const char *name)
         yes = ll_same (l.of[i].name, name);
     ll_free (&l);
     if (!yes)
-        builtin_error ("can't set the locale; make sure $LC_* and $LANG are correct");
+        fprintf (stderr, "%s: can't set the locale; make sure $LC_* and $LANG are correct\n", mi.me);
     return yes;
+}
+
+/* The languages of the user, with ':' between them; it can be changed. The
+   locale itself, which $LANGUAGE does not have to name, to *LOCALE. */
+static char *
+mi_languages (const char **locale)
+{
+    const char *s = mi.language;
+    *locale = "";
+    if (s && *s) {
+        *locale = s;
+        return savestring (s);
+    }
+    if (!(s = bos_exported ("LC_ALL")) || !*s)
+        if (!(s = bos_exported ("LC_MESSAGES")) || !*s)
+            s = bos_exported ("LANG");
+    char *name = savestring (s ? s : "");
+    if (mi_has_locale (name))
+        *locale = name;
+    else if (strncmp (name, "C.", 2))
+        return savestring ("");
+    s = bos_exported ("LANGUAGE");
+    return savestring (s && *s ? s : *locale);
 }
 
 static void
 mi_find_trees (void)
 {
-    char *home = NULL, *path = NULL, *manpath = mi.manpath, *languages = mi.language, at[4300];
-    const char *s;
-    if (!languages) {
-        if (!(s = bos_exported ("LC_ALL")) || !*s)
-            if (!(s = bos_exported ("LC_MESSAGES")) || !*s)
-                s = bos_exported ("LANG");
-        languages = savestring (s ? s : "");
-        if (!mi_has_locale (languages))
-            *languages = 0;
-        else if ((s = bos_exported ("LANGUAGE")) && *s)
-            languages = savestring (s);
-    }
-    home = (s = bos_exported ("HOME")) ? savestring (s) : NULL;
-    path = (s = bos_exported ("PATH")) ? savestring (s) : NULL;
-    if (mi.config)
-        mi_config (mi.config);
-    else if (home) {
-        snprintf (at, sizeof at, "%.4000s/.manpath", home);
-        mi_config (at);
-    }
-    if (mi_config ("/etc/manpath.config"))
-        mi_usual_config ();
-    if (!manpath && (s = bos_exported ("MANPATH")) && *s) {
-        manpath = savestring (s);
-        /* An empty part stands for the usual trees. */
-        for (char *p = manpath;; p++) {
-            size_t n = strcspn (p, ":");
-            char end = p[n];
-            p[n] = 0;
-            if (n)
-                mi_tree (p, languages);
-            else
-                mi_usual_trees (path, languages);
-            p += n;
-            if (!end)
-                break;
-        }
-        return;
-    }
-    if (!manpath) {
-        mi_usual_trees (path, languages);
-        return;
-    }
-    for (char *save, *p = strtok_r (manpath, ":", &save); p; p = strtok_r (NULL, ":", &save))
+    const char *locale;
+    char *languages = mi_languages (&locale), *path;
+    mi_read_config ();
+    path = mi.manpath ? mi_for_systems (mi.manpath) : mi_path ();
+    for (char *save, *p = strtok_r (path, ":", &save); p; p = strtok_r (NULL, ":", &save))
         mi_tree (p, languages);
 }
 
@@ -767,9 +911,8 @@ mi_screen (void)
 static void
 mi_hint (void)
 {
-    const char *me = mi.apropos ? "apropos" : "whatis";
     fflush (stdout);
-    fprintf (stderr, "Try '%s --help' or '%s --usage' for more information.\n", me, me);
+    fprintf (stderr, "Try '%s --help' or '%s --usage' for more information.\n", mi.me, mi.me);
 }
 
 static void
@@ -814,7 +957,7 @@ mi_run (WORD_LIST *list)
         { "section", BOS_REQ_ARG, 's' }, { "help", BOS_NO_ARG, MI_HELP }, { "usage", BOS_NO_ARG, MI_USAGE },
         { "version", BOS_NO_ARG, 'V' }, { NULL, 0, 0 }
     };
-    const char *me = mi.apropos ? "apropos" : "whatis";
+    const char *me = mi.me;
     bos_getopt g;
     int c, rc = MI_NOTHING;
     bos_getopt_init (&g, me, "dverwalC:L:m:M:s:?V", longs, list);
@@ -915,12 +1058,105 @@ mi_main (int argc, char **argv)
     _exit (bos_finish_output (mi_run (mi_words)));
 }
 
+/* ---- manpath ---- */
+
+static int
+mi_manpath (WORD_LIST *list)
+{
+    enum { MI_USAGE = BOS_OPT_FIRST, MI_HELP };
+    static const struct bos_longopt longs[] = {
+        { "catpath", BOS_NO_ARG, 'c' }, { "config-file", BOS_REQ_ARG, 'C' }, { "debug", BOS_NO_ARG, 'd' },
+        { "global", BOS_NO_ARG, 'g' }, { "systems", BOS_REQ_ARG, 'm' }, { "quiet", BOS_NO_ARG, 'q' },
+        { "help", BOS_NO_ARG, MI_HELP }, { "usage", BOS_NO_ARG, MI_USAGE }, { "version", BOS_NO_ARG, 'V' }, { NULL, 0, 0 }
+    };
+    bos_getopt g;
+    int c, cat = 0, global = 0;
+    bos_getopt_init (&g, mi.me, "cC:dgm:q?V", longs, list);
+    g.no_hint = 1;
+    mi.warn = 1;
+    while ((c = bos_getopt_next (&g)) != -1) {
+        if (c == '?' && g.optopt == '?')
+            c = MI_HELP;
+        switch (c) {
+        case 'c': cat = 1; break;
+        case 'C': mi.config = savestring (g.optarg); break;
+        case 'd': break;
+        case 'g': global = 1; break;
+        case 'm': mi.systems = savestring (g.optarg); break;
+        case 'q': mi.warn = 0; break;
+        case MI_HELP:
+            puts ("Usage: manpath [OPTION...]\n"
+                  "Show where man looks for pages: $MANPATH, or the trees that\n"
+                  "/etc/manpath.config and ~/.manpath name for $PATH.\n\n"
+                  "  -c, --catpath              show where the databases of the trees are\n"
+                  "  -g, --global               all trees of the system, whether they are there or not\n"
+                  "  -m, --systems=SYSTEM       the pages of another system\n"
+                  "  -C, --config-file=FILE     read FILE and not ~/.manpath\n"
+                  "  -q, --quiet                no warnings\n"
+                  "  -d, --debug                accepted\n"
+                  "  -?, --help                 show this help\n"
+                  "      --usage                show the options only\n"
+                  "  -V, --version              show the version");
+            return EXECUTION_SUCCESS;
+        case MI_USAGE:
+            puts ("Usage: manpath [-cdgq?V] [-C FILE] [-m SYSTEM]");
+            return EXECUTION_SUCCESS;
+        case 'V': puts ("manpath 2.13.1 (bash-os)"); return EXECUTION_SUCCESS;
+        default: mi_hint (); return EXECUTION_FAILURE;
+        }
+    }
+    if (g.noperands) {
+        builtin_error ("Too many arguments");
+        mi_hint ();
+        return EXECUTION_FAILURE;
+    }
+    mi_read_config ();
+    char *out = NULL, *path = NULL;
+    if (global) {
+        for (int i = 0; i < mi.dbs; i++)
+            if (!mi_listed (path, mi.db[i][0]))
+                mi_append (&path, mi.db[i][0], strlen (mi.db[i][0]));
+    } else
+        path = mi_path ();
+    if (cat && path) {
+        for (const char *p = path; *p;) {
+            size_t n = strcspn (p, ":");
+            char *dir = mi_copy (p, n);
+            const char *at = mi_cat_path (dir);
+            if (n)
+                mi_append (&out, at ? at : dir, strlen (at ? at : dir));
+            p += n + (p[n] == ':');
+        }
+        path = out;
+    }
+    puts (path ? path : "");
+    return EXECUTION_SUCCESS;
+}
+
+static void
+mi_manpath_main (int argc, char **argv)
+{
+    (void) argc;
+    (void) argv;
+    _exit (bos_finish_output (mi_manpath (mi_words)));
+}
+
+int
+bm_manpath (WORD_LIST *list)
+{
+    memset (&mi, 0, sizeof mi);
+    mi.me = "manpath";
+    mi_words = list;
+    return bos_run_apart_output (list, mi_manpath_main);
+}
+
 /* apropos and whatis are of files of their own. */
 int
 bm_query (WORD_LIST *list, int apropos)
 {
     memset (&mi, 0, sizeof mi);
     mi.apropos = apropos;
+    mi.me = apropos ? "apropos" : "whatis";
     mi_words = list;
     return bos_run_apart_output (list, mi_main);
 }

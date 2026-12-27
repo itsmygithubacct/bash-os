@@ -546,8 +546,9 @@ getopt|getopt [OPTIONS] [--] [OPTSTRING] [ARG ...]
 cal|cal
 ncal|ncal
 man|man
-apropos|apropos
-whatis|whatis NAME [NAME ...]
+apropos|apropos [-aedlrvw] [-C FILE] [-L LOCALE] [-m SYSTEM] [-M PATH] [-s LIST] PATTERN ...
+whatis|whatis [-dlrvw] [-C FILE] [-L LOCALE] [-m SYSTEM] [-M PATH] [-s LIST] NAME ...
+manpath|manpath [-cdgq] [-C FILE] [-m SYSTEM]
 file|file [-0bEhiLNsZz] [-F SEP] [-f NAMEFILE] [--mime-type] [--mime-encoding] [--help|--version] [FILE...]
 
 # Additional upstream loadables

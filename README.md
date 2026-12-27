@@ -27,7 +27,7 @@ Three uses drive it:
 
 ## Build
 
-The `full` profile in the 0.1.12 source tree adds **670 builtins** to Bash.
+The `full` profile in the 0.1.12 source tree adds **671 builtins** to Bash.
 The [profile guide](docs/build-profiles.md#commands-added-in-0112) lists the
 100 names added since 0.1.11, including `dpkg`, `logrotate`, `modprobe`, `unzip`
 and `zip`. See the [changelog](CHANGELOG.md) for the change to
