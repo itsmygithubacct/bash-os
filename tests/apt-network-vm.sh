@@ -230,6 +230,25 @@ p=subprocess.run(['unshare','-m','--propagation','private','bash','-ec',
        /root/bash -c "apt-get -qq update"'''],capture_output=True,text=True,timeout=25)
 assert p.returncode==100 and 'Repository verification needs' in p.stderr,p.stderr
 print('missing verifier refused')
+# Shadow /usr/bin only in a child mount namespace. Keep each half of
+# the sqv/gpg pair real in turn, and offer a gpgv shim in both cases.
+P('originals').mkdir()
+shim=root/'exec-builtin'
+shim.write_text('#!/root/bash\necho "$0" >> entered\nbuiltin "${0##*/}" "$@"\n')
+shim.chmod(0o755)
+for real in ['sqv','gpg']:
+    shadow=root/('bin-'+real)
+    shadow.mkdir()
+    for name in ['apt-get','gpg','sqv','gpgv']:
+        (shadow/name).symlink_to(root/'originals'/name if name==real else shim)
+    p=subprocess.run(['unshare','-m','--propagation','private','bash','-ec',
+        '''mount --bind /usr/bin originals
+           mount --bind "$1" /usr/bin
+           exec /root/bash -c "apt-get -qq update"''','_',shadow],
+        capture_output=True,text=True,timeout=10)
+    assert p.returncode==100 and 'Repository verification needs' in p.stderr,p.stderr
+    assert not P('entered').exists()
+print('frontend and verifier script links skipped')
 source(web+'/repo')
 gpg('--yes','--local-user',rev.stem,'--clearsign','-o',repo/'InRelease',repo/'Release')
 for f in P('lists').glob('*Release*'): f.unlink()

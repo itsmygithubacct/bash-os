@@ -4,6 +4,7 @@
 #include <config.h>
 #include "loadables.h"
 #include "run-apart.h"
+#include "program-behind.h"
 #include "apt-lists.h"
 #include "_mbedtls_sha256.h"
 
@@ -424,8 +425,8 @@ static void
 verify_release (const struct al_source *s, FILE **input, const char *signature)
 {
     struct ac_words keys = keyrings (s), w = { 0 };
-    int sqv = !access ("/usr/bin/sqv", X_OK) && !access ("/usr/bin/gpg", X_OK);
-    if (!sqv && access ("/usr/bin/gpgv", X_OK))
+    int sqv = bos_program_behind ("/usr/bin/sqv") && bos_program_behind ("/usr/bin/gpg");
+    if (!sqv && !bos_program_behind ("/usr/bin/gpgv"))
         fail ("Repository verification needs sqv with gpg, or gpgv. No indexes were accepted.");
     FILE *status = tmpfile ();
     char *output = work_file (".verified");
@@ -1846,24 +1847,14 @@ usage (const char *program)
 }
 
 /* Plan and execute with the same frontend. Do this in the isolated child,
-   before parsing its configuration, taking locks, or producing output.
-   A system command may itself be a link to the multicall shell. */
-static int
-system_program (const char *path)
-{
-    struct stat file, self;
-    return !stat (path, &file) && S_ISREG (file.st_mode) && !access (path, X_OK)
-        && !stat ("/proc/self/exe", &self)
-        && (file.st_dev != self.st_dev || file.st_ino != self.st_ino);
-}
-
+   before parsing its configuration, taking locks, or producing output. */
 static void
 system_request (char **argv)
 {
     const char *path = apt_style ? "/usr/bin/apt" : mark ? "/usr/bin/apt-mark"
         : cdrom ? "/usr/bin/apt-cdrom" : "/usr/bin/apt-get";
-    if (!system_program (path)) {
-        if (!apt_style || !system_program ("/usr/bin/apt-get"))
+    if (!bos_program_behind (path)) {
+        if (!apt_style || !bos_program_behind ("/usr/bin/apt-get"))
             return;
         path = "/usr/bin/apt-get";
     }
