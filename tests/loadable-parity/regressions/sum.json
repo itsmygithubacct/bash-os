@@ -21,6 +21,20 @@
    ],
    "expected_status": 0,
    "stderr": "empty"
+  },
+  {
+   "id": "options-as-getopt",
+   "kind": "parity",
+   "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+   "requires": [
+    "sum",
+    "rm",
+    "mkdir",
+    "ln"
+   ],
+   "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'sum --sy a'\nt 'sum --sysv=x a'\nt 'sum a --s'\nt 'sum a -s -r'\nt 'sum -rs a'\nt \"sum ''\"\nt 'sum --=x'\nt 'sum --nosuch'\nt 'sum -Y a'\nt 'sum -s- a'\nt 'sum -- -s'\nt 'sum a nosuch dir'\nt \"sum 'b c'\"\nt 'POSIXLY_CORRECT=1 sum a -s'\nt 'sum -h'\nt 'sum -'\n",
+   "expected_status": 0,
+   "stderr": "empty"
   }
  ]
 }

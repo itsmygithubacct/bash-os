@@ -167,6 +167,20 @@
       "script": "rc=0\nhostid x || rc=$?\necho \"rc=$rc\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "hostid",
+        "rm",
+        "mkdir",
+        "ln"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'hostid x -Y'\nt 'hostid x --nosuch'\nt 'hostid --hel=x'\nt 'hostid -h'\nt 'hostid -V'\nt 'hostid --'\nt 'hostid -- x'\nt 'hostid --=x'\nt 'hostid -'\nt \"hostid ''\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

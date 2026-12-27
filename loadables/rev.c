@@ -22,7 +22,7 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
-#include "shim-prog-name.h"
+#include "gnu-longopt.h"
 #include "closed-stdout.h"
 #include "mb-valid.h"
 
@@ -175,51 +175,39 @@ br_help (void)
 static int
 br_main (WORD_LIST *list)
 {
+    static const struct bos_longopt longopts[] = {
+        { "zero", BOS_NO_ARG, '0' },
+        { "version", BOS_NO_ARG, 'V' },
+        { "help", BOS_NO_ARG, 'h' },
+        { NULL, 0, 0 }
+    };
+    bos_getopt g;
+    int c, rc = EXECUTION_SUCCESS;
+
     br_sep = '\n';
-    if (!list) return br_process (stdin);
-    int options_done = 0, operands = 0;
-    for (WORD_LIST *p = list; p; p = p->next) {
-        const char *w = p->word->word;
-        if (!options_done && !strcmp (w, "--")) {
-            options_done = 1;
-            continue;
-        }
-        if (options_done) {
-            operands++;
-            continue;
-        }
-        if (!strcmp (w, "-h") || !strcmp (w, "--help")) {
-            br_help ();
-            return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "-V") || !strcmp (w, "--version")) {
+    bos_getopt_init (&g, "rev", "0Vh", longopts, list);
+    while ((c = bos_getopt_next (&g)) != -1)
+        switch (c) {
+        case '0':
+            br_sep = '\0';
+            break;
+        case 'V':
+            bos_getopt_free (&g);
             puts ("rev 1.0 (bash-loadable)");
             return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "-0") || !strcmp (w, "--zero")) {
-            br_sep = '\0';
-            continue;
-        }
-        if (w[0] == '-' && w[1] != '\0' && strcmp (w, "-")) {
-            bos_shim_bad_option (w, w[1], "rev");
+        case 'h':
+            bos_getopt_free (&g);
+            br_help ();
+            return EXECUTION_SUCCESS;
+        default:
+            bos_getopt_free (&g);
             return EXECUTION_FAILURE;
         }
-        operands++;
-    }
-    if (!operands) return br_process (stdin);
-    int rc = EXECUTION_SUCCESS;
-    options_done = 0;
-    for (WORD_LIST *p = list; p; p = p->next) {
-        if (!options_done && !strcmp (p->word->word, "--")) {
-            options_done = 1;
-            continue;
-        }
-        if (!options_done && (!strcmp (p->word->word, "-0")
-                              || !strcmp (p->word->word, "--zero")))
-            continue;
-        FILE *f = fopen (p->word->word, "r");
+    if (g.noperands == 0) rc = br_process (stdin);
+    for (int i = 0; i < g.noperands; i++) {
+        FILE *f = fopen (g.operands[i], "r");
         if (!f) {
-            builtin_error ("cannot open %s: %s", p->word->word, strerror (errno));
+            builtin_error ("cannot open %s: %s", g.operands[i], strerror (errno));
             rc = EXECUTION_FAILURE;
             continue;
         }
@@ -230,6 +218,7 @@ br_main (WORD_LIST *list)
             break;
         }
     }
+    bos_getopt_free (&g);
     return rc;
 }
 

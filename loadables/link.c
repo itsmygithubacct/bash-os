@@ -27,46 +27,50 @@
 #include <errno.h>
 
 #include "loadables.h"
+#include "gnu-longopt.h"
 #include "gnu-quote.h"
-#include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 
 int
 link_builtin (WORD_LIST *list)
 {
-    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
-       timeout or env. */
-    if (list && list->word && strcmp (list->word->word, "--help") == 0
-        && bos_gnu_help ("link"))
-        return EXECUTION_SUCCESS;
-    if (list && strcmp (list->word->word, "--help") == 0) {
-        builtin_usage ();
-        return EXECUTION_SUCCESS;
-    }
-    if (list && strcmp (list->word->word, "--version") == 0) {
-        puts ("link 1.0 (bash-loadable)");
-        return EXECUTION_SUCCESS;
-    }
-    if (list && strcmp (list->word->word, "--") == 0)
-        list = list->next;
-    else if (list && list->word->word[0] == '-' && list->word->word[1]) {
-        const char *w = list->word->word;
-        bos_shim_bad_option (w, w[1], "link");
-        return EXECUTION_FAILURE;
-    }
+    static const struct bos_longopt longopts[] = {
+        { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+        { NULL, 0, 0 }
+    };
+    bos_getopt g;
+    int c;
+
+    bos_getopt_init (&g, "link", "", longopts, list);
+    while ((c = bos_getopt_next (&g)) != -1)
+        switch (c) {
+        case BOS_OPT_HELP:
+            bos_getopt_free (&g);
+            if (!bos_gnu_help ("link")) builtin_usage ();
+            return EXECUTION_SUCCESS;
+        case BOS_OPT_VERSION:
+            bos_getopt_free (&g);
+            puts ("link 1.0 (bash-loadable)");
+            return EXECUTION_SUCCESS;
+        default:
+            bos_getopt_free (&g);
+            return EXECUTION_FAILURE;
+        }
     /* GNU link's operand diagnostics. */
-    if (!list || !list->next || list->next->next) {
-        if (!list)
+    if (g.noperands != 2) {
+        if (g.noperands == 0)
             builtin_error ("missing operand");
-        else if (!list->next)
-            builtin_error ("missing operand after %s", bos_q (list->word->word));
+        else if (g.noperands == 1)
+            builtin_error ("missing operand after %s", bos_q (g.operands[0]));
         else
-            builtin_error ("extra operand %s", bos_q (list->next->next->word->word));
-        bos_shim_try_help ("link");
+            builtin_error ("extra operand %s", bos_q (g.operands[2]));
+        bos_try_help ("link");
+        bos_getopt_free (&g);
         return EXECUTION_FAILURE;
     }
-    const char *target = list->word->word;
-    const char *linkname = list->next->word->word;
+    const char *target = g.operands[0], *linkname = g.operands[1];
+    bos_getopt_free (&g);
     if (link (target, linkname) < 0) {
         int link_errno = errno;
         fprintf (stderr, "link: cannot create link %s to %s: %s\n",

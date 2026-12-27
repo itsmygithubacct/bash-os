@@ -34,7 +34,7 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
-#include "shim-prog-name.h"
+#include "gnu-longopt.h"
 #include "bos-gnu-help.h"
 #include "gnu-quote.h"
 
@@ -305,78 +305,54 @@ brl_resolve_one (int mode, const char *path, char *out, size_t outsz)
 int
 readlink_builtin (WORD_LIST *list)
 {
-    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
-       timeout or env. */
-    if (list && list->word && strcmp (list->word->word, "--help") == 0
-        && bos_gnu_help ("readlink"))
-        return EXECUTION_SUCCESS;
-    int mode = MODE_PLAIN;
-    int newline = 1;
-    int quiet = 0;
-    int verbose = 0;
-    int zero = 0;
-    int only_files = 0; /* set after "--" */
+    static const struct bos_longopt longopts[] = {
+        { "canonicalize", BOS_NO_ARG, 'f' },
+        { "canonicalize-existing", BOS_NO_ARG, 'e' },
+        { "canonicalize-missing", BOS_NO_ARG, 'm' },
+        { "no-newline", BOS_NO_ARG, 'n' },
+        { "quiet", BOS_NO_ARG, 'q' },
+        { "silent", BOS_NO_ARG, 's' },
+        { "verbose", BOS_NO_ARG, 'v' },
+        { "zero", BOS_NO_ARG, 'z' },
+        { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+        { NULL, 0, 0 }
+    };
+    bos_getopt g;
+    int c, mode = MODE_PLAIN, newline = 1, verbose = 0, zero = 0;
 
-    /* GNU readlink accepts FILE... (multiple operands). Collect them; an
-       upper bound is the number of WORD_LIST entries. */
-    int nwords = 0;
-    for (WORD_LIST *p = list; p; p = p->next) nwords++;
-    const char **operands = (const char **) malloc ((size_t) (nwords + 1)
-                                                     * sizeof *operands);
-    if (!operands) { builtin_error ("malloc: %s", strerror (errno)); return EXECUTION_FAILURE; }
-    int nop = 0;
-
-    for (WORD_LIST *p = list; p; p = p->next) {
-        const char *w = p->word->word;
-        if (!only_files && strcmp (w, "--") == 0) { only_files = 1; continue; }
-        if (only_files) { operands[nop++] = w; continue; }
-        if (strcmp (w, "--help") == 0) { builtin_usage (); free (operands); return EXECUTION_SUCCESS; }
-        if (strcmp (w, "--version") == 0 || strcmp (w, "-V") == 0) {
-            puts ("readlink (bash-os) 1.0"); free (operands); return EXECUTION_SUCCESS;
-        }
-        if (strcmp (w, "--canonicalize") == 0) { mode = MODE_F; continue; }
-        if (strcmp (w, "--canonicalize-existing") == 0) { mode = MODE_E; continue; }
-        if (strcmp (w, "--canonicalize-missing") == 0) { mode = MODE_M; continue; }
-        if (strcmp (w, "--no-newline") == 0) { newline = 0; continue; }
-        if (strcmp (w, "--zero") == 0) { zero = 1; continue; }
-        if (strcmp (w, "--quiet") == 0 || strcmp (w, "--silent") == 0) { quiet = 1; verbose = 0; continue; }
-        if (strcmp (w, "--verbose") == 0) { quiet = 0; verbose = 1; continue; }
-        if (w[0] == '-' && w[1] == '-') {
-            /* glibc getopt's wording, coreutils' hint and status 1. */
-            builtin_error ("unrecognized option '%s'", w);
-            bos_shim_try_help ("readlink"); free (operands);
+    bos_getopt_init (&g, "readlink", "efmnqsvz", longopts, list);
+    while ((c = bos_getopt_next (&g)) != -1)
+        switch (c) {
+        case 'f': mode = MODE_F; break;
+        case 'e': mode = MODE_E; break;
+        case 'm': mode = MODE_M; break;
+        case 'n': newline = 0; break;
+        case 'q':
+        case 's': verbose = 0; break;
+        case 'v': verbose = 1; break;
+        case 'z': zero = 1; break;
+        case BOS_OPT_HELP:
+            bos_getopt_free (&g);
+            if (!bos_gnu_help ("readlink")) builtin_usage ();
+            return EXECUTION_SUCCESS;
+        case BOS_OPT_VERSION:
+            bos_getopt_free (&g);
+            puts ("readlink (bash-os) 1.0");
+            return EXECUTION_SUCCESS;
+        default:
+            bos_getopt_free (&g);
             return EXECUTION_FAILURE;
         }
-        if (w[0] == '-' && w[1]) {
-            for (int i = 1; w[i]; i++) {
-                switch (w[i]) {
-                case 'f': mode = MODE_F; break;
-                case 'e': mode = MODE_E; break;
-                case 'm': mode = MODE_M; break;
-                case 'n': newline = 0; break;
-                case 'z': zero = 1; break;
-                case 's':
-                case 'q': quiet = 1; verbose = 0; break;
-                case 'v': quiet = 0; verbose = 1; break;
-                default:
-                    builtin_error ("invalid option -- '%c'", w[i]);
-                    bos_shim_try_help ("readlink"); free (operands);
-                    return EXECUTION_FAILURE;
-                }
-            }
-        } else {
-            operands[nop++] = w;
-            if (getenv ("POSIXLY_CORRECT")) only_files = 1;
-        }
-    }
 
-    if (nop == 0) {
+    if (g.noperands == 0) {
         builtin_error ("missing operand");
-        bos_shim_try_help ("readlink"); free (operands);
+        bos_try_help ("readlink");
+        bos_getopt_free (&g);
         return EXECUTION_FAILURE;
     }
 
-    if (!newline && nop > 1) {
+    if (!newline && g.noperands > 1) {
         builtin_error ("ignoring --no-newline with multiple arguments");
         newline = 1;
     }
@@ -384,23 +360,23 @@ readlink_builtin (WORD_LIST *list)
     char delim = zero ? '\0' : '\n';
     int rc = EXECUTION_SUCCESS;
     char out[PATH_MAX];
-    for (int i = 0; i < nop; i++) {
-        if (brl_resolve_one (mode, operands[i], out, sizeof out) < 0) {
-            if (verbose && !quiet) {
+    for (int i = 0; i < g.noperands; i++) {
+        if (brl_resolve_one (mode, g.operands[i], out, sizeof out) < 0) {
+            if (verbose) {
                 int err = errno;
-                char *q = bos_quotef (operands[i]);
-                builtin_error ("%s: %s", q ? q : operands[i], strerror (err));
+                char *q = bos_quotef (g.operands[i]);
+                builtin_error ("%s: %s", q ? q : g.operands[i], strerror (err));
                 free (q);
             }
             rc = EXECUTION_FAILURE;
             continue;
         }
         if (brl_emit (out, newline, delim) != EXECUTION_SUCCESS) {
-            free (operands);
+            bos_getopt_free (&g);
             return EXECUTION_FAILURE;
         }
     }
-    free (operands);
+    bos_getopt_free (&g);
     return rc;
 }
 

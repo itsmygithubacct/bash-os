@@ -206,6 +206,21 @@
       "expected_status": 0,
       "stdout": "-- -k -m: rc=1\nfree: Multiple unit options don't make sense.\n-- -h -k: rc=0\n-- -m -m: rc=1\nfree: Multiple unit options don't make sense.\n-- --si -k: rc=0\n-- --mega --kilo: rc=1\nfree: Multiple unit options don't make sense.\n-- -h --si: rc=0\n-- -s: rc=1\nfree: option requires an argument -- 's'\n\nUsage:\n-- -c: rc=1\nfree: option requires an argument -- 'c'\n\nUsage:\n-- x: rc=1\n\nUsage:\n free [options]\n-- -s 0: rc=1\nfree: seconds argument `0' is not positive number\n-- -c 0: rc=1\nfree: failed to parse count argument: '0': Numerical result out of range\n-- -c x: rc=1\nfree: failed to parse count argument: 'x'\n",
       "stderr": "empty"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "free",
+        "rm",
+        "mkdir",
+        "ln",
+        "sed"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\" | sed -n 1,3p) 2>&1 </dev/null; echo \"rc $?\"; }\nt 'free --k'\nt 'free --s 1'\nt 'free --version=x'\nt 'free --seconds'\nt 'free --coun'\nt 'free --count=x'\nt 'free -c'\nt 'free -s'\nt 'free --kib --meb'\nt 'free --meb x -k'\nt 'free x'\nt 'free -c1 x'\nt 'free --secon=x'\nt 'free -bY'\nt 'free -- x'\nt 'free -tb -c1x'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

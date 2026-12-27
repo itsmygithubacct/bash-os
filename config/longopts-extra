@@ -34,18 +34,15 @@ fincore: bytes noheadings output output-all version help json raw
 rfkill: json noheadings output output-all raw version help
 flock: shared exclusive unlock timeout conflict-exit-code close no-fork verbose fcntl help version command nonblock
 fold: bytes spaces width help version
-free: bytes kilo mega giga tera peta kibi mebi gibi tebi pebi human si lohi line total committed seconds count wide help version
 gzip: stdout decompress force help keep list license no-name name quiet synchronous recursive suffix test verbose version fast best rsyncable
 head: bytes lines quiet silent=quiet verbose zero-terminated help version
 hexdump: one-byte-octal one-byte-hex one-byte-char canonical two-bytes-decimal two-bytes-octal two-bytes-hex format format-file color length skip no-squeezing help version
-hostid: help version
 hostname: domain boot file fqdn all-fqdns help long=fqdn short version alias ip-address all-ip-addresses nis=yp yp
 iconv: from-code to-code list output silent verbose help usage version
 id: context group groups name real user zero help version
 ipcmk: shmem posix-shmem semaphore posix-semaphore queue posix-mqueue mode name version help
 ldconfig: format ignore-aux-cache print-cache verbose help usage version
 less: auto-buffers buffers chop-long-lines clear-screen color dumb exit-follow-on-close file-size follow-name force header help hilite-search hilite-unread ignore-case incsearch intr jump-target lesskey-context lesskey-file lesskey-src line-num-width line-numbers log-file long-prompt match-shift max-back-scroll max-forw-scroll modelines mouse no-histdups no-init no-keypad no-lessopen no-number-headers no-search-header-columns no-search-header-lines no-search-headers no-vbell pattern proc-backspace proc-return proc-tab prompt quiet quit-at-eof quit-if-one-screen quit-on-intr quotes raw-control-chars redraw-on-quit rscroll save-marks search-options search-skip-screen shift show-preproc-errors silent squeeze-blank-lines status-col-width status-column status-line tabs tag tag-file tilde underline-special use-backslash use-color version wheel-lines window wordwrap
-link: help version
 ln: backup directory no-dereference no-target-directory force interactive suffix target-directory logical physical relative symbolic verbose help version
 locale: all-locales charmaps category-name keyword-name verbose help usage version
 localedef: charmap inputfile repertoire-map force no-hard-links no-warnings posix prefix quiet verbose warnings add-to-archive alias-file big-endian delete-from-archive list-archive little-endian no-archive replace help usage version
@@ -55,7 +52,6 @@ manpath: catpath config-file debug global systems quiet help usage version
 md5sum: check ignore-missing quiet status warn strict tag zero binary text help version
 mkdir: context mode parents verbose help version
 mkfifo: context mode help version
-mktemp: directory quiet dry-run suffix tmpdir help version
 more: silent logical no-pause print-over clean-print exit-on-eof squeeze plain lines version help
 mtr: filename udp tcp sctp interface address first-ttl max-ttl max-unknown port localport psize bitpattern interval gracetime tos mpls timeout mark report report-wide report-cycles json xml csv raw split curses displaymode no-dns show-ips order ipinfo aslookup help version
 mv: backup context debug exchange force interactive no-clobber no-copy no-target-directory strip-trailing-slashes suffix target-directory update verbose help version
@@ -73,9 +69,7 @@ pkill: signal ignore-ancestors require-handler count cgroup full pgroup group ig
 pr: pages columns across show-control-chars double-space date-format expand-tabs form-feed header output-tabs join-lines length merge number-lines first-line-number indent no-file-warnings separator sep-string omit-header omit-pagination show-nonprinting width page-width help version
 printenv: null help version
 ptx: auto-reference break-file flag-truncation ignore-case gap-size ignore-file macro-name only-file references right-side-refs format sentence-regexp traditional typeset-mode width word-regexp help version
-readlink: canonicalize canonicalize-existing canonicalize-missing no-newline quiet silent verbose zero help version
 realpath: canonicalize-existing canonicalize-missing relative-to relative-base quiet strip no-symlinks=strip zero logical physical help version
-rev: zero version help
 rmdir: ignore-fail-on-non-empty parents verbose help version
 runcon: compute type user role range help version
 seq: equal-width format separator help version

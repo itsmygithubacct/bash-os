@@ -156,6 +156,21 @@
       "timeout": 15,
       "script": "exec 2>&1; for c in link mknod shred nproc hostid tty dd mktemp uptime who groups dircolors date; do $c x y --version > o; echo \"$c $? $(sed 1q o | cut -d' ' -f1) $(ls | tr '\\n' ' ')\"; done\n",
       "stdout": "link 0 link o \nmknod 0 mknod o \nshred 0 shred o \nnproc 0 nproc o \nhostid 0 hostid o \ntty 0 tty o \ndd 0 dd o \nmktemp 0 mktemp o \nuptime 0 uptime o \nwho 0 who o \ngroups 0 groups o \ndircolors 0 dircolors o \ndate 0 date o \n"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "link",
+        "cat",
+        "rm",
+        "mkdir",
+        "ln"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'link --versio=x a b'\nt 'link --hel=x'\nt 'link a -Y'\nt 'link a new; cat new'\nt 'link -- a new; cat new'\nt 'link a -- new; cat new'\nt 'link a new --'\nt 'link a'\nt 'link --'\nt 'link a b c'\nt 'link --nosuch a'\nt 'link --=x'\nt \"link '' ''\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

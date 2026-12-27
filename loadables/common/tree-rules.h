@@ -3,6 +3,8 @@
 #ifndef BOS_TREE_RULES_H
 #define BOS_TREE_RULES_H
 
+#include "free-list.h"
+
 struct tr_text { char **line; size_t count; };
 
 /* One pattern, or in an .info file the last ones of a group with its text. */

@@ -168,6 +168,20 @@
       "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'POSIXLY_CORRECT=1 readlink f -f'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "readlink",
+        "rm",
+        "mkdir",
+        "ln"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'readlink --canoni l'\nt 'readlink --canonicalize l'\nt 'readlink --quiet=x l'\nt 'readlink l -n'\nt 'readlink l -vz nosuch'\nt 'readlink --verb nosuch'\nt 'readlink --verb --sil nosuch'\nt 'readlink --si --verb nosuch'\nt 'readlink -'\nt 'readlink'\nt 'readlink --=x'\nt 'readlink --no-n l l'\nt 'readlink l -- -n'\nt 'POSIXLY_CORRECT=1 readlink l -n'\nt 'readlink -vY l'\nt 'readlink -h'\nt 'readlink -V'\nt \"readlink -vf '' l\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

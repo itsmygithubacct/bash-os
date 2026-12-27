@@ -204,6 +204,21 @@
       "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'rev f missing f'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "rev",
+        "cat",
+        "rm",
+        "mkdir",
+        "ln"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'rev --ze=x a'\nt 'rev -0V=x a | cat >/dev/null'\nt 'rev --zer a'\nt 'rev a --nosuch'\nt 'rev -00 a'\nt 'rev --=x'\nt 'rev a -'\nt 'rev -- -0'\nt 'rev nosuch a'\nt 'rev --n'\nt 'POSIXLY_CORRECT=1 rev a -0'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

@@ -40,6 +40,7 @@
 #include <sys/random.h>
 
 #include "loadables.h"
+#include "gnu-longopt.h"
 #include "gnu-quote.h"
 
 #define MKT_DEFAULT "tmp.XXXXXXXXXX"
@@ -53,12 +54,6 @@ mkt_err (int quiet, const char *fmt, const char *a, const char *b)
     fputs ("mktemp: ", stderr);
     fprintf (stderr, fmt, a, b);
     fputc ('\n', stderr);
-}
-
-static void
-mkt_usage_hint (void)
-{
-    fputs ("Try 'mktemp --help' for more information.\n", stderr);
 }
 
 static int
@@ -133,86 +128,49 @@ mkt_create (char *path, size_t at, size_t len, int dir, int dry)
 int
 mktemp_builtin (WORD_LIST *list)
 {
-    int dflag = 0, qflag = 0, uflag = 0, tflag = 0, use_dir = 0;
+    static const struct bos_longopt longopts[] = {
+        { "directory", BOS_NO_ARG, 'd' },
+        { "quiet", BOS_NO_ARG, 'q' },
+        { "dry-run", BOS_NO_ARG, 'u' },
+        { "suffix", BOS_REQ_ARG, BOS_OPT_FIRST },
+        { "tmpdir", BOS_OPT_ARG, 'p' },
+        { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "version", BOS_NO_ARG, 'V' },
+        { NULL, 0, 0 }
+    };
+    bos_getopt g;
+    int c, dflag = 0, qflag = 0, uflag = 0, tflag = 0, use_dir = 0;
     const char *dir_arg = NULL, *suffix = NULL, *varname = NULL;
-    const char *template = NULL;
-    int nops = 0;
-    /* GNU getopt permutes: options may follow the template unless
-       POSIXLY_CORRECT is set. */
-    int permute = getenv ("POSIXLY_CORRECT") == NULL;
 
-    for (WORD_LIST *p = list; p; p = p->next) {
-        const char *w = p->word->word;
-        if ((nops == 0 || permute) && w[0] == '-' && w[1]) {
-            if (!strcmp (w, "--")) {
-                for (p = p->next; p; p = p->next) {
-                    if (++nops > 1) {
-                        mkt_err (0, "too many templates%s%s", "", "");
-                        mkt_usage_hint ();
-                        return EXECUTION_FAILURE;
-                    }
-                    template = p->word->word;
-                }
-                break;
-            }
-            if (!strcmp (w, "--help")) { builtin_help (); return EXECUTION_SUCCESS; }
-            if (!strcmp (w, "--version")) { puts ("mktemp (bash-os) 2.0"); return EXECUTION_SUCCESS; }
-            if (!strcmp (w, "--directory")) { dflag = 1; continue; }
-            if (!strcmp (w, "--dry-run")) { uflag = 1; continue; }
-            if (!strcmp (w, "--quiet")) { qflag = 1; continue; }
-            if (!strcmp (w, "--tmpdir")) { use_dir = 1; continue; }
-            if (!strncmp (w, "--tmpdir=", 9)) { use_dir = 1; dir_arg = w + 9; continue; }
-            if (!strncmp (w, "--suffix=", 9)) { suffix = w + 9; continue; }
-            if (!strcmp (w, "--suffix")) {
-                if (!p->next) {
-                    mkt_err (0, "option '--suffix' requires an argument%s%s", "", "");
-                    mkt_usage_hint ();
-                    return EXECUTION_FAILURE;
-                }
-                p = p->next;
-                suffix = p->word->word;
-                continue;
-            }
-            if (w[1] == '-') {
-                mkt_err (0, "unrecognized option '%s'%s", w, "");
-                mkt_usage_hint ();
-                return EXECUTION_FAILURE;
-            }
-            for (int i = 1; w[i]; i++) {
-                char c = w[i];
-                if (c == 'd') dflag = 1;
-                else if (c == 'q') qflag = 1;
-                else if (c == 'u') uflag = 1;
-                else if (c == 't') tflag = 1;
-                else if (c == 'V') { puts ("mktemp (bash-os) 2.0"); return EXECUTION_SUCCESS; }
-                else if (c == 'p' || c == 'v') {
-                    const char *v;
-                    if (w[i + 1]) v = w + i + 1;
-                    else if (p->next) { p = p->next; v = p->word->word; }
-                    else {
-                        char opt[2] = { c, 0 };
-                        mkt_err (0, "option requires an argument -- '%s'%s", opt, "");
-                        mkt_usage_hint ();
-                        return EXECUTION_FAILURE;
-                    }
-                    if (c == 'p') { use_dir = 1; dir_arg = v; }
-                    else varname = v;
-                    break;
-                } else {
-                    char opt[2] = { c, 0 };
-                    mkt_err (0, "invalid option -- '%s'%s", opt, "");
-                    mkt_usage_hint ();
-                    return EXECUTION_FAILURE;
-                }
-            }
-            continue;
-        }
-        if (++nops > 1) {
-            mkt_err (0, "too many templates%s%s", "", "");
-            mkt_usage_hint ();
+    bos_getopt_init (&g, "mktemp", "dqutp:v:V", longopts, list);
+    while ((c = bos_getopt_next (&g)) != -1)
+        switch (c) {
+        case 'd': dflag = 1; break;
+        case 'q': qflag = 1; break;
+        case 'u': uflag = 1; break;
+        case 't': tflag = 1; break;
+        case 'p': use_dir = 1; dir_arg = g.optarg; break;
+        case 'v': varname = g.optarg; break;
+        case BOS_OPT_FIRST: suffix = g.optarg; break;
+        case BOS_OPT_HELP:
+            bos_getopt_free (&g);
+            builtin_help ();
+            return EXECUTION_SUCCESS;
+        case 'V':
+            bos_getopt_free (&g);
+            puts ("mktemp (bash-os) 2.0");
+            return EXECUTION_SUCCESS;
+        default:
+            bos_getopt_free (&g);
             return EXECUTION_FAILURE;
         }
-        template = w;
+    int nops = g.noperands;
+    const char *template = nops ? g.operands[0] : NULL;
+    bos_getopt_free (&g);
+    if (nops > 1) {
+        mkt_err (0, "too many templates%s%s", "", "");
+        bos_try_help ("mktemp");
+        return EXECUTION_FAILURE;
     }
 
     if (varname) {

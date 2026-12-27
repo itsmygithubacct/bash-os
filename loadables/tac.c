@@ -46,20 +46,13 @@
 #include <langinfo.h>
 
 #include "loadables.h"
+#include "gnu-longopt.h"
 #include "env.h"
 #include "utility-signal.h"
 #include "bl-output.h"
 #include "gnu-quote.h"
 #include "name-error.h"
-#include "shim-prog-name.h"
 #include "bos-gnu-help.h"
-
-/* coreutils' usage (EXIT_FAILURE) line after an option diagnostic. */
-static void
-tac_try_help (void)
-{
-    bos_shim_try_help ("tac");
-}
 
 /* GNU's quotef: a name stays bare unless a shell would need it quoted. */
 static char *
@@ -1519,11 +1512,6 @@ tac_help (void)
     builtin_help ();
 }
 
-static const struct { const char *name; int arg, id; } tac_longopts[] = {
-    { "before", 0, 'b' }, { "regex", 0, 'r' }, { "separator", 1, 's' },
-    { "help", 0, 'h' }, { "version", 0, 'V' }, { NULL, 0, 0 }
-};
-
 /* glibc compiles X+ by copying X and then mis-evaluates anchors in the
    copy. That copy is where set_regs fails to finish when X can match empty
    and contains \` ^ \< or \>. Those nullable pluses are spelled XX*.
@@ -1927,89 +1915,41 @@ tac_prepare (tac_job *job, int regex, regex_t *re)
 int
 tac_builtin (WORD_LIST *list)
 {
-    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
-       timeout or env. */
-    if (list && list->word && strcmp (list->word->word, "--help") == 0
-        && bos_gnu_help ("tac"))
-        return EXECUTION_SUCCESS;
+    static const struct bos_longopt longopts[] = {
+        { "before", BOS_NO_ARG, 'b' },
+        { "regex", BOS_NO_ARG, 'r' },
+        { "separator", BOS_REQ_ARG, 's' },
+        { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+        { NULL, 0, 0 }
+    };
+    bos_getopt g;
+    int c, regex = 0, rc = EXECUTION_SUCCESS;
     tac_job job;
     memset (&job, 0, sizeof job);
     job.sep = "\n";
     job.read_size = 8192;
-    int regex = 0, end_opts = 0, posix = getenv ("POSIXLY_CORRECT") != NULL;
-    /* Collect file operands after parsing options, as GNU getopt permutes. */
-    char **files = NULL; int n_files = 0, cap_files = 0;
-    int rc = EXECUTION_SUCCESS;
 
-    for (WORD_LIST *p = list; p; p = p->next) {
-        const char *w = p->word->word;
-        int id = 0;
-        const char *value = NULL;
-        if (end_opts || w[0] != '-' || !w[1]) {
-            if (n_files == cap_files) {
-                int nc = cap_files ? cap_files * 2 : 8;
-                char **nf = realloc (files, (size_t) nc * sizeof *files);
-                if (!nf) { builtin_error ("out of memory"); free (files); return EXECUTION_FAILURE; }
-                files = nf; cap_files = nc;
-            }
-            files[n_files++] = (char *) w;
-            if (posix) end_opts = 1;
-            continue;
+    bos_getopt_init (&g, "tac", "brs:", longopts, list);
+    while ((c = bos_getopt_next (&g)) != -1)
+        switch (c) {
+        case 'b': job.before = 1; break;
+        case 'r': regex = 1; break;
+        case 's': job.sep = g.optarg; break;
+        case BOS_OPT_HELP:
+            bos_getopt_free (&g);
+            if (!bos_gnu_help ("tac")) tac_help ();
+            return EXECUTION_SUCCESS;
+        case BOS_OPT_VERSION:
+            bos_getopt_free (&g);
+            puts ("tac 1.0 (bash-loadable, coreutils-compatible)");
+            return EXECUTION_SUCCESS;
+        default:
+            bos_getopt_free (&g);
+            return EXECUTION_FAILURE;
         }
-        if (w[1] == '-') {
-            if (!w[2]) { end_opts = 1; continue; }
-            const char *name = w + 2, *eq = strchr (name, '=');
-            size_t length = eq ? (size_t) (eq - name) : strlen (name);
-            int match = -1;
-            for (int i = 0; tac_longopts[i].name; i++)
-                if (!strncmp (tac_longopts[i].name, name, length)) {
-                    match = i;   /* Initial letters differ: prefixes are unique. */
-                    break;
-                }
-            if (match < 0) {
-                builtin_error ("unrecognized option '%s'", w);
-                tac_try_help (); free (files); return EXECUTION_FAILURE;
-            }
-            id = tac_longopts[match].id;
-            if (tac_longopts[match].arg) {
-                if (eq) value = eq + 1;
-                else if (p->next) { p = p->next; value = p->word->word; }
-                else {
-                    builtin_error ("option '--%s' requires an argument", tac_longopts[match].name);
-                    tac_try_help (); free (files); return EXECUTION_FAILURE;
-                }
-            } else if (eq) {
-                builtin_error ("option '--%s' doesn't allow an argument", tac_longopts[match].name);
-                tac_try_help (); free (files); return EXECUTION_FAILURE;
-            }
-        }
-        /* Short options cluster (-br); -s takes the rest of the word or the
-           next word. A long option runs this loop once with its id. */
-        for (const char *c = w + 1; id || *c; c++) {
-            int option = id ? id : *c;
-            if (!id && option == 's') {
-                if (c[1]) value = c + 1;
-                else if (p->next) { p = p->next; value = p->word->word; }
-                else {
-                    builtin_error ("option requires an argument -- 's'");
-                    tac_try_help (); free (files); return EXECUTION_FAILURE;
-                }
-            }
-            switch (option) {
-            case 'b': job.before = 1; break;
-            case 'r': regex = 1; break;
-            case 's': job.sep = value; break;
-            case 'h': tac_help (); free (files); return EXECUTION_SUCCESS;
-            case 'V':
-                puts ("tac 1.0 (bash-loadable, coreutils-compatible)");
-                free (files); return EXECUTION_SUCCESS;
-            default:
-                builtin_error ("invalid option -- '%c'", option);
-                tac_try_help (); free (files); return EXECUTION_FAILURE;
-            }
-            if (id || option == 's') break;
-        }
-    }
+    char **files = g.operands;
+    int n_files = g.noperands;
 
     regex_t re;
     memset (&re, 0, sizeof re);
@@ -2064,7 +2004,7 @@ tac_builtin (WORD_LIST *list)
         free (job.gnu.data);
     }
     if (job.mode == TAC_ENGINE) tac_engine_free (&job.engine);
-    free (files);
+    bos_getopt_free (&g);
     return rc;
 }
 

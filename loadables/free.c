@@ -38,6 +38,7 @@
 #include <math.h>
 
 #include "loadables.h"
+#include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 #include "utility-signal.h"
@@ -319,172 +320,102 @@ bf_count_arg (const char *s, unsigned int *count)
     return -1;
 }
 
-/* The error for an option without its argument: WORD, or letter C of a
-   group. */
-static void
-bf_missing_arg (const char *word, int c)
+/* What procps programs say after an error in their options. */
+static int
+bf_usage (bos_getopt *g)
 {
-    if (word && word[1] == '-')
-        builtin_error ("option '%s' requires an argument", word);
-    else
-        builtin_error ("option requires an argument -- '%c'", word ? word[1] : c);
+    bos_getopt_free (g);
     bos_shim_procps_usage (NULL, 0, "[options]", "1", "free");
+    return EXECUTION_FAILURE;
 }
 
 int
 free_builtin (WORD_LIST *list)
 {
-    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
-       timeout or env. */
-    if (list && list->word && strcmp (list->word->word, "--help") == 0
-        && bos_gnu_help ("free"))
-        return EXECUTION_SUCCESS;
+    /* The long options that name a unit; the letters are those of bf_unit
+       from here on, and the first five count in thousands. */
+    enum { KILO = BOS_OPT_FIRST, MEGA, GIGA, TERA, PETA, TEBI, PEBI, SI };
+    static const struct bos_longopt longopts[] = {
+        { "bytes", BOS_NO_ARG, 'b' },
+        { "kilo", BOS_NO_ARG, KILO },
+        { "mega", BOS_NO_ARG, MEGA },
+        { "giga", BOS_NO_ARG, GIGA },
+        { "tera", BOS_NO_ARG, TERA },
+        { "peta", BOS_NO_ARG, PETA },
+        { "kibi", BOS_NO_ARG, 'k' },
+        { "mebi", BOS_NO_ARG, 'm' },
+        { "gibi", BOS_NO_ARG, 'g' },
+        { "tebi", BOS_NO_ARG, TEBI },
+        { "pebi", BOS_NO_ARG, PEBI },
+        { "human", BOS_NO_ARG, 'h' },
+        { "si", BOS_NO_ARG, SI },
+        { "lohi", BOS_NO_ARG, 'l' },
+        { "line", BOS_NO_ARG, 'L' },
+        { "total", BOS_NO_ARG, 't' },
+        { "committed", BOS_NO_ARG, 'v' },
+        { "seconds", BOS_REQ_ARG, 's' },
+        { "count", BOS_REQ_ARG, 'c' },
+        { "wide", BOS_NO_ARG, 'w' },
+        { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "version", BOS_NO_ARG, 'V' },
+        { NULL, 0, 0 }
+    };
+    bos_getopt g;
     bf_unit u = BF_K;
-    int units = 0;
-    bf_lohi = bf_comm = 0;
-    int human = 0;
-    int si = 0;
-    int total = 0;
-    int wide = 0;
-    int line = 0;
-    int repeat = 0;
-    int count_set = 0;
+    int c, units = 0, human = 0, si = 0, total = 0, wide = 0, line = 0;
+    int repeat = 0, count_set = 0, wrong = 0;
     unsigned int count = 1;
     struct timespec seconds = { 1, 0 };
-    while (list && list->word->word[0] == '-') {
-        const char *w = list->word->word;
-        if (!strcmp (w, "--help")) { builtin_help (); return EXECUTION_SUCCESS; }
-        else if (!strcmp (w, "--version")) {
+
+    bf_lohi = bf_comm = 0;
+    bos_getopt_init (&g, "free", "bkmghlLtvs:c:wV", longopts, list);
+    g.no_hint = 1;
+    while (!wrong && (c = bos_getopt_next (&g)) != -1) {
+        if (c >= KILO && c <= PETA) si = 1;
+        switch (c) {
+        case 'b': wrong = bf_set_unit (&u, &units, BF_B); break;
+        case KILO:
+        case 'k': wrong = bf_set_unit (&u, &units, BF_K); break;
+        case MEGA:
+        case 'm': wrong = bf_set_unit (&u, &units, BF_M); break;
+        case GIGA:
+        case 'g': wrong = bf_set_unit (&u, &units, BF_G); break;
+        case TERA:
+        case TEBI: wrong = bf_set_unit (&u, &units, BF_T); break;
+        case PETA:
+        case PEBI: wrong = bf_set_unit (&u, &units, BF_P); break;
+        case 'h': human = 1; break;
+        case SI: si = 1; break;
+        case 'l': bf_lohi = 1; break;
+        case 'L': line = 1; break;
+        case 't': total = 1; break;
+        case 'v': bf_comm = 1; break;
+        case 'w': wide = 1; break;
+        case 's':
+            wrong = bf_seconds_arg (g.optarg, &seconds);
+            repeat = 1;
+            break;
+        case 'c':
+            wrong = bf_count_arg (g.optarg, &count);
+            repeat = count_set = 1;
+            break;
+        case BOS_OPT_HELP:
+            bos_getopt_free (&g);
+            if (!bos_gnu_help ("free")) builtin_help ();
+            return EXECUTION_SUCCESS;
+        case 'V':
+            bos_getopt_free (&g);
             puts ("free (bash-os) 1.0");
             return EXECUTION_SUCCESS;
+        default:
+            return bf_usage (&g);
         }
-        else if (!strcmp (w, "--si")) { si = 1; }
-        else if (!strcmp (w, "--human")) { human = 1; }
-        else if (!strcmp (w, "--bytes")) { if (bf_set_unit (&u, &units, BF_B) < 0) return EXECUTION_FAILURE; }
-        else if (!strcmp (w, "--kibi")) { if (bf_set_unit (&u, &units, BF_K) < 0) return EXECUTION_FAILURE; }
-        else if (!strcmp (w, "--mebi")) { if (bf_set_unit (&u, &units, BF_M) < 0) return EXECUTION_FAILURE; }
-        else if (!strcmp (w, "--gibi")) { if (bf_set_unit (&u, &units, BF_G) < 0) return EXECUTION_FAILURE; }
-        else if (!strcmp (w, "--total")) { total = 1; }
-        else if (!strcmp (w, "--wide")) { wide = 1; }
-        else if (!strcmp (w, "--line")) { line = 1; }
-        else if (!strcmp (w, "--kilo")) { if (bf_set_unit (&u, &units, BF_K) < 0) return EXECUTION_FAILURE; si = 1; }
-        else if (!strcmp (w, "--mega")) { if (bf_set_unit (&u, &units, BF_M) < 0) return EXECUTION_FAILURE; si = 1; }
-        else if (!strcmp (w, "--giga")) { if (bf_set_unit (&u, &units, BF_G) < 0) return EXECUTION_FAILURE; si = 1; }
-        else if (!strcmp (w, "--tera")) { if (bf_set_unit (&u, &units, BF_T) < 0) return EXECUTION_FAILURE; si = 1; }
-        else if (!strcmp (w, "--peta")) { if (bf_set_unit (&u, &units, BF_P) < 0) return EXECUTION_FAILURE; si = 1; }
-        else if (!strcmp (w, "--tebi")) { if (bf_set_unit (&u, &units, BF_T) < 0) return EXECUTION_FAILURE; }
-        else if (!strcmp (w, "--pebi")) { if (bf_set_unit (&u, &units, BF_P) < 0) return EXECUTION_FAILURE; }
-        else if (!strcmp (w, "--lohi")) { bf_lohi = 1; }
-        else if (!strcmp (w, "--committed")) { bf_comm = 1; }
-        else if (!strcmp (w, "-s") || !strcmp (w, "--seconds")) {
-            if (list->next == NULL) {
-                bf_missing_arg (w, 0);
-                return EXECUTION_FAILURE;
-            }
-            list = list->next;
-            if (bf_seconds_arg (list->word->word, &seconds) < 0)
-                return EXECUTION_FAILURE;
-            repeat = 1;
-        }
-        else if (!strcmp (w, "-c") || !strcmp (w, "--count")) {
-            if (list->next == NULL) {
-                bf_missing_arg (w, 0);
-                return EXECUTION_FAILURE;
-            }
-            list = list->next;
-            if (bf_count_arg (list->word->word, &count) < 0)
-                return EXECUTION_FAILURE;
-            repeat = 1;
-            count_set = 1;
-        }
-        else if (!strncmp (w, "-s", 2) && w[2] != '\0') {
-            if (bf_seconds_arg (w + 2, &seconds) < 0)
-                return EXECUTION_FAILURE;
-            repeat = 1;
-        }
-        else if (!strncmp (w, "--seconds=", 10)) {
-            if (bf_seconds_arg (w + 10, &seconds) < 0)
-                return EXECUTION_FAILURE;
-            repeat = 1;
-        }
-        else if (!strncmp (w, "-c", 2) && w[2] != '\0') {
-            if (bf_count_arg (w + 2, &count) < 0)
-                return EXECUTION_FAILURE;
-            repeat = 1;
-            count_set = 1;
-        }
-        else if (!strncmp (w, "--count=", 8)) {
-            if (bf_count_arg (w + 8, &count) < 0)
-                return EXECUTION_FAILURE;
-            repeat = 1;
-            count_set = 1;
-        }
-        else if (w[0] == '-' && w[1] != '-' && w[1] != '\0') {
-            for (size_t i = 1; w[i] != '\0'; i++) {
-                switch (w[i]) {
-                    case 'h': human = 1; break;
-                    case 'V':
-                        puts ("free (bash-os) 1.0");
-                        return EXECUTION_SUCCESS;
-                    case 'b': if (bf_set_unit (&u, &units, BF_B) < 0) return EXECUTION_FAILURE; break;
-                    case 'k': if (bf_set_unit (&u, &units, BF_K) < 0) return EXECUTION_FAILURE; break;
-                    case 'm': if (bf_set_unit (&u, &units, BF_M) < 0) return EXECUTION_FAILURE; break;
-                    case 'g': if (bf_set_unit (&u, &units, BF_G) < 0) return EXECUTION_FAILURE; break;
-                    case 't': total = 1; break;
-                    case 'w': wide = 1; break;
-                    case 'L': line = 1; break;
-                    case 'l': bf_lohi = 1; break;
-                    case 'v': bf_comm = 1; break;
-                    case 's':
-                        if (w[i + 1] != '\0') {
-                            if (bf_seconds_arg (w + i + 1, &seconds) < 0)
-                return EXECUTION_FAILURE;
-                        } else {
-                            if (list->next == NULL) {
-                                bf_missing_arg (NULL, 's');
-                                return EXECUTION_FAILURE;
-                            }
-                            list = list->next;
-                            if (bf_seconds_arg (list->word->word, &seconds) < 0)
-                return EXECUTION_FAILURE;
-                        }
-                        repeat = 1;
-                        i = strlen (w) - 1;
-                        break;
-                    case 'c':
-                        if (w[i + 1] != '\0') {
-                            if (bf_count_arg (w + i + 1, &count) < 0)
-                return EXECUTION_FAILURE;
-                        } else {
-                            if (list->next == NULL) {
-                                bf_missing_arg (NULL, 'c');
-                                return EXECUTION_FAILURE;
-                            }
-                            list = list->next;
-                            if (bf_count_arg (list->word->word, &count) < 0)
-                return EXECUTION_FAILURE;
-                        }
-                        repeat = 1;
-                        count_set = 1;
-                        i = strlen (w) - 1;
-                        break;
-                    default:
-                        bos_shim_procps_usage (w, w[i], "[options]", "1", "free");
-                        return EXECUTION_FAILURE;
-                }
-            }
-        }
-        else {
-            bos_shim_procps_usage (w, w[1], "[options]", "1", "free");
-            return EXECUTION_FAILURE;
-        }
-        list = list->next;
     }
-
-    if (list != NULL) {
-        bos_shim_procps_usage (NULL, 0, "[options]", "1", "free");
+    if (!wrong && g.noperands)
+        return bf_usage (&g);
+    bos_getopt_free (&g);
+    if (wrong)
         return EXECUTION_FAILURE;
-    }
 
     for (unsigned int i = 0; ; i++) {
         int rc = bf_print_snapshot (u, human, si, total, wide, line);

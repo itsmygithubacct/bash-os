@@ -21,6 +21,20 @@
       ],
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "tac",
+        "rm",
+        "mkdir",
+        "ln"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'tac --=x'\nt 'tac a -h'\nt 'tac -V a'\nt 'tac --bef=x a'\nt 'tac --sep a'\nt 'tac --separator'\nt 'tac -s'\nt 'tac a -bs b'\nt 'tac a --re --sep=[ab]'\nt 'tac --s= a'\nt 'tac -br -- a'\nt 'tac a nosuch'\nt 'tac -Y'\nt 'tac --nosuch'\nt 'POSIXLY_CORRECT=1 tac a -b'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
