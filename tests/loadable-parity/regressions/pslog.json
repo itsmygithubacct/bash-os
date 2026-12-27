@@ -11,6 +11,15 @@
   ],
   "cases": [
     {
+      "id": "invalid-zero",
+      "kind": "contract",
+      "purpose": "Reject zero and leading zeros before looking up a PID.",
+      "script": "for pid in 0 00 01 /proc/0; do\n    rc=0\n    pslog \"$pid\" >out 2>err || rc=$?\n    IFS= read -r msg <err\n    printf '%s %s\\n' \"$rc\" \"$msg\"\ndone",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "255 pslog: invalid process id: 0\n255 pslog: invalid process id: 00\n255 pslog: invalid process id: 01\n255 pslog: invalid process id: /proc/0\n"
+    },
+    {
       "id": "logs",
       "kind": "contract",
       "purpose": "Files whose names end in log.",

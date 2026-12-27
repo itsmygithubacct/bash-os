@@ -41,7 +41,7 @@ pslog_builtin (WORD_LIST *list)
         return sh_chkwrite (EXECUTION_SUCCESS);
     }
     pid = strncmp (word, "/proc/", 6) ? word : word + 6;
-    if (!*pid || pid[strspn (pid, "0123456789")] || strlen (pid) > 20) {
+    if (!*pid || *pid == '0' || pid[strspn (pid, "0123456789")] || strlen (pid) > 20) {
         fflush (stdout);
         fprintf (stderr, "pslog: invalid process id: %s\n\n", word);
         return pl_usage ();

@@ -99,8 +99,8 @@
     {
       "id": "usage-errors",
       "kind": "contract",
-      "purpose": "Missing --file path, unknown option and extra user operands fail before reading session data.",
-      "script": "for scenario in file option operands; do\n rc=0\n case $scenario in\n file) w --file || rc=$? ;;\n option) w --bad-option || rc=$? ;;\n operands) w alice bob || rc=$? ;;\n esac\n [[ $rc == 1 ]] || exit 90\ndone\nprintf 'usage statuses 1\\n'",
+      "purpose": "Check that bad options fail and extra user operands are accepted.",
+      "script": "for scenario in file option operands; do\n rc=0\n case $scenario in\n file) w --file || rc=$? ;;\n option) w --bad-option || rc=$? ;;\n operands) w -h first second || exit 90; continue ;;\n esac\n [[ $rc == 1 ]] || exit 90\ndone\nprintf 'usage statuses 1\\n'",
       "stdout": "usage statuses 1\n",
       "expected_status": 0,
       "stderr": "nonempty"
@@ -108,9 +108,9 @@
     {
       "id": "custom-help-version",
       "kind": "contract",
-      "purpose": "Help succeeds on stdout without consulting session data. The help/version identity is a bash-os contract, not GNU byte equality.",
+      "purpose": "Help succeeds on stdout without consulting session data. Compare the version with Debian 13.",
       "script": "w --help > help.txt\nh=$(<help.txt)\n[[ $h == *'Usage: w [-h|-H|--no-header] [-s] [-f] [--file FILE] [USER]'* && $h == *'--file FILE'* ]] || exit 90\nprintf 'help on stdout\\n'\nw --version",
-      "stdout": "help on stdout\nw 1.0 (bash-loadable)\n",
+      "stdout": "help on stdout\nw from procps-ng 4.0.4\n",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -145,7 +145,7 @@
       "script": ": > empty.utmp\nw -h -o -u -i -p --file empty.utmp; echo rc=$?\nw --old-style --no-current --ip-addr --pids -h --file empty.utmp; echo rc=$?\nw -V\nw -x 2>err || echo rc=$?\nhead -1 err",
       "expected_status": 0,
       "stderr": "empty",
-      "stdout": "rc=0\nrc=0\nw 1.0 (bash-loadable)\nrc=1\nw: invalid option -- 'x'\n"
+      "stdout": "rc=0\nrc=0\nw from procps-ng 4.0.4\nrc=1\nw: invalid option -- 'x'\n"
     }
   ]
 }

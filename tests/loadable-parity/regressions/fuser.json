@@ -12,6 +12,15 @@
   ],
   "cases": [
     {
+      "id": "missing-with-family-conflict",
+      "kind": "contract",
+      "purpose": "Diagnose the missing operand before conflicting network families.",
+      "script": "rc=0\nfuser -46 missing-file >out 2>err || rc=$?\necho \"$rc\"\n{ IFS= read -r first; IFS= read -r second; } <err\nprintf '%s\\n' \"$first\" \"$second\"",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "1\nSpecified filename missing-file does not exist.\nYou cannot search for only IPv4 and only IPv6 sockets at the same time\n"
+    },
+    {
       "id": "files",
       "kind": "contract",
       "purpose": "The processes of open files, current directories and silent use.",

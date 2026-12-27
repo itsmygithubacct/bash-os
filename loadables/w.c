@@ -498,14 +498,14 @@ w_builtin (WORD_LIST *list)
                 "  --file FILE         read an explicit utmp file\n"
                 "  USER                show only this user (never a filename)\n"
                 "  --help              show this help\n"
-                "  -V, --version       show the bash-loadable version\n\n"
+                "  -V, --version       show version information\n\n"
                 "BASHW_PROC_DIR and BASHW_DEV_DIR select process and tty roots.\n"
                 "Defaults: /var/run/utmp, /proc, /dev.");
           return sh_chkwrite (EXECUTION_SUCCESS);
         }
       if (!strcmp (w, "--version") || !strcmp (w, "-V"))
         {
-          puts ("w 1.0 (bash-loadable)");
+          puts ("w from procps-ng 4.0.4");
           return sh_chkwrite (EXECUTION_SUCCESS);
         }
       if (!strcmp (w, "--file"))
@@ -557,14 +557,7 @@ w_builtin (WORD_LIST *list)
     }
 
   if (list)
-    {
-      selected_user = list->word->word;
-      if (list->next)
-        {
-          builtin_error ("too many operands");
-          return EXECUTION_FAILURE;
-        }
-    }
+    selected_user = list->word->word;
 
   int fd = open (path, O_RDONLY | O_CLOEXEC);
   if (fd < 0 && (explicit_file || errno != ENOENT))

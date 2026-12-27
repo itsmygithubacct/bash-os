@@ -12,6 +12,15 @@
   ],
   "cases": [
     {
+      "id": "bad-sort-direction",
+      "kind": "contract",
+      "purpose": "Remove the direction prefix when reporting an unknown field.",
+      "script": "exec 2>&1\ntop -b -n 1 -o +bad || echo \"$?\"\ntop -b -n 1 -o -bad || echo \"$?\"",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "top: unrecognized field name 'bad'\n1\ntop: unrecognized field name 'bad'\n1\n"
+    },
+    {
       "id": "batch_layout",
       "kind": "contract",
       "purpose": "top -b -n 1 writes procps' summary lines, a blank line and the column header (guest compatibility pass 1).",

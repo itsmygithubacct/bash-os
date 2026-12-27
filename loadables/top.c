@@ -3241,7 +3241,7 @@ top_builtin (WORD_LIST *list)
             }
             case 'o':
                 if (btop_parse_sort (v, &btop_set.sort) < 0) {
-                    builtin_error ("unrecognized field name '%s'", v);
+                    builtin_error ("unrecognized field name '%s'", v + (*v == '+' || *v == '-'));
                     return EXECUTION_FAILURE;
                 }
                 break;

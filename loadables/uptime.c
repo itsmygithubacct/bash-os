@@ -145,7 +145,17 @@ uptime_builtin (WORD_LIST *list)
         if (!strcmp (w, "--")) { list = list->next; break; }
         if (w[1] == '-') {
             const char *n = w + 2;
-            size_t len = strlen (n);
+            size_t len = strcspn (n, "=");
+            if (n[len]) {
+                static const char *const opts[] = { "help", "version", "pretty", "since" };
+                for (size_t i = 0; len && i < sizeof opts / sizeof *opts; i++)
+                    if (!strncmp (n, opts[i], len)) {
+                        builtin_error ("option '--%s' doesn't allow an argument", opts[i]);
+                        bu_usage (stderr);
+                        return EXECUTION_FAILURE;
+                    }
+                bad = '-';
+            }
             if (len && !strncmp (n, "help", len)) { builtin_help (); return EXECUTION_SUCCESS; }
             else if (len && !strncmp (n, "version", len)) { puts ("uptime 1.0 (bash-loadable)"); return EXECUTION_SUCCESS; }
             else if (len && !strncmp (n, "pretty", len)) pretty = 1;

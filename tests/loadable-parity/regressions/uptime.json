@@ -9,6 +9,15 @@
   "exclusions": [],
   "cases": [
     {
+      "id": "option-with-value",
+      "kind": "contract",
+      "purpose": "Reject arguments to switches including short prefixes of long options.",
+      "script": "for arg in --pretty=1 --si=1 --help=1 --version=1; do\n    rc=0\n    uptime \"$arg\" >out 2>err || rc=$?\n    IFS= read -r msg <err\n    printf '%s %s\\n' \"$rc\" \"$msg\"\ndone",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "1 uptime: option '--pretty' doesn't allow an argument\n1 uptime: option '--since' doesn't allow an argument\n1 uptime: option '--help' doesn't allow an argument\n1 uptime: option '--version' doesn't allow an argument\n"
+    },
+    {
       "id": "pass8-unknown-long-option",
       "kind": "parity",
       "purpose": "G119: an unknown long option prints the procps usage on stderr, status 1. Only the diagnostic and the synopsis are compared: the option text is in bash-os's own words.",

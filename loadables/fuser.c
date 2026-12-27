@@ -754,8 +754,6 @@ fu_main (int argc, char **argv)
         fu_usage ("No process specification given");
     if (fu.silent && fu.all)
         fu_usage ("all option cannot be used with silent option.");
-    if (fu.v4 && fu.v6)
-        fu_usage ("You cannot search for only IPv4 and only IPv6 sockets at the same time");
     if (fu.silent)
         fu.verbose = fu.user = 0;
     for (size_t i = 0; i < fu_count; i++)
@@ -764,8 +762,10 @@ fu_main (int argc, char **argv)
     for (size_t i = 0; i < fu_count; i++)
         if (fu_names[i].space == FU_FILES)
             fu_file (&fu_names[i]);
-        else
+        else if (!(fu.v4 && fu.v6))
             fu_net (&fu_names[i]);
+    if (fu.v4 && fu.v6)
+        fu_usage ("You cannot search for only IPv4 and only IPv6 sockets at the same time");
     if (fu.verbose)
         fu_kernel ();
     fu_processes ();
