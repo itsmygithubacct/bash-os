@@ -15,7 +15,8 @@ All notable changes to bash-os are recorded here. Versions follow
   options of man-db's. `man`, `whatis` and `apropos` use the same path: they
   read all of `/etc/manpath.config`, honour `$MANPATH` with an empty entry,
   `$SYSTEM`, `-m` and `-C`, and stop at a line that is wrong.
-- `readelf`, `objdump` and `strip` are new commands for ELF files and archives.
+- `readelf`, `objdump`, `strip` and `addr2line` are new commands for ELF files
+  and archives; `addr2line` names the source line of an address.
   `objdump -d` knows the common x86 instructions; `strip` can also write a
   separate file with the debug data.
 - `ftp` and `tftp` are new commands for the older file transfer protocols, by
@@ -29,7 +30,10 @@ All notable changes to bash-os are recorded here. Versions follow
   sockets, also with TLS. `arping` is new and asks for neighbours by ARP.
 - `mkfs.vfat`, `mkfs.fat`, `mkdosfs`, `fsck.fat` and `fatlabel` are new commands
   that make, check and name FAT file systems.
-- `htop` is a new command that shows processes, processors and memory live.
+- `htop` is a new command that shows processes, processors and memory live, and
+  `sar` reports and records the activity of the system in the files of sysstat.
+- `tc` is a new command for the queues, classes and filters of network
+  interfaces.
 - `xgettext` is a new command that collects the texts for translation from
   source files, and `figlet` one that writes in large letters.
 - `fdisk` edits DOS and GPT disks in the dialog of Debian's, with its expert
