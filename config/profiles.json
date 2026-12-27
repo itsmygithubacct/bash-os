@@ -499,6 +499,7 @@
       "bashgettext",
       "gettext",
       "ngettext",
+      "xgettext",
       "envsubst",
       "gettext.sh",
       "dns",

@@ -680,6 +680,16 @@
     },
     {
       "loadables": [
+        "xgettext"
+      ],
+      "kind": "cli",
+      "packages": [
+        "gettext"
+      ],
+      "notes": "Compare extracted catalogs and diagnostics with deterministic output options."
+    },
+    {
+      "loadables": [
         "envsubst"
       ],
       "kind": "cli",

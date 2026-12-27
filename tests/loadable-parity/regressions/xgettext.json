@@ -1,0 +1,199 @@
+{
+  "version": 1,
+  "loadable": "xgettext",
+  "reference": "Debian 13 xgettext from gettext 0.23.1, with LC_ALL=C.",
+  "coverage": [
+    "Extract domains, contexts, plurals, joined literals and repeated source positions.",
+    "Scan quoted shell words, comments, command substitutions and eval_gettext arguments.",
+    "Check Python defaults, literal combinations, format flags and custom keyword shapes.",
+    "Preserve translator and extracted comments, translations, flags and plural indices.",
+    "Join an existing catalog, skip excluded IDs and gather files from a list.",
+    "Check strict and indented output, location controls, sorting and message wrapping.",
+    "Write properties and string tables with comments and escaped text.",
+    "Check literal extraction, format flags, trigraphs and custom arguments.",
+    "Check default domain, output directory, explicit filenames and empty catalogs.",
+    "Compare usage errors, missing inputs and message checks.",
+    "Reject a missing translation and duplicate message definitions.",
+    "Verify package metadata and plural headers, omitting the variable creation timestamp.",
+    "Check source encoding errors and octal escapes for UTF-8 text.",
+    "Check raw strings, include directives and Qt placeholders.",
+    "Exercise Java, JavaScript and desktop file detection.",
+    "Use a simple ITS selector and preserve paths for itstool.",
+    "Distinguish explicit format annotations and calls nested inside formatted output."
+  ],
+  "exclusions": [
+    "The header case replaces the creation timestamp with a constant."
+  ],
+  "cases": [
+    {
+      "id": "c-calls",
+      "kind": "contract",
+      "purpose": "Extract domains, contexts, plurals, joined literals and repeated source positions.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nrun() { xgettext \"$@\"; echo \"status $?\"; }\ncatout() { while IFS= read -r line; do printf '%s\\n' \"$line\"; done <\"$1\"; }\n\ncat >main.c <<'END'\n/* TRANSLATORS: Main screen */\ngettext(\"Top \" \"level\");\nprintf(gettext(\"Total %d\"), count);\ndgettext(domain, \"Other\");\ndngettext(domain, \"file\", \"files\", n);\npgettext(\"verb\", \"Open\");\nnpgettext(\"fruit\", \"apple\", \"apples\", n);\ngettext_noop(\"Top level\");\n_(\"custom\");\nEND\nrun -cTRANSLATORS: --omit-header -o- main.c\nrun -k -k_ --omit-header -o - main.c\n\ntrue\n",
+      "stdout": "#. TRANSLATORS: Main screen\n#: main.c:2 main.c:8\nmsgid \"Top level\"\nmsgstr \"\"\n\n#: main.c:3\n#, c-format\nmsgid \"Total %d\"\nmsgstr \"\"\n\n#: main.c:4\nmsgid \"Other\"\nmsgstr \"\"\n\n#: main.c:5\nmsgid \"file\"\nmsgid_plural \"files\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\n\n#: main.c:6\nmsgctxt \"verb\"\nmsgid \"Open\"\nmsgstr \"\"\n\n#: main.c:7\nmsgctxt \"fruit\"\nmsgid \"apple\"\nmsgid_plural \"apples\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\nstatus 0\n#: main.c:9\nmsgid \"custom\"\nmsgstr \"\"\nstatus 0\n"
+    },
+    {
+      "id": "sh-words",
+      "kind": "contract",
+      "purpose": "Scan quoted shell words, comments, command substitutions and eval_gettext arguments.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nrun() { xgettext \"$@\"; echo \"status $?\"; }\ncatout() { while IFS= read -r line; do printf '%s\\n' \"$line\"; done <\"$1\"; }\n\ncat >sample.sh <<'END'\n# UI label\ngettext 'Ready'\ngettext \"skip $value\"\necho \"$(gettext 'inside')\"\nngettext \"item\" \"items\" \"$count\"\neval_gettext 'Hi $name'\neval_npgettext 'verb' 'save $file' 'save $files' \"$n\"\ngettext -e 'two\\nlines'\nEND\nrun --language=Shell --add-comments --omit-header --output=- sample.sh\n\ntrue\n",
+      "stdout": "#. UI label\n#: sample.sh:2\nmsgid \"Ready\"\nmsgstr \"\"\n\n#: sample.sh:4\nmsgid \"inside\"\nmsgstr \"\"\n\n#: sample.sh:5\nmsgid \"item\"\nmsgid_plural \"items\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\n\n#: sample.sh:6\n#, sh-format\nmsgid \"Hi $name\"\nmsgstr \"\"\n\n#: sample.sh:7\n#, sh-format\nmsgctxt \"verb\"\nmsgid \"save $file\"\nmsgid_plural \"save $files\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\n\n#: sample.sh:8\nmsgid \"\"\n\"two\\n\"\n\"lines\"\nmsgstr \"\"\nstatus 0\n"
+    },
+    {
+      "id": "python-calls",
+      "kind": "contract",
+      "purpose": "Check Python defaults, literal combinations, format flags and custom keyword shapes.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nrun() { xgettext \"$@\"; echo \"status $?\"; }\ncatout() { while IFS= read -r line; do printf '%s\\n' \"$line\"; done <\"$1\"; }\n\ncat >sample.py <<'END'\n# TRANSLATORS: Greeting\n_(\"Hello {name}\")\ngettext('number %d')\nngettext(\"one\", \"many\", count)\n_(\"first \" + \"second\")\n_(r\"raw\\n\")\n_(\"\"\"two\nlines\"\"\")\ni18n.tr(\"place\", \"Home\")\n_(f\"skip {expr}\")\nEND\nrun --omit-header -c -ktr:1c,2 -o- sample.py\nrun --omit-header --no-location -LPython -o- - <<'END'\n_(\"hello\")\n_(\"hello\")\ndgettext('app', 'second')\nEND\n\ntrue\n",
+      "stdout": "#. TRANSLATORS: Greeting\n#: sample.py:2\n#, python-brace-format\nmsgid \"Hello {name}\"\nmsgstr \"\"\n\n#: sample.py:3\n#, python-format\nmsgid \"number %d\"\nmsgstr \"\"\n\n#: sample.py:4\nmsgid \"one\"\nmsgid_plural \"many\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\n\n#: sample.py:5\nmsgid \"first second\"\nmsgstr \"\"\n\n#: sample.py:6\nmsgid \"raw\\\\n\"\nmsgstr \"\"\n\n#: sample.py:7\nmsgid \"\"\n\"two\\n\"\n\"lines\"\nmsgstr \"\"\n\n#: sample.py:9\nmsgctxt \"place\"\nmsgid \"Home\"\nmsgstr \"\"\nstatus 0\nmsgid \"hello\"\nmsgstr \"\"\n\nmsgid \"second\"\nmsgstr \"\"\nstatus 0\n"
+    },
+    {
+      "id": "po-input",
+      "kind": "contract",
+      "purpose": "Preserve translator and extracted comments, translations, flags and plural indices.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nrun() { xgettext \"$@\"; echo \"status $?\"; }\ncatout() { while IFS= read -r line; do printf '%s\\n' \"$line\"; done <\"$1\"; }\n\ncat >src.po <<'END'\n# Keep\n#. Button\n#: menu.c:4\n#, fuzzy\nmsgctxt \"verb\"\nmsgid \"Open\"\nmsgstr \"Ouvrir\"\n\nmsgid \"book\"\nmsgid_plural \"books\"\nmsgstr[0] \"livre\"\nmsgstr[1] \"livres\"\nEND\nrun --omit-header -o- src.po\nrun --omit-header --no-location --indent -o- -LPO - <src.po\n\ntrue\n",
+      "stdout": "# Keep\n#. Button\n#: menu.c:4\n#, fuzzy\nmsgctxt \"verb\"\nmsgid \"Open\"\nmsgstr \"Ouvrir\"\n\nmsgid \"book\"\nmsgid_plural \"books\"\nmsgstr[0] \"livre\"\nmsgstr[1] \"livres\"\nstatus 0\n# Keep\n#. Button\n#, fuzzy\nmsgctxt \"verb\"\nmsgid   \"Open\"\nmsgstr  \"Ouvrir\"\n\nmsgid   \"book\"\nmsgid_plural    \"books\"\nmsgstr[0]       \"livre\"\nmsgstr[1]       \"livres\"\nstatus 0\n"
+    },
+    {
+      "id": "merge",
+      "kind": "contract",
+      "purpose": "Join an existing catalog, skip excluded IDs and gather files from a list.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nrun() { xgettext \"$@\"; echo \"status $?\"; }\ncatout() { while IFS= read -r line; do printf '%s\\n' \"$line\"; done <\"$1\"; }\n\nmkdir src\nprintf '%s\\n' 'gettext(\"known\"); gettext(\"skip\");' 'gettext(\"new\");' >src/test.c\nprintf '%s\\n' 'gettext(\"new\");' >src/more.c\nprintf '%s\\n' 'test.c' '# ignored' 'more.c' >list\nprintf '%s\\n' 'msgid \"skip\"' 'msgstr \"\"' >exclude.po\nprintf '%s\\n' '# Keep' 'msgid \"known\"' 'msgstr \"saved\"' >out.po\nrun --omit-header -j -o out.po -x exclude.po -Dsrc -f list -mPRE -MEND\ncatout out.po\n\ntrue\n",
+      "stdout": "status 0\n# Keep\n#: test.c:1\nmsgid \"known\"\nmsgstr \"saved\"\n\n#: test.c:2 more.c:1\nmsgid \"new\"\nmsgstr \"PREnewEND\"\n"
+    },
+    {
+      "id": "layout",
+      "kind": "contract",
+      "purpose": "Check strict and indented output, location controls, sorting and message wrapping.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nrun() { xgettext \"$@\"; echo \"status $?\"; }\ncatout() { while IFS= read -r line; do printf '%s\\n' \"$line\"; done <\"$1\"; }\n\nprintf '%s\\n' 'gettext(\"zulu\");' 'gettext(\"alpha beta gamma delta epsilon\");' 'gettext(\"zulu\");' >z.c\nprintf '%s\\n' 'gettext(\"zulu\");' 'gettext(\"other\");' >a.c\nrun -o- --omit-header -F --strict -w24 z.c a.c\nrun -o- --omit-header -si --no-wrap --add-location=file -m z.c a.c\nrun -o- --omit-header --no-location --msgstr-prefix='[' --msgstr-suffix=']' z.c\n\ntrue\n",
+      "stdout": "# File: a.c, line: 1\n# File: z.c, line: 1\n# File: z.c, line: 3\nmsgid \"zulu\"\nmsgstr \"\"\n#\n# File: a.c, line: 2\nmsgid \"other\"\nmsgstr \"\"\n#\n# File: z.c, line: 2\nmsgid \"\"\n\"alpha beta gamma \"\n\"delta epsilon\"\nmsgstr \"\"\nstatus 0\nxgettext: The option '--sort-output' is deprecated.\n#: z.c\nmsgid   \"alpha beta gamma delta epsilon\"\nmsgstr  \"alpha beta gamma delta epsilon\"\n\n#: a.c\nmsgid   \"other\"\nmsgstr  \"other\"\n\n#: z.c a.c\nmsgid   \"zulu\"\nmsgstr  \"zulu\"\nstatus 0\nmsgid \"zulu\"\nmsgstr \"[zulu]\"\n\nmsgid \"alpha beta gamma delta epsilon\"\nmsgstr \"[alpha beta gamma delta epsilon]\"\nstatus 0\n"
+    },
+    {
+      "id": "other-outputs",
+      "kind": "contract",
+      "purpose": "Write properties and string tables with comments and escaped text.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nrun() { xgettext \"$@\"; echo \"status $?\"; }\ncatout() { while IFS= read -r line; do printf '%s\\n' \"$line\"; done <\"$1\"; }\n\nprintf '%s\\n' '// Heading' 'gettext(\"Hello %s\");' 'gettext(\"A = B\");' 'gettext(\"first\\nsecond\");' >a.c\nrun -o- --omit-header --properties-output -c a.c\nrun -o- --omit-header --stringtable-output -c a.c\nrun -o- --omit-header --properties-output -m a.c\nprintf '%s\\n' 'ngettext(\"day\",\"days\",n);' >plural.c\nrun -o- --omit-header --stringtable-output plural.c\n\ntrue\n",
+      "stdout": "#. Heading\n#: a.c:2\n#, c-format\n!Hello\\ %s=\n\n#: a.c:3\n!A\\ \\=\\ B=\n\n#: a.c:4\n!first\\nsecond=\nstatus 0\n/* Comment: Heading */\n/* File: a.c:2 */\n/* Flag: untranslated */\n/* Flag: c-format */\n\"Hello %s\" = \"Hello %s\";\n\n/* File: a.c:3 */\n/* Flag: untranslated */\n\"A = B\" = \"A = B\";\n\n/* File: a.c:4 */\n/* Flag: untranslated */\n\"first\\nsecond\" = \"first\\nsecond\";\nstatus 0\n#: a.c:2\n#, c-format\nHello\\ %s=Hello %s\n\n#: a.c:3\nA\\ \\=\\ B=A \\= B\n\n#: a.c:4\nfirst\\nsecond=first\\nsecond\nstatus 0\nplural.c:1: message catalog has plural form translations, but the output format does not support them.\nstatus 1\n"
+    },
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Check literal extraction, format flags, trigraphs and custom arguments.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nrun() { xgettext \"$@\"; echo \"status $?\"; }\ncatout() { while IFS= read -r line; do printf '%s\\n' \"$line\"; done <\"$1\"; }\n\nprintf '%s\\n' 'const char *s = \"plain\";' 'tr(\"ctx\", \"one\", \"many\");' 'gettext(\"hello %s\");' 'gettext(\"line??/n\");' >a.c\nrun --omit-header -aT -o- --debug a.c\nrun --omit-header --keyword=tr:1c,2,3 --flag=gettext:1:no-c-format -o- a.c\nrun --omit-header -LC --no-location -o- - <<'END'\ngettext(\"joined \" \"literal\");\nEND\n\ntrue\n",
+      "stdout": "#: a.c:1\nmsgid \"plain\"\nmsgstr \"\"\n\n#: a.c:2\nmsgid \"ctx\"\nmsgstr \"\"\n\n#: a.c:2\nmsgid \"one\"\nmsgstr \"\"\n\n#: a.c:2\nmsgid \"many\"\nmsgstr \"\"\n\n#: a.c:3\n#, possible-c-format\nmsgid \"hello %s\"\nmsgstr \"\"\n\n#: a.c:4\nmsgid \"line\\n\"\nmsgstr \"\"\nstatus 0\n#: a.c:2\nmsgctxt \"ctx\"\nmsgid \"one\"\nmsgid_plural \"many\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\n\n#: a.c:3\n#, no-c-format\nmsgid \"hello %s\"\nmsgstr \"\"\n\n#: a.c:4\n#, no-c-format\nmsgid \"line??/n\"\nmsgstr \"\"\nstatus 0\nmsgid \"joined literal\"\nmsgstr \"\"\nstatus 0\n"
+    },
+    {
+      "id": "paths",
+      "kind": "contract",
+      "purpose": "Check default domain, output directory, explicit filenames and empty catalogs.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nrun() { xgettext \"$@\"; echo \"status $?\"; }\ncatout() { while IFS= read -r line; do printf '%s\\n' \"$line\"; done <\"$1\"; }\n\nmkdir dest\nprintf '%s\\n' 'gettext(\"hello\");' >main.c\nrun --omit-header -d words -p dest main.c\ncatout dest/words.po\nrun --omit-header -o words.pot main.c\nrun --omit-header -o- ./main.c main.c\ncatout words.pot\n: >empty.c\nrun --omit-header -o skipped.po empty.c\n[[ -e skipped.po ]] || echo skipped\nrun --force-po --omit-header -o empty.po empty.c\n[[ -f empty.po && ! -s empty.po ]] && echo empty\n\ntrue\n",
+      "stdout": "status 0\n#: main.c:1\nmsgid \"hello\"\nmsgstr \"\"\nstatus 0\n#: main.c:1 main.c:1\nmsgid \"hello\"\nmsgstr \"\"\nstatus 0\n#: main.c:1\nmsgid \"hello\"\nmsgstr \"\"\nstatus 0\nskipped\nstatus 0\nempty\n"
+    },
+    {
+      "id": "diagnostics",
+      "kind": "contract",
+      "purpose": "Compare usage errors, missing inputs and message checks.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nrun() { xgettext \"$@\"; echo \"status $?\"; }\ncatout() { while IFS= read -r line; do printf '%s\\n' \"$line\"; done <\"$1\"; }\n\nrun\nrun --not-an-option\nrun -Q\nrun -L\nrun -sF no.c\nrun -k no.c\nrun -LUnknown no.c\nrun --check=unknown no.c\nrun --color=bad no.c\nrun --add-location=bad no.c\nrun --flag=bad no.c\nrun -x missing.po no.c\nrun missing.c\nprintf '%s\\n' 'gettext(\"Wait...\");' >test.c\nrun --check=ellipsis-unicode --omit-header -o- test.c\n\ntrue\n",
+      "stdout": "xgettext: no input file given\nTry 'xgettext --help' for more information.\nstatus 1\nxgettext: unrecognized option '--not-an-option'\nTry 'xgettext --help' for more information.\nstatus 1\nxgettext: invalid option -- 'Q'\nTry 'xgettext --help' for more information.\nstatus 1\nxgettext: option requires an argument -- 'L'\nTry 'xgettext --help' for more information.\nstatus 1\nxgettext: --sort-output and --sort-by-file are mutually exclusive\nstatus 1\nxgettext: xgettext cannot work without keywords to look for\nTry 'xgettext --help' for more information.\nstatus 1\nxgettext: language 'Unknown' unknown\nstatus 1\nxgettext: syntax check 'unknown' unknown\nstatus 1\ninvalid --color argument: bad\nTry 'xgettext --help' for more information.\nstatus 1\ninvalid --add-location argument: bad\nTry 'xgettext --help' for more information.\nstatus 1\nxgettext: A --flag argument doesn't have the <keyword>:<argnum>:[pass-]<flag> syntax: bad\nstatus 1\nxgettext: error while opening \"missing.po\" for reading: No such file or directory\nstatus 1\nxgettext: error while opening \"missing.c\" for reading: No such file or directory\nstatus 1\ntest.c:1: ASCII ellipsis ('...') instead of Unicode\nxgettext: found 1 fatal error\nstatus 1\n"
+    },
+    {
+      "id": "bad-po",
+      "kind": "contract",
+      "purpose": "Reject a missing translation and duplicate message definitions.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nrun() { xgettext \"$@\"; echo \"status $?\"; }\ncatout() { while IFS= read -r line; do printf '%s\\n' \"$line\"; done <\"$1\"; }\n\nrun --omit-header -LPO -o- - <<'END'\nmsgid \"missing\"\nEND\nrun --omit-header -LPO -o- - <<'END'\nmsgid \"duplicate\"\nmsgstr \"first\"\nmsgid \"duplicate\"\nmsgstr \"second\"\nEND\n\ntrue\n",
+      "stdout": "standard input:1: missing 'msgstr' section\nxgettext: found 1 fatal error\nstatus 1\nstandard input:3: duplicate message definition...\nstandard input:2: ...this is the location of the first definition\nxgettext: found 1 fatal error\nstatus 1\n"
+    },
+    {
+      "id": "header",
+      "kind": "contract",
+      "purpose": "Verify package metadata and plural headers, omitting the variable creation timestamp.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nrun() { xgettext \"$@\"; echo \"status $?\"; }\ncatout() { while IFS= read -r line; do printf '%s\\n' \"$line\"; done <\"$1\"; }\n\nprintf '%s\\n' 'ngettext(\"one\", \"many\", n);' >n.c\nrun --package-name=Sample --package-version=2 --copyright-holder=Team --msgid-bugs-address=bugs -o- n.c |\nwhile IFS= read -r line; do\n  case $line in *POT-Creation-Date*) echo creation-date ;; *) printf '%s\\n' \"$line\" ;; esac\ndone\n\ntrue\n",
+      "stdout": "# SOME DESCRIPTIVE TITLE.\n# Copyright (C) YEAR Team\n# This file is distributed under the same license as the Sample package.\n# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.\n#\n#, fuzzy\nmsgid \"\"\nmsgstr \"\"\n\"Project-Id-Version: Sample 2\\n\"\n\"Report-Msgid-Bugs-To: bugs\\n\"\ncreation-date\n\"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\\n\"\n\"Last-Translator: FULL NAME <EMAIL@ADDRESS>\\n\"\n\"Language-Team: LANGUAGE <LL@li.org>\\n\"\n\"Language: \\n\"\n\"MIME-Version: 1.0\\n\"\n\"Content-Type: text/plain; charset=CHARSET\\n\"\n\"Content-Transfer-Encoding: 8bit\\n\"\n\"Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\\n\"\n\n#: n.c:1\nmsgid \"one\"\nmsgid_plural \"many\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\nstatus 0\n"
+    },
+    {
+      "id": "encoding",
+      "kind": "contract",
+      "purpose": "Check source encoding errors and octal escapes for UTF-8 text.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nrun() { xgettext \"$@\"; echo \"status $?\"; }\ncatout() { while IFS= read -r line; do printf '%s\\n' \"$line\"; done <\"$1\"; }\n\nprintf 'gettext(\"caf\\303\\251\");\\n' >u.c\nrun --omit-header -o- u.c\nrun --omit-header -E --from-code=UTF-8 -o- u.c\nprintf 'gettext(\"caf\\351\");\\n' >l.c\nrun --omit-header -E --from-code=ISO-8859-1 -o- l.c\nrun --omit-header --from-code=UTF-8 -o- l.c\n\ntrue\n",
+      "stdout": "xgettext: Non-ASCII string at u.c:1.\n          Please specify the source encoding through --from-code.\nstatus 1\n#: u.c:1\nu.c:1: warning: The following msgid contains non-ASCII characters.\n                This will cause problems to translators who use a character encoding\n                different from yours. Consider using a pure ASCII msgid instead.\n                café\nmsgid \"caf\\303\\251\"\nmsgstr \"\"\nstatus 0\n#: l.c:1\nl.c:1: warning: The following msgid contains non-ASCII characters.\n                This will cause problems to translators who use a character encoding\n                different from yours. Consider using a pure ASCII msgid instead.\n                café\nmsgid \"caf\\303\\251\"\nmsgstr \"\"\nstatus 0\nxgettext: String at l.c:1 is not UTF-8 encoded.\n          Please specify the source encoding through --from-code.\nstatus 1\n"
+    },
+    {
+      "id": "cpp",
+      "kind": "contract",
+      "purpose": "Check raw strings, include directives and Qt placeholders.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nrun() { xgettext \"$@\"; echo \"status $?\"; }\ncatout() { while IFS= read -r line; do printf '%s\\n' \"$line\"; done <\"$1\"; }\n\nprintf '%s\\n' '#include \"skip.h\"' 'gettext(R\"(raw\\ntext)\");' 'gettext(\"part %1\");' 'const char *s = \"more\";' >test.cpp\nrun --omit-header --qt -Ca -o- test.cpp\nrun --omit-header --qt --kde -C -o- test.cpp\n\ntrue\n",
+      "stdout": "#: test.cpp:2\nmsgid \"raw\\\\ntext\"\nmsgstr \"\"\n\n#: test.cpp:3\n#, qt-format\nmsgid \"part %1\"\nmsgstr \"\"\n\n#: test.cpp:4\nmsgid \"more\"\nmsgstr \"\"\nstatus 0\nxgettext: --qt and --kde are mutually exclusive\nstatus 1\n"
+    },
+    {
+      "id": "other-scanners",
+      "kind": "contract",
+      "purpose": "Exercise Java, JavaScript and desktop file detection.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nrun() { xgettext \"$@\"; echo \"status $?\"; }\ncatout() { while IFS= read -r line; do printf '%s\\n' \"$line\"; done <\"$1\"; }\n\nprintf '%s\\n' 'resource.getString(\"Hello {0}\");' 'gettext(\"value %s\");' >item.java\nprintf '%s\\n' '_(\"Hello\"); gettext(\"Hi %s\");' >item.js\nprintf '%s\\n' '[Desktop Entry]' 'Name=Entry' 'Comment=Description' 'Name[fr]=Other' 'Icon=app' >item.desktop\nrun --omit-header -o- item.java item.js item.desktop\n\ntrue\n",
+      "stdout": "#: item.java:1\n#, java-format\nmsgid \"Hello {0}\"\nmsgstr \"\"\n\n#: item.java:2\n#, java-printf-format\nmsgid \"value %s\"\nmsgstr \"\"\n\n#: item.js:1\nmsgid \"Hello\"\nmsgstr \"\"\n\n#: item.js:1\n#, javascript-format\nmsgid \"Hi %s\"\nmsgstr \"\"\n\n#: item.desktop:2\nmsgid \"Entry\"\nmsgstr \"\"\n\n#: item.desktop:3\nmsgid \"Description\"\nmsgstr \"\"\nstatus 0\n"
+    },
+    {
+      "id": "xml-rules",
+      "kind": "contract",
+      "purpose": "Use a simple ITS selector and preserve paths for itstool.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nrun() { xgettext \"$@\"; echo \"status $?\"; }\ncatout() { while IFS= read -r line; do printf '%s\\n' \"$line\"; done <\"$1\"; }\n\ncat >rule.its <<'END'\n<its:rules xmlns:its=\"http://www.w3.org/2005/11/its\" version=\"2.0\">\n <its:translateRule selector=\"/*\" translate=\"no\"/>\n <its:translateRule selector=\"//label\" translate=\"yes\"/>\n</its:rules>\nEND\nprintf '%s\\n' '<root><label>Open &amp; Close</label><other>skip</other></root>' >menu.xml\nrun --omit-header --its=rule.its --itstool -o- menu.xml\n\ntrue\n",
+      "stdout": "#. (itstool) path: root/label\n#: menu.xml:1\nmsgid \"Open & Close\"\nmsgstr \"\"\nstatus 0\n"
+    },
+    {
+      "id": "flags",
+      "kind": "contract",
+      "purpose": "Distinguish explicit format annotations and calls nested inside formatted output.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nrun() { xgettext \"$@\"; echo \"status $?\"; }\ncatout() { while IFS= read -r line; do printf '%s\\n' \"$line\"; done <\"$1\"; }\n\ncat >flags.c <<'END'\n/* xgettext:no-c-format */\ngettext(\"literal %s\");\nfprintf(stderr, gettext(\"Message\"));\ngettext(\"More %d\");\nEND\nrun --omit-header --debug -o- flags.c\n\ntrue\n",
+      "stdout": "#: flags.c:2\n#, no-c-format\nmsgid \"literal %s\"\nmsgstr \"\"\n\n#: flags.c:3\n#, c-format\nmsgid \"Message\"\nmsgstr \"\"\n\n#: flags.c:4\n#, possible-c-format\nmsgid \"More %d\"\nmsgstr \"\"\nstatus 0\n"
+    }
+  ]
+}

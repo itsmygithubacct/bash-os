@@ -257,6 +257,7 @@ getent
 gettext
 git
 ngettext
+xgettext
 envsubst
 gettext.sh
 dircolors
