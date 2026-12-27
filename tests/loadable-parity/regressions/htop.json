@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "loadable": "htop",
+  "reference": "Debian 13 htop 3.4.1, recorded in the reference container.",
+  "coverage": [
+    "Options, diagnostics, version, sort keys, terminal selection."
+  ],
+  "exclusions": [
+    "Live values and interactive views are checked separately in tests/htop-pty.sh. Help descriptions are original."
+  ],
+  "cases": [
+    {
+      "id": "version",
+      "kind": "contract",
+      "purpose": "Check early version exits, including clusters and prefixes.",
+      "script": "export LC_ALL=C\nunset TERM\nt () { htop \"$@\" 2>&1 && echo rc=0 || echo \"rc=$?\"; }\nt -V\nt --version\nt --ver\nt -CMUtV\nt -u -V\nt -H -V\nt file -V\n",
+      "expected_status": 0,
+      "stdout": "htop 3.4.1\nrc=0\nhtop 3.4.1\nrc=0\nhtop 3.4.1\nrc=0\nhtop 3.4.1\nrc=0\nhtop 3.4.1\nrc=0\nhtop 3.4.1\nrc=0\nhtop 3.4.1\nrc=0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Report invalid, ambiguous and incomplete options.",
+      "script": "export LC_ALL=C\nunset TERM\nt () { htop \"$@\" 2>&1 && echo rc=0 || echo \"rc=$?\"; }\nt -b\nt -v\nt -?\nt --bogus\nt --drop-capabilities\nt --no\nt --h\nt --version=x\nt --tree=1\nt --no-colour=x\nt -d\nt -F\nt -p\nt -n\nt -s\nt --delay\nt --filter\nt --max\nt --pid\nt --sort-key\n",
+      "expected_status": 0,
+      "stdout": "htop: invalid option -- 'b'\nrc=1\nhtop: invalid option -- 'v'\nrc=1\nhtop: invalid option -- '?'\nrc=1\nhtop: unrecognized option '--bogus'\nrc=1\nhtop: unrecognized option '--drop-capabilities'\nrc=1\nhtop: option '--no' is ambiguous; possibilities: '--no-color' '--no-mouse' '--no-unicode'\nrc=1\nhtop: option '--h' is ambiguous; possibilities: '--help' '--highlight-changes'\nrc=1\nhtop: option '--version' doesn't allow an argument\nrc=1\nhtop: option '--tree' doesn't allow an argument\nrc=1\nhtop: option '--no-colour' doesn't allow an argument\nrc=1\nhtop: option requires an argument -- 'd'\nrc=1\nhtop: option requires an argument -- 'F'\nrc=1\nhtop: option requires an argument -- 'p'\nrc=1\nhtop: option requires an argument -- 'n'\nrc=1\nhtop: option requires an argument -- 's'\nrc=1\nhtop: option '--delay' requires an argument\nrc=1\nhtop: option '--filter' requires an argument\nrc=1\nhtop: option '--max-iterations' requires an argument\nrc=1\nhtop: option '--pid' requires an argument\nrc=1\nhtop: option '--sort-key' requires an argument\nrc=1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "values",
+      "kind": "contract",
+      "purpose": "Validate delays, users, iterations and case-sensitive columns.",
+      "script": "export LC_ALL=C\nunset TERM\nt () { htop \"$@\" 2>&1 && echo rc=0 || echo \"rc=$?\"; }\nt -n0\nt -n -4\nt --max-iterations=none\nt -d .3\nt --delay=bad\nt -Hbad\nt --highlight-changes=x\nt -u htop_nonexistent_user_12345\nt --user=123x\nt -s pid\nt -s CPU%\nt --sort-key=COMMAND\nt -s ''\n",
+      "expected_status": 0,
+      "stdout": "Error: maximum iteration count must be positive.\nrc=1\nError: maximum iteration count must be positive.\nrc=1\nError: invalid maximum iteration count \"none\".\nrc=1\nError: invalid delay value \".3\".\nrc=1\nError: invalid delay value \"bad\".\nrc=1\nError: invalid highlight delay value \"bad\".\nrc=1\nError: invalid highlight delay value \"x\".\nrc=1\nError: invalid user \"htop_nonexistent_user_12345\".\nrc=1\nError: invalid user \"123x\".\nrc=1\nError: invalid column \"pid\".\nrc=1\nError: invalid column \"CPU%\".\nrc=1\nError: invalid column \"COMMAND\".\nrc=1\nError: invalid column \"\".\nrc=1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "operands",
+      "kind": "contract",
+      "purpose": "Reject extra arguments in order.",
+      "script": "export LC_ALL=C\nunset TERM\nt () { htop \"$@\" 2>&1 && echo rc=0 || echo \"rc=$?\"; }\nt abc\nt one two three\nt -C one -M two\nt -- --help -V\nt -\nt -n1 file\n",
+      "expected_status": 0,
+      "stdout": "Error: unsupported non-option ARGV-elements: abc\nrc=1\nError: unsupported non-option ARGV-elements: one two three\nrc=1\nError: unsupported non-option ARGV-elements: one two\nrc=1\nError: unsupported non-option ARGV-elements: --help -V\nrc=1\nError: unsupported non-option ARGV-elements: -\nrc=1\nError: unsupported non-option ARGV-elements: file\nrc=1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "terminal",
+      "kind": "contract",
+      "purpose": "Check valid option forms before the missing terminal diagnostic.",
+      "script": "export LC_ALL=C\nunset TERM\nt () { htop \"$@\" 2>&1 && echo rc=0 || echo \"rc=$?\"; }\nt \nt -CMUt -n1\nt -n1x -d2.5\nt --no-colour --no-mouse --no-unicode --tree --readonly\nt --filter=foo --pid=1,2 --sort-key=PID\nt --user=0 --highlight-changes=3\nt -H 2 -u 0 -p1,2 -F foo\nt -p bad -s Command\nt --user --highlight-changes\nt -s PERCENT_CPU\nt -s PERCENT_MEM\nt -s TIME\nt -s M_RESIDENT\nt -s IO_RATE\nt -s COMM\n",
+      "expected_status": 0,
+      "stdout": "Error opening terminal: unknown.\nrc=1\nError opening terminal: unknown.\nrc=1\nError opening terminal: unknown.\nrc=1\nError opening terminal: unknown.\nrc=1\nError opening terminal: unknown.\nrc=1\nError opening terminal: unknown.\nrc=1\nError opening terminal: unknown.\nrc=1\nError opening terminal: unknown.\nrc=1\nError opening terminal: unknown.\nrc=1\nError opening terminal: unknown.\nrc=1\nError opening terminal: unknown.\nrc=1\nError opening terminal: unknown.\nrc=1\nError opening terminal: unknown.\nrc=1\nError opening terminal: unknown.\nrc=1\nError opening terminal: unknown.\nrc=1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "columns",
+      "kind": "contract",
+      "purpose": "List all supported sort keys in display order.",
+      "script": "export LC_ALL=C\nunset TERM\nhtop --sort-key=help | while read -r name rest; do echo \"$name\"; done\n",
+      "expected_status": 0,
+      "stdout": "PID\nCommand\nSTATE\nPPID\nPGRP\nSESSION\nTTY\nTPGID\nMINFLT\nCMINFLT\nMAJFLT\nCMAJFLT\nUTIME\nSTIME\nCUTIME\nCSTIME\nPRIORITY\nNICE\nSTARTTIME\nPROCESSOR\nM_VIRT\nM_RESIDENT\nM_SHARE\nM_TRS\nM_DRS\nM_LRS\nST_UID\nPERCENT_CPU\nPERCENT_MEM\nUSER\nTIME\nNLWP\nTGID\nPERCENT_NORM_CPU\nELAPSED\nSCHEDULERPOLICY\nCTID\nVPID\nVXID\nRCHAR\nWCHAR\nSYSCR\nSYSCW\nRBYTES\nWBYTES\nCNCLWB\nIO_READ_RATE\nIO_WRITE_RATE\nIO_RATE\nCGROUP\nOOM\nIO_PRIORITY\nPERCENT_CPU_DELAY\nPERCENT_IO_DELAY\nPERCENT_SWAP_DELAY\nM_PSS\nM_SWAP\nM_PSSWP\nCTXT\nSECATTR\nCOMM\nEXE\nCWD\nAUTOGROUP_ID\nAUTOGROUP_NICE\nCCGROUP\nCONTAINER\nM_PRIV\nGPU_TIME\nGPU_PERCENT\nISCONTAINER\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "help",
+      "kind": "contract",
+      "purpose": "Identify help by its version and option names.",
+      "script": "export LC_ALL=C\nunset TERM\nfor opt in -h --help; do\n  text=$(htop \"$opt\") || exit 1\n  echo \"${text%%$'\\n'*}\"\n  for name in no-color delay filter help highlight-changes no-mouse max-iterations pid readonly sort-key tree user no-unicode version; do\n    [[ $text == *\"--$name\"* ]] && echo \"$name\"\n  done\ndone\n",
+      "expected_status": 0,
+      "stdout": "htop 3.4.1\nno-color\ndelay\nfilter\nhelp\nhighlight-changes\nno-mouse\nmax-iterations\npid\nreadonly\nsort-key\ntree\nuser\nno-unicode\nversion\nhtop 3.4.1\nno-color\ndelay\nfilter\nhelp\nhighlight-changes\nno-mouse\nmax-iterations\npid\nreadonly\nsort-key\ntree\nuser\nno-unicode\nversion\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "unknown_term",
+      "kind": "contract",
+      "purpose": "Report an unavailable terminal by name.",
+      "script": "export LC_ALL=C\nexport TERM=htop-nonexistent\nt () { htop \"$@\" 2>&1 && echo rc=0 || echo \"rc=$?\"; }\nt -n1\n",
+      "expected_status": 0,
+      "stdout": "Error opening terminal: htop-nonexistent.\nrc=1\n",
+      "stderr": "empty"
+    }
+  ]
+}

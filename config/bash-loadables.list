@@ -627,6 +627,7 @@ sensible-browser|sensible-browser [URL]...
 lessecho|lessecho [-ox] [-cx] [-pn] [-dn] [-mx] [-nn] [-ex] [-fn] [-a] file ...
 lesskey|lesskey [-o output] [--] [input]
 top|top
+htop|htop [-CMUt] [-d DELAY] [-F FILTER] [-H[DELAY]] [-n NUMBER] [-p PID,...] [-s COLUMN] [-u[USER]] [--readonly]
 slabtop|slabtop [-d SEC] [-o] [-s CHAR] [-h|-V]
 ncdu|ncdu [-aeptx] [--exclude PAT] [-X FILE] [-o FILE] [-f FILE | PATH]
 tui|tui

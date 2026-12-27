@@ -628,6 +628,7 @@
       "lessfile",
       "zstdless",
       "top",
+      "htop",
       "slabtop",
       "ncdu",
       "tui",

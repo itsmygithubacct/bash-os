@@ -312,6 +312,7 @@ dnsdomainname
 domainname
 nisdomainname
 ypdomainname
+htop
 hwclock
 iconv
 id

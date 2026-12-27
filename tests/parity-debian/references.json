@@ -207,6 +207,16 @@
     },
     {
       "loadables": [
+        "htop"
+      ],
+      "kind": "cli",
+      "packages": [
+        "htop"
+      ],
+      "notes": "Use a pseudo-terminal for interactive process views."
+    },
+    {
+      "loadables": [
         "killall"
       ],
       "kind": "cli",
