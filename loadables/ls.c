@@ -67,6 +67,7 @@
 #include <wctype.h>
 
 #include "loadables.h"
+#include "birth-time.h"
 #include "zone-display.h"
 #include "digit-group.h"
 #include "shim-prog-name.h"
@@ -476,42 +477,6 @@ bl_lookup_gid (ls_idcache *c, gid_t g)
     if (gr) snprintf (scratch, sizeof scratch, "%s", gr->gr_name);
     else    snprintf (scratch, sizeof scratch, "%ju", (uintmax_t) g);
     return scratch;
-}
-
-/* ---------------- statx for birth time ---------------- */
-
-struct bl_statx_timestamp { int64_t tv_sec; uint32_t tv_nsec; int32_t pad; };
-struct bl_statx
-{
-    uint32_t stx_mask; uint32_t stx_blksize; uint64_t stx_attributes;
-    uint32_t stx_nlink; uint32_t stx_uid; uint32_t stx_gid; uint16_t stx_mode;
-    uint16_t pad1; uint64_t stx_ino; uint64_t stx_size; uint64_t stx_blocks;
-    uint64_t stx_attributes_mask;
-    struct bl_statx_timestamp stx_atime, stx_btime, stx_ctime, stx_mtime;
-    uint32_t stx_rdev_major, stx_rdev_minor, stx_dev_major, stx_dev_minor;
-    uint64_t stx_mnt_id;
-    uint64_t spare[13];
-};
-#define BL_STATX_BTIME 0x00000800U
-
-static struct timespec
-bl_get_btime (const char *path, int follow)
-{
-    struct timespec ts = { -1, -1 };
-#ifdef SYS_statx
-    struct bl_statx stx;
-    memset (&stx, 0, sizeof stx);
-    int flags = follow ? 0 : AT_SYMLINK_NOFOLLOW;
-    if (syscall (SYS_statx, AT_FDCWD, path, flags, BL_STATX_BTIME, &stx) == 0
-        && (stx.stx_mask & BL_STATX_BTIME))
-    {
-        ts.tv_sec = (time_t) stx.stx_btime.tv_sec;
-        ts.tv_nsec = (long) stx.stx_btime.tv_nsec;
-    }
-#else
-    (void) path; (void) follow;
-#endif
-    return ts;
 }
 
 static int
@@ -2577,7 +2542,7 @@ bl_gobble_file (ls_opts *o, const char *name, int type,
         e->ftype = type = bl_mode_to_filetype (st.st_mode);
         e->size = st.st_size;
         if (o->time_type == BL_TIME_BTIME)
-            e->btime = bl_get_btime (full_name, do_deref);
+            e->btime = bos_birth_time (full_name, do_deref);
         /* -c uses ctime, -u atime, --time=birth btime; default mtime. */
         if (o->cflag)      e->mtime = st.st_ctim;
         else if (o->uflag) e->mtime = st.st_atim;

@@ -31,7 +31,8 @@ pe_main (int argc, char **argv)
     if (!sigpipe) signal (SIGPIPE, SIG_IGN);
     int left = argc;
     ssize_t n = 0;
-    while (left && (n = mu_read (STDIN_FILENO, space, sizeof space)) > 0)
+    /* Without a command it reads all the same. */
+    while ((left || !argc) && (n = mu_read (STDIN_FILENO, space, sizeof space)) > 0)
         for (i = 0; i < argc; i++) {
             if (to[i] < 0 || mu_write (to[i], space, n) == 0) continue;
             if (writes) mu_die (EXECUTION_FAILURE, "Write error to `%s'", argv[i]);

@@ -55,6 +55,7 @@
 #include <fcntl.h>
 
 #include "loadables.h"
+#include "birth-time.h"
 #include "zone-display.h"
 #include "date-parse.h"
 #include "gnu-quote.h"
@@ -1924,16 +1925,13 @@ bf_printf_emit (bf_pinfo *p, const char *fmt, FILE *out)
                 }
                 if (*d == 'B')
                 {
-                    struct statx x;
+                    born = bos_birth_time (p->path, 0);
                     ts = &born;
-                    if (statx (AT_FDCWD, p->path, AT_SYMLINK_NOFOLLOW, STATX_BTIME, &x) < 0
-                        || !(x.stx_mask & STATX_BTIME))
+                    if (born.tv_nsec < 0)
                     {
                         s = ++d;        /* not known: nothing */
                         continue;
                     }
-                    born.tv_sec = x.stx_btime.tv_sec;
-                    born.tv_nsec = x.stx_btime.tv_nsec;
                 }
                 bf_time_string (d[1], ts, buf, sizeof buf);
                 d++;

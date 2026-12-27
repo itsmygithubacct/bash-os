@@ -70,7 +70,7 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15,
-      "script": "export LC_ALL=C TZ=UTC HOME=$PWD TMPDIR=$PWD\numask 022\nset +e +o pipefail\nmkdir stub; for n in lunzip miniunz 7zr unrar unzoo; do printf '%s\\n' '#!/bin/sh' \"echo \\\"$n \\$# \\$*\\\"\" > stub/$n; chmod 755 stub/$n; done\nfor e in lz zip 7z rar zoo; do echo x > a.$e; done\nPATH=$PWD/stub; for e in lz zip 7z rar zoo; do lesspipe a.$e; echo \"rc=$?\"; done",
+      "script": "export LC_ALL=C TZ=UTC HOME=$PWD TMPDIR=$PWD\numask 022\nset +e +o pipefail\nmkdir stub; for n in lunzip miniunz 7zr unrar unzoo; do printf '%s\\n' '#!/bin/sh' \"echo \\\"$n \\$# \\$*\\\"\" > stub/$n; chmod 755 stub/$n; done\nfor e in lz zip 7z rar zoo; do echo x > a.$e; done\nenable -n unzip; PATH=$PWD/stub; for e in lz zip 7z rar zoo; do lesspipe a.$e; echo \"rc=$?\"; done",
       "stdout": "lunzip 2 -dc a.lz\nrc=0\nminiunz 2 -l a.zip\nrc=0\n7zr 2 l a.7z\nrc=0\nunrar 2 v a.rar\nrc=0\nunzoo 2 -l a.zoo\nrc=0\n"
     },
     {
@@ -148,7 +148,7 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15,
-      "script": "export LC_ALL=C TZ=UTC HOME=$PWD TMPDIR=$PWD\numask 022\nset +e +o pipefail\nmkdir none; echo x > a.zip; echo x > a.png; printf 'plain\\n' > a.doc; printf 'caf\\303\\251\\n' > u.doc; printf 'a\\0b' > b.doc; PATH=$PWD/none\nfor f in a.zip a.png a.doc u.doc b.doc; do lesspipe $f; echo \"rc=$?\"; done",
+      "script": "export LC_ALL=C TZ=UTC HOME=$PWD TMPDIR=$PWD\numask 022\nset +e +o pipefail\nmkdir none; echo x > a.zip; echo x > a.png; printf 'plain\\n' > a.doc; printf 'caf\\303\\251\\n' > u.doc; printf 'a\\0b' > b.doc; enable -n unzip; PATH=$PWD/none\nfor f in a.zip a.png a.doc u.doc b.doc; do lesspipe $f; echo \"rc=$?\"; done",
       "stdout": "lesspipe: to show this kind of file, the program unzip is needed.\nrc=0\nlesspipe: to show this kind of file, the program identify is needed.\nlesspipe: It comes with the package imagemagick or graphicsmagick.\nrc=0\nplain\nrc=0\ncafé\nrc=0\nlesspipe: to show this kind of file, the program catdoc is needed.\nrc=0\n"
     }
   ]
