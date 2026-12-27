@@ -1440,7 +1440,7 @@ values (Values *r, int id, const byte *a, const byte *b, double seconds)
     case LOAD:
         format = "iinnni";
         v[0] = x[0]; v[1] = x[2]; v[5] = x[1];
-        for (int i = 2; i < 5; i++) v[i] = x[i + 1]/100.;
+        for (int i = 2; i < 5; i++) v[i] = x[i + 1];
         r->gauge = ~0u;
         break;
     case TTY: r->n = 6; break;
@@ -1467,7 +1467,7 @@ values (Values *r, int id, const byte *a, const byte *b, double seconds)
         format = "nnnnni";
         v[5] = x[5]; r->gauge = 32;
         break;
-    case MHZ: v[0] = x[0]/100.; r->gauge = 1; break;
+    case MHZ: v[0] = x[0]; r->gauge = 1; break;
     case TEMP: {
         double vals[3];
         memcpy (vals, b, 24);
@@ -1487,7 +1487,7 @@ values (Values *r, int id, const byte *a, const byte *b, double seconds)
         int groups = id == PCPU ? 1 : 2;
         format = groups == 1 ? "pppp" : "pppppppp";
         for (int j = 0; j < groups; j++) {
-            for (int i = 0; i < 3; i++) v[4*j + i] = x[groups + 3*j + i]/100.;
+            for (int i = 0; i < 3; i++) v[4*j + i] = x[groups + 3*j + i];
             v[4*j + 3] = delta[j]*rate/10000.;
         }
         r->gauge = 0x77;
@@ -1668,6 +1668,11 @@ report (Sample *a, Sample *b, int id, int phase, int title)
             int gauge = (r.gauge >> k)&1;
             double v = r.value[k];
             if (opt.extended || gauge) v = summarize (id, i*18 + k, phase, gauge, v);
+            /* Sum hundredths as stored before converting to report units.
+               Rounding each input first changes ties at the last digit. */
+            if ((id == LOAD && k >= 2 && k <= 4) || id == MHZ ||
+                (id >= PCPU && id <= PMEM && gauge))
+                v /= 100.;
             number (id, k, r.fmt[k], v);
         }
         if (id == FS || id == TEMP) ss_item (" %s\n", name);
