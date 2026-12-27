@@ -131,6 +131,7 @@
       "strings",
       "ed",
       "ar",
+      "c++filt",
       "addr2line",
       "nm",
       "readelf",

@@ -395,6 +395,7 @@
       "loadables": [
         "ar",
         "strings",
+        "c++filt",
         "addr2line",
         "nm",
         "readelf",

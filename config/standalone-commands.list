@@ -39,6 +39,7 @@ bc
 dc
 blkid
 blockdev
+c++filt
 cal
 ncal
 cat

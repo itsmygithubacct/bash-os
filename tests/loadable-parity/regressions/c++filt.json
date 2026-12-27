@@ -1,0 +1,100 @@
+{
+  "version": 1,
+  "loadable": "c++filt",
+  "reference": "Debian 13 GNU binutils 2.44 c++filt, recorded with LC_ALL=C.",
+  "coverage": [
+    "Decode C++ names, operators, qualifiers, special names and local scopes.",
+    "Check numbered substitutions, template parameters, standard abbreviations and display flags.",
+    "Recognize bare types only on request and format C++ declarators.",
+    "Expand template argument packs, fold reference qualifiers, and resolve expressions and local functions.",
+    "Switch the length limit off and back on, including all four long spellings.",
+    "Preserve punctuation and line endings while recognizing words in stdin.",
+    "Select Java, Ada, D, Rust, automatic detection, C++ only and pass-through styles.",
+    "Expand response files and preserve unreadable file operands. Verify error status and diagnostic headers."
+  ],
+  "exclusions": [
+    "Help prose is local. Rare compiler extensions and extreme nesting are outside these cases."
+  ],
+  "cases": [
+    {
+      "id": "names",
+      "kind": "contract",
+      "purpose": "Decode C++ names, operators, qualifiers, special names and local scopes.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; export LC_ALL=C; set +e\nc++filt _Z3foov _Z3addii _ZNK3Foo3barEPKc _ZNR3Foo3getEv _ZN3FooC1Ev _ZN3FooD0Ev _ZNK3FooplERKS_ _Znwm _ZdaPv _ZlsRSoPKc _ZNK3FoocvbEv\nc++filt _ZTV3Foo _ZTI3Foo _ZTS3Foo _ZTT3Foo _ZThn8_N3Foo3barEv _ZTv0_n24_N3Foo3barEv _ZGVZ3foovE1x _ZZ3foovENKUlvE_clEv _ZTH1x _ZTW1x _ZTC1D0_1B _GLOBAL__I__Z3foov\nc++filt _ZN12_GLOBAL__N_13fooEv _Z3fooB5cxx11v _Z3fooi.constprop.3.cold _Z3fooi@@VER _Z3fooi, plain '' _Z _Z999x _ZN1A _Z1fS_\n",
+      "stdout": "foo()\nadd(int, int)\nFoo::bar(char const*) const\nFoo::get() &\nFoo::Foo()\nFoo::~Foo()\nFoo::operator+(Foo const&) const\noperator new(unsigned long)\noperator delete[](void*)\noperator<<(std::basic_ostream<char, std::char_traits<char> >&, char const*)\nFoo::operator bool() const\nvtable for Foo\ntypeinfo for Foo\ntypeinfo name for Foo\nVTT for Foo\nnon-virtual thunk to Foo::bar()\nvirtual thunk to Foo::bar()\nguard variable for foo()::x\nfoo()::{lambda()#1}::operator()() const\nTLS init function for x\nTLS wrapper function for x\nconstruction vtable for B-in-D\nglobal constructors keyed to foo()\n(anonymous namespace)::foo()\nfoo[abi:cxx11]()\nfoo(int) [clone .constprop.3] [clone .cold]\n_Z3fooi@@VER\n_Z3fooi,\nplain\n\n_Z\n_Z999x\n_ZN1A\n_Z1fS_\n"
+    },
+    {
+      "id": "templates",
+      "kind": "contract",
+      "purpose": "Check numbered substitutions, template parameters, standard abbreviations and display flags.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; export LC_ALL=C; set +e\nfor flag in -n -p -i -ip --no-verbose --no-params; do\n c++filt _Z3fooIiEvT_ _Z1fIiET_S0_ _Z1fILi42EEvv _Z1fILb1EEvv _Z1fSs _ZNSolsEi _ZNSt6vectorIiSaIiEE9push_backERKi _Z1fSt6vectorIiSaIiEES1_ _ZNK1A1fEd _Z1fv.isra.0 \"$flag\"\ndone\nc++filt -_ __Z3fooi _Z3fooi _plain .__Z3fooi\nc++filt --strip-underscore --no-strip-underscore _Z3fooi __Z3fooi\nc++filt -_n -rR --recursion-limit --no-recursion-limit --recurse-limit --no-recurse-limit _Z1fv\n",
+      "stdout": "void foo<int>(int)\nint f<int>(int)\nvoid f<42>()\nvoid f<true>()\nf(std::basic_string<char, std::char_traits<char>, std::allocator<char> >)\nstd::basic_ostream<char, std::char_traits<char> >::operator<<(int)\nstd::vector<int, std::allocator<int> >::push_back(int const&)\nf(std::vector<int, std::allocator<int> >, std::vector<int, std::allocator<int> >)\nA::f(double) const\nf() [clone .isra.0]\nfoo<int>\nf<int>\nf<42>\nf<true>\nf\nstd::basic_ostream<char, std::char_traits<char> >::operator<<\nstd::vector<int, std::allocator<int> >::push_back\nf\nA::f\nf\nvoid foo<int>(int)\nint f<int>(int)\nvoid f<42>()\nvoid f<true>()\nf(std::string)\nstd::ostream::operator<<(int)\nstd::vector<int, std::allocator<int> >::push_back(int const&)\nf(std::vector<int, std::allocator<int> >, std::vector<int, std::allocator<int> >)\nA::f(double) const\nf() [clone .isra.0]\nfoo<int>\nf<int>\nf<42>\nf<true>\nf\nstd::ostream::operator<<\nstd::vector<int, std::allocator<int> >::push_back\nf\nA::f\nf\nvoid foo<int>(int)\nint f<int>(int)\nvoid f<42>()\nvoid f<true>()\nf(std::string)\nstd::ostream::operator<<(int)\nstd::vector<int, std::allocator<int> >::push_back(int const&)\nf(std::vector<int, std::allocator<int> >, std::vector<int, std::allocator<int> >)\nA::f(double) const\nf() [clone .isra.0]\nfoo<int>\nf<int>\nf<42>\nf<true>\nf\nstd::basic_ostream<char, std::char_traits<char> >::operator<<\nstd::vector<int, std::allocator<int> >::push_back\nf\nA::f\nf\nfoo(int)\n_Z3fooi\n_plain\n.foo(int)\nfoo(int)\n__Z3fooi\nf()\n"
+    },
+    {
+      "id": "types",
+      "kind": "contract",
+      "purpose": "Recognize bare types only on request and format C++ declarators.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; export LC_ALL=C; set +e\nc++filt i PKc 3Foo\nc++filt -t a b c d e f g h i j l m n o s t v w x y z Pi PKc KPi RKi Oi A4_i PA3_i RA4_i FivE PFidE M1Ai M1AKFivE PDoFivE N3foo3BarE St6vectorIiSaIiEE Ss\nc++filt --types Da Dc Dn Di Ds Du Dh Df Dd De DF16b DF32x DF128_ Dv4_f Ci Gi u3foo U3abci 3Foo\n",
+      "stdout": "i\nPKc\n3Foo\nsigned char\nbool\nchar\ndouble\nlong double\nfloat\n__float128\nunsigned char\nint\nunsigned int\nlong\nunsigned long\n__int128\nunsigned __int128\nshort\nunsigned short\nvoid\nwchar_t\nlong long\nunsigned long long\n...\nint*\nchar const*\nint* const\nint const&\nint&&\nint [4]\nint (*) [3]\nint (&) [4]\nint ()\nint (*)(double)\nint A::*\nint (A::*)() const\nint (*)() noexcept\nfoo::Bar\nstd::vector<int, std::allocator<int> >\nstd::basic_string<char, std::char_traits<char>, std::allocator<char> >\nauto\ndecltype(auto)\ndecltype(nullptr)\nchar32_t\nchar16_t\nchar8_t\nhalf\ndecimal32\ndecimal64\ndecimal128\nstd::bfloat16_t\n_Float32x\n_Float128\nfloat __vector(4)\nint _Complex\nint _Imaginary\nfoo\nint abc\nFoo\n"
+    },
+    {
+      "id": "packs-and-expressions",
+      "kind": "contract",
+      "purpose": "Expand template argument packs, fold reference qualifiers, and resolve expressions and local functions.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; export LC_ALL=C; set +e\nc++filt _Z1fIJidEEvDpT_ _Z1fIJidEEvDpOT_ _Z1fIJidEEvDpRKT_ _Z1fIJidEEvDpPT_ _Z1fIJEEvDpT_ _Z1fIJA2_cEEvDpRKT_\nc++filt _Z1fIXplLi1ELi2EEEvv _Z1fIXsr1AIiEE1xEEvv _Z1fIXstPiEEvv _Z1fIXclL_Z3fooiELi42EEEEvv _ZZ3fooIiEiT_ENKUlvE_clEv\nc++filt _Z1fILin42EEvv _Z1fILm5EEvv _Z1fILc65EEvv _Z1fILd3ff0000000000000EEvv _Z1fILDnEEvv\n",
+      "stdout": "void f<int, double>(int, double)\nvoid f<int, double>(int&&, double&&)\nvoid f<int, double>(int const&, double const&)\nvoid f<int, double>(int*, double*)\nvoid f<>()\nvoid f<char [2]>(char const (&) [2])\nvoid f<(1)+(2)>()\nvoid f<A<int>::x>()\nvoid f<sizeof (int*)>()\nvoid f<foo(42)>()\nfoo<int>(int)::{lambda()#1}::operator()() const\nvoid f<-42>()\nvoid f<5ul>()\nvoid f<(char)65>()\nvoid f<(double)[3ff0000000000000]>()\nvoid f<decltype(nullptr)>()\n"
+    },
+    {
+      "id": "limits",
+      "kind": "contract",
+      "purpose": "Switch the length limit off and back on, including all four long spellings.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; export LC_ALL=C; set +e\nprintf -v spaces '%1020s' ''\nsym=_Z1f${spaces// /P}i\nfor flag in -R -r -rR -Rr --recursion-limit --no-recursion-limit --recurse-limit --no-recurse-limit; do\n out=$(c++filt \"$flag\" \"$sym\")\n printf '%s %s %s\\n' \"$flag\" \"${out:0:5}\" \"${#out}\"\ndone\n",
+      "stdout": "-R _Z1fP 1025\n-r f(int 1026\n-rR _Z1fP 1025\n-Rr f(int 1026\n--recursion-limit _Z1fP 1025\n--no-recursion-limit f(int 1026\n--recurse-limit _Z1fP 1025\n--no-recurse-limit f(int 1026\n"
+    },
+    {
+      "id": "filter",
+      "kind": "contract",
+      "purpose": "Preserve punctuation and line endings while recognizing words in stdin.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; export LC_ALL=C; set +e\nprintf '  .type _Z1fv, @function\\n_Z3fooi@plt: [__Z1fv] ._Z1fv $_Z1fv a_Z1fv\\n_Z1fv.part.1+_Z1gi\\t_Z1fv' | c++filt\nprintf '\\n'\nprintf '_Z3fooIiEvT_\\n__Z1fv _Z1fv\\n' | c++filt -p\nprintf 'i,PKc: A3_i!\\n' | c++filt -t\nc++filt </dev/null\nc++filt -- -n _Z1fv '(_Z1fv)'\n",
+      "stdout": "  .type f(), @function\nfoo(int)@plt: [__Z1fv] .f() f() a_Z1fv\nf() [clone .part.1]+g(int)\tf()\nfoo<int>\n__Z1fv f\nint,char const*: int [3]!\n-n\nf()\n(_Z1fv)\n"
+    },
+    {
+      "id": "styles",
+      "kind": "contract",
+      "purpose": "Select Java, Ada, D, Rust, automatic detection, C++ only and pass-through styles.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; export LC_ALL=C; set +e\nc++filt -sjava _ZN4java4lang6String6lengthEJiv _Z1fP6JArrayIiE _ZN3Foo3barEPKc _Z1fSs\nc++filt --format=gnat _ada_hello__world pkg__subprogram foo__bar__2 foo___elabb pkg__Oadd _Z3foov\nc++filt --format dlang _Dmain _D3foo3barFiZi _D3foo3barFAyaZv _D3foo3barFiiZv _D3foo3bari\nfor flag in -srust -sauto -sgnu-v3 --format=none; do\n c++filt \"$flag\" _ZN3foo3bar17h0123456789abcdefE _RNvC3foo3bar _RINvC3foo3barlE _Dmain _Z1fv\ndone\nc++filt -i -s rust _ZN3foo3bar17h0123456789abcdefE _RNvCs_4test3foo\nc++filt -s rust _RCu7caf_dma _RNvCs_3foou3n3h _RNCNvC4test4main0 _RINvC3foo3barKj7b_E _RINvC3foo3barB2_E _RNvXC3fooiC3bar3baz\nc++filt -s dlang _D3foo3barFDFiZiZv _D3foo__T3barTiZFiZi _D3foo3Foo6__ctorMFZi _D3foo3Foo6__vtblZ\nc++filt -s none </dev/null; echo $?\nc++filt -s gnu; echo $?\nc++filt --format=bad; echo $?\n",
+      "stdout": "java.lang.String.length()int\nf(int[])\nFoo.bar(byte const)\nf(std::string)\nhello.world\npkg.subprogram\nfoo.bar\nfoo'Elab_Body\npkg.\"+\"\n<_Z3foov>\nD main\nfoo.bar(int)\nfoo.bar(immutable(char)[])\nfoo.bar(int, int)\nfoo.bar\nfoo::bar::h0123456789abcdef\nfoo[0]::bar\nfoo[0]::bar::<i32>\n_Dmain\n_Z1fv\nfoo::bar::h0123456789abcdef\nfoo[0]::bar\nfoo[0]::bar::<i32>\nD main\nf()\nfoo::bar::h0123456789abcdef\n_RNvC3foo3bar\n_RINvC3foo3barlE\n_Dmain\nf()\n_ZN3foo3bar17h0123456789abcdefE\n_RNvC3foo3bar\n_RINvC3foo3barlE\n_Dmain\n_Z1fv\nfoo::bar\ntest::foo\ncaf\u00e9[0]\nfoo[1]::\u2603\ntest[0]::main::{closure#0}\nfoo[0]::bar::<123: usize>\nfoo[0]::bar::<foo[0]>\n<isize as bar[0]>::baz\nfoo.bar(int(int) delegate)\nfoo.bar!(int)(int)\nfoo.Foo.this()\nvtable for foo.Foo\nc++filt: Internal error: no symbol alphabet for current style\n1\nc++filt: unknown demangling style `gnu'\n1\nc++filt: unknown demangling style `bad'\n1\n"
+    },
+    {
+      "id": "arguments",
+      "kind": "contract",
+      "purpose": "Expand response files and preserve unreadable file operands. Verify error status and diagnostic headers.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; export LC_ALL=C; set +e\nprintf \"%s\\n\" \"-p '_Z1fv' @more\" >args\nprintf '%s\\n' '_Z1gi \"a b\" c\\ d' >more\nc++filt @args @missing\nc++filt @.; echo $?\nfor opt in -x --not-an-option --no -s --format --types=x; do\n out=$(c++filt \"$opt\" 2>&1); status=$?\n printf '%s %s\\n' \"$status\" \"${out%%$'\\n'*}\"\ndone\nc++filt --version\n",
+      "stdout": "f\ng\na b\nc d\n@missing\nc++filt: error: @-file refers to a directory\n1\n1 c++filt: invalid option -- 'x'\n1 c++filt: unrecognized option '--not-an-option'\n1 c++filt: option '--no' is ambiguous; possibilities: '--no-params' '--no-strip-underscores' '--no-verbose' '--no-recurse-limit' '--no-recursion-limit'\n1 c++filt: option requires an argument -- 's'\n1 c++filt: option '--format' requires an argument\n1 c++filt: option '--types' doesn't allow an argument\nGNU c++filt (GNU Binutils for Debian) 2.44\nCopyright (C) 2025 Free Software Foundation, Inc.\nThis program is free software; you may redistribute it under the terms of\nthe GNU General Public License version 3 or (at your option) any later version.\nThis program has absolutely no warranty.\n"
+    }
+  ]
+}
