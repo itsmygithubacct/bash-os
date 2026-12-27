@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "loadable": "git-upload-pack",
+  "reference": "Recorded with Git 2.47.3 in the offline Debian 13 container.",
+  "coverage": [
+    "Report a missing repository.",
+    "Compare the advertisement and its HTTP alias on an unborn branch.",
+    "A stateless flush sends no advertisement.",
+    "Strict lookup excludes the working-tree shortcut.",
+    "Report invalid or missing numeric arguments.",
+    "A v2 ls-refs request can ask for an unborn HEAD.",
+    "Reject requests with a missing or unknown protocol command.",
+    "Strict mode accepts the Git directory and checks ownership on missing paths."
+  ],
+  "exclusions": [
+    "Cross-program transfers are exercised by tests/git-server.sh."
+  ],
+  "cases": [
+    {
+      "id": "missing",
+      "kind": "contract",
+      "purpose": "Report a missing repository.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\ngit-upload-pack missing\necho $?",
+      "expected_status": 0,
+      "stdout": "fatal: 'missing' does not appear to be a git repository\n128\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "discovery",
+      "kind": "contract",
+      "purpose": "Compare the advertisement and its HTTP alias on an unborn branch.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\ngit init -q -b main --bare r\nfor v in 0 1 2; do\n    export GIT_PROTOCOL=version=$v\n    for opt in --advertise-refs --http-backend-info-refs; do\n        git-upload-pack \"$opt\" r | tr '\\000' '@'\n        echo \" ${PIPESTATUS[0]}\"\n    done\ndone",
+      "expected_status": 0,
+      "stdout": "00fa0000000000000000000000000000000000000000 capabilities^{}@multi_ack thin-pack side-band side-band-64k ofs-delta shallow deepen-since deepen-not deepen-relative no-progress include-tag multi_ack_detailed no-done object-format=sha1 agent=git/2.47.3\n0000 0\n00fa0000000000000000000000000000000000000000 capabilities^{}@multi_ack thin-pack side-band side-band-64k ofs-delta shallow deepen-since deepen-not deepen-relative no-progress include-tag multi_ack_detailed no-done object-format=sha1 agent=git/2.47.3\n0000 0\n000eversion 1\n00fa0000000000000000000000000000000000000000 capabilities^{}@multi_ack thin-pack side-band side-band-64k ofs-delta shallow deepen-since deepen-not deepen-relative no-progress include-tag multi_ack_detailed no-done object-format=sha1 agent=git/2.47.3\n0000 0\n000eversion 1\n00fa0000000000000000000000000000000000000000 capabilities^{}@multi_ack thin-pack side-band side-band-64k ofs-delta shallow deepen-since deepen-not deepen-relative no-progress include-tag multi_ack_detailed no-done object-format=sha1 agent=git/2.47.3\n0000 0\n000eversion 2\n0015agent=git/2.47.3\n0013ls-refs=unborn\n0020fetch=shallow wait-for-done\n0012server-option\n0017object-format=sha1\n0000 0\n000eversion 2\n0015agent=git/2.47.3\n0013ls-refs=unborn\n0020fetch=shallow wait-for-done\n0012server-option\n0017object-format=sha1\n0000 0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "stateless",
+      "kind": "contract",
+      "purpose": "A stateless flush sends no advertisement.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\ngit init -q -b main --bare r\nprintf 0000 | git-upload-pack --stateless-rpc r\necho $?\ngit-upload-pack --stateless-rpc r </dev/null\necho $?",
+      "expected_status": 0,
+      "stdout": "0\nfatal: the remote end hung up unexpectedly\n128\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "strict",
+      "kind": "contract",
+      "purpose": "Strict lookup excludes the working-tree shortcut.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\ngit init -q -b main r\ngit-upload-pack --strict --advertise-refs r\necho $?\ngit-upload-pack --timeout=2 --strict --no-strict --adv r | tr '\\000' '@'\necho \" ${PIPESTATUS[0]}\"",
+      "expected_status": 0,
+      "stdout": "fatal: 'r' does not appear to be a git repository\n128\n00fa0000000000000000000000000000000000000000 capabilities^{}@multi_ack thin-pack side-band side-band-64k ofs-delta shallow deepen-since deepen-not deepen-relative no-progress include-tag multi_ack_detailed no-done object-format=sha1 agent=git/2.47.3\n0000 0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "timeout",
+      "kind": "contract",
+      "purpose": "Report invalid or missing numeric arguments.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\ngit-upload-pack --timeout\necho $?\ngit-upload-pack --timeout=bad r\necho $?",
+      "expected_status": 0,
+      "stdout": "error: option `timeout' requires a value\n129\nerror: option `timeout' expects a numerical value\n129\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "ls_refs",
+      "kind": "contract",
+      "purpose": "A v2 ls-refs request can ask for an unborn HEAD.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\ngit init -q -b main r\nexport GIT_PROTOCOL=version=2\nprintf '0014command=ls-refs\\n0001000csymrefs\\n000bunborn\\n0000' | git-upload-pack --stateless-rpc r\necho \" $?\"",
+      "expected_status": 0,
+      "stdout": "002eunborn HEAD symref-target:refs/heads/main\n0000 0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "invalid_v2_command",
+      "kind": "contract",
+      "purpose": "Reject requests with a missing or unknown protocol command.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\ngit init -q -b main r\nexport GIT_PROTOCOL=version=2\nprintf '0008foo\\n0000' | git-upload-pack --stateless-rpc r\necho $?\nprintf '000fcommand=xx\\n0000' | git-upload-pack --stateless-rpc r\necho $?",
+      "expected_status": 0,
+      "stdout": "fatal: unknown capability 'foo'\n128\nfatal: invalid command 'xx'\n128\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "strict_gitdir",
+      "kind": "contract",
+      "purpose": "Strict mode accepts the Git directory and checks ownership on missing paths.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\ngit init -q -b main r\nprintf 0000 | git-upload-pack --strict --stateless-rpc r/.git\necho $?\ngit-upload-pack --strict missing\necho $?",
+      "expected_status": 0,
+      "stdout": "0\nfatal: detected dubious ownership in repository at 'missing'\nTo add an exception for this directory, call:\n\n\tgit config --global --add safe.directory missing\n128\n",
+      "stderr": "empty"
+    }
+  ]
+}

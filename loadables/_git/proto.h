@@ -21,6 +21,7 @@
 #define BASH_OS_GIT_PROTO_H
 
 #include <stddef.h>
+extern unsigned bgit_pkt_timeout;
 
 /* What a packet turned out to be. A packet with a payload reports how
    long it is, which is never negative. */

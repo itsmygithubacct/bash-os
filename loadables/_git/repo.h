@@ -79,6 +79,10 @@ int bgit_repo_open (const char *git_dir, bgit_repo *out);
    repository belongs to someone else, with the reason in bgit_repo_refused. */
 int bgit_repo_enter (const char *git_dir, bgit_repo *out);
 
+/* Resolve the exact server directory without trying a worktree or suffix.
+   The caller owns the result. */
+char *bgit_repo_strict_dir (const char *path);
+
 /* Free what discover or open allocated. */
 void bgit_repo_release (bgit_repo *repo);
 

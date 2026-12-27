@@ -87,7 +87,7 @@ extern char **environ;
 #define GIT_VERSION_STRING "git version 2.47.3.bash-os"
 
 /* What the two ends of a connection call each other. */
-#define GIT_AGENT_STRING "git/2.47.3.bash-os"
+#define GIT_AGENT_STRING "git/2.47.3"
 
 #define GIT_EXIT_FATAL 128
 #define GIT_EXIT_USAGE 129
@@ -19241,6 +19241,20 @@ git_zip_end (struct git_archive *ar)
     git_tar_put (ar, ar->commit, strlen (ar->commit));
 }
 
+/* The diagnostic archive is independent of the worktree contents. */
+int
+bos_git_diagnostic_zip (FILE *out, const char *summary, const char *packs, const char *loose)
+{
+    struct git_archive ar = { .out = out, .zip = 1, .when = time (NULL), .commit = "" };
+    const char *names[] = { "diagnostics.log", "packs-local.txt", "objects-local.txt" };
+    const char *contents[] = { summary, packs, loose };
+    for (int i = 0; i < 3; i++)
+        git_zip_entry (&ar, names[i], 0100644, (const unsigned char *) contents[i], strlen (contents[i]));
+    git_zip_end (&ar);
+    free (ar.directory);
+    return ar.failed || ferror (out);
+}
+
 /* One entry in the format that was asked for. MODE is git's own. */
 static void
 git_archive_put (struct git_archive *ar, const char *path, const char *id, unsigned mode,
@@ -19509,8 +19523,10 @@ git_archive_filter_end (struct git_archive_filter *filter, struct git_archive *a
     return 0;
 }
 
+static int git_archive_ref (git_context *, const char *, char [41]);
+
 static int
-git_cmd_archive (git_context *ctx, WORD_LIST *args)
+git_archive_local (git_context *ctx, WORD_LIST *args, int serving)
 {
     const char *usage = "git archive [--format=<format>] [--prefix=<prefix>] "
                         "[-o <file>] [-<level>] [-l | --list] [--worktree-attributes] <tree-ish> [<path>...]";
@@ -19530,6 +19546,7 @@ git_cmd_archive (git_context *ctx, WORD_LIST *args)
         else if (!strncmp (w, "--format=", 9)) format = w + 9;
         else if (!strcmp (w, "--format") && p->next) { format = p->next->word->word; p = p->next; }
         else if (!strncmp (w, "--prefix=", 9)) prefix = w + 9;
+        else if (!strcmp (w, "--prefix") && p->next) { p = p->next; prefix = p->word->word; }
         else if (!strcmp (w, "-o") && p->next) { output = p->next->word->word; p = p->next; }
         else if (!strncmp (w, "-o", 2) && w[2]) output = w + 2;
         else if (!strcmp (w, "--output") && p->next) { output = p->next->word->word; p = p->next; }
@@ -19542,6 +19559,16 @@ git_cmd_archive (git_context *ctx, WORD_LIST *args)
         else if (!name) name = w;
         else if (n_paths < (int) (sizeof paths / sizeof paths[0]))
             paths[n_paths++] = w;
+    }
+    if (serving && output) return git_fatal ("output file not allowed on server");
+    if (list && serving) {
+        char held[512], key[600];
+        const char *name, *command;
+        for (size_t i = 0; (name = git_archive_name (&ctx->cfg, i, held, sizeof held, &command)); i++) {
+            snprintf (key, sizeof key, "tar.%s.remote", name);
+            if (!command || bgit_config_bool (&ctx->cfg, key, 0)) puts (name);
+        }
+        return 0;
     }
     if (list) {
         /* Outside a repository there are still the user's settings. */
@@ -19565,6 +19592,11 @@ git_cmd_archive (git_context *ctx, WORD_LIST *args)
     if (status) return status;
     if (output && !*output) output = NULL;
     int kind = git_archive_format (&ctx->cfg, format, output, &command);
+    if (serving && kind == 'c') {
+        char key[600];
+        if (!format || snprintf (key, sizeof key, "tar.%s.remote", format) >= (int) sizeof key ||
+            !bgit_config_bool (&ctx->cfg, key, 0)) kind = 0;
+    }
     if (!kind) return git_fatal ("Unknown archive format '%s'", format);
     if (level >= 0 && (kind == 't' || (kind == 'z' && level > 9)))
         return git_fatal ("Argument not supported for format '%s': -%d", kind == 't' ? "tar" : "zip", level);
@@ -19579,7 +19611,9 @@ git_cmd_archive (git_context *ctx, WORD_LIST *args)
         return git_fatal ("too many paths");
 
     char id[41], tree[41];
-    if (git_resolve (ctx, name, id, NULL) < 0)
+    if (serving && git_archive_ref (ctx, name, id) < 0)
+        return git_fatal ("no such ref: %s", name);
+    if (!serving && git_resolve (ctx, name, id, NULL) < 0)
         return git_fatal ("not a valid object name: %s", name);
     enum bgit_type type;
     unsigned char *data = NULL;
@@ -26227,7 +26261,8 @@ git_v2_advertise (int unborn, int filters)
     if (bgit_pkt_writef (1, "version 2\n") < 0 ||
         bgit_pkt_writef (1, "agent=%s\n", GIT_AGENT_STRING) < 0 ||
         bgit_pkt_writef (1, unborn ? "ls-refs=unborn\n" : "ls-refs\n") < 0 ||
-        bgit_pkt_writef (1, "fetch=shallow%s\n", filters ? " filter" : "") < 0 ||
+        bgit_pkt_writef (1, "fetch=shallow wait-for-done%s\n", filters ? " filter" : "") < 0 ||
+        bgit_pkt_writef (1, "server-option\n") < 0 ||
         bgit_pkt_writef (1, "object-format=sha1\n") < 0 ||
         bgit_pkt_flush (1) < 0)
         return -1;
@@ -26359,7 +26394,7 @@ struct git_v2_request {
     int symrefs, peel, unborn;
     char (*ids)[41];             /* fetch: wants first, then haves */
     size_t n_wants, n_haves;
-    int done;
+    int done, wait_for_done;
     int include_tag;             /* send the tags of what is being sent */
     char **ends;                 /* where the history of the client ends */
     size_t n_ends;
@@ -26418,7 +26453,7 @@ git_v2_refuse (const char *why, const char *what)
 {
     fflush (stdout);
     fprintf (stderr, "fatal: git upload-pack: %s%s\n", why, what);
-    bgit_pkt_writef (1, "ERR upload-pack: %s%s\n", why, what);
+    bgit_pkt_writef (1, "ERR upload-pack: %s%s", why, what);
     return -1;
 }
 
@@ -26569,8 +26604,8 @@ git_v2_fetch (bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
                 common++;
                 if (bgit_pkt_writef (1, "ACK %s\n", haves[i]) < 0) status = -1;
             }
-        if (!status && !common) {
-            if (bgit_pkt_writef (1, "NAK\n") < 0 || bgit_pkt_flush (1) < 0)
+        if (!status && (!common || request->wait_for_done)) {
+            if ((!common && bgit_pkt_writef (1, "NAK\n") < 0) || bgit_pkt_flush (1) < 0)
                 status = -1;
             free (wants);
             free (haves);
@@ -26695,7 +26730,7 @@ struct git_old_wants {
    what this end can do. Keeps the ids that were shown in *SHOWN. */
 static int
 git_old_advertise (bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
-                   const struct git_old_wants *may, int say, bgit_idset *shown)
+                   const struct git_old_wants *may, int say, int rpc, bgit_idset *shown)
 {
     char id[41], *symref = NULL, *caps = NULL;
     unsigned char raw[20];
@@ -26704,8 +26739,9 @@ git_old_advertise (bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg,
     int head = bgit_ref_resolve (repo, "HEAD", id, &symref) == 0;
     int status = git_refs_told (repo, &refs, &n) < 0 ? -1 : 0;
     int see_head = head && !git_ref_hidden (cfg, "uploadpack.hiderefs", "HEAD");
-    if (asprintf (&caps, "side-band side-band-64k ofs-delta shallow deepen-since deepen-not deepen-relative "
-                         "no-progress include-tag multi_ack_detailed%s%s%s%s%s object-format=sha1 agent=%s",
+    if (asprintf (&caps, "multi_ack thin-pack side-band side-band-64k ofs-delta shallow deepen-since deepen-not deepen-relative "
+                         "no-progress include-tag multi_ack_detailed%s%s%s%s%s%s object-format=sha1 agent=%s",
+                  rpc ? " no-done" : "",
                   may->hidden || may->any ? " allow-tip-sha1-in-want" : "",
                   may->reachable || may->any ? " allow-reachable-sha1-in-want" : "",
                   see_head && symref ? " symref=HEAD:" : "", see_head && symref ? symref : "",
@@ -26768,6 +26804,23 @@ git_old_may_want (bgit_odb *odb, const char *id, const struct git_old_wants *may
     return 0;
 }
 
+/* A short read at the start of a v2 conversation is a disconnect.
+   A malformed header is a protocol error in every version. */
+static int
+git_service_read_error (const bgit_pkt_reader *reader, int marker, int opening)
+{
+    if (marker == BGIT_PKT_ERROR && reader->len - reader->at >= 4) {
+        const unsigned char *p = reader->buf + reader->at;
+        for (int i = 0; i < 4; i++)
+            if (!isxdigit (p[i]))
+                return git_fatal ("protocol error: bad line length character: %.4s", p);
+        if (!memcmp (p, "0003", 4)) return git_fatal ("protocol error: bad line length 3");
+    }
+    if (opening && marker == BGIT_PKT_DELIM) return git_fatal ("no command requested");
+    if (opening && marker == BGIT_PKT_ERROR) return 0;
+    return git_fatal ("the remote end hung up unexpectedly");
+}
+
 /* One conversation in v0 or v1: the refs, the wants up to a flush, the haves
    in as many rounds as the client likes, and after "done" the pack. */
 static int
@@ -26783,12 +26836,12 @@ git_old_upload (bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg, int vers
     bgit_idset shown = { 0 };
     bgit_pkt_reader reader;
     char *line = NULL, last[41] = "";
-    int got, bad, detailed = 0, common = 0, said = 0;
+    int got, bad, detailed = 0, multi = 0, no_done = 0, common = 0, said = 0;
     int say = !stateless || advertise_only;
     memset (&request, 0, sizeof request);
     request.old = 1;
     if ((say && version == 1 && bgit_pkt_writef (1, "version 1\n") < 0) ||
-        git_old_advertise (repo, odb, cfg, &may, say, &shown) < 0) {
+        git_old_advertise (repo, odb, cfg, &may, say, stateless || advertise_only, &shown) < 0) {
         bgit_idset_release (&shown);
         return GIT_EXIT_FATAL;
     }
@@ -26800,6 +26853,8 @@ git_old_upload (bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg, int vers
             if (!request.n_wants) {
                 caps += strspn (caps, " ");
                 detailed = bgit_proto_offers (caps, "multi_ack_detailed");
+                multi = bgit_proto_offers (caps, "multi_ack");
+                no_done = bgit_proto_offers (caps, "no-done");
                 request.include_tag = bgit_proto_offers (caps, "include-tag");
                 request.deepen.relative = bgit_proto_offers (caps, "deepen-relative");
                 request.band = bgit_proto_offers (caps, "side-band-64k") ? 65515
@@ -26815,12 +26870,12 @@ git_old_upload (bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg, int vers
                 !strncmp (line, "deepen-since ", 13) || !strncmp (line, "deepen-not ", 11))
                 bad = git_v2_cut_line (&request, line) < 0;
         } else if (!strncmp (line, "filter ", 7)) bad = git_v2_filter (&request, cfg, line + 7) < 0;
-        else bad = git_v2_refuse ("protocol error, expected to get object ID, not ", line);
+        else bad = git_fatal ("git upload-pack: protocol error, expected to get object ID, not '%s'", line);
         free (line);
         line = NULL;
     }
-    if (!bad && got != BGIT_PKT_FLUSH && got != BGIT_PKT_EOF)
-        bad = git_v2_refuse ("the request is not a pkt-line stream", "");
+    if (!bad && (got == BGIT_PKT_EOF || got == BGIT_PKT_ERROR))
+        bad = git_service_read_error (&reader, got, 0);
     int wanted = !bad && got == BGIT_PKT_FLUSH && request.n_wants;
 
     /* Where the history is to end is told before the haves are read. */
@@ -26845,7 +26900,8 @@ git_old_upload (bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg, int vers
         if (got == BGIT_PKT_FLUSH) {
             /* With something in common this end can go on. */
             if (detailed && common && bgit_pkt_writef (1, "ACK %s ready\n", last) < 0) bad = 1;
-            if (!bad && (detailed || !common)) bad = bgit_pkt_writef (1, "NAK\n") < 0;
+            if (!bad && (multi || detailed || !common)) bad = bgit_pkt_writef (1, "NAK\n") < 0;
+            if (stateless && detailed && common && no_done) request.done = 1;
             if (stateless) break;
         } else if (got < 0) {
             /* A client that has all it wants goes without a word. */
@@ -26859,6 +26915,7 @@ git_old_upload (bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg, int vers
                 if (git_v2_keep_id (&request, last) < 0) bad = 1;
                 else request.n_haves++;
                 if (detailed) bad |= bgit_pkt_writef (1, "ACK %s common\n", last) < 0;
+                else if (multi) bad |= bgit_pkt_writef (1, "ACK %s continue\n", last) < 0;
                 else if (!common) bad |= bgit_pkt_writef (1, "ACK %s\n", last) < 0;
                 common = 1;
             }
@@ -26869,7 +26926,7 @@ git_old_upload (bgit_repo *repo, bgit_odb *odb, const bgit_config *cfg, int vers
     free (line);
     if (request.done && !bad) {
         if (!common) bad = bgit_pkt_writef (1, "NAK\n") < 0;
-        else if (detailed) bad = bgit_pkt_writef (1, "ACK %s\n", last) < 0;
+        else if (multi || detailed) bad = bgit_pkt_writef (1, "ACK %s\n", last) < 0;
         if (!bad) bad = git_v2_fetch (repo, odb, cfg, &request) < 0;
     }
     if (said) git_fatal ("the remote end hung up unexpectedly");
@@ -26895,29 +26952,30 @@ git_asked_version (void)
     return found;
 }
 
+#include "git-pack-options.h"
+
 /* git upload-pack: the far end of a fetch. git has asked for v2 by default
    since 2.26, but an sshd passes that on only when it is told to. */
 static int
 git_cmd_upload_pack (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git upload-pack [--stateless-rpc] [--advertise-refs] "
-                        "<directory>";
-    const char *dir = NULL;
-    int stateless = 0, advertise_only = 0;
     (void) ctx;
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if (!strcmp (w, "--stateless-rpc")) stateless = 1;
-        else if (!strcmp (w, "--advertise-refs")) advertise_only = 1;
-        else if (w[0] == '-' && w[1]) return git_usage (usage);
-        else if (!dir) dir = w;
-        else return git_usage (usage);
-    }
-    if (!dir) return git_usage (usage);
-
+    struct git_pack_options opts = { 0 };
+    int parsed = git_pack_options (args, 0, &opts);
+    if (parsed) return parsed;
+    const char *dir = opts.directory;
+    int stateless = opts.stateless, advertise_only = opts.advertise;
+    char *strict = opts.strict ? bgit_repo_strict_dir (dir) : NULL;
+    if (opts.strict && !strict)
+        return *bgit_repo_refused ? git_fatal ("%s", bgit_repo_refused)
+            : git_fatal ("'%s' does not appear to be a git repository", dir);
+    bgit_pkt_timeout = opts.timeout;
+    if (opts.timeout) signal (SIGALRM, SIG_DFL);
     bgit_repo repo;
     bgit_odb odb;
-    if (git_open_far (dir, &repo, &odb) < 0)
+    int opened = git_open_far (strict ? strict : dir, &repo, &odb);
+    free (strict);
+    if (opened < 0)
         return *bgit_repo_refused ? git_fatal ("%s", bgit_repo_refused)
             : git_fatal ("'%s' does not appear to be a git repository", dir);
 
@@ -26953,33 +27011,48 @@ git_cmd_upload_pack (git_context *ctx, WORD_LIST *args)
             int got = bgit_pkt_read_line (&reader, &line);
             if (got == BGIT_PKT_FLUSH || got == BGIT_PKT_EOF) break;
             if (got < 0) {
-                status = git_fatal ("the request is not a pkt-line stream");
+                status = git_service_read_error (&reader, got, 1);
                 break;
             }
             char command[64] = "";
             if (!strncmp (line, "command=", 8))
                 snprintf (command, sizeof command, "%s", line + 8);
+            else return git_fatal ("unknown capability '%s'", line);
             free (line);
+            if (strcmp (command, "fetch") && strcmp (command, "ls-refs"))
+                return git_fatal ("invalid command '%s'", command);
 
             struct git_v2_request request;
             memset (&request, 0, sizeof request);
-            int bad = 0;
+            int bad = 0, arguments = 0;
+            size_t bytes = 0;
             for (;;) {
                 got = bgit_pkt_read_line (&reader, &line);
-                if (got == BGIT_PKT_FLUSH || got == BGIT_PKT_EOF) break;
-                if (got == BGIT_PKT_DELIM) continue;
-                if (got < 0) { bad = 1; break; }
+                if (got == BGIT_PKT_FLUSH) break;
+                if (got == BGIT_PKT_DELIM && !arguments) { arguments = 1; continue; }
+                if (got < 0) return git_service_read_error (&reader, got, 0);
+                if ((bytes += 4 + got) > 64 * 1024 * 1024)
+                    return git_fatal ("request too large");
+                if (!arguments) {
+                    if (strncmp (line, "agent=", 6) && strncmp (line, "server-option=", 14) &&
+                        strcmp (line, "object-format=sha1"))
+                        return git_fatal ("unknown capability '%s'", line);
+                    free (line);
+                    continue;
+                }
                 if (!strcmp (line, "include-tag")) request.include_tag = 1;
                 else if (!strcmp (line, "symrefs")) request.symrefs = 1;
                 else if (!strcmp (line, "peel")) request.peel = 1;
                 else if (!strcmp (line, "unborn"))
                     request.unborn = !unborn || strcmp (unborn, "ignore");
                 else if (!strcmp (line, "done")) request.done = 1;
+                else if (!strcmp (line, "wait-for-done")) request.wait_for_done = 1;
                 else if (!strncmp (line, "shallow ", 8) || !strncmp (line, "deepen ", 7) ||
                          !strncmp (line, "deepen-since ", 13) || !strncmp (line, "deepen-not ", 11))
                     bad = git_v2_cut_line (&request, line) < 0;
                 else if (!strcmp (line, "deepen-relative")) request.deepen.relative = 1;
-                else if (!strncmp (line, "filter ", 7)) bad = git_v2_filter (&request, &cfg, line + 7) < 0;
+                else if (!strncmp (line, "filter ", 7) && bgit_config_bool (&cfg, "uploadpack.allowfilter", 0))
+                    bad = git_v2_filter (&request, &cfg, line + 7) < 0;
                 else if (!strncmp (line, "ref-prefix ", 11)) {
                     char **grown = realloc (request.prefixes,
                                             (request.n_prefixes + 1) * sizeof *grown);
@@ -26989,7 +27062,9 @@ git_cmd_upload_pack (git_context *ctx, WORD_LIST *args)
                         if (grown[request.n_prefixes]) request.n_prefixes++;
                     }
                 }
-                else if (!strncmp (line, "want ", 5) && strlen (line + 5) >= 40) {
+                else if (!strncmp (line, "want ", 5)) {
+                    if (strlen (line + 5) != 40 || !bgit_all_hex (line + 5))
+                        return git_fatal ("git upload-pack: protocol error, expected to get oid, not '%s'", line);
                     if (git_v2_keep_id (&request, line + 5) < 0) bad = 1;
                     else {
                         /* The wants stand in front, also when one comes late. */
@@ -27000,10 +27075,15 @@ git_cmd_upload_pack (git_context *ctx, WORD_LIST *args)
                         memcpy (ids[request.n_wants++], id, 41);
                     }
                 }
-                else if (!strncmp (line, "have ", 5) && strlen (line + 5) >= 40) {
+                else if (!strncmp (line, "have ", 5)) {
+                    if (strlen (line + 5) != 40 || !bgit_all_hex (line + 5))
+                        return git_fatal ("git upload-pack: expected SHA1 object, got '%s'", line + 5);
                     if (git_v2_keep_id (&request, line + 5) < 0) bad = 1;
                     else request.n_haves++;
                 }
+                else if (!strcmp (command, "fetch") && strcmp (line, "thin-pack") &&
+                         strcmp (line, "no-progress") && strcmp (line, "ofs-delta"))
+                    return git_fatal ("unexpected line: '%s'", line);
                 free (line);
                 line = NULL;
                 if (bad) break;
@@ -27013,16 +27093,14 @@ git_cmd_upload_pack (git_context *ctx, WORD_LIST *args)
                 bad = git_v2_ls_refs (&repo, &odb, &cfg, request.prefixes,
                                       request.n_prefixes, request.symrefs,
                                       request.peel, request.unborn) < 0;
-            else if (!bad && !strcmp (command, "fetch"))
-                bad = git_v2_fetch (&repo, &odb, &cfg, &request) < 0;
             else if (!bad)
-                status = git_fatal ("this build's git upload-pack does not "
-                                    "have the '%s' command", command);
+                bad = git_v2_fetch (&repo, &odb, &cfg, &request) < 0;
             git_v2_request_release (&request);
             if (bad && !status) status = GIT_EXIT_FATAL;
             if (status) break;
-            if (got == BGIT_PKT_EOF) break;
+            if (stateless || got == BGIT_PKT_EOF) break;
         }
+        bgit_pkt_release (&reader);
     }
     bgit_config_release (&cfg);
     bgit_odb_release (&odb);
@@ -27665,7 +27743,7 @@ git_start_argv (const char *script, const char *const *args, int n_args,
         char **env = git_far_environ (0);
         /* The shell running it is the one we are inside: a bash-os machine
            need not have another. */
-        const char *argv[16];
+        const char *argv[72];
         int at = 0;
         argv[at++] = "bash";
         argv[at++] = "--noprofile";
@@ -27673,7 +27751,7 @@ git_start_argv (const char *script, const char *const *args, int n_args,
         argv[at++] = "-c";
         argv[at++] = script;
         argv[at++] = "git-far-end";
-        for (int i = 0; i < n_args && at < 15; i++) argv[at++] = args[i];
+        for (int i = 0; i < n_args && at < 71; i++) argv[at++] = args[i];
         argv[at] = NULL;
         execve ("/proc/self/exe", (char *const *) argv, env);
         _exit (127);
@@ -27787,7 +27865,8 @@ git_ssh_is_openssh (const char *command)
 static int
 git_transport_check (git_context *ctx, const char *url)
 {
-    const char *kind = !strncmp (url, "https://", 8) ? "https" : git_url_is_http (url) ? "http"
+    const char *kind = !strncmp (url, "ext::", 5) ? "ext" :
+                       !strncmp (url, "https://", 8) ? "https" : git_url_is_http (url) ? "http"
                        : git_url_is_ssh (url) ? "ssh" : "file";
     char key[64], held[4096];
     const char *only = getenv ("GIT_ALLOW_PROTOCOL");
@@ -27804,7 +27883,8 @@ git_transport_check (git_context *ctx, const char *url)
         snprintf (key, sizeof key, "protocol.%s.allow", kind);
         const char *said = bgit_config_get (&ctx->cfg, key);
         if (!said) said = bgit_config_get (&ctx->cfg, strcpy (key, "protocol.allow"));
-        if (!said) said = strcmp (kind, "file") ? "always" : "user";
+        if (!said) said = !strcmp (kind, "ext") ? "never" :
+                           strcmp (kind, "file") ? "always" : "user";
         if (!strcasecmp (said, "always")) allowed = 1;
         else if (!strcasecmp (said, "user")) {
             const char *user = bgit_env ("GIT_PROTOCOL_FROM_USER", held, sizeof held);
@@ -27889,6 +27969,34 @@ git_conn_open (git_conn *conn, git_context *ctx, const char *url,
         return rc < 0 ? -1 : 0;
     }
 
+    if (!strncmp (url, "ext::", 5)) {
+        /* git-remote-ext splits on spaces. Expansion produces literal
+           argv bytes, never a shell program. Policy was checked above. */
+        const char *args[64], *p = url + 5;
+        int count = 0;
+        while (*p) {
+            p += strspn (p, " ");
+            if (!*p) break;
+            if (count == 64) return -1;
+            struct git_text arg = { 0 };
+            while (*p && *p != ' ') {
+                if (*p == '%') {
+                    p++;
+                    if (*p == 'S' || *p == 's') git_text_put (&arg, service + (*p == 's' ? 4 : 0));
+                    else if (*p == ' ' || *p == '%') git_text_add (&arg, p, 1);
+                    else { git_fatal ("invalid escape in ext transport"); return -1; }
+                } else git_text_add (&arg, p, 1);
+                p++;
+            }
+            args[count++] = arg.s;
+        }
+        if (!count) return -1;
+        conn->child = git_start_argv ("exec -- \"$@\"", args, count, &conn->to_far, &conn->from_far);
+        if (conn->child < 0) return -1;
+        bgit_pkt_from_fd (&conn->reader, conn->from_far);
+        bgit_proto_io_fd (&conn->io, &conn->reader, conn->to_far);
+        return 0;
+    }
     if (git_url_is_ssh (url)) {
         struct git_ssh_far far;
         if (git_ssh_parse (url, &far) < 0) {
@@ -28000,6 +28108,9 @@ git_conn_close (git_conn *conn)
     }
     return rc;
 }
+
+#include "git-remote-archive.h"
+
 
 /* Open a conversation with the half of the far end that sends objects,
    and check it can do what is about to be asked of it. */
@@ -28511,6 +28622,8 @@ git_ref_short (const char *ref)
 
 
 
+#include "git-incoming.h"
+
 /* Resolve hook paths before changing the child's working directory.  Git
    runs receive hooks from the repository's git directory, and relative
    core.hooksPath values are relative to that directory. */
@@ -28545,12 +28658,17 @@ git_receive_hook_path (const bgit_repo *repo, const bgit_config *cfg,
 static int
 git_receive_hook (const bgit_repo *repo, const bgit_config *cfg,
                   const char *name, const struct git_push_command *commands,
-                  size_t n_commands, int side_band)
+                  size_t n_commands, int side_band, const struct git_incoming *q)
 {
     char path[8192];
     if (git_receive_hook_path (repo, cfg, name, path, sizeof path) < 0)
         return 1;
     if (access (path, X_OK) < 0) return 0;
+    int post_update = !strcmp (name, "post-update");
+    int post = post_update || !strcmp (name, "post-receive");
+    size_t accepted = 0;
+    for (size_t i = 0; i < n_commands; i++) accepted += !commands[i].refused;
+    if (post && !accepted) return 0;
     FILE *input = tmpfile (), *output = tmpfile ();
     if (!input || !output) {
         if (input) fclose (input);
@@ -28558,11 +28676,13 @@ git_receive_hook (const bgit_repo *repo, const bgit_config *cfg,
         return 1;
     }
     int result = 1;
-    if (strcmp (name, "update")) {
-        for (size_t i = 0; i < n_commands; i++)
+    if (!post_update && strcmp (name, "update")) {
+        for (size_t i = 0; i < n_commands; i++) {
+            if (post && commands[i].refused) continue;
             if (fprintf (input, "%s %s %s\n", commands[i].old_id,
                          commands[i].new_id, commands[i].name) < 0)
                 goto done;
+        }
     }
     if (fflush (input) || fseek (input, 0, SEEK_SET)) goto done;
     fflush (stdout); fflush (stderr);
@@ -28576,12 +28696,21 @@ git_receive_hook (const bgit_repo *repo, const bgit_config *cfg,
         git_child_variable ("GIT_DIR", ".");
         git_child_variable ("GIT_WORK_TREE", NULL);
         git_child_variable ("GIT_INDEX_FILE", NULL);
-        git_child_variable ("GIT_OBJECT_DIRECTORY", NULL);
-        git_child_variable ("GIT_ALTERNATE_OBJECT_DIRECTORIES", NULL);
+        git_child_variable ("GIT_QUARANTINE_PATH", q ? q->dir : NULL);
+        git_child_variable ("GIT_OBJECT_DIRECTORY", q ? q->dir : NULL);
+        git_child_variable ("GIT_ALTERNATE_OBJECT_DIRECTORIES", q ? q->objects : NULL);
         array_needs_making = 1;
         maybe_make_export_env ();
         environ = export_env;
-        if (!strcmp (name, "update"))
+        if (post_update) {
+            char **args = calloc (accepted + 2, sizeof *args);
+            if (!args) _exit (127);
+            args[0] = path;
+            size_t used = 1;
+            for (size_t i = 0; i < n_commands; i++)
+                if (!commands[i].refused) args[used++] = (char *) commands[i].name;
+            execv (path, args);
+        } else if (!strcmp (name, "update"))
             execl (path, path, commands[0].name, commands[0].old_id,
                    commands[0].new_id, (char *) NULL);
         else
@@ -28803,18 +28932,11 @@ git_receive_all (bgit_repo *repo, struct git_push_command *commands, size_t n, i
 static int
 git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
 {
-    const char *usage = "git receive-pack <directory>";
-    const char *dir = NULL;
     (void) ctx;
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if (!strcmp (w, "--stateless-rpc")) ;
-        else if (w[0] == '-' && w[1]) return git_usage (usage);
-        else if (!dir) dir = w;
-        else return git_usage (usage);
-    }
-    if (!dir) return git_usage (usage);
-
+    struct git_pack_options opts = { 0 };
+    int parsed = git_pack_options (args, 1, &opts);
+    if (parsed) return parsed;
+    const char *dir = opts.directory;
     bgit_repo repo;
     bgit_odb odb;
     if (git_open_far (dir, &repo, &odb) < 0)
@@ -28824,17 +28946,24 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
     /* What this repository has, and what it can do. The capabilities ride
        on the first ref after a NUL; a repository with no refs at all says
        so under a name no ref could have. */
-    static const char capabilities[] =
-        "report-status delete-refs side-band-64k ofs-delta atomic "
-        "object-format=sha1 agent=" GIT_AGENT_STRING;
     bgit_config far_config;
     int config_ok = bgit_config_load (&far_config, &repo, NULL, 0) == 0;
     if (!config_ok || git_shared_settings (&far_config) < 0) return GIT_EXIT_FATAL;
     git_sync_use (&far_config);
+    int offer_atomic = bgit_config_bool (&far_config, "receive.advertiseatomic", 1);
+    int offer_options = bgit_config_bool (&far_config, "receive.advertisepushoptions", 0);
+    char capabilities[256];
+    size_t caplen = snprintf (capabilities, sizeof capabilities,
+        "report-status report-status-v2 delete-refs side-band-64k quiet%s ofs-delta%s "
+        "object-format=sha1 agent=" GIT_AGENT_STRING,
+        offer_atomic ? " atomic" : "", offer_options ? " push-options" : "");
     bgit_ref *refs = NULL;
     size_t n_refs = 0, n_shown = 0;
     int status = 0;
-    if (bgit_refs_list (&repo, "refs/", &refs, &n_refs) < 0)
+    int say = !opts.stateless || opts.advertise;
+    if (say && git_asked_version () == 1 && bgit_pkt_writef (1, "version 1\n") < 0)
+        return GIT_EXIT_FATAL;
+    if (say && bgit_refs_list (&repo, "refs/", &refs, &n_refs) < 0)
         status = GIT_EXIT_FATAL;
     for (size_t i = 0; i < n_refs; i++) {
         if (git_ref_hidden (&far_config, "receive.hiderefs", refs[i].name)) continue;
@@ -28842,40 +28971,57 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
         refs[n_shown++] = refs[i];
         refs[i] = shown;
     }
-    for (size_t i = 0; !status && i < n_shown + (n_shown ? 0 : 1); i++) {
+    for (size_t i = 0; say && !status && i < n_shown + (n_shown ? 0 : 1); i++) {
         char line[8192];
         size_t len = (size_t) snprintf (line, sizeof line, "%s %s",
                                         n_shown ? refs[i].sha : GIT_NULL_ID,
                                         n_shown ? refs[i].name : "capabilities^{}");
+        if (len >= sizeof line - sizeof capabilities - 2) return GIT_EXIT_FATAL;
         if (!i) {
             line[len++] = '\0';
-            memcpy (line + len, capabilities, sizeof capabilities - 1);
-            len += sizeof capabilities - 1;
+            memcpy (line + len, capabilities, caplen);
+            len += caplen;
         }
         line[len++] = '\n';
         if (bgit_pkt_write (1, line, len) < 0) status = GIT_EXIT_FATAL;
     }
-    if (!status && bgit_pkt_flush (1) < 0) status = GIT_EXIT_FATAL;
+    if (say && !status && bgit_pkt_flush (1) < 0) status = GIT_EXIT_FATAL;
     bgit_refs_free (refs, n_refs);
+    if (opts.advertise) return status;
 
     /* What the other end wants changed: "<old> <new> <ref>" each. */
     bgit_pkt_reader reader;
     bgit_pkt_from_fd (&reader, 0);
     struct git_push_command *commands = NULL;
     size_t n_commands = 0, cap = 0;
-    int side_band = 0, wants_report = 0, sending_objects = 0, atomic = 0;
+    int side_band = 0, wants_report = 0, sending_objects = 0, atomic = 0, options = 0;
     while (!status) {
         const unsigned char *data = NULL;
         int got = bgit_pkt_read (&reader, &data);
-        if (got == BGIT_PKT_FLUSH || got == BGIT_PKT_EOF) break;
-        if (got < 0) { status = GIT_EXIT_FATAL; break; }
+        if (got == BGIT_PKT_FLUSH) break;
+        if (got < 0) return git_service_read_error (&reader, got, 0);
+        if (!n_commands && (got == 48 || (got == 49 && data[48] == '\n')) &&
+            !memcmp (data, "shallow ", 8)) {
+            /* Connectivity below still requires every omitted parent locally. */
+            for (int j = 8; j < 48; j++) if (!isxdigit (data[j]))
+                return git_fatal ("invalid shallow object");
+            continue;
+        }
         if (!n_commands) {
             side_band = git_push_wants (data, (size_t) got, "side-band-64k");
             wants_report = git_push_wants (data, (size_t) got, "report-status") ||
                            git_push_wants (data, (size_t) got, "report-status-v2");
-            atomic = git_push_wants (data, (size_t) got, "atomic");
+            atomic = offer_atomic && git_push_wants (data, (size_t) got, "atomic");
+            options = offer_options && git_push_wants (data, (size_t) got, "push-options");
         }
-        if (got < 82 || data[40] != ' ' || data[81] != ' ') continue;
+        if (got < 83 || data[40] != ' ' || data[81] != ' ' || memchr (data, 0, 83)) {
+            if (got && data[got - 1] == '\n') got--;
+            return git_fatal ("protocol error: expected old/new/ref, got '%.*s'", got, data);
+        }
+        for (int j = 0; j < 40; j++)
+            if (!isxdigit (data[j]) || !isxdigit (data[j + 41]))
+                return git_fatal ("protocol error: invalid object id");
+        if (n_commands >= 65536) return git_fatal ("too many ref updates");
         if (n_commands == cap) {
             size_t next = cap ? cap * 2 : 8;
             struct git_push_command *grown = realloc (commands,
@@ -28899,11 +29045,35 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
             break;
         }
         memcpy (command->name, data + 82, name_len);
+        if (strncmp (command->name, "refs/", 5) || !bgit_ref_name_ok (command->name))
+            command->refused = "funny refname";
         if (strcmp (command->new_id, GIT_NULL_ID)) sending_objects = 1;
         n_commands++;
     }
 
+    if (options) {
+        size_t total = 0;
+        unsigned count = 0;
+        char key[64];
+        for (;;) {
+            const unsigned char *data;
+            int n = bgit_pkt_read (&reader, &data);
+            if (n == BGIT_PKT_FLUSH) break;
+            if (n < 0 || memchr (data, 0, n) || memchr (data, '\n', n) ||
+                (total += n) > 1024 * 1024 || count == 4096)
+                return git_fatal ("protocol error: invalid push option");
+            char *value = strndup ((const char *) data, n);
+            if (!value) return GIT_EXIT_FATAL;
+            snprintf (key, sizeof key, "GIT_PUSH_OPTION_%u", count++);
+            git_child_variable (key, value);
+            free (value);
+        }
+        snprintf (key, sizeof key, "%u", count);
+        git_child_variable ("GIT_PUSH_OPTION_COUNT", key);
+    }
+
     /* Then the pack, which comes only when something is being added. */
+    struct git_incoming incoming = { 0 };
     int unpacked = 1, too_big = 0, few = 0;
     char aside[8192];
     size_t aside_len = 0;
@@ -28925,9 +29095,12 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
             git_receive_say (aside, sizeof aside, &aside_len,
                              "fatal: pack exceeds maximum allowed size\n", "");
         few = whole && git_pack_few (pack, pack_len);
-        if (!whole || too_big ||
+        /* Storing a large pack reopens the database to refresh its indexes. */
+        if (!whole || too_big || git_incoming_open (&incoming, &odb) < 0 ||
+            git_incoming_view (&incoming, &odb) < 0 ||
             git_store_pack_into (&repo, &odb, pack, pack_len,
-                                 few ? GIT_UNPACK_OBJECTS : GIT_INDEX_PACK) < 0)
+                                 few ? GIT_UNPACK_OBJECTS : GIT_INDEX_PACK) < 0 ||
+            git_incoming_view (&incoming, &odb) < 0)
             unpacked = 0;
         free (pack);
         /* No ref may point at a history with holes in it. */
@@ -28968,8 +29141,19 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
     for (size_t i = 0; i < n_commands; i++) left += !commands[i].refused;
     if (!status && left && !unsupported)
         pre_hook = git_receive_hook (&repo, &far_config, "pre-receive",
-                                     commands, n_commands, side_band);
+                                     commands, n_commands, side_band, *incoming.dir ? &incoming : NULL);
     if (pre_hook < 0) status = GIT_EXIT_FATAL;
+    if (*incoming.dir) {
+        if (!status && left && !unsupported && !pre_hook && git_incoming_publish (&incoming)) {
+            for (size_t i = 0; i < n_commands; i++)
+                commands[i].refused = "unable to migrate objects to permanent storage";
+        }
+        bgit_odb_release (&odb);
+        git_empty_directory (incoming.dir);
+        rmdir (incoming.dir);
+        if (bgit_odb_open (&repo, &odb)) return GIT_EXIT_FATAL;
+        odb.quiet = odb.far = 1;
+    }
     git_context far;
     memset (&far, 0, sizeof far);
     far.repo = repo;
@@ -28995,7 +29179,7 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
             continue;
         }
         int update_hook = git_receive_hook (&repo, &far_config, "update",
-                                            command, 1, side_band);
+                                            command, 1, side_band, NULL);
         if (update_hook < 0) { status = GIT_EXIT_FATAL; break; }
         if (update_hook) {
             command->refused = "hook declined";
@@ -29010,6 +29194,11 @@ git_cmd_receive_pack (git_context *ctx, WORD_LIST *args)
             command->refused = "failed to update ref";
     }
     if (atomic && !status) git_receive_all (&repo, commands, n_commands, logged);
+    if (!status && n_commands) {
+        /* A post hook may report a failure but cannot reject a committed ref. */
+        git_receive_hook (&repo, &far_config, "post-receive", commands, n_commands, side_band, NULL);
+        git_receive_hook (&repo, &far_config, "post-update", commands, n_commands, side_band, NULL);
+    }
     bgit_config_release (&far_config);
     free (head);
 
@@ -36597,7 +36786,7 @@ git_run_in_to (const char *directory, const char *const *args, int n_args, int s
 
 /* Everything under a directory, taken away. The directory itself stays,
    which is what git leaves where a submodule was. Returns 0, or -1. */
-static int
+int
 git_empty_directory (const char *path)
 {
     DIR *dir = opendir (path);
@@ -38132,6 +38321,7 @@ static const struct {
     { "checkout-index", git_cmd_checkout_index },
     { "sparse-checkout", git_cmd_sparse_checkout },
     { "update-ref",   git_cmd_update_ref },
+    { "upload-archive", git_cmd_upload_archive },
     { "upload-pack",  git_cmd_upload_pack },
     { "var",          git_cmd_var },
     { "verify-commit", git_cmd_verify_commit },

@@ -23,6 +23,8 @@
 #include "odb.h"
 #include "proto.h"
 
+unsigned bgit_pkt_timeout;
+
 /* ---- reading ------------------------------------------------------------ */
 
 void
@@ -74,6 +76,7 @@ bgit_pkt_fill (bgit_pkt_reader *reader, size_t want)
             reader->cap = next;
             reader->owns = 1;
         }
+        if (bgit_pkt_timeout) alarm (bgit_pkt_timeout);
         ssize_t got = read (reader->fd, reader->buf + reader->len,
                             reader->cap - reader->len);
         if (got < 0) {
@@ -153,6 +156,7 @@ bgit_write_all (int fd, const void *data, size_t len)
 {
     const char *at = data;
     while (len) {
+        if (bgit_pkt_timeout) alarm (bgit_pkt_timeout);
         ssize_t put = write (fd, at, len);
         if (put < 0) {
             if (errno == EINTR) continue;

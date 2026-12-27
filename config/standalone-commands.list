@@ -336,6 +336,11 @@ msginit
 msgmerge
 msgunfmt
 msguniq
+git-receive-pack
+git-shell
+git-upload-archive
+git-upload-pack
+scalar
 ngettext
 recode-sr-latin
 xgettext

@@ -982,7 +982,12 @@
     },
     {
       "loadables": [
-        "git"
+        "git",
+        "git-receive-pack",
+        "git-shell",
+        "git-upload-archive",
+        "git-upload-pack",
+        "scalar"
       ],
       "kind": "cli",
       "packages": [

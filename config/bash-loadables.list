@@ -768,6 +768,11 @@ obj|obj cat|type|size|parse-tree|parse-commit|--batch|--batch-check|hash|blob|tr
 index|index
 pack|pack
 git|git plumbing: objects, refs, config
+git-receive-pack|git-receive-pack <git-dir>
+git-shell|git-shell [-c COMMAND]
+git-upload-archive|git-upload-archive <repository>
+git-upload-pack|git-upload-pack [--strict] [--timeout=N] [--stateless-rpc] [--advertise-refs] <directory>
+scalar|scalar [-C DIR] [-c SETTING] COMMAND [ARG...]
 ssh|ssh [OPTION]... [USER@]HOST [COMMAND [ARG]...]
 ssh-keygen|ssh-keygen [OPTION]... [FILE]...
 sftp-server|sftp-server [-ehR] [-d start_directory] [-f log_facility] [-l log_level] [-P denied_requests] [-p allowed_requests] [-u umask] | sftp-server -Q protocol_feature

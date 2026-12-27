@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "loadable": "git-receive-pack",
+  "reference": "Recorded with Git 2.47.3 in the offline Debian 13 container.",
+  "coverage": [
+    "Report a missing repository.",
+    "Compare the advertisement and its HTTP alias on an unborn branch.",
+    "A stateless flush sends no advertisement.",
+    "Combine quiet switches with a v1 opening.",
+    "Honor repository settings for advertised atomic pushes and push options."
+  ],
+  "exclusions": [
+    "Cross-program transfers are exercised by tests/git-server.sh."
+  ],
+  "cases": [
+    {
+      "id": "missing",
+      "kind": "contract",
+      "purpose": "Report a missing repository.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\ngit-receive-pack missing\necho $?",
+      "expected_status": 0,
+      "stdout": "fatal: 'missing' does not appear to be a git repository\n128\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "discovery",
+      "kind": "contract",
+      "purpose": "Compare the advertisement and its HTTP alias on an unborn branch.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\ngit init -q -b main --bare r\nfor v in 0 1 2; do\n    export GIT_PROTOCOL=version=$v\n    for opt in --advertise-refs --http-backend-info-refs; do\n        git-receive-pack \"$opt\" r | tr '\\000' '@'\n        echo \" ${PIPESTATUS[0]}\"\n    done\ndone",
+      "expected_status": 0,
+      "stdout": "00b10000000000000000000000000000000000000000 capabilities^{}@report-status report-status-v2 delete-refs side-band-64k quiet atomic ofs-delta object-format=sha1 agent=git/2.47.3\n0000 0\n00b10000000000000000000000000000000000000000 capabilities^{}@report-status report-status-v2 delete-refs side-band-64k quiet atomic ofs-delta object-format=sha1 agent=git/2.47.3\n0000 0\n000eversion 1\n00b10000000000000000000000000000000000000000 capabilities^{}@report-status report-status-v2 delete-refs side-band-64k quiet atomic ofs-delta object-format=sha1 agent=git/2.47.3\n0000 0\n000eversion 1\n00b10000000000000000000000000000000000000000 capabilities^{}@report-status report-status-v2 delete-refs side-band-64k quiet atomic ofs-delta object-format=sha1 agent=git/2.47.3\n0000 0\n00b10000000000000000000000000000000000000000 capabilities^{}@report-status report-status-v2 delete-refs side-band-64k quiet atomic ofs-delta object-format=sha1 agent=git/2.47.3\n0000 0\n00b10000000000000000000000000000000000000000 capabilities^{}@report-status report-status-v2 delete-refs side-band-64k quiet atomic ofs-delta object-format=sha1 agent=git/2.47.3\n0000 0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "stateless",
+      "kind": "contract",
+      "purpose": "A stateless flush sends no advertisement.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\ngit init -q -b main --bare r\nprintf 0000 | git-receive-pack --stateless-rpc r\necho $?\ngit-receive-pack --stateless-rpc r </dev/null\necho $?",
+      "expected_status": 0,
+      "stdout": "0\nfatal: the remote end hung up unexpectedly\n128\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "quiet",
+      "kind": "contract",
+      "purpose": "Combine quiet switches with a v1 opening.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\ngit init -q -b main --bare r\nexport GIT_PROTOCOL=version=1\nprintf 0000 | git-receive-pack -qq --no-quiet -- r | tr '\\000' '@'\necho \" ${PIPESTATUS[1]}\"",
+      "expected_status": 0,
+      "stdout": "000eversion 1\n00b10000000000000000000000000000000000000000 capabilities^{}@report-status report-status-v2 delete-refs side-band-64k quiet atomic ofs-delta object-format=sha1 agent=git/2.47.3\n0000 0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "negotiation",
+      "kind": "contract",
+      "purpose": "Honor repository settings for advertised atomic pushes and push options.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\ngit init -q --bare repo\ngit -C repo config receive.advertiseAtomic false\ngit -C repo config receive.advertisePushOptions true\ngit-receive-pack --adv repo | tr '\\000' '@'\necho \" ${PIPESTATUS[0]}\"",
+      "expected_status": 0,
+      "stdout": "00b70000000000000000000000000000000000000000 capabilities^{}@report-status report-status-v2 delete-refs side-band-64k quiet ofs-delta push-options object-format=sha1 agent=git/2.47.3\n0000 0\n",
+      "stderr": "empty"
+    }
+  ]
+}

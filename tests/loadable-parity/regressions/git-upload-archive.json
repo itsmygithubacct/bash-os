@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "loadable": "git-upload-archive",
+  "reference": "Recorded with Git 2.47.3 in the offline Debian 13 container.",
+  "coverage": [
+    "Pass an invalid repository diagnostic through the error bands.",
+    "An archiver usage error is framed after ACK.",
+    "Only a ref may introduce a remote revision.",
+    "Expect argument packets.",
+    "List remote archive formats over a local pipe."
+  ],
+  "exclusions": [
+    "Cross-program transfers are exercised by tests/git-server.sh."
+  ],
+  "cases": [
+    {
+      "id": "missing",
+      "kind": "contract",
+      "purpose": "Pass an invalid repository diagnostic through the error bands.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\ngit-upload-archive missing 2>err\necho \" $?\"\ncat err",
+      "expected_status": 0,
+      "stdout": "0008ACK\n0000003d\u0002fatal: 'missing' does not appear to be a git repository\n0031\u0003git upload-archive: archiver died with error 128\nfatal: sent error to the client: git upload-archive: archiver died with error\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "no_args",
+      "kind": "contract",
+      "purpose": "An archiver usage error is framed after ACK.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\ngit-upload-archive 2>err\necho \" $?\"\ncat err",
+      "expected_status": 0,
+      "stdout": "0008ACK\n0000002c\u0002usage: git upload-archive <repository>\n0031\u0003git upload-archive: archiver died with error 128\nfatal: sent error to the client: git upload-archive: archiver died with error\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "reject_revision",
+      "kind": "contract",
+      "purpose": "Only a ref may introduce a remote revision.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\ngit init -q -b main r\nprintf '0014argument HEAD~1\\n0000' | git-upload-archive r 2>err\necho \" $?\"\ncat err",
+      "expected_status": 0,
+      "stdout": "0008ACK\n00000020\u0002fatal: no such ref: HEAD~1\n0031\u0003git upload-archive: archiver died with error 128\nfatal: sent error to the client: git upload-archive: archiver died with error\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "token",
+      "kind": "contract",
+      "purpose": "Expect argument packets.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\ngit init -q -b main r\nprintf '0009hello0000' | git-upload-archive r 2>err\necho \" $?\"\ncat err",
+      "expected_status": 0,
+      "stdout": "0008ACK\n0000002f\u0002fatal: 'argument' token or flush expected\n0031\u0003git upload-archive: archiver died with error 128\nfatal: sent error to the client: git upload-archive: archiver died with error\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "formats",
+      "kind": "contract",
+      "purpose": "List remote archive formats over a local pipe.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\ngit init -q -b main r\ngit archive --remote=r --list\necho $?",
+      "expected_status": 0,
+      "stdout": "tar\ntgz\ntar.gz\nzip\n0\n",
+      "stderr": "empty"
+    }
+  ]
+}
