@@ -655,42 +655,27 @@ bgt_to_ascii (const char *charset, const char *s, size_t len, int utf8)
       const unsigned char *b = wide + i * 4;
       uint32_t cp = (uint32_t)b[0] | (uint32_t)b[1] << 8
         | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24;
-      size_t lo = 0, hi = sizeof bic_tl / sizeof bic_tl[0];
 
       if (cp < 128)
         {
           *op++ = (char)cp;
           continue;
         }
-      while (lo < hi)
+      const uint16_t *p = bic_translit (cp, utf8);
+      unsigned k = *p++;
+      for (; k; k--, p += 1 + *p)
         {
-          size_t mid = lo + (hi - lo) / 2;
-          if (bic_tl[mid].cp < cp)
-            lo = mid + 1;
-          else
-            hi = mid;
-        }
-      if (lo < sizeof bic_tl / sizeof bic_tl[0] && bic_tl[lo].cp == cp)
-        {
-          unsigned at = utf8 ? bic_tl[lo].utf8 : bic_tl[lo].c;
-          const uint16_t *p = bic_tl_pool + at + 1;
-          int replaced = 0;
-          for (unsigned k = at ? bic_tl_pool[at] : 0; k; k--, p += 1 + *p)
-            {
-              unsigned j = 1;
-              while (j <= *p && p[j] < 128)
-                j++;
-              if (j <= *p || *p > 16)
-                continue;
-              for (j = 1; j <= *p; j++)
-                *op++ = (char)p[j];
-              replaced = 1;
-              break;
-            }
-          if (replaced)
+          unsigned j = 1;
+          while (j <= *p && p[j] < 128)
+            j++;
+          if (j <= *p || *p > 16)
             continue;
+          for (j = 1; j <= *p; j++)
+            *op++ = (char)p[j];
+          break;
         }
-      *op++ = '?';
+      if (!k)
+        *op++ = '?';
     }
   *op = '\0';
   free (wide);

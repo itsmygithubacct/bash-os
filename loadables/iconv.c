@@ -821,13 +821,6 @@ bic_fits (bic_state *st, const uint16_t *p, unsigned n)
     return ok;
 }
 
-static int
-bic_tl_cmp (const void *key, const void *ent)
-{
-    uint32_t cp = *(const uint32_t *) key, e = ((const struct bic_tl_ent *) ent)->cp;
-    return cp < e ? -1 : cp > e;
-}
-
 /* Encode with //TRANSLIT fallbacks: glibc's replacements for CP in order,
    the first TO can hold, else '?'. 0, 1 (cannot), -1 (write error). */
 static int
@@ -835,20 +828,16 @@ bic_encode (bic_state *st, uint32_t cp)
 {
     int rc = bic_encode_one (st, cp);
     if (rc != 1 || !st->translit) return rc;
-    const struct bic_tl_ent *e = bsearch (&cp, bic_tl, sizeof bic_tl / sizeof bic_tl[0],
-                                          sizeof bic_tl[0], bic_tl_cmp);
-    unsigned at = !e ? 0 : st->utf8_locale ? e->utf8 : e->c;
+    const uint16_t *p = bic_translit (cp, st->utf8_locale);
+    unsigned k = *p++;
     /* glibc's ISO-2022-JP takes the tag characters as language tags and
        writes '?' for them where other charsets drop them. */
-    if (st->to == CS_LIBC && st->to_kind == BIC_K_ISO2022JP && cp >= 0xE0000 && cp <= 0xE007F) at = 0;
-    if (at) {
-        const uint16_t *p = bic_tl_pool + at + 1;
-        for (unsigned k = bic_tl_pool[at]; k; k--, p += 1 + *p) {
-            if (!bic_fits (st, p + 1, *p)) continue;
-            for (unsigned i = 1; i <= *p; i++)
-                if ((rc = bic_encode_one (st, p[i])) != 0) return rc;
-            return 0;
-        }
+    if (st->to == CS_LIBC && st->to_kind == BIC_K_ISO2022JP && cp >= 0xE0000 && cp <= 0xE007F) k = 0;
+    for (; k; k--, p += 1 + *p) {
+        if (!bic_fits (st, p + 1, *p)) continue;
+        for (unsigned i = 1; i <= *p; i++)
+            if ((rc = bic_encode_one (st, p[i])) != 0) return rc;
+        return 0;
     }
     return bic_encode_one (st, '?');
 }

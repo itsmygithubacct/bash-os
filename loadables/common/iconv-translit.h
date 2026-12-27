@@ -16,6 +16,14 @@
 #ifndef BIC_TRANSLIT_H
 #define BIC_TRANSLIT_H
 
+#include "runtime.h"
+#include <stddef.h>
+#include <stdint.h>
+
+/* The pool record for CP; it begins with 0 when there is no replacement. */
+BOS_SHARED const uint16_t *bic_translit (uint32_t cp, int utf8_locale);
+
+#ifdef BOS_BODIES
 static const uint16_t bic_tl_pool[9291] = {
     0x0000, 0x0001, 0x0001, 0x0020, 0x0001, 0x0001, 0x0021, 0x0001, 0x0001, 0x0063,
     0x0001, 0x0003, 0x0047, 0x0042, 0x0050, 0x0001, 0x0003, 0x004A, 0x0050, 0x0059,
@@ -7250,5 +7258,19 @@ static const struct bic_tl_ent { uint32_t cp; uint16_t utf8, c; } bic_tl[6299] =
     { 0xE007E, 464, 464 },
     { 0xE007F, 464, 464 },
 };
+
+BOS_SHARED const uint16_t *
+bic_translit (uint32_t cp, int utf8_locale)
+{
+    size_t lo = 0, hi = sizeof bic_tl / sizeof *bic_tl;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (bic_tl[mid].cp < cp) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo == sizeof bic_tl / sizeof *bic_tl || bic_tl[lo].cp != cp) return bic_tl_pool;
+    return bic_tl_pool + (utf8_locale ? bic_tl[lo].utf8 : bic_tl[lo].c);
+}
+#endif
 
 #endif

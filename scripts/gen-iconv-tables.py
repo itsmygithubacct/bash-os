@@ -253,10 +253,36 @@ def translit_header():
 #ifndef BIC_TRANSLIT_H
 #define BIC_TRANSLIT_H
 
+#include "runtime.h"
+#include <stddef.h>
+#include <stdint.h>
+
+/* The pool record for CP; it begins with 0 when there is no replacement. */
+BOS_SHARED const uint16_t *bic_translit (uint32_t cp, int utf8_locale);
+
+#ifdef BOS_BODIES
 """
     body = 'static const uint16_t bic_tl_pool[%d] = {\n%s\n};\n\n' % (len(pool), c_values(pool, '    ', 10))
     body += ('static const struct bic_tl_ent { uint32_t cp; uint16_t utf8, c; } bic_tl[%d] = {\n' % len(rows)
-             + '\n'.join('    { 0x%04X, %d, %d },' % r for r in rows) + '\n};\n\n#endif\n')
+             + '\n'.join('    { 0x%04X, %d, %d },' % r for r in rows) + """
+};
+
+BOS_SHARED const uint16_t *
+bic_translit (uint32_t cp, int utf8_locale)
+{
+    size_t lo = 0, hi = sizeof bic_tl / sizeof *bic_tl;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (bic_tl[mid].cp < cp) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo == sizeof bic_tl / sizeof *bic_tl || bic_tl[lo].cp != cp) return bic_tl_pool;
+    return bic_tl_pool + (utf8_locale ? bic_tl[lo].utf8 : bic_tl[lo].c);
+}
+#endif
+
+#endif
+""")
     return head + body
 
 

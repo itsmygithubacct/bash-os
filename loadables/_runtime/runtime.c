@@ -8,6 +8,7 @@
 #include "base64.h"
 #include "crc32.h"
 #include "gnu-quote.h"
+#include "iconv-translit.h"
 #include "gnu-longopt.h"
 #include "name-error.h"
 #include "shim-prog-name.h"
