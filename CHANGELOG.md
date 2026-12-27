@@ -197,6 +197,9 @@ All notable changes to bash-os are recorded here. Versions follow
   Debian's does, also after `-p`.
 - `zip -FF` repairs split archives, `zip -F` says when its input is missing, and
   the other commands for ZIP archives take joined options as Debian's do.
+- `ip` knows all objects of Debian's: `xfrm`, `macsec`, `l2tp`, `fou`, `ila`,
+  `ioam`, `sr`, `mptcp`, `tcp_metrics`, `ntable`, `addrlabel`, `mroute`,
+  `stats` and routes with MPLS and segment routing.
 
 ## 0.1.12 — 2026-12-27
 
