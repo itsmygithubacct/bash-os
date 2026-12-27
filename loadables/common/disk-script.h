@@ -426,7 +426,7 @@ sf_number (const char *s, uint64_t *out, int *bytes)
             return -1;
     if (__builtin_mul_overflow (v, unit, &v))
         return -1;
-    *out = v + (uint64_t) ((unsigned __int128) unit * part / scale);
+    *out = v + unit / scale * part + unit % scale * part / scale;
     *bytes = 1;
     return 0;
 }

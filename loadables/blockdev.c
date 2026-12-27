@@ -229,7 +229,7 @@ blockdev_builtin (WORD_LIST *list)
         const char *w = list->word->word;
         if (!strcmp (w, "--")) { list = list->next; break; }
         else if (!strcmp (w, "--help") || !strcmp (w, "-h")) { builtin_help (); return finish_output (EXECUTION_SUCCESS); }
-        else if (!strcmp (w, "--version")) { puts ("blockdev from util-linux 2.41.5"); return finish_output (EXECUTION_SUCCESS); }
+        else if (!strcmp (w, "--version") || !strcmp (w, "-V")) { puts ("blockdev from util-linux 2.41.5"); return finish_output (EXECUTION_SUCCESS); }
         else if (!strcmp (w, "--report")) { want_report = 1; list = list->next; continue; }
         else if (!find_action (w)) {
             builtin_error ("Unknown command: %s", w);

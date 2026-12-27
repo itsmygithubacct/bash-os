@@ -66,7 +66,7 @@ ds_fine_size (uint64_t bytes, char *text, size_t room)
     int shift = 10 * power;
     uint64_t whole = bytes >> shift, rest = bytes - (whole << shift), part = 0;
     if (shift) {
-        part = (uint64_t) (((unsigned __int128) rest * 100 + ((uint64_t) 1 << (shift - 1))) >> shift);
+        part = ((rest >> 8) * 100 + ((rest & 255) * 100 >> 8) + ((uint64_t) 1 << (shift - 9))) >> (shift - 8);
         whole += part / 100;
         part %= 100;
     }

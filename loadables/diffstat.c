@@ -1028,6 +1028,8 @@ df_main (int argc, char **argv)
         }
         if (!strcmp (w, "--help"))
             df_usage (stdout, 0);
+        if (!strcmp (w, "--version"))
+            w = "-V";
         for (w++; *w; w++) {
             char c = *w, *value = NULL;
             if (strchr ("DefnNoprSw", c)) {

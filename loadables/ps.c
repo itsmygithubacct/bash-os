@@ -2404,6 +2404,10 @@ bps_run (WORD_LIST *list)
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (w, "--version")) {
+            if (list != words || list->next) {
+                bps_usage_error ("the option is exclusive: --version");
+                return EXECUTION_FAILURE;
+            }
             puts ("ps (bash-os) 1.0");
             return EXECUTION_SUCCESS;
         }

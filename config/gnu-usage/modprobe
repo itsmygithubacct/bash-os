@@ -1,0 +1,6 @@
+Usage: modprobe [options] [-i] [-b] modulename
+       modprobe [options] -a [-i] [-b] modulename [modulename...]
+       modprobe [options] -r [-i] modulename
+       modprobe [options] -r -a [-i] modulename [modulename...]
+       modprobe [options] -c
+       modprobe [options] --dump-modversions filename

@@ -702,6 +702,16 @@
       "expected_status": 0,
       "stdout": "q/-q,--quick-pid cannot be used together with sort options.\nrc 1\nq/-q/--quick-pid cannot be used together with negation switches.\nrc 1\nq/-q/--quick-pid can only be used once.\nrc 1\nq/-q/--quick-pid cannot be combined with other selection options.\nrc 1\nq/-q/--quick-pid cannot be used together with forest type listings.\nrc 1\nerror: multiple sort options\n\nUsage:\n ps [options]\n\n Try 'ps --help <simple|list|output|threads|misc|all>'\n  or 'ps --help <s|l|o|t|m|a>'\n for additional help text.\n\nFor more details see ps(1).\nrc 1\n",
       "stderr": "empty"
+    },
+    {
+      "id": "version_alone",
+      "kind": "contract",
+      "purpose": "--version takes no other option",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; exec 2>&1; ps --version x | sed 1q; ps x --version | sed 1q || :\n",
+      "stdout": "error: the option is exclusive: --version\n\nUsage:\n ps [options]\n\n Try 'ps --help <simple|list|output|threads|misc|all>'\n  or 'ps --help <s|l|o|t|m|a>'\n for additional help text.\n\nFor more details see ps(1).\nerror: the option is exclusive: --version\n\nUsage:\n ps [options]\n\n Try 'ps --help <simple|list|output|threads|misc|all>'\n  or 'ps --help <s|l|o|t|m|a>'\n for additional help text.\n\nFor more details see ps(1).\n"
     }
   ]
 }

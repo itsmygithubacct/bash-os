@@ -918,7 +918,7 @@ bm_main (int argc, char **argv)
         case BM_O_IGNORED: case 'u': case 'd': case 'D': case 'p': break;
         case 'C': bm.config = g.optarg; break;
         case BOS_OPT_HELP: bm_help (); fflush (stdout); _exit (0);
-        case BOS_OPT_VERSION: puts ("man (bash-os)"); fflush (stdout); _exit (0);
+        case 'V': case BOS_OPT_VERSION: puts ("man (bash-os)"); fflush (stdout); _exit (0);
         case '?':
             if (g.optopt == '?' && !strncmp (g.word, "-", 1) && strchr (g.word, '?')) { bm_help (); fflush (stdout); _exit (0); }
             fputs (bm.global ? "Try 'man --help' or 'man --usage' for more information.\n"

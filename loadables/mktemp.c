@@ -184,6 +184,7 @@ mktemp_builtin (WORD_LIST *list)
                 else if (c == 'q') qflag = 1;
                 else if (c == 'u') uflag = 1;
                 else if (c == 't') tflag = 1;
+                else if (c == 'V') { puts ("mktemp (bash-os) 2.0"); return EXECUTION_SUCCESS; }
                 else if (c == 'p' || c == 'v') {
                     const char *v;
                     if (w[i + 1]) v = w + i + 1;

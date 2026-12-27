@@ -20,8 +20,9 @@ bos_human_size (uint64_t bytes, int how, char *text, size_t room)
     int shift = 10 * power;
     uint64_t whole = bytes >> shift, rest = bytes - (whole << shift), tenths = 0;
     if (shift) {
-        /* One decimal, a half goes up. */
-        tenths = (uint64_t) (((unsigned __int128) rest * 10 + ((uint64_t) 1 << (shift - 1))) >> shift);
+        /* One decimal, a half goes up. In two parts, as the product of a
+           large rest does not fit in 64 bits. */
+        tenths = ((rest >> 8) * 10 + ((rest & 255) * 10 >> 8) + ((uint64_t) 1 << (shift - 9))) >> (shift - 8);
         whole += tenths / 10;
         tenths %= 10;
     }

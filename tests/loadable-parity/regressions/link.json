@@ -22,7 +22,7 @@
       "purpose": "Confirm Bash reports link as a builtin and exposes the short description documented by the loadable source.",
       "script": "printf '%s\\n' \"$(type -t link)\"; help -d link",
       "expected_status": 0,
-      "stdout": "builtin\nlink - POSIX link \u2014 create a hard link.\n",
+      "stdout": "builtin\nlink - POSIX link — create a hard link.\n",
       "stderr": "empty"
     },
     {
@@ -146,6 +146,16 @@
       "script": "rc=0\nlink || rc=$?\necho \"rc=$rc\"\nrc=0\nlink a || rc=$?\necho \"rc=$rc\"\nrc=0\nlink a b c || rc=$?\necho \"rc=$rc\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "version_after_operand",
+      "kind": "contract",
+      "purpose": "--version is found after operands as well",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; for c in link mknod shred nproc hostid tty dd mktemp uptime who groups dircolors date; do $c x y --version > o; echo \"$c $? $(sed 1q o | cut -d' ' -f1) $(ls | tr '\\n' ' ')\"; done\n",
+      "stdout": "link 0 link o \nmknod 0 mknod o \nshred 0 shred o \nnproc 0 nproc o \nhostid 0 hostid o \ntty 0 tty o \ndd 0 dd o \nmktemp 0 mktemp o \nuptime 0 uptime o \nwho 0 who o \ngroups 0 groups o \ndircolors 0 dircolors o \ndate 0 date o \n"
     }
   ]
 }

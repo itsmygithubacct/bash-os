@@ -4820,6 +4820,11 @@ bcu_shred_run (WORD_LIST *list)
               puts ("-u or --remove[=unlink|wipe|wipesync] removes them; -v reports progress.");
               return EXECUTION_SUCCESS;
             }
+          if (!eq && strcmp (a, "--version") == 0)
+            {
+              puts ("shred (bash-os coreutils)");
+              return EXECUTION_SUCCESS;
+            }
           if (!eq && strcmp (a, "--exact") == 0) { exact = 1; continue; }
           if (!eq && strcmp (a, "--zero") == 0) { zero_pass = 1; continue; }
           if (!eq && strcmp (a, "--verbose") == 0) { verbose = 1; continue; }
@@ -6208,9 +6213,26 @@ bcu_mknod_run (WORD_LIST *list)
           continue;
         }
       if (strcmp (a, "--") == 0) { options = 0; continue; }
+      if (strcmp (a, "--version") == 0)
+        {
+          puts ("mknod (bash-os coreutils)");
+          return EXECUTION_SUCCESS;
+        }
+      if (strcmp (a, "--context") == 0)
+        continue;   /* the default label, which only an SELinux kernel has */
+      if (a[1] == 'Z')
+        {
+          while (a[1] == 'Z') a++;
+          if (!a[1]) continue;
+        }
+      if (strncmp (a, "--context=", 10) == 0)
+        {
+          fputs ("mknod: warning: ignoring --context; it requires an SELinux/SMACK-enabled kernel\n", stderr);
+          continue;
+        }
       if (strncmp (a, "--mode=", 7) == 0)
         value = a + 7;
-      else if (strcmp (a, "--mode") == 0 || strcmp (a, "-m") == 0)
+      else if (strcmp (a, "--mode") == 0 || (a[1] == 'm' && !a[2]))
         {
           if (!w->next)
             {

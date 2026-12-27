@@ -28,6 +28,16 @@
       "expected_status": 0,
       "stdout": "mknod: invalid option -- '!'\nTry 'mknod --help' for more information.\nrc 1\n",
       "stderr": "empty"
+    },
+    {
+      "id": "context",
+      "kind": "contract",
+      "purpose": "-Z and --context, alone and together with -m",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; mknod -Z a p; mknod --context b p; mknod --context=x c p; mknod -Zm 600 d p; ls -l a b c d | cut -c1-10\n",
+      "stdout": "mknod: warning: ignoring --context; it requires an SELinux/SMACK-enabled kernel\nprw-r--r--\nprw-r--r--\nprw-r--r--\nprw-------\n"
     }
   ]
 }

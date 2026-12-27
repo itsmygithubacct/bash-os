@@ -98,6 +98,16 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "help_with_operand",
+      "kind": "contract",
+      "purpose": "--help is an option only when it stands alone",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; exec 2>&1; expr --help x; echo $?; expr --help = --help; echo $?\n",
+      "stdout": "expr: syntax error: unexpected argument 'x'\n2\n1\n0\n"
     }
   ]
 }

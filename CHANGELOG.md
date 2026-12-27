@@ -201,6 +201,14 @@ All notable changes to bash-os are recorded here. Versions follow
 - `nl`, `du`, `od`, `fmt`, `mknod`, `nice`, `split` and `tr` report the same one
   of several mistakes on the command line as Debian's. `ps` has all fields,
   widths and sort keys of procps.
+- `--help` after the name of a program goes to that program: `setsid`, `xargs`,
+  `flock`, `taskset`, `unshare`, `nsenter`, `setpriv`, `prlimit`, `setarch` and
+  its other names, `entr` and `runcon` showed their own help instead of
+  starting it. `tr`, `seq`, `printenv`, `pathchk` and `expr` take it as the
+  operand that it is there.
+- `--version` works after operands in 14 more commands, and at all in `shred`,
+  `mknod` and `diffstat`; `mknod` knows `-Z` and `--context`.
+- `fdisk` can be built for 32-bit ARM again.
 
 ### Changed
 

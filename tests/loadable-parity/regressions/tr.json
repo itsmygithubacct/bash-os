@@ -300,6 +300,16 @@
       "expected_status": 0,
       "stdout": "tr: invalid option -- '!'\nTry 'tr --help' for more information.\nrc 1\n",
       "stderr": "empty"
+    },
+    {
+      "id": "help_operand",
+      "kind": "contract",
+      "purpose": "after an operand --help is a set",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "echo x-e | tr x --help; printf 'a b\\n' | tr ab --help\n",
+      "stdout": "--e\n- .\n"
     }
   ]
 }

@@ -327,7 +327,7 @@ bc_run (FILE *fa, FILE *fb, int suppress[3], int total_option,
        so this only fires for the warn-then-continue default path. */
     if (out_err)
         builtin_error ("write error: %s", strerror (out_err));
-    else if (disorder)
+    else if (disorder && fa != fb)
         builtin_error ("input is not in sorted order");
     if (fa == fb)
         bos_name_error ("-", EBADF);

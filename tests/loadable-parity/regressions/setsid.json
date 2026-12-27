@@ -147,6 +147,16 @@
       "script": "set +e\nsetsid; echo $?; setsid -w; echo $?; setsid --nosuch; echo $?; setsid -w nosuchcmd; echo $?\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "help_of_the_program",
+      "kind": "contract",
+      "purpose": "--help after the program's name belongs to that program",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "f() { printf '%s\\n' '#!'\"$BASH\" 'echo \"prog:$*\"' > prog; chmod 755 prog; }; f; export PATH=$PWD:$PATH\nsetsid -w prog --help; setsid -w prog a --help; setpriv prog --help; printf 'x\\n' | xargs prog --help; flock l prog --help; linux64 prog --help; prlimit prog --help; env prog --help; nice prog --help\n",
+      "stdout": "prog:--help\nprog:a --help\nprog:--help\nprog:--help x\nprog:--help\nprog:--help\nprog:--help\nprog:--help\nprog:--help\n"
     }
   ]
 }
