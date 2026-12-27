@@ -134,6 +134,7 @@
       "c++filt",
       "addr2line",
       "nm",
+      "objcopy",
       "readelf",
       "objdump",
       "size",

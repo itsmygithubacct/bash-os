@@ -384,6 +384,7 @@ netstat
 nice
 nl
 nm
+objcopy
 nohup
 objdump
 od
