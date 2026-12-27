@@ -193,6 +193,10 @@ All notable changes to bash-os are recorded here. Versions follow
   and starts the session. The commands for scripts are now behind
   `login --bash-os`, as in `login --bash-os lookup USER`. Unknown names, locked
   accounts and wrong passwords get the same answer after the same time.
+- `patch` has `-v` and signed `-g`, and chooses between the names in a header as
+  Debian's does, also after `-p`.
+- `zip -FF` repairs split archives, `zip -F` says when its input is missing, and
+  the other commands for ZIP archives take joined options as Debian's do.
 
 ## 0.1.12 — 2026-12-27
 
