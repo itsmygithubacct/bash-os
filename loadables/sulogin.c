@@ -39,14 +39,6 @@ static int sl_locked;
 static struct lt_terminal sl_term;
 static int sl_is_tty;
 
-static void
-sl_wipe (void *data, size_t n)
-{
-    volatile unsigned char *p = data;
-    while (n--)
-        *p++ = 0;
-}
-
 /* Root's line of FILE, cut at the colons into COUNT fields. 0 when the file
    cannot be read, -1 when it has no such line. */
 static int
@@ -69,7 +61,7 @@ sl_line (const char *file, char **field, int count)
             found = 1;
         }
     if (line)
-        sl_wipe (line, size);
+        explicit_bzero (line, size);
     free (line);
     fclose (f);
     return found;
@@ -381,7 +373,7 @@ sl_main (int argc, char **argv)
         if (!good)
             _exit (EXECUTION_SUCCESS);
         int right = !ask || sl_right (typed);
-        sl_wipe (typed, sizeof typed);
+        explicit_bzero (typed, sizeof typed);
         if (right)
             sl_shell (login);
         sl_say ("Login incorrect\n\n");

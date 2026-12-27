@@ -17,14 +17,6 @@ typedef struct {
   int hex_layout;
 } bashos_phc_argon2id;
 
-static void
-bashos_pw_wipe (void *p, size_t n)
-{
-  volatile unsigned char *q = (volatile unsigned char *) p;
-  while (q && n--)
-    *q++ = 0;
-}
-
 static int
 bashos_pw_unhex (const char *hex, unsigned char *out, size_t outsz)
 {
@@ -196,8 +188,8 @@ bashos_verify_phc_secret (const unsigned char *pw, size_t pw_len,
                                 parsed.t, parsed.m, parsed.p,
                                 got, parsed.hash_len, 1, NULL) < 0)
     {
-      bashos_pw_wipe (&parsed, sizeof parsed);
-      bashos_pw_wipe (got, sizeof got);
+      explicit_bzero (&parsed, sizeof parsed);
+      explicit_bzero (got, sizeof got);
       return -1;
     }
 
@@ -220,9 +212,9 @@ bashos_verify_phc_secret (const unsigned char *pw, size_t pw_len,
           for (size_t i = 0; i < alternate.hash_len; i++)
             acc |= (unsigned char) (got[i] ^ alternate.hash[i]);
         }
-      bashos_pw_wipe (&alternate, sizeof alternate);
+      explicit_bzero (&alternate, sizeof alternate);
     }
-  bashos_pw_wipe (got, sizeof got);
-  bashos_pw_wipe (&parsed, sizeof parsed);
+  explicit_bzero (got, sizeof got);
+  explicit_bzero (&parsed, sizeof parsed);
   return acc == 0 ? 0 : 1;
 }

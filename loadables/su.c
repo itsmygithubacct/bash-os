@@ -67,12 +67,6 @@ struct bsu_auth_token_req {
 #define BSU_AUTH_IOC_CONSUME_TOKEN \
   _IOW(BSU_AUTH_IOC_MAGIC, 0x09, struct bsu_auth_token_req)
 
-static void
-bsu_wipe (void *p, size_t n)
-{
-  if (p && n) crypto_wipe (p, n);
-}
-
 static int
 bsu_auth_fill_token_req (struct bsu_auth_token_req *req,
                          const bashos_auth_user *u)
@@ -93,7 +87,7 @@ bsu_consume_auth_token_fd (int fd, const bashos_auth_user *u,
   bsu_auth_fill_token_req (&req, u);
   memcpy (req.token, token, BSU_AUTH_TOKEN_BYTES);
   int rc = ioctl (fd, BSU_AUTH_IOC_CONSUME_TOKEN, &req);
-  bsu_wipe (&req, sizeof req);
+  explicit_bzero (&req, sizeof req);
   return rc;
 }
 
@@ -117,7 +111,7 @@ bsu_kernel_proof (const bashos_auth_user *u)
   if (ioctl (fd, BSU_AUTH_IOC_MINT_TOKEN, &req) < 0)
     {
       builtin_error ("kernel auth token mint failed: %s", strerror (errno));
-      bsu_wipe (&req, sizeof req);
+      explicit_bzero (&req, sizeof req);
       close (fd);
       return -1;
     }
@@ -125,12 +119,12 @@ bsu_kernel_proof (const bashos_auth_user *u)
   if (bsu_consume_auth_token_fd (fd, u, req.token) < 0)
     {
       builtin_error ("kernel auth token rejected: %s", strerror (errno));
-      bsu_wipe (&req, sizeof req);
+      explicit_bzero (&req, sizeof req);
       close (fd);
       return -1;
     }
 
-  bsu_wipe (&req, sizeof req);
+  explicit_bzero (&req, sizeof req);
   close (fd);
   return 0;
 }

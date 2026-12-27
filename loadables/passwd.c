@@ -197,13 +197,6 @@ static int bpw_id_in_file (const char *path, unsigned int id, int is_group);
 static void bpw_republish (void);
 
 static void
-bpw_wipe (void *p, size_t n)
-{
-  if (!p || n == 0) return;
-  crypto_wipe (p, n);
-}
-
-static void
 bpw_release_tty_password (unsigned char *p)
 {
   asv_unmap (p, BPW_MAX_PASSWORD);
@@ -723,7 +716,7 @@ bpw_hash_secret (const unsigned char *pw, size_t pw_len, char *out, size_t outsz
     .salt_size = (uint32_t) sizeof salt,
   };
   crypto_argon2 (hash, sizeof hash, work, cfg, in, crypto_argon2_no_extras);
-  bpw_wipe (work, work_bytes);
+  explicit_bzero (work, work_bytes);
   if (locked) munlock (work, work_bytes);
   free (work);
 
@@ -732,10 +725,10 @@ bpw_hash_secret (const unsigned char *pw, size_t pw_len, char *out, size_t outsz
   bpw_print_b64 (hash, sizeof hash, hash_hex);
   int n = snprintf (out, outsz, "$argon2id$v=19$m=%u,t=%u,p=%u$%s$%s",
                     argon_m, argon_t, argon_p, salt_hex, hash_hex);
-  bpw_wipe (salt, sizeof salt);
-  bpw_wipe (hash, sizeof hash);
-  bpw_wipe (salt_hex, sizeof salt_hex);
-  bpw_wipe (hash_hex, sizeof hash_hex);
+  explicit_bzero (salt, sizeof salt);
+  explicit_bzero (hash, sizeof hash);
+  explicit_bzero (salt_hex, sizeof salt_hex);
+  explicit_bzero (hash_hex, sizeof hash_hex);
   return (n > 0 && (size_t) n < outsz) ? 0 : -1;
 }
 
@@ -1299,7 +1292,7 @@ bpw_shadow_set_transaction_checked (const char *user, const char *phc,
                  now.dev == auth->dev && now.ino == auth->ino &&
                  strcmp (current, auth->phc) == 0;
       if (now.fd >= 0) close (now.fd);
-      bpw_wipe (current, sizeof current);
+      explicit_bzero (current, sizeof current);
       if (!same) { rc = BPW_AUTH_CHANGED; goto done; }
     }
   bpw_snapshot snap[1] = { { .path = paths[0] } };
@@ -1459,7 +1452,7 @@ bpw_read_tty_password (const char *prompt, unsigned char **out, size_t *out_len)
       bpw_check_signals ();
       ssize_t r = read (s.fd, &c, 1);
       int read_errno = errno;
-      if (terminating_signal || interrupt_state == 1) bpw_wipe (&c, sizeof c);
+      if (terminating_signal || interrupt_state == 1) explicit_bzero (&c, sizeof c);
       bpw_check_signals ();
       if (r < 0) { if (read_errno == EINTR) continue; err = read_errno; break; }
       if (r == 0) { err = EIO; break; }
@@ -1497,15 +1490,15 @@ bpw_read_tty_secret_common (const char *prompt, bpw_secret_ref *secret,
       bpw_check_signals ();
       ssize_t r = read (s.fd, &c, 1);
       int read_errno = errno;
-      if (terminating_signal || interrupt_state == 1) bpw_wipe (&c, sizeof c);
+      if (terminating_signal || interrupt_state == 1) explicit_bzero (&c, sizeof c);
       bpw_check_signals ();
       if (r < 0) { if (read_errno == EINTR) continue; err = read_errno; break; }
-      if (r == 0) { err = EIO; bpw_wipe (&c, sizeof c); break; }
-      if (c == '\n' || c == '\r') { bpw_wipe (&c, sizeof c); break; }
-      if (len >= BPW_MAX_PASSWORD) { err = E2BIG; bpw_wipe (&c, sizeof c); break; }
+      if (r == 0) { err = EIO; explicit_bzero (&c, sizeof c); break; }
+      if (c == '\n' || c == '\r') { explicit_bzero (&c, sizeof c); break; }
+      if (len >= BPW_MAX_PASSWORD) { err = E2BIG; explicit_bzero (&c, sizeof c); break; }
       if (bpw_secret_write (secret, &c, 1) < 0)
-        { err = errno; bpw_wipe (&c, sizeof c); break; }
-      bpw_wipe (&c, sizeof c);
+        { err = errno; explicit_bzero (&c, sizeof c); break; }
+      explicit_bzero (&c, sizeof c);
       len++;
     }
   if (s.have_termios)
@@ -1553,31 +1546,31 @@ bpw_read_fd_secret (int input_fd, bpw_secret_ref *secret, size_t *out_len)
       if (r < 0) { if (errno == EINTR) continue; err = errno; break; }
       if (r == 0)
         {
-          bpw_wipe (&c, sizeof c);
+          explicit_bzero (&c, sizeof c);
           break;
         }
       if (c == '\n' || c == '\r')
         {
           if (len + pending_eol >= BPW_MAX_PASSWORD)
-            { err = E2BIG; bpw_wipe (&c, sizeof c); break; }
+            { err = E2BIG; explicit_bzero (&c, sizeof c); break; }
           pending_eol++;
-          bpw_wipe (&c, sizeof c);
+          explicit_bzero (&c, sizeof c);
           continue;
         }
       while (pending_eol)
         {
           unsigned char nl = '\n';
           if (bpw_secret_write (secret, &nl, 1) < 0)
-            { err = errno; bpw_wipe (&nl, sizeof nl); break; }
-          bpw_wipe (&nl, sizeof nl);
+            { err = errno; explicit_bzero (&nl, sizeof nl); break; }
+          explicit_bzero (&nl, sizeof nl);
           len++;
           pending_eol--;
         }
-      if (err) { bpw_wipe (&c, sizeof c); break; }
-      if (len >= BPW_MAX_PASSWORD) { err = E2BIG; bpw_wipe (&c, sizeof c); break; }
+      if (err) { explicit_bzero (&c, sizeof c); break; }
+      if (len >= BPW_MAX_PASSWORD) { err = E2BIG; explicit_bzero (&c, sizeof c); break; }
       if (bpw_secret_write (secret, &c, 1) < 0)
-        { err = errno; bpw_wipe (&c, sizeof c); break; }
-      bpw_wipe (&c, sizeof c);
+        { err = errno; explicit_bzero (&c, sizeof c); break; }
+      explicit_bzero (&c, sizeof c);
       len++;
     }
 
@@ -1743,7 +1736,7 @@ bpw_verify_fd_cmd (WORD_LIST *args)
   if (bpw_read_fd_all (fd, &pw, &pw_len) < 0)
     { bpw_error ("fd read: %s", strerror (errno)); return EXECUTION_FAILURE; }
   int rc = bpw_verify_user_buf (user, pw, pw_len);
-  bpw_wipe (pw, pw_len);
+  explicit_bzero (pw, pw_len);
   free (pw);
   return rc == 0 ? EXECUTION_SUCCESS : (rc == 1 ? EXECUTION_FAILURE : EX_USAGE);
 }
@@ -1933,7 +1926,7 @@ bpw_option_change (const char *user, int actions, const bpw_aging *ag)
       if (newline && fputc ('\n', out) == EOF) bad = 1;
     }
   if (ferror (in) || ferror (out)) bad = 1;
-  if (line) bpw_wipe (line, cap);
+  if (line) explicit_bzero (line, cap);
   free (line);
   if (fclose (in) != 0) bad = 1;
   if (fflush (out) != 0 || fsync (fd) != 0) bad = 1;
@@ -2325,7 +2318,7 @@ bpw_set_fd_cmd (WORD_LIST *args)
   if (pw_len == 0) { free (pw); bpw_error ("empty password rejected"); return EXECUTION_FAILURE; }
   char phc[512];
   int rc = bpw_hash_secret (pw, pw_len, phc, sizeof phc);
-  bpw_wipe (pw, pw_len); free (pw);
+  explicit_bzero (pw, pw_len); free (pw);
   if (rc < 0) return EXECUTION_FAILURE;
   return bpw_shadow_set_transaction (args->word->word, phc, 1) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
 }
@@ -2345,7 +2338,7 @@ bpw_change_cleanup (void *arg)
   state->old = NULL;
   if (state->auth.fd >= 0) close (state->auth.fd);
   state->auth.fd = -1;
-  bpw_wipe (state->auth.phc, sizeof state->auth.phc);
+  explicit_bzero (state->auth.phc, sizeof state->auth.phc);
 }
 
 static int
@@ -2520,8 +2513,8 @@ bpw_own_change (const char *user, const unsigned char *current, size_t current_l
       bpw_change_cleanup (&state);
     }
   run_unwind_frame ("passwd own change");
-  bpw_wipe (verified, sizeof verified);
-  bpw_wipe (phc, sizeof phc);
+  explicit_bzero (verified, sizeof verified);
+  explicit_bzero (phc, sizeof phc);
   return code;
 }
 
@@ -2878,7 +2871,7 @@ bpw_add_fd_cmd (WORD_LIST *args)
   if (pw_len == 0) { free (pw); bpw_error ("empty password rejected"); return EXECUTION_FAILURE; }
   char phc[512];
   int rc = bpw_hash_secret (pw, pw_len, phc, sizeof phc);
-  bpw_wipe (pw, pw_len); free (pw);
+  explicit_bzero (pw, pw_len); free (pw);
   if (rc < 0) return EXECUTION_FAILURE;
   return bpw_create_account (&u, phc, create_group) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
 }
@@ -3172,7 +3165,7 @@ bpw_status_slurp (const char *path, char **buf, size_t *len, char *stamp, size_t
           if (n == cap) { n = cap + 1; break; }   /* grew while read */
           ssize_t r = read (fd, data + n, cap - n);
           if (r < 0 && errno == EINTR) continue;
-          if (r < 0) { int e = errno; bpw_wipe (data, cap + 1); free (data); close (fd); errno = e; return -1; }
+          if (r < 0) { int e = errno; explicit_bzero (data, cap + 1); free (data); close (fd); errno = e; return -1; }
           if (r == 0) break;
           n += (size_t) r;
         }
@@ -3207,13 +3200,13 @@ bpw_status_slurp (const char *path, char **buf, size_t *len, char *stamp, size_t
       if (stable)
         {
           if (memchr (data, '\0', n))
-            { bpw_wipe (data, cap + 1); free (data); errno = EINVAL; return -1; }
+            { explicit_bzero (data, cap + 1); free (data); errno = EINVAL; return -1; }
           data[n] = '\0';
           if (stamp) snprintf (stamp, stampsz, "%s", sa);
           *buf = data; *len = n;
           return 0;
         }
-      bpw_wipe (data, cap + 1);
+      explicit_bzero (data, cap + 1);
       free (data);
       struct timespec delay = { .tv_sec = 0, .tv_nsec = 10000000 };
       (void) nanosleep (&delay, NULL);
@@ -3256,7 +3249,7 @@ bpw_status_body (const char *shadow, const char *name, unsigned int uid,
 {
   char row[2048], *f[9];
   int r = bpw_status_shadow_row (shadow, name, row, sizeof row, f);
-  if (r != 0) { bpw_wipe (row, sizeof row); return r; }
+  if (r != 0) { explicit_bzero (row, sizeof row); return r; }
   const char *state = !*f[1] ? "NP" : (f[1][0] == '!' || f[1][0] == '*') ? "L" : "P";
   const char *day[6];
   for (int i = 0; i < 6; i++)
@@ -3265,13 +3258,13 @@ bpw_status_body (const char *shadow, const char *name, unsigned int uid,
          paths of passwd -S and chage -l show them the same way. */
       day[i] = *f[2 + i] ? f[2 + i] : "-1";
       if (!bpw_status_day_ok (day[i]))
-        { bpw_wipe (row, sizeof row); return -1; }
+        { explicit_bzero (row, sizeof row); return -1; }
     }
   int n = snprintf (body, bodysz,
                     BPW_STATUS_MAGIC "\nuser %s\nuid %u\nstate %s\nlast %s\nmin %s\n"
                     "max %s\nwarn %s\ninactive %s\nexpire %s\nshadow %s\n",
                     name, uid, state, day[0], day[1], day[2], day[3], day[4], day[5], stamp);
-  bpw_wipe (row, sizeof row);
+  explicit_bzero (row, sizeof row);
   return n > 0 && (size_t) n < bodysz ? 0 : -1;
 }
 
@@ -3483,7 +3476,7 @@ prune:
   if (rc == 1 && skipped)
     bpw_error ("account status: partly published; %zu account%s not published",
                    skipped, skipped == 1 ? "" : "s");
-  if (shadow) { bpw_wipe (shadow, shadow_len); free (shadow); }
+  if (shadow) { explicit_bzero (shadow, shadow_len); free (shadow); }
   free (passwd);
   free (seen);
   return rc;
@@ -3672,7 +3665,7 @@ bpw_status_all (void)
         }
     }
   free (user);
-  bpw_wipe (line, cap);
+  if (line) explicit_bzero (line, cap);
   free (line);
   fclose (shadow);
   fclose (users);

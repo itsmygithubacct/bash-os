@@ -24,12 +24,6 @@
 /* Maximum modulus 8192 bits = 1024 bytes = 128 limbs. */
 #define MAX_LIMBS 128
 
-static void mb_zeroize(void *buf, size_t len)
-{
-    volatile unsigned char *p = (volatile unsigned char *) buf;
-    while (len--) *p++ = 0;
-}
-
 /* ---- Bignum primitives (fixed length n_limbs) -------------------- */
 
 /* Compare a vs b, both length-n. Returns -1, 0, 1. */
@@ -137,8 +131,8 @@ static void mp_mod(uint64_t *dividend, const uint64_t *m, size_t n_limbs)
     }
     memcpy(dividend, rem, n_limbs * sizeof(uint64_t));
     memset(dividend + n_limbs, 0, n_limbs * sizeof(uint64_t));
-    mb_zeroize(rem, sizeof rem);
-    mb_zeroize(tmp, sizeof tmp);
+    explicit_bzero(rem, sizeof rem);
+    explicit_bzero(tmp, sizeof tmp);
 }
 
 /* result = (a * b) mod m, all length n_limbs. */
@@ -149,7 +143,7 @@ static void mp_mulmod(const uint64_t *a, const uint64_t *b, const uint64_t *m,
     mp_mul(a, b, prod, n_limbs);
     mp_mod(prod, m, n_limbs);
     memcpy(result, prod, n_limbs * sizeof(uint64_t));
-    mb_zeroize(prod, sizeof prod);
+    explicit_bzero(prod, sizeof prod);
 }
 
 /* result = base ^ exp_be (big-endian byte array) mod m.
@@ -189,7 +183,7 @@ static void mp_modexp_be(const uint64_t *base, const unsigned char *exp_be,
         }
     }
     memcpy(result, cur, n_limbs * sizeof(uint64_t));
-    mb_zeroize(cur, sizeof cur);
+    explicit_bzero(cur, sizeof cur);
 }
 
 /* Convert big-endian byte array of length nbytes into n_limbs uint64
@@ -334,7 +328,7 @@ int mbedtls_rsa_min_pkcs1_verify(const unsigned char *n_be, size_t n_len,
         if (d != 0) ok = 0;
     }
 
-    mb_zeroize(em_be, sizeof em_be);
+    explicit_bzero(em_be, sizeof em_be);
 
     return ok ? 0 : MBEDTLS_ERR_RSA_VERIFY_FAILED;
 }

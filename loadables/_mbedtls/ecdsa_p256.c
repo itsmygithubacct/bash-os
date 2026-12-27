@@ -3,19 +3,12 @@
 #include "p256-m.h"
 #include <string.h>
 
-static void
-wipe(unsigned char *buf, size_t len)
-{
-    volatile unsigned char *p = buf;
-    while (len--) *p++ = 0;
-}
-
 int
 mbedtls_ecdsa_p256_keygen(unsigned char sk[32])
 {
     unsigned char pub[64];
     int ret = p256_gen_keypair(sk, pub);
-    wipe(pub, sizeof pub);
+    explicit_bzero(pub, sizeof pub);
     return ret == P256_SUCCESS ? 0 : -1;
 }
 

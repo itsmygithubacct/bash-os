@@ -415,12 +415,6 @@ done:
   return 0;
 }
 
-static void
-bl_wipe (void *p, size_t n)
-{
-  if (p && n) crypto_wipe (p, n);
-}
-
 static int
 bl_unhex (const char *hex, unsigned char *out, size_t outsz)
 {
@@ -457,7 +451,7 @@ bl_consume_auth_token_fd (int fd, const bl_user *u,
   bl_auth_fill_token_req (&req, u);
   memcpy (req.token, token, BL_AUTH_TOKEN_BYTES);
   int rc = ioctl (fd, BL_AUTH_IOC_CONSUME_TOKEN, &req);
-  bl_wipe (&req, sizeof req);
+  explicit_bzero (&req, sizeof req);
   return rc;
 }
 
@@ -489,11 +483,11 @@ bl_consume_auth_token_via_fd (const bl_user *u, int fd)
     {
       builtin_error ("become: --auth-fd %d: read token: %s",
                      fd, strerror (errno));
-      bl_wipe (tok, sizeof tok);
+      explicit_bzero (tok, sizeof tok);
       return -1;
     }
   int rc = bl_consume_auth_token_fd (fd, u, tok);
-  bl_wipe (tok, sizeof tok);
+  explicit_bzero (tok, sizeof tok);
   if (rc < 0)
     {
       builtin_error ("become: --auth-fd %d: kernel auth token rejected: %s",
@@ -526,14 +520,14 @@ bl_consume_auth_token (const bl_user *u, const char *token_hex)
     {
       if (bl_consume_auth_token_fd (fd, u, tok) == 0)
         {
-          bl_wipe (tok, sizeof tok);
+          explicit_bzero (tok, sizeof tok);
           return 0;
         }
       if (errno != EBADF && errno != ENOTTY && errno != EINVAL)
         saw_auth_device = 1;
     }
 
-  bl_wipe (tok, sizeof tok);
+  explicit_bzero (tok, sizeof tok);
   builtin_error ("become: kernel auth token rejected%s",
                  saw_auth_device ? "" : " (no open /dev/bashos-auth fd)");
   return -1;
@@ -568,7 +562,7 @@ bl_login_kernel_proof (const bl_user *u)
   if (ioctl (fd, BL_AUTH_IOC_MINT_TOKEN, &req) < 0)
     {
       builtin_error ("login: kernel auth token mint failed: %s", strerror (errno));
-      bl_wipe (&req, sizeof req);
+      explicit_bzero (&req, sizeof req);
       close (fd);
       return -1;
     }
@@ -576,12 +570,12 @@ bl_login_kernel_proof (const bl_user *u)
   if (bl_consume_auth_token_fd (fd, u, req.token) < 0)
     {
       builtin_error ("login: kernel auth token rejected: %s", strerror (errno));
-      bl_wipe (&req, sizeof req);
+      explicit_bzero (&req, sizeof req);
       close (fd);
       return -1;
     }
 
-  bl_wipe (&req, sizeof req);
+  explicit_bzero (&req, sizeof req);
   close (fd);
   return 0;
 }

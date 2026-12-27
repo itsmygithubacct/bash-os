@@ -10,12 +10,6 @@
 #include "poly1305.h"
 #include <string.h>
 
-static void mb_zeroize(void *buf, size_t len)
-{
-    volatile unsigned char *p = (volatile unsigned char *) buf;
-    while (len--) *p++ = 0;
-}
-
 #define LE32(p) ( (uint32_t)((p)[0])         |                       \
                   (uint32_t)((p)[1]) <<  8   |                       \
                   (uint32_t)((p)[2]) << 16   |                       \
@@ -36,7 +30,7 @@ void mbedtls_poly1305_init(mbedtls_poly1305_context *ctx)
 void mbedtls_poly1305_free(mbedtls_poly1305_context *ctx)
 {
     if (!ctx) return;
-    mb_zeroize(ctx, sizeof(*ctx));
+    explicit_bzero(ctx, sizeof(*ctx));
 }
 
 int mbedtls_poly1305_starts(mbedtls_poly1305_context *ctx,

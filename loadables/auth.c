@@ -113,14 +113,6 @@ static int ba_argon2id_raw (const unsigned char *pass, size_t pass_len,
 static int ba_parse_fd (const char *s, int *fdp);
 static const char *ba_policy_status_name (unsigned int status);
 
-static void
-ba_wipe (void *p, size_t n)
-{
-	volatile unsigned char *q = (volatile unsigned char *) p;
-	while (q && n--)
-		*q++ = 0;
-}
-
 static int
 ba_version_reserved_zero (const struct bashos_auth_version *v)
 {
@@ -493,8 +485,8 @@ failed:
 	builtin_error("privcmd-v2: %s", bashos_route_strerror(errno));
 done:
 	if (fd >= 0) close(fd);
-	if (blob) { ba_wipe(blob, argv_bytes); free(blob); }
-	ba_wipe(&prepared, sizeof(prepared)); ba_wipe(&result, sizeof(result));
+	if (blob) { explicit_bzero(blob, argv_bytes); free(blob); }
+	explicit_bzero(&prepared, sizeof(prepared)); explicit_bzero(&result, sizeof(result));
 	return rc;
 }
 
@@ -561,7 +553,7 @@ failed:
 	builtin_error("audit-v2-drain: %s", bashos_route_strerror(errno));
 done:
 	if (fd >= 0) close(fd);
-	ba_wipe(&record, sizeof(record)); return rc;
+	explicit_bzero(&record, sizeof(record)); return rc;
 }
 
 /* What the words FD [CASE] MODE TARGET_UID TARGET_GID [--] COMMAND... ask of
@@ -1357,7 +1349,7 @@ static void
 ba_free_secret_buf (unsigned char *buf)
 {
 	if (!buf) return;
-	ba_wipe (buf, BASHOS_AUTH_MAX_SECRET);
+	explicit_bzero (buf, BASHOS_AUTH_MAX_SECRET);
 	munlock (buf, BASHOS_AUTH_MAX_SECRET);
 	munmap (buf, BASHOS_AUTH_MAX_SECRET);
 }
@@ -1836,7 +1828,7 @@ ba_hash_secret_cmd_format (WORD_LIST *args, enum bashos_phc_encoding encoding)
 	                          (unsigned int) lanes, hash, (size_t) hash_len);
 	ba_free_secret_buf (secret);
 	if (rc < 0) {
-		ba_wipe (hash, sizeof hash);
+		explicit_bzero (hash, sizeof hash);
 		return EXECUTION_FAILURE;
 	}
 
@@ -1844,23 +1836,23 @@ ba_hash_secret_cmd_format (WORD_LIST *args, enum bashos_phc_encoding encoding)
 	char hash_hex[sizeof hash * 2 + 1];
 	if (bashos_phc_encode_field (salt, (size_t) salt_len, encoding, salt_hex, sizeof salt_hex) ||
 	    bashos_phc_encode_field (hash, (size_t) hash_len, encoding, hash_hex, sizeof hash_hex)) {
-		ba_wipe (salt, sizeof salt); ba_wipe (hash, sizeof hash);
-		ba_wipe (salt_hex, sizeof salt_hex); ba_wipe (hash_hex, sizeof hash_hex);
+		explicit_bzero (salt, sizeof salt); explicit_bzero (hash, sizeof hash);
+		explicit_bzero (salt_hex, sizeof salt_hex); explicit_bzero (hash_hex, sizeof hash_hex);
 		return EXECUTION_FAILURE;
 	}
-	ba_wipe (salt, sizeof salt);
-	ba_wipe (hash, sizeof hash);
+	explicit_bzero (salt, sizeof salt);
+	explicit_bzero (hash, sizeof hash);
 
 	char *phc = NULL;
 	if (asprintf (&phc, "$argon2id$v=19$m=%lu,t=%lu,p=%lu$%s$%s",
 	              m, t, lanes, salt_hex, hash_hex) < 0) {
-		ba_wipe (salt_hex, sizeof salt_hex);
-		ba_wipe (hash_hex, sizeof hash_hex);
+		explicit_bzero (salt_hex, sizeof salt_hex);
+		explicit_bzero (hash_hex, sizeof hash_hex);
 		builtin_error ("hash-secret: out of memory");
 		return EXECUTION_FAILURE;
 	}
-	ba_wipe (salt_hex, sizeof salt_hex);
-	ba_wipe (hash_hex, sizeof hash_hex);
+	explicit_bzero (salt_hex, sizeof salt_hex);
+	explicit_bzero (hash_hex, sizeof hash_hex);
 	if (!builtin_bind_variable ((char *) outvar, phc, 0)) {
 		free (phc);
 		builtin_error ("could not bind: %s", outvar);
@@ -1992,13 +1984,13 @@ ba_verify_login_cmd (WORD_LIST *args)
 
 	char hex[BASHOS_AUTH_TOKEN_BYTES * 2 + 1];
 	bos_hex_text (req.token, sizeof req.token, hex);
-	ba_wipe (&req, sizeof req);
+	explicit_bzero (&req, sizeof req);
 	if (!builtin_bind_variable ((char *) token_var, hex, 0)) {
-		ba_wipe (hex, sizeof hex);
+		explicit_bzero (hex, sizeof hex);
 		builtin_error ("could not bind: %s", token_var);
 		return EXECUTION_FAILURE;
 	}
-	ba_wipe (hex, sizeof hex);
+	explicit_bzero (hex, sizeof hex);
 	return EXECUTION_SUCCESS;
 }
 
@@ -2369,7 +2361,7 @@ ba_policy_parse_cmd (WORD_LIST *args)
 			    fflush (stdout) == EOF)
 				rc = EXECUTION_FAILURE;
 		}
-		ba_wipe (digest, sizeof digest);
+		explicit_bzero (digest, sizeof digest);
 	}
 	mbedtls_sha256_free (&ctx.sha);
 	free (out.bytes);
@@ -2740,7 +2732,7 @@ bashos_auth_policy_list (FILE *fp, const char *subject, int long_mode,
 	}
 	mbedtls_sha256_free (&ctx.sha);
 	if (rc != EXECUTION_SUCCESS) {
-		ba_wipe (digest, sizeof digest);
+		explicit_bzero (digest, sizeof digest);
 		ba_policy_list_free (&st);
 		return rc;
 	}
@@ -2790,7 +2782,7 @@ bashos_auth_policy_list (FILE *fp, const char *subject, int long_mode,
 	}
 	if (rc == EXECUTION_SUCCESS)
 		fprintf (output, "summary entries=%u digest_sha256=%s\n", entries, hex);
-	ba_wipe (digest, sizeof digest);
+	explicit_bzero (digest, sizeof digest);
 	ba_policy_list_free (&st);
 	*entriesp = entries;
 	if (fflush (output) != 0 || ferror (output))

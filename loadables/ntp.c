@@ -573,14 +573,6 @@ print_secs (double v)
 }
 
 static void
-bntp_wipe (void *p, size_t n)
-{
-  volatile unsigned char *q = (volatile unsigned char *) p;
-  while (n--)
-    *q++ = 0;
-}
-
-static void
 bntp_nts_state_clear (struct bntp_nts_state *st)
 {
   if (!st)
@@ -591,14 +583,14 @@ bntp_nts_state_clear (struct bntp_nts_state *st)
     {
       if (st->cookies[i])
         {
-          bntp_wipe (st->cookies[i], st->cookie_lens[i]);
+          explicit_bzero (st->cookies[i], st->cookie_lens[i]);
           free (st->cookies[i]);
           st->cookies[i] = NULL;
         }
       st->cookie_lens[i] = 0;
     }
-  bntp_wipe (st->c2s, sizeof st->c2s);
-  bntp_wipe (st->s2c, sizeof st->s2c);
+  explicit_bzero (st->c2s, sizeof st->c2s);
+  explicit_bzero (st->s2c, sizeof st->s2c);
   st->cookie_count = 0;
   st->ntp_port = 0;
   st->ready = 0;
@@ -612,7 +604,7 @@ bntp_nts_cookie_push (struct bntp_nts_state *st,
     return -1;
   if (st->cookie_count >= BC_NTS_MAX_COOKIES)
     {
-      bntp_wipe (st->cookies[0], st->cookie_lens[0]);
+      explicit_bzero (st->cookies[0], st->cookie_lens[0]);
       free (st->cookies[0]);
       for (size_t i = 1; i < st->cookie_count; i++)
         {
@@ -780,14 +772,14 @@ bntp_nts_build_request (const struct bntp_pkt *hdr,
       pkt = NULL;
       rc = 0;
     }
-  bntp_wipe (body, body_len);
+  explicit_bzero (body, body_len);
   free (body);
 
 done:
-  bntp_wipe (nonce, sizeof nonce);
-  if (ct) { bntp_wipe (ct, ct_len); free (ct); }
-  if (placeholder) { bntp_wipe (placeholder, cookie_len); free (placeholder); }
-  if (pkt) { bntp_wipe (pkt, len); free (pkt); }
+  explicit_bzero (nonce, sizeof nonce);
+  if (ct) { explicit_bzero (ct, ct_len); free (ct); }
+  if (placeholder) { explicit_bzero (placeholder, cookie_len); free (placeholder); }
+  if (pkt) { explicit_bzero (pkt, len); free (pkt); }
   return rc;
 }
 
@@ -840,7 +832,7 @@ bntp_nts_verify_response (const unsigned char *pkt, size_t pkt_len,
           if (bc_aes_siv_cmac_open (s2c, ad, 2, ct, ct_len, &pt, &pt_len) < 0)
             return -1;
           int cookies = bntp_nts_store_plaintext (uid_ok ? st : NULL, pt, pt_len);
-          bntp_wipe (pt, pt_len ? pt_len : 1);
+          explicit_bzero (pt, pt_len ? pt_len : 1);
           free (pt);
           if (cookies < 0)
             return -1;
@@ -1136,17 +1128,17 @@ bntp_one_nts_with_state (const char *server, int port_override, int timeout_ms,
                               st->c2s, uid, &req, &req_len) < 0)
     {
       builtin_error ("query: failed to build NTS request");
-      bntp_wipe (cookie, cookie_len);
+      explicit_bzero (cookie, cookie_len);
       free (cookie);
       close (peer.fd);
       return -1;
     }
-  bntp_wipe (cookie, cookie_len);
+  explicit_bzero (cookie, cookie_len);
   free (cookie);
 
   unsigned char respbuf[BNTP_NTS_MAX_PACKET];
   ssize_t n = bntp_ask (&peer, req, req_len, timeout_ms, respbuf, sizeof respbuf, &t4, out);
-  bntp_wipe (req, req_len);
+  explicit_bzero (req, req_len);
   free (req);
   if (n < 0)
     return -1;
@@ -1835,12 +1827,12 @@ bntp_nts_selftest_cmd (WORD_LIST *args)
   if (req_len < BNTP_PKT_LEN + 4 ||
       bos_be16 (req + BNTP_PKT_LEN) != BNTP_EF_UNIQUE_ID)
     {
-      bntp_wipe (req, req_len);
+      explicit_bzero (req, req_len);
       free (req);
       builtin_error ("nts-selftest: request EF order failed");
       return EXECUTION_FAILURE;
     }
-  bntp_wipe (req, req_len);
+  explicit_bzero (req, req_len);
   free (req);
 
   struct bntp_pkt resp_hdr;
@@ -1894,17 +1886,17 @@ bntp_nts_selftest_cmd (WORD_LIST *args)
     goto selftest_fail;
 
   bntp_nts_state_clear (&st);
-  bntp_wipe (key, sizeof key);
-  if (ct) { bntp_wipe (ct, ct_len); free (ct); }
-  if (resp) { bntp_wipe (resp, resp_len); free (resp); }
+  explicit_bzero (key, sizeof key);
+  if (ct) { explicit_bzero (ct, ct_len); free (ct); }
+  if (resp) { explicit_bzero (resp, resp_len); free (resp); }
   printf ("nts-selftest ok\n");
   return EXECUTION_SUCCESS;
 
 selftest_fail:
   bntp_nts_state_clear (&st);
-  bntp_wipe (key, sizeof key);
-  if (ct) { bntp_wipe (ct, ct_len); free (ct); }
-  if (resp) { bntp_wipe (resp, resp_len); free (resp); }
+  explicit_bzero (key, sizeof key);
+  if (ct) { explicit_bzero (ct, ct_len); free (ct); }
+  if (resp) { explicit_bzero (resp, resp_len); free (resp); }
   builtin_error ("nts-selftest: failed");
   return EXECUTION_FAILURE;
 }

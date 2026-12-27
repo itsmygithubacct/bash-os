@@ -36,12 +36,6 @@
     (data)[(offset) + 7] = (unsigned char) ((n));                        \
 } while (0)
 
-static void mb_zeroize(void *buf, size_t len)
-{
-    volatile unsigned char *p = (volatile unsigned char *) buf;
-    while (len--) *p++ = 0;
-}
-
 void mbedtls_sha512_init(mbedtls_sha512_context *ctx)
 {
     memset(ctx, 0, sizeof(*ctx));
@@ -50,7 +44,7 @@ void mbedtls_sha512_init(mbedtls_sha512_context *ctx)
 void mbedtls_sha512_free(mbedtls_sha512_context *ctx)
 {
     if (!ctx) return;
-    mb_zeroize(ctx, sizeof(*ctx));
+    explicit_bzero(ctx, sizeof(*ctx));
 }
 
 void mbedtls_sha512_clone(mbedtls_sha512_context *dst,
@@ -204,12 +198,12 @@ int mbedtls_sha512_update(mbedtls_sha512_context *ctx,
         memcpy(ctx->buffer + left, input, fill);
         ret = sha512_process_block(ctx, ctx->buffer, W);
         input += fill; ilen -= fill; left = 0;
-        if (ilen < SHA512_BLOCK_SIZE) mb_zeroize(W, sizeof W);
+        if (ilen < SHA512_BLOCK_SIZE) explicit_bzero(W, sizeof W);
     }
     if (ilen >= SHA512_BLOCK_SIZE) {
         for (; ilen >= SHA512_BLOCK_SIZE; input += SHA512_BLOCK_SIZE, ilen -= SHA512_BLOCK_SIZE)
             ret = sha512_process_block(ctx, input, W);
-        mb_zeroize(W, sizeof W);
+        explicit_bzero(W, sizeof W);
     }
     if (ilen > 0) memcpy(ctx->buffer + left, input, ilen);
     return ret;
@@ -242,7 +236,7 @@ int mbedtls_sha512_finish_bits(mbedtls_sha512_context *ctx, unsigned char *outpu
     MBEDTLS_PUT_UINT64_BE(low,  ctx->buffer, 120);
 
     if ((ret = sha512_process_block(ctx, ctx->buffer, W)) != 0) return ret;
-    mb_zeroize(W, sizeof W);
+    explicit_bzero(W, sizeof W);
 
     /* 0: SHA-512 (64). 1: SHA-384 (48). 2: SHA-512/256 (32). 3: SHA-512/224 (28). */
     int nbytes = ctx->is384 == 0 ? 64 : ctx->is384 == 2 ? 32 : ctx->is384 == 3 ? 28 : 48;

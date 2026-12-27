@@ -70,13 +70,6 @@ pool_bits (int want)
    arbitrary writers or snapshots of the backing filesystem. */
 struct seed_path { int dir; char *storage, *name; };
 
-static void
-wipe (void *p, size_t n)
-{
-  volatile unsigned char *v = p;
-  while (n--) *v++ = 0;
-}
-
 static int
 open_path (const char *path, struct seed_path *p)
 {
@@ -248,9 +241,9 @@ do_load (const char *path)
          fflush (stderr) != 0 ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
   else builtin_error ("load: getrandom: %s", strerror (errno));
 out:
-  wipe (seed, sizeof seed);
-  wipe (fresh, sizeof fresh);
-  if (rpi) { wipe (rpi, sizeof *rpi + n); free (rpi); }
+  explicit_bzero (seed, sizeof seed);
+  explicit_bzero (fresh, sizeof fresh);
+  if (rpi) { explicit_bzero (rpi, sizeof *rpi + n); free (rpi); }
   close_path (&p);
   return rc;
 }
@@ -269,7 +262,7 @@ do_save (const char *path)
   else if (write_seed (&p, fresh, SEED_LEN) != 0)
     builtin_error ("save %s: %s", path, strerror (errno));
   else rc = EXECUTION_SUCCESS;
-  wipe (fresh, sizeof fresh);
+  explicit_bzero (fresh, sizeof fresh);
   close_path (&p);
   return rc;
 }

@@ -67,14 +67,6 @@ static inline uint32_t sha256_load_be (const unsigned char *p)
     (data)[(offset) + 3] = (unsigned char) ((n));                    \
 } while (0)
 
-/* Explicit-volatile memset to defeat dead-store elimination on
-   sensitive state. Replaces upstream mbedtls_platform_zeroize. */
-static void mb_zeroize(void *buf, size_t len)
-{
-    volatile unsigned char *p = (volatile unsigned char *) buf;
-    while (len--) *p++ = 0;
-}
-
 void mbedtls_sha256_init(mbedtls_sha256_context *ctx)
 {
     memset(ctx, 0, sizeof(*ctx));
@@ -83,7 +75,7 @@ void mbedtls_sha256_init(mbedtls_sha256_context *ctx)
 void mbedtls_sha256_free(mbedtls_sha256_context *ctx)
 {
     if (!ctx) return;
-    mb_zeroize(ctx, sizeof(*ctx));
+    explicit_bzero(ctx, sizeof(*ctx));
 }
 
 void mbedtls_sha256_clone(mbedtls_sha256_context *dst,
@@ -256,7 +248,7 @@ SHA256_INLINE int sha256_process_blocks_c(mbedtls_sha256_context *ctx,
         for (i = 0; i < 8; i++) ctx->state[i] += local.A[i];
         data += SHA256_BLOCK_SIZE;
     }
-    mb_zeroize(&local, sizeof(local));
+    explicit_bzero(&local, sizeof(local));
     return 0;
 }
 

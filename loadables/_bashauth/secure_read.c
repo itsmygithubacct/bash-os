@@ -11,20 +11,12 @@
 
 #include "_bashauth_secure_read.h"
 
-static void
-bashos_secure_wipe (void *p, size_t n)
-{
-  volatile unsigned char *q = (volatile unsigned char *) p;
-  while (q && n--)
-    *q++ = 0;
-}
-
 void
 bashos_secure_free_password (unsigned char *buf)
 {
   if (!buf)
     return;
-  bashos_secure_wipe (buf, BASHOS_AUTH_PASSWORD_MAX);
+  explicit_bzero (buf, BASHOS_AUTH_PASSWORD_MAX);
   munlock (buf, BASHOS_AUTH_PASSWORD_MAX);
   munmap (buf, BASHOS_AUTH_PASSWORD_MAX);
 }
