@@ -28,8 +28,6 @@
 #include "loadables.h"
 #include "gnu-longopt.h"
 #include "name-error.h"
-#include "shim-prog-name.h"
-#include "argv-permute.h"
 #include "gnu-quote.h"
 #include "ucs-width.h"
 #include "utility-signal.h"
@@ -302,7 +300,7 @@ bwc_count_selected (FILE *f, bwc_counts *c, int lflag, int wflag,
  * count column to field width `w` (GNU wc's number_width). Columns are
  * separated by a single space; the first column is also padded to `w`. */
 static void
-bwc_print (bwc_counts *c, int lflag, int wflag, int cflag, int mflag, int Lflag, int w, const char *name)
+bwc_print (const bwc_counts *c, int lflag, int wflag, int cflag, int mflag, int Lflag, int w, const char *name)
 {
     int any = lflag || wflag || cflag || mflag || Lflag;
     if (!any) lflag = wflag = cflag = 1;   /* default */
@@ -426,7 +424,7 @@ bwc_total_mode (const char *when)
 {
     static const char *const names[] = { "auto", "always", "only", "never", NULL };
     static const int values[] = { 0, 1, 2, 3 };
-    return bos_argmatch (bos_shim_prog_name ("wc"), "--total", when, names, values);
+    return bos_argmatch ("wc", "--total", when, names, values);
 }
 
 /* One invocation: what to print, and the sums for the total line. */
@@ -500,87 +498,34 @@ bwc_finish (int rc)
     return bos_write_failed () ? EXECUTION_FAILURE : rc;
 }
 
-static int wc_main (WORD_LIST *);
-
-/* Options may follow the operands and short options may share a word, as
-   getopt allows (round 69, a7-003). */
-int
-wc_builtin (WORD_LIST *list)
-{
-    static const char *const long_args[] = { "files0-from", "total", NULL };
-    WORD_LIST *args = bos_permute (list, "clLmw", long_args);
-    int rc = wc_main (args);
-    dispose_words (args);
-    return rc;
-}
+enum { BWC_DEBUG = BOS_OPT_FIRST, BWC_FILES0, BWC_TOTAL };
 
 static int
-wc_main (WORD_LIST *list)
+wc_main (bos_getopt *g)
 {
     /* The shell owns these streams across invocations and redirections. */
     clearerr (stdin);
     clearerr (stdout);
-    int lflag = 0, wflag = 0, cflag = 0, mflag = 0, Lflag = 0;
+    int c, lflag = 0, wflag = 0, cflag = 0, mflag = 0, Lflag = 0;
     const char *files_from = NULL;
     int total_mode = BWC_TOTAL_AUTO;
-    while (list && list->word->word[0] == '-' && list->word->word[1]) {
-        const char *w = list->word->word;
-        if (!strcmp (w, "--")) { list = list->next; break; }
-        if (!strcmp (w, "--help")) {
-            builtin_help ();
-            return EXECUTION_SUCCESS;
+
+    while ((c = bos_getopt_next (g)) != -1)
+        switch (c) {
+        case 'c': cflag = 1; break;
+        case 'l': lflag = 1; break;
+        case 'L': Lflag = 1; break;
+        case 'm': mflag = 1; break;
+        case 'w': wflag = 1; break;
+        case BWC_DEBUG: break;      /* about the processor only */
+        case BWC_FILES0: files_from = g->optarg; break;
+        case BWC_TOTAL:
+            if ((total_mode = bwc_total_mode (g->optarg)) < 0) return EXECUTION_FAILURE;
+            break;
+        case BOS_OPT_HELP: builtin_help (); return EXECUTION_SUCCESS;
+        case BOS_OPT_VERSION: puts ("wc (bash-os) 1.0"); return EXECUTION_SUCCESS;
+        default: return EXECUTION_FAILURE;
         }
-        if (!strcmp (w, "--version")) {
-            puts ("wc (bash-os) 1.0");
-            return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "--lines")) { lflag = 1; list = list->next; continue; }
-        if (!strcmp (w, "--words")) { wflag = 1; list = list->next; continue; }
-        if (!strcmp (w, "--bytes")) { cflag = 1; list = list->next; continue; }
-        if (!strcmp (w, "--chars")) { mflag = 1; list = list->next; continue; }
-        if (!strcmp (w, "--debug")) { list = list->next; continue; }     /* about the processor only */
-        if (!strcmp (w, "--max-line-length")) { Lflag = 1; list = list->next; continue; }
-        if (!strcmp (w, "--files0-from")) {
-            if (!list->next) { bos_shim_missing_arg (w, 0, "wc"); return EXECUTION_FAILURE; }
-            list = list->next;
-            files_from = list->word->word;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp (w, "--files0-from=", 14)) {
-            files_from = w + 14;
-            list = list->next;
-            continue;
-        }
-        /* --total=WHEN or --total WHEN; "--t" and longer prefixes name it. */
-        {
-            size_t nl = strcspn (w, "=");
-            if (nl >= 3 && !strncmp (w, "--total", nl)) {
-                const char *when;
-                if (w[nl] == '=') when = w + nl + 1;
-                else if (list->next) { list = list->next; when = list->word->word; }
-                else { bos_shim_missing_arg ("--total", 0, "wc"); return EXECUTION_FAILURE; }
-                if ((total_mode = bwc_total_mode (when)) < 0) return EXECUTION_FAILURE;
-                list = list->next;
-                continue;
-            }
-        }
-        if (!strncmp (w, "--", 2)) {
-            bos_shim_bad_option (w, 0, "wc");
-            return EXECUTION_FAILURE;
-        }
-        for (const char *p = w + 1; *p; p++) {
-            switch (*p) {
-                case 'l': lflag = 1; break;
-                case 'w': wflag = 1; break;
-                case 'c': cflag = 1; break;
-                case 'm': mflag = 1; break;
-                case 'L': Lflag = 1; break;
-                default: bos_shim_bad_option (w, *p, "wc"); return EXECUTION_FAILURE;
-            }
-        }
-        list = list->next;
-    }
 
     int ncols = lflag + wflag + cflag + mflag + Lflag;
     if (ncols == 0) {
@@ -596,10 +541,10 @@ wc_main (WORD_LIST *list)
      * operand. With files_from == "-" the list comes from stdin, and (per
      * GNU) the number_width drops to 1 (the nfiles==0 fstatus path). */
     if (files_from) {
-        if (list) {
-            builtin_error ("extra operand %s", bos_qaf (list->word->word));
+        if (g->noperands) {
+            builtin_error ("extra operand %s", bos_qaf (g->operands[0]));
             fputs ("file operands cannot be combined with --files0-from\n", stderr);
-            bos_shim_try_help ("wc");
+            bos_try_help ("wc");
             return EXECUTION_FAILURE;
         }
         size_t blen = 0;
@@ -656,7 +601,9 @@ wc_main (WORD_LIST *list)
         return bwc_finish (rc);
     }
 
-    if (!list) {
+    int n_files = g->noperands;
+    char **files = g->operands;
+    if (n_files == 0) {
         if (total_mode != BWC_TOTAL_ONLY)
             run.width = bwc_number_width ((char *[]){ (char *) "-" }, 1, ncols, 0);
         rc = bwc_stream (&run, stdin, NULL);
@@ -665,16 +612,6 @@ wc_main (WORD_LIST *list)
         return bwc_finish (rc);
     }
 
-    int n_files = 0;
-    for (WORD_LIST *p = list; p; p = p->next) n_files++;
-    char **files = malloc ((size_t) n_files * sizeof *files);
-    if (!files)
-        return EXECUTION_FAILURE;
-    {
-        int k = 0;
-        for (WORD_LIST *p = list; p; p = p->next)
-            files[k++] = p->word->word;
-    }
     if (total_mode != BWC_TOTAL_ONLY)
         run.width = bwc_number_width (files, n_files, ncols, 0);
     for (int k = 0; k < n_files; k++) {
@@ -689,8 +626,31 @@ wc_main (WORD_LIST *list)
     for (int k = 0; k < n_files; k++)
         used_stdin |= strcmp (files[k], "-") == 0;
     if (bos_stdin_lost (used_stdin)) rc = EXECUTION_FAILURE;
-    free (files);
     return bwc_finish (rc);
+}
+
+int
+wc_builtin (WORD_LIST *list)
+{
+    static const struct bos_longopt longopts[] = {
+        { "bytes", BOS_NO_ARG, 'c' },
+        { "chars", BOS_NO_ARG, 'm' },
+        { "lines", BOS_NO_ARG, 'l' },
+        { "words", BOS_NO_ARG, 'w' },
+        { "debug", BOS_NO_ARG, BWC_DEBUG },
+        { "files0-from", BOS_REQ_ARG, BWC_FILES0 },
+        { "max-line-length", BOS_NO_ARG, 'L' },
+        { "total", BOS_REQ_ARG, BWC_TOTAL },
+        { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+        { NULL, 0, 0 }
+    };
+    bos_getopt g;
+
+    bos_getopt_init (&g, "wc", "clLmw", longopts, list);
+    int rc = wc_main (&g);
+    bos_getopt_free (&g);
+    return rc;
 }
 
 char *wc_doc[] = {

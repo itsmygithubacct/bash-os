@@ -30,10 +30,9 @@
 
 #include "loadables.h"
 #include "name-error.h"
-#include "shim-prog-name.h"
 #include "text-collate.h"
 #include "bos-gnu-help.h"
-#include "argv-permute.h"
+#include "gnu-longopt.h"
 #include "own-stdin.h"
 
 struct bc_line {
@@ -350,105 +349,47 @@ bc_open_stdin (void)
     return in;
 }
 
-static int comm_main (WORD_LIST *);
-
-/* Options may follow the operands and short options may share a word, as
-   getopt allows (round 69, a7-003). */
-int
-comm_builtin (WORD_LIST *list)
-{
-    static const char *const long_args[] = { "output-delimiter", NULL };
-    WORD_LIST *args = bos_permute (list, "123z", long_args);
-    int rc = comm_main (args);
-    dispose_words (args);
-    return rc;
-}
+enum { BC_CHECK = BOS_OPT_FIRST, BC_NOCHECK, BC_TOTAL, BC_DELIMITER };
 
 static int
-comm_main (WORD_LIST *list)
+comm_main (bos_getopt *g)
 {
-    int suppress[3] = {0, 0, 0};
+    int c, suppress[3] = {0, 0, 0};
     int total_option = 0;
-    const char *sep = "\t";
-    int sep_set = 0;       /* tracks an explicit --output-delimiter */
+    const char *sep = NULL;
     int delim = '\n';
     enum bc_order_mode order_mode = BC_ORDER_DEFAULT;
-    while (list && list->word->word[0] == '-' && list->word->word[1]) {
-        const char *w = list->word->word;
-        if (!strcmp (w, "--help")) { bc_print_help (); return EXECUTION_SUCCESS; }
-        if (!strcmp (w, "--version")) {
-            puts ("comm (bash-os) 1.0");
-            return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "--check-order")) { order_mode = BC_ORDER_CHECK; list = list->next; continue; }
-        if (!strcmp (w, "--nocheck-order")) { order_mode = BC_ORDER_NOCHECK; list = list->next; continue; }
-        if (!strcmp (w, "--zero-terminated")) { delim = '\0'; list = list->next; continue; }
-        if (!strcmp (w, "--total")) { total_option = 1; list = list->next; continue; }
-        if (!strncmp (w, "--output-delimiter=", 19)) {
-            const char *newsep = w + 19;
-            /* GNU comm: a repeated --output-delimiter with a *different*
-               value is fatal; the same value again is idempotent. */
-            if (sep_set && strcmp (sep, newsep)) {
+
+    while ((c = bos_getopt_next (g)) != -1)
+        switch (c) {
+        case '1': case '2': case '3': suppress[c - '1'] = 1; break;
+        case 'z': delim = '\0'; break;
+        case BC_CHECK: order_mode = BC_ORDER_CHECK; break;
+        case BC_NOCHECK: order_mode = BC_ORDER_NOCHECK; break;
+        case BC_TOTAL: total_option = 1; break;
+        case BC_DELIMITER:
+            if (sep && strcmp (sep, g->optarg)) {
                 builtin_error ("multiple output delimiters specified");
                 return EXECUTION_FAILURE;
             }
-            sep = newsep;
-            sep_set = 1;
-            list = list->next;
-            continue;
+            sep = g->optarg;
+            break;
+        case BOS_OPT_HELP: bc_print_help (); return EXECUTION_SUCCESS;
+        case BOS_OPT_VERSION: puts ("comm (bash-os) 1.0"); return EXECUTION_SUCCESS;
+        default: return EXECUTION_FAILURE;
         }
-        if (!strcmp (w, "--output-delimiter")) {
-            if (!list->next) {
-                bos_shim_missing_arg (w, 0, "comm");
-                return EXECUTION_FAILURE;
-            }
-            const char *newsep = list->next->word->word;
-            if (sep_set && strcmp (sep, newsep)) {
-                builtin_error ("multiple output delimiters specified");
-                return EXECUTION_FAILURE;
-            }
-            sep = newsep;
-            sep_set = 1;
-            list = list->next->next;
-            continue;
-        }
-        if (!strcmp (w, "--")) { list = list->next; break; }
-        /* An unknown long option, in GNU's words. */
-        if (w[1] == '-' && w[2] != '\0') {
-            bos_shim_bad_option (w, 0, "comm");
-            return EXECUTION_FAILURE;
-        }
-        for (const char *c = w + 1; *c; c++) {
-            switch (*c) {
-                case '1': suppress[0] = 1; break;
-                case '2': suppress[1] = 1; break;
-                case '3': suppress[2] = 1; break;
-                case 'z': delim = '\0'; break;
-                default:
-                    bos_shim_bad_option (w, *c, "comm");
-                    return EXECUTION_FAILURE;
-            }
-        }
-        list = list->next;
-    }
-    /* Operand-count diagnostics mirror GNU comm's wording. */
-    if (!list) {
-        builtin_error ("missing operand");
-        bos_shim_try_help ("comm");
+    if (!sep) sep = "\t";
+    if (g->noperands != 2) {
+        if (g->noperands == 0)
+            builtin_error ("missing operand");
+        else if (g->noperands == 1)
+            builtin_error ("missing operand after %s", bos_q (g->operands[0]));
+        else
+            builtin_error ("extra operand %s", bos_q (g->operands[2]));
+        bos_try_help ("comm");
         return EXECUTION_FAILURE;
     }
-    if (!list->next) {
-        builtin_error ("missing operand after %s", bos_q (list->word->word));
-        bos_shim_try_help ("comm");
-        return EXECUTION_FAILURE;
-    }
-    if (list->next->next) {
-        builtin_error ("extra operand %s", bos_q (list->next->next->word->word));
-        bos_shim_try_help ("comm");
-        return EXECUTION_FAILURE;
-    }
-    const char *p1 = list->word->word;
-    const char *p2 = list->next->word->word;
+    const char *p1 = g->operands[0], *p2 = g->operands[1];
     bc_names[0] = p1;
     bc_names[1] = p2;
 
@@ -481,6 +422,27 @@ comm_main (WORD_LIST *list)
     int rc = bc_run (fa, fb, suppress, total_option, sep, delim, order_mode);
     if (fa != fb) fclose (fb);
     fclose (fa);
+    return rc;
+}
+
+int
+comm_builtin (WORD_LIST *list)
+{
+    static const struct bos_longopt longopts[] = {
+        { "check-order", BOS_NO_ARG, BC_CHECK },
+        { "nocheck-order", BOS_NO_ARG, BC_NOCHECK },
+        { "output-delimiter", BOS_REQ_ARG, BC_DELIMITER },
+        { "total", BOS_NO_ARG, BC_TOTAL },
+        { "zero-terminated", BOS_NO_ARG, 'z' },
+        { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+        { NULL, 0, 0 }
+    };
+    bos_getopt g;
+
+    bos_getopt_init (&g, "comm", "123z", longopts, list);
+    int rc = comm_main (&g);
+    bos_getopt_free (&g);
     return rc;
 }
 

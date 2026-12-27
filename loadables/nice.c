@@ -24,10 +24,9 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
-#include "shim-prog-name.h"
+#include "gnu-longopt.h"
 #include "command-run.h"
 #include "bos-gnu-help.h"
-#include "gnu-quote.h"
 
 extern char *nice_doc[];
 
@@ -56,52 +55,55 @@ bnice_parse_adj (const char *s, int *out)
 int
 nice_builtin (WORD_LIST *list)
 {
-    int incr = 10;
+    static const struct bos_longopt longopts[] = {
+        { "adjustment", BOS_REQ_ARG, 'n' },
+        { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+        { NULL, 0, 0 }
+    };
+    bos_getopt g;
+    int c = 0, incr = 10;
     const char *adjustment = NULL;
-    while (list && list->word->word[0] == '-' && list->word->word[1]) {
-        const char *w = list->word->word;
-        if (!strcmp (w, "--help")) {
+
+    /* The last adjustment wins. Validate it after option scanning. */
+    bos_getopt_init (&g, "nice", "n:", longopts, list);
+    g.posix = 1;
+    while (c != -1) {
+        const char *w = g.next && !g.ended && !(g.cluster && *g.cluster) ? g.next->word->word : "";
+        if (w[0] == '-' && w[1] && isdigit ((unsigned char) w[1 + (w[1] == '-' || w[1] == '+')])) {
+            adjustment = w + 1;  /* The old forms -N, -+N and --N. */
+            g.next = g.next->next;
+            continue;
+        }
+        switch (c = bos_getopt_next (&g)) {
+        case -1: break;
+        case 'n': adjustment = g.optarg; break;
+        case BOS_OPT_HELP:
+            bos_getopt_free (&g);
             if (!bos_gnu_help ("nice"))
                 for (char **lp = nice_doc; *lp; lp++)
                     puts (*lp);
             return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "--version")) {
+        case BOS_OPT_VERSION:
+            bos_getopt_free (&g);
             puts ("nice 1.0 (bash-loadable, coreutils-compatible)");
             return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "--")) { list = list->next; break; }
-        /* The last adjustment wins. Validate it after option scanning. */
-        if (!strcmp (w, "-n") || !strcmp (w, "--adjustment")) {
-            if (!list->next) {
-                bos_shim_missing_arg (w, 'n', "nice");
-                return BNICE_CANCELED;
-            }
-            list = list->next;
-            adjustment = list->word->word;
-        } else if (!strncmp (w, "--adjustment=", 13))
-            adjustment = w + 13;
-        else if (!strncmp (w, "-n", 2))
-            adjustment = w + 2;
-        else if (isdigit ((unsigned char) w[1 + (w[1] == '-' || w[1] == '+')]))
-            adjustment = w + 1;  /* The old forms -N, -+N and --N. */
-        else {
-            bos_shim_bad_option (w, w[1] == '-' ? 0 : w[1], "nice");
+        default:
+            bos_getopt_free (&g);
             return BNICE_CANCELED;
         }
-        list = list->next;
     }
+    char **argv = g.operands;
     if (adjustment && bnice_parse_adj (adjustment, &incr) < 0) {
-        char *q = bos_quote (adjustment);
-        builtin_error ("invalid adjustment %s", q ? q : adjustment);
-        free (q);
+        builtin_error ("invalid adjustment %s", bos_q (adjustment));
+        bos_getopt_free (&g);
         return BNICE_CANCELED;
     }
-    if (!list) {
+    if (g.noperands == 0) {
         /* GNU: an adjustment without a command is an error. */
         if (adjustment) {
             builtin_error ("a command must be given with an adjustment");
-            bos_shim_try_help ("nice");
+            bos_try_help ("nice");
             return BNICE_CANCELED;
         }
         /* POSIX: with no CMD, print current niceness. */
@@ -114,19 +116,10 @@ nice_builtin (WORD_LIST *list)
         printf ("%d\n", cur);
         return EXECUTION_SUCCESS;
     }
-    /* Build argv. */
-    int argc = 0;
-    for (WORD_LIST *p = list; p; p = p->next) argc++;
-    char **argv = calloc ((size_t) argc + 1, sizeof *argv);
-    if (!argv) { builtin_error ("calloc: %s", strerror (errno)); return EXECUTION_FAILURE; }
-    int i = 0;
-    for (WORD_LIST *p = list; p; p = p->next) argv[i++] = p->word->word;
-    argv[argc] = NULL;
-
     bos_child_wait child_wait;
     /* Fork so we don't poison the calling shell's niceness. */
     pid_t pid = bos_program_start (&child_wait, 1);
-    if (pid < 0) { free (argv); return EXECUTION_FAILURE; }
+    if (pid < 0) { bos_getopt_free (&g); return EXECUTION_FAILURE; }
     if (pid == 0) {
         errno = 0;
         if (setpriority (PRIO_PROCESS, 0, getpriority (PRIO_PROCESS, 0) + incr) < 0) {
@@ -137,7 +130,7 @@ nice_builtin (WORD_LIST *list)
         bos_exec_program (argv[0], argv, NULL, 1);
         bos_program_missed ("nice: ", name, 125);
     }
-    free (argv);
+    bos_getopt_free (&g);
     return bos_program_end (&child_wait, pid, EXECUTION_FAILURE);
 }
 

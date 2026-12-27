@@ -29,7 +29,7 @@
 
 #include "loadables.h"
 #include "child-wait.h"
-#include "shim-prog-name.h"
+#include "gnu-longopt.h"
 #include "command-run.h"
 
 extern char *setsid_doc[];
@@ -45,54 +45,50 @@ setsid_builtin (WORD_LIST *list)
        same; in a shell it runs the command in a child, and waits whenever
        util-linux would not have forked. */
 
-    while (list && list->word->word[0] == '-' && list->word->word[1]) {
-        const char *w = list->word->word;
-        if (!strcmp (w, "--")) { list = list->next; break; }
-        if (!strcmp (w, "--help")) { for (char **lp = setsid_doc; *lp; lp++) puts (*lp); return EXECUTION_SUCCESS; }
-        if (!strcmp (w, "--version")) { puts ("setsid from util-linux 2.41.5"); return EXECUTION_SUCCESS; }
-        if (!strcmp (w, "--wait")) { do_wait = 1; list = list->next; continue; }
-        if (!strcmp (w, "--fork")) { force_fork = 1; list = list->next; continue; }
-        if (!strcmp (w, "--ctty")) { set_ctty = 1; list = list->next; continue; }
-        if (w[1] == '-') {
-            bos_shim_bad_option (w, 0, "setsid");
+    static const struct bos_longopt longopts[] = {
+        { "ctty", BOS_NO_ARG, 'c' },
+        { "fork", BOS_NO_ARG, 'f' },
+        { "wait", BOS_NO_ARG, 'w' },
+        { "version", BOS_NO_ARG, 'V' },
+        { "help", BOS_NO_ARG, 'h' },
+        { NULL, 0, 0 }
+    };
+    bos_getopt g;
+    int c;
+
+    bos_getopt_init (&g, "setsid", "Vhcfw", longopts, list);
+    g.posix = 1;
+    while ((c = bos_getopt_next (&g)) != -1)
+        switch (c) {
+        case 'c': set_ctty = 1; break;
+        case 'f': force_fork = 1; break;
+        case 'w': do_wait = 1; break;
+        case 'h':
+            bos_getopt_free (&g);
+            for (char **lp = setsid_doc; *lp; lp++) puts (*lp);
+            return EXECUTION_SUCCESS;
+        case 'V':
+            bos_getopt_free (&g);
+            puts ("setsid from util-linux 2.41.5");
+            return EXECUTION_SUCCESS;
+        default:
+            bos_getopt_free (&g);
             return EXECUTION_FAILURE;
         }
-        /* Short options cluster: -fw is -f -w. */
-        for (const char *c = w + 1; *c; c++) {
-            switch (*c) {
-            case 'w': do_wait = 1; break;
-            case 'f': force_fork = 1; break;
-            case 'c': set_ctty = 1; break;
-            case 'h': for (char **lp = setsid_doc; *lp; lp++) puts (*lp); return EXECUTION_SUCCESS;
-            case 'V': puts ("setsid from util-linux 2.41.5"); return EXECUTION_SUCCESS;
-            default:
-                bos_shim_bad_option (w, (unsigned char) *c, "setsid");
-                return EXECUTION_FAILURE;
-            }
-        }
-        list = list->next;
-    }
 
-    if (!list) {
+    char **argv = g.operands;
+    if (g.noperands == 0) {
         builtin_error ("no command specified");
-        bos_shim_try_help ("setsid");
+        bos_try_help ("setsid");
         return EXECUTION_FAILURE;
     }
-
-    int argc = 0;
-    for (WORD_LIST *p = list; p; p = p->next) argc++;
-    char **argv = calloc ((size_t) argc + 1, sizeof *argv);
-    if (!argv) { builtin_error ("calloc: %s", strerror (errno)); return EXECUTION_FAILURE; }
-    int i = 0;
-    for (WORD_LIST *p = list; p; p = p->next) argv[i++] = p->word->word;
-    argv[argc] = NULL;
 
     /* util-linux's setsid becomes the program unless it must fork (-f, or
        it leads its process group), so that $! is the program and the new
        session's leader (r84-a3-007). */
     bos_child_wait child_wait;
     pid_t pid = bos_program_start (&child_wait, !force_fork && getpgrp () != getpid ());
-    if (pid < 0) { free (argv); return EXECUTION_FAILURE; }
+    if (pid < 0) { bos_getopt_free (&g); return EXECUTION_FAILURE; }
     if (pid == 0) {
         if (setsid () < 0) {
             fprintf (stderr, "setsid: setsid failed: %s\n", strerror (errno));
@@ -111,7 +107,7 @@ setsid_builtin (WORD_LIST *list)
     if (!force_fork && !job_control)
         do_wait = 1;
 
-    free (argv);
+    bos_getopt_free (&g);
     int status = EXECUTION_SUCCESS;
     if (do_wait) {
         int wst = 0; pid_t w;

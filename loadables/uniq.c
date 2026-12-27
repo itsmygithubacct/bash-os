@@ -27,10 +27,8 @@
 
 #include "loadables.h"
 #include "name-error.h"
-#include "shim-prog-name.h"
 #include "gnu-longopt.h"
 #include "bl-output.h"
-#include "argv-permute.h"
 
 /* Keep embedded NULs and batch records without changing the shell's stdio. */
 static void
@@ -265,239 +263,100 @@ bu_eq (const char *a, size_t alen, const char *b, size_t blen, const bu_opts *o,
     return 1;
 }
 
-static int uniq_main (WORD_LIST *);
-
-/* Options may follow the operands and short options may share a word, as
-   getopt allows (round 69, a7-003). */
-int
-uniq_builtin (WORD_LIST *list)
-{
-    static const char *const long_args[] = { "skip-fields", "skip-chars", "check-chars", NULL };
-    WORD_LIST *args = bos_permute (list, "cdDf:is:uw:z", long_args);
-    int rc = uniq_main (args);
-    dispose_words (args);
-    return rc;
-}
+/* An option's number into *OUT; whether that failed. */
+#define BU_SIZE(message, out) (bu_size_arg (g->optarg, message, out) != 0)
 
 static int
-uniq_main (WORD_LIST *list)
+uniq_main (bos_getopt *g)
 {
-    int cflag = 0, dflag = 0, uflag = 0, iflag = 0, all_repeated = 0;
+    int c, cflag = 0, dflag = 0, uflag = 0, iflag = 0, all_repeated = 0;
     int sfo_new = 0;   /* skip_fields last set by -f/--skip-fields (new form) */
+    int mode;
     bu_group_mode grouping = BU_GROUP_NONE;
     bu_all_mode all_mode = BU_ALL_NONE;
     bu_opts o = {0, 0, (size_t) -1, '\n'};
-    while (list && ((list->word->word[0] == '-' && list->word->word[1])
-                    || bu_is_plus_number (list->word->word))) {
-        const char *w = list->word->word;
-        /* Obsolete POSIX "+N" → skip N chars, like -s N (GNU uniq compat). */
-        if (bu_is_plus_number (w)) {
-            if (bu_size_arg (w + 1, BU_MSG_SKIP, &o.skip_chars) != 0)
-                return EXECUTION_FAILURE;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "--")) { list = list->next; break; }
-        if (!strcmp (w, "--help")) {
-            builtin_help ();
-            return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "--version")) {
-            puts ("uniq (bash-os) 1.0");
-            return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "--count")) {
-            cflag = 1;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "--repeated")) {
-            dflag = 1;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "--all-repeated") || !strcmp (w, "--all-repeated=none")) {
+
+    while ((c = bos_getopt_next (g)) != -1)
+        switch (c) {
+        /* Obsolete POSIX "-N" → skip N fields (like -f N). Digits
+           accumulate (so -12 == skip 12); a digit after a new-form -f
+           resets the count first, matching GNU uniq. */
+        case '0': case '1': case '2': case '3': case '4':
+        case '5': case '6': case '7': case '8': case '9':
+            if (sfo_new) { o.skip_fields = 0; sfo_new = 0; }
+            o.skip_fields = bu_size_digit (o.skip_fields, (unsigned int) (c - '0'));
+            break;
+        case 'c': cflag = 1; break;
+        case 'd': dflag = 1; break;
+        case 'u': uflag = 1; break;
+        case 'i': iflag = 1; break;
+        case 'z': o.delimiter = '\0'; break;
+        case 'D':
+            mode = g->optarg ? bos_argmatch ("uniq", "--all-repeated", g->optarg, bu_all_names, bu_all_vals) : BU_ALL_NONE;
+            if (mode < 0) return EXECUTION_FAILURE;
             all_repeated = 1;
-            all_mode = BU_ALL_NONE;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp (w, "--all-repeated=", 15)) {
-            int m = bos_argmatch (bos_shim_prog_name ("uniq"), "--all-repeated", w + 15,
-                                  bu_all_names, bu_all_vals);
-            if (m < 0) return EXECUTION_FAILURE;
-            all_repeated = 1;
-            all_mode = (bu_all_mode) m;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "--group")) {
-            grouping = BU_GROUP_SEPARATE;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp (w, "--group=", 8)) {
-            int m = bos_argmatch (bos_shim_prog_name ("uniq"), "--group", w + 8,
-                                  bu_group_names, bu_group_vals);
-            if (m < 0) return EXECUTION_FAILURE;
-            grouping = (bu_group_mode) m;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "--unique")) {
-            uflag = 1;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "--ignore-case")) {
-            iflag = 1;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "--zero-terminated")) {
-            o.delimiter = '\0';
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "--skip-fields")) {
-            if (!list->next) { bos_shim_missing_arg (w, 0, "uniq"); return EXECUTION_FAILURE; }
-            if (bu_size_arg (list->next->word->word, BU_MSG_FIELDS, &o.skip_fields) != 0) return EXECUTION_FAILURE;
+            all_mode = (bu_all_mode) mode;
+            break;
+        case BOS_OPT_FIRST:
+            mode = g->optarg ? bos_argmatch ("uniq", "--group", g->optarg, bu_group_names, bu_group_vals) : BU_GROUP_SEPARATE;
+            if (mode < 0) return EXECUTION_FAILURE;
+            grouping = (bu_group_mode) mode;
+            break;
+        case 'f':
+            if (BU_SIZE (BU_MSG_FIELDS, &o.skip_fields)) return EXECUTION_FAILURE;
             sfo_new = 1;
-            list = list->next->next;
-            continue;
+            break;
+        case 's': if (BU_SIZE (BU_MSG_SKIP, &o.skip_chars)) return EXECUTION_FAILURE; break;
+        case 'w': if (BU_SIZE (BU_MSG_CHECK, &o.check_chars)) return EXECUTION_FAILURE; break;
+        case BOS_OPT_HELP: builtin_help (); return EXECUTION_SUCCESS;
+        case BOS_OPT_VERSION: puts ("uniq (bash-os) 1.0"); return EXECUTION_SUCCESS;
+        default: return EXECUTION_FAILURE;
         }
-        if (!strncmp (w, "--skip-fields=", 14)) {
-            if (bu_size_arg (w + 14, BU_MSG_FIELDS, &o.skip_fields) != 0) return EXECUTION_FAILURE;
-            sfo_new = 1;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "--skip-chars")) {
-            if (!list->next) { bos_shim_missing_arg (w, 0, "uniq"); return EXECUTION_FAILURE; }
-            if (bu_size_arg (list->next->word->word, BU_MSG_SKIP, &o.skip_chars) != 0) return EXECUTION_FAILURE;
-            list = list->next->next;
-            continue;
-        }
-        if (!strncmp (w, "--skip-chars=", 13)) {
-            if (bu_size_arg (w + 13, BU_MSG_SKIP, &o.skip_chars) != 0) return EXECUTION_FAILURE;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "--check-chars")) {
-            if (!list->next) { bos_shim_missing_arg (w, 0, "uniq"); return EXECUTION_FAILURE; }
-            if (bu_size_arg (list->next->word->word, BU_MSG_CHECK, &o.check_chars) != 0) return EXECUTION_FAILURE;
-            list = list->next->next;
-            continue;
-        }
-        if (!strncmp (w, "--check-chars=", 14)) {
-            if (bu_size_arg (w + 14, BU_MSG_CHECK, &o.check_chars) != 0) return EXECUTION_FAILURE;
-            list = list->next;
-            continue;
-        }
-        if (w[1] == '-') {
-            bos_shim_bad_option (w, 0, "uniq");
+
+    /* A "+N" before "--" is not a file but skips N characters, as -s N. */
+    const char *file[2] = { "-", "-" };
+    int files = 0;
+    for (int i = 0; i < g->noperands; i++) {
+        const char *w = g->operands[i];
+        if (i < g->nbefore && !(g->posix && files) && bu_is_plus_number (w)) {
+            if (bu_size_arg (w + 1, BU_MSG_SKIP, &o.skip_chars) != 0) return EXECUTION_FAILURE;
+        } else if (files < 2)
+            file[files++] = w;
+        else {
+            /* GNU checks the operand count before opening anything. */
+            builtin_error ("extra operand %s", bos_q (w));
+            bos_try_help ("uniq");
             return EXECUTION_FAILURE;
         }
-        for (const char *p = w + 1; *p; p++) {
-            /* Obsolete POSIX "-N" → skip N fields (like -f N). Digits
-               accumulate (so -12 == skip 12); a digit after a new-form -f
-               resets the count first, matching GNU uniq. */
-            if (*p >= '0' && *p <= '9') {
-                if (sfo_new) { o.skip_fields = 0; sfo_new = 0; }
-                o.skip_fields = bu_size_digit (o.skip_fields, (unsigned int) (*p - '0'));
-                continue;
-            }
-            switch (*p) {
-                case 'c': cflag = 1; break;
-                case 'd': dflag = 1; break;
-                case 'D': all_repeated = 1; all_mode = BU_ALL_NONE; break;
-                case 'u': uflag = 1; break;
-                case 'i': iflag = 1; break;
-                case 'z': o.delimiter = '\0'; break;
-                case 'f':
-                    if (p[1]) {
-                        if (bu_size_arg (p + 1, BU_MSG_FIELDS, &o.skip_fields) != 0) return EXECUTION_FAILURE;
-                        p += strlen (p) - 1;
-                    } else {
-                        if (!list->next) { bos_shim_missing_arg ("-", 'f', "uniq"); return EXECUTION_FAILURE; }
-                        if (bu_size_arg (list->next->word->word, BU_MSG_FIELDS, &o.skip_fields) != 0) return EXECUTION_FAILURE;
-                        list = list->next;
-                    }
-                    sfo_new = 1;
-                    break;
-                case 's':
-                    if (p[1]) {
-                        if (bu_size_arg (p + 1, BU_MSG_SKIP, &o.skip_chars) != 0) return EXECUTION_FAILURE;
-                        p += strlen (p) - 1;
-                    } else {
-                        if (!list->next) { bos_shim_missing_arg ("-", 's', "uniq"); return EXECUTION_FAILURE; }
-                        if (bu_size_arg (list->next->word->word, BU_MSG_SKIP, &o.skip_chars) != 0) return EXECUTION_FAILURE;
-                        list = list->next;
-                    }
-                    break;
-                case 'w':
-                    if (p[1]) {
-                        if (bu_size_arg (p + 1, BU_MSG_CHECK, &o.check_chars) != 0) return EXECUTION_FAILURE;
-                        p += strlen (p) - 1;
-                    } else {
-                        if (!list->next) { bos_shim_missing_arg ("-", 'w', "uniq"); return EXECUTION_FAILURE; }
-                        if (bu_size_arg (list->next->word->word, BU_MSG_CHECK, &o.check_chars) != 0) return EXECUTION_FAILURE;
-                        list = list->next;
-                    }
-                    break;
-                default: bos_shim_bad_option (w, *p, "uniq"); return EXECUTION_FAILURE;
-            }
-        }
-        list = list->next;
-    }
-    if (cflag && all_repeated) {
-        builtin_error ("printing all duplicated lines and repeat counts is meaningless");
-        bos_shim_try_help ("uniq");
-        return EXECUTION_FAILURE;
     }
     if (grouping != BU_GROUP_NONE && (cflag || dflag || all_repeated || uflag)) {
         builtin_error ("--group is mutually exclusive with -c/-d/-D/-u");
-        bos_shim_try_help ("uniq");
+        bos_try_help ("uniq");
         return EXECUTION_FAILURE;
     }
-    if (list && list->next && list->next->next) {
-        /* GNU checks the operand count before opening anything. */
-        char *q = bos_quote (list->next->next->word->word);
-        builtin_error ("extra operand %s", q ? q : list->next->next->word->word);
-        free (q);
-        bos_shim_try_help ("uniq");
+    if (cflag && all_repeated) {
+        builtin_error ("printing all duplicated lines and repeat counts is meaningless");
+        bos_try_help ("uniq");
         return EXECUTION_FAILURE;
     }
-    const char *input = "-";
+    const char *input = file[0], *output_name = file[1];
     FILE *f = stdin;
     FILE *fopened = NULL;
     FILE *out = stdout;
     FILE *outopened = NULL;
-    if (list) {
-        input = list->word->word;
-        list = list->next;
-        if (strcmp (input, "-") != 0) {
-            fopened = fopen (input, "r");
-            if (!fopened) {
-                int err = errno;
-                bos_name_error (input, err);
-                return EXECUTION_FAILURE;
-            }
-            f = fopened;
+    if (strcmp (input, "-") != 0) {
+        f = fopened = fopen (input, "r");
+        if (!f) {
+            bos_name_error (input, errno);
+            return EXECUTION_FAILURE;
         }
-        if (list) {
-            const char *output = list->word->word;
-            list = list->next;
-            if (strcmp (output, "-") != 0) {
-                outopened = fopen (output, "w");
-                if (!outopened) {
-                    int err = errno;
-                    bos_name_error (output, err);
-                    if (fopened) fclose (fopened);
-                    return EXECUTION_FAILURE;
-                }
-                out = outopened;
-            }
+    }
+    if (strcmp (output_name, "-") != 0) {
+        out = outopened = fopen (output_name, "w");
+        if (!out) {
+            bos_name_error (output_name, errno);
+            if (fopened) fclose (fopened);
+            return EXECUTION_FAILURE;
         }
     }
     char *prev = NULL, *cur = NULL;
@@ -632,6 +491,32 @@ memory_error:
     if (outopened) fclose (outopened);
     if (fopened) fclose (fopened);
     return EXECUTION_FAILURE;
+}
+
+int
+uniq_builtin (WORD_LIST *list)
+{
+    static const struct bos_longopt longopts[] = {
+        { "count", BOS_NO_ARG, 'c' },
+        { "repeated", BOS_NO_ARG, 'd' },
+        { "all-repeated", BOS_OPT_ARG, 'D' },
+        { "group", BOS_OPT_ARG, BOS_OPT_FIRST },
+        { "ignore-case", BOS_NO_ARG, 'i' },
+        { "unique", BOS_NO_ARG, 'u' },
+        { "skip-fields", BOS_REQ_ARG, 'f' },
+        { "skip-chars", BOS_REQ_ARG, 's' },
+        { "check-chars", BOS_REQ_ARG, 'w' },
+        { "zero-terminated", BOS_NO_ARG, 'z' },
+        { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+        { NULL, 0, 0 }
+    };
+    bos_getopt g;
+
+    bos_getopt_init (&g, "uniq", "0123456789cdDf:is:uw:z", longopts, list);
+    int rc = uniq_main (&g);
+    bos_getopt_free (&g);
+    return rc;
 }
 
 char *uniq_doc[] = {

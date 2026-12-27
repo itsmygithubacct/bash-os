@@ -34,7 +34,7 @@
 #include "loadables.h"
 #include "utility-signal.h"
 #include "name-error.h"
-#include "shim-prog-name.h"
+#include "gnu-longopt.h"
 #include "bl-output.h"
 #include "bos-gnu-help.h"
 #include "gnu-quote.h"
@@ -57,29 +57,6 @@ bf_advance (int64_t col, unsigned char c, const bf_opts *o)
     if (c == '\t')
         return col + (8 - (col % 8));
     return col + 1;
-}
-
-typedef struct {
-    const char **v;
-    int n;
-    int cap;
-} bf_files;
-
-static int
-bf_files_add (bf_files *files, const char *path)
-{
-    if (files->n == files->cap) {
-        int new_cap = files->cap ? files->cap * 2 : 16;
-        const char **nv = realloc (files->v, (size_t) new_cap * sizeof (*files->v));
-        if (!nv) {
-            builtin_error ("realloc: %s", strerror (errno));
-            return -1;
-        }
-        files->v = nv;
-        files->cap = new_cap;
-    }
-    files->v[files->n++] = path;
-    return 0;
 }
 
 /* GNU fold accepts 1 .. SIZE_MAX - TAB_WIDTH - 1 columns, with leading
@@ -272,128 +249,47 @@ bf_fold_stream (FILE *in, const bf_opts *o, const char *name, bl_output *out)
 int
 fold_builtin (WORD_LIST *list)
 {
-    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
-       timeout or env. */
-    if (list && list->word && strcmp (list->word->word, "--help") == 0
-        && bos_gnu_help ("fold"))
-        return EXECUTION_SUCCESS;
+    static const struct bos_longopt longopts[] = {
+        { "bytes", BOS_NO_ARG, 'b' },
+        { "spaces", BOS_NO_ARG, 's' },
+        { "width", BOS_REQ_ARG, 'w' },
+        { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+        { NULL, 0, 0 }
+    };
+    bos_getopt g;
+    int c;
     bf_opts o = { .width = 80, .bflag = 0, .sflag = 0 };
-    bf_files files = {0};
 
-    for (WORD_LIST *p = list; p; p = p->next) {
-        const char *w = p->word->word;
-        if (strcmp (w, "--help") == 0) {
-            if (!bos_gnu_help ("fold"))
-                builtin_usage ();
-            free (files.v);
-            return EXECUTION_SUCCESS;
-        }
-        if (strcmp (w, "--version") == 0) {
-            puts ("fold 1.0 (bash-loadable)");
-            free (files.v);
-            return EXECUTION_SUCCESS;
-        }
-        if (strcmp (w, "--") == 0) {
-            for (p = p->next; p; p = p->next) {
-                if (bf_files_add (&files, p->word->word) < 0) {
-                    free (files.v);
-                    return EXECUTION_FAILURE;
-                }
+    bos_getopt_init (&g, "fold", "bsw:0::1::2::3::4::5::6::7::8::9::", longopts, list);
+    while ((c = bos_getopt_next (&g)) != -1) {
+        const char *width = g.optarg;
+        char digit[2] = { (char) c, '\0' };
+        switch (c) {
+        case 'b': o.bflag = 1; break;
+        case 's': o.sflag = 1; break;
+        /* -NN is -w NN: the width begins with the option itself. */
+        case '0': case '1': case '2': case '3': case '4':
+        case '5': case '6': case '7': case '8': case '9':
+            width = width ? width - 1 : digit;
+            /* fall through */
+        case 'w':
+            if (!bf_parse_width (width, &o.width)) {
+                bos_getopt_free (&g);
+                return EXECUTION_FAILURE;
             }
             break;
-        }
-        if (strcmp (w, "--width") == 0) {
-            if (!p->next) {
-                bos_shim_missing_arg (w, 'w', "fold");
-                free (files.v);
-                return EXECUTION_FAILURE;
-            }
-            if (!bf_parse_width (p->next->word->word, &o.width)) {
-                free (files.v);
-                return EXECUTION_FAILURE;
-            }
-            p = p->next;
-            continue;
-        }
-        if (strncmp (w, "--width=", 8) == 0) {
-            if (!bf_parse_width (w + 8, &o.width)) {
-                free (files.v);
-                return EXECUTION_FAILURE;
-            }
-            continue;
-        }
-        if (strcmp (w, "--bytes") == 0) {
-            o.bflag = 1;
-            continue;
-        }
-        if (strcmp (w, "--spaces") == 0) {
-            o.sflag = 1;
-            continue;
-        }
-        /* -NN shorthand for -w NN (POSIX historical). */
-        if (w[0] == '-' && w[1] >= '0' && w[1] <= '9') {
-            if (!bf_parse_width (w + 1, &o.width)) {
-                free (files.v);
-                return EXECUTION_FAILURE;
-            }
-            continue;
-        }
-        if (w[0] == '-' && w[1] && strcmp (w, "-") != 0) {
-            /* Reject long-option-style --foo as unknown flag. */
-            if (w[1] == '-' && w[2] != '\0') {
-                bos_shim_bad_option (w, 0, "fold");
-                free (files.v);
-                return EXECUTION_FAILURE;
-            }
-            for (int i = 1; w[i]; i++) {
-                switch (w[i]) {
-                case 'b': o.bflag = 1; break;
-                case 's': o.sflag = 1; break;
-                case '0': case '1': case '2': case '3': case '4':
-                case '5': case '6': case '7': case '8': case '9':
-                    if (!bf_parse_width (w + i, &o.width)) {
-                        free (files.v);
-                        return EXECUTION_FAILURE;
-                    }
-                    i = (int) strlen (w) - 1;
-                    break;
-                case 'w':
-                    if (w[i + 1]) {
-                        if (!bf_parse_width (w + i + 1, &o.width)) {
-                            free (files.v);
-                            return EXECUTION_FAILURE;
-                        }
-                    } else {
-                        if (!p->next) {
-                            bos_shim_missing_arg ("-w", 'w', "fold");
-                            free (files.v);
-                            return EXECUTION_FAILURE;
-                        }
-                        if (!bf_parse_width (p->next->word->word, &o.width)) {
-                            free (files.v);
-                            return EXECUTION_FAILURE;
-                        }
-                        p = p->next;
-                    }
-                    i = (int) strlen (w) - 1;
-                    break;
-                default:
-                    bos_shim_bad_option (w, w[i], "fold");
-                    free (files.v);
-                    return EXECUTION_FAILURE;
-                }
-            }
-        } else {
-            if (bf_files_add (&files, w) < 0) {
-                free (files.v);
-                return EXECUTION_FAILURE;
-            }
-            if (getenv ("POSIXLY_CORRECT"))   /* the options end here */
-                for (; p->next; p = p->next)
-                    if (bf_files_add (&files, p->next->word->word) < 0) {
-                        free (files.v);
-                        return EXECUTION_FAILURE;
-                    }
+        case BOS_OPT_HELP:
+            bos_getopt_free (&g);
+            if (!bos_gnu_help ("fold")) builtin_usage ();
+            return EXECUTION_SUCCESS;
+        case BOS_OPT_VERSION:
+            bos_getopt_free (&g);
+            puts ("fold 1.0 (bash-loadable)");
+            return EXECUTION_SUCCESS;
+        default:
+            bos_getopt_free (&g);
+            return EXECUTION_FAILURE;
         }
     }
 
@@ -401,28 +297,28 @@ fold_builtin (WORD_LIST *list)
     bl_output output;
     bl_output_init (&output, stdout);
     FILE *input = NULL;
-    int used_stdin = files.n == 0;
-    if (files.n == 0) {
+    int used_stdin = g.noperands == 0;
+    if (g.noperands == 0) {
         input = bf_open_stdin ();
         if (!input || bf_fold_stream (input, &o, NULL, &output) != EXECUTION_SUCCESS)
             rc = EXECUTION_FAILURE;
     } else {
-        for (int i = 0; i < files.n && !output.error; i++) {
+        for (int i = 0; i < g.noperands && !output.error; i++) {
             FILE *fp;
-            if (strcmp (files.v[i], "-") == 0) {
+            if (strcmp (g.operands[i], "-") == 0) {
                 used_stdin = 1;
                 if (!input) input = bf_open_stdin ();
                 if (!input) { rc = EXECUTION_FAILURE; continue; }
                 fp = input;
-            } else fp = fopen (files.v[i], "r");
+            } else fp = fopen (g.operands[i], "r");
             if (!fp) {
                 int error = errno;
                 bl_output_flush (&output);
-                bos_name_error (files.v[i], error);
+                bos_name_error (g.operands[i], error);
                 rc = EXECUTION_FAILURE;
                 continue;
             }
-            if (bf_fold_stream (fp, &o, files.v[i], &output) != EXECUTION_SUCCESS) rc = EXECUTION_FAILURE;
+            if (bf_fold_stream (fp, &o, g.operands[i], &output) != EXECUTION_SUCCESS) rc = EXECUTION_FAILURE;
             if (fp != input) fclose (fp);
         }
     }
@@ -433,7 +329,7 @@ fold_builtin (WORD_LIST *list)
         builtin_error ("write error: %s", strerror (output.error));
         rc = EXECUTION_FAILURE;
     }
-    free (files.v);
+    bos_getopt_free (&g);
     return rc;
 }
 

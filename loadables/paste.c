@@ -33,10 +33,9 @@
 #include "loadables.h"
 #include "name-error.h"
 #include "gnu-quotearg.h"
-#include "shim-prog-name.h"
 #include "bl-output.h"
 #include "bos-gnu-help.h"
-#include "argv-permute.h"
+#include "gnu-longopt.h"
 #include "own-stdin.h"
 
 typedef struct {
@@ -194,83 +193,22 @@ bp_close_input (FILE *f, int is_stdin)
     return fclose (f);
 }
 
-static int paste_main (WORD_LIST *);
-
-/* Options may follow the operands and short options may share a word, as
-   getopt allows (round 69, a7-003). */
-int
-paste_builtin (WORD_LIST *list)
-{
-    static const char *const long_args[] = { "delimiters", NULL };
-    WORD_LIST *args = bos_permute (list, "d:sz", long_args);
-    int rc = paste_main (args);
-    dispose_words (args);
-    return rc;
-}
-
 static int
-paste_main (WORD_LIST *list)
+paste_main (bos_getopt *g)
 {
-    int sflag = 0;
+    int c, sflag = 0;
     unsigned char line_delim = '\n';
     const char *delim_arg = "\t";
-    /* Parse flags. */
-    while (list && list->word->word[0] == '-' && list->word->word[1]) {
-        const char *w = list->word->word;
-        if (!strcmp (w, "--")) { list = list->next; break; }
-        if (!strcmp (w, "--help")) {
-            if (!bos_gnu_help ("paste"))
-                builtin_usage ();
-            return EXECUTION_SUCCESS;
+
+    while ((c = bos_getopt_next (g)) != -1)
+        switch (c) {
+        case 'd': delim_arg = g->optarg; break;
+        case 's': sflag = 1; break;
+        case 'z': line_delim = '\0'; break;
+        case BOS_OPT_HELP: if (!bos_gnu_help ("paste")) builtin_usage (); return EXECUTION_SUCCESS;
+        case BOS_OPT_VERSION: puts ("paste 1.0 (bash-loadable)"); return EXECUTION_SUCCESS;
+        default: return EXECUTION_FAILURE;
         }
-        if (!strcmp (w, "--version")) {
-            puts ("paste 1.0 (bash-loadable)");
-            return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "--serial")) { sflag = 1; list = list->next; continue; }
-        if (!strcmp (w, "--zero-terminated")) { line_delim = '\0'; list = list->next; continue; }
-        if (!strcmp (w, "--delimiters")) {
-            if (!list->next) {
-                bos_shim_missing_arg (w, 'd', "paste");
-                return EXECUTION_FAILURE;
-            }
-            list = list->next;
-            delim_arg = list->word->word;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp (w, "--delimiters=", 13)) { delim_arg = w + 13; list = list->next; continue; }
-        if (w[0] == '-' && w[1] && w[1] != '-') {
-            const char *arg = NULL;
-            for (size_t pos = 1; w[pos]; pos++) {
-                if (w[pos] == 's') {
-                    sflag = 1;
-                } else if (w[pos] == 'z') {
-                    line_delim = '\0';
-                } else if (w[pos] == 'd') {
-                    if (w[pos + 1])
-                        arg = w + pos + 1;
-                    else {
-                        if (!list->next) {
-                            bos_shim_missing_arg ("-d", 'd', "paste");
-                            return EXECUTION_FAILURE;
-                        }
-                        list = list->next;
-                        arg = list->word->word;
-                    }
-                    delim_arg = arg;
-                    break;
-                } else {
-                    bos_shim_bad_option (w, w[pos], "paste");
-                    return EXECUTION_FAILURE;
-                }
-            }
-            list = list->next;
-            continue;
-        }
-        bos_shim_bad_option (w, 0, "paste");
-        return EXECUTION_FAILURE;
-    }
 
     bp_delims delims = {0};
     int de = bp_expand_delim (delim_arg, &delims);
@@ -288,12 +226,10 @@ paste_main (WORD_LIST *list)
     }
 
     /* No files = stdin. */
-    int n_files = 0;
-    int need_stdin = list == NULL;
-    for (WORD_LIST *p = list; p; p = p->next) {
-        n_files++;
-        if (!strcmp (p->word->word, "-")) need_stdin = 1;
-    }
+    char **names = g->operands;
+    int n_files = g->noperands, need_stdin = n_files == 0;
+    for (int k = 0; k < n_files; k++)
+        if (!strcmp (names[k], "-")) need_stdin = 1;
     /* Reserve stdin before a named file can reuse a closed fd 0. Defer any
        diagnostic until that operand is reached, preserving serial output. */
     FILE *input = need_stdin ? bos_own_stdin () : NULL;
@@ -329,11 +265,11 @@ paste_main (WORD_LIST *list)
             bl_output_byte (&output, line_delim);
             free (line);
         } else {
-            for (WORD_LIST *p = list; p; p = p->next) {
+            for (int k = 0; k < n_files; k++) {
                 int is_stdin = 0;
-                FILE *f = bp_open_input (p->word->word, &is_stdin, input, input_error);
+                FILE *f = bp_open_input (names[k], &is_stdin, input, input_error);
                 if (!f) {
-                    bos_name_error (p->word->word, errno);
+                    bos_name_error (names[k], errno);
                     rc = EXECUTION_FAILURE;
                     if (is_stdin && input_error == EBADF)
                         bl_output_byte (&output, line_delim);
@@ -349,7 +285,7 @@ paste_main (WORD_LIST *list)
                     bl_output_write (&output, line, len);
                     first = 0;
                 }
-                if (ferror (f)) { bos_name_error (p->word->word, errno); rc = EXECUTION_FAILURE; }
+                if (ferror (f)) { bos_name_error (names[k], errno); rc = EXECUTION_FAILURE; }
                 bl_output_byte (&output, line_delim);
                 free (line);
                 bp_close_input (f, is_stdin);
@@ -380,15 +316,15 @@ paste_main (WORD_LIST *list)
         /* With standard input closed, a named file takes its descriptor:
            Debian's paste stops there. */
         if (input_error == EBADF)
-            for (WORD_LIST *p = list; p; p = p->next)
-                if (strcmp (p->word->word, "-") && access (p->word->word, R_OK) == 0) {
+            for (int k = 0; k < g->noperands; k++)
+                if (strcmp (names[k], "-") && access (names[k], R_OK) == 0) {
                     builtin_error ("standard input is closed");
                     rc = EXECUTION_FAILURE;
                     need_stdin = 0;
                     goto parallel_done;
                 }
-        for (WORD_LIST *p = list; i < n_files; i++) {
-            const char *name = p ? p->word->word : "-";
+        for (; i < n_files; i++) {
+            const char *name = g->noperands ? names[i] : "-";
             files[i] = bp_open_input (name, &is_stdin[i], input, input_error);
             if (!files[i]) {
                 /* Nothing is merged without all the files. */
@@ -402,7 +338,6 @@ paste_main (WORD_LIST *list)
                     if (!blocks[i].data) rc = EXECUTION_FAILURE;
                 }
             }
-            if (p) p = p->next;
         }
         if (rc != EXECUTION_SUCCESS)
             goto parallel_done;
@@ -424,10 +359,8 @@ paste_main (WORD_LIST *list)
                 if (rd == -1) {
                     if (ferror (files[i]) || errno) {
                         int error = errno;
-                        WORD_LIST *p = list;
-                        for (int k = 0; p && k < i; k++) p = p->next;
                         bl_output_flush (&output);
-                        bos_name_error (p ? p->word->word : "-", error);
+                        bos_name_error (g->noperands ? names[i] : "-", error);
                         rc = EXECUTION_FAILURE;
                     }
                     bp_close_input (files[i], is_stdin[i]); files[i] = NULL;
@@ -461,6 +394,25 @@ done:
     bl_output_flush (&output);
     if (output.error) { builtin_error ("write error: %s", strerror (output.error)); rc = EXECUTION_FAILURE; }
     bp_free_delims (&delims);
+    return rc;
+}
+
+int
+paste_builtin (WORD_LIST *list)
+{
+    static const struct bos_longopt longopts[] = {
+        { "serial", BOS_NO_ARG, 's' },
+        { "delimiters", BOS_REQ_ARG, 'd' },
+        { "zero-terminated", BOS_NO_ARG, 'z' },
+        { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+        { NULL, 0, 0 }
+    };
+    bos_getopt g;
+
+    bos_getopt_init (&g, "paste", "d:sz", longopts, list);
+    int rc = paste_main (&g);
+    bos_getopt_free (&g);
     return rc;
 }
 

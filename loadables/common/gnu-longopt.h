@@ -55,6 +55,7 @@ typedef struct
     int long_only;                      /* "-name" is "--name", as for getopt_long_only */
     char **operands;                    /* operands, in order; NULL-terminated */
     int noperands, cap;
+    int nbefore;                        /* those before "--" */
 } bos_getopt;
 
 BOS_SHARED void bos_getopt_init (bos_getopt *g, const char *prog, const char *shortopts, const struct bos_longopt *longopts, WORD_LIST *list);
@@ -122,6 +123,7 @@ bos_getopt_init (bos_getopt *g, const char *prog, const char *shortopts,
     g->shortopts = shortopts;
     g->longopts = longopts;
     g->next = list;
+    g->nbefore = -1;
     g->posix = getenv ("POSIXLY_CORRECT") != NULL;
 }
 
@@ -256,7 +258,11 @@ bos_getopt_next (bos_getopt *g)
 
         g->cluster = NULL;
         if (g->next == NULL)
+        {
+            if (g->nbefore < 0)
+                g->nbefore = g->noperands;
             return -1;
+        }
         word = g->next->word->word;
         g->next = g->next->next;
         if (g->ended || word[0] != '-' || word[1] == '\0')
@@ -273,6 +279,7 @@ bos_getopt_next (bos_getopt *g)
             if (word[2] == '\0')
             {
                 g->ended = 1;
+                g->nbefore = g->noperands;
                 continue;
             }
             if (!g->short_only)

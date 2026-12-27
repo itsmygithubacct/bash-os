@@ -33,12 +33,11 @@
 #include "loadables.h"
 #include "utility-signal.h"
 #include "name-error.h"
-#include "shim-prog-name.h"
 #include "tablist.h"
 #include "unwind_prot.h"
 #include "bl-output.h"
 #include "bos-gnu-help.h"
-#include "argv-permute.h"
+#include "gnu-longopt.h"
 
 typedef struct {
     bos_tabs tabs;          /* -t stops and extensions (tablist.h) */
@@ -77,7 +76,7 @@ bu_next_stop (uintmax_t col, const bu_opts *o, int *last_tab)
 }
 
 typedef struct {
-    WORD_LIST *files;
+    char **files;               /* the rest of the names, up to NULL */
     FILE *stream;
     int implicit_stdin, status, regular;
     const char *name;
@@ -99,9 +98,8 @@ static int
 bu_open_next (bu_input *input)
 {
     bu_close_input (input);
-    while (input->files || input->implicit_stdin) {
-        const char *name = input->files ? input->files->word->word : "-";
-        if (input->files) input->files = input->files->next;
+    while ((input->files && *input->files) || input->implicit_stdin) {
+        const char *name = input->files ? *input->files++ : "-";
         input->implicit_stdin = 0;
         if (!strcmp (name, "-")) {
             /* Keep standard descriptors closed if the caller closed them,
@@ -157,7 +155,7 @@ bu_free_pending (void *arg)
 }
 
 static int
-bu_process (WORD_LIST *files, const bu_opts *o)
+bu_process (char **files, const bu_opts *o)
 {
     char  *pending = NULL;       /* buffer of pending blank bytes */
     size_t pending_cap = 0;
@@ -373,8 +371,8 @@ bu_process (WORD_LIST *files, const bu_opts *o)
         builtin_error ("write error: %s", strerror (error ? error : EIO));
         return EXECUTION_FAILURE;
     }
-    for (; files; files = files->next)
-        if (!strcmp (files->word->word, "-")) used_stdin = 1;
+    for (; files && *files; files++)
+        if (!strcmp (*files, "-")) used_stdin = 1;
     if (bos_stdin_lost (used_stdin)) return EXECUTION_FAILURE;
     return in.status;
 }
@@ -392,113 +390,47 @@ bu_help (void)
     puts ("  -V, --version      show version");
 }
 
-static int unexpand_main (WORD_LIST *);
-
-/* Options may follow the operands and short options may share a word, as
-   getopt allows (round 69, a7-003). */
-int
-unexpand_builtin (WORD_LIST *list)
-{
-    static const char *const long_args[] = { "tabs", NULL };
-    WORD_LIST *args = bos_permute (list, "at:", long_args);
-    int rc = unexpand_main (args);
-    dispose_words (args);
-    return rc;
-}
-
 static int
-unexpand_main (WORD_LIST *list)
+unexpand_main (bos_getopt *g)
 {
-    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
-       timeout or env. */
-    if (list && list->word && strcmp (list->word->word, "--help") == 0
-        && bos_gnu_help ("unexpand"))
-        return EXECUTION_SUCCESS;
     bu_opts o = { .every = 8 };
     unsigned int legacy_size = 0;
-    int legacy_seen = 0;
-    while (list && list->word->word[0] == '-' && list->word->word[1]) {
-        const char *w = list->word->word;
-        if (!strcmp (w, "--")) { list = list->next; break; }
-        if (!strcmp (w, "-h") || !strcmp (w, "--help")) {
-            bu_help ();
-            return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "-V") || !strcmp (w, "--version")) {
-            puts ("unexpand 1.0 (bash-loadable)");
-            return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "-a") || !strcmp (w, "--all")) { o.all = 1; list = list->next; continue; }
-        if (!strcmp (w, "--first-only")) { o.first_only = 1; list = list->next; continue; }
-        if (!strcmp (w, "-t") || !strcmp (w, "--tabs")) {
-            if (!list->next) {
-                bos_shim_missing_arg (w, 't', "unexpand");
+    int c, legacy_seen = 0;
+    char number[32];
+
+    while ((c = bos_getopt_next (g)) != -1)
+        switch (c) {
+        case 'a': o.all = 1; break;
+        case BOS_OPT_FIRST: o.first_only = 1; break;
+        case 't':
+            o.all = 1;      /* POSIX: -t implies -a. */
+            if (bu_parse_tablist (g->optarg, &o) < 0) return EXECUTION_FAILURE;
+            break;
+        /* GNU's obsolete -DIGITS syntax accumulates digits across
+           options; a comma ends a stop, while the last number is
+           appended after all modern -t options have been parsed. */
+        case '0': case '1': case '2': case '3': case '4':
+        case '5': case '6': case '7': case '8': case '9':
+            if (legacy_size > (INT_MAX - (unsigned int) (c - '0')) / 10) {
+                builtin_error ("tab size too large");
                 return EXECUTION_FAILURE;
             }
-            list = list->next;
-            if (bu_parse_tablist (list->word->word, &o) < 0) {
-                return EXECUTION_FAILURE;
+            legacy_size = legacy_size * 10 + (unsigned int) (c - '0');
+            legacy_seen = 1;
+            break;
+        case ',':
+            if (legacy_seen) {
+                snprintf (number, sizeof number, "%u", legacy_size);
+                if (bu_parse_tablist (number, &o) < 0) return EXECUTION_FAILURE;
+                legacy_size = 0;
+                legacy_seen = 0;
             }
-            /* POSIX: -t implies -a. */
-            o.all = 1;
-            list = list->next;
-            continue;
+            break;
+        case BOS_OPT_HELP: if (!bos_gnu_help ("unexpand")) bu_help (); return EXECUTION_SUCCESS;
+        case BOS_OPT_VERSION: puts ("unexpand 1.0 (bash-loadable)"); return EXECUTION_SUCCESS;
+        default: return EXECUTION_FAILURE;
         }
-        if (!strncmp (w, "--tabs=", 7)) {
-            if (bu_parse_tablist (w + 7, &o) < 0) {
-                return EXECUTION_FAILURE;
-            }
-            o.all = 1;
-            list = list->next;
-            continue;
-        }
-        if (w[1] != '-') {
-            const char *arg = w + 1;
-            while (*arg) {
-                if (*arg == 'a') { o.all = 1; arg++; continue; }
-                /* GNU's obsolete -DIGITS syntax accumulates digits across
-                   options; a comma ends a stop, while the last number is
-                   appended after all modern -t options have been parsed. */
-                if (isdigit ((unsigned char) *arg)) {
-                    unsigned int digit = *arg++ - '0';
-                    if (legacy_size > (INT_MAX - digit) / 10) {
-                        builtin_error ("tab size too large");
-                        return EXECUTION_FAILURE;
-                    }
-                    legacy_size = legacy_size * 10 + digit;
-                    legacy_seen = 1;
-                    continue;
-                }
-                if (*arg == ',') {
-                    if (legacy_seen) {
-                        char number[32];
-                        snprintf (number, sizeof number, "%u", legacy_size);
-                        if (bu_parse_tablist (number, &o) < 0) return EXECUTION_FAILURE;
-                        legacy_size = 0;
-                        legacy_seen = 0;
-                    }
-                    arg++;
-                    continue;
-                }
-                if (*arg == 't') {
-                    arg++;
-                    if (!*arg && list->next) { list = list->next; arg = list->word->word; }
-                    else if (!*arg) { bos_shim_missing_arg ("-t", 't', "unexpand"); return EXECUTION_FAILURE; }
-                    o.all = 1;
-                    if (bu_parse_tablist (arg, &o) < 0) return EXECUTION_FAILURE;
-                    break;
-                }
-                bos_shim_bad_option (w, *arg, "unexpand");
-                return EXECUTION_FAILURE;
-            }
-            list = list->next;
-            continue;
-        }
-        bos_shim_bad_option (w, 0, "unexpand");
-        return EXECUTION_FAILURE;
-    }
     if (legacy_seen) {
-        char number[32];
         snprintf (number, sizeof number, "%u", legacy_size);
         if (bu_parse_tablist (number, &o) < 0) return EXECUTION_FAILURE;
     }
@@ -514,8 +446,27 @@ unexpand_main (WORD_LIST *list)
         o.tabs.n_stops = 0;
     } else o.every = 0;
     if (o.first_only) o.all = 0;
-    int rc = bu_process (list, &o);
+    int rc = bu_process (g->operands, &o);
     free (o.tabs.stops);
+    return rc;
+}
+
+int
+unexpand_builtin (WORD_LIST *list)
+{
+    static const struct bos_longopt longopts[] = {
+        { "tabs", BOS_REQ_ARG, 't' },
+        { "all", BOS_NO_ARG, 'a' },
+        { "first-only", BOS_NO_ARG, BOS_OPT_FIRST },
+        { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+        { NULL, 0, 0 }
+    };
+    bos_getopt g;
+
+    bos_getopt_init (&g, "unexpand", ",0123456789at:", longopts, list);
+    int rc = unexpand_main (&g);
+    bos_getopt_free (&g);
     return rc;
 }
 
