@@ -258,7 +258,7 @@ ns_write (const struct nd_conn *c, const char *path)
     int bad;
     nm_buf_add (&b, text, n);
     if (c->flags & ND_MADE || (c->under && ns_dir (path) == NS_RUN)) nm_buf_puts (&b, "\n[.nmmeta]\n");
-    if (c->flags & ND_MADE) nm_buf_puts (&b, "nm-generated=true\nvolatile=true\nexternal=true\n");
+    if (c->flags & ND_MADE) nm_buf_puts (&b, c->flags & ND_OTHERS ? "nm-generated=true\nvolatile=true\nexternal=true\n" : "nm-generated=true\n");
     if (c->under && ns_dir (path) == NS_RUN) nm_buf_printf (&b, "shadowed-storage=%s\n%s", c->under, c->owned ? "shadowed-owned=true\n" : "");
     bad = ns_put (path, b.s, b.n);
     explicit_bzero (text, n); explicit_bzero (b.s, b.n);
@@ -425,6 +425,10 @@ void
 nd_conn_changed (struct nd *d, struct nd_conn *c)
 {
     for (size_t i = 0; i < d->devs; i++) if (d->dev[i]->conn == c && d->dev[i]->active) no_text (d->dev[i]->active, "Id", nm_text (c->c, "connection", "id"));
+    for (size_t i = 0; i < d->devs; i++) {                 /* a planned device looks at its connections again */
+        const char *name = nm_text (c->c, "connection", "interface-name");
+        if (d->dev[i]->index < 0 && name && !strcmp (name, d->dev[i]->plan)) d->dev[i]->was = 1;
+    }
     ns_signal (d, c, "Updated");
 }
 
@@ -478,7 +482,7 @@ nd_conn_delete (struct nd *d, struct nd_conn *c)
         bad |= symlink ("/dev/null", path);
     }
     free (under);
-    ns_drop (d, c);
+    { int stamp = c->stamp != 0; ns_drop (d, c); if (stamp) nd_stamps (d, 1); }
     return bad;
 }
 

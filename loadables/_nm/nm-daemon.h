@@ -28,11 +28,12 @@ struct nu_live;
    PLUGGED: there was a cable since it is connected. TAKEN: somebody else has set it up and it was connected before this service began;
    2 once the link is up. INDEX below 0: there is no link yet, only a connection for one with the name PLAN. MADE: the link is ours
    and goes when it is not used. WAS: there was one before.
-   TABLE: where its routes go when the connection does not say. SINCE: when it began to wait for a port. SLEPT: networking was off. */
+   TABLE: where its routes go when the connection does not say. SINCE: when it began to wait for a port. SLEPT: networking was off. DEFAULTED: it was looked whether it gets a connection by itself. */
 struct nd_dev { int index, type, seen, managed, kept, controller; struct no_obj *obj, *ip[2], *active; struct nd_conn *conn;
     int ours, blocked, mac_set, mtu; uint32_t metric; unsigned char mac[6]; struct nd_conf *conf; struct nm_conn *applied; uint64_t applied_version; struct no_obj *next; struct nd_conn *next_conn; unsigned next_flags;
-    struct nu_live *live; struct no_obj *dhcp[2]; int64_t unplugged; char *noted; int resumed, plugged, taken, made, was; char plan[16]; uint32_t table; int64_t since; int slept; };
+    struct nu_live *live; struct no_obj *dhcp[2]; int64_t unplugged; char *noted; int resumed, plugged, taken, made, was; char plan[16]; uint32_t table; int64_t since; int slept, defaulted; };
 struct nd_job;
+struct nd_point;
 struct nd {
     struct no_tree tree;
     struct nn net;
@@ -41,6 +42,7 @@ struct nd {
     struct nd_conn **conn; size_t conns;
     int leaving, next_dev, next_ip, next_conn, next_active, next_dhcp[2], next_plan, stop, asleep, sleeping, disabled, deleting, radio, etc;
     char *level, *domains;                         /* of the log */
+    struct nd_point **point; size_t points; int next_point;
     struct nd_job *job; int jobs;                  /* calls that wait for an answer of PolicyKit */
     char *resolv;                                  /* what we have written there */
     const char *granted;                           /* the answer came: what may be done; "" nothing, "!" nobody could say */
@@ -48,6 +50,10 @@ struct nd {
 
 struct nd_dev *nd_find (struct nd *, int index);
 void nd_whole (struct nd *);                       /* the lists of what there is */
+int nd_leave (struct nd *, struct nd_dev *, unsigned reason, int down);
+struct nm_conn *nd_copy (const struct nm_conn *);          /* without its timestamp */
+int nd_begin (struct nd *, struct nd_dev *, struct nd_conn *, const char **why);          /* connects; 0, or WHY not */
+int nd_restarts (const struct nd *, const struct nd_conn *);          /* the controller of the connection does */
 struct nb_msg *nd_deactivate (struct nd *, struct nd_dev *, struct nb_msg *call, unsigned reason, int down);
 struct nb_msg *nd_path_answer (struct nb_msg *call, struct no_obj *);
 struct nb_msg *nd_copy_answer (struct nb_msg *call, struct no_obj *, const char *property);
@@ -123,6 +129,21 @@ void nz_forget (const struct nd *, struct nd_dev *);
 struct nd_conn *nz_before (struct nd *, const struct nd_dev *, int *was, int *made);          /* WAS: it had one, known or not; MADE: the link was ours */
 void nz_begin (void);
 void nz_end (void);
+
+/* nm-point.c: checkpoints */
+struct nb_msg *np_on (struct nd *, const char *name, struct nb_msg *call, struct nb_in *);
+void np_gone (struct nd *, const char *path);
+int64_t np_wait (const struct nd *);               /* when the next one is due; 0: never */
+void np_tick (struct nd *);
+void np_end (struct nd *);
+
+/* nm-default.c: connections that nobody has written, and the configuration */
+char *nd_config (const char *section, const char *key);
+int nd_listed (struct nd_dev *, const struct nn_link *, const char *list);
+void nd_default (struct nd *, struct nd_dev *, const struct nn_link *);
+void nd_defaults (struct nd *);
+void nd_no_default (struct nd *, const struct nd_conn *);
+void nd_machine_hash (const char *what, unsigned char out[32]);
 
 /* nm-make.c: links that connections ask for */
 int nk_type (const char *type, const char **driver);                   /* ND_*, -1: not a kind that can be made */

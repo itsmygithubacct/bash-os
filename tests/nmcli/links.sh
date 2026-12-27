@@ -7,10 +7,10 @@ if [[ ${1:-} != inside ]]; then
   D=$(mktemp -d); trap 'rm -rf "$D"' EXIT
   cp loadables/_mbedtls/sha256.h "$D/_mbedtls_sha256.h"
   printf '#include "nm-service.h"\nint main (void) { return nm_service ("unix:path=/run/bus"); }\n' >"$D/main.c"
-  F=(loadables/_nm/nm-{active,apply,auto,lease,shared,notes,make,dns,bus,link,object,net,service,allow,radio,external,store,settings,dict,variant,conn,keyfile,check,bond,tc,team,rules,set,line}.c loadables/_mbedtls/sha256.c "$D/main.c")
+  F=(loadables/_nm/nm-{active,apply,auto,lease,shared,notes,make,point,default,dns,bus,link,object,net,service,allow,radio,external,store,settings,dict,variant,conn,keyfile,check,bond,tc,team,rules,set,line}.c loadables/_mbedtls/sha256.c "$D/main.c")
   build() { printf '%s\n' "${F[@]}" | xargs -P 8 -I{} sh -c 'cc=$1 d=$2 f=$3; shift 3; exec $cc -std=gnu11 -g -O1 -Iloadables/_nm -I"$d" "$@" -c "$f" -o "$d/$(basename "$f").o"' sh "${CC:-cc}" "$D" {} "$@" && "${CC:-cc}" "$@" "$D"/*.o -o "$D/service"; }
   build -fsanitize=address,undefined -fno-sanitize-recover=all 2>/dev/null || build || exit 1
-  timeout 90 unshare -Urnmpf --kill-child bash "$0" inside "$D"
+  timeout 300 unshare -Urnmpf --kill-child bash "$0" inside "$D"
   exit
 fi
 D=$2 bad=0 C=/etc/NetworkManager/system-connections N=org.freedesktop.NetworkManager P=/org/freedesktop/NetworkManager
@@ -59,7 +59,7 @@ get() { b get-property $N "$1" "$2" "$3" | cut -d' ' -f2-; }
 # device NAME: the path of its object
 device() { local p; for p in $(get $P $N AllDevices | tr -d '"' | cut -d' ' -f2-); do [[ $(get "$p" $N.Device Interface) == "\"$1\"" ]] && { echo "$p"; return; }; done; }
 state() { get "$(device "$1")" $N.Device State; }
-until_() { local want=$1 i; shift; for i in {1..60}; do [[ $("$@") == "$want" ]] && return; sleep .1; done; }
+until_() { local want=$1 i; shift; for i in {1..150}; do [[ $("$@") == "$want" ]] && return; sleep .1; done; }
 until_ 100 state du0
 link() { ip -d -o link show dev "$1" 2>&1; }
 is 'a dummy link with its address' "$(ip -o -4 addr show dev du0 | grep -o '10.1.0.2/24')" 10.1.0.2/24
@@ -82,6 +82,16 @@ b call $N "$(device du1)" $N.Device Disconnect >/dev/null; until_ 10 state du1
 is 'and gone when not needed any more' "$(ip link show dev du1 2>&1)" 'Device "du1" does not exist.'
 ip link del du0; sleep .5; until_ 100 state du0
 is 'one that somebody deleted is made again' "$(ip -o -4 addr show dev du0 | grep -o '10.1.0.2/24')" 10.1.0.2/24
+point() { b call $N $P $N "$@" | cut -d'"' -f2; }
+K=$(point CheckpointCreate aouu 0 0 2)
+b call $N $P $N CheckpointCreate aouu 0 0 0 | grep -q 'already' ; is 'a second checkpoint for the same devices' $? 0
+b call $N "$(connection dummy)" $N.Settings.Connection Delete >/dev/null; until_ '' state du0
+file extra dummy du2; b call $N $P/Settings $N.Settings LoadConnections as 1 $C/extra.nmconnection >/dev/null; until_ 100 state du2
+b call $N $P $N CheckpointRollback o "$K" >/dev/null; until_ 100 state du0; until_ '' state du2
+is 'going back: what was deleted is there' "$(ip -o -4 addr show dev du0 | grep -o '10.1.0.2/24'; ls $C/dummy.nmconnection)" $'10.1.0.2/24\n'$C/dummy.nmconnection
+is 'and what is new has gone' "$(ip link show dev du2 2>&1; ls $C | grep extra)" 'Device "du2" does not exist.'
+K=$(point CheckpointCreate aouu 0 1 0); b call $N "$(device du0)" $N.Device Disconnect >/dev/null; until_ 10 state du0; until_ 100 state du0
+is 'by itself after its time' "$(state du0) $(get $P $N Checkpoints)" '100 0'
 b call $N $P $N Enable b false >/dev/null; until_ 10 state du0; sleep .3
 is 'without networking none is left' "$(ip -o link | grep -c ' \(du\|br\|po\|bo\|ve\|vl\|mv\|vx\|vr\|wg\)[0-9]')" 0
 has 'what is not ours stays' "$(link base)" UP

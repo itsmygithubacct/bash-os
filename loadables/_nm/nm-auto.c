@@ -254,6 +254,8 @@ nu_machine (const char *what, unsigned char out[32])
     nu_hash (what, id, 32, out);
 }
 
+void nd_machine_hash (const char *what, unsigned char out[32]) { nu_machine (what, out); }
+
 static void
 nu_who (struct nd_dev *v)
 {
@@ -1106,6 +1108,7 @@ nu_wait (struct nd *d)
         if (v->unplugged && v->unplugged + ND_PATIENCE < t) t = v->unplugged + ND_PATIENCE;
     }
     for (size_t i = 0; i < d->conns; i++) if (d->conn[i]->again && d->conn[i]->again < t) t = d->conn[i]->again;
+    if (np_wait (d) && np_wait (d) < t) t = np_wait (d);
     return t == NU_NEVER ? -1 : t <= now ? 0 : t - now > 3600000 ? 3600000 : t - now;
 }
 

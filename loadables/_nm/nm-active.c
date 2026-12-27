@@ -173,8 +173,8 @@ nd_stamps (struct nd *d, int write)
 }
 
 /* A copy, by way of the text of its file. */
-static struct nm_conn *
-na_copy (const struct nm_conn *c)
+struct nm_conn *
+nd_copy (const struct nm_conn *c)
 {
     char err[256];
     size_t n;
@@ -402,7 +402,7 @@ na_step (struct nd *d, struct nd_dev *v)
     if (v->managed < 0 && no_get_number (v->obj, "State") < 20) nd_state (d, v, 20, 39);
     v->next = NULL; v->next_conn = NULL;
     v->active = a; v->conn = c; v->ours = 1; v->kept = 1; v->controller = 0;
-    if (!v->applied && !(v->applied = na_copy (c->c))) abort ();         /* it was looked at when it was stored */
+    if (!v->applied && !(v->applied = nd_copy (c->c))) abort ();         /* it was looked at when it was stored */
     v->applied_version = 1;
     v->metric = na_metric (d, v);
     if (above) { flags |= 2; no_text (a, "Controller", above->obj->path); no_text (a, "Master", above->obj->path); }
@@ -532,7 +532,9 @@ nd_steps (struct nd *d)
 {
     int turns = 0, any;
     for (size_t i = 0; i < d->conns; i++) if (d->conn[i]->again && d->conn[i]->again <= nd_now ()) d->conn[i]->again = 0;
+    np_tick (d);
     nd_plans (d);
+    nd_defaults (d);
     do {
         any = 0;
         na_auto (d);
@@ -560,6 +562,40 @@ na_device (struct nd *d, const char *path)
     return NULL;
 }
 
+int
+nd_restarts (const struct nd *d, const struct nd_conn *c)
+{
+    struct nd_dev *above = na_above_device (d, c->c);
+    return above && above->next;
+}
+
+int
+nd_begin (struct nd *d, struct nd_dev *v, struct nd_conn *c, const char **why)
+{
+    struct nd_dev *with, *other;
+    struct nd_conn *its;
+    if (!v->managed) v->managed = -1;
+    v->blocked = c->blocked = c->tries = 0;
+    c->again = 0;
+    no_number (v->obj, "Autoconnect", 1);
+    if (!na_above_goes (d, c, 1, why, &with, &its)) return -1;
+    if (v->index < 0) {
+        if (nk_parent (d, c->c, &other) < 0 && other) {                 /* that connection comes first */
+            struct nd_conn *x = nd_conn_find (d, nm_text (c->c, nm_text (c->c, "connection", "type"), "parent"));
+            const char *itself = x ? nm_text (x->c, "connection", "autoconnect") : NULL;
+            *why = "the device it is to be on top of has no connection that goes up by itself";
+            if (!x || (itself && !strcmp (itself, "false")) || nd_make (d, other, x, why)) return -1;
+            na_begin (d, other, x, 0);
+        }
+        if (nd_make (d, v, c, why)) return -1;
+    }
+    /* It can be connected with one device only. */
+    for (size_t i = 0; i < d->devs; i++) if (d->dev[i] != v && d->dev[i]->conn == c) nd_release (d, d->dev[i], 30, 60, ND_ORDERLY);
+    if (na_go (d, v, c, 0, with, its, why)) return -1;
+    na_ports_too (d, c);
+    return 0;
+}
+
 /* ActivateConnection, AddAndActivateConnection and AddAndActivateConnection2. */
 struct nb_msg *
 nd_activate (struct nd *d, const char *name, struct nb_msg *call, struct nb_in *in)
@@ -568,8 +604,7 @@ nd_activate (struct nd *d, const char *name, struct nb_msg *call, struct nb_in *
     struct nb_in at = *in;
     const char *path = NULL, *device, *why = "", *persist = "disk";
     struct nd_conn *c = NULL;
-    struct nd_dev *v, *with;
-    struct nd_conn *its;
+    struct nd_dev *v;
     struct nn_link *l;
     struct nm_conn *new = NULL;
     struct nb_msg *a;
@@ -623,27 +658,8 @@ nd_activate (struct nd *d, const char *name, struct nb_msg *call, struct nb_in *
     if (!c) return ND_REFUSE ("UnknownConnection", "there is no connection for this device");
     if (!nd_fits (c->c, v, l, &why)) return ND_REFUSE ("UnknownConnection", why);
     if ((why = na_missing (c->c, v))) return ND_REFUSE ("Failed", why);
-    if (!v->managed) v->managed = -1;
-    v->blocked = c->blocked = c->tries = 0;
-    c->again = 0;
-    no_number (v->obj, "Autoconnect", 1);
-    if (!na_above_goes (d, c, 1, &why, &with, &its)) return ND_REFUSE ("Failed", why);
-    if (v->index < 0) {
-        struct nd_dev *other;
-        if (nk_parent (d, c->c, &other) < 0 && other) {                 /* that connection comes first */
-            struct nd_conn *x = nd_conn_find (d, nm_text (c->c, nm_text (c->c, "connection", "type"), "parent"));
-            const char *itself = x ? nm_text (x->c, "connection", "autoconnect") : NULL;
-            if (!x || (itself && !strcmp (itself, "false"))) return ND_REFUSE ("Failed", "the device it is to be on top of has no connection that goes up by itself");
-            if (nd_make (d, other, x, &why)) return ND_REFUSE ("Failed", why);
-            na_begin (d, other, x, 0);
-        }
-        if (nk_type (nm_text (c->c, "connection", "type"), NULL) != v->type) return ND_REFUSE ("UnknownDevice", "the connection cannot make its device");
-        if (nd_make (d, v, c, &why)) return ND_REFUSE ("Failed", why);
-    }
-    /* It can be connected with one device only. */
-    for (size_t i = 0; i < d->devs; i++) if (d->dev[i] != v && d->dev[i]->conn == c) nd_release (d, d->dev[i], 30, 60, ND_ORDERLY);
-    if (na_go (d, v, c, 0, with, its, &why)) return ND_REFUSE ("Failed", why);
-    na_ports_too (d, c);
+    if (v->index < 0 && nk_type (nm_text (c->c, "connection", "type"), NULL) != v->type) return ND_REFUSE ("UnknownDevice", "the connection cannot make its device");
+    if (nd_begin (d, v, c, &why)) return ND_REFUSE ("Failed", why);
     a = nb_answer (call);
     nb_set (&a->sig, second ? "ooa{sv}" : add ? "oo" : "o");
     if (add) nb_text (&a->body, c->obj->path);
@@ -671,7 +687,7 @@ nd_reapply (struct nd *d, struct nd_dev *v, struct nb_msg *call, struct nb_in *i
     if (!v->ours || !l || no_get_number (v->obj, "State") != 100) return ND_REFUSE ("Device.NotActive", "the device is not connected");
     if (version && version != v->applied_version) return ND_REFUSE ("Device.VersionIdMismatch", "the device has been changed since");
     if (peek.at < end) { if (!(new = nt_read (d, call, &at, NULL, v, &a))) return a; }
-    else if (!(new = na_copy (v->conn->c))) return ND_REFUSE ("Failed", "the connection cannot be read");
+    else if (!(new = nd_copy (v->conn->c))) return ND_REFUSE ("Failed", "the connection cannot be read");
     if (strcmp (nm_text (new, "connection", "type"), nm_text (v->applied, "connection", "type")) || !nd_fits (new, v, l, &why)) {
         nm_conn_free (new);
         return ND_REFUSE ("Device.IncompatibleConnection", "the connection is for another device");

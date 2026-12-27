@@ -454,6 +454,7 @@ nd_decide (struct nd *d, struct nd_dev *v, struct nn_link *l)
     if (!d->tree.conns && !v->active && !v->next) {        /* the service has just started */
         int was, made;
         struct nd_conn *c = nz_before (d, v, &was, &made);
+        if (was && !c && v->type == ND_ETHERNET) { nd_default (d, v, l); c = nz_before (d, v, &was, &made); }          /* it may have had one like that */
         if (made) v->made = 1;
         if (was && !l->controller && (!c || c->flags & ND_OTHERS)) {
             v->taken = 1 + up;
@@ -515,16 +516,17 @@ nd_settle (struct nd *d)
 }
 
 /* Takes down what was adopted, because somebody asked for it. DOWN: the link as well. */
-static int
+int
 nd_leave (struct nd *d, struct nd_dev *v, unsigned reason, int down)
 {
     if (v->ours) {
         struct nd_conn *c = v->conn;
         if (reason == 39) { if (down) c->blocked = 1; else { v->blocked = 1; no_number (v->obj, "Autoconnect", 0); } }
         nd_release (d, v, 30, reason, reason == 38 ? ND_ORDERLY : ND_ASKED);
-        if (reason == 38) for (size_t i = 0; i < d->conns; i++) if (d->conn[i] == c) return nd_conn_delete (d, c);      /* it may have gone with the device */
+        if (reason == 38) for (size_t i = 0; i < d->conns; i++) if (d->conn[i] == c && (nd_no_default (d, c), 1)) return nd_conn_delete (d, c);      /* it may have gone with the device */
         return 0;
     }
+    if (reason == 39 && !down) { v->blocked = 1; no_number (v->obj, "Autoconnect", 0); }
     if (v->type == ND_LOOPBACK) { nd_release (d, v, 30, reason, ND_ASKED); return 0; }   /* it comes back at once */
     if (nn_flush (&d->net, v->index)) return -1;
     if (!down) { struct nn_link *l = nn_find (&d->net, v->index); if (l) nd_quiet (l->name, 1, 0); }
@@ -588,7 +590,7 @@ nd_drop (struct nd *d, struct nd_dev *v)
     if (m) no_send_all (&d->tree, m);
     nd_list (d);
     if (d->tree.conns) no_flush (&d->tree);
-    if (!stays) no_remove (&d->tree, v->obj);
+    if (!stays) { np_gone (d, v->obj->path); no_remove (&d->tree, v->obj); }
     for (i = 0; i < 2; i++) if (v->ip[i]) { no_remove (&d->tree, v->ip[i]); v->ip[i] = NULL; }
     if (!stays) { free (v->noted); free (v); }
 }
@@ -1135,7 +1137,8 @@ nd_on_manager (struct nd *d, const char *name, struct nb_msg *call, struct nb_in
         return ND_REFUSE ("ConnectionNotActive", "this connection is not active");
     }
     if (!strcmp (name, "ActivateConnection") || !strncmp (name, "AddAndActivate", 14)) return nd_activate (d, name, call, in);
-    ND_ALLOW (!strncmp (name, "Checkpoint", 10) ? "checkpoint-rollback" : "network-control");
+    if (!strncmp (name, "Checkpoint", 10)) return np_on (d, name, call, in);
+    ND_ALLOW ("network-control");
     return ND_REFUSE ("Failed", "this is not written yet");
 }
 
@@ -1295,6 +1298,7 @@ nm_service (const char *bus)
     d.tree.conn = NULL;
     nd_jobs_free (&d);
     d.leaving = 1;
+    np_end (&d);
     nz_note (&d);
     nz_end ();
     while (d.devs) nd_drop (&d, d.dev[d.devs - 1]);

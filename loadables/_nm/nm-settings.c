@@ -180,6 +180,7 @@ nd_on_connection (struct nd *d, struct nd_conn *c, const char *name, struct nb_m
         a = nb_answer (call);
         nb_set (&a->sig, "a{sa{sv}}");
         if (c->stamp) { char text[24]; snprintf (text, sizeof text, "%llu", (unsigned long long) c->stamp); nm_put (c->c, "connection", "timestamp", text); }
+        else if (c->flags == (ND_UNSAVED | ND_MADE)) nm_value_clear (nm_setting_get (c->c, "connection"), nm_prop_named (nm_section_named ("connection"), "timestamp"));      /* that one was only made then */
         nv_put (c->c, NULL, &a->body);
         return a;
     }
@@ -216,6 +217,7 @@ nd_on_connection (struct nd *d, struct nd_conn *c, const char *name, struct nb_m
     }
     if (!strcmp (name, "Delete")) {
         for (size_t i = 0; i < d->devs; i++) if (d->dev[i]->conn == c) return nd_deactivate (d, d->dev[i], call, 38, 1);
+        nd_no_default (d, c);
         if (nd_conn_delete (d, c)) return ND_REFUSE ("Settings.Failed", strerror (errno));
         return nb_answer (call);
     }

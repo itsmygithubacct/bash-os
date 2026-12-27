@@ -38,9 +38,9 @@ nz_device (struct nd *d, struct nd_dev *v)
     nm_buf_puts (&b, "[device]\n");
     if (no_get_number (v->obj, "Managed")) nm_buf_puts (&b, "managed=true\n");
     nn_mac (l->permanent_len ? l->permanent : l->mac, l->permanent_len ? l->permanent_len : l->mac_len, mac);
-    if (*mac && !(half && v->made)) nm_buf_printf (&b, "perm-hw-addr%s=%s\n", l->permanent_len ? "" : "-fake", mac);
+    if (*mac && !l->permanent_len && !(half && v->made)) nm_buf_printf (&b, "perm-hw-addr-fake=%s\n", mac);
     if (v->conn && v->active && !half) nm_buf_printf (&b, "connection-uuid=%s\n", nm_text (v->conn->c, "connection", "uuid"));
-    nm_buf_printf (&b, "nm-owned=%s\n", v->made ? "true" : "false");
+    if (v->type != ND_WIFI && (v->type != ND_ETHERNET || *l->kind)) nm_buf_printf (&b, "nm-owned=%s\n", v->made ? "true" : "false");
     if (!half && (v->ours || (v->active && v->taken))) nm_buf_printf (&b, "route-metric-default-effective=%u\n", v->metric);
     for (size_t i = 0; i < sizeof boot / sizeof *boot; i++) if ((t = nz_value (said, boot[i][1]))) nm_buf_printf (&b, "%s=%s\n", boot[i][0], t);
     for (int six = 0; six < 2; six++) {
