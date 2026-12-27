@@ -1,17 +1,16 @@
 {
   "version": 1,
   "loadable": "mkfs",
-  "reference": "Contract expectations use Bash's documented type/help builtins and the pinned mkfs help text. There is no GNU formatter with matching behavior; e2fsprogs mke2fs is an independent ext2 implementation but has different defaults and on-disk output, so it is not used as a byte-for-byte parity oracle.",
+  "reference": "Bash metadata contracts and Debian 13 command output. See tests/small-tools-vm.sh for operational comparisons.",
   "coverage": [
     "Bash reports mkfs as an available builtin.",
     "The builtin's concise help description and synopsis match its documented interface.",
     "Deferred regular-image cases specify ext2 layout, options, dry-run, and input-validation checks for a future authorized fixture run.",
-    "A deferred block-device case specifies the mock or disposable-VM requirement for BLKGETSIZE64 and I/O error behavior."
+    "A deferred block-device case specifies the mock or disposable-VM requirement for BLKGETSIZE64 and I/O error behavior.",
+    "Debian version output and exit status."
   ],
   "exclusions": [
-    "No formatter operation was invoked, per the instruction not to run dangerous loadables.",
-    "No real block device, loop device, mount, mounted filesystem, power-loss test, or maximum-capacity image is in scope.",
-    "No mke2fs comparison is labeled GNU parity; it is a different implementation with non-identical defaults and artifacts."
+    "Operations requiring disposable devices, images or keyrings run separately in the VM."
   ],
   "cases": [
     {
@@ -73,6 +72,15 @@
       "kind": "deferred",
       "purpose": "Exercise BLKGETSIZE64 sizing and bounded write, sync, and close failures without touching a host device.",
       "reason": "Requires a future disposable VM with a dedicated disposable block device or a separately reviewed syscall mock that redirects every write to a test-owned regular image. The mock must inject ioctl and I/O failures and verify recovery and descriptor cleanup; no physical or host block device may be used."
+    },
+    {
+      "id": "debian-version",
+      "kind": "contract",
+      "purpose": "Check Debian 13 mkfs version.",
+      "script": "mkfs -V",
+      "expected_status": 0,
+      "stdout": "mkfs from util-linux 2.41.5\n",
+      "stderr": "empty"
     }
   ]
 }

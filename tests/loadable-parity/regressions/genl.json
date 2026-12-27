@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "loadable": "genl",
+  "reference": "Debian 13 command in the reference environment.",
+  "coverage": [
+    "Argument parsing and diagnostics."
+  ],
+  "exclusions": [
+    "Device and kernel operations are tested in the disposable VM."
+  ],
+  "cases": [
+    {
+      "id": "debian-version",
+      "kind": "contract",
+      "purpose": "Check Debian 13 genl version.",
+      "script": "genl -V",
+      "expected_status": 0,
+      "stdout": "genl utility, iproute2-6.15.0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "debian-ctrl-arity",
+      "kind": "contract",
+      "purpose": "Check Debian 13 genl ctrl arity.",
+      "script": "exec 2>&1\ngenl ctrl get",
+      "expected_status": 255,
+      "stdout": "Wrong number of params\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "debian-bad-id",
+      "kind": "contract",
+      "purpose": "Check Debian 13 genl bad id.",
+      "script": "exec 2>&1\ngenl ctrl get id bad",
+      "expected_status": 255,
+      "stdout": "Illegal \"id\"\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "invalid-option",
+      "kind": "contract",
+      "purpose": "Reject a combined option word.",
+      "script": "exec 2>&1\ngenl -ds",
+      "expected_status": 255,
+      "stdout": "Option \"-ds\" is unknown, try \"genl -help\".\n",
+      "stderr": "empty"
+    }
+  ]
+}

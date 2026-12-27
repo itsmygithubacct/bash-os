@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "loadable": "blockdev",
+  "reference": "Debian 13 command in the reference environment.",
+  "coverage": [
+    "Argument parsing and diagnostics."
+  ],
+  "exclusions": [
+    "Device and kernel operations are tested in the disposable VM."
+  ],
+  "cases": [
+    {
+      "id": "debian-version",
+      "kind": "contract",
+      "purpose": "Check Debian 13 blockdev version.",
+      "script": "blockdev -V",
+      "expected_status": 0,
+      "stdout": "blockdev from util-linux 2.41.5\n",
+      "stderr": "empty"
+    }
+  ]
+}

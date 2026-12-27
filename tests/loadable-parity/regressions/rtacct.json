@@ -7,7 +7,7 @@
     "Realms and wrong options."
   ],
   "exclusions": [
-    "The help is worded differently.",
+    "The short usage synopsis is checked separately.",
     "Made-up counters of realms are compared in tests/net-tools-smoke.py, in a mount namespace.",
     "The daemon of -d and its rates depend on the time."
   ],
@@ -28,6 +28,15 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "set +e; export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e; echo \"status $?\"; cat .o; sed \"/^Usage:/,\\$d; s/^/2: /\" .e; }\nexport RTACCT_HISTORY=$PWD/h\nn () { \"$@\" | sed 2,3p\\;d; }\nt n rtacct -r; stat -c \"%s %a\" h; t rtacct -n; t rtacct 256; t rtacct nosuch; t rtacct 5x; t rtacct -t 0; t rtacct -t x; t rtacct --bogus; rm h; ln -s nowhere h; t rtacct; rm h; mkdir h; t rtacct; rmdir h; RTACCT_HISTORY=/nosuch/x t rtacct\nrm -f .o .e\n"
+    },
+    {
+      "id": "debian-short-help",
+      "kind": "contract",
+      "purpose": "Check Debian 13 rtacct short help.",
+      "script": "exec 2>&1\nrtacct -h",
+      "expected_status": 255,
+      "stdout": "Usage: rtacct [ -h?vVzrnasd:t: ] [ ListOfRealms ]\n",
+      "stderr": "empty"
     }
   ]
 }

@@ -19,7 +19,6 @@
 #include <stdint.h>
 #include <sys/file.h>
 
-#include "bos-gnu-help.h"
 #include "gnu-longopt.h"
 #include "run-apart.h"
 #include "sampler.h"
@@ -175,9 +174,7 @@ static void ra_usage (void) __attribute__ ((noreturn));
 static void
 ra_usage (void)
 {
-    fflush (stdout);
-    if (dup2 (2, 1) < 0 || !bos_gnu_help ("rtacct"))
-        fputs ("Usage: rtacct [OPTION] [ REALM... ]\n", stderr);
+    fputs ("Usage: rtacct [ -h?vVzrnasd:t: ] [ ListOfRealms ]\n", stderr);
     sa_end (255);
 }
 
@@ -194,8 +191,6 @@ ra_main (int argc, char **argv)
     bos_getopt g;
     bos_getopt_init (&g, "rtacct", "h?vVzrnasd:t:", NULL, words);
     g.no_hint = g.short_only = 1;
-    if (argc == 2 && !strcmp (argv[1], "--help"))
-        ra_usage ();
     while ((c = bos_getopt_next (&g)) != -1)
         switch (c) {
         case 'a': absolute = 1; break;

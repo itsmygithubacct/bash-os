@@ -33,6 +33,8 @@
 #include <stdint.h>
 #include <sys/ioctl.h>
 #include <linux/fs.h>
+#include <linux/blkzoned.h>
+#include <limits.h>
 
 #include "loadables.h"
 
@@ -43,84 +45,93 @@ extern char *blockdev_doc[];
 
 /* One row per action, in util-linux's terms: the ioctl it issues, the name
    that ioctl has in a diagnostic, and how its argument is passed and shown. */
-enum { T_NONE, T_INT, T_UINT, T_LONG, T_ULONG, T_U64, T_SECTORS, T_BYTES, T_SETRO, T_SETRW, T_USHORT };
+enum { T_NONE, T_INT, T_UINT, T_LONG, T_ULONG, T_U64, T_SECTORS, T_BYTES, T_SETRO, T_SETRW, T_USHORT, T_BSZ, T_RA };
 
 static const struct action {
     const char *option;
     const char *iocname;
     unsigned long request;
     int type;
+    const char *description;
 } actions[] = {
-    { "--getsz",        "BLKGETSIZE64", BLKGETSIZE64, T_SECTORS },
-    { "--getsize64",    "BLKGETSIZE64", BLKGETSIZE64, T_BYTES },
-    { "--getsize",      "BLKGETSIZE",   BLKGETSIZE,   T_ULONG },
-    { "--getss",        "BLKSSZGET",    BLKSSZGET,    T_INT },
-    { "--getpbsz",      "BLKPBSZGET",   BLKPBSZGET,   T_UINT },
-    { "--getbsz",       "BLKBSZGET",    BLKBSZGET,    T_INT },
-    { "--getro",        "BLKROGET",     BLKROGET,     T_INT },
-    { "--getra",        "BLKRAGET",     BLKRAGET,     T_LONG },
-    { "--getfra",       "BLKFRAGET",    BLKFRAGET,    T_LONG },
-    { "--getiomin",     "BLKIOMIN",     BLKIOMIN,     T_UINT },
-    { "--getioopt",     "BLKIOOPT",     BLKIOOPT,     T_UINT },
-    { "--getalignoff",  "BLKALIGNOFF",  BLKALIGNOFF,  T_INT },
-    { "--getmaxsect",   "BLKSECTGET",   BLKSECTGET,   T_USHORT },
-    { "--getdiscardzeroes", "BLKDISCARDZEROES", BLKDISCARDZEROES, T_UINT },
-    { "--setro",        "BLKROSET",     BLKROSET,     T_SETRO },
-    { "--setrw",        "BLKROSET",     BLKROSET,     T_SETRW },
-    { "--flushbufs",    "BLKFLSBUF",    BLKFLSBUF,    T_NONE },
-    { "--rereadpt",     "BLKRRPART",    BLKRRPART,    T_NONE },
+    { "--getsz",        "BLKGETSIZE64", BLKGETSIZE64, T_SECTORS, "get size in 512-byte sectors" },
+    { "--getsize64",    "BLKGETSIZE64", BLKGETSIZE64, T_BYTES, "get size in bytes" },
+    { "--getsize",      "BLKGETSIZE",   BLKGETSIZE,   T_ULONG, "get 32-bit sector count (deprecated, use --getsz)" },
+    { "--getss",        "BLKSSZGET",    BLKSSZGET,    T_INT, "get logical block (sector) size" },
+    { "--getpbsz",      "BLKPBSZGET",   BLKPBSZGET,   T_UINT, "get physical block (sector) size" },
+    { "--getbsz",       "BLKBSZGET",    BLKBSZGET,    T_INT, "get blocksize" },
+    { "--getro",        "BLKROGET",     BLKROGET,     T_INT, "get read-only" },
+    { "--getra",        "BLKRAGET",     BLKRAGET,     T_LONG, "get readahead" },
+    { "--getfra",       "BLKFRAGET",    BLKFRAGET,    T_LONG, "get filesystem readahead" },
+    { "--getiomin",     "BLKIOMIN",     BLKIOMIN,     T_UINT, "get minimum I/O size" },
+    { "--getioopt",     "BLKIOOPT",     BLKIOOPT,     T_UINT, "get optimal I/O size" },
+    { "--getalignoff",  "BLKALIGNOFF",  BLKALIGNOFF,  T_INT, "get alignment offset in bytes" },
+    { "--getmaxsect",   "BLKSECTGET",   BLKSECTGET,   T_USHORT, "get max sectors per request" },
+    { "--getdiscardzeroes", "BLKDISCARDZEROES", BLKDISCARDZEROES, T_UINT, "get discard zeroes support status" },
+    { "--setro",        "BLKROSET",     BLKROSET,     T_SETRO, "set read-only" },
+    { "--setrw",        "BLKROSET",     BLKROSET,     T_SETRW, "set read-write" },
+    { "--flushbufs",    "BLKFLSBUF",    BLKFLSBUF,    T_NONE, "flush buffers" },
+    { "--rereadpt",     "BLKRRPART",    BLKRRPART,    T_NONE, "reread partition table" },
+    { "--getdiskseq", "BLKGETDISKSEQ", BLKGETDISKSEQ, T_U64, "get disk sequence number" },
+    { "--getzonesz", "BLKGETZONESZ", BLKGETZONESZ, T_UINT, "get zone size" },
+    { "--setra", "BLKRASET", BLKRASET, T_RA, "set readahead" },
+    { "--setfra", "BLKFRASET", BLKFRASET, T_RA, "set filesystem readahead" },
+    { "--setbsz", "BLKBSZSET", BLKBSZSET, T_BSZ, "set blocksize on file descriptor opening the block device" },
 };
 
 /* A failed ioctl is named as util-linux names it. */
 static int
-run_action (int fd, const struct action *act)
+run_action (int fd, const struct action *act, int verbose, const char *arg)
 {
-    int res;
-    switch (act->type) {
-        case T_SECTORS: case T_BYTES: case T_U64: {
-            uint64_t v = 0;
-            if ((res = ioctl (fd, act->request, &v)) == 0)
-                printf ("%llu\n", (unsigned long long) (act->type == T_SECTORS ? v / 512 : v));
-            break;
+    int res, setting = 0;
+    char result[64] = "";
+    if (arg) {
+        char *end;
+        errno = 0;
+        long n = strtol (arg, &end, 10);
+        if (errno || end == arg || *end || n < INT_MIN || n > INT_MAX) {
+            fprintf (stderr, "blockdev: failed to parse command argument: '%s'%s\n", arg,
+                     errno == ERANGE || n < INT_MIN || n > INT_MAX ? ": Numerical result out of range" : "");
+            return -1;
         }
-        case T_ULONG: {
-            unsigned long v = 0;
-            if ((res = ioctl (fd, act->request, &v)) == 0) printf ("%lu\n", v);
-            break;
+        setting = n;
+    }
+    union { uint64_t size; unsigned long sectors; long ra; int i; unsigned u; unsigned short small; } v = {0};
+    if (act->type == T_RA) res = ioctl (fd, act->request, (long) setting);
+    else if (act->type == T_BSZ) res = ioctl (fd, act->request, &setting);
+    else if (act->type == T_SETRO || act->type == T_SETRW) {
+        setting = act->type == T_SETRO;
+        res = ioctl (fd, act->request, &setting);
+    } else if (act->type == T_NONE) res = ioctl (fd, act->request, 0);
+    else {
+        struct stat st;
+        if (act->type == T_SECTORS && !fstat (fd, &st) && S_ISREG (st.st_mode)) {
+            v.size = st.st_size;
+            res = 0;
+        } else res = ioctl (fd, act->request, &v);
+        switch (act->type) {
+        case T_INT: snprintf (result, sizeof result, "%d", v.i); break;
+        case T_UINT: snprintf (result, sizeof result, "%u", v.u); break;
+        case T_LONG: snprintf (result, sizeof result, "%ld", v.ra); break;
+        case T_ULONG: snprintf (result, sizeof result, "%lu", v.sectors); break;
+        case T_USHORT: snprintf (result, sizeof result, "%hu", v.small); break;
+        default: snprintf (result, sizeof result, "%llu",
+                     (unsigned long long) v.size / (act->type == T_SECTORS ? 512 : 1));
         }
-        case T_LONG: {
-            long v = 0;
-            if ((res = ioctl (fd, act->request, &v)) == 0) printf ("%ld\n", v);
-            break;
-        }
-        case T_INT: {
-            int v = 0;
-            if ((res = ioctl (fd, act->request, &v)) == 0) printf ("%d\n", v);
-            break;
-        }
-        case T_UINT: {
-            unsigned int v = 0;
-            if ((res = ioctl (fd, act->request, &v)) == 0) printf ("%u\n", v);
-            break;
-        }
-        case T_USHORT: {
-            unsigned short v = 0;
-            if ((res = ioctl (fd, act->request, &v)) == 0) printf ("%hu\n", v);
-            break;
-        }
-        case T_SETRO: case T_SETRW: {
-            int v = act->type == T_SETRO;
-            res = ioctl (fd, act->request, &v);
-            break;
-        }
-        default:
-            res = ioctl (fd, act->request, 0);
-            break;
     }
     if (res < 0) {
-        builtin_error ("ioctl error on %s: %s", act->iocname, strerror (errno));
+        if (act->type == T_SECTORS) {
+            fputs ("blockdev: could not get device size\n", stderr);
+            return -1;
+        }
+        fprintf (stderr, "blockdev: ioctl error on %s: %s\n", act->iocname, strerror (errno));
+        if (verbose) printf ("%s failed.\n", act->description);
         return -1;
     }
+    if (*result) {
+        if (verbose) printf ("%s: ", act->description);
+        puts (result);
+    } else if (verbose) printf ("%s succeeded.\n", act->description);
     return 0;
 }
 
@@ -136,7 +147,7 @@ static int
 finish_output (int rc)
 {
     if (fflush (stdout) == EOF || ferror (stdout)) {
-        builtin_error ("write error: %s", strerror (errno));
+        fprintf (stderr, "blockdev: write error: %s\n", strerror (errno));
         clearerr (stdout);
         return EXECUTION_FAILURE;
     }
@@ -172,7 +183,7 @@ report_device (const char *dev, int quiet)
 {
     int fd = open (dev, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) {
-        if (!quiet) builtin_error ("cannot open %s: %s", dev, strerror (errno));
+        if (!quiet) fprintf (stderr, "blockdev: cannot open %s: %s\n", dev, strerror (errno));
         return quiet ? 0 : -1;
     }
     int ro = 0, ssz = 0, bsz = 0, rc = 0;
@@ -184,7 +195,7 @@ report_device (const char *dev, int quiet)
         printf ("%s %5ld %5d %5d %15llu %15lld   %s\n", ro ? "ro" : "rw", ra, ssz, bsz,
                 start_sector (fd), (long long) bytes, dev);
     else if (!quiet) {
-        builtin_error ("ioctl error on %s", dev);
+        fprintf (stderr, "blockdev: ioctl error on %s\n", dev);
         rc = -1;
     }
     close (fd);
@@ -197,14 +208,14 @@ report (WORD_LIST *devices)
     int rc = EXECUTION_SUCCESS;
     puts ("RO    RA   SSZ   BSZ        StartSec            Size   Device");
     if (devices) {
-        for (WORD_LIST *p = devices; p && rc == EXECUTION_SUCCESS; p = p->next)
+        for (WORD_LIST *p = devices; p; p = p->next)
             if (report_device (p->word->word, 0) < 0) rc = EXECUTION_FAILURE;
         return finish_output (rc);
     }
     /* No device named: every block device the kernel lists. */
     FILE *f = fopen ("/proc/partitions", "re");
     if (!f) {
-        builtin_error ("cannot open %s: %s", "/proc/partitions", strerror (errno));
+        fprintf (stderr, "blockdev: cannot open %s: %s\n", "/proc/partitions", strerror (errno));
         return EXECUTION_FAILURE;
     }
     char line[256], name[200], path[216];
@@ -221,29 +232,26 @@ int
 blockdev_builtin (WORD_LIST *list)
 {
     WORD_LIST *first_action = list;
-    size_t nact = 0;
-    int want_report = 0;
-
-    if (!list) { builtin_error ("not enough arguments"); return blockdev_try (); }
-    while (list && list->word->word[0] == '-' && list->word->word[1]) {
-        const char *w = list->word->word;
-        if (!strcmp (w, "--")) { list = list->next; break; }
-        else if (!strcmp (w, "--help") || !strcmp (w, "-h")) { builtin_help (); return finish_output (EXECUTION_SUCCESS); }
-        else if (!strcmp (w, "--version") || !strcmp (w, "-V")) { puts ("blockdev from util-linux 2.41.5"); return finish_output (EXECUTION_SUCCESS); }
-        else if (!strcmp (w, "--report")) { want_report = 1; list = list->next; continue; }
-        else if (!find_action (w)) {
-            builtin_error ("Unknown command: %s", w);
-            return blockdev_try ();
-        }
-        nact++;
+    if (!list) { fputs ("blockdev: not enough arguments\n", stderr); return blockdev_try (); }
+    const char *first = list->word->word;
+    if (!strcmp (first, "--report")) return report (list->next);
+    if (!strcmp (first, "-V") || !strcmp (first, "--version")) {
+        puts ("blockdev from util-linux 2.41.5");
+        return finish_output (0);
+    }
+    if (!strcmp (first, "-h") || !strcmp (first, "--help")) {
+        puts ("\nUsage:\n blockdev [-v|-q] commands devices\n blockdev --report [devices]\n blockdev -h|-V\n"
+              "\nUse -v for action descriptions and -q for values alone.\n");
+        for (size_t i = 0; i < sizeof actions / sizeof actions[0]; i++)
+            printf (" %-20s %s\n", actions[i].option, actions[i].description);
+        return finish_output (0);
+    }
+    while (list && list->word->word[0] == '-') {
+        const struct action *a = find_action (list->word->word);
         list = list->next;
+        if (list && a && (a->type == T_RA || a->type == T_BSZ)) list = list->next;
     }
-
-    if (want_report) {
-        if (nact) { builtin_error ("--report cannot be combined with other actions"); return blockdev_try (); }
-        return report (list);
-    }
-    if (!list) { builtin_error ("no device specified"); return blockdev_try (); }
+    if (!list) { fputs ("blockdev: no device specified\n", stderr); return blockdev_try (); }
 
     /* The first device that cannot be opened, or the first ioctl that fails,
        ends the command, as in util-linux. */
@@ -252,19 +260,33 @@ blockdev_builtin (WORD_LIST *list)
         const char *dev = p->word->word;
         int fd = open (dev, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0) {
-            builtin_error ("cannot open %s: %s", dev, strerror (errno));
+            fprintf (stderr, "blockdev: cannot open %s: %s\n", dev, strerror (errno));
             rc = EXECUTION_FAILURE;
             break;
         }
-        WORD_LIST *action = first_action;
-        for (size_t i = 0; i < nact; i++, action = action->next)
-            if (run_action (fd, find_action (action->word->word)) < 0) {
-                rc = EXECUTION_FAILURE;
-                stop = 1;
+        int verbose = 0;
+        for (WORD_LIST *action = first_action; action != list; action = action->next) {
+            const char *w = action->word->word;
+            if (!strcmp (w, "-v")) { verbose = 1; continue; }
+            if (!strcmp (w, "-q")) { verbose = 0; continue; }
+            const struct action *a = find_action (w);
+            if (!a) {
+                fprintf (stderr, "blockdev: Unknown command: %s\n", w);
+                rc = stop = blockdev_try ();
                 break;
             }
+            const char *arg = NULL;
+            if (a->type == T_RA || a->type == T_BSZ) {
+                action = action->next;
+                arg = action->word->word;
+            }
+            if (run_action (fd, a, verbose, arg) < 0) {
+                rc = stop = 1;
+                break;
+            }
+        }
         if (close (fd) < 0) {
-            builtin_error ("%s: close: %s", dev, strerror (errno));
+            fprintf (stderr, "blockdev: %s: close: %s\n", dev, strerror (errno));
             rc = EXECUTION_FAILURE;
         }
     }

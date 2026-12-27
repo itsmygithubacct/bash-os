@@ -14,7 +14,7 @@
     "r78-a1-014: unknown sysconf and pathconf names, glibc wording and status 2."
   ],
   "exclusions": [
-    "The -v programming-environment option is excluded because the Bash loadable requests disk fallback for it; this suite targets the builtin query interface.",
+    "The builtin uses native libc selectors. The -v specification is consumed as on the reference system.",
     "Diagnostic wording is checked only for presence on error cases; successful output and statuses are compared byte-for-byte against GNU getconf.",
     "No dangerous or privileged operation is part of getconf's interface, so there are no deferred operation cases.",
     "The sorted -a comparison ignores the live free-memory count. Stock limits that glibc does not list are not value-checked here. A constant glibc prints that this tree also prints is compared."
@@ -204,6 +204,42 @@
       ],
       "script": "getconf NOSUCH_R78 2>&1 || echo \"rc=$?\"\ngetconf GETPW_R_SIZE_MAX 2>&1 || echo \"rc=$?\"\ngetconf _POSIX_LOGIN_NAME_MAX 2>&1 || echo \"rc=$?\"\ngetconf NOSUCH_R78 . 2>&1 || echo \"rc=$?\"",
       "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "debian-env",
+      "kind": "contract",
+      "purpose": "Check Debian 13 getconf env.",
+      "script": "getconf -v POSIX_V7_LP64_OFF64 PATH\ngetconf -vBAD CHAR_BIT",
+      "expected_status": 0,
+      "stdout": "/bin:/usr/bin\n8\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "debian-short-help",
+      "kind": "contract",
+      "purpose": "Check Debian 13 getconf short help.",
+      "script": "exec 2>&1\ngetconf -h",
+      "expected_status": 2,
+      "stdout": "getconf: Unrecognized variable `-h'\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "debian-missing-name",
+      "kind": "contract",
+      "purpose": "Check Debian 13 getconf missing name.",
+      "script": "exec 2>&1\ngetconf -v SPEC",
+      "expected_status": 2,
+      "stdout": "Usage: getconf [-v specification] variable_name [pathname]\n       getconf -a [pathname]\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "option-terminator",
+      "kind": "contract",
+      "purpose": "A name after -- is a variable even if it looks like an option.",
+      "script": "exec 2>&1\ngetconf -- -a",
+      "expected_status": 2,
+      "stdout": "getconf: Unrecognized variable `-a'\n",
       "stderr": "empty"
     }
   ]

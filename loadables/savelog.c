@@ -27,7 +27,7 @@ static const char *const sl_ends[] = { "", ".gz", ".bz2", ".xz", ".Z", ".z" };
 
 struct sl_job {
     int cycle, touch, keep_as_is, plain, dated, not_empty, quiet, clean, level;
-    const char *program, *roll, *format;
+    const char *program, *roll, *format, *hook;
     struct bos_mode_change *mode;
     mode_t umask;
     uid_t uid;
@@ -42,7 +42,7 @@ sl_fail (int status, const char *format, ...)
     va_start (args, format);
     vsnprintf (text, sizeof text, format, args);
     va_end (args);
-    builtin_error ("%s", text);
+    fprintf (stderr, "savelog: %s\n", text);
     return status;
 }
 
@@ -145,6 +145,36 @@ sl_folder (const struct sl_job *job, const char *roll, const char *base)
     return rc;
 }
 
+/* Run the requested post-rotation command with FILE exported only in
+   the child. A nonzero hook status does not undo the rotation. */
+static void
+sl_hook (const char *path, const char *script)
+{
+    bos_child_wait guard;
+    fflush (stdout);
+    pid_t pid = bos_child_fork (&guard);
+    if (pid < 0) { perror ("savelog: fork"); return; }
+    if (pid) { bos_child_status (&guard, pid); return; }
+    bos_prepare_child ();
+    maybe_make_export_env ();
+    char **environ = export_env;
+    size_t n = 0;
+    while (environ[n]) n++;
+    char **env = xmalloc ((n+2) * sizeof *env);
+    size_t used = 0;
+    for (size_t i = 0; i < n; i++)
+        if (strncmp (environ[i], "FILE=", 5)) env[used++] = environ[i];
+    env[used] = xmalloc (strlen (path)+6);
+    sprintf (env[used++], "FILE=%s", path);
+    env[used] = NULL;
+    char *shell = get_string_value ("SHELL");
+    if (!shell || !*shell) shell = "/bin/sh";
+    char *args[] = {shell, "-c", (char *)script, NULL};
+    bos_exec_program (shell, args, env, 0);
+    perror (shell);
+    _exit (1);
+}
+
 static int
 sl_file (const struct sl_job *job, const char *file)
 {
@@ -166,10 +196,26 @@ sl_file (const struct sl_job *job, const char *file)
     if (!there) {
         char folder[PATH_MAX];
         snprintf (folder, sizeof folder, "%.*s.", slash ? (int) (slash - file + 1) : 0, file);
-        if (access (folder, W_OK | X_OK) < 0) return sl_fail (4, "cannot make %s: %s", file, strerror (errno));
+        if (access (folder, W_OK | X_OK) < 0) {
+            fprintf (stderr, "touch: cannot touch '%s': %s\n", file, strerror (errno));
+            return sl_fail (4, "could not touch %s", file);
+        }
     }
-    if (job->roll && mkdir (roll, 0777) < 0 && errno != EEXIST)
-        return sl_fail (5, "cannot make the folder %s: %s", roll, strerror (errno));
+    if (job->roll) {
+        for (char *p = roll + 1; ; p++) {
+            if (*p && *p != '/') continue;
+            char saved = *p;
+            *p = 0;
+            struct stat dir;
+            if (mkdir (roll, 0777) < 0 && (errno != EEXIST || stat (roll, &dir) || !S_ISDIR (dir.st_mode))) {
+                const char *prefix = slash || *roll == '/' ? "" : "./";
+                fprintf (stderr, "mkdir: cannot create directory '%s%s': %s\n", prefix, roll, strerror (errno));
+                return sl_fail (5, "could not mkdir %s%s", prefix, roll);
+            }
+            *p = saved;
+            if (!saved) break;
+        }
+    }
     if (access (roll, W_OK | X_OK) < 0) return sl_fail (7, "the folder %s is not writable", roll);
     if (!there) {
         int fd = open (file, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
@@ -220,6 +266,14 @@ sl_file (const struct sl_job *job, const char *file)
         if (fd >= 0) close (fd);
     }
     if (sl_dress (job, to)) rc = 1;
+    if (job->hook) {
+        const char *leaf = strrchr (to, '/') + 1;
+        char path[PATH_MAX + 70];
+        if (job->roll && *job->roll == '/') snprintf (path, sizeof path, "%s", to);
+        else snprintf (path, sizeof path, "%.*s/%s/%s", slash ? (int)(slash-file) : 1,
+                       slash ? file : ".", job->roll ? job->roll : "", leaf);
+        sl_hook (path, job->hook);
+    }
     if (!job->quiet) {
         strftime (date, sizeof date, "%a %b %e %H:%M:%S %Z %Y", &tm);
         printf ("Rotated `%s' at %s.\n", file, date);
@@ -230,7 +284,7 @@ sl_file (const struct sl_job *job, const char *file)
 static void
 sl_usage (FILE *out)
 {
-    fputs ("Usage: savelog [OPTION]... FILE...\n"
+    fputs ("Usage: savelog [-m mode] [-u user] [-g group] [-t] [-c cycle] [-p]\n             [-j] [-C] [-d] [-l] [-r rolldir] [-n] [-q] file ...\n"
            "Move FILE to FILE.0, FILE.0 to FILE.1.gz, FILE.1.gz to FILE.2.gz and so on.\n\n"
            "  -c CYCLE    keep so many copies, 7 without this, at least 2\n"
            "  -C          remove compressed copies with a higher number, too\n"
@@ -243,6 +297,7 @@ sl_usage (FILE *out)
            "  -p          make a new FILE with the mode and owner of the old one\n"
            "  -q          print nothing\n"
            "  -r FOLDER   put the copies into FOLDER\n"
+           "  -x SCRIPT   run SCRIPT with FILE set to the newest copy\n"
            "  -t          make a new, empty FILE\n", out);
 }
 
@@ -256,8 +311,8 @@ savelog_builtin (WORD_LIST *list)
     int c, rc = -1, level = 0, nomem;
     job.umask = umask (0);
     umask (job.umask);
-    bos_getopt_init (&g, "savelog", "m:u:g:c:r:D:Cdhtlpnqj123456789J", longopts, list);
-    g.no_hint = 1;
+    bos_getopt_init (&g, "savelog", "m:u:g:c:r:D:x:Cdhtlpnqj123456789J", longopts, list);
+    g.no_hint = g.silent = g.short_only = g.posix = 1;
     while (rc < 0 && (c = bos_getopt_next (&g)) != -1) {
         char *end;
         unsigned long id;
@@ -291,10 +346,11 @@ savelog_builtin (WORD_LIST *list)
                 errno = 0;
                 long cycle = strtol (g.optarg, &end, 10);
                 if (!*g.optarg || *end || errno || cycle < 2 || cycle > 100000)
-                    rc = sl_fail (2, "the number of copies must be at least 2, not '%s'", g.optarg);
+                    rc = sl_fail (2, "count must be at least 2");
                 job.cycle = (int) cycle;
                 break;
             }
+            case 'x': job.hook = g.optarg; break;
             case 'r': job.roll = *g.optarg ? g.optarg : NULL; break;
             case 'D': job.format = g.optarg; break;
             case 'C': job.clean = 1; break;
@@ -307,7 +363,12 @@ savelog_builtin (WORD_LIST *list)
             case 'j': job.program = "bzip2"; break;
             case 'J': job.program = "xz"; break;
             case 'h': sl_usage (stdout); rc = 0; break;
-            case BOS_OPT_ERROR: fflush (stdout); sl_usage (stderr); rc = 1; break;
+            case BOS_OPT_ERROR:
+                fprintf (stderr, strchr ("mugcrDx", g.optopt) ? "No arg for -%c option\n" :
+                         "Illegal option -%c\n", g.optopt);
+                sl_usage (stdout);
+                rc = 1;
+                break;
             default: level = c - '0'; break;
         }
     }

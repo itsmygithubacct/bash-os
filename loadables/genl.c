@@ -1,16 +1,4 @@
 /* SPDX-License-Identifier: MIT */
-/* genl.c - generic-netlink controller reader for bash-os `genl`.
- *
- * Scope mirrors the Debian iproute2 genl(8) read-only controller path:
- *   genl ctrl list
- *   genl ctrl get name NAME
- *   genl ctrl get id ID
- *
- * This is intentionally a controller reader only.  It sends
- * CTRL_CMD_GETFAMILY over NETLINK_GENERIC and formats the family dump
- * into the same broad shape as `/usr/sbin/genl ctrl list|get`.
- */
-
 #include <config.h>
 
 #if defined (HAVE_UNISTD_H)
@@ -30,6 +18,8 @@
 #include <linux/genetlink.h>
 
 #include "loadables.h"
+#include "run-apart.h"
+#include <poll.h>
 
 #ifndef SOCK_CLOEXEC
 #  define SOCK_CLOEXEC 02000000
@@ -243,14 +233,8 @@ bgenl_talk (int fd, unsigned char *buf, size_t buf_len,
     int rc = 0;
     int done = 0;
     while (!done) {
-        fd_set rfds;
-        FD_ZERO (&rfds);
-        FD_SET (fd, &rfds);
-
-        struct timeval tv;
-        tv.tv_sec = BGENL_RECV_TIMEOUT_SEC;
-        tv.tv_usec = 0;
-        int ready = select (fd + 1, &rfds, NULL, NULL, &tv);
+        struct pollfd event = { .fd = fd, .events = POLLIN };
+        int ready = poll (&event, 1, BGENL_RECV_TIMEOUT_SEC * 1000);
         if (ready < 0) {
             if (errno == EINTR)
                 continue;
@@ -282,6 +266,7 @@ bgenl_talk (int fd, unsigned char *buf, size_t buf_len,
             break;
         }
 
+        if (kaddr.nl_pid || (msg.msg_flags & MSG_TRUNC)) { rc = -1; break; }
         int rem = (int) got;
         struct nlmsghdr *h = (struct nlmsghdr *) rbuf;
         while (NLMSG_OK (h, rem)) {
@@ -296,6 +281,7 @@ bgenl_talk (int fd, unsigned char *buf, size_t buf_len,
             }
 
             if (h->nlmsg_type == NLMSG_ERROR) {
+                if (h->nlmsg_len < NLMSG_LENGTH (sizeof (struct nlmsgerr))) { rc = -1; done = 1; break; }
                 struct nlmsgerr *err = (struct nlmsgerr *) NLMSG_DATA (h);
                 if (err->error == 0) {
                     done = 1;
@@ -305,7 +291,8 @@ bgenl_talk (int fd, unsigned char *buf, size_t buf_len,
                 /* Distinguish a missing family from local transport errors. */
                 rc = errno == ENOENT ? -2 : -1;
                 fprintf (stderr, "RTNETLINK answers: %s\n", strerror (errno));
-                fprintf (stderr, "Error talking to the kernel\n");
+                if (((struct genlmsghdr *)NLMSG_DATA ((struct nlmsghdr *)buf))->cmd != CTRL_CMD_GETPOLICY)
+                    fprintf (stderr, "Error talking to the kernel\n");
                 done = 1;
                 break;
             }
@@ -341,7 +328,7 @@ bgenl_print_caps (uint32_t flags)
         any = 1;
     }
     if (flags & GENL_CMD_CAP_DUMP) {
-        printf ("can dumpit; ");
+        printf ("can dumpit;%s", flags & GENL_CMD_CAP_HASPOL ? " " : "");
         any = 1;
     }
     if (flags & GENL_CMD_CAP_HASPOL) {
@@ -430,6 +417,58 @@ bgenl_print_groups (struct nlattr *groups)
     printf ("\n");
 }
 
+static unsigned long long
+bgenl_u64 (struct nlattr *a)
+{
+    uint64_t n = 0;
+    if (bgenl_attr_payload_len (a) >= sizeof n) memcpy (&n, bgenl_attr_data (a), sizeof n);
+    return n;
+}
+
+/* GETPOLICY replies have two nesting levels indexed by policy and
+   attribute number. Neither index is bounded by CTRL_ATTR_MAX. */
+static struct nlattr *
+bgenl_child (struct nlattr *a)
+{
+    size_t len = bgenl_attr_payload_len (a);
+    struct nlattr *p = bgenl_attr_data (a);
+    return len >= BGENL_NLA_HDRLEN && p->nla_len >= BGENL_NLA_HDRLEN && p->nla_len <= len ? p : NULL;
+}
+
+static void
+bgenl_policy (unsigned id, struct nlattr **tb)
+{
+    static const char *const types[] = {"INVALID","FLAG","U8","U16","U32","U64",
+        "S8","S16","S32","S64","BINARY","STRING","NUL_STRING","NESTED","NESTED_ARRAY","BITFIELD32","SINT","UINT"};
+    if (tb[CTRL_ATTR_OP_POLICY]) {
+        struct nlattr *op = bgenl_child (tb[CTRL_ATTR_OP_POLICY]), *p[CTRL_ATTR_POLICY_DUMP_MAX+1];
+        if (!op || bgenl_parse_attrs (p, CTRL_ATTR_POLICY_DUMP_MAX, bgenl_attr_data (op), bgenl_attr_payload_len (op))) return;
+        printf ("\tID: 0x%x  op %d policies:", id, bgenl_attr_type (op));
+        if (p[CTRL_ATTR_POLICY_DO]) printf (" do=%u", bgenl_attr_u32 (p[CTRL_ATTR_POLICY_DO]));
+        if (p[CTRL_ATTR_POLICY_DUMP]) printf (" dump=%u", bgenl_attr_u32 (p[CTRL_ATTR_POLICY_DUMP]));
+        putchar ('\n');
+    }
+    if (!tb[CTRL_ATTR_POLICY]) return;
+    struct nlattr *policy = bgenl_child (tb[CTRL_ATTR_POLICY]);
+    struct nlattr *a = policy ? bgenl_child (policy) : NULL, *p[NL_POLICY_TYPE_ATTR_MAX+1];
+    if (!a || bgenl_parse_attrs (p, NL_POLICY_TYPE_ATTR_MAX, bgenl_attr_data (a), bgenl_attr_payload_len (a))) return;
+#define PA(key) p[NL_POLICY_TYPE_ATTR_##key]
+    if (!PA (TYPE)) return;
+    unsigned type = bgenl_attr_u32 (PA (TYPE));
+    printf ("\tID: 0x%x  policy[%d]:attr[%d]: type=%s", id, bgenl_attr_type (policy), bgenl_attr_type (a),
+            type < sizeof types / sizeof *types ? types[type] : "UNKNOWN");
+    if (PA (MIN_VALUE_U) && PA (MAX_VALUE_U))
+        printf (" range:[%llu,%llu]", bgenl_u64 (PA (MIN_VALUE_U)), bgenl_u64 (PA (MAX_VALUE_U)));
+    if (PA (MIN_VALUE_S) && PA (MAX_VALUE_S))
+        printf (" range:[%lld,%lld]", (long long)bgenl_u64 (PA (MIN_VALUE_S)), (long long)bgenl_u64 (PA (MAX_VALUE_S)));
+    if (PA (MIN_LENGTH)) printf (" min len:%u", bgenl_attr_u32 (PA (MIN_LENGTH)));
+    if (PA (MAX_LENGTH)) printf (" max len:%u", bgenl_attr_u32 (PA (MAX_LENGTH)));
+    if (PA (POLICY_IDX)) printf (" policy:%u", bgenl_attr_u32 (PA (POLICY_IDX)));
+    if (PA (POLICY_MAXTYPE)) printf (" maxattr:%u", bgenl_attr_u32 (PA (POLICY_MAXTYPE)));
+    putchar ('\n');
+#undef PA
+}
+
 static int
 bgenl_print_family_cb (struct nlmsghdr *h, void *vctx)
 {
@@ -446,6 +485,10 @@ bgenl_print_family_cb (struct nlmsghdr *h, void *vctx)
     if (bgenl_parse_attrs (tb, CTRL_ATTR_MAX, attrs, rem) < 0)
         return 0;
 
+    if (gh->cmd == CTRL_CMD_GETPOLICY && tb[CTRL_ATTR_FAMILY_ID]) {
+        bgenl_policy (bgenl_attr_u16 (tb[CTRL_ATTR_FAMILY_ID]), tb);
+        return 0;
+    }
     if (tb[CTRL_ATTR_FAMILY_NAME] == NULL || tb[CTRL_ATTR_FAMILY_ID] == NULL)
         return 0;
 
@@ -485,13 +528,15 @@ bgenl_ctrl_query (int dump, const char *name, int by_id, uint16_t id)
     nh->nlmsg_pid = 0;
 
     struct genlmsghdr *gh = (struct genlmsghdr *) NLMSG_DATA (nh);
-    gh->cmd = CTRL_CMD_GETFAMILY;
+    gh->cmd = dump == 2 ? CTRL_CMD_GETPOLICY : CTRL_CMD_GETFAMILY;
     gh->version = 1;
 
     size_t off = NLMSG_LENGTH (sizeof *gh);
+    char family[GENL_NAMSIZ];
     if (name != NULL) {
+        snprintf (family, sizeof family, "%s", name);
         if (bgenl_nla_put_str (buf, &off, sizeof buf,
-                               CTRL_ATTR_FAMILY_NAME, name) < 0) {
+                               CTRL_ATTR_FAMILY_NAME, family) < 0) {
             builtin_error ("genetlink: family-name request too large");
             return EXECUTION_FAILURE;
         }
@@ -514,17 +559,8 @@ bgenl_ctrl_query (int dump, const char *name, int by_id, uint16_t id)
     int rc = bgenl_talk (fd, buf, off, bgenl_print_family_cb, &ctx);
     close (fd);
 
-    /* iproute2's numeric lookup returns -1 from main on ENOENT (255). */
-    if (by_id && rc == -2)
-        return 255;
-    if (rc < 0)
-        return EXECUTION_FAILURE;
-    if (ctx.families == 0) {
-        fprintf (stderr, "RTNETLINK answers: No such file or directory\n");
-        fprintf (stderr, "Error talking to the kernel\n");
-        return EXECUTION_FAILURE;
-    }
-    return EXECUTION_SUCCESS;
+    if (dump == 2) return 0;
+    return rc < 0 || !ctx.families ? 255 : 0;
 }
 
 static int
@@ -539,60 +575,91 @@ bgenl_parse_family_id (const char *s, uint16_t *out)
     return 0;
 }
 
+static int
+prefix (const char *word, const char *full)
+{
+    return *word && !strncmp (word, full, strlen (word));
+}
+
+static void
+monitor_main (int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    bos_pipe_as_given ();
+    int fd = bgenl_open (), group = GENL_ID_CTRL;
+    if (fd < 0) _exit (255);
+    if (setsockopt (fd, SOL_NETLINK, NETLINK_ADD_MEMBERSHIP, &group, sizeof group)) {
+        perror ("setsockopt");
+        _exit (255);
+    }
+    struct bgenl_print_ctx ctx = {0};
+    unsigned char buf[BGENL_BUFSZ];
+    for (;;) {
+        struct sockaddr_nl from = {0};
+        socklen_t size = sizeof from;
+        int n = recvfrom (fd, buf, sizeof buf, 0, (struct sockaddr *)&from, &size);
+        if (n < 0) _exit (255);
+        if (from.nl_pid) continue;
+        for (struct nlmsghdr *h = (void *)buf; NLMSG_OK (h, n); h = NLMSG_NEXT (h, n))
+            bgenl_print_family_cb (h, &ctx);
+        fflush (stdout);
+    }
+}
+
 int
 genl_builtin (WORD_LIST *list)
 {
-    if (list == 0) {
-        builtin_usage ();
-        return EX_USAGE;
+    while (list && list->word->word[0] == '-') {
+        const char *w = list->word->word;
+        list = list->next;
+        if (prefix (w, "-statistics") || prefix (w, "-details") || prefix (w, "-raw")) continue;
+        if (prefix (w, "-Version")) { puts ("genl utility, iproute2-6.15.0"); return 0; }
+        if (prefix (w, "-help")) { list = NULL; break; }
+        fprintf (stderr, "Option \"%s\" is unknown, try \"genl -help\".\n", w);
+        return 255;
     }
-
+    if (!list) {
+        fputs ("Usage: genl [ OPTIONS ] OBJECT [help] }\n"
+               "       ctrl  -s[tatistics] -d[etails] -r[aw] -V[ersion] -h[elp]\n", stderr);
+        return 255;
+    }
     const char *object = list->word->word;
-    WORD_LIST *args = list->next;
-
-    if (strcmp (object, "ctrl") != 0) {
-        builtin_error ("unsupported genl object: %s", object);
-        return EX_USAGE;
+    if (strcmp (object, "ctrl")) {
+        fprintf (stderr, "Unknown genl \"%s\", hence option \"%s\" is unparsable\n", object,
+                 object);
+        return 255;
     }
-
-    if (args == 0) {
-        builtin_error ("wrong controller params");
-        return EX_USAGE;
-    }
-
-    const char *cmd = args->word->word;
-    args = args->next;
-
-    if (strcmp (cmd, "list") == 0) {
-        if (args != 0) {
-            builtin_error ("wrong controller params");
-            return EX_USAGE;
-        }
+    if (!(list = list->next)) { fputs ("wrong controller params\n", stderr); return 255; }
+    const char *cmd = list->word->word;
+    list = list->next;
+    if (prefix (cmd, "list") || prefix (cmd, "show") || !strcmp (cmd, "ls"))
         return bgenl_ctrl_query (1, NULL, 0, 0);
+    if (prefix (cmd, "monitor")) return bos_run_apart (list, monitor_main);
+    if (prefix (cmd, "help")) {
+        fputs ("Usage: ctrl <CMD>\n  list | monitor | get name NAME | get id ID | policy name NAME | policy id ID\n", stderr);
+        return 255;
     }
-
-    if (strcmp (cmd, "get") == 0) {
-        if (args == 0 || args->next == 0 || args->next->next != 0) {
-            builtin_error ("wrong controller params");
-            return EX_USAGE;
-        }
-
-        const char *kind = args->word->word;
-        const char *value = args->next->word->word;
-        if (strcmp (kind, "name") == 0)
-            return bgenl_ctrl_query (0, value, 0, 0);
-        if (strcmp (kind, "id") == 0) {
-            uint16_t id;
-            if (bgenl_parse_family_id (value, &id) < 0) {
-                builtin_error ("invalid family id: %s", value);
-                return EX_USAGE;
-            }
-            return bgenl_ctrl_query (0, NULL, 1, id);
-        }
+    int mode = prefix (cmd, "policy") ? 2 : 0;
+    if (!mode && !prefix (cmd, "get")) {
+        fprintf (stderr, "ctrl command \"%s\" is unknown, try \"ctrl help\".\n", cmd);
+        return 255;
     }
-
-    builtin_error ("unsupported ctrl command: %s", cmd);
-    return EX_USAGE;
+    if (!list || !list->next || list->next->next) {
+        fputs ("Wrong number of params\n", stderr);
+        return 255;
+    }
+    const char *kind = list->word->word, *value = list->next->word->word;
+    if (prefix (kind, "name")) return bgenl_ctrl_query (mode, value, 0, 0);
+    if (prefix (kind, "id")) {
+        uint16_t id;
+        if (bgenl_parse_family_id (value, &id) < 0) {
+            fputs ("Illegal \"id\"\n", stderr);
+            return 255;
+        }
+        return bgenl_ctrl_query (mode, NULL, 1, id);
+    }
+    fputs ("Wrong params\n", stderr);
+    return 255;
 }
 
 char *genl_doc[] = {
@@ -603,6 +670,7 @@ char *genl_doc[] = {
     "    genl ctrl get id ID",
     "",
     "Read-only CTRL_CMD_GETFAMILY frontend used by /bash-os/genl.sh.",
+    "    genl ctrl policy name NAME | policy id ID | monitor",
     (char *) NULL
 };
 

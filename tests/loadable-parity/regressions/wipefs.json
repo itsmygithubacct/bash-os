@@ -1,17 +1,16 @@
 {
   "version": 1,
   "loadable": "wipefs",
-  "reference": "Contract cases use Bash type/help behavior and the pinned loadable's published synopsis/help strings as the documented contract; expected bytes are written independently from those strings and never copied from a candidate run. wipefs is a util-linux command, not a GNU utility, and no matching external oracle is available here, so no parity comparison is claimed. Signature inspection and erasure are deferred under the requested safety limits.",
+  "reference": "Bash metadata contracts and Debian 13 command output. See tests/small-tools-vm.sh for operational comparisons.",
   "coverage": [
     "Bash reports wipefs as a builtin with the executable search path disabled by the runner.",
     "Bash help registration and the loadable's published synopsis are checked.",
     "The command's own --help output is checked against its published help text.",
-    "Future safe inspection, dry-run, and erase behavior is specified as deferred work with independent reference requirements."
+    "Future safe inspection, dry-run, and erase behavior is specified as deferred work with independent reference requirements.",
+    "Debian version output and exit status."
   ],
   "exclusions": [
-    "No wipefs operation is executed: even regular-file signature erasure is a destructive loadable operation forbidden by this task.",
-    "No parity case is claimed because wipefs is from util-linux rather than GNU and no external wipefs oracle is installed in this environment.",
-    "No block device, loop device, mount, or real system path is used."
+    "Operations requiring disposable devices, images or keyrings run separately in the VM."
   ],
   "cases": [
     {
@@ -61,6 +60,15 @@
       "kind": "deferred",
       "purpose": "Qualify -a byte changes, including multiple signatures and preservation of unrelated fixture data.",
       "reason": "Requires a disposable VM or reviewed private-image mock that confines all writes to throwaway regular-file images, plus independently encoded signature vectors and an independent util-linux/reference-byte oracle. Verify -a clears only specified magic bytes, preserves neighboring data, and compare repeated/no-match behavior; separately verify -n preserves the image. The destructive operation is not run here."
+    },
+    {
+      "id": "debian-version",
+      "kind": "contract",
+      "purpose": "Check Debian 13 wipefs version.",
+      "script": "wipefs -V",
+      "expected_status": 0,
+      "stdout": "wipefs from util-linux 2.41.5\n",
+      "stderr": "empty"
     }
   ]
 }

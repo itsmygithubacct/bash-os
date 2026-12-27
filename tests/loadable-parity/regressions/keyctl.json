@@ -1,7 +1,7 @@
 {
   "version": 1,
   "loadable": "keyctl",
-  "reference": "Runnable expectations use Bash's documented builtin type/help behavior and the loadable's documented help contract. Keyring operation expectations are anchored to the documented Linux keyctl/add_key syscall ABI and the software contract in sol-keyctl.md; no operation result is inferred from candidate output.",
+  "reference": "Bash metadata contracts and Debian 13 command output. See tests/small-tools-vm.sh for operational comparisons.",
   "coverage": [
     "Bash recognizes keyctl as a builtin with PATH empty.",
     "Bash help exposes the documented keyctl synopsis and descriptions.",
@@ -9,12 +9,11 @@
     "Deferred: binary payload add, search, print, and update identity.",
     "Deferred: revoke, clear, and key lifecycle error behavior.",
     "Deferred: alias parsing, signed 32-bit serials, and argument boundaries.",
-    "Deferred: kernel denial, missing-key, input, and output failure behavior."
+    "Deferred: kernel denial, missing-key, input, and output failure behavior.",
+    "Debian version output and exit status."
   ],
   "exclusions": [
-    "No keyring syscall was invoked. Session, add, search, print, revoke, and clear cases require a future disposable VM with an owned child keyring or a reviewed closed syscall mock.",
-    "No keyutils command-line parity is claimed; actual keyring behavior is not established by Bash metadata cases.",
-    "No host keyring, credentials, devices, or system state are used."
+    "Operations requiring disposable devices, images or keyrings run separately in the VM."
   ],
   "cases": [
     {
@@ -70,6 +69,42 @@
       "purpose": "Deferred operation check for keyring syscall errors and stdin/stdout failures without affecting external keyring state.",
       "kind": "deferred",
       "reason": "Requires a closed syscall mock that can return ENOKEY, EKEYREVOKED, EACCES, EPERM, and ENOSYS, plus private fixture streams for read/write errors. Verify status and diagnostics for missing/revoked keys and failures, and verify failed output does not poison a later invocation."
+    },
+    {
+      "id": "debian-version",
+      "kind": "contract",
+      "purpose": "Check Debian 13 keyctl version.",
+      "script": "keyctl --version",
+      "expected_status": 0,
+      "stdout": "keyctl from keyutils-1.6.3 (Built 2025-04-13)\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "debian-bad-verb",
+      "kind": "contract",
+      "purpose": "Check Debian 13 keyctl bad verb.",
+      "script": "exec 2>&1\nkeyctl unknown",
+      "expected_status": 2,
+      "stdout": "Unknown command\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "debian-bad-serial",
+      "kind": "contract",
+      "purpose": "Check Debian 13 keyctl bad serial.",
+      "script": "exec 2>&1\nkeyctl print bad",
+      "expected_status": 2,
+      "stdout": "Unparsable key: 'bad'\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "watch-filter",
+      "kind": "contract",
+      "purpose": "Reject invalid notification filters before opening a queue.",
+      "script": "exec 2>&1\nkeyctl watch -fxyz @s",
+      "expected_status": 2,
+      "stdout": "Unknown filter character 'x'\n",
+      "stderr": "empty"
     }
   ]
 }

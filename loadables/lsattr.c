@@ -92,16 +92,16 @@ print_one (const char *path, const struct lsattr_options *o)
     if (!S_ISREG (st.st_mode) && !S_ISDIR (st.st_mode)) return lsattr_failed (EOPNOTSUPP, what, path);
     fd = open (path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
     if (fd < 0) return lsattr_failed (errno, what, path);
-    if (o->project && ioctl (fd, LSATTR_GETXATTR, &x) < 0)
-        failed = errno, what = "While reading project on";
-    else if (o->version && ioctl (fd, LSATTR_GETVERSION, &version) < 0)
-        failed = errno, what = "While reading version on";
-    else if (ioctl (fd, FS_IOC_GETFLAGS, &flags) < 0)
+    if (ioctl (fd, FS_IOC_GETFLAGS, &flags) < 0)
         failed = errno == ENOTTY ? EOPNOTSUPP : errno;
+    else if (o->project && ioctl (fd, LSATTR_GETXATTR, &x) < 0)
+        failed = errno, what = "While reading project on";
+    if (!failed && o->project) printf ("%5u ", x.projid);
+    if (!failed && o->version && ioctl (fd, LSATTR_GETVERSION, &version) < 0)
+        failed = errno, what = "While reading version on";
     close (fd);
     if (failed) return lsattr_failed (failed, what, path);
 
-    if (o->project) printf ("%5u ", x.projid);
     if (o->version) printf ("%-10u ", version);
     if (o->names) printf ("%-28s ", path);
     int any = 0;
@@ -125,7 +125,10 @@ list_dir_contents (const char *path, const struct lsattr_options *o)
         int dot_dir = !strcmp (de->d_name, ".") || !strcmp (de->d_name, "..");
         if (!o->show_all && de->d_name[0] == '.') continue;
         char child[4096];
-        snprintf (child, sizeof child, "%s/%s", path, de->d_name);
+        if (snprintf (child, sizeof child, "%s/%s", path, de->d_name) >= (int)sizeof child) {
+            lsattr_failed (ENAMETOOLONG, "while trying to stat", path);
+            continue;
+        }
         /* e2fsprogs diagnoses individual entry failures without failing
            the enclosing directory operand. */
         print_one (child, o);
@@ -157,20 +160,15 @@ lsattr_builtin (WORD_LIST *list)
 {
     static const struct bos_longopt longopts[] = { { NULL, 0, 0 } };
     struct lsattr_options o = { 0 };
-    int c, rc = EXECUTION_SUCCESS;
+    int c, verbose = 0, rc = EXECUTION_SUCCESS;
     bos_getopt g;
 
-    if (list && !strcmp (list->word->word, "--help")) {
-        extern char *lsattr_doc[];
-        for (char **lp = lsattr_doc; *lp; lp++) puts (*lp);
-        return EXECUTION_SUCCESS;
-    }
     bos_getopt_init (&g, "lsattr", "RVadlpv", longopts, list);
-    g.no_hint = 1;
+    g.no_hint = g.short_only = 1;
     while ((c = bos_getopt_next (&g)) != -1)
         switch (c) {
         case 'R': o.recurse = 1; break;
-        case 'V': fputs ("lsattr 1.47.2 (1-Jan-2025)\n", stderr); break;
+        case 'V': verbose = 1; break;
         case 'a': o.show_all = 1; break;
         case 'd': o.dironly = 1; break;
         case 'l': o.names = 1; break;
@@ -181,6 +179,7 @@ lsattr_builtin (WORD_LIST *list)
             fputs ("Usage: lsattr [-RVadlpv] [files...]\n", stderr);
             return EXECUTION_FAILURE;
         }
+    if (verbose) fputs ("lsattr 1.47.2 (1-Jan-2025)\n", stderr);
     for (int i = 0; i < g.noperands; i++)
         if (list_path (g.operands[i], &o) < 0) rc = EXECUTION_FAILURE;
     if (!g.noperands && list_path (".", &o) < 0) rc = EXECUTION_FAILURE;

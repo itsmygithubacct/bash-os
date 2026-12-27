@@ -56,6 +56,7 @@ static const struct { unsigned int bit; char ch; } chattr_flagtab[] = {
     { 0x00000020u, 'a' }, /* APPEND  */
     { 0x00000040u, 'd' }, /* NODUMP  */
     { 0x00000080u, 'A' }, /* NOATIME */
+    { 0x00000400u, 'm' }, /* NOCOMPR */
     { 0x00004000u, 'j' }, /* JOURNAL_DATA */
     { 0x00008000u, 't' }, /* NOTAIL  */
     { 0x00010000u, 'D' }, /* DIRSYNC */
@@ -162,8 +163,8 @@ apply_to_path_at (int parent, const char *name, const char *display,
     }
     unsigned int newflags = change->assignment ? change->set :
         (flags & ~change->remove) | change->add;
+    if (change->verbose) chattr_show (newflags, display);
     if (!change->assignment && !S_ISDIR (st.st_mode)) newflags &= ~0x00010000u;
-    if (change->flags && change->verbose) chattr_show (newflags, display);
     if (change->flags && ioctl (fd, FS_IOC_SETFLAGS, &newflags) < 0) {
         e = errno == ENOTTY ? EOPNOTSUPP : errno;
         if (!change->assignment) {
@@ -224,7 +225,7 @@ chattr_builtin (WORD_LIST *list)
     for (; list; list = list->next) {
         const char *w = list->word->word;
         if (!strcmp (w, "--")) { list = list->next; break; }
-        if (!strchr ("+-=", w[0]) || (w[0] == '-' && !w[1])) break;
+        if (!*w || !strchr ("+-=", w[0])) break;
         unsigned int *mask = w[0] == '+' ? &change.add : w[0] == '-' ? &change.remove : &change.set;
         if (w[0] == '+') have_add = 1;
         if (w[0] == '=') change.assignment = 1;
@@ -241,7 +242,7 @@ chattr_builtin (WORD_LIST *list)
                 char *end;
                 unsigned long value = strtoul (number, &end, 0);
                 if (!*number || *end) {
-                    builtin_error ("bad %s - %s\n", *c == 'v' ? "version" : "project", number);
+                    fprintf (stderr, "chattr: bad %s - %s\n\n", *c == 'v' ? "version" : "project", number);
                     return chattr_usage ();
                 }
                 if (*c == 'v') { change.have_version = 1; change.version = (unsigned int) value; }

@@ -105,6 +105,24 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "debian-low-count",
+      "kind": "contract",
+      "purpose": "Check Debian 13 savelog low count.",
+      "script": "exec 2>&1\nsavelog -c 1 fixture",
+      "expected_status": 2,
+      "stdout": "savelog: count must be at least 2\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "rotation-hook",
+      "kind": "contract",
+      "purpose": "Export the newest rotated file to each hook in a pipeline.",
+      "script": "export SHELL=/bin/sh\nsavelog -ql -x 'echo \"$FILE\"' first second | cat\nrm -f first.0 second.0",
+      "expected_status": 0,
+      "stdout": ".//first.0\n.//second.0\n",
+      "stderr": "empty"
     }
   ]
 }

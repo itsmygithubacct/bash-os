@@ -488,11 +488,13 @@ fk_start (struct fk_fs *fs, int alone)
     words[n++] = run->type;
     for (size_t i = 0; i < fk_npassed; i++)
         words[n++] = fk_passed[i];
-    if (fk_progress && !fk_progress_on && fk_among ("ext2,ext3,ext4,ext4dev", type))
+    if (fk_progress && (!fk_progress_on || fk_progress_fd) && fk_among ("ext2,ext3,ext4,ext4dev", type))
     {
-        snprintf (progress, sizeof progress, "-C%d", fk_progress_fd);
+        /* A negative descriptor tells subsequent e2fsck processes to
+           leave progress output disabled initially. */
+        snprintf (progress, sizeof progress, "-C%d", fk_progress_on ? -fk_progress_fd : fk_progress_fd);
         words[n++] = progress;
-        run->progress = fk_progress_on = 1;
+        if (!fk_progress_on) run->progress = fk_progress_on = 1;
     }
     words[n++] = (char *) device;
     words[n] = NULL;
