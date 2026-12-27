@@ -1278,6 +1278,11 @@
         "-lz"
       ]
     },
+    "ftp": {
+      "requires": [
+        "curl"
+      ]
+    },
     "curl": {
       "helpers": [
         "_mbedtls"

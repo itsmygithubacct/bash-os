@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "loadable": "ftp",
+  "reference": "Debian 13 tnftp, recorded in the reference container.",
+  "cases": [
+    {
+      "id": "eof",
+      "kind": "contract",
+      "purpose": "End input with and without short options.",
+      "script": "ftp </dev/null\nftp -46AadefginpRtVv </dev/null\nftp -N missing -P 2121 -o - -q 3 -x 32k -r 4 -T get,8k </dev/null\nftp -- </dev/null\necho \"$?\"\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "0\n"
+    },
+    {
+      "id": "invalid-options",
+      "kind": "contract",
+      "purpose": "Check diagnostics, usage and exit status for long and short options.",
+      "script": "for arg in --help --version -Z -q -P -nN; do\n    ftp \"$arg\" 2>&1 </dev/null || echo \"$?\"\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "ftp: --: unknown option\nusage: ftp [-46AadefginpRtVv] [-N NETRC] [-o OUTPUT] [-P PORT] [-q QUITTIME]\n           [-r RETRY] [-s SRCADDR] [-T DIR,MAX[,INC]] [-x XFERSIZE]\n           [[USER@]HOST [PORT]]\n           [[USER@]HOST:[PATH][/]]\n           [file:///PATH]\n           [ftp://[USER[:PASSWORD]@]HOST[:PORT]/PATH[/][;type=TYPE]]\n           [http://[USER[:PASSWORD]@]HOST[:PORT]/PATH]\n           [https://[USER[:PASSWORD]@]HOST[:PORT]/PATH]\n           ...\n       ftp -u URL FILE ...\n       ftp -?\n1\nftp: --: unknown option\nusage: ftp [-46AadefginpRtVv] [-N NETRC] [-o OUTPUT] [-P PORT] [-q QUITTIME]\n           [-r RETRY] [-s SRCADDR] [-T DIR,MAX[,INC]] [-x XFERSIZE]\n           [[USER@]HOST [PORT]]\n           [[USER@]HOST:[PATH][/]]\n           [file:///PATH]\n           [ftp://[USER[:PASSWORD]@]HOST[:PORT]/PATH[/][;type=TYPE]]\n           [http://[USER[:PASSWORD]@]HOST[:PORT]/PATH]\n           [https://[USER[:PASSWORD]@]HOST[:PORT]/PATH]\n           ...\n       ftp -u URL FILE ...\n       ftp -?\n1\nftp: -Z: unknown option\nusage: ftp [-46AadefginpRtVv] [-N NETRC] [-o OUTPUT] [-P PORT] [-q QUITTIME]\n           [-r RETRY] [-s SRCADDR] [-T DIR,MAX[,INC]] [-x XFERSIZE]\n           [[USER@]HOST [PORT]]\n           [[USER@]HOST:[PATH][/]]\n           [file:///PATH]\n           [ftp://[USER[:PASSWORD]@]HOST[:PORT]/PATH[/][;type=TYPE]]\n           [http://[USER[:PASSWORD]@]HOST[:PORT]/PATH]\n           [https://[USER[:PASSWORD]@]HOST[:PORT]/PATH]\n           ...\n       ftp -u URL FILE ...\n       ftp -?\n1\nftp: -q: missing argument\nusage: ftp [-46AadefginpRtVv] [-N NETRC] [-o OUTPUT] [-P PORT] [-q QUITTIME]\n           [-r RETRY] [-s SRCADDR] [-T DIR,MAX[,INC]] [-x XFERSIZE]\n           [[USER@]HOST [PORT]]\n           [[USER@]HOST:[PATH][/]]\n           [file:///PATH]\n           [ftp://[USER[:PASSWORD]@]HOST[:PORT]/PATH[/][;type=TYPE]]\n           [http://[USER[:PASSWORD]@]HOST[:PORT]/PATH]\n           [https://[USER[:PASSWORD]@]HOST[:PORT]/PATH]\n           ...\n       ftp -u URL FILE ...\n       ftp -?\n1\nftp: -P: missing argument\nusage: ftp [-46AadefginpRtVv] [-N NETRC] [-o OUTPUT] [-P PORT] [-q QUITTIME]\n           [-r RETRY] [-s SRCADDR] [-T DIR,MAX[,INC]] [-x XFERSIZE]\n           [[USER@]HOST [PORT]]\n           [[USER@]HOST:[PATH][/]]\n           [file:///PATH]\n           [ftp://[USER[:PASSWORD]@]HOST[:PORT]/PATH[/][;type=TYPE]]\n           [http://[USER[:PASSWORD]@]HOST[:PORT]/PATH]\n           [https://[USER[:PASSWORD]@]HOST[:PORT]/PATH]\n           ...\n       ftp -u URL FILE ...\n       ftp -?\n1\nftp: -N: missing argument\nusage: ftp [-46AadefginpRtVv] [-N NETRC] [-o OUTPUT] [-P PORT] [-q QUITTIME]\n           [-r RETRY] [-s SRCADDR] [-T DIR,MAX[,INC]] [-x XFERSIZE]\n           [[USER@]HOST [PORT]]\n           [[USER@]HOST:[PATH][/]]\n           [file:///PATH]\n           [ftp://[USER[:PASSWORD]@]HOST[:PORT]/PATH[/][;type=TYPE]]\n           [http://[USER[:PASSWORD]@]HOST[:PORT]/PATH]\n           [https://[USER[:PASSWORD]@]HOST[:PORT]/PATH]\n           ...\n       ftp -u URL FILE ...\n       ftp -?\n1\n"
+    },
+    {
+      "id": "bad-values",
+      "kind": "contract",
+      "purpose": "Reject zero, negative and malformed sizes or timeouts.",
+      "script": "for args in '-q 0' '-q 1s' '-r -1' '-r bad' '-x abc' '-x 0' '-T bad'; do\n    ftp $args 2>&1 </dev/null || echo \"$?\"\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "ftp: Bad quit value: 0\n1\nftp: Bad quit value: 1s\n1\nftp: Bad retry value: -1\n1\nftp: Bad retry value: bad\n1\nftp: Bad xferbuf value: abc\n1\nftp: Bad xferbuf value: 0\n1\nusage: ftp [-46AadefginpRtVv] [-N NETRC] [-o OUTPUT] [-P PORT] [-q QUITTIME]\n           [-r RETRY] [-s SRCADDR] [-T DIR,MAX[,INC]] [-x XFERSIZE]\n           [[USER@]HOST [PORT]]\n           [[USER@]HOST:[PATH][/]]\n           [file:///PATH]\n           [ftp://[USER[:PASSWORD]@]HOST[:PORT]/PATH[/][;type=TYPE]]\n           [http://[USER[:PASSWORD]@]HOST[:PORT]/PATH]\n           [https://[USER[:PASSWORD]@]HOST[:PORT]/PATH]\n           ...\n       ftp -u URL FILE ...\n       ftp -?\nusage: -T (all|get|put),maximum-bytes[,increment-bytes]]\n1\n"
+    },
+    {
+      "id": "disconnected",
+      "kind": "contract",
+      "purpose": "Distinguish unknown, ambiguous and unavailable commands.",
+      "script": "ftp -n <<'END'\nunknown\np\ns\ncd dir\nmkdir dir\nrmdir dir\ndelete file\nrename one two\nls\ndir\npwd\nbinary\nascii\ntype\nget file\nput file\nuser login\nquote NOOP\nclose\ndisconnect\nbye\nEND\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "?Invalid command.\n?Ambiguous command.\n?Ambiguous command.\nNot connected.\nNot connected.\nNot connected.\nNot connected.\nNot connected.\nNot connected.\nNot connected.\nNot connected.\nNot connected.\nNot connected.\nNot connected.\nNot connected.\nNot connected.\nNot connected.\nNot connected.\nNot connected.\nNot connected.\n"
+    },
+    {
+      "id": "status",
+      "kind": "contract",
+      "purpose": "Check initial state and flag changes across sessions.",
+      "script": "ftp <<'END'\nstatus\nbye\nEND\nftp -Agi -x 4k -T all,1m,2k <<'END'\nstatus\nexit\nEND\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "Not connected.\nNo proxy connection.\nGate ftp: off, server (none), port ftpgate.\nPassive mode: on; fallback to active mode: on.\nMode: ; Type: ; Form: ; Structure: .\nVerbose: off; Bell: off; Prompting: on; Globbing: on.\nStore unique: off; Receive unique: off.\nPreserve modification times: on.\nCase: off; CR stripping: on.\nNtrans: off.\nNmap: off.\nHash mark printing: off; Mark count: 1024; Progress bar: off.\nGet transfer rate throttle: off; maximum: 0; increment 1024.\nPut transfer rate throttle: off; maximum: 0; increment 1024.\nSocket buffer sizes: send 0, receive 0.\nUse of PORT cmds: on.\nUse of EPSV/EPRT cmds for IPv4: on.\nUse of EPSV/EPRT cmds for IPv6: on.\nCommand line editing: off.\nVersion: tnftp 20230507\nNot connected.\nNo proxy connection.\nGate ftp: off, server (none), port ftpgate.\nPassive mode: off; fallback to active mode: off.\nMode: ; Type: ; Form: ; Structure: .\nVerbose: off; Bell: off; Prompting: off; Globbing: off.\nStore unique: off; Receive unique: off.\nPreserve modification times: on.\nCase: off; CR stripping: on.\nNtrans: off.\nNmap: off.\nHash mark printing: off; Mark count: 1024; Progress bar: off.\nGet transfer rate throttle: on; maximum: 1048576; increment 2048.\nPut transfer rate throttle: on; maximum: 1048576; increment 2048.\nSocket buffer sizes: send 4096, receive 4096.\nUse of PORT cmds: on.\nUse of EPSV/EPRT cmds for IPv4: on.\nUse of EPSV/EPRT cmds for IPv6: on.\nCommand line editing: off.\nVersion: tnftp 20230507\n"
+    },
+    {
+      "id": "settings",
+      "kind": "contract",
+      "purpose": "Exercise switches, abbreviations and session parameters.",
+      "script": "ftp <<'END'\npassive\npassive on\npassive auto\npassive invalid\nverb\nbell\ntrace\nglob\nprompt\nhash 2k\ncr\ncase\nsendport\nsunique\nrunique\nepsv4\nepsv6\npreserve\ndebug 3\ndebug\nrate all 4k 2k\nsndbuf 1k\nrcvbuf 8k\nstatus\nquit\nEND\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "Passive mode: off; fallback to active mode: off.\nPassive mode: on; fallback to active mode: off.\nPassive mode: on; fallback to active mode: on.\nusage: passive [ on | off | auto ]\nVerbose mode on.\nBell mode on.\nPacket tracing on.\nGlobbing off.\nInteractive mode off.\nHash mark printing on (2048 bytes/hash mark).\nCarriage Return stripping off.\nCase mapping on.\nUse of PORT/LPRT cmds off.\nStore unique on.\nReceive unique on.\nEPSV/EPRT on IPv4 off.\nEPSV/EPRT on IPv6 off.\nPreserve modification times off.\nDebugging on (debug=3).\nDebugging off (debug=0).\nGet transfer rate throttle: on; maximum: 4096; increment 2048.\nPut transfer rate throttle: on; maximum: 4096; increment 2048.\nSocket buffer sizes: send 1024, receive 0.\nSocket buffer sizes: send 1024, receive 8192.\nNot connected.\nNo proxy connection.\nGate ftp: off, server (none), port ftpgate.\nPassive mode: on; fallback to active mode: on.\nMode: ; Type: ; Form: ; Structure: .\nVerbose: on; Bell: on; Prompting: off; Globbing: off.\nStore unique: on; Receive unique: on.\nPreserve modification times: off.\nCase: on; CR stripping: off.\nNtrans: off.\nNmap: off.\nHash mark printing: on; Mark count: 2048; Progress bar: off.\nGet transfer rate throttle: on; maximum: 4096; increment 2048.\nPut transfer rate throttle: on; maximum: 4096; increment 2048.\nSocket buffer sizes: send 1024, receive 8192.\nUse of PORT cmds: off.\nUse of EPSV/EPRT cmds for IPv4: off.\nUse of EPSV/EPRT cmds for IPv6: off.\nCommand line editing: off.\nVersion: tnftp 20230507\n"
+    },
+    {
+      "id": "command-list",
+      "kind": "contract",
+      "purpose": "List command names and handle ambiguous help arguments.",
+      "script": "ftp <<'END'\n?\nhelp missing\nhelp p\nusage get put ls open user\nquit\nEND\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "Commands may be abbreviated.  Commands are:\n\n!\t\tepsv6\t\tmget\t\tpreserve\tsendport\n$\t\texit\t\tmkdir\t\tprogress\tset\naccount\t\tfeatures\tmls\t\tprompt\t\tsite\nappend\t\tfget\t\tmlsd\t\tproxy\t\tsize\nascii\t\tform\t\tmlst\t\tput\t\tsndbuf\nbell\t\tftp\t\tmode\t\tpwd\t\tstatus\nbinary\t\tgate\t\tmodtime\t\tquit\t\tstruct\nbye\t\tget\t\tmore\t\tquote\t\tsunique\ncase\t\tglob\t\tmput\t\trate\t\tsystem\ncd\t\thash\t\tmreget\t\trcvbuf\t\ttenex\ncdup\t\thelp\t\tmsend\t\trecv\t\tthrottle\nchmod\t\tidle\t\tnewer\t\treget\t\ttrace\nclose\t\timage\t\tnlist\t\tremopts\t\ttype\ncr\t\tlcd\t\tnmap\t\trename\t\tumask\ndebug\t\tless\t\tntrans\t\treset\t\tunset\ndelete\t\tlpage\t\topen\t\trestart\t\tusage\ndir\t\tlpwd\t\tpage\t\trhelp\t\tuser\ndisconnect\tls\t\tpassive\t\trmdir\t\tverbose\nedit\t\tmacdef\t\tpdir\t\trstatus\t\txferbuf\nepsv\t\tmdelete\t\tpls\t\trunique\t\t?\nepsv4\t\tmdir\t\tpmlsd\t\tsend\n?Invalid help command `missing'\n?Ambiguous help command `p'\nusage: get remote-file [local-file]\nusage: put local-file [remote-file]\nusage: ls [remote-path [local-file]]\nusage: open host-name [port]\nusage: user username [password [account]]\n"
+    },
+    {
+      "id": "invalid-urls",
+      "kind": "contract",
+      "purpose": "Handle incomplete URLs without a connection.",
+      "script": "for url in 'ftp://' 'ftp://:21/x' 'ftp://127.0.0.1:99999/x' 'file:///missing' 'file://remote/missing'; do\n    ftp -o - \"$url\" 2>&1 </dev/null || echo \"$?\"\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "ftp: Invalid URL `ftp://'\n1\nftp: Invalid URL `ftp://:21/x'\n1\nftp: Unknown port `99999' in URL `ftp://127.0.0.1:99999/x'\nftp: Invalid URL `ftp://127.0.0.1:99999/x'\n1\nftp: ftp_strdup: called with NULL argument\n1\nftp: No support for non local file URL `file://remote/missing'\n1\n"
+    },
+    {
+      "id": "local-directory",
+      "kind": "contract",
+      "purpose": "Keep directory changes local to the FTP session.",
+      "script": "before=$PWD\nftp <<'END'\nlcd /\nlpwd\nquit\nEND\n[[ $PWD == \"$before\" ]]\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "Local directory now: /\nLocal directory: /\n"
+    },
+    {
+      "id": "macro-arguments",
+      "kind": "contract",
+      "purpose": "Expand positional and loop arguments in macros and show filename settings.",
+      "script": "ftp <<'END'\nntrans abc def\nnmap $1.$2 $2.$1\nmacdef sample\nhash $1\ndebug $2\n\n$sample 2k 2\nmacdef loop\nrate get $i\n\n$ loop 4k 8k\n$ missing\nstatus\nquit\nEND\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "Enter macro line by line, terminating it with a null line.\nHash mark printing on (2048 bytes/hash mark).\nDebugging on (debug=2).\nEnter macro line by line, terminating it with a null line.\nGet transfer rate throttle: on; maximum: 4096; increment 1024.\nGet transfer rate throttle: on; maximum: 8192; increment 1024.\n'missing' macro not found.\nNot connected.\nNo proxy connection.\nGate ftp: off, server (none), port ftpgate.\nPassive mode: on; fallback to active mode: on.\nMode: ; Type: ; Form: ; Structure: .\nVerbose: off; Bell: off; Prompting: on; Globbing: on.\nStore unique: off; Receive unique: off.\nPreserve modification times: on.\nCase: off; CR stripping: on.\nNtrans: (in) abc (out) def\nNmap: (in) $1.$2 (out) $2.$1\nHash mark printing: on; Mark count: 2048; Progress bar: off.\nGet transfer rate throttle: on; maximum: 8192; increment 1024.\nPut transfer rate throttle: off; maximum: 0; increment 1024.\nSocket buffer sizes: send 0, receive 0.\nUse of PORT cmds: on.\nUse of EPSV/EPRT cmds for IPv4: on.\nUse of EPSV/EPRT cmds for IPv6: on.\nCommand line editing: off.\nMacros:\n\tsample\n\tloop\nVersion: tnftp 20230507\n"
+    },
+    {
+      "id": "passive-and-limits",
+      "kind": "contract",
+      "purpose": "Check EPSV flags, byte suffixes and direction names.",
+      "script": "ftp -v -p -x 512b -T GET,2k <<'END'\nepsv\nepsv4\nepsv6\nrate put 1M\nhash 1k\nhash off\nstatus\nbye\nEND\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "Get transfer rate throttle: on; maximum: 2048; increment 1024.\nEPSV/EPRT on IPv4 off.\nEPSV/EPRT on IPv6 off.\nEPSV/EPRT on IPv4 on.\nEPSV/EPRT on IPv6 on.\nPut transfer rate throttle: on; maximum: 1048576; increment 1024.\nHash mark printing on (1024 bytes/hash mark).\nHash mark printing off.\nNot connected.\nNo proxy connection.\nGate ftp: off, server (none), port ftpgate.\nPassive mode: on; fallback to active mode: off.\nMode: ; Type: ; Form: ; Structure: .\nVerbose: on; Bell: off; Prompting: on; Globbing: on.\nStore unique: off; Receive unique: off.\nPreserve modification times: on.\nCase: off; CR stripping: on.\nNtrans: off.\nNmap: off.\nHash mark printing: off; Mark count: 1024; Progress bar: off.\nGet transfer rate throttle: on; maximum: 2048; increment 1024.\nPut transfer rate throttle: on; maximum: 1048576; increment 1024.\nSocket buffer sizes: send 512, receive 512.\nUse of PORT cmds: on.\nUse of EPSV/EPRT cmds for IPv4: on.\nUse of EPSV/EPRT cmds for IPv6: on.\nCommand line editing: off.\nVersion: tnftp 20230507\n"
+    }
+  ]
+}

@@ -440,6 +440,7 @@ setcap
 getpcaps
 capsh
 setsid
+ftp
 sftp
 sha1sum
 sha224sum

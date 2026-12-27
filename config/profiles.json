@@ -512,6 +512,7 @@
       "ssh",
       "ssh-keygen",
       "sshd",
+      "ftp",
       "sftp",
       "sftp-server",
       "scp",

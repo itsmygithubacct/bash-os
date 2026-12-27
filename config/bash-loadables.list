@@ -520,6 +520,7 @@ http|http
 pcap|pcap
 dhcp6|dhcp6
 dhcpd6|dhcpd6
+ftp|ftp [-46AadefginpRtVv] [options] [[user@]host [port] | URL ...]
 sftp|sftp [-46AaCfNpqrv] [-B size] [-b file] [-c cipher] [-D command] [-F config] [-i key] [-J host] [-l limit] [-o option] [-P port] [-R requests] [-S program] [-s server] [-X option] destination
 scp|scp [-346ABCOpqRrsTv] [-c cipher] [-D server] [-F config] [-i key] [-J host] [-l limit] [-o option] [-P port] [-S program] [-X option] source ... target
 audit|audit
