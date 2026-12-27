@@ -55,21 +55,7 @@ static const char xx_ebcdic_shown[257] =
 static int
 xx_usage (void)
 {
-    fprintf (stderr,
-        "Usage:\n"
-        "       xxd [options] [infile [outfile]]\n"
-        "    or\n"
-        "       xxd -r [-s [-]offset] [-c cols] [-ps] [infile [outfile]]\n"
-        "Dump a file as hex, bits, plain hex or a C array, or turn a dump back\n"
-        "into bytes with -r. Options: -a -b -C -c cols -d -E -e -g bytes -h -i\n"
-        "-l len -n name -o off -p -r -R when -s [+][-]seek -u -v.\n");
-    return 1;
-}
-
-static void
-xx_help (void)
-{
-    puts ("Usage:\n"
+    fputs ("Usage:\n"
           "       xxd [options] [infile [outfile]]\n"
           "    or\n"
           "       xxd -r [-s [-]offset] [-c cols] [-ps] [infile [outfile]]\n"
@@ -92,7 +78,8 @@ xx_help (void)
           "  -R when     colour: always, auto or never\n"
           "  -s seek     start at seek (+: from the current position, -: from the end)\n"
           "  -u          upper-case hex\n"
-          "  -v          the version");
+          "  -v          the version\n", stderr);
+    return 1;
 }
 
 /* strtol with base 0, as the options take numbers: "0x10", "1k" is 1 and
@@ -109,7 +96,7 @@ static const char *
 xx_value (WORD_LIST **wl, const char *word, const char *longrest)
 {
     const char *rest = word + 2;
-    if (*rest && strncmp (rest, longrest, strlen (longrest)) != 0)
+    if (*rest && (!longrest || strncmp (rest, longrest, strlen (longrest)) != 0))
         return rest;
     if (!(*wl)->next)
         return NULL;
@@ -139,6 +126,7 @@ xx_parse (struct xx *x, WORD_LIST *wl)
         const char *w = wl->word->word;
         if (!opts || w[0] != '-' || !w[1]) {
             if (nops == 2) return xx_usage ();
+            opts = 0;
             operands[nops++] = w;
             continue;
         }
@@ -156,15 +144,15 @@ xx_parse (struct xx *x, WORD_LIST *wl)
         case 'd': x->decimal = 1; break;
         case 'E': x->ebcdic = 1; break;
         case 'r': x->revert = 1; break;
-        case 'h': xx_help (); return -1;
+        case 'h': return xx_usage ();
         case 'v': fprintf (stderr, "xxd (bash-os)\n"); return -1;
         case 'c':
             if (!strncmp (w + 2, "apitalize", 9)) { x->capitalize = 1; break; }
             if (!(v = xx_value (&wl, w, "ols"))) return xx_usage ();
-            x->cols = (long) xx_num (v); x->cols_set = 1; break;
+            x->cols = (int) xx_num (v); x->cols_set = 1; break;
         case 'g':
             if (!(v = xx_value (&wl, w, "roup"))) return xx_usage ();
-            x->group = (long) xx_num (v); x->group_set = 1; break;
+            x->group = (int) xx_num (v); x->group_set = 1; break;
         case 'l':
             if (!(v = xx_value (&wl, w, "en"))) return xx_usage ();
             x->len = xx_num (v); if (x->len < 0) x->len = -1; break;
@@ -182,10 +170,10 @@ xx_parse (struct xx *x, WORD_LIST *wl)
             x->seek = xx_num (v);
             break;
         case 'R':
-            if (!(v = xx_value (&wl, w, "")) ) return xx_usage ();
-            if (!strcmp (v, "always")) x->color = 1;
-            else if (!strcmp (v, "never")) x->color = 0;
-            else if (!strcmp (v, "auto")) x->color = -1;
+            if (!(v = xx_value (&wl, w, NULL))) return xx_usage ();
+            if (!strncmp (v, "always", 6)) x->color = 1;
+            else if (!strncmp (v, "never", 5)) x->color = 0;
+            else if (!strncmp (v, "auto", 4)) x->color = -1;
             else return xx_usage ();
             break;
         default:
@@ -237,94 +225,64 @@ xx_byte_digits (struct xx *x, unsigned char b, char *out)
     }
 }
 
+/* Write one cell into the row. SGR adds eleven bytes to a coloured cell,
+   including a blank. Binary digits are always plain. */
 static void
-xx_digits (struct xx *x, FILE *fo, unsigned char b)
+xx_cell (char *dest, const char *color, const char *value, int width)
 {
-    char d[9];
-    xx_byte_digits (x, b, d);
-    /* bit digits stay plain; only their text column is coloured */
-    if (x->color && x->kind != XX_BITS) fprintf (fo, "\033[1;%sm%s\033[0m", xx_color_of (b), d);
-    else for (const char *c = d; *c; c++) putc_unlocked (*c, fo);
-}
-
-/* -e without colour: each byte's digits go to column 2*i + i/g of the hex
-   area, i being its index XOR (g - 1), and the text starts after
-   ceil(cols/g) groups. With a group size that is not a power of two (only
-   possible when -g exceeds the columns) the digits land where Debian's xxd
-   puts them, overlapping included. */
-static void
-xx_line_le (struct xx *x, FILE *fo, unsigned long long at, const unsigned char *buf, long n)
-{
-    long cols = x->cols, g = x->group;
-    long text = (cols + g - 1) / g * (2 * g + 1) + 1;
-    long size = text + cols + 4 * (cols + g) + 8, end = text + n;
-    char *line = xmalloc (size);
-    memset (line, ' ', size);
-    for (long p = 0; p < n; p++) {
-        long i = p ^ (g - 1), at_hex = 2 * i + i / g;
-        char d[9];
-        xx_byte_digits (x, buf[p], d);
-        if (at_hex + 2 <= size) { line[at_hex] = d[0]; line[at_hex + 1] = d[1]; }
-        if (at_hex + 2 > end) end = at_hex + 2;
-        unsigned char b = buf[p];
-        line[text + p] = x->ebcdic ? xx_ebcdic_shown[b] : (b >= 0x20 && b < 0x7f ? (char) b : '.');
+    if (color) {
+        memcpy (dest, "\033[1;00m", 7);
+        memcpy (dest + 4, color, 2);
+        dest += 7;
     }
-    if (x->decimal) fprintf (fo, "%08lld: ", (long long) at);
-    else fprintf (fo, "%08llx: ", at);
-    fwrite (line, 1, (size_t) end, fo);
-    fputc ('\n', fo);
-    xfree (line);
+    memcpy (dest, value, width);
+    if (color) memcpy (dest + width, "\033[0m", 4);
 }
 
 static void
 xx_line (struct xx *x, FILE *fo, unsigned long long at, const unsigned char *buf, long n)
 {
-    if (x->kind == XX_LITTLE && !x->color) { xx_line_le (x, fo, at, buf, n); return; }
-    long cols = x->cols, g = x->group ? x->group : cols;
-    int width = x->kind == XX_BITS ? 8 : 2;
-    if (g > cols) g = cols;
-    if (x->decimal) fprintf (fo, "%08lld: ", (long long) at);   /* signed, as -o -1 shows */
-    else fprintf (fo, "%08llx: ", at);   /* -u leaves the offset lower case */
-    /* Each group ends in a blank. Groups and blanks after the last byte
-       count toward PAD instead, and are written once at the end. */
-    long missing = cols - n, pad = 0;
-    for (long start = 0; start < cols; start += g) {
-        long glen = start + g <= cols ? g : cols - start;
-        long have = n - start; if (have < 0) have = 0; if (have > glen) have = glen;
-        /* -e keeps every group g bytes wide, even one the line cuts short */
-        long gw = x->kind == XX_LITTLE ? g : glen;
-        if (!have) { pad += gw * width + 1; continue; }
-        if (x->kind == XX_LITTLE) {
-            /* bytes of a group in reverse; a short group right-aligned */
-            for (long i = 0; i < (gw - have) * width; i++) fputc (' ', fo);
-            for (long i = have - 1; i >= 0; i--) xx_digits (x, fo, buf[start + i]);
-            fputc (' ', fo);
-        } else {
-            for (long i = 0; i < have; i++) xx_digits (x, fo, buf[start + i]);
-            if (have == glen && (!(x->color && missing > 0) || start + glen < n)) putc_unlocked (' ', fo);
-            else pad += (glen - have) * width + 1;
-        }
-    }
-    /* With colour, the end of that padding is one coloured blank per
-       missing byte, as Debian's xxd writes it. */
-    if (x->color && missing > 0) {
-        /* PAD plus the blank before the text: plain blanks, one red blank
-           per missing byte, and one plain blank (two when an odd number of
-           bytes is missing), as Debian's xxd writes them. */
-        long total = pad + 1, after = 1 + (missing & 1);
-        for (long i = 0; i < total - missing - after; i++) fputc (' ', fo);
-        for (long i = 0; i < missing; i++) fputs ("\033[1;31m \033[0m", fo);
-        for (long i = 0; i < after; i++) fputc (' ', fo);
-    } else {
-        for (long i = 0; i < pad; i++) fputc (' ', fo);
-        fputc (' ', fo);
-    }
-    for (long i = 0; i < n; i++) {
-        unsigned char b = buf[i];
+    long cols = x->cols, g = x->group;
+    if (!g || g > cols) g = cols;
+    int little = x->kind == XX_LITTLE, bits = x->kind == XX_BITS;
+    int color = x->color && !bits;
+    int width = bits ? 8 : color ? 13 : 2;
+    long groups = (cols + g - 1) / g;
+    long text = (little && !color ? groups * g : cols) * width + groups + 1;
+    long end = text + n * (x->color ? 12 : 1);
+    /* A reversed group may extend into the text, even beyond its end.
+       At most 256 columns, and both operands of XOR are below 256. */
+    char line[256 * (13 + 1 + 12) + 2];
+    memset (line, ' ', (size_t) end);
+    for (long p = 0; p < n; p++) {
+        unsigned char b = buf[p];
+        char digits[9];
         char c = x->ebcdic ? xx_ebcdic_shown[b] : (b >= 0x20 && b < 0x7f ? (char) b : '.');
-        if (x->color) fprintf (fo, "\033[1;%sm%c\033[0m", xx_color_of (b), c);
-        else putc_unlocked (c, fo);
+        const char *sgr = x->color ? xx_color_of (b) : NULL;
+        long i = little ? p ^ (g - 1) : p;
+        long pos = width * i + i / g;
+        xx_byte_digits (x, b, digits);
+        xx_cell (line + pos, color ? sgr : NULL, digits, bits ? 8 : 2);
+        xx_cell (line + text + p * (x->color ? 12 : 1), sgr, &c, 1);
     }
+    if (color && n < cols) {
+        long used = n;
+        if (little && n % g) {
+            /* The missing high bytes precede the low bytes of this word. */
+            long first = n - n % g;
+            used = first + g;
+            for (long j = 0; j < used - n; j++)
+                xx_cell (line + first * width + first / g + j * 12, "31", " ", 1);
+        }
+        /* Count group separators separately on either side of the cut. */
+        long missing = cols - used;
+        long pos = used * width + used / g + missing + missing / g;
+        for (long j = 0; j < missing; j++)
+            xx_cell (line + pos + j * 12, "31", " ", 1);
+    }
+    if (x->decimal) fprintf (fo, "%08lld: ", (long long) at);
+    else fprintf (fo, "%08llx: ", at);
+    fwrite (line, 1, (size_t) end, fo);
     fputc ('\n', fo);
 }
 
@@ -395,7 +353,7 @@ xx_plain (struct xx *x, FILE *fi, FILE *fo, long long left)
         }
         fwrite (text, 1, made, fo);
     }
-    if (any) fputc ('\n', fo);
+    if (!ferror (fi) && (any || !x->cols)) fputc ('\n', fo);
 }
 
 static char *
@@ -435,6 +393,7 @@ xx_include (struct xx *x, FILE *fi, FILE *fo, long long left)
             if (++col == x->cols) col = 0;
         }
     }
+    if (ferror (fi)) { if (var) xfree (var); return; }
     if (total) fputc ('\n', fo);
     if (var) {
         fprintf (fo, "};\nunsigned int %s_%s = %llu;\n", var, x->capitalize ? "LEN" : "len", total);
@@ -458,10 +417,11 @@ xx_move (FILE *fo, int seekable, long long *have, long long want)
 {
     if (seekable) {
         fflush (fo);
-        if (fseeko (fo, (off_t) (want - *have), SEEK_CUR) == 0) { *have = want; return 0; }
+        if (fseeko (fo, (off_t) ((unsigned long long) want - *have), SEEK_CUR) == 0) { *have = want; return 0; }
     }
     if (want < *have) return -2;
-    for (; *have < want; (*have)++) putc (0, fo);
+    for (; *have < want; (*have)++)
+        if (putc (0, fo) == EOF) return -1;
     return 0;
 }
 
@@ -470,8 +430,11 @@ xx_revert (struct xx *x, FILE *fi, FILE *fo, int seekable)
 {
     int plain = x->kind == XX_PLAIN, bits = x->kind == XX_BITS;
     long cols = x->cols;
-    long long base = x->seek_set ? (x->seek_end ? -x->seek : x->seek) : 0;
-    long long want = 0, have = 0;
+    /* Accumulate offsets modulo the width of the dump address. Only
+       interpret the sum as signed when positioning the output. */
+    unsigned long long base = x->seek_end ? 0ULL - x->seek : (unsigned long long) x->seek;
+    unsigned long long want = 0;
+    long long have = 0;
     int c, d1 = -1, d2 = 0, d3, lead = 1, nbits = 0, acc = 0;
     long p = cols;
     while ((c = getc (fi)) != EOF) {
@@ -489,24 +452,24 @@ xx_revert (struct xx *x, FILE *fi, FILE *fo, int seekable)
             want = (want << 4) | d1;
             continue;
         }
-        if (base + want != have) {
-            int m = xx_move (fo, seekable, &have, base + want);
+        long long target = (long long) (base + want);
+        if (target != have) {
+            int m = xx_move (fo, seekable, &have, target);
+            if (m == -1) return 0; /* report the stream error at close */
             if (m < 0) {
                 fflush (fo);   /* the bytes so far come out before the error */
-                fprintf (stderr, m == -2 ? "xxd: Sorry, cannot seek backwards.\n" : "xxd: Sorry, cannot seek.\n");
-                return m == -2 ? 5 : 4;
+                fprintf (stderr, "xxd: Sorry, cannot seek backwards.\n");
+                return 5;
             }
         }
         if (bits) {
+            /* Only a newline discards a partial byte. */
             if (d1 >= 0) {
                 acc = (acc << 1) | d1;
                 if (++nbits == 8) {
                     putc (acc, fo); have++; want++; acc = nbits = 0; d1 = -1;
                     if (++p >= cols) c = xx_skip_line (fi, c);
                 }
-            } else {
-                acc = nbits = 0;
-                if (d2 < 0 && d3 < 0) c = xx_skip_line (fi, c);
             }
         } else if (d2 >= 0 && d1 >= 0) {
             putc ((d2 << 4) | d1, fo); have++; want++; d1 = -1;
@@ -526,23 +489,18 @@ xx_revert (struct xx *x, FILE *fi, FILE *fo, int seekable)
 int
 xxd_builtin (WORD_LIST *list)
 {
-    struct xx x = { .kind = XX_HEX, .len = -1, .color = -1 };
+    const char *no_color = getenv ("NO_COLOR");
+    struct xx x = { .kind = XX_HEX, .len = -1, .color = no_color && *no_color ? 0 : -1 };
     int rc = xx_parse (&x, list ? list : NULL);
     if (rc) return rc < 0 ? 0 : rc;
 
-    if (x.revert && (x.kind == XX_LITTLE || x.kind == XX_INCLUDE)) {
-        fprintf (stderr, "xxd: Sorry, cannot revert this type of hexdump\n");
-        return 255;
-    }
     long dflt = x.kind == XX_BITS || x.bits_include ? 6 : x.kind == XX_INCLUDE ? 12 : x.kind == XX_PLAIN ? 30 : 16;
-    if (x.revert && x.kind != XX_PLAIN && x.kind != XX_BITS) dflt = 16;
     if (!x.cols_set || (x.cols == 0 && x.kind != XX_PLAIN)) x.cols = dflt;
-    if (x.cols < 0 || (x.cols > 256 && x.kind != XX_PLAIN && x.kind != XX_INCLUDE && !x.revert)) {
+    if (x.cols < 0 || (x.cols > 256 && x.kind != XX_PLAIN && x.kind != XX_INCLUDE)) {
         fprintf (stderr, "xxd: invalid number of columns (max. 256).\n");
         return 1;
     }
-    if (!x.group_set) x.group = x.kind == XX_BITS ? 1 : x.kind == XX_LITTLE ? 4 : 2;
-    if (x.group < 0) x.group = 0;
+    if (!x.group_set || x.group < 0) x.group = x.kind == XX_BITS ? 1 : x.kind == XX_LITTLE ? 4 : 2;
     if (x.kind == XX_LITTLE && x.group_set && x.group && x.group > x.cols)
         ; /* trimmed to the columns below, unchecked, as Debian's xxd does */
     else if (x.kind == XX_LITTLE && x.group_set && x.group && (x.group & (x.group - 1))) {
@@ -559,6 +517,11 @@ xxd_builtin (WORD_LIST *list)
         fprintf (stderr, "xxd: %s\n", strerror (errno)); return 2;
     }
     FILE *fi = fdopen (fd_in, "rb");
+    if (!fi) {
+        fprintf (stderr, "xxd: %s\n", strerror (errno));
+        close (fd_in);
+        return 2;
+    }
     FILE *fo = stdout;
     int seekable = 0;
     if (x.out) {
@@ -568,6 +531,12 @@ xxd_builtin (WORD_LIST *list)
             if (fd >= 0) close (fd);
             fclose (fi); return 3;
         }
+    }
+    if (x.revert && (x.kind == XX_LITTLE || x.kind == XX_INCLUDE)) {
+        fprintf (stderr, "xxd: Sorry, cannot revert this type of hexdump\n");
+        fclose (fi);
+        if (fo != stdout) fclose (fo);
+        return 255;
     }
     fflush (stdout);
     if (x.revert) {
@@ -582,12 +551,13 @@ xxd_builtin (WORD_LIST *list)
         if (x.kind == XX_PLAIN || x.kind == XX_INCLUDE) x.color = 0;
         xx_ebcdic_mode = x.ebcdic;
         unsigned long long pos = 0;
-        if (x.seek_set) {
+        if (x.seek_set && (!x.seek_rel || x.seek_end || x.seek)) {
             off_t target;
             if (x.seek_end) {
                 struct stat st;
                 off_t cur = lseek (fd_in, 0, SEEK_CUR);
-                target = fstat (fd_in, &st) == 0 && S_ISREG (st.st_mode) ? st.st_size - (off_t) x.seek : -1;
+                target = x.seek_rel ? (cur < 0 ? -1 : cur - (off_t) x.seek)
+                         : fstat (fd_in, &st) == 0 && S_ISREG (st.st_mode) ? st.st_size - (off_t) x.seek : -1;
                 if (cur < 0 || target < 0 || lseek (fd_in, target, SEEK_SET) < 0) {
                     fprintf (stderr, "xxd: Sorry, cannot seek.\n");
                     fclose (fi); if (fo != stdout) fclose (fo); return 4;
@@ -605,7 +575,7 @@ xxd_builtin (WORD_LIST *list)
                         if (!r) break;
                         n -= (long long) r;
                     }
-                    if (n > 0) {   /* the input ended before the seek did */
+                    if (n > 0 && !ferror (fi)) {   /* the input ended before the seek did */
                         fprintf (stderr, "xxd: Sorry, cannot seek.\n");
                         fclose (fi); if (fo != stdout) fclose (fo); return 4;
                     }
@@ -617,9 +587,18 @@ xxd_builtin (WORD_LIST *list)
         else if (x.kind == XX_INCLUDE) xx_include (&x, fi, fo, x.len);
         else xx_dump (&x, fi, fo, pos, x.len);
     }
+    if (!x.revert && ferror (fi)) {
+        fprintf (stderr, "xxd: %s\n", strerror (errno ? errno : EIO));
+        rc = 2;
+    }
     fclose (fi);
-    if (fflush (fo) || ferror (fo)) { fprintf (stderr, "xxd: %s\n", strerror (errno ? errno : EIO)); rc = rc ? rc : 1; }
-    if (fo != stdout) fclose (fo);
+    int failed = fflush (fo) || ferror (fo);
+    if (fo != stdout) failed |= fclose (fo) != 0;
+    else if (failed) clearerr (fo);
+    if (failed && !rc) {
+        fprintf (stderr, "xxd: %s\n", strerror (errno ? errno : EIO));
+        rc = 3;
+    }
     return rc;
 }
 

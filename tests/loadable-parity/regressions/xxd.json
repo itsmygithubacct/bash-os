@@ -7,8 +7,7 @@
   "Hex and binary rows, reverse conversion, C output and offsets."
  ],
  "exclusions": [
-  "-h, -v and the usage text after a bad option are bash-os's own words.",
-  "With -R always (or auto on a terminal), the blanks before the text column of a short last line are not laid out as Debian's xxd lays them; full lines match."
+  "-h, -v and the usage text after a bad option are bash-os's own words."
  ],
  "cases": [
   {
@@ -357,6 +356,42 @@
     "od"
    ],
    "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "color-short",
+   "kind": "contract",
+   "purpose": "Check partial words, binary digits, and ungrouped hex with forced color.",
+   "script": "printf abcde | xxd -e -R always\nprintf abcde | xxd -b -R always\nprintf ab | xxd -g 0 -R always\nprintf abc | xxd -c 6 -g 3 -Ralways\nprintf abc | xxd -e -g 2 -c 5 -Ralways",
+   "expected_status": 0,
+   "stdout": "00000000: \u001b[1;32m64\u001b[0m\u001b[1;32m63\u001b[0m\u001b[1;32m62\u001b[0m\u001b[1;32m61\u001b[0m \u001b[1;31m \u001b[0m\u001b[1;31m \u001b[0m\u001b[1;31m \u001b[0m   \u001b[1;32m65\u001b[0m           \u001b[1;31m \u001b[0m\u001b[1;31m \u001b[0m\u001b[1;31m \u001b[0m\u001b[1;31m \u001b[0m\u001b[1;31m \u001b[0m\u001b[1;31m \u001b[0m\u001b[1;31m \u001b[0m\u001b[1;31m \u001b[0m \u001b[1;32ma\u001b[0m\u001b[1;32mb\u001b[0m\u001b[1;32mc\u001b[0m\u001b[1;32md\u001b[0m\u001b[1;32me\u001b[0m\n00000000: 01100001 01100010 01100011 01100100 01100101           \u001b[1;32ma\u001b[0m\u001b[1;32mb\u001b[0m\u001b[1;32mc\u001b[0m\u001b[1;32md\u001b[0m\u001b[1;32me\u001b[0m\n00000000: \u001b[1;32m61\u001b[0m\u001b[1;32m62\u001b[0m              \u001b[1;31m \u001b[0m\u001b[1;31m \u001b[0m\u001b[1;31m \u001b[0m\u001b[1;31m \u001b[0m\u001b[1;31m \u001b[0m\u001b[1;31m \u001b[0m\u001b[1;31m \u001b[0m\u001b[1;31m \u001b[0m\u001b[1;31m \u001b[0m\u001b[1;31m \u001b[0m\u001b[1;31m \u001b[0m\u001b[1;31m \u001b[0m\u001b[1;31m \u001b[0m\u001b[1;31m \u001b[0m  \u001b[1;32ma\u001b[0m\u001b[1;32mb\u001b[0m\n00000000: \u001b[1;32m61\u001b[0m\u001b[1;32m62\u001b[0m\u001b[1;32m63\u001b[0m     \u001b[1;31m \u001b[0m\u001b[1;31m \u001b[0m\u001b[1;31m \u001b[0m \u001b[1;32ma\u001b[0m\u001b[1;32mb\u001b[0m\u001b[1;32mc\u001b[0m\n00000000: \u001b[1;32m62\u001b[0m\u001b[1;32m61\u001b[0m \u001b[1;31m \u001b[0m \u001b[1;32m63\u001b[0m  \u001b[1;31m \u001b[0m  \u001b[1;32ma\u001b[0m\u001b[1;32mb\u001b[0m\u001b[1;32mc\u001b[0m\n",
+   "stderr": "empty"
+  },
+  {
+   "id": "limits",
+   "kind": "contract",
+   "purpose": "Check empty plain output and diagnostics for invalid reverse layouts.",
+   "script": "exec 2>&1\nprintf '' | xxd -p -c0\nxxd -r -c257 </dev/null || echo \"$?\"\nxxd -r -e -g3 </dev/null || echo \"$?\"\nxxd -r -i missing || echo \"$?\"\nprintf abcdef | xxd -g-2",
+   "expected_status": 0,
+   "stdout": "\nxxd: invalid number of columns (max. 256).\n1\nxxd: number of octets per group must be a power of 2 with -e.\n1\nxxd: missing: No such file or directory\n2\n00000000: 6162 6364 6566                           abcdef\n",
+   "stderr": "empty"
+  },
+  {
+   "id": "reverse-bits-separated",
+   "kind": "contract",
+   "purpose": "Decode separated bits and discard an incomplete final byte at a newline.",
+   "script": "printf '0: 0100 0001 01?000010 10\\n2: 01000011\\n' | xxd -r -b\nprintf '\\n'\nprintf '0: 61 62 63\\n2: 64\\n' | xxd -r -c2\nprintf '\\n'\nprintf '6 1\\n6 2\\n' | xxd -r -p -s1 | xxd -p",
+   "expected_status": 0,
+   "stdout": "ABC\nabd\n006162\n",
+   "stderr": "empty"
+  },
+  {
+   "id": "relative-zero",
+   "kind": "contract",
+   "purpose": "Continue from a partially read file, showing offsets relative to the start of this dump.",
+   "script": "printf abcdef >in\n{ read -rn2 prefix; xxd -s+0; } <in\n{ read -rn2 prefix; xxd -s+-1; } <in",
+   "expected_status": 0,
+   "stdout": "00000000: 6364 6566                                cdef\n00000001: 6263 6465 66                             bcdef\n",
    "stderr": "empty"
   }
  ]
