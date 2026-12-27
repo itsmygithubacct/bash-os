@@ -1892,8 +1892,10 @@ bps_print_line (const bps_colspec *cols, int n_cols, char texts[][BPS_TEXT], int
             pos = start + w + (bps_short_masks ? 0 : 7);
         } else if (k->align == 'R' || (bps_bsd_n && (k->flags & BPS_NAME))) {
             size_t end = start + w;
-            /* A field wider than :N starts at its column boundary. */
-            at = w >= l ? end - l : start;
+            /* Explicitly narrow fields overflow to the right. In the
+               built-in -l format SZ shares the padding of ADDR. */
+            at = w >= l || (k->col == K_SZ && k->name[0] == '_' && end >= l)
+                 ? end - l : start;
             if (at < min) at = min;
             pos = end;
         } else {
