@@ -5,6 +5,11 @@ static void
 label_find (void)
 {
     unsigned n = vol.first;
+    if (n && (n < 2 || n-2 >= vol.count)) {
+        /* Report a short read before rejecting an out-of-range FAT index. */
+        if (n >= 2) vol_read (vol_cluster (n),vol.label,32);
+        fat_error (1,"Invalid root directory chain.");
+    }
     if (n) vol_table (0);
     for (unsigned step = 0; step < vol.count; ++step) {
         uint64_t pos = n ? vol_cluster (n) : (uint64_t)vol.root*vol.ss;
@@ -78,6 +83,8 @@ fatlabel_main (int argc, char **argv)
     } else if (arg) fat_label (name,arg,0);
     vol_open (g.operands[0],arg || reset);
     vol_check_backup ();
+    vol_info ();
+    vol_extend ();
     fat_byte *ext = vol.boot+vol.ext;
     if (id) {
         if (!arg && !reset) {
@@ -95,6 +102,15 @@ fatlabel_main (int argc, char **argv)
             }
             return;
         }
+        if (vol.first && vol.copies == 2) {
+            fat_byte *first = vol.table;
+            vol_table (1);
+            if (!vol_intact (first) && !vol_intact (vol.table))
+                fat_error (1,"Both FATs appear to be corrupt. Giving up. Run fsck.fat with non-zero -F option.");
+            if (memcmp (first,vol.table,vol.table_size))
+                fat_error (1,"FATs differ, please run fsck.fat");
+            free (first);
+        }
         if (reset) {
             memcpy (ext+7,FAT_NONE,11);
             if (vol.label_pos) {
@@ -111,7 +127,7 @@ fatlabel_main (int argc, char **argv)
             memcpy (ext+7,name,11);
         }
     }
-    ext[2] = 0x29;
+    if (vol.summary_changed) fat_write (vol.fd,(uint64_t)vol.info*vol.ss,vol.summary,512);
     vol_save_boot ();
     if (fsync (vol.fd)) fat_error (1,"Write failed");
 }

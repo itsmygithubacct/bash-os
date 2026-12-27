@@ -313,7 +313,6 @@ mk_open (void)
         fprintf (stderr, "Warning: block count mismatch: found %llu but assuming %llu.\n",
                  (unsigned long long)found, (unsigned long long)mk.blocks);
     if (!mk.explicit_size) mk.blocks = found;
-    fat_label (mk.label, mk.name, 1);
 }
 
 static unsigned
@@ -338,6 +337,20 @@ mk_try (unsigned bits, unsigned spc, unsigned unit)
     unsigned count = (area-len*mk.copies)/spc;
     unsigned limit = bits == 12 ? 4084 : bits == 16 ? 65524 : 268435446;
     uint64_t max = (uint64_t)len*mk.ss*8/bits;
+    if (mk.atari) {
+        if (mk.verbose > 1)
+            printf ("ss=%u: #clu=%u, fat_len=%u, maxclu=%llu\n",mk.ss,count,len,(unsigned long long)max);
+        if (max > limit) {
+            if (mk.verbose > 1) puts ("FAT too big");
+            if (mk.fixed_ss)
+                fat_error (0,"With this sector size, the maximum number of FAT entries would be exceeded.");
+            if (mk.ss >= 16384)
+                fat_error (0,"Would need a sector size > 16k, which GEMDOS can't work with");
+            mk.ss *= 2;
+            mk.total /= 2;
+            return mk_try (bits,spc,unit);
+        }
+    }
     if (max > limit) max = limit;
     int large = count > limit || count+2 > (uint64_t)len*mk.ss*8/bits;
     int small = !mk.atari && ((bits == 16 && count < 4087) ||
@@ -390,17 +403,16 @@ mk_layout (void)
     }
     if (mk.verbose && mk.mbr == 1) puts ("Adding MBR table");
     if (mk.atari) {
-        mk.serial &= 0xffffff;
         spc = 2;
         while (!mk.fixed_ss && mk.ss < 32768 && total >= 65531) {
             mk.ss *= 2;
             total /= 2;
         }
-        if (total >= 65531) fat_error (0, "GEMDOS can't handle more than 65531 sectors");
         if (!mk.bits) mk.bits = floppy && size != 360 ? 12 : 16;
     }
     if (mk.bits == 32 && explicit_root)
         fprintf (stderr, "Warning: root directory entries specified with -r have no effect on FAT32\n");
+    fat_label (mk.label, mk.name, 1);
     if (mk.bits == 32 && !mk.atari)
         spc = size*1024/mk.ss <= 520*1024 ? 1 : size <= 8*1048576 ? 8 :
               size <= 16*1048576 ? 16 : size <= 32*1048576 ? 32 : 64;
@@ -417,6 +429,10 @@ mk_layout (void)
     mk.total = total;
     if (mk.align && total <= 8192 && mk.verbose > 1 && !mk.atari)
         puts ("Disabling alignment due to tiny filesystem");
+    if (mk.atari && mk.verbose > 1) {
+        printf ("Choosing %u bits for FAT\n",mk.bits);
+        printf ("Sector size must be %u to have less than 65531 log. sectors\n",mk.ss);
+    }
     unsigned chosen = 0, unit = 1;
     for (; spc <= 128; spc *= 2) {
         unit = mk.align && total > 8192 && !mk.atari ? spc : 1;
@@ -427,6 +443,8 @@ mk_layout (void)
                 chosen = b;
         if (chosen || mk.spc || mk.atari) break;
     }
+    if (mk.atari && mk.total >= 65531)
+        fat_error (0,"GEMDOS can't handle more than 65531 sectors");
     if (!chosen && floppy && !total) fat_error (0, "Too few blocks for viable filesystem");
     if (!chosen && mk.bits == 32 && total <= mk.reserved) {
         if (total >= mk.reserved || mk.ss > 512)
@@ -442,12 +460,7 @@ mk_layout (void)
     mk.spc = spc;
     mk.reserved = mk_round (mk.reserved,unit);
     if (unit > 1 && mk.rootlen*mk.ss/32 > 65535) fat_error (0, "Too many root directory entries");
-    if (unit > 1 || chosen == 32) mk.roots = mk.rootlen*mk.ss/32;
-    if (mk.atari && mk.verbose > 1) {
-        printf ("Choosing %u bits for FAT\n",chosen);
-        printf ("Sector size must be %u to have less than 65531 log. sectors\n",mk.ss);
-        printf ("ss=%u: #clu=%u, fat_len=%u, maxclu=%u\n",mk.ss,mk.count,mk.length,mk.length*mk.ss*8/chosen);
-    }
+    if ((mk.align && total > 8192 && !mk.atari) || chosen == 32) mk.roots = mk.rootlen*mk.ss/32;
     if (chosen == 32) {
         if (!mk.atari && mk.count < 65525)
             fprintf (stderr, "WARNING: Number of clusters for 32 bit FAT is less then suggested minimum.\n");
@@ -459,7 +472,7 @@ mk_layout (void)
         if (mk.backup == 1) fat_error (0, "Backup boot sector must not be same as info sector (1)");
         if (mk.verbose > 1) printf ("Using sector %u as backup boot sector (0 = none)\n", mk.backup);
     }
-    if (mk.atari && total > 32765)
+    if (mk.atari && mk.total > 32765)
         puts ("Warning: More than 32765 sector need TOS 1.04 or higher.");
     if (mk.blocks < ((uint64_t)(mk.reserved + mk.copies*mk.length + mk.rootlen)*mk.ss+1023)/1024 + 32)
         fat_error (0, "Too few blocks for viable filesystem");
@@ -479,7 +492,7 @@ mk_report (void)
     printf ("FAT size is %u sector%s, and provides %u cluster%s.\n", mk.length, mk_plural (mk.length), mk.count, mk_plural (mk.count));
     printf ("There %s %u reserved sector%s.\n", mk.reserved == 1 ? "is" : "are", mk.reserved, mk_plural (mk.reserved));
     if (mk.roots) printf ("Root directory contains %u slots and uses %u sectors.\n", mk.roots, mk.rootlen);
-    printf ("Volume ID is %08x, ", mk.serial);
+    printf ("Volume ID is %08x, ", mk.atari ? mk.serial & 0xffffff : mk.serial);
     if (memcmp (mk.label, FAT_NONE, 11)) printf ("volume label %s.\n", mk.name);
     else puts ("no volume label.");
 }
@@ -511,8 +524,8 @@ mk_boot (fat_byte *p)
     p[ext] = mk.drive;
     if (mk.atari) {
         memcpy (p, "\x60\x1cmkdosf", 8);
-        set32 (p+8, mk.serial);
-        return;
+        set32 (p+8, mk.serial & 0xffffff);
+        goto partition;
     }
     p[0] = 0xeb;
     p[1] = ext+24;
@@ -531,6 +544,7 @@ mk_boot (fat_byte *p)
     };
     memcpy (code, stub, sizeof stub);
     memcpy (code+sizeof stub, mk.message, 509-(ext+55));
+partition:
     if (mk.mbr == 1) {
         unsigned cyl = mk.total/mk.track/mk.heads;
         int lba = cyl >= 1024 || mk.heads >= 255 || mk.track > 63;
@@ -547,7 +561,7 @@ mk_boot (fat_byte *p)
         }
         set32 (p+458, mk.total);
     }
-    set16 (p+510, 0xaa55);
+    if (!mk.atari) set16 (p+510, 0xaa55);
 }
 
 static void

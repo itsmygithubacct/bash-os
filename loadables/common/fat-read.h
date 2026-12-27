@@ -11,7 +11,8 @@ static struct {
     unsigned count, ext, first, backup, info;
     size_t table_size;
     uint64_t label_pos, free_pos;
-    fat_byte label[32];
+    fat_byte label[32], summary[512];
+    int summary_changed;
 } vol;
 
 static void
@@ -43,8 +44,9 @@ vol_open (const char *path, int write)
     if (!vol.copies || vol.copies > 2)
         fat_error (1,"Currently, only 1 or 2 FATs are supported, not %u.\n",vol.copies);
     if (vol.verbose) puts ("Checking we can access the last sector of the filesystem");
-    if (!vol.total || pread (vol.fd,last,512,(uint64_t)(vol.total-1)*vol.ss) != 512)
-        fat_error (1,"Failed to read sector %u.",vol.total-1);
+    unsigned last_sector = vol.total - (vol.ss == 512 ? vol.total%2 : 0) - 1;
+    if (pread (vol.fd,last,512,(uint64_t)last_sector*vol.ss) != 512)
+        fat_error (1,"Failed to read sector %u.",last_sector);
     vol.length = fat16 (p+22);
     int wide = !vol.length;
     if (wide) vol.length = fat32 (p+36);
@@ -61,23 +63,33 @@ vol_open (const char *path, int write)
         vol.first = fat32 (p+44);
         vol.info = fat16 (p+48);
         vol.backup = fat16 (p+50);
+        if (!vol.first && !vol.roots) fat_error (1,"No root directory!");
+        if (vol.first && vol.roots)
+            fprintf (stderr,"Warning: FAT32 root dir is in a cluster chain, but a separate root dir\n"
+                     "  area is defined. Cannot fix this easily.\n");
         if (vol.count < 65525)
             fprintf (stderr,"Warning: Filesystem is FAT32 according to fat_length and fat32_length fields,\n"
                      "  but has only %u clusters, less than the required minimum of 65525.\n"
                      "  This may lead to problems on some systems.\n",vol.count);
-        if (vol.first < 2 || vol.first-2 >= vol.count || vol.count > 0xffffff5)
-            fat_error (1,"Invalid root cluster.");
-        if (vol.backup >= vol.reserved) vol.backup = 0;
-        if (vol.info >= vol.reserved) vol.info = 0;
-    } else if (!vol.roots)
+        if (vol.count > 0xffffff5) fat_error (1,"Too many clusters (%u) for FAT32 filesystem.",vol.count);
+    } else {
+        if (vol.count > 65525) fat_error (1,"Too many clusters (%u) for FAT16 filesystem.",vol.count);
+    }
+}
+
+static void
+vol_validate (void)
+{
+    if (!vol.first && !vol.roots)
         fat_error (1,"Root directory has zero size.");
     if (vol.roots*32%vol.ss)
         fat_error (1,"Root directory (%u entries) doesn't span an integral number of sectors.",vol.roots);
     uint64_t needed = (((uint64_t)vol.count+2)*vol.bits+7)/8;
-    if (!vol.reserved && vol.copies == 2)
-        fat_error (1,"Both FATs appear to be corrupt. Giving up. Run fsck.fat with non-zero -F option.");
-    if (needed > (uint64_t)vol.ss*vol.length || needed > 256*1024*1024 || !vol.reserved)
-        fat_error (1,"Invalid FAT size.");
+    uint64_t capacity = (uint64_t)vol.ss*vol.length*8/vol.bits;
+    if (capacity < vol.count+2)
+        fat_error (1,"Filesystem has %u clusters but only space for %lld FAT entries.",
+                   vol.count,(long long)capacity-2);
+    if (needed > 256*1024*1024) fat_error (1,"Invalid FAT size.");
     vol.table_size = needed;
 }
 
@@ -86,7 +98,22 @@ vol_table (unsigned copy)
 {
     vol.table = malloc (vol.table_size);
     if (!vol.table) fat_error (1,"Out of memory");
-    vol_read (((uint64_t)copy*vol.length+vol.reserved)*vol.ss,vol.table,vol.table_size);
+    uint64_t pos = ((uint64_t)copy*vol.length+vol.reserved)*vol.ss;
+    vol_read (pos,vol.table,vol.table_size);
+    /* Pending FSINFO repairs are visible to subsequent reads, even
+       when a damaged BPB points the summary into a FAT. */
+    uint64_t info = (uint64_t)vol.info*vol.ss;
+    if (vol.summary_changed && info >= pos && info-pos < vol.table_size) {
+        size_t left = vol.table_size-(info-pos);
+        memcpy (vol.table+(info-pos),vol.summary,left < 512 ? left : 512);
+    }
+}
+
+static int
+vol_intact (const fat_byte *table)
+{
+    unsigned mask = vol.bits == 32 ? 0xffffff0 : vol.bits == 16 ? 0xfff0 : 0xff0;
+    return (fat_get (table,vol.bits,0)&mask) == mask;
 }
 
 static uint64_t
@@ -96,9 +123,9 @@ vol_cluster (unsigned n)
 }
 
 static void
-vol_name (char *out, const fat_byte *p)
+vol_decode (char *out, const fat_byte *p, size_t len)
 {
-    size_t len = 11, room = 63;
+    size_t room = 63;
     while (len && p[len-1] == ' ') --len;
     iconv_t cd = iconv_open (nl_langinfo (CODESET),fat_cp);
     if (cd == (iconv_t)-1) {
@@ -117,6 +144,24 @@ vol_name (char *out, const fat_byte *p)
     }
     *out = 0;
     iconv_close (cd);
+}
+
+static void
+vol_name (char *out, const fat_byte *p)
+{
+    vol_decode (out,p,11);
+}
+
+/* A missing extended BPB makes the old serial and type fields undefined. */
+static void
+vol_extend (void)
+{
+    fat_byte *ext = vol.boot+vol.ext;
+    if (ext[2] == 0x29) return;
+    ext[2] = 0x29;
+    set32 (ext+3,0);
+    memcpy (ext+7,FAT_NONE,11);
+    memcpy (ext+18,vol.bits == 32 ? "FAT32   " : vol.bits == 16 ? "FAT16   " : "FAT12   ",8);
 }
 
 static void
@@ -149,16 +194,44 @@ vol_check_backup (void)
     if (memcmp (vol.boot,backup,512)) {
         puts ("There are differences between boot sector and its backup.\n"
               "This is mostly harmless. Differences: (offset:original/backup)");
-        unsigned column = 0;
+        unsigned column = 0, printed = 0;
         for (unsigned i = 0; i < 512; ++i)
             if (backup[i] != vol.boot[i]) {
                 if (column > 65) {
-                    putchar ('\n');
-                    column = 0;
+                    printf ("\n  ");
+                    column = 2;
                 }
-                column += printf ("%s%u:%02x/%02x",column ? ", " : "  ",i,vol.boot[i],backup[i]);
+                column += printf ("%s%u:%02x/%02x",printed++ ? ", " : "  ",i,vol.boot[i],backup[i]);
             }
         puts ("\n  Not automatically fixing this.");
     }
     return 0;
+}
+
+static void
+vol_info (void)
+{
+    if (vol.bits == 32) {
+        if (!vol.info) puts ("No FSINFO sector\n  Not automatically creating it.");
+        else {
+            static const unsigned offsets[] = {0,484,508};
+            static const unsigned magic[] = {0x41615252,0x61417272,0xaa550000};
+            vol_read ((uint64_t)vol.info*vol.ss,vol.summary,512);
+            for (int i = 0; i < 3; ++i) {
+                unsigned actual = fat32 (vol.summary+offsets[i]);
+                if (actual == magic[i]) continue;
+                if (!vol.summary_changed) puts ("FSINFO sector has bad magic number(s):");
+                printf ("  Offset %u: 0x%08x != expected 0x%08x\n",offsets[i],actual,magic[i]);
+                vol.summary_changed = 1;
+            }
+            if (vol.summary_changed) {
+                puts ("  Auto-correcting it.");
+                memset (vol.summary,0,512);
+                for (int i = 0; i < 3; ++i) set32 (vol.summary+offsets[i],magic[i]);
+                set32 (vol.summary+488,UINT32_MAX);
+                set32 (vol.summary+492,2);
+            }
+        }
+    }
+    vol_validate ();
 }
