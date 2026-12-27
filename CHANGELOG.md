@@ -238,6 +238,15 @@ All notable changes to bash-os are recorded here. Versions follow
 - `cp -u` and `mv` join the names of one file at the target as Debian's do,
   also when a name there is up to date; `mv --debug` tells what it skips, and
   `cp -a` stays quick with very many hard links.
+- `sort`, `env`, `df`, `date`, `split`, `tail`, `cksum`, `csplit`, `stat`, `iconv`
+  and twenty other small commands read their options as Debian's do: any
+  unambiguous beginning of a long option, options after a file name, several short
+  ones in a word, and the same message for each mistake.
+- `env -S` reads options in its string and after it, and `env -v` says what it does
+  to signals. `sort` takes `-y`, `date --resolution` a format, `df` an empty type,
+  `split` adds up the digits of `-1d2`, `tail` takes `--pid` more than once.
+- `iconv -o` writes a new file although one of the inputs is missing, and stops at
+  an input that cannot be read.
 - `fdisk` can be built for 32-bit ARM again.
 - A job in the background that ends while `find -exec`, `sv foreground`,
   `ns spawn`, `watch` or `curl` waits for a program of its own is `Done`
@@ -266,6 +275,10 @@ All notable changes to bash-os are recorded here. Versions follow
 - `xxd` and `factor` take a quarter of the time, `tr` a third to a half, `wc -l` two thirds.
 - `undo` and `redo` of an editor buffer, the objects that `obj` writes, minimum
   and maximum of `vec`, and the searches of `pkg` are written once each.
+- The options of 30 more commands are read by one function, and two older ones for it
+  are gone; so are the shell's own lists of long options for 60 commands.
+- SHA-1 uses the BMI2 instructions where the processor has them, as SHA-256 does, and
+  is a tenth faster.
 - The random numbers, terminal handling and word lists of the games are written once;
   a game with `--seed` is the same as before.
 
