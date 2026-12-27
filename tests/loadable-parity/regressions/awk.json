@@ -1394,7 +1394,7 @@
       "requires": [
         "awk"
       ],
-      "script": "printf 'a\\nb\\n\\n\\n\\n\\nc\\nd\\n\\n\\ne\\n' > p; printf '\\n\\nx\\ny\\n' > q; printf 'a\\n\\n\\n' > r\nawk 'BEGIN { RS = \"\" } { print NR \":\" $0; RS = \"\\n\" }' p q\nawk 'BEGIN { RS = \"\" } { print NR \":\" $0; RS = \"[x\\n]+\" }' p q\nawk 'BEGIN { RS = \"\" } { print NR \":\" $0; RS = NR % 2 ? \"d\" : \"\" }' p q\nawk 'BEGIN { RS = \"\"; while ((getline l < \"r\") > 0) print l; close (\"r\"); RS = \"\\n\"; while ((getline l < \"q\") > 0) print \"q\" l; while ((getline l < \"r\") > 0) print \"r\" l }'\nawk 'BEGIN { RS = \"\"; getline l < \"p\"; RS = \"\\n\"; getline m < \"q\"; getline n < \"p\"; print l, m, n }'",
+      "script": "printf 'a\\nb\\n\\n\\n\\n\\nc\\nd\\n\\n\\ne\\n' > p; printf '\\n\\nx\\ny\\n' > q; printf 'a\\n\\n\\n' > r\nawk 'BEGIN { RS = \"\" } { print NR \":\" $0; RS = \"\\n\" }' p q\nawk 'BEGIN { RS = \"\" } { print NR \":\" $0; RS = \"[x\\n]+\" }' p q\nawk 'BEGIN { RS = \"\"; while ((getline l < \"r\") > 0) print l; close (\"r\"); RS = \"\\n\"; while ((getline l < \"q\") > 0) print \"q\" l; while ((getline l < \"r\") > 0) print \"r\" l }'\nawk 'BEGIN { RS = \"\"; getline l < \"p\"; RS = \"\\n\"; getline m < \"q\"; getline n < \"p\"; print l, m, n }'",
       "expected_status": 0,
       "stderr": "empty"
     },

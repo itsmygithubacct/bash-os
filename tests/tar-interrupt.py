@@ -21,7 +21,8 @@ from concurrent.futures import ThreadPoolExecutor
 BASH = os.path.abspath(sys.argv[1])
 ENV = {"PATH": "/usr/bin:/bin", "PS1": "P> ", "TERM": "dumb", "LC_ALL": "C"}
 STATE = ("state() { local l; pwd; for l in /proc/$$/fd/*; do echo ${l##*/}; done; "
-         "while read -r l; do case $l in Sig[BIC]*|Shd*) echo \"$l\";; esac; done < /proc/$$/status; }\n")
+         "read -rd '' s < /proc/$$/status; "      # in one read: a second one gets a text made anew
+         "while read -r l; do case $l in Sig[BIC]*|Shd*) echo \"$l\";; esac; done <<< \"$s\"; }\n")
 SETUP = STATE + """mkdir s d
 for i in 1 2 3; do echo $i > s/$i; done
 head -c 300000 /dev/zero > s/z
