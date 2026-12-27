@@ -78,43 +78,60 @@ bblk_low_udev(const char *key, const char *value)
     return 0;
 }
 
+/* Both cache tags and low-level probe values use the same encodings. */
+typedef struct {
+    const char *path;
+    const bblk_opts *opt;
+    int raw, emitted;
+} bblk_output;
+
+static int
+bblk_field(bblk_output *out, const char *key, const char *value)
+{
+    const char *fmt = out->opt->fmt;
+    if (!bblk_wanted(out->opt->tags, key)) return 0;
+    if (!out->emitted && !out->opt->probe && out->opt->printed &&
+        (!strcmp(fmt, "udev") || !strcmp(fmt, "export"))) putchar('\n');
+    if (!strcmp(fmt, "value")) puts(value);
+    else if (!strcmp(fmt, "udev")) {
+        if (bblk_low_udev(key, value) < 0) return 4;
+    } else if (!strcmp(fmt, "export")) {
+        if (!out->emitted) printf("DEVNAME=%s\n", out->path);
+        printf("%s=", key);
+        bblk_low_escaped(value, " \\\"'$" "\x60" "<>", out->raw);
+        putchar('\n');
+    } else if (!strcmp(fmt, "json")) {
+        fputs(out->emitted ? ",\n   " : "   ", stdout);
+        bblk_json_string(key, 1);
+        fputs(": ", stdout);
+        if (*value) bblk_json_string(value, 0);
+        else fputs("null", stdout);
+    } else {
+        if (!out->emitted) printf("%s:", out->path);
+        printf(" %s=\"", key);
+        bblk_low_escaped(value, "\"\\", out->raw);
+        putchar('"');
+    }
+    out->emitted++;
+    return 0;
+}
+
 static int
 bblk_low_output(blkid_probe pr, int count, const char *path, const bblk_opts *opt,
                 int raw, int first)
 {
+    bblk_output out = {path, opt, raw, 0};
     const char *fmt = opt->fmt;
-    int emitted = 0;
     if (!strcmp(fmt, "json")) fputs("{\n", stdout);
     if (count && !first && (!strcmp(fmt, "udev") || !strcmp(fmt, "export"))) putchar('\n');
     if (count && !strcmp(fmt, "device")) { puts(path); return 0; }
     for (int i = 0; i < count; i++) {
         const char *key, *value;
-        if (blkid_probe_get_value(pr, i, &key, &value, NULL) != 0 ||
-            !bblk_wanted(opt->tags, key)) continue;
-        if (!strcmp(fmt, "value")) puts(value);
-        else if (!strcmp(fmt, "udev")) {
-            if (bblk_low_udev(key, value) < 0) return 4;
-        } else if (!strcmp(fmt, "export")) {
-            if (!emitted) printf("DEVNAME=%s\n", path);
-            printf("%s=", key);
-            bblk_low_escaped(value, " \\\"'$" "\x60" "<>", raw);
-            putchar('\n');
-        } else if (!strcmp(fmt, "json")) {
-            fputs(emitted ? ",\n   " : "   ", stdout);
-            bblk_json_string(key, 1);
-            fputs(": ", stdout);
-            if (*value) bblk_json_string(value, 0);
-            else fputs("null", stdout);
-        } else {
-            if (!emitted) printf("%s:", path);
-            printf(" %s=\"", key);
-            bblk_low_escaped(value, "\"\\", raw);
-            putchar('"');
-        }
-        emitted++;
+        if (!blkid_probe_get_value(pr, i, &key, &value, NULL) && bblk_field(&out, key, value))
+            return 4;
     }
     if (!strcmp(fmt, "json")) fputs("\n}\n", stdout);
-    else if (count && !strcmp(fmt, "default")) putchar('\n');
+    else if (count && !strcmp(fmt, "full")) putchar('\n');
     return count ? 0 : 2;
 }
 
@@ -128,8 +145,8 @@ bblk_low_filters(blkid_probe pr, const bblk_low_opts *low)
         return -1;
     }
     int how = BLKID_FLTR_ONLYIN;
-    if (!strncmp(list, "no", 2)) { how = BLKID_FLTR_NOTIN; list += 2; }
-    if (!*list) { fputs("blkid: empty probe filter\n", stderr); return -1; }
+    if (!strncmp(list, "no", 2) && (low->types || list[2])) { how = BLKID_FLTR_NOTIN; list += 2; }
+    if (low->types && !*list) { fprintf(stderr, "blkid: invalid argument: %s\n", low->types); return -1; }
     size_t count = 1;
     for (const char *p = list; *p; p++) if (*p == ',') count++;
     char *copy = strdup(list);
@@ -144,37 +161,15 @@ bblk_low_filters(blkid_probe pr, const bblk_low_opts *low)
         else if (!strcmp(types[i], "raid")) mask |= BLKID_USAGE_RAID;
         else if (!strcmp(types[i], "crypto")) mask |= BLKID_USAGE_CRYPTO;
         else if (!strcmp(types[i], "other")) mask |= BLKID_USAGE_OTHER;
-        else { fprintf(stderr, "blkid: unknown keyword in -u <list> argument: '%s'\n", types[i]); goto done; }
+        else { fprintf(stderr, "blkid: unknown keyword in -u <list> argument: '%s'\n", list + (types[i] - copy)); goto done; }
     }
-    rc = low->types ? blkid_probe_filter_superblocks_type(pr, how, types)
+    if (!pr) rc = 0;
+    else rc = low->types ? blkid_probe_filter_superblocks_type(pr, how, types)
                     : blkid_probe_filter_superblocks_usage(pr, how, mask);
 done:
     free(types);
     free(copy);
     return rc;
-}
-
-static void
-bblk_ambiguous(blkid_probe pr, const char *path, const char *fmt)
-{
-    if (strcmp(fmt, "udev")) {
-        fprintf(stderr, "blkid: %s: ambivalent result (probably more filesystems on the device, use wipefs(8) to see more details)\n", path);
-        return;
-    }
-    int count = 0;
-    while (blkid_do_probe(pr) == 0) {
-        const char *usage, *type, *version = NULL;
-        if (blkid_probe_lookup_value(pr, "USAGE", &usage, NULL) ||
-            blkid_probe_lookup_value(pr, "TYPE", &type, NULL)) continue;
-        blkid_probe_lookup_value(pr, "VERSION", &version, NULL);
-        printf("%s%s:%s", count++ ? " " : "ID_FS_AMBIVALENT=", usage, type);
-        if (version) {
-            char encoded[1024] = "";
-            blkid_encode_string(version, encoded, sizeof(encoded));
-            printf(":%s", encoded);
-        }
-    }
-    if (count) putchar('\n');
 }
 
 static int
@@ -185,7 +180,8 @@ bblk_low_scan(blkid_probe pr, const bblk_low_opts *low, mode_t mode)
         blkid_probe_enable_partitions(pr, 0);
         blkid_probe_enable_topology(pr, 1);
         int rc = blkid_do_fullprobe(pr);
-        if (rc < 0 || !low->probe) return rc;
+        if (rc != 0) return -1;
+        if (!low->probe) return 0;
     }
     blkid_probe_enable_partitions(pr, 1);
     if (!S_ISCHR(mode) && blkid_probe_get_size(pr) <= 1440 * 1024 &&
@@ -212,13 +208,32 @@ bblk_probe_path(blkid_probe pr, const char *path, const bblk_low_opts *low,
         if (errno) fprintf(stderr, "blkid: error: %s: %s\n", path, strerror(errno));
     } else {
         int result = bblk_low_scan(pr, low, mode);
-        if (result == -2) { bblk_ambiguous(pr, path, opt->fmt); rc = 8; }
-        else if (result >= 0)
+        /* Debian 13 silently returns 2 on a signature collision, even
+           with -p -o udev, despite the manual describing status 8. */
+        if (result >= 0)
             rc = bblk_low_output(pr, result == 0 ? blkid_probe_numof_values(pr) : 0,
                                  path, opt, low->raw, first);
     }
     close(fd);
     return rc;
+}
+
+/* util-linux accepts regular images, block devices and UBI volumes.
+   Other operands disappear before mode-specific argument checks. */
+static int
+bblk_device(const char *path)
+{
+    struct stat st;
+    if (stat(path, &st)) return 0;
+    if (S_ISBLK(st.st_mode) || S_ISREG(st.st_mode)) return 1;
+    if (!S_ISCHR(st.st_mode)) return 0;
+    char node[128];
+    snprintf(node, sizeof node, "/sys/dev/char/%u:%u/subsystem",
+             major(st.st_rdev), minor(st.st_rdev));
+    char *subsystem = realpath(node, NULL);
+    int ubi = subsystem && !strcmp(strrchr(subsystem, '/'), "/ubi");
+    free(subsystem);
+    return ubi;
 }
 
 static int
@@ -229,7 +244,8 @@ bblk_low_command(const bblk_low_opts *low, const bblk_opts *opt, size_t n, const
     if (!pr) return 4;
     int rc = 4, seen = 0;
     if (low->hint && blkid_probe_set_hint(pr, low->hint, 0) != 0) {
-        fprintf(stderr, "blkid: Failed to use probing hint: %s\n", low->hint);
+        fprintf(stderr, "blkid: Failed to use probing hint: %s: %s\n", low->hint, strerror(errno));
+        rc = 2;
         goto done;
     }
     blkid_probe_set_superblocks_flags(pr, BLKID_SUBLKS_DEFAULT | BLKID_SUBLKS_USAGE |
@@ -238,17 +254,7 @@ bblk_low_command(const bblk_low_opts *low, const bblk_opts *opt, size_t n, const
     rc = 2;
     for (size_t i = 0; i < n; i++) {
         struct stat st;
-        if (stat(paths[i], &st) != 0) continue;
-        if (!S_ISBLK(st.st_mode) && !S_ISREG(st.st_mode)) {
-            if (!S_ISCHR(st.st_mode)) continue;
-            char node[128];
-            snprintf(node, sizeof(node), "/sys/dev/char/%u:%u/subsystem",
-                     major(st.st_rdev), minor(st.st_rdev));
-            char *subsystem = realpath(node, NULL);
-            int ubi = subsystem && !strcmp(strrchr(subsystem, '/'), "/ubi");
-            free(subsystem);
-            if (!ubi) continue;
-        }
+        if (stat(paths[i], &st)) continue;
         rc = bblk_probe_path(pr, paths[i], low, opt, !seen++, st.st_mode);
         if (rc) break;
     }

@@ -9,8 +9,7 @@
  * Output, option handling and the order of signatures follow util-linux
  * wipefs(8): a DEVICE OFFSET TYPE UUID LABEL table when listing, and one
  * "N bytes were erased at offset ..." line per erased magic string.
- * Recognised: vfat, swap, xfs, ext2/3/4, iso9660, ntfs, btrfs, and the dos
- * and gpt partition tables. Works on a regular file or a block device.
+ * libblkid supplies the signature types and magic ranges.
  *
  * --- LICENSE --- MIT, same boilerplate as the other bash-os loadables.
  */
@@ -32,21 +31,18 @@
 #include <linux/fs.h>
 
 #include "loadables.h"
-#include "uuid-text.h"
-#include "byte-order.h"
+#include "blkid-tags.h"
 
 struct wsig {
     unsigned long long offset;
     size_t len;
-    const char *type;
-    int is_pt;
-    char uuid[40];
+    char type[64];
+    int is_pt, nested;
+    char uuid[128];
     char label[260];
 };
 
 #define WMAX 16
-
-static int pow2 (unsigned long v) { return v && !(v & (v - 1)); }
 
 static int
 rd (int fd, unsigned long long off, void *buf, size_t len)
@@ -54,204 +50,46 @@ rd (int fd, unsigned long long off, void *buf, size_t len)
     return pread (fd, buf, len, (off_t) off) == (ssize_t) len;
 }
 
-/* A fixed-width on-disk name: up to the first NUL, trailing blanks dropped. */
-static void
-name_text (char *out, size_t outlen, const unsigned char *src, size_t n)
-{
-    size_t k = 0;
-    while (k < n && k + 1 < outlen && src[k]) { out[k] = (char) src[k]; k++; }
-    while (k && out[k - 1] == ' ') k--;
-    out[k] = 0;
-}
-
-static struct wsig *
-add (struct wsig *list, int *count, unsigned long long offset, size_t len, const char *type, int is_pt)
-{
-    if (*count >= WMAX) return NULL;
-    struct wsig *s = &list[(*count)++];
-    memset (s, 0, sizeof *s);
-    s->offset = offset; s->len = len; s->type = type; s->is_pt = is_pt;
-    return s;
-}
-
-/* The magic strings of a FAT boot sector, in the order libblkid tries them;
-   erasing goes through all that are present. */
+/* Ask for the actual magic span, not a guessed offset for a type. Hide
+   already reported bytes in the probe's buffers to find backup headers
+   and alternate magic strings without changing the underlying device. */
 static int
-probe_vfat (int fd, struct wsig *list, int *count, int every)
-{
-    static const struct { const char *magic; size_t len; unsigned off; } magics[] = {
-        { "MSWIN", 5, 0x52 }, { "FAT32   ", 8, 0x52 }, { "MSDOS", 5, 0x36 }, { "FAT16   ", 8, 0x36 },
-        { "FAT12   ", 8, 0x36 }, { "FAT     ", 8, 0x36 }, { "\353", 1, 0 }, { "\351", 1, 0 }, { "\125\252", 2, 0x1fe },
-    };
-    unsigned char b[512];
-    if (!rd (fd, 0, b, sizeof b)) return 0;
-    unsigned sector = bos_le16 (b + 11), reserved = bos_le16 (b + 14), media = b[21];
-    if (!(sector == 512 || sector == 1024 || sector == 2048 || sector == 4096)) return 0;
-    if (!pow2 (b[13]) || !reserved || !b[16] || !(media >= 0xf8 || media == 0xf0)) return 0;
-    int found = 0;
-    for (size_t i = 0; i < sizeof magics / sizeof magics[0]; i++) {
-        if (memcmp (b + magics[i].off, magics[i].magic, magics[i].len)) continue;
-        struct wsig *s = add (list, count, magics[i].off, magics[i].len, "vfat", 0);
-        if (!s) break;
-        int fat32 = bos_le16 (b + 22) == 0;
-        const unsigned char *serial = b + (fat32 ? 67 : 39);
-        if (b[fat32 ? 66 : 38] == 0x29) {
-            snprintf (s->uuid, sizeof s->uuid, "%02X%02X-%02X%02X", serial[3], serial[2], serial[1], serial[0]);
-            name_text (s->label, sizeof s->label, b + (fat32 ? 71 : 43), 11);
-            if (!strcmp (s->label, "NO NAME")) s->label[0] = 0;
-        }
-        found = 1;
-        if (!every) break;
-    }
-    return found;
-}
-
-static void
-probe_swap (int fd, struct wsig *list, int *count)
-{
-    static const unsigned pages[] = { 4096, 8192, 16384, 32768, 65536 };
-    unsigned char m[10], h[1204];
-    for (size_t i = 0; i < sizeof pages / sizeof pages[0]; i++) {
-        if (!rd (fd, pages[i] - 10, m, 10)) continue;
-        int v2 = !memcmp (m, "SWAPSPACE2", 10);
-        if (!v2 && memcmp (m, "SWAP-SPACE", 10)) continue;
-        /* As libblkid: a v2 header must have version 1 in either byte order
-           and a nonzero last page, else it is not swap at all; UUID and label
-           are read only when the padding words at 1196 and 1200 are zero. */
-        int ids = 0;
-        if (v2) {
-            if (!rd (fd, 0, h, sizeof h)) continue;
-            int big = bos_le32 (h + 1024) != 1;
-            if (big && bos_be32 (h + 1024) != 1) continue;
-            if ((big ? bos_be32 (h + 1028) : bos_le32 (h + 1028)) == 0) continue;
-            ids = !bos_le32 (h + 1196) && !bos_le32 (h + 1200);
-        }
-        struct wsig *s = add (list, count, pages[i] - 10, 10, "swap", 0);
-        if (s && ids) {
-            static const unsigned char zero[16];
-            if (memcmp (h + 1036, zero, 16)) bos_uuid_text (s->uuid, h + 1036);
-            name_text (s->label, sizeof s->label, h + 1052, 16);
-        }
-        return;
-    }
-}
-
-static void
-probe_xfs (int fd, struct wsig *list, int *count)
-{
-    unsigned char b[264];
-    if (!rd (fd, 0, b, sizeof b) || memcmp (b, "XFSB", 4)) return;
-    unsigned long block = bos_be32 (b + 4), sect = bos_be16 (b + 102), inode = bos_be16 (b + 104);
-    if (!pow2 (block) || block < 512 || block > 65536 || !pow2 (sect) || sect < 512 || sect > 32768
-        || !pow2 (inode) || inode < 256 || inode > 2048)
-        return;
-    struct wsig *s = add (list, count, 0, 4, "xfs", 0);
-    if (s) { bos_uuid_text (s->uuid, b + 32); name_text (s->label, sizeof s->label, b + 108, 12); }
-}
-
-/* ext2/3/4 by feature flags, as libblkid tells them apart. */
-static void
-probe_ext (int fd, struct wsig *list, int *count)
-{
-    unsigned char sb[0x100];
-    if (!rd (fd, 1024, sb, sizeof sb) || bos_le16 (sb + 0x38) != 0xef53) return;
-    uint32_t compat = bos_le32 (sb + 0x5c), incompat = bos_le32 (sb + 0x60), ro_compat = bos_le32 (sb + 0x64);
-    const char *type = (incompat & 0x8) ? "jbd"
-        : ((incompat & ~0x16u) || (ro_compat & ~0x7u)) ? "ext4"
-        : (compat & 0x4) ? "ext3" : "ext2";
-    struct wsig *s = add (list, count, 0x438, 2, type, 0);
-    if (s) {
-        static const unsigned char zero[16];
-        if (memcmp (sb + 0x68, zero, 16)) bos_uuid_text (s->uuid, sb + 0x68);
-        name_text (s->label, sizeof s->label, sb + 0x78, 16);
-    }
-}
-
-static void
-probe_iso (int fd, struct wsig *list, int *count)
-{
-    unsigned char b[2048];
-    if (!rd (fd, 0x8000, b, sizeof b) || memcmp (b + 1, "CD001", 5)) return;
-    struct wsig *s = add (list, count, 0x8001, 5, "iso9660", 0);
-    if (!s) return;
-    name_text (s->label, sizeof s->label, b + 40, 32);
-    /* The volume's modification date, or its creation date, as libblkid prints it. */
-    for (int at = 830; at >= 813; at -= 17) {
-        const unsigned char *d = b + at;
-        int digits = 1;
-        for (int i = 0; i < 16; i++) if (d[i] < '0' || d[i] > '9') digits = 0;
-        if (!digits || !memcmp (d, "0000000000000000", 16)) continue;
-        snprintf (s->uuid, sizeof s->uuid, "%.4s-%.2s-%.2s-%.2s-%.2s-%.2s-%.2s",
-                  d, d + 4, d + 6, d + 8, d + 10, d + 12, d + 14);
-        break;
-    }
-}
-
-static void
-probe_ntfs (int fd, struct wsig *list, int *count)
-{
-    unsigned char b[512];
-    if (!rd (fd, 0, b, sizeof b) || memcmp (b + 3, "NTFS    ", 8)) return;
-    unsigned sector = bos_le16 (b + 11);
-    if (sector < 256 || sector > 4096 || !pow2 (sector) || !b[13] || bos_le16 (b + 14) || b[16]) return;
-    struct wsig *s = add (list, count, 3, 8, "ntfs", 0);
-    if (s) snprintf (s->uuid, sizeof s->uuid, "%016llX", (unsigned long long) bos_le64 (b + 72));
-}
-
-static void
-probe_btrfs (int fd, struct wsig *list, int *count)
-{
-    unsigned char b[0x12b + 256];
-    if (!rd (fd, 0x10000, b, sizeof b) || memcmp (b + 0x40, "_BHRfS_M", 8)) return;
-    struct wsig *s = add (list, count, 0x10040, 8, "btrfs", 0);
-    if (s) { bos_uuid_text (s->uuid, b + 0x20); name_text (s->label, sizeof s->label, b + 0x12b, 256); }
-}
-
-/* Partition tables: a GPT header at the second sector with its backup at
-   the last one and the protective MBR mark, or else a DOS table. */
-static void
-probe_tables (int fd, unsigned long long size, struct wsig *list, int *count, int have_fs)
-{
-    unsigned char b[512], h[512];
-    int mbr = rd (fd, 0, b, sizeof b) && b[510] == 0x55 && b[511] == 0xaa;
-    for (unsigned sector = 512; sector <= 4096; sector *= 2) {
-        if (!rd (fd, sector, h, sizeof h) || memcmp (h, "EFI PART", 8)) continue;
-        add (list, count, sector, 8, "gpt", 1);
-        if (size >= 2ULL * sector && rd (fd, size - sector, h, sizeof h) && !memcmp (h, "EFI PART", 8))
-            add (list, count, size - sector, 8, "gpt", 1);
-        if (mbr) add (list, count, 0x1fe, 2, "PMBR", 1);
-        return;
-    }
-    if (!mbr || have_fs) return;
-    for (int i = 0; i < 4; i++) {
-        const unsigned char *e = b + 446 + 16 * i;
-        if ((e[0] & 0x7f) != 0) return;         /* a boot flag is 0x00 or 0x80 */
-    }
-    for (int i = 0; i < 4; i++) {
-        const unsigned char *e = b + 446 + 16 * i;
-        if (e[4] && bos_le32 (e + 12)) { add (list, count, 0x1fe, 2, "dos", 1); return; }
-    }
-}
-
-/* Signatures in libblkid's probing order. EVERY also returns the further
-   magic strings of one filesystem, which only erasing needs. */
-static int
-probe (int fd, unsigned long long size, struct wsig *list, int every)
+probe (int fd, unsigned long long size, struct wsig *list)
 {
     int count = 0;
-    int fat = probe_vfat (fd, list, &count, every);
-    probe_swap (fd, list, &count);
-    probe_xfs (fd, list, &count);
-    probe_ext (fd, list, &count);
-    probe_iso (fd, list, &count);
-    probe_ntfs (fd, list, &count);
-    probe_btrfs (fd, list, &count);
-    /* As libblkid, a 55AA sector 0 that is a FAT, exFAT or NTFS boot
-       sector is not a DOS partition table; other filesystems leave it be. */
-    int boot = fat;
-    for (int i = 0; i < count; i++)
-        if (!strcmp (list[i].type, "ntfs") || !strcmp (list[i].type, "exfat")) boot = 1;
-    probe_tables (fd, size, list, &count, boot);
+    blkid_probe pr = blkid_new_probe ();
+    if (!pr) return 0;
+    if (blkid_probe_set_device (pr, fd, 0, 0)) goto done;
+    blkid_probe_enable_partitions (pr, 1);
+    blkid_probe_set_partitions_flags (pr, BLKID_PARTS_MAGIC | BLKID_PARTS_FORCE_GPT);
+    blkid_probe_set_superblocks_flags (pr, BLKID_SUBLKS_DEFAULT | BLKID_SUBLKS_MAGIC);
+    while (count < WMAX && !blkid_do_probe (pr)) {
+        const char *type = bos_blkid_text (pr, "TYPE");
+        int pt = !*type;
+        if (pt) type = bos_blkid_text (pr, "PTTYPE");
+        const char *pos = bos_blkid_text (pr, pt ? "PTMAGIC_OFFSET" : "SBMAGIC_OFFSET");
+        size_t len;
+        const char *magic;
+        if (!*type || !*pos || blkid_probe_lookup_value (pr, pt ? "PTMAGIC" : "SBMAGIC", &magic, &len))
+            continue;
+        char *end;
+        unsigned long long off = strtoull (pos, &end, 10);
+        if (*end || off > size || !len || len > size - off) continue;
+        for (int i = 0; i < count; i++)
+            if (list[i].offset == off) goto done;
+        struct wsig *s = &list[count++];
+        s->offset = off;
+        s->len = len;
+        s->is_pt = pt;
+        s->nested = pt && !blkid_probe_is_wholedisk (pr);
+        snprintf (s->type, sizeof s->type, "%s", type);
+        snprintf (s->label, sizeof s->label, "%s", pt ? "" : bos_blkid_text (pr, "LABEL"));
+        snprintf (s->uuid, sizeof s->uuid, "%s", pt ? "" : bos_blkid_text (pr, "UUID"));
+        if (!blkid_probe_hide_range (pr, off, len))
+            blkid_probe_step_back (pr);
+    }
+done:
+    blkid_free_probe (pr);
     return count;
 }
 
@@ -295,8 +133,9 @@ print_table (const struct wrow *rows, int count, int headings, int parsable)
 static int
 erase (int fd, const char *dev, const struct wsig *s, int noact, int quiet)
 {
-    unsigned char magic[16], zero[16] = { 0 };
-    size_t len = s->len > sizeof magic ? sizeof magic : s->len;
+    unsigned char magic[4096], zero[4096] = { 0 };
+    size_t len = s->len;
+    if (len > sizeof magic) return -1;
     if (!rd (fd, s->offset, magic, len)) {
         builtin_error ("%s: failed to read signature: %s", dev, strerror (errno));
         return -1;
@@ -402,7 +241,7 @@ wipefs_builtin (WORD_LIST *list)
 
         struct wsig sigs[WMAX];
         if (!wipe) {
-            int found = probe (fd, size, sigs, 0);
+            int found = probe (fd, size, sigs);
             close (fd);
             if (nrows + found > maxrows) {
                 struct wrow *grown = realloc (rows, (size_t) (nrows + found + 16) * sizeof *rows);
@@ -418,7 +257,7 @@ wipefs_builtin (WORD_LIST *list)
             free (copy);
             continue;
         }
-        int count = probe (fd, size, sigs, !noact), reread = 0;
+        int count = probe (fd, size, sigs), reread = 0, ignored = 0;
         for (int k = 0; k < noffsets; k++) {
             int known = 0;
             for (int i = 0; i < count; i++) if (sigs[i].offset == offsets[k]) known = 1;
@@ -431,9 +270,16 @@ wipefs_builtin (WORD_LIST *list)
             int wanted = all;
             for (int k = 0; k < noffsets; k++) if (sigs[i].offset == offsets[k]) wanted = 1;
             if (!wanted) continue;
+            if (sigs[i].nested && !force) {
+                builtin_error ("%s: ignoring nested \"%s\" partition table on non-whole disk device",
+                               dev, sigs[i].type);
+                ignored = 1;
+                continue;
+            }
             if (erase (fd, dev, &sigs[i], noact, quiet) < 0) { rc = EXECUTION_FAILURE; break; }
             if (sigs[i].is_pt) reread = 1;
         }
+        if (ignored) builtin_error ("Use the --force option to force erase.");
         if (!noact) fsync (fd);
         if (reread && !noact && S_ISBLK (st.st_mode)) {
             errno = 0;

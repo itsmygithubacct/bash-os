@@ -32,6 +32,7 @@
 #include <unistd.h>
 
 #include "loadables.h"
+#include "blkid-tags.h"
 #include "bos-gnu-help.h"
 #include "file-mode-string.h"
 #include "gnu-longopt.h"
@@ -40,8 +41,6 @@
 #include "shim-prog-name.h"
 #include "table-filter.h"
 #include "text-table.h"
-#include "uuid-text.h"
-#include "byte-order.h"
 
 #define BLB_NAME_MAX    256
 #define BLB_LABEL_MAX   256
@@ -261,6 +260,22 @@ blb_classify (blb_dev *d)
         *p = (char) tolower ((unsigned char) *p);
 }
 
+static uint32_t
+blb_le32 (const unsigned char *p)
+{
+    return (uint32_t) p[0]
+         | ((uint32_t) p[1] << 8)
+         | ((uint32_t) p[2] << 16)
+         | ((uint32_t) p[3] << 24);
+}
+
+static uint64_t
+blb_le64 (const unsigned char *p)
+{
+    return (uint64_t) blb_le32 (p)
+         | ((uint64_t) blb_le32 (p + 4) << 32);
+}
+
 static void
 blb_trim (char *s)
 {
@@ -270,31 +285,12 @@ blb_trim (char *s)
 }
 
 static void
-blb_copy_fixed (char *dst, size_t dstlen, const unsigned char *src, size_t n)
+blb_uuid_gpt (char *out, const unsigned char *u)
 {
-    size_t i = 0;
-    if (dstlen == 0) return;
-    if (n + 1 > dstlen) n = dstlen - 1;
-    for (i = 0; i < n; i++) {
-        if (src[i] == 0) break;
-        dst[i] = (char) src[i];
-    }
-    dst[i] = '\0';
-    blb_trim (dst);
-}
-
-static void
-blb_serial4 (char *out, const unsigned char *u)
-{
-    snprintf (out, BLB_UUID_MAX, "%02X%02X-%02X%02X",
-              u[3], u[2], u[1], u[0]);
-}
-
-static void
-blb_serial8 (char *out, const unsigned char *u)
-{
-    snprintf (out, BLB_UUID_MAX, "%02X%02X%02X%02X%02X%02X%02X%02X",
-              u[7], u[6], u[5], u[4], u[3], u[2], u[1], u[0]);
+    snprintf (out, BLB_UUID_MAX,
+              "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+              u[3], u[2], u[1], u[0], u[5], u[4], u[7], u[6],
+              u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
 }
 
 static int
@@ -348,114 +344,6 @@ blb_read_probe (const char *path, unsigned char *buf)
     return total;
 }
 
-static void
-blb_probe_super (const char *name, blb_dev *d)
-{
-    static unsigned char buf[BLB_PROBE_LEN];
-    char path[BLB_PATH_MAX];
-
-    if (blb_join2 (path, sizeof path, blb_dev_root (), name) < 0)
-        return;
-    ssize_t n = blb_read_probe (path, buf);
-    if (n <= 0)
-        return;
-
-    if ((size_t) n >= 1024 + 0x100 && bos_le16 (buf + 1024 + 0x38) == 0xef53) {
-        const unsigned char *sb = buf + 1024;
-        uint32_t compat = bos_le32 (sb + 0x5c);
-        uint32_t incompat = bos_le32 (sb + 0x60);
-        uint32_t ro_compat = bos_le32 (sb + 0x64);
-        /* Journal-free ext4 still has features unsupported by ext3. */
-        const char *t = (incompat & 0x8) ? "jbd" :
-            ((incompat & ~0x16u) || (ro_compat & ~0x7u)) ? "ext4" :
-            (compat & 0x4) ? "ext3" : "ext2";
-        snprintf (d->fstype, sizeof d->fstype, "%s", t);
-        snprintf (d->fsver, sizeof d->fsver, "1.0");
-        bos_uuid_text (d->uuid, sb + 0x68);
-        blb_copy_fixed (d->label, sizeof d->label, sb + 0x78, 16);
-        return;
-    }
-    if ((size_t) n >= 128 && memcmp (buf, "XFSB", 4) == 0) {
-        snprintf (d->fstype, sizeof d->fstype, "xfs");
-        bos_uuid_text (d->uuid, buf + 32);
-        blb_copy_fixed (d->label, sizeof d->label, buf + 108, 12);
-        return;
-    }
-    if ((size_t) n >= 65536 + 72 && memcmp (buf + 65536 + 64, "_BHRfS_M", 8) == 0) {
-        snprintf (d->fstype, sizeof d->fstype, "btrfs");
-        bos_uuid_text (d->uuid, buf + 65536 + 32);
-        if ((size_t) n >= 65536 + 0x300)
-            blb_copy_fixed (d->label, sizeof d->label, buf + 65536 + 299, 256);
-        return;
-    }
-    if ((size_t) n >= 1024 + 512 && bos_le32 (buf + 1024) == 0xF2F52010u) {
-        const unsigned char *sb = buf + 1024;
-        snprintf (d->fstype, sizeof d->fstype, "f2fs");
-        bos_uuid_text (d->uuid, sb + 108);
-        size_t li = 0;
-        for (int i = 0; i < 64 && li + 1 < sizeof d->label; i++) {
-            unsigned char lo = sb[124 + i * 2];
-            unsigned char hi = sb[124 + i * 2 + 1];
-            if (lo == 0 && hi == 0) break;
-            if (hi != 0 || lo < 0x20 || lo > 0x7e) break;
-            d->label[li++] = (char) lo;
-        }
-        d->label[li] = '\0';
-        blb_trim (d->label);
-        return;
-    }
-    if ((size_t) n >= 512 && memcmp (buf + 3, "NTFS    ", 8) == 0
-        && buf[510] == 0x55 && buf[511] == 0xaa) {
-        snprintf (d->fstype, sizeof d->fstype, "ntfs");
-        blb_serial8 (d->uuid, buf + 72);
-        return;
-    }
-    if ((size_t) n >= 512 && memcmp (buf + 3, "EXFAT   ", 8) == 0
-        && buf[510] == 0x55 && buf[511] == 0xaa) {
-        snprintf (d->fstype, sizeof d->fstype, "exfat");
-        blb_serial4 (d->uuid, buf + 100);
-        return;
-    }
-    if ((size_t) n >= 512 && buf[510] == 0x55 && buf[511] == 0xaa) {
-        uint16_t bytes_per_sector = bos_le16 (buf + 11);
-        uint16_t reserved = bos_le16 (buf + 14);
-        if ((bytes_per_sector == 512 || bytes_per_sector == 1024
-             || bytes_per_sector == 2048 || bytes_per_sector == 4096)
-            && reserved != 0
-            && ((buf[66] == 0x29 && (memcmp (buf + 82, "FAT32   ", 8) == 0
-                                     || memcmp (buf + 82, "FAT     ", 8) == 0))
-                || buf[38] == 0x29)) {
-            snprintf (d->fstype, sizeof d->fstype, "vfat");
-            if (buf[66] == 0x29) {
-                blb_serial4 (d->uuid, buf + 67);
-                blb_copy_fixed (d->label, sizeof d->label, buf + 71, 11);
-                snprintf (d->fsver, sizeof d->fsver, "FAT32");
-            } else {
-                blb_serial4 (d->uuid, buf + 39);
-                blb_copy_fixed (d->label, sizeof d->label, buf + 43, 11);
-                snprintf (d->fsver, sizeof d->fsver, "FAT16");
-            }
-            if (strcmp (d->label, "NO NAME") == 0)
-                d->label[0] = '\0';
-            return;
-        }
-    }
-    static const size_t page_sizes[] = { 1024, 2048, 4096, 8192, 16384, 32768, 65536 };
-    for (size_t i = 0; i < sizeof page_sizes / sizeof page_sizes[0]; i++) {
-        size_t off = page_sizes[i];
-        if (off < 10 || off > (size_t) n) continue;
-        if (memcmp (buf + off - 10, "SWAPSPACE2", 10) == 0
-            || memcmp (buf + off - 10, "SWAP-SPACE", 10) == 0) {
-            snprintf (d->fstype, sizeof d->fstype, "swap");
-            if ((size_t) n >= 1052 + 16) {
-                bos_uuid_text (d->uuid, buf + 1036);
-                blb_copy_fixed (d->label, sizeof d->label, buf + 1052, 16);
-            }
-            return;
-        }
-    }
-}
-
 static int
 blb_read_partition_no (const char *name)
 {
@@ -485,9 +373,9 @@ blb_probe_part_gpt (blb_dev *d)
         return;
     if (memcmp (buf + 512, "EFI PART", 8) != 0)
         return;
-    uint64_t ents_lba = bos_le64 (buf + 512 + 72);
-    uint32_t nents = bos_le32 (buf + 512 + 80);
-    uint32_t entsz = bos_le32 (buf + 512 + 84);
+    uint64_t ents_lba = blb_le64 (buf + 512 + 72);
+    uint32_t nents = blb_le32 (buf + 512 + 80);
+    uint32_t entsz = blb_le32 (buf + 512 + 84);
     if (ents_lba == 0 || nents == 0 || entsz < 56 || entsz > 4096)
         return;
     if ((uint32_t) partno > nents)
@@ -498,7 +386,7 @@ blb_probe_part_gpt (blb_dev *d)
     const unsigned char *e = buf + off64;
     if (blb_guid_zero (e) || blb_guid_zero (e + 16))
         return;
-    bos_guid_text (d->partuuid, e + 16);
+    blb_uuid_gpt (d->partuuid, e + 16);
     if (entsz > 56)
         blb_copy_utf16le_ascii (d->partlabel, sizeof d->partlabel, e + 56, entsz - 56);
 }
@@ -901,6 +789,55 @@ lb_tidy (char *text)
 }
 
 static void
+lb_probe (node *v, int fixture)
+{
+    blb_dev *d = &v->d;
+    char path[BLB_PATH_MAX];
+    if (blb_join2 (path, sizeof path, blb_dev_root (), d->name) < 0)
+        return;
+    blkid_probe pr = blkid_new_probe_from_filename (path);
+    if (!pr) return;
+    blkid_probe_enable_partitions (pr, 1);
+    blkid_probe_set_partitions_flags (pr, BLKID_PARTS_ENTRY_DETAILS);
+    /* Direct probing in lsblk omits VERSION. Synthetic trees also stand
+       in for the udev database, which normally supplies FSVER. */
+    blkid_probe_set_superblocks_flags (pr, BLKID_SUBLKS_DEFAULT |
+                                       (fixture ? BLKID_SUBLKS_VERSION : 0));
+    if (!blkid_do_safeprobe (pr)) {
+        snprintf (d->fstype, sizeof d->fstype, "%s", bos_blkid_text (pr, "TYPE"));
+        snprintf (d->fsver, sizeof d->fsver, "%s", bos_blkid_text (pr, "VERSION"));
+        snprintf (d->label, sizeof d->label, "%s", bos_blkid_text (pr, "LABEL"));
+        snprintf (d->uuid, sizeof d->uuid, "%s", bos_blkid_text (pr, "UUID"));
+        snprintf (d->partlabel, sizeof d->partlabel, "%s", bos_blkid_text (pr, "PART_ENTRY_NAME"));
+        snprintf (d->partuuid, sizeof d->partuuid, "%s", bos_blkid_text (pr, "PART_ENTRY_UUID"));
+        static const struct { const char *tag, *prop; } fields[] = {
+            {"PTTYPE", "ID_PART_TABLE_TYPE"}, {"PTUUID", "ID_PART_TABLE_UUID"},
+            {"PART_ENTRY_SCHEME", "ID_PART_TABLE_TYPE"},
+            {"PART_ENTRY_TYPE", "ID_PART_ENTRY_TYPE"}, {"PART_ENTRY_FLAGS", "ID_PART_ENTRY_FLAGS"}
+        };
+        for (size_t i = 0; i < sizeof fields / sizeof fields[0]; i++) {
+            const char *value = bos_blkid_text (pr, fields[i].tag);
+            if (*value) lb_add_prop (v, fields[i].prop, value);
+        }
+    }
+    blkid_free_probe (pr);
+    if (fixture) {
+        /* Older synthetic trees contain just the ext magic, without a
+           complete superblock. Never infer a real device from that alone. */
+        if (!d->fstype[0]) {
+            unsigned char magic[2];
+            int fd = open (path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+            struct stat st;
+            if (fd >= 0 && !fstat (fd, &st) && S_ISREG (st.st_mode) && st.st_size < 2048 &&
+                pread (fd, magic, 2, 1080) == 2 && magic[0] == 0x53 && magic[1] == 0xef)
+                strcpy (d->fstype, "ext2");
+            if (fd >= 0) close (fd);
+        }
+        blb_probe_part_gpt (d);
+    }
+}
+
+static void
 lb_look (node *v)
 {
     char path[BLB_PATH_MAX], line[8192];
@@ -944,8 +881,7 @@ lb_look (node *v)
         fclose (f);
         v->told = 1;
     } else if (!blb_root && !lb.no_probe) {
-        blb_probe_super (v->d.name, &v->d);
-        blb_probe_part_gpt (&v->d);
+        lb_probe (v, elsewhere);
     }
 }
 

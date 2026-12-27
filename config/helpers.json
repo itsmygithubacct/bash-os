@@ -54,6 +54,8 @@
     "jq": {
       "libs": ["-ljq", "-lonig", "-lm"]
     },
+    "lsblk": { "libs": ["-lblkid"] },
+    "wipefs": { "libs": ["-lblkid"] },
     "blkid": {
       "libs": ["-lblkid"]
     },
