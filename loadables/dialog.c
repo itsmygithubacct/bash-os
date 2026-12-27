@@ -542,7 +542,7 @@ static void init_box(Box *b,int k,int n,char **a)
             }
         }
     } else if (k==PRG || k==PROGRAM || k==PROGRESS) {
-        FILE *f=k==PRG?popen(a[n-3],"r"):fdopen(dup(in),"r");
+        FILE *f=k==PRG?popen(a[n-3],"r"):fdopen(dup(STDIN_FILENO),"r");
         if (!f) failure("Cannot open input");
         b->value=read_text(f);
         if (k==PRG) pclose(f); else fclose(f);
@@ -1819,7 +1819,9 @@ static void dialog_main(int argc,char **argv)
     /* The pipe extension also allows a zero-second pause without input. */
     if (wt && tty<0 && n && EQ(a[0],"--pause")) line_mode=1;
     if (tty>=0 && !isatty(screen)) screen=tty;
-    if (tty>=0 && !isatty(in) && wt) in=tty;
+    /* A pipe feeds progress widgets. Navigation and confirmation still
+       come from the controlling terminal unless --input-fd overrides it. */
+    if (tty>=0 && !isatty(in)) in=tty;
     if (line_mode && S_ISFIFO(st.st_mode)) {
         struct pollfd pipe_input={.fd=in,.events=POLLIN};
         if (poll(&pipe_input,1,0)>0 && !(pipe_input.revents&POLLIN)) line_mode=0;
