@@ -20,6 +20,7 @@
     "yes": { "requires": ["coreutils"] },
     "addr2line": { "libs": ["-lz", "-lzstd"] },
     "objcopy": { "libs": ["-lz", "-lzstd"] },
+    "localedef": { "libs": ["-lz"] },
     "unzip": { "libs": ["-lz", "-lbz2"] },
     "funzip": { "libs": ["-lz", "-lbz2"] },
     "zipinfo": { "libs": ["-lz", "-lbz2"], "requires": ["unzip"] },

@@ -269,9 +269,70 @@ static int bind_name(const char *s, u32 r)
     return 0;
 }
 
+static u32 next_prime(u32);
+
+/* Resize before taking offsets into the tables. Category blocks keep their
+   relative positions and alignment. Both hash tables need new probe chains. */
+static void reserve_archive(size_t chars,unsigned records)
+{
+    if (field(NAMES+4)+1<ar.nn*3/4 && chars<=ar.ns-field(STRINGS+4) &&
+        records<=ar.nr-field(RECORDS+4) && field(SUMS+4)+records*COUNT<ar.nh*3/4)
+        return;
+    Archive old=ar;
+    u32 nn=next_prime(ar.nn*2), nh=next_prime(ar.nh*2);
+    size_t ns=ar.ns*2ULL+chars, nr=ar.nr*2ULL;
+    ns=(ns+3)&~(size_t)3;
+    size_t start=56+12ULL*nn+ns+108*nr+20ULL*nh;
+    size_t before=old.sums+20ULL*old.nh;
+    if (start>LIMIT || start<before) fail("locale archive too large");
+    size_t delta=(start-before+15)&~(size_t)15;
+    if (delta>LIMIT-old.file.n) fail("locale archive too large");
+    u32 header[]={MAGIC,field(4),56,0,nn,56+12*nn,0,ns,
+        56+12*nn+ns,field(RECORDS+4),nr,56+12*nn+ns+108*nr,field(SUMS+4),nh};
+    memset(&ar,0,sizeof(ar));
+    append(&ar.file,NULL,before+delta);
+    append(&ar.file,old.file.p+before,old.file.n-before);
+    for (int i=0;i<14;i++) setfield(i*4,header[i]);
+    if (!valid_archive()) fail("invalid resized archive");
+    for (u32 i=0;i<header[9];i++) {
+        u32 r=ar.records+108*i;
+        memcpy(AT(r),old.file.p+old.records+108*i,108);
+        for (int j=0;j<COUNT;j++) {
+            u32 k=r+4+8*j;
+            if (field(k)) setfield(k,field(k)+delta);
+        }
+    }
+    for (u32 i=0;i<old.nn;i++) {
+        byte *entry=old.file.p+old.names+12*i;
+        u32 r=get32(entry+8);
+        if (!r) continue;
+        u32 e=lookup((char *)old.file.p+get32(entry+4),1);
+        setfield(e+8,ar.records+(r-old.records));
+    }
+    for (u32 i=0;i<old.nh;i++) {
+        byte *sum=old.file.p+old.sums+20*i;
+        u32 off=get32(sum+16);
+        if (!off) continue;
+        u32 h=hash_bytes(sum,16), k=h%nh;
+        while (field(ar.sums+20*k+16)) k=(k+1+h%(nh-2))%nh;
+        memcpy(AT(ar.sums+20*k),sum,16);
+        setfield(ar.sums+20*k+16,off+delta);
+    }
+    free(old.file.p);
+}
+
+static void bind_alias(const char *s,u32 *r)
+{
+    u32 offset=*r-ar.records;
+    reserve_archive(strlen(s)+1,0);
+    *r=ar.records+offset;
+    bind_name(s,*r);
+}
+
 static int add_locale(const char *raw, Buffer *data)
 {
     char *name = normalize(raw);
+    reserve_archive(strlen(name)+1,1);
     u32 used = field(RECORDS+4), r = ar.records + 108*used;
     u32 e = lookup(name,0), old = e ? field(e+8) : 0;
     if (old && replace_mode && field(old)<=1) r=old;
@@ -314,7 +375,7 @@ static int add_locale(const char *raw, Buffer *data)
             char *alias = normalize(full);
             u32 prior=lookup(alias,0);
             if (prior && field(prior+8)==r && replace_mode) setfield(r,0);
-            bind_name(alias,r);
+            bind_alias(alias,&r);
             free(ext); free(tmp); free(full); free(alias);
         }
     }
@@ -329,7 +390,7 @@ static int add_locale(const char *raw, Buffer *data)
         while (fgets(line,sizeof(line),f))
             if (sscanf(line,"%1023s%1023s",a,b)==2 && *a!='#') {
                 char *target=normalize(b);
-                if (!strcmp(target,name)) bind_name(a,r);
+                if (!strcmp(target,name)) bind_alias(a,&r);
                 free(target);
             }
         fclose(f);
@@ -492,8 +553,7 @@ static const u32 magic[COUNT] = {
 };
 static const int counts[COUNT] = {86,6,159,19,46,5,0,3,7,13,5,2,16};
 static const char *codeset;
-static int german;
-static int latin1;
+static int warn_ascii=1, warn_currency=1;
 static int utf8, warning, errors;
 static void word32(Buffer *b, u32 v)
 {
@@ -501,52 +561,13 @@ static void word32(Buffer *b, u32 v)
     append(b,&v,4);
 }
 static void octet(Buffer *b, byte v) { append(b,&v,1); }
-/* Keep locale source strings in UTF-8 for the wide fields. For narrow
-   strings try each replacement in the compiled LC_CTYPE repertoire. */
-static Buffer *conversion;
-static u32 decode(const char **s);
-static void encoded_char(Buffer *b, u32 c)
-{
-    u32 limit=latin1 ? 255 : 127;
-    if (c<=limit) { octet(b,c); return; }
-    Buffer *t=conversion;
-    if (t && t->n>=276) {
-        u32 left=0, index=get32(t->p+8+62*4), from=get32(t->p+8+63*4);
-        u32 targets=get32(t->p+8+64*4), to=get32(t->p+8+65*4);
-        u32 end=get32(t->p+8+66*4);
-        if (index<=from && from<=targets && targets<=to && to<=end && end<=t->n &&
-            (targets-from)>=2*(from-index) && (to-targets)>=from-index) {
-            u32 right=(from-index)/4;
-            while (left<right) {
-                u32 mid=(left+right)/2;
-                u32 key=get32(t->p+from+8*mid);
-                if (key>c) right=mid;
-                else if (key<c) left=mid+1;
-                else {
-                    size_t off=to+4ULL*get32(t->p+targets+4*mid);
-                    while (off+4<=end && get32(t->p+off)) {
-                        size_t first=off;
-                        int ok=1;
-                        while (off+4<=end && get32(t->p+off)) {
-                            if (get32(t->p+off)>limit) ok=0;
-                            off+=4;
-                        }
-                        if (ok) {
-                            for (;first<off;first+=4) octet(b,get32(t->p+first));
-                            return;
-                        }
-                        off+=4;
-                    }
-                    break;
-                }
-            }
-        }
-    }
-    octet(b,'?');
-}
+#include "localedef-data.h"
+
+static void encoded_char(Buffer *b,u32 c);
+static int converting;
 static void string_field(Buffer *b, const char *s)
 {
-    if (utf8 || !conversion) { append(b,s,strlen(s)+1); return; }
+    if (utf8 || !converting) { append(b,s,strlen(s)+1); return; }
     while (*s) encoded_char(b,decode(&s));
     octet(b,0);
 }
@@ -559,188 +580,19 @@ static void start_category(Buffer *b, int cat, int n)
     append(b,NULL,4*n);
 }
 
-static void trie(Buffer *b, int shift, int present)
+static void make_collate(Buffer *b,int simple)
 {
-    int n = 1 << (16-shift);
-    word32(b,16);
-    word32(b,present);
-    word32(b,shift);
-    word32(b,n-1);
-    word32(b,shift == 9 ? 15 : (1u<<shift)-1);
-    if (present) {
-        word32(b,24);
-        word32(b,24+4*n);
-        if (shift==6) word32(b,24+4*n+256);
-        append(b,NULL,4*(n-(shift==6?2:1)));
-    }
-}
-
-/* Four collation passes for the ASCII subset of the international order.
-   Control characters precede whitespace, then punctuation, currency,
-   digits, lowercase and uppercase. The byte weights exclude NUL. */
-static void ascii_collate(Buffer *b)
-{
-    byte rank[128]={0};
-    int next=0;
-    for (int c=0;c<32;c++) if (c<9 || c>13) rank[c]=next++;
-    rank[127]=next++;
-    for (int c=9;c<=13;c++) rank[c]=next++;
-    for (int c=32;c<127;c++) if (!isalnum(c) && c!='$') rank[c]=next++;
-    rank['$']=next++;
-    for (int c='0';c<='9';c++) rank[c]=next++;
-    for (int c='a';c<='z';c++) rank[c]=next++;
-    for (int c='A';c<='Z';c++) rank[c]=next++;
-    Buffer bytes={0}, wide_weights={0};
-    u32 mb[256]={0}, wc[128]={0};
-    for (int c=0;c<128;c++) {
-        int alpha=isalpha(c)!=0;
-        int primary=c=='$' ? 2 : isdigit(c) ? c-'0'+3 : alpha ? tolower(c)-'a'+13 : 0;
-        int rule=alpha ? 1<<24 : 0;
-        mb[c]=rule+bytes.n;
-        wc[c]=rule+wide_weights.n/4;
-        int weights[]={primary,primary ? 2 : 0,primary ? (isupper(c)?3:2) : 0,rank[c]+2};
-        int offsets[]={3,2,0,40};
-        for (int k=0;k<4;k++) {
-            int w=weights[k];
-            word32(&wide_weights,w!=0);
-            if (w) word32(&wide_weights,w+offsets[k]);
-            if (!c) continue;
-            octet(&bytes,w>=128 ? 2 : w!=0);
-            if (w>=128) octet(&bytes,194);
-            if (w) octet(&bytes,w);
-        }
-    }
-    pad(&bytes,4);
     start_category(b,3,19);
     for (int i=0;i<19;i++) {
         mark(b,i);
-        switch (i) {
-        case 0: word32(b,4); break;
-        case 1: append(b,"\1\2\1\5\1\1\1\5",8); break;
-        case 2: for (int c=0;c<256;c++) word32(b,mb[c]); break;
-        case 3: append(b,bytes.p,bytes.n); break;
-        case 4: case 5: case 11: case 12: word32(b,0); break;
-        case 9: case 17:
-            trie(b,6,1);
-            for (int c=0;c<128;c++) word32(b,i==9 ? wc[c] : rank[c]);
-            break;
-        case 10: append(b,wide_weights.p,wide_weights.n); break;
-        case 13: word32(b,1); break;
-        case 14: append(b,NULL,8); break;
-        case 16: append(b,rank,128); append(b,NULL,128); break;
-        case 18: string_field(b,codeset); break;
-        }
-    }
-}
-
-static void make_collate(Buffer *b, int posix, int simple)
-{
-    start_category(b,3,19);
-    for (int i = 0; i < 19; i++) {
-        mark(b,i);
-        if (i==0 || i==13) word32(b,posix);
-        else if (i==16 && (simple || posix)) {
-            for (int c=0;c<256;c++) octet(b,simple || c<128 ? c : 0);
-        } else if (i==17 && simple) {
-            const int head[] = {8,1,8,0,255,24,28};
+        if (i==0 || i==13) word32(b,0);
+        else if (simple && i==16) {
+            for (int c=0;c<256;c++) octet(b,c);
+        } else if (simple && i==17) {
+            const int head[]={8,1,8,0,255,24,28};
             for (int j=0;j<7;j++) word32(b,head[j]);
             for (int c=0;c<256;c++) word32(b,c);
-        } else if (i==18 && (simple || posix)) string_field(b,codeset);
-        else if (posix) switch (i) {
-        case 1: octet(b,1); pad(b,4); break;
-        case 2:
-            for (int c=0;c<256;c++) word32(b,c==127 ? 253 : c && c<128 ? 2*c-2 : 0);
-            break;
-        case 3:
-            for (int c=3;c<130;c++) {
-                octet(b,c<128 ? 1 : 2);
-                if (c>=128) octet(b,194);
-                octet(b,c);
-            }
-            break;
-        case 4: case 5: case 11: case 12: word32(b,0); break;
-        case 9: case 17:
-            trie(b,6,1);
-            for (int c=0;c<128;c++) word32(b,i==9 ? 2*c : c);
-            break;
-        case 10:
-            for (int c=0;c<128;c++) { word32(b,1); word32(b,c+2); }
-            break;
-        case 14: append(b,NULL,8); break;
-        }
-    }
-}
-
-static void make_width(Buffer *b, const u32 *classes)
-{
-    trie(b,7,1);
-    octet(b,0);
-    for (int c=1;c<128;c++) octet(b,classes[c] & 64 ? 1 : 255);
-}
-
-static void make_ctype(Buffer *b, int posix)
-{
-    u32 classes[256] = {0}, bits[12][8] = {{0}};
-    for (int c=0;c<128;c++) {
-        int upper = c>='A' && c<='Z', lower = c>='a' && c<='z';
-        int digit = c>='0' && c<='9', alnum = upper || lower || digit;
-        int print = posix ? (c>=32 && c<127) : alnum || c==32;
-        int flags[] = { upper,lower,upper||lower,digit,
-            digit||(upper&&c<='F')||(lower&&c<='f'),c==32||(c>=9&&c<=13),
-            print,print&&c!=32,c==9||c==32,posix&&(c<32||c==127),
-            print&&c!=32&&!alnum,alnum };
-        for (int j=0;j<12;j++) if (flags[j]) {
-            classes[c] |= 1u<<j;
-            bits[j][c/32] |= 1u<<(c%32);
-        }
-    }
-    start_category(b,0,86);
-    for (int i=0;i<86;i++) {
-        mark(b,i);
-        if (i==0 || i==5) {
-            append(b,NULL,i==0?256:0);
-            for (int c=0;c<256;c++) {
-                if (i==5) append(b,NULL,2);
-                octet(b,classes[c]>>8); octet(b,classes[c]);
-            }
-        } else if (i==1 || i==3 || i==15 || i==16) {
-            for (int j=i<5?-128:0;j<256;j++) {
-                int c = j==-1 ? -1 : (byte)j;
-                if ((i==1||i==15) && c>='a'&&c<='z') c-=32;
-                if ((i==3||i==16) && c>='A'&&c<='Z') c+=32;
-                word32(b,c);
-            }
-        } else if (i==10) {
-            static const char names[]="upper\0lower\0alpha\0digit\0xdigit\0space\0print\0graph\0blank\0cntrl\0punct\0alnum\0";
-            append(b,names,sizeof(names)); pad(b,4);
-        } else if (i==11) {
-            append(b,"toupper\0tolower\0",17); pad(b,4);
-        } else if (i==12) make_width(b,classes);
-        else if (i==13) word32(b,utf8 ? 6 : 1);
-        else if (i==14) { string_field(b,codeset); pad(b,4); }
-        else if (i==17 || i==18) word32(b,i==17?72:84);
-        else if (i==19 || i==30) word32(b,i==19 || posix);
-        else if ((i>=20 && i<30) || (i>=41 && i<51)) {
-            octet(b,'0'+(i>=41 ? i-41 : i-20)); octet(b,0);
-        } else if ((posix && i>=31 && i<41) || (i>=51 && i<61))
-            word32(b,'0'+(i>=51 ? i-51 : i-31));
-        else if (i==61 || i==66 || i==68 || i==70 || i==71) word32(b,0);
-        else if (i>=72 && i<=83) {
-            int k = i-72, present = posix || (k!=9 && k!=10);
-            trie(b,9,present);
-            if (present) {
-                for (int j=0;j<8;j++) word32(b,bits[k][j]);
-                append(b,NULL,32);
-            }
-        } else if (i>=84) {
-            trie(b,7,1);
-            for (int c=0;c<128;c++) {
-                int first = i==84?'a':'A';
-                word32(b,c>=first && c<first+26 ? (i==84?-32:32) : 0);
-            }
-        }
-        if (i>=71 && i<83)
-            for (int j=0;j<8;j++) word32(b,bits[i-71][j]);
+        } else if (simple && i==18) string_field(b,codeset);
     }
 }
 
@@ -757,6 +609,34 @@ static u32 decode(const char **s)
     return c;
 }
 
+#include "localedef-ctype.h"
+#include "localedef-collate.h"
+
+static void encoded_char(Buffer *b,u32 c)
+{
+    if (c<UNICODE_COUNT && repertoire[c].n) {
+        append(b,repertoire[c].mb,repertoire[c].n);
+        return;
+    }
+    if (c<UNICODE_COUNT && ct.trans && ct.trans[c]) {
+        Buffer a=ct.trans[c]->alternatives;
+        for (size_t i=0;i+4<=a.n;) {
+            size_t before=b->n;
+            int valid=1;
+            while (i+4<=a.n && get32(a.p+i)) {
+                u32 v=get32(a.p+i);
+                if (v>=UNICODE_COUNT || !repertoire[v].n) valid=0;
+                else append(b,repertoire[v].mb,repertoire[v].n);
+                i+=4;
+            }
+            if (valid && i+4<a.n) return;
+            b->n=before;
+            i+=4;
+        }
+    }
+    octet(b,'?');
+}
+
 static void wide(Buffer *b, const char *s)
 {
     while (*s) word32(b,decode(&s));
@@ -765,7 +645,6 @@ static void wide(Buffer *b, const char *s)
 
 typedef struct {
     int seen;
-    const char *copy;
     const char *values[160];
 } Section;
 static Section sections[COUNT];
@@ -784,19 +663,55 @@ static const char *const calendar[] = {
     "%H:%M:%S","%I:%M:%S %p"
 };
 
-static void time_field(Buffer *b, int i, int complete)
+static Buffer era_names;
+static const char *alternative_digits[100];
+static void era_date(Buffer *b,const char *s)
+{
+    if (!strcmp(s,"+*") || !strcmp(s,"-*")) {
+        for (int j=0;j<3;j++) word32(b,*s=='+' ? INT32_MAX:0x80000000u);
+        return;
+    }
+    int year=0,month=0,day=0;
+    if (sscanf(s,"%d/%d/%d",&year,&month,&day)!=3) errors=1;
+    word32(b,(u32)year+(year<0)-1900);
+    word32(b,(u32)month-1);
+    word32(b,day);
+}
+
+static void emit_eras(Buffer *b,int packed)
+{
+    for (size_t j=0;j<era_names.n/sizeof(char *);j++) {
+        const char *s=((char **)era_names.p)[j];
+        if (!packed) { string_field(b,s); continue; }
+        char *parts=join(s,""), *p=parts, *v[5];
+        for (int k=0;k<5;k++) v[k]=strsep(&p,":");
+        if (!p) { free(parts); continue; }
+        word32(b,*v[0]); word32(b,atoi(v[1]));
+        era_date(b,v[2]); era_date(b,v[3]);
+        string_field(b,v[4]); string_field(b,p); pad(b,4);
+        wide(b,v[4]); wide(b,p);
+        free(parts);
+    }
+}
+
+static void time_field(Buffer *b, int i)
 {
     const char *date = value(2,108,"%a %b %e %H:%M:%S %Z %Y");
     if (i<44) string_field(b,value(2,i,calendar[i]));
-    else if (i==44 || i==51) return;
-    else if (i==47 || i==98) append(b,NULL,i==47?100:400);
-    else if (i==50) word32(b,0);
+    else if (i==44 || i==51) emit_eras(b,i==51);
+    else if (i==47 || i==98) {
+        for (int j=0;j<100;j++) {
+            const char *s=alternative_digits[j] ? alternative_digits[j] : "";
+            if (i==47) string_field(b,s); else wide(b,s);
+        }
+    }
+    else if (i==50) word32(b,era_names.n/sizeof(char *));
     else if (i>=52 && i<=95) {
         int k = i-52;
-        wide(b,value(2,k,complete || k==43 ? calendar[k] : ""));
-    } else if (i>=96 && i<=100) wide(b,"");
+        wide(b,value(2,k,k==43 ? calendar[k] : ""));
+    } else if (i>=96 && i<=100) wide(b,value(2,i-51,""));
     else if (i==101) { octet(b,7); pad(b,4); }
-    else if (i==102) word32(b,19971130);
+    else if (i==102) word32(b,atoi(value(2,102,"19971130")));
     else if (i>=103 && i<=106) {
         const int defaults[] = {7,1,2,1};
         octet(b,sections[2].values[i] ? atoi(sections[2].values[i]) : defaults[i-103]);
@@ -805,7 +720,7 @@ static void time_field(Buffer *b, int i, int complete)
     else if (i==110) string_field(b,codeset);
     else if (i>=111) {
         int k = (i-111)%12 + (i<135 ? 26 : 14);
-        const char *v = value(2,k,complete ? calendar[k] : "");
+        const char *v = value(2,(i<135?111:135)+(i-111)%12,value(2,k,""));
         if ((i-111)%24>=12) wide(b,v);
         else string_field(b,v);
     } else string_field(b,value(2,i,""));
@@ -828,7 +743,7 @@ static void grouping(Buffer *b, const char *s)
     octet(b,0);
 }
 
-static void money_field(Buffer *b, int i, int posix)
+static void money_field(Buffer *b, int i)
 {
     const char *v = value(4,i,NULL);
     if (i==15) {
@@ -844,7 +759,7 @@ static void money_field(Buffer *b, int i, int posix)
     }
     if (i==4) {
         if (v) grouping(b,v);
-        else octet(b,posix ? 0 : 127);
+        else octet(b,127);
     }
     else if (i<7 || i==15 || i==22 || i==23)
         string_field(b,v ? v : i==2 ? "." : i==15 ? "-" : "");
@@ -861,17 +776,13 @@ static void money_field(Buffer *b, int i, int posix)
 
 static void make_category(Buffer *b, int cat)
 {
-    const char *copy = sections[cat].copy;
-    int posix = copy && !strcmp(copy,"POSIX");
-    if (cat==0) { make_ctype(b,posix); return; }
-    if (cat==3) { make_collate(b,posix,copy && !strcmp(copy,"C")); return; }
     int n = counts[cat];
     start_category(b,cat,n);
     for (int i=0;i<n;i++) {
         if ((cat==1 && i==3) || (cat==2 && (i==50||i==109||i==123||i==147)) ||
             (cat==4 && i==38) || (cat==9 && i==6)) pad(b,4);
         mark(b,i);
-        if (cat==2) { time_field(b,i,posix); continue; }
+        if (cat==2) { time_field(b,i); continue; }
         if (i==n-1) { string_field(b,codeset); continue; }
         const char *v = value(cat,i,NULL), *def = "";
         switch (cat) {
@@ -883,9 +794,9 @@ static void make_category(Buffer *b, int cat)
             }
             if (!i) def = ".";
             break;
-        case 4: money_field(b,i,posix); continue;
+        case 4: money_field(b,i); continue;
         case 5:
-            def = !i ? "^[yY]" : i==1 ? "^[nN]" : !posix ? "" : i==2 ? "Yes" : "No";
+            def = !i ? "^[yY]" : i==1 ? "^[nN]" : "";
             break;
         case 7: word32(b,v ? atoi(v) : i ? 210 : 297); continue;
         case 8: if (!i) def = "%p%t%g%t%m%t%f"; break;
@@ -893,6 +804,7 @@ static void make_category(Buffer *b, int cat)
             if (!i) def = "%a%N%f%N%d%N%b%N%s %h %e %r%N%C-%z %T%N%c%N";
             if (i==3) def = "  ";
             if (i==4) def = "   ";
+            if (i==11) def=value(9,10,"");
             if (i==6) { word32(b,v ? atoi(v) : 0); continue; }
             break;
         case 10: if (!i) def = "+%c %a%t%l"; break;
@@ -906,398 +818,6 @@ static void make_category(Buffer *b, int cat)
         }
         string_field(b,v ? v : def);
     }
-}
-
-/* Reuse installed compiled Unicode data, including the weight and
-   transliteration tables. These are data files, never executable helpers. */
-static Buffer c_data[COUNT], us_data[COUNT];
-static int installed_us(void)
-{
-    int fd = open("/usr/lib/locale/locale-archive",O_RDONLY);
-    if (fd < 0) return 0;
-    int saved = big, ok = 0;
-    big = 0;
-    if (!read_data(fd,&ar.file,LIMIT) && valid_archive()) {
-        u32 e = lookup("en_US.utf8",0);
-        if (e && field(e+8)) {
-            u32 r = field(e+8);
-            EACH(i) append(&us_data[i],AT(field(r+4+8*i)),field(r+8+8*i));
-            ok = 1;
-        }
-    }
-    free(ar.file.p);
-    memset(&ar,0,sizeof(ar));
-    close(fd);
-    big = saved;
-    return ok;
-}
-
-static u32 little(const byte *p)
-{
-    return (u32)p[0] | ((u32)p[1]<<8) | ((u32)p[2]<<16) | ((u32)p[3]<<24);
-}
-
-/* Project Unicode weights onto the Latin-1 repertoire. The two L + middle
-   dot contractions survive. Each pass uses the ranks of the retained
-   weights, in reverse pass order for wide characters. */
-typedef struct {
-    u32 weight[4][8], n[4], rule;
-} Element;
-
-static int weight_cmp(const void *a,const void *b)
-{
-    u32 x=*(const u32 *)a, y=*(const u32 *)b;
-    return (x>y)-(x<y);
-}
-
-static int latin_collate(Buffer *b, Buffer src)
-{
-    if (src.n<84 || little(src.p+4)!=19) return 0;
-    u32 offsets[20];
-    for (int i=0;i<20;i++) {
-        offsets[i]=i==19 ? src.n : little(src.p+8+4*i);
-        if (offsets[i]>src.n || (i && offsets[i]<offsets[i-1])) return 0;
-    }
-    const byte *table=src.p+offsets[9], *weights=src.p+offsets[10], *extra=src.p+offsets[11];
-    u32 nt=offsets[10]-offsets[9], nw=(offsets[11]-offsets[10])/4, ne=(offsets[12]-offsets[11])/4;
-    if (nt<24 || little(table+20)>nt-16) return 0;
-    Element *els=calloc(258,sizeof(Element));
-    u32 ranks[4][2064], count[4]={0}, base[4];
-    if (!els) fail("out of memory");
-    for (int i=0;i<258;i++) {
-        int c=i<256 ? i : i==256 ? 'l' : 'L';
-        u32 block=little(table+little(table+20)+4*(c/64));
-        if (nt<256 || block>nt-256) return 0;
-        u32 index=little(table+block+4*(c%64));
-        if (index>>31) {
-            u32 k=-index;
-            while (1) {
-                if (k+1>=ne) return 0;
-                u32 n=little(extra+4*k+4);
-                if (n>ne-k-2) return 0;
-                if (!n || (i>=256 && n==1 && little(extra+4*k+8)==183)) break;
-                k+=n+2;
-            }
-            index=little(extra+4*k);
-        }
-        els[i].rule=index&0xff000000;
-        u32 pos=index&0xffffff;
-        for (int k=0;k<4;k++) {
-            if (pos>=nw) return 0;
-            u32 n=els[i].n[k]=little(weights+4*pos++);
-            if (n>8 || n>nw-pos) return 0;
-            for (u32 j=0;j<n;j++) {
-                u32 w=little(weights+4*pos++);
-                ranks[k][count[k]++]=w;
-                els[i].weight[k][j]=w;
-            }
-        }
-    }
-    for (int k=0;k<4;k++) {
-        qsort(ranks[k],count[k],4,weight_cmp);
-        u32 n=0;
-        for (u32 j=0;j<count[k];j++)
-            if (!n || ranks[k][n-1]!=ranks[k][j]) ranks[k][n++]=ranks[k][j];
-        count[k]=n;
-    }
-    base[2]=2; base[1]=base[2]+count[2]; base[0]=base[1]+count[1]; base[3]=base[0]+count[0];
-    Buffer fields[19]={{0}};
-    word32(fields,4);
-    append(fields+1,"\1\2\1\5\1\1\1\5",8);
-    word32(fields+4,0); word32(fields+5,0);
-    word32(fields+11,0); word32(fields+12,0);
-    u32 seq[258];
-    for (int i=0;i<258;i++) {
-        if (!els[i].n[3]) return 0;
-        for (int k=0;k<4;k++) for (u32 j=0;j<els[i].n[k];j++) {
-            u32 *w=&els[i].weight[k][j];
-            u32 *r=bsearch(w,ranks[k],count[k],4,weight_cmp);
-            if (!r) return 0;
-            *w=r-ranks[k];
-        }
-        seq[i]=els[i].weight[3][0];
-    }
-    for (int pass=0;pass<2;pass++) {
-        Buffer *idx=fields+(pass?9:2), *data=fields+(pass?10:3), *ex=fields+(pass?11:4);
-        if (pass) {
-            trie(idx,6,1);
-            put32(idx->p+32,4632);
-            put32(idx->p+36,4888);
-        }
-        for (int c=0;c<256;c++) {
-            int pair=c=='L'||c=='l';
-            if (pair) word32(idx,-(ex->n/(pass?4:1)));
-            for (int p=pair;p>=0;p--) {
-                int i=p ? (c=='L'?257:256) : c;
-                Element *e=els+i;
-                word32(pair?ex:idx,e->rule+data->n/(pass?4:1));
-                if (pair) {
-                    if (pass) { word32(ex,p); if (p) word32(ex,183); }
-                    else { octet(ex,p); if (p) octet(ex,183); pad(ex,4); }
-                }
-                if (!pass && !i) continue;
-                for (int k=0;k<4;k++) {
-                    size_t len=data->n;
-                    if (pass) word32(data,e->n[k]);
-                    else octet(data,0);
-                    for (u32 j=0;j<e->n[k];j++) {
-                        u32 w=e->weight[k][j];
-                        if (pass) word32(data,w+base[k]);
-                        else {
-                            w+=2;
-                            if (w>=128) { octet(data,192|(w>>6)); w=128|(w&63); }
-                            octet(data,w);
-                        }
-                    }
-                    if (!pass) data->p[len]=data->n-len-1;
-                }
-            }
-        }
-        pad(data,4);
-    }
-    word32(fields+13,5);
-    append(fields+14,NULL,40);
-    for (int j=0;j<2;j++) {
-        Buffer *names=fields+15;
-        u32 hash=j ? 0x5ef7de47 : 0x5effde47;
-        put32(fields[14].p+8*(hash%5),hash);
-        put32(fields[14].p+8*(hash%5)+4,names->n);
-        octet(names,10); append(names,j?"U004C_00B7":"U006C_00B7",10);
-        octet(names,2); octet(names,j?'L':'l'); octet(names,183); pad(names,4);
-        word32(names,0); word32(names,2); word32(names,j?'L':'l');
-        word32(names,183); word32(names,seq[256+j]);
-    }
-    trie(fields+17,6,1);
-    put32(fields[17].p+32,4632); put32(fields[17].p+36,4888);
-    for (int c=0;c<256;c++) {
-        octet(fields+16,seq[c]-(seq[c]>seq[256])-(seq[c]>seq[257]));
-        word32(fields+17,seq[c]);
-    }
-    string_field(fields+18,codeset);
-    start_category(b,3,19);
-    for (int i=0;i<19;i++) {
-        mark(b,i);
-        append(b,fields[i].p,fields[i].n);
-        free(fields[i].p);
-    }
-    return 1;
-}
-
-static void copy_numbers(Buffer *b, const byte *s, size_t n)
-{
-    for (size_t j=0;j+4<=n;j+=4) word32(b,little(s+j));
-}
-
-static int numeric_field(int cat, int i)
-{
-    switch (cat) {
-    case 0: return i==1 || i==3 || i==13 || (i>=15 && i<=19) ||
-                   (i>=30 && i<=40) || i>=51;
-    case 1: return i==3 || i==4;
-    case 2: return (i>=50 && i<=100) || i==102 || i==109 || (i>=123&&i<135) || i>=147;
-    case 3: return i!=16 && i!=18 && i!=1 && i!=3;
-    case 4: return i>=38 && i<45;
-    case 7: return i<2;
-    case 9: return i==6;
-    default: return 0;
-    }
-}
-
-/* A quoted transliteration alternative must be encodable in the target
-   charmap. A single symbolic code point can be kept as a wide character. */
-static byte *quoted_targets(void)
-{
-    byte *flags=calloc(0x110000,1);
-    if (!flags) fail("out of memory");
-    DIR *dir=opendir("/usr/share/i18n/locales");
-    if (!dir) return flags;
-    struct dirent *ent;
-    while ((ent=readdir(dir))) {
-        if (strncmp(ent->d_name,"translit_",9)) continue;
-        int fd=openat(dirfd(dir),ent->d_name,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
-        if (fd<0) continue;
-        FILE *f=fdopen(fd,"r");
-        if (!f) { close(fd); continue; }
-        char line[4096];
-        while (fgets(line,sizeof(line),f)) {
-            unsigned c;
-            int pos=0;
-            if (sscanf(line," <U%x> %n",&c,&pos)!=1 || !pos || c>=0x110000) continue;
-            char *p=line+pos;
-            byte quoted=0;
-            for (int j=0;j<8;j++) {
-                p+=strspn(p," \t");
-                if (*p=='"') quoted|=1<<j;
-                p=strchr(p,';');
-                if (!p) break;
-                p++;
-            }
-            flags[c]=quoted;
-        }
-        fclose(f);
-    }
-    closedir(dir);
-    return flags;
-}
-
-static int transliterations(Buffer *dest, Buffer src)
-{
-    u32 from=little(src.p+8+4*63), index=little(src.p+8+4*64);
-    u32 to=little(src.p+8+4*65), end=little(src.p+8+4*66);
-    if (from>index || index>to || to>end || end>src.n ||
-        (to-index)%4 || (end-to)%4 || (to-index)*2>index-from) return 0;
-    Buffer targets={0};
-    byte *quoted=utf8 ? NULL : quoted_targets();
-    for (u32 j=index;j<to;j+=4) {
-        u32 code=little(src.p+from+(j-index)*2);
-        u32 start=little(src.p+j), stop=j+4==to ? (end-to)/4 : little(src.p+j+4);
-        if (stop<start || stop>(end-to)/4) return 0;
-        word32(dest,targets.n/4);
-        if (german && (code==196 || code==197 || code==214 || code==220 ||
-                       code==228 || code==229 || code==246 || code==252)) {
-            u32 base=code&~32u;
-            int lower=code&32, ring=base==197;
-            int first=(base==220 ? 'U' : base==214 ? 'O' : 'A')+lower;
-            if (utf8) { word32(&targets,first); word32(&targets,ring?778:776); word32(&targets,0); }
-            word32(&targets,first); word32(&targets,(ring?'A':'E')+lower);
-            word32(&targets,0); word32(&targets,0);
-            continue;
-        }
-        if (german && code>=8220 && code<=8223) {
-            word32(&targets,code==8220||code==8223 ? 171:187);
-            word32(&targets,0);
-        }
-        const byte *base=src.p+to;
-        if (quoted && code<0x110000 && quoted[code]) {
-            u32 x=start, mask=quoted[code];
-            while (x<stop) {
-                int ok=1;
-                u32 k=x;
-                while (k<stop && little(base+4*k)) {
-                    if ((mask&1) && little(base+4*k)>(latin1 ? 255 : 127)) ok=0;
-                    k++;
-                }
-                if (k<stop) k++;
-                if (ok) copy_numbers(&targets,base+4*x,(k-x)*4);
-                x=k;
-                mask>>=1;
-            }
-        } else copy_numbers(&targets,base+4*start,(stop-start)*4);
-    }
-    mark(dest,65);
-    append(dest,targets.p,targets.n);
-    free(targets.p);
-    free(quoted);
-    return 1;
-}
-
-static int import_category(Buffer *dest, Buffer src, int cat)
-{
-    if (src.n<8 || little(src.p)!=magic[cat]) return 0;
-    u32 n = little(src.p+4);
-    if (n<2 || n>256 || src.n<8+4*n) return 0;
-    if (utf8 && !big && (cat || !german)) { append(dest,src.p,src.n); return 1; }
-    if (latin1 && cat==3 && n==19 && src.n>2000) return latin_collate(dest,src);
-    start_category(dest,cat,n);
-    const byte *classes=NULL;
-    if (latin1 && !cat && n>5) {
-        u32 offset=little(src.p+8+5*4);
-        if (offset+1024ULL>src.n) return 0;
-        classes=src.p+offset;
-    }
-    for (u32 i=0;i<n;i++) {
-        u32 x=little(src.p+8+4*i), y=i+1==n ? src.n : little(src.p+12+4*i);
-        if (x>y || y>src.n) return 0;
-        const byte *s = src.p+x;
-        size_t len = y-x;
-        if (cat==2 && (i==123 || i==147)) pad(dest,4);
-        mark(dest,i);
-        if (classes && !i) {
-            for (int c=-128;c<256;c++)
-                if (c==-1) append(dest,NULL,2);
-                else append(dest,classes+4*(byte)c+2,2);
-        } else if (classes && (i==1 || i==3)) {
-            for (int c=-128;c<256;c++) {
-                int v=(byte)c;
-                if (i==1 && ((v>='a' && v<='z') || (v>=224 && v!=247 && v!=255))) v-=32;
-                if (i==3 && ((v>='A' && v<='Z') || (v>=192 && v<223 && v!=215))) v+=32;
-                word32(dest,c==-1 ? -1 : v);
-            }
-        } else if (classes && i>=71 && i<=82 && len>=32) {
-            if (i==71) word32(dest,1);
-            else copy_numbers(dest,s,len-32);
-            for (int k=0;k<8;k++) {
-                u32 bits=0;
-                for (int j=0;j<32;j++) {
-                    const byte *p=classes+4*(32*k+j);
-                    if (((p[2]<<8)|p[3]) & (1<<(i-71))) bits|=1u<<j;
-                }
-                word32(dest,bits);
-            }
-        } else if (cat==0 && i==64 && n>66 && (german || !utf8)) {
-            if (!transliterations(dest,src)) return 0;
-            i++;
-        } else if (!utf8 && ((cat==0 && i==14) || (cat==2 && i==110) ||
-                      (cat!=0 && cat!=2 && i==n-1))) {
-            string_field(dest,codeset);
-            if (!cat) pad(dest,4);
-        } else if (!cat && i==12) {
-            if (!utf8) {
-                u32 cl[128] = {0};
-                for (int j=32;j<127;j++) cl[j]=64;
-                size_t before=dest->n;
-                make_width(dest,cl);
-                if (latin1) {
-                    put32(dest->p+before+28,2200);
-                    for (int c=128;c<256;c++) octet(dest,c<160 ? 255 : 1);
-                }
-            } else {
-                /* The last level of the width trie stores bytes. */
-                if (len<24) return 0;
-                size_t table = 20+4ULL*little(s+4);
-                if (table>len) return 0;
-                size_t end = table;
-                for (size_t j=20;j<table;j+=4) {
-                    size_t off = little(s+j);
-                    if (off && off+2048>end) end=off+2048;
-                }
-                if (end>len) return 0;
-                copy_numbers(dest,s,end);
-                append(dest,s+end,len-end);
-            }
-        } else if (!cat && !utf8 && i==13) word32(dest,1);
-        else if (cat==3 && (i==4 || i==15)) {
-            size_t k=0;
-            if (i==4 && len>=4) { word32(dest,0); k=4; }
-            while (k<len) {
-                size_t start=k;
-                if (i==4) {
-                    if (len-k<5) return 0;
-                    u32 weight=little(s+k);
-                    word32(dest,weight);
-                    k+=4;
-                    start=k;
-                    k+=1+s[k]*(weight>>31 ? 2 : 1);
-                } else {
-                    k+=1+s[k];
-                    if (k>=len) return 0;
-                    k+=1+s[k];
-                }
-                k=(k+3)&~(size_t)3;
-                if (k>len) return 0;
-                append(dest,s+start,k-start);
-                if (i==15) {
-                    if (len-k<8) return 0;
-                    size_t size=12+4ULL*little(s+k+4);
-                    if (size>len-k) return 0;
-                    copy_numbers(dest,s+k,size);
-                    k+=size;
-                }
-            }
-        } else if (numeric_field(cat,i)) copy_numbers(dest,s,len);
-        else append(dest,s,len);
-    }
-    return 1;
 }
 
 static const char *find_source(const char *name, const char *kind)
@@ -1397,18 +917,18 @@ static void parse_source(char *text, const char *file, int only, int depth)
     if (parsed>32*1024*1024) fail("locale data too large");
     if (depth>12) fail("circular locale definition");
     int section=-1, line=0;
-    int system_data=!strncmp(file,"/usr/share/i18n/",16);
     char comment='#', escape='\\', *p;
     while ((p=strsep(&text,"\n"))) {
         if (!*p && !text) break;
         line++;
         size_t length=strlen(p);
         while (text && length && p[length-1]==escape) {
-            p[length-1]=' ';
-            p[length]=' ';
             char *next=strsep(&text,"\n");
+            if (*next==comment && text && section==0) { line++; continue; }
+            size_t n=strlen(next);
+            memmove(p+length-1,next,n+1);
             line++;
-            length+=strlen(next)+1;
+            length+=n-1;
         }
         p=skip_space(p);
         if (!*p || *p==comment) continue;
@@ -1421,36 +941,47 @@ static void parse_source(char *text, const char *file, int only, int depth)
             section=category(key);
             if (section>=0) {
                 if (only<0 || only==section) sections[section].seen=1;
-            } else if (only<0 && !system_data) {
+            } else if (only<0) {
                 fprintf(stderr,"%s:%d: syntax error: not inside a locale definition section\n",file,line);
                 warning=1;
             }
             continue;
         }
-        if (!strcmp(key,"END")) { section=-1; continue; }
+        if (!strcmp(key,"END")) {
+            size_t n=strcspn(p," \t\r");
+            if ((only<0 || section==only) &&
+                (strlen(cats[section])!=n || strncmp(p,cats[section],n))) {
+                fprintf(stderr,"%s:%d: %s: definition does not end with `END %s'\n",
+                        file,line,cats[section],cats[section]);
+                warning=1;
+            }
+            if (section==3 && (only<0 || only==3) && !co.codepoint && !co.levels && !co.head) {
+                fprintf(stderr,"%s:%d: LC_COLLATE: empty category description not allowed\n",file,line);
+                fail("[error] too many errors; giving up");
+            }
+            section=-1;
+            continue;
+        }
         if (only>=0 && section!=only) continue;
         Section *sec=&sections[section];
-        if (system_data && section==3) {
-            sec->copy="en_US";
-            continue;
-        }
-        if (system_data && section==0) {
-            if (strstr(file,"/de_")) german=1;
-            sec->copy="C";
-            continue;
-        }
-        if (!strcmp(key,"copy")) {
+        if (!strcmp(key,"copy") || (section==0 && !strcmp(key,"include"))) {
             const char *name=parse_value(&p,escape);
-            if (!strcmp(name,"POSIX") || !strcmp(name,"C") || !strcmp(name,"en_US"))
-                sec->copy=name;
-            else {
-                const char *path=find_source(name,"locales/");
-                int fd=path ? open(path,O_RDONLY) : -1;
-                Buffer src={0};
-                if (fd<0 || read_data(fd,&src,4*1024*1024)) missing_source(name,ENOENT);
-                close(fd);
-                append(&src,NULL,1);
-                parse_source((char *)src.p,path,section,depth+1);
+            const char *path=find_source(name,"locales/");
+            int fd=path ? open(path,O_RDONLY) : -1;
+            Buffer src={0};
+            if (fd<0 || read_data(fd,&src,16*1024*1024)) missing_source(name,ENOENT);
+            close(fd);
+            append(&src,NULL,1);
+            int translating=ct.translating;
+            parse_source((char *)src.p,path,section,depth+1);
+            ct.translating=translating;
+            continue;
+        }
+        if (section==0 || section==3) {
+            ct.source=file;
+            if (!(section==0 ? ctype_line(key,p,line) : collate_line(key,p))) {
+                fprintf(stderr,"%s:%d: %s: syntax error\n",file,line,cats[section]);
+                warning=1;
             }
             continue;
         }
@@ -1458,25 +989,50 @@ static void parse_source(char *text, const char *file, int only, int depth)
         for (int i=0;i<48;i++) if (keys[section][i] && !strcmp(keys[section][i],key)) k=i;
         if (section==2) {
             if (!strcmp(key,"date_fmt")) k=108;
+            if (!strcmp(key,"era_d_t_fmt")) k=48;
+            if (!strcmp(key,"era_t_fmt")) k=49;
+            if (!strcmp(key,"alt_mon")) k=111;
+            if (!strcmp(key,"ab_alt_mon")) k=135;
+            if (k==44 || k==47) {
+                int j=0;
+                do {
+                    char *v=parse_value(&p,escape);
+                    if (k==44) append(&era_names,&v,sizeof(v));
+                    else if (j<100) alternative_digits[j++]=v;
+                    p=skip_space(p);
+                    if (*p!=';') break;
+                    p=skip_space(p+1);
+                } while (*p);
+                continue;
+            }
             if (!strcmp(key,"first_weekday")) k=104;
             if (!strcmp(key,"first_workday")) k=105;
             if (!strcmp(key,"cal_direction")) k=106;
         }
         if (section==2 && !strcmp(key,"week")) {
-            char *q=strrchr(p,';');
+            char *q=strchr(p,';');
+            if (q) sec->values[102]=q+1;
+            q=strrchr(p,';');
             if (q) sec->values[103]=q+1;
             continue;
         }
         if (k<0 || !*p) {
-            if (system_data) continue;
-            if (section!=0 && section!=3 && !quiet)
-                fprintf(stderr,"%s:%d: %s: syntax error\n",file,line,cats[section]);
+            fprintf(stderr,"%s:%d: %s: syntax error\n",file,line,cats[section]);
             warning=1;
             continue;
         }
-        int n = section!=2 ? 1 : k==0 || k==7 ? 7 : k==14 || k==26 ? 12 : k==38 ? 2 : 1;
+        int n = section!=2 ? 1 : k==0 || k==7 ? 7 : k==14 || k==26 || k==111 || k==135 ? 12 : k==38 ? 2 : 1;
         for (int j=0;j<n;j++) {
+            int broken=*p=='"' && !strchr(p+1,'"');
             char *v=parse_value(&p,escape);
+            if (broken) {
+                fprintf(stderr,"%s:%d: unterminated string\n",file,line);
+                warning=1;
+                if (section==1 && k<2) {
+                    fprintf(stderr,"%s:%d: LC_NUMERIC: unknown character in field `%s'\n",file,line,key);
+                    *v=0;
+                }
+            }
             if (section==1 && k==2 && strtol(v,NULL,10)>=127) {
                 fprintf(stderr,"%s:%d: LC_NUMERIC: values for field `grouping' must be smaller than 127\n",file,line);
                 warning=1;
@@ -1500,13 +1056,12 @@ static void parse_source(char *text, const char *file, int only, int depth)
             p++;
         }
     }
-    if (section>=0 && !system_data) {
+    if (section>=0) {
         fprintf(stderr,"%s:%d: %s: premature end of file\n",file,line,cats[section]);
         warning=1;
     }
 }
 
-static int warn_ascii=1, warn_currency=1;
 static void check_currency(const char *s)
 {
     if (!s || !*s) return;
@@ -1517,13 +1072,13 @@ static void check_currency(const char *s)
     }
     if (!warn_currency) return;
     static const char symbols[] =
-        "AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN BWP BYN BZD "
+        "AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN BWP BYN BYR BZD "
         "CAD CDF CHF CLP CNY COP CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP "
         "GMD GNF GTQ GYD HKD HNL HRK HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KPW KRW "
         "KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN "
         "NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK "
-        "SGD SHP SLE SLL SOS SRD SSP STN SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS "
-        "VES VND VUV WST XAF XCD XOF XPF YER ZAR ZMW ZWL ";
+        "SGD SHP SLE SLL SOS SRD SSP STN SYP SZL THB TJS TMM TMT TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS "
+        "VEF VES VND VUV WST XAF XCD XDR XOF XPF YER ZAR ZMW ZWL ";
     for (size_t i=0;i+3<sizeof(symbols);i+=4)
         if (!memcmp(symbols+i,s,3)) return;
     if (!quiet) fprintf(stderr,"[warning] LC_MONETARY: value of field `int_curr_symbol' does not correspond to a valid name in ISO 4217 [--no-warnings=intcurrsym]\n");
@@ -1538,7 +1093,15 @@ static void check_sections(void)
             warning=1;
             continue;
         }
-        if (sections[i].copy) continue;
+        if (verbose && i>=8 && i<=10) {
+            static const int optional[][9]={
+                {1,2,3,4,5},{1,2,5,7,8,10,9,6},{2,3}
+            };
+            for (const int *k=optional[i-8];*k;k++) if (!sections[i].values[*k]) {
+                if (!quiet) fprintf(stderr,"[warning] %s: field `%s' not defined\n",cats[i],keys[i][*k]);
+                warning=1;
+            }
+        }
         if (i==4) check_currency(sections[4].values[0]);
         if (i==2 || i==4) {
             int limit=i==2?43:15;
@@ -1550,16 +1113,17 @@ static void check_sections(void)
                 else warning=1;
             }
         }
+        if (i==1 && !*value(1,0,".")) {
+            if (!quiet) fprintf(stderr,"[error] LC_NUMERIC: value for field `decimal_point' must not be an empty string\n");
+            errors=1;
+        }
         int required = i==1 ? 5 : i==5 || i==7 ? 3 : i==8 || i==9 || i==10 || i==11 ? 1 : 0;
         for (int j=0;j<3;j++) if ((required & (1<<j)) && !sections[i].values[j]) {
             if (!quiet) fprintf(stderr,"[error] %s: field `%s' %s\n",cats[i],keys[i][j],
                                 i==5 ? "undefined" : "not defined");
             errors=1;
         }
-        if (i==1 && !*value(1,0,".")) {
-            if (!quiet) fprintf(stderr,"[error] LC_NUMERIC: value for field `decimal_point' must not be an empty string\n");
-            errors=1;
-        }
+
     }
 }
 
@@ -1568,17 +1132,6 @@ static void read_source(void)
     int from_stdin = !input || !strcmp(input,"-");
     const char *path = from_stdin ? "<stdin>" : find_source(input,"locales/");
     if (!path) missing_source(input,ENOENT);
-    if (!from_stdin && !strncmp(path,"/usr/share/i18n/locales/",24)) {
-        const char *base = strrchr(path,'/')+1;
-        int posix = !strcmp(base,"POSIX");
-        if (posix || !strcmp(base,"C") || (!strcmp(base,"en_US") && utf8)) {
-            EACH(i) if (!posix || i<6) {
-                sections[i].seen=1;
-                sections[i].copy=base;
-            }
-            return;
-        }
-    }
     int fd = from_stdin ? 0 : open(path,O_RDONLY);
     Buffer src={0};
     if (fd<0 || read_data(fd,&src,8*1024*1024)) missing_source(input,errno);
@@ -1597,81 +1150,6 @@ static void warning_options(const char *list, int enable)
         if (!strcmp(part,"intcurrsym")) warn_currency=enable;
     }
     free(tmp);
-}
-
-static int read_charmap(const char *path)
-{
-    int fd=open(path,O_RDONLY);
-    Buffer raw={0};
-    if (fd<0) return 0;
-    int rc=read_data(fd,&raw,16*1024*1024);
-    close(fd);
-    if (rc || !raw.n) return 0;
-    append(&raw,NULL,1);
-    char *rest=(char *)raw.p, *line;
-    int lineno=0, started=0, ended=0;
-    byte ascii[128]={0};
-    while ((line=strsep(&rest,"\n"))) {
-        char *s=skip_space(line);
-        lineno++;
-        if (!*s || *s=='#' || *s=='%') continue;
-        if (!strcmp(s,"CHARMAP")) { started=1; continue; }
-        if (!strncmp(s,"END CHARMAP",11)) { ended=1; break; }
-        if (!started) {
-            if (!strncmp(s,"<code_set_name>",15)) {
-                char *q=s+15;
-                codeset=join(parse_value(&q,'\\'),"");
-            } else if (*s!='<') {
-                fprintf(stderr,"%s:%d: syntax error in prolog: invalid definition\n",path,lineno);
-                warning=1;
-            }
-            continue;
-        }
-        unsigned first,last,v;
-        int off=0;
-        if (sscanf(s,"<U%x>...<U%x>%n",&first,&last,&off)==2 && off) {
-            fprintf(stderr,"%s:%d: <U%08X> and <U%08X> are invalid names for range\n",
-                    path,lineno,first,last);
-            warning=1;
-            continue;
-        }
-        if (sscanf(s,"<U%x>..<U%x>%n",&first,&last,&off)!=2 || !off) {
-            off=0;
-            if (sscanf(s,"<U%x>%n",&first,&off)!=1 || !off) continue;
-            last=first;
-        }
-        s=skip_space(s+off);
-        if ((*s=='/' || *s=='\\') && sscanf(s+1,"x%x",&v)==1 && v==first)
-            for (unsigned j=first;j<128 && j<=last;j++) ascii[j]=1;
-    }
-    free(raw.p);
-    if (!ended) {
-        if (!quiet) fprintf(stderr,"[error] %s: premature end of file\n",path);
-        errors=1;
-    }
-    if (warn_ascii && memchr(ascii,0,sizeof(ascii))) {
-        if (!quiet) fprintf(stderr,"[warning] character map `%s' is not ASCII compatible, locale not ISO C compliant [--no-warnings=ascii]\n",codeset);
-        warning=1;
-    }
-    return 1;
-}
-
-static void choose_map(void)
-{
-    codeset = charmap ? charmap : "ANSI_X3.4-1968";
-    if (charmap && strcmp(charmap,"UTF-8") && strcmp(charmap,"ANSI_X3.4-1968")) {
-        const char *file = find_source(charmap,"charmaps/");
-        char *gz = join(charmap,".gz");
-        if (file ? !read_charmap(file) : !find_source(gz,"charmaps/")) {
-            if (!quiet) fprintf(stderr,"[error] character map file `%s' not found%s\n",charmap,
-                                file && *charmap=='/' ? "" : ": No such file or directory");
-            errors=1;
-            codeset="ANSI_X3.4-1968";
-        }
-        free(gz);
-    }
-    utf8=!strcmp(codeset,"UTF-8");
-    latin1=!strcmp(codeset,"ISO-8859-1");
 }
 
 /* Reuse identical regular files from sibling locale directories. Compare
@@ -1763,41 +1241,16 @@ static int compile_locale(char *name)
     choose_map();
     read_source();
     check_sections();
-    if (verbose && sections[8].copy && strcmp(sections[8].copy,"POSIX")) {
-        warning=1;
-        if (!quiet) {
-            int full=!strcmp(sections[8].copy,"C");
-            for (int i=1;i<=(full ? 5 : 1);i++)
-                fprintf(stderr,"[warning] LC_NAME: field `%s' not defined\n",keys[8][i]);
-            if (full) {
-                int fields[]={1,2,5,7,8,10,9,6};
-                for (int j=0;j<8;j++)
-                    fprintf(stderr,"[warning] LC_ADDRESS: field `%s' not defined\n",keys[9][fields[j]]);
-                for (int j=2;j<=3;j++)
-                    fprintf(stderr,"[warning] LC_TELEPHONE: field `%s' not defined\n",keys[10][j]);
-            }
-        }
-    }
     if (errors && !force) {
         fprintf(stderr,"[error] no output file produced because errors were issued\n");
         return 4;
     }
     Buffer data[COUNT]={{0}};
-    int have_c=0, have_us=0;
     EACH(i) {
-        if (i) conversion=data;
-        const char *copy = sections[i].copy;
-        if (copy && !strcmp(copy,"C")) {
-            if (!have_c) have_c=load_dir("/usr/lib/locale/C.utf8",c_data);
-            if (have_c && import_category(data+i,c_data[i],i)) continue;
-        }
-        if (copy && !strcmp(copy,"en_US")) {
-            if (i==3 && !utf8 && !latin1) { ascii_collate(data+i); continue; }
-            if (!have_us) have_us=installed_us();
-            if (have_us && import_category(data+i,us_data[i],i)) continue;
-        }
-        data[i].n=0;
-        make_category(data+i,i);
+        converting=i!=0 && i!=3;
+        if (i==0) compile_ctype(data+i);
+        else if (i==3) compile_collate(data+i);
+        else make_category(data+i,i);
     }
     if (dir) {
         if (err || write_categories(dir,data)) {
@@ -1822,7 +1275,7 @@ static void usage(int full)
         "  -f, --charmap=FILE         Select the character encoding\n"
         "  -u, --repertoire-map=FILE  Specify a character repertoire\n"
         "  -c, --force                Write files despite input errors\n"
-        "  -v, --verbose              Show category details when listing\n"
+        "  -v, --verbose              Show compiler and archive details\n"
         "      --quiet                Omit routine messages\n"
         "      --posix                Request POSIX checks\n"
         "      --warnings=LIST        Enable selected warnings\n"

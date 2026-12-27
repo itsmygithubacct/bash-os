@@ -120,6 +120,24 @@
       "expected_status": 0,
       "stdout": "1\n64c720a0d9f67dbd06ef03a6e53a45e0  paper/LC_PAPER\n4e758b3e1bc971086c1f69e64b334465  paper/LC_TIME\n773bd881551977c78158e8efa6f1ffc6  paper/LC_CTYPE\n",
       "stderr": "empty"
+    },
+    {
+      "id": "classes_and_weights",
+      "kind": "contract",
+      "purpose": "Compile a custom class, character map, transliteration and two-level contraction.",
+      "script": "cat >def <<'E'\nLC_CTYPE\nclass \"accent\";<U00C0>..<U00C5>\nmap \"base\";(<U00C0>,<U0041>);(<U00C1>,<U0041>)\ntranslit_start\n<U00C0> \"<U0041>\"\ntranslit_end\nEND LC_CTYPE\nLC_COLLATE\ncollating-element <ch> from \"<U0063><U0068>\"\norder_start forward;backward\n<U0061>\n..\n<U0063>\n<ch> \"<U0063><U0068>\";<U0063>\n<U0068>\norder_end\nEND LC_COLLATE\nE\nrc=0\nlocaledef --prefix=. -c --quiet -i def -f UTF-8 ./test || rc=$?\necho \"$rc\"\nmd5sum test/LC_CTYPE test/LC_COLLATE",
+      "expected_status": 0,
+      "stdout": "1\n4dff951769e190f620a70655af109661  test/LC_CTYPE\n3321932aa2dfe259e1184ce35b55bf6b  test/LC_COLLATE\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "invalid_keyword",
+      "kind": "contract",
+      "purpose": "Check diagnostics and forced output for an unknown category keyword.",
+      "script": "exec 2>&1\nrc=0\nprintf 'LC_NUMERIC\\ndecimal_point \".\"\\ngrouping 3\\nunknown 4\\nEND LC_NUMERIC\\n' | localedef --prefix=. -c ./test || rc=$?\necho \"$rc\"\nmd5sum test/LC_NUMERIC",
+      "expected_status": 0,
+      "stdout": "<stdin>:4: LC_NUMERIC: syntax error\n[warning] No definition for LC_CTYPE category found\n[warning] No definition for LC_TIME category found\n[warning] No definition for LC_COLLATE category found\n[warning] No definition for LC_MONETARY category found\n[warning] No definition for LC_MESSAGES category found\n[warning] No definition for LC_PAPER category found\n[warning] No definition for LC_NAME category found\n[warning] No definition for LC_ADDRESS category found\n[warning] No definition for LC_TELEPHONE category found\n[warning] No definition for LC_MEASUREMENT category found\n[warning] No definition for LC_IDENTIFICATION category found\n1\na9f8cd5a160c7624feae4e895bf3cf32  test/LC_NUMERIC\n",
+      "stderr": "empty"
     }
   ]
 }
