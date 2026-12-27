@@ -24,6 +24,15 @@ class RunnerTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_plus_in_command_names(self):
+        case = dict(id="symbols", kind="parity", purpose="C++ command name",
+                    script="c++filt _Z1fv", requires=["c++filt"], expected_status=0,
+                    stderr="empty")
+        runner.validate(dict(version=1, loadable="c++filt", cases=[case]))
+        for invalid in ("../c++filt", "c++filt/other", "+", "c" * 97):
+            with self.assertRaises(ValueError):
+                runner.validate(dict(version=1, loadable=invalid, cases=[case]))
+
     def test_schema_rejects_unverifiable_contracts_and_duplicate_ids(self):
         case = dict(id="a", kind="contract", purpose="contract", script="true",
                     expected_status=0, stderr="empty")

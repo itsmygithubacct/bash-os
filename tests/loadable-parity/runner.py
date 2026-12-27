@@ -23,6 +23,7 @@ import tempfile
 import time
 
 
+COMMAND = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.+-]{0,95}\Z")
 NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}\Z")
 
 
@@ -62,7 +63,7 @@ def syscall_filter():
 
 
 def validate(suite):
-    if suite.get("version") != 1 or not NAME.fullmatch(suite.get("loadable", "")):
+    if suite.get("version") != 1 or not COMMAND.fullmatch(suite.get("loadable", "")):
         raise ValueError("invalid suite version or loadable")
     if not isinstance(suite.get("cases"), list) or not suite["cases"]:
         raise ValueError("a suite needs cases")
@@ -113,7 +114,7 @@ def validate(suite):
         if kind == "parity" and not case.get("requires"):
             raise ValueError(f"{name}: parity requires a named external oracle")
         for tool in case.get("requires", []):
-            if not NAME.fullmatch(tool):
+            if not COMMAND.fullmatch(tool):
                 raise ValueError(f"{name}: invalid oracle command")
     return suite
 

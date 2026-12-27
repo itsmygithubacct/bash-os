@@ -297,7 +297,7 @@ def main():
     for name in names:
         if name in prebuilt:
             continue
-        definition = re.compile(rf'\bstruct\s+builtin\s+{name}_struct\b')
+        definition = re.compile(rf'\bstruct\s+builtin\s+{re.escape(name)}_struct\b')
         if text(name) and definition.search(text(name)):
             definers[name] = name
             continue
@@ -343,7 +343,7 @@ def main():
             for header in ('builtins.h', 'shell.h', 'bashansi.h', 'arrayfunc.h', 'array.h'):
                 content = content.replace(f'#include "{header}"', f'#include "../{header}"')
             # As in build.sh, the builtin function and its documentation become global.
-            target.write_text(re.sub(rf'^static (int {command}_builtin|char \*{command}_doc)', r'\1',
+            target.write_text(re.sub(rf'^static (int {re.escape(command)}_builtin|char \*{re.escape(command)}_doc)', r'\1',
                                      content, flags=re.M))
             staged[command] = None
             if origin(command).parent == ROOT/'loadables':
@@ -424,7 +424,7 @@ def main():
             if f'{name}_struct' not in tools.defined(objects[0], dynamic=False):
                 # enable -f looks up NAME_struct; give it build.sh's table entry.
                 shim = work/'obj'/f'{name}-struct.c'
-                word = re.sub('[-.]', '_', name)
+                word = re.sub('[-.+]', '_', name)
                 shim.write_text(
                     '#include <config.h>\n#include "loadables.h"\n\n'
                     f'extern int {word}_builtin (WORD_LIST *);\n'
