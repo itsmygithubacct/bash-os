@@ -49,63 +49,8 @@
 #include "hex.h"
 #define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS 1      /* mbedtls_md_hmac */
 #include "_mbedtls_md.h"
-#include "byte-order.h"
-
-/* message types */
-#define D6_SOLICIT 1
-#define D6_ADVERTISE 2
-#define D6_REQUEST 3
-#define D6_CONFIRM 4
-#define D6_RENEW 5
-#define D6_REBIND 6
-#define D6_REPLY 7
-#define D6_RELEASE 8
-#define D6_DECLINE 9
-#define D6_INFOREQ 11
-
-/* option codes */
-#define D6O_CLIENTID 1
-#define D6O_SERVERID 2
-#define D6O_IA_NA 3
-#define D6O_IAADDR 5
-#define D6O_ORO 6
-#define D6O_PREFERENCE 7
-#define D6O_ELAPSED_TIME 8
-#define D6O_STATUS_CODE 13
-#define D6O_RAPID_COMMIT 14
-#define D6O_DNS_SERVERS 23
-#define D6O_DOMAIN_LIST 24
-#define D6O_IA_PD 25
-#define D6O_IAPREFIX 26
-/* F03 relay (RFC 8415 §19–20) */
-#define D6_RELAY_FORW 12
-#define D6_RELAY_REPL 13
-#define D6O_RELAY_MSG 9
-#define D6O_INTERFACE_ID 18
-/* F03 RECONFIGURE + RKAP auth */
-#define D6_RECONFIGURE 10
-#define D6O_AUTH 11
-#define D6O_RECONF_MSG 19
-
-#define D6_MAX 1500
-
-static void hex_print (const unsigned char *b, int n, char *out, size_t cap)
-{
-  size_t o = 0;
-  for (int i = 0; i < n && o + 2 < cap; i++) { snprintf (out + o, cap - o, "%02x", b[i]); o += 2; }
-  out[o] = '\0';
-}
-
-/* ---- option append (build) ---- */
-/* append an option header+data; returns new length, or 0 on overflow. */
-static size_t d6_opt (unsigned char *buf, size_t p, size_t cap, unsigned code,
-                      const unsigned char *data, size_t len)
-{
-  if (p + 4 + len > cap) return 0;
-  bos_put_be16 (buf + p, code); bos_put_be16 (buf + p + 2, (unsigned) len);
-  if (len && data) memcpy (buf + p + 4, data, len);
-  return p + 4 + len;
-}
+#include "assoc-result.h"
+#include "dhcp.h"
 
 /* ---- parsed message ---- */
 struct d6_msg {
@@ -164,54 +109,41 @@ static int d6_parse_domains (const unsigned char *v, unsigned len, struct d6_msg
   return 0;
 }
 
-/* walk IA_NA sub-options for an IAADDR. data points past iaid/t1/t2. */
-static void d6_scan_ia_subopts (const unsigned char *d, int len, struct d6_msg *m)
+/* IAADDR, IAPREFIX (preferred, valid, length, prefix) and STATUS_CODE */
+static void d6_take (const struct bos_dhcp6_option *o, struct d6_msg *m)
 {
-  int p = 0;
-  while (p + 4 <= len)
+  const unsigned char *v = o->data;
+  if (o->code == D6O_IAADDR && o->size >= 24)
     {
-      unsigned code = bos_be16 (d + p), olen = bos_be16 (d + p + 2);
-      if (p + 4 + (int) olen > len) break;
-      const unsigned char *v = d + p + 4;
-      if (code == D6O_IAADDR && olen >= 24)
-        {
-          memcpy (m->addr, v, 16);
-          m->pref_life = bos_be32 (v + 16);
-          m->valid_life = bos_be32 (v + 20);
-          m->have_addr = 1;
-        }
-      else if (code == D6O_STATUS_CODE && olen >= 2)
-        { m->have_status = 1; m->status_code = bos_be16 (v);
-          int ml = olen - 2; if (ml > (int) sizeof m->status_msg - 1) ml = sizeof m->status_msg - 1;
-          memcpy (m->status_msg, v + 2, ml); m->status_msg[ml] = '\0'; }
-      p += 4 + olen;
+      memcpy (m->addr, v, 16);
+      m->pref_life = bos_be32 (v + 16);
+      m->valid_life = bos_be32 (v + 20);
+      m->have_addr = 1;
+    }
+  else if (o->code == D6O_IAPREFIX && o->size >= 25)
+    {
+      m->pd_pref_life = bos_be32 (v);
+      m->pd_valid_life = bos_be32 (v + 4);
+      m->prefix_len = v[8];
+      memcpy (m->prefix, v + 9, 16);
+      m->have_prefix = 1;
+    }
+  else if (o->code == D6O_STATUS_CODE && o->size >= 2)
+    {
+      size_t n = o->size - 2 < sizeof m->status_msg ? o->size - 2 : sizeof m->status_msg - 1;
+      m->have_status = 1;
+      m->status_code = bos_be16 (v);
+      memcpy (m->status_msg, v + 2, n);
+      m->status_msg[n] = '\0';
     }
 }
 
-/* walk IA_PD sub-options for an IAPREFIX. data points past iaid/t1/t2.
- * IAPREFIX (RFC 8415 §21.22): preferred(4) valid(4) prefix-len(1) prefix(16). */
-static void d6_scan_iapd_subopts (const unsigned char *d, int len, struct d6_msg *m)
+/* the options in an IA_NA or IA_PD: WANTED, and its status */
+static void d6_scan_ia (const struct bos_dhcp6_option *ia, unsigned wanted, struct d6_msg *m)
 {
-  int p = 0;
-  while (p + 4 <= len)
-    {
-      unsigned code = bos_be16 (d + p), olen = bos_be16 (d + p + 2);
-      if (p + 4 + (int) olen > len) break;
-      const unsigned char *v = d + p + 4;
-      if (code == D6O_IAPREFIX && olen >= 25)
-        {
-          m->pd_pref_life = bos_be32 (v);
-          m->pd_valid_life = bos_be32 (v + 4);
-          m->prefix_len = v[8];
-          memcpy (m->prefix, v + 9, 16);
-          m->have_prefix = 1;
-        }
-      else if (code == D6O_STATUS_CODE && olen >= 2)
-        { m->have_status = 1; m->status_code = bos_be16 (v);
-          int ml = olen - 2; if (ml > (int) sizeof m->status_msg - 1) ml = sizeof m->status_msg - 1;
-          memcpy (m->status_msg, v + 2, ml); m->status_msg[ml] = '\0'; }
-      p += 4 + olen;
-    }
+  struct bos_dhcp6_option o = { .rest = ia->data + 12, .left = ia->size - 12 };
+  while (bos_dhcp6_next (&o))
+    if (o.code == wanted || o.code == D6O_STATUS_CODE) d6_take (&o, m);
 }
 
 /* parse a whole DHCPv6 message. returns 0 ok, -1 malformed. */
@@ -221,54 +153,38 @@ static int d6_parse (const unsigned char *pkt, int len, struct d6_msg *m)
   if (len < 4) return -1;
   m->msg_type = pkt[0];
   m->xid = ((unsigned) pkt[1] << 16) | ((unsigned) pkt[2] << 8) | pkt[3];
-  int p = 4;
-  while (p + 4 <= len)
+  struct bos_dhcp6_option o = { .rest = pkt + 4, .left = (size_t) len - 4 };
+  while (bos_dhcp6_next (&o))
     {
-      unsigned code = bos_be16 (pkt + p), olen = bos_be16 (pkt + p + 2);
-      if (p + 4 + (int) olen > len) return -1;
-      const unsigned char *v = pkt + p + 4;
-      switch (code)
+      const unsigned char *v = o.data;
+      switch (o.code)
         {
-        case D6O_CLIENTID:
-          { int n = olen < sizeof m->client_id ? (int) olen : (int) sizeof m->client_id;
-            memcpy (m->client_id, v, n); m->client_id_len = n; break; }
-        case D6O_SERVERID:
-          { int n = olen < sizeof m->server_id ? (int) olen : (int) sizeof m->server_id;
-            memcpy (m->server_id, v, n); m->server_id_len = n; break; }
+        case D6O_CLIENTID: m->client_id_len = bos_dhcp6_copy (&o, m->client_id, sizeof m->client_id); break;
+        case D6O_SERVERID: m->server_id_len = bos_dhcp6_copy (&o, m->server_id, sizeof m->server_id); break;
         case D6O_IA_NA:
-          if (olen >= 12)
+          if (o.size >= 12)
             { m->have_ia_na = 1; m->iaid = bos_be32 (v); m->t1 = bos_be32 (v + 4); m->t2 = bos_be32 (v + 8);
-              d6_scan_ia_subopts (v + 12, (int) olen - 12, m); }
+              d6_scan_ia (&o, D6O_IAADDR, m); }
           break;
         case D6O_IA_PD:
-          if (olen >= 12)
+          if (o.size >= 12)
             { m->have_ia_pd = 1; m->pd_iaid = bos_be32 (v); m->pd_t1 = bos_be32 (v + 4); m->pd_t2 = bos_be32 (v + 8);
-              d6_scan_iapd_subopts (v + 12, (int) olen - 12, m); }
+              d6_scan_ia (&o, D6O_IAPREFIX, m); }
           break;
         case D6O_IAADDR:                       /* tolerate top-level IAADDR too */
-          if (olen >= 24) { memcpy (m->addr, v, 16); m->pref_life = bos_be32 (v + 16);
-                            m->valid_life = bos_be32 (v + 20); m->have_addr = 1; }
-          break;
-        case D6O_ORO:
-          { int n = olen < sizeof m->oro ? (int) olen : (int) sizeof m->oro;
-            memcpy (m->oro, v, n); m->oro_len = n; break; }
-        case D6O_STATUS_CODE:
-          if (olen >= 2) { m->have_status = 1; m->status_code = bos_be16 (v);
-            int ml = olen - 2; if (ml > (int) sizeof m->status_msg - 1) ml = sizeof m->status_msg - 1;
-            memcpy (m->status_msg, v + 2, ml); m->status_msg[ml] = '\0'; }
-          break;
+        case D6O_STATUS_CODE: d6_take (&o, m); break;
+        case D6O_ORO: m->oro_len = bos_dhcp6_copy (&o, m->oro, sizeof m->oro); break;
         case D6O_DNS_SERVERS:
-          for (unsigned i = 0; i + 16 <= olen && m->n_dns < 8; i += 16)
+          for (unsigned i = 0; i + 16 <= o.size && m->n_dns < 8; i += 16)
             { memcpy (m->dns[m->n_dns], v + i, 16); m->n_dns++; }
           break;
         case D6O_DOMAIN_LIST:
-          if (d6_parse_domains (v, olen, m) < 0) return -1;
+          if (d6_parse_domains (v, o.size, m) < 0) return -1;
           break;
         default: break;
         }
-      p += 4 + olen;
     }
-  return 0;
+  return o.cut ? -1 : 0;
 }
 
 /* ---- builder ---- */
@@ -312,13 +228,13 @@ static size_t d6_build (unsigned char *buf, size_t cap, int msg_type, unsigned x
   buf[1] = (unsigned char) (xid >> 16); buf[2] = (unsigned char) (xid >> 8); buf[3] = (unsigned char) xid;
   size_t p = 4;
   /* CLIENTID */
-  if (cid_len > 0) { p = d6_opt (buf, p, cap, D6O_CLIENTID, cid, cid_len); if (!p) return 0; }
+  if (cid_len > 0) { p = bos_dhcp6_put (buf, p, cap, D6O_CLIENTID, cid, cid_len); if (!p) return 0; }
   /* SERVERID (REQUEST/RENEW/RELEASE/DECLINE) */
-  if (sid_len > 0) { p = d6_opt (buf, p, cap, D6O_SERVERID, sid, sid_len); if (!p) return 0; }
+  if (sid_len > 0) { p = bos_dhcp6_put (buf, p, cap, D6O_SERVERID, sid, sid_len); if (!p) return 0; }
   /* ELAPSED_TIME = 0 */
-  { unsigned char et[2] = { 0, 0 }; p = d6_opt (buf, p, cap, D6O_ELAPSED_TIME, et, 2); if (!p) return 0; }
+  { unsigned char et[2] = { 0, 0 }; p = bos_dhcp6_put (buf, p, cap, D6O_ELAPSED_TIME, et, 2); if (!p) return 0; }
   /* RAPID_COMMIT (SOLICIT only, in practice) */
-  if (rapid_commit) { p = d6_opt (buf, p, cap, D6O_RAPID_COMMIT, NULL, 0); if (!p) return 0; }
+  if (rapid_commit) { p = bos_dhcp6_put (buf, p, cap, D6O_RAPID_COMMIT, NULL, 0); if (!p) return 0; }
   /* IA_NA: iaid + t1=0 + t2=0 (+ IAADDR when an address is supplied) */
   if (include_ia_na)
     {
@@ -331,80 +247,65 @@ static size_t d6_build (unsigned char *buf, size_t cap, int msg_type, unsigned x
           memcpy (ia + ialen, addr, 16); bos_put_be32 (ia + ialen + 16, pref); bos_put_be32 (ia + ialen + 20, valid);
           ialen += 24;
         }
-      p = d6_opt (buf, p, cap, D6O_IA_NA, ia, ialen); if (!p) return 0;
+      p = bos_dhcp6_put (buf, p, cap, D6O_IA_NA, ia, ialen); if (!p) return 0;
     }
   /* IA_PD: iaid + t1=0 + t2=0 (no IAPREFIX hint — the server delegates) */
   if (include_ia_pd)
     {
       unsigned char ia[12]; bos_put_be32 (ia, pd_iaid); bos_put_be32 (ia + 4, 0); bos_put_be32 (ia + 8, 0);
-      p = d6_opt (buf, p, cap, D6O_IA_PD, ia, 12); if (!p) return 0;
+      p = bos_dhcp6_put (buf, p, cap, D6O_IA_PD, ia, 12); if (!p) return 0;
     }
   /* ORO */
-  if (oro_len > 0) { p = d6_opt (buf, p, cap, D6O_ORO, oro, oro_len); if (!p) return 0; }
+  if (oro_len > 0) { p = bos_dhcp6_put (buf, p, cap, D6O_ORO, oro, oro_len); if (!p) return 0; }
   return p;
 }
 
 /* ---- verb: parse output ---- */
-static void d6_emit (const struct d6_msg *m, const char *var)
+static int d6_emit (const struct d6_msg *m, const char *var)
 {
   char hexbuf[280], ip6[INET6_ADDRSTRLEN];
-#if defined (ARRAY_VARS)
-  SHELL_VAR *v = NULL;
-  if (var)
-    {
-      if (valid_identifier ((char *) var) == 0) { sh_invalidid ((char *) var); return; }
-      v = find_or_make_array_variable ((char *) var, 3);
-      if (!v || readonly_p (v) || noassign_p (v) || assoc_p (v) == 0) { v = NULL; }
-      else { if (invisible_p (v)) VUNSETATTR (v, att_invisible); assoc_flush (assoc_cell (v)); }
-    }
-/* The array keeps the key pointer and frees it when the element is
-   replaced or the array flushed, so every key is a fresh copy. */
-#define PUT(k,val) do { if (v) bind_assoc_variable (v, (char *) var, savestring (k), (char *) (val), ASS_FORCE); \
-                        else printf ("%s=%s\n", (k), (val)); } while (0)
-#else
-  (void) var;
-#define PUT(k,val) printf ("%s=%s\n", (k), (val))
-#endif
+  SHELL_VAR *v = var ? bos_assoc_result (var) : NULL;
+  if (var && !v) return EXECUTION_FAILURE;
   char num[32];
-  PUT ("msg_type", d6_type_name (m->msg_type));
-  snprintf (num, sizeof num, "0x%06x", m->xid); PUT ("xid", num);
-  if (m->client_id_len) { hex_print (m->client_id, m->client_id_len, hexbuf, sizeof hexbuf); PUT ("client_id", hexbuf); }
-  if (m->server_id_len) { hex_print (m->server_id, m->server_id_len, hexbuf, sizeof hexbuf); PUT ("server_id", hexbuf); }
+  bos_put_result (v, "msg_type", d6_type_name (m->msg_type));
+  snprintf (num, sizeof num, "0x%06x", m->xid); bos_put_result (v, "xid", num);
+  if (m->client_id_len) { bos_hex_text (m->client_id, m->client_id_len, hexbuf); bos_put_result (v, "client_id", hexbuf); }
+  if (m->server_id_len) { bos_hex_text (m->server_id, m->server_id_len, hexbuf); bos_put_result (v, "server_id", hexbuf); }
   if (m->have_ia_na)
-    { snprintf (num, sizeof num, "%u", m->iaid); PUT ("iaid", num);
-      snprintf (num, sizeof num, "%u", m->t1); PUT ("t1", num);
-      snprintf (num, sizeof num, "%u", m->t2); PUT ("t2", num); }
+    { snprintf (num, sizeof num, "%u", m->iaid); bos_put_result (v, "iaid", num);
+      snprintf (num, sizeof num, "%u", m->t1); bos_put_result (v, "t1", num);
+      snprintf (num, sizeof num, "%u", m->t2); bos_put_result (v, "t2", num); }
   if (m->have_addr)
-    { if (inet_ntop (AF_INET6, m->addr, ip6, sizeof ip6)) PUT ("address", ip6);
-      snprintf (num, sizeof num, "%u", m->pref_life); PUT ("preferred", num);
-      snprintf (num, sizeof num, "%u", m->valid_life); PUT ("valid", num); }
+    { if (inet_ntop (AF_INET6, m->addr, ip6, sizeof ip6)) bos_put_result (v, "address", ip6);
+      snprintf (num, sizeof num, "%u", m->pref_life); bos_put_result (v, "preferred", num);
+      snprintf (num, sizeof num, "%u", m->valid_life); bos_put_result (v, "valid", num); }
   if (m->have_ia_pd)
-    { snprintf (num, sizeof num, "%u", m->pd_iaid); PUT ("pd_iaid", num); }
+    { snprintf (num, sizeof num, "%u", m->pd_iaid); bos_put_result (v, "pd_iaid", num); }
   if (m->have_prefix)
     { char pfx[INET6_ADDRSTRLEN + 8];
       if (inet_ntop (AF_INET6, m->prefix, ip6, sizeof ip6))
-        { snprintf (pfx, sizeof pfx, "%s/%d", ip6, m->prefix_len); PUT ("prefix", pfx); }
-      snprintf (num, sizeof num, "%u", m->pd_valid_life); PUT ("prefix_valid", num); }
+        { snprintf (pfx, sizeof pfx, "%s/%d", ip6, m->prefix_len); bos_put_result (v, "prefix", pfx); }
+      snprintf (num, sizeof num, "%u", m->pd_valid_life); bos_put_result (v, "prefix_valid", num); }
   if (m->n_dns)
     {
       char dnslist[8 * INET6_ADDRSTRLEN] = ""; size_t o = 0;
       for (int i = 0; i < m->n_dns; i++)
         if (inet_ntop (AF_INET6, m->dns[i], ip6, sizeof ip6))
           o += snprintf (dnslist + o, sizeof dnslist - o, "%s%s", o ? "," : "", ip6);
-      PUT ("dns", dnslist);
+      bos_put_result (v, "dns", dnslist);
     }
-  if (m->domains_len) PUT ("domains", m->domains);
+  if (m->domains_len) bos_put_result (v, "domains", m->domains);
   if (m->have_status)
-    { snprintf (num, sizeof num, "%u", m->status_code); PUT ("status", num);
-      if (m->status_msg[0]) PUT ("status_msg", m->status_msg); }
+    { snprintf (num, sizeof num, "%u", m->status_code); bos_put_result (v, "status", num);
+      if (m->status_msg[0]) bos_put_result (v, "status_msg", m->status_msg); }
   if (m->oro_len >= 2)
     {
       char orolist[256] = ""; size_t o = 0;
       for (int i = 0; i + 2 <= m->oro_len; i += 2)
         o += snprintf (orolist + o, sizeof orolist - o, "%s%u", o ? "," : "", bos_be16 (m->oro + i));
-      PUT ("oro", orolist);
+      bos_put_result (v, "oro", orolist);
     }
-#undef PUT
+  return EXECUTION_SUCCESS;
 }
 
 /* ---- live client exchange (slice 2) ---- */
@@ -412,20 +313,11 @@ static void d6_emit (const struct d6_msg *m, const char *var)
 /* DUID-LL (type 3, hwtype 1) from an interface's MAC in /sys/class/net/<if>/address. */
 static int d6_iface_duid (const char *iface, unsigned char *duid, int *len)
 {
-  char path[128]; snprintf (path, sizeof path, "/sys/class/net/%s/address", iface);
-  FILE *f = fopen (path, "r"); if (!f) return -1;
-  unsigned x[6]; int n = fscanf (f, "%x:%x:%x:%x:%x:%x", &x[0], &x[1], &x[2], &x[3], &x[4], &x[5]);
-  fclose (f);
-  if (n != 6) return -1;
+  if (bos_interface_mac (iface, duid + 4) < 0) return -1;
   bos_put_be16 (duid, 3); bos_put_be16 (duid + 2, 1);
-  for (int i = 0; i < 6; i++) duid[4 + i] = (unsigned char) x[i];
   *len = 10;
   return 0;
 }
-
-static unsigned short d6_port (const char *env, unsigned short fb)
-{ const char *s = getenv (env); if (!s || !*s) return fb;
-  unsigned long v = strtoul (s, NULL, 10); return (v >= 1 && v <= 65535) ? (unsigned short) v : fb; }
 
 /* Receive one DHCPv6 message of `want` type (or any if want<0) with matching xid,
  * within timeout_ms. Returns length, or -1 on timeout/error. */
@@ -460,7 +352,7 @@ static int d6_solicit_exchange (const char *iface, const char *dest_str,
 
   struct sockaddr_in6 dst; memset (&dst, 0, sizeof dst);
   dst.sin6_family = AF_INET6;
-  dst.sin6_port = htons (d6_port ("BASHDHCP6_SERVER_PORT", 547));
+  dst.sin6_port = htons (bos_dhcp_port ("BASHDHCP6_SERVER_PORT", 547));
   dst.sin6_scope_id = ifindex;
   if (inet_pton (AF_INET6, dest_str, &dst.sin6_addr) != 1) { builtin_error ("solicit: bad dest %s", dest_str); return -1; }
 
@@ -470,7 +362,7 @@ static int d6_solicit_exchange (const char *iface, const char *dest_str,
   if (iface && *iface)
     { setsockopt (fd, SOL_SOCKET, SO_BINDTODEVICE, iface, strlen (iface));
       setsockopt (fd, IPPROTO_IPV6, IPV6_MULTICAST_IF, &ifindex, sizeof ifindex); }
-  unsigned short client_port = d6_port ("BASHDHCP6_CLIENT_PORT", 546);
+  unsigned short client_port = bos_dhcp_port ("BASHDHCP6_CLIENT_PORT", 546);
   struct sockaddr_in6 la; memset (&la, 0, sizeof la);
   la.sin6_family = AF_INET6; la.sin6_addr = in6addr_any;
   la.sin6_port = htons (client_port);
@@ -543,7 +435,7 @@ int dhcp6_builtin (WORD_LIST *list)
         { builtin_error ("duid-ll: bad MAC: %s", argv[1]); return EX_USAGE; }
       unsigned char duid[10]; bos_put_be16 (duid, 3); bos_put_be16 (duid + 2, 1);
       for (int i = 0; i < 6; i++) duid[4 + i] = (unsigned char) x[i];
-      char hb[24]; hex_print (duid, 10, hb, sizeof hb); printf ("%s\n", hb);
+      char hb[24]; bos_hex_text (duid, 10, hb); printf ("%s\n", hb);
       return EXECUTION_SUCCESS;
     }
 
@@ -580,7 +472,7 @@ int dhcp6_builtin (WORD_LIST *list)
                            rapid, include_ia_na, want_pd, pd_iaid, oro, oro_len);
       if (!n) { builtin_error ("build: message too large"); return EXECUTION_FAILURE; }
       char *hb = malloc (n * 2 + 1); if (!hb) return EXECUTION_FAILURE;
-      hex_print (buf, (int) n, hb, n * 2 + 1);
+      bos_hex_text (buf, n, hb);
       if (var) builtin_bind_variable ((char *) var, hb, 0);
       else printf ("%s\n", hb);
       free (hb);
@@ -600,8 +492,7 @@ int dhcp6_builtin (WORD_LIST *list)
       if (n < 0) { builtin_error ("parse: bad hex"); return EX_USAGE; }
       struct d6_msg m;
       if (d6_parse (pkt, n, &m) < 0) { builtin_error ("parse: malformed DHCPv6 message"); return EXECUTION_FAILURE; }
-      d6_emit (&m, var);
-      return EXECUTION_SUCCESS;
+      return d6_emit (&m, var);
     }
 
   if (!strcmp (cmd, "solicit"))
@@ -634,8 +525,7 @@ int dhcp6_builtin (WORD_LIST *list)
       if (d6_solicit_exchange (iface, dest, cid, cid_len, iaid, oro, oro_len,
                                rapid, want_pd, pd_iaid, timeout_ms, &reply) < 0)
         return EXECUTION_FAILURE;
-      d6_emit (&reply, var);
-      return EXECUTION_SUCCESS;
+      return d6_emit (&reply, var);
     }
 
   if (!strcmp (cmd, "inforequest"))
@@ -666,7 +556,7 @@ int dhcp6_builtin (WORD_LIST *list)
       unsigned ifindex = iface && *iface ? if_nametoindex (iface) : 0;
       if (iface && *iface && ifindex == 0) { builtin_error ("inforequest: no such interface: %s", iface); return EXECUTION_FAILURE; }
       struct sockaddr_in6 dst; memset (&dst, 0, sizeof dst);
-      dst.sin6_family = AF_INET6; dst.sin6_port = htons (d6_port ("BASHDHCP6_SERVER_PORT", 547));
+      dst.sin6_family = AF_INET6; dst.sin6_port = htons (bos_dhcp_port ("BASHDHCP6_SERVER_PORT", 547));
       dst.sin6_scope_id = ifindex;
       if (inet_pton (AF_INET6, dest, &dst.sin6_addr) != 1) { builtin_error ("inforequest: bad dest %s", dest); return EX_USAGE; }
       int fd = socket (AF_INET6, SOCK_DGRAM, 0);
@@ -675,7 +565,7 @@ int dhcp6_builtin (WORD_LIST *list)
       if (iface && *iface)
         { setsockopt (fd, SOL_SOCKET, SO_BINDTODEVICE, iface, strlen (iface));
           setsockopt (fd, IPPROTO_IPV6, IPV6_MULTICAST_IF, &ifindex, sizeof ifindex); }
-      unsigned short client_port = d6_port ("BASHDHCP6_CLIENT_PORT", 546);
+      unsigned short client_port = bos_dhcp_port ("BASHDHCP6_CLIENT_PORT", 546);
       struct sockaddr_in6 la; memset (&la, 0, sizeof la);
       la.sin6_family = AF_INET6; la.sin6_addr = in6addr_any; la.sin6_port = htons (client_port);
       if (bind (fd, (struct sockaddr *) &la, sizeof la) < 0)
@@ -696,8 +586,7 @@ int dhcp6_builtin (WORD_LIST *list)
         }
       close (fd);
       if (!got) { builtin_error ("inforequest: no REPLY (timeout)"); return EXECUTION_FAILURE; }
-      d6_emit (&reply, var);
-      return EXECUTION_SUCCESS;
+      return d6_emit (&reply, var);
     }
 
   /* F03 relay: wrap a client message in RELAY-FORW (relay-agent side). */
@@ -728,13 +617,13 @@ int dhcp6_builtin (WORD_LIST *list)
       buf[p++] = D6_RELAY_FORW; buf[p++] = (unsigned char) hop;
       memcpy (buf + p, link6, 16); p += 16;
       memcpy (buf + p, peer6, 16); p += 16;
-      p = d6_opt (buf, p, sizeof buf, D6O_RELAY_MSG, innerb, (size_t) innerlen);
+      p = bos_dhcp6_put (buf, p, sizeof buf, D6O_RELAY_MSG, innerb, (size_t) innerlen);
       if (!p) { builtin_error ("relay-wrap: message too large"); return EXECUTION_FAILURE; }
       if (ifid)
-        { p = d6_opt (buf, p, sizeof buf, D6O_INTERFACE_ID, (const unsigned char *) ifid, strlen (ifid));
+        { p = bos_dhcp6_put (buf, p, sizeof buf, D6O_INTERFACE_ID, ifid, strlen (ifid));
           if (!p) { builtin_error ("relay-wrap: message too large"); return EXECUTION_FAILURE; } }
       char *hb = malloc (p * 2 + 1); if (!hb) return EXECUTION_FAILURE;
-      hex_print (buf, (int) p, hb, p * 2 + 1);
+      bos_hex_text (buf, p, hb);
       if (var) builtin_bind_variable ((char *) var, hb, 0);
       else printf ("%s\n", hb);
       free (hb);
@@ -761,43 +650,23 @@ int dhcp6_builtin (WORD_LIST *list)
       inet_ntop (AF_INET6, pkt + 18, peer6, sizeof peer6);
       const unsigned char *inner = NULL; int inner_len = 0;
       char ifid[256] = ""; int have_ifid = 0;
-      for (int q = 34; q + 4 <= n; )
-        {
-          unsigned code = bos_be16 (pkt + q), olen = bos_be16 (pkt + q + 2);
-          if (q + 4 + (int) olen > n) break;
-          const unsigned char *v = pkt + q + 4;
-          if (code == D6O_RELAY_MSG) { inner = v; inner_len = (int) olen; }
-          else if (code == D6O_INTERFACE_ID)
-            { int l = (int) olen; if (l > (int) sizeof ifid - 1) l = sizeof ifid - 1;
-              memcpy (ifid, v, l); ifid[l] = '\0'; have_ifid = 1; }
-          q += 4 + olen;
-        }
+      struct bos_dhcp6_option o = { .rest = pkt + 34, .left = (size_t) n - 34 };
+      while (bos_dhcp6_next (&o))
+        if (o.code == D6O_RELAY_MSG) { inner = o.data; inner_len = (int) o.size; }
+        else if (o.code == D6O_INTERFACE_ID)
+          { ifid[bos_dhcp6_copy (&o, (unsigned char *) ifid, sizeof ifid - 1)] = '\0'; have_ifid = 1; }
       if (!inner) { builtin_error ("relay-unwrap: no OPTION_RELAY_MSG"); return EXECUTION_FAILURE; }
       char *innerhex = malloc ((size_t) inner_len * 2 + 1); if (!innerhex) return EXECUTION_FAILURE;
-      hex_print (inner, inner_len, innerhex, (size_t) inner_len * 2 + 1);
-#if defined (ARRAY_VARS)
-      SHELL_VAR *av = NULL;
-      if (var)
-        {
-          if (valid_identifier ((char *) var) == 0) { sh_invalidid ((char *) var); free (innerhex); return EXECUTION_FAILURE; }
-          av = find_or_make_array_variable ((char *) var, 3);
-          if (!av || readonly_p (av) || noassign_p (av) || assoc_p (av) == 0) av = NULL;
-          else { if (invisible_p (av)) VUNSETATTR (av, att_invisible); assoc_flush (assoc_cell (av)); }
-        }
-#define RPUT(k,val) do { if (av) bind_assoc_variable (av, (char *) var, savestring (k), (char *) (val), ASS_FORCE); \
-                         else printf ("%s=%s\n", (k), (val)); } while (0)
-#else
-      (void) var;
-#define RPUT(k,val) printf ("%s=%s\n", (k), (val))
-#endif
+      bos_hex_text (inner, (size_t) inner_len, innerhex);
+      SHELL_VAR *v = var ? bos_assoc_result (var) : NULL;
+      if (var && !v) { free (innerhex); return EXECUTION_FAILURE; }
       char num[16];
-      RPUT ("type", pkt[0] == D6_RELAY_FORW ? "RELAY-FORW" : "RELAY-REPL");
-      snprintf (num, sizeof num, "%d", pkt[1]); RPUT ("hop", num);
-      RPUT ("link", link6);
-      RPUT ("peer", peer6);
-      if (have_ifid) RPUT ("interface_id", ifid);
-      RPUT ("inner", innerhex);
-#undef RPUT
+      bos_put_result (v, "type", pkt[0] == D6_RELAY_FORW ? "RELAY-FORW" : "RELAY-REPL");
+      snprintf (num, sizeof num, "%d", pkt[1]); bos_put_result (v, "hop", num);
+      bos_put_result (v, "link", link6);
+      bos_put_result (v, "peer", peer6);
+      if (have_ifid) bos_put_result (v, "interface_id", ifid);
+      bos_put_result (v, "inner", innerhex);
       free (innerhex);
       return EXECUTION_SUCCESS;
     }
@@ -823,25 +692,19 @@ int dhcp6_builtin (WORD_LIST *list)
       if (keylen <= 0) { builtin_error ("reconfigure-verify: bad --key hex"); return EX_USAGE; }
       if (pkt[0] != D6_RECONFIGURE) { builtin_error ("reconfigure-verify: not a RECONFIGURE message (type=%u)", pkt[0]); return EXECUTION_FAILURE; }
       /* locate OPTION_AUTH + OPTION_RECONF_MSG; remember the digest offset */
-      int auth_ok_fields = 0, reconf_mt = -1, digest_off = -1;
+      int reconf_mt = -1, digest_off = -1;
       unsigned char rx_digest[16];
-      for (int q = 4; q + 4 <= n; )
-        {
-          unsigned code = bos_be16 (pkt + q), olen = bos_be16 (pkt + q + 2);
-          if (q + 4 + (int) olen > n) break;
-          const unsigned char *v = pkt + q + 4;
-          if (code == D6O_AUTH && olen >= 28 && v[0] == 3 && v[1] == 1 && v[11] == 2)
-            { /* proto 3, algo 1, authinfo type 2 at v[11]; digest at v[12..27] */
-              auth_ok_fields = 1;
-              memcpy (rx_digest, v + 12, 16);
-              digest_off = (q + 4) + 12;
-            }
-          else if (code == D6O_RECONF_MSG && olen >= 1)
-            reconf_mt = v[0];
-          q += 4 + olen;
-        }
+      struct bos_dhcp6_option o = { .rest = pkt + 4, .left = (size_t) n - 4 };
+      while (bos_dhcp6_next (&o))
+        if (o.code == D6O_AUTH && o.size >= 28 && o.data[0] == 3 && o.data[1] == 1 && o.data[11] == 2)
+          { /* proto 3, algo 1, authinfo type 2 at [11]; digest at [12..27] */
+            memcpy (rx_digest, o.data + 12, 16);
+            digest_off = (int) (o.data + 12 - pkt);
+          }
+        else if (o.code == D6O_RECONF_MSG && o.size >= 1)
+          reconf_mt = o.data[0];
       int valid = 0;
-      if (auth_ok_fields && digest_off >= 0)
+      if (digest_off >= 0)
         {
           unsigned char tmp[D6_MAX]; memcpy (tmp, pkt, n);
           memset (tmp + digest_off, 0, 16);              /* zero digest for HMAC */
@@ -849,24 +712,10 @@ int dhcp6_builtin (WORD_LIST *list)
           mbedtls_md_hmac (mbedtls_md_info_from_type (MBEDTLS_MD_MD5), key, (size_t) keylen, tmp, n, calc);
           valid = (memcmp (calc, rx_digest, 16) == 0);
         }
-#if defined (ARRAY_VARS)
-      SHELL_VAR *av = NULL;
-      if (var)
-        {
-          if (valid_identifier ((char *) var) == 0) { sh_invalidid ((char *) var); return EXECUTION_FAILURE; }
-          av = find_or_make_array_variable ((char *) var, 3);
-          if (!av || readonly_p (av) || noassign_p (av) || assoc_p (av) == 0) av = NULL;
-          else { if (invisible_p (av)) VUNSETATTR (av, att_invisible); assoc_flush (assoc_cell (av)); }
-        }
-#define VPUT(k,val) do { if (av) bind_assoc_variable (av, (char *) var, savestring (k), (char *) (val), ASS_FORCE); \
-                         else printf ("%s=%s\n", (k), (val)); } while (0)
-#else
-      (void) var;
-#define VPUT(k,val) printf ("%s=%s\n", (k), (val))
-#endif
-      VPUT ("auth", valid ? "ok" : "fail");
-      if (reconf_mt >= 0) VPUT ("reconf", d6_type_name (reconf_mt));
-#undef VPUT
+      SHELL_VAR *v = var ? bos_assoc_result (var) : NULL;
+      if (var && !v) return EXECUTION_FAILURE;
+      bos_put_result (v, "auth", valid ? "ok" : "fail");
+      if (reconf_mt >= 0) bos_put_result (v, "reconf", d6_type_name (reconf_mt));
       return valid ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
     }
 

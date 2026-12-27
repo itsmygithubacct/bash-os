@@ -5,6 +5,7 @@
 #include <unistd.h>
 #include "loadables.h"
 #ifdef BASHOS_RUNTIME
+#include "assoc-result.h"
 #include "base64.h"
 #include "crc32.h"
 #include "gnu-quote.h"
@@ -14,6 +15,7 @@
 #include "shim-prog-name.h"
 #include "command-run.h"
 #include "date-parse.h"
+#include "dhcp.h"
 #include "file-mode-string.h"
 #include "child-wait.h"
 #include "finish-output.h"

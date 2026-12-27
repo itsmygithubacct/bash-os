@@ -83,9 +83,9 @@
 
 #include "loadables.h"
 #include "hex.h"
-#include "byte-order.h"
+#include "assoc-result.h"
+#include "dhcp.h"
 
-#define BDHCPD_MAGIC 0x63825363U
 #define BDHCPD_MIN 240
 #define BDHCPD_MAX 1500
 #define BDHCPD_DEFAULT_LEASE 86400
@@ -101,64 +101,6 @@
 
 static volatile sig_atomic_t bdhcpd_stop = 0;
 static void bdhcpd_sig (int s) { (void) s; bdhcpd_stop = 1; }
-
-/* ------ utility ------ */
-
-static int
-parse_ip4 (const char *s, unsigned char out[4])
-{
-  struct in_addr a;
-  if (!s || inet_pton (AF_INET, s, &a) != 1) return -1;
-  memcpy (out, &a.s_addr, 4);
-  return 0;
-}
-
-static unsigned short
-bdhcpd_env_port (const char *name, unsigned short fallback)
-{
-  const char *s = getenv (name);
-  if (!s || !*s) return fallback;
-  char *end = NULL;
-  unsigned long v = strtoul (s, &end, 10);
-  if (*end || v < 1 || v > 65535)
-    {
-      builtin_warning ("%s=%s invalid; using %u", name, s, fallback);
-      return fallback;
-    }
-  return (unsigned short) v;
-}
-
-static int
-parse_mac (const char *s, unsigned char out[6])
-{
-  unsigned x[6];
-  if (!s) return -1;
-  if (sscanf (s, "%x:%x:%x:%x:%x:%x", &x[0], &x[1], &x[2], &x[3], &x[4], &x[5]) != 6)
-    return -1;
-  for (int i = 0; i < 6; i++) { if (x[i] > 0xff) return -1; out[i] = (unsigned char) x[i]; }
-  return 0;
-}
-
-static void
-fmt_ip4 (const unsigned char *p, char *out, size_t n)
-{
-  snprintf (out, n, "%u.%u.%u.%u", p[0], p[1], p[2], p[3]);
-}
-
-static void
-fmt_mac (const unsigned char *p, char *out, size_t n)
-{
-  snprintf (out, n, "%02x:%02x:%02x:%02x:%02x:%02x", p[0], p[1], p[2], p[3], p[4], p[5]);
-}
-
-static void
-hex_print (const unsigned char *b, int n, char *out, size_t cap)
-{
-  size_t o = 0;
-  for (int i = 0; i < n && o + 2 < cap; i++)
-    { snprintf (out + o, cap - o, "%02x", b[i]); o += 2; }
-  out[o] = '\0';
-}
 
 /* ------ config ------ */
 
@@ -366,7 +308,7 @@ bdhcpd_load_cfg (const char *path, struct bdhcpd_cfg *c)
               if (*sp) *sp = '\0';            /* drop a trailing "{" token if present */
               struct bdhcpd_subnet *s = &c->subnets[c->n_subnets];
               memset (s, 0, sizeof *s);
-              if (parse_ip4 (net, s->network) == 0 && parse_ip4 (mask, s->netmask) == 0)
+              if (bos_ip4_parse (net, s->network) == 0 && bos_ip4_parse (mask, s->netmask) == 0)
                 { cur = s; c->n_subnets++; }
             }
           else if (strcmp (key, "}") == 0)
@@ -378,16 +320,16 @@ bdhcpd_load_cfg (const char *path, struct bdhcpd_cfg *c)
               if (*sp) { *sp++ = '\0'; while (*sp == ' ' || *sp == '\t') sp++; }
               unsigned char *lo = cur ? cur->pool_lo : c->pool_lo;
               unsigned char *hi = cur ? cur->pool_hi : c->pool_hi;
-              if (parse_ip4 (val, lo) == 0 && parse_ip4 (sp, hi) == 0)
+              if (bos_ip4_parse (val, lo) == 0 && bos_ip4_parse (sp, hi) == 0)
                 { if (cur) cur->have_pool = 1; else c->have_pool = 1; }
             }
           else if (strcmp (key, "netmask") == 0)
-            { if (cur) parse_ip4 (val, cur->netmask);
-              else if (parse_ip4 (val, c->netmask) == 0) c->have_mask = 1; }
+            { if (cur) bos_ip4_parse (val, cur->netmask);
+              else if (bos_ip4_parse (val, c->netmask) == 0) c->have_mask = 1; }
           else if (strcmp (key, "gateway") == 0)
-            { if (cur) { if (parse_ip4 (val, cur->gateway) == 0) cur->have_gw = 1; }
-              else if (parse_ip4 (val, c->gateway) == 0) c->have_gw = 1; }
-          else if (strcmp (key, "server_id") == 0 && parse_ip4 (val, c->server_id) == 0)
+            { if (cur) { if (bos_ip4_parse (val, cur->gateway) == 0) cur->have_gw = 1; }
+              else if (bos_ip4_parse (val, c->gateway) == 0) c->have_gw = 1; }
+          else if (strcmp (key, "server_id") == 0 && bos_ip4_parse (val, c->server_id) == 0)
             c->have_server_id = 1;
           else if (strcmp (key, "dns") == 0)
             { if (cur) snprintf (cur->dns, sizeof cur->dns, "%s", val);
@@ -396,7 +338,7 @@ bdhcpd_load_cfg (const char *path, struct bdhcpd_cfg *c)
             snprintf (c->domain, sizeof c->domain, "%s", val);
           else if (strcmp (key, "lease") == 0)
             { unsigned v = (unsigned) strtoul (val, NULL, 10); if (v > 0) c->lease_time = v; }
-          else if (strcmp (key, "next-server") == 0 && parse_ip4 (val, c->next_server) == 0)
+          else if (strcmp (key, "next-server") == 0 && bos_ip4_parse (val, c->next_server) == 0)
             c->have_next_server = 1;
           else if (strcmp (key, "tftp-server") == 0)
             snprintf (c->tftp_server, sizeof c->tftp_server, "%s", val);
@@ -431,7 +373,7 @@ bdhcpd_load_cfg (const char *path, struct bdhcpd_cfg *c)
                       char *end = tok + strlen (tok);
                       while (end > tok && (end[-1] == ' ' || end[-1] == '\t')) *--end = '\0';
                       unsigned char ip[4];
-                      if (*tok && parse_ip4 (tok, ip) == 0)
+                      if (*tok && bos_ip4_parse (tok, ip) == 0)
                         bdhcpd_pxe_boot_server_add (c, type, ip);
                     }
                 }
@@ -575,8 +517,8 @@ bdhcpd_run_hook (const struct bdhcpd_cfg *cfg, const char *action,
 {
   if (!cfg->lease_exec[0]) return;
   char mac_s[24], ip_s[16], lease_s[16];
-  fmt_mac (mac, mac_s, sizeof mac_s);
-  fmt_ip4 (ip, ip_s, sizeof ip_s);
+  bos_mac_text (mac, mac_s, sizeof mac_s);
+  bos_ip4_text (ip, ip_s, sizeof ip_s);
   snprintf (lease_s, sizeof lease_s, "%u", cfg->lease_time);
   pid_t pid = fork ();
   if (pid < 0) return;
@@ -647,8 +589,8 @@ bdhcpd_db_load (const char *path, struct bdhcpd_db *db)
       if (n < 3) continue;
       if (db->n >= BDHCPD_MAX_LEASES) break;
       struct bdhcpd_lease *l = &db->v[db->n];
-      if (parse_mac (macs, l->mac) < 0) continue;
-      if (parse_ip4 (ips, l->ip) < 0) continue;
+      if (bos_mac_parse (macs, l->mac) < 0) continue;
+      if (bos_ip4_parse (ips, l->ip) < 0) continue;
       l->expiry = (time_t) exp;
       snprintf (l->hostname, sizeof l->hostname, "%s", host);
       db->n++;
@@ -667,8 +609,8 @@ bdhcpd_db_save (const char *path, const struct bdhcpd_db *db)
   for (int i = 0; i < db->n; i++)
     {
       char m[24], ip[16];
-      fmt_mac (db->v[i].mac, m, sizeof m);
-      fmt_ip4 (db->v[i].ip, ip, sizeof ip);
+      bos_mac_text (db->v[i].mac, m, sizeof m);
+      bos_ip4_text (db->v[i].ip, ip, sizeof ip);
       fprintf (f, "%s %s %lld %s\n", m, ip, (long long) db->v[i].expiry,
                db->v[i].hostname[0] ? db->v[i].hostname : "-");
     }
@@ -821,7 +763,7 @@ bdhcpd_parse_req (const unsigned char *pkt, size_t len, struct bdhcpd_req *r)
   memset (r, 0, sizeof *r);
   if (len < BDHCPD_MIN) return -1;
   if (pkt[0] != 1) return -1;       /* BOOTREQUEST */
-  if (bos_be32 (pkt + 236) != BDHCPD_MAGIC) return -1;
+  if (bos_be32 (pkt + 236) != BOS_DHCP_MAGIC) return -1;
   r->xid = bos_be32 (pkt + 4);
   memcpy (r->giaddr, pkt + 24, 4);   /* relay agent IP (0.0.0.0 = direct) */
   memcpy (r->chaddr, pkt + 28, 6);
@@ -887,7 +829,7 @@ bdhcpd_build_reply (unsigned char *pkt, size_t cap, unsigned reply_type,
                     ? cfg->next_server : cfg->server_id, 4);
   memcpy (pkt + 24, req->giaddr, 4);   /* echo giaddr so the relay can route */
   memcpy (pkt + 28, req->chaddr, 6);
-  bos_put_be32 (pkt + 236, BDHCPD_MAGIC);
+  bos_put_be32 (pkt + 236, BOS_DHCP_MAGIC);
   size_t p = 240;
   pkt[p++] = 53; pkt[p++] = 1; pkt[p++] = (unsigned char) reply_type;
   pkt[p++] = 54; pkt[p++] = 4; memcpy (pkt + p, cfg->server_id, 4); p += 4;
@@ -908,7 +850,7 @@ bdhcpd_build_reply (unsigned char *pkt, size_t cap, unsigned reply_type,
       char dns_copy[128];
       snprintf (dns_copy, sizeof dns_copy, "%s", cfg->dns);
       for (char *tok = strtok (dns_copy, " ,;"); tok && nips < 8; tok = strtok (NULL, " ,;"))
-        if (parse_ip4 (tok, tmp + nips * 4) == 0) nips++;
+        if (bos_ip4_parse (tok, tmp + nips * 4) == 0) nips++;
       if (nips > 0)
         {
           pkt[p++] = 6; pkt[p++] = (unsigned char) (nips * 4);
@@ -997,8 +939,8 @@ bdhcpd_cmd_lease_list (WORD_LIST *args)
   for (int i = 0; i < db.n; i++)
     {
       char m[24], ip[16];
-      fmt_mac (db.v[i].mac, m, sizeof m);
-      fmt_ip4 (db.v[i].ip, ip, sizeof ip);
+      bos_mac_text (db.v[i].mac, m, sizeof m);
+      bos_ip4_text (db.v[i].ip, ip, sizeof ip);
       printf ("%s %s expiry=%lld remaining=%lld hostname=%s\n",
               m, ip,
               (long long) db.v[i].expiry,
@@ -1027,8 +969,8 @@ bdhcpd_cmd_lease_add (WORD_LIST *args)
     }
   if (!mac_s || !ip_s) { builtin_error ("lease-add: needs MAC IP"); return EX_USAGE; }
   unsigned char mac[6], ip[4];
-  if (parse_mac (mac_s, mac) < 0) { builtin_error ("lease-add: invalid MAC: %s", mac_s); return EX_USAGE; }
-  if (parse_ip4 (ip_s, ip) < 0)   { builtin_error ("lease-add: invalid IP: %s", ip_s); return EX_USAGE; }
+  if (bos_mac_parse (mac_s, mac) < 0) { builtin_error ("lease-add: invalid MAC: %s", mac_s); return EX_USAGE; }
+  if (bos_ip4_parse (ip_s, ip) < 0)   { builtin_error ("lease-add: invalid IP: %s", ip_s); return EX_USAGE; }
 
   /* mkdir -p the directory containing path. */
   char dirbuf[512];
@@ -1065,7 +1007,7 @@ bdhcpd_cmd_lease_remove (WORD_LIST *args)
     }
   if (!mac_s) { builtin_error ("lease-remove: needs MAC"); return EX_USAGE; }
   unsigned char mac[6];
-  if (parse_mac (mac_s, mac) < 0) { builtin_error ("lease-remove: invalid MAC: %s", mac_s); return EX_USAGE; }
+  if (bos_mac_parse (mac_s, mac) < 0) { builtin_error ("lease-remove: invalid MAC: %s", mac_s); return EX_USAGE; }
   struct bdhcpd_db db;
   bdhcpd_db_load (path, &db);
   int removed = bdhcpd_db_remove_mac (&db, mac);
@@ -1126,6 +1068,14 @@ bdhcpd_opt82_sub (const struct bdhcpd_req *r, int sub, char *out, size_t outsz)
   return 0;
 }
 
+/* Without an array all fields are on one line. */
+static void
+put_field (SHELL_VAR *v, const char *key, const char *value)
+{
+  if (v) bos_put_result (v, key, value);
+  else printf ("  %s=%s", key, value);
+}
+
 static int
 bdhcpd_cmd_parse_req (WORD_LIST *args)
 {
@@ -1151,90 +1101,25 @@ bdhcpd_cmd_parse_req (WORD_LIST *args)
   if (bdhcpd_parse_req (pkt, (size_t) n, &r) < 0)
     { builtin_error ("parse-req: malformed DHCP message"); return EXECUTION_FAILURE; }
 
-  if (var)
-    {
-      if (!valid_identifier ((char *) var))
-        { sh_invalidid ((char *) var); return EX_USAGE; }
-      SHELL_VAR *v = find_or_make_array_variable ((char *) var, 3);
-      if (!v || readonly_p (v) || noassign_p (v)) return EXECUTION_FAILURE;
-      if (assoc_p (v) == 0) { builtin_error ("%s: not an associative array", var); return EXECUTION_FAILURE; }
-      if (invisible_p (v)) VUNSETATTR (v, att_invisible);
-      assoc_flush (assoc_cell (v));
-      /* The array keeps and later frees each key: pass copies. */
-      char num[32], mac[24];
-      fmt_mac (r.chaddr, mac, sizeof mac);
-      snprintf (num, sizeof num, "%u", r.msg_type);
-      bind_assoc_variable (v, (char *) var, savestring ("msg_type"), num, ASS_FORCE);
-      snprintf (num, sizeof num, "0x%x", r.xid);
-      bind_assoc_variable (v, (char *) var, savestring ("xid"), num, ASS_FORCE);
-      bind_assoc_variable (v, (char *) var, savestring ("chaddr"), mac, ASS_FORCE);
-      if (r.hostname[0])
-        bind_assoc_variable (v, (char *) var, savestring ("hostname"), r.hostname, ASS_FORCE);
-      if (r.have_req_ip)
-        {
-          char ip[16];
-          fmt_ip4 (r.req_ip, ip, sizeof ip);
-          bind_assoc_variable (v, (char *) var, savestring ("requested_ip"), ip, ASS_FORCE);
-        }
-      if (r.have_server_id)
-        {
-          char ip[16];
-          fmt_ip4 (r.server_id, ip, sizeof ip);
-          bind_assoc_variable (v, (char *) var, savestring ("server_id"), ip, ASS_FORCE);
-        }
-      if (r.have_vendor_class)
-        bind_assoc_variable (v, (char *) var, savestring ("vendor_class"), r.vendor_class, ASS_FORCE);
-      if (bos_be32 (r.giaddr) != 0)
-        {
-          char ip[16]; fmt_ip4 (r.giaddr, ip, sizeof ip);
-          bind_assoc_variable (v, (char *) var, savestring ("giaddr"), ip, ASS_FORCE);
-        }
-      if (r.opt82_len > 0)
-        {
-          char id[160];
-          snprintf (id, sizeof id, "%d", r.opt82_len);
-          bind_assoc_variable (v, (char *) var, savestring ("opt82_len"), id, ASS_FORCE);
-          if (bdhcpd_opt82_sub (&r, 1, id, sizeof id))
-            bind_assoc_variable (v, (char *) var, savestring ("relay_circuit_id"), id, ASS_FORCE);
-          if (bdhcpd_opt82_sub (&r, 2, id, sizeof id))
-            bind_assoc_variable (v, (char *) var, savestring ("relay_remote_id"), id, ASS_FORCE);
-        }
-      return EXECUTION_SUCCESS;
-    }
-
-  /* stdout printing path */
-  printf ("msg_type=");
-  print_msg_type (r.msg_type);
-  printf ("  xid=0x%x", r.xid);
-  {
-    char mac[24];
-    fmt_mac (r.chaddr, mac, sizeof mac);
-    printf ("  chaddr=%s", mac);
-  }
-  if (r.hostname[0]) printf ("  hostname=%s", r.hostname);
-  if (r.have_req_ip)
-    {
-      char ip[16];
-      fmt_ip4 (r.req_ip, ip, sizeof ip);
-      printf ("  requested_ip=%s", ip);
-    }
-  if (r.have_server_id)
-    {
-      char ip[16];
-      fmt_ip4 (r.server_id, ip, sizeof ip);
-      printf ("  server_id=%s", ip);
-    }
-  if (r.have_vendor_class) printf ("  vendor_class=%s", r.vendor_class);
-  if (bos_be32 (r.giaddr) != 0)
-    { char ip[16]; fmt_ip4 (r.giaddr, ip, sizeof ip); printf ("  giaddr=%s", ip); }
+  SHELL_VAR *v = var ? bos_assoc_result (var) : NULL;
+  if (var && !v) return valid_identifier ((char *) var) ? EXECUTION_FAILURE : EX_USAGE;
+  char text[160];
+  if (v) { snprintf (text, sizeof text, "%u", r.msg_type); bos_put_result (v, "msg_type", text); }
+  else { printf ("msg_type="); print_msg_type (r.msg_type); }
+  snprintf (text, sizeof text, "0x%x", r.xid); put_field (v, "xid", text);
+  bos_mac_text (r.chaddr, text, sizeof text); put_field (v, "chaddr", text);
+  if (r.hostname[0]) put_field (v, "hostname", r.hostname);
+  if (r.have_req_ip) { bos_ip4_text (r.req_ip, text, sizeof text); put_field (v, "requested_ip", text); }
+  if (r.have_server_id) { bos_ip4_text (r.server_id, text, sizeof text); put_field (v, "server_id", text); }
+  if (r.have_vendor_class) put_field (v, "vendor_class", r.vendor_class);
+  if (bos_be32 (r.giaddr) != 0) { bos_ip4_text (r.giaddr, text, sizeof text); put_field (v, "giaddr", text); }
   if (r.opt82_len > 0)
     {
-      char id[160];
-      printf ("  opt82_len=%d", r.opt82_len);
-      if (bdhcpd_opt82_sub (&r, 1, id, sizeof id)) printf ("  relay_circuit_id=%s", id);
-      if (bdhcpd_opt82_sub (&r, 2, id, sizeof id)) printf ("  relay_remote_id=%s", id);
+      snprintf (text, sizeof text, "%d", r.opt82_len); put_field (v, "opt82_len", text);
+      if (bdhcpd_opt82_sub (&r, 1, text, sizeof text)) put_field (v, "relay_circuit_id", text);
+      if (bdhcpd_opt82_sub (&r, 2, text, sizeof text)) put_field (v, "relay_remote_id", text);
     }
-  printf ("\n");
+  if (!v) printf ("\n");
   return EXECUTION_SUCCESS;
 }
 
@@ -1319,7 +1204,7 @@ bdhcpd_cmd_respond (WORD_LIST *args)
 
   char *hb = malloc (rl * 2 + 1);
   if (!hb) { free (cfg.raw); return EXECUTION_FAILURE; }
-  hex_print (reply, (int) rl, hb, rl * 2 + 1);
+  bos_hex_text (reply, rl, hb);
   if (var)
     builtin_bind_variable ((char *) var, hb, 0);
   else
@@ -1390,8 +1275,8 @@ bdhcpd_serve_one (int fd, int proxy_fd, const struct bdhcpd_cfg *cfg,
               bdhcpd_quarantine_add (req.req_ip,
                                      bdhcpd_decline_quarantine_secs ());
               char ip_s[16], mac_s[24];
-              fmt_ip4 (req.req_ip, ip_s, sizeof ip_s);
-              fmt_mac (req.chaddr, mac_s, sizeof mac_s);
+              bos_ip4_text (req.req_ip, ip_s, sizeof ip_s);
+              bos_mac_text (req.chaddr, mac_s, sizeof mac_s);
               builtin_warning ("DECLINE from %s for %s — quarantined %u sec",
                                mac_s, ip_s,
                                bdhcpd_decline_quarantine_secs ());
@@ -1416,7 +1301,7 @@ bdhcpd_serve_one (int fd, int proxy_fd, const struct bdhcpd_cfg *cfg,
       if (!eff.proxy_dhcp && bdhcpd_pick_ip (&eff, &db, req.chaddr, yip) < 0)
         {
           char mac_s[24];
-          fmt_mac (req.chaddr, mac_s, sizeof mac_s);
+          bos_mac_text (req.chaddr, mac_s, sizeof mac_s);
           builtin_warning ("no available IP in pool for %s", mac_s);
           continue;
         }
@@ -1436,10 +1321,10 @@ bdhcpd_serve_one (int fd, int proxy_fd, const struct bdhcpd_cfg *cfg,
           dst.sin_addr = src.sin_addr;
         }
       else if (bos_be32 (req.giaddr) != 0)
-        { dst.sin_port = htons (bdhcpd_env_port ("BASHDHCPD_RELAY_PORT", 67));
+        { dst.sin_port = htons (bos_dhcp_port ("BASHDHCPD_RELAY_PORT", 67));
           memcpy (&dst.sin_addr.s_addr, req.giaddr, 4); }
       else
-        { dst.sin_port = htons (bdhcpd_env_port ("BASHDHCPD_CLIENT_PORT", 68));
+        { dst.sin_port = htons (bos_dhcp_port ("BASHDHCPD_CLIENT_PORT", 68));
           dst.sin_addr.s_addr = htonl (INADDR_BROADCAST); }
       if (bdhcpd_sendto_retry (recv_fd, reply, plen, (struct sockaddr *) &dst,
                                sizeof dst) < 0)
@@ -1488,7 +1373,7 @@ bdhcpd_open_socket (const char *iface, const char *port_env,
         }
     }
   struct sockaddr_in local = { .sin_family = AF_INET,
-                               .sin_port = htons (bdhcpd_env_port (port_env, fallback_port)),
+                               .sin_port = htons (bos_dhcp_port (port_env, fallback_port)),
                                .sin_addr.s_addr = htonl (INADDR_ANY) };
   if (bind (fd, (struct sockaddr *) &local, sizeof local) < 0)
     {

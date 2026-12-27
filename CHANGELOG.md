@@ -74,6 +74,10 @@ All notable changes to bash-os are recorded here. Versions follow
 - Ctrl-C ends `bashjson`, `crypto`, `wg`, `utf8`, `keyctl padd`, `dialog
   --textbox` and `acme` while they wait for their input. They went on reading
   until the input ended.
+- `dhcp6 parse`, `relay-unwrap` and `reconfigure-verify` with `-V NAME` fail if
+  NAME cannot be an associative array. They printed the result and reported
+  success. `dhcp6` and `dhcpd6` warn about a wrong port in the environment, as
+  `bashdhcp` and `dhcpd` do.
 - `date -d`, `touch -d` and `find -newermt` pass over a plus or minus sign that
   no number follows, as in `date -d '2023-04-29 +'`; they called it invalid.
 - `cron` starts a job that `at` or `batch` queues in the same clock tick as its

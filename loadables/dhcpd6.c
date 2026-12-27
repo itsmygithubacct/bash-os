@@ -53,62 +53,15 @@
 #include "hex.h"
 #define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS 1      /* mbedtls_md_hmac */
 #include "_mbedtls_md.h"
-#include "byte-order.h"
+#include "dhcp.h"
 
-/* msg types / option codes (shared wire constants with dhcp6) */
-#define D6_SOLICIT 1
-#define D6_ADVERTISE 2
-#define D6_REQUEST 3
-#define D6_CONFIRM 4
-#define D6_RENEW 5
-#define D6_REBIND 6
-#define D6_REPLY 7
-#define D6_RELEASE 8
-#define D6_DECLINE 9
-#define D6_INFOREQ 11
-#define D6_LEASEQUERY 14
-#define D6_LEASEQUERY_REPLY 15
-#define D6O_CLIENTID 1
-#define D6O_SERVERID 2
-#define D6O_IA_NA 3
-#define D6O_IAADDR 5
-#define D6O_ORO 6
-#define D6O_PREFERENCE 7
-#define D6O_ELAPSED_TIME 8
-#define D6O_STATUS_CODE 13
-#define D6O_RAPID_COMMIT 14
-#define D6O_DNS_SERVERS 23
-#define D6O_IA_PD 25
-#define D6O_IAPREFIX 26
-#define D6O_LQ_QUERY 44
-#define D6O_CLIENT_DATA 45
-#define D6O_CLT_TIME 46
 #define D6S_UNSPECFAIL 1
 #define D6D_LQ_BY_ADDRESS 1
 #define D6D_LQ_BY_CLIENTID 2
-/* F03 relay (RFC 8415 §19–20) */
-#define D6_RELAY_FORW 12
-#define D6_RELAY_REPL 13
-#define D6O_RELAY_MSG 9
-#define D6O_INTERFACE_ID 18
-/* F03 RECONFIGURE + RKAP auth (RFC 8415 §18.3.11/§20.4, §21.11/§21.19) */
-#define D6_RECONFIGURE 10
-#define D6O_AUTH 11
-#define D6O_RECONF_MSG 19
-#define D6_MAX 1500
 #define D6D_MAX_LEASES 256
 
 static volatile sig_atomic_t d6d_stop = 0;
 static void d6d_sig (int s) { (void) s; d6d_stop = 1; }
-
-/* ---- hex ---- */
-static int hex_decode (const char *h, unsigned char *o, size_t cap)
-{ size_t n=0; int hi=-1; for (const char *p=h;*p;p++){ if (isspace((unsigned char)*p)) continue;
-    int v=bos_hex_value((unsigned char)*p); if (v<0) return -1;
-    if (hi<0) hi=v; else { if (n>=cap) return -1; o[n++]=(unsigned char)((hi<<4)|v); hi=-1; } }
-  return hi<0?(int)n:-1; }
-static void hex_print (const unsigned char *b, int n, char *o, size_t cap)
-{ size_t k=0; for (int i=0;i<n && k+2<cap;i++){ snprintf(o+k,cap-k,"%02x",b[i]); k+=2; } o[k]='\0'; }
 
 /* add a small offset to a 128-bit address (carry from the low byte up). */
 static void addr_add (const unsigned char base[16], unsigned off, unsigned char out[16])
@@ -140,25 +93,17 @@ static int d6d_parse (const unsigned char *pkt, int len, struct d6d_req *r)
 }
 static void d6d_scan (const unsigned char *d, int len, struct d6d_req *r)
 {
-  int p = 0;
-  while (p + 4 <= len)
-    {
-      unsigned code = bos_be16 (d + p), olen = bos_be16 (d + p + 2);
-      if (p + 4 + (int) olen > len) break;
-      const unsigned char *v = d + p + 4;
-      switch (code)
-        {
-        case D6O_CLIENTID: { int n = olen < sizeof r->client_id ? (int) olen : (int) sizeof r->client_id;
-                             memcpy (r->client_id, v, n); r->cid_len = n; break; }
-        case D6O_SERVERID: { int n = olen < sizeof r->server_id ? (int) olen : (int) sizeof r->server_id;
-                             memcpy (r->server_id, v, n); r->sid_len = n; break; }
-        case D6O_IA_NA: if (olen >= 12) { r->have_ia = 1; r->iaid = bos_be32 (v); } break;
-        case D6O_IA_PD: if (olen >= 12) { r->have_pd = 1; r->pd_iaid = bos_be32 (v); } break;
-        case D6O_RAPID_COMMIT: r->rapid_commit = 1; break;
-        default: break;
-        }
-      p += 4 + olen;
-    }
+  struct bos_dhcp6_option o = { .rest = d, .left = (size_t) len };
+  while (bos_dhcp6_next (&o))
+    switch (o.code)
+      {
+      case D6O_CLIENTID: r->cid_len = bos_dhcp6_copy (&o, r->client_id, sizeof r->client_id); break;
+      case D6O_SERVERID: r->sid_len = bos_dhcp6_copy (&o, r->server_id, sizeof r->server_id); break;
+      case D6O_IA_NA: if (o.size >= 12) { r->have_ia = 1; r->iaid = bos_be32 (o.data); } break;
+      case D6O_IA_PD: if (o.size >= 12) { r->have_pd = 1; r->pd_iaid = bos_be32 (o.data); } break;
+      case D6O_RAPID_COMMIT: r->rapid_commit = 1; break;
+      default: break;
+      }
 }
 
 /* ---- config ---- */
@@ -203,7 +148,7 @@ static int d6d_load_cfg (const char *path, struct d6d_cfg *c)
           char *key = line; while (*line && *line != ' ' && *line != '\t') line++;
           if (*line) { *line++ = '\0'; while (*line == ' ' || *line == '\t') line++; }
           char *val = line;
-          if (!strcmp (key, "server-duid")) c->sduid_len = hex_decode (val, c->server_duid, sizeof c->server_duid);
+          if (!strcmp (key, "server-duid")) c->sduid_len = bos_hex_decode (val, c->server_duid, sizeof c->server_duid);
           else if (!strcmp (key, "pool-start")) { if (inet_pton (AF_INET6, val, c->pool_start) == 1) c->have_pool = 1; }
           else if (!strcmp (key, "pool-size")) c->pool_size = (unsigned) strtoul (val, NULL, 10);
           else if (!strcmp (key, "pd-start")) { if (inet_pton (AF_INET6, val, c->pd_start) == 1) c->have_pd = 1; }
@@ -247,7 +192,7 @@ static void d6d_db_load (const char *path, struct d6d_db *db)
           struct d6d_lease *l = &db->v[db->n];
           snprintf (l->duid, sizeof l->duid, "%s", duid); l->iaid = iaid; l->expiry = exp;
           l->plen = (got >= 5) ? plen : 0;
-          if (hex_decode (addrh, l->addr, 16) == 16) db->n++;
+          if (bos_hex_decode (addrh, l->addr, 16) == 16) db->n++;
         }
     }
   fclose (f);
@@ -256,7 +201,7 @@ static void d6d_db_save (const char *path, const struct d6d_db *db)
 {
   FILE *f = fopen (path, "w"); if (!f) return;
   for (int i = 0; i < db->n; i++)
-    { char ah[40]; hex_print (db->v[i].addr, 16, ah, sizeof ah);
+    { char ah[40]; bos_hex_text (db->v[i].addr, 16, ah);
       fprintf (f, "%s %u %s %ld %d\n", db->v[i].duid, db->v[i].iaid, ah, db->v[i].expiry, db->v[i].plen); }
   fclose (f);
 }
@@ -297,11 +242,6 @@ static int d6d_alloc_pd (const struct d6d_cfg *cfg, struct d6d_db *db,
 }
 
 /* ---- reply builder ---- */
-static size_t d6d_opt (unsigned char *b, size_t p, size_t cap, unsigned code, const unsigned char *d, size_t len)
-{ if (p + 4 + len > cap) return 0; bos_put_be16 (b + p, code); bos_put_be16 (b + p + 2, (unsigned) len);
-  if (len && d) memcpy (b + p + 4, d, len);
-  return p + 4 + len; }
-
 /* Build ADVERTISE/REPLY for a request. Emits IA_NA{IAADDR} when include_addr,
  * IA_PD{IAPREFIX} when include_pd, both with STATUS=success. INFOREQ replies
  * carry neither (just SERVERID + CLIENTID + DNS). */
@@ -315,9 +255,9 @@ static size_t d6d_build (unsigned char *buf, size_t cap, int reply_type,
   buf[1] = (unsigned char) (req->xid >> 16); buf[2] = (unsigned char) (req->xid >> 8); buf[3] = (unsigned char) req->xid;
   size_t p = 4;
   /* SERVERID */
-  p = d6d_opt (buf, p, cap, D6O_SERVERID, cfg->server_duid, cfg->sduid_len); if (!p) return 0;
+  p = bos_dhcp6_put (buf, p, cap, D6O_SERVERID, cfg->server_duid, cfg->sduid_len); if (!p) return 0;
   /* CLIENTID (echo) */
-  if (req->cid_len > 0) { p = d6d_opt (buf, p, cap, D6O_CLIENTID, req->client_id, req->cid_len); if (!p) return 0; }
+  if (req->cid_len > 0) { p = bos_dhcp6_put (buf, p, cap, D6O_CLIENTID, req->client_id, req->cid_len); if (!p) return 0; }
   /* IA_NA { iaid, t1, t2, IAADDR{addr,pref,valid}, STATUS=0 } — only if requested */
   if (req->have_ia)
     {
@@ -327,7 +267,7 @@ static size_t d6d_build (unsigned char *buf, size_t cap, int reply_type,
         { bos_put_be16 (ia + ip, D6O_IAADDR); bos_put_be16 (ia + ip + 2, 24); ip += 4;
           memcpy (ia + ip, addr, 16); bos_put_be32 (ia + ip + 16, cfg->pref_life); bos_put_be32 (ia + ip + 20, cfg->valid_life); ip += 24; }
       bos_put_be16 (ia + ip, D6O_STATUS_CODE); bos_put_be16 (ia + ip + 2, 2); bos_put_be16 (ia + ip + 4, 0); ip += 6;  /* success */
-      p = d6d_opt (buf, p, cap, D6O_IA_NA, ia, ip); if (!p) return 0;
+      p = bos_dhcp6_put (buf, p, cap, D6O_IA_NA, ia, ip); if (!p) return 0;
     }
   /* IA_PD { pd_iaid, t1, t2, IAPREFIX{pref,valid,plen,prefix}, STATUS=0 } */
   if (include_pd)
@@ -338,15 +278,15 @@ static size_t d6d_build (unsigned char *buf, size_t cap, int reply_type,
       bos_put_be32 (ia + ip, cfg->pref_life); bos_put_be32 (ia + ip + 4, cfg->valid_life);
       ia[ip + 8] = (unsigned char) cfg->pd_len; memcpy (ia + ip + 9, prefix, 16); ip += 25;
       bos_put_be16 (ia + ip, D6O_STATUS_CODE); bos_put_be16 (ia + ip + 2, 2); bos_put_be16 (ia + ip + 4, 0); ip += 6;
-      p = d6d_opt (buf, p, cap, D6O_IA_PD, ia, ip); if (!p) return 0;
+      p = bos_dhcp6_put (buf, p, cap, D6O_IA_PD, ia, ip); if (!p) return 0;
     }
   /* rapid-commit echo (only when the client asked and we REPLY) */
   if (req->rapid_commit && reply_type == D6_REPLY)
-    { p = d6d_opt (buf, p, cap, D6O_RAPID_COMMIT, NULL, 0); if (!p) return 0; }
+    { p = bos_dhcp6_put (buf, p, cap, D6O_RAPID_COMMIT, NULL, 0); if (!p) return 0; }
   /* DNS_SERVERS */
   if (cfg->n_dns > 0)
     { unsigned char dns[8 * 16]; for (int i = 0; i < cfg->n_dns; i++) memcpy (dns + i * 16, cfg->dns[i], 16);
-      p = d6d_opt (buf, p, cap, D6O_DNS_SERVERS, dns, (size_t) cfg->n_dns * 16); if (!p) return 0; }
+      p = bos_dhcp6_put (buf, p, cap, D6O_DNS_SERVERS, dns, (size_t) cfg->n_dns * 16); if (!p) return 0; }
   return p;
 }
 
@@ -358,27 +298,16 @@ struct d6d_lq_req {
 };
 
 static void
-d6d_lq_scan_key (const unsigned char *d, int len, struct d6d_lq_req *q)
+d6d_lq_scan_key (const unsigned char *d, size_t size, struct d6d_lq_req *q)
 {
-  int p = 0;
-  while (p + 4 <= len)
-    {
-      unsigned code = bos_be16 (d + p), olen = bos_be16 (d + p + 2);
-      if (p + 4 + (int) olen > len) break;
-      const unsigned char *v = d + p + 4;
-      if (code == D6O_CLIENTID)
-        {
-          int n = olen < sizeof q->client_id ? (int) olen : (int) sizeof q->client_id;
-          memcpy (q->client_id, v, n); q->cid_len = n;
-        }
-      else if (code == D6O_IAADDR && olen >= 16)
-        {
-          memcpy (q->addr, v, 16); q->have_addr = 1;
-        }
-      else if (code == D6O_CLIENT_DATA)
-        d6d_lq_scan_key (v, (int) olen, q);
-      p += 4 + olen;
-    }
+  struct bos_dhcp6_option o = { .rest = d, .left = size };
+  while (bos_dhcp6_next (&o))
+    if (o.code == D6O_CLIENTID)
+      q->cid_len = bos_dhcp6_copy (&o, q->client_id, sizeof q->client_id);
+    else if (o.code == D6O_IAADDR && o.size >= 16)
+      { memcpy (q->addr, o.data, 16); q->have_addr = 1; }
+    else if (o.code == D6O_CLIENT_DATA)
+      d6d_lq_scan_key (o.data, o.size, q);
 }
 
 static int
@@ -389,30 +318,21 @@ d6d_parse_lq (const unsigned char *pkt, int len, struct d6d_lq_req *q)
   q->msg_type = pkt[0];
   q->xid = ((unsigned) pkt[1] << 16) | ((unsigned) pkt[2] << 8) | pkt[3];
   if (q->msg_type != D6_LEASEQUERY) return -1;
-  int p = 4;
-  while (p + 4 <= len)
-    {
-      unsigned code = bos_be16 (pkt + p), olen = bos_be16 (pkt + p + 2);
-      if (p + 4 + (int) olen > len) return -1;
-      const unsigned char *v = pkt + p + 4;
-      if (code == D6O_LQ_QUERY)
-        {
-          if (olen < 1) return -1;
-          q->query_type = v[0];
-          if (olen >= 17 && !q->have_addr)
-            { memcpy (q->addr, v + 1, 16); q->have_addr = 1; }
-          if (olen > 1)
-            d6d_lq_scan_key (v + 1, (int) olen - 1, q);
-        }
-      else if (code == D6O_CLIENT_DATA)
-        d6d_lq_scan_key (v, (int) olen, q);
-      else if (code == D6O_CLIENTID)
-        {
-          int n = olen < sizeof q->client_id ? (int) olen : (int) sizeof q->client_id;
-          memcpy (q->client_id, v, n); q->cid_len = n;
-        }
-      p += 4 + olen;
-    }
+  struct bos_dhcp6_option o = { .rest = pkt + 4, .left = (size_t) len - 4 };
+  while (bos_dhcp6_next (&o))
+    if (o.code == D6O_LQ_QUERY)
+      {
+        if (o.size < 1) return -1;
+        q->query_type = o.data[0];
+        if (o.size >= 17 && !q->have_addr)
+          { memcpy (q->addr, o.data + 1, 16); q->have_addr = 1; }
+        d6d_lq_scan_key (o.data + 1, o.size - 1, q);
+      }
+    else if (o.code == D6O_CLIENT_DATA)
+      d6d_lq_scan_key (o.data, o.size, q);
+    else if (o.code == D6O_CLIENTID)
+      q->cid_len = bos_dhcp6_copy (&o, q->client_id, sizeof q->client_id);
+  if (o.cut) return -1;
   if (q->query_type == D6D_LQ_BY_ADDRESS && q->have_addr)
     return 0;
   if (q->query_type == D6D_LQ_BY_CLIENTID && q->cid_len > 0)
@@ -429,7 +349,7 @@ d6d_lq_add_status (unsigned char *buf, size_t p, size_t cap, unsigned status,
   if (ml > sizeof st - 2) ml = sizeof st - 2;
   bos_put_be16 (st, status);
   if (ml) memcpy (st + 2, msg, ml);
-  return d6d_opt (buf, p, cap, D6O_STATUS_CODE, st, 2 + ml);
+  return bos_dhcp6_put (buf, p, cap, D6O_STATUS_CODE, st, 2 + ml);
 }
 
 static size_t
@@ -446,7 +366,7 @@ d6d_lq_add_lease (unsigned char *cd, size_t cp, size_t cap,
   memcpy (ia, l->addr, 16);
   bos_put_be32 (ia + 16, pref);
   bos_put_be32 (ia + 20, remaining);
-  size_t np = d6d_opt (cd, cp, cap, D6O_IAADDR, ia, sizeof ia);
+  size_t np = bos_dhcp6_put (cd, cp, cap, D6O_IAADDR, ia, sizeof ia);
   if (!np) return 0;
   cp = np;
   unsigned char clt[4];
@@ -454,7 +374,7 @@ d6d_lq_add_lease (unsigned char *cd, size_t cp, size_t cap,
   if (cfg->valid_life > remaining)
     elapsed = cfg->valid_life - remaining;
   bos_put_be32 (clt, elapsed);
-  return d6d_opt (cd, cp, cap, D6O_CLT_TIME, clt, sizeof clt);
+  return bos_dhcp6_put (cd, cp, cap, D6O_CLT_TIME, clt, sizeof clt);
 }
 
 static size_t
@@ -465,11 +385,11 @@ d6d_build_lq_reply (unsigned char *buf, size_t cap, const struct d6d_lq_req *q,
   buf[0] = D6_LEASEQUERY_REPLY;
   buf[1] = (unsigned char) (q->xid >> 16); buf[2] = (unsigned char) (q->xid >> 8); buf[3] = (unsigned char) q->xid;
   size_t p = 4;
-  p = d6d_opt (buf, p, cap, D6O_SERVERID, cfg->server_duid, cfg->sduid_len); if (!p) return 0;
+  p = bos_dhcp6_put (buf, p, cap, D6O_SERVERID, cfg->server_duid, cfg->sduid_len); if (!p) return 0;
 
   char qduid[266] = "";
   if (q->cid_len > 0)
-    hex_print (q->client_id, q->cid_len, qduid, sizeof qduid);
+    bos_hex_text (q->client_id, q->cid_len, qduid);
   const char *match_duid = NULL;
   for (int i = 0; i < db->n; i++)
     {
@@ -486,9 +406,9 @@ d6d_build_lq_reply (unsigned char *buf, size_t cap, const struct d6d_lq_req *q,
   unsigned char cd[D6_MAX];
   size_t cp = 0;
   unsigned char cid[132];
-  int cid_len = hex_decode (match_duid, cid, sizeof cid);
+  int cid_len = bos_hex_decode (match_duid, cid, sizeof cid);
   if (cid_len <= 0) return 0;
-  cp = d6d_opt (cd, cp, sizeof cd, D6O_CLIENTID, cid, (size_t) cid_len); if (!cp) return 0;
+  cp = bos_dhcp6_put (cd, cp, sizeof cd, D6O_CLIENTID, cid, (size_t) cid_len); if (!cp) return 0;
   long now = time (NULL);
   int added = 0;
   for (int i = 0; i < db->n; i++)
@@ -505,7 +425,7 @@ d6d_build_lq_reply (unsigned char *buf, size_t cap, const struct d6d_lq_req *q,
     }
   if (!added)
     return d6d_lq_add_status (buf, p, cap, D6S_UNSPECFAIL, "lease not found");
-  return d6d_opt (buf, p, cap, D6O_CLIENT_DATA, cd, cp);
+  return bos_dhcp6_put (buf, p, cap, D6O_CLIENT_DATA, cd, cp);
 }
 
 /* Process one client message → reply. Returns reply length (0 = drop).
@@ -515,7 +435,7 @@ static size_t d6d_respond (const unsigned char *pkt, int len, const struct d6d_c
 {
   struct d6d_req req;
   if (d6d_parse (pkt, len, &req) < 0 || req.cid_len <= 0) return 0;
-  char duidh[266]; hex_print (req.client_id, req.cid_len, duidh, sizeof duidh);
+  char duidh[266]; bos_hex_text (req.client_id, req.cid_len, duidh);
   *dirty = 0;
 
   if (req.msg_type == D6_RELEASE)
@@ -588,14 +508,10 @@ static size_t d6d_relay_respond (const unsigned char *pkt, int len, const struct
   const unsigned char *link = pkt + 2, *peer = pkt + 18;
   const unsigned char *inner = NULL, *ifid = NULL;
   int inner_len = 0, ifid_len = 0;
-  for (int q = 34; q + 4 <= len; )
-    {
-      unsigned code = bos_be16 (pkt + q), olen = bos_be16 (pkt + q + 2);
-      if (q + 4 + (int) olen > len) break;
-      if (code == D6O_RELAY_MSG) { inner = pkt + q + 4; inner_len = (int) olen; }
-      else if (code == D6O_INTERFACE_ID) { ifid = pkt + q + 4; ifid_len = (int) olen; }
-      q += 4 + olen;
-    }
+  struct bos_dhcp6_option o = { .rest = pkt + 34, .left = (size_t) len - 34 };
+  while (bos_dhcp6_next (&o))
+    if (o.code == D6O_RELAY_MSG) { inner = o.data; inner_len = (int) o.size; }
+    else if (o.code == D6O_INTERFACE_ID) { ifid = o.data; ifid_len = (int) o.size; }
   if (!inner || inner_len < 1) return 0;
   /* recurse so nested RELAY-FORW layers peel before reaching the real message */
   unsigned char ireply[D6_MAX];
@@ -606,22 +522,12 @@ static size_t d6d_relay_respond (const unsigned char *pkt, int len, const struct
   reply[p++] = D6_RELAY_REPL; reply[p++] = (unsigned char) hop;
   memcpy (reply + p, link, 16); p += 16;
   memcpy (reply + p, peer, 16); p += 16;
-  bos_put_be16 (reply + p, D6O_RELAY_MSG); bos_put_be16 (reply + p + 2, (unsigned) irl);
-  memcpy (reply + p + 4, ireply, irl); p += 4 + irl;
-  if (ifid)
-    {
-      if (p + 4 + (size_t) ifid_len > cap) return 0;
-      bos_put_be16 (reply + p, D6O_INTERFACE_ID); bos_put_be16 (reply + p + 2, (unsigned) ifid_len);
-      memcpy (reply + p + 4, ifid, (size_t) ifid_len); p += 4 + (size_t) ifid_len;
-    }
+  p = bos_dhcp6_put (reply, p, cap, D6O_RELAY_MSG, ireply, irl);
+  if (ifid) p = bos_dhcp6_put (reply, p, cap, D6O_INTERFACE_ID, ifid, (size_t) ifid_len);
   return p;
 }
 
 /* ---- socket serve loop ---- */
-static unsigned short d6d_port (const char *env, unsigned short fb)
-{ const char *s = getenv (env); if (!s || !*s) return fb;
-  unsigned long v = strtoul (s, NULL, 10); return (v >= 1 && v <= 65535) ? (unsigned short) v : fb; }
-
 static int d6d_serve (const struct d6d_cfg *cfg, const char *iface, const char *db_path, int once)
 {
   int fd = socket (AF_INET6, SOCK_DGRAM, 0);
@@ -630,10 +536,10 @@ static int d6d_serve (const struct d6d_cfg *cfg, const char *iface, const char *
   if (iface && *iface) setsockopt (fd, SOL_SOCKET, SO_BINDTODEVICE, iface, strlen (iface));
   struct sockaddr_in6 la; memset (&la, 0, sizeof la);
   la.sin6_family = AF_INET6; la.sin6_addr = in6addr_any;
-  la.sin6_port = htons (d6d_port ("BASHDHCPD6_SERVER_PORT", 547));
+  la.sin6_port = htons (bos_dhcp_port ("BASHDHCPD6_SERVER_PORT", 547));
   if (bind (fd, (struct sockaddr *) &la, sizeof la) < 0)
     { builtin_error ("serve: bind [::]:547: %s", strerror (errno)); close (fd); return -1; }
-  unsigned short cport = d6d_port ("BASHDHCPD6_CLIENT_PORT", 546);
+  unsigned short cport = bos_dhcp_port ("BASHDHCPD6_CLIENT_PORT", 546);
 
   signal (SIGINT, d6d_sig); signal (SIGTERM, d6d_sig); d6d_stop = 0;
   unsigned char pkt[D6_MAX], reply[D6_MAX];
@@ -714,9 +620,9 @@ int dhcpd6_builtin (WORD_LIST *list)
       else if (!strcmp (reconf, "inforequest") || !strcmp (reconf, "information-request")) reconf_mt = D6_INFOREQ;
       else { builtin_error ("reconfigure: --reconf must be renew|inforequest"); return EX_USAGE; }
       unsigned char cid[132], sid[132], key[64];
-      int cidlen = hex_decode (cduid_h, cid, sizeof cid);
-      int sidlen = hex_decode (sduid_h, sid, sizeof sid);
-      int keylen = hex_decode (key_h, key, sizeof key);
+      int cidlen = bos_hex_decode (cduid_h, cid, sizeof cid);
+      int sidlen = bos_hex_decode (sduid_h, sid, sizeof sid);
+      int keylen = bos_hex_decode (key_h, key, sizeof key);
       if (cidlen <= 0 || sidlen <= 0 || keylen <= 0) { builtin_error ("reconfigure: bad hex in duid/key"); return EX_USAGE; }
       unsigned char buf[D6_MAX]; size_t p = 0;
       if (!have_xid) xid = (unsigned) (time (NULL) & 0xffffff);
@@ -737,7 +643,7 @@ int dhcpd6_builtin (WORD_LIST *list)
       mbedtls_md_hmac (mbedtls_md_info_from_type (MBEDTLS_MD_MD5), key, (size_t) keylen, buf, p, dig);       /* HMAC over whole msg, digest zeroed */
       memcpy (buf + digest_off, dig, 16);
       char *hb = malloc (p * 2 + 1); if (!hb) return EXECUTION_FAILURE;
-      hex_print (buf, (int) p, hb, p * 2 + 1);
+      bos_hex_text (buf, p, hb);
       if (rvar) builtin_bind_variable ((char *) rvar, hb, 0); else printf ("%s\n", hb);
       free (hb);
       return EXECUTION_SUCCESS;
@@ -764,7 +670,7 @@ int dhcpd6_builtin (WORD_LIST *list)
 	      if (!hex) { builtin_error ("leasequery HEX [-c CONFIG] [-l LEASEDB] [-V VAR]"); return EX_USAGE; }
 	      struct d6d_cfg cfg;
 	      if (d6d_load_cfg (cfgp, &cfg) < 0) { builtin_error ("leasequery: bad/missing config %s (need server-duid + pool-start + pool-size)", cfgp); return EXECUTION_FAILURE; }
-	      unsigned char pkt[D6_MAX]; int n = hex_decode (hex, pkt, sizeof pkt);
+	      unsigned char pkt[D6_MAX]; int n = bos_hex_decode (hex, pkt, sizeof pkt);
 	      if (n < 0) { builtin_error ("leasequery: bad hex"); free (cfg.raw); return EX_USAGE; }
 	      struct d6d_lq_req q;
 	      if (d6d_parse_lq (pkt, n, &q) < 0)
@@ -775,7 +681,7 @@ int dhcpd6_builtin (WORD_LIST *list)
 	      free (cfg.raw);
 	      if (rl == 0) { builtin_error ("leasequery: no reply (drop)"); return EXECUTION_FAILURE; }
 	      char *hb = malloc (rl * 2 + 1); if (!hb) return EXECUTION_FAILURE;
-	      hex_print (reply, (int) rl, hb, rl * 2 + 1);
+	      bos_hex_text (reply, rl, hb);
 	      if (var) builtin_bind_variable ((char *) var, hb, 0); else printf ("%s\n", hb);
 	      free (hb);
 	      return EXECUTION_SUCCESS;
@@ -786,7 +692,7 @@ int dhcpd6_builtin (WORD_LIST *list)
       if (!hex) { builtin_error ("respond HEX [-c CONFIG] [-l LEASEDB]"); return EX_USAGE; }
       struct d6d_cfg cfg;
       if (d6d_load_cfg (cfgp, &cfg) < 0) { builtin_error ("respond: bad/missing config %s (need server-duid + pool-start + pool-size)", cfgp); return EXECUTION_FAILURE; }
-      unsigned char pkt[D6_MAX]; int n = hex_decode (hex, pkt, sizeof pkt);
+      unsigned char pkt[D6_MAX]; int n = bos_hex_decode (hex, pkt, sizeof pkt);
       if (n < 0) { builtin_error ("respond: bad hex"); free (cfg.raw); return EX_USAGE; }
       struct d6d_db db; d6d_db_load (db_path, &db);
       int dirty = 0; unsigned char reply[D6_MAX];
@@ -795,7 +701,7 @@ int dhcpd6_builtin (WORD_LIST *list)
       free (cfg.raw);
       if (rl == 0) { builtin_error ("respond: no reply (drop)"); return EXECUTION_FAILURE; }
       char *hb = malloc (rl * 2 + 1); if (!hb) return EXECUTION_FAILURE;
-      hex_print (reply, (int) rl, hb, rl * 2 + 1);
+      bos_hex_text (reply, rl, hb);
       if (var) builtin_bind_variable ((char *) var, hb, 0); else printf ("%s\n", hb);
       free (hb);
       return EXECUTION_SUCCESS;

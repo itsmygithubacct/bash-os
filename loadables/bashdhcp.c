@@ -29,9 +29,9 @@
 
 #include "loadables.h"
 #include "hex.h"
-#include "byte-order.h"
+#include "assoc-result.h"
+#include "dhcp.h"
 
-#define BDHCP_MAGIC 0x63825363U
 #define BDHCP_MIN_PACKET 240
 #define BDHCP_MAX_PACKET 1500
 
@@ -42,36 +42,6 @@ typedef struct bdhcp_lease {
   unsigned lease_time, renew_time, rebind_time, mtu;
   unsigned msg_type;
 } bdhcp_lease;
-
-static void
-ip4 (const unsigned char *p, char *out, size_t outsz)
-{
-  snprintf (out, outsz, "%u.%u.%u.%u", p[0], p[1], p[2], p[3]);
-}
-
-static int
-parse_ip (const char *s, unsigned char out[4])
-{
-  struct in_addr a;
-  if (!s || inet_pton (AF_INET, s, &a) != 1) return -1;
-  memcpy (out, &a.s_addr, 4);
-  return 0;
-}
-
-static unsigned short
-env_port (const char *name, unsigned short fallback)
-{
-  const char *s = getenv (name);
-  if (!s || !*s) return fallback;
-  char *end = NULL;
-  unsigned long v = strtoul (s, &end, 10);
-  if (*end || v < 1 || v > 65535)
-    {
-      builtin_warning ("%s=%s invalid; using %u", name, s, fallback);
-      return fallback;
-    }
-  return (unsigned short) v;
-}
 
 static int
 env_server_addr (struct sockaddr_in *dst)
@@ -155,12 +125,8 @@ read_lease_arg (const char *arg, bdhcp_lease *l)
 static void
 hex_append (char *out, size_t outsz, const unsigned char *p, size_t n)
 {
-  size_t off = strlen (out);
-  for (size_t i = 0; i < n && off + 2 < outsz; i++)
-    {
-      snprintf (out + off, outsz - off, "%02x", p[i]);
-      off += 2;
-    }
+  size_t off = strlen (out), most = (outsz - off - 1) / 2;
+  bos_hex_text (p, n < most ? n : most, out + off);
 }
 
 static void
@@ -171,7 +137,7 @@ ip_list (const unsigned char *p, size_t n, char *out, size_t outsz)
   for (size_t i = 0; i + 4 <= n; i += 4)
     {
       char ip[16];
-      ip4 (p + i, ip, sizeof ip);
+      bos_ip4_text (p + i, ip, sizeof ip);
       int w = snprintf (out + off, off < outsz ? outsz - off : 0,
                         "%s%s", off ? " " : "", ip);
       if (w < 0 || off + (size_t) w >= outsz) break;
@@ -184,10 +150,10 @@ parse_msg (const unsigned char *pkt, size_t len, bdhcp_lease *l)
 {
   memset (l, 0, sizeof *l);
   if (len < BDHCP_MIN_PACKET) return -1;
-  if (bos_be32 (pkt + 236) != BDHCP_MAGIC) return -1;
-  ip4 (pkt + 16, l->ip, sizeof l->ip);
+  if (bos_be32 (pkt + 236) != BOS_DHCP_MAGIC) return -1;
+  bos_ip4_text (pkt + 16, l->ip, sizeof l->ip);
   /* siaddr (BOOTP "next server", off 20) — PXE next-server. 0.0.0.0 → unset. */
-  if (bos_be32 (pkt + 20) != 0) ip4 (pkt + 20, l->next_server, sizeof l->next_server);
+  if (bos_be32 (pkt + 20) != 0) bos_ip4_text (pkt + 20, l->next_server, sizeof l->next_server);
   /* Legacy PXE ROMs may carry the bootfile in the 128-byte BOOTP file field
    * (off 108); option 67 (below) overrides it when present. */
   if (pkt[108] && len >= 236)
@@ -206,8 +172,8 @@ parse_msg (const unsigned char *pkt, size_t len, bdhcp_lease *l)
       const unsigned char *v = pkt + p;
       switch (code)
         {
-        case 1: if (olen == 4) ip4 (v, l->netmask, sizeof l->netmask); break;
-        case 3: if (olen >= 4) ip4 (v, l->gateway, sizeof l->gateway); break;
+        case 1: if (olen == 4) bos_ip4_text (v, l->netmask, sizeof l->netmask); break;
+        case 3: if (olen >= 4) bos_ip4_text (v, l->gateway, sizeof l->gateway); break;
         case 6: ip_list (v, olen, l->dns, sizeof l->dns); break;
         case 12:
           break;
@@ -218,11 +184,11 @@ parse_msg (const unsigned char *pkt, size_t len, bdhcp_lease *l)
             break;
           }
         case 26: if (olen == 2) l->mtu = ((unsigned) v[0] << 8) | v[1]; break;
-        case 28: if (olen == 4) ip4 (v, l->broadcast, sizeof l->broadcast); break;
+        case 28: if (olen == 4) bos_ip4_text (v, l->broadcast, sizeof l->broadcast); break;
         case 42: ip_list (v, olen, l->ntp, sizeof l->ntp); break;
         case 51: if (olen == 4) l->lease_time = bos_be32 (v); break;
         case 53: if (olen == 1) l->msg_type = v[0]; break;
-        case 54: if (olen == 4) ip4 (v, l->server_id, sizeof l->server_id); break;
+        case 54: if (olen == 4) bos_ip4_text (v, l->server_id, sizeof l->server_id); break;
         case 58: if (olen == 4) l->renew_time = bos_be32 (v); break;
         case 59: if (olen == 4) l->rebind_time = bos_be32 (v); break;
         case 66:                /* TFTP server name (PXE) */
@@ -252,46 +218,32 @@ parse_msg (const unsigned char *pkt, size_t len, bdhcp_lease *l)
   return 0;
 }
 
-#if defined (ARRAY_VARS)
-static int
-bind_field (SHELL_VAR *v, const char *name, const char *key, const char *value)
-{
-  return bind_assoc_variable (v, name, savestring ((char *) key), value ? value : "", ASS_FORCE) ? 0 : -1;
-}
-
 static int
 bind_lease (const char *name, const bdhcp_lease *l)
 {
   if (!name) return 0;
-  if (valid_identifier ((char *) name) == 0) { sh_invalidid ((char *) name); return -1; }
-  SHELL_VAR *v = find_or_make_array_variable ((char *) name, 3);
-  if (v == 0 || readonly_p (v) || noassign_p (v)) return -1;
-  if (assoc_p (v) == 0) { builtin_error ("%s: not an associative array", name); return -1; }
-  if (invisible_p (v)) VUNSETATTR (v, att_invisible);
-  assoc_flush (assoc_cell (v));
+  SHELL_VAR *v = bos_assoc_result (name);
+  if (!v) return -1;
   char num[32];
-  bind_field (v, name, "ip", l->ip);
-  bind_field (v, name, "netmask", l->netmask);
-  bind_field (v, name, "gateway", l->gateway);
-  bind_field (v, name, "dns", l->dns);
-  bind_field (v, name, "ntp", l->ntp);
-  bind_field (v, name, "domain", l->domain);
-  bind_field (v, name, "server_id", l->server_id);
-  bind_field (v, name, "broadcast", l->broadcast);
-  bind_field (v, name, "next_server", l->next_server);
-  bind_field (v, name, "tftp_server", l->tftp_server);
-  bind_field (v, name, "bootfile", l->bootfile);
-  snprintf (num, sizeof num, "%u", l->lease_time); bind_field (v, name, "lease_time", num);
-  snprintf (num, sizeof num, "%u", l->renew_time); bind_field (v, name, "renew_time", num);
-  snprintf (num, sizeof num, "%u", l->rebind_time); bind_field (v, name, "rebind_time", num);
-  snprintf (num, sizeof num, "%u", l->mtu); bind_field (v, name, "mtu", num);
-  snprintf (num, sizeof num, "%ld", (long) time (NULL)); bind_field (v, name, "acquired_at", num);
-  bind_field (v, name, "options_raw", l->options_raw);
+  bos_put_result (v, "ip", l->ip);
+  bos_put_result (v, "netmask", l->netmask);
+  bos_put_result (v, "gateway", l->gateway);
+  bos_put_result (v, "dns", l->dns);
+  bos_put_result (v, "ntp", l->ntp);
+  bos_put_result (v, "domain", l->domain);
+  bos_put_result (v, "server_id", l->server_id);
+  bos_put_result (v, "broadcast", l->broadcast);
+  bos_put_result (v, "next_server", l->next_server);
+  bos_put_result (v, "tftp_server", l->tftp_server);
+  bos_put_result (v, "bootfile", l->bootfile);
+  snprintf (num, sizeof num, "%u", l->lease_time); bos_put_result (v, "lease_time", num);
+  snprintf (num, sizeof num, "%u", l->renew_time); bos_put_result (v, "renew_time", num);
+  snprintf (num, sizeof num, "%u", l->rebind_time); bos_put_result (v, "rebind_time", num);
+  snprintf (num, sizeof num, "%u", l->mtu); bos_put_result (v, "mtu", num);
+  snprintf (num, sizeof num, "%ld", (long) time (NULL)); bos_put_result (v, "acquired_at", num);
+  bos_put_result (v, "options_raw", l->options_raw);
   return 0;
 }
-#else
-static int bind_lease (const char *name, const bdhcp_lease *l) { (void) name; (void) l; return -1; }
-#endif
 
 static void
 print_lease (const bdhcp_lease *l)
@@ -309,16 +261,7 @@ print_lease (const bdhcp_lease *l)
 static int
 read_mac (const char *iface, unsigned char mac[6])
 {
-  char path[256], buf[64];
-  snprintf (path, sizeof path, "/sys/class/net/%s/address", iface);
-  FILE *f = fopen (path, "r");
-  if (!f) { builtin_error ("no such interface: %s", iface); return -1; }
-  if (!fgets (buf, sizeof buf, f)) { fclose (f); return -1; }
-  fclose (f);
-  unsigned x[6];
-  if (sscanf (buf, "%x:%x:%x:%x:%x:%x", &x[0], &x[1], &x[2], &x[3], &x[4], &x[5]) != 6)
-    return -1;
-  for (int i = 0; i < 6; i++) mac[i] = (unsigned char) x[i];
+  if (bos_interface_mac (iface, mac) < 0) { builtin_error ("no such interface: %s", iface); return -1; }
   return 0;
 }
 
@@ -334,7 +277,7 @@ build_packet (unsigned char *pkt, size_t cap, unsigned type, unsigned xid,
   pkt[10] = 0x80;
   if (ciaddr) memcpy (pkt + 12, ciaddr, 4);
   memcpy (pkt + 28, mac, 6);
-  bos_put_be32 (pkt + 236, BDHCP_MAGIC);
+  bos_put_be32 (pkt + 236, BOS_DHCP_MAGIC);
   size_t p = 240;
 #define OPT1(c,v) do { pkt[p++]=(c); pkt[p++]=1; pkt[p++]=(v); } while (0)
   OPT1 (53, type);
@@ -401,12 +344,12 @@ request_cmd (WORD_LIST *args)
   if (setsockopt (fd, SOL_SOCKET, SO_BINDTODEVICE, iface, strlen (iface)) < 0)
     { builtin_error ("SO_BINDTODEVICE %s: %s", iface, strerror (errno)); close (fd); return EXECUTION_FAILURE; }
   struct sockaddr_in local = { .sin_family = AF_INET,
-                               .sin_port = htons (env_port ("BASHDHCP_CLIENT_PORT", 68)),
+                               .sin_port = htons (bos_dhcp_port ("BASHDHCP_CLIENT_PORT", 68)),
                                .sin_addr.s_addr = htonl (INADDR_ANY) };
   if (bind (fd, (struct sockaddr *) &local, sizeof local) < 0)
     { builtin_error ("bind udp/%u: %s", ntohs (local.sin_port), strerror (errno)); close (fd); return EXECUTION_FAILURE; }
   struct sockaddr_in dst = { .sin_family = AF_INET,
-                             .sin_port = htons (env_port ("BASHDHCP_SERVER_PORT", 67)) };
+                             .sin_port = htons (bos_dhcp_port ("BASHDHCP_SERVER_PORT", 67)) };
   if (env_server_addr (&dst) < 0) { close (fd); return EX_USAGE; }
   unsigned char pkt[548], offer[BDHCP_MAX_PACKET], ack[BDHCP_MAX_PACKET];
   size_t plen = build_packet (pkt, sizeof pkt, 1, xid, mac, NULL, NULL, NULL);
@@ -455,19 +398,19 @@ renew_cmd (WORD_LIST *args)
   bdhcp_lease old;
   if (read_lease_arg (lease_arg, &old) < 0) { builtin_error ("renew: LEASE with ip/address and server/server_id required"); return EX_USAGE; }
   unsigned char mac[6], ci[4], srv_ip[4];
-  if (read_mac (iface, mac) < 0 || parse_ip (old.ip, ci) < 0 || parse_ip (old.server_id, srv_ip) < 0) return EXECUTION_FAILURE;
+  if (read_mac (iface, mac) < 0 || bos_ip4_parse (old.ip, ci) < 0 || bos_ip4_parse (old.server_id, srv_ip) < 0) return EXECUTION_FAILURE;
   unsigned xid = (unsigned) time (NULL) ^ ((unsigned) getpid () << 16);
   int fd = socket (AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
   if (fd < 0) { builtin_error ("socket: %s", strerror (errno)); return EXECUTION_FAILURE; }
   if (setsockopt (fd, SOL_SOCKET, SO_BINDTODEVICE, iface, strlen (iface)) < 0)
     { builtin_error ("SO_BINDTODEVICE %s: %s", iface, strerror (errno)); close (fd); return EXECUTION_FAILURE; }
   struct sockaddr_in local = { .sin_family = AF_INET,
-                               .sin_port = htons (env_port ("BASHDHCP_CLIENT_PORT", 68)),
+                               .sin_port = htons (bos_dhcp_port ("BASHDHCP_CLIENT_PORT", 68)),
                                .sin_addr.s_addr = htonl (INADDR_ANY) };
   if (bind (fd, (struct sockaddr *) &local, sizeof local) < 0)
     { builtin_error ("bind udp/%u: %s", ntohs (local.sin_port), strerror (errno)); close (fd); return EXECUTION_FAILURE; }
   struct sockaddr_in dst = { .sin_family = AF_INET,
-                             .sin_port = htons (env_port ("BASHDHCP_SERVER_PORT", 67)) };
+                             .sin_port = htons (bos_dhcp_port ("BASHDHCP_SERVER_PORT", 67)) };
   memcpy (&dst.sin_addr.s_addr, srv_ip, 4);
   unsigned char pkt[548], ack[BDHCP_MAX_PACKET];
   size_t plen = build_packet (pkt, sizeof pkt, 3, xid, mac, NULL, srv_ip, ci);
@@ -498,13 +441,13 @@ release_cmd (WORD_LIST *args)
   bdhcp_lease l;
   if (read_lease_arg (lease_arg, &l) < 0) { builtin_error ("release: LEASE with ip/address and server/server_id required"); return EX_USAGE; }
   unsigned char mac[6], ci[4], srv_ip[4];
-  if (read_mac (iface, mac) < 0 || parse_ip (l.ip, ci) < 0 || parse_ip (l.server_id, srv_ip) < 0) return EXECUTION_FAILURE;
+  if (read_mac (iface, mac) < 0 || bos_ip4_parse (l.ip, ci) < 0 || bos_ip4_parse (l.server_id, srv_ip) < 0) return EXECUTION_FAILURE;
   int fd = socket (AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
   if (fd < 0) { builtin_error ("socket: %s", strerror (errno)); return EXECUTION_FAILURE; }
   if (setsockopt (fd, SOL_SOCKET, SO_BINDTODEVICE, iface, strlen (iface)) < 0)
     { builtin_error ("SO_BINDTODEVICE %s: %s", iface, strerror (errno)); close (fd); return EXECUTION_FAILURE; }
   struct sockaddr_in dst = { .sin_family = AF_INET,
-                             .sin_port = htons (env_port ("BASHDHCP_SERVER_PORT", 67)) };
+                             .sin_port = htons (bos_dhcp_port ("BASHDHCP_SERVER_PORT", 67)) };
   memcpy (&dst.sin_addr.s_addr, srv_ip, 4);
   unsigned char pkt[548];
   size_t plen = build_packet (pkt, sizeof pkt, 7, (unsigned) time (NULL) ^ (unsigned) getpid (), mac, NULL, srv_ip, ci);
@@ -534,7 +477,7 @@ inform_cmd (WORD_LIST *args)
   if (!iface) iface = "eth0";
   if (!ip) { builtin_error ("inform: -a IPv4 required"); return EX_USAGE; }
   unsigned char mac[6], ci[4];
-  if (read_mac (iface, mac) < 0 || parse_ip (ip, ci) < 0) return EXECUTION_FAILURE;
+  if (read_mac (iface, mac) < 0 || bos_ip4_parse (ip, ci) < 0) return EXECUTION_FAILURE;
   unsigned xid = (unsigned) time (NULL) ^ ((unsigned) getpid () << 16);
   int fd = socket (AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
   if (fd < 0) { builtin_error ("socket: %s", strerror (errno)); return EXECUTION_FAILURE; }
@@ -545,7 +488,7 @@ inform_cmd (WORD_LIST *args)
     { builtin_error ("SO_BINDTODEVICE %s: %s", iface, strerror (errno)); close (fd); return EXECUTION_FAILURE; }
   /* INFORM replies are sent to the DHCP client port, not an ephemeral port. */
   struct sockaddr_in local = { .sin_family = AF_INET,
-                               .sin_port = htons (env_port ("BASHDHCP_CLIENT_PORT", 68)),
+                               .sin_port = htons (bos_dhcp_port ("BASHDHCP_CLIENT_PORT", 68)),
                                .sin_addr.s_addr = htonl (INADDR_ANY) };
   if (bind (fd, (struct sockaddr *) &local, sizeof local) < 0)
     { builtin_error ("bind udp/%u: %s", ntohs (local.sin_port), strerror (errno)); close (fd); return EXECUTION_FAILURE; }

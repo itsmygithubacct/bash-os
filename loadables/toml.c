@@ -54,6 +54,7 @@
 #include <ctype.h>
 
 #include "loadables.h"
+#include "assoc-result.h"
 #include "hex.h"
 #include "_tomlc17_tomlc17.h"
 
@@ -378,12 +379,8 @@ static int
 bt_bind_assoc (toml_datum_t root, const char *name)
 {
     if (!name) return 0;
-    if (valid_identifier ((char *) name) == 0) { sh_invalidid ((char *) name); return -1; }
-    SHELL_VAR *v = find_or_make_array_variable ((char *) name, 3);
-    if (v == 0 || readonly_p (v) || noassign_p (v)) return -1;
-    if (assoc_p (v) == 0) { builtin_error ("%s: not an associative array", name); return -1; }
-    if (invisible_p (v)) VUNSETATTR (v, att_invisible);
-    assoc_flush (assoc_cell (v));
+    SHELL_VAR *v = bos_assoc_result (name);
+    if (!v) return -1;
     return bt_walk_bind_assoc (root, v, name, "");
 }
 #else
