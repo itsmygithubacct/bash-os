@@ -413,6 +413,20 @@
       "script": "printf 'abcd\\000\\000\\000\\200\\001\\000\\000\\174\\377\\177Z' > f\nod -An -tfH -tfB -tf2 f\nod --endian=big -An -tfH -tfB f",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "closed-output-spares-input",
+      "kind": "parity",
+      "purpose": "With standard output closed, nothing is written into a file that standard input has open for writing.",
+      "script": "set +e\nprintf 'one two\\nthree\\n' > f\nod -c <> f >&- 2> /dev/null; echo \"od $?\"\ntail -n 1 <> f >&- 2> /dev/null; echo \"tail $?\"\ncolrm 1 1 <> f >&- 2> /dev/null; echo \"colrm $?\"\nnumfmt --invalid=ignore <> f >&- 2> /dev/null; echo \"numfmt $?\"\ncat f",
+      "requires": [
+        "od",
+        "tail",
+        "colrm",
+        "numfmt"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

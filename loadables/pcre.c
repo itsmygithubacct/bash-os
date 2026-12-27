@@ -69,6 +69,7 @@
 
 #include "loadables.h"
 #include "arrayfunc.h"
+#include "own-stdin.h"
 
 /* ---- Pattern cache (LRU) ------------------------------------------- */
 #define BP_CACHE_SIZE 16
@@ -864,11 +865,7 @@ bp_grep_cmd (WORD_LIST *args)
       FILE *f;
       const char *fname;
       if (nfiles == 0) {
-        /* A fresh stream prevents sticky EOF/read-ahead state in Bash's
-           process-lifetime stdin from crossing redirected invocations. */
-        int fd = dup (STDIN_FILENO);
-        f = fd < 0 ? NULL : fdopen (fd, "r");
-        if (!f && fd >= 0) close (fd);
+        f = bos_own_stdin ();
         fname = "-";
       }
       else { fname = files[fi]; f = fopen (fname, "r"); }
@@ -996,9 +993,7 @@ bp_sed_cmd (WORD_LIST *args)
       FILE *f;
       const char *fname;
       if (nfiles == 0) {
-        int fd = dup (STDIN_FILENO);
-        f = fd < 0 ? NULL : fdopen (fd, "r");
-        if (!f && fd >= 0) close (fd);
+        f = bos_own_stdin ();
         fname = "-";
       }
       else { fname = files[fi]; f = fopen (fname, "r"); }

@@ -37,6 +37,7 @@
 #include "bl-output.h"
 #include "bos-gnu-help.h"
 #include "argv-permute.h"
+#include "own-stdin.h"
 
 typedef struct {
     char *bytes;
@@ -173,21 +174,6 @@ bp_write_delim (bl_output *out, const bp_delims *d, size_t *pos, size_t *off)
 }
 
 static FILE *
-bp_open_stdin (void)
-{
-    /* Own the stream, but share its offset with fd 0. Do not reuse a closed
-       stdout/stderr descriptor, or retain Bash's EOF/read-ahead state. */
-    int fd = fcntl (STDIN_FILENO, F_DUPFD_CLOEXEC, 3);
-    FILE *input = fd < 0 ? NULL : fdopen (fd, "r");
-    if (!input) {
-        int error = errno;
-        if (fd >= 0) close (fd);
-        errno = error;
-    }
-    return input;
-}
-
-static FILE *
 bp_open_input (const char *name, int *is_stdin, FILE *input, int input_error)
 {
     if (!strcmp (name, "-")) {
@@ -310,7 +296,7 @@ paste_main (WORD_LIST *list)
     }
     /* Reserve stdin before a named file can reuse a closed fd 0. Defer any
        diagnostic until that operand is reached, preserving serial output. */
-    FILE *input = need_stdin ? bp_open_stdin () : NULL;
+    FILE *input = need_stdin ? bos_own_stdin () : NULL;
     int input_error = need_stdin && !input ? errno : 0;
 
     int rc = EXECUTION_SUCCESS;

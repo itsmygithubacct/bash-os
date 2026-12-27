@@ -67,7 +67,7 @@ rs_own_list (const char *text, size_t n)
     }
     io.mem = (const unsigned char *) text + 4;
     io.mem_left = n - 4;
-    rs_list *l = rs_list_receive ((int32_t) rs_get32 (text));
+    rs_list *l = rs_list_receive ((int32_t) bos_le32 (text));
     io.mem = NULL;
     rs_part.n = 0;
     rs_groups_note (l);
@@ -86,7 +86,7 @@ rs_tell_done (const rs_file *f, int32_t ndx)
         return;
     }
     uint64_t dev = st.st_dev, ino = st.st_ino;
-    rs_put32 (b, (uint32_t) ndx);
+    bos_put_le32 (b, (uint32_t) ndx);
     memcpy (b + 4, &dev, 8);
     memcpy (b + 12, &ino, 8);
     rs_frame (M_SUCCESS, b, sizeof b);

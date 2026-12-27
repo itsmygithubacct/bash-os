@@ -64,6 +64,7 @@
 #include "shim-prog-name.h"
 #include "name-error.h"
 #include "digit-group.h"
+#include "own-stdin.h"
 
 /* GNU du's operand diagnostics: "cannot access 'NAME'" for a failed stat,
    "cannot read directory 'NAME'" for a failed open. */
@@ -222,15 +223,7 @@ static int
 bdu_read_list (const char *file, int delim, bdu_words *words, bdu_words *keep,
                bdu_words *lines, int *unread)
 {
-    FILE *fp;
-    if (!strcmp (file, "-")) {
-        int fd = dup (0);
-        fp = fd < 0 ? NULL : fdopen (fd, "r");
-        if (!fp && fd >= 0)
-            close (fd);
-    } else {
-        fp = fopen (file, "r");
-    }
+    FILE *fp = !strcmp (file, "-") ? bos_own_stdin () : fopen (file, "r");
     if (!fp) {
         if (lines) builtin_error ("cannot open %s for reading: %s", bos_qaf (file), strerror (errno));
         else bos_name_error (file, errno);

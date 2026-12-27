@@ -25,6 +25,7 @@
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 #include "run-apart.h"
+#include "signal-names.h"
 
 enum { FU_CWD = 1, FU_EXE = 2, FU_FILE = 4, FU_WRITE = 8, FU_ROOT = 16, FU_MAP = 32 };
 enum { FU_FILES, FU_TCP, FU_UDP };
@@ -54,20 +55,6 @@ static struct {
 } fu;
 static struct fu_name *fu_names;
 static size_t fu_count;
-
-static const struct { const char *name; int number; } fu_signals[] = {
-    { "HUP", SIGHUP }, { "INT", SIGINT }, { "QUIT", SIGQUIT }, { "ILL", SIGILL },
-    { "TRAP", SIGTRAP }, { "ABRT", SIGABRT }, { "BUS", SIGBUS }, { "FPE", SIGFPE },
-    { "KILL", SIGKILL }, { "USR1", SIGUSR1 }, { "SEGV", SIGSEGV }, { "USR2", SIGUSR2 },
-    { "PIPE", SIGPIPE }, { "ALRM", SIGALRM }, { "TERM", SIGTERM },
-#ifdef SIGSTKFLT
-    { "STKFLT", SIGSTKFLT },
-#endif
-    { "CHLD", SIGCHLD }, { "CONT", SIGCONT }, { "STOP", SIGSTOP }, { "TSTP", SIGTSTP },
-    { "TTIN", SIGTTIN }, { "TTOU", SIGTTOU }, { "URG", SIGURG }, { "XCPU", SIGXCPU },
-    { "XFSZ", SIGXFSZ }, { "VTALRM", SIGVTALRM }, { "PROF", SIGPROF }, { "WINCH", SIGWINCH },
-    { "POLL", SIGIO }, { "PWR", SIGPWR }, { "SYS", SIGSYS }
-};
 
 static void __attribute__ ((noreturn))
 fu_exit (int status)
@@ -640,9 +627,9 @@ fu_signal (const char *name)
         return atoi (name);
     if (!strncmp (name, "SIG", 3))
         name += 3;
-    for (size_t i = 0; i < sizeof fu_signals / sizeof *fu_signals; i++)
-        if (!strcmp (fu_signals[i].name, name))
-            return fu_signals[i].number;
+    for (int i = 0; i < SK_SIGNALS; i++)
+        if (!strcmp (sk_signals[i].name, name))
+            return sk_signals[i].number;
     fprintf (stderr, "%s: unknown signal; fuser -l lists signals.\n", name);
     fu_exit (1);
 }
@@ -650,17 +637,7 @@ fu_signal (const char *name)
 static void
 fu_list_signals (void)
 {
-    int column = 0;
-    for (size_t i = 0; i < sizeof fu_signals / sizeof *fu_signals; i++) {
-        int n = (int) strlen (fu_signals[i].name);
-        if (column + n + 1 > 80) {
-            putchar ('\n');
-            column = 0;
-        }
-        printf ("%s%s", column ? " " : "", fu_signals[i].name);
-        column += n + 1;
-    }
-    putchar ('\n');
+    sk_list_signals (0);
     fu_exit (0);
 }
 

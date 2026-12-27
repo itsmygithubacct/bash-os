@@ -117,6 +117,7 @@
 #include "hex.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
+#include "uuid-text.h"
 
 /* getrandom(2) syscall number — preferred over <sys/random.h> here
    because musl's <sys/random.h> may not be in the include path under
@@ -169,10 +170,9 @@ bu_random_bytes (unsigned char *buf, size_t n)
 static void
 bu_format (unsigned char u[16])
 {
-  printf ("%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-"
-          "%02x%02x%02x%02x%02x%02x\n",
-          u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7],
-          u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
+  char text[BOS_UUID_TEXT];
+  bos_uuid_text (text, u);
+  puts (text);
 }
 
 static int

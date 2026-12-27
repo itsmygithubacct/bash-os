@@ -566,29 +566,14 @@ bp_resolve_user (const char *spec, uid_t *out)
 
 /* ---- Signal name → number ----------------------------------------------- */
 
-static const struct { const char *name; int num; } bp_signals[] = {
-    { "HUP",   SIGHUP   }, { "INT",  SIGINT  }, { "QUIT", SIGQUIT },
-    { "ILL",   SIGILL   }, { "TRAP", SIGTRAP }, { "ABRT", SIGABRT },
-    { "BUS",   SIGBUS   }, { "FPE",  SIGFPE  }, { "KILL", SIGKILL },
-    { "USR1",  SIGUSR1  }, { "SEGV", SIGSEGV }, { "USR2", SIGUSR2 },
-    { "PIPE",  SIGPIPE  }, { "ALRM", SIGALRM }, { "TERM", SIGTERM },
-    { "CHLD",  SIGCHLD  }, { "CONT", SIGCONT }, { "STOP", SIGSTOP },
-    { "TSTP",  SIGTSTP  }, { "TTIN", SIGTTIN }, { "TTOU", SIGTTOU },
-    { "URG",   SIGURG   }, { "XCPU", SIGXCPU }, { "XFSZ", SIGXFSZ },
-    { "VTALRM",SIGVTALRM}, { "PROF", SIGPROF }, { "WINCH",SIGWINCH},
-    { "IO",    SIGIO    }, { "PWR",  SIGPWR  }, { "SYS",  SIGSYS  },
-    { NULL, 0 }
-};
-
 static int
 bp_parse_signal (const char *spec, int mode)
 {
     int number;
     if (mode == BP_MODE_KILL)
         return bos_signal_procps (spec, 1, &number) < 0 ? -1 : number;
-    /* Strip leading SIG if present. */
+    const char *name = spec;
     if (strncasecmp (spec, "SIG", 3) == 0) spec += 3;
-    /* Numeric form. */
     if (isdigit ((unsigned char)spec[0])) {
         char *end = NULL;
         errno = 0;
@@ -596,10 +581,7 @@ bp_parse_signal (const char *spec, int mode)
         if (errno || end == spec || *end != '\0' || v >= NSIG) return -1;
         return (int)v;
     }
-    for (int i = 0; bp_signals[i].name; i++)
-        if (strcasecmp (spec, bp_signals[i].name) == 0)
-            return bp_signals[i].num;
-    return -1;
+    return bos_signal_word (name);
 }
 
 static int

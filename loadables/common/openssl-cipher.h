@@ -280,7 +280,7 @@ oc_start (struct oc_ctx *c, const struct oc_cipher *cipher, const uint8_t *key, 
     else {
         mbedtls_chacha20_init (&c->chacha);
         mbedtls_chacha20_setkey (&c->chacha, key);
-        mbedtls_chacha20_starts (&c->chacha, iv + 4, od_le32 (iv));
+        mbedtls_chacha20_starts (&c->chacha, iv + 4, bos_le32 (iv));
     }
 }
 

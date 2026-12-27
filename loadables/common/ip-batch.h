@@ -5,6 +5,7 @@
 #define BASHOS_IP_BATCH_H
 
 #include "ip-core.h"
+#include "own-stdin.h"
 
 /* One command, from ip.w on; the program has it. */
 static int ip_command (void);
@@ -73,7 +74,7 @@ static int
 ip_batch (const char *name)
 {
     int failed = 0, number = 0, family = ip.family;
-    FILE *f = ip_same (name, "-") ? fdopen (dup (0), "r") : fopen (name, "re");
+    FILE *f = ip_same (name, "-") ? bos_own_stdin () : fopen (name, "re");
     if (!f) {
         fprintf (stderr, "Cannot open file \"%s\" for reading: %s\n", name, strerror (errno));
         return 1;

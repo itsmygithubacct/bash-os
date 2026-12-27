@@ -7,6 +7,7 @@
 #include <glob.h>
 #include <sys/stat.h>
 #include "openssl-names.h"
+#include "own-stdin.h"
 
 enum { OA_BOOLEAN = 0x01, OA_ENUMERATED = 0x0a, OA_UTF8 = 0x0c, OA_NUMERIC = 0x12, OA_PRINTABLE = 0x13, OA_T61 = 0x14,
        OA_IA5 = 0x16, OA_UTCTIME = 0x17, OA_GENTIME = 0x18, OA_VISIBLE = 0x1a, OA_GENERAL = 0x1b, OA_UNIVERSAL = 0x1c,
@@ -416,7 +417,7 @@ static int
 oa_conf_load (struct oa_conf *c, const char *name)
 {
     memset (c, 0, sizeof *c);
-    FILE *f = !strcmp (name, "-") ? fdopen (dup (STDIN_FILENO), "r") : fopen (name, "r");
+    FILE *f = !strcmp (name, "-") ? bos_own_stdin () : fopen (name, "r");
     if (!f) {
         fprintf (stderr, "Can't open \"%s\" for reading, %s\n", name, strerror (errno));
         return -1;

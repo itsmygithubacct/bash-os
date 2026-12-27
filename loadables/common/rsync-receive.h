@@ -339,7 +339,7 @@ static void
 rs_tell (int kind, int32_t ndx)
 {
     unsigned char b[4];
-    rs_put32 (b, (uint32_t) ndx);
+    bos_put_le32 (b, (uint32_t) ndx);
     rs_frame (kind, b, 4);
 }
 
@@ -547,7 +547,7 @@ rs_receive_files (void)
                 rs_msg (M_ERROR, "Invalid file index: %d (%d - %d) [%s]\n", (int) i.ndx, -1, NDX_FLIST - rs_dirs_n + 1, rs_whoami ());
                 rs_exit (RX_PROTOCOL, "rsync.c(350)");
             }
-            rs_put32 (b, (uint32_t) dir);
+            bos_put_le32 (b, (uint32_t) dir);
             rs_add (&copy, b, 4);
             io.tee = &copy;
             uint64_t before = io.got - (io.raw.n - io.pos);

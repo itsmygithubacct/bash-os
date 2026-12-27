@@ -38,6 +38,7 @@
 #include "tablist.h"
 #include "stdbuf-mode.h"
 #include "bos-gnu-help.h"
+#include "own-stdin.h"
 
 /* Bash executes this builtin in one thread. Keep its input buffering, but
    avoid locking it for every byte. */
@@ -185,24 +186,6 @@ bx_process (FILE *f, const bx_opts *o, bx_state *state, bx_output *out)
                            : bx_process_mode (f, o, state, out, 0);
 }
 
-/* An early output failure can leave input read-ahead behind. Own the FILE
-   buffer so a later shell redirection cannot expose those stale bytes. Reuse
-   this stream for every '-' in one invocation; dup shares stdin's offset. */
-static FILE *
-bx_stdin (void)
-{
-    /* Do not reopen closed stdout/stderr with a writable stdin alias. */
-    int fd = fcntl (STDIN_FILENO, F_DUPFD_CLOEXEC, 3);
-    if (fd < 0) return NULL;
-    FILE *f = fdopen (fd, "r");
-    if (!f) {
-        int saved_errno = errno;
-        close (fd);
-        errno = saved_errno;
-    }
-    return f;
-}
-
 /* Match unambiguous GNU long-option prefixes without accepting suffixes. */
 static int
 bx_long_option (const char *word, const char *name, size_t length)
@@ -313,7 +296,7 @@ expand_builtin (WORD_LIST *list)
     output.unbuffered = bos_stdbuf_output () == BOS_STDBUF_NONE;
     FILE *input = NULL;
     if (!n_files) {
-        input = bx_stdin ();
+        input = bos_own_stdin ();
         if (input)
             rc = bx_process (input, &o, &state, &output);
         else {
@@ -324,7 +307,7 @@ expand_builtin (WORD_LIST *list)
         for (size_t i = 0; i < n_files; i++) {
             FILE *f;
             if (!strcmp (files[i], "-")) {
-                if (!input) input = bx_stdin ();
+                if (!input) input = bos_own_stdin ();
                 f = input;
             } else
                 f = fopen (files[i], "r");

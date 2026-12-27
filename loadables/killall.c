@@ -34,41 +34,12 @@
 #include "gnu-longopt.h"
 #include <unistd.h>
 #include "shell-copies.h"
+#include "signal-names.h"
 
 
 #define BP_MODE_KILLALL 2
 
 extern int bp_dispatch (WORD_LIST *list, int mode);
-
-/* Same set cpp -dM produces for psmisc signames.h on glibc x86_64,
-   in numeric order, without three-digit realtime aliases. */
-static const struct { int num; const char *name; } ka_sigs[] = {
-    { 1, "HUP" },    { 2, "INT" },    { 3, "QUIT" },   { 4, "ILL" },
-    { 5, "TRAP" },   { 6, "ABRT" },   { 7, "BUS" },    { 8, "FPE" },
-    { 9, "KILL" },   { 10, "USR1" },  { 11, "SEGV" },  { 12, "USR2" },
-    { 13, "PIPE" },  { 14, "ALRM" },  { 15, "TERM" },  { 16, "STKFLT" },
-    { 17, "CHLD" },  { 18, "CONT" },  { 19, "STOP" },  { 20, "TSTP" },
-    { 21, "TTIN" },  { 22, "TTOU" },  { 23, "URG" },   { 24, "XCPU" },
-    { 25, "XFSZ" },  { 26, "VTALRM" },{ 27, "PROF" },  { 28, "WINCH" },
-    { 29, "POLL" },  { 30, "PWR" },   { 31, "SYS" },
-    { 0, NULL }
-};
-
-static void
-ka_list_signals (void)
-{
-    int col = 0;
-    for (int i = 0; ka_sigs[i].name; i++) {
-        size_t n = strlen (ka_sigs[i].name);
-        if (col + (int) n + 1 > 80) {
-            putchar ('\n');
-            col = 0;
-        }
-        printf ("%s%s", col ? " " : "", ka_sigs[i].name);
-        col += (int) n + 1;
-    }
-    putchar ('\n');
-}
 
 static int
 ka_usage (void)
@@ -100,9 +71,9 @@ ka_parse_signal (const char *spec, int *out)
     }
     if (strncmp (spec, "SIG", 3) == 0)
         spec += 3;
-    for (int i = 0; ka_sigs[i].name; i++)
-        if (!strcmp (spec, ka_sigs[i].name)) {
-            *out = ka_sigs[i].num;
+    for (int i = 0; i < SK_SIGNALS; i++)
+        if (!strcmp (spec, sk_signals[i].name)) {
+            *out = sk_signals[i].number;
             return 0;
         }
     return ka_unknown_signal (spec);
@@ -489,7 +460,7 @@ ka_run (WORD_LIST *list, WORD_LIST **words, bos_getopt *g)
         case 'v': verbose = 1; break;
         case 'w': wait_dead = 1; break;
         case 'l':
-            ka_list_signals ();
+            sk_list_signals (0);
             return sh_chkwrite (EXECUTION_SUCCESS);
         case 'V':
             puts ("killall (bash-loadable)");

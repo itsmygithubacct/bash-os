@@ -73,6 +73,7 @@
 #include "date-debug.h"
 #include "date-format.h"
 #include "gnu-quote.h"
+#include "own-stdin.h"
 
 static void
 bdate_name_error (const char *name, int error)
@@ -229,15 +230,7 @@ static int
 bd_batch (const char *path, const char *fmt, int utc, int debug)
 {
     int is_stdin = !strcmp (path, "-");
-    FILE *fp;
-    if (is_stdin) {
-        int fd = dup (0);
-        fp = fd < 0 ? NULL : fdopen (fd, "r");
-        if (!fp && fd >= 0)
-            close (fd);
-    } else {
-        fp = fopen (path, "r");
-    }
+    FILE *fp = is_stdin ? bos_own_stdin () : fopen (path, "r");
     if (!fp) {
         bdate_name_error (path, errno);
         return EXECUTION_FAILURE;

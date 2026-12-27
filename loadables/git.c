@@ -81,6 +81,7 @@ extern char **environ;
 #include "_git_tree.h"
 #include "_git_worktree.h"
 #include "_git_lock.h"
+#include "own-stdin.h"
 
 /* The git version whose behaviour this matches, plus what we are. */
 #define GIT_VERSION_STRING "git version 2.47.3.bash-os"
@@ -5973,7 +5974,7 @@ git_unquote (char *line)
 static int
 git_paths_from_file (const char *file, int nul, const char ***paths, int *n)
 {
-    FILE *in = strcmp (file, "-") ? fopen (file, "re") : fdopen (dup (0), "r");
+    FILE *in = strcmp (file, "-") ? fopen (file, "re") : bos_own_stdin ();
     if (!in)
         return git_fatal ("could not open '%s' for reading: %s", file,
                           strerror (errno));

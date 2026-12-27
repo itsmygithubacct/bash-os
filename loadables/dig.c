@@ -17,6 +17,7 @@
 #include "shim-prog-name.h"
 #include "dns-lookup.h"
 #include "dns-key.h"
+#include "byte-order.h"
 
 /* What is shown of an answer (struct dn_lookup.task). */
 enum {
@@ -132,12 +133,6 @@ dg_option_name (int code)
     return NULL;
 }
 
-static uint32_t
-dg_long (const uint8_t *p)
-{
-    return (uint32_t) p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3];
-}
-
 static void
 dg_seconds (const char *before, uint32_t v, const char *after)
 {
@@ -160,27 +155,27 @@ dg_option_value (int code, const uint8_t *p, int n, int yaml, int state)
         if (yaml)
             printf ("\n%sLLQ-VERSION: %d\n%sLLQ-OPCODE: %d\n%sLLQ-ERROR: %d\n%sLLQ-ID: %llu\n%sLLQ-LEASE: %u\n",
                     in, p[0] << 8 | p[1], in, p[2] << 8 | p[3], in, p[4] << 8 | p[5],
-                    in, (unsigned long long) dg_long (p + 6) << 32 | dg_long (p + 10), in, dg_long (p + 14));
+                    in, (unsigned long long) bos_be32 (p + 6) << 32 | bos_be32 (p + 10), in, bos_be32 (p + 14));
         else
             printf (" Version: %d, Opcode: %d, Error: %d, Identifier: %llu, Lifetime: %u\n", p[0] << 8 | p[1],
                     p[2] << 8 | p[3], p[4] << 8 | p[5],
-                    (unsigned long long) dg_long (p + 6) << 32 | dg_long (p + 10), dg_long (p + 14));
+                    (unsigned long long) bos_be32 (p + 6) << 32 | bos_be32 (p + 10), bos_be32 (p + 14));
         return 1;
     case 2:
         if (yaml) {
-            printf ("\n%sLEASE: %u", in, dg_long (p));
-            dg_seconds (" # ", dg_long (p), "\n");
+            printf ("\n%sLEASE: %u", in, bos_be32 (p));
+            dg_seconds (" # ", bos_be32 (p), "\n");
             if (n == 8) {
-                printf ("%sKEY-LEASE: %u", in, dg_long (p + 4));
-                dg_seconds (" # ", dg_long (p + 4), "\n");
+                printf ("%sKEY-LEASE: %u", in, bos_be32 (p + 4));
+                dg_seconds (" # ", bos_be32 (p + 4), "\n");
             }
         } else if (n == 4) {
-            printf (" %u", dg_long (p));
-            dg_seconds (" (", dg_long (p), ")\n");
+            printf (" %u", bos_be32 (p));
+            dg_seconds (" (", bos_be32 (p), ")\n");
         } else {
-            printf (" %u/%u", dg_long (p), dg_long (p + 4));
-            dg_seconds (" (", dg_long (p), "/");
-            dg_seconds ("", dg_long (p + 4), ")\n");
+            printf (" %u/%u", bos_be32 (p), bos_be32 (p + 4));
+            dg_seconds (" (", bos_be32 (p), "/");
+            dg_seconds ("", bos_be32 (p + 4), ")\n");
         }
         return 1;
     case 8: {
@@ -197,8 +192,8 @@ dg_option_value (int code, const uint8_t *p, int n, int yaml, int state)
     case 9:
         if (n != 4)
             return 0;
-        printf (" %u", dg_long (p));
-        dg_seconds (yaml ? " # " : " (", dg_long (p), yaml ? "\n" : ")\n");
+        printf (" %u", bos_be32 (p));
+        dg_seconds (yaml ? " # " : " (", bos_be32 (p), yaml ? "\n" : ")\n");
         return 1;
     case 10:
         fputs (yaml ? "\n            CLIENT: " : " ", stdout);

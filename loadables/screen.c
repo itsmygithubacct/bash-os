@@ -74,6 +74,7 @@
 #endif
 
 #include "loadables.h"
+#include "byte-order.h"
 #if __has_include ("_ptybroker_transport.h")
 #  include "_ptybroker_transport.h"
 #else
@@ -116,31 +117,13 @@ struct bs_remote_frame_header {
 };
 
 static void
-bs_remote_u32_pack (unsigned char out[4], uint32_t v)
-{
-    out[0] = (unsigned char) ((v >> 24) & 0xff);
-    out[1] = (unsigned char) ((v >> 16) & 0xff);
-    out[2] = (unsigned char) ((v >> 8) & 0xff);
-    out[3] = (unsigned char) (v & 0xff);
-}
-
-static uint32_t
-bs_remote_u32_unpack (const unsigned char in[4])
-{
-    return ((uint32_t) in[0] << 24) |
-           ((uint32_t) in[1] << 16) |
-           ((uint32_t) in[2] << 8) |
-           (uint32_t) in[3];
-}
-
-static void
 bs_remote_frame_init (struct bs_remote_frame_header *h,
                       unsigned char type, uint32_t len)
 {
     memcpy (h->magic, BSCREEN_REMOTE_MAGIC, sizeof h->magic);
     h->version = BSCREEN_REMOTE_VERSION;
     h->type = type;
-    bs_remote_u32_pack (h->len_be, len);
+    bos_put_be32 (h->len_be, len);
 }
 
 static int
@@ -156,7 +139,7 @@ bs_remote_frame_valid (const struct bs_remote_frame_header *h,
         h->type != BSCREEN_REMOTE_FRAME_CONTROL)
         return 0;
     if (len_out)
-        *len_out = bs_remote_u32_unpack (h->len_be);
+        *len_out = bos_be32 (h->len_be);
     return 1;
 }
 

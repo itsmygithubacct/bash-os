@@ -29,6 +29,7 @@
 
 #include "loadables.h"
 #include "hex.h"
+#include "byte-order.h"
 
 #define BDHCP_MAGIC 0x63825363U
 #define BDHCP_MIN_PACKET 240
@@ -41,22 +42,6 @@ typedef struct bdhcp_lease {
   unsigned lease_time, renew_time, rebind_time, mtu;
   unsigned msg_type;
 } bdhcp_lease;
-
-static unsigned
-rd32 (const unsigned char *p)
-{
-  return ((unsigned) p[0] << 24) | ((unsigned) p[1] << 16) |
-         ((unsigned) p[2] << 8) | (unsigned) p[3];
-}
-
-static void
-wr32 (unsigned char *p, unsigned v)
-{
-  p[0] = (unsigned char) (v >> 24);
-  p[1] = (unsigned char) (v >> 16);
-  p[2] = (unsigned char) (v >> 8);
-  p[3] = (unsigned char) v;
-}
 
 static void
 ip4 (const unsigned char *p, char *out, size_t outsz)
@@ -220,10 +205,10 @@ parse_msg (const unsigned char *pkt, size_t len, bdhcp_lease *l)
 {
   memset (l, 0, sizeof *l);
   if (len < BDHCP_MIN_PACKET) return -1;
-  if (rd32 (pkt + 236) != BDHCP_MAGIC) return -1;
+  if (bos_be32 (pkt + 236) != BDHCP_MAGIC) return -1;
   ip4 (pkt + 16, l->ip, sizeof l->ip);
   /* siaddr (BOOTP "next server", off 20) — PXE next-server. 0.0.0.0 → unset. */
-  if (rd32 (pkt + 20) != 0) ip4 (pkt + 20, l->next_server, sizeof l->next_server);
+  if (bos_be32 (pkt + 20) != 0) ip4 (pkt + 20, l->next_server, sizeof l->next_server);
   /* Legacy PXE ROMs may carry the bootfile in the 128-byte BOOTP file field
    * (off 108); option 67 (below) overrides it when present. */
   if (pkt[108] && len >= 236)
@@ -256,11 +241,11 @@ parse_msg (const unsigned char *pkt, size_t len, bdhcp_lease *l)
         case 26: if (olen == 2) l->mtu = ((unsigned) v[0] << 8) | v[1]; break;
         case 28: if (olen == 4) ip4 (v, l->broadcast, sizeof l->broadcast); break;
         case 42: ip_list (v, olen, l->ntp, sizeof l->ntp); break;
-        case 51: if (olen == 4) l->lease_time = rd32 (v); break;
+        case 51: if (olen == 4) l->lease_time = bos_be32 (v); break;
         case 53: if (olen == 1) l->msg_type = v[0]; break;
         case 54: if (olen == 4) ip4 (v, l->server_id, sizeof l->server_id); break;
-        case 58: if (olen == 4) l->renew_time = rd32 (v); break;
-        case 59: if (olen == 4) l->rebind_time = rd32 (v); break;
+        case 58: if (olen == 4) l->renew_time = bos_be32 (v); break;
+        case 59: if (olen == 4) l->rebind_time = bos_be32 (v); break;
         case 66:                /* TFTP server name (PXE) */
           {
             size_t n = olen < sizeof l->tftp_server - 1 ? olen : sizeof l->tftp_server - 1;
@@ -366,11 +351,11 @@ build_packet (unsigned char *pkt, size_t cap, unsigned type, unsigned xid,
   if (cap < 548) return 0;
   memset (pkt, 0, 548);
   pkt[0] = 1; pkt[1] = 1; pkt[2] = 6;
-  wr32 (pkt + 4, xid);
+  bos_put_be32 (pkt + 4, xid);
   pkt[10] = 0x80;
   if (ciaddr) memcpy (pkt + 12, ciaddr, 4);
   memcpy (pkt + 28, mac, 6);
-  wr32 (pkt + 236, BDHCP_MAGIC);
+  bos_put_be32 (pkt + 236, BDHCP_MAGIC);
   size_t p = 240;
 #define OPT1(c,v) do { pkt[p++]=(c); pkt[p++]=1; pkt[p++]=(v); } while (0)
   OPT1 (53, type);
@@ -404,7 +389,7 @@ recv_dhcp (int fd, unsigned xid, unsigned want_type, unsigned char *out, size_t 
   if (sr <= 0) return -1;
   ssize_t n = recv (fd, buf, sizeof buf, 0);
   if (n < 0) return -1;
-  if ((size_t) n < BDHCP_MIN_PACKET || rd32 (buf + 4) != xid) return -1;
+  if ((size_t) n < BDHCP_MIN_PACKET || bos_be32 (buf + 4) != xid) return -1;
   bdhcp_lease l;
   if (parse_msg (buf, (size_t) n, &l) < 0 || l.msg_type != want_type) return -1;
   memcpy (out, buf, (size_t) n);

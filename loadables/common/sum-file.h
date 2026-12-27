@@ -27,6 +27,7 @@
 #include "name-error.h"
 #include "gnu-longopt.h"
 #include "utility-signal.h"
+#include "own-stdin.h"
 
 #define SUM_MAX_HEX 128
 #ifndef SUM_SHORTOPTS
@@ -130,7 +131,7 @@ static int sum_unescape(char *s)
 
 static int sum_verify(const char *file, const struct sum_options *o)
 {
-    FILE *f = !strcmp(file, "-") ? fdopen(dup(0), "r") : fopen(file, "r");
+    FILE *f = !strcmp(file, "-") ? bos_own_stdin() : fopen(file, "r");
     if (!f) { builtin_error("%s: %s", sum_file_label(file), strerror(errno)); return 1; }
     char *line = NULL;
     size_t cap = 0, number = 0, valid = 0, matched = 0, bad = 0, mismatched = 0, unreadable = 0;

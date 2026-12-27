@@ -90,6 +90,7 @@
 #include "hex.h"
 #include "_bashcrypto_aead.h"
 #include "_mbedtls_hmac.h"
+#include "byte-order.h"
 
 #define BNTP_PORT 123
 #define BNTP_NTS_KE_PORT 4460
@@ -262,35 +263,6 @@ bntp_random_bytes (unsigned char *buf, size_t len)
   return 0;
 }
 
-static void
-bntp_put_u16 (unsigned char *p, unsigned v)
-{
-  p[0] = (unsigned char) ((v >> 8) & 0xff);
-  p[1] = (unsigned char) (v & 0xff);
-}
-
-static unsigned
-bntp_get_u16 (const unsigned char *p)
-{
-  return ((unsigned) p[0] << 8) | (unsigned) p[1];
-}
-
-static void
-bntp_put_u32 (unsigned char *p, unsigned v)
-{
-  p[0] = (unsigned char) ((v >> 24) & 0xff);
-  p[1] = (unsigned char) ((v >> 16) & 0xff);
-  p[2] = (unsigned char) ((v >> 8) & 0xff);
-  p[3] = (unsigned char) (v & 0xff);
-}
-
-static unsigned
-bntp_get_u32 (const unsigned char *p)
-{
-  return ((unsigned) p[0] << 24) | ((unsigned) p[1] << 16)
-         | ((unsigned) p[2] << 8) | (unsigned) p[3];
-}
-
 static size_t
 bntp_pad4 (size_t n)
 {
@@ -329,8 +301,8 @@ bntp_append_ef (unsigned char **buf, size_t *len, size_t *cap,
   unsigned char hdr[4];
   if (flen > 65535)
     return -1;
-  bntp_put_u16 (hdr, type);
-  bntp_put_u16 (hdr + 2, (unsigned) flen);
+  bos_put_be16 (hdr, type);
+  bos_put_be16 (hdr + 2, (unsigned) flen);
   if (bntp_append (buf, len, cap, hdr, sizeof hdr) < 0)
     return -1;
   if (bntp_append (buf, len, cap, body, body_len) < 0)
@@ -731,8 +703,8 @@ bntp_nts_store_plaintext (struct bntp_nts_state *st,
     {
       if (off + 4 > pt_len)
         return -1;
-      unsigned type = bntp_get_u16 (pt + off);
-      unsigned flen = bntp_get_u16 (pt + off + 2);
+      unsigned type = bos_be16 (pt + off);
+      unsigned flen = bos_be16 (pt + off + 2);
       if (flen < 4 || (flen & 3) || off + flen > pt_len)
         return -1;
       const unsigned char *body = pt + off + 4;
@@ -794,8 +766,8 @@ bntp_nts_build_request (const struct bntp_pkt *hdr,
   unsigned char *body = calloc (body_len ? body_len : 1, 1);
   if (!body)
     goto done;
-  bntp_put_u16 (body, sizeof nonce);
-  bntp_put_u16 (body + 2, (unsigned) ct_len);
+  bos_put_be16 (body, sizeof nonce);
+  bos_put_be16 (body + 2, (unsigned) ct_len);
   memcpy (body + 4, nonce, sizeof nonce);
   memcpy (body + 4 + nonce_pad, ct, ct_len);
   if (bntp_append_ef (&pkt, &len, &cap, BNTP_EF_NTS_AUTH, body, body_len) == 0)
@@ -832,8 +804,8 @@ bntp_nts_verify_response (const unsigned char *pkt, size_t pkt_len,
     {
       if (off + 4 > pkt_len)
         return -1;
-      unsigned type = bntp_get_u16 (pkt + off);
-      unsigned flen = bntp_get_u16 (pkt + off + 2);
+      unsigned type = bos_be16 (pkt + off);
+      unsigned flen = bos_be16 (pkt + off + 2);
       if (flen < 4 || (flen & 3) || off + flen > pkt_len)
         return -1;
       const unsigned char *body = pkt + off + 4;
@@ -848,8 +820,8 @@ bntp_nts_verify_response (const unsigned char *pkt, size_t pkt_len,
         {
           if (body_len < 4)
             return -1;
-          unsigned nonce_len = bntp_get_u16 (body);
-          unsigned ct_len = bntp_get_u16 (body + 2);
+          unsigned nonce_len = bos_be16 (body);
+          unsigned ct_len = bos_be16 (body + 2);
           size_t nonce_pad = bntp_pad4 (nonce_len);
           size_t ct_pad = bntp_pad4 (ct_len);
           if (4 + nonce_pad + ct_pad > body_len || ct_len < 16)
@@ -1994,7 +1966,7 @@ bntp_nts_selftest_cmd (WORD_LIST *args)
   if (bntp_nts_build_request (&req_hdr, cookie, sizeof cookie, key, uid, &req, &req_len) < 0)
     { builtin_error ("nts-selftest: request build failed"); return EXECUTION_FAILURE; }
   if (req_len < BNTP_PKT_LEN + 4 ||
-      bntp_get_u16 (req + BNTP_PKT_LEN) != BNTP_EF_UNIQUE_ID)
+      bos_be16 (req + BNTP_PKT_LEN) != BNTP_EF_UNIQUE_ID)
     {
       bntp_wipe (req, req_len);
       free (req);
@@ -2023,8 +1995,8 @@ bntp_nts_selftest_cmd (WORD_LIST *args)
   };
   unsigned char new_cookie[] = { 0xde, 0xad, 0xbe, 0xef };
   unsigned char plain[8];
-  bntp_put_u16 (plain, BNTP_EF_NTS_COOKIE);
-  bntp_put_u16 (plain + 2, sizeof plain);
+  bos_put_be16 (plain, BNTP_EF_NTS_COOKIE);
+  bos_put_be16 (plain + 2, sizeof plain);
   memcpy (plain + 4, new_cookie, sizeof new_cookie);
   if (bntp_append (&resp, &resp_len, &resp_cap, (const unsigned char *) &resp_hdr, BNTP_PKT_LEN) < 0 ||
       bntp_append_ef (&resp, &resp_len, &resp_cap, BNTP_EF_UNIQUE_ID, uid, sizeof uid) < 0)
@@ -2039,8 +2011,8 @@ bntp_nts_selftest_cmd (WORD_LIST *args)
   if (ct_len > 64)
     goto selftest_fail;
   memset (body, 0, sizeof body);
-  bntp_put_u16 (body, sizeof nonce);
-  bntp_put_u16 (body + 2, (unsigned) ct_len);
+  bos_put_be16 (body, sizeof nonce);
+  bos_put_be16 (body + 2, (unsigned) ct_len);
   memcpy (body + 4, nonce, sizeof nonce);
   memcpy (body + 4 + bntp_pad4 (sizeof nonce), ct, ct_len);
   if (bntp_append_ef (&resp, &resp_len, &resp_cap, BNTP_EF_NTS_AUTH,
@@ -2720,11 +2692,11 @@ bntp_reply_with_mac (const struct bntp_keyring *ring,
   if (!ring || ring->nkeys == 0 || req_len < BNTP_PKT_LEN + 4
       || out_cap < BNTP_PKT_LEN + 4 + BNTP_MAC_SHA256_LEN)
     return BNTP_PKT_LEN;
-  unsigned keyid = bntp_get_u32 (reqbuf + BNTP_PKT_LEN);
+  unsigned keyid = bos_be32 (reqbuf + BNTP_PKT_LEN);
   const struct bntp_mac_key *key = bntp_key_find (ring, keyid);
   if (!key)
     return BNTP_PKT_LEN;
-  bntp_put_u32 (out + BNTP_PKT_LEN, keyid);
+  bos_put_be32 (out + BNTP_PKT_LEN, keyid);
   if (mbedtls_hmac_sha256 (key->key, key->key_len, out, BNTP_PKT_LEN,
                            out + BNTP_PKT_LEN + 4) != 0)
     return BNTP_PKT_LEN;

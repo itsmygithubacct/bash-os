@@ -83,6 +83,7 @@
 
 #include "loadables.h"
 #include "hex.h"
+#include "byte-order.h"
 
 #define BDHCPD_MAGIC 0x63825363U
 #define BDHCPD_MIN 240
@@ -102,22 +103,6 @@ static volatile sig_atomic_t bdhcpd_stop = 0;
 static void bdhcpd_sig (int s) { (void) s; bdhcpd_stop = 1; }
 
 /* ------ utility ------ */
-
-static unsigned
-rd32 (const unsigned char *p)
-{
-  return ((unsigned) p[0] << 24) | ((unsigned) p[1] << 16) |
-         ((unsigned) p[2] << 8) | (unsigned) p[3];
-}
-
-static void
-wr32 (unsigned char *p, unsigned v)
-{
-  p[0] = (unsigned char) (v >> 24);
-  p[1] = (unsigned char) (v >> 16);
-  p[2] = (unsigned char) (v >> 8);
-  p[3] = (unsigned char) v;
-}
 
 static int
 parse_ip4 (const char *s, unsigned char out[4])
@@ -565,11 +550,11 @@ bdhcpd_load_cfg (const char *path, struct bdhcpd_cfg *c)
 static const struct bdhcpd_subnet *
 bdhcpd_select_subnet (const struct bdhcpd_cfg *c, const unsigned char giaddr[4])
 {
-  if (c->n_subnets == 0 || rd32 (giaddr) == 0) return NULL;
-  unsigned g = rd32 (giaddr);
+  if (c->n_subnets == 0 || bos_be32 (giaddr) == 0) return NULL;
+  unsigned g = bos_be32 (giaddr);
   for (int i = 0; i < c->n_subnets; i++)
     {
-      unsigned net = rd32 (c->subnets[i].network), m = rd32 (c->subnets[i].netmask);
+      unsigned net = bos_be32 (c->subnets[i].network), m = bos_be32 (c->subnets[i].netmask);
       if ((g & m) == (net & m)) return &c->subnets[i];
     }
   return NULL;
@@ -651,20 +636,6 @@ bdhcpd_run_hook (const struct bdhcpd_cfg *cfg, const char *action,
       _exit (127);
     }
   int st; (void) waitpid (pid, &st, 0);
-}
-
-static unsigned
-ip_to_u32 (const unsigned char *p)
-{
-  return ((unsigned) p[0] << 24) | ((unsigned) p[1] << 16) |
-         ((unsigned) p[2] << 8) | (unsigned) p[3];
-}
-
-static void
-u32_to_ip (unsigned v, unsigned char *out)
-{
-  out[0] = (v >> 24) & 0xff; out[1] = (v >> 16) & 0xff;
-  out[2] = (v >> 8) & 0xff;  out[3] = v & 0xff;
 }
 
 /* ------ lease DB ------ */
@@ -836,12 +807,12 @@ bdhcpd_pick_ip (const struct bdhcpd_cfg *cfg, struct bdhcpd_db *db,
       memcpy (out, prev->ip, 4);
       return 0;
     }
-  unsigned lo = ip_to_u32 (cfg->pool_lo), hi = ip_to_u32 (cfg->pool_hi);
+  unsigned lo = bos_be32 (cfg->pool_lo), hi = bos_be32 (cfg->pool_hi);
   if (lo > hi) return -1;
   for (unsigned v = lo; v <= hi; v++)
     {
       unsigned char ip[4];
-      u32_to_ip (v, ip);
+      bos_put_be32 (ip, v);
       if (bdhcpd_db_ip_taken (db, ip)) continue;
       if (bdhcpd_quarantine_check (ip)) continue;
       memcpy (out, ip, 4);
@@ -873,8 +844,8 @@ bdhcpd_parse_req (const unsigned char *pkt, size_t len, struct bdhcpd_req *r)
   memset (r, 0, sizeof *r);
   if (len < BDHCPD_MIN) return -1;
   if (pkt[0] != 1) return -1;       /* BOOTREQUEST */
-  if (rd32 (pkt + 236) != BDHCPD_MAGIC) return -1;
-  r->xid = rd32 (pkt + 4);
+  if (bos_be32 (pkt + 236) != BDHCPD_MAGIC) return -1;
+  r->xid = bos_be32 (pkt + 4);
   memcpy (r->giaddr, pkt + 24, 4);   /* relay agent IP (0.0.0.0 = direct) */
   memcpy (r->chaddr, pkt + 28, 6);
   size_t p = 240;
@@ -927,7 +898,7 @@ bdhcpd_build_reply (unsigned char *pkt, size_t cap, unsigned reply_type,
   memset (pkt, 0, 548);
   pkt[0] = 2;                /* BOOTREPLY */
   pkt[1] = 1; pkt[2] = 6;    /* htype=Ethernet, hlen=6 */
-  wr32 (pkt + 4, req->xid);
+  bos_put_be32 (pkt + 4, req->xid);
   pkt[10] = 0x80;            /* broadcast */
   if (!offer_only)
     memcpy (pkt + 16, yiaddr, 4);
@@ -939,15 +910,15 @@ bdhcpd_build_reply (unsigned char *pkt, size_t cap, unsigned reply_type,
                     ? cfg->next_server : cfg->server_id, 4);
   memcpy (pkt + 24, req->giaddr, 4);   /* echo giaddr so the relay can route */
   memcpy (pkt + 28, req->chaddr, 6);
-  wr32 (pkt + 236, BDHCPD_MAGIC);
+  bos_put_be32 (pkt + 236, BDHCPD_MAGIC);
   size_t p = 240;
   pkt[p++] = 53; pkt[p++] = 1; pkt[p++] = (unsigned char) reply_type;
   pkt[p++] = 54; pkt[p++] = 4; memcpy (pkt + p, cfg->server_id, 4); p += 4;
   if (!offer_only)
     {
-      pkt[p++] = 51; pkt[p++] = 4; wr32 (pkt + p, cfg->lease_time); p += 4;
-      pkt[p++] = 58; pkt[p++] = 4; wr32 (pkt + p, cfg->lease_time / 2); p += 4;
-      pkt[p++] = 59; pkt[p++] = 4; wr32 (pkt + p, (cfg->lease_time / 8) * 7); p += 4;
+      pkt[p++] = 51; pkt[p++] = 4; bos_put_be32 (pkt + p, cfg->lease_time); p += 4;
+      pkt[p++] = 58; pkt[p++] = 4; bos_put_be32 (pkt + p, cfg->lease_time / 2); p += 4;
+      pkt[p++] = 59; pkt[p++] = 4; bos_put_be32 (pkt + p, (cfg->lease_time / 8) * 7); p += 4;
       pkt[p++] = 1;  pkt[p++] = 4; memcpy (pkt + p, cfg->netmask, 4); p += 4;
     }
   if (!offer_only && cfg->have_gw)
@@ -1236,7 +1207,7 @@ bdhcpd_cmd_parse_req (WORD_LIST *args)
         }
       if (r.have_vendor_class)
         bind_assoc_variable (v, (char *) var, savestring ("vendor_class"), r.vendor_class, ASS_FORCE);
-      if (rd32 (r.giaddr) != 0)
+      if (bos_be32 (r.giaddr) != 0)
         {
           char ip[16]; fmt_ip4 (r.giaddr, ip, sizeof ip);
           bind_assoc_variable (v, (char *) var, savestring ("giaddr"), ip, ASS_FORCE);
@@ -1277,7 +1248,7 @@ bdhcpd_cmd_parse_req (WORD_LIST *args)
       printf ("  server_id=%s", ip);
     }
   if (r.have_vendor_class) printf ("  vendor_class=%s", r.vendor_class);
-  if (rd32 (r.giaddr) != 0)
+  if (bos_be32 (r.giaddr) != 0)
     { char ip[16]; fmt_ip4 (r.giaddr, ip, sizeof ip); printf ("  giaddr=%s", ip); }
   if (r.opt82_len > 0)
     {
@@ -1487,7 +1458,7 @@ bdhcpd_serve_one (int fd, int proxy_fd, const struct bdhcpd_cfg *cfg,
           dst.sin_port = src.sin_port;
           dst.sin_addr = src.sin_addr;
         }
-      else if (rd32 (req.giaddr) != 0)
+      else if (bos_be32 (req.giaddr) != 0)
         { dst.sin_port = htons (bdhcpd_env_port ("BASHDHCPD_RELAY_PORT", 67));
           memcpy (&dst.sin_addr.s_addr, req.giaddr, 4); }
       else

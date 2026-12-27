@@ -49,6 +49,8 @@
 #include "utility-signal.h"
 #include "shim-prog-name.h"
 #include "ext-mounted.h"
+#include "uuid-text.h"
+#include "byte-order.h"
 
 #define BBLK_PROBE_LEN (128 * 1024)
 #define BBLK_LABEL_MAX 128
@@ -76,28 +78,6 @@ typedef struct {
 static const char *bblk_cur_path;
 
 /* ---------------- helpers ----------------------------------------- */
-
-static uint16_t
-bblk_le16 (const unsigned char *p)
-{
-    return (uint16_t) p[0] | ((uint16_t) p[1] << 8);
-}
-
-static uint32_t
-bblk_le32 (const unsigned char *p)
-{
-    return (uint32_t) p[0]
-         | ((uint32_t) p[1] << 8)
-         | ((uint32_t) p[2] << 16)
-         | ((uint32_t) p[3] << 24);
-}
-
-static uint64_t
-bblk_le64 (const unsigned char *p)
-{
-    return (uint64_t) bblk_le32 (p)
-         | ((uint64_t) bblk_le32 (p + 4) << 32);
-}
 
 static const char *
 bblk_sys_block_dir (void)
@@ -135,26 +115,6 @@ bblk_copy_fixed (char *dst, size_t dstlen, const unsigned char *src, size_t n)
     }
     dst[i] = '\0';
     bblk_trim (dst);
-}
-
-/* Format a 16-byte big-endian UUID as canonical 36-char string. */
-static void
-bblk_uuid_be (char *out, const unsigned char *u)
-{
-    snprintf (out, BBLK_UUID_MAX,
-              "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-              u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7],
-              u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
-}
-
-/* Format a 16-byte GUID (GPT-style: first three fields little-endian). */
-static void
-bblk_uuid_gpt (char *out, const unsigned char *u)
-{
-    snprintf (out, BBLK_UUID_MAX,
-              "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-              u[3], u[2], u[1], u[0], u[5], u[4], u[7], u[6],
-              u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
 }
 
 static int
@@ -214,11 +174,11 @@ bblk_match_ext (const unsigned char *p, size_t n, bblk_info *out)
     if (n < 1024 + 0x100) return 0;
     const unsigned char *sb = p + 1024;
     /* s_magic at sb+0x38 */
-    if (bblk_le16 (sb + 0x38) != 0xef53) return 0;
+    if (bos_le16 (sb + 0x38) != 0xef53) return 0;
 
-    uint32_t compat   = bblk_le32 (sb + 0x5c);
-    uint32_t incompat = bblk_le32 (sb + 0x60);
-    uint32_t ro_compat = bblk_le32 (sb + 0x64);
+    uint32_t compat   = bos_le32 (sb + 0x5c);
+    uint32_t incompat = bos_le32 (sb + 0x60);
+    uint32_t ro_compat = bos_le32 (sb + 0x64);
 
     /* ext3 accepts FILETYPE, RECOVER, META_BG and the three original
        read-only-compatible flags; newer features require ext4. */
@@ -234,9 +194,9 @@ bblk_match_ext (const unsigned char *p, size_t n, bblk_info *out)
     }
 
     /* uuid at sb+0x68 (16 bytes), label at sb+0x78 (16 bytes). */
-    bblk_uuid_be (out->uuid, sb + 0x68);
+    bos_uuid_text (out->uuid, sb + 0x68);
     bblk_copy_fixed (out->label, BBLK_LABEL_MAX, sb + 0x78, 16);
-    uint32_t log_block = bblk_le32 (sb + 0x18);
+    uint32_t log_block = bos_le32 (sb + 0x18);
     if (log_block < 32 - 10)
         snprintf (out->block_size, sizeof out->block_size, "%u", 1024u << log_block);
     return 1;
@@ -251,7 +211,7 @@ bblk_match_xfs (const unsigned char *p, size_t n, bblk_info *out)
     if (memcmp (p, "XFSB", 4) != 0) return 0;
     strncpy (out->type, "xfs", BBLK_TYPE_MAX - 1);
     out->type[BBLK_TYPE_MAX - 1] = '\0';
-    bblk_uuid_be (out->uuid, p + 32);
+    bos_uuid_text (out->uuid, p + 32);
     bblk_copy_fixed (out->label, BBLK_LABEL_MAX, p + 108, 12);
     return 1;
 }
@@ -267,7 +227,7 @@ bblk_match_btrfs (const unsigned char *p, size_t n, bblk_info *out)
     if (memcmp (sb + 64, "_BHRfS_M", 8) != 0) return 0;
     strncpy (out->type, "btrfs", BBLK_TYPE_MAX - 1);
     out->type[BBLK_TYPE_MAX - 1] = '\0';
-    bblk_uuid_be (out->uuid, sb + 32);
+    bos_uuid_text (out->uuid, sb + 32);
     bblk_copy_fixed (out->label, BBLK_LABEL_MAX, sb + 299, 256);
     return 1;
 }
@@ -281,10 +241,10 @@ bblk_match_f2fs (const unsigned char *p, size_t n, bblk_info *out)
 {
     if (n < 1024 + 512) return 0;
     const unsigned char *sb = p + 1024;
-    if (bblk_le32 (sb) != 0xF2F52010u) return 0;
+    if (bos_le32 (sb) != 0xF2F52010u) return 0;
     strncpy (out->type, "f2fs", BBLK_TYPE_MAX - 1);
     out->type[BBLK_TYPE_MAX - 1] = '\0';
-    bblk_uuid_be (out->uuid, sb + 108);
+    bos_uuid_text (out->uuid, sb + 108);
     /* UTF-16LE volume_name — extract ASCII run. */
     size_t li = 0;
     for (int i = 0; i < 64 && li + 1 < BBLK_LABEL_MAX; i++) {
@@ -378,8 +338,8 @@ bblk_match_vfat (const unsigned char *p, size_t n, bblk_info *out)
 
     /* Plausible BPB sector size + reserved sector count keeps this from
        false-matching MBRs that only have 0x55 0xAA without a BPB. */
-    uint16_t bytes_per_sector = bblk_le16 (p + 11);
-    uint16_t reserved = bblk_le16 (p + 14);
+    uint16_t bytes_per_sector = bos_le16 (p + 11);
+    uint16_t reserved = bos_le16 (p + 14);
     if (!(bytes_per_sector == 512 || bytes_per_sector == 1024
           || bytes_per_sector == 2048 || bytes_per_sector == 4096))
         return 0;
@@ -391,8 +351,8 @@ bblk_match_vfat (const unsigned char *p, size_t n, bblk_info *out)
        secondary type is msdos; the boot-sector label is LABEL_FATBOOT and
        LABEL is the volume-label entry of the root directory. */
     unsigned fats = p[16];
-    uint32_t fat16_length = bblk_le16 (p + 22);
-    uint32_t fat32_length = bblk_le32 (p + 36);
+    uint32_t fat16_length = bos_le16 (p + 22);
+    uint32_t fat32_length = bos_le32 (p + 36);
     unsigned cluster_sectors = p[13];
     const unsigned char *boot_label = NULL, *serial = NULL;
     unsigned char vol_label[11];
@@ -402,14 +362,14 @@ bblk_match_vfat (const unsigned char *p, size_t n, bblk_info *out)
     out->type[BBLK_TYPE_MAX - 1] = '\0';
     if (fat16_length) {
         uint64_t root = ((uint64_t) reserved + (uint64_t) fat16_length * fats) * bytes_per_sector;
-        have_vol = bblk_fat_label (p, n, root, bblk_le16 (p + 17), vol_label);
+        have_vol = bblk_fat_label (p, n, root, bos_le16 (p + 17), vol_label);
         if (p[38] == 0x29) boot_label = p + 43;
         if (p[38] == 0x28 || p[38] == 0x29) serial = p + 39;
         strncpy (out->sec_type, "msdos", BBLK_TYPE_MAX - 1);
     } else if (fat32_length) {
         uint64_t data = (uint64_t) reserved + (uint64_t) fat32_length * fats;
         uint64_t entries = (uint64_t) fat32_length * bytes_per_sector / 4;
-        uint32_t next = bblk_le32 (p + 44);
+        uint32_t next = bos_le32 (p + 44);
         uint32_t cluster_bytes = (uint32_t) cluster_sectors * bytes_per_sector;
         for (int loop = 0; next && next < entries && loop < 99; loop++) {
             uint64_t off = (data + (uint64_t) (next - 2) * cluster_sectors) * bytes_per_sector;
@@ -417,7 +377,7 @@ bblk_match_vfat (const unsigned char *p, size_t n, bblk_info *out)
             unsigned char entry[4];
             if (!bblk_bytes (p, n, (uint64_t) reserved * bytes_per_sector + (uint64_t) next * 4, entry, 4))
                 break;
-            next = bblk_le32 (entry) & 0x0fffffff;
+            next = bos_le32 (entry) & 0x0fffffff;
         }
         if (p[66] == 0x29) boot_label = p + 71;
         serial = p + 67;
@@ -451,7 +411,7 @@ bblk_match_iso9660 (const unsigned char *p, size_t n, bblk_info *out)
     }
     if (!pvd) return 0;
     strncpy (out->type, "iso9660", BBLK_TYPE_MAX - 1);
-    snprintf (out->block_size, sizeof out->block_size, "%u", (unsigned) bblk_le16 (pvd + 128));
+    snprintf (out->block_size, sizeof out->block_size, "%u", (unsigned) bos_le16 (pvd + 128));
     bblk_copy_fixed (out->label, BBLK_LABEL_MAX, pvd + 40, 32);
     if (joliet && strchr (out->label, '_')) {
         /* The Joliet name keeps characters the primary one replaced. */
@@ -499,13 +459,13 @@ bblk_match_swap (const unsigned char *p, size_t n, bblk_info *out)
         if (memcmp (q, "SWAP-SPACE", 10) == 0) { found = 1; v2 = 0; break; }
         if (memcmp (q, "SWAPSPACE2", 10) == 0) {
             if (n < 1204) continue;
-            uint32_t ver = bblk_le32 (p + 1024), last = bblk_le32 (p + 1028);
+            uint32_t ver = bos_le32 (p + 1024), last = bos_le32 (p + 1028);
             if (ver != 1) {
                 if (ver != 0x01000000u) continue;
                 last = ((last & 0xffu) << 24) | ((last & 0xff00u) << 8) | ((last >> 8) & 0xff00u) | (last >> 24);
             }
             if (last == 0) continue;
-            ids = bblk_le32 (p + 1196) == 0 && bblk_le32 (p + 1200) == 0;
+            ids = bos_le32 (p + 1196) == 0 && bos_le32 (p + 1200) == 0;
             found = 1; v2 = 1; break;
         }
     }
@@ -513,7 +473,7 @@ bblk_match_swap (const unsigned char *p, size_t n, bblk_info *out)
     strncpy (out->type, "swap", BBLK_TYPE_MAX - 1);
     out->type[BBLK_TYPE_MAX - 1] = '\0';
     if (v2 && ids) {
-        bblk_uuid_be (out->uuid, p + 1036);
+        bos_uuid_text (out->uuid, p + 1036);
         bblk_copy_fixed (out->label, BBLK_LABEL_MAX, p + 1052, 16);
     }
     return 1;
@@ -531,7 +491,7 @@ bblk_match_gpt (const unsigned char *p, size_t n, bblk_info *out)
     strncpy (out->pttype, "gpt", BBLK_PT_MAX - 1);
     out->pttype[BBLK_PT_MAX - 1] = '\0';
     /* The disk GUID is distinct from any filesystem UUID. */
-    bblk_uuid_gpt (out->ptuuid, p + 512 + 56);
+    bos_guid_text (out->ptuuid, p + 512 + 56);
     return 1;
 }
 
@@ -542,9 +502,9 @@ bblk_match_gpt_partition (const unsigned char *p, size_t n, int partno,
     if (partno <= 0) return 0;
     if (n < 512 + 92) return 0;
     if (memcmp (p + 512, "EFI PART", 8) != 0) return 0;
-    uint64_t ents_lba = bblk_le64 (p + 512 + 72);
-    uint32_t nents = bblk_le32 (p + 512 + 80);
-    uint32_t entsz = bblk_le32 (p + 512 + 84);
+    uint64_t ents_lba = bos_le64 (p + 512 + 72);
+    uint32_t nents = bos_le32 (p + 512 + 80);
+    uint32_t entsz = bos_le32 (p + 512 + 84);
     if (ents_lba == 0 || nents == 0 || entsz < 56 || entsz > 4096)
         return 0;
     if ((uint32_t) partno > nents)
@@ -561,7 +521,7 @@ bblk_match_gpt_partition (const unsigned char *p, size_t n, int partno,
     const unsigned char *e = p + off64;
     if (bblk_guid_zero (e) || bblk_guid_zero (e + 16))
         return 0;
-    bblk_uuid_gpt (out->partuuid, e + 16);
+    bos_guid_text (out->partuuid, e + 16);
     if (entsz > 56)
         bblk_copy_utf16le_ascii (out->partlabel, sizeof out->partlabel,
                                  e + 56, entsz - 56);
@@ -584,7 +544,7 @@ bblk_match_mbr (const unsigned char *p, size_t n, bblk_info *out)
         protective |= e[4] == 0xEE;
     }
     strcpy (out->pttype, protective ? "PMBR" : "dos");
-    uint32_t id = bblk_le32 (p + 440);
+    uint32_t id = bos_le32 (p + 440);
     if (id && !protective) snprintf (out->ptuuid, sizeof out->ptuuid, "%08x", id);
     return 1;
 }
@@ -657,9 +617,9 @@ bblk_probe_gpt_partition_path (const char *parent_path, int partno, bblk_info *i
     bblk_info disk = {0};
     if (partno <= 4 && bblk_match_mbr (buf, (size_t) n, &disk)) {
         const unsigned char *e = buf + 446 + 16 * (partno - 1);
-        if (e[4] && bblk_le32 (e + 12))
+        if (e[4] && bos_le32 (e + 12))
             snprintf (info->partuuid, sizeof info->partuuid, "%08x-%02x",
-                      bblk_le32 (buf + 440), partno);
+                      bos_le32 (buf + 440), partno);
     }
 }
 

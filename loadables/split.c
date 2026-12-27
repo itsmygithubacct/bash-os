@@ -49,6 +49,7 @@
 #include "gnu-quote.h"
 #include "longopt-normalize.h"
 #include "utility-signal.h"
+#include "own-stdin.h"
 
 /* GNU's "invalid WHAT: 'VALUE'" for a bad option value; no usage line. */
 static void
@@ -165,18 +166,11 @@ bs_make_name (char *out, size_t cap, const char *prefix, int suflen, long index,
     return 0;
 }
 
-/* stdin's FILE belongs to the persistent shell. A private stream so a later
-   redirection is not stuck at EOF from this invocation. */
 static FILE *
 bs_open_stdin (void)
 {
-    int fd = dup (STDIN_FILENO);
-    FILE *in = fd < 0 ? NULL : fdopen (fd, "r");
-    if (!in) {
-        int error = errno;
-        if (fd >= 0) close (fd);
-        builtin_error ("-: %s", strerror (error));
-    }
+    FILE *in = bos_own_stdin ();
+    if (!in) builtin_error ("-: %s", strerror (errno));
     return in;
 }
 

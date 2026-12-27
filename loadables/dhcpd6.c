@@ -52,6 +52,7 @@
 #include "loadables.h"
 #include "hex.h"
 #include "_d6_hmacmd5.h"
+#include "byte-order.h"
 
 /* msg types / option codes (shared wire constants with dhcp6) */
 #define D6_SOLICIT 1
@@ -99,13 +100,7 @@
 static volatile sig_atomic_t d6d_stop = 0;
 static void d6d_sig (int s) { (void) s; d6d_stop = 1; }
 
-/* ---- big-endian helpers + hex ---- */
-static unsigned rd16 (const unsigned char *p) { return ((unsigned) p[0] << 8) | p[1]; }
-static void wr16 (unsigned char *p, unsigned v) { p[0] = (unsigned char) (v >> 8); p[1] = (unsigned char) v; }
-static unsigned rd32 (const unsigned char *p)
-{ return ((unsigned) p[0] << 24) | ((unsigned) p[1] << 16) | ((unsigned) p[2] << 8) | p[3]; }
-static void wr32 (unsigned char *p, unsigned v)
-{ p[0]=(unsigned char)(v>>24); p[1]=(unsigned char)(v>>16); p[2]=(unsigned char)(v>>8); p[3]=(unsigned char)v; }
+/* ---- hex ---- */
 static int hex_decode (const char *h, unsigned char *o, size_t cap)
 { size_t n=0; int hi=-1; for (const char *p=h;*p;p++){ if (isspace((unsigned char)*p)) continue;
     int v=bos_hex_value((unsigned char)*p); if (v<0) return -1;
@@ -147,7 +142,7 @@ static void d6d_scan (const unsigned char *d, int len, struct d6d_req *r)
   int p = 0;
   while (p + 4 <= len)
     {
-      unsigned code = rd16 (d + p), olen = rd16 (d + p + 2);
+      unsigned code = bos_be16 (d + p), olen = bos_be16 (d + p + 2);
       if (p + 4 + (int) olen > len) break;
       const unsigned char *v = d + p + 4;
       switch (code)
@@ -156,8 +151,8 @@ static void d6d_scan (const unsigned char *d, int len, struct d6d_req *r)
                              memcpy (r->client_id, v, n); r->cid_len = n; break; }
         case D6O_SERVERID: { int n = olen < sizeof r->server_id ? (int) olen : (int) sizeof r->server_id;
                              memcpy (r->server_id, v, n); r->sid_len = n; break; }
-        case D6O_IA_NA: if (olen >= 12) { r->have_ia = 1; r->iaid = rd32 (v); } break;
-        case D6O_IA_PD: if (olen >= 12) { r->have_pd = 1; r->pd_iaid = rd32 (v); } break;
+        case D6O_IA_NA: if (olen >= 12) { r->have_ia = 1; r->iaid = bos_be32 (v); } break;
+        case D6O_IA_PD: if (olen >= 12) { r->have_pd = 1; r->pd_iaid = bos_be32 (v); } break;
         case D6O_RAPID_COMMIT: r->rapid_commit = 1; break;
         default: break;
         }
@@ -302,7 +297,7 @@ static int d6d_alloc_pd (const struct d6d_cfg *cfg, struct d6d_db *db,
 
 /* ---- reply builder ---- */
 static size_t d6d_opt (unsigned char *b, size_t p, size_t cap, unsigned code, const unsigned char *d, size_t len)
-{ if (p + 4 + len > cap) return 0; wr16 (b + p, code); wr16 (b + p + 2, (unsigned) len);
+{ if (p + 4 + len > cap) return 0; bos_put_be16 (b + p, code); bos_put_be16 (b + p + 2, (unsigned) len);
   if (len && d) memcpy (b + p + 4, d, len);
   return p + 4 + len; }
 
@@ -326,22 +321,22 @@ static size_t d6d_build (unsigned char *buf, size_t cap, int reply_type,
   if (req->have_ia)
     {
       unsigned char ia[12 + 28 + 6]; size_t ip = 0;
-      wr32 (ia, req->iaid); wr32 (ia + 4, cfg->t1); wr32 (ia + 8, cfg->t2); ip = 12;
+      bos_put_be32 (ia, req->iaid); bos_put_be32 (ia + 4, cfg->t1); bos_put_be32 (ia + 8, cfg->t2); ip = 12;
       if (include_addr)
-        { wr16 (ia + ip, D6O_IAADDR); wr16 (ia + ip + 2, 24); ip += 4;
-          memcpy (ia + ip, addr, 16); wr32 (ia + ip + 16, cfg->pref_life); wr32 (ia + ip + 20, cfg->valid_life); ip += 24; }
-      wr16 (ia + ip, D6O_STATUS_CODE); wr16 (ia + ip + 2, 2); wr16 (ia + ip + 4, 0); ip += 6;  /* success */
+        { bos_put_be16 (ia + ip, D6O_IAADDR); bos_put_be16 (ia + ip + 2, 24); ip += 4;
+          memcpy (ia + ip, addr, 16); bos_put_be32 (ia + ip + 16, cfg->pref_life); bos_put_be32 (ia + ip + 20, cfg->valid_life); ip += 24; }
+      bos_put_be16 (ia + ip, D6O_STATUS_CODE); bos_put_be16 (ia + ip + 2, 2); bos_put_be16 (ia + ip + 4, 0); ip += 6;  /* success */
       p = d6d_opt (buf, p, cap, D6O_IA_NA, ia, ip); if (!p) return 0;
     }
   /* IA_PD { pd_iaid, t1, t2, IAPREFIX{pref,valid,plen,prefix}, STATUS=0 } */
   if (include_pd)
     {
       unsigned char ia[12 + 29 + 6]; size_t ip = 0;
-      wr32 (ia, req->pd_iaid); wr32 (ia + 4, cfg->t1); wr32 (ia + 8, cfg->t2); ip = 12;
-      wr16 (ia + ip, D6O_IAPREFIX); wr16 (ia + ip + 2, 25); ip += 4;
-      wr32 (ia + ip, cfg->pref_life); wr32 (ia + ip + 4, cfg->valid_life);
+      bos_put_be32 (ia, req->pd_iaid); bos_put_be32 (ia + 4, cfg->t1); bos_put_be32 (ia + 8, cfg->t2); ip = 12;
+      bos_put_be16 (ia + ip, D6O_IAPREFIX); bos_put_be16 (ia + ip + 2, 25); ip += 4;
+      bos_put_be32 (ia + ip, cfg->pref_life); bos_put_be32 (ia + ip + 4, cfg->valid_life);
       ia[ip + 8] = (unsigned char) cfg->pd_len; memcpy (ia + ip + 9, prefix, 16); ip += 25;
-      wr16 (ia + ip, D6O_STATUS_CODE); wr16 (ia + ip + 2, 2); wr16 (ia + ip + 4, 0); ip += 6;
+      bos_put_be16 (ia + ip, D6O_STATUS_CODE); bos_put_be16 (ia + ip + 2, 2); bos_put_be16 (ia + ip + 4, 0); ip += 6;
       p = d6d_opt (buf, p, cap, D6O_IA_PD, ia, ip); if (!p) return 0;
     }
   /* rapid-commit echo (only when the client asked and we REPLY) */
@@ -367,7 +362,7 @@ d6d_lq_scan_key (const unsigned char *d, int len, struct d6d_lq_req *q)
   int p = 0;
   while (p + 4 <= len)
     {
-      unsigned code = rd16 (d + p), olen = rd16 (d + p + 2);
+      unsigned code = bos_be16 (d + p), olen = bos_be16 (d + p + 2);
       if (p + 4 + (int) olen > len) break;
       const unsigned char *v = d + p + 4;
       if (code == D6O_CLIENTID)
@@ -396,7 +391,7 @@ d6d_parse_lq (const unsigned char *pkt, int len, struct d6d_lq_req *q)
   int p = 4;
   while (p + 4 <= len)
     {
-      unsigned code = rd16 (pkt + p), olen = rd16 (pkt + p + 2);
+      unsigned code = bos_be16 (pkt + p), olen = bos_be16 (pkt + p + 2);
       if (p + 4 + (int) olen > len) return -1;
       const unsigned char *v = pkt + p + 4;
       if (code == D6O_LQ_QUERY)
@@ -431,7 +426,7 @@ d6d_lq_add_status (unsigned char *buf, size_t p, size_t cap, unsigned status,
   unsigned char st[128];
   size_t ml = msg ? strlen (msg) : 0;
   if (ml > sizeof st - 2) ml = sizeof st - 2;
-  wr16 (st, status);
+  bos_put_be16 (st, status);
   if (ml) memcpy (st + 2, msg, ml);
   return d6d_opt (buf, p, cap, D6O_STATUS_CODE, st, 2 + ml);
 }
@@ -448,8 +443,8 @@ d6d_lq_add_lease (unsigned char *cd, size_t cp, size_t cap,
   unsigned remaining = remaining_l > 0 ? (unsigned) remaining_l : 0;
   unsigned pref = cfg->pref_life < remaining ? cfg->pref_life : remaining;
   memcpy (ia, l->addr, 16);
-  wr32 (ia + 16, pref);
-  wr32 (ia + 20, remaining);
+  bos_put_be32 (ia + 16, pref);
+  bos_put_be32 (ia + 20, remaining);
   size_t np = d6d_opt (cd, cp, cap, D6O_IAADDR, ia, sizeof ia);
   if (!np) return 0;
   cp = np;
@@ -457,7 +452,7 @@ d6d_lq_add_lease (unsigned char *cd, size_t cp, size_t cap,
   unsigned elapsed = 0;
   if (cfg->valid_life > remaining)
     elapsed = cfg->valid_life - remaining;
-  wr32 (clt, elapsed);
+  bos_put_be32 (clt, elapsed);
   return d6d_opt (cd, cp, cap, D6O_CLT_TIME, clt, sizeof clt);
 }
 
@@ -594,7 +589,7 @@ static size_t d6d_relay_respond (const unsigned char *pkt, int len, const struct
   int inner_len = 0, ifid_len = 0;
   for (int q = 34; q + 4 <= len; )
     {
-      unsigned code = rd16 (pkt + q), olen = rd16 (pkt + q + 2);
+      unsigned code = bos_be16 (pkt + q), olen = bos_be16 (pkt + q + 2);
       if (q + 4 + (int) olen > len) break;
       if (code == D6O_RELAY_MSG) { inner = pkt + q + 4; inner_len = (int) olen; }
       else if (code == D6O_INTERFACE_ID) { ifid = pkt + q + 4; ifid_len = (int) olen; }
@@ -610,12 +605,12 @@ static size_t d6d_relay_respond (const unsigned char *pkt, int len, const struct
   reply[p++] = D6_RELAY_REPL; reply[p++] = (unsigned char) hop;
   memcpy (reply + p, link, 16); p += 16;
   memcpy (reply + p, peer, 16); p += 16;
-  wr16 (reply + p, D6O_RELAY_MSG); wr16 (reply + p + 2, (unsigned) irl);
+  bos_put_be16 (reply + p, D6O_RELAY_MSG); bos_put_be16 (reply + p + 2, (unsigned) irl);
   memcpy (reply + p + 4, ireply, irl); p += 4 + irl;
   if (ifid)
     {
       if (p + 4 + (size_t) ifid_len > cap) return 0;
-      wr16 (reply + p, D6O_INTERFACE_ID); wr16 (reply + p + 2, (unsigned) ifid_len);
+      bos_put_be16 (reply + p, D6O_INTERFACE_ID); bos_put_be16 (reply + p + 2, (unsigned) ifid_len);
       memcpy (reply + p + 4, ifid, (size_t) ifid_len); p += 4 + (size_t) ifid_len;
     }
   return p;
@@ -726,17 +721,17 @@ int dhcpd6_builtin (WORD_LIST *list)
       if (!have_xid) xid = (unsigned) (time (NULL) & 0xffffff);
       buf[p++] = D6_RECONFIGURE;
       buf[p++] = (unsigned char) (xid >> 16); buf[p++] = (unsigned char) (xid >> 8); buf[p++] = (unsigned char) xid;
-      wr16 (buf + p, D6O_CLIENTID); wr16 (buf + p + 2, (unsigned) cidlen); memcpy (buf + p + 4, cid, cidlen); p += 4 + cidlen;
-      wr16 (buf + p, D6O_SERVERID); wr16 (buf + p + 2, (unsigned) sidlen); memcpy (buf + p + 4, sid, sidlen); p += 4 + sidlen;
+      bos_put_be16 (buf + p, D6O_CLIENTID); bos_put_be16 (buf + p + 2, (unsigned) cidlen); memcpy (buf + p + 4, cid, cidlen); p += 4 + cidlen;
+      bos_put_be16 (buf + p, D6O_SERVERID); bos_put_be16 (buf + p + 2, (unsigned) sidlen); memcpy (buf + p + 4, sid, sidlen); p += 4 + sidlen;
       /* OPTION_AUTH: proto(1)+algo(1)+rdm(1)+replay(8)+authinfo[type(1)+digest(16)] = 28 */
-      wr16 (buf + p, D6O_AUTH); wr16 (buf + p + 2, 28); p += 4;
+      bos_put_be16 (buf + p, D6O_AUTH); bos_put_be16 (buf + p + 2, 28); p += 4;
       buf[p++] = 3; buf[p++] = 1; buf[p++] = 0;             /* protocol, algorithm, RDM */
       if (!have_replay) replay = (unsigned long long) time (NULL);
       for (int i = 0; i < 8; i++) buf[p + i] = (unsigned char) (replay >> (8 * (7 - i)));
       p += 8;
       buf[p++] = 2;                                          /* authinfo type 2 = HMAC-MD5 digest */
       size_t digest_off = p; memset (buf + p, 0, 16); p += 16;
-      wr16 (buf + p, D6O_RECONF_MSG); wr16 (buf + p + 2, 1); buf[p + 4] = (unsigned char) reconf_mt; p += 5;
+      bos_put_be16 (buf + p, D6O_RECONF_MSG); bos_put_be16 (buf + p + 2, 1); buf[p + 4] = (unsigned char) reconf_mt; p += 5;
       unsigned char dig[16];
       d6_hmac_md5 (key, (size_t) keylen, buf, p, dig);       /* HMAC over whole msg, digest zeroed */
       memcpy (buf + digest_off, dig, 16);

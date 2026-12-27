@@ -344,7 +344,7 @@ xj_tail_good (const struct xj *j, unsigned char *b)
         return 1;
     memset (b + bs - 4, 0, 4);
     good = xf_crc (j->seed, b, bs) == have;
-    xw_pb32 (b + bs - 4, have);
+    bos_put_be32 (b + bs - 4, have);
     return good;
 }
 
@@ -474,7 +474,7 @@ xj_turn (struct xj *j, int turn, uint32_t *end)
                         unsigned char id[4];
                         uint32_t have;
 
-                        xw_pb32 (id, sequence);
+                        bos_put_be32 (id, sequence);
                         have = xf_crc (xf_crc (j->seed, id, 4), block, x->bs);
                         if ((j->incompat & XJ_SUM3 ? have : have & 0xFFFF) != sum)
                         {
@@ -487,7 +487,7 @@ xj_turn (struct xj *j, int turn, uint32_t *end)
                     if (to >= j->limit)
                         r = EUCLEAN;
                     if (flags & 1)      /* these four bytes looked like a head */
-                        xw_pb32 (block, 0xC03B3998);
+                        bos_put_be32 (block, 0xC03B3998);
                     if (r == 0 && !bad)
                     {
                         xw_block (j->w, to, block);
@@ -690,7 +690,7 @@ xj_replay (struct xw *w, struct xj_end *say)
         }
         j.fast = j.incompat & XJ_FAST ? xf_b32 (j.sb + 84) ? xf_b32 (j.sb + 84) : 256 : 0;
         if (j.first == 0 || j.first >= j.length - j.fast)
-            xw_pb32 (head + 20, j.first = 1);           /* only for a log that has come round, and there it is always this */
+            bos_put_be32 (head + 20, j.first = 1);           /* only for a log that has come round, and there it is always this */
         j.length -= j.fast;
         j.seed = xf_crc (~0u, j.sb + 48, 16);
         j.after = j.start;
@@ -717,14 +717,14 @@ xj_replay (struct xw *w, struct xj_end *say)
            place, and the fast commits still count */
         int keep = say && say->keep;
 
-        xw_pb32 (head + 24, keep ? end : end + 1);
-        xw_pb32 (head + 28, keep ? j.after : 0);
+        bos_put_be32 (head + 24, keep ? end : end + 1);
+        bos_put_be32 (head + 28, keep ? j.after : 0);
         if (j.aborted && say == NULL)
-            xw_pb32 (head + 32, -22);   /* for e2fsck: a full check is wanted */
+            bos_put_be32 (head + 32, -22);   /* for e2fsck: a full check is wanted */
         if (j.incompat & (XJ_SUM2 | XJ_SUM3))
         {
             memset (head + 252, 0, 4);
-            xw_pb32 (head + 252, xf_crc (~0u, head, 1024));
+            bos_put_be32 (head + 252, xf_crc (~0u, head, 1024));
         }
         xw_block (w, j.at[0], head);
         r = w->error;
@@ -751,22 +751,22 @@ xj_seal (const struct xj_log *log, unsigned char *b, size_t bs, size_t at)
     if (!(log->incompat & (XJ_SUM2 | XJ_SUM3)))
         return;
     memset (b + at, 0, 4);
-    xw_pb32 (b + at, xf_crc (log->seed, b, bs));
+    bos_put_be32 (b + at, xf_crc (log->seed, b, bs));
 }
 
 /* In the first block B of a journal: where it begins, and with which number. */
 static void
 xj_head_set (unsigned char *b, uint32_t sequence, uint32_t start, uint32_t incompat)
 {
-    xw_pb32 (b + 24, sequence);
-    xw_pb32 (b + 28, start);
+    bos_put_be32 (b + 24, sequence);
+    bos_put_be32 (b + 28, start);
     if (xf_b32 (b + 4) != 4)
         return;                         /* the oldest kind has no features */
-    xw_pb32 (b + 40, incompat);
+    bos_put_be32 (b + 40, incompat);
     if (incompat & (XJ_SUM2 | XJ_SUM3))
     {
         memset (b + 252, 0, 4);
-        xw_pb32 (b + 252, xf_crc (~0u, b, 1024));
+        bos_put_be32 (b + 252, xf_crc (~0u, b, 1024));
     }
 }
 
@@ -790,7 +790,7 @@ xj_transaction (const struct xj_log *log, size_t bs, const uint64_t *block, uint
     int r = 0;
 
     xj_sizes (log->incompat, bs, &tag, &usable, &many);
-    xw_pb32 (id, sequence);
+    bos_put_be32 (id, sequence);
     for (uint64_t from = 0, some; from < n && r == 0; from += some)
     {
         uint32_t here = place;
@@ -798,9 +798,9 @@ xj_transaction (const struct xj_log *log, size_t bs, const uint64_t *block, uint
 
         some = n - from < many ? n - from : many;
         memset (list, 0, bs);
-        xw_pb32 (list, 0xC03B3998);
-        xw_pb32 (list + 4, 1);
-        xw_pb32 (list + 8, sequence);
+        bos_put_be32 (list, 0xC03B3998);
+        bos_put_be32 (list + 4, 1);
+        bos_put_be32 (list + 8, sequence);
         /* The oldest checksums go over the list first. */
         for (int turn = 0; turn < 2 && r == 0; turn++)
         {
@@ -823,11 +823,11 @@ xj_transaction (const struct xj_log *log, size_t bs, const uint64_t *block, uint
                 {
                     if (log->incompat & (XJ_SUM2 | XJ_SUM3))
                         sum = xf_crc (xf_crc (log->seed, id, 4), b, bs);
-                    xw_pb32 (list + at, (uint32_t) block[from + i]);
+                    bos_put_be32 (list + at, (uint32_t) block[from + i]);
                     if (log->incompat & XJ_SUM3)
                     {
-                        xw_pb32 (list + at + 4, flags);
-                        xw_pb32 (list + at + 12, sum);
+                        bos_put_be32 (list + at + 4, flags);
+                        bos_put_be32 (list + at + 12, sum);
                     }
                     else
                     {
@@ -836,7 +836,7 @@ xj_transaction (const struct xj_log *log, size_t bs, const uint64_t *block, uint
                         list[at + 7] = (unsigned char) flags;
                     }
                     if (log->incompat & XJ_64BIT)
-                        xw_pb32 (list + at + 8, (uint32_t) (block[from + i] >> 32));
+                        bos_put_be32 (list + at + 8, (uint32_t) (block[from + i] >> 32));
                     if (i == 0)
                         memcpy (list + at + tag, log->uuid, 16);
                 }
@@ -860,18 +860,18 @@ xj_transaction (const struct xj_log *log, size_t bs, const uint64_t *block, uint
     {
         now = now < log->time ? log->time : now;
         memset (b, 0, bs);
-        xw_pb32 (b, 0xC03B3998);
-        xw_pb32 (b + 4, 2);
-        xw_pb32 (b + 8, sequence);
-        xw_pb32 (b + 48, (uint32_t) (now >> 32));
-        xw_pb32 (b + 52, (uint32_t) now);
+        bos_put_be32 (b, 0xC03B3998);
+        bos_put_be32 (b + 4, 2);
+        bos_put_be32 (b + 8, sequence);
+        bos_put_be32 (b + 48, (uint32_t) (now >> 32));
+        bos_put_be32 (b + 52, (uint32_t) now);
         if (log->incompat & (XJ_SUM2 | XJ_SUM3))
             xj_seal (log, b, bs, 16);
         else if (log->compat & 1)
         {
             b[12] = 1;
             b[13] = 4;
-            xw_pb32 (b + 16, crc);
+            bos_put_be32 (b + 16, crc);
         }
         r = put (data, log->at[place], b);
     }

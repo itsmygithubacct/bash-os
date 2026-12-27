@@ -14,19 +14,13 @@
 #include "loadables.h"
 #include "utility-signal.h"
 #include "gnu-longopt.h"
+#include "own-stdin.h"
 
-/* Own stdin's stdio state for this invocation. Bash's persistent stdin FILE
-   keeps EOF across redirections. Never fclose stdin. */
 static FILE *
 strings_open_stdin (void)
 {
-    int fd = dup (STDIN_FILENO);
-    FILE *in = fd < 0 ? NULL : fdopen (fd, "rb");
-    if (!in) {
-        int error = errno;
-        if (fd >= 0) close (fd);
-        builtin_error ("stdin: %s", strerror (error));
-    }
+    FILE *in = bos_own_stdin ();
+    if (!in) builtin_error ("stdin: %s", strerror (errno));
     return in;
 }
 

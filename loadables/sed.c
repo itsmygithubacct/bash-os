@@ -108,6 +108,7 @@
 #include "quit.h"
 #include "trap.h"
 #include "utility-signal.h"
+#include "own-stdin.h"
 
 /* Address kinds. */
 typedef enum { BS_ADDR_NONE, BS_ADDR_LINE, BS_ADDR_LAST, BS_ADDR_REGEX,
@@ -3154,13 +3155,8 @@ bs_open_stdin (int primary)
         errno = EBADF;
         return NULL;
     }
-    int fd = dup (STDIN_FILENO);
-    if (fd < 0) return NULL;
-    bs_stdin_stream = fdopen (fd, "r");
-    if (!bs_stdin_stream) {
-        close (fd);
-        return NULL;
-    }
+    bs_stdin_stream = bos_own_stdin ();
+    if (!bs_stdin_stream) return NULL;
     if (unbuffered && setvbuf (bs_stdin_stream, NULL, _IONBF, 0) == 0)
         bs_stdin_unbuffered = 1;
     return bs_stdin_stream;

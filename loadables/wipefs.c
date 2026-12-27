@@ -32,6 +32,8 @@
 #include <linux/fs.h>
 
 #include "loadables.h"
+#include "uuid-text.h"
+#include "byte-order.h"
 
 struct wsig {
     unsigned long long offset;
@@ -44,24 +46,12 @@ struct wsig {
 
 #define WMAX 16
 
-static unsigned le16 (const unsigned char *p) { return p[0] | p[1] << 8; }
-static uint32_t le32 (const unsigned char *p) { return le16 (p) | (uint32_t) le16 (p + 2) << 16; }
-static uint64_t le64 (const unsigned char *p) { return le32 (p) | (uint64_t) le32 (p + 4) << 32; }
-static unsigned be16 (const unsigned char *p) { return p[0] << 8 | p[1]; }
-static uint32_t be32 (const unsigned char *p) { return (uint32_t) be16 (p) << 16 | be16 (p + 2); }
 static int pow2 (unsigned long v) { return v && !(v & (v - 1)); }
 
 static int
 rd (int fd, unsigned long long off, void *buf, size_t len)
 {
     return pread (fd, buf, len, (off_t) off) == (ssize_t) len;
-}
-
-static void
-uuid_text (char *out, const unsigned char *u)
-{
-    snprintf (out, 40, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-              u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
 }
 
 /* A fixed-width on-disk name: up to the first NUL, trailing blanks dropped. */
@@ -95,7 +85,7 @@ probe_vfat (int fd, struct wsig *list, int *count, int every)
     };
     unsigned char b[512];
     if (!rd (fd, 0, b, sizeof b)) return 0;
-    unsigned sector = le16 (b + 11), reserved = le16 (b + 14), media = b[21];
+    unsigned sector = bos_le16 (b + 11), reserved = bos_le16 (b + 14), media = b[21];
     if (!(sector == 512 || sector == 1024 || sector == 2048 || sector == 4096)) return 0;
     if (!pow2 (b[13]) || !reserved || !b[16] || !(media >= 0xf8 || media == 0xf0)) return 0;
     int found = 0;
@@ -103,7 +93,7 @@ probe_vfat (int fd, struct wsig *list, int *count, int every)
         if (memcmp (b + magics[i].off, magics[i].magic, magics[i].len)) continue;
         struct wsig *s = add (list, count, magics[i].off, magics[i].len, "vfat", 0);
         if (!s) break;
-        int fat32 = le16 (b + 22) == 0;
+        int fat32 = bos_le16 (b + 22) == 0;
         const unsigned char *serial = b + (fat32 ? 67 : 39);
         if (b[fat32 ? 66 : 38] == 0x29) {
             snprintf (s->uuid, sizeof s->uuid, "%02X%02X-%02X%02X", serial[3], serial[2], serial[1], serial[0]);
@@ -131,15 +121,15 @@ probe_swap (int fd, struct wsig *list, int *count)
         int ids = 0;
         if (v2) {
             if (!rd (fd, 0, h, sizeof h)) continue;
-            int big = le32 (h + 1024) != 1;
-            if (big && be32 (h + 1024) != 1) continue;
-            if ((big ? be32 (h + 1028) : le32 (h + 1028)) == 0) continue;
-            ids = !le32 (h + 1196) && !le32 (h + 1200);
+            int big = bos_le32 (h + 1024) != 1;
+            if (big && bos_be32 (h + 1024) != 1) continue;
+            if ((big ? bos_be32 (h + 1028) : bos_le32 (h + 1028)) == 0) continue;
+            ids = !bos_le32 (h + 1196) && !bos_le32 (h + 1200);
         }
         struct wsig *s = add (list, count, pages[i] - 10, 10, "swap", 0);
         if (s && ids) {
             static const unsigned char zero[16];
-            if (memcmp (h + 1036, zero, 16)) uuid_text (s->uuid, h + 1036);
+            if (memcmp (h + 1036, zero, 16)) bos_uuid_text (s->uuid, h + 1036);
             name_text (s->label, sizeof s->label, h + 1052, 16);
         }
         return;
@@ -151,12 +141,12 @@ probe_xfs (int fd, struct wsig *list, int *count)
 {
     unsigned char b[264];
     if (!rd (fd, 0, b, sizeof b) || memcmp (b, "XFSB", 4)) return;
-    unsigned long block = be32 (b + 4), sect = be16 (b + 102), inode = be16 (b + 104);
+    unsigned long block = bos_be32 (b + 4), sect = bos_be16 (b + 102), inode = bos_be16 (b + 104);
     if (!pow2 (block) || block < 512 || block > 65536 || !pow2 (sect) || sect < 512 || sect > 32768
         || !pow2 (inode) || inode < 256 || inode > 2048)
         return;
     struct wsig *s = add (list, count, 0, 4, "xfs", 0);
-    if (s) { uuid_text (s->uuid, b + 32); name_text (s->label, sizeof s->label, b + 108, 12); }
+    if (s) { bos_uuid_text (s->uuid, b + 32); name_text (s->label, sizeof s->label, b + 108, 12); }
 }
 
 /* ext2/3/4 by feature flags, as libblkid tells them apart. */
@@ -164,15 +154,15 @@ static void
 probe_ext (int fd, struct wsig *list, int *count)
 {
     unsigned char sb[0x100];
-    if (!rd (fd, 1024, sb, sizeof sb) || le16 (sb + 0x38) != 0xef53) return;
-    uint32_t compat = le32 (sb + 0x5c), incompat = le32 (sb + 0x60), ro_compat = le32 (sb + 0x64);
+    if (!rd (fd, 1024, sb, sizeof sb) || bos_le16 (sb + 0x38) != 0xef53) return;
+    uint32_t compat = bos_le32 (sb + 0x5c), incompat = bos_le32 (sb + 0x60), ro_compat = bos_le32 (sb + 0x64);
     const char *type = (incompat & 0x8) ? "jbd"
         : ((incompat & ~0x16u) || (ro_compat & ~0x7u)) ? "ext4"
         : (compat & 0x4) ? "ext3" : "ext2";
     struct wsig *s = add (list, count, 0x438, 2, type, 0);
     if (s) {
         static const unsigned char zero[16];
-        if (memcmp (sb + 0x68, zero, 16)) uuid_text (s->uuid, sb + 0x68);
+        if (memcmp (sb + 0x68, zero, 16)) bos_uuid_text (s->uuid, sb + 0x68);
         name_text (s->label, sizeof s->label, sb + 0x78, 16);
     }
 }
@@ -202,10 +192,10 @@ probe_ntfs (int fd, struct wsig *list, int *count)
 {
     unsigned char b[512];
     if (!rd (fd, 0, b, sizeof b) || memcmp (b + 3, "NTFS    ", 8)) return;
-    unsigned sector = le16 (b + 11);
-    if (sector < 256 || sector > 4096 || !pow2 (sector) || !b[13] || le16 (b + 14) || b[16]) return;
+    unsigned sector = bos_le16 (b + 11);
+    if (sector < 256 || sector > 4096 || !pow2 (sector) || !b[13] || bos_le16 (b + 14) || b[16]) return;
     struct wsig *s = add (list, count, 3, 8, "ntfs", 0);
-    if (s) snprintf (s->uuid, sizeof s->uuid, "%016llX", (unsigned long long) le64 (b + 72));
+    if (s) snprintf (s->uuid, sizeof s->uuid, "%016llX", (unsigned long long) bos_le64 (b + 72));
 }
 
 static void
@@ -214,7 +204,7 @@ probe_btrfs (int fd, struct wsig *list, int *count)
     unsigned char b[0x12b + 256];
     if (!rd (fd, 0x10000, b, sizeof b) || memcmp (b + 0x40, "_BHRfS_M", 8)) return;
     struct wsig *s = add (list, count, 0x10040, 8, "btrfs", 0);
-    if (s) { uuid_text (s->uuid, b + 0x20); name_text (s->label, sizeof s->label, b + 0x12b, 256); }
+    if (s) { bos_uuid_text (s->uuid, b + 0x20); name_text (s->label, sizeof s->label, b + 0x12b, 256); }
 }
 
 /* Partition tables: a GPT header at the second sector with its backup at
@@ -239,7 +229,7 @@ probe_tables (int fd, unsigned long long size, struct wsig *list, int *count, in
     }
     for (int i = 0; i < 4; i++) {
         const unsigned char *e = b + 446 + 16 * i;
-        if (e[4] && le32 (e + 12)) { add (list, count, 0x1fe, 2, "dos", 1); return; }
+        if (e[4] && bos_le32 (e + 12)) { add (list, count, 0x1fe, 2, "dos", 1); return; }
     }
 }
 

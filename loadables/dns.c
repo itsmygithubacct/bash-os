@@ -145,6 +145,7 @@
 #include "_mbedtls_error.h"
 #include "_mbedtls_crypto.h"
 #include "_mbedtls_hmac.h"
+#include "byte-order.h"
 
 #if defined(BASH_OS_DOQ)
 #  include <ngtcp2/ngtcp2.h>
@@ -887,17 +888,6 @@ bd_build_query (uint16_t id, const char *qname, uint16_t qtype,
 }
 
 /* Read 16-bit big-endian. */
-static uint16_t
-bd_rd16 (const unsigned char *p)
-{
-  return (uint16_t) ((p[0] << 8) | p[1]);
-}
-static uint32_t
-bd_rd32 (const unsigned char *p)
-{
-  return ((uint32_t) p[0] << 24) | ((uint32_t) p[1] << 16) |
-         ((uint32_t) p[2] << 8)  |  (uint32_t) p[3];
-}
 
 static void
 bd_hex (const unsigned char *p, size_t n)
@@ -1036,7 +1026,7 @@ bd_0x20_verify (const unsigned char *reply, size_t rlen, const char *sent_qname)
 {
   if (!sent_qname || !*sent_qname) return 0;
   if (rlen < 12) return -1;
-  if (bd_rd16 (reply + 4) < 1)
+  if (bos_be16 (reply + 4) < 1)
     { builtin_error ("query: response missing question"); return -1; }
 
   size_t off = 12;
@@ -2055,10 +2045,10 @@ static int
 bd_reply_question_matches (const unsigned char *reply, size_t rlen,
                            const char *qname, uint16_t qtype)
 {
-  if (rlen < 12 || bd_rd16 (reply + 4) != 1) return -1;
+  if (rlen < 12 || bos_be16 (reply + 4) != 1) return -1;
   size_t off = 12; char got[256], actual[256], expected[256];
   if (bd_decode_name (reply, rlen, &off, got, sizeof got, 0) < 0 || off + 4 > rlen ||
-      bd_rd16 (reply + off) != qtype || bd_rd16 (reply + off + 2) != 1 ||
+      bos_be16 (reply + off) != qtype || bos_be16 (reply + off + 2) != 1 ||
       bd_canon_owner (got, actual, sizeof actual) < 0 ||
       bd_canon_owner (qname, expected, sizeof expected) < 0 || strcmp (actual, expected))
     { builtin_error ("response question mismatch"); return -1; }
@@ -2146,7 +2136,7 @@ bd_validate_reply (const unsigned char *reply, size_t rlen, uint16_t id,
                    int allow_nxdomain)
 {
   if (rlen < 12) { builtin_error ("short reply"); return -1; }
-  uint16_t rid = bd_rd16 (reply);
+  uint16_t rid = bos_be16 (reply);
   if (rid != id) { builtin_error ("response id mismatch"); return -1; }
   if (!(reply[2] & 0x80) || (reply[2] & 0x78) != 0)
     { builtin_error ("invalid response header"); return -1; }
@@ -2167,7 +2157,7 @@ static void
 bd_note_final_rcode (const unsigned char *reply, size_t rlen, uint16_t id,
                      const char *verify_qname)
 {
-  if (rlen >= 12 && bd_rd16 (reply) == id && (reply[2] & 0x80)
+  if (rlen >= 12 && bos_be16 (reply) == id && (reply[2] & 0x80)
       && (reply[3] & 0xf) == 3 && bd_0x20_verify (reply, rlen, verify_qname) == 0)
     bd_final_rcode = 3;
 }
@@ -3110,8 +3100,8 @@ bd_report_name (const char *name)
 static int
 bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype, int report)
 {
-  uint16_t qd = bd_rd16 (reply + 4);
-  uint16_t an = bd_rd16 (reply + 6);
+  uint16_t qd = bos_be16 (reply + 4);
+  uint16_t an = bos_be16 (reply + 6);
   size_t off = 12;
 
   /* Skip question section. */
@@ -3123,17 +3113,17 @@ bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype, int re
     }
 
   int emitted = 0;
-  int authority_end = an + (report == 1 ? bd_rd16 (reply + 8) : 0);
-  int total = authority_end + (report == 1 ? bd_rd16 (reply + 10) : 0);
+  int authority_end = an + (report == 1 ? bos_be16 (reply + 8) : 0);
+  int total = authority_end + (report == 1 ? bos_be16 (reply + 10) : 0);
   for (int i = 0; i < total; i++)
     {
       char name[256];
       if (bd_decode_name (reply, rlen, &off, name, sizeof name, 0) < 0) return -1;
       if (off + 10 > rlen) return -1;
-      uint16_t typ = bd_rd16 (reply + off); off += 2;
-      uint16_t cls = bd_rd16 (reply + off); off += 2;
-      uint32_t ttl = bd_rd32 (reply + off); off += 4;
-      uint16_t rdlen = bd_rd16 (reply + off); off += 2;
+      uint16_t typ = bos_be16 (reply + off); off += 2;
+      uint16_t cls = bos_be16 (reply + off); off += 2;
+      uint32_t ttl = bos_be32 (reply + off); off += 4;
+      uint16_t rdlen = bos_be16 (reply + off); off += 2;
       if (off + rdlen > rlen) return -1;
 
       /* Filter by qtype where it makes sense. CNAME results count
@@ -3189,7 +3179,7 @@ bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype, int re
         case BD_T_MX:
           {
             if (rdlen < 3) return -1;
-            uint16_t prio = bd_rd16 (reply + off);
+            uint16_t prio = bos_be16 (reply + off);
             char target[256];
             size_t toff = off + 2;
             if (bd_decode_name (reply, rlen, &toff, target, sizeof target, 0) < 0) return -1;
@@ -3235,11 +3225,11 @@ bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype, int re
             if (bd_decode_name (reply, rlen, &toff, mname, sizeof mname, 0) < 0) return -1;
             if (bd_decode_name (reply, rlen, &toff, rname, sizeof rname, 0) < 0) return -1;
             if (toff + 20 > rrend) return -1;
-            uint32_t serial  = bd_rd32 (reply + toff); toff += 4;
-            uint32_t refresh = bd_rd32 (reply + toff); toff += 4;
-            uint32_t retry   = bd_rd32 (reply + toff); toff += 4;
-            uint32_t expire  = bd_rd32 (reply + toff); toff += 4;
-            uint32_t minttl  = bd_rd32 (reply + toff);
+            uint32_t serial  = bos_be32 (reply + toff); toff += 4;
+            uint32_t refresh = bos_be32 (reply + toff); toff += 4;
+            uint32_t retry   = bos_be32 (reply + toff); toff += 4;
+            uint32_t expire  = bos_be32 (reply + toff); toff += 4;
+            uint32_t minttl  = bos_be32 (reply + toff);
             if (report)
               { bd_report_name (mname); putchar (' '); bd_report_name (rname); }
             else printf ("%s %s", mname, rname);
@@ -3249,7 +3239,7 @@ bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype, int re
         case BD_T_DS:
           {
             if (rdlen < 4) return -1;
-            uint16_t keytag = bd_rd16 (reply + off);
+            uint16_t keytag = bos_be16 (reply + off);
             unsigned alg = reply[off + 2];
             unsigned digest_type = reply[off + 3];
             printf ("%u %u %u ", keytag, alg, digest_type);
@@ -3260,7 +3250,7 @@ bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype, int re
         case BD_T_DNSKEY:
           {
             if (rdlen < 4) return -1;
-            uint16_t flags = bd_rd16 (reply + off);
+            uint16_t flags = bos_be16 (reply + off);
             unsigned proto = reply[off + 2];
             unsigned alg = reply[off + 3];
             printf ("%u %u %u ", flags, proto, alg);
@@ -3271,13 +3261,13 @@ bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype, int re
         case BD_T_RRSIG:
           {
             if (rdlen < 18) return -1;
-            uint16_t covered = bd_rd16 (reply + off);
+            uint16_t covered = bos_be16 (reply + off);
             unsigned alg = reply[off + 2];
             unsigned labels = reply[off + 3];
-            uint32_t orig_ttl = bd_rd32 (reply + off + 4);
-            uint32_t exp = bd_rd32 (reply + off + 8);
-            uint32_t inc = bd_rd32 (reply + off + 12);
-            uint16_t keytag = bd_rd16 (reply + off + 16);
+            uint32_t orig_ttl = bos_be32 (reply + off + 4);
+            uint32_t exp = bos_be32 (reply + off + 8);
+            uint32_t inc = bos_be32 (reply + off + 12);
+            uint16_t keytag = bos_be16 (reply + off + 16);
             char signer[256];
             size_t toff = off + 18;
             if (bd_decode_name (reply, rlen, &toff, signer, sizeof signer, 0) < 0) return -1;
@@ -3304,7 +3294,7 @@ bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype, int re
             if (rdlen < 5) return -1;
             unsigned alg = reply[off];
             unsigned flags = reply[off + 1];
-            uint16_t iter = bd_rd16 (reply + off + 2);
+            uint16_t iter = bos_be16 (reply + off + 2);
             unsigned salt_len = reply[off + 4];
             size_t toff = off + 5;
             if (toff + salt_len + 1 > off + rdlen) return -1;
@@ -3331,7 +3321,7 @@ bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype, int re
              */
             size_t rrend = off + rdlen;
             if (off + 2 > rrend) return -1;
-            uint16_t prio = bd_rd16 (reply + off);
+            uint16_t prio = bos_be16 (reply + off);
             char target[256];
             size_t toff = off + 2;
             if (bd_decode_name (reply, rlen, &toff, target, sizeof target, 0) < 0) return -1;
@@ -3341,8 +3331,8 @@ bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype, int re
             printf ("%u %s", prio, target[0] ? target : ".");
             while (toff + 4 <= rrend)
               {
-                uint16_t key = bd_rd16 (reply + toff);
-                uint16_t vlen = bd_rd16 (reply + toff + 2);
+                uint16_t key = bos_be16 (reply + toff);
+                uint16_t vlen = bos_be16 (reply + toff + 2);
                 toff += 4;
                 if (toff + vlen > rrend) return -1;
                 const unsigned char *v = reply + toff;
@@ -3372,7 +3362,7 @@ bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype, int re
                     break;
                   case BD_SVCB_PORT:
                     if (vlen != 2) return -1;
-                    printf (" port=%u", bd_rd16 (v));
+                    printf (" port=%u", bos_be16 (v));
                     break;
                   case BD_SVCB_IPV4HINT:
                     {
@@ -3410,7 +3400,7 @@ bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype, int re
                       for (size_t k = 0; k + 2 <= vlen; k += 2)
                         {
                           if (k) putchar (',');
-                          printf ("%u", bd_rd16 (v + k));
+                          printf ("%u", bos_be16 (v + k));
                         }
                       break;
                     }
@@ -3663,10 +3653,10 @@ bd_collect_rrs (const unsigned char *pkt, size_t pkt_len,
       char name[256];
       if (bd_decode_name (pkt, pkt_len, off, name, sizeof name, 0) < 0) return -1;
       if (*off + 10 > pkt_len) return -1;
-      uint16_t typ  = bd_rd16 (pkt + *off); *off += 2;
-      uint16_t cls  = bd_rd16 (pkt + *off); *off += 2;
-      uint32_t ttl  = bd_rd32 (pkt + *off); *off += 4;
-      uint16_t rdlen = bd_rd16 (pkt + *off); *off += 2;
+      uint16_t typ  = bos_be16 (pkt + *off); *off += 2;
+      uint16_t cls  = bos_be16 (pkt + *off); *off += 2;
+      uint32_t ttl  = bos_be32 (pkt + *off); *off += 4;
+      uint16_t rdlen = bos_be16 (pkt + *off); *off += 2;
       if (*off + rdlen > pkt_len) return -1;
 
       char canon[256];
@@ -3821,7 +3811,7 @@ static int
 bd_skip_question (const unsigned char *pkt, size_t pkt_len, size_t *off)
 {
   if (pkt_len < 12) return -1;
-  uint16_t qd = bd_rd16 (pkt + 4);
+  uint16_t qd = bos_be16 (pkt + 4);
   *off = 12;
   for (int i = 0; i < qd; i++)
     {
@@ -3839,8 +3829,8 @@ bd_collect_rrset (const unsigned char *pkt, size_t pkt_len,
                   bd_rr_t *out, int out_max)
 {
   if (pkt_len < 12) return -1;
-  uint16_t an = bd_rd16 (pkt + 6);
-  uint16_t ns = bd_rd16 (pkt + 8);
+  uint16_t an = bos_be16 (pkt + 6);
+  uint16_t ns = bos_be16 (pkt + 8);
   size_t off = 12;
   if (bd_skip_question (pkt, pkt_len, &off) < 0) return -1;
   char canon[256];
@@ -3952,7 +3942,7 @@ bd_build_signed_msg (const bd_rr_t *rrsig,
   /* Sort the RRset by canonical RDATA. */
   qsort (rrset, (size_t) rrset_n, sizeof rrset[0], bd_rr_cmp);
 
-  uint32_t orig_ttl = bd_rd32 (rrsig->rdata + 4);
+  uint32_t orig_ttl = bos_be32 (rrsig->rdata + 4);
   for (int i = 0; i < rrset_n; i++)
     {
       bd_rr_t *r = &rrset[i];
@@ -4002,7 +3992,7 @@ bd_find_rrsig (const bd_rr_t *rrs, int n, const char *owner, uint16_t type)
       if (rrs[i].type != BD_T_RRSIG) continue;
       if (strcmp (rrs[i].owner, canon) != 0) continue;
       if (rrs[i].rdata_len < 18) continue;
-      uint16_t covered = bd_rd16 (rrs[i].rdata);
+      uint16_t covered = bos_be16 (rrs[i].rdata);
       if (covered == type) return &rrs[i];
     }
   return NULL;
@@ -4476,7 +4466,7 @@ bd_install_dnskeys (const bd_rr_t *rrs, int n, const char *zone,
       strncpy (t->owner, canon, sizeof t->owner - 1);
       t->kind = BD_T_DNSKEY;
       if (rrs[i].rdata_len < 4) continue;
-      t->flags     = bd_rd16 (rrs[i].rdata);
+      t->flags     = bos_be16 (rrs[i].rdata);
       t->protocol  = rrs[i].rdata[2];
       t->algorithm = rrs[i].rdata[3];
       if (rrs[i].rdata_len > sizeof t->rdata) continue;
@@ -4501,9 +4491,9 @@ bd_verify_one_rrsig (bd_rr_t *rrs, int rrs_n,
   if (rrsig->rdata_len < 18)
     { snprintf (err, err_sz, "RRSIG too short for %s/%s", owner, bd_type_name (type)); return -1; }
   uint8_t  algo    = rrsig->rdata[2];
-  uint32_t exp     = bd_rd32 (rrsig->rdata + 8);
-  uint32_t inc     = bd_rd32 (rrsig->rdata + 12);
-  uint16_t key_tag = bd_rd16 (rrsig->rdata + 16);
+  uint32_t exp     = bos_be32 (rrsig->rdata + 8);
+  uint32_t inc     = bos_be32 (rrsig->rdata + 12);
+  uint16_t key_tag = bos_be16 (rrsig->rdata + 16);
 
   /* Algorithm gate — dns v2 supports 5/7/8/10/13/14/15/16.
    * Everything else is
@@ -4584,7 +4574,7 @@ bd_verify_one_rrsig (bd_rr_t *rrs, int rrs_n,
       if (key->kind != BD_T_DNSKEY || strcmp (key->owner, signer_canon) ||
           key->key_tag != key_tag || key->algorithm != algo ||
           key->rdata_len < 4 || key->rdata[2] != 3 ||
-          !(bd_rd16 (key->rdata) & 0x0100))
+          !(bos_be16 (key->rdata) & 0x0100))
         continue;
       matched = 1;
       if (bd_verify_sig (algo, key->rdata, key->rdata_len,
@@ -4609,15 +4599,15 @@ bd_verify_rrset_bound (bd_rr_t *rrs, int rrs_n,
   for (int i = 0; i < rrs_n; i++)
     {
       if (rrs[i].type != BD_T_RRSIG || strcmp (rrs[i].owner, canon) != 0 ||
-          rrs[i].rdata_len < 18 || bd_rd16 (rrs[i].rdata) != type)
+          rrs[i].rdata_len < 18 || bos_be16 (rrs[i].rdata) != type)
         continue;
       seen = 1;
       if (bd_verify_one_rrsig (rrs, rrs_n, canon, type, &rrs[i],
                                signing_keys, signing_n, skew_sec,
                                err, err_sz) == 0) {
         if (bound) {
-          uint32_t limit = rrs[i].ttl, original = bd_rd32 (rrs[i].rdata + 4);
-          uint32_t expiration = bd_rd32 (rrs[i].rdata + 8); time_t now = time (NULL);
+          uint32_t limit = rrs[i].ttl, original = bos_be32 (rrs[i].rdata + 4);
+          uint32_t expiration = bos_be32 (rrs[i].rdata + 8); time_t now = time (NULL);
           if (original < limit) limit = original;
           uint32_t remaining = now < 0 || (uint64_t) now >= expiration ? 0 : expiration - (uint32_t) now;
           if (remaining < limit) limit = remaining;
@@ -4648,8 +4638,8 @@ bd_collect_answer_authority (const unsigned char *pkt, size_t pkt_len,
                              bd_rr_t *out, int out_max)
 {
   if (pkt_len < 12) return -1;
-  uint16_t an = bd_rd16 (pkt + 6);
-  uint16_t ns = bd_rd16 (pkt + 8);
+  uint16_t an = bos_be16 (pkt + 6);
+  uint16_t ns = bos_be16 (pkt + 8);
   size_t off = 12;
   if (bd_skip_question (pkt, pkt_len, &off) < 0) return -1;
   int n = bd_collect_rrs (pkt, pkt_len, &off, an, NULL, 0, out, out_max);
@@ -5035,7 +5025,7 @@ bd_nsec3_parse (const bd_rr_t *rr,
   if (rr->rdata_len < 6) return -1;
   *alg = rr->rdata[0];
   *flags = rr->rdata[1];
-  *iterations = bd_rd16 (rr->rdata + 2);
+  *iterations = bos_be16 (rr->rdata + 2);
   *salt_len = rr->rdata[4];
   size_t off = 5;
   if (off + *salt_len + 1 > rr->rdata_len) return -1;
@@ -5136,7 +5126,7 @@ bd_wildcard_validate (const bd_rr_t *rrs, int n,
   const bd_rr_t *rrsig = NULL;
   for (int i = 0; i < n; i++)
     if (rrs[i].type == BD_T_RRSIG && !strcmp (rrs[i].owner, qcanon) &&
-        rrs[i].rdata_len >= 18 && bd_rd16 (rrs[i].rdata) == qtype &&
+        rrs[i].rdata_len >= 18 && bos_be16 (rrs[i].rdata) == qtype &&
         bd_verify_one_rrsig ((bd_rr_t *) rrs, n, qcanon, qtype, &rrs[i],
                              active, active_n, skew_sec, err, err_sz) == 0)
       { rrsig = &rrs[i]; break; }
@@ -5614,7 +5604,7 @@ bd_chain_validate (const char *qname, uint16_t qtype, const char *server,
               bd_trust_t *t = &active[active_n++]; memset (t, 0, sizeof *t);
               if (bd_canon_owner (drr[i].owner, t->owner, sizeof t->owner) < 0)
                 return bd_validate_fail ("DS owner canonicalise failed");
-              t->kind = BD_T_DS; t->key_tag = bd_rd16 (drr[i].rdata);
+              t->kind = BD_T_DS; t->key_tag = bos_be16 (drr[i].rdata);
               t->algorithm = drr[i].rdata[2]; t->digest_type = drr[i].rdata[3];
               t->digest_len = drr[i].rdata_len - 4;
               memcpy (t->digest, drr[i].rdata + 4, t->digest_len);
@@ -5692,7 +5682,7 @@ bd_chain_validate (const char *qname, uint16_t qtype, const char *server,
 
   /* NXDOMAIN / NODATA: rcode != 0, or zero answers. v2 stops here. */
   int rcode = reply[3] & 0xf;
-  uint16_t an = bd_rd16 (reply + 6);
+  uint16_t an = bos_be16 (reply + 6);
   if ((rcode != 0 && !(alias_mode && rcode == BD_RCODE_NXDOMAIN)) || an == 0)
     return bd_negative_validate (reply, (size_t) rlen, qname, qtype,
                                  active, active_n, skew_sec, ttl_bound);
@@ -5707,7 +5697,7 @@ bd_chain_validate (const char *qname, uint16_t qtype, const char *server,
   if (alias_mode) {
     bd_rr_t dname_rrs[BD_RR_MAX]; int dn = 0;
     for (int i = 0; i < all_n && dn < BD_RR_MAX; i++) {
-      uint16_t covered = all_rrs[i].rdata_len >= 2 ? bd_rd16 (all_rrs[i].rdata) : 0;
+      uint16_t covered = all_rrs[i].rdata_len >= 2 ? bos_be16 (all_rrs[i].rdata) : 0;
       int keep = all_rrs[i].type == BD_T_DNAME ||
                  (all_rrs[i].type == BD_T_CNAME && !strcmp (all_rrs[i].owner, canon)) ||
                  (all_rrs[i].type == BD_T_RRSIG &&
@@ -5799,9 +5789,9 @@ bd_report_header (const char *name, const char *server, const unsigned char *rep
 {
   bd_report_name (name);
   printf ("\t%s\t%u\t%u\t%u\t%u\t%u\t%u\t%u\n",
-          server, bd_rd16 (reply), bd_rd16 (reply + 2),
-          bd_rd16 (reply + 4), bd_rd16 (reply + 6), bd_rd16 (reply + 8),
-          bd_rd16 (reply + 10), (unsigned) rlen);
+          server, bos_be16 (reply), bos_be16 (reply + 2),
+          bos_be16 (reply + 4), bos_be16 (reply + 6), bos_be16 (reply + 8),
+          bos_be16 (reply + 10), (unsigned) rlen);
 }
 
 /* Resolve and authenticate each CNAME RRset before following its target.
@@ -5822,7 +5812,7 @@ bd_validate_query_chain (const char *qname, uint16_t qtype, const char *server,
     if (n < 12) return EXECUTION_FAILURE;
     char target[256] = "";
     if (qtype != BD_T_CNAME && ((packet[3] & 15) == 0 || (packet[3] & 15) == BD_RCODE_NXDOMAIN)) {
-      bd_rr_t answer[BD_RR_MAX]; size_t off = 12; uint16_t an = bd_rd16 (packet + 6);
+      bd_rr_t answer[BD_RR_MAX]; size_t off = 12; uint16_t an = bos_be16 (packet + 6);
       if (an > BD_RR_MAX || bd_skip_question (packet, (size_t) n, &off) < 0)
         return EXECUTION_FAILURE;
       int count = bd_collect_rrs (packet, (size_t) n, &off, an, NULL, 0, answer, BD_RR_MAX);
@@ -5841,7 +5831,7 @@ bd_validate_query_chain (const char *qname, uint16_t qtype, const char *server,
     if (rc != EXECUTION_SUCCESS || verified_len != n) return EXECUTION_FAILURE;
     if (alias) { snprintf (name, sizeof name, "%s", target); continue; }
     if (report) bd_report_header (name, server, verified, verified_len);
-    if ((verified[3] & 15) != 0 || bd_rd16 (verified + 6) == 0) return EXECUTION_SUCCESS;
+    if ((verified[3] & 15) != 0 || bos_be16 (verified + 6) == 0) return EXECUTION_SUCCESS;
     return bd_emit_answers (verified, (size_t) verified_len, qtype, report ? 2 : 0) > 0
            ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
   }
@@ -6121,7 +6111,7 @@ bd_query_cmd (WORD_LIST *args, const char *forced_type, int report)
           if (report)
             {
               if (qi + 1 < query_name_count &&
-                  ((reply[3] & 15) == 3 || ((reply[3] & 15) == 0 && bd_rd16 (reply + 6) == 0)))
+                  ((reply[3] & 15) == 3 || ((reply[3] & 15) == 0 && bos_be16 (reply + 6) == 0)))
                 break;
               bd_report_header (query_names[qi], server_list[si], reply, rlen);
             }
@@ -7649,7 +7639,7 @@ sz_emit_rdata (const bd_rr_t *r)
         if (bd_decode_name (r->rdata, r->rdata_len, &off, nm, sizeof nm, 0) >= 0)
           printf ("%s.", nm); break; }
     case BD_T_MX:
-      { uint16_t pref = bd_rd16 (r->rdata); char nm[256]; size_t off = 2;
+      { uint16_t pref = bos_be16 (r->rdata); char nm[256]; size_t off = 2;
         bd_decode_name (r->rdata, r->rdata_len, &off, nm, sizeof nm, 0);
         printf ("%u %s.", pref, nm); break; }
     case BD_T_SOA:
@@ -7657,9 +7647,9 @@ sz_emit_rdata (const bd_rr_t *r)
         bd_decode_name (r->rdata, r->rdata_len, &off, m, sizeof m, 0);
         bd_decode_name (r->rdata, r->rdata_len, &off, rn, sizeof rn, 0);
         printf ("%s. %s. %u %u %u %u %u", m, rn,
-                bd_rd32 (r->rdata + off), bd_rd32 (r->rdata + off + 4),
-                bd_rd32 (r->rdata + off + 8), bd_rd32 (r->rdata + off + 12),
-                bd_rd32 (r->rdata + off + 16)); break; }
+                bos_be32 (r->rdata + off), bos_be32 (r->rdata + off + 4),
+                bos_be32 (r->rdata + off + 8), bos_be32 (r->rdata + off + 12),
+                bos_be32 (r->rdata + off + 16)); break; }
     case BD_T_TXT:
       { size_t off = 0;
         while (off < r->rdata_len)
@@ -7670,19 +7660,19 @@ sz_emit_rdata (const bd_rr_t *r)
             putchar ('"'); off += l; if (off < r->rdata_len) putchar (' '); }
         break; }
     case BD_T_DNSKEY:
-      { uint16_t flags = bd_rd16 (r->rdata);
+      { uint16_t flags = bos_be16 (r->rdata);
         printf ("%u %u %u ", flags, r->rdata[2], r->rdata[3]);
         sz_emit_b64 (r->rdata + 4, r->rdata_len - 4); break; }
     case BD_T_RRSIG:
       { /* type covered alg labels origttl exp inc keytag signer sig */
-        uint16_t covered = bd_rd16 (r->rdata);
+        uint16_t covered = bos_be16 (r->rdata);
         size_t off = 18;
         char signer[256];
         bd_decode_name (r->rdata, r->rdata_len, &off, signer, sizeof signer, 0);
         printf ("%s %u %u %u %u %u %u %s. ",
                 bd_type_name (covered), r->rdata[2], r->rdata[3],
-                bd_rd32 (r->rdata + 4), bd_rd32 (r->rdata + 8),
-                bd_rd32 (r->rdata + 12), bd_rd16 (r->rdata + 16), signer);
+                bos_be32 (r->rdata + 4), bos_be32 (r->rdata + 8),
+                bos_be32 (r->rdata + 12), bos_be16 (r->rdata + 16), signer);
         sz_emit_b64 (r->rdata + off, r->rdata_len - off); break; }
     case BD_T_NSEC:
       { char nm[256]; size_t off = 0;
@@ -7701,7 +7691,7 @@ sz_emit_rdata (const bd_rr_t *r)
         break; }
     case BD_T_NSEC3:
       { uint8_t alg = r->rdata[0], flags = r->rdata[1];
-        uint16_t iters = bd_rd16 (r->rdata + 2);
+        uint16_t iters = bos_be16 (r->rdata + 2);
         uint8_t slen = r->rdata[4];
         printf ("%u %u %u ", alg, flags, iters);
         if (slen == 0) printf ("-");
@@ -7723,7 +7713,7 @@ sz_emit_rdata (const bd_rr_t *r)
         break; }
     case BD_T_NSEC3PARAM:
       { uint8_t alg = r->rdata[0], flags = r->rdata[1];
-        uint16_t iters = bd_rd16 (r->rdata + 2);
+        uint16_t iters = bos_be16 (r->rdata + 2);
         uint8_t slen = r->rdata[4];
         printf ("%u %u %u ", alg, flags, iters);
         if (slen == 0) printf ("-");
@@ -8055,7 +8045,7 @@ bd_signzone_cmd (WORD_LIST *args)
       for (int i = 0; i < n; i++)
         {
           if (rrs[i].type != BD_T_RRSIG) continue;
-          uint16_t covered = bd_rd16 (rrs[i].rdata);
+          uint16_t covered = bos_be16 (rrs[i].rdata);
           /* Build the RR array: the covered RRset + this RRSIG. */
           bd_rr_t arr[BD_RR_MAX]; int an = 0;
           for (int j = 0; j < n && an < BD_RR_MAX; j++)
@@ -8294,8 +8284,8 @@ bdr_parse_question (const unsigned char *q, size_t qlen, char *qname, size_t nsz
   size_t off = 12;
   if (bd_decode_name (q, qlen, &off, qname, nsz, 0) < 0) return -1;
   if (off + 4 > qlen) return -1;
-  *qtype  = bd_rd16 (q + off);
-  *qclass = bd_rd16 (q + off + 2);
+  *qtype  = bos_be16 (q + off);
+  *qclass = bos_be16 (q + off + 2);
   bdr_lower (qname);
   return 0;
 }
@@ -8306,7 +8296,7 @@ static uint32_t
 bdr_cache_ttl (unsigned char *r, size_t rlen, int negative)
 {
   if (rlen < 12) return 0;
-  uint16_t qd = bd_rd16 (r + 4), an = bd_rd16 (r + 6), ns = bd_rd16 (r + 8);
+  uint16_t qd = bos_be16 (r + 4), an = bos_be16 (r + 6), ns = bos_be16 (r + 8);
   size_t off = 12;
   for (int i = 0; i < qd; i++) {
     if (bd_skip_name (r, rlen, &off) < 0 || off + 4 > rlen) return 0;
@@ -8315,10 +8305,10 @@ bdr_cache_ttl (unsigned char *r, size_t rlen, int negative)
   uint32_t mn = 0xffffffffu; int seen = 0, soa = 0;
   for (int i = 0; i < (int) an + (int) ns; i++) {
     if (bd_skip_name (r, rlen, &off) < 0 || off + 10 > rlen) return 0;
-    uint16_t type = bd_rd16 (r + off);
+    uint16_t type = bos_be16 (r + off);
     size_t ttl_off = off + 4;
-    uint32_t ttl = bd_rd32 (r + ttl_off);
-    uint16_t rdl = bd_rd16 (r + off + 8);
+    uint32_t ttl = bos_be32 (r + ttl_off);
+    uint16_t rdl = bos_be16 (r + off + 8);
     off += 10;
     if (rdl > rlen - off) return 0;
     if (negative && i >= an && type == 6) {
@@ -8326,7 +8316,7 @@ bdr_cache_ttl (unsigned char *r, size_t rlen, int negative)
       if (bd_skip_name (r, rlen, &p) < 0 || p > end ||
           bd_skip_name (r, rlen, &p) < 0 || p > end || end - p != 20)
         return 0;
-      uint32_t minimum = bd_rd32 (r + p + 16);
+      uint32_t minimum = bos_be32 (r + p + 16);
       if (ttl > minimum) ttl = minimum;
       if (ttl > 3600) ttl = 3600;
       r[ttl_off] = (unsigned char) (ttl >> 24);
@@ -8349,8 +8339,8 @@ static int
 bdr_age_reply (unsigned char *r, size_t rlen, time_t age)
 {
   if (rlen < 12 || age < 0) return -1;
-  unsigned qd = bd_rd16 (r + 4), rr = bd_rd16 (r + 6) +
-                bd_rd16 (r + 8) + bd_rd16 (r + 10);
+  unsigned qd = bos_be16 (r + 4), rr = bos_be16 (r + 6) +
+                bos_be16 (r + 8) + bos_be16 (r + 10);
   size_t off = 12;
   for (unsigned i = 0; i < qd; i++) {
     if (bd_skip_name (r, rlen, &off) < 0 || off + 4 > rlen) return -1;
@@ -8358,10 +8348,10 @@ bdr_age_reply (unsigned char *r, size_t rlen, time_t age)
   }
   for (unsigned i = 0; i < rr; i++) {
     if (bd_skip_name (r, rlen, &off) < 0 || off + 10 > rlen) return -1;
-    uint16_t type = bd_rd16 (r + off), len = bd_rd16 (r + off + 8);
+    uint16_t type = bos_be16 (r + off), len = bos_be16 (r + off + 8);
     if (len > rlen - off - 10) return -1;
     if (type != 41) {
-      uint32_t ttl = bd_rd32 (r + off + 4);
+      uint32_t ttl = bos_be32 (r + off + 4);
       ttl = (uint64_t) age >= ttl ? 0 : ttl - (uint32_t) age;
       r[off + 4] = (unsigned char) (ttl >> 24);
       r[off + 5] = (unsigned char) (ttl >> 16);
@@ -8377,7 +8367,7 @@ static int
 bdr_limit_reply_ttl (unsigned char *r, size_t rlen, uint32_t limit)
 {
   if (rlen < 12) return -1;
-  unsigned qd = bd_rd16 (r + 4), rr = bd_rd16 (r + 6) + bd_rd16 (r + 8) + bd_rd16 (r + 10);
+  unsigned qd = bos_be16 (r + 4), rr = bos_be16 (r + 6) + bos_be16 (r + 8) + bos_be16 (r + 10);
   size_t off = 12;
   for (unsigned i = 0; i < qd; i++) {
     if (bd_skip_name (r, rlen, &off) < 0 || off + 4 > rlen) return -1;
@@ -8385,9 +8375,9 @@ bdr_limit_reply_ttl (unsigned char *r, size_t rlen, uint32_t limit)
   }
   for (unsigned i = 0; i < rr; i++) {
     if (bd_skip_name (r, rlen, &off) < 0 || off + 10 > rlen) return -1;
-    uint16_t type = bd_rd16 (r + off), len = bd_rd16 (r + off + 8);
+    uint16_t type = bos_be16 (r + off), len = bos_be16 (r + off + 8);
     if (len > rlen - off - 10) return -1;
-    if (type != 41 && bd_rd32 (r + off + 4) > limit) {
+    if (type != 41 && bos_be32 (r + off + 4) > limit) {
       r[off + 4] = (unsigned char) (limit >> 24); r[off + 5] = (unsigned char) (limit >> 16);
       r[off + 6] = (unsigned char) (limit >> 8); r[off + 7] = (unsigned char) limit;
     }
@@ -8404,7 +8394,7 @@ bdr_filter_dnssec (const unsigned char *r, size_t rlen,
                    uint16_t qtype, uint16_t qclass, unsigned char *out, size_t osz)
 {
   if (rlen < 12 || osz < 12) return -1;
-  uint16_t count[3] = { bd_rd16 (r + 6), bd_rd16 (r + 8), bd_rd16 (r + 10) };
+  uint16_t count[3] = { bos_be16 (r + 6), bos_be16 (r + 8), bos_be16 (r + 10) };
   size_t input = 12;
   if (bd_skip_question (r, rlen, &input) < 0) return -1;
   memcpy (out, r, 12); out[4] = 0; out[5] = 1; size_t used = 12;
@@ -8446,7 +8436,7 @@ bdr_filter_dnssec (const unsigned char *r, size_t rlen,
 static void
 bdr_restore_question_case (const unsigned char *q, size_t qlen, unsigned char *r, size_t rlen)
 {
-  if (qlen < 12 || rlen < 12 || bd_rd16 (q + 4) != 1 || bd_rd16 (r + 4) != 1) return;
+  if (qlen < 12 || rlen < 12 || bos_be16 (q + 4) != 1 || bos_be16 (r + 4) != 1) return;
   size_t qoff = 12; char name[256]; unsigned char wire[256];
   if (bd_decode_name (q, qlen, &qoff, name, sizeof name, 0) < 0) return;
   int wn = bd_encode_qname (name, wire, sizeof wire);
@@ -8472,7 +8462,7 @@ bdr_response_negative (const unsigned char *r, size_t rlen, uint16_t qtype)
   int rcode = r[3] & 15;
   if (rcode == BD_RCODE_NXDOMAIN) return 1;
   if (rcode != BD_RCODE_NOERROR) return 0;
-  unsigned qd = bd_rd16 (r + 4), an = bd_rd16 (r + 6), ns = bd_rd16 (r + 8);
+  unsigned qd = bos_be16 (r + 4), an = bos_be16 (r + 6), ns = bos_be16 (r + 8);
   size_t off = 12;
   for (unsigned i = 0; i < qd; i++) {
     if (bd_skip_name (r, rlen, &off) < 0 || off + 4 > rlen) return 0;
@@ -8480,7 +8470,7 @@ bdr_response_negative (const unsigned char *r, size_t rlen, uint16_t qtype)
   }
   for (unsigned i = 0; i < an + ns; i++) {
     if (bd_skip_name (r, rlen, &off) < 0 || off + 10 > rlen) return 0;
-    uint16_t type = bd_rd16 (r + off), len = bd_rd16 (r + off + 8);
+    uint16_t type = bos_be16 (r + off), len = bos_be16 (r + off + 8);
     if (len > rlen - off - 10) return 0;
     if (i < an && type == qtype) return 0;
     if (i >= an && type == BD_T_SOA) return 1;
@@ -8507,16 +8497,16 @@ bdr_forward (const unsigned char *q, size_t qlen, const char *upstream,
       send (s, q, qlen, 0) != (ssize_t) qlen) { close (s); return -1; }
   ssize_t n = recv (s, reply, rsz, 0);
   close (s);
-  if (n < 12 || qlen < 12 || bd_rd16 (reply) != bd_rd16 (q) ||
-      !(reply[2] & 0x80) || (reply[2] & 0x78) || bd_rd16 (reply + 4) != 1) return -1;
+  if (n < 12 || qlen < 12 || bos_be16 (reply) != bos_be16 (q) ||
+      !(reply[2] & 0x80) || (reply[2] & 0x78) || bos_be16 (reply + 4) != 1) return -1;
   char expected[256], actual[256]; uint16_t qt, qc, rt, rc;
   if (bdr_parse_question (q, qlen, expected, sizeof expected, &qt, &qc) < 0 ||
       bdr_parse_question (reply, (size_t) n, actual, sizeof actual, &rt, &rc) < 0 ||
       strcmp (expected, actual) || qt != rt || qc != rc) return -1;
   if (bd_tc_bit (reply, (size_t) n)) {
     int tn = bd_query_tcp (q, qlen, upstream, timeout_ms, reply, rsz);
-    if (tn < 12 || bd_rd16 (reply) != bd_rd16 (q) || !(reply[2] & 0x80) ||
-        (reply[2] & 0x7a) || bd_rd16 (reply + 4) != 1 ||
+    if (tn < 12 || bos_be16 (reply) != bos_be16 (q) || !(reply[2] & 0x80) ||
+        (reply[2] & 0x7a) || bos_be16 (reply + 4) != 1 ||
         bdr_parse_question (reply, (size_t) tn, actual, sizeof actual, &rt, &rc) < 0 ||
         strcmp (expected, actual) || qt != rt || qc != rc) return -1;
     return tn;
@@ -8606,12 +8596,12 @@ bdr_query_raw (const char *qname, uint16_t qtype, const char *server,
       send (s, q, (size_t) qlen, 0) != qlen) { close (s); return -1; }
   ssize_t n = recv (s, reply, rsz, 0);
   close (s);
-  if (n < 12 || bd_rd16 (reply) != id || !(reply[2] & 0x80) || (reply[2] & 0x78) ||
+  if (n < 12 || bos_be16 (reply) != id || !(reply[2] & 0x80) || (reply[2] & 0x78) ||
       bd_reply_question_matches (reply, (size_t) n, qname, qtype) < 0) return -1;
   if (bd_tc_bit (reply, (size_t) n))
     {
       int tn = bd_query_tcp (q, (size_t) qlen, server, timeout_ms, reply, rsz);
-      if (tn < 12 || bd_rd16 (reply) != id || !(reply[2] & 0x80) || (reply[2] & 0x7a) ||
+      if (tn < 12 || bos_be16 (reply) != id || !(reply[2] & 0x80) || (reply[2] & 0x7a) ||
           bd_reply_question_matches (reply, (size_t) tn, qname, qtype) < 0) return -1;
       return tn;
     }
@@ -8632,7 +8622,7 @@ bdr_resynthesize_cname (const unsigned char *r, size_t rlen, const char *qname,
                         const char *packet_cname, char *out, size_t out_sz)
 {
   if (rlen < 12 || !packet_cname || !packet_cname[0]) return 0;
-  uint16_t qd = bd_rd16 (r + 4), an = bd_rd16 (r + 6);
+  uint16_t qd = bos_be16 (r + 4), an = bos_be16 (r + 6);
   size_t off = 12;
   char nm[256], owner[256];
   for (int i = 0; i < qd; i++) {
@@ -8644,7 +8634,7 @@ bdr_resynthesize_cname (const unsigned char *r, size_t rlen, const char *qname,
   for (int i = 0; i < an; i++) {
     if (bd_decode_name (r, rlen, &off, nm, sizeof nm, 0) < 0 || off + 10 > rlen ||
         bd_canon_owner (nm, owner, sizeof owner) < 0) return 0;
-    uint16_t t = bd_rd16 (r + off), cls = bd_rd16 (r + off + 2), len = bd_rd16 (r + off + 8);
+    uint16_t t = bos_be16 (r + off), cls = bos_be16 (r + off + 2), len = bos_be16 (r + off + 8);
     size_t data = off + 10;
     if (len > rlen - data) return 0;
     if (cls == BD_C_IN && t == BD_T_DNAME) {
@@ -8675,14 +8665,14 @@ bdr_classify (const unsigned char *r, size_t rlen, const char *qname, uint16_t q
 {
   memset (ref, 0, sizeof *ref); if (cname_out) cname_out[0] = '\0';
   if (rlen < 12) return 0;
-  uint16_t qd = bd_rd16 (r + 4), an = bd_rd16 (r + 6), nsc = bd_rd16 (r + 8), arc = bd_rd16 (r + 10);
+  uint16_t qd = bos_be16 (r + 4), an = bos_be16 (r + 6), nsc = bos_be16 (r + 8), arc = bos_be16 (r + 10);
   size_t off = 12; char nm[256], owner[256];
   for (int i = 0; i < qd; i++) { if (bd_skip_name (r, rlen, &off) < 0 || off + 4 > rlen) return 0; off += 4; }
   int has_answer = 0, got_cname = 0;
   for (int i = 0; i < an; i++) {
     if (bd_decode_name (r, rlen, &off, nm, sizeof nm, 0) < 0 || off + 10 > rlen ||
         bd_canon_owner (nm, owner, sizeof owner) < 0) return 0;
-    uint16_t t = bd_rd16 (r + off), cls = bd_rd16 (r + off + 2), len = bd_rd16 (r + off + 8);
+    uint16_t t = bos_be16 (r + off), cls = bos_be16 (r + off + 2), len = bos_be16 (r + off + 8);
     size_t data = off + 10; if (len > rlen - data) return 0;
     if (cls == BD_C_IN && !strcmp (owner, qname)) {
       if (t == qtype) has_answer = 1;
@@ -8701,7 +8691,7 @@ bdr_classify (const unsigned char *r, size_t rlen, const char *qname, uint16_t q
   for (int i = 0; i < nsc; i++) {
     if (bd_decode_name (r, rlen, &off, nm, sizeof nm, 0) < 0 || off + 10 > rlen ||
         bd_canon_owner (nm, owner, sizeof owner) < 0) return 0;
-    uint16_t type = bd_rd16 (r + off), cls = bd_rd16 (r + off + 2), len = bd_rd16 (r + off + 8);
+    uint16_t type = bos_be16 (r + off), cls = bos_be16 (r + off + 2), len = bos_be16 (r + off + 8);
     size_t data = off + 10; if (len > rlen - data) return 0;
     if (type == BD_T_NS && cls == BD_C_IN && bd_name_under (qname, owner)) {
       size_t owner_len = strlen (owner), selected_len = strlen (ref->zone);
@@ -8720,7 +8710,7 @@ bdr_classify (const unsigned char *r, size_t rlen, const char *qname, uint16_t q
   for (int i = 0; i < arc; i++) {
     if (bd_decode_name (r, rlen, &off, nm, sizeof nm, 0) < 0 || off + 10 > rlen ||
         bd_canon_owner (nm, owner, sizeof owner) < 0) return 0;
-    uint16_t type = bd_rd16 (r + off), cls = bd_rd16 (r + off + 2), len = bd_rd16 (r + off + 8);
+    uint16_t type = bos_be16 (r + off), cls = bos_be16 (r + off + 2), len = bos_be16 (r + off + 8);
     size_t data = off + 10; if (len > rlen - data) return 0;
     int named = 0;
     for (int j = 0; j < ref->nhost; j++) if (!strcmp (owner, ref->hosts[j])) { named = 1; break; }
@@ -8772,7 +8762,7 @@ bdr_compose_alias (const struct bdr_alias_trace *trace, const char *qname, uint1
   bd_rr_t records[BD_RR_MAX];
   for (int a = 0; a < trace->count; a++) {
     const unsigned char *pkt = trace->alias[a].packet; size_t len = trace->alias[a].len, off = 12;
-    uint16_t count = bd_rd16 (pkt + 6);
+    uint16_t count = bos_be16 (pkt + 6);
     if (count > BD_RR_MAX || bd_skip_question (pkt, len, &off) < 0) return -1;
     int n = bd_collect_rrs (pkt, len, &off, count, NULL, 0, records, BD_RR_MAX);
     if (n != count) return -1;
@@ -8809,10 +8799,10 @@ bdr_compose_alias (const struct bdr_alias_trace *trace, const char *qname, uint1
       bd_rr_t *rr = &records[i];
       int cname = keep_packet_cname && !strcmp (rr->owner, trace->alias[a].name) &&
                   (rr->type == BD_T_CNAME || (rr->type == BD_T_RRSIG && rr->rdata_len >= 2 &&
-                                               bd_rd16 (rr->rdata) == BD_T_CNAME));
+                                               bos_be16 (rr->rdata) == BD_T_CNAME));
       int dname = dname_hop &&
                   (rr->type == BD_T_DNAME || (rr->type == BD_T_RRSIG && rr->rdata_len >= 2 &&
-                                               bd_rd16 (rr->rdata) == BD_T_DNAME));
+                                               bos_be16 (rr->rdata) == BD_T_DNAME));
       if (!cname && !dname) continue;
       if (bdr_append_rr (rr, out, osz, &used) < 0 || answer_count == UINT16_MAX) return -1;
       answer_count++;
@@ -8832,14 +8822,14 @@ bdr_compose_alias (const struct bdr_alias_trace *trace, const char *qname, uint1
     }
   }
   const unsigned char *pkt = trace->final_packet; size_t len = trace->final_len, off = 12;
-  uint16_t counts[3] = { bd_rd16 (pkt + 6), bd_rd16 (pkt + 8), bd_rd16 (pkt + 10) };
+  uint16_t counts[3] = { bos_be16 (pkt + 6), bos_be16 (pkt + 8), bos_be16 (pkt + 10) };
   if (bd_skip_question (pkt, len, &off) < 0) return -1;
   for (int section = 0; section < 3; section++) {
     uint32_t proof_count = 0;
     if (section == 1) for (int a = 0; a < trace->count; a++) {
       if (trace->alias[a].include_proofs != 1) continue;
       const unsigned char *ap = trace->alias[a].packet; size_t alen = trace->alias[a].len, aoff = 12;
-      uint16_t an = bd_rd16 (ap + 6), ns = bd_rd16 (ap + 8);
+      uint16_t an = bos_be16 (ap + 6), ns = bos_be16 (ap + 8);
       if (an > BD_RR_MAX || ns > BD_RR_MAX || bd_skip_question (ap, alen, &aoff) < 0) return -1;
       if (bd_collect_rrs (ap, alen, &aoff, an, NULL, 0, records, BD_RR_MAX) != an) return -1;
       int pn = bd_collect_rrs (ap, alen, &aoff, ns, NULL, 0, records, BD_RR_MAX);
@@ -8848,7 +8838,7 @@ bdr_compose_alias (const struct bdr_alias_trace *trace, const char *qname, uint1
         bd_rr_t *rr = &records[i];
         int proof = rr->type == BD_T_NSEC || rr->type == BD_T_NSEC3 ||
                     (rr->type == BD_T_RRSIG && rr->rdata_len >= 2 &&
-                     (bd_rd16 (rr->rdata) == BD_T_NSEC || bd_rd16 (rr->rdata) == BD_T_NSEC3));
+                     (bos_be16 (rr->rdata) == BD_T_NSEC || bos_be16 (rr->rdata) == BD_T_NSEC3));
         if (proof) { if (bdr_append_rr (rr, out, osz, &used) < 0) return -1; proof_count++; }
       }
     }
@@ -8919,7 +8909,7 @@ bdr_recurse_depth (const char *qname0, uint16_t qtype, char roots[][64], int nro
         snprintf (trace->alias[i].target, sizeof trace->alias[i].target, "%s", cname);
         memcpy (trace->alias[i].packet, reply, (size_t) got); trace->alias[i].len = (size_t) got;
         trace->alias[i].include_proofs = 1; /* unchecked callers retain supplied proofs */
-        bd_rr_t found[BD_RR_MAX]; size_t poff = 12; uint16_t ac = bd_rd16 (reply + 6);
+        bd_rr_t found[BD_RR_MAX]; size_t poff = 12; uint16_t ac = bos_be16 (reply + 6);
         if (ac > BD_RR_MAX || bd_skip_question (reply, (size_t) got, &poff) < 0 ||
             bd_collect_rrs (reply, (size_t) got, &poff, ac, NULL, 0, found, BD_RR_MAX) != ac) return -1;
         for (int j = 0; j < ac; j++) if (found[j].type == BD_T_DNAME) {
@@ -8949,11 +8939,11 @@ bdr_recurse_depth (const char *qname0, uint16_t qtype, char roots[][64], int nro
                                       dnssec, addr_reply, sizeof addr_reply, depth + 1, budget, NULL);
         if (alen < 12) continue;
         size_t pos = 12; if (bd_skip_question (addr_reply, (size_t) alen, &pos) < 0) continue;
-        uint16_t answers = bd_rd16 (addr_reply + 6);
+        uint16_t answers = bos_be16 (addr_reply + 6);
         for (int a = 0; a < answers && nsrv < 8; a++) {
           if (bd_skip_name (addr_reply, (size_t) alen, &pos) < 0 || pos + 10 > (size_t) alen) break;
-          uint16_t t = bd_rd16 (addr_reply + pos), cls = bd_rd16 (addr_reply + pos + 2);
-          uint16_t len = bd_rd16 (addr_reply + pos + 8); pos += 10;
+          uint16_t t = bos_be16 (addr_reply + pos), cls = bos_be16 (addr_reply + pos + 2);
+          uint16_t len = bos_be16 (addr_reply + pos + 8); pos += 10;
           if (len > (size_t) alen - pos) break;
           int af = t == BD_T_A && len == 4 ? AF_INET : t == BD_T_AAAA && len == 16 ? AF_INET6 : 0;
           if (cls == BD_C_IN && af && inet_ntop (af, addr_reply + pos, srv[nsrv], sizeof srv[0])) nsrv++;
@@ -8992,17 +8982,17 @@ static int
 bdr_query_cookie (const unsigned char *q, size_t qlen, unsigned char cc[8])
 {
   if (qlen < 12) return 0;
-  uint16_t qd = bd_rd16 (q + 4), an = bd_rd16 (q + 6), ns = bd_rd16 (q + 8), ar = bd_rd16 (q + 10);
+  uint16_t qd = bos_be16 (q + 4), an = bos_be16 (q + 6), ns = bos_be16 (q + 8), ar = bos_be16 (q + 10);
   size_t off = 12;
   for (int i = 0; i < qd; i++) { if (bd_skip_name (q, qlen, &off) < 0) return 0; off += 4; if (off > qlen) return 0; }
-  for (int i = 0; i < an + ns; i++) { if (bd_skip_name (q, qlen, &off) < 0) return 0; if (off + 10 > qlen) return 0; off += 8 + 2 + bd_rd16 (q + off + 8); }
+  for (int i = 0; i < an + ns; i++) { if (bd_skip_name (q, qlen, &off) < 0) return 0; if (off + 10 > qlen) return 0; off += 8 + 2 + bos_be16 (q + off + 8); }
   for (int i = 0; i < ar; i++) {
     if (bd_skip_name (q, qlen, &off) < 0) return 0;
     if (off + 10 > qlen) return 0;
-    uint16_t t = bd_rd16 (q + off); uint16_t rdl = bd_rd16 (q + off + 8); size_t rdat = off + 10;
+    uint16_t t = bos_be16 (q + off); uint16_t rdl = bos_be16 (q + off + 8); size_t rdat = off + 10;
     if (t == 41) {
       size_t p = rdat, end = rdat + rdl;
-      while (p + 4 <= end) { uint16_t oc = bd_rd16 (q + p), ol = bd_rd16 (q + p + 2);
+      while (p + 4 <= end) { uint16_t oc = bos_be16 (q + p), ol = bos_be16 (q + p + 2);
         if (oc == 10 && ol >= 8 && p + 4 + 8 <= end) { memcpy (cc, q + p + 4, 8); return 1; }
         p += 4 + ol; }
       return 0;
@@ -9018,15 +9008,15 @@ static int
 bdr_query_udpsize (const unsigned char *q, size_t qlen)
 {
   if (qlen < 12) return 512;
-  uint16_t qd = bd_rd16 (q + 4), an = bd_rd16 (q + 6), ns = bd_rd16 (q + 8), ar = bd_rd16 (q + 10);
+  uint16_t qd = bos_be16 (q + 4), an = bos_be16 (q + 6), ns = bos_be16 (q + 8), ar = bos_be16 (q + 10);
   size_t off = 12;
   for (int i = 0; i < qd; i++) { if (bd_skip_name (q, qlen, &off) < 0) return 512; off += 4; if (off > qlen) return 512; }
-  for (int i = 0; i < an + ns; i++) { if (bd_skip_name (q, qlen, &off) < 0) return 512; if (off + 10 > qlen) return 512; off += 8 + 2 + bd_rd16 (q + off + 8); }
+  for (int i = 0; i < an + ns; i++) { if (bd_skip_name (q, qlen, &off) < 0) return 512; if (off + 10 > qlen) return 512; off += 8 + 2 + bos_be16 (q + off + 8); }
   for (int i = 0; i < ar; i++) {
     if (bd_skip_name (q, qlen, &off) < 0) return 512;
     if (off + 10 > qlen) return 512;
-    if (bd_rd16 (q + off) == 41) { int sz = bd_rd16 (q + off + 2); return sz < 512 ? 512 : sz; }
-    off += 10 + bd_rd16 (q + off + 8);
+    if (bos_be16 (q + off) == 41) { int sz = bos_be16 (q + off + 2); return sz < 512 ? 512 : sz; }
+    off += 10 + bos_be16 (q + off + 8);
   }
   return 512;
 }
@@ -9035,17 +9025,17 @@ static int
 bdr_query_dnssec_ok (const unsigned char *q, size_t qlen)
 {
   if (qlen < 12) return 0;
-  unsigned qd = bd_rd16 (q + 4), other = bd_rd16 (q + 6) + bd_rd16 (q + 8);
-  unsigned ar = bd_rd16 (q + 10); size_t off = 12;
+  unsigned qd = bos_be16 (q + 4), other = bos_be16 (q + 6) + bos_be16 (q + 8);
+  unsigned ar = bos_be16 (q + 10); size_t off = 12;
   for (unsigned i = 0; i < qd; i++) {
     if (bd_skip_name (q, qlen, &off) < 0 || off + 4 > qlen) return 0;
     off += 4;
   }
   for (unsigned i = 0; i < other + ar; i++) {
     if (bd_skip_name (q, qlen, &off) < 0 || off + 10 > qlen) return 0;
-    uint16_t type = bd_rd16 (q + off), len = bd_rd16 (q + off + 8);
+    uint16_t type = bos_be16 (q + off), len = bos_be16 (q + off + 8);
     if (len > qlen - off - 10) return 0;
-    if (i >= other && type == 41) return (bd_rd32 (q + off + 4) & 0x8000) != 0;
+    if (i >= other && type == 41) return (bos_be32 (q + off + 4) & 0x8000) != 0;
     off += 10 + len;
   }
   return 0;
@@ -9093,15 +9083,15 @@ static void
 bdr_strip_opt (unsigned char *r, size_t *rlen)
 {
   if (*rlen < 12) return;
-  uint16_t qd = bd_rd16 (r + 4), an = bd_rd16 (r + 6), ns = bd_rd16 (r + 8), ar = bd_rd16 (r + 10);
+  uint16_t qd = bos_be16 (r + 4), an = bos_be16 (r + 6), ns = bos_be16 (r + 8), ar = bos_be16 (r + 10);
   size_t off = 12;
   for (int i = 0; i < qd; i++) { if (bd_skip_name (r, *rlen, &off) < 0) return; off += 4; }
-  for (int i = 0; i < an + ns; i++) { if (bd_skip_name (r, *rlen, &off) < 0) return; if (off + 10 > *rlen) return; off += 8 + 2 + bd_rd16 (r + off + 8); }
+  for (int i = 0; i < an + ns; i++) { if (bd_skip_name (r, *rlen, &off) < 0) return; if (off + 10 > *rlen) return; off += 8 + 2 + bos_be16 (r + off + 8); }
   for (int i = 0; i < ar; i++) {
     size_t rrstart = off;
     if (bd_skip_name (r, *rlen, &off) < 0) return;
     if (off + 10 > *rlen) return;
-    uint16_t t = bd_rd16 (r + off); uint16_t rdl = bd_rd16 (r + off + 8); size_t rrend = off + 10 + rdl;
+    uint16_t t = bos_be16 (r + off); uint16_t rdl = bos_be16 (r + off + 8); size_t rrend = off + 10 + rdl;
     if (rrend > *rlen) return;
     if (t == 41) {
       memmove (r + rrstart, r + rrend, *rlen - rrend);
@@ -9128,7 +9118,7 @@ bdr_append_cookie (unsigned char *r, size_t *rlen, size_t rsz, const unsigned ch
   r[o++] = 0; r[o++] = 16;             /* OPTION-LENGTH */
   memcpy (r + o, cc, 8); o += 8;
   memcpy (r + o, sc, 8); o += 8;
-  uint16_t ar = bd_rd16 (r + 10) + 1; r[10] = (unsigned char) (ar >> 8); r[11] = (unsigned char) ar;
+  uint16_t ar = bos_be16 (r + 10) + 1; r[10] = (unsigned char) (ar >> 8); r[11] = (unsigned char) ar;
   *rlen = o;
   return 0;
 }
@@ -9261,7 +9251,7 @@ bdr_resolve (struct bdr_ctx *c, const unsigned char *qbuf, size_t qn,
     {
       unsigned char upstream_q[768]; const unsigned char *wire_q = qbuf; size_t wire_len = qn;
       if (validate && qclass == 1 && !client_do) {
-        int built = bd_build_query (bd_rd16 (qbuf), qname, qtype, 1, upstream_q, sizeof upstream_q);
+        int built = bd_build_query (bos_be16 (qbuf), qname, qtype, 1, upstream_q, sizeof upstream_q);
         if (built < 0) return -1;
         wire_q = upstream_q; wire_len = (size_t) built;
       }
@@ -9710,22 +9700,6 @@ bda_put_rr (unsigned char *out, size_t osz, size_t *off, const char *owner,
   return 0;
 }
 
-static void
-bd_tsig_wr16 (unsigned char *p, uint16_t v)
-{
-  p[0] = (unsigned char) (v >> 8);
-  p[1] = (unsigned char) v;
-}
-
-static void
-bd_tsig_wr32 (unsigned char *p, uint32_t v)
-{
-  p[0] = (unsigned char) (v >> 24);
-  p[1] = (unsigned char) (v >> 16);
-  p[2] = (unsigned char) (v >> 8);
-  p[3] = (unsigned char) v;
-}
-
 static int
 bd_tsig_append (unsigned char *out, size_t out_sz, size_t *off,
                 const void *buf, size_t len)
@@ -9741,7 +9715,7 @@ bd_tsig_append_u16 (unsigned char *out, size_t out_sz, size_t *off,
                     uint16_t v)
 {
   unsigned char b[2];
-  bd_tsig_wr16 (b, v);
+  bos_put_be16 (b, v);
   return bd_tsig_append (out, out_sz, off, b, sizeof b);
 }
 
@@ -9750,7 +9724,7 @@ bd_tsig_append_u32 (unsigned char *out, size_t out_sz, size_t *off,
                     uint32_t v)
 {
   unsigned char b[4];
-  bd_tsig_wr32 (b, v);
+  bos_put_be32 (b, v);
   return bd_tsig_append (out, out_sz, off, b, sizeof b);
 }
 
@@ -10044,10 +10018,10 @@ bd_tsig_next_rr (const unsigned char *msg, size_t msg_len, size_t *off,
   *rr_start = *off;
   if (bd_decode_name (msg, msg_len, off, owner, owner_sz, 0) < 0) return -1;
   if (*off + 10 > msg_len) return -1;
-  *type = bd_rd16 (msg + *off);
-  *class_ = bd_rd16 (msg + *off + 2);
-  *ttl = bd_rd32 (msg + *off + 4);
-  *rdlen = bd_rd16 (msg + *off + 8);
+  *type = bos_be16 (msg + *off);
+  *class_ = bos_be16 (msg + *off + 2);
+  *ttl = bos_be32 (msg + *off + 4);
+  *rdlen = bos_be16 (msg + *off + 8);
   *rdata = *off + 10;
   *off = *rdata + *rdlen;
   return (*off <= msg_len) ? 0 : -1;
@@ -10068,14 +10042,14 @@ bd_tsig_parse_rdata (const unsigned char *msg, size_t msg_len,
                     ((uint64_t) msg[off + 2] << 24) | ((uint64_t) msg[off + 3] << 16) |
                     ((uint64_t) msg[off + 4] << 8) | (uint64_t) msg[off + 5];
   off += 6;
-  rr->fudge = bd_rd16 (msg + off); off += 2;
-  rr->mac_len = bd_rd16 (msg + off); off += 2;
+  rr->fudge = bos_be16 (msg + off); off += 2;
+  rr->mac_len = bos_be16 (msg + off); off += 2;
   if (rr->mac_len > sizeof rr->mac || off + rr->mac_len + 2 + 2 + 2 > end)
     return -1;
   memcpy (rr->mac, msg + off, rr->mac_len); off += rr->mac_len;
-  rr->orig_id = bd_rd16 (msg + off); off += 2;
-  rr->error = bd_rd16 (msg + off); off += 2;
-  rr->other_len = bd_rd16 (msg + off); off += 2;
+  rr->orig_id = bos_be16 (msg + off); off += 2;
+  rr->error = bos_be16 (msg + off); off += 2;
+  rr->other_len = bos_be16 (msg + off); off += 2;
   if (rr->other_len > sizeof rr->other || off + rr->other_len != end) return -1;
   if (rr->other_len) memcpy (rr->other, msg + off, rr->other_len);
   rr->rr_start = rr_start;
@@ -10087,8 +10061,8 @@ static int
 bd_tsig_find (const unsigned char *msg, size_t msg_len, bd_tsig_rr_t *rr)
 {
   if (msg_len < 12) return BD_TSIG_FORMERR;
-  uint16_t qd = bd_rd16 (msg + 4), an = bd_rd16 (msg + 6);
-  uint16_t ns = bd_rd16 (msg + 8), ar = bd_rd16 (msg + 10);
+  uint16_t qd = bos_be16 (msg + 4), an = bos_be16 (msg + 6);
+  uint16_t ns = bos_be16 (msg + 8), ar = bos_be16 (msg + 10);
   size_t off = 12;
   char name[256];
   for (int i = 0; i < qd; i++)
@@ -10146,13 +10120,13 @@ bd_tsig_put_rr (unsigned char *msg, size_t msg_sz, size_t *msg_len,
     return -1;
   if (off + (size_t) nw + 10 + roff > msg_sz) return -1;
   memcpy (msg + off, namew, (size_t) nw); off += (size_t) nw;
-  bd_tsig_wr16 (msg + off, BD_T_TSIG); off += 2;
-  bd_tsig_wr16 (msg + off, BD_C_ANY); off += 2;
-  bd_tsig_wr32 (msg + off, 0); off += 4;
-  bd_tsig_wr16 (msg + off, (uint16_t) roff); off += 2;
+  bos_put_be16 (msg + off, BD_T_TSIG); off += 2;
+  bos_put_be16 (msg + off, BD_C_ANY); off += 2;
+  bos_put_be32 (msg + off, 0); off += 4;
+  bos_put_be16 (msg + off, (uint16_t) roff); off += 2;
   memcpy (msg + off, rdata, roff); off += roff;
-  uint16_t ar = (uint16_t) (bd_rd16 (msg + 10) + 1);
-  bd_tsig_wr16 (msg + 10, ar);
+  uint16_t ar = (uint16_t) (bos_be16 (msg + 10) + 1);
+  bos_put_be16 (msg + 10, ar);
   *msg_len = off;
   return 0;
 }
@@ -10173,7 +10147,7 @@ bd_tsig_sign (unsigned char *msg, size_t msg_sz, size_t *msg_len,
   unsigned char mac[BD_TSIG_MAC_MAX]; size_t mac_len = 0;
   if (bd_tsig_hmac (key, input, input_len, mac, sizeof mac, &mac_len) < 0)
     return -1;
-  uint16_t orig_id = bd_rd16 (msg);
+  uint16_t orig_id = bos_be16 (msg);
   if (bd_tsig_put_rr (msg, msg_sz, msg_len, key->name, now, fudge, orig_id,
                       0, NULL, 0, mac, mac_len) < 0)
     return -1;
@@ -10198,7 +10172,7 @@ bd_tsig_verify (unsigned char *msg, size_t *msg_len, bd_tsig_store_t *store,
   if (fr == BD_TSIG_NOTAUTH)
     return require ? BD_TSIG_NOTAUTH : BD_TSIG_OK;
   if (fr != BD_TSIG_OK) return fr;
-  if (rr.orig_id != bd_rd16 (msg) || rr.error != 0) return BD_TSIG_NOTAUTH;
+  if (rr.orig_id != bos_be16 (msg) || rr.error != 0) return BD_TSIG_NOTAUTH;
   if (strcasecmp (rr.algname, "hmac-sha256") != 0 &&
       strcasecmp (rr.algname, "hmac-sha256.") != 0)
     return BD_TSIG_BADKEY;
@@ -10207,10 +10181,10 @@ bd_tsig_verify (unsigned char *msg, size_t *msg_len, bd_tsig_store_t *store,
   uint64_t delta = now > rr.time_signed ? now - rr.time_signed : rr.time_signed - now;
   if (delta > rr.fudge) return BD_TSIG_BADTIME;
   if (rr.rr_start > *msg_len || *msg_len < 12) return BD_TSIG_FORMERR;
-  uint16_t ar = bd_rd16 (msg + 10);
+  uint16_t ar = bos_be16 (msg + 10);
   if (ar == 0) return BD_TSIG_FORMERR;
   unsigned char save10 = msg[10], save11 = msg[11];
-  bd_tsig_wr16 (msg + 10, (uint16_t) (ar - 1));
+  bos_put_be16 (msg + 10, (uint16_t) (ar - 1));
   unsigned char input[70000];
   size_t input_len = 0;
   if (bd_tsig_digest_input (msg, rr.rr_start, rr.keyname, rr.fudge,
@@ -10263,21 +10237,21 @@ static int
 bda_query_has_do (const unsigned char *q, size_t qlen)
 {
   if (qlen < 12) return 0;
-  uint16_t qd = bd_rd16 (q + 4), an = bd_rd16 (q + 6);
-  uint16_t ns = bd_rd16 (q + 8), ar = bd_rd16 (q + 10);
+  uint16_t qd = bos_be16 (q + 4), an = bos_be16 (q + 6);
+  uint16_t ns = bos_be16 (q + 8), ar = bos_be16 (q + 10);
   size_t off = 12; char nm[256];
   for (int i = 0; i < qd; i++) { if (bd_decode_name (q, qlen, &off, nm, sizeof nm, 0) < 0) return 0; off += 4; if (off > qlen) return 0; }
   for (int i = 0; i < an + ns; i++) {
     if (bd_decode_name (q, qlen, &off, nm, sizeof nm, 0) < 0) return 0;
     if (off + 10 > qlen) return 0;
-    off += 8 + 2 + bd_rd16 (q + off + 8);
+    off += 8 + 2 + bos_be16 (q + off + 8);
   }
   for (int i = 0; i < ar; i++) {
     if (bd_decode_name (q, qlen, &off, nm, sizeof nm, 0) < 0) return 0;
     if (off + 10 > qlen) return 0;
-    uint16_t typ = bd_rd16 (q + off);
-    uint32_t ttl = bd_rd32 (q + off + 4);
-    uint16_t rdl = bd_rd16 (q + off + 8);
+    uint16_t typ = bos_be16 (q + off);
+    uint32_t ttl = bos_be32 (q + off + 4);
+    uint16_t rdl = bos_be16 (q + off + 8);
     if (typ == 41) return (ttl & 0x8000) ? 1 : 0;
     off += 10 + rdl;
   }
@@ -10294,7 +10268,7 @@ bda_put_rrsig (struct bda_zone *z, unsigned char *resp, size_t rsz, size_t *off,
   for (int i = 0; i < z->n; i++) {
     if (z->rr[i].type != BD_T_RRSIG || z->rr[i].rdata_len < 2) continue;
     char o[256]; bda_owner (z, i, o, sizeof o);
-    if (strcmp (o, owner) || bd_rd16 (z->rr[i].rdata) != covered) continue;
+    if (strcmp (o, owner) || bos_be16 (z->rr[i].rdata) != covered) continue;
     if (bda_put_rr (resp, rsz, off, owner, BD_T_RRSIG, z->rr[i].ttl, z->rr[i].rdata, z->rr[i].rdata_len) == 0)
       { (*counter)++; put++; }
   }
@@ -10385,7 +10359,7 @@ bda_nsec3_params (struct bda_zone *z, struct bda_nsec3_params *p)
     {
       if (z->rr[i].type != BD_T_NSEC3PARAM || z->rr[i].rdata_len < 5) continue;
       p->alg = z->rr[i].rdata[0];
-      p->iterations = bd_rd16 (z->rr[i].rdata + 2);
+      p->iterations = bos_be16 (z->rr[i].rdata + 2);
       p->salt_len = z->rr[i].rdata[4];
       if ((size_t) 5 + p->salt_len > z->rr[i].rdata_len) return -1;
       p->salt = z->rr[i].rdata + 5;
@@ -10762,7 +10736,7 @@ bda_answer (struct bda_zone *z, const unsigned char *q, size_t qlen,
     for (int i = 0; i < z->n; i++) {
       if (z->rr[i].type != BD_T_RRSIG || z->rr[i].rdata_len < 2) continue;
       char o[256]; bda_owner (z, i, o, sizeof o);
-      if (strcmp (o, wc) || bd_rd16 (z->rr[i].rdata) != qtype) continue;
+      if (strcmp (o, wc) || bos_be16 (z->rr[i].rdata) != qtype) continue;
       if (bda_put_rr (resp, rsz, &off, qname, BD_T_RRSIG, z->rr[i].ttl, z->rr[i].rdata, z->rr[i].rdata_len) == 0) an++;
     }
   }
@@ -11262,7 +11236,7 @@ bda_apex_serial (struct bda_zone *z)
       const unsigned char *rd = z->rr[i].rdata; size_t rl = z->rr[i].rdata_len, p = 0;
       for (int names = 0; names < 2 && p < rl; names++)        /* skip mname, rname */
         { while (p < rl && rd[p] != 0) p += rd[p] + 1; if (p < rl) p++; }
-      if (p + 4 <= rl) return (long) bd_rd32 (rd + p);
+      if (p + 4 <= rl) return (long) bos_be32 (rd + p);
       return -1;
     }
   }
@@ -11341,19 +11315,19 @@ static uint32_t
 bda_ixfr_client_serial (const unsigned char *q, size_t qlen)
 {
   if (qlen < 12) return 0;
-  uint16_t qd = bd_rd16 (q + 4), ns = bd_rd16 (q + 8);
+  uint16_t qd = bos_be16 (q + 4), ns = bos_be16 (q + 8);
   size_t off = 12; char nm[256];
   for (int i = 0; i < qd; i++) { if (bd_decode_name (q, qlen, &off, nm, sizeof nm, 0) < 0) return 0; off += 4; if (off > qlen) return 0; }
   for (int i = 0; i < ns; i++) {
     if (bd_decode_name (q, qlen, &off, nm, sizeof nm, 0) < 0) return 0;
     if (off + 10 > qlen) return 0;
-    uint16_t typ = bd_rd16 (q + off);
-    uint16_t rdl = bd_rd16 (q + off + 8);
+    uint16_t typ = bos_be16 (q + off);
+    uint16_t rdl = bos_be16 (q + off + 8);
     size_t rdat = off + 10;
     if (typ == BDA_SOA) {
       size_t p = rdat, end = rdat + rdl;
       for (int k = 0; k < 2 && p < end; k++) { while (p < end && q[p] != 0) p += q[p] + 1; if (p < end) p++; }
-      if (p + 4 <= end) return bd_rd32 (q + p);
+      if (p + 4 <= end) return bos_be32 (q + p);
       return 0;
     }
     off = rdat + rdl;
@@ -11416,7 +11390,7 @@ bda_collect_xfr_msg_answers (const unsigned char *msg, size_t msg_len,
                              bd_rr_t *out, int out_max, int *n)
 {
   if (msg_len < 12 || *n >= out_max) return -1;
-  uint16_t an = bd_rd16 (msg + 6);
+  uint16_t an = bos_be16 (msg + 6);
   size_t off = 12;
   if (bd_skip_question (msg, msg_len, &off) < 0) return -1;
   int got = bd_collect_rrs (msg, msg_len, &off, an, NULL, 0, out + *n, out_max - *n);
@@ -11435,7 +11409,7 @@ bda_collect_xfr_answers (const unsigned char *stream, size_t len, int framed,
   size_t off = 0;
   while (off + 2 <= len)
     {
-      uint16_t ml = bd_rd16 (stream + off);
+      uint16_t ml = bos_be16 (stream + off);
       off += 2;
       if (ml < 12 || off + ml > len) return -1;
       if (bda_collect_xfr_msg_answers (stream + off, ml, out, out_max, &n) < 0)
@@ -11619,11 +11593,11 @@ bda_soa_fields (struct bda_zone *z, uint32_t *serial, uint32_t *refresh,
           for (int names = 0; names < 2 && p < rl; names++)
             { while (p < rl && rd[p] != 0) p += rd[p] + 1; if (p < rl) p++; }
           if (p + 20 > rl) return -1;
-          if (serial)  *serial  = bd_rd32 (rd + p);
-          if (refresh) *refresh = bd_rd32 (rd + p + 4);
-          if (retry)   *retry   = bd_rd32 (rd + p + 8);
-          if (expire)  *expire  = bd_rd32 (rd + p + 12);
-          if (minimum) *minimum = bd_rd32 (rd + p + 16);
+          if (serial)  *serial  = bos_be32 (rd + p);
+          if (refresh) *refresh = bos_be32 (rd + p + 4);
+          if (retry)   *retry   = bos_be32 (rd + p + 8);
+          if (expire)  *expire  = bos_be32 (rd + p + 12);
+          if (minimum) *minimum = bos_be32 (rd + p + 16);
           return 0;
         }
     }
@@ -12091,16 +12065,16 @@ bd_dns64_synthesize (const unsigned char prefix[12],
     bda_norm (aaaa_owner); }
 
   /* Walk the A reply answer section. */
-  uint16_t qd = bd_rd16 (a_reply + 4), acount = bd_rd16 (a_reply + 6);
+  uint16_t qd = bos_be16 (a_reply + 4), acount = bos_be16 (a_reply + 6);
   size_t ro = 12;
   for (int i = 0; i < qd; i++) { if (bd_skip_name (a_reply, a_len, &ro) < 0) return -1; ro += 4; }
   for (int i = 0; i < acount; i++) {
     if (bd_skip_name (a_reply, a_len, &ro) < 0) break;
     if (ro + 10 > a_len) break;
-    uint16_t typ = bd_rd16 (a_reply + ro); ro += 2;
+    uint16_t typ = bos_be16 (a_reply + ro); ro += 2;
     ro += 2;                                          /* class */
-    uint32_t ttl = bd_rd32 (a_reply + ro); ro += 4;
-    uint16_t rdl = bd_rd16 (a_reply + ro); ro += 2;
+    uint32_t ttl = bos_be32 (a_reply + ro); ro += 4;
+    uint16_t rdl = bos_be16 (a_reply + ro); ro += 2;
     if (ro + rdl > a_len) break;
     if (typ == BDA_A && rdl == 4) {
       const unsigned char *ip = a_reply + ro;
@@ -12148,7 +12122,7 @@ bdr_dns64_hook (struct bdr_ctx *c, const unsigned char *qbuf, size_t qn,
   (void) qtype;
   /* Build an A query reusing the original transaction ID. */
   unsigned char aq[BDR_MSG_MAX];
-  uint16_t id = bd_rd16 (qbuf);
+  uint16_t id = bos_be16 (qbuf);
   int aqlen = bd_build_query (id, qname, BDA_A, validate, aq, sizeof aq);
   if (aqlen < 0) return -1;
   unsigned char areply[BDR_MSG_MAX]; int al = -1;
@@ -12157,7 +12131,7 @@ bdr_dns64_hook (struct bdr_ctx *c, const unsigned char *qbuf, size_t qn,
   if (al <= 0 && c->recurse && c->nroots > 0)
     al = bdr_recurse (qname, BDA_A, c->roots, c->nroots, c->timeout_ms, validate, areply, sizeof areply);
   if (al <= 12) return -1;
-  if ((areply[3] & 0x0f) != 0 || bd_rd16 (areply + 6) == 0) return -1;  /* no A data */
+  if ((areply[3] & 0x0f) != 0 || bos_be16 (areply + 6) == 0) return -1;  /* no A data */
   if (validate) {
     unsigned char verified[8192]; int verified_len = 0; uint32_t ttl_bound;
     int rc = bd_chain_validate (qname, BDA_A, c->roots[0], c->timeout_ms, 1, 0,
@@ -12215,10 +12189,10 @@ bd_update_parse_rr (const unsigned char *msg, size_t msg_len, size_t *off,
   char name[256];
   if (bd_decode_name (msg, msg_len, off, name, sizeof name, 0) < 0) return -1;
   if (*off + 10 > msg_len) return -1;
-  uint16_t typ = bd_rd16 (msg + *off); *off += 2;
-  uint16_t cls = bd_rd16 (msg + *off); *off += 2;
-  uint32_t ttl = bd_rd32 (msg + *off); *off += 4;
-  uint16_t rdlen = bd_rd16 (msg + *off); *off += 2;
+  uint16_t typ = bos_be16 (msg + *off); *off += 2;
+  uint16_t cls = bos_be16 (msg + *off); *off += 2;
+  uint32_t ttl = bos_be32 (msg + *off); *off += 4;
+  uint16_t rdlen = bos_be16 (msg + *off); *off += 2;
   if (*off + rdlen > msg_len || rdlen > sizeof rr->rdata) return -1;
   memset (rr, 0, sizeof *rr);
   if (bd_canon_owner (name, rr->owner, sizeof rr->owner) < 0) return -1;
@@ -12237,15 +12211,15 @@ bd_update_parse (const unsigned char *msg, size_t msg_len,
   if (msg_len < 12) return -1;
   memset (u, 0, sizeof *u);
   if (((msg[2] >> 3) & 0x0f) != 5) return -1;
-  uint16_t qd = bd_rd16 (msg + 4), an = bd_rd16 (msg + 6);
-  uint16_t ns = bd_rd16 (msg + 8), ar = bd_rd16 (msg + 10);
+  uint16_t qd = bos_be16 (msg + 4), an = bos_be16 (msg + 6);
+  uint16_t ns = bos_be16 (msg + 8), ar = bos_be16 (msg + 10);
   if (qd != 1 || an > 32 || ns > 64) return -1;
   size_t off = 12;
   if (bd_decode_name (msg, msg_len, &off, u->zone, sizeof u->zone, 0) < 0)
     return -1;
   if (off + 4 > msg_len) return -1;
-  u->ztype = bd_rd16 (msg + off); off += 2;
-  u->zclass = bd_rd16 (msg + off); off += 2;
+  u->ztype = bos_be16 (msg + off); off += 2;
+  u->zclass = bos_be16 (msg + off); off += 2;
   bda_norm (u->zone);
   for (int i = 0; i < an; i++)
     if (bd_update_parse_rr (msg, msg_len, &off, &u->pre[u->npre++]) < 0)
@@ -12332,7 +12306,7 @@ bda_bump_soa_serial (struct bda_zone *z)
     for (int names = 0; names < 2 && p < rl; names++)
       { while (p < rl && rd[p] != 0) p += rd[p] + 1; if (p < rl) p++; }
     if (p + 4 > rl) return -1;
-    uint32_t s = bd_rd32 (rd + p) + 1;
+    uint32_t s = bos_be32 (rd + p) + 1;
     rd[p] = (unsigned char) (s >> 24);
     rd[p + 1] = (unsigned char) (s >> 16);
     rd[p + 2] = (unsigned char) (s >> 8);
@@ -13368,7 +13342,7 @@ bda_h2_handle (struct bda_conn *c, struct bda_zone *zones, int nz,
       if (sid || ((flags & 1) && plen) || (!(flags & 1) && plen % 6)) return -1;
       if (!(flags & 1)) {
         for (size_t i = 0; i < plen; i += 6) {
-          uint16_t id = bd_rd16 (payload + i); uint32_t val = bd_rd32 (payload + i + 2);
+          uint16_t id = bos_be16 (payload + i); uint32_t val = bos_be32 (payload + i + 2);
           if (id == 2 && val > 1) return -1;
           if (id == 4) {
             if (val > 0x7fffffffU) return -1;
@@ -13391,7 +13365,7 @@ bda_h2_handle (struct bda_conn *c, struct bda_zone *zones, int nz,
       return 0;
     } else if (type == 8) {                           /* WINDOW_UPDATE */
       if (plen != 4) return -1;
-      uint32_t inc = bd_rd32 (payload) & 0x7fffffffU;
+      uint32_t inc = bos_be32 (payload) & 0x7fffffffU;
       if (!inc) return -1;
       if (!sid) { connection_window += inc; if (connection_window > 0x7fffffffLL) return -1; }
       else if (slot >= 0) { streams[slot].send_window += inc; if (streams[slot].send_window > 0x7fffffffLL) return -1; }
@@ -13773,17 +13747,17 @@ bda_doq_recv_stream_data_cb (ngtcp2_conn *conn, uint32_t flags,
     return NGTCP2_ERR_CALLBACK_FAILURE;
   memcpy (s->req + s->req_len, data, datalen);
   s->req_len += datalen;
-  if (s->req_len >= 2 && (bd_rd16 (s->req) < 12 ||
-                          bd_rd16 (s->req) > BDA_DOQ_MAX_WIRE ||
-                          s->req_len > (size_t) bd_rd16 (s->req) + 2))
+  if (s->req_len >= 2 && (bos_be16 (s->req) < 12 ||
+                          bos_be16 (s->req) > BDA_DOQ_MAX_WIRE ||
+                          s->req_len > (size_t) bos_be16 (s->req) + 2))
     return NGTCP2_ERR_CALLBACK_FAILURE;
   ngtcp2_conn_extend_max_stream_offset (c->conn, stream_id, (uint64_t) datalen);
   ngtcp2_conn_extend_max_offset (c->conn, (uint64_t) datalen);
   if (flags & NGTCP2_STREAM_DATA_FLAG_FIN)
     {
-      if (s->req_len < 14 || s->req_len != (size_t) bd_rd16 (s->req) + 2 ||
-          bd_rd16 (s->req + 2) != 0 || (s->req[4] & 0xf8) != 0 ||
-          bd_rd16 (s->req + 6) != 1)
+      if (s->req_len < 14 || s->req_len != (size_t) bos_be16 (s->req) + 2 ||
+          bos_be16 (s->req + 2) != 0 || (s->req[4] & 0xf8) != 0 ||
+          bos_be16 (s->req + 6) != 1)
         return NGTCP2_ERR_CALLBACK_FAILURE;
       int rl = bda_answer_wire (c->srv->zones, c->srv->nz, s->req + 2, s->req_len - 2,
                                 s->resp + 2, sizeof s->resp - 2, &c->policy_peer);
@@ -14240,7 +14214,7 @@ bda_fprint_rdata (FILE *f, const bd_rr_t *r)
     case BD_T_MX:
       {
         if (r->rdata_len < 3) return -1;
-        if (fprintf (f, "%u ", (unsigned) bd_rd16 (r->rdata)) < 0)
+        if (fprintf (f, "%u ", (unsigned) bos_be16 (r->rdata)) < 0)
           return -1;
         size_t off = 2;
         if (bda_fprint_decoded_name (f, r->rdata, r->rdata_len, &off) < 0)
@@ -14256,17 +14230,17 @@ bda_fprint_rdata (FILE *f, const bd_rr_t *r)
           return -1;
         if (off + 20 != r->rdata_len) return -1;
         return fprintf (f, " %u %u %u %u %u",
-                        bd_rd32 (r->rdata + off),
-                        bd_rd32 (r->rdata + off + 4),
-                        bd_rd32 (r->rdata + off + 8),
-                        bd_rd32 (r->rdata + off + 12),
-                        bd_rd32 (r->rdata + off + 16)) < 0 ? -1 : 0;
+                        bos_be32 (r->rdata + off),
+                        bos_be32 (r->rdata + off + 4),
+                        bos_be32 (r->rdata + off + 8),
+                        bos_be32 (r->rdata + off + 12),
+                        bos_be32 (r->rdata + off + 16)) < 0 ? -1 : 0;
       }
     case BD_T_DNSKEY:
       {
         if (r->rdata_len < 4) return -1;
         if (fprintf (f, "%u %u %u ",
-                     (unsigned) bd_rd16 (r->rdata),
+                     (unsigned) bos_be16 (r->rdata),
                      (unsigned) r->rdata[2],
                      (unsigned) r->rdata[3]) < 0)
           return -1;
@@ -15110,7 +15084,7 @@ bda_slave_read_xfr (int fd, unsigned char *stream, size_t stream_sz, size_t *str
     {
       unsigned char lb[2];
       if (bda_readn (fd, lb, 2) < 0) break;
-      uint16_t ml = bd_rd16 (lb);
+      uint16_t ml = bos_be16 (lb);
       if (ml < 12 || off + 2 + ml > stream_sz) { free (rrs); return -1; }
       stream[off++] = lb[0]; stream[off++] = lb[1];
       if (bda_readn (fd, stream + off, ml) < 0) { free (rrs); return -1; }
@@ -15132,7 +15106,7 @@ bda_slave_count_xfr_frames (const unsigned char *stream, size_t stream_len)
   int n = 0;
   while (off + 2 <= stream_len)
     {
-      uint16_t ml = bd_rd16 (stream + off);
+      uint16_t ml = bos_be16 (stream + off);
       off += 2;
       if (ml < 12 || off + ml > stream_len) return -1;
       off += ml;
@@ -15153,7 +15127,7 @@ bda_slave_verify_xfr_next (unsigned char *msg, size_t *msg_len,
   bd_tsig_rr_t rr;
   int fr = bd_tsig_find (msg, *msg_len, &rr);
   if (fr != BD_TSIG_OK) return fr;
-  if (rr.orig_id != bd_rd16 (msg) || rr.error != 0 || rr.other_len != 0)
+  if (rr.orig_id != bos_be16 (msg) || rr.error != 0 || rr.other_len != 0)
     return BD_TSIG_NOTAUTH;
   if (strcasecmp (rr.algname, "hmac-sha256") != 0 &&
       strcasecmp (rr.algname, "hmac-sha256.") != 0) return BD_TSIG_BADKEY;
@@ -15162,10 +15136,10 @@ bda_slave_verify_xfr_next (unsigned char *msg, size_t *msg_len,
   uint64_t delta = now > rr.time_signed ? now - rr.time_signed : rr.time_signed - now;
   if (delta > rr.fudge) return BD_TSIG_BADTIME;
   if (rr.rr_start > *msg_len || *msg_len < 12 || prior_len == 0 ||
-      prior_len > BD_TSIG_MAC_MAX || bd_rd16 (msg + 10) == 0)
+      prior_len > BD_TSIG_MAC_MAX || bos_be16 (msg + 10) == 0)
     return BD_TSIG_FORMERR;
   unsigned char save10 = msg[10], save11 = msg[11];
-  bd_tsig_wr16 (msg + 10, (uint16_t) (bd_rd16 (msg + 10) - 1));
+  bos_put_be16 (msg + 10, (uint16_t) (bos_be16 (msg + 10) - 1));
   unsigned char input[70000], want[BD_TSIG_MAC_MAX];
   size_t n = 0, want_len = 0;
   int bad = bd_tsig_append_u16 (input, sizeof input, &n, (uint16_t) prior_len) < 0 ||
@@ -15210,7 +15184,7 @@ bda_slave_verify_xfr_chain (const unsigned char *stream, size_t stream_len,
 
   while (off + 2 <= stream_len)
     {
-      uint16_t ml = bd_rd16 (stream + off);
+      uint16_t ml = bos_be16 (stream + off);
       off += 2;
       if (ml < 12 || off + ml > stream_len)
         { free (frame); return -BD_TSIG_FORMERR; }
@@ -15397,7 +15371,7 @@ bda_soa_rdata_serial (const unsigned char *rd, size_t rl, uint32_t *serial_out)
   for (int names = 0; names < 2 && p < rl; names++)
     { while (p < rl && rd[p] != 0) p += rd[p] + 1; if (p < rl) p++; }
   if (p + 20 > rl) return -1;
-  *serial_out = bd_rd32 (rd + p);
+  *serial_out = bos_be32 (rd + p);
   return 0;
 }
 
@@ -15438,7 +15412,7 @@ bda_primary_soa_serial (const struct bda_slave *s, const struct bda_primary *p,
   close (fd);
   if (rn < 12) return -1;
   size_t rlen = (size_t) rn;
-  if (bd_rd16 (reply) != id || (reply[3] & 0x0f) != 0) return -1;
+  if (bos_be16 (reply) != id || (reply[3] & 0x0f) != 0) return -1;
 
   if (key)
     {
@@ -17138,7 +17112,7 @@ bd_tsig_tamper_framed_msg (unsigned char *stream, size_t stream_len, int msgno)
   int cur = 0;
   while (off + 2 <= stream_len)
     {
-      uint16_t ml = bd_rd16 (stream + off);
+      uint16_t ml = bos_be16 (stream + off);
       off += 2;
       if (ml < 12 || off + ml > stream_len) return -1;
       cur++;
@@ -17602,7 +17576,7 @@ bda_doq_handle_stream (struct bda_zone *zones, int nz, const char *alpn,
   if (payload_len == 0) return BDA_DOQ_STREAM_ZERO_LENGTH;
   if (payload_len > BDA_DOQ_MAX_WIRE) return BDA_DOQ_STREAM_OVERSIZE;
   if (payload_len < 12) return BDA_DOQ_STREAM_MALFORMED;
-  if ((payload[2] & 0xf8) != 0 || bd_rd16 (payload + 4) != 1)
+  if ((payload[2] & 0xf8) != 0 || bos_be16 (payload + 4) != 1)
     return BDA_DOQ_STREAM_MALFORMED;
 
   int rl = bda_answer_wire (zones, nz, payload, payload_len, resp, resp_sz, NULL);
@@ -17721,7 +17695,7 @@ bd_doq_stream_cmd (WORD_LIST *args)
       printf ("status=200\nerror=none\n");
       printf ("response_len=%zu\n", resp_len);
       printf ("rcode=%u\n", resp_len >= 4 ? (unsigned) (resp[3] & 0x0f) : 0U);
-      printf ("ancount=%u\n", resp_len >= 8 ? (unsigned) bd_rd16 (resp + 6) : 0U);
+      printf ("ancount=%u\n", resp_len >= 8 ? (unsigned) bos_be16 (resp + 6) : 0U);
       printf ("response_hex=");
       bd_hex (resp, resp_len);
       putchar ('\n');
@@ -18148,7 +18122,7 @@ bd_doq_query_cmd (WORD_LIST *args)
       printf ("status=200\nerror=none\n");
       printf ("response_len=%zu\n", resp_len);
       printf ("rcode=%u\n", resp_len >= 4 ? (unsigned) (resp[3] & 0x0f) : 0U);
-      printf ("ancount=%u\n", resp_len >= 8 ? (unsigned) bd_rd16 (resp + 6) : 0U);
+      printf ("ancount=%u\n", resp_len >= 8 ? (unsigned) bos_be16 (resp + 6) : 0U);
       printf ("response_hex=");
       bd_hex (resp, resp_len);
       putchar ('\n');
@@ -18187,7 +18161,7 @@ bd_dot_accept_frame_cmd (WORD_LIST *args)
   if (out_len < 2)
     { puts ("status=400"); return EXECUTION_SUCCESS; }
 
-  uint16_t msg_len = bd_rd16 (out);
+  uint16_t msg_len = bos_be16 (out);
   if ((size_t) msg_len + 2 != out_len)
     { puts ("status=400"); return EXECUTION_SUCCESS; }
 

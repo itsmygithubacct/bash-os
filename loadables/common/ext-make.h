@@ -10,6 +10,7 @@
 #define BASH_OS_EXT_MAKE_H
 
 #include "ext-fs.h"
+#include "byte-order.h"
 
 /* Bits for very many clusters: parts without any take no memory. */
 enum { XW_PART = 4096 };                /* bytes */
@@ -756,23 +757,21 @@ xw_dir_csum (const struct xf *x, uint32_t number, const unsigned char *inode, un
 
 /* ---- the journal ---- */
 
-static void xw_pb32 (unsigned char *p, uint32_t v) { p[0] = (unsigned char) (v >> 24); p[1] = (unsigned char) (v >> 16); p[2] = (unsigned char) (v >> 8); p[3] = (unsigned char) v; }
-
 /* The first block of a journal of COUNT blocks, FAST of them for fast commits. */
 static unsigned char *
 xw_journal_head (const struct xf *x, uint32_t count, uint32_t fast, int device)
 {
     unsigned char *block = xf_alloc (x->bs);
 
-    xw_pb32 (block, 0xC03B3998);
-    xw_pb32 (block + 4, 4);
-    xw_pb32 (block + 12, x->bs);
-    xw_pb32 (block + 16, count);
-    xw_pb32 (block + 20, 1);
-    xw_pb32 (block + 24, 1);
-    xw_pb32 (block + 64, device ? 0 : 1);
+    bos_put_be32 (block, 0xC03B3998);
+    bos_put_be32 (block + 4, 4);
+    bos_put_be32 (block + 12, x->bs);
+    bos_put_be32 (block + 16, count);
+    bos_put_be32 (block + 20, 1);
+    bos_put_be32 (block + 24, 1);
+    bos_put_be32 (block + 64, device ? 0 : 1);
     if (fast)
-        xw_pb32 (block + 84, fast);
+        bos_put_be32 (block + 84, fast);
     memcpy (block + 48, x->sb + SB_UUID, 16);
     return block;
 }

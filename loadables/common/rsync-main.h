@@ -19,7 +19,7 @@ static int rs_text_inc;                 /* what is said about the list */
 static void
 rs_message (int kind, char *text, size_t n)
 {
-    int32_t v = n >= 4 ? (int32_t) rs_get32 (text) : 0;
+    int32_t v = n >= 4 ? (int32_t) bos_le32 (text) : 0;
     int half = rs_role == ROLE_RECEIVER && rs_receiver_pid == 0;
     switch (kind) {
         case M_ERROR_XFER: case M_INFO: case M_ERROR: case M_WARNING:

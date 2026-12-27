@@ -58,6 +58,20 @@ All notable changes to bash-os are recorded here. Versions follow
   several names only once. A link that leads nowhere is no page.
 - `man --regex` and `man --wildcard` look in the databases of `mandb` as well,
   and know `--names-only`.
+- With standard output closed and standard input open for reading and
+  writing, as in `od <> FILE >&-`, some commands wrote their output into that
+  file. `od`, `tail`, `colrm`, `numfmt`, `md5sum -c` and others that read
+  standard input now report the write error, as Debian's do.
+- The commands that `split --filter` and the `e` command of `sed` start no
+  longer get an extra open file.
+- `ssh sftp` gives back the memory for the attributes of the remote file after
+  a `put`.
+
+### Changed
+
+- Reading standard input, the text of UUIDs and file modes, numbers in either
+  byte order and the names of signals are each written once in
+  `loadables/common`, and no longer in up to 24 commands.
 
 ## 0.1.12 — 2026-12-27
 

@@ -60,6 +60,7 @@
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 #include "argv-permute.h"
+#include "own-stdin.h"
 
 /* POSIX cksum CRC-32 table (non-reflected, polynomial 0x04C11DB7). */
 /* bck_table[N][B]: what the byte B adds to the CRC with N bytes after it. */
@@ -641,7 +642,7 @@ bck_verify (const char *file, const struct bck_check *o)
         BCK_ALG_BLAKE2B, BCK_ALG_SM3
     };
     int from_stdin = !strcmp (file, "-");
-    FILE *f = from_stdin ? fdopen (dup (STDIN_FILENO), "r") : fopen (file, "r");
+    FILE *f = from_stdin ? bos_own_stdin () : fopen (file, "r");
     if (!f) { builtin_error ("%s: %s", bck_file_label (file), strerror (errno)); return 1; }
     char *line = NULL;
     size_t cap = 0, number = 0, valid = 0, matched = 0, bad = 0, mismatched = 0, unreadable = 0;

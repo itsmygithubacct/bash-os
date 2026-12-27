@@ -40,6 +40,8 @@
 #include "shim-prog-name.h"
 #include "table-filter.h"
 #include "text-table.h"
+#include "uuid-text.h"
+#include "byte-order.h"
 
 #define BLB_NAME_MAX    256
 #define BLB_LABEL_MAX   256
@@ -259,28 +261,6 @@ blb_classify (blb_dev *d)
         *p = (char) tolower ((unsigned char) *p);
 }
 
-static uint16_t
-blb_le16 (const unsigned char *p)
-{
-    return (uint16_t) p[0] | ((uint16_t) p[1] << 8);
-}
-
-static uint32_t
-blb_le32 (const unsigned char *p)
-{
-    return (uint32_t) p[0]
-         | ((uint32_t) p[1] << 8)
-         | ((uint32_t) p[2] << 16)
-         | ((uint32_t) p[3] << 24);
-}
-
-static uint64_t
-blb_le64 (const unsigned char *p)
-{
-    return (uint64_t) blb_le32 (p)
-         | ((uint64_t) blb_le32 (p + 4) << 32);
-}
-
 static void
 blb_trim (char *s)
 {
@@ -301,24 +281,6 @@ blb_copy_fixed (char *dst, size_t dstlen, const unsigned char *src, size_t n)
     }
     dst[i] = '\0';
     blb_trim (dst);
-}
-
-static void
-blb_uuid_be (char *out, const unsigned char *u)
-{
-    snprintf (out, BLB_UUID_MAX,
-              "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-              u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7],
-              u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
-}
-
-static void
-blb_uuid_gpt (char *out, const unsigned char *u)
-{
-    snprintf (out, BLB_UUID_MAX,
-              "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-              u[3], u[2], u[1], u[0], u[5], u[4], u[7], u[6],
-              u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
 }
 
 static void
@@ -398,38 +360,38 @@ blb_probe_super (const char *name, blb_dev *d)
     if (n <= 0)
         return;
 
-    if ((size_t) n >= 1024 + 0x100 && blb_le16 (buf + 1024 + 0x38) == 0xef53) {
+    if ((size_t) n >= 1024 + 0x100 && bos_le16 (buf + 1024 + 0x38) == 0xef53) {
         const unsigned char *sb = buf + 1024;
-        uint32_t compat = blb_le32 (sb + 0x5c);
-        uint32_t incompat = blb_le32 (sb + 0x60);
-        uint32_t ro_compat = blb_le32 (sb + 0x64);
+        uint32_t compat = bos_le32 (sb + 0x5c);
+        uint32_t incompat = bos_le32 (sb + 0x60);
+        uint32_t ro_compat = bos_le32 (sb + 0x64);
         /* Journal-free ext4 still has features unsupported by ext3. */
         const char *t = (incompat & 0x8) ? "jbd" :
             ((incompat & ~0x16u) || (ro_compat & ~0x7u)) ? "ext4" :
             (compat & 0x4) ? "ext3" : "ext2";
         snprintf (d->fstype, sizeof d->fstype, "%s", t);
         snprintf (d->fsver, sizeof d->fsver, "1.0");
-        blb_uuid_be (d->uuid, sb + 0x68);
+        bos_uuid_text (d->uuid, sb + 0x68);
         blb_copy_fixed (d->label, sizeof d->label, sb + 0x78, 16);
         return;
     }
     if ((size_t) n >= 128 && memcmp (buf, "XFSB", 4) == 0) {
         snprintf (d->fstype, sizeof d->fstype, "xfs");
-        blb_uuid_be (d->uuid, buf + 32);
+        bos_uuid_text (d->uuid, buf + 32);
         blb_copy_fixed (d->label, sizeof d->label, buf + 108, 12);
         return;
     }
     if ((size_t) n >= 65536 + 72 && memcmp (buf + 65536 + 64, "_BHRfS_M", 8) == 0) {
         snprintf (d->fstype, sizeof d->fstype, "btrfs");
-        blb_uuid_be (d->uuid, buf + 65536 + 32);
+        bos_uuid_text (d->uuid, buf + 65536 + 32);
         if ((size_t) n >= 65536 + 0x300)
             blb_copy_fixed (d->label, sizeof d->label, buf + 65536 + 299, 256);
         return;
     }
-    if ((size_t) n >= 1024 + 512 && blb_le32 (buf + 1024) == 0xF2F52010u) {
+    if ((size_t) n >= 1024 + 512 && bos_le32 (buf + 1024) == 0xF2F52010u) {
         const unsigned char *sb = buf + 1024;
         snprintf (d->fstype, sizeof d->fstype, "f2fs");
-        blb_uuid_be (d->uuid, sb + 108);
+        bos_uuid_text (d->uuid, sb + 108);
         size_t li = 0;
         for (int i = 0; i < 64 && li + 1 < sizeof d->label; i++) {
             unsigned char lo = sb[124 + i * 2];
@@ -455,8 +417,8 @@ blb_probe_super (const char *name, blb_dev *d)
         return;
     }
     if ((size_t) n >= 512 && buf[510] == 0x55 && buf[511] == 0xaa) {
-        uint16_t bytes_per_sector = blb_le16 (buf + 11);
-        uint16_t reserved = blb_le16 (buf + 14);
+        uint16_t bytes_per_sector = bos_le16 (buf + 11);
+        uint16_t reserved = bos_le16 (buf + 14);
         if ((bytes_per_sector == 512 || bytes_per_sector == 1024
              || bytes_per_sector == 2048 || bytes_per_sector == 4096)
             && reserved != 0
@@ -486,7 +448,7 @@ blb_probe_super (const char *name, blb_dev *d)
             || memcmp (buf + off - 10, "SWAP-SPACE", 10) == 0) {
             snprintf (d->fstype, sizeof d->fstype, "swap");
             if ((size_t) n >= 1052 + 16) {
-                blb_uuid_be (d->uuid, buf + 1036);
+                bos_uuid_text (d->uuid, buf + 1036);
                 blb_copy_fixed (d->label, sizeof d->label, buf + 1052, 16);
             }
             return;
@@ -523,9 +485,9 @@ blb_probe_part_gpt (blb_dev *d)
         return;
     if (memcmp (buf + 512, "EFI PART", 8) != 0)
         return;
-    uint64_t ents_lba = blb_le64 (buf + 512 + 72);
-    uint32_t nents = blb_le32 (buf + 512 + 80);
-    uint32_t entsz = blb_le32 (buf + 512 + 84);
+    uint64_t ents_lba = bos_le64 (buf + 512 + 72);
+    uint32_t nents = bos_le32 (buf + 512 + 80);
+    uint32_t entsz = bos_le32 (buf + 512 + 84);
     if (ents_lba == 0 || nents == 0 || entsz < 56 || entsz > 4096)
         return;
     if ((uint32_t) partno > nents)
@@ -536,7 +498,7 @@ blb_probe_part_gpt (blb_dev *d)
     const unsigned char *e = buf + off64;
     if (blb_guid_zero (e) || blb_guid_zero (e + 16))
         return;
-    blb_uuid_gpt (d->partuuid, e + 16);
+    bos_guid_text (d->partuuid, e + 16);
     if (entsz > 56)
         blb_copy_utf16le_ascii (d->partlabel, sizeof d->partlabel, e + 56, entsz - 56);
 }

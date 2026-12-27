@@ -1290,7 +1290,7 @@ ok_mask (const struct od_digest *d, const uint8_t *seed, size_t n_seed, uint8_t 
     uint8_t sum[64], number[4];
     for (uint32_t i = 0; n; i++) {
         struct od_ctx c;
-        od_put_be32 (number, i);
+        bos_put_be32 (number, i);
         od_init (&c, d);
         od_update (&c, seed, n_seed);
         od_update (&c, number, 4);

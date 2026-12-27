@@ -43,6 +43,7 @@
 #include "utility-signal.h"
 #include "shim-prog-name.h"
 #include "closed-stdout.h"
+#include "own-stdin.h"
 
 /* Print-unit kinds: one conversion (or plain text) inside a format unit. */
 enum { PR_TEXT, PR_ADDR, PR_CHAR, PR_INT, PR_UINT, PR_DBL, PR_STR,
@@ -615,19 +616,12 @@ typedef struct {
     int rc, opened;            /* opened: some input was there */
 } hd_in;
 
-/* Own stdin's stdio state for this invocation. Bash's persistent stdin FILE
-   keeps EOF across redirections. Repeated '-' operands share this stream.
-   Never fclose stdin. */
+/* Repeated '-' operands share this stream. */
 static FILE *
 hd_open_stdin (void)
 {
-    int fd = dup (STDIN_FILENO);
-    FILE *in = fd < 0 ? NULL : fdopen (fd, "rb");
-    if (!in) {
-        int error = errno;
-        if (fd >= 0) close (fd);
-        builtin_error ("%s: %s", bos_shim_prog_name ("hexdump"), strerror (error));
-    }
+    FILE *in = bos_own_stdin ();
+    if (!in) builtin_error ("%s: %s", bos_shim_prog_name ("hexdump"), strerror (errno));
     return in;
 }
 

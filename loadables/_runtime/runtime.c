@@ -12,9 +12,12 @@
 #include "name-error.h"
 #include "shim-prog-name.h"
 #include "command-run.h"
+#include "file-mode-string.h"
 #include "child-wait.h"
 #include "finish-output.h"
+#include "own-stdin.h"
 #include "run-apart.h"
 #include "text-table.h"
 #include "utility-signal.h"
+#include "uuid-text.h"
 #endif

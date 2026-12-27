@@ -71,6 +71,8 @@
 #include "loadables.h"
 #include "shim-prog-name.h"
 #include "utility-signal.h"
+#include "own-stdin.h"
+#include "uuid-text.h"
 
 #define BF_PROBE_LEN 512
 #define BF_BYTES_MAX (7 * 1024 * 1024)   /* libmagic's default bytes_max */
@@ -990,11 +992,9 @@ bf_classify (const unsigned char *probe, size_t n, int looks_text)
                              "GPT data structure (nonstandard: at LBA 0), version %u.%u, disk size: %llu sectors (sector size unknown)",
                              (unsigned) (rev >> 16), (unsigned) (rev & 0xffff), alt + 1);
         if (n >= 72 && used > 0 && (size_t) used < sizeof gpt_buf) {
-            const unsigned char *g = probe + 56;
-            snprintf (gpt_buf + used, sizeof gpt_buf - (size_t) used,
-                      ", GUID: %02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-                      g[3], g[2], g[1], g[0], g[5], g[4], g[7], g[6],
-                      g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]);
+            char guid[BOS_UUID_TEXT];
+            bos_guid_text (guid, probe + 56);
+            snprintf (gpt_buf + used, sizeof gpt_buf - (size_t) used, ", GUID: %s", guid);
         }
         return gpt_buf;
     }
@@ -4247,7 +4247,7 @@ bf_namefile (const char *namefile, unsigned char *buf, int brief, int out,
              int error_mode, int deref, int special, magic_t magic)
 {
     int from_stdin = strcmp (namefile, "-") == 0;
-    FILE *f = from_stdin ? fdopen (dup (STDIN_FILENO), "r") : fopen (namefile, "r");
+    FILE *f = from_stdin ? bos_own_stdin () : fopen (namefile, "r");
     if (!f) {
         builtin_error ("Cannot open `%s' (%s)", namefile, strerror (errno));
         return -1;

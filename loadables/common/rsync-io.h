@@ -5,6 +5,7 @@
 #define BASHOS_RSYNC_IO_H
 
 #include "rsync-base.h"
+#include "byte-order.h"
 
 #define RS_OUT_MAX 65536                /* data held back before it is sent */
 #define RS_IN_MAX (1024 * 1024)         /* data taken in while a write waits */
@@ -221,24 +222,10 @@ rs_protocol_error (const char *what)
 static time_t rs_last_io;
 
 static void
-rs_put32 (unsigned char *b, uint32_t v)
-{
-    b[0] = (unsigned char) v; b[1] = (unsigned char) (v >> 8);
-    b[2] = (unsigned char) (v >> 16); b[3] = (unsigned char) (v >> 24);
-}
-
-static uint32_t
-rs_get32 (const void *p)
-{
-    const unsigned char *b = p;
-    return b[0] | (uint32_t) b[1] << 8 | (uint32_t) b[2] << 16 | (uint32_t) b[3] << 24;
-}
-
-static void
 rs_frame (int kind, const void *p, size_t n)
 {
     unsigned char h[4];
-    rs_put32 (h, (uint32_t) n | (uint32_t) (kind + 7) << 24);
+    bos_put_le32 (h, (uint32_t) n | (uint32_t) (kind + 7) << 24);
     rs_add (&io.wire, h, 4);
     rs_add (&io.wire, p, n);
     io.sent += 4 + n;
@@ -442,7 +429,7 @@ rs_next_frame (void)
 {
     unsigned char h[4];
     rs_raw (h, 4);
-    uint32_t v = rs_get32 (h);
+    uint32_t v = bos_le32 (h);
     size_t n = v & 0xffffff;
     int kind = (int) (v >> 24) - 7;
     if (kind == M_DATA) {
@@ -521,10 +508,10 @@ rs_write (const void *p, size_t n)
 /* ----- numbers ----- */
 
 static void rs_w8 (int v) { unsigned char c = (unsigned char) v; rs_write (&c, 1); }
-static void rs_w32 (uint32_t v) { unsigned char b[4]; rs_put32 (b, v); rs_write (b, 4); }
+static void rs_w32 (uint32_t v) { unsigned char b[4]; bos_put_le32 (b, v); rs_write (b, 4); }
 static void rs_w16 (int v) { unsigned char b[2] = { (unsigned char) v, (unsigned char) (v >> 8) }; rs_write (b, 2); }
 static int rs_r8 (void) { unsigned char c; rs_read (&c, 1); return c; }
-static uint32_t rs_r32 (void) { unsigned char b[4]; rs_read (b, 4); return rs_get32 (b); }
+static uint32_t rs_r32 (void) { unsigned char b[4]; rs_read (b, 4); return bos_le32 (b); }
 static int rs_r16 (void) { unsigned char b[2]; rs_read (b, 2); return b[0] | b[1] << 8; }
 
 /* A number of at least MIN and at most MAX bytes. The first byte holds the

@@ -499,7 +499,7 @@ rs_send_files (void)
                 rs_fail (M_ERROR_XFER, "send_files failed to open", path);
             }
             free (path);
-            rs_put32 (b, (uint32_t) i.ndx);
+            bos_put_le32 (b, (uint32_t) i.ndx);
             rs_frame (M_NO_SEND, b, 4);
             rs_dealt = was;
             continue;

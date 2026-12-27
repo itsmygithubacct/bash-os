@@ -36,6 +36,7 @@
 #include "_lz4_lz4hc.h"
 #define LZ4F_STATIC_LINKING_ONLY
 #include "_lz4_lz4frame.h"
+#include "byte-order.h"
 
 #define LZ_CHUNK (4u << 20)
 #define LZ_MAGIC 0x184D2204u
@@ -575,12 +576,6 @@ lf_verbose (const char *fmt, ...)
   va_end (ap);
 }
 
-static uint32_t
-le32 (const unsigned char *b)
-{
-  return (uint32_t) b[0] | (uint32_t) b[1] << 8 | (uint32_t) b[2] << 16 | (uint32_t) b[3] << 24;
-}
-
 static const char *
 lf_human (double v, char *buf, size_t n)
 {
@@ -614,7 +609,7 @@ lf_skip_blocks (int fd, int block_ck, int content_ck)
       uint32_t sz;
       if (read_full (fd, h, 4) != 4) return total;
       total += 4;
-      sz = le32 (h) & 0x7FFFFFFFu;
+      sz = bos_le32 (h) & 0x7FFFFFFFu;
       if (sz == 0)
         {
           if (content_ck)
@@ -642,7 +637,7 @@ lf_skip_legacy (int fd)
       uint32_t sz;
       if (r == 0) return total;
       if (r != 4) return LF_UNDECODABLE;
-      sz = le32 (h);
+      sz = bos_le32 (h);
       if (sz == LZ_LEGACY_MAGIC || sz == LZ_MAGIC || (sz & 0xFFFFFFF0u) == 0x184D2A50u)
         return lseek (fd, -4, SEEK_CUR) == (off_t) -1 ? LF_UNDECODABLE : total;
       total += 4 + (unsigned long long) sz;
@@ -683,7 +678,7 @@ list_one (const char *path, int idx, int count)
       ok = 0;
       if (r != 4) { close (fd); return lz_die (40, "Unrecognized header : Magic Number unreadable"); }
       memset (&fi, 0, sizeof fi);
-      m = le32 (hb);
+      m = bos_le32 (hb);
       if ((m & 0xFFFFFFF0u) == 0x184D2A50u)
         {
           unsigned char s[4];
@@ -692,7 +687,7 @@ list_one (const char *path, int idx, int count)
           if (last_type != LF_SKIP && frames) eq_type = 0;
           eq_block = 0; all_size = 0;
           if (read_full (fd, s, 4) != 4) { close (fd); return lz_die (42, "Stream error : skippable size unreadable"); }
-          sz = le32 (s);
+          sz = bos_le32 (s);
           if (lseek (fd, (off_t) sz, SEEK_CUR) == (off_t) -1) { close (fd); return lz_die (43, "Stream error : cannot skip skippable area"); }
           lf_verbose ("    %6llu %14s %5s %8s %20llu %20s %9s\n", frames + 1, lf_names[type], "-", "-",
                   (unsigned long long) sz + 8, "-", "-");

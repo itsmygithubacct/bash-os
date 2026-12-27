@@ -33,6 +33,7 @@
 
 #include "loadables.h"
 #include "gnu-longopt.h"
+#include "byte-order.h"
 
 #define ACL_USER_OBJ  0x01
 #define ACL_USER      0x02
@@ -41,9 +42,6 @@
 #define ACL_MASK      0x10
 #define ACL_OTHER     0x20
 #define ACL_UNDEFINED_ID  ((uint32_t) -1)
-
-static uint16_t rd16 (const unsigned char *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
-static uint32_t rd32 (const unsigned char *p) { return (uint32_t)(p[0] | (p[1]<<8) | (p[2]<<16) | ((uint32_t)p[3]<<24)); }
 
 static void
 perm_str (unsigned p, char out[4])
@@ -95,8 +93,8 @@ static void
 tab_perms (const unsigned char *entry, int mask, char ps[4])
 {
     if (!entry) { strcpy (ps, ""); return; }
-    unsigned tag = rd16 (entry);
-    perm_str (rd16 (entry + 2), ps);
+    unsigned tag = bos_le16 (entry);
+    perm_str (bos_le16 (entry + 2), ps);
     if (mask >= 0 && (tag == ACL_USER || tag == ACL_GROUP || tag == ACL_GROUP_OBJ))
         for (int i = 0; i < 3; i++)
             if (!(mask & (4 >> i))) ps[i] = toupper ((unsigned char) ps[i]);
@@ -112,7 +110,7 @@ show_table (const char *path, const struct stat *st, int selection)
     for (int i = 0; i < 2; i++) {
         if (!(selection & (1 << i))) continue;
         count[i] = getxattr (path, names[i], acl[i], sizeof acl[i]);
-        if (count[i] >= 8 && rd32 (acl[i]) != 2) count[i] = 0;
+        if (count[i] >= 8 && bos_le32 (acl[i]) != 2) count[i] = 0;
         if (!i && count[i] < 8) {
             static const unsigned char tags[] = {ACL_USER_OBJ, ACL_GROUP_OBJ, ACL_OTHER};
             memset (acl[i], 0, 28);
@@ -123,17 +121,17 @@ show_table (const char *path, const struct stat *st, int selection)
             count[i] = 28;
         }
         for (ssize_t j = 4; j + 8 <= count[i]; j += 8)
-            if (rd16 (acl[i] + j) == ACL_MASK) mask[i] = rd16 (acl[i] + j + 2);
+            if (bos_le16 (acl[i] + j) == ACL_MASK) mask[i] = bos_le16 (acl[i] + j + 2);
     }
     while (offset[0] + 8 <= count[0] || offset[1] + 8 <= count[1]) {
         const unsigned char *a = offset[0] + 8 <= count[0] ? acl[0] + offset[0] : NULL;
         const unsigned char *d = offset[1] + 8 <= count[1] ? acl[1] + offset[1] : NULL;
         if (a && d) {
-            if (rd16 (a) < rd16 (d) || (rd16 (a) == rd16 (d) && rd32 (a + 4) < rd32 (d + 4))) d = NULL;
-            else if (rd16 (a) != rd16 (d) || rd32 (a + 4) != rd32 (d + 4)) a = NULL;
+            if (bos_le16 (a) < bos_le16 (d) || (bos_le16 (a) == bos_le16 (d) && bos_le32 (a + 4) < bos_le32 (d + 4))) d = NULL;
+            else if (bos_le16 (a) != bos_le16 (d) || bos_le32 (a + 4) != bos_le32 (d + 4)) a = NULL;
         }
         const unsigned char *entry = a ? a : d;
-        unsigned tag = rd16 (entry), id = rd32 (entry + 4);
+        unsigned tag = bos_le16 (entry), id = bos_le32 (entry + 4);
         const char *label = "other", *who = "";
         char idbuf[32], access[4], def[4];
         if (tag == ACL_USER_OBJ || tag == ACL_USER) {
@@ -204,14 +202,14 @@ show_file (const char *path, int omit_header, int selection)
         unsigned char buf[8192];
         ssize_t n = getxattr (path, xname, buf, sizeof buf);
 
-        if (n >= 8 && rd32 (buf) == 2) {
+        if (n >= 8 && bos_le32 (buf) == 2) {
             shown_any = 1;
             int mask = -1;
             for (ssize_t off = 4; off + 8 <= n; off += 8)
-                if (rd16 (buf + off) == ACL_MASK) mask = rd16 (buf + off + 2);
+                if (bos_le16 (buf + off) == ACL_MASK) mask = bos_le16 (buf + off + 2);
             /* decode binary entries (8 bytes each after the 4-byte version) */
             for (ssize_t off = 4; off + 8 <= n; off += 8)
-                print_entry (rd16 (buf + off), rd16 (buf + off + 2), rd32 (buf + off + 4),
+                print_entry (bos_le16 (buf + off), bos_le16 (buf + off + 2), bos_le32 (buf + off + 4),
                              mask, want_default && selection == 3);
         } else if (!want_default) {
             shown_any = 1;

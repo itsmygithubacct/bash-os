@@ -34,6 +34,7 @@
 #include <dirent.h>
 
 #include "loadables.h"
+#include "byte-order.h"
 
 #define ACL_USER_OBJ  0x01
 #define ACL_USER      0x02
@@ -50,11 +51,6 @@ typedef struct { uint16_t tag; uint16_t perm; uint32_t id; } aclent;
 #define MAXENT 256
 static aclent ents[MAXENT];
 static int nent;
-
-static void wr16 (unsigned char *p, uint16_t v) { p[0]=v&0xff; p[1]=(v>>8)&0xff; }
-static void wr32 (unsigned char *p, uint32_t v) { p[0]=v&0xff; p[1]=(v>>8)&0xff; p[2]=(v>>16)&0xff; p[3]=(v>>24)&0xff; }
-static uint16_t rd16 (const unsigned char *p) { return (uint16_t)(p[0]|(p[1]<<8)); }
-static uint32_t rd32 (const unsigned char *p) { return (uint32_t)(p[0]|(p[1]<<8)|(p[2]<<16)|((uint32_t)p[3]<<24)); }
 
 static int add_or_replace (uint16_t tag, uint32_t id, uint16_t perm) {
     for (int i = 0; i < nent; i++)
@@ -82,10 +78,10 @@ static int load_current (const char *path) {
     nent = 0;
     unsigned char buf[8192];
     ssize_t n = getxattr (path, XACCESS, buf, sizeof buf);
-    if (n >= 8 && rd32 (buf) == 2) {
+    if (n >= 8 && bos_le32 (buf) == 2) {
         if ((n - 4) % 8 || (n - 4) / 8 > MAXENT) { errno = E2BIG; return -1; }
         for (ssize_t off = 4; off + 8 <= n; off += 8) {
-            ents[nent].tag = rd16 (buf+off); ents[nent].perm = rd16 (buf+off+2); ents[nent].id = rd32 (buf+off+4); nent++;
+            ents[nent].tag = bos_le16 (buf+off); ents[nent].perm = bos_le16 (buf+off+2); ents[nent].id = bos_le32 (buf+off+4); nent++;
         }
         return 0;
     }
@@ -215,10 +211,10 @@ static int encode_and_set (const char *path, const char *xname) {
             if (oj < oi || (oj == oi && ents[j].id < ents[i].id)) { aclent t = ents[i]; ents[i] = ents[j]; ents[j] = t; }
         }
     unsigned char buf[4 + MAXENT*8];
-    wr32 (buf, 2);
+    bos_put_le32 (buf, 2);
     int off = 4;
     for (int i = 0; i < nent; i++) {
-        wr16 (buf+off, ents[i].tag); wr16 (buf+off+2, ents[i].perm); wr32 (buf+off+4, ents[i].id); off += 8;
+        bos_put_le16 (buf+off, ents[i].tag); bos_put_le16 (buf+off+2, ents[i].perm); bos_put_le32 (buf+off+4, ents[i].id); off += 8;
     }
     if (setxattr (path, xname, buf, off, 0) < 0) {
         /* A minimal ACL is just the mode: GNU setfacl falls back to chmod
@@ -244,11 +240,11 @@ static int encode_and_set (const char *path, const char *xname) {
 static int load_default (const char *path) {
     unsigned char buf[8192];
     ssize_t n = getxattr (path, XDEFAULT, buf, sizeof buf);
-    if (n >= 8 && rd32 (buf) == 2) {
+    if (n >= 8 && bos_le32 (buf) == 2) {
         if ((n - 4) % 8 || (n - 4) / 8 > MAXENT) { errno = E2BIG; return -1; }
         nent = 0;
         for (ssize_t off = 4; off + 8 <= n; off += 8) {
-            ents[nent].tag = rd16 (buf+off); ents[nent].perm = rd16 (buf+off+2); ents[nent].id = rd32 (buf+off+4); nent++;
+            ents[nent].tag = bos_le16 (buf+off); ents[nent].perm = bos_le16 (buf+off+2); ents[nent].id = bos_le32 (buf+off+4); nent++;
         }
         return 0;
     }

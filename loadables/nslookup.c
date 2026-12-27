@@ -11,6 +11,7 @@
 #include "bos-gnu-help.h"
 #include "shim-prog-name.h"
 #include "dns-lookup.h"
+#include "byte-order.h"
 #include <readline/readline.h>
 #include <readline/history.h>
 
@@ -65,12 +66,6 @@ ns_name (const uint8_t *name)
     free (t.s);
 }
 
-static uint32_t
-ns_long (const uint8_t *p)
-{
-    return (uint32_t) p[0] << 24 | (uint32_t) p[1] << 16 | (uint32_t) p[2] << 8 | p[3];
-}
-
 /* The data of a record, with what it is. */
 static void
 ns_data (struct dn_lookup *l, const struct dn_record *r)
@@ -86,7 +81,7 @@ ns_data (struct dn_lookup *l, const struct dn_record *r)
         ns_name (mail);
         putchar ('\n');
         for (int i = 0; i < 5; i++, p += 4)
-            printf ("\t%s = %u\n", numbers[i], ns_long (p));
+            printf ("\t%s = %u\n", numbers[i], bos_be32 (p));
         return;
     }
     dn_data_text (&t, &l->style, r->type, r->class, r->data, r->size);

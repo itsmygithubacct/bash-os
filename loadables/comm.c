@@ -34,6 +34,7 @@
 #include "text-collate.h"
 #include "bos-gnu-help.h"
 #include "argv-permute.h"
+#include "own-stdin.h"
 
 struct bc_line {
     char *buf;
@@ -341,18 +342,11 @@ fail:
     return EXECUTION_FAILURE;
 }
 
-/* Bash keeps stdin's FILE across builtin invocations. Own a separate stream
-   so EOF, errors, and unread records cannot leak into a later redirection. */
 static FILE *
 bc_open_stdin (void)
 {
-    int fd = fcntl (STDIN_FILENO, F_DUPFD_CLOEXEC, 3);
-    FILE *in = fd < 0 ? NULL : fdopen (fd, "r");
-    if (!in) {
-        int error = errno;
-        if (fd >= 0) close (fd);
-        builtin_error ("-: %s", strerror (error));
-    }
+    FILE *in = bos_own_stdin ();
+    if (!in) builtin_error ("-: %s", strerror (errno));
     return in;
 }
 

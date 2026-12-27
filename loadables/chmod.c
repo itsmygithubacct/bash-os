@@ -25,8 +25,6 @@
 #include <stdarg.h>
 #include <fcntl.h>
 #include <dirent.h>
-#include <wchar.h>
-#include <wctype.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 
@@ -101,44 +99,6 @@ chm_error (const char *fmt, ...)
     va_end (ap);
     fflush (stdout);
     builtin_error ("%s", buf);
-}
-
-/* A name quoted only when the shell (or a "NAME: message" reader) needs
-   it, as GNU's diagnostics that start with a file name do. */
-static char *
-chm_quotef (const char *name)
-{
-    size_t len = strlen (name), i;
-    int need = len == 0;
-    mbstate_t st;
-
-    memset (&st, 0, sizeof st);
-    for (i = 0; i < len && !need;)
-    {
-        unsigned char c = (unsigned char) name[i];
-
-        if (c < 0x80)
-        {
-            if (c < 0x20 || c == 0x7f || strchr (" !\"$&'()*;<=>?[\\^`|:", c))
-                need = 1;
-            else if ((c == '#' || c == '~') && i == 0)
-                need = 1;
-            else if ((c == '{' || c == '}') && len == 1)
-                need = 1;
-            i++;
-        }
-        else
-        {
-            wchar_t w;
-            size_t n = mbrtowc (&w, name + i, len - i, &st);
-
-            if (n == 0 || n == (size_t) -1 || n == (size_t) -2 || !iswprint ((wint_t) w))
-                need = 1;
-            else
-                i += n;
-        }
-    }
-    return need ? bos_quoteaf (name) : strdup (name);
 }
 
 static char *
@@ -248,7 +208,7 @@ chm_apply (struct chm *o, int dirfd, const char *name, const char *disp, mode_t 
 
         if (newmode & ~naive)
         {
-            char want[10], *f = chm_quotef (disp);
+            char want[10], *f = bos_quotef (disp);
 
             bos_mode_string (naive, want);
             chm_error ("%s: new permissions are %s, not %s", f ? f : disp, after, want);

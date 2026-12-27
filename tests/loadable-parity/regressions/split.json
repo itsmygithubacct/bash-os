@@ -340,6 +340,17 @@
       "expected_status": 0,
       "stdout": "split: 'xaa' would overwrite input; aborting\nrc=1\n1\n2\n3\n4\n5\n6\n7\n8\n9\nsplit: 'yab' would overwrite input; aborting\nrc=1\n1\n2\n3\n4\n5\n6\n7\n8\n9\n1\n2\n3\nsplit: zaa: File too large\nrc=1\nsplit: zaa: File too large\nrc=1\nsplit: zaa: File too large\nrc=1\n",
       "stderr": "empty"
+    },
+    {
+      "id": "filter-open-files",
+      "kind": "parity",
+      "purpose": "A filter gets no open file besides the three standard ones.",
+      "script": "export SHELL=/bin/sh\nprintf '%s\\n' 1 2 3 4 5 | split -l 2 --filter='for i in 3 4 5 6 7 8 9; do if { true <&$i; } 2> /dev/null; then echo \"$i is open\"; fi; done; echo \"$FILE\"' -",
+      "requires": [
+        "split"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

@@ -12,6 +12,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <wchar.h>
+#include "own-stdin.h"
 
 /* The next character of F, or WEOF: *ERROR is then 0 at the end of the input
    (a character cut off there is dropped), EILSEQ after a byte that is no
@@ -57,19 +58,6 @@ bos_write_wide (wchar_t wc, FILE *f)
     n = wcrtomb (text, wc, &state);
     if (n != (size_t) -1)
         fwrite (text, 1, n, f);
-}
-
-/* A stream of this command's own on standard input, so that what it has
-   buffered does not outlive the command. NULL when it is not open. */
-static inline FILE *
-bos_own_stdin (void)
-{
-    int fd = dup (STDIN_FILENO);
-    FILE *f = fd < 0 ? NULL : fdopen (fd, "r");
-
-    if (!f && fd >= 0)
-        close (fd);
-    return f;
 }
 
 #endif

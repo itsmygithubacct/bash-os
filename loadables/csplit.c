@@ -43,6 +43,7 @@
 #include "closed-stdout.h"
 #include "shim-prog-name.h"
 #include "argv-permute.h"
+#include "own-stdin.h"
 
 typedef enum { CS_NONE, CS_REGEX, CS_SKIP, CS_LINENO } cs_kind;
 
@@ -202,18 +203,11 @@ cs_err_no_match (const char *pat, long applied)
     cs_err_pattern (pat, "match not found", applied);
 }
 
-/* stdin's FILE belongs to the persistent shell. A private stream so a later
-   redirection is not stuck at EOF from this invocation. */
 static FILE *
 cs_open_stdin (void)
 {
-    int fd = dup (STDIN_FILENO);
-    FILE *in = fd < 0 ? NULL : fdopen (fd, "r");
-    if (!in) {
-        int error = errno;
-        if (fd >= 0) close (fd);
-        builtin_error ("read error: %s", strerror (error));
-    }
+    FILE *in = bos_own_stdin ();
+    if (!in) builtin_error ("read error: %s", strerror (errno));
     return in;
 }
 

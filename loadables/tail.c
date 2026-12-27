@@ -42,11 +42,9 @@
 #include "shim-prog-name.h"
 #include "argv-permute.h"
 #include "utility-signal.h"
+#include "own-stdin.h"
 
-/* Never read through Bash's long-lived stdin FILE: its EOF flag and
-   buffer survive a builtin call, so the second `tail -n 1 < file` in
-   one shell prints nothing. Duplicate fd 0 for this invocation.
-   A pipe is read in large blocks: tail reads it to EOF in every mode, so
+/* A pipe is read in large blocks: tail reads it to EOF in every mode, so
    there is nothing to leave for a later reader, and unbuffered line reads
    would cost one system call per byte (musl's default buffer is 1 KiB). */
 #define BT_PIPE_BUFSIZE 65536
@@ -55,15 +53,12 @@ static char *bt_stdin_buffer;
 static FILE *
 bt_open_stdin (void)
 {
-    int fd = dup (STDIN_FILENO);
-    FILE *f = fd < 0 ? NULL : fdopen (fd, "r");
+    FILE *f = bos_own_stdin ();
     if (!f) {
-        int e = errno;
-        if (fd >= 0) close (fd);
-        builtin_error ("cannot fstat 'standard input': %s", strerror (e));
+        builtin_error ("cannot fstat 'standard input': %s", strerror (errno));
         return NULL;
     }
-    if (lseek (fd, 0, SEEK_CUR) == (off_t) -1) {
+    if (lseek (fileno (f), 0, SEEK_CUR) == (off_t) -1) {
         free (bt_stdin_buffer);
         bt_stdin_buffer = malloc (BT_PIPE_BUFSIZE);
         if (bt_stdin_buffer)

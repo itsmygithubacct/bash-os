@@ -38,6 +38,7 @@
 #include "bl-output.h"
 #include "bos-gnu-help.h"
 #include "gnu-quote.h"
+#include "own-stdin.h"
 
 typedef struct { int64_t width; int bflag; int sflag; } bf_opts;
 
@@ -129,20 +130,13 @@ bf_reserve (char **buf, size_t *cap, size_t len, size_t extra)
     return 1;
 }
 
-/* Own stdin's descriptor for this invocation. The FILE is used only for
-   ownership, never buffered input, so a write failure cannot leave read-ahead
-   bytes in Bash's persistent FILE. Repeated '-' operands share this stream. */
+/* Only its descriptor is read, never the stream, so that a failed write leaves
+   nothing read ahead. Repeated '-' operands share it. */
 static FILE *
 bf_open_stdin (void)
 {
-    /* A closed standard descriptor must not become an alias of stdin. */
-    int fd = fcntl (STDIN_FILENO, F_DUPFD_CLOEXEC, 3);
-    FILE *in = fd < 0 ? NULL : fdopen (fd, "r");
-    if (!in) {
-        int error = errno;
-        if (fd >= 0) close (fd);
-        builtin_error ("-: %s", strerror (error));
-    }
+    FILE *in = bos_own_stdin ();
+    if (!in) builtin_error ("-: %s", strerror (errno));
     return in;
 }
 

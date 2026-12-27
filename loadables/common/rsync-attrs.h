@@ -51,7 +51,7 @@ rs_acl_read (const char *path, int kind, mode_t mode, rs_acl *a)
         b = rs_alloc (65536);
         n = getxattr (path, kind ? ACL_DEFAULT_NAME : ACL_ACCESS_NAME, b, 65536);
     }
-    if (n < 4 || rs_get32 (b) != 2) {
+    if (n < 4 || bos_le32 (b) != 2) {
         if (b != fixed)
             free (b);
         if (kind)
@@ -67,7 +67,7 @@ rs_acl_read (const char *path, int kind, mode_t mode, rs_acl *a)
         const unsigned char *e = b + 4 + 8 * i;
         unsigned tag = e[0] | (unsigned) e[1] << 8;
         unsigned char perm = e[2] & 7;
-        uint32_t id = rs_get32 (e + 4);
+        uint32_t id = bos_le32 (e + 4);
         switch (tag) {
             case AT_USER_OBJ: a->owner = perm; break;
             case AT_GROUP_OBJ: a->group = perm; break;
@@ -277,8 +277,8 @@ rs_acl_set (const char *path, const rs_file *f, mode_t mode)
             memcpy (v, w.v, (size_t) w.n * sizeof *v);
         qsort (v, (size_t) w.n, sizeof *v, rs_ace_order);
         unsigned char *b = rs_alloc (4 + 8 * (size_t) (w.n + 4)), *e = b + 4;
-        rs_put32 (b, 2);
-#define ENTRY(tag, perm, id) do { e[0] = (tag); e[1] = 0; e[2] = (perm); e[3] = 0; rs_put32 (e + 4, (id)); e += 8; } while (0)
+        bos_put_le32 (b, 2);
+#define ENTRY(tag, perm, id) do { e[0] = (tag); e[1] = 0; e[2] = (perm); e[3] = 0; bos_put_le32 (e + 4, (id)); e += 8; } while (0)
         ENTRY (AT_USER_OBJ, w.owner == ACL_NONE ? 7 : w.owner, UINT32_MAX);
         int i = 0;
         for (; i < w.n && v[i].user; i++) ENTRY (AT_USER, v[i].perm, v[i].id);

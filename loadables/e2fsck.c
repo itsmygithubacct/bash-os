@@ -6651,7 +6651,7 @@ ck_journal_sum (unsigned char *b)
     if (xf_b32 (b + 4) == 4 && xf_b32 (b + 40) & (XJ_SUM2 | XJ_SUM3))
     {
         memset (b + 252, 0, 4);
-        xw_pb32 (b + 252, xf_crc (~0u, b, 1024));
+        bos_put_be32 (b + 252, xf_crc (~0u, b, 1024));
     }
 }
 
@@ -6691,7 +6691,7 @@ ck_journal_head (void)
         if (type == 3)
             memset (b + 36, 0, 1024 - 36);
         else
-            xw_pb32 (b + 64, 1);
+            bos_put_be32 (b + 64, 1);
         if (type == 4 && ck_no)
             ck_invalid = 1;
         else if (!ck_no)
@@ -6711,16 +6711,16 @@ ck_journal_head (void)
         if (x->compat & FC_FAST_COMMIT && all > 1024)
         {   /* without room for them the kernel does not mount it */
             fast = fast ? fast : 256;
-            xw_pb32 (b + 84, (uint32_t) (all - fast >= 1024 && fast < all ? fast : all - 1024));
+            bos_put_be32 (b + 84, (uint32_t) (all - fast >= 1024 && fast < all ? fast : all - 1024));
         }
-        xw_pb32 (b, 0xC03B3998);
-        xw_pb32 (b + 4, 4);
-        xw_pb32 (b + 12, x->bs);
-        xw_pb32 (b + 16, (uint32_t) all);
-        xw_pb32 (b + 20, 1);
-        xw_pb32 (b + 24, sequence ? sequence : 1);      /* what still stands there is older */
+        bos_put_be32 (b, 0xC03B3998);
+        bos_put_be32 (b + 4, 4);
+        bos_put_be32 (b + 12, x->bs);
+        bos_put_be32 (b + 16, (uint32_t) all);
+        bos_put_be32 (b + 20, 1);
+        bos_put_be32 (b + 24, sequence ? sequence : 1);      /* what still stands there is older */
         memcpy (b + 48, x->sb + SB_UUID, 16);
-        xw_pb32 (b + 64, 1);
+        bos_put_be32 (b + 64, 1);
         changed = ck_force = 1;
         if (x->incompat & FI_RECOVER)
         {
@@ -6740,7 +6740,7 @@ ck_journal_head (void)
         }
         else if (ck_ask (0, &ck_clear_journal, "%s", ""))
         {
-            xw_pb32 (b + 28, 0);
+            bos_put_be32 (b + 28, 0);
             changed = 1;
         }
         if (ck_no)
@@ -7226,11 +7226,11 @@ ck_journal_error (void)
         xf_p16 (x->sb + SB_STATE, xf_g16 (x->sb + SB_STATE) | 2);
         if (!ck_no)
         {
-            xw_pb32 (b + 32, 0);
+            bos_put_be32 (b + 32, 0);
             if (xf_b32 (b + 4) == 4 && xf_b32 (b + 40) & (XJ_SUM2 | XJ_SUM3))
             {
                 memset (b + 252, 0, 4);
-                xw_pb32 (b + 252, xf_crc (~0u, b, 1024));
+                bos_put_be32 (b + 252, xf_crc (~0u, b, 1024));
             }
             ck_early (at, b);
             ck_wrote = ck_noted = 1;

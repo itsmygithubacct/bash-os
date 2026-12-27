@@ -92,29 +92,12 @@
 #include "gnu-longopt.h"
 #include "mb-valid.h"
 #include "ucs-width.h"
+#include "own-stdin.h"
 
 
 /* ===================================================================
  * Shared helpers — stream slurp and getline-style read.
  * =================================================================== */
-
-/* Own stdin's stdio state for this invocation. Bash's persistent stdin FILE
-   keeps EOF and read-ahead across redirections. Repeated '-' operands share
-   this stream. Never fclose stdin. */
-static FILE *
-bcol_open_stdin (void)
-{
-  int fd = dup (STDIN_FILENO);
-  FILE *in = fd < 0 ? NULL : fdopen (fd, "r");
-  if (!in)
-    {
-      int error = errno;
-      if (fd >= 0)
-        close (fd);
-      errno = error;
-    }
-  return in;
-}
 
 /* util-linux column stops at the first input it cannot read, before it
    prints anything. */
@@ -130,7 +113,7 @@ bcol_open (const char *path, FILE **in_stdin)
   if (path == NULL)
     {
       if (*in_stdin == NULL)
-        *in_stdin = bcol_open_stdin ();
+        *in_stdin = bos_own_stdin ();
       if (*in_stdin == NULL)
         bcol_read_failed ();
       return *in_stdin;
@@ -1972,7 +1955,7 @@ bcol_col (WORD_LIST *list)
      newline still gets one, and empty input none. It takes a failed read
      for the end of the input. */
   int last = -1;
-  FILE *in = bcol_open_stdin ();
+  FILE *in = bos_own_stdin ();
   if (!in)
     return EXECUTION_SUCCESS;
   rc = EXECUTION_SUCCESS;
@@ -2032,7 +2015,7 @@ colrm_builtin (WORD_LIST *list)
   size_t cap = 0;
   ssize_t got;
   int rc = EXECUTION_SUCCESS;
-  FILE *in = bcol_open_stdin ();
+  FILE *in = bos_own_stdin ();
   if (!in)
     {
       builtin_error ("fgetwc() failed: %s", strerror (errno));

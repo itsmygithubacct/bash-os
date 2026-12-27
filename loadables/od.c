@@ -47,6 +47,7 @@
 #include "longopt-normalize.h"
 #include "bos-gnu-help.h"
 #include "shim-prog-name.h"
+#include "own-stdin.h"
 
 #define OD_DEFAULT_WIDTH 16   /* default bytes per output line */
 #define OD_MAX_SPECS     16   /* max stacked -t / legacy selectors */
@@ -891,17 +892,13 @@ od_parse_offset (const char *s, long long *out)
     return 1;
 }
 
-/* Own stdin's stdio state for this invocation. Bash's persistent stdin FILE
-   keeps EOF across redirections. Repeated '-' operands share this stream.
-   Never fclose stdin. */
+/* Repeated '-' operands share this stream. */
 static FILE *
 od_open_stdin (void)
 {
-    int fd = dup (STDIN_FILENO);
-    FILE *in = fd < 0 ? NULL : fdopen (fd, "rb");
+    FILE *in = bos_own_stdin ();
     if (!in) {
         int error = errno;
-        if (fd >= 0) close (fd);
         builtin_error ("'standard input': %s", strerror (error));
         if (error == EBADF)      /* and once more as od closes it */
             builtin_error ("standard input: %s", strerror (error));

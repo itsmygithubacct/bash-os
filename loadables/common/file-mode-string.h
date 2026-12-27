@@ -1,9 +1,14 @@
 /* SPDX-License-Identifier: MIT */
 #ifndef BOS_FILE_MODE_STRING_H
 #define BOS_FILE_MODE_STRING_H
+#include "runtime.h"
 #include <sys/stat.h>
 
-static inline void
+/* The ten characters of `ls -l'. */
+BOS_SHARED void bos_file_mode_string (mode_t m, char out[11]);
+
+#ifdef BOS_BODIES
+BOS_SHARED void
 bos_file_mode_string (mode_t m, char out[11])
 {
   out[0] = S_ISDIR (m) ? 'd' : S_ISLNK (m) ? 'l' : S_ISCHR (m) ? 'c' : S_ISBLK (m) ? 'b'
@@ -19,5 +24,6 @@ bos_file_mode_string (mode_t m, char out[11])
   out[9] = (m & S_ISVTX) ? ((m & S_IXOTH) ? 't' : 'T') : ((m & S_IXOTH) ? 'x' : '-');
   out[10] = 0;
 }
+#endif
 
 #endif

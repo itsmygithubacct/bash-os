@@ -187,6 +187,7 @@
 #include "_bashcrypto_aead.h"
 #include "loadables.h"
 #include "hex.h"
+#include "byte-order.h"
 
 /* ---- helpers ----------------------------------------------------- */
 
@@ -2984,26 +2985,13 @@ bc_nts_split_host_port (const char *spec, char **host_out, int *port_out)
   return *host_out ? 0 : -1;
 }
 
-static void
-bc_put_u16 (unsigned char *p, unsigned v)
-{
-  p[0] = (unsigned char) ((v >> 8) & 0xff);
-  p[1] = (unsigned char) (v & 0xff);
-}
-
-static unsigned
-bc_get_u16 (const unsigned char *p)
-{
-  return ((unsigned) p[0] << 8) | (unsigned) p[1];
-}
-
 static size_t
 bc_nts_ke_request (unsigned char out[18])
 {
   unsigned char *p = out;
-  bc_put_u16 (p, 0x8001); bc_put_u16 (p + 2, 2); bc_put_u16 (p + 4, BC_NTS_PROTO_NTPV4); p += 6;
-  bc_put_u16 (p, 0x8004); bc_put_u16 (p + 2, 2); bc_put_u16 (p + 4, BC_NTS_AEAD_AES_SIV_CMAC_256); p += 6;
-  bc_put_u16 (p, 0x8000); bc_put_u16 (p + 2, 0); p += 4;
+  bos_put_be16 (p, 0x8001); bos_put_be16 (p + 2, 2); bos_put_be16 (p + 4, BC_NTS_PROTO_NTPV4); p += 6;
+  bos_put_be16 (p, 0x8004); bos_put_be16 (p + 2, 2); bos_put_be16 (p + 4, BC_NTS_AEAD_AES_SIV_CMAC_256); p += 6;
+  bos_put_be16 (p, 0x8000); bos_put_be16 (p + 2, 0); p += 4;
   return (size_t) (p - out);
 }
 
@@ -3033,8 +3021,8 @@ bc_nts_ke_response_has_eom (const unsigned char *buf, size_t len)
 {
   size_t off = 0;
   while (off + 4 <= len) {
-      unsigned type = bc_get_u16 (buf + off) & 0x7fff;
-      unsigned rlen = bc_get_u16 (buf + off + 2);
+      unsigned type = bos_be16 (buf + off) & 0x7fff;
+      unsigned rlen = bos_be16 (buf + off + 2);
       off += 4;
       if (off + rlen > len) return 0;
       if (type == 0) return 1;
@@ -3057,10 +3045,10 @@ bc_nts_ke_parse_response (const unsigned char *buf, size_t len,
   }
 
   for (size_t off = 0; off + 4 <= len; ) {
-      unsigned raw_type = bc_get_u16 (buf + off);
+      unsigned raw_type = bos_be16 (buf + off);
       unsigned critical = raw_type & 0x8000;
       unsigned type = raw_type & 0x7fff;
-      unsigned rlen = bc_get_u16 (buf + off + 2);
+      unsigned rlen = bos_be16 (buf + off + 2);
       const unsigned char *body = buf + off + 4;
       off += 4;
       if (off + rlen > len) { bc_nts_ke_result_free (out); return -1; }
@@ -3068,14 +3056,14 @@ bc_nts_ke_parse_response (const unsigned char *buf, size_t len,
       if (type == 0) { saw_eom = 1; break; }
       else if (type == 1) {
           for (unsigned i = 0; i + 1 < rlen; i += 2)
-              if (bc_get_u16 (body + i) == BC_NTS_PROTO_NTPV4) saw_ntpv4 = 1;
+              if (bos_be16 (body + i) == BC_NTS_PROTO_NTPV4) saw_ntpv4 = 1;
       } else if (type == 2) {
-          builtin_error ("nts-ke: server returned error code %u", rlen >= 2 ? bc_get_u16 (body) : 0);
+          builtin_error ("nts-ke: server returned error code %u", rlen >= 2 ? bos_be16 (body) : 0);
           bc_nts_ke_result_free (out); return -1;
       } else if (type == 3) {
           /* Warnings are advisory. */
       } else if (type == 4) {
-          if (rlen >= 2 && bc_get_u16 (body) == BC_NTS_AEAD_AES_SIV_CMAC_256) {
+          if (rlen >= 2 && bos_be16 (body) == BC_NTS_AEAD_AES_SIV_CMAC_256) {
               saw_aead = 1;
               out->aead_id = BC_NTS_AEAD_AES_SIV_CMAC_256;
           }
@@ -3095,7 +3083,7 @@ bc_nts_ke_parse_response (const unsigned char *buf, size_t len,
           out->ntp_host = h;
       } else if (type == 7) {
           if (rlen != 2) { bc_nts_ke_result_free (out); return -1; }
-          unsigned port = bc_get_u16 (body);
+          unsigned port = bos_be16 (body);
           if (port < 1 || port > 65535) { bc_nts_ke_result_free (out); return -1; }
           out->ntp_port = (int) port;
       } else if (critical) {

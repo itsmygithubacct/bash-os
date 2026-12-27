@@ -63,6 +63,7 @@
 #include <linux/fs.h>
 
 #include "loadables.h"
+#include "byte-order.h"
 
 /* --- ext2 on-disk constants (from linux/ext2_fs.h) ------------------ */
 
@@ -88,16 +89,6 @@
 #define EXT2_FLAGS_UNSIGNED_HASH  0x0002
 
 /* --- helpers -------------------------------------------------------- */
-
-static inline void put_le16 (void *p, uint16_t v) {
-    unsigned char *b = p;
-    b[0] = v & 0xff; b[1] = (v >> 8) & 0xff;
-}
-static inline void put_le32 (void *p, uint32_t v) {
-    unsigned char *b = p;
-    b[0] = v & 0xff; b[1] = (v >> 8) & 0xff;
-    b[2] = (v >> 16) & 0xff; b[3] = (v >> 24) & 0xff;
-}
 
 /* int_log2(x) — number of right shifts until x becomes 1. Assumes
    x is a positive power of two; only used after we validate the
@@ -489,54 +480,54 @@ int mkfs_builtin (WORD_LIST *list) {
 
         /* Build group descriptor (32 bytes per ext2 spec). */
         unsigned char *g = gd + i * 32u;
-        put_le32 (g + 0,  bb_pos);
-        put_le32 (g + 4,  ib_pos);
-        put_le32 (g + 8,  it_pos);
-        put_le16 (g + 12, (uint16_t) free_blocks);
-        put_le16 (g + 14, (uint16_t) group_free_inodes);
-        put_le16 (g + 16, (uint16_t) used_dirs);
+        bos_put_le32 (g + 0,  bb_pos);
+        bos_put_le32 (g + 4,  ib_pos);
+        bos_put_le32 (g + 8,  it_pos);
+        bos_put_le16 (g + 12, (uint16_t) free_blocks);
+        bos_put_le16 (g + 14, (uint16_t) group_free_inodes);
+        bos_put_le16 (g + 16, (uint16_t) used_dirs);
         /* g + 18..31 are pad / unused in good-old GDs. */
         total_free_blocks += free_blocks;
     }
 
     /* Superblock fields. Offsets per ext2_super_block. */
-    put_le32 (sb +   0, inodes_per_group * ngroups);        /* s_inodes_count */
-    put_le32 (sb +   4, nblocks);                            /* s_blocks_count */
-    put_le32 (sb +   8, nreserved);                          /* s_r_blocks_count */
-    put_le32 (sb +  12, total_free_blocks);                  /* s_free_blocks_count */
-    put_le32 (sb +  16,
+    bos_put_le32 (sb +   0, inodes_per_group * ngroups);        /* s_inodes_count */
+    bos_put_le32 (sb +   4, nblocks);                            /* s_blocks_count */
+    bos_put_le32 (sb +   8, nreserved);                          /* s_r_blocks_count */
+    bos_put_le32 (sb +  12, total_free_blocks);                  /* s_free_blocks_count */
+    bos_put_le32 (sb +  16,
               inodes_per_group * ngroups - EXT2_GOOD_OLD_FIRST_INO);
                                                              /* s_free_inodes_count */
-    put_le32 (sb +  20, first_block);                        /* s_first_data_block */
-    put_le32 (sb +  24, blocksize_log2 - EXT2_MIN_BLOCK_LOG_SIZE);
+    bos_put_le32 (sb +  20, first_block);                        /* s_first_data_block */
+    bos_put_le32 (sb +  24, blocksize_log2 - EXT2_MIN_BLOCK_LOG_SIZE);
                                                              /* s_log_block_size */
-    put_le32 (sb +  28, blocksize_log2 - EXT2_MIN_BLOCK_LOG_SIZE);
+    bos_put_le32 (sb +  28, blocksize_log2 - EXT2_MIN_BLOCK_LOG_SIZE);
                                                              /* s_log_frag_size */
-    put_le32 (sb +  32, blocks_per_group);                   /* s_blocks_per_group */
-    put_le32 (sb +  36, blocks_per_group);                   /* s_frags_per_group */
-    put_le32 (sb +  40, inodes_per_group);                   /* s_inodes_per_group */
-    put_le32 (sb +  44, (uint32_t) now);                     /* s_mtime */
-    put_le32 (sb +  48, (uint32_t) now);                     /* s_wtime */
-    put_le16 (sb +  52, 0);                                  /* s_mnt_count */
-    put_le16 (sb +  54, (uint16_t) (EXT2_DFL_MAX_MNT_COUNT
+    bos_put_le32 (sb +  32, blocks_per_group);                   /* s_blocks_per_group */
+    bos_put_le32 (sb +  36, blocks_per_group);                   /* s_frags_per_group */
+    bos_put_le32 (sb +  40, inodes_per_group);                   /* s_inodes_per_group */
+    bos_put_le32 (sb +  44, (uint32_t) now);                     /* s_mtime */
+    bos_put_le32 (sb +  48, (uint32_t) now);                     /* s_wtime */
+    bos_put_le16 (sb +  52, 0);                                  /* s_mnt_count */
+    bos_put_le16 (sb +  54, (uint16_t) (EXT2_DFL_MAX_MNT_COUNT
                                     + (uuid[15] % EXT2_DFL_MAX_MNT_COUNT)));
                                                              /* s_max_mnt_count */
-    put_le16 (sb +  56, EXT2_SUPER_MAGIC);                   /* s_magic */
-    put_le16 (sb +  58, 1);                                  /* s_state = clean */
-    put_le16 (sb +  60, EXT2_ERRORS_DEFAULT);                /* s_errors */
-    put_le16 (sb +  62, 0);                                  /* s_minor_rev_level */
-    put_le32 (sb +  64, (uint32_t) now);                     /* s_lastcheck */
-    put_le32 (sb +  68, 24u * 60u * 60u * 180u);             /* s_checkinterval */
-    put_le32 (sb +  72, EXT2_OS_LINUX);                      /* s_creator_os */
-    put_le32 (sb +  76, EXT2_DYNAMIC_REV);                   /* s_rev_level */
-    put_le16 (sb +  80, 0);                                  /* s_def_resuid */
-    put_le16 (sb +  82, 0);                                  /* s_def_resgid */
-    put_le32 (sb +  84, EXT2_GOOD_OLD_FIRST_INO);            /* s_first_ino */
-    put_le16 (sb +  88, (uint16_t) inodesize);               /* s_inode_size */
-    put_le16 (sb +  90, 0);                                  /* s_block_group_nr */
-    put_le32 (sb +  92, EXT2_FEATURE_COMPAT_DIR_INDEX);      /* s_feature_compat */
-    put_le32 (sb +  96, EXT2_FEATURE_INCOMPAT_FILETYPE);     /* s_feature_incompat */
-    put_le32 (sb + 100, EXT2_FEATURE_RO_COMPAT_SPARSE_SUPER);/* s_feature_ro_compat */
+    bos_put_le16 (sb +  56, EXT2_SUPER_MAGIC);                   /* s_magic */
+    bos_put_le16 (sb +  58, 1);                                  /* s_state = clean */
+    bos_put_le16 (sb +  60, EXT2_ERRORS_DEFAULT);                /* s_errors */
+    bos_put_le16 (sb +  62, 0);                                  /* s_minor_rev_level */
+    bos_put_le32 (sb +  64, (uint32_t) now);                     /* s_lastcheck */
+    bos_put_le32 (sb +  68, 24u * 60u * 60u * 180u);             /* s_checkinterval */
+    bos_put_le32 (sb +  72, EXT2_OS_LINUX);                      /* s_creator_os */
+    bos_put_le32 (sb +  76, EXT2_DYNAMIC_REV);                   /* s_rev_level */
+    bos_put_le16 (sb +  80, 0);                                  /* s_def_resuid */
+    bos_put_le16 (sb +  82, 0);                                  /* s_def_resgid */
+    bos_put_le32 (sb +  84, EXT2_GOOD_OLD_FIRST_INO);            /* s_first_ino */
+    bos_put_le16 (sb +  88, (uint16_t) inodesize);               /* s_inode_size */
+    bos_put_le16 (sb +  90, 0);                                  /* s_block_group_nr */
+    bos_put_le32 (sb +  92, EXT2_FEATURE_COMPAT_DIR_INDEX);      /* s_feature_compat */
+    bos_put_le32 (sb +  96, EXT2_FEATURE_INCOMPAT_FILETYPE);     /* s_feature_incompat */
+    bos_put_le32 (sb + 100, EXT2_FEATURE_RO_COMPAT_SPARSE_SUPER);/* s_feature_ro_compat */
     memcpy (sb + 104, uuid, 16);                             /* s_uuid */
     /* s_volume_name at +120, 16 bytes; pad with zeros. */
     {
@@ -553,7 +544,7 @@ int mkfs_builtin (WORD_LIST *list) {
     sb[252] = EXT2_HASH_HALF_MD4;                           /* s_def_hash_version */
     /* s_hash_seed[4] at offset 236; journal/orphan fields stay zero. */
     memcpy (sb + 236, hash_seed, 16);
-    put_le32 (sb + 352, EXT2_FLAGS_UNSIGNED_HASH);           /* s_flags */
+    bos_put_le32 (sb + 352, EXT2_FLAGS_UNSIGNED_HASH);           /* s_flags */
 
     /* Write superblock + group descriptors to each "has_super"
        group. For 1024-byte blocks, the primary copy lives at offset
@@ -576,7 +567,7 @@ int mkfs_builtin (WORD_LIST *list) {
         if (i == 0 && blocksize != EXT2_MIN_BLOCK_SIZE)
             sb_off += 1024;
         /* Set s_block_group_nr for backup copies. */
-        put_le16 (sb + 90, (uint16_t) i);
+        bos_put_le16 (sb + 90, (uint16_t) i);
         if (mkfs_pwrite (fd, sb, 1024, sb_off) < 0) {
             builtin_error ("write superblock (group %u): %s",
                            i, strerror (errno));
@@ -592,7 +583,7 @@ int mkfs_builtin (WORD_LIST *list) {
         }
     }
     /* Reset s_block_group_nr to 0 for canonical state. */
-    put_le16 (sb + 90, 0);
+    bos_put_le16 (sb + 90, 0);
 
     /* Build root directory inode (#2) and lost+found inode (#11) in
        the inode table of group 0. Inode N lives at offset
@@ -632,14 +623,14 @@ int mkfs_builtin (WORD_LIST *list) {
        this way, and lost+found's blocks follow). */
     unsigned char inode[256];                /* up to 256-byte inode */
     memset (inode, 0, sizeof inode);
-    put_le16 (inode +  0, 040755);                       /* S_IFDIR | 0755 */
-    put_le32 (inode +  4, blocksize);                    /* i_size */
-    put_le32 (inode +  8, (uint32_t) now);
-    put_le32 (inode + 12, (uint32_t) now);
-    put_le32 (inode + 16, (uint32_t) now);
-    put_le16 (inode + 26, 3);                            /* i_links_count */
-    put_le32 (inode + 28, blocksize / 512u);             /* i_blocks */
-    put_le32 (inode + 40, gd0_it_pos + inode_table_blocks);
+    bos_put_le16 (inode +  0, 040755);                       /* S_IFDIR | 0755 */
+    bos_put_le32 (inode +  4, blocksize);                    /* i_size */
+    bos_put_le32 (inode +  8, (uint32_t) now);
+    bos_put_le32 (inode + 12, (uint32_t) now);
+    bos_put_le32 (inode + 16, (uint32_t) now);
+    bos_put_le16 (inode + 26, 3);                            /* i_links_count */
+    bos_put_le32 (inode + 28, blocksize / 512u);             /* i_blocks */
+    bos_put_le32 (inode + 40, gd0_it_pos + inode_table_blocks);
                                                          /* i_block[0] */
     if (mkfs_pwrite (fd, inode, inodesize,
                      inode_table_off + (off_t) (EXT2_ROOT_INO - 1) * inodesize) < 0) {
@@ -651,17 +642,17 @@ int mkfs_builtin (WORD_LIST *list) {
     /* lost+found inode #11: dir mode 0700, links_count = 2,
        size = laf_blocks * blocksize, pointers at i_block[0..laf-1]. */
     memset (inode, 0, sizeof inode);
-    put_le16 (inode +  0, 040700);                       /* S_IFDIR | 0700 */
-    put_le32 (inode +  4, laf_blocks * blocksize);
-    put_le32 (inode +  8, (uint32_t) now);
-    put_le32 (inode + 12, (uint32_t) now);
-    put_le32 (inode + 16, (uint32_t) now);
-    put_le16 (inode + 26, 2);
-    put_le32 (inode + 28, (laf_blocks * blocksize) / 512u);
+    bos_put_le16 (inode +  0, 040700);                       /* S_IFDIR | 0700 */
+    bos_put_le32 (inode +  4, laf_blocks * blocksize);
+    bos_put_le32 (inode +  8, (uint32_t) now);
+    bos_put_le32 (inode + 12, (uint32_t) now);
+    bos_put_le32 (inode + 16, (uint32_t) now);
+    bos_put_le16 (inode + 26, 2);
+    bos_put_le32 (inode + 28, (laf_blocks * blocksize) / 512u);
     {
         uint32_t base = gd0_it_pos + inode_table_blocks + 1u;
         for (uint32_t i = 0; i < laf_blocks; i++)
-            put_le32 (inode + 40 + i * 4u, base + i);
+            bos_put_le32 (inode + 40 + i * 4u, base + i);
     }
     if (mkfs_pwrite (fd, inode, inodesize,
                      inode_table_off + (off_t) (EXT2_GOOD_OLD_FIRST_INO - 1) * inodesize) < 0) {
@@ -680,16 +671,16 @@ int mkfs_builtin (WORD_LIST *list) {
     */
     memset (buf, 0, blocksize);
     /* "." (1 byte, inode 2, rec_len 12) */
-    put_le32 (buf +  0, EXT2_ROOT_INO);
-    put_le16 (buf +  4, 12);
+    bos_put_le32 (buf +  0, EXT2_ROOT_INO);
+    bos_put_le16 (buf +  4, 12);
     buf[6] = 1; buf[7] = EXT2_FT_DIR; buf[8] = '.';
     /* ".." (2 bytes, inode 2, rec_len 12) */
-    put_le32 (buf + 12, EXT2_ROOT_INO);
-    put_le16 (buf + 16, 12);
+    bos_put_le32 (buf + 12, EXT2_ROOT_INO);
+    bos_put_le16 (buf + 16, 12);
     buf[18] = 2; buf[19] = EXT2_FT_DIR; buf[20] = '.'; buf[21] = '.';
     /* "lost+found" (10 bytes, inode 11, rec_len = blocksize - 24) */
-    put_le32 (buf + 24, EXT2_GOOD_OLD_FIRST_INO);
-    put_le16 (buf + 28, (uint16_t) (blocksize - 24));
+    bos_put_le32 (buf + 24, EXT2_GOOD_OLD_FIRST_INO);
+    bos_put_le16 (buf + 28, (uint16_t) (blocksize - 24));
     buf[30] = 10; buf[31] = EXT2_FT_DIR;
     memcpy (buf + 32, "lost+found", 10);
     if (mkfs_pwrite (fd, buf, blocksize,
@@ -702,11 +693,11 @@ int mkfs_builtin (WORD_LIST *list) {
     /* Build the lost+found dir block: { ".", ".." } in block 0; all
        subsequent blocks contain one unused entry spanning the block. */
     memset (buf, 0, blocksize);
-    put_le32 (buf +  0, EXT2_GOOD_OLD_FIRST_INO);
-    put_le16 (buf +  4, 12);
+    bos_put_le32 (buf +  0, EXT2_GOOD_OLD_FIRST_INO);
+    bos_put_le16 (buf +  4, 12);
     buf[6] = 1; buf[7] = EXT2_FT_DIR; buf[8] = '.';
-    put_le32 (buf + 12, EXT2_ROOT_INO);
-    put_le16 (buf + 16, (uint16_t) (blocksize - 12));
+    bos_put_le32 (buf + 12, EXT2_ROOT_INO);
+    bos_put_le16 (buf + 16, (uint16_t) (blocksize - 12));
     buf[18] = 2; buf[19] = EXT2_FT_DIR; buf[20] = '.'; buf[21] = '.';
     if (mkfs_pwrite (fd, buf, blocksize,
                      (off_t) (gd0_it_pos + inode_table_blocks + 1u) * blocksize) < 0) {
@@ -716,7 +707,7 @@ int mkfs_builtin (WORD_LIST *list) {
     }
     /* An empty directory block still needs a valid record length. */
     memset (buf, 0, blocksize);
-    put_le16 (buf + 4, (uint16_t) blocksize);
+    bos_put_le16 (buf + 4, (uint16_t) blocksize);
     for (uint32_t i = 1; i < laf_blocks; i++) {
         if (mkfs_pwrite (fd, buf, blocksize,
                          (off_t) (gd0_it_pos + inode_table_blocks + 1u + i)

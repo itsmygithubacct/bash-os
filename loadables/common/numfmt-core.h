@@ -6,6 +6,8 @@
 #ifndef BASH_OS_NUMFMT_CORE_H
 #define BASH_OS_NUMFMT_CORE_H
 
+#include "own-stdin.h"
+
 /* ===================================================================
  * numfmt — reformat numbers to and from human-readable scales.
  *
@@ -861,11 +863,9 @@ bcu_numfmt_run (WORD_LIST *list, bcu_numfmt_t *nf)
       }
   else
     {
-      int fd = dup (STDIN_FILENO);
-      FILE *in = fd < 0 ? NULL : fdopen (fd, "r");
+      FILE *in = bos_own_stdin ();
       if (!in)
         {
-          if (fd >= 0) close (fd);
           builtin_error ("stdin: %s", strerror (errno));
           return EXECUTION_FAILURE;
         }

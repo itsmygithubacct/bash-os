@@ -68,6 +68,7 @@ static int bf_reported;
 #include "command-run.h"
 #include "utility-signal.h"
 #include "yes-answer.h"
+#include "file-mode-string.h"
 
 /* Predicate kinds. */
 typedef enum {
@@ -1617,24 +1618,6 @@ bf_type_char (mode_t m)
     return '?';
 }
 
-/* ls -l style mode string, e.g. "-rw-r--r--" (GNU -printf %M). */
-static void
-bf_mode_string (mode_t m, char *b)
-{
-    b[0] = S_ISDIR (m) ? 'd' : S_ISLNK (m) ? 'l' : S_ISCHR (m) ? 'c'
-         : S_ISBLK (m) ? 'b' : S_ISFIFO (m) ? 'p' : S_ISSOCK (m) ? 's' : '-';
-    b[1] = (m & S_IRUSR) ? 'r' : '-';
-    b[2] = (m & S_IWUSR) ? 'w' : '-';
-    b[3] = (m & S_ISUID) ? ((m & S_IXUSR) ? 's' : 'S') : ((m & S_IXUSR) ? 'x' : '-');
-    b[4] = (m & S_IRGRP) ? 'r' : '-';
-    b[5] = (m & S_IWGRP) ? 'w' : '-';
-    b[6] = (m & S_ISGID) ? ((m & S_IXGRP) ? 's' : 'S') : ((m & S_IXGRP) ? 'x' : '-');
-    b[7] = (m & S_IROTH) ? 'r' : '-';
-    b[8] = (m & S_IWOTH) ? 'w' : '-';
-    b[9] = (m & S_ISVTX) ? ((m & S_IXOTH) ? 't' : 'T') : ((m & S_IXOTH) ? 'x' : '-');
-    b[10] = '\0';
-}
-
 /* A time for %a/%c/%t (KIND 0) or %Ak/%Ck/%Tk.  GNU adds the fraction,
    ten digits, to @ (epoch), + (date+time), S, T and X, and to the
    ctime-like %a/%c/%t form. */
@@ -1883,7 +1866,7 @@ bf_printf_emit (bf_pinfo *p, const char *fmt, FILE *out)
                 s = d;
                 continue;
             }
-            case 'M': bf_mode_string (p->st.st_mode, buf); break;
+            case 'M': bos_file_mode_string (p->st.st_mode, buf); break;
             case 'l':
             {
                 if (S_ISLNK (p->st.st_mode))
@@ -2059,7 +2042,7 @@ bf_ls_emit (bf_pinfo *p, bf_ctx *ctx, FILE *out)
     if (!getenv ("POSIXLY_CORRECT")) blocks = (blocks + 1) / 2;
     snprintf (f, sizeof f, "%lld", blocks);
     bf_ls_col (out, &w[1], f, 0);
-    bf_mode_string (st->st_mode, mode);
+    bos_file_mode_string (st->st_mode, mode);
     fprintf (out, "%s ", mode);
     snprintf (f, sizeof f, "%llu", (unsigned long long) st->st_nlink);
     bf_ls_col (out, &w[2], f, 0);

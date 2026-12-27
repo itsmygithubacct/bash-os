@@ -14,6 +14,7 @@
 #include "_mbedtls_sha256.h"
 #include "_mbedtls_sha512.h"
 #include "_monocypher_monocypher.h"
+#include "byte-order.h"
 
 enum od_kind { OD_NONE, OD_MD5, OD_SHA1, OD_MD5SHA1, OD_SHA256, OD_SHA512, OD_SHA3, OD_SHAKE, OD_BLAKE2B,
                OD_BLAKE2S, OD_RIPEMD, OD_SM3 };
@@ -77,10 +78,6 @@ struct od_ctx {
 };
 
 static uint32_t od_left (uint32_t x, int n) { n &= 31; return n ? x << n | x >> (32 - n) : x; }
-static uint32_t od_le32 (const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t) p[3] << 24; }
-static uint32_t od_be32 (const uint8_t *p) { return (uint32_t) p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
-static void od_put_le32 (uint8_t *p, uint32_t x) { p[0] = x, p[1] = x >> 8, p[2] = x >> 16, p[3] = x >> 24; }
-static void od_put_be32 (uint8_t *p, uint32_t x) { p[3] = x, p[2] = x >> 8, p[1] = x >> 16, p[0] = x >> 24; }
 
 /* RIPEMD-160: the message order and the turns of the five rounds, left and
    right. */
@@ -118,7 +115,7 @@ od_ripemd_block (uint32_t *h, const uint8_t *data)
             case 3: f = (b & d) | (c & ~d); break;
             default: f = b ^ (c | ~d);
             }
-            uint32_t t = od_left (a + f + od_le32 (data + 4 * order[side][i]) + add[side][i / 16], turns[side][i]) + e;
+            uint32_t t = od_left (a + f + bos_le32 (data + 4 * order[side][i]) + add[side][i / 16], turns[side][i]) + e;
             a = e, e = d, d = od_left (c, 10), c = b, b = t;
         }
         uint32_t end[5] = { a, b, c, d, e };
@@ -137,7 +134,7 @@ od_sm3_block (uint32_t *h, const uint8_t *data)
 {
     uint32_t w[68], v[8];
     for (int i = 0; i < 16; i++)
-        w[i] = od_be32 (data + 4 * i);
+        w[i] = bos_be32 (data + 4 * i);
     for (int i = 16; i < 68; i++) {
         uint32_t x = w[i - 16] ^ w[i - 9] ^ od_left (w[i - 3], 15);
         w[i] = x ^ od_left (x, 15) ^ od_left (x, 23) ^ od_left (w[i - 13], 7) ^ w[i - 6];
@@ -181,11 +178,11 @@ od_blake2s_block (uint32_t *h, const uint8_t *data, uint64_t total, int last)
     for (int round = 0; round < 10; round++)
         for (int i = 0; i < 8; i++) {
             uint32_t *a = v + mix[i][0], *b = v + mix[i][1], *c = v + mix[i][2], *d = v + mix[i][3];
-            *a += *b + od_le32 (data + 4 * order[round][2 * i]);
+            *a += *b + bos_le32 (data + 4 * order[round][2 * i]);
             *d = od_left (*d ^ *a, 16);
             *c += *d;
             *b = od_left (*b ^ *c, 20);
-            *a += *b + od_le32 (data + 4 * order[round][2 * i + 1]);
+            *a += *b + bos_le32 (data + 4 * order[round][2 * i + 1]);
             *d = od_left (*d ^ *a, 24);
             *c += *d;
             *b = od_left (*b ^ *c, 25);
@@ -238,7 +235,7 @@ od_init (struct od_ctx *c, const struct od_digest *d)
             mbedtls_sha512_starts (&c->u.sha512, 0);
             for (int i = 0; i < 8; i++)
                 c->u.sha512.MBEDTLS_PRIVATE (state)[i] =
-                    (uint64_t) od_be32 (first + 8 * i) << 32 | od_be32 (first + 8 * i + 4);
+                    (uint64_t) bos_be32 (first + 8 * i) << 32 | bos_be32 (first + 8 * i + 4);
         }
         break;
     case OD_BLAKE2B:
@@ -363,7 +360,7 @@ od_final (struct od_ctx *c, uint8_t *out, size_t n)
         memset (c->buffer + c->used, 0, 64 - c->used);
         od_blake2s_block (c->u.words, c->buffer, c->total, 1);
         for (int i = 0; i < 8; i++)
-            od_put_le32 (whole + 4 * i, c->u.words[i]);
+            bos_put_le32 (whole + 4 * i, c->u.words[i]);
         break;
     default: {
         uint64_t bits = c->total * 8;
@@ -380,18 +377,18 @@ od_final (struct od_ctx *c, uint8_t *out, size_t n)
         }
         memset (c->buffer + c->used, 0, 56 - c->used);
         if (big) {
-            od_put_be32 (c->buffer + 56, bits >> 32);
-            od_put_be32 (c->buffer + 60, bits);
+            bos_put_be32 (c->buffer + 56, bits >> 32);
+            bos_put_be32 (c->buffer + 60, bits);
         } else {
-            od_put_le32 (c->buffer + 56, bits);
-            od_put_le32 (c->buffer + 60, bits >> 32);
+            bos_put_le32 (c->buffer + 56, bits);
+            bos_put_le32 (c->buffer + 60, bits >> 32);
         }
         od_block (c, c->buffer);
         for (int i = 0; i < size / 4; i++)
             if (big)
-                od_put_be32 (whole + 4 * i, c->u.words[i]);
+                bos_put_be32 (whole + 4 * i, c->u.words[i]);
             else
-                od_put_le32 (whole + 4 * i, c->u.words[i]);
+                bos_put_le32 (whole + 4 * i, c->u.words[i]);
     }
     }
     memcpy (out, whole, size);
@@ -441,7 +438,7 @@ od_pbkdf2 (const struct od_digest *d, const void *pass, size_t n_pass, const uin
     od_hmac_key (&h, d, pass, n_pass);
     for (uint32_t block = 1; n; block++) {
         uint8_t u[64], sum[64], number[4];
-        od_put_be32 (number, block);
+        bos_put_be32 (number, block);
         od_update (&h.inner, salt, n_salt);
         od_update (&h.inner, number, 4);
         od_hmac_final (&h, u);

@@ -22,6 +22,7 @@
 #include "gnu-longopt.h"
 #include "kmod-files.h"
 #include "run-apart.h"
+#include "byte-order.h"
 
 struct dm_module
 {
@@ -1055,20 +1056,11 @@ dm_put (struct dm_bytes *b, const void *p, size_t n)
 }
 
 static void
-dm_set32 (unsigned char *p, uint32_t v)
-{
-    p[0] = (unsigned char) (v >> 24);
-    p[1] = (unsigned char) (v >> 16);
-    p[2] = (unsigned char) (v >> 8);
-    p[3] = (unsigned char) v;
-}
-
-static void
 dm_put32 (struct dm_bytes *b, uint32_t v)
 {
     unsigned char p[4];
 
-    dm_set32 (p, v);
+    bos_put_be32 (p, v);
     dm_put (b, p, 4);
 }
 
@@ -1126,7 +1118,7 @@ dm_put_node (struct dm_bytes *b, struct dm_node *n)
 
         next = c->next;
         to = dm_put_node (b, c);
-        dm_set32 (b->p + at, to);
+        bos_put_be32 (b->p + at, to);
     }
     free (n->prefix);
     free (n);
@@ -1143,7 +1135,7 @@ dm_write_index (FILE *out, struct dm_node *root)
     dm_put32 (&b, KF_INDEX_VERSION);
     dm_put32 (&b, 0);
     where = dm_put_node (&b, root);
-    dm_set32 (b.p + 8, where);
+    bos_put_be32 (b.p + 8, where);
     fwrite (b.p, 1, b.n, out);
     free (b.p);
 }

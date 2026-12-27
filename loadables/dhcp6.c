@@ -48,6 +48,7 @@
 #include "loadables.h"
 #include "hex.h"
 #include "_d6_hmacmd5.h"
+#include "byte-order.h"
 
 /* message types */
 #define D6_SOLICIT 1
@@ -87,15 +88,6 @@
 
 #define D6_MAX 1500
 
-/* ---- big-endian helpers ---- */
-static unsigned rd16 (const unsigned char *p) { return ((unsigned) p[0] << 8) | p[1]; }
-static void wr16 (unsigned char *p, unsigned v) { p[0] = (unsigned char) (v >> 8); p[1] = (unsigned char) v; }
-static unsigned rd32 (const unsigned char *p)
-{ return ((unsigned) p[0] << 24) | ((unsigned) p[1] << 16) | ((unsigned) p[2] << 8) | p[3]; }
-static void wr32 (unsigned char *p, unsigned v)
-{ p[0] = (unsigned char) (v >> 24); p[1] = (unsigned char) (v >> 16);
-  p[2] = (unsigned char) (v >> 8); p[3] = (unsigned char) v; }
-
 static int hex_decode (const char *hex, unsigned char *out, size_t cap)
 {
   size_t n = 0; int hi = -1;
@@ -123,7 +115,7 @@ static size_t d6_opt (unsigned char *buf, size_t p, size_t cap, unsigned code,
                       const unsigned char *data, size_t len)
 {
   if (p + 4 + len > cap) return 0;
-  wr16 (buf + p, code); wr16 (buf + p + 2, (unsigned) len);
+  bos_put_be16 (buf + p, code); bos_put_be16 (buf + p + 2, (unsigned) len);
   if (len && data) memcpy (buf + p + 4, data, len);
   return p + 4 + len;
 }
@@ -191,18 +183,18 @@ static void d6_scan_ia_subopts (const unsigned char *d, int len, struct d6_msg *
   int p = 0;
   while (p + 4 <= len)
     {
-      unsigned code = rd16 (d + p), olen = rd16 (d + p + 2);
+      unsigned code = bos_be16 (d + p), olen = bos_be16 (d + p + 2);
       if (p + 4 + (int) olen > len) break;
       const unsigned char *v = d + p + 4;
       if (code == D6O_IAADDR && olen >= 24)
         {
           memcpy (m->addr, v, 16);
-          m->pref_life = rd32 (v + 16);
-          m->valid_life = rd32 (v + 20);
+          m->pref_life = bos_be32 (v + 16);
+          m->valid_life = bos_be32 (v + 20);
           m->have_addr = 1;
         }
       else if (code == D6O_STATUS_CODE && olen >= 2)
-        { m->have_status = 1; m->status_code = rd16 (v);
+        { m->have_status = 1; m->status_code = bos_be16 (v);
           int ml = olen - 2; if (ml > (int) sizeof m->status_msg - 1) ml = sizeof m->status_msg - 1;
           memcpy (m->status_msg, v + 2, ml); m->status_msg[ml] = '\0'; }
       p += 4 + olen;
@@ -216,19 +208,19 @@ static void d6_scan_iapd_subopts (const unsigned char *d, int len, struct d6_msg
   int p = 0;
   while (p + 4 <= len)
     {
-      unsigned code = rd16 (d + p), olen = rd16 (d + p + 2);
+      unsigned code = bos_be16 (d + p), olen = bos_be16 (d + p + 2);
       if (p + 4 + (int) olen > len) break;
       const unsigned char *v = d + p + 4;
       if (code == D6O_IAPREFIX && olen >= 25)
         {
-          m->pd_pref_life = rd32 (v);
-          m->pd_valid_life = rd32 (v + 4);
+          m->pd_pref_life = bos_be32 (v);
+          m->pd_valid_life = bos_be32 (v + 4);
           m->prefix_len = v[8];
           memcpy (m->prefix, v + 9, 16);
           m->have_prefix = 1;
         }
       else if (code == D6O_STATUS_CODE && olen >= 2)
-        { m->have_status = 1; m->status_code = rd16 (v);
+        { m->have_status = 1; m->status_code = bos_be16 (v);
           int ml = olen - 2; if (ml > (int) sizeof m->status_msg - 1) ml = sizeof m->status_msg - 1;
           memcpy (m->status_msg, v + 2, ml); m->status_msg[ml] = '\0'; }
       p += 4 + olen;
@@ -245,7 +237,7 @@ static int d6_parse (const unsigned char *pkt, int len, struct d6_msg *m)
   int p = 4;
   while (p + 4 <= len)
     {
-      unsigned code = rd16 (pkt + p), olen = rd16 (pkt + p + 2);
+      unsigned code = bos_be16 (pkt + p), olen = bos_be16 (pkt + p + 2);
       if (p + 4 + (int) olen > len) return -1;
       const unsigned char *v = pkt + p + 4;
       switch (code)
@@ -258,23 +250,23 @@ static int d6_parse (const unsigned char *pkt, int len, struct d6_msg *m)
             memcpy (m->server_id, v, n); m->server_id_len = n; break; }
         case D6O_IA_NA:
           if (olen >= 12)
-            { m->have_ia_na = 1; m->iaid = rd32 (v); m->t1 = rd32 (v + 4); m->t2 = rd32 (v + 8);
+            { m->have_ia_na = 1; m->iaid = bos_be32 (v); m->t1 = bos_be32 (v + 4); m->t2 = bos_be32 (v + 8);
               d6_scan_ia_subopts (v + 12, (int) olen - 12, m); }
           break;
         case D6O_IA_PD:
           if (olen >= 12)
-            { m->have_ia_pd = 1; m->pd_iaid = rd32 (v); m->pd_t1 = rd32 (v + 4); m->pd_t2 = rd32 (v + 8);
+            { m->have_ia_pd = 1; m->pd_iaid = bos_be32 (v); m->pd_t1 = bos_be32 (v + 4); m->pd_t2 = bos_be32 (v + 8);
               d6_scan_iapd_subopts (v + 12, (int) olen - 12, m); }
           break;
         case D6O_IAADDR:                       /* tolerate top-level IAADDR too */
-          if (olen >= 24) { memcpy (m->addr, v, 16); m->pref_life = rd32 (v + 16);
-                            m->valid_life = rd32 (v + 20); m->have_addr = 1; }
+          if (olen >= 24) { memcpy (m->addr, v, 16); m->pref_life = bos_be32 (v + 16);
+                            m->valid_life = bos_be32 (v + 20); m->have_addr = 1; }
           break;
         case D6O_ORO:
           { int n = olen < sizeof m->oro ? (int) olen : (int) sizeof m->oro;
             memcpy (m->oro, v, n); m->oro_len = n; break; }
         case D6O_STATUS_CODE:
-          if (olen >= 2) { m->have_status = 1; m->status_code = rd16 (v);
+          if (olen >= 2) { m->have_status = 1; m->status_code = bos_be16 (v);
             int ml = olen - 2; if (ml > (int) sizeof m->status_msg - 1) ml = sizeof m->status_msg - 1;
             memcpy (m->status_msg, v + 2, ml); m->status_msg[ml] = '\0'; }
           break;
@@ -344,12 +336,12 @@ static size_t d6_build (unsigned char *buf, size_t cap, int msg_type, unsigned x
   if (include_ia_na)
     {
       unsigned char ia[12 + 4 + 24];
-      wr32 (ia, iaid); wr32 (ia + 4, 0); wr32 (ia + 8, 0);
+      bos_put_be32 (ia, iaid); bos_put_be32 (ia + 4, 0); bos_put_be32 (ia + 8, 0);
       size_t ialen = 12;
       if (have_addr)
         {
-          wr16 (ia + ialen, D6O_IAADDR); wr16 (ia + ialen + 2, 24); ialen += 4;
-          memcpy (ia + ialen, addr, 16); wr32 (ia + ialen + 16, pref); wr32 (ia + ialen + 20, valid);
+          bos_put_be16 (ia + ialen, D6O_IAADDR); bos_put_be16 (ia + ialen + 2, 24); ialen += 4;
+          memcpy (ia + ialen, addr, 16); bos_put_be32 (ia + ialen + 16, pref); bos_put_be32 (ia + ialen + 20, valid);
           ialen += 24;
         }
       p = d6_opt (buf, p, cap, D6O_IA_NA, ia, ialen); if (!p) return 0;
@@ -357,7 +349,7 @@ static size_t d6_build (unsigned char *buf, size_t cap, int msg_type, unsigned x
   /* IA_PD: iaid + t1=0 + t2=0 (no IAPREFIX hint — the server delegates) */
   if (include_ia_pd)
     {
-      unsigned char ia[12]; wr32 (ia, pd_iaid); wr32 (ia + 4, 0); wr32 (ia + 8, 0);
+      unsigned char ia[12]; bos_put_be32 (ia, pd_iaid); bos_put_be32 (ia + 4, 0); bos_put_be32 (ia + 8, 0);
       p = d6_opt (buf, p, cap, D6O_IA_PD, ia, 12); if (!p) return 0;
     }
   /* ORO */
@@ -422,7 +414,7 @@ static void d6_emit (const struct d6_msg *m, const char *var)
     {
       char orolist[256] = ""; size_t o = 0;
       for (int i = 0; i + 2 <= m->oro_len; i += 2)
-        o += snprintf (orolist + o, sizeof orolist - o, "%s%u", o ? "," : "", rd16 (m->oro + i));
+        o += snprintf (orolist + o, sizeof orolist - o, "%s%u", o ? "," : "", bos_be16 (m->oro + i));
       PUT ("oro", orolist);
     }
 #undef PUT
@@ -438,7 +430,7 @@ static int d6_iface_duid (const char *iface, unsigned char *duid, int *len)
   unsigned x[6]; int n = fscanf (f, "%x:%x:%x:%x:%x:%x", &x[0], &x[1], &x[2], &x[3], &x[4], &x[5]);
   fclose (f);
   if (n != 6) return -1;
-  wr16 (duid, 3); wr16 (duid + 2, 1);
+  bos_put_be16 (duid, 3); bos_put_be16 (duid + 2, 1);
   for (int i = 0; i < 6; i++) duid[4 + i] = (unsigned char) x[i];
   *len = 10;
   return 0;
@@ -562,7 +554,7 @@ int dhcp6_builtin (WORD_LIST *list)
       unsigned x[6];
       if (sscanf (argv[1], "%x:%x:%x:%x:%x:%x", &x[0], &x[1], &x[2], &x[3], &x[4], &x[5]) != 6)
         { builtin_error ("duid-ll: bad MAC: %s", argv[1]); return EX_USAGE; }
-      unsigned char duid[10]; wr16 (duid, 3); wr16 (duid + 2, 1);
+      unsigned char duid[10]; bos_put_be16 (duid, 3); bos_put_be16 (duid + 2, 1);
       for (int i = 0; i < 6; i++) duid[4 + i] = (unsigned char) x[i];
       char hb[24]; hex_print (duid, 10, hb, sizeof hb); printf ("%s\n", hb);
       return EXECUTION_SUCCESS;
@@ -585,7 +577,7 @@ int dhcp6_builtin (WORD_LIST *list)
           else if (!strcmp (argv[i], "-x") && i + 1 < argc) xid = (unsigned) (strtoul (argv[++i], NULL, 16) & 0xffffff);
           else if (!strcmp (argv[i], "-a") && i + 1 < argc) { if (inet_pton (AF_INET6, argv[++i], addr) != 1) { builtin_error ("build: bad -a IPv6 addr"); return EX_USAGE; } have_addr = 1; pref = 3600; valid = 7200; }
           else if (!strcmp (argv[i], "-o") && i + 1 < argc)
-            { char *t = argv[++i], *save = NULL; for (char *k = strtok_r (t, ",", &save); k && oro_len + 2 <= (int) sizeof oro; k = strtok_r (NULL, ",", &save)) { wr16 (oro + oro_len, (unsigned) atoi (k)); oro_len += 2; } }
+            { char *t = argv[++i], *save = NULL; for (char *k = strtok_r (t, ",", &save); k && oro_len + 2 <= (int) sizeof oro; k = strtok_r (NULL, ",", &save)) { bos_put_be16 (oro + oro_len, (unsigned) atoi (k)); oro_len += 2; } }
           else if (!strcmp (argv[i], "--rapid")) rapid = 1;
           else if (!strcmp (argv[i], "--pd")) { want_pd = 1; if (i + 1 < argc && argv[i + 1][0] != '-') pd_iaid = (unsigned) strtoul (argv[++i], NULL, 0); }
           else if (!strcmp (argv[i], "-V") && i + 1 < argc) var = argv[++i];
@@ -630,7 +622,7 @@ int dhcp6_builtin (WORD_LIST *list)
       const char *iface = NULL, *duidhex = NULL, *dest = "ff02::1:2", *var = NULL;
       unsigned iaid = 1, pd_iaid = 1; int timeout_ms = 3000, oro_len = 0, rapid = 0, want_pd = 0;
       unsigned char oro[64];
-      wr16 (oro, D6O_DNS_SERVERS); oro_len = 2;            /* default ORO: DNS */
+      bos_put_be16 (oro, D6O_DNS_SERVERS); oro_len = 2;            /* default ORO: DNS */
       for (int i = 1; i < argc; i++)
         {
           if (!strcmp (argv[i], "-i") && i + 1 < argc) iface = argv[++i];
@@ -643,7 +635,7 @@ int dhcp6_builtin (WORD_LIST *list)
           else if (!strcmp (argv[i], "-o") && i + 1 < argc)
             { oro_len = 0; char *t = argv[++i], *save = NULL;
               for (char *k = strtok_r (t, ",", &save); k && oro_len + 2 <= (int) sizeof oro; k = strtok_r (NULL, ",", &save))
-                { wr16 (oro + oro_len, (unsigned) atoi (k)); oro_len += 2; } }
+                { bos_put_be16 (oro + oro_len, (unsigned) atoi (k)); oro_len += 2; } }
           else if (!strcmp (argv[i], "-V") && i + 1 < argc) var = argv[++i];
           else { builtin_error ("solicit: unexpected arg: %s", argv[i]); return EX_USAGE; }
         }
@@ -665,7 +657,7 @@ int dhcp6_builtin (WORD_LIST *list)
       const char *iface = NULL, *duidhex = NULL, *dest = "ff02::1:2", *var = NULL;
       int timeout_ms = 3000, oro_len = 0;
       unsigned char oro[64];
-      wr16 (oro, D6O_DNS_SERVERS); wr16 (oro + 2, D6O_DOMAIN_LIST); oro_len = 4;
+      bos_put_be16 (oro, D6O_DNS_SERVERS); bos_put_be16 (oro + 2, D6O_DOMAIN_LIST); oro_len = 4;
       for (int i = 1; i < argc; i++)
         {
           if (!strcmp (argv[i], "-i") && i + 1 < argc) iface = argv[++i];
@@ -675,7 +667,7 @@ int dhcp6_builtin (WORD_LIST *list)
           else if (!strcmp (argv[i], "-o") && i + 1 < argc)
             { oro_len = 0; char *t = argv[++i], *save = NULL;
               for (char *k = strtok_r (t, ",", &save); k && oro_len + 2 <= (int) sizeof oro; k = strtok_r (NULL, ",", &save))
-                { wr16 (oro + oro_len, (unsigned) atoi (k)); oro_len += 2; } }
+                { bos_put_be16 (oro + oro_len, (unsigned) atoi (k)); oro_len += 2; } }
           else if (!strcmp (argv[i], "-V") && i + 1 < argc) var = argv[++i];
           else { builtin_error ("inforequest: unexpected arg: %s", argv[i]); return EX_USAGE; }
         }
@@ -784,7 +776,7 @@ int dhcp6_builtin (WORD_LIST *list)
       char ifid[256] = ""; int have_ifid = 0;
       for (int q = 34; q + 4 <= n; )
         {
-          unsigned code = rd16 (pkt + q), olen = rd16 (pkt + q + 2);
+          unsigned code = bos_be16 (pkt + q), olen = bos_be16 (pkt + q + 2);
           if (q + 4 + (int) olen > n) break;
           const unsigned char *v = pkt + q + 4;
           if (code == D6O_RELAY_MSG) { inner = v; inner_len = (int) olen; }
@@ -848,7 +840,7 @@ int dhcp6_builtin (WORD_LIST *list)
       unsigned char rx_digest[16];
       for (int q = 4; q + 4 <= n; )
         {
-          unsigned code = rd16 (pkt + q), olen = rd16 (pkt + q + 2);
+          unsigned code = bos_be16 (pkt + q), olen = bos_be16 (pkt + q + 2);
           if (q + 4 + (int) olen > n) break;
           const unsigned char *v = pkt + q + 4;
           if (code == D6O_AUTH && olen >= 28 && v[0] == 3 && v[1] == 1 && v[11] == 2)

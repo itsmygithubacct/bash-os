@@ -8,12 +8,10 @@
 #ifndef BASHOS_D6_HMACMD5_H
 #define BASHOS_D6_HMACMD5_H
 #include <stdint.h>
+#include "byte-order.h"
 #include <string.h>
 
 typedef struct { uint32_t a, b, c, d; uint64_t bits; unsigned char buf[64]; size_t n; } d6_md5_ctx;
-
-static uint32_t d6_md5_u32 (const unsigned char *p)
-{ return (uint32_t) p[0] | ((uint32_t) p[1] << 8) | ((uint32_t) p[2] << 16) | ((uint32_t) p[3] << 24); }
 
 static void d6_md5_block (d6_md5_ctx *m, const unsigned char *p)
 {
@@ -30,7 +28,7 @@ static void d6_md5_block (d6_md5_ctx *m, const unsigned char *p)
     7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22, 5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
     4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23, 6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21 };
   uint32_t M[16];
-  for (int i = 0; i < 16; i++) M[i] = d6_md5_u32 (p + i * 4);
+  for (int i = 0; i < 16; i++) M[i] = bos_le32 (p + i * 4);
   uint32_t a = m->a, b = m->b, c = m->c, d = m->d;
   for (int i = 0; i < 64; i++)
     {
