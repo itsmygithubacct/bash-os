@@ -44,8 +44,8 @@ The installed tools cover these areas:
   Supporting tools are installed, but an independently specified model, protocol
   peer or separately qualified backend remains necessary.
 
-For 0.1.13, the 726 standard loadables and three optional ones have
-729 mappings in total. Of these, 615 use `cli`, 102 use `adapter` and 12 use
+For 0.1.13, the 756 standard loadables and three optional ones have
+759 mappings in total. Of these, 645 use `cli`, 102 use `adapter` and 12 use
 `contract-only`. Run `python3 tests/parity-debian/inventory.py --check` to
 verify the counts for a checkout without building either image.
 

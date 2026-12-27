@@ -28,6 +28,22 @@ All notable changes to bash-os are recorded here. Versions follow
   dialog or script; `ftp` also takes addresses of files.
 - `telnet` is a new command with the dialog, options and negotiation of the
   Debian program; it has no encryption.
+- The commands of gettext for catalogs are new: `msgmerge`, `msgcat`, `msginit`,
+  `msgunfmt`, `msgattrib`, `msgcmp`, `msgcomm`, `msgconv`, `msgen`, `msgexec`,
+  `msgfilter`, `msggrep`, `msguniq` and `recode-sr-latin`.
+- `mandb`, `accessdb`, `catman`, `lexgrog` and `man-recode` are new commands that
+  keep the index of the manual pages, in man-db's format, and read pages.
+- `visudo` and `cvtsudoers` are new commands that check, edit, filter and convert
+  the policy of `sudo`; `sudoedit` edits files of root through private copies.
+  `sudo NAME`, run by root, looks in `secure_path` and heeds `env_keep`,
+  `env_reset`, `-E` and `--preserve-env`.
+- `sadf` prints the records of `sar` as JSON, XML, tables or SVG graphs;
+  `cifsiostat` and `tapestat` report network file systems and tapes, and `sar`
+  knows batteries, fans, voltages, Fibre Channel and processor frequencies.
+- `lpq`, `lprm`, `lpc` and `lptest` are new commands for the queue of `lpr`.
+- `wg-quick` is a new command that starts and stops a WireGuard tunnel from its
+  file. `wg` has `show` for single fields, `showconf`, `addconf`, `syncconf` and
+  preshared keys.
 - `parallel` is a new command that runs shell jobs side by side on this
   machine, with the options of GNU parallel for input, output, retries and logs.
 - `ethtool`, `lspci`, `lsusb` and `dmidecode` are new commands that show network
@@ -225,6 +241,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `cp -u` and `mv` join the names of one file at the target as Debian's do,
   also when a name there is up to date; `mv --debug` tells what it skips, and
   `cp -a` stays quick with very many hard links.
+- `objdump -d` knows SIMD, extended integer and system instructions, and
+  `readelf --lint` checks the index of an archive.
 - `fdisk` can be built for 32-bit ARM again.
 
 ### Changed

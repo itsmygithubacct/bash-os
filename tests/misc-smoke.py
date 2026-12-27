@@ -69,7 +69,7 @@ with tempfile.TemporaryDirectory() as tmp:
     run("crontab", "-r", env=env)
     image = d / "disk.img"
     with image.open("wb") as f: f.truncate(8*1024*1024)
-    run("mkfs", image, "-L", "fixture")
+    run("mkfs", "-L", "fixture", image)
     run("fsck", "-n", image)
     assert image.read_bytes()[1080:1082] == b"\x53\xef"
     run("lpr", "list", env={**os.environ, "BASHLPR_SPOOL": str(d / "print")})

@@ -23,7 +23,7 @@ while IFS=: read -r name options; do
     grep -qxF -- "      $line" <<< "$help" || bad+=" $line:not-listed"
     [[ $option == version || $option == help ]] && continue
     accepted=
-    for value in x 1 name numeric never existing; do
+    for value in x 1 name numeric never existing a:=1; do
       out=$(run "$name --${option/%\[=]/=}$([[ $option == *[]=] ]] && echo $value) --help")
       [[ $out == *@(unrecognized|unrecognised|invalid|unknown|unsupported|illegal)' option'* || $out == *'is unknown'* ]] || { accepted=1; break; }
       [[ $option == *[]=] ]] || break

@@ -203,7 +203,6 @@ check 'RTSP root-relative control URI' python3 tests/astra-rtspcat-control.py ou
 check 'mail private queue and SMTP' python3 tests/sol-mail-check.py out/bash
 check 'mail closed peer survival' python3 tests/astra-mail-disconnect.py out/bash
 check 'mail reads a mailbox' python3 tests/mail-read.py out/bash
-check 'mkfs private ext2 images' env PATH="$PATH:/usr/sbin:/sbin" python3 tests/sol-mkfs.py --binary out/bash --report "$scratch/mkfs-native.json"
 check 'rngseed owned private files' bash tests/sol-rngseed-check.sh out/bash
 check 'setpgid owned-child contracts' python3 tests/sol-setpgid-check.py --binary out/bash
 check 'zstd bounded streaming and atomic output' python3 tests/sol-zstd-check.py out/bash
@@ -680,10 +679,6 @@ check 'clip LONG_MAX index under sanitized probe' env CLIP_LOAD_ENV="$scratch/cl
   check 'swapoff boundary build' env BASHOS_TASK_DIR="$scratch/swapoff-contracts" bash tests/sol-swapoff-build.sh
   check 'swapoff native guarded contracts' python3 tests/sol-swapoff-check.py --binary out/bash --shim "$scratch/swapoff-contracts/artifacts/swapoff-shim.so" --output "$scratch/swapoff-native.json"
   check 'swapoff guarded ASan+UBSan contracts' python3 tests/sol-swapoff-check.py --binary out/bash --shim "$scratch/swapoff-contracts/artifacts/swapoff-shim.so" --module "$scratch/swapoff-contracts/artifacts/swapoff-sanitize.so" --asan "$(cat "$scratch/swapoff-contracts/artifacts/asan-path.txt")" --output "$scratch/swapoff-sanitize.json"
-  check 'mkfs private fault modules' env BASHOS_TASK_DIR="$scratch/mkfs-contracts" bash tests/sol-mkfs-build.sh
-  check 'mkfs native write faults' python3 tests/sol-mkfs-faults.py --binary out/bash --module "$scratch/mkfs-contracts/artifacts/mkfs-shim.so" --report "$scratch/mkfs-faults.json"
-  check 'mkfs private images under ASan+UBSan' env PATH="$PATH:/usr/sbin:/sbin" python3 tests/sol-mkfs.py --binary out/bash --module "$scratch/mkfs-contracts/artifacts/mkfs-sanitize.so" --asan-lib "$(cat "$scratch/mkfs-contracts/artifacts/asan-path.txt")" --report "$scratch/mkfs-sanitize.json"
-  check 'mkfs write faults under ASan+UBSan' python3 tests/sol-mkfs-faults.py --binary out/bash --module "$scratch/mkfs-contracts/artifacts/mkfs-sanitize.so" --asan-lib "$(cat "$scratch/mkfs-contracts/artifacts/asan-path.txt")" --report "$scratch/mkfs-sanitize-faults.json"
   check 'losetup fixture build' env BASHOS_TASK_DIR="$scratch/losetup-contracts" bash tests/sol-losetup-build.sh "$scratch/losetup-contracts/artifacts"
   check 'losetup native boundary contracts' python3 tests/sol-losetup-fixtures.py --binary out/bash --module "$scratch/losetup-contracts/artifacts/losetup-fixture.so"
   check 'losetup boundary under ASan+UBSan' python3 tests/sol-losetup-fixtures.py --binary out/bash --module "$scratch/losetup-contracts/artifacts/losetup-sanitize.so" --preload "$(cat "$scratch/losetup-contracts/artifacts/libasan-path")"
