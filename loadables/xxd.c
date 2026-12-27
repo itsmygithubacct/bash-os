@@ -252,9 +252,20 @@ xx_line (struct xx *x, FILE *fo, unsigned long long at, const unsigned char *buf
     long end = text + n * (x->color ? 12 : 1);
     /* A reversed group may extend into the text, even beyond its end.
        At most 256 columns, and both operands of XOR are below 256. */
-    char line[256 * (13 + 1 + 12) + 2];
+    char room[24 + 256 * (13 + 1 + 12) + 3], *line = room + 24, *start = line;
     memset (line, ' ', (size_t) end);
-    for (long p = 0; p < n; p++) {
+    if (!little && !bits && !x->color && !x->ebcdic) {
+        const char *hex = x->upper ? "0123456789ABCDEF" : "0123456789abcdef";
+        char *to = line, *shown = line + text;
+        long left = g;
+        for (long p = 0; p < n; p++) {
+            unsigned char b = buf[p];
+            *to++ = hex[b >> 4];
+            *to++ = hex[b & 15];
+            if (!--left) { to++; left = g; }
+            shown[p] = b >= 0x20 && b < 0x7f ? (char) b : '.';
+        }
+    } else for (long p = 0; p < n; p++) {
         unsigned char b = buf[p];
         char digits[9];
         char c = x->ebcdic ? xx_ebcdic_shown[b] : (b >= 0x20 && b < 0x7f ? (char) b : '.');
@@ -281,9 +292,14 @@ xx_line (struct xx *x, FILE *fo, unsigned long long at, const unsigned char *buf
             xx_cell (line + pos + j * 12, "31", " ", 1);
     }
     if (x->decimal) fprintf (fo, "%08lld: ", (long long) at);
-    else fprintf (fo, "%08llx: ", at);
-    fwrite (line, 1, (size_t) end, fo);
-    fputc ('\n', fo);
+    else {
+        /* the offset goes in front of the row */
+        *--start = ' ';
+        *--start = ':';
+        for (int digits = 0; digits < 8 || at; digits++, at >>= 4) *--start = "0123456789abcdef"[at & 15];
+    }
+    line[end] = '\n';
+    fwrite (start, 1, (size_t) (line + end + 1 - start), fo);
 }
 
 /* Reads up to WANT bytes (fewer only at the end of the input). */
