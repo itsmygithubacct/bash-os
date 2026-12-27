@@ -1614,7 +1614,7 @@ invalid:
         fclose (in);
         ip_fail (255, "rtnl-from_file: truncated message");
     }
-    ip_socket ();
+    ip_socket_protocol (NETLINK_ROUTE);
     int group = RTNLGRP_TC;
     if (setsockopt (ip.fd, SOL_NETLINK, NETLINK_ADD_MEMBERSHIP, &group, sizeof group))
         ip_fail (1, "Cannot bind netlink socket: %s", strerror (errno));
