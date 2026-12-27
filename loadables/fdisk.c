@@ -113,8 +113,15 @@
 #include <linux/fs.h>
 
 #include "loadables.h"
+#include "bos-gnu-help.h"
 #include "crc32.h"
+#include "disk-label.h"
+#include "disk-show.h"
+#include "finish-output.h"
+#include "gnu-longopt.h"
 #include "hex.h"
+#include "run-apart.h"
+#include "shim-prog-name.h"
 
 /* ---- Magic / constants ----------------------------------------------- */
 
@@ -322,269 +329,6 @@ bfd_print_mbr_row (const char *name, unsigned int partno,
             (unsigned long long) sectors,
             type);
     free (dev_label);
-}
-
-static int
-bfd_list_mbr_logicals (const char *name, int fd, const struct bfd_geom *g,
-                       uint64_t ext_base, uint64_t ext_sectors, int *any)
-{
-    uint64_t ebr_lba = ext_base;
-    uint64_t ext_end;
-    uint64_t seen[128];
-    unsigned int logical_no = 5;
-    size_t nseen = 0;
-
-    if (ext_sectors == 0 || ext_base >= g->total_sectors
-        || ext_base + ext_sectors < ext_base)
-        return 0;
-    ext_end = ext_base + ext_sectors;
-    if (ext_end > g->total_sectors)
-        ext_end = g->total_sectors;
-
-    while (ebr_lba > 0 && ebr_lba < ext_end && logical_no < 1024) {
-        for (size_t i = 0; i < nseen; i++) {
-            if (seen[i] == ebr_lba) {
-                builtin_error ("EBR loop detected at LBA %llu",
-                               (unsigned long long) ebr_lba);
-                return -1;
-            }
-        }
-        if (nseen < sizeof seen / sizeof seen[0])
-            seen[nseen++] = ebr_lba;
-        else {
-            builtin_error ("too many EBR links");
-            return -1;
-        }
-
-        uint8_t ebr[512];
-        if (bfd_pread_full (fd, ebr, sizeof ebr,
-                            ebr_lba * g->sector_size) < 0) {
-            builtin_error ("read EBR at LBA %llu: %s",
-                           (unsigned long long) ebr_lba, strerror (errno));
-            return -1;
-        }
-        if (ebr[510] != 0x55 || ebr[511] != 0xAA)
-            break;
-
-        const uint8_t *logical = ebr + 446;
-        uint8_t l_boot = logical[0];
-        uint8_t l_type = logical[4];
-        uint32_t l_rel_start = bfd_get_le32 (logical + 8);
-        uint32_t l_sectors = bfd_get_le32 (logical + 12);
-        if (l_type != 0 && l_sectors != 0) {
-            uint64_t abs_start = ebr_lba + l_rel_start;
-            if (abs_start < ext_base || abs_start >= ext_end
-                || abs_start + l_sectors < abs_start
-                || abs_start + l_sectors > ext_end) {
-                builtin_error ("logical partition %u extends outside extended partition",
-                               logical_no);
-                return -1;
-            }
-            *any = 1;
-            bfd_print_mbr_row (name, logical_no, l_boot, l_type,
-                               abs_start, l_sectors);
-        }
-        logical_no++;
-
-        const uint8_t *next = ebr + 446 + 16;
-        uint8_t n_type = next[4];
-        uint32_t n_rel_start = bfd_get_le32 (next + 8);
-        uint32_t n_sectors = bfd_get_le32 (next + 12);
-        if (!bfd_mbr_type_is_extended (n_type) || n_rel_start == 0 || n_sectors == 0)
-            break;
-        uint64_t next_lba = ext_base + n_rel_start;
-        if (next_lba < ext_base || next_lba >= ext_end
-            || next_lba + n_sectors < next_lba
-            || next_lba + n_sectors > ext_end) {
-            builtin_error ("next EBR link extends outside extended partition");
-            return -1;
-        }
-        ebr_lba = next_lba;
-    }
-    return 0;
-}
-
-static int
-bfd_list_mbr (const char *name, int fd, const uint8_t *mbr,
-              const struct bfd_geom *g)
-{
-    printf ("Disk %s: %llu sectors, %llu bytes, sector size %u\n",
-            name,
-            (unsigned long long) g->total_sectors,
-            (unsigned long long) g->size_bytes,
-            (unsigned int) g->sector_size);
-    printf ("Disklabel: dos\n");
-    printf ("%-12s %-5s %-12s %-12s %-12s %-5s\n",
-            "Device", "Boot", "Start", "End", "Sectors", "Type");
-    int any = 0;
-    uint64_t ext_bases[BFD_MBR_PARTS];
-    uint64_t ext_sizes[BFD_MBR_PARTS];
-    int next_ext = 0;
-    for (int i = 0; i < BFD_MBR_PARTS; i++) {
-        const uint8_t *p = mbr + 446 + i * 16;
-        uint8_t boot = p[0];
-        uint8_t type = p[4];
-        uint32_t start = bfd_get_le32 (p + 8);
-        uint32_t sectors = bfd_get_le32 (p + 12);
-        if (type == 0 && start == 0 && sectors == 0) continue;
-        any = 1;
-        bfd_print_mbr_row (name, (unsigned int) i + 1, boot, type,
-                           start, sectors);
-        if (bfd_mbr_type_is_extended (type) && sectors != 0
-            && next_ext < BFD_MBR_PARTS) {
-            ext_bases[next_ext] = start;
-            ext_sizes[next_ext] = sectors;
-            next_ext++;
-        }
-    }
-    for (int i = 0; i < next_ext; i++)
-        if (bfd_list_mbr_logicals (name, fd, g, ext_bases[i], ext_sizes[i], &any) < 0)
-            return -1;
-    if (!any) printf ("(no MBR partitions)\n");
-    return 0;
-}
-
-static int
-bfd_list_gpt (const char *name, int fd,
-              const uint8_t *hdr, const struct bfd_geom *g)
-{
-    uint32_t hdr_size       = bfd_get_le32 (hdr + 12);
-    uint32_t n_parts        = bfd_get_le32 (hdr + 80);
-    uint32_t part_entry_len = bfd_get_le32 (hdr + 84);
-    uint64_t first_part_lba = bfd_get_le64 (hdr + 72);
-    uint64_t first_usable   = bfd_get_le64 (hdr + 40);
-    uint64_t last_usable    = bfd_get_le64 (hdr + 48);
-    uint32_t pa_crc         = bfd_get_le32 (hdr + 88);
-    uint32_t stored_crc     = bfd_get_le32 (hdr + 16);
-
-    /* Verify header CRC: zero the field, hash hdr_size bytes. */
-    uint8_t tmp[512];
-    if (hdr_size > sizeof tmp) hdr_size = sizeof tmp;
-    memcpy (tmp, hdr, hdr_size);
-    memset (tmp + 16, 0, 4);
-    uint32_t calc_crc = bos_crc32 (0, tmp, hdr_size);
-
-    printf ("Disk %s: %llu sectors, %llu bytes, sector size %u\n",
-            name,
-            (unsigned long long) g->total_sectors,
-            (unsigned long long) g->size_bytes,
-            (unsigned int) g->sector_size);
-    printf ("Disklabel: gpt\n");
-    printf ("First usable: %llu  Last usable: %llu  Entries: %u  EntrySize: %u\n",
-            (unsigned long long) first_usable,
-            (unsigned long long) last_usable,
-            n_parts, part_entry_len);
-    printf ("Header CRC: %s (stored=%08x calc=%08x)\n",
-            (stored_crc == calc_crc) ? "ok" : "BAD",
-            stored_crc, calc_crc);
-
-    if (part_entry_len < BFD_GPT_ENTRY_SZ || part_entry_len > BFD_GPT_ENTRY_SZ * 4
-        || (part_entry_len % 8) != 0
-        || n_parts == 0 || n_parts > 4096) {
-        printf ("(entry table parameters out of range; skipping list)\n");
-        return 0;
-    }
-
-    size_t pa_len = (size_t) n_parts * (size_t) part_entry_len;
-    uint8_t *pa = (uint8_t *) calloc (1, pa_len);
-    if (!pa) {
-        builtin_error ("malloc: %s", strerror (errno));
-        return -1;
-    }
-    if (bfd_pread_full (fd, pa, pa_len,
-                        first_part_lba * g->sector_size) < 0) {
-        builtin_error ("read partition array: %s", strerror (errno));
-        free (pa);
-        return -1;
-    }
-    uint32_t calc_pa = bos_crc32 (0, pa, pa_len);
-    printf ("Array CRC: %s (stored=%08x calc=%08x)\n",
-            (calc_pa == pa_crc) ? "ok" : "BAD",
-            pa_crc, calc_pa);
-
-    printf ("%-12s %-12s %-12s %-12s %-36s %-20s %s\n",
-            "Device", "Start", "End", "Sectors", "Type", "Attrs", "Name");
-    int any = 0;
-    for (uint32_t i = 0; i < n_parts; i++) {
-        const uint8_t *e = pa + i * part_entry_len;
-        int empty = 1;
-        for (int k = 0; k < 16; k++) if (e[k]) { empty = 0; break; }
-        if (empty) continue;
-        any = 1;
-        uint64_t s = bfd_get_le64 (e + 32);
-        uint64_t en = bfd_get_le64 (e + 40);
-        uint64_t attrs = bfd_get_le64 (e + 48);
-        char guid[40];
-        bfd_print_guid (e, guid);
-        char attrbuf[160];
-        bfd_format_gpt_attrs (attrs, attrbuf, sizeof attrbuf);
-        char nm[64]; size_t nl = 0;
-        for (int k = 0; k < 36 && nl + 1 < sizeof nm; k++) {
-            uint16_t w = bfd_get_le16 (e + 56 + k * 2);
-            if (w == 0) break;
-            nm[nl++] = (w < 0x80) ? (char) w : '?';
-        }
-        nm[nl] = '\0';
-        /* Size the device label to the path length (see bfd_print_mbr_row):
-         * never truncate the device name in the listing. */
-        size_t need = strlen (name) + 16;
-        char *dev_label = (char *) malloc (need);
-        if (!dev_label) { free (pa); return -1; }
-        snprintf (dev_label, need, "%s%u", name, i + 1);
-        printf ("%-12s %-12llu %-12llu %-12llu %-36s %-20s %s\n",
-                dev_label,
-                (unsigned long long) s,
-                (unsigned long long) en,
-                (unsigned long long) (en >= s ? en - s + 1 : 0),
-                guid, attrbuf, nm);
-        free (dev_label);
-    }
-    if (!any) printf ("(no GPT partitions)\n");
-    free (pa);
-    return 0;
-}
-
-static int
-bfd_list_one (const char *path)
-{
-    int fd = open (path, O_RDONLY);
-    if (fd < 0) {
-        builtin_error ("%s: %s", path, strerror (errno));
-        return -1;
-    }
-    struct bfd_geom g;
-    if (bfd_probe_geom (fd, &g) < 0) { close (fd); return -1; }
-
-    uint8_t sec0[512];
-    if (bfd_pread_full (fd, sec0, sizeof sec0, 0) < 0) {
-        builtin_error ("read MBR: %s", strerror (errno));
-        close (fd); return -1;
-    }
-    int has_mbr_sig = (sec0[510] == 0x55 && sec0[511] == 0xAA);
-
-    /* Probe GPT: protective MBR has type 0xEE in partition slot 1. */
-    int has_protective = has_mbr_sig && (sec0[446 + 4] == 0xEE);
-    int rc = 0;
-    if (has_protective) {
-        uint8_t hdr[512];
-        if (bfd_pread_full (fd, hdr, sizeof hdr,
-                            (uint64_t) BFD_GPT_PRIMARY_LBA * g.sector_size) < 0) {
-            builtin_error ("read GPT header: %s", strerror (errno));
-            close (fd); return -1;
-        }
-        if (bfd_get_le64 (hdr) == BFD_GPT_SIG) {
-            rc = bfd_list_gpt (path, fd, hdr, &g);
-        } else {
-            printf ("(protective MBR detected but no valid GPT header at LBA 1)\n");
-            rc = -1;
-        }
-    } else if (has_mbr_sig) {
-        rc = bfd_list_mbr (path, fd, sec0, &g);
-    } else {
-        printf ("Disk %s: no partition table (no MBR signature)\n", path);
-    }
-    close (fd);
-    return rc;
 }
 
 /* =====================================================================
@@ -4386,14 +4130,224 @@ bfd_interactive (const char *path)
     return rc;
 }
 
+/* ---- the options of util-linux ---------------------------------------- */
+
+static WORD_LIST *fd_words;
+static const char *fd_prog;
+static const char *fd_disk;             /* the one for the dialog, when that is wanted */
+
+static void fd_die (const char *, ...) __attribute__ ((format (printf, 1, 2), noreturn));
+static void
+fd_die (const char *format, ...)
+{
+    char text[1024];
+    va_list ap;
+    va_start (ap, format);
+    vsnprintf (text, sizeof text, format, ap);
+    va_end (ap);
+    builtin_error ("%s", text);
+    bos_finish_output (0);
+    _exit (EXECUTION_FAILURE);
+}
+
+static unsigned
+fd_number (const char *s, const char *what)
+{
+    char *end;
+    errno = 0;
+    unsigned long v = strtoul (s, &end, 10);
+    if (!isdigit ((unsigned char) *s) || *end || errno || v > UINT32_MAX)
+        fd_die ("invalid %s argument: '%s'", what, s);
+    return (unsigned) v;
+}
+
+/* -l and -x. */
+static int
+fd_list (char **arg, int n, uint32_t sector)
+{
+    char *all[256], **list = n ? arg : all;
+    int count = n ? n : ds_all (all, 256), rc = 0;
+    for (int i = 0, shown = 0; i < count; i++) {
+        struct dl_disk d;
+        int error = dl_open (&d, list[i], 0, sector);
+        if (error) {
+            if (n || error != ENOMEDIUM) {
+                builtin_error ("cannot open %s: %s", list[i], strerror (error));
+                rc = n > 0;
+            }
+            continue;
+        }
+        if (n ? i : shown++)
+            printf ("\n\n");
+        ds_disk (&d);
+        ds_too_large (&d);
+        if (ds.details)
+            ds_gpt_details (&d);
+        int bad = ds_table (&d, 1) < 0;
+        dl_close (&d);
+        if (bad)
+            return 1;
+    }
+    return rc;
+}
+
+/* -s: in units of 1024 bytes. */
+static void
+fd_sizes (char **arg, int n)
+{
+    for (int i = 0; i < n; i++) {
+        struct stat st;
+        uint64_t size = 0;
+        int fd = open (arg[i], O_RDONLY | O_CLOEXEC);
+        if (fd < 0 || fstat (fd, &st))
+            fd_die ("cannot open %s: %s", arg[i], strerror (errno));
+        if (S_ISREG (st.st_mode))
+            size = (uint64_t) st.st_size;
+        else if (ioctl (fd, BLKGETSIZE64, &size))
+            fd_die ("%s: BLKGETSIZE ioctl failed: %s", arg[i], strerror (errno));
+        close (fd);
+        if (n > 1)
+            printf ("%s: ", arg[i]);
+        printf ("%" PRIu64 "\n", size / 1024);
+    }
+}
+
+/* Read the options, and list. FD_DISK is set when the dialog is wanted. */
+static int
+fd_options (void)
+{
+    enum { O_BYTES = BOS_OPT_FIRST, O_LOCK };
+    static const struct bos_longopt longs[] = {
+        { "bytes", BOS_NO_ARG, O_BYTES }, { "color", BOS_OPT_ARG, 'L' }, { "compatibility", BOS_OPT_ARG, 'c' },
+        { "cylinders", BOS_REQ_ARG, 'C' }, { "heads", BOS_REQ_ARG, 'H' }, { "sectors", BOS_REQ_ARG, 'S' },
+        { "getsz", BOS_NO_ARG, 's' }, { "help", BOS_NO_ARG, 'h' }, { "list", BOS_NO_ARG, 'l' },
+        { "list-details", BOS_NO_ARG, 'x' }, { "lock", BOS_OPT_ARG, O_LOCK }, { "noauto-pt", BOS_NO_ARG, 'n' },
+        { "sector-size", BOS_REQ_ARG, 'b' }, { "type", BOS_REQ_ARG, 't' }, { "units", BOS_OPT_ARG, 'u' },
+        { "version", BOS_NO_ARG, 'V' }, { "output", BOS_REQ_ARG, 'o' }, { "protect-boot", BOS_NO_ARG, 'B' },
+        { "wipe", BOS_REQ_ARG, 'w' }, { "wipe-partitions", BOS_REQ_ARG, 'W' }, { NULL, 0, 0 }
+    };
+    bos_getopt g;
+    int option, act = 0;
+    uint32_t sector = 0;
+    memset (&ds, 0, sizeof ds);
+    dl_only = 0;
+    ds_color (NULL);
+    bos_getopt_init (&g, fd_prog, "b:Bc::C:hH:lL::no:sS:t:u::VxW:w:", longs, fd_words);
+    while ((option = bos_getopt_next (&g)) != -1) {
+        const char *word = g.optarg && *g.optarg == '=' ? g.optarg + 1 : g.optarg;
+        unsigned v;
+        switch (option) {
+        case 'b':
+            sector = fd_number (g.optarg, "sector size");
+            if (sector != 512 && sector != 1024 && sector != 2048 && sector != 4096)
+                fd_die ("invalid sector size argument");
+            break;
+        case 'c':
+            if (word && strcmp (word, "dos") && strcmp (word, "nondos"))
+                fd_die ("unknown compatibility mode '%s'", word);
+            ds.compat = word && *word == 'd';
+            break;
+        case 'C': ds.tracks = fd_number (g.optarg, "cylinders"); break;
+        case 'H':
+            v = fd_number (g.optarg, "heads");
+            ds.heads = v <= 256 ? v : 0;
+            break;
+        case 'S':
+            v = fd_number (g.optarg, "sectors");
+            ds.per_track = v < 64 ? v : 0;
+            break;
+        case 'L':
+            if (ds_color (word))
+                fd_die ("unsupported color mode: '%s'", word);
+            break;
+        case 'l': case 'x': case 's': act = option; break;
+        case 'o': ds.output = g.optarg; break;
+        case 't':
+            dl_only = !strcasecmp (g.optarg, "dos") ? DL_DOS : !strcasecmp (g.optarg, "gpt") ? DL_GPT : -1;
+            if (dl_only < 0 && strcasecmp (g.optarg, "sun") && strcasecmp (g.optarg, "sgi") && strcasecmp (g.optarg, "bsd"))
+                fd_die ("unsupported disklabel: %s", g.optarg);
+            break;
+        case 'u': ds.cylinders = word && !strncmp (word, "cylinder", 8); break;
+        case 'w': case 'W':
+            if (strcmp (g.optarg, "auto") && strcmp (g.optarg, "never") && strcmp (g.optarg, "always"))
+                fd_die ("unsupported wipe mode");
+            break;
+        case O_BYTES: ds.bytes = 1; break;
+        case 'B': case 'n': case O_LOCK: break;
+        case 'h':
+            if (!bos_gnu_help ("fdisk"))
+                builtin_help ();
+            return EXECUTION_SUCCESS;
+        case 'V':
+            puts ("fdisk from util-linux 2.41 (bash-os)");
+            return EXECUTION_SUCCESS;
+        default: return EXECUTION_FAILURE;
+        }
+    }
+    if (act && act != 's') {
+        ds.details = act == 'x';
+        return fd_list (g.operands, g.noperands, sector);
+    }
+    if (act && g.noperands) {
+        fd_sizes (g.operands, g.noperands);
+        return EXECUTION_SUCCESS;
+    }
+    if (act || g.noperands != 1) {
+        builtin_error ("bad usage");
+        bos_shim_try_help ("fdisk");
+        return EXECUTION_FAILURE;
+    }
+    fd_disk = g.operands[0];
+    return EXECUTION_SUCCESS;
+}
+
+static void
+fd_main (int argc, char **argv)
+{
+    (void) argc;
+    (void) argv;
+    fd_disk = NULL;
+    int rc = fd_options ();
+    if (fd_disk && bfd_interactive (fd_disk))
+        rc = EXECUTION_FAILURE;
+    if (rc) {
+        bos_finish_output (0);
+        _exit (rc);
+    }
+}
+
+/* Whether the words are for the commands below, which util-linux has not. */
+static int
+fd_own_command (WORD_LIST *list)
+{
+    static const char *const own[] = {
+        "-i", "--interactive", "--partx-kernel", "--delete", "--insert-logical", "--reorder", "--delete-compact",
+        "--set-attrs", "--activate", "--part-type", "--set-part", "--part-label", "--part-uuid", "--list-types",
+        "--repair", "--verify", "--list-free", "--disk-id", "--apply", "--create-mbr", "--create-gpt",
+        "--create-mbr-extended", "--debug-roundtrip"
+    };
+    for (; list; list = list->next) {
+        const char *w = list->word->word;
+        for (size_t i = 0; i < sizeof own / sizeof *own; i++)
+            if (!strcmp (w, own[i]))
+                return 1;
+        if (!strcmp (w, "--no-act") || !strcmp (w, "--append"))
+            return 1;
+        if (strcmp (w, "-n") && strcmp (w, "-a"))
+            return 0;
+    }
+    return 0;
+}
+
 /* ---- builtin entry ---------------------------------------------------- */
 
 int
 fdisk_builtin (WORD_LIST *list)
 {
-    if (!list) {
-        builtin_usage ();
-        return EX_USAGE;
+    if (!fd_own_command (list)) {
+        fd_words = list;
+        fd_prog = bos_shim_prog_name ("fdisk");
+        return bos_run_apart_output (list, fd_main);
     }
 
     /* --no-act / -n is a leading global flag; reset per invocation since
@@ -4425,10 +4379,6 @@ fdisk_builtin (WORD_LIST *list)
         }
         mode = list->word->word;
     }
-    if (!strcmp (mode, "-h") || !strcmp (mode, "--help")) {
-        builtin_usage ();
-        return EXECUTION_SUCCESS;
-    }
     if (!strcmp (mode, "-i") || !strcmp (mode, "--interactive")) {
         WORD_LIST *l = list->next;
         if (!l || l->next) {
@@ -4436,29 +4386,6 @@ fdisk_builtin (WORD_LIST *list)
             return EX_USAGE;
         }
         return bfd_interactive (l->word->word);
-    }
-    /* A bare first argument (no leading '-') is a device for the
-     * interactive editor — matches fdisk(8)'s `fdisk DEV`. */
-    if (mode[0] != '-') {
-        if (list->next) {
-            builtin_error ("interactive mode takes a single DEV "
-                           "(got extra arguments)");
-            return EX_USAGE;
-        }
-        return bfd_interactive (mode);
-    }
-    if (!strcmp (mode, "-l") || !strcmp (mode, "--list")) {
-        WORD_LIST *l = list->next;
-        if (!l) {
-            builtin_error ("-l requires at least one device");
-            return EX_USAGE;
-        }
-        int rc = 0;
-        for (; l; l = l->next) {
-            if (bfd_list_one (l->word->word) < 0) rc = 1;
-            if (l->next) printf ("\n");
-        }
-        return rc ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
     }
     if (!strcmp (mode, "--partx-kernel")) {
         WORD_LIST *l = list->next;
@@ -4494,7 +4421,7 @@ fdisk_builtin (WORD_LIST *list)
         return (bfd_insert_logical (l->word->word, l->next->word->word) == 0)
             ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
     }
-    if (!strcmp (mode, "--reorder") || !strcmp (mode, "-r")) {
+    if (!strcmp (mode, "--reorder")) {
         WORD_LIST *l = list->next;
         if (!l || l->next) {
             builtin_error ("--reorder requires exactly one DEV");
@@ -4523,7 +4450,7 @@ fdisk_builtin (WORD_LIST *list)
                                    l->next->next->word->word) == 0)
             ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
     }
-    if (!strcmp (mode, "--activate") || !strcmp (mode, "-A")) {
+    if (!strcmp (mode, "--activate")) {
         WORD_LIST *l = list->next;
         if (!l || !l->next || !l->next->next || l->next->next->next) {
             builtin_error ("--activate requires DEV, partition number, and on/off");
@@ -4574,7 +4501,7 @@ fdisk_builtin (WORD_LIST *list)
                                l->next->next->word->word) == 0)
             ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
     }
-    if (!strcmp (mode, "--list-types") || !strcmp (mode, "-T")) {
+    if (!strcmp (mode, "--list-types")) {
         if (list->next) {
             builtin_error ("--list-types takes no arguments");
             return EX_USAGE;
@@ -4591,7 +4518,7 @@ fdisk_builtin (WORD_LIST *list)
         return (bfd_repair_gpt (l->word->word) == 0)
             ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
     }
-    if (!strcmp (mode, "--verify") || !strcmp (mode, "-V")) {
+    if (!strcmp (mode, "--verify")) {
         WORD_LIST *l = list->next;
         if (!l || l->next) {
             builtin_error ("--verify requires exactly one DEV");
@@ -4600,7 +4527,7 @@ fdisk_builtin (WORD_LIST *list)
         return (bfd_verify (l->word->word) == 0)
             ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
     }
-    if (!strcmp (mode, "--list-free") || !strcmp (mode, "-F")) {
+    if (!strcmp (mode, "--list-free")) {
         WORD_LIST *l = list->next;
         if (!l || l->next) {
             builtin_error ("--list-free requires exactly one DEV");
@@ -4712,10 +4639,33 @@ fdisk_builtin (WORD_LIST *list)
 }
 
 static char *fdisk_doc[] = {
-    "MBR + GPT partition-table editor (subset).",
+    "Show and change the partition table of a disk or an image (DOS and GPT).",
     "",
-    "    fdisk DEV                 (interactive editor; also -i DEV)",
-    "    fdisk -l DEV ...",
+    "    fdisk [OPTION]... DEV     (dialog; also -i DEV)",
+    "    fdisk [OPTION]... -l [DEV]...",
+    "    fdisk -s DEV...",
+    "",
+    "  -l, --list               show the tables of the DEVs, or of all disks",
+    "  -x, --list-details       the same with more about each partition",
+    "  -s, --getsz              size in units of 1024 bytes",
+    "  -o, --output LIST        the columns; +LIST adds to the usual ones",
+    "      --bytes              sizes in bytes",
+    "  -u, --units[=UNIT]       count in sectors or cylinders",
+    "  -b, --sector-size N      size of a sector: 512, 1024, 2048 or 4096",
+    "  -t, --type NAME          look only for a dos or a gpt table",
+    "  -c, --compatibility[=MODE]",
+    "                           with dos: show the geometry",
+    "  -C, --cylinders N, -H, --heads N, -S, --sectors N",
+    "                           the geometry",
+    "  -L, --color[=WHEN]       bold headings: auto, always or never",
+    "  -B, --protect-boot, -n, --noauto-pt, --lock[=MODE], -w, --wipe MODE,",
+    "  -W, --wipe-partitions MODE",
+    "                           accepted",
+    "  -h, --help               show this help",
+    "  -V, --version            show the version",
+    "",
+    "Commands that only bash-os has:",
+    "",
     "    fdisk --create-mbr DEV SPEC [SPEC ...]",
     "    fdisk --create-mbr-extended DEV EXT_SPEC LOGICAL_SPEC [LOGICAL_SPEC ...]",
     "    fdisk --create-gpt DEV SPEC [SPEC ...]",
@@ -4743,9 +4693,6 @@ static char *fdisk_doc[] = {
     "      w write+exit, q quit). Changes stay in memory until 'w'. A blank",
     "      device starts a fresh DOS (MBR) disklabel. Works under a PTY or",
     "      from piped/heredoc input.",
-    "",
-    "  -l / --list",
-    "      Print partition table(s) on each DEV (block device or regular file).",
     "",
     "  --create-mbr DEV SPEC...",
     "      Overwrite DEV with a fresh MBR holding 1..4 primary partitions.",
@@ -4803,7 +4750,7 @@ static char *fdisk_doc[] = {
     "      inserted in start-sorted order and the EBR chain is relinked,",
     "      so later logicals renumber. Data sectors are not moved.",
     "",
-    "  --reorder DEV   (alias -r)",
+    "  --reorder DEV",
     "      Sort the MBR logical chain by ascending data start and rewrite",
     "      the EBR links so partition numbering follows data order. Stale",
     "      EBR sectors from the old order are zeroed. Data is not moved.",

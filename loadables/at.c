@@ -34,6 +34,8 @@
 
 #include "at_job.h"
 
+extern char *this_command_name;
+
 /* TIME, read as Debian's at reads it (r134-a6-004). The words are joined and
    split into tokens, the longest that fits first, so "now+1day", "noon UTC"
    and "9.30am" need no particular spacing. Then one of
@@ -636,7 +638,7 @@ static int
 bat_no_job (const char *jobid)
 {
     if (*jobid && strspn (jobid, "0123456789.") == strlen (jobid)) fprintf (stderr, "Cannot find jobid %s\n", jobid);
-    else builtin_error ("unknown jobid: %s", jobid);
+    else fprintf (stderr, "at: unknown jobid: %s\n", jobid);
     return EXECUTION_FAILURE;
 }
 
@@ -866,12 +868,8 @@ at_run (const struct bat_options *o, WORD_LIST *list)
 {
     /* Diagnose options first, then require permission for every operation
        before looking up a recipient, opening input or reading the queue. */
-    struct passwd *caller = getpwuid (getuid ());
-    if (!cron_access ("at", caller ? caller->pw_name : NULL, 0)) {
-        fputs ("You do not have permission to use at.\n", stderr);
+    if (!cron_at_caller (this_command_name))
         return EXECUTION_FAILURE;
-    }
-    if (o->mail_to && !getpwnam (o->mail_to)) return bat_usage ();
     if (o->mode == 'l') {
         struct bat_select want = { o->queue, list, o->format ? o->format : "%a %b %e %H:%M:%S %Y" };
         for (WORD_LIST *l = list; l; l = l->next)
@@ -922,6 +920,11 @@ at_run (const struct bat_options *o, WORD_LIST *list)
     }
     if (rd < 0)
         return EXECUTION_FAILURE;
+    if (o->mail_to && !getpwnam (o->mail_to)) {
+        fprintf (stderr, "at: Cannot find username %s\n", o->mail_to);
+        free (script);
+        return EXECUTION_FAILURE;
+    }
     int rc = bat_schedule (run_at, script, len, o->queue ? o->queue : o->batch ? 'b' : 'a', o->mail, o->mail_to);
     free (script);
     return rc;

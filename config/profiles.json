@@ -596,6 +596,7 @@
       "man",
       "apropos",
       "whatis",
+      "manpath",
       "tput",
       "tinfo",
       "ul",

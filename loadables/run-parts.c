@@ -19,6 +19,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "regex-text.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -401,25 +402,6 @@ rp_do (char *path)
 
 /* ---- the command ---- */
 
-static const char *
-rp_regex_error (int code)
-{
-    switch (code) {
-    case REG_ECOLLATE: return "Invalid collation character";
-    case REG_ECTYPE: return "Invalid character class name";
-    case REG_EESCAPE: return "Trailing backslash";
-    case REG_ESUBREG: return "Invalid back reference";
-    case REG_EBRACK: return "Unmatched [, [^, [:, [., or [=";
-    case REG_EPAREN: return "Unmatched ( or \\(";
-    case REG_EBRACE: return "Unmatched \\{";
-    case REG_BADBR: return "Invalid content of \\{\\}";
-    case REG_ERANGE: return "Invalid range end";
-    case REG_ESPACE: return "Memory exhausted";
-    case REG_BADRPT: return "Invalid preceding regular expression";
-    }
-    return "Invalid regular expression";
-}
-
 /* In a process of its own, see bos_run_apart. */
 static void
 rp_main (int argc, char **argv)
@@ -438,7 +420,7 @@ rp_main (int argc, char **argv)
     if (rp.names == RP_REGEX) {
         int code = regcomp (&rp.regex, rp.pattern, REG_EXTENDED | REG_NOSUB);
         if (code) {
-            fprintf (stderr, "Unable to build regexp: %s\n", rp_regex_error (code));
+            fprintf (stderr, "Unable to build regexp: %s\n", bos_regex_text (code, rp.pattern));
             _exit (1);
         }
     }

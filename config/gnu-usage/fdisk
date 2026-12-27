@@ -1,0 +1,3 @@
+Usage:
+ fdisk [options] <disk>
+ fdisk [options] -l [<disk>...]

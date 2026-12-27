@@ -196,17 +196,21 @@ bat_highest_job (const char *dir)
     return highest;
 }
 
-static int
-bat_parse_seq (const char *record, ssize_t n, long *last)
+/* The number in RECORD, which is written in BASE; -1 when there is none. */
+static long
+bat_parse_seq (const char *record, int base)
 {
     char *end;
     errno = 0;
-    *last = strtol (record, &end, 10);
-    if (errno || *last < 1 || end != record + n - 1 || *end != '\n') { errno = EINVAL; return -1; }
-    return 0;
+    long last = strtol (record, &end, base);
+    return errno || end == record || last < 0 || (*end && !isspace ((unsigned char) *end)) ? -1 : last;
 }
 
-/* The counter is atjobs/.SEQ, as at(1) keeps it, updated in place under
+/* The counter is atjobs/.SEQ, as at(1) keeps it: the last number, in at least
+   five hexadecimal digits, 0 on a new system. A record that is not a number
+   counts as none; then the jobs that are there say what is free. (Earlier
+   versions wrote it in decimal. Read as hexadecimal that is never less, so
+   no number comes twice.) It is updated in place under
    flock so the setgid at-spool helper, which may not replace a file in
    the sticky spool, shares it with root. An older spool kept the counter
    in the spool root as .at-sequence; its value carries over. Reserve the
@@ -231,10 +235,10 @@ bat_reserve_id (int dirfd, const char *dir)
     if (flock (fd, LOCK_EX) < 0 || fstat (fd, &st) < 0 || !S_ISREG (st.st_mode)) goto fail;
     ssize_t n = pread (fd, record, sizeof record - 1, 0);
     if (n < 0) goto fail;
-    if (n > 0) {
-        record[n] = 0;
-        if (bat_parse_seq (record, n, &last) < 0) goto fail;
-    } else {
+    record[n] = 0;
+    last = bat_parse_seq (record, 16);
+    if (last <= 0) {
+        last = 0;
         char legacy[PATH_MAX];
         int lfd = -1;
         if (snprintf (legacy, sizeof legacy, "%s/.at-sequence", bat_spool_root ()) < (int) sizeof legacy)
@@ -242,13 +246,13 @@ bat_reserve_id (int dirfd, const char *dir)
         if (lfd >= 0) {
             ssize_t ln = read (lfd, record, sizeof record - 1);
             close (lfd);
-            if (ln > 0) { record[ln] = 0; if (bat_parse_seq (record, ln, &last) < 0) last = 0; }
+            if (ln > 0) { record[ln] = 0; if ((last = bat_parse_seq (record, 10)) < 0) last = 0; }
         }
         long highest = bat_highest_job (dir);
         if (highest > last) last = highest;
     }
     if (last == LONG_MAX) { errno = EOVERFLOW; goto fail; }
-    int len = snprintf (record, sizeof record, "%ld\n", last + 1);
+    int len = snprintf (record, sizeof record, "%05lx\n", last + 1);
     if (pwrite (fd, record, len, 0) != len || ftruncate (fd, len) < 0 || fsync (fd) < 0) goto fail;
     if (close (fd) < 0) return -1;
     return last + 1;

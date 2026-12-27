@@ -55,6 +55,26 @@
       "expected_status": 0,
       "stdout": "at -l: 0\n  1\tTue Jan  1 12:00:00 2030 b ME\n  2\tTue Jan  1 13:00:00 2030 a ME\nat -l 2: 0\n  2\tTue Jan  1 13:00:00 2030 a ME\nat -l 99: 0\nat -l x: 1\n  at: invalid job number\nat -l -q b: 0\n  1\tTue Jan  1 12:00:00 2030 b ME\nat -l -o %F %H 1 2: 0\n  1\t2030-01-01 12 b ME\n  2\t2030-01-01 13 a ME\nat -c 99: 1\n  Cannot find jobid 99\nat -c x: 1\n  at: unknown jobid: x\nat -r 99: 1\n  Cannot find jobid 99\nat: 1\n  Garbled time\nat -z noon: 1\n  at: invalid option -- 'z'\nat -q 1 noon: 1\n  Usage: at [-V] [-q queue] [-f file] [-u user] [-mMlbv] time\nat -f missing noon: 1\n  warning: commands will be executed using /bin/sh\nat -t 203013011200: 1\n  invalid date format: 203013011200\nat -t 203001011200 noon: 1\n  Cannot give time twice.\nat noon 2001-01-01: 1\n  at: refusing to create job destined in the past\n",
       "stderr": "empty"
+    },
+    {
+      "id": "job-counter",
+      "kind": "contract",
+      "purpose": "The number of the last job is in atjobs/.SEQ as at of Debian writes it: 0 on a new system, then five hexadecimal digits. A record that is no number, or none at all, starts after the jobs that are there.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e\nexport BASHCRON_SPOOL_DIR=spool BASHCRON_ETC_DIR=etc\nmkdir -p etc spool/atjobs; : > etc/at.deny\njob() { while IFS= read -r l; do case $l in job*) echo \"${l%% at *}\";; *publish*) echo \"$l\";; esac; done; }\nfor v in \"0\n\" \"00009\n\" \"0000b\n\" \"000ff\n\" 7 \"x\n\" \"\"; do printf \"$v\" > spool/atjobs/.SEQ; echo : | at @1893499200 2>&1 | job; read -r n < spool/atjobs/.SEQ; echo \"$n\"; done\n",
+      "stdout": "job 1\n00001\njob 10\n0000a\njob 12\n0000c\njob 256\n00100\njob 8\n00008\njob 257\n00101\njob 258\n00102\n"
+    },
+    {
+      "id": "unknown-recipient",
+      "kind": "contract",
+      "purpose": "-u with a name that is no user is refused when the job is made, not with the usage; a wrong time comes first. atrm speaks of a wrong job as at.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e\nexport BASHCRON_SPOOL_DIR=spool BASHCRON_ETC_DIR=etc\nmkdir -p etc spool/atjobs; : > etc/at.deny\njob() { while IFS= read -r l; do case $l in job*) echo \"${l%% at *}\";; *publish*) echo \"$l\";; esac; done; }\nat -u no_such_user @1893499200 <<< x; echo $?; at -u no_such_user 2030-13-45 <<< x |& { read -r l; echo \"${l%%.*}\"; }; atrm x; atrm 99; echo $?; atq\n",
+      "stdout": "warning: commands will be executed using /bin/sh\nat: Cannot find username no_such_user\n1\nError in month number\nat: unknown jobid: x\nCannot find jobid 99\n1\n"
     }
   ]
 }

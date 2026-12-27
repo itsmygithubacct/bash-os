@@ -94,20 +94,20 @@
     {
       "id": "cli_help",
       "kind": "contract",
-      "purpose": "Verify the documented Bash-os help synopsis. Output from a different implementation is not a byte-equality oracle.",
-      "script": "whatis --help",
+      "purpose": "--help begins with the synopsis and names the options, in words of bash-os.",
+      "script": "whatis --help | { read -r line; echo \"$line\"; while read -r line; do case $line in *--sections=*|*--long*) echo found;; esac; done; }",
       "expected_status": 0,
       "stderr": "empty",
-      "stdout": "whatis NAME [NAME ...]\n"
+      "stdout": "Usage: whatis [OPTION...] KEYWORD...\nfound\nfound\n"
     },
     {
       "id": "cli_version",
       "kind": "contract",
-      "purpose": "Verify the documented Bash-os implementation identity. Output from a different implementation is not a byte-equality oracle.",
+      "purpose": "The version is that of the man-db whose behavior whatis follows, marked as bash-os.",
       "script": "whatis --version",
       "expected_status": 0,
       "stderr": "empty",
-      "stdout": "whatis 0.1 (bash-os whatis lookup)\n"
+      "stdout": "whatis 2.13.1 (bash-os)\n"
     },
     {
       "id": "bash_type_metadata",
@@ -124,17 +124,17 @@
       "purpose": "Bash help metadata exposes the independent one-line description declared by the builtin contract.",
       "script": "help -d whatis",
       "expected_status": 0,
-      "stdout": "whatis - Display one-line manpage descriptions for NAME(s).\n",
+      "stdout": "whatis - Show the descriptions of the manual pages NAME.\n",
       "stderr": "empty"
     },
     {
       "id": "missing-name",
       "kind": "contract",
-      "purpose": "Require usage failure status 1 and a diagnostic. The independent man-db implementation writes its no-name prompt to stdout; diagnostic wording and output channel are explicit interface differences.",
+      "purpose": "Without a name whatis asks for one on standard output, as the one of man-db does, and has status 1.",
       "script": "whatis",
       "expected_status": 1,
-      "stderr": "nonempty",
-      "stdout": ""
+      "stderr": "empty",
+      "stdout": "whatis what?\n"
     },
     {
       "id": "unknown-option",
@@ -146,6 +146,16 @@
       ],
       "expected_status": 1,
       "stderr": "nonempty"
+    },
+    {
+      "id": "database",
+      "kind": "contract",
+      "purpose": "whatis reads the database of a tree of manual pages: names in any case, several sections, other names of a page, the sections that -s asks for in that order, the width of the output, and the status 16 only when nothing was found.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e\nunset MANWIDTH COLUMNS; export LC_ALL=C\nmkdir t; base64 -d <<'E' | gunzip | tar xf - -C t\nH4sIAAAAAAACA+3cPW/TQBzH8eOpyCDUSkgMLJwqJCRE0zhpWgQDUB4kBkboghTc5uIcOOdiO32Y2Fh4AVSMDOyIlRWJCdjYWXkLReUudh9UhSAQKX34fiL3\nl/xjO+dz4zhVfaXxhhrXpqGWSo1ZMRhla3JiopvWtpzo3vdrVX+iUp6cnKqIsu9P+VNClsUO6KRZkEgpkjjO+s33u+f3qM+vZk6LEXtnpCjY9Ip84/J6Xl4V\nAAAAAABgz5IkSZIkSZIkSZIkSe73PFQ8fD+c560B/tPFYTutWb2eo059J+s/0vtHzi+oRBS/7yfsNET/UKdOnTp16tSpU6e+p+uvzadb8ypIRorz/GN2Gqd/\nNrjvQKmOzXlRKdVKZeH6Sox5vrtNFRdqlL2yd8Mb697SuZZRuqGk0kbJaZ0YJQAAAAAAwO5WGvTgD+Kvxn+oVhj/YUcw/gMAAAAAAAeAJEmSJEmSJEmSJEny\noIz/sHIqz1ZlcH9qOCm47ob67qj/6fgPn4dfnm3qUDwv5j9qpws70M5vL2p33TVZX4rXPW6nCvuR+vZj69WvYWDqav06x5KdRumfPVefXv04NB912s/8/PH/\nvl519Pa1i+744/mbn+E++4v6gOoPV+7pRtBOH235vDtH/+yb+pW1cMYdT277m/u3ug+268P3tTNPO9q827Jd6T7ej8uTD4YXdRSNFd8XvV16Xro+/sPbLeM/\nnOX9uGH7+A/uHHIpS1RbRcv1KDZh3QRtVW/GST2ozwehqgezcSerN5OOzvoNFBEpE2Yt4Y7lsek1403Pned05xXum9UdHf56bY1kWQbSzdYdoMLLT0nyqNrm\nqvxuTRTnKn0aNtfJ7KrcfFKbLJZppOdUKjZXZRfOV1ntvYJi4SC1q1kIoo4SxWuPeTV767mM7b92kMm4KbOWypdv6sguabugX2OfKDUv3Uypbax9vcd2491h\nZs618rK99R6kQyULSubzpdJuo7J7eVmGHZV22xBIt2dd1WgTXpKxUTJoZirpti62P+zmmYZc1Fkr7nbXbKKCJ8K94bXdob1aPN2/ewEAAAAAAAAAAAAAAAAA\nAPBv/AS04qgpAKAAAA==\nE\nexport MANPATH=$PWD/t\np() { echo \"\\$ $*\"; \"$@\"; echo \"= $?\"; }\np whatis pear; p whatis PEAR; p whatis damson plum; p whatis williams; p whatis fig; p whatis nothing; p whatis nothing pear; p whatis -s 5:1 pear; p whatis -s 3 pear; p whatis -s 8 pear\np whatis quince; p whatis -l quince; MANWIDTH=50 p whatis quince; MANWIDTH=40 p whatis -w 'an_*'; p whatis -r '^p.*r$'; p whatis -w 'p*'; p whatis -M nowhere pear; p whatis -M t plum; p whatis; p whatis -a pear; p whatis -r '['\n",
+      "stdout": "$ whatis pear\npear (1)             - cut a pear into slices\npear (3tree)         - a pear as a value\npear (5)             - format of the pear file\n= 0\n$ whatis PEAR\npear (1)             - cut a pear into slices\npear (3tree)         - a pear as a value\npear (5)             - format of the pear file\n= 0\n$ whatis damson plum\nplum (1)             - keep plums in a jar\n= 0\n$ whatis williams\nwilliams (1)         - cut a pear into slices\n= 0\n$ whatis fig\nFig (1)              - dry a fig\n= 0\n$ whatis nothing\nnothing: nothing appropriate.\n= 16\n$ whatis nothing pear\nnothing: nothing appropriate.\npear (1)             - cut a pear into slices\npear (3tree)         - a pear as a value\npear (5)             - format of the pear file\n= 0\n$ whatis -s 5:1 pear\npear (5)             - format of the pear file\npear (1)             - cut a pear into slices\n= 0\n$ whatis -s 3 pear\npear (3tree)         - a pear as a value\n= 0\n$ whatis -s 8 pear\npear: nothing appropriate.\n= 16\n$ whatis quince\nquince (8)           - serve quinces to every guest of a long evening, one af...\n= 0\n$ whatis -l quince\nquince (8)           - serve quinces to every guest of a long evening, one after the other and without a break\n= 0\n$ whatis quince\nquince (8)           - serve quinces to every g...\n= 0\n$ whatis -w an_*\nan_extremely_long... (1) - length\n= 0\n$ whatis -r ^p.*r$\npear (1)             - cut a pear into slices\npear (3tree)         - a pear as a value\npear (5)             - format of the pear file\n= 0\n$ whatis -w p*\npear (1)             - cut a pear into slices\npear (3tree)         - a pear as a value\npear (5)             - format of the pear file\nplum (1)             - keep plums in a jar\n= 0\n$ whatis -M nowhere pear\npear: nothing appropriate.\n= 16\n$ whatis -M t plum\nplum (1)             - keep plums in a jar\n= 0\n$ whatis\nwhatis what?\n= 1\n$ whatis -a pear\nUsage: whatis [OPTION...] KEYWORD...\nTry 'whatis --help' or 'whatis --usage' for more information.\n= 1\n$ whatis -r [\nwhatis: fatal: regex `[': Invalid regular expression\n= 2\n"
     }
   ]
 }

@@ -103,7 +103,8 @@ builds. No host utility is invoked. `clear` and `bashclear` are described in
 | `tzselect` | Ends with status 1 when the input ends at the question for a `TZ` value, where Debian's asks again without end. |
 | `gettext.sh` | `. gettext.sh` works without a file, unless `PATH` has one that is not bash-os's own. The functions also work with a changed `IFS`, where Debian's end with an error. |
 | `getent` | All databases and options of the getent of glibc 2.41. Accounts, groups and shadow entries come from the C library. The other databases are read from their files in `/etc`; `db` files and NIS are not used. Names that are not in `/etc/hosts` are asked for on the network, also with `-s dns` where the C library itself reads the hosts file. |
-| `man` | Pages written with man(7), mdoc(7) and tbl(1), looked for as man-db 2.13 does, or given as files. Of 1,720 pages of a Debian 13 system 1,690 come out equal byte for byte at 80 columns. The rest are mostly wide tables, whose columns can differ by a place, and lines that share out their blanks differently. Equations (eqn), pictures (pic), colours and links are left out. `-K`, `-t`, `-T`, `-H`, `-X` and `-Z` are refused; `-C`, `-D`, `-d`, `-p` and `-u` change nothing. `man -` is `man -l -`. There is no store of formatted pages. |
+| `man` | Pages written with man(7), mdoc(7) and tbl(1), looked for as man-db 2.13 does, or given as files. Of 1,720 pages of a Debian 13 system 1,690 come out equal byte for byte at 80 columns. The rest are mostly wide tables, whose columns can differ by a place, and lines that share out their blanks differently. Equations (eqn), pictures (pic), colours and links are left out. `-K`, `-t`, `-T`, `-H`, `-X` and `-Z` are refused; `-D`, `-d`, `-p` and `-u` change nothing. `--regex` and `--wildcard` find the pages that man-db finds, but several of them in one section can come in another order. `man -` is `man -l -`. There is no store of formatted pages. |
+| `manpath` | The search path of man-db 2.13, from `/etc/manpath.config`, `$PATH`, `$MANPATH` and `$SYSTEM`; `man`, `whatis` and `apropos` use the same. `-d` prints nothing. |
 | `pstree`, `fuser`, `prtstat`, `pslog`, `peekfd` | All options of psmisc 23.7. `pstree.x11` is not included. `pstree -G` can print one or two more lines than Debian's when the terminal is about 20 columns wide. `peekfd` ends when the process ends, where Debian's hangs, and also shows reads that return less than was asked for. `prtstat` reads names that contain `)`. |
 | `pmap`, `pwdx`, `pidwait`, `skill`, `snice`, `tload` | All options of procps 4.0.4. `pmap` is also `procstat pmap`. `pidwait -c` prints the count and waits, as Debian's does. `tload` follows a terminal that becomes smaller, where Debian's keeps the old size. |
 | `mount`, `umount` | The options, listing, use of `/etc/fstab`, messages and statuses of util-linux 2.41: new mounts, bind mounts, moves, remounts, propagation, loop devices, labels and UUIDs, `-a`, `-R`, `-A`, `-N` and the helpers `/sbin/mount.TYPE` and `/sbin/umount.TYPE`. Mounting uses the mount calls of Linux 5.12 and later. ID-mapped mounts (`--map-users`, `--map-groups`), dm-verity and writing `/run/mount/utab` are not supported, and `--options-source` is accepted without effect. Neither command runs with more rights than its user, so the `user` option of `fstab` gives an ordinary user none. `umount -A` with a source such as `none` unmounts all places, where Debian's stops with an error of its library. |
@@ -144,7 +145,8 @@ builds. No host utility is invoked. `clear` and `bashclear` are described in
 | `blkdiscard` | As util-linux 2.41. |
 | `zramctl` | As util-linux 2.41. When the kernel offers a device that is in use, `--find` reports that none is free; Debian tries for ever. |
 | `wdctl` | As util-linux 2.41, but a file that is no device keeps its content; the original writes a letter into it. |
-| `sfdisk` | As util-linux 2.41, for DOS and GPT tables of disks and images, with the same bytes written. The help of a terminal session is worded differently. Not there: tables of other kinds (`sun`, `sgi`), nested tables (`-Y`) and colors. A chain of logical partitions that returns to itself is read once, and a logical partition with no room is refused instead of made with an impossible size. |
+| `sfdisk` | As util-linux 2.41, for DOS and GPT tables of disks and images, with the same bytes written. The help of a terminal session is worded differently. Not there: tables of other kinds (`sun`, `sgi`) and nested tables (`-Y`). A chain of logical partitions that returns to itself is read once, and a logical partition with no room is refused instead of made with an impossible size. Partitions that would overlap, or whose link sector would lie in the data of another one, are refused; Debian's makes some of them. |
+| `fdisk` | The options, lists and messages of util-linux 2.41, for DOS and GPT tables. The dialog has its own texts and fewer commands. The long options for scripts, such as `--create-gpt`, are its own. |
 | `mkfs.minix` | As util-linux 2.41, with the same bytes written. A bad block in the area of the tables is refused, where the original crashes, and with versions 2 and 3 the ninth and later bad blocks are noted in the right places. |
 | `fsck.minix` | As util-linux 2.41. A repair of version 3 is written to its place; the original writes it over data. Directories that contain each other are not followed without end. |
 | `ctrlaltdel` | As in util-linux: `hard`, `soft`, or the present setting. |
@@ -405,9 +407,13 @@ tests exercise [file errors](../tests/less-file-list-errors.py),
 [piped input](../tests/less-pipe-input.py) and
 [search and paging](../tests/less-search-paging.py).
 
-`whatis` uses man-db's no-result status 16 and usage-error status 1. Lookup is
-a case-insensitive prefix of the whatis line, the same rule as the man-db
-legacy text backend, so `tool` also selects `toolbox`. Help text and
+`whatis` and `apropos` read the databases that `mandb` keeps (`index.db`) for
+the trees of `$MANPATH`, of `-M` or of `/etc/manpath.config`, with the parts for
+the language first, and print what those of man-db 2.13 print, with the same
+statuses (16 when nothing was found, 1 for wrong use, 2 for a wrong regular
+expression). A tree without a database may have a text file `whatis`. There
+`whatis` finds the lines that begin with the word in any case, the rule of
+man-db's text backend, so `tool` also selects `toolbox`. Help text and
 implementation version banners are not compared with another project's bytes.
 
 `ssh known-hosts list` and `remove` have offline comparisons with OpenSSH
@@ -528,9 +534,7 @@ files and small recursive trees, without terminal or localized-prompt coverage.
 
 `zstd --no-content-size` omits the original size field in compressed frames.
 Options may also follow the file operands. `utf8 slice` returns an empty string
-when a codepoint or grapheme start is at or beyond the end. `whatis` matches a
-case-insensitive prefix of the whatis line, as the installed man-db legacy
-backend does.
+when a codepoint or grapheme start is at or beyond the end.
 
 `bashkmod weak-modules` creates usable relative links inside an explicitly
 selected module tree. Its tests use synthetic files and do not load modules.

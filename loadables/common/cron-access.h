@@ -46,4 +46,19 @@ cron_access (const char *tool, const char *user, int missing_ok)
     }
     return missing_ok;
 }
+
+/* The caller's account, or NULL after the message of at and its other names. */
+static __attribute__ ((unused)) struct passwd *
+cron_at_caller (const char *me)
+{
+    errno = 0;
+    struct passwd *caller = getpwuid (getuid ());
+    if (!caller)
+        fprintf (stderr, "Cannot access user database: %s\n", errno && errno != ENOENT ? strerror (errno) : "Success");
+    else if (!cron_access ("at", caller->pw_name, 0)) {
+        fprintf (stderr, "You do not have permission to use %s.\n", me);
+        caller = NULL;
+    }
+    return caller;
+}
 #endif

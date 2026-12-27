@@ -24,21 +24,20 @@
 #include "loadables.h"
 #include "bos-gnu-help.h"
 #include "disk-label.h"
+#include "disk-show.h"
 #include "exported-env.h"
 #include "finish-output.h"
 #include "gnu-longopt.h"
-#include "human-size.h"
 #include "shim-prog-name.h"
-#include "text-table.h"
 #include "yes-answer.h"
 
 static WORD_LIST *sf_words;
 static const char *sf_prog;
 
 static struct {
-    int act, append, backup, bytes, force, no_reread, no_tell, quiet, part, wipe, wipe_never, wipe_parts, move, move_fsync, verify;
+    int act, append, backup, force, no_reread, no_tell, part, wipe, wipe_never, wipe_parts, move, move_fsync, verify;
     uint32_t sector;
-    const char *output, *file, *label, *lock, *move_log;
+    const char *file, *label, *lock, *move_log;
 } sf;
 
 enum { SF_LIST = 1, SF_DUMP, SF_JSON, SF_FREE, SF_VERIFY, SF_GEOMETRY, SF_SIZE, SF_TYPES, SF_ACTIVATE, SF_DELETE,
@@ -49,7 +48,6 @@ enum { SF_LIST = 1, SF_DUMP, SF_JSON, SF_FREE, SF_VERIFY, SF_GEOMETRY, SF_SIZE, 
 
 static void sf_die (const char *, ...) __attribute__ ((format (printf, 1, 2), noreturn));
 #define sf_warn dl_note
-static void sf_say (const char *, ...) __attribute__ ((format (printf, 1, 2)));
 
 /* An error of the command itself. */
 static void
@@ -65,73 +63,7 @@ sf_die (const char *format, ...)
     _exit (EXECUTION_FAILURE);
 }
 
-static void
-sf_say (const char *format, ...)
-{
-    va_list ap;
-    if (sf.quiet)
-        return;
-    va_start (ap, format);
-    vprintf (format, ap);
-    va_end (ap);
-}
-
 /* ---- names, sizes, attributes ---- */
-
-/* The device of partition N (from 1). */
-static char *
-sf_node (const struct dl_disk *d, int n, char *text, size_t room)
-{
-    size_t k = strlen (d->path);
-    snprintf (text, room, "%s%s%d", d->path, k && isdigit ((unsigned char) d->path[k - 1]) ? "p" : "", n);
-    return text;
-}
-
-static char *
-sf_long_size (uint64_t bytes, char *text, size_t room)
-{
-    return bos_human_size (bytes, BOS_SIZE_LONG | BOS_SIZE_SPACE, text, room);
-}
-
-/* The same with two decimals. */
-static char *
-sf_fine_size (uint64_t bytes, char *text, size_t room)
-{
-    int power = 0;
-    while (power < 6 && bytes >> (10 * (power + 1)))
-        power++;
-    int shift = 10 * power;
-    uint64_t whole = bytes >> shift, rest = bytes - (whole << shift), part = 0;
-    if (shift) {
-        part = (uint64_t) (((unsigned __int128) rest * 100 + ((uint64_t) 1 << (shift - 1))) >> shift);
-        whole += part / 100;
-        part %= 100;
-    }
-    char decimal[8] = "";
-    if (part)
-        snprintf (decimal, sizeof decimal, part % 10 ? ".%02d" : ".%d", (int) (part % 10 ? part : part / 10));
-    snprintf (text, room, "%" PRIu64 "%s %c%s", whole, decimal, "BKMGTPE"[power], power ? "iB" : "");
-    return text;
-}
-
-static const char *const sf_attr_names[] = { "RequiredPartition", "NoBlockIOProtocol", "LegacyBIOSBootable" };
-
-static char *
-sf_attrs (uint64_t bits, char *text, size_t room)
-{
-    size_t n = 0;
-    int guid = 0;
-    *text = '\0';
-    for (int i = 0; i < 3; i++)
-        if (bits >> i & 1)
-            n += (size_t) snprintf (text + n, room - n, "%s%s", n ? " " : "", sf_attr_names[i]);
-    for (int i = 48; i < 64; i++)
-        if (bits >> i & 1) {
-            n += (size_t) snprintf (text + n, room - n, "%s%d", guid ? "," : n ? " GUID:" : "GUID:", i);
-            guid = 1;
-        }
-    return text;
-}
 
 static int
 sf_read_attrs (const char *s, uint64_t *out)
@@ -153,8 +85,8 @@ sf_read_attrs (const char *s, uint64_t *out)
             s = end;
         } else
             for (int i = 0; i < 3 && bit < 0; i++) {
-                size_t n = strlen (sf_attr_names[i]);
-                if (!strncmp (s, sf_attr_names[i], n)) {
+                size_t n = strlen (ds_attr_names[i]);
+                if (!strncmp (s, ds_attr_names[i], n)) {
                     bit = i;
                     s += n;
                 }
@@ -167,29 +99,6 @@ sf_read_attrs (const char *s, uint64_t *out)
     }
     *out = bits;
     return 0;
-}
-
-/* The UTF-16 name of a partition as UTF-8. */
-static char *
-sf_name (const struct dl_part *p, char *text)
-{
-    char *s = text;
-    for (int i = 0; i < 36 && p->name[i]; i++) {
-        uint32_t c = p->name[i];
-        if (c >= 0xd800 && c < 0xdc00 && i < 35 && p->name[i + 1] >= 0xdc00 && p->name[i + 1] < 0xe000)
-            c = 0x10000 + ((c - 0xd800) << 10) + (p->name[++i] - 0xdc00u);
-        if (c < 0x80)
-            *s++ = (char) c;
-        else if (c < 0x800)
-            *s++ = (char) (0xc0 | c >> 6), *s++ = (char) (0x80 | (c & 63));
-        else if (c < 0x10000)
-            *s++ = (char) (0xe0 | c >> 12), *s++ = (char) (0x80 | (c >> 6 & 63)), *s++ = (char) (0x80 | (c & 63));
-        else
-            *s++ = (char) (0xf0 | c >> 18), *s++ = (char) (0x80 | (c >> 12 & 63)),
-            *s++ = (char) (0x80 | (c >> 6 & 63)), *s++ = (char) (0x80 | (c & 63));
-    }
-    *s = '\0';
-    return text;
 }
 
 /* The name S, always UTF-8, as UTF-16; -1 when it is none or has a character
@@ -299,222 +208,12 @@ sf_type (const struct dl_disk *d, const char *s, int script, struct dl_part *p)
     return -1;
 }
 
-/* ---- showing ---- */
-
-static const char *
-sf_label_name (const struct dl_disk *d)
-{
-    return d->label == DL_DOS ? "dos" : "gpt";
-}
-
-static char *
-sf_id (const struct dl_disk *d, char text[40])
-{
-    if (d->label == DL_DOS)
-        sprintf (text, "0x%08" PRIx32, d->dos_id);
-    else
-        dl_guid_text (d->gpt_id, text);
-    return text;
-}
-
-static void
-sf_units (const struct dl_disk *d)
-{
-    printf ("Units: sectors of 1 * %u = %u bytes\n", d->sector, d->sector);
-    printf ("Sector size (logical/physical): %u bytes / %u bytes\n", d->sector, d->physical);
-}
-
-static void
-sf_identity (const struct dl_disk *d)
-{
-    char id[40];
-    if (d->label)
-        sf_say ("Disklabel type: %s\nDisk identifier: %s\n", sf_label_name (d), sf_id (d, id));
-}
-
-static void
-sf_disk (const struct dl_disk *d)
-{
-    char size[32];
-    if (sf.quiet)
-        return;
-    printf ("Disk %s: %s, %" PRIu64 " bytes, %" PRIu64 " sectors\n", d->path,
-            sf_fine_size (d->bytes, size, sizeof size), d->bytes, d->sectors);
-    sf_units (d);
-    printf ("I/O size (minimum/optimal): %u bytes / %u bytes\n", d->io_min, d->io_opt);
-    sf_identity (d);
-}
-
-enum { SC_DEVICE, SC_BOOT, SC_START, SC_END, SC_SECTORS, SC_CYLINDERS, SC_SIZE, SC_ID, SC_TYPE, SC_TYPE_UUID,
-       SC_ATTRS, SC_NAME, SC_UUID, SC_END_CHS, SC_START_CHS, SC_COLUMNS };
-/* For which labels a column is there, and for which it is shown unasked. */
-static const struct { struct tt_col column; int has, shown; } sf_columns[SC_COLUMNS] = {
-    [SC_DEVICE] = { { .name = "Device", .hint = 10 }, 3, 3 },
-    [SC_BOOT] = { { .name = "Boot" }, 1, 1 },
-    [SC_START] = { { .name = "Start", .flags = TT_RIGHT }, 3, 3 },
-    [SC_END] = { { .name = "End", .hint = 5, .flags = TT_RIGHT }, 3, 3 },
-    [SC_SECTORS] = { { .name = "Sectors", .flags = TT_RIGHT }, 3, 3 },
-    [SC_CYLINDERS] = { { .name = "Cylinders", .flags = TT_RIGHT }, 1, 0 },
-    [SC_SIZE] = { { .name = "Size", .hint = 5, .flags = TT_RIGHT }, 3, 3 },
-    [SC_ID] = { { .name = "Id", .flags = TT_RIGHT }, 1, 1 },
-    [SC_TYPE] = { { .name = "Type", .flags = TT_TRUNC }, 3, 3 },
-    [SC_TYPE_UUID] = { { .name = "Type-UUID" }, 2, 0 },
-    [SC_ATTRS] = { { .name = "Attrs" }, 3, 0 },
-    [SC_NAME] = { { .name = "Name" }, 2, 0 },
-    [SC_UUID] = { { .name = "UUID" }, 2, 0 },
-    [SC_END_CHS] = { { .name = "End-C/H/S", .flags = TT_RIGHT }, 1, 0 },
-    [SC_START_CHS] = { { .name = "Start-C/H/S", .flags = TT_RIGHT }, 1, 0 },
-};
-
-/* The columns for the label of D; how many, or -1 after a message. */
-static int
-sf_pick (const struct dl_disk *d, int *out)
-{
-    int n = 0, bit = d->label == DL_DOS ? 1 : 2;
-    const char *s = sf.output;
-    if (!s || *s == '+')
-        for (int c = 0; c < SC_COLUMNS; c++)
-            if (sf_columns[c].shown & bit)
-                out[n++] = c;
-    if (!s)
-        return n;
-    s += *s == '+';
-    if (!*s)
-        return -1;
-    while (*s) {
-        size_t k = strcspn (s, ",");
-        int c;
-        for (c = 0; c < SC_COLUMNS; c++)
-            if (sf_columns[c].has & bit && strlen (sf_columns[c].column.name) == k
-                && !strncasecmp (s, sf_columns[c].column.name, k))
-                break;
-        if (!k && s[1])
-            return -1;
-        if (c == SC_COLUMNS) {
-            builtin_error ("%s unknown column: %.*s", sf_label_name (d), (int) (k ? k : strlen (s)), s);
-            return -1;
-        }
-        if (s[k] && !s[k + 1]) {
-            builtin_error ("%s unknown column: %s", sf_label_name (d), s);
-            return -1;
-        }
-        if (n < TT_COLUMNS)
-            out[n++] = c;
-        s += k;
-        if (*s)
-            s++;
-    }
-    return n;
-}
-
-static void
-sf_cell (const struct dl_disk *d, int i, int column, char *text, size_t room)
-{
-    const struct dl_part *p = &d->part[i];
-    unsigned c, h, s;
-    uint64_t end = p->start + (p->size ? p->size - 1 : 0), cylinder = 255 * 63;
-    *text = '\0';
-    switch (column) {
-    case SC_DEVICE: sf_node (d, i + 1, text, room); break;
-    case SC_BOOT: snprintf (text, room, "%s", p->boot == 0x80 ? "*" : ""); break;
-    case SC_START: snprintf (text, room, "%" PRIu64, p->start); break;
-    case SC_END: snprintf (text, room, "%" PRIu64, end); break;
-    case SC_SECTORS: snprintf (text, room, "%" PRIu64, p->size); break;
-    case SC_CYLINDERS: snprintf (text, room, "%" PRIu64, (p->size + cylinder - 1) / cylinder); break;
-    case SC_SIZE:
-        if (sf.bytes)
-            snprintf (text, room, "%" PRIu64, p->size * d->sector);
-        else
-            bos_human_size (p->size * d->sector, 0, text, room);
-        break;
-    case SC_ID: snprintf (text, room, "%x", p->type); break;
-    case SC_TYPE:
-        snprintf (text, room, "%s", dl_type_name (d, p));
-        if (!strcmp (text, "Unknown"))
-            *text = 'u';
-        break;
-    case SC_TYPE_UUID: dl_guid_text (p->kind, text); break;
-    case SC_UUID: dl_guid_text (p->uuid, text); break;
-    case SC_NAME: sf_name (p, text); break;
-    case SC_ATTRS:
-        if (d->label == DL_GPT)
-            sf_attrs (p->attrs, text, room);
-        else if (p->boot)
-            snprintf (text, room, "%02x", p->boot);
-        break;
-    case SC_START_CHS:
-    case SC_END_CHS:
-        dl_chs (column == SC_START_CHS ? p->start : end, &c, &h, &s);
-        snprintf (text, room, "%u/%u/%u", c, h, s);
-        break;
-    }
-}
-
-static int
-sf_wrong_order (const struct dl_disk *d, int apart)
-{
-    uint64_t last = 0;
-    for (int i = 0; i < d->slots; i++) {
-        if (apart && i == 4 && d->label == DL_DOS)
-            last = 0;                           /* logical ones on their own */
-        if (d->part[i].used && (!apart || d->part[i].start || d->part[i].size)) {
-            if (d->part[i].start < last)
-                return 1;
-            last = d->part[i].start;
-        }
-    }
-    return 0;
-}
-
-/* The table of partitions; with BLANK an empty line before it. */
-static int
-sf_table (const struct dl_disk *d, int blank)
-{
-    int pick[TT_COLUMNS], n = d->label ? sf_pick (d, pick) : 0;
-    struct tt t = { .mode = TT_TABLE, .screen = tt_screen () };
-    if (n <= 0)
-        return n;
-    for (int c = 0; c < n; c++)
-        t.col[t.ncols++] = sf_columns[pick[c]].column;
-    for (int i = 0; i < d->slots; i++) {
-        if (!d->part[i].used)
-            continue;
-        int row = tt_add (&t, -1);
-        for (int c = 0; row >= 0 && c < n; c++) {
-            char text[512];
-            sf_cell (d, i, pick[c], text, sizeof text);
-            t.row[row].cell[c] = strdup (text);
-        }
-    }
-    if (t.nrows) {
-        if (blank && !sf.quiet)
-            putchar ('\n');
-        tt_print (&t);
-        if (sf_wrong_order (d, 0))
-            sf_say ("\nPartition table entries are not in disk order.\n");
-    }
-    tt_free (&t);
-    return 0;
-}
-
-/* Say it when a DOS table cannot describe all of the disk. */
-static void
-sf_too_large (const struct dl_disk *d)
-{
-    char size[64];
-    if (d->label == DL_DOS && d->sectors > UINT32_MAX)
-        sf_warn ("The size of this disk is %s (%" PRIu64 " bytes). DOS partition table format cannot be used on "
-                 "drives for volumes larger than %" PRIu64 " bytes for %u-byte sectors. Use GUID partition table "
-                 "format (GPT).", sf_long_size (d->bytes, size, sizeof size), d->bytes,
-                 (uint64_t) UINT32_MAX * d->sector, d->sector);
-}
-
 static void
 sf_dump (const struct dl_disk *d)
 {
     char text[512];
     int some = 0;
-    printf ("label: %s\nlabel-id: %s\ndevice: %s\nunit: sectors\n", sf_label_name (d), sf_id (d, text), d->path);
+    printf ("label: %s\nlabel-id: %s\ndevice: %s\nunit: sectors\n", ds_label_name (d), ds_id (d, text), d->path);
     if (d->label == DL_GPT) {
         printf ("first-lba: %" PRIu64 "\nlast-lba: %" PRIu64 "\n", d->first, d->last);
         if (d->slots != 128)
@@ -529,17 +228,17 @@ sf_dump (const struct dl_disk *d)
             continue;
         if (!some++)
             putchar ('\n');
-        printf ("%s : start=%12" PRIu64 ", size=%12" PRIu64, sf_node (d, i + 1, text, sizeof text), p->start, p->size);
+        printf ("%s : start=%12" PRIu64 ", size=%12" PRIu64, ds_node (d, i + 1, text, sizeof text), p->start, p->size);
         if (d->label == DL_DOS)
             printf (", type=%x%s", p->type, p->boot == 0x80 ? ", bootable" : "");
         else {
             printf (", type=%s", dl_guid_text (p->kind, text));
             printf (", uuid=%s", dl_guid_text (p->uuid, text));
-            if (*sf_name (p, text)) {
+            if (*ds_name (p, text)) {
                 printf (", name=");
                 tt_quoted (text);
             }
-            if (*sf_attrs (p->attrs, text, sizeof text))
+            if (*ds_attrs (p->attrs, text, sizeof text))
                 printf (", attrs=\"%s\"", text);
         }
         putchar ('\n');
@@ -559,7 +258,7 @@ sf_json (const struct dl_disk *d)
     char text[512];
     int some = 0;
     printf ("{\n   \"partitiontable\": {\n      \"label\": \"%s\",\n      \"id\": \"%s\",\n      \"device\": ",
-            sf_label_name (d), sf_id (d, text));
+            ds_label_name (d), ds_id (d, text));
     tt_json_text (d->path, strlen (d->path));
     printf (",\n      \"unit\": \"sectors\"");
     if (d->label == DL_GPT) {
@@ -573,7 +272,7 @@ sf_json (const struct dl_disk *d)
         if (!p->used)
             continue;
         printf ("%s\n            \"node\": ", some++ ? ",{" : ",\n      \"partitions\": [\n         {");
-        sf_node (d, i + 1, text, sizeof text);
+        ds_node (d, i + 1, text, sizeof text);
         tt_json_text (text, strlen (text));
         printf (",\n            \"start\": %" PRIu64 ",\n            \"size\": %" PRIu64, p->start, p->size);
         if (d->label == DL_DOS) {
@@ -584,9 +283,9 @@ sf_json (const struct dl_disk *d)
         } else {
             sf_json_pair ("type", dl_guid_text (p->kind, text));
             sf_json_pair ("uuid", dl_guid_text (p->uuid, text));
-            if (*sf_name (p, text))
+            if (*ds_name (p, text))
                 sf_json_pair ("name", text);
-            if (*sf_attrs (p->attrs, text, sizeof text))
+            if (*ds_attrs (p->attrs, text, sizeof text))
                 sf_json_pair ("attrs", text);
         }
         printf ("\n         }");
@@ -620,13 +319,17 @@ sf_free_ranges (const struct dl_disk *d, struct dl_range **out)
         qsort (used, (size_t) n, sizeof *used, dl_by_start);
         for (int i = 0; i <= n; i++) {
             /* In front of a logical partition is the sector that describes it. */
-            uint64_t start = inside ? at + d->first : dl_up (d, i && at <= d->first ? d->first + 1 : at), stop = i < n ? used[i].from - (uint64_t) !inside : end;
+            uint64_t raw = inside ? at + d->first - (at != d->part[d->ext].start) : at;
+            uint64_t start = dl_up (d, !inside && i && at <= d->first ? d->first + 1 : raw), stop = i < n ? used[i].from - (uint64_t) !inside : end;
             if (i < n && !used[i].from)
                 stop = 0;
             if (!inside && i && at <= d->first)
                 at = d->first + 1;
             if (!inside && i && at <= stop && stop - at + 1 < d->grain)
                 stop = 0;
+            if (inside && start != raw && raw < stop && stop - raw + 1 >= d->grain
+                && (start > stop || stop - start + 1 <= d->grain))
+                start = raw;
             if (!inside && i && start != at) {
                 /* Not more than a unit is left behind the aligned start. */
                 if (at < stop && stop - at + 1 >= d->grain && (start > stop || stop - start + 1 <= d->grain))
@@ -651,7 +354,7 @@ sf_list_free (const struct dl_disk *d)
     static const struct tt_col columns[] = { { .name = "Start", .flags = TT_RIGHT }, { .name = "End", .hint = 5, .flags = TT_RIGHT },
         { .name = "Sectors", .flags = TT_RIGHT }, { .name = "Size", .hint = 5, .flags = TT_RIGHT } };
     struct dl_range *r = NULL;
-    struct tt t = { .mode = TT_TABLE, .screen = tt_screen () };
+    struct tt t = { .mode = TT_TABLE, .bold = ds.color, .screen = tt_screen () };
     uint64_t sum = 0;
     char text[64];
     int n;
@@ -670,19 +373,19 @@ sf_list_free (const struct dl_disk *d)
         t.row[row].cell[1] = strdup (text);
         snprintf (text, sizeof text, "%" PRIu64, size);
         t.row[row].cell[2] = strdup (text);
-        if (sf.bytes)
+        if (ds.bytes)
             snprintf (text, sizeof text, "%" PRIu64, size * d->sector);
         else
             bos_human_size (size * d->sector, 0, text, sizeof text);
         t.row[row].cell[3] = strdup (text);
     }
-    if (!sf.quiet) {
-        printf ("Unpartitioned space %s: %s, %" PRIu64 " bytes, %" PRIu64 " sectors\n", d->path,
-                sf_fine_size (sum * d->sector, text, sizeof text), sum * d->sector, sum);
-        sf_units (d);
+    if (!ds.quiet) {
+        ds_head ("Unpartitioned space %s: %s, %" PRIu64 " bytes, %" PRIu64 " sectors", d->path,
+                 ds_fine_size (sum * d->sector, text, sizeof text), sum * d->sector, sum);
+        ds_units (d);
     }
     if (n) {
-        if (!sf.quiet)
+        if (!ds.quiet)
             putchar ('\n');
         tt_print (&t);
     }
@@ -771,7 +474,7 @@ sf_verify (const struct dl_disk *d)
     printf ("Using %d out of %d partitions.\n", used, d->slots);
     printf ("A total of %" PRIu64 " free sectors is available in %d segment%s", sum, n, n == 1 ? "" : "s");
     if (n > 1)
-        printf (" (the largest is %s)", sf_long_size (most * d->sector, text, sizeof text));
+        printf (" (the largest is %s)", ds_long_size (most * d->sector, text, sizeof text));
     printf (".\n");
     return 0;
 }
@@ -847,6 +550,64 @@ sf_near_end (const struct dl_disk *d, uint64_t start, uint64_t end, uint64_t lim
     return near > start ? near - 1 : end;
 }
 
+/* Is there room for a primary partition? What counts is a whole unit in front
+   of one of them, in the order of their numbers, or behind the last one. */
+static int
+sf_primary_room (const struct dl_disk *d)
+{
+    uint64_t at = d->first;
+    for (int i = 0; i < 4; i++) {
+        const struct dl_part *p = &d->part[i];
+        if (!p->used)
+            continue;
+        if (p->start >= at + d->grain)
+            return 1;
+        at = p->start + p->size;
+    }
+    return d->last + 1 >= at + d->grain;
+}
+
+/* Where a logical partition that shall start at GIVEN does so, in the free
+   ranges R; an errno. */
+static int
+sf_logical_start (struct dl_disk *d, const struct dl_range *r, int n, uint64_t given, uint64_t need, int has_size,
+                  uint64_t *start, uint64_t *limit)
+{
+    uint64_t base = d->part[d->ext].start, usual = UINT64_MAX;
+    for (int i = 0; i < n && usual == UINT64_MAX; i++)
+        if (r[i].from + d->first <= r[i].to)
+            usual = r[i].from + d->first;
+    if (usual == UINT64_MAX)
+        return ENOSPC;
+    if (given < usual)
+        return ERANGE;
+    for (int i = 0; i < n; i++) {
+        uint64_t at = given;
+        if (at > r[i].to)
+            continue;
+        if (at < r[i].from) {                   /* taken: behind that one */
+            if (has_size)
+                return ENOSPC;
+            at = r[i].from + d->first;
+            if (at > r[i].to)
+                continue;
+        }
+        if (need - 1 > r[i].to - at)
+            return ENOSPC;
+        /* The link must not come to lie in the data of another one. */
+        for (int k = 4; k < 4 + d->logicals; k++) {
+            const struct dl_part *p = &d->part[k];
+            uint64_t link = at > base + d->first ? at - d->first : base + 1;
+            if (p->used && p->size && link >= p->start && link < p->start + p->size)
+                return ERANGE;
+        }
+        *start = at;
+        *limit = r[i].to;
+        return 0;
+    }
+    return ERANGE;
+}
+
 static int
 sf_new_dos (struct dl_disk *d, const struct sf_want *w)
 {
@@ -887,11 +648,9 @@ sf_new_dos (struct dl_disk *d, const struct sf_want *w)
     } else {
         /* A primary one needs room outside of the extended one. */
         n = dl_free (d, 0, -1, r);
-        for (int i = 0; i < n && !found; i++)
-            found = r[i].to - r[i].from + 1 >= d->grain;
-        logical = !found && (d->ext >= 0 ? !has_start : sf.part < 0 && (spare < 3 || n));
+        logical = !sf_primary_room (d) && (d->ext >= 0 ? !has_start : sf.part < 0 && (spare < 3 || n));
         if (logical && d->ext < 0)
-            sf_say ("All space for primary partitions is in use.\n");
+            ds_say ("All space for primary partitions is in use.\n");
     }
     if (logical && d->ext < 0)
         return EINVAL;
@@ -904,24 +663,31 @@ sf_new_dos (struct dl_disk *d, const struct sf_want *w)
     if (!logical && slot < 0)
         slot = spare;
 
+    if (!logical && has_start && some && given < d->first && !dl_free (d, 0, -1, r))
+        return ENOSPC;
+    /* Partitions in front of the usual first sector of the disk or of the
+       extended one, as other programs make them: from here on every sector
+       will do. */
+    if (has_start && (logical ? given > d->part[d->ext].start && given < d->part[d->ext].start + d->first
+                      : given && given < d->first))
+        d->first = 1;
     n = dl_free (d, logical, -1, r);
-    if (logical && d->logicals) {
-        /* A gap counts when it has a whole unit, without a wanted start
-           behind the first aligned sector. */
-        int kept = 0;
-        for (int i = 0; i < n; i++) {
-            uint64_t at = dl_up (d, r[i].from + d->first);
-            int last = r[i].to == d->part[d->ext].start + d->part[d->ext].size - 1;
-            if (d->grain == 1 || (has_start ? r[i].to - r[i].from + 1 >= d->grain
-                                  : (last && r[i].from + d->first <= r[i].to) || (at <= r[i].to && r[i].to - at + 1 >= d->grain)))
-                r[kept++] = r[i];
-        }
-        n = kept;
-    }
+    if (logical && has_start && d->logicals && d->first == 1 && n && r[0].from == d->part[d->ext].start
+        && given == r[0].from + 1)
+        given++;                                /* the first two sectors have links */
     found = 0;
-    if (has_start) {
-        uint64_t from = logical ? d->part[d->ext].start + 1 : 1;
-        uint64_t to = logical ? d->part[d->ext].start + d->part[d->ext].size - 1 : d->last;
+    if (has_start && logical) {
+        uint64_t from = d->part[d->ext].start;
+        int rc = given <= from || given >= from + d->part[d->ext].size ? ERANGE
+            : sf_logical_start (d, r, n, given, has_size && size ? size : 1, has_size, &start, &limit);
+        if (rc == ERANGE)
+            sf_warn ("Start sector %" PRIu64 " out of range.", given);
+        if (rc)
+            return rc;
+        if (start != given)
+            ds_say ("Sector %" PRIu64 " is already allocated.\n", given);
+    } else if (has_start) {
+        uint64_t from = 1, to = d->last;
         uint64_t need = has_size && size ? size : 1;
         for (int i = 0; i < n; i++)
             if (need - 1 <= r[i].to - r[i].from)
@@ -931,24 +697,16 @@ sf_new_dos (struct dl_disk *d, const struct sf_want *w)
         int elsewhere = found;
         found = 0;
         if (given < from || given > to) {
-            if (slot < 4)
-                sf_warn ("Start sector %" PRIu64 " out of range.", given);
+            sf_warn ("Start sector %" PRIu64 " out of range.", given);
             return ERANGE;
         }
         /* The start that would be taken without a wish. */
         uint64_t usual = d->last + 1;
-        for (int i = 0; !logical && i < n && usual > d->last; i++)
+        for (int i = 0; i < n && usual > d->last; i++)
             if (dl_up (d, r[i].from) <= r[i].to)
                 usual = dl_up (d, r[i].from);
-        /* What is in front of the usual first sector is free, too. */
-        if (!logical && n && r[0].from == d->first)
-            r[0].from = 1;
-        else if (!logical && given < d->first) {
-            memmove (r + 1, r, (size_t) n++ * sizeof *r);
-            r[0] = (struct dl_range) { 1, d->first - 1 };
-        }
         for (int i = 0; i < n && !found; i++) {
-            uint64_t at = r[i].from + (!logical ? 0 : d->logicals && r[i].from == d->part[d->ext].start ? 1 : d->first);
+            uint64_t at = r[i].from;
             if (at < given)
                 at = given;
             if (at > r[i].to)
@@ -966,7 +724,7 @@ sf_new_dos (struct dl_disk *d, const struct sf_want *w)
         }
         if (!found && !elsewhere)
             return ENOSPC;
-        if (!logical && given >= usual && (!found || start != given)) {
+        if ((given >= usual || d->first == 1) && (!found || start != given)) {
             /* Within another partition: on to the next free sector. */
             if (!found || has_size)
                 return ENOSPC;
@@ -975,15 +733,14 @@ sf_new_dos (struct dl_disk *d, const struct sf_want *w)
             return ERANGE;
         }
         if (start != given)
-            sf_say ("Sector %" PRIu64 " is already allocated.\n", given);
+            ds_say ("Sector %" PRIu64 " is already allocated.\n", given);
     } else {
+        /* At a whole unit, unless not more than one is left from there to the
+           last free sector. */
         for (int i = 0; i < n && !found; i++) {
-            uint64_t at = dl_up (d, logical ? r[i].from + d->first : r[i].from);
-            /* The last piece of the disk is used from its beginning. */
-            if (!logical && at <= r[i].to && r[i].to == d->last && at != r[i].from && r[i].to - at + 1 <= d->grain)
-                at = r[i].from;
-            if (logical && at > r[i].to)
-                at = r[i].from + d->first;
+            uint64_t last = r[n - 1].to, raw = r[i].from + (logical ? d->first : 0), at = dl_up (d, raw);
+            if (at > last || last - at + 1 <= d->grain)
+                at = raw;
             if (at > r[i].to || (has_size && size && size - 1 > r[i].to - at))
                 continue;
             start = at;
@@ -1176,21 +933,21 @@ sf_new (struct dl_disk *d, const struct sf_want *w, int line)
     int rc = d->label == DL_DOS ? sf_new_dos (d, w) : d->label == DL_GPT ? sf_new_gpt (d, w) : EINVAL;
     if (rc < 0) {
         const struct dl_part *p = &d->part[-rc - 1];
-        sf_say ("Created a new partition %d of type '%s' and of size %s.\n", -rc, sf_odd_type ? "Unknown" : dl_type_name (d, p),
-                sf_long_size (p->size * d->sector, size, sizeof size));
+        ds_say ("Created a new partition %d of type '%s' and of size %s.\n", -rc, sf_odd_type ? "Unknown" : dl_type_name (d, p),
+                ds_long_size (p->size * d->sector, size, sizeof size));
         char *type = sf_signature (d, p->start, p->size, 0, 0);
         if (type) {
             sf_warn ("Partition #%d contains a %s signature.", -rc, type);
             if (sf.wipe_parts == 2 || (sf.wipe_parts && sf_ask ("Do you want to remove the signature?"))) {
-                sf_say ("The signature will be removed by a write command.\n");
+                ds_say ("The signature will be removed by a write command.\n");
                 d->part[-rc - 1].wipe = 1;
             }
             free (type);
         }
-        if (isatty (STDIN_FILENO) && !sf.quiet) {
+        if (isatty (STDIN_FILENO) && !ds.quiet) {
             char node[4096];
             bos_human_size (p->size * d->sector, 0, size, sizeof size);
-            printf ("%12s : %12" PRIu64 " %12" PRIu64 " (%s) %s\n", sf_node (d, -rc, node, sizeof node), p->start,
+            printf ("%12s : %12" PRIu64 " %12" PRIu64 " (%s) %s\n", ds_node (d, -rc, node, sizeof node), p->start,
                     p->start + p->size - 1, size, dl_type_name (d, p));
         }
         return -rc;
@@ -1335,7 +1092,7 @@ sf_header (struct dl_disk *d, struct sf_head *h, char *line)
     }
     if (to)
         *to = strdup (value);
-    sf_say ("Script header accepted.\n");
+    ds_say ("Script header accepted.\n");
     return 1;
 }
 
@@ -1474,7 +1231,7 @@ sf_partition (char *line, struct sf_want *w)
 static void
 sf_collision (const char *type)
 {
-    if (sf.quiet)
+    if (ds.quiet)
         return;
     if (sf.wipe)
         sf_warn ("The device contains '%s' signature and it may be removed by a write command. See sfdisk(8) man page "
@@ -1512,8 +1269,8 @@ sf_label (struct dl_disk *d, const struct sf_head *h, int had)
         rc = dl_new_dos (d, id);
         if (rc)
             return errno;
-        sf_too_large (d);
-        sf_say ("Created a new DOS (MBR) disklabel with disk identifier 0x%08" PRIx32 ".\n", id);
+        ds_too_large (d);
+        ds_say ("Created a new DOS (MBR) disklabel with disk identifier 0x%08" PRIx32 ".\n", id);
         return h->length ? EINVAL : 0;
     }
     if (strcmp (kind, "gpt"))
@@ -1550,7 +1307,7 @@ sf_label (struct dl_disk *d, const struct sf_head *h, int had)
         if (!v)
             return ERANGE;
     }
-    sf_say ("Created a new GPT disklabel (GUID: %s).\n", dl_guid_text (id, text));
+    ds_say ("Created a new GPT disklabel (GUID: %s).\n", dl_guid_text (id, text));
     if (h->length) {
         unsigned long v = strtoul (h->length, &end, 10);
         if (end == h->length || *end || !v)
@@ -1568,7 +1325,7 @@ sf_label (struct dl_disk *d, const struct sf_head *h, int had)
             if (!h->last)
                 d->last = d->sectors - dl_gpt_sectors (d, (uint32_t) v) - 2;
             if (d->slots < was)
-                sf_say ("The maximal number of partitions is %d (default is %d).\n", d->slots, was);
+                ds_say ("The maximal number of partitions is %d (default is %d).\n", d->slots, was);
         }
     }
     return 0;
@@ -1624,7 +1381,7 @@ sf_save (const struct dl_disk *d, const char *what, const char *base, uint64_t a
         sf_die ("cannot allocate memory");
     if (dl_read (d, at, data, n))
         sf_die ("cannot read %s: %s", d->path, strerror (errno));
-    sf_say ("%12s (offset %5" PRIu64 ", size %5zu): %s\n", what, at * d->sector, n, name);
+    ds_say ("%12s (offset %5" PRIu64 ", size %5zu): %s\n", what, at * d->sector, n, name);
     int fd = open (name, O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0600);
     if (fd < 0)
         sf_die ("cannot open %s: %s", name, strerror (errno));
@@ -1646,12 +1403,12 @@ sf_backup (const struct dl_disk *d)
         int fd = open (slash == base ? "/" : base, O_DIRECTORY | O_RDONLY | O_CLOEXEC);
         *slash = '/';
         if (fd < 0 || faccessat (fd, ".", W_OK, 0)) {
-            sf_say ("Backup files:\n");
+            ds_say ("Backup files:\n");
             sf_die ("%s: failed to create a backup", d->path);
         }
         close (fd);
     }
-    sf_say ("Backup files:\n");
+    ds_say ("Backup files:\n");
     if (d->label == DL_GPT) {
         uint64_t each = dl_gpt_sectors (d, (uint32_t) d->slots);
         sf_save (d, "PMBR", base, 0, 1);
@@ -1664,7 +1421,7 @@ sf_backup (const struct dl_disk *d)
         for (int i = 0; i < d->logicals; i++)
             sf_save (d, "EBR", base, d->part[4 + i].ebr, 1);
     }
-    sf_say ("\n");
+    ds_say ("\n");
     free (base);
 }
 
@@ -1672,10 +1429,10 @@ sf_backup (const struct dl_disk *d)
 static void
 sf_altered (struct dl_disk *d)
 {
-    sf_say ("\nThe partition table has been altered.\n");
+    ds_say ("\nThe partition table has been altered.\n");
     if (d->regular || sf.no_tell)
         return;
-    sf_say ("Calling ioctl() to re-read partition table.\n");
+    ds_say ("Calling ioctl() to re-read partition table.\n");
     if (ioctl (d->fd, BLKRRPART)) {
         sf_warn ("Re-reading the partition table failed.: %s", strerror (errno));
         sf_warn ("The kernel still uses the old table. The new table will be used at the next reboot or after you run "
@@ -1688,7 +1445,7 @@ static void
 sf_write (struct dl_disk *d)
 {
     if (!sf.act) {
-        sf_say ("The partition table is unchanged (--no-act).\n");
+        ds_say ("The partition table is unchanged (--no-act).\n");
         return;
     }
     if (dl_commit (d))
@@ -1719,7 +1476,7 @@ sf_open (struct dl_disk *d, const char *path, int writable)
         sf_die ("cannot open %s: %s", path, strerror (error));
     if (writable)
         sf_lock (d);
-    sf_too_large (d);
+    ds_too_large (d);
 }
 
 /* Move the SECTORS of the partition of -N from FROM to TO; 0, or -1. */
@@ -1733,7 +1490,7 @@ sf_move (struct dl_disk *d, uint64_t from, uint64_t to, uint64_t sectors)
     int rc = 0;
     if (!data)
         sf_die ("cannot allocate memory");
-    sf_node (d, sf.part + 1, node, sizeof node);
+    ds_node (d, sf.part + 1, node, sizeof node);
     if (sf.move_log) {
         const char *base = strrchr (node, '/'), *home = bos_exported ("HOME");
         int plain = strcmp (sf.move_log, "@default") != 0;
@@ -1741,7 +1498,7 @@ sf_move (struct dl_disk *d, uint64_t from, uint64_t to, uint64_t sectors)
                       base ? base + 1 : node) < 0)
             sf_die ("cannot allocate memory");
     }
-    if (!sf.quiet) {
+    if (!ds.quiet) {
         printf ("\nData move:%s\n", sf.act ? "" : " (--no-act)");
         if (name)
             printf (" typescript file: %s\n", name);
@@ -1785,7 +1542,7 @@ sf_move (struct dl_disk *d, uint64_t from, uint64_t to, uint64_t sectors)
     if (log && fclose (log) && !rc)
         sf_warn ("%s: write failed", name);
     if (!sf.act)
-        sf_say ("Your data has not been moved (--no-act).\n");
+        ds_say ("Your data has not been moved (--no-act).\n");
 out:
     if (rc)
         builtin_error ("%s: failed to move data: %s", node, strerror (rc));
@@ -1833,7 +1590,7 @@ sf_script (const char *path)
     if (sf.backup && had)
         sf_backup (&d);
     signature = sf_signature (&d, 0, d.sectors, 0, 0);
-    if (!sf.quiet) {
+    if (!ds.quiet) {
         if (tty)
             printf ("\nWelcome to sfdisk (util-linux 2.41).\nChanges will remain in memory only, until you decide to write "
                     "them.\nBe careful before using the write command.\n\n");
@@ -1851,30 +1608,30 @@ sf_script (const char *path)
         }
         if (signature)
             sf_collision (signature);
-        sf_disk (&d);
+        ds_disk (&d);
         if (d.label) {
             printf ("\nOld situation:\n");
-            sf_table (&d, 1);
+            ds_table (&d, 1);
         }
     }
-    if (tty && !sf.quiet && !d.label)
+    if (tty && !ds.quiet && !d.label)
         printf ("\nsfdisk is going to create a new '%s' disk label.\nUse 'label: <name>' before you define a first "
                 "partition\nto override the default.\n", sf.label ? sf.label : "dos");
-    if (tty && !sf.quiet)
+    if (tty && !ds.quiet)
         printf ("\nType 'help' to get more information.\n");
-    sf_say ("\n");
+    ds_say ("\n");
     if (sf.append && d.label == DL_DOS && sf.part < 0 && d.ext < 0 && d.part[0].used && d.part[1].used && d.part[2].used
         && d.part[3].used) {
-        sf_say ("All partitions used.\n");
+        ds_say ("All partitions used.\n");
         end = S_QUIT;
         goto done;
     }
     for (;;) {
         char *s;
         ssize_t n;
-        if (!sf.quiet || tty) {
+        if (!ds.quiet || tty) {
             if (created && next >= 0)
-                printf ("%s: ", sf_node (&d, next + 1, node, sizeof node));
+                printf ("%s: ", ds_node (&d, next + 1, node, sizeof node));
             else
                 printf (">>> ");
             if (tty)
@@ -1896,7 +1653,7 @@ sf_script (const char *path)
             break;
         }
         if (!strcmp (s, "print")) {
-            sf_table (&d, 1);
+            ds_table (&d, 1);
             continue;
         }
         if (!strcmp (s, "help")) {
@@ -1955,7 +1712,7 @@ sf_script (const char *path)
             else if (sf.wipe_never && had && had != d.label)
                 sf_collision (had == DL_GPT ? "gpt" : "dos");
             if (!tty)
-                sf_say ("%s: ", sf_node (&d, next + 1, node, sizeof node));
+                ds_say ("%s: ", ds_node (&d, next + 1, node, sizeof node));
         }
         int slot = sf_new (&d, &w, next + 1);
         if (!slot) {
@@ -1970,7 +1727,7 @@ sf_script (const char *path)
         for (int i = 0; i < (d.label == DL_DOS ? 4 : d.slots); i++)
             left += !d.part[i].used;
         if (!left && d.ext < 0) {
-            sf_say ("All partitions used.\n");
+            ds_say ("All partitions used.\n");
             end = S_QUIT;
             break;
         }
@@ -1978,7 +1735,7 @@ sf_script (const char *path)
 done:
     free (line);
     if (end == S_EOF)
-        sf_say ("Done.\n");
+        ds_say ("Done.\n");
     if ((end == S_EOF || end == S_WRITE) && !created && head.label) {
         /* A script of nothing but a label makes an empty table. */
         int error = sf_label (&d, &head, had);
@@ -1987,22 +1744,22 @@ done:
             end = S_FAILED;
         }
     }
-    if (end != S_ABORT && end != S_FAILED && !sf.quiet) {
+    if (end != S_ABORT && end != S_FAILED && !ds.quiet) {
         printf ("\nNew situation:\n");
-        sf_identity (&d);
-        sf_table (&d, 1);
+        ds_identity (&d);
+        ds_table (&d, 1);
     }
     if (end <= S_QUIT)
         for (int i = 0; i < d.slots; i++)
             if (d.part[i].used && d.part[i].wipe)
-                sf_say ("%sFilesystem/RAID signature on partition %d will be wiped.\n", wiped++ ? "" : "\n", i + 1);
+                ds_say ("%sFilesystem/RAID signature on partition %d will be wiped.\n", wiped++ ? "" : "\n", i + 1);
     if (end >= S_ABORT) {
-        sf_say ("Leaving.\n\n");
+        ds_say ("Leaving.\n\n");
         dl_close (&d);
         return 1;
     }
     if (tty && (end == S_EOF || end == S_QUIT) && !sf_ask ("Do you want to write this to disk?")) {
-        sf_say ("Leaving.\n");
+        ds_say ("Leaving.\n");
         dl_close (&d);
         return 0;
     }
@@ -2079,7 +1836,7 @@ sf_activate (struct dl_disk *d, char **arg, int n)
     int nested = d->label == DL_GPT, changed = 0;
     struct dl_part pmbr[4], *part = d->part;
     if (nested) {
-        sf_say ("Activation is unsupported for GPT -- entering nested PMBR.\n");
+        ds_say ("Activation is unsupported for GPT -- entering nested PMBR.\n");
         for (int i = 0; i < 4; i++)
             dl_dos_entry (&pmbr[i], d->mbr + 446 + 16 * i, 0);
         part = pmbr;
@@ -2089,14 +1846,14 @@ sf_activate (struct dl_disk *d, char **arg, int n)
         char node[4096];
         for (int i = 0; i < 4; i++)
             if (part[i].used && part[i].boot == 0x80)
-                printf ("%s\n", sf_node (d, i + 1, node, sizeof node));
+                printf ("%s\n", ds_node (d, i + 1, node, sizeof node));
         return;
     }
     int slots = nested ? 4 : 4 + d->logicals;
     for (int i = 0; i < slots; i++)
         if (part[i].used && part[i].boot == 0x80) {
             part[i].boot = 0;
-            sf_say ("The bootable flag on partition %d is disabled now.\n", i + 1);
+            ds_say ("The bootable flag on partition %d is disabled now.\n", i + 1);
         }
     for (int i = 0; i < n && strcmp (arg[0], "-"); i++) {
         int k = sf_part_number (arg[i]);
@@ -2106,7 +1863,7 @@ sf_activate (struct dl_disk *d, char **arg, int n)
             sf_warn ("Partition %d: is an extended partition.", k + 1);
         part[k].boot = 0x80;
         part[k].used = 1;
-        sf_say ("The bootable flag on partition %d is enabled now.\n", k + 1);
+        ds_say ("The bootable flag on partition %d is enabled now.\n", k + 1);
         changed = 1;
     }
     (void) changed;
@@ -2174,8 +1931,8 @@ sf_by_start (const void *a, const void *b)
 static void
 sf_reorder (struct dl_disk *d)
 {
-    if (!sf_wrong_order (d, 1)) {
-        sf_say ("Nothing to do. Ordering is correct already.\n");
+    if (!ds_wrong_order (d, 1)) {
+        ds_say ("Nothing to do. Ordering is correct already.\n");
         return;
     }
     if (d->label == DL_DOS) {
@@ -2195,7 +1952,7 @@ sf_reorder (struct dl_disk *d)
             }
     } else
         qsort (d->part, (size_t) d->slots, sizeof *d->part, sf_by_start);
-    sf_say ("Partitions order fixed.\n");
+    ds_say ("Partitions order fixed.\n");
     sf_write (d);
 }
 
@@ -2218,13 +1975,13 @@ sf_field (struct dl_disk *d, int command, const char *number, const char *value)
         if (command == SF_PART_TYPE && d->label == DL_DOS)
             snprintf (old, sizeof old, "%2x", p->type);
         else if (command == SF_PART_TYPE)
-            sf_cell (d, i, SC_TYPE_UUID, old, sizeof old);
+            ds_cell (d, i, SC_TYPE_UUID, old, sizeof old);
         else if (command == SF_PART_ATTRS)
-            sf_cell (d, i, SC_ATTRS, old, sizeof old);
+            ds_cell (d, i, SC_ATTRS, old, sizeof old);
         else if (d->label == DL_DOS)
             sf_die ("%s: partition %d: failed to get partition %s", d->path, i + 1, what[command]);
         else
-            sf_cell (d, i, command == SF_PART_UUID ? SC_UUID : SC_NAME, old, sizeof old);
+            ds_cell (d, i, command == SF_PART_UUID ? SC_UUID : SC_NAME, old, sizeof old);
         if (command != SF_PART_ATTRS || *old)
             printf ("%s\n", old);
         return;
@@ -2238,12 +1995,12 @@ sf_field (struct dl_disk *d, int command, const char *number, const char *value)
         break;
     case SF_PART_LABEL:
         if (d->label == DL_GPT) {
-            sf_name (p, old);
+            ds_name (p, old);
             if (sf_set_name (p, value)) {
                 sf_warn ("Failed to translate partition name, name not changed.: %s", strerror (0));
                 break;
             }
-            sf_say ("Partition name changed from '%s' to '%s'.\n", old, sf_name (p, new));
+            ds_say ("Partition name changed from '%s' to '%s'.\n", old, ds_name (p, new));
         }
         break;
     case SF_PART_UUID:
@@ -2251,7 +2008,7 @@ sf_field (struct dl_disk *d, int command, const char *number, const char *value)
             dl_guid_text (p->uuid, old);
             if (dl_guid_read (value, p->uuid))
                 sf_die ("%s: partition %d: failed to set partition UUID", d->path, i + 1);
-            sf_say ("Partition UUID changed from %s to %s.\n", old, dl_guid_text (p->uuid, new));
+            ds_say ("Partition UUID changed from %s to %s.\n", old, dl_guid_text (p->uuid, new));
         }
         break;
     case SF_PART_ATTRS:
@@ -2268,12 +2025,12 @@ sf_disk_id (struct dl_disk *d, const char *value)
     char old[40], new[40], *end;
     if (!value) {
         if (d->label)
-            printf ("%s\n", sf_id (d, old));
+            printf ("%s\n", ds_id (d, old));
         return;
     }
     if (!d->label)
         sf_die ("%s: failed to set disklabel ID", d->path);
-    sf_id (d, old);
+    ds_id (d, old);
     if (d->label == DL_DOS) {
         errno = 0;
         unsigned long v = strtoul (value, &end, 0);
@@ -2286,7 +2043,7 @@ sf_disk_id (struct dl_disk *d, const char *value)
         sf_warn ("Failed to parse your UUID.");
         sf_die ("%s: failed to set disklabel ID", d->path);
     }
-    sf_say ("Disk identifier changed from %s to %s.\n", old, sf_id (d, new));
+    ds_say ("Disk identifier changed from %s to %s.\n", old, ds_id (d, new));
     sf_write (d);
 }
 
@@ -2351,31 +2108,13 @@ sf_for_each (int command, char **arg, int n)
     char **list = arg, *all[256];
     int rc = 0, count = n;
     if (!n) {
-        FILE *f = fopen ("/proc/partitions", "r");
-        char line[512], name[256];
         list = all;
-        while (f && count < 256 && fgets (line, sizeof line, f)) {
-            unsigned a, b;
-            unsigned long long size;
-            char path[320];
-            if (sscanf (line, " %u %u %llu %255s", &a, &b, &size, name) != 4 || size <= 1 || !strncmp (name, "ram", 3))
-                continue;
-            snprintf (path, sizeof path, "/sys/block/%s", name);
-            if (access (path, F_OK))
-                continue;                       /* a partition */
-            for (char *s = name; *s; s++)
-                if (*s == '!')
-                    *s = '/';
-            snprintf (path, sizeof path, "/dev/%s", name);
-            all[count++] = strdup (path);
-        }
-        if (f)
-            fclose (f);
+        count = ds_all (all, 256);
     }
     for (int i = 0, shown = 0; i < count; i++) {
         struct dl_disk d;
         struct stat st;
-        if (command == SF_VERIFY && i && !sf.quiet)
+        if (command == SF_VERIFY && i && !ds.quiet)
             printf (" \n");
         int error = dl_open (&d, list[i], 0, sf.sector);
         if (error == EINVAL && command == SF_SIZE && !stat (list[i], &st) && S_ISREG (st.st_mode)) {
@@ -2397,12 +2136,12 @@ sf_for_each (int command, char **arg, int n)
         case SF_LIST:
             if (n ? i : shown++)
                 printf ("\n\n");
-            sf_disk (&d);
-            if (sf_table (&d, 1) < 0) {
+            ds_disk (&d);
+            if (ds_table (&d, 1) < 0) {
                 dl_close (&d);
                 return 1;
             }
-            if (sf.verify && !sf.quiet)
+            if (sf.verify && !ds.quiet)
                 sf_verify (&d);
             break;
         case SF_FREE:
@@ -2411,13 +2150,13 @@ sf_for_each (int command, char **arg, int n)
             sf_list_free (&d);
             break;
         case SF_VERIFY:
-            if (sf.quiet)
+            if (ds.quiet)
                 break;
-            printf ("%s:\n", list[i]);
+            ds_head ("%s:", list[i]);
             sf_verify (&d);
             break;
         case SF_GEOMETRY:
-            if (!sf.quiet)
+            if (!ds.quiet)
                 printf ("%s: %" PRIu64 " cylinders, 255 heads, 63 sectors/track\n", list[i], d.sectors / (255 * 63));
             break;
         case SF_SIZE:
@@ -2469,6 +2208,8 @@ sf_main (int argc, char **argv)
     (void) argc;
     (void) argv;
     memset (&sf, 0, sizeof sf);
+    memset (&ds, 0, sizeof ds);
+    ds_color (NULL);
     dl_quiet = 0;
     sf.act = 1;
     sf.part = -1;
@@ -2495,14 +2236,14 @@ sf_main (int argc, char **argv)
         case 'J': command = SF_JSON; break;
         case 'l': command = SF_LIST; break;
         case 'L': builtin_error ("--Linux option is unnecessary and deprecated"); break;
-        case 'o': sf.output = g.optarg; break;
+        case 'o': ds.output = g.optarg; break;
         case 'O':
             sf.backup = 1;
             sf.file = g.optarg;
             break;
         case 'n': sf.act = 0; break;
         case 'N': sf.part = strcmp (g.optarg, "0") ? sf_part_number (g.optarg) : -1; break;
-        case 'q': sf.quiet = dl_quiet = 1; break;
+        case 'q': ds.quiet = dl_quiet = 1; break;
         case 'r': command = SF_REORDER; break;
         case 's': command = SF_SIZE; break;
         case 'T': command = SF_TYPES; break;
@@ -2519,9 +2260,9 @@ sf_main (int argc, char **argv)
         case 'Y': break;
         case 'w': sf.wipe = sf_wipe_mode (g.optarg); break;
         case 'W': sf.wipe_parts = sf_wipe_mode (g.optarg); break;
-        case O_BYTES: sf.bytes = 1; break;
+        case O_BYTES: ds.bytes = 1; break;
         case O_COLOR:
-            if (g.optarg && strcmp (g.optarg, "auto") && strcmp (g.optarg, "always") && strcmp (g.optarg, "never"))
+            if (ds_color (g.optarg))
                 sf_die ("unsupported color mode: '%s'", g.optarg);
             break;
         case O_DELETE: command = SF_DELETE; break;

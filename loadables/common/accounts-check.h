@@ -588,7 +588,7 @@ ac_expiry (WORD_LIST *list)
     ac_peek (AC_SHADOW);
     ac_entry *e = ac_find_id (AC_PASSWD, getuid ()), *s;
     if (!e)
-        ac_die (10, "unknown user");
+        ac_die (10, "Cannot determine your user name.");
     if (!(s = ac_find (AC_SHADOW, e->f[PW_NAME])))
         return;
     long f[9], today = ac_today ();

@@ -51,7 +51,7 @@ struct tt {
     int ncols;
     struct tt_row *row;         /* a row comes before its children */
     int nrows, room, shown;
-    int mode, tree, ascii, no_heads, shell_names;
+    int mode, tree, ascii, no_heads, shell_names, bold; /* bold: the heads are */
     int flat;                   /* JSON without "children" */
     size_t screen;              /* width of the terminal, 0 without one */
     int laid_out, failed;
@@ -490,10 +490,18 @@ tt_line (struct tt *t, int r, char **cell)
                 n = i;
             } else
                 w = tt_width (s, n);
+            if (r < 0 && t->bold)
+                fputs ("\033[1m", stdout);
             if (right && !(last && !n))
                 tt_blank (w < col->width ? col->width - w : 0);
             fwrite (s, 1, n, stdout);
             free (art.s);
+            if (r < 0 && t->bold) {
+                if (!last && !right)
+                    tt_blank (w < col->width ? col->width - w : 0);
+                fputs ("\033[0m", stdout);
+                w = col->width;
+            }
             if (last)
                 break;
             if (w > col->width && !right && t->screen && !art.n && !line) {

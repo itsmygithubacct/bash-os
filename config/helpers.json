@@ -1017,6 +1017,11 @@
         "man"
       ]
     },
+    "manpath": {
+      "requires": [
+        "man"
+      ]
+    },
     "termpixel_pong": {
       "requires": [
         "termpixel"

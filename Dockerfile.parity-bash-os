@@ -1,7 +1,7 @@
 # Source-built bash-os counterpart to Dockerfile.parity.
-ARG DEBIAN_IMAGE=debian:trixie-20261027-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
+ARG DEBIAN_IMAGE=debian:trixie-20261218-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 FROM ${DEBIAN_IMAGE} AS build
-ARG DEBIAN_SNAPSHOT=20261102T000000Z
+ARG DEBIAN_SNAPSHOT=20261227T000000Z
 ARG BUILD_JOBS=4
 COPY tests/parity-debian/apt-snapshot.sh /usr/local/sbin/parity-apt-snapshot
 RUN /bin/sh /usr/local/sbin/parity-apt-snapshot "$DEBIAN_SNAPSHOT" && \
@@ -25,7 +25,7 @@ COPY tests/parity-bash-os/ ./tests/parity-bash-os/
 RUN python3 tests/parity-bash-os/stage-candidate.py
 
 FROM ${DEBIAN_IMAGE} AS runtime-libraries
-ARG DEBIAN_SNAPSHOT=20261102T000000Z
+ARG DEBIAN_SNAPSHOT=20261227T000000Z
 COPY tests/parity-debian/apt-snapshot.sh /usr/local/sbin/parity-apt-snapshot
 COPY tests/parity-bash-os/runtime-packages.list /tmp/runtime-packages.list
 COPY tests/parity-bash-os/stage-libraries.sh /tmp/stage-libraries.sh

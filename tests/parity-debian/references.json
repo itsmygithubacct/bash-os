@@ -4467,6 +4467,16 @@
         "whois"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "manpath"
+      ],
+      "kind": "cli",
+      "packages": [
+        "man-db"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
     }
   ]
 }

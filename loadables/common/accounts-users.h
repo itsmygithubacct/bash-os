@@ -1351,6 +1351,8 @@ ac_chage (WORD_LIST *list)
     ac_entry *e = ac_find (AC_PASSWD, name), *s;
     if (!e)
         ac_die (1, "user '%s' does not exist in %s", name, ac_db[AC_PASSWD].path);
+    if (show && getuid () && ac_id (e, PW_UID) != getuid ())
+        ac_die (1, "Permission denied.");
     ac_open (AC_SHADOW);
     s = ac_find (AC_SHADOW, name);
     long now[9];
@@ -1359,8 +1361,6 @@ ac_chage (WORD_LIST *list)
         if (s)
             ac_days (s->f[k], &now[k]);
     }
-    if (show && getuid () && ac_id (e, PW_UID) != getuid ())
-        ac_die (1, "Permission denied.");
     if (show) {
         int must = now[SP_LAST] == 0, never = now[SP_LAST] < 0 || now[SP_MAX] < 0 || now[SP_MAX] >= 10000;
         const char *change = "password must be changed";

@@ -273,6 +273,26 @@ class LessPipeInput(unittest.TestCase):
         self.assertEqual(rows[:-1], [str(i) for i in range(first, last + 1)])
         self.assertEqual(screens[4], rows)
 
+    def test_a_key_only_ends_the_message_after_an_interrupt(self):
+        # As in less 668, the first key typed at the message that an
+        # interrupted command leaves is not a command, unlike at other
+        # messages. When the input ends at the interrupt there is no
+        # message for G and p; then the case is tried again.
+        for command, text in (("G", "Cannot seek to end of file"), ("p", "Don't know length of file"),
+                              ("99999999999g", "Cannot seek to line number")):
+            with self.subTest(command=command):
+                for _ in range(8):
+                    screens, _ = run_steps("(trap '' INT; seq inf) | less", [command, 0.5, "^C", 0.3, "j", "j"],
+                                           self.root)
+                    if text in "".join(screens[4]):
+                        break
+                else:
+                    self.skipTest("the input ended at every interrupt")
+                self.assertEqual(screens[5], [str(i) for i in range(1, 8)] + [":"])
+                self.assertEqual(screens[6], [str(i) for i in range(2, 9)] + [":"])
+        rows, _ = run_less(f"{COUNT} | less", ["-Q", "j"], self.root)
+        self.assertEqual(rows, [str(i) for i in range(2, 9)] + [":"])
+
     def test_finite_pipe_prompts(self):
         expect = [("-M", [], "lines 1-7"), ("-M", ["20g"], "lines 20-26"),
                   ("-M", ["G"], "lines 44-50/50 (END)"),

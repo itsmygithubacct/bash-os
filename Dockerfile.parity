@@ -1,8 +1,8 @@
 # Debian reference userland for the full loadable catalog and optional integrations.
 # Build from the repository root: docker build -f Dockerfile.parity -t bash-os:parity-debian .
-ARG DEBIAN_IMAGE=debian:trixie-20261027-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
+ARG DEBIAN_IMAGE=debian:trixie-20261218-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 FROM ${DEBIAN_IMAGE} AS reference-build
-ARG DEBIAN_SNAPSHOT=20261102T000000Z
+ARG DEBIAN_SNAPSHOT=20261227T000000Z
 ARG BUILD_JOBS=2
 COPY tests/parity-debian/apt-snapshot.sh /usr/local/sbin/parity-apt-snapshot
 RUN /bin/sh /usr/local/sbin/parity-apt-snapshot "$DEBIAN_SNAPSHOT" && \
@@ -17,7 +17,7 @@ COPY tests/parity-debian/util-linux.json /build/util-linux.json
 RUN /bin/bash /build/build-reference.sh "$BUILD_JOBS"
 
 FROM ${DEBIAN_IMAGE}
-ARG DEBIAN_SNAPSHOT=20261102T000000Z
+ARG DEBIAN_SNAPSHOT=20261227T000000Z
 LABEL org.opencontainers.image.title="bash-os Debian parity references" \
       org.opencontainers.image.description="Independent Debian tools and API references for the complete bash-os loadable catalog"
 ENV PATH=/opt/bash-reference/bin:/opt/util-linux-reference/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games \
