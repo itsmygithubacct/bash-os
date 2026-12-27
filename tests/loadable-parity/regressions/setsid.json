@@ -167,10 +167,9 @@
         "rm",
         "mkdir",
         "ln",
-        "ls",
-        "cat"
+        "chmod"
       ],
-      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'setsid --wai echo x'\nt 'setsid -w echo -c'\nt 'setsid --wait=x echo'\nt 'setsid'\nt 'setsid --nosuch'\nt 'setsid -Y'\nt 'setsid -w -- echo -w'\nt 'setsid --=x'\nt 'setsid -w false'\nt 'setsid -w nosuchcommand'\n",
+      "script": "set +e\nprintf '%s\\n' '#!'\"$BASH\" 'echo \"$* A=$A B=$B\"; exit 3' > prog; chmod 755 prog\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'setsid --wai ../prog x'\nt 'setsid -w ../prog -c'\nt 'setsid --wait=x ../prog'\nt setsid\nt 'setsid --nosuch'\nt 'setsid -Y'\nt 'setsid -w -- ../prog -w'\nt 'setsid --=x'\nt 'setsid -w nosuchcommand'\nrm -rf w prog\n",
       "expected_status": 0,
       "stderr": "empty"
     }

@@ -72,8 +72,8 @@
 #include "free-list.h"
 #include "gnu-quote.h"
 #include "gnu-longopt.h"
+#include "read-all.h"
 #include "md5-digest.h"
-#include "shim-prog-name.h"
 #include "text-collate.h"
 #include "utility-signal.h"
 
@@ -2801,8 +2801,44 @@ bs_set_check (bs_opts *o, int how)
     return 0;
 }
 
+/* --files0-from=F: the input names, each ended by a NUL, from F ("-" is
+   standard input), in *NAMES. */
 static int
-bs_sort (WORD_LIST *list, const char **files)
+bs_read_names (bos_getopt *g, const char *from, char **names)
+{
+    size_t size = 0;
+    int fd = strcmp (from, "-") ? open (from, O_RDONLY) : STDIN_FILENO;
+    if (fd < 0) {
+        bs_file_error ("open failed", from, errno);
+        return -1;
+    }
+    *names = bos_read_all (fd, 0, &size);
+    if (fd != STDIN_FILENO)
+        close (fd);
+    if (!*names) {
+        builtin_error ("cannot read file names from %s", bos_qaf (from));
+        return -1;
+    }
+    unsigned long at = 0;
+    for (char *p = *names, *end = p + size; p < end; p += strlen (p) + 1) {
+        at++;
+        if (!*p) {
+            builtin_error ("%s:%lu: invalid zero-length file name", from, at);
+            return -1;
+        }
+        if (bos_getopt_operand (g, p) < 0)
+            return -1;
+    }
+    /* An empty list is an error, never a fallback to stdin. */
+    if (!at)
+        builtin_error ("no input from %s", bos_qaf (from));
+    return at ? 0 : -1;
+}
+
+enum { BS_COMPRESS = BOS_OPT_FIRST, BS_DEBUG, BS_FILES0, BS_RANDOM_SOURCE, BS_SORT, BS_BATCH, BS_PARALLEL, BS_CHECK };
+
+static int
+bs_sort (bos_getopt *g, char **names)
 {
     bs_opts o = {0};
     const char *output_file = NULL;
@@ -2813,8 +2849,8 @@ bs_sort (WORD_LIST *list, const char **files)
     int have_buffer_size = 0;
     /* Parse flags. */
     unsigned long workers = 1;
-    size_t n_files = 0;
-    int operands_only = 0;
+    const char *files0 = NULL;
+    int c;
     int posix = getenv ("POSIXLY_CORRECT") != NULL;
     int posix_ver = bs_posix2_version ();
     /* GNU sort: outside POSIX 1003.1-2001 the obsolete key is always
@@ -2822,90 +2858,134 @@ bs_sort (WORD_LIST *list, const char **files)
        rest of the command unless POSIXLY_CORRECT is set. */
     int traditional = !(200112 <= posix_ver && posix_ver < 200809);
     bs_debug = 0;
-    while (list) {
-        const char *w = list->word->word;
-        if (operands_only || w[0] != '-' || !w[1]) {
-            if (!operands_only && w[0] == '+' && w[1]) {
-                const char *endarg = NULL;
-                int minus_pos = 0;
-                if (list->next) {
-                    endarg = list->next->word->word;
-                    if (endarg[0] == '-' && endarg[1] >= '0' && endarg[1] <= '9')
-                        minus_pos = 1;
-                }
+    g->in_order = 1;
+    while ((c = bos_getopt_next (g)) != -1) {
+        const char *value = g->optarg, *end;
+        uintmax_t n;
+        int big;
+        switch (c) {
+        case BOS_OPERAND:
+            if (!g->ended && value[0] == '+' && value[1]) {
+                const char *endarg = g->next ? g->next->word->word : NULL;
+                int minus_pos = endarg && endarg[0] == '-' && endarg[1] >= '0' && endarg[1] <= '9';
                 if (minus_pos && !posix)
                     traditional = 1;
                 if (traditional) {
                     bs_keydef key;
-                    int parsed = bs_parse_obsolete_key (&key, w, minus_pos ? endarg : NULL);
+                    int parsed = bs_parse_obsolete_key (&key, value, minus_pos ? endarg : NULL);
                     if (parsed > 0) {
                         bs_push_key (&o, &key);
-                        list = list->next;
                         if (minus_pos)
-                            list = list->next;
-                        continue;
+                            g->next = g->next->next;
+                        break;
                     }
                     if (parsed < 0)
                         return EX_USAGE;
                 }
             }
-            files[n_files++] = w;
-            if (posix) operands_only = 1;
-            list = list->next;
-            continue;
+            if (bos_getopt_operand (g, (char *) value) < 0)
+                return BS_TROUBLE;
+            if (posix)
+                g->ended = 1;
+            break;
+        case 'b': o.bflag = 1; break;
+        case 'd': o.dflag = 1; break;
+        case 'f': o.fflag = 1; break;
+        case 'g': o.gflag = 1; break;
+        case 'h': o.hflag = 1; break;
+        case 'i': o.iflag = 1; break;
+        case 'M': o.mflag = 1; break;
+        case 'n': o.nflag = 1; break;
+        case 'R': o.Rflag = 1; break;
+        case 'V': o.vflag = 1; break;
+        case 'm': o.mergeflag = 1; break;
+        case 'r': o.rflag = 1; break;
+        case 's': o.sflag = 1; break;
+        case 'u': o.uflag = 1; break;
+        case 'z': o.zflag = 1; break;
+        case BS_DEBUG: bs_debug = 1; break;
+        case BS_CHECK:
+            c = 'c';
+            if (value) {
+                static const char *const words[] = { "quiet", "silent", "diagnose-first", NULL };
+                static const int vals[] = { 'C', 'C', 'c' };
+                c = bos_argmatch ("sort", "--check", value, words, vals);
+                if (c < 0) return EXECUTION_FAILURE;
+            }
+            /* FALLTHROUGH */
+        case 'c':
+        case 'C':
+            if (bs_set_check (&o, c) < 0) return EX_USAGE;
+            break;
+        case BS_SORT: {
+            static const char *const words[] = { "general-numeric", "human-numeric", "month",
+                                                 "numeric", "random", "version", NULL };
+            switch (bos_argmatch ("sort", "--sort", value, words, NULL)) {
+            case 0: o.gflag = 1; break;
+            case 1: o.hflag = 1; break;
+            case 2: o.mflag = 1; break;
+            case 3: o.nflag = 1; break;
+            case 4: o.Rflag = 1; break;
+            case 5: o.vflag = 1; break;
+            default: return EXECUTION_FAILURE;
+            }
+            break;
         }
-        if (!strcmp (w, "--")) { operands_only = 1; list = list->next; continue; }
-        /* --compress-program=PROG wraps spilled runs; --batch-size=N is
-           accepted (the merge fan-in stays BS_EXT_FANIN). */
-        if (!strcmp (w, "--compress-program") || !strncmp (w, "--compress-program=", 19) ||
-            !strcmp (w, "--batch-size") || !strncmp (w, "--batch-size=", 13)) {
-            int batch = w[2] == 'b';
-            const char *value = strchr (w, '=');
-            if (value) value++;
-            else {
-                if (!list->next) { bos_shim_missing_arg (w, 0, "sort"); return EX_USAGE; }
-                list = list->next;
-                value = list->word->word;
+        case 'k':
+            if (bs_add_keydef (&o, value) < 0) return EX_USAGE;
+            break;
+        case 'o':
+            if (bs_set_output (&output_file, value) < 0) return EX_USAGE;
+            break;
+        case 't':
+            if (bs_set_tab (&o, value) < 0) return EX_USAGE;
+            break;
+        case 'S':
+            if (bs_parse_buffer_size (g->longname ? "--buffer-size" : "-S", value, &buffer_size) < 0)
+                return EX_USAGE;
+            have_buffer_size = 1;
+            break;
+        case 'T':
+            if (!tmpdir) tmpdir = value;
+            break;
+        case 'y':               /* nothing, with an argument of digits (Solaris) */
+            if (value)
+                break;
+            if (!g->next) {
+                bos_getopt_wrong (g, "option requires an argument -- '", "y", "'");
+                return EX_USAGE;
             }
-            if (!batch)
-                compress_program = value;
-            if (batch) {
-                const char *end;
-                uintmax_t b;
-                int big;
-                if (bs_option_number ("--batch-size", value, "", &b, &end, &big) < 0)
-                    return EX_USAGE;
-                struct rlimit rl;
-                uintmax_t most = getrlimit (RLIMIT_NOFILE, &rl) == 0 ? rl.rlim_cur : 1024;
-                most = (most > INT_MAX ? INT_MAX : most) - 3;
-                if (b < 2 || b > most) {
-                    char *q = bos_quote (value), *two = bos_quote ("2");
-                    if (b < 2) {
-                        builtin_error ("invalid --batch-size argument %s", q ? q : value);
-                        builtin_error ("minimum --batch-size argument is %s", two ? two : "2");
-                    } else {
-                        builtin_error ("--batch-size argument %s too large", q ? q : value);
-                        builtin_error ("maximum --batch-size argument with current rlimit is %ju", most);
-                    }
-                    free (q);
-                    free (two);
-                    return EX_USAGE;
-                }
+            if (!g->next->word->word[strspn (g->next->word->word, "0123456789")])
+                g->next = g->next->next;
+            break;
+        case BS_FILES0: files0 = value; break;
+        case BS_COMPRESS: compress_program = value; break;      /* wraps spilled runs */
+        case BS_RANDOM_SOURCE:
+            if (random_source && strcmp (random_source, value) != 0) {
+                builtin_error ("multiple random sources specified");
+                return EX_USAGE;
             }
-            list = list->next;
-            continue;
+            random_source = value;
+            break;
+        case BS_BATCH: {        /* accepted; the merge fan-in stays BS_EXT_FANIN */
+            struct rlimit rl;
+            uintmax_t most = getrlimit (RLIMIT_NOFILE, &rl) == 0 ? rl.rlim_cur : 1024;
+            most = (most > INT_MAX ? INT_MAX : most) - 3;
+            if (bs_option_number ("--batch-size", value, "", &n, &end, &big) < 0)
+                return EX_USAGE;
+            if (n < 2) {
+                builtin_error ("invalid --batch-size argument %s", bos_q (value));
+                builtin_error ("minimum --batch-size argument is %s", bos_q ("2"));
+                return EX_USAGE;
+            }
+            if (n > most) {
+                builtin_error ("--batch-size argument %s too large", bos_q (value));
+                builtin_error ("maximum --batch-size argument with current rlimit is %ju", most);
+                return EX_USAGE;
+            }
+            break;
         }
-        if (!strcmp (w, "--parallel") || !strncmp (w, "--parallel=", 11)) {
-            const char *value;
-            if (w[10] == '=') value = w + 11;
-            else {
-                if (!list->next) { bos_shim_missing_arg (w, 0, "sort"); return EX_USAGE; }
-                list = list->next;
-                value = list->word->word;
-            }
-            const char *end;
-            uintmax_t n;
-            int big;
+        case BS_PARALLEL:
             if (bs_option_number ("--parallel", value, "", &n, &end, &big) < 0)
                 return EX_USAGE;
             workers = n > ULONG_MAX ? ULONG_MAX : (unsigned long) n;
@@ -2913,252 +2993,25 @@ bs_sort (WORD_LIST *list, const char **files)
                 builtin_error ("number in parallel must be nonzero");
                 return EX_USAGE;
             }
-            list = list->next;
-            continue;
+            break;
+        case BOS_OPT_HELP: builtin_help (); return EXECUTION_SUCCESS;
+        case BOS_OPT_VERSION: printf ("sort (bash-os builtin, Bash %s)\n", dist_version); return EXECUTION_SUCCESS;
+        default: return EX_USAGE;
         }
-        if (!strcmp (w, "--help")) {
-            builtin_help ();
-            return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "--version")) {
-            printf ("sort (bash-os builtin, Bash %s)\n", dist_version);
-            return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "--numeric-sort")) { o.nflag = 1; list = list->next; continue; }
-        if (!strcmp (w, "--sort") || !strncmp (w, "--sort=", 7)) {
-            static const char *const names[] = { "general-numeric", "human-numeric", "month",
-                                                 "numeric", "random", "version", NULL };
-            static const int vals[] = { 'g', 'h', 'M', 'n', 'R', 'V' };
-            if (!w[6] && !list->next) { bos_shim_missing_arg (w, 0, "sort"); return EX_USAGE; }
-            if (!w[6]) list = list->next;
-            switch (bos_argmatch (bos_shim_prog_name ("sort"), "--sort",
-                                  w[6] ? w + 7 : list->word->word, names, vals)) {
-                case 'g': o.gflag = 1; break;
-                case 'h': o.hflag = 1; break;
-                case 'M': o.mflag = 1; break;
-                case 'n': o.nflag = 1; break;
-                case 'R': o.Rflag = 1; break;
-                case 'V': o.vflag = 1; break;
-                default: return EXECUTION_FAILURE;
-            }
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "--general-numeric-sort")) {
-            o.gflag = 1;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "--human-numeric-sort")) {
-            o.hflag = 1;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "--version-sort")) {
-            o.vflag = 1;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "--random-sort")) {
-            o.Rflag = 1;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "--random-source")) {
-            if (!list->next) { bos_shim_missing_arg (w, 0, "sort"); return EX_USAGE; }
-            list = list->next;
-            if (random_source && strcmp (random_source, list->word->word) != 0) {
-                builtin_error ("multiple random sources specified");
-                return EX_USAGE;
-            }
-            random_source = list->word->word;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp (w, "--random-source=", 16)) {
-            if (random_source && strcmp (random_source, w + 16) != 0) {
-                builtin_error ("multiple random sources specified");
-                return EX_USAGE;
-            }
-            random_source = w + 16;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "--month-sort")) { o.mflag = 1; list = list->next; continue; }
-        if (!strcmp (w, "--merge")) { o.mergeflag = 1; list = list->next; continue; }
-        if (!strcmp (w, "--buffer-size") || !strncmp (w, "--buffer-size=", 14)
-            || !strcmp (w, "--temporary-directory") || !strncmp (w, "--temporary-directory=", 22)) {
-            int is_size = w[2] == 'b';
-            const char *eq = strchr (w, '=');
-            const char *val;
-            if (eq)
-                val = eq + 1;
-            else {
-                if (!list->next) { bos_shim_missing_arg (w, 0, "sort"); return EX_USAGE; }
-                list = list->next;
-                val = list->word->word;
-            }
-            if (is_size) {
-                if (bs_parse_buffer_size ("--buffer-size", val, &buffer_size) < 0)
-                    return EX_USAGE;
-                have_buffer_size = 1;
-            } else if (!tmpdir)
-                tmpdir = val;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "--ignore-leading-blanks")) { o.bflag = 1; list = list->next; continue; }
-        if (!strcmp (w, "--dictionary-order")) { o.dflag = 1; list = list->next; continue; }
-        if (!strcmp (w, "--reverse")) { o.rflag = 1; list = list->next; continue; }
-        if (!strcmp (w, "--unique")) { o.uflag = 1; list = list->next; continue; }
-        if (!strcmp (w, "--ignore-case")) { o.fflag = 1; list = list->next; continue; }
-        if (!strcmp (w, "--ignore-nonprinting")) { o.iflag = 1; list = list->next; continue; }
-        if (!strcmp (w, "--stable")) { o.sflag = 1; list = list->next; continue; }
-        if (!strcmp (w, "--debug")) { bs_debug = 1; list = list->next; continue; }
-        if (!strcmp (w, "--zero-terminated")) { o.zflag = 1; list = list->next; continue; }
-        if (!strcmp (w, "--check") || !strncmp (w, "--check=", 8)) {
-            static const char *const names[] = { "quiet", "silent", "diagnose-first", NULL };
-            static const int vals[] = { 'C', 'C', 'c' };
-            int how = w[7] ? bos_argmatch (bos_shim_prog_name ("sort"), "--check", w + 8, names, vals) : 'c';
-            if (how < 0)
-                return EXECUTION_FAILURE;
-            if (bs_set_check (&o, how) < 0)
-                return EX_USAGE;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "-t") || !strcmp (w, "--field-separator")) {
-            if (!list->next) { bos_shim_missing_arg (w, 't', "sort"); return EX_USAGE; }
-            list = list->next;
-            if (bs_set_tab (&o, list->word->word) < 0)
-                return EX_USAGE;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp (w, "--field-separator=", 18)) {
-            if (bs_set_tab (&o, w + 18) < 0)
-                return EX_USAGE;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "-k") || !strcmp (w, "--key")) {
-            if (!list->next) { bos_shim_missing_arg (w, 'k', "sort"); return EX_USAGE; }
-            list = list->next;
-            if (bs_add_keydef (&o, list->word->word) < 0)
-                return EX_USAGE;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp (w, "--key=", 6)) {
-            if (bs_add_keydef (&o, w + 6) < 0)
-                return EX_USAGE;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "-o") || !strcmp (w, "--output")) {
-            if (!list->next) { bos_shim_missing_arg (w, 'o', "sort"); return EX_USAGE; }
-            list = list->next;
-            if (bs_set_output (&output_file, list->word->word) < 0) return EX_USAGE;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp (w, "--output=", 9)) {
-            if (bs_set_output (&output_file, w + 9) < 0) return EX_USAGE;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp (w, "-k", 2) && w[2] >= '0' && w[2] <= '9') {
-            if (bs_add_keydef (&o, w + 2) < 0)
-                return EX_USAGE;
-            list = list->next;
-            continue;
-        }
-        if (w[1] == '-') {
-            bos_shim_bad_option (w, 0, "sort");
+    }
+    if (files0) {
+        if (g->noperands) {
+            builtin_error ("extra operand %s", bos_qaf (g->operands[0]));
+            fprintf (stderr, "file operands cannot be combined with --files0-from\n");
+            bos_try_help ("sort");
             return EX_USAGE;
         }
-        for (const char *p = w + 1; *p; p++) {
-            switch (*p) {
-                case 'n': o.nflag = 1; break;
-                case 'g': o.gflag = 1; break;
-                case 'h': o.hflag = 1; break;
-                case 'V': o.vflag = 1; break;
-                case 'R': o.Rflag = 1; break;
-                case 'M': o.mflag = 1; break;
-                case 'm': o.mergeflag = 1; break;
-                case 'b': o.bflag = 1; break;
-                case 'd': o.dflag = 1; break;
-                case 'r': o.rflag = 1; break;
-                case 'u': o.uflag = 1; break;
-                case 'f': o.fflag = 1; break;
-                case 'c': case 'C':
-                    if (bs_set_check (&o, *p) < 0)
-                        return EX_USAGE;
-                    break;
-                case 'i': o.iflag = 1; break;
-                case 's': o.sflag = 1; break;
-                case 'z': o.zflag = 1; break;
-                case 't':
-                    /* Field separator: glued (-t:) or as the next argument (-t :). */
-                    if (p[1]) {
-                        if (bs_set_tab (&o, p + 1) < 0)
-                            return EX_USAGE;
-                        p += strlen (p) - 1;
-                    } else {
-                        if (!list->next) { bos_shim_missing_arg ("-t", 't', "sort"); return EX_USAGE; }
-                        list = list->next;
-                        if (bs_set_tab (&o, list->word->word) < 0)
-                            return EX_USAGE;
-                    }
-                    break;
-                case 'k':
-                    /* Key definition: glued (-k2) or as the next argument (-k 2). */
-                    if (p[1]) {
-                        if (bs_add_keydef (&o, p + 1) < 0)
-                            return EX_USAGE;
-                        p += strlen (p) - 1;
-                    } else {
-                        if (!list->next) { bos_shim_missing_arg ("-k", 'k', "sort"); return EX_USAGE; }
-                        list = list->next;
-                        if (bs_add_keydef (&o, list->word->word) < 0)
-                            return EX_USAGE;
-                    }
-                    break;
-                case 'S':
-                case 'T': {
-                    const char *val;
-                    char opt = *p;
-                    if (p[1]) {
-                        val = p + 1;
-                        p += strlen (p) - 1;
-                    } else {
-                        if (!list->next) { bos_shim_missing_arg ("-", opt, "sort"); return EX_USAGE; }
-                        list = list->next;
-                        val = list->word->word;
-                    }
-                    if (opt == 'S') {
-                        if (bs_parse_buffer_size ("-S", val, &buffer_size) < 0)
-                            return EX_USAGE;
-                        have_buffer_size = 1;
-                    } else if (!tmpdir)
-                        tmpdir = val;
-                    break;
-                }
-                case 'o':
-                    if (p[1]) {
-                        if (bs_set_output (&output_file, p + 1) < 0) return EX_USAGE;
-                        p += strlen (p) - 1;
-                    } else {
-                        if (!list->next) { bos_shim_missing_arg ("-o", 'o', "sort"); return EX_USAGE; }
-                        list = list->next;
-                        if (bs_set_output (&output_file, list->word->word) < 0) return EX_USAGE;
-                    }
-                    break;
-                default:  bos_shim_bad_option (w, *p, "sort"); return EX_USAGE;
-            }
-        }
-        list = list->next;
+        if (bs_read_names (g, files0, names) < 0)
+            return BS_TROUBLE;
     }
+    static const char *none[1];
+    const char **files = g->operands ? (const char **) g->operands : none;
+    size_t n_files = (size_t) g->noperands;
 
     int user_keys = o.nkeys;
     bs_coll = bs_locale_works () && tc_init ();
@@ -3459,111 +3312,47 @@ bs_write_error (const char *name)
 int
 sort_builtin (WORD_LIST *list)
 {
-    /* --files0-from=F: the input names, NUL-terminated, from F ("-" is
-       stdin), as if given after "--" (G181). */
-    WORD_LIST *built = NULL;
-    {
-        const char *from = NULL;
-        int operands = 0, after_dd = 0;
-        const char *first_operand = NULL;
-        WORD_LIST *opts = NULL;
-        for (WORD_LIST *p = list; p; p = p->next) {
-            const char *w = p->word->word;
-            if (!after_dd && !strncmp (w, "--files0-from=", 14)) { from = w + 14; continue; }
-            if (!after_dd && !strcmp (w, "--files0-from")) {
-                if (!p->next) { bos_shim_missing_arg (w, 0, "sort"); dispose_words (opts); return EX_USAGE; }
-                p = p->next; from = p->word->word; continue;
-            }
-            if (!after_dd && !strcmp (w, "--")) { after_dd = 1; continue; }
-            if (after_dd || w[0] != '-' || !w[1]) { if (!operands) first_operand = w; operands = 1; }
-            opts = make_word_list (make_word (w), opts);
-            /* the next word may belong to this option */
-            if (!after_dd && w[0] == '-' && w[1] && p->next) {
-                static const char *const with[] = { "--key", "--output", "--buffer-size", "--field-separator",
-                    "--temporary-directory", "--batch-size", "--parallel", "--compress-program",
-                    "--random-source", "--sort", NULL };
-                int takes = 0;
-                if (w[1] == '-')
-                    for (int i = 0; with[i] && !takes; i++)
-                        takes = !strcmp (w, with[i]);
-                else {
-                    size_t at = strcspn (w + 1, "koStT") + 1;
-                    takes = w[at] && !w[at + 1];
-                }
-                if (takes) {
-                    p = p->next;
-                    opts = make_word_list (make_word (p->word->word), opts);
-                }
-            }
-        }
-        if (from) {
-            if (operands) {
-                builtin_error ("extra operand %s", bos_qaf (first_operand));
-                fprintf (stderr, "file operands cannot be combined with --files0-from\n");
-                bos_shim_try_help ("sort");
-                dispose_words (opts);
-                return EX_USAGE;
-            }
-            FILE *f = strcmp (from, "-") ? fopen (from, "r") : stdin;
-            if (!f) {
-                bs_file_error ("open failed", from, errno);
-                dispose_words (opts);
-                return 2;
-            }
-            WORD_LIST *names = NULL;
-            char *line = NULL;
-            size_t cap = 0;
-            ssize_t n;
-            unsigned long bad = 0, idx = 0;
-            while ((n = getdelim (&line, &cap, '\0', f)) > 0) {
-                idx++;
-                if (line[n - 1] == '\0') n--;
-                line[n] = '\0';
-                if (!n) { bad = idx; break; }
-                names = make_word_list (make_word (line), names);
-            }
-            free (line);
-            int unread = ferror (f);
-            if (f != stdin) fclose (f);
-            if (unread) {
-                char *q = bos_quoteaf (from);
-                builtin_error ("cannot read file names from %s", q ? q : from);
-                free (q);
-                dispose_words (opts); dispose_words (names);
-                return 2;
-            }
-            if (bad) {
-                builtin_error ("%s:%lu: invalid zero-length file name", from, bad);
-                dispose_words (opts); dispose_words (names);
-                return 2;
-            }
-            /* An empty list is an error, never a fallback to stdin. */
-            if (!names) {
-                char *q = bos_quoteaf (from);
-                builtin_error ("no input from %s", q ? q : from);
-                free (q);
-                dispose_words (opts);
-                return 2;
-            }
-            opts = make_word_list (make_word ("--"), opts);
-            /* Both lists were built reversed. */
-            WORD_LIST *all = REVERSE_LIST (names, WORD_LIST *);
-            WORD_LIST *head = REVERSE_LIST (opts, WORD_LIST *);
-            WORD_LIST *tail = head;
-            while (tail->next) tail = tail->next;
-            tail->next = all;
-            built = list = head;
-        } else
-            dispose_words (opts);
-    }
-    size_t count = 0;
-    for (WORD_LIST *p = list; p; p = p->next) count++;
-    const char **files = calloc (count ? count : 1, sizeof *files);
-    if (!files) { if (built) dispose_words (built); return EXECUTION_FAILURE; }
-    int rc = bs_sort (list, files);
+    static const struct bos_longopt longopts[] = {
+        { "ignore-leading-blanks", BOS_NO_ARG, 'b' },
+        { "check", BOS_OPT_ARG, BS_CHECK },
+        { "compress-program", BOS_REQ_ARG, BS_COMPRESS },
+        { "debug", BOS_NO_ARG, BS_DEBUG },
+        { "dictionary-order", BOS_NO_ARG, 'd' },
+        { "ignore-case", BOS_NO_ARG, 'f' },
+        { "files0-from", BOS_REQ_ARG, BS_FILES0 },
+        { "general-numeric-sort", BOS_NO_ARG, 'g' },
+        { "ignore-nonprinting", BOS_NO_ARG, 'i' },
+        { "key", BOS_REQ_ARG, 'k' },
+        { "merge", BOS_NO_ARG, 'm' },
+        { "month-sort", BOS_NO_ARG, 'M' },
+        { "numeric-sort", BOS_NO_ARG, 'n' },
+        { "human-numeric-sort", BOS_NO_ARG, 'h' },
+        { "version-sort", BOS_NO_ARG, 'V' },
+        { "random-sort", BOS_NO_ARG, 'R' },
+        { "random-source", BOS_REQ_ARG, BS_RANDOM_SOURCE },
+        { "sort", BOS_REQ_ARG, BS_SORT },
+        { "output", BOS_REQ_ARG, 'o' },
+        { "reverse", BOS_NO_ARG, 'r' },
+        { "stable", BOS_NO_ARG, 's' },
+        { "batch-size", BOS_REQ_ARG, BS_BATCH },
+        { "buffer-size", BOS_REQ_ARG, 'S' },
+        { "field-separator", BOS_REQ_ARG, 't' },
+        { "temporary-directory", BOS_REQ_ARG, 'T' },
+        { "unique", BOS_NO_ARG, 'u' },
+        { "zero-terminated", BOS_NO_ARG, 'z' },
+        { "parallel", BOS_REQ_ARG, BS_PARALLEL },
+        { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+        { NULL, 0, 0 }
+    };
+    bos_getopt g;
+    char *names = NULL;
+
+    bos_getopt_init (&g, "sort", "bcCdfghik:mMno:rRsS:t:T:uVy::z", longopts, list);
+    int rc = bs_sort (&g, &names);
     bs_debug = 0;
-    free (files);
-    if (built) dispose_words (built);
+    bos_getopt_free (&g);
+    free (names);
     return rc;
 }
 

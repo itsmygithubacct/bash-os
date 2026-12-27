@@ -504,6 +504,20 @@
       "timeout": 15,
       "script": "set +e\nprintf 'b\\na\\n' > x; sort --debug x 2>&- > /dev/null; echo $?; sort --debug x 2>/dev/full >/dev/null; echo $?; sort x 2>&-; echo $?\n",
       "stdout": "2\n2\na\nb\n0\n"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "sort",
+        "rm",
+        "mkdir",
+        "ln"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'sort --rev a'\nt 'sort a -r'\nt 'sort --reverse=x a'\nt 'sort --key 2 a'\nt 'sort -k'\nt 'sort --key'\nt 'sort --che a'\nt 'sort --check=q a'\nt 'sort --check=x a'\nt 'sort --sort=x a'\nt 'sort --so=n a'\nt 'sort +1 -2 a'\nt 'sort +1 a'\nt 'sort -- +1'\nt 'sort a +1'\nt 'sort -y a'\nt 'sort -y0 a'\nt 'sort -y 0 a'\nt 'sort -y'\nt 'sort --files0-from=nosuch'\nt 'sort --files0-from=a a'\nt 'sort --files0-from=/dev/null'\nt 'sort --files0-from=dir'\nt 'printf '\"'\"'a\\0a'\"'\"' > n; sort --files0-from=n'\nt 'printf '\"'\"'a\\0\\0'\"'\"' > n; sort --files0 n'\nt 'sort -t ab a'\nt 'sort -t '\"'\"''\"'\"' a'\nt 'sort -o x -o y a'\nt 'sort -c -C a'\nt 'sort --batch=1 a'\nt 'sort --par=0 a'\nt 'sort -S x a'\nt 'sort --=x'\nt 'sort -Y'\nt 'sort --nosuch'\nt 'sort --random-source=a --random-source=l a'\nt 'POSIXLY_CORRECT=1 sort a -r'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

@@ -276,6 +276,20 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C\ndf --output=target,fstype,file /proc /proc/version /proc/sys /proc/sys/kernel /proc/bus /dev/shm /dev/null / . 2>&1\n"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "df",
+        "rm",
+        "mkdir",
+        "ln"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'df --s /'\nt 'df --sync=x /'\nt 'df -t '\"'\"''\"'\"' /'\nt 'df --type= /'\nt 'df --output -T /'\nt 'df -iP --output /'\nt 'df --output=x /'\nt 'df --output=source,source /'\nt 'df -Bx /'\nt 'df --block-size'\nt 'df --exclude=x --type=x /'\nt 'df nosuch --tot'\nt 'df -Y'\nt 'df --=x'\nt 'df --nosuch'\nt 'df -v / >/dev/null'\nt 'df -F nosuchtype /'\nt 'df --si=x'\nt 'df / --human >/dev/null'\nt 'df -- -h'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

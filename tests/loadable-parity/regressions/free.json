@@ -218,7 +218,7 @@
         "ln",
         "sed"
       ],
-      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\" | sed -n 1,3p) 2>&1 </dev/null; echo \"rc $?\"; }\nt 'free --k'\nt 'free --s 1'\nt 'free --version=x'\nt 'free --seconds'\nt 'free --coun'\nt 'free --count=x'\nt 'free -c'\nt 'free -s'\nt 'free --kib --meb'\nt 'free --meb x -k'\nt 'free x'\nt 'free -c1 x'\nt 'free --secon=x'\nt 'free -bY'\nt 'free -- x'\nt 'free -tb -c1x'\n",
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\" 2>&1 | sed -n 1,3p) </dev/null; echo \"rc $?\"; }\nt 'free --k'\nt 'free --s 1'\nt 'free --version=x'\nt 'free --seconds'\nt 'free --coun'\nt 'free --count=x'\nt 'free -c'\nt 'free -s'\nt 'free --kib --meb'\nt 'free --meb x -k'\nt 'free x'\nt 'free -c1 x'\nt 'free --secon=x'\nt 'free -bY'\nt 'free -- x'\nt 'free -tb -c1x'\n",
       "expected_status": 0,
       "stderr": "empty"
     }

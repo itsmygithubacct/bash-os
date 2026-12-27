@@ -738,6 +738,20 @@
       "expected_status": 0,
       "stdout": "2023-04-29 + = 2023-04-29 00:00:00\n2023-04-29+ = 2023-04-29 00:00:00\n12:00 2020-01-02 - = 2020-01-02 12:00:00\n2020-01-02 + + 3 days = 2020-01-05 00:00:00\n2020-01-02 -+ 5 days = 2020-01-07 00:00:00\n- 2020-01-02: invalid\n2020-01-02 - - 2 days = 2019-12-31 00:00:00\n+ weeks ago 27 jan 2001 = 2001-01-20 00:00:00\n5-jan-2020 = 2020-01-05 00:00:00\n5 -jan 2020 = 2020-01-05 00:00:00\n2020-01-02 utc+ = 2020-01-02 00:00:00\n2020-01-02 (+) 03:04 = 2020-01-02 03:04:00\n2020-01-02 +foo: invalid\n@-: invalid\n@-5 = 1969-12-31 23:59:55\n2020-01-02T-: invalid\n2020-01-02 -.5 sec: invalid\n",
       "stderr": "empty"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "date",
+        "rm",
+        "mkdir",
+        "ln"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'TZ=UTC0 date --resolution'\nt 'TZ=UTC0 date --resol -R'\nt 'TZ=UTC0 date -d @0 --rfc-822'\nt 'TZ=PST8 date --uct -d @0 +%F%T%Z'\nt 'date -r a -d x'\nt 'date -s x -d x'\nt 'date --resolution -d x'\nt 'date -R +%F'\nt 'date -R -R'\nt 'date x y'\nt 'date -d @0 x'\nt 'TZ=UTC0 date +%F -d @0'\nt 'TZ=UTC0 date -ud@0 -Is'\nt 'TZ=UTC0 date -uId -d @0'\nt 'date --iso=x'\nt 'date --rfc-3=x'\nt 'date --set'\nt 'date -r'\nt 'date --d'\nt 'date --=x'\nt 'date -Y'\nt 'date --nosuch'\nt 'date --utc=x'\nt 'date +a +b'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

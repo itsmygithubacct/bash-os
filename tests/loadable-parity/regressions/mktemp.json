@@ -205,12 +205,13 @@
       "kind": "parity",
       "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
       "requires": [
+        "tr",
         "mktemp",
         "rm",
         "mkdir",
         "ln"
       ],
-      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'mktemp --directory=x'\nt 'mktemp --quiet=x'\nt 'mktemp --dry'\nt 'mktemp --nosuch'\nt 'mktemp -u a.XXX b.XXX'\nt 'mktemp -u a.XXX --suffix'\nt 'mktemp --su=/ -u a.XXX'\nt 'mktemp -q --suf /x a.XXX'\nt 'mktemp --tmp=nosuch a.XXX'\nt 'mktemp --tmp nosuch a.XXX'\nt 'mktemp -p'\nt 'mktemp --=x'\nt 'mktemp -uY aXXX'\nt 'mktemp aX -u'\nt 'mktemp -- -u aXXX'\nt 'POSIXLY_CORRECT=1 mktemp aXX -u'\n",
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'mktemp --directory=x'\nt 'mktemp --quiet=x'\nt 'mktemp --dry | tr -c \"\\\\n\" x'\nt 'mktemp --nosuch'\nt 'mktemp -u a.XXX b.XXX'\nt 'mktemp -u a.XXX --suffix'\nt 'mktemp --su=/ -u a.XXX'\nt 'mktemp -q --suf /x a.XXX'\nt 'mktemp --tmp=nosuch a.XXX'\nt 'mktemp --tmp nosuch a.XXX'\nt 'mktemp -p'\nt 'mktemp --=x'\nt 'mktemp -uY aXXX'\nt 'mktemp aX -u'\nt 'mktemp -- -u aXXX'\nt 'POSIXLY_CORRECT=1 mktemp aXX -u'\n",
       "expected_status": 0,
       "stderr": "empty"
     }

@@ -27,7 +27,7 @@ enum { BOS_NO_ARG, BOS_REQ_ARG, BOS_OPT_ARG };
 
 /* Values for --help and --version; a caller's own long-only options use
    values from BOS_OPT_FIRST upward. */
-enum { BOS_OPT_ERROR = '?', BOS_OPT_HELP = 0x100, BOS_OPT_VERSION, BOS_OPT_FIRST = 0x110 };
+enum { BOS_OPERAND = 1, BOS_OPT_ERROR = '?', BOS_OPT_HELP = 0x100, BOS_OPT_VERSION, BOS_OPT_FIRST = 0x110 };
 
 struct bos_longopt
 {
@@ -51,7 +51,8 @@ typedef struct
     int no_hint;                        /* the caller prints the help hint */
     int silent;                         /* ... and the diagnostics too */
     int short_only;                     /* as getopt(3): no long options at all */
-    int posix;
+    int posix;                          /* the first operand ends the options */
+    int in_order;                       /* give each operand back as BOS_OPERAND, in optarg */
     int long_only;                      /* "-name" is "--name", as for getopt_long_only */
     char **operands;                    /* operands, in order; NULL-terminated */
     int noperands, cap;
@@ -267,6 +268,11 @@ bos_getopt_next (bos_getopt *g)
         g->next = g->next->next;
         if (g->ended || word[0] != '-' || word[1] == '\0')
         {
+            if (g->in_order)
+            {
+                g->optarg = word;
+                return BOS_OPERAND;
+            }
             if (bos_getopt_operand (g, word) < 0)
                 return BOS_OPT_ERROR;
             if (g->posix)

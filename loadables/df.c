@@ -42,7 +42,7 @@
 #include "loadables.h"
 #include "free-list.h"
 #include "gnu-quote.h"
-#include "shim-prog-name.h"
+#include "gnu-longopt.h"
 #include "bos-gnu-help.h"
 #include "block-size.h"
 #include "digit-group.h"
@@ -82,12 +82,6 @@ typedef struct {
     int output_fields[16];
 } bdf_opts;
 
-typedef struct {
-    const char **v;
-    int n;
-    int cap;
-} bdf_words;
-
 enum {
     BDF_OUT_SOURCE,
     BDF_OUT_FSTYPE,
@@ -121,20 +115,6 @@ bdf_print_help (void)
     if (!bos_gnu_help ("df"))
       for (char **lp = df_doc; *lp; lp++)
         puts (*lp);
-}
-
-static int
-bdf_words_add (bdf_words *w, const char *s)
-{
-    if (w->n == w->cap) {
-        int ncap = w->cap ? w->cap * 2 : 32;
-        const char **nv = realloc (w->v, (size_t) ncap * sizeof *nv);
-        if (!nv) return -1;
-        w->v = nv;
-        w->cap = ncap;
-    }
-    w->v[w->n++] = s;
-    return 0;
 }
 
 /* Decode any backslash-octal escapes in /proc/mounts entries. */
@@ -865,239 +845,59 @@ bdf_owner_add (bdf_owner *owners, size_t *n, dev_t dev, size_t index)
     (*n)++;
 }
 
-int
-df_builtin (WORD_LIST *list)
+enum { DF_OUTPUT = BOS_OPT_FIRST, DF_SYNC, DF_NO_SYNC, DF_TOTAL };
+
+static int
+df_main (bos_getopt *g, int nargs)
 {
-    int nargs = 0;
-    for (WORD_LIST *p = list; p; p = p->next) nargs++;
     const char *types[nargs + 1], *excluded[nargs + 1];
     bdf_opts o = {0};
     o.type_filter = types;
     o.exclude_type = excluded;
-    bdf_words positional = {0};
     o.block_size = 1024;
-    int do_sync = 0;
-    char conflict = 0;
-    for (WORD_LIST *p = list; p; p = p->next) {
-        const char *w = p->word->word;
-        if (strcmp (w, "--help") == 0) {
-            bdf_print_help ();
-            return EXECUTION_SUCCESS;
-        }
-        if (strcmp (w, "--version") == 0) {
-            puts ("df (bash-os) 1.0");
-            return EXECUTION_SUCCESS;
-        }
-        if (strcmp (w, "--human-readable") == 0) {
-            o.hflag = 1;
-            o.Hflag = 0;
-            continue;
-        }
-        if (strcmp (w, "--si") == 0) {
-            o.Hflag = 1;
-            o.hflag = 0;
-            continue;
-        }
-        if (strcmp (w, "--print-type") == 0)
-            w = "-T";
-        if (strcmp (w, "--all") == 0) {
-            o.aflag = 1;
-            continue;
-        }
-        if (strcmp (w, "--local") == 0) {
-            o.lflag = 1;
-            continue;
-        }
-        if (strcmp (w, "--total") == 0) {
-            o.totalflag = 1;
-            continue;
-        }
-        if (strcmp (w, "--inodes") == 0)
-            w = "-i";
-        if (strcmp (w, "--no-sync") == 0) { do_sync = 0; continue; }
-        if (strcmp (w, "--sync") == 0) { do_sync = 1; continue; }
-        if (strcmp (w, "--portability") == 0)
-            w = "-P";
-        if (strcmp (w, "--output") == 0 || strncmp (w, "--output=", 9) == 0) {
-            conflict = o.iflag ? 'i' : o.Pflag ? 'P' : 'T';
-            if (o.iflag || o.Pflag || o.Tflag) goto output_conflict;
-            int result = bdf_parse_output (w[8] ? w + 9 : NULL, &o);
-            if (result < 0) {
-                if (result == -2) bos_shim_try_help ("df");
-                else builtin_error ("--output: invalid field list");
-                free (positional.v);
+    int c, do_sync = 0;
+
+    while ((c = bos_getopt_next (g)) != -1) {
+        struct bos_block_size b = { .size = c == 'm' ? 1024 * 1024 : 1024 };
+        switch (c) {
+        case 'a': o.aflag = 1; break;
+        case 'B':
+            if (bos_block_size_arg (g->optarg, g->longname ? "--block-size" : "-B", &b) < 0)
                 return EXECUTION_FAILURE;
-            }
-            continue;
+            /* FALLTHROUGH */
+        case 'k':
+        case 'm': bdf_use_block_size (&o, &b); break;
+        case 'h': o.hflag = 1; o.Hflag = 0; break;
+        case 'H': o.Hflag = 1; o.hflag = 0; break;
+        case 'l': o.lflag = 1; break;
+        case 'i': o.iflag = 1; break;
+        case 'P': o.Pflag = 1; break;
+        case 'T': o.Tflag = 1; break;
+        case 'F':
+        case 't': o.type_filter[o.ntype++] = g->optarg; break;
+        case 'x': o.exclude_type[o.nexclude++] = g->optarg; break;
+        case DF_SYNC: do_sync = 1; break;
+        case DF_NO_SYNC: do_sync = 0; break;
+        case DF_TOTAL: o.totalflag = 1; break;
+        case DF_OUTPUT: break;
+        case 'v': break;        /* System V's; accepted, as GNU df does */
+        case BOS_OPT_HELP: bdf_print_help (); return EXECUTION_SUCCESS;
+        case BOS_OPT_VERSION: puts ("df (bash-os) 1.0"); return EXECUTION_SUCCESS;
+        default: return EXECUTION_FAILURE;
         }
-        if (strncmp (w, "--block-size", 12) == 0 && (w[12] == '=' || w[12] == '\0')) {
-            struct bos_block_size b;
-            if (w[12] == '\0' && p->next == NULL) {
-                builtin_error ("option '--block-size' requires an argument");
-                bos_shim_try_help ("df");
-                free (positional.v);
-                return EXECUTION_FAILURE;
-            }
-            if (w[12] == '\0')
-                p = p->next;
-            if (bos_block_size_arg (w[12] ? w + 13 : p->word->word, "--block-size", &b) < 0) {
-                free (positional.v);
-                return EXECUTION_FAILURE;
-            }
-            bdf_use_block_size (&o, &b);
-            continue;
-        }
-        if (strncmp (w, "--type=", 7) == 0) {
-            if (w[7] == '\0') {
-                builtin_error ("--type: missing filesystem type");
-                bos_shim_try_help ("df");
-                return EXECUTION_FAILURE;
-            }
-            o.type_filter[o.ntype++] = w + 7;
-            continue;
-        }
-        if (strcmp (w, "--type") == 0) {
-            if (p->next == NULL) {
-                builtin_error ("option '--type' requires an argument");
-                bos_shim_try_help ("df");
-                return EXECUTION_FAILURE;
-            }
-            p = p->next;
-            o.type_filter[o.ntype++] = p->word->word;
-            if (o.type_filter[o.ntype - 1][0] == '\0') {
-                builtin_error ("--type: missing filesystem type");
-                bos_shim_try_help ("df");
-                return EXECUTION_FAILURE;
-            }
-            continue;
-        }
-        if (strncmp (w, "--exclude-type=", 15) == 0) {
-            if (w[15] == '\0') {
-                builtin_error ("--exclude-type: missing filesystem type");
-                bos_shim_try_help ("df");
-                return EXECUTION_FAILURE;
-            }
-            o.exclude_type[o.nexclude++] = w + 15;
-            continue;
-        }
-        if (strcmp (w, "--exclude-type") == 0) {
-            if (p->next == NULL) {
-                builtin_error ("option '--exclude-type' requires an argument");
-                bos_shim_try_help ("df");
-                return EXECUTION_FAILURE;
-            }
-            p = p->next;
-            o.exclude_type[o.nexclude++] = p->word->word;
-            if (o.exclude_type[o.nexclude - 1][0] == '\0') {
-                builtin_error ("--exclude-type: missing filesystem type");
-                bos_shim_try_help ("df");
-                return EXECUTION_FAILURE;
-            }
-            continue;
-        }
-        if (strcmp (w, "--") == 0) {
-            for (p = p->next; p; p = p->next) {
-                if (bdf_words_add (&positional, p->word->word) < 0) {
-                    free (positional.v);
-                    return EXECUTION_FAILURE;
-                }
-            }
-            break;
-        }
-        if (w[0] == '-' && w[1] == '-') {
-            builtin_error ("unrecognized option '%s'", w);
-            bos_shim_try_help ("df");
+        /* The formats that --output rules out, at the later of the two. */
+        int output = c == DF_OUTPUT || o.output_count || o.output_all;
+        if (output && (o.iflag || o.Pflag || o.Tflag)) {
+            bdf_diag ("options -%c and --output are mutually exclusive",
+                      o.iflag ? 'i' : o.Pflag ? 'P' : 'T');
+            bos_try_help ("df");
             return EXECUTION_FAILURE;
         }
-        if (w[0] == '-' && w[1] && strcmp (w, "-") != 0) {
-            for (int i = 1; w[i]; i++) {
-                switch (w[i]) {
-                case 'a': o.aflag = 1; break;
-                case 'h': o.hflag = 1; o.Hflag = 0; break;
-                case 'H': o.Hflag = 1; o.hflag = 0; break;
-                case 'i': o.iflag = 1; conflict = 'i'; if (o.output_count || o.output_all) goto output_conflict; break;
-                case 'k': bdf_use_block_size (&o, &(struct bos_block_size) { .size = 1024 }); break;
-                case 'm': bdf_use_block_size (&o, &(struct bos_block_size) { .size = 1024 * 1024 }); break;
-                case 'B': {
-                    struct bos_block_size b;
-                    if (!w[i + 1] && p->next == NULL) {
-                        builtin_error ("option requires an argument -- 'B'");
-                        bos_shim_try_help ("df");
-                        free (positional.v);
-                        return EXECUTION_FAILURE;
-                    }
-                    if (!w[i + 1])
-                        p = p->next;
-                    if (bos_block_size_arg (w[i + 1] ? w + i + 1 : p->word->word, "-B", &b) < 0) {
-                        free (positional.v);
-                        return EXECUTION_FAILURE;
-                    }
-                    bdf_use_block_size (&o, &b);
-                    i = (int) strlen (w) - 1;
-                    break;
-                }
-                case 'l': o.lflag = 1; break;
-                case 'P':
-                    conflict = 'P';
-                    if (o.output_count || o.output_all) goto output_conflict;
-                    o.Pflag = 1;
-                    break;
-                case 't':
-                    if (w[i + 1]) {
-                        o.type_filter[o.ntype++] = w + i + 1;
-                        i = (int) strlen (w) - 1;
-                    } else {
-                        if (p->next == NULL) {
-                            builtin_error ("option requires an argument -- 't'");
-                            bos_shim_try_help ("df");
-                            return EXECUTION_FAILURE;
-                        }
-                        p = p->next;
-                        o.type_filter[o.ntype++] = p->word->word;
-                        if (o.type_filter[o.ntype - 1][0] == '\0') {
-                            builtin_error ("-t: missing filesystem type");
-                            bos_shim_try_help ("df");
-                            return EXECUTION_FAILURE;
-                        }
-                    }
-                    break;
-                case 'T': o.Tflag = 1; conflict = 'T'; if (o.output_count || o.output_all) goto output_conflict; break;
-                case 'x':
-                    if (w[i + 1]) {
-                        o.exclude_type[o.nexclude++] = w + i + 1;
-                        i = (int) strlen (w) - 1;
-                    } else {
-                        if (p->next == NULL) {
-                            builtin_error ("option requires an argument -- 'x'");
-                            bos_shim_try_help ("df");
-                            return EXECUTION_FAILURE;
-                        }
-                        p = p->next;
-                        o.exclude_type[o.nexclude++] = p->word->word;
-                        if (o.exclude_type[o.nexclude - 1][0] == '\0') {
-                            builtin_error ("-x: missing filesystem type");
-                            bos_shim_try_help ("df");
-                            return EXECUTION_FAILURE;
-                        }
-                    }
-                    break;
-                default:
-                    builtin_error ("invalid option -- '%c'", w[i]);
-                    bos_shim_try_help ("df");
-                    return EXECUTION_FAILURE;
-                }
-            }
-        } else {
-            if (bdf_words_add (&positional, w) < 0) {
-                free (positional.v);
-                return EXECUTION_FAILURE;
-            }
-            if (getenv ("POSIXLY_CORRECT"))   /* the options end here */
-                for (; p->next; p = p->next)
-                    if (bdf_words_add (&positional, p->next->word->word) < 0) {
-                        free (positional.v);
-                        return EXECUTION_FAILURE;
-                    }
+        if (c == DF_OUTPUT) {
+            int result = bdf_parse_output (g->optarg, &o);
+            if (result == -2) bos_try_help ("df");
+            else if (result < 0) builtin_error ("--output: invalid field list");
+            if (result < 0) return EXECUTION_FAILURE;
         }
     }
 
@@ -1114,10 +914,8 @@ df_builtin (WORD_LIST *list)
                     clash = 1;
                     break;
                 }
-        if (clash) {
-            free (positional.v);
+        if (clash)
             return EXECUTION_FAILURE;
-        }
     }
 
     if (do_sync)
@@ -1128,10 +926,8 @@ df_builtin (WORD_LIST *list)
             BDF_OUT_IUSED, BDF_OUT_IAVAIL, BDF_OUT_IPCENT, BDF_OUT_SIZE, BDF_OUT_USED,
             BDF_OUT_AVAIL, BDF_OUT_PCENT, BDF_OUT_FILE, BDF_OUT_TARGET };
         for (size_t i = 0; i < sizeof all / sizeof all[0]; i++)
-            if (bdf_output_add (&o, all[i]) < 0) {
-                free (positional.v);
+            if (bdf_output_add (&o, all[i]) < 0)
                 return EXECUTION_FAILURE;
-            }
     }
 
     /* Without a size option, DF_BLOCK_SIZE, BLOCK_SIZE, then BLOCKSIZE set
@@ -1158,20 +954,21 @@ df_builtin (WORD_LIST *list)
     bdf_row *totalp = o.totalflag ? &total : NULL;
     bdf_table table = {0};
 
-    if (positional.n > 0) {
+    if (g->noperands > 0) {
         /* Per-path mode. */
-        for (int i = 0; i < positional.n; i++) {
+        for (int i = 0; i < g->noperands; i++) {
+            const char *name = g->operands[i];
             char fs[512], type[64], mnt[512];
             struct stat st;
-            if (stat (positional.v[i], &st) < 0) {
-                bdf_name_error (positional.v[i], errno);
+            if (stat (name, &st) < 0) {
+                bdf_name_error (name, errno);
                 rc = EXECUTION_FAILURE;
                 continue;
             }
-            const char *display_fs = positional.v[i];
+            const char *display_fs = name;
             const char *display_type = "";
-            const char *display_path = positional.v[i];
-            if (bdf_find_mount_info (positional.v[i], fs, sizeof fs, type, sizeof type, mnt, sizeof mnt) == 0) {
+            const char *display_path = name;
+            if (bdf_find_mount_info (name, fs, sizeof fs, type, sizeof type, mnt, sizeof mnt) == 0) {
                 display_fs = fs;
                 display_type = type;
                 display_path = mnt;
@@ -1182,7 +979,7 @@ df_builtin (WORD_LIST *list)
                 continue;
             if (bdf_type_excluded (&o, display_type))
                 continue;
-            if (bdf_one (positional.v[i], display_fs, display_type, display_path,
+            if (bdf_one (name, display_fs, display_type, display_path,
                          &o, &table, &header_emitted, totalp) < 0)
                 rc = EXECUTION_FAILURE;
         }
@@ -1192,10 +989,8 @@ df_builtin (WORD_LIST *list)
         }
         if (bdf_emit (&table, &o, header_emitted, &total) < 0)
             rc = EXECUTION_FAILURE;
-        free (positional.v);
         return rc;
     }
-    free (positional.v);
 
     /* mountinfo supplies both the device number and the root within the
        filesystem, needed to choose between bind mounts. */
@@ -1350,12 +1145,36 @@ df_builtin (WORD_LIST *list)
     if (bdf_emit (&table, &o, header_emitted, &total) < 0)
         rc = EXECUTION_FAILURE;
     return rc;
+}
 
-output_conflict:
-    bdf_diag ("options -%c and --output are mutually exclusive", conflict);
-    bos_shim_try_help ("df");
-    free (positional.v);
-    return EXECUTION_FAILURE;
+int
+df_builtin (WORD_LIST *list)
+{
+    static const struct bos_longopt longopts[] = {
+        { "all", BOS_NO_ARG, 'a' },
+        { "block-size", BOS_REQ_ARG, 'B' },
+        { "inodes", BOS_NO_ARG, 'i' },
+        { "human-readable", BOS_NO_ARG, 'h' },
+        { "si", BOS_NO_ARG, 'H' },
+        { "local", BOS_NO_ARG, 'l' },
+        { "output", BOS_OPT_ARG, DF_OUTPUT },
+        { "portability", BOS_NO_ARG, 'P' },
+        { "print-type", BOS_NO_ARG, 'T' },
+        { "sync", BOS_NO_ARG, DF_SYNC },
+        { "no-sync", BOS_NO_ARG, DF_NO_SYNC },
+        { "total", BOS_NO_ARG, DF_TOTAL },
+        { "type", BOS_REQ_ARG, 't' },
+        { "exclude-type", BOS_REQ_ARG, 'x' },
+        { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+        { NULL, 0, 0 }
+    };
+    bos_getopt g;
+
+    bos_getopt_init (&g, "df", "aB:iF:hHklmPTt:vx:", longopts, list);
+    int rc = df_main (&g, list_length ((GENERIC_LIST *) list));
+    bos_getopt_free (&g);
+    return rc;
 }
 
 char *df_doc[] = {

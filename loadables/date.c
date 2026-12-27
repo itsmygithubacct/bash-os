@@ -66,7 +66,6 @@
 
 #include "loadables.h"
 #include "gnu-longopt.h"
-#include "shim-prog-name.h"
 
 #include "date-parse.h"
 #include "zone-display.h"
@@ -293,8 +292,17 @@ bd_set_output_format (const char **slot, const char *f)
     return 0;
 }
 
+enum { BD_DEBUG = BOS_OPT_FIRST, BD_RESOLUTION, BD_RFC3339 };
+
 static int
-date_main (WORD_LIST *list)
+bd_usage (void)
+{
+    bos_try_help ("date");
+    return EXECUTION_FAILURE;
+}
+
+static int
+bd_run (bos_getopt *g)
 {
     int utc = 0, debug = 0;
     int set_clock = 0, set_failed = 0;
@@ -306,229 +314,66 @@ date_main (WORD_LIST *list)
     const char *fmt = NULL;       /* the +FORMAT operand */
     const char *opt_fmt = NULL;   /* -R, -I[FMT], --iso-8601[=FMT], --rfc-3339=FMT */
 
-    while (list) {
-        const char *w = list->word->word;
-        /* Clustered short options, as GNU getopt (x1-006): the flags
-           -u and -R may lead a group such as -ur FILE or -ud STRING. */
-        while (w[0] == '-' && (w[1] == 'u' || w[1] == 'R') && w[2] && w[2] != '-') {
-            static char *slot[6];
-            static size_t slotlen[6];
-            static int next_slot;
-            size_t n = strlen (w + 2) + 2;
-            int k = next_slot++ % 6;
-            if (w[1] == 'u')
-                utc = 1;
-            else if (bd_set_output_format (&opt_fmt, "%a, %d %b %Y %H:%M:%S %z") < 0)
-                return EXECUTION_FAILURE;
-            if (slotlen[k] < n) {
-                slot[k] = xrealloc (slot[k], n);
-                slotlen[k] = n;
-            }
-            slot[k][0] = '-';
-            memcpy (slot[k] + 1, w + 2, n - 1);
-            w = slot[k];
-        }
-        if (!strcmp (w, "--")) { list = list->next; break; }
-        if (!strcmp (w, "--help")) {
-            builtin_help ();
-            return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "--version")) {
-            puts ("date (bash-os) 1.0");
-            return EXECUTION_SUCCESS;
-        }
-        /* coreutils 9.5+ (guest pass 65, G277): --resolution prints the
-           clock's timestamp resolution. --debug writes GNU's parse notes
-           to stderr (r99-a1-002, date-debug.h). */
-        if (!strcmp (w, "--resolution")) {
-            puts ("0.000000001");
-            return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "--debug")) {
-            debug = 1;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "-u") || !strcmp (w, "--utc") || !strcmp (w, "--universal")) {
-            utc = 1;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "-R") || !strcmp (w, "--rfc-email")) {
-            /* RFC 5322 date, C-locale equivalent of
-               "+%a, %d %b %Y %H:%M:%S %z". */
-            if (bd_set_output_format (&opt_fmt, "%a, %d %b %Y %H:%M:%S %z") < 0)
-                return EXECUTION_FAILURE;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "-I") || !strcmp (w, "--iso-8601")) {
-            if (bd_set_output_format (&opt_fmt, bd_iso8601_format ("date")) < 0)
-                return EXECUTION_FAILURE;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp (w, "-I", 2) && w[2]) {
-            const char *f = bd_iso8601_format (w + 2);
-            if (!f || bd_set_output_format (&opt_fmt, f) < 0)
-                return EXECUTION_FAILURE;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp (w, "--iso-8601=", 11)) {
-            const char *f = bd_iso8601_format (w + 11);
-            if (!f || bd_set_output_format (&opt_fmt, f) < 0)
-                return EXECUTION_FAILURE;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "--rfc-3339")) {
-            bos_shim_missing_arg (w, 0, "date");
-            return EXECUTION_FAILURE;
-        }
-        if (!strncmp (w, "--rfc-3339=", 11)) {
-            const char *f = bd_rfc3339_format (w + 11);
-            if (!f || bd_set_output_format (&opt_fmt, f) < 0)
-                return EXECUTION_FAILURE;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "-d") || !strcmp (w, "--date")) {
-            if (!list->next) {
-                bos_shim_missing_arg (w, w[1], "date");
-                return EXECUTION_FAILURE;
-            }
-            list = list->next;
-            date_str = list->word->word;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp (w, "--date=", 7)) {
-            date_str = w + 7;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp (w, "-d", 2) && w[2]) {
-            date_str = w + 2;
-            list = list->next;
-            continue;
-        }
-        /* -r FILE: the modification time of FILE (GNU). */
-        if (!strcmp (w, "-r") || !strcmp (w, "--reference")) {
-            if (!list->next) {
-                fprintf (stderr, "date: option requires an argument -- 'r'\n");
-                return EXECUTION_FAILURE;
-            }
-            list = list->next;
-            ref_file = list->word->word;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp (w, "--reference=", 12)) {
-            ref_file = w + 12;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp (w, "-r", 2) && w[2]) {
-            ref_file = w + 2;
-            list = list->next;
-            continue;
-        }
-        /* -f FILE: like -d once per line of FILE ("-" is stdin). */
-        if (!strcmp (w, "-f") || !strcmp (w, "--file")) {
-            if (!list->next) {
-                fprintf (stderr, "date: option requires an argument -- 'f'\n");
-                return EXECUTION_FAILURE;
-            }
-            list = list->next;
-            batch_file = list->word->word;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp (w, "--file=", 7)) {
-            batch_file = w + 7;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp (w, "-f", 2) && w[2]) {
-            batch_file = w + 2;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "-s") || !strcmp (w, "--set")) {
-            if (!list->next) {
-                bos_shim_missing_arg (w, w[1], "date");
-                return EXECUTION_FAILURE;
-            }
-            list = list->next;
-            set_str = list->word->word;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp (w, "--set=", 6)) {
-            set_str = w + 6;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp (w, "-s", 2) && w[2]) {
-            set_str = w + 2;
-            list = list->next;
-            continue;
-        }
-        /* One operand at most, as GNU: +FORMAT or the POSIX set form. */
-        if (w[0] != '-' && (fmt || posix_str)) {
-            fprintf (stderr, "date: extra operand %s\nTry 'date --help' for more information.\n", bos_q (w));
-            return EXECUTION_FAILURE;
-        }
-        if (w[0] == '+') {
-            fmt = w + 1;
-            list = list->next;
-            continue;
-        }
-        if (w[0] != '-') {
-            posix_str = w;
-            list = list->next;
-            continue;
-        }
-        bos_shim_bad_option (w, w[1], "date");
-        return EXECUTION_FAILURE;
-    }
-    /* Words after "--" are operands: a format or the POSIX set form. */
-    for (; list; list = list->next) {
-        const char *w = list->word->word;
-        if (fmt || posix_str) {
-            fprintf (stderr, "date: extra operand %s\nTry 'date --help' for more information.\n", bos_q (w));
-            return EXECUTION_FAILURE;
-        }
-        if (w[0] == '+')
-            fmt = w + 1;
-        else
-            posix_str = w;
-    }
-    if ((ref_file != NULL) + (date_str != NULL) + (batch_file != NULL) > 1) {
-        fprintf (stderr, "date: the options to specify dates for printing are mutually exclusive\n");
-        return EXECUTION_FAILURE;
-    }
-    if (set_str && (date_str || ref_file || batch_file)) {
-        fprintf (stderr, "date: the options to print and set the time may not be used together\n");
-        return EXECUTION_FAILURE;
-    }
-    if (posix_str && (set_str || date_str || ref_file || batch_file)) {
-        fprintf (stderr, "date: the argument %s lacks a leading '+';\n"
-                 "when using an option to specify date(s), any non-option\n"
-                 "argument must be a format string beginning with '+'\n"
-                 "Try 'date --help' for more information.\n", bos_q (posix_str));
-        return EXECUTION_FAILURE;
-    }
+    int c, resolution = 0;
 
-    /* GNU checks this after the operand count: "-R +%s +%F" is an extra
-       operand, "-R +%s" two formats (r99-a1-003). */
-    if (fmt && opt_fmt) {
-        fprintf (stderr, "date: multiple output formats specified\n");
-        return EXECUTION_FAILURE;
+    while ((c = bos_getopt_next (g)) != -1) {
+        const char *f = NULL;
+        switch (c) {
+        case 'd': date_str = g->optarg; break;
+        case 'f': batch_file = g->optarg; break;        /* as -d for each line; "-" is stdin */
+        case 'r': ref_file = g->optarg; break;          /* the modification time of a file */
+        case 's': set_str = g->optarg; break;
+        case 'u': utc = 1; break;
+        /* RFC 5322 date, C-locale equivalent of "+%a, %d %b %Y %H:%M:%S %z". */
+        case 'R': f = "%a, %d %b %Y %H:%M:%S %z"; break;
+        case 'I':
+            if (!(f = bd_iso8601_format (g->optarg ? g->optarg : "date"))) return EXECUTION_FAILURE;
+            break;
+        case BD_RFC3339:
+            if (!(f = bd_rfc3339_format (g->optarg))) return EXECUTION_FAILURE;
+            break;
+        /* The timestamp resolution, printed as a time (guest pass 65, G277). */
+        case BD_RESOLUTION: resolution = 1; break;
+        /* GNU's parse notes, to stderr (r99-a1-002, date-debug.h). */
+        case BD_DEBUG: debug = 1; break;
+        case BOS_OPT_HELP: builtin_help (); return EXECUTION_SUCCESS;
+        case BOS_OPT_VERSION: puts ("date (bash-os) 1.0"); return EXECUTION_SUCCESS;
+        default: return EXECUTION_FAILURE;
+        }
+        if (f && bd_set_output_format (&opt_fmt, f) < 0)
+            return EXECUTION_FAILURE;
+    }
+    if ((ref_file != NULL) + (date_str != NULL) + (batch_file != NULL) + resolution > 1) {
+        fprintf (stderr, "date: the options to specify dates for printing are mutually exclusive\n");
+        return bd_usage ();
+    }
+    if (set_str && (date_str || ref_file || batch_file || resolution)) {
+        fprintf (stderr, "date: the options to print and set the time may not be used together\n");
+        return bd_usage ();
+    }
+    /* One operand at most, as GNU: +FORMAT or the POSIX set form. */
+    if (g->noperands > 1) {
+        fprintf (stderr, "date: extra operand %s\n", bos_q (g->operands[1]));
+        return bd_usage ();
+    }
+    if (g->noperands && g->operands[0][0] == '+') {
+        fmt = g->operands[0] + 1;
+        if (opt_fmt) {
+            fprintf (stderr, "date: multiple output formats specified\n");
+            return EXECUTION_FAILURE;
+        }
+    } else if (g->noperands) {
+        posix_str = g->operands[0];
+        if (set_str || date_str || ref_file || batch_file || resolution) {
+            fprintf (stderr, "date: the argument %s lacks a leading '+';\n"
+                     "when using an option to specify date(s), any non-option\n"
+                     "argument must be a format string beginning with '+'\n", bos_q (posix_str));
+            return bd_usage ();
+        }
     }
     /* GNU's spelling of the default, as --debug shows it. */
-    const char *use_fmt = fmt ? fmt : (opt_fmt ? opt_fmt : bd_default_format ());
+    const char *use_fmt = fmt ? fmt : opt_fmt ? opt_fmt
+        : resolution ? "%s.%N" : bd_default_format ();
     struct timespec now;
     if (clock_gettime (CLOCK_REALTIME, &now) < 0) {
         builtin_error ("clock_gettime: %s", strerror (errno));
@@ -572,6 +417,8 @@ date_main (WORD_LIST *list)
             return EXECUTION_FAILURE;
         }
     } else {
+        if (resolution)
+            now = (struct timespec) { 0, 1 };
         t = now.tv_sec;
         nsec = now.tv_nsec;
     }
@@ -593,6 +440,36 @@ date_main (WORD_LIST *list)
     if (bd_print (t, nsec, use_fmt, utc) < 0)
         return EXECUTION_FAILURE;
     return set_failed ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+}
+
+static int
+date_main (WORD_LIST *list)
+{
+    static const struct bos_longopt longopts[] = {
+        { "date", BOS_REQ_ARG, 'd' },
+        { "debug", BOS_NO_ARG, BD_DEBUG },
+        { "file", BOS_REQ_ARG, 'f' },
+        { "iso-8601", BOS_OPT_ARG, 'I' },
+        { "reference", BOS_REQ_ARG, 'r' },
+        { "resolution", BOS_NO_ARG, BD_RESOLUTION },
+        { "rfc-email", BOS_NO_ARG, 'R' },
+        { "rfc-822", BOS_NO_ARG, 'R' },
+        { "rfc-2822", BOS_NO_ARG, 'R' },
+        { "rfc-3339", BOS_REQ_ARG, BD_RFC3339 },
+        { "set", BOS_REQ_ARG, 's' },
+        { "uct", BOS_NO_ARG, 'u' },
+        { "utc", BOS_NO_ARG, 'u' },
+        { "universal", BOS_NO_ARG, 'u' },
+        { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+        { NULL, 0, 0 }
+    };
+    bos_getopt g;
+
+    bos_getopt_init (&g, "date", "d:f:I::r:Rs:u", longopts, list);
+    int rc = bd_run (&g);
+    bos_getopt_free (&g);
+    return rc;
 }
 
 /* TZ=Area/Name is looked up under $TZDIR when that variable is set, as
