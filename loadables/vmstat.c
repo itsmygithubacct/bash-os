@@ -539,29 +539,32 @@ bv_print_diskstats (int summary, const char *partition, int header, int wide, in
 }
 
 static int
-bv_print_slabs (int header)
+bv_slab_compare (const void *a, const void *b)
+{
+    const blp_slabinfo_row *left = a, *right = b;
+    return strcmp (left->name, right->name);
+}
+
+static int
+bv_print_slabs (int header, int one_header)
 {
     blp_slabinfo slabs;
     int errnum = 0;
     int rc = blp_read_slabinfo (&slabs, &errnum);
 
-    if (rc < 0) {
-        builtin_error ("read /proc/slabinfo: %s", strerror (errnum ? errnum : errno));
-        return EXECUTION_FAILURE;
-    }
-    if (rc > 0) {
-        builtin_error ("no slabinfo entries parsed");
+    if (rc != 0) {
+        fprintf (stderr, "vmstat: Unable to create slabinfo structure: %s\n",
+                 strerror (rc > 0 ? ERANGE : errnum ? errnum : errno));
         return EXECUTION_FAILURE;
     }
 
-    if (header)
-        printf ("%-32s %12s %12s %8s %8s %8s\n",
-            "Cache", "Num", "Total", "Size", "Objs", "Pages");
+    qsort (slabs.rows, slabs.len, sizeof *slabs.rows, bv_slab_compare);
     for (size_t i = 0; i < slabs.len; i++) {
         const blp_slabinfo_row *row = &slabs.rows[i];
-        printf ("%-32s %12llu %12llu %8llu %8llu %8llu\n",
-                row->name, row->active_objs, row->num_objs, row->obj_size,
-                row->objs_per_slab, row->pages_per_slab);
+        if ((!i && header) || (!one_header && i % 21 == 0))
+            printf ("%-24s %6s %6s %6s %6s\n", "Cache", "Num", "Total", "Size", "Pages");
+        printf ("%-24.24s %6llu %6llu %6llu %6llu\n",
+                row->name, row->active_objs, row->num_objs, row->obj_size, row->objs_per_slab);
     }
     blp_free_slabinfo (&slabs);
     return EXECUTION_SUCCESS;
@@ -596,12 +599,7 @@ bv_long_option (const char *word, const char **value)
         several = found >= 0;
         if (found < 0) found = i;
     }
-    if (several) {
-        builtin_error ("option '%s' is ambiguous", word);
-        bv_usage (NULL, 0);
-        return 0;
-    }
-    if (found < 0) {
+    if (several || found < 0) {
         bv_usage (word, 0);
         return 0;
     }
@@ -682,7 +680,7 @@ vmstat_builtin (WORD_LIST *list)
                     builtin_usage ();
                     return EXECUTION_SUCCESS;
                 case 'V':
-                    puts ("vmstat 2.0 (bash-loadable, procps-shape)");
+                    puts ("vmstat from procps-ng 4.0.4");
                     return EXECUTION_SUCCESS;
                 default:
                     return bv_usage (w, letter);
@@ -709,7 +707,7 @@ vmstat_builtin (WORD_LIST *list)
         int rc;
         if (delay && !count_given) count = 0x7fffffff;
         for (long i = 0; ; ) {
-            rc = mode == 'm' ? bv_print_slabs (i == 0)
+            rc = mode == 'm' ? bv_print_slabs (i == 0, one_header)
                  : bv_print_diskstats (0, partition, mode == 'd' ? i == 0 || !one_header : i == 0, wide, t_option);
             if (rc != EXECUTION_SUCCESS || ++i >= count) return rc;
             fflush (stdout);

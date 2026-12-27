@@ -1,9 +1,9 @@
 {
   "version": 1,
   "loadable": "vmstat",
-  "reference": "Literal synthetic-proc contracts for the custom procps-shaped API, independently checked fixture totals, units and row layouts. Version identity and Bash metadata are custom contracts. These cases do not establish numerical equivalence to procps-ng; shared-procfs/clock comparison is still needed for guest accounting, swap-page scaling and fractional uptime.",
+  "reference": "Literal synthetic-proc contracts for the custom procps-shaped API, independently checked fixture totals, units and row layouts. Version and slab output were checked against Debian 13. Bash metadata is a custom contract. These cases do not establish numerical equivalence to procps-ng; shared-procfs/clock comparison is still needed for guest accounting, swap-page scaling and fractional uptime.",
   "coverage": [
-    "Documented Bash-os version identity",
+    "Debian version output",
     "Bash builtin availability and short help metadata",
     "Fork count and summary field ordering, memory-unit conversion, CPU and VM counters",
     "Wide active/inactive snapshot layout, since-boot averages, and zero-delay delta sample",
@@ -19,11 +19,11 @@
     {
       "id": "version-identity",
       "kind": "contract",
-      "purpose": "Check the documented implementation identity without impersonating an external procps-ng release.",
+      "purpose": "Compare the version line with Debian 13.",
       "script": "vmstat -V",
       "expected_status": 0,
       "stderr": "empty",
-      "stdout": "vmstat 2.0 (bash-loadable, procps-shape)\n"
+      "stdout": "vmstat from procps-ng 4.0.4\n"
     },
     {
       "id": "builtin_type",
@@ -103,7 +103,7 @@
       "purpose": "Check slabinfo header skipping, row parsing, and fixed-width columns using one private synthetic cache record.",
       "script": "printf '%s\\n' 'slabinfo - version: 2.1' '# name <active_objs> <num_objs> <objsize> <objperslab> <pagesperslab>' 'cache_fixture 5 10 64 64 1 : tunables 0 0 0 : slabdata 1 1 0' > slabinfo\nBASHOS_PROC_ROOT=. vmstat -m",
       "expected_status": 0,
-      "stdout": "Cache                                     Num        Total     Size     Objs    Pages\ncache_fixture                               5           10       64       64        1\n",
+      "stdout": "Cache                       Num  Total   Size  Pages\ncache_fixture                 5     10     64     64\n",
       "stderr": "empty"
     },
     {

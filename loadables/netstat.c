@@ -544,8 +544,7 @@ ns_show_unix (void)
 static void
 ns_show_group (const char *device, int users, int family, const void *address)
 {
-    char text[INET6_ADDRSTRLEN];
-    printf ("%-15s %-6d %s\n", device, users, inet_ntop (family, address, text, sizeof text));
+    printf ("%-15s %-6d %s\n", device, users, nt_name (family, address, ns_number_hosts));
 }
 
 static int
@@ -932,10 +931,16 @@ ns_show_pairs (const char *path, const char *only)
         if (only && strcmp (title, only))
             continue;
         const struct ns_group *g = ns_begin_group (title, &shown);
-        while (shown && (name = strsep (&rest, " \n")) && (value = strsep (&numbers, " \n")))
-            if (*name && strcmp (name, "RtoAlgorithm") && strcmp (name, "RtoMin") && strcmp (name, "RtoMax")
+        /* Names and numbers can have different amounts of padding. */
+        char *keys, *counts;
+        for (name = strtok_r (rest, " \t\r\n", &keys),
+             value = strtok_r (numbers, " \t\r\n", &counts);
+             shown && name;
+             name = strtok_r (NULL, " \t\r\n", &keys),
+             value = strtok_r (NULL, " \t\r\n", &counts))
+            if (strcmp (name, "RtoAlgorithm") && strcmp (name, "RtoMin") && strcmp (name, "RtoMax")
                 && strcmp (name, "MaxConn") && strcmp (name, "DefaultTTL"))
-                ns_show_counter (g, name, name, strtoull (value, NULL, 10));
+                ns_show_counter (g, name, name, value ? strtoull (value, NULL, 10) : 0);
     }
     free (names);
     free (values);

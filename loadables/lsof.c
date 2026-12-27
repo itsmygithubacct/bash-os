@@ -1044,18 +1044,33 @@ bl_rename (bl_row *r, const char *operand)
 /* ---- output ------------------------------------------------------------ */
 
 static const char *
-bl_user (const bl_opts *o, const bl_proc *p)
+bl_login (const bl_opts *o, uid_t uid)
 {
-    static char buf[64];
-    static uid_t last_uid; static int have_last;
+    if (o->numeric_uid) return NULL;
+    struct passwd *pw = getpwuid (uid);
+    if (!pw && o->warn)
+        fprintf (stderr, "lsof: no pwd entry for UID %ju\n", (uintmax_t) uid);
+    return pw ? pw->pw_name : NULL;
+}
+
+/* Cache successful lookups for this table only. Each miss warns on both
+   passes, first while measuring columns and again while printing rows. */
+struct bl_user_cache { int valid; uid_t uid; char login[64]; };
+
+static const char *
+bl_user (const bl_opts *o, const bl_proc *p, struct bl_user_cache *cache, char *number)
+{
     if (!p->uid_known) return "?";
-    if (o->numeric_uid) { snprintf (buf, sizeof buf, "%ju", (uintmax_t) p->uid); have_last = 0; return buf; }
-    if (have_last && last_uid == p->uid) return buf;
-    struct passwd *pw = getpwuid (p->uid);
-    if (pw) snprintf (buf, sizeof buf, "%s", pw->pw_name);
-    else snprintf (buf, sizeof buf, "%ju", (uintmax_t) p->uid);
-    last_uid = p->uid; have_last = 1;
-    return buf;
+    if (cache->valid && cache->uid == p->uid) return cache->login;
+    const char *login = bl_login (o, p->uid);
+    if (!login) {
+        snprintf (number, 32, "%ju", (uintmax_t) p->uid);
+        return number;
+    }
+    cache->valid = 1;
+    cache->uid = p->uid;
+    snprintf (cache->login, sizeof cache->login, "%s", login);
+    return cache->login;
 }
 
 /* COMMAND as lsof prints it: a space as \x20, control characters as ^X,
@@ -1103,8 +1118,8 @@ bl_emit_field_proc (const bl_opts *o, const bl_proc *p)
     if (bl_wants (o, 'c')) bl_field (o, 'c', "%s", p->comm);
     if (bl_wants (o, 'u') && p->uid_known) bl_field (o, 'u', "%ju", (uintmax_t) p->uid);
     if (bl_wants (o, 'L') && p->uid_known) {
-        struct passwd *pw = getpwuid (p->uid);
-        if (pw) bl_field (o, 'L', "%s", pw->pw_name);
+        const char *login = bl_login (o, p->uid);
+        if (login) bl_field (o, 'L', "%s", login);
     }
     if (o->nul_term) putchar ('\n');
 }
@@ -1206,7 +1221,7 @@ bl_print_table (const bl_opts *o, const bl_table *t)
     char cmd[64], num[32], szoff[32], flags[128];
     const char *sztitle = bl_show_offset ? "OFFSET" : "SIZE/OFF";
     sw = strlen (sztitle);
-    if (o->numeric_uid) uw = 8;
+    struct bl_user_cache cache = {0};
     for (size_t i = 0; i < t->n; i++) {
         const bl_row *r = &t->v[i];
         const bl_proc *p = bl_table_proc (t, r->pid);
@@ -1218,7 +1233,9 @@ bl_print_table (const bl_opts *o, const bl_table *t)
         if ((l = (size_t) snprintf (num, sizeof num, "%d", p->pid)) > pw) pw = l;
         if ((l = (size_t) snprintf (num, sizeof num, "%d", p->ppid)) > rw) rw = l;
         if ((l = (size_t) snprintf (num, sizeof num, "%d", p->pgid)) > gw) gw = l;
-        if ((l = strlen (bl_user (o, p))) > uw) uw = l;
+        const char *user = bl_user (o, p, &cache, num);
+        if (user == num && uw < 8) uw = 8;
+        if ((l = strlen (user)) > uw) uw = l;
         if ((l = strlen (r->fd)) > fw) fw = l;
         if ((l = strlen (r->type)) > tw) tw = l;
         if ((l = strlen (flags)) > flagw) flagw = l;
@@ -1246,8 +1263,8 @@ bl_print_table (const bl_opts *o, const bl_table *t)
         printf ("%-*s %*d", (int) cw, cmd, (int) pw, p->pid);
         if (o->ppid_col) printf (" %*d", (int) rw, p->ppid);
         if (o->pgid_col) printf (" %*d", (int) gw, p->pgid);
-        if (o->numeric_uid) printf (" %*s", (int) uw, bl_user (o, p));
-        else printf (" %-*s", (int) uw, bl_user (o, p));
+        const char *user = bl_user (o, p, &cache, num);
+        printf (user == num ? " %*s" : " %-*s", (int) uw, user);
         printf (" %*s%c%c %*s", (int) fw, r->fd, r->acc, r->lock, (int) tw, r->type);
         if (o->file_flags) printf (" %*s", (int) flagw, flags);
         printf (" %*s %*s", (int) dw, r->dev, (int) sw, bl_szoff_text (r, szoff, sizeof szoff));
@@ -1347,22 +1364,35 @@ bl_parse_cmd (bl_opts *o, const char *arg)
     c->excl = *arg == '^';
     const char *s = arg + c->excl;
     if (!(c->shown = strdup (s))) return -1;
-    size_t l = strlen (s);
-    if (l >= 2 && s[0] == '/') {
+    o->n_cmds++;  /* bl_free_opts also owns a partially parsed entry. */
+    if (*s == '/') {
         const char *end = strrchr (s, '/');
-        if (end > s) {
-            int flags = REG_EXTENDED | REG_NOSUB;
-            for (const char *f = end + 1; *f; f++) {
-                if (*f == 'i') flags |= REG_ICASE;
-                else if (*f != 'b' && *f != 'x') { builtin_error ("invalid regular expression modifier: %c", *f); return -1; }
+        if (end == s) { builtin_error ("regexp doesn't end with '/': %s", s); return -1; }
+        int flags = REG_NOSUB;
+        for (const char *f = end + 1; *f; f++) {
+            if (!strchr ("ibx", *f)) { builtin_error ("invalid regexp modifier: %c", *f); return -1; }
+            if (memchr (end + 1, *f, f - end - 1)) {
+                builtin_error ("%c regexp modifier already used: %s", *f, s);
+                return -1;
             }
-            char *pat = strndup (s + 1, (size_t) (end - s - 1));
-            if (!pat) return -1;
-            int rc = regcomp (&c->re, pat, flags);
-            free (pat);
-            if (rc) { builtin_error ("invalid regular expression: %s", s); return -1; }
-            c->is_re = 1;
+            if (*f == 'i') flags |= REG_ICASE;
         }
+        if (!strchr (end + 1, 'b')) flags |= REG_EXTENDED;
+        else if (strchr (end + 1, 'x')) {
+            builtin_error ("b and x regexp modifiers conflict: %s", s);
+            return -1;
+        }
+        char *pat = strndup (s + 1, (size_t) (end - s - 1));
+        if (!pat) return -1;
+        int rc = regcomp (&c->re, pat, flags);
+        free (pat);
+        if (rc) {
+            char reason[256];
+            regerror (rc, &c->re, reason, sizeof reason);
+            builtin_error ("regexp error: %s: %s", s, reason);
+            return -1;
+        }
+        c->is_re = 1;
     }
     if (!c->is_re) {
         if (!*s) { builtin_error ("no command specified"); return -1; }
@@ -1370,7 +1400,6 @@ bl_parse_cmd (bl_opts *o, const char *arg)
         if (!c->text) return -1;
     }
     if (!c->excl) o->n_cmd_incl++;
-    o->n_cmds++;
     return 0;
 }
 
@@ -1733,12 +1762,46 @@ bl_all_digits (const char *s)
     return 1;
 }
 
+static const char bl_fields[] = "acdfgiklmnoprstuzCDFGKLMNPRSTZ0";
+
+static void
+bl_field_help (void)
+{
+    fputs ("lsof:\tID    field description\n"
+           "\t a    read or write access\n"
+           "\t c    program\n"
+           "\t d    device code\n"
+           "\t D    device number in hex\n"
+           "\t f    descriptor\n"
+           "\t G    flags on the file\n"
+           "\t i    inode\n"
+           "\t k    hard links\n"
+           "\t K    thread ID\n"
+           "\t l    lock mode\n"
+           "\t L    account name\n"
+           "\t m    separator between samples\n"
+           "\t M    thread command\n"
+           "\t n    path, address or other name\n"
+           "\t o    offset in decimal or hex\n"
+           "\t p    PID\n"
+           "\t g    process group\n"
+           "\t P    network protocol\n"
+           "\t r    raw device in hex\n"
+           "\t R    parent process\n"
+           "\t s    size in bytes\n"
+           "\t S    stream names\n"
+           "\t t    kind of file\n"
+           "\t T    transport details\n"
+           "\t u    numeric owner\n"
+           "\t 0    end fields with a zero byte\n", stderr);
+}
+
 static int
 bl_field_chars_ok (const char *s)
 {
     if (!*s) return 0;
     for (; *s; s++)
-        if (!strchr ("0pgRcuLfaltDsoinPTGkKMrS", *s)) return 0;
+        if (*s != '?' && !strchr (bl_fields, *s)) return 0;
     return 1;
 }
 
@@ -2367,6 +2430,10 @@ lsof_builtin (WORD_LIST *list)
         for (const char *c = w + 1; *c; c++) {
             const char *v;
             switch (*c) {
+                case 'Z':
+                    builtin_error ("-Z limited to SELinux");
+                    bl_usage_error ();
+                    BL_FAIL ();
                 case 'a': o->and_sel = 1; break;
                 case 't': o->terse = 1; o->warn = 0; break;
                 case 'w': o->warn = 0; break;
@@ -2565,10 +2632,10 @@ lsof_builtin (WORD_LIST *list)
                 }
                 case 'p': case 'u': case 'c': case 'd':
                     if (!(v = bl_opt_value (c + 1, &list))) {
-                        if (*c == 'p') builtin_error ("-p needs PID");
-                        else if (*c == 'u') builtin_error ("-u needs USER");
-                        else if (*c == 'c') builtin_error ("-c needs COMMAND");
-                        else builtin_error ("-d needs FD list");
+                        if (*c == 'p') builtin_error ("no process ID specified");
+                        else if (*c == 'u') builtin_error ("no UIDs specified");
+                        else if (*c == 'c') builtin_error ("missing -c option value");
+                        else builtin_error ("no file descriptor specified");
                         bl_usage_error ();
                         BL_FAIL ();
                     }
@@ -2596,6 +2663,18 @@ lsof_builtin (WORD_LIST *list)
                         list = list->next;
                         f = list->word->word;
                     }
+                    if (!strcmp (f, "?")) {
+                        bl_field_help ();
+                        bl_free_opts (o); free (o); free (names);
+                        return EXECUTION_SUCCESS;
+                    }
+                    int invalid = 0;
+                    for (const char *id = f; *id; id++)
+                        if (!strchr (bl_fields, *id)) {
+                            builtin_error ("unknown field: %c", *id);
+                            invalid = 1;
+                        }
+                    if (invalid) { bl_usage_error (); BL_FAIL (); }
                     o->field_mode = 1;
                     snprintf (o->fields, sizeof o->fields, "%s", f);
                     o->nul_term = strchr (o->fields, '0') != NULL;
@@ -2619,6 +2698,13 @@ lsof_builtin (WORD_LIST *list)
     }
     if (o->saw_x && !o->saw_dirwalk) {
         builtin_error ("-x must accompany +d or +D");
+        bl_usage_error ();
+        BL_FAIL ();
+    }
+    if (o->and_sel && !n_names && !o->n_items && !o->saw_dirwalk && !o->n_fd_incl
+        && !o->n_pids && !o->n_pgids && !o->n_uids && !o->n_cmd_incl && !o->n_inet
+        && !o->n_tcp_states && !o->sel_unix && !o->sel_nfs && !o->have_link_sel) {
+        builtin_error ("no select options to AND via -a");
         bl_usage_error ();
         BL_FAIL ();
     }

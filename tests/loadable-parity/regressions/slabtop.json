@@ -15,6 +15,15 @@
   ],
   "cases": [
     {
+      "id": "delay-validation",
+      "kind": "contract",
+      "purpose": "Check delay values and conflicts in combined and abbreviated options.",
+      "script": "exec 2>&1\nslabtop -d0 || echo \"$?\"\nslabtop --delay=bad || echo \"$?\"\nslabtop -od1 || echo \"$?\"\nslabtop --del 2 --once || echo \"$?\"",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "slabtop: delay must be positive integer\n1\nslabtop: illegal delay: 'bad'\n1\nslabtop: Cannot combine -d and -o options\n1\nslabtop: Cannot combine -d and -o options\n1\n"
+    },
+    {
       "id": "type-builtin",
       "kind": "contract",
       "purpose": "Bash type -t must expose slabtop as a loadable builtin.",

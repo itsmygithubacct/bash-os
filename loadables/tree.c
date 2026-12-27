@@ -437,8 +437,10 @@ tr_load (struct tr_node *n, int deep, long depth)
                 return;
             }
         tr.seen = xrealloc (tr.seen, (tr.nseen + 1) * sizeof *tr.seen);
-        tr.seen[tr.nseen].dev = n->there_dev;
-        tr.seen[tr.nseen++].ino = n->there_ino;
+        /* At the root tree records the operand itself. A link encountered
+           below it is followed once before its target counts as seen. */
+        tr.seen[tr.nseen].dev = depth ? n->there_dev : n->st.st_dev;
+        tr.seen[tr.nseen++].ino = depth ? n->there_ino : n->st.st_ino;
     }
     DIR *d = opendir (n->path);
     if (!d) {
@@ -513,12 +515,21 @@ tr_sift (struct tr_node *n)
         k->ignore = n->ignore;
         k->infos = n->infos;
         if (!k->dir && !k->st.st_mode) k->st.st_mode = S_IFREG;
-        if (!tr_wanted (n, k)) { tr_free (k); continue; }
-        tr_sift (k);
+        /* Listings prune directories that were empty on input. Name
+           filters apply to leaves, so keep their parent paths intact. */
+        if (k->dir) {
+            if (tr.match_dirs && tr.only.count && tr_any (&tr.only, k->name, 1, tr.fold))
+                n->whole = 1;
+            if (tr.prune && !tr.dirs_only && !k->kids && !n->whole) { tr_free (k); continue; }
+            k->whole = n->whole;
+            tr_sift (k);
+        } else if (tr.dirs_only || (!n->whole && !tr_wanted (n, k))) {
+            tr_free (k);
+            continue;
+        }
         n->kid[left++] = k;
     }
     n->kids = left;
-    tr_finish (n);
     tr_sort (n);
 }
 
@@ -536,7 +547,7 @@ tr_from_file (struct tr_node *root, FILE *f)
         while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
         if (tr.from_tabs) while (*p == '\t') { p++; tabs++; }
         if (!*p) continue;
-        if (tr.file_links && (to = strstr (p, " -> "))) { *to = 0; to += 4; }
+        if (tr.file_links && (to = strstr (p, " -> "))) { *to = 0; to += 4; if (!*p) continue; }
         struct tr_node *at = root;
         if (tr.from_tabs) {
             if (tabs > depth || (tabs && !depth)) {
@@ -890,7 +901,8 @@ tr_show (struct tr_node *n, struct tr_node *in, int depth, const struct tr_way *
         else if (tr.rerun) { page = 1; tr_page (n); }
     } else if (!depth) opened = 1;
     size_t kids = opened ? n->kids : 0;
-    if (!depth && (kids || n->crowded)) tr.dirs++;
+    /* A readable listing supplies a root even when it has no entries. */
+    if (!depth && (kids || n->crowded || ((tr.from_file || tr.from_tabs) && !n->error))) tr.dirs++;
     else if (!depth && n->error && !n->missing) tr.files++;
 
     if (tr.form == TR_TEXT || tr.form == TR_HTML) {
@@ -1067,7 +1079,7 @@ tr_root (const char *name)
     if (!tr_stat (n)) n->missing = 1;
     n->matched = 1;
     if (tr.from_file || tr.from_tabs) {
-        FILE *f = !strcmp (name, ".") ? stdin : n->missing || n->dir ? NULL : fopen (name, "re");
+        FILE *f = !strcmp (name, ".") ? stdin : n->missing ? NULL : fopen (name, "re");
         n->loaded = 1;
         if (!f) { n->error = savestring ("error opening dir"); tr.status = 2; return n; }
         n->size = 0;

@@ -16,6 +16,24 @@
   ],
   "cases": [
     {
+      "id": "root-link-follow",
+      "kind": "contract",
+      "purpose": "Follow a symlink operand and stop when a nested link repeats its target.",
+      "script": "export LC_ALL=C\nmkdir folder\nln -s folder shortcut\nln -s . folder/back\ntree -l shortcut\ntree -l folder",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "shortcut\n`-- back -> .\n    `-- back -> .  [recursive, not followed]\n\n3 directories, 0 files\nfolder\n`-- back -> .  [recursive, not followed]\n\n2 directories, 0 files\n"
+    },
+    {
+      "id": "listing-counts",
+      "kind": "contract",
+      "purpose": "Count empty, filtered and missing listings, links and repeated tab entries.",
+      "script": "export LC_ALL=C\n: >empty\ntree --fromfile . <empty\ntree --fromtabfile empty\ntree --fromfile empty missing || echo \"$?\"\nprintf 'file\\n' | tree --fromfile -d .\nprintf 'file\\n' | tree --fromtabfile -I file .\nprintf 'a/\\nb\\nc/d\\nx -> a\\n' | tree --fromfile --fflinks .\nprintf 'a/\\nb\\nc/d\\nx -> a\\n' | tree --fromfile -d --fflinks .\nprintf 'a\\n\\tb\\n\\tb\\n' | tree --fromtabfile .\nprintf 'a\\n\\tb\\n\\tb\\n' | tree --fromtabfile -d .\nprintf 'a\\n\\tb\\n\\tb\\n' | tree --fromtabfile -I b .\nprintf 'a/b/c\\nd/e\\nx\\ng/\\n' | tree --fromfile -I '*' --prune .\nprintf 'a/b/c\\nd/e\\nx\\ng/\\n' | tree --fromfile -P d --matchdirs .",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": ".\n\n1 directory, 0 files\nempty\n\n1 directory, 0 files\nempty\nmissing  [error opening dir]\n\n1 directory, 0 files\n2\n.\n\n1 directory\n.\n\n1 directory, 0 files\n.\n|-- a\n|-- b\n|-- c\n|   `-- d\n`-- x -> a\n\n3 directories, 3 files\n.\n|-- a\n`-- c\n\n3 directories\n.\n`-- a\n    `-- b\n\n2 directories, 1 file\n.\n`-- a\n\n2 directories\n.\n`-- a\n\n2 directories, 0 files\n.\n|-- a\n|   `-- b\n`-- d\n\n4 directories, 0 files\n.\n|-- a\n|   `-- b\n|-- d\n|   `-- e\n|-- g\n`-- x\n\n5 directories, 2 files\n"
+    },
+    {
       "id": "behaviour",
       "kind": "contract",
       "purpose": "Lines, links, patterns, order, levels and counts.",

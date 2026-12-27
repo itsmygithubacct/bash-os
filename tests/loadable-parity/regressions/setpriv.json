@@ -12,6 +12,15 @@
   ],
   "cases": [
     {
+      "id": "dump-levels",
+      "kind": "contract",
+      "purpose": "Show the saved IDs at the third dump level.",
+      "script": "for option in -d -dd -ddd; do\n    setpriv \"$option\" | while IFS= read -r line; do\n        case \"$line\" in\n            suid:*|sgid:*|'Effective capabilities:'*) echo \"${line%%:*}\" ;;\n        esac\n    done\n    echo \"$option\"\ndone",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "-d\nEffective capabilities\n-dd\nsuid\nsgid\nEffective capabilities\n-ddd\n"
+    },
+    {
       "id": "usage",
       "kind": "parity",
       "purpose": "Wrong options and values.",

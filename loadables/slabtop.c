@@ -20,6 +20,7 @@
 #include <sys/ioctl.h>
 
 #include "loadables.h"
+#include "gnu-longopt.h"
 #include "_bl_key_bl_key.h"
 #include "_bl_screen_screen.h"
 #include "_bl_proc_slabinfo.h"
@@ -114,7 +115,7 @@ slab_cmp_rows(const void *a, const void *b)
 static int
 slab_valid_sort(const char *s, slab_sort *out)
 {
-    if (!s || !s[0] || s[1])
+    if (!s || !s[0])
         return 0;
     switch (s[0]) {
     case 'a': case 'b': case 'c': case 'l': case 'v':
@@ -330,7 +331,7 @@ slab_run_once(void)
 }
 
 static void
-slab_draw(bls_win *w, const blp_slabinfo *slabs, int err, const char *errmsg, int delay)
+slab_draw(bls_win *w, const blp_slabinfo *slabs, int delay)
 {
     int max_rows = bls_lines() - 8;
     if (max_rows < 0)
@@ -341,13 +342,6 @@ slab_draw(bls_win *w, const blp_slabinfo *slabs, int err, const char *errmsg, in
     bls_printw(w, "slabtop - sort %c (%s)  every %ds", (char) slab_current_sort,
                slab_sort_name(slab_current_sort), delay);
     bls_attroff(w, BLS_A_BOLD);
-
-    if (err) {
-        bls_mvaddstr(w, 2, 0, errmsg);
-        bls_mvaddstr(w, 4, 0, "q/ESC exits");
-        bls_refresh(w);
-        return;
-    }
 
     slab_summary summary = slab_summarize(slabs);
     double obj_pct = summary.total_objs ?
@@ -379,133 +373,100 @@ slab_run_interactive(int delay)
 {
     if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO))
         return slab_run_once();
-    bls_stop_key(1);
-    if (bls_init() < 0)
-        return slab_run_once();
-
     slab_batch = 0;
+    blp_slabinfo slabs;
+    if (slab_load(&slabs) < 0)
+        return EXECUTION_FAILURE;
+    bls_stop_key(1);
+    if (bls_init() < 0) {
+        blp_free_slabinfo(&slabs);
+        return slab_run_once();
+    }
+
     bls_win *w = bls_stdscr();
     for (;;) {
-        blp_slabinfo slabs;
-        int err = 0;
-        char errmsg[160] = "";
-        if (slab_load(&slabs) < 0) {
-            err = 1;
-            snprintf(errmsg, sizeof errmsg, "slabtop: Unable to create slabinfo structure");
-        }
-        slab_draw(w, &slabs, err, errmsg, delay);
-        if (!err)
-            blp_free_slabinfo(&slabs);
-
+        slab_draw(w, &slabs, delay);
+        blp_free_slabinfo(&slabs);
         bls_timeout(delay * 1000);
         int key = bls_getch();
         if (key == 'q' || key == BL_KEY_ESC || key == BLS_KEY_NONE)
             break;
         if (key == 's')
             slab_current_sort = slab_next_sort(slab_current_sort);
+        if (slab_load(&slabs) < 0) {
+            bls_end();
+            return EXECUTION_FAILURE;
+        }
     }
     bls_end();
     return EXECUTION_SUCCESS;
 }
 
-static int
-slab_arg_missing(const char *opt)
-{
-    if (opt[0] == '-' && opt[1] == '-')
-        fprintf(stderr, "slabtop: option '%s' requires an argument\n", opt);
-    else
-        fprintf(stderr, "slabtop: option requires an argument -- '%s'\n", opt + 1);
-    slab_usage(stderr);
-    return EXECUTION_FAILURE;
-}
-
-static int
-slab_invalid_option(const char *opt)
-{
-    if (opt[0] == '-' && opt[1] == '-' && opt[2])
-        fprintf(stderr, "slabtop: unrecognized option '%s'\n", opt);
-    else if (opt[0] == '-' && opt[1])
-        fprintf(stderr, "slabtop: invalid option -- '%c'\n", opt[1]);
-    else
-        fprintf(stderr, "slabtop: invalid option -- '%s'\n", opt);
-    slab_usage(stderr);
-    return EXECUTION_FAILURE;
-}
-
 int
 slabtop_builtin(WORD_LIST *list)
 {
-    int once = 0;
-    int delay = 3;
+    static const struct bos_longopt options[] = {
+        {"delay", BOS_REQ_ARG, 'd'}, {"once", BOS_NO_ARG, 'o'},
+        {"sort", BOS_REQ_ARG, 's'}, {"help", BOS_NO_ARG, 'h'},
+        {"version", BOS_NO_ARG, 'V'}, {NULL, 0, 0}
+    };
+    int once = 0, delay = 0, option, status = EXECUTION_FAILURE;
     long ps = sysconf(_SC_PAGESIZE);
     if (ps > 0)
         slab_page_size = (unsigned long long) ps;
     slab_current_sort = SLAB_SORT_OBJECTS;
 
-    while (list) {
-        const char *w = list->word->word;
-        if (!w || !*w || w[0] != '-')
-            return slab_invalid_option(w ? w : "");
-        if (!strcmp(w, "--")) {
-            list = list->next;
+    bos_getopt g;
+    bos_getopt_init(&g, "slabtop", "d:os:hV", options, list);
+    g.no_hint = 1;
+    while ((option = bos_getopt_next(&g)) != -1) {
+        if ((option == 'o' && delay) || (option == 'd' && once)) {
+            fputs("slabtop: Cannot combine -d and -o options\n", stderr);
+            goto done;
+        }
+        switch (option) {
+        case 'h':
+            slab_usage(stdout);
+            status = EXECUTION_SUCCESS;
+            goto done;
+        case 'V':
+            puts("slabtop from procps-ng 4.0.4");
+            status = EXECUTION_SUCCESS;
+            goto done;
+        case 'o':
+            once = 1;
+            break;
+        case 'd': {
+            char *end;
+            errno = 0;
+            long seconds = strtol(g.optarg, &end, 10);
+            if (errno || end == g.optarg || *end) {
+                fprintf(stderr, "slabtop: illegal delay: '%s'%s%s\n", g.optarg,
+                        errno ? ": " : "", errno ? strerror(errno) : "");
+                goto done;
+            }
+            if (seconds < 1) {
+                fputs("slabtop: delay must be positive integer\n", stderr);
+                goto done;
+            }
+            delay = seconds > INT_MAX / 1000 ? INT_MAX / 1000 : (int) seconds;
             break;
         }
-        if (!strcmp(w, "-h") || !strcmp(w, "--help")) {
-            slab_usage(stdout);
-            return EXECUTION_SUCCESS;
+        case 's':
+            slab_valid_sort(g.optarg, &slab_current_sort);
+            break;
+        default:
+            slab_usage(stderr);
+            goto done;
         }
-        if (!strcmp(w, "-V") || !strcmp(w, "--version")) {
-            puts("slabtop from procps-ng 4.0.4");
-            return EXECUTION_SUCCESS;
-        }
-        if (!strcmp(w, "-o") || !strcmp(w, "--once")) {
-            once = 1;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp(w, "-d") || !strcmp(w, "--delay")) {
-            list = list->next;
-            if (!list)
-                return slab_arg_missing(w);
-            delay = atoi(list->word->word);
-            if (delay < 1)
-                delay = 1;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp(w, "--delay=", 8)) {
-            delay = atoi(w + 8);
-            if (delay < 1)
-                delay = 1;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp(w, "-s") || !strcmp(w, "--sort")) {
-            slab_sort sort;
-            list = list->next;
-            if (!list)
-                return slab_arg_missing(w);
-            if (!slab_valid_sort(list->word->word, &sort))
-                return slab_invalid_option(list->word->word);
-            slab_current_sort = sort;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp(w, "--sort=", 7)) {
-            slab_sort sort;
-            if (!slab_valid_sort(w + 7, &sort))
-                return slab_invalid_option(w + 7);
-            slab_current_sort = sort;
-            list = list->next;
-            continue;
-        }
-        return slab_invalid_option(w);
     }
-
-    if (list)
-        return slab_invalid_option(list->word->word);
-
-    return once ? slab_run_once() : slab_run_interactive(delay);
+    if (g.noperands)
+        slab_usage(stderr);
+    else
+        status = once ? slab_run_once() : slab_run_interactive(delay ? delay : 3);
+done:
+    bos_getopt_free(&g);
+    return status;
 }
 
 char *slabtop_doc[] = {

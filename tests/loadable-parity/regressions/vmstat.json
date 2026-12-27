@@ -1,9 +1,9 @@
 {
   "version": 1,
   "loadable": "vmstat",
-  "reference": "Synthetic process-file cases use independently calculated literal records for the documented procps-style fields and units. Version identity and Bash metadata are custom contracts, not equality with a procps-ng release banner.",
+  "reference": "Synthetic process-file cases use independently calculated literal records for the documented procps-style fields and units. Version and slab output were checked against Debian 13. Bash metadata is a custom contract.",
   "coverage": [
-    "Documented Bash-os version identity",
+    "Debian version output",
     "Bash builtin availability and short help metadata",
     "Fork count and summary field ordering, memory-unit conversion, CPU and VM counters",
     "Wide active/inactive snapshot layout, since-boot averages, and zero-delay delta sample",
@@ -17,13 +17,22 @@
   ],
   "cases": [
     {
+      "id": "ambiguous-prefixes",
+      "kind": "contract",
+      "purpose": "List the possible matches for each ambiguous option.",
+      "script": "for arg in --s --d; do\n    rc=0\n    vmstat \"$arg\" >out 2>err || rc=$?\n    IFS= read -r msg <err\n    printf '%s %s\\n' \"$rc\" \"$msg\"\ndone",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "1 vmstat: option '--s' is ambiguous; possibilities: '--slabs' '--stats'\n1 vmstat: option '--d' is ambiguous; possibilities: '--disk' '--disk-sum'\n"
+    },
+    {
       "id": "version-identity",
       "kind": "contract",
-      "purpose": "Check the documented implementation identity without impersonating an external procps-ng release.",
+      "purpose": "Compare the version line with Debian 13.",
       "script": "vmstat -V",
       "expected_status": 0,
       "stderr": "empty",
-      "stdout": "vmstat 2.0 (bash-loadable, procps-shape)\n"
+      "stdout": "vmstat from procps-ng 4.0.4\n"
     },
     {
       "id": "builtin_type",
@@ -103,7 +112,7 @@
       "purpose": "Check slabinfo header skipping, row parsing, and fixed-width columns using one private synthetic cache record.",
       "script": "printf '%s\\n' 'slabinfo - version: 2.1' '# name <active_objs> <num_objs> <objsize> <objperslab> <pagesperslab>' 'cache_fixture 5 10 64 64 1 : tunables 0 0 0 : slabdata 1 1 0' > slabinfo\nBASHOS_PROC_ROOT=. vmstat -m",
       "expected_status": 0,
-      "stdout": "Cache                                     Num        Total     Size     Objs    Pages\ncache_fixture                               5           10       64       64        1\n",
+      "stdout": "Cache                       Num  Total   Size  Pages\ncache_fixture                 5     10     64     64\n",
       "stderr": "empty"
     },
     {

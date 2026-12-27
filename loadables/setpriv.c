@@ -128,10 +128,10 @@ sp_dump (int level)
     getresuid (&ruid, &euid, &suid);
     getresgid (&rgid, &egid, &sgid);
     printf ("uid: %u\neuid: %u\n", ruid, euid);
-    if (ruid != suid)
+    if (level > 2 || ruid != suid)
         printf ("suid: %u\n", suid);
     printf ("gid: %u\negid: %u\n", rgid, egid);
-    if (rgid != sgid)
+    if (level > 2 || rgid != sgid)
         printf ("sgid: %u\n", sgid);
     gid_t *groups = xmalloc ((size_t) (n > 0 ? n : 1) * sizeof *groups);
     n = getgroups (n, groups);
@@ -172,7 +172,7 @@ sp_dump (int level)
         printf ("Parent death signal: %s\n", name + 3);
     else
         printf ("Parent death signal: %d\n", sp_death);
-    if (!access ("/sys/module/apparmor", F_OK))
+    if (!access ("/sys/kernel/security/apparmor", F_OK))
         sp_label ("AppArmor profile", "/proc/self/attr/current");
 }
 

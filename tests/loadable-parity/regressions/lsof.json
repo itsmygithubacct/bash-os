@@ -23,6 +23,15 @@
   ],
   "cases": [
     {
+      "id": "selection-errors",
+      "kind": "contract",
+      "purpose": "Report the first diagnostic for invalid selectors and fields.",
+      "script": "export LC_ALL=C\nfor args in '-a' '-p' '-u' '-c' '-d' '-Z' '-Fx' '-c /name' '-c /name/ii' '-c /name/bx' '-c /name/z'; do\n    rc=0\n    lsof $args >out 2>err || rc=$?\n    IFS= read -r msg <err\n    printf '%s %s\\n' \"$rc\" \"$msg\"\ndone",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "1 lsof: no select options to AND via -a\n1 lsof: no process ID specified\n1 lsof: no UIDs specified\n1 lsof: missing -c option value\n1 lsof: no file descriptor specified\n1 lsof: -Z limited to SELinux\n1 lsof: unknown field: x\n1 lsof: regexp doesn't end with '/': /name\n1 lsof: i regexp modifier already used: /name/ii\n1 lsof: b and x regexp modifiers conflict: /name/bx\n1 lsof: invalid regexp modifier: z\n"
+    },
+    {
       "id": "builtin-metadata",
       "kind": "contract",
       "purpose": "Check that Bash reports lsof as a builtin and that help exposes the documented description and synopsis.",
@@ -64,7 +73,7 @@
       "id": "missing-pid-contract",
       "kind": "contract",
       "purpose": "Check the documented EX_USAGE status and diagnostic when -p lacks its required PID, without opening /proc. Argument errors now return GNU-compatible status 1.",
-      "script": "rc=0\nlsof -p >parse.out 2>parse.err || rc=$?\n[[ $rc == 1 ]]\nfound=0\nwhile IFS= read -r line; do\n  case $line in *'-p needs PID'*) found=1 ;; esac\ndone <parse.err\n[[ $found == 1 ]]\nprintf 'missing-pid-rejected\\n'",
+      "script": "rc=0\nlsof -p >parse.out 2>parse.err || rc=$?\n[[ $rc == 1 ]]\nfound=0\nwhile IFS= read -r line; do\n  case $line in *'no process ID specified'*) found=1 ;; esac\ndone <parse.err\n[[ $found == 1 ]]\nprintf 'missing-pid-rejected\\n'",
       "expected_status": 0,
       "stdout": "missing-pid-rejected\n",
       "stderr": "empty"
@@ -73,7 +82,7 @@
       "id": "missing-user-contract",
       "kind": "contract",
       "purpose": "Check the documented EX_USAGE status and diagnostic when -u lacks its required user argument, without opening /proc. Argument errors now return GNU-compatible status 1.",
-      "script": "rc=0\nlsof -u >parse.out 2>parse.err || rc=$?\n[[ $rc == 1 ]]\nfound=0\nwhile IFS= read -r line; do\n  case $line in *'-u needs USER'*) found=1 ;; esac\ndone <parse.err\n[[ $found == 1 ]]\nprintf 'missing-user-rejected\\n'",
+      "script": "rc=0\nlsof -u >parse.out 2>parse.err || rc=$?\n[[ $rc == 1 ]]\nfound=0\nwhile IFS= read -r line; do\n  case $line in *'no UIDs specified'*) found=1 ;; esac\ndone <parse.err\n[[ $found == 1 ]]\nprintf 'missing-user-rejected\\n'",
       "expected_status": 0,
       "stdout": "missing-user-rejected\n",
       "stderr": "empty"
