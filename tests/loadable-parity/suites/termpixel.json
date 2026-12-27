@@ -225,7 +225,7 @@
       "id": "key-read-pipe-ascii",
       "kind": "contract",
       "purpose": "Decode one ordinary ASCII key from pipe stdin in the headless fixture.",
-      "script": "printf 'a' | termpixel key-read --timeout 0",
+      "script": "printf 'a' | termpixel key-read --timeout 5000",
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "a\n"
