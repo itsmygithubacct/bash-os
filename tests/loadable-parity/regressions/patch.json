@@ -1142,6 +1142,36 @@
         "stat"
       ],
       "script": "set +e\numask 022\nprintf -- '--- f\\n+++ f\\n@@ -1,3 +1,3 @@\\n k\\n-l\\n+B\\n m\\n' > bad\nprintf -- '--- f\\n+++ f\\n@@ -1,3 +1,3 @@\\n a\\n-b\\n+B\\n c\\n' > good\nfor m in none 600 640 755; do for how in \"-o x f good\" \"-r x f bad\"; do rm -f x f f.orig; printf 'a\\nb\\nc\\n' > f; [ $m = none ] || { echo old > x; chmod $m x; }; patch -s $how >/dev/null 2>&1; echo \"$m $how $(stat -c %a x)\"; done; done\nrm -f x f f.orig\ntrue"
+    },
+    {
+      "id": "version-get",
+      "kind": "contract",
+      "purpose": "Short version flag and signed checkout policies without a master file.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexec 2>&1\npatch -v | head -1\necho 1 >f\nprintf -- '--- a/f\\n+++ b/f\\n@@ -1 +1 @@\\n-1\\n+one\\n' >p\npatch -g 1 -p1 <p; echo $?\npatch --get=-1 -Rp1 <p; echo $?\npatch -gbad <p; echo $?\ncat f\n",
+      "stdout": "GNU patch 2.8\npatching file f\n0\npatching file f\n0\npatch: **** get option value bad is not a number\n2\n1\n"
+    },
+    {
+      "id": "index-strip-posix",
+      "kind": "contract",
+      "purpose": "Use Index after stripping and as a POSIX fallback. Require an existing POSIX target.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexec 2>&1\necho 1 >f\nprintf 'Index: x/y/f\\n--- a/old\\n+++ b/new\\n@@ -1 +1 @@\\n-1\\n+one\\n' >p\npatch -t -p2 <p; echo $?\npatch --posix -R -t -p2 <p; echo $?\nmkdir -p x/y\necho 1 >x/y/f\npatch -t --posix -p0 <p; echo $?\ncat f x/y/f\nprintf -- '--- /dev/null\\n+++ fresh\\n@@ -0,0 +1 @@\\n+test\\n' | patch -t --posix -p0\necho $?\n",
+      "stdout": "patching file f\n0\npatching file f\n0\npatching file x/y/f\n0\n1\none\ncan't find file to patch at input line 3\nPerhaps you used the wrong -p or --strip option?\nThe text leading up to this was:\n--------------------------\n|--- /dev/null\n|+++ fresh\n--------------------------\nNo file to patch.  Skipping patch.\n1 out of 1 hunk ignored\n1\n"
+    },
+    {
+      "id": "git-header-choice",
+      "kind": "contract",
+      "purpose": "Resolve partial unified headers and preserve a preceding Index line.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexec 2>&1\nmkdir a b\nfor file in a/u b/v a/f i; do echo 1 >\"$file\"; done\nfor h in '' '--- a/f' $'--- missing\\n+++ absent'; do\n  { echo 'Index: i'; echo 'diff --git a/u b/v'; [[ $h ]] && echo \"$h\"; printf '@@ -1 +1 @@\\n-1\\n+one\\n'; } >p\n  patch -t -p0 --posix --dry-run <p; echo $?\ndone\n",
+      "stdout": "checking file b/v\n0\nchecking file a/f\n0\nchecking file i\n0\n"
     }
   ]
 }

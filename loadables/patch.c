@@ -548,6 +548,25 @@ bp_closing_quote (const char *p, const char *end)
     return p;
 }
 
+/* -pN on a name; N < 0 (no -p) keeps the base name. */
+static const char *
+bp_stripped (const char *name, int strip)
+{
+    if (!name) return NULL;
+    const char *at = name;
+    if (strip < 0) {
+        const char *slash = strrchr (name, '/');
+        at = slash ? slash + 1 : name;
+    } else
+        for (int i = 0; i < strip; i++) {
+            const char *slash = strchr (at, '/');
+            if (!slash) return NULL;
+            at = slash + 1;
+            while (*at == '/') at++;
+        }
+    return at;
+}
+
 /* A tab can delimit an unquoted name containing spaces. Without a tab,
    whitespace ends the name. A quoted name ends at its closing quote. */
 static int
@@ -1061,7 +1080,12 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
             record = h0.seen;
             if (!record) {
                 if (!more) break;
+                /* A preceding Index: still applies to this Git diff. */
+                const char *index_line = h0.index.s;
+                size_t index_len = h0.index.len;
                 memset (&h0, 0, sizeof h0);
+                h0.index.s = index_line;
+                h0.index.len = index_len;
                 h0.names = line + 11;
                 h0.names_len = len - 11;
                 h0.git_line = r.number;
@@ -1172,13 +1196,32 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
         if (!normal) {
             const char *os = context ? h0.star.s : h0.dash.s, *ns = context ? h0.dash.s : h0.plus.s;
             size_t ol = context ? h0.star.len : h0.dash.len, nl = context ? h0.dash.len : h0.plus.len;
-            if (os) {
-                free (f->old_name); f->old_name = NULL;
-                if (bp_header_name (os, ol, &f->old_name, &f->old_time, &f->old_null) < 0) goto oom;
+            /* For a unified hunk without complete headers, the second
+               Git path supplies the --- slot and the first supplies +++.
+               A header stripped away by -p does not replace that path. */
+            int fallback = unified && f->git && !f->git_move && !f->git_copy && !f->old_mode
+                && !f->git_new && !f->git_delete;
+            if (fallback) {
+                char *tmp = f->old_name;
+                f->old_name = f->new_name;
+                f->new_name = tmp;
             }
-            if (ns) {
-                free (f->new_name); f->new_name = NULL;
-                if (bp_header_name (ns, nl, &f->new_name, &f->new_time, &f->new_null) < 0) goto oom;
+            for (int side = 0; side < 2; side++) {
+                const char *header = side ? ns : os;
+                if (!header) continue;
+                char **slot = side ? &f->new_name : &f->old_name;
+                char **stamp = side ? &f->new_time : &f->old_time;
+                int *is_null = side ? &f->new_null : &f->old_null;
+                char *path = NULL;
+                if (bp_header_name (header, side ? nl : ol, &path, stamp, is_null) < 0) {
+                    free (path);
+                    goto oom;
+                }
+                if (fallback && !*is_null && !bp_stripped (path, o->strip)) free (path);
+                else {
+                    free (*slot);
+                    *slot = path;
+                }
             }
             if (os && ns) f->git_ambiguous = 0;
         }
@@ -1372,23 +1415,11 @@ bp_set_first (bp_hunk *h)
     h->newfirst = h->new_start + (h->new_count == 0);
 }
 
-/* -pN on a name; N < 0 (no -p) keeps the base name. */
 static char *
 bp_strip (const char *name, int strip)
 {
-    if (!name) return NULL;
-    const char *at = name;
-    if (strip < 0) {
-        const char *slash = strrchr (name, '/');
-        at = slash ? slash + 1 : name;
-    } else
-        for (int i = 0; i < strip; i++) {
-            const char *slash = strchr (at, '/');
-            if (!slash) return NULL;
-            at = slash + 1;
-            while (*at == '/') at++;
-        }
-    return strdup (at);
+    const char *at = bp_stripped (name, strip);
+    return at ? strdup (at) : NULL;
 }
 
 /* Something is there, be it a directory or a dangling link: those are
@@ -2650,8 +2681,17 @@ bp_patch_file (const bp_opts *o, bp_file *f)
     if (f->early_error) return bp_hunk_error (f);
     char *old = f->old_null ? NULL : bp_strip (f->old_name, o->strip);
     char *new = f->new_null ? NULL : bp_strip (f->new_name, o->strip);
-    /* "Index:" counts when the diff names no file. */
-    if (!f->old_name && !f->new_name) new = bp_strip (f->index_name, o->strip);
+    /* Count usable names after stripping. In POSIX mode Index: is also
+       the last candidate when neither header names an existing file. */
+    if (!old && !new) new = bp_strip (f->index_name, o->strip);
+    else if (o->posix && f->index_name && !o->origfile && !f->git_move && !f->git_copy && !f->old_mode
+             && (!bp_exists (old) || bp_escapes (old)) && (!bp_exists (new) || bp_escapes (new))) {
+        char *index_path = bp_strip (f->index_name, o->strip);
+        if (index_path && !bp_dangerous (index_path) && bp_exists (index_path) && !bp_escapes (index_path)) {
+            free (new);
+            new = index_path;
+        } else free (index_path);
+    }
     if (!o->origfile) {
         int bo = bp_dangerous (old), bn = bp_dangerous (new);
         if (bo) fprintf (bp_messages (o), "Ignoring potentially dangerous file name %s\n", bp_qname (o, 0, old));
@@ -2719,6 +2759,10 @@ bp_patch_file (const bp_opts *o, bp_file *f)
             name = bp_create_name (o, old, new);
             creating = 1;
         }
+    }
+    if (o->posix && creating && !o->origfile && !bp_exists (name)) {
+        creating = 0;
+        name = NULL;
     }
     /* A deletion (/dev/null or an Epoch-dated new side, as diff -N writes)
        of a file that is not there: GNU's question and its default answer. */
@@ -3139,14 +3183,14 @@ bp_number_error (const bp_opts *o, const char *what, const char *val, int r)
 }
 
 static int
-bp_get_option (const char *val)
+bp_get_option (const bp_opts *o, const char *val)
 {
-    char *end;
-    long n = strtol (val, &end, 10);
-    if (!*val || *end) builtin_error ("invalid --get value: %s", val);
-    else if (n) builtin_error ("revision-control checkout is unavailable");
-    else return 0;
-    return 2;
+    /* Both signs are valid. Without a revision-control master there
+       is nothing to check out, regardless of the requested policy. */
+    int unused;
+    if (bp_number (val, &unused) == -1)
+        return bp_number_error (o, "get option value", val, -1);
+    return 0;
 }
 
 /* glibc getopt's missing-argument line, then GNU patch's Try line (which
@@ -3552,7 +3596,7 @@ patch_builtin (WORD_LIST *list)
             else if (BP_IS ("--set-utc") && !val) o.time_mode = 2;
             else if (BP_IS ("--follow-symlinks") && !val) o.follow_symlinks = 1;
             else if (BP_IS ("--get")) {
-                if (bp_get_option (val)) return 2;
+                if (bp_get_option (&o, val)) return 2;
             }
             else if (BP_IS ("--reject-format")) {
                 if (!strcmp (val, "context")) o.reject_context = 1;
@@ -3634,7 +3678,7 @@ patch_builtin (WORD_LIST *list)
                     else if (c == 'B') o.prefix = val;
                     else if (c == 'Y') o.basename_prefix = val;
                     else if (c == 'g') {
-                        if (bp_get_option (val)) return 2;
+                        if (bp_get_option (&o, val)) return 2;
                     }
                     else if (c == 'o') o.output = val;
                     else if (c == 'r') o.reject = val;
@@ -3643,6 +3687,7 @@ patch_builtin (WORD_LIST *list)
                     break;
                 }
                 switch (c) {
+                case 'v': puts ("GNU patch 2.8"); return EXECUTION_SUCCESS;
                 case 'T': o.time_mode = 1; break;
                 case 'Z': o.time_mode = 2; break;
                 case 'R': o.reverse = 1; break;
