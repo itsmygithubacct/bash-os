@@ -12,10 +12,91 @@
     "Variables of the shell as input and output (-i, -V), compiled modules, --stream, and every option of the command line except colors on a terminal."
   ],
   "exclusions": [
-    "libjq is 1.8.2 and the reference jq 1.7.1: compile errors name a column, some runtime errors quote the value, and colors are laid out differently. Cases avoid these texts.",
+    "Help is written for the builtin and build configuration reports the embedded library options.",
     "No system or hardware operations are required. Metadata is not counted as operation coverage."
   ],
   "cases": [
+    {
+      "id": "debian_module_search",
+      "kind": "contract",
+      "purpose": "Resolve relative module directories across nested imports and reject a filter file containing a NUL.",
+      "script": "printf '%s\\n' 'def labeltext: \"abc\"|ltrimstr(null);' > inner.jq\nprintf '%s\\n' 'import \"inner\" as i; def result: i::labeltext;' > outer.jq\nprintf '.\\0false\\n' > null.jq\njq -n -L. 'import \"outer\" as o; o::result'\njq -n -L . 'include \"outer\"; result, (get_search_list[0] == get_prog_origin)'\nif jq -n -f null.jq 2>&1; then exit 91; else echo \"$?\"; fi",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "\"abc\"\n\"abc\"\ntrue\njq: program file contains NUL bytes\n2\n"
+    },
+    {
+      "id": "debian_compile_and_test_status",
+      "kind": "contract",
+      "purpose": "An incomplete array shows the filter and position. Excess test output fails a well-formed test.",
+      "script": "if jq -n '[1' 2>&1; then exit 90; else echo \"$?\"; fi\nif jq --run-tests <<<$'.\\n1\\n' 2>&1; then exit 91; else echo \"$?\"; fi\njq -n '42'",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:\n[1 \njq: 1 compile error\n3\nTest #1: '.' at line number 1\n*** Superfluous result: 1 for test at line number 3, .\n0 of 1 tests passed (0 malformed, 0 skipped)\n1\n42\n"
+    },
+    {
+      "id": "debian_stream_functions",
+      "kind": "contract",
+      "purpose": "Check a fractional generator index, binary search with duplicates, unique values and negative halt codes.",
+      "script": "jq -nc '[nth(1.5;range(4))], [nth(5;range(2))], last(range(3))'\njq -nc '[1,1,1,1] | bsearch(1),unique'\njq -n 'halt_error(-8)' || echo \"$?\"\njq -ne 'halt_error(-8)' || echo \"$?\"",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "[2]\n[]\n2\n1\n[1]\n8\n"
+    },
+    {
+      "id": "debian_filter_set",
+      "kind": "contract",
+      "purpose": "Verify the 1.7 function set, user definitions and source locations.",
+      "script": "jq --version\njq -nc '[builtins|length], (builtins | map(select(. == \"trimstr/1\" or . == \"have_decnum/0\" or . == \"add/1\")))'\njq -nc 'def trimstr(x): x; trimstr(42), $__loc__'\nfor f in 'toarray' 'have_decnum' 'trimstr(\"a\")' '. | missing' '1 +'; do\n  if jq -n \"$f\" 2>&1; then exit 91; else echo \"$?\"; fi\ndone",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "jq-1.7\n[218]\n[]\n42\n{\"file\":\"<top-level>\",\"line\":1}\njq: error: toarray/0 is not defined at <top-level>, line 1:\ntoarray\njq: 1 compile error\n3\njq: error: have_decnum/0 is not defined at <top-level>, line 1:\nhave_decnum\njq: 1 compile error\n3\njq: error: trimstr/1 is not defined at <top-level>, line 1:\ntrimstr(\"a\")\njq: 1 compile error\n3\njq: error: missing/0 is not defined at <top-level>, line 1:\n. | missing    \njq: 1 compile error\n3\njq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:\n1 +  \njq: 1 compile error\n3\n"
+    },
+    {
+      "id": "debian_strings_and_limits",
+      "kind": "contract",
+      "purpose": "Exercise non-string trimming, byte offsets, empty matches and zero or negative limits.",
+      "script": "jq -nc '\"abc\"|ltrimstr(1),rtrimstr(null),ltrimstr(\"ab\"),rtrimstr(\"bc\")'\njq -nc '{\"a\":1}|ltrimstr(\"a\")|tostream'\njq -nc '\"ééx\"|indices(\"x\"),[splits(\"\")],ascii_upcase'\njq -nc '[limit(-1;range(4))],[limit(0;error(\"unexpected\"))],\"x\"*0'\njq -nc 'try (\"abc\"|@base32d) catch .,try (\"a\"|@urid) catch .'",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "\"abc\"\n\"abc\"\n\"c\"\n\"a\"\n[[\"a\"],1]\n[[\"a\"]]\n[4]\n[\"\",\"é\",\"\",\"é\",\"\",\"x\",\"\"]\n\"ééX\"\n[0,1,2,3]\n[]\n\"\"\n\"base32d is not a valid format\"\n\"urid is not a valid format\"\n"
+    },
+    {
+      "id": "debian_diagnostics",
+      "kind": "contract",
+      "purpose": "Check caught errors, truncation and the scope of optional field lookups.",
+      "script": "jq -nc 'try ({\"a\":1}|getpath([\"a\",\"b\"])) catch .,try (false|.[5]) catch .'\njq -nc 'try (\"0123456789abcdef\"|.[]) catch .,try (\"abc\"|tonumber) catch .'\nif jq -c '.a.b?' <<<'1' 2>&1; then exit 91; else echo \"$?\"; fi\njq -c '(.a.b)?' <<<'1'\nif jq -f no-such-filter 2>&1; then exit 92; else echo \"$?\"; fi",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "\"Cannot index number with string \\\"b\\\"\"\n\"Cannot index boolean with number\"\n\"Cannot iterate over string (\\\"0123456789...)\"\n\"Invalid numeric literal at EOF at line 1, column 3 (while parsing 'abc')\"\njq: error (at <stdin>:1): Cannot index number with string \"a\"\n5\njq: Could not open no-such-filter: No such file or directory\n2\n"
+    },
+    {
+      "id": "debian_literals_dates",
+      "kind": "contract",
+      "purpose": "Compare decimal spelling through the quick path, numeric operations, JSON conversion and date arrays.",
+      "script": "jq -c . <<<'[1.20,-1.20,1e3,12345678901234567890]'\njq -nc '[1.20,-1.20,1e3,12345678901234567890]|tojson'\njq -nc '[1.200|length],[-0.0], (\" 1.50 \"|tonumber)'\njq -nc 'try ([1,2]|mktime) catch .,try ([1]|strftime(\"%Y\")) catch .'\njq -nc '[2000,1,29,0,0,0,0,0]|strftime(\"%w %j\")'",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "[1.20,-1.20,1E+3,12345678901234567890]\n\"[1.20,-1.2,1E+3,12345678901234567890]\"\n[1.2]\n[-0]\n1.50\n\"mktime requires parsed datetime inputs\"\n\"strftime/1 requires parsed datetime inputs\"\n\"0 001\"\n"
+    },
+    {
+      "id": "debian_input_and_status",
+      "kind": "contract",
+      "purpose": "Check stream errors, sequence recovery, line numbers and exit status after an empty selection.",
+      "script": "jq -c --stream-errors . <<<'[1,'\njq -c --seq . 2>&1 <<<$'\\036bad\\n\\036[2]\\n'\njq -c '[.,input_line_number]' <<<$'1\\n\\n2'\njq -e 'select(.!=null)' <<<'false null' || echo \"$?\"\njq -ne 'limit(0;1)' || echo \"$?\"\njq -nb --indent 0 '[1,2]'\njq -n --arg x ok --argjson x invalid '$x'",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "[[0],1]\n[\"Unfinished JSON term at EOF at line 2, column 0\",[1]]\njq: ignoring parse error: Invalid numeric literal at line 2, column 0 (need RS to resync)\n\u001e[2]\n[1,1]\n[2,3]\nfalse\n1\n4\n[1,2]\n\"ok\"\n"
+    },
+    {
+      "id": "debian_color",
+      "kind": "contract",
+      "purpose": "Check color boundaries for both compact and indented results.",
+      "script": "unset JQ_COLORS\njq -nC '{\"a\":[true]}'\njq -ncC '[1,2]'\njq -nMC 'null'",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "\u001b[1;39m{\n  \u001b[0m\u001b[1;34m\"a\"\u001b[0m\u001b[1;39m: \u001b[0m\u001b[1;39m[\n    \u001b[0;39mtrue\u001b[0m\u001b[1;39m\n  \u001b[1;39m]\u001b[0m\u001b[1;39m\n\u001b[1;39m}\u001b[0m\n\u001b[1;39m[\u001b[0;39m1\u001b[0m\u001b[1;39m,\u001b[0;39m2\u001b[0m\u001b[1;39m\u001b[1;39m]\u001b[0m\nnull\n"
+    },
     {
       "id": "leaf_paths_compile_error",
       "kind": "parity",

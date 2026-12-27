@@ -107,6 +107,9 @@ def build(parser, args, cc, target, prefix, needed):
     if 'blkid' in names:
         identity['blkid_patches'] = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                                      for p in blkid_patches}
+    jq_patch = ROOT/'patches/deps/libjq-1.7.patch'
+    if 'jq' in names:
+        identity['jq_patch'] = hashlib.sha256(jq_patch.read_bytes()).hexdigest()
     magic_patch = ROOT/'patches/deps/libmagic-nofork.patch'
     if 'file' in names:
         identity['magic_patch'] = hashlib.sha256(magic_patch.read_bytes()).hexdigest()
@@ -166,6 +169,8 @@ def build(parser, args, cc, target, prefix, needed):
                 if result.returncode:
                     print(log.read_text(errors='replace')[-12000:])
                     raise RuntimeError(f'{name}: build command failed with exit {result.returncode}: {command[0]}')
+            if name == 'jq':
+                run(['patch', '-p1', '-i', str(jq_patch)])
             if name == 'blkid':
                 for patch in blkid_patches:
                     run(['patch', '-p1', '-i', str(patch)])

@@ -1,9 +1,9 @@
 {
   "version": 1,
   "loadable": "jq",
-  "reference": "Parity cases use the installed jq CLI under system Bash in the mandatory submit-helper namespace. Status, stdout bytes, stderr policy and private fixture trees are compared. The jq project CLI is not a GNU utility; the draft GNU-jq label has been corrected. The builtin uses libjq 1.8 and the reference may be jq 1.7: where the two differ on purpose, a contract case holds the literal result of 1.8.",
+  "reference": "Parity cases use the installed jq CLI under system Bash in the mandatory submit-helper namespace. Status, stdout bytes, stderr policy and private fixture trees are compared. The jq project CLI is not a GNU utility; the draft GNU-jq label has been corrected. The negation contract records Debian jq 1.7.1 output.",
   "coverage": [
-    "Ordinary JSON text streams (including empty input and mixed root types), file/stdin and relative filter files with comments; indented (default, --tab, --indent N) and compact output, raw output including NUL, and string escapes decoded for comparison, length and keys; number literals respelled as jq 1.7 does (1e2 as 1E+2, 1.000 kept) and computed numbers printed as the shortest double, with numbers equal by value. Negated literals keep their digits, as in jq 1.8.",
+    "Ordinary JSON text streams (including empty input and mixed root types), file/stdin and relative filter files with comments; indented (default, --tab, --indent N) and compact output, raw output including NUL, and string escapes decoded for comparison, length and keys; number literals respelled as jq 1.7 does (1e2 as 1E+2, 1.000 kept) and computed numbers printed as the shortest double, with numbers equal by value. Negation converts literals to doubles.",
     "Paths, arrays, object iteration, collection, select, comparisons, arithmetic, null defaults, conditionals, sorting, strings, slurp and null input.",
     "Optional field/index/iteration type errors versus missing/null values, mixed addition failures, compatible scalar/container addition and add folds.",
     "Exit-status semantics, malformed ordinary JSON, missing and invalid filter files; private fixture output files are compared.",
@@ -13,7 +13,7 @@
   ],
   "exclusions": [
     "The suite covers the named jq constructs and does not qualify every module, function or CLI option. No claim is made about memory use while streaming, and no stress or crash inputs are used.",
-    "jq 1.8 reads 10000 nested containers and jq 1.7 256; input that deep is not compared.",
+    "The ordinary parser and printer use the Debian depth limit of 256. This suite uses shallow inputs.",
     "Arbitrary numeric precision in arithmetic and byte-identical diagnostics are not claimed, except where a case compares stderr exactly.",
     "No system/hardware operations are required. Metadata is not counted as operation coverage."
   ],
@@ -110,9 +110,9 @@
     {
       "id": "negated_numbers",
       "kind": "contract",
-      "purpose": "A number keeps its spelling and all its digits when only its sign changes, as from jq 1.8 on; jq 1.7 makes a double of it (-100, -1.1, -1e+20, -0). Arithmetic gives a double with both.",
+      "purpose": "Negation in a filter uses a double, even when the input retains trailing zeros or more significant digits.",
       "script": "jq -c '-(.[0]), -(.[1]), -(.[2]), -(.[3])' <<<'[1e2,1.10,100000000000000000001,-1.50]'\njq -n -c '-1e2, [-1.10], (-1.10 | tostring), -1.10 + 0, 0 - 1e2, -0.0 == 0'\n",
-      "stdout": "-1E+2\n-1.10\n-100000000000000000001\n1.50\n-1E+2\n[-1.10]\n\"-1.10\"\n-1.1\n-100\ntrue\n",
+      "stdout": "-100\n-1.1\n-1e+20\n1.5\n-100\n[-1.1]\n\"-1.1\"\n-1.1\n-100\ntrue\n",
       "expected_status": 0,
       "stderr": "empty"
     },

@@ -384,13 +384,16 @@ integrity error. Its codec fixtures distinguish round-trip-result comparisons
 from independent fixed decoder vectors; self-generated compressed artifacts do
 not establish external format interoperability.
 
-`jq` runs every filter through libjq 1.8.2 and takes the options of Debian's
-jq 1.7.1. Differences come from the newer library: compile errors also name the
-column, some runtime errors quote the value they are about, and colored output
-puts its escape sequences in other places. Filters made only of fields, indexes,
-iteration, `select`, `map`, simple comparisons and the like are worked out
-without starting libjq when the input is at hand; they give the same results or
-are passed on to it.
+The `jq` builtin targets Debian 13's jq 1.7.1 and reports `jq-1.7`. It links
+the pinned libjq 1.8.2 with a local compatibility patch for the filter set,
+string operations, numeric conversion, date arrays, nesting limits, diagnostics
+and colors. This also changes errors caught inside filters. Simple filters over
+short inputs use the same value library and printer directly. Ambiguous cases
+and errors go through the compiler. The bytecode shown by debugging options
+can differ. Help describes the shell extensions. Both `--build-configuration`
+and `$JQ_BUILD_CONFIGURATION` report the embedded library's options. The
+embedded library also rejects NUL bytes in strings passed to `tonumber` to
+avoid silently ignoring the rest of the string.
 
 `more` matches util-linux's named-file headers on nonterminal output, directory
 notices, skipped missing operands and option-error statuses. `ncdu` diagnoses

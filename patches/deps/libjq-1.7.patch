@@ -1,0 +1,508 @@
+bash-os compatibility for the pinned MIT jq release. Keep these changes at
+the definition and diagnostic sites so imports, try/catch and builtins see
+the same semantics as the command. Retain the upstream parser, allocation
+limits, bounds checks and recursion guards.
+
+--- a/src/builtin.jq
++++ b/src/builtin.jq
+@@ -5,9 +5,9 @@
+ def sort_by(f): _sort_by_impl(map([f]));
+ def group_by(f): _group_by_impl(map([f]));
++def unique: _unique_by_impl(map([.]));
+ def unique_by(f): _unique_by_impl(map([f]));
+ def max_by(f): _max_by_impl(map([f]));
+ def min_by(f): _min_by_impl(map([f]));
+-def add(f): reduce f as $x (null; . + $x);
+-def add: add(.[]);
++def add: reduce .[] as $item (null; . + $item);
+ def del(f): delpaths([path(f)]);
+ def abs: if . < 0 then - . else . end;
+@@ -76,7 +76,4 @@
+ def fromdate: fromdateiso8601;
+ def todate: todateiso8601;
+-def ltrimstr($left): if startswith($left) then .[$left | length:] end;
+-def rtrimstr($right): if endswith($right) then .[:length - ($right | length)] end;
+-def trimstr($val): ltrimstr($val) | rtrimstr($val);
+ def match(re; mode): _match_impl(re; mode; false)|.[];
+ def match($val): ($val|type) as $vt | if $vt == "string" then match($val; null)
+@@ -142,11 +139,8 @@
+      _until;
+ def limit($n; expr):
+-  if $n > 0 then label $out | foreach expr as $item ($n; . - 1; $item, if . <= 0 then break $out else empty end)
+-  elif $n == 0 then empty
+-  else error("limit doesn't support negative count") end;
+-def skip($n; expr):
+-  if $n > 0 then foreach expr as $item ($n; . - 1; if . < 0 then $item else empty end)
+-  elif $n == 0 then expr
+-  else error("skip doesn't support negative count") end;
++  if $n == 0 then empty
++  elif $n < 0 then expr
++  else label $out | foreach expr as $item ($n; . - 1; $item, if . <= 0 then break $out else empty end)
++  end;
+ # range/3, with a `by` expression argument
+ def range($init; $upto; $by):
+@@ -162,7 +156,8 @@
+ def all: all(.[]; .);
+ def any: any(.[]; .);
++def last(g): _last(g);
+ def nth($n; g):
+   if $n < 0 then error("nth doesn't support negative indices")
+-  else first(skip($n; g)) end;
++  else first(foreach g as $v ($n + 1; . - 1; if . <= 0 then $v else empty end)) end;
+ def first: .[0];
+ def last: .[-1];
+@@ -211,4 +206,9 @@
+   reduce path(.[]?) as $q ([$p, .]; [$p+$q]);
+
++def bsearch($key):
++  if type == "array" then _bsearch($key)
++  elif length == 0 then -1
++  else .[0] end;
++
+ # Apply f to composite entities recursively, and to atoms
+ def walk(f):
+@@ -243,2 +243,4 @@
+ def IN(s): any(s == .; .);
+ def IN(src; s): any(src == s; .);
++
++def pow10: error("Error: pow10/0 not found at build time");
+--- a/src/libm.h
++++ b/src/libm.h
+@@ -285,4 +285,9 @@
+ LIBM_DDD_NO(ldexp)
+ #endif
++#ifdef HAVE_FREXP
++LIBM_DA(frexp, int)
++#else
++LIBM_DA_NO(frexp, int)
++#endif
+ #ifdef HAVE_MODF
+ LIBM_DA(modf, double)
+@@ -290,9 +295,4 @@
+ LIBM_DA_NO(modf, double)
+ #endif
+-#ifdef HAVE_FREXP
+-LIBM_DA(frexp, int)
+-#else
+-LIBM_DA_NO(frexp, int)
+-#endif
+ #ifdef HAVE_LGAMMA_R
+ LIBM_DA(lgamma_r, int)
+--- a/src/builtin.c
++++ b/src/builtin.c
+@@ -247,5 +247,5 @@
+     return type_error(input, "cannot be negated");
+   }
+-  jv ret = jv_number_negate(input);
++  jv ret = jv_number(-jv_number_value(input));
+   jv_free(input);
+   return ret;
+@@ -285,4 +285,30 @@
+   jv_free(b);
+   return ret;
++}
++
++/* In 1.7 a non-string operand makes trimming a no-op. Matching an
++ * entire UTF-8 string at either end gives a valid byte boundary. */
++static jv trim_affix(jv text, jv affix, int suffix) {
++  if (jv_get_kind(text) == JV_KIND_STRING && jv_get_kind(affix) == JV_KIND_STRING) {
++    int length = jv_string_length_bytes(jv_copy(text));
++    int size = jv_string_length_bytes(jv_copy(affix));
++    const char *bytes = jv_string_value(text);
++    if (size && size <= length &&
++        !memcmp(bytes + (suffix ? length - size : 0), jv_string_value(affix), size)) {
++      jv part = jv_string_sized(bytes + (suffix ? 0 : size), length - size);
++      jv_free(text);
++      text = part;
++    }
++  }
++  jv_free(affix);
++  return text;
++}
++
++static jv f_trim_prefix(jq_state *jq, jv text, jv affix) {
++  return trim_affix(text, affix, 0);
++}
++
++static jv f_trim_suffix(jq_state *jq, jv text, jv affix) {
++  return trim_affix(text, affix, 1);
+ }
+
+@@ -470,19 +496,10 @@
+       return type_error(input, "cannot be parsed as a number");
+     }
+-#ifdef USE_DECNUM
+-    jv number = jv_number_with_literal(s);
+-    if (jv_get_kind(number) == JV_KIND_INVALID) {
+-      return type_error(input, "cannot be parsed as a number");
+-    }
+-#else
+-    char *end = 0;
+-    double d = jvp_strtod(tsd_dtoa_context_get(), s, &end);
+-    if (end == 0 || *end != 0) {
+-      return type_error(input, "cannot be parsed as a number");
+-    }
+-    jv number = jv_number(d);
+-#endif
+-    jv_free(input);
+-    return number;
++    jv parsed = jv_parse_sized(s, len);
++    if (!jv_is_valid(parsed) || jv_get_kind(parsed) == JV_KIND_NUMBER) {
++      jv_free(input);
++      return parsed;
++    }
++    jv_free(parsed);
+   }
+   return type_error(input, "cannot be parsed as a number");
+@@ -518,5 +535,5 @@
+     return jv_number(jv_string_length_codepoints(input));
+   } else if (jv_get_kind(input) == JV_KIND_NUMBER) {
+-    jv r = jv_number_abs(input);
++    jv r = jv_number(fabs(jv_number_value(input)));
+     jv_free(input);
+     return r;
+@@ -703,44 +720,4 @@
+     jv_free(input);
+     return line;
+-  } else if (!strcmp(fmt_s, "urid")) {
+-    jv_free(fmt);
+-    input = f_tostring(jq, input);
+-    const char *errmsg = "is not a valid uri encoding";
+-    const char *s = jv_string_value(input);
+-    int len = jv_string_length_bytes(jv_copy(input));
+-    char *result = jv_mem_alloc((size_t)len + 1);
+-    uint32_t ri = 0;
+-    for (int i = 0; i < len; i++) {
+-      char c = s[i];
+-      if (c != '%') {
+-        result[ri++] = c;
+-      } else {
+-        int hi = 0, lo = 0;
+-        for (int j = 0; j < 2; j++) {
+-          if (++i >= len) {
+-            free(result);
+-            return type_error(input, errmsg);
+-          }
+-          int *d = j == 0 ? &hi : &lo;
+-          c = s[i];
+-          if ('0' <= c && c <= '9') *d = c - '0';
+-          else if ('a' <= c && c <= 'f') *d = c - 'a' + 10;
+-          else if ('A' <= c && c <= 'F') *d = c - 'A' + 10;
+-          else {
+-            free(result);
+-            return type_error(input, errmsg);
+-          }
+-        }
+-        result[ri++] = (hi << 4) | lo;
+-      }
+-    }
+-    if (!jvp_utf8_is_valid(result, result + ri)) {
+-      free(result);
+-      return type_error(input, errmsg);
+-    }
+-    jv line = jv_string_sized(result, ri);
+-    free(result);
+-    jv_free(input);
+-    return line;
+   } else if (!strcmp(fmt_s, "sh")) {
+     jv_free(fmt);
+@@ -893,5 +870,5 @@
+   jv answer = jv_invalid();
+   while (start < end) {
+-    int mid = start + (end - start) / 2;
++    int mid = start + (end - start - 1) / 2;
+     int result = jv_cmp(jv_copy(target), jv_array_get(jv_copy(input), mid));
+     if (result == INT_MIN) {
+@@ -1690,6 +1667,4 @@
+   for (size_t i = 0; i < (sizeof offsets / sizeof *offsets); ++i) {
+     jv n = jv_array_get(jv_copy(a), i);
+-    if (!jv_is_valid(n))
+-      break;
+     if (jv_get_kind(n) != JV_KIND_NUMBER || jvp_number_is_nan(n)) {
+       jv_free(a);
+@@ -1710,5 +1685,14 @@
+   } else {
+ #ifdef HAVE_TIMEGM
++    /* The input already contains the weekday and day of year. */
++    int weekday = tm->tm_wday, yearday = tm->tm_yday;
+     timegm(tm);
++#if HAVE_TM_TM_GMT_OFF
++    tm->tm_zone = NULL;
++#elif HAVE_TM___TM_GMT_OFF
++    tm->__tm_zone = NULL;
++#endif
++    if (weekday >= 0 && weekday <= 6) tm->tm_wday = weekday;
++    if (yearday >= 0 && yearday <= 365) tm->tm_yday = yearday;
+ #elif HAVE_TM_TM_GMT_OFF
+     // tm->tm_gmtoff = 0;
+@@ -1981,5 +1965,4 @@
+   CFUNC(f_json_parse, "fromjson", 1),
+   CFUNC(f_tonumber, "tonumber", 1),
+-  CFUNC(f_toboolean, "toboolean", 1),
+   CFUNC(f_tostring, "tostring", 1),
+   CFUNC(f_keys, "keys", 1),
+@@ -1987,11 +1970,10 @@
+   CFUNC(f_startswith, "startswith", 2),
+   CFUNC(f_endswith, "endswith", 2),
++  CFUNC(f_trim_prefix, "ltrimstr", 2),
++  CFUNC(f_trim_suffix, "rtrimstr", 2),
+   CFUNC(f_string_split, "split", 2),
+   CFUNC(f_string_explode, "explode", 1),
+   CFUNC(f_string_implode, "implode", 1),
+   CFUNC(f_string_indexes, "_strindices", 2),
+-  CFUNC(f_string_trim, "trim", 1),
+-  CFUNC(f_string_ltrim, "ltrim", 1),
+-  CFUNC(f_string_rtrim, "rtrim", 1),
+   CFUNC(f_setpath, "setpath", 3),
+   CFUNC(f_getpath, "getpath", 2),
+@@ -2010,7 +1992,6 @@
+   CFUNC(f_sort_by_impl, "_sort_by_impl", 2),
+   CFUNC(f_group_by_impl, "_group_by_impl", 2),
+-  CFUNC(f_unique, "unique", 1),
+   CFUNC(f_unique_by_impl, "_unique_by_impl", 2),
+-  CFUNC(f_bsearch, "bsearch", 2),
++  CFUNC(f_bsearch, "_bsearch", 2),
+   CFUNC(f_min, "min", 1),
+   CFUNC(f_max, "max", 1),
+@@ -2039,6 +2020,4 @@
+   CFUNC(f_current_filename, "input_filename", 1),
+   CFUNC(f_current_line, "input_line_number", 1),
+-  CFUNC(f_have_decnum, "have_decnum", 1),
+-  CFUNC(f_have_decnum, "have_literal_numbers", 1),
+ };
+ #undef LIBM_DDDD_NO
+@@ -2097,5 +2076,5 @@
+                      gen_call("arg", gen_noop()),
+                      gen_op_simple(PATH_END))},
+-      {"last", gen_last_1()},
++      {"_last", gen_last_1()},
+     };
+     for (unsigned i=0; i<sizeof(builtin_def_1arg)/sizeof(builtin_def_1arg[0]); i++) {
+--- a/src/jv.c
++++ b/src/jv.c
+@@ -1177,4 +1177,6 @@
+
+ static jv jvp_string_append(jv string, const char* data, uint32_t len) {
++  /* Formatting loops can pass on a failed append. */
++  if (!jv_is_valid(string)) return string;
+   jvp_string* s = jvp_string_ptr(string);
+   uint32_t currlen = jvp_string_length(s);
+@@ -1348,5 +1350,5 @@
+   const char *jstr = jv_string_value(j);
+   const char *idxstr = jv_string_value(k);
+-  const char *p, *lp;
++  const char *p;
+   int jlen = jv_string_length_bytes(jv_copy(j));
+   int idxlen = jv_string_length_bytes(jv_copy(k));
+@@ -1354,13 +1356,7 @@
+
+   if (idxlen != 0) {
+-    int n = 0;
+-    p = lp = jstr;
++    p = jstr;
+     while ((p = _jq_memmem(p, (jstr + jlen) - p, idxstr, idxlen)) != NULL) {
+-      while (lp < p) {
+-        lp += jvp_utf8_decode_length(*lp);
+-        n++;
+-      }
+-
+-      a = jv_array_append(a, jv_number(n));
++      a = jv_array_append(a, jv_number(p - jstr));
+       if (!jv_is_valid(a)) break;
+       p++;
+@@ -1534,4 +1530,6 @@
+
+ jv jv_string_concat(jv a, jv b) {
++  if (!jv_is_valid(a)) { jv_free(b); return a; }
++  if (!jv_is_valid(b)) { jv_free(a); return b; }
+   a = jvp_string_append(a, jv_string_value(b),
+                         jvp_string_length(jvp_string_ptr(b)));
+--- a/src/jv_aux.c
++++ b/src/jv_aux.c
+@@ -150,10 +150,11 @@
+     v = jv_null();
+   } else {
+-    char errbuf[30];
+-    v = jv_invalid_with_msg(jv_string_fmt(
+-          "Cannot index %s with %s (%s)",
+-          jv_kind_name(jv_get_kind(t)),
+-          jv_kind_name(jv_get_kind(k)),
+-          jv_dump_string_trunc(jv_copy(k), errbuf, sizeof(errbuf))));
++    const char *kind = jv_kind_name(jv_get_kind(t));
++    if (jv_get_kind(k) == JV_KIND_STRING && jv_string_length_bytes(jv_copy(k)) < 30)
++      v = jv_invalid_with_msg(jv_string_fmt("Cannot index %s with string \"%s\"",
++                                           kind, jv_string_value(k)));
++    else
++      v = jv_invalid_with_msg(jv_string_fmt("Cannot index %s with %s", kind,
++                                           jv_kind_name(jv_get_kind(k))));
+     jv_free(t);
+     jv_free(k);
+@@ -527,4 +528,8 @@
+   }
+   paths = jv_sort(paths, jv_copy(paths));
++  if (!jv_is_valid(paths)) {
++    jv_free(object);
++    return paths;
++  }
+   jv_array_foreach(paths, i, elem) {
+     if (jv_get_kind(elem) != JV_KIND_ARRAY) {
+--- a/src/locfile.c
++++ b/src/locfile.c
+@@ -79,13 +79,17 @@
+   int startline = locfile_get_line(l, loc.start);
+   int offset = l->linemap[startline];
+-  int end = MIN(loc.end, MAX(l->linemap[startline+1] - 1, loc.start + 1));
+-  jv underline = jv_string_repeat(jv_string("^"), end - loc.start);
+-  jv m2 = jv_string_fmt("%s at %s, line %d, column %d:\n    %.*s\n    %*s",
+-                        jv_string_value(m1), jv_string_value(l->fname),
+-                        startline + 1, loc.start - offset + 1,
++  const char *msg = jv_string_value(m1);
++  int syntax = strncmp(msg, "jq: error: syntax error", 23) == 0;
++  const char *hint = syntax ? " (Unix shell quoting issues?)" : "";
++  /* 1.7 omitted the list for an incomplete expression where the
++   * parser could continue with either a pipe or a comma. */
++  const char *expected = syntax ? strstr(msg, ", expecting ") : NULL;
++  int len = expected && strstr(expected, "'|' or ','")
++            ? (int)(expected - msg) : jv_string_length_bytes(jv_copy(m1));
++  jv m2 = jv_string_fmt("%.*s%s at %s, line %d:\n%.*s%*s",
++                        len, msg, hint, jv_string_value(l->fname), startline + 1,
+                         locfile_line_length(l, startline), l->data + offset,
+-                        end - offset, jv_string_value(underline));
++                        loc.start - offset, "");
+   jv_free(m1);
+-  jv_free(underline);
+   jq_report_error(l->jq, m2);
+   return;
+--- a/src/jv_parse.c
++++ b/src/jv_parse.c
+@@ -13,5 +13,5 @@
+
+ #ifndef MAX_PARSING_DEPTH
+-#define MAX_PARSING_DEPTH (10000)
++#define MAX_PARSING_DEPTH (256)
+ #endif
+
+--- a/src/jv_print.c
++++ b/src/jv_print.c
+@@ -19,5 +19,5 @@
+
+ #ifndef MAX_PRINT_DEPTH
+-#define MAX_PRINT_DEPTH (10000)
++#define MAX_PRINT_DEPTH (256)
+ #endif
+
+@@ -291,8 +291,6 @@
+     jv_array_foreach(x, i, elem) {
+       if (i!=0) {
+-        if (color) put_str(color, F, S, flags & JV_PRINT_ISATTY);
+         put_char(',', F, S, flags & JV_PRINT_ISATTY);
+       }
+-      if (color) put_str(COLRESET, F, S, flags & JV_PRINT_ISATTY);
+       if (flags & JV_PRINT_PRETTY) {
+         put_char('\n', F, S, flags & JV_PRINT_ISATTY);
+@@ -300,4 +298,5 @@
+       }
+       jv_dump_term(C, elem, flags, indent + 1, F, S);
++      if (color) put_str(color, F, S, flags & JV_PRINT_ISATTY);
+     }
+     if (flags & JV_PRINT_PRETTY) {
+@@ -347,8 +346,6 @@
+
+       if (!first) {
+-        if (color) put_str(color, F, S, flags & JV_PRINT_ISATTY);
+         put_char(',', F, S, flags & JV_PRINT_ISATTY);
+       }
+-      if (color) put_str(COLRESET, F, S, flags & JV_PRINT_ISATTY);
+       if (flags & JV_PRINT_PRETTY) {
+         put_char('\n', F, S, flags & JV_PRINT_ISATTY);
+@@ -356,4 +353,5 @@
+       }
+
++      if (color) put_str(COLRESET, F, S, flags & JV_PRINT_ISATTY);
+       first = 0;
+       if (color) put_str(FIELD_COLOR, F, S, flags & JV_PRINT_ISATTY);
+@@ -364,10 +362,11 @@
+       if (color) put_str(color, F, S, flags & JV_PRINT_ISATTY);
+       put_char(':', F, S, flags & JV_PRINT_ISATTY);
+-      if (color) put_str(COLRESET, F, S, flags & JV_PRINT_ISATTY);
+       if (flags & JV_PRINT_PRETTY) {
+         put_char(' ', F, S, flags & JV_PRINT_ISATTY);
+       }
+
++      if (color) put_str(COLRESET, F, S, flags & JV_PRINT_ISATTY);
+       jv_dump_term(C, value, flags, indent + 1, F, S);
++      if (color) put_str(color, F, S, flags & JV_PRINT_ISATTY);
+     }
+     if (flags & JV_PRINT_PRETTY) {
+@@ -411,4 +410,5 @@
+ char *jv_dump_string_trunc(jv x, char *outbuf, size_t bufsize) {
+   assert(bufsize > 0);
++  if (bufsize > 15) bufsize = 15;
+   if (jv_get_kind(x) == JV_KIND_STRING &&
+       (size_t)jv_string_length_bytes(jv_copy(x)) > bufsize) {
+@@ -416,14 +416,13 @@
+   }
+   x = jv_dump_string(x, 0);
++  if (!jv_is_valid(x)) {
++    jv_free(x);
++    snprintf(outbuf, bufsize, "...");
++    return outbuf;
++  }
+   const char *str = jv_string_value(x);
+   const size_t len = strlen(str);
+   if (len > bufsize - 1 && bufsize >= 8) {
+-    char delim = 0;
+-    switch (str[0]) {
+-    case '"': delim = '"'; break;
+-    case '[': delim = ']'; break;
+-    case '{': delim = '}'; break;
+-    }
+-    size_t l = bufsize - (delim ? 5 : 4);  // "...", delim (if any), '\0'
++    size_t l = bufsize - 4;
+     const char *s = jvp_utf8_backtrack(str + l, str, NULL);
+     if (s) l = s - str;
+@@ -432,5 +431,4 @@
+     outbuf[l++] = '.';
+     outbuf[l++] = '.';
+-    if (delim) outbuf[l++] = delim;
+     outbuf[l] = '\0';
+   } else {
+--- a/src/jq_test.c
++++ b/src/jq_test.c
+@@ -19,5 +19,5 @@
+ #endif
+
+-int jq_testsuite(jv libdirs, int verbose, int argc, char* argv[]) {
++static void run_test_files(jv libdirs, int verbose, int argc, char* argv[]) {
+   int skip = -1;
+   int take = -1;
+@@ -51,4 +51,15 @@
+     run_jq_tests(jv_copy(libdirs), verbose, stdin, skip, take);
+   jv_free(libdirs);
++}
++
++/* The CLI runs file tests and the compile-args checks. Leave the full
++ * developer suite (including threaded tests) available separately. */
++void bashos_jq_run_tests(jv libdirs, int verbose, int argc, char **argv) {
++  run_test_files(libdirs, verbose, argc, argv);
++  run_jq_compile_args_tests();
++}
++
++int jq_testsuite(jv libdirs, int verbose, int argc, char **argv) {
++  run_test_files(libdirs, verbose, argc, argv);
+   run_jq_start_state_tests();
+   run_jq_compile_args_tests();
+@@ -92,5 +103,5 @@
+   char prog[4096] = {0};
+   char buf[4096];
+-  struct err_data err_msg;
++  struct err_data err_msg = {0};
+   int tests = 0, passed = 0, invalid = 0;
+   unsigned int lineno = 0;
+@@ -235,5 +246,5 @@
+         jv_dump(extra, 0);
+         printf(" for test at line number %u, %s\n", lineno, prog);
+-        invalid++;
++        /* Extra output fails the test, but the test data is valid. */
+         pass = 0;
+       } else {
