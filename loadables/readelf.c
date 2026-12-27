@@ -7,9 +7,13 @@
 #include <zstd.h>
 #include "loadables.h"
 #include "gnu-longopt.h"
+#include "demangle.h"
 #include "run-apart.h"
 #include "stdout-block.h"
 #include "elf-read.h"
+
+static cf_parser cpp_parser;
+static struct cf_options cpp_options = CF_DEFAULT;
 
 typedef unsigned long long U;
 typedef struct er_section Sec;
@@ -57,7 +61,7 @@ static void usage(FILE *out)
           "  -v --version         Identify the implementation\n", out);
 }
 
-enum { DYN=1, LTO, BASE, NOX, SKIP, DEPTH, START, CTF, SFRAME, NOC, SECTIONS };
+enum { DYN=1, LTO, BASE, NOX, SKIP, DEPTH, START, CTF, SFRAME, NOC, LIMIT, UNLIMIT, SECTIONS };
 struct request { const char *name; int action; };
 static struct request *requests;
 static int nr, many;
@@ -176,10 +180,10 @@ static void run(int argc, char **argv)
         { "sym-base", BOS_REQ_ARG, BASE },
         { "demangle", BOS_OPT_ARG, 'C' },
         { "no-demangle", BOS_NO_ARG, NOC },
-        { "recurse-limit", BOS_NO_ARG, SKIP },
-        { "recursion-limit", BOS_NO_ARG, SKIP },
-        { "no-recurse-limit", BOS_NO_ARG, SKIP },
-        { "no-recursion-limit", BOS_NO_ARG, SKIP },
+        { "recurse-limit", BOS_NO_ARG, LIMIT },
+        { "recursion-limit", BOS_NO_ARG, LIMIT },
+        { "no-recurse-limit", BOS_NO_ARG, UNLIMIT },
+        { "no-recursion-limit", BOS_NO_ARG, UNLIMIT },
         { "unicode", BOS_REQ_ARG, 'U' },
         { "extra-sym-info", BOS_NO_ARG, 'X' },
         { "no-extra-sym-info", BOS_NO_ARG, NOX },
@@ -226,6 +230,7 @@ static void run(int argc, char **argv)
     g.no_hint=1;
     int c, action=0, rc=0;
     while ((c=bos_getopt_next(&g))!=-1) {
+        if (c==LIMIT || c==UNLIMIT) { cpp_options.limit=c==LIMIT; continue; }
         if (c==SECTIONS) c='S';
         if (c=='H') { usage(stdout); return; }
         if (c=='v') { puts("readelf (bash-os)"); return; }
@@ -237,10 +242,12 @@ static void run(int argc, char **argv)
         if (c==START) dwarf_start=strtoull(g.optarg,NULL,0);
         if (c=='U' && !one_of(g.optarg,"default locale escape hex highlight invalid d l e x h i"))
             fprintf(stderr,"readelf: Error: invalid argument to -U/--unicode: %s",g.optarg);
-        if (c=='C' && g.optarg && !one_of(g.optarg,"none auto gnu-v3 java gnat dlang rust"))
+        if (c=='C' && !cf_style(&cpp_options,g.optarg)) {
             fprintf(stderr,"readelf: Error: unknown demangling style `%s'",g.optarg);
+            fflush(stderr);
+        }
         if (c=='U') unicode_mode=!strcmp(g.optarg,"hex")?'x':*g.optarg;
-        if (c==NOC || (c=='C' && g.optarg && !strcmp(g.optarg,"none"))) {
+        if (c==NOC || (c=='C' && cpp_options.style==CF_NONE)) {
             opt['C']=0;
             continue;
         }
@@ -699,7 +706,7 @@ static struct symbol symbol_at(Sec *s,U i)
     return sym;
 }
 
-/* Common Itanium C++ names. Leave a name intact if any part is unknown. */
+/* Scratch space for escaped Unicode names. */
 struct spelling { char data[4096]; size_t n; };
 static int append_part(struct spelling *out,const char *text,size_t n)
 {
@@ -713,76 +720,6 @@ static int append_text(struct spelling *out,const char *text)
 {
     return append_part(out,text,strlen(text));
 }
-static int cpp_name(const char **input,struct spelling *out,int *constant)
-{
-    const char *p=*input,*previous=NULL;
-    size_t len=0;
-    int nested=*p=='N';
-    if (nested) p++;
-    if (nested && *p=='K') { p++; *constant=1; }
-    do {
-        if (previous && !append_text(out,"::")) return 0;
-        if (*p=='S' && p[1]=='t') {
-            if (!append_text(out,"std::")) return 0;
-            p+=2;
-        }
-        if (previous && (*p=='C' || *p=='D') && p[1]>='0' && p[1]<='3') {
-            if (*p=='D' && !append_text(out,"~")) return 0;
-            if (!append_part(out,previous,len)) return 0;
-            p+=2;
-            break;
-        }
-        if (*p<'1' || *p>'9') return 0;
-        len=0;
-        while (*p>='0' && *p<='9') {
-            len=10*len+*p++-'0';
-            if (len>=sizeof out->data) return 0;
-        }
-        if (strnlen(p,len)<len || !append_part(out,p,len)) return 0;
-        previous=p;
-        p+=len;
-    } while (nested && *p && *p!='E');
-    if (nested && *p++!='E') return 0;
-    *input=p;
-    return 1;
-}
-static int cpp_type(const char **input,struct spelling *out,int depth)
-{
-    static const char *const types[]={
-        ['v']="void",['b']="bool",['c']="char",['a']="signed char",['h']="unsigned char",
-        ['s']="short",['t']="unsigned short",['i']="int",['j']="unsigned int",['l']="long",
-        ['m']="unsigned long",['x']="long long",['y']="unsigned long long",['f']="float",
-        ['d']="double",['e']="long double",['w']="wchar_t",['z']="..."
-    };
-    unsigned c=(unsigned char)**input;
-    if (depth>=32 || !c) return 0;
-    if (c=='N' || (c>='1' && c<='9')) {
-        int ignored=0;
-        return cpp_name(input,out,&ignored);
-    }
-    (*input)++;
-    if (c=='P' || c=='R' || c=='O' || c=='K' || c=='V')
-        return cpp_type(input,out,depth+1) && append_text(out,c=='P'?"*":c=='R'?"&":c=='O'?"&&":c=='K'?" const":" volatile");
-    return c<sizeof types/sizeof *types && types[c] && append_text(out,types[c]);
-}
-static const char *demangled(const char *name,struct spelling *out)
-{
-    if (!opt['C'] || strncmp(name,"_Z",2)) return name;
-    const char *p=name+2;
-    int constant=0;
-    out->n=0;
-    if (!cpp_name(&p,out,&constant)) return name;
-    if (!*p) return out->data;
-    if (!append_text(out,"(")) return name;
-    if (*p=='v' && !p[1]) p++;
-    while (*p) {
-        if (!cpp_type(&p,out,0)) return name;
-        if (*p && !append_text(out,", ")) return name;
-    }
-    if (!append_text(out,constant?") const":")")) return name;
-    return out->data;
-}
-
 static const char *unicode_name(const char *name,struct spelling *out)
 {
     if (!unicode_mode || unicode_mode=='l' || unicode_mode=='d') return name;
@@ -827,12 +764,12 @@ static void symbol_name(struct symbol sym,int reloc)
             printf("[...]%s%s%s",twice?"@@":"@",v,suffix); return;
         }
     }
-    struct spelling cpp,escaped;
-    const char *decoded=demangled(sym.name,&cpp);
+    struct spelling escaped;
+    const char *decoded=opt['C']?cf_render(&cpp_parser,sym.name,cpp_options,CF_ELF):sym.name;
     const char *printed=unicode_name(decoded,&escaped);
     if (opt['X'] && !reloc) fputs(printed,stdout);
-    else if (decoded!=sym.name && !opt['W']) printf("%.*s",width,printed);
     else name_field(printed,width,pad);
+    cf_clear(&cpp_parser);
     if (v) printf("%s%s%s",twice?"@@":"@",v,suffix);
 }
 static void symbols(Sec *s)

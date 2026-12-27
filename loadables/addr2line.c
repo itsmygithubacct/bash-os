@@ -3,11 +3,15 @@
 #include "loadables.h"
 #include "run-apart.h"
 #include "gnu-longopt.h"
+#include "demangle.h"
 #include "addr2line-dwarf.h"
 #include <ctype.h>
 #include <inttypes.h>
 
-static int addresses, functions, pretty, inlines, basenames;
+static cf_parser cpp_parser;
+static struct cf_options cpp_options = CF_DEFAULT;
+
+static int demangle, addresses, functions, pretty, inlines, basenames;
 static size_t selected;
 static const struct er_section *symbols;
 
@@ -136,8 +140,8 @@ nearest_symbol (size_t section, dw_num pc, const char **file)
             if (!sym.section || sym.section >= elf.count || !*sym.name) continue;
             if (sym.type != STT_FUNC && sym.type != STT_NOTYPE && sym.type != 10) continue;
             if (count && !(count & (count - 1))) labels = dw_resize (labels, 2 * count, sizeof *labels);
-            /* For aliases prefer functions, otherwise the first label. */
-            size_t order = sym.type == STT_FUNC ? entries + i : entries - i;
+            /* Prefer functions and break ties by the first table entry. */
+            size_t order = sym.type == STT_FUNC ? 2 * entries - i : entries - i;
             labels[count++] = (struct label){sym.value, sym.section, order, sym.name, source, sym.bind == STB_LOCAL};
         }
         qsort (labels, count, sizeof *labels, label_order);
@@ -202,7 +206,12 @@ lookup (const char *s)
     dw_num file = row ? row->file : 0, line = row ? row->line : 0;
     int found = row || name;
     for (;;) {
-        if (functions) printf ("%s%s", name ? name : "??", !pretty ? "\n" : found ? " at " : " ");
+        if (functions) {
+            const char *shown = name ? name : "??";
+            if (name && demangle) shown = cf_render (&cpp_parser, name, cpp_options, CF_BFD);
+            printf ("%s%s", shown, !pretty ? "\n" : found ? " at " : " ");
+            cf_clear (&cpp_parser);
+        }
         source_path (row ? row->unit : NULL, file, fallback);
         if (found && !line) fputs (":?", stdout);
         else printf (":%" PRIu64, line);
@@ -288,7 +297,6 @@ addr2line_main (int argc, char **argv)
         {"no-recursion-limit", BOS_NO_ARG, 'r'}, {"help", BOS_NO_ARG, 'h'},
         {"version", BOS_NO_ARG, 'v'}, {NULL, 0, 0}
     };
-    static const char *const styles[] = {"none", "auto", "gnu-v3", "java", "gnat", "dlang", "rust", NULL};
     const char *path = "a.out", *target = "default", *section = NULL;
     WORD_LIST *list = NULL, **tail = &list;
     bos_pipe_as_given ();
@@ -302,17 +310,18 @@ addr2line_main (int argc, char **argv)
         case 'a': addresses = 1; break;
         case 'b': target = g.optarg; break;
         case 'C':
-            if (g.optarg && !one_of (g.optarg, styles)) {
+            if (!cf_style (&cpp_options, g.optarg)) {
                 fprintf (stderr, "addr2line: unknown demangling style `%s'\n", g.optarg);
                 _exit (1);
             }
+            demangle = cpp_options.style != CF_NONE;
             break;
         case 'e': path = g.optarg; break;
         case 'f': functions = 1; break;
         case 'i': inlines = 1; break;
         case 'j': section = g.optarg; break;
         case 'p': pretty = 1; break;
-        case 'r': case 'R': break;
+        case 'r': case 'R': cpp_options.limit = option == 'R'; break;
         case 's': basenames = 1; break;
         case 'h': case 'H': usage (stdout); return;
         case 'v': case 'V': puts ("addr2line (bash-os)"); return;

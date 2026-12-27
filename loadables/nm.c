@@ -4,7 +4,11 @@
 #include <config.h>
 #include "loadables.h"
 #include "gnu-longopt.h"
+#include "demangle.h"
 #include "elf-read.h"
+
+static cf_parser cpp_parser;
+static struct cf_options cpp_options = CF_DEFAULT;
 
 enum nm_form { NM_BSD, NM_POSIX, NM_SYSV, NM_NAMES };
 
@@ -13,7 +17,7 @@ struct nm_symbol { const char *name, *bare, *section; size_t at; char *versioned
 static struct {
     enum nm_form form;
     int radix, all, file, dynamic, outside, undefined, defined, weakless, sizes, by_value, by_size, unsorted, reverse,
-        index, quiet, plain, mapped, decode, many, told;
+        index, quiet, plain, mapped, decode, many;
 } nm;
 
 /* ---- reading ---- */
@@ -132,6 +136,11 @@ nm_read (const struct er_file *f, size_t *count, int *any)
         if (nm.defined && y->absent) continue;
         if (nm.weakless && y->bind == STB_WEAK) continue;
         if (nm.by_size && (y->absent || !y->size)) continue;
+        if (nm.plain) {
+            const char *at_sign = strchr (y->name, '@');
+            if (at_sign && (y->versioned = strndup (y->name, at_sign - y->name)))
+                y->name = y->versioned;
+        }
         if (nm.dynamic && versions && !nm.plain && f->sections[versions].size / 2 > i) {
             unsigned v = (unsigned) er_number (f, f->sections[versions].offset + 2 * i, 2);
             int needed = 0;
@@ -236,10 +245,10 @@ nm_file (const struct er_file *f, const char *name, const char *archive)
     }
     if (all && !nm.unsorted) qsort (all, count, sizeof *all, nm_compare);
     for (size_t i = 0; i < count; i++) {
-        if (!interrupt_state) nm_line (&all[i], width, archive, name);
-        if (nm.decode && !nm.told && !strncmp (all[i].name, "_Z", 2)) {
-            fprintf (stderr, "nm: names of C++ are shown as they are, not decoded\n");
-            nm.told = 1;
+        if (!interrupt_state) {
+            if (nm.decode) all[i].name = cf_render (&cpp_parser, all[i].name, cpp_options, CF_BFD);
+            nm_line (&all[i], width, archive, name);
+            cf_clear (&cpp_parser);
         }
         free (all[i].versioned);
     }
@@ -277,7 +286,8 @@ nm_index (const struct er_map *m)
                 ;
             last = member;
         }
-        printf ("%s in %s\n", p, of.name);
+        printf ("%s in %s\n", nm.decode ? cf_render (&cpp_parser, p, cpp_options, CF_BFD) : p, of.name);
+        cf_clear (&cpp_parser);
     }
 }
 
@@ -327,6 +337,9 @@ nm_usage (FILE *to)
            "      --size-sort         In the order of the sizes\n"
            "  -t, --radix=RADIX       Numbers in d, o or x\n"
            "  -u, --undefined-only    Only those that are needed\n"
+           "  -C, --demangle[=STYLE]  Decode symbol names using the selected style\n"
+           "      --no-demangle       Keep original symbol names\n"
+           "      --[no-]recurse-limit  Control the decoder input limit\n"
            "  -U, --defined-only      Only those that are here\n"
            "  -W, --no-weak           No weak ones\n"
            "      --quiet             No word about files without symbols\n"
@@ -338,17 +351,17 @@ nm_usage (FILE *to)
 int
 nm_builtin (WORD_LIST *list)
 {
-    enum { NM_BY_SIZE = 1, NM_QUIET, NM_SPECIAL, NM_WITH, NM_WITHOUT, NM_SKIP };
+    enum { NM_BY_SIZE = 1, NM_QUIET, NM_SPECIAL, NM_WITH, NM_WITHOUT, NM_OFF, NM_LIMIT, NM_UNLIMIT, NM_SKIP };
     static const struct bos_longopt longs[] = {
         { "debug-syms", BOS_NO_ARG, 'a' }, { "demangle", BOS_OPT_ARG, 'C' }, { "dynamic", BOS_NO_ARG, 'D' },
         { "extern-only", BOS_NO_ARG, 'g' }, { "format", BOS_REQ_ARG, 'f' }, { "help", BOS_NO_ARG, 'h' },
         { "ifunc-chars", BOS_REQ_ARG, NM_SKIP }, { "just-symbols", BOS_NO_ARG, 'j' }, { "line-numbers", BOS_NO_ARG, 'l' },
-        { "no-cplus", BOS_NO_ARG, NM_SKIP }, { "no-demangle", BOS_NO_ARG, NM_SKIP }, { "no-recurse-limit", BOS_NO_ARG, NM_SKIP },
-        { "no-recursion-limit", BOS_NO_ARG, NM_SKIP }, { "no-sort", BOS_NO_ARG, 'p' }, { "no-weak", BOS_NO_ARG, 'W' },
+        { "no-cplus", BOS_NO_ARG, NM_OFF }, { "no-demangle", BOS_NO_ARG, NM_OFF }, { "no-recurse-limit", BOS_NO_ARG, NM_UNLIMIT },
+        { "no-recursion-limit", BOS_NO_ARG, NM_UNLIMIT }, { "no-sort", BOS_NO_ARG, 'p' }, { "no-weak", BOS_NO_ARG, 'W' },
         { "numeric-sort", BOS_NO_ARG, 'n' }, { "plugin", BOS_REQ_ARG, NM_SKIP }, { "portability", BOS_NO_ARG, 'P' },
         { "print-armap", BOS_NO_ARG, 's' }, { "print-file-name", BOS_NO_ARG, 'A' }, { "print-size", BOS_NO_ARG, 'S' },
-        { "quiet", BOS_NO_ARG, NM_QUIET }, { "radix", BOS_REQ_ARG, 't' }, { "recurse-limit", BOS_NO_ARG, NM_SKIP },
-        { "recursion-limit", BOS_NO_ARG, NM_SKIP }, { "reverse-sort", BOS_NO_ARG, 'r' }, { "size-sort", BOS_NO_ARG, NM_BY_SIZE },
+        { "quiet", BOS_NO_ARG, NM_QUIET }, { "radix", BOS_REQ_ARG, 't' }, { "recurse-limit", BOS_NO_ARG, NM_LIMIT },
+        { "recursion-limit", BOS_NO_ARG, NM_LIMIT }, { "reverse-sort", BOS_NO_ARG, 'r' }, { "size-sort", BOS_NO_ARG, NM_BY_SIZE },
         { "special-syms", BOS_NO_ARG, NM_SPECIAL }, { "synthetic", BOS_NO_ARG, NM_SKIP }, { "target", BOS_REQ_ARG, NM_SKIP },
         { "defined-only", BOS_NO_ARG, 'U' }, { "undefined-only", BOS_NO_ARG, 'u' }, { "unicode", BOS_REQ_ARG, NM_SKIP },
         { "version", BOS_NO_ARG, 'V' }, { "with-symbol-versions", BOS_NO_ARG, NM_WITH },
@@ -356,6 +369,7 @@ nm_builtin (WORD_LIST *list)
     bos_getopt g;
     int c, status = -1;
     memset (&nm, 0, sizeof nm);
+    cpp_options = (struct cf_options)CF_DEFAULT;
     nm.radix = 16;
     bos_getopt_init (&g, "nm", "aABCDef:ghjlnopPrsSt:uUvVWX:", longs, list);
     g.no_hint = 1;
@@ -364,7 +378,16 @@ nm_builtin (WORD_LIST *list)
             case 'a': nm.all = 1; break;
             case 'A': case 'o': nm.file = 1; break;
             case 'B': nm.form = NM_BSD; break;
-            case 'C': nm.decode = !g.optarg || strcmp (g.optarg, "none"); break;
+            case 'C':
+                if (!cf_style (&cpp_options, g.optarg)) {
+                    fprintf (stderr, "nm: unknown demangling style `%s'\n", g.optarg);
+                    fflush (stderr);
+                    status = 1;
+                }
+                nm.decode = cpp_options.style != CF_NONE;
+                break;
+            case NM_OFF: nm.decode = 0; break;
+            case NM_LIMIT: case NM_UNLIMIT: cpp_options.limit = c == NM_LIMIT; break;
             case 'D': nm.dynamic = 1; break;
             case 'f':
                 switch (*g.optarg) {

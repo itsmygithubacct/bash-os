@@ -4,9 +4,13 @@
 #include <config.h>
 #include "loadables.h"
 #include "gnu-longopt.h"
+#include "demangle.h"
 #include "elf-read.h"
 #include "finish-output.h"
 #include <time.h>
+
+static cf_parser cpp_parser;
+static struct cf_options cpp_options = CF_DEFAULT;
 
 typedef unsigned long long Addr;
 typedef struct er_section Section;
@@ -412,85 +416,17 @@ symbol (Object *b, size_t table, size_t n)
     return y;
 }
 
-/* A small subset of Itanium names. If a component is unfamiliar, keep
-   the entire original spelling rather than displaying a partial name. */
 static const char *
-cpp_name (Options *o, const char *raw, char out[1024])
+cpp_name (Options *o, const char *raw)
 {
-    static const char *const basic[128] = {
-        ['v']="void", ['b']="bool", ['c']="char", ['a']="signed char", ['h']="unsigned char",
-        ['s']="short", ['t']="unsigned short", ['i']="int", ['j']="unsigned int",
-        ['l']="long", ['m']="unsigned long", ['x']="long long", ['y']="unsigned long long",
-        ['f']="float", ['d']="double", ['e']="long double", ['w']="wchar_t", ['z']="..."
-    };
-    if (!o->opt['C'] || strncmp (raw,"_Z",2)) return raw;
-    const char *p = raw+2, *last = NULL;
-    int nested = *p == 'N', constant = 0;
-    if (nested) {
-        p++;
-        if (*p == 'K') constant = 1, p++;
-    }
-    size_t n = 0, previous = 0;
-    do {
-        const char *word;
-        size_t length = 0;
-        if (n && (*p == 'C' || *p == 'D') && p[1] >= '0' && p[1] <= '3') {
-            if (n+previous+4 >= 1024) return raw;
-            if (*p == 'D') out[n++] = '~';
-            word = last;
-            length = previous;
-            p += 2;
-        } else {
-            while (*p >= '0' && *p <= '9') {
-                length = length*10 + (*p++-'0');
-                if (length > 1000) return raw;
-            }
-            if (!length || strnlen (p,length) < length) return raw;
-            word = p;
-            p += length;
-        }
-        if (n+length+3 >= 1024) return raw;
-        memcpy (out+n,word,length);
-        last = word;
-        previous = length;
-        n += length;
-        if (!nested || *p == 'E') break;
-        out[n++] = ':';
-        out[n++] = ':';
-    } while (*p);
-    if (nested && *p++ != 'E') return raw;
-    if (*p) {
-        out[n++] = '(';
-        if (!strcmp (p,"v")) p++;
-        int first = 1;
-        while (*p) {
-            const char *mods = p;
-            while (*p && strchr ("PROK",*p)) p++;
-            unsigned code = (unsigned char)*p;
-            if (code >= 128 || !basic[code] || n+32 >= 1024) return raw;
-            if (!first) out[n++] = ',', out[n++] = ' ';
-            first = 0;
-            n += sprintf (out+n,"%s",basic[code]);
-            for (const char *q = p; q != mods; ) {
-                char c = *--q;
-                if (n+8 >= 1024) return raw;
-                n += sprintf (out+n,"%s",c == 'K' ? " const" : c == 'R' ? "&" : c == 'O' ? "&&":"*");
-            }
-            p++;
-        }
-        if (n+8 >= 1024) return raw;
-        out[n++] = ')';
-        if (constant) n += sprintf (out+n," const");
-    }
-    out[n] = 0;
-    return out;
+    cf_clear (&cpp_parser);
+    return o->opt['C'] ? cf_render (&cpp_parser,raw,cpp_options,CF_BFD) : raw;
 }
 
 static void
 print_name (Options *o, const char *raw)
 {
-    char decoded[1024];
-    const unsigned char *p = (const unsigned char *)cpp_name (o,raw,decoded);
+    const unsigned char *p = (const unsigned char *)cpp_name (o,raw);
     int style = o->opt['U'];
     if (!style || style == 'd' || style == 'l') { fputs ((const char *)p,stdout); return; }
     while (*p) {
@@ -776,7 +712,7 @@ process_file (Options *o, const char *path)
     er_unmap (&map);
 }
 
-enum { OD_START = BOS_OPT_FIRST, OD_STOP, OD_ADJUST, OD_WIDTH, OD_PREFIX, OD_NOADDR, OD_RAW, OD_NORAW, OD_IGNORE,
+enum { OD_START = BOS_OPT_FIRST, OD_STOP, OD_ADJUST, OD_WIDTH, OD_PREFIX, OD_NOADDR, OD_RAW, OD_NORAW, OD_LIMIT, OD_UNLIMIT, OD_IGNORE,
        OD_STRIP, OD_JUMPS, OD_COLOR, OD_CTF, OD_SFRAME };
 static const struct bos_longopt options[] = {
     {"archive-headers",0,'a'}, {"target",1,'b'}, {"demangle",2,'C'}, {"disassemble",2,'d'},
@@ -792,7 +728,8 @@ static const struct bos_longopt options[] = {
     {"no-addresses",0,OD_NOADDR}, {"prefix-addresses",0,OD_PREFIX}, {"show-raw-insn",0,OD_RAW},
     {"no-show-raw-insn",0,OD_NORAW}, {"adjust-vma",1,OD_ADJUST}, {"show-all-symbols",0,OD_IGNORE},
     {"dwarf-depth",1,OD_IGNORE}, {"dwarf-start",1,OD_IGNORE}, {"dwarf-check",0,OD_IGNORE},
-    {"ctf-parent",1,OD_IGNORE}, {"no-recurse-limit",0,OD_IGNORE}, {"recurse-limit",0,OD_IGNORE},
+    {"ctf-parent",1,OD_IGNORE}, {"no-recurse-limit",0,OD_UNLIMIT}, {"recurse-limit",0,OD_LIMIT},
+    {"no-recursion-limit",0,OD_UNLIMIT}, {"recursion-limit",0,OD_LIMIT},
     {"special-syms",0,OD_IGNORE}, {"inlines",0,OD_IGNORE}, {"prefix",1,OD_IGNORE}, {"prefix-strip",1,OD_STRIP},
     {"insn-width",1,OD_WIDTH}, {"visualize-jumps",2,OD_JUMPS}, {"disassembler-color",1,OD_COLOR},
     {"unicode",1,'U'}, {"version",0,'V'}, {"help",0,'H'}, {NULL,0,0}
@@ -811,6 +748,7 @@ objdump_usage (FILE *out)
            "  -r, --reloc             Relocations (-R for dynamic relocations)\n"
            "  -x, --all-headers       Combine -afphtr\n"
            "  -s, --full-contents     Hexadecimal and text side by side\n"
+           "  -C, --demangle[=STYLE]  Decode symbol names in the selected style\n"
            "  -d, --disassemble[=SYM] Decode x86 code, optionally for SYM alone\n"
            "  -D, --disassemble-all   Decode data as well\n"
            "  -j, --section=NAME      Select a section, repeat for more\n"
@@ -890,12 +828,13 @@ objdump_run (int argc, char **argv)
             }
             case 'm': o->machine = s; break;
             case 'M': machine_options (o,s); break;
+            case OD_LIMIT: case OD_UNLIMIT: cpp_options.limit = c == OD_LIMIT; break;
             case 'C':
-                if (s && !strcmp (s,"none")) o->opt['C'] = 0;
-                if (s && !one_of (s,"none auto gnu-v3 java gnat dlang rust")) {
+                if (!cf_style (&cpp_options,s)) {
                     fprintf (stderr,"objdump: unknown demangling style `%s'\n",s);
                     return 1;
                 }
+                o->opt['C'] = cpp_options.style != CF_NONE;
                 break;
             case 'U':
                 o->opt['U'] = !strcmp (s,"hex") ? 'x' : *s;
@@ -1672,8 +1611,7 @@ code_section (Object *b, Labels *l, size_t section, int mode, int intel)
         if (here) as_data = !o->opt['D'] && here->y.type == STT_OBJECT;
         if (o->symbol && here) {
             if (active && here->y.type == STT_FUNC) break;
-            char decoded[1024];
-            if (!strcmp (cpp_name (o,here->y.name,decoded),o->symbol)) {
+            if (!strcmp (cpp_name (o,here->y.name),o->symbol)) {
                 active = 1;
                 if (here->y.size && here->y.size < hi-pos) hi = pos+here->y.size;
             }
@@ -1688,7 +1626,7 @@ code_section (Object *b, Labels *l, size_t section, int mode, int intel)
             puts (":");
         }
         if (o->opt['l'] && here && here->y.type == STT_FUNC && !here->plt && b->sym)
-            printf ("%s():\n",here->y.name);
+            printf ("%s%s:\n",cpp_name (o,here->y.name),o->opt['C'] ? "" : "()");
         first = 0;
         if (!o->opt['z'] && (!data || data[pos] == 0)) {
             size_t z = data ? pos : end;

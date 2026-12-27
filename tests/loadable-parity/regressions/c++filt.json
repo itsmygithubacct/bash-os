@@ -95,6 +95,16 @@
       "timeout": 15,
       "script": "exec 2>&1; export LC_ALL=C; set +e\nprintf \"%s\\n\" \"-p '_Z1fv' @more\" >args\nprintf '%s\\n' '_Z1gi \"a b\" c\\ d' >more\nc++filt @args @missing\nc++filt @.; echo $?\nfor opt in -x --not-an-option --no -s --format --types=x; do\n out=$(c++filt \"$opt\" 2>&1); status=$?\n printf '%s %s\\n' \"$status\" \"${out%%$'\\n'*}\"\ndone\nc++filt --version\n",
       "stdout": "f\ng\na b\nc d\n@missing\nc++filt: error: @-file refers to a directory\n1\n1 c++filt: invalid option -- 'x'\n1 c++filt: unrecognized option '--not-an-option'\n1 c++filt: option '--no' is ambiguous; possibilities: '--no-params' '--no-strip-underscores' '--no-verbose' '--no-recurse-limit' '--no-recursion-limit'\n1 c++filt: option requires an argument -- 's'\n1 c++filt: option '--format' requires an argument\n1 c++filt: option '--types' doesn't allow an argument\nGNU c++filt (GNU Binutils for Debian) 2.44\nCopyright (C) 2025 Free Software Foundation, Inc.\nThis program is free software; you may redistribute it under the terms of\nthe GNU General Public License version 3 or (at your option) any later version.\nThis program has absolutely no warranty.\n"
+    },
+    {
+      "id": "cpp-versions",
+      "kind": "contract",
+      "purpose": "Check template decoding and literal symbol version suffixes.",
+      "script": "c++filt _Z3foov@V _Z3barv@@V _Z3fooIFPFviibEibEEvv _ZN9FLAGS_novMUlvE_4_FUNEv _Z3fooIXadL_ZN1A1bEEEEvv\nprintf '%s\\n' _Z3foov@V _Z3barv@@V | c++filt\nc++filt _Z3fooSs _Z3fooSs@@V\nc++filt -i _Z3fooSs\nc++filt _ZZ1fvENKUlTyRKT_E_clIiEEDaS1_ _ZZ1fvENUlN1A1BEiE_D1Ev _Z1fIXclsr3stdE3fooEEEvv _Z1fIJEEvDpT_ _Z1fIKiEvKT_\nc++filt _Z1fIZ1gIiEvOT_EUlvE_EvRS1_ _Z1fIZ1gIiEvOT_EUlvE_EvS1_\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "stdout": "_Z3foov@V\n_Z3barv@@V\nvoid foo<void (*(int, bool))(int, int, bool)>()\nFLAGS_nov::{lambda()#1}::_FUN()\nvoid foo<&A::b>()\nfoo()@V\nbar()@@V\nfoo(std::basic_string<char, std::char_traits<char>, std::allocator<char> >)\n_Z3fooSs@@V\nfoo(std::string)\nauto f()::{lambda<typename $T0>($T0 const&)#1}::operator()<int>(int const&) const\nf()::{lambda(A::B, int)#1}::~B()\nvoid f<std::foo()>()\nvoid f<>()\nvoid f<int const>(int const)\nvoid f<g<int>(int&&)::{lambda()#1}>(int&)\nvoid f<g<int>(int&&)::{lambda()#1}>(g<int>(int&&)::{lambda()#1})\n"
     }
   ]
 }
