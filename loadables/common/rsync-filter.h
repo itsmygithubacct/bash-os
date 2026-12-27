@@ -698,43 +698,52 @@ rs_xattr_filtered (const char *name, unsigned side)
 
 /* ----- over the wire ----- */
 
+static rs_buf
+rs_rule_text (const rs_rule *r)
+{
+    rs_buf b = { 0 };
+    unsigned f = r->flags;
+    rs_adds (&b, f & F_PER_DIR ? ":" : f & F_INCLUDE ? "+" : "-");
+    if (f & F_ABSOLUTE) rs_adds (&b, "/");
+    if (f & F_NOT) rs_adds (&b, "!");
+    if (f & F_CVS) rs_adds (&b, "C");
+    else {
+        if (f & F_WORDS) rs_adds (&b, "w");
+        if (f & F_NO_INHERIT) rs_adds (&b, "n");
+        if (f & F_ALL_EXCLUDE) rs_adds (&b, "-");
+        if (f & F_ALL_INCLUDE) rs_adds (&b, "+");
+    }
+    if (f & F_XATTR) rs_adds (&b, "x");
+    if (f & F_SENDER) rs_adds (&b, "s");
+    if (f & F_RECEIVER) rs_adds (&b, "r");
+    if (f & F_PERISHABLE) rs_adds (&b, "p");
+    rs_adds (&b, " ");
+    if (f & F_ANCHORED)
+        rs_adds (&b, "/");
+    if (r->scan) {
+        rs_adds (&b, r->scan);
+        if (strcmp (r->scan, "/"))
+            rs_adds (&b, "/");
+    }
+    rs_adds (&b, r->pattern);
+    if (f & F_TREE) rs_adds (&b, "*");
+    if (f & F_DIR_ONLY) rs_adds (&b, "/");
+    return b;
+}
+
 /* Send the rules that matter to the other side; a zero ends them. */
 static void
 rs_filters_send (void)
 {
     unsigned theirs = rs_role == ROLE_SENDER ? F_RECEIVER : F_SENDER;
     for (const rs_rule *r = rs_filters.first; r; r = r->next) {
-        rs_buf b = { 0 };
+        rs_buf b;
         unsigned f = r->flags;
         if ((f & F_SIDES && !(f & theirs)) || (!(f & F_SIDES) && o.del_excluded && theirs == F_RECEIVER))
             continue;
         if (r->base)
             continue;
-        rs_adds (&b, f & F_PER_DIR ? ":" : f & F_INCLUDE ? "+" : "-");
-        if (f & F_ABSOLUTE) rs_adds (&b, "/");
-        if (f & F_NOT) rs_adds (&b, "!");
-        if (f & F_CVS) rs_adds (&b, "C");
-        else {
-            if (f & F_WORDS) rs_adds (&b, "w");
-            if (f & F_NO_INHERIT) rs_adds (&b, "n");
-            if (f & F_ALL_EXCLUDE) rs_adds (&b, "-");
-            if (f & F_ALL_INCLUDE) rs_adds (&b, "+");
-        }
-        if (f & F_XATTR) rs_adds (&b, "x");
-        if (f & F_SENDER) rs_adds (&b, "s");
-        if (f & F_RECEIVER) rs_adds (&b, "r");
-        if (f & F_PERISHABLE) rs_adds (&b, "p");
-        rs_adds (&b, " ");
-        if (f & F_ANCHORED)
-            rs_adds (&b, "/");
-        if (r->scan) {
-            rs_adds (&b, r->scan);
-            if (strcmp (r->scan, "/"))
-                rs_adds (&b, "/");
-        }
-        rs_adds (&b, r->pattern);
-        if (f & F_TREE) rs_adds (&b, "*");
-        if (f & F_DIR_ONLY) rs_adds (&b, "/");
+        b = rs_rule_text (r);
         rs_w32 ((uint32_t) b.n);
         rs_write (b.d, b.n);
         free (b.d);

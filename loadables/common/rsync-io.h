@@ -19,6 +19,7 @@ static struct {
     rs_buf data;                        /* data not framed yet */
     rs_buf wire;                        /* framed, ready to go */
     uint64_t got, sent;
+    uint64_t data_in, data_out;          /* payload without multiplex headers */
     int eof, dead;                      /* nothing more comes / nobody listens */
     const unsigned char *mem;           /* read from here instead (list pieces) */
     size_t mem_left;
@@ -27,6 +28,10 @@ static struct {
 } io = { .in = -1, .out = -1 };
 
 static FILE *rs_log;
+static FILE *rs_batch;
+static int rs_record_in, rs_record_out, rs_batch_alone;
+static int rs_requests = -1;            /* generator to receiver during replay */
+static void rs_record (const void *p, size_t n);
 static int rs_exiting;
 
 static void rs_message (int kind, char *text, size_t n);
@@ -389,7 +394,8 @@ rs_fill (void)
     if (io.eof)
         rs_stream_end ();
     struct pollfd p = { io.in, POLLIN, 0 };
-    if (poll (&p, 1, 0) == 0) {
+    /* A local sender hands off pending data before reading more requests. */
+    if ((rs_local && rs_role == ROLE_SENDER) || poll (&p, 1, 0) == 0) {
         size_t had = io.raw.n - io.pos;
         if (io.out >= 0 && !io.dead && (io.data.n || io.wire.n))
             rs_flush ();
@@ -476,6 +482,9 @@ rs_read (void *to, size_t n)
         }
     if (io.tee)
         rs_add (io.tee, to, n);
+    io.data_in += n;
+    if (rs_record_in)
+        rs_record (to, n);
 }
 
 /* Look after messages that are here already, without waiting. */
@@ -498,6 +507,11 @@ rs_poll_messages (void)
 static void
 rs_write (const void *p, size_t n)
 {
+    if (rs_record_out)
+        rs_record (p, n);
+    if (rs_batch_alone || (o.read_batch && rs_role == ROLE_GENERATOR))
+        return;
+    io.data_out += n;
     if (io.data.n && io.data.n + n > RS_OUT_MAX)
         rs_flush ();
     rs_add (&io.data, p, n);

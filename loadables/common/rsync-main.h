@@ -91,7 +91,7 @@ rs_message (int kind, char *text, size_t n)
                 case M_OWN_LATE: rs_file_late (v); return;
                 case M_OWN_DONE: rs_receiver_done++; return;
                 case M_OWN_TOTALS: {
-                    int64_t t[12];
+                    int64_t t[17];
                     if (n != sizeof t) break;
                     memcpy (t, text, sizeof t);
                     if (!o.server) {
@@ -108,6 +108,13 @@ rs_message (int kind, char *text, size_t n)
                     rs_flist_bytes = (uint64_t) t[9];
                     rs_xfer_error |= (int) t[10];
                     rs_io_error |= (int) t[11];
+                    if (o.read_batch) {
+                        rs_made.reg = t[12];
+                        rs_made.dir = t[13];
+                        rs_made.link = t[14];
+                        rs_made.dev = t[15];
+                        rs_made.special = t[16];
+                    }
                     return;
                 }
             }
@@ -185,8 +192,12 @@ rs_stream_end (void)
         if (st > 0 && (st == RX_IPC || (st > 100 && st < 128) || st == 255 || (rs_local && st < 128)))
             code = st;
     }
+    if (rs_local && !o.server && code == RX_UNSUPPORTED && o.iconv)
+        code = RX_STREAMIO;
     if (rs_local && !o.server && code != RX_STREAMIO)
         rs_exit (code, NULL);
+    if (o.read_batch && io.got < 4)
+        io.got = 0;
     if (!o.server || io.got)
         rs_msg (M_ERROR, "rsync: connection unexpectedly closed (%s bytes received so far) [%s]\n", rs_n ((int64_t) io.got), rs_whoami ());
     rs_exit (code, "io.c(285)");
@@ -271,6 +282,19 @@ static const char rs_sum_list[] = "xxh128 xxh3 xxh64 md5 md4 sha1";
 static const char rs_zip_list[] = "zstd lz4 zlibx zlib";
 
 static void
+rs_set_flags (unsigned flags)
+{
+    rs_inc = flags & 1;
+    rs_link_times = flags >> 1 & 1;
+    rs_xattr_optim = flags >> 4 & 1;
+    rs_seed_order = flags >> 5 & 1;
+    rs_wide_flags = flags >> 7 & 1;
+    rs_id0_names = flags >> 8 & 1;
+}
+
+#include "rsync-batch.h"
+
+static void
 rs_handshake (int have_version)
 {
     unsigned flags = 0;
@@ -310,17 +334,14 @@ rs_handshake (int have_version)
         rs_flush ();
         flags = (unsigned) rs_rvar ();
     }
-    rs_inc = flags & 1;
+    rs_set_flags (flags);
     if (rs_inc && !o.server && !o.recurse)
         rs_protocol_error ("the server sends the list in pieces, but was not asked to");
-    rs_link_times = flags >> 1 & 1;
-    rs_xattr_optim = flags >> 4 & 1;
-    rs_seed_order = flags >> 5 & 1;
-    rs_wide_flags = flags >> 7 & 1;
-    rs_id0_names = flags >> 8 & 1;
     int sums = o.sum_file == CS_AUTO, zips = o.compress && o.compress_kind == ZC_AUTO;
     if (rs_wide_flags) {
-        char *s = rs_fmt ("%s%s", rs_sum_list, o.server ? " none" : ""), *z = rs_fmt ("%s%s", rs_zip_list, o.server ? " none" : "");
+        /* Batch headers encode a compression bit, but no algorithm names. */
+        char *s = rs_fmt ("%s%s", o.write_batch ? "md5" : rs_sum_list, o.server ? " none" : "");
+        char *z = rs_fmt ("%s%s", o.write_batch ? "zlib" : rs_zip_list, o.server ? " none" : "");
         if (sums) rs_wstring (s, strlen (s));
         if (zips) rs_wstring (z, strlen (z));
         rs_flush ();
@@ -351,6 +372,8 @@ rs_handshake (int have_version)
         rs_flush ();
     } else
         rs_seed = rs_r32 ();
+    if (o.write_batch && !o.server)
+        rs_batch_header (flags);
     io.in_mux = io.out_mux = 1;
     io.got = io.sent = 0;
 }
@@ -567,9 +590,9 @@ rs_said_all (const rs_list *l)
 static void
 rs_do_receive (const char *dest)
 {
-    uint64_t before = io.got;
+    uint64_t before = io.got - (io.raw.n - io.pos);
     rs_msg (M_LOG, "receiving file list\n");
-    int pipes[2];
+    int pipes[2], requests[2] = { -1, -1 };
     rs_role = ROLE_BEFORE;
     rs_map_parse (0);
     rs_map_parse (1);
@@ -597,7 +620,7 @@ rs_do_receive (const char *dest)
     rs_groups_note (l);
     fflush (stdout);
     fflush (stderr);
-    if (pipe (pipes) < 0) {
+    if (pipe (pipes) < 0 || (o.read_batch && socketpair (AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, requests) < 0)) {
         rs_msg (M_ERROR, "rsync: [%s] pipe failed: %s (%d)\n", rs_whoami (), strerror (errno), errno);
         rs_exit (RX_IPC, "main.c(1120)");
     }
@@ -613,20 +636,32 @@ rs_do_receive (const char *dest)
         rs_child = -1;
         rs_role = ROLE_RECEIVER;
         close (pipes[0]);
-        close (io.out);
+        if (o.read_batch) {
+            close (requests[1]);
+            rs_requests = requests[0];
+        } else
+            close (io.out);
         io.out = pipes[1];
         io.out_mux = 1;
         int64_t was = rs_xfer_error;
         rs_xfer_error = 0;
         rs_receive_files ();
-        int64_t t[12] = { (int64_t) rs_total_in, (int64_t) rs_total_out, rs_total_size, rs_data.literal, rs_data.matched,
+        if (rs_record_in) {
+            if (rs_proto >= 31)
+                rs_record ("", 1);
+            rs_record_in = 0;
+            if (fclose (rs_batch))
+                rs_exit (RX_FILEIO, "batch.c(271)");
+        }
+        int64_t t[17] = { (int64_t) rs_total_in, (int64_t) rs_total_out, rs_total_size, rs_data.literal, rs_data.matched,
                           rs_sent.files, rs_sent.size, rs_flist_make_ms, rs_flist_send_ms, (int64_t) rs_flist_bytes,
-                          rs_xfer_error | was, rs_io_error };
+                          rs_xfer_error | was, rs_io_error, rs_made.reg, rs_made.dir,
+                          rs_made.link, rs_made.dev, rs_made.special };
         rs_frame (M_OWN_TOTALS, t, sizeof t);
         rs_tell (M_OWN_DONE, 0);
         rs_flush ();
         fflush (stdout);
-        if (rs_proto >= 31) {
+        if (rs_proto >= 31 && !o.read_batch) {
             io.ending = 1;
             if (rs_last_ndx () != NDX_DONE)
                 rs_protocol_error ("Invalid packet at end of run");
@@ -640,6 +675,12 @@ rs_do_receive (const char *dest)
     rs_receiver_pid = pid;
     rs_role = ROLE_GENERATOR;
     close (pipes[1]);
+    rs_record_in = 0;
+    if (o.read_batch) {
+        close (requests[0]);
+        io.out = requests[1];
+        fcntl (io.out, F_SETFL, fcntl (io.out, F_GETFL) | O_NONBLOCK);
+    }
     close (io.in);
     io.in = pipes[0];
     io.in_mux = 1;
@@ -651,7 +692,7 @@ rs_do_receive (const char *dest)
     rs_flush ();
     while (rs_receiver_done < 3)
         rs_generator_wait ();
-    if (rs_proto >= 31) {
+    if (rs_proto >= 31 && !o.read_batch) {
         while (rs_receiver_done < 4)
             rs_generator_wait ();
         rs_wndx (NDX_DONE);
@@ -695,12 +736,20 @@ rs_do_send (char **argv, int argc)
     if (!o.server && !rs_text_inc)
         rs_said_all (l);
     rs_send_files ();
-    if (o.server) {
+    if (o.server || rs_record_out) {
+        rs_batch_alone = rs_record_out;
         rs_wlong (io.got, 3);
         rs_wlong (io.sent + io.data.n + 4 * (io.data.n != 0), 3);
         rs_wlong ((uint64_t) rs_total_size, 3);
         rs_wlong ((uint64_t) rs_flist_make_ms, 3);
         rs_wlong ((uint64_t) rs_flist_send_ms, 3);
+        if (rs_record_out) {
+            if (rs_proto >= 31)
+                rs_wndx (NDX_DONE);
+            rs_batch_alone = rs_record_out = 0;
+            if (fclose (rs_batch))
+                rs_exit (RX_FILEIO, "batch.c(271)");
+        }
     }
     rs_flush ();
     rs_total_in = io.got;
@@ -712,7 +761,20 @@ rs_do_send (char **argv, int argc)
 static int
 rs_receiver_wants_rules (void)
 {
-    return o.prune || o.del || o.del_excluded;
+    return !rs_local && (o.prune || o.del || o.del_excluded);
+}
+
+/* Names from --files-from follow the same encoding as secluded arguments. */
+static void
+rs_pass_name (const char *name)
+{
+    char utf[PATH_MAX];
+    if (o.secluded > 0 && o.iconv) {
+        if (!rs_convert (rs_to_utf8, name, utf, "filename"))
+            return;
+        name = utf;
+    }
+    rs_write (name, strlen (name) + 1);
 }
 
 /* ----- the server ----- */
@@ -733,6 +795,10 @@ rs_do_server (rs_words *args)
     }
     fcntl (io.in, F_SETFL, fcntl (io.in, F_GETFL) | O_NONBLOCK);
     fcntl (io.out, F_SETFL, fcntl (io.out, F_GETFL) | O_NONBLOCK);
+    if (o.secluded <= 0)
+        rs_charset ();
+    if (o.only_batch)
+        o.dry_run = 1;
     rs_handshake (0);
     if (o.sender) {
         rs_filters_receive ();
@@ -753,7 +819,7 @@ rs_do_server (rs_words *args)
             char *name;
             rs_files_pass = 1;
             while ((name = rs_files_next ()))
-                rs_write (name, strlen (name) + 1);
+                rs_pass_name (name);
             rs_write ("", 1);
             rs_flush ();
         }
@@ -873,6 +939,10 @@ rs_start_remote (rs_place *p, rs_place *paths, int n, char *const *env)
         /* with -s only the letters are for the shell to see */
         const char *a = opts.v[i];
         if (o.secluded > 0 && i > 0 && opts.v[i - 1][0] == '-' && opts.v[i - 1][1] != '-') {
+            if (!strncmp (a, "--iconv=", 8)) {
+                rs_word (&w, rs_quote ("", a, 0));
+                i++;
+            }
             hidden = i;
             break;
         }
@@ -928,8 +998,16 @@ rs_start_remote (rs_place *p, rs_place *paths, int n, char *const *env)
             rs_write (opts.v[i], strlen (opts.v[i]) + 1);
         rs_write (".", 2);
         for (int i = 0; i < n; i++)
-            if (*paths[i].path)
-                rs_write (paths[i].path, strlen (paths[i].path) + 1);
+            if (*paths[i].path) {
+                const char *name = paths[i].path;
+                char utf[PATH_MAX];
+                if (o.iconv) {
+                    if (!rs_convert (rs_to_utf8, name, utf, "argument"))
+                        rs_exit (RX_PARTIAL, "main.c(1394)");
+                    name = utf;
+                }
+                rs_write (name, strlen (name) + 1);
+            }
         rs_write ("", 1);
         rs_flush ();
     }
@@ -966,11 +1044,6 @@ rs_start_local (const char *dest)
         o.munge = 0;
         o.client_info = o.recurse && o.inc_recurse ? ".iLsfxCIvu" : ".LsfxCIvu";
         rs_log = NULL;
-        if (rs_receiver_wants_rules ()) {
-            /* they come over the wire; else --force goes by those it has */
-            rs_filters = (rs_rules) { 0 };
-            rs_filter_merges = rs_filter_xattr = 0;
-        }
         if (dest)
             rs_word (&args, rs_dup (dest));
         rs_do_server (&args);
@@ -993,6 +1066,20 @@ rs_do_client (rs_words *args, char *const *env)
         rs_print_version (stderr);
         fputs (rs_help, stderr);
         rs_exit (RX_SYNTAX, NULL);
+    }
+    if (o.read_batch) {
+        rs_role = ROLE_BEFORE;
+        to = args->v[n - 1];
+        if (rs_place_parse (to, &dest)) {
+            rs_msg (M_ERROR, "remote destination is not allowed with --read-batch\n");
+            rs_exit (RX_SYNTAX, "main.c(1524)");
+        }
+        rs_batch_read ();
+        rs_charset ();
+        rs_said_list ();
+        rs_do_receive (to);
+        rs_summary ();
+        rs_end ("main.c(1956)");
     }
     src = rs_alloc ((size_t) n * sizeof *src);
     /* with one name there is nothing to copy to */
@@ -1087,6 +1174,28 @@ rs_do_client (rs_words *args, char *const *env)
             rs_exit (RX_SYNTAX, RS_USAGE_AT);
         }
     }
+    if (o.write_batch) {
+        rs_role = ROLE_BEFORE;
+        rs_batch_open (remote ? dest.path : to ? to : args->v[0]);
+        rs_role = push ? ROLE_SENDER : ROLE_BEFORE;
+        if (o.only_batch) {
+            o.remove_source = 0;
+            if (!push)
+                o.dry_run = 1;
+        }
+    }
+    rs_charset ();
+    /* A local generator inherits these rules at fork. Only remote peers
+       exchange a filter list and its terminating length on the wire. */
+    if (push) {
+        if (o.cvs)
+            rs_filters_cvs ();
+        if (o.backup && !o.backup_dir && o.del && !o.del_excluded) {
+            char *r = rs_fmt ("*%s", o.suffix);
+            rs_rule_add (&rs_filters, r, strlen (r), F_RECEIVER, NULL);
+            free (r);
+        }
+    }
     int daemon = far && far->daemon;
     if (daemon && o.rsh)
         rs_unsupported ("a daemon over a remote shell (:: with -e)");
@@ -1106,16 +1215,10 @@ rs_do_client (rs_words *args, char *const *env)
         rs_exit (RX_UNSUPPORTED, "checksum.c(551)");
     }
     if (push) {
-        if (o.cvs)
-            rs_filters_cvs ();
-        if (o.backup && !o.backup_dir && o.del && !o.del_excluded) {
-            char *r = rs_fmt ("*%s", o.suffix);
-            rs_rule_add (&rs_filters, r, strlen (r), F_RECEIVER, NULL);
-            free (r);
-        }
         if (rs_receiver_wants_rules ())
             rs_filters_send ();
         rs_said_list ();
+        rs_record_out = !!o.write_batch;
         rs_do_send (args->v, n);
     } else {
         rs_filters_send ();
@@ -1131,7 +1234,7 @@ rs_do_client (rs_words *args, char *const *env)
             rs_files_pass = 1;
             while ((name = rs_files_next ())) {
                 rs_word (&rs_asked, rs_listed_name (name));
-                rs_write (name, strlen (name) + 1);
+                rs_pass_name (name);
             }
             rs_write ("", 1);
             rs_ask_known = 1;
@@ -1140,6 +1243,7 @@ rs_do_client (rs_words *args, char *const *env)
         }
         rs_flush ();
         rs_said_list ();
+        rs_record_in = !!o.write_batch;
         rs_do_receive (to);
     }
     if (rs_child > 0) {
@@ -1202,8 +1306,16 @@ rs_main (char **argv, int argc, char *const *env)
         if (more.n)
             rs_parse (more.v + 1, more.n - 1, &rest);
         args.n = 0;
+        if (o.iconv && strcmp (o.iconv, "-"))
+            rs_charset ();
         for (int i = 0; i < rest.n; i++) {
             glob_t g;
+            if (i && o.iconv && strcmp (o.iconv, "-")) {
+                char local[PATH_MAX];
+                if (!rs_convert (rs_from_utf8, rest.v[i], local, "argument"))
+                    rs_exit (RX_PARTIAL, "main.c(1394)");
+                rest.v[i] = rs_dup (local);
+            }
             if (i && o.sender && o.old_args <= 0 && strpbrk (rest.v[i], "*?[") && glob (rest.v[i], 0, NULL, &g) == 0) {
                 for (size_t k = 0; k < g.gl_pathc; k++)
                     rs_word (&args, rs_dup (g.gl_pathv[k]));

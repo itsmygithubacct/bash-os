@@ -5,6 +5,7 @@
 #define BASHOS_RSYNC_FLIST_H
 
 #include "rsync-options.h"
+#include "rsync-iconv.h"
 
 /* Flags of an entry on the wire. */
 enum {
@@ -34,6 +35,7 @@ typedef struct rs_file {
     uint32_t uid, gid;
     unsigned major, minor;
     unsigned flags;
+    int32_t index;              /* transfer index, independent of local sort order */
     int32_t group;              /* hard links: number of the first of them */
     int32_t dir;                /* folders: number in the list of folders */
     int32_t acl, dacl, xattr;   /* numbers in those lists, or -1 */
@@ -162,7 +164,7 @@ rs_file_of (int32_t ndx, rs_list **in)
     if (ndx < l->start)
         /* the first piece is about its own "." */
         return l->dir >= 0 ? rs_dirs[l->dir].f : l->n && !strcmp (l->f[0]->name, ".") ? l->f[0] : NULL;
-    return l->f[ndx - l->start];
+    return (o.iconv ? l->wire : l->f)[ndx - l->start];
 }
 
 static void
@@ -243,6 +245,10 @@ rs_list_finish (rs_list *l, int prune)
     if (l->n)
         memcpy (l->f, l->wire, (size_t) l->n * sizeof *l->f);
     rs_sort (l->f, l->n);
+    /* With iconv the two sides can sort differently. Use the unsorted
+       list for protocol indexes, while walking the local list in order. */
+    for (int i = 0; i < l->n; i++)
+        (o.iconv ? l->wire : l->f)[i]->index = l->start + i;
     rs_file *prev = NULL;
     int at = -1;
     for (int i = 0; i < l->n; i++) {
@@ -286,7 +292,7 @@ rs_list_finish (rs_list *l, int prune)
         /* from the end: a folder with nothing kept below it goes. A name that
            came twice counts as something: that folder stays, and those above;
            but not at the end of the list, which rsync cuts off. */
-        char *twice = rs_need (malloc ((size_t) (l->n ? l->n : 1)));
+        char *twice = rs_need (malloc (l->n > 0 ? (size_t) l->n : 1));
         for (int i = l->n - 1, more = 0; i >= 0; i--) {
             twice[i] = more && l->f[i]->flags & FF_GONE;
             more |= !(l->f[i]->flags & FF_GONE);
@@ -319,7 +325,7 @@ rs_list_dirs (rs_list *l)
     if (!rs_inc)
         return;
     for (int i = 0; i < l->n; i++) {
-        rs_file *f = l->f[i];
+        rs_file *f = (o.iconv ? l->wire : l->f)[i];
         if (!S_ISDIR (f->mode))
             continue;
         if (rs_dirs_n == rs_dirs_cap) {
@@ -603,13 +609,24 @@ static struct {
 } rs_was;
 
 /* Put one entry on the wire. FIRST is the number of the piece's first file. */
-static void
+static int
 rs_entry_send (rs_list *l, rs_file *f, const struct stat *st, const char *path)
 {
     unsigned x = 0;
     int32_t first = -1;
     const char *user = NULL, *grp = NULL;
-    const char *name = f->name;
+    char utf_name[PATH_MAX], utf_link[PATH_MAX];
+    const char *name = f->name, *link = f->link;
+    if (o.iconv) {
+        if (!rs_convert (rs_to_utf8, name, utf_name, "filename"))
+            return 0;
+        name = utf_name;
+        if (link && o.links) {
+            if (!rs_convert (rs_to_utf8, link, utf_link, "symlink data"))
+                return 0;
+            link = utf_link;
+        }
+    }
     size_t n = strlen (name), same = 0;
     if (S_ISDIR (f->mode)) {
         if (!(f->flags & FF_CONTENT)) x |= XM_NO_CONTENT;
@@ -702,8 +719,8 @@ rs_entry_send (rs_list *l, rs_file *f, const struct stat *st, const char *path)
         rs_wvar (f->minor);
     }
     if (o.links && S_ISLNK (f->mode)) {
-        rs_wvar ((uint32_t) strlen (f->link));
-        rs_write (f->link, strlen (f->link));
+        rs_wvar ((uint32_t) strlen (link));
+        rs_write (link, strlen (link));
     }
     if (o.checksum && S_ISREG (f->mode)) {
         int k = rs_hash_len (o.sum_flist);
@@ -712,6 +729,7 @@ rs_entry_send (rs_list *l, rs_file *f, const struct stat *st, const char *path)
 done:
     if (o.acls && !S_ISLNK (f->mode)) rs_acl_send (f, path);
     if (o.xattrs) rs_xattr_send (f, path);
+    return 1;
 }
 
 enum { MK_ARG = 1, MK_NO_FILTER = 2, MK_IMPLIED = 4, MK_INSIDE = 8 };
@@ -851,7 +869,10 @@ rs_list_file (rs_list *l, const char *root, const char *name, int how, int recur
             close (fd);
         }
     }
-    rs_entry_send (l, f, &st, path);
+    if (!rs_entry_send (l, f, &st, path)) {
+        f = NULL;
+        goto out;
+    }
     rs_list_count (l);
     rs_list_add (l, f);
     if (!is_dir)
@@ -1006,6 +1027,9 @@ rs_list_more (int64_t ahead, int64_t *dealt)
         rs_dir *dir = &rs_dirs[d];
         /* what is in "." came with the first piece */
         if (dir->flags & (FF_CONTENT | FF_TOP | FF_IMPLIED) && strcmp (dir->path, ".")) {
+            /* Let the receiver start on the top level while we scan below. */
+            if (rs_lists_n == 1)
+                rs_flush ();
             rs_wndx (NDX_FLIST - d);
             rs_list *l = rs_list_new (d);
             rs_dirs[d].in = l;
@@ -1018,10 +1042,6 @@ rs_list_more (int64_t ahead, int64_t *dealt)
             rs_flist_bytes += io.sent + io.data.n - before;
             rs_list_finish (l, 0);
             rs_list_dirs (l);
-            /* let the other side begin */
-            static int begun;
-            if (!begun++)
-                rs_flush ();
         }
         /* down first, then on, then up and on */
         d = rs_dirs[d].child >= 0 ? rs_dirs[d].child : rs_send_dir;
@@ -1330,9 +1350,10 @@ missing:;
             f->acl = f->dacl = f->xattr = f->dir = -1;
             int acls = o.acls, xattrs = o.xattrs;
             o.acls = o.xattrs = 0;
-            rs_entry_send (l, f, NULL, path);
+            int sent = rs_entry_send (l, f, NULL, path);
             o.acls = acls;
             o.xattrs = xattrs;
+            if (!sent) return;
             rs_list_add (l, f);
             rs_file_total++;
             return;
@@ -1388,7 +1409,12 @@ rs_list_send (char **argv, int argc)
             rs_exit (RX_FILESELECT, "flist.c(2791)");
         }
         while ((name = rs_files_next ())) {
-            rs_list_arg (l, name, base);
+            if (rs_files_wire && o.secluded > 0 && o.iconv) {
+                char local[PATH_MAX];
+                if (rs_convert (rs_from_utf8, name, local, "filename"))
+                    rs_list_arg (l, local, base);
+            } else
+                rs_list_arg (l, name, base);
             free (name);
         }
     } else
@@ -1548,6 +1574,9 @@ rs_entry_receive (rs_list *l, unsigned x)
     if (strlen (name) != same + n)
         rs_bad_name (name, " (zero byte)");
     strcpy (rs_was.name, name);
+    int invalid = o.iconv && !rs_convert (rs_from_utf8, rs_was.name, name, "filename");
+    if (invalid)
+        strcpy (name, rs_was.name);
     if (o.relative && *name == '/') {
         /* -R /x: it goes below the destination like x */
         size_t k = strspn (name, "/");
@@ -1638,6 +1667,16 @@ rs_entry_receive (rs_list *l, unsigned x)
         t[pre + (size_t) k] = 0;
         if (strlen (t) != pre + (size_t) k)
             rs_protocol_error ("symlink with a zero byte");
+        if (o.iconv) {
+            char local[PATH_MAX];
+            if (!rs_convert (rs_from_utf8, t + pre, local, "symlink data"))
+                invalid = 1;
+            else {
+                t = rs_list_alloc (l, pre + strlen (local) + 1);
+                memcpy (t, RS_MUNGED, pre);
+                strcpy (t + pre, local);
+            }
+        }
         f->link = t;
     }
     if (o.checksum && S_ISREG (f->mode)) {
@@ -1664,6 +1703,7 @@ rs_entry_receive (rs_list *l, unsigned x)
 done:
     if (o.acls && !S_ISLNK (f->mode) && f->mode) rs_acl_receive (f);
     if (o.xattrs && f->mode) rs_xattr_receive (f);
+    if (invalid) f->flags |= FF_GONE;
     rs_list_seen++;
     return f;
 }

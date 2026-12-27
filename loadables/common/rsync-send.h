@@ -476,6 +476,7 @@ rs_send_files (void)
             rs_dealt = was;
             continue;
         }
+        uint64_t requests = io.data_in;
         rs_sums_read (&s);
         if (!(o.append && s.count))
             rs_blocks_read (&s);
@@ -511,14 +512,17 @@ rs_send_files (void)
         rs_window w = { .fd = fd, .size = st.st_size };
         unsigned char sum[RS_SUM_MAX];
         rs_job j;
+        uint64_t before = io.data_out;
         rs_item_write (i.ndx, i.it, i.type, i.name);
         if (rs_item_xattrs (i.it))
             rs_xattr_answer (path, f);
+        rs_batch_alone = o.only_batch;
         rs_sums_write (&s);
         rs_show_file (f, i.it, i.name, 0, 0, 0, NULL);
         rs_send_content (&w, &s, sum, &j);
+        rs_batch_alone = 0;
         rs_progress_end (w.size);
-        rs_show_file (f, i.it, i.name, 1, j.lit, j.match, sum);
+        rs_show_file (f, i.it, i.name, 1, (int64_t) (io.data_out - before), (int64_t) (io.data_in - requests), sum);
         if (w.error) {
             errno = w.error;
             rs_io_error |= IOERR_GENERAL;

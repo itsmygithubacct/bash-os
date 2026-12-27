@@ -68,7 +68,7 @@ rs_item_text (const rs_file *f, unsigned it, char *s)
 /* Print FORMAT for a file. NAME2 is what it is linked to, or copied from. */
 static void
 rs_log_format (int kind, const char *format, const char *op, const rs_file *f, const char *name2, unsigned it,
-               int64_t literal, int64_t matched, const unsigned char *sum)
+               int64_t bytes, int64_t checksums, const unsigned char *sum)
 {
     rs_buf b = { 0 };
     char t[64];
@@ -109,8 +109,8 @@ rs_log_format (int kind, const char *format, const char *op, const rs_file *f, c
             case 'i': rs_item_text (f, it, t); v = t; break;
             case 'I': v = ""; break;
             case 'l': v = rs_n (f->size); break;
-            case 'b': v = rs_n (literal); break;
-            case 'c': v = rs_n (matched); break;
+            case 'b': v = rs_n (bytes); break;
+            case 'c': v = rs_n (checksums); break;
             case 'o': v = op; break;
             case 'M': {
                 time_t m = (time_t) f->mtime;
@@ -143,11 +143,15 @@ rs_log_format (int kind, const char *format, const char *op, const rs_file *f, c
                 snprintf (t, sizeof t, o.server ? "" : "%%%c", *p); v = t; break;
             case 'C': {
                 const unsigned char *s = o.checksum ? f->sum : sum;
-                int k = rs_hash_len (o.checksum ? o.sum_flist : o.sum_file);
+                int type = o.checksum ? o.sum_flist : o.sum_file;
+                int k = rs_hash_len (type);
+                static const unsigned char zero[RS_SUM_MAX];
+                if (!s && o.dry_run)
+                    s = zero;
                 t[0] = 0;
                 if (S_ISREG (f->mode) && s && (o.checksum || it & IT_TRANSFER))
                     for (int i = 0; i < k; i++)
-                        snprintf (t + 2 * i, 3, "%02x", s[i]);
+                        snprintf (t + 2 * i, 3, "%02x", s[type >= CS_XXH64 ? k - 1 - i : i]);
                 else {
                     memset (t, ' ', (size_t) k * 2);
                     t[2 * k] = 0;
@@ -192,7 +196,7 @@ rs_format_late (const char *f)
 
 /* Show a file, on the client's side only. LATE: after the data. */
 static void
-rs_show_file (const rs_file *f, unsigned it, const char *name2, int late, int64_t lit, int64_t match, const unsigned char *sum)
+rs_show_file (const rs_file *f, unsigned it, const char *name2, int late, int64_t bytes, int64_t checksums, const unsigned char *sum)
 {
     static int late_format = -1;
     if (late_format < 0) {
@@ -206,11 +210,11 @@ rs_show_file (const rs_file *f, unsigned it, const char *name2, int late, int64_
         fflush (stdout);
         FILE *keep = rs_log;
         rs_log = NULL;
-        rs_log_format (M_INFO, o.out_format, op, f, name2, it, lit, match, sum);
+        rs_log_format (M_INFO, o.out_format, op, f, name2, it, bytes, checksums, sum);
         rs_log = keep;
     }
     if (rs_log && !(o.dry_run && it & IT_TRANSFER) && (!data || late) && (it & (IT_SHOWN | IT_LOCAL)))
-        rs_log_format (M_LOG, o.log_format ? o.log_format : "%i %n%L", op, f, name2, it, lit, match, sum);
+        rs_log_format (M_LOG, o.log_format ? o.log_format : "%i %n%L", op, f, name2, it, bytes, checksums, sum);
 }
 
 /* A file that is not transferred: worth a line? */
@@ -451,7 +455,7 @@ rs_summary (void)
         rs_msg (M_INFO, "Total transferred file size: %s bytes\n", rs_n (rs_sent.size));
         rs_msg (M_INFO, "Literal data: %s bytes\n", rs_n (rs_data.literal));
         rs_msg (M_INFO, "Matched data: %s bytes\n", rs_n (rs_data.matched));
-        rs_msg (M_INFO, "File list size: %s\n", rs_n (rs_role == ROLE_SENDER ? 0 : (int64_t) rs_flist_bytes));
+        rs_msg (M_INFO, "File list size: %s\n", rs_n (rs_role == ROLE_SENDER || o.read_batch ? 0 : (int64_t) rs_flist_bytes));
         rs_msg (M_INFO, "File list generation time: %s seconds\n", rs_num (0, 3, (double) rs_flist_make_ms / 1000));
         rs_msg (M_INFO, "File list transfer time: %s seconds\n", rs_num (0, 3, (double) rs_flist_send_ms / 1000));
         rs_msg (M_INFO, "Total bytes sent: %s\n", rs_n ((int64_t) rs_total_out));
@@ -462,7 +466,7 @@ rs_summary (void)
         rs_msg (M_INFO, "sent %s bytes  received %s bytes  %s bytes/sec\n", rs_n ((int64_t) rs_total_out),
                 rs_n ((int64_t) rs_total_in), rs_num (0, 2, (double) all / (0.5 + (double) (end - rs_start))));
         rs_msg (M_INFO, "total size is %s  speedup is %s%s\n", rs_n (rs_total_size),
-                rs_num (0, 2, all ? (double) rs_total_size / (double) all : 0), o.dry_run ? " (DRY RUN)" : "");
+                rs_num (0, 2, all ? (double) rs_total_size / (double) all : 0), o.only_batch ? " (BATCH ONLY)" : o.dry_run ? " (DRY RUN)" : "");
     }
     rs_log_end ();
     fflush (stdout);

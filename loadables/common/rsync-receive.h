@@ -191,7 +191,7 @@ rs_out_add (rs_out *w, const unsigned char *p, size_t n)
 /* Take the content of a file. BASIS is what the blocks refer to, or -1. OUT
    may be -1: read and forget. Is the file whole? */
 static int
-rs_take_content (int basis, int64_t basis_size, const rs_sums *s, int out, const char *path, int64_t total)
+rs_take_content (int basis, int64_t basis_size, const rs_sums *s, int out, const char *path, int64_t total, unsigned char *digest)
 {
     static unsigned char *keep;
     rs_window w = { .fd = basis, .size = basis_size };
@@ -264,6 +264,8 @@ rs_take_content (int basis, int64_t basis_size, const rs_sums *s, int out, const
     keep = x.buf;
     free (w.buf);
     rs_hash_end (&h, mine);
+    if (digest)
+        memcpy (digest, mine, (size_t) rs_hash_len (o.sum_file));
     rs_read (theirs, (size_t) rs_hash_len (o.sum_file));
     return !missing && !w.error && !memcmp (mine, theirs, (size_t) rs_hash_len (o.sum_file));
 }
@@ -353,6 +355,7 @@ rs_receive_file (rs_file *f, const rs_item *i, int phase)
     struct stat st, bst;
     int basis = -1, out = -1, ok, have = 0;
     char *from = NULL, *tmp = NULL, *partial = o.partial_dir ? rs_partial_name (name) : NULL;
+    uint64_t before = io.data_in;
     rs_sums_read (&s);
     int way = rs_way_ok (name, 1);
     if (way) {
@@ -410,10 +413,10 @@ rs_receive_file (rs_file *f, const rs_item *i, int phase)
             rs_now.got = 1;
         }
     }
-    int64_t lit = rs_data.literal, match = rs_data.matched;
+    unsigned char digest[RS_SUM_MAX];
     rs_show_file (f, i->it, i->name, 0, 0, 0, NULL);
-    ok = rs_take_content (basis, basis >= 0 ? bst.st_size : 0, &s, out, name, f->size);
-    rs_show_file (f, i->it, i->name, 1, rs_data.literal - lit, rs_data.matched - match, NULL);
+    ok = rs_take_content (basis, basis >= 0 ? bst.st_size : 0, &s, out, name, f->size, digest);
+    rs_show_file (f, i->it, i->name, 1, (int64_t) (io.data_in - before), 0, digest);
     if (basis >= 0)
         close (basis);
     if (out >= 0 && close (out) < 0) {
@@ -452,7 +455,7 @@ rs_receive_file (rs_file *f, const rs_item *i, int phase)
         /* one that is not in its place yet is not done */
         rs_tell (!done ? M_NO_SEND : f->flags & FF_LATE ? M_OWN_LATE : M_SUCCESS, i->ndx);
     } else {
-        int again = phase == 0;
+        int again = phase == 0 && !o.read_batch;
         int kept = o.inplace || (o.partial && !o.inplace);
         if (!again || o.verbose || o.out_format)
             rs_msg (again ? M_WARNING : M_ERROR_XFER, "%s: %s failed verification -- update %s%s.\n",
@@ -492,12 +495,61 @@ rs_place_late (rs_list *l)
                 rs_partial_way (partial, 0);
             }
         }
-        rs_tell (done ? M_SUCCESS : M_NO_SEND, l->start + k);
+        rs_tell (done ? M_SUCCESS : M_NO_SEND, f->index);
         free (partial);
     }
 }
 
 static void rs_stats_read (void);
+
+/* A saved stream cannot react to requests. Match the generator's choices
+   for this piece against its saved transfers, consuming any unwanted data. */
+static int
+rs_batch_wants (int32_t ndx)
+{
+    static int32_t want = INT32_MIN;
+    int32_t limit = rs_first->start + rs_first->n;
+    rs_flush ();
+    for (;;) {
+        if (want == INT32_MIN) {
+            size_t n = 0;
+            while (n < sizeof want) {
+                ssize_t k = read (rs_requests, (char *) &want + n, sizeof want - n);
+                if (k < 0 && errno == EINTR)
+                    continue;
+                if (k <= 0)
+                    rs_exit (RX_IPC, NULL);
+                n += (size_t) k;
+            }
+        }
+        if (want < 0) {
+            int32_t end = -(want + 1);
+            if (ndx < 0 && end >= limit)
+                return 1;
+            if (ndx >= 0 && ndx < end)
+                return 0;
+            want = INT32_MIN;
+            continue;
+        }
+        if (ndx < 0 && want >= limit)
+            return 1;
+        if (want == ndx) {
+            want = INT32_MIN;
+            return 1;
+        }
+        if (ndx >= 0) {
+            rs_file *a = rs_file_of (want, NULL), *b = rs_file_of (ndx, NULL);
+            if (a && b && (rs_list_of (want) != rs_list_of (ndx) ? want > ndx : rs_name_cmp (a->name, 0, b->name, 0) > 0))
+                return 0;
+        }
+        rs_file *missing = rs_file_of (want, NULL);
+        if (missing)
+            rs_msg (M_INFO, "(No batched update for \"%s\")\n", rs_dest_name (missing));
+        if (!o.dry_run)
+            rs_tell (M_NO_SEND, want);
+        want = INT32_MIN;
+    }
+}
 
 static void
 rs_receive_files (void)
@@ -510,6 +562,10 @@ rs_receive_files (void)
         if (i.ndx == NDX_FLIST_EOF || i.ndx <= NDX_FLIST)
             rs_flist_bytes += io.got - (io.raw.n - io.pos) - start;
         if (i.ndx == NDX_DONE) {
+            if (o.read_batch && rs_inc && !rs_flist_eof && rs_first && !rs_first->next)
+                rs_protocol_error ("incomplete batch file list");
+            if (o.read_batch && !phase && rs_first)
+                rs_batch_wants (NDX_DONE);
             if (rs_inc && rs_first) {
                 rs_drop_first ();
                 if (rs_first)
@@ -532,6 +588,7 @@ rs_receive_files (void)
         if (i.ndx == NDX_FLIST_EOF) {
             rs_flist_eof = 1;
             rs_frame (M_OWN_EOF, "", 0);
+            if (o.read_batch) rs_flush ();
             continue;
         }
         if (i.ndx == NDX_DEL_STATS) {
@@ -576,7 +633,7 @@ rs_receive_files (void)
         rs_dealt = rs_position (in, i.ndx);
         if (rs_item_xattrs (i.it)) {
             rs_xattr_take (f);
-            if (!(i.it & IT_TRANSFER) && rs_way_ok (rs_dest_name (f), 1))
+            if (!o.dry_run && !(f->flags & FF_GONE) && !(i.it & IT_TRANSFER) && rs_way_ok (rs_dest_name (f), 1))
                 rs_xattr_set (rs_dest_name (f), f, NULL);
         }
         if (i.it & IT_NEW)
@@ -603,7 +660,24 @@ rs_receive_files (void)
             rs_sent.files++;
             rs_sent.size += f->size;
         }
+        int wanted = !o.read_batch || (!phase && rs_first && !(f->flags & FF_GONE) && rs_batch_wants (i.ndx));
+        if ((o.read_batch && (!wanted || o.dry_run)) || (rs_record_in && o.only_batch)) {
+            rs_sums sums;
+            rs_sums_read (&sums);
+            rs_take_content (-1, 0, &sums, -1, f->name, f->size, NULL);
+            if (o.only_batch)
+                rs_tell (M_SUCCESS, i.ndx);
+            if (wanted)
+                rs_show_file (f, i.it, i.name, 0, 0, 0, NULL);
+            else
+                rs_msg (M_INFO, "(Skipping batched update for \"%s\")\n", rs_dest_name (f));
+            o.append = append;
+            rs_dealt = was;
+            continue;
+        }
         if (o.dry_run) {
+            if (o.only_batch)
+                rs_tell (M_SUCCESS, i.ndx);
             rs_show_file (f, i.it, i.name, 0, 0, 0, NULL);
             rs_sent.done += f->size;
             rs_xfer_no++;

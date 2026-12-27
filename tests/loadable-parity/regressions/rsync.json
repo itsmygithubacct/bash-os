@@ -723,6 +723,56 @@
       "expected_status": 0,
       "stdout": "== folder\nrc:23\n./d/b=two\n./s/a=new\n1/d/.~tmp~/a\n== full folder\nrc:23\n./d/b=two\n./d/p/a/x=x\n./s/a=new\n== group\nrc:23\n./d/b=two\n./s/a=new\n./s/h=new\n== older file\nrc:0\n./d/a=new\n./d/b=two\n",
       "stderr": "empty"
+    },
+    {
+      "id": "batch-write-and-replay",
+      "kind": "contract",
+      "purpose": "Replay a compressed batch from stdin with deletion, then a protocol 30 batch from disk. Check the scripts and the untouched destination.",
+      "requires": [],
+      "script": "set -e\nmkdir -p src/n dest replay\necho first >src/a\necho second >src/n/b\nln -s a src/link\necho keep >dest/extra\necho old >replay/extra\nrsync -az --protocol=31 --delete --only-write-batch=one src/ dest/\ntest -x one.sh && cat one.sh\ntest ! -e dest/a && cat dest/extra\nrsync -az --delete --read-batch=- replay/ <one\ntest ! -e replay/extra\ncat replay/link replay/n/b\nrsync -a --protocol=30 --write-batch=two src/ dest/\ncat two.sh dest/n/b\nrsync -a --read-batch=two copy/\ncat copy/link copy/n/b",
+      "expected_status": 0,
+      "stdout": "'rsync' '-az' --protocol='31' '--delete' --read-batch='one' ${1:-'dest/'}\nkeep\nfirst\nsecond\n'rsync' '-a' --protocol='30' --read-batch='two' ${1:-'dest/'}\nsecond\nfirst\nsecond\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "iconv-both-directions",
+      "kind": "contract",
+      "purpose": "Translate directory names, filenames and link targets between UTF-8 and Latin-1.",
+      "requires": [],
+      "script": "set -e\nexport LC_ALL=C\nmkdir src\nutf=$'caf\\303\\251'\nlatin=$'caf\\351'\nmkdir \"src/$utf\"\necho latin >\"src/$utf/$utf\"\nln -s \"$utf/$utf\" src/link\necho ascii >src/a\nrsync -a --iconv=UTF-8,ISO-8859-1 src/ dest/\ncat \"dest/$latin/$latin\" dest/link dest/a\nrsync -a --iconv=ISO-8859-1,UTF-8 dest/ back/\ncat \"back/$utf/$utf\" back/link back/a",
+      "expected_status": 0,
+      "stdout": "latin\nlatin\nascii\nlatin\nlatin\nascii\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "verbose-new-directory",
+      "kind": "contract",
+      "purpose": "Check names reported for a single file, a newly created destination and a directory source.",
+      "requires": [],
+      "script": "set -e\nmkdir d5 d8\necho data >d5/f\nrsync -av --remove-source-files d5/f d8/ >log\ngrep -E '^(created directory|\\./|f$)' log\ntest ! -e d5/f\nrsync -av --remove-source-files d8/f d9/ >log\ngrep -E '^(created directory|\\./|f$)' log\nrsync -av d9/f new/ >log\ngrep -E '^(created directory|\\./|f$)' log\nrsync -av new/ another/ >log\ngrep -E '^(created directory|\\./|f$)' log",
+      "expected_status": 0,
+      "stdout": "f\ncreated directory d9\nf\ncreated directory new\nf\ncreated directory another\n./\nf\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "batch-script-and-errors",
+      "kind": "contract",
+      "purpose": "Check option errors, dry-run behavior and replaying the generated script with its deletion filter.",
+      "requires": [],
+      "script": "set +e\nexport LC_ALL=C\nmkdir s\necho data >s/file\nrsync -a --read-batch=absent dst 2>/dev/null\necho \"missing $?\"\nrsync -a --read-batch=b --write-batch=w dst 2>/dev/null\necho \"conflict $?\"\nrsync -a --iconv=not-a-charset s/ dst/ 2>/dev/null\necho \"charset $?\"\nrsync -an --write-batch=dry s/ dst/\ntest ! -e dry && test ! -e dry.sh && echo dry\nrsync -a --only-write-batch=F --exclude=keep --delete s/ dst/\ncat F.sh\nmkdir dst\necho protected >dst/keep\necho stale >dst/extra\nset --\n. ./F.sh\ntest ! -e dst/extra && cat dst/file dst/keep",
+      "expected_status": 0,
+      "stdout": "missing 11\nconflict 1\ncharset 4\ndry\n'rsync' --filter='._-' '-a' --read-batch='F' '--delete' ${1:-'dst/'} <<'#E#'\n- keep\n#E#\ndata\nprotected\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "transfer-format-bytes",
+      "kind": "contract",
+      "purpose": "Check per-file byte counts, checksum display and the name used when a saved update is skipped.",
+      "requires": [],
+      "script": "set -e\nprintf 'hi\\n' >f\nfmt='%n %b %c %C'\nrsync -a --out-format=\"$fmt\" f dest\nrsync -acn --out-format=\"$fmt\" f dry\nrsync -an --out-format=\"$fmt\" f dry\nrsync -a --only-write-batch=B --out-format=\"$fmt\" f second\nrsync -a --read-batch=B --out-format=\"$fmt\" second\nrsync -a --read-batch=B second",
+      "expected_status": 0,
+      "stdout": "f 46 16 f4d0497cf9394caab34d1a3ab2bece70\nf 0 0 f4d0497cf9394caab34d1a3ab2bece70\nf 0 0 00000000000000000000000000000000\nf 3 16 764efa883dda1e11db47671c4a3bbd9e\nf 43 0 764efa883dda1e11db47671c4a3bbd9e\n(Skipping batched update for \"second\")\n",
+      "stderr": "empty"
     }
   ]
 }

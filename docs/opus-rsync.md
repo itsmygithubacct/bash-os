@@ -12,6 +12,8 @@ only program it starts is the remote shell.
 | --- | --- |
 | `rsync-base.h` | names, statuses, options as data, small helpers |
 | `rsync-options.h` | the option table, `--help`, `--info`, the arguments for the server |
+| `rsync-batch.h` | saved transfers, replay options and the companion script |
+| `rsync-iconv.h` | filenames and link targets in each endpoint’s encoding |
 | `rsync-io.h` | buffered input and output, frames, messages, numbers on the wire |
 | `rsync-hash.h`, `xxh3-digest.h` | the rolling sum, MD4, MD5, SHA-1, XXH64, XXH3 and XXH128 |
 | `rsync-filter.h` | include and exclude rules, merge files, `-C` |
@@ -31,6 +33,16 @@ A local copy uses the same code: the client starts a server of its own over a
 pair of sockets. All of it runs in a child of the shell, unless the builtin is
 the only thing the shell process has to do.
 
+Batch files contain sender data without the message frames. The writer uses
+MD5 and, with `-z`, zlib. On replay the generator passes the indexes it needs
+to the receiver over a socket. The receiver consumes the saved data in order
+and skips files that are already up to date. The generated script accepts
+a replacement destination as its first argument.
+
+With `--iconv=LOCAL,REMOTE` each side converts between its filesystem encoding
+and UTF-8. Both use the file list in transmission order for indexes, since
+sorting the converted names can put them in a different order.
+
 ## What the other side may not do
 
 Names in a received list are refused if they are absolute, hold `..`, a zero
@@ -43,8 +55,7 @@ of each file is compared before the file takes its place.
 
 ## Not supported
 
-These end with a message: `--daemon`, `--iconv` (except `-` and `.`),
-`--write-batch`, `--only-write-batch`, `--read-batch`, `--fake-super`,
+The builtin reports an error for `--daemon`, `--fake-super`,
 `--copy-as`, `--write-devices`, `--copy-devices`, `--early-input` and
 protocols before 30. `--native`, `--rsync-protocol` and `--delete-confirm` of
 earlier versions are accepted and do nothing; `--delta` means
@@ -62,7 +73,8 @@ that is not noticed, by rsync 3.5.0 neither, and the only copy goes:
 ## Where it differs from rsync 3.5.0
 
 - The sum of the sizes on the wire (`File list size`, bytes sent and received)
-  can differ by some bytes.
+  can differ by some bytes. The timing of requests and acknowledgements
+  affects how many four-byte frame headers the transfer needs.
 - `--compare-dest` with `-H` works; the reference waits for ever when a group
   of links is only in the other folder.
 - A pull of names with `..` (`h:../a`) is accepted; the reference refuses its
@@ -82,8 +94,6 @@ that is not noticed, by rsync 3.5.0 neither, and the only copy goes:
 - `-vv` says why names are left out, and `--debug` has output for `del`,
   `deltasum`, `filter` and `flist`; the texts of `-vvv` and the memory
   numbers of `--info=stats3` are not shown.
-- In `--out-format`, `%b`, `%c` and `%C` count and sum the data of the file
-  only, not what goes over the wire with it.
 - A folder of the destination without the right to write is not opened for the
   copy a second time: the reference gives it its mode back after the first
   part of the list, so files that come later can fail there.
@@ -102,6 +112,8 @@ that is not noticed, by rsync 3.5.0 neither, and the only copy goes:
 
 - `tests/loadable-parity/regressions/rsync.json`: the builtin beside the
   reference, with a shell script as the remote shell.
+- `tests/rsync-batch.py` cross-reads saved transfers and checks name conversion
+  locally and over pipes for protocols 30 through 32.
 - `tests/rsync-pairs.py`: 40 sets of options, push and pull, with the reference
   as client, as server, and not at all.
 - `tests/opus-rsync-check.py`: shapes of the destination, repeated calls in one

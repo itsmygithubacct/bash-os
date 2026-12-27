@@ -107,7 +107,9 @@ static struct {
     const char *partial_dir, *backup_dir, *suffix, *temp_dir, *rsh, *rsync_path, *files_from;
     const char *out_format, *server_format, *log_file, *log_format, *password_file, *skip_compress;
     const char *compress_name, *checksum_name, *bind_address, *client_info, *sockopts, *early_input;
-    const char *chown, *iconv;
+    const char *chown, *iconv, *write_batch, *read_batch;
+    int only_batch;
+    rs_words batch_args;
     rs_words dests, remote_opts;
     rs_map *usermap, *groupmap;
     rs_chmod *chmod;

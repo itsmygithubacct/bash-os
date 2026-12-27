@@ -36,7 +36,7 @@ rs_groups_note (const rs_list *l)
     if (o.hard_links)
         for (int i = 0; i < l->n; i++)
             if (l->f[i]->flags & FF_HLINKED && !(l->f[i]->flags & FF_GONE))
-                rs_group_of (l->f[i]->group)->last = l->start + i;
+                rs_group_of (l->f[i]->group)->last = l->f[i]->index;
 }
 
 /* ----- messages from the receiver ----- */
@@ -918,7 +918,7 @@ rs_ask (rs_list *l, int32_t ndx, unsigned it, int type, const char *path, rs_fil
         name2 = s ? s + 1 : from;
         it |= IT_NAME;
     }
-    if (from && !o.dry_run && o.whole_file <= 0) {
+    if (from && (!o.dry_run || o.only_batch) && !o.read_batch && o.whole_file <= 0) {
         fd = open (from, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
         if (fd < 0)
             rs_fail (M_ERROR_XFER, "failed to open", from);
@@ -932,7 +932,12 @@ rs_ask (rs_list *l, int32_t ndx, unsigned it, int type, const char *path, rs_fil
     if (f->flags & FF_HLINKED)
         rs_group_of (f->group)->state = HL_BUSY;
     rs_itemize (type < 0x80 ? from : path, f, ndx, have || type < 0x80, have || type >= 0x80 ? st : fst, it | IT_TRANSFER | (o.checksum ? IT_CHANGE : 0), type, name2);
-    if (o.dry_run) {
+    if (o.read_batch) {
+        rs_add (&io.data, &ndx, sizeof ndx);
+        if (io.data.n >= RS_OUT_MAX)
+            rs_flush ();
+    }
+    if (o.dry_run && !o.only_batch) {
         if (f->flags & FF_HLINKED)
             rs_group_done (rs_group_of (f->group), path);
         if (fd >= 0)
@@ -1282,14 +1287,14 @@ rs_wait_for_piece (rs_list *l)
 static void
 rs_generate_files (void)
 {
-    if (RS_DEBUG (D_FLIST))
-        rs_msg (M_INFO, "delta-transmission %s\n", o.whole_file > 0 ? "disabled for local transfer or --whole-file" : "enabled");
     if (o.del == DEL_BEFORE && !o.list_only)
         rs_delete_all (rs_first);
+    if (RS_DEBUG (D_FLIST))
+        rs_msg (M_INFO, "delta-transmission %s\n", o.whole_file > 0 ? "disabled for local transfer or --whole-file" : "enabled");
     for (rs_list *l = rs_first; l; ) {
         /* the next piece tells more about hard links; and the last one that
            is here must not be finished */
-        while (rs_inc && !l->next && !rs_flist_eof && rs_known_ahead () < 1000)
+        while (rs_inc && !o.read_batch && !l->next && !rs_flist_eof && rs_known_ahead () < 1000)
             rs_wait_for_piece (l);
         rs_poll_messages ();
         if (rs_inc) {
@@ -1300,15 +1305,27 @@ rs_generate_files (void)
         }
         for (int i = 0; i < l->n; i++) {
             rs_file *f = l->f[i];
+            /* With the whole list or hard links, the first entry starts
+               the transfer. Otherwise start after the first directory. */
+            if (!i && rs_inc && o.hard_links && l->dir < 0 && !strcmp (f->name, "."))
+                rs_flush ();
             if (f->flags & FF_GONE || rs_own_piece (f) || (rs_inc && l->dir < 0 && !i && !strcmp (f->name, ".")))
                 continue;
-            rs_one (l, l->start + i, f);
+            rs_one (l, f->index, f);
+            if (!i && l->dir < 0 && (!rs_inc || o.hard_links))
+                rs_flush ();
             rs_keepalive ();
             if ((i & 15) == 0) {
                 rs_poll_messages ();
                 rs_pieces_done (l);
             }
         }
+        if (o.read_batch) {
+            int32_t end = -1 - (l->start + l->n);
+            rs_add (&io.data, &end, sizeof end);
+            rs_flush ();
+        } else if (rs_inc && !o.hard_links && l->dir < 0)
+            rs_flush ();
         while (rs_inc && !l->next && !rs_flist_eof)
             rs_wait_for_piece (l);
         rs_poll_messages ();
@@ -1336,6 +1353,14 @@ rs_generate_files (void)
             rs_generator_wait ();
         rs_links_work ();
     }
+    /* Late deletions happen after transfer totals have been collected.
+       Their messages and counts travel with the final acknowledgement. */
+    int late_delete = rs_local && (o.del == DEL_AFTER || o.del == DEL_DELAY);
+    if (late_delete) {
+        rs_wndx (NDX_DONE);
+        while (rs_receiver_done < 3)
+            rs_generator_wait ();
+    }
     if (o.del == DEL_AFTER && !o.list_only)
         rs_delete_all (rs_first ? rs_first : rs_last);
     for (int i = 0; i < rs_laters_n; i++) {
@@ -1346,13 +1371,14 @@ rs_generate_files (void)
     if (rs_del_skipped)
         rs_msg (M_WARNING, "Deletions stopped due to --max-delete limit (%d skipped)\n", rs_del_skipped);
     rs_touch_dirs ();
-    if (o.info[I_STATS] > 1 && (o.del || o.force || o.del_missing)) {
+    if ((o.info[I_STATS] || o.stats) && (o.del || o.force || o.del_missing)) {
         rs_wndx (NDX_DEL_STATS);
         rs_wvar ((uint32_t) rs_deleted.reg); rs_wvar ((uint32_t) rs_deleted.dir);
         rs_wvar ((uint32_t) rs_deleted.link); rs_wvar ((uint32_t) rs_deleted.dev);
         rs_wvar ((uint32_t) rs_deleted.special);
     }
-    rs_wndx (NDX_DONE);
+    if (!late_delete)
+        rs_wndx (NDX_DONE);
 }
 
 #endif

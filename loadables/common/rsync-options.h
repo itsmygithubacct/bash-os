@@ -61,8 +61,8 @@ rs_print_version (FILE *f)
            "Capabilities:\n"
            "    64-bit files, 64-bit inums, 64-bit timestamps, 64-bit long ints,\n"
            "    socketpairs, symlinks, symtimes, hardlinks, hardlink-specials,\n"
-           "    hardlink-symlinks, IPv6, atimes, no batchfiles, inplace, append, ACLs,\n"
-           "    xattrs, optional secluded-args, no iconv, prealloc, stop-at, no crtimes\n"
+           "    hardlink-symlinks, IPv6, atimes, batchfiles, inplace, append, ACLs,\n"
+           "    xattrs, optional secluded-args, iconv, prealloc, stop-at, no crtimes\n"
            "Checksum list:\n"
            "    xxh128 xxh3 xxh64 (xxhash) md5 md4 sha1 none\n"
            "Compress list:\n"
@@ -227,7 +227,11 @@ static const char rs_help[] =
 "--version, -V            show the version\n"
 "\n"
 "--no-OPTION turns off an option that another one brings with it, as in -a --no-g.\n"
-"Not supported: batch files, --iconv, --fake-super, --copy-as, --crtimes,\n"
+"--write-batch=FILE        save the transfer for replay\n"
+"--only-write-batch=FILE   save it without updating the destination\n"
+"--read-batch=FILE         apply a saved transfer\n"
+"--iconv=LOCAL,REMOTE      translate file names between encodings\n"
+"Not supported: --fake-super, --copy-as, --crtimes,\n"
 "--copy-devices, --write-devices, and running as a daemon.\n";
 
 /* ----- values ----- */
@@ -493,7 +497,7 @@ enum {
     X_INCLUDE_FROM, X_FILTER, X_F, X_DELETE, X_DEL_BEFORE, X_DEL_DURING, X_DEL_DELAY, X_DEL_AFTER,
     X_DEL_EXCLUDED, X_MAX_SIZE, X_MIN_SIZE, X_MAX_ALLOC, X_BLOCK, X_BWLIMIT, X_CHMOD, X_CHOWN, X_USERMAP,
     X_GROUPMAP, X_COMPARE, X_COPY, X_LINK, X_REMOTE, X_CC, X_ZC, X_NEW_Z, X_OLD_Z, X_SEED, X_STOP_AFTER,
-    X_STOP_AT, X_OUTBUF, X_ICONV, X_NOT, X_VERSION, X_HELP, X_SERVER, X_SENDER, X_E, X_APPEND_VERIFY,
+    X_STOP_AT, X_OUTBUF, X_ICONV, X_WRITE, X_ONLY, X_READ, X_NOT, X_VERSION, X_HELP, X_SERVER, X_SENDER, X_E, X_APPEND_VERIFY,
     X_INC, X_H, X_ACLS, X_OLD_D, X_MSGS2STDERR, X_DAEMON, X_XATTRS, X_STATS, X_PROGRESS, X_IGNORED,
     X_IGNORED_ARG, X_PARTIAL_DIR, X_CRTIMES, X_PRESERVE, X_DELAY, X_DELTA, X_MUNGE
 };
@@ -556,8 +560,8 @@ static const rs_option rs_options[] = {
     TEXT ("log-file", 0, log_file), TEXT ("log-file-format", 0, log_format), TEXT ("password-file", 0, password_file),
     SP ("early-input", 0, X_NOT, 0, 1), ON1 ("list-only", 0, list_only), SP ("bwlimit", 0, X_BWLIMIT, 1, 1),
     SP ("stop-after", 0, X_STOP_AFTER, 0, 1), SP ("time-limit", 0, X_STOP_AFTER, 0, 1), SP ("stop-at", 0, X_STOP_AT, 0, 1),
-    ON ("fsync", 0, fsync), SP ("write-batch", 0, X_NOT, 0, 1), SP ("only-write-batch", 0, X_NOT, 0, 1),
-    SP ("read-batch", 0, X_NOT, 0, 1), NUM ("protocol", 0, protocol, 0), SP ("iconv", 0, X_ICONV, 1, 1),
+    ON ("fsync", 0, fsync), SP ("write-batch", 0, X_WRITE, 0, 1), SP ("only-write-batch", 0, X_ONLY, 0, 1),
+    SP ("read-batch", 0, X_READ, 0, 1), NUM ("protocol", 0, protocol, 0), SP ("iconv", 0, X_ICONV, 1, 1),
     SP ("checksum-seed", 0, X_SEED, 0, 1), { "ipv4", '4', A_ON, 0, 4, &o.ipv, 0 }, { "ipv6", '6', A_ON, 0, 6, &o.ipv, 0 },
     SP ("version", 'V', X_VERSION, 0, 0), SP ("help", 0, X_HELP, 0, 0), SP ("info", 0, X_INFO, 0, 1), SP ("debug", 0, X_DEBUG, 0, 1),
     SP ("stderr", 0, X_STDERR, 0, 1), SP ("msgs2stderr", 0, X_MSGS2STDERR, 1, 0), { "motd", 0, A_ON, 2, 0, &o.no_motd, 0 },
@@ -812,6 +816,11 @@ rs_option_special (const rs_option *opt, const char *name, const char *v, int no
             }
             setvbuf (stdout, NULL, o.outbuf, BUFSIZ);
             break;
+        case X_WRITE: case X_ONLY:
+            o.write_batch = v;
+            o.only_batch = opt->what == X_ONLY;
+            break;
+        case X_READ: o.read_batch = v; break;
         case X_ICONV:
             o.iconv = no ? NULL : v;
             break;
@@ -921,11 +930,22 @@ rs_parse (char **argv, int argc, rs_words *args)
                     rs_usage_error ("%s: missing argument", w);
                 v = argv[++i];
             }
+            /* A null entry marks where the replay option belongs. Filter
+               rules are expanded separately so the script is self-contained. */
+            if (opt->what == X_WRITE || opt->what == X_ONLY)
+                rs_word (&o.batch_args, NULL);
+            else if ((opt->what < X_EXCLUDE || opt->what > X_FILTER) && strcmp (opt->name, "files-from")) {
+                rs_word (&o.batch_args, w);
+                if (takes && !eq)
+                    rs_word (&o.batch_args, argv[i]);
+            }
             char *shown = rs_fmt ("--%s%s", no ? "no-" : "", opt->name);
             rs_option_do (opt, shown, v, no);
             free (shown);
             continue;
         }
+        int start = i;
+        char *shorts = rs_dup (w), *out = shorts + 1;
         for (char *p = w + 1; *p; p++) {
             const rs_option *opt = NULL;
             for (size_t k = 0; k < RS_OPTIONS && !opt; k++)
@@ -935,6 +955,8 @@ rs_parse (char **argv, int argc, rs_words *args)
             if (!opt)
                 rs_usage_error ("-%c: unknown option", *p);
             if (!opt->arg) {
+                if (*p != 'F')
+                    *out++ = *p;
                 rs_option_do (opt, shown, NULL, 0);
                 continue;
             }
@@ -946,6 +968,11 @@ rs_parse (char **argv, int argc, rs_words *args)
                     rs_usage_error ("-%c: missing argument", *p);
                 v = argv[++i];
             }
+            if (*p != 'f') {
+                strcpy (out, p);
+                out += strlen (p);
+            } else
+                start = i;
             if (*p == 'e' && o.server)
                 o.client_info = v;
             else {
@@ -955,6 +982,11 @@ rs_parse (char **argv, int argc, rs_words *args)
             }
             break;
         }
+        *out = 0;
+        if (out > shorts + 1)
+            rs_word (&o.batch_args, shorts);
+        if (i != start)
+            rs_word (&o.batch_args, argv[i]);
     }
 }
 
@@ -1029,8 +1061,22 @@ rs_settle (void)
         rs_msg (M_ERROR, "(see the rsync manpage for an explanation)\n");
         rs_exit (RX_PROTOCOL, "compat.c(625)");
     }
-    if (o.iconv && strcmp (o.iconv, "-") && strcmp (o.iconv, "."))
-        rs_unsupported ("--iconv");
+    if (o.iconv && !strcmp (o.iconv, "-"))
+        o.iconv = NULL;
+    if (o.read_batch && o.write_batch)
+        rs_usage_error ("--write-batch and --read-batch can not be used together");
+    if (o.read_batch && o.files_from)
+        rs_usage_error ("--read-batch cannot be used with --files-from");
+    if (o.server && o.only_batch && !o.sender) {
+        o.write_batch = NULL;           /* only the client opens the file */
+        o.remove_source = 0;
+    }
+    if (o.server && (o.read_batch || o.write_batch))
+        rs_usage_error ("batch options are client options");
+    if (o.dry_run) {
+        o.write_batch = NULL;
+        o.only_batch = 0;
+    }
     if (rs_del_conflict)
         rs_usage_error ("You may not combine multiple --delete-WHEN options.");
     if (rs_del_given && !o.del) {
@@ -1121,6 +1167,10 @@ rs_settle (void)
     if (o.compress && o.compress_kind == ZC_AUTO && o.compress_level != INT_MIN && o.compress_level == 0)
         o.compress = 0;
     rs_checksum_choice ();
+    if (o.write_batch && ((o.sum_file != CS_AUTO && o.sum_file != CS_MD5)
+        || (o.sum_flist != CS_AUTO && o.sum_flist != CS_MD5)
+        || (o.compress && o.compress_kind != ZC_AUTO && o.compress_kind != ZC_ZLIB)))
+        rs_unsupported ("the selected checksum or compression for batch files");
     if (o.super < 0)
         o.super = rs_am_root;
     if (o.links < 0) o.links = 0;
@@ -1155,6 +1205,7 @@ static void
 rs_defaults (void)
 {
     memset (&o, 0, sizeof o);
+    o.iconv = getenv ("RSYNC_ICONV");
     o.relative = o.dirs = -1;
     o.implied_dirs = 1;
     o.super = -1;
@@ -1218,7 +1269,7 @@ rs_server_args (rs_words *w)
     L (o.quiet, "q");
     L (o.backup, "b");
     L (o.update, "u");
-    L (o.dry_run, "n");
+    L (o.dry_run && !o.only_batch, "n");
     L (o.links, "l");
     L (o.prune && send, "m");
     L (o.omit_dir_times && send && !(o.backup && !o.backup_dir), "O");
@@ -1257,6 +1308,10 @@ rs_server_args (rs_words *w)
 #undef L
     rs_word (w, b.d);
 #define A(cond, ...) do { if (cond) rs_word (w, rs_fmt (__VA_ARGS__)); } while (0)
+    if (o.iconv) {
+        const char *comma = strchr (o.iconv, ',');
+        A (1, "--iconv=%s", comma ? comma + 1 : o.iconv);
+    }
     if (send) {
         /* what the server has to tell this side about each file */
         const char *i = o.out_format ? strstr (o.out_format, "%i") : NULL;
@@ -1264,6 +1319,7 @@ rs_server_args (rs_words *w)
         A (i && !(o.itemize > 1 || strstr (o.out_format, "%i%I")), "--log-format=%%i");
         A (!i && o.out_format && !(o.verbose && !strcmp (o.out_format, "%n%L")), "--log-format=X");
     }
+    A (o.only_batch && send, "--only-write-batch=X");
     A (o.block_size, "-B%d", o.block_size);
     A (o.timeout, "--timeout=%d", o.timeout);
     A (o.bwlimit, "--bwlimit=%lld", (long long) ((o.bwlimit + 512) / 1024));
