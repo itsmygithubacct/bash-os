@@ -95,6 +95,17 @@
       "timeout": 15,
       "script": "set +e +o pipefail\nexport LC_ALL=C HOME=$PWD\nssh-keygen -q -t ed25519 -N '' -C one -f k; cat k > was; ln k other\n( trap '' XFSZ; ulimit -f 0; ssh-keygen -p -P '' -N secret -f k; echo \"[$?]\"; ssh-keygen -q -t ed25519 -N '' -f new; echo \"[$?]\" ) 2>&1 | while IFS= read -r l; do case $l in \\[*) echo \"$l\" ;; esac; done\ncmp k was && echo kept; [ -e new ] || echo 'no new file'\nssh-keygen -q -p -P '' -N secret -f k > /dev/null; echo \"[$?]\"; cmp k other && echo 'same file'\nssh-keygen -q -p -P secret -N '' -f k > /dev/null; ssh-keygen -y -f k > pub; ssh-keygen -l -f k.pub > a; ssh-keygen -l -f pub > b; cmp a b && echo 'same key'\nread -r type code rest < k.pub; echo \"$type ${code:0:60}\" > cut.pub; ssh-keygen -l -f cut.pub > /dev/null 2>&1; echo \"[$?]\"\n",
       "stdout": "[1]\n[1]\nkept\nno new file\n[0]\nsame file\nsame key\n[255]\n"
+    },
+    {
+      "id": "hashed-hosts-and-capital-letters",
+      "kind": "parity",
+      "purpose": "A hashed line has the host in small letters, and a search takes the name as it is given.",
+      "requires": [
+        "ssh-keygen"
+      ],
+      "script": "set +e\nk='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIP7ApyCRDUL4aSZ5cE4YpeCbMfAUMfr4pXyOWPSS2lT4'\nfor n in Example.ORG example.org; do\n  echo \"$n $k\" > plain; echo \"$n $k\" > hashed; ssh-keygen -H -f hashed > /dev/null 2>&1; echo \"$n $?\"\n  for q in Example.ORG example.org EXAMPLE.org; do for f in plain hashed; do\n    ssh-keygen -F $q -f $f > out; echo \"$q $f $? $(wc -l < out)\"\n  done; done\n  ssh-keygen -R Example.ORG -f hashed > /dev/null 2>&1; echo \"$? $(wc -l < hashed)\"\n  ssh-keygen -R example.org -f hashed > /dev/null 2>&1; echo \"$? $(wc -l < hashed)\"\ndone",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

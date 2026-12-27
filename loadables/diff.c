@@ -71,7 +71,7 @@
 #include <wchar.h>
 
 #include "loadables.h"
-#include "utility-signal.h"
+#include "child-wait.h"
 #include "shim-prog-name.h"
 #include "bl-output.h"
 #include "bos-gnu-help.h"
@@ -1813,7 +1813,8 @@ static int
 bd_paginate (FILE *page, const char *header)
 {
     if (fseek (page, 0, SEEK_SET) < 0 || fflush (stdout) == EOF) return -1;
-    pid_t child = fork ();
+    bos_child_wait guard;
+    pid_t child = bos_child_fork (&guard);
     if (child < 0) return -1;
     if (!child) {
         if (dup2 (fileno (page), STDIN_FILENO) < 0) _exit (2);
@@ -1821,9 +1822,7 @@ bd_paginate (FILE *page, const char *header)
         perror ("diff: /bin/pr");
         _exit (2);
     }
-    int status;
-    while (bos_waitpid (child, &status, 0) < 0) if (errno != EINTR) return -1;
-    return WIFEXITED (status) && WEXITSTATUS (status) == 0 ? 0 : -1;
+    return bos_child_status (&guard, child) == 0 ? 0 : -1;
 }
 
 /* Whether some differences between the lines are not to count. */

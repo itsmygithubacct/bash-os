@@ -89,7 +89,10 @@
 #include "loadables.h"
 #include "hex.h"
 #include "_bashcrypto_aead.h"
-#include "_mbedtls_hmac.h"
+#ifndef MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
+#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS 1      /* mbedtls_md_hmac */
+#endif
+#include "_mbedtls_md.h"
 #include "byte-order.h"
 
 #define BNTP_PORT 123
@@ -859,89 +862,94 @@ bntp_one_nts (const char *server, int port_override, int timeout_ms,
               struct bntp_result *out);
 
 /* Send one SNTP request and parse the response. */
-static int
-bntp_one (const char *server, int port, int timeout_ms, struct bntp_result *out)
-{
-  if (strncmp (server, "nts:", 4) == 0)
-    return bntp_one_nts (server + 4, port, timeout_ms, out);
+struct bntp_peer { int fd; struct sockaddr_storage addr; socklen_t addrlen; int connected; };
 
-  memset (out, 0, sizeof *out);
-  struct addrinfo hints, *ai = NULL, *p;
+/* A socket for asking HOST; its address goes to OUT. NTS takes only an address
+   that it can connect to, a plain query leaves the error to the sending. */
+static int
+bntp_open_peer (const char *host, int port, int nts, struct bntp_peer *peer, struct bntp_result *out)
+{
+  struct addrinfo hints, *ai = NULL;
   memset (&hints, 0, sizeof hints);
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_DGRAM;
   char portbuf[16];
   snprintf (portbuf, sizeof portbuf, "%d", port);
-  int rc = getaddrinfo (server, portbuf, &hints, &ai);
+  int rc = getaddrinfo (host, portbuf, &hints, &ai);
   if (rc != 0)
     {
-      builtin_error ("query: getaddrinfo %s: %s", server, gai_strerror (rc));
+      builtin_error ("query: getaddrinfo %s: %s", host, gai_strerror (rc));
       return -1;
     }
-
-  int fd = -1;
-  struct sockaddr_storage dst;
-  socklen_t dstlen = 0;
-  int connected = 0;
-  for (p = ai; p; p = p->ai_next)
+  peer->fd = -1;
+  peer->connected = 0;
+  for (struct addrinfo *p = ai; p && peer->fd < 0; p = p->ai_next)
     {
-      if ((size_t) p->ai_addrlen > sizeof dst) continue;
-      fd = socket (p->ai_family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-      if (fd < 0) continue;
-      if (bntp_bind_client_port (fd, p->ai_family) < 0)
+      if ((size_t) p->ai_addrlen > sizeof peer->addr) continue;
+      peer->fd = socket (p->ai_family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+      if (peer->fd < 0) continue;
+      if (bntp_bind_client_port (peer->fd, p->ai_family) < 0)
         {
           builtin_error ("query: bind client port %u: %s",
                          (unsigned) bntp_env_port ("BASHNTP_CLIENT_PORT", 0),
                          strerror (errno));
-          close (fd);
-          fd = -1;
+          close (peer->fd);
+          peer->fd = -1;
           continue;
         }
-      memcpy (&dst, p->ai_addr, (size_t) p->ai_addrlen);
-      dstlen = (socklen_t) p->ai_addrlen;
+      memcpy (&peer->addr, p->ai_addr, (size_t) p->ai_addrlen);
+      peer->addrlen = (socklen_t) p->ai_addrlen;
       do
-        rc = connect (fd, (struct sockaddr *) &dst, dstlen);
+        rc = connect (peer->fd, (struct sockaddr *) &peer->addr, peer->addrlen);
       while (rc < 0 && errno == EINTR);
-      if (rc == 0) connected = 1;
-      break;
-    }
-  if (fd < 0)
-    {
-      builtin_error ("query: no usable address for %s", server);
-      freeaddrinfo (ai);
-      return -1;
+      peer->connected = rc == 0;
+      if (rc != 0 && nts)
+        {
+          close (peer->fd);
+          peer->fd = -1;
+        }
     }
   freeaddrinfo (ai);
-
-  if (getnameinfo ((struct sockaddr *) &dst, dstlen, out->server, sizeof out->server,
+  if (peer->fd < 0)
+    {
+      builtin_error ("query: no usable %saddress for %s", nts ? "NTS NTP " : "", host);
+      return -1;
+    }
+  if (getnameinfo ((struct sockaddr *) &peer->addr, peer->addrlen, out->server, sizeof out->server,
                    NULL, 0, NI_NUMERICHOST) != 0)
-    snprintf (out->server, sizeof out->server, "%s", server);
+    snprintf (out->server, sizeof out->server, "%s", host);
+  return 0;
+}
 
-  /* Build the request: LI=0, VN=4, mode=3 (client) = 0x23. */
-  struct bntp_pkt pkt;
-  memset (&pkt, 0, sizeof pkt);
-  pkt.li_vn_mode = 0x23;
-  pkt.stratum = 0;
-  pkt.poll = 10;
-  pkt.precision = -20;
-
-  struct timespec t1, t4;
-  clock_gettime (CLOCK_REALTIME, &t1);
-  ts_to_ntp (&t1, &pkt.xmit_ts_sec, &pkt.xmit_ts_frac);
+/* The question of a client, LI=0, VN=4, mode=3, asked at *T1. */
+static void
+bntp_question (struct bntp_pkt *pkt, struct timespec *t1)
+{
+  memset (pkt, 0, sizeof *pkt);
+  pkt->li_vn_mode = 0x23;
+  pkt->stratum = 0;
+  pkt->poll = 10;
+  pkt->precision = -20;
+  clock_gettime (CLOCK_REALTIME, t1);
+  ts_to_ntp (t1, &pkt->xmit_ts_sec, &pkt->xmit_ts_frac);
   unsigned rnd;
   bntp_random_bits (&rnd);
-  pkt.xmit_ts_frac = htonl (ntohl (pkt.xmit_ts_frac) ^ (rnd & 0x0000ffffU));
+  pkt->xmit_ts_frac = htonl (ntohl (pkt->xmit_ts_frac) ^ (rnd & 0x0000ffffU));
+}
 
-  ssize_t sn;
+/* Send the LEN bytes of REQ, close the socket after the answer, which goes to
+   the SIZE bytes of RESP, or after TIMEOUT_MS. Its length and *T4, or -1. */
+static ssize_t
+bntp_ask (struct bntp_peer *peer, const void *req, size_t len, int timeout_ms,
+          void *resp, size_t size, struct timespec *t4, const struct bntp_result *out)
+{
+  int fd = peer->fd;
+  ssize_t n;
   do
-    {
-      if (connected)
-        sn = send (fd, &pkt, BNTP_PKT_LEN, 0);
-      else
-        sn = sendto (fd, &pkt, BNTP_PKT_LEN, 0, (struct sockaddr *) &dst, dstlen);
-    }
-  while (sn < 0 && errno == EINTR);
-  if (sn < 0)
+    n = peer->connected ? send (fd, req, len, 0)
+        : sendto (fd, req, len, 0, (struct sockaddr *) &peer->addr, peer->addrlen);
+  while (n < 0 && errno == EINTR);
+  if (n < 0)
     {
       builtin_error ("query: send %s: %s", out->server, strerror (errno));
       close (fd);
@@ -967,12 +975,10 @@ bntp_one (const char *server, int port, int timeout_ms, struct bntp_result *out)
       return -1;
     }
 
-  struct bntp_pkt resp;
-  ssize_t n;
   do
-    n = recv (fd, &resp, sizeof resp, 0);
+    n = recv (fd, resp, size, 0);
   while (n < 0 && errno == EINTR);
-  clock_gettime (CLOCK_REALTIME, &t4);
+  clock_gettime (CLOCK_REALTIME, t4);
   close (fd);
   if (n < 0)
     {
@@ -984,9 +990,16 @@ bntp_one (const char *server, int port, int timeout_ms, struct bntp_result *out)
       builtin_error ("query: short response from %s (%zd bytes)", out->server, n);
       return -1;
     }
+  return n;
+}
 
-  unsigned mode = resp.li_vn_mode & 0x07;
-  unsigned li = (resp.li_vn_mode >> 6) & 0x03;
+/* What the answer RESP to PKT says, asked at T1 and come at T4. */
+static int
+bntp_judge (const struct bntp_pkt *resp, const struct bntp_pkt *pkt, const struct timespec *t1,
+            const struct timespec *t4, struct bntp_result *out)
+{
+  unsigned mode = resp->li_vn_mode & 0x07;
+  unsigned li = (resp->li_vn_mode >> 6) & 0x03;
   if (mode != 4)
     {
       builtin_error ("query: bad mode %u from %s", mode, out->server);
@@ -998,7 +1011,7 @@ bntp_one (const char *server, int port, int timeout_ms, struct bntp_result *out)
       return -1;
     }
   bntp_warn_leap (li, out->server);
-  if (resp.stratum == 0)
+  if (resp->stratum == 0)
     {
       /* RFC 5905 §7.4: stratum 0 is the canonical Kiss-o'-Death (KoD)
          signal; the reference identifier carries a 4-byte ASCII code
@@ -1010,7 +1023,7 @@ bntp_one (const char *server, int port, int timeout_ms, struct bntp_result *out)
          same field. The unified pre-2026-05-18 arm collapsed this
          into the same "stratum N (unusable)" message used for the
          stratum>=16 unsynced ceiling, hiding the distinction. */
-      const unsigned char *r = (const unsigned char *) &resp.ref_id;
+      const unsigned char *r = (const unsigned char *) &resp->ref_id;
       char code[5] = { (char) r[0], (char) r[1], (char) r[2], (char) r[3], 0 };
       int printable = 1;
       for (int i = 0; i < 4; i++)
@@ -1027,31 +1040,31 @@ bntp_one (const char *server, int port, int timeout_ms, struct bntp_result *out)
                        out->server, r[0], r[1], r[2], r[3]);
       return -1;
     }
-  if (resp.stratum >= 16)
+  if (resp->stratum >= 16)
     {
-      builtin_error ("query: server %s stratum %u (unusable)", out->server, resp.stratum);
+      builtin_error ("query: server %s stratum %u (unusable)", out->server, resp->stratum);
       return -1;
     }
 
-  if (resp.orig_ts_sec != pkt.xmit_ts_sec ||
-      resp.orig_ts_frac != pkt.xmit_ts_frac)
+  if (resp->orig_ts_sec != pkt->xmit_ts_sec ||
+      resp->orig_ts_frac != pkt->xmit_ts_frac)
     {
       builtin_error ("query: %s: originate timestamp mismatch", out->server);
       return -1;
     }
 
   /* Reject missing server timestamps (RFC 5905 §8). */
-  if ((resp.recv_ts_sec == 0 && resp.recv_ts_frac == 0) ||
-      (resp.xmit_ts_sec == 0 && resp.xmit_ts_frac == 0))
+  if ((resp->recv_ts_sec == 0 && resp->recv_ts_frac == 0) ||
+      (resp->xmit_ts_sec == 0 && resp->xmit_ts_frac == 0))
     {
       builtin_error ("query: %s: missing server timestamps", out->server);
       return -1;
     }
 
-  double T1 = ts_to_unix (&t1);
-  double T4 = ts_to_unix (&t4);
-  double T2 = ntp_to_unix (resp.recv_ts_sec, resp.recv_ts_frac);
-  double T3 = ntp_to_unix (resp.xmit_ts_sec, resp.xmit_ts_frac);
+  double T1 = ts_to_unix (t1);
+  double T4 = ts_to_unix (t4);
+  double T2 = ntp_to_unix (resp->recv_ts_sec, resp->recv_ts_frac);
+  double T3 = ntp_to_unix (resp->xmit_ts_sec, resp->xmit_ts_frac);
 
   out->offset = ((T2 - T1) + (T3 - T4)) / 2.0;
   out->delay = (T4 - T1) - (T3 - T2);
@@ -1063,8 +1076,26 @@ bntp_one (const char *server, int port, int timeout_ms, struct bntp_result *out)
       return -1;
     }
 
-  out->stratum = resp.stratum;
+  out->stratum = resp->stratum;
   return 0;
+}
+
+static int
+bntp_one (const char *server, int port, int timeout_ms, struct bntp_result *out)
+{
+  if (strncmp (server, "nts:", 4) == 0)
+    return bntp_one_nts (server + 4, port, timeout_ms, out);
+
+  struct bntp_peer peer;
+  struct bntp_pkt pkt, resp;
+  struct timespec t1, t4;
+  memset (out, 0, sizeof *out);
+  if (bntp_open_peer (server, port, 0, &peer, out) < 0)
+    return -1;
+  bntp_question (&pkt, &t1);
+  if (bntp_ask (&peer, &pkt, BNTP_PKT_LEN, timeout_ms, &resp, sizeof resp, &t4, out) < 0)
+    return -1;
+  return bntp_judge (&resp, &pkt, &t1, &t4, out);
 }
 
 static int
@@ -1082,69 +1113,12 @@ bntp_one_nts_with_state (const char *server, int port_override, int timeout_ms,
     }
 
   int ntp_port = (port_override == BNTP_PORT) ? st->ntp_port : port_override;
-  struct addrinfo hints, *ai = NULL, *p;
-  memset (&hints, 0, sizeof hints);
-  hints.ai_family = AF_UNSPEC;
-  hints.ai_socktype = SOCK_DGRAM;
-  char portbuf[16];
-  snprintf (portbuf, sizeof portbuf, "%d", ntp_port);
-  int rc = getaddrinfo (st->ntp_host, portbuf, &hints, &ai);
-  if (rc != 0)
-    {
-      builtin_error ("query: getaddrinfo %s: %s", st->ntp_host, gai_strerror (rc));
-      return -1;
-    }
-
-  int fd = -1;
-  struct sockaddr_storage dst;
-  socklen_t dstlen = 0;
-  for (p = ai; p; p = p->ai_next)
-    {
-      if ((size_t) p->ai_addrlen > sizeof dst) continue;
-      fd = socket (p->ai_family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-      if (fd < 0) continue;
-      if (bntp_bind_client_port (fd, p->ai_family) < 0)
-        {
-          builtin_error ("query: bind client port %u: %s",
-                         (unsigned) bntp_env_port ("BASHNTP_CLIENT_PORT", 0),
-                         strerror (errno));
-          close (fd);
-          fd = -1;
-          continue;
-        }
-      memcpy (&dst, p->ai_addr, (size_t) p->ai_addrlen);
-      dstlen = (socklen_t) p->ai_addrlen;
-      do
-        rc = connect (fd, (struct sockaddr *) &dst, dstlen);
-      while (rc < 0 && errno == EINTR);
-      if (rc == 0) break;
-      close (fd);
-      fd = -1;
-    }
-  freeaddrinfo (ai);
-  if (fd < 0)
-    {
-      builtin_error ("query: no usable NTS NTP address for %s", st->ntp_host);
-      return -1;
-    }
-
-  if (getnameinfo ((struct sockaddr *) &dst, dstlen, out->server, sizeof out->server,
-                   NULL, 0, NI_NUMERICHOST) != 0)
-    snprintf (out->server, sizeof out->server, "%s", st->ntp_host);
-
-  struct bntp_pkt pkt;
-  memset (&pkt, 0, sizeof pkt);
-  pkt.li_vn_mode = 0x23;
-  pkt.stratum = 0;
-  pkt.poll = 10;
-  pkt.precision = -20;
-
+  struct bntp_peer peer;
+  struct bntp_pkt pkt, resp;
   struct timespec t1, t4;
-  clock_gettime (CLOCK_REALTIME, &t1);
-  ts_to_ntp (&t1, &pkt.xmit_ts_sec, &pkt.xmit_ts_frac);
-  unsigned rnd;
-  bntp_random_bits (&rnd);
-  pkt.xmit_ts_frac = htonl (ntohl (pkt.xmit_ts_frac) ^ (rnd & 0x0000ffffU));
+  if (bntp_open_peer (st->ntp_host, ntp_port, 1, &peer, out) < 0)
+    return -1;
+  bntp_question (&pkt, &t1);
 
   unsigned char uid[32];
   bntp_random_bytes (uid, sizeof uid);
@@ -1153,7 +1127,7 @@ bntp_one_nts_with_state (const char *server, int port_override, int timeout_ms,
   if (bntp_nts_cookie_pop (st, &cookie, &cookie_len) < 0)
     {
       builtin_error ("query: nts-ke returned no NTP cookie");
-      close (fd);
+      close (peer.fd);
       return -1;
     }
   unsigned char *req = NULL;
@@ -1164,61 +1138,18 @@ bntp_one_nts_with_state (const char *server, int port_override, int timeout_ms,
       builtin_error ("query: failed to build NTS request");
       bntp_wipe (cookie, cookie_len);
       free (cookie);
-      close (fd);
+      close (peer.fd);
       return -1;
     }
   bntp_wipe (cookie, cookie_len);
   free (cookie);
 
-  ssize_t sn;
-  do
-    sn = send (fd, req, req_len, 0);
-  while (sn < 0 && errno == EINTR);
+  unsigned char respbuf[BNTP_NTS_MAX_PACKET];
+  ssize_t n = bntp_ask (&peer, req, req_len, timeout_ms, respbuf, sizeof respbuf, &t4, out);
   bntp_wipe (req, req_len);
   free (req);
-  if (sn < 0)
-    {
-      builtin_error ("query: send %s: %s", out->server, strerror (errno));
-      close (fd);
-      return -1;
-    }
-
-  struct timeval tv = { .tv_sec = timeout_ms / 1000, .tv_usec = (timeout_ms % 1000) * 1000 };
-  fd_set rfds;
-  int sr;
-  do
-    {
-      FD_ZERO (&rfds); FD_SET (fd, &rfds);
-      sr = select (fd + 1, &rfds, NULL, NULL, &tv);
-    }
-  while (sr < 0 && errno == EINTR);
-  if (sr <= 0)
-    {
-      if (sr < 0)
-        builtin_error ("query: select %s: %s", out->server, strerror (errno));
-      else
-        builtin_error ("query: timeout waiting for %s", out->server);
-      close (fd);
-      return -1;
-    }
-
-  unsigned char respbuf[BNTP_NTS_MAX_PACKET];
-  ssize_t n;
-  do
-    n = recv (fd, respbuf, sizeof respbuf, 0);
-  while (n < 0 && errno == EINTR);
-  clock_gettime (CLOCK_REALTIME, &t4);
-  close (fd);
   if (n < 0)
-    {
-      builtin_error ("query: recv %s: %s", out->server, strerror (errno));
-      return -1;
-    }
-  if (n < (ssize_t) BNTP_PKT_LEN)
-    {
-      builtin_error ("query: short response from %s (%zd bytes)", out->server, n);
-      return -1;
-    }
+    return -1;
   if (bntp_nts_verify_response (respbuf, (size_t) n, st->s2c, uid, st) < 0)
     {
       builtin_error ("query: %s: NTS authenticator verification failed", out->server);
@@ -1226,72 +1157,8 @@ bntp_one_nts_with_state (const char *server, int port_override, int timeout_ms,
       return -1;
     }
 
-  struct bntp_pkt resp;
   memcpy (&resp, respbuf, BNTP_PKT_LEN);
-
-  unsigned mode = resp.li_vn_mode & 0x07;
-  unsigned li = (resp.li_vn_mode >> 6) & 0x03;
-  if (mode != 4)
-    {
-      builtin_error ("query: bad mode %u from %s", mode, out->server);
-      return -1;
-    }
-  if (li == 3)
-    {
-      builtin_error ("query: server %s reports alarm (LI=3, unsynced)", out->server);
-      return -1;
-    }
-  bntp_warn_leap (li, out->server);
-  if (resp.stratum == 0)
-    {
-      const unsigned char *r = (const unsigned char *) &resp.ref_id;
-      char code[5] = { (char) r[0], (char) r[1], (char) r[2], (char) r[3], 0 };
-      int printable = 1;
-      for (int i = 0; i < 4; i++)
-        if (code[i] < 0x20 || code[i] > 0x7e) { printable = 0; break; }
-      if (printable)
-        {
-          snprintf (out->kod, sizeof out->kod, "%s", code);
-          builtin_error ("query: server %s stratum 0 (Kiss-o'-Death code '%s', RFC 5905 §7.4)",
-                         out->server, code);
-          if (strcmp (code, "RATE") == 0) return BNTP_KOD_RATE;
-        }
-      else
-        builtin_error ("query: server %s stratum 0 (Kiss-o'-Death, non-printable refid 0x%02x%02x%02x%02x)",
-                       out->server, r[0], r[1], r[2], r[3]);
-      return -1;
-    }
-  if (resp.stratum >= 16)
-    {
-      builtin_error ("query: server %s stratum %u (unusable)", out->server, resp.stratum);
-      return -1;
-    }
-  if (resp.orig_ts_sec != pkt.xmit_ts_sec ||
-      resp.orig_ts_frac != pkt.xmit_ts_frac)
-    {
-      builtin_error ("query: %s: originate timestamp mismatch", out->server);
-      return -1;
-    }
-  if ((resp.recv_ts_sec == 0 && resp.recv_ts_frac == 0) ||
-      (resp.xmit_ts_sec == 0 && resp.xmit_ts_frac == 0))
-    {
-      builtin_error ("query: %s: missing server timestamps", out->server);
-      return -1;
-    }
-
-  double T1 = ts_to_unix (&t1);
-  double T4 = ts_to_unix (&t4);
-  double T2 = ntp_to_unix (resp.recv_ts_sec, resp.recv_ts_frac);
-  double T3 = ntp_to_unix (resp.xmit_ts_sec, resp.xmit_ts_frac);
-  out->offset = ((T2 - T1) + (T3 - T4)) / 2.0;
-  out->delay = (T4 - T1) - (T3 - T2);
-  if (out->delay < 0.0)
-    {
-      builtin_error ("query: %s: negative delay (%.0f ms)", out->server, out->delay * 1000.0);
-      return -1;
-    }
-  out->stratum = resp.stratum;
-  return 0;
+  return bntp_judge (&resp, &pkt, &t1, &t4, out);
 }
 
 static int
@@ -2697,8 +2564,8 @@ bntp_reply_with_mac (const struct bntp_keyring *ring,
   if (!key)
     return BNTP_PKT_LEN;
   bos_put_be32 (out + BNTP_PKT_LEN, keyid);
-  if (mbedtls_hmac_sha256 (key->key, key->key_len, out, BNTP_PKT_LEN,
-                           out + BNTP_PKT_LEN + 4) != 0)
+  if (mbedtls_md_hmac (mbedtls_md_info_from_type (MBEDTLS_MD_SHA256), key->key, key->key_len,
+                       out, BNTP_PKT_LEN, out + BNTP_PKT_LEN + 4) != 0)
     return BNTP_PKT_LEN;
   return BNTP_PKT_LEN + 4 + BNTP_MAC_SHA256_LEN;
 }

@@ -10,6 +10,7 @@
 #include <signal.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <unistd.h>
 #include "utility-signal.h"
 
 typedef struct {
@@ -22,6 +23,12 @@ BOS_SHARED int bos_child_wait_begin (bos_child_wait *state);
 BOS_SHARED void bos_child_wait_child (const bos_child_wait *state);
 
 BOS_SHARED void bos_child_wait_end (const bos_child_wait *state);
+
+/* fork with the guard on in the parent; -1 when there is no process. */
+BOS_SHARED pid_t bos_child_fork (bos_child_wait *state);
+
+/* Wait for it and take the guard off: its status as the shell gives it, or -1. */
+BOS_SHARED int bos_child_status (const bos_child_wait *state, pid_t pid);
 
 /* This process was forked for one tool. */
 extern int bashos_util_child;
@@ -43,6 +50,9 @@ BOS_STATE volatile sig_atomic_t bos_quit_noted;
 BOS_SHARED void bos_note_quit (int signal);
 
 BOS_SHARED pid_t bos_wait_program (pid_t pid, int *status);
+
+/* The program PID has ended with STATUS: the shell learns of a signal. */
+BOS_SHARED void bos_program_ended (pid_t pid, int status);
 
 #ifdef BOS_BODIES
 BOS_SHARED int
@@ -82,6 +92,37 @@ bos_child_wait_end (const bos_child_wait *state)
     errno = saved;
 }
 
+BOS_SHARED pid_t
+bos_child_fork (bos_child_wait *state)
+{
+    if (bos_child_wait_begin (state) < 0)
+        return -1;
+    pid_t pid = fork ();
+    if (pid == 0)
+        bos_child_wait_child (state);
+    else if (pid < 0) {
+        int error = errno;
+        bos_child_wait_end (state);
+        errno = error;
+    }
+    return pid;
+}
+
+BOS_SHARED int
+bos_child_status (const bos_child_wait *state, pid_t pid)
+{
+    int status = 0;
+    pid_t got;
+    while ((got = bos_waitpid (pid, &status, 0)) < 0 && errno == EINTR)
+        ;
+    int error = errno;
+    bos_child_wait_end (state);
+    errno = error;
+    if (got < 0)
+        return -1;
+    return WIFSIGNALED (status) ? 128 + WTERMSIG (status) : WEXITSTATUS (status);
+}
+
 BOS_SHARED void
 bos_note_interrupt (int signal)
 {
@@ -100,6 +141,15 @@ bos_note_quit (int signal)
    the program, which may go on after it. Only when it ended the program, or
    when a trap waits for it, does the shell get the signal that it got itself;
    a SIGINT for the program alone does not count. Returns PID, or -1. */
+BOS_SHARED void
+bos_program_ended (pid_t pid, int status)
+{
+    if (WIFSIGNALED (status) && &bashos_utility_ended && &bashos_utility_pid) {
+        bashos_utility_ended = WTERMSIG (status);
+        bashos_utility_pid = pid;
+    }
+}
+
 BOS_SHARED pid_t
 bos_wait_program (pid_t pid, int *status)
 {
@@ -132,10 +182,8 @@ bos_wait_program (pid_t pid, int *status)
     if (bos_interrupted && got > 0
         && ((WIFSIGNALED (*status) && WTERMSIG (*status) == SIGINT) || signal_is_trapped (SIGINT)))
         raise (SIGINT);
-    if (got > 0 && WIFSIGNALED (*status) && &bashos_utility_ended && &bashos_utility_pid) {
-        bashos_utility_ended = WTERMSIG (*status);
-        bashos_utility_pid = got;
-    }
+    if (got > 0)
+        bos_program_ended (got, *status);
     errno = error;
     return got;
 }

@@ -100,6 +100,7 @@
 #include "login-lock-state.h"
 #include "loadables.h"
 #include "hex.h"
+#include "child-wait.h"
 /* Stage 23 v1: shared priv-drop primitives. The setgroups/setresgid/
    setresuid sequence + getresuid verify lives in bc_privdrop_to_user
    so login and ns and cred all run the same body. */
@@ -1670,7 +1671,8 @@ bl_lookup_user_nss (const char *user, bl_user *out)
   int pipefd[2];
   if (pipe (pipefd) < 0)
     return -1;
-  pid_t pid = fork ();
+  bos_child_wait guard;
+  pid_t pid = bos_child_fork (&guard);
   if (pid < 0)
     {
       close (pipefd[0]);
@@ -1704,12 +1706,7 @@ bl_lookup_user_nss (const char *user, bl_user *out)
         break;
     }
   close (pipefd[0]);
-  int status = 0;
-  while (waitpid (pid, &status, 0) < 0)
-    if (errno != EINTR)
-      return -1;
-  if (!WIFEXITED (status) || WEXITSTATUS (status) != 0 || used == 0 ||
-      used >= sizeof buf - 1)
+  if (bos_child_status (&guard, pid) != 0 || used == 0 || used >= sizeof buf - 1)
     return -1;
   buf[used] = '\0';
   if (strchr (buf, '\n') && strchr (strchr (buf, '\n') + 1, '\n'))

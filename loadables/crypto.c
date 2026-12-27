@@ -134,18 +134,11 @@
    FIPS 180-4 implementation extracted from upstream — proves the
    "one verb at a time" migration path past the 19.A version-bridge. */
 #include "_mbedtls_sha256.h"
-/* Stage 19.B primitive #2: HMAC-SHA256 (FIPS 198-1) wrapping the
-   mbedtls SHA-256 primitives. Self-contained; bypasses upstream's
-   md.c dispatch layer (which adds 200+ LoC of generic-hash glue we
-   don't need until further hashes are migrated). */
-#include "_mbedtls_hmac.h"
+#include "_mbedtls_md.h"
 #include "_mbedtls_sha512.h"
-#include "_mbedtls_hmac_sha512.h"
 #include "_mbedtls_sha3.h"
 #include "_mbedtls_sha1.h"
-#include "_mbedtls_hmac_sha1.h"
 #include "_mbedtls_md5.h"
-#include "_mbedtls_hmac_md5.h"
 #include "_mbedtls_chacha20.h"
 #include "_mbedtls_poly1305.h"
 #include "_mbedtls_chachapoly.h"
@@ -153,10 +146,6 @@
 #include "_mbedtls_asn1.h"
 #include "_mbedtls_x509_crt_min.h"
 #include "_mbedtls_x509_chain.h"
-#include "_mbedtls_tls13_keys.h"
-/* Stage 19.B primitive #4: HKDF-SHA256 (RFC 5869), layered on the
-   staged mbedTLS HMAC-SHA256 helper. */
-#include "_mbedtls_hkdf.h"
 /* Stage 19.B primitive #5: ECDSA-P256 via mbedTLS p256-m. */
 #include "_mbedtls_ecdsa_p256.h"
 /* Stage 19.F: generic ECDSA verify path for DNSSEC P-384/SHA-384. */
@@ -1103,64 +1092,90 @@ bc_x25519_keygen (WORD_LIST *args)
 
 
 
-/* Generic HKDF/PBKDF2 on the mbedTLS-backed hash/HMAC helpers. */
-typedef struct {
-  const char *name;
-  size_t out_size;
-  size_t block_size;
-  int (*hmac)(const unsigned char *, size_t, const unsigned char *, size_t, unsigned char *);
-} bc_mbed_hash_entry;
+/* HKDF and PBKDF2 for the hash NAME, one of bc_digests, or NULL. */
+static const mbedtls_md_info_t *bc_find_hash (const char *name);
 
-static const bc_mbed_hash_entry bc_mbed_hashes[] = {
-  { "sha256", 32,  64, mbedtls_hmac_sha256 },
-  { "sha384", 48, 128, mbedtls_hmac_sha384 },
-  { "sha512", 64, 128, mbedtls_hmac_sha512 },
-  { "sha1",   20,  64, mbedtls_hmac_sha1   },
-  { "md5",    16,  64, mbedtls_hmac_md5    },
-  { NULL, 0, 0, NULL }
-};
-
-static const bc_mbed_hash_entry *
-bc_find_mbed_hash (const char *name)
-{
-  for (const bc_mbed_hash_entry *e = bc_mbed_hashes; e->name; e++)
-    if (strcmp (e->name, name) == 0) return e;
-  return NULL;
-}
-
+/* RFC 5869: OUT_LEN bytes for IKM. Without SALT it is a hash's length of zeros. */
 static int
-bc_hkdf_mbed (const bc_mbed_hash_entry *he,
-              const unsigned char *salt, size_t salt_len,
-              const unsigned char *ikm, size_t ikm_len,
-              const unsigned char *info, size_t info_len,
-              unsigned char *out, size_t out_len)
+bc_hkdf (const mbedtls_md_info_t *hash,
+         const unsigned char *salt, size_t salt_len,
+         const unsigned char *ikm, size_t ikm_len,
+         const unsigned char *info, size_t info_len,
+         unsigned char *out, size_t out_len)
 {
-  if (out_len == 0 || out_len > 255 * he->out_size) return -1;
-  unsigned char zero_salt[128];
-  if (!salt || salt_len == 0)
-    { memset (zero_salt, 0, he->out_size); salt = zero_salt; salt_len = he->out_size; }
-  unsigned char prk[64];
-  if (he->hmac (salt, salt_len, ikm, ikm_len, prk) != 0) return -1;
-  unsigned char t[64];
-  size_t tlen = 0, pos = 0;
-  unsigned int ctr = 1;
-  while (pos < out_len)
+  unsigned char prk[MBEDTLS_MD_MAX_SIZE], t[MBEDTLS_MD_MAX_SIZE], ctr = 1;
+  size_t size = mbedtls_md_get_size (hash), tlen = 0;
+  if (out_len == 0 || out_len > 255 * size) return -1;
+  mbedtls_md_context_t ctx;
+  mbedtls_md_init (&ctx);
+  int bad = mbedtls_md_hmac (hash, salt_len ? salt : (const unsigned char *) "", salt_len, ikm, ikm_len, prk)
+            || mbedtls_md_setup (&ctx, hash, 0) || mbedtls_md_hmac_setup (&ctx, hash)
+            || mbedtls_md_hmac_starts (&ctx, prk, size);
+  for (size_t pos = 0; !bad && pos < out_len; pos += tlen, ctr++)
     {
-      unsigned char msg[64 + 256 + 1];
-      if (tlen + info_len + 1 > sizeof msg) { crypto_wipe (msg, sizeof msg); return -1; }
-      memcpy (msg, t, tlen);
-      if (info_len) memcpy (msg + tlen, info, info_len);
-      msg[tlen + info_len] = (unsigned char) ctr++;
-      if (he->hmac (prk, he->out_size, msg, tlen + info_len + 1, t) != 0) { crypto_wipe (msg, sizeof msg); return -1; }
-      tlen = he->out_size;
-      size_t take = out_len - pos < tlen ? out_len - pos : tlen;
-      memcpy (out + pos, t, take);
-      pos += take;
-      crypto_wipe (msg, sizeof msg);
+      bad = mbedtls_md_hmac_update (&ctx, t, tlen) || (info_len && mbedtls_md_hmac_update (&ctx, info, info_len))
+            || mbedtls_md_hmac_update (&ctx, &ctr, 1) || mbedtls_md_hmac_finish (&ctx, t)
+            || mbedtls_md_hmac_reset (&ctx);
+      tlen = size;
+      if (!bad)
+        memcpy (out + pos, t, out_len - pos < size ? out_len - pos : size);
     }
+  mbedtls_md_free (&ctx);
   crypto_wipe (prk, sizeof prk);
   crypto_wipe (t, sizeof t);
-  return 0;
+  return bad ? -1 : 0;
+}
+
+/* RFC 8018. What HMAC does with the key is the same in every round and is
+   done once, for both of its halves. */
+static int
+bc_pbkdf2 (const mbedtls_md_info_t *hash, const unsigned char *pw, size_t pw_len,
+           const unsigned char *salt, size_t salt_len, int rounds, unsigned char *out, size_t out_len)
+{
+  unsigned char key[128] = { 0 }, pad[128], u[MBEDTLS_MD_MAX_SIZE], t[MBEDTLS_MD_MAX_SIZE], number[4];
+  size_t size = mbedtls_md_get_size (hash), block = size > 32 ? 128 : 64;
+  mbedtls_md_context_t half[2], c;
+  mbedtls_md_init (&c);
+  int bad = mbedtls_md_setup (&c, hash, 0);
+  if (pw_len <= block)
+    memcpy (key, pw, pw_len);
+  else
+    bad = bad || mbedtls_md (hash, pw, pw_len, key);
+  for (int i = 0; i < 2; i++)
+    {
+      for (size_t k = 0; k < block; k++)
+        pad[k] = key[k] ^ (i ? 0x5c : 0x36);
+      mbedtls_md_init (&half[i]);
+      bad = bad || mbedtls_md_setup (&half[i], hash, 0) || mbedtls_md_starts (&half[i])
+            || mbedtls_md_update (&half[i], pad, block);
+    }
+  for (uint32_t n = 1; !bad && out_len; n++)
+    {
+      bos_put_be32 (number, n);
+      memset (t, 0, sizeof t);
+      for (int r = 0; !bad && r < rounds; r++)
+        {
+          bad = mbedtls_md_clone (&c, &half[0])
+                || (r ? mbedtls_md_update (&c, u, size)
+                    : mbedtls_md_update (&c, salt, salt_len) || mbedtls_md_update (&c, number, 4))
+                || mbedtls_md_finish (&c, u) || mbedtls_md_clone (&c, &half[1])
+                || mbedtls_md_update (&c, u, size) || mbedtls_md_finish (&c, u);
+          for (size_t k = 0; k < size; k++)
+            t[k] ^= u[k];
+        }
+      size_t take = out_len < size ? out_len : size;
+      memcpy (out, t, take);
+      out += take;
+      out_len -= take;
+    }
+  mbedtls_md_free (&half[0]);
+  mbedtls_md_free (&half[1]);
+  mbedtls_md_free (&c);
+  crypto_wipe (key, sizeof key);
+  crypto_wipe (pad, sizeof pad);
+  crypto_wipe (u, sizeof u);
+  crypto_wipe (t, sizeof t);
+  return bad ? -1 : 0;
 }
 
 static int
@@ -1182,16 +1197,16 @@ bc_hkdf_cmd (WORD_LIST *args)
       else { builtin_error ("unexpected arg: %s", w); return EX_USAGE; }
     }
   if (!ikm_hex) { builtin_error ("hkdf needs -k IKM_HEX"); return EX_USAGE; }
-  const bc_mbed_hash_entry *he = bc_find_mbed_hash (hash_name);
-  if (!he) { builtin_error ("unknown hash: %s", hash_name); return EX_USAGE; }
+  const mbedtls_md_info_t *hash = bc_find_hash (hash_name);
+  if (!hash) { builtin_error ("unknown hash: %s", hash_name); return EX_USAGE; }
   unsigned char salt[256], ikm[256], info[256];
   int slen = salt_hex ? bc_unhex (salt_hex, salt, sizeof salt) : 0;
   int ilen = bc_unhex (ikm_hex, ikm, sizeof ikm);
   int finlen = info_hex ? bc_unhex (info_hex, info, sizeof info) : 0;
   if (slen < 0 || ilen < 0 || finlen < 0) { builtin_error ("bad hex"); return EX_USAGE; }
-  if (out_len == 0 || out_len > 1024 || out_len > 255 * he->out_size) { builtin_error ("LEN out of range"); return EX_USAGE; }
+  if (out_len == 0 || out_len > 1024 || out_len > 255 * (size_t) mbedtls_md_get_size (hash)) { builtin_error ("LEN out of range"); return EX_USAGE; }
   unsigned char out[1024];
-  if (bc_hkdf_mbed (he, salt, (size_t) slen, ikm, (size_t) ilen, info, (size_t) finlen, out, out_len) != 0)
+  if (bc_hkdf (hash, salt, (size_t) slen, ikm, (size_t) ilen, info, (size_t) finlen, out, out_len) != 0)
     { crypto_wipe (out, sizeof out); builtin_error ("hkdf derive failed"); return EXECUTION_FAILURE; }
   int hkdf_rc = bc_emit (out, out_len, hex_out) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
   crypto_wipe (out, sizeof out);
@@ -1223,40 +1238,14 @@ bc_pbkdf2_cmd (WORD_LIST *args)
   if (!password || !salt_hex || iter <= 0 || out_len == 0)
     { builtin_error ("pbkdf2 needs -p PW -s SALT -i ITER -L LEN"); return EX_USAGE; }
   if (out_len > 1024 || iter > 10000000) { builtin_error ("pbkdf2 parameters out of range"); return EX_USAGE; }
-  const bc_mbed_hash_entry *he = bc_find_mbed_hash (hash_name);
-  if (!he) { builtin_error ("unknown hash: %s", hash_name); return EX_USAGE; }
+  const mbedtls_md_info_t *hash = bc_find_hash (hash_name);
+  if (!hash) { builtin_error ("unknown hash: %s", hash_name); return EX_USAGE; }
   unsigned char salt[256];
   int slen = bc_unhex (salt_hex, salt, sizeof salt);
   if (slen < 0) { builtin_error ("bad hex in -s SALT"); return EX_USAGE; }
   unsigned char out[1024];
-  size_t produced = 0;
-  uint32_t block = 1;
-  while (produced < out_len)
-    {
-      unsigned char U[64], T[64], msg[260];
-      if ((size_t) slen + 4 > sizeof msg) return EX_USAGE;
-      memcpy (msg, salt, (size_t) slen);
-      msg[slen + 0] = (unsigned char) (block >> 24);
-      msg[slen + 1] = (unsigned char) (block >> 16);
-      msg[slen + 2] = (unsigned char) (block >> 8);
-      msg[slen + 3] = (unsigned char) block;
-      if (he->hmac ((const unsigned char *) password, strlen (password), msg, (size_t) slen + 4, U) != 0)
-        { crypto_wipe (out, sizeof out); crypto_wipe (U, sizeof U); crypto_wipe (T, sizeof T); crypto_wipe (msg, sizeof msg); return EXECUTION_FAILURE; }
-      memcpy (T, U, he->out_size);
-      for (int j = 1; j < iter; j++)
-        {
-          if (he->hmac ((const unsigned char *) password, strlen (password), U, he->out_size, U) != 0)
-            { crypto_wipe (out, sizeof out); crypto_wipe (U, sizeof U); crypto_wipe (T, sizeof T); crypto_wipe (msg, sizeof msg); return EXECUTION_FAILURE; }
-          for (size_t k = 0; k < he->out_size; k++) T[k] ^= U[k];
-        }
-      size_t take = out_len - produced < he->out_size ? out_len - produced : he->out_size;
-      memcpy (out + produced, T, take);
-      produced += take;
-      block++;
-      crypto_wipe (U, sizeof U);
-      crypto_wipe (T, sizeof T);
-      crypto_wipe (msg, sizeof msg);
-    }
+  if (bc_pbkdf2 (hash, (const unsigned char *) password, strlen (password), salt, (size_t) slen, iter, out, out_len) != 0)
+    { crypto_wipe (out, sizeof out); return EXECUTION_FAILURE; }
   int pbkdf2_rc = bc_emit (out, out_len, hex_out) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
   crypto_wipe (out, sizeof out);
   return pbkdf2_rc;
@@ -1809,9 +1798,8 @@ bc_secret_hkdf_cmd (WORD_LIST *args)
 
   unsigned char *out = malloc (out_len);
   if (!out) { builtin_error ("secret-hkdf: malloc"); return EXECUTION_FAILURE; }
-  const bc_mbed_hash_entry *he = bc_find_mbed_hash ("sha256");
-  if (!he || bc_hkdf_mbed (he, salt, (size_t) salt_len, s->bytes, s->len,
-                           info, (size_t) info_len, out, out_len) != 0)
+  if (bc_hkdf (mbedtls_md_info_from_type (MBEDTLS_MD_SHA256), salt, (size_t) salt_len,
+               s->bytes, s->len, info, (size_t) info_len, out, out_len) != 0)
     { crypto_wipe (out, out_len); free (out); builtin_error ("secret-hkdf: derive failed"); return EXECUTION_FAILURE; }
 
   char new_handle[32];
@@ -4231,529 +4219,114 @@ bc_mbedtls_version_cmd (WORD_LIST *args)
   return EXECUTION_SUCCESS;
 }
 
-/* `crypto sha256-mbedtls [-x] [FILE]` — Stage 19.B SHA-256 via
-   the mbedtls API. Reads FILE (or stdin if absent), writes 32 raw
-   bytes (or 64 hex chars with -x) to stdout. Proves the "one verb at
-   a time" migration path: same user-facing semantics as `crypto
-   sha256` but routes through the mbedtls API surface staged in
-   _mbedtls/sha256.{c,h}. Stage 19.D consolidates this by switching
-   the bare verb to this implementation. */
-static int
-bc_sha256_mbedtls_cmd (WORD_LIST *args)
+/* ---- Digests and HMACs ---------------------------------------------- */
+
+/* `crypto NAME [-x] [FILE]' and `crypto hmac-NAME -k KEY_HEX [-x] [FILE]':
+   the digest of FILE or standard input, as bytes or with -x as text. The key
+   is in hexadecimal, as a shell variable cannot hold every byte. NAME-mbedtls
+   is an older word for NAME; the messages have it still. */
+static const struct bc_digest { const char *name; mbedtls_md_type_t type; int has_hmac; } bc_digests[] = {
+  { "sha256", MBEDTLS_MD_SHA256, 1 }, { "sha384", MBEDTLS_MD_SHA384, 0 }, { "sha512", MBEDTLS_MD_SHA512, 1 },
+  { "sha1", MBEDTLS_MD_SHA1, 1 }, { "md5", MBEDTLS_MD_MD5, 1 },
+  { "blake2b", MBEDTLS_MD_NONE, 0 }     /* monocypher's */
+};
+
+static const struct bc_digest *
+bc_find_digest (const char *cmd, int *hmac)
 {
-    int hex_mode = 0;
-    const char *path = NULL;
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if      (!strcmp (w, "-x")) hex_mode = 1;
-        else if (!path)             path = w;
-        else { builtin_error ("sha256-mbedtls: unexpected arg: %s", w); return EX_USAGE; }
+  *hmac = !strncmp (cmd, "hmac-", 5);
+  if (*hmac)
+    cmd += 5;
+  for (size_t i = 0; i < sizeof bc_digests / sizeof *bc_digests; i++)
+    {
+      const struct bc_digest *d = &bc_digests[i];
+      size_t n = strlen (d->name);
+      if (!strncmp (cmd, d->name, n) && (!*hmac || d->has_hmac)
+          && (!cmd[n] || (d->type != MBEDTLS_MD_NONE && !strcmp (cmd + n, "-mbedtls"))))
+        return d;
     }
-    int fd = 0;  /* stdin */
-    if (path) {
-        fd = open (path, O_RDONLY);
-        if (fd < 0) { builtin_error ("sha256-mbedtls: open %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
-    }
-    mbedtls_sha256_context ctx;
-    mbedtls_sha256_init (&ctx);
-    if (mbedtls_sha256_starts (&ctx, 0) != 0) {
-        builtin_error ("sha256-mbedtls: starts failed");
-        if (path) close (fd); mbedtls_sha256_free (&ctx);
-        return EXECUTION_FAILURE;
-    }
-    unsigned char buf[8192];
-    ssize_t n;
-    while ((n = read (fd, buf, sizeof buf)) > 0) {
-        if (mbedtls_sha256_update (&ctx, buf, (size_t) n) != 0) {
-            builtin_error ("sha256-mbedtls: update failed");
-            if (path) close (fd); mbedtls_sha256_free (&ctx);
-            return EXECUTION_FAILURE;
-        }
-    }
-    if (path) close (fd);
-    if (n < 0) {
-        builtin_error ("sha256-mbedtls: read: %s", strerror (errno));
-        mbedtls_sha256_free (&ctx);
-        return EXECUTION_FAILURE;
-    }
-    unsigned char digest[32];
-    int rc = mbedtls_sha256_finish (&ctx, digest);
-    mbedtls_sha256_free (&ctx);
-    if (rc != 0) { builtin_error ("sha256-mbedtls: finish failed"); return EXECUTION_FAILURE; }
-    return bc_emit (digest, 32, hex_mode) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
+  return NULL;
 }
 
-/* `crypto hmac-sha256-mbedtls -k KEY_HEX [-x] [FILE]` — Stage 19.B
-   HMAC-SHA256 via the mbedtls primitive. Reads FILE (or stdin); KEY
-   is hex-encoded on the CLI so it survives bash variables without
-
-   `crypto hmac-sha256`). Output: 32 raw bytes (or 64 hex with -x). */
-static int
-bc_hmac_sha256_mbedtls_cmd (WORD_LIST *args)
+static const mbedtls_md_info_t *
+bc_find_hash (const char *name)
 {
-    int hex_mode = 0;
-    const char *key_hex = NULL;
-    const char *path    = NULL;
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if      (!strcmp (w, "-x"))             hex_mode = 1;
-        else if (!strcmp (w, "-k") && p->next)  { p = p->next; key_hex = p->word->word; }
-        else if (!path)                          path = w;
-        else { builtin_error ("hmac-sha256-mbedtls: unexpected arg: %s", w); return EX_USAGE; }
-    }
-    if (!key_hex) { builtin_error ("hmac-sha256-mbedtls: -k KEY_HEX required"); return EX_USAGE; }
-
-    size_t kxlen = strlen (key_hex);
-    if (kxlen & 1) { builtin_error ("hmac-sha256-mbedtls: KEY_HEX length must be even"); return EX_USAGE; }
-    size_t keylen = kxlen / 2;
-    unsigned char key_stack[256];
-    unsigned char *key = key_stack;
-    unsigned char *key_heap = NULL;
-    if (keylen > sizeof key_stack) {
-        key_heap = malloc (keylen);
-        if (!key_heap) { builtin_error ("hmac-sha256-mbedtls: oom"); return EXECUTION_FAILURE; }
-        key = key_heap;
-    }
-    if (bc_unhex (key_hex, key, keylen) != (int) keylen) {
-        builtin_error ("hmac-sha256-mbedtls: bad hex in KEY");
-        free (key_heap);
-        return EX_USAGE;
-    }
-
-    int fd = 0;
-    if (path) {
-        fd = open (path, O_RDONLY);
-        if (fd < 0) {
-            builtin_error ("hmac-sha256-mbedtls: open %s: %s", path, strerror (errno));
-            free (key_heap);
-            return EXECUTION_FAILURE;
-        }
-    }
-
-    mbedtls_hmac_sha256_context ctx;
-    mbedtls_hmac_sha256_init (&ctx);
-    int rc = mbedtls_hmac_sha256_starts (&ctx, key, keylen);
-    if (rc != 0) {
-        builtin_error ("hmac-sha256-mbedtls: starts failed");
-        if (path) close (fd);
-        mbedtls_hmac_sha256_free (&ctx); free (key_heap);
-        return EXECUTION_FAILURE;
-    }
-
-    unsigned char buf[8192];
-    ssize_t n;
-    while ((n = read (fd, buf, sizeof buf)) > 0) {
-        if (mbedtls_hmac_sha256_update (&ctx, buf, (size_t) n) != 0) {
-            builtin_error ("hmac-sha256-mbedtls: update failed");
-            if (path) close (fd);
-            mbedtls_hmac_sha256_free (&ctx); free (key_heap);
-            return EXECUTION_FAILURE;
-        }
-    }
-    if (path) close (fd);
-    if (n < 0) {
-        builtin_error ("hmac-sha256-mbedtls: read: %s", strerror (errno));
-        mbedtls_hmac_sha256_free (&ctx); free (key_heap);
-        return EXECUTION_FAILURE;
-    }
-
-    unsigned char tag[32];
-    rc = mbedtls_hmac_sha256_finish (&ctx, tag);
-    mbedtls_hmac_sha256_free (&ctx);
-    free (key_heap);
-    if (rc != 0) { builtin_error ("hmac-sha256-mbedtls: finish failed"); return EXECUTION_FAILURE; }
-
-    return bc_emit (tag, 32, hex_mode) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
-}
-
-/* ---- SHA-512 / HMAC-SHA512 (mbedTLS) -------------------------------- */
-
-static int
-bc_sha384_mbedtls_cmd (WORD_LIST *args)
-{
-    int hex_mode = 0;
-    const char *path = NULL;
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if      (!strcmp (w, "-x")) hex_mode = 1;
-        else if (!path)             path = w;
-        else { builtin_error ("sha384-mbedtls: unexpected arg: %s", w); return EX_USAGE; }
-    }
-    int fd = 0;
-    if (path) {
-        fd = open (path, O_RDONLY);
-        if (fd < 0) { builtin_error ("sha384-mbedtls: open %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
-    }
-    mbedtls_sha512_context ctx;
-    mbedtls_sha512_init (&ctx);
-    if (mbedtls_sha512_starts (&ctx, 1) != 0) {
-        builtin_error ("sha384-mbedtls: starts failed");
-        if (path) close (fd); mbedtls_sha512_free (&ctx);
-        return EXECUTION_FAILURE;
-    }
-    unsigned char buf[8192];
-    ssize_t n;
-    while ((n = read (fd, buf, sizeof buf)) > 0) {
-        if (mbedtls_sha512_update (&ctx, buf, (size_t) n) != 0) {
-            builtin_error ("sha384-mbedtls: update failed");
-            if (path) close (fd); mbedtls_sha512_free (&ctx);
-            return EXECUTION_FAILURE;
-        }
-    }
-    if (path) close (fd);
-    if (n < 0) {
-        builtin_error ("sha384-mbedtls: read: %s", strerror (errno));
-        mbedtls_sha512_free (&ctx);
-        return EXECUTION_FAILURE;
-    }
-    unsigned char digest[64];
-    int rc = mbedtls_sha512_finish (&ctx, digest);
-    mbedtls_sha512_free (&ctx);
-    if (rc != 0) { builtin_error ("sha384-mbedtls: finish failed"); return EXECUTION_FAILURE; }
-
-    return bc_emit (digest, 48, hex_mode) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
+  for (size_t i = 0; i < sizeof bc_digests / sizeof *bc_digests; i++)
+    if (bc_digests[i].type != MBEDTLS_MD_NONE && !strcmp (bc_digests[i].name, name))
+      return mbedtls_md_info_from_type (bc_digests[i].type);
+  return NULL;
 }
 
 static int
-bc_sha512_mbedtls_cmd (WORD_LIST *args)
+bc_digest_cmd (const struct bc_digest *d, int hmac, WORD_LIST *args)
 {
-    int hex_mode = 0;
-    const char *path = NULL;
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if      (!strcmp (w, "-x")) hex_mode = 1;
-        else if (!path)             path = w;
-        else { builtin_error ("sha512-mbedtls: unexpected arg: %s", w); return EX_USAGE; }
-    }
-    int fd = 0;
-    if (path) {
-        fd = open (path, O_RDONLY);
-        if (fd < 0) { builtin_error ("sha512-mbedtls: open %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
-    }
-    mbedtls_sha512_context ctx;
-    mbedtls_sha512_init (&ctx);
-    if (mbedtls_sha512_starts (&ctx, 0) != 0) {
-        builtin_error ("sha512-mbedtls: starts failed");
-        if (path) close (fd); mbedtls_sha512_free (&ctx);
-        return EXECUTION_FAILURE;
-    }
-    unsigned char buf[8192];
-    ssize_t n;
-    while ((n = read (fd, buf, sizeof buf)) > 0) {
-        if (mbedtls_sha512_update (&ctx, buf, (size_t) n) != 0) {
-            builtin_error ("sha512-mbedtls: update failed");
-            if (path) close (fd); mbedtls_sha512_free (&ctx);
-            return EXECUTION_FAILURE;
-        }
-    }
-    if (path) close (fd);
-    if (n < 0) {
-        builtin_error ("sha512-mbedtls: read: %s", strerror (errno));
-        mbedtls_sha512_free (&ctx);
-        return EXECUTION_FAILURE;
-    }
-    unsigned char digest[64];
-    int rc = mbedtls_sha512_finish (&ctx, digest);
-    mbedtls_sha512_free (&ctx);
-    if (rc != 0) { builtin_error ("sha512-mbedtls: finish failed"); return EXECUTION_FAILURE; }
+  int blake = d->type == MBEDTLS_MD_NONE, hex_mode = 0, fd = -1, rc = EXECUTION_FAILURE;
+  const char *key_hex = NULL, *path = NULL;
+  char name[32];
+  unsigned char *key = NULL, buf[8192], digest[64];
+  size_t keylen = 0, size = sizeof digest;
+  ssize_t n;
+  crypto_blake2b_ctx blake_ctx;
+  mbedtls_md_context_t ctx;
 
-    return bc_emit (digest, 64, hex_mode) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
-}
+  snprintf (name, sizeof name, "%s%s%s", hmac ? "hmac-" : "", d->name, blake ? "" : "-mbedtls");
+  for (WORD_LIST *p = args; p; p = p->next)
+    {
+      const char *w = p->word->word;
+      if (!strcmp (w, "-x")) hex_mode = 1;
+      else if (hmac && !strcmp (w, "-k") && p->next) { p = p->next; key_hex = p->word->word; }
+      else if (!path) path = w;
+      else { builtin_error ("%s: unexpected arg: %s", name, w); return EX_USAGE; }
+    }
+  if (hmac)
+    {
+      if (!key_hex) { builtin_error ("%s: -k KEY_HEX required", name); return EX_USAGE; }
+      keylen = strlen (key_hex);
+      if (keylen & 1) { builtin_error ("%s: KEY_HEX length must be even", name); return EX_USAGE; }
+      keylen /= 2;
+      key = malloc (keylen + 1);
+      if (!key) { builtin_error ("%s: oom", name); return EXECUTION_FAILURE; }
+    }
+  mbedtls_md_init (&ctx);
+  if (hmac && bc_unhex (key_hex, key, keylen) != (int) keylen)
+    {
+      builtin_error ("%s: bad hex in KEY", name);
+      rc = EX_USAGE;
+      goto done;
+    }
+  fd = path ? open (path, O_RDONLY) : STDIN_FILENO;
+  if (fd < 0)
+    { builtin_error ("%s: open %s: %s", name, path, strerror (errno)); goto done; }
 
-static int
-bc_hmac_sha512_mbedtls_cmd (WORD_LIST *args)
-{
-    int hex_mode = 0;
-    const char *key_hex = NULL;
-    const char *path    = NULL;
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if      (!strcmp (w, "-x"))             hex_mode = 1;
-        else if (!strcmp (w, "-k") && p->next)  { p = p->next; key_hex = p->word->word; }
-        else if (!path)                          path = w;
-        else { builtin_error ("hmac-sha512-mbedtls: unexpected arg: %s", w); return EX_USAGE; }
+  if (blake)
+    crypto_blake2b_init (&blake_ctx, size);
+  else
+    {
+      const mbedtls_md_info_t *info = mbedtls_md_info_from_type (d->type);
+      size = mbedtls_md_get_size (info);
+      if (mbedtls_md_setup (&ctx, info, 0)
+          || (hmac ? mbedtls_md_hmac_setup (&ctx, info) || mbedtls_md_hmac_starts (&ctx, key, keylen)
+              : mbedtls_md_starts (&ctx)))
+        { builtin_error ("%s: starts failed", name); goto done; }
     }
-    if (!key_hex) { builtin_error ("hmac-sha512-mbedtls: -k KEY_HEX required"); return EX_USAGE; }
-
-    size_t kxlen = strlen (key_hex);
-    if (kxlen & 1) { builtin_error ("hmac-sha512-mbedtls: KEY_HEX length must be even"); return EX_USAGE; }
-    size_t keylen = kxlen / 2;
-    unsigned char key_stack[256];
-    unsigned char *key = key_stack;
-    unsigned char *key_heap = NULL;
-    if (keylen > sizeof key_stack) {
-        key_heap = malloc (keylen);
-        if (!key_heap) { builtin_error ("hmac-sha512-mbedtls: oom"); return EXECUTION_FAILURE; }
-        key = key_heap;
-    }
-    if (bc_unhex (key_hex, key, keylen) != (int) keylen) {
-        builtin_error ("hmac-sha512-mbedtls: bad hex in KEY");
-        free (key_heap);
-        return EX_USAGE;
-    }
-
-    int fd = 0;
-    if (path) {
-        fd = open (path, O_RDONLY);
-        if (fd < 0) {
-            builtin_error ("hmac-sha512-mbedtls: open %s: %s", path, strerror (errno));
-            free (key_heap);
-            return EXECUTION_FAILURE;
-        }
-    }
-
-    mbedtls_hmac_sha512_context ctx;
-    mbedtls_hmac_sha512_init (&ctx);
-    int rc = mbedtls_hmac_sha512_starts (&ctx, key, keylen);
-    if (rc != 0) {
-        builtin_error ("hmac-sha512-mbedtls: starts failed");
-        if (path) close (fd);
-        mbedtls_hmac_sha512_free (&ctx); free (key_heap);
-        return EXECUTION_FAILURE;
-    }
-
-    unsigned char buf[8192];
-    ssize_t n;
-    while ((n = read (fd, buf, sizeof buf)) > 0) {
-        if (mbedtls_hmac_sha512_update (&ctx, buf, (size_t) n) != 0) {
-            builtin_error ("hmac-sha512-mbedtls: update failed");
-            if (path) close (fd);
-            mbedtls_hmac_sha512_free (&ctx); free (key_heap);
-            return EXECUTION_FAILURE;
-        }
-    }
-    if (path) close (fd);
-    if (n < 0) {
-        builtin_error ("hmac-sha512-mbedtls: read: %s", strerror (errno));
-        mbedtls_hmac_sha512_free (&ctx); free (key_heap);
-        return EXECUTION_FAILURE;
-    }
-
-    unsigned char tag[64];
-    rc = mbedtls_hmac_sha512_finish (&ctx, tag);
-    mbedtls_hmac_sha512_free (&ctx);
-    free (key_heap);
-    if (rc != 0) { builtin_error ("hmac-sha512-mbedtls: finish failed"); return EXECUTION_FAILURE; }
-
-    return bc_emit (tag, 64, hex_mode) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
-}
-
-/* ---- BLAKE2b (monocypher) ------------------------------------------ */
-
-static int
-bc_blake2b_cmd (WORD_LIST *args)
-{
-    int hex_mode = 0;
-    const char *path = NULL;
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if      (!strcmp (w, "-x")) hex_mode = 1;
-        else if (!path)             path = w;
-        else { builtin_error ("blake2b: unexpected arg: %s", w); return EX_USAGE; }
-    }
-    int fd = 0;
-    if (path) {
-        fd = open (path, O_RDONLY);
-        if (fd < 0) { builtin_error ("blake2b: open %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
-    }
-
-    crypto_blake2b_ctx ctx;
-    crypto_blake2b_init (&ctx, 64);
-    unsigned char buf[8192];
-    ssize_t n;
-    while ((n = read (fd, buf, sizeof buf)) > 0)
-        crypto_blake2b_update (&ctx, buf, (size_t) n);
-    if (path) close (fd);
-    if (n < 0) {
-        builtin_error ("blake2b: read: %s", strerror (errno));
-        return EXECUTION_FAILURE;
-    }
-
-    unsigned char digest[64];
-    crypto_blake2b_final (&ctx, digest);
-    return bc_emit (digest, 64, hex_mode) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
-}
-
-/* ---- SHA-1 / HMAC-SHA1 (mbedTLS) ----------------------------------- */
-
-static int
-bc_sha1_mbedtls_cmd (WORD_LIST *args)
-{
-    int hex_mode = 0;
-    const char *path = NULL;
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if      (!strcmp (w, "-x")) hex_mode = 1;
-        else if (!path)             path = w;
-        else { builtin_error ("sha1-mbedtls: unexpected arg: %s", w); return EX_USAGE; }
-    }
-    int fd = 0;
-    if (path) {
-        fd = open (path, O_RDONLY);
-        if (fd < 0) { builtin_error ("sha1-mbedtls: open %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
-    }
-    mbedtls_sha1_context ctx;
-    mbedtls_sha1_init (&ctx);
-    mbedtls_sha1_starts (&ctx);
-    unsigned char buf[8192]; ssize_t n;
-    while ((n = read (fd, buf, sizeof buf)) > 0) {
-        if (mbedtls_sha1_update (&ctx, buf, (size_t) n) != 0) {
-            builtin_error ("sha1-mbedtls: update failed");
-            if (path) close (fd); mbedtls_sha1_free (&ctx);
-            return EXECUTION_FAILURE;
-        }
-    }
-    if (path) close (fd);
-    if (n < 0) { builtin_error ("sha1-mbedtls: read: %s", strerror (errno)); mbedtls_sha1_free (&ctx); return EXECUTION_FAILURE; }
-    unsigned char digest[20];
-    mbedtls_sha1_finish (&ctx, digest);
-    mbedtls_sha1_free (&ctx);
-    return bc_emit (digest, 20, hex_mode) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
-}
-
-static int
-bc_hmac_sha1_mbedtls_cmd (WORD_LIST *args)
-{
-    int hex_mode = 0;
-    const char *key_hex = NULL, *path = NULL;
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if      (!strcmp (w, "-x")) hex_mode = 1;
-        else if (!strcmp (w, "-k") && p->next) { p = p->next; key_hex = p->word->word; }
-        else if (!path) path = w;
-        else { builtin_error ("hmac-sha1-mbedtls: unexpected arg: %s", w); return EX_USAGE; }
-    }
-    if (!key_hex) { builtin_error ("hmac-sha1-mbedtls: -k KEY_HEX required"); return EX_USAGE; }
-    size_t kxlen = strlen (key_hex);
-    if (kxlen & 1) { builtin_error ("hmac-sha1-mbedtls: KEY_HEX length must be even"); return EX_USAGE; }
-    size_t keylen = kxlen / 2;
-    unsigned char key_stack[256], *key = key_stack, *key_heap = NULL;
-    if (keylen > sizeof key_stack) {
-        key_heap = malloc (keylen);
-        if (!key_heap) { builtin_error ("hmac-sha1-mbedtls: oom"); return EXECUTION_FAILURE; }
-        key = key_heap;
-    }
-    if (bc_unhex (key_hex, key, keylen) != (int) keylen) {
-        builtin_error ("hmac-sha1-mbedtls: bad hex in KEY"); free (key_heap); return EX_USAGE;
-    }
-    int fd = 0;
-    if (path) {
-        fd = open (path, O_RDONLY);
-        if (fd < 0) { builtin_error ("hmac-sha1-mbedtls: open %s: %s", path, strerror (errno)); free (key_heap); return EXECUTION_FAILURE; }
-    }
-    mbedtls_hmac_sha1_context ctx;
-    mbedtls_hmac_sha1_init (&ctx);
-    if (mbedtls_hmac_sha1_starts (&ctx, key, keylen) != 0) {
-        builtin_error ("hmac-sha1-mbedtls: starts failed");
-        if (path) close (fd); mbedtls_hmac_sha1_free (&ctx); free (key_heap);
-        return EXECUTION_FAILURE;
-    }
-    unsigned char buf[8192]; ssize_t n;
-    while ((n = read (fd, buf, sizeof buf)) > 0) {
-        if (mbedtls_hmac_sha1_update (&ctx, buf, (size_t) n) != 0) {
-            builtin_error ("hmac-sha1-mbedtls: update failed");
-            if (path) close (fd); mbedtls_hmac_sha1_free (&ctx); free (key_heap);
-            return EXECUTION_FAILURE;
-        }
-    }
-    if (path) close (fd);
-    if (n < 0) { builtin_error ("hmac-sha1-mbedtls: read: %s", strerror (errno)); mbedtls_hmac_sha1_free (&ctx); free (key_heap); return EXECUTION_FAILURE; }
-    unsigned char tag[20];
-    mbedtls_hmac_sha1_finish (&ctx, tag);
-    mbedtls_hmac_sha1_free (&ctx);
-    free (key_heap);
-    return bc_emit (tag, 20, hex_mode) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
-}
-
-/* ---- MD5 / HMAC-MD5 (mbedTLS) -------------------------------------- */
-
-static int
-bc_md5_mbedtls_cmd (WORD_LIST *args)
-{
-    int hex_mode = 0;
-    const char *path = NULL;
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if      (!strcmp (w, "-x")) hex_mode = 1;
-        else if (!path)             path = w;
-        else { builtin_error ("md5-mbedtls: unexpected arg: %s", w); return EX_USAGE; }
-    }
-    int fd = 0;
-    if (path) {
-        fd = open (path, O_RDONLY);
-        if (fd < 0) { builtin_error ("md5-mbedtls: open %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
-    }
-    mbedtls_md5_context ctx;
-    mbedtls_md5_init (&ctx);
-    mbedtls_md5_starts (&ctx);
-    unsigned char buf[8192]; ssize_t n;
-    while ((n = read (fd, buf, sizeof buf)) > 0) {
-        if (mbedtls_md5_update (&ctx, buf, (size_t) n) != 0) {
-            builtin_error ("md5-mbedtls: update failed");
-            if (path) close (fd); mbedtls_md5_free (&ctx);
-            return EXECUTION_FAILURE;
-        }
-    }
-    if (path) close (fd);
-    if (n < 0) { builtin_error ("md5-mbedtls: read: %s", strerror (errno)); mbedtls_md5_free (&ctx); return EXECUTION_FAILURE; }
-    unsigned char digest[16];
-    mbedtls_md5_finish (&ctx, digest);
-    mbedtls_md5_free (&ctx);
-    return bc_emit (digest, 16, hex_mode) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
-}
-
-static int
-bc_hmac_md5_mbedtls_cmd (WORD_LIST *args)
-{
-    int hex_mode = 0;
-    const char *key_hex = NULL, *path = NULL;
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if      (!strcmp (w, "-x")) hex_mode = 1;
-        else if (!strcmp (w, "-k") && p->next) { p = p->next; key_hex = p->word->word; }
-        else if (!path) path = w;
-        else { builtin_error ("hmac-md5-mbedtls: unexpected arg: %s", w); return EX_USAGE; }
-    }
-    if (!key_hex) { builtin_error ("hmac-md5-mbedtls: -k KEY_HEX required"); return EX_USAGE; }
-    size_t kxlen = strlen (key_hex);
-    if (kxlen & 1) { builtin_error ("hmac-md5-mbedtls: KEY_HEX length must be even"); return EX_USAGE; }
-    size_t keylen = kxlen / 2;
-    unsigned char key_stack[256], *key = key_stack, *key_heap = NULL;
-    if (keylen > sizeof key_stack) {
-        key_heap = malloc (keylen);
-        if (!key_heap) { builtin_error ("hmac-md5-mbedtls: oom"); return EXECUTION_FAILURE; }
-        key = key_heap;
-    }
-    if (bc_unhex (key_hex, key, keylen) != (int) keylen) {
-        builtin_error ("hmac-md5-mbedtls: bad hex in KEY"); free (key_heap); return EX_USAGE;
-    }
-    int fd = 0;
-    if (path) {
-        fd = open (path, O_RDONLY);
-        if (fd < 0) { builtin_error ("hmac-md5-mbedtls: open %s: %s", path, strerror (errno)); free (key_heap); return EXECUTION_FAILURE; }
-    }
-    mbedtls_hmac_md5_context ctx;
-    mbedtls_hmac_md5_init (&ctx);
-    if (mbedtls_hmac_md5_starts (&ctx, key, keylen) != 0) {
-        builtin_error ("hmac-md5-mbedtls: starts failed");
-        if (path) close (fd); mbedtls_hmac_md5_free (&ctx); free (key_heap);
-        return EXECUTION_FAILURE;
-    }
-    unsigned char buf[8192]; ssize_t n;
-    while ((n = read (fd, buf, sizeof buf)) > 0) {
-        if (mbedtls_hmac_md5_update (&ctx, buf, (size_t) n) != 0) {
-            builtin_error ("hmac-md5-mbedtls: update failed");
-            if (path) close (fd); mbedtls_hmac_md5_free (&ctx); free (key_heap);
-            return EXECUTION_FAILURE;
-        }
-    }
-    if (path) close (fd);
-    if (n < 0) { builtin_error ("hmac-md5-mbedtls: read: %s", strerror (errno)); mbedtls_hmac_md5_free (&ctx); free (key_heap); return EXECUTION_FAILURE; }
-    unsigned char tag[16];
-    mbedtls_hmac_md5_finish (&ctx, tag);
-    mbedtls_hmac_md5_free (&ctx);
-    free (key_heap);
-    return bc_emit (tag, 16, hex_mode) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
+  while ((n = read (fd, buf, sizeof buf)) > 0)
+    if (blake)
+      crypto_blake2b_update (&blake_ctx, buf, (size_t) n);
+    else if (hmac ? mbedtls_md_hmac_update (&ctx, buf, (size_t) n) : mbedtls_md_update (&ctx, buf, (size_t) n))
+      { builtin_error ("%s: update failed", name); goto done; }
+  if (n < 0) { builtin_error ("%s: read: %s", name, strerror (errno)); goto done; }
+  if (blake)
+    crypto_blake2b_final (&blake_ctx, digest);
+  else if (hmac ? mbedtls_md_hmac_finish (&ctx, digest) : mbedtls_md_finish (&ctx, digest))
+    { builtin_error ("%s: finish failed", name); goto done; }
+  if (bc_emit (digest, size, hex_mode) == 0)
+    rc = EXECUTION_SUCCESS;
+done:
+  if (path && fd >= 0) close (fd);
+  mbedtls_md_free (&ctx);
+  if (key) crypto_wipe (key, keylen);
+  free (key);
+  return rc;
 }
 
 /* ---- X.509 cert parse + self-sig verify (mbedTLS) ------------------ */
@@ -5504,10 +5077,45 @@ bc_nonce_record (const unsigned char *key, size_t klen,
     return 0;
 }
 
-/* ---- ChaCha20-Poly1305 AEAD (mbedTLS) ------------------------------ */
+/* ---- ChaCha20-Poly1305 and AES-GCM (mbedTLS) ------------------------ */
+
+/* Encrypt or decrypt the N bytes of text at IN; the tag of 16 bytes is behind
+   the encrypted text. Not 0 when that fails or the tag does not fit. */
+static int
+bc_chachapoly (int encrypt, const unsigned char *key, size_t klen, const unsigned char *nonce,
+               const unsigned char *aad, size_t alen, const unsigned char *in, size_t n, unsigned char *out)
+{
+    mbedtls_chachapoly_context c;
+    (void) klen;
+    mbedtls_chachapoly_init (&c);
+    int rc = mbedtls_chachapoly_setkey (&c, key);
+    if (rc == 0)
+        rc = encrypt ? mbedtls_chachapoly_encrypt_and_tag (&c, n, nonce, aad, alen, in, out, out + n)
+             : mbedtls_chachapoly_auth_decrypt (&c, n, nonce, aad, alen, in + n, in, out);
+    mbedtls_chachapoly_free (&c);
+    return rc;
+}
 
 static int
-bc_chacha20_poly1305_mbedtls_cmd (WORD_LIST *args)
+bc_gcm (int encrypt, const unsigned char *key, size_t klen, const unsigned char *nonce,
+        const unsigned char *aad, size_t alen, const unsigned char *in, size_t n, unsigned char *out)
+{
+    mbedtls_gcm_context c;
+    mbedtls_gcm_init (&c);
+    int rc = mbedtls_gcm_setkey (&c, MBEDTLS_CIPHER_ID_AES, key, (unsigned) klen * 8);
+    if (rc == 0)
+        rc = encrypt ? mbedtls_gcm_crypt_and_tag (&c, MBEDTLS_GCM_ENCRYPT, n, nonce, 12, aad, alen, in, out, 16, out + n)
+             : mbedtls_gcm_auth_decrypt (&c, n, nonce, 12, aad, alen, in + n, 16, in, out);
+    mbedtls_gcm_free (&c);
+    return rc;
+}
+
+/* `crypto aes-gcm|chacha20-poly1305 -e|-d -k KEY_HEX -n NONCE_HEX [-A AAD_HEX]':
+   -e writes the encrypted text and the tag of 16 bytes, -d the text again, and
+   nothing with status 1 when the tag does not fit. The key has 32 bytes, for
+   AES 16 or 32, the nonce 12 (RFC 5116). */
+static int
+bc_aead_cmd (const char *name, int gcm, WORD_LIST *args)
 {
     int encrypt = -1;
     const char *key_hex = NULL, *nonce_hex = NULL, *aad_hex = NULL;
@@ -5518,10 +5126,10 @@ bc_chacha20_poly1305_mbedtls_cmd (WORD_LIST *args)
         else if (!strcmp (w, "-k") && p->next) { p = p->next; key_hex = p->word->word; }
         else if (!strcmp (w, "-n") && p->next) { p = p->next; nonce_hex = p->word->word; }
         else if (!strcmp (w, "-A") && p->next) { p = p->next; aad_hex = p->word->word; }
-        else { builtin_error ("chacha20-poly1305-mbedtls: unexpected arg: %s", w); return EX_USAGE; }
+        else { builtin_error ("%s: unexpected arg: %s", name, w); return EX_USAGE; }
     }
     if (encrypt < 0 || !key_hex || !nonce_hex) {
-        builtin_error ("chacha20-poly1305-mbedtls needs -e|-d -k KEY -n NONCE");
+        builtin_error ("%s needs -e|-d -k KEY -n NONCE", name);
         return EX_USAGE;
     }
 
@@ -5532,15 +5140,15 @@ bc_chacha20_poly1305_mbedtls_cmd (WORD_LIST *args)
     int klen = bc_unhex (key_hex, key, sizeof key);
     int nlen = bc_unhex (nonce_hex, nonce, sizeof nonce);
     int alen = aad_hex ? bc_unhex (aad_hex, aad, sizeof aad) : 0;
-    if (klen != 32) {
-        builtin_error ("chacha20-poly1305-mbedtls: KEY must be 32 bytes");
+    if (klen != 32 && !(gcm && klen == 16)) {
+        builtin_error ("%s: KEY must be %s32 bytes", name, gcm ? "16 or " : "");
         goto cleanup;
     }
     if (nlen != 12) {
-        builtin_error ("chacha20-poly1305-mbedtls: NONCE must be 12 bytes");
+        builtin_error ("%s: NONCE must be 12 bytes", name);
         goto cleanup;
     }
-    if (alen < 0) { builtin_error ("chacha20-poly1305-mbedtls: bad hex in -A AAD"); goto cleanup; }
+    if (alen < 0) { builtin_error ("%s: bad hex in -A AAD", name); goto cleanup; }
 
     rc = EXECUTION_FAILURE;
     if (bc_slurp_fd (STDIN_FILENO, &in, &inlen) < 0) goto cleanup;
@@ -5548,7 +5156,7 @@ bc_chacha20_poly1305_mbedtls_cmd (WORD_LIST *args)
         if (bc_nonce_guard_enabled ()) {
             int g = bc_nonce_record (key, (size_t) klen, nonce, (size_t) nlen);
             if (g != 0) {
-                builtin_error ("chacha20-poly1305-mbedtls: BASHCRYPTO_NONCE_GUARD: %s — refusing encrypt",
+                builtin_error ("%s: BASHCRYPTO_NONCE_GUARD: %s — refusing encrypt", name,
                                g == -1 ? "(key, nonce) reuse detected" : "in-process tracker full");
                 goto cleanup;
             }
@@ -5557,7 +5165,7 @@ bc_chacha20_poly1305_mbedtls_cmd (WORD_LIST *args)
         outlen = inlen + 16;
     } else {
         if (inlen < 16) {
-            builtin_error ("chacha20-poly1305-mbedtls: ciphertext too short (need >= 16 for tag)");
+            builtin_error ("%s: ciphertext too short (need >= 16 for tag)", name);
             goto cleanup;
         }
         outlen = inlen - 16;
@@ -5565,22 +5173,10 @@ bc_chacha20_poly1305_mbedtls_cmd (WORD_LIST *args)
     out = malloc (outlen ? outlen : 1);
     if (!out) { builtin_error ("oom"); goto cleanup; }
 
-    mbedtls_chachapoly_context cp;
-    mbedtls_chachapoly_init (&cp);
-    int grc = mbedtls_chachapoly_setkey (&cp, key);
-    if (grc == 0) {
-        if (encrypt)
-            grc = mbedtls_chachapoly_encrypt_and_tag (&cp, inlen, nonce,
-                                                    aad, (size_t) alen,
-                                                    in, out, out + inlen);
-        else
-            grc = mbedtls_chachapoly_auth_decrypt (&cp, outlen, nonce,
-                                                 aad, (size_t) alen,
-                                                 in + outlen, in, out);
-    }
-    mbedtls_chachapoly_free (&cp);
+    int grc = (gcm ? bc_gcm : bc_chachapoly) (encrypt, key, (size_t) klen, nonce, aad, (size_t) alen,
+                                              in, encrypt ? inlen : outlen, out);
     if (grc != 0) {
-        builtin_error ("chacha20-poly1305-mbedtls: %s", encrypt ? "encrypt failed" : "decrypt failed or tag mismatch");
+        builtin_error ("%s: %s", name, encrypt ? "encrypt failed" : "decrypt failed or tag mismatch");
         goto cleanup;
     }
     /* Release plaintext input before a potentially blocking output write. */
@@ -5604,6 +5200,8 @@ cleanup:
  * RFC 5869 extract-and-expand with SHA-256. SALT and INFO are optional
  * hex strings; omitted salt follows RFC 5869 and uses HashLen zero bytes
  * for Extract. Output length is 1..8160 bytes (255 * SHA256 output). */
+#define BC_HKDF_SHA256_MAX (255 * 32)
+
 static int
 bc_hkdf_sha256_mbedtls_cmd (WORD_LIST *args)
 {
@@ -5624,9 +5222,9 @@ bc_hkdf_sha256_mbedtls_cmd (WORD_LIST *args)
             errno = 0;
             v = strtoul (p->word->word, &end, 10);
             if (errno || end == p->word->word || *end != '\0' ||
-                v == 0 || v > MBEDTLS_HKDF_SHA256_MAX_OUTPUT) {
+                v == 0 || v > BC_HKDF_SHA256_MAX) {
                 builtin_error ("hkdf-sha256-mbedtls: LEN must be 1..%u",
-                               MBEDTLS_HKDF_SHA256_MAX_OUTPUT);
+                               BC_HKDF_SHA256_MAX);
                 return EX_USAGE;
             }
             out_len = (size_t) v;
@@ -5661,10 +5259,8 @@ bc_hkdf_sha256_mbedtls_cmd (WORD_LIST *args)
         return EX_USAGE;
     }
 
-    int rc = mbedtls_hkdf_sha256 (salt, (size_t) salt_len,
-                                  ikm, (size_t) ikm_len,
-                                  info, (size_t) info_len,
-                                  out, out_len);
+    int rc = bc_hkdf (mbedtls_md_info_from_type (MBEDTLS_MD_SHA256), salt, (size_t) salt_len,
+                      ikm, (size_t) ikm_len, info, (size_t) info_len, out, out_len);
     if (rc != 0) {
         builtin_error ("hkdf-sha256-mbedtls: derive failed");
         free (salt); free (ikm); free (info); free (out);
@@ -5673,105 +5269,6 @@ bc_hkdf_sha256_mbedtls_cmd (WORD_LIST *args)
 
     rc = (bc_emit (out, out_len, hex_mode) == 0) ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
     free (salt); free (ikm); free (info); free (out);
-    return rc;
-}
-
-/* `crypto aes-gcm-mbedtls -e|-d -k KEY_HEX -n NONCE_HEX [-A AAD_HEX]`
- * Stage 19.B AEAD via the mbedtls AES-GCM primitive.
- * Encrypt: stdin → ciphertext + 16-byte tag on stdout.
- * Decrypt: stdin (ciphertext || tag) → plaintext on stdout, rc 1 on
- * tag mismatch (output buffer is zeroed before write). KEY: 32 or 64
- * hex chars (AES-128 / AES-256). NONCE: 24 hex chars (12 bytes per
- * RFC 5116). */
-static int
-bc_aes_gcm_mbedtls_cmd (WORD_LIST *args)
-{
-    int encrypt = -1;
-    const char *key_hex = NULL, *nonce_hex = NULL, *aad_hex = NULL;
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if      (!strcmp (w, "-e")) encrypt = 1;
-        else if (!strcmp (w, "-d")) encrypt = 0;
-        else if (!strcmp (w, "-k") && p->next) { p = p->next; key_hex = p->word->word; }
-        else if (!strcmp (w, "-n") && p->next) { p = p->next; nonce_hex = p->word->word; }
-        else if (!strcmp (w, "-A") && p->next) { p = p->next; aad_hex = p->word->word; }
-        else { builtin_error ("aes-gcm-mbedtls: unexpected arg: %s", w); return EX_USAGE; }
-    }
-    if (encrypt < 0 || !key_hex || !nonce_hex) {
-        builtin_error ("aes-gcm-mbedtls needs -e|-d -k KEY -n NONCE");
-        return EX_USAGE;
-    }
-
-    unsigned char key[32] = {0}, nonce[12] = {0}, aad[256] = {0};
-    unsigned char *in = NULL, *out = NULL;
-    size_t inlen = 0, outlen = 0;
-    int rc = EX_USAGE;
-    int klen = bc_unhex (key_hex, key, sizeof key);
-    int nlen = bc_unhex (nonce_hex, nonce, sizeof nonce);
-    int alen = aad_hex ? bc_unhex (aad_hex, aad, sizeof aad) : 0;
-    if (klen != 16 && klen != 32) {
-        builtin_error ("aes-gcm-mbedtls: KEY must be 16 or 32 bytes");
-        goto cleanup;
-    }
-    if (nlen != 12) {
-        builtin_error ("aes-gcm-mbedtls: NONCE must be 12 bytes");
-        goto cleanup;
-    }
-    if (alen < 0) { builtin_error ("aes-gcm-mbedtls: bad hex in -A AAD"); goto cleanup; }
-
-    rc = EXECUTION_FAILURE;
-    if (bc_slurp_fd (STDIN_FILENO, &in, &inlen) < 0) goto cleanup;
-    if (encrypt) {
-        if (bc_nonce_guard_enabled ()) {
-            int g = bc_nonce_record (key, (size_t) klen, nonce, (size_t) nlen);
-            if (g != 0) {
-                builtin_error ("aes-gcm-mbedtls: BASHCRYPTO_NONCE_GUARD: %s — refusing encrypt",
-                               g == -1 ? "(key, nonce) reuse detected" : "in-process tracker full");
-                goto cleanup;
-            }
-        }
-        if (inlen > SIZE_MAX - 16) { builtin_error ("input too large"); goto cleanup; }
-        outlen = inlen + 16;
-    } else {
-        if (inlen < 16) {
-            builtin_error ("aes-gcm-mbedtls: ciphertext too short (need >= 16 for tag)");
-            goto cleanup;
-        }
-        outlen = inlen - 16;
-    }
-    out = malloc (outlen ? outlen : 1);
-    if (!out) { builtin_error ("oom"); goto cleanup; }
-
-    mbedtls_gcm_context gcm;
-    mbedtls_gcm_init (&gcm);
-    int grc = mbedtls_gcm_setkey (&gcm, MBEDTLS_CIPHER_ID_AES, key, klen * 8u);
-    if (grc == 0) {
-        if (encrypt)
-            grc = mbedtls_gcm_crypt_and_tag (&gcm, MBEDTLS_GCM_ENCRYPT, inlen,
-                                           nonce, (size_t) nlen, aad, (size_t) alen,
-                                           in, out, 16, out + inlen);
-        else
-            grc = mbedtls_gcm_auth_decrypt (&gcm, outlen,
-                                          nonce, (size_t) nlen, aad, (size_t) alen,
-                                          in + outlen, 16, in, out);
-    }
-    mbedtls_gcm_free (&gcm);
-    if (grc != 0) {
-        builtin_error ("aes-gcm-mbedtls: %s", encrypt ? "encrypt failed" : "decrypt failed or tag mismatch");
-        goto cleanup;
-    }
-    /* Release plaintext input before a potentially blocking output write. */
-    if (encrypt) { crypto_wipe (in, inlen); free (in); in = NULL; }
-    /* Authentication must succeed before any plaintext reaches stdout. */
-    rc = bc_write_all (out, outlen) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
-cleanup:
-    if (in && encrypt) crypto_wipe (in, inlen);
-    if (out && !encrypt) crypto_wipe (out, outlen ? outlen : 1);
-    free (in);
-    free (out);
-    crypto_wipe (key, sizeof key);
-    crypto_wipe (nonce, sizeof nonce);
-    crypto_wipe (aad, sizeof aad);
     return rc;
 }
 
@@ -5862,35 +5359,19 @@ crypto_builtin (WORD_LIST *list)
   }
 
   /* Stage 19.C — mbedTLS is the only crypto crypto/TLS backend. */
-  if (strcmp (cmd, "sha256") == 0
-   || strcmp (cmd, "sha256-mbedtls") == 0)        return bc_sha256_mbedtls_cmd      (args);
-  if (strcmp (cmd, "sha512") == 0
-   || strcmp (cmd, "sha512-mbedtls") == 0)        return bc_sha512_mbedtls_cmd      (args);
-  if (strcmp (cmd, "sha384") == 0
-   || strcmp (cmd, "sha384-mbedtls") == 0)        return bc_sha384_mbedtls_cmd      (args);
-  if (strcmp (cmd, "blake2b") == 0)               return bc_blake2b_cmd             (args);
-  if (strcmp (cmd, "sha1") == 0
-   || strcmp (cmd, "sha1-mbedtls") == 0)          return bc_sha1_mbedtls_cmd        (args);
-  if (strcmp (cmd, "md5") == 0
-   || strcmp (cmd, "md5-mbedtls") == 0)           return bc_md5_mbedtls_cmd         (args);
+  int hmac;
+  const struct bc_digest *digest = bc_find_digest (cmd, &hmac);
+  if (digest)                                     return bc_digest_cmd (digest, hmac, args);
   if (strcmp (cmd, "shake256") == 0)              return bc_shake256_cmd            (args);
-  if (strcmp (cmd, "hmac-sha256") == 0
-   || strcmp (cmd, "hmac-sha256-mbedtls") == 0)   return bc_hmac_sha256_mbedtls_cmd (args);
-  if (strcmp (cmd, "hmac-sha512") == 0
-   || strcmp (cmd, "hmac-sha512-mbedtls") == 0)   return bc_hmac_sha512_mbedtls_cmd (args);
-  if (strcmp (cmd, "hmac-sha1") == 0
-   || strcmp (cmd, "hmac-sha1-mbedtls") == 0)     return bc_hmac_sha1_mbedtls_cmd   (args);
-  if (strcmp (cmd, "hmac-md5") == 0
-   || strcmp (cmd, "hmac-md5-mbedtls") == 0)      return bc_hmac_md5_mbedtls_cmd    (args);
   if (strcmp (cmd, "hkdf-sha256") == 0
    || strcmp (cmd, "hkdf-sha256-mbedtls") == 0)   return bc_hkdf_sha256_mbedtls_cmd (args);
   if (strcmp (cmd, "aes-gcm") == 0
-   || strcmp (cmd, "aes-gcm-mbedtls") == 0)       return bc_aes_gcm_mbedtls_cmd     (args);
+   || strcmp (cmd, "aes-gcm-mbedtls") == 0)       return bc_aead_cmd ("aes-gcm-mbedtls", 1, args);
   if (strcmp (cmd, "aes-siv-cmac") == 0
    || strcmp (cmd, "aes-siv-cmac-mbedtls") == 0)  return bc_aes_siv_cmac_cmd        (args);
   if (strcmp (cmd, "nts-ke") == 0)                 return bc_nts_ke_cmd              (args);
   if (strcmp (cmd, "chacha20-poly1305") == 0
-   || strcmp (cmd, "chacha20-poly1305-mbedtls") == 0) return bc_chacha20_poly1305_mbedtls_cmd (args);
+   || strcmp (cmd, "chacha20-poly1305-mbedtls") == 0) return bc_aead_cmd ("chacha20-poly1305-mbedtls", 0, args);
   if (strcmp (cmd, "rsa-verify") == 0
    || strcmp (cmd, "rsa-verify-mbedtls") == 0)        return bc_rsa_verify_mbedtls_cmd (args);
   if (strcmp (cmd, "x509-parse-mbedtls") == 0)        return bc_x509_parse_mbedtls_cmd (args);

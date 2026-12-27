@@ -133,6 +133,7 @@ typedef struct {
     int      maxdepth;         /* -1 = unbounded */
     int      mindepth;         /* 0 = no min */
     int      quit;             /* stop the expression and all remaining traversal */
+    int      failed;           /* and run no pending command */
     int      pruned;           /* set by -prune for current dir */
     int      had_action;       /* if no -print/-print0 specified, default to -print */
     int      print0;           /* default action: 0 = newline, 1 = NUL */
@@ -1294,59 +1295,12 @@ bf_match_glob (const char *pat, const char *s, int icase)
 
 static int bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx);
 
-/* Run a single-shot exec for the `\;` form: substitute every `{}` in the
-   template with `path`, fork+execvp+waitpid. Return WEXITSTATUS == 0. */
-/* -ok/-okdir children read /dev/null (findutils manual). */
-static void
-bf_child_null_stdin (void)
-{
-    int fd = open ("/dev/null", O_RDONLY);
-    if (fd < 0) { close (0); return; }
-    if (fd != 0) { dup2 (fd, 0); close (fd); }
-}
-
+/* Run ARGV and wait for it, in the directory FD, or with -1 where find is. For
+   -ok, whose answers come from there, standard input is closed. 1 when it ends
+   with status 0. */
 static int
-bf_exec_once (bf_expr *e, const char *path)
+bf_run (char **argv, int fd, int no_stdin)
 {
-    /* Build argv with substitutions. */
-    char **argv = malloc ((size_t) (e->exec_argc + 1) * sizeof *argv);
-    if (!argv) { builtin_error ("oom"); return 0; }
-    for (int i = 0; i < e->exec_argc; i++) {
-        const char *t = e->exec_argv[i];
-        if (strstr (t, "{}")) {
-            /* Replace ALL `{}` occurrences with path. */
-            size_t plen = strlen (path), tlen = strlen (t);
-            size_t out_cap = tlen + plen + 1;
-            char *out = malloc (out_cap);
-            if (!out) { for (int j = 0; j < i; j++) free (argv[j]); free (argv); return 0; }
-            size_t op = 0;
-            for (size_t s = 0; s < tlen;) {
-                if (t[s] == '{' && t[s+1] == '}') {
-                    if (op + plen + 1 > out_cap) {
-                        out_cap = (op + plen + 1) * 2;
-                        char *no = realloc (out, out_cap);
-                        if (!no) { free (out); for (int j = 0; j < i; j++) free (argv[j]); free (argv); return 0; }
-                        out = no;
-                    }
-                    memcpy (out + op, path, plen); op += plen; s += 2;
-                } else {
-                    if (op + 2 > out_cap) {
-                        out_cap *= 2;
-                        char *no = realloc (out, out_cap);
-                        if (!no) { free (out); for (int j = 0; j < i; j++) free (argv[j]); free (argv); return 0; }
-                        out = no;
-                    }
-                    out[op++] = t[s++];
-                }
-            }
-            out[op] = '\0';
-            argv[i] = out;
-        } else {
-            argv[i] = strdup (t);
-            if (!argv[i]) { for (int j = 0; j < i; j++) free (argv[j]); free (argv); return 0; }
-        }
-    }
-    argv[e->exec_argc] = NULL;
     struct sigaction chld_dfl, chld_save;
     memset (&chld_dfl, 0, sizeof chld_dfl);
     chld_dfl.sa_handler = SIG_DFL;
@@ -1366,97 +1320,11 @@ bf_exec_once (bf_expr *e, const char *path)
     if (pid == 0) {
         bos_prepare_child ();
         sigprocmask (SIG_SETMASK, &prev_mask, NULL);
-        if (e->exec_ok) bf_child_null_stdin ();
-        bos_run_program (argv[0], argv, NULL);
-        execvp (argv[0], argv);
-        {
-            /* As GNU find reports a command it could not run (G219). */
-            int err = errno;
-            fprintf (stderr, "find: %s: %s\n", bos_q (argv[0]), strerror (err));
-            _exit (err == ENOENT ? 127 : 126);
-        }
-    } else if (pid > 0) {
-        int status = 0;
-        pid_t w;
-        while ((w = bos_waitpid (pid, &status, 0)) < 0 && errno == EINTR) { /* retry */ }
-        if (w == pid && WIFSIGNALED (status))
-            fprintf (stderr, "find: %s terminated by signal %d\n", bos_q (argv[0]), WTERMSIG (status));
-        rc = (w == pid && WIFEXITED (status) && WEXITSTATUS (status) == 0) ? 1 : 0;
-    } else {
-        builtin_error ("fork: %s", strerror (errno));
-    }
-    sigprocmask (SIG_SETMASK, &prev_mask, NULL);
-    sigaction (SIGCHLD, &chld_save, NULL);
-    for (int i = 0; i <= e->exec_argc; i++) free (argv[i]);
-    free (argv);
-    return rc;
-}
-
-/* Run a single-shot exec after chdir(dir), used by -execdir. `{}` is
-   substituted with `arg_path`, normally the matched entry basename. */
-static int
-bf_exec_once_in_dir (bf_expr *e, int fd, const char *dir, const char *arg_path)
-{
-    char **argv = malloc ((size_t) (e->exec_argc + 1) * sizeof *argv);
-    if (!argv) { builtin_error ("oom"); return 0; }
-    for (int i = 0; i < e->exec_argc; i++) {
-        const char *t = e->exec_argv[i];
-        if (strstr (t, "{}")) {
-            size_t plen = strlen (arg_path), tlen = strlen (t);
-            size_t out_cap = tlen + plen + 1;
-            char *out = malloc (out_cap);
-            if (!out) { for (int j = 0; j < i; j++) free (argv[j]); free (argv); return 0; }
-            size_t op = 0;
-            for (size_t s = 0; s < tlen;) {
-                if (t[s] == '{' && t[s+1] == '}') {
-                    if (op + plen + 1 > out_cap) {
-                        out_cap = (op + plen + 1) * 2;
-                        char *no = realloc (out, out_cap);
-                        if (!no) { free (out); for (int j = 0; j < i; j++) free (argv[j]); free (argv); return 0; }
-                        out = no;
-                    }
-                    memcpy (out + op, arg_path, plen); op += plen; s += 2;
-                } else {
-                    if (op + 2 > out_cap) {
-                        out_cap *= 2;
-                        char *no = realloc (out, out_cap);
-                        if (!no) { free (out); for (int j = 0; j < i; j++) free (argv[j]); free (argv); return 0; }
-                        out = no;
-                    }
-                    out[op++] = t[s++];
-                }
-            }
-            out[op] = '\0';
-            argv[i] = out;
-        } else {
-            argv[i] = strdup (t);
-            if (!argv[i]) { for (int j = 0; j < i; j++) free (argv[j]); free (argv); return 0; }
-        }
-    }
-    argv[e->exec_argc] = NULL;
-
-    struct sigaction chld_dfl, chld_save;
-    memset (&chld_dfl, 0, sizeof chld_dfl);
-    chld_dfl.sa_handler = SIG_DFL;
-    sigemptyset (&chld_dfl.sa_mask);
-    sigaction (SIGCHLD, &chld_dfl, &chld_save);
-
-    sigset_t chld_set, prev_mask;
-    sigemptyset (&chld_set);
-    sigaddset (&chld_set, SIGCHLD);
-    sigprocmask (SIG_BLOCK, &chld_set, &prev_mask);
-
-    maybe_make_export_env ();
-    fflush (stdout);
-    fflush (stderr);
-    pid_t pid = fork ();
-    int rc = 0;
-    if (pid == 0) {
-        bos_prepare_child ();
-        sigprocmask (SIG_SETMASK, &prev_mask, NULL);
-        if ((fd == AT_FDCWD ? chdir (dir) : fchdir (fd)) < 0)
+        if (fd != -1 && fchdir (fd) < 0) {
+            fprintf (stderr, "find: fchdir: %s\n", strerror (errno));
             _exit (126);
-        if (e->exec_ok) bf_child_null_stdin ();
+        }
+        if (no_stdin) close (STDIN_FILENO);
         bos_run_program (argv[0], argv, NULL);
         execvp (argv[0], argv);
         {
@@ -1477,9 +1345,53 @@ bf_exec_once_in_dir (bf_expr *e, int fd, const char *dir, const char *arg_path)
     }
     sigprocmask (SIG_SETMASK, &prev_mask, NULL);
     sigaction (SIGCHLD, &chld_save, NULL);
-    for (int i = 0; i <= e->exec_argc; i++) free (argv[i]);
+    return rc;
+}
+
+/* T with every `{}` replaced by PATH, or NULL. */
+static char *
+bf_fill (const char *t, const char *path)
+{
+    size_t plen = strlen (path), size = strlen (t) + 1;
+    for (const char *s = t; (s = strstr (s, "{}")); s += 2) size += plen;
+    char *out = malloc (size), *o = out;
+    if (!out) return NULL;
+    for (const char *s; (s = strstr (t, "{}")); t = s + 2) {
+        memcpy (o, t, (size_t) (s - t)); o += s - t;
+        memcpy (o, path, plen); o += plen;
+    }
+    strcpy (o, t);
+    return out;
+}
+
+/* The `;' form of -exec and -execdir: the command once, for PATH, which for
+   -execdir is the name in the directory FD. */
+static int
+bf_exec_once (bf_expr *e, int fd, const char *path)
+{
+    int n = 0, rc = 0;
+    char **argv = malloc ((size_t) (e->exec_argc + 1) * sizeof *argv);
+    if (!argv) { builtin_error ("oom"); return 0; }
+    while (n < e->exec_argc && (argv[n] = bf_fill (e->exec_argv[n], path))) n++;
+    argv[n] = NULL;
+    if (n == e->exec_argc) rc = bf_run (argv, fd, e->exec_ok);
+    while (n) free (argv[--n]);
     free (argv);
     return rc;
+}
+
+/* No command can run in the directory of NAME: find ends here, and what still
+   waits for a `+' does not run. */
+static int
+bf_no_directory (bf_ctx *ctx, const char *name)
+{
+    int err = errno;
+    char *q = bos_quote (name);
+    builtin_error ("Failed to save working directory in order to run a command on %s: %s",
+                   q ? q : name, strerror (err));
+    free (q);
+    ctx->exit_status = ctx->quit = ctx->failed = 1;
+    return 0;
 }
 
 /* Flush a `+`-form pending batch: build argv from template (with `{}`
@@ -1500,49 +1412,7 @@ bf_exec_flush (bf_expr *e, int dir_fd)
     for (int i = 0; i < prefix_n; i++) argv[n++] = e->exec_argv[i];
     for (size_t i = 0; i < e->pending_count; i++) argv[n++] = e->pending_paths[i];
     argv[n] = NULL;
-    struct sigaction chld_dfl, chld_save;
-    memset (&chld_dfl, 0, sizeof chld_dfl);
-    chld_dfl.sa_handler = SIG_DFL;
-    sigemptyset (&chld_dfl.sa_mask);
-    sigaction (SIGCHLD, &chld_dfl, &chld_save);
-
-    sigset_t chld_set, prev_mask;
-    sigemptyset (&chld_set);
-    sigaddset (&chld_set, SIGCHLD);
-    sigprocmask (SIG_BLOCK, &chld_set, &prev_mask);
-
-    maybe_make_export_env ();
-    fflush (stdout);
-    fflush (stderr);
-    pid_t pid = fork ();
-    if (pid == 0) {
-        bos_prepare_child ();
-        sigprocmask (SIG_SETMASK, &prev_mask, NULL);
-        if (dir_fd >= 0 && fchdir (dir_fd) < 0) {
-            fprintf (stderr, "find: fchdir: %s\n", strerror (errno));
-            _exit (126);
-        }
-        bos_run_program (argv[0], argv, NULL);
-        execvp (argv[0], argv);
-        {
-            /* As GNU find reports a command it could not run (G219). */
-            int err = errno;
-            fprintf (stderr, "find: %s: %s\n", bos_q (argv[0]), strerror (err));
-            _exit (err == ENOENT ? 127 : 126);
-        }
-    } else if (pid > 0) {
-        int status = 0;
-        pid_t w;
-        while ((w = bos_waitpid (pid, &status, 0)) < 0 && errno == EINTR) { /* retry */ }
-        if (w == pid && WIFSIGNALED (status))
-            fprintf (stderr, "find: %s terminated by signal %d\n", bos_q (argv[0]), WTERMSIG (status));
-        rc = (w == pid && WIFEXITED (status) && WEXITSTATUS (status) == 0) ? 1 : 0;
-    } else {
-        builtin_error ("fork: %s", strerror (errno));
-        rc = 0;
-    }
-    sigprocmask (SIG_SETMASK, &prev_mask, NULL);
-    sigaction (SIGCHLD, &chld_save, NULL);
+    rc = bf_run (argv, dir_fd >= 0 ? dir_fd : -1, 0);
     free (argv);
 reset:
     for (size_t i = 0; i < e->pending_count; i++) free (e->pending_paths[i]);
@@ -1555,7 +1425,7 @@ reset:
 static void
 bf_flush_all (bf_expr *e, bf_ctx *ctx, int dir_only)
 {
-    if (!e || bos_program_is_dead ()) return;
+    if (!e || ctx->failed || bos_program_is_dead ()) return;
     bf_flush_all (e->a, ctx, dir_only);
     bf_flush_all (e->b, ctx, dir_only);
     if ((e->kind == BF_EXECDIR || (!dir_only && e->kind == BF_EXEC))
@@ -2375,14 +2245,13 @@ bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
             /* Like -exec but run from the matched file's parent directory;
                {} is replaced with ./basename. */
             char relbuf[PATH_MAX];
-            if (e->exec_batch && p->depth > 0) {
-                snprintf (relbuf, sizeof relbuf, "./%s", p->base);
-                return bf_exec_batch_append (e, relbuf, ctx, ctx->dir_fd);
-            }
             if (p->depth > 0) {
                 snprintf (relbuf, sizeof relbuf, "./%s", p->base);
                 if (e->exec_ok && !bf_ok_prompt (e, p->path, ctx)) return 0;
-                return bf_exec_once_in_dir (e, p->parent_fd, NULL, relbuf);
+                if (!e->pending_count && faccessat (p->parent_fd, ".", X_OK, AT_EACCESS) < 0)
+                    return bf_no_directory (ctx, p->base);
+                return e->exec_batch ? bf_exec_batch_append (e, relbuf, ctx, ctx->dir_fd)
+                       : bf_exec_once (e, p->parent_fd, relbuf);
             }
             char dirbuf[PATH_MAX];
             size_t end = strlen (p->path);
@@ -2409,15 +2278,15 @@ bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
             if (e->exec_batch) {
                 /* Starting points have no parent directory stream. */
                 if (ctx->dir_fd < 0)
-                    ctx->dir_fd = open (dirbuf, O_PATH | O_DIRECTORY | O_CLOEXEC);
-                if (ctx->dir_fd < 0) {
-                    bf_path_error (dirbuf, errno);
-                    ctx->exit_status = 1;
-                    return 1;
-                }
-                return bf_exec_batch_append (e, relbuf, ctx, ctx->dir_fd);
+                    ctx->dir_fd = open (dirbuf, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+                return ctx->dir_fd < 0 ? bf_no_directory (ctx, p->path)
+                       : bf_exec_batch_append (e, relbuf, ctx, ctx->dir_fd);
             }
-            return bf_exec_once_in_dir (e, AT_FDCWD, dirbuf, relbuf);
+            int fd = open (dirbuf, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            if (fd < 0) return bf_no_directory (ctx, p->path);
+            int rc = bf_exec_once (e, fd, relbuf);
+            close (fd);
+            return rc;
         }
         case BF_EMPTY:
             if (S_ISREG (p->st.st_mode)) return p->st.st_size == 0;
@@ -2461,7 +2330,7 @@ bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
                 return bf_exec_batch_append (e, p->path, ctx, -1);
             if (e->exec_ok && !bf_ok_prompt (e, p->path, ctx))
                 return 0;
-            return bf_exec_once (e, p->path);
+            return bf_exec_once (e, -1, p->path);
         case BF_MAXDEPTH:
         case BF_MINDEPTH:
         case BF_XDEV:

@@ -51,6 +51,7 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
+#include "child-wait.h"
 #include "bashkmod-inventory.h"
 
 #define BK_MAX_CHAIN 256
@@ -746,7 +747,8 @@ bk_run_directive (const char *kind, const char *cmdline)
         return EX_USAGE;
     }
 
-    pid_t pid = fork ();
+    bos_child_wait guard;
+    pid_t pid = bos_child_fork (&guard);
     if (pid < 0) {
         int e = errno;
         free (copy);
@@ -757,28 +759,15 @@ bk_run_directive (const char *kind, const char *cmdline)
         execvp (argv[0], argv);
         _exit (127);
     }
-
-    int status = 0;
-    while (waitpid (pid, &status, 0) < 0) {
-        if (errno == EINTR)
-            continue;
-        int e = errno;
-        free (copy);
-        builtin_error ("modprobe: wait %s directive: %s", kind, strerror (e));
+    free (copy);
+    int status = bos_child_status (&guard, pid);
+    if (status < 0) {
+        builtin_error ("modprobe: wait %s directive: %s", kind, strerror (errno));
         return EXECUTION_FAILURE;
     }
-    free (copy);
-    if (WIFEXITED (status)) {
-        int code = WEXITSTATUS (status);
-        if (code != 0)
-            builtin_error ("modprobe: %s directive exited %d", kind, code);
-        return code;
-    }
-    if (WIFSIGNALED (status))
-        builtin_error ("modprobe: %s directive killed by signal %d", kind, WTERMSIG (status));
-    else
-        builtin_error ("modprobe: %s directive failed", kind);
-    return EXECUTION_FAILURE;
+    if (status > 0)
+        builtin_error ("modprobe: %s directive exited %d", kind, status);
+    return status;
 }
 
 static void

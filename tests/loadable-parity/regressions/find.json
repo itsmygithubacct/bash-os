@@ -862,6 +862,17 @@
       "stderr": "exact"
     },
     {
+      "id": "execdir-needs-the-directory",
+      "kind": "parity",
+      "purpose": "find ends where it cannot open the directory for -execdir, runs no batch after that, and closes the standard input of an -ok command",
+      "requires": [
+        "find"
+      ],
+      "script": "set +e\nmkdir -p t/x t/r/s u; : > t/x/f; : > t/r/i; : > u/v; chmod 111 t/x; chmod 444 t/r\n[ -x t/r/. ] && echo \"all rights\"\nfor a in \"echo {} ;\" \"echo {} +\" \"false ;\"; do\nfor p in t/x/f \"t/r u\" \"u t/x/f u\"; do echo \"-- $p: $a\"; find $p -execdir $a -print; echo $?; done; done 2>&1 | grep -v \"t/r/[si].*: Permission\"\nfind u t/x/f -exec echo first {} + , -execdir echo {} ';' 2>&1; echo $?\nyes | find t/x/f -okdir echo {} ';'; echo $?\necho y | find u/v -ok sh -c '[ -e /dev/fd/0 ]; echo \"input $?\"' ';'\nchmod 755 t/x t/r\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
       "id": "malformed-utf8-globs",
       "kind": "parity",
       "purpose": "Literal and wildcard matches on names containing malformed UTF-8 use byte matching.",

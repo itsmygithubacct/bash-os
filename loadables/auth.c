@@ -84,6 +84,7 @@
 #include "argon2-phc-record.h"
 #include "loadables.h"
 #include "hex.h"
+#include "child-wait.h"
 #include "unwind_prot.h"
 
 /* The UAPI struct, ioctl, and constant definitions live in
@@ -378,26 +379,11 @@ ba_privcmd_exec_verify_child (int fd, const struct bashos_auth_privcmd *r)
 	_exit (0);
 }
 
-/* A zero-initialized wait status is not a child result. */
-static int
-ba_wait_child_status (pid_t pid)
-{
-	int status;
-	pid_t waited;
-
-	do {
-		waited = waitpid (pid, &status, 0);
-	} while (waited < 0 && errno == EINTR);
-	if (waited != pid)
-		return EXECUTION_FAILURE;
-	return WIFEXITED (status) ? WEXITSTATUS (status)
-	     : WIFSIGNALED (status) ? 128 + WTERMSIG (status) : EXECUTION_FAILURE;
-}
-
 static int
 ba_privcmd_run_verify_once (int fd, const struct bashos_auth_privcmd *r)
 {
-	pid_t pid = fork ();
+	bos_child_wait guard;
+	pid_t pid = bos_child_fork (&guard);
 
 	if (pid < 0) {
 		builtin_error ("privcmd-exec: verifier fork: %s", strerror (errno));
@@ -405,7 +391,9 @@ ba_privcmd_run_verify_once (int fd, const struct bashos_auth_privcmd *r)
 	}
 	if (pid == 0)
 		ba_privcmd_exec_verify_child (fd, r);
-	return ba_wait_child_status (pid);
+	/* A lost status is no permission. */
+	int status = bos_child_status (&guard, pid);
+	return status < 0 ? EXECUTION_FAILURE : status;
 }
 
 static void
@@ -577,99 +565,161 @@ done:
 	ba_wipe(&record, sizeof(record)); return rc;
 }
 
+/* What the words FD [CASE] MODE TARGET_UID TARGET_GID [--] COMMAND... ask of
+   the authority. The caller frees argv_blob. */
+struct ba_privcmd_call {
+	int fd, argc;
+	unsigned int argv_bytes;
+	char *argv_blob;
+	const char *which;		/* CASE, of privcmd-handoff-test */
+	struct bashos_auth_privcmd r;
+};
+enum { BA_COMMAND_FREE, BA_COMMAND_FOR_MODE, BA_COMMAND_NEEDED };
+
+static unsigned int ba_privcmd_handoff_test_expected_stage (const char *which);
+
+/* Fill C from the words ARGS of the subcommand NAME: 0, or its status after a
+   message. */
 static int
-ba_privcmd_authz_cmd (WORD_LIST *args)
+ba_privcmd_prepare (const char *name, WORD_LIST *args, int has_case, int command, struct ba_privcmd_call *c)
 {
-	if (!args || !args->word || !args->next || !args->next->next ||
-	    !args->next->next->next) {
-		builtin_error ("privcmd-authz: usage: privcmd-authz FD MODE TARGET_UID TARGET_GID [--] command [args...]");
-		return EX_USAGE;
-	}
+	WORD_LIST *w = args;
+	int words = 0;
 
-	int fd;
-	if (ba_parse_fd (args->word->word, &fd) < 0) {
-		builtin_error ("privcmd-authz: invalid fd: %s", args->word->word);
+	memset (c, 0, sizeof *c);
+	for (; w && words < 4 + has_case; w = w->next)
+		words++;
+	if (words < 4 + has_case) {
+		builtin_error ("%s: usage: %s FD %sMODE TARGET_UID TARGET_GID [--] command [args...]",
+		               name, name, has_case ? "CASE " : "");
 		return EX_USAGE;
 	}
-	unsigned int mode = (unsigned int) ba_privcmd_mode (args->next->word->word);
-	if (!mode) {
-		builtin_error ("privcmd-authz: invalid mode: %s", args->next->word->word);
+	if (ba_parse_fd (args->word->word, &c->fd) < 0) {
+		builtin_error ("%s: invalid fd: %s", name, args->word->word);
 		return EX_USAGE;
 	}
-
+	args = args->next;
+	if (has_case) {
+		c->which = args->word->word;
+		if (strcmp (c->which, "ok") != 0 && ba_privcmd_handoff_test_expected_stage (c->which) == 0) {
+			builtin_error ("%s: invalid case: %s", name, c->which);
+			return EX_USAGE;
+		}
+		args = args->next;
+	}
+	struct bashos_auth_privcmd *r = &c->r;
+	r->size = sizeof *r;
+	r->mode = (unsigned int) ba_privcmd_mode (args->word->word);
+	if (!r->mode) {
+		builtin_error ("%s: invalid mode: %s", name, args->word->word);
+		return EX_USAGE;
+	}
 	unsigned int target_uid, target_gid;
-	if (ba_parse_uint_arg (args->next->next->word->word, &target_uid) < 0 ||
-	    ba_parse_uint_arg (args->next->next->next->word->word, &target_gid) < 0) {
-		builtin_error ("privcmd-authz: invalid target uid/gid");
+	if (ba_parse_uint_arg (args->next->word->word, &target_uid) < 0 ||
+	    ba_parse_uint_arg (args->next->next->word->word, &target_gid) < 0) {
+		builtin_error ("%s: invalid target uid/gid", name);
 		return EX_USAGE;
 	}
 	struct bashos_auth_version v;
-	if (ba_privcmd_version_ok (fd, &v) < 0)
+	if (ba_privcmd_version_ok (c->fd, &v) < 0)
 		return EXECUTION_FAILURE;
 
-	WORD_LIST *cmd = args->next->next->next->next;
-	if (cmd && cmd->word && cmd->word->word && strcmp (cmd->word->word, "--") == 0)
+	WORD_LIST *cmd = args->next->next->next;
+	if (cmd && strcmp (cmd->word->word, "--") == 0)
 		cmd = cmd->next;
-	if (!cmd && mode != BASHOS_AUTH_PRIVCMD_MODE_VALIDATE &&
-	    mode != BASHOS_AUTH_PRIVCMD_MODE_RESET_TIMESTAMP) {
-		builtin_error ("privcmd-authz: command required for mode");
+	if (!cmd && (command == BA_COMMAND_NEEDED ||
+	             (command == BA_COMMAND_FOR_MODE && r->mode != BASHOS_AUTH_PRIVCMD_MODE_VALIDATE &&
+	              r->mode != BASHOS_AUTH_PRIVCMD_MODE_RESET_TIMESTAMP))) {
+		builtin_error ("%s: command required%s", name, command == BA_COMMAND_NEEDED ? "" : " for mode");
 		return EX_USAGE;
 	}
-
-	int argc = 0;
-	unsigned int argv_bytes = 0;
-	char *argv_blob = ba_words_blob (cmd, &argc, &argv_bytes);
-	if (!argv_blob && cmd) {
-		builtin_error ("privcmd-authz: argv build: %s", strerror (errno));
+	c->argv_blob = ba_words_blob (cmd, &c->argc, &c->argv_bytes);
+	if (!c->argv_blob) {
+		builtin_error ("%s: argv build: %s", name, strerror (errno));
 		return EXECUTION_FAILURE;
 	}
 
-	struct bashos_auth_privcmd r;
-	memset (&r, 0, sizeof r);
-	r.size = sizeof r;
-	r.mode = mode;
-	r.caller_uid = (unsigned int) getuid ();
-	r.caller_gid = (unsigned int) getgid ();
-	r.target_uid = target_uid;
-	r.target_gid = target_gid;
-	r.argc = (unsigned int) argc;
-	r.argv_bytes = argv_bytes;
-	r.argv_user_ptr = (unsigned long long) (uintptr_t) argv_blob;
-	snprintf (r.caller_user, sizeof r.caller_user, "%u", r.caller_uid);
-	snprintf (r.target_user, sizeof r.target_user, "%u", target_uid);
-	if (!getcwd (r.cwd, sizeof r.cwd))
-		strncpy (r.cwd, "/", sizeof r.cwd - 1);
-	if (ba_privcmd_fill_digest (&r, argv_blob) < 0) {
-		free (argv_blob);
-		builtin_error ("privcmd-authz: request digest failed");
+	r->caller_uid = (unsigned int) getuid ();
+	r->caller_gid = (unsigned int) getgid ();
+	r->target_uid = target_uid;
+	r->target_gid = target_gid;
+	r->argc = (unsigned int) c->argc;
+	r->argv_bytes = c->argv_bytes;
+	r->argv_user_ptr = (unsigned long long) (uintptr_t) c->argv_blob;
+	snprintf (r->caller_user, sizeof r->caller_user, "%u", r->caller_uid);
+	snprintf (r->target_user, sizeof r->target_user, "%u", target_uid);
+	if (!getcwd (r->cwd, sizeof r->cwd))
+		strncpy (r->cwd, "/", sizeof r->cwd - 1);
+	if (ba_privcmd_fill_digest (r, c->argv_blob) < 0) {
+		free (c->argv_blob);
+		builtin_error ("%s: request digest failed", name);
 		return EXECUTION_FAILURE;
 	}
+	return 0;
+}
 
-	if (ioctl (fd, BASHOS_AUTH_IOC_PRIVCMD_AUTHZ, &r) < 0) {
-		int saved = errno;
-		free (argv_blob);
-		builtin_error ("ioctl PRIVCMD_AUTHZ: %s", strerror (saved));
-		errno = saved;
-		return EXECUTION_FAILURE;
+/* Ask the authority, with VERIFY once more after the verification that it may
+   want: 0 with a handle, 1 when it refuses, -1 after a message. */
+static int
+ba_privcmd_ask (struct ba_privcmd_call *c, int verify)
+{
+	if (ioctl (c->fd, BASHOS_AUTH_IOC_PRIVCMD_AUTHZ, &c->r) < 0) {
+		builtin_error ("ioctl PRIVCMD_AUTHZ: %s", strerror (errno));
+		return -1;
 	}
-	free (argv_blob);
+	if (verify && c->r.decision == BASHOS_AUTH_PRIVCMD_DECISION_AUTH_REQUIRED) {
+		if (ba_privcmd_run_verify_once (c->fd, &c->r) != 0)
+			return 1;
+		ba_privcmd_reset_response (&c->r);
+		if (ioctl (c->fd, BASHOS_AUTH_IOC_PRIVCMD_AUTHZ, &c->r) < 0) {
+			builtin_error ("ioctl PRIVCMD_AUTHZ after verification: %s", strerror (errno));
+			return -1;
+		}
+	}
+	return !ba_privcmd_response_is_allowish (c->r.decision) || c->r.handle_id == 0;
+}
+
+/* The request that presents the opaque handle and the same argv again. */
+static void
+ba_handoff_request (struct bashos_auth_exec_handoff_req *hr, const struct ba_privcmd_call *c, unsigned int mode)
+{
+	memset (hr, 0, sizeof *hr);
+	hr->size = sizeof *hr;
+	hr->mode = mode;
+	hr->argc = (unsigned int) c->argc;
+	hr->argv_bytes = c->argv_bytes;
+	hr->argv_user_ptr = (unsigned long long) (uintptr_t) c->argv_blob;
+	hr->handle.handle_id = c->r.handle_id;
+}
+
+static int
+ba_privcmd_authz_cmd (WORD_LIST *args)
+{
+	struct ba_privcmd_call c;
+	int rc = ba_privcmd_prepare ("privcmd-authz", args, 0, BA_COMMAND_FOR_MODE, &c);
+	if (rc != 0)
+		return rc;
+	rc = ba_privcmd_ask (&c, 0);
+	free (c.argv_blob);
+	if (rc < 0)
+		return EXECUTION_FAILURE;
 
 	char digest_hex[65];
 	char normalized_digest_hex[65];
-	ba_hex_encode (r.policy_digest, sizeof r.policy_digest, digest_hex);
-	ba_hex_encode (r.normalized_policy_digest,
-	               sizeof r.normalized_policy_digest, normalized_digest_hex);
+	ba_hex_encode (c.r.policy_digest, sizeof c.r.policy_digest, digest_hex);
+	ba_hex_encode (c.r.normalized_policy_digest,
+	               sizeof c.r.normalized_policy_digest, normalized_digest_hex);
 	printf ("decision=%s audit_id=%llu policy_generation=%u policy_status=%s policy_sha256=%s normalized_policy_sha256=%s reason=%s\n",
-	        ba_privcmd_decision_name (r.decision),
-	        r.audit_id, r.policy_generation, ba_policy_status_name (r.policy_status),
-	        digest_hex, normalized_digest_hex, r.reason);
-	if (r.decision == BASHOS_AUTH_PRIVCMD_DECISION_DENY)
+	        ba_privcmd_decision_name (c.r.decision),
+	        c.r.audit_id, c.r.policy_generation, ba_policy_status_name (c.r.policy_status),
+	        digest_hex, normalized_digest_hex, c.r.reason);
+	if (c.r.decision == BASHOS_AUTH_PRIVCMD_DECISION_DENY)
 		return EXECUTION_FAILURE;
-	if (ba_privcmd_response_is_allowish (r.decision))
+	if (ba_privcmd_response_is_allowish (c.r.decision))
 		builtin_error ("privcmd-authz: v2 authority response is not executable yet");
 	else
 		builtin_error ("privcmd-authz: malformed v2 authority decision: %u",
-		               r.decision);
+		               c.r.decision);
 	return EXECUTION_FAILURE;
 }
 
@@ -697,113 +747,29 @@ ba_handoff_result_status (const struct bashos_auth_exec_handoff_req *hr)
 static int
 ba_privcmd_exec_cmd (WORD_LIST *args)
 {
-	if (!args || !args->word || !args->next || !args->next->next ||
-	    !args->next->next->next) {
-		builtin_error ("privcmd-exec: usage: privcmd-exec FD MODE TARGET_UID TARGET_GID [--] command [args...]");
-		return EX_USAGE;
-	}
-
-	int fd;
-	if (ba_parse_fd (args->word->word, &fd) < 0) {
-		builtin_error ("privcmd-exec: invalid fd: %s", args->word->word);
-		return EX_USAGE;
-	}
-	unsigned int mode = (unsigned int) ba_privcmd_mode (args->next->word->word);
-	if (!mode) {
-		builtin_error ("privcmd-exec: invalid mode: %s", args->next->word->word);
-		return EX_USAGE;
-	}
-	unsigned int target_uid, target_gid;
-	if (ba_parse_uint_arg (args->next->next->word->word, &target_uid) < 0 ||
-	    ba_parse_uint_arg (args->next->next->next->word->word, &target_gid) < 0) {
-		builtin_error ("privcmd-exec: invalid target uid/gid");
-		return EX_USAGE;
-	}
-	struct bashos_auth_version v;
-	if (ba_privcmd_version_ok (fd, &v) < 0)
-		return EXECUTION_FAILURE;
-
-	WORD_LIST *cmd = args->next->next->next->next;
-	if (cmd && cmd->word && cmd->word->word && strcmp (cmd->word->word, "--") == 0)
-		cmd = cmd->next;
-
-	int argc = 0;
-	unsigned int argv_bytes = 0;
-	char *argv_blob = ba_words_blob (cmd, &argc, &argv_bytes);
-	if (!argv_blob && cmd) {
-		builtin_error ("privcmd-exec: argv build: %s", strerror (errno));
-		return EXECUTION_FAILURE;
-	}
-
-	struct bashos_auth_privcmd r;
-	memset (&r, 0, sizeof r);
-	r.size = sizeof r;
-	r.mode = mode;
-	r.caller_uid = (unsigned int) getuid ();
-	r.caller_gid = (unsigned int) getgid ();
-	r.target_uid = target_uid;
-	r.target_gid = target_gid;
-	r.argc = (unsigned int) argc;
-	r.argv_bytes = argv_bytes;
-	r.argv_user_ptr = (unsigned long long) (uintptr_t) argv_blob;
-	snprintf (r.caller_user, sizeof r.caller_user, "%u", r.caller_uid);
-	snprintf (r.target_user, sizeof r.target_user, "%u", target_uid);
-	if (!getcwd (r.cwd, sizeof r.cwd))
-		strncpy (r.cwd, "/", sizeof r.cwd - 1);
-	if (ba_privcmd_fill_digest (&r, argv_blob) < 0) {
-		free (argv_blob);
-		builtin_error ("privcmd-exec: request digest failed");
-		return EXECUTION_FAILURE;
-	}
-
-	if (ioctl (fd, BASHOS_AUTH_IOC_PRIVCMD_AUTHZ, &r) < 0) {
-		int saved = errno;
-		free (argv_blob);
-		builtin_error ("ioctl PRIVCMD_AUTHZ: %s", strerror (saved));
-		return EXECUTION_FAILURE;
-	}
-	if (r.decision == BASHOS_AUTH_PRIVCMD_DECISION_AUTH_REQUIRED) {
-		int vrc = ba_privcmd_run_verify_once (fd, &r);
-
-		if (vrc != 0) {
-			printf ("decision=%s handle_id=0 approval=denied exit_code=0 reject_stage=0\n",
-			        ba_privcmd_decision_name (r.decision));
-			free (argv_blob);
-			return EXECUTION_FAILURE;
-		}
-		ba_privcmd_reset_response (&r);
-		if (ioctl (fd, BASHOS_AUTH_IOC_PRIVCMD_AUTHZ, &r) < 0) {
-			int saved = errno;
-			free (argv_blob);
-			builtin_error ("ioctl PRIVCMD_AUTHZ after verification: %s",
-				       strerror (saved));
-			return EXECUTION_FAILURE;
-		}
-	}
-
-	if (!ba_privcmd_response_is_allowish (r.decision) || r.handle_id == 0) {
+	struct ba_privcmd_call c;
+	int rc = ba_privcmd_prepare ("privcmd-exec", args, 0, BA_COMMAND_FREE, &c);
+	if (rc != 0)
+		return rc;
+	rc = ba_privcmd_ask (&c, 1);
+	if (rc != 0) {
 		/* Denied (or backend not ready -> deny + no handle): report + stop. */
-		printf ("decision=%s handle_id=0 approval=denied exit_code=0 reject_stage=0\n",
-		        ba_privcmd_decision_name (r.decision));
-		free (argv_blob);
+		if (rc > 0)
+			printf ("decision=%s handle_id=0 approval=denied exit_code=0 reject_stage=0\n",
+			        ba_privcmd_decision_name (c.r.decision));
+		free (c.argv_blob);
 		return EXECUTION_FAILURE;
 	}
 
 	/* Present the opaque handle_id + the SAME argv to the trusted handoff. */
 	struct bashos_auth_exec_handoff_req hr;
-	memset (&hr, 0, sizeof hr);
-	hr.size = sizeof hr;
-	hr.mode = BASHOS_AUTH_EXEC_HANDOFF_MODE_NONINTERACTIVE;
-	hr.argc = (unsigned int) argc;
-	hr.argv_bytes = argv_bytes;
-	hr.argv_user_ptr = (unsigned long long) (uintptr_t) argv_blob;
-	hr.handle.handle_id = r.handle_id;
-	int hrc = ioctl (fd, BASHOS_AUTH_IOC_EXEC_HANDOFF, &hr);
+	ba_handoff_request (&hr, &c, BASHOS_AUTH_EXEC_HANDOFF_MODE_NONINTERACTIVE);
+	int hrc = ioctl (c.fd, BASHOS_AUTH_IOC_EXEC_HANDOFF, &hr);
 	int saved = errno;
-	free (argv_blob);
+	free (c.argv_blob);
 	if (hrc < 0) {
 		printf ("decision=%s handle_id=%llu approval=ioctl-error exit_code=0 reject_stage=0 errno=%d\n",
-		        ba_privcmd_decision_name (r.decision), r.handle_id, saved);
+		        ba_privcmd_decision_name (c.r.decision), c.r.handle_id, saved);
 		builtin_error ("ioctl EXEC_HANDOFF: %s", strerror (saved));
 		return EXECUTION_FAILURE;
 	}
@@ -812,7 +778,7 @@ ba_privcmd_exec_cmd (WORD_LIST *args)
 		: hr.approval_status == BASHOS_AUTH_EXEC_HANDOFF_APPROVAL_FORCED_UMH ? "umh"
 		: "denied";
 	printf ("decision=%s handle_id=%llu approval=%s exit_code=%u reject_stage=%u\n",
-	        ba_privcmd_decision_name (r.decision), r.handle_id, appr,
+	        ba_privcmd_decision_name (c.r.decision), c.r.handle_id, appr,
 	        hr.exit_code, hr.reject_stage);
 	return ba_handoff_result_status (&hr);
 	}
@@ -880,117 +846,30 @@ ba_privcmd_handoff_test_cmd (WORD_LIST *args)
 		builtin_error ("privcmd-handoff-test: disabled (set BASHOS_AUTH_TEST_HOOKS=1)");
 		return EXECUTION_FAILURE;
 	}
-	if (!args || !args->word || !args->next || !args->next->next ||
-	    !args->next->next->next || !args->next->next->next->next) {
-		builtin_error ("privcmd-handoff-test: usage: privcmd-handoff-test FD CASE MODE TARGET_UID TARGET_GID [--] command [args...]");
-		return EX_USAGE;
-	}
-
-	int fd;
-	if (ba_parse_fd (args->word->word, &fd) < 0) {
-		builtin_error ("privcmd-handoff-test: invalid fd: %s", args->word->word);
-		return EX_USAGE;
-	}
-	const char *which = args->next->word->word;
+	struct ba_privcmd_call c;
+	int rc = ba_privcmd_prepare ("privcmd-handoff-test", args, 1, BA_COMMAND_NEEDED, &c);
+	if (rc != 0)
+		return rc;
+	const char *which = c.which;
 	unsigned int want_stage = ba_privcmd_handoff_test_expected_stage (which);
-	if (strcmp (which, "ok") != 0 && want_stage == 0) {
-		builtin_error ("privcmd-handoff-test: invalid case: %s", which);
-		return EX_USAGE;
-	}
-	unsigned int mode = (unsigned int) ba_privcmd_mode (args->next->next->word->word);
-	if (!mode) {
-		builtin_error ("privcmd-handoff-test: invalid mode: %s",
-		               args->next->next->word->word);
-		return EX_USAGE;
-	}
-	unsigned int target_uid, target_gid;
-	if (ba_parse_uint_arg (args->next->next->next->word->word, &target_uid) < 0 ||
-	    ba_parse_uint_arg (args->next->next->next->next->word->word, &target_gid) < 0) {
-		builtin_error ("privcmd-handoff-test: invalid target uid/gid");
-		return EX_USAGE;
-	}
-	struct bashos_auth_version v;
-	if (ba_privcmd_version_ok (fd, &v) < 0)
-		return EXECUTION_FAILURE;
-
-	WORD_LIST *cmd = args->next->next->next->next->next;
-	if (cmd && cmd->word && cmd->word->word && strcmp (cmd->word->word, "--") == 0)
-		cmd = cmd->next;
-	if (!cmd) {
-		builtin_error ("privcmd-handoff-test: command required");
-		return EX_USAGE;
-	}
-
-	int argc = 0;
-	unsigned int argv_bytes = 0;
-	char *argv_blob = ba_words_blob (cmd, &argc, &argv_bytes);
-	if (!argv_blob) {
-		builtin_error ("privcmd-handoff-test: argv build: %s", strerror (errno));
-		return EXECUTION_FAILURE;
-	}
-
-	struct bashos_auth_privcmd r;
-	memset (&r, 0, sizeof r);
-	r.size = sizeof r;
-	r.mode = mode;
-	r.caller_uid = (unsigned int) getuid ();
-	r.caller_gid = (unsigned int) getgid ();
-	r.target_uid = target_uid;
-	r.target_gid = target_gid;
-	r.argc = (unsigned int) argc;
-	r.argv_bytes = argv_bytes;
-	r.argv_user_ptr = (unsigned long long) (uintptr_t) argv_blob;
-	snprintf (r.caller_user, sizeof r.caller_user, "%u", r.caller_uid);
-	snprintf (r.target_user, sizeof r.target_user, "%u", target_uid);
-	if (!getcwd (r.cwd, sizeof r.cwd))
-		strncpy (r.cwd, "/", sizeof r.cwd - 1);
-	if (ba_privcmd_fill_digest (&r, argv_blob) < 0) {
-		free (argv_blob);
-		builtin_error ("privcmd-handoff-test: request digest failed");
-		return EXECUTION_FAILURE;
-	}
-
-	if (ioctl (fd, BASHOS_AUTH_IOC_PRIVCMD_AUTHZ, &r) < 0) {
-		int saved = errno;
-		free (argv_blob);
-		builtin_error ("ioctl PRIVCMD_AUTHZ: %s", strerror (saved));
-		errno = saved;
-		return EXECUTION_FAILURE;
-	}
-	if (r.decision == BASHOS_AUTH_PRIVCMD_DECISION_AUTH_REQUIRED) {
-		int vrc = ba_privcmd_run_verify_once (fd, &r);
-		if (vrc != 0) {
+	rc = ba_privcmd_ask (&c, 1);
+	if (rc != 0) {
+		if (rc > 0)
 			printf ("case=%s decision=%s handle_id=0 approval=denied reject_stage=0\n",
-			        which, ba_privcmd_decision_name (r.decision));
-			free (argv_blob);
-			return EXECUTION_FAILURE;
-		}
-		ba_privcmd_reset_response (&r);
-		if (ioctl (fd, BASHOS_AUTH_IOC_PRIVCMD_AUTHZ, &r) < 0) {
-			int saved = errno;
-			free (argv_blob);
-			builtin_error ("ioctl PRIVCMD_AUTHZ after verification: %s",
-			               strerror (saved));
-			errno = saved;
-			return EXECUTION_FAILURE;
-		}
-	}
-	if (!ba_privcmd_response_is_allowish (r.decision) || r.handle_id == 0) {
-		printf ("case=%s decision=%s handle_id=0 approval=denied reject_stage=0\n",
-		        which, ba_privcmd_decision_name (r.decision));
-		free (argv_blob);
+			        which, ba_privcmd_decision_name (c.r.decision));
+		free (c.argv_blob);
 		return EXECUTION_FAILURE;
 	}
 
-	char *handoff_blob = malloc (argv_bytes);
+	char *handoff_blob = malloc (c.argv_bytes);
 	if (!handoff_blob) {
-		free (argv_blob);
+		free (c.argv_blob);
 		builtin_error ("privcmd-handoff-test: handoff argv copy: %s", strerror (errno));
 		return EXECUTION_FAILURE;
 	}
-	memcpy (handoff_blob, argv_blob, argv_bytes);
+	memcpy (handoff_blob, c.argv_blob, c.argv_bytes);
 
-	unsigned long long handle_id = r.handle_id;
+	unsigned long long handle_id = c.r.handle_id;
 	unsigned int flags = 0;
 	if (strcmp (which, "bad-handle") == 0)
 		handle_id ^= 0x0101010101010101ULL;
@@ -1000,11 +879,11 @@ ba_privcmd_handoff_test_cmd (WORD_LIST *args)
 		flags = BASHOS_AUTH_EXEC_HANDOFF_FLAG_SUDOEDIT_OPEN;
 
 	struct bashos_auth_exec_handoff_req hr;
-	int rc = ba_privcmd_handoff_once (fd, handle_id, (unsigned int) argc,
-	                                  argv_bytes, handoff_blob, flags, &hr);
+	rc = ba_privcmd_handoff_once (c.fd, handle_id, (unsigned int) c.argc,
+	                              c.argv_bytes, handoff_blob, flags, &hr);
 	int saved = errno;
 	printf ("case=%s phase=first decision=%s handle_id=%llu approval=%s exit_code=%u reject_stage=%u errno=%d\n",
-	        which, ba_privcmd_decision_name (r.decision), r.handle_id,
+	        which, ba_privcmd_decision_name (c.r.decision), c.r.handle_id,
 	        ba_handoff_approval_name (hr.approval_status), hr.exit_code,
 	        hr.reject_stage, rc < 0 ? saved : 0);
 
@@ -1012,15 +891,15 @@ ba_privcmd_handoff_test_cmd (WORD_LIST *args)
 	if (strcmp (which, "replay") == 0) {
 		if (rc < 0 || hr.approval_status == BASHOS_AUTH_EXEC_HANDOFF_APPROVAL_DENIED) {
 			free (handoff_blob);
-			free (argv_blob);
+			free (c.argv_blob);
 			return EXECUTION_FAILURE;
 		}
 		struct bashos_auth_exec_handoff_req hr2;
-		int rc2 = ba_privcmd_handoff_once (fd, r.handle_id, (unsigned int) argc,
-		                                   argv_bytes, argv_blob, 0, &hr2);
+		int rc2 = ba_privcmd_handoff_once (c.fd, c.r.handle_id, (unsigned int) c.argc,
+		                                   c.argv_bytes, c.argv_blob, 0, &hr2);
 		int saved2 = errno;
 		printf ("case=%s phase=second decision=%s handle_id=%llu approval=%s exit_code=%u reject_stage=%u errno=%d\n",
-		        which, ba_privcmd_decision_name (r.decision), r.handle_id,
+		        which, ba_privcmd_decision_name (c.r.decision), c.r.handle_id,
 		        ba_handoff_approval_name (hr2.approval_status), hr2.exit_code,
 		        hr2.reject_stage, rc2 < 0 ? saved2 : 0);
 		ok = (rc2 == 0 &&
@@ -1036,7 +915,7 @@ ba_privcmd_handoff_test_cmd (WORD_LIST *args)
 	}
 
 	free (handoff_blob);
-	free (argv_blob);
+	free (c.argv_blob);
 	return ok ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
 }
 
@@ -1054,64 +933,10 @@ ba_privcmd_handoff_test_cmd (WORD_LIST *args)
 static int
 ba_privcmd_exec_interactive_cmd (WORD_LIST *args)
 {
-	if (!args || !args->word || !args->next || !args->next->next ||
-	    !args->next->next->next) {
-		builtin_error ("privcmd-exec-interactive: usage: privcmd-exec-interactive FD MODE TARGET_UID TARGET_GID [--] command [args...]");
-		return EX_USAGE;
-	}
-
-	int fd;
-	if (ba_parse_fd (args->word->word, &fd) < 0) {
-		builtin_error ("privcmd-exec-interactive: invalid fd: %s", args->word->word);
-		return EX_USAGE;
-	}
-	unsigned int mode = (unsigned int) ba_privcmd_mode (args->next->word->word);
-	if (!mode) {
-		builtin_error ("privcmd-exec-interactive: invalid mode: %s", args->next->word->word);
-		return EX_USAGE;
-	}
-	unsigned int target_uid, target_gid;
-	if (ba_parse_uint_arg (args->next->next->word->word, &target_uid) < 0 ||
-	    ba_parse_uint_arg (args->next->next->next->word->word, &target_gid) < 0) {
-		builtin_error ("privcmd-exec-interactive: invalid target uid/gid");
-		return EX_USAGE;
-	}
-	struct bashos_auth_version v;
-	if (ba_privcmd_version_ok (fd, &v) < 0)
-		return EXECUTION_FAILURE;
-
-	WORD_LIST *cmd = args->next->next->next->next;
-	if (cmd && cmd->word && cmd->word->word && strcmp (cmd->word->word, "--") == 0)
-		cmd = cmd->next;
-
-	int argc = 0;
-	unsigned int argv_bytes = 0;
-	char *argv_blob = ba_words_blob (cmd, &argc, &argv_bytes);
-	if (!argv_blob && cmd) {
-		builtin_error ("privcmd-exec-interactive: argv build: %s", strerror (errno));
-		return EXECUTION_FAILURE;
-	}
-
-	struct bashos_auth_privcmd r;
-	memset (&r, 0, sizeof r);
-	r.size = sizeof r;
-	r.mode = mode;
-	r.caller_uid = (unsigned int) getuid ();
-	r.caller_gid = (unsigned int) getgid ();
-	r.target_uid = target_uid;
-	r.target_gid = target_gid;
-	r.argc = (unsigned int) argc;
-	r.argv_bytes = argv_bytes;
-	r.argv_user_ptr = (unsigned long long) (uintptr_t) argv_blob;
-	snprintf (r.caller_user, sizeof r.caller_user, "%u", r.caller_uid);
-	snprintf (r.target_user, sizeof r.target_user, "%u", target_uid);
-	if (!getcwd (r.cwd, sizeof r.cwd))
-		strncpy (r.cwd, "/", sizeof r.cwd - 1);
-	if (ba_privcmd_fill_digest (&r, argv_blob) < 0) {
-		free (argv_blob);
-		builtin_error ("privcmd-exec-interactive: request digest failed");
-		return EXECUTION_FAILURE;
-	}
+	struct ba_privcmd_call c;
+	int rc = ba_privcmd_prepare ("privcmd-exec-interactive", args, 0, BA_COMMAND_FREE, &c);
+	if (rc != 0)
+		return rc;
 
 	/* MINT + REDEEM in the SAME task (kernel binds the grant to the minting
 	 * task's struct pid, and the in-context execve REPLACES this task): fork
@@ -1120,45 +945,42 @@ ba_privcmd_exec_interactive_cmd (WORD_LIST *args)
 	 * the one replaced — and minter==redeemer is what the kernel lineage check
 	 * requires. The parent only reaps + reports. */
 	fflush (NULL);
-	pid_t pid = fork ();
+	bos_child_wait guard;
+	pid_t pid = bos_child_fork (&guard);
 	if (pid < 0) {
 		int saved = errno;
-		free (argv_blob);
+		free (c.argv_blob);
 		builtin_error ("privcmd-exec-interactive: fork: %s", strerror (saved));
 		return EXECUTION_FAILURE;
 	}
 	if (pid == 0) {
 		/* CHILD — single-threaded, inherits the tty + the authority fd. */
-		if (ioctl (fd, BASHOS_AUTH_IOC_PRIVCMD_AUTHZ, &r) < 0) {
+		if (ioctl (c.fd, BASHOS_AUTH_IOC_PRIVCMD_AUTHZ, &c.r) < 0) {
 			fprintf (stderr, "privcmd-exec-interactive: AUTHZ: %s\n", strerror (errno));
 			_exit (125);
 		}
-		if (!ba_privcmd_response_is_allowish (r.decision) || r.handle_id == 0) {
+		if (!ba_privcmd_response_is_allowish (c.r.decision) || c.r.handle_id == 0) {
 			fprintf (stderr, "privcmd-exec-interactive: denied (decision=%s)\n",
-			         ba_privcmd_decision_name (r.decision));
+			         ba_privcmd_decision_name (c.r.decision));
 			_exit (125);
 		}
 		struct bashos_auth_exec_handoff_req hr;
-		memset (&hr, 0, sizeof hr);
-		hr.size = sizeof hr;
-		hr.mode = BASHOS_AUTH_EXEC_HANDOFF_MODE_INTERACTIVE;
-		hr.argc = (unsigned int) argc;
-		hr.argv_bytes = argv_bytes;
-		hr.argv_user_ptr = (unsigned long long) (uintptr_t) argv_blob;
-		hr.handle.handle_id = r.handle_id;
+		ba_handoff_request (&hr, &c, BASHOS_AUTH_EXEC_HANDOFF_MODE_INTERACTIVE);
 		/* On success the kernel commit_creds + kernel_execve REPLACES this child
 		 * with the target program on the tty (never returns). On ANY return the
 		 * elevation failed (and the kernel force-killed us if we were already
 		 * elevated) — report + die without ever running as the target. */
-		ioctl (fd, BASHOS_AUTH_IOC_EXEC_INTERACTIVE, &hr);
+		ioctl (c.fd, BASHOS_AUTH_IOC_EXEC_INTERACTIVE, &hr);
 		fprintf (stderr, "privcmd-exec-interactive: child elevation failed: errno=%d reject_stage=%u\n",
 		         errno, hr.reject_stage);
 		_exit (126);
 	}
 
 	/* PARENT — reap the child (the elevated program, on success) + report. */
-	int childrc = ba_wait_child_status (pid);
-	free (argv_blob);
+	int childrc = bos_child_status (&guard, pid);
+	if (childrc < 0)
+		childrc = EXECUTION_FAILURE;
+	free (c.argv_blob);
 	printf ("approval=interactive child_exit=%d\n", childrc);
 	return childrc;
 }
@@ -1179,104 +1001,35 @@ ba_privcmd_interactive_lineage_test_cmd (WORD_LIST *args)
 		builtin_error ("privcmd-interactive-lineage-test: disabled (set BASHOS_AUTH_TEST_HOOKS=1)");
 		return EXECUTION_FAILURE;
 	}
-	if (!args || !args->word || !args->next || !args->next->next ||
-	    !args->next->next->next) {
-		builtin_error ("privcmd-interactive-lineage-test: usage: privcmd-interactive-lineage-test FD MODE TARGET_UID TARGET_GID [--] command [args...]");
-		return EX_USAGE;
-	}
-
-	int fd;
-	if (ba_parse_fd (args->word->word, &fd) < 0) {
-		builtin_error ("privcmd-interactive-lineage-test: invalid fd: %s", args->word->word);
-		return EX_USAGE;
-	}
-	unsigned int mode = (unsigned int) ba_privcmd_mode (args->next->word->word);
-	if (!mode) {
-		builtin_error ("privcmd-interactive-lineage-test: invalid mode: %s",
-		               args->next->word->word);
-		return EX_USAGE;
-	}
-	unsigned int target_uid, target_gid;
-	if (ba_parse_uint_arg (args->next->next->word->word, &target_uid) < 0 ||
-	    ba_parse_uint_arg (args->next->next->next->word->word, &target_gid) < 0) {
-		builtin_error ("privcmd-interactive-lineage-test: invalid target uid/gid");
-		return EX_USAGE;
-	}
-	struct bashos_auth_version v;
-	if (ba_privcmd_version_ok (fd, &v) < 0)
-		return EXECUTION_FAILURE;
-
-	WORD_LIST *cmd = args->next->next->next->next;
-	if (cmd && cmd->word && cmd->word->word && strcmp (cmd->word->word, "--") == 0)
-		cmd = cmd->next;
-	if (!cmd) {
-		builtin_error ("privcmd-interactive-lineage-test: command required");
-		return EX_USAGE;
-	}
-
-	int argc = 0;
-	unsigned int argv_bytes = 0;
-	char *argv_blob = ba_words_blob (cmd, &argc, &argv_bytes);
-	if (!argv_blob) {
-		builtin_error ("privcmd-interactive-lineage-test: argv build: %s", strerror (errno));
-		return EXECUTION_FAILURE;
-	}
-
-	struct bashos_auth_privcmd r;
-	memset (&r, 0, sizeof r);
-	r.size = sizeof r;
-	r.mode = mode;
-	r.caller_uid = (unsigned int) getuid ();
-	r.caller_gid = (unsigned int) getgid ();
-	r.target_uid = target_uid;
-	r.target_gid = target_gid;
-	r.argc = (unsigned int) argc;
-	r.argv_bytes = argv_bytes;
-	r.argv_user_ptr = (unsigned long long) (uintptr_t) argv_blob;
-	snprintf (r.caller_user, sizeof r.caller_user, "%u", r.caller_uid);
-	snprintf (r.target_user, sizeof r.target_user, "%u", target_uid);
-	if (!getcwd (r.cwd, sizeof r.cwd))
-		strncpy (r.cwd, "/", sizeof r.cwd - 1);
-	if (ba_privcmd_fill_digest (&r, argv_blob) < 0) {
-		free (argv_blob);
-		builtin_error ("privcmd-interactive-lineage-test: request digest failed");
-		return EXECUTION_FAILURE;
-	}
-	if (ioctl (fd, BASHOS_AUTH_IOC_PRIVCMD_AUTHZ, &r) < 0) {
-		int saved = errno;
-		free (argv_blob);
-		builtin_error ("ioctl PRIVCMD_AUTHZ: %s", strerror (saved));
-		errno = saved;
-		return EXECUTION_FAILURE;
-	}
-	if (!ba_privcmd_response_is_allowish (r.decision) || r.handle_id == 0) {
-		printf ("decision=%s handle_id=0 approval=denied reject_stage=0\n",
-		        ba_privcmd_decision_name (r.decision));
-		free (argv_blob);
+	struct ba_privcmd_call c;
+	int rc = ba_privcmd_prepare ("privcmd-interactive-lineage-test", args, 0, BA_COMMAND_NEEDED, &c);
+	if (rc != 0)
+		return rc;
+	rc = ba_privcmd_ask (&c, 0);
+	if (rc != 0) {
+		if (rc > 0)
+			printf ("decision=%s handle_id=0 approval=denied reject_stage=0\n",
+			        ba_privcmd_decision_name (c.r.decision));
+		free (c.argv_blob);
 		return EXECUTION_FAILURE;
 	}
 
 	fflush (NULL);
-	pid_t pid = fork ();
+	bos_child_wait guard;
+	pid_t pid = bos_child_fork (&guard);
 	if (pid < 0) {
 		int saved = errno;
-		free (argv_blob);
+		free (c.argv_blob);
 		builtin_error ("privcmd-interactive-lineage-test: fork: %s", strerror (saved));
 		return EXECUTION_FAILURE;
 	}
 	if (pid == 0) {
 		struct bashos_auth_exec_handoff_req hr;
-		memset (&hr, 0, sizeof hr);
-		hr.size = sizeof hr;
-		hr.mode = BASHOS_AUTH_EXEC_HANDOFF_MODE_INTERACTIVE;
-		hr.argc = (unsigned int) argc;
-		hr.argv_bytes = argv_bytes;
-		hr.argv_user_ptr = (unsigned long long) (uintptr_t) argv_blob;
-		hr.handle.handle_id = r.handle_id;
-		int rc = ioctl (fd, BASHOS_AUTH_IOC_EXEC_INTERACTIVE, &hr);
+		ba_handoff_request (&hr, &c, BASHOS_AUTH_EXEC_HANDOFF_MODE_INTERACTIVE);
+		int rc = ioctl (c.fd, BASHOS_AUTH_IOC_EXEC_INTERACTIVE, &hr);
 		int saved = errno;
 		printf ("phase=child decision=%s handle_id=%llu ioctl_rc=%d errno=%d approval=%s reject_stage=%u\n",
-		        ba_privcmd_decision_name (r.decision), r.handle_id, rc,
+		        ba_privcmd_decision_name (c.r.decision), c.r.handle_id, rc,
 		        rc < 0 ? saved : 0, ba_handoff_approval_name (hr.approval_status),
 		        hr.reject_stage);
 		_exit (rc == 0 &&
@@ -1284,8 +1037,10 @@ ba_privcmd_interactive_lineage_test_cmd (WORD_LIST *args)
 		       hr.reject_stage == BASHOS_AUTH_EXEC_REJECT_LINEAGE ? 0 : 126);
 	}
 
-	int childrc = ba_wait_child_status (pid);
-	free (argv_blob);
+	int childrc = bos_child_status (&guard, pid);
+	if (childrc < 0)
+		childrc = EXECUTION_FAILURE;
+	free (c.argv_blob);
 	printf ("phase=parent child_exit=%d expected_reject_stage=%u\n",
 	        childrc, BASHOS_AUTH_EXEC_REJECT_LINEAGE);
 	return childrc == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;

@@ -1328,15 +1328,44 @@ struct builtin bashping_struct = {
 
 /* ---- bashtraceroute ------------------------------------------------- */
 
+/* The answer to a probe for PORT: 1 with its sender in SRC, and REACHED when it
+   comes from the end of the way. */
 static int
-bashtraceroute4_main (int max_ttl, int probes_per_hop, double timeout_ms,
-                      const char *host, const struct in_addr *dstp)
+bp_trace_answer (int v6, const unsigned char *rx, ssize_t r, unsigned short port,
+                 const struct sockaddr_storage *from, void *src, int *reached)
 {
-  struct in_addr dst = *dstp;
+  if (!v6)
+    return bp_trace_reply_acceptable (rx, r, port, src, reached);
+  if (r < (ssize_t) sizeof (struct icmp6_hdr)
+      || !bp6_trace_type_acceptable (((const struct icmp6_hdr *) rx)->icmp6_type, reached))
+    return 0;
+  memcpy (src, &((const struct sockaddr_in6 *) from)->sin6_addr, sizeof (struct in6_addr));
+  return 1;
+}
+
+static int
+bashtraceroute_main (int max_ttl, int probes_per_hop, double timeout_ms,
+                     const char *host, int family)
+{
+  struct sockaddr_storage dst;
+  socklen_t dst_len = 0;
+  if (bp_resolve_sockaddr (host, family, SOCK_DGRAM, IPPROTO_UDP, &dst, &dst_len) != 0)
+    {
+      builtin_error ("cannot resolve %s", host);
+      return 1;
+    }
+  int af = dst.ss_family, v6 = af == AF_INET6;
+  if (!v6 && af != AF_INET)
+    {
+      builtin_error ("unsupported address family for %s", host);
+      return 1;
+    }
+  struct sockaddr_in *dst4 = (struct sockaddr_in *) &dst;
+  struct sockaddr_in6 *dst6 = (struct sockaddr_in6 *) &dst;
 
   /* UDP probe socket (write-only) and ICMP receive socket. */
-  int udp = socket (AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-  int icmp = socket (AF_INET, SOCK_RAW, IPPROTO_ICMP);
+  int udp = socket (af, SOCK_DGRAM, IPPROTO_UDP);
+  int icmp = socket (af, SOCK_RAW, v6 ? IPPROTO_ICMPV6 : IPPROTO_ICMP);
   if (udp < 0 || icmp < 0)
     {
       if (errno == EPERM || errno == EACCES)
@@ -1348,9 +1377,9 @@ bashtraceroute4_main (int max_ttl, int probes_per_hop, double timeout_ms,
       return 1;
     }
 
-  char ip_str[INET_ADDRSTRLEN];
-  inet_ntop (AF_INET, &dst, ip_str, sizeof ip_str);
-  printf ("traceroute to %s (%s), %d hops max\n", host, ip_str, max_ttl);
+  char name[INET6_ADDRSTRLEN];
+  inet_ntop (af, v6 ? (void *) &dst6->sin6_addr : &dst4->sin_addr, name, sizeof name);
+  printf ("traceroute to %s (%s), %d hops max\n", host, name, max_ttl);
 
   unsigned short base_port = 33434;
   int reached = 0;
@@ -1358,26 +1387,24 @@ bashtraceroute4_main (int max_ttl, int probes_per_hop, double timeout_ms,
     {
       printf ("%2d ", ttl);
       fflush (stdout);
-      if (setsockopt (udp, IPPROTO_IP, IP_TTL, &ttl, sizeof ttl) < 0)
+      if (setsockopt (udp, v6 ? IPPROTO_IPV6 : IPPROTO_IP, v6 ? IPV6_UNICAST_HOPS : IP_TTL,
+                      &ttl, sizeof ttl) < 0)
         {
-          builtin_error ("setsockopt(IP_TTL): %s", strerror (errno));
+          builtin_error ("setsockopt(%s): %s", v6 ? "IPV6_UNICAST_HOPS" : "IP_TTL", strerror (errno));
           break;
         }
 
-      struct in_addr last_src = { 0 };
+      struct in6_addr last_src = in6addr_any;   /* or the four bytes of IPv4 */
       double last_rtt = -1;
       int got_any = 0;
+      unsigned short port = base_port + ttl - 1;
+      *(v6 ? &dst6->sin6_port : &dst4->sin_port) = htons (port);
 
       for (int p = 0; p < probes_per_hop; p++)
         {
-          struct sockaddr_in to = { 0 };
-          to.sin_family = AF_INET;
-          to.sin_addr = dst;
-          to.sin_port = htons (base_port + ttl - 1);
           unsigned char payload[16] = "TRACEROUTE-PROBE";
           double tsend = bp_now_ms ();
-          if (sendto (udp, payload, sizeof payload, 0,
-                      (struct sockaddr *) &to, sizeof to) < 0)
+          if (sendto (udp, payload, sizeof payload, 0, (struct sockaddr *) &dst, dst_len) < 0)
             { printf (" * "); continue; }
 
           double deadline = bp_now_ms () + timeout_ms;
@@ -1390,158 +1417,31 @@ bashtraceroute4_main (int max_ttl, int probes_per_hop, double timeout_ms,
               int pr = poll (&pfd, 1, (int) (deadline - now));
               if (pr <= 0) break;
               unsigned char rx[1500];
-              struct sockaddr_in from = { 0 };
+              struct sockaddr_storage from = { 0 };
               socklen_t flen = sizeof from;
               ssize_t r = recvfrom (icmp, rx, sizeof rx, 0,
                                     (struct sockaddr *) &from, &flen);
               if (r < 0) { if (errno == EINTR) continue; break; }
-              int trace_reached = 0;
-              if (!bp_trace_reply_acceptable (rx, r, base_port + ttl - 1,
-                                              &last_src, &trace_reached))
+              int end = 0;
+              if (!bp_trace_answer (v6, rx, r, port, &from, &last_src, &end))
                 continue;
 
               last_rtt = bp_now_ms () - tsend;
               got_any = 1;
               matched = 1;
-              if (trace_reached) reached = 1;
+              if (end) reached = 1;
             }
           if (!matched) printf (" * "); else printf (" %.3fms ", last_rtt);
         }
-
       if (got_any)
-        {
-          char src[INET_ADDRSTRLEN];
-          inet_ntop (AF_INET, &last_src, src, sizeof src);
-          printf (" %s\n", src);
-        }
+        printf (" %s\n", inet_ntop (af, &last_src, name, sizeof name));
       else
-        {
-          printf (" *\n");
-        }
+        printf (" *\n");
     }
 
   close (udp);
   close (icmp);
   return reached ? 0 : 1;
-}
-
-static int
-bashtraceroute6_main (int max_ttl, int probes_per_hop, double timeout_ms,
-                      const char *host, const struct sockaddr_in6 *dstp)
-{
-  struct sockaddr_in6 dst = *dstp;
-  int udp = socket (AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
-  int icmp = socket (AF_INET6, SOCK_RAW, IPPROTO_ICMPV6);
-  if (udp < 0 || icmp < 0)
-    {
-      if (errno == EPERM || errno == EACCES)
-        builtin_error ("CAP_NET_RAW required (try: sudo setcap cap_net_raw=ep $(which bash))");
-      else
-        builtin_error ("socket: %s", strerror (errno));
-      if (udp >= 0) close (udp);
-      if (icmp >= 0) close (icmp);
-      return 1;
-    }
-
-  char ip_str[INET6_ADDRSTRLEN];
-  inet_ntop (AF_INET6, &dst.sin6_addr, ip_str, sizeof ip_str);
-  printf ("traceroute to %s (%s), %d hops max\n", host, ip_str, max_ttl);
-
-  unsigned short base_port = 33434;
-  int reached = 0;
-  for (int ttl = 1; ttl <= max_ttl && !reached; ttl++)
-    {
-      printf ("%2d ", ttl);
-      fflush (stdout);
-      if (setsockopt (udp, IPPROTO_IPV6, IPV6_UNICAST_HOPS, &ttl, sizeof ttl) < 0)
-        {
-          builtin_error ("setsockopt(IPV6_UNICAST_HOPS): %s", strerror (errno));
-          break;
-        }
-
-      struct in6_addr last_src = in6addr_any;
-      double last_rtt = -1;
-      int got_any = 0;
-
-      for (int p = 0; p < probes_per_hop; p++)
-        {
-          dst.sin6_port = htons (base_port + ttl - 1);
-          unsigned char payload[16] = "TRACEROUTE-PROBE";
-          double tsend = bp_now_ms ();
-          if (sendto (udp, payload, sizeof payload, 0,
-                      (struct sockaddr *) &dst, sizeof dst) < 0)
-            { printf (" * "); continue; }
-
-          double deadline = bp_now_ms () + timeout_ms;
-          int matched = 0;
-          while (!matched)
-            {
-              double now = bp_now_ms ();
-              if (now >= deadline) break;
-              struct pollfd pfd = { icmp, POLLIN, 0 };
-              int pr = poll (&pfd, 1, (int) (deadline - now));
-              if (pr <= 0) break;
-
-              unsigned char rx[1500];
-              struct sockaddr_in6 from = { 0 };
-              socklen_t flen = sizeof from;
-              ssize_t r = recvfrom (icmp, rx, sizeof rx, 0,
-                                    (struct sockaddr *) &from, &flen);
-              if (r < (ssize_t) sizeof (struct icmp6_hdr))
-                { if (r < 0 && errno == EINTR) continue; break; }
-
-              const struct icmp6_hdr *rh = (const struct icmp6_hdr *) rx;
-              int reached_reply = 0;
-              if (!bp6_trace_type_acceptable (rh->icmp6_type,
-                                              &reached_reply))
-                continue;
-
-              last_src = from.sin6_addr;
-              last_rtt = bp_now_ms () - tsend;
-              got_any = 1;
-              matched = 1;
-              if (reached_reply)
-                reached = 1;
-            }
-          if (!matched) printf (" * "); else printf (" %.3fms ", last_rtt);
-        }
-
-      if (got_any)
-        {
-          char src[INET6_ADDRSTRLEN];
-          inet_ntop (AF_INET6, &last_src, src, sizeof src);
-          printf (" %s\n", src);
-        }
-      else
-        {
-          printf (" *\n");
-        }
-    }
-
-  close (udp);
-  close (icmp);
-  return reached ? 0 : 1;
-}
-
-static int
-bashtraceroute_main (int max_ttl, int probes_per_hop, double timeout_ms,
-                     const char *host, int family)
-{
-  struct sockaddr_storage ss;
-  socklen_t slen = 0;
-  if (bp_resolve_sockaddr (host, family, SOCK_DGRAM, IPPROTO_UDP, &ss, &slen) != 0)
-    {
-      builtin_error ("cannot resolve %s", host);
-      return 1;
-    }
-  if (ss.ss_family == AF_INET)
-    return bashtraceroute4_main (max_ttl, probes_per_hop, timeout_ms, host,
-                                 &((struct sockaddr_in *) &ss)->sin_addr);
-  if (ss.ss_family == AF_INET6)
-    return bashtraceroute6_main (max_ttl, probes_per_hop, timeout_ms, host,
-                                 (struct sockaddr_in6 *) &ss);
-  builtin_error ("unsupported address family for %s", host);
-  return 1;
 }
 
 /* bashtraceroute is exposed via `bashping -T` rather than a separate

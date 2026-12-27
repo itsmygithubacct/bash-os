@@ -20,8 +20,11 @@
 #include <termios.h>
 #include <unistd.h>
 
+#ifndef MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
+#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS 1      /* mbedtls_md_hmac */
+#endif
 #include "_mbedtls_base64.h"
-#include "_mbedtls_hmac_sha1.h"
+#include "_mbedtls_md.h"
 #include "_mbedtls_md5.h"
 #include "_mbedtls_sha1.h"
 #include "_mbedtls_sha256.h"
@@ -281,17 +284,9 @@ sk_picture (const unsigned char *blob, size_t len, int hash)
 static void
 sk_host_mark (const unsigned char *salt, size_t n, const char *host, unsigned char mark[20])
 {
-    char *low = sk_fmt ("%s", host);
-    for (char *p = low; *p; p++)
-        *p = tolower ((unsigned char) *p);
-    mbedtls_hmac_sha1_context ctx;
-    mbedtls_hmac_sha1_init (&ctx);
     memset (mark, 0, 20);
-    if (!mbedtls_hmac_sha1_starts (&ctx, salt, n) &&
-        !mbedtls_hmac_sha1_update (&ctx, (const unsigned char *) low, strlen (low)))
-        mbedtls_hmac_sha1_finish (&ctx, mark);
-    mbedtls_hmac_sha1_free (&ctx);
-    free (low);
+    mbedtls_md_hmac (mbedtls_md_info_from_type (MBEDTLS_MD_SHA1), salt, n,
+                     (const unsigned char *) host, strlen (host), mark);
 }
 
 static int
@@ -316,7 +311,12 @@ sk_hash_host (const char *host)
     unsigned char salt[20], mark[20];
     if (!sk_random (salt, sizeof salt))
         return sk_fmt ("%s", host);
-    sk_host_mark (salt, sizeof salt, host, mark);
+    /* Marked in small letters; a search takes the name as it is given. */
+    char *low = sk_fmt ("%s", host);
+    for (char *p = low; *p; p++)
+        *p = tolower ((unsigned char) *p);
+    sk_host_mark (salt, sizeof salt, low, mark);
+    free (low);
     char *a = sk_encode (salt, sizeof salt), *b = sk_encode (mark, sizeof mark);
     char *text = sk_fmt ("|1|%s|%s", a, b);
     free (a);

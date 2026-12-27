@@ -43,7 +43,7 @@
  * PgUp/PgDn and Home/End map onto the existing letter bindings.
  * See scripts/loadables/_bl_key/bl_key.h for the full enum. */
 #include "_bl_key_bl_key.h"
-#include "utility-signal.h"
+#include "child-wait.h"
 
 extern char *more_doc[];
 
@@ -679,7 +679,8 @@ bm_run (bm_session *s, const char *command, const char *line, const char *file)
     sigemptyset (&ign.sa_mask);
     sigaction (SIGINT, &ign, &old_int);
     sigaction (SIGQUIT, &ign, &old_quit);
-    pid_t pid = fork ();
+    bos_child_wait guard;
+    pid_t pid = bos_child_fork (&guard);
     if (pid == 0) {
         signal (SIGINT, SIG_DFL);
         signal (SIGQUIT, SIG_DFL);
@@ -690,8 +691,10 @@ bm_run (bm_session *s, const char *command, const char *line, const char *file)
         _exit (127);
     }
     int status = 0;
-    if (pid > 0)
+    if (pid > 0) {
         while (bos_waitpid (pid, &status, 0) < 0 && errno == EINTR) {}
+        bos_child_wait_end (&guard);
+    }
     sigaction (SIGINT, &old_int, NULL);
     sigaction (SIGQUIT, &old_quit, NULL);
     /* An interrupt ends more too, once the command is done. */

@@ -76,6 +76,7 @@
 #include <pcre2.h>
 
 #include "loadables.h"
+#include "child-wait.h"
 
 #define BN_PCAP_MAGIC_USEC 0xa1b2c3d4u
 #define BN_PCAP_MAGIC_NSEC 0xa1b23c4du
@@ -943,7 +944,8 @@ static int
 bn_run_bashfw_deny (const char *src_ip)
 {
   char *const av[] = { (char *) "fw", (char *) "deny", (char *) src_ip, NULL };
-  pid_t pid = fork ();
+  bos_child_wait guard;
+  pid_t pid = bos_child_fork (&guard);
   if (pid < 0)
     { builtin_error ("blocking: fork fw: %s", strerror (errno)); return -1; }
   if (pid == 0)
@@ -952,15 +954,10 @@ bn_run_bashfw_deny (const char *src_ip)
       fprintf (stderr, "netids: execvp fw: %s\n", strerror (errno));
       _exit (127);
     }
-  int st = 0;
-  while (waitpid (pid, &st, 0) < 0)
-    {
-      if (errno == EINTR) continue;
-      builtin_error ("blocking: waitpid fw: %s", strerror (errno));
-      return -1;
-    }
-  if (WIFEXITED (st)) return WEXITSTATUS (st);
-  return 128;
+  int status = bos_child_status (&guard, pid);
+  if (status < 0)
+    builtin_error ("blocking: waitpid fw: %s", strerror (errno));
+  return status;
 }
 
 static int

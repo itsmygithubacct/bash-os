@@ -77,7 +77,7 @@
 /* OpenSSH HashKnownHosts (|1|salt|hash) verification uses HMAC-SHA1
    over a base64-decoded salt; the project's vendored mbedTLS provides
    both. */
-#include "_mbedtls_hmac_sha1.h"
+#include "_mbedtls_md.h"
 #include "_mbedtls_base64.h"
 #include <string.h>
 
@@ -1970,17 +1970,12 @@ static int bssh_controlpath_expand (const char *in, const char *host,
               char seed[704];
               unsigned char tag[20];
               static const unsigned char ckey[] = "ssh-controlpath-%C";
-              mbedtls_hmac_sha1_context ctx;
               gethostname (lhost, sizeof lhost - 1);
               snprintf (seed, sizeof seed, "%s%s%s%s", lhost,
                         host ? host : "", port ? port : "", user);
-              mbedtls_hmac_sha1_init (&ctx);
-              if (mbedtls_hmac_sha1_starts (&ctx, ckey, sizeof ckey - 1) != 0
-                  || mbedtls_hmac_sha1_update (&ctx, (const unsigned char *) seed,
-                                               strlen (seed)) != 0)
-                { mbedtls_hmac_sha1_free (&ctx); return -1; }
-              mbedtls_hmac_sha1_finish (&ctx, tag);
-              mbedtls_hmac_sha1_free (&ctx);
+              if (mbedtls_md_hmac (mbedtls_md_info_from_type (MBEDTLS_MD_SHA1), ckey, sizeof ckey - 1,
+                                   (const unsigned char *) seed, strlen (seed), tag) != 0)
+                return -1;
               for (int i = 0; i < 20; i++)
                 snprintf (cbuf + i * 2, 3, "%02x", tag[i]);
               rep = cbuf;
@@ -3088,14 +3083,9 @@ bk_hashed_match (const char *field, const char *host)
 
   /* HMAC-SHA1(salt, host). */
   unsigned char tag[20];
-  mbedtls_hmac_sha1_context ctx;
-  mbedtls_hmac_sha1_init (&ctx);
-  if (mbedtls_hmac_sha1_starts (&ctx, salt, saltlen) != 0)
-    { mbedtls_hmac_sha1_free (&ctx); return 0; }
-  if (mbedtls_hmac_sha1_update (&ctx, (const unsigned char *) lower, hlen) != 0)
-    { mbedtls_hmac_sha1_free (&ctx); return 0; }
-  mbedtls_hmac_sha1_finish (&ctx, tag);
-  mbedtls_hmac_sha1_free (&ctx);
+  if (mbedtls_md_hmac (mbedtls_md_info_from_type (MBEDTLS_MD_SHA1), salt, saltlen,
+                       (const unsigned char *) lower, hlen, tag) != 0)
+    return 0;
 
   /* base64-encode the computed tag. mbedtls writes a NUL terminator
      so we can strcmp/length-compare. */
@@ -3142,14 +3132,9 @@ bk_hash_host_field (const char *host, char *out, size_t outsz)
     lower[i] = (char) tolower ((unsigned char) host[i]);
   lower[hlen] = '\0';
 
-  mbedtls_hmac_sha1_context ctx;
-  mbedtls_hmac_sha1_init (&ctx);
-  if (mbedtls_hmac_sha1_starts (&ctx, salt, sizeof salt) != 0)
-    { mbedtls_hmac_sha1_free (&ctx); return -1; }
-  if (mbedtls_hmac_sha1_update (&ctx, (const unsigned char *) lower, hlen) != 0)
-    { mbedtls_hmac_sha1_free (&ctx); return -1; }
-  mbedtls_hmac_sha1_finish (&ctx, tag);
-  mbedtls_hmac_sha1_free (&ctx);
+  if (mbedtls_md_hmac (mbedtls_md_info_from_type (MBEDTLS_MD_SHA1), salt, sizeof salt,
+                       (const unsigned char *) lower, hlen, tag) != 0)
+    return -1;
 
   if (mbedtls_base64_encode (salt_b64, sizeof salt_b64, &salt_blen,
                              salt, sizeof salt) != 0)

@@ -138,13 +138,16 @@
 #include "child-wait.h"
 #include "hex.h"
 #include "command-run.h"
+#ifndef MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
+#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS 1      /* mbedtls_md_hmac */
+#endif
 #include "_mbedtls_ssl.h"
 #include "_mbedtls_x509_crt.h"
 #include "_mbedtls_pk.h"
 #include "_mbedtls_net_sockets.h"
 #include "_mbedtls_error.h"
 #include "_mbedtls_crypto.h"
-#include "_mbedtls_hmac.h"
+#include "_mbedtls_md.h"
 #include "byte-order.h"
 
 #if defined(BASH_OS_DOQ)
@@ -9835,8 +9838,8 @@ bd_tsig_hmac (const bd_tsig_key_t *key, const unsigned char *msg, size_t msg_len
   const char *override = bd_env ("BASHDNS_TSIG_HMAC_CMD");
   if (!override || !*override)
     {
-      if (mbedtls_hmac_sha256 (key->secret, key->secret_len,
-                               msg, msg_len, mac) != 0)
+      if (mbedtls_md_hmac (mbedtls_md_info_from_type (MBEDTLS_MD_SHA256), key->secret,
+                           key->secret_len, msg, msg_len, mac) != 0)
         return -1;
       *mac_len = BD_TSIG_HMAC_SHA256_LEN;
       return 0;
