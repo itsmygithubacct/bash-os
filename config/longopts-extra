@@ -5,11 +5,13 @@
 # not listed here gets no prefix expansion; builtins that match prefixes
 # themselves (their source says so) are left out. The names are in the
 # program's own order, which the message about an ambiguous prefix shows.
+accessdb: debug help usage version
 apropos: debug verbose regex exact wildcard and long sections section=sections systems manpath locale config-file help usage version
 ar: help plugin target version output record-libdeps thin
 base64: decode wrap ignore-garbage help version
 basename: multiple suffix zero help version
 bc: help interactive mathlib quiet standard version warn
+catman: config-file debug manpath help usage version
 chgrp: recursive changes dereference from no-dereference no-preserve-root preserve-root quiet=silent silent reference verbose help version
 chmod: changes dereference recursive no-dereference no-preserve-root preserve-root quiet=silent reference silent verbose help version
 chcon: dereference no-dereference user type recursive reference role range no-preserve-root preserve-root verbose help version
@@ -50,6 +52,9 @@ ln: backup directory no-dereference no-target-directory force interactive suffix
 locale: all-locales charmaps category-name keyword-name verbose help usage version
 localedef: charmap inputfile repertoire-map force no-hard-links no-warnings posix prefix quiet verbose warnings add-to-archive alias-file big-endian delete-from-archive list-archive little-endian no-archive replace help usage version
 logname: help version
+lexgrog: debug cat man filters whatis encoding help usage version
+man-recode: debug in-place quiet suffix to-code help usage version
+mandb: create config-file debug filename no-straycats no-purge quiet test user-db help usage version
 man: config-file debug default warnings whatis apropos global-apropos where path location where-cat location-cat local-file catman recode locale systems manpath sections extension ignore-case match-case regex wildcard names-only all update no-subpages pager prompt ascii encoding no-hyphenation nh no-justification nj preprocessor troff troff-device html gxditview ditroff help usage version
 manpath: catpath config-file debug global systems quiet help usage version
 md5sum: check ignore-missing quiet status warn strict tag zero binary text help version

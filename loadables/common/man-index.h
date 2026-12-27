@@ -91,8 +91,9 @@ mi_copy (const char *s, size_t n)
    section, time, its nanoseconds, kind, the page it is only another name of
    ("-": none), filter, compression, and the text. */
 static void
-mi_record (struct mi_index *x, const char *key, size_t nkey, const char *value, size_t nvalue)
+mi_record (void *context, const char *key, size_t nkey, const char *value, size_t nvalue)
 {
+    struct mi_index *x = context;
     if (nkey && !key[nkey - 1])
         nkey--;
     if (nvalue && !value[nvalue - 1])
@@ -158,13 +159,19 @@ mi_number (const unsigned char *p, int size)
    the key, place of the data, size of the key, size of the value. A place
    has 8 bytes, or 4 with the older magic. */
 static int
-mi_read_gdbm (struct mi_index *x, const char *path)
+mi_visit_gdbm (void *x, const char *path,
+               void (*visit) (void *, const char *, size_t, const char *, size_t))
 {
     struct stat st;
     int fd = open (path, O_RDONLY | O_CLOEXEC);
     if (fd < 0)
         return -1;
-    if (fstat (fd, &st) || !S_ISREG (st.st_mode) || st.st_size < 64 || st.st_size > INT32_MAX) {
+    if (fstat (fd, &st)) {
+        close (fd);
+        return -1;
+    }
+    if (!S_ISREG (st.st_mode) || st.st_size < 64 || st.st_size > INT32_MAX) {
+        errno = S_ISDIR (st.st_mode) ? EISDIR : 0;
         close (fd);
         return -1;
     }
@@ -190,23 +197,39 @@ mi_read_gdbm (struct mi_index *x, const char *path)
     uint64_t dir = mi_number (f + 8, wide), dir_size = mi_number (f + 8 + wide, 4),
              bucket = mi_number (f + 16 + wide, 4), count = mi_number (f + 20 + wide, 4), last = 0;
     uint64_t head = wide == 8 ? 112 : 60, each = wide == 8 ? 24 : 20;
-    if (dir > size || dir_size > size - dir || bucket < head || count > (bucket - head) / each)
-        dir_size = 0;
+    if (dir > size || !dir_size || dir_size > size - dir || bucket < head || !count ||
+        count > (bucket - head) / each) {
+        free (f);
+        return -1;
+    }
+    /* In a valid index distinct buckets and their data occupy disjoint
+       ranges. Bound repeated work even if offsets in the file overlap. */
+    uint64_t space = size, data = size;
     for (uint64_t i = 0; i + (uint64_t) wide <= dir_size; i += (uint64_t) wide) {
         uint64_t b = mi_number (f + dir + i, wide);
         if (b == last || b > size || bucket > size - b)
             continue;
+        if (bucket > space) { free (f); return -1; }
+        space -= bucket;
         last = b;
         for (uint64_t k = 0; k < count; k++) {
             const unsigned char *e = f + b + head + each * k;
             uint64_t at = mi_number (e + 8, wide), nkey = mi_number (e + 8 + wide, 4), nvalue = mi_number (e + 12 + wide, 4);
             if (mi_number (e, 4) == UINT32_MAX || at > size || nkey > size - at || nvalue > size - at - nkey)
                 continue;
-            mi_record (x, (const char *) f + at, nkey, (const char *) f + at + nkey, nvalue);
+            if (nkey + nvalue > data) { free (f); return -1; }
+            data -= nkey + nvalue;
+            visit (x, (const char *) f + at, nkey, (const char *) f + at + nkey, nvalue);
         }
     }
     free (f);
     return 0;
+}
+
+static int
+mi_read_gdbm (struct mi_index *x, const char *path)
+{
+    return mi_visit_gdbm (x, path, mi_record);
 }
 
 static int

@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "loadable": "catman",
+  "reference": "Debian 13 man-db 2.13.1 on private manual trees.",
+  "coverage": [
+    "Generate a formatted page only for a matching section.",
+    "Handle trees without an index.",
+    "Check command syntax, version and invalid option status."
+  ],
+  "exclusions": [
+    "Verbose debug tracing and system configuration."
+  ],
+  "cases": [
+    {
+      "id": "format",
+      "kind": "contract",
+      "purpose": "Generate a formatted page only for a matching section.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nunset MANPATH MANSECT LANGUAGE SYSTEM\ncheck() { \"$@\"; echo \"status $?\"; }\nmkdir -p tree/man1\nprintf '.TH ALPHA 1\\n.SH NAME\\nalpha, beta \\\\- sample utility\\n.SH OPTIONS\\n' >tree/man1/alpha.1\ntouch -d @1234567890 tree/man1/alpha.1\nmandb -q \"$PWD/tree\"\ncatman -M \"$PWD/tree\" 7\ncatman --manpath=\"$PWD/tree\" 1 | sed \"s,$PWD,.,g\"\ntest -s tree/cat1/alpha.1.gz\n",
+      "stdout": "\nUpdating cat files for section 1 of man hierarchy ./tree\nalpha.\n"
+    },
+    {
+      "id": "missing",
+      "kind": "contract",
+      "purpose": "Handle trees without an index.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nunset MANPATH MANSECT LANGUAGE SYSTEM\ncheck() { \"$@\"; echo \"status $?\"; }\nmkdir tree\ncatman -M \"$PWD/tree\" 2>&1 | sed \"s,$PWD,.,g\"\ncheck catman -M \"$PWD/missing\"\n",
+      "stdout": "catman: cannot read database ./tree/index.db: No such file or directory\nstatus 0\n"
+    },
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Check command syntax, version and invalid option status.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nunset MANPATH MANSECT LANGUAGE SYSTEM\ncheck() { \"$@\"; echo \"status $?\"; }\ncheck catman --usage\ncheck catman --version\ncheck catman -Z\n",
+      "stdout": "Usage: catman [-d?V] [-C FILE] [-M PATH] [--config-file=FILE] [--debug]\n            [--manpath=PATH] [--help] [--usage] [--version] [SECTION...]\nstatus 0\ncatman 2.13.1\nstatus 0\ncatman: invalid option -- 'Z'\nTry 'catman --help' or 'catman --usage' for more information.\nstatus 1\n"
+    }
+  ]
+}

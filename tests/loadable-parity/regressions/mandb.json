@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "loadable": "mandb",
+  "reference": "Debian 13 man-db 2.13.1 on private manual trees.",
+  "coverage": [
+    "Build a private database and look up the primary and alternate name.",
+    "Check creation, no changes and removal.",
+    "Check a broken NAME section without creating a cache.",
+    "Check command syntax, version and invalid option status.",
+    "Reindex one of two sections sharing a page name.",
+    "Store base and localized indexes in a mapped cache.",
+    "Count a formatted page with no source and check its index entry."
+  ],
+  "exclusions": [
+    "Verbose debug tracing and system configuration."
+  ],
+  "cases": [
+    {
+      "id": "index",
+      "kind": "contract",
+      "purpose": "Build a private database and look up the primary and alternate name.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nunset MANPATH MANSECT LANGUAGE SYSTEM\ncheck() { \"$@\"; echo \"status $?\"; }\nmkdir -p tree/man1\nprintf '.TH ALPHA 1\\n.SH NAME\\nalpha, beta \\\\- sample utility\\n.SH OPTIONS\\n' >tree/man1/alpha.1\ntouch -d @1234567890 tree/man1/alpha.1\ncheck mandb -qcu \"$PWD/tree\"\ncheck whatis -M \"$PWD/tree\" alpha beta\ncheck mandb -qsp \"$PWD/tree\"\ncheck accessdb tree/index.db\n",
+      "stdout": "status 0\nalpha (1)            - sample utility\nstatus 0\nstatus 0\n$version$ -> \"2.5.0\"\nalpha -> \"- 1 1 1234567890 0 A - - - sample utility\"\nbeta -> \"- 1 1 1234567890 0 C alpha - - \"\nstatus 0\n"
+    },
+    {
+      "id": "updates",
+      "kind": "contract",
+      "purpose": "Check creation, no changes and removal.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nunset MANPATH MANSECT LANGUAGE SYSTEM\ncheck() { \"$@\"; echo \"status $?\"; }\nmkdir -p tree/man1\nprintf '.TH ALPHA 1\\n.SH NAME\\nalpha, beta \\\\- sample utility\\n.SH OPTIONS\\n' >tree/man1/alpha.1\ntouch -d @1234567890 tree/man1/alpha.1\nrun() { mandb \"$@\" \"$PWD/tree\" 2>err >out; echo \"status $?\"; cat out err | sed \"s,$PWD,.,g\"; }\nrun -c\nrun\nrm tree/man1/alpha.1\nrun -s\n",
+      "stdout": "status 0\nProcessing manual pages under ./tree...\nChecking for stray cats under ./tree...\nProcessing manual pages under ./tree/cat1...\n1 man subdirectory contained newer manual pages.\n1 manual page was added.\n0 stray cats were added.\nUpdating index cache for path `./tree/man1'. Wait...\ndone.\nstatus 0\nPurging old database entries in ./tree...\nProcessing manual pages under ./tree...\nChecking for stray cats under ./tree...\nProcessing manual pages under ./tree/cat1...\n0 man subdirectories contained newer manual pages.\n0 manual pages were added.\n0 stray cats were added.\n0 old database entries were purged.\nstatus 0\nPurging old database entries in ./tree...\nProcessing manual pages under ./tree...\nProcessing manual pages under ./tree/cat1...\n1 man subdirectory contained newer manual pages.\n0 manual pages were added.\n2 old database entries were purged.\nUpdating index cache for path `./tree/man1'. Wait...\ndone.\n"
+    },
+    {
+      "id": "test",
+      "kind": "contract",
+      "purpose": "Check a broken NAME section without creating a cache.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nunset MANPATH MANSECT LANGUAGE SYSTEM\ncheck() { \"$@\"; echo \"status $?\"; }\nmkdir -p tree/man1\necho broken >tree/man1/empty.1\nmandb --test \"$PWD/tree\" 2>&1 | sed \"s,$PWD,.,g\"\ntest ! -e tree/index.db\n",
+      "stdout": "mandb: warning: ./tree/man1/empty.1: whatis parse for empty(1) failed\n"
+    },
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Check command syntax, version and invalid option status.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nunset MANPATH MANSECT LANGUAGE SYSTEM\ncheck() { \"$@\"; echo \"status $?\"; }\ncheck mandb --usage\ncheck mandb --version\ncheck mandb -Z\n",
+      "stdout": "Usage: mandb [-cdpqstu?V] [-C FILE] [-f FILENAME] [--create]\n            [--config-file=FILE] [--debug] [--filename=FILENAME] [--no-purge]\n            [--quiet] [--no-straycats] [--test] [--user-db] [--help] [--usage]\n            [--version] [MANPATH]\nstatus 0\nmandb 2.13.1\nstatus 0\nmandb: invalid option -- 'Z'\nTry 'mandb --help' or 'mandb --usage' for more information.\nstatus 1\n"
+    },
+    {
+      "id": "multi",
+      "kind": "contract",
+      "purpose": "Reindex one of two sections sharing a page name.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nunset MANPATH MANSECT LANGUAGE SYSTEM\nmkdir -p tree/man1 tree/man3\nprintf '.TH ALPHA 1\\n.SH NAME\\nalpha \\\\- sample utility\\n' >tree/man1/alpha.1\nprintf '.TH ALPHA 3\\n.SH NAME\\nalpha \\\\- sample function\\n' >tree/man3/alpha.3\ntouch -d @1234567890 tree/man1/alpha.1 tree/man3/alpha.3\nmandb -qc \"$PWD/tree\"\naccessdb tree/index.db\nprintf '.SH NAME\\nalpha \\\\- revised utility\\n' >tree/man1/alpha.1\ntouch -d @1234567891 tree/man1/alpha.1\nmandb --quiet --filename=\"$PWD/tree/man1/alpha.1\" \"$PWD/tree\"\naccessdb tree/index.db\n",
+      "stdout": "$version$ -> \"2.5.0\"\nalpha -> \" alpha 1 alpha 3\"\nalpha~1 -> \"- 1 1 1234567890 0 A - - - sample utility\"\nalpha~3 -> \"- 3 3 1234567890 0 A - - - sample function\"\n$version$ -> \"2.5.0\"\nalpha -> \" alpha 1 alpha 3\"\nalpha~1 -> \"- 1 1 1234567891 0 A - - - revised utility\"\nalpha~3 -> \"- 3 3 1234567890 0 A - - - sample function\"\n"
+    },
+    {
+      "id": "map",
+      "kind": "contract",
+      "purpose": "Store base and localized indexes in a mapped cache.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nunset MANPATH LANGUAGE SYSTEM\nmkdir -p tree/man1 tree/fr/man1 cache\nprintf '.SH NAME\\nalpha - command\\n' >tree/man1/alpha.1\nprintf '.SH NOM\\nalpha - exemple\\n' >tree/fr/man1/alpha.1\ntouch -d @1234567890 tree/man1/alpha.1 tree/fr/man1/alpha.1\nprintf 'MANDB_MAP %s/tree %s/cache\\n' \"$PWD\" \"$PWD\" >conf\nmandb --config-file=conf --create --quiet \"$PWD/tree\"\naccessdb cache/index.db\naccessdb cache/fr/index.db\ntest ! -e tree/index.db\n",
+      "stdout": "$version$ -> \"2.5.0\"\nalpha -> \"- 1 1 1234567890 0 A - - - command\"\n$version$ -> \"2.5.0\"\nalpha -> \"- 1 1 1234567890 0 A - - - exemple\"\n"
+    },
+    {
+      "id": "straycase",
+      "kind": "contract",
+      "purpose": "Count a formatted page with no source and check its index entry.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nunset MANPATH LANGUAGE SYSTEM\nmkdir -p tree/man1 tree/cat1\nprintf 'TEST(1)        TEST(1)\\n\\nNAME\\n       test - sample\\n\\nSYNOPSIS\\n' >tree/cat1/test.1\nmandb \"$PWD/tree\" 2>err | sed \"s,$PWD,.,g\"\ncat err | sed \"s,$PWD,.,g\"\naccessdb tree/index.db\n",
+      "stdout": "Processing manual pages under ./tree...\nChecking for stray cats under ./tree...\nProcessing manual pages under ./tree/cat1...\n1 man subdirectory contained newer manual pages.\n0 manual pages were added.\n2 stray cats were added.\n0 old database entries were purged.\nUpdating index cache for path `./tree/man1'. Wait...\ndone.\n$version$ -> \"2.5.0\"\ntest -> \"- 1 1 0 0 D - - - sample\"\n"
+    }
+  ]
+}

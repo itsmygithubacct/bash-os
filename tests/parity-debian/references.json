@@ -4790,6 +4790,11 @@
     },
     {
       "loadables": [
+        "accessdb",
+        "catman",
+        "lexgrog",
+        "man-recode",
+        "mandb",
         "manpath"
       ],
       "kind": "cli",

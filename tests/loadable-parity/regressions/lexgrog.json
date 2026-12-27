@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "loadable": "lexgrog",
+  "reference": "Debian 13 man-db 2.13.1 on private manual trees.",
+  "coverage": [
+    "Read man, mdoc and preformatted input.",
+    "Check invalid inputs and incompatible modes.",
+    "Check command syntax, version and invalid option status.",
+    "Follow a roff link to compressed input with separate descriptions."
+  ],
+  "exclusions": [
+    "Verbose debug tracing and system configuration."
+  ],
+  "cases": [
+    {
+      "id": "sources",
+      "kind": "contract",
+      "purpose": "Read man, mdoc and preformatted input.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nunset MANPATH MANSECT LANGUAGE SYSTEM\ncheck() { \"$@\"; echo \"status $?\"; }\nprintf '.TH DEMO 1\\n.SH NAME\\ndemo, extra \\\\- show text\\n.SH DETAILS\\n.TS\\nl.\\nword\\n.TE\\n' >demo.1\nprintf '.Sh NAME\\n.Nm sample\\n.Nd inspect files\\n.Sh OPTIONS\\n' >sample.1\ncheck lexgrog -fw demo.1 sample.1\ncheck lexgrog --filters demo.1\nprintf 'TEST(1)        TEST(1)\\n\\nNAME\\n       test - works\\n\\nSYNOPSIS\\n' | lexgrog -c -\nprintf '.SH NAME\\ntest - read text\\n' | lexgrog --encoding=UTF-8 --man -\n",
+      "stdout": "demo.1 (t): \"demo - show text\"\ndemo.1 (t): \"extra - show text\"\nsample.1 (-): \"sample - inspect files\"\nstatus 0\ndemo.1 (t)\ndemo.1 (t)\nstatus 0\n-: \"test - works\"\n-: \"test - read text\"\n"
+    },
+    {
+      "id": "errors",
+      "kind": "contract",
+      "purpose": "Check invalid inputs and incompatible modes.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nunset MANPATH MANSECT LANGUAGE SYSTEM\ncheck() { \"$@\"; echo \"status $?\"; }\necho text >bad\ncheck lexgrog bad missing\ncheck lexgrog -mc bad\ncheck lexgrog\n",
+      "stdout": "bad: parse failed\nlexgrog: can't open missing: No such file or directory\nmissing: parse failed\nstatus 2\nlexgrog: -m -c: incompatible options\nTry 'lexgrog --help' or 'lexgrog --usage' for more information.\nstatus 1\nUsage: lexgrog [OPTION...] FILE...\nTry 'lexgrog --help' or 'lexgrog --usage' for more information.\nstatus 1\n"
+    },
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Check command syntax, version and invalid option status.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nunset MANPATH MANSECT LANGUAGE SYSTEM\ncheck() { \"$@\"; echo \"status $?\"; }\ncheck lexgrog --usage\ncheck lexgrog --version\ncheck lexgrog -Z\n",
+      "stdout": "Usage: lexgrog [-dcmfw?V] [-E ENCODING] [--debug] [--cat] [--man] [--filters]\n            [--whatis] [--encoding=ENCODING] [--help] [--usage] [--version]\n            FILE...\nstatus 0\nlexgrog 2.13.1\nstatus 0\nlexgrog: invalid option -- 'Z'\nTry 'lexgrog --help' or 'lexgrog --usage' for more information.\nstatus 1\n"
+    },
+    {
+      "id": "filter",
+      "kind": "contract",
+      "purpose": "Follow a roff link to compressed input with separate descriptions.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nunset MANPATH LANGUAGE\nmkdir -p tree/man1\nprintf '.TH TEST 1\\n.SH NAME\\nalpha - first\\n.br\\nbeta - second\\n.SH EXAMPLES\\n.EQ\\n.EN\\n' | gzip >tree/man1/test.1.gz\nprintf '.so man1/test.1\\n' >tree/man1/link.1\nlexgrog --filters --whatis tree/man1/test.1.gz tree/man1/link.1\n",
+      "stdout": "tree/man1/test.1.gz (e): \"alpha - first\"\ntree/man1/test.1.gz (e): \"beta - second\"\ntree/man1/link.1 (e): \"alpha - first\"\ntree/man1/link.1 (e): \"beta - second\"\n"
+    }
+  ]
+}

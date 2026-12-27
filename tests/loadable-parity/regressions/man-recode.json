@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "loadable": "man-recode",
+  "reference": "Debian 13 man-db 2.13.1 on private manual trees.",
+  "coverage": [
+    "Convert Latin-1 and ASCII inputs with suffix and replacement modes.",
+    "Validate encoding, destination and input.",
+    "Check command syntax, version and invalid option status."
+  ],
+  "exclusions": [
+    "Verbose debug tracing and system configuration."
+  ],
+  "cases": [
+    {
+      "id": "conversion",
+      "kind": "contract",
+      "purpose": "Convert Latin-1 and ASCII inputs with suffix and replacement modes.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nunset MANPATH MANSECT LANGUAGE SYSTEM\ncheck() { \"$@\"; echo \"status $?\"; }\nprintf 'caf\\351\\n' >data.1\nprintf 'plain\\n' >other.1\ncheck man-recode -t UTF-8 --suffix=.new data.1 other.1\ncat data.1.new other.1.new\ncheck man-recode --to-code=UTF-8 --in-place data.1\ncat data.1\n",
+      "stdout": "status 0\ncafé\nplain\nstatus 0\ncafé\n"
+    },
+    {
+      "id": "arguments",
+      "kind": "contract",
+      "purpose": "Validate encoding, destination and input.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nunset MANPATH MANSECT LANGUAGE SYSTEM\ncheck() { \"$@\"; echo \"status $?\"; }\ncheck man-recode\ncheck man-recode --suffix=.x missing\ncheck man-recode -t utf8 missing\ncheck man-recode -t utf8 --suffix=.x --in-place missing\ncheck man-recode -t utf8 --suffix=.x missing\n",
+      "stdout": "Usage: man-recode [OPTION...]\n            -t CODE {--suffix SUFFIX | --in-place} FILENAME...\nTry 'man-recode --help' or 'man-recode --usage' for more information.\nstatus 1\nman-recode: must specify an output encoding\nTry 'man-recode --help' or 'man-recode --usage' for more information.\nstatus 1\nman-recode: must use either --suffix or --in-place\nTry 'man-recode --help' or 'man-recode --usage' for more information.\nstatus 1\nman-recode: --suffix and --in-place are mutually exclusive\nTry 'man-recode --help' or 'man-recode --usage' for more information.\nstatus 1\nman-recode: can't open missing\nstatus 1\n"
+    },
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Check command syntax, version and invalid option status.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nunset MANPATH MANSECT LANGUAGE SYSTEM\ncheck() { \"$@\"; echo \"status $?\"; }\ncheck man-recode --usage\ncheck man-recode --version\ncheck man-recode -Z\n",
+      "stdout": "Usage: man-recode [-dq?V] [-t CODE] [--debug] [--in-place] [--quiet]\n            [--suffix=SUFFIX] [--to-code=CODE] [--help] [--usage] [--version]\n            -t CODE {--suffix SUFFIX | --in-place} FILENAME...\nstatus 0\nman-recode 2.13.1\nstatus 0\nman-recode: invalid option -- 'Z'\nTry 'man-recode --help' or 'man-recode --usage' for more information.\nstatus 1\n"
+    }
+  ]
+}

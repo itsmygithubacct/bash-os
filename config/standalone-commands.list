@@ -20,6 +20,7 @@
 # command but driven by bash-os verbs of their own (ssh connect, sshd, cron
 # run, script record, passwd) are not listed.
 
+accessdb
 addr2line
 apropos
 ar
@@ -43,6 +44,7 @@ c++filt
 cal
 ncal
 cat
+catman
 chattr
 chcon
 chgrp
@@ -381,6 +383,7 @@ sensible-pager
 sensible-browser
 lessecho
 lesskey
+lexgrog
 link
 ln
 locale
@@ -400,6 +403,8 @@ lsattr
 lsblk
 lsof
 man
+man-recode
+mandb
 manpath
 md5sum
 mkdir

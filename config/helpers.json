@@ -1104,6 +1104,32 @@
         "debconf"
       ]
     },
+    "man": { "libs": ["-lz"] },
+    "accessdb": {
+      "requires": [
+        "man"
+      ]
+    },
+    "catman": {
+      "requires": [
+        "man"
+      ]
+    },
+    "lexgrog": {
+      "requires": [
+        "man"
+      ]
+    },
+    "man-recode": {
+      "requires": [
+        "man"
+      ]
+    },
+    "mandb": {
+      "requires": [
+        "man"
+      ]
+    },
     "manpath": {
       "requires": [
         "man"
