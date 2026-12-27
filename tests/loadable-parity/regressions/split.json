@@ -351,6 +351,15 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "option-error-order",
+      "kind": "contract",
+      "purpose": "Check option error precedence using Debian diagnostics recorded in the disposable VM.",
+      "script": "export LC_ALL=C\nt() { local rc=0; \"$@\" 2>&1 || rc=$?; echo \"rc $rc\"; }\nt split -! --nonesuch\n",
+      "expected_status": 0,
+      "stdout": "split: invalid option -- '!'\nTry 'split --help' for more information.\nrc 1\n",
+      "stderr": "empty"
     }
   ]
 }

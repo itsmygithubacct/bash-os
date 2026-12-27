@@ -812,7 +812,10 @@ od_parse_size (const char *s, const char *what, long long *out)
             if (v > (ULLONG_MAX - d) / radix) over = 1; else v = v * radix + d;
         }
     }
-    if (!digits) goto invalid;
+    if (!digits) {
+        if (!*p || !strchr ("bkmKMGTPEZYRQ", *p)) goto invalid;
+        v = 1;
+    }
     if (*p) {
         if (p[0] == 'b' && !p[1])
             mult = 512;
@@ -920,21 +923,20 @@ od_open_stdin (void)
     return in;
 }
 
-/* GNU od's long options; abbreviations and --opt=VALUE / --opt VALUE are
-   resolved by lon_normalize before the parser below sees the words. */
-static const struct lon_option od_longopts[] = {
-    { "address-radix",     LON_REQUIRED, "-A" },
-    { "endian",            LON_REQUIRED, NULL },
-    { "format",            LON_REQUIRED, "-t" },
-    { "help",              LON_NONE,     NULL },
-    { "output-duplicates", LON_NONE,     "-v" },
-    { "read-bytes",        LON_REQUIRED, NULL },
-    { "skip-bytes",        LON_REQUIRED, NULL },
-    { "strings",           LON_OPTIONAL, NULL },
-    { "traditional",       LON_NONE,     NULL },
-    { "version",           LON_NONE,     NULL },
-    { "width",             LON_OPTIONAL, NULL },
-    { NULL, 0, NULL }
+enum { OD_ENDIAN = BOS_OPT_FIRST, OD_STRINGS, OD_TRADITIONAL };
+static const struct bos_longopt od_longopts[] = {
+    { "address-radix",     BOS_REQ_ARG, 'A' },
+    { "endian",            BOS_REQ_ARG, OD_ENDIAN },
+    { "format",            BOS_REQ_ARG, 't' },
+    { "help",              BOS_NO_ARG,  BOS_OPT_HELP },
+    { "output-duplicates", BOS_NO_ARG,  'v' },
+    { "read-bytes",        BOS_REQ_ARG, 'N' },
+    { "skip-bytes",        BOS_REQ_ARG, 'j' },
+    { "strings",           BOS_OPT_ARG, OD_STRINGS },
+    { "traditional",       BOS_NO_ARG,  OD_TRADITIONAL },
+    { "version",           BOS_NO_ARG,  BOS_OPT_VERSION },
+    { "width",             BOS_OPT_ARG, 'w' },
+    { NULL, 0, 0 }
 };
 
 /* --endian=WORD: an exact word or an unambiguous prefix of one. */
@@ -966,154 +968,111 @@ od_builtin (WORD_LIST *list)
     od_opts o = { .addr_radix = 'o', .nspecs = 0, .width = OD_DEFAULT_WIDTH,
                   .no_dedup = 0, .strings_min = 0, .gnu_strings_min = -1,
                   .skip_bytes = 0, .max_bytes = -1, .has_label = 0, .label = 0 };
-    WORD_LIST *norm = NULL, *files = NULL, *l;
+    WORD_LIST *files = NULL, *l = NULL;
     int own_files = 0, traditional = 0, modern = 0, rc = EXECUTION_SUCCESS;
+    bos_getopt g;
+    int opt;
 
     od_big_endian = 0;
-    if (lon_normalize (list, od_longopts, "A:j:N:S:t:w::", 1, &norm) < 0)
-        return EXECUTION_FAILURE;
-
-    for (l = norm; l; l = l->next) {
-        const char *w = l->word->word;
-        if (w[0] != '-' || w[1] == '\0')
-            break;
-        if (!strcmp (w, "--")) { l = l->next; break; }
-        if (w[1] == '-') {
-            /* Only the long-only options remain after normalization. */
-            if (!strcmp (w, "--help")) {
-                if (!bos_gnu_help ("od"))
-                  for (char **dp = od_doc; *dp; dp++) puts (*dp);
-                goto out;
-            }
-            if (!strcmp (w, "--version")) {
-                puts ("od (bash-os) 0.1.5");
-                goto out;
-            }
-            if (!strcmp (w, "--traditional")) { traditional = 1; continue; }
-            if (!strncmp (w, "--endian=", 9)) {
-                if (od_parse_endian (w + 9) < 0) { rc = EXECUTION_FAILURE; goto out; }
-                continue;
-            }
-            if (!strcmp (w, "--strings")) { o.gnu_strings_min = 3; modern = 1; continue; }
-            /* These keep their long names for GNU's diagnostics. */
-            if (!strncmp (w, "--read-bytes=", 13) || !strncmp (w, "--skip-bytes=", 13)) {
-                long long n;
-                char what[13];
-                memcpy (what, w, 12);
-                what[12] = '\0';
-                if (od_parse_size (w + 13, what, &n) < 0) { rc = EXECUTION_FAILURE; goto out; }
-                if (w[2] == 'r') o.max_bytes = n; else o.skip_bytes = n;
-                modern = 1;
-                continue;
-            }
-            if (!strcmp (w, "--width")) { o.width = 32; modern = 1; continue; }
-            if (!strncmp (w, "--width=", 8)) {
-                if (od_parse_width (w + 8, "--width", &o.width) < 0) { rc = EXECUTION_FAILURE; goto out; }
-                modern = 1;
-                continue;
-            }
-            if (!strncmp (w, "--strings=", 10)) {
-                long long n;
-                if (od_parse_size (w + 10, "--strings", &n) < 0) { rc = EXECUTION_FAILURE; goto out; }
-                o.gnu_strings_min = n > INT_MAX ? INT_MAX : (int) n;
-                modern = 1;
-                continue;
-            }
-            lon_error ("unrecognized option '%s'", w);
-            lon_try_help ();
-            rc = EXECUTION_FAILURE;
+    /* Parse types as we encounter them. A bad type does not prevent
+       diagnostics from subsequent options, including long options. */
+    bos_getopt_init (&g, bos_shim_prog_name ("od"), "A:abcdfhij:lN:osS:t:vw::xBDeFHILOX",
+                     od_longopts, list);
+    while ((opt = bos_getopt_next (&g)) != -1) {
+        const char *arg = g.optarg;
+        long long n;
+        switch (opt) {
+        case BOS_OPT_HELP:
+            if (!bos_gnu_help ("od"))
+                for (char **dp = od_doc; *dp; dp++) puts (*dp);
+            rc = EXECUTION_SUCCESS;
             goto out;
-        }
-        /* A cluster of short options; one that takes an argument ends it. */
-        for (const char *c = w + 1; *c; c++) {
-            const char *arg;
-            long long n;
-            switch (*c) {
-                case 'a': od_add_spec (&o, 'a', 0, 1);   continue;
-                case 'b': od_add_spec (&o, 'i', 'o', 1); continue;
-                case 'c': od_add_spec (&o, 'c', 0, 1);   continue;
-                case 'd': od_add_spec (&o, 'i', 'u', 2); continue;
-                case 'f': od_add_spec (&o, 'f', 0, 4);   continue;
-                case 'i': od_add_spec (&o, 'i', 'd', 4); continue;
-                case 'l': od_add_spec (&o, 'i', 'd', 8); continue;
-                case 'o': od_add_spec (&o, 'i', 'o', 2); continue;
-                case 'x':
-                case 'h': od_add_spec (&o, 'i', 'x', 2); continue;
-                /* Undocumented GNU legacy selectors. */
-                case 'B': od_add_spec (&o, 'i', 'o', 2); continue;
-                case 'D': od_add_spec (&o, 'i', 'u', 4); continue;
-                case 'e':
-                case 'F': od_add_spec (&o, 'f', 0, 8);   continue;
-                case 'H':
-                case 'X': od_add_spec (&o, 'i', 'x', 4); continue;
-                case 'I':
-                case 'L': od_add_spec (&o, 'i', 'd', 8); continue;
-                case 'O': od_add_spec (&o, 'i', 'o', 4); continue;
-                case 'v': o.no_dedup = 1; modern = 1;    continue;
-                case 's':
-                    /* Run as od (the /bin shim), -s is GNU's -t d2 (x1-109).
-                       Run as bashod it is the bash-os strings mode: -s,
-                       -sN or -s N. */
-                    if (!strcmp (bos_shim_prog_name (this_command_name ? this_command_name : "bashod"), "od")) {
-                        od_add_spec (&o, 'i', 'd', 2);
-                        continue;
-                    }
-                    o.strings_min = 3;
-                    if (isdigit ((unsigned char) c[1])) {
-                        o.strings_min = atoi (c + 1);
-                    } else if (c[1] == '\0' && l->next
-                               && isdigit ((unsigned char) l->next->word->word[0])) {
-                        l = l->next;
-                        o.strings_min = atoi (l->word->word);
-                    } else
-                        continue;
-                    if (o.strings_min < 1) o.strings_min = 3;
-                    break;
-                case 'w':
-                    modern = 1;
-                    if (c[1] == '\0') o.width = 32;    /* bare -w => 32 */
-                    else if (od_parse_width (c + 1, "-w", &o.width) < 0) {
-                        rc = EXECUTION_FAILURE;
-                        goto out;
-                    }
-                    break;
-                case 'A': case 'j': case 'N': case 'S': case 't':
-                    modern = 1;
-                    if (c[1]) arg = c + 1;
-                    else if (l->next) { l = l->next; arg = l->word->word; }
-                    else {
-                        lon_error ("option requires an argument -- '%c'", *c);
-                        lon_try_help ();
-                        rc = EXECUTION_FAILURE;
-                        goto out;
-                    }
-                    if (*c == 'A') {
-                        if (!arg[0] || !strchr ("doxn", arg[0])) {
-                            builtin_error ("invalid output address radix '%c'; it must be one character from [doxn]",
-                                           arg[0] ? arg[0] : ' ');
-                            rc = EXECUTION_FAILURE;
-                            goto out;
-                        }
-                        o.addr_radix = arg[0];
-                    } else if (*c == 't') {
-                        if (od_parse_type (arg, &o) < 0) { rc = EXECUTION_FAILURE; goto out; }
-                    } else {
-                        char what[3] = { '-', *c, '\0' };
-                        if (od_parse_size (arg, what, &n) < 0) { rc = EXECUTION_FAILURE; goto out; }
-                        if (*c == 'j') o.skip_bytes = n;
-                        else if (*c == 'N') o.max_bytes = n;
-                        else o.gnu_strings_min = n > INT_MAX ? INT_MAX : (int) n;
-                    }
-                    break;
-                default:
-                    lon_error ("invalid option -- '%c'", *c);
-                    lon_try_help ();
-                    rc = EXECUTION_FAILURE;
-                    goto out;
+        case BOS_OPT_VERSION:
+            puts ("od (bash-os) 0.1.5");
+            rc = EXECUTION_SUCCESS;
+            goto out;
+        case BOS_OPT_ERROR: rc = EXECUTION_FAILURE; goto out;
+        case OD_TRADITIONAL: traditional = 1; break;
+        case OD_ENDIAN:
+            if (od_parse_endian (arg) < 0) { rc = EXECUTION_FAILURE; goto out; }
+            break;
+        case 'a': od_add_spec (&o, 'a', 0, 1);   continue;
+        case 'b': od_add_spec (&o, 'i', 'o', 1); continue;
+        case 'c': od_add_spec (&o, 'c', 0, 1);   continue;
+        case 'd': od_add_spec (&o, 'i', 'u', 2); continue;
+        case 'f': od_add_spec (&o, 'f', 0, 4);   continue;
+        case 'i': od_add_spec (&o, 'i', 'd', 4); continue;
+        case 'l': od_add_spec (&o, 'i', 'd', 8); continue;
+        case 'o': od_add_spec (&o, 'i', 'o', 2); continue;
+        case 'x':
+        case 'h': od_add_spec (&o, 'i', 'x', 2); continue;
+        /* Undocumented GNU legacy selectors. */
+        case 'B': od_add_spec (&o, 'i', 'o', 2); continue;
+        case 'D': od_add_spec (&o, 'i', 'u', 4); continue;
+        case 'e':
+        case 'F': od_add_spec (&o, 'f', 0, 8);   continue;
+        case 'H':
+        case 'X': od_add_spec (&o, 'i', 'x', 4); continue;
+        case 'I':
+        case 'L': od_add_spec (&o, 'i', 'd', 8); continue;
+        case 'O': od_add_spec (&o, 'i', 'o', 4); continue;
+        case 'v': o.no_dedup = 1; modern = 1;    continue;
+        case 's':
+            if (!strcmp (bos_shim_prog_name (this_command_name ? this_command_name : "bashod"), "od")) {
+                od_add_spec (&o, 'i', 'd', 2);
+                break;
+            }
+            /* bashod's legacy strings mode accepts an optional count. */
+            o.strings_min = 3;
+            if (g.cluster && isdigit ((unsigned char) *g.cluster)) {
+                o.strings_min = atoi (g.cluster);
+                g.cluster = NULL;
+            } else if ((!g.cluster || !*g.cluster) && g.next
+                       && isdigit ((unsigned char) g.next->word->word[0])) {
+                o.strings_min = atoi (g.next->word->word);
+                g.next = g.next->next;
+            }
+            if (o.strings_min < 1) o.strings_min = 3;
+            break;
+        case 'w':
+            modern = 1;
+            if (!arg) o.width = 32;
+            else if (od_parse_width (arg, g.longname ? "--width" : "-w", &o.width) < 0) {
+                rc = EXECUTION_FAILURE;
+                goto out;
             }
             break;
+        case 'A':
+            modern = 1;
+            if (!arg[0] || !strchr ("doxn", arg[0])) {
+                builtin_error ("invalid output address radix '%c'; it must be one character from [doxn]",
+                               arg[0] ? arg[0] : ' ');
+                rc = EXECUTION_FAILURE;
+                goto out;
+            }
+            o.addr_radix = arg[0];
+            break;
+        case 't':
+            modern = 1;
+            if (od_parse_type (arg, &o) < 0) rc = EXECUTION_FAILURE;
+            break;
+        case OD_STRINGS: case 'j': case 'N': case 'S': {
+            const char *what = opt == 'j' ? (g.longname ? "--skip-bytes" : "-j")
+                             : opt == 'N' ? (g.longname ? "--read-bytes" : "-N")
+                             : opt == 'S' ? "-S" : "--strings";
+            modern = 1;
+            if (!arg) n = 3;
+            else if (od_parse_size (arg, what, &n) < 0) { rc = EXECUTION_FAILURE; goto out; }
+            if (opt == 'j') o.skip_bytes = n;
+            else if (opt == 'N') o.max_bytes = n;
+            else o.gnu_strings_min = n > INT_MAX ? INT_MAX : (int) n;
+            break;
+        }
         }
     }
+    if (rc != EXECUTION_SUCCESS) goto out;
+    for (int i = g.noperands; i > 0; i--)
+        l = make_word_list (make_word (g.operands[i - 1]), l);
 
     /* Operands: FILE... or the traditional [FILE] [[+]OFFSET [[+]LABEL]]. */
     {
@@ -1223,8 +1182,8 @@ out:
     free (o.specs);
     if (own_files && files)
         dispose_words (files);
-    if (norm)
-        dispose_words (norm);
+    if (l) dispose_words (l);
+    bos_getopt_free (&g);
     if (fflush (stdout) == EOF || ferror (stdout)) {
         builtin_error ("write error: %s", strerror (errno ? errno : EIO));
         rc = EXECUTION_FAILURE;

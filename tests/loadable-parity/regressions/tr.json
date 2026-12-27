@@ -291,6 +291,15 @@
       "script": "for n in 4095 4096 16383 16384 16385 50000; do\n  { printf \"%${n}s\" ''; printf \"%${n}s\" '' | sed 's/ /ab/g'; printf 'aab\\n\\377\\0b'; } > in\n  for o in \"' ' x\" '-d a' '-s ab' \"-s ' a' xx\" '-ds a b' '-cd b' '-cs a .' '-s b c'; do\n    eval \"tr $o\" < in | cksum; cat in in | eval \"tr $o\" | cksum\n  done\ndone",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "short-error-before-long",
+      "kind": "contract",
+      "purpose": "Report the first invalid option in command line order.",
+      "script": "export LC_ALL=C\nt() { local rc=0; \"$@\" 2>&1 || rc=$?; echo \"rc $rc\"; }\nt tr -! --nonesuch\n",
+      "expected_status": 0,
+      "stdout": "tr: invalid option -- '!'\nTry 'tr --help' for more information.\nrc 1\n",
+      "stderr": "empty"
     }
   ]
 }

@@ -174,8 +174,8 @@ lon_permute_allowed (int permute)
 /* Normalize LIST into a new list at *OUT (free it with dispose_words; NULL
    for an empty result). Returns 0, or -1 after a usage diagnostic. */
 static inline int
-lon_normalize (WORD_LIST *list, const struct lon_option *opts,
-               const char *shortspec, int permute, WORD_LIST **out)
+lon_normalize_impl (WORD_LIST *list, const struct lon_option *opts,
+                    const char *shortspec, int permute, WORD_LIST **out, int check_short)
 {
     WORD_LIST *opt_head = NULL, **opt_tail = &opt_head;
     WORD_LIST *arg_head = NULL, **arg_tail = &arg_head;
@@ -244,6 +244,13 @@ lon_normalize (WORD_LIST *list, const struct lon_option *opts,
         /* A cluster of short options: copy it, and its argument word. */
         lon_append (&opt_tail, w);
         for (const char *p = w + 1; *p; p++) {
+            /* Stop at the first invalid letter. The caller will report
+               it after processing any earlier option values. */
+            if (check_short && (*p == ':' || !strchr (shortspec, *p))) {
+                *opt_tail = arg_head;
+                *out = opt_head;
+                return 0;
+            }
             int kind = lon_short_arg (shortspec, *p);
             if (kind == LON_NONE)
                 continue;
@@ -270,6 +277,20 @@ usage:
         dispose_words (arg_head);
     lon_try_help ();
     return -1;
+}
+
+static inline int
+lon_normalize (WORD_LIST *list, const struct lon_option *opts,
+               const char *shortspec, int permute, WORD_LIST **out)
+{
+    return lon_normalize_impl (list, opts, shortspec, permute, out, 0);
+}
+
+static inline int
+lon_normalize_checked (WORD_LIST *list, const struct lon_option *opts,
+                       const char *shortspec, int permute, WORD_LIST **out)
+{
+    return lon_normalize_impl (list, opts, shortspec, permute, out, 1);
 }
 
 #endif

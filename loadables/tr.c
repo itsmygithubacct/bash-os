@@ -393,7 +393,7 @@ int
 tr_builtin (WORD_LIST *list)
 {
     WORD_LIST *args;
-    if (lon_normalize (list, tr_longopts, "", 0, &args) < 0)
+    if (lon_normalize_checked (list, tr_longopts, "cCdst", 0, &args) < 0)
         return EXECUTION_FAILURE;
     int rc = tr_run (args);
     if (args) dispose_words (args);

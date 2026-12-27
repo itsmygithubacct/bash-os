@@ -641,7 +641,7 @@ split_main (WORD_LIST *list)
         { NULL, 0, NULL }
     };
     WORD_LIST *args;
-    if (lon_normalize (list, longopts, "0123456789C:a:b:del:n:t:ux", 1, &args) < 0)
+    if (lon_normalize_checked (list, longopts, "0123456789C:a:b:del:n:t:ux", 1, &args) < 0)
         return EXECUTION_FAILURE;
     bs_filter = NULL;
     bs_filter_status = 0;

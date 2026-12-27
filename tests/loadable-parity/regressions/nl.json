@@ -50,6 +50,24 @@
       "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'nl f missing g'\nt 'POSIXLY_CORRECT=1 nl f -ba'\nt 'nl -ba f d g'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "multiple-option-errors",
+      "kind": "contract",
+      "purpose": "Report each bad option and style, then a single hint unless a fatal numeric error intervenes.",
+      "script": "export LC_ALL=C\nt() { local rc=0; \"$@\" 2>&1 || rc=$?; echo \"rc $rc\"; }\nt nl -t a -n a\nt nl -c1\nt nl -w3 -t, a\nt nl --bad --n --no-renumber=1 -hbad\nt nl -t -wbad -n a\n",
+      "expected_status": 0,
+      "stdout": "nl: invalid option -- 't'\nnl: invalid line numbering format: 'a'\nTry 'nl --help' for more information.\nrc 1\nnl: invalid option -- 'c'\nnl: invalid option -- '1'\nTry 'nl --help' for more information.\nrc 1\nnl: invalid option -- 't'\nnl: invalid option -- ','\nTry 'nl --help' for more information.\nrc 1\nnl: unrecognized option '--bad'\nnl: option '--n' is ambiguous; possibilities: '--no-renumber' '--number-separator' '--number-width' '--number-format'\nnl: option '--no-renumber' doesn't allow an argument\nnl: invalid header numbering style: 'bad'\nTry 'nl --help' for more information.\nrc 1\nnl: invalid option -- 't'\nnl: invalid line number field width: 'bad'\nrc 1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "ambiguous-help-prefix",
+      "kind": "contract",
+      "purpose": "A header option shares the help prefix. Report both errors.",
+      "script": "export LC_ALL=C\nt() { local rc=0; \"$@\" 2>&1 || rc=$?; echo \"rc $rc\"; }\nt nl --h -c\n",
+      "expected_status": 0,
+      "stdout": "nl: option '--h' is ambiguous; possibilities: '--header-numbering' '--help'\nnl: invalid option -- 'c'\nTry 'nl --help' for more information.\nrc 1\n",
+      "stderr": "empty"
     }
   ]
 }

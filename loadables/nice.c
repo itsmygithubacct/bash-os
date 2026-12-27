@@ -57,61 +57,49 @@ int
 nice_builtin (WORD_LIST *list)
 {
     int incr = 10;
-    int adjustment_given = 0;
+    const char *adjustment = NULL;
     while (list && list->word->word[0] == '-' && list->word->word[1]) {
         const char *w = list->word->word;
-	    if (!strcmp (w, "--help")) {
-	        if (!bos_gnu_help ("nice"))
-	          for (char **lp = nice_doc; *lp; lp++)
-	            puts (*lp);
-	        return EXECUTION_SUCCESS;
-	    }
-	    if (!strcmp (w, "--version")) {
-	        puts ("nice 1.0 (bash-loadable, coreutils-compatible)");
-	        return EXECUTION_SUCCESS;
-	    }
-	    if (!strcmp (w, "--")) { list = list->next; break; }
-	    if (!strcmp (w, "-n") || !strcmp (w, "--adjustment")) {
-	        if (!list->next) { bos_shim_missing_arg (w, 'n', "nice"); return BNICE_CANCELED; }
-	        list = list->next;
-	        if (bnice_parse_adj (list->word->word, &incr) < 0)
-	            { char *q_ = bos_quote (list->word->word); builtin_error ("invalid adjustment %s", q_ ? q_ : list->word->word); free (q_); return BNICE_CANCELED; }
-	        adjustment_given = 1;
-            list = list->next;
-            continue;
+        if (!strcmp (w, "--help")) {
+            if (!bos_gnu_help ("nice"))
+                for (char **lp = nice_doc; *lp; lp++)
+                    puts (*lp);
+            return EXECUTION_SUCCESS;
         }
-	    if (!strncmp (w, "--adjustment=", 13)) {
-	        if (bnice_parse_adj (w + 13, &incr) < 0)
-	            { char *q_ = bos_quote (w + 13); builtin_error ("invalid adjustment %s", q_ ? q_ : w + 13); free (q_); return BNICE_CANCELED; }
-	        adjustment_given = 1;
-	        list = list->next;
-	        continue;
-	    }
-	    if (!strncmp (w, "-n", 2) && w[2]) {
-	        if (bnice_parse_adj (w + 2, &incr) < 0)
-	            { char *q_ = bos_quote (w + 2); builtin_error ("invalid adjustment %s", q_ ? q_ : w + 2); free (q_); return BNICE_CANCELED; }
-	        adjustment_given = 1;
-	        list = list->next;
-	        continue;
-	    }
-	    if (w[1] == '-' && !isdigit ((unsigned char) w[2])) {
-	        bos_shim_bad_option (w, 0, "nice");
-	        return BNICE_CANCELED;
-	    }
-	    /* The old forms -N, -+N and --N. */
-	    if (isdigit ((unsigned char) w[1 + (w[1] == '-' || w[1] == '+')])) {
-	        if (bnice_parse_adj (w + 1, &incr) < 0)
-	            { char *q_ = bos_quote (w + 1); builtin_error ("invalid adjustment %s", q_ ? q_ : w + 1); free (q_); return BNICE_CANCELED; }
-	        adjustment_given = 1;
-	        list = list->next;
-            continue;
-	    }
-	    bos_shim_bad_option (w, w[1], "nice");
-	    return BNICE_CANCELED;
-	}
+        if (!strcmp (w, "--version")) {
+            puts ("nice 1.0 (bash-loadable, coreutils-compatible)");
+            return EXECUTION_SUCCESS;
+        }
+        if (!strcmp (w, "--")) { list = list->next; break; }
+        /* The last adjustment wins. Validate it after option scanning. */
+        if (!strcmp (w, "-n") || !strcmp (w, "--adjustment")) {
+            if (!list->next) {
+                bos_shim_missing_arg (w, 'n', "nice");
+                return BNICE_CANCELED;
+            }
+            list = list->next;
+            adjustment = list->word->word;
+        } else if (!strncmp (w, "--adjustment=", 13))
+            adjustment = w + 13;
+        else if (!strncmp (w, "-n", 2))
+            adjustment = w + 2;
+        else if (isdigit ((unsigned char) w[1 + (w[1] == '-' || w[1] == '+')]))
+            adjustment = w + 1;  /* The old forms -N, -+N and --N. */
+        else {
+            bos_shim_bad_option (w, w[1] == '-' ? 0 : w[1], "nice");
+            return BNICE_CANCELED;
+        }
+        list = list->next;
+    }
+    if (adjustment && bnice_parse_adj (adjustment, &incr) < 0) {
+        char *q = bos_quote (adjustment);
+        builtin_error ("invalid adjustment %s", q ? q : adjustment);
+        free (q);
+        return BNICE_CANCELED;
+    }
     if (!list) {
         /* GNU: an adjustment without a command is an error. */
-        if (adjustment_given) {
+        if (adjustment) {
             builtin_error ("a command must be given with an adjustment");
             bos_shim_try_help ("nice");
             return BNICE_CANCELED;

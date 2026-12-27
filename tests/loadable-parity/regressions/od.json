@@ -464,6 +464,15 @@
       "expected_status": 0,
       "stdout": "   A\n   A\n   A\n   A\n   A\n   A\n   A\n   A\n   A\n   A\n   A\n   A\n   A\n   A\n   A\n   A\n  41\n",
       "stderr": "empty"
+    },
+    {
+      "id": "multiple-bad-types",
+      "kind": "contract",
+      "purpose": "Continue after invalid types and preserve diagnostic order.",
+      "script": "export LC_ALL=C\nt() { local rc=0; \"$@\" 2>&1 || rc=$?; echo \"rc $rc\"; }\nt od -tzz -tqq\nt od --format=zz --bad\nt od -Nbad -jbad -!\nt od -! --nonesuch\n",
+      "expected_status": 0,
+      "stdout": "od: invalid character 'z' in type string 'zz'\nod: invalid character 'q' in type string 'qq'\nrc 1\nod: invalid character 'z' in type string 'zz'\nod: unrecognized option '--bad'\nTry 'od --help' for more information.\nrc 1\nod: invalid suffix in -N argument 'bad'\nrc 1\nod: invalid option -- '!'\nTry 'od --help' for more information.\nrc 1\n",
+      "stderr": "empty"
     }
   ]
 }

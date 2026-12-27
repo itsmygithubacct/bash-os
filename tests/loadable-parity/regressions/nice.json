@@ -97,6 +97,15 @@
       "script": "set +e\nmkdir dir; echo x > plain\nfor w in nice nohup 'chrt -o 0' 'ionice -c 3' 'taskset 1' 'stdbuf -oL' 'prlimit --core=0' env 'timeout 5' 'setsid -w'; do for p in ./nothere ./dir ./plain; do\n  $w $p < /dev/null 2> err; a=$?; $w $p < /dev/null 2>&-; echo \"$w $p $a $?\"; cat err\ndone; done",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "option-error-order",
+      "kind": "contract",
+      "purpose": "Check option error precedence using Debian diagnostics recorded in the disposable VM.",
+      "script": "export LC_ALL=C\nt() { local rc=0; \"$@\" 2>&1 || rc=$?; echo \"rc $rc\"; }\nt nice -nbad -nbad -!\n",
+      "expected_status": 0,
+      "stdout": "nice: invalid option -- '!'\nTry 'nice --help' for more information.\nrc 125\n",
+      "stderr": "empty"
     }
   ]
 }

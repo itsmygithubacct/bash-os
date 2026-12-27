@@ -587,7 +587,7 @@ nl_builtin (WORD_LIST *list)
     const char **files = NULL;
     size_t nwords = 0, nfiles = 0, k;
     int end_of_options = 0, rc = EXECUTION_SUCCESS;
-    int applied, hint = 0;      /* a bad style is reported, and the rest read */
+    int applied, hint = 0;      /* Report recoverable option errors, then give one hint. */
     WORD_LIST *l;
 
     memset (&o, 0, sizeof o);
@@ -642,7 +642,8 @@ nl_builtin (WORD_LIST *list)
             }
             if (matches == 0) {
                 builtin_error ("unrecognized option '%s'", w);
-                goto usage;
+                hint = 1;
+                continue;
             }
             if (matches > 1) {
                 char names[256];
@@ -653,11 +654,13 @@ nl_builtin (WORD_LIST *list)
                         at += (size_t) snprintf (names + at, sizeof names - at, " '--%s'",
                                                  bnl_long[i].name);
                 builtin_error ("option '%s' is ambiguous; possibilities:%s", w, names);
-                goto usage;
+                hint = 1;
+                continue;
             }
             if (!bnl_long[match].arg && eq) {
                 builtin_error ("option '--%s' doesn't allow an argument", bnl_long[match].name);
-                goto usage;
+                hint = 1;
+                continue;
             }
             if (bnl_long[match].opt == 'H' || bnl_long[match].opt == 'V') {
                 bl_output_init (&out, stdout);
@@ -682,7 +685,8 @@ nl_builtin (WORD_LIST *list)
             else if (l->next) { l = l->next; val = l->word->word; }
             else {
                 builtin_error ("option '--%s' requires an argument", bnl_long[match].name);
-                goto usage;
+                hint = 1;
+                continue;
             }
             if ((applied = bnl_apply (&o, bnl_long[match].opt, val)) == BNL_FATAL)
                 goto refused;
@@ -694,14 +698,16 @@ nl_builtin (WORD_LIST *list)
             if (*p == 'p') { o.no_reset = 1; continue; }
             if (!strchr ("bdfhilnsvw", *p)) {
                 builtin_error ("invalid option -- '%c'", *p);
-                goto usage;
+                hint = 1;
+                continue;
             }
             if (p[1])
                 val = p + 1;
             else if (l->next) { l = l->next; val = l->word->word; }
             else {
                 builtin_error ("option requires an argument -- '%c'", *p);
-                goto usage;
+                hint = 1;
+                continue;
             }
             if ((applied = bnl_apply (&o, *p, val)) == BNL_FATAL)
                 goto refused;

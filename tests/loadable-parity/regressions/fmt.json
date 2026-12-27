@@ -30,6 +30,15 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "last-width-and-goal",
+      "kind": "contract",
+      "purpose": "Validate only the final width and goal after scanning options.",
+      "script": "export LC_ALL=C\nt() { local rc=0; \"$@\" 2>&1 || rc=$?; echo \"rc $rc\"; }\nt fmt -wbad -gbad -!\nt fmt -gfoo -wbar\nt fmt -wbad -w30 -gbad -g20 </dev/null\n",
+      "expected_status": 0,
+      "stdout": "fmt: invalid option -- '!'\nTry 'fmt --help' for more information.\nrc 1\nfmt: invalid width: 'bar'\nrc 1\nrc 0\n",
+      "stderr": "empty"
     }
   ]
 }

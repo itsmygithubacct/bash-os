@@ -2,11 +2,11 @@
  *
  * Phase T of bash-os POSIX gap-fillers.
  *
- *   bashdu [-0AabBcDhklmHLPSs] [-d N|--max-depth=N] [-x] [-X FILE]
+ *   bashdu [-0abBcDhklmHLPSs] [-d N|--max-depth=N] [-x] [-X FILE]
  *          [--exclude=PATTERN] [--inodes] [--files0-from=FILE | PATH...]
  *
  *   -0   end each output line with NUL, not newline
- *   -A   apparent size in blocks
+ *   --apparent-size   apparent size in blocks
  *   -a   report sizes for files too (default: directories only)
  *   -B SIZE  scale sizes by SIZE before printing
  *   -b   apparent size in bytes
@@ -94,7 +94,7 @@ typedef struct {
     uint64_t block_size;    /* BDU_BLOCKS: output unit in bytes */
     int group;              /* group the digits: 1,234 */
     char unit[8];           /* suffix printed after each amount ("K", "kB", "MiB") */
-    int max_depth;
+    long max_depth;
     const bdu_words *excludes;
     int64_t threshold;      /* -t: >0 skip smaller entries, <0 skip larger */
     int time_kind;          /* --time: 0 off, 'm', 'a' or 'c' */
@@ -338,7 +338,7 @@ bdu_threshold_arg (const char *arg, const char *opt, bdu_opts *o)
 }
 
 static int
-bdu_parse_depth (const char *arg, int *out)
+bdu_parse_depth (const char *arg, long *out)
 {
     char *end = NULL;
     long v;
@@ -346,14 +346,10 @@ bdu_parse_depth (const char *arg, int *out)
     if (!arg || !*arg)
         return -1;
     errno = 0;
-    v = strtol (arg, &end, 10);
+    v = strtol (arg, &end, 0);
     if (errno || !end || *end)
         return -1;
-    if (v < 0)
-        v = 0;                  /* GNU du takes -1 for 0 */
-    else if (v > INT_MAX)
-        v = INT_MAX;
-    *out = (int) v;
+    *out = v;
     return 0;
 }
 
@@ -593,15 +589,39 @@ bdu_usage_error (const char *fmt, const char *arg)
     return EXECUTION_FAILURE;
 }
 
-static int
-bdu_bad_value (const char *what, const char *arg, int hint)
-{
-    char *q = bos_quote (arg);
-    builtin_error ("invalid %s %s", what, q ? q : arg);
-    free (q);
-    if (hint) bos_shim_try_help ("du");
-    return EXECUTION_FAILURE;
-}
+enum {
+    BDU_APPARENT = BOS_OPT_FIRST, BDU_EXCLUDE, BDU_FILES0, BDU_INODES,
+    BDU_DECIMAL, BDU_TIME, BDU_STYLE
+};
+
+static const struct bos_longopt bdu_longopts[] = {
+    { "all", BOS_NO_ARG, 'a' },
+    { "apparent-size", BOS_NO_ARG, BDU_APPARENT },
+    { "block-size", BOS_REQ_ARG, 'B' },
+    { "bytes", BOS_NO_ARG, 'b' },
+    { "total", BOS_NO_ARG, 'c' },
+    { "max-depth", BOS_REQ_ARG, 'd' },
+    { "dereference", BOS_NO_ARG, 'L' },
+    { "dereference-args", BOS_NO_ARG, 'D' },
+    { "exclude", BOS_REQ_ARG, BDU_EXCLUDE },
+    { "exclude-from", BOS_REQ_ARG, 'X' },
+    { "files0-from", BOS_REQ_ARG, BDU_FILES0 },
+    { "human-readable", BOS_NO_ARG, 'h' },
+    { "inodes", BOS_NO_ARG, BDU_INODES },
+    { "count-links", BOS_NO_ARG, 'l' },
+    { "no-dereference", BOS_NO_ARG, 'P' },
+    { "null", BOS_NO_ARG, '0' },
+    { "si", BOS_NO_ARG, BDU_DECIMAL },
+    { "separate-dirs", BOS_NO_ARG, 'S' },
+    { "summarize", BOS_NO_ARG, 's' },
+    { "threshold", BOS_REQ_ARG, 't' },
+    { "time", BOS_OPT_ARG, BDU_TIME },
+    { "time-style", BOS_REQ_ARG, BDU_STYLE },
+    { "one-file-system", BOS_NO_ARG, 'x' },
+    { "help", BOS_NO_ARG, BOS_OPT_HELP },
+    { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+    { NULL, 0, 0 }
+};
 
 int
 du_builtin (WORD_LIST *list)
@@ -616,316 +636,82 @@ du_builtin (WORD_LIST *list)
     int rc = EXECUTION_SUCCESS, bad = 0, unread = 0;
     o.excludes = &excludes;
 
-    for (WORD_LIST *p = list; p; p = p->next) {
-        const char *w = p->word->word;
-        if (strcmp (w, "--help") == 0) {
-            builtin_help ();
-            goto out;
-        }
-        /* --exclude=PATTERN, -X/--exclude-from=FILE, --files0-from=FILE */
-        if (strcmp (w, "--exclude") == 0 || strcmp (w, "--exclude-from") == 0
-            || strcmp (w, "-X") == 0 || strcmp (w, "--files0-from") == 0) {
-            if (!p->next) {
-                if (w[1] == 'X') rc = bdu_usage_error ("option requires an argument -- '%s'", "X");
-                else rc = bdu_usage_error ("option '%s' requires an argument", w);
-                goto out;
-            }
-            p = p->next;
-            if (w[2] == 'f') {
-                files0 = p->word->word;
-            } else if (w[1] == 'X' || w[9] == '-') {
-                if (bdu_read_list (p->word->word, '\n', &excludes, &owned, NULL, NULL) < 0) bad = 1;
-            } else if (bdu_words_add (&excludes, p->word->word) < 0) {
+    bos_getopt g;
+    bos_getopt_init (&g, bos_shim_prog_name ("du"), "0aB:bcd:DhHklLmPSst:xX:", bdu_longopts, list);
+    g.no_hint = 1;
+    int opt, have_depth = 0;
+    while ((opt = bos_getopt_next (&g)) != -1) {
+        const char *arg = g.optarg;
+        switch (opt) {
+        case BOS_OPT_HELP: builtin_help (); goto out;
+        case BOS_OPT_VERSION: puts ("du (bash-os) 1.0"); goto out;
+        case BOS_OPT_ERROR: bad = 1; break;
+        case BDU_APPARENT: o.apparent = 1; break;
+        case BDU_DECIMAL: o.fmt = BDU_SI; break;
+        case BDU_INODES: o.inodes = 1; break;
+        case BDU_FILES0: files0 = arg; break;
+        case BDU_STYLE: o.time_style = arg; break;
+        case BDU_EXCLUDE:
+            if (bdu_words_add (&excludes, arg) < 0) {
                 rc = EXECUTION_FAILURE;
                 goto out;
-            }
-            continue;
-        }
-        if (strncmp (w, "--exclude=", 10) == 0) {
-            if (bdu_words_add (&excludes, w + 10) < 0) {
-                rc = EXECUTION_FAILURE;
-                goto out;
-            }
-            continue;
-        }
-        if (strncmp (w, "--exclude-from=", 15) == 0 || (strncmp (w, "-X", 2) == 0 && w[2])) {
-            if (bdu_read_list (w + (w[1] == 'X' ? 2 : 15), '\n', &excludes, &owned, NULL, NULL) < 0) bad = 1;
-            continue;
-        }
-        if (strncmp (w, "--files0-from=", 14) == 0) {
-            files0 = w + 14;
-            continue;
-        }
-        if (strcmp (w, "--inodes") == 0) {
-            o.inodes = 1;
-            continue;
-        }
-        if (strcmp (w, "--version") == 0) {
-            puts ("du (bash-os) 1.0");
-            goto out;
-        }
-        if (strcmp (w, "--all") == 0) {
-            o.aflag = 1;
-            continue;
-        }
-        if (strcmp (w, "--human-readable") == 0) {
-            o.fmt = BDU_HUMAN;
-            continue;
-        }
-        if (strcmp (w, "--si") == 0) {
-            o.fmt = BDU_SI;
-            continue;
-        }
-        if (strcmp (w, "--count-links") == 0) {
-            o.count_links = 1;
-            continue;
-        }
-        if (strcmp (w, "--null") == 0) {
-            o.null_terminate = 1;
-            continue;
-        }
-        if (strcmp (w, "--bytes") == 0) {
-            o.apparent = 1;
-            bdu_set_unit (&o, 1);
-            continue;
-        }
-        if (strcmp (w, "--apparent-size") == 0) {
-            o.apparent = 1;
-            continue;
-        }
-        if (strcmp (w, "--block-size") == 0) {
-            if (!p->next) {
-                rc = bdu_usage_error ("option '%s' requires an argument", "--block-size");
-                goto out;
-            }
-            if (bdu_block_size_arg (p->next->word->word, "--block-size", &o) < 0) {
-                rc = EXECUTION_FAILURE;
-                goto out;
-            }
-            p = p->next; continue;
-        }
-        if (strncmp (w, "--block-size=", 13) == 0) {
-            if (bdu_block_size_arg (w + 13, "--block-size", &o) < 0) {
-                rc = EXECUTION_FAILURE;
-                goto out;
-            }
-            continue;
-        }
-        if (strcmp (w, "--total") == 0) {
-            o.cflag = 1;
-            continue;
-        }
-        if (strcmp (w, "--summarize") == 0) {
-            o.sflag = 1;
-            continue;
-        }
-        if (strcmp (w, "--separate-dirs") == 0) {
-            o.separate_dirs = 1;
-            continue;
-        }
-        if (strcmp (w, "--one-file-system") == 0) {
-            o.xflag = 1;
-            continue;
-        }
-        if (strcmp (w, "--no-dereference") == 0) {
-            o.dereference = 0;
-            continue;
-        }
-        if (strcmp (w, "--dereference-args") == 0) {
-            o.dereference = 1;
-            continue;
-        }
-        if (strcmp (w, "--dereference") == 0) {
-            o.dereference = 2;
-            continue;
-        }
-        if (strcmp (w, "--") == 0) {
-            for (p = p->next; p; p = p->next) {
-                if (bdu_words_add (&paths, p->word->word) < 0) {
-                    rc = EXECUTION_FAILURE;
-                    goto out;
-                }
             }
             break;
-        }
-        if (strcmp (w, "-d") == 0) {
-            if (!p->next) {
-                rc = bdu_usage_error ("option requires an argument -- '%s'", "d");
-                goto out;
-            }
-            if (bdu_parse_depth (p->next->word->word, &o.max_depth) < 0) {
-                rc = bdu_bad_value ("maximum depth", p->next->word->word, 1);
-                goto out;
-            }
-            p = p->next; continue;
-        }
-        if (strcmp (w, "--max-depth") == 0) {
-            if (!p->next) {
-                rc = bdu_usage_error ("option '%s' requires an argument", "--max-depth");
-                goto out;
-            }
-            if (bdu_parse_depth (p->next->word->word, &o.max_depth) < 0) {
-                rc = bdu_bad_value ("maximum depth", p->next->word->word, 1);
-                goto out;
-            }
-            p = p->next; continue;
-        }
-        if (strncmp (w, "--max-depth=", 12) == 0) {
-            if (bdu_parse_depth (w + 12, &o.max_depth) < 0) {
-                rc = bdu_bad_value ("maximum depth", w + 12, 1);
-                goto out;
-            }
-            continue;
-        }
-        if (strcmp (w, "--threshold") == 0 || strncmp (w, "--threshold=", 12) == 0) {
-            const char *arg = w[11] ? w + 12 : NULL;
-            if (!arg) {
-                if (!p->next) {
-                    rc = bdu_usage_error ("option '%s' requires an argument", "--threshold");
-                    goto out;
-                }
-                p = p->next;
-                arg = p->word->word;
-            }
-            if (bdu_threshold_arg (arg, "--threshold", &o) < 0) {
-                rc = EXECUTION_FAILURE;
-                goto out;
-            }
-            continue;
-        }
-        if (strcmp (w, "--time") == 0) {
-            o.time_kind = 'm';
-            continue;
-        }
-        if (strncmp (w, "--time=", 7) == 0) {
+        case BDU_TIME: {
             static const char *const names[] = { "atime", "access", "use", "ctime", "status", NULL };
             static const int values[] = { 'a', 'a', 'a', 'c', 'c' };
-            o.time_kind = bos_argmatch (bos_shim_prog_name ("du"), "--time", w + 7, names, values);
+            o.time_kind = arg ? bos_argmatch (g.prog, "--time", arg, names, values) : 'm';
             if (o.time_kind < 0) {
                 rc = EXECUTION_FAILURE;
                 goto out;
             }
-            continue;
+            break;
         }
-        if (strcmp (w, "--time-style") == 0) {
-            if (!p->next) {
-                rc = bdu_usage_error ("option '%s' requires an argument", "--time-style");
-                goto out;
+        case 'X':
+            if (bdu_read_list (arg, '\n', &excludes, &owned, NULL, NULL) < 0) bad = 1;
+            break;
+        case 'd':
+            have_depth = 1;
+            if (bdu_parse_depth (arg, &o.max_depth) < 0) {
+                char *q = bos_quote (arg);
+                builtin_error ("invalid maximum depth %s", q ? q : arg);
+                free (q);
+                bad = 1;
             }
-            p = p->next;
-            o.time_style = p->word->word;
-            continue;
-        }
-        if (strncmp (w, "--time-style=", 13) == 0) {
-            o.time_style = w + 13;
-            continue;
-        }
-        if (w[0] == '-' && w[1] == '-') {
-            rc = bdu_usage_error ("unrecognized option '%s'", w);
-            goto out;
-        }
-        if (w[0] == '-' && w[1] && strcmp (w, "-") != 0) {
-            for (int i = 1; w[i]; i++) {
-                switch (w[i]) {
-                case 'A': o.apparent = 1; break;
-                case '0': o.null_terminate = 1; break;
-                case 'a': o.aflag = 1; break;
-                case 't': {
-                    const char *arg = w + i + 1;
-                    if (!*arg) {
-                        if (!p->next) {
-                            rc = bdu_usage_error ("option requires an argument -- '%s'", "t");
-                            goto out;
-                        }
-                        p = p->next;
-                        arg = p->word->word;
-                    }
-                    if (bdu_threshold_arg (arg, "-t", &o) < 0) {
-                        rc = EXECUTION_FAILURE;
-                        goto out;
-                    }
-                    goto next_word;
-                }
-                case 'B': {
-                    const char *arg = w + i + 1;
-                    if (!*arg) {
-                        if (!p->next) {
-                            rc = bdu_usage_error ("option requires an argument -- '%s'", "B");
-                            goto out;
-                        }
-                        p = p->next;
-                        arg = p->word->word;
-                    }
-                    if (bdu_block_size_arg (arg, "-B", &o) < 0) {
-                        rc = EXECUTION_FAILURE;
-                        goto out;
-                    }
-                    goto next_word;
-                }
-                case 'b': o.apparent = 1; bdu_set_unit (&o, 1); break;
-                case 'c': o.cflag = 1; break;
-                case 'h': o.fmt = BDU_HUMAN; break;
-                case 'k': bdu_set_unit (&o, 1024); break;
-                case 'l': o.count_links = 1; break;
-                case 'm': bdu_set_unit (&o, 1024 * 1024); break;
-                case 'H': o.dereference = 1; break;
-                case 'D': o.dereference = 1; break;  /* GNU alias for -H */
-                case 'L': o.dereference = 2; break;
-                case 'P': o.dereference = 0; break;
-                case 'S': o.separate_dirs = 1; break;
-                case 's': o.sflag = 1; break;
-                case 'x': o.xflag = 1; break;
-                case 'd': {
-                    const char *arg = w + i + 1;
-                    if (!*arg) {
-                        if (!p->next) {
-                            rc = bdu_usage_error ("option requires an argument -- '%s'", "d");
-                            goto out;
-                        }
-                        p = p->next;
-                        arg = p->word->word;
-                    }
-                    if (bdu_parse_depth (arg, &o.max_depth) < 0) {
-                        rc = bdu_bad_value ("maximum depth", arg, 1);
-                        goto out;
-                    }
-                    goto next_word;
-                }
-                case 'X': {
-                    const char *arg = w + i + 1;
-                    if (!*arg) {
-                        if (!p->next) {
-                            rc = bdu_usage_error ("option requires an argument -- '%s'", "X");
-                            goto out;
-                        }
-                        p = p->next;
-                        arg = p->word->word;
-                    }
-                    if (bdu_read_list (arg, '\n', &excludes, &owned, NULL, NULL) < 0) bad = 1;
-                    goto next_word;
-                }
-                default: {
-                    char opt[2] = { w[i], '\0' };
-                    rc = bdu_usage_error ("invalid option -- '%s'", opt);
-                    goto out;
-                }
-                }
-            }
-        } else {
-            if (bdu_words_add (&paths, w) < 0) {
+            break;
+        case 'B':
+            if (bdu_block_size_arg (arg, g.longname ? "--block-size" : "-B", &o) < 0) {
                 rc = EXECUTION_FAILURE;
                 goto out;
             }
-            if (getenv ("POSIXLY_CORRECT"))   /* the options end here */
-                for (; p->next; p = p->next)
-                    if (bdu_words_add (&paths, p->next->word->word) < 0) {
-                        rc = EXECUTION_FAILURE;
-                        goto out;
-                    }
+            break;
+        case 't':
+            if (bdu_threshold_arg (arg, g.longname ? "--threshold" : "-t", &o) < 0) {
+                rc = EXECUTION_FAILURE;
+                goto out;
+            }
+            break;
+        case '0': o.null_terminate = 1; break;
+        case 'a': o.aflag = 1; break;
+        case 'b': o.apparent = 1; bdu_set_unit (&o, 1); break;
+        case 'c': o.cflag = 1; break;
+        case 'h': o.fmt = BDU_HUMAN; break;
+        case 'k': bdu_set_unit (&o, 1024); break;
+        case 'l': o.count_links = 1; break;
+        case 'm': bdu_set_unit (&o, 1024 * 1024); break;
+        case 'H': case 'D': o.dereference = 1; break;
+        case 'L': o.dereference = 2; break;
+        case 'P': o.dereference = 0; break;
+        case 'S': o.separate_dirs = 1; break;
+        case 's': o.sflag = 1; break;
+        case 'x': o.xflag = 1; break;
         }
-    next_word:
-        ;
     }
+    for (int i = 0; i < g.noperands; i++)
+        if (bdu_words_add (&paths, g.operands[i]) < 0) {
+            rc = EXECUTION_FAILURE;
+            goto out;
+        }
     if (bad) {
         bos_shim_try_help ("du");
         rc = EXECUTION_FAILURE;
@@ -935,20 +721,20 @@ du_builtin (WORD_LIST *list)
         rc = bdu_usage_error ("%s", "cannot both summarize and show all entries");
         goto out;
     }
-    if (o.sflag && o.max_depth >= 0) {
+    if (o.sflag && have_depth) {
         /* GNU allows -s with --max-depth=0 (the same thing), with a warning. */
         if (o.max_depth == 0)
             builtin_error ("warning: summarizing is the same as using --max-depth=0");
         else {
-            char depth[32];
-            snprintf (depth, sizeof depth, "%d", o.max_depth);
-            builtin_error ("warning: summarizing conflicts with --max-depth=%s", depth);
+            builtin_error ("warning: summarizing conflicts with --max-depth=%ld", o.max_depth);
             bos_shim_try_help ("du");
             rc = EXECUTION_FAILURE;
             goto out;
         }
     }
 
+    /* Explicit negative depths still print only the top-level totals. */
+    if (have_depth && o.max_depth < 0) o.max_depth = 0;
     if (o.inodes && o.apparent)
         fprintf (stderr, "du: warning: options --apparent-size and -b are ineffective with --inodes\n");
     if (o.time_kind) {
@@ -1026,6 +812,7 @@ du_builtin (WORD_LIST *list)
     bdu_stack_cap = bdu_stack_n = 0;
     rc = err ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 out:
+    bos_getopt_free (&g);
     free (paths.v);
     free (excludes.v);
     for (int i = 0; i < owned.n; i++)
@@ -1038,11 +825,11 @@ out:
 char *du_doc[] = {
     "Estimate disk usage of files and directories.",
     "",
-    "    bashdu [-0AabBcDhklmHLPSs] [-d N|--max-depth=N] [-x] [-X FILE] [--exclude=PATTERN]",
+    "    bashdu [-0abBcDhklmHLPSs] [-d N|--max-depth=N] [-x] [-X FILE] [--exclude=PATTERN]",
     "           [--inodes] [--files0-from=FILE | PATH...]",
     "",
     "    -0   end each output line with NUL, not newline",
-    "    -A   apparent size in blocks",
+    "    --apparent-size   apparent size in blocks",
     "    -a   report sizes for files too",
     "    -B SIZE  scale sizes by SIZE before printing",
     "    -b   apparent size in bytes",
@@ -1073,7 +860,7 @@ char *du_doc[] = {
     "    --all --bytes --apparent-size --block-size=SIZE",
     "    --count-links --dereference --dereference-args --human-readable --null",
     "    --separate-dirs --summarize --no-dereference --one-file-system --total",
-    "               GNU-style aliases for -a, -b, -A, -h, -s, -x, and -c",
+    "               GNU-style aliases for -a, -b, -h, -s, -x, and -c",
     "",
     "Hard-linked files counted once (per dev/ino).",
     (char *)NULL
@@ -1084,6 +871,6 @@ struct builtin bashdu_struct = {
     du_builtin,
     BUILTIN_ENABLED,
     du_doc,
-    "bashdu [-0AabBcDhklmHLPSs] [-d N] [-x] [-X FILE] [--exclude=PATTERN] [--inodes] [--files0-from=FILE | PATH...]",
+    "bashdu [-0abBcDhklmHLPSs] [-d N] [-x] [-X FILE] [--exclude=PATTERN] [--inodes] [--files0-from=FILE | PATH...]",
     0
 };

@@ -3286,14 +3286,13 @@ bcu_fmt_cmd (WORD_LIST *list)
   bcu_fmt_ctx f;
   memset (&f, 0, sizeof f);
   int have_w = 0, have_g = 0, rc = EXECUTION_SUCCESS;
-  const char *goal_arg = NULL, *prefix = NULL;
+  const char *width_arg = NULL, *goal_arg = NULL, *prefix = NULL;
   long width = 75, goal = 0;
 
   if (list && list->word->word[0] == '-'
       && list->word->word[1] >= '0' && list->word->word[1] <= '9')
     {
-      if (!bcu_fmt_width (list->word->word + 1, 2500, &width))
-        return EXECUTION_FAILURE;
+      width_arg = list->word->word + 1;
       have_w = 1;
       list = list->next;
     }
@@ -3310,13 +3309,10 @@ bcu_fmt_cmd (WORD_LIST *list)
       case 'u': f.uniform = 1; break;
       case 'p': prefix = o.optarg; break;
       case 'w':
-        if (!bcu_fmt_width (o.optarg, 2500, &width))
-          goto fail;
+        width_arg = o.optarg;
         have_w = 1;
         break;
       case 'g':
-        if (!bcu_fmt_width (o.optarg, -1, &goal))
-          goto fail;
         goal_arg = o.optarg;
         have_g = 1;
         break;
@@ -3339,8 +3335,13 @@ bcu_fmt_cmd (WORD_LIST *list)
         goto fail;
       }
 
+  /* Only the final width and goal are validated, in that order. */
+  if (have_w && !bcu_fmt_width (width_arg, 2500, &width))
+    goto fail;
   if (have_g)
     {
+      if (!bcu_fmt_width (goal_arg, -1, &goal))
+        goto fail;
       if (goal > width)
         {
           char *q = bcu_quote (goal_arg);
@@ -6192,7 +6193,8 @@ static int
 bcu_mknod_run (WORD_LIST *list)
 {
   mode_t mode = 0666;
-  int explicit_mode = 0, options = 1;
+  const char *mode_arg = NULL;
+  int options = 1;
   const char *pos[5];
   int npos = 0;
   for (WORD_LIST *w = list; w; w = w->next)
@@ -6227,10 +6229,11 @@ bcu_mknod_run (WORD_LIST *list)
           else builtin_error ("invalid option -- '%c'", a[1]);
           return bcu_mknod_try ();
         }
-      if (bcu_mknod_mode (value, &mode) < 0)
-        return EXECUTION_FAILURE;
-      explicit_mode = 1;
+      mode_arg = value;
     }
+  int explicit_mode = mode_arg != NULL;
+  if (explicit_mode && bcu_mknod_mode (mode_arg, &mode) < 0)
+    return EXECUTION_FAILURE;
 
   /* A FIFO takes NAME and TYPE; every other type also MAJOR and MINOR. */
   int expected = (npos > 1 && pos[1][0] == 'p') ? 2 : 4;

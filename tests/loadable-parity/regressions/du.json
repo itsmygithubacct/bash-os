@@ -327,6 +327,15 @@
         "mkdir",
         "ln"
       ]
+    },
+    {
+      "id": "multiple-option-errors",
+      "kind": "contract",
+      "purpose": "Keep scanning after option and depth errors, but stop on a fatal block size.",
+      "script": "export LC_ALL=C\nt() { local rc=0; \"$@\" 2>&1 || rc=$?; echo \"rc $rc\"; }\nt du -!~ -dxx --bad\nt du --ti --all=1 --max-depth=bad -d 08 -A\nt du -! -Bbad -~\n",
+      "expected_status": 0,
+      "stdout": "du: invalid option -- '!'\ndu: invalid option -- '~'\ndu: invalid maximum depth 'xx'\ndu: unrecognized option '--bad'\nTry 'du --help' for more information.\nrc 1\ndu: option '--ti' is ambiguous; possibilities: '--time' '--time-style'\ndu: option '--all' doesn't allow an argument\ndu: invalid maximum depth 'bad'\ndu: invalid maximum depth '08'\ndu: invalid option -- 'A'\nTry 'du --help' for more information.\nrc 1\ndu: invalid option -- '!'\ndu: invalid -B argument 'bad'\nrc 1\n",
+      "stderr": "empty"
     }
   ]
 }
