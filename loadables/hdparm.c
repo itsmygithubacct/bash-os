@@ -20,6 +20,7 @@
 #include <linux/hdreg.h>
 #include <scsi/sg.h>
 #include "loadables.h"
+#include "clock.h"
 #include "run-apart.h"
 #include "stdout-block.h"
 
@@ -1288,13 +1289,6 @@ static void trim_ranges(struct disk *d)
     }
 }
 
-static double monotime(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC,&ts);
-    return ts.tv_sec+ts.tv_nsec*1e-9;
-}
-
 static void timing(struct disk *d, int cached)
 {
     struct options *o=d->opt;
@@ -1327,7 +1321,7 @@ static void timing(struct disk *d, int cached)
         d->err=failure("lseek() failed");
         free(buf); return;
     }
-    double start=monotime(),elapsed;
+    double start=bos_now_seconds (),elapsed;
     unsigned mb=0;
     do {
         if (cached && lseek(d->fd,0,SEEK_SET)<0) { d->err=failure("lseek() failed"); break; }
@@ -1342,7 +1336,7 @@ static void timing(struct disk *d, int cached)
             break;
         }
         mb+=2;
-        elapsed=monotime()-start;
+        elapsed=bos_now_seconds ()-start;
     } while (elapsed<(cached?2:3) && (cached || ((uint64_t)mb<<20)<size));
     if (!cached && ioctl(d->fd,BLKFLSBUF)<0) failure("BLKFLSBUF failed");
     if (mb) printf("%3u MB in %5.2f seconds = %6.2f MB/sec\n",mb,elapsed,mb/elapsed);

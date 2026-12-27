@@ -21,6 +21,8 @@
 #include <signal.h>
 #include <sys/time.h>
 #include "loadables.h"
+#include "write-all.h"
+#include "clock.h"
 #include "run-apart.h"
 
 #define CAP 16383
@@ -524,25 +526,10 @@ static int accept_peer(int fd)
     configure(sock);
     return sock;
 }
-static double now(void)
-{
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC,&t);
-    return t.tv_sec+t.tv_nsec*1e-9;
-}
-static int write_all(int fd,const char *buf,size_t n)
-{
-    while (n) {
-        ssize_t len=write(fd,buf,n);
-        if (len<=0) return 0;
-        n-=len; buf+=len;
-    }
-    return 1;
-}
 static void statistics(const char *action)
 {
     if (!verbose || !transferred) return;
-    double elapsed=now()-started;
+    double elapsed=bos_now_seconds ()-started;
     fprintf(out,"%lld bytes %s in %02d:%02d (%.2f KiB/s)\n",transferred,action,
             (int)elapsed/60,(int)elapsed%60,transferred/1024.0/(elapsed>0?elapsed:1e-6));
 }
@@ -552,7 +539,7 @@ static int pump(int in,int dest,int upload,int ascii,int listing)
     int pending=0,bare=0;
     size_t limit=rate[upload];
     long long total=0;
-    started=now();
+    started=bos_now_seconds ();
     for (;;) {
         ssize_t len=read(in,buf,limit && limit<sizeof(buf)?limit:sizeof(buf));
         if (len<0) goto fail;
@@ -571,20 +558,20 @@ static int pump(int in,int dest,int upload,int ascii,int listing)
                 converted[n++]=c;
             }
         }
-        if (!write_all(dest,ascii?converted:buf,ascii?n:(size_t)len)) goto fail;
+        if (bos_write_all(dest,ascii?converted:buf,ascii?n:(size_t)len)) goto fail;
         long long prev=total;
         total+=upload && ascii?(ssize_t)n:len;
         if (hash && !listing)
             for (long long j=prev/mark;j<total/mark;j++) fputc('#',out);
         if (limit) {
-            double wait=(double)total/limit-(now()-started);
+            double wait=(double)total/limit-(bos_now_seconds ()-started);
             if (wait>0) {
                 struct timespec ts={(time_t)wait,(long)((wait-(time_t)wait)*1e9)};
                 nanosleep(&ts,NULL);
             }
         }
     }
-    if (pending && !write_all(dest,"\r",1)) goto fail;
+    if (pending && bos_write_all(dest,"\r",1)) goto fail;
     if (hash && !listing) fputs(total<mark?"#\n":"\n",out);
     if (bare && !listing) fprintf(out,"WARNING! %d bare linefeeds received in ASCII mode.\nFile may not have transferred correctly.\n",bare);
     transferred=total;
@@ -1359,7 +1346,7 @@ static int web_fetch(char *url,char *dest)
     if (bos_child_wait_begin(&guard)<0) {
         close(channel[0]); close(channel[1]); return 0;
     }
-    started=now();
+    started=bos_now_seconds ();
     pid_t pid=fork();
     if (!pid) {
         bos_child_wait_child(&guard);

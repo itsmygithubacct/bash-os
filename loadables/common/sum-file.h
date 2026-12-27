@@ -23,6 +23,7 @@
 #endif
 
 #include "gnu-quote.h"
+#include "hex.h"
 #include "shim-prog-name.h"
 #include "name-error.h"
 #include "gnu-longopt.h"
@@ -97,7 +98,7 @@ static int sum_digest(const char *name, char hex[SUM_MAX_HEX + 1], int quiet_mis
         builtin_error("%s: cannot read or hash input", sum_file_label(name));
         return 1;
     }
-    for (int i = 0; i < SUM_HEX / 2; i++) snprintf(hex + 2 * i, 3, "%02x", hash[i]);
+    bos_hex_text (hash, SUM_HEX / 2, hex);
     return 0;
 }
 

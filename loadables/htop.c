@@ -20,6 +20,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "clock.h"
 #include "gnu-longopt.h"
 #include "run-apart.h"
 
@@ -353,14 +354,6 @@ preferences (void)
     fclose (f);
 }
 
-static double
-seconds (void)
-{
-    struct timespec t;
-    clock_gettime (CLOCK_MONOTONIC, &t);
-    return t.tv_sec + t.tv_nsec / 1e9;
-}
-
 static void
 summary (void)
 {
@@ -512,7 +505,7 @@ sample (void)
 {
     DIR *proc = opendir ("/proc");
     if (!proc) return -1;
-    now = seconds ();
+    now = bos_now_seconds ();
     summary ();
     int cap = 64, count = 0;
     if (highlight) cap = bound (ntasks * 2, 64, MAX_TASKS);
@@ -1303,13 +1296,13 @@ run_monitor (void)
     double next = 0;
     while (!stopped) {
         resized = 0;
-        if (seconds () >= next) {
+        if (bos_now_seconds () >= next) {
             if (!paused && mode != HT_USERS && mode != HT_SIGNALS && sample () < 0) {
                 status = 1;
                 break;
             }
             frames++;
-            next = seconds () + delay/10.0;
+            next = bos_now_seconds () + delay/10.0;
         }
         dimensions ();
         arrange ();
@@ -1317,7 +1310,7 @@ run_monitor (void)
         if (ferror (stdout)) { status = 1; break; }
         if (iterations && frames >= iterations) break;
         struct pollfd input = {0, POLLIN, 0};
-        int wait = bound ((int)((next - seconds ())*1000)+1, 0, 10000);
+        int wait = bound ((int)((next - bos_now_seconds ())*1000)+1, 0, 10000);
         if (stopped || resized) continue;
         int rc = poll (&input, 1, wait);
         if (rc < 0 && errno != EINTR) { status = 1; break; }

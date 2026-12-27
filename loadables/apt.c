@@ -3,6 +3,7 @@
    All state, including mapped indexes, belongs to the command child. */
 #include <config.h>
 #include "loadables.h"
+#include "hex.h"
 #include "run-apart.h"
 #include "program-behind.h"
 #include "apt-lists.h"
@@ -647,8 +648,7 @@ check_digest (struct index_digest want, const char *data, size_t size)
     char hex[65];
     if (!want.hash || want.size != size || mbedtls_sha256 ((const unsigned char *) data, size, digest, 0))
         fail ("Missing or incorrect SHA256 index checksum");
-    for (int i = 0; i < 32; i++)
-        sprintf (hex + 2 * i, "%02x", digest[i]);
+    bos_hex_text (digest, sizeof digest, hex);
     if (strcasecmp (want.hash, hex))
         fail ("Hash Sum mismatch");
 }
@@ -910,8 +910,7 @@ verified_download (const char *uri, const char *name, const char *hash, const ch
     mbedtls_sha256_free (&ctx);
     fclose (in);
     if (!bad)
-        for (int i = 0; i < 32; i++)
-            sprintf (hex + 2 * i, "%02x", sum[i]);
+        bos_hex_text (sum, sizeof sum, hex);
     if (bad || total != strtoull (size, NULL, 10) || strcasecmp (hash, hex)) {
         fclose (out);
         unlink (tmp);

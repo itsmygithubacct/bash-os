@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <sys/file.h>
 #include "loadables.h"
+#include "write-all.h"
 #include "gnu-longopt.h"
 #include "run-apart.h"
 #include "md5-digest.h"
@@ -107,17 +108,6 @@ static int read_data(int fd, Buffer *data, size_t limit)
         if ((size_t)n > limit - data->n) { errno = EFBIG; return -1; }
         append(data, tmp, n);
     }
-}
-
-static int write_data(int fd, Buffer b)
-{
-    size_t pos = 0;
-    while (pos < b.n) {
-        ssize_t n = write(fd, b.p + pos, b.n - pos);
-        if (n <= 0) return -1;
-        pos += n;
-    }
-    return 0;
 }
 
 /* An archive has four fixed tables followed by aligned category data.
@@ -538,7 +528,7 @@ static int archive_action(int mode, char **names, int count, Buffer *compiled)
         fprintf(stderr,"cannot create temporary file: %s: %s\n",tmp,strerror(errno));
         return 1;
     }
-    if (write_data(fd,ar.file) || fchmod(fd,0644) || close(fd) || rename(tmp,path)) {
+    if (bos_write_all(fd,ar.file.p,ar.file.n) || fchmod(fd,0644) || close(fd) || rename(tmp,path)) {
         unlink(tmp);
         fail("cannot write locale archive");
     }
@@ -1270,7 +1260,7 @@ static int write_categories(const char *path, Buffer *data)
                 continue;
             }
         }
-        if (write_data(fd,data[i]) || fchmod(fd,0644) || close(fd) || rename(tmp,dest)) {
+        if (bos_write_all(fd,data[i].p,data[i].n) || fchmod(fd,0644) || close(fd) || rename(tmp,dest)) {
             int err=errno;
             unlink(tmp);
             errno=err;

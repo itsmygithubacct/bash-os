@@ -34,6 +34,7 @@
 #include "_mbedtls_pk.h"
 #include "_mbedtls_net_sockets.h"
 #include "loadables.h"
+#include "clock.h"
 #include "run-apart.h"
 
 #define EQ(a,b) (!strcasecmp((a),(b)))
@@ -908,13 +909,6 @@ typedef struct {
     unsigned long long bytes,packets;
 } Flow;
 
-static long long millis(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC,&ts);
-    return (long long)ts.tv_sec*1000+ts.tv_nsec/1000000;
-}
-
 static void dump(Flow *f,int i)
 {
     unsigned char *s=f->data;
@@ -980,7 +974,7 @@ static void convert(Flow *f,size_t n)
    opposite stream from being drained, including after a half-close. */
 static void relay(Flow f[2])
 {
-    long long activity=millis(),closing=0;
+    long long activity=bos_now_ms (),closing=0;
     for (int i=0;i<2;i++) {
         if (!f[i].src || f[i].src->r<0 || f[i].dst->w<0) { f[i].done=1; continue; }
         f[i].buf=malloc((size_t)cfg.buf*3+1);
@@ -989,7 +983,7 @@ static void relay(Flow f[2])
     }
     for (;;) {
         check_signal();
-        long long now=millis(),wait=cfg.idle?activity+cfg.idle-now:INT_MAX;
+        long long now=bos_now_ms (),wait=cfg.idle?activity+cfg.idle-now:INT_MAX;
         if (closing && closing-now<wait) wait=closing-now;
         if (wait<=0) break;
         struct pollfd p[2]={{-1,0,0},{-1,0,0}};
@@ -1046,7 +1040,7 @@ static void relay(Flow f[2])
                 if (n<=0) fail("write(%d, %p, %zu): %s",d->w,(void *)x->data,size,
                                d->tls?"TLS write failed":strerror(errno));
                 x->pos+=n;
-                activity=millis();
+                activity=bos_now_ms ();
                 continue;
             }
             size_t size=cfg.buf;
@@ -1059,7 +1053,7 @@ static void relay(Flow f[2])
                           s->tls?"TLS read failed":strerror(errno));
             if (!n) {
                 if (s->datagram && !s->null_eof && !s->once && size) continue;
-                if (s->ignore) x->pause=millis()+100;
+                if (s->ignore) x->pause=bos_now_ms ()+100;
                 else x->last=1;
             } else {
                 if (s->limit && !(s->limit-=n)) x->last=1;
@@ -1069,7 +1063,7 @@ static void relay(Flow f[2])
                     dump(x,i);
                     x->packets++; x->bytes+=x->len;
                 }
-                activity=millis();
+                activity=bos_now_ms ();
             }
         }
     }
@@ -1290,11 +1284,11 @@ static void socat_main(int argc,char **argv)
     if (cfg.syslog_mode==2) cfg.syslog_mode=1;
     relay(f);
     int rc=0;
-    long long deadline=millis()+cfg.close_ms;
+    long long deadline=bos_now_ms ()+cfg.close_ms;
     for (int j=0;j<nchild;j++) {
         int status;
         pid_t result;
-        while ((result=waitpid(children[j],&status,WNOHANG))==0 && millis()<deadline) {
+        while ((result=waitpid(children[j],&status,WNOHANG))==0 && bos_now_ms ()<deadline) {
             check_signal();
             poll(NULL,0,5);
         }

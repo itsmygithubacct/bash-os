@@ -11,8 +11,7 @@ static const char *
 ic_hex (ip_attrs a)
 {
     char *s = ip_alloc (ip_size (a)*2+1);
-    for (size_t i = 0; i < ip_size (a); i++)
-        sprintf (s+2*i, "%02x", ((unsigned char *) RTA_DATA (a))[i]);
+    bos_hex_text (RTA_DATA (a), ip_size (a), s);
     return s;
 }
 

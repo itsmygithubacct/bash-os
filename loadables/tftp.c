@@ -16,6 +16,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "clock.h"
 #include "run-apart.h"
 #include "stdout-block.h"
 
@@ -147,13 +148,6 @@ static int target(const char *name, const char *service, enum target_kind kind,
     return 1;
 }
 
-static double now(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec + ts.tv_nsec / 1e9;
-}
-
 static void header(unsigned char *p, int op, uint16_t num)
 {
     p[0] = 0;
@@ -243,10 +237,10 @@ static int exchange(Address *to, unsigned char *out, int len, unsigned char *in,
     for (;;) {
         if (tracing) packet(out, len, 1);
         if (!transmit(to, out, len)) return -1;
-        double deadline = now() + interval;
+        double deadline = bos_now_seconds () + interval;
         for (;;) {
             if (interrupted) return -1;
-            double ms = (deadline - now()) * 1000;
+            double ms = (deadline - bos_now_seconds ()) * 1000;
             if (interval && ms <= 0) break;
             int delay = !interval ? -1 : ms >= INT_MAX ? INT_MAX : (int)ms + 1;
             int r = poll(&fd, 1, delay);
@@ -316,7 +310,7 @@ static void transfer(int put, const char *local, const char *remote)
     int len = namesz + modesz + 2, first = 1, pending = EOF, cr = 0;
     uint16_t block = put ? 0 : 1;
     uint64_t total = 0;
-    double start = now();
+    double start = bos_now_seconds ();
     for (;;) {
         int n = exchange(&to, out, len, in, put ? ACK : DATA, block, first);
         if (n < 0) break;
@@ -350,7 +344,7 @@ static void transfer(int put, const char *local, const char *remote)
         first = 0;
     }
     fclose(fp);
-    double elapsed = now() - start;
+    double elapsed = bos_now_seconds () - start;
     if (verbose && total)
         printf("%s %llu bytes in %.1f seconds [%.0f bit/s]\n", put ? "Sent" : "Received",
                (unsigned long long)total, elapsed, total * 8.0 / (elapsed > 0 ? elapsed : 1));

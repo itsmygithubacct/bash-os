@@ -7,6 +7,7 @@
 #include <linux/if_arp.h>
 #include <sys/ioctl.h>
 #include "ip-netns.h"
+#include "hex.h"
 
 /* ---- showing ---- */
 
@@ -301,10 +302,8 @@ il_show_details (const struct ifinfomsg *i, ip_attrs *tb, int link_only)
     for (int k = 0; k < 2; k++) {
         const struct rtattr *a = tb[k ? IFLA_PHYS_SWITCH_ID : IFLA_PHYS_PORT_ID];
         if (a) {
-            const uint8_t *b = RTA_DATA (a);
             char *hex = ip_alloc (2 * ip_size (a) + 1);
-            for (size_t j = 0; j < ip_size (a); j++)
-                sprintf (hex + 2 * j, "%02x", b[j]);
+            bos_hex_text (RTA_DATA (a), ip_size (a), hex);
             ip_put (k ? "phys_switch_id" : "phys_port_id", k ? "switchid %s " : "portid %s ", hex);
         }
     }

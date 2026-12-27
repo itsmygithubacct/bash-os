@@ -2,6 +2,7 @@
 /* strip, from the binutils 2.44 manual and experiments with Debian ELF files. */
 #include <config.h>
 #include "loadables.h"
+#include "write-all.h"
 #include "gnu-longopt.h"
 #include "run-apart.h"
 #include "strip-elf.h"
@@ -279,19 +280,6 @@ st_binary (struct er_map *m, const char *dest, struct ew_buf *out)
     return ok;
 }
 
-static int
-st_write (int fd, const struct ew_buf *out)
-{
-    size_t done = 0;
-    while (done < out->len) {
-        ssize_t n = write (fd, out->p+done, out->len-done);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return 0;
-        done += n;
-    }
-    return 1;
-}
-
 /* Stage the entire rewrite before touching an existing file. Copy back
    through an open descriptor to preserve hard links and symlinks. */
 static int
@@ -340,7 +328,7 @@ st_file (const char *path)
     else ok = st_object (m.data, m.size, path, shown, &out);
     er_unmap (&m);
     if (ok) {
-        ok = st_write (fd, &out);
+        ok = !bos_write_all (fd, out.p, out.len);
         if (ok && !exists) {
             mode_t mask = umask (0);
             umask (mask);
@@ -353,7 +341,7 @@ st_file (const char *path)
             fd = open (dest, O_WRONLY|O_NONBLOCK|O_CLOEXEC);
             struct stat check;
             if (fd < 0 || fstat (fd, &check) || check.st_dev != sb.st_dev || check.st_ino != sb.st_ino) ok = 0;
-            if (ok) ok = st_write (fd, &out) && !ftruncate (fd, out.len);
+            if (ok) ok = !bos_write_all (fd, out.p, out.len) && !ftruncate (fd, out.len);
             if (fd >= 0 && close (fd)) ok = 0;
             fd = -1;
         }
