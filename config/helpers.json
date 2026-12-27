@@ -269,6 +269,9 @@
       ]
     },
     "dpkg-split": {
+      "helpers": [
+        "_mbedtls"
+      ],
       "requires": [
         "dpkg-deb"
       ]
@@ -278,6 +281,9 @@
     "apt-mark": { "requires": ["apt"] },
     "apt-cdrom": { "requires": ["apt"] },
     "dpkg": {
+      "helpers": [
+        "_mbedtls"
+      ],
       "requires": [
         "dpkg-deb",
         "dpkg-query"
@@ -1138,6 +1144,36 @@
       ]
     },
     "sha256sum": {
+      "helpers": [
+        "_mbedtls"
+      ]
+    },
+    "sort": {
+      "helpers": [
+        "_mbedtls"
+      ]
+    },
+    "mcookie": {
+      "helpers": [
+        "_mbedtls"
+      ]
+    },
+    "rtspcat": {
+      "helpers": [
+        "_mbedtls"
+      ]
+    },
+    "dpkg-maintscript-helper": {
+      "helpers": [
+        "_mbedtls"
+      ]
+    },
+    "dhcp6": {
+      "helpers": [
+        "_mbedtls"
+      ]
+    },
+    "dhcpd6": {
       "helpers": [
         "_mbedtls"
       ]

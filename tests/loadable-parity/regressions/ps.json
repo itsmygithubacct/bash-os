@@ -530,7 +530,7 @@
         "cut",
         "sort"
       ],
-      "script": "export LC_ALL=C\nps rx -o stat= | cut -c1 | sort -u\nps -e r -o stat= | cut -c1 | sort -u\nps -o stat= r -A | cut -c1 | sort -u\nfor f in r -r; do if out=$(ps $f -o stat= -p $$); then echo \"$f rc=0 [$out]\"; else echo \"$f rc=$? [$out]\"; fi; done\nif out=$(ps -o stat= -p $$); then echo \"no-r rc=0 ${out:+listed}\"; else echo \"no-r rc=$?\"; fi\n",
+      "script": "export LC_ALL=C\nps rx -o stat= | cut -c1 | sort -u\nps -e r -o stat= | cut -c1 | sort -u\nps -o stat= r -A | cut -c1 | sort -u\nsleep 20 & p=$!; for i in {1..200}; do [[ $(ps -o stat=,comm= -p $p) == S*sleep ]] && break; sleep 0.02; done\nfor f in r -r; do if out=$(ps $f -o stat= -p $p); then echo \"$f rc=0 [$out]\"; else echo \"$f rc=$? [$out]\"; fi; done\nif out=$(ps -o stat= -p $p); then echo \"no-r rc=0 ${out:+listed}\"; else echo \"no-r rc=$?\"; fi\nkill $p; wait $p 2> /dev/null || :\n",
       "expected_status": 0,
       "stderr": "empty"
     },
