@@ -192,19 +192,27 @@ ds_identity (const struct dl_disk *d)
 }
 
 static void
-ds_disk (const struct dl_disk *d)
+ds_disk_model (const struct dl_disk *d, const char *model)
 {
     char size[32];
     if (ds.quiet)
         return;
     ds_head ("Disk %s: %s, %" PRIu64 " bytes, %" PRIu64 " sectors", d->path,
              ds_fine_size (d->bytes, size, sizeof size), d->bytes, d->sectors);
+    if (model && *model)
+        printf ("Disk model: %s\n", model);
     if (d->label && (ds.cylinders || ds.compat))
         printf ("Geometry: %u heads, %u sectors/track, %" PRIu64 " cylinders\n", DS_HEADS, DS_PER_TRACK,
                 ds.tracks ? ds.tracks : d->sectors / DS_CYLINDER);
     ds_units (d);
     printf ("I/O size (minimum/optimal): %u bytes / %u bytes\n", d->io_min, d->io_opt);
     ds_identity (d);
+}
+
+static void
+ds_disk (const struct dl_disk *d)
+{
+    ds_disk_model (d, NULL);
 }
 
 enum { SC_DEVICE, SC_BOOT, SC_START, SC_END, SC_SECTORS, SC_CYLINDERS, SC_SIZE, SC_ID, SC_TYPE, SC_TYPE_UUID,
