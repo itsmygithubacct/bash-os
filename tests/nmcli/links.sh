@@ -56,8 +56,8 @@ for _ in {1..100}; do [[ -S /run/bus ]] && break; sleep .05; done
 "$D/service" 2>/run/service.log & S=$!
 b() { timeout 10 busctl --address=unix:path=/run/bus "$@" 2>&1; }
 get() { b get-property $N "$1" "$2" "$3" | cut -d' ' -f2-; }
-# device NAME: the path of its object
-device() { local p; for p in $(get $P $N AllDevices | tr -d '"' | cut -d' ' -f2-); do [[ $(get "$p" $N.Device Interface) == "\"$1\"" ]] && { echo "$p"; return; }; done; }
+# device NAME: the path of its object; one call for a link that is there, all have to be looked at for a planned one
+device() { local p; p=$(b call $N $P $N GetDeviceByIpIface s "$1") && { p=${p#*\"}; echo "${p%\"*}"; return; }; for p in $(get $P $N AllDevices | tr -d '"' | cut -d' ' -f2-); do [[ $(get "$p" $N.Device Interface) == "\"$1\"" ]] && { echo "$p"; return; }; done; }
 state() { get "$(device "$1")" $N.Device State; }
 until_() { local want=$1 i; shift; for i in {1..150}; do [[ $("$@") == "$want" ]] && return; sleep .1; done; }
 until_ 100 state du0
