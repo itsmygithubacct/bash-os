@@ -763,6 +763,16 @@ static unsigned checksum(Buf b)
     for (size_t i=0;i<b.n;i++) v+=b.p[i];
     return v&65535;
 }
+/* GnuPG can store an Ed25519 seed or Curve25519 scalar as an opaque
+   256-bit string, retaining leading zero bits. In both cases unlock()
+   checks the resulting public key before using the secret. */
+static void curve_secret(Buf *material,byte *value)
+{
+    if (material->n==34 && material->p[0]==1 && !material->p[1]) {
+        take(material,2);
+        memcpy(value,take(material,32).p,32);
+    } else pad(mpi(material),value,32);
+}
 static void unlock(Key *k,byte *ed)
 {
     Buf v=k->secret;
@@ -785,17 +795,12 @@ static void unlock(Key *k,byte *ed)
     } else if (getnum(&v,2)!=checksum(material)) pgp_fail("bad secret key checksum");
     if (k->alg==22 && ed) {
         byte seed[32],pub[32];
-        pad(mpi(&material),seed,32);
+        curve_secret(&material,seed);
         crypto_ed25519_key_pair(ed,pub,seed);
         if (memcmp(k->point.p+1,pub,32)) pgp_fail("bad secret key");
     } else if (k->alg==18 && k->kdf && ed) {
         byte scalar[32],pub[32];
-        /* GnuPG exports some legacy curve scalars as opaque 256-bit
-           values including the leading zero bit of the clamped scalar. */
-        if (material.n==34 && material.p[0]==1 && !material.p[1]) {
-            take(&material,2);
-            memcpy(scalar,take(&material,32).p,32);
-        } else pad(mpi(&material),scalar,32);
+        curve_secret(&material,scalar);
         for (int i=0;i<32;i++) ed[i]=scalar[31-i];
         crypto_x25519_public_key(pub,ed);
         if (crypto_verify32(pub,k->point.p+1)) pgp_fail("bad secret key");
