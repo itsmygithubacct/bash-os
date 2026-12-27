@@ -241,6 +241,11 @@ export CC=$PWD/tests/musl-cc AR=ar RANLIB=ranlib STRIPTOOL=strip
 QEMU_RISCV64=env bash tests/cross-smoke.sh out/x86_64-linux-musl/bash-static
 ```
 
+A shell built with musl differs where it asks the C library: system errors have
+musl's texts, `RTMIN` is signal 35 and not 34, `strptime` has only musl's formats
+(1.2.5 has no `%F`, `%s` or `%z`), `mkpasswd` only its hashes, and there are no
+locales but C and C.UTF-8.
+
 The cross test needs `qemu-riscv64`, registered RISC-V binfmt support for guest
 self-execution, Python `cryptography`, and host fixture utilities. For a dynamic
 executable, export `QEMU_LD_PREFIX` pointing at its target sysroot. CPU-specific
