@@ -20,7 +20,7 @@ for name in "${names[@]}"; do
     libraries=("$d/helpers/builtins/_mbedtls_sha256.c")
   fi
   "$CC" -O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined \
-    -DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -Iloadables/common \
+    -DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -I"$BT/lib" -Iloadables/common \
     -I"$BT/builtins" -I"$BT/examples/loadables" -I"$d/helpers/builtins" -I"$deps_prefix/include" "loadables/$name.c" "${libraries[@]}" -lm -o "$d/$name.so"
   printf 'enable -f %q %q\n' "$d/$name.so" "$name" >> "$d/load.sh"
 done
