@@ -1241,14 +1241,6 @@
     },
     {
       "names": [
-        "mkfs"
-      ],
-      "status": "Contract",
-      "evidence": "tests/sol-mkfs.py",
-      "scope": "Ext2 layout checked by independent decoders and filesystem tools using private regular images, including write faults and cleanup. Block devices, mounting, crash recovery and real storage behavior remain unqualified."
-    },
-    {
-      "names": [
         "swapoff"
       ],
       "status": "Contract",
@@ -2690,9 +2682,9 @@
       "names": [
         "mkfs"
       ],
-      "status": "Build/help",
+      "status": "Parity",
       "evidence": "tests/loadable-parity/regressions/mkfs.json",
-      "scope": "0 bounded reference comparisons and 4 documented contracts; 4 deferred cases do not count as coverage. Metadata contracts do not establish operation coverage; each JSON file states its oracle and exclusions."
+      "scope": "5 contract cases and 4 deferred cases; among them: Bash type -t must identify the registered mkfs loadable as a builtin."
     },
     {
       "names": [
@@ -7145,12 +7137,6 @@
     },
     {
       "names": [
-        "mkfs"
-      ],
-      "evidence": "tests/sol-mkfs-build.sh"
-    },
-    {
-      "names": [
         "swapoff"
       ],
       "evidence": "tests/sol-swapoff-build.sh"
@@ -8279,11 +8265,6 @@
       "evidence": "docs/sol-losetup.md",
       "note": "Loop parser, attach rollback, read-only propagation and complete backing-path association through closed ioctl fixtures. tests/sol-losetup-fixtures.py (15 tests) loads tests/sol-losetup-shim.c, which answers LOOP_CTL_GET_FREE, LOOP_SET_FD, LOOP_SET_STATUS64 and LOOP_CLR_FD so no loop ioctl reaches the kernel. No host loop device is attached. Actual kernel loop behavior requires a disposable loop-capable VM.",
       "next": "The suite attaches no host loop device. Corrected-code timing and broader platform or hardware qualification are not claimed."
-    },
-    "mkfs": {
-      "evidence": "docs/sol-mkfs.md",
-      "note": "Ext2 layout checked by independent decoders and filesystem tools using private regular images, including write faults and cleanup. Block devices, mounting, crash recovery and real storage behavior remain unqualified.",
-      "next": "Historical measurements retain their original source provenance; corrected-code timing and broader platform or hardware qualification are not claimed."
     },
     "swapoff": {
       "evidence": "docs/sol-swapoff.md",
