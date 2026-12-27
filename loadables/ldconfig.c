@@ -611,6 +611,11 @@ update_link (int fd, const char *dir, struct library *lib, int hw)
     char *path = join (dir, "/", lib->key);
     struct stat st, target;
     char *chosen = join (dir, "/", lib->name);
+    if (verbose && !hw && (!strcmp (lib->key, "ld-linux-x86-64.so.2") ||
+                           !strcmp (lib->key, "ld-linux.so.2") ||
+                           !strcmp (lib->key, "ld-linux-aarch64.so.1") ||
+                           !strcmp (lib->key, "ld.so.1")))
+        message (0, 0, "%s is the dynamic linker, ignoring\n", path);
     if (!hw && strcmp (lib->name, lib->key) &&
         (path_stat (path, &st, 1) || path_stat (chosen, &target, 1) ||
          !same (&st, &target))) {
