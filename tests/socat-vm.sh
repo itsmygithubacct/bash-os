@@ -81,6 +81,8 @@ wait "$pid"
 run -u -T1 PTY,link=slave,rawer,wait-slave,readbytes=4 - &
 pid=$!
 wait_for slave
+# Without a terminal of its own this script gets that one, and its end as SIGHUP.
+trap : HUP
 exec 7<>slave
 sleep .1
 printf 'pty\n' >&7

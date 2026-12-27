@@ -724,7 +724,13 @@ writable (void)
 static void
 reread (void)
 {
-    if (disk.regular || ioctl (disk.fd, BLKRRPART))
+    /* udev can still have the disk open after the last write. */
+    int failed = disk.regular || ioctl (disk.fd, BLKRRPART);
+    for (int i = 0; !disk.regular && failed && errno == EBUSY && i < 20; i++) {
+        usleep (50000);
+        failed = ioctl (disk.fd, BLKRRPART);
+    }
+    if (failed)
         puts ("Warning: The kernel is still using the old partition table.\n"
               "The new table will be used at the next reboot or after you\nrun partprobe(8) or kpartx(8)");
 }

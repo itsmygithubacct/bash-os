@@ -2,10 +2,8 @@
 # Disposable test VM only. Overwrites both 512 MiB scratch disks.
 set -eu -o pipefail
 [[ -f /etc/hostname && ! -s /etc/hostname && -x ./bash ]] || exit 77
-for d in a b; do
-    [[ -b /dev/sd$d && $(< /sys/class/block/sd$d/size) == 1048576 ]] || exit 77
-    [[ $(lsblk -ndo SERIAL /dev/sd$d) == SCRATCH${d^^} ]] || exit 77
-done
+[[ $(realpath /dev/disk/by-id/ata-QEMU_HARDDISK_SCRATCH[AB] | sort) == $'/dev/sda\n/dev/sdb' &&
+   $(< /sys/class/block/sda/size) == 1048576 && $(< /sys/class/block/sdb/size) == 1048576 ]] || exit 77
 export LC_ALL=C TZ=UTC
 compare () {
     mkfs.vfat --invariant -n TEST -v "$@" /dev/sda >ref
