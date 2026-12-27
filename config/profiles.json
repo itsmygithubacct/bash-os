@@ -428,6 +428,7 @@
       "mountpoint",
       "findmnt",
       "lscpu",
+      "ldconfig",
       "ldd",
       "runlevel",
       "bits",

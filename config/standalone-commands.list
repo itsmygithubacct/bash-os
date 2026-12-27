@@ -194,6 +194,7 @@ mcookie
 mountpoint
 findmnt
 lscpu
+ldconfig
 ldd
 pldd
 run-parts
