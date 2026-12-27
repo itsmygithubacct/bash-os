@@ -3718,6 +3718,16 @@
     },
     {
       "loadables": [
+        "ethtool"
+      ],
+      "kind": "cli",
+      "packages": [
+        "ethtool"
+      ],
+      "notes": "Device and driver operations are compared in the disposable VM."
+    },
+    {
+      "loadables": [
         "ifconfig"
       ],
       "kind": "cli",

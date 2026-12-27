@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "loadable": "ethtool",
+  "reference": "Debian 13 ethtool 6.14.2",
+  "coverage": [
+    "Command selection, missing arguments and global flags."
+  ],
+  "exclusions": [
+    "Network device operations are compared in tests/ethtool-vm.sh."
+  ],
+  "cases": [
+    {
+      "id": "version",
+      "kind": "contract",
+      "purpose": "Version and trailing operands, also through a pipe.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; export LC_ALL=C\np() { ethtool \"$@\" 2>&1; echo \"status=$?\"; }\np --version; p --version ignored; p --debug 0 --version; p --version | while IFS= read -r line; do echo \"$line\"; done\n",
+      "stdout": "ethtool version 6.14.2\nstatus=0\nethtool version 6.14.2\nstatus=0\nethtool version 6.14.2\nstatus=0\nethtool version 6.14.2\nstatus=0\n"
+    },
+    {
+      "id": "dispatch",
+      "kind": "contract",
+      "purpose": "Missing arguments, combined switches and unrecognized options.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; export LC_ALL=C\np() { ethtool \"$@\" 2>&1; echo \"status=$?\"; }\np; p --; p -V; p --ver; p --he; p -ik; p --drv; p --unknown; p --json; p -I; p --disable-netlink; p --debug; p --debug bad; p --phy; p --phy bad\n",
+      "stdout": "ethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\n--phy parameters expects a phy index\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\ninvalid phy index\nFor more information run ethtool -h\nstatus=1\n"
+    },
+    {
+      "id": "operands",
+      "kind": "contract",
+      "purpose": "Device arguments are mandatory for queries.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; export LC_ALL=C\np() { ethtool \"$@\" 2>&1; echo \"status=$?\"; }\nfor o in -i --driver -k --show-features --show-offload -P --show-permaddr -T -l -g -c -a -S -x -n -u --show-fec --show-eee --show-priv-flags --show-tunnels --show-module --show-phys; do p \"$o\"; done\n",
+      "stdout": "ethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\n"
+    },
+    {
+      "id": "flags",
+      "kind": "contract",
+      "purpose": "Global flags unsupported by the selected command.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; export LC_ALL=C\np() { ethtool \"$@\" 2>&1; echo \"status=$?\"; }\np -j --version; p --json -h; p --phy 1 --version; p --json -i; p --json --disable-netlink --version\n",
+      "stdout": "ethtool: bad command line argument(s)\nJSON output not available for this subcommand\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nJSON output not available for this subcommand\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nUnexpected --phy parameter\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nFor more information run ethtool -h\nstatus=1\nethtool: bad command line argument(s)\nJSON output not available for this subcommand\nFor more information run ethtool -h\nstatus=1\n"
+    }
+  ]
+}

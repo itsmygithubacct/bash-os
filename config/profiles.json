@@ -331,6 +331,7 @@
       "modprobe",
       "insmod",
       "rmmod",
+      "ethtool",
       "ifconfig",
       "route",
       "arp",
