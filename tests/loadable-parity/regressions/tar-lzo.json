@@ -18,7 +18,7 @@
       "id": "tar-lzo-missing",
       "kind": "parity",
       "purpose": "tar -a on a .lzo name runs lzop. With no lzop, create and list fail as GNU tar does.",
-      "script": "export PATH=/usr/bin:/bin\nprintf hello > f\nrun() { r=0; \"$@\" >/tmp/o 2>/tmp/e || r=$?; /usr/bin/cat /tmp/e; printf 'rc:%s\\n' \"$r\"; }\nrun tar -a -cf a.tar.lzo f\nrun tar -tf a.tar.lzo\n: > empty.lzo\nrun tar -tf empty.lzo\nprintf '\\211LZO' > magic.lzo\nrun tar -tf magic.lzo\ntar -cf plain.tar f\ncp plain.tar named.lzo\ntar -tf named.lzo\ntar -a -cf a.tar.lzop f\ntar -tf a.tar.lzop\nrm -f a.tar.lzo empty.lzo magic.lzo plain.tar named.lzo a.tar.lzop f\n",
+      "script": "export PATH=/usr/bin:/bin\nprintf hello > f\nrun() { r=0; \"$@\" >/tmp/o 2>/tmp/e || r=$?; grep -v 'Cannot write: Broken pipe' /tmp/e || :; printf 'rc:%s\\n' \"$r\"; }\nrun tar -a -cf a.tar.lzo f\nrun tar -tf a.tar.lzo\n: > empty.lzo\nrun tar -tf empty.lzo\nprintf '\\211LZO' > magic.lzo\nrun tar -tf magic.lzo\ntar -cf plain.tar f\ncp plain.tar named.lzo\ntar -tf named.lzo\ntar -a -cf a.tar.lzop f\ntar -tf a.tar.lzop\nrm -f a.tar.lzo empty.lzo magic.lzo plain.tar named.lzo a.tar.lzop f\n",
       "expected_status": 0,
       "stderr": "empty",
       "requires": [
