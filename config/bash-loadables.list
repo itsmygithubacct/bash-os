@@ -606,7 +606,11 @@ logrotate|logrotate [-dfv] [-s FILE] [-l FILE] [-m COMMAND] CONFIG...
 payload|payload
 fsck|fsck [OPTION]... [--] [FS-OPTION]... [FILESYSTEM]...
 mkfs|mkfs IMAGE [-L LABEL] [-b BLOCKSIZE] [-m PCT] [-F] [-n]
+lpc|lpc [command [argument ...]]
+lpq|lpq [-al] [-Pprinter] [job# ...] [user ...]
 lpr|lpr {submit FILE|- | list [-l] | cancel ID}
+lprm|lprm [-] [-Pprinter] [[job# ...] [user ...]]
+lptest|lptest [length] [count]
 opt|opt
 getopt|getopt [OPTIONS] [--] [OPTSTRING] [ARG ...]
 cal|cal

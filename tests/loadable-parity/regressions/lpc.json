@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "loadable": "lpc",
+  "reference": "Debian 13 lpr package, lpc command.",
+  "coverage": [
+    "List commands using the question mark alias.",
+    "Reject a shared prefix.",
+    "Reject an option in command position.",
+    "Recover after errors, then quit without consuming another command.",
+    "Read through the last line of standard input.",
+    "Report invalid or ambiguous help selections."
+  ],
+  "exclusions": [
+    "Spool mutations and daemon interaction are covered separately in the disposable VM."
+  ],
+  "cases": [
+    {
+      "id": "list",
+      "kind": "contract",
+      "purpose": "List commands using the question mark alias.",
+      "script": "exec 2>&1\nlpc '?' | { IFS= read -r heading && [[ -n $heading ]] && cat; }",
+      "expected_status": 0,
+      "stdout": "\nabort\tenable\tdisable\thelp\trestart\tstatus\ttopq\t?\nclean\texit\tdown\tquit\tstart\tstop\tup\t\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "ambiguous",
+      "kind": "contract",
+      "purpose": "Reject a shared prefix.",
+      "script": "exec 2>&1\nlpc sta",
+      "expected_status": 1,
+      "stdout": "?Ambiguous command\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "unknown",
+      "kind": "contract",
+      "purpose": "Reject an option in command position.",
+      "script": "exec 2>&1\nlpc --version",
+      "expected_status": 1,
+      "stdout": "?Invalid command\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "stdin",
+      "kind": "contract",
+      "purpose": "Recover after errors, then quit without consuming another command.",
+      "script": "exec 2>&1\nprintf 'bad\\ns\\n\\nh e unknown\\nq\\ninvalid\\n' | lpc",
+      "expected_status": 0,
+      "stdout": "?Invalid command\n?Ambiguous command\n?Ambiguous help command e\n?Invalid help command unknown\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "eof",
+      "kind": "contract",
+      "purpose": "Read through the last line of standard input.",
+      "script": "exec 2>&1\nprintf 'invalid' | lpc",
+      "expected_status": 0,
+      "stdout": "?Invalid command\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "abbreviate",
+      "kind": "contract",
+      "purpose": "Report invalid or ambiguous help selections.",
+      "script": "exec 2>&1\nlpc h e s xyz d",
+      "expected_status": 0,
+      "stdout": "?Ambiguous help command e\n?Ambiguous help command s\n?Invalid help command xyz\n?Ambiguous help command d\n",
+      "stderr": "empty"
+    }
+  ]
+}

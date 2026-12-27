@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "loadable": "lprm",
+  "reference": "Debian 13 lpr package, lprm command.",
+  "coverage": [
+    "Reject the queue listing option.",
+    "Reject GNU help.",
+    "Require an argument after -P.",
+    "Bound job and user filters before queue access."
+  ],
+  "exclusions": [
+    "Spool mutations and daemon interaction are covered separately in the disposable VM."
+  ],
+  "cases": [
+    {
+      "id": "option",
+      "kind": "contract",
+      "purpose": "Reject the queue listing option.",
+      "script": "exec 2>&1\nlprm -a",
+      "expected_status": 2,
+      "stdout": "lprm: invalid option -- 'a'\nusage: lprm [-] [-Pprinter] [[job# ...] [user ...]]\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "long",
+      "kind": "contract",
+      "purpose": "Reject GNU help.",
+      "script": "exec 2>&1\nlprm --help",
+      "expected_status": 2,
+      "stdout": "lprm: invalid option -- '-'\nusage: lprm [-] [-Pprinter] [[job# ...] [user ...]]\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "missing",
+      "kind": "contract",
+      "purpose": "Require an argument after -P.",
+      "script": "exec 2>&1\nlprm 4 -P",
+      "expected_status": 2,
+      "stdout": "lprm: option requires an argument -- 'P'\nusage: lprm [-] [-Pprinter] [[job# ...] [user ...]]\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "limit",
+      "kind": "contract",
+      "purpose": "Bound job and user filters before queue access.",
+      "script": "exec 2>&1\nset +e\nlprm -Pfixture {1..51}\necho $?\nlprm -Pfixture u{1..51}",
+      "expected_status": 1,
+      "stdout": "lprm: fixture: Too many requests\n1\nlprm: fixture: Too many users\n",
+      "stderr": "empty"
+    }
+  ]
+}

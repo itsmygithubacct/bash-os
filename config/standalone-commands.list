@@ -388,6 +388,10 @@ login
 localedef
 logname
 losetup
+lpc
+lpq
+lprm
+lptest
 ls
 dir
 vdir

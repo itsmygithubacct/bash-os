@@ -1935,10 +1935,21 @@
       ],
       "notes": "Private spool/backend fixtures; submission/list/cancel interfaces differ.",
       "programs": [
-        "lpr",
-        "lpq",
-        "lprm"
+        "lpr"
       ]
+    },
+    {
+      "loadables": [
+        "lpc",
+        "lpq",
+        "lprm",
+        "lptest"
+      ],
+      "kind": "cli",
+      "packages": [
+        "lpr"
+      ],
+      "notes": "BSD printer tools. Queue changes use an isolated VM."
     },
     {
       "loadables": [
