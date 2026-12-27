@@ -17,13 +17,12 @@ static struct zw_out zc_new;
 static void
 zc_help (void)
 {
-    puts ("Usage: zipcloak [-dq] [-b path] zipfile\n\n"
+    puts ("Usage: zipcloak [-d] [-b path] zipfile\n\n"
           "Encrypt the entries of ZIPFILE that are not encrypted. The password is asked for on\n"
           "the terminal.\n\n"
           "  -d  --decrypt      decrypt the entries that the password opens\n"
           "  -b  --temp-path    folder for the unfinished archive\n"
           "  -O  --output-file  write another archive\n"
-          "  -q  --quiet        fewer messages\n"
           "  -h  --help         this help\n"
           "  -v  --version      the version\n"
           "  -L  --license      the licence");
@@ -33,7 +32,6 @@ static void
 zc_take (char letter, const char *value)
 {
     if (letter == 'd') zc_open = 1;
-    if (letter == 'q') zw.quiet = 1;
     if (letter == 'b') zc_temp = value;
     if (letter == 'O') zc_output = value;
 }
@@ -99,16 +97,22 @@ static void
 zc_main (int argc, char **argv)
 {
     static const struct zt_long names[] = {
-        { "decrypt", 'd' }, { "temp-path", 'b' }, { "output-file", 'O' }, { "quiet", 'q' }, { "help", 'h' }, { "version", 'v' },
+        { "decrypt", 'd' }, { "temp-path", 'b' }, { "output-file", 'O' }, { "help", 'h' }, { "version", 'v' },
         { "license", 'L' }, { NULL, 0 }
     };
     char password[256], again[256];
     size_t todo = 0;
     zw_start ("zipcloak", stdout);
-    char *path = zt_words (argc, argv, "dqb:O:hvL", names, zc_take, zc_help);
-    zt_load (&zc_old, path);
+    char *path = zt_words (argc, argv, "db:O:hvL", names, zc_take, zc_help);
+    zt_load (&zc_old, path, zc_output != NULL);
+    if (zc_old.file.n_parts && !zc_output) {
+        zw_warn ("cannot update a split archive (use --out option)");
+        zw_die (ZW_USAGE, 0, "%s", path);
+    }
     for (size_t i = 0; i < zc_old.n; i++) todo += !(zc_old.members[i].e.flags & ZIP_FLAG_SECRET) == !zc_open;
     if (!todo) zw_die (ZW_NOTHING, 0, zc_open ? "no encrypted files" : "all files encrypted already");
+    if (!isatty (STDERR_FILENO))
+        zw_die (ZW_USAGE, 0, "stderr is not a tty (you may never see this message!)");
     zw_create (&zc_new, zc_output ? zc_output : path, zc_temp);
     if (zip_ask_password ("Enter password: ", password, sizeof password) < 0)
         zw_die (ZW_USAGE, 0, "no terminal to ask for the password");
@@ -152,7 +156,6 @@ char *zipcloak_doc[] = {
     "  -d\t\tdecrypt; an entry that the password does not open is copied",
     "  -O FILE\twrite the result to FILE",
     "  -b FOLDER\tput the unfinished archive there",
-    "  -q\t\tfewer messages",
     "  -h\t\tshow a help text",
     "",
     "Exit Status:",
@@ -161,5 +164,5 @@ char *zipcloak_doc[] = {
 };
 
 struct builtin zipcloak_struct = {
-    "zipcloak", zipcloak_builtin, BUILTIN_ENABLED, zipcloak_doc, "zipcloak [-dqhvL] [-b FOLDER] [-O FILE] ZIPFILE", 0
+    "zipcloak", zipcloak_builtin, BUILTIN_ENABLED, zipcloak_doc, "zipcloak [-dhvL] [-b FOLDER] [-O FILE] ZIPFILE", 0
 };

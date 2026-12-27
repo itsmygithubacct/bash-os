@@ -75,9 +75,9 @@ static const struct zp_option zp_options[] = {
     { "R", "recurse-patterns", 0, 0, "from here down all files that the patterns fit" },
     { "RE", "regex", 0, 0, "patterns can have [lists], as they always can" },
     { "s", "split-size", 'r', 1, "split the archive into files of this size" },
-    { "sp", "split-pause", 0, 0, "not supported" },
+    { "sp", "split-pause", 0, 0, "pause before the next part" },
     { "sv", "split-verbose", 0, 0, "tell when a part of a split archive is done" },
-    { "sb", "split-bell", 0, 0, "not supported" },
+    { "sb", "split-bell", 0, 0, "ring when pausing between parts" },
     { "sc", "show-command", 0, 0, "show the words of the command" },
     { "sd", "show-debug", 0, 0, "as -v" },
     { "sf", "show-files", 0, 1, "only list what would be done" },
@@ -126,7 +126,7 @@ static struct {
     const char *temp, *output, *log, *test_command, *password, *suffixes;
     int log_more;
     uint64_t dot, split;
-    int split_none;
+    int split_none, split_pause, split_bell;
     unsigned from, before;      /* dates as in an archive; 0: none */
     char *archive;
     struct zp_list options, names, stdin_names, include, exclude, patterns;
@@ -1151,6 +1151,19 @@ zp_find_size (struct zip_file *f, uint64_t at, struct zip_entry *e, int big)
     return 0;
 }
 
+/* zip_find_end needs a complete fixed header. Recognize an end signature
+   in the last few bytes too, without interpreting the partial fields. */
+static int
+zp_short_end (struct zip_file *file)
+{
+    unsigned char tail[ZIP_END_SIZE - 1];
+    size_t n = file->size < sizeof tail ? (size_t) file->size : sizeof tail;
+    if (zip_read (file, file->size - n, tail, n) == n)
+        for (size_t i = 4; i <= n; i++)
+            if (zip_32 (tail + n - i) == ZIP_END) return (int) i - 4;
+    return -1;
+}
+
 /* -FF: look for the entries themselves. */
 static void
 zp_salvage (struct zw_archive *a)
@@ -1159,10 +1172,13 @@ zp_salvage (struct zw_archive *a)
     uint32_t kind = 0;
     size_t room = 0;
     int central = 0;
+    unsigned disk = 0;
     zw_say ("Fix archive (-FF) - salvage what can\n");
     if (zip_find_end (&a->file, &a->end)) {
         char *line;
-        zw_warn ("Missing end (EOCDR) signature - either this archive\n"
+        int bytes = zp_short_end (&a->file);
+        if (bytes >= 0) zw_warn ("End record (EOCDR) only %d bytes - assume truncated", bytes);
+        else zw_warn ("Missing end (EOCDR) signature - either this archive\n"
                  "                     is not readable or the end is damaged");
         zw_say ("Is this a single-disk archive?  (y/n): ");
         line = zp_line ();
@@ -1171,18 +1187,23 @@ zp_salvage (struct zw_archive *a)
         zw_say ("  Assuming single-disk archive\n");
         a->end.comment = (unsigned char *) zw_copy ("");
         a->end.comment_size = 0;
+    } else if (a->end.disk) {
+        zw_open_parts (a);
+        zw_say (" Found end record (EOCDR) - says expect %u splits\n", a->file.n_parts);
     } else {
-        if (a->end.disk) zw_die (ZW_FORMAT, 0, "cannot repair a split archive: %s", a->path);
         zw_say (" Found end record (EOCDR) - says expect single disk archive\n");
     }
     zw_say ("Scanning for entries...\n");
     while ((at = zw_next_record (&a->file, at, &kind)) != UINT64_MAX) {
+        while (disk + 1 < a->file.n_parts && at >= a->file.parts[disk + 1].start) disk++;
+        unsigned long long offset = at - zw_from_disk (a, disk, 0);
         if (kind == ZIP_LOCAL) {
             struct zip_entry e;
             const unsigned char *p;
             size_t n;
             uint64_t data = zw_local (&a->file, at, &e), end = 0;
             if (!data) {
+                if (a->file.size - at < ZIP_LOCAL_SIZE) zw_warn ("reading local entry: Invalid argument");
                 at += 4;
                 continue;
             }
@@ -1201,8 +1222,8 @@ zp_salvage (struct zw_archive *a)
                 at += 4;
                 continue;
             }
-            if (zp.verbose) zw_say (" Local ( 1 %6llu):", (unsigned long long) at);
-            zw_say (" copying: %s  (%llu bytes)\n", e.name, (unsigned long long) e.packed);
+            if (zp.verbose) zw_say (" Local (%2u %6llu):", disk + 1, offset);
+            zw_say (" copying: %s%s  (%llu bytes)\n", e.name, zp.verbose ? " " : "", (unsigned long long) e.packed);
             if (a->n == room) a->members = xrealloc (a->members, (room = room ? 2 * room : 64) * sizeof *a->members);
             struct zw_member *m = &a->members[a->n++];
             memset (m, 0, sizeof *m);
@@ -1216,6 +1237,11 @@ zp_salvage (struct zw_archive *a)
             if (!central++) zw_say ("Central Directory found...\n");
             uint64_t start = at;
             if (zip_next_entry (&a->file, &at, &e)) {
+                if (a->file.size - start < ZIP_CENTRAL_SIZE) {
+                    zw_warn ("reading central directory: Invalid argument");
+                    zw_warn ("bad archive - error reading central directory");
+                } else zw_warn ("error reading entry:  Invalid argument");
+                zw_warn ("skipping this entry...");
                 at = start + 4;
                 continue;
             }
@@ -1225,6 +1251,9 @@ zp_salvage (struct zw_archive *a)
                 zip_entry_free (&e);
                 continue;
             }
+            if (zp.verbose) zw_say (" Cen   (%2u %6llu): updating: %s\n", disk + 1, offset, e.name);
+            if (zp.verbose && e.need_version > 30)
+                zw_warn ("needs unzip %u.%u on system type %u: %s", e.need_version / 10, e.need_version % 10, e.need_host, e.name);
             /* The directory knows more, but the sizes are those that were found. */
             struct zip_entry *old = &a->members[i].e;
             a->members[i].marked = 1;
@@ -1236,7 +1265,11 @@ zp_salvage (struct zw_archive *a)
             zip_entry_free (old);
             *old = e;
         } else {
-            if (kind == ZIP_END) zw_say ("EOCDR found ( 1 %6llu)...\n", (unsigned long long) at);
+            if (kind == ZIP_END64) zw_say ("Zip64 EOCDR found (%2u %6llu)...\n", disk + 1, offset);
+            if (kind == ZIP_WHERE64) zw_say ("Zip64 EOCDL found (%2u %6llu)...\n", disk + 1, offset);
+            if (kind == ZIP_END) zw_say ("EOCDR found (%2u %6llu)...\n", disk + 1, offset);
+            if (!at && kind == 0x08074b50 && a->file.n_parts)
+                zw_say ("  Found spanning marker - expected as this is split (multi-disk) archive...\n");
             at += 4;
         }
     }
@@ -1247,9 +1280,9 @@ zp_salvage (struct zw_archive *a)
 static void
 zp_repair (struct zw_archive *a)
 {
-    if (zp.fix) zw_say ("Fix archive (-F) - assume mostly intact archive\n");
     if (zip_find_end (&a->file, &a->end)) {
         if (!zp.fix) zw_not_an_archive (a->path);
+        if (zp_short_end (&a->file) >= 0) zw_die (ZW_EOF, 0, "%s", a->path);
         zw_warn ("bad archive - missing end signature");
         zw_warn ("(If downloaded, was binary mode used?  If not, the");
         zw_warn (" archive may be scrambled and not recoverable)");
@@ -1259,8 +1292,13 @@ zp_repair (struct zw_archive *a)
     if (a->end.disk) {
         zw_open_parts (a);
         a->end.extra = 0;
-    }
-    if (a->end.extra)
+    } else if (zp.fix && a->end.at >= a->end.size && a->end.at - a->end.size < 76) {
+        /* The reference repair scan seeks back an extra Zip64 end
+           record and locator before the directory, even on small files. */
+        zw_warn ("could not seek back to start of central directory: Invalid argument");
+        zw_warn ("(try -FF)");
+        zw_die (ZW_FORMAT, 0, "%s", a->path);
+    } else if (a->end.extra)
         zw_say ("Zip entry offsets appear off by %lld bytes - correcting...\n", (long long) a->end.extra);
     else
         zw_say ("Zip entry offsets do not need adjusting\n");
@@ -1417,7 +1455,11 @@ zp_option (const struct zp_option *o, const char *value, int off)
         case 'b': zp.temp = value; break;
         case 'c': zp.comments = 1; break;
         case 'd': zp_action (ZP_DELETE); break;
-        case 'd' << 8 | 's': zp.dot = zp_read_size_word (value, "dot"); zp.dots = zp.dot != 0; break;
+        case 'd' << 8 | 's':
+            zp.dot = zp_read_size_word (value, "dot");
+            if (zp.dot && zp.dot < 32768) zw_die (ZW_USAGE, 0, "dot size must be at least 32 KB:  '%s'", value);
+            zp.dots = zp.dot != 0;
+            break;
         case 'D': zp.folders = 0; break;
         case 'D' << 8 | 'F': zp.difference = 1; break;
         case 'e': zp.encrypt = 1; break;
@@ -1441,7 +1483,7 @@ zp_option (const struct zp_option *o, const char *value, int off)
         case 'l' << 8 | 'i': zw.log_all = !off; break;
         case 'L': puts ("zip is part of bash-os and under the MIT licence."); zw_leave (0); break;
         case 'm': zp.move = 1; break;
-        case 'm' << 8 | 'm': zw_die (ZW_USAGE, 0, "-mm is not used, must-match is -MM"); break;
+        case 'm' << 8 | 'm': zw_die (ZW_USAGE, 0, "-mm not supported, Must_Match is -MM"); break;
         case 'M' << 8 | 'M': zp.must = 1; break;
         case 'g': zp.grow = 1; break;
         case 'n': zp.suffixes = value; break;
@@ -1460,9 +1502,13 @@ zp_option (const struct zp_option *o, const char *value, int off)
             if (zp.split && zp.split < 65536) zw_die (ZW_USAGE, 0, "minimum split size is 64 KB:  '%s'", value);
             break;
         case 's' << 8 | 'v': zp.parts_told = 1; break;
-        case 's' << 8 | 'p': case 's' << 8 | 'b': zw_die (ZW_USAGE, 0, "pauses between split files are not supported"); break;
+        case 's' << 8 | 'p': zp.split_pause = zp.later = 1; break;
+        case 's' << 8 | 'b': zp.split_bell = 1; break;
         case 's' << 8 | 'c': zp.show_command = 1; break;
-        case 's' << 8 | 'f': case 's' << 8 | 'u': case 's' << 8 | 'U': zp.show = !off; break;
+        case 's' << 8 | 'f': case 's' << 8 | 'u': case 's' << 8 | 'U':
+            /* The trailing minus suppresses names, never the preview. */
+            zp.show = off ? -1 : 1;
+            break;
         case 's' << 8 | 'o': zp_show_options (); break;
         case 's' << 8 | 'd': zp.verbose = 1; break;
         case 't': zp.from = zp_read_date (value, "t"); break;
@@ -1625,9 +1671,18 @@ static uint64_t zp_total, zp_total_packed;
 static void
 zp_part_done (unsigned part)
 {
-    if (!zp.parts_told) return;
-    zw_new_line ();
-    zw_say ("\tClosing split %.*sz%02u\n", (int) strlen (zp_new.name) - 3, zp_new.name, part);
+    if (zp.parts_told) {
+        zw_new_line ();
+        zw_say ("\tClosing split %.*sz%02u\n", (int) strlen (zp_new.name) - 3, zp_new.name, part);
+    }
+    if (zp.split_pause) {
+        if (zp.split_bell) fputc ('\a', zw.messages);
+        fprintf (zw.messages, "\n\nOpening disk %u\nHit ENTER to keep the output directory: ", part + 1);
+        char *line = zp_line ();
+        if (line && *line && strcmp (line, "."))
+            zw_die (ZW_USAGE, 0, "cannot change directory between parts");
+        free (line);
+    }
 }
 
 static void
@@ -1785,7 +1840,7 @@ zp_write (const char *output)
     if (zp.comment) zp_ask_comment ();
     if (!zp_new.entries) zw_warn ("zip file empty");
     zw_finish (&zp_new, zp_old.end.comment, zp_old.end.comment_size);
-    if (zp.verbose || (zw.log && zw.log_all)) {
+    if (zp.fix != 2 && (zp.verbose || (zw.log && zw.log_all))) {
         int quiet = zw.quiet;
         if (!zp.verbose) zw.quiet = 1;
         zw_say ("total bytes=%llu, compressed=%llu -> %d%% savings\n", (unsigned long long) zp_total,
@@ -1861,19 +1916,20 @@ static void
 zp_show (int contents)
 {
     uint64_t n = 0, size = 0;
-    if (!zw.quiet) puts (contents ? "Archive contains:" : zp.mode == ZP_DELETE ? "Would Delete:" : zp.mode == ZP_FRESHEN ? "Would Freshen:" :
+    int names = zp.show > 0 && !zw.quiet;
+    if (names) puts (contents ? "Archive contains:" : zp.mode == ZP_DELETE ? "Would Delete:" : zp.mode == ZP_FRESHEN ? "Would Freshen:" :
           zp.mode == ZP_COPY ? "Would Copy:" : "Would Add/Update:");
     for (size_t i = 0; i < zp_old.n; i++) {
         struct zw_member *m = &zp_old.members[i];
         if (!contents && m->action == ZP_KEEP) continue;
         if (!contents && m->action == ZP_LOST) continue;
-        if (!zw.quiet) printf ("  %s\n", m->e.name);
+        if (names) printf ("  %s\n", m->e.name);
         n++;
         size += m->action == ZP_REPLACE ? ((struct zp_file *) m->with)->size : m->e.size;
     }
     for (size_t i = 0; i < zp_nfiles && !contents; i++) {
         if (!zp_files[i].name || zp_files[i].there) continue;
-        if (!zw.quiet) printf ("  %s\n", zp_files[i].name);
+        if (names) printf ("  %s\n", zp_files[i].name);
         n++;
         size += zp_files[i].size;
     }
@@ -1906,6 +1962,7 @@ static void
 zp_ask_new_password (void)
 {
     static char first[256], again[256];
+    if (!isatty (STDERR_FILENO)) zw_die (ZW_USAGE, 0, "stderr is not a tty");
     if (zip_ask_password ("Enter password: ", first, sizeof first) < 0) zw_die (ZW_USAGE, 0, "no terminal to ask for the password");
     if (!*first) zw_die (ZW_USAGE, 0, "zero length password not allowed");
     zip_ask_password ("Verify password: ", again, sizeof again);
@@ -1937,7 +1994,7 @@ zp_main (int argc, char **argv)
         zw_die (ZW_STOPPED, 0, "show command line");
     }
     if (zp.help) zp_help (zp.help == 2);
-    if (zp.version || (zp.verbose && n == 1)) {
+    if (zp.version || (n == 1 && !strcmp (words[0], "-v"))) {
         puts ("This is Zip 3.0 (bash-os)\n\n"
               "Methods: store, deflate, bzip2. Also: the old encryption, 64-bit archives, split\n"
               "archives.");
@@ -1947,8 +2004,14 @@ zp_main (int argc, char **argv)
         zp.dot = 10 << 20;
         if (zp.verbose) zp.dots = 1;
     }
+    if (zp.fix && !zp.output) {
+        zw_warn ("fix options -F and -FF require --out:\n"
+                 "                     zip -F indamagedarchive --out outfixedarchive");
+        zw_die (ZW_USAGE, 0, "fix options require --out");
+    }
+    if (zp.mode == ZP_COPY && !zp.output) zw_die (ZW_USAGE, 0, "-U (--copy) requires -O (--out)");
     if (!zp.archive) {
-        if (zp.include.n || zp.exclude.n || zp.recurse == 2 || zp.mode == ZP_DELETE)
+        if (zp.include.n || zp.exclude.n || zp.recurse == 2)
             zw_die (ZW_USAGE, 0, "nothing to select from");
         zp.archive = zw_copy ("-");
         if (!zp.names.n) zp_add (&zp.names, "-");
@@ -1965,6 +2028,8 @@ zp_main (int argc, char **argv)
     if (!strcmp (output, "-")) {
         zw.messages = zw.errors = stderr;
         if (isatty (STDOUT_FILENO) && !zp.show) zw_die (ZW_USAGE, 0, "cannot write zip file to terminal");
+        if (!zp.output && (zp.mode != ZP_ADD || zp.grow))
+            zw_die (ZW_USAGE, 0, "can't use -d, -f, -u, -U, or -g on stdout\n");
     }
     /* Patterns lose what names lose, with -j the folders. */
     for (size_t i = 0; i < zp.include.n + zp.exclude.n; i++) {
@@ -1985,13 +2050,7 @@ zp_main (int argc, char **argv)
     }
     if (zp.split && (strlen (output) < 4 || strcmp (output + strlen (output) - 4, ".zip")))
         zw_die (ZW_USAGE, 0, "archive name must end in .zip for splits");
-    if (zp.fix && !zp.output) {
-        zw_warn ("fix options -F and -FF require --out:\n"
-                 "                     zip -F indamagedarchive --out outfixedarchive");
-        zw_die (ZW_USAGE, 0, "fix options require --out");
-    }
     if (zp.difference && !zp.output) zw_die (ZW_USAGE, 0, "-DF (--diff) requires -O (--out)");
-    if (zp.mode == ZP_COPY && !zp.output) zw_die (ZW_USAGE, 0, "-U (--copy) requires -O (--out)");
     if (zp.sync) {
         if (zp.mode != ZP_ADD || zp.grow) zw_die (ZW_USAGE, 0, "can't use -d, -f, -u, -U, or -g with filesync -FS\n");
         zp.mode = ZP_SYNC;
@@ -2019,8 +2078,16 @@ zp_main (int argc, char **argv)
         zw_die (ZW_CREATE, errno, "%s", output);
 
     /* The archive as it is. */
-    if (zp.fix || zp.adjust) {
-        if (zw_open (&zp_old, zp.archive) < 0) zw_die (ZW_MISSING, 0, "%s", zp.archive);
+    if (zp.fix || (zp.adjust && !zp.names.n)) {
+        if (zp.fix == 1) zw_say ("Fix archive (-F) - assume mostly intact archive\n");
+        if (zw_open (&zp_old, zp.archive) < 0) {
+            if (zp.fix == 1) {
+                zw_warn ("No .zip file found\n"
+                         "        (If all you have are splits (.z01, .z02, ...) and no .zip, try -FF)");
+                zw_die (ZW_OPEN, ENOENT, "%s", zp.archive);
+            }
+            zw_die (ZW_MISSING, 0, "%s", zp.archive);
+        }
         if (zp.fix == 2) zp_salvage (&zp_old);
         else zp_repair (&zp_old);
         for (size_t i = 0; zp.fix && i < zp_old.n; i++) zp_old.members[i].action = zp.fix == 2 ? ZP_KEEP : ZP_TAKE;

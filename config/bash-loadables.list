@@ -379,8 +379,8 @@ funzip|funzip [-PASSWORD] [FILE]
 zipgrep|zipgrep [-OPTIONS] PATTERN ARCHIVE [MEMBER]...
 zip|zip [-options] [zipfile list] [-xi list]
 zipnote|zipnote [-wqhvL] [-b FOLDER] ZIPFILE
-zipsplit|zipsplit [-tiqshvL] [-n SIZE] [-r SIZE] [-b FOLDER] ZIPFILE
-zipcloak|zipcloak [-dqhvL] [-b FOLDER] [-O FILE] ZIPFILE
+zipsplit|zipsplit [-tipqshvL] [-n SIZE] [-r SIZE] [-b FOLDER] ZIPFILE
+zipcloak|zipcloak [-dhvL] [-b FOLDER] [-O FILE] ZIPFILE
 chronic|chronic [-ev] COMMAND [ARGUMENT]...
 combine|combine FILE1 and|not|or|xor FILE2
 errno|errno [-lsS] [NAME|NUMBER|WORD]...

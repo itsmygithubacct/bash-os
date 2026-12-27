@@ -30,7 +30,6 @@ static void
 zn_take (char letter, const char *value)
 {
     if (letter == 'w') zn_write = 1;
-    if (letter == 'q') zw.quiet = 1;
     if (letter == 'b') zn_temp = value;
 }
 
@@ -114,10 +113,10 @@ zn_read (void)
 static void
 zn_main (int argc, char **argv)
 {
-    static const struct zt_long names[] = { { "help", 'h' }, { "version", 'v' }, { "license", 'L' }, { "quiet", 'q' }, { NULL, 0 } };
+    static const struct zt_long names[] = { { NULL, 0 } };
     zw_start ("zipnote", stderr);
     char *path = zt_words (argc, argv, "wqb:hvL", names, zn_take, zn_help);
-    zt_load (&zn_old, path);
+    zt_load (&zn_old, path, 0);
     if (!zn_write) {
         for (size_t i = 0; i < zn_old.n; i++) {
             struct zip_entry *e = &zn_old.members[i].e;

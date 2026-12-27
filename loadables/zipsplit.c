@@ -7,14 +7,14 @@
 #include "finish-output.h"
 #include "zip-tool.h"
 
-static struct { int only_count, index, in_order; uint64_t size, room; const char *folder; } zs = { .size = 36000 };
+static struct { int only_count, index, in_order, pause; uint64_t size, room; const char *folder; } zs = { .size = 36000 };
 static struct zw_archive zs_old;
 static struct zw_out zs_new;
 
 static void
 zs_help (void)
 {
-    puts ("Usage: zipsplit [-tiqs] [-n size] [-r room] [-b path] zipfile\n\n"
+    puts ("Usage: zipsplit [-tipqs] [-n size] [-r room] [-b path] zipfile\n\n"
           "Share the entries of ZIPFILE out over archives of a limited size, each of which can\n"
           "be read alone. They are called after ZIPFILE, with a number.\n\n"
           "  -n  largest size of an archive in bytes, 36000 when not given\n"
@@ -23,6 +23,7 @@ zs_help (void)
           "  -i  write the list zipsplit.idx, which takes from the room of the first archive\n"
           "  -s  keep the entries in order, even when that takes more archives\n"
           "  -b  folder for the new archives\n"
+          "  -p  wait for a line of input before each archive\n"
           "  -q  fewer messages\n"
           "  -h  this help      -v  the version      -L  the licence");
 }
@@ -44,11 +45,11 @@ zs_take (char letter, const char *value)
         case 't': zs.only_count = 1; break;
         case 'i': zs.index = 1; break;
         case 's': zs.in_order = 1; break;
-        case 'q': zw.quiet = 1; break;
+        case 'q': break;
         case 'n': zs.size = zs_number (value, 100); break;
         case 'r': zs.room = strtoull (value, NULL, 10); break;
         case 'b': zs.folder = value; break;
-        case 'p': zw_die (ZW_USAGE, 0, "pauses between the archives are not supported"); break;
+        case 'p': zs.pause = 1; break;
     }
 }
 
@@ -65,10 +66,10 @@ zs_larger (const void *a, const void *b)
 static void
 zs_main (int argc, char **argv)
 {
-    static const struct zt_long names[] = { { "help", 'h' }, { "version", 'v' }, { "license", 'L' }, { "quiet", 'q' }, { NULL, 0 } };
+    static const struct zt_long names[] = { { NULL, 0 } };
     zw_start ("zipsplit", stdout);
     char *path = zt_words (argc, argv, "tipqsn:r:b:hvL", names, zs_take, zs_help);
-    zt_load (&zs_old, path);
+    zt_load (&zs_old, path, 0);
     size_t n = zs_old.n, bins = 0;
     struct zs_item *items = xmalloc (n * sizeof *items);
     uint64_t *left = xmalloc (n * sizeof *left), all = 0, index = 0;
@@ -132,6 +133,12 @@ zs_main (int argc, char **argv)
     for (size_t b = bins; b >= 10; b /= 10) width++;
     for (size_t b = 1; b <= bins; b++) {
         char *name = zw_text ("%s%s%.*s%0*zu.zip", folder, slash, (int) stem, base, width, b);
+        if (zs.pause) {
+            printf ("Insert disk #%zu of %zu and hit return: ", b, bins);
+            fflush (stdout);
+            int c;
+            do c = getchar (); while (c != '\n' && c != EOF);
+        }
         printf ("creating: %s\n", name);
         zw_create (&zs_new, name, NULL);
         for (size_t i = 0; i < n; i++)
@@ -143,6 +150,7 @@ zs_main (int argc, char **argv)
         free (zs_new.directory);
         free (name);
     }
+    if (zs.pause) puts ("Done.");
     zw_leave (0);
 }
 
@@ -159,6 +167,7 @@ char *zipsplit_doc[] = {
     "of them can be read alone.",
     "",
     "Options:",
+    "  -p\t\twait for a line of input before each archive",
     "  -n SIZE\tlargest size in bytes, 36000 when not given",
     "  -r SIZE\tleave this much free beside the first archive",
     "  -t\t\tonly tell how many archives it would be",
@@ -174,5 +183,5 @@ char *zipsplit_doc[] = {
 };
 
 struct builtin zipsplit_struct = {
-    "zipsplit", zipsplit_builtin, BUILTIN_ENABLED, zipsplit_doc, "zipsplit [-tiqshvL] [-n SIZE] [-r SIZE] [-b FOLDER] ZIPFILE", 0
+    "zipsplit", zipsplit_builtin, BUILTIN_ENABLED, zipsplit_doc, "zipsplit [-tipqshvL] [-n SIZE] [-r SIZE] [-b FOLDER] ZIPFILE", 0
 };

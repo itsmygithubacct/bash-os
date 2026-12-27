@@ -11,7 +11,7 @@
   "exclusions": [
     "The wording of -h, -h2, -so, -L and -v without an archive",
     "Prompts on a terminal",
-    "The crash of Debian's after a failed test, and what it says about a cut directory with -FF"
+    "The crash of Debian's after a failed test"
   ],
   "cases": [
     {
@@ -82,7 +82,7 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "umask 022; export TZ=UTC0 LC_ALL=C.UTF-8; set +e; exec 2>err\nmkdir -p docs/deep; seq 300 > a.txt; echo one > docs/note.txt; echo two > docs/deep/two.c; : > empty; echo \"echo hi\" > run.sh; chmod 755 run.sh; ln -s a.txt link; touch -d \"2021-02-03 04:05:06\" a.txt empty run.sh docs/note.txt docs/deep/two.c docs/deep docs\nzip -q0 z docs/note.txt docs/ run.sh; size=$(stat -c %s z.zip); head -c $((size - 30)) z.zip > cut.zip; zip -F cut --out f; echo \"status $?\"; echo y | zip -FF cut --out g; echo \"status $?\"; unzip -Z1 g; unzip -tq g\n{ echo front; cat z.zip; } > a.zip; zip -A a; unzip -tq a; zip -J a; cmp a.zip z.zip && echo same; echo junk > junk.zip; echo y | zip -FF junk --out h; echo \"status $?\"\ncat err\n",
-      "stdout": "Fix archive (-F) - assume mostly intact archive\n\tzip warning: bad archive - missing end signature\n\tzip warning: (If downloaded, was binary mode used?  If not, the\n\tzip warning:  archive may be scrambled and not recoverable)\n\tzip warning: Can't use -F to fix (try -FF)\n\nzip error: Zip file structure invalid (cut.zip)\nstatus 3\nFix archive (-FF) - salvage what can\n\tzip warning: Missing end (EOCDR) signature - either this archive\n                     is not readable or the end is damaged\nIs this a single-disk archive?  (y/n):   Assuming single-disk archive\nScanning for entries...\n copying: docs/note.txt  (4 bytes)\n copying: docs/  (0 bytes)\n copying: run.sh  (8 bytes)\nCentral Directory found...\nstatus 0\ndocs/note.txt\ndocs/\nrun.sh\nNo errors detected in compressed data of g.zip.\n\nzip error: Missing or empty zip file (a)\nwarning [a.zip]:  6 extra bytes at beginning or within zipfile\n  (attempting to process anyway)\nNo errors detected in compressed data of a.zip.\n\tzip warning: Did not find entry for docs/note.txt\n\nzip error: Zip file structure invalid (was copying docs/note.txt)\na.zip z.zip differ: byte 1, line 1\nFix archive (-FF) - salvage what can\n\tzip warning: Missing end (EOCDR) signature - either this archive\n                     is not readable or the end is damaged\nIs this a single-disk archive?  (y/n):   Assuming single-disk archive\nScanning for entries...\n\tzip warning: zip file empty\nstatus 0\n"
+      "stdout": "Fix archive (-F) - assume mostly intact archive\n\tzip warning: bad archive - missing end signature\n\tzip warning: (If downloaded, was binary mode used?  If not, the\n\tzip warning:  archive may be scrambled and not recoverable)\n\tzip warning: Can't use -F to fix (try -FF)\n\nzip error: Zip file structure invalid (cut.zip)\nstatus 3\nFix archive (-FF) - salvage what can\n\tzip warning: Missing end (EOCDR) signature - either this archive\n                     is not readable or the end is damaged\nIs this a single-disk archive?  (y/n):   Assuming single-disk archive\nScanning for entries...\n copying: docs/note.txt  (4 bytes)\n copying: docs/  (0 bytes)\n copying: run.sh  (8 bytes)\nCentral Directory found...\n\tzip warning: error reading entry:  Invalid argument\n\tzip warning: skipping this entry...\nstatus 0\ndocs/note.txt\ndocs/\nrun.sh\nNo errors detected in compressed data of g.zip.\n\nzip error: Missing or empty zip file (a)\nwarning [a.zip]:  6 extra bytes at beginning or within zipfile\n  (attempting to process anyway)\nNo errors detected in compressed data of a.zip.\n\tzip warning: Did not find entry for docs/note.txt\n\nzip error: Zip file structure invalid (was copying docs/note.txt)\na.zip z.zip differ: byte 1, line 1\nFix archive (-FF) - salvage what can\n\tzip warning: Missing end (EOCDR) signature - either this archive\n                     is not readable or the end is damaged\nIs this a single-disk archive?  (y/n):   Assuming single-disk archive\nScanning for entries...\n\tzip warning: zip file empty\nstatus 0\n"
     },
     {
       "id": "split",
@@ -103,6 +103,46 @@
       "timeout": 15,
       "script": "umask 022; export TZ=UTC0 LC_ALL=C.UTF-8; set +e; exec 2>err\nmkdir -p docs/deep; seq 300 > a.txt; echo one > docs/note.txt; echo two > docs/deep/two.c; : > empty; echo \"echo hi\" > run.sh; chmod 755 run.sh; ln -s a.txt link; touch -d \"2021-02-03 04:05:06\" a.txt empty run.sh docs/note.txt docs/deep/two.c docs/deep docs\nfor a in '-Q z a.txt' '-r -R z a.txt' '-b' '-Z none z a.txt' '-s 5 z a.txt' '--nosuch z a.txt' '--re z a.txt' '-FF z' '-u -d z a.txt' '-t x z a.txt' '-U z a.txt' '-d no a.txt' '/nosuch/z a.txt'; do echo \"== $a\"; zip $a; echo \"status $?\"; done; echo text > t.zip; zip t a.txt; echo \"status $?\"; cat t.zip\ncat err\n",
       "stdout": "== -Q z a.txt\n\nzip error: Invalid command arguments (short option 'Q' not supported)\nstatus 16\n== -r -R z a.txt\n\nzip error: Invalid command arguments (do not specify both -r and -R)\nstatus 16\n== -b\n\nzip error: Invalid command arguments (option 'b' (folder for the unfinished archive) requires a value)\nstatus 16\n== -Z none z a.txt\n\tzip warning: valid compression methods are:  store, deflate, bzip2\n\tzip warning: unknown compression method found:  none\n\nzip error: Invalid command arguments (Option -Z (--compression-method):  unknown method)\nstatus 16\n== -s 5 z a.txt\n  adding: a.txt (deflated 53%)\nstatus 0\n== --nosuch z a.txt\n\nzip error: Invalid command arguments (long option 'nosuch' not supported)\nstatus 16\n== --re z a.txt\n\nzip error: Invalid command arguments (long option 're' ambiguous)\nstatus 16\n== -FF z\n\tzip warning: fix options -F and -FF require --out:\n                     zip -F indamagedarchive --out outfixedarchive\n\nzip error: Invalid command arguments (fix options require --out)\nstatus 16\n== -u -d z a.txt\n\nzip error: Invalid command arguments (specify just one action)\nstatus 16\n== -t x z a.txt\n\nzip error: Invalid command arguments (invalid date entered for -t option - use mmddyyyy or yyyy-mm-dd)\nstatus 16\n== -U z a.txt\n\nzip error: Invalid command arguments (-U (--copy) requires -O (--out))\nstatus 16\n== -d no a.txt\n\tzip warning: no.zip not found or empty\n\nzip error: Nothing to do! (no.zip)\nstatus 12\n== /nosuch/z a.txt\nzip I/O error: No such file or directory\nzip error: Could not create output file (/nosuch/z.zip)\nstatus 15\n\tzip warning: missing end signature--probably not a zip file (did you\n\tzip warning: remember to use binary mode when you transferred it?)\n\tzip warning: (if you are trying to read a damaged archive try -F)\n\nzip error: Zip file structure invalid (t.zip)\nstatus 3\ntext\n"
+    },
+    {
+      "id": "joined-stdout-repair",
+      "kind": "contract",
+      "purpose": "Joined action options on stdout and a missing repair input, including quiet mode.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexec 2>&1\nfor opt in -foo -qu -g -d; do zip \"$opt\" </dev/null; echo $?; done\nzip -F x.zip --out y.zip; echo $?\nzip -qF x.zip --out y.zip; echo $?\n",
+      "stdout": "\nzip error: Invalid command arguments (can't use -d, -f, -u, -U, or -g on stdout\n)\n16\n\nzip error: Invalid command arguments (can't use -d, -f, -u, -U, or -g on stdout\n)\n16\n\nzip error: Invalid command arguments (can't use -d, -f, -u, -U, or -g on stdout\n)\n16\n\nzip error: Invalid command arguments (can't use -d, -f, -u, -U, or -g on stdout\n)\n16\nFix archive (-F) - assume mostly intact archive\n\tzip warning: No .zip file found\n        (If all you have are splits (.z01, .z02, ...) and no .zip, try -FF)\nzip I/O error: No such file or directory\nzip error: File not found or no read permission (x.zip)\n18\nzip I/O error: No such file or directory\nzip error: File not found or no read permission (x.zip)\n18\n"
+    },
+    {
+      "id": "salvage-split-order",
+      "kind": "contract",
+      "purpose": "Scan across a split boundary and preserve the order and contents of the recovered files.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexec 2>&1\nprintf '%070000d' 0 >b\necho hello >a\nzip -q0 -s 64k x b a\nzip -FF x.zip --out y.zip; echo $?\nzipinfo -1 y.zip\nunzip -p y.zip b | cmp - b && echo same\n",
+      "stdout": "Fix archive (-FF) - salvage what can\n Found end record (EOCDR) - says expect 2 splits\nScanning for entries...\n  Found spanning marker - expected as this is split (multi-disk) archive...\n copying: b  (70000 bytes)\n copying: a  (6 bytes)\nCentral Directory found...\nEOCDR found ( 2   4734)...\n0\nb\na\nsame\n"
+    },
+    {
+      "id": "joined-repair",
+      "kind": "contract",
+      "purpose": "Read joined short options and recover entries in their original order.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexec 2>&1\necho example >z\necho text >a\nzip -qX0 x1 z a\nzip -FF x1.zip --out y.zip; echo $?\nzipinfo -1 y.zip\ncmp x1.zip y.zip && echo same\nzip -vfoo </dev/null; echo $?\n",
+      "stdout": "Fix archive (-FF) - salvage what can\n Found end record (EOCDR) - says expect single disk archive\nScanning for entries...\n copying: z  (8 bytes)\n copying: a  (5 bytes)\nCentral Directory found...\nEOCDR found ( 1    169)...\n0\nz\na\nsame\n\nzip error: Invalid command arguments (can't use -d, -f, -u, -U, or -g on stdout\n)\n16\n"
+    },
+    {
+      "id": "preview-minus",
+      "kind": "contract",
+      "purpose": "Suppress names while keeping preview mode read-only and validate dot sizes.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexec 2>&1\necho data >f\nzip -qsf- z f; echo $?\nzip --show-files- z f; echo $?\nzip -su- z f; echo $?\n[[ ! -e z.zip ]] && echo unchanged\nzip -ds 1k z f; echo $?\n",
+      "stdout": "Total 1 entries (5 bytes)\n0\nTotal 1 entries (5 bytes)\n0\nTotal 1 entries (5 bytes)\n0\nunchanged\n\nzip error: Invalid command arguments (dot size must be at least 32 KB:  '1k')\n16\n"
     }
   ]
 }

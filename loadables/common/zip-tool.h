@@ -65,7 +65,10 @@ zt_words (int argc, char **argv, const char *letters, const struct zt_long *name
                 take (*w, NULL);
                 continue;
             }
-            if (!value && w != one && w[1]) value = w + 1 + (w[1] == '=');
+            if (!value && w != one && w[1]) {
+                if (strcmp (zw.program, "zipcloak")) zt_unknown ("short", w);
+                value = w + 1 + (w[1] == '=');
+            }
             if (!value && i + 1 < argc) value = argv[++i];
             if (!value && strcmp (zw.program, "zipcloak")) break;
             if (!value) zw_die (ZW_USAGE, 0, "option '%c' requires a value", *w);
@@ -73,6 +76,7 @@ zt_words (int argc, char **argv, const char *letters, const struct zt_long *name
             break;
         }
     }
+    if (archive && !strcmp (archive, "-")) zw_die (ZW_USAGE, 0, "zip file cannot be stdin");
     if (!archive) zw_die (ZW_USAGE, 0, "need to specify zip file");
     const char *slash = strrchr (archive, '/');
     return strchr (slash ? slash : archive, '.') ? archive : zw_text ("%s.zip", archive);
@@ -80,11 +84,15 @@ zt_words (int argc, char **argv, const char *letters, const struct zt_long *name
 
 /* Open the archive; one without entries is as bad as none. */
 static void
-zt_load (struct zw_archive *a, const char *path)
+zt_load (struct zw_archive *a, const char *path, int separate_output)
 {
     zw_load (a, path);
+    if (!a->there && separate_output) zw_die (ZW_OPEN, ENOENT, "%s", path);
+    if ((!a->there || a->file.n_parts) && strcmp (zw.program, "zipcloak")) {
+        fprintf (zw.errors, "\n%s error: Interrupted (aborting)\n", zw.program);
+        zw_leave (ZW_STOPPED);
+    }
     if (!a->n) zw_die (ZW_MISSING, 0, "%s", path);
-    if (a->file.n_parts) zw_die (ZW_USAGE, 0, "cannot change a split archive");
 }
 
 /* What stood in front of the archive stays there. */

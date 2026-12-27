@@ -38,6 +38,16 @@
       "timeout": 15,
       "script": "umask 022; export TZ=UTC0 LC_ALL=C.UTF-8; set +e; exec 2>err\necho 1 > a; echo 2 > b; zip -q0 z a b; printf 'x@y\\\\z\\t.\\r\\n\\033[1mq\\n\\n\\nend' | zip -qz z; printf 'o@n\\\\e\\001\\ntwo\\n' | zip -qc z a b; zipnote z | od -c; zipnote z > n; zipnote -w z < n; zipnote z | cmp - n && echo same\nprintf '@ a\\n\\n\\nt\\\\@x\\\\\\\\\\n@ b\\n@=c\\nu\\n' | zipnote -w z; echo \"status $?\"; zipnote z; printf '@ c\\n@ (comment above this line)\\n@ a\\n' | zipnote -w z; echo \"status $?\"; printf '@ a\\n@x\\n' | zipnote -w z; echo \"status $?\"; printf '@a\\n' | zipnote -w z; echo \"status $?\"\nhead -c 300 /dev/zero | tr '\\0' x | zip -qz z; zipnote z | tail -n 2 | wc -c; head -c 300 /dev/zero | tr '\\0' x | zip -qc z a b; zipnote z | wc -c\ncat err\n",
       "stdout": "0000000   @       a  \\n   o   \\   @   n   \\   \\   e  \\n   @       (   c\n0000020   o   m   m   e   n   t       a   b   o   v   e       t   h   i\n0000040   s       l   i   n   e   )  \\n   @       b  \\n   t   w   o  \\n\n0000060   @       (   c   o   m   m   e   n   t       a   b   o   v   e\n0000100       t   h   i   s       l   i   n   e   )  \\n   @       (   z\n0000120   i   p       f   i   l   e       c   o   m   m   e   n   t    \n0000140   b   e   l   o   w       t   h   i   s       l   i   n   e   )\n0000160  \\n   x   \\   @   y   \\   \\   z  \\t   .  \\n   [   1   m   q  \\n\n0000200  \\n  \\n   e   n   d  \\n\n0000206\nsame\nstatus 7\n@ a\no\\@n\\\\e\n@ (comment above this line)\n@ b\ntwo\n@ (comment above this line)\n@ (zip file comment below this line)\nx\\@y\\\\z\t.\n[1mq\n\n\nend\nstatus 7\nstatus 0\nstatus 7\n302\n705\nzipnote error: Invalid comment format (unexpected input)\nzipnote error: Invalid comment format (unknown entry name)\nzipnote error: Invalid comment format (unexpected input)\n"
+    },
+    {
+      "id": "options-and-missing",
+      "kind": "contract",
+      "purpose": "Reject unsupported option spellings and report a missing archive.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexec 2>&1\nzipnote --quiet missing.zip; echo $?\nzipnote -b. missing.zip; echo $?\nzipnote missing.zip; echo $?\n",
+      "stdout": "zipnote error: Invalid command arguments (unknown option)\n16\nzipnote error: Invalid command arguments (unknown option)\n16\n\nzipnote error: Interrupted (aborting)\n9\n"
     }
   ]
 }

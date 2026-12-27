@@ -29,6 +29,16 @@
       "timeout": 15,
       "script": "umask 022; export TZ=UTC0 LC_ALL=C.UTF-8; set +e; exec 2>err\nmkdir -p docs/deep; seq 300 > a.txt; echo one > docs/note.txt; echo two > docs/deep/two.c; : > empty; echo \"echo hi\" > run.sh; chmod 755 run.sh; ln -s a.txt link; touch -d \"2021-02-03 04:05:06\" a.txt empty run.sh docs/note.txt docs/deep/two.c docs/deep docs\nzip -q0 z a.txt run.sh; zipsplit -n 500 z; echo \"status $?\"; zipsplit -n 20 z; echo \"status $?\"; zipsplit z nosuch; echo \"status $?\"; zipsplit -n; echo \"status $?\"; ls\ncat err\n",
       "stdout": "zipsplit warning: Entry is larger than max split size of: 478\nzipsplit warning: use -n to set split size\nzipsplit error: Entry too big to split, read, or write (a.txt)\nstatus 6\nzipsplit error: Invalid command arguments (invalid size given. Use option -h for help.)\nstatus 16\nzipsplit error: Invalid command arguments (can only specify one zip file)\nstatus 16\nzipsplit error: Invalid command arguments (need to specify zip file)\nstatus 16\na.txt\ndocs\nempty\nerr\nlink\nrun.sh\nz.zip\n"
+    },
+    {
+      "id": "joined-and-pause",
+      "kind": "contract",
+      "purpose": "Read a separate size after joined flags, pause at EOF and report a missing archive.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexec 2>&1\necho data >a\nzip -q x a\nzipsplit -tn 200 x; echo $?\nzipsplit -tn200 x; echo $?\nzipsplit -p x </dev/null; echo $?\nzipsplit missing.zip; echo $?\n",
+      "stdout": "1 zip files would be made (100% efficiency)\n0\nzipsplit error: Invalid command arguments (Use option -h for help.)\n16\n1 zip files will be made (100% efficiency)\nInsert disk #1 of 1 and hit return: creating: x1.zip\nDone.\n0\n\nzipsplit error: Interrupted (aborting)\n9\n"
     }
   ]
 }

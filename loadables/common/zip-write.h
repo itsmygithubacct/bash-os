@@ -21,7 +21,7 @@
 
 /* The exit statuses, as zip(1) has them. */
 enum {
-    ZW_FORMAT = 3, ZW_TOO_BIG = 6, ZW_NOTE = 7, ZW_TEST = 8, ZW_STOPPED = 9, ZW_TEMP = 10, ZW_READ = 11, ZW_NOTHING = 12,
+    ZW_EOF = 2, ZW_FORMAT = 3, ZW_TOO_BIG = 6, ZW_NOTE = 7, ZW_TEST = 8, ZW_STOPPED = 9, ZW_TEMP = 10, ZW_READ = 11, ZW_NOTHING = 12,
     ZW_MISSING = 13, ZW_WRITE = 14, ZW_CREATE = 15, ZW_USAGE = 16, ZW_OPEN = 18
 };
 
@@ -110,6 +110,7 @@ static const char *
 zw_reason (int rc)
 {
     switch (rc) {
+        case ZW_EOF: return "Unexpected end of zip file";
         case ZW_FORMAT: return "Zip file structure invalid";
         case ZW_TOO_BIG: return "Entry too big to split, read, or write";
         case ZW_NOTE: return "Invalid comment format";

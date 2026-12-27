@@ -29,6 +29,16 @@
       "timeout": 15,
       "script": "umask 022; export TZ=UTC0 LC_ALL=C.UTF-8; set +e; exec 2>err\nmkdir -p docs/deep; seq 300 > a.txt; echo one > docs/note.txt; echo two > docs/deep/two.c; : > empty; echo \"echo hi\" > run.sh; chmod 755 run.sh; ln -s a.txt link; touch -d \"2021-02-03 04:05:06\" a.txt empty run.sh docs/note.txt docs/deep/two.c docs/deep docs\nzipcloak nosuch; echo \"status $?\"; zipcloak -x z; echo \"status $?\"; zipcloak z z; echo \"status $?\"\ncat err\n",
       "stdout": "zipcloak error: Missing or empty zip file (nosuch.zip)\nstatus 13\nzipcloak error: Invalid command arguments (short option 'x' not supported)\nstatus 16\nzipcloak error: Invalid command arguments (can only specify one zip file)\nstatus 16\n"
+    },
+    {
+      "id": "quiet-and-missing",
+      "kind": "contract",
+      "purpose": "Reject unsupported quiet options before opening an archive.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexec 2>&1\nzipcloak -qd missing.zip; echo $?\nzipcloak --quiet missing.zip; echo $?\nzipcloak -d missing.zip; echo $?\n",
+      "stdout": "zipcloak error: Invalid command arguments (short option 'q' not supported)\n16\nzipcloak error: Invalid command arguments (long option 'quiet' not supported)\n16\nzipcloak error: Missing or empty zip file (missing.zip)\n13\n"
     }
   ]
 }
