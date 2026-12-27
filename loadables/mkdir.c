@@ -34,8 +34,8 @@
 enum { MKD_OPT_CONTEXT = BOS_OPT_FIRST };
 
 static const struct bos_longopt mkd_longopts[] = {
-    { "mode", BOS_REQ_ARG, 'm' },
     { "context", BOS_OPT_ARG, MKD_OPT_CONTEXT },
+    { "mode", BOS_REQ_ARG, 'm' },
     { "parents", BOS_NO_ARG, 'p' },
     { "verbose", BOS_NO_ARG, 'v' },
     { "help", BOS_NO_ARG, BOS_OPT_HELP },

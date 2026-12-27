@@ -649,9 +649,9 @@ static const struct bos_longopt ss_longopts[] = {
   { "contexts", BOS_NO_ARG, 'z' }, { "net", BOS_REQ_ARG, 'N' },
   { "tipcinfo", BOS_NO_ARG, SSX_TIPCINFO }, { "tos", BOS_NO_ARG, SSX_TOS },
   { "cgroup", BOS_NO_ARG, SSX_CGROUP }, { "kill", BOS_NO_ARG, 'K' },
-  { "no-header", BOS_NO_ARG, 'H' }, { "xdp", BOS_NO_ARG, SSX_XDP }, { "mptcp", BOS_NO_ARG, 'M' },
-  { "oneline", BOS_NO_ARG, 'O' }, { "inet-sockopt", BOS_NO_ARG, SSX_SOCKOPT },
-  { "no-queues", BOS_NO_ARG, 'Q' }, { "bpf-maps", BOS_NO_ARG, SSX_MAPS },
+  { "no-header", BOS_NO_ARG, 'H' }, { "no-queues", BOS_NO_ARG, 'Q' }, { "xdp", BOS_NO_ARG, SSX_XDP },
+  { "mptcp", BOS_NO_ARG, 'M' }, { "oneline", BOS_NO_ARG, 'O' },
+  { "inet-sockopt", BOS_NO_ARG, SSX_SOCKOPT }, { "bpf-maps", BOS_NO_ARG, SSX_MAPS },
   { "bpf-map-id", BOS_REQ_ARG, SSX_MAP }, { NULL, 0, 0 } };
 
 static WORD_LIST *ss_words;

@@ -33,11 +33,11 @@ extern char *dist_version;
 enum { RC_FAIL = 125 };
 
 static const struct bos_longopt rc_longopts[] = {
-    { "compute", BOS_NO_ARG, 'c' },
+    { "role", BOS_REQ_ARG, 'r' },
     { "type", BOS_REQ_ARG, 't' },
     { "user", BOS_REQ_ARG, 'u' },
-    { "role", BOS_REQ_ARG, 'r' },
     { "range", BOS_REQ_ARG, 'l' },
+    { "compute", BOS_NO_ARG, 'c' },
     { "help", BOS_NO_ARG, BOS_OPT_HELP },
     { "version", BOS_NO_ARG, BOS_OPT_VERSION },
     { NULL, 0, 0 }

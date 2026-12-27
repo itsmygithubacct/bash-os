@@ -797,19 +797,19 @@ dmesg_builtin (WORD_LIST *list)
         { "buffer-size", BOS_REQ_ARG, 's' }, { "clear", BOS_NO_ARG, 'C' },
         { "color", BOS_OPT_ARG, 'L' }, { "console-level", BOS_REQ_ARG, 'n' },
         { "console-off", BOS_NO_ARG, 'D' }, { "console-on", BOS_NO_ARG, 'E' },
-        { "decode", BOS_NO_ARG, 'x' }, { "facility", BOS_REQ_ARG, 'f' },
-        { "file", BOS_REQ_ARG, 'F' }, { "follow", BOS_NO_ARG, 'w' },
-        { "follow-new", BOS_NO_ARG, 'W' }, { "force-prefix", BOS_NO_ARG, 'p' },
-        { "help", BOS_NO_ARG, 'h' }, { "human", BOS_NO_ARG, 'H' },
-        { "json", BOS_NO_ARG, 'J' }, { "kernel", BOS_NO_ARG, 'k' },
-        { "kmsg-file", BOS_REQ_ARG, 'K' }, { "level", BOS_REQ_ARG, 'l' },
-        { "noescape", BOS_NO_ARG, O_NOESCAPE }, { "nopager", BOS_NO_ARG, 'P' },
-        { "notime", BOS_NO_ARG, 't' }, { "raw", BOS_NO_ARG, 'r' },
+        { "decode", BOS_NO_ARG, 'x' }, { "file", BOS_REQ_ARG, 'F' },
+        { "facility", BOS_REQ_ARG, 'f' }, { "follow", BOS_NO_ARG, 'w' },
+        { "follow-new", BOS_NO_ARG, 'W' }, { "human", BOS_NO_ARG, 'H' },
+        { "help", BOS_NO_ARG, 'h' }, { "json", BOS_NO_ARG, 'J' },
+        { "kernel", BOS_NO_ARG, 'k' }, { "kmsg-file", BOS_REQ_ARG, 'K' },
+        { "level", BOS_REQ_ARG, 'l' }, { "since", BOS_REQ_ARG, O_SINCE },
+        { "syslog", BOS_NO_ARG, 'S' }, { "raw", BOS_NO_ARG, 'r' },
         { "read-clear", BOS_NO_ARG, 'c' }, { "reltime", BOS_NO_ARG, 'e' },
         { "show-delta", BOS_NO_ARG, 'd' }, { "ctime", BOS_NO_ARG, 'T' },
-        { "since", BOS_REQ_ARG, O_SINCE }, { "syslog", BOS_NO_ARG, 'S' },
-        { "time-format", BOS_REQ_ARG, O_FORMAT }, { "until", BOS_REQ_ARG, O_UNTIL },
-        { "userspace", BOS_NO_ARG, 'u' }, { "version", BOS_NO_ARG, 'V' }, { NULL, 0, 0 }
+        { "noescape", BOS_NO_ARG, O_NOESCAPE }, { "notime", BOS_NO_ARG, 't' },
+        { "nopager", BOS_NO_ARG, 'P' }, { "until", BOS_REQ_ARG, O_UNTIL },
+        { "userspace", BOS_NO_ARG, 'u' }, { "version", BOS_NO_ARG, 'V' },
+        { "time-format", BOS_REQ_ARG, O_FORMAT }, { "force-prefix", BOS_NO_ARG, 'p' }, { NULL, 0, 0 }
     };
     /* Options that exclude each other: a letter of one side with one of the
        other, or any two where there is one side only. */

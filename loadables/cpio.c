@@ -1551,24 +1551,24 @@ enum { CPIO_OPT_BLOCK = 256, CPIO_OPT_LOCAL, CPIO_OPT_QUIET, CPIO_OPT_RSH, CPIO_
 
 static const char cpio_letters[] = "0AaBbC:cD:dE:F:fH:I:iLlM:mnO:oprR:SstuvVW:";
 static const struct bos_longopt cpio_longs[] = {
-    { "extract", BOS_NO_ARG, 'i' }, { "create", BOS_NO_ARG, 'o' }, { "pass-through", BOS_NO_ARG, 'p' }, { "list", BOS_NO_ARG, 't' },
-    { "block-size", BOS_REQ_ARG, CPIO_OPT_BLOCK }, { "io-size", BOS_REQ_ARG, 'C' }, { "directory", BOS_REQ_ARG, 'D' },
-    { "force-local", BOS_NO_ARG, CPIO_OPT_LOCAL }, { "format", BOS_REQ_ARG, 'H' }, { "quiet", BOS_NO_ARG, CPIO_OPT_QUIET },
-    { "owner", BOS_REQ_ARG, 'R' }, { "verbose", BOS_NO_ARG, 'v' }, { "dot", BOS_NO_ARG, 'V' }, { "warning", BOS_REQ_ARG, 'W' },
+    { "create", BOS_NO_ARG, 'o' }, { "extract", BOS_NO_ARG, 'i' }, { "pass-through", BOS_NO_ARG, 'p' }, { "list", BOS_NO_ARG, 't' },
+    { "directory", BOS_REQ_ARG, 'D' }, { "force-local", BOS_NO_ARG, CPIO_OPT_LOCAL }, { "format", BOS_REQ_ARG, 'H' },
+    { "block-size", BOS_REQ_ARG, CPIO_OPT_BLOCK }, { "dot", BOS_NO_ARG, 'V' }, { "io-size", BOS_REQ_ARG, 'C' },
+    { "quiet", BOS_NO_ARG, CPIO_OPT_QUIET }, { "verbose", BOS_NO_ARG, 'v' }, { "warning", BOS_REQ_ARG, 'W' }, { "owner", BOS_REQ_ARG, 'R' },
     { "file", BOS_REQ_ARG, 'F' }, { "message", BOS_REQ_ARG, 'M' }, { "rsh-command", BOS_REQ_ARG, CPIO_OPT_RSH },
-    { "swap", BOS_NO_ARG, 'b' }, { "nonmatching", BOS_NO_ARG, 'f' }, { "numeric-uid-gid", BOS_NO_ARG, 'n' }, { "rename", BOS_NO_ARG, 'r' },
-    { "rename-batch-file", BOS_REQ_ARG, CPIO_OPT_BATCH },
-    { "swap-bytes", BOS_NO_ARG, 's' }, { "swap-halfwords", BOS_NO_ARG, 'S' }, { "to-stdout", BOS_NO_ARG, CPIO_OPT_STDOUT },
-    { "pattern-file", BOS_REQ_ARG, 'E' }, { "only-verify-crc", BOS_NO_ARG, CPIO_OPT_CRC }, { "append", BOS_NO_ARG, 'A' },
-    { "device-independent", BOS_NO_ARG, CPIO_OPT_REPRODUCIBLE },
+    { "nonmatching", BOS_NO_ARG, 'f' }, { "numeric-uid-gid", BOS_NO_ARG, 'n' }, { "pattern-file", BOS_REQ_ARG, 'E' }, { "only-verify-crc", BOS_NO_ARG, CPIO_OPT_CRC },
+    { "rename", BOS_NO_ARG, 'r' },
+    { "rename-batch-file", BOS_REQ_ARG, CPIO_OPT_BATCH }, { "swap", BOS_NO_ARG, 'b' }, { "swap-bytes", BOS_NO_ARG, 's' },
+    { "swap-halfwords", BOS_NO_ARG, 'S' }, { "to-stdout", BOS_NO_ARG, CPIO_OPT_STDOUT }, { "append", BOS_NO_ARG, 'A' },
+    { "renumber-inodes", BOS_NO_ARG, CPIO_OPT_RENUMBER },
     { "ignore-devno", BOS_NO_ARG, CPIO_OPT_DEVNO }, { "ignore-dirnlink", BOS_NO_ARG, CPIO_OPT_DIRNLINK },
-    { "renumber-inodes", BOS_NO_ARG, CPIO_OPT_RENUMBER }, { "reproducible", BOS_NO_ARG, CPIO_OPT_REPRODUCIBLE },
+    { "device-independent", BOS_NO_ARG, CPIO_OPT_REPRODUCIBLE }, { "reproducible", BOS_NO_ARG, CPIO_OPT_REPRODUCIBLE },
     { "link", BOS_NO_ARG, 'l' },
     { "absolute-filenames", BOS_NO_ARG, CPIO_OPT_ABSOLUTE }, { "no-absolute-filenames", BOS_NO_ARG, CPIO_OPT_RELATIVE },
-    { "null", BOS_NO_ARG, '0' }, { "reset-access-time", BOS_NO_ARG, 'a' }, { "dereference", BOS_NO_ARG, 'L' },
-    { "make-directories", BOS_NO_ARG, 'd' }, { "preserve-modification-time", BOS_NO_ARG, 'm' },
-    { "no-preserve-owner", BOS_NO_ARG, CPIO_OPT_NO_OWNER }, { "sparse", BOS_NO_ARG, CPIO_OPT_SPARSE },
-    { "unconditional", BOS_NO_ARG, 'u' }, { "help", BOS_NO_ARG, CPIO_OPT_HELP }, { "usage", BOS_NO_ARG, CPIO_OPT_USAGE },
+    { "null", BOS_NO_ARG, '0' }, { "dereference", BOS_NO_ARG, 'L' }, { "reset-access-time", BOS_NO_ARG, 'a' },
+    { "preserve-modification-time", BOS_NO_ARG, 'm' }, { "make-directories", BOS_NO_ARG, 'd' },
+    { "no-preserve-owner", BOS_NO_ARG, CPIO_OPT_NO_OWNER }, { "unconditional", BOS_NO_ARG, 'u' },
+    { "sparse", BOS_NO_ARG, CPIO_OPT_SPARSE }, { "help", BOS_NO_ARG, CPIO_OPT_HELP }, { "usage", BOS_NO_ARG, CPIO_OPT_USAGE },
     { "version", BOS_NO_ARG, CPIO_OPT_VERSION }, { NULL, 0, 0 } };
 
 static const char cpio_help[] =

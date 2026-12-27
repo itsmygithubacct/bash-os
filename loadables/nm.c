@@ -357,14 +357,14 @@ nm_builtin (WORD_LIST *list)
         { "extern-only", BOS_NO_ARG, 'g' }, { "format", BOS_REQ_ARG, 'f' }, { "help", BOS_NO_ARG, 'h' },
         { "ifunc-chars", BOS_REQ_ARG, NM_SKIP }, { "just-symbols", BOS_NO_ARG, 'j' }, { "line-numbers", BOS_NO_ARG, 'l' },
         { "no-cplus", BOS_NO_ARG, NM_OFF }, { "no-demangle", BOS_NO_ARG, NM_OFF }, { "no-recurse-limit", BOS_NO_ARG, NM_UNLIMIT },
-        { "no-recursion-limit", BOS_NO_ARG, NM_UNLIMIT }, { "no-sort", BOS_NO_ARG, 'p' }, { "no-weak", BOS_NO_ARG, 'W' },
-        { "numeric-sort", BOS_NO_ARG, 'n' }, { "plugin", BOS_REQ_ARG, NM_SKIP }, { "portability", BOS_NO_ARG, 'P' },
-        { "print-armap", BOS_NO_ARG, 's' }, { "print-file-name", BOS_NO_ARG, 'A' }, { "print-size", BOS_NO_ARG, 'S' },
-        { "quiet", BOS_NO_ARG, NM_QUIET }, { "radix", BOS_REQ_ARG, 't' }, { "recurse-limit", BOS_NO_ARG, NM_LIMIT },
-        { "recursion-limit", BOS_NO_ARG, NM_LIMIT }, { "reverse-sort", BOS_NO_ARG, 'r' }, { "size-sort", BOS_NO_ARG, NM_BY_SIZE },
-        { "special-syms", BOS_NO_ARG, NM_SPECIAL }, { "synthetic", BOS_NO_ARG, NM_SKIP }, { "target", BOS_REQ_ARG, NM_SKIP },
-        { "defined-only", BOS_NO_ARG, 'U' }, { "undefined-only", BOS_NO_ARG, 'u' }, { "unicode", BOS_REQ_ARG, NM_SKIP },
-        { "version", BOS_NO_ARG, 'V' }, { "with-symbol-versions", BOS_NO_ARG, NM_WITH },
+        { "no-recursion-limit", BOS_NO_ARG, NM_UNLIMIT }, { "no-sort", BOS_NO_ARG, 'p' }, { "numeric-sort", BOS_NO_ARG, 'n' },
+        { "plugin", BOS_REQ_ARG, NM_SKIP }, { "portability", BOS_NO_ARG, 'P' }, { "print-armap", BOS_NO_ARG, 's' },
+        { "print-file-name", BOS_NO_ARG, 'A' }, { "print-size", BOS_NO_ARG, 'S' }, { "quiet", BOS_NO_ARG, NM_QUIET },
+        { "radix", BOS_REQ_ARG, 't' }, { "recurse-limit", BOS_NO_ARG, NM_LIMIT }, { "recursion-limit", BOS_NO_ARG, NM_LIMIT },
+        { "reverse-sort", BOS_NO_ARG, 'r' }, { "size-sort", BOS_NO_ARG, NM_BY_SIZE }, { "special-syms", BOS_NO_ARG, NM_SPECIAL },
+        { "synthetic", BOS_NO_ARG, NM_SKIP }, { "target", BOS_REQ_ARG, NM_SKIP }, { "defined-only", BOS_NO_ARG, 'U' },
+        { "undefined-only", BOS_NO_ARG, 'u' }, { "unicode", BOS_REQ_ARG, NM_SKIP }, { "version", BOS_NO_ARG, 'V' },
+        { "no-weak", BOS_NO_ARG, 'W' }, { "with-symbol-versions", BOS_NO_ARG, NM_WITH },
         { "without-symbol-versions", BOS_NO_ARG, NM_WITHOUT }, { NULL, 0, 0 } };
     bos_getopt g;
     int c, status = -1;

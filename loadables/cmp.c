@@ -177,10 +177,10 @@ cmp_builtin (WORD_LIST *list)
     uint64_t skip[2] = { 0, 0 };
     uint64_t limit = UINT64_MAX;
     static const struct bos_longopt longopts[] = {
-        { "print-bytes", BOS_NO_ARG, 'b' }, { "ignore-initial", BOS_REQ_ARG, 'i' },
+        { "print-bytes", BOS_NO_ARG, 'b' }, { "print-chars", BOS_NO_ARG, 'b' }, { "ignore-initial", BOS_REQ_ARG, 'i' },
         { "verbose", BOS_NO_ARG, 'l' }, { "bytes", BOS_REQ_ARG, 'n' },
-        { "quiet", BOS_NO_ARG, 's' }, { "silent", BOS_NO_ARG, 's' },
-        { "help", BOS_NO_ARG, BOS_OPT_HELP }, { "version", BOS_NO_ARG, 'v' },
+        { "silent", BOS_NO_ARG, 's' }, { "quiet", BOS_NO_ARG, 's' },
+        { "version", BOS_NO_ARG, 'v' }, { "help", BOS_NO_ARG, BOS_OPT_HELP },
         { NULL, 0, 0 }
     };
     bos_getopt g;

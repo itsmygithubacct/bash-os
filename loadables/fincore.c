@@ -221,10 +221,10 @@ int
 fincore_builtin (WORD_LIST *list)
 {
     static const struct bos_longopt longopts[] = {
-        { "bytes", BOS_NO_ARG, 'b' }, { "help", BOS_NO_ARG, 'h' }, { "json", BOS_NO_ARG, 'J' },
-        { "noheadings", BOS_NO_ARG, 'n' }, { "output", BOS_REQ_ARG, 'o' },
-        { "output-all", BOS_NO_ARG, BOS_OPT_FIRST },
-        { "raw", BOS_NO_ARG, 'r' }, { "version", BOS_NO_ARG, 'V' }, { NULL, 0, 0 } };
+        { "bytes", BOS_NO_ARG, 'b' }, { "noheadings", BOS_NO_ARG, 'n' }, { "output", BOS_REQ_ARG, 'o' },
+        { "output-all", BOS_NO_ARG, BOS_OPT_FIRST }, { "version", BOS_NO_ARG, 'V' },
+        { "help", BOS_NO_ARG, 'h' },
+        { "json", BOS_NO_ARG, 'J' }, { "raw", BOS_NO_ARG, 'r' }, { NULL, 0, 0 } };
     struct fincore_view v = { .cols = { 4, { 0, 1, 2, 3 } }, .headings = 1 };
     int c, rc = EXECUTION_FAILURE;
     bos_getopt g;

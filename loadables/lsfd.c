@@ -1786,8 +1786,8 @@ lf_main (int argc, char **argv)
         { "help", BOS_NO_ARG, 'h' }, { "json", BOS_NO_ARG, 'J' }, { "raw", BOS_NO_ARG, 'r' }, { "threads", BOS_NO_ARG, 'l' },
         { "notruncate", BOS_NO_ARG, 'u' }, { "pid", BOS_REQ_ARG, 'p' }, { "inet", BOS_OPT_ARG, 'i' },
         { "filter", BOS_REQ_ARG, 'Q' }, { "debug-filter", BOS_NO_ARG, DEBUG_FILTER }, { "summary", BOS_OPT_ARG, SUMMARY },
-        { "counter", BOS_REQ_ARG, 'C' }, { "dump-counters", BOS_NO_ARG, DUMP }, { "hyperlink", BOS_OPT_ARG, HYPERLINK },
-        { "list-columns", BOS_NO_ARG, 'H' }, { NULL, 0, 0 }
+        { "counter", BOS_REQ_ARG, 'C' }, { "dump-counters", BOS_NO_ARG, DUMP }, { "list-columns", BOS_NO_ARG, 'H' },
+        { "hyperlink", BOS_OPT_ARG, HYPERLINK }, { NULL, 0, 0 }
     };
     struct tt t = { .title = "lsfd" };
     struct bos_columns cols = { 0 };

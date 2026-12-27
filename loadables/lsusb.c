@@ -664,8 +664,8 @@ static void
 usb_main (int argc, char **argv)
 {
     static const struct bos_longopt opts[] = {
-        { "version", 0, 'V' }, { "verbose", 0, 'v' }, { "tree", 0, 't' },
-        { "help", 0, 'h' }, { NULL, 0, 0 }
+        { "version", 0, 'V' }, { "verbose", 0, 'v' }, { "help", 0, 'h' },
+        { "tree", 0, 't' }, { NULL, 0, 0 }
     };
     bos_getopt g;
     int c, bad = 0, help = 0, topology = 0;

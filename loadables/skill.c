@@ -290,11 +290,11 @@ sk_run (int argc, char **argv)
 {
     static const struct bos_longopt longs[] = {
         { "command", BOS_REQ_ARG, 'c' }, { "debug", BOS_NO_ARG, 'd' }, { "fast", BOS_NO_ARG, 'f' },
-        { "help", BOS_NO_ARG, 'h' }, { "interactive", BOS_NO_ARG, 'i' },
-        { "list", BOS_NO_ARG, 'l' }, { "no-action", BOS_NO_ARG, 'n' }, { "pid", BOS_REQ_ARG, 'p' },
-        { "table", BOS_NO_ARG, 'L' }, { "tty", BOS_REQ_ARG, 't' }, { "user", BOS_REQ_ARG, 'u' },
-        { "ns", BOS_REQ_ARG, SK_OPT_NS }, { "nslist", BOS_REQ_ARG, SK_OPT_NSLIST },
-        { "verbose", BOS_NO_ARG, 'v' }, { "warnings", BOS_NO_ARG, 'w' },
+        { "interactive", BOS_NO_ARG, 'i' }, { "list", BOS_NO_ARG, 'l' },
+        { "no-action", BOS_NO_ARG, 'n' }, { "pid", BOS_REQ_ARG, 'p' }, { "table", BOS_NO_ARG, 'L' },
+        { "tty", BOS_REQ_ARG, 't' }, { "user", BOS_REQ_ARG, 'u' }, { "ns", BOS_REQ_ARG, SK_OPT_NS },
+        { "nslist", BOS_REQ_ARG, SK_OPT_NSLIST }, { "verbose", BOS_NO_ARG, 'v' },
+        { "warnings", BOS_NO_ARG, 'w' }, { "help", BOS_NO_ARG, 'h' },
         { "version", BOS_NO_ARG, 'V' }, { NULL, 0, 0 }
     };
     bos_getopt g;

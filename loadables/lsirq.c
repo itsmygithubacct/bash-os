@@ -168,10 +168,10 @@ static void
 li_main (int argc, char **argv)
 {
     static const struct bos_longopt longs[] = {
-        { "json", BOS_NO_ARG, 'J' }, { "pairs", BOS_NO_ARG, 'P' }, { "noheadings", BOS_NO_ARG, 'n' },
-        { "output", BOS_REQ_ARG, 'o' }, { "threshold", BOS_REQ_ARG, 't' }, { "cpu-list", BOS_REQ_ARG, 'C' },
-        { "sort", BOS_REQ_ARG, 's' }, { "softirq", BOS_NO_ARG, 'S' }, { "version", BOS_NO_ARG, 'V' },
-        { "help", BOS_NO_ARG, 'h' }, { NULL, 0, 0 }
+        { "sort", BOS_REQ_ARG, 's' }, { "noheadings", BOS_NO_ARG, 'n' }, { "output", BOS_REQ_ARG, 'o' },
+        { "threshold", BOS_REQ_ARG, 't' }, { "cpu-list", BOS_REQ_ARG, 'C' }, { "softirq", BOS_NO_ARG, 'S' },
+        { "json", BOS_NO_ARG, 'J' }, { "pairs", BOS_NO_ARG, 'P' }, { "help", BOS_NO_ARG, 'h' },
+        { "version", BOS_NO_ARG, 'V' }, { NULL, 0, 0 }
     };
     struct bos_columns cols;
     struct tt t = { .title = "interrupts" };

@@ -47,11 +47,11 @@ enum
 static const struct bos_longopt chm_longopts[] = {
     { "changes", BOS_NO_ARG, 'c' },
     { "dereference", BOS_NO_ARG, CHM_OPT_DEREF },
+    { "recursive", BOS_NO_ARG, 'R' },
     { "no-dereference", BOS_NO_ARG, 'h' },
     { "no-preserve-root", BOS_NO_ARG, CHM_OPT_NO_PRESERVE },
     { "preserve-root", BOS_NO_ARG, CHM_OPT_PRESERVE },
     { "quiet", BOS_NO_ARG, 'f' },
-    { "recursive", BOS_NO_ARG, 'R' },
     { "reference", BOS_REQ_ARG, CHM_OPT_REFERENCE },
     { "silent", BOS_NO_ARG, 'f' },
     { "verbose", BOS_NO_ARG, 'v' },

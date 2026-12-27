@@ -1733,19 +1733,19 @@ lb_drop_doubles (void)
 
 static const struct bos_longopt lb_options[] = {
     { "all", BOS_NO_ARG, 'a' }, { "bytes", BOS_NO_ARG, 'b' }, { "nodeps", BOS_NO_ARG, 'd' },
-    { "discard", BOS_NO_ARG, 'D' }, { "dedup", BOS_REQ_ARG, 'E' }, { "zoned", BOS_NO_ARG, 'z' },
-    { "help", BOS_NO_ARG, 'h' }, { "json", BOS_NO_ARG, 'J' }, { "output", BOS_REQ_ARG, 'o' },
-    { "output-all", BOS_NO_ARG, 'O' }, { "filter", BOS_REQ_ARG, 'Q' }, { "merge", BOS_NO_ARG, 'M' },
-    { "perms", BOS_NO_ARG, 'm' }, { "noempty", BOS_NO_ARG, 'A' }, { "noheadings", BOS_NO_ARG, 'n' }, { "list", BOS_NO_ARG, 'l' },
-    { "ascii", BOS_NO_ARG, 'i' }, { "raw", BOS_NO_ARG, 'r' }, { "inverse", BOS_NO_ARG, 's' },
-    { "fs", BOS_NO_ARG, 'f' }, { "exclude", BOS_REQ_ARG, 'e' }, { "include", BOS_REQ_ARG, 'I' },
-    { "topology", BOS_NO_ARG, 't' }, { "paths", BOS_NO_ARG, 'p' }, { "pairs", BOS_NO_ARG, 'P' },
-    { "scsi", BOS_NO_ARG, 'S' }, { "nvme", BOS_NO_ARG, 'N' }, { "virtio", BOS_NO_ARG, 'v' },
-    { "sort", BOS_REQ_ARG, 'x' }, { "shell", BOS_NO_ARG, 'y' }, { "tree", BOS_OPT_ARG, 'T' },
-    { "version", BOS_NO_ARG, 'V' }, { "width", BOS_REQ_ARG, 'w' }, { "list-columns", BOS_NO_ARG, 'H' },
-    { "sysroot", BOS_REQ_ARG, BOS_OPT_FIRST },
-    { "highlight", BOS_REQ_ARG, BOS_OPT_FIRST + 1 }, { "ct", BOS_REQ_ARG, BOS_OPT_FIRST + 2 },
-    { "ct-filter", BOS_REQ_ARG, BOS_OPT_FIRST + 3 }, { "properties-by", BOS_REQ_ARG, BOS_OPT_FIRST + 4 },
+    { "noempty", BOS_NO_ARG, 'A' }, { "discard", BOS_NO_ARG, 'D' }, { "dedup", BOS_REQ_ARG, 'E' },
+    { "zoned", BOS_NO_ARG, 'z' }, { "help", BOS_NO_ARG, 'h' }, { "json", BOS_NO_ARG, 'J' },
+    { "output", BOS_REQ_ARG, 'o' }, { "output-all", BOS_NO_ARG, 'O' }, { "filter", BOS_REQ_ARG, 'Q' },
+    { "highlight", BOS_REQ_ARG, BOS_OPT_FIRST + 1 }, { "merge", BOS_NO_ARG, 'M' }, { "perms", BOS_NO_ARG, 'm' }, { "noheadings", BOS_NO_ARG, 'n' },
+    { "list", BOS_NO_ARG, 'l' }, { "ascii", BOS_NO_ARG, 'i' }, { "raw", BOS_NO_ARG, 'r' },
+    { "inverse", BOS_NO_ARG, 's' }, { "fs", BOS_NO_ARG, 'f' }, { "exclude", BOS_REQ_ARG, 'e' },
+    { "include", BOS_REQ_ARG, 'I' }, { "topology", BOS_NO_ARG, 't' }, { "paths", BOS_NO_ARG, 'p' },
+    { "pairs", BOS_NO_ARG, 'P' }, { "scsi", BOS_NO_ARG, 'S' }, { "nvme", BOS_NO_ARG, 'N' },
+    { "virtio", BOS_NO_ARG, 'v' }, { "sort", BOS_REQ_ARG, 'x' }, { "sysroot", BOS_REQ_ARG, BOS_OPT_FIRST },
+    { "shell", BOS_NO_ARG, 'y' }, { "tree", BOS_OPT_ARG, 'T' }, { "version", BOS_NO_ARG, 'V' },
+    { "width", BOS_REQ_ARG, 'w' },
+    { "ct-filter", BOS_REQ_ARG, BOS_OPT_FIRST + 3 }, { "ct", BOS_REQ_ARG, BOS_OPT_FIRST + 2 },
+    { "properties-by", BOS_REQ_ARG, BOS_OPT_FIRST + 4 }, { "list-columns", BOS_NO_ARG, 'H' },
     { NULL, 0, 0 }
 };
 

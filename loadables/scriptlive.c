@@ -426,10 +426,10 @@ static void
 sl_main (int argc, char **argv)
 {
     static const struct bos_longopt longs[] = {
-        { "command", BOS_REQ_ARG, 'c' }, { "divisor", BOS_REQ_ARG, 'd' }, { "echo", BOS_REQ_ARG, 'E' },
-        { "help", BOS_NO_ARG, 'h' }, { "log-in", BOS_REQ_ARG, 'I' }, { "log-io", BOS_REQ_ARG, 'B' },
-        { "log-timing", BOS_REQ_ARG, 'T' }, { "maxdelay", BOS_REQ_ARG, 'm' }, { "timing", BOS_REQ_ARG, 't' },
-        { "version", BOS_NO_ARG, 'V' }, { NULL, 0, 0 }
+        { "command", BOS_REQ_ARG, 'c' }, { "echo", BOS_REQ_ARG, 'E' }, { "timing", BOS_REQ_ARG, 't' },
+        { "log-timing", BOS_REQ_ARG, 'T' }, { "log-in", BOS_REQ_ARG, 'I' }, { "log-io", BOS_REQ_ARG, 'B' },
+        { "divisor", BOS_REQ_ARG, 'd' }, { "maxdelay", BOS_REQ_ARG, 'm' }, { "version", BOS_NO_ARG, 'V' },
+        { "help", BOS_NO_ARG, 'h' }, { NULL, 0, 0 }
     };
     int option, used = 0, divided = 0, one = 0;
     bos_getopt g;

@@ -71,10 +71,10 @@ static void
 pz_main (int argc, char **unused)
 {
     static const struct bos_longopt longs[] = {
-        { "get", BOS_NO_ARG, 'g' }, { "set", BOS_REQ_ARG, 's' }, { "file", BOS_REQ_ARG, 'f' },
-        { "fd", BOS_REQ_ARG, 'n' }, { "stdin", BOS_NO_ARG, 'i' }, { "stdout", BOS_NO_ARG, 'o' },
-        { "stderr", BOS_NO_ARG, 'e' }, { "check", BOS_NO_ARG, 'c' }, { "quiet", BOS_NO_ARG, 'q' },
-        { "verbose", BOS_NO_ARG, 'v' }, { "version", BOS_NO_ARG, 'V' }, { "help", BOS_NO_ARG, 'h' }, { NULL, 0, 0 }
+        { "check", BOS_NO_ARG, 'c' }, { "fd", BOS_REQ_ARG, 'n' }, { "file", BOS_REQ_ARG, 'f' },
+        { "get", BOS_NO_ARG, 'g' }, { "help", BOS_NO_ARG, 'h' }, { "quiet", BOS_NO_ARG, 'q' },
+        { "set", BOS_REQ_ARG, 's' }, { "stdin", BOS_NO_ARG, 'i' }, { "stdout", BOS_NO_ARG, 'o' },
+        { "stderr", BOS_NO_ARG, 'e' }, { "verbose", BOS_NO_ARG, 'v' }, { "version", BOS_NO_ARG, 'V' }, { NULL, 0, 0 }
     };
     static const char shorts[] = "cef:ghin:oqs:vV";
     struct { int fd; const char *file; } *at = xmalloc ((size_t) (argc * 64 + 1) * sizeof *at);

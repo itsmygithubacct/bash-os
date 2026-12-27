@@ -227,9 +227,9 @@ static void
 ln_main (int argc, char **argv)
 {
     static const struct bos_longopt longs[] = {
-        { "count", BOS_REQ_ARG, 'c' }, { "dump", BOS_NO_ARG, 'd' }, { "json", BOS_NO_ARG, 'j' },
-        { "file", BOS_REQ_ARG, 'f' }, { "help", BOS_NO_ARG, 'h' }, { "interval", BOS_REQ_ARG, 'i' },
-        { "keys", BOS_REQ_ARG, 'k' }, { "subject", BOS_REQ_ARG, 's' }, { "version", BOS_NO_ARG, 'V' },
+        { "version", BOS_NO_ARG, 'V' }, { "count", BOS_REQ_ARG, 'c' }, { "dump", BOS_NO_ARG, 'd' },
+        { "json", BOS_NO_ARG, 'j' }, { "file", BOS_REQ_ARG, 'f' }, { "help", BOS_NO_ARG, 'h' },
+        { "interval", BOS_REQ_ARG, 'i' }, { "keys", BOS_REQ_ARG, 'k' }, { "subject", BOS_REQ_ARG, 's' },
         { "width", BOS_REQ_ARG, 'w' }, { NULL, 0, 0 }
     };
     WORD_LIST *words = NULL;

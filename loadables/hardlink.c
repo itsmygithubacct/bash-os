@@ -492,16 +492,16 @@ hl_main (int argc, char **unused)
 {
     enum { SUBTREE = BOS_OPT_FIRST, REFLINK, SKIP_REFLINKS, MOUNT };
     static const struct bos_longopt longs[] = {
-        { "content", BOS_NO_ARG, 'c' }, { "io-size", BOS_REQ_ARG, 'b' }, { "respect-dir", BOS_NO_ARG, 'd' },
-        { "respect-name", BOS_NO_ARG, 'f' }, { "prioritize-trees", BOS_NO_ARG, 'F' }, { "include", BOS_REQ_ARG, 'i' },
-        { "maximize", BOS_NO_ARG, 'm' }, { "minimize", BOS_NO_ARG, 'M' }, { "dry-run", BOS_NO_ARG, 'n' },
-        { "list-duplicates", BOS_NO_ARG, 'l' }, { "zero", BOS_NO_ARG, 'z' }, { "ignore-owner", BOS_NO_ARG, 'o' },
-        { "keep-oldest", BOS_NO_ARG, 'O' }, { "ignore-mode", BOS_NO_ARG, 'p' }, { "quiet", BOS_NO_ARG, 'q' },
-        { "cache-size", BOS_REQ_ARG, 'r' }, { "minimum-size", BOS_REQ_ARG, 's' }, { "maximum-size", BOS_REQ_ARG, 'S' },
-        { "ignore-time", BOS_NO_ARG, 't' }, { "verbose", BOS_NO_ARG, 'v' }, { "exclude", BOS_REQ_ARG, 'x' },
-        { "exclude-subtree", BOS_REQ_ARG, SUBTREE }, { "mount", BOS_NO_ARG, MOUNT },
-        { "respect-xattrs", BOS_NO_ARG, 'X' }, { "method", BOS_REQ_ARG, 'y' }, { "reflink", BOS_OPT_ARG, REFLINK },
-        { "skip-reflinks", BOS_NO_ARG, SKIP_REFLINKS }, { "version", BOS_NO_ARG, 'V' }, { "help", BOS_NO_ARG, 'h' },
+        { "version", BOS_NO_ARG, 'V' }, { "help", BOS_NO_ARG, 'h' }, { "verbose", BOS_NO_ARG, 'v' },
+        { "dry-run", BOS_NO_ARG, 'n' }, { "respect-name", BOS_NO_ARG, 'f' }, { "respect-dir", BOS_NO_ARG, 'd' },
+        { "ignore-mode", BOS_NO_ARG, 'p' }, { "ignore-owner", BOS_NO_ARG, 'o' }, { "ignore-time", BOS_NO_ARG, 't' },
+        { "respect-xattrs", BOS_NO_ARG, 'X' }, { "maximize", BOS_NO_ARG, 'm' }, { "minimize", BOS_NO_ARG, 'M' },
+        { "prioritize-trees", BOS_NO_ARG, 'F' }, { "keep-oldest", BOS_NO_ARG, 'O' }, { "exclude", BOS_REQ_ARG, 'x' },
+        { "include", BOS_REQ_ARG, 'i' }, { "exclude-subtree", BOS_REQ_ARG, SUBTREE }, { "mount", BOS_NO_ARG, MOUNT },
+        { "method", BOS_REQ_ARG, 'y' }, { "minimum-size", BOS_REQ_ARG, 's' }, { "maximum-size", BOS_REQ_ARG, 'S' },
+        { "reflink", BOS_OPT_ARG, REFLINK }, { "skip-reflinks", BOS_NO_ARG, SKIP_REFLINKS },
+        { "io-size", BOS_REQ_ARG, 'b' }, { "content", BOS_NO_ARG, 'c' }, { "quiet", BOS_NO_ARG, 'q' },
+        { "cache-size", BOS_REQ_ARG, 'r' }, { "list-duplicates", BOS_NO_ARG, 'l' }, { "zero", BOS_NO_ARG, 'z' },
         { NULL, 0, 0 }
     };
     const char *method = "sha256";

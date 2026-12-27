@@ -858,17 +858,17 @@ bm_help (void)
 enum { BM_O_REGEX = BOS_OPT_FIRST, BM_O_WILDCARD, BM_O_NAMES, BM_O_NO_SUBPAGES, BM_O_NH, BM_O_NJ, BM_O_IGNORED, BM_O_IGNORED_ARG };
 
 static const struct bos_longopt bm_options[] = {
-    { "local-file", BOS_NO_ARG, 'l' }, { "where", BOS_NO_ARG, 'w' }, { "path", BOS_NO_ARG, 'w' }, { "location", BOS_NO_ARG, 'w' },
-    { "all", BOS_NO_ARG, 'a' }, { "sections", BOS_REQ_ARG, 's' }, { "extension", BOS_REQ_ARG, 'e' }, { "manpath", BOS_REQ_ARG, 'M' },
-    { "locale", BOS_REQ_ARG, 'L' }, { "systems", BOS_REQ_ARG, 'm' }, { "match-case", BOS_NO_ARG, 'I' },
-    { "ignore-case", BOS_NO_ARG, 'i' }, { "regex", BOS_NO_ARG, BM_O_REGEX }, { "wildcard", BOS_NO_ARG, BM_O_WILDCARD },
-    { "names-only", BOS_NO_ARG, BM_O_NAMES }, { "no-subpages", BOS_NO_ARG, BM_O_NO_SUBPAGES }, { "pager", BOS_REQ_ARG, 'P' },
-    { "prompt", BOS_REQ_ARG, 'r' }, { "ascii", BOS_NO_ARG, '7' }, { "encoding", BOS_REQ_ARG, 'E' },
-    { "no-hyphenation", BOS_NO_ARG, BM_O_NH }, { "nh", BOS_NO_ARG, BM_O_NH }, { "no-justification", BOS_NO_ARG, BM_O_NJ },
-    { "nj", BOS_NO_ARG, BM_O_NJ }, { "recode", BOS_REQ_ARG, 'R' }, { "whatis", BOS_NO_ARG, 'f' }, { "apropos", BOS_NO_ARG, 'k' },
-    { "global-apropos", BOS_NO_ARG, 'K' }, { "update", BOS_NO_ARG, 'u' }, { "debug", BOS_NO_ARG, 'd' }, { "default", BOS_NO_ARG, 'D' },
-    { "config-file", BOS_REQ_ARG, 'C' }, { "preprocessor", BOS_REQ_ARG, 'p' }, { "warnings", BOS_OPT_ARG, BM_O_IGNORED },
-    { "where-cat", BOS_NO_ARG, 'W' }, { "location-cat", BOS_NO_ARG, 'W' }, { "catman", BOS_NO_ARG, 'c' }, { "troff", BOS_NO_ARG, 't' },
+    { "config-file", BOS_REQ_ARG, 'C' }, { "debug", BOS_NO_ARG, 'd' }, { "default", BOS_NO_ARG, 'D' }, { "warnings", BOS_OPT_ARG, BM_O_IGNORED },
+    { "whatis", BOS_NO_ARG, 'f' }, { "apropos", BOS_NO_ARG, 'k' }, { "global-apropos", BOS_NO_ARG, 'K' }, { "where", BOS_NO_ARG, 'w' },
+    { "path", BOS_NO_ARG, 'w' }, { "location", BOS_NO_ARG, 'w' }, { "where-cat", BOS_NO_ARG, 'W' },
+    { "location-cat", BOS_NO_ARG, 'W' }, { "local-file", BOS_NO_ARG, 'l' }, { "catman", BOS_NO_ARG, 'c' },
+    { "recode", BOS_REQ_ARG, 'R' }, { "locale", BOS_REQ_ARG, 'L' }, { "systems", BOS_REQ_ARG, 'm' },
+    { "manpath", BOS_REQ_ARG, 'M' }, { "sections", BOS_REQ_ARG, 's' }, { "extension", BOS_REQ_ARG, 'e' },
+    { "ignore-case", BOS_NO_ARG, 'i' }, { "match-case", BOS_NO_ARG, 'I' }, { "regex", BOS_NO_ARG, BM_O_REGEX },
+    { "wildcard", BOS_NO_ARG, BM_O_WILDCARD }, { "names-only", BOS_NO_ARG, BM_O_NAMES }, { "all", BOS_NO_ARG, 'a' }, { "update", BOS_NO_ARG, 'u' },
+    { "no-subpages", BOS_NO_ARG, BM_O_NO_SUBPAGES }, { "pager", BOS_REQ_ARG, 'P' }, { "prompt", BOS_REQ_ARG, 'r' }, { "ascii", BOS_NO_ARG, '7' },
+    { "encoding", BOS_REQ_ARG, 'E' }, { "no-hyphenation", BOS_NO_ARG, BM_O_NH }, { "nh", BOS_NO_ARG, BM_O_NH },
+    { "no-justification", BOS_NO_ARG, BM_O_NJ }, { "nj", BOS_NO_ARG, BM_O_NJ }, { "preprocessor", BOS_REQ_ARG, 'p' }, { "troff", BOS_NO_ARG, 't' },
     { "troff-device", BOS_OPT_ARG, 'T' }, { "html", BOS_OPT_ARG, 'H' }, { "gxditview", BOS_OPT_ARG, 'X' }, { "ditroff", BOS_NO_ARG, 'Z' },
     { "help", BOS_NO_ARG, BOS_OPT_HELP }, { "version", BOS_NO_ARG, BOS_OPT_VERSION }, { NULL, 0, 0 }
 };

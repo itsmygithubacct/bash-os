@@ -165,11 +165,11 @@ static int ni_print(const char *file, const struct ni_opts *opt)
 int namei_builtin(WORD_LIST *list)
 {
     static const struct bos_longopt options[] = {
+        {"help", BOS_NO_ARG, 'h'}, {"version", BOS_NO_ARG, 'V'},
         {"mountpoints", BOS_NO_ARG, 'x'}, {"modes", BOS_NO_ARG, 'm'},
         {"owners", BOS_NO_ARG, 'o'}, {"long", BOS_NO_ARG, 'l'},
-        {"nosymlinks", BOS_NO_ARG, 'n'}, {"vertical", BOS_NO_ARG, 'v'},
-        {"context", BOS_NO_ARG, 'Z'}, {"help", BOS_NO_ARG, 'h'},
-        {"version", BOS_NO_ARG, 'V'}, {NULL, 0, 0}
+        {"nolinks", BOS_NO_ARG, 'n'}, {"vertical", BOS_NO_ARG, 'v'},
+        {"context", BOS_NO_ARG, 'Z'}, {NULL, 0, 0}
     };
     struct ni_opts opt = {0};
     bos_getopt g;

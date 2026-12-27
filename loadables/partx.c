@@ -471,13 +471,13 @@ px_main (int argc, char **argv)
 {
     enum { ALL = BOS_OPT_FIRST, TYPES };
     static const struct bos_longopt longs[] = {
-        { "bytes", BOS_NO_ARG, 'b' }, { "noheadings", BOS_NO_ARG, 'g' }, { "pairs", BOS_NO_ARG, 'P' },
-        { "add", BOS_NO_ARG, 'a' }, { "delete", BOS_NO_ARG, 'd' }, { "list", BOS_NO_ARG, 'l' },
-        { "raw", BOS_NO_ARG, 'r' }, { "show", BOS_NO_ARG, 's' }, { "update", BOS_NO_ARG, 'u' },
-        { "type", BOS_REQ_ARG, 't' }, { "list-types", BOS_NO_ARG, TYPES }, { "nr", BOS_REQ_ARG, 'n' },
-        { "output", BOS_REQ_ARG, 'o' }, { "output-all", BOS_NO_ARG, ALL },
-        { "sector-size", BOS_REQ_ARG, 'S' }, { "verbose", BOS_NO_ARG, 'v' },
-        { "help", BOS_NO_ARG, 'h' }, { "version", BOS_NO_ARG, 'V' }, { NULL, 0, 0 }
+        { "bytes", BOS_NO_ARG, 'b' }, { "noheadings", BOS_NO_ARG, 'g' }, { "raw", BOS_NO_ARG, 'r' },
+        { "list", BOS_NO_ARG, 'l' }, { "show", BOS_NO_ARG, 's' }, { "add", BOS_NO_ARG, 'a' },
+        { "delete", BOS_NO_ARG, 'd' }, { "update", BOS_NO_ARG, 'u' }, { "type", BOS_REQ_ARG, 't' },
+        { "list-types", BOS_NO_ARG, TYPES }, { "nr", BOS_REQ_ARG, 'n' }, { "output", BOS_REQ_ARG, 'o' },
+        { "output-all", BOS_NO_ARG, ALL }, { "pairs", BOS_NO_ARG, 'P' },
+        { "sector-size", BOS_REQ_ARG, 'S' }, { "help", BOS_NO_ARG, 'h' },
+        { "version", BOS_NO_ARG, 'V' }, { "verbose", BOS_NO_ARG, 'v' }, { NULL, 0, 0 }
     };
     bos_getopt g;
     struct bos_columns columns = { 0 };

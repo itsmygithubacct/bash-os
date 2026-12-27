@@ -123,8 +123,8 @@ int
 bits_builtin (WORD_LIST *list)
 {
     static const struct bos_longopt longs[] = {
-        { "binary", BOS_NO_ARG, 'b' }, { "grouped-mask", BOS_NO_ARG, 'g' }, { "help", BOS_NO_ARG, 'h' }, { "list", BOS_NO_ARG, 'l' },
-        { "mask", BOS_NO_ARG, 'm' }, { "version", BOS_NO_ARG, 'V' }, { "width", BOS_REQ_ARG, 'w' }, { NULL, 0, 0 } };
+        { "version", BOS_NO_ARG, 'V' }, { "help", BOS_NO_ARG, 'h' }, { "width", BOS_REQ_ARG, 'w' }, { "mask", BOS_NO_ARG, 'm' },
+        { "grouped-mask", BOS_NO_ARG, 'g' }, { "binary", BOS_NO_ARG, 'b' }, { "list", BOS_NO_ARG, 'l' }, { NULL, 0, 0 } };
     bos_getopt g;
     struct bt_set sum = { NULL, 8192 }, one = { NULL, 8192 };
     int c, status = -1, form = 'm';

@@ -254,11 +254,11 @@ touch_builtin (WORD_LIST *list)
     /* GNU getopt_long scanning: clusters, -rREF / -r REF, --name=VALUE,
        unambiguous prefixes and options after operands. */
     static const struct bos_longopt longopts[] = {
+        { "time", BOS_REQ_ARG, BOS_OPT_FIRST },
         { "no-create", BOS_NO_ARG, 'c' },
         { "date", BOS_REQ_ARG, 'd' },
-        { "no-dereference", BOS_NO_ARG, 'h' },
         { "reference", BOS_REQ_ARG, 'r' },
-        { "time", BOS_REQ_ARG, BOS_OPT_FIRST },
+        { "no-dereference", BOS_NO_ARG, 'h' },
         { "help", BOS_NO_ARG, BOS_OPT_HELP },
         { "version", BOS_NO_ARG, BOS_OPT_VERSION },
         { NULL, 0, 0 }

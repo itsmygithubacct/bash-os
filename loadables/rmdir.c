@@ -220,6 +220,7 @@ rmdir_builtin (WORD_LIST *list)
 {
   static const struct bos_longopt longopts[] = {
     { "ignore-fail-on-non-empty", BOS_NO_ARG, RMDIR_OPT_IGNORE },
+    { "path",                     BOS_NO_ARG, 'p' },
     { "parents",                  BOS_NO_ARG, 'p' },
     { "verbose",                  BOS_NO_ARG, 'v' },
     { "help",                     BOS_NO_ARG, BOS_OPT_HELP },

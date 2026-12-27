@@ -153,9 +153,9 @@ static void
 ru_main (int argc, char **unused)
 {
     static const struct bos_longopt longs[] = {
-        { "help", BOS_NO_ARG, 'h' }, { "version", BOS_NO_ARG, 'V' }, { "verbose", BOS_NO_ARG, 'v' },
-        { "symlink", BOS_NO_ARG, 's' }, { "no-act", BOS_NO_ARG, 'n' }, { "all", BOS_NO_ARG, 'a' },
-        { "last", BOS_NO_ARG, 'l' }, { "no-overwrite", BOS_NO_ARG, 'o' }, { "interactive", BOS_NO_ARG, 'i' },
+        { "verbose", BOS_NO_ARG, 'v' }, { "version", BOS_NO_ARG, 'V' }, { "help", BOS_NO_ARG, 'h' },
+        { "all", BOS_NO_ARG, 'a' }, { "last", BOS_NO_ARG, 'l' }, { "no-act", BOS_NO_ARG, 'n' },
+        { "no-overwrite", BOS_NO_ARG, 'o' }, { "interactive", BOS_NO_ARG, 'i' }, { "symlink", BOS_NO_ARG, 's' },
         { NULL, 0, 0 }
     };
     int option, done = 0, bad = 0;

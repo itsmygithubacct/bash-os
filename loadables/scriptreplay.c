@@ -298,7 +298,7 @@ scriptreplay_builtin (WORD_LIST *list)
         { "cr-mode", BOS_REQ_ARG, 'c' }, { "timing", BOS_REQ_ARG, 't' }, { "log-timing", BOS_REQ_ARG, 'T' },
         { "log-in", BOS_REQ_ARG, 'I' }, { "log-out", BOS_REQ_ARG, 'O' }, { "log-io", BOS_REQ_ARG, 'B' },
         { "typescript", BOS_REQ_ARG, 's' }, { "divisor", BOS_REQ_ARG, 'd' }, { "maxdelay", BOS_REQ_ARG, 'm' },
-        { "summary", BOS_NO_ARG, SR_SUMMARY }, { "stream", BOS_REQ_ARG, 'x' },
+        { "stream", BOS_REQ_ARG, 'x' }, { "summary", BOS_NO_ARG, SR_SUMMARY },
         { "version", BOS_NO_ARG, 'V' }, { "help", BOS_NO_ARG, 'h' }, { NULL, 0, 0 }
     };
     static const char *const streams[] = { "out", "in", "signal", "info" };

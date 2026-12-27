@@ -893,7 +893,6 @@ int
 rm_builtin (WORD_LIST *list)
 {
   static const struct bos_longopt longopts[] = {
-    { "dir",                BOS_NO_ARG,  'd' },
     { "force",              BOS_NO_ARG,  'f' },
     { "interactive",        BOS_OPT_ARG, RM_OPT_INTERACTIVE },
     { "one-file-system",    BOS_NO_ARG,  RM_OPT_ONE_FS },
@@ -901,6 +900,7 @@ rm_builtin (WORD_LIST *list)
     { "preserve-root",      BOS_OPT_ARG, RM_OPT_PRESERVE },
     { "-presume-input-tty", BOS_NO_ARG,  RM_OPT_TTY },
     { "recursive",          BOS_NO_ARG,  'r' },
+    { "dir",                BOS_NO_ARG,  'd' },
     { "verbose",            BOS_NO_ARG,  'v' },
     { "help",               BOS_NO_ARG,  BOS_OPT_HELP },
     { "version",            BOS_NO_ARG,  BOS_OPT_VERSION },

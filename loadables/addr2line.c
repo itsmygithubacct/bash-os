@@ -288,13 +288,13 @@ static void
 addr2line_main (int argc, char **argv)
 {
     static const struct bos_longopt opts[] = {
-        {"addresses", BOS_NO_ARG, 'a'}, {"target", BOS_REQ_ARG, 'b'},
+        {"addresses", BOS_NO_ARG, 'a'}, {"basenames", BOS_NO_ARG, 's'},
         {"demangle", BOS_OPT_ARG, 'C'}, {"exe", BOS_REQ_ARG, 'e'},
         {"functions", BOS_NO_ARG, 'f'}, {"inlines", BOS_NO_ARG, 'i'},
-        {"section", BOS_REQ_ARG, 'j'}, {"pretty-print", BOS_NO_ARG, 'p'},
-        {"basenames", BOS_NO_ARG, 's'}, {"recurse-limit", BOS_NO_ARG, 'R'},
-        {"no-recurse-limit", BOS_NO_ARG, 'r'}, {"recursion-limit", BOS_NO_ARG, 'R'},
-        {"no-recursion-limit", BOS_NO_ARG, 'r'}, {"help", BOS_NO_ARG, 'h'},
+        {"pretty-print", BOS_NO_ARG, 'p'}, {"recurse-limit", BOS_NO_ARG, 'R'},
+        {"recursion-limit", BOS_NO_ARG, 'R'}, {"no-recurse-limit", BOS_NO_ARG, 'r'},
+        {"no-recursion-limit", BOS_NO_ARG, 'r'}, {"section", BOS_REQ_ARG, 'j'},
+        {"target", BOS_REQ_ARG, 'b'}, {"help", BOS_NO_ARG, 'h'},
         {"version", BOS_NO_ARG, 'v'}, {NULL, 0, 0}
     };
     const char *path = "a.out", *target = "default", *section = NULL;

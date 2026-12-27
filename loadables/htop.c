@@ -50,14 +50,14 @@ struct builtin htop_struct = {
 #define MAX_WIDTH 2048
 
 static const struct bos_longopt options[] = {
+    {"help", BOS_NO_ARG, 'h'}, {"version", BOS_NO_ARG, 'V'},
+    {"delay", BOS_REQ_ARG, 'd'}, {"max-iterations", BOS_REQ_ARG, 'n'},
+    {"sort-key", BOS_REQ_ARG, 's'}, {"user", BOS_OPT_ARG, 'u'},
     {"no-color", BOS_NO_ARG, 'C'}, {"no-colour", BOS_NO_ARG, 'C'},
-    {"delay", BOS_REQ_ARG, 'd'}, {"filter", BOS_REQ_ARG, 'F'},
-    {"help", BOS_NO_ARG, 'h'}, {"highlight-changes", BOS_OPT_ARG, 'H'},
-    {"no-mouse", BOS_NO_ARG, 'M'}, {"max-iterations", BOS_REQ_ARG, 'n'},
-    {"pid", BOS_REQ_ARG, 'p'}, {"readonly", BOS_NO_ARG, BOS_OPT_FIRST},
-    {"sort-key", BOS_REQ_ARG, 's'}, {"tree", BOS_NO_ARG, 't'},
-    {"user", BOS_OPT_ARG, 'u'}, {"no-unicode", BOS_NO_ARG, 'U'},
-    {"version", BOS_NO_ARG, 'V'}, {NULL, 0, 0}
+    {"no-mouse", BOS_NO_ARG, 'M'}, {"no-unicode", BOS_NO_ARG, 'U'},
+    {"tree", BOS_NO_ARG, 't'}, {"pid", BOS_REQ_ARG, 'p'},
+    {"filter", BOS_REQ_ARG, 'F'}, {"highlight-changes", BOS_OPT_ARG, 'H'},
+    {"readonly", BOS_NO_ARG, BOS_OPT_FIRST}, {NULL, 0, 0}
 };
 
 static void

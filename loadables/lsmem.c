@@ -199,11 +199,11 @@ lm_main (int argc, char **argv)
 {
     enum { ALL_COLUMNS = BOS_OPT_FIRST, SUMMARY };
     static const struct bos_longopt longs[] = {
-        { "all", BOS_NO_ARG, 'a' }, { "bytes", BOS_NO_ARG, 'b' }, { "json", BOS_NO_ARG, 'J' },
-        { "noheadings", BOS_NO_ARG, 'n' }, { "output", BOS_REQ_ARG, 'o' }, { "output-all", BOS_NO_ARG, ALL_COLUMNS },
-        { "pairs", BOS_NO_ARG, 'P' }, { "raw", BOS_NO_ARG, 'r' }, { "sysroot", BOS_REQ_ARG, 's' },
-        { "split", BOS_REQ_ARG, 'S' }, { "summary", BOS_OPT_ARG, SUMMARY }, { "version", BOS_NO_ARG, 'V' },
-        { "help", BOS_NO_ARG, 'h' }, { NULL, 0, 0 }
+        { "all", BOS_NO_ARG, 'a' }, { "bytes", BOS_NO_ARG, 'b' }, { "help", BOS_NO_ARG, 'h' },
+        { "json", BOS_NO_ARG, 'J' }, { "noheadings", BOS_NO_ARG, 'n' }, { "output", BOS_REQ_ARG, 'o' },
+        { "output-all", BOS_NO_ARG, ALL_COLUMNS }, { "pairs", BOS_NO_ARG, 'P' }, { "raw", BOS_NO_ARG, 'r' },
+        { "sysroot", BOS_REQ_ARG, 's' }, { "split", BOS_REQ_ARG, 'S' }, { "version", BOS_NO_ARG, 'V' },
+        { "summary", BOS_OPT_ARG, SUMMARY }, { NULL, 0, 0 }
     };
     struct bos_columns cols, by;
     struct tt t = { .title = "memory" };

@@ -469,9 +469,9 @@ ln_main (int argc, char **argv)
     static const struct bos_longopt longs[] = {
         { "json", BOS_NO_ARG, 'J' }, { "task", BOS_REQ_ARG, 'p' }, { "help", BOS_NO_ARG, 'h' },
         { "output", BOS_REQ_ARG, 'o' }, { "output-all", BOS_NO_ARG, ALL_COLUMNS }, { "persistent", BOS_NO_ARG, 'P' },
-        { "notruncate", BOS_NO_ARG, 'u' }, { "version", BOS_NO_ARG, 'V' }, { "noheadings", BOS_NO_ARG, 'n' },
-        { "nowrap", BOS_NO_ARG, 'W' }, { "list", BOS_NO_ARG, 'l' }, { "raw", BOS_NO_ARG, 'r' },
-        { "type", BOS_REQ_ARG, 't' }, { "tree", BOS_OPT_ARG, 'T' }, { "filter", BOS_REQ_ARG, 'Q' },
+        { "filter", BOS_REQ_ARG, 'Q' }, { "notruncate", BOS_NO_ARG, 'u' }, { "version", BOS_NO_ARG, 'V' },
+        { "noheadings", BOS_NO_ARG, 'n' }, { "nowrap", BOS_NO_ARG, 'W' }, { "list", BOS_NO_ARG, 'l' },
+        { "raw", BOS_NO_ARG, 'r' }, { "type", BOS_REQ_ARG, 't' }, { "tree", BOS_OPT_ARG, 'T' },
         { "list-columns", BOS_NO_ARG, 'H' }, { NULL, 0, 0 }
     };
     struct tt t = { .title = "namespaces" };

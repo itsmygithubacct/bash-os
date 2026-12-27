@@ -1185,11 +1185,11 @@ static void finish(int status)
 static void telnet_main(int argc,char **argv)
 {
     static const struct bos_longopt opts[]={
-        {"ipv4",0,'4'},{"ipv6",0,'6'},{"binary",0,'8'},{"login",0,'a'},
-        {"bind",1,'b'},{"no-rc",0,'c'},{"debug",0,'d'},{"escape",1,'e'},
+        {"ipv4",0,'4'},{"ipv6",0,'6'},{"binary",0,'8'},{"bind",1,'b'},
+        {"login",0,'a'},{"no-rc",0,'c'},{"debug",0,'d'},{"escape",1,'e'},
         {"no-escape",0,'E'},{"no-login",0,'K'},{"user",1,'l'},{"binary-output",0,'L'},
-        {"trace",1,'n'},{"rlogin",0,'r'},{"encrypt",0,'x'},{"realm",1,'k'},
-        {"disable-auth",1,'X'},{"help",0,BOS_OPT_HELP},{"usage",0,BOS_OPT_FIRST},
+        {"trace",1,'n'},{"rlogin",0,'r'},{"encrypt",0,'x'},{"disable-auth",1,'X'},
+        {"realm",1,'k'},{"help",0,BOS_OPT_HELP},{"usage",0,BOS_OPT_FIRST},
         {"version",0,'V'},{NULL,0,0}
     };
     (void)argc;

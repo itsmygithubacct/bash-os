@@ -249,11 +249,11 @@ timeout_builtin (WORD_LIST *list)
        "--". Option arguments are checked as they are read; then a missing
        operand gets only the Try line, as GNU's. */
     static const struct bos_longopt timeout_longopts[] = {
+        { "foreground", BOS_NO_ARG, 'f' },
         { "kill-after", BOS_REQ_ARG, 'k' },
+        { "preserve-status", BOS_NO_ARG, 'p' },
         { "signal", BOS_REQ_ARG, 's' },
         { "verbose", BOS_NO_ARG, 'v' },
-        { "foreground", BOS_NO_ARG, 'f' },
-        { "preserve-status", BOS_NO_ARG, 'p' },
         { "help", BOS_NO_ARG, BOS_OPT_HELP },
         { "version", BOS_NO_ARG, BOS_OPT_VERSION },
         { NULL, 0, 0 }

@@ -38,8 +38,8 @@ clear_console_builtin (WORD_LIST *list)
 {
     static const struct bos_longopt names[] = {
         { "help", BOS_NO_ARG, 'h' },
-        { "quiet", BOS_NO_ARG, 'q' },
         { "version", BOS_NO_ARG, 'V' },
+        { "quiet", BOS_NO_ARG, 'q' },
         { NULL, 0, 0 }
     };
     static const char clear[] = "\033[H\033[2J\033[3J";

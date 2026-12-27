@@ -398,10 +398,10 @@ static int
 ul_main (WORD_LIST *list, bos_getopt *g, ul_state *u)
 {
     static const struct bos_longopt longopts[] = {
-        { "indicated", BOS_NO_ARG, 'i' },
         { "terminal", BOS_REQ_ARG, 't' },
-        { "help", BOS_NO_ARG, 'h' },
+        { "indicated", BOS_NO_ARG, 'i' },
         { "version", BOS_NO_ARG, 'V' },
+        { "help", BOS_NO_ARG, 'h' },
         { NULL, 0, 0 }
     };
     const char *term = NULL;

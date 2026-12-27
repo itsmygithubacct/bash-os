@@ -1743,7 +1743,7 @@ static void ranlib_usage(FILE *to) {
 
 int bos_ranlib_run(WORD_LIST *list) {
     static const struct bos_longopt longs[] = {
-        { "help", BOS_NO_ARG, 'h' }, { "version", BOS_NO_ARG, 'v' }, { "plugin", BOS_REQ_ARG, 'P' }, { NULL, 0, 0 } };
+        { "help", BOS_NO_ARG, 'h' }, { "plugin", BOS_REQ_ARG, 'P' }, { "version", BOS_NO_ARG, 'v' }, { NULL, 0, 0 } };
     WORD_LIST *words = expand_response(list, 0);
     struct opts o = { .want_symtab = 1, .deterministic = 1 };
     bos_getopt g;

@@ -925,17 +925,17 @@ od_open_stdin (void)
 
 enum { OD_ENDIAN = BOS_OPT_FIRST, OD_STRINGS, OD_TRADITIONAL };
 static const struct bos_longopt od_longopts[] = {
-    { "address-radix",     BOS_REQ_ARG, 'A' },
-    { "endian",            BOS_REQ_ARG, OD_ENDIAN },
-    { "format",            BOS_REQ_ARG, 't' },
-    { "help",              BOS_NO_ARG,  BOS_OPT_HELP },
-    { "output-duplicates", BOS_NO_ARG,  'v' },
-    { "read-bytes",        BOS_REQ_ARG, 'N' },
     { "skip-bytes",        BOS_REQ_ARG, 'j' },
+    { "address-radix",     BOS_REQ_ARG, 'A' },
+    { "read-bytes",        BOS_REQ_ARG, 'N' },
+    { "format",            BOS_REQ_ARG, 't' },
+    { "output-duplicates", BOS_NO_ARG,  'v' },
     { "strings",           BOS_OPT_ARG, OD_STRINGS },
     { "traditional",       BOS_NO_ARG,  OD_TRADITIONAL },
-    { "version",           BOS_NO_ARG,  BOS_OPT_VERSION },
     { "width",             BOS_OPT_ARG, 'w' },
+    { "endian",            BOS_REQ_ARG, OD_ENDIAN },
+    { "help",              BOS_NO_ARG,  BOS_OPT_HELP },
+    { "version",           BOS_NO_ARG,  BOS_OPT_VERSION },
     { NULL, 0, 0 }
 };
 

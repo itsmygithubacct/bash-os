@@ -718,24 +718,24 @@ process_file (Options *o, const char *path)
 enum { OD_START = BOS_OPT_FIRST, OD_STOP, OD_ADJUST, OD_WIDTH, OD_PREFIX, OD_NOADDR, OD_RAW, OD_NORAW, OD_LIMIT, OD_UNLIMIT, OD_IGNORE,
        OD_STRIP, OD_JUMPS, OD_COLOR, OD_CTF, OD_SFRAME };
 static const struct bos_longopt options[] = {
-    {"archive-headers",0,'a'}, {"target",1,'b'}, {"demangle",2,'C'}, {"disassemble",2,'d'},
-    {"disassemble-all",0,'D'}, {"disassemble-zeroes",0,'z'}, {"endian",1,'E'},
-    {"file-headers",0,'f'}, {"file-offsets",0,'F'}, {"file-start-context",0,OD_IGNORE},
-    {"debugging",0,'g'}, {"debugging-tags",0,'e'}, {"headers",0,'h'}, {"section-headers",0,'h'},
-    {"info",0,'i'}, {"include",1,'I'}, {"section",1,'j'}, {"line-numbers",0,'l'},
-    {"source",0,'S'}, {"source-comment",2,'S'}, {"architecture",1,'m'}, {"disassembler-options",1,'M'},
-    {"private-headers",0,'p'}, {"private",1,'P'}, {"reloc",0,'r'}, {"dynamic-reloc",0,'R'},
-    {"full-contents",0,'s'}, {"decompress",0,'Z'}, {"dwarf",2,'W'}, {"process-links",0,'L'},
-    {"ctf",2,OD_CTF}, {"sframe",2,OD_SFRAME}, {"stabs",0,'G'}, {"syms",0,'t'}, {"dynamic-syms",0,'T'},
-    {"all-headers",0,'x'}, {"wide",0,'w'}, {"start-address",1,OD_START}, {"stop-address",1,OD_STOP},
-    {"no-addresses",0,OD_NOADDR}, {"prefix-addresses",0,OD_PREFIX}, {"show-raw-insn",0,OD_RAW},
-    {"no-show-raw-insn",0,OD_NORAW}, {"adjust-vma",1,OD_ADJUST}, {"show-all-symbols",0,OD_IGNORE},
-    {"dwarf-depth",1,OD_IGNORE}, {"dwarf-start",1,OD_IGNORE}, {"dwarf-check",0,OD_IGNORE},
-    {"ctf-parent",1,OD_IGNORE}, {"no-recurse-limit",0,OD_UNLIMIT}, {"recurse-limit",0,OD_LIMIT},
-    {"no-recursion-limit",0,OD_UNLIMIT}, {"recursion-limit",0,OD_LIMIT},
-    {"special-syms",0,OD_IGNORE}, {"inlines",0,OD_IGNORE}, {"prefix",1,OD_IGNORE}, {"prefix-strip",1,OD_STRIP},
-    {"insn-width",1,OD_WIDTH}, {"visualize-jumps",2,OD_JUMPS}, {"disassembler-color",1,OD_COLOR},
-    {"unicode",1,'U'}, {"version",0,'V'}, {"help",0,'H'}, {NULL,0,0}
+    {"adjust-vma",1,OD_ADJUST}, {"all-headers",0,'x'}, {"architecture",1,'m'}, {"archive-headers",0,'a'},
+    {"ctf",2,OD_CTF}, {"ctf-parent",1,OD_IGNORE}, {"debugging",0,'g'},
+    {"debugging-tags",0,'e'}, {"decompress",0,'Z'}, {"demangle",2,'C'},
+    {"disassemble",2,'d'}, {"disassemble-all",0,'D'}, {"disassemble-zeroes",0,'z'}, {"disassembler-options",1,'M'},
+    {"dwarf",2,'W'}, {"dwarf-check",0,OD_IGNORE}, {"dwarf-depth",1,OD_IGNORE}, {"dwarf-start",1,OD_IGNORE},
+    {"dynamic-reloc",0,'R'}, {"dynamic-syms",0,'T'}, {"endian",1,'E'}, {"file-headers",0,'f'},
+    {"file-offsets",0,'F'}, {"file-start-context",0,OD_IGNORE}, {"full-contents",0,'s'}, {"headers",0,'h'},
+    {"help",0,'H'}, {"include",1,'I'}, {"info",0,'i'}, {"inlines",0,OD_IGNORE},
+    {"insn-width",1,OD_WIDTH}, {"line-numbers",0,'l'}, {"no-addresses",0,OD_NOADDR}, {"no-recurse-limit",0,OD_UNLIMIT}, {"no-recursion-limit",0,OD_UNLIMIT},
+    {"no-show-raw-insn",0,OD_NORAW}, {"prefix",1,OD_IGNORE}, {"prefix-addresses",0,OD_PREFIX}, {"prefix-strip",1,OD_STRIP},
+    {"private",1,'P'}, {"private-headers",0,'p'}, {"process-links",0,'L'},
+    {"recurse-limit",0,OD_LIMIT}, {"recursion-limit",0,OD_LIMIT}, {"reloc",0,'r'},
+    {"section",1,'j'}, {"section-headers",0,'h'}, {"sframe",2,OD_SFRAME},
+    {"show-all-symbols",0,OD_IGNORE}, {"show-raw-insn",0,OD_RAW}, {"source",0,'S'},
+    {"source-comment",2,'S'}, {"special-syms",0,OD_IGNORE},
+    {"stabs",0,'G'}, {"start-address",1,OD_START}, {"stop-address",1,OD_STOP}, {"syms",0,'t'},
+    {"target",1,'b'}, {"unicode",1,'U'}, {"version",0,'V'},
+    {"visualize-jumps",2,OD_JUMPS}, {"wide",0,'w'}, {"disassembler-color",1,OD_COLOR}, {NULL,0,0}
 };
 
 static void

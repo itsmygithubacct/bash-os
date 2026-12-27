@@ -548,11 +548,11 @@ li_main (int argc, char **argv)
         { "global", BOS_NO_ARG, 'g' }, { "help", BOS_NO_ARG, 'h' }, { "id", BOS_REQ_ARG, 'i' }, { "json", BOS_NO_ARG, 'J' },
         { "list", BOS_NO_ARG, 'l' }, { "name", BOS_REQ_ARG, 'N' }, { "newline", BOS_NO_ARG, 'n' },
         { "noheadings", BOS_NO_ARG, NO_HEADS }, { "notruncate", BOS_NO_ARG, NO_TRUNC },
-        { "numeric-perms", BOS_NO_ARG, 'P' }, { "output", BOS_REQ_ARG, 'o' }, { "queues", BOS_NO_ARG, 'q' },
-        { "posix-mqueues", BOS_NO_ARG, 'Q' }, { "posix-semaphores", BOS_NO_ARG, 'S' }, { "posix-shmems", BOS_NO_ARG, 'M' },
-        { "raw", BOS_NO_ARG, 'r' }, { "semaphores", BOS_NO_ARG, 's' }, { "shell", BOS_NO_ARG, 'y' },
-        { "shmems", BOS_NO_ARG, 'm' }, { "time", BOS_NO_ARG, 't' }, { "time-format", BOS_REQ_ARG, TIME_FORMAT },
-        { "version", BOS_NO_ARG, 'V' }, { NULL, 0, 0 }
+        { "numeric-perms", BOS_NO_ARG, 'P' }, { "output", BOS_REQ_ARG, 'o' }, { "posix-mqueues", BOS_NO_ARG, 'Q' },
+        { "posix-semaphores", BOS_NO_ARG, 'S' }, { "posix-shmems", BOS_NO_ARG, 'M' }, { "queues", BOS_NO_ARG, 'q' },
+        { "raw", BOS_NO_ARG, 'r' }, { "semaphores", BOS_NO_ARG, 's' }, { "shmems", BOS_NO_ARG, 'm' },
+        { "time", BOS_NO_ARG, 't' }, { "time-format", BOS_REQ_ARG, TIME_FORMAT }, { "version", BOS_NO_ARG, 'V' },
+        { "shell", BOS_NO_ARG, 'y' }, { NULL, 0, 0 }
     };
     static const signed char summary[] = { LI_RESOURCE, LI_DESCRIPTION, LI_LIMIT, LI_USED, LI_USE, END },
                              sysv_generic[] = { LI_KEY, LI_ID, LI_OWNER, LI_PERMS, LI_CUID, LI_CUSER, LI_CGID, LI_CGROUP,

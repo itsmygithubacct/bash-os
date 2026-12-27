@@ -222,20 +222,20 @@ static void
 st_parse (void)
 {
     static const struct bos_longopt longs[] = {
-        { "append", BOS_REQ_ARG, ST_APPEND }, { "appcursorkeys", BOS_REQ_ARG, ST_APPCURSOR },
-        { "background", BOS_REQ_ARG, ST_BACKGROUND }, { "bold", BOS_REQ_ARG, ST_BOLD }, { "blink", BOS_REQ_ARG, ST_BLINK },
-        { "blank", BOS_OPT_ARG, ST_BLANK }, { "blength", BOS_OPT_ARG, ST_BLENGTH }, { "bfreq", BOS_OPT_ARG, ST_BFREQ },
-        { "clear", BOS_OPT_ARG, ST_CLEAR }, { "clrtabs", BOS_OPT_ARG, ST_CLRTABS }, { "cursor", BOS_REQ_ARG, ST_CURSOR },
-        { "default", BOS_NO_ARG, ST_DEFAULT }, { "dump", BOS_OPT_ARG, ST_DUMP }, { "foreground", BOS_REQ_ARG, ST_FOREGROUND },
-        { "file", BOS_REQ_ARG, ST_FILE }, { "hbcolor", BOS_REQ_ARG, ST_HBCOLOR }, { "half-bright", BOS_REQ_ARG, ST_HALF },
-        { "help", BOS_NO_ARG, ST_HELP }, { "initialize", BOS_NO_ARG, ST_INITIALIZE },
-        { "inversescreen", BOS_REQ_ARG, ST_INVERSE }, { "linewrap", BOS_REQ_ARG, ST_LINEWRAP }, { "msg", BOS_REQ_ARG, ST_MSG },
-        { "msglevel", BOS_REQ_ARG, ST_MSGLEVEL }, { "powerdown", BOS_OPT_ARG, ST_POWERDOWN },
-        { "powersave", BOS_REQ_ARG, ST_POWERSAVE }, { "reset", BOS_NO_ARG, ST_RESET }, { "resize", BOS_NO_ARG, ST_RESIZE },
-        { "repeat", BOS_REQ_ARG, ST_REPEAT }, { "reverse", BOS_REQ_ARG, ST_REVERSE }, { "regtabs", BOS_OPT_ARG, ST_REGTABS },
-        { "store", BOS_NO_ARG, ST_STORE }, { "tabs", BOS_OPT_ARG, ST_TABS }, { "term", BOS_REQ_ARG, ST_TERM },
-        { "ulcolor", BOS_REQ_ARG, ST_ULCOLOR }, { "underline", BOS_REQ_ARG, ST_UNDERLINE },
-        { "version", BOS_NO_ARG, ST_VERSION }, { NULL, 0, 0 }
+        { "term", BOS_REQ_ARG, ST_TERM }, { "reset", BOS_NO_ARG, ST_RESET },
+        { "resize", BOS_NO_ARG, ST_RESIZE }, { "initialize", BOS_NO_ARG, ST_INITIALIZE }, { "cursor", BOS_REQ_ARG, ST_CURSOR },
+        { "repeat", BOS_REQ_ARG, ST_REPEAT }, { "appcursorkeys", BOS_REQ_ARG, ST_APPCURSOR }, { "linewrap", BOS_REQ_ARG, ST_LINEWRAP },
+        { "default", BOS_NO_ARG, ST_DEFAULT }, { "foreground", BOS_REQ_ARG, ST_FOREGROUND }, { "background", BOS_REQ_ARG, ST_BACKGROUND },
+        { "ulcolor", BOS_REQ_ARG, ST_ULCOLOR }, { "hbcolor", BOS_REQ_ARG, ST_HBCOLOR }, { "inversescreen", BOS_REQ_ARG, ST_INVERSE },
+        { "bold", BOS_REQ_ARG, ST_BOLD }, { "half-bright", BOS_REQ_ARG, ST_HALF }, { "blink", BOS_REQ_ARG, ST_BLINK },
+        { "reverse", BOS_REQ_ARG, ST_REVERSE }, { "underline", BOS_REQ_ARG, ST_UNDERLINE },
+        { "store", BOS_NO_ARG, ST_STORE }, { "clear", BOS_OPT_ARG, ST_CLEAR }, { "tabs", BOS_OPT_ARG, ST_TABS },
+        { "clrtabs", BOS_OPT_ARG, ST_CLRTABS }, { "regtabs", BOS_OPT_ARG, ST_REGTABS },
+        { "blank", BOS_OPT_ARG, ST_BLANK }, { "dump", BOS_OPT_ARG, ST_DUMP }, { "append", BOS_REQ_ARG, ST_APPEND },
+        { "file", BOS_REQ_ARG, ST_FILE }, { "msg", BOS_REQ_ARG, ST_MSG }, { "msglevel", BOS_REQ_ARG, ST_MSGLEVEL },
+        { "powersave", BOS_REQ_ARG, ST_POWERSAVE }, { "powerdown", BOS_OPT_ARG, ST_POWERDOWN }, { "blength", BOS_OPT_ARG, ST_BLENGTH },
+        { "bfreq", BOS_OPT_ARG, ST_BFREQ }, { "version", BOS_NO_ARG, ST_VERSION },
+        { "help", BOS_NO_ARG, ST_HELP }, { NULL, 0, 0 }
     };
     bos_getopt g;
     const char *text;

@@ -12,19 +12,19 @@
 enum { ALL = 's', DEBUG_ONLY = 'g', DWO = BOS_OPT_FIRST, UNNEEDED, DEBUG_FILE,
        KEEP_FILE, KEEP_SEC_SYM, KEEP_SEC, NO_RELOC, BARE, NO_MERGE, INFO };
 static const struct bos_longopt st_options[] = {
-    {"format",1,'F'}, {"input-format",1,'I'}, {"output-file",1,'o'}, {"output-format",1,'O'},
-    {"input-target",1,'I'}, {"output-target",1,'O'}, {"target",1,'F'},
-    {"preserve-dates",0,'p'}, {"enable-deterministic-archives",0,'D'},
-    {"disable-deterministic-archives",0,'U'}, {"remove-section",1,'R'},
-    {"remove-relocations",1,NO_RELOC}, {"strip-section-headers",0,BARE},
-    {"strip-all",0,ALL}, {"strip-debug",0,DEBUG_ONLY}, {"strip-dwo",0,DWO},
-    {"only-keep-debug",0,DEBUG_FILE},
-    {"merge-notes",0,'M'}, {"no-merge-notes",0,NO_MERGE},
-    {"strip-symbol",1,'N'}, {"strip-unneeded",0,UNNEEDED},
+    {"disable-deterministic-archives",0,'U'}, {"discard-all",0,'x'}, {"discard-locals",0,'X'}, {"enable-deterministic-archives",0,'D'},
+    {"format",1,'F'}, {"help",0,'h'}, {"info",0,INFO},
+    {"input-format",1,'I'}, {"input-target",1,'I'},
     {"keep-section-symbols",0,KEEP_SEC_SYM}, {"keep-file-symbols",0,KEEP_FILE},
     {"keep-section",1,KEEP_SEC}, {"keep-symbol",1,'K'},
-    {"wildcard",0,'w'}, {"discard-all",0,'x'}, {"discard-locals",0,'X'},
-    {"verbose",0,'v'}, {"version",0,'V'}, {"help",0,'h'}, {"info",0,INFO}, {NULL,0,0}
+    {"merge-notes",0,'M'}, {"no-merge-notes",0,NO_MERGE}, {"only-keep-debug",0,DEBUG_FILE},
+    {"output-file",1,'o'},
+    {"output-format",1,'O'}, {"output-target",1,'O'},
+    {"preserve-dates",0,'p'}, {"remove-section",1,'R'},
+    {"remove-relocations",1,NO_RELOC}, {"strip-section-headers",0,BARE},
+    {"strip-all",0,ALL}, {"strip-debug",0,DEBUG_ONLY},
+    {"strip-dwo",0,DWO}, {"strip-symbol",1,'N'}, {"strip-unneeded",0,UNNEEDED},
+    {"target",1,'F'}, {"verbose",0,'v'}, {"version",0,'V'}, {"wildcard",0,'w'}, {NULL,0,0}
 };
 struct st_rule { int kind; const char *name; };
 static struct {

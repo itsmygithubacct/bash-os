@@ -59,7 +59,7 @@ int
 systemd_ac_power_builtin (WORD_LIST *list)
 {
     static const struct bos_longopt longs[] = {
-        { "help", BOS_NO_ARG, 'h' }, { "version", BOS_NO_ARG, 1 }, { "low", BOS_NO_ARG, 2 }, { "verbose", BOS_NO_ARG, 'v' }, { NULL, 0, 0 } };
+        { "help", BOS_NO_ARG, 'h' }, { "version", BOS_NO_ARG, 1 }, { "verbose", BOS_NO_ARG, 'v' }, { "low", BOS_NO_ARG, 2 }, { NULL, 0, 0 } };
     bos_getopt g;
     int c, status = -1, low = 0, loud = 0;
     bos_getopt_init (&g, "systemd-ac-power", "hv", longs, list);

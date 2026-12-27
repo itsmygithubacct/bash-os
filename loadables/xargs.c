@@ -237,16 +237,16 @@ static const struct bos_longopt bx_longopts[] = {
     { "max-lines", BOS_REQ_ARG, 'L' },
     { "max-args", BOS_REQ_ARG, 'n' },
     { "open-tty", BOS_NO_ARG, 'o' },
-    { "max-procs", BOS_REQ_ARG, 'P' },
     { "interactive", BOS_NO_ARG, 'p' },
-    { "process-slot-var", BOS_REQ_ARG, BX_OPT_SLOT_VAR },
     { "no-run-if-empty", BOS_NO_ARG, 'r' },
     { "max-chars", BOS_REQ_ARG, 's' },
-    { "show-limits", BOS_NO_ARG, BX_OPT_SHOW_LIMITS },
     { "verbose", BOS_NO_ARG, 't' },
+    { "show-limits", BOS_NO_ARG, BX_OPT_SHOW_LIMITS },
     { "exit", BOS_NO_ARG, 'x' },
-    { "help", BOS_NO_ARG, BOS_OPT_HELP },
+    { "max-procs", BOS_REQ_ARG, 'P' },
+    { "process-slot-var", BOS_REQ_ARG, BX_OPT_SLOT_VAR },
     { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+    { "help", BOS_NO_ARG, BOS_OPT_HELP },
     { NULL, 0, 0 }
 };
 

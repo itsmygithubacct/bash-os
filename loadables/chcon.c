@@ -39,16 +39,16 @@ enum
 };
 
 static const struct bos_longopt cc_longopts[] = {
+    { "recursive", BOS_NO_ARG, 'R' },
     { "dereference", BOS_NO_ARG, CC_DEREF },
     { "no-dereference", BOS_NO_ARG, 'h' },
-    { "user", BOS_REQ_ARG, 'u' },
-    { "type", BOS_REQ_ARG, 't' },
-    { "recursive", BOS_NO_ARG, 'R' },
-    { "reference", BOS_REQ_ARG, CC_REFERENCE },
-    { "role", BOS_REQ_ARG, 'r' },
-    { "range", BOS_REQ_ARG, 'l' },
     { "no-preserve-root", BOS_NO_ARG, CC_NO_PRESERVE },
     { "preserve-root", BOS_NO_ARG, CC_PRESERVE },
+    { "reference", BOS_REQ_ARG, CC_REFERENCE },
+    { "user", BOS_REQ_ARG, 'u' },
+    { "role", BOS_REQ_ARG, 'r' },
+    { "type", BOS_REQ_ARG, 't' },
+    { "range", BOS_REQ_ARG, 'l' },
     { "verbose", BOS_NO_ARG, 'v' },
     { "help", BOS_NO_ARG, BOS_OPT_HELP },
     { "version", BOS_NO_ARG, BOS_OPT_VERSION },

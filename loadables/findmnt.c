@@ -1464,25 +1464,25 @@ enum {
 
 static const struct bos_longopt fm_options[] = {
     { "all", BOS_NO_ARG, 'A' }, { "ascii", BOS_NO_ARG, 'a' }, { "bytes", BOS_NO_ARG, 'b' },
-    { "canonicalize", BOS_NO_ARG, 'c' }, { "df", BOS_NO_ARG, 'D' }, { "dfi", BOS_NO_ARG, 'I' },
-    { "direction", BOS_REQ_ARG, 'd' }, { "evaluate", BOS_NO_ARG, 'e' },
-    { "filter", BOS_REQ_ARG, 'Q' }, { "first-only", BOS_NO_ARG, 'f' }, { "fstab", BOS_NO_ARG, 's' },
-    { "help", BOS_NO_ARG, 'h' }, { "hyperlink", BOS_OPT_ARG, FO_LINK }, { "id", BOS_REQ_ARG, FO_ID },
+    { "canonicalize", BOS_NO_ARG, 'c' }, { "direction", BOS_REQ_ARG, 'd' }, { "df", BOS_NO_ARG, 'D' },
+    { "dfi", BOS_NO_ARG, 'I' }, { "evaluate", BOS_NO_ARG, 'e' },
+    { "first-only", BOS_NO_ARG, 'f' }, { "fstab", BOS_NO_ARG, 's' }, { "help", BOS_NO_ARG, 'h' },
     { "invert", BOS_NO_ARG, 'i' }, { "json", BOS_NO_ARG, 'J' }, { "kernel", BOS_OPT_ARG, FO_KERNEL },
-    { "list", BOS_NO_ARG, 'l' }, { "list-columns", BOS_NO_ARG, 'H' },
-    { "mountpoint", BOS_REQ_ARG, 'M' }, { "mtab", BOS_NO_ARG, 'm' },
-    { "nocanonicalize", BOS_NO_ARG, 'C' }, { "nofsroot", BOS_NO_ARG, 'v' },
+    { "list", BOS_NO_ARG, 'l' }, { "mountpoint", BOS_REQ_ARG, 'M' }, { "mtab", BOS_NO_ARG, 'm' },
     { "noheadings", BOS_NO_ARG, 'n' }, { "notruncate", BOS_NO_ARG, 'u' },
     { "options", BOS_REQ_ARG, 'O' }, { "output", BOS_REQ_ARG, 'o' },
-    { "output-all", BOS_NO_ARG, FO_ALL_COLUMNS }, { "pairs", BOS_NO_ARG, 'P' },
-    { "poll", BOS_OPT_ARG, 'p' }, { "pseudo", BOS_NO_ARG, FO_PSEUDO }, { "raw", BOS_NO_ARG, 'r' },
-    { "real", BOS_NO_ARG, FO_REAL }, { "shadowed", BOS_NO_ARG, FO_SHADOWED },
-    { "shell", BOS_NO_ARG, 'y' }, { "source", BOS_REQ_ARG, 'S' }, { "submounts", BOS_NO_ARG, 'R' },
-    { "tab-file", BOS_REQ_ARG, 'F' }, { "target", BOS_REQ_ARG, 'T' }, { "task", BOS_REQ_ARG, 'N' },
-    { "timeout", BOS_REQ_ARG, 'w' }, { "tree", BOS_NO_ARG, FO_TREE }, { "types", BOS_REQ_ARG, 't' },
-    { "uniq", BOS_NO_ARG, 'U' }, { "uniq-id", BOS_REQ_ARG, FO_UNIQUE },
-    { "verbose", BOS_NO_ARG, FO_VERBOSE }, { "verify", BOS_NO_ARG, 'x' },
-    { "version", BOS_NO_ARG, 'V' }, { "vfs-all", BOS_NO_ARG, FO_VFS_ALL }, { NULL, 0, 0 }
+    { "output-all", BOS_NO_ARG, FO_ALL_COLUMNS }, { "poll", BOS_OPT_ARG, 'p' },
+    { "pairs", BOS_NO_ARG, 'P' }, { "filter", BOS_REQ_ARG, 'Q' },
+    { "raw", BOS_NO_ARG, 'r' }, { "types", BOS_REQ_ARG, 't' },
+    { "nocanonicalize", BOS_NO_ARG, 'C' }, { "nofsroot", BOS_NO_ARG, 'v' },
+    { "submounts", BOS_NO_ARG, 'R' }, { "source", BOS_REQ_ARG, 'S' }, { "tab-file", BOS_REQ_ARG, 'F' },
+    { "task", BOS_REQ_ARG, 'N' }, { "target", BOS_REQ_ARG, 'T' },
+    { "timeout", BOS_REQ_ARG, 'w' }, { "uniq", BOS_NO_ARG, 'U' }, { "verify", BOS_NO_ARG, 'x' },
+    { "version", BOS_NO_ARG, 'V' }, { "shell", BOS_NO_ARG, 'y' }, { "verbose", BOS_NO_ARG, FO_VERBOSE },
+    { "tree", BOS_NO_ARG, FO_TREE }, { "real", BOS_NO_ARG, FO_REAL }, { "pseudo", BOS_NO_ARG, FO_PSEUDO },
+    { "vfs-all", BOS_NO_ARG, FO_VFS_ALL }, { "shadowed", BOS_NO_ARG, FO_SHADOWED },
+    { "hyperlink", BOS_OPT_ARG, FO_LINK }, { "id", BOS_REQ_ARG, FO_ID },
+    { "uniq-id", BOS_REQ_ARG, FO_UNIQUE }, { "list-columns", BOS_NO_ARG, 'H' }, { NULL, 0, 0 }
 };
 
 /* Options that exclude each other; the message names them all. */

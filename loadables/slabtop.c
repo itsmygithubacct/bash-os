@@ -406,8 +406,8 @@ int
 slabtop_builtin(WORD_LIST *list)
 {
     static const struct bos_longopt options[] = {
-        {"delay", BOS_REQ_ARG, 'd'}, {"once", BOS_NO_ARG, 'o'},
-        {"sort", BOS_REQ_ARG, 's'}, {"help", BOS_NO_ARG, 'h'},
+        {"delay", BOS_REQ_ARG, 'd'}, {"sort", BOS_REQ_ARG, 's'},
+        {"once", BOS_NO_ARG, 'o'}, {"help", BOS_NO_ARG, 'h'},
         {"version", BOS_NO_ARG, 'V'}, {NULL, 0, 0}
     };
     int once = 0, delay = 0, option, status = EXECUTION_FAILURE;

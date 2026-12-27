@@ -485,7 +485,7 @@ run_parts_builtin (WORD_LIST *list)
         { "umask", BOS_REQ_ARG, 'u' }, { "arg", BOS_REQ_ARG, 'a' },
         { "help", BOS_NO_ARG, 'h' }, { "version", BOS_NO_ARG, 'V' },
         { "lsbsysinit", BOS_NO_ARG, RP_LSB_NAMES }, { "regex", BOS_REQ_ARG, RP_PATTERN },
-        { "exit-on-error", BOS_NO_ARG, RP_EXIT }, { "stdin", BOS_NO_ARG, RP_STDIN },
+        { "stdin", BOS_NO_ARG, RP_STDIN }, { "exit-on-error", BOS_NO_ARG, RP_EXIT },
         { "new-session", BOS_NO_ARG, RP_SESSION }, { NULL, 0, 0 }
     };
     int c, rc = EXECUTION_FAILURE, mask;

@@ -1184,13 +1184,13 @@ bw_loop (struct bw_state *s)
 /* ---- options ---- */
 
 static const struct bos_longopt bw_longopts[] = {
-  { "beep", BOS_NO_ARG, 'b' }, { "color", BOS_NO_ARG, 'c' },
-  { "no-color", BOS_NO_ARG, 'C' }, { "differences", BOS_OPT_ARG, 'd' },
+  { "color", BOS_NO_ARG, 'c' }, { "no-color", BOS_NO_ARG, 'C' },
+  { "differences", BOS_OPT_ARG, 'd' }, { "help", BOS_NO_ARG, 'h' },
+  { "interval", BOS_REQ_ARG, 'n' }, { "beep", BOS_NO_ARG, 'b' },
   { "errexit", BOS_NO_ARG, 'e' }, { "chgexit", BOS_NO_ARG, 'g' },
   { "equexit", BOS_REQ_ARG, 'q' }, { "exec", BOS_NO_ARG, 'x' },
-  { "help", BOS_NO_ARG, 'h' }, { "interval", BOS_REQ_ARG, 'n' },
-  { "no-rerun", BOS_NO_ARG, 'r' }, { "no-title", BOS_NO_ARG, 't' },
-  { "no-wrap", BOS_NO_ARG, 'w' }, { "precise", BOS_NO_ARG, 'p' },
+  { "precise", BOS_NO_ARG, 'p' }, { "no-rerun", BOS_NO_ARG, 'r' },
+  { "no-title", BOS_NO_ARG, 't' }, { "no-wrap", BOS_NO_ARG, 'w' },
   { "version", BOS_NO_ARG, 'v' }, { NULL, 0, 0 }
 };
 

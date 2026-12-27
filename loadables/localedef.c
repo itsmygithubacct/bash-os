@@ -1343,12 +1343,12 @@ static void ld_main(int argc, char **argv)
 {
     static const struct bos_longopt opts[] = {
         {"charmap",1,'f'},{"inputfile",1,'i'},{"repertoire-map",1,'u'},
-        {"force",0,'c'},{"no-hard-links",0,NOLINK_OPT},{"no-warnings",1,NOWARN_OPT},
-        {"posix",0,POSIX_OPT},{"prefix",1,PREFIX_OPT},{"quiet",0,QUIET_OPT},
-        {"verbose",0,'v'},{"warnings",1,WARN_OPT},{"add-to-archive",0,ADD_AR},
-        {"alias-file",1,'A'},{"big-endian",0,BIG_END},{"delete-from-archive",0,DELETE_AR},
-        {"list-archive",0,LIST_AR},{"little-endian",0,LITTLE_END},{"no-archive",0,NO_AR},
-        {"replace",0,REPLACE_AR},{"help",0,BOS_OPT_HELP},{"usage",0,USAGE_OPT},
+        {"force",0,'c'},{"no-hard-links",0,NOLINK_OPT},{"prefix",1,PREFIX_OPT},
+        {"posix",0,POSIX_OPT},{"quiet",0,QUIET_OPT},{"verbose",0,'v'},
+        {"no-warnings",1,NOWARN_OPT},{"warnings",1,WARN_OPT},{"no-archive",0,NO_AR},
+        {"add-to-archive",0,ADD_AR},{"replace",0,REPLACE_AR},{"delete-from-archive",0,DELETE_AR},
+        {"list-archive",0,LIST_AR},{"alias-file",1,'A'},{"little-endian",0,LITTLE_END},
+        {"big-endian",0,BIG_END},{"help",0,BOS_OPT_HELP},{"usage",0,USAGE_OPT},
         {"version",0,'V'},{NULL,0,0}
     };
     (void)argc;

@@ -499,12 +499,12 @@ int
 uuidgen_builtin (WORD_LIST *list)
 {
   static const struct bos_longopt longopts[] = {
-    { "count", BOS_REQ_ARG, 'C' }, { "help", BOS_NO_ARG, 'h' },
-    { "hex", BOS_NO_ARG, 'x' }, { "md5", BOS_NO_ARG, 'm' },
+    { "random", BOS_NO_ARG, 'r' }, { "time", BOS_NO_ARG, 't' },
+    { "version", BOS_NO_ARG, 'V' }, { "help", BOS_NO_ARG, 'h' },
     { "namespace", BOS_REQ_ARG, 'n' }, { "name", BOS_REQ_ARG, 'N' },
-    { "random", BOS_NO_ARG, 'r' }, { "sha1", BOS_NO_ARG, 's' },
-    { "time", BOS_NO_ARG, 't' }, { "time-v6", BOS_NO_ARG, '6' },
-    { "time-v7", BOS_NO_ARG, '7' }, { "version", BOS_NO_ARG, 'V' }, { NULL, 0, 0 }
+    { "md5", BOS_NO_ARG, 'm' }, { "count", BOS_REQ_ARG, 'C' },
+    { "sha1", BOS_NO_ARG, 's' }, { "time-v6", BOS_NO_ARG, '6' },
+    { "time-v7", BOS_NO_ARG, '7' }, { "hex", BOS_NO_ARG, 'x' }, { NULL, 0, 0 }
   };
   /* No two options of a group go together. */
   static const struct { const char *letters, *names; } groups[] = {

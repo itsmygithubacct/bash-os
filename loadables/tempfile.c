@@ -61,8 +61,8 @@ int
 tempfile_builtin (WORD_LIST *list)
 {
     static const struct bos_longopt longopts[] = {
-        { "directory", BOS_REQ_ARG, 'd' }, { "mode", BOS_REQ_ARG, 'm' }, { "name", BOS_REQ_ARG, 'n' },
-        { "prefix", BOS_REQ_ARG, 'p' }, { "suffix", BOS_REQ_ARG, 's' },
+        { "prefix", BOS_REQ_ARG, 'p' }, { "suffix", BOS_REQ_ARG, 's' }, { "directory", BOS_REQ_ARG, 'd' },
+        { "mode", BOS_REQ_ARG, 'm' }, { "name", BOS_REQ_ARG, 'n' },
         { "help", BOS_NO_ARG, 'H' }, { "version", BOS_NO_ARG, 'V' }, { NULL, 0, 0 } };
     const char *dir = NULL, *name = NULL, *prefix = "file", *suffix = "";
     char *end;

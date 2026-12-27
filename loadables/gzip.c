@@ -811,17 +811,17 @@ static int gzip_run(WORD_LIST *list, int decode)
     int rc = 0, c;
     enum { GZ_OPT_RSYNCABLE = BOS_OPT_FIRST, GZ_OPT_SYNCHRONOUS };
     static const struct bos_longopt longopts[] = {
-        { "stdout", BOS_NO_ARG, 'c' }, { "to-stdout", BOS_NO_ARG, 'c' },
-        { "decompress", BOS_NO_ARG, 'd' }, { "uncompress", BOS_NO_ARG, 'd' },
-        { "force", BOS_NO_ARG, 'f' }, { "help", BOS_NO_ARG, BOS_OPT_HELP },
-        { "keep", BOS_NO_ARG, 'k' }, { "license", BOS_NO_ARG, 'L' }, { "list", BOS_NO_ARG, 'l' },
-        { "no-name", BOS_NO_ARG, 'n' }, { "name", BOS_NO_ARG, 'N' },
-        { "quiet", BOS_NO_ARG, 'q' }, { "silent", BOS_NO_ARG, 'q' },
-        { "recursive", BOS_NO_ARG, 'r' }, { "rsyncable", BOS_NO_ARG, GZ_OPT_RSYNCABLE },
-        { "synchronous", BOS_NO_ARG, GZ_OPT_SYNCHRONOUS },
+        { "ascii", BOS_NO_ARG, 'a' }, { "to-stdout", BOS_NO_ARG, 'c' },
+        { "stdout", BOS_NO_ARG, 'c' }, { "decompress", BOS_NO_ARG, 'd' },
+        { "uncompress", BOS_NO_ARG, 'd' }, { "force", BOS_NO_ARG, 'f' },
+        { "help", BOS_NO_ARG, BOS_OPT_HELP }, { "keep", BOS_NO_ARG, 'k' }, { "list", BOS_NO_ARG, 'l' },
+        { "license", BOS_NO_ARG, 'L' }, { "no-name", BOS_NO_ARG, 'n' },
+        { "name", BOS_NO_ARG, 'N' }, { "quiet", BOS_NO_ARG, 'q' },
+        { "silent", BOS_NO_ARG, 'q' }, { "synchronous", BOS_NO_ARG, GZ_OPT_SYNCHRONOUS },
+        { "recursive", BOS_NO_ARG, 'r' },
         { "suffix", BOS_REQ_ARG, 'S' }, { "test", BOS_NO_ARG, 't' },
         { "verbose", BOS_NO_ARG, 'v' }, { "version", BOS_NO_ARG, BOS_OPT_VERSION },
-        { "fast", BOS_NO_ARG, '1' }, { "best", BOS_NO_ARG, '9' }, { "ascii", BOS_NO_ARG, 'a' },
+        { "fast", BOS_NO_ARG, '1' }, { "best", BOS_NO_ARG, '9' }, { "rsyncable", BOS_NO_ARG, GZ_OPT_RSYNCABLE },
         { NULL, 0, 0 }
     };
     /* GNU gzip's getopt_long: permuted operands, unambiguous prefixes,

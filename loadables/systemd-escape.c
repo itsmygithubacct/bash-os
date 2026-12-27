@@ -191,7 +191,7 @@ systemd_escape_builtin (WORD_LIST *list)
 {
     static const struct bos_longopt longs[] = {
         { "help", BOS_NO_ARG, 'h' }, { "version", BOS_NO_ARG, 1 }, { "suffix", BOS_REQ_ARG, 2 }, { "template", BOS_REQ_ARG, 3 },
-        { "instance", BOS_NO_ARG, 4 }, { "unescape", BOS_NO_ARG, 'u' }, { "mangle", BOS_NO_ARG, 'm' }, { "path", BOS_NO_ARG, 'p' }, { NULL, 0, 0 } };
+        { "unescape", BOS_NO_ARG, 'u' }, { "mangle", BOS_NO_ARG, 'm' }, { "path", BOS_NO_ARG, 'p' }, { "instance", BOS_NO_ARG, 4 }, { NULL, 0, 0 } };
     bos_getopt g;
     const char *suffix = NULL, *template = NULL, *wrong = NULL;
     int c, status = -1, undo = 0, mangle = 0, path = 0, instance = 0;

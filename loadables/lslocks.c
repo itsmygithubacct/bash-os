@@ -262,9 +262,9 @@ ll_main (int argc, char **argv)
     enum { ALL_COLUMNS = BOS_OPT_FIRST };
     static const struct bos_longopt longs[] = {
         { "bytes", BOS_NO_ARG, 'b' }, { "json", BOS_NO_ARG, 'J' }, { "pid", BOS_REQ_ARG, 'p' },
-        { "list-columns", BOS_NO_ARG, 'H' }, { "output", BOS_REQ_ARG, 'o' }, { "output-all", BOS_NO_ARG, ALL_COLUMNS },
-        { "notruncate", BOS_NO_ARG, 'u' }, { "noheadings", BOS_NO_ARG, 'n' }, { "raw", BOS_NO_ARG, 'r' },
-        { "noinaccessible", BOS_NO_ARG, 'i' }, { "version", BOS_NO_ARG, 'V' }, { "help", BOS_NO_ARG, 'h' }, { NULL, 0, 0 }
+        { "help", BOS_NO_ARG, 'h' }, { "output", BOS_REQ_ARG, 'o' }, { "output-all", BOS_NO_ARG, ALL_COLUMNS },
+        { "notruncate", BOS_NO_ARG, 'u' }, { "version", BOS_NO_ARG, 'V' }, { "noheadings", BOS_NO_ARG, 'n' },
+        { "raw", BOS_NO_ARG, 'r' }, { "noinaccessible", BOS_NO_ARG, 'i' }, { "list-columns", BOS_NO_ARG, 'H' }, { NULL, 0, 0 }
     };
     struct bos_columns cols;
     struct tt t = { .title = "locks" };

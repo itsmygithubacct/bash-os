@@ -2521,14 +2521,14 @@ m4_main (int argc, char **argv)
 {
     enum { ODD = BOS_OPT_FIRST, DEBUG_FILE };
     static const struct bos_longopt names[] = {
-        { "arglength", BOS_REQ_ARG, 'l' }, { "debug", BOS_OPT_ARG, 'd' }, { "debugfile", BOS_OPT_ARG, DEBUG_FILE },
-        { "define", BOS_REQ_ARG, 'D' }, { "error-output", BOS_REQ_ARG, 'o' }, { "fatal-warnings", BOS_NO_ARG, 'E' },
-        { "freeze-state", BOS_REQ_ARG, 'F' }, { "gnu", BOS_NO_ARG, 'g' }, { "hashsize", BOS_REQ_ARG, 'H' },
-        { "help", BOS_NO_ARG, BOS_OPT_HELP }, { "include", BOS_REQ_ARG, 'I' }, { "interactive", BOS_NO_ARG, 'i' },
-        { "nesting-limit", BOS_REQ_ARG, 'L' }, { "prefix-builtins", BOS_NO_ARG, 'P' }, { "quiet", BOS_NO_ARG, 'Q' },
-        { "reload-state", BOS_REQ_ARG, 'R' }, { "silent", BOS_NO_ARG, 'Q' }, { "synclines", BOS_NO_ARG, 's' },
-        { "trace", BOS_REQ_ARG, 't' }, { "traditional", BOS_NO_ARG, 'G' }, { "undefine", BOS_REQ_ARG, 'U' },
-        { "version", BOS_NO_ARG, BOS_OPT_VERSION }, { "warn-macro-sequence", BOS_OPT_ARG, ODD }, { NULL, 0, 0 }
+        { "arglength", BOS_REQ_ARG, 'l' }, { "debug", BOS_OPT_ARG, 'd' }, { "define", BOS_REQ_ARG, 'D' },
+        { "error-output", BOS_REQ_ARG, 'o' }, { "fatal-warnings", BOS_NO_ARG, 'E' }, { "freeze-state", BOS_REQ_ARG, 'F' },
+        { "gnu", BOS_NO_ARG, 'g' }, { "hashsize", BOS_REQ_ARG, 'H' }, { "include", BOS_REQ_ARG, 'I' },
+        { "interactive", BOS_NO_ARG, 'i' }, { "nesting-limit", BOS_REQ_ARG, 'L' }, { "prefix-builtins", BOS_NO_ARG, 'P' },
+        { "quiet", BOS_NO_ARG, 'Q' }, { "reload-state", BOS_REQ_ARG, 'R' }, { "silent", BOS_NO_ARG, 'Q' },
+        { "synclines", BOS_NO_ARG, 's' }, { "trace", BOS_REQ_ARG, 't' }, { "traditional", BOS_NO_ARG, 'G' },
+        { "undefine", BOS_REQ_ARG, 'U' }, { "debugfile", BOS_OPT_ARG, DEBUG_FILE }, { "warn-macro-sequence", BOS_OPT_ARG, ODD },
+        { "help", BOS_NO_ARG, BOS_OPT_HELP }, { "version", BOS_NO_ARG, BOS_OPT_VERSION }, { NULL, 0, 0 }
     };
     const char *freeze = NULL, *thaw = NULL, *debug_file = NULL;
     int set_debug_file = 0, later_count = 0, ignore = 0;
