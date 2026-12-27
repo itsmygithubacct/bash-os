@@ -214,6 +214,14 @@ All notable changes to bash-os are recorded here. Versions follow
 - `xz` keeps to a memory limit as Debian's does: with `--no-adjust`, with
   `--lzma2`, for `--list` and with `--memlimit-mt-decompress`.
 - `gzip` ends its work at a file that is cut off, as GNU gzip does.
+- `strace` decodes calls, structures, signals and errors of x86-64 and arm64,
+  takes classes, path and status filters, timing, summaries, split logs and
+  fault injection.
+- `mkfs` starts the program of the type that is wanted, and `getconf` knows
+  every name that Debian's does. `keyctl` and `genl` have the operations that
+  were missing; `fsck`, `wipefs`, `blockdev`, `lsattr`, `rtacct` and `savelog`
+  follow Debian in options and messages.
+- `dpkg --verify` prints what it finds at once, and MD5 sums are faster.
 - `fdisk` can be built for 32-bit ARM again.
 
 ### Changed
