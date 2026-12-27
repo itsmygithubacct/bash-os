@@ -22,8 +22,14 @@ All notable changes to bash-os are recorded here. Versions follow
   dialog or script; `ftp` also takes addresses of files.
 - `parallel` is a new command that runs shell jobs side by side on this
   machine, with the options of GNU parallel for input, output, retries and logs.
-- `ethtool` is a new command that shows and changes the settings of network
-  interfaces.
+- `ethtool`, `lspci` and `dmidecode` are new commands that show network
+  interfaces, PCI devices and what the firmware says about the machine;
+  `ethtool` changes settings, too.
+- `socat` is a new command that joins two files, pipes, terminals, programs or
+  sockets, also with TLS. `arping` is new and asks for neighbours by ARP.
+- `mkfs.vfat`, `mkfs.fat`, `mkdosfs`, `fsck.fat` and `fatlabel` are new commands
+  that make, check and name FAT file systems.
+- `htop` is a new command that shows processes, processors and memory live.
 - `xgettext` is a new command that collects the texts for translation from
   source files, and `figlet` one that writes in large letters.
 - `fdisk` edits DOS and GPT disks in the dialog of Debian's, with its expert
@@ -150,6 +156,8 @@ All notable changes to bash-os are recorded here. Versions follow
   its cache, `-i`, `-p`, `-U`, `-L` and the output formats of Debian's.
 - `sfdisk` places logical partitions as Debian's does when gaps between them
   are out of order.
+- `at` and `batch` tell the `atd` of the system about a new job, and warn as
+  Debian's do when it does not run.
 - `less` on a pipe keeps reading after ^C ended a jump to a far line, and shows
   no total before it has seen the end.
 - `sed` no longer ends with status 4 after an earlier command of the script
