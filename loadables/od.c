@@ -50,7 +50,6 @@
 #include "own-stdin.h"
 
 #define OD_DEFAULT_WIDTH 16   /* default bytes per output line */
-#define OD_MAX_SPECS     16   /* max stacked -t / legacy selectors */
 
 /* A single display format. kind: 'c' char-escape, 'a' named-char,
    'i' integer (then base in 'x'/'o'/'d'/'u' and bytes in {1,2,4,8}),
@@ -65,8 +64,9 @@ typedef struct {
 
 typedef struct {
     char addr_radix;       /* 'x' 'o' 'd' 'n' */
-    od_spec specs[OD_MAX_SPECS];
-    int  nspecs;
+    od_spec *specs;
+    size_t nspecs, capacity;
+    int allocation_failed;
     int  width;            /* bytes per output line */
     int  no_dedup;         /* -v: disable '*' run collapsing */
     int  strings_min;      /* 0 = -s mode off; otherwise minimum run length */
@@ -107,8 +107,17 @@ od_spec_field (char kind, char base, int bytes)
 static od_spec *
 od_add_spec (od_opts *o, char kind, char base, int bytes)
 {
-    if (o->nspecs >= OD_MAX_SPECS)
-        return NULL;
+    if (o->nspecs == o->capacity) {
+        size_t capacity = o->capacity ? o->capacity * 2 : 8;
+        od_spec *specs = capacity <= (size_t) -1 / sizeof *specs
+                       ? realloc (o->specs, capacity * sizeof *specs) : NULL;
+        if (!specs) {
+            o->allocation_failed = 1;
+            return NULL;
+        }
+        o->capacity = capacity;
+        o->specs = specs;
+    }
     od_spec *s = &o->specs[o->nspecs++];
     s->kind  = kind;
     s->base  = base;
@@ -366,11 +375,9 @@ od_emit_spec_line (const od_spec *s, const unsigned char *buf, size_t n,
         return;
     }
     /* Each group of `groupbytes` bytes is a column of total width `gwidth`,
-       shared by this spec's `elems_per_group` elements. GNU divides the
-       column evenly; any remainder is added to the FIRST element's field. */
+       shared by this spec's elements. Round each right edge up so extra
+       spaces are distributed across the group. */
     int elems_per_group = groupbytes / s->bytes;
-    int base_field = gwidth / elems_per_group;
-    int extra = gwidth - base_field * elems_per_group;   /* goes on first elem */
     int printed = 0;
     for (int g = 0; g < width; g += groupbytes) {
         if ((size_t) g >= n) break;                  /* no data left */
@@ -378,7 +385,8 @@ od_emit_spec_line (const od_spec *s, const unsigned char *buf, size_t n,
         for (size_t i = (size_t) g;
              i < (size_t) (g + groupbytes) && i < n;
              i += (size_t) s->bytes, e++) {
-            int target = base_field + (e == 0 ? extra : 0);
+            int edge = e * gwidth + elems_per_group - 1;
+            int target = (edge + gwidth) / elems_per_group - edge / elems_per_group;
             int pad = target - s->field;             /* left-pad to align */
             printed += target;
             for (int p = 0; p < pad; p++) putchar (' ');
@@ -476,10 +484,10 @@ od_dump (od_input *in, od_opts *o, int *seen_block, unsigned char *prev,
 {
     /* Largest element width and the aligned group width across all specs. */
     int groupbytes = 1;
-    for (int k = 0; k < o->nspecs; k++)
+    for (size_t k = 0; k < o->nspecs; k++)
         if (o->specs[k].bytes > groupbytes) groupbytes = o->specs[k].bytes;
     int gwidth = 0;
-    for (int k = 0; k < o->nspecs; k++) {
+    for (size_t k = 0; k < o->nspecs; k++) {
         int gw = (groupbytes / o->specs[k].bytes) * o->specs[k].field;
         if (gw > gwidth) gwidth = gw;
     }
@@ -515,7 +523,7 @@ od_dump (od_input *in, od_opts *o, int *seen_block, unsigned char *prev,
         }
         *dedup_active = 0;
 
-        for (int k = 0; k < o->nspecs; k++) {
+        for (size_t k = 0; k < o->nspecs; k++) {
             if (k == 0) od_print_prefix (o, off);
             else {
                 int aw = od_prefix_width (o);
@@ -734,9 +742,14 @@ od_parse_type (const char *type, od_opts *o)
                    || base == 'u') {
             int is_float = base == 'f';
             if (isdigit ((unsigned char) *p)) {
-                long n = 0;
-                for (; isdigit ((unsigned char) *p); p++)
-                    if (n < 100000) n = n * 10 + (*p - '0');
+                char *end;
+                errno = 0;
+                long n = strtol (p, &end, 10);
+                if (errno == ERANGE || n > INT_MAX) {
+                    builtin_error ("invalid type string %s", bos_q (type));
+                    return -1;
+                }
+                p = end;
                 bytes = (int) n;
                 if (is_float ? (bytes != 2 && bytes != 4 && bytes != 8 && (bytes != 16 || !OD_LONG_DOUBLE))
                              : (bytes != 1 && bytes != 2 && bytes != 4 && bytes != 8)) {
@@ -1154,12 +1167,18 @@ od_builtin (WORD_LIST *list)
     if (!o.strings_min && o.gnu_strings_min < 0 && o.nspecs == 0)
         od_add_spec (&o, 'i', 'o', 2);
 
+    if (o.allocation_failed) {
+        builtin_error ("out of memory");
+        rc = EXECUTION_FAILURE;
+        goto out;
+    }
+
     /* The width must be a multiple of the widest element; GNU warns and
        falls back to one element per line. */
     int buffer_width = o.width;
     if (o.nspecs && !o.strings_min && o.gnu_strings_min < 0) {
         int gb = 1;
-        for (int k = 0; k < o.nspecs; k++)
+        for (size_t k = 0; k < o.nspecs; k++)
             if (o.specs[k].bytes > gb) gb = o.specs[k].bytes;
         if (o.width % gb) {
             builtin_error ("warning: invalid width %d; using %d instead", o.width, gb);
@@ -1201,6 +1220,7 @@ od_builtin (WORD_LIST *list)
     }
 
 out:
+    free (o.specs);
     if (own_files && files)
         dispose_words (files);
     if (norm)

@@ -437,6 +437,33 @@
       "timeout": 15,
       "script": "printf '\\0\\0\\310\\102\\0\\200\\54\\104\\0\\0\\200\\77\\0\\44\\164\\111\\1\\0\\0\\0' | od -An -t fF\nprintf '\\0\\0\\0\\0\\0\\0\\131\\100\\0\\0\\0\\0\\200\\204\\56\\101\\0\\0\\0\\0\\0\\0\\0\\200' | od -An -t fD\nprintf '\\54\\104\\310\\102\\0\\0\\1\\0' | od -An -t fB\n",
       "stdout": "             100             690               1           1e+06\n           1e-45\n                      100                  1000000\n                       -0\n             688             100               0      9.1835e-41\n"
+    },
+    {
+      "id": "typed-partial",
+      "kind": "contract",
+      "purpose": "Compare mixed formats and byte order on an incomplete word.",
+      "script": "printf 'abcde\\377\\0' | od --endian=big -Ax -t x1z -t u2 -w4\nprintf 'abcde\\377\\0' | od -An -t x1z -t f8z -w8",
+      "expected_status": 0,
+      "stdout": "000000 61 62 63 64  >abcd<\n       24930 25444\n000004 65 ff 00     >e..<\n       26111     0\n000007\n  61 62 63 64 65 ff 00     >abcde..<\n    1.38739038931679e-309  >abcde..<\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "stacked-spacing",
+      "kind": "contract",
+      "purpose": "Distribute padding across a group of four bytes shared by three formats.",
+      "script": "printf 'abcde\\377\\0' | od -t x1zd2u4 -w8",
+      "expected_status": 0,
+      "stdout": "0000000  61 62  63 64  65 ff  00     >abcde..<\n         25185  25699   -155      0\n           1684234849         65381\n0000007\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "many-formats",
+      "kind": "contract",
+      "purpose": "Retain every selector when more than sixteen formats are stacked.",
+      "script": "printf A | od -An -t aaaaaaaaaaaaaaaax1",
+      "expected_status": 0,
+      "stdout": "   A\n   A\n   A\n   A\n   A\n   A\n   A\n   A\n   A\n   A\n   A\n   A\n   A\n   A\n   A\n   A\n  41\n",
+      "stderr": "empty"
     }
   ]
 }
