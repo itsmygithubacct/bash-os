@@ -107,11 +107,11 @@ All notable changes to bash-os are recorded here. Versions follow
 - Starting a program and waiting for it is written once for 16 commands. The
   digests and ciphers of `crypto`, the requests of `auth`, the queries of `ntp`
   and the ways of `find` to run a command are each one function now.
-- `expand` copies text between tabs in one piece and takes half to a fifth of
-  the time.
+- `expand` copies text between tabs in one piece and takes a quarter to two
+  thirds of the time.
 - `awk` splits a record only as far as its fields are used, keeps the patterns that
-  it has compiled, and finds its variables without comparing names. Most programs
-  take a sixth to a half of the time; with a regular expression as `RS` a tenth.
+  it has compiled, and finds its variables without comparing names. Programs that use
+  few fields take a sixth to a half of the time; with a regular expression as `RS` a tenth.
 - `crypto pbkdf2` takes half the time.
 - `xxd` and `factor` take a quarter of the time, `tr` a third to a half, `wc -l` two thirds.
 - `undo` and `redo` of an editor buffer, the objects that `obj` writes, minimum
