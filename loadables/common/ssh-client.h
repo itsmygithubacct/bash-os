@@ -8,6 +8,7 @@
 #define BASHOS_SSH_CLIENT_H
 
 #include <sys/ioctl.h>
+#include "clock.h"
 #include <sys/time.h>
 #include <sys/un.h>
 #include <net/if.h>
@@ -105,14 +106,6 @@ static struct {
 
 static volatile sig_atomic_t sc_size_changed, sc_quit;
 
-static long long
-sc_now (void)
-{
-    struct timespec t;
-    clock_gettime (CLOCK_MONOTONIC, &t);
-    return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
-}
-
 /* ---- the terminal ---- */
 
 static void
@@ -185,7 +178,7 @@ sc_wait (int fd, int events, long long until)
 {
     for (;;) {
         struct pollfd p = { .fd = fd, .events = events };
-        long long left = until < 0 ? -1 : until - sc_now ();
+        long long left = until < 0 ? -1 : until - bos_now_ms ();
         if (until >= 0 && left < 0)
             left = 0;
         int n = poll (&p, 1, left > INT_MAX ? INT_MAX : (int) left);
@@ -245,7 +238,7 @@ sc_connect (void)
     struct addrinfo hints = { .ai_family = sc_family (), .ai_socktype = SOCK_STREAM }, *all = NULL;
     char port[16], name[NI_MAXHOST];
     const char *limit = oc_get (O_ConnectTimeout);
-    long long until = strcmp (limit, "none") && atol (limit) > 0 ? sc_now () + atol (limit) * 1000LL : -1;
+    long long until = strcmp (limit, "none") && atol (limit) > 0 ? bos_now_ms () + atol (limit) * 1000LL : -1;
     snprintf (port, sizeof port, "%d", oc.port);
     int error = getaddrinfo (oc.host, port, &hints, &all);
     if (error) {
@@ -442,7 +435,7 @@ static void
 sc_check_banner (void)
 {
     const char *limit = oc_get (O_ConnectTimeout);
-    long long until = strcmp (limit, "none") && atol (limit) > 0 ? sc_now () + atol (limit) * 1000LL : -1;
+    long long until = strcmp (limit, "none") && atol (limit) > 0 ? bos_now_ms () + atol (limit) * 1000LL : -1;
     char text[8200];
     for (ssize_t before = 0;;) {
         if (!sc_wait (sc.fd, POLLIN, until)) {
@@ -2213,7 +2206,7 @@ static int
 sm_open_control (const char *path)
 {
     struct sockaddr_un a;
-    char *early = sk_fmt ("%s.%08lx", path, (unsigned long) getpid () ^ (unsigned long) sc_now ());
+    char *early = sk_fmt ("%s.%08lx", path, (unsigned long) getpid () ^ (unsigned long) bos_now_ms ());
     mode_t mask = umask (0177);
     int fd = socket (AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     int good = fd >= 0 && sc_unix_address (early, &a) && !bind (fd, (struct sockaddr *) &a, sizeof a) && !listen (fd, 64);
@@ -2668,7 +2661,7 @@ sc_loop (struct sc_channel *main_channel)
             sigaction (numbers[i], &note, NULL);
     }
     ssh_set_blocking (sc.session, 0);
-    sc.last_heard = sc.idle_since = sc_now ();
+    sc.last_heard = sc.idle_since = bos_now_ms ();
     struct pollfd *p = NULL;
     size_t room = 0;
     while (!sc_quit) {
@@ -2700,7 +2693,7 @@ sc_loop (struct sc_channel *main_channel)
             p[n++] = (struct pollfd) { .fd = m->fd, .events = POLLIN };
         p[n++] = (struct pollfd) { .fd = flags & SSH_WRITE_PENDING ? sc.out : -1, .events = POLLOUT };
         p[n++] = (struct pollfd) { .fd = sc.control, .events = POLLIN };
-        long long now = sc_now (), wait = -1;
+        long long now = bos_now_ms (), wait = -1;
         if (every > 0)
             wait = sc.last_heard + every * 1000LL - now;
         if (sc.forked && linger > 0 && !sc.channels && !sc.clients) {
@@ -2728,15 +2721,15 @@ sc_loop (struct sc_channel *main_channel)
                 }
         }
         if (p[0].revents)
-            sc.last_heard = sc_now (), sc.alive_sent = 0;
-        else if (every > 0 && sc_now () - sc.last_heard >= every * 1000LL) {
+            sc.last_heard = bos_now_ms (), sc.alive_sent = 0;
+        else if (every > 0 && bos_now_ms () - sc.last_heard >= every * 1000LL) {
             if (sc.alive_sent >= most) {
                 oc_say (OC_INFO, "Timeout, server %s not responding.", oc.host);
                 status = 255;
                 goto over;
             }
             sc.alive_sent++;
-            sc.last_heard = sc_now ();
+            sc.last_heard = bos_now_ms ();
             ssh_send_keepalive (sc.session);
         }
         size_t at = 1;
@@ -2780,7 +2773,7 @@ sc_loop (struct sc_channel *main_channel)
                 }
             }
             sc_free_channel (c);
-            sc.idle_since = sc_now ();
+            sc.idle_since = bos_now_ms ();
         }
         if (!alive) {
             if (status < 0) {
@@ -2820,7 +2813,7 @@ sc_loop (struct sc_channel *main_channel)
             close (this->fd);
             *m = this->next;
             free (this);
-            sc.idle_since = sc_now ();
+            sc.idle_since = bos_now_ms ();
         }
         if (sc.control >= 0 && p[n - 1].revents & POLLIN)
             sm_accept ();

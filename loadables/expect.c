@@ -28,6 +28,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "clock.h"
 #include "child-wait.h"
 #include "command-run.h"
 
@@ -92,15 +93,6 @@ be_sigalrm_guard_end (struct be_sigalrm_guard *g)
   g->active = 0;
   if (seen && g->old_alrm.sa_handler != SIG_IGN)
     raise (SIGALRM);
-}
-
-static int64_t
-be_now_ms (void)
-{
-  struct timespec ts;
-  if (clock_gettime (CLOCK_MONOTONIC, &ts) < 0)
-    return 0;
-  return (int64_t) ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
 static int be_write_all (int fd, const char *data, size_t n);
@@ -309,7 +301,7 @@ be_poll_read (be_state *st, int64_t deadline, int eof_rc, int timeout_rc)
   for (;;)
     {
       /* A zero deadline preserves -t 0's nonblocking drain of ready input. */
-      int64_t rem = deadline ? deadline - be_now_ms () : 0;
+      int64_t rem = deadline ? deadline - bos_now_ms () : 0;
       if (deadline && rem <= 0) return timeout_rc;
       struct pollfd pfd = { .fd = st->fd, .events = POLLIN | POLLHUP | POLLERR, .revents = 0 };
       int pr = poll (&pfd, 1, rem > INT_MAX ? INT_MAX : (int) rem);
@@ -587,7 +579,7 @@ be_expect_cmd (WORD_LIST *args)
   if (!st)
     { builtin_error ("expect: state table full"); return EXECUTION_FAILURE; }
 
-  int64_t deadline = timeout ? be_now_ms () + (int64_t) timeout * 1000 : 0;
+  int64_t deadline = timeout ? bos_now_ms () + (int64_t) timeout * 1000 : 0;
   for (;;)
     {
       char *m = NULL;
@@ -647,7 +639,7 @@ be_expect_alt_cmd (WORD_LIST *args)
   if (!st)
     { builtin_error ("expect-alt: state table full"); return EXECUTION_FAILURE; }
 
-  int64_t deadline = timeout ? be_now_ms () + (int64_t) timeout * 1000 : 0;
+  int64_t deadline = timeout ? bos_now_ms () + (int64_t) timeout * 1000 : 0;
   for (;;)
     {
       for (int i = 0; i < npat; i++)
@@ -693,7 +685,7 @@ be_eof_cmd (WORD_LIST *args)
   be_state *st = be_get_state (fd, 1);
   if (!st)
     { builtin_error ("eof: state table full"); return EXECUTION_FAILURE; }
-  int64_t deadline = timeout ? be_now_ms () + (int64_t) timeout * 1000 : 0;
+  int64_t deadline = timeout ? bos_now_ms () + (int64_t) timeout * 1000 : 0;
   for (;;)
     {
       int rr = be_poll_read (st, deadline, 3, EXECUTION_FAILURE);

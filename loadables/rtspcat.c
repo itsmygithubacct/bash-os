@@ -37,6 +37,7 @@
 #ifndef RTSPCAT_STANDALONE
 #  include <config.h>
 #  include "loadables.h"
+#include "clock.h"
 #include "write-all.h"
 #endif
 #include "base64.h"
@@ -202,21 +203,17 @@ static int tcp_connect(struct rc *c) {
 
 /* ---- RTSP transactions ------------------------------------------------------ */
 static int keepalive(struct rc *c);
-static int64_t now_ms(void) {
-    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-}
 /* A small read-ahead buffer removes a poll/read pair per RTSP header byte.
  * Deadlines do not restart on EINTR, short reads or a trickled partial record. */
 static int read_exactly(struct rc *c, unsigned char *p, size_t n, int timeout_ms) {
-    int64_t deadline = now_ms() + timeout_ms;
+    int64_t deadline = bos_now_ms() + timeout_ms;
     while (n) {
         if (c->input_pos < c->input_len) {
             size_t take = c->input_len - c->input_pos; if (take > n) take = n;
             memcpy(p, c->input + c->input_pos, take); c->input_pos += take; p += take; n -= take;
             continue;
         }
-        int64_t now = now_ms();
+        int64_t now = bos_now_ms();
         if (c->streaming && c->keepalive_s > 0 && now - c->last_keepalive_ms >= (int64_t)c->keepalive_s * 1000) {
             if (keepalive(c) != 0) { rc_err(c, "keepalive: %s", strerror(errno)); return -1; }
             c->last_keepalive_ms = now;
@@ -286,12 +283,12 @@ static int validate_headers(struct rc *c, const char *h, size_t n) {
 bad: rc_err(c, "invalid RTSP response headers"); return -1;
 }
 static int read_headers(struct rc *c, char *hdrs, size_t cap, int first) {
-    size_t n = 0; int64_t deadline = now_ms() + c->timeout_ms;
+    size_t n = 0; int64_t deadline = bos_now_ms() + c->timeout_ms;
     if (first >= 0) hdrs[n++] = (char)first;
     for (;;) {
         unsigned char b;
         if (n + 1 >= cap) { rc_err(c, "response headers too long"); return -1; }
-        int64_t left = deadline - now_ms();
+        int64_t left = deadline - bos_now_ms();
         if (left <= 0) { rc_err(c, "server header timeout"); return -1; }
         if (read_exactly(c, &b, 1, (int)left)) return -1;
         hdrs[n++] = (char)b; hdrs[n] = 0;
@@ -599,7 +596,7 @@ static int session_request(struct rc *c, const char *method) {
 static int keepalive(struct rc *c) { return session_request(c, "GET_PARAMETER"); }
 static int stream_loop(struct rc *c, unsigned long max_units) {
     unsigned char *buf = malloc(65536); if (!buf) { rc_err(c, "oom"); return -1; }
-    c->streaming = 1; c->last_keepalive_ms = now_ms(); c->max_units = max_units;
+    c->streaming = 1; c->last_keepalive_ms = bos_now_ms(); c->max_units = max_units;
     int rc = 0;
     while (!max_units || c->units < max_units) {
         unsigned char b;

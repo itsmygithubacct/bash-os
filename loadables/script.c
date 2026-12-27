@@ -50,6 +50,7 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
+#include "clock.h"
 #include "child-wait.h"
 #include "command-run.h"
 #include "shim-prog-name.h"
@@ -75,14 +76,6 @@ bsc_json_encode (const unsigned char *data, size_t n)
     }
     out[o] = '\0';
     return out;
-}
-
-static double
-bsc_now_secs (void)
-{
-    struct timespec ts;
-    clock_gettime (CLOCK_MONOTONIC, &ts);
-    return (double) ts.tv_sec + (double) ts.tv_nsec / 1e9;
 }
 
 static long long
@@ -545,7 +538,7 @@ bsc_record_cmd (WORD_LIST *args)
     struct sigaction sa_winch_prev;
     sigaction (SIGWINCH, &sa_winch, &sa_winch_prev);
 
-    double last_tick = bsc_now_secs ();
+    double last_tick = bos_now_seconds ();
     double start_tick = last_tick;
     char buf[4096];
     int limit_hit = 0;
@@ -561,7 +554,7 @@ bsc_record_cmd (WORD_LIST *args)
             if (ioctl (STDIN_FILENO, TIOCGWINSZ, &ws2) == 0 && ws2.ws_col && ws2.ws_row) {
                 /* Propagate to slave so the child app re-renders. */
                 ioctl (master, TIOCSWINSZ, &ws2);
-                double now = bsc_now_secs ();
+                double now = bos_now_seconds ();
                 if (ftim) {
                     bsc_timing_resize (ftim, timing_advanced, now - last_tick,
                                        ws2.ws_row, ws2.ws_col);
@@ -605,7 +598,7 @@ bsc_record_cmd (WORD_LIST *args)
                 stdin_open = 0;
                 continue;
             }
-            double now = bsc_now_secs ();
+            double now = bos_now_seconds ();
             bsc_log_write (logs, nlogs, 1, buf, (size_t) n, flush_mode);
             if (ftim && timing_advanced) {
                 bsc_timing_event (ftim, timing_advanced, 'I', now - last_tick, n);
@@ -640,7 +633,7 @@ bsc_record_cmd (WORD_LIST *args)
             }
             /* Log to files. */
             bsc_log_write (logs, nlogs, 0, buf, (size_t) n, flush_mode);
-            double now = bsc_now_secs ();
+            double now = bos_now_seconds ();
             /* With only the input logged, the timing file describes only
                the input, as util-linux's does (a4-094). */
             if (ftim && (!have_in || have_out)) {
@@ -674,7 +667,7 @@ bsc_record_cmd (WORD_LIST *args)
 
     bsc_restore_tio ();
     if (ftim && timing_advanced) {
-        double dur = bsc_now_secs () - start_tick;
+        double dur = bos_now_seconds () - start_tick;
         char tmp[128];
         snprintf (tmp, sizeof tmp, "%.6f", dur);
         bsc_timing_header (ftim, 1, "DURATION", tmp);

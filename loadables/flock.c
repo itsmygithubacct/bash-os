@@ -62,6 +62,7 @@
 #include <math.h>
 
 #include "loadables.h"
+#include "clock.h"
 #include "child-wait.h"
 #include "command-run.h"
 #include "gnu-longopt.h"
@@ -100,19 +101,10 @@ flock_contended_errno (int e)
     return e == EWOULDBLOCK || e == EAGAIN || e == EACCES;
 }
 
-static double
-flock_monotonic_seconds (void)
-{
-    struct timespec ts;
-    if (clock_gettime (CLOCK_MONOTONIC, &ts) != 0)
-        return 0.0;
-    return (double) ts.tv_sec + ((double) ts.tv_nsec / 1000000000.0);
-}
-
 static void
 flock_sleep_until_retry (double deadline)
 {
-    double now = flock_monotonic_seconds ();
+    double now = bos_now_seconds ();
     double remaining = deadline - now;
     if (remaining <= 0.0)
         return;
@@ -127,7 +119,7 @@ flock_sleep_until_retry (double deadline)
         req.tv_nsec = 1;
 
     while (nanosleep (&req, &req) < 0 && errno == EINTR) {
-        if (flock_monotonic_seconds () >= deadline)
+        if (bos_now_seconds () >= deadline)
             break;
     }
 }
@@ -166,7 +158,7 @@ flock_apply (int fd, int locktype, double timeout, int use_fcntl)
     /* Timed wait: avoid SIGALRM in the Bash process. Poll with a
        non-blocking attempt until the monotonic deadline so -w cannot wedge
        in a restarted blocking flock(2) inside a loadable builtin. */
-    double deadline = flock_monotonic_seconds () + timeout;
+    double deadline = bos_now_seconds () + timeout;
     for (;;) {
         if (flock_try (fd, locktype, 1, use_fcntl) == 0)
             return 0;
@@ -177,7 +169,7 @@ flock_apply (int fd, int locktype, double timeout, int use_fcntl)
             return -1;
         }
 
-        if (timeout <= 0.0 || flock_monotonic_seconds () >= deadline) {
+        if (timeout <= 0.0 || bos_now_seconds () >= deadline) {
             errno = saved_errno;
             return 1;
         }
@@ -409,7 +401,7 @@ flock_builtin (WORD_LIST *list)
     }
 
     /* Apply the lock (or unlock). -n, and a zero wait, try once. */
-    double started = flock_monotonic_seconds ();
+    double started = bos_now_seconds ();
     int once = nonblock || (timeout_given && timeout == 0.0);
     int lrc = flock_apply (fd, do_unlock ? LOCK_UN : locktype,
                            once ? 0.0 : timeout, use_fcntl);
@@ -435,7 +427,7 @@ flock_builtin (WORD_LIST *list)
     char report[PATH_MAX + 128];
     report[0] = '\0';
     if (verbose) {
-        double took = flock_monotonic_seconds () - started;
+        double took = bos_now_seconds () - started;
         int n = snprintf (report, sizeof report, "flock: getting lock took %.6f seconds\n",
                           took < 0 ? 0.0 : took);
         if (!is_fd && n > 0 && (size_t) n < sizeof report)

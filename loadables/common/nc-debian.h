@@ -5,6 +5,7 @@
 #define BOS_NC_DEBIAN_H
 
 #include <poll.h>
+#include "clock.h"
 #include <setjmp.h>
 #include <stdarg.h>
 #include <netinet/ip.h>
@@ -270,14 +271,6 @@ nd_refuse (int fd, const unsigned char *data, size_t n)
     }
 }
 
-static long long
-nd_now (void)
-{
-    struct timespec now;
-    clock_gettime (CLOCK_MONOTONIC, &now);
-    return now.tv_sec * 1000LL + now.tv_nsec / 1000000;
-}
-
 /* What was read, with CR LF line ends for -C. LAST is the byte before. */
 static size_t
 nd_line_ends (const unsigned char *in, size_t n, unsigned char *out, int *last)
@@ -302,7 +295,7 @@ nd_transfer (int fd)
     long received = 0;
     long long next_line = 0;
     for (;;) {
-        long long now = nd_now ();
+        long long now = bos_now_ms ();
         int sent_all = !in_open && at_net == n_net && now >= next_line;
         /* With -q a listener does not wait for the other side. */
         if (sent_all && (!net_open || (nd.quit >= 0 && (nd.listen || nd.udp))))
@@ -378,7 +371,7 @@ nd_transfer (int fd)
                 continue;
             }
             if (nd.interval > 0 && sent > 0)
-                next_line = nd_now () + nd.interval;
+                next_line = bos_now_ms () + nd.interval;
         }
         if (p[0].revents) {
             ssize_t got = read (STDIN_FILENO, raw, sizeof raw);

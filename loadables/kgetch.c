@@ -33,6 +33,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "clock.h"
 #include "next-word.h"
 #include "hex.h"
 #include "escdelay-resolve.h"
@@ -83,14 +84,6 @@ typedef struct {
 static bk_entry bk_entries[160];
 static size_t bk_nentries;
 static int bk_loaded;
-
-static long
-bk_now_ms (void)
-{
-  struct timespec ts;
-  clock_gettime (CLOCK_MONOTONIC, &ts);
-  return ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
-}
 
 static int
 bk_read_to (int fd, int ms, unsigned char *out)
@@ -359,7 +352,7 @@ bk_read_key (int fd)
     return BK_ESC;
   seq[len++] = b;
 
-  long start = bk_now_ms ();
+  long long start = bos_now_ms ();
   for (;;)
     {
       int exact = bk_exact (seq, len);
@@ -367,7 +360,7 @@ bk_read_key (int fd)
         return exact;
       if (!bk_has_prefix (seq, len))
         return exact ? exact : BK_ESC;
-      long elapsed = bk_now_ms () - start;
+      long long elapsed = bos_now_ms () - start;
       if (elapsed >= cap)
         return BK_ESC;
       if (len >= sizeof seq)

@@ -6,6 +6,7 @@
 #define BASHOS_SAMPLER_H
 
 #include <errno.h>
+#include "clock.h"
 #include <fcntl.h>
 #include <limits.h>
 #include <math.h>
@@ -104,14 +105,6 @@ sa_describe (char *source, size_t size, int interval, int constant)
               (unsigned long) random (), interval, constant);
 }
 
-static long long
-sa_now (void)
-{
-    struct timespec t;
-    clock_gettime (CLOCK_MONOTONIC, &t);
-    return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
-}
-
 /* Take a sample of TABLE every INTERVAL seconds and SEND it to each client. A
    rate loses nine tenths of its old value in CONSTANT seconds: SAMPLE gets the
    milliseconds and the weight of the new rate. */
@@ -121,9 +114,9 @@ static void
 sa_serve (int s, void *table, int interval, int constant, void (*sample) (void *, long long, double),
           void (*send_table) (void *, FILE *))
 {
-    long long last = sa_now ();
+    long long last = bos_now_ms ();
     for (;;) {
-        long long passed = sa_now () - last, whole = interval * 1000LL;
+        long long passed = bos_now_ms () - last, whole = interval * 1000LL;
         if (passed >= whole) {
             sample (table, passed, 1 - exp (-M_LN10 * (double) passed / 1000 / constant));
             last += passed;

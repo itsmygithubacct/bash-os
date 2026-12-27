@@ -22,6 +22,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include "loadables.h"
+#include "clock.h"
 #include "hex.h"
 #include "child-wait.h"
 #include "_monocypher_monocypher.h"
@@ -47,14 +48,6 @@ typedef struct {
   int64_t seen[BC_MAX], last_reply;
 } bc_state;
 static volatile sig_atomic_t bc_running;
-
-static int64_t
-bc_now (void)
-{
-  struct timespec t;
-  clock_gettime (CLOCK_MONOTONIC, &t);
-  return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
 
 static const char *
 bc_word (WORD_LIST **list)
@@ -260,12 +253,12 @@ bc_socket (int port)
 static int
 bc_rpc (bc_state *s, bc_packet *request, bc_packet *reply, struct sockaddr_in *to, int type)
 {
-  int64_t end = bc_now () + s->timeout;
+  int64_t end = bos_now_ms () + s->timeout;
   struct pollfd f = { s->fd, POLLIN, 0 };
   struct sockaddr_in from;
   if (bc_random (request->nonce, sizeof request->nonce) < 0 || bc_send (s, request, to) < 0) return -1;
-  while (bc_now () < end) {
-    int remaining = (int)(end - bc_now ());
+  while (bos_now_ms () < end) {
+    int remaining = (int)(end - bos_now_ms ());
     if (remaining <= 0) break;
     int n = poll (&f, 1, remaining);
     if (n < 0 && errno == EINTR) continue;
@@ -307,7 +300,7 @@ bc_snapshot (bc_state *s, bc_packet *p)
     s->count = p->count; memcpy (s->rows, p->rows, s->count * sizeof (bc_row));
     if (bc_roster_write (s)) return -1;
   }
-  s->last_reply = bc_now ();
+  s->last_reply = bos_now_ms ();
   if (!s->connected && bc_write (s, "state", "initialized\n")) return -1;
   s->connected = 1;
   return 0;
@@ -359,7 +352,7 @@ bc_handle (bc_state *s)
         if (s->count == BC_MAX) return bc_send (s, &reply, &from);
         s->count++; memcpy (s->rows[i].node, p.node, 32); memcpy (s->rows[i].port, p.port, 2); changed = 1;
       }
-      s->seen[i] = bc_now ();
+      s->seen[i] = bos_now_ms ();
       reply.type = BC_ROSTER; reply.count = s->count;
       memcpy (reply.rows, s->rows, s->count * sizeof (bc_row));
     }
@@ -428,9 +421,9 @@ bc_service (bc_state *s, int ready, pid_t owner)
   char result = ok ? '1' : '0';
   if (write (ready, &result, 1) != 1) ok = 0;
   close (ready);
-  s->last_reply = bc_now ();
+  s->last_reply = bos_now_ms ();
   while (ok && bc_running) {
-    int64_t now = bc_now ();
+    int64_t now = bos_now_ms ();
     if (now >= next) {
       next = now + s->timeout/4;
       if (s->seed) {
@@ -449,7 +442,7 @@ bc_service (bc_state *s, int ready, pid_t owner)
       }
     }
     struct pollfd pfd = { s->fd, POLLIN, 0 };
-    int wait = (int)(next - bc_now ()); if (wait < 0) wait = 0;
+    int wait = (int)(next - bos_now_ms ()); if (wait < 0) wait = 0;
     int n = poll (&pfd, 1, wait);
     if (n < 0 && errno != EINTR) break;
     if (n > 0) {
@@ -643,8 +636,8 @@ bc_contact (bc_state *s, const char *target, int stop)
   close (s->fd); s->fd = -1;
   if (!ok) { builtin_error ("membership request timed out: %s", target); return EXECUTION_FAILURE; }
   if (stop) {
-    int64_t end = bc_now () + s->timeout;
-    while (bc_now () < end) {
+    int64_t end = bos_now_ms () + s->timeout;
+    while (bos_now_ms () < end) {
       if (bc_lock (s, 0) == 0) { bc_cleanup (s); close (s->lock); s->lock = -1; puts ("left cluster"); return 0; }
       struct timespec delay = { 0, 1000000 }; nanosleep (&delay, NULL);
     }

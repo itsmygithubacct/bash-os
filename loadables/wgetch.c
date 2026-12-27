@@ -30,6 +30,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "clock.h"
 #include "next-word.h"
 #include "escdelay-resolve.h"
 
@@ -168,14 +169,6 @@ bw_name_for_code (int code)
   }
 }
 
-static long
-bw_now_ms (void)
-{
-  struct timespec ts;
-  clock_gettime (CLOCK_MONOTONIC, &ts);
-  return ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
-}
-
 static int
 bw_read_to (int fd, int ms, unsigned char *out)
 {
@@ -257,7 +250,7 @@ bw_read_key_fd (int fd, const char *screen)
     return BW_ESC;
   seq[len++] = b;
 
-  long start = bw_now_ms ();
+  long long start = bos_now_ms ();
   for (;;)
     {
       int exact = bw_exact (seq, len);
@@ -265,7 +258,7 @@ bw_read_key_fd (int fd, const char *screen)
         return exact;
       if (!bw_has_prefix (seq, len))
         return exact ? exact : BW_ESC;
-      long elapsed = bw_now_ms () - start;
+      long long elapsed = bos_now_ms () - start;
       if (elapsed >= cap || len >= sizeof seq)
         return exact ? exact : BW_ESC;
       int rem = cap - (int) elapsed;

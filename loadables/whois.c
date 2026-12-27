@@ -7,6 +7,7 @@
    name of that domain only. */
 #include <config.h>
 #include "loadables.h"
+#include "clock.h"
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
@@ -333,19 +334,11 @@ wh_normal (const char *text)
 
 /* ---- asking ---- */
 
-static double
-wh_now (void)
-{
-    struct timespec t;
-    clock_gettime (CLOCK_MONOTONIC, &t);
-    return t.tv_sec + t.tv_nsec / 1e9;
-}
-
 static int
 wh_ready (int fd, short what, double until)
 {
     for (;;) {
-        double left = until - wh_now ();
+        double left = until - bos_now_seconds ();
         struct pollfd p = { .fd = fd, .events = what };
         int n = left <= 0 ? 0 : poll (&p, 1, (int) (left * 1000) + 1);
         if (n > 0)
@@ -368,7 +361,7 @@ wh_connect (const char *host, const char *port)
     if (error)
         wh_die ("getaddrinfo(%s): %s", host, bos_gai_text (error));
     int fd = -1, why = 0;
-    double until = wh_now () + WH_WAIT;
+    double until = bos_now_seconds () + WH_WAIT;
     for (struct addrinfo *a = list; a && fd < 0; a = a->ai_next) {
         fd = socket (a->ai_family, a->ai_socktype | SOCK_CLOEXEC | SOCK_NONBLOCK, a->ai_protocol);
         if (fd < 0) {
@@ -398,7 +391,7 @@ wh_ask (const char *host, const char *port, const char *query, size_t *size)
 {
     int fd = wh_connect (host, port);
     char *line = wh_text ("%s\r\n", query);
-    double until = wh_now () + WH_WAIT;
+    double until = bos_now_seconds () + WH_WAIT;
     for (size_t sent = 0, all = strlen (line); sent < all;) {
         ssize_t n = send (fd, line + sent, all - sent, MSG_NOSIGNAL);
         if (n > 0)
@@ -417,7 +410,7 @@ wh_ask (const char *host, const char *port, const char *query, size_t *size)
         ssize_t n = recv (fd, answer + used, space - used - 1, 0);
         if (n > 0) {
             used += n;
-            until = wh_now () + WH_WAIT;
+            until = bos_now_seconds () + WH_WAIT;
         }
         else if (n < 0 && errno == EAGAIN)
             wh_ready (fd, POLLIN, until);

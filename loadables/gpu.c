@@ -23,6 +23,7 @@
 #include <unistd.h>
 
 #include "loadables.h"
+#include "clock.h"
 #include "base64.h"
 #include "_soft_raster_soft_raster.h"
 #include "gpu-native.h"
@@ -77,17 +78,10 @@ static void bg_label(const char *value, size_t length, char *label, size_t size)
     label[count] = 0;
 }
 
-static int64_t bg_now(void)
-{
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts)) return 0;
-    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-}
-
 static int bg_poll(int fd, short events, int64_t deadline)
 {
     for (;;) {
-        int64_t remaining = deadline - bg_now();
+        int64_t remaining = deadline - bos_now_ms();
         if (remaining < 0) remaining = 0;
         struct pollfd p = {.fd = fd, .events = events};
         int rc = poll(&p, 1, remaining > INT_MAX ? INT_MAX : (int)remaining);
@@ -101,7 +95,7 @@ static int bg_poll(int fd, short events, int64_t deadline)
 static int bg_write(const void *data, size_t length)
 {
     const char *p = data;
-    int64_t deadline = bg_now() + BG_TIMEOUT;
+    int64_t deadline = bos_now_ms() + BG_TIMEOUT;
     while (length) {
         if (!bg_cleaning && (interrupt_state || terminating_signal)) { errno = EINTR; return -1; }
         ssize_t n = write(bg.tty, p, length);
@@ -320,7 +314,7 @@ static int bg_take_reply(uint32_t id)
 
 static int bg_reply(uint32_t id)
 {
-    int64_t deadline = bg_now() + BG_TIMEOUT;
+    int64_t deadline = bos_now_ms() + BG_TIMEOUT;
     for (;;) {
         int rc = bg_take_reply(id);
         if (rc) return rc == 1 ? 0 : -1;
@@ -350,11 +344,11 @@ static int bg_shm_available(int slot)
 
 static void bg_wait_shm(void)
 {
-    int64_t deadline = bg_now() + BG_TIMEOUT;
+    int64_t deadline = bos_now_ms() + BG_TIMEOUT;
     for (;;) {
         int pending = 0;
         for (int i = 0; i < 3; i++) if (bg.shm[i][0] && bg_shm_available(i) != 1) pending = 1;
-        if (!pending || bg_now() >= deadline) return;
+        if (!pending || bos_now_ms() >= deadline) return;
         struct timespec pause = {.tv_nsec = 1000000};
         nanosleep(&pause, NULL);
     }
@@ -491,7 +485,7 @@ static int bg_dmabuf(uint32_t id)
     char control[128];
     snprintf(control, sizeof(control), "a=g,t=g,i=%u,q=2", id);
     if (bg_packet(control, (unsigned char *)bg.socket_path, strlen(bg.socket_path))) goto done;
-    int64_t deadline = bg_now() + BG_TIMEOUT;
+    int64_t deadline = bos_now_ms() + BG_TIMEOUT;
     if (bg_poll(listener, POLLIN, deadline)) goto done;
     peer = accept4(listener, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
     if (peer < 0) goto done;
@@ -815,14 +809,14 @@ static int bg_input(const char *variable, int timeout)
         goto bind;
     }
     if (bg_raw(&saved, 1)) return EXECUTION_FAILURE;
-    int64_t deadline = bg_now() + timeout;
+    int64_t deadline = bos_now_ms() + timeout;
     for (;;) {
         (void)bg_take_reply(0);
         if (bg.pending_len) break;
         if (bg_read_pending(deadline)) { rc = 1; goto restored; }
     }
     if ((unsigned char)bg.pending[0] == 27) {
-        int64_t sequence_deadline = bg_now() + 35;
+        int64_t sequence_deadline = bos_now_ms() + 35;
         while (bg.pending_len < 2 || (bg.pending_len >= 2 && bg.pending[1] == '[' &&
                (bg.pending_len < 3 || bg.pending[bg.pending_len-1] < '@' || bg.pending[bg.pending_len-1] > '~'))) {
             if (bg_read_pending(sequence_deadline)) break;
@@ -855,7 +849,7 @@ static int bg_input(const char *variable, int timeout)
         unsigned char c = bg.pending[0]; size_t length = 1;
         if (c >= 0xc2 && c <= 0xf4) {
             size_t expected = c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
-            while (bg.pending_len < expected && !bg_read_pending(bg_now()+35)) {}
+            while (bg.pending_len < expected && !bg_read_pending(bos_now_ms()+35)) {}
             if (bg.pending_len >= expected) {
                 length = expected;
                 for (size_t i = 1; i < length; i++) if (((unsigned char)bg.pending[i] & 0xc0) != 0x80) { length = 1; break; }

@@ -31,6 +31,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "clock.h"
 #include "child-wait.h"
 
 #define BUD_TIMEOUT_SEC 5
@@ -220,14 +221,6 @@ bud_append_read (int *fd, char *buf, size_t *len, int *line_done, int *invalid)
     }
 }
 
-static long long
-bud_mono_ms (void)
-{
-  struct timespec now;
-  if (clock_gettime (CLOCK_MONOTONIC, &now) < 0) return -1;
-  return (long long) now.tv_sec * 1000 + now.tv_nsec / 1000000;
-}
-
 static int
 bud_run_provider (bud_provider *p, const char *op, const char *user,
                   const char *password, bud_run *r)
@@ -300,7 +293,7 @@ bud_run_provider (bud_provider *p, const char *op, const char *user,
       (fd_verify && bud_set_nonblock (pwp[1]) < 0))
     { failed = 1; goto cleanup; }
 
-  long long now = bud_mono_ms (), deadline = now + BUD_TIMEOUT_SEC * 1000;
+  long long now = bos_now_ms (), deadline = now + BUD_TIMEOUT_SEC * 1000;
   if (now < 0) { failed = 1; goto cleanup; }
   while (!reaped)
     {
@@ -336,7 +329,7 @@ bud_run_provider (bud_provider *p, const char *op, const char *user,
           break;
         }
       if (w < 0 && errno != EINTR) { failed = 1; break; }
-      now = bud_mono_ms ();
+      now = bos_now_ms ();
       if (now < 0) { failed = 1; break; }
       if (now >= deadline) { r->timed_out = 1; break; }
       struct pollfd fds[] = {

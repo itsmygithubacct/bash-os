@@ -56,6 +56,7 @@
 #include "_bl_screen_screen.h"   /* ncurses-subset cell/diff TUI engine */
 
 #include "loadables.h"
+#include "clock.h"
 #include "trap.h"   /* decode_signal */
 
 #define BTOP_BUF       4096
@@ -3049,14 +3050,6 @@ btop_key (struct btop_ui *ui, int k)
     return 1;
 }
 
-static long long
-btop_now_ms (void)
-{
-    struct timespec ts;
-    clock_gettime (CLOCK_MONOTONIC, &ts);
-    return (long long) ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-}
-
 static int
 btop_run_interactive (int max_iters, int row_cap, int width,
                       const int *pids, int npids)
@@ -3090,27 +3083,27 @@ btop_run_interactive (int max_iters, int row_cap, int width,
     struct timespec first = { 0, 200 * 1000000L };
     nanosleep (&first, NULL);
     if (btop_ui_sample (ui) < 0) goto end;
-    long long due = btop_now_ms () + btop_delay_ms;
+    long long due = bos_now_ms () + btop_delay_ms;
     rc = EXECUTION_SUCCESS;
     for (int iter = 1;; iter++) {
         btop_draw (ui, bls_stdscr ());
         if (max_iters > 0 && iter >= max_iters) break;
-        long long left = due - btop_now_ms ();
+        long long left = due - bos_now_ms ();
         bls_timeout (left < 0 ? 0 : left > INT_MAX ? INT_MAX : (int) left);
         int k = bls_getch (), what = 1;
         if (k == BLS_KEY_NONE) break;       /* end of input */
         if (k == BLS_ERR) {
             /* The delay ran out, or the terminal was resized. */
-            if (btop_now_ms () >= due) what = 2;
+            if (bos_now_ms () >= due) what = 2;
         } else {
             int delay = btop_delay_ms;
             what = btop_key (ui, k);
-            if (btop_delay_ms != delay) due = btop_now_ms () + btop_delay_ms;
+            if (btop_delay_ms != delay) due = bos_now_ms () + btop_delay_ms;
         }
         if (!what) break;
         if (what == 2) {
             if (btop_ui_sample (ui) < 0) { rc = EXECUTION_FAILURE; break; }
-            due = btop_now_ms () + btop_delay_ms;
+            due = bos_now_ms () + btop_delay_ms;
         }
     }
 end:

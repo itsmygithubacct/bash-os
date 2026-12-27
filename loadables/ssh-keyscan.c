@@ -24,6 +24,7 @@
 #include <unistd.h>
 
 #include "loadables.h"
+#include "clock.h"
 #include "ssh-keys.h"
 #include "gai-text.h"
 #include "ssh-time.h"
@@ -94,14 +95,6 @@ kn_usage (void)
     fputs ("usage: ssh-keyscan [-46cDHqv] [-f file] [-O option] [-p port] [-T timeout]\n"
            "                   [-t type] [host | addrlist namelist]\n", stderr);
     return 1;
-}
-
-static long long
-kn_now (void)
-{
-    struct timespec t;
-    clock_gettime (CLOCK_MONOTONIC, &t);
-    return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
 }
 
 /* ---- the key that was found ---- */
@@ -349,7 +342,7 @@ kn_next (struct kn_scan *s)
         if (*host && (s->fd = kn_connect (host)) >= 0) {
             s->at = host;
             s->state = KN_GREETING;
-            s->until = kn_now () + kn.wait;
+            s->until = bos_now_ms () + kn.wait;
             return;
         }
         free (host);
@@ -456,7 +449,7 @@ kn_read (struct kn_scan *s)
         return;
     }
     s->n += n;
-    s->until = kn_now () + kn.wait;
+    s->until = bos_now_ms () + kn.wait;
     if (!s->greeted) {
         static const char hello[] = "SSH-2.0-OpenSSH-keyscan\r\n";
         s->greeted = kn_send (s, hello, sizeof hello - 1);
@@ -476,14 +469,14 @@ kn_wait (void)
     static struct pollfd *files;
     if (!files && !(files = calloc (kn.most, sizeof *files)))
         _exit (255);
-    long long now = kn_now (), until = now + 60000;
+    long long now = bos_now_ms (), until = now + 60000;
     for (int i = 0; i < kn.most; i++) {
         files[i] = (struct pollfd) { .fd = kn.scan[i].state ? kn.scan[i].fd : -1, .events = POLLIN };
         if (kn.scan[i].state && kn.scan[i].until < until)
             until = kn.scan[i].until;
     }
     int n = poll (files, kn.most, until > now ? (int) (until - now) : 0);
-    now = kn_now ();
+    now = bos_now_ms ();
     for (int i = 0; i < kn.most; i++)
         if (kn.scan[i].state) {
             if (n > 0 && files[i].fd >= 0 && files[i].revents)

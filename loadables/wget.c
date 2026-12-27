@@ -31,6 +31,7 @@
 #include <unistd.h>
 #include <zlib.h>
 #include "loadables.h"
+#include "clock.h"
 #include "write-all.h"
 #include "base64.h"
 #include "child-wait.h"
@@ -302,14 +303,6 @@ wg_now (void)
     struct tm tm;
     strftime (text, sizeof text, "%Y-%m-%d %H:%M:%S", localtime_r (&t, &tm));
     return text;
-}
-
-static double
-wg_clock (void)
-{
-    struct timespec t;
-    clock_gettime (CLOCK_MONOTONIC, &t);
-    return (double) t.tv_sec + (double) t.tv_nsec / 1e9;
 }
 
 static void
@@ -1412,7 +1405,7 @@ wg_row_label (void)
 static void
 wg_row_end (int last)
 {
-    double now = wg_clock (), spent = now - wg_p.row_begin;
+    double now = bos_now_seconds (), spent = now - wg_p.row_begin;
     int u = 0;
     /* More may have come than this row shows. */
     long long done = last ? wg_p.base + wg_p.got : wg_p.rows * wg_p.row_dots * wg_p.dot_bytes;
@@ -1431,7 +1424,7 @@ wg_row_end (int last)
 static void
 wg_draw_bar (int last)
 {
-    double now = wg_clock (), spent = now - wg_p.begin;
+    double now = bos_now_seconds (), spent = now - wg_p.begin;
     if (!last && now - wg_p.drawn < 0.2)
         return;
     wg_p.drawn = now;
@@ -1480,7 +1473,7 @@ wg_progress_begin (const char *name, long long base, long long total)
     wg_p.total = total;
     wg_p.got = wg_p.row_bytes = wg_p.pending = wg_p.rows = 0;
     wg_p.dots = 0;
-    wg_p.begin = wg_p.row_begin = wg_clock ();
+    wg_p.begin = wg_p.row_begin = bos_now_seconds ();
     wg_p.drawn = 0;
     if (!wg_p.show)
         return;
@@ -1532,7 +1525,7 @@ wg_progress_add (long long n)
 static double
 wg_progress_end (void)
 {
-    double spent = wg_clock () - wg_p.begin;
+    double spent = bos_now_seconds () - wg_p.begin;
     if (!wg_p.show)
         return spent;
     if (wg_p.bar)
@@ -1707,7 +1700,7 @@ wg_authorize (const char *challenge, const char *user, const char *password, con
     char *algorithm = wg_challenge_part (parts, "algorithm");
     if (!realm || !nonce || (algorithm && strcasecmp (algorithm, "MD5") && strcasecmp (algorithm, "MD5-sess")))
         return NULL;
-    char *cnonce = wg_text ("%08lx%08lx", (unsigned long) time (NULL) & 0xffffffff, (unsigned long) (wg_clock () * 1e6) & 0xffffffff);
+    char *cnonce = wg_text ("%08lx%08lx", (unsigned long) time (NULL) & 0xffffffff, (unsigned long) (bos_now_seconds () * 1e6) & 0xffffffff);
     char *one = wg_md5 (wg_text ("%s:%s:%s", user, realm, password));
     if (algorithm && !strcasecmp (algorithm, "MD5-sess"))
         one = wg_md5 (wg_text ("%s:%s:%s", one, nonce, cnonce));
@@ -2231,7 +2224,7 @@ wg_fetch (const char *text, const char *from)
                 n -= s;
             }
             if (wg.limit_rate > 0)
-                wg_sleep ((double) (wg_p.got + (long long) n) / (double) wg.limit_rate - (wg_clock () - wg_p.begin));
+                wg_sleep ((double) (wg_p.got + (long long) n) / (double) wg.limit_rate - (bos_now_seconds () - wg_p.begin));
             wg_progress_add ((long long) n);
             if (unzip) {
                 unsigned char plain_data[32768];
@@ -2643,7 +2636,7 @@ static int
 wg_run (char **urls, int n)
 {
     int final = 0, asked = n;
-    double begin = wg_clock ();
+    double begin = bos_now_seconds ();
 
     if (wg.background) {
         char *log = wg.logfile ? wg.logfile : wg.appendlog;
@@ -2758,7 +2751,7 @@ wg_run (char **urls, int n)
     }
     if ((asked > 1 || wg.input) && wg_bytes > 0) {
         wg_say ("FINISHED --%s--\nTotal wall clock time: %s\nDownloaded: %d files, %s in %s (%s)\n", wg_now (),
-                wg_seconds (wg_clock () - begin, " "), wg_files, wg_size (wg_bytes, -1), wg_seconds (wg_spent, " "),
+                wg_seconds (bos_now_seconds () - begin, " "), wg_files, wg_size (wg_bytes, -1), wg_seconds (wg_spent, " "),
                 wg_speed (wg_bytes, wg_spent));
         if (wg.quota > 0 && wg_bytes > (double) wg.quota)
             wg_say ("Download quota of %s EXCEEDED!\n", wg_size ((double) wg.quota, -1));

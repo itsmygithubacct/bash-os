@@ -44,6 +44,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "clock.h"
 #include "gnu-quote.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -503,14 +504,6 @@ dd_skip_bytes (int fd, long long nbytes)
     return total > 0;
 }
 
-static double
-dd_now_seconds (void)
-{
-    struct timespec ts;
-    if (clock_gettime (CLOCK_MONOTONIC, &ts) < 0) return 0.0;
-    return (double) ts.tv_sec + (double) ts.tv_nsec / 1000000000.0;
-}
-
 /* GNU human_readable() as dd calls it: autoscale, round to nearest, a
    space before the unit, SI letters and a trailing B.  The value is
    N * FROM / TO.  A quotient that integer arithmetic gives exactly is
@@ -947,7 +940,7 @@ dd_builtin (WORD_LIST *list)
     long long ifull = 0, ipart = 0, ofull = 0, opart = 0;
     long long bytes_total = 0;
     int final_seek = 0;     /* conv=sparse: the last output block was a seek */
-    double start_time = dd_now_seconds ();
+    double start_time = bos_now_seconds ();
     double next_progress = start_time + 1.0;
     struct sigaction old_usr1;
     int have_usr1 = 0;
@@ -1102,7 +1095,7 @@ dd_builtin (WORD_LIST *list)
                 fprintf (stderr, "%lld+%lld records in\n", ifull, ipart);
                 fprintf (stderr, "%lld+%lld records out\n", out.full, out.part);
                 if (!(status & DDS_NOXFER))
-                    dd_print_xfer (out.bytes, dd_now_seconds () - start_time, 0);
+                    dd_print_xfer (out.bytes, bos_now_seconds () - start_time, 0);
             }
             if (input_seek_errno != ESPIPE) {
                 int seek_error = input_seek_errno;
@@ -1185,7 +1178,7 @@ dd_builtin (WORD_LIST *list)
         }
 
         if (status & DDS_PROGRESS) {
-            double now = dd_now_seconds ();
+            double now = bos_now_seconds ();
             if (dd_sigusr1_progress || now >= next_progress) {
                 dd_sigusr1_progress = 0;
                 dd_print_xfer (out.bytes, now - start_time, 1);
@@ -1280,7 +1273,7 @@ done:
         fprintf (stderr, "%lld+%lld records in\n",  ifull, ipart);
         fprintf (stderr, "%lld+%lld records out\n", ofull, opart);
         if (!(status & DDS_NOXFER))
-            dd_print_xfer (bytes_total, dd_now_seconds () - start_time, 0);
+            dd_print_xfer (bytes_total, bos_now_seconds () - start_time, 0);
     }
     if (have_int) sigaction (SIGINT, &old_int, NULL);
     int interrupted = dd_interrupted;

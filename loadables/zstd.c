@@ -47,6 +47,7 @@
 #include <dirent.h>
 #include <time.h>
 #include "loadables.h"
+#include "clock.h"
 #include "order.h"
 #include "utility-signal.h"
 #include "write-all.h"
@@ -673,7 +674,6 @@ done:
 }
 
 static void zs_update (const char *, enum zs_format, unsigned long long);
-static double zs_now (void);
 
 /* --trace is append-only. Only a newly created log gets a header.
    Failure to open the log does not interrupt the data stream. */
@@ -701,7 +701,7 @@ static void
 zs_trace_frame (int decode, int single, int level, unsigned long long plain,
                 unsigned long long packed, double start)
 {
-  double elapsed = (zs_now () - start) * 1e9;
+  double elapsed = (bos_now_seconds () - start) * 1e9;
   unsigned long long ns = elapsed >= 1 ? (unsigned long long) elapsed : 1;
   fprintf (zs_trace, "zstd, %d, %s, %s, %d, 0, %zu, %llu, %llu, %llu, %.2f, %.2f\n",
            ZSTD_VERSION_NUMBER, decode ? "decompress" : "compress",
@@ -722,7 +722,7 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
   int rc = -1, eof = 0;
   unsigned long long consumed = 0, produced = 0, frame_out = 0;
   unsigned long long frame_in = 0;
-  double started = zs_trace ? zs_now () : 0;
+  double started = zs_trace ? bos_now_seconds () : 0;
   int trace_native = 0, single = 0;
   unsigned char hdr[18]; size_t hdr_len = 0; int hdr_want = decompress;
   zs_passed = 0;
@@ -831,7 +831,7 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
               trace_native = zs_trace && decoder.format == ZS_ZSTD && in[ib.pos] == 0x28;
               if (trace_native)
                 {
-                  started = zs_now ();
+                  started = bos_now_seconds ();
                   frame_in = consumed - left;
                   single = zs.getFrameContentSize (in + ib.pos, left) <= ZS_CHUNK;
                 }
@@ -1005,20 +1005,12 @@ zs_human (unsigned long long n, int *prec, double *v, const char **unit)
   *prec = x >= 100 || (unsigned long long) x == n ? 0 : x >= 10 ? 1 : x > 1 ? 2 : 3;
 }
 
-static double
-zs_now (void)
-{
-  struct timespec ts;
-  clock_gettime (CLOCK_MONOTONIC, &ts);
-  return ts.tv_sec + ts.tv_nsec / 1e9;
-}
-
 /* Report the current native frame offset or the bytes emitted by the
    current LZ4 frame. At -vv the CLI shows each decoder step. */
 static void
 zs_update (const char *src, enum zs_format format, unsigned long long bytes)
 {
-  double now = zs_now (), amount;
+  double now = bos_now_seconds (), amount;
   const char *unit;
   int prec;
   if (zs_display < 4 && now < zs_next_update) return;
@@ -1957,14 +1949,14 @@ zs_benchmark (int first, int last, unsigned seconds)
           size_t size;
           do
             {
-              double start = zs_now ();
+              double start = bos_now_seconds ();
               size = ZSTD_compress (encoded, capacity, src, len, level);
-              double middle = zs_now ();
+              double middle = bos_now_seconds ();
               if (ZSTD_isError (size) ||
                   ZSTD_decompress (decoded, len, encoded, size) != len)
                 break;
               enc += middle - start;
-              dec += zs_now () - middle;
+              dec += bos_now_seconds () - middle;
               iterations++;
             }
           while (enc + dec < seconds);

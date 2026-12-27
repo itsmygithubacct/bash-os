@@ -83,6 +83,7 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include "loadables.h"
+#include "clock.h"
 #include "write-all.h"
 #include "bashgetopt.h"
 
@@ -119,21 +120,15 @@ read_retry (int fd, void *buf, size_t n)
   do r = read (fd, buf, n); while (r < 0 && errno == EINTR);
   return r;
 }
-static long
-mono_ms (void)
-{
-  struct timespec t; clock_gettime (CLOCK_MONOTONIC, &t);
-  return (long) t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
-/* Read, but never block past `deadline` (absolute mono_ms). Returns bytes read
+/* Read, but never block past `deadline` (absolute bos_now_ms). Returns bytes read
    (0 = peer EOF), -1 on error, -2 on the deadline expiring. */
 #define READ_TIMED_OUT (-2)
 static ssize_t
-read_by (int fd, void *buf, size_t n, long deadline)
+read_by (int fd, void *buf, size_t n, long long deadline)
 {
   for (;;)
     {
-      long rem = deadline - mono_ms ();
+      long long rem = deadline - bos_now_ms ();
       struct pollfd pf = { .fd = fd, .events = POLLIN, .revents = 0 };
       int r;
       if (rem <= 0) return READ_TIMED_OUT;
@@ -176,7 +171,7 @@ refuse (int cfd, int status)
   send_all (cfd, h, (size_t) n);
   if (shutdown (cfd, SHUT_WR) == 0)
     {
-      long deadline = mono_ms () + 250;
+      long long deadline = bos_now_ms () + 250;
       while (read_by (cfd, discard, sizeof discard, deadline) > 0)
 	;
     }
@@ -353,7 +348,7 @@ do_accept (WORD_LIST *list)
   while (cfd < 0 && errno == EINTR);
   if (cfd < 0) { builtin_error ("accept: %s", strerror (errno)); return (EXECUTION_FAILURE); }
   if (inet_ntop (AF_INET, &peer.sin_addr, remote, sizeof remote) == 0) strcpy (remote, "?");
-  long deadline = mono_ms () + HTTPD_REQUEST_TIMEOUT_MS;
+  long long deadline = bos_now_ms () + HTTPD_REQUEST_TIMEOUT_MS;
 
   /* The head: read until the blank line, never past HEAD_MAX. The whole read is
      bounded by `deadline`, so a client that stops sending cannot stall us. */
