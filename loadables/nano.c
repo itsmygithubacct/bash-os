@@ -70,6 +70,7 @@
 #include <wctype.h>
 
 #include "loadables.h"
+#include "order.h"
 #include "gnu-longopt.h"
 
 extern char **environ;

@@ -71,6 +71,7 @@
 #include <wchar.h>
 
 #include "loadables.h"
+#include "order.h"
 #include "child-wait.h"
 #include "shim-prog-name.h"
 #include "bl-output.h"
@@ -2036,16 +2037,10 @@ bd_file_type (const struct stat *st)
 }
 
 static int
-bd_name_cmp (const void *a, const void *b)
-{
-    return strcmp (*(char *const *) a, *(char *const *) b);
-}
-
-static int
 bd_folded_name_cmp (const void *a, const void *b)
 {
     int order = strcasecmp (*(char *const *) a, *(char *const *) b);
-    return order ? order : bd_name_cmp (a, b);
+    return order ? order : bos_by_string (a, b);
 }
 
 static int
@@ -2085,7 +2080,7 @@ bd_list_dir (const char *dir, size_t *count, const bd_opts *o)
         names = NULL;
     } else if (!names) builtin_error ("out of memory");
     closedir (d);
-    if (names) qsort (names, n, sizeof *names, o->fold_names ? bd_folded_name_cmp : bd_name_cmp);
+    if (names) qsort (names, n, sizeof *names, o->fold_names ? bd_folded_name_cmp : bos_by_string);
     *count = n;
     return names;
 }

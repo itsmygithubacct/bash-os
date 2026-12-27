@@ -23,6 +23,7 @@
 #include <string.h>
 
 #include "loadables.h"
+#include "next-word.h"
 #include "hex.h"
 
 #define BM_MAX_BYTES 128
@@ -169,15 +170,6 @@ bm_decode (const unsigned char *buf, size_t len)
   return -1;
 }
 
-static const char *
-bm_next (WORD_LIST **p)
-{
-  if (!p || !*p) return NULL;
-  const char *w = (*p)->word->word;
-  *p = (*p)->next;
-  return w;
-}
-
 static void
 bm_mode (const char *verb, const char *mode)
 {
@@ -194,7 +186,7 @@ bm_mode (const char *verb, const char *mode)
 int
 mouse_builtin (WORD_LIST *list)
 {
-  const char *cmd = bm_next (&list);
+  const char *cmd = bos_next_word (&list);
   if (!cmd || !strcmp (cmd, "--help") || !strcmp (cmd, "-h"))
     {
       builtin_usage ();
@@ -212,7 +204,7 @@ mouse_builtin (WORD_LIST *list)
 
   if (!strcmp (cmd, "enable") || !strcmp (cmd, "disable"))
     {
-      const char *mode = bm_next (&list);
+      const char *mode = bos_next_word (&list);
       if (list || (mode && strcmp (mode, "all") && strcmp (mode, "x10")
                    && strcmp (mode, "1006") && strcmp (mode, "1015")))
         { builtin_error ("usage: mouse %s [1006|1015|x10|all]", cmd); return EX_USAGE; }

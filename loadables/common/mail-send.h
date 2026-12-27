@@ -12,6 +12,7 @@
 #define BASHOS_MAIL_SEND_H
 
 #include <errno.h>
+#include "order.h"
 #include <fcntl.h>
 #include <glob.h>
 #include <langinfo.h>
@@ -141,12 +142,6 @@ ms_set (const char *name, const char *value)
         v->name = savestring (name);
     }
     v->value = savestring (value);
-}
-
-static int
-ms_by_name (const void *a, const void *b)
-{
-    return strcmp (*(char *const *) a, *(char *const *) b);
 }
 
 static ms_alias *
@@ -553,7 +548,7 @@ ms_fields (ms_names *l, const ms_names *args, const char *none)
         puts (none);
         return;
     }
-    qsort (l->v, l->n, sizeof *l->v, ms_by_name);
+    qsort (l->v, l->n, sizeof *l->v, bos_by_string);
     for (size_t i = 0; i < l->n; i++)
         puts (l->v[i]);
 }
@@ -641,7 +636,7 @@ ms_command (char *line)
             char **s = xmalloc ((ms.naliases + 1) * sizeof *s);
             for (size_t i = 0; i < ms.naliases; i++)
                 s[i] = ms.aliases[i].name;
-            qsort (s, ms.naliases, sizeof *s, ms_by_name);
+            qsort (s, ms.naliases, sizeof *s, bos_by_string);
             for (size_t i = 0; i < ms.naliases; i++)
                 ms_show_alias (ms_find_alias (s[i]));
             free (s);
@@ -772,7 +767,7 @@ ms_command (char *line)
             char **s = xmalloc ((ms.nvars + 1) * sizeof *s);
             for (size_t i = 0; i < ms.nvars; i++)
                 s[i] = ms.vars[i].name;
-            qsort (s, ms.nvars, sizeof *s, ms_by_name);
+            qsort (s, ms.nvars, sizeof *s, bos_by_string);
             for (size_t i = 0; i < ms.nvars; i++)
                 printf ("%s\t%s\n", s[i], ms_value (s[i]));
             free (s);

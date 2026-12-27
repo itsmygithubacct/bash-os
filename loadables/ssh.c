@@ -46,6 +46,7 @@
 #include <strings.h>
 
 #include "loadables.h"
+#include "next-word.h"
 #include "write-all.h"
 #include "child-wait.h"
 #include "ssh-native-gone.h"
@@ -191,14 +192,6 @@ static const char *bssh_env (const char *name, char *out, size_t outsz)
   if (!value || !*value) return NULL;
   snprintf (out, outsz, "%s", value);
   return out;
-}
-
-static const char *next_word (WORD_LIST **p)
-{
-  if (!p || !*p) return NULL;
-  const char *w = (*p)->word->word;
-  *p = (*p)->next;
-  return w;
 }
 
 static int bind_or_print (const char *var, const char *val)
@@ -3248,18 +3241,18 @@ keyscan_cmd (WORD_LIST *args)
   const char *outvar = NULL, *w;
   int hash_host = 0, timeout_s = 5;
 
-  while ((w = next_word (&args)))
+  while ((w = bos_next_word (&args)))
     {
       if (!strcmp (w, "-H")) hash_host = 1;
-      else if (!strcmp (w, "-p") && args) port = next_word (&args);
-      else if (!strcmp (w, "-t") && args) types = next_word (&args);
+      else if (!strcmp (w, "-p") && args) port = bos_next_word (&args);
+      else if (!strcmp (w, "-t") && args) types = bos_next_word (&args);
       else if (!strcmp (w, "-T") && args)
         {
-          const char *tv = next_word (&args);
+          const char *tv = bos_next_word (&args);
           timeout_s = atoi (tv);
           if (timeout_s <= 0) timeout_s = 5;
         }
-      else if (!strcmp (w, "-V") && args) outvar = next_word (&args);
+      else if (!strcmp (w, "-V") && args) outvar = bos_next_word (&args);
       else if (!host && w[0] != '-') host = w;
       else
         { builtin_error ("keyscan HOST [-p PORT] [-t TYPES] [-T TIMEOUT] [-H] [-V OUTVAR]"); return EX_USAGE; }
@@ -3328,7 +3321,7 @@ bssh_known_line_matches (char *line, const char *host)
  */
 static int known_hosts_cmd (WORD_LIST *args)
 {
-  const char *sub = next_word (&args);
+  const char *sub = bos_next_word (&args);
   if (!sub) { builtin_error ("known-hosts add|verify HOST [KEY] [-V RC]"); return EX_USAGE; }
 
   char home_held[512], configured_held[512];
@@ -3346,7 +3339,7 @@ static int known_hosts_cmd (WORD_LIST *args)
 
   if (!strcmp (sub, "add"))
     {
-      const char *host = next_word (&args), *key = next_word (&args);
+      const char *host = bos_next_word (&args), *key = bos_next_word (&args);
       if (!host || !key) { builtin_error ("known-hosts add HOST KEY"); return EX_USAGE; }
       if (!configured || !*configured) mkdir (dir, 0700);
       FILE *f = fopen (path, "a");
@@ -3359,10 +3352,10 @@ static int known_hosts_cmd (WORD_LIST *args)
 
   if (!strcmp (sub, "verify"))
     {
-      const char *host = next_word (&args), *expected = NULL, *rcvar = NULL, *w;
-      while ((w = next_word (&args)))
+      const char *host = bos_next_word (&args), *expected = NULL, *rcvar = NULL, *w;
+      while ((w = bos_next_word (&args)))
         {
-          if (!strcmp (w, "-V") && args) rcvar = next_word (&args);
+          if (!strcmp (w, "-V") && args) rcvar = bos_next_word (&args);
           else if (!expected && w[0] != '-') expected = w;
           else { builtin_error ("known-hosts verify HOST [KEY] [-V RC]"); return EX_USAGE; }
         }
@@ -3425,7 +3418,7 @@ static int known_hosts_cmd (WORD_LIST *args)
   if (!strcmp (sub, "list"))
     {
       const char *filter = NULL, *w;
-      while ((w = next_word (&args)))
+      while ((w = bos_next_word (&args)))
         {
           if (!filter && w[0] != '-') filter = w;
           else { builtin_error ("known-hosts list [HOST]"); return EX_USAGE; }
@@ -3458,8 +3451,8 @@ static int known_hosts_cmd (WORD_LIST *args)
    * and the completed update on stdout. No-match leaves the file untouched. */
   if (!strcmp (sub, "remove"))
     {
-      const char *host = next_word (&args);
-      if (!host || next_word (&args))
+      const char *host = bos_next_word (&args);
+      if (!host || bos_next_word (&args))
         { builtin_error ("known-hosts remove HOST"); return EX_USAGE; }
       FILE *f = fopen (path, "r");
       if (!f) {
@@ -3744,19 +3737,19 @@ static int connect_cmd (WORD_LIST *args)
     libssh = 1;
   if (env_transport && !strcmp (env_transport, "native"))
     return bos_ssh_native_gone ("BASHSSH_TRANSPORT=native");
-  while ((w = next_word (&args)))
+  while ((w = bos_next_word (&args)))
     {
-      if (!strcmp (w, "-h") && args) var = next_word (&args);
-      else if (!strcmp (w, "-p") && args) port = next_word (&args);
-      else if (!strcmp (w, "-i") && args) key = next_word (&args);
-      else if (!strcmp (w, "-l") && args) user = next_word (&args);
-      else if (!strcmp (w, "-F") && args) config_file = next_word (&args);
+      if (!strcmp (w, "-h") && args) var = bos_next_word (&args);
+      else if (!strcmp (w, "-p") && args) port = bos_next_word (&args);
+      else if (!strcmp (w, "-i") && args) key = bos_next_word (&args);
+      else if (!strcmp (w, "-l") && args) user = bos_next_word (&args);
+      else if (!strcmp (w, "-F") && args) config_file = bos_next_word (&args);
       else if (!strcmp (w, "-S") && args)
-        { ctl_path = next_word (&args); libssh = 1; openssh = 0; }
+        { ctl_path = bos_next_word (&args); libssh = 1; openssh = 0; }
       else if (!strcmp (w, "-o") && args)
         {
           /* fail-closed: only the bounded ControlMaster client option set */
-          const char *ov = next_word (&args);
+          const char *ov = bos_next_word (&args);
           int hr = bssh_parse_ctl_option (ov, &cm_mode, &ctl_path, NULL);
           if (hr < 0) return EX_USAGE;
           if (hr == 0)
@@ -3767,7 +3760,7 @@ static int connect_cmd (WORD_LIST *args)
             }
         }
       else if ((!strcmp (w, "-J") || !strcmp (w, "--jump")) && args)
-        { jump = next_word (&args); libssh = 1; openssh = 0; }
+        { jump = bos_next_word (&args); libssh = 1; openssh = 0; }
       else if (!strcmp (w, "--openssh") || !strcmp (w, "--ssh")) openssh = 1;
       else if (!strcmp (w, "--encrypted") || !strcmp (w, "--libssh"))
         { libssh = 1; openssh = 0; }
@@ -3934,21 +3927,21 @@ static int master_cmd (WORD_LIST *args)
   const char *config_file = NULL, *jump = NULL, *var = NULL;
   const char *ctl_path = NULL, *persist_s = NULL;
   int cm_ignored = -1;
-  while ((w = next_word (&args)))
+  while ((w = bos_next_word (&args)))
     {
-      if (!strcmp (w, "-p") && args) port = next_word (&args);
-      else if (!strcmp (w, "-l") && args) user = next_word (&args);
-      else if (!strcmp (w, "-i") && args) key = next_word (&args);
-      else if (!strcmp (w, "-F") && args) config_file = next_word (&args);
-      else if ((!strcmp (w, "-J") || !strcmp (w, "--jump")) && args) jump = next_word (&args);
-      else if (!strcmp (w, "-S") && args) ctl_path = next_word (&args);
-      else if (!strcmp (w, "-h") && args) var = next_word (&args);
-      else if (!strcmp (w, "--persist") && args) persist_s = next_word (&args);
+      if (!strcmp (w, "-p") && args) port = bos_next_word (&args);
+      else if (!strcmp (w, "-l") && args) user = bos_next_word (&args);
+      else if (!strcmp (w, "-i") && args) key = bos_next_word (&args);
+      else if (!strcmp (w, "-F") && args) config_file = bos_next_word (&args);
+      else if ((!strcmp (w, "-J") || !strcmp (w, "--jump")) && args) jump = bos_next_word (&args);
+      else if (!strcmp (w, "-S") && args) ctl_path = bos_next_word (&args);
+      else if (!strcmp (w, "-h") && args) var = bos_next_word (&args);
+      else if (!strcmp (w, "--persist") && args) persist_s = bos_next_word (&args);
       else if (!strcmp (w, "--encrypted") || !strcmp (w, "--libssh"))
         ;                               /* the master is always encrypted */
       else if (!strcmp (w, "-o") && args)
         {
-          const char *ov = next_word (&args);
+          const char *ov = bos_next_word (&args);
           int hr = bssh_parse_ctl_option (ov, &cm_ignored, &ctl_path, &persist_s);
           if (hr < 0) return EX_USAGE;
           if (hr == 0)
@@ -4172,13 +4165,13 @@ static int master_cmd (WORD_LIST *args)
 static int master_ctl_cmd (const char *op, WORD_LIST *args)
 {
   const char *path = NULL, *w;
-  while ((w = next_word (&args)))
+  while ((w = bos_next_word (&args)))
     {
-      if (!strcmp (w, "-S") && args) path = next_word (&args);
+      if (!strcmp (w, "-S") && args) path = bos_next_word (&args);
       else if (!strcmp (w, "-o") && args)
         {
           int cm_ignored = -1;
-          const char *ov = next_word (&args);
+          const char *ov = bos_next_word (&args);
           int hr = bssh_parse_ctl_option (ov, &cm_ignored, &path, NULL);
           if (hr < 0) return EX_USAGE;
           if (hr == 0)
@@ -4228,32 +4221,32 @@ static int exec_cmd (WORD_LIST *args)
   const char *ctl_path = NULL;
   int cm_mode = -1;   /* -1 unset, 0 no, 1 yes, 2 auto */
   g_sendenv_n = 0;                            /* reset SendEnv list per exec */
-  while ((w = next_word (&args)))
+  while ((w = bos_next_word (&args)))
     {
-      if (!strcmp (w, "-i") && args) ifile = next_word (&args);
-      else if (!strcmp (w, "-S") && args) ctl_path = next_word (&args);
+      if (!strcmp (w, "-i") && args) ifile = bos_next_word (&args);
+      else if (!strcmp (w, "-S") && args) ctl_path = bos_next_word (&args);
       else if (!strcmp (w, "-o") && args)
         {
           /* -o stays the stdout capture file unless the value is one of the
              bounded ControlMaster client options (Control*=VALUE). */
-          const char *ov = next_word (&args);
+          const char *ov = bos_next_word (&args);
           int hr = bssh_parse_ctl_option (ov, &cm_mode, &ctl_path, NULL);
           if (hr < 0) return EX_USAGE;
           if (hr == 0) ofile = ov;
         }
-      else if (!strcmp (w, "-e") && args) efile = next_word (&args);
-      else if ((!strcmp (w, "-R") || !strcmp (w, "-r")) && args) rvar = next_word (&args);
+      else if (!strcmp (w, "-e") && args) efile = bos_next_word (&args);
+      else if ((!strcmp (w, "-R") || !strcmp (w, "-r")) && args) rvar = bos_next_word (&args);
       else if (!strcmp (w, "--setenv") && args)
         {
-          const char *kv = next_word (&args);
+          const char *kv = bos_next_word (&args);
           if (!kv || !strchr (kv, '=')) { builtin_error ("exec: --setenv needs NAME=VALUE"); return EX_USAGE; }
           if (g_sendenv_n < BASHSSH_MAX_SENDENV) g_sendenv[g_sendenv_n++] = (char *) kv;
         }
       else if (!strcmp (w, "-V") && args)
         {
-          if (!ovar) ovar = next_word (&args);
-          else if (!evar) evar = next_word (&args);
-          else rvar = next_word (&args);
+          if (!ovar) ovar = bos_next_word (&args);
+          else if (!evar) evar = bos_next_word (&args);
+          else rvar = bos_next_word (&args);
         }
       else if (npos < 2) pos[npos++] = w;
       else { builtin_error ("exec: unknown arg: %s", w); return EX_USAGE; }
@@ -4340,18 +4333,18 @@ static int run_cmd (WORD_LIST *args)
   const char *key = NULL, *jump = NULL, *w;
   int forward_agent = 0;
   g_sendenv_n = 0;                            /* SendEnv is per run */
-  while ((w = next_word (&args)))
+  while ((w = bos_next_word (&args)))
     {
-      if (!strcmp (w, "-p") && args) port = next_word (&args);
-      else if (!strcmp (w, "-i") && args) key = next_word (&args);
-      else if (!strcmp (w, "-l") && args) user = next_word (&args);
+      if (!strcmp (w, "-p") && args) port = bos_next_word (&args);
+      else if (!strcmp (w, "-i") && args) key = bos_next_word (&args);
+      else if (!strcmp (w, "-l") && args) user = bos_next_word (&args);
       else if ((!strcmp (w, "-J") || !strcmp (w, "--jump")) && args)
-        jump = next_word (&args);
+        jump = bos_next_word (&args);
       else if (!strcmp (w, "-A") || !strcmp (w, "--forward-agent"))
         forward_agent = 1;
       else if (!strcmp (w, "--setenv") && args)
         {
-          const char *kv = next_word (&args);
+          const char *kv = bos_next_word (&args);
           if (!kv || !strchr (kv, '='))
             { builtin_error ("run: --setenv needs NAME=VALUE"); return EX_USAGE; }
           if (g_sendenv_n < BASHSSH_MAX_SENDENV)
@@ -4426,13 +4419,13 @@ static int shell_cmd (WORD_LIST *args)
   const char *hs = NULL, *w;
   const char *ctl_path = NULL;
   int cm_mode = -1;
-  while ((w = next_word (&args)))
+  while ((w = bos_next_word (&args)))
     {
-      if (!strcmp (w, "-h") && args) { next_word (&args); }   /* legacy, ignored */
-      else if (!strcmp (w, "-S") && args) ctl_path = next_word (&args);
+      if (!strcmp (w, "-h") && args) { bos_next_word (&args); }   /* legacy, ignored */
+      else if (!strcmp (w, "-S") && args) ctl_path = bos_next_word (&args);
       else if (!strcmp (w, "-o") && args)
         {
-          const char *ov = next_word (&args);
+          const char *ov = bos_next_word (&args);
           int hr = bssh_parse_ctl_option (ov, &cm_mode, &ctl_path, NULL);
           if (hr < 0) return EX_USAGE;
           if (hr == 0)
@@ -4477,8 +4470,8 @@ static int shell_cmd (WORD_LIST *args)
 
 static int close_cmd (WORD_LIST *args)
 {
-  const char *h = next_word (&args);
-  if (!h || next_word (&args))
+  const char *h = bos_next_word (&args);
+  if (!h || bos_next_word (&args))
     { builtin_error ("close HANDLE"); return EX_USAGE; }
   ssh_handle sh;
   if (parse_handle (h, &sh) < 0)
@@ -4500,15 +4493,15 @@ static int close_cmd (WORD_LIST *args)
 
 static int sftp_cmd (WORD_LIST *args)
 {
-  const char *h = next_word (&args);
+  const char *h = bos_next_word (&args);
   const char *ctl_path = NULL;
   if (h && !strcmp (h, "-S") && args)
     {
       /* F06 ControlMaster: sftp -S CTLPATH put|get ... through a master */
-      ctl_path = next_word (&args);
+      ctl_path = bos_next_word (&args);
       h = NULL;
     }
-  const char *op = next_word (&args);
+  const char *op = bos_next_word (&args);
   unsigned int mode = 0600;
   const char *progress_var = NULL;
   if ((!h && !ctl_path) || (h && (!strcmp (h, "--help") || !strcmp (h, "-h"))))
@@ -4552,20 +4545,20 @@ static int sftp_cmd (WORD_LIST *args)
     }
   if (!strcasecmp (op, "put"))
     {
-      const char *local = next_word (&args);
-      const char *remote = next_word (&args);
+      const char *local = bos_next_word (&args);
+      const char *remote = bos_next_word (&args);
       const char *w;
       if (!local || !remote)
         {
           builtin_error ("sftp put: LOCAL REMOTE required");
           return EX_USAGE;
         }
-      while ((w = next_word (&args)))
+      while ((w = bos_next_word (&args)))
         {
           if (!strcmp (w, "--mode") && args)
             {
               char *end = NULL;
-              unsigned long v = strtoul (next_word (&args), &end, 8);
+              unsigned long v = strtoul (bos_next_word (&args), &end, 8);
               if (!end || *end || v > 0777)
                 {
                   builtin_error ("sftp put: --mode expects an octal mode");
@@ -4574,7 +4567,7 @@ static int sftp_cmd (WORD_LIST *args)
               mode = (unsigned int) v;
             }
           else if (!strcmp (w, "-V") && args)
-            progress_var = next_word (&args);
+            progress_var = bos_next_word (&args);
           else
             {
               builtin_error ("sftp put: unknown arg: %s", w);
@@ -4591,9 +4584,9 @@ static int sftp_cmd (WORD_LIST *args)
     }
   if (!strcasecmp (op, "get"))
     {
-      const char *remote = next_word (&args);
-      const char *local = next_word (&args);
-      if (!remote || !local || next_word (&args))
+      const char *remote = bos_next_word (&args);
+      const char *local = bos_next_word (&args);
+      if (!remote || !local || bos_next_word (&args))
         {
           builtin_error ("sftp get: REMOTE LOCAL required");
           return EX_USAGE;
@@ -4610,7 +4603,7 @@ static int sftp_cmd (WORD_LIST *args)
 
 static int forward_cmd (WORD_LIST *args)
 {
-  const char *h = next_word (&args);
+  const char *h = bos_next_word (&args);
   if (!h || !strcmp (h, "--help") || !strcmp (h, "-h"))
     {
       puts ("forward HANDLE -L LADDR:LPORT:RADDR:RPORT");
@@ -4624,7 +4617,7 @@ static int forward_cmd (WORD_LIST *args)
       builtin_error ("forward: bad handle: %s", h);
       return EX_USAGE;
     }
-  const char *w = next_word (&args);
+  const char *w = bos_next_word (&args);
   if (!w)
     {
       builtin_error ("forward: -L, -R, --list, or --cancel required");
@@ -4640,7 +4633,7 @@ static int forward_cmd (WORD_LIST *args)
     }
   if (!strcmp (w, "--cancel") && args)
     {
-      const char *idstr = next_word (&args);
+      const char *idstr = bos_next_word (&args);
       char *end = NULL;
       long id = strtol (idstr, &end, 10);
       if (end == idstr || *end || id <= 0)
@@ -4660,7 +4653,7 @@ static int forward_cmd (WORD_LIST *args)
           builtin_error ("forward: requires a libssh:// encrypted handle");
           return EXECUTION_FAILURE;
         }
-      const char *spec = next_word (&args);
+      const char *spec = bos_next_word (&args);
       if (!spec)
         {
           builtin_error ("forward: %s requires an address spec", w);
@@ -4698,7 +4691,7 @@ static int ssh_go (WORD_LIST *list)
     return sk_command (list, oc_run);
 #endif
   if (!list) { builtin_usage (); return EX_USAGE; }
-  const char *cmd = next_word (&list);
+  const char *cmd = bos_next_word (&list);
   if (!strcmp (cmd, "keyscan")) return keyscan_cmd (list);
   if (!strcmp (cmd, "known-hosts")) return known_hosts_cmd (list);
   if (!strcmp (cmd, "connect")) return connect_cmd (list);
@@ -4713,7 +4706,7 @@ static int ssh_go (WORD_LIST *list)
   if (!strcmp (cmd, "master-exit")) return master_ctl_cmd ("exit", list);
   if (!strcmp (cmd, "-O"))
     {
-      const char *op = next_word (&list);
+      const char *op = bos_next_word (&list);
       if (op && (!strcmp (op, "check") || !strcmp (op, "exit")))
         return master_ctl_cmd (op, list);
       builtin_error ("-O expects check or exit");

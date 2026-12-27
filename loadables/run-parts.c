@@ -19,6 +19,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "order.h"
 #include "regex-text.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
@@ -128,12 +129,6 @@ rp_good_name (const char *name)
     return good;
 }
 
-static int
-rp_compare (const void *a, const void *b)
-{
-    return strcmp (*(char *const *) a, *(char *const *) b);
-}
-
 /* The good names in all of DIRS, sorted, each once. */
 static char **
 rp_names (char **dirs, size_t *count)
@@ -156,7 +151,7 @@ rp_names (char **dirs, size_t *count)
         closedir (dir);
     }
     if (n)
-        qsort (names, n, sizeof *names, rp_compare);
+        qsort (names, n, sizeof *names, bos_by_string);
     size_t kept = 0;
     for (size_t i = 0; i < n; i++)
         if (!kept || strcmp (names[kept - 1], names[i]))

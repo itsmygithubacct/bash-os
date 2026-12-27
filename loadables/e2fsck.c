@@ -9,6 +9,7 @@
 #include <config.h>
 
 #include "loadables.h"
+#include "order.h"
 
 #include <ctype.h>
 #include <signal.h>
@@ -776,21 +777,13 @@ ck_list_add (struct ck_list *l, uint64_t at)
     l->at[l->n++] = at;
 }
 
-static int
-ck_list_order (const void *a, const void *b)
-{
-    uint64_t x = *(const uint64_t *) a, y = *(const uint64_t *) b;
-
-    return x < y ? -1 : x > y;
-}
-
 static void
 ck_list_sort (struct ck_list *l)
 {
     size_t to = 0;
 
     if (l->n)
-        qsort (l->at, l->n, sizeof *l->at, ck_list_order);
+        qsort (l->at, l->n, sizeof *l->at, bos_by_uint64);
     for (size_t i = 0; i < l->n; i++)
         if (i == 0 || l->at[i] != l->at[to - 1])
             l->at[to++] = l->at[i];
@@ -1024,7 +1017,7 @@ ck_unfit (uint32_t number)
     uint32_t g = (number - 1) / x->group_inodes, i = (number - 1) % x->group_inodes;
     uint64_t at = xf_gd_block (x, g, GD_TABLE) + (uint64_t) i * x->inode_size / x->bs;
 
-    if (ck_bad.n == 0 || bsearch (&at, ck_bad.at, ck_bad.n, sizeof at, ck_list_order) == NULL)
+    if (ck_bad.n == 0 || bsearch (&at, ck_bad.at, ck_bad.n, sizeof at, bos_by_uint64) == NULL)
         return 0;
     return !xw_lazy (x) || (!(xf_g16 (xf_gd (x, g) + GD_FLAGS) & GF_INODE_UNINIT) && i < x->group_inodes - xf_gd_count (x, g, GD_UNUSED));
 }
@@ -6936,7 +6929,7 @@ ck_held_blocks (const struct xf *y, uint64_t *n)
     for (size_t i = 0; i < xh.room; i++)
         if (xh.piece[i].name && (xh.piece[i].name - 1) * 1024 >= y->base)
             block[(*n)++] = ((xh.piece[i].name - 1) * 1024 - y->base) / y->bs;
-    qsort (block, *n, sizeof *block, xh_name_order);
+    qsort (block, *n, sizeof *block, bos_by_uint64);
     for (uint64_t i = 0; i < *n; i++)
         if (i == 0 || block[i] != block[i - 1])
             block[k++] = block[i];
@@ -7106,7 +7099,7 @@ ck_read_done (int fd, size_t n, uint64_t at, int r)
     {   /* a file that gets a copy may have bad blocks, for that it gets one */
         uint64_t block = (at - x->base) / x->bs;
 
-        if (ck_bad_near && ck_bad.n && bsearch (&block, ck_bad.at, ck_bad.n, sizeof block, ck_list_order))
+        if (ck_bad_near && ck_bad.n && bsearch (&block, ck_bad.at, ck_bad.n, sizeof block, bos_by_uint64))
         {
             xf_after_read = ck_read_done;
             return;

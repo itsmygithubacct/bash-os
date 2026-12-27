@@ -52,6 +52,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "order.h"
 #include "utility-signal.h"
 #include "execute_cmd.h"
 
@@ -1736,13 +1737,6 @@ bl_add_name (bl_opts *o, const char *name, int *rc)
     return 0;
 }
 
-static int
-bl_int_cmp (const void *a, const void *b)
-{
-    int x = *(const int *) a, y = *(const int *) b;
-    return x < y ? -1 : x > y;
-}
-
 /* Options that take a value: the rest of the word, else the next word. */
 static const char *
 bl_opt_value (const char *rest, WORD_LIST **list)
@@ -2737,7 +2731,7 @@ lsof_builtin (WORD_LIST *list)
         if (!pids) BL_FAIL ();
         memcpy (pids, o->pids, (size_t) o->n_pids * sizeof *pids);
         n_pids = (size_t) o->n_pids;
-        if (n_pids > 1) qsort (pids, n_pids, sizeof *pids, bl_int_cmp);
+        if (n_pids > 1) qsort (pids, n_pids, sizeof *pids, bos_by_int);
     }
 
     int failed = 0, ever = 0, cycles = 0;
@@ -2762,7 +2756,7 @@ lsof_builtin (WORD_LIST *list)
                 pids[n_pids++] = atoi (de->d_name);
             }
             closedir (d);
-            if (n_pids > 1) qsort (pids, n_pids, sizeof *pids, bl_int_cmp);
+            if (n_pids > 1) qsort (pids, n_pids, sizeof *pids, bos_by_int);
         }
         bl_table t = { 0 };
         bl_run run = { o, &t, 0, 0 };

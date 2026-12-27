@@ -20,6 +20,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "order.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -236,13 +237,6 @@ pt_stat (const char *dir, char **comm, long *ppid, long *pgid, unsigned long lon
     return ok;
 }
 
-static int
-pt_number_order (const void *a, const void *b)
-{
-    pid_t x = *(const pid_t *) a, y = *(const pid_t *) b;
-    return x < y ? -1 : x > y;
-}
-
 /* The numbers that name entries of the directory PATH, in order. */
 static pid_t *
 pt_numbers (const char *path, size_t *count)
@@ -268,7 +262,7 @@ pt_numbers (const char *path, size_t *count)
     }
     closedir (d);
     if (n)
-        qsort (list, n, sizeof *list, pt_number_order);
+        qsort (list, n, sizeof *list, bos_by_int);
     *count = n;
     return list;
 }

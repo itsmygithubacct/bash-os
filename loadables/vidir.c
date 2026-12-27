@@ -2,6 +2,7 @@
 /* vidir: rename and remove files in an editor. Written for bash-os from
    vidir(1) and the observed behaviour of moreutils 0.69. */
 #include "moreutils.h"
+#include "order.h"
 #include "gnu-longopt.h"
 #include <ctype.h>
 #include <dirent.h>
@@ -24,12 +25,6 @@ vd_join (const char *a, const char *b, const char *c)
 {
     char *text = xmalloc (strlen (a) + strlen (b) + strlen (c) + 1);
     return strcat (strcat (strcpy (text, a), b), c);
-}
-
-static int
-vd_order (const void *a, const void *b)
-{
-    return strcmp (*(char *const *) a, *(char *const *) b);
 }
 
 static int
@@ -56,7 +51,7 @@ vd_take_folder (const char *name)
     for (struct dirent *e; (e = readdir (folder));)
         if (strcmp (e->d_name, ".") && strcmp (e->d_name, "..")) vd_add (vd_join (name, slash, e->d_name));
     closedir (folder);
-    if (vd_count >= first) qsort (vd_items + first, vd_count + 1 - first, sizeof *vd_items, vd_order);
+    if (vd_count >= first) qsort (vd_items + first, vd_count + 1 - first, sizeof *vd_items, bos_by_string);
 }
 
 static void
@@ -186,7 +181,7 @@ vd_main (int argc __attribute__ ((unused)), char **argv __attribute__ ((unused))
     size_t left = 0;
     for (size_t i = 1; i <= vd_count; i++)
         if (vd_items[i]) vd_items[++left] = vd_items[i];
-    if (left) qsort (vd_items + 1, left, sizeof *vd_items, vd_order);
+    if (left) qsort (vd_items + 1, left, sizeof *vd_items, bos_by_string);
     for (size_t i = left; i; i--) {
         if (vd_folder (vd_items[i], 0) ? rmdir (vd_items[i]) : unlink (vd_items[i])) {
             fflush (stdout);

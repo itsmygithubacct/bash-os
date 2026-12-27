@@ -26,6 +26,7 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
+#include "next-word.h"
 #include "hex.h"
 
 #define BWW_MAX_BYTES 64
@@ -291,19 +292,10 @@ bww_print (const unsigned *cps, size_t ncp, size_t nbytes)
   printf (" bytes=%zu\n", nbytes);
 }
 
-static const char *
-bww_next (WORD_LIST **p)
-{
-  if (!p || !*p) return NULL;
-  const char *w = (*p)->word->word;
-  *p = (*p)->next;
-  return w;
-}
-
 int
 wget_wch_builtin (WORD_LIST *list)
 {
-  const char *cmd = bww_next (&list);
+  const char *cmd = bos_next_word (&list);
   unsigned char buf[BWW_MAX_BYTES];
   unsigned cps[BWW_MAX_CPS];
   size_t len = 0, ncp = 0, nbytes = 0;
@@ -326,7 +318,7 @@ wget_wch_builtin (WORD_LIST *list)
   if (!strcmp (cmd, "read"))
     {
       int fd = STDIN_FILENO;
-      const char *fd_s = bww_next (&list);
+      const char *fd_s = bos_next_word (&list);
       if (fd_s)
         {
           char *end = NULL;

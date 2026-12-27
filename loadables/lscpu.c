@@ -27,6 +27,7 @@
 # include <cpuid.h>
 #endif
 #include "loadables.h"
+#include "order.h"
 #include "bos-gnu-help.h"
 #include "gnu-longopt.h"
 #include "human-size.h"
@@ -795,13 +796,6 @@ lc_read_modes (void)
     }
 }
 
-static int
-lc_by_number (const void *a, const void *b)
-{
-    int x = *(const int *) a, y = *(const int *) b;
-    return (x > y) - (x < y);
-}
-
 static void
 lc_read_nodes (void)
 {
@@ -821,19 +815,13 @@ lc_read_nodes (void)
     if (dir)
         closedir (dir);
     if (lc.nnodes)
-        qsort (lc.nodes, lc.nnodes, sizeof *lc.nodes, lc_by_number);
+        qsort (lc.nodes, lc.nnodes, sizeof *lc.nodes, bos_by_int);
     lc.node_cpus = lc_zeroed (lc.nnodes + 1, sizeof *lc.node_cpus);
     for (size_t i = 0; i < lc.nnodes; i++) {
         char *text = lc_line ("/sys/devices/system/node/node%d/cpumap", lc.nodes[i]);
         lc.node_cpus[i] = lc_mask_set (text ? text : "");
         free (text);
     }
-}
-
-static int
-lc_by_name (const void *a, const void *b)
-{
-    return strcmp (*(char *const *) a, *(char *const *) b);
 }
 
 static void
@@ -869,7 +857,7 @@ lc_read_weak (void)
     if (dir)
         closedir (dir);
     if (lc.nweak)
-        qsort (lc.weak, lc.nweak / 2, 2 * sizeof *lc.weak, lc_by_name);
+        qsort (lc.weak, lc.nweak / 2, 2 * sizeof *lc.weak, bos_by_string);
 }
 
 static void

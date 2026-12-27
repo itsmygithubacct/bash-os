@@ -48,6 +48,7 @@
 #include <sys/wait.h>
 #include <signal.h>
 #include "loadables.h"
+#include "order.h"
 #include "gnu-mode.h"
 #include "pax-stream.h"
 #include "gnu-quote.h"
@@ -4595,10 +4596,6 @@ static int archived_current(const struct bashos_pax_write_context *ctx, const ch
     return 0;
 }
 
-static int cmp_names(const void *a, const void *b){
-    return strcmp(*(char *const *)a, *(char *const *)b);
-}
-
 /* The name PATH is stored under: --transform rules, then (tar without -P)
    without its leading '/' or anything through a ".." component, as GNU tar
    does ("../out" is "out", "m/a/../b/y" is "b/y"). A ".." prefix is
@@ -5185,7 +5182,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
             nn++;
         }
         closedir(d);
-        if(ctx->sort_names && nn) qsort(names, nn, sizeof *names, cmp_names);
+        if(ctx->sort_names && nn) qsort(names, nn, sizeof *names, bos_by_string);
         for(size_t i = 0; i < nn; i++){
             char *child = ctx->fatal ? NULL : pax_path_join(path, names[i]);
             if(ctx->fatal) rc = 1;
@@ -5713,7 +5710,7 @@ static int cpio_write_path(struct pax_cpio_out *c, const char *path, struct bash
         nn++;
     }
     closedir(d);
-    if(ctx->sort_names && nn) qsort(names, nn, sizeof *names, cmp_names);
+    if(ctx->sort_names && nn) qsort(names, nn, sizeof *names, bos_by_string);
     for(size_t i = 0; i < nn; i++){
         char *child = pax_path_join(path, names[i]);
         if(!child){ builtin_error("out of memory"); rc = 1; }

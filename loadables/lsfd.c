@@ -34,6 +34,7 @@
 #include <linux/sock_diag.h>
 #include <linux/unix_diag.h>
 #include "loadables.h"
+#include "order.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -791,13 +792,6 @@ lf_network (const char *dir)
 
 /* ---- the details of one descriptor ---- */
 
-static int
-lf_integer_order (const void *a, const void *b)
-{
-    int x = *(const int *) a, y = *(const int *) b;
-    return x < y ? -1 : x > y;
-}
-
 /* The name of a bpf object with the number ID. */
 static void
 lf_bpf_name (lf_file *f, int program, unsigned id)
@@ -998,7 +992,7 @@ lf_fdinfo (lf_file *f, const char *dir, lf_targets *targets)
     free (line);
     if (own.count) {
         lf_list l = { 0 };
-        qsort (own.fd, (size_t) own.count, sizeof *own.fd, lf_integer_order);
+        qsort (own.fd, (size_t) own.count, sizeof *own.fd, bos_by_int);
         for (int i = 0; i < own.count; i++) {
             char text[16];
             snprintf (text, sizeof text, "%d", own.fd[i]);
@@ -1206,7 +1200,7 @@ lf_numbers (const char *dir, int *count)
     if (d)
         closedir (d);
     if (n)
-        qsort (all, (size_t) n, sizeof *all, lf_integer_order);
+        qsort (all, (size_t) n, sizeof *all, bos_by_int);
     *count = n;
     return all;
 }
@@ -1269,9 +1263,9 @@ lf_descriptors (const lf_process *p, const char *dir)
     free (all);
     lf_waiting (dir, p->tid, &targets);
     if (targets.count)
-        qsort (targets.fd, (size_t) targets.count, sizeof *targets.fd, lf_integer_order);
+        qsort (targets.fd, (size_t) targets.count, sizeof *targets.fd, bos_by_int);
     for (size_t i = first; targets.count && i < lf.files; i++)
-        if (bsearch (&lf.file[i]->fd, targets.fd, (size_t) targets.count, sizeof *targets.fd, lf_integer_order))
+        if (bsearch (&lf.file[i]->fd, targets.fd, (size_t) targets.count, sizeof *targets.fd, bos_by_int))
             lf.file[i]->watched = 1;
     free (targets.fd);
 }
@@ -1905,7 +1899,7 @@ lf_main (int argc, char **argv)
     if (!pids)
         pids = lf_numbers ("/proc", &npids);
     else
-        qsort (pids, (size_t) npids, sizeof *pids, lf_integer_order);
+        qsort (pids, (size_t) npids, sizeof *pids, bos_by_int);
     for (int i = 0; i < npids; i++)
         if (!i || pids[i] != pids[i - 1])
             lf_scan (pids[i]);

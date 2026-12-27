@@ -7,6 +7,7 @@
 #include <dirent.h>
 #include <stdarg.h>
 #include "loadables.h"
+#include "order.h"
 #include "bos-gnu-help.h"
 #include "exported-env.h"
 #include "run-apart.h"
@@ -231,12 +232,6 @@ ur_toggle (const char *action, struct ur_words levels)
         ur_die (1, "no runlevel symlinks to modify, aborting!");
 }
 
-static int
-ur_compare (const void *a, const void *b)
-{
-    return strcmp (*(char *const *) a, *(char *const *) b);
-}
-
 static char *
 ur_join (struct ur_words list)
 {
@@ -256,10 +251,10 @@ ur_check_levels (const char *kind, const char *field, struct ur_words given, str
     char *shown = ur_join (given), *wanted = ur_join (has);
 
     if (given.count)
-        qsort (given.at, given.count, sizeof *given.at, ur_compare);
+        qsort (given.at, given.count, sizeof *given.at, bos_by_string);
     if (has.count) {
         struct ur_words copy = ur_split (wanted);
-        qsort (copy.at, copy.count, sizeof *copy.at, ur_compare);
+        qsort (copy.at, copy.count, sizeof *copy.at, bos_by_string);
         has = copy;
     }
     if (strcmp (ur_join (given), ur_join (has)))

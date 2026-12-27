@@ -4,6 +4,7 @@
    observed behaviour of logrotate 3.22. The configuration is read by
    lr_read, lr_consider decides about each log, lr_rotate_set does the work. */
 #include "moreutils.h"
+#include "order.h"
 #include "gnu-longopt.h"
 #include "bos-gnu-help.h"
 #include <ctype.h>
@@ -1063,12 +1064,6 @@ lr_read (const char *file, struct lr_rules *rules, int depth)
     return status;
 }
 
-static int
-lr_by_name (const void *a, const void *b)
-{
-    return strcmp (*(char *const *) a, *(char *const *) b);
-}
-
 /* Read PATH, or the files of the folder PATH. */
 static int
 lr_include (const char *path, struct lr_rules *rules, int depth)
@@ -1103,7 +1098,7 @@ lr_include (const char *path, struct lr_rules *rules, int depth)
         names[count++] = savestring (e->d_name);
     }
     if (count)
-        qsort (names, count, sizeof *names, lr_by_name);
+        qsort (names, count, sizeof *names, bos_by_string);
     if (fchdir (dirfd (folder)) < 0)
         status = lr_error ("error in chdir(\"%s\"): %s\n", path, strerror (errno));
     else

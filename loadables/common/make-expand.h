@@ -723,12 +723,6 @@ mk_fn_filter (struct mk_text *out, char **arg, int n, const char *name)
     }
 }
 
-static int
-mk_word_order (const void *a, const void *b)
-{
-    return strcmp (*(char *const *) a, *(char *const *) b);
-}
-
 static char **
 mk_split (const char *text, size_t *n)
 {
@@ -750,7 +744,7 @@ mk_fn_sort (struct mk_text *out, char **arg, int n, const char *name)
     size_t count;
     char **words = mk_split (arg[0], &count);
     if (count)
-        qsort (words, count, sizeof *words, mk_word_order);
+        qsort (words, count, sizeof *words, bos_by_string);
     int first = 1;
     for (size_t i = 0; i < count; i++) {
         if (i && !strcmp (words[i], words[i - 1]))

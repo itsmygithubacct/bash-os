@@ -58,6 +58,7 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
+#include "order.h"
 #include "write-all.h"
 #include "child-wait.h"
 
@@ -211,12 +212,6 @@ f2b_read_db (const char *path, struct f2b_ban **out)
   return (long) n;
 }
 
-static int
-f2b_cmp_str (const void *a, const void *b)
-{
-  return strcmp (*(const char *const *) a, *(const char *const *) b);
-}
-
 /* Print `<items joined by single space, no trailing space>` then newline. */
 static void
 f2b_print_joined (char **items, size_t n)
@@ -250,7 +245,7 @@ f2b_format_status (const char *db, const char *jail)
           jails = malloc ((size_t) n * sizeof *jails);
           if (jails == NULL) { f2b_free_bans (bans, (size_t) n); builtin_error ("oom"); return EXECUTION_FAILURE; }
           for (i = 0; i < (size_t) n; i++) jails[jn++] = bans[i].jail;
-          qsort (jails, jn, sizeof *jails, f2b_cmp_str);
+          qsort (jails, jn, sizeof *jails, bos_by_string);
           for (i = 0; i < jn; i++)
             if (i == 0 || strcmp (jails[i], jails[uniq - 1]) != 0)
               jails[uniq++] = jails[i];

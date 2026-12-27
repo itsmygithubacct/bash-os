@@ -17,6 +17,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "order.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -266,12 +267,6 @@ hl_list_xattrs (const char *path, char **list)
 }
 
 static int
-hl_name_order (const void *a, const void *b)
-{
-    return strcmp (*(char *const *) a, *(char *const *) b);
-}
-
-static int
 hl_same_xattrs (const char *a, const char *b)
 {
     char *list[2], **names[2] = { NULL, NULL };
@@ -288,7 +283,7 @@ hl_same_xattrs (const char *a, const char *b)
             names[k][count[k]++] = list[k] + i;
         }
         if (count[k])
-            qsort (names[k], count[k], sizeof *names[k], hl_name_order);
+            qsort (names[k], count[k], sizeof *names[k], bos_by_string);
     }
     if (count[0] != count[1])
         same = 0;

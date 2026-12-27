@@ -42,6 +42,7 @@
 #include <sys/syscall.h>
 
 #include "loadables.h"
+#include "next-word.h"
 #include "write-all.h"
 #include "child-wait.h"
 #include "bashcred_privdrop.h"
@@ -317,14 +318,6 @@ bsshd_peer_clear (int slot, uint64_t account)
       }
   if (bsshd_fail_tbl[slot].fails <= 0)
     bsshd_peer_forget (slot);
-}
-
-static const char *nw (WORD_LIST **p)
-{
-  if (!p || !*p) return NULL;
-  const char *w = (*p)->word->word;
-  *p = (*p)->next;
-  return w;
 }
 
 static void on_term (int sig)
@@ -1621,10 +1614,10 @@ bsshd_is_placeholder (const char *path)
 static int keygen (WORD_LIST *args)
 {
   const char *path = NULL, *type = "ed25519", *w;
-  while ((w = nw (&args)))
+  while ((w = bos_next_word (&args)))
     {
-      if ((!strcmp (w, "-f") || !strcmp (w, "-k")) && args) path = nw (&args);
-      else if (!strcmp (w, "-t") && args) type = nw (&args);
+      if ((!strcmp (w, "-f") || !strcmp (w, "-k")) && args) path = bos_next_word (&args);
+      else if (!strcmp (w, "-t") && args) type = bos_next_word (&args);
       else if (!strcmp (w, "--encrypted")) ;   /* always so */
       else if (!path) path = w;
     }
@@ -4848,17 +4841,17 @@ static int run (WORD_LIST *args)
   long max_conn = 0;  /* 0 = unlimited */
   /* Per-IP auth-fail accounting (default 0/0/0 = disabled). */
   long auth_fail_max = 0, auth_fail_window_s = 60, auth_fail_cooldown_s = 300;
-  while ((w = nw (&args)))
+  while ((w = bos_next_word (&args)))
     {
-      if ((!strcmp (w, "-a") || !strcmp (w, "--listen")) && args) g_cli.addr = nw (&args);
-      else if (!strcmp (w, "-p") && args) g_cli.port = nw (&args);
+      if ((!strcmp (w, "-a") || !strcmp (w, "--listen")) && args) g_cli.addr = bos_next_word (&args);
+      else if (!strcmp (w, "-p") && args) g_cli.port = bos_next_word (&args);
       else if (!strcmp (w, "-k") && args)
         {
           /* Each -k after the first adds a host key, as repeated HostKey
              lines do, so one server can offer Ed25519, ECDSA and RSA. */
           if (g_cli.n_keys == BSSHD_MAX_HOSTKEYS)
             { builtin_error ("run: more than %d host keys", BSSHD_MAX_HOSTKEYS); return EX_USAGE; }
-          g_cli.keys[g_cli.n_keys] = nw (&args);
+          g_cli.keys[g_cli.n_keys] = bos_next_word (&args);
           if (strlen (g_cli.keys[g_cli.n_keys++]) >= sizeof g_hostkeys[0])
             { builtin_error ("run: -k: the path is too long"); return EX_USAGE; }
         }
@@ -4866,9 +4859,9 @@ static int run (WORD_LIST *args)
         {
           if (config_path)
             { builtin_error ("run: one -F only; the file can have Include lines"); return EX_USAGE; }
-          config_path = nw (&args);
+          config_path = bos_next_word (&args);
         }
-	      else if ((!strcmp (w, "-u") || !strcmp (w, "--user")) && args) target_user = nw (&args);
+	      else if ((!strcmp (w, "-u") || !strcmp (w, "--user")) && args) target_user = bos_next_word (&args);
 	      else if (!strcmp (w, "--encrypted")) ;   /* always so */
 	      else if (!strcmp (w, "--authority-v2"))
 	        g_authority_v2_encoding = BASHOS_AUTH_V2_STANDARD_PHC;
@@ -4880,7 +4873,7 @@ static int run (WORD_LIST *args)
 	      else if (!strcmp (w, "--allow-agent-forwarding")) g_cli.allow_agent_forwarding = 1;
 	      else if (!strcmp (w, "--auth-method") && args)
 	        {
-	          const char *val = nw (&args);
+	          const char *val = bos_next_word (&args);
 	          if (bsshd_parse_auth_methods (val, &g_cli.auth_methods) < 0)
 	            { builtin_error ("run: --auth-method expects publickey,password"); return EX_USAGE; }
 	        }
@@ -4899,7 +4892,7 @@ static int run (WORD_LIST *args)
       else if (!strcmp (w, "--once")) once = 1;
       else if (!strcmp (w, "--max-conn") && args)
         {
-          const char *val = nw (&args);
+          const char *val = bos_next_word (&args);
           char *end = NULL;
           max_conn = strtol (val, &end, 10);
           if (end == val || *end != '\0' || max_conn < 0)
@@ -4907,7 +4900,7 @@ static int run (WORD_LIST *args)
         }
       else if (!strcmp (w, "--auth-fail-max") && args)
         {
-          const char *val = nw (&args);
+          const char *val = bos_next_word (&args);
           char *end = NULL;
           auth_fail_max = strtol (val, &end, 10);
           if (end == val || *end != '\0' || auth_fail_max < 0)
@@ -4915,7 +4908,7 @@ static int run (WORD_LIST *args)
         }
       else if (!strcmp (w, "--auth-fail-window-sec") && args)
         {
-          const char *val = nw (&args);
+          const char *val = bos_next_word (&args);
           char *end = NULL;
           auth_fail_window_s = strtol (val, &end, 10);
           if (end == val || *end != '\0' || auth_fail_window_s < 1)
@@ -4923,7 +4916,7 @@ static int run (WORD_LIST *args)
         }
       else if (!strcmp (w, "--auth-fail-cooldown-sec") && args)
         {
-          const char *val = nw (&args);
+          const char *val = bos_next_word (&args);
           char *end = NULL;
           auth_fail_cooldown_s = strtol (val, &end, 10);
           if (end == val || *end != '\0' || auth_fail_cooldown_s < 1)
@@ -5014,7 +5007,7 @@ static int bsshd_read_pidfile (pid_t *pid)
 
 static int status_cmd (WORD_LIST *args)
 {
-  if (args && nw (&args))
+  if (args && bos_next_word (&args))
     { builtin_error ("status"); return EX_USAGE; }
   pid_t pid;
   if (bsshd_read_pidfile (&pid) == 0 && kill (pid, 0) == 0)
@@ -5028,7 +5021,7 @@ static int status_cmd (WORD_LIST *args)
 
 static int stop_cmd (WORD_LIST *args)
 {
-  if (args && nw (&args))
+  if (args && bos_next_word (&args))
     { builtin_error ("stop"); return EX_USAGE; }
   pid_t pid;
   if (bsshd_read_pidfile (&pid) < 0)
@@ -5040,7 +5033,7 @@ static int stop_cmd (WORD_LIST *args)
 
 static int reload_cmd (WORD_LIST *args)
 {
-  if (args && nw (&args))
+  if (args && bos_next_word (&args))
     { builtin_error ("reload"); return EX_USAGE; }
   pid_t pid;
   if (bsshd_read_pidfile (&pid) < 0)
@@ -5052,7 +5045,7 @@ static int reload_cmd (WORD_LIST *args)
 
 static int sessions_cmd (WORD_LIST *args)
 {
-  if (args && nw (&args))
+  if (args && bos_next_word (&args))
     { builtin_error ("sessions"); return EX_USAGE; }
   char dir[512];
   snprintf (dir, sizeof dir, "%s/sessions", bsshd_runtime_dir ());
@@ -5099,8 +5092,8 @@ static int sessions_cmd (WORD_LIST *args)
 
 static int kick_cmd (WORD_LIST *args)
 {
-  const char *id = nw (&args);
-  if (!id || (args && nw (&args)))
+  const char *id = bos_next_word (&args);
+  if (!id || (args && bos_next_word (&args)))
     { builtin_error ("kick SESSION_ID"); return EX_USAGE; }
   char path[512];
   bsshd_session_path (id, path, sizeof path);
@@ -5129,7 +5122,7 @@ static int kick_cmd (WORD_LIST *args)
 int sshd_builtin (WORD_LIST *list)
 {
   if (!list) { builtin_usage (); return EX_USAGE; }
-  const char *cmd = nw (&list);
+  const char *cmd = bos_next_word (&list);
   if (!strcmp (cmd, "keygen")) return keygen (list);
   if (!strcmp (cmd, "run")) return run (list);
   if (!strcmp (cmd, "status")) return status_cmd (list);

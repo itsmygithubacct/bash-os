@@ -19,6 +19,7 @@
 #include <zlib.h>
 #include <zstd.h>
 #include "loadables.h"
+#include "order.h"
 #include "bos-gnu-help.h"
 #include "exported-env.h"
 #include "run-apart.h"
@@ -984,12 +985,6 @@ dd_describe (const char *path, const char *name)
 }
 
 static int
-dd_cmp_names (const void *a, const void *b)
-{
-    return strcmp (*(char *const *) a, *(char *const *) b);
-}
-
-static int
 dd_info (char **args, const char *option)
 {
     if (!args[0])
@@ -1011,7 +1006,7 @@ dd_info (char **args, const char *option)
         }
     closedir (folder);
     if (n)
-        qsort (names, n, sizeof *names, dd_cmp_names);
+        qsort (names, n, sizeof *names, bos_by_string);
     for (size_t i = 0; i < n; i++) {
         dd_describe (args[0], names[i]);
         fflush (stdout);
@@ -1263,7 +1258,7 @@ dd_walk (const char *root, const char *name, struct dd_names *to)
         }
     closedir (folder);
     if (n)
-        qsort (names, n, sizeof *names, dd_cmp_names);
+        qsort (names, n, sizeof *names, bos_by_string);
     for (size_t i = 0; i < n; i++) {
         dd_walk (root, *name ? dp_text ("%s/%s", name, names[i]) : names[i], to);
         free (names[i]);

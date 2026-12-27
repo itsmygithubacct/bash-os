@@ -48,6 +48,7 @@
 #include <linux/loop.h>
 
 #include "loadables.h"
+#include "order.h"
 
 /* bash's builtins/getopt.h shadows the system header on the loadable include
    path; declare the libc getopt_long(3) interface directly (as ls.c does). */
@@ -455,13 +456,6 @@ used_select (bl_lc *lc, const char *name)
 /* ------------------------------------------------------------------ */
 /* free device                                                        */
 
-static int
-cmp_int (const void *a, const void *b)
-{
-    int x = *(const int *) a, y = *(const int *) b;
-    return (x > y) - (x < y);
-}
-
 /* LOOP_CTL_GET_FREE, else the first of loop0..loop7 and then the /dev/loopN
    nodes that is not in use. *control_ok reports loop-control success. */
 static int
@@ -507,7 +501,7 @@ find_unused (bl_lc *lc, int *control_ok)
         closedir (d);
     }
     if (n)
-        qsort (minors, n, sizeof *minors, cmp_int);
+        qsort (minors, n, sizeof *minors, bos_by_int);
     for (size_t i = 0; i < n; i++) {
         snprintf (name, sizeof name, "loop%d", minors[i]);
         lc_set (lc, name);

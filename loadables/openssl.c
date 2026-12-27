@@ -30,6 +30,7 @@
 #include <termios.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "order.h"
 #include "base64.h"
 #include "trap.h"
 #include "utility-signal.h"

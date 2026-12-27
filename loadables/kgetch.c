@@ -33,6 +33,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "next-word.h"
 #include "hex.h"
 #include "escdelay-resolve.h"
 
@@ -419,20 +420,11 @@ parse_hex_args (WORD_LIST *list, unsigned char *buf, size_t *out_len)
   return 0;
 }
 
-static const char *
-bk_nw (WORD_LIST **p)
-{
-  if (!p || !*p) return NULL;
-  const char *w = (*p)->word->word;
-  *p = (*p)->next;
-  return w;
-}
-
 int
 kgetch_builtin (WORD_LIST *list)
 {
   bk_load_entries ();
-  const char *cmd = bk_nw (&list);
+  const char *cmd = bos_next_word (&list);
   if (!cmd || !strcmp (cmd, "--help") || !strcmp (cmd, "-h"))
     {
       builtin_usage ();
@@ -450,7 +442,7 @@ kgetch_builtin (WORD_LIST *list)
   if (!strcmp (cmd, "read"))
     {
       int fd = STDIN_FILENO;
-      const char *fd_s = bk_nw (&list);
+      const char *fd_s = bos_next_word (&list);
       if (fd_s)
         {
           char *end = NULL;

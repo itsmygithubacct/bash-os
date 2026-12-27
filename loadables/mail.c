@@ -74,6 +74,7 @@
 #include <arpa/inet.h>
 
 #include "loadables.h"
+#include "order.h"
 
 #define BM_DEFAULT_SOCKET "/run/bash-os/mail/submit.sock"
 #define BM_DEFAULT_QUEUE  "/var/lib/bash-os/mail/queue"
@@ -1287,14 +1288,6 @@ bm_expand_one (const char *recipient, int depth, const char *seen, int *failed,
   printf ("%s\n", user);
 }
 
-/* qsort comparator for an array of char* (compares the pointed-to
- * strings, not the pointers). */
-static int
-bm_cmp_lines (const void *a, const void *b)
-{
-  return strcmp (*(const char *const *) a, *(const char *const *) b);
-}
-
 static int
 bm_newaliases_cmd (WORD_LIST *args)
 {
@@ -1356,7 +1349,7 @@ bm_newaliases_cmd (WORD_LIST *args)
       return BM_EX_CONFIG;
     }
 
-  if (nlines > 1) qsort (lines, nlines, sizeof *lines, bm_cmp_lines);
+  if (nlines > 1) qsort (lines, nlines, sizeof *lines, bos_by_string);
 
   char *out = NULL; size_t olen = 0;
   FILE *m = open_memstream (&out, &olen);

@@ -47,6 +47,7 @@
 #include <dirent.h>
 #include <time.h>
 #include "loadables.h"
+#include "order.h"
 #include "utility-signal.h"
 #include "write-all.h"
 #include "temp-files.h"
@@ -1907,12 +1908,6 @@ zs_show_version (int display)
   return EXECUTION_SUCCESS;
 }
 
-static int
-zs_compare_names (const void *a, const void *b)
-{
-  return strcmp (*(char *const *) a, *(char *const *) b);
-}
-
 /* With --output-dir-flat, input files of the same name in different
    directories make the same output: say which. */
 static void
@@ -1925,7 +1920,7 @@ zs_same_names (int n)
       const char *slash = strrchr (zs_names[i], '/');
       base[i] = slash ? slash + 1 : zs_names[i];
     }
-  qsort (base, n, sizeof *base, zs_compare_names);
+  qsort (base, n, sizeof *base, bos_by_string);
   for (int i = 1; i < n; i++)
     if (!strcmp (base[i - 1], base[i]))
       fprintf (stderr, "WARNING: Two files have same filename: %s\n", base[i]);

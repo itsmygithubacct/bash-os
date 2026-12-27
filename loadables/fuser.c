@@ -22,6 +22,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "order.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 #include "run-apart.h"
@@ -401,13 +402,6 @@ fu_process (pid_t pid)
     }
 }
 
-static int
-fu_pid_order (const void *a, const void *b)
-{
-    pid_t x = *(const pid_t *) a, y = *(const pid_t *) b;
-    return x < y ? -1 : x > y;
-}
-
 static void
 fu_processes (void)
 {
@@ -433,7 +427,7 @@ fu_processes (void)
     }
     closedir (d);
     if (n)
-        qsort (list, n, sizeof *list, fu_pid_order);
+        qsort (list, n, sizeof *list, bos_by_int);
     for (size_t i = 0; i < n; i++)
         fu_process (list[i]);
     free (list);

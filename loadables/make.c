@@ -27,6 +27,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "order.h"
 #include "child-wait.h"
 #include "command-run.h"
 #include "gnu-longopt.h"

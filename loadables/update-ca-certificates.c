@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include "loadables.h"
+#include "order.h"
 #include "bos-gnu-help.h"
 #include "command-run.h"
 #include "run-apart.h"
@@ -61,17 +62,11 @@ uc_keep (struct uc_names *l, char *name)
     l->name[l->n++] = name;
 }
 
-static int
-uc_order (const void *a, const void *b)
-{
-    return strcmp (*(char *const *) a, *(char *const *) b);
-}
-
 static void
 uc_sort (struct uc_names *l)
 {
     if (l->n)
-        qsort (l->name, l->n, sizeof *l->name, uc_order);
+        qsort (l->name, l->n, sizeof *l->name, bos_by_string);
 }
 
 /* ---- the folder of certificates, which is the current one ---- */

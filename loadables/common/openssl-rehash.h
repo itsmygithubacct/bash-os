@@ -81,12 +81,6 @@ oh_link_name (const char *name, unsigned long *hash, int *is_list, int *number)
     return 1;
 }
 
-static int
-oh_compare (const void *a, const void *b)
-{
-    return strcmp (*(char *const *) a, *(char *const *) b);
-}
-
 static void
 oh_read_file (struct oh_folder *d, const char *path, const char *name, int hashes)
 {
@@ -226,7 +220,7 @@ oh_folder (const char *name, int hashes, int keep, int verbose)
         names[n++] = savestring (e->d_name);
     }
     if (n)
-        qsort (names, n, sizeof *names, oh_compare);
+        qsort (names, n, sizeof *names, bos_by_string);
     for (int i = 0; i < n; i++) {
         struct stat st;
         unsigned long hash;

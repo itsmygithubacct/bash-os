@@ -8,6 +8,7 @@
 #define BASHOS_EXT_REPLAY_H
 
 #include "ext-walk.h"
+#include "order.h"
 
 enum { XJ_64BIT = 2, XJ_ASYNC = 4, XJ_SUM2 = 8, XJ_SUM3 = 16, XJ_FAST = 32 };
 
@@ -93,14 +94,6 @@ xj_note (void *data, int kind, uint64_t at, uint64_t logical, uint32_t count, un
     return 0;
 }
 
-static int
-xj_by_place (const void *a, const void *b)
-{
-    uint64_t x = *(const uint64_t *) a, y = *(const uint64_t *) b;
-
-    return x < y ? -1 : x > y;
-}
-
 /* Whether one of the N places in SORTED is from FROM to before END. */
 static int
 xj_among (const uint64_t *sorted, uint64_t n, uint64_t from, uint64_t end)
@@ -155,7 +148,7 @@ xj_believe (const struct xf *x, uint32_t number, const unsigned char *inode, uin
     {
         sorted = xf_alloc (m.have * sizeof *sorted);
         memcpy (sorted, m.at, m.have * sizeof *sorted);
-        qsort (sorted, m.have, sizeof *sorted, xj_by_place);
+        qsort (sorted, m.have, sizeof *sorted, bos_by_uint64);
     }
     for (uint64_t i = 1; i < m.have && r == 0; i++)
         r = sorted[i] == sorted[i - 1] ? EUCLEAN : 0;
@@ -670,7 +663,7 @@ xj_replay (struct xw *w, struct xj_end *say)
         j.limit = bytes < 0 ? x->blocks : (uint64_t) bytes / x->bs;
         j.sorted = xf_alloc (j.have * sizeof *j.sorted);
         memcpy (j.sorted, j.at, j.have * sizeof *j.sorted);
-        qsort (j.sorted, j.have, sizeof *j.sorted, xj_by_place);
+        qsort (j.sorted, j.have, sizeof *j.sorted, bos_by_uint64);
         r = xf_read (x, j.at[0], head);
     }
     r = r < 0 ? EIO : r;

@@ -34,6 +34,7 @@
 #include <stdint.h>
 
 #include "loadables.h"
+#include "next-word.h"
 #include "write-all.h"
 #include "child-wait.h"
 #include "utility-signal.h"
@@ -680,14 +681,6 @@ static int sftp_dispatch (sftp_session *s, int argc, char **argv)
 
 /* ---------- argv parsing for `sftp HOST [-p ...]` ---------- */
 
-static const char *nw (WORD_LIST **p)
-{
-  if (!p || !*p) return NULL;
-  const char *w = (*p)->word->word;
-  *p = (*p)->next;
-  return w;
-}
-
 /* parse user@host into session fields; returns 0 on success. */
 static int parse_userhost (const char *spec, sftp_session *s)
 {
@@ -715,22 +708,22 @@ sftp_private (WORD_LIST *list)
   snprintf (s.port, sizeof s.port, "%s", "22");
 
   const char *host_arg = NULL, *batch = NULL, *w;
-  while ((w = nw (&list)))
+  while ((w = bos_next_word (&list)))
     {
       if (!strcmp (w, "-p") || !strcmp (w, "-P"))
-        { const char *p = nw (&list);
+        { const char *p = bos_next_word (&list);
           if (!p) { builtin_error ("missing port after %s", w); return EX_USAGE; }
           snprintf (s.port, sizeof s.port, "%s", p); }
       else if (!strcmp (w, "-l"))
-        { const char *u = nw (&list);
+        { const char *u = bos_next_word (&list);
           if (!u) { builtin_error ("missing user after -l"); return EX_USAGE; }
           snprintf (s.user, sizeof s.user, "%s", u); }
       else if (!strcmp (w, "-i"))
-        { const char *k = nw (&list);
+        { const char *k = bos_next_word (&list);
           if (!k) { builtin_error ("missing key after -i"); return EX_USAGE; }
           snprintf (s.key, sizeof s.key, "%s", k); }
       else if (!strcmp (w, "-b"))
-        { batch = nw (&list);
+        { batch = bos_next_word (&list);
           if (!batch) { builtin_error ("missing batch file after -b"); return EX_USAGE; } }
       else if (!strcmp (w, "--openssh") || !strcmp (w, "--ssh")) ;
       else if (!strcmp (w, "--help") || !strcmp (w, "-h"))
@@ -881,19 +874,19 @@ bashsftp_scp_dispatch (WORD_LIST *list)
 
   int recursive = 0;
   const char *src = NULL, *dst = NULL, *w;
-  while ((w = nw (&list)))
+  while ((w = bos_next_word (&list)))
     {
       if (!strcmp (w, "-r")) recursive = 1;
       else if (!strcmp (w, "-P") || !strcmp (w, "-p"))
-        { const char *p = nw (&list);
+        { const char *p = bos_next_word (&list);
           if (!p) { builtin_error ("missing port"); return EX_USAGE; }
           snprintf (s.port, sizeof s.port, "%s", p); }
       else if (!strcmp (w, "-i"))
-        { const char *k = nw (&list);
+        { const char *k = bos_next_word (&list);
           if (!k) { builtin_error ("missing key"); return EX_USAGE; }
           snprintf (s.key, sizeof s.key, "%s", k); }
       else if (!strcmp (w, "-l"))
-        { const char *u = nw (&list);
+        { const char *u = bos_next_word (&list);
           if (!u) { builtin_error ("missing user"); return EX_USAGE; }
           snprintf (s.user, sizeof s.user, "%s", u); }
       else if (!strcmp (w, "--openssh") || !strcmp (w, "--ssh")) ;

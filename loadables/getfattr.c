@@ -3,6 +3,7 @@
    the manual page and the observed behaviour of attr 2.5.2. */
 #include <config.h>
 #include "loadables.h"
+#include "order.h"
 #include <dirent.h>
 #include <regex.h>
 #include <stdio.h>
@@ -154,12 +155,6 @@ gfa_attribute (gfa_state *s, const char *path, const char *name, int *shown)
     free (value);
 }
 
-static int
-gfa_by_name (const void *a, const void *b)
-{
-    return strcmp (*(char *const *) a, *(char *const *) b);
-}
-
 static void
 gfa_file (gfa_state *s, const char *path)
 {
@@ -181,7 +176,7 @@ gfa_file (gfa_state *s, const char *path)
             if (n == room) names = xrealloc (names, (room = room ? 2 * room : 16) * sizeof *names);
             names[n++] = p;
         }
-        if (n > 1) qsort (names, n, sizeof *names, gfa_by_name);
+        if (n > 1) qsort (names, n, sizeof *names, bos_by_string);
         for (size_t i = 0; i < n; i++) gfa_attribute (s, path, names[i], &shown);
         free (names);
         free (list);

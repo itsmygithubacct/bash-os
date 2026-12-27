@@ -4,6 +4,7 @@
    version 12.7.5. */
 #include <config.h>
 #include "loadables.h"
+#include "order.h"
 #include <fcntl.h>
 #include <math.h>
 #include <pwd.h>
@@ -186,13 +187,6 @@ pd_read_task (const char *folder, struct pd_task *t, struct pd_values *v)
     return 0;
 }
 
-static int
-pd_order (const void *a, const void *b)
-{
-    int x = *(const int *) a, y = *(const int *) b;
-    return (x > y) - (x < y);
-}
-
 /* The numbers that are names in FOLDER, sorted. */
 static int
 pd_numbers (const char *folder, int **list)
@@ -211,7 +205,7 @@ pd_numbers (const char *folder, int **list)
     }
     closedir (d);
     if (n)
-        qsort (*list, n, sizeof **list, pd_order);
+        qsort (*list, n, sizeof **list, bos_by_int);
     return n;
 }
 
@@ -872,7 +866,7 @@ pd_main (int argc, char **argv)
     if (pd.chosen < 0)
         pd.chosen = 0;
     if (pd.pids)
-        qsort (pd.pid, pd.pids, sizeof *pd.pid, pd_order);
+        qsort (pd.pid, pd.pids, sizeof *pd.pid, bos_by_int);
     for (int i = 0; i < PD_REPORTS; i++)
         pd.reports += pd.report[i];
     if (!pd.reports)

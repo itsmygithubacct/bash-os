@@ -6,6 +6,7 @@
 #include <ctype.h>
 #include <glob.h>
 #include "loadables.h"
+#include "order.h"
 #include "bos-gnu-help.h"
 #include "exported-env.h"
 #include "run-apart.h"
@@ -63,12 +64,6 @@ sv_not_a_service (const char *name)
         || (n > 10 && !strcmp (name + n - 10, ".dpkg-dist"));
 }
 
-static int
-sv_compare (const void *a, const void *b)
-{
-    return strcmp (*(char *const *) a, *(char *const *) b);
-}
-
 static void __attribute__ ((noreturn))
 sv_status_all (char **env)
 {
@@ -81,7 +76,7 @@ sv_status_all (char **env)
     if (glob ("*", GLOB_NOSORT, NULL, &files))
         sv_leave (0);
     /* in the order of the bytes, as the original has them */
-    qsort (files.gl_pathv, files.gl_pathc, sizeof *files.gl_pathv, sv_compare);
+    qsort (files.gl_pathv, files.gl_pathc, sizeof *files.gl_pathv, bos_by_string);
     for (size_t i = 0; i < files.gl_pathc; i++) {
         const char *name = files.gl_pathv[i];
         if (sv_not_a_service (name) || access (name, X_OK) < 0)

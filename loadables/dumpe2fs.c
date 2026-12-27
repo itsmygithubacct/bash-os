@@ -7,6 +7,7 @@
 #include <config.h>
 
 #include "loadables.h"
+#include "order.h"
 
 #include "bos-gnu-help.h"
 #include "ext-open.h"
@@ -282,14 +283,6 @@ de_table (void)
     }
 }
 
-static int
-de_by_number (const void *a, const void *b)
-{
-    uint64_t x = *(const uint64_t *) a, y = *(const uint64_t *) b;
-
-    return x < y ? -1 : x > y;
-}
-
 /* -b: the blocks of inode 1, which are known to be bad, in order and each once. */
 static int
 de_bad_blocks (void)
@@ -328,7 +321,7 @@ de_bad_blocks (void)
         list[n++] = at;
     }
     if (n)
-        qsort (list, n, sizeof *list, de_by_number);
+        qsort (list, n, sizeof *list, bos_by_uint64);
     for (size_t i = 0; i < n; i++)
         if (i == 0 || list[i] != list[i - 1])
         {

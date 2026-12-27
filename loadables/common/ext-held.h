@@ -7,6 +7,7 @@
    --- LICENSE --- MIT, same boilerplate as binhex.c. */
 #ifndef BASHOS_EXT_HELD_H
 #define BASHOS_EXT_HELD_H
+#include "order.h"
 
 struct xh_piece
 {
@@ -154,14 +155,6 @@ xh_order (const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
-static int
-xh_name_order (const void *a, const void *b)
-{
-    uint64_t x = *(const uint64_t *) a, y = *(const uint64_t *) b;
-
-    return x < y ? -1 : x > y;
-}
-
 /* Fill the holes of an image where something is going to be written, so that it cannot
    fail in the middle for want of room; 0, ENOSPC or EDQUOT. */
 static int XF_UNUSED
@@ -178,7 +171,7 @@ xh_reserve (int fd)
     for (size_t i = 0; i < xh.room; i++)
         if (xh.piece[i].name)
             name[n++] = xh.piece[i].name - 1;
-    qsort (name, n, sizeof *name, xh_name_order);
+    qsort (name, n, sizeof *name, bos_by_uint64);
     for (size_t i = 0, k; i < n && r == 0; i += k)
     {
         for (k = 1; i + k < n && name[i + k] == name[i] + k; k++)

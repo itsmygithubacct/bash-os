@@ -324,12 +324,6 @@ nq_remember (struct nq_history *h, const char *text)
     if ((v[h->n] = strdup (text))) h->n++;
 }
 
-static int
-nq_compare (const void *a, const void *b)
-{
-    return strcmp (*(char *const *) a, *(char *const *) b);
-}
-
 /* Complete the name of a file; several names that fit are listed. */
 static void
 nq_complete_name (void)
@@ -365,7 +359,7 @@ nq_complete_name (void)
         }
         if (n > 1) {
             bn_strbuf list = { 0 };
-            qsort (names, n, sizeof *names, nq_compare);
+            qsort (names, n, sizeof *names, bos_by_string);
             for (size_t i = 0; i < n; i++) { size_t w = (size_t) nv_text_width (names[i]); if (w > longest) longest = w; }
             size_t columns = (size_t) bn_cols / (longest + 2);
             if (!columns) columns = 1;

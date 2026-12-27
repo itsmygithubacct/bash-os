@@ -19,6 +19,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "order.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -261,13 +262,6 @@ sk_process (pid_t pid)
         printf ("%d\n", (int) pid);
 }
 
-static int
-sk_order (const void *a, const void *b)
-{
-    pid_t x = *(const pid_t *) a, y = *(const pid_t *) b;
-    return x < y ? -1 : x > y;
-}
-
 static void
 sk_processes (void)
 {
@@ -286,7 +280,7 @@ sk_processes (void)
     if (d)
         closedir (d);
     if (n)
-        qsort (list, n, sizeof *list, sk_order);
+        qsort (list, n, sizeof *list, bos_by_int);
     for (size_t i = 0; i < n; i++)
         sk_process (list[i]);
 }

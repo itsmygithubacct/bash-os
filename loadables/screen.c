@@ -74,6 +74,7 @@
 #endif
 
 #include "loadables.h"
+#include "next-word.h"
 #include "byte-order.h"
 #if __has_include ("_ptybroker_transport.h")
 #  include "_ptybroker_transport.h"
@@ -227,15 +228,6 @@ bscreen_validate_state_dir (const char *path)
         }
     }
     return bs_validate_private_dir (path, 0700, "state dir");
-}
-
-static const char *
-bs_word (WORD_LIST **args)
-{
-    if (!args || !*args) return NULL;
-    const char *w = (*args)->word->word;
-    *args = (*args)->next;
-    return w;
 }
 
 static int
@@ -2183,7 +2175,7 @@ bs_launch_argv (WORD_LIST *args, const char *code, char shell[4096],
         argv[n++] = (char *) code;
     }
     const char *w;
-    while ((w = bs_word (&args)) != NULL) {
+    while ((w = bos_next_word (&args)) != NULL) {
         if (n >= 127) { errno = E2BIG; return -1; }
         argv[n++] = (char *) w;
     }
@@ -2201,13 +2193,13 @@ bscreen_run_cmd (WORD_LIST *args)
         if (!strcmp (w, "--")) { args = args->next; break; }
         if (!strcmp (w, "-n") || !strcmp (w, "-S")) {
             args = args->next;
-            name = bs_word (&args);
+            name = bos_next_word (&args);
             if (!name) { builtin_error ("run: -n requires NAME"); return EX_USAGE; }
         } else if (!strcmp (w, "-d") || !strcmp (w, "--detached")) args = args->next;
         else if (!strcmp (w, "--metadata")) { metadata = 1; args = args->next; }
         else if (!strcmp (w, "-c")) {
             args = args->next;
-            code = bs_word (&args);
+            code = bos_next_word (&args);
             if (!code) { builtin_error ("run: -c requires CODE"); return EX_USAGE; }
             break;
         } else if (!name) { name = w; args = args->next; }
@@ -2263,7 +2255,7 @@ fail:
 static int
 bscreen_kill_cmd (WORD_LIST *args)
 {
-    const char *name = bs_word (&args);
+    const char *name = bos_next_word (&args);
     if (!name) { builtin_error ("kill: NAME"); return EX_USAGE; }
     const char *root = bscreen_state_dir ();
     char sdir[512], file[512];
@@ -2299,7 +2291,7 @@ bscreen_attach_cmd (WORD_LIST *args)
 {
     int force_detach = 0, detach_only = 0, multi = 0, live_request = 0, remote = 0, dry_run = 0;
     const char *name = NULL, *w, *key_override = NULL;
-    while ((w = bs_word (&args)) != NULL) {
+    while ((w = bos_next_word (&args)) != NULL) {
         if (!strcmp (w, "-d")) detach_only = 1;
         else if (!strcmp (w, "-x")) multi = 1;
         else if (!strcmp (w, "-r")) live_request = 1;
@@ -2307,7 +2299,7 @@ bscreen_attach_cmd (WORD_LIST *args)
         else if (!strcmp (w, "--remote")) remote = 1;
         else if (!strcmp (w, "--dry-run")) dry_run = 1;
         else if (!strcmp (w, "--key")) {
-            key_override = bs_word (&args);
+            key_override = bos_next_word (&args);
             if (!key_override) { builtin_error ("attach --key needs FILE"); return EX_USAGE; }
         }
         else if (!name) name = w;
@@ -2418,10 +2410,10 @@ bscreen_roam_cmd (WORD_LIST *args)
 {
     int dry_run = 0;
     const char *target = NULL, *key_override = NULL, *w;
-    while ((w = bs_word (&args)) != NULL) {
+    while ((w = bos_next_word (&args)) != NULL) {
         if (!strcmp (w, "--dry-run")) dry_run = 1;
         else if (!strcmp (w, "--key")) {
-            key_override = bs_word (&args);
+            key_override = bos_next_word (&args);
             if (!key_override) { builtin_error ("roam --key needs FILE"); return EX_USAGE; }
         }
         else if (!target) target = w;
@@ -2448,7 +2440,7 @@ bscreen_roam_cmd (WORD_LIST *args)
 static int
 bscreen_state_cmd (WORD_LIST *args)
 {
-    const char *name = bs_word (&args);
+    const char *name = bos_next_word (&args);
     if (!name) { builtin_error ("state: NAME"); return EX_USAGE; }
     const char *root = bscreen_state_dir ();
     char sdir[512], file[512], active[64] = "0";
@@ -2477,7 +2469,7 @@ bscreen_state_cmd (WORD_LIST *args)
 static int
 bscreen_find_cmd (WORD_LIST *args)
 {
-    const char *name = bs_word (&args), *pat = bs_word (&args);
+    const char *name = bos_next_word (&args), *pat = bos_next_word (&args);
     if (!name || !pat) { builtin_error ("find: NAME PATTERN"); return EX_USAGE; }
     const char *root = bscreen_state_dir ();
     char sdir[512], file[512], line[1024];
@@ -2509,7 +2501,7 @@ bscreen_find_cmd (WORD_LIST *args)
 static int
 bscreen_win_list_cmd (WORD_LIST *args)
 {
-    const char *name = bs_word (&args);
+    const char *name = bos_next_word (&args);
     if (!name) { builtin_error ("win-list: NAME"); return EX_USAGE; }
     const char *root = bscreen_state_dir ();
     char path[512], parent[512], afile[512], active[64] = "0";
@@ -2551,14 +2543,14 @@ bscreen_win_list_cmd (WORD_LIST *args)
 static int
 bscreen_win_create_cmd (WORD_LIST *args)
 {
-    const char *name = bs_word (&args), *wname = NULL, *code = NULL;
+    const char *name = bos_next_word (&args), *wname = NULL, *code = NULL;
     if (!name) { builtin_error ("win-create: NAME [WIN] [-c CODE | -- CMD...]"); return EX_USAGE; }
     while (args) {
         const char *w = args->word->word;
         if (!strcmp (w, "--")) { args = args->next; break; }
         if (!strcmp (w, "-c")) {
             args = args->next;
-            code = bs_word (&args);
+            code = bos_next_word (&args);
             if (!code) { builtin_error ("win-create: -c requires CODE"); return EX_USAGE; }
             break;
         }
@@ -2593,7 +2585,7 @@ bscreen_win_create_cmd (WORD_LIST *args)
 static int
 bscreen_win_switch_cmd (WORD_LIST *args)
 {
-    const char *name = bs_word (&args), *idx = bs_word (&args);
+    const char *name = bos_next_word (&args), *idx = bos_next_word (&args);
     if (!name || !idx) { builtin_error ("win-switch: NAME INDEX"); return EX_USAGE; }
     char sdir[512];
     if (bs_session_path (sdir, sizeof sdir, bscreen_state_dir (), name) < 0) return EX_USAGE;
@@ -2611,7 +2603,7 @@ bscreen_win_switch_cmd (WORD_LIST *args)
 static int
 bscreen_win_rename_cmd (WORD_LIST *args)
 {
-    const char *name = bs_word (&args), *idx = bs_word (&args), *new_name = bs_word (&args);
+    const char *name = bos_next_word (&args), *idx = bos_next_word (&args), *new_name = bos_next_word (&args);
     if (!name || !idx || !new_name) {
         builtin_error ("win-rename: NAME INDEX NEWNAME");
         return EX_USAGE;
@@ -2641,7 +2633,7 @@ bscreen_win_rename_cmd (WORD_LIST *args)
 static int
 bscreen_win_kill_cmd (WORD_LIST *args)
 {
-    const char *name = bs_word (&args), *idx = bs_word (&args);
+    const char *name = bos_next_word (&args), *idx = bos_next_word (&args);
     if (!name || !idx) { builtin_error ("win-kill: NAME INDEX"); return EX_USAGE; }
     char sdir[512], wpath[512], afile[512], active[64] = "0";
     if (bs_session_path (sdir, sizeof sdir, bscreen_state_dir (), name) < 0) return EX_USAGE;
@@ -2686,7 +2678,7 @@ bscreen_win_kill_cmd (WORD_LIST *args)
 static int
 bscreen_win_cycle_cmd (WORD_LIST *args, int dir)
 {
-    const char *name = bs_word (&args);
+    const char *name = bos_next_word (&args);
     if (!name) { builtin_error (dir > 0 ? "win-next: NAME" : "win-prev: NAME"); return EX_USAGE; }
     const char *root = bscreen_state_dir ();
     char sdir[512], parent[512], afile[512], active[64] = "0";
@@ -2735,7 +2727,7 @@ bscreen_win_cycle_cmd (WORD_LIST *args, int dir)
 static int
 bscreen_pane_list_cmd (WORD_LIST *args)
 {
-    const char *name = bs_word (&args), *win = bs_word (&args);
+    const char *name = bos_next_word (&args), *win = bos_next_word (&args);
     if (!name) { builtin_error ("pane-list: NAME [WIN]"); return EX_USAGE; }
     char sdir[512], parent[512], afile[512], abuf[64], pbuf[64];
     if (bs_session_path (sdir, sizeof sdir, bscreen_state_dir (), name) < 0) return EX_USAGE;
@@ -2785,15 +2777,15 @@ bscreen_pane_list_cmd (WORD_LIST *args)
 static int
 bscreen_pane_split_cmd (WORD_LIST *args)
 {
-    const char *name = bs_word (&args), *win = NULL, *direction = "h", *code = NULL;
+    const char *name = bos_next_word (&args), *win = NULL, *direction = "h", *code = NULL;
     if (!name) { builtin_error ("pane-split: NAME [WIN] [h|v] [-c CODE | -- CMD...]"); return EX_USAGE; }
-    if (args && args->word->word[0] >= '0' && args->word->word[0] <= '9') win = bs_word (&args);
+    if (args && args->word->word[0] >= '0' && args->word->word[0] <= '9') win = bos_next_word (&args);
     if (args && (!strcasecmp (args->word->word, "h") || !strcasecmp (args->word->word, "v")))
-        direction = bs_word (&args);
+        direction = bos_next_word (&args);
     if (args) {
-        const char *w = bs_word (&args);
+        const char *w = bos_next_word (&args);
         if (!strcmp (w, "-c")) {
-            code = bs_word (&args);
+            code = bos_next_word (&args);
             if (!code) { builtin_error ("pane-split: -c requires CODE"); return EX_USAGE; }
         } else if (strcmp (w, "--")) {
             builtin_error ("pane-split: expected h, v, -c or --");
@@ -2876,7 +2868,7 @@ fail:
 static int
 bscreen_pane_select_cmd (WORD_LIST *args)
 {
-    const char *name = bs_word (&args), *pane = bs_word (&args), *win = bs_word (&args);
+    const char *name = bos_next_word (&args), *pane = bos_next_word (&args), *win = bos_next_word (&args);
     if (!name || !pane) { builtin_error ("pane-select: NAME PANE [WIN]"); return EX_USAGE; }
     char sdir[512], file[512], val[64], abuf[64];
     if (bs_session_path (sdir, sizeof sdir, bscreen_state_dir (), name) < 0) return EX_USAGE;
@@ -2899,8 +2891,8 @@ bscreen_pane_select_cmd (WORD_LIST *args)
 static int
 bscreen_pane_select_dir_cmd (WORD_LIST *args)
 {
-    const char *name = bs_word (&args), *win = bs_word (&args);
-    const char *pane = bs_word (&args), *dir = bs_word (&args);
+    const char *name = bos_next_word (&args), *win = bos_next_word (&args);
+    const char *pane = bos_next_word (&args), *dir = bos_next_word (&args);
     if (!name || !win || !pane || !dir) {
         builtin_error ("pane-select-dir: NAME WIN PANE U|D|L|R");
         return EX_USAGE;
@@ -2970,7 +2962,7 @@ bscreen_pane_select_dir_cmd (WORD_LIST *args)
 static int
 bscreen_pane_resize_cmd (WORD_LIST *args)
 {
-    const char *name = bs_word (&args), *win = bs_word (&args), *pane = bs_word (&args);
+    const char *name = bos_next_word (&args), *win = bos_next_word (&args), *pane = bos_next_word (&args);
     if (!name || !win || !pane) {
         builtin_error ("pane-resize: NAME WIN PANE GEOM");
         return EX_USAGE;
@@ -2980,7 +2972,7 @@ bscreen_pane_resize_cmd (WORD_LIST *args)
     char geom[128]; geom[0] = '\0';
     size_t off = 0;
     const char *w;
-    while ((w = bs_word (&args)) != NULL) {
+    while ((w = bos_next_word (&args)) != NULL) {
         size_t wn = strlen (w);
         if (off + wn + 2 > sizeof geom) {
             builtin_error ("pane-resize: GEOM too long");
@@ -3024,9 +3016,9 @@ bscreen_pane_resize_cmd (WORD_LIST *args)
 static int
 bscreen_pane_resize_dir_cmd (WORD_LIST *args)
 {
-    const char *name = bs_word (&args), *win = bs_word (&args);
-    const char *pane = bs_word (&args), *dir = bs_word (&args);
-    const char *amount_s = bs_word (&args);
+    const char *name = bos_next_word (&args), *win = bos_next_word (&args);
+    const char *pane = bos_next_word (&args), *dir = bos_next_word (&args);
+    const char *amount_s = bos_next_word (&args);
     if (!name || !win || !pane || !dir) {
         builtin_error ("pane-resize-dir: NAME WIN PANE U|D|L|R [N]");
         return EX_USAGE;
@@ -3074,8 +3066,8 @@ bad_geom:
 static int
 bscreen_pane_swap_cmd (WORD_LIST *args)
 {
-    const char *name = bs_word (&args), *win = bs_word (&args);
-    const char *pane_a = bs_word (&args), *pane_b = bs_word (&args);
+    const char *name = bos_next_word (&args), *win = bos_next_word (&args);
+    const char *pane_a = bos_next_word (&args), *pane_b = bos_next_word (&args);
     if (!name || !win || !pane_a || !pane_b) {
         builtin_error ("pane-swap: NAME WIN PANE_A PANE_B");
         return EX_USAGE;
@@ -3111,7 +3103,7 @@ bscreen_pane_swap_cmd (WORD_LIST *args)
 static int
 bscreen_pane_kill_cmd (WORD_LIST *args)
 {
-    const char *name = bs_word (&args), *win = bs_word (&args), *pane = bs_word (&args);
+    const char *name = bos_next_word (&args), *win = bos_next_word (&args), *pane = bos_next_word (&args);
     if (!name || !win || !pane) { builtin_error ("pane-kill: NAME WIN PANE"); return EX_USAGE; }
     char sdir[512], ppath[512], afile[512], abuf[64], wbuf[64];
     if (bs_session_path (sdir, sizeof sdir, bscreen_state_dir (), name) < 0) return EX_USAGE;
@@ -3158,7 +3150,7 @@ bscreen_pane_kill_cmd (WORD_LIST *args)
 static int
 bscreen_send_keys_cmd (WORD_LIST *args)
 {
-    const char *name = bs_word (&args);
+    const char *name = bos_next_word (&args);
     if (!name) { builtin_error ("send-keys: NAME KEYS..."); return EX_USAGE; }
     const char *target = NULL;
     if (args && args->word && args->word->word &&
@@ -3195,7 +3187,7 @@ bscreen_send_keys_cmd (WORD_LIST *args)
     size_t size = 0;
     int first = 1;
     const char *w;
-    while ((w = bs_word (&args)) != NULL) {
+    while ((w = bos_next_word (&args)) != NULL) {
         size_t n = strlen (w);
         size_t separator = first ? 0 : 1;
         if (size > sizeof data - separator - 1 ||
@@ -3220,13 +3212,13 @@ bscreen_send_keys_cmd (WORD_LIST *args)
 static int
 bscreen_send_mouse_cmd (WORD_LIST *args)
 {
-    const char *name = bs_word (&args);
+    const char *name = bos_next_word (&args);
     if (!name) { builtin_error ("send-mouse: NAME [WIN PANE] BUTTON ROW COL [ACTION]"); return EX_USAGE; }
     const char *words[6];
     int n = 0;
     const char *w;
-    while ((w = bs_word (&args)) != NULL && n < 6) words[n++] = w;
-    if (bs_word (&args) != NULL) { builtin_error ("send-mouse: too many arguments"); return EX_USAGE; }
+    while ((w = bos_next_word (&args)) != NULL && n < 6) words[n++] = w;
+    if (bos_next_word (&args) != NULL) { builtin_error ("send-mouse: too many arguments"); return EX_USAGE; }
     if (n != 3 && n != 4 && n != 5 && n != 6) {
         builtin_error ("send-mouse: NAME [WIN PANE] BUTTON ROW COL [ACTION]");
         return EX_USAGE;
@@ -3283,14 +3275,14 @@ bscreen_send_mouse_cmd (WORD_LIST *args)
 static int
 bscreen_capture_cmd (WORD_LIST *args)
 {
-    const char *name = bs_word (&args);
+    const char *name = bos_next_word (&args);
     if (!name) { builtin_error ("capture-pane: NAME"); return EX_USAGE; }
     int limit = 0;
     const char *target = NULL;
     const char *w;
-    while ((w = bs_word (&args)) != NULL) {
+    while ((w = bos_next_word (&args)) != NULL) {
         if ((!strcmp (w, "-N") || !strcmp (w, "-n")) && args) {
-            const char *value = bs_word (&args);
+            const char *value = bos_next_word (&args);
             char *end;
             errno = 0;
             long parsed = strtol (value, &end, 10);
@@ -3300,7 +3292,7 @@ bscreen_capture_cmd (WORD_LIST *args)
             }
             limit = (int) parsed;
         } else if ((!strcmp (w, "-t") || !strcmp (w, "-p")) && args) {
-            target = bs_word (&args);
+            target = bos_next_word (&args);
         } else {
             builtin_error ("capture-pane: unexpected '%s'", w);
             return EX_USAGE;
@@ -3561,7 +3553,7 @@ static int
 bscreen_list_cmd (WORD_LIST *args)
 {
     const char *w;
-    while ((w = bs_word (&args)) != NULL) {
+    while ((w = bos_next_word (&args)) != NULL) {
         if (!strcmp (w, "--cluster"))
             return bscreen_cluster_list_cmd ();
         builtin_error ("list: unexpected '%s'", w);
@@ -3594,7 +3586,7 @@ bscreen_list_cmd (WORD_LIST *args)
 static int
 bscreen_relay_status_cmd (WORD_LIST *args)
 {
-    const char *name = bs_word (&args);
+    const char *name = bos_next_word (&args);
     if (!name) { builtin_error ("relay-status: NAME"); return EX_USAGE; }
     const char *root = bscreen_state_dir ();
     char sdir[512], file[512], line[256];
@@ -3630,8 +3622,8 @@ bscreen_relay_status_cmd (WORD_LIST *args)
 static int
 bscreen_vt_info_cmd (WORD_LIST *args)
 {
-    const char *name = bs_word (&args);
-    const char *win = bs_word (&args);
+    const char *name = bos_next_word (&args);
+    const char *win = bos_next_word (&args);
     if (!name) { builtin_error ("vt-info: NAME [WIN]"); return EX_USAGE; }
 
     const char *root = bscreen_state_dir ();
@@ -3673,7 +3665,7 @@ bscreen_vt_info_cmd (WORD_LIST *args)
 static int
 bscreen_client_list_cmd (WORD_LIST *args)
 {
-    const char *name = bs_word (&args);
+    const char *name = bos_next_word (&args);
     if (!name) { builtin_error ("client-list: NAME"); return EX_USAGE; }
     const char *root = bscreen_state_dir ();
     char sdir[512], adir[512], file[512], line[256];
@@ -3752,14 +3744,14 @@ bs_read_exact_fd (int fd, void *buf, size_t n)
 static int
 bscreen_remote_frame_cmd (WORD_LIST *args)
 {
-    const char *sub = bs_word (&args);
+    const char *sub = bos_next_word (&args);
     if (!sub) { builtin_error ("remote-frame: encode TYPE PAYLOAD | decode"); return EX_USAGE; }
     if (!strcmp (sub, "encode")) {
-        const char *type_s = bs_word (&args);
-        const char *payload = bs_word (&args);
+        const char *type_s = bos_next_word (&args);
+        const char *payload = bos_next_word (&args);
         int type = bs_remote_frame_type_id (type_s);
         struct bs_remote_frame_header h;
-        if (type < 0 || !payload || bs_word (&args) != NULL) {
+        if (type < 0 || !payload || bos_next_word (&args) != NULL) {
             builtin_error ("remote-frame encode: TYPE PAYLOAD");
             return EX_USAGE;
         }
@@ -3779,7 +3771,7 @@ bscreen_remote_frame_cmd (WORD_LIST *args)
         struct bs_remote_frame_header h;
         uint32_t len = 0;
         char *payload;
-        if (bs_word (&args) != NULL) {
+        if (bos_next_word (&args) != NULL) {
             builtin_error ("remote-frame decode: no arguments");
             return EX_USAGE;
         }

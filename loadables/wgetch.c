@@ -30,6 +30,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "next-word.h"
 #include "escdelay-resolve.h"
 
 #define BW_MAX_SCREENS 16
@@ -354,15 +355,6 @@ bw_pull (bw_screen *s, int *code)
   return 0;
 }
 
-static const char *
-bw_next (WORD_LIST **p)
-{
-  if (!p || !*p) return NULL;
-  const char *w = (*p)->word->word;
-  *p = (*p)->next;
-  return w;
-}
-
 static void
 bw_print (int code)
 {
@@ -372,7 +364,7 @@ bw_print (int code)
 int
 wgetch_builtin (WORD_LIST *list)
 {
-  const char *cmd = bw_next (&list);
+  const char *cmd = bos_next_word (&list);
   if (!cmd || !strcmp (cmd, "--help") || !strcmp (cmd, "-h"))
     {
       builtin_usage ();
@@ -381,7 +373,7 @@ wgetch_builtin (WORD_LIST *list)
 
   if (!strcmp (cmd, "define-key"))
     {
-      const char *name = bw_next (&list), *number = bw_next (&list), *seq = bw_next (&list);
+      const char *name = bos_next_word (&list), *number = bos_next_word (&list), *seq = bos_next_word (&list);
       int code;
       if (!name || !number || !seq || list || bw_parse_int (number,&code) < 0)
         { builtin_error ("usage: wgetch define-key NAME CODE SEQUENCE"); return EX_USAGE; }
@@ -391,7 +383,7 @@ wgetch_builtin (WORD_LIST *list)
     }
   if (!strcmp (cmd, "undefine-key"))
     {
-      const char *name = bw_next (&list);
+      const char *name = bos_next_word (&list);
       if (!name || list)
         { builtin_error ("usage: wgetch undefine-key NAME"); return EX_USAGE; }
       for (int i = 0; i < BW_MAX_CUSTOM_KEYS; ++i)
@@ -403,8 +395,8 @@ wgetch_builtin (WORD_LIST *list)
   if (!strcmp (cmd, "open"))
     {
       int fd = STDIN_FILENO;
-      const char *fd_s = bw_next (&list);
-      const char *name = bw_next (&list);
+      const char *fd_s = bos_next_word (&list);
+      const char *name = bos_next_word (&list);
       if (fd_s && bw_parse_int (fd_s, &fd) < 0)
         { builtin_error ("open: invalid fd: %s", fd_s); return EX_USAGE; }
       if (list)
@@ -428,7 +420,7 @@ wgetch_builtin (WORD_LIST *list)
   if (!strcmp (cmd, "close"))
     {
       int h;
-      const char *hs = bw_next (&list);
+      const char *hs = bos_next_word (&list);
       if (!hs || list || bw_parse_int (hs, &h) < 0)
         { builtin_error ("usage: wgetch close HANDLE"); return EX_USAGE; }
       bw_screen *s = bw_find (h);
@@ -451,8 +443,8 @@ wgetch_builtin (WORD_LIST *list)
   if (!strcmp (cmd, "unget"))
     {
       int h, code;
-      const char *hs = bw_next (&list);
-      const char *cs = bw_next (&list);
+      const char *hs = bos_next_word (&list);
+      const char *cs = bos_next_word (&list);
       if (!hs || !cs || list || bw_parse_int (hs, &h) < 0 || bw_parse_int (cs, &code) < 0)
         { builtin_error ("usage: wgetch unget HANDLE CODE"); return EX_USAGE; }
       bw_screen *s = bw_find (h);
@@ -464,7 +456,7 @@ wgetch_builtin (WORD_LIST *list)
   if (!strcmp (cmd, "peek") || !strcmp (cmd, "read"))
     {
       int h, code;
-      const char *hs = bw_next (&list);
+      const char *hs = bos_next_word (&list);
       if (!hs || list || bw_parse_int (hs, &h) < 0)
         { builtin_error ("usage: wgetch %s HANDLE|FD", cmd); return EX_USAGE; }
       bw_screen *s = bw_find (h);
