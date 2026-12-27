@@ -116,7 +116,9 @@ prepare_copy(EditFile *file,char *path)
     }
     if (!*file->base || asprintf(&file->temp,"/var/tmp/%s.XXXXXXXX",file->base)<0) goto error;
     t=mkostemp(file->temp,O_CLOEXEC);
-    if (t<0 || (src>=0 && copy_file_data(src,t)<0) || fstat(t,&file->before)<0) goto error;
+    if (t<0 || (src>=0 && copy_file_data(src,t)<0)) goto error;
+    if (src>=0) (void)!date_copy(t,&file->target);
+    if (fstat(t,&file->before)<0) goto error;
     if (src>=0) close(src);
     if (close(t)<0) { unlink(file->temp); return -1; }
     return 0;

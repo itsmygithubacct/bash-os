@@ -95,7 +95,8 @@ stage_file(const char *path,int primary)
     int t=open(s->tmp,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
     if (t<0) goto error;
     s->created=1;
-    if (copy_file_data(s->fd,t)<0 || fstat(t,&s->before)<0 || close(t)<0) goto error;
+    if (copy_file_data(s->fd,t)<0 || date_copy(t,&s->old)<0 ||
+        fstat(t,&s->before)<0 || close(t)<0) goto error;
     return 0;
 error:
     fprintf(stderr,"visudo: %s: %s\n",s->tmp,strerror(errno));

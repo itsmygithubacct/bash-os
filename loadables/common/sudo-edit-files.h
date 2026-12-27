@@ -41,6 +41,17 @@ copy_file_data(int src,int dst)
     return n<0?-1:0;
 }
 
+/* Give the copy FD a time just before that of its original OLD: no write
+   gets it, not even one within the same tick of the clock. */
+static int
+date_copy(int fd,const struct stat *old)
+{
+    struct timespec t[2]={old->st_atim,old->st_mtim};
+    if (t[1].tv_nsec>0) t[1].tv_nsec--;
+    else { t[1].tv_sec--; t[1].tv_nsec=999999999; }
+    return futimens(fd,t);
+}
+
 static int
 unedited(struct stat *a,struct stat *b)
 {
