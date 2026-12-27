@@ -15,6 +15,21 @@ All notable changes to bash-os are recorded here. Versions follow
   options of man-db's. `man`, `whatis` and `apropos` use the same path: they
   read all of `/etc/manpath.config`, honour `$MANPATH` with an empty entry,
   `$SYSTEM`, `-m` and `-C`, and stop at a line that is wrong.
+- `readelf`, `objdump` and `strip` are new commands for ELF files and archives.
+  `objdump -d` knows the common x86 instructions; `strip` can also write a
+  separate file with the debug data.
+- `ftp` and `tftp` are new commands for the older file transfer protocols, by
+  dialog or script; `ftp` also takes addresses of files.
+- `parallel` is a new command that runs shell jobs side by side on this
+  machine, with the options of GNU parallel for input, output, retries and logs.
+- `ethtool` is a new command that shows and changes the settings of network
+  interfaces.
+- `xgettext` is a new command that collects the texts for translation from
+  source files, and `figlet` one that writes in large letters.
+- `fdisk` edits DOS and GPT disks in the dialog of Debian's, with its expert
+  commands, resizing, and reading and writing the scripts of `sfdisk`. Nothing
+  is written before `w`.
+- `man -K` searches the sources of all manual pages.
 
 ### Fixes
 
@@ -131,6 +146,12 @@ All notable changes to bash-os are recorded here. Versions follow
   mind, and `tail` says it once.
 - `md5sum -c`, `cksum -c`, their relatives and `date -f` name standard input as
   Debian's do when it cannot be read, also with `--status`. `wc` takes `--debug`.
+- `blkid`, `lsblk` and `wipefs` know every signature of libblkid, and `blkid`
+  its cache, `-i`, `-p`, `-U`, `-L` and the output formats of Debian's.
+- `sfdisk` places logical partitions as Debian's does when gaps between them
+  are out of order.
+- `less` on a pipe keeps reading after ^C ended a jump to a far line, and shows
+  no total before it has seen the end.
 - `sed` no longer ends with status 4 after an earlier command of the script
   could not write a message, and stops at the first failed `w /dev/stderr`.
 
