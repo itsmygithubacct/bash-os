@@ -237,6 +237,7 @@
       "tracepath",
       "traceroute",
       "traceroute6",
+      "mtr",
       "blockdev",
       "blkid",
       "lsblk",

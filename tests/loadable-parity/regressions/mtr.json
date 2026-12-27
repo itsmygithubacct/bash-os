@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "loadable": "mtr",
+  "reference": "Debian 13 mtr-tiny 0.95 in the reference container.",
+  "coverage": [
+    "Option parsing, version and errors before opening sockets"
+  ],
+  "exclusions": [
+    "Route statistics and interactive display are tested in the disposable VM."
+  ],
+  "cases": [
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Clusters, long options and environment defaults before version exit",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; export LC_ALL=C\nt() { echo \"--- $*\"; mtr \"$@\"; echo \"rc $?\"; }\nt -v; t --version; t -46rnwejClptxbz -v\nt -u -Ilo -a127.0.0.1 -f1 -m30 -U5 -P80 -L1234 -s64 -B42 -i1 -G.05 -Q16 -Z2 -M0 -c3 -o \"LDRS NBAWVGJMXI\" -y4 -v\nt --filename=/dev/null --tcp --interface=lo --address=127.0.0.1 --first-ttl=1 --max-ttl=30 --max-unknown=5 --port=80 --localport=1234 --psize=64 --bitpattern=42 --interval=1 --gracetime=.05 --tos=16 --mpls --timeout=2 --mark=0 --version\nt --sctp --report --report-wide --report-cycles=3 --json --xml --csv --raw --split --curses --displaymode=2 --no-dns --show-ips --order=LS --ipinfo=0 --aslookup --ver\nt --udp -v; t -c0 -Q256 -B999 -m0 -f0 -Z0 -v; t -v -c bad\nMTR_OPTIONS=\"-r -c 5\" t -c1 -v; MTR_OPTIONS=\"-u\" t -T -v\n",
+      "stdout": "--- -v\nmtr 0.95\nrc 0\n--- --version\nmtr 0.95\nrc 0\n--- -46rnwejClptxbz -v\nmtr 0.95\nrc 0\n--- -u -Ilo -a127.0.0.1 -f1 -m30 -U5 -P80 -L1234 -s64 -B42 -i1 -G.05 -Q16 -Z2 -M0 -c3 -o LDRS NBAWVGJMXI -y4 -v\nmtr 0.95\nrc 0\n--- --filename=/dev/null --tcp --interface=lo --address=127.0.0.1 --first-ttl=1 --max-ttl=30 --max-unknown=5 --port=80 --localport=1234 --psize=64 --bitpattern=42 --interval=1 --gracetime=.05 --tos=16 --mpls --timeout=2 --mark=0 --version\nmtr 0.95\nrc 0\n--- --sctp --report --report-wide --report-cycles=3 --json --xml --csv --raw --split --curses --displaymode=2 --no-dns --show-ips --order=LS --ipinfo=0 --aslookup --ver\nmtr 0.95\nrc 0\n--- --udp -v\nmtr 0.95\nrc 0\n--- -c0 -Q256 -B999 -m0 -f0 -Z0 -v\nmtr 0.95\nrc 0\n--- -v -c bad\nmtr 0.95\nrc 0\n--- -c1 -v\nmtr 0.95\nrc 0\n--- -T -v\nmtr: -u , -T and -S are mutually exclusive\nrc 1\n"
+    },
+    {
+      "id": "numbers",
+      "kind": "contract",
+      "purpose": "Invalid numbers and boundaries",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; export LC_ALL=C\nt() { echo \"--- $*\"; mtr \"$@\"; echo \"rc $?\"; }\nfor opt in c m f U P L s B Q Z M y i G; do t \"-${opt}bad\" -v; done\nt -c -1 -v; t -c 1x -v; t -c '' -v; t -c 2147483648 -v; t -s -100 -v; t -B -2 -v; t -M 0xff -v\nt -i0 -v; t -G-1 -v; t -Z.5 -v; t --port=0 -v; t --localport=65536 -v; t -L1023 -v; t -L1024 -v\nt --displaymode=3 -v; t --ipinfo=5 -v\n",
+      "stdout": "--- -cbad -v\nmtr: invalid argument: 'bad'\nrc 1\n--- -mbad -v\nmtr: invalid argument: 'bad'\nrc 1\n--- -fbad -v\nmtr: invalid argument: 'bad'\nrc 1\n--- -Ubad -v\nmtr: invalid argument: 'bad'\nrc 1\n--- -Pbad -v\nmtr: invalid argument: 'bad'\nrc 1\n--- -Lbad -v\nmtr: invalid argument: 'bad'\nrc 1\n--- -sbad -v\nmtr: invalid argument: 'bad'\nrc 1\n--- -Bbad -v\nmtr: invalid argument: 'bad'\nrc 1\n--- -Qbad -v\nmtr: invalid argument: 'bad'\nrc 1\n--- -Zbad -v\nmtr: invalid argument: 'bad'\nrc 1\n--- -Mbad -v\nmtr: invalid argument: 'bad'\nrc 1\n--- -ybad -v\nmtr: invalid argument: 'bad'\nrc 1\n--- -ibad -v\nmtr: invalid argument: 'bad'\nrc 1\n--- -Gbad -v\nmtr: invalid argument: 'bad'\nrc 1\n--- -c -1 -v\nmtr: invalid argument: '-1'\nrc 1\n--- -c 1x -v\nmtr: invalid argument: '1x'\nrc 1\n--- -c  -v\nmtr: invalid argument: ''\nrc 1\n--- -c 2147483648 -v\nmtr: invalid argument: '2147483648'\nrc 1\n--- -s -100 -v\nmtr: invalid argument: '-100'\nrc 1\n--- -B -2 -v\nmtr: invalid argument: '-2'\nrc 1\n--- -M 0xff -v\nmtr: invalid argument: '0xff'\nrc 1\n--- -i0 -v\nmtr: wait time must be positive\nrc 1\n--- -G-1 -v\nmtr: wait time must be positive\nrc 1\n--- -Z.5 -v\nmtr: invalid argument: '.5'\nrc 1\n--- --port=0 -v\nmtr: Illegal port number: 0\nrc 1\n--- --localport=65536 -v\nmtr: Illegal port number: 65536\nrc 1\n--- -L1023 -v\nmtr: Illegal port number: 1023\nrc 1\n--- -L1024 -v\nmtr 0.95\nrc 0\n--- --displaymode=3 -v\nmtr: value out of range (0 - 2): 3\nrc 1\n--- --ipinfo=5 -v\nmtr: value 5 out of range (0 - 4)\nrc 1\n"
+    },
+    {
+      "id": "conflicts",
+      "kind": "contract",
+      "purpose": "Field selection, protocol conflicts and missing input",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; export LC_ALL=C\nt() { echo \"--- $*\"; mtr \"$@\"; echo \"rc $?\"; }\nt -o Z -v; t -o 'LS ?' -v; t --order=LLLLLLLLLLLLLLLLLLLLL -v\nt -uT -v; t -SS -v; t --tcp --sctp -v; t -F /no/such/mtr-file -v\nt -o LLLLLLLLLLLLLLLLLLLL -v; t -r -c 10 -w -n -v\n",
+      "stdout": "--- -o Z -v\nmtr: Unknown field identifier: Z\nrc 1\n--- -o LS ? -v\nmtr: Unknown field identifier: ?\nrc 1\n--- --order=LLLLLLLLLLLLLLLLLLLLL -v\nmtr: Too many fields: LLLLLLLLLLLLLLLLLLLLL\nrc 1\n--- -uT -v\nmtr: -u , -T and -S are mutually exclusive\nrc 1\n--- -SS -v\nmtr: -u , -T and -S are mutually exclusive\nrc 1\n--- --tcp --sctp -v\nmtr: -u , -T and -S are mutually exclusive\nrc 1\n--- -F /no/such/mtr-file -v\nmtr: open /no/such/mtr-file: No such file or directory\nrc 1\n--- -o LLLLLLLLLLLLLLLLLLLL -v\nmtr 0.95\nrc 0\n--- -r -c 10 -w -n -v\nmtr 0.95\nrc 0\n"
+    },
+    {
+      "id": "usage",
+      "kind": "contract",
+      "purpose": "Usage line and first diagnostic without the explanatory prose",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; export LC_ALL=C\nt() { echo \"--- $*\"; mtr \"$@\"; echo \"rc $?\"; }\nfirst() { local line; IFS= read -r line; echo \"$line\"; while IFS= read -r line; do :; done; }\nfor arg in -V -g --gtk --invalid --rep --json=1 -c --port; do mtr \"$arg\" 2>&1 | first; echo \"rc ${PIPESTATUS[0]}\"; done\nmtr --help | { read -r line; read -r line; echo \"$line\"; first; }; echo \"rc ${PIPESTATUS[0]}\"\n",
+      "stdout": "mtr: invalid option -- 'V'\nrc 1\nmtr: invalid option -- 'g'\nrc 1\nmtr: unrecognized option '--gtk'\nrc 1\nmtr: unrecognized option '--invalid'\nrc 1\nmtr: option '--rep' is ambiguous; possibilities: '--report' '--report-wide' '--report-cycles'\nrc 1\nmtr: option '--json' doesn't allow an argument\nrc 1\nmtr: option requires an argument -- 'c'\nrc 1\nmtr: option '--port' requires an argument\nrc 1\nUsage:\n mtr [options] hostname\nrc 0\n"
+    }
+  ]
+}

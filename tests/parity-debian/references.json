@@ -4578,6 +4578,16 @@
     },
     {
       "loadables": [
+        "mtr"
+      ],
+      "kind": "cli",
+      "packages": [
+        "mtr-tiny"
+      ],
+      "notes": "Options and diagnostics. Network and terminal cases run in the disposable VM."
+    },
+    {
+      "loadables": [
         "traceroute"
       ],
       "kind": "cli",

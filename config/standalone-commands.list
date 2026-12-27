@@ -364,6 +364,7 @@ mkfs
 mkswap
 mktemp
 more
+mtr
 mv
 nano
 pico
