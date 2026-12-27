@@ -1362,7 +1362,11 @@ bs_emit (bs_output *out, const char *data, size_t len, int newline)
     if (len && fwrite (data, 1, len, out->fp) != len) bs_output_failure (out->fp, len);
     if (newline && fputc (bs_delim, out->fp) == EOF) bs_output_failure (out->fp, 0);
     out->missing_newline = !newline;
-    if (bs_unbuffered && fflush (out->fp) == EOF) bs_output_failure (out->fp, 0);
+    if (out->fp == stderr && (bs_reserved_fds & (1 << STDERR_FILENO))) {
+        errno = EBADF;
+        bs_output_failure (stderr, 0);
+    } else if ((bs_unbuffered || out->fp == stderr) && fflush (out->fp) == EOF)
+        bs_output_failure (out->fp, 0);
 }
 
 /* Append-file bytes are verbatim, including an unterminated final record.
@@ -3461,6 +3465,7 @@ bs_run (bs_cmd *cmds, int n_cmds, bs_input *in, bs_output *out, int suppress_def
                     if (substituted && c->s_wfile) {
                         bs_output *wf = bs_get_wstream (c->s_wfile);
                         if (wf) bs_emit (wf, pat.str, pat.len, pat_nl);
+                        if (bs_write_failed) goto done;
                     }
                     break;
                 }
@@ -3694,6 +3699,7 @@ bs_run (bs_cmd *cmds, int n_cmds, bs_input *in, bs_output *out, int suppress_def
                     /* w FILE: preserve the pattern space line ending. */
                     bs_output *wf = bs_get_wstream (c->text);
                     if (wf) bs_emit (wf, pat.str, pat.len, pat_nl);
+                    if (bs_write_failed) goto done;
                     break;
                 }
                 case BS_BIGW: {
@@ -3704,6 +3710,7 @@ bs_run (bs_cmd *cmds, int n_cmds, bs_input *in, bs_output *out, int suppress_def
                         const char *nl = memchr (pat.str, bs_delim, pat.len);
                         size_t flen = nl ? (size_t) (nl - pat.str) : pat.len;
                         bs_emit (wf, pat.str, flen, nl != NULL || pat_nl);
+                        if (bs_write_failed) goto done;
                     }
                     break;
                 }
@@ -4385,7 +4392,9 @@ sed_main (WORD_LIST *list)
         bs_write_failed = 1;
         rc = 4;
     }
-    if (fflush (stderr) == EOF || ferror (stderr)) rc = 4;
+    /* A lost message does not change the status, and an earlier command may
+       have left the error mark on stderr. Failed w output is known already. */
+    fflush (stderr);
     clearerr (stdout);
     clearerr (stderr);
     bs_close_rstreams ();   /* close any `R` input files */

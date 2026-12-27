@@ -131,6 +131,8 @@ All notable changes to bash-os are recorded here. Versions follow
   mind, and `tail` says it once.
 - `md5sum -c`, `cksum -c`, their relatives and `date -f` name standard input as
   Debian's do when it cannot be read, also with `--status`. `wc` takes `--debug`.
+- `sed` no longer ends with status 4 after an earlier command of the script
+  could not write a message, and stops at the first failed `w /dev/stderr`.
 
 ## 0.1.12 — 2026-12-27
 
