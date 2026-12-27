@@ -61,6 +61,13 @@ def screen(data):
         m = SEQUENCE.match(text, i) if text[i] == "\033" else None
         if m:
             i = m.end()
+            if m.group() == "\033M":  # reverse index when scrolling backwards
+                pending = False
+                if y:
+                    y -= 1
+                else:
+                    grid = [[" "] * COLS] + grid[:-1]
+                continue
             if not m.group(4) or m.group(1) or m.group(3):
                 continue
             params = [int(v) if v else 0 for v in m.group(2).split(";")] if m.group(2) else []
@@ -293,6 +300,52 @@ class LessPipeInput(unittest.TestCase):
         rows, _ = run_less(f"{COUNT} | less", ["-Q", "j"], self.root)
         self.assertEqual(rows, [str(i) for i in range(2, 9)] + [":"])
 
+    def test_interrupt_numbered_seek_on_flowing_pipe(self):
+        # An interrupt between reads leaves the pipe open. The first j
+        # dismisses the message and the second one scrolls.
+        # Even a fast writer can stall at the interrupt. Retry only
+        # that outcome, which is covered separately with a paused writer.
+        for _ in range(5):
+            screens, status = run_steps("(trap '' INT; seq inf) | less -M",
+                                        ["99999999999g", "^C", "j", "j", "q"], self.root)
+            self.assertIn("Cannot seek to line number 99999999999", "".join(screens[2]))
+            if not re.fullmatch(r"lines 1-7/\d+ 0%", screens[3][-1]):
+                break
+        self.assertEqual(screens[3], [str(i) for i in range(1, 8)] + ["lines 1-7"])
+        self.assertEqual(screens[4], [str(i) for i in range(2, 9)] + ["lines 2-8"])
+        self.assertEqual(status, 0)
+
+    def test_seek_past_eof_discovers_length(self):
+        screens, status = run_steps(f"{FIFTY} | less -M", ["52g", "j", "q"], self.root)
+        self.assertIn("Cannot seek to line number 52", "".join(screens[1]))
+        self.assertEqual(screens[2], [str(i) for i in range(2, 9)] + ["lines 2-8/50 11%"])
+        self.assertEqual(status, 0)
+
+    def test_scroll_discovers_eof_only_past_full_page(self):
+        for keys in (["43j", "j"], ["44j"], ["40g", " "]):
+            with self.subTest(keys=keys):
+                screens, status = run_steps(f"{FIFTY} | less -M", keys + ["k", "q"], self.root)
+                if keys[0] == "43j":
+                    self.assertEqual(screens[1][-1], "lines 44-50")
+                self.assertEqual(screens[-3], [str(i) for i in range(44, 51)] + ["lines 44-50/50 (END)"])
+                self.assertEqual(screens[-2], [str(i) for i in range(43, 50)] + ["lines 43-49/50 98%"])
+                self.assertEqual(status, 0)
+
+    def test_jump_one_line_beyond_eof(self):
+        screens, status = run_steps(f"{FIFTY} | less -M", ["51g", "G", "51g", "k", "q"], self.root)
+        self.assertEqual(screens[1], ["~"] * 7 + ["lines 50-50/50 (END)"])
+        self.assertEqual(screens[3], ["50"] + ["~"] * 6 + ["lines 50-50/50 (END)"])
+        self.assertEqual(screens[4], ["49", "50"] + ["~"] * 5 + ["lines 49-50/50 (END)"])
+        self.assertEqual(status, 0)
+
+    def test_wrapped_seek_messages_scroll_until_dismissed(self):
+        screens, status = run_steps(f"{FIFTY} | less -M", ["90g", "90g", "=", "\r", "q"], self.root)
+        self.assertEqual(screens[2][:-1], ["3", "4", "5", "6", "7"] +
+                         ["Cannot seek to line number 90  (press RE"] * 2)
+        self.assertEqual(screens[3][:4], ["4", "5", "6", "7"])
+        self.assertEqual(screens[4], [str(i) for i in range(1, 8)] + ["lines 1-7/50 10%"])
+        self.assertEqual(status, 0)
+
     def test_finite_pipe_prompts(self):
         expect = [("-M", [], "lines 1-7"), ("-M", ["20g"], "lines 20-26"),
                   ("-M", ["G"], "lines 44-50/50 (END)"),
@@ -310,6 +363,14 @@ class LessPipeInput(unittest.TestCase):
         rows, status = run_less(f"{FIFTY} | less -M", ["/20\r"], self.root)
         self.assertEqual(rows[-1], "lines 20-26/50 49%")
         self.assertEqual(status, 0)
+
+    def test_search_read_ahead_is_bounded_and_depends_on_highlighting(self):
+        for producer, flags in ((FIFTY, "-Mg"), (FIFTY, "-MG"),
+                                ("printf '%09d\\n' {1..800}", "-M")):
+            with self.subTest(producer=producer, flags=flags):
+                rows, status = run_less(f"{producer} | less {flags}", ["/2\r"], self.root)
+                self.assertEqual(rows[-1], "lines 2-8")
+                self.assertEqual(status, 0)
 
     def test_short_pipe_with_F_and_search(self):
         rows, status = run_less(f"{FIFTY} | less -M", ["/45\r"], self.root)
@@ -378,6 +439,23 @@ class LessSlowPipe(unittest.TestCase):
                 screens, _ = run_steps(f"{{ echo a; {PAUSE}; }} | (less; echo LESS-EXIT=$?)",
                                        keys, self.root)
                 self.assertIn("LESS-EXIT=0", screens[-1])
+
+    def test_interrupt_during_stalled_seek_knows_the_length(self):
+        cmd = f"less -M < <(trap '' INT; {FIFTY}; {PAUSE})"
+        screens, status = run_steps(cmd, ["99999999999g", "^C", "j", "j", "q"], self.root)
+        self.assertEqual(screens[1], [str(i) for i in range(1, 8)] + [""])
+        self.assertIn("Cannot seek to line number 99999999999", "".join(screens[2]))
+        self.assertEqual(screens[3][-1], "lines 1-7/50 10%")
+        self.assertEqual(screens[4][-1], "lines 2-8/50 11%")
+        self.assertEqual(status, 0)
+
+    def test_stalled_scroll_displays_available_rows(self):
+        cmd = f"less -M < <(trap '' INT; {FIFTY}; {PAUSE})"
+        screens, status = run_steps(cmd, ["60j", "^C", "q"], self.root)
+        last = [str(i) for i in range(44, 51)]
+        self.assertEqual(screens[1], last + [""])
+        self.assertEqual(screens[2], last + ["lines 44-50/50 (END)"])
+        self.assertEqual(status, 0)
 
     def test_commands_use_lines_already_available(self):
         cmd = f"less -X < <(echo one; echo two; {PAUSE}); echo LESS-EXIT=$?"

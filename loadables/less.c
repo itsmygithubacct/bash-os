@@ -319,7 +319,7 @@ static size_t bl_pending_scan;
    wait that a key ended pushes it back (BL_PENDING_KEYED), and one that
    an interrupt or ^X ended treats the input as ended there, as less
    668 does (BL_PENDING_CUT, until the pager takes note of it). */
-static int bl_pending_tty = -1, bl_pending_cols = 80;
+static int bl_pending_tty = -1, bl_pending_full;
 static int bl_pending_keyed, bl_pending_cut;
 
 static void bl_write (int fd, const char *s);
@@ -349,16 +349,7 @@ bl_less_error (const char *fmt, ...)
     va_end (ap);
 }
 
-/* less 668's message while it waits for input, cut to one row of COLS. */
-static const char *
-bl_waiting_text (int cols)
-{
-    static char text[64];
-    static const char say[] = "Waiting for data... (^X or interrupt to abort)";
-    int fit = cols > 1 && cols <= (int) sizeof say ? cols - 1 : (int) sizeof say - 1;
-    snprintf (text, sizeof text, "%.*s", fit, say);
-    return text;
-}
+#define BL_WAITING_TEXT "Waiting for data... (^X or interrupt to abort)"
 
 static void
 bl_pending_end (void)
@@ -395,8 +386,7 @@ bl_pending_stop (bl_lines *ls)
 #define BL_FILL_NOW 0
 #define BL_FILL_BLOCK (-1)
 #define BL_FILL_GRACE 100
-/* A page says it is waiting for more after this long, as less 668; a
-   command that has to wait says so at once. */
+/* On a full page the first wait is silent until a key or this delay. */
 #define BL_FILL_SAY_MS 4000
 /* When the last input came. */
 static struct timespec bl_pending_last;
@@ -417,8 +407,8 @@ bl_quiet_left (void)
    already read ahead are taken. Input that is not there yet is waited
    for with poll(), watching the terminal (BL_PENDING_TTY) as well:
    - an interrupt, or ^X while blocking, ends the input where it is;
-   - another key while blocking is pushed back to run next, and the
-     read stops (BL_PENDING_KEYED);
+   - other keys are queued. A quit key or a command on a partial
+     page can stop the read (BL_PENDING_KEYED);
    - keys typed during a timed wait are left to be read after it.
    A non-blocking input is waited for in the same way. -1 on an error. */
 static int
@@ -432,9 +422,7 @@ bl_fill_wait (bl_lines *ls, size_t want, int can_read, int wait_ms)
     {
         if (bl_intr)
         {
-            /* Interrupted while it waited for more or read it, less takes
-               that as the end of the input; between two reads the rest
-               stays, for the next command. */
+            /* Only an interrupted wait ends the pipe. */
             return waited ? bl_pending_stop (ls) : 0;
         }
         size_t avail = bl_pending_len - bl_pending_off;
@@ -482,9 +470,17 @@ bl_fill_wait (bl_lines *ls, size_t want, int can_read, int wait_ms)
             timeout = spent >= wait_ms ? 0 : (int) (wait_ms - spent);
         }
         else if (wait_ms < 0)
-            timeout = said ? -1 : BL_FILL_GRACE;
-        int ready = bl_poll (pfd, tty >= 0 ? 2 : 1, timeout);
-        waited = bl_intr;
+            timeout = said ? -1 : bl_pending_full ? bl_quiet_left () : BL_FILL_GRACE;
+        /* Distinguish scanning a flowing pipe from actually waiting for
+           more. Checking readiness after SIGINT would race the writer. */
+        nfds_t nfds = tty >= 0 ? 2 : 1;
+        int ready = poll (pfd, nfds, 0);
+        if (!ready && timeout)
+        {
+            ready = bl_poll (pfd, nfds, timeout);
+            waited = bl_intr;
+            if (waited) continue;
+        }
         if (ready < 0)
         {
             if (errno == EINTR || errno == EAGAIN) continue;
@@ -494,10 +490,7 @@ bl_fill_wait (bl_lines *ls, size_t want, int can_read, int wait_ms)
         {
             if (wait_ms >= 0) return 0;
             if (tty < 0 || said) continue;
-            /* Still nothing: say so on the prompt's row. */
-            bl_write (tty, "\r\033[K\033[7m");
-            bl_write (tty, bl_waiting_text (bl_pending_cols));
-            bl_write (tty, "\033[m");
+            bl_write (tty, "\r\033[K\033[7m" BL_WAITING_TEXT "\033[m");
             said = 1;
             continue;
         }
@@ -512,6 +505,12 @@ bl_fill_wait (bl_lines *ls, size_t want, int can_read, int wait_ms)
                 return bl_pending_stop (ls);
             }
             bl_unget_after (k);
+            if (bl_pending_full && !pfd[0].revents && k != 'q' && k != 'Q' && k != BL_KEY_NONE)
+            {
+                if (!said) bl_write (tty, "\r\033[K\033[7m" BL_WAITING_TEXT "\033[m");
+                said = 1;
+                continue;
+            }
             /* While input keeps coming, only q stops the reading. */
             if (!pfd[0].revents || k == 'q' || k == 'Q' || k == BL_KEY_NONE)
             {
@@ -521,7 +520,7 @@ bl_fill_wait (bl_lines *ls, size_t want, int can_read, int wait_ms)
             continue;
         }
         ssize_t got = read (bl_pending_fd, bl_pending_buf + bl_pending_len, 65536);
-        waited = bl_intr;
+        waited = got < 0 && bl_intr;
         if (got < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
         if (got <= 0)
         {
@@ -2564,6 +2563,29 @@ bl_search_wrap (const bl_lines *ls, const bl_less_opts *o, const char *pat, int 
     return 1;
 }
 
+/* Highlighting all matches scans beyond the current screen. On a
+   pipe this can discover EOF, but even a closed pipe may be much longer
+   than the scan. The observed lookahead in less 668 is about 7 KiB. */
+static int
+bl_fill_highlights (bl_lines *ls, const bl_less_opts *o, size_t from, int *open)
+{
+    if (o->hilite || !bl_pending_full) return 0;
+    size_t left = 7 * 1024;
+    while (left && !bl_intr && !bl_pending_keyed)
+    {
+        if (from >= ls->n)
+        {
+            if (bl_pending_fd < 0) break;
+            if (bl_fill (ls, ls->n + 1) < 0) return -1;
+            if (from >= ls->n) break;
+        }
+        if (ls->len[from] >= left) break;
+        left -= ls->len[from++];
+    }
+    if (bl_pending_fd < 0) *open = 0;
+    return 0;
+}
+
 /* Read only as far as a search needs. Check newly completed lines before
    waiting for another read, even if a slow producer leaves the pipe open. */
 static int
@@ -2574,9 +2596,10 @@ bl_fill_search (bl_lines *ls, const bl_less_opts *o, const char *pat, int revers
     if (reverse)
     {
         bl_spot hit;
-        if (first || (wrap && !bl_search (ls, o, pat, 1, repeat, f, count, &hit)))
-            return bl_fill_all (ls, open);
-        return 0;
+        if (first) return bl_fill_all (ls, open);
+        if (bl_search (ls, o, pat, 1, repeat, f, count, &hit))
+            return bl_fill_highlights (ls, o, f->next.line, open);
+        return wrap ? bl_fill_all (ls, open) : 0;
     }
     size_t from = first ? 0 : o->search_how == 1 ? f->next.line
                             : o->search_how == 0 && !repeat ? f->top.line : f->at.line + 1;
@@ -2586,14 +2609,7 @@ bl_fill_search (bl_lines *ls, const bl_less_opts *o, const char *pat, int revers
         while (from < ls->n)
             if (bl_unsearched (o, from)) from++;
             else if (bl_search_match (ls->v[from++], pat, o) && --left == 0) {
-                /* Search highlighting can discover EOF beyond the match.
-                   Finish a closed pipe without waiting on a live writer. */
-                struct pollfd pfd = { .fd = bl_pending_fd, .events = POLLIN };
-                if (bl_pending_fd >= 0 && poll (&pfd, 1, 0) > 0 && (pfd.revents & POLLHUP)
-                    && bl_fill_wait (ls, SIZE_MAX, 1, 0) < 0)
-                    return -1;
-                if (bl_pending_fd < 0) *open = 0;
-                return 0;
+                return bl_fill_highlights (ls, o, from > f->next.line ? from : f->next.line, open);
             }
         if (bl_pending_fd < 0) { *open = 0; return 0; }
         if (bl_fill (ls, ls->n + 1) < 0) return -1;
@@ -5165,10 +5181,11 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         memset (&sa, 0, sizeof sa);
         sa.sa_handler = bl_sigint;
         sigemptyset (&sa.sa_mask);
+        bl_pending_full = 0;
         if (must && sigaction (SIGINT, NULL, &old_int) == 0 && old_int.sa_handler != SIG_IGN)
             have_int = sigaction (SIGINT, &sa, NULL) == 0;
         bl_intr = 0;
-        int rc = bl_fill_wait (file, must ? want : page, 1, must ? BL_FILL_BLOCK : BL_FILL_NOW);
+        int rc = bl_fill_wait (file, must ? want : page - 1, 1, must ? BL_FILL_BLOCK : BL_FILL_NOW);
         if (have_int) sigaction (SIGINT, &old_int, NULL);
         if (bl_intr && o->quit_on_intr) o->intr_quit = 1;
         bl_intr = 0;
@@ -5415,7 +5432,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
     int ends_seen = 0, end_known = 0;
     /* Piped input whose end less has not reached: its length is not
        known, even when reading ahead found the end (r99-a2-018). */
-    int input_open = bl_pending_fd >= 0, past_end = 0;
+    int input_open = bl_pending_fd >= 0;
     size_t shown = 0;
     bl_view view = { 0 };
     /* The first page as drawn, only its text above the prompt, until a
@@ -5435,6 +5452,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
     bl_watch_terminal (SIGCONT, &old_cont, &have_cont);
     bl_key_reset ();
     bl_pending_tty = tty;
+    bl_pending_full = 0;
     int saved_mouse_tty = bl_mouse_tty;
     if (o->mouse)
     {
@@ -5485,14 +5503,14 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             top.row = 0;
             top_column = 0;
         }
-        bl_pending_cols = cols;
-        /* Enough of piped input for this page and the line below it:
+        bl_pending_keyed = 0;
+        /* Read to the bottom of the page, without probing for EOF beyond it:
            what has come within a moment is drawn, and the rest is waited
            for while keys are read, as less 668 shows what it has with
            "Waiting for data" (r99-a2-018). */
         if (bl_pending_fd >= 0 && ls == file
             && bl_view_from (ls, o, body_cols, top, rows).next.line >= ls->n
-            && bl_fill_wait (file, top.line + (size_t) rows + 1, 1, BL_FILL_GRACE) < 0)
+            && bl_fill_wait (file, top.line + (size_t) rows, 1, BL_FILL_GRACE) < 0)
             { change_file = -1; break; }
         /* An interrupt while reading ended the input: its length is known. */
         if (bl_pending_cut) bl_pending_cut = 0, input_open = 0;
@@ -5513,7 +5531,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
            shortened with -n LINES does not end at the terminal's last row,
            so it cannot scroll up from there. */
         int still = squish;   /* the squished page is on the screen already */
-        if (!o->no_squish && !o->clear_screen && o->header <= 0 && !o->header_cols && !top.line && !top.row && !top.lead
+        if (!o->no_squish && (bl_pending_fd < 0 || ls->n < (size_t) rows)
+            && !o->clear_screen && o->header <= 0 && !o->header_cols && !top.line && !top.row && !top.lead
             && rows + 1 >= brow
             && bl_view_from (ls, o, body_cols, top, rows).next.line >= ls->n)
             squish = 1;
@@ -5625,6 +5644,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         drawn_rows = rows;
         drawn_cols = cols;
         int used = (int) hdr + view.used;
+        bl_pending_full = used >= rows && ls == file;
         /* The prompt sits below the page: on the terminal's last row for a
            full-screen page, even when fewer lines remain, and directly under
            a shorter page set with -n. Flush the stdio content before writing
@@ -5638,7 +5658,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         /* less 668 learns where piped input ends only once it reads past
            the bottom line: a full page that ends with the last line is
            not yet at the end, until a forward command finds it is. */
-        if (at_end && input_open && ls == file && used >= rows && !past_end) at_end = 0;
+        if (at_end && input_open && ls == file && used >= rows) at_end = 0;
         /* -E leaves at the first end of the input, -e at the second. */
         if (at_end && o->eof_quit == 2) break;
         int prompt_row = 24;
@@ -5670,7 +5690,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         if (prompt_start >= file->n && file->n) prompt_start = file->n - 1;
         if (ls == &filtered && filtered_start_known && !top.line && !top.row && shown)
             prompt_start = 0;
-        size_t prompt_end = shown ? BL_FILE_LINE (ls, view.bottom.line) + 1 : prompt_start;
+        size_t prompt_end = shown ? BL_FILE_LINE (ls, view.bottom.line) + 1 : file->n;
         /* A partially filled screen reaches EOF, including hidden lines
            after the last match. A full screen ends on its last match. */
         if (ls == &filtered && at_end && used < rows) {
@@ -5715,7 +5735,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             bl_write (tty, info);
             bl_write (tty, "... (^X or interrupt to abort)");
         }
-        else if (follow) bl_write (tty, emphasis), bl_write (tty, "Waiting for data... (^X or interrupt to abort)");
+        else if (follow) bl_write (tty, emphasis), bl_write (tty, BL_WAITING_TEXT);
         else if (waiting) {}   /* said below, once it lasts */
         else if (notice) bl_write (tty, emphasis), bl_write (tty, notice);
         else if (manual[0] || custom) {
@@ -5798,7 +5818,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 if (!bl_quiet_left ())
                 {
                     bl_write (tty, emphasis);
-                    bl_write (tty, bl_waiting_text (cols));
+                    bl_write (tty, BL_WAITING_TEXT);
                     bl_write (tty, "\033[m");
                     said = 1;
                 }
@@ -6139,6 +6159,9 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         }
         /* ^G is = (r94-a2-006). */
         if (c == 0x07) c = '=';
+        /* Consecutive messages use the screen as left by the last
+           message, including any rows it wrapped onto. */
+        if (at_message && c == '=') keep_page = 1;
         /* J is j that goes on past the end of the input; K and Y are k
            (r92-a2-001). */
         if (c == 'J') force = 1;
@@ -6176,7 +6199,11 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 rc = bl_fill_all (file, &input_open);
             }
             else if (numbered && (c == 'g' || c == '<' || c == 'G' || c == '>'))
+            {
                 rc = bl_fill (file, count);
+                /* A failed seek can discover the end without moving. */
+                if (bl_pending_fd < 0) input_open = 0;
+            }
             if (rc < 0) { change_file = -1; break; }
             int given_up = bl_intr != 0;
             if (bl_intr)
@@ -6210,7 +6237,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         int scroll = forward || c == 'b' || c == 'w' || c == 2 || c == 'k' || c == 'u' || c == 21
                      || c == 'y' || c == 25 || c == 16;
         if ((!forward && c != 's' && c != '-' && c != '_') || c == 'J' || !ls->n) squish = 0;
-        if (forward && input_open && view.next.line >= file->n) past_end = 1;
+
         if ((fresh || blank) && scroll) continue;
         fresh = 0;
         if (forward && at_end && o->eof_quit == 1 && ++ends_seen >= 1) break;
@@ -6236,20 +6263,44 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             if (numbered) step = count;
             if (forward && bl_pending_fd >= 0 && ls == file)
             {
-                /* Wait for the destination, then draw whatever follows it. */
+                /* Scrolling needs the new bottom row. A move past EOF
+                   stops at the last full screen, unlike a numbered g. */
+                size_t distance = step > SIZE_MAX - (page - 1) ? SIZE_MAX : step + page - 1;
                 bl_pos to = top;
                 size_t missing;
                 int rc = 0;
-                while ((missing = bl_rows_on (ls, o, body_cols, &to, step < SIZE_MAX ? step + 1 : step)) > 0
+                while ((missing = bl_rows_on (ls, o, body_cols, &to, distance)) > 0
                        && bl_pending_fd >= 0 && !bl_pending_keyed && !bl_intr && rc >= 0)
                 {
-                    rc = bl_fill (file, missing < SIZE_MAX - ls->n ? ls->n + missing : SIZE_MAX);
+                    size_t want = missing < SIZE_MAX - ls->n ? ls->n + missing : SIZE_MAX;
+                    /* Bound the nonblocking pass so a fast endless pipe
+                       cannot keep us from polling the keyboard. */
+                    size_t batch = want - ls->n > 4096 ? ls->n + 4096 : want;
+                    rc = bl_fill_wait (file, batch, 1, BL_FILL_NOW);
+                    if (rc < 0 || bl_intr) break;
+                    to = top;
+                    if (bl_pending_fd >= 0 && ls->n < want
+                        && bl_rows_on (ls, o, body_cols, &to, distance))
+                    {
+                        /* Show the rows already available while waiting
+                           for a long scroll to finish. */
+                        bl_pos end = bl_end_top (ls, body_room, o, body_cols);
+                        if (ls->n < batch && bl_pos_after (end, top) && !bl_dumb)
+                        {
+                            bl_view part = bl_view_from (ls, o, body_cols, end, body_room);
+                            bl_write (tty, "\033[H\033[J");
+                            bl_paint_page (ls, o, body_cols, hstart, hdr, end, &part, rows, &pm);
+                            fflush (stdout);
+                            whole_page = 0;
+                        }
+                        rc = bl_fill (file, want);
+                    }
                     to = top;
                 }
                 if (rc < 0) { change_file = -1; break; }
                 if (bl_pending_cut) bl_pending_cut = 0, input_open = 0;
                 if (bl_intr) { bl_intr = 0; bl_intr_hits++; }
-                if (bl_pending_fd >= 0 && !bl_pending_keyed) force = 1;
+                if (missing && bl_pending_fd < 0) input_open = 0;
             }
             attn = (bl_pos) { SIZE_MAX, 0, 0 };
             /* -w shows the first row not seen before in standout after a
@@ -6292,12 +6343,18 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 size_t end_line = file->n && file->v[file->n - 1][file->len[file->n - 1] - 1] == '\n';
                 if (numbered && count > file->n + end_line)
                 {
+                    if (at_message) keep_page = 1;
                     snprintf (info, sizeof info, "Cannot seek to line number %zu  (press RETURN)", count);
                     notice = info;
                     continue;
                 }
                 size_t line = !numbered || !count ? 0 : count - 1;
-                /* The line after the last one shows an empty page. */
+                /* Jumping to the position just past EOF normally shows
+                   an empty page. From a full page ending there, less
+                   scrolls the last line to the top instead. */
+                if (line == file->n && line && ls == file && view.used == body_room
+                    && view.next.line == line)
+                    line--;
                 size_t hit = line >= file->n ? ls->n : bl_view_target (ls, line, top.line, shown);
                 top = bl_place (ls, o, body_cols, hit, 0, numbered && count ? bl_jump_off (o, rows) : 0);
                 if (bl_far (ls, o, body_cols, body_room, was, top)) prev = was;

@@ -100,7 +100,9 @@ def run(command, keys, files):
             if libc.ptrace(TRACEME, 0, 0, 0) < 0:
                 os._exit(99)
             environ = {"PATH": "/nonexistent", "TERM": "xterm", "LESSHISTFILE": "-", "LINES": "24", "COLUMNS": "80"}
-            os.execve(BINARY, ["bash", "--norc", "--noprofile", "-c", command], environ)
+            # Trace the pager itself. Plain utility commands can run in
+            # a child while the traced shell waits for that child.
+            os.execve(BINARY, ["bash", "--norc", "--noprofile", "-c", "builtin " + command], environ)
         text = bytearray()
         os.write(master, keys)
         try:
