@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "loadable": "strip",
+  "reference": "Debian 13 binutils 2.44, captured in the reference container.",
+  "coverage": [
+    "ELF section, symbol and relocation filtering, archives, errors and option parsing."
+  ],
+  "exclusions": [
+    "Help and version wording is specific to bash-os."
+  ],
+  "cases": [
+    {
+      "id": "elf",
+      "kind": "contract",
+      "purpose": "Check complete object and archive bytes and diagnostics.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nset +e\nbase64 -d <<'DATA' | xz -dc > sample.o\n/Td6WFoAAATm1rRGBMCtBpgYIQEWAAAAAAAAAMUhKJbgDBcDJV0AP5FFhGg9iabanKasLivLz4Ru\n2PP48xdslHgJH/EhIiUcTa4HjoaESmTP2DEz14aFmQAfF+JwhRbd3FFCLqB+mN344Q8cZzyGz2YE\n4kexyiajhlgRmO+j4vOUucfoO7rNZD/ePTrZBraaAbtmMLR+Ed5aHyR38NTKszvrnH8SGtbftpu0\nVWIEiQ/hGhS3KGZzbcBY3YkIsGDlRUX9T/X8fx8X5Kbrm8Cs3JwDESFOEIRMqh7G+uL9ecpiTfUS\n7fDlH4bshdlRH2OlIiB5BkzWjiHojFeBkL4kQYg16EnOIxl6prnTgQ4rmqCsrp6OCXWulza1VN01\n/oz7grfXm2aU9IhxqXCchYtfiUdC2EHsw3LQWEFUtYoTuKt4MMSnMmJs0spQc9uqXsQCo//FJreK\nXTwiJSe/G3wKu2u2zAOjhlxCUSetU3QfHM1YbiIkpVW1D4CclrjCZfWR0FF9tKSKwyeCnJCmXVEI\nz9YXm1jGXHM1+DmLg85xMNcKXWqM3Sc9vW5Q32e5u118neO/62+F3pMEjPy6eYGvzncqCJ44hTac\nHvDj5qdNKu5IdEhCcXcYur0AGJRj9Bgrrom6d6JH3obwf/25lU5VF18JNNk91PBEL7ExbU1JtXJI\nbvwUYU56NYGphUjDT4RMLC1DZMCfVSqfdaxDMC8Q2eklybDDel0EAfXwfkaB0EoNG4OX4brCKMcr\nIDlFXPxP047h+iDiRp0AwUmTPchj1qTWWbD3HX99/fkMIi8++DZVmVuYjhUyO2QqasnxlLY3wEoJ\nrIjutifg6pKGZ0wypB/IAkxqtbGOtrYEm0SQjqVPigLDYtYD0lalJzPb1yfXTrLTmSVSVf7RphxS\nHNf6qYTl4AGF2TmQ5dNvTrraLpu/u343wBNOXxNv/ZoUWhZprZ//8/rshEZMGh7ZKiE1ylvjUbYe\nnzYHtjB0cpFcuO/j0pgZC5JrWewNNQC3uUk27ENNW8jKdgOok7BGKDby7hvM6kWNZLMsPWNEap+4\nbwo7Py1RIZvnKnl43Zc2np7waFL62LJK90W48IPlcWwY17j7sD1Ln+/3FnYBDgAAAADuUoqNxpCK\nnAAByQaYGAAAglUzELHEZ/sCAAAAAARZWg==\nDATA\nq() { echo \"$*\"; strip \"$@\" 2>&1; echo \"status $?\"; }\nfor opt in -s -d -g -S -x -X --strip-unneeded --strip-dwo --only-keep-debug --strip-section-headers --keep-file-symbols --keep-section-symbols -Kcall -Nvalue -R.comment --keep-section=.debug_info --no-merge-notes -M --output-target=binary; do\n    q \"$opt\" -o out sample.o\n    sha256sum out\ndone\nq -vg --remove-relocations=.text -o out sample.o\nsha256sum out\nq -w -K 'ca*' -o out sample.o\nsha256sum out\nq -Nother -o fail sample.o\nq -I bad sample.o\nq --target=elf64-x86-64 --preserve-dates -o out sample.o\nsha256sum out\nar rc lib.a sample.o\nq -Dg -o done.a lib.a\nsha256sum done.a\nq --strip-all lib.a\nsha256sum lib.a\ncp sample.o copy\nq -g copy sample.o\nsha256sum copy sample.o\necho text > txt\n: > empty\nq none txt empty . -\nfor opt in '' -Z --bad-option -o; do\n    strip $opt >o 2>e\n    echo \"status $?\"\n    head -1 e\ndone\nstrip -o x sample.o copy 2>&1 | head -1\nstrip --help | head -1\n",
+      "stdout": "-s -o out sample.o\nstatus 0\n2af25b413cf259e06312c476e3f31c2282408a0d3d3a84bd444ef0dbc9f3a96d  out\n-d -o out sample.o\nstatus 0\n6d4c56a5cfadfe7088fcd151fc74399bbdaade38fa18250b36d6da7fe2c2bc36  out\n-g -o out sample.o\nstatus 0\n6d4c56a5cfadfe7088fcd151fc74399bbdaade38fa18250b36d6da7fe2c2bc36  out\n-S -o out sample.o\nstatus 0\n6d4c56a5cfadfe7088fcd151fc74399bbdaade38fa18250b36d6da7fe2c2bc36  out\n-x -o out sample.o\nstatus 0\n60373323e650bf8c9c72ba74f4ff3b70bed6570bea320fa640724747bd9e58cf  out\n-X -o out sample.o\nstatus 0\n89c73b72ecd5c33bbd25273b453c4aa8ac2f515f25914359a0c30c0007116ead  out\n--strip-unneeded -o out sample.o\nstatus 0\n11fa7280b043ccb8f85743aa51342f3f6a51dbe6ee02cf7517a05f89a2346974  out\n--strip-dwo -o out sample.o\nstatus 0\n89c73b72ecd5c33bbd25273b453c4aa8ac2f515f25914359a0c30c0007116ead  out\n--only-keep-debug -o out sample.o\nstatus 0\n50cff6f663540ff6de6814b59da68cdfa284ecf167da99cb5459e87302537a99  out\n--strip-section-headers -o out sample.o\nstatus 0\n8cfa980d578855c85942b618ef156e6a2cef62b5ab090a8d06323f194a1c9c6e  out\n--keep-file-symbols -o out sample.o\nstatus 0\n7935383ebe6b0029a6714a8dfa8e7cdb624ea80de07188e00ff657e2d161c4c6  out\n--keep-section-symbols -o out sample.o\nstatus 0\n2af25b413cf259e06312c476e3f31c2282408a0d3d3a84bd444ef0dbc9f3a96d  out\n-Kcall -o out sample.o\nstatus 0\n2921d7d4c9bb7a523fe112c278c56509bc47ba75215aa9d6df3328f4a0e45648  out\n-Nvalue -o out sample.o\nstatus 0\nd4215a814c9e7753d4b5babaf998d6f3ce92630a66d8dd76332f32f09c8a101f  out\n-R.comment -o out sample.o\nstatus 0\n20e4fa21e396cbd58e4e33ee9f05860f7ce8e6ea8029672f5fa320c648eb66c4  out\n--keep-section=.debug_info -o out sample.o\nstatus 0\na0c3fa5cba753d5196cc4262285201a51955aa73ff7c38f4a404e2094e296753  out\n--no-merge-notes -o out sample.o\nstatus 0\n2af25b413cf259e06312c476e3f31c2282408a0d3d3a84bd444ef0dbc9f3a96d  out\n-M -o out sample.o\nstatus 0\n2af25b413cf259e06312c476e3f31c2282408a0d3d3a84bd444ef0dbc9f3a96d  out\n--output-target=binary -o out sample.o\nstatus 0\n946c744fca9911e20020602ea93764ec4f36a54fd158a8333593d5bd27b8dfff  out\n-vg --remove-relocations=.text -o out sample.o\ncopy from `sample.o' [elf64-x86-64] to `out' [elf64-x86-64]\nstatus 0\ncbf659b3ee808cb0313e4f35e44432415562a021111f36180f423daa79c576bd  out\n-w -K ca* -o out sample.o\nstatus 0\n2921d7d4c9bb7a523fe112c278c56509bc47ba75215aa9d6df3328f4a0e45648  out\n-Nother -o fail sample.o\nstrip: not stripping symbol `other' because it is named in a relocation\nstatus 1\n-I bad sample.o\nstrip: sample.o: invalid bfd target\nstatus 1\n--target=elf64-x86-64 --preserve-dates -o out sample.o\nstatus 0\n2af25b413cf259e06312c476e3f31c2282408a0d3d3a84bd444ef0dbc9f3a96d  out\n-Dg -o done.a lib.a\nstatus 0\nd3129253883a877762989b0e0b129d916953936264fec527e5827d0488ed5472  done.a\n--strip-all lib.a\nstatus 0\ned3f08151194cce70274d3120d0c708c4b526a60c6e76b71e0cdd2b049169427  lib.a\n-g copy sample.o\nstatus 0\n6d4c56a5cfadfe7088fcd151fc74399bbdaade38fa18250b36d6da7fe2c2bc36  copy\n6d4c56a5cfadfe7088fcd151fc74399bbdaade38fa18250b36d6da7fe2c2bc36  sample.o\nnone txt empty . -\nstrip: 'none': No such file\nstrip: txt: file format not recognized\nstrip: Warning: '.' is a directory\nstrip: '-': No such file\nstatus 1\nstatus 1\nUsage: strip <option(s)> in-file(s)\nstatus 1\nstrip: invalid option -- 'Z'\nstatus 1\nstrip: unrecognized option '--bad-option'\nstatus 1\nstrip: option requires an argument -- 'o'\nUsage: strip <option(s)> in-file(s)\nUsage: strip <option(s)> in-file(s)\n"
+    },
+    {
+      "id": "response",
+      "kind": "contract",
+      "purpose": "Handle quoted response files, raw data and target errors.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nset +e\nprintf 'one\\ntwo\\n' > 'input file'\nprintf '%s\\n' '-I binary -o \"output file\" \"input file\"' > args\nstrip @args\necho \"status $?\"\ncat 'output file'\nstrip -v -F binary -o result 'input file'\necho \"status $?\"\ncat result\nstrip --input-target=bad -o x 'input file' 2>&1\necho \"status $?\"\nstrip @. 2>&1\necho \"status $?\"\n",
+      "stdout": "status 0\none\ntwo\ncopy from `input file' [binary] to `result' [binary]\nstatus 0\none\ntwo\nstrip: input file: invalid bfd target\nstatus 1\nstrip: error: @-file refers to a directory\nstatus 1\n"
+    },
+    {
+      "id": "ar",
+      "kind": "contract",
+      "purpose": "Check empty archives, non-object members and thin archive rejection.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nset +e\necho sample > note\nar rc library.a note\nar rcT thin.a note\nar rc empty.a\nfor input in library.a thin.a empty.a; do\n    strip -o \"dest-$input\" \"$input\" 2>&1\n    echo \"status $?\"\n    if [[ -e dest-$input ]]; then sha256sum \"dest-$input\"; fi\ndone\n",
+      "stdout": "strip: library.a(note): Unable to recognise the format of file: file format not recognized\nstatus 0\n3d3e209c6c3e8e8e997d069833b19c2e34288edeb33665b3eb3196b4498f0f43  dest-library.a\nstrip: thin.a: sorry: copying thin archives is not currently supported: invalid operation\nstatus 1\nstatus 0\nf0a17a43c74d2fe5474fa2fd29c8f14799e777d7d75a2cc4d11c20a6e7b161c5  dest-empty.a\n"
+    },
+    {
+      "id": "times",
+      "kind": "contract",
+      "purpose": "Preserve the input timestamp and hard link when stripping in place.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\necho payload > input\ntouch -t 200101010101 input\nln input alias\nstrip -pF binary alias\necho \"status $?\"\ntest input -ef alias && echo linked\nstrip -pF binary -o copy input\necho \"status $?\"\nstat -c %Y copy input\ncat input copy\n",
+      "stdout": "status 0\nlinked\nstatus 0\n978310860\n978310860\npayload\npayload\n"
+    },
+    {
+      "id": "binary",
+      "kind": "contract",
+      "purpose": "Convert raw bytes into ELF files with different word sizes and byte orders.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\necho abc >d.bin\nfor t in elf64-x86-64 elf32-i386 elf64-big elf32-big; do\n    for opt in -s -g -K_binary_d_bin_end --strip-unneeded --only-keep-debug; do\n        strip --input-target=binary --output-target=\"$t\" \"$opt\" -o result d.bin\n        echo \"$t $opt $?\"\n        sha256sum result\n    done\ndone\n",
+      "stdout": "elf64-x86-64 -s 0\nc9f29134c6c55e408894c7795b98b23647d619ed5cde5d4c721bf84526bdc7bf  result\nelf64-x86-64 -g 0\na6ae84eeed73cc05c1848647c546ac1163220b695e5d1526b55dd31067b21224  result\nelf64-x86-64 -K_binary_d_bin_end 0\n798efa1974d685dfb2ab4c017b89bac279aa25d4e6a22b84a9a690be9d05ed54  result\nelf64-x86-64 --strip-unneeded 0\na6ae84eeed73cc05c1848647c546ac1163220b695e5d1526b55dd31067b21224  result\nelf64-x86-64 --only-keep-debug 0\n8688690afeeb0f55fa2ef5ae3a5a5c4d00888d96cea09212d993a8a68fe498ed  result\nelf32-i386 -s 0\na71b1202b486f3ba22c0c2012392d58b629b908a94888430d38ae3c794382f5e  result\nelf32-i386 -g 0\n33c731351486cc506bb34ed3a4c7125dae722ad217c27d8d82009fbf1bd00bf6  result\nelf32-i386 -K_binary_d_bin_end 0\nf44c8b537fc34e34ecd18c2ba0a852a423f08796fa39aabd10b64562a1b24435  result\nelf32-i386 --strip-unneeded 0\n33c731351486cc506bb34ed3a4c7125dae722ad217c27d8d82009fbf1bd00bf6  result\nelf32-i386 --only-keep-debug 0\n2c2d13d8faab2573c17e3986c93fe297183cc83f30556081ff9e4c6392f7ffab  result\nelf64-big -s 0\n0d62b74ba433977cd9e1170a30ecb9601596434e40918715d18289868773ed76  result\nelf64-big -g 0\n317f42062f66963ac11a6b0cd95077712ed6cf50ca1fa97eee1ac88bf637b2a4  result\nelf64-big -K_binary_d_bin_end 0\n6849dd02a198cb56d9ccf26030d980dc50722b1d6fb40cdbbbafe0d6fb1cb939  result\nelf64-big --strip-unneeded 0\n317f42062f66963ac11a6b0cd95077712ed6cf50ca1fa97eee1ac88bf637b2a4  result\nelf64-big --only-keep-debug 0\nae1f48159a44c122c30fe5780d4e25d894775ccefd85f7933ed9d2024ac2dd89  result\nelf32-big -s 0\n6c52f83426a912d82b48fe74e6bde8abef0a740df6703c532fe94993171ad5e9  result\nelf32-big -g 0\n0c2c38dcc2a8c68c5b12ca48ce03ab5c4f1f8eb496aa7ca2e5653a9dbbb613bc  result\nelf32-big -K_binary_d_bin_end 0\n4ef2593a547f8f2de56d5a98a24fc493e8fc67bdb671d6c0f66164dac881189f  result\nelf32-big --strip-unneeded 0\n0c2c38dcc2a8c68c5b12ca48ce03ab5c4f1f8eb496aa7ca2e5653a9dbbb613bc  result\nelf32-big --only-keep-debug 0\n7e59334ec79d296c47d48f7925a3ba67c72a73f945f6515af52df1bb357b45a2  result\n"
+    },
+    {
+      "id": "flags",
+      "kind": "contract",
+      "purpose": "Check ambiguous options and missing arguments.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nset +e\nfor arg in --strip --keep --remove --discard --bad-option -Z -o -R; do\n    strip \"$arg\" 2>msg\n    echo \"$?\"\n    head -1 msg\ndone\n",
+      "stdout": "1\nstrip: option '--strip' is ambiguous; possibilities: '--strip-section-headers' '--strip-all' '--strip-debug' '--strip-dwo' '--strip-symbol' '--strip-unneeded'\n1\nstrip: option '--keep' is ambiguous; possibilities: '--keep-section-symbols' '--keep-file-symbols' '--keep-section' '--keep-symbol'\n1\nstrip: option '--remove' is ambiguous; possibilities: '--remove-section' '--remove-relocations'\n1\nstrip: option '--discard' is ambiguous; possibilities: '--discard-all' '--discard-locals'\n1\nstrip: unrecognized option '--bad-option'\n1\nstrip: invalid option -- 'Z'\n1\nstrip: option requires an argument -- 'o'\n1\nstrip: option requires an argument -- 'R'\n"
+    }
+  ]
+}

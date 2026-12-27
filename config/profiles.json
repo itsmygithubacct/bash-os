@@ -132,6 +132,7 @@
       "ar",
       "nm",
       "size",
+      "strip",
       "dos2unix",
       "unix2dos",
       "mac2unix",

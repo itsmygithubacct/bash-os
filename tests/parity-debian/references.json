@@ -377,6 +377,7 @@
         "strings",
         "nm",
         "size",
+        "strip",
         "ranlib"
       ],
       "kind": "cli",
