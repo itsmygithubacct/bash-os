@@ -77,6 +77,11 @@ Per command:
   check but still checks the account and policy. No setuid program or
   service is used. The private verbs require `--bash-os` as the first
   argument, so names such as `lookup` and `become` are ordinary logins.
+  Without the identity device, public login leaves utmp, wtmp and lastlog
+  untouched. If storage fails, it checks any readable lockout record and
+  warns on the terminal and via syslog after successful authentication.
+  An unsafe failure store permits only local uid 0 with a password and
+  no `-h`. Kernel sessions still require guarded state and accounting.
 - `login --bash-os login`: with `/dev/bashos-auth-v2` present it is `login --bash-os login-v2`.
 - `login --bash-os become`: with the device present `--auth-fd N` redeems the proof on
   descriptor `N`, `--auth-token` is refused, and a proof is required.

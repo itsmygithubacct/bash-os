@@ -13,7 +13,7 @@ chown loginfixture /var/mail/loginfixture
 cp /etc/login.defs /root/login.defs.saved
 trap 'cp /root/login.defs.saved /etc/login.defs; userdel -r loginfixture' EXIT
 sed -i 's/^LOGIN_RETRIES.*/LOGIN_RETRIES  2/;s/^LOGIN_TIMEOUT.*/LOGIN_TIMEOUT  60/' /etc/login.defs
-timeout 300 python3 - <<'PY'
+timeout 600 unshare --mount --uts --propagation private python3 - <<'PY'
 import os, pty, select, subprocess, time, termios
 
 def command(candidate, args):
@@ -21,14 +21,18 @@ def command(candidate, args):
         return ['/root/bash','--noprofile','--norc','-c','login "$@"','test',*args]
     return ['/bin/login',*args]
 
-def session(candidate, args, replies=(), env=None, elapsed=None):
+def session(candidate, args, replies=(), env=None, elapsed=None, prepare=None, retry=None, fault=None):
     pid, fd = pty.fork()
     if not pid:
         cmd = command(candidate,args)
-        os.execve(cmd[0],cmd,dict(TERM='vt100',HOME='/',EXAMPLE='kept',LANG='C',**(env or {})))
+        if fault:
+            cmd = ["/usr/bin/strace","-qq","-f","-o","/dev/null","-e","inject=flock:error="+fault,*cmd]
+        if prepare: prepare()
+        os.execve(cmd[0],cmd if candidate else ["login",*args],dict(TERM='vt100',HOME='/',EXAMPLE='kept',LANG='C',**(env or {})))
     result = b''
     pending = list(replies)
-    deadline = time.monotonic()+35
+    retries = 0
+    deadline = time.monotonic()+(70 if retry else 35)
     while True:
         assert time.monotonic() < deadline, (args,result)
         if not select.select([fd],[],[],1)[0]: continue
@@ -42,6 +46,10 @@ def session(candidate, args, replies=(), env=None, elapsed=None):
         result += data
         if elapsed is not None and b'Login incorrect' in result and not elapsed:
             elapsed.append((time.monotonic_ns()-started)/1e6)
+        if retry and not pending and result.endswith(b"login: "):
+            retries += 1
+            assert retries <= 6
+            pending.extend([(b"login: ",retry.encode()),bad])
         if pending and result.endswith(pending[0][0]):
             prompt, answer = pending.pop(0)
             if prompt == b'Password: ':
@@ -165,4 +173,203 @@ record.unlink()
 assert min(extra) > median(real)*.5, extra
 print('ok empty, malformed, locked, disabled (ms)', [round(t,2) for t in extra])
 policy.unlink()
+
+# All mounts, hostname changes and replacement account files are private
+# to this test. Each verifier gets its native encoding of the same password.
+import errno, resource, shutil, socket, tempfile
+
+def run(*args):
+    subprocess.run(args,check=True)
+
+scratch = Path(tempfile.mkdtemp(dir='/srv/fixture'))
+shutil.copytree('/etc',scratch/'etc',symlinks=True)
+run('mount','--bind',scratch/'etc','/etc')
+defs = Path('/etc/login.defs')
+normal = ''.join(line for line in defs.read_text().splitlines(True)
+                 if not line.startswith(('LOGIN_RETRIES','FAIL_DELAY')))
+normal += '\nLOGIN_RETRIES 1\nFAIL_DELAY 0\n'
+defs.write_text(normal)
+passwd = Path('/etc/passwd')
+accounts = passwd.read_text()
+def account(user, home='/srv/fixture/loginfixture', shell='/usr/bin/env'):
+    lines = accounts.splitlines()
+    for i,line in enumerate(lines):
+        if line.startswith(user+':'):
+            lines[i] = ':'.join(line.split(':')[:5]+[home,shell])
+    passwd.write_text('\n'.join(lines)+'\n')
+
+refhash = subprocess.check_output(['openssl','passwd','-6','-stdin'],input=secret+b'\n')
+def password(candidate, prefix=''):
+    encoded = (phc if candidate else refhash).decode().strip()
+    Path('/etc/shadow').write_text(prefix+''.join(
+        f'{name}:{encoded}:19000:0:99999:7:::\n' for name in ('root','loginfixture')))
+
+good = (b'Password: ',secret)
+warning = b'login: cannot update login failure record: '
+files = [Path(p) for p in ('/run/utmp','/var/log/wtmp','/var/log/lastlog')]
+def accounting():
+    return [p.read_bytes() if p.exists() else None for p in files]
+
+def compare(label, user='loginfixture', store=None, prepare=None, prefix='', message=None,
+            no_shell=False, prompt=False):
+    before = accounting()
+    for c in (False,True):
+        password(c,prefix)
+        env = dict(BPW_LOCK_DIR=str(store)) if c and store else {}
+        args = [] if prompt else [user]
+        initial = [(b'login: ',user.encode())] if prompt else []
+        for answer in (good,bad):
+            rc,out = session(c,args,initial+[answer],env,prepare=prepare,
+                             retry=user if answer == bad else None)
+            assert secret not in out
+            assert accounting() == before, (label,c,'accounting changed')
+            assert out.count(warning) == int(bool(c and store and answer == good)), (label,c,rc,out)
+            if answer == good:
+                assert rc == 0 and ((b'USER='+user.encode()+b'\n' in out) != no_shell), (label,c,rc,out)
+                if message: assert message in out, (label,c,out)
+            else:
+                assert b'USER=' not in out and b'no shell:' not in out, (label,c,rc,out)
+                # A mounted failure record or zero file size limit can
+                # prevent even the failed-attempt write.
+                silent = c and (label == 'reset failure' or label == ('limit',resource.RLIMIT_FSIZE,0))
+                assert b'Login incorrect' in out or (silent and (rc,out) == (1,b'Password: \n')), (label,c,rc,out)
+    print('ok Debian and builtin',label,flush=True)
+
+run('mount','-t','tmpfs','-o','size=256k,nr_inodes=48','tmpfs','/var')
+files[0].unlink(missing_ok=True)
+store = Path('/var/state/login')
+compare('missing directories',store=store)
+account('root')
+compare('root, missing directories','root',store)
+passwd.write_text(accounts)
+# Capture the actual datagram without depending on journal timing.
+password(True)
+with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as log:
+    log.bind(str(scratch/'log'))
+    log.settimeout(2)
+    run('mount','--bind',scratch/'log','/dev/log')
+    rc,out = session(True,['loginfixture'],[good],dict(BPW_LOCK_DIR=str(store)))
+    assert rc == 0 and out.count(warning) == 1
+    assert b'cannot update login failure record for uid '+uid.encode() in log.recv(4096)
+    run('umount',os.path.realpath('/dev/log'))
+with open(node,'xb'):
+    try:
+        rc,out = session(True,['loginfixture'],[good],dict(BPW_LOCK_DIR=str(store)))
+        assert rc == 1 and b'USER=' not in out and warning not in out
+    finally:
+        os.unlink(node)
+print('ok syslog and strict authority route',flush=True)
+# Exercise the two errors that tmpfs cannot produce on demand.
+for fault in ('EDQUOT','EIO'):
+    for answer in (good,bad):
+        rc,out = session(True,['loginfixture'],[answer],fault=fault)
+        if answer == good:
+            assert rc == 0 and b'USER=loginfixture\n' in out and out.count(warning) == 1, out
+        else:
+            assert (rc,out) == expected
+print('ok injected quota and I/O failures',flush=True)
+Path('/var/run').symlink_to('/run')
+Path('/var/log').mkdir()
+compare('absent accounting files')
+for p in files: p.touch()
+compare('empty accounting files')
+for p in files: p.write_bytes(b'bad')
+compare('short accounting files')
+store.parent.touch()
+compare('non-directory',store=store)
+store.parent.unlink()
+store.mkdir(mode=0o700,parents=True)
+entry = store/('fail.'+uid)
+now = int(time.time())
+def failure(until):
+    entry.write_text(f'COUNT=5\nLAST={now}\nLOCKED_UNTIL={until}\n')
+    entry.chmod(0o600)
+
+failure(now+600)
+run('mount','-o','remount,ro','/var')
+password(True)
+broken = dict(BPW_LOCK_DIR=str(store))
+assert session(True,['loginfixture'],[good],broken) == expected
+run('mount','-o','remount,rw','/var')
+failure(0)
+run('mount','-o','remount,ro','/var')
+compare('read-only',store=store)
+account('root')
+compare('root, read-only','root',store)
+passwd.write_text(accounts)
+run('mount','-o','remount,rw','/var')
+# A mounted record can be opened under the guard but unlink returns EBUSY.
+run('mount','--bind',entry,entry)
+compare('reset failure',store=store)
+run('umount',entry)
+entry.unlink()
+for unsafe in ('mode','owner'):
+    if unsafe == 'mode': store.chmod(0o755)
+    else: os.chown(store,int(uid),0)
+    account('root')
+    compare('local root, unsafe '+unsafe,'root',store)
+    for args in (['loginfixture'],['-h','127.0.0.1','root']):
+        assert session(True,args,[good],broken) == expected
+    os.chown(store,0,0)
+    store.chmod(0o700)
+passwd.write_text(accounts)
+
+try:
+    Path('/var/fill').write_bytes(bytes(512*1024))
+except OSError as e:
+    assert e.errno == errno.ENOSPC
+assert os.statvfs('/var').f_bavail == 0
+# The guard exists but recording a failed attempt runs out of blocks.
+defs.write_text(normal.replace('LOGIN_RETRIES 1','LOGIN_RETRIES 2'))
+rc,out = session(True,['loginfixture'],[bad,(b'login: ',b'loginfixture'),good],broken)
+assert rc == 0 and b'USER=loginfixture\n' in out and out.count(warning) == 1, out
+defs.write_text(normal)
+(store/('.guard.'+uid)).unlink()
+while os.statvfs('/var').f_favail:
+    (store/str(os.statvfs('/var').f_favail)).touch()
+compare('full filesystem',store=store)
+account('root')
+compare('root, full filesystem','root',store)
+passwd.write_text(accounts)
+run('umount','/var')
+
+defs.unlink()
+compare('missing login.defs')
+defs.write_text('LOGIN_RETRIES garbage\nFAIL_DELAY invalid\n')
+compare('damaged login.defs')
+defs.unlink()
+defs.symlink_to('login.defs')
+compare('unreadable login.defs')
+defs.unlink()
+defs.write_text(normal)
+compare('unusual shadow prefix',prefix='unexpected line\n')
+account('loginfixture','/srv/fixture/gone')
+compare('missing home',message=b'Logging in with home = "/".')
+account('loginfixture',shell='/srv/fixture/gone')
+compare('missing shell',message=b'login -- loginfixture: no shell: No such file or directory\n',no_shell=True)
+account('root')
+Path('/etc/nologin').write_text('maintenance\n')
+compare('root maintenance','root')
+Path('/etc/nologin').unlink()
+passwd.write_text(accounts)
+socket.sethostname(b'')
+assert not socket.gethostname()
+compare('empty hostname',prompt=True)
+for limit,n in [(resource.RLIMIT_NOFILE,8),(resource.RLIMIT_MEMLOCK,0),(resource.RLIMIT_FSIZE,0)]:
+    compare(('limit',limit,n),prepare=lambda: resource.setrlimit(limit,(n,n)))
+
+def hide_pts():
+    os.unshare(os.CLONE_NEWNS)
+    run('mount','-t','tmpfs','tmpfs','/dev/pts')
+for c in (False,True):
+    assert session(c,['loginfixture'],prepare=hide_pts) == (1,b'')
+print('ok hidden pts',flush=True)
+
+policy.write_text('version 2\nauth required deny file=/etc/login.defs\n')
+times = [denied(user,good) for user in ('loginfixture','absentfixture')]
+assert min(times) > median(real)*.5, times
+policy.unlink()
+print('ok auth policy dummy work (ms)',times,flush=True)
+run('umount','/etc')
+shutil.rmtree(scratch)
 PY

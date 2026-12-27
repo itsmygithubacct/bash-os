@@ -105,6 +105,7 @@
 #include "run-apart.h"
 #include "account-service.h"
 #include <shadow.h>
+#include <syslog.h>
 /* Stage 23 v1: shared priv-drop primitives. The setgroups/setresgid/
    setresuid sequence + getresuid verify lives in bc_privdrop_to_user
    so login and ns and cred all run the same body. */
@@ -229,7 +230,7 @@ bl_same_tty (int fd, const struct stat *tty)
 }
 
 static int
-bl_pin_login_tty (bl_login_scope *scope, const char **requested)
+bl_pin_login_tty (bl_login_scope *scope, const char **requested, int quiet)
 {
   struct stat st;
   char named[256];
@@ -265,7 +266,7 @@ bl_pin_login_tty (bl_login_scope *scope, const char **requested)
 invalid:
   if (check_fd >= 0) close (check_fd);
   errno = ENOTTY;
-  builtin_error ("login-v2: stdio and -t must identify the controlling terminal");
+  if (!quiet) builtin_error ("login-v2: stdio and -t must identify the controlling terminal");
   return -1;
 }
 
@@ -1748,7 +1749,7 @@ static void bl_cat_file (const char *path);
 static void bl_cat_file_fd (const char *path, FILE *out);
 
 static int
-bl_policy_set_limit (int resource, rlim_t value, const char *name)
+bl_policy_set_limit (int resource, rlim_t value, const char *name, int quiet)
 {
   if (value == RLIM_INFINITY)
     return 0;
@@ -1757,28 +1758,35 @@ bl_policy_set_limit (int resource, rlim_t value, const char *name)
   rl.rlim_max = value;
   if (setrlimit (resource, &rl) < 0)
     {
-      builtin_error ("login: limits %s=%llu: %s", name,
-                     (unsigned long long) value, strerror (errno));
+      if (!quiet)
+        builtin_error ("login: limits %s=%llu: %s", name,
+                       (unsigned long long) value, strerror (errno));
       return -1;
     }
   return 0;
 }
 
 static int
-bl_policy_apply_limits (const bl_login_policy *policy)
+bl_apply_limits (const bl_login_policy *policy, int quiet)
 {
   if (!policy) return 0;
-  if (bl_policy_set_limit (RLIMIT_NOFILE, policy->limit_nofile, "nofile") < 0)
+  if (bl_policy_set_limit (RLIMIT_NOFILE, policy->limit_nofile, "nofile", quiet) < 0)
     return -1;
-  if (bl_policy_set_limit (RLIMIT_NPROC, policy->limit_nproc, "nproc") < 0)
+  if (bl_policy_set_limit (RLIMIT_NPROC, policy->limit_nproc, "nproc", quiet) < 0)
     return -1;
-  if (bl_policy_set_limit (RLIMIT_FSIZE, policy->limit_fsize, "fsize") < 0)
+  if (bl_policy_set_limit (RLIMIT_FSIZE, policy->limit_fsize, "fsize", quiet) < 0)
     return -1;
-  if (bl_policy_set_limit (RLIMIT_AS, policy->limit_as, "as") < 0)
+  if (bl_policy_set_limit (RLIMIT_AS, policy->limit_as, "as", quiet) < 0)
     return -1;
-  if (bl_policy_set_limit (RLIMIT_CORE, policy->limit_core, "core") < 0)
+  if (bl_policy_set_limit (RLIMIT_CORE, policy->limit_core, "core", quiet) < 0)
     return -1;
   return 0;
+}
+
+static int
+bl_policy_apply_limits (const bl_login_policy *policy)
+{
+  return bl_apply_limits (policy, 0);
 }
 
 static int
@@ -1837,12 +1845,87 @@ static int bl_csv_name_matches (const char *, const char *, size_t);
    separate from the private getty and proof-redemption entry points. */
 typedef struct {
   const char *name, *host;
-  int preserve, plain, preauth;
+  int preserve, plain, preauth, versioned, state_error;
 } bl_options;
+
+/* Recovery applies only to public login without an identity device. Busy
+   guards, invalid records and clock rollback are still denials. */
+static int
+bl_storage_error (int error)
+{
+  return error == EROFS || error == ENOSPC || error == EDQUOT ||
+         error == ENOENT || error == EIO || error == ENOTDIR;
+}
+
+static int
+bl_public_lock (const bl_user *u, const bl_login_policy *policy,
+                const bl_options *opt, struct bls_state *state, int *warning)
+{
+  char key[64];
+  long now;
+  if (!policy->lock_fail_max) return 0;
+  bl_lock_token (u->name, u, key, sizeof key);
+  if (bls_begin (bl_lock_dir (), key, state) == 0)
+    {
+      if (bls_now (state, &now) == 0 && state->until <= now) return 0;
+      bls_close (state);
+      return 1;
+    }
+
+  int error = errno;
+  if (bl_storage_error (error))
+    {
+      /* O_RDWR|O_CREAT on the guard can fail even when the record is
+         readable. Reuse the checked directory and record readers. Never
+         write through an unguarded descriptor. */
+      state->directory = bls_directory (bl_lock_dir ());
+      if (state->directory >= 0 && bls_read (state) == 0)
+        {
+          int locked = bls_now (state, &now) < 0 || state->until > now;
+          bls_close (state);
+          *warning = error;
+          return locked;
+        }
+      error = errno;
+      bls_close (state);
+    }
+  if (bl_storage_error (error) ||
+      (error == EPERM && !u->uid && !opt->host && !opt->preauth))
+    {
+      *warning = error;
+      return 0;
+    }
+  return 1;
+}
+
+static int
+bl_public_success (const bl_user *u, const bl_login_policy *policy,
+                   const bl_options *opt)
+{
+  struct bls_state state = { .directory = -1, .guard = -1 };
+  int warning = opt->state_error;
+  /* Another terminal may have locked the account during the policy checks. */
+  if (bl_public_lock (u, policy, opt, &state, &warning)) return -1;
+  if (state.guard >= 0 && bls_success (&state) < 0) warning = errno;
+  bls_close (&state);
+  if (warning)
+    {
+      const char *reason = strerror (warning);
+      fprintf (stderr, "login: cannot update login failure record: %s\n", reason);
+      openlog ("login", LOG_PID, LOG_AUTHPRIV);
+      syslog (LOG_WARNING, "cannot update login failure record for uid %lu: %s",
+              (unsigned long) u->uid, reason);
+      closelog ();
+    }
+  return 0;
+}
 
 static char *
 bl_setting (const char *key)
 {
+  struct stat st;
+  if (stat ("/etc/login.defs", &st) < 0 || !S_ISREG (st.st_mode) ||
+      st.st_size > 1024 * 1024) return NULL;
   return asv_setting ("/etc/login.defs", key);
 }
 
@@ -2008,8 +2091,13 @@ bl_session (const bl_user *u, const bl_options *opt, const bl_login_policy *poli
   for (int i = 1; i < NSIG; i++) signal (i, SIG_DFL);
   sigprocmask (SIG_SETMASK, &empty, NULL);
   execve (u->shell, (char *[]) { arg, NULL }, env.entries);
-  fprintf (stderr, "login: failed to execute %s: %s\n", u->shell, strerror (errno));
-  _exit (1);
+  if (opt->versioned)
+    {
+      fprintf (stderr, "login: failed to execute %s: %s\n", u->shell, strerror (errno));
+      _exit (1);
+    }
+  fprintf (stderr, "login -- %s: no shell: %s\n", u->name, strerror (errno));
+  _exit (0);
 }
 
 static int
@@ -2765,7 +2853,7 @@ bl_chain_warn (const bl_user *u, const char *tty_name, int phase,
 }
 
 static int
-bl_chain_deny_matches (const bl_user *u, const char *args)
+bl_chain_deny_matches (const bl_user *u, const char *args, int quiet)
 {
   if (!args || !*args)
     return 1;
@@ -2782,13 +2870,21 @@ bl_chain_deny_matches (const bl_user *u, const char *args)
       if (bl_streq (tok, "nologin"))
         {
           if (u->uid != 0 && access ("/etc/nologin", F_OK) == 0)
-            { bl_cat_file_fd ("/etc/nologin", stderr); deny = 1; break; }
+            {
+              if (!quiet) bl_cat_file_fd ("/etc/nologin", stderr);
+              deny = 1;
+              break;
+            }
           continue;
         }
       if (strncmp (tok, "file=", 5) == 0)
         {
           if (u->uid != 0 && access (tok + 5, F_OK) == 0)
-            { bl_cat_file_fd (tok + 5, stderr); deny = 1; break; }
+            {
+              if (!quiet) bl_cat_file_fd (tok + 5, stderr);
+              deny = 1;
+              break;
+            }
           continue;
         }
       if (strncmp (tok, "user=", 5) == 0 &&
@@ -2969,6 +3065,8 @@ bl_policy_run_chain (const bl_login_policy *policy, int phase, bl_chain_ctx *ctx
   if (!policy || policy->n_chain == 0)
     return 0;
 
+  /* Public authentication refusals must not disclose which rule matched. */
+  int quiet = phase == BL_PH_AUTH && ctx->lock_checked && !ctx->authority_v2;
   int phase_entries = 0;
   for (int i = 0; i < policy->n_chain; i++)
     if (policy->chain[i].phase == phase)
@@ -2992,14 +3090,14 @@ bl_policy_run_chain (const bl_login_policy *policy, int phase, bl_chain_ctx *ctx
               char line[128];
               if (bl_tty_line (ctx->tty_name, line, sizeof line) < 0)
                 {
-                  fprintf (stderr, "Root login refused on unknown tty.\n");
+                  if (!quiet) fprintf (stderr, "Root login refused on unknown tty.\n");
                   failed = 1;
                 }
               else if (!bl_policy_tty_list_contains (policy->securetty_ttys,
                                                      policy->n_securetty_ttys, line) &&
                        !bl_policy_file_contains_tty (policy->securetty_file, line))
                 {
-                  fprintf (stderr, "Root login refused on this tty.\n");
+                  if (!quiet) fprintf (stderr, "Root login refused on this tty.\n");
                   failed = 1;
                 }
             }
@@ -3007,7 +3105,7 @@ bl_policy_run_chain (const bl_login_policy *policy, int phase, bl_chain_ctx *ctx
         case BL_MOD_TIME:
           if (policy->time_deny_always)
             {
-              fprintf (stderr, "Login not permitted at this time.\n");
+              if (!quiet) fprintf (stderr, "Login not permitted at this time.\n");
               failed = 1;
             }
           break;
@@ -3018,7 +3116,7 @@ bl_policy_run_chain (const bl_login_policy *policy, int phase, bl_chain_ctx *ctx
             failed = 1;
           break;
         case BL_MOD_LIMITS:
-          failed = bl_policy_apply_limits (policy) < 0;
+          failed = bl_apply_limits (policy, quiet) < 0;
           break;
         case BL_MOD_ENV:
           failed = 0;
@@ -3039,9 +3137,9 @@ bl_policy_run_chain (const bl_login_policy *policy, int phase, bl_chain_ctx *ctx
             }
           break;
         case BL_MOD_DENY:
-          if (ctx->u && bl_chain_deny_matches (ctx->u, policy->chain[i].args))
+          if (ctx->u && bl_chain_deny_matches (ctx->u, policy->chain[i].args, quiet))
             {
-              if (policy->chain[i].args[0])
+              if (!quiet && policy->chain[i].args[0])
                 fprintf (stderr, "Login denied by policy.\n");
               failed = 1;
             }
@@ -3054,7 +3152,7 @@ bl_policy_run_chain (const bl_login_policy *policy, int phase, bl_chain_ctx *ctx
                                                 policy->chain[i].args);
           break;
         case BL_MOD_WARN:
-          bl_chain_warn (ctx->u, ctx->tty_name, phase, policy->chain[i].args);
+          if (!quiet) bl_chain_warn (ctx->u, ctx->tty_name, phase, policy->chain[i].args);
           failed = 0;
           break;
         case BL_MOD_EXPIRY:
@@ -3063,7 +3161,7 @@ bl_policy_run_chain (const bl_login_policy *policy, int phase, bl_chain_ctx *ctx
                                                       ctx->today_days,
                                                       &ctx->warn_remaining);
           ctx->aging_checked = 1;
-          if (ctx->aging_status != 0)
+          if (!quiet && ctx->aging_status != 0)
             bl_shadow_aging_report (ctx->login_name ? ctx->login_name :
                                     (ctx->u ? ctx->u->name : "-"),
                                     ctx->aging_status,
@@ -3111,7 +3209,8 @@ bl_finish_login (const bl_user *u, bashos_shadow_entry *shadow, const char *user
         .u = u, .tty_name = tty_name, .show_motd = !no_motd,
         .shadow = shadow, .login_name = user,
         .today_days = bl_today_days (), .warn_remaining = -1,
-        .defer_accounting = guarded, .authority_v2 = versioned
+        .defer_accounting = guarded, .authority_v2 = versioned,
+        .lock_checked = opt && !versioned
       };
       if (bl_policy_run_chain (policy, BL_PH_PASSWORD, &ctx) < 0)
         return EXECUTION_FAILURE;
@@ -3136,7 +3235,8 @@ bl_finish_login (const bl_user *u, bashos_shadow_entry *shadow, const char *user
     {
       bl_chain_ctx ctx = {
         .u = u, .tty_name = tty_name, .show_motd = !no_motd,
-        .defer_accounting = guarded, .authority_v2 = versioned
+        .defer_accounting = guarded, .authority_v2 = versioned,
+        .lock_checked = opt && !versioned
       };
       if (bl_policy_run_chain (policy, BL_PH_ACCOUNT, &ctx) < 0)
         return EXECUTION_FAILURE;
@@ -3164,21 +3264,23 @@ bl_finish_login (const bl_user *u, bashos_shadow_entry *shadow, const char *user
     {
       bl_chain_ctx ctx = {
         .u = u, .tty_name = tty_name, .show_motd = !no_motd,
-        .defer_accounting = guarded, .authority_v2 = versioned
+        .defer_accounting = guarded, .authority_v2 = versioned,
+        .lock_checked = opt && !versioned
       };
       if (bl_policy_run_chain (policy, BL_PH_SESSION, &ctx) < 0)
         return EXECUTION_FAILURE;
     }
 
-  /* Every guarded session records the actual terminal and actor after
-     all policy phases accept. An explicit lastlog chain entry is deferred
-     to this mandatory write. These three files are not one transaction:
-     any write/sync failure refuses exec and may leave earlier records. */
-  if (guarded && (bl_login_hup_seen ||
-                    tcgetsid (scope->tty_fd) != getsid (0) ||
-                    bl_v2_lock_success (user, u, policy) < 0 ||
+  if (guarded && (bl_login_hup_seen || tcgetsid (scope->tty_fd) != getsid (0)))
+    return EXECUTION_FAILURE;
+
+  /* Debian's login leaves the traditional accounting files untouched.
+     Only the versioned route requires all three as part of the proof. */
+  if (versioned && (bl_v2_lock_success (user, u, policy) < 0 ||
                     bl_record_utmp_login (u, tty_name, opt ? opt->host : NULL) < 0 ||
                     bl_lastlog_write (u, tty_name) < 0))
+    return EXECUTION_FAILURE;
+  if (opt && !versioned && bl_public_success (u, policy, opt) < 0)
     return EXECUTION_FAILURE;
 
   return bl_exec_user (u, keep_env, 1, !no_motd && !policy_chain,
@@ -3242,7 +3344,7 @@ bl_login_cmd_inner (WORD_LIST *args, int versioned, bl_login_scope *scope)
       builtin_error ("login-v2: a privileged session launcher is required");
       return EXECUTION_FAILURE;
     }
-  if (versioned && bl_pin_login_tty (scope, &tty_name) < 0)
+  if (versioned && bl_pin_login_tty (scope, &tty_name, 0) < 0)
     return EXECUTION_FAILURE;
 
   bl_login_policy policy;
@@ -3572,14 +3674,17 @@ static int
 bl_public_login (bl_options *opt)
 {
   int versioned = bashos_route_present (BASHOS_ROUTE_IDENTITY_NODE);
+  opt->versioned = versioned;
   if (getuid () || geteuid () || !isatty (0) || !isatty (1) || !isatty (2))
     return 1;
   bl_login_scope scope = { .tty_fd = -1 };
   const char *tty = NULL;
   bl_login_policy policy;
-  if (bl_pin_login_tty (&scope, &tty) < 0 || bl_policy_load (&policy) < 0 ||
+  if (bl_pin_login_tty (&scope, &tty, !versioned) < 0 || bl_policy_load (&policy) < 0 ||
       bl_login_scope_begin (&scope) < 0)
     return 1;
+
+  if (!versioned) signal (SIGXFSZ, SIG_IGN);
 
   /* A preauthenticated name is not a kernel proof. */
   if (opt->preauth && (versioned || !opt->name || !*opt->name))
@@ -3626,7 +3731,10 @@ bl_public_login (bl_options *opt)
       if (!opt->preauth && bl_read_password_v2 (scope.tty_fd, &pw, &len) < 0)
         return 1;
       struct bls_state state = { .directory = -1, .guard = -1 };
-      int lock = known ? bl_v2_lock_begin (user, &u, &policy, &state, 1) : 0;
+      int lock = 0;
+      if (known)
+        lock = versioned ? bl_v2_lock_begin (user, &u, &policy, &state, 1) :
+                           bl_public_lock (&u, &policy, opt, &state, &opt->state_error);
       /* Check lockout once under the guard, before any policy module can
          disclose a lock or try to acquire the same guard again. */
       if (known && !lock && chain)
@@ -3636,8 +3744,12 @@ bl_public_login (bl_options *opt)
           if (bl_policy_run_chain (&policy, BL_PH_AUTH, &ctx) < 0)
             {
               bls_close (&state);
-              if (pw) bashos_secure_free_password (pw);
-              return 1;
+              if (versioned)
+                {
+                  if (pw) bashos_secure_free_password (pw);
+                  return 1;
+                }
+              lock = 1;
             }
         }
       int ok = 0;
@@ -3662,7 +3774,10 @@ bl_public_login (bl_options *opt)
       if (!ok && !opt->preauth && state.guard >= 0 &&
           bls_failure (&state, policy.lock_fail_max, policy.lock_window,
                        policy.lock_duration) < 0)
-        lock = -1;
+        {
+          if (!versioned && bl_storage_error (errno)) opt->state_error = errno;
+          else lock = -1;
+        }
       bls_close (&state);
       if (lock < 0 || bl_login_hup_seen) return 1;
       if (ok)
