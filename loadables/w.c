@@ -38,6 +38,7 @@
 #include <arpa/inet.h>
 
 #include "loadables.h"
+#include "gnu-longopt.h"
 #include "env.h"
 #include "shim-prog-name.h"
 
@@ -464,8 +465,10 @@ bw_cmd_width (int show_from, int long_fmt)
   return (int) w;
 }
 
-int
-w_builtin (WORD_LIST *list)
+enum { W_FILE = BOS_OPT_FIRST };
+
+static int
+w_main (bos_getopt *g)
 {
   int no_header = 0, short_fmt = 0, show_from = 1;
   int old_style = 0, ip_addr = 0, show_pids = 0;
@@ -473,85 +476,56 @@ w_builtin (WORD_LIST *list)
   const char *path = BW_PATH;
   const char *selected_user = NULL;
 
-  while (list && list->word->word[0] == '-' && list->word->word[1])
-    {
-      const char *w = list->word->word;
-      if (!strcmp (w, "--"))
-        { list = list->next; break; }
-      if (!strcmp (w, "--help"))
-        {
-          puts ("Usage: w [-h|-H|--no-header] [-s] [-f] [--file FILE] [USER]\n"
-                "List logged-in users with w(1)-shape output.\n\n"
-                "  -h, -H, --no-header  suppress both header lines\n"
-                "  -s, --short          leave out LOGIN@, JCPU and PCPU\n"
-                "  -f, --from           toggle the FROM column (shown by default)\n"
-                "  -o, --old-style      old-style times: a minute or less is blank\n"
-                "  -u, --no-current     accepted for procps compatibility\n"
-                "  -i, --ip-addr        show the recorded IP address in FROM\n"
-                "  -p, --pids           prefix WHAT with SESSION-PID/PROCESS-PID\n"
-                "  --file FILE         read an explicit utmp file\n"
-                "  USER                show only this user (never a filename)\n"
-                "  --help              show this help\n"
-                "  -V, --version       show version information\n\n"
-                "BASHW_PROC_DIR and BASHW_DEV_DIR select process and tty roots.\n"
-                "Defaults: /var/run/utmp, /proc, /dev.");
-          return sh_chkwrite (EXECUTION_SUCCESS);
-        }
-      if (!strcmp (w, "--version") || !strcmp (w, "-V"))
-        {
-          puts ("w from procps-ng 4.0.4");
-          return sh_chkwrite (EXECUTION_SUCCESS);
-        }
-      if (!strcmp (w, "--file"))
-        {
-          list = list->next;
-          if (!list || !list->word->word[0])
-            { builtin_error ("--file requires a path"); return EXECUTION_FAILURE; }
-          explicit_file = 1;
-          path = list->word->word;
-          list = list->next;
-          continue;
-        }
-      if (!strcmp (w, "--no-header"))
-        { no_header = 1; list = list->next; continue; }
-      if (!strcmp (w, "--short"))
-        { short_fmt = 1; list = list->next; continue; }
-      if (!strcmp (w, "--from"))
-        { show_from = !show_from; list = list->next; continue; }
-      if (!strcmp (w, "--old-style"))
-        { old_style = 1; list = list->next; continue; }
-      if (!strcmp (w, "--no-current") || !strcmp (w, "--terminal"))
-        { list = list->next; continue; }
-      if (!strcmp (w, "--ip-addr"))
-        { ip_addr = 1; list = list->next; continue; }
-      if (!strcmp (w, "--pids"))
-        { show_pids = 1; list = list->next; continue; }
-      if (w[1] != '-' && strspn (w + 1, "hHsfouipt") == strlen (w + 1))
-        {
-          /* -s drops LOGIN@, JCPU and PCPU; -f toggles FROM. */
-          for (const char *c = w + 1; *c; c++)
-            if (*c == 's') short_fmt = 1;
-            else if (*c == 'f') show_from = !show_from;
-            else if (*c == 'o') old_style = 1;
-            else if (*c == 'i') ip_addr = 1;
-            else if (*c == 'p') show_pids = 1;
-            else if (*c == 'u' || *c == 't') ;
-            else no_header = 1;
-          list = list->next;
-          continue;
-        }
-      fflush (stdout);
-      if (w[1] == '-')
-        fprintf (stderr, "%s: unrecognized option '%s'\n", bos_shim_prog_name ("w"), w);
-      else
-        fprintf (stderr, "%s: invalid option -- '%c'\n", bos_shim_prog_name ("w"),
-                 w[1 + strspn (w + 1, "hHsfouipt")]);
-      bw_bad_usage ();
-      return EXECUTION_FAILURE;
-    }
+  int c;
 
-  if (list)
-    selected_user = list->word->word;
+  g->no_hint = 1;
+  while ((c = bos_getopt_next (g)) != -1)
+    switch (c)
+      {
+      case 'h':
+      case 'H': no_header = 1; break;
+      /* -s drops LOGIN@, JCPU and PCPU; -f toggles FROM. */
+      case 's': short_fmt = 1; break;
+      case 'f': show_from = !show_from; break;
+      case 'o': old_style = 1; break;
+      case 'i': ip_addr = 1; break;
+      case 'p': show_pids = 1; break;
+      case 'u':
+      case 't': break;
+      case W_FILE:
+        if (!g->optarg[0])
+          { builtin_error ("--file requires a path"); return EXECUTION_FAILURE; }
+        explicit_file = 1;
+        path = g->optarg;
+        break;
+      case BOS_OPT_HELP:
+        puts ("Usage: w [-h|-H|--no-header] [-s] [-f] [--file FILE] [USER]\n"
+              "List logged-in users with w(1)-shape output.\n\n"
+              "  -h, -H, --no-header  suppress both header lines\n"
+              "  -s, --short          leave out LOGIN@, JCPU and PCPU\n"
+              "  -f, --from           toggle the FROM column (shown by default)\n"
+              "  -o, --old-style      old-style times: a minute or less is blank\n"
+              "  -u, --no-current     accepted for procps compatibility\n"
+              "  -i, --ip-addr        show the recorded IP address in FROM\n"
+              "  -p, --pids           prefix WHAT with SESSION-PID/PROCESS-PID\n"
+              "  --file FILE         read an explicit utmp file\n"
+              "  USER                show only this user (never a filename)\n"
+              "  --help              show this help\n"
+              "  -V, --version       show version information\n\n"
+              "BASHW_PROC_DIR and BASHW_DEV_DIR select process and tty roots.\n"
+              "Defaults: /var/run/utmp, /proc, /dev.");
+        return sh_chkwrite (EXECUTION_SUCCESS);
+      case 'V':
+      case BOS_OPT_VERSION:
+        puts ("w from procps-ng 4.0.4");
+        return sh_chkwrite (EXECUTION_SUCCESS);
+      default:
+        bw_bad_usage ();
+        return EXECUTION_FAILURE;
+      }
+
+  if (g->noperands)
+    selected_user = g->operands[0];
 
   int fd = open (path, O_RDONLY | O_CLOEXEC);
   if (fd < 0 && (explicit_file || errno != ENOENT))
@@ -686,6 +660,31 @@ w_builtin (WORD_LIST *list)
 
   free (records);
   return sh_chkwrite (EXECUTION_SUCCESS);
+}
+
+int
+w_builtin (WORD_LIST *list)
+{
+    static const struct bos_longopt longopts[] = {
+        { "no-header", BOS_NO_ARG, 'h' },
+        { "no-current", BOS_NO_ARG, 'u' },
+        { "short", BOS_NO_ARG, 's' },
+        { "terminal", BOS_NO_ARG, 't' },
+        { "from", BOS_NO_ARG, 'f' },
+        { "old-style", BOS_NO_ARG, 'o' },
+        { "ip-addr", BOS_NO_ARG, 'i' },
+        { "pids", BOS_NO_ARG, 'p' },
+        { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+        { "file", BOS_REQ_ARG, W_FILE },
+        { NULL, 0, 0 }
+    };
+    bos_getopt g;
+
+    bos_getopt_init (&g, "w", "hHusfoVipt", longopts, list);
+    int rc = w_main (&g);
+    bos_getopt_free (&g);
+    return rc;
 }
 
 char *w_doc[] = {

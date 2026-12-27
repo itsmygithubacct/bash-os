@@ -54,6 +54,7 @@
 #include <iconv.h>
 
 #include "loadables.h"
+#include "gnu-longopt.h"
 #include "read-all.h"
 #include "utility-signal.h"
 #include "shim-prog-name.h"
@@ -1298,67 +1299,42 @@ iconv_try_help (void)
     fprintf (stderr, "Try `%s --help' or `%s --usage' for more information.\n", name, name);
 }
 
-int
-iconv_builtin (WORD_LIST *list)
+enum { ICONV_USAGE = BOS_OPT_FIRST, ICONV_BUFFER };
+
+static int
+iconv_main (bos_getopt *g)
 {
     const char *from = "", *to = "", *output = NULL;
     int omit = 0, list_only = 0, verbose = 0;
-    const char *files[256];
-    int nfiles = 0, end_options = 0;
+    int opt;
 
-    for (WORD_LIST *p = list; p; p = p->next) {
-        const char *w = p->word->word;
-        if (!end_options && !strcmp (w, "--")) { end_options = 1; continue; }
-        if (!end_options && !strcmp (w, "-V")) { puts ("iconv (bash-os) 0.1.5"); return EXECUTION_SUCCESS; }
-        if (!end_options && w[0] == '-' && w[1] == '-') {
-            const char **slot = NULL;
-            const char *v = NULL;
-            if (!strncmp (w, "--from-code=", 12)) { slot = &from; v = w + 12; }
-            else if (!strncmp (w, "--to-code=", 10)) { slot = &to; v = w + 10; }
-            else if (!strncmp (w, "--output=", 9)) { slot = &output; v = w + 9; }
-            else if (!strcmp (w, "--from-code") || !strcmp (w, "--to-code") || !strcmp (w, "--output")) {
-                if (!p->next) { builtin_error ("option '%s' requires an argument", w); iconv_try_help (); return 64; }
-                slot = w[2] == 'f' ? &from : w[2] == 't' ? &to : &output;
-                p = p->next;
-                v = p->word->word;
+    g->no_hint = 1;
+    while ((opt = bos_getopt_next (g)) != -1)
+        switch (opt) {
+        case 'f': from = g->optarg; break;
+        case 't': to = g->optarg; break;
+        case 'o': output = g->optarg; break;
+        case 'c': omit = 1; break;
+        case 'l': list_only = 1; break;
+        case 'v': verbose = 1; break;
+        case 's': break;        /* glibc still reports errors */
+        case ICONV_BUFFER: {    /* undocumented; only checked here */
+            long size = strtol (g->optarg, NULL, 10);
+            if (size <= 0 || size > INT_MAX) {
+                builtin_error ("invalid buffer size: %s", g->optarg);
+                return 1;
             }
-            else if (!strcmp (w, "--list")) { list_only = 1; continue; }
-            else if (!strcmp (w, "--verbose")) { verbose = 1; continue; }
-            else if (!strcmp (w, "--silent")) continue;   /* glibc still reports errors */
-            else if (!strcmp (w, "--help")) { builtin_help (); return EXECUTION_SUCCESS; }
-            else if (!strcmp (w, "--usage")) { fputs (iconv_usage_text, stdout); return EXECUTION_SUCCESS; }
-            else if (!strcmp (w, "--version")) { puts ("iconv (bash-os) 0.1.5"); return EXECUTION_SUCCESS; }
-            else { bos_shim_unrecognized (w); iconv_try_help (); return 64; }
-            *slot = v;
-            continue;
+            break;
         }
-        if (!end_options && w[0] == '-' && w[1]) {
-            for (int i = 1; w[i]; i++) {
-                char c = w[i];
-                if (c == 'c') omit = 1;
-                else if (c == 's') continue;
-                else if (c == 'l') list_only = 1;
-                else if (c == '?') { builtin_help (); return EXECUTION_SUCCESS; }
-                else if (c == 'f' || c == 't' || c == 'o') {
-                    const char *v = w[i + 1] ? &w[i + 1] : NULL;
-                    if (!v) {
-                        if (!p->next) { builtin_error ("option requires an argument -- '%c'", c); iconv_try_help (); return 64; }
-                        p = p->next;
-                        v = p->word->word;
-                    }
-                    if (c == 'f') from = v; else if (c == 't') to = v; else output = v;
-                    break;
-                } else {
-                    builtin_error ("invalid option -- '%c'", c);
-                    iconv_try_help ();
-                    return 64;
-                }
-            }
-            continue;
+        case ICONV_USAGE: fputs (iconv_usage_text, stdout); return EXECUTION_SUCCESS;
+        case BOS_OPT_HELP: builtin_help (); return EXECUTION_SUCCESS;
+        case 'V':
+        case BOS_OPT_VERSION: puts ("iconv (bash-os) 0.1.5"); return EXECUTION_SUCCESS;
+        default:                /* -? is --help, or it was an error */
+            if (g->word[1] != '-' && g->optopt == '?') { builtin_help (); return EXECUTION_SUCCESS; }
+            iconv_try_help ();
+            return 64;
         }
-        if (nfiles >= (int) (sizeof files / sizeof files[0])) { builtin_error ("too many files"); return 1; }
-        files[nfiles++] = w;
-    }
     if (list_only) { bic_list (); return fflush (stdout) == EOF ? 1 : EXECUTION_SUCCESS; }
 
     bic_state st;
@@ -1408,7 +1384,9 @@ iconv_builtin (WORD_LIST *list)
     st.utf8_locale = codeset && (!strcasecmp (codeset, "UTF-8") || !strcasecmp (codeset, "UTF8"));
 
     int rc = 0;
-    if (!nfiles) { files[nfiles++] = "-"; verbose = 0; }
+    static char *standard_input[] = { "-", NULL };
+    char **files = g->noperands ? g->operands : standard_input;
+    if (!g->noperands) verbose = 0;
     /* Defer writing a named destination until all its inputs are read:
        -o may name any input, even through another link. */
     int named_output = output && strcmp (output, "-");
@@ -1416,19 +1394,19 @@ iconv_builtin (WORD_LIST *list)
     size_t converted_len = 0;
     st.out = named_output ? open_memstream (&converted, &converted_len) : stdout;
     if (!st.out) { builtin_error ("out of memory"); bic_close_cds (&st); return 1; }
-    int write_failed = 0, missing = 0, unread = 0, broken = 0;
+    int write_failed = 0, missing = 0, broken = 0;
     /* glibc writes the ISO-2022-KR header first, even for empty input. */
     if (st.to == CS_ISO2022KR && bic_put (&st, "\033$)C", 4) < 0) write_failed = 1;
 
-    for (int i = 0; i < nfiles; i++) {
+    for (int i = 0; files[i]; i++) {
         if (verbose) fprintf (stderr, "%s:\n", files[i]);
         int fd = strcmp (files[i], "-") ? open (files[i], O_RDONLY | O_CLOEXEC) : STDIN_FILENO;
         if (fd < 0) { builtin_error ("cannot open input file `%s': %s", files[i], strerror (errno)); rc = 1; missing = 1; continue; }
         size_t len;
         unsigned char *data = (unsigned char *) bos_read_all (fd, 0, &len);
-        if (!data) { builtin_error ("unable to read %s: %s", files[i], strerror (errno)); rc = unread = 1; }
+        if (!data) { builtin_error ("error while reading the input: %s", strerror (errno)); rc = 1; }
         if (fd != STDIN_FILENO) close (fd);
-        if (!data) continue;
+        if (!data) break;       /* what came before it is still written */
         int c = write_failed ? 2 : bic_convert (&st, data, len);
         free (data);
         if (c == 3) { rc = broken = 1; st.failed = 0; continue; }   /* glibc: no //IGNORE report then */
@@ -1472,14 +1450,14 @@ iconv_builtin (WORD_LIST *list)
             return 1;
         }
         /* When an input could not be opened, a file that is there keeps its
-           text: nothing is written, whatever the other inputs gave. So does
-           one for which nothing could be read: it may be the input. */
-        if ((unread && !converted_len) || bos_program_is_dead ()) missing = 1;
+           text, whatever the other inputs gave; a new one gets that. */
+        if (bos_program_is_dead ()) missing = 1;
         /* A conversion that broke off has only the beginning: an input that is
            the output as well stays as it is. */
         struct stat to_st, in_st;
-        if (broken && stat (output, &to_st) == 0)
-            for (int i = 0; i < nfiles; i++)
+        int there = stat (output, &to_st) == 0;
+        if (broken && there)
+            for (int i = 0; files[i]; i++)
                 if ((strcmp (files[i], "-") ? stat (files[i], &in_st) : fstat (STDIN_FILENO, &in_st)) == 0
                     && in_st.st_dev == to_st.st_dev && in_st.st_ino == to_st.st_ino) {
                     missing = 1;
@@ -1487,7 +1465,7 @@ iconv_builtin (WORD_LIST *list)
                 }
         int out = open (output, O_WRONLY | O_CREAT | O_CLOEXEC | (missing ? 0 : O_TRUNC), 0666);
         FILE *dest = out < 0 ? NULL : fdopen (out, "wb");
-        if (missing) converted_len = 0;
+        if (missing && (there || bos_program_is_dead ())) converted_len = 0;
         if (!dest) { builtin_error ("cannot open output file: %s", strerror (errno)); rc = 1; }
         else {
             int failed = fwrite (converted, 1, converted_len, dest) != converted_len;
@@ -1501,6 +1479,30 @@ iconv_builtin (WORD_LIST *list)
         rc = 1;
     }
     bic_close_cds (&st);
+    return rc;
+}
+
+int
+iconv_builtin (WORD_LIST *list)
+{
+    static const struct bos_longopt longopts[] = {
+        { "from-code", BOS_REQ_ARG, 'f' },
+        { "to-code", BOS_REQ_ARG, 't' },
+        { "list", BOS_NO_ARG, 'l' },
+        { "output", BOS_REQ_ARG, 'o' },
+        { "silent", BOS_NO_ARG, 's' },
+        { "verbose", BOS_NO_ARG, 'v' },
+        { "buffer-size", BOS_REQ_ARG, ICONV_BUFFER },
+        { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "usage", BOS_NO_ARG, ICONV_USAGE },
+        { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+        { NULL, 0, 0 }
+    };
+    bos_getopt g;
+
+    bos_getopt_init (&g, "iconv", "f:t:o:csl?V", longopts, list);
+    int rc = iconv_main (&g);
+    bos_getopt_free (&g);
     return rc;
 }
 

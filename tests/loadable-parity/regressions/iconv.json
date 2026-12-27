@@ -208,6 +208,20 @@
       "expected_status": 0,
       "stdout": "== onto itself\nrc:1\na: one\\n377\\ntwo\\n\ng: good\\n\no: old\\n\n== hard link\nrc:1\na: one\\n377\\ntwo\\n\ng: good\\n\no: old\\n\n== link\nrc:1\na: one\\n377\\ntwo\\n\ng: good\\n\no: old\\n\n== standard input\nrc:1\na: one\\n377\\ntwo\\n\ng: good\\n\no: old\\n\n== good, bad\nrc:1\na: one\\n377\\ntwo\\n\ng: good\\n\no: old\\n\n== bad, good\nrc:1\na: one\\n377\\ntwo\\n\ng: good\\n\no: old\\n\n== ignore\nrc:1\na: one\\n377\\ntwo\\n\ng: good\\n\no: old\\n\n== cut off\nrc:1\na: ab303\ng: good\\n\no: old\\n\n== not in the charset\nrc:1\na: ab342202254c\ng: good\\n\no: old\\n\n== another file\nrc:1\na: one\\n377\\ntwo\\n\ng: good\\n\no: one\\n\n== left out\nrc:1\na: one\\n\\ntwo\\n\ng: good\\n\no: old\\n\n== good\nrc:0\na: one\\n377\\ntwo\\n\ng: 351\\n\no: old\\n\n",
       "stderr": "empty"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "iconv",
+        "rm",
+        "mkdir",
+        "ln"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'iconv --from=utf8 -t latin1 a'\nt 'iconv a -f utf8'\nt 'iconv --to a'\nt 'iconv --to-code'\nt 'iconv -f'\nt 'iconv --=x'\nt 'iconv -Y'\nt 'iconv --nosuch'\nt 'iconv --list=x'\nt 'iconv --buffer=0 a'\nt 'iconv --buffer=5 a'\nt 'iconv -o out a nosuch; cat out'\nt 'echo old > out; iconv -o out a nosuch; cat out'\nt 'iconv dir a'\nt 'iconv a dir a'\nt 'echo old > out; iconv -o out dir a; cat out'\nt 'iconv -o out a dir; cat out'\nt 'iconv -- -f a'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
