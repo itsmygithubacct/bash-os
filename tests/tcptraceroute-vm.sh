@@ -3,8 +3,7 @@
 set -eu
 [[ -f /etc/hostname && ! -s /etc/hostname &&
    -b /dev/sda && -b /dev/sdb &&
-   /dev/disk/by-id/ata-QEMU_HARDDISK_SCRATCHA -ef /dev/sda &&
-   /dev/disk/by-id/ata-QEMU_HARDDISK_SCRATCHB -ef /dev/sdb &&
+   $(realpath /dev/disk/by-id/ata-QEMU_HARDDISK_SCRATCH[AB] | sort) == $'/dev/sda\n/dev/sdb' &&
    $(cat /sys/block/sda/size) == 1048576 &&
    $(cat /sys/block/sdb/size) == 1048576 ]] || exit 1
 export LC_ALL=C

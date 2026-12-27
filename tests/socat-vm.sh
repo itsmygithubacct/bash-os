@@ -4,8 +4,7 @@
 # are exercised only inside the disposable bash-os test VM.
 set -euo pipefail
 [[ -f /etc/hostname && ! -s /etc/hostname &&
-   /dev/disk/by-id/ata-QEMU_HARDDISK_SCRATCHA -ef /dev/sda &&
-   /dev/disk/by-id/ata-QEMU_HARDDISK_SCRATCHB -ef /dev/sdb &&
+   $(realpath /dev/disk/by-id/ata-QEMU_HARDDISK_SCRATCH[AB] | sort) == $'/dev/sda\n/dev/sdb' &&
    $(< /sys/block/sda/size) == 1048576 && $(< /sys/block/sdb/size) == 1048576 ]] || exit 77
 ulimit -v 4000000 -t 60
 work=$(/usr/bin/mktemp -d)

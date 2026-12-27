@@ -6,8 +6,7 @@ if [[ ! -f /etc/hostname || -s /etc/hostname || $(hostname) != localhost ||
       ! -b /dev/sda || ! -b /dev/sdb ||
       $(cat /sys/block/sda/size) != 1048576 ||
       $(cat /sys/block/sdb/size) != 1048576 ||
-      ! /dev/disk/by-id/ata-QEMU_HARDDISK_SCRATCHA -ef /dev/sda ||
-      ! /dev/disk/by-id/ata-QEMU_HARDDISK_SCRATCHB -ef /dev/sdb ]]; then
+      $(realpath /dev/disk/by-id/ata-QEMU_HARDDISK_SCRATCH[AB] | sort) != $'/dev/sda\n/dev/sdb' ]]; then
     echo "Requires the disposable test VM" >&2
     exit 1
 fi

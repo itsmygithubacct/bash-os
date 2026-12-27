@@ -3,8 +3,7 @@
 # Run with vm sh < tests/htop-vm.sh after vm up copies the built shell.
 set -eu
 if [[ ! -f /etc/hostname || -s /etc/hostname ||
-      ! /dev/disk/by-id/ata-QEMU_HARDDISK_SCRATCHA -ef /dev/sda ||
-      ! /dev/disk/by-id/ata-QEMU_HARDDISK_SCRATCHB -ef /dev/sdb ||
+      $(realpath /dev/disk/by-id/ata-QEMU_HARDDISK_SCRATCH[AB] | sort) != $'/dev/sda\n/dev/sdb' ||
       $(cat /sys/block/sda/size) != 1048576 || $(cat /sys/block/sdb/size) != 1048576 ]]; then
     echo 'Refusing to run outside the test VM' >&2
     exit 1

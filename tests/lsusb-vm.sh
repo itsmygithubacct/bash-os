@@ -5,8 +5,7 @@ set -u
 for disk in sda sdb; do
     [[ -b /dev/$disk && $(< /sys/block/$disk/size) == 1048576 ]] || exit 125
 done
-[[ /dev/disk/by-id/ata-QEMU_HARDDISK_SCRATCHA -ef /dev/sda &&
-   /dev/disk/by-id/ata-QEMU_HARDDISK_SCRATCHB -ef /dev/sdb ]] || exit 125
+[[ $(realpath /dev/disk/by-id/ata-QEMU_HARDDISK_SCRATCH[AB] | sort) == $'/dev/sda\n/dev/sdb' ]] || exit 125
 export LC_ALL=C
 ulimit -v 4000000 -t 60
 work=$(mktemp -d) || exit 1

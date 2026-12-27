@@ -2,8 +2,7 @@
 # VM only. Compare live firmware, physical memory and binary image creation.
 set -eu
 [[ -f /etc/hostname && ! -s /etc/hostname &&
-   /dev/disk/by-id/ata-QEMU_HARDDISK_SCRATCHA -ef /dev/sda &&
-   /dev/disk/by-id/ata-QEMU_HARDDISK_SCRATCHB -ef /dev/sdb &&
+   $(realpath /dev/disk/by-id/ata-QEMU_HARDDISK_SCRATCH[AB] | sort) == $'/dev/sda\n/dev/sdb' &&
    $(cat /sys/block/sda/size) == 1048576 && $(cat /sys/block/sdb/size) == 1048576 ]] ||
     { echo "Requires the disposable test VM" >&2; exit 1; }
 ulimit -v 4000000 -t 60
