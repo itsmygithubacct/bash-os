@@ -110,6 +110,7 @@
 #include <linux/seccomp.h>
 
 #include "loadables.h"
+#include "make-dirs.h"
 #include "child-wait.h"
 
 /* Bash keeps exported shell variables in its own export_env cache.
@@ -583,26 +584,6 @@ bn_cgroup_path (const char *name, const char *file, char *out, size_t out_cap)
 }
 
 static int
-bn_mkdir_p (const char *path)
-{
-    char tmp[512];
-    if (strlen (path) >= sizeof tmp)
-        return -1;
-    strcpy (tmp, path);
-    for (char *p = tmp + 1; *p; p++) {
-        if (*p != '/')
-            continue;
-        *p = '\0';
-        if (mkdir (tmp, 0755) != 0 && errno != EEXIST)
-            return -1;
-        *p = '/';
-    }
-    if (mkdir (tmp, 0755) != 0 && errno != EEXIST)
-        return -1;
-    return 0;
-}
-
-static int
 bn_write_text_file (const char *path, const char *value)
 {
     int fd = open (path, O_WRONLY | O_CLOEXEC);
@@ -641,7 +622,7 @@ bn_cgroup_create_cmd (WORD_LIST *args)
         builtin_error ("cgroup-create: NAME must be relative under %s", BN_CGROUP_ROOT);
         return EX_USAGE;
     }
-    if (bn_mkdir_p (path) != 0) {
+    if (bos_make_dirs (path, 0755) != 0) {
         builtin_error ("mkdir %s: %s", path, strerror (errno));
         return EXECUTION_FAILURE;
     }

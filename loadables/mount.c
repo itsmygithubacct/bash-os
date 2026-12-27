@@ -23,6 +23,7 @@
 #include <unistd.h>
 #include <blkid/blkid.h>
 #include "loadables.h"
+#include "make-dirs.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -491,25 +492,6 @@ mn_loop (const char *file, const struct mn_opts *o)
     return NULL;
 }
 
-static int
-mn_make_dirs (const char *path, unsigned mode)
-{
-    char *copy = savestring (path);
-    int rc = 0;
-    for (char *p = copy + 1; !rc; p++)
-        if (!*p || *p == '/') {
-            char c = *p;
-            *p = '\0';
-            if (mkdir (copy, mode) && errno != EEXIST)
-                rc = -1;
-            else if (!c)
-                break;
-            *p = c;
-        }
-    free (copy);
-    return rc;
-}
-
 /* Run /sbin/mount.TYPE; its status, or -1 when there is none. */
 static int
 mn_helper (const char *source, const char *target, const char *type, const struct mn_opts *o)
@@ -579,7 +561,7 @@ mn_one (const char *given, const char *where, const char *type, const char *opti
             return mn_missing_tag (given, where);
     } else if (given)
         source = mn_no_device (type) ? savestring (given) : mn_real (given);
-    if (o.make_dir && access (where, F_OK) && !mn.fake && mn_make_dirs (where, o.mode)) {
+    if (o.make_dir && access (where, F_OK) && !mn.fake && bos_make_dirs (where, o.mode)) {
         builtin_error ("%s: failed to create mount point: %s", where, strerror (errno));
         return MN_FAILED;
     }

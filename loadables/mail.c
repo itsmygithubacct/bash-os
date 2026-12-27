@@ -74,6 +74,7 @@
 #include <arpa/inet.h>
 
 #include "loadables.h"
+#include "make-dirs.h"
 #include "read-all.h"
 #include "order.h"
 
@@ -210,27 +211,6 @@ bm_read_all_fd (int fd, char **out, size_t *outlen, size_t max)
   return (*out = bos_read_until (fd, max, outlen, bm_ended)) ? 0 : errno == EFBIG ? 1 : -1;
 }
 
-/* mkdir -p with mode; EEXIST is success. */
-static int
-bm_mkdir_p (const char *path, mode_t mode)
-{
-  char tmp[BM_PATH_MAX];
-  size_t n = strlen (path);
-  if (n == 0 || n >= sizeof tmp) return -1;
-  memcpy (tmp, path, n + 1);
-  for (char *p = tmp + 1; *p; p++)
-    {
-      if (*p == '/')
-        {
-          *p = '\0';
-          if (mkdir (tmp, mode) < 0 && errno != EEXIST) return -1;
-          *p = '/';
-        }
-    }
-  if (mkdir (tmp, mode) < 0 && errno != EEXIST) return -1;
-  return 0;
-}
-
 /* Write buf to dir/name, fsync, 0600. -1 on error. */
 static int
 bm_write_member (const char *dir, const char *name,
@@ -298,7 +278,7 @@ bm_enqueue_sub (const char *queue, const char *subdir, const char *sender,
 
   if (snprintf (active, sizeof active, "%s/%s", queue, subdir) >= (int) sizeof active)
     return -1;
-  if (bm_mkdir_p (active, 0700) < 0) return -1;
+  if (bos_make_dirs (active, 0700) < 0) return -1;
 
   /* Stage under a unique .tmp dir. */
   if (snprintf (tmpdir, sizeof tmpdir, "%s/.tmp.%d.%u", active,
@@ -700,13 +680,13 @@ bm_serve_cmd (WORD_LIST *args)
   /* Ensure queue + socket parent dirs exist. */
   char active[BM_PATH_MAX];
   snprintf (active, sizeof active, "%s/active", queue);
-  if (bm_mkdir_p (active, 0700) < 0)
+  if (bos_make_dirs (active, 0700) < 0)
     { builtin_error ("serve: cannot create queue %s: %s", queue, strerror (errno)); return EXECUTION_FAILURE; }
   {
     char sdir[BM_PATH_MAX];
     snprintf (sdir, sizeof sdir, "%s", sockpath);
     char *slash = strrchr (sdir, '/');
-    if (slash) { *slash = '\0'; (void) bm_mkdir_p (sdir, 0750); }
+    if (slash) { *slash = '\0'; (void) bos_make_dirs (sdir, 0750); }
   }
 
   struct sockaddr_un sa;
@@ -2337,8 +2317,8 @@ bm_smtpd_cmd (WORD_LIST *args)
     }
 
   char inc[BM_PATH_MAX];
-  snprintf (inc, sizeof inc, "%s/incoming", queue); bm_mkdir_p (inc, 0700);
-  snprintf (inc, sizeof inc, "%s/rejected", queue); bm_mkdir_p (inc, 0700);
+  snprintf (inc, sizeof inc, "%s/incoming", queue); bos_make_dirs (inc, 0700);
+  snprintf (inc, sizeof inc, "%s/rejected", queue); bos_make_dirs (inc, 0700);
 
   struct sigaction act, oldint, oldterm, oldpipe;
   bm_stop = 0;

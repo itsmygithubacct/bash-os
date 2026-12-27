@@ -7,6 +7,7 @@
 #include <signal.h>
 #include <time.h>
 #include "loadables.h"
+#include "make-dirs.h"
 #include "bos-gnu-help.h"
 #include "run-apart.h"
 #include "dpkg-db.h"
@@ -154,25 +155,6 @@ ua_log_end (void)
         ua_error ("cannot append to '%s': %s", ua_log_path, strerror (errno));
 }
 
-/* Make the folder PATH and those above it. */
-static int
-ua_make_folder (const char *path)
-{
-    char *copy = dp_text ("%s", path);
-    struct stat st;
-
-    if (!stat (path, &st))
-        return 0;
-    for (char *p = copy + 1; *p; p++)
-        if (*p == '/') {
-            *p = '\0';
-            if (mkdir (copy, 0755) && errno != EEXIST)
-                return -1;
-            *p = '/';
-        }
-    return mkdir (copy, 0755) && errno != EEXIST ? -1 : 0;
-}
-
 /* The folder that PATH is in. */
 static char *
 ua_folder_of (const char *path)
@@ -191,7 +173,7 @@ ua_log_begin (void)
     ua_log_file = fopen (ua_log_path, "ae");
     if (!ua_log_file && errno == ENOENT) {
         const char *folder = ua_folder_of (ua_log_path);
-        if (ua_make_folder (folder))
+        if (bos_make_dirs (folder, 0755))
             ua_error ("cannot create log directory '%s': %s", folder, strerror (errno));
         ua_log_file = fopen (ua_log_path, "ae");
     }
@@ -627,7 +609,7 @@ ua_prepare_pair (const char *link, const char *name, const char *file)
     const char *path = ua_generic (link), *alt = ua_alt (name), *to = dp_text ("%s/%s", ua_altdir, name);
     const char *folder = ua_in_root (ua_altdir), *now;
 
-    if (ua_make_folder (folder))
+    if (bos_make_dirs (folder, 0755))
         ua_error ("cannot create alternatives directory '%s': %s", folder, strerror (errno));
     ua_prepare (alt, file, ua_in_root (file));
     int kind = ua_kind (path);
@@ -765,7 +747,7 @@ ua_save (struct ua_group *g)
         *p = c;
     }
     ua_drop_slaves (g);
-    if (ua_make_folder (ua_admindir))
+    if (bos_make_dirs (ua_admindir, 0755))
         ua_error ("cannot create administrative directory '%s': %s", ua_admindir, strerror (errno));
     FILE *out = fopen (new, "we");
     if (!out)

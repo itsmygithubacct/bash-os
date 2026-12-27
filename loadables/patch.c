@@ -73,6 +73,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "make-dirs.h"
 #include "utility-signal.h"
 #include "temp-files.h"
 #include "gnu-longopt.h"
@@ -2218,21 +2219,6 @@ bp_reject_hunk_context (FILE *fp, const bp_hunk *h, long out_offset, int normal)
 }
 
 static int
-bp_mkdirs (const char *path)
-{
-    char *copy = strdup (path);
-    if (!copy) return -1;
-    for (char *p = copy + 1; *p; p++)
-        if (*p == '/') {
-            *p = '\0';
-            if (mkdir (copy, 0777) < 0 && errno != EEXIST) { free (copy); return -1; }
-            *p = '/';
-        }
-    free (copy);
-    return 0;
-}
-
-static int
 bp_write_lines (FILE *fp, const bp_outbuf *o)
 {
     for (size_t i = 0; i < o->n; i++) {
@@ -2245,7 +2231,7 @@ bp_write_lines (FILE *fp, const bp_outbuf *o)
 static int
 bp_write_file (const char *name, const bp_outbuf *o, mode_t mode, int exclusive)
 {
-    if (bp_mkdirs (name) < 0) return -1;
+    if (bos_make_parents (name, 0777) < 0) return -1;
     size_t nlen = strlen (name);
     char *tmp = malloc (nlen + 16);
     if (!tmp) return -1;
@@ -2331,7 +2317,7 @@ static int
 bp_write_link (const char *name, const bp_outbuf *o)
 {
     if (o->n != 1 || !o->lines[0].len || memchr (o->lines[0].text, 0, o->lines[0].len)) { errno = EINVAL; return -1; }
-    if (bp_mkdirs (name) < 0) return -1;
+    if (bos_make_parents (name, 0777) < 0) return -1;
     char *target = bp_dup (o->lines[0].text, o->lines[0].len), *tmp = NULL;
     const char *slash = strrchr (name, '/');
     int rc = -1;
@@ -2408,7 +2394,7 @@ bp_backup (const bp_opts *o, const char *name, int copy)
                                     src.st_dev == target.st_dev && src.st_ino == target.st_ino)) {
             free (bak); errno = EINVAL; return -1;
         }
-        if (bp_mkdirs (bak) < 0) { free (bak); return -1; }
+        if (bos_make_parents (bak, 0777) < 0) { free (bak); return -1; }
     } else {
         bak = bos_backup_name (name, o->backup_kind, suffix);
         if (!bak) return -1;
@@ -2418,7 +2404,7 @@ bp_backup (const bp_opts *o, const char *name, int copy)
     if (!numbered && !copy) unlink (bak);
     if (!bp_exists (name)) {
         /* GNU backs up a file that was not there as an empty one. */
-        if (bp_mkdirs (bak) < 0) { free (bak); return -1; }
+        if (bos_make_parents (bak, 0777) < 0) { free (bak); return -1; }
         int fd = open (bak, O_WRONLY | O_CREAT | (numbered ? O_EXCL : O_TRUNC) | O_CLOEXEC, 0666);
         free (bak);
         return fd < 0 ? -1 : close (fd);
@@ -3004,7 +2990,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
                     rejname = malloc (n);
                     if (rejname) snprintf (rejname, n, "%s.rej", dest);
                     /* A rename may be what creates this directory. */
-                    if (rejname && moving && !o->output && bp_mkdirs (rejname) < 0) {
+                    if (rejname && moving && !o->output && bos_make_parents (rejname, 0777) < 0) {
                         builtin_error ("**** Can't create file %s : %s", bp_qname (o, 0, rejname), strerror (errno));
                         rc = 2;
                         goto out;

@@ -2,6 +2,7 @@
 #ifndef BASHOS_AT_JOB_H
 #define BASHOS_AT_JOB_H
 #include <ctype.h>
+#include "make-dirs.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -27,32 +28,11 @@ bat_spool_root (void)
 }
 
 static int
-bat_mkdir_p (const char *path)
-{
-    char tmp[PATH_MAX];
-    size_t len = strlen (path);
-    if (len == 0 || len >= sizeof tmp)
-        return -1;
-    memcpy (tmp, path, len + 1);
-    for (char *p = tmp + 1; *p; p++) {
-        if (*p == '/') {
-            *p = '\0';
-            if (mkdir (tmp, 0700) < 0 && errno != EEXIST)
-                return -1;
-            *p = '/';
-        }
-    }
-    if (mkdir (tmp, 0700) < 0 && errno != EEXIST)
-        return -1;
-    return 0;
-}
-
-static int
 bat_at_dir (char *buf, size_t buflen)
 {
     if (snprintf (buf, buflen, "%s/atjobs", bat_spool_root ()) >= (int) buflen)
         return -1;
-    return bat_mkdir_p (buf);
+    return bos_make_dirs (buf, 0700);
 }
 
 static void

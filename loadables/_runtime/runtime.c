@@ -23,6 +23,7 @@
 #include "utility-signal.h"
 #include "uuid-text.h"
 #include "hex.h"
+#include "make-dirs.h"
 #include "order.h"
 #include "read-all.h"
 #include "write-all.h"

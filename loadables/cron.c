@@ -36,6 +36,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "make-dirs.h"
 #include "write-all.h"
 #include "child-wait.h"
 #include "cron-table.h"
@@ -385,27 +386,6 @@ bc_open_atjobs_dir (const char *path)
 }
 
 static int
-bc_mkdir_p (const char *path)
-{
-    char tmp[PATH_MAX];
-    size_t len = strlen (path);
-    if (len == 0 || len >= sizeof tmp)
-        return -1;
-    memcpy (tmp, path, len + 1);
-    for (char *p = tmp + 1; *p; p++) {
-        if (*p == '/') {
-            *p = '\0';
-            if (mkdir (tmp, 0700) < 0 && errno != EEXIST)
-                return -1;
-            *p = '/';
-        }
-    }
-    if (mkdir (tmp, 0700) < 0 && errno != EEXIST)
-        return -1;
-    return 0;
-}
-
-static int
 bc_child_status (int st)
 {
     if (WIFEXITED (st))
@@ -555,7 +535,7 @@ static int
 bc_open_job_tmpfile (char *path, size_t pathsz)
 {
     const char *dir = bc_output_dir ();
-    if (bc_mkdir_p (dir) < 0)
+    if (bos_make_dirs (dir, 0700) < 0)
         return -1;
     if (snprintf (path, pathsz, "%s/job.XXXXXX", dir) >= (int) pathsz)
         return -1;
@@ -602,7 +582,7 @@ bc_sweep_output_dir (void)
 static void
 bc_prepare_output_dir (void)
 {
-    if (bc_mkdir_p (bc_output_dir ()) == 0)
+    if (bos_make_dirs (bc_output_dir (), 0700) == 0)
         bc_sweep_output_dir ();
 }
 
@@ -643,7 +623,7 @@ bc_deliver_job_output (const char *user, const char *cmd,
         goto out;
 
     const char *maildir = bc_mail_dir ();
-    if (bc_mkdir_p (maildir) < 0)
+    if (bos_make_dirs (maildir, 0700) < 0)
         goto out;
     char inbox[PATH_MAX];
     if (snprintf (inbox, sizeof inbox, "%s/%s", maildir, recipient) >= (int) sizeof inbox)

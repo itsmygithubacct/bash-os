@@ -25,6 +25,7 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
+#include "make-dirs.h"
 #include "child-wait.h"
 #include "temp-files.h"
 #include "cron-access.h"
@@ -43,27 +44,6 @@ bct_user (void)
 {
     struct passwd *pw = getpwuid (getuid ());
     return pw ? pw->pw_name : NULL;
-}
-
-static int
-bct_mkdir_p (const char *path)
-{
-    char tmp[PATH_MAX];
-    size_t len = strlen (path);
-    if (len == 0 || len >= sizeof tmp)
-        return -1;
-    memcpy (tmp, path, len + 1);
-    for (char *p = tmp + 1; *p; p++) {
-        if (*p == '/') {
-            *p = '\0';
-            if (mkdir (tmp, 0700) < 0 && errno != EEXIST)
-                return -1;
-            *p = '/';
-        }
-    }
-    if (mkdir (tmp, 0700) < 0 && errno != EEXIST)
-        return -1;
-    return 0;
 }
 
 static int
@@ -451,7 +431,7 @@ crontab_builtin (WORD_LIST *list)
             return EXECUTION_FAILURE;
         }
     }
-    if (!dry_run && !helper && bct_mkdir_p (dir) < 0) {
+    if (!dry_run && !helper && bos_make_dirs (dir, 0700) < 0) {
         builtin_error ("create crontab directory: %s", strerror (errno));
         return EXECUTION_FAILURE;
     }

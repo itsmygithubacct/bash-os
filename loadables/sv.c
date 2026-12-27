@@ -87,6 +87,7 @@
 #include <unistd.h>
 
 #include "loadables.h"
+#include "make-dirs.h"
 #include "write-all.h"
 #include "child-wait.h"
 #include "variables.h"
@@ -243,24 +244,6 @@ bsv_on_term (int sig)
 {
   (void) sig;
   bsv_stop = 1;
-}
-
-static int
-bsv_mkdir_p (const char *path, mode_t mode)
-{
-  char tmp[512];
-  size_t n = strlen (path);
-  if (n == 0 || n >= sizeof tmp) return -1;
-  memcpy (tmp, path, n + 1);
-  for (char *p = tmp + 1; *p; p++)
-    if (*p == '/')
-      {
-        *p = '\0';
-        if (mkdir (tmp, mode) < 0 && errno != EEXIST) return -1;
-        *p = '/';
-      }
-  if (mkdir (tmp, mode) < 0 && errno != EEXIST) return -1;
-  return 0;
 }
 
 static int
@@ -1691,7 +1674,7 @@ bsv_log_share (const char *logfile)
   if (!name || bsv_log_lock >= 0) return;
   name++;
   if (bsv_path (dir, sizeof dir, bsv_run_dir, name, NULL) == 0)
-    bsv_mkdir_p (dir, 0755);
+    bos_make_dirs (dir, 0755);
   bsv_log_lock = bsv_open_lock (name, "log-lock");
   /* Another one has it alone for a moment only. */
   for (int i = 0; bsv_log_lock >= 0 && i < 50 &&
@@ -2878,7 +2861,7 @@ bsv_supervise (const char *name)
   if (!bsv_service_exists (name, run_script, sizeof run_script))
     _exit (111);
   bsv_path (svdir, sizeof svdir, bsv_run_dir, name, NULL);
-  bsv_mkdir_p (svdir, 0755);
+  bos_make_dirs (svdir, 0755);
   bsv_path (status, sizeof status, bsv_run_dir, name, "status");
   bsv_path (transition, sizeof transition, bsv_run_dir, name, "transition");
   bsv_path (pidfile, sizeof pidfile, bsv_run_dir, name, "pid");
@@ -3335,7 +3318,7 @@ bsv_up (const char *name)
       access (down, F_OK) == 0)
     { builtin_error ("service is masked: %s", name); return EXECUTION_FAILURE; }
   if (bsv_path (svdir, sizeof svdir, bsv_run_dir, name, NULL) < 0 ||
-      bsv_mkdir_p (svdir, 0755) < 0 || bsv_mkdir_p (bsv_log_dir, 0755) < 0 ||
+      bos_make_dirs (svdir, 0755) < 0 || bos_make_dirs (bsv_log_dir, 0755) < 0 ||
       access (svdir, W_OK | X_OK) < 0 || access (bsv_log_dir, W_OK | X_OK) < 0)
     { builtin_error ("start %s: cannot write runtime directories", name); return EXECUTION_FAILURE; }
   /* The start of a restart has the number of its stop. For any other this is a
@@ -3420,9 +3403,9 @@ bsv_once_shared (const char *name)
                                 &restart_policy) < 0)
     return EXECUTION_FAILURE;
 
-  bsv_mkdir_p (bsv_log_dir, 0755);
+  bos_make_dirs (bsv_log_dir, 0755);
   if (bsv_path (svdir, sizeof svdir, bsv_run_dir, name, NULL) == 0)
-    bsv_mkdir_p (svdir, 0755);
+    bos_make_dirs (svdir, 0755);
   bsv_path (logfile, sizeof logfile, bsv_log_dir, name, NULL);
   bsv_log_policy_for (name, &log_policy);
 
@@ -3535,7 +3518,7 @@ bsv_down (const char *name)
   char p[512];
   if (!bsv_valid_name (name)) { builtin_error ("bad service name"); return EX_USAGE; }
   bsv_path (p, sizeof p, bsv_run_dir, name, NULL);
-  int held = bsv_mkdir_p (p, 0755) < 0 ? -1 : bsv_order_hold (name);
+  int held = bos_make_dirs (p, 0755) < 0 ? -1 : bsv_order_hold (name);
   unsigned long number = held < 0 ? 0 : bsv_order_new (name, bsv_restarting ? 'u' : 'd');
   if (!number ||
       bsv_path (p, sizeof p, bsv_run_dir, name, "down") < 0 ||
@@ -4358,7 +4341,7 @@ bsv_timer_write_tab (const char *name, const char *schedule, int cancel)
       builtin_error ("timer command too long");
       return EXECUTION_FAILURE;
     }
-  if (bsv_mkdir_p (tabs, 0700) < 0)
+  if (bos_make_dirs (tabs, 0700) < 0)
     {
       builtin_error ("timer mkdir: %s", strerror (errno));
       return EXECUTION_FAILURE;
@@ -4488,9 +4471,9 @@ bsv_once_with_listen_fd (const char *name, int listen_fd)
                                 &restart_policy) < 0)
     return EXECUTION_FAILURE;
 
-  bsv_mkdir_p (bsv_log_dir, 0755);
+  bos_make_dirs (bsv_log_dir, 0755);
   if (bsv_path (svdir, sizeof svdir, bsv_run_dir, name, NULL) == 0)
-    bsv_mkdir_p (svdir, 0755);
+    bos_make_dirs (svdir, 0755);
   bsv_path (logfile, sizeof logfile, bsv_log_dir, name, NULL);
   bsv_log_policy_for (name, &log_policy);
 
@@ -4900,8 +4883,8 @@ sv_builtin (WORD_LIST *list)
         bsv_log_generations = bsv_clamp_log_generations (n);
     }
   if (!ours) return svr_main (list);
-  bsv_mkdir_p (bsv_run_dir, 0755);
-  bsv_mkdir_p (bsv_log_dir, 0755);
+  bos_make_dirs (bsv_run_dir, 0755);
+  bos_make_dirs (bsv_log_dir, 0755);
 
   if (strcmp (cmd, "up") == 0)
     { const char *n = word (list->next); if (!n) { builtin_error ("up needs NAME"); return EX_USAGE; } return bsv_up_target (n); }

@@ -84,6 +84,7 @@
 #include <arpa/inet.h>
 
 #include "loadables.h"
+#include "make-dirs.h"
 #include "read-all.h"
 #include "base64.h"
 #include "command-run.h"
@@ -2824,24 +2825,6 @@ bc_output_name (bc_opts *o, const char *path, const bc_response *r)
   return 0;
 }
 
-/* Make the folders in front of the last part of NAME. */
-static int
-bc_make_dirs (const char *name)
-{
-  char *dir = strdup (name);
-  int rc = dir ? 0 : -1;
-  for (char *sl = dir ? strchr (dir + 1, '/') : NULL; sl && rc == 0; sl = strchr (sl + 1, '/'))
-    {
-      *sl = '\0';
-      if (mkdir (dir, 0750) < 0 && errno != EEXIST) rc = -1;
-      *sl = '/';
-    }
-  int err = errno;
-  free (dir);
-  errno = err;
-  return rc;
-}
-
 /* Open the output file. A name from the server never replaces a file unless
    --clobber is given, and with --no-clobber a new name is found. SIZE is for
    the message; it waits in bc_late. */
@@ -2851,7 +2834,7 @@ bc_open_output (bc_opts *o, int append, size_t size)
   int fd = -1;
   int excl = !o->out_made && (o->clobber < 0 || (o->use_basename == 2 && !o->clobber));
   int flags = O_WRONLY | O_CREAT | O_CLOEXEC | (append ? O_APPEND : O_TRUNC);
-  if (o->create_dirs && bc_make_dirs (o->out_name) < 0)
+  if (o->create_dirs && bos_make_parents (o->out_name, 0750) < 0)
     {
       bc_late_error (23, "Failed to create the file %s: %s", o->out_name, strerror (errno));
       return -1;
@@ -3126,7 +3109,7 @@ bc_save_etag (const bc_opts *o, const bc_response *r)
     }
   /* A file that is there keeps its tag when no new one comes. */
   if (!have && stat (o->etag_save, &st) == 0) return 0;
-  if (o->create_dirs && bc_make_dirs (o->etag_save) < 0) return -1;
+  if (o->create_dirs && bos_make_parents (o->etag_save, 0750) < 0) return -1;
   FILE *f = fopen (o->etag_save, have ? "we" : "ae");
   if (!f) return -1;
   if (have) fprintf (f, "%s\n", tag);
@@ -3141,7 +3124,7 @@ static int
 bc_dump_begin (const bc_opts *o)
 {
   if (!o->dump_headers || !strcmp (o->dump_headers, "-") || bc_dumped == bc_part + 1) return 0;
-  if (o->create_dirs) bc_make_dirs (o->dump_headers);
+  if (o->create_dirs) bos_make_parents (o->dump_headers, 0750);
   int fd = open (o->dump_headers, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
   if (fd < 0)
     {
