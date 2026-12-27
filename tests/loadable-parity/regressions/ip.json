@@ -255,6 +255,36 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "table_object_errors",
+      "kind": "contract",
+      "purpose": "Check aliases, rejected filters and command statuses without relying on table contents.",
+      "script": "set +e\nexec 2>&1\nip tcpmetrics bad; echo $?\nip tcp_metrics bad; echo $?\nip ntable show bad; echo $?\nip ntbl show bad; echo $?\nip addrlabel show dev lo; echo $?\nip mptcp bad; echo $?\nip mroute show bad; echo $?\nip mrule bad; echo $?\nip stats bad; echo $?\nip stats show group unknown; echo $?",
+      "stdout": "Command \"bad\" is unknown, try \"ip tcp_metrics help\".\n255\nCommand \"bad\" is unknown, try \"ip tcp_metrics help\".\n255\nError: argument \"bad\" is wrong: unknown\n255\nError: argument \"bad\" is wrong: unknown\n255\n\"ip addrlabel show\" does not take any arguments.\n1\nCommand \"bad\" is unknown, try \"ip mptcp help\".\n255\nError: any valid prefix is expected rather than \"bad\".\n1\nCommand \"bad\" is unknown, try \"ip rule help\".\n255\nCommand \"bad\" is unknown, try \"ip stats help\".\n1\nError: no group named unknown found inside top-level\n22\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "tunnel_object_errors",
+      "kind": "contract",
+      "purpose": "Check command dispatch, family names and error streams for tunnel and transform objects.",
+      "script": "set +e\nexec 2>&1\nip xfrm state bad; echo $?\nip xfrm policy bad; echo $?\nip macsec bad; echo $?\nip l2tp bad; echo $?\nip sr bad; echo $?\nip ioam bad; echo $?\nip -M route show bad; echo $?\nip -B route show bad; echo $?",
+      "stdout": "Command \"bad\" is unknown, try \"ip xfrm state help\".\n255\nCommand \"bad\" is unknown, try \"ip xfrm policy help\".\n255\nCommand \"bad\" is unknown, try \"ip macsec help\".\n255\nCommand \"bad\" is unknown, try \"ip l2tp help\".\n255\nError: argument \"bad\" is wrong: unknown\n255\nError: argument \"bad\" is wrong: Unknown\n255\nError: mpls prefix is expected rather than \"bad\".\n1\nError: bridge prefix is expected rather than \"bad\".\n1\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "stats_and_family_options",
+      "kind": "contract",
+      "purpose": "Check selector nesting, both family option spellings and long global options.",
+      "script": "set +e\nexec 2>&1\nip stats show subgroup bad; echo $?\nip stats show group link subgroup bad; echo $?\nip stats show group xstats suite bad; echo $?\nip -family mpls route show 1048576; echo $?\nip -f bridge route show bad; echo $?\nip --json --pretty --details stats show group unknown; echo $?",
+      "stdout": "Error: subgroup bad requested without selecting a group first\n22\nError: subgroup bad requested inside leaf group link\n22\nError: suite bad requested without selecting a subgroup first\n22\nError: mpls prefix is expected rather than \"1048576\".\n1\nError: bridge prefix is expected rather than \"bad\".\n1\nError: no group named unknown found inside top-level\n22\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

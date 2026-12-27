@@ -567,6 +567,35 @@ ik_is_iptun (const char *kind)
 }
 
 /* What is known of the link of this KIND, or of its place in a SLAVE's group. */
+#include <linux/if_macsec.h>
+#include <endian.h>
+
+static const char *const ic_offloads[] = {"off","phy","mac",NULL};
+static const char *const ic_validate[] = {"disabled","check","strict",NULL};
+static const char *const ic_cipher[] = {"GCM-AES-128","GCM-AES-256","GCM-AES-XPN-128","GCM-AES-XPN-256"};
+static const struct { const char *name, *key; int attr; } ik_macsec_bits[] = {
+    {"protect","protect",IFLA_MACSEC_PROTECT}, {"encrypt","encrypt",IFLA_MACSEC_ENCRYPT},
+    {"send_sci","inc_sci",IFLA_MACSEC_INC_SCI}, {"end_station","es",IFLA_MACSEC_ES},
+    {"scb","scb",IFLA_MACSEC_SCB}, {"replay","replay_protect",IFLA_MACSEC_REPLAY_PROTECT}, {NULL,NULL,0}
+};
+
+static void
+ik_show_macsec (ip_attrs *t)
+{
+    unsigned c = ip_value (t[IFLA_MACSEC_CIPHER_SUITE]) - MACSEC_CIPHER_ID_GCM_AES_128;
+    unsigned v = ip_value (t[IFLA_MACSEC_VALIDATION]), off = ip_value (t[IFLA_MACSEC_OFFLOAD]);
+    ip_put ("sci", "sci %s ", ip_text ("%016llx", (unsigned long long) be64toh (ip_value (t[IFLA_MACSEC_SCI]))));
+    ip_put_on ("protect", "protect", ip_value (t[IFLA_MACSEC_PROTECT]));
+    ip_put ("cipher_suite", "cipher %s ", ic_cipher[c < 4 ? c : 0]);
+    ip_put_u ("icv_len", "icvlen %llu ", ip_value (t[IFLA_MACSEC_ICV_LEN]));
+    ip_put_u ("encoding_sa", "encodingsa %llu ", ip_value (t[IFLA_MACSEC_ENCODING_SA]));
+    ip_put ("validation", "validate %s ", v < 3 ? ic_validate[v] : "?");
+    ip_put ("offload", "offload %s ", off < 3 ? ic_offloads[off] : "?");
+    for (int i = 1; ik_macsec_bits[i].name; i++)
+        ip_put_on (ik_macsec_bits[i].key, ik_macsec_bits[i].name, ip_value (t[ik_macsec_bits[i].attr]));
+    if (t[IFLA_MACSEC_WINDOW]) ip_put_u ("window", "window %llu ", ip_value (t[IFLA_MACSEC_WINDOW]));
+}
+
 static void
 ik_show (const char *kind, const struct rtattr *data, int slave)
 {
@@ -575,7 +604,7 @@ ik_show (const char *kind, const struct rtattr *data, int slave)
     if (!data)
         return;
     int known = slave ? !strcmp (kind, "bridge") || !strcmp (kind, "bond") || !strcmp (kind, "vrf")
-                : !strcmp (kind, "bridge") || !strcmp (kind, "bond") || !strcmp (kind, "vlan") || !strcmp (kind, "macvlan") || !strcmp (kind, "macvtap")
+                : !strcmp (kind, "macsec") || !strcmp (kind, "bridge") || !strcmp (kind, "bond") || !strcmp (kind, "vlan") || !strcmp (kind, "macvlan") || !strcmp (kind, "macvtap")
                   || !strcmp (kind, "ipvlan") || !strcmp (kind, "ipvtap") || !strcmp (kind, "vrf") || !strcmp (kind, "tun") || !strcmp (kind, "vxlan")
                   || ik_is_gre (kind) || ik_is_iptun (kind) || !strcmp (kind, "erspan");
     if (!known)
@@ -590,6 +619,8 @@ ik_show (const char *kind, const struct rtattr *data, int slave)
         ik_show_table (tb);
     else if (!strcmp (kind, "vlan"))
         ik_show_vlan (tb);
+    else if (!strcmp (kind, "macsec"))
+        ik_show_macsec (tb);
     else if (!strncmp (kind, "macv", 4))
         ik_show_macvlan (tb);
     else if (!strncmp (kind, "ipv", 3))
@@ -606,6 +637,8 @@ ik_show (const char *kind, const struct rtattr *data, int slave)
 /* ---- settings of a new or changed link ---- */
 
 static const struct { const char *kind, *words; } ik_help_texts[] = {
+    { "macsec", "macsec [ address MAC port PORT | sci SCI ] [ cipher NAME ] [ icvlen N ] [ encrypt on | off ]\n"
+                "\t[ validate strict | check | disabled ] [ protect on | off ] [ replay on | off ] [ window N ]" },
     { "vlan", "vlan id VLANID\n\t[ protocol { 802.1Q | 802.1ad } ]\n\t[ reorder_hdr { on | off } ] [ gvrp { on | off } ]\n"
               "\t[ mvrp { on | off } ] [ loose_binding { on | off } ]\n\t[ bridge_binding { on | off } ]\n"
               "\t[ ingress-qos-map FROM:TO ... ] [ egress-qos-map FROM:TO ... ]" },
@@ -1257,6 +1290,67 @@ ik_read_tunnel (const char *kind, struct ip_request *r)
     }
 }
 
+static void
+ik_read_macsec (struct ip_request *r)
+{
+    uint8_t sci[8] = {0};
+    int address = 0, port = 0, replay = 0, window = 0;
+    while (ip.w) {
+        const char *w = ip_need (), *v;
+        unsigned long long n;
+        int i = 0;
+        while (ik_macsec_bits[i].name && !ip_same (w, ik_macsec_bits[i].name)) i++;
+        if (ik_macsec_bits[i].name) {
+            int enable = ip_off_on (w, 255);
+            ip_add_u8 (r, ik_macsec_bits[i].attr, enable);
+            if (ip_same (w, "replay")) replay = enable;
+        } else if (ip_same (w, "address") && !port) {
+            v = ip_need ();
+            if (ip_read_mac (v, sci, 6) != 6) ip_bad (v, "expected address");
+            address = 1;
+        } else if (ip_same (w, "port")) {
+            v = ip_need ();
+            if (ip_number (v, 65535, &n) || !n) ip_bad (v, "expected port != 0");
+            port = n;
+            sci[6] = n >> 8;
+            sci[7] = n;
+        } else if (ip_same (w, "sci")) {
+            v = ip_need ();
+            errno = 0;
+            char *end;
+            uint64_t id = htobe64 (strtoull (v, &end, 16));
+            if (!*v || errno || *end) ip_bad (v, "expected sci");
+            ip_add (r, IFLA_MACSEC_SCI, &id, 8);
+        } else if (ip_same (w, "cipher")) {
+            v = ip_need ();
+            for (i = 0; i < 4 && strcasecmp (v, ic_cipher[i]); i++) {}
+            if (ip_same (v, "default")) i = 0;
+            if (i == 4) ip_bad (v, "expected: default, gcm-aes-128, gcm-aes-256, gcm-aes-xpn-128 or gcm-aes-xpn-256");
+            uint64_t id = MACSEC_CIPHER_ID_GCM_AES_128 + i;
+            ip_add (r, IFLA_MACSEC_CIPHER_SUITE, &id, 8);
+        } else if (ip_same (w, "icvlen") || ip_same (w, "encodingsa")) {
+            int icv = *w == 'i';
+            v = ip_need ();
+            if (ip_number (v, icv ? 16 : 3, &n) || (icv && n < 8))
+                ip_bad (v, icv ? "expected icvlen { 8..16 }" : "expected an { 0..3 }");
+            ip_add_u8 (r, icv ? IFLA_MACSEC_ICV_LEN : IFLA_MACSEC_ENCODING_SA, n);
+        } else if (ip_same (w, "validate") || ip_same (w, "offload")) {
+            const char *const *names = *w == 'v' ? ic_validate : ic_offloads;
+            v = ip_need ();
+            for (i = 0; names[i] && !ip_same (names[i], v); i++) {}
+            if (!names[i]) ip_bad (v, "invalid mode");
+            ip_add_u8 (r, *w == 'v' ? IFLA_MACSEC_VALIDATION : IFLA_MACSEC_OFFLOAD, i);
+        } else if (ip_same (w, "window")) {
+            ip_add_u32 (r, IFLA_MACSEC_WINDOW, ip_u32 ("invalid window", 0));
+            window = 1;
+        } else ik_unknown ("macsec", w);
+    }
+    if (replay && !window) ip_fail (1, "replay protection enabled, but no window set. did you mean 'replay on window VALUE'?");
+    if (address && !port) ip_fail (1, "expected port");
+    if (address) ip_add (r, IFLA_MACSEC_SCI, sci, 8);
+    else if (port) ip_add_u16 (r, IFLA_MACSEC_PORT, htons (port));
+}
+
 /* Read the words after "type KIND" into R. Returns 0 when this kind has no
    settings here; the words are then still there. */
 static int
@@ -1267,6 +1361,8 @@ ik_read (const char *kind, struct ip_request *r)
         ik_read_fields (kind, f, r);
     else if (!strcmp (kind, "vlan"))
         ik_read_vlan (r);
+    else if (!strcmp (kind, "macsec"))
+        ik_read_macsec (r);
     else if (!strcmp (kind, "macvlan") || !strcmp (kind, "macvtap"))
         ik_read_macvlan (kind, r);
     else if (!strcmp (kind, "ipvlan") || !strcmp (kind, "ipvtap"))

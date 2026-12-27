@@ -23,13 +23,23 @@
 #include "ip-tunnel.h"
 #include "ip-more.h"
 #include "ip-dump.h"
+#include "ip-tables.h"
+#include "ip-stats.h"
+#include "ip-xfrm.h"
+#include "ip-macsec.h"
+#include "ip-l2tp.h"
+#include "ip-genl.h"
+#include "ip-events.h"
 
 static const char ip_usage[] =
     "Usage: ip [ OPTIONS ] OBJECT { COMMAND | help }\n"
     "       ip [ -force ] -batch FILE\n"
-    "OBJECT := address | link | maddress | monitor | neighbour | netconf | netns | nexthop |\n"
-    "       route | rule | token | tunnel | tuntap | vrf\n"
-    "OPTIONS := -4 | -6 | -0 | -f[amily] { inet | inet6 | link }  only this family\n"
+    "OBJECT := address | addrlabel | fou | help | ila | ioam | l2tp | link | macsec | maddress |\n"
+    "       monitor | mptcp | mroute | mrule | neighbor | neighbour | netconf | netns | nexthop |\n"
+    "       ntable | ntbl | route | rule | sr | stats | tap | tcpmetrics | token | tunnel | tuntap | vrf | xfrm\n"
+    "OPTIONS := -4 | -6 | -0 | -M | -B | -f[amily] { inet | inet6 | link | mpls | bridge }\n"
+    "       -echo            print kernel replies for changes\n"
+    "       -rc[vbuf] BYTES  netlink receive buffer size\n"
     "       -s[tatistics]    counters; twice for more of them\n"
     "       -d[etails]       everything that is known\n"
     "       -h[uman], -iec   counters with units, of 1000 or of 1024\n"
@@ -47,13 +57,6 @@ static const char ip_usage[] =
     "       -force           go on after an error in it\n"
     "       -V[ersion]\n";
 
-/* Objects that Debian's ip has and this one does not. */
-static int
-ip_unsupported (void)
-{
-    ip_fail (1, "ip %s: this object is not supported here.", ip.object);
-}
-
 static int
 ip_help_object (void)
 {
@@ -61,17 +64,17 @@ ip_help_object (void)
 }
 
 static const struct ip_object { const char *name; int (*run) (void); const char *usage; } ip_objects[] = {
-    { "address", il_address, il_address_usage }, { "addrlabel", ip_unsupported, 0 }, { "maddress", im_maddr, im_maddr_usage },
+    { "address", il_address, il_address_usage }, { "addrlabel", it_label, it_label_usage }, { "maddress", im_maddr, im_maddr_usage },
     { "route", ir_route, ir_usage }, { "rule", im_rules, im_rule_usage }, { "neighbor", im_neigh, im_neigh_usage },
-    { "neighbour", im_neigh, im_neigh_usage }, { "ntable", ip_unsupported, 0 }, { "ntbl", ip_unsupported, 0 },
-    { "link", il_link, il_link_usage }, { "l2tp", ip_unsupported, 0 }, { "fou", ip_unsupported, 0 }, { "ila", ip_unsupported, 0 },
-    { "macsec", ip_unsupported, 0 }, { "tunnel", iw_run, iw_usage }, { "tunl", iw_run, iw_usage },
+    { "neighbour", im_neigh, im_neigh_usage }, { "ntable", it_nt, it_nt_usage }, { "ntbl", it_nt, it_nt_usage },
+    { "link", il_link, il_link_usage }, { "l2tp", i2_l2tp, i2_usage }, { "fou", ig_fou, ig_fou_usage }, { "ila", ig_ila, ig_ila_usage },
+    { "macsec", ic_macsec, ic_usage }, { "tunnel", iw_run, iw_usage }, { "tunl", iw_run, iw_usage },
     { "tuntap", im_tuntap, im_tuntap_usage }, { "tap", im_tuntap, im_tuntap_usage }, { "token", io_token, io_usage },
-    { "tcpmetrics", ip_unsupported, 0 }, { "tcp_metrics", ip_unsupported, 0 }, { "monitor", im_monitor, im_monitor_usage },
-    { "xfrm", ip_unsupported, 0 }, { "mroute", ip_unsupported, 0 }, { "mrule", ip_unsupported, 0 },
+    { "tcpmetrics", it_tcp, it_tcp_usage }, { "tcp_metrics", it_tcp, it_tcp_usage }, { "monitor", im_monitor, im_monitor_usage },
+    { "xfrm", iz_xfrm, iz_usage }, { "mroute", is_mroute, is_mroute_usage }, { "mrule", is_mrule, im_rule_usage },
     { "netns", in_netns, in_usage }, { "netconf", im_netconf, im_netconf_usage }, { "vrf", im_vrf, im_vrf_usage },
-    { "sr", ip_unsupported, 0 }, { "nexthop", ih_nexthop, ih_usage }, { "mptcp", ip_unsupported, 0 }, { "ioam", ip_unsupported, 0 },
-    { "help", ip_help_object, ip_usage }, { "stats", ip_unsupported, 0 }, { NULL, 0, NULL } };
+    { "sr", ig_sr, ig_sr_usage }, { "nexthop", ih_nexthop, ih_usage }, { "mptcp", it_mp, it_mp_usage }, { "ioam", ig_ioam, ig_ioam_usage },
+    { "help", ip_help_object, ip_usage }, { "stats", is_stats, is_usage }, { NULL, 0, NULL } };
 
 static WORD_LIST *ip_all_words;
 
@@ -188,6 +191,7 @@ ip_run (WORD_LIST *list, int apart)
                 unsigned long long v;
                 if (ip_number (word, INT_MAX, &v) < 0)
                     ip_fail (255, "Invalid rcvbuf size '%s'", word);
+                ip.rcvbuf = (int) v;
             }
         } else if (ip_is (o, "-human") || ip_is (o, "-human-readable"))
             ip.human = 1;
@@ -206,7 +210,7 @@ ip_run (WORD_LIST *list, int apart)
         else if (ip_is (o, "-tshort"))
             ip.stamp = 2;
         else if (ip_is (o, "-Version")) {
-            puts ("ip utility, iproute2-6.15.0, bash-os");
+            puts ("ip utility, iproute2-6.15.0, libbpf 1.5.0");
             return 0;
         } else if (ip_is (o, "-force"))
             ip.force = 1;
@@ -256,11 +260,15 @@ ip_run (WORD_LIST *list, int apart)
     /* These read the input, and ^C has to end that. */
     if (n && ip.w->next) {
         const char *word = ip.w->next->word->word;
+        if ((ip_is (ip_word (), "xfrm") || ip_is (ip_word (), "mptcp") || ip_is (ip_word (), "ioam")) && ip_is (word, "monitor"))
+            own = 1;
         if (ip_is (ip_word (), "route"))
             own |= (strlen (word) > 2 && ip_is (word, "restore")) || (strlen (word) > 4 && ip_is (word, "showdump"));
         else if (ip_is (ip_word (), "rule"))
             own |= ip_is (word, "restore");
     }
+    if (n == 2 && ip_same (ip_word (), "sr") && ip.w->next && ip_is (ip.w->next->word->word, "hmac"))
+        own = 1;
     if (own && !apart) {
         ip_all_words = list;
         return bos_run_apart (list, ip_apart_main);
@@ -292,9 +300,7 @@ ip_builtin (WORD_LIST *list)
 char *ip_doc[] = {
     "Show and change links, addresses, routes, rules and neighbours.",
     "",
-    "Works over rtnetlink with the words, the output and the statuses of the ip",
-    "of Debian. Objects: address, link, maddress, monitor, neighbour, netconf,",
-    "netns, nexthop, route, rule, token, tunnel, tuntap and vrf.",
+    "Uses rtnetlink, generic netlink and XFRM sockets in the selected network namespace.",
     "Unique prefixes are accepted for implemented objects, verbs, and selectors.",
     "`ip help' lists the options and `ip OBJECT help' the commands of an object.",
     "",

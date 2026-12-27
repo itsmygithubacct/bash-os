@@ -353,12 +353,13 @@ ir_show (const struct rtmsg *m, ip_attrs *tb, const struct ir_filter *f)
             ip_line ();
             ip_only ("\tnexthop ");
             ix_show (in[RTA_ENCAP_TYPE], in[RTA_ENCAP]);
+            if (in[RTA_NEWDST]) ip_put ("to", "as to %s ", ip_host (family, in[RTA_NEWDST]));
             ir_show_gateway (family, in, f);
             if (in[RTA_FLOW])
                 ir_show_realms ((unsigned) ip_value (in[RTA_FLOW]));
             ip_only ("dev ");
             ip_put_in (IP_CYAN, "dev", "%s ", ip_device ((unsigned) h->rtnh_ifindex));
-            ip_put_u ("weight", "weight %llu ", h->rtnh_hops + 1u);
+            if (family != AF_MPLS) ip_put_u ("weight", "weight %llu ", h->rtnh_hops + 1u);
             ir_show_flags (h->rtnh_flags, 0);
             ip_close ();
         }
@@ -386,6 +387,27 @@ ir_dump (struct ip_answer *routes, const struct ir_filter *f, const char *what)
         return -1;
     }
     return 0;
+}
+
+/* An MPLS destination has 20 significant bits in a four-byte shim. */
+static struct ip_prefix
+ir_destination (const char *word, int family)
+{
+    if (family != AF_MPLS || ip_same (word, "default"))
+        return ip_need_prefix (word, family);
+    struct ip_prefix p = { .family = family, .bits = 20 };
+    char *label = ip_copy (word), *slash = strchr (label, '/');
+    unsigned long long n;
+    if (slash) {
+        *slash++ = 0;
+        if (ip_number (slash, 20, &n)) ip_not_prefix (word, family, "prefix");
+        p.bits = n;
+        p.given = 1;
+    }
+    if (ip_number (label, 0xfffff, &n)) ip_not_prefix (word, family, "prefix");
+    uint32_t shim = htonl ((uint32_t) n << 12 | 0x100);
+    memcpy (p.b, &shim, sizeof shim);
+    return p;
 }
 
 /* What the words after show or flush ask for. */
@@ -471,7 +493,7 @@ ir_read_filter (struct ir_filter *f)
             if (root || match || ip_same (word, "exact"))
                 word = ip_need ();
             both = !root && !match;
-            p = ip_need_prefix (word, f->family);
+            p = ir_destination (word, f->family);
             if (from)
                 f->from = p, f->have_from = 1;
             else {
@@ -634,16 +656,16 @@ ir_get (void)
                 word = ip_need ();
             else if (ip_same (word, "help"))
                 ip_die (-2);
-            struct ip_prefix p = ip_need_prefix (word, m->rtm_family);
+            struct ip_prefix p = ir_destination (word, m->rtm_family);
             if (!p.family)
                 p.family = m->rtm_family ? m->rtm_family : AF_INET;
-            else if (p.bits != ip_bits (p.family))
+            else if (p.family != AF_MPLS && p.bits != ip_bits (p.family))
                 fprintf (stderr, "Warning: /%d as prefix is invalid, only /%d (or none) is supported.\n", p.bits, ip_bits (p.family));
             if (!m->rtm_family)
                 m->rtm_family = (uint8_t) p.family;
             if (p.bits)
-                ip_add (&r, RTA_DST, p.b, (size_t) ip_bits (p.family) / 8);
-            m->rtm_dst_len = (uint8_t) ip_bits (p.family);
+                ip_add (&r, RTA_DST, p.b, p.family == AF_MPLS ? 4 : (size_t) ip_bits (p.family) / 8);
+            m->rtm_dst_len = p.family == AF_MPLS ? p.bits : (uint8_t) ip_bits (p.family);
             have_to = 1;
         }
     }
@@ -653,7 +675,7 @@ ir_get (void)
         ip_add_u32 (&r, RTA_OIF, device);
     if (!m->rtm_family)
         m->rtm_family = AF_INET;
-    if (m->rtm_family != AF_INET6)
+    if (m->rtm_family == AF_INET)
         m->rtm_flags |= RTM_F_LOOKUP_TABLE;
     if (ip_ask (&r, &answer, 0) < 0)
         return 2;
@@ -872,6 +894,12 @@ ir_change (int type, int flags)
                         if (!hops[n_hops].encap)
                             ip_request_of (hops[n_hops].encap = ip_alloc (sizeof (struct ip_request)), 0, 0, 0);
                         ix_read (hops[n_hops].encap, RTA_ENCAP, RTA_ENCAP_TYPE);
+                    } else if (ip_same (word, "as") && m->rtm_family == AF_MPLS) {
+                        if (!hops[n_hops].encap)
+                            ip_request_of (hops[n_hops].encap = ip_alloc (sizeof (struct ip_request)), 0, 0, 0);
+                        word = ip_need ();
+                        if (ip_same (word, "to")) word = ip_need ();
+                        ip_add_labels (hops[n_hops].encap, RTA_NEWDST, word);
                     } else if (ip_same (word, "as"))
                         ip_need (), ip_fail (1, "ip route: %s is not supported here.", word);
                     else
@@ -920,7 +948,11 @@ ir_change (int type, int flags)
             ip_add_u8 (&r, RTA_TTL_PROPAGATE, *value == 'e');
         } else if (ip_same (word, "encap"))
             ix_read (&r, RTA_ENCAP, RTA_ENCAP_TYPE);
-        else if (ip_same (word, "as"))
+        else if (ip_same (word, "as") && m->rtm_family == AF_MPLS) {
+            word = ip_need ();
+            if (ip_same (word, "to")) word = ip_need ();
+            ip_add_labels (&r, RTA_NEWDST, word);
+        } else if (ip_same (word, "as"))
             ip_fail (1, "ip route: %s is not supported here.", word);
         else {
             if (ip_same (word, "to"))
@@ -933,13 +965,13 @@ ir_change (int type, int flags)
                 ip_die (-2);
             if (have_to)
                 ip_twice ("to", word);
-            to = ip_need_prefix (word, m->rtm_family);
+            to = ir_destination (word, m->rtm_family);
             if (!m->rtm_family)
                 m->rtm_family = (uint8_t) to.family;
             m->rtm_dst_len = (uint8_t) to.bits;
             have_to = 1;
             if (to.family && to.bits)
-                ip_add (&r, RTA_DST, to.b, (size_t) ip_bits (to.family) / 8);
+                ip_add (&r, RTA_DST, to.b, to.family == AF_MPLS ? 4 : (size_t) ip_bits (to.family) / 8);
         }
     }
     if (!have_to)
@@ -992,8 +1024,9 @@ ir_change (int type, int flags)
     }
     if (!m->rtm_family)
         m->rtm_family = AF_INET;
+    if (m->rtm_family == AF_MPLS && m->rtm_type == RTN_UNSPEC) m->rtm_type = RTN_UNICAST;
     if (!have_scope) {
-        if (m->rtm_family == AF_INET6 && type != RTM_DELROUTE)
+        if (m->rtm_family == AF_MPLS || (m->rtm_family == AF_INET6 && type != RTM_DELROUTE))
             m->rtm_scope = RT_SCOPE_UNIVERSE;
         else if (m->rtm_type == RTN_LOCAL || m->rtm_type == RTN_NAT)
             m->rtm_scope = RT_SCOPE_HOST;
@@ -1023,7 +1056,7 @@ static const char ir_usage[] =
     "ROUTE := [ TYPE ] PREFIX [ tos TOS ] [ table TABLE_ID ] [ vrf NAME ] [ proto RTPROTO ]\n"
     "       [ scope SCOPE ] [ metric METRIC ] [ ttl-propagate { enabled | disabled } ]\n"
     "       { NH | nhid ID } OPTIONS [ nexthop NH ] ...\n"
-    "NH := [ encap ENCAP ] [ via [ inet | inet6 ] ADDRESS ] [ dev DEV ] [ weight NUMBER ] [ onlink ]\n"
+    "NH := [ as [ to ] LABEL[/LABEL...] ] [ encap ENCAP ] [ via [ inet | inet6 ] ADDRESS ] [ dev DEV ] [ weight NUMBER ] [ onlink ]\n"
     "ENCAP := mpls LABEL[/LABEL]... [ ttl TTL ]\n"
     "       | { ip | ip6 } [ id ID ] [ dst ADDRESS ] [ src ADDRESS ] [ { ttl | hoplimit } NUMBER ]\n"
     "         [ { tos | tc } NUMBER ] [ key ] [ csum ] [ seq ]\n"

@@ -58,6 +58,7 @@ struct ip_state {
     int family, stats, details, oneline, brief, json, pretty, human, iec, numeric, resolve, color, stamp, echo, force, all;
     int loops;                          /* -l: how often flush repeats */
     int fd;                             /* the netlink socket, or -1 */
+    int protocol, rcvbuf;
     uint32_t seq;
     WORD_LIST *w;                       /* the next word */
     const char *last;                   /* the word before it */
@@ -72,7 +73,7 @@ struct ip_state {
     int hard;                           /* the command ended with an error that ends a batch too */
 };
 
-static struct ip_state ip;
+static struct ip_state ip = { .fd = -1 };
 
 /* End the command. 255 ends a batch as well; IP_SOFT is also 255 for the
    caller, but a batch with -force goes on after it. */
@@ -330,7 +331,7 @@ ip_json_next (const char *key)
         putchar (',');
     if (ip.depth) {
         ip.filled[ip.depth - 1] = 1;
-        if (ip.open[ip.depth - 1] == '{')
+        if (ip.open[ip.depth - 1] == '{' || (key && *key))
             ip_json_line ();
     }
     if (key && *key) {
@@ -592,9 +593,9 @@ static struct rtattr *
 ip_add (struct ip_request *r, int type, const void *data, size_t n)
 {
     size_t at = NLMSG_ALIGN (r->h.nlmsg_len);
-    if (at + RTA_SPACE (n) > sizeof *r)
+    if (n > sizeof *r || at + RTA_SPACE (n) > sizeof *r)
         ip_fail (1, "The request is too long.");
-    struct rtattr *a = (struct rtattr *) ((char *) &r->h + at);
+    struct rtattr *a = (struct rtattr *) ((char *) r + at);
     a->rta_type = (uint16_t) type;
     a->rta_len = (uint16_t) RTA_LENGTH (n);
     if (n)
@@ -636,17 +637,21 @@ ip_nest (struct ip_request *r, int type)
 static void
 ip_nest_end (struct ip_request *r, struct rtattr *a)
 {
-    a->rta_len = (uint16_t) ((char *) &r->h + r->h.nlmsg_len - (char *) a);
+    a->rta_len = (uint16_t) ((char *) r + r->h.nlmsg_len - (char *) a);
 }
 
 static void
-ip_socket (void)
+ip_socket_protocol (int protocol)
 {
     struct sockaddr_nl to = { .nl_family = AF_NETLINK };
-    int on = 1, room = 1 << 20;
-    if (ip.fd >= 0)
-        return;
-    ip.fd = socket (AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+    int on = 1, room = ip.rcvbuf ? ip.rcvbuf : 1 << 20;
+    if (ip.fd >= 0) {
+        if (ip.protocol == protocol)
+            return;
+        close (ip.fd);
+    }
+    ip.protocol = protocol;
+    ip.fd = socket (AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, protocol);
     if (ip.fd < 0)
         ip_fail (1, "Cannot open netlink socket: %s", strerror (errno));
     setsockopt (ip.fd, SOL_SOCKET, SO_RCVBUF, &room, sizeof room);
@@ -683,13 +688,13 @@ ip_verdict (const struct nlmsghdr *h, int error, int head, int quiet)
 /* Send R and take the answers. Returns 0, or -1 with errno; then the message
    is out unless QUIET. */
 static int
-ip_ask (struct ip_request *r, struct ip_answer *answer, int quiet)
+ip_ask_protocol (int protocol, struct ip_request *r, struct ip_answer *answer, int quiet)
 {
     static _Alignas (struct nlmsghdr) char buf[256 * 1024];
     struct sockaddr_nl to = { .nl_family = AF_NETLINK };
-    int dump = (r->h.nlmsg_flags & NLM_F_DUMP) == NLM_F_DUMP && r->h.nlmsg_type % 4 == 2;
+    int dump = (r->h.nlmsg_flags & NLM_F_DUMP) == NLM_F_DUMP && (protocol != NETLINK_ROUTE || r->h.nlmsg_type % 4 == 2);
 
-    ip_socket ();
+    ip_socket_protocol (protocol);
     if (!dump && (!answer || r->h.nlmsg_flags & NLM_F_ACK))
         r->h.nlmsg_flags |= NLM_F_ACK;
 again:
@@ -751,6 +756,12 @@ again:
                 return 0;
         }
     }
+}
+
+static int
+ip_ask (struct ip_request *r, struct ip_answer *answer, int quiet)
+{
+    return ip_ask_protocol (NETLINK_ROUTE, r, answer, quiet);
 }
 
 /* Attributes of the message H behind its head of N bytes. NULL for a message
@@ -964,7 +975,7 @@ ip_not_prefix (const char *word, int family, const char *what)
 {
     ip.hard = 1;
     ip_fail (1, "Error: %s %s is expected rather than \"%s\".",
-             family == AF_INET || family == AF_INET6 || family == AF_MPLS ? ip_family_name (family) : "any valid", what, word);
+             family == AF_INET || family == AF_INET6 || family == AF_MPLS || family == AF_BRIDGE || family == RTNL_FAMILY_IPMR || family == RTNL_FAMILY_IP6MR ? ip_family_name (family) : "any valid", what, word);
 }
 
 static struct ip_prefix

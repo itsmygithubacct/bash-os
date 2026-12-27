@@ -118,7 +118,7 @@ static void
 ip_reset (void)
 {
     ip_free_until (NULL);
-    if (ip.fd > 0)
+    if (ip.fd >= 0)
         close (ip.fd);
     memset (&ip, 0, sizeof ip);
     memset (ip_names, 0, sizeof ip_names);

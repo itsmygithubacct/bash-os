@@ -84,7 +84,7 @@ il_count (unsigned long long v)
 struct il_row { const char *title; const char *names[7]; unsigned long long v[7]; };
 
 static void
-il_show_stats (ip_attrs *tb, int fresh)
+il_show_stats (ip_attrs *tb, int fresh, int carrier)
 {
     /* FRESH: the output is at the start of a line already. */
     struct rtnl_link_stats64 s;
@@ -135,7 +135,7 @@ il_show_stats (ip_attrs *tb, int fresh)
             ip_put_u ("fifo_errors", NULL, s.tx_fifo_errors);
             ip_put_u ("window_errors", NULL, s.tx_window_errors);
             ip_put_u ("heartbeat_errors", NULL, s.tx_heartbeat_errors);
-            ip_put_u ("carrier_changes", NULL, changes);
+            if (carrier) ip_put_u ("carrier_changes", NULL, changes);
         }
         ip_close ();
         ip_close ();
@@ -148,7 +148,7 @@ il_show_stats (ip_attrs *tb, int fresh)
           { 0, s.rx_length_errors, s.rx_crc_errors, s.rx_frame_errors, s.rx_fifo_errors, s.rx_over_errors, s.rx_nohandler } },
         { "TX:", { "bytes", "packets", "errors", "dropped", "carrier", "collsns", s.tx_compressed ? "compressed" : "" },
           { s.tx_bytes, s.tx_packets, s.tx_errors, s.tx_dropped, s.tx_carrier_errors, s.collisions, s.tx_compressed } },
-        { "TX errors:", { "", "aborted", "fifo", "window", "heartbt", "transns", NULL },
+        { "TX errors:", { "", "aborted", "fifo", "window", "heartbt", carrier ? "transns" : "", NULL },
           { 0, s.tx_aborted_errors, s.tx_fifo_errors, s.tx_window_errors, s.tx_heartbeat_errors, changes, 0 } } };
     int width[7] = { 10, 7, 6, 7, 7, 7, 10 };
     for (int i = 0; i < 4; i += ip.stats > 1 ? 1 : 2)
@@ -168,7 +168,7 @@ il_show_stats (ip_attrs *tb, int fresh)
         for (int j = 0; j < 7; j++)
             if (i % 2 && !j)
                 printf ("%*s ", width[0], "");
-            else if (j < 6 || rows[i].v[j])
+            else if ((j < 6 || rows[i].v[j]) && (carrier || i != 3 || j != 5))
                 printf ("%*s ", width[j], il_count (rows[i].v[j]));
     }
 }
@@ -394,6 +394,11 @@ il_show_link (const struct ifinfomsg *i, ip_attrs *tb, const struct ip_filter *f
                 ip_only (" brd ");
             ip_put_in (IP_YELLOW, k ? "broadcast" : "address", "%s", text);
         }
+        if (tb[IFLA_PERM_ADDRESS] && (!tb[IFLA_ADDRESS] || ip_size (tb[IFLA_PERM_ADDRESS]) != ip_size (tb[IFLA_ADDRESS]) ||
+            memcmp (RTA_DATA (tb[IFLA_PERM_ADDRESS]), RTA_DATA (tb[IFLA_ADDRESS]), ip_size (tb[IFLA_ADDRESS])))) {
+            ip_only (" permaddr ");
+            ip_put_in (IP_YELLOW, "permaddr", "%s", il_hardware (i->ifi_type, tb[IFLA_PERM_ADDRESS]));
+        }
         if (tb[IFLA_LINK_NETNSID]) {
             int id = (int) ip_value (tb[IFLA_LINK_NETNSID]);
             const char *name = ip.json || id < 0 ? NULL : ip_netns_name (id);
@@ -416,7 +421,7 @@ il_show_link (const struct ifinfomsg *i, ip_attrs *tb, const struct ip_filter *f
         ip_put ("ifalias", "    alias %s", ip_string (tb[IFLA_IFALIAS]));
     }
     if (ip.stats && link_only)
-        il_show_stats (tb, 0);
+        il_show_stats (tb, 0, 1);
     if (tb[IFLA_XDP] && !ip.json)
         il_show_xdp (tb[IFLA_XDP], 1);
     il_show_altnames (tb[IFLA_PROP_LIST]);
@@ -635,7 +640,7 @@ il_show_all (struct ip_filter *f)
             if (ip.brief)
                 ip_only ("\n");
             else if (ip.stats && !only_addresses) {
-                il_show_stats (tb, 1);
+                il_show_stats (tb, 1, 1);
                 ip_only ("\n");
             }
         }

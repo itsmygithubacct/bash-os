@@ -770,7 +770,7 @@ im_list_rules (int flush)
     struct fib_rule_hdr *h = ip_request_of (&r, RTM_GETRULE, NLM_F_DUMP, sizeof *h);
     h->family = (uint8_t) u.family;
     if (ip_ask (&r, &rules, 0) < 0)
-        return 1;
+        ip_fail (255, "Dump terminated");
     if (!flush)
         ip_begin ();
     int failed = 0;
@@ -1047,21 +1047,21 @@ im_netconf (void)
             if (!(index = ip_index (name)))
                 ip_fail (1, "Device \"%s\" does not exist.", name);
         }
-    ip_begin ();
-    for (int six = 0; six < 2; six++) {
+    static const int families[] = {AF_INET, AF_INET6, AF_MPLS};
+    int multiple = index && !ip.family;
+    if (!index || multiple) ip_begin ();
+    for (int k = 0; k < (multiple ? 3 : 1); k++) {
         struct ip_request r;
         struct ip_answer answer;
-        if (ip.family && ip.family != (six ? AF_INET6 : AF_INET))
-            continue;
         struct netconfmsg *m = ip_request_of (&r, RTM_GETNETCONF, index ? 0 : NLM_F_DUMP, sizeof *m);
-        m->ncm_family = six ? AF_INET6 : AF_INET;
+        m->ncm_family = multiple ? families[k] : ip.family;
         if (index)
             ip_add_u32 (&r, NETCONFA_IFINDEX, index);
-        if (ip_ask (&r, &answer, index != 0) < 0) {
-            if (index)
-                continue;
-            return 1;
+        if (ip_ask (&r, &answer, multiple) < 0) {
+            if (multiple) continue;
+            return index ? 2 : 1;
         }
+        if (index && !multiple) ip_begin ();
         for (struct ip_message *a = answer.first; a; a = a->next)
             if (a->h.nlmsg_type == RTM_NEWNETCONF)
                 im_show_netconf (&a->h, index);
@@ -1071,6 +1071,61 @@ im_netconf (void)
 }
 
 /* ---- tuntap ---- */
+
+/* TUN descriptors expose the interface name in their fdinfo entry. */
+static void
+im_tun_processes (const char *name)
+{
+    ip_line ();
+    ip_only ("\tAttached to processes:");
+    ip_open ("processes", '[');
+    DIR *proc = opendir ("/proc");
+    for (struct dirent *p; proc && (p = readdir (proc));) {
+        if (!isdigit ((unsigned char) *p->d_name))
+            continue;
+        char path[320], line[128];
+        snprintf (path, sizeof path, "/proc/%s/fdinfo", p->d_name);
+        DIR *info = opendir (path);
+        for (struct dirent *e; info && (e = readdir (info));) {
+            if (!isdigit ((unsigned char) *e->d_name))
+                continue;
+            int fd = openat (dirfd (info), e->d_name, O_RDONLY | O_CLOEXEC);
+            if (fd < 0)
+                continue;
+            FILE *f = fdopen (fd, "r");
+            if (!f) {
+                close (fd);
+                continue;
+            }
+            int match = 0;
+            while (fgets (line, sizeof line, f)) {
+                if (strncmp (line, "iff:\t", 5))
+                    continue;
+                line[strcspn (line, "\n")] = 0;
+                match = !strcmp (name, line + 5);
+                break;
+            }
+            fclose (f);
+            if (!match)
+                continue;
+            snprintf (path, sizeof path, "/proc/%s/comm", p->d_name);
+            f = fopen (path, "re");
+            if (f) {
+                if (fgets (line, sizeof line, f)) {
+                    line[strcspn (line, "\n")] = 0;
+                    ip_put ("name", "%s", line);
+                    ip_put_u ("pid", "(%llu)", strtoul (p->d_name, NULL, 10));
+                }
+                fclose (f);
+            }
+        }
+        if (info)
+            closedir (info);
+    }
+    if (proc)
+        closedir (proc);
+    ip_close ();
+}
 
 static int
 im_list_tuntap (void)
@@ -1100,13 +1155,15 @@ im_list_tuntap (void)
             ip_put ("", " %s", "vnet_hdr");
         if (ip_value (tun[IFLA_TUN_PERSIST]))
             ip_put ("", " %s", "persist");
-        if (tap)
+        if (ip_value (tun[IFLA_TUN_PI]))
             ip_put ("", " %s", "filter");
         ip_close ();
         if (tun[IFLA_TUN_OWNER])
             ip_put_u ("user", " user %llu", ip_value (tun[IFLA_TUN_OWNER]));
         if (tun[IFLA_TUN_GROUP])
             ip_put_u ("group", " group %llu", ip_value (tun[IFLA_TUN_GROUP]));
+        if (ip.details)
+            im_tun_processes (ip_string (tb[IFLA_IFNAME]));
         ip_only ("\n");
         ip_close ();
     }
