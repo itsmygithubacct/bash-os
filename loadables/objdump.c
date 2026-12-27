@@ -409,7 +409,10 @@ symbol (Object *b, size_t table, size_t n)
         if (valid (b,vs) && n < vs->size/2) {
             unsigned v = num (b,vs->offset+2*n,2);
             struct version *ver = b->versions ? &b->versions[v & 32767] : NULL;
-            y.version = ver && ver->name && (v & 32767) > 1 ? ver->name : "Base";
+            /* Index zero leaves the version field blank.  Index one
+               denotes the global, unversioned namespace (Base). */
+            if (v & 32767)
+                y.version = ver && ver->name && (v & 32767) > 1 ? ver->name : "Base";
             y.hidden = (v >> 15) || (ver && ver->needed);
         }
     }
@@ -460,7 +463,7 @@ symbols (Object *b, int dyn)
         char kind = dyn ? 'D' : y.type == STT_SECTION || y.type == STT_FILE ? 'd' : ' ';
         printf ("%0*llx %c%c  %c%c%c %s\t%0*llx ",2*b->w,y.value,bind,y.bind == STB_WEAK ? 'w':' ',
                 y.type == STT_GNU_IFUNC ? 'i':' ',kind,type,y.section,2*b->w,y.size);
-        if (b->vers && !dyn) printf ("%13s","");
+        if (b->vers && !y.version) printf ("%13s","");
         if (y.version) {
             if (y.hidden) printf ("(%s)%-*s ",y.version,(int)(strlen (y.version) < 10 ? 10-strlen (y.version) : 0),"");
             else printf (" %-11s ",y.version);

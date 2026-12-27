@@ -11,6 +11,7 @@
 #include "run-apart.h"
 #include "stdout-block.h"
 #include "elf-read.h"
+#include "readelf-names.h"
 
 static cf_parser cpp_parser;
 static struct cf_options cpp_options = CF_DEFAULT;
@@ -302,30 +303,11 @@ static void name_field(const char *s,int width,int pad)
 }
 static const char *cpu(unsigned id)
 {
-    switch (id) {
-    case 0:return "None";
-    case 2:return "Sparc";
-    case 3:return "Intel 80386";
-    case 4:return "MC68000";
-    case 8:return "MIPS R3000";
-    case 20:return "PowerPC";
-    case 21:return "PowerPC64";
-    case 22:return "IBM S/390";
-    case 40:return "ARM";
-    case 42:return "Renesas / SuperH SH";
-    case 43:return "Sparc v9";
-    case 50:return "Intel IA-64";
-    case 62:return "Advanced Micro Devices X86-64";
-    case 183:return "AArch64";
-    case 243:return "RISC-V";
-    case 247:return "Linux BPF";
-    case 258:return "LoongArch";
-    default: {
-        static char buf[40];
-        snprintf(buf,sizeof buf,"<unknown>: 0x%x",id);
-        return buf;
-    }
-    }
+    if (id<sizeof re_machines/sizeof *re_machines && re_machines[id]) return re_machines[id];
+    if (id==0x9026) return "Alpha";
+    static char buf[40];
+    snprintf(buf,sizeof buf,"<unknown>: 0x%x",id);
+    return buf;
 }
 
 static void machine_flags(unsigned flags)
@@ -373,7 +355,6 @@ static void machine_flags(unsigned flags)
 
 static void header(void)
 {
-    static const char *abi[]={"System V","HP-UX","NetBSD","GNU",NULL,NULL,"Solaris","AIX","IRIX","FreeBSD","Tru64","Novell - Modesto","OpenBSD","OpenVMS","HP - Non-Stop Kernel","AROS","FenixOS","CloudABI"};
     const unsigned char *d=elf.data;
     unsigned os=d[7];
     printf("ELF Header:\n  Magic:   ");
@@ -385,7 +366,7 @@ static void header(void)
     if (d[5]>2) FIELD("Data","<unknown: %x>",d[5]);
     else FIELD("Data","%s",d[5]==2?"2's complement, big endian":d[5]==1?"2's complement, little endian":"none");
     FIELD("Version","%d%s",d[6],d[6]==1?" (current)":d[6]?" <unknown>":"");
-    if (os<sizeof abi/sizeof *abi && abi[os]) FIELD("OS/ABI","UNIX - %s",abi[os]);
+    if (os<sizeof re_abis/sizeof *re_abis && re_abis[os]) FIELD("OS/ABI","%s",re_abis[os]);
     else FIELD("OS/ABI","<unknown: %x>",os);
     FIELD("ABI Version","%d",d[8]);
     FIELD("Type","%s",kind);
@@ -416,24 +397,106 @@ static const char *stype(unsigned t)
 {
     static const char *names[]={"NULL","PROGBITS","SYMTAB","STRTAB","RELA","HASH","DYNAMIC","NOTE","NOBITS","REL","SHLIB","DYNSYM",NULL,NULL,"INIT_ARRAY","FINI_ARRAY","PREINIT_ARRAY","GROUP","SYMTAB SECTION INDICES","RELR"};
     if (t<20 && names[t]) return names[t];
-    switch (t) {
-    case 0x6ffffff6:return "GNU_HASH";
-    case 0x6ffffffd:return "VERDEF";
-    case 0x6ffffffe:return "VERNEED";
-    case 0x6fffffff:return "VERSYM";
-    case 0x70000001:return elf.machine==40?"ARM_EXIDX":"X86_64_UNWIND";
-    case 0x70000003:return "ARM_ATTRIBUTES";
-    default: {
-        static char buf[40];
-        snprintf(buf,sizeof buf,"%08x: <unknown>",t);
-        return buf;
+    const char *name=elf.data[EI_OSABI]==6?re_section_type(RE_SOLARIS,t):NULL;
+    if (!name) name=re_section_type(elf.machine,t);
+    if (name) return name;
+    if ((elf.machine==20 || elf.machine==21) && t>=0x70000000 && t<0x80000000)
+        return t==0x7fffffff?"ORDERED":"(null)";
+    name=re_section_type(RE_GENERIC,t);
+    if (name) return name;
+    static char buf[40];
+    if (t>=0x80000000) snprintf(buf,sizeof buf,"LOUSER+%#x",t-0x80000000);
+    else if (t>=0x70000000) snprintf(buf,sizeof buf,"LOPROC+%#x",t-0x70000000);
+    else if (t>=0x60000000) snprintf(buf,sizeof buf,"LOOS+%#x",t-0x60000000);
+    else snprintf(buf,sizeof buf,"%08x: <unknown>",t);
+    return buf;
+}
+
+static int gnu_extensions(void)
+{
+    return elf.data[EI_OSABI]==3 || elf.data[EI_OSABI]==9;
+}
+
+static int gnu_mbind(void)
+{
+    return !elf.data[EI_OSABI] || gnu_extensions();
+}
+
+static int large_sections(void)
+{
+    return elf.machine==62 || elf.machine==180 || elf.machine==181;
+}
+
+/* Compact output walks the bits in order. The first generic OS or
+   processor marker consumes the rest of that field. The detailed report
+   instead identifies all the known bits before showing residual masks. */
+static void section_flags(U mask,char flags[65],int detail)
+{
+    static const char *const common[]={
+        "WRITE","ALLOC","EXEC",NULL,"MERGE","STRINGS","INFO LINK",
+        "LINK ORDER","OS NONCONF","GROUP","TLS","COMPRESSED"
+    };
+    const U os=0x0ff00000,proc=0xf0000000;
+    const char *sep="";
+    char *out=flags;
+    for (unsigned bit=0;bit<64 && mask;bit++) {
+        U value=1ULL<<bit;
+        if (!(mask&value)) continue;
+        const char *name=NULL;
+        char code=0;
+        if (bit<12) {
+            code="WAXxMSILOGTC"[bit];
+            name=common[bit];
+        } else if (bit==21 && gnu_extensions()) {
+            name="GNU_RETAIN"; code='R';
+        } else if (bit==24 && gnu_mbind()) {
+            name="GNU_MBIND"; code='D';
+        } else if (bit==28) {
+            if (large_sections()) code='l';
+            if (elf.machine==20) { code='v'; name="VLE"; }
+            if (elf.machine==40) name="ENTRYSECT";
+            if (elf.machine==50) name="SHORT";
+        } else if (bit==29) {
+            if (elf.machine==40) { code='y'; name="ARM_PURECODE"; }
+            if (elf.machine==50) name="NORECOV";
+        } else if (bit==30) {
+            switch (elf.machine) {
+            case 2:case 3:case 6:case 11:case 18:case 43:case 62:case 180:case 181:
+                name="ORDERED"; break;
+            }
+        } else if (bit==31) {
+            name="EXCLUDE"; code='E';
+        }
+        if (detail) {
+            if (!name) continue;
+            printf("%s%s",sep,name);
+            sep=", ";
+        } else if (code) *out++=code;
+        else if (value&os) { *out++='o'; mask&=~os; }
+        else if (value&proc) { *out++='p'; break; }
+        else *out++='x';
+        mask&=~value;
     }
+    *out=0;
+    if (detail) {
+        if (mask&os) { printf("%sOS (%0*llx)",sep,2*w,mask&os); sep=", "; }
+        if (mask&proc) { printf("%sPROC (%0*llx)",sep,2*w,mask&proc); sep=", "; }
+        mask&=~(os|proc);
+        if (mask) printf("%sUNKNOWN (%0*llx)",sep,2*w,mask);
     }
+}
+
+static void compression_header(Sec *s)
+{
+    if (!fits(s->offset,3*w)) return;
+    U format=num(s->offset,4);
+    if (format==1 || format==2) printf("       %s",format==1?"ZLIB":"ZSTD");
+    else printf("       [<unknown>: 0x%llx]",format);
+    printf(", %0*llx, %llu\n",2*w,num(s->offset+w,w),num(s->offset+2*w,w));
 }
 
 static void sections(void)
 {
-    int retain=elf.data[7]==3 || elf.data[7]==9;
     int detail=opt['t'], split=w==8&&!opt['W'];
     if (!elf.count) { puts("\nThere are no sections in this file."); return; }
     if (!opt['h']) printf("There are %zu section headers, starting at offset 0x%llx:\n",elf.count,sh);
@@ -448,45 +511,56 @@ static void sections(void)
     else printf("  [Nr] Name              Type            %-*s Off    Size   ES Flg Lk Inf Al\n",2*w,w==8?"Address":"Addr");
     for (size_t i=0;i<elf.count;i++) {
         Sec *s=section(i);
+        Sec *link=section(s->link),*target=section(s->info);
+        int rel=s->type==SHT_REL || s->type==SHT_RELA;
+        int sym=s->type==SHT_SYMTAB || s->type==SHT_DYNSYM;
+        int str=sym || s->type==SHT_DYNAMIC || s->type==0x6ffffffe || s->type==0x6ffffffd;
+        if (str && (!link || link->type!=SHT_STRTAB))
+            fprintf(stderr,"readelf: Warning: [%2zu]: Link field (%u) should index a string section.\n",i,s->link);
+        if ((rel || s->type==5 || s->type==0x6ffffff6 || s->type==0x6fffffff || s->type==SHT_GROUP) &&
+            (!link || (link->type!=SHT_SYMTAB && link->type!=SHT_DYNSYM)))
+            fprintf(stderr,"readelf: Warning: [%2zu]: Link field (%u) should index a symtab section.\n",i,s->link);
+        if (rel) {
+            if ((!s->info && elf.type!=ET_EXEC && elf.type!=ET_DYN) ||
+                (s->info && (!target || (target->type>19 && target->type<0x60000000))))
+                fprintf(stderr,"readelf: Warning: [%2zu]: Info field (%u) should index a relocatable section.\n",i,s->info);
+        } else if ((s->flags&64) && !s->info)
+            fprintf(stderr,"readelf: Warning: [%2zu]: Expected link to another section in info field",i);
+        else if (s->info && !sym && !(s->flags&64) && s->type>19 && s->type<0x60000000)
+            fprintf(stderr,"readelf: Warning: [%2zu]: Unexpected value (%u) in info field.\n",i,s->info);
         U align=num(sh+i*shstep+16+4*w,w);
-        static const char *bits[]={"WRITE","ALLOC","EXEC",NULL,"MERGE","STRINGS","INFO LINK","LINK ORDER","OS NONCONFORMING","GROUP","TLS","COMPRESSED"};
-        char flags[32]={0};
-        int n=0;
-        for (int b=0;b<12;b++) if ((s->flags>>b)&1) flags[n++]="WAXxMSILOGTC"[b];
-        if (s->flags&0x200000) flags[n++]='R',retain=1;
-        if (s->flags&0x80000000) flags[n++]='E';
-        if (s->flags&0x10000000) flags[n++]=elf.machine==62?'l':'p';
+        char flags[65];
+        if (!detail) section_flags(s->flags,flags,0);
+        const char *label=num(38+3*w,2)?s->name:"<no-strings>";
         printf("  [%2zu] ",i);
-        if (detail) printf("%s\n      ",s->name);
-        else name_field(s->name,17,1);
+        if (detail) printf("%s\n      ",label);
+        else name_field(label,17,1);
         if (split) {
-            printf(" %-16s %016llx  %0*llx",(stype(s->type)),(U)s->addr,detail?16:8,(U)s->offset);
+            printf(" %-16.15s %016llx  %0*llx",stype(s->type),(U)s->addr,detail?16:8,(U)s->offset);
             if (detail) printf("  %u",s->link);
             printf("\n       %016llx %s%016llx",(U)s->size,detail?"":" ",(U)s->entry);
             if (detail) printf("  %-16u  %llu\n",s->info,align);
-            else printf(" %3s     %3u   %3u     %llu\n",flags,s->link,s->info,align);
+            else printf(" %3s      %2u   %3u     %llu\n",flags,s->link,s->info,align);
         } else {
-            printf(" %-15s %0*llx %06llx %06llx %02llx",stype(s->type),2*w,(U)s->addr,(U)s->offset,(U)s->size,(U)s->entry);
+            printf(" %-15.*s %0*llx %06llx %06llx %02llx",opt['W']?64:15,stype(s->type),2*w,(U)s->addr,(U)s->offset,(U)s->size,(U)s->entry);
             if (!detail) printf(" %3s",flags);
             else putchar(' ');
             printf(" %2u %3u %2llu\n",s->link,s->info,align);
         }
         if (detail) {
             printf("       [%0*llx]: ",2*w,(U)s->flags);
-            const char *sep="";
-            for (int b=0;b<12;b++) if ((s->flags>>b)&1) {
-                printf("%s%s",sep,bits[b]?bits[b]:"UNKNOWN");
-                sep=", ";
-            }
-            if (s->flags&0x80000000) printf("%sEXCLUDE",sep);
+            section_flags(s->flags,flags,1);
             putchar('\n');
+            if (s->flags&2048) compression_header(s);
         }
     }
     if (!detail)
         printf("Key to Flags:\n  W (write), A (alloc), X (execute), M (merge), S (strings), I (info),\n"
                "  L (link order), O (extra OS processing required), G (group), T (TLS),\n"
                "  C (compressed), x (unknown), o (OS specific), E (exclude),\n"
-               "  %sD (mbind), %sp (processor specific)\n",retain?"R (retain), ":"",elf.machine==62?"l (large), ":"");
+               "  %s%s%sp (processor specific)\n",gnu_extensions()?"R (retain), ":"",
+               gnu_mbind()?"D (mbind), ":"",large_sections()?"l (large), ":
+               elf.machine==20?"v (VLE), ":elf.machine==40?"y (purecode), ":"");
 }
 
 struct segment { U type,flags,off,va,pa,filesz,memsz,align; };
@@ -501,14 +575,17 @@ static const char *ptype(U t)
 {
     static const char *types[]={"NULL","LOAD","DYNAMIC","INTERP","NOTE","SHLIB","PHDR","TLS"};
     if (t<8) return types[t];
-    switch(t) {
-    case 0x6474e550:return "GNU_EH_FRAME";
-    case 0x6474e551:return "GNU_STACK";
-    case 0x6474e552:return "GNU_RELRO";
-    case 0x6474e553:return "GNU_PROPERTY";
-    case 0x70000001:return "EXIDX";
-    default:return "<unknown>";
-    }
+    const char *name=elf.data[EI_OSABI]==6?re_segment_type(RE_SOLARIS,t):NULL;
+    if (!name) name=re_segment_type(elf.machine,t);
+    if (!name) name=re_segment_type(RE_GENERIC,t);
+    if (name) return name;
+    static char buf[40];
+    if (gnu_extensions() && t>=0x6474e555 && t<0x6474f555)
+        snprintf(buf,sizeof buf,"GNU_MBIND+%#llx",t-0x6474e555);
+    else if (t>=0x70000000 && t<0x80000000) snprintf(buf,sizeof buf,"LOPROC+%#llx",t-0x70000000);
+    else if (t>=0x60000000 && t<0x70000000) snprintf(buf,sizeof buf,"LOOS+%#llx",t-0x60000000);
+    else snprintf(buf,sizeof buf,"<unknown>: %llx",t);
+    return buf;
 }
 
 static int contains(U start,U length,U addr,U size)
@@ -519,7 +596,10 @@ static int contains(U start,U length,U addr,U size)
 static int belongs(struct segment p,Sec *s)
 {
     int tls=(s->flags&SHF_TLS)!=0;
-    if (!(s->flags&SHF_ALLOC) || p.type==PT_PHDR || (p.type==PT_TLS && !tls)) return 0;
+    if (p.type==PT_PHDR || (p.type==PT_TLS && !tls)) return 0;
+    if (!(s->flags&SHF_ALLOC))
+        return p.type!=PT_LOAD && p.type!=PT_TLS && p.type!=PT_DYNAMIC && p.type!=0x6474e552 && p.type!=0x6474e550 && p.type!=0x6474e551
+                && (s->type==SHT_NOBITS || contains(p.off,p.filesz,s->offset,s->size));
     if (tls && p.type!=PT_TLS && ((p.type!=PT_LOAD && p.type!=0x6474e552) || s->type==SHT_NOBITS)) return 0;
     return contains(p.va,p.memsz,s->addr,s->size)
         && (s->type==SHT_NOBITS || contains(p.off,p.filesz,s->offset,s->size));
@@ -538,12 +618,18 @@ static void programs(void)
     for (U i=0;i<phnum;i++) {
         struct segment p=segment_at(i);
         int width=split?16:w==8?6:5;
-        printf("  %-14s 0x%0*llx 0x%0*llx 0x%0*llx",ptype(p.type),split?16:6,p.off,2*w,p.va,2*w,p.pa);
+        printf("  %-14.14s 0x%0*llx 0x%0*llx 0x%0*llx",ptype(p.type),split?16:6,p.off,2*w,p.va,2*w,p.pa);
         printf("%s0x%0*llx 0x%0*llx %s%c%c%c%s0x%llx\n",split?"\n                 ":" ",
                width,p.filesz,width,p.memsz,split?" ":"",p.flags&4?'R':' ',p.flags&2?'W':' ',
                p.flags&1?'E':' ',split?"    ":" ",p.align);
-        if (p.type==PT_INTERP && fits(p.off,p.filesz) && memchr(elf.data+p.off,0,p.filesz))
-            printf("      [Requesting program interpreter: %s]\n",elf.data+p.off);
+        if (p.type==PT_INTERP && fits(p.off,p.filesz) && memchr(elf.data+p.off,0,p.filesz)) {
+            printf("      [Requesting program interpreter: ");
+            for (const unsigned char *q=elf.data+p.off;*q;q++) {
+                if (*q<32) printf("^%c",*q+64);
+                else putchar(*q);
+            }
+            puts("]");
+        }
     }
     if (!elf.count) return;
     puts("\n Section to Segment mapping:\n  Segment Sections...");
@@ -564,21 +650,19 @@ static const char *tagname(U t)
         "FINI_ARRAY","INIT_ARRAYSZ","FINI_ARRAYSZ","RUNPATH","FLAGS","ENCODING","PREINIT_ARRAY",
         "PREINIT_ARRAYSZ","SYMTAB_SHNDX","RELRSZ","RELR","RELRENT"};
     if (t<sizeof names/sizeof *names) return names[t];
-    switch (t) {
-    case 0x70000000:return "DT_X86_64_PLT";
-    case 0x70000001:return "DT_X86_64_PLTSZ";
-    case 0x70000003:return "DT_X86_64_PLTENT";
-    case 0x6ffffef5:return "GNU_HASH";
-    case 0x6ffffff0:return "VERSYM";
-    case 0x6ffffff9:return "RELACOUNT";
-    case 0x6ffffffa:return "RELCOUNT";
-    case 0x6ffffffb:return "FLAGS_1";
-    case 0x6ffffffc:return "VERDEF";
-    case 0x6ffffffd:return "VERDEFNUM";
-    case 0x6ffffffe:return "VERNEED";
-    case 0x6fffffff:return "VERNEEDNUM";
-    default:return "unknown";
+    const char *name=NULL;
+    if (t<=UINT32_MAX) {
+        if (elf.data[EI_OSABI]==6) name=re_dynamic_tag(RE_SOLARIS,t);
+        if (!name) name=re_dynamic_tag(elf.machine,t);
+        if (!name) name=re_dynamic_tag(RE_GENERIC,t);
     }
+    if (name) return name;
+    static char buf[64];
+    if (t>=0x70000000 && t<=0x7fffffff) snprintf(buf,sizeof buf,"Processor Specific: %llx",t);
+    else if (t>=0x6000000d && (t<=0x6ffff000 || (elf.machine==15 && t<0x70000000)))
+        snprintf(buf,sizeof buf,"Operating System specific: %llx",t);
+    else snprintf(buf,sizeof buf,"<unknown>: %llx",t);
+    return buf;
 }
 static Sec *dyn;
 static U dynamic_value(U tag)
@@ -602,19 +686,20 @@ static void dynamic_table(void)
     for (U i=0;i<count;i++) {
         U p=dyn->offset+i*2*w,t=num(p,w),v=num(p+w,w);
         const char *name=tagname(t);
-        printf(" 0x%0*llx (%s)%*s",2*w,t,name,35-2*w-(int)strlen(name),"");
+        int pad=35-2*w-(int)strlen(name);
+        printf(" 0x%0*llx (%s)%*s",2*w,t,name,pad>0?pad:1,"");
         switch (t) {
         case 1:case 14:case 15:case 29:
             printf("%s: [%s]",t==1?"Shared library":t==14?"Library soname":t==15?"Library rpath":"Library runpath",er_string(&elf,dyn->link,v));
             break;
-        case 2:case 8:case 9:case 10:case 11:case 18:case 19:case 27:case 28:case 33:case 35:case 37:
+        case 2:case 8:case 9:case 10:case 11:case 18:case 19:case 27:case 28:case 33:case 35:case 37:case 0x6ffffdf6:case 0x6ffffdf7:case 0x6ffffdf9:case 0x6ffffdfa:case 0x6ffffdfb:
             printf("%llu (bytes)",v); break;
         case 20:printf("%s",tagname(v)); break;
         case 30:case 0x6ffffffb: {
             static const char *flags[]={"ORIGIN","SYMBOLIC","TEXTREL","BIND_NOW","STATIC_TLS"};
             static const char *flags1[]={"NOW","GLOBAL","GROUP","NODELETE","LOADFLTR","INITFIRST","NOOPEN","ORIGIN","DIRECT","TRANS","INTERPOSE","NODEFLIB","NODUMP","CONFALT","ENDFILTEE","DISPRELDNE","DISPRELPND","NODIRECT","IGNMULDEF","NOKSYMS","NOHDR","EDITED","NORELOC","SYMINTPOSE","GLOBAUDIT","SINGLETON","STUB","PIE"};
             const char *sep="";
-            if (t!=30) { printf("Flags:"); sep=" "; }
+            if (t!=30) { printf("Flags:%s",v?"":" None"); sep=" "; }
             for (int j=0;j<(t==30?5:28);j++) if (v&(1U<<j)) {
                 printf("%s%s",sep,t==30?flags[j]:flags1[j]);
                 sep=" ";
@@ -640,11 +725,11 @@ static void version_table(Sec *s,int show)
     U start=s->offset,end=start+s->size;
     if (!valid(s)) return;
     if (show) {
-        U n=s==versym?s->size/2:s->info;
-        printf("\nVersion %s section '%s' contains %llu %s:\n",s==versym?"symbols":need?"needs":"definition",s->name,n,plural(n));
+        U n=s->type==0x6fffffff?s->size/2:s->info;
+        printf("\nVersion %s section '%s' contains %llu %s:\n",s->type==0x6fffffff?"symbols":need?"needs":"definition",s->name,n,plural(n));
         printf(" Addr: 0x%0*llx  Offset: 0x%08llx  Link: %u (%s)\n",w*2,(U)s->addr,start,s->link,section(s->link)?section(s->link)->name:"");
     }
-    if (s==versym) {
+    if (s->type==0x6fffffff) {
         for (U i=0;i<s->size/2;i++) {
             unsigned v=num(start+2*i,2),id=v&32767;
             const char *name=!id?"*local*":id==1?"*global*":versions[id];
@@ -760,7 +845,7 @@ static void symbol_name(struct symbol sym,int reloc)
         size_t len=strlen(v);
         width-=1+twice+(int)(len>4096?4096:len)+(int)strlen(suffix);
         if (width<0) width=-width,pad=!opt['W'];
-        if (!opt['W'] && !opt['T'] && !opt['X'] && width<5 && strlen(sym.name)>(size_t)width) {
+        if (!opt['W'] && !opt['T'] && !opt['X'] && width>0 && width<5 && strlen(sym.name)>(size_t)width) {
             printf("[...]%s%s%s",twice?"@@":"@",v,suffix); return;
         }
     }
@@ -772,11 +857,39 @@ static void symbol_name(struct symbol sym,int reloc)
     cf_clear(&cpp_parser);
     if (v) printf("%s%s%s",twice?"@@":"@",v,suffix);
 }
+static const char *symbol_class(unsigned id,int binding,char *buf,size_t size)
+{
+    static const char *const types[]={"NOTYPE","OBJECT","FUNC","SECTION","FILE","COMMON","TLS",NULL,"RELC","SRELC"};
+    static const char *const binds[]={"LOCAL","GLOBAL","WEAK"};
+    if (binding) {
+        if (id<3) return binds[id];
+        if (id==10 && elf.data[EI_OSABI]==3) return "UNIQUE";
+    } else {
+        if (id<10 && types[id]) return types[id];
+        if (id==10 && gnu_extensions()) return "IFUNC";
+        if (elf.machine==15 && id==11) return "HP_OPAQUE";
+        if (elf.machine==15 && id==12) return "HP_STUB";
+        if (id==13) {
+            if (elf.machine==15) return "PARISC_MILLI";
+            if (elf.machine==40) return "THUMB_FUNC";
+            if (elf.machine==43) return "REGISTER";
+        }
+    }
+    snprintf(buf,size,"<%s>: %u",id>=13?"processor specific":id>=10?"OS specific":"unknown",id);
+    return buf;
+}
+
+static void check_symbol_size(Sec *s)
+{
+    if (s->size && s->entry>s->size)
+        fprintf(stderr,"readelf: Error: Section %s has an invalid sh_entsize of 0x%llx\n",s->name,(U)s->entry);
+}
+
 static void symbols(Sec *s)
 {
-    static const char *types[]={"NOTYPE","OBJECT","FUNC","SECTION","FILE","COMMON","TLS","7","8","9","IFUNC","11","12","13","14","15"};
     static const char *vis[]={"DEFAULT","INTERNAL","HIDDEN","PROTECTED"};
     if (!valid(s)) return;
+    check_symbol_size(s);
     U n=s->size/(8+2*w);
     if (opt['D']) printf("\nSymbol table for image");
     else printf("\nSymbol table '%s'",s->name);
@@ -785,13 +898,15 @@ static void symbols(Sec *s)
     for (U i=0;i<n;i++) {
         struct symbol sym=symbol_at(s,i);
         unsigned k=sym.index,b=sym.bind;
-        const char *bind=!b?"LOCAL":b==1?"GLOBAL":b==2?"WEAK":b==10?"UNIQUE":"<unknown>";
+        char typebuf[40],bindbuf[40];
+        const char *type=symbol_class(sym.type,0,typebuf,sizeof typebuf);
+        const char *bind=symbol_class(b,1,bindbuf,sizeof bindbuf);
         char ndx[16];
         snprintf(ndx,sizeof ndx,"%u",k);
         printf("%6llu: %0*llx ",i,2*w,sym.value);
         if (base==16 || (base!=10 && base!=8 && sym.size>=100000)) printf("0x%05llx",sym.size);
         else printf(base==8?"%5llo":"%5llu",sym.size);
-        printf(" %-7s %-6s %-7s %4s ",types[sym.type],bind,vis[sym.vis],!k?"UND":k==SHN_ABS?"ABS":k==SHN_COMMON?"COM":ndx);
+        printf(" %-7s %-6s %-7s %4s ",type,bind,vis[sym.vis],!k?"UND":k==SHN_ABS?"ABS":k==SHN_COMMON?"COM":ndx);
         if (opt['X']) {
             if (k && section(k)) {
                 int len=printf("(%s)",section(k)->name);
@@ -847,14 +962,10 @@ static void groups(void)
 
 static const char *relname(unsigned t)
 {
-    static const char *x64[]={"NONE","64","PC32","GOT32","PLT32","COPY","GLOB_DAT","JUMP_SLOT","RELATIVE","GOTPCREL","32","32S","16","PC16","8","PC8","DTPMOD64","DTPOFF64","TPOFF64","TLSGD","TLSLD","DTPOFF32","GOTTPOFF","TPOFF32","PC64","GOTOFF64","GOTPC32","GOT64","GOTPCREL64","GOTPC64","GOTPLT64","PLTOFF64","SIZE32","SIZE64","GOTPC32_TLSDESC","TLSDESC_CALL","TLSDESC","IRELATIVE","RELATIVE64",NULL,NULL,"GOTPCRELX","REX_GOTPCRELX","CODE_4_GOTPCRELX"};
-    static const char *x32[]={"NONE","32","PC32","GOT32","PLT32","COPY","GLOB_DAT","JUMP_SLOT","RELATIVE","GOTOFF","GOTPC","32PLT",NULL,NULL,"TLS_TPOFF","TLS_IE","TLS_GOTIE","TLS_LE","TLS_GD","TLS_LDM","16","PC16","8","PC8","TLS_GD_32","TLS_GD_PUSH","TLS_GD_CALL","TLS_GD_POP","TLS_LDM_32","TLS_LDM_PUSH","TLS_LDM_CALL","TLS_LDM_POP","TLS_LDO_32","TLS_IE_32","TLS_LE_32","TLS_DTPMOD32","TLS_DTPOFF32","TLS_TPOFF32","SIZE32","TLS_GOTDESC","TLS_DESC_CALL","TLS_DESC","IRELATIVE","GOT32X"};
-    static char buf[64];
-    const char *suffix=NULL;
-    if (elf.machine==62 && t<sizeof x64/sizeof *x64) suffix=x64[t];
-    if (elf.machine==3 && t<sizeof x32/sizeof *x32) suffix=x32[t];
-    if (suffix) snprintf(buf,sizeof buf,"R_%s_%s",elf.machine==62?"X86_64":"386",suffix);
-    else snprintf(buf,sizeof buf,"unrecognized: %x",t);
+    const char *name=re_relocation(elf.machine,t);
+    if (name) return name;
+    static char buf[40];
+    snprintf(buf,sizeof buf,"unrecognized: %x",t);
     return buf;
 }
 
@@ -896,29 +1007,42 @@ static void relr(Sec *s)
     }
 }
 
-static void relocation_table(Sec *s)
+static int relocation_table(Sec *s)
 {
     int add=s->type==SHT_RELA,wide=opt['W'];
     int step=s->type==19?w:(2+add)*w;
     U count=s->size/step;
-    if (!valid(s)) return;
+    if (!valid(s)) return 0;
     if (opt['D'])
         printf("\n'%s' relocation section at offset 0x%llx contains %llu bytes",strstr(s->name,".plt")?"PLT":stype(s->type),(U)s->offset,(U)s->size);
     else printf("\nRelocation section '%s' at offset 0x%llx contains %llu %s",s->name,(U)s->offset,count,plural(count));
-    if (s->type==19) { relr(s); return; }
+    if (s->type==19) { relr(s); return 1; }
     puts(":");
+    Sec *link=section(s->link);
+    if (s->link && link && link->type!=SHT_SYMTAB && link->type!=SHT_DYNSYM) return 0;
     if (w==8)
         printf("%s",wide?"    Offset             Info             Type               Symbol's Value  Symbol's Name":"  Offset          Info           Type           Sym. Value    Sym. Name");
     else printf("%s",wide?" Offset     Info    Type                Sym. Value  Symbol's Name":" Offset     Info    Type            Sym.Value  Sym. Name");
     puts(add?" + Addend":"");
     for (U i=0;i<count;i++) {
         U p=s->offset+i*step,off=num(p,w),info=num(p+w,w);
+        /* MIPS64 stores the symbol index followed by four byte fields. */
+        int mips=w==8 && elf.machine==8;
+        if (mips && elf.data[EI_DATA]==ELFDATA2LSB)
+            info=(info<<32)|(num(p+12,1)<<24)|(num(p+13,1)<<16)|(num(p+14,1)<<8)|num(p+15,1);
         U idx=info>>(w==8?32:8),a=num(p+2*w,w);
         if (w==4) a=(int32_t)a;
-        unsigned type=w==8?(unsigned)info:info&255;
+        unsigned type=w==8 && !mips?(unsigned)info:info&255;
         int len=wide?22:17, digits=w==4?8:wide?16:12;
-        const char *name=relname(type);
-        printf("%0*llx  %0*llx %-*.*s ",digits,off,digits,info,len,wide?63:len,name);
+        const char *name=re_relocation(elf.machine,type);
+        if (!name) { name=relname(type); len=21; }
+        printf("%0*llx  %0*llx %-*.*s",digits,off,digits,info,len,len==21 || wide?63:len,name);
+        if (idx && (!valid(link) || idx>=link->size/(8+2*w))) {
+            fprintf(stderr,"readelf: Error:  bad symbol index: %08llx in reloc\n",idx);
+            putchar('\n');
+            continue;
+        }
+        putchar(' ');
         if (idx) {
             struct symbol sym=symbol_at(section(s->link),idx);
             printf("%0*llx%s",2*w,sym.value,w==8?" ":"   ");
@@ -926,7 +1050,10 @@ static void relocation_table(Sec *s)
             if (add) printf(" %c %llx",(long long)a<0?'-':'+',(long long)a<0?-a:a);
         } else if (add) printf("%*s%llx",w==8?19:11,"",a);
         putchar('\n');
+        if (mips) for (int n=2;n<=3;n++)
+            printf("                    Type%d: %-17s\n",n,relname((info>>(8*(n-1)))&255));
     }
+    return 1;
 }
 
 /* Apply plain absolute and PC-relative relocations to a private copy.
@@ -939,6 +1066,8 @@ static int relocate(Sec *target,unsigned char *data,U size)
         if ((s->type!=4 && s->type!=9) || section(s->info)!=target || !valid(s)) continue;
         found=1;
         if (!data || elf.type!=ET_REL) continue;
+        Sec *link=section(s->link);
+        if (!link || (link->type!=SHT_SYMTAB && link->type!=SHT_DYNSYM)) return -1;
         int step=w*(s->type==4?3:2);
         for (U j=0;j<s->size/step;j++) {
             U p=s->offset+j*step,off=num(p,w),info=num(p+w,w);
@@ -973,6 +1102,10 @@ static unsigned char *expand_section(Sec *s,U *length)
     unsigned skip=modern?3*w:12;
     if (s->size<skip) return NULL;
     U size=0,format=modern?num(s->offset,4):1;
+    if (modern && format!=1 && format!=2) {
+        fprintf(stderr,"readelf: Warning: section '%s' has unsupported compress type: %d\n",s->name,(int32_t)format);
+        return NULL;
+    }
     if (modern) size=num(s->offset+w,w);
     else for (int j=4;j<12;j++) size=(size<<8)|data[j];
     if (!size || size>256*1024*1024) return NULL;
@@ -988,32 +1121,32 @@ static unsigned char *expand_section(Sec *s,U *length)
     *length=size;
     return buf;
 }
-static void dump(Sec *s,int mode)
+static int dump(Sec *s,int mode)
 {
     U n=s->size;
-    if (!n || s->type==8) { printf("Section '%s' has no data to dump.\n",s->name); return; }
+    if (!n || s->type==8) { printf("Section '%s' has no data to dump.\n",s->name); return 0; }
     if (!valid(s)) {
         fprintf(stderr,"readelf: Error: Reading %llu bytes extends past end of file for section data\n",n);
-        return;
+        return 1;
     }
     const unsigned char *data=elf.data+s->offset;
     unsigned char *buf=NULL;
-    if ((opt['z'] || mode=='s') && compressed(s)) {
-        buf=expand_section(s,&n);
-        if (!buf) return;
-        data=buf;
-    }
     if (mode=='s') printf("Contents of the %s section:\n\n",s->name);
     else printf("\n%s dump of section '%s':\n",mode=='p'?"String":"Hex",s->name);
+    if ((opt['z'] || mode=='s') && compressed(s)) {
+        buf=expand_section(s,&n);
+        if (!buf) return 1;
+        data=buf;
+    }
     if (!buf && compressed(s))
         puts(" NOTE: This section is compressed, but its contents have NOT been expanded for this dump.");
     if (mode=='R' && elf.type==ET_REL) {
         if (!buf) {
-            if (!(buf=malloc(n))) return;
+            if (!(buf=malloc(n))) return 1;
             memcpy(buf,data,n);
             data=buf;
         }
-        relocate(s,buf,n);
+        if (relocate(s,buf,n)<0) { free(buf); return 1; }
     } else if (mode!='R' && relocate(s,NULL,n))
         puts(" NOTE: This section has relocations against it, but these have NOT been applied to this dump.");
     if (mode=='p') {
@@ -1049,6 +1182,7 @@ static void dump(Sec *s,int mode)
     }
     putchar('\n');
     free(buf);
+    return 0;
 }
 
 static void histogram(Sec *s)
@@ -1090,10 +1224,12 @@ static void histogram(Sec *s)
 static void notes(Sec *s)
 {
     if (!valid(s) || !s->size) return;
-    if (s->name) printf("\nDisplaying notes found in: %s\n",s->name);
+    if (s->name && elf.type!=ET_CORE) printf("\nDisplaying notes found in: %s\n",s->name);
     else printf("\nDisplaying notes found at file offset 0x%08llx with length 0x%08llx:\n",(U)s->offset,(U)s->size);
     puts("  Owner                Data size \tDescription");
     U end=s->offset+s->size;
+    unsigned char *copy=NULL;
+    struct er_file view={.data=elf.data+s->offset,.size=s->size,.swapped=elf.swapped};
     for (U p=s->offset;p+12<=end;) {
         U len=num(p,4),n=num(p+4,4),t=num(p+8,4);
         U d=p+12+((len+3)&~3ULL);
@@ -1104,7 +1240,31 @@ static void notes(Sec *s)
         printf("  %-20.*s 0x%08llx\t",(int)len,owner,n);
         if (len==4 && !memcmp(owner,"FDO",4) && t==0xcafe1a7e && n<=1048576)
             printf("FDO_PACKAGING_METADATA%s    Packaging Metadata: %.*s",sep,(int)n,elf.data+d);
-        else if (gnu && t==3) {
+        else if (t==3 && len==8 && !memcmp(owner,"stapsdt",8) && n>=3u*w) {
+            if (!copy && elf.type==ET_REL && s->size<=256*1024*1024) {
+                copy=malloc(s->size);
+                if (copy) {
+                    memcpy(copy,view.data,s->size);
+                    relocate(s,copy,s->size);
+                    view.data=copy;
+                }
+            }
+            U at=d-s->offset;
+            const char *field[3];
+            size_t pos=at+3*w;
+            printf("NT_STAPSDT (SystemTap probe descriptors)%s",sep);
+            for (int k=0;k<3;k++) {
+                field[k]=(const char *)view.data+pos;
+                const unsigned char *zero=memchr(view.data+pos,0,at+n-pos);
+                if (!zero) { field[k]=NULL; break; }
+                pos=zero-view.data+1;
+            }
+            if (!field[0] || !field[1] || !field[2]) printf("    <corrupt>");
+            else printf("    Provider: %s\n    Name: %s\n"
+                        "    Location: 0x%0*llx, Base: 0x%0*llx, Semaphore: 0x%0*llx\n"
+                        "    Arguments: %s",field[0],field[1],2*w,(U)er_number(&view,at,w),
+                        2*w,(U)er_number(&view,at+w,w),2*w,(U)er_number(&view,at+2*w,w),field[2]);
+        } else if (gnu && t==3) {
             printf("NT_GNU_BUILD_ID (unique build ID bitstring)%s    Build ID: ",sep);
             for (U j=0;j<n;j++) printf("%02x",elf.data[d+j]);
         } else if (gnu && t==1 && n>=16) {
@@ -1114,7 +1274,11 @@ static void notes(Sec *s)
             for (U j=0;j+12<=n;) {
                 U type=num(d+j,4),size=num(d+j+4,4),bits=num(d+j+8,4);
                 if (j) printf("%s",opt['W']?", ":"\n\t");
-                if (type==0xc0008002) {
+                if (type>=0xc0000000 && type<=0xdfffffff && elf.machine!=62 && elf.machine!=3 && elf.machine!=6) {
+                    printf("<processor-specific type 0x%llx data: ",type);
+                    for (U k=0;k<size && j+8+k<n;k++) printf("%02x ",elf.data[d+j+8+k]);
+                    putchar('>');
+                } else if (type==0xc0008002) {
                     printf("x86 ISA needed: ");
                     const char *names[]={"x86-64-baseline","x86-64-v2","x86-64-v3","x86-64-v4"};
                     for (int k=0;k<4;k++) if ((bits>>k)&1) printf("%s%s",bits% (1<<k)?", ":"",names[k]);
@@ -1130,6 +1294,7 @@ static void notes(Sec *s)
         putchar('\n');
         p=d+((n+3)&~3ULL);
     }
+    free(copy);
 }
 
 static int dumps(void)
@@ -1159,17 +1324,17 @@ static int dumps(void)
         Sec *s=section(j);
         if (actions[j]&8) {
             switch (s->type) {
-            case 1:actions[j]|=1;break;
-            case 3:actions[j]|=4;break;
+            case 1:rc|=dump(s,'x');break;
+            case 3:rc|=dump(s,'p');break;
             case 2:case 11:symbols(s);break;
             case 4:case 9:case 19:relocation_table(s);break;
             case 7:notes(s);break;
             case 0:fprintf(stderr,"readelf: Info: Unable to display section %zu - it has a NULL type\n",j);break;
             case 8:fprintf(stderr,"readelf: Info: Unable to display section %zu - it has no contents\n",j);break;
-            default:fprintf(stderr,"readelf: Warning: Unable to determine how to dump section %zu (type 0x%x)\n",j,s->type);
+            default:rc=1;fprintf(stderr,"readelf: Warning: Unable to determine how to dump section %zu (type 0x%x)\n",j,s->type);
             }
         }
-        for (int k=0;k<3;k++) if (actions[j]&(1<<k)) dump(s,"xRp"[k]);
+        for (int k=0;k<3;k++) if (actions[j]&(1<<k)) rc|=dump(s,"xRp"[k]);
     }
     free(actions);
     return rc;
@@ -1187,6 +1352,10 @@ static Sec image_table(U tag,unsigned type,const char *name,U length)
         if (length && length>max) break;
         return (Sec){.type=type,.name=name,.flags=2,.addr=addr,.offset=off,.size=length?length:max,.link=1};
     }
+    /* Without a matching LOAD, try the address as a file offset. */
+    if (addr && fits(addr,length?length:1))
+        return (Sec){.type=type,.name=name,.flags=2,.addr=addr,.offset=addr,
+                     .size=length?length:elf.size-addr,.link=1};
     return (Sec){.name=""};
 }
 static void image_tables(Sec *table)
@@ -1274,6 +1443,22 @@ static int object(const unsigned char *data,size_t size)
     /* Preserve the file header even if er_open rejects a damaged
        section table. Other reports use only successfully parsed tables. */
     int ok=er_open(&elf,data,size);
+    /* Section labels, including those used for STT_SECTION symbols,
+       are limited to 256 bytes even in wide output. */
+    size_t long_names=0;
+    for (size_t i=0;i<elf.count;i++)
+        if (strnlen(section(i)->name,257)>256) long_names++;
+    char *labels=long_names?calloc(long_names,257):NULL;
+    if (labels) {
+        char *next=labels;
+        for (size_t i=0;i<elf.count;i++) {
+            Sec *s=section(i);
+            if (strnlen(s->name,257)<=256) continue;
+            memcpy(next,s->name,256);
+            s->name=next;
+            next+=257;
+        }
+    }
     if (!ok) {
         elf.swapped=data[5]==2;
         elf.type=num(16,2);
@@ -1307,14 +1492,33 @@ static int object(const unsigned char *data,size_t size)
     } else if (phnum && phstep>(w==8?56:32))
         fprintf(stderr,"readelf: Warning: The e_phentsize field in the ELF header is larger than the size of an ELF program header\n");
     Sec fallback={.type=SHT_DYNAMIC,.link=1};
-    dyn=find_type(SHT_DYNAMIC);
+    dyn=phnum?NULL:find_type(SHT_DYNAMIC);
+    if (phok && phnum) {
+        int has_phdr=0,covered=0;
+        for (U i=0;i<phnum;i++) {
+            struct segment p=segment_at(i);
+            if (p.type==PT_PHDR) has_phdr=1;
+            if (p.type==PT_LOAD && contains(p.off,p.filesz,ph,phstep*phnum)) covered=1;
+        }
+        if (has_phdr && !covered)
+            fprintf(stderr,"readelf: Error: the PHDR segment is not covered by a LOAD segment\n");
+    }
     if (phok && !dyn) for (U i=0;i<phnum;i++) {
         struct segment seg=segment_at(i);
         if (seg.type!=PT_DYNAMIC) continue;
         if (fits(seg.off,seg.filesz)) {
             fallback.offset=seg.off;
             fallback.size=seg.filesz;
-            dyn=&fallback;
+            dyn=find_type(SHT_DYNAMIC);
+            if (!dyn) {
+                dyn=&fallback;
+                U strings=dynamic_value(5);
+                for (size_t j=1;j<elf.count;j++)
+                    if (section(j)->type==SHT_STRTAB && section(j)->addr==strings) {
+                        fallback.link=j;
+                        break;
+                    }
+            }
             break;
         } else
             fprintf(stderr,"readelf: Error: the dynamic segment offset + size exceeds the size of the file\n");
@@ -1328,15 +1532,25 @@ static int object(const unsigned char *data,size_t size)
     case 3:kind=(dynamic_value(0x6ffffffb)&0x8000000)?"DYN (Position-Independent Executable file)":"DYN (Shared object file)";break;
     case 4:kind="CORE (Core file)";break;
     default:
-        snprintf(unknown,sizeof unknown,"<unknown>: %x",elf.type);
+        snprintf(unknown,sizeof unknown,elf.type>=0xff00?"Processor Specific: (%x)":
+                 elf.type>=0xfe00?"OS Specific: (%x)":"<unknown>: %x",elf.type);
         kind=unknown;
     }
-    if (opt['h']) header();
-    if (opt['L']) for (size_t i=1;i<elf.count;i++) {
+    for (size_t i=1;i<elf.count;i++) {
         Sec *s=section(i);
-        if (!s->size && s->type==1)
+        if (opt['L'] && !s->size && s->type==1)
             fprintf(stderr,"readelf: Warning: Section '%s': has a size of zero - is this intended ?\n",s->name);
+        unsigned expected=0;
+        if (s->type==SHT_DYNSYM || s->type==SHT_SYMTAB) expected=8+2*w;
+        if (s->type==SHT_REL || s->type==SHT_RELA) expected=(2+(s->type==SHT_RELA))*w;
+        if (expected && s->entry!=expected) {
+            fprintf(stderr,"readelf: Error: Section %zu has invalid sh_entsize of %llx\n",i,(U)s->entry);
+            fprintf(stderr,"readelf: Error: (Using the expected size of %x for the rest of this dump)\n",expected);
+            s->entry=expected;
+        }
+        if (s->type==SHT_DYNSYM) check_symbol_size(s);
     }
+    if (opt['h']) header();
     if (!broken && opt['S']) sections();
     if (broken && opt['S'] && !opt['h'])
         printf("There are %llu section headers, starting at offset 0x%llx:\n",count,sh);
@@ -1345,17 +1559,31 @@ static int object(const unsigned char *data,size_t size)
     if (!phok && opt['l'] && !opt['h'])
         printf("\nElf file type is %s\nEntry point 0x%llx\nThere are %llu program headers, starting at offset %llu\n",kind,entry,phnum,ph);
     Sec tables[12]={0},*original=elf.sections;
-    int image=!elf.count && dyn==&fallback;
+    size_t original_count=elf.count;
+    int image=dyn && (!elf.count || (opt['D'] && phok && phnum));
+    if (opt['d'] && original_count) dynamic_table();
     if (image) {
         image_tables(tables);
         elf.sections=tables;
         elf.count=12;
     }
-    if (opt['d']) dynamic_table();
+    if (opt['d'] && !original_count) dynamic_table();
     int rc=0;
     if (broken) goto finish;
     memset(versions,0,sizeof versions);
-    versym=find_type(0x6fffffff);
+    versym=dyn?find_type(0x6fffffff):NULL;
+    /* The loader can locate version records even if section types were lost. */
+    if (dyn && !image && phok) {
+        if (!versym) {
+            tables[5]=image_table(0x6ffffff0,0x6fffffff,".gnu.version",0);
+            if (tables[5].size) versym=&tables[5];
+        }
+        if (!find_type(0x6ffffffe)) {
+            tables[6]=image_table(0x6ffffffe,0x6ffffffe,".gnu.version_r",0);
+            tables[6].link=dyn->link;
+            if (tables[6].size) version_table(&tables[6],0);
+        }
+    }
     for (size_t i=1;i<elf.count;i++) {
         Sec *s=section(i);
         if (s->type==0x6ffffffd || s->type==0x6ffffffe) version_table(s,0);
@@ -1364,8 +1592,8 @@ static int object(const unsigned char *data,size_t size)
         int found=0;
         for (size_t i=1;i<elf.count;i++) {
             Sec *s=section(i);
-            if ((opt['D'] && !(s->flags&2)) || (image && !opt['D'])) continue;
-            if (s->type==4 || s->type==9 || s->type==19) relocation_table(s),found=1;
+            if ((opt['D'] && (!dyn || !(s->flags&2))) || (image && !opt['D'])) continue;
+            if (s->type==4 || s->type==9 || s->type==19) found|=relocation_table(s);
         }
         if (!found && !opt['D'] && dyn && (dynamic_value(7) || dynamic_value(17) || dynamic_value(23)))
             puts("\nThere are no static relocations in this file.\nTo see the dynamic relocations add --use-dynamic to the command line.");
@@ -1373,24 +1601,30 @@ static int object(const unsigned char *data,size_t size)
     }
     if (opt['u']) {
         if (elf.machine==62 || elf.machine==3) puts("No processor specific unwind information to decode");
-        else if (elf.machine==50) puts("\nThere are no unwind sections in this file.");
-        else if (elf.machine==40) rc=1;
+        else if (elf.machine==40 && !elf.count) rc=1;
+        else if (elf.machine==50 || elf.machine==40 || elf.machine==15 || elf.machine==140) puts("\nThere are no unwind sections in this file.");
         else printf("\nThe decoding of unwind sections for machine type %s is not currently supported.\n",machine);
     }
     if (opt['s'] || opt[DYN]) {
         int found=0;
         for (size_t i=1;i<elf.count;i++) {
             Sec *s=section(i);
-            if (image && !opt['D']) continue;
+            if ((image && !opt['D']) || (opt['D'] && !dyn)) continue;
             if (s->type==11 || (s->type==2 && !opt['D'] && opt['s'])) symbols(s),found=1;
         }
-        if (!found && opt['s']) puts("\nDynamic symbol information is not available for displaying symbols.");
+        if (!found && opt['s'] && (opt['D'] || !original_count)) puts("\nDynamic symbol information is not available for displaying symbols.");
     }
     if (opt[LTO]) for (size_t i=1;i<elf.count;i++)
         if (!strncmp(section(i)->name,".gnu.lto_.symtab.",17)) lto_symbols(section(i));
-    if (opt['I']) for (size_t i=1;i<elf.count;i++)
-        if (section(i)->type==5 || section(i)->type==0x6ffffff6) histogram(section(i));
-    if (image) elf.count=0;
+    if (opt['I'] && dyn && phok && phnum) {
+        if (!image) image_tables(tables);
+        for (int i=3;i<=4;i++) if (tables[i].size) histogram(&tables[i]);
+    }
+    if (image) {
+        elf.sections=original;
+        elf.count=original_count;
+        versym=find_type(0x6fffffff);
+    }
     if (opt['V']) {
         int found=0;
         for (size_t i=1;i<elf.count;i++) {
@@ -1401,7 +1635,6 @@ static int object(const unsigned char *data,size_t size)
     }
     if (nr) rc|=dumps();
 finish:
-    if (image) { elf.sections=original; elf.count=0; }
     if (opt['n'] && !elf.count) {
         if (phok) rc|=segment_notes();
         else program_error();
@@ -1409,6 +1642,7 @@ finish:
     if (opt['w'] || debug_opts['k']) debug_sections();
     if (opt['n']) for (size_t i=1;i<elf.count;i++)
         if (section(i)->type==7) notes(section(i));
+    free(labels);
     er_close(&elf);
     return rc;
 }
@@ -1940,7 +2174,29 @@ static const char *regname(U r)
 {
     static const char *const x64[]={"rax","rdx","rcx","rbx","rsi","rdi","rbp","rsp","r8","r9","r10","r11","r12","r13","r14","r15","rip"};
     static const char *const x32[]={"eax","ecx","edx","ebx","esp","ebp","esi","edi","eip"};
-    return w==8?DW_NAME(x64,r):DW_NAME(x32,r);
+    static const char *const rv[]={"zero","ra","sp","gp","tp","t0","t1","t2","s0","s1",
+        "a0","a1","a2","a3","a4","a5","a6","a7","s2","s3","s4","s5","s6","s7","s8","s9","s10","s11","t3","t4","t5","t6"};
+    static const char *const loong[]={"$zero","$ra","$tp","$sp","$a0","$a1","$a2","$a3",
+        "$a4","$a5","$a6","$a7","$t0","$t1","$t2","$t3","$t4","$t5","$t6","$t7","$t8","$r21",
+        "$fp","$s0","$s1","$s2","$s3","$s4","$s5","$s6","$s7","$s8"};
+    static char buf[32];
+    if (large_sections() && r<17) return x64[r];
+    if ((elf.machine==3 || elf.machine==6) && r<9) return x32[r];
+    if (elf.machine==243 && r<32) return rv[r];
+    if (elf.machine==258 && r<32) return loong[r];
+    if (elf.machine==183 && r<31) snprintf(buf,sizeof buf,"x%llu",r);
+    else if (elf.machine==3 && r>=11 && r<=18) snprintf(buf,sizeof buf,"st%llu",r-11);
+    else if (elf.machine==22 && r==16) return "f0";
+    else snprintf(buf,sizeof buf,"r%llu",r);
+    return buf;
+}
+static const char *frame_reg(U r)
+{
+    static char buf[64];
+    const char *name=regname(r);
+    if (*name=='r' && !large_sections()) return name;
+    snprintf(buf,sizeof buf,"r%llu (%s)",r,name);
+    return buf;
 }
 static void frame_header(Sec *s)
 {
@@ -2101,20 +2357,20 @@ static void frames(Cursor all,U address)
                 pc+=step;
                 printf("  DW_CFA_advance_loc%s: %llu to %0*llx\n",op==2?"1":op==3?"2":op==4?"4":"",step,w*2,pc);
             } else if ((op>>6)==2)
-                printf("  DW_CFA_offset: r%llu (%s) at cfa%+lld\n",r,regname(r),(long long)(factor*leb(&c,0)));
+                printf("  DW_CFA_offset: %s at cfa%+lld\n",frame_reg(r),(long long)(factor*leb(&c,0)));
             else if ((op>>6)==3)
-                printf("  DW_CFA_restore: r%llu (%s)\n",r,regname(r));
+                printf("  DW_CFA_restore: %s\n",frame_reg(r));
             else switch (op) {
             case 0:puts("  DW_CFA_nop");break;
             case 7:case 8:case 13:
                 r=leb(&c,0);
-                printf("  DW_CFA_%s: r%llu (%s)\n",op==7?"undefined":op==8?"same_value":"def_cfa_register",r,regname(r));
+                printf("  DW_CFA_%s: %s\n",op==7?"undefined":op==8?"same_value":"def_cfa_register",frame_reg(r));
                 break;
             case 10:puts("  DW_CFA_remember_state");break;
             case 11:puts("  DW_CFA_restore_state");break;
             case 12:
                 r=leb(&c,0);
-                printf("  DW_CFA_def_cfa: r%llu (%s) ofs %llu\n",r,regname(r),leb(&c,0));
+                printf("  DW_CFA_def_cfa: %s ofs %llu\n",frame_reg(r),leb(&c,0));
                 break;
             case 15:cfa_expression(&c,1);break;
             case 14:printf("  DW_CFA_def_cfa_offset: %llu\n",leb(&c,0));break;
@@ -2135,7 +2391,7 @@ static void debug_record(Sec *s,int code)
         if (buf) memcpy(buf,elf.data+s->offset,len);
     }
     if (!buf) return;
-    relocate(s,buf,len);
+    if (relocate(s,buf,len)<0) { free(buf); return; }
     Cursor c={buf,0,len,0};
     if (code=='l') puts("Raw dump of debug contents of section .debug_line:\n");
     else if (!dwarf_start || code!='i') printf("Contents of the %s section:\n\n",s->name);
@@ -2172,18 +2428,25 @@ static void debug_sections(void)
         }
         if (debug_opts['s'] && !strcmp(s->name,".debug_str")) dump(s,'s');
         if (debug_opts['k'] && (!strcmp(s->name,".gnu_debuglink") || !strcmp(s->name,".gnu_debugaltlink"))) {
-            const char *file=er_string(&elf,i,0);
-            if (!*file) continue;
-            printf("Contents of the %s section:\n\n  Separate debug info file: %s\n",s->name,file);
-            if (!strcmp(s->name,".gnu_debuglink")) {
-                if (s->size>=4) printf("  CRC value: 0x%llx\n",num(s->offset+s->size-4,4));
-            } else {
-                U off=strlen(file)+1;
-                printf("  Build-ID (0x%llx bytes):\n",s->size-off);
-                for (;off<s->size;off++) printf(" %02x",elf.data[s->offset+off]);
+            U size=s->size;
+            unsigned char *buf=NULL;
+            if (compressed(s) && !(buf=expand_section(s,&size))) continue;
+            const unsigned char *data=buf?buf:elf.data+s->offset;
+            const char *file=(const char *)data;
+            if (size && *file && memchr(file,0,size)) {
+                printf("Contents of the %s section:\n\n  Separate debug info file: %s\n",s->name,file);
+                if (!strcmp(s->name,".gnu_debuglink")) {
+                    struct er_file view={.data=data,.size=size,.swapped=elf.swapped};
+                    if (size>=4) printf("  CRC value: 0x%llx\n",(U)er_number(&view,size-4,4));
+                } else {
+                    U off=strlen(file)+1;
+                    printf("  Build-ID (0x%llx bytes):\n",size-off);
+                    for (;off<size;off++) printf(" %02x",data[off]);
+                    putchar('\n');
+                }
                 putchar('\n');
             }
-            putchar('\n');
+            free(buf);
         }
     }
     for (int j=0;j<3;j++) free(debug_tables[j].owned);
