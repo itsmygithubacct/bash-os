@@ -4,7 +4,7 @@
 # An optional argument sets the number of seeded random layouts (e.g. 6000).
 set -eu
 if [[ ! -f /etc/hostname || -s /etc/hostname ]] ||
-   [[ $(lsblk -bdn -o SIZE,SERIAL /dev/sda /dev/sdb) != $'536870912 SCRATCHA\n536870912 SCRATCHB' ]]; then
+   [[ $(lsblk -bdn -o SIZE,SERIAL /dev/sda /dev/sdb | sort) != $'536870912 SCRATCHA\n536870912 SCRATCHB' ]]; then
     echo 'Requires the disposable test VM' >&2
     exit 1
 fi
