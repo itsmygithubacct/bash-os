@@ -1,0 +1,133 @@
+{
+  "version": 1,
+  "loadable": "socat",
+  "reference": "Debian 13 socat 1.8.0.3, with timestamps and process IDs removed from diagnostics.",
+  "coverage": [
+    "Stream directions, descriptor aliases, newline conversion, byte limits, escape characters, pipe and process relays, and error handling."
+  ],
+  "exclusions": [
+    "Network, terminal and filesystem integration cases run separately in the disposable VM."
+  ],
+  "cases": [
+    {
+      "id": "streams",
+      "kind": "contract",
+      "purpose": "Standard streams in either direction, using names, numbers and FD addresses.",
+      "script": "printf 'a\\rb\\nc\\r\\n' | socat -u - -\nprintf '\\n---\\n'\nprintf 'a\\rb\\nc\\r\\n' | socat -u STDIN STDOUT\nprintf '\\n---\\n'\nprintf 'a\\rb\\nc\\r\\n' | socat -U STDOUT STDIN\nprintf '\\n---\\n'\nprintf 'a\\rb\\nc\\r\\n' | socat -u fd:0 FD:1\nprintf '\\n---\\n'\nprintf 'a\\rb\\nc\\r\\n' | socat -u 0 1",
+      "stdout": "a\rb\nc\r\n\n---\na\rb\nc\r\n\n---\na\rb\nc\r\n\n---\na\rb\nc\r\n\n---\na\rb\nc\r\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 10
+    },
+    {
+      "id": "limits",
+      "kind": "contract",
+      "purpose": "Read sizes, total byte limits, a hexadecimal length and an escape byte.",
+      "script": "printf 'a\\rb\\nc\\r\\n' | socat -u -b 1 STDIO -\nprintf '\\n---\\n'\nprintf 'a\\rb\\nc\\r\\n' | socat -u -b0 - -\nprintf '\\n---\\n'\nprintf 'a\\rb\\nc\\r\\n' | socat -u -b2 -,readbytes=3 -\nprintf '\\n---\\n'\nprintf 'a\\rb\\nc\\r\\n' | socat -u -,bytes=0x4 -\nprintf '\\n---\\n'\nprintf 'a\\rb\\nc\\r\\n' | socat -u -,escape=98 -",
+      "stdout": "a\rb\nc\r\n\n---\n\n---\na\rb\n---\na\rb\n\n---\na\r",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 10
+    },
+    {
+      "id": "newlines",
+      "kind": "contract",
+      "purpose": "Line conversion on read and write, including equal and different endpoint settings.",
+      "script": "printf 'a\\rb\\nc\\r\\n' | socat -u -,crlf -\nprintf '\\n---\\n'\nprintf 'a\\rb\\nc\\r\\n' | socat -u -,cr -\nprintf '\\n---\\n'\nprintf 'a\\rb\\nc\\r\\n' | socat -u - -,crlf\nprintf '\\n---\\n'\nprintf 'a\\rb\\nc\\r\\n' | socat -u - -,cr\nprintf '\\n---\\n'\nprintf 'a\\rb\\nc\\r\\n' | socat -u -,crlf -,crlf\nprintf '\\n---\\n'\nprintf 'a\\rb\\nc\\r\\n' | socat -u -,crlf -,cr\nprintf '\\n---\\n'\nprintf 'a\\rb\\nc\\r\\n' | socat -u -,cr -,crnl\nprintf '\\n---\\n'\nprintf 'a\\rb\\nc\\r\\n' | socat -u -d0 - -,crnl",
+      "stdout": "ab\nc\n\n---\na\nb\nc\n\n\n---\na\rb\r\nc\r\r\n\n---\na\rb\rc\r\r\n---\na\rb\nc\r\n\n---\nab\rc\r\n---\na\r\nb\nc\r\n\n\n---\na\rb\r\nc\r\r\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 10
+    },
+    {
+      "id": "global",
+      "kind": "contract",
+      "purpose": "Address family preferences, decimal timeouts and a separate buffer length.",
+      "script": "printf 'a\\rb\\nc\\r\\n' | socat -u -0 - -\nprintf '\\n---\\n'\nprintf 'a\\rb\\nc\\r\\n' | socat -U -4 - -\nprintf '\\n---\\n'\nprintf 'a\\rb\\nc\\r\\n' | socat -u -6 - -\nprintf '\\n---\\n'\nprintf 'a\\rb\\nc\\r\\n' | socat -u -b2 -t0.2 -T1 - -",
+      "stdout": "a\rb\nc\r\n\n---\na\rb\nc\r\n\n---\na\rb\nc\r\n\n---\na\rb\nc\r\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 10
+    },
+    {
+      "id": "dual",
+      "kind": "contract",
+      "purpose": "Choose each half of a dual address and infer direction from the standard streams.",
+      "script": "printf 'a\\rb\\nc\\r\\n' | socat -u -d0 - -!!STDOUT\nprintf '\\n---\\n'\nprintf 'a\\rb\\nc\\r\\n' | socat -u -d0 STDIN!!STDOUT -\nprintf '\\n---\\n'\nprintf 'a\\rb\\nc\\r\\n' | socat -d0 STDIN STDOUT\nprintf '\\n---\\n'\nprintf 'a\\rb\\nc\\r\\n' | socat STDIN!!STDOUT PIPE",
+      "stdout": "a\rb\nc\r\n\n---\na\rb\nc\r\n\n---\na\rb\nc\r\n\n---\na\rb\nc\r\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 10
+    },
+    {
+      "id": "echo",
+      "kind": "contract",
+      "purpose": "Check round trips through unnamed pipes, ECHO and a socket pair.",
+      "script": "printf 'a\\rb\\nc\\r\\n' | socat - PIPE\nprintf '\\n---\\n'\nprintf 'a\\rb\\nc\\r\\n' | socat - ECHO\nprintf '\\n---\\n'\nprintf 'a\\rb\\nc\\r\\n' | socat - SOCKETPAIR",
+      "stdout": "a\rb\nc\r\n\n---\na\rb\nc\r\n\n---\na\rb\nc\r\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 10
+    },
+    {
+      "id": "children",
+      "kind": "contract",
+      "purpose": "Use a socket pair, pipes, a shell and a unidirectional subprocess.",
+      "script": "printf 'a\\rb\\nc\\r\\n' | socat - EXEC:/bin/cat\nprintf '\\n---\\n'\nprintf 'a\\rb\\nc\\r\\n' | socat - EXEC:/bin/cat,pipes\nprintf '\\n---\\n'\nprintf 'a\\rb\\nc\\r\\n' | socat - SYSTEM:/bin/cat\nprintf '\\n---\\n'\nprintf 'a\\rb\\nc\\r\\n' | socat -u - EXEC:/bin/cat",
+      "stdout": "a\rb\nc\r\n\n---\na\rb\nc\r\n\n---\na\rb\nc\r\n\n---\na\rb\nc\r\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 10
+    },
+    {
+      "id": "quoting",
+      "kind": "contract",
+      "purpose": "Process arguments, shell output and escaped delimiters.",
+      "script": "socat -u 'EXEC:/bin/echo one two' -\nprintf '\\n---\\n'\nsocat -u 'SYSTEM:printf abc' -\nprintf '\\n---\\n'\nsocat -u 'EXEC:/bin/echo x\\,y' -\nprintf '\\n---\\n'\nsocat -u 'EXEC:/bin/echo a\\:b' -",
+      "stdout": "one two\n\n---\nabc\n---\nx,y\n\n---\na:b\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 10
+    },
+    {
+      "id": "binary",
+      "kind": "contract",
+      "purpose": "Count bytes across an embedded NUL and verify dump offsets.",
+      "script": "printf 'a\\0b\\n' | socat -u -,readbytes=3 - | /usr/bin/od -An -tx1\nprintf '\\n---\\n'\nprintf xyz | socat -u -b1 -x - - 2>&1 | /usr/bin/sed -E 's/[0-9]{4}\\/[0-9/]+ [0-9:.]+/TIME/g'",
+      "stdout": " 61 00 62\n\n---\n> TIME  length=1 from=0 to=0\n 78\nx> TIME  length=1 from=1 to=1\n 79\ny> TIME  length=1 from=2 to=2\n 7a\nz",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 10
+    },
+    {
+      "id": "operand-errors",
+      "kind": "contract",
+      "purpose": "Missing or extra operands, invalid options, missing values and conflicting directions.",
+      "script": "if msg=$(socat  2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat - 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat - - - 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat --help 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat --version 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -- 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -q 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -u -U - - 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -b 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -T 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -t 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -r 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -R 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -lf 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -l 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -bxyz - - 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -b1x - - 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -Tbad - - 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"",
+      "stdout": "E exactly 2 addresses required (there are 0); use option \"-h\" for help\nstatus 1\n\n---\nE exactly 2 addresses required (there are 1); use option \"-h\" for help\nstatus 1\n\n---\nE exactly 2 addresses required (there are 3); use option \"-h\" for help\nstatus 1\n\n---\nE unknown option \"--help\"; use option \"-h\" for help\nstatus 1\n\n---\nE unknown option \"--version\"; use option \"-h\" for help\nstatus 1\n\n---\nE unknown option \"--\"; use option \"-h\" for help\nstatus 1\n\n---\nE unknown option \"-q\"; use option \"-h\" for help\nstatus 1\n\n---\nE -U and -u must not be combined\nstatus 1\n\n---\nE option -b requires an argument; use option \"-h\" for help\nstatus 1\n\n---\nE option -T requires an argument; use option \"-h\" for help\nstatus 1\n\n---\nE option -t requires an argument; use option \"-h\" for help\nstatus 1\n\n---\nE option -r requires an argument; use option \"-h\" for help\nstatus 1\n\n---\nE option -R requires an argument; use option \"-h\" for help\nstatus 1\n\n---\nE option -lf requires an argument; use option \"-h\" for help\nstatus 1\n\n---\nE unknown log option \"-l\"; use option \"-h\" for help\nstatus 1\n\n---\nE parseopts(): missing numerical value of option \"-b\"\nstatus 1\n\n---\nE parseopts(): trailing garbage in numerical arg of option \"-b\"\nstatus 1\n\n---\nE parseopts(): missing numerical value of option \"-T\"\nstatus 1\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 10
+    },
+    {
+      "id": "address-errors",
+      "kind": "contract",
+      "purpose": "Invalid addresses, arity checks, descriptors and unsupported address options.",
+      "script": "if msg=$(socat -u - xyz 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -u - xyz:arg 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -u - FD:bad 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -u - FD 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -u - TCP 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -u - tcp:foo 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -u - tcp:foo:1:2 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -u - OPEN 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -u - EXEC 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -u - STDOUT:1 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -u - UNIX-CONNECT 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -u - -,bad=2 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -u - -,fork 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -u - -,creat 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -u - -,trunc 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -u - -,crlf=1 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -u -,readbytes=bad - 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -u -,readbytes=2x - 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"",
+      "stdout": "E unknown device/address \"xyz\"\nstatus 1\n\n---\nE unknown device/address \"xyz\"\nstatus 1\n\n---\nE error in FD number \"bad\"\nstatus 1\n\n---\nE FD: wrong number of parameters (0 instead of 1)\nstatus 1\n\n---\nE TCP: wrong number of parameters (0 instead of 2): usage: TCP:<host>:<port>\nstatus 1\n\n---\nE tcp: wrong number of parameters (1 instead of 2): usage: tcp:<host>:<port>\nstatus 1\n\n---\nE tcp: wrong number of parameters (3 instead of 2): usage: tcp:<host>:<port>\nstatus 1\n\n---\nE OPEN: wrong number of parameters (0 instead of 1): usage: OPEN:<filename>\nstatus 1\n\n---\nE EXEC: wrong number of parameters (0 instead of 1): usage: EXEC:<command-line>\nstatus 1\n\n---\nE STDOUT: wrong number of parameters (1 instead of 0)\nstatus 1\n\n---\nE UNIX-CONNECT: wrong number of parameters (0 instead of 1): usage: UNIX-CONNECT:<filename>\nstatus 1\n\n---\nE parseopts_table(): unknown option \"bad\"\nstatus 1\n\n---\nE parseopts_table(): option \"fork\" not supported with this address type\nstatus 1\n\n---\nE parseopts_table(): option \"creat\" not supported with this address type\nstatus 1\n\n---\nE parseopts_table(): option \"trunc\" not supported with this address type\nstatus 1\n\n---\nE no value permitted for option \"crnl\"\nstatus 1\n\n---\nE parseopts(): missing numerical value of option \"readbytes=bad\"\nstatus 1\n\n---\nE parseopts(): trailing garbage in numerical arg of option \"readbytes=2x\"\nstatus 1\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 10
+    },
+    {
+      "id": "open-errors",
+      "kind": "contract",
+      "purpose": "Missing paths, a custom logging name and merged command options.",
+      "script": "if msg=$(socat -u OPEN:missing/input - 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -u - OPEN:missing/output 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -u - UNIX:missing/socket 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -u -lpname - NOPE 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -ux - - 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -uU - - 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"\nprintf '\\n---\\n'\nif msg=$(socat -vx - - 2>&1); then rc=0; else rc=$?; fi\nprintf '%s\\n' \"${msg#*] }\" \"status $rc\"",
+      "stdout": "E open(\"missing/input\", 00, 0666): No such file or directory\nstatus 1\n\n---\nE open(\"missing/output\", 01, 0666): No such file or directory\nstatus 1\n\n---\nE UNIX-CLIENT: missing/socket: No such file or directory\nstatus 1\n\n---\nE unknown device/address \"NOPE\"\nstatus 1\n\n---\nDo not merge single character options, i.e. use \"-u -x\" instead of \"-ux\"\nstatus 1\n\n---\nDo not merge single character options, i.e. use \"-u -U\" instead of \"-uU\"\nstatus 1\n\n---\nDo not merge single character options, i.e. use \"-v -x\" instead of \"-vx\"\nstatus 1\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 10
+    }
+  ]
+}

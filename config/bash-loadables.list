@@ -523,6 +523,7 @@ xattr|xattr
 # Additional upstream loadables
 nc|nc [OPTION]... [HOST] [PORT]...
 netcat|netcat [OPTION]... [HOST] [PORT]...
+socat|socat [options] <bi-address> <bi-address>
 pkt|pkt
 http|http
 pcap|pcap

@@ -301,6 +301,7 @@
       "httpd",
       "nc",
       "netcat",
+      "socat",
       "http",
       "curl",
       "wget",

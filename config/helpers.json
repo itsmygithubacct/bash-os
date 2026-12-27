@@ -576,6 +576,14 @@
         "crypto"
       ]
     },
+    "socat": {
+      "helpers": [
+        "_mbedtls"
+      ],
+      "requires": [
+        "crypto"
+      ]
+    },
     "integrity": {
       "helpers": [
         "_mbedtls",

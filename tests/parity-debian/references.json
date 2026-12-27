@@ -1560,6 +1560,18 @@
     },
     {
       "loadables": [
+        "socat"
+      ],
+      "kind": "cli",
+      "packages": [
+        "socat"
+      ],
+      "programs": [
+        "socat"
+      ]
+    },
+    {
+      "loadables": [
         "pkt"
       ],
       "kind": "adapter",
