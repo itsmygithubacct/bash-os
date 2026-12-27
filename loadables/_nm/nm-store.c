@@ -516,8 +516,11 @@ nd_conn_load (struct nd *d, int first)
 
     for (size_t i = 0; i < d->conns; i++) d->conn[i]->seen = 0;
     for (size_t i = 0; i < n; i++) if (all[i].made) {
-        /* left by a service that is gone, or one of ours */
-        if (first) unlink (all[i].path);
+        /* one of ours, or left by the service that ended: its device may still be as this says */
+        int alone = 1;
+        for (size_t k = 0; k < n; k++) alone &= k == i || strcmp (all[k].uuid, all[i].uuid);
+        if (first && (!alone || strcmp (nm_text (all[i].c, "connection", "id"), nm_text (all[i].c, "connection", "interface-name") ? nm_text (all[i].c, "connection", "interface-name") : ""))) unlink (all[i].path);
+        else if (first) { nd_conn_new (d, all[i].c, NS_MEMORY, ND_UNSAVED | ND_MADE | ND_GOES | ND_OTHERS)->seen = 1; all[i].c = NULL; }
         *all[i].uuid = 0;
     }
     for (size_t i = 0; i < n; i++) {
@@ -606,7 +609,7 @@ nd_conn_free_all (struct nd *d)
 {
     while (d->conns) {
         struct nd_conn *c = d->conn[d->conns - 1];
-        if (c->flags & ND_MADE && c->file) unlink (c->file);
+        if (c->flags & ND_MADE && c->file && !d->leaving) unlink (c->file);
         ns_drop (d, c);
     }
     free (d->conn);

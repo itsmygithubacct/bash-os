@@ -120,6 +120,9 @@ fi
 if [[ -x out/bash-nmcli ]]; then
   check 'nmcli --offline as recorded from NetworkManager' bash tests/nmcli/offline.sh out/bash-nmcli
 fi
+if command -v "${CC:-cc}" >/dev/null; then
+  check 'DHCP and router packets, whole and damaged' bash tests/nmcli/lease.sh
+fi
 if type -P dbus-daemon busctl gdbus dbus-send "${CC:-cc}" >/dev/null; then
   check 'D-Bus connections, with a private bus' bash tests/nmcli/bus.sh
 fi

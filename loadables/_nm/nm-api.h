@@ -28,6 +28,9 @@ static const struct no_member na_connection_active[] = {
 static const struct no_member na_dhcp4config[] = {
     { 'P', "Options", "a{sv}", "r" },
     { 0, NULL, NULL, NULL } };
+static const struct no_member na_dhcp6config[] = {
+    { 'P', "Options", "a{sv}", "r" },
+    { 0, NULL, NULL, NULL } };
 static const struct no_member na_device_bond[] = {
     { 'P', "HwAddress", "s", "rd" },
     { 'P', "Carrier", "b", "rd" },
@@ -305,6 +308,7 @@ const struct no_api no_apis[] = {
     { "org.freedesktop.NetworkManager.AgentManager", na_agentmanager },
     { "org.freedesktop.NetworkManager.Connection.Active", na_connection_active },
     { "org.freedesktop.NetworkManager.DHCP4Config", na_dhcp4config },
+    { "org.freedesktop.NetworkManager.DHCP6Config", na_dhcp6config },
     { "org.freedesktop.NetworkManager.Device.Bond", na_device_bond },
     { "org.freedesktop.NetworkManager.Device.Bridge", na_device_bridge },
     { "org.freedesktop.NetworkManager.Device.Dummy", na_device_dummy },

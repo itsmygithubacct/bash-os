@@ -40,7 +40,7 @@ int nn_flush (const struct nn *, int index);       /* takes away the addresses *
 
 int nn_set_mtu (int index, uint32_t mtu);
 /* A route with all that can be said about it. SCOPE: -1 what is usual. HAS and LOCK: bits of RTAX_*. */
-struct nn_way { struct nn_route r; int scope, tos, onlink, from6; uint32_t metric[20], has, lock; unsigned char source[16]; };
+struct nn_way { struct nn_route r; int scope, tos, onlink, from6, pref; uint32_t metric[20], has, lock; unsigned char source[16]; };
 struct nn_rule {
     int family, type, not, tos, protocol, to_len, from_len, suppress, users;
     unsigned char to[16], from[16];

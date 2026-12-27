@@ -10,7 +10,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-struct nq_dns { const struct nd_dev *v; int six, priority, routed; const struct nm_value *server, *search, *option; };
+struct nq_dns { const struct nd_dev *v; int six, priority, routed; const struct nm_value *server, *search, *domain, *option, *wins; };
 
 static void
 nq_words (struct nb_out *o, const struct nm_value *v)
@@ -51,8 +51,16 @@ nq_show (struct no_obj *ip, const struct nq_dns *x, int six)
     if (!six) no_put (ip, "NameserverData", &data);
     no_put (ip, "Nameservers", &old);
     nq_words (&words, x ? x->search : NULL); no_put (ip, "Searches", &words);
+    nq_words (&words, x ? x->domain : NULL); no_put (ip, "Domains", &words);
     nq_words (&words, x ? x->option : NULL); no_put (ip, "DnsOptions", &words);
     no_number (ip, "DnsPriority", x ? x->priority : 0);
+    if (!six) {
+        nq_words (&words, x ? x->wins : NULL); no_put (ip, "WinsServerData", &words);
+        a = nb_array (&old, 'u');
+        for (size_t i = 0; x && x->wins && i < x->wins->n; i++) { uint32_t n; if (inet_pton (AF_INET, x->wins->item[i], &n) == 1) nb_u32 (&old, n); }
+        nb_end (&old, a);
+        no_put (ip, "WinsServers", &old);
+    }
     free (data.d); free (old.d); free (words.d);
 }
 
@@ -76,6 +84,7 @@ nq_write (struct nd *d, const char *text)
     nb_set (&d->resolv, text);
     mkdir ("/run/NetworkManager", 0755);
     if ((f = fopen ("/run/NetworkManager/resolv.conf", "we"))) { fputs (text, f); fclose (f); }
+    if ((f = fopen ("/run/NetworkManager/no-stub-resolv.conf", "we"))) { fputs (text, f); fclose (f); }
     if (!lstat ("/etc/resolv.conf", &s) && S_ISLNK (s.st_mode)) return;      /* somebody else says where it is */
     unlink (temporary);
     if (!(f = fopen (temporary, "wxe"))) return;
@@ -104,14 +113,15 @@ nd_dns (struct nd *d)
     for (size_t i = 0; i < d->devs; i++)
         for (int six = 0; six < 2; six++) {
             struct nd_dev *v = d->dev[i];
-            const char *s = six ? "ipv6" : "ipv4", *method = v->ours && v->conf ? nm_text (v->applied, s, "method") : NULL;
+            const char *s = six ? "ipv6" : "ipv4", *method = v->ours && v->conf && v->live ? nm_text (v->applied, s, "method") : NULL;
             struct nq_dns x = { .v = v, .six = six };
             if (!method || nm_word_in ("disabled,ignore", method)) { nq_show (v->ip[six], NULL, six); continue; }
             x.priority = nm_number (v->applied, s, "dns-priority");
             if (!x.priority) x.priority = 100;
             x.routed = v->conf->gateway[six];
-            x.server = nm_value_get (v->applied, s, "dns"); x.search = nm_value_get (v->applied, s, "dns-search"); x.option = nm_value_get (v->applied, s, "dns-options");
+            x.server = nu_names (v, six, 0); x.search = nu_names (v, six, 1); x.domain = nu_names (v, six, 2); x.wins = nu_names (v, six, 3); x.option = nm_value_get (v->applied, s, "dns-options");
             nq_show (v->ip[six], &x, six);
+            if (!x.search->n) x.search = x.domain;
             if ((x.server && x.server->n) || (x.search && x.search->n)) all[n++] = x;
         }
     qsort (all, n, sizeof *all, nq_order);

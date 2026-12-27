@@ -459,6 +459,7 @@ nn_put_way (const struct nn_way *w, int add)
     if (!thrown) nn_attr32 (&q, RTA_OIF, r->index);
     if (via && !thrown) nn_attr (&q, RTA_GATEWAY, r->via, size);
     if (!nn_zero (r->from)) nn_attr (&q, RTA_PREFSRC, r->from, size);
+    if (w->pref) { unsigned char pref = w->pref > 0 ? 1 : 3; nn_attr (&q, RTA_PREF, &pref, 1); }      /* RFC 4191 */
     if (w->has | w->lock) {
         unsigned char d[256];
         size_t n = 0;

@@ -2,6 +2,7 @@
 /* The NetworkManager service: its objects on D-Bus follow what the kernel has. */
 #define _GNU_SOURCE
 #include "nm-daemon.h"
+#include "nm-lease.h"
 #include "nm-service.h"
 #include "nm-variant.h"
 #include <arpa/inet.h>
@@ -9,6 +10,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <linux/ethtool.h>
+#include <linux/rtnetlink.h>
 #include <linux/if.h>
 #include <linux/if_link.h>
 #include <linux/if_tunnel.h>
@@ -23,6 +25,7 @@
 #include <sys/ioctl.h>
 #include <sys/signalfd.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 static const struct { const char *kind; int type; const char *face; } nd_kinds[] = {
@@ -210,31 +213,38 @@ nd_release (struct nd *d, struct nd_dev *v, unsigned state, unsigned reason, int
 {
     struct no_obj *a = v->active;
     if (!a) { nd_state (d, v, state, reason); return; }
+    if (how == ND_FAILED) { nd_state (d, v, 120, reason); nd_active_state (d, a, 4, 3); reason = 0; }
     if (how == ND_ASKED || how == ND_ORDERLY) { nd_state (d, v, 110, reason); nd_active_state (d, a, 3, how == ND_ASKED ? 2 : 0); }
+    v->unplugged = 0;
+    v->resumed = 0;
     if (v->ours) {
-        na_apply (d, v, NULL);
-        na_link_back (d, v);
+        nu_stop (v);
+        if (d->leaving) na_conf_free (v); else { na_apply (d, v, NULL); na_link_back (d, v); }
         v->ours = 0;
         nm_conn_free (v->applied);
         v->applied = NULL;
-        nd_dns (d);
+        if (!d->leaving) nd_dns (d);
     }
     v->active = NULL;
     no_text (v->obj, "ActiveConnection", "/");
     no_paths (v->obj, "AvailableConnections", NULL, 0);
+    if (how == ND_FAILED) nd_whole (d);
     nd_state (d, v, state, reason);
-    nd_active_state (d, a, 4, how == ND_ASKED || how == ND_DELETED ? 2 : 3);
+    if (how != ND_FAILED) nd_active_state (d, a, 4, how == ND_ASKED || how == ND_DELETED ? 2 : 3);
     nd_whole (d);
+    for (int i = 0; i < 2; i++) if (v->dhcp[i]) no_text (v->obj, i ? "Dhcp6Config" : "Dhcp4Config", "/");
     if (d->tree.conns) no_flush (&d->tree);
     no_remove (&d->tree, a);
-    if (v->conn && v->conn->flags & ND_GOES) nd_conn_delete (d, v->conn);
+    for (int i = 0; i < 2; i++) if (v->dhcp[i]) { no_remove (&d->tree, v->dhcp[i]); v->dhcp[i] = NULL; }
+    v->taken = 0;
+    if (v->conn && v->conn->flags & ND_GOES && !(d->leaving && v->conn->flags & ND_OTHERS)) nd_conn_delete (d, v->conn);
     v->conn = NULL;
     v->controller = 0;
 }
 
-/* Somebody else has set the link up: it is connected, by a connection that says what is there. */
+/* Somebody else has set the link up: it is connected, by a connection that says what is there; OLD, if there was one already. */
 static void
-nd_adopt (struct nd *d, struct nd_dev *v, struct nn_link *l, struct nd_dev *controller)
+nd_adopt (struct nd *d, struct nd_dev *v, struct nn_link *l, struct nd_dev *controller, struct nd_conn *old)
 {
     static const unsigned way[] = { 40, 50, 70, 80, 90, 100 };
     char path[96];
@@ -242,7 +252,7 @@ nd_adopt (struct nd *d, struct nd_dev *v, struct nn_link *l, struct nd_dev *cont
     int ports = 0;
 
     if (no_get_number (v->obj, "State") < 20) nd_state (d, v, 20, 41);
-    v->conn = nd_conn_new (d, nx_connection (d, v, l, controller ? controller->conn->c : NULL), NS_MEMORY, ND_UNSAVED | ND_MADE | ND_GOES | ND_OTHERS);
+    v->conn = old ? old : nd_conn_new (d, nx_connection (d, v, l, controller ? controller->conn->c : NULL), NS_MEMORY, ND_UNSAVED | ND_MADE | ND_GOES | ND_OTHERS);
     no_paths (v->obj, "AvailableConnections", &v->conn->obj->path, 1);
     nd_state (d, v, 30, 41);
     snprintf (path, sizeof path, ND_PATH "/ActiveConnection/%d", ++d->next_active);
@@ -271,6 +281,8 @@ nd_adopt (struct nd *d, struct nd_dev *v, struct nn_link *l, struct nd_dev *cont
         if (way[i] == 100) nd_active_state (d, v->active, 2, 0);
     }
     v->kept = 1;
+    v->conn->stamp = time (NULL);
+    if (d->tree.conns) nd_stamps (d, 1);
 }
 
 /* The kernel gives a card no IPv6 addresses by itself while the card is ours: that is for a connection to say. */
@@ -354,8 +366,24 @@ nd_decide (struct nd *d, struct nd_dev *v, struct nn_link *l)
         return;
     }
     if (!v->managed) { int was = v->active != NULL; nd_release (d, v, 10, 75, ND_LOST); if (was) v->kept = 0; else nd_keep (d, v, l, 0); return; }
-    if (v->active && v->ours) return;                      /* somebody has asked for it, whatever udev says */
-    if (v->managed < 0 && !v->kept && nd_udev (l->index, "NM_UNMANAGED", flag, sizeof flag) && *flag == '1') { nd_release (d, v, 10, 77, ND_LOST); return; }
+    if (!d->tree.conns && !v->active && !v->next) {        /* the service has just started */
+        int was;
+        struct nd_conn *c = nz_before (d, v, &was);
+        if (was && !l->controller && (!c || c->flags & ND_OTHERS)) {
+            v->taken = 1 + up;
+            v->metric = na_metric (d, v);
+            nd_adopt (d, v, l, NULL, c);
+        } else if (c && up && !(c->flags & ND_OTHERS)) nd_resume (d, v, c);
+    }
+    if (v->active && v->taken == 1) { if (!up) return; v->taken = 2; }
+    if (v->next) return;
+    if (v->active && v->ours) {                            /* somebody has asked for it, whatever udev says */
+        if (v->type != ND_ETHERNET && v->type != ND_VETH) return;
+        if (!l->carrier) { if (!v->unplugged && v->plugged) v->unplugged = nd_now (); }
+        else { v->plugged = 1; if (v->unplugged) { v->unplugged = 0; nu_again (v); } }
+        return;
+    }
+    if (v->managed < 0 && !v->kept && !(v->active && v->taken) && nd_udev (l->index, "NM_UNMANAGED", flag, sizeof flag) && *flag == '1') { nd_release (d, v, 10, 77, ND_LOST); return; }
     if (v->managed < 0 && v->type == ND_GENERIC) { nd_release (d, v, 10, 69, ND_LOST); return; }
     if (v->active) {
         if (!up) { v->kept = 0; if (physical) nd_release (d, v, 20, 40, ND_LOST); else nd_release (d, v, 10, 70, ND_LOST); }
@@ -363,8 +391,8 @@ nd_decide (struct nd *d, struct nd_dev *v, struct nn_link *l)
         else if (v->controller && v->controller != l->controller) nd_release (d, v, 30, 41, ND_ORDERLY);
         return;
     }
-    if (up && above && above->active && above->type != ND_VRF) { nd_adopt (d, v, l, above); return; }
-    if (up && !above && (has || (leads && ports))) { nd_adopt (d, v, l, NULL); return; }
+    if (up && above && above->active && above->type != ND_VRF) { nd_adopt (d, v, l, above, NULL); return; }
+    if (up && !above && (has || (leads && ports))) { nd_adopt (d, v, l, NULL, NULL); return; }
     if (v->type == ND_WIFI) { nd_keep (d, v, l, 1); nd_state (d, v, 20, 2); return; }      /* nothing yet that would log in */
     if (v->managed > 0 && !physical) { if (state < 20) nd_state (d, v, 20, 41); nd_state (d, v, 30, 0); return; }
     if (physical) {
@@ -444,6 +472,7 @@ nd_drop (struct nd *d, struct nd_dev *v)
     no_send_all (&d->tree, m);
     nd_list (d);
     if (d->tree.conns) no_flush (&d->tree);
+    nz_forget (d, v);
     no_remove (&d->tree, v->obj);
     no_remove (&d->tree, v->ip[0]);
     no_remove (&d->tree, v->ip[1]);
@@ -502,12 +531,12 @@ nd_show_ip (struct nd *d, struct nd_dev *v, int six)
     no_put (v->ip[six], "AddressData", &data);
     no_put (v->ip[six], "Addresses", &old);
     a = nb_array (&data, 'a'); b = nb_array (&old, six ? '(' : 'a');
-    /* Of what we have set up: the routes that were asked for, those to the networks of the addresses, those in other tables. */
-    for (size_t j = 0, parts = v->ours && !six ? 3 : 1; j < parts * d->net.routes; j++) {
+    /* Of what we have set up: the routes that were asked for, those to the networks of the addresses, those from a DHCP server, those in other tables. */
+    for (size_t j = 0, parts = v->ours && !six ? 5 : 1; j < parts * d->net.routes; j++) {
         struct nn_route *x = &d->net.route[j % d->net.routes];
         uint32_t n;
         int table = x->table != 254 && x->table;
-        if (parts > 1 && j / d->net.routes != (table ? 2u : x->protocol == 2 ? 1u : 0u)) continue;
+        if (parts > 1 && j / d->net.routes != (table ? 4u : x->protocol == RTPROT_KERNEL ? 1u : x->protocol != RTPROT_DHCP ? 0u : x->prefix ? 2u : 3u)) continue;
         if (x->index != v->index || x->family != family || x->type != 1 || x->table == 255) continue;
         inet_ntop (family, x->to, text, sizeof text);
         k = nb_array (&data, '{');
@@ -529,6 +558,26 @@ nd_show_ip (struct nd *d, struct nd_dev *v, int six)
     no_put (v->ip[six], "RouteData", &data);
     no_put (v->ip[six], "Routes", &old);
     free (data.d); free (old.d);
+}
+
+/* The answers of DHCP servers. */
+void
+nd_dhcp_show (struct nd *d, struct nd_dev *v, int six, const struct nl_said *said)
+{
+    struct nb_out o = { 0 };
+    size_t mark;
+    if (!v->dhcp[six]) {
+        char path[96];
+        snprintf (path, sizeof path, ND_PATH "/DHCP%dConfig/%d", six ? 6 : 4, ++d->next_dhcp[six]);
+        v->dhcp[six] = no_add (&d->tree, path, six ? ".DHCP6Config" : ".DHCP4Config", v);
+        no_text (v->obj, six ? "Dhcp6Config" : "Dhcp4Config", path);
+    }
+    mark = nb_array (&o, '{');
+    for (size_t i = 0; said && i < said->n; i++) { nd_key (&o, said->p[i].name, "s"); nb_text (&o, said->p[i].value); }
+    nb_end (&o, mark);
+    no_put (v->dhcp[six], "Options", &o);
+    free (o.d);
+    if (d->tree.conns) no_flush (&d->tree);
 }
 
 static void
@@ -967,35 +1016,49 @@ nm_service (const char *bus)
     struct nb_conn *c;
     sigset_t set, old;
     int sig, rc = 0;
+    struct pollfd *p = malloc (5 * sizeof *p);
 
+    if (!p) abort ();
     d.tree.handler = nd_handler;
     d.tree.data = &d;
-    if (nn_open (&d.net)) { fprintf (stderr, "NetworkManager: netlink: %s\n", strerror (errno)); return 1; }
-    if (!(c = nb_connect (bus, 1))) { fprintf (stderr, "NetworkManager: D-Bus: %s\n", strerror (errno)); nn_close (&d.net); return 1; }
+    if (nn_open (&d.net)) { fprintf (stderr, "NetworkManager: netlink: %s\n", strerror (errno)); free (p); return 1; }
+    if (!(c = nb_connect (bus, 1))) { fprintf (stderr, "NetworkManager: D-Bus: %s\n", strerror (errno)); nn_close (&d.net); free (p); return 1; }
     /* Before anything is touched: only one may look after the links. */
-    if (nd_own (c)) { fprintf (stderr, "NetworkManager: another one is running\n"); nb_close (c); nn_close (&d.net); return 1; }
+    if (nd_own (c)) { fprintf (stderr, "NetworkManager: another one is running\n"); nb_close (c); nn_close (&d.net); free (p); return 1; }
     nd_start (&d);
     nd_conn_load (&d, 1);
     nd_stamps (&d, 0);
+    nz_begin ();
     nd_sync (&d);
+    for (size_t i = d.conns; i-- > 0; ) {                  /* whose device is gone */
+        int used = 0;
+        for (size_t k = 0; k < d.devs; k++) used |= d.dev[k]->conn == d.conn[i];
+        if (!used && d.conn[i]->flags & ND_OTHERS) nd_conn_delete (&d, d.conn[i]);
+    }
     no_flush (&d.tree);
     d.tree.conn = &c;
     d.tree.conns = 1;
+    nd_stamps (&d, 1);
     sigemptyset (&set);
     sigaddset (&set, SIGTERM); sigaddset (&set, SIGINT);
     sigprocmask (SIG_BLOCK, &set, &old);
     sig = signalfd (-1, &set, SFD_CLOEXEC);
     while (!d.stop && !c->dead) {
-        struct pollfd p[] = { { c->fd, POLLIN | (c->out.n ? POLLOUT : 0), 0 }, { d.net.fd, POLLIN, 0 }, { sig, POLLIN, 0 }, { d.radio, POLLIN, 0 }, { d.etc, POLLIN, 0 } };
+        const int fixed[5] = { c->fd, d.net.fd, sig, d.radio, d.etc };
+        int fds;
         struct nb_msg *m;
         /* Whoever asked for a connection has the answer before anything happens. */
         while ((m = nb_next (c))) { if (nd_reply (&d, m)) nb_free (m); else no_handle (&d.tree, c, m); nd_steps (&d); }
         nd_steps (&d);
         no_flush (&d.tree);
+        nz_note (&d);
         if (c->dead) break;
+        for (int i = 0; i < 5; i++) p[i] = (struct pollfd) { fixed[i], POLLIN, 0 };
         if (c->out.n) p[0].events |= POLLOUT;
-        if (poll (p, 5, -1) < 0 && errno != EINTR) break;
+        fds = nu_fds (&d, &p, 5);
+        if (poll (p, fds, nu_wait (&d)) < 0) { if (errno != EINTR) break; continue; }
         nb_flush (c);
+        nu_poll (&d, p + 5, fds - 5);
         if (p[2].revents) { struct signalfd_siginfo got; if (read (sig, &got, sizeof got) > 0) d.stop = 1; }
         if (p[3].revents) {
             char event[64];
@@ -1020,6 +1083,7 @@ nm_service (const char *bus)
             no_flush (&d.tree);
         }
     }
+    free (p);
     close (sig);
     sigprocmask (SIG_SETMASK, &old, NULL);
     if (c->dead) rc = 1;
@@ -1027,6 +1091,9 @@ nm_service (const char *bus)
     d.tree.conns = 0;
     d.tree.conn = NULL;
     nd_jobs_free (&d);
+    d.leaving = 1;
+    nz_note (&d);
+    nz_end ();
     while (d.devs) nd_drop (&d, d.dev[d.devs - 1]);
     nd_conn_free_all (&d);
     while (d.tree.n) no_remove (&d.tree, d.tree.obj[d.tree.n - 1]);

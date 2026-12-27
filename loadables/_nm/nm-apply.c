@@ -164,15 +164,15 @@ na_secret (unsigned char *to, size_t max)
 }
 
 /* Bytes that are always the same for this connection on this link: RFC 7217. */
-static void
-na_stable (const struct nm_conn *c, const struct nn_link *l, const char *use, unsigned char out[32])
+void
+na_stable (const struct nm_conn *c, const char *name, const char *use, unsigned char out[32])
 {
     unsigned char key[256];
     const char *id = nm_text (c, "connection", "stable-id"), *part[4];
     mbedtls_sha256_context h;
     size_t n = na_secret (key, sizeof key);
     if (!id || !*id) id = nm_text (c, "connection", "uuid");
-    part[0] = use; part[1] = l->name; part[2] = id; part[3] = "\xfe\x80";
+    part[0] = use; part[1] = name; part[2] = id; part[3] = "\xfe\x80";
     mbedtls_sha256_init (&h);
     mbedtls_sha256_starts (&h, 0);
     for (int i = 0; i < 4; i++) mbedtls_sha256_update (&h, (const unsigned char *) part[i], strlen (part[i]) + 1);
@@ -182,55 +182,136 @@ na_stable (const struct nm_conn *c, const struct nn_link *l, const char *use, un
     explicit_bzero (key, sizeof key);
 }
 
-static void
-na_link_local (struct nd_conf *f, const struct nm_conn *c, const struct nn_link *l)
+/* For a machine without a number of its own. */
+void
+na_secret_hash (const char *use, unsigned char out[32])
 {
-    unsigned char hash[32];
+    unsigned char key[256];
+    mbedtls_sha256_context h;
+    size_t n = na_secret (key, sizeof key);
+    mbedtls_sha256_init (&h);
+    mbedtls_sha256_starts (&h, 0);
+    mbedtls_sha256_update (&h, (const unsigned char *) use, strlen (use) + 1);
+    mbedtls_sha256_update (&h, key, n);
+    mbedtls_sha256_finish (&h, out);
+    mbedtls_sha256_free (&h);
+    explicit_bzero (key, sizeof key);
+}
+
+/* The address of this link in the network PREFIX/64. TURN: how many were taken already. */
+void
+na_suffix (const struct nm_conn *c, const char *name, const unsigned char mac[6], int ethernet, const unsigned char prefix[16], int turn, unsigned char out[16])
+{
+    unsigned char hash[32], token[16];
+    char use[64] = "ipv6";
+    size_t n = 4;
+    const char *t = nm_text (c, "ipv6", "token");
+    memcpy (out, prefix, 8);
+    if (t && *t && prefix[0] != 0xfe && inet_pton (AF_INET6, t, token) == 1) { memcpy (out + 8, token + 8, 8); return; }
+    if (nm_number (c, "ipv6", "addr-gen-mode") == 0 && ethernet) {
+        const unsigned char e[8] = { mac[0] ^ 2, mac[1], mac[2], 0xff, 0xfe, mac[3], mac[4], mac[5] };
+        memcpy (out + 8, e, 8);
+        return;
+    }
+    for (int i = 0; prefix[0] != 0xfe && i < 8; i++) n += snprintf (use + n, sizeof use - n, " %02x", prefix[i]);
+    if (turn) snprintf (use + n, sizeof use - n, " %d", turn);
+    na_stable (c, name, use, hash);
+    memcpy (out + 8, hash, 8);
+}
+
+static void
+na_link_local (struct nd_conf *f, const struct nm_conn *c, const struct nn_link *l, int turn)
+{
+    static const unsigned char here[16] = { 0xfe, 0x80 };
     struct nn_addr *a;
     struct nn_way *w;
     f->addr = na_more (f->addr, f->addrs, sizeof *a);
     a = &f->addr[f->addrs++];
     *a = (struct nn_addr) { .index = l->index, .family = AF_INET6, .prefix = 64, .scope = RT_SCOPE_LINK, .valid = UINT32_MAX, .preferred = UINT32_MAX };
-    a->own[0] = 0xfe; a->own[1] = 0x80;
-    if (nm_number (c, "ipv6", "addr-gen-mode") == 0 && l->mac_len == 6) {
-        const unsigned char e[8] = { l->mac[0] ^ 2, l->mac[1], l->mac[2], 0xff, 0xfe, l->mac[3], l->mac[4], l->mac[5] };
-        memcpy (a->own + 8, e, 8);
-    } else { na_stable (c, l, "ipv6", hash); memcpy (a->own + 8, hash, 8); }
+    na_suffix (c, l->name, l->mac, l->mac_len == 6, here, turn, a->own);
     memcpy (a->a, a->own, 16);
     w = na_way (f, l->index, AF_INET6, 64, 1024, RT_TABLE_MAIN, RTPROT_KERNEL);
     w->r.to[0] = 0xfe; w->r.to[1] = 0x80;
 }
 
+void
+na_add_way (struct nd_conf *f, int index, int family, const unsigned char to[16], int prefix, const unsigned char *via, const unsigned char *from, int protocol, uint32_t metric, uint32_t table, int pref)
+{
+    static const unsigned char zero[16];
+    struct nn_way *w;
+    if (via && !memcmp (via, zero, 16)) via = NULL;
+    for (size_t i = 0; i < f->ways; i++) {         /* what the connection says comes first */
+        const struct nn_route *r = &f->way[i].r;
+        if (r->family == family && r->prefix == prefix && r->metric == metric && r->table == (int) table && !memcmp (r->to, to, 16) && (family == AF_INET || !memcmp (r->via, via ? via : zero, 16))) return;
+    }
+    if (via && family == AF_INET && !na_within (f, family, via)) na_add_way (f, index, family, via, 32, NULL, from, protocol, metric, table, 0);
+    w = na_way (f, index, family, prefix, metric, table, protocol);
+    memcpy (w->r.to, to, 16);
+    if (via) memcpy (w->r.via, via, 16);
+    if (from) memcpy (w->r.from, from, 16);
+    w->pref = pref;
+    if (!prefix && via && table == RT_TABLE_MAIN) f->gateway[family == AF_INET6] = 1;
+}
+
+void
+na_add_addr (struct nd_conf *f, int index, int family, const unsigned char own[16], int prefix, unsigned flags, uint32_t valid, uint32_t preferred, int protocol, uint32_t metric, uint32_t table)
+{
+    struct nn_addr *a;
+    unsigned char net[16];
+    for (size_t i = 0; i < f->addrs; i++) if (f->addr[i].family == family && !memcmp (f->addr[i].own, own, 16)) return;
+    f->addr = na_more (f->addr, f->addrs, sizeof *a);
+    a = &f->addr[f->addrs++];
+    *a = (struct nn_addr) { .index = index, .family = family, .prefix = prefix, .flags = flags, .valid = valid, .preferred = preferred };
+    memcpy (a->own, own, 16); memcpy (a->a, own, 16);
+    if (family == AF_INET && own[0] == 169 && own[1] == 254) a->scope = RT_SCOPE_LINK;
+    if (!protocol || (family == AF_INET && prefix == 32)) return;
+    memcpy (net, own, 16);
+    na_mask (net, prefix);
+    na_add_way (f, index, family, net, prefix, NULL, family == AF_INET ? own : NULL, protocol, metric, table, 0);
+    if (family == AF_INET && a->scope == RT_SCOPE_LINK && prefix == 16) {                /* names are asked for by multicast there */
+        const unsigned char many[16] = { 224 };
+        na_add_way (f, index, family, many, 4, NULL, NULL, RTPROT_STATIC, metric, table, 0);
+    }
+}
+
+void
+na_drop_ways (struct nd_conf *f, const unsigned char *a)
+{
+    for (size_t i = f->ways; i--; )
+        if (f->way[i].r.family == AF_INET && (!a || !memcmp (f->way[i].r.from, a, 16))) memmove (f->way + i, f->way + i + 1, (--f->ways - i) * sizeof *f->way);
+    if (!a) f->gateway[0] = 0;
+}
+
 int
 na_known (const struct nm_conn *c)
 {
-    const char *four = nm_text (c, "ipv4", "method"), *six = nm_text (c, "ipv6", "method");
-    if (four && !nm_word_in ("manual,disabled", four)) return 0;
-    if (six && !nm_word_in ("manual,disabled,ignore,link-local,auto", six)) return 0;
-    /* Nothing listens for routers yet: "auto" has an address of the link only, which is enough when the other family is there. */
-    return !(six && !strcmp (six, "auto") && (!four || strcmp (four, "manual") || !nm_number (c, "ipv6", "may-fail")));
+    const char *duid = nm_text (c, "ipv6", "dhcp-duid");
+    return !(duid && nm_word_in ("lease,llt,stable-llt", duid));
 }
 
 struct nd_conf *
-na_conf (const struct nm_conn *c, const struct nn_link *l, uint32_t usual)
+na_conf (struct nd_dev *v, const struct nn_link *l)
 {
+    const struct nm_conn *c = v->applied;
+    uint32_t metrics[2] = { 0, 0 }, tables[2] = { RT_TABLE_MAIN, RT_TABLE_MAIN };
     struct nd_conf *f = calloc (1, sizeof *f);
     if (!f) abort ();
     for (int six = 0; six < 2; six++) {
         const char *s = six ? "ipv6" : "ipv4", *method = nm_text (c, s, "method"), *gateway = nm_text (c, s, "gateway");
-        const struct nm_value *v;
+        const struct nm_value *x;
         int family = six ? AF_INET6 : AF_INET;
         int64_t metric = nm_number (c, s, "route-metric"), table = nm_number (c, s, "route-table");
         if (method && six) f->ignore = !strcmp (method, "ignore");
         if (!method || !strcmp (method, "disabled") || !strcmp (method, "ignore")) continue;
-        if (metric < 0) metric = usual;
+        if (metric < 0) metric = v->metric;
         if (!metric && six) metric = 1024;
         if (table <= 0) table = RT_TABLE_MAIN;
-        for (size_t i = 0; (v = nm_value_get (c, s, "addresses")) && i < v->n; i++) {
+        metrics[six] = metric; tables[six] = table;
+        for (size_t i = 0; (x = nm_value_get (c, s, "addresses")) && i < x->n; i++) {
             char text[64], *slash;
             struct nn_addr *a;
             struct nn_way *w;
-            snprintf (text, sizeof text, "%s", v->item[i]);
+            snprintf (text, sizeof text, "%s", x->item[i]);
             f->addr = na_more (f->addr, f->addrs, sizeof *a);
             a = &f->addr[f->addrs++];
             *a = (struct nn_addr) { .index = l->index, .family = family, .prefix = six ? 128 : 32, .valid = UINT32_MAX, .preferred = UINT32_MAX };
@@ -244,7 +325,7 @@ na_conf (const struct nm_conn *c, const struct nn_link *l, uint32_t usual)
             na_mask (w->r.to, a->prefix);
             if (!six) memcpy (w->r.from, a->own, 16);
         }
-        for (size_t i = 0; (v = nm_value_get (c, s, "routes")) && i < v->n; i++) na_route (f, v->item[i], v->key ? v->key[i] : NULL, l->index, family, metric, table);
+        for (size_t i = 0; (x = nm_value_get (c, s, "routes")) && i < x->n; i++) na_route (f, x->item[i], x->key ? x->key[i] : NULL, l->index, family, metric, table);
         if (gateway && *gateway) {
             unsigned char via[16] = { 0 };
             inet_pton (family, gateway, via);
@@ -252,9 +333,10 @@ na_conf (const struct nm_conn *c, const struct nn_link *l, uint32_t usual)
             memcpy (na_way (f, l->index, family, 0, metric, table, RTPROT_STATIC)->r.via, via, 16);
             f->gateway[six] = table == RT_TABLE_MAIN;
         }
-        if (six) na_link_local (f, c, l);                  /* the last one comes first in every list */
-        for (size_t i = 0; (v = nm_value_get (c, s, "routing-rules")) && i < v->n; i++) na_rule (f, v->item[i], family);
+        if (six) na_link_local (f, c, l, nu_turn (v));                  /* the last one comes first in every list */
+        for (size_t i = 0; (x = nm_value_get (c, s, "routing-rules")) && i < x->n; i++) na_rule (f, x->item[i], family);
     }
+    if (v->live) nu_extend (v, f, metrics[0], tables[0], metrics[1], tables[1]);
     return f;
 }
 
@@ -280,6 +362,13 @@ na_rule_used (const struct nd *d, const struct nd_dev *but, const struct nn_rule
 }
 
 void
+na_conf_free (struct nd_dev *v)
+{
+    if (v->conf) { free (v->conf->addr); free (v->conf->way); free (v->conf->rule); free (v->conf); }
+    v->conf = NULL;
+}
+
+void
 na_apply (struct nd *d, struct nd_dev *v, struct nd_conf *new)
 {
     static const struct nd_conf none;
@@ -296,8 +385,9 @@ na_apply (struct nd *d, struct nd_dev *v, struct nd_conf *new)
         if (k == f->ways) nn_put_way (&old->way[i], 0);
     }
     /* Addresses nobody asked for go, also those that were there before. */
-    for (size_t i = 0; i < d->net.addrs; i++) if (d->net.addr[i].index == v->index && !(f->ignore && d->net.addr[i].family == AF_INET6)) { there = na_more (there, n, sizeof *there); there[n++] = d->net.addr[i]; }
+    for (size_t i = 0; i < d->net.addrs; i++) if (d->net.addr[i].index == v->index && !(d->net.addr[i].family == AF_INET6 && (f->ignore || (f->temporary && d->net.addr[i].flags & IFA_F_TEMPORARY)))) { there = na_more (there, n, sizeof *there); there[n++] = d->net.addr[i]; }
     for (size_t i = 0; i < n; i++) {
+        if (new && v->resumed && !nu_has (v, there[i].family == AF_INET6)) continue;
         for (k = 0; k < f->addrs && !na_same_addr (&f->addr[k], &there[i]); k++) ;
         if (k == f->addrs && nn_put_addr (&there[i], 0) && errno != EADDRNOTAVAIL && errno != ENODEV) na_failed ("an old address", v);
     }
@@ -311,19 +401,23 @@ na_apply (struct nd *d, struct nd_dev *v, struct nd_conf *new)
             if ((r->protocol == RTPROT_KERNEL && r->to[0] == 0xfe ? 2 : memcmp (r->via, zero, 16) != 0) == turn && nn_put_way (&f->way[i], 1)) na_failed ("a route", v);
         }
     for (size_t i = 0; i < f->rules; i++) if (nn_put_rule (&f->rule[i], 1) && errno != EEXIST) na_failed ("a rule", v);
-    if (v->conf) { free (v->conf->addr); free (v->conf->way); free (v->conf->rule); free (v->conf); }
+    if (f->mtu && !nm_number (v->applied, "802-3-ethernet", "mtu")) {
+        const struct nn_link *l = nn_find (&d->net, v->index);
+        if (l && l->mtu != f->mtu) { if (!v->mtu) v->mtu = l->mtu; if (nn_set_mtu (v->index, f->mtu)) na_failed ("the MTU", v); }
+    }
+    na_conf_free (v);
     v->conf = new;
     nn_read (&d->net);
 }
 
-static void
-na_six (const char *name, const char *what, const char *value)
+void
+na_six_number (const char *name, const char *what, int value)
 {
-    char path[128];
-    int fd;
+    char path[128], text[16];
+    int fd, n = snprintf (text, sizeof text, "%d", value);
     snprintf (path, sizeof path, "/proc/sys/net/ipv6/conf/%s/%s", name, what);
     if ((fd = open (path, O_WRONLY | O_CLOEXEC)) < 0) return;
-    if (write (fd, value, 1) < 0) { /* without IPv6 there is nothing to switch */ }
+    if (write (fd, text, n) < 0) { /* without IPv6 there is nothing to switch */ }
     close (fd);
 }
 
@@ -334,7 +428,7 @@ na_mac (struct nd_dev *v, const struct nn_link *l, const char *text, unsigned ch
     if (!text || !*text || !strcmp (text, "preserve")) return 0;
     if (!strcmp (text, "permanent")) { if (l->permanent_len != 6) return 0; memcpy (mac, l->permanent, 6); return 1; }
     if (!strcmp (text, "random")) { if (getentropy (mac, 6)) return 0; }
-    else if (!strcmp (text, "stable") || !strcmp (text, "stable-ssid")) { na_stable (v->applied, l, "mac", hash); memcpy (mac, hash, 6); }
+    else if (!strcmp (text, "stable") || !strcmp (text, "stable-ssid")) { na_stable (v->applied, l->name, "mac", hash); memcpy (mac, hash, 6); }
     else return nm_parse_mac (text, mac, 6) == 6;
     mac[0] = (mac[0] & 0xfc) | 2;
     return 1;
@@ -352,7 +446,7 @@ void
 na_link (struct nd *d, struct nd_dev *v, const struct nn_link *l)
 {
     const char *six = nm_text (v->applied, "ipv6", "method");
-    int64_t mtu = nm_setting_get (v->applied, "802-3-ethernet") ? nm_number (v->applied, "802-3-ethernet", "mtu") : 0;
+    int64_t mtu = nm_setting_get (v->applied, "802-3-ethernet") ? nm_number (v->applied, "802-3-ethernet", "mtu") : 0, privacy = nm_number (v->applied, "ipv6", "ip6-privacy");
     unsigned char mac[6];
     int ignored = six && !strcmp (six, "ignore");
 
@@ -361,10 +455,13 @@ na_link (struct nd *d, struct nd_dev *v, const struct nn_link *l)
         na_set_mac (l, mac);
     }
     if (mtu > 0 && mtu != l->mtu) { if (!v->mtu) v->mtu = l->mtu; if (nn_set_mtu (l->index, mtu)) na_failed ("the MTU", v); }
-    na_six (l->name, "accept_ra", "0");
-    na_six (l->name, "addr_gen_mode", ignored ? "0" : "1");
-    if (ignored) na_six (l->name, "disable_ipv6", "1");                /* it makes its address when it is switched on */
-    na_six (l->name, "disable_ipv6", !six || !strcmp (six, "disabled") ? "1" : "0");
+    na_six_number (l->name, "accept_ra", 0);
+    na_six_number (l->name, "addr_gen_mode", !ignored);
+    na_six_number (l->name, "use_tempaddr", privacy > 0 ? privacy : 0);
+    if (privacy > 0 && nm_number (v->applied, "ipv6", "temp-valid-lifetime") > 0) na_six_number (l->name, "temp_valid_lft", nm_number (v->applied, "ipv6", "temp-valid-lifetime"));
+    if (privacy > 0 && nm_number (v->applied, "ipv6", "temp-preferred-lifetime") > 0) na_six_number (l->name, "temp_prefered_lft", nm_number (v->applied, "ipv6", "temp-preferred-lifetime"));
+    if (ignored) na_six_number (l->name, "disable_ipv6", 1);           /* it makes its address when it is switched on */
+    na_six_number (l->name, "disable_ipv6", !six || !strcmp (six, "disabled"));
     if (nn_set_up (l->index, 1)) na_failed ("the state", v);
     nn_read (&d->net);
 }

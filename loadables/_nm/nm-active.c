@@ -186,7 +186,7 @@ na_copy (const struct nm_conn *c)
 }
 
 /* As the connection has it; or the usual number for this kind of device, the next one when another device has that. */
-static uint32_t
+uint32_t
 na_metric (const struct nd *d, const struct nd_dev *v)
 {
     uint32_t m = na_types[na_type (v->type, NULL)].metric;
@@ -214,12 +214,91 @@ na_begin (struct nd *d, struct nd_dev *v, struct nd_conn *c, unsigned flags)
     return v->next;
 }
 
+void
+nd_resume (struct nd *d, struct nd_dev *v, struct nd_conn *c)
+{
+    const char *why;
+    struct nn_link *l = nn_find (&d->net, v->index);
+    if (!l || v->active || v->next || na_in_use (d, c) || !nd_fits (c->c, v, l, &why) || na_missing (c->c, v)) return;
+    na_begin (d, v, c, 0x40);
+    v->resumed = 1;
+}
+
 static void
 na_state (struct nd *d, struct nd_dev *v, unsigned state)
 {
     nd_state (d, v, state, 0);
     nd_primary (d);
     if (d->tree.conns) no_flush (&d->tree);
+}
+
+/* What is known now goes to the kernel and to those who ask. */
+static void
+na_tell (struct nd *d, struct nd_dev *v)
+{
+    struct nn_link *l = nn_find (&d->net, v->index);
+    if (l) { struct nn_link copy = *l; na_apply (d, v, na_conf (v, &copy)); nu_served (v); }
+    nd_dns (d);
+    if ((l = nn_find (&d->net, v->index))) nd_show (d, v, l);
+}
+
+/* It has what it needs. */
+static void
+na_finish (struct nd *d, struct nd_dev *v)
+{
+    na_state (d, v, 80);
+    na_state (d, v, 90);
+    v->conn->stamp = time (NULL);
+    v->conn->tries = 0;
+    na_state (d, v, 100);
+    nd_active_state (d, v->active, 2, 0);
+    nd_primary (d);
+    if (d->tree.conns) no_flush (&d->tree);
+    no_text (v->active, "Ip4Config", v->ip[0]->path); no_text (v->active, "Ip6Config", v->ip[1]->path);
+    nd_stamps (d, 1);
+}
+
+/* It is not to be had. After some tries there is a pause. */
+#define NA_TRIES 4
+#define NA_PAUSE 300000
+static void
+na_fail (struct nd *d, struct nd_dev *v)
+{
+    struct nd_conn *c = v->conn;
+    int64_t most = nm_number (c->c, "connection", "autoconnect-retries");
+    if (most < 0) most = NA_TRIES;
+    if (most && ++c->tries >= most) { c->tries = 0; c->again = nd_now () + NA_PAUSE; }
+    nd_release (d, v, 30, 5, ND_FAILED);
+}
+
+/* Goes on where something has arrived or its time has come. */
+static void
+na_progress (struct nd *d, struct nd_dev *v)
+{
+    unsigned state = no_get_number (v->obj, "State"), flags, old;
+    int turns = 0, r;
+    if (!v->live || (state != 70 && state != 100)) return;
+    if (v->unplugged && nd_now () >= v->unplugged + ND_PATIENCE) { v->unplugged = 0; nd_release (d, v, 20, 40, ND_LOST); return; }
+    do {
+        nu_tick (d, v);
+        if (!nu_dirty (v)) break;
+        na_tell (d, v);
+        nu_tick (d, v);
+        nd_primary (d);
+    } while (++turns < 4);
+    old = no_get_number (v->active, "StateFlags");
+    flags = (old & ~24u) | (nu_has (v, 0) ? 8 : 0) | (nu_has (v, 1) ? 16 : 0);
+    if (state == 100) flags |= old;
+    r = nu_ready (v);
+    if (flags != old) { no_number (v->active, "StateFlags", flags); if (d->tree.conns) no_flush (&d->tree); }
+    if (r < 0) { na_fail (d, v); return; }
+    if (state == 70 && r) na_finish (d, v);
+    if (v->resumed && nu_has (v, 0) && nu_has (v, 1)) { v->resumed = 0; nu_touch (v); }
+    if (no_get_number (v->obj, "State") != 100) return;
+    for (int six = 0; six < 2; six++) {
+        no_number (v->obj, six ? "Ip6Connectivity" : "Ip4Connectivity", v->conf && v->conf->gateway[six] ? 4 : 3);
+        no_text (v->active, six ? "Dhcp6Config" : "Dhcp4Config", v->dhcp[six] ? v->dhcp[six]->path : "/");
+    }
 }
 
 static void
@@ -247,19 +326,9 @@ na_step (struct nd *d, struct nd_dev *v)
     na_state (d, v, 50);
     no_number (a, "StateFlags", flags |= 4);
     na_state (d, v, 70);
-    if ((l = nn_find (&d->net, v->index))) na_apply (d, v, na_conf (v->applied, l, v->metric));
-    nd_dns (d);
-    no_text (a, "Ip4Config", v->ip[0]->path); no_text (a, "Ip6Config", v->ip[1]->path);
-    if ((l = nn_find (&d->net, v->index))) nd_show (d, v, l);
-    no_number (a, "StateFlags", flags |= 8 | 16);
-    na_state (d, v, 80);
-    na_state (d, v, 90);
-    c->stamp = time (NULL);
-    na_state (d, v, 100);
-    for (int six = 0; six < 2; six++) no_number (v->obj, six ? "Ip6Connectivity" : "Ip4Connectivity", v->conf && v->conf->gateway[six] ? 4 : 3);
-    nd_active_state (d, a, 2, 0);
-    nd_primary (d);
-    nd_stamps (d, 1);
+    v->unplugged = v->plugged = 0;
+    if ((l = nn_find (&d->net, v->index))) v->plugged = l->carrier, nu_start (d, v, l);
+    na_progress (d, v);
 }
 
 /* What connects by itself: the highest priority first, then what was there last. */
@@ -276,7 +345,7 @@ na_auto (struct nd *d)
             struct nd_conn *c = d->conn[k];
             int64_t p = nm_number (c->c, "connection", "autoconnect-priority"), q = best ? nm_number (best->c, "connection", "autoconnect-priority") : 0;
             const char *wanted = nm_text (c->c, "connection", "autoconnect");
-            if (c->blocked || c->flags & ND_OTHERS || (wanted && !strcmp (wanted, "false")) || na_in_use (d, c) || !nd_fits (c->c, v, l, &why) || na_missing (c->c, v)) continue;
+            if (c->blocked || c->again || c->flags & ND_OTHERS || (wanted && !strcmp (wanted, "false")) || na_in_use (d, c) || !nd_fits (c->c, v, l, &why) || na_missing (c->c, v)) continue;
             if (!best || p > q || (p == q && c->stamp > best->stamp)) best = c;
         }
         if (best) na_begin (d, v, best, 0x40);
@@ -287,10 +356,12 @@ void
 nd_steps (struct nd *d)
 {
     int turns = 0, any;
+    for (size_t i = 0; i < d->conns; i++) if (d->conn[i]->again && d->conn[i]->again <= nd_now ()) d->conn[i]->again = 0;
     do {
         any = 0;
         na_auto (d);
         for (size_t i = 0; i < d->devs; i++) if (d->dev[i]->next) { any = 1; no_announce (&d->tree); nd_whole (d); na_step (d, d->dev[i]); }
+        for (size_t i = 0; i < d->devs; i++) na_progress (d, d->dev[i]);
     } while (any && ++turns < 8);
 }
 
@@ -355,7 +426,8 @@ nd_activate (struct nd *d, const char *name, struct nb_msg *call, struct nb_in *
     if (!nd_fits (c->c, v, l, &why)) return ND_REFUSE ("UnknownConnection", why);
     if ((why = na_missing (c->c, v))) return ND_REFUSE ("Failed", why);
     if (!v->managed) v->managed = -1;
-    v->blocked = c->blocked = 0;
+    v->blocked = c->blocked = c->tries = 0;
+    c->again = 0;
     no_number (v->obj, "Autoconnect", 1);
     /* It can be connected with one device only. */
     for (size_t i = 0; i < d->devs; i++) if (d->dev[i] != v && d->dev[i]->conn == c) nd_release (d, d->dev[i], 30, 60, ND_ORDERLY);
@@ -379,6 +451,7 @@ nd_reapply (struct nd *d, struct nd_dev *v, struct nb_msg *call, struct nb_in *i
     uint64_t version;
     struct nn_link *l = nn_find (&d->net, v->index);
     const char *why;
+    int other = 0;
 
     nb_skip (in, "a{sa{sv}}");
     version = nb_get_u64 (in);
@@ -392,14 +465,17 @@ nd_reapply (struct nd *d, struct nd_dev *v, struct nb_msg *call, struct nb_in *i
         return ND_REFUSE ("Device.IncompatibleConnection", "the connection is for another device");
     }
     if ((why = na_missing (new, v))) { nm_conn_free (new); return ND_REFUSE ("Failed", why); }
+    for (int six = 0; six < 2; six++) {            /* what others have said stays, unless they are asked another way */
+        const char *s = six ? "ipv6" : "ipv4", *was = nm_text (v->applied, s, "method"), *is = nm_text (new, s, "method");
+        if (strcmp (was ? was : "", is ? is : "")) other = 1;
+    }
+    if (other) nu_stop (v);
     nm_conn_free (v->applied);
     v->applied = new;
     v->applied_version++;
     { struct nn_link copy = *l; na_link (d, v, &copy); }
-    if ((l = nn_find (&d->net, v->index))) { na_apply (d, v, na_conf (new, l, v->metric)); }
-    nd_dns (d);
-    for (int six = 0; six < 2; six++) no_number (v->obj, six ? "Ip6Connectivity" : "Ip4Connectivity", v->conf->gateway[six] ? 4 : 3);
-    if ((l = nn_find (&d->net, v->index))) nd_show (d, v, l);
-    nd_primary (d);
+    if (!v->live && (l = nn_find (&d->net, v->index))) nu_start (d, v, l);
+    nu_touch (v);
+    na_progress (d, v);
     return nb_answer (call);
 }
