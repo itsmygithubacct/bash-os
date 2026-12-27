@@ -69,26 +69,27 @@ static const char *const commands[] = {
     "dist-clean", "autoremove", "auto-remove", "autopurge", "list", "search", "show", "policy",
     "depends", "rdepends", "showsrc", "source", "satisfy", "build-dep", "indextargets",
     "showauto", "showmanual", "showhold", "showinstall", "showremove", "showpurge",
-    "auto", "manual", "hold", "unhold", "deinstall", "minimize-manual", "add", "ident", NULL
+    "changelog", "edit-sources", "modernize-sources", "dselect-upgrade", "auto", "manual", "hold", "unhold", "deinstall", "minimize-manual", "add", "ident", NULL
 };
 static const char *cmd;
 static int apt_style, mark, cdrom, quiet, simulate, uris;
 static struct ac_words args;
 static struct al_pkg **packages;
 struct choice {
-    int automatic, requested, remove, needed, saved;
-    struct al_ver *install;
+    int automatic, requested, remove, needed, saved, visited, early;
+    struct al_ver *install, *want;
 };
 static struct choice *state;
-static int frontend_locked, state_changed;
 #define ST(p) state[(p)->id]
 
 static void clear_staging (void);
+static void discard_transfers (void);
 
 static void __attribute__ ((noreturn))
 fail (const char *what)
 {
     clear_staging ();
+    discard_transfers ();
     ac_say ('E', "%s", what);
     ac_end (0);
 }
@@ -338,34 +339,211 @@ source_base (const struct al_source *s)
         : dp_text ("%sdists/%s/", s->uri, s->dist);
 }
 
-/* Ask Debian's verifier to check exactly the bytes we will parse. Never
-   search PATH for the verifier. Only a single explicit signing keyring is
-   supported. With no verifier or an ambiguous policy, fail closed. */
+#include "apt-acquire.h"
+
+/* sqv accepts a signature made before a key expired. Require a currently
+   usable certificate too. Ask GnuPG to interpret the self-signatures on
+   precisely the selected rings without consulting a user's trust database.
+   Treat a questionable signing subkey conservatively as sqv reports the
+   primary certificate fingerprint, not always the signing subkey. */
+static int
+live_signer (FILE *signers, struct ac_words keys)
+{
+    struct ac_words args = { 0 }, live = { 0 }, rejected = { 0 };
+    const char *options[] = { "/usr/bin/gpg", "--no-options", "--batch", "--no-keyring",
+        "--no-autostart", "--no-auto-key-retrieve", "--trust-model", "always",
+        "--homedir", scratch, "--with-colons", "--show-keys", NULL };
+    for (int i = 0; options[i]; i++)
+        ac_push (&args, options[i]);
+    for (size_t i = 0; i < keys.count; i++)
+        ac_push (&args, keys.at[i]);
+    FILE *info = tmpfile ();
+    if (!info)
+        return 0;
+    pid_t child = fork ();
+    if (!child) {
+        if (dup2 (fileno (info), STDOUT_FILENO) < 0)
+            _exit (1);
+        char *env[] = { "LC_ALL=C", NULL };
+        execve (args.at[0], args.at, env);
+        _exit (1);
+    }
+    int rc;
+    if (child < 0 || waitpid (child, &rc, 0) != child || rc)
+        return 0;
+    rewind (info);
+    char line[16384], *primary = NULL;
+    int bad = 0, fingerprint = 0;
+    while (fgets (line, sizeof line, info)) {
+        if (!strchr (line, '\n'))
+            return 0;
+        char *rest = line, *f[12];
+        for (int i = 0; i < 12; i++)
+            f[i] = strsep (&rest, ":");
+        if (!strcmp (f[0], "pub") || !strcmp (f[0], "sub")) {
+            if (!f[11])
+                return 0;
+            int invalid = strpbrk (f[1], "reid") != NULL || strchr (f[11], 'D')
+                || (*f[6] && strtoll (f[6], NULL, 10) <= time (NULL));
+            fingerprint = !strcmp (f[0], "pub");
+            if (fingerprint) {
+                primary = NULL;
+                bad = invalid;
+            } else if (invalid && primary && strpbrk (f[11], "sS"))
+                ac_push_new (&rejected, primary);
+        } else if (fingerprint && !strcmp (f[0], "fpr")) {
+            if (!f[9] || !*f[9])
+                return 0;
+            primary = strdup (f[9]);
+            ac_push_new (bad ? &rejected : &live, primary);
+            fingerprint = 0;
+        }
+    }
+    if (ferror (info))
+        return 0;
+    fclose (info);
+    rewind (signers);
+    while (fgets (line, sizeof line, signers)) {
+        line[strcspn (line, "\r\n")] = 0;
+        int ok = 0;
+        for (size_t i = 0; i < live.count; i++)
+            ok |= !strcasecmp (line, live.at[i]);
+        for (size_t i = 0; i < rejected.count; i++)
+            if (!strcasecmp (line, rejected.at[i]))
+                ok = 0;
+        if (ok)
+            return 1;
+    }
+    return 0;
+}
+
+/* sqv checks key and signature validity using Debian's crypto policy.
+   gpgv also reports expired and revoked keys on its machine-readable fd,
+   including cases where the process exit code alone would accept them. */
+static void
+verify_release (const struct al_source *s, FILE **input, const char *signature)
+{
+    struct ac_words keys = keyrings (s), w = { 0 };
+    int sqv = !access ("/usr/bin/sqv", X_OK) && !access ("/usr/bin/gpg", X_OK);
+    if (!sqv && access ("/usr/bin/gpgv", X_OK))
+        fail ("Repository verification needs sqv with gpg, or gpgv. No indexes were accepted.");
+    FILE *status = tmpfile ();
+    char *output = work_file (".verified");
+    if (!status)
+        fail ("Unable to check repository signature");
+    ac_push (&w, sqv ? "/usr/bin/sqv" : "/usr/bin/gpgv");
+    for (size_t i = 0; i < keys.count; i++) {
+        ac_push (&w, "--keyring");
+        ac_push (&w, keys.at[i]);
+    }
+    if (!sqv)
+        ac_push (&w, "--status-fd=1");
+    if (!signature) {
+        if (sqv)
+            ac_push (&w, "--cleartext");
+        ac_push (&w, "--output");
+        ac_push (&w, output);
+    } else {
+        if (sqv)
+            ac_push (&w, "--signature-file");
+        ac_push (&w, signature);
+    }
+    ac_push (&w, "/proc/self/fd/0");
+    pid_t child = fork ();
+    if (!child) {
+        if (dup2 (fileno (*input), 0) < 0 || dup2 (fileno (status), 1) < 0)
+            _exit (1);
+        char *env[] = { "LC_ALL=C", "SEQUOIA_CRYPTO_POLICY=/usr/share/apt/default-sequoia.config", NULL };
+        execve (w.at[0], w.at, env);
+        _exit (1);
+    }
+    int rc;
+    if (child < 0 || waitpid (child, &rc, 0) != child || rc)
+        fail ("The repository signature could not be verified.");
+    if (sqv && !live_signer (status, keys))
+        fail ("No current, unrevoked signing key was found for this repository.");
+    if (!sqv) {
+        char line[4096];
+        int valid = 0;
+        rewind (status);
+        while (fgets (line, sizeof line, status)) {
+            if (strncmp (line, "[GNUPG:] ", 9) || !strchr (line, '\n'))
+                fail ("Invalid verifier status");
+            char *tag = line + 9;
+            if (!strncmp (tag, "VALIDSIG ", 9)) {
+                struct ac_words f = al_words ((struct al_text) { tag, strlen (tag) });
+                if (f.count < 10 || (strcmp (f.at[8], "8") && strcmp (f.at[8], "9") && strcmp (f.at[8], "10")))
+                    fail ("Weak or unknown digest on Release signature");
+                valid++;
+            } else if (strstr (tag, "EXP") || strstr (tag, "REV") || strstr (tag, "BADSIG")
+                       || strstr (tag, "ERRSIG") || strstr (tag, "NODATA"))
+                fail ("Bad, expired or revoked repository signature");
+        }
+        if (ferror (status) || !valid)
+            fail ("No valid repository signature");
+    }
+    fclose (status);
+    if (!signature) {
+        fclose (*input);
+        *input = fopen (output, "rb");
+        if (!*input)
+            fail ("Cannot read verified Release metadata");
+    }
+}
+
+struct release_info {
+    struct al_text text;
+    const char *path, *signature;
+    int clear, checked;
+};
+static struct release_info *releases;
+
 static struct al_text
 release_text (const struct al_source *s)
 {
-    const char *base = local_path (source_base (s));
-    char *path = dp_text ("%sInRelease", base);
-    int clear = !access (path, F_OK);
-    if (!clear)
-        path = dp_text ("%sRelease", base);
-    int explicit = al_yes (s->trusted, -1);
+    if (!releases) {
+        releases = calloc (al_source_count, sizeof *releases);
+        if (!releases)
+            fail ("Out of memory");
+    }
+    struct release_info *r = releases + (s - al_sources);
+    if (r->checked)
+        return r->text;
+    const char *base = source_base (s);
+    int trust = al_yes (s->trusted, -1);
     for (size_t i = 0; i < al_source_count; i++) {
         struct al_source *other = &al_sources[i];
         if (!strcmp (s->uri, other->uri) && !strcmp (s->dist, other->dist)
-            && (explicit != al_yes (other->trusted, -1)
+            && (trust != al_yes (other->trusted, -1)
                 || strcmp (s->signed_by ? s->signed_by : "", other->signed_by ? other->signed_by : "")))
             fail ("Conflicting values set for repository authentication");
     }
-    if (explicit == 0)
-        fail ("The repository is not trusted.");
-    FILE *in = fopen (path, "rb");
+    if (trust == 0 || (network_uri (base) && trust == 1))
+        fail ("Unsigned network repositories and explicitly untrusted sources require system APT");
+    char *cached = dp_text ("%s%s", ac_dir ("Dir::State::lists"), al_file_name (base));
+    const char *path = transfer (dp_text ("%sInRelease", base), ".in", dp_text ("%sInRelease", cached), 16777216);
+    int clear = path && !access (path, F_OK);
+    if (!clear) {
+        path = transfer (dp_text ("%sRelease", base), ".rel", dp_text ("%sRelease", cached), 16777216);
+        if (path && !access (path, F_OK) && trust != 1) {
+            r->signature = transfer (dp_text ("%sRelease.gpg", base), ".sig", NULL, 1048576);
+            if (!r->signature || access (r->signature, R_OK))
+                fail ("The repository is not signed.");
+        }
+    }
+    FILE *in = path ? fopen (path, "rb") : NULL;
     if (!in) {
-        if (explicit == 1 && errno == ENOENT && !clear)
-            return (struct al_text) { NULL, 0 };
+        if (trust == 1 && path && errno == ENOENT && !clear) {
+            r->checked = 1;
+            return r->text;
+        }
         fail (dp_text ("The repository '%s %s Release' does not have a Release file.", s->uri, s->dist));
     }
-    FILE *snapshot = tmpfile ();
+    r->clear = clear;
+    /* Authenticate and publish the very same bytes even if a file:
+       repository changes while the verifier is running. */
+    r->path = work_file (".metadata");
+    FILE *snapshot = fopen (r->path, "w+ex");
     char buffer[16384];
     size_t n, total = 0;
     while ((n = fread (buffer, 1, sizeof buffer, in))) {
@@ -376,40 +554,24 @@ release_text (const struct al_source *s)
     if (!total || ferror (in) || fseek (snapshot, 0, SEEK_SET))
         fail ("Invalid Release file");
     fclose (in);
-    if (explicit != 1) {
-        const char *key = s->signed_by;
-        if (!key || *key != '/' || strpbrk (key, ", \t\n") || (!clear && access (dp_text ("%s.gpg", path), R_OK)))
-            fail (dp_text ("The repository '%s %s Release' is not signed.", s->uri, s->dist));
-        char dir[] = "/tmp/apt-verify.XXXXXX";
-        if (!mkdtemp (dir))
-            fail ("Could not open verification directory");
-        char *output = dp_text ("%s/verified", dir);
-        fflush (stdout);
-        pid_t child = fork ();
-        if (!child) {
-            if (dup2 (fileno (snapshot), 0) < 0 || !freopen ("/dev/null", "w", stdout))
-                _exit (1);
-            char *env[] = { "LC_ALL=C", "SEQUOIA_CRYPTO_POLICY=/usr/share/apt/default-sequoia.config", NULL };
-            if (clear)
-                execle ("/usr/bin/sqv", "sqv", "--keyring", key, "--cleartext", "--output", output,
-                        "/proc/self/fd/0", (char *) NULL, env);
-            else
-                execle ("/usr/bin/sqv", "sqv", "--keyring", key, "--signature-file", dp_text ("%s.gpg", path),
-                        "/proc/self/fd/0", (char *) NULL, env);
-            _exit (1);
+    if (r->signature) {
+        const char *copy = work_file (".signature");
+        FILE *sig = fopen (r->signature, "rb"), *out = fopen (copy, "wex");
+        if (!sig || !out)
+            fail ("Cannot read detached signature");
+        total = 0;
+        while ((n = fread (buffer, 1, sizeof buffer, sig))) {
+            total += n;
+            if (total > 1048576 || fwrite (buffer, 1, n, out) != n)
+                fail ("Invalid detached signature");
         }
-        int status;
-        int ok = child > 0 && waitpid (child, &status, 0) == child && !status;
-        if (ok && clear) {
-            fclose (snapshot);
-            snapshot = fopen (output, "rb");
-            ok = snapshot != NULL;
-        }
-        unlink (output);
-        rmdir (dir);
-        if (!ok)
-            fail ("The repository signature could not be verified.");
+        if (!total || ferror (sig) || fclose (out))
+            fail ("Invalid detached signature");
+        fclose (sig);
+        r->signature = copy;
     }
+    if (trust != 1)
+        verify_release (s, &snapshot, r->signature);
     struct stat st;
     if (fstat (fileno (snapshot), &st) || st.st_size <= 0 || st.st_size > 16 * 1024 * 1024
         || fseek (snapshot, 0, SEEK_SET))
@@ -419,8 +581,20 @@ release_text (const struct al_source *s)
         fail ("Invalid Release file");
     fclose (snapshot);
     struct al_text text = { data, st.st_size };
-    if (clear && explicit == 1 && !al_unsign (path, &text))
-        ac_end (0);
+    if (clear && trust == 1 && !al_unsign (path, &text))
+        fail ("Malformed InRelease");
+    size_t at = 0;
+    struct al_text key, value, all;
+    int validity = 0, dates = 0, hashes = 0;
+    while (at < text.n) {
+        if (al_next_field (text, &at, &key, &value, &all) <= 0)
+            fail ("Malformed Release metadata");
+        validity += al_is (key, "Valid-Until");
+        dates += al_is (key, "Date");
+        hashes += al_is (key, "SHA256");
+    }
+    if (dates > 1 || validity > 1 || hashes != 1)
+        fail ("Ambiguous Release metadata or missing SHA256 checksums");
     for (int i = 0; i < 2; i++) {
         char *date = al_field_text (text, i ? "Valid-Until" : "Date");
         if (date) {
@@ -433,64 +607,203 @@ release_text (const struct al_source *s)
                 fail ("Release file is expired or not valid yet");
         }
     }
-    return text;
+    r->checked = 1;
+    return r->text = text;
 }
 
-/* Verify the uncompressed Packages data, both before publishing an index
-   and before trusting a cached record as an archive digest. */
+struct index_digest {
+    const char *hash;
+    uint64_t size;
+};
+
+static struct index_digest
+index_digest (struct al_text release, const char *name)
+{
+    if (!release.at)
+        return (struct index_digest) { 0 };
+    char *lines = al_field_text (release, "SHA256"), *save;
+    struct index_digest result = { 0 };
+    if (!lines)
+        return result;
+    for (char *line = strtok_r (lines, "\n", &save); line; line = strtok_r (NULL, "\n", &save)) {
+        char *pos, *hash = strtok_r (line, " \t", &pos);
+        char *length = strtok_r (NULL, " \t", &pos), *file = strtok_r (NULL, " \t", &pos);
+        if (!file || strcmp (file, name))
+            continue;
+        if (result.hash || strlen (hash) != 64 || strspn (hash, "0123456789abcdefABCDEF") != 64
+            || strspn (length, "0123456789") != strlen (length))
+            fail ("Invalid Release checksum");
+        result.hash = hash;
+        result.size = strtoull (length, NULL, 10);
+    }
+    return result;
+}
+
+static void
+check_digest (struct index_digest want, const char *data, size_t size)
+{
+    unsigned char digest[32];
+    char hex[65];
+    if (!want.hash || want.size != size || mbedtls_sha256 ((const unsigned char *) data, size, digest, 0))
+        fail ("Missing or incorrect SHA256 index checksum");
+    for (int i = 0; i < 32; i++)
+        sprintf (hex + 2 * i, "%02x", digest[i]);
+    if (strcasecmp (want.hash, hex))
+        fail ("Hash Sum mismatch");
+}
+
 static void
 check_index (const struct al_source *s, const char *name, const char *data, size_t size)
 {
     struct al_text release = release_text (s);
-    if (!release.at)
+    if (release.at)
+        check_digest (index_digest (release, name), data, size);
+}
+
+struct index_job {
+    const struct al_source *source;
+    const char *base, *name, *output;
+    int optional;
+};
+static struct index_job *jobs_to_fetch;
+static size_t njobs;
+static struct ac_words pending_files, destinations;
+
+static const char *
+pending (const char *uri)
+{
+    char *path = work_file (".ready");
+    ac_push (&pending_files, path);
+    ac_push (&destinations, dp_text ("%s%s", ac_dir ("Dir::State::lists"), al_file_name (uri)));
+    return path;
+}
+
+static void
+queue_metadata (const char *base, const char *name, const char *path)
+{
+    const char *data;
+    size_t size;
+    struct stat st;
+    if (!path)
         return;
-    char *lines = al_field_text (release, "SHA256"), *save;
-    unsigned char digest[32];
-    char hex[65];
-    if (!lines || mbedtls_sha256 ((const unsigned char *) data, size, digest, 0))
-        fail ("Missing SHA256 index checksums");
-    for (int i = 0; i < 32; i++)
-        sprintf (hex + 2 * i, "%02x", digest[i]);
-    for (char *line = strtok_r (lines, "\n", &save); line; line = strtok_r (NULL, "\n", &save)) {
-        char *pos, *hash = strtok_r (line, " \t", &pos);
-        char *length = strtok_r (NULL, " \t", &pos), *file = strtok_r (NULL, " \t", &pos);
-        if (file && !strcmp (file, name) && !strcasecmp (hash, hex)
-            && !strcmp (length, dp_text ("%zu", size)))
-            return;
-    }
-    fail ("Hash Sum mismatch");
+    if (!al_load (path, &data, &size, &st))
+        fail ("Cannot read repository metadata");
+    const char *dest = pending (dp_text ("%s%s", base, name));
+    char *tmp;
+    FILE *out = temporary (dest, &tmp);
+    fwrite (data, 1, size, out);
+    publish (out, tmp, dest);
 }
 
 static void
 index_file (const struct al_source *s, const char *base, const char *name, int optional)
 {
     char *uri = dp_text ("%s%s", base, name);
-    char *dest = dp_text ("%s%s", ac_dir ("Dir::State::lists"), al_file_name (uri));
     if (uris) {
         printf ("'%s.xz' %s 0 \n", uri, al_file_name (uri));
         return;
     }
-    const char *path = local_path (uri);
-    const char *suffixes[] = { "", ".xz", ".gz", ".bz2", ".lz4", ".zst", NULL };
+    if (njobs >= 4096)
+        fail ("Too many index targets");
+    jobs_to_fetch = xrealloc (jobs_to_fetch, (njobs + 1) * sizeof *jobs_to_fetch);
+    jobs_to_fetch[njobs++] = (struct index_job) { s, base, name, pending (uri), optional };
+}
+
+static void
+get_index (const struct index_job *job)
+{
+    const struct al_source *s = job->source;
+    const char *base = job->base, *name = job->name;
+    struct al_text release = release_text (s);
+    struct index_digest plain = index_digest (release, name);
+    int by_hash = release.at && al_yes (al_field_text (release, "Acquire-By-Hash"), 0)
+        && ac_bool ("Acquire::By-Hash", 1);
+    const char *suffixes[] = { ".xz", ".zst", ".gz", ".bz2", ".lz4", "", NULL };
     for (int i = 0; suffixes[i]; i++) {
-        char *src = dp_text ("%s%s", path, suffixes[i]), *tmp;
-        struct stat st;
-        const char *data;
-        size_t size;
-        if (stat (src, &st))
+        const char *suffix = suffixes[i];
+        char *filename = dp_text ("%s%s", name, suffix);
+        struct index_digest want = index_digest (release, filename);
+        if (release.at && !want.hash)
             continue;
-        if (!S_ISREG (st.st_mode) || !al_load (src, &data, &size, &st))
+        if (want.size > 1073741824 || plain.size > 1073741824)
+            fail ("Index is too large");
+        const char *src = NULL;
+        if (by_hash && want.hash) {
+            const char *slash = strrchr (name, '/');
+            char *uri = dp_text ("%s%.*sby-hash/SHA256/%s", base, slash ? (int) (slash + 1 - name) : 0,
+                                name, want.hash);
+            src = transfer (uri, suffix, NULL, want.size);
+        }
+        if (!src || access (src, R_OK))
+            src = transfer (dp_text ("%s%s", base, filename), suffix, NULL, want.size);
+        if (!src || access (src, R_OK))
+            continue;
+        struct stat st;
+        size_t size;
+        const char *data;
+        if (stat (src, &st) || !S_ISREG (st.st_mode) || st.st_size > 1073741824)
+            fail ("Invalid package index");
+        if (want.hash && *suffix) {
+            int fd = open (src, O_RDONLY | O_CLOEXEC);
+            void *map = fd < 0 ? MAP_FAILED : mmap (NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+            if (map == MAP_FAILED)
+                fail ("Cannot read compressed package index");
+            check_digest (want, map, st.st_size);
+            munmap (map, st.st_size);
+            close (fd);
+        }
+        if (!al_load (src, &data, &size, &st))
             fail (dp_text ("Unable to read %s", src));
         check_index (s, name, data, size);
-        FILE *out = temporary (dest, &tmp);
+        char *tmp;
+        FILE *out = temporary (job->output, &tmp);
         fwrite (data, 1, size, out);
-        publish (out, tmp, dest);
+        publish (out, tmp, job->output);
         if (quiet < 2)
-            printf ("Get:1 %s %s %s [%zu B]\n", s->uri, s->dist, name, size);
+            printf ("Get:%zu %s %s %s [%zu B]\n", (size_t) (job - jobs_to_fetch) + 1, s->uri, s->dist, name, size);
         return;
     }
-    if (!optional)
-        fail (dp_text ("Failed to fetch %s  File not found", uri));
+    if (!job->optional || plain.hash)
+        fail (dp_text ("Failed to fetch %s%s", base, name));
+}
+
+/* Workers write only into the private directory. Reap the entire batch on
+   a failed transfer. Nothing is published until every checksum passes. */
+static void
+fetch_indexes (void)
+{
+    for (size_t first = 0; first < njobs; ) {
+        pid_t children[4];
+        int n = 0, bad = 0;
+        fflush (stdout);
+        while (n < 4 && first < njobs) {
+            pid_t child = fork ();
+            if (!child) {
+                get_index (&jobs_to_fetch[first]);
+                ac_end (1);
+            }
+            if (child < 0) {
+                bad = 1;
+                break;
+            }
+            children[n++] = child;
+            first++;
+        }
+        while (n) {
+            int status;
+            pid_t child = children[--n];
+            bad |= waitpid (child, &status, 0) != child || status;
+        }
+        if (bad)
+            fail ("Could not acquire all indexes. The previous lists were retained.");
+    }
+    for (size_t i = 0; i < pending_files.count; i++) {
+        if (access (pending_files.at[i], F_OK) && errno == ENOENT)
+            continue; /* optional binary-all */
+        if (rename (pending_files.at[i], destinations.at[i]))
+            fail ("Unable to publish verified package lists");
+    }
+    discard_transfers ();
 }
 
 static void
@@ -501,6 +814,10 @@ update (void)
     if (!al_read_sources ())
         ac_end (0);
     if (!uris) {
+        if (ac_list ("APT::Update::Pre-Invoke").count || ac_list ("APT::Update::Post-Invoke").count
+            || ac_list ("APT::Update::Post-Invoke-Success").count)
+            fail ("Configured update hooks require the system APT frontend");
+        refreshing = 1;
         const char *dir = ac_dir ("Dir::State::lists");
         mkdir (dir, 0755);
         lock_dir (dir, "lock");
@@ -510,8 +827,12 @@ update (void)
         char *base = source_base (s);
         if (uris)
             printf ("'%sInRelease' %sInRelease 0 \n", base, al_file_name (base));
-        else
+        else {
             release_text (s);
+            struct release_info *r = &releases[i];
+            queue_metadata (base, r->clear ? "InRelease" : "Release", r->path);
+            queue_metadata (base, "Release.gpg", r->signature);
+        }
         if (!s->parts.count)
             index_file (s, base, s->source ? "Sources" : "Packages", 0);
         for (size_t j = 0; j < s->parts.count; j++) {
@@ -526,12 +847,13 @@ update (void)
             }
         }
     }
+    if (!uris)
+        fetch_indexes ();
     if (!uris && quiet < 2)
         puts ("Reading package lists...");
 }
 
-/* file: archives are not retained in APT's cache. Keep a private,
-   verified copy until the dpkg child has finished using it. */
+/* Do not expose a partially verified set of downloads. */
 static char *staging;
 static struct ac_words staged;
 
@@ -546,38 +868,28 @@ clear_staging (void)
     staged.count = 0;
 }
 
-static char *
-fetch (struct al_ver *v, int download)
+static void
+finish_downloads (const char *dir)
 {
-    struct al_place *r = origin (v);
-    if (!r)
-        fail (dp_text ("Can't find a source to download version '%s' of '%s:%s'", v->version,
-                       v->pkg->group->name, v->pkg->arch));
-    const struct al_source *s = al_files[r->file].source;
-    char *file = al_field_text (r->text, "Filename"), *size = al_field_text (r->text, "Size");
-    char *hash = al_field_text (r->text, "SHA256");
-    if (!file || !size || !hash || strlen (hash) != 64 || strspn (size, "0123456789") != strlen (size))
-        fail ("Insufficient information available to perform this download securely");
-    char *uri = dp_text ("%s%s", s->uri, file);
-    char *name = dp_text ("%s_%s_%s.deb", v->pkg->group->name, al_replace (v->version, ":", "%3a"), v->arch);
-    if (dp_bad_name (v->pkg->group->name) || strchr (name, '/') || *name == '-' || *file == '/' || strstr (file, "../"))
-        fail ("Invalid package filename");
-    if (uris) {
-        char *md5 = al_field_text (r->text, "MD5sum");
-        printf ("'%s' %s %s %s\n", uri, name, size, download ? dp_text ("SHA256:%s", hash)
-                : md5 ? dp_text ("MD5Sum:%s", md5) : "");
-        return NULL;
+    for (size_t i = 0; i < staged.count; i++) {
+        const char *name = strrchr (staged.at[i], '/');
+        if (!name || rename (staged.at[i], dp_text ("%s%s", dir, name + 1)))
+            fail ("Could not store verified archive");
     }
-    struct al_file *index = &al_files[r->file];
-    check_index (s, index->flat ? "Packages" : dp_text ("%s/binary-%s/Packages", index->component, index->arch),
-                 index->data, index->size);
-    if (!download && !staging) {
-        staging = mkdtemp (dp_text ("%sapt.XXXXXX", ac_dir ("Dir::Cache::archives")));
+    clear_staging ();
+}
+
+static void
+verified_download (const char *uri, const char *name, const char *hash, const char *size, int download)
+{
+    if (!staging) {
+        staging = mkdtemp (dp_text ("%sapt.XXXXXX", download ? "./" : ac_dir ("Dir::Cache::archives")));
         if (!staging)
             fail ("Could not create archive staging directory");
     }
-    char *dest = download ? name : dp_text ("%s/%s", staging, name), *tmp;
-    FILE *in = fopen (local_path (uri), "rb");
+    char *dest = dp_text ("%s/%s", staging, name), *tmp;
+    const char *path = transfer (uri, ".deb", NULL, strtoull (size, NULL, 10));
+    FILE *in = path ? fopen (path, "rb") : NULL;
     if (!in)
         fail (dp_text ("Failed to fetch %s  %s", uri, strerror (errno)));
     FILE *out = temporary (dest, &tmp);
@@ -605,12 +917,140 @@ fetch (struct al_ver *v, int download)
         fail (dp_text ("Failed to fetch %s  Hash Sum mismatch", uri));
     }
     publish (out, tmp, dest);
-    if (!download)
-        ac_push (&staged, dest);
+    ac_push_new (&staged, dest);
+}
+
+static void
+source_package (char *spec)
+{
+    size_t len = strcspn (spec, "=/");
+    char *name = strndup (spec, len);
+    struct al_text best = { 0 };
+    struct al_file *index = NULL;
+    const char *version = NULL;
+    for (size_t i = 0; i < al_file_count; i++) {
+        struct al_file *f = &al_files[i];
+        if (f->kind != AL_SOURCES)
+            continue;
+        size_t pos = 0;
+        struct al_text text = { f->data, f->size }, record;
+        while (al_paragraph (text, &pos, &record)) {
+            if (!al_is (al_field (record, "Package"), name))
+                continue;
+            const char *v = al_field_text (record, "Version");
+            if (!v || (spec[len] == '=' && strcmp (spec + len + 1, v))
+                || (spec[len] == '/' && (!f->archive || strcmp (spec + len + 1, f->archive))))
+                continue;
+            if (!version || al_compare (v, version) > 0) {
+                best = record;
+                version = v;
+                index = f;
+            }
+        }
+    }
+    if (!index)
+        fail (dp_text ("Unable to find a source package for %s", spec));
+    const struct al_source *s = index->source;
+    char *directory = al_field_text (best, "Directory");
+    struct ac_words files = al_words (al_field (best, "Checksums-Sha256"));
+    if (!directory || *directory == '/' || strstr (directory, "..") || strpbrk (directory, "%?#\r\n")
+        || !files.count || files.count % 3)
+        fail ("Invalid source record or missing SHA256 checksums");
+    if (!uris)
+        check_index (s, index->flat ? "Sources" : dp_text ("%s/source/Sources", index->component),
+                     index->data, index->size);
+    for (size_t i = 0; i < files.count; i += 3) {
+        char *hash = files.at[i], *size = files.at[i + 1], *file = files.at[i + 2];
+        if (!isalnum ((unsigned char) *file) || strpbrk (file, "/%?#\\") || strlen (hash) != 64
+            || strspn (size, "0123456789") != strlen (size))
+            fail ("Invalid source package filename or checksum");
+        char *uri = dp_text ("%s%s/%s", s->uri, directory, file);
+        if (uris)
+            printf ("'%s' %s %s SHA256:%s\n", uri, file, size, hash);
+        else
+            verified_download (uri, file, hash, size, 1);
+    }
+}
+
+/* Only remove archive files from the configured cache. Never walk through
+   a symlink to a directory, and retain any file autoclean cannot classify. */
+static void
+clean_archives (int automatic)
+{
+    const char *path = ac_dir ("Dir::Cache::archives");
+    if (!strcmp (path, "/") || !*ac_find ("Dir::Cache::archives", ""))
+        fail ("Invalid archive cache directory");
+    if (!simulate)
+        lock_dir (path, "lock");
+    for (int partial = 0; partial <= 1; partial++) {
+        char *dir = dp_text ("%s%s", path, partial ? "partial" : "");
+        int fd = open (dir, O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        if (fd < 0 && errno == ENOENT)
+            continue;
+        DIR *in = fd < 0 ? NULL : fdopendir (fd);
+        if (!in)
+            fail ("Cannot read archive cache");
+        struct dirent *e;
+        while ((e = readdir (in))) {
+            const char *file = e->d_name;
+            size_t n = strlen (file);
+            struct stat st;
+            if (n <= 4 || strcmp (file + n - 4, ".deb") || fstatat (fd, file, &st, AT_SYMLINK_NOFOLLOW)
+                || !S_ISREG (st.st_mode))
+                continue;
+            if (automatic) {
+                char *copy = strndup (file, n - 4), *name = strsep (&copy, "_");
+                char *version = strsep (&copy, "_");
+                if (!version || !copy || !*copy || dp_bad_name (name))
+                    continue;
+                struct al_pkg *p = lookup (dp_text ("%s:%s", name, copy));
+                struct al_ver *v = p ? p->versions : NULL;
+                for (; v; v = v->next)
+                    if (!strcmp (v->version, al_unquote (version))
+                        && (origin (v) || (v == p->current && !ac_bool ("APT::Clean-Installed", 1))))
+                        break;
+                if (v)
+                    continue;
+                printf ("Del %s %s [%s]\n", name, version, size_label (st.st_size));
+            }
+            if (!simulate && unlinkat (fd, file, 0))
+                fail (dp_text ("Cannot remove cached archive %s", file));
+        }
+        closedir (in);
+    }
+}
+
+static char *
+fetch (struct al_ver *v, int download)
+{
+    struct al_place *r = origin (v);
+    if (!r)
+        fail (dp_text ("Can't find a source to download version '%s' of '%s:%s'", v->version,
+                       v->pkg->group->name, v->pkg->arch));
+    const struct al_source *s = al_files[r->file].source;
+    char *file = al_field_text (r->text, "Filename"), *size = al_field_text (r->text, "Size");
+    char *hash = al_field_text (r->text, "SHA256");
+    if (!file || !size || !hash || strlen (hash) != 64 || strspn (size, "0123456789") != strlen (size))
+        fail ("Insufficient information available to perform this download securely");
+    char *uri = dp_text ("%s%s", s->uri, file);
+    char *name = dp_text ("%s_%s_%s.deb", v->pkg->group->name, al_replace (v->version, ":", "%3a"), v->arch);
+    if (dp_bad_name (v->pkg->group->name) || strchr (name, '/') || *name == '-' || *file == '/' || strstr (file, "../"))
+        fail ("Invalid package filename");
+    if (uris) {
+        char *md5 = al_field_text (r->text, "MD5sum");
+        printf ("'%s' %s %s %s\n", uri, name, size, download ? dp_text ("SHA256:%s", hash)
+                : md5 ? dp_text ("MD5Sum:%s", md5) : "");
+        return NULL;
+    }
+    struct al_file *index = &al_files[r->file];
+    check_index (s, index->flat ? "Packages" : dp_text ("%s/binary-%s/Packages", index->component, index->arch),
+                 index->data, index->size);
+    verified_download (uri, name, hash, size, download);
+    uint64_t total = strtoull (size, NULL, 10);
     if (quiet < 2)
         printf ("Get:1 %.*s %s %s %s [%s]\n", (int) strlen (s->uri) - 1, s->uri, s->dist,
                 al_name (v->pkg), v->version, size_label (total));
-    return dest;
+    return name;
 }
 
 /* Invoke the compiled-in dpkg in a separate process, with selections on
@@ -625,16 +1065,6 @@ dpkg (struct ac_words words, FILE *input)
     if (!child) {
         if (input && (fseek (input, 0, SEEK_SET) || dup2 (fileno (input), 0) < 0))
             _exit (100);
-        if (frontend_locked) {
-            size_t n = 0;
-            while (export_env[n])
-                n++;
-            char **env = xmalloc ((n + 2) * sizeof *env);
-            memcpy (env, export_env, n * sizeof *env);
-            env[n] = strdup ("DPKG_FRONTEND_LOCKED=1");
-            env[n + 1] = NULL;
-            export_env = env;
-        }
         WORD_LIST *list = NULL;
         for (size_t i = words.count; i; i--)
             list = make_word_list (make_word (words.at[i - 1]), list);
@@ -765,6 +1195,82 @@ satisfies (struct al_dep *d)
     return 0;
 }
 
+static int essential (struct al_pkg *);
+
+static struct al_ver *
+available (struct al_pkg *p)
+{
+    if (ST (p).remove)
+        return NULL;
+    if (ST (p).want)
+        return ST (p).want;
+    return held (p) ? p->current : al_candidate (p);
+}
+
+/* A versioned dependency on a virtual package is matched against the
+   version on Provides, not against the provider's package version. */
+static struct al_ver *
+provider (struct al_pkg *p, int op, const char *version)
+{
+    struct al_ver *best = NULL;
+    for (struct al_provide *pr = p->provided; pr; pr = pr->next_reverse) {
+        struct al_ver *v = pr->owner;
+        if (available (v->pkg) != v || !al_op_holds (pr->version, op, version))
+            continue;
+        if (ST (v->pkg).requested)
+            return v;
+        if (!best || al_priority (v) > al_priority (best)
+            || (al_priority (v) == al_priority (best) && strcmp (al_name (v->pkg), al_name (best->pkg)) < 0))
+            best = v;
+    }
+    return best;
+}
+
+static void
+drop_package (struct al_pkg *p)
+{
+    if (ST (p).remove)
+        return;
+    if (ST (p).install || ST (p).requested || held (p) || essential (p))
+        fail ("Unable to correct problems, you have held broken packages.");
+    if (p->current) {
+        ST (p).remove = 1;
+        order[count++] = p;
+        removals++;
+    }
+}
+
+static void schedule (struct al_ver *, unsigned);
+
+static void
+resolve_conflict (struct al_pkg *p, struct al_dep *d, unsigned depth)
+{
+    struct al_pkg *other = d->target;
+    struct al_ver *v = planned (other);
+    if (other != p && v && al_op_holds (v->version, d->op, d->version)) {
+        struct al_ver *candidate = available (other);
+        if (candidate && !al_op_holds (candidate->version, d->op, d->version))
+            schedule (candidate, depth + 1);
+        else if (ST (p).requested && ST (other).want && !d->version) {
+            char *selected = dp_text ("%s:%s=%s", other->group->name, other->arch, ST (other).want->version);
+            char *source = dp_text ("%s:%s", p->group->name, p->arch);
+            ac_say ('E', "Unable to correct problems, you have held broken packages.");
+            fail (dp_text ("The following information from --solver 3.0 may provide additional context:\n"
+                           "Unable to satisfy dependencies. Reached two conflicting decisions:\n"
+                           "1. %s is selected %s\n2. %s is not selected for install because:\n"
+                           "   1. %s=%s is selected %s\n   2. %s %s %s\n      [selected %s]",
+                           selected, other->current ? "as an upgrade" : "for install", selected,
+                           source, d->owner->version, p->current ? "as an upgrade" : "for install",
+                           source, al_dep_names[d->type], al_name (other), source));
+        } else
+            drop_package (other);
+    }
+    for (struct al_provide *pr = other->provided; pr; pr = pr->next_reverse)
+        if (pr->owner->pkg != p && planned (pr->owner->pkg) == pr->owner
+            && al_op_holds (pr->version, d->op, d->version))
+            drop_package (pr->owner->pkg);
+}
+
 static void
 schedule (struct al_ver *v, unsigned depth)
 {
@@ -775,28 +1281,41 @@ schedule (struct al_ver *v, unsigned depth)
         fail ("Unable to correct problems, you have held broken packages.");
     ST (p).install = v;
     for (struct al_dep *d = v->deps; d; d = d->next) {
-        if (d->type != AD_DEPENDS && d->type != AD_PREDEPENDS)
+        if (d->type == AD_CONFLICTS || d->type == AD_BREAKS) {
+            resolve_conflict (p, d, depth);
+            continue;
+        }
+        int soft = (d->type == AD_RECOMMENDS && ac_bool ("APT::Install-Recommends", 1))
+            || (d->type == AD_SUGGESTS && ac_bool ("APT::Install-Suggests", 0));
+        if (!soft && d->type != AD_DEPENDS && d->type != AD_PREDEPENDS)
             continue;
         struct al_ver *choice = NULL;
         int ok = 0;
         for (;;) {
             ok |= satisfies (d);
-            struct al_ver *candidate = al_candidate (d->target);
+            struct al_ver *candidate = available (d->target);
             if (!choice && candidate && al_op_holds (candidate->version, d->op, d->version))
                 choice = candidate;
+            if (!choice)
+                choice = provider (d->target, d->op, d->version);
             if (!d->either || !d->next)
                 break;
             d = d->next;
         }
         if (!ok) {
+            if (!choice && soft)
+                continue;
             if (!choice)
                 fail ("Unable to correct problems, you have held broken packages.");
             schedule (choice, depth + 1);
         }
     }
+    for (struct al_dep *d = p->reverse; d; d = d->next_reverse)
+        if ((d->type == AD_CONFLICTS || d->type == AD_BREAKS) && d->owner->pkg != p
+            && planned (d->owner->pkg) == d->owner && al_op_holds (v->version, d->op, d->version))
+            drop_package (d->owner->pkg);
     if (!ST (p).requested && !p->current) {
         ST (p).automatic = 1;
-        state_changed = 1;
         extras++;
     }
     if (p->current)
@@ -804,6 +1323,33 @@ schedule (struct al_ver *v, unsigned depth)
     else
         installs++;
     order[count++] = p;
+}
+
+/* Follow reverse dependencies until removing another package would not
+   break a previously satisfied group of alternatives. */
+static void
+reverse_removals (void)
+{
+    for (size_t i = 0; i < count; i++) {
+        struct al_pkg *p = order[i];
+        if (!ST (p).remove)
+            continue;
+        for (struct al_dep *r = p->reverse; r; r = r->next_reverse) {
+            struct al_pkg *owner = r->owner->pkg;
+            if (planned (owner) != r->owner || (r->type != AD_DEPENDS && r->type != AD_PREDEPENDS))
+                continue;
+            int ok = 0, relevant = 0;
+            for (struct al_dep *d = r->owner->deps; d; d = d->next) {
+                relevant |= d == r;
+                ok |= satisfies (d);
+                if (!d->either) {
+                    if (relevant && !ok)
+                        drop_package (owner);
+                    relevant = ok = 0;
+                }
+            }
+        }
+    }
 }
 
 static void
@@ -825,7 +1371,6 @@ select_package (char *word, int remove)
         } else if (!ST (p).remove) {
             if (ST (p).install)
                 fail ("Conflicting package requests");
-            state_changed |= ST (p).automatic;
             ST (p).remove = 1;
             order[count++] = p;
             removals++;
@@ -838,7 +1383,8 @@ select_package (char *word, int remove)
         for (v = p->versions; v; v = v->next) {
             struct al_place *r = origin (v);
             if (word[n] == '=' ? !strcmp (want, v->version)
-                : r && al_files[r->file].archive && !strcmp (al_files[r->file].archive, want))
+                : r && ((al_files[r->file].archive && !strcmp (al_files[r->file].archive, want))
+                        || (al_files[r->file].codename && !strcmp (al_files[r->file].codename, want))))
                 break;
         }
         if (!v && !IS ("download") && quiet < 2)
@@ -847,6 +1393,11 @@ select_package (char *word, int remove)
                     "is only available from another source\n\n", name);
         if (!v)
             fail (dp_text ("Version '%s' for '%s' was not found", want, name));
+    }
+    if (!v && !word[n] && p->provided) {
+        v = provider (p, AO_ANY, NULL);
+        if (v)
+            p = v->pkg;
     }
     if (!v)
         fail (dp_text ("Package '%s' has no installation candidate", name));
@@ -871,7 +1422,6 @@ select_package (char *word, int remove)
             if (quiet < 2)
                 printf ("%s set to manually installed.\n", name);
             ST (p).automatic = 0;
-            state_changed = 1;
         }
         return;
     }
@@ -879,7 +1429,9 @@ select_package (char *word, int remove)
         printf ("Skipping %s, it is not installed and only upgrades are requested.\n", name);
         return;
     }
-    schedule (v, 0);
+    if (ST (p).want && ST (p).want != v)
+        fail ("Conflicting versions requested");
+    ST (p).want = v;
 }
 
 static void
@@ -903,9 +1455,62 @@ summary (int kind, const char *title)
         puts (apt_style ? "\n" : "");
 }
 
+/* Install pre-dependencies before unpacking their consumers. Independent
+   packages are visited in name order. A cycle of ordinary dependencies
+   needs only one unpack and configure per member. */
+static void
+visit_plan (struct al_pkg *p, struct al_pkg **sorted, size_t *used, unsigned depth, int early)
+{
+    struct al_ver *v = ST (p).install;
+    if (!v)
+        return;
+    ST (p).early |= early;
+    if (ST (p).visited)
+        return;
+    if (depth > 512)
+        fail ("Too many nested dependencies");
+    ST (p).visited = 1;
+    for (struct al_dep *d = v->deps; d; d = d->next) {
+        if (d->type != AD_PREDEPENDS && d->type != AD_DEPENDS)
+            continue;
+        int before = early || d->type == AD_PREDEPENDS;
+        if (ST (d->target).install)
+            visit_plan (d->target, sorted, used, depth + 1, before);
+        for (struct al_provide *pr = d->target->provided; pr; pr = pr->next_reverse)
+            if (ST (pr->owner->pkg).install == pr->owner)
+                visit_plan (pr->owner->pkg, sorted, used, depth + 1, before);
+    }
+    sorted[(*used)++] = p;
+}
+
+static void
+sort_plan (void)
+{
+    struct al_pkg **sorted = xmalloc ((count + 1) * sizeof *sorted);
+    size_t used = 0;
+    for (size_t i = 0; i < al_pkg_count; i++)
+        if (ST (packages[i]).install && essential (packages[i]))
+            visit_plan (packages[i], sorted, &used, 0, 1);
+    for (size_t i = 0; i < al_pkg_count; i++)
+        if (ST (packages[i]).remove)
+            sorted[used++] = packages[i];
+    for (size_t i = 0; i < al_pkg_count; i++) {
+        struct al_ver *v = ST (packages[i]).install;
+        for (struct al_dep *d = v ? v->deps : NULL; d; d = d->next)
+            if (d->type == AD_PREDEPENDS && ST (d->target).install)
+                visit_plan (packages[i], sorted, &used, 0, 0);
+    }
+    for (size_t i = 0; i < al_pkg_count; i++)
+        visit_plan (packages[i], sorted, &used, 0, 0);
+    if (used != count)
+        fail ("Inconsistent package plan");
+    order = sorted;
+}
+
 static void
 simulate_order (void)
 {
+    sort_plan ();
     for (int pass = 0; pass < 2; pass++)
         for (size_t i = 0; i < count; i++) {
             struct al_pkg *p = order[i];
@@ -916,13 +1521,18 @@ simulate_order (void)
                             al_name (p), p->current->version);
                 continue;
             }
+            if (pass && ST (p).early)
+                continue;
             struct al_place *r = origin (v);
             struct al_file *f = r ? &al_files[r->file] : NULL;
             printf ("%s %s", pass ? "Conf" : "Inst", al_name (p));
             if (!pass && p->current)
                 printf (" [%s]", p->current->version);
-            printf (" (%s %s%s%s [%s])\n", v->version, f && f->origin ? f->origin : "",
-                    f && f->archive ? ":" : "", f && f->archive ? f->archive : "localhost", v->arch);
+            char *details = dp_text (" (%s %s%s%s [%s])", v->version, f && f->origin ? f->origin : "",
+                                     f && f->archive ? ":" : "", f && f->archive ? f->archive : "localhost", v->arch);
+            puts (details);
+            if (!pass && ST (p).early)
+                printf ("Conf %s%s\n", al_name (p), details);
         }
 }
 
@@ -982,6 +1592,73 @@ clean_preview (void)
     printf ("Del %s %s\n", ac_file ("Dir::Cache::pkgcache"), ac_file ("Dir::Cache::srcpkgcache"));
 }
 
+/* A local archive is an explicit input, never a trusted repository. Only
+   expose its control record to the simulation that named it. */
+static void
+local_archives (void)
+{
+    extern int dpkg_deb_builtin (WORD_LIST *);
+    for (size_t i = 1; i < args.count; i++) {
+        char *path = args.at[i];
+        if (*path != '/' && strncmp (path, "./", 2) && strncmp (path, "../", 3))
+            continue;
+        size_t len = strlen (path);
+        struct stat st;
+        if (len < 5 || strcmp (path + len - 4, ".deb") || stat (path, &st) || !S_ISREG (st.st_mode))
+            fail (dp_text ("Unsupported file %s given on commandline", path));
+        char *control = work_file (".control");
+        fflush (stdout);
+        pid_t child = fork ();
+        if (!child) {
+            if (!freopen (control, "w", stdout))
+                _exit (1);
+            WORD_LIST *arg = make_word_list (make_word (path), NULL);
+            _exit (dpkg_deb_builtin (make_word_list (make_word ("--field"), arg)));
+        }
+        int status;
+        if (child < 0 || waitpid (child, &status, 0) != child || status)
+            fail (dp_text ("Unable to read package %s", path));
+        struct al_file *f = al_file_new (AL_PACKAGES, control);
+        if (!f || f->size > 16777216)
+            fail ("Invalid local package control file");
+        f->shown = path;
+        f->site = "";
+        f->flat = 1;
+        struct al_text t = { f->data, f->size };
+        char *name = al_field_text (t, "Package"), *version = al_field_text (t, "Version");
+        char *arch = al_field_text (t, "Architecture");
+        if (!name || dp_bad_name (name) || !version || !arch || strpbrk (version, "\r\n /")
+            || !al_read_packages ((int) al_file_count - 1))
+            fail ("Invalid local package");
+        args.at[i] = dp_text ("%s:%s=%s", name, arch, version);
+        if (quiet < 2)
+            printf ("Note, selecting '%s' instead of '%s'\n", name, path);
+    }
+    discard_transfers ();
+}
+
+/* A later selection can invalidate an earlier dependency, including a
+   versioned Provides. Check the final plan before fetching any archives. */
+static void
+check_dependencies (void)
+{
+    for (size_t i = 0; i < al_pkg_count; i++) {
+        struct al_ver *v = planned (packages[i]);
+        for (struct al_dep *d = v ? v->deps : NULL; d; d = d->next) {
+            if (d->type != AD_DEPENDS && d->type != AD_PREDEPENDS)
+                continue;
+            int ok = satisfies (d);
+            while (d->either && d->next) {
+                d = d->next;
+                ok |= satisfies (d);
+            }
+            if (!ok)
+                fail (dp_text ("Unmet dependencies for %s. Cannot resolve this request without system APT.",
+                               al_name (packages[i])));
+        }
+    }
+}
+
 static void
 transaction (void)
 {
@@ -996,8 +1673,10 @@ transaction (void)
         if (!access (ac_file ("Dir::State::extended_states"), F_OK))
             puts ("Reading state information...");
     }
-    if (IS ("check") || IS ("autoclean") || IS ("auto-clean"))
+    if (IS ("check")) {
+        check_dependencies ();
         return;
+    }
     for (size_t i = 1; i < args.count; i++) {
         char *word = args.at[i];
         size_t n = strlen (word);
@@ -1006,10 +1685,13 @@ transaction (void)
         else
             select_package (word, remove);
     }
-    if (automatic)
-        orphans ();
     if (ac_failed)
         ac_end (0);
+    for (size_t i = 0; i < al_pkg_count; i++)
+        if (ST (packages[i]).want)
+            schedule (ST (packages[i]).want, 0);
+    if (automatic)
+        orphans ();
     if (upgrade)
         for (size_t i = 0; i < al_pkg_count; i++) {
             struct al_pkg *p = packages[i];
@@ -1017,6 +1699,11 @@ transaction (void)
             if (v && v != p->current && !held (p))
                 schedule (v, 0);
         }
+    if (removals)
+        reverse_removals ();
+    if (IS ("upgrade") && (removals || (installs && !apt_style && !GET ("Upgrade-Allow-New"))))
+        fail ("This upgrade needs system APT to determine which packages to keep back.");
+    check_dependencies ();
     if (quiet < 2 || apt_style) {
         if (!apt_style && upgrade)
             puts ("Calculating upgrade...");
@@ -1042,6 +1729,17 @@ transaction (void)
     }
     if (removals && !ac_bool ("APT::Get::Remove", 1))
         fail ("Packages need to be removed but remove is disabled.");
+    if (quiet >= 2 || GET ("Assume-Yes"))
+        for (size_t i = 0; i < count; i++) {
+            struct al_pkg *p = order[i];
+            if (held (p) && !GET ("allow-change-held-packages"))
+                fail ("Held packages were changed and -y was used without --allow-change-held-packages.");
+            if (ST (p).remove && essential (p) && !GET ("allow-remove-essential"))
+                fail ("Essential packages were removed and -y was used without --allow-remove-essential.");
+            if (ST (p).install && p->current && al_compare (ST (p).install->version, p->current->version) < 0
+                && !GET ("allow-downgrades"))
+                fail ("Packages were downgraded and -y was used without --allow-downgrades.");
+        }
     if (simulate) {
         simulate_order ();
         return;
@@ -1096,10 +1794,9 @@ transaction (void)
             _exit (1);
         }
     }
-    struct ac_words words = { 0 };
-    if (removals && (installs || upgrades))
-        fail ("Mixed installation and removal is not supported");
-    ac_push (&words, removals ? (IS ("purge") || GET ("Purge") ? "--purge" : "--remove") : "--install");
+    /* Actual dpkg transactions are dispatched before opening the cache. */
+    if (!GET ("Download-Only"))
+        fail ("Package changes require system APT");
     if (installs || upgrades) {
         const char *dir = ac_dir ("Dir::Cache::archives");
         mkdir (dir, 0755);
@@ -1109,18 +1806,12 @@ transaction (void)
         struct al_pkg *p = order[i];
         if (ST (p).install && !ac_bool ("APT::Get::Download", 1))
             fail ("Download is disabled");
-        ac_push (&words, ST (p).install ? fetch (ST (p).install, 0) : al_name (p));
+        if (ST (p).install)
+            fetch (ST (p).install, 0);
     }
-    if (GET ("Download-Only")) {
-        clear_staging ();
-        if (quiet < 2)
-            puts ("Download complete and in download only mode");
-        return;
-    }
-    if (count)
-        dpkg (words, NULL);
-    if (state_changed)
-        write_state ();
+    finish_downloads (ac_dir ("Dir::Cache::archives"));
+    if (quiet < 2)
+        puts ("Download complete and in download only mode");
 }
 
 static void
@@ -1154,6 +1845,33 @@ usage (const char *program)
     puts ("Use -c FILE for configuration or -o KEY=VALUE to override one setting.");
 }
 
+/* Plan and execute with the same frontend. Do this in the isolated child,
+   before parsing its configuration, taking locks, or producing output.
+   A system command may itself be a link to the multicall shell. */
+static int
+system_program (const char *path)
+{
+    struct stat file, self;
+    return !stat (path, &file) && S_ISREG (file.st_mode) && !access (path, X_OK)
+        && !stat ("/proc/self/exe", &self)
+        && (file.st_dev != self.st_dev || file.st_ino != self.st_ino);
+}
+
+static void
+system_request (char **argv)
+{
+    const char *path = apt_style ? "/usr/bin/apt" : mark ? "/usr/bin/apt-mark"
+        : cdrom ? "/usr/bin/apt-cdrom" : "/usr/bin/apt-get";
+    if (!system_program (path)) {
+        if (!apt_style || !system_program ("/usr/bin/apt-get"))
+            return;
+        path = "/usr/bin/apt-get";
+    }
+    bos_pipe_as_given ();
+    execv (path, argv);
+    fail (dp_text ("Cannot start %s: %s", path, strerror (errno)));
+}
+
 static void
 apt_main (int argc, char **argv)
 {
@@ -1162,6 +1880,12 @@ apt_main (int argc, char **argv)
     mark = !strcmp (program, "apt-mark");
     cdrom = !strcmp (program, "apt-cdrom");
     cmd = ac_command (argc, argv, commands);
+    /* Debian's transaction engine owns its hooks, journals and recovery.
+       Never try a second implementation after starting a transaction. */
+    if (cmd && !IS ("help") && !IS ("moo") && !IS ("list") && !IS ("show") && !IS ("search")
+        && !IS ("policy") && !IS ("depends") && !IS ("rdepends") && !IS ("showsrc")
+        && !(mark && !strncmp (cmd, "show", 4)))
+        system_request (argv);
     if (apt_style && cmd && (IS ("policy") || IS ("depends") || IS ("rdepends") || IS ("showsrc"))) {
         bos_apt_cache_main (argc, argv);
     }
@@ -1219,6 +1943,38 @@ apt_main (int argc, char **argv)
         ac_end (1);
     }
     ac_finish ();
+    if (!mark && (IS ("build-dep") || IS ("satisfy") || IS ("changelog") || IS ("dselect-upgrade")
+                  || IS ("modernize-sources") || IS ("edit-sources") || IS ("indextargets")
+                  || (!simulate && (IS ("distclean") || IS ("dist-clean")))))
+        fail (dp_text ("%s requires the system APT frontend, which is unavailable", cmd));
+    if (IS ("source")) {
+        if (!uris && !GET ("Download-Only"))
+            fail ("Source extraction requires system APT. Use --download-only to acquire the files.");
+        if (args.count < 2)
+            fail ("Must specify at least one package to fetch source for");
+        if (!al_open (1))
+            ac_end (0);
+        for (size_t i = 1; i < args.count; i++)
+            source_package (args.at[i]);
+        finish_downloads ("./");
+        discard_transfers ();
+        ac_end (1);
+    }
+    if (IS ("clean") && !simulate) {
+        clean_archives (0);
+        ac_end (1);
+    }
+    if (IS ("autoclean") || IS ("auto-clean")) {
+        if (!al_open (0))
+            ac_end (0);
+        if (quiet < 2) {
+            puts ("Reading package lists...\nBuilding dependency tree...");
+            if (!access (ac_file ("Dir::State::extended_states"), F_OK))
+                puts ("Reading state information...");
+        }
+        clean_archives (1);
+        ac_end (1);
+    }
     if (IS ("update")) {
         update ();
         ac_end (1);
@@ -1230,26 +1986,23 @@ apt_main (int argc, char **argv)
     }
     if (!mark && !query && !IS ("download") && !IS ("install") && !IS ("reinstall") && !IS ("remove")
         && !IS ("autoremove") && !IS ("auto-remove") && !IS ("autopurge")
-        && !(simulate && (IS ("autoclean") || IS ("auto-clean")))
         && !IS ("purge") && !IS ("upgrade") && !IS ("dist-upgrade") && !IS ("full-upgrade") && !IS ("check"))
         fail (dp_text ("Invalid operation %s", cmd));
+    if (!mark && !query && !IS ("download") && !IS ("check") && !simulate && !uris && !GET ("Download-Only"))
+        fail ("This transaction requires system APT for dpkg ordering, hooks and recovery. No packages were changed.");
     if (!mark && !query && !IS ("download")) {
         if (apt_style && simulate)
             puts ("");
         if (quiet < 2)
             puts ("Reading package lists...");
     }
-    if (!mark && !query && !IS ("download") && !IS ("check") && !simulate && !uris && !GET ("Download-Only")) {
-        if (strcmp (ac_file ("Dir::State::status"), "/var/lib/dpkg/status"))
-            fail ("Cannot change packages with a nonstandard dpkg status file");
-        lock_dir ("/var/lib/dpkg/", "lock-frontend");
-        frontend_locked = 1;
-    }
     if (mark && !simulate && (IS ("auto") || IS ("manual"))
         && !strcmp (ac_file ("Dir::State::extended_states"), "/var/lib/apt/extended_states"))
         lock_dir ("/var/lib/dpkg/", "lock-frontend");
     if (!al_open (0))
         ac_end (0);
+    if (!mark && simulate && (IS ("install") || IS ("reinstall")))
+        local_archives ();
     read_state ();
     if (mark)
         mark_packages ();
@@ -1260,8 +2013,13 @@ apt_main (int argc, char **argv)
             fail ("Handler silently failed");
         for (size_t i = 1; i < args.count; i++)
             select_package (args.at[i], 0);
+        if (ac_failed)
+            clear_staging ();
+        else
+            finish_downloads ("./");
     } else
         transaction ();
+    discard_transfers ();
     ac_end (1);
 }
 
@@ -1274,7 +2032,7 @@ apt_builtin (WORD_LIST *list)
 char *apt_doc[] = {
     "Inspect package lists and manage Debian packages.",
     "Use list, show, search or policy to inspect the cache.",
-    "Use update, install, remove, purge or download with local repositories.",
+    "Use update and download with signed repositories. Package changes use system APT.",
     "Use -s to simulate changes and --print-uris to inspect downloads.",
     (char *) NULL
 };

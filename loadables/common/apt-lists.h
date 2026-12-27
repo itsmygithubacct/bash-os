@@ -660,7 +660,8 @@ al_read_sources (void)
     int ok = 1;
 
     if (*path && !stat (path, &st) && S_ISREG (st.st_mode))
-        ok = al_read_lines (path);
+        ok = strlen (path) >= 8 && !strcmp (path + strlen (path) - 8, ".sources")
+            ? al_read_paragraphs (path) : al_read_lines (path);
     if (ok && *dir && strcmp (dir, "/dev/null") && !stat (dir, &st) && S_ISDIR (st.st_mode)) {
         struct ac_words files = { NULL, 0 };
         struct dirent **names = NULL;
