@@ -465,6 +465,21 @@
         "setsid"
       ],
       "script": "set +e\nmkfifo p; echo x > f; echo y > g\ncat > quits <<'EOF'\n# quits SCRIPT: ^\\ for its whole group, again and again, from the time when it runs until it has ended\nrm -f ready\nenv --default-signal=QUIT setsid \"$BASH\" -c \"exec 9<>p; echo > ready; $1\" 2> said &\nuntil [ -s ready ]; do sleep .1; done\nwhile kill -QUIT -- -$! 2> /dev/null; do sleep .2; done\nwait $!; echo \"ended $?\"\nEOF\n\"$BASH\" quits 'ln -sf -i f g < p; echo $?'\ncat g\nrm -f ready said sig"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "ln",
+        "ls",
+        "mkdir",
+        "readlink",
+        "rm"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'ln a b --verb'\nt 'ln -s'\nt 'ln -r a b'\nt 'ln -r'\nt 'ln -sr a dir/b; readlink dir/b'\nt 'ln -t nosuch'\nt 'ln -t a a'\nt 'ln -t dir -t dir a'\nt 'ln -T -t dir a'\nt 'ln -T a'\nt 'ln -T a b c'\nt 'ln a dir/x a'\nt 'ln --=x'\nt 'ln -Y a b'\nt 'ln --nosuch a b'\nt 'ln --symbolic=x a b'\nt 'ln --suffix'\nt 'ln --backup=x a b'\nt 'ln --backup=x a a b'\nt 'ln -t dir a a -f'\nt 'ln -t dir a a -b; ls dir'\nt 'ln -t dir a a -f --backup=numb; ls dir'\nt 'ln a '\"'\"'b c'\"'\"' --suf=.k; ls'\nt 'ln a '\"'\"'b c'\"'\"' -fS.k; ls'\nt 'ln a '\"'\"'b c'\"'\"' --back=nu -v; ls'\nt 'VERSION_CONTROL=x ln -b a '\"'\"'b c'\"'\"''\nt 'SIMPLE_BACKUP_SUFFIX=.z ln -b a '\"'\"'b c'\"'\"'; ls'\nt 'ln -- -s b'\nt 'ln -sn dir dir2; ln -snf a dir2; readlink dir2'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

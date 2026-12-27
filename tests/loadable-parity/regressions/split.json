@@ -376,6 +376,22 @@
       "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'split -1 a; ls'\nt 'split -l1 -2 a'\nt 'split -1 -2 a; ls'\nt 'split -1a3 a; ls'\nt 'split -0 a'\nt 'split --lin 1 a; ls'\nt 'split -b2 -l1 a'\nt 'split -n x a'\nt 'split -n 3/2 a'\nt 'split -n 1/2 --filter=cat a'\nt 'split --num=3 -l1 a; ls'\nt 'split --num=x a'\nt 'split --hex=F a'\nt 'split --hex=9 -l1 a; ls'\nt 'split --additional-suffix=a/b a'\nt 'split -dl1 a p; ls'\nt 'split a p q'\nt 'split -t ab a'\nt 'split -t : -t , a'\nt 'split -a x a'\nt 'split -Y a'\nt 'split --=x'\nt 'split --nosuch a'\nt 'split --suffix'\nt 'split -e -n 9 a; ls'\nt 'split -- a -d; ls'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "numbers-with-units",
+      "kind": "parity",
+      "purpose": "Counts with units, large and wrong ones.",
+      "requires": [
+        "cp",
+        "ls",
+        "rm",
+        "seq",
+        "split",
+        "wc"
+      ],
+      "script": "set +e\nseq 400 > a; seq 401 > b\nfor n in 0 5 010 08 0x10 +5 -5 ' 5' '5 ' 5b b 2c 2B 2w K k 1K 1m 1M 1g 1T 0Z 1Q 1kB 1KB 1KiB 1Ki 1KK 18EB 19EB 18446744073709551615 18446744073709551616 5x x ''; do cp a c; echo \"[$n]\"\n  split -b \"$n\" a; ls | wc -l; rm -f x??\n  split -l \"$n\" a; ls | wc -l; rm -f x??\ndone 2>&1\nrm -f a b c\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

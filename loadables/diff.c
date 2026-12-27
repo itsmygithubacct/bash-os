@@ -73,6 +73,7 @@
 #include "loadables.h"
 #include "free-list.h"
 #include "order.h"
+#include "gnu-longopt.h"
 #include "child-wait.h"
 #include "shim-prog-name.h"
 #include "bl-output.h"
@@ -2363,6 +2364,21 @@ bd_switch (char *switches, const char *word)
     *q = '\0';
 }
 
+/* The option words as given, for the "diff OPTIONS A B" lines of -r: all
+   words but the operands, which are in the same order. */
+static char *
+bd_switches (WORD_LIST *list, const bos_getopt *g)
+{
+    size_t size = 1;
+    int k = 0;
+    for (WORD_LIST *p = list; p; p = p->next) size += 4 * strlen (p->word->word) + 4;
+    char *switches = calloc (1, size);
+    for (WORD_LIST *p = list; switches && p; p = p->next)
+        if (k < g->noperands && g->operands[k] == p->word->word) k++;
+        else bd_switch (switches, p->word->word);
+    return switches;
+}
+
 /* Parse a -C/-U/--context=/--unified= length as GNU does. */
 static int
 bd_context_arg (const char *arg, long *out)
@@ -2388,6 +2404,8 @@ typedef struct {
     long ocontext;           /* obsolete -NUM context length, -1 if none */
     char *ignore_pat, *function_pat;
     size_t ecap;
+    int nlabels, presume_tty;
+    const char *from_file, *to_file, *palette;
 } bd_parse;
 
 static int
@@ -2484,8 +2502,8 @@ bd_set_format (bd_parse *ps, int slot, const char *value, const char *option)
     return 0;
 }
 
-/* The format options in bd_long order (codes 12 to 19); --line-format
-   sets all three line formats. */
+/* The format options in the order of their values from BD_OLD_LINE on;
+   --line-format sets all three line formats. */
 static const struct { const char *option; int slot; } bd_format_opts[] = {
     { "--old-line-format", BD_F_OLD_LINE }, { "--new-line-format", BD_F_NEW_LINE },
     { "--unchanged-line-format", BD_F_UNCHANGED_LINE }, { "--line-format", -1 },
@@ -2544,16 +2562,61 @@ bd_ifdef (bd_parse *ps, const char *name)
     return rc;
 }
 
-/* Options that take an argument: the rest of the word or the next one. */
-#define BD_SHORT_ARG "CUxXLWIFDS"
-
-/* bd_short's result for a refusal that diffutils prints without its Try
+/* bd_option's result for a refusal that diffutils prints without its Try
    line. -1 is one that the line follows. */
 #define BD_NO_HINT (-2)
 
-/* Apply one short option C with argument ARG (NULL when it takes none). */
+/* The options without a letter. */
+enum {
+    BD_COLOR = BOS_OPT_FIRST, BD_FROM_FILE, BD_HORIZON, BD_FOLD_NAMES, BD_NO_EFFECT, BD_LEFT_COLUMN,
+    BD_NO_DEREF, BD_NO_FOLD_NAMES, BD_NORMAL_STYLE, BD_PALETTE, BD_ASSIST, BD_STRIP_CR,
+    BD_BLANK_EMPTY, BD_SUPPRESS_COMMON, BD_TABSIZE, BD_TO_FILE, BD_NO_DIRECTORY, BD_PRESUME_TTY,
+    BD_OLD_LINE, BD_NEW_LINE, BD_UNCHANGED_LINE, BD_LINE,
+    BD_OLD_GROUP, BD_NEW_GROUP, BD_UNCHANGED_GROUP, BD_CHANGED_GROUP
+};
+
+static const struct bos_longopt bd_long[] = {
+    { "binary", BOS_NO_ARG, BD_NO_EFFECT }, { "brief", BOS_NO_ARG, 'q' },
+    { "changed-group-format", BOS_REQ_ARG, BD_CHANGED_GROUP }, { "color", BOS_OPT_ARG, BD_COLOR },
+    { "context", BOS_OPT_ARG, 'C' }, { "ed", BOS_NO_ARG, 'e' }, { "exclude", BOS_REQ_ARG, 'x' },
+    { "exclude-from", BOS_REQ_ARG, 'X' }, { "expand-tabs", BOS_NO_ARG, 't' },
+    { "forward-ed", BOS_NO_ARG, 'f' }, { "from-file", BOS_REQ_ARG, BD_FROM_FILE },
+    { "help", BOS_NO_ARG, BOS_OPT_HELP }, { "horizon-lines", BOS_REQ_ARG, BD_HORIZON },
+    { "ifdef", BOS_REQ_ARG, 'D' }, { "ignore-all-space", BOS_NO_ARG, 'w' },
+    { "ignore-blank-lines", BOS_NO_ARG, 'B' }, { "ignore-case", BOS_NO_ARG, 'i' },
+    { "ignore-file-name-case", BOS_NO_ARG, BD_FOLD_NAMES },
+    { "ignore-matching-lines", BOS_REQ_ARG, 'I' }, { "ignore-space-change", BOS_NO_ARG, 'b' },
+    { "ignore-tab-expansion", BOS_NO_ARG, 'E' }, { "ignore-trailing-space", BOS_NO_ARG, 'Z' },
+    { "inhibit-hunk-merge", BOS_NO_ARG, BD_NO_EFFECT }, { "initial-tab", BOS_NO_ARG, 'T' },
+    { "label", BOS_REQ_ARG, 'L' }, { "left-column", BOS_NO_ARG, BD_LEFT_COLUMN },
+    { "line-format", BOS_REQ_ARG, BD_LINE }, { "minimal", BOS_NO_ARG, 'd' },
+    { "new-file", BOS_NO_ARG, 'N' }, { "new-group-format", BOS_REQ_ARG, BD_NEW_GROUP },
+    { "new-line-format", BOS_REQ_ARG, BD_NEW_LINE }, { "no-dereference", BOS_NO_ARG, BD_NO_DEREF },
+    { "no-ignore-file-name-case", BOS_NO_ARG, BD_NO_FOLD_NAMES },
+    { "normal", BOS_NO_ARG, BD_NORMAL_STYLE }, { "old-group-format", BOS_REQ_ARG, BD_OLD_GROUP },
+    { "old-line-format", BOS_REQ_ARG, BD_OLD_LINE }, { "paginate", BOS_NO_ARG, 'l' },
+    { "palette", BOS_REQ_ARG, BD_PALETTE }, { "rcs", BOS_NO_ARG, 'n' },
+    { "recursive", BOS_NO_ARG, 'r' }, { "report-identical-files", BOS_NO_ARG, 's' },
+    { "sdiff-merge-assist", BOS_NO_ARG, BD_ASSIST }, { "show-c-function", BOS_NO_ARG, 'p' },
+    { "show-function-line", BOS_REQ_ARG, 'F' }, { "side-by-side", BOS_NO_ARG, 'y' },
+    { "speed-large-files", BOS_NO_ARG, 'H' }, { "starting-file", BOS_REQ_ARG, 'S' },
+    { "strip-trailing-cr", BOS_NO_ARG, BD_STRIP_CR },
+    { "suppress-blank-empty", BOS_NO_ARG, BD_BLANK_EMPTY },
+    { "suppress-common-lines", BOS_NO_ARG, BD_SUPPRESS_COMMON },
+    { "tabsize", BOS_REQ_ARG, BD_TABSIZE }, { "text", BOS_NO_ARG, 'a' },
+    { "to-file", BOS_REQ_ARG, BD_TO_FILE },
+    { "unchanged-group-format", BOS_REQ_ARG, BD_UNCHANGED_GROUP },
+    { "unchanged-line-format", BOS_REQ_ARG, BD_UNCHANGED_LINE },
+    { "unidirectional-new-file", BOS_NO_ARG, 'P' }, { "unified", BOS_OPT_ARG, 'U' },
+    { "version", BOS_NO_ARG, 'v' }, { "width", BOS_REQ_ARG, 'W' },
+    { "-no-directory", BOS_NO_ARG, BD_NO_DIRECTORY },
+    { "-presume-output-tty", BOS_NO_ARG, BD_PRESUME_TTY },
+    { NULL, 0, 0 }
+};
+
+/* Apply the option C with argument ARG (NULL when it has none). */
 static int
-bd_short (bd_parse *ps, int c, const char *arg, int *nlabels)
+bd_option (bd_parse *ps, int c, const char *arg)
 {
     bd_opts *o = ps->o;
     long v;
@@ -2580,7 +2643,7 @@ bd_short (bd_parse *ps, int c, const char *arg, int *nlabels)
         if (o->context < 3) o->context = 3;
         break;
     case 'C': case 'U':
-        if (bd_context_arg (arg, &v) < 0) return -1;
+        if (bd_context_arg (arg ? arg : "3", &v) < 0) return -1;
         if (bd_style (ps, c == 'U' ? BD_UNIFIED : BD_CONTEXT) < 0) return -1;
         if (o->context < v) o->context = v;
         ps->explicit_context = 1;
@@ -2618,70 +2681,65 @@ bd_short (bd_parse *ps, int c, const char *arg, int *nlabels)
         break;
     case 'X': return bd_exclude_from (ps, arg) < 0 ? BD_NO_HINT : 0;
     case 'L':
-        if (*nlabels == 2) { builtin_error ("too many file label options"); return BD_NO_HINT; }
-        o->labels[(*nlabels)++] = arg;
+        if (ps->nlabels == 2) { builtin_error ("too many file label options"); return BD_NO_HINT; }
+        o->labels[ps->nlabels++] = arg;
         break;
-    case 'W': {
+    case 'W': case BD_TABSIZE: {
         char *end;
         errno = 0;
         v = strtol (arg, &end, 10);
         if (errno || end == arg || *end || v <= 0) {
-            builtin_error ("invalid width '%s'", arg);
+            builtin_error ("invalid %s '%s'", c == 'W' ? "width" : "tabsize", arg);
             return -1;
         }
-        o->width = v;
+        if (c == 'W') o->width = v; else bd_out.tabsize = v;
         break;
     }
-    default:
-        builtin_error ("invalid option -- '%c'", c);
-        return -1;
+    case BD_HORIZON: {
+        /* GNU takes an empty value as 0. */
+        char *end;
+        errno = 0;
+        v = *arg ? strtol (arg, &end, 10) : 0;
+        if (*arg && (end == arg || *end || v < 0)) {
+            builtin_error ("invalid horizon length '%s'", arg);
+            return -1;
+        }
+        o->horizon = errno == ERANGE || v > INT_MAX ? INT_MAX : v;
+        break;
+    }
+    case 'h': case 'H': case BD_NO_EFFECT: break;
+    case BD_NORMAL_STYLE: return bd_style (ps, BD_NORMAL);
+    case BD_ASSIST: o->assist = 1; return bd_style (ps, BD_SBS);
+    case BD_NO_DIRECTORY: o->no_directory = 1; break;
+    case BD_PRESUME_TTY: ps->presume_tty = 1; break;
+    case BD_BLANK_EMPTY: bd_out.suppress_blank_empty = 1; break;
+    case BD_SUPPRESS_COMMON: o->suppress_common = 1; break;
+    case BD_STRIP_CR: o->strip_cr = 1; break;
+    case BD_NO_DEREF: o->no_deref = 1; break;
+    case BD_FOLD_NAMES: case BD_NO_FOLD_NAMES: o->fold_names = c == BD_FOLD_NAMES; break;
+    case BD_LEFT_COLUMN: o->left_column = 1; break;
+    case BD_PALETTE: ps->palette = arg; break;
+    case BD_COLOR:
+        /* --color alone is auto, settled after the options. */
+        if (!arg || !strcmp (arg, "auto"))
+            bd_out.color = -1;
+        else if (!strcmp (arg, "always")) bd_out.color = 1;
+        else if (!strcmp (arg, "never")) bd_out.color = 0;
+        else { builtin_error ("invalid color '%s'", arg); return -1; }
+        break;
+    case BD_FROM_FILE: case BD_TO_FILE: {
+        const char **file = c == BD_FROM_FILE ? &ps->from_file : &ps->to_file;
+        if (*file && strcmp (*file, arg)) {
+            builtin_error ("conflicting %s option value '%s'",
+                           c == BD_FROM_FILE ? "--from-file" : "--to-file", arg);
+            return -1;
+        }
+        *file = arg;
+        break;
+    }
+    default: return bd_format_option (ps, c - BD_OLD_LINE, arg);
     }
     return 0;
-}
-
-/* GNU long options: NAME, the short option it stands for, and whether
-   its argument is required (1) or optional (2). */
-/* In the order in which GNU getopt lists the possibilities. */
-static const struct { const char *name; int c, arg; } bd_long[] = {
-    { "binary", 1, 0 }, { "brief", 'q', 0 },
-    { "changed-group-format", 19, 1 }, { "color", 5, 2 },
-    { "context", 'C', 2 }, { "ed", 'e', 0 }, { "exclude", 'x', 1 },
-    { "exclude-from", 'X', 1 }, { "expand-tabs", 't', 0 },
-    { "forward-ed", 'f', 0 }, { "from-file", 8, 1 },
-    { "horizon-lines", 2, 1 }, { "ifdef", 'D', 1 },
-    { "ignore-all-space", 'w', 0 }, { "ignore-blank-lines", 'B', 0 },
-    { "ignore-case", 'i', 0 }, { "ignore-file-name-case", 20, 0 },
-    { "ignore-matching-lines", 'I', 1 }, { "ignore-space-change", 'b', 0 },
-    { "ignore-tab-expansion", 'E', 0 }, { "ignore-trailing-space", 'Z', 0 },
-    { "inhibit-hunk-merge", 1, 0 }, { "initial-tab", 'T', 0 },
-    { "label", 'L', 1 }, { "left-column", 11, 0 }, { "line-format", 15, 1 },
-    { "minimal", 'd', 0 }, { "new-file", 'N', 0 },
-    { "new-group-format", 17, 1 }, { "new-line-format", 13, 1 },
-    { "no-dereference", 10, 0 }, { "no-ignore-file-name-case", 21, 0 },
-    { "normal", 0, 0 }, { "old-group-format", 16, 1 },
-    { "old-line-format", 12, 1 }, { "paginate", 'l', 0 }, { "palette", 6, 1 },
-    { "rcs", 'n', 0 }, { "recursive", 'r', 0 },
-    { "report-identical-files", 's', 0 }, { "sdiff-merge-assist", 23, 0 },
-    { "show-c-function", 'p', 0 }, { "show-function-line", 'F', 1 },
-    { "side-by-side", 'y', 0 }, { "speed-large-files", 1, 0 },
-    { "starting-file", 'S', 1 }, { "strip-trailing-cr", 4, 0 },
-    { "suppress-blank-empty", 22, 0 }, { "suppress-common-lines", 3, 0 },
-    { "tabsize", 7, 1 }, { "text", 'a', 0 }, { "to-file", 9, 1 },
-    { "unchanged-group-format", 18, 1 }, { "unchanged-line-format", 14, 1 },
-    { "unidirectional-new-file", 'P', 0 }, { "unified", 'U', 2 },
-    { "width", 'W', 1 }, { "-no-directory", 24, 0 },
-};
-
-/* Long option WORD, whose name has LEN characters, could be several. */
-static void
-bd_ambiguous (const char *word, size_t len)
-{
-    char text[1024];
-    size_t n = snprintf (text, sizeof text, "option '%s' is ambiguous; possibilities:", word);
-    for (size_t k = 0; k < sizeof bd_long / sizeof bd_long[0] && n < sizeof text; k++)
-        if (!strncmp (bd_long[k].name, word + 2, len))
-            n += snprintf (text + n, sizeof text - n, " '--%s'", bd_long[k].name);
-    builtin_error ("%s", text);
 }
 
 /* --palette: GNU's DIFF_COLORS syntax, KEY=SGR pairs split by ':' for
@@ -2736,23 +2794,15 @@ bd_palette_free (void)
 int
 diff_builtin (WORD_LIST *list)
 {
-    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
-       timeout or env. */
-    if (list && list->word && strcmp (list->word->word, "--help") == 0
-        && bos_gnu_help ("diff"))
-        return EXECUTION_SUCCESS;
     bd_opts o = {0};
-    bd_parse ps = { &o, 0, 0, -1, 0, -1, NULL, NULL, 0 };
-    const char **paths = NULL;
-    const char *from_file = NULL, *to_file = NULL;
-    int npos = 0;
-    size_t sw_len = 0;
-    int nlabels = 0;
-    int rc = EX_USAGE;
+    bd_parse ps = { .o = &o, .prev = -1, .ocontext = -1 };
+    bos_getopt g;
+    int c, rc = EX_USAGE;
+    char *switches = NULL;
+
     o.width = 130;
     o.context = -1;
     o.style = BD_NORMAL;
-    const char *palette = NULL;
     bd_out.expand_tabs = 0;
     bd_out.initial_tab = 0;
     bd_out.suppress_blank_empty = 0;
@@ -2760,177 +2810,40 @@ diff_builtin (WORD_LIST *list)
     bd_fatal = 0;
     bd_out.color = 0;
     for (int i = 0; i < BD_C_N; i++) bd_out.palette[i] = (char *) bd_color_defaults[i];
-    /* Option words as given, for the "diff OPTIONS A B" lines of -r. */
-    size_t nwords = 0;
-    for (WORD_LIST *p = list; p; p = p->next, nwords++)
-        sw_len += 4 * strlen (p->word->word) + 4;
-    char *switches = malloc (sw_len + 1);
-    paths = malloc ((nwords + 1) * sizeof *paths);
-    if (!switches || !paths) {
-        builtin_error ("out of memory");
-        free (switches);
-        free (paths);
-        return 2;
-    }
-    switches[0] = '\0';
-#define BD_SW(word) bd_switch (switches, (word))
-/* diffutils' usage error: its Try line carries the "diff: " prefix too. */
-#define BD_USAGE_FAIL do { fflush (stdout); builtin_error ("Try '%s --help' for more information.", bos_shim_prog_name ("diff")); rc = EX_USAGE; goto done; } while (0)
-#define BD_SHORT(c) do { \
-        int refused = bd_short (&ps, (c), arg, &nlabels); \
-        if (refused == BD_NO_HINT) { rc = EX_USAGE; goto done; } \
-        if (refused < 0) BD_USAGE_FAIL; \
-    } while (0)
-    for (WORD_LIST *p = list; p; p = p->next) {
-        const char *w = p->word->word;
-        if (strcmp (w, "--help") == 0) { builtin_usage (); rc = EXECUTION_SUCCESS; goto done; }
-        if (strcmp (w, "--version") == 0 || strcmp (w, "-v") == 0) {
+
+    bos_getopt_init (&g, "diff", "0123456789abBcC:dD:eEfF:hHiI:lL:nNpPqrsS:tTuU:vwW:x:X:yZ", bd_long, list);
+    g.no_hint = 1;
+    while ((c = bos_getopt_next (&g)) != -1) {
+        int refused = c == BOS_OPT_ERROR ? -1 : 0;
+        if (c == BOS_OPT_HELP) {
+            /* The shell's GNU help, also when run by timeout or env. */
+            if (!bos_gnu_help ("diff")) builtin_help ();
+            rc = EXECUTION_SUCCESS;
+            goto done;
+        }
+        if (c == 'v') {
             puts ("diff (GNU diffutils) 3.10");
             rc = EXECUTION_SUCCESS;
             goto done;
         }
-        if (strcmp (w, "--") == 0) {
-            BD_SW (w);
-            for (p = p->next; p; p = p->next) paths[npos++] = p->word->word;
-            break;
-        }
-        if (w[0] == '-' && w[1] == '-') {
-            const char *eq = strchr (w + 2, '=');
-            size_t nl = eq ? (size_t) (eq - w - 2) : strlen (w + 2);
-            int found = -1, matches = 0;
-            for (size_t k = 0; k < sizeof bd_long / sizeof bd_long[0]; k++) {
-                if (strncmp (bd_long[k].name, w + 2, nl)) continue;
-                if (!bd_long[k].name[nl]) { found = (int) k; matches = 1; break; }
-                found = (int) k;
-                matches++;
-            }
-            if (matches != 1) {
-                if (matches) {
-                    fflush (stdout);
-                    bd_ambiguous (w, nl);
-                } else
-                    builtin_error ("unrecognized option '%s'", w);
-                BD_USAGE_FAIL;
-            }
-            BD_SW (w);
-            ps.prev = -1;
-            const char *arg = eq ? eq + 1 : NULL;
-            if (bd_long[found].arg == 0 && arg) {
-                builtin_error ("option '--%s' doesn't allow an argument", bd_long[found].name);
-                BD_USAGE_FAIL;
-            }
-            if (bd_long[found].arg == 1 && !arg) {
-                if (!p->next) {
-                    builtin_error ("option '--%s' requires an argument", bd_long[found].name);
-                    BD_USAGE_FAIL;
-                }
-                p = p->next;
-                arg = p->word->word;
-                BD_SW (arg);
-            }
-            int c = bd_long[found].c;
-            if (c == 0) { if (bd_style (&ps, BD_NORMAL) < 0) BD_USAGE_FAIL; continue; }
-            if (c == 1) continue;      /* --speed-large-files: accepted, no effect */
-            if (c == 2) {
-                /* GNU takes an empty value as 0. */
-                char *end;
-                errno = 0;
-                long v = *arg ? strtol (arg, &end, 10) : 0;
-                if (*arg && (end == arg || *end || v < 0)) {
-                    builtin_error ("invalid horizon length '%s'", arg);
-                    BD_USAGE_FAIL;
-                }
-                o.horizon = errno == ERANGE || v > INT_MAX ? INT_MAX : v;
-                continue;
-            }
-            if (c == 23) { if (bd_style (&ps, BD_SBS) < 0) BD_USAGE_FAIL; o.assist = 1; continue; }
-            if (c == 24) { o.no_directory = 1; continue; }
-            if (c == 22) { bd_out.suppress_blank_empty = 1; continue; }
-            if (c == 3) { o.suppress_common = 1; continue; }
-            if (c == 4) { o.strip_cr = 1; continue; }
-            if (c == 5) {
-                /* --color alone is auto: a terminal that is not "dumb". */
-                const char *term = getenv ("TERM");
-                if (!arg || !strcmp (arg, "auto"))
-                    bd_out.color = isatty (STDOUT_FILENO) && term && strcmp (term, "dumb");
-                else if (!strcmp (arg, "always")) bd_out.color = 1;
-                else if (!strcmp (arg, "never")) bd_out.color = 0;
-                else { builtin_error ("invalid color '%s'", arg); BD_USAGE_FAIL; }
-                continue;
-            }
-            if (c == 6) { palette = arg; continue; }
-            if (c == 8 || c == 9) {
-                const char **file = c == 8 ? &from_file : &to_file;
-                if (*file && strcmp (*file, arg)) {
-                    builtin_error ("conflicting %s option value '%s'",
-                                   c == 8 ? "--from-file" : "--to-file", arg);
-                    BD_USAGE_FAIL;
-                }
-                *file = arg;
-                continue;
-            }
-            if (c == 10) { o.no_deref = 1; continue; }
-            if (c == 20 || c == 21) { o.fold_names = c == 20; continue; }
-            if (c == 11) { o.left_column = 1; continue; }
-            if (c >= 12 && c <= 19) {
-                if (bd_format_option (&ps, c - 12, arg) < 0) BD_USAGE_FAIL;
-                continue;
-            }
-            if (c == 7) {
-                char *end;
-                errno = 0;
-                long v = strtol (arg, &end, 10);
-                if (errno || end == arg || *end || v <= 0) { builtin_error ("invalid tabsize '%s'", arg); BD_USAGE_FAIL; }
-                bd_out.tabsize = v;
-                continue;
-            }
-            if (bd_long[found].arg == 2 && !arg) arg = "3";
-            BD_SHORT (c);
-            continue;
-        }
-        if (w[0] == '-' && w[1] && strcmp (w, "-") != 0) {
-            BD_SW (w);
-            for (int i = 1; w[i]; i++) {
-                const char *arg = NULL;
-                if (strchr (BD_SHORT_ARG, w[i])) {
-                    /* The rest of the word, or the next word. */
-                    arg = w[i + 1] ? &w[i + 1] : NULL;
-                    if (!arg) {
-                        if (!p->next) {
-                            builtin_error ("option requires an argument -- '%c'", w[i]);
-                            BD_USAGE_FAIL;
-                        }
-                        p = p->next;
-                        arg = p->word->word;
-                        BD_SW (arg);
-                    }
-                }
-                BD_SHORT (w[i]);
-                if (arg) break;
-            }
-        } else {
-            paths[npos++] = w;
-            /* POSIXLY_CORRECT: options end at the first operand, as getopt. */
-            if (getenv ("POSIXLY_CORRECT")) {
-                for (p = p->next; p; p = p->next) paths[npos++] = p->word->word;
-                break;
-            }
-        }
+        if (!refused) refused = bd_option (&ps, c, g.optarg);
+        if (refused == BD_NO_HINT) goto done;
+        if (refused < 0) goto usage;
     }
-    if (from_file && to_file) {
+    const char *const *paths = (const char *const *) g.operands;
+    int npos = g.noperands;
+    if (ps.from_file && ps.to_file) {
         builtin_error ("--from-file and --to-file both specified");
-        rc = EX_USAGE;
         goto done;
     }
     /* --from-file and --to-file take any number of operands. */
-    if (!from_file && !to_file && npos > 2) {
-        builtin_error ("extra operand '%s'", paths[2]);
-        BD_USAGE_FAIL;
+    if (!ps.from_file && !ps.to_file && npos != 2) {
+        if (npos > 2) builtin_error ("extra operand '%s'", paths[2]);
+        else builtin_error ("missing operand after '%s'",
+                            npos ? paths[npos - 1] : bos_last_word (list, bos_shim_prog_name ("diff")));
+        goto usage;
     }
-    if (!from_file && !to_file && npos != 2) {
-        builtin_error ("missing operand after '%s'", npos ? paths[npos - 1] : bos_shim_prog_name ("diff"));
-        BD_USAGE_FAIL;
-    }
+    if (!(switches = bd_switches (list, &g))) { builtin_error ("out of memory"); goto done; }
     /* GNU: -p without an explicit output style selects context format. */
     if (ps.show_c_function && !ps.style_set) o.style = BD_CONTEXT;
     /* GNU: -NUM sets the context of -c/-u unless it is smaller than an
@@ -2940,25 +2853,32 @@ diff_builtin (WORD_LIST *list)
         o.context = ps.ocontext;
     if (ps.ignore_pat && !(o.ignore_re = bd_compile (ps.ignore_pat))) { rc = 2; goto done; }
     if (ps.function_pat && !(o.function_re = bd_compile (ps.function_pat))) { rc = 2; goto done; }
-#undef BD_USAGE_FAIL
-#undef BD_SHORT
-#undef BD_SW
-    if (palette && bd_out.color) bd_palette (palette);
+    if (bd_out.color < 0) {
+        /* auto: a terminal that is not "dumb" */
+        const char *term = getenv ("TERM");
+        bd_out.color = (ps.presume_tty || isatty (STDOUT_FILENO)) && term && strcmp (term, "dumb");
+    }
+    if (ps.palette && bd_out.color) bd_palette (ps.palette);
     o.switches = switches;
-    if (from_file || to_file) {
+    if (ps.from_file || ps.to_file) {
         /* Each operand against the one file, in order; the worst status
            wins. */
         rc = 0;
         for (int i = 0; i < npos && !bd_fatal; i++) {
-            int r = from_file ? bd_compare_paths (from_file, paths[i], &o, 1, 0)
-                              : bd_compare_paths (paths[i], to_file, &o, 1, 0);
+            int r = ps.from_file ? bd_compare_paths (ps.from_file, paths[i], &o, 1, 0)
+                                 : bd_compare_paths (paths[i], ps.to_file, &o, 1, 0);
             if (r > rc) rc = r;
         }
         rc = bd_finish_output (rc);
     } else rc = bd_finish_output (bd_compare_paths (paths[0], paths[1], &o, 1, 0));
+    goto done;
+/* diffutils' usage error: its Try line carries the "diff: " prefix too. */
+usage:
+    fflush (stdout);
+    builtin_error ("Try '%s --help' for more information.", bos_shim_prog_name ("diff"));
 done:
     free (switches);
-    free (paths);
+    bos_getopt_free (&g);
     for (int i = 0; i < BD_F_N; i++) free (o.formats[i]);
     free (ps.ignore_pat);
     free (ps.function_pat);

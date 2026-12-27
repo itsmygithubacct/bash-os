@@ -47,6 +47,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <limits.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <sys/socket.h>
@@ -57,6 +58,7 @@
 #include "bashgetopt.h"
 
 /* ---- the bash runtime, stubbed ---------------------------------------------- */
+volatile sig_atomic_t terminating_signal;
 WORD_LIST *loptend;
 char *list_optarg;
 static WORD_LIST *lcur; static int lfresh;

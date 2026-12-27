@@ -313,6 +313,22 @@
       "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'tail a -n1'\nt 'tail -n1 -q a a'\nt 'tail --lin 1 a'\nt 'tail --lines'\nt 'tail -n'\nt 'tail -nx a'\nt 'tail -c x a'\nt 'tail --byt=2 a'\nt 'tail -c+3 a'\nt 'tail -1 a'\nt 'tail +2 a'\nt 'tail -1c a'\nt 'tail -1 -2 a'\nt 'tail -1 a a'\nt 'tail --pid=0 a'\nt 'tail --pid=x a'\nt 'tail --foll=x a'\nt 'tail --sleep=x a'\nt 'tail --max=-1 a'\nt 'tail --ret a'\nt 'tail -vn1 < a'\nt 'tail -Y a'\nt 'tail --nosuch a'\nt 'tail --=x'\nt 'tail --quiet=x a'\nt 'tail ---pre a'\nt 'tail -- -n1'\nt 'POSIXLY_CORRECT=1 tail a -n1'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "numbers-with-units",
+      "kind": "parity",
+      "purpose": "Counts with units, large and wrong ones.",
+      "requires": [
+        "cp",
+        "ls",
+        "rm",
+        "seq",
+        "tail",
+        "wc"
+      ],
+      "script": "set +e\nseq 400 > a; seq 401 > b\nfor n in 0 5 010 08 0x10 +5 -5 ' 5' '5 ' 5b b 2c 2B 2w K k 1K 1m 1M 1g 1T 0Z 1Q 1kB 1KB 1KiB 1Ki 1KK 18EB 19EB 18446744073709551615 18446744073709551616 5x x ''; do cp a c; echo \"[$n]\"\n  tail -c \"$n\" a | wc -c\n  tail -n \"$n\" a | wc -l\ndone 2>&1\nrm -f a b c\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

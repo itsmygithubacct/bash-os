@@ -30,6 +30,20 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "ln",
+        "mkdir",
+        "nproc",
+        "rm"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'nproc x'\nt 'nproc x --=x'\nt 'nproc --ignore=x'\nt 'nproc --ign -1'\nt 'nproc --ignore= --all'\nt 'nproc --all=x'\nt 'nproc -a'\nt 'nproc --nosuch'\nt 'nproc --ignore'\nt 'nproc -- x'\nt 'OMP_NUM_THREADS=4 nproc --ignore=1'\nt 'OMP_NUM_THREADS=4 nproc --ig 9'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

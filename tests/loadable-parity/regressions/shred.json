@@ -79,6 +79,21 @@
       "script": "export LC_ALL=C.UTF-8\nmkdir 'd q'\nfor n in 'a b' \"it's\" $'nl\\nx' $'tab\\tx' plain 'd q/a b'; do echo x > \"$n\"; shred -v -u -n 2 -z \"$n\"; done",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "ln",
+        "mkdir",
+        "rm",
+        "shred",
+        "wc"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt shred\nt 'shred --siz=0 -v a'\nt 'shred -v -n 1 --size=0 a'\nt 'shred -n1 -vx a; wc -c < a'\nt 'shred --iter 1 --verb --zer a'\nt 'shred -n x a'\nt 'shred -n 1K a'\nt 'shred -s 1x a'\nt 'shred --size= a'\nt 'shred -s 99999999999999999999 a'\nt 'shred -s 9223372036854775808 a'\nt 'shred -n0 -s 1K a'\nt 'shred -n0 -z -s 1KB a; wc -c < a'\nt 'shred -n0 -z -s 2b a; wc -c < a'\nt 'shred -n0 --remove=x a'\nt 'shred -n0 --rem=w a'\nt 'shred -n0 --remove=unlink -v a; ls'\nt 'shred -n0 -u -v a; ls'\nt 'shred -vn1 -s5 -s 6 a | cat'\nt 'shred --=x'\nt 'shred -Y a'\nt 'shred --nosuch a'\nt 'shred --zero=x a'\nt 'shred --iterations'\nt 'shred nosuch a -n0 -v'\nt 'shred --random-source=nosuch a'\nt 'shred --random-source=a --random-source=l a'\nt 'shred -n1 - < a | cat'\nt 'shred -v -n1 -s 10 /dev/full'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

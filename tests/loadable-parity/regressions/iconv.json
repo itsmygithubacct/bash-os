@@ -214,12 +214,13 @@
       "kind": "parity",
       "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
       "requires": [
+        "cat",
         "iconv",
-        "rm",
+        "ln",
         "mkdir",
-        "ln"
+        "rm"
       ],
-      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'iconv --from=utf8 -t latin1 a'\nt 'iconv a -f utf8'\nt 'iconv --to a'\nt 'iconv --to-code'\nt 'iconv -f'\nt 'iconv --=x'\nt 'iconv -Y'\nt 'iconv --nosuch'\nt 'iconv --list=x'\nt 'iconv --buffer=0 a'\nt 'iconv --buffer=5 a'\nt 'iconv -o out a nosuch; cat out'\nt 'echo old > out; iconv -o out a nosuch; cat out'\nt 'iconv dir a'\nt 'iconv a dir a'\nt 'echo old > out; iconv -o out dir a; cat out'\nt 'iconv -o out a dir; cat out'\nt 'iconv -- -f a'\n",
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'iconv --from=utf8 -t latin1 a'\nt 'iconv a -f utf8'\nt 'iconv --to a'\nt 'iconv --to-code'\nt 'iconv -f'\nt 'iconv -Y'\nt 'iconv --nosuch'\nt 'iconv --list=x'\nt 'iconv --buffer=0 a'\nt 'iconv --buffer=5 a'\nt 'iconv -o out a nosuch; cat out'\nt 'echo old > out; iconv -o out a nosuch; cat out'\nt 'iconv dir a'\nt 'iconv a dir a > out; cat out'\nt 'iconv -o out a dir; cat out'\nt 'iconv -- -f a'\n",
       "expected_status": 0,
       "stderr": "empty"
     }

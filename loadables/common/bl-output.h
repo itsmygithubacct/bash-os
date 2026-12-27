@@ -65,7 +65,7 @@ bl_output_write (bl_output *out, const void *bytes, size_t length)
     if (out->unbuffered && out->used) bl_output_flush (out);
 }
 
-static void
+static inline void
 bl_output_byte (bl_output *out, unsigned char byte)
 {
     bl_output_write (out, &byte, 1);

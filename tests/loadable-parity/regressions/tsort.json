@@ -30,6 +30,20 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "ln",
+        "mkdir",
+        "rm",
+        "tsort"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'tsort a b'\nt 'tsort a -w'\nt 'tsort a --nosuch'\nt 'tsort --=x'\nt 'tsort -- a'\nt 'tsort nosuch'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

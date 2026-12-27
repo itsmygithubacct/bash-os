@@ -336,6 +336,20 @@
       "expected_status": 0,
       "stdout": "du: invalid option -- '!'\ndu: invalid option -- '~'\ndu: invalid maximum depth 'xx'\ndu: unrecognized option '--bad'\nTry 'du --help' for more information.\nrc 1\ndu: option '--ti' is ambiguous; possibilities: '--time' '--time-style'\ndu: option '--all' doesn't allow an argument\ndu: invalid maximum depth 'bad'\ndu: invalid maximum depth '08'\ndu: invalid option -- 'A'\nTry 'du --help' for more information.\nrc 1\ndu: invalid option -- '!'\ndu: invalid -B argument 'bad'\nrc 1\n",
       "stderr": "empty"
+    },
+    {
+      "id": "numbers-with-units",
+      "kind": "parity",
+      "purpose": "Counts with units, large and wrong ones.",
+      "requires": [
+        "cp",
+        "du",
+        "rm",
+        "seq"
+      ],
+      "script": "set +e\nseq 400 > a; seq 401 > b\nfor n in 0 5 010 08 0x10 +5 -5 ' 5' '5 ' 5b b 2c 2B 2w K k 1K 1m 1M 1g 1T 0Z 1Q 1kB 1KB 1KiB 1Ki 1KK 18EB 19EB 18446744073709551615 18446744073709551616 5x x ''; do cp a c; echo \"[$n]\"\n  du -B \"$n\" a > /dev/null\ndone 2>&1\nrm -f a b c\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

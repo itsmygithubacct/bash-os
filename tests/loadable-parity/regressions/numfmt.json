@@ -152,6 +152,20 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "ln",
+        "mkdir",
+        "numfmt",
+        "rm"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'numfmt --to=si 1500 --fro=iec 2K'\nt 'numfmt --to iec-i 2048 --suf B'\nt 'numfmt -d : --field=2 1:2000 --to=si'\nt 'numfmt -d: --fie 2 1:2000'\nt 'numfmt --field=1 --field=2 1'\nt 'numfmt -d ab 1'\nt 'numfmt --round=x 1'\nt 'numfmt --ro=near --to=si 1550'\nt 'numfmt --padding=x 1'\nt 'numfmt --padding=-8 5'\nt 'numfmt --header=0'\nt 'numfmt --debug 5'\nt 'numfmt --debug --group --header 5'\nt 'numfmt --d 5'\nt 'numfmt --=x'\nt 'numfmt -Y'\nt 'numfmt --nosuch 5'\nt 'numfmt --grouping=x 5'\nt 'numfmt --to'\nt 'numfmt -d'\nt 'numfmt --form=%5f 5'\nt 'numfmt -- -5'\nt 'numfmt --invalid=ig x 5'\nt 'printf '\"'\"'1 2\\0003'\"'\"' | numfmt -z --field 1-'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

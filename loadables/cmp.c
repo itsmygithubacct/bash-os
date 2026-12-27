@@ -42,6 +42,7 @@
 #include "loadables.h"
 #include "utility-signal.h"
 #include "gnu-longopt.h"
+#include "sized-number.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 
@@ -72,36 +73,11 @@ bcm_unit_word (void)
 static int
 bcm_parse_skip (const char *s, uint64_t *out)
 {
-    char *end = NULL;
-    unsigned long long v;
+    uintmax_t v;
 
-    if (!s || !*s || s[0] == '-' || s[0] == '+' || s[0] == ' ' || s[0] == '\t')
+    if (bos_sized_number (s, 0, "kKMGTPEZY", &v) < 0 || (off_t) v < 0)
         return -1;
-    errno = 0;
-    v = strtoull (s, &end, 0);
-    if (errno == ERANGE || !end || end == s)
-        return -1;
-    if (*end) {
-        static const char units[] = "KMGTPE";
-        char u = end[0] == 'k' ? 'K' : end[0];
-        const char *at = u ? strchr (units, u) : NULL;
-        unsigned base = 1024;
-        if (!at)
-            return -1;
-        if (!strcmp (end + 1, "B"))
-            base = 1000;
-        else if (end[1] && strcmp (end + 1, "iB"))
-            return -1;
-        /* A bare "k" is the same 1024 multiplier as "K" (diffutils). */
-        for (int i = 0; i <= at - units; i++) {
-            if (v > UINT64_MAX / base)
-                return -1;
-            v *= base;
-        }
-    }
-    if ((off_t) v < 0 || (uintmax_t) (off_t) v != (uintmax_t) v)
-        return -1;
-    *out = (uint64_t) v;
+    *out = v;
     return 0;
 }
 
@@ -177,7 +153,7 @@ cmp_builtin (WORD_LIST *list)
     uint64_t skip[2] = { 0, 0 };
     uint64_t limit = UINT64_MAX;
     static const struct bos_longopt longopts[] = {
-        { "print-bytes", BOS_NO_ARG, 'b' }, { "print-chars", BOS_NO_ARG, 'b' }, { "ignore-initial", BOS_REQ_ARG, 'i' },
+        { "print-bytes", BOS_NO_ARG, 'b' }, { "print-chars", BOS_NO_ARG, 'c' }, { "ignore-initial", BOS_REQ_ARG, 'i' },
         { "verbose", BOS_NO_ARG, 'l' }, { "bytes", BOS_REQ_ARG, 'n' },
         { "silent", BOS_NO_ARG, 's' }, { "quiet", BOS_NO_ARG, 's' },
         { "version", BOS_NO_ARG, 'v' }, { "help", BOS_NO_ARG, BOS_OPT_HELP },
@@ -186,33 +162,29 @@ cmp_builtin (WORD_LIST *list)
     bos_getopt g;
 
     /* GNU cmp's getopt_long, with diffutils' "cmp: Try ..." line. */
-    bos_getopt_init (&g, bos_shim_prog_name ("cmp"), "bi:ln:sv", longopts, list);
+    bos_getopt_init (&g, bos_shim_prog_name ("cmp"), "bci:ln:sv", longopts, list);
     g.no_hint = 1;
     while ((c = bos_getopt_next (&g)) != -1) {
         switch (c) {
         case 'b': case 'c': bflag = 1; break;
-        case 'l': lflag = 1; break;
-        case 's': sflag = 1; break;
+        case 'l': case 's':
+            if (c == 'l') lflag = 1; else sflag = 1;
+            if (!lflag || !sflag) break;
+            builtin_error ("options -l and -s are incompatible");
+            bcm_try ();
+            bos_getopt_free (&g);
+            return EX_USAGE;
         case 'i': {
-            /* SKIP, or SKIP1:SKIP2 */
-            const char *colon = strchr (g.optarg, ':');
-            char first[64];
-            int ok;
-            if (colon) {
-                size_t len = (size_t) (colon - g.optarg);
-                ok = len < sizeof first;
-                if (ok) {
-                    memcpy (first, g.optarg, len);
-                    first[len] = '\0';
-                    ok = bcm_parse_skip (first, &skip[0]) == 0
-                         && bcm_parse_skip (colon + 1, &skip[1]) == 0;
-                }
-            } else {
-                ok = bcm_parse_skip (g.optarg, &skip[0]) == 0;
-                skip[1] = skip[0];
-            }
+            /* SKIP, or SKIP1:SKIP2; the message names the part that is wrong. */
+            const char *colon = strchr (g.optarg, ':'), *part = g.optarg;
+            char *first = strndup (part, strcspn (part, ":"));
+            int ok = first && bcm_parse_skip (first, &skip[0]) == 0;
+            free (first);
+            skip[1] = skip[0];
+            if (ok && colon)
+                ok = bcm_parse_skip (part = colon + 1, &skip[1]) == 0;
             if (!ok) {
-                builtin_error ("invalid --ignore-initial value '%s'", g.optarg);
+                builtin_error ("invalid --ignore-initial value '%s'", part);
                 bcm_try ();
                 bos_getopt_free (&g);
                 return 2;
@@ -261,12 +233,7 @@ cmp_builtin (WORD_LIST *list)
     bos_getopt_free (&g);
     if (npath == 1) paths[npath++] = "-";
     if (!npath) {
-        builtin_error ("missing operand after '%s'", bos_shim_prog_name ("cmp"));
-        bcm_try ();
-        return EX_USAGE;
-    }
-    if (lflag && sflag) {
-        builtin_error ("options -l and -s are incompatible");
+        builtin_error ("missing operand after '%s'", bos_last_word (list, bos_shim_prog_name ("cmp")));
         bcm_try ();
         return EX_USAGE;
     }

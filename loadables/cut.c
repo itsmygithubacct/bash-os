@@ -39,17 +39,10 @@
 #include <fcntl.h>
 #include "loadables.h"
 #include "name-error.h"
-
+#include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "stdbuf-mode.h"
 #include "utility-signal.h"
-
-/* coreutils' usage (EXIT_FAILURE) line, in place of bash's usage line. */
-static void
-cut_try_help (void)
-{
-  bos_shim_try_help ("cut");
-}
 
 #define CUT_BLOCK 65536
 
@@ -484,11 +477,12 @@ cut_fd (struct cut_state *st, int fd, const char *name)
 
 /* ---- options ----------------------------------------------------------- */
 
-static const struct cut_longopt { const char *name; int arg; int id; } cut_longopts[] = {
-  { "bytes", 1, 'b' }, { "characters", 1, 'c' }, { "complement", 0, 'C' },
-  { "delimiter", 1, 'd' }, { "fields", 1, 'f' }, { "help", 0, 'h' },
-  { "only-delimited", 0, 's' }, { "output-delimiter", 1, 'O' },
-  { "version", 0, 'V' }, { "zero-terminated", 0, 'z' }, { NULL, 0, 0 }
+static const struct bos_longopt cut_longopts[] = {
+  { "bytes", BOS_REQ_ARG, 'b' }, { "characters", BOS_REQ_ARG, 'c' }, { "fields", BOS_REQ_ARG, 'f' },
+  { "delimiter", BOS_REQ_ARG, 'd' }, { "only-delimited", BOS_NO_ARG, 's' },
+  { "output-delimiter", BOS_REQ_ARG, 'O' }, { "complement", BOS_NO_ARG, 'C' },
+  { "zero-terminated", BOS_NO_ARG, 'z' }, { "help", BOS_NO_ARG, BOS_OPT_HELP },
+  { "version", BOS_NO_ARG, BOS_OPT_VERSION }, { NULL, 0, 0 }
 };
 
 struct cut_opts {
@@ -539,10 +533,10 @@ cut_option (struct cut_state *st, struct cut_opts *o, int id, const char *val)
       return 0;
     case 'n':
       return 0;
-    case 'h':
+    case BOS_OPT_HELP:
       builtin_help ();
       return 1;
-    case 'V':
+    case BOS_OPT_VERSION:
       printf ("cut (bash-os loadable)\n");
       return 1;
     }
@@ -554,139 +548,27 @@ cut_builtin (WORD_LIST *list)
 {
   struct cut_state st;
   struct cut_opts o;
-  WORD_LIST *l;
-  char **files = NULL;
-  size_t nfiles = 0, fcap = 0, i;
-  int used_stdin = 0, end_opts = 0, posix = getenv ("POSIXLY_CORRECT") != NULL;
-  int rc = EXECUTION_SUCCESS, r;
+  bos_getopt g;
+  int used_stdin, i, c, r, rc = EXECUTION_SUCCESS;
 
   memset (&st, 0, sizeof st);
   memset (&o, 0, sizeof o);
   st.delim = '\t';
   st.eol = '\n';
 
-  for (l = list; l; l = l->next)
+  bos_getopt_init (&g, "cut", "b:c:d:f:nsza:", cut_longopts, list);
+  while ((c = bos_getopt_next (&g)) != -1)
     {
-      char *w = l->word->word, *p;
-
-      if (end_opts || w[0] != '-' || w[1] == '\0')
+      if (c == BOS_OPT_ERROR)
         {
-          if (nfiles == fcap)
-            {
-              fcap = fcap ? fcap * 2 : 8;
-              files = xrealloc (files, fcap * sizeof *files);
-            }
-          files[nfiles++] = w;
-          if (posix)                    /* as GNU getopt: the first operand ends the options */
-            end_opts = 1;
-          continue;
+          rc = EXECUTION_FAILURE;
+          goto done;
         }
-      if (w[1] == '-')
-        {
-          const struct cut_longopt *lo, *match = NULL;
-          const char *name = w + 2, *eq = strchr (name, '='), *val = NULL;
-          size_t nlen = eq ? (size_t) (eq - name) : strlen (name);
-          int ambiguous = 0;
-
-          if (w[2] == '\0')
-            {
-              end_opts = 1;
-              continue;
-            }
-          for (lo = cut_longopts; lo->name; lo++)
-            {
-              if (strncmp (lo->name, name, nlen) != 0)
-                continue;
-              if (lo->name[nlen] == '\0')
-                {
-                  match = lo;           /* exact */
-                  ambiguous = 0;
-                  break;
-                }
-              if (match)
-                ambiguous = 1;
-              else
-                match = lo;
-            }
-          if (match == NULL)
-            {
-              builtin_error ("unrecognized option '%s'", w);
-              goto usage;
-            }
-          if (ambiguous)
-            {
-              char poss[256];
-              size_t used = 0;
-              for (lo = cut_longopts; lo->name; lo++)
-                if (strncmp (lo->name, name, nlen) == 0 && used + strlen (lo->name) + 6 < sizeof poss)
-                  used += (size_t) snprintf (poss + used, sizeof poss - used, " '--%s'", lo->name);
-              builtin_error ("option '%s' is ambiguous; possibilities:%s", w, poss);
-              goto usage;
-            }
-          if (match->arg)
-            {
-              if (eq)
-                val = eq + 1;
-              else if (l->next)
-                {
-                  l = l->next;
-                  val = l->word->word;
-                }
-              else
-                {
-                  builtin_error ("option '--%s' requires an argument", match->name);
-                  goto usage;
-                }
-            }
-          else if (eq)
-            {
-              builtin_error ("option '--%s' doesn't allow an argument", match->name);
-              goto usage;
-            }
-          r = cut_option (&st, &o, match->id, val);
-          if (r < 0)
-            goto usage;
-          if (r > 0)
-            goto done_ok;
-          continue;
-        }
-      for (p = w + 1; *p; p++)
-        {
-          const char *val = NULL;
-          switch (*p)
-            {
-            case 'b': case 'c': case 'f': case 'd': case 'a':
-              if (p[1])
-                val = p + 1;
-              else if (l->next)
-                {
-                  l = l->next;
-                  val = l->word->word;
-                }
-              else
-                {
-                  builtin_error ("option requires an argument -- '%c'", *p);
-                  goto usage;
-                }
-              r = cut_option (&st, &o, *p, val);
-              if (r < 0)
-                goto usage;
-              if (r > 0)
-                goto done_ok;
-              p = NULL;                 /* the rest of the word was the argument */
-              break;
-            case 's': case 'n': case 'z':
-              cut_option (&st, &o, *p, NULL);
-              break;
-            default:
-              builtin_error ("invalid option -- '%c'", *p);
-              cut_try_help ();
-              rc = EXECUTION_FAILURE;
-              goto done;
-            }
-          if (p == NULL)
-            break;
-        }
+      r = cut_option (&st, &o, c, g.optarg);
+      if (r < 0)
+        goto usage;
+      if (r > 0)
+        goto done_ok;
     }
 
   if (st.mode == 0)
@@ -750,12 +632,12 @@ cut_builtin (WORD_LIST *list)
   st.line_out = !st.array && bos_stdbuf_line_output (fileno (stdout));
   st.out_failed = ferror (stdout);
 
-  used_stdin = nfiles == 0;
-  if (nfiles == 0)
+  used_stdin = g.noperands == 0;
+  if (g.noperands == 0)
     rc = cut_fd (&st, 0, "-");
-  for (i = 0; i < nfiles; i++)
+  for (i = 0; i < g.noperands; i++)
     {
-      const char *name = files[i];
+      const char *name = g.operands[i];
       int fd, fr;
 
       if (name[0] == '-' && name[1] == '\0')
@@ -785,13 +667,13 @@ cut_builtin (WORD_LIST *list)
   goto done;
 
 usage:
-  cut_try_help ();
+  bos_shim_try_help ("cut");
   rc = EXECUTION_FAILURE;
   goto done;
 done_ok:
   rc = EXECUTION_SUCCESS;
 done:
-  free (files);
+  bos_getopt_free (&g);
   free (st.rp);
   free (st.ob);
   return sh_chkwrite (rc);

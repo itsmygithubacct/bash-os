@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* numfmt-core.h: the numfmt command, shared by coreutils.c ("coreutils
    numfmt") and numfmt.c (the numfmt builtin). The including file supplies
-   bcu_err, bcu_argmatch, bcu_calloc, bcu_strdup and bcu_free_nodes, and the
-   system headers coreutils.c includes. Everything here is static. */
+   bcu_err and bcu_strdup, and the system headers coreutils.c includes. Everything here is static. */
 #ifndef BASH_OS_NUMFMT_CORE_H
 #define BASH_OS_NUMFMT_CORE_H
 
@@ -315,8 +314,8 @@ bcu_nf_parse_format (bcu_numfmt_t *nf, const char *fmt)
       }
   if (prefix_len)
     {
-      nf->fmt_prefix = bcu_calloc (1, prefix_len + 1);
-      memcpy (nf->fmt_prefix, fmt, prefix_len);
+      nf->fmt_prefix = bcu_strdup (fmt);
+      nf->fmt_prefix[prefix_len] = '\0';
     }
   if (fmt[suffix_pos])
     nf->fmt_suffix = bcu_strdup (fmt + suffix_pos);
@@ -614,218 +613,96 @@ bcu_nf_line (bcu_numfmt_t *nf, char *line, int newline)
   return valid;
 }
 
-/* Long options; an unambiguous prefix selects one, as getopt_long does. */
-enum { BCU_NF_ARG_NONE, BCU_NF_ARG_REQUIRED, BCU_NF_ARG_OPTIONAL };
-static const struct { const char *name; int arg; } bcu_nf_longopts[] = {
-  { "from", BCU_NF_ARG_REQUIRED }, { "from-unit", BCU_NF_ARG_REQUIRED },
-  { "to", BCU_NF_ARG_REQUIRED }, { "to-unit", BCU_NF_ARG_REQUIRED },
-  { "round", BCU_NF_ARG_REQUIRED }, { "padding", BCU_NF_ARG_REQUIRED },
-  { "suffix", BCU_NF_ARG_REQUIRED }, { "grouping", BCU_NF_ARG_NONE },
-  { "delimiter", BCU_NF_ARG_REQUIRED }, { "field", BCU_NF_ARG_REQUIRED },
-  { "debug", BCU_NF_ARG_NONE }, { "header", BCU_NF_ARG_OPTIONAL },
-  { "format", BCU_NF_ARG_REQUIRED }, { "invalid", BCU_NF_ARG_REQUIRED },
-  { "zero-terminated", BCU_NF_ARG_NONE }, { "help", BCU_NF_ARG_NONE },
-  { "version", BCU_NF_ARG_NONE }, { NULL, 0 }
-};
-
 static int
-bcu_nf_option (bcu_numfmt_t *nf, const char *name, const char *arg,
-               const char **format, uintmax_t *header, int *field_seen)
+bcu_numfmt_run (bos_getopt *g, bcu_numfmt_t *nf)
 {
-  int k;
-  if (!strcmp (name, "from"))
-    {
-      if ((k = bcu_argmatch ("numfmt", "--from", arg, bcu_nf_from_names, NULL)) < 0) return EXECUTION_FAILURE;
-      nf->from = bcu_nf_from_types[k];
-    }
-  else if (!strcmp (name, "to"))
-    {
-      if ((k = bcu_argmatch ("numfmt", "--to", arg, bcu_nf_to_names, NULL)) < 0) return EXECUTION_FAILURE;
-      nf->to = bcu_nf_to_types[k];
-    }
-  else if (!strcmp (name, "from-unit"))
-    { if (bcu_nf_unit_size (arg, &nf->from_unit) < 0) return EXECUTION_FAILURE; }
-  else if (!strcmp (name, "to-unit"))
-    { if (bcu_nf_unit_size (arg, &nf->to_unit) < 0) return EXECUTION_FAILURE; }
-  else if (!strcmp (name, "round"))
-    {
-      if ((k = bcu_argmatch ("numfmt", "--round", arg, bcu_nf_round_names, NULL)) < 0) return EXECUTION_FAILURE;
-      nf->round = (bcu_round_t) k;
-    }
-  else if (!strcmp (name, "invalid"))
-    {
-      if ((k = bcu_argmatch ("numfmt", "--invalid", arg, bcu_nf_inval_names, NULL)) < 0) return EXECUTION_FAILURE;
-      nf->inval = (bcu_inval_t) k;
-    }
-  else if (!strcmp (name, "padding"))
-    {
-      char *end = NULL;
-      errno = 0;
-      intmax_t v = strtoimax (arg, &end, 10);
-      if (end == arg || *end || v == 0)
-        {
-          bcu_nf_error_quoted ("invalid padding value %s", arg);
-          return EXECUTION_FAILURE;
-        }
-      nf->padding = v;
-    }
-  else if (!strcmp (name, "suffix"))
-    nf->suffix = arg;
-  else if (!strcmp (name, "grouping"))
-    nf->grouping = 1;
-  else if (!strcmp (name, "delimiter"))
-    {
-      if (arg[0] && arg[1])
-        {
-          builtin_error ("the delimiter must be a single character");
-          return EXECUTION_FAILURE;
-        }
-      nf->delimiter = (unsigned char) arg[0];
-    }
-  else if (!strcmp (name, "field"))
-    {
-      if (*field_seen)
-        {
-          builtin_error ("multiple field specifications");
-          return EXECUTION_FAILURE;
-        }
-      *field_seen = 1;
-      return bcu_nf_parse_fields (nf, arg);
-    }
-  else if (!strcmp (name, "header"))
-    {
-      if (!arg)
-        *header = 1;
-      else
+  const char *format = NULL;
+  uintmax_t header = 0;
+  int field_seen = 0, c, k;
+
+  while ((c = bos_getopt_next (g)) != -1)
+    switch (c)
+      {
+      case 'f':
+        if ((k = bos_argmatch ("numfmt", "--from", g->optarg, bcu_nf_from_names, NULL)) < 0) return EXECUTION_FAILURE;
+        nf->from = bcu_nf_from_types[k];
+        break;
+      case 't':
+        if ((k = bos_argmatch ("numfmt", "--to", g->optarg, bcu_nf_to_names, NULL)) < 0) return EXECUTION_FAILURE;
+        nf->to = bcu_nf_to_types[k];
+        break;
+      case 'F':
+        if (bcu_nf_unit_size (g->optarg, &nf->from_unit) < 0) return EXECUTION_FAILURE;
+        break;
+      case 'T':
+        if (bcu_nf_unit_size (g->optarg, &nf->to_unit) < 0) return EXECUTION_FAILURE;
+        break;
+      case 'r':
+        if ((k = bos_argmatch ("numfmt", "--round", g->optarg, bcu_nf_round_names, NULL)) < 0) return EXECUTION_FAILURE;
+        nf->round = (bcu_round_t) k;
+        break;
+      case 'i':
+        if ((k = bos_argmatch ("numfmt", "--invalid", g->optarg, bcu_nf_inval_names, NULL)) < 0) return EXECUTION_FAILURE;
+        nf->inval = (bcu_inval_t) k;
+        break;
+      case 'p':
         {
           char *end = NULL;
           errno = 0;
-          uintmax_t v = strtoumax (arg, &end, 10);
-          if (!isdigit ((unsigned char) *arg) || errno || *end || v == 0)
+          nf->padding = strtoimax (g->optarg, &end, 10);
+          if (end == g->optarg || *end || nf->padding == 0)
             {
-              bcu_nf_error_quoted ("invalid header value %s", arg);
+              bcu_nf_error_quoted ("invalid padding value %s", g->optarg);
               return EXECUTION_FAILURE;
             }
-          *header = v;
+          break;
         }
-    }
-  else if (!strcmp (name, "format"))
-    *format = arg;
-  else if (!strcmp (name, "zero-terminated"))
-    nf->line_delim = '\0';
-  else if (!strcmp (name, "debug"))
-    nf->debug = 1;
-  else if (!strcmp (name, "version"))
-    {
-      puts ("numfmt (bash-os coreutils)");
-      return -1;
-    }
-  else if (!strcmp (name, "help"))
-    {
-      printf ("Usage: numfmt [OPTION]... [NUMBER]...\n"
-              "  --from-unit=N  count each input unit as N bytes\n"
-              "  --to-unit=N    express the result in units of N bytes\n");
-      return -1;
-    }
-  return EXECUTION_SUCCESS;
-}
-
-static int
-bcu_numfmt_run (WORD_LIST *list, bcu_numfmt_t *nf)
-{
-  WORD_LIST *values __attribute__((cleanup(bcu_free_nodes))) = NULL;
-  WORD_LIST *values_tail = NULL;
-  const char *format = NULL;
-  uintmax_t header = 0;
-  int field_seen = 0, rc, ended = 0;
-
-  for (WORD_LIST *w = list; w; w = w->next)
-    {
-      const char *a = w->word->word;
-      if (!ended && a[0] == '-' && a[1] == '-' && a[2] == '\0')
-        { ended = 1; continue; }
-      if (!ended && a[0] == '-' && a[1] == '-')
-        {
-          const char *name = a + 2, *eq = strchr (name, '=');
-          size_t len = eq ? (size_t) (eq - name) : strlen (name);
-          int found = -1, matches = 0;
-          for (int i = 0; bcu_nf_longopts[i].name; i++)
-            {
-              if (strncmp (bcu_nf_longopts[i].name, name, len)) continue;
-              if (strlen (bcu_nf_longopts[i].name) == len) { found = i; matches = 1; break; }
-              if (found < 0) found = i;
-              matches++;
-            }
-          if (matches > 1)
-            {
-              char list[512];
-              size_t at = 0;
-              list[0] = '\0';
-              for (int i = 0; bcu_nf_longopts[i].name && at < sizeof list - 40; i++)
-                if (!strncmp (bcu_nf_longopts[i].name, name, len))
-                  at += (size_t) snprintf (list + at, sizeof list - at, " '--%s'",
-                                           bcu_nf_longopts[i].name);
-              builtin_error ("option '%s' is ambiguous; possibilities:%s", a, list);
-              return bcu_nf_try ();
-            }
-          if (found < 0)
-            {
-              builtin_error ("unrecognized option '%s'", a);
-              return bcu_nf_try ();
-            }
-          const char *optname = bcu_nf_longopts[found].name, *arg = eq ? eq + 1 : NULL;
-          if (bcu_nf_longopts[found].arg == BCU_NF_ARG_NONE && eq)
-            {
-              builtin_error ("option '--%s' doesn't allow an argument", optname);
-              return bcu_nf_try ();
-            }
-          if (bcu_nf_longopts[found].arg == BCU_NF_ARG_REQUIRED && !eq)
-            {
-              if (!w->next)
-                {
-                  builtin_error ("option '--%s' requires an argument", optname);
-                  return bcu_nf_try ();
-                }
-              w = w->next;
-              arg = w->word->word;
-            }
-          rc = bcu_nf_option (nf, optname, arg, &format, &header, &field_seen);
-          if (rc < 0) return EXECUTION_SUCCESS;
-          if (rc != EXECUTION_SUCCESS) return rc;
-          continue;
-        }
-      if (!ended && a[0] == '-' && a[1])
-        {
-          for (const char *c = a + 1; *c; c++)
-            {
-              if (*c == 'z') { nf->line_delim = '\0'; continue; }
-              if (*c == 'd')
-                {
-                  const char *arg = c[1] ? c + 1 : NULL;
-                  if (!arg)
-                    {
-                      if (!w->next)
-                        {
-                          builtin_error ("option requires an argument -- 'd'");
-                          return bcu_nf_try ();
-                        }
-                      w = w->next;
-                      arg = w->word->word;
-                    }
-                  rc = bcu_nf_option (nf, "delimiter", arg, &format, &header, &field_seen);
-                  if (rc != EXECUTION_SUCCESS) return rc;
-                  break;
-                }
-              builtin_error ("invalid option -- '%c'", *c);
-              return bcu_nf_try ();
-            }
-          continue;
-        }
-      WORD_LIST *nw = bcu_calloc (1, sizeof (*nw));
-      nw->word = w->word;
-      if (!values) values = nw; else values_tail->next = nw;
-      values_tail = nw;
-    }
+      case 's': nf->suffix = g->optarg; break;
+      case 'G': nf->grouping = 1; break;
+      case 'd':
+        if (g->optarg[0] && g->optarg[1])
+          {
+            builtin_error ("the delimiter must be a single character");
+            return EXECUTION_FAILURE;
+          }
+        nf->delimiter = (unsigned char) g->optarg[0];
+        break;
+      case 'l':
+        if (field_seen++)
+          {
+            builtin_error ("multiple field specifications");
+            return EXECUTION_FAILURE;
+          }
+        if (bcu_nf_parse_fields (nf, g->optarg) != EXECUTION_SUCCESS) return EXECUTION_FAILURE;
+        break;
+      case 'H':
+        header = 1;
+        if (g->optarg)
+          {
+            char *end = NULL;
+            errno = 0;
+            header = strtoumax (g->optarg, &end, 10);
+            if (!isdigit ((unsigned char) *g->optarg) || errno || *end || header == 0)
+              {
+                bcu_nf_error_quoted ("invalid header value %s", g->optarg);
+                return EXECUTION_FAILURE;
+              }
+          }
+        break;
+      case 'm': format = g->optarg; break;
+      case 'z': nf->line_delim = '\0'; break;
+      case 'D': nf->debug = 1; break;
+      case BOS_OPT_VERSION:
+        puts ("numfmt (bash-os coreutils)");
+        return EXECUTION_SUCCESS;
+      case BOS_OPT_HELP:
+        printf ("Usage: numfmt [OPTION]... [NUMBER]...\n"
+                "  --from-unit=N  count each input unit as N bytes\n"
+                "  --to-unit=N    express the result in units of N bytes\n");
+        return EXECUTION_SUCCESS;
+      default:
+        return EXECUTION_FAILURE;
+      }
 
   if (format && nf->grouping)
     {
@@ -844,20 +721,20 @@ bcu_numfmt_run (WORD_LIST *list, bcu_numfmt_t *nf)
   if (nf->debug && nf->from == BCU_SCALE_NONE && nf->to == BCU_SCALE_NONE
       && !nf->grouping && nf->padding == 0 && !format)
     builtin_error ("no conversion option specified");
-  if (nf->debug && header && values)
-    builtin_error ("--header ignored with command-line input");
   if (nf->debug && nf->grouping)
     {
       const char *sep = nl_langinfo (THOUSEP);
       if (!sep || !*sep)
         builtin_error ("grouping has no effect in this locale");
     }
+  if (nf->debug && header && g->noperands)
+    builtin_error ("--header ignored with command-line input");
 
   int valid = 1;
-  if (values)
-    for (WORD_LIST *w = values; w && !nf->stop; w = w->next)
+  if (g->noperands)
+    for (int i = 0; i < g->noperands && !nf->stop; i++)
       {
-        char *copy = bcu_strdup (w->word->word);
+        char *copy = bcu_strdup (g->operands[i]);
         valid &= bcu_nf_line (nf, copy, 1);
         free (copy);
       }
@@ -903,7 +780,29 @@ bcu_numfmt_run (WORD_LIST *list, bcu_numfmt_t *nf)
 static int
 bcu_numfmt_cmd (WORD_LIST *list)
 {
+  static const struct bos_longopt longopts[] = {
+    { "from",            BOS_REQ_ARG, 'f' },
+    { "from-unit",       BOS_REQ_ARG, 'F' },
+    { "to",              BOS_REQ_ARG, 't' },
+    { "to-unit",         BOS_REQ_ARG, 'T' },
+    { "round",           BOS_REQ_ARG, 'r' },
+    { "padding",         BOS_REQ_ARG, 'p' },
+    { "suffix",          BOS_REQ_ARG, 's' },
+    { "grouping",        BOS_NO_ARG,  'G' },
+    { "delimiter",       BOS_REQ_ARG, 'd' },
+    { "field",           BOS_REQ_ARG, 'l' },
+    { "debug",           BOS_NO_ARG,  'D' },
+    { "-debug",          BOS_NO_ARG,  'D' },
+    { "header",          BOS_OPT_ARG, 'H' },
+    { "format",          BOS_REQ_ARG, 'm' },
+    { "invalid",         BOS_REQ_ARG, 'i' },
+    { "zero-terminated", BOS_NO_ARG,  'z' },
+    { "help",            BOS_NO_ARG,  BOS_OPT_HELP },
+    { "version",         BOS_NO_ARG,  BOS_OPT_VERSION },
+    { NULL, 0, 0 }
+  };
   bcu_numfmt_t nf;
+  bos_getopt g;
   memset (&nf, 0, sizeof nf);
   nf.from = nf.to = BCU_SCALE_NONE;
   nf.round = BCU_ROUND_FROM_ZERO;
@@ -918,7 +817,9 @@ bcu_numfmt_cmd (WORD_LIST *list)
 
   char *saved = this_command_name;
   this_command_name = (char *) "numfmt";
-  int rc = bcu_numfmt_run (list, &nf);
+  bos_getopt_init (&g, "numfmt", "d:z", longopts, list);
+  int rc = bcu_numfmt_run (&g, &nf);
+  bos_getopt_free (&g);
   this_command_name = saved;
   free (nf.fields);
   free (nf.fmt_prefix);

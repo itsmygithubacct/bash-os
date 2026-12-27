@@ -15,6 +15,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "sized-number.h"
+
 
 struct bos_block_size {
     int human;                  /* 1024 or 1000 for "human-readable" and "si" */
@@ -36,69 +38,31 @@ struct bos_block_size {
 static inline int
 bos_parse_block_size (const char *arg, struct bos_block_size *o)
 {
-    uint64_t n = 1, mult = 1, base = 1024;
-    int have_number = 0, power = 0;
-    char *end;
+    static const char units[] = "eEgGkKmMpPtTyYzZ";
+    uintmax_t n;
 
     if (!arg)
         return -1;
     o->group = *arg == '\'';
     if (o->group)
         arg++;
-    const char *p = arg;
     o->human = 0;
     if (*arg && (!strncmp ("human-readable", arg, strlen (arg))
                  || !strncmp ("si", arg, strlen (arg)))) {
         o->human = arg[0] == 'h' ? 1024 : 1000;
         return 0;
     }
-    while (*p == ' ' || (*p >= '\t' && *p <= '\r'))
-        p++;
-    if (*p == '-')
-        return -1;
-    if (isdigit ((unsigned char) *p) || (*p == '+' && isdigit ((unsigned char) p[1]))) {
-        uintmax_t v;
-        errno = 0;
-        v = strtoumax (p, &end, 0);
-        if (errno == ERANGE || v > UINT64_MAX)
-            return -3;
-        n = (uint64_t) v;
-        if (n == 0)
-            return -1;    /* "0K", "08" and "0x" too: zero comes first */
-        have_number = 1;
-        p = end;
-    } else if (p != arg || !*p || !strchr ("KMGTPEZYkmgtpezy", *p)) {
-        return -1;
-    }
-    if (*p) {
-        static const char letters[] = "KMGTPEZY";
-        const char *l = strchr (letters, toupper ((unsigned char) *p));
-        if (!l || strchr ("pezy", *p))
-            return -2;
-        power = (int) (l - letters) + 1;
-        p++;
-        if (p[0] == 'B' && !p[1])
-            base = 1000;
-        else if (p[0] == 'i' && p[1] == 'B' && !p[2])
-            base = 1024;
-        else if (*p)
-            return -2;
-        for (int i = 0; i < power; i++) {
-            if (mult > UINT64_MAX / base)
-                return -3;
-            mult *= base;
-        }
-    }
-    if (n > UINT64_MAX / mult)
-        return -3;
-    o->size = n * mult;
+    int r = bos_sized_number (arg, 0, units, &n);
+    if (r == BOS_SIZED_INVALID || !n)
+        return BOS_SIZED_INVALID;       /* "0K", "08" and "0x" too: zero comes first */
+    if (r)
+        return r;
+    o->size = n;
     o->unit[0] = '\0';
-    if (!have_number && power) {
-        char letter = "KMGTPEZY"[power - 1];
-        if (base == 1000 && letter == 'K')
-            letter = 'k';
-        snprintf (o->unit, sizeof o->unit, "%c%s", letter,
-                  base == 1000 ? "B" : strchr (arg, 'i') ? "iB" : "");
+    if (strchr (units, *arg)) {
+        int si = arg[1] == 'B';
+        snprintf (o->unit, sizeof o->unit, "%c%s", si && toupper ((unsigned char) *arg) == 'K'
+                  ? 'k' : toupper ((unsigned char) *arg), arg + 1);
     }
     return 0;
 }
@@ -108,15 +72,7 @@ static inline int
 bos_block_size_arg (const char *arg, const char *opt, struct bos_block_size *o)
 {
     int r = bos_parse_block_size (arg, o);
-    if (r == 0)
-        return 0;
-    if (r == -2)
-        builtin_error ("invalid suffix in %s argument '%s'", opt, arg);
-    else if (r == -3)
-        builtin_error ("%s argument '%s' too large", opt, arg);
-    else
-        builtin_error ("invalid %s argument '%s'", opt, arg);
-    return -1;
+    return r ? bos_sized_error (r, opt, arg) : 0;
 }
 
 #endif

@@ -285,6 +285,20 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "set +e +o pipefail\nexport LC_ALL=C\nseq 40000 > a\nfor at in 0 65535 65536 65537 131071 150000; do\n  { head -c $at a; printf '#'; tail -c +$((at + 2)) a; } > b\n  cmp a b; echo $?\n  cmp -l a b; echo $?\n  cmp -n $at a b; echo $?\n  cmp -i 9 a b; echo $?\n  cmp -s a b; echo $?\ndone\nhead -c 70000 a > b\ncmp a b 2>&1; echo $?\ncmp a a; echo $?\ncmp -i 1:2 a a; echo $?\n{ read x; cmp - a; echo $?; } < a\ncmp a - < a; echo $?"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "cmp",
+        "ln",
+        "mkdir",
+        "rm"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt cmp\nt 'cmp -b'\nt 'cmp --byt=3'\nt 'cmp --bytes 3'\nt 'cmp -l -s'\nt 'cmp -l --quiet -n x'\nt 'cmp a l --silent=x'\nt 'cmp -i x:5 a l'\nt 'cmp -i 5:x a l'\nt 'cmp -i :5 a l'\nt 'cmp -i 5: a l'\nt 'cmp -i 1:2:3 a l'\nt 'cmp --ign=1:0 a l'\nt 'cmp --print a l'\nt 'cmp --print-c a '\"'\"'b c'\"'\"''\nt 'cmp -c a '\"'\"'b c'\"'\"''\nt 'cmp a l 0 0 5'\nt 'cmp a l x'\nt 'cmp --=x'\nt 'cmp -Y a l'\nt 'cmp --nosuch a l'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

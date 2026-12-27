@@ -71,6 +71,7 @@
 #include "loadables.h"
 #include "free-list.h"
 #include "gnu-quote.h"
+#include "sized-number.h"
 #include "gnu-longopt.h"
 #include "read-all.h"
 #include "md5-digest.h"
@@ -1990,67 +1991,32 @@ bs_ext_record_overhead (const bs_opts *o)
     return sizeof (bs_line) + sizeof (bs_elem) + (size_t) o->nkeys * sizeof (bs_keyval);
 }
 
-/* The number that option OPTION takes: digits after blanks and a plus sign.
-   *END gets the text after them, which must be one of the SUFFIXES or
-   nothing. A value too large to hold gives UINTMAX_MAX and *BIG. Returns -1
-   after GNU sort's diagnostic. */
-static int
-bs_option_number (const char *option, const char *arg, const char *suffixes,
-                  uintmax_t *value, const char **end, int *big)
-{
-    const char *digits = arg;
-    while (isspace ((unsigned char) *digits)) digits++;
-    if (*digits == '+') digits++;
-    if (!isdigit ((unsigned char) *digits)) {
-        builtin_error ("invalid %s argument '%s'", option, arg);
-        return -1;
-    }
-    char *rest;
-    errno = 0;
-    *value = strtoumax (digits, &rest, 10);
-    *big = errno == ERANGE;
-    *end = rest;
-    if (*rest && (rest[1] || !strchr (suffixes, *rest))) {
-        builtin_error ("invalid suffix in %s argument '%s'", option, arg);
-        return -1;
-    }
-    return 0;
-}
-
 /* GNU's SIZE: a number with an optional suffix b (bytes), K M G T P E Z Y R
    Q (powers of 1024; K is the default), or % of physical memory. OPTION
    names the option in diagnostics. */
 static int
 bs_parse_buffer_size (const char *option, const char *arg, size_t *out)
 {
-    static const char powers[] = "KMGTPEZYRQ";
-    const char *end;
-    uintmax_t v, mult = 1024;
-    int big;
-    if (bs_option_number (option, arg, "bkKmMgGtTPEZYRQ%", &v, &end, &big) < 0)
-        return -1;
-    if (*end == '%') {
+    uintmax_t v;
+    int r = bos_sized_number (arg, 10, "kKmMgGtTPEZYRQ", &v);
+    size_t len = strlen (arg);
+    char last = len ? arg[len - 1] : '\0';
+    int digits = len > 1 && isdigit ((unsigned char) arg[len - 2]);
+    if (r == BOS_SIZED_SUFFIX && digits && last == '%') {
         long pages = sysconf (_SC_PHYS_PAGES), psz = sysconf (_SC_PAGESIZE);
         uintmax_t phys = (pages > 0 && psz > 0) ? (uintmax_t) pages * (uintmax_t) psz : 0;
         *out = v && phys / 100 > SIZE_MAX / v ? SIZE_MAX : (size_t) (phys / 100 * v);
         return 0;
     }
-    if (*end == 'b')
-        mult = 1;
-    else if (*end) {
-        const char *p = strchr (powers, toupper ((unsigned char) *end));
-        mult = 1;
-        for (const char *q = powers; q <= p && !big; q++) {
-            big = mult > UINTMAX_MAX / 1024;
-            mult *= 1024;
-        }
-        big &= v != 0;
-    }
-    if (big || (v && mult > SIZE_MAX / v)) {
-        builtin_error ("%s argument '%s' too large", option, arg);
-        return -1;
-    }
-    *out = (size_t) (v * mult);
+    if (r == BOS_SIZED_SUFFIX && digits && last == 'b')
+        r = v == UINTMAX_MAX ? BOS_SIZED_LARGE : 0;
+    else if (r != BOS_SIZED_INVALID && last == 'B')
+        r = BOS_SIZED_SUFFIX;
+    else if (!r && isdigit ((unsigned char) last) && __builtin_mul_overflow (v, 1024, &v))
+        r = BOS_SIZED_LARGE;
+    if (r || v > SIZE_MAX)
+        return bos_sized_error (r ? r : BOS_SIZED_LARGE, option, arg);
+    *out = (size_t) v;
     return 0;
 }
 
@@ -2860,9 +2826,8 @@ bs_sort (bos_getopt *g, char **names)
     bs_debug = 0;
     g->in_order = 1;
     while ((c = bos_getopt_next (g)) != -1) {
-        const char *value = g->optarg, *end;
+        const char *value = g->optarg;
         uintmax_t n;
-        int big;
         switch (c) {
         case BOS_OPERAND:
             if (!g->ended && value[0] == '+' && value[1]) {
@@ -2971,8 +2936,11 @@ bs_sort (bos_getopt *g, char **names)
             struct rlimit rl;
             uintmax_t most = getrlimit (RLIMIT_NOFILE, &rl) == 0 ? rl.rlim_cur : 1024;
             most = (most > INT_MAX ? INT_MAX : most) - 3;
-            if (bs_option_number ("--batch-size", value, "", &n, &end, &big) < 0)
+            int r = bos_sized_number (value, 10, "", &n);
+            if (r && r != BOS_SIZED_LARGE) {
+                bos_sized_error (r, "--batch-size", value);
                 return EX_USAGE;
+            }
             if (n < 2) {
                 builtin_error ("invalid --batch-size argument %s", bos_q (value));
                 builtin_error ("minimum --batch-size argument is %s", bos_q ("2"));
@@ -2986,8 +2954,11 @@ bs_sort (bos_getopt *g, char **names)
             break;
         }
         case BS_PARALLEL:
-            if (bs_option_number ("--parallel", value, "", &n, &end, &big) < 0)
+            int r = bos_sized_number (value, 10, "", &n);
+            if (r && r != BOS_SIZED_LARGE) {
+                bos_sized_error (r, "--parallel", value);
                 return EX_USAGE;
+            }
             workers = n > ULONG_MAX ? ULONG_MAX : (unsigned long) n;
             if (!workers) {
                 builtin_error ("number in parallel must be nonzero");

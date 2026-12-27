@@ -40,6 +40,7 @@
 #include "free-list.h"
 #include "name-error.h"
 #include "gnu-longopt.h"
+#include "sized-number.h"
 #include "utility-signal.h"
 #include "own-stdin.h"
 
@@ -372,33 +373,6 @@ bt_tail_bytes_from (FILE *f, long long start)
     return 0;
 }
 
-/* GNU tail NUM multiplier suffixes (matching `tail --help`): b=512;
-   K, M, G, T, P, E, Z, Y, R, Q are powers of 1024 (also KiB, MiB, ...;
-   k and m are accepted for K and M); KB, MB, ... are powers of 1000.
-   Returns 1 and the factor in *MULT (saturated at ULLONG_MAX), or 0 if
-   SUF is not a suffix. */
-static int
-bt_suffix_mult (const char *suf, unsigned long long *mult)
-{
-    static const char powers[] = "KMGTPEZYRQ";
-    int power, base = 1024;
-    const char *q;
-    unsigned long long m = 1;
-
-    if (!strcmp (suf, "b")) { *mult = 512; return 1; }
-    if (*suf == 'k') q = powers;
-    else if (*suf == 'm') q = powers + 1;
-    else if (!*suf || !(q = strchr (powers, *suf))) return 0;
-    power = (int) (q - powers) + 1;
-    suf++;
-    if (!strcmp (suf, "B")) base = 1000;
-    else if (*suf && strcmp (suf, "iB")) return 0;
-    while (power-- > 0)
-        m = m > ULLONG_MAX / (unsigned) base ? ULLONG_MAX : m * (unsigned) base;
-    *mult = m;
-    return 1;
-}
-
 /* GNU's diagnostic for a bad -n/-c value: "invalid number of lines: 'V'"
    (or "bytes"), with no usage line. V is the value as given, except that a
    leading '-' (the default direction) is not shown. */
@@ -413,8 +387,7 @@ bt_bad_count (int bytes, const char *shown)
 static int
 bt_parse_count (const char *s, int bytes, int *from_start, long long *out)
 {
-    char *end = NULL;
-    unsigned long long n;
+    uintmax_t n;
     int local_from_start = 0;
     const char *shown;
 
@@ -424,34 +397,16 @@ bt_parse_count (const char *s, int bytes, int *from_start, long long *out)
     /* Once a count starts at the beginning, later counts keep that mode. */
     if (*s == '+') {
         local_from_start = 1;
-        s++;
     } else if (*s == '-') {
         s++;
         shown = s;
     }
-    if (!isdigit ((unsigned char) *s)) {
+    /* As in GNU tail, one too large to represent means "everything" (or, with
+       +N, "nothing"). */
+    int r = bos_sized_number (s, 10, "bkmKMGTPEZYRQ", &n);
+    if (r && r != BOS_SIZED_LARGE) {
         bt_bad_count (bytes, shown);
         return -1;
-    }
-    /* Counts of 2^31 and more are valid (files over 2 GiB). As in GNU
-       tail, a value too large to represent means "everything" (or, with
-       +N, "nothing"): it saturates instead of being refused. */
-    errno = 0;
-    n = strtoull (s, &end, 10);
-    if (end == s) {
-        bt_bad_count (bytes, shown);
-        return -1;
-    }
-    if (errno == ERANGE)
-        n = ULLONG_MAX;
-    /* Optional GNU multiplier suffix (e.g. 1K, 512b, 4M, 2GB). */
-    if (*end) {
-        unsigned long long mult;
-        if (!bt_suffix_mult (end, &mult)) {
-            bt_bad_count (bytes, shown);
-            return -1;
-        }
-        n = (mult && n > ULLONG_MAX / mult) ? ULLONG_MAX : n * mult;
     }
     if (n > (unsigned long long) LLONG_MAX)
         n = (unsigned long long) LLONG_MAX;

@@ -256,6 +256,21 @@
         "stat"
       ],
       "script": "set +e\necho keep > f\n(ulimit -f 1000; trap '' XFSZ; truncate -r . f 2>/dev/null; echo $?); cat f\nmkfifo p; exec 9<>p; truncate -r p f 2>/dev/null; echo $?; cat f\ntruncate -s +1 -r p f 2>/dev/null; echo $?; cat f\ntruncate -r /dev/null f; echo $?; stat -c %s f\ntrue"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "ln",
+        "mkdir",
+        "rm",
+        "truncate",
+        "wc"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'truncate -o -r a l'\nt 'truncate -s +1 --size=+1 a'\nt 'truncate -s 1 -s +1 a; wc -c < a'\nt 'truncate -s +1 -s 1 a; wc -c < a'\nt 'truncate a'\nt 'truncate -s 5'\nt 'truncate -s /0 a'\nt 'truncate --ref=a --size=5 l'\nt 'truncate --=x'\nt 'truncate -Y a'\nt 'truncate --size'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

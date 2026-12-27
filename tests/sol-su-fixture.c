@@ -26,6 +26,7 @@
 #include "_monocypher_monocypher-ed25519.h"
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"FAIL %s:%d: %s\n",__FILE__,__LINE__,#x); abort(); } } while (0)
+volatile sig_atomic_t terminating_signal;
 static pid_t owner;
 static int owned, fail, login_expected, keep_expected, real_exec;
 static int stage, authfd=-1, quiet, range_fallback;

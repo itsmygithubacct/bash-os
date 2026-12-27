@@ -192,6 +192,22 @@
       "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'cut -c1 f missing g'\nt 'POSIXLY_CORRECT=1 cut -c1 f -s'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "cut",
+        "ln",
+        "mkdir",
+        "od",
+        "rm",
+        "tr"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'cut a -c1'\nt 'cut --byte 1 a'\nt 'cut --char=1 a'\nt 'cut a --fie 1 -d '\"'\"' '\"'\"''\nt 'cut --fields=1 --delim='\"'\"' '\"'\"' a'\nt 'cut -d'\"'\"' '\"'\"' -f2 --output=- a'\nt 'cut -d '\"'\"' '\"'\"' -sf1 a'\nt 'cut -znc1-3 a | tr '\"'\"'\\0'\"'\"' X'\nt 'cut --compl -c1 a'\nt 'cut --comp=x -c1 a'\nt 'cut -c1 -f1 a'\nt 'cut -d ab -f1 a'\nt 'cut -d '\"'\"''\"'\"' -f1 a | od -c'\nt 'cut -d x -c1 a'\nt 'cut -s -c1 a'\nt 'cut -f'\nt 'cut --fields'\nt 'cut a'\nt 'cut -c0 a'\nt 'cut -c a'\nt 'cut -c 3-1 a'\nt 'cut --=x'\nt 'cut -Y a'\nt 'cut --nosuch a'\nt 'cut -c1 nosuch a dir'\nt 'cut --output-delimiter= -c1,3 a | od -c'\nt 'POSIXLY_CORRECT=1 cut -c1 a -s'\nt 'cut -c1 -- -c a'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

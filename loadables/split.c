@@ -49,6 +49,7 @@
 #include "command-run.h"
 #include "gnu-quote.h"
 #include "gnu-longopt.h"
+#include "sized-number.h"
 #include "utility-signal.h"
 #include "own-stdin.h"
 
@@ -64,51 +65,17 @@ split_bad_value (const char *what, const char *value)
 static long long
 bs_parse_count (const char *s)
 {
-    char *end;
-    errno = 0;
-    long long n = strtoll (s, &end, 10);
-    if (errno == ERANGE || end == s || n <= 0) return -1;
-    return *end == '\0' ? n : -1;
+    uintmax_t n;
+    int r = bos_sized_number (s, 10, "", &n);
+    return (r && r != BOS_SIZED_LARGE) || !n ? -1 : n > LLONG_MAX ? LLONG_MAX : (long long) n;
 }
 
+/* A size too large to count is one unbounded chunk, as in GNU split. */
 static int
 bs_parse_size (const char *s, uintmax_t *size)
 {
-    const char *number = s;
-    char *end;
-    while (isspace ((unsigned char) *number)) number++;
-    if (*number == '-') return -1;
-    errno = 0;
-    uintmax_t n = strtoumax (s, &end, 10);
-    if (end == s) {
-        /* A unit by itself means one; whitespace/signs still need digits. */
-        if (!*s || !strchr ("bkmKMGTPEZYRQ", *s)) return -1;
-        n = 1;
-    } else if (errno && errno != ERANGE) {
-        return -1;
-    }
-    if (!n) return -1;
-
-    unsigned int power = 0;
-    uintmax_t base = 1024;
-    if (*end == 'b' && end[1] == '\0') {
-        base = 512;
-        power = 1;
-    } else if (*end) {
-        const char *units = "KMGTPEZYRQ";
-        int unit = *end == 'k' ? 'K' : *end == 'm' ? 'M' : *end;
-        const char *position = strchr (units, unit);
-        if (!position) return -1;
-        power = (unsigned int) (position - units) + 1;
-        end++;
-        if (!strcmp (end, "B")) base = 1000;
-        else if (*end && strcmp (end, "iB")) return -1;
-    }
-    /* GNU accepts overflowing sizes as an unbounded chunk. Saturation keeps
-       the streaming counters unsigned and never wraps a large size to zero. */
-    while (power--) n = n > UINTMAX_MAX / base ? UINTMAX_MAX : n * base;
-    *size = n;
-    return 0;
+    int r = bos_sized_number (s, 10, "bkmKMGTPEZYRQ", size);
+    return (r && r != BOS_SIZED_LARGE) || !*size ? -1 : 0;
 }
 
 /* --additional-suffix for the current invocation ("" when unset). */

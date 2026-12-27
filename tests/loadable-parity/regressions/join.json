@@ -106,6 +106,20 @@
       "script": "printf 'a\\n' > f\njoin -j 1 -1 2 f f || echo \"$?\"\njoin -1 1 -j 2 f f || echo \"$?\" ",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "join",
+        "ln",
+        "mkdir",
+        "rm"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'join a'\nt 'join a -1 1'\nt 'join a --header'\nt 'join -a 1 a -t :'\nt 'join -o auto a l a'\nt join\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

@@ -79,6 +79,7 @@
 #include "gnu-quote.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
+#include "sized-number.h"
 #include <limits.h>
 
 static void *bcu_calloc (size_t n, size_t size)
@@ -96,13 +97,6 @@ static char *bcu_strdup (const char *s)
   memcpy (p, s, n);
   return p;
 }
-/* Temporary argument lists borrow words from Bash, owning only their nodes.
-   Cleanup also runs when option parsing returns early. */
-static void bcu_free_nodes (WORD_LIST **head)
-{
-  while (*head) { WORD_LIST *next = (*head)->next; free (*head); *head = next; }
-}
-
 #ifndef BUFSZ
 #  define BUFSZ 8192
 #endif
@@ -120,19 +114,6 @@ bcu_open_input (const char *path)
   if (!fp)
     builtin_error ("%s: %s", path, strerror (errno));
   return fp;
-}
-
-/* strtoll wrapper that returns 1 on success, 0 on failure. */
-static int
-bcu_parse_ll (const char *s, long long *out)
-{
-  if (!s || !*s) return 0;
-  errno = 0;
-  char *end = NULL;
-  long long v = strtoll (s, &end, 10);
-  if (errno || !end || *end != '\0') return 0;
-  *out = v;
-  return 1;
 }
 
 /* ===================================================================
@@ -235,32 +216,28 @@ bcu_tac_stream (FILE *fp, const char *sep, bl_output *out)
 }
 
 static int
-bcu_tac_run (WORD_LIST *list)
+bcu_tac_cmd (WORD_LIST *list)
 {
   const char *sep = "\n";
-  /* Parse -s SEP / -sSEP / --separator=SEP (GNU tac). -r/-b out of scope. */
-  while (list && list->word->word[0] == '-' && list->word->word[1])
-    {
-      const char *w = list->word->word;
-      if (!strcmp (w, "--")) { list = list->next; break; }
-      if (!strcmp (w, "-s") || !strcmp (w, "--separator"))
-        {
-          if (!list->next) { bos_shim_missing_arg (w, 's', "tac"); return EXECUTION_FAILURE; }
-          list = list->next; sep = list->word->word; list = list->next; continue;
-        }
-      if (!strncmp (w, "-s", 2))            { sep = w + 2; list = list->next; continue; }
-      if (!strncmp (w, "--separator=", 12)) { sep = w + 12; list = list->next; continue; }
-      bos_shim_bad_option (w, w[1], "tac");
+  /* GNU's -r and -b are only in the command tac itself. */
+  static const struct bos_longopt longopts[] = {
+    { "separator", BOS_REQ_ARG, 's' },
+    { NULL, 0, 0 }
+  };
+  bos_getopt g __attribute__ ((cleanup (bos_getopt_free)));
+
+  bos_getopt_init (&g, "tac", "s:", longopts, list);
+  for (int c; (c = bos_getopt_next (&g)) != -1; sep = g.optarg)
+    if (c == BOS_OPT_ERROR)
       return EXECUTION_FAILURE;
-    }
   bl_output out;
   bl_output_init (&out, stdout);
   int rc = EXECUTION_SUCCESS;
-  if (!list)
+  if (!g.noperands)
     rc = bcu_tac_stream (stdin, sep, &out);
-  for (WORD_LIST *w = list; w && !out.error; w = w->next)
+  for (int i = 0; i < g.noperands && !out.error; i++)
     {
-      FILE *fp = bcu_open_input (w->word->word);
+      FILE *fp = bcu_open_input (g.operands[i]);
       if (!fp) { rc = EXECUTION_FAILURE; continue; }
       if (bcu_tac_stream (fp, sep, &out) != EXECUTION_SUCCESS)
         rc = EXECUTION_FAILURE;
@@ -269,16 +246,6 @@ bcu_tac_run (WORD_LIST *list)
   bl_output_flush (&out);
   if (out.error)
     { builtin_error ("write error: %s", strerror (out.error)); rc = EXECUTION_FAILURE; }
-  return rc;
-}
-
-static int
-bcu_tac_cmd (WORD_LIST *list)
-{
-  char *saved = this_command_name;
-  this_command_name = (char *) "tac";
-  int rc = bcu_tac_run (list);
-  this_command_name = saved;
   return rc;
 }
 
@@ -311,45 +278,6 @@ bcu_try_help (const char *prog)
   fflush (stdout);
   fprintf (stderr, "Try '%s --help' for more information.\n", prog);
   fflush (stderr);
-}
-
-/* bos_shim_bad_option and bos_shim_missing_arg with "PROG: " in place of
-   builtin_error's prefix. A verb run as "coreutils VERB" sets
-   this_command_name to VERB, which the shell does not know as the running
-   builtin, so builtin_error would put the script's "FILE: line N: " in
-   front of the message. The Try line still names the command as invoked. */
-static void
-bcu_bad_option (const char *word, int c, const char *prog)
-{
-  if (word[0] == '-' && word[1] == '-')
-    bcu_err (prog, "unrecognized option '%s'", word);
-  else
-    bcu_err (prog, "invalid option -- '%c'", c);
-  bos_shim_try_help (prog);
-}
-
-static void
-bcu_missing_arg (const char *word, int c, const char *prog)
-{
-  if (word[0] == '-' && word[1] == '-')
-    bcu_err (prog, "option '%.*s' requires an argument", (int) strcspn (word, "="), word);
-  else
-    bcu_err (prog, "option requires an argument -- '%c'", c);
-  bos_shim_try_help (prog);
-}
-
-/* bos_argmatch likewise. */
-static int
-bcu_argmatch (const char *prog, const char *option, const char *arg,
-              const char *const *names, const int *vals)
-{
-  int ambiguous, value = bos_argmatch_find (arg, names, vals, &ambiguous);
-  if (value >= 0)
-    return value;
-  bcu_err (prog, "%s argument %s for %s", ambiguous ? "ambiguous" : "invalid", bos_q (arg), bos_q (option));
-  bos_argmatch_list (names, vals);
-  bos_shim_try_help (prog);
-  return -1;
 }
 
 /* TEXT in the locale's quotation marks; always returns allocated text. */
@@ -470,184 +398,6 @@ bcu_shell_quote (const char *s)
 
 /* A file name in a diagnostic: bare when that is unambiguous. */
 #define bcu_quotef bos_quotef
-
-/* Option scanning in the manner of glibc getopt_long: short clusters,
-   "-oARG" and "-o ARG", long options as "--name=ARG" or "--name ARG",
-   unambiguous prefixes, operands collected in order with options after
-   them still recognised unless POSIXLY_CORRECT is set, and "--". */
-enum { BCU_NOARG, BCU_REQARG };
-enum { BCU_OPT_HELP = 0x100, BCU_OPT_VERSION, BCU_OPT_FIRST };
-
-struct bcu_lopt
-{
-  const char *name;
-  int has_arg;
-  int val;
-};
-
-typedef struct
-{
-  const char *prog;
-  const char *shortopts;
-  const struct bcu_lopt *longopts;
-  WORD_LIST *next;
-  const char *cluster;
-  const char *optarg;
-  int ended, posix;
-  char **ops;
-  int nops, cap;
-} bcu_opts;
-
-static void
-bcu_opts_init (bcu_opts *g, const char *prog, const char *shortopts,
-               const struct bcu_lopt *longopts, WORD_LIST *list)
-{
-  memset (g, 0, sizeof *g);
-  g->prog = prog;
-  g->shortopts = shortopts;
-  g->longopts = longopts;
-  g->next = list;
-  g->posix = getenv ("POSIXLY_CORRECT") != NULL;
-  g->ops = xmalloc (sizeof (char *));
-  g->ops[0] = NULL;
-}
-
-static void
-bcu_opts_free (bcu_opts *g)
-{
-  free (g->ops);
-  g->ops = NULL;
-}
-
-static int
-bcu_opts_long (bcu_opts *g, const char *word)
-{
-  const char *name = word + 2, *eq = strchr (name, '=');
-  size_t len = eq ? (size_t) (eq - name) : strlen (name);
-  const struct bcu_lopt *found = NULL, *o;
-  int ambiguous = 0;
-
-  for (o = g->longopts; o && o->name; o++)
-    if (!strncmp (o->name, name, len))
-      {
-        if (strlen (o->name) == len)
-          {
-            found = o;
-            ambiguous = 0;
-            break;
-          }
-        if (!found)
-          found = o;
-        else if (found->has_arg != o->has_arg || found->val != o->val)
-          ambiguous = 1;
-      }
-  if (ambiguous)
-    {
-      fflush (stdout);
-      fprintf (stderr, "%s: option '%.*s' is ambiguous; possibilities:",
-               g->prog, (int) (len + 2), word);
-      for (o = g->longopts; o->name; o++)
-        if (!strncmp (o->name, name, len))
-          fprintf (stderr, " '--%s'", o->name);
-      fputc ('\n', stderr);
-      bcu_try_help (g->prog);
-      return '?';
-    }
-  if (!found)
-    {
-      bcu_err (g->prog, "unrecognized option '%s'", word);
-      bcu_try_help (g->prog);
-      return '?';
-    }
-  g->optarg = NULL;
-  if (eq)
-    {
-      if (found->has_arg == BCU_NOARG)
-        {
-          bcu_err (g->prog, "option '--%s' doesn't allow an argument", found->name);
-          bcu_try_help (g->prog);
-          return '?';
-        }
-      g->optarg = eq + 1;
-    }
-  else if (found->has_arg == BCU_REQARG)
-    {
-      if (!g->next)
-        {
-          bcu_err (g->prog, "option '--%s' requires an argument", found->name);
-          bcu_try_help (g->prog);
-          return '?';
-        }
-      g->optarg = g->next->word->word;
-      g->next = g->next->next;
-    }
-  return found->val;
-}
-
-/* The next option, -1 when the words are used up (operands are then in
-   g->ops), or '?' after a diagnostic. */
-static int
-bcu_opts_next (bcu_opts *g)
-{
-  g->optarg = NULL;
-  while (!g->cluster || !*g->cluster)
-    {
-      g->cluster = NULL;
-      if (!g->next)
-        return -1;
-      char *w = g->next->word->word;
-      g->next = g->next->next;
-      if (g->ended || w[0] != '-' || !w[1])
-        {
-          if (g->nops + 2 > g->cap)
-            {
-              g->cap = g->cap ? g->cap * 2 : 8;
-              g->ops = xrealloc (g->ops, (size_t) g->cap * sizeof (char *));
-            }
-          g->ops[g->nops++] = w;
-          g->ops[g->nops] = NULL;
-          if (g->posix)
-            g->ended = 1;
-          continue;
-        }
-      if (w[1] == '-')
-        {
-          if (!w[2])
-            {
-              g->ended = 1;
-              continue;
-            }
-          return bcu_opts_long (g, w);
-        }
-      g->cluster = w + 1;
-    }
-  int c = (unsigned char) *g->cluster++;
-  const char *spec = c == ':' ? NULL : strchr (g->shortopts, c);
-  if (!spec)
-    {
-      bcu_err (g->prog, "invalid option -- '%c'", c);
-      bcu_try_help (g->prog);
-      return '?';
-    }
-  if (spec[1] == ':')
-    {
-      if (*g->cluster)
-        g->optarg = g->cluster;
-      else if (g->next)
-        {
-          g->optarg = g->next->word->word;
-          g->next = g->next->next;
-        }
-      else
-        {
-          bcu_err (g->prog, "option requires an argument -- '%c'", c);
-          bcu_try_help (g->prog);
-          return '?';
-        }
-      g->cluster = NULL;
-    }
-  return c;
-}
 
 /* Buffered output to a descriptor, for verbs that may write to a file. */
 typedef struct
@@ -982,20 +732,20 @@ bcu_shuf_usage (void)
 static int
 bcu_shuf_cmd (WORD_LIST *list)
 {
-  enum { OPT_RANDOM_SOURCE = BCU_OPT_FIRST };
-  static const struct bcu_lopt longopts[] = {
-    { "echo",            BCU_NOARG,  'e' },
-    { "input-range",     BCU_REQARG, 'i' },
-    { "head-count",      BCU_REQARG, 'n' },
-    { "output",          BCU_REQARG, 'o' },
-    { "random-source",   BCU_REQARG, OPT_RANDOM_SOURCE },
-    { "repeat",          BCU_NOARG,  'r' },
-    { "zero-terminated", BCU_NOARG,  'z' },
-    { "help",            BCU_NOARG,  BCU_OPT_HELP },
-    { "version",         BCU_NOARG,  BCU_OPT_VERSION },
+  enum { OPT_RANDOM_SOURCE = BOS_OPT_FIRST };
+  static const struct bos_longopt longopts[] = {
+    { "echo",            BOS_NO_ARG,  'e' },
+    { "input-range",     BOS_REQ_ARG, 'i' },
+    { "head-count",      BOS_REQ_ARG, 'n' },
+    { "output",          BOS_REQ_ARG, 'o' },
+    { "random-source",   BOS_REQ_ARG, OPT_RANDOM_SOURCE },
+    { "repeat",          BOS_NO_ARG,  'r' },
+    { "zero-terminated", BOS_NO_ARG,  'z' },
+    { "help",            BOS_NO_ARG,  BOS_OPT_HELP },
+    { "version",         BOS_NO_ARG,  BOS_OPT_VERSION },
     { NULL, 0, 0 }
   };
-  bcu_opts g;
+  bos_getopt g;
   int c, echo = 0, have_range = 0, repeat = 0, rc = EXECUTION_FAILURE;
   char delim = '\n';
   uintmax_t lo = 0, hi = 0, head = UINTMAX_MAX;
@@ -1010,8 +760,8 @@ bcu_shuf_cmd (WORD_LIST *list)
   memset (&rnd, 0, sizeof rnd);
   rnd.fd = -1;
   memset (&map, 0, sizeof map);
-  bcu_opts_init (&g, "shuf", "ei:n:o:rz", longopts, list);
-  while ((c = bcu_opts_next (&g)) != -1)
+  bos_getopt_init (&g, "shuf", "ei:n:o:rz", longopts, list);
+  while ((c = bos_getopt_next (&g)) != -1)
     {
       switch (c)
         {
@@ -1087,11 +837,11 @@ bcu_shuf_cmd (WORD_LIST *list)
         case 'z':
           delim = '\0';
           break;
-        case BCU_OPT_HELP:
+        case BOS_OPT_HELP:
           bcu_shuf_usage ();
           rc = EXECUTION_SUCCESS;
           goto out;
-        case BCU_OPT_VERSION:
+        case BOS_OPT_VERSION:
           puts ("shuf (bash-os coreutils)");
           rc = EXECUTION_SUCCESS;
           goto out;
@@ -1106,9 +856,9 @@ bcu_shuf_cmd (WORD_LIST *list)
       bcu_try_help ("shuf");
       goto out;
     }
-  if (!echo && g.nops > (have_range ? 0 : 1))
+  if (!echo && g.noperands > (have_range ? 0 : 1))
     {
-      char *q = bcu_quote (g.ops[have_range ? 0 : 1]);
+      char *q = bcu_quote (g.operands[have_range ? 0 : 1]);
       bcu_err ("shuf", "extra operand %s", q);
       free (q);
       bcu_try_help ("shuf");
@@ -1134,15 +884,15 @@ bcu_shuf_cmd (WORD_LIST *list)
     total = hi + 1 - lo;
   else if (echo)
     {
-      lines = g.ops;
-      nlines = (size_t) g.nops;
+      lines = g.operands;
+      nlines = (size_t) g.noperands;
       total = nlines;
     }
   else if (head == 0)
     total = 0;                  /* GNU shuf -n0 does not open its input */
   else
     {
-      const char *name = g.nops ? g.ops[0] : "-";
+      const char *name = g.noperands ? g.operands[0] : "-";
       int fd = 0;
       if (strcmp (name, "-"))
         {
@@ -1310,7 +1060,7 @@ out:
   free (loff);
   free (llen);
   free (data);
-  bcu_opts_free (&g);
+  bos_getopt_free (&g);
   return rc;
 }
 
@@ -2570,44 +2320,32 @@ bcu_factor_cmd (WORD_LIST *list)
  * =================================================================== */
 
 static int
-bcu_yes_run (WORD_LIST *list)
+bcu_yes_cmd (WORD_LIST *list)
 {
   /* Assemble the line once; loop tight on fwrite. SIGPIPE from
    * `yes | head -3` terminates us cleanly. */
   char *line = NULL;
   size_t llen = 0;
-  /* GNU yes takes options anywhere before "--" (--help and --version by
-     any prefix); an option-looking word is an error, the first "--" is
-     dropped and every other word is a STRING. */
-  WORD_LIST *dashdash = NULL;
-  for (WORD_LIST *w = list; w; w = w->next)
+  static const struct bos_longopt longopts[] = {
+    { "help",    BOS_NO_ARG, BOS_OPT_HELP },
+    { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+    { NULL, 0, 0 }
+  };
+  bos_getopt g __attribute__ ((cleanup (bos_getopt_free)));
+  int c;
+
+  bos_getopt_init (&g, "yes", "", longopts, list);
+  while ((c = bos_getopt_next (&g)) != -1)
     {
-      const char *a = w->word->word;
-      if (a[0] != '-' || !a[1])
-        continue;
-      if (!strcmp (a, "--")) { dashdash = w; break; }
-      size_t n = strlen (a + 2);
-      if (a[1] == '-' && n && !strncmp ("help", a + 2, n))
-        {
-          puts ("Usage: yes [STRING]...\n  or:  yes OPTION\n"
-                "Print a line of the STRINGs, separated by spaces, over and over until\n"
-                "killed; the line is 'y' when no STRING is given.");
-          return EXECUTION_SUCCESS;
-        }
-      if (a[1] == '-' && n && !strncmp ("version", a + 2, n))
-        {
-          printf ("yes (bash-os coreutils, Bash %s)\n", dist_version);
-          return EXECUTION_SUCCESS;
-        }
-      bos_shim_bad_option (a, a[1], "yes");
-      return EXECUTION_FAILURE;
+      if (c == BOS_OPT_HELP)
+        puts ("Usage: yes [STRING]...\n  or:  yes OPTION\n"
+              "Print a line of the STRINGs, separated by spaces, over and over until\n"
+              "killed; the line is 'y' when no STRING is given.");
+      else if (c == BOS_OPT_VERSION)
+        printf ("yes (bash-os coreutils, Bash %s)\n", dist_version);
+      return c == BOS_OPT_ERROR ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
     }
-  if (dashdash && dashdash == list)
-    {
-      list = list->next;
-      dashdash = NULL;
-    }
-  if (!list)
+  if (!g.noperands)
     {
       line = bcu_strdup ("y\n");
       llen = 2;
@@ -2615,17 +2353,13 @@ bcu_yes_run (WORD_LIST *list)
   else
     {
       size_t total = 1;
-      for (WORD_LIST *w = list; w; w = w->next)
-        total += w == dashdash ? 0 : strlen (w->word->word) + 1;
+      for (int i = 0; i < g.noperands; i++)
+        total += strlen (g.operands[i]) + 1;
       line = xmalloc (total + 1);
-      if (!line) { builtin_error ("oom"); return EXECUTION_FAILURE; }
       char *p = line;
-      for (WORD_LIST *w = list; w; w = w->next)
+      for (int i = 0; i < g.noperands; i++)
         {
-          if (w == dashdash)
-            continue;
-          size_t n = strlen (w->word->word);
-          memcpy (p, w->word->word, n); p += n;
+          p = stpcpy (p, g.operands[i]);
           *p++ = ' ';
         }
       p[-1] = '\n';
@@ -2658,16 +2392,6 @@ bcu_yes_run (WORD_LIST *list)
   builtin_error ("standard output: %s", strerror (e));
   free (line);
   return EXECUTION_FAILURE;
-}
-
-static int
-bcu_yes_cmd (WORD_LIST *list)
-{
-  char *saved = this_command_name;
-  this_command_name = (char *) "yes";
-  int rc = bcu_yes_run (list);
-  this_command_name = saved;
-  return rc;
 }
 
 /* ===================================================================
@@ -3205,16 +2929,16 @@ bcu_fmt_usage (void)
 static int
 bcu_fmt_cmd (WORD_LIST *list)
 {
-  static const struct bcu_lopt longopts[] = {
-    { "crown-margin",     BCU_NOARG,  'c' },
-    { "prefix",           BCU_REQARG, 'p' },
-    { "split-only",       BCU_NOARG,  's' },
-    { "tagged-paragraph", BCU_NOARG,  't' },
-    { "uniform-spacing",  BCU_NOARG,  'u' },
-    { "width",            BCU_REQARG, 'w' },
-    { "goal",             BCU_REQARG, 'g' },
-    { "help",             BCU_NOARG,  BCU_OPT_HELP },
-    { "version",          BCU_NOARG,  BCU_OPT_VERSION },
+  static const struct bos_longopt longopts[] = {
+    { "crown-margin",     BOS_NO_ARG,  'c' },
+    { "prefix",           BOS_REQ_ARG, 'p' },
+    { "split-only",       BOS_NO_ARG,  's' },
+    { "tagged-paragraph", BOS_NO_ARG,  't' },
+    { "uniform-spacing",  BOS_NO_ARG,  'u' },
+    { "width",            BOS_REQ_ARG, 'w' },
+    { "goal",             BOS_REQ_ARG, 'g' },
+    { "help",             BOS_NO_ARG,  BOS_OPT_HELP },
+    { "version",          BOS_NO_ARG,  BOS_OPT_VERSION },
     { NULL, 0, 0 }
   };
   bcu_fmt_ctx f;
@@ -3231,10 +2955,10 @@ bcu_fmt_cmd (WORD_LIST *list)
       list = list->next;
     }
 
-  bcu_opts o;
+  bos_getopt o;
   int c;
-  bcu_opts_init (&o, "fmt", "0123456789cp:stuw:g:", longopts, list);
-  while ((c = bcu_opts_next (&o)) != -1)
+  bos_getopt_init (&o, "fmt", "0123456789cp:stuw:g:", longopts, list);
+  while ((c = bos_getopt_next (&o)) != -1)
     switch (c)
       {
       case 'c': f.crown = 1; break;
@@ -3250,13 +2974,13 @@ bcu_fmt_cmd (WORD_LIST *list)
         goal_arg = o.optarg;
         have_g = 1;
         break;
-      case BCU_OPT_HELP:
+      case BOS_OPT_HELP:
         bcu_fmt_usage ();
-        bcu_opts_free (&o);
+        bos_getopt_free (&o);
         return EXECUTION_SUCCESS;
-      case BCU_OPT_VERSION:
+      case BOS_OPT_VERSION:
         puts ("fmt (bash-os coreutils)");
-        bcu_opts_free (&o);
+        bos_getopt_free (&o);
         return EXECUTION_SUCCESS;
       default:
         if (c >= '0' && c <= '9')
@@ -3313,8 +3037,8 @@ bcu_fmt_cmd (WORD_LIST *list)
   f.out = &out;
 
   char *dash[] = { (char *) "-", NULL };
-  char **files = o.nops ? o.ops : dash;
-  int nfiles = o.nops ? o.nops : 1;
+  char **files = o.noperands ? o.operands : dash;
+  int nfiles = o.noperands ? o.noperands : 1;
   char *buf = NULL;
   size_t cap = 0;
   for (int i = 0; i < nfiles; i++)
@@ -3393,11 +3117,11 @@ bcu_fmt_cmd (WORD_LIST *list)
   free (buf);
   free (f.arena);
   free (f.w);
-  bcu_opts_free (&o);
+  bos_getopt_free (&o);
   return rc;
 
 fail:
-  bcu_opts_free (&o);
+  bos_getopt_free (&o);
   return EXECUTION_FAILURE;
 }
 
@@ -3520,43 +3244,43 @@ bcu_tsort_usage (void)
 static int
 bcu_tsort_cmd (WORD_LIST *list)
 {
-  static const struct bcu_lopt longopts[] = {
-    { "help",    BCU_NOARG, BCU_OPT_HELP },
-    { "version", BCU_NOARG, BCU_OPT_VERSION },
+  static const struct bos_longopt longopts[] = {
+    { "help",    BOS_NO_ARG, BOS_OPT_HELP },
+    { "version", BOS_NO_ARG, BOS_OPT_VERSION },
     { NULL, 0, 0 }
   };
-  bcu_opts o;
+  bos_getopt o;
   int c, rc = EXECUTION_FAILURE;
-  bcu_opts_init (&o, "tsort", "", longopts, list);
-  while ((c = bcu_opts_next (&o)) != -1)
+  bos_getopt_init (&o, "tsort", "", longopts, list);
+  while ((c = bos_getopt_next (&o)) != -1)
     {
-      if (c == BCU_OPT_HELP)
+      if (c == BOS_OPT_HELP)
         {
           bcu_tsort_usage ();
-          bcu_opts_free (&o);
+          bos_getopt_free (&o);
           return EXECUTION_SUCCESS;
         }
-      if (c == BCU_OPT_VERSION)
+      if (c == BOS_OPT_VERSION)
         {
           puts ("tsort (bash-os coreutils)");
-          bcu_opts_free (&o);
+          bos_getopt_free (&o);
           return EXECUTION_SUCCESS;
         }
-      bcu_opts_free (&o);
+      bos_getopt_free (&o);
       return EXECUTION_FAILURE;
     }
-  if (o.nops > 1)
+  if (o.noperands > 1)
     {
-      char *q = bcu_quote (o.ops[1]);
+      char *q = bcu_quote (o.operands[1]);
       bcu_err ("tsort", "extra operand %s", q);
       free (q);
       bcu_try_help ("tsort");
-      bcu_opts_free (&o);
+      bos_getopt_free (&o);
       return EXECUTION_FAILURE;
     }
-  const char *file = o.nops ? o.ops[0] : "-";
+  const char *file = o.noperands ? o.operands[0] : "-";
   char *qfile = bcu_quotef (file);
-  bcu_opts_free (&o);
+  bos_getopt_free (&o);
 
   int fd = 0;
   if (strcmp (file, "-"))
@@ -4361,12 +4085,6 @@ bcu_printf_cmd (WORD_LIST *list)
  * nproc — processors available to this process; --all is every configured one
  * =================================================================== */
 
-/* GNU's plain "nproc: message", without the script's "FILE: line N: "
-   (see bcu_bad_option). */
-#define builtin_error(...) bcu_err ("nproc", __VA_ARGS__)
-#define bos_shim_bad_option(word, c, prog) bcu_bad_option (word, c, prog)
-#define bos_shim_missing_arg(word, c, prog) bcu_missing_arg (word, c, prog)
-
 /* Count the current affinity mask; zero requests a sysconf fallback. */
 static unsigned long
 bcu_nproc_available (void)
@@ -4393,76 +4111,55 @@ bcu_nproc_omp (const char *value)
 
 extern char *this_command_name;
 
-/* GNU nproc's options: --all and --ignore=N, matched by any prefix (their
-   names start with different letters), options anywhere until "--", and
-   no operands. Diagnostics name nproc and exit 1. */
 static int
-bcu_nproc_run (WORD_LIST *list)
+bcu_nproc_cmd (WORD_LIST *list)
 {
+  static const struct bos_longopt longopts[] = {
+    { "all",     BOS_NO_ARG,  'a' },
+    { "ignore",  BOS_REQ_ARG, 'i' },
+    { "help",    BOS_NO_ARG,  BOS_OPT_HELP },
+    { "version", BOS_NO_ARG,  BOS_OPT_VERSION },
+    { NULL, 0, 0 }
+  };
   unsigned long ignore = 0;
-  int use_all = 0, ended = 0;
-  for (WORD_LIST *w = list; w; w = w->next)
+  int use_all = 0, c;
+  bos_getopt g __attribute__ ((cleanup (bos_getopt_free)));
+
+  bos_getopt_init (&g, "nproc", "", longopts, list);
+  while ((c = bos_getopt_next (&g)) != -1)
+    switch (c)
+      {
+      case 'a':
+        use_all = 1;
+        break;
+      case 'i':
+        {
+          const char *value = g.optarg;
+          char *end;
+          while (isspace ((unsigned char) *value)) value++;
+          errno = 0;
+          ignore = strtoul (value, &end, 10);
+          if (*value && *value != '-' && end != value && !*end)
+            break;
+          bcu_err ("nproc", "invalid number: %s", bos_q (value));
+          return EXECUTION_FAILURE;
+        }
+      case BOS_OPT_HELP:
+        puts ("Usage: nproc [OPTION]...\n"
+              "Print how many processors this process may run on.\n\n"
+              "      --all       count every installed processor instead\n"
+              "      --ignore=N  leave N out of the count, but never go below 1");
+        return EXECUTION_SUCCESS;
+      case BOS_OPT_VERSION:
+        printf ("nproc (bash-os coreutils, Bash %s)\n", dist_version);
+        return EXECUTION_SUCCESS;
+      default:
+        return EXECUTION_FAILURE;
+      }
+  if (g.noperands)
     {
-      const char *a = w->word->word, *value = NULL;
-      if (ended || a[0] != '-' || !a[1])
-        {
-          char *q = bcu_quote (a);
-          builtin_error ("extra operand %s", q);
-          free (q);
-          bos_shim_try_help ("nproc");
-          return EXECUTION_FAILURE;
-        }
-      if (!strcmp (a, "--")) { ended = 1; continue; }
-      if (a[1] != '-')
-        {
-          bos_shim_bad_option (a, a[1], "nproc");
-          return EXECUTION_FAILURE;
-        }
-      const char *name = a + 2, *eq = strchr (name, '=');
-      size_t len = eq ? (size_t) (eq - name) : strlen (name);
-      if (len && !strncmp ("ignore", name, len) && len <= 6)
-        {
-          if (eq) value = eq + 1;
-          else if (w->next) { w = w->next; value = w->word->word; }
-          else { bos_shim_missing_arg ("--ignore", 0, "nproc"); return EXECUTION_FAILURE; }
-        }
-      else if (len && len <= 3 && !strncmp ("all", name, len) && !eq) { use_all = 1; continue; }
-      else if (len && len <= 4 && !strncmp ("help", name, len) && !eq)
-        {
-          puts ("Usage: nproc [OPTION]...\n"
-                "Print how many processors this process may run on.\n\n"
-                "      --all       count every installed processor instead\n"
-                "      --ignore=N  leave N out of the count, but never go below 1");
-          return EXECUTION_SUCCESS;
-        }
-      else if (len && len <= 7 && !strncmp ("version", name, len) && !eq)
-        {
-          printf ("nproc (bash-os coreutils, Bash %s)\n", dist_version);
-          return EXECUTION_SUCCESS;
-        }
-      else if (eq && len && ((len <= 3 && !strncmp ("all", name, len))
-                             || (len <= 4 && !strncmp ("help", name, len))
-                             || (len <= 7 && !strncmp ("version", name, len))))
-        {
-          builtin_error ("option '--%s' doesn't allow an argument",
-                         name[0] == 'a' ? "all" : name[0] == 'h' ? "help" : "version");
-          bos_shim_try_help ("nproc");
-          return EXECUTION_FAILURE;
-        }
-      else
-        {
-          bos_shim_bad_option (a, 0, "nproc");
-          return EXECUTION_FAILURE;
-        }
-      while (isspace ((unsigned char) *value)) value++;
-      char *end;
-      errno = 0;
-      ignore = strtoul (value, &end, 10);
-      if (*value && *value != '-' && end != value && !*end)
-        continue;
-      char *q = bcu_quote (value);
-      builtin_error ("invalid number: %s", q);
-      free (q);
+      bcu_err ("nproc", "extra operand %s", bos_q (g.operands[0]));
+      bcu_try_help ("nproc");
       return EXECUTION_FAILURE;
     }
   unsigned long n = 0, limit = ULONG_MAX;
@@ -4483,21 +4180,6 @@ bcu_nproc_run (WORD_LIST *list)
   printf ("%lu\n", n);
   return EXECUTION_SUCCESS;
 }
-
-/* Diagnostics read "nproc: ..." (and, run by the /bin shim, name the
-   command as invoked). */
-static int
-bcu_nproc_cmd (WORD_LIST *list)
-{
-  char *saved = this_command_name;
-  this_command_name = (char *) "nproc";
-  int rc = bcu_nproc_run (list);
-  this_command_name = saved;
-  return rc;
-}
-#undef builtin_error
-#undef bos_shim_bad_option
-#undef bos_shim_missing_arg
 
 #include "numfmt-core.h"
 
@@ -4520,10 +4202,8 @@ bcu_nproc_cmd (WORD_LIST *list)
  *   --random-source=FILE   take the random bytes from FILE
  * =================================================================== */
 
-/* GNU's plain "shred: message" (see bcu_bad_option). */
+/* GNU's plain "shred: message", without the script's "FILE: line N: ". */
 #define builtin_error(...) bcu_err ("shred", __VA_ARGS__)
-#define bos_shim_bad_option(word, c, prog) bcu_bad_option (word, c, prog)
-#define bos_shim_missing_arg(word, c, prog) bcu_missing_arg (word, c, prog)
 
 enum { BCU_RM_NONE, BCU_RM_UNLINK, BCU_RM_WIPE, BCU_RM_WIPESYNC };
 
@@ -4593,7 +4273,7 @@ bcu_shred_remove (const char *path, int how, int verbose)
 }
 
 static int
-bcu_shred_one (const char *path, int passes, int zero_pass, int remove_how,
+bcu_shred_one (const char *path, long long passes, int zero_pass, int remove_how,
                long long fixed_size, int verbose, int force, int exact,
                FILE *source, const char *source_name)
 {
@@ -4624,23 +4304,33 @@ bcu_shred_one (const char *path, int passes, int zero_pass, int remove_how,
         errno = EACCES;
     }
   if (fd < 0) { builtin_error ("%s: failed to open for writing: %s", bos_qf (path), strerror (errno)); return EXECUTION_FAILURE; }
-  off_t sz, small = 0;
+  struct stat st;
+  const char *what = NULL;
+  if (fstat (fd, &st) < 0)
+    what = strerror (errno);
+  else if (S_ISFIFO (st.st_mode) || S_ISSOCK (st.st_mode) || (S_ISCHR (st.st_mode) && isatty (fd)))
+    what = "invalid file type";
+  if (what) { close (fd); builtin_error ("%s: %s", bos_qf (path), what); return EXECUTION_FAILURE; }
+  off_t sz = (off_t) fixed_size, small = 0;
+  int unknown = 0;      /* a device that is written to its end, wherever that is */
   if (fixed_size >= 0)
     {
-      struct stat st;
-      sz = (off_t) fixed_size;
-      if (fstat (fd, &st) == 0 && S_ISREG (st.st_mode) && st.st_size < st.st_blksize && st.st_size < sz)
+      if (S_ISREG (st.st_mode) && st.st_size < st.st_blksize && st.st_size < sz)
         small = st.st_size;
+    }
+  else if (!S_ISREG (st.st_mode))
+    {
+      sz = lseek (fd, 0, SEEK_END);
+      if ((unknown = sz <= 0))
+        sz = LLONG_MAX;
     }
   else
     {
-      struct stat st;
-      if (fstat (fd, &st) < 0) { close (fd); builtin_error ("fstat: %s", strerror (errno)); return EXECUTION_FAILURE; }
       sz = st.st_size;
       /* A regular file is overwritten out to the next multiple of its
          block size, unless -x says to keep the exact length. A size
          given with -s is already final. Zero is already a multiple. */
-      if (!exact && S_ISREG (st.st_mode) && st.st_blksize > 1 && sz > 0)
+      if (!exact && st.st_blksize > 1 && sz > 0)
         {
           off_t blk = (off_t) st.st_blksize;
           off_t rem = sz % blk;
@@ -4655,7 +4345,7 @@ bcu_shred_one (const char *path, int passes, int zero_pass, int remove_how,
   if (!buf) { close (fd); return EXECUTION_FAILURE; }
 
   int error = 0;
-  int total = passes + (zero_pass ? 1 : 0);
+  long long total = sz ? passes + (zero_pass ? 1 : 0) : 0;
   /* --random-source is read on from pass to pass and file to file. */
   FILE *rnd = source ? source : passes ? fopen ("/dev/urandom", "rb") : NULL;
   if (passes && !rnd) error = errno;
@@ -4663,13 +4353,13 @@ bcu_shred_one (const char *path, int passes, int zero_pass, int remove_how,
      bytes are overwritten first, before writes that may move it. */
   off_t full = sz;
   for (int round = small ? 0 : 1; round < 2 && !error; round++)
-  for (int pass = 0; !error && pass < total; pass++)
+  for (long long pass = 0; !error && pass < total; pass++)
     {
       sz = round ? full : small;
       if (lseek (fd, 0, SEEK_SET) < 0) { error = errno; break; }
       int is_zero_pass = (pass == passes);
       if (verbose && round)
-        fprintf (stderr, "shred: %s: pass %d/%d (%s)...\n", bos_qf (path), pass + 1, total,
+        fprintf (stderr, "shred: %s: pass %lld/%lld (%s)...\n", bos_qf (path), pass + 1, total,
                  is_zero_pass ? "000000" : "random");
       off_t remaining = sz;
       while (remaining > 0 && !error)
@@ -4700,8 +4390,23 @@ bcu_shred_one (const char *path, int passes, int zero_pass, int remove_how,
               written += (size_t) n;
             }
           remaining -= (off_t) written;
+          if (error == ENOSPC && unknown)
+            {
+              full = sz - remaining;
+              error = unknown = 0;
+              break;
+            }
+          if (error)
+            {
+              builtin_error ("%s: error writing at offset %lld: %s", bos_qf (path),
+                             (long long) (sz - remaining), strerror (error));
+              if (rnd && !source) fclose (rnd);
+              free (buf);
+              close (fd);
+              return EXECUTION_FAILURE;
+            }
         }
-      if (!error && fsync (fd) < 0) error = errno;
+      if (!error && fsync (fd) < 0 && errno != EINVAL) error = errno;
     }
   if (rnd && !source) fclose (rnd);
   free (buf);
@@ -4722,116 +4427,95 @@ bcu_shred_one (const char *path, int passes, int zero_pass, int remove_how,
 }
 
 static int
-bcu_shred_run (WORD_LIST *list)
+bcu_shred_cmd (WORD_LIST *list)
 {
-  int passes = 3, zero_pass = 0, remove_how = BCU_RM_NONE, verbose = 0, force = 0;
-  int exact = 0, options_done = 0;
-  long long fixed_size = -1;
+  static const struct bos_longopt longopts[] = {
+    { "exact",         BOS_NO_ARG,  'x' },
+    { "force",         BOS_NO_ARG,  'f' },
+    { "iterations",    BOS_REQ_ARG, 'n' },
+    { "size",          BOS_REQ_ARG, 's' },
+    { "random-source", BOS_REQ_ARG, 'r' },
+    { "remove",        BOS_OPT_ARG, 'R' },
+    { "verbose",       BOS_NO_ARG,  'v' },
+    { "zero",          BOS_NO_ARG,  'z' },
+    { "help",          BOS_NO_ARG,  BOS_OPT_HELP },
+    { "version",       BOS_NO_ARG,  BOS_OPT_VERSION },
+    { NULL, 0, 0 }
+  };
+  static const char *const names[] = { "unlink", "wipe", "wipesync", NULL };
+  static const int values[] = { BCU_RM_UNLINK, BCU_RM_WIPE, BCU_RM_WIPESYNC };
+  int zero_pass = 0, remove_how = BCU_RM_NONE, verbose = 0, force = 0;
+  int exact = 0, c;
+  long long passes = 3, fixed_size = -1;
+  uintmax_t v;
   const char *source_name = NULL;
-  WORD_LIST *files __attribute__((cleanup(bcu_free_nodes))) = NULL;
-  WORD_LIST *files_tail = NULL;
-  for (WORD_LIST *w = list; w; w = w->next)
-    {
-      const char *a = w->word->word;
-      const char *val = NULL;
-      if (!options_done && strcmp (a, "--") == 0) { options_done = 1; continue; }
-      if (options_done || a[0] != '-' || a[1] == '\0')
-        {
-          WORD_LIST *nw = bcu_calloc (1, sizeof (*nw));
-          nw->word = w->word;
-          if (!files) files = nw; else files_tail->next = nw;
-          files_tail = nw;
-          continue;
-        }
-      if (a[1] == '-')
-        {
-          const char *eq = strchr (a, '=');
-          size_t n = eq ? (size_t) (eq - a) : strlen (a);
-          if (!eq && strcmp (a, "--help") == 0)
-            {
-              puts ("Usage: shred [-fuvxz] [-n N] [-s SIZE] [--remove[=HOW]] [--random-source=FILE] FILE...");
-              puts ("Overwrite FILEs (3 random passes by default); -z adds a zero pass;");
-              puts ("-u or --remove[=unlink|wipe|wipesync] removes them; -v reports progress.");
-              return EXECUTION_SUCCESS;
-            }
-          if (!eq && strcmp (a, "--version") == 0)
-            {
-              puts ("shred (bash-os coreutils)");
-              return EXECUTION_SUCCESS;
-            }
-          if (!eq && strcmp (a, "--exact") == 0) { exact = 1; continue; }
-          if (!eq && strcmp (a, "--zero") == 0) { zero_pass = 1; continue; }
-          if (!eq && strcmp (a, "--verbose") == 0) { verbose = 1; continue; }
-          if (!eq && strcmp (a, "--force") == 0) { force = 1; continue; }
-          if (n == 8 && strncmp (a, "--remove", n) == 0)
-            {
-              const char *how = eq ? eq + 1 : "wipesync";
-              static const char *const names[] = { "unlink", "wipe", "wipesync", NULL };
-              static const int values[] = { BCU_RM_UNLINK, BCU_RM_WIPE, BCU_RM_WIPESYNC };
-              int chosen = bcu_argmatch ("shred", "--remove", how, names, values);
-              if (chosen < 0) return EXECUTION_FAILURE;
-              remove_how = chosen;
-              continue;
-            }
-          char opt = 0;
-          if (n == 12 && strncmp (a, "--iterations", n) == 0) opt = 'n';
-          else if (n == 6 && strncmp (a, "--size", n) == 0) opt = 's';
-          else if (n >= 4 && n <= 15 && strncmp (a, "--random-source", n) == 0) opt = 'r';
-          if (!opt) { bos_shim_bad_option (a, 0, "shred"); return EXECUTION_FAILURE; }
-          if (eq) val = eq + 1;
-          else if (w->next) { w = w->next; val = w->word->word; }
-          else { bos_shim_missing_arg (a, 0, "shred"); return EXECUTION_FAILURE; }
-          if (opt == 'n') goto iterations;
-          if (opt == 'r')
-            {
-              if (source_name && strcmp (source_name, val))
-                { builtin_error ("multiple random sources specified"); return EXECUTION_FAILURE; }
-              source_name = val;
-              continue;
-            }
-          goto size;
-        }
-      /* Clustered short options: -vuz, -n3, -s 10. */
-      for (const char *p = a + 1; *p; p++)
-        {
-          switch (*p)
-            {
-            case 'x': exact = 1; continue;
-            case 'z': zero_pass = 1; continue;
-            case 'u': remove_how = BCU_RM_WIPESYNC; continue;
-            case 'v': verbose = 1; continue;
-            case 'f': force = 1; continue;
-            case 'n': case 's':
-              if (p[1]) val = p + 1;
-              else if (w->next) { w = w->next; val = w->word->word; }
-              else { bos_shim_missing_arg ("-", *p, "shred"); return EXECUTION_FAILURE; }
-              if (*p == 'n') goto iterations;
-              goto size;
-            default:
-              bos_shim_bad_option (a, *p, "shred"); return EXECUTION_FAILURE;
-            }
-        }
-      continue;
-    iterations:
-      {
-        long long v;
-        if (!bcu_parse_ll (val, &v) || v < 0 || v >= INT_MAX) { char *q = bcu_quote (val); builtin_error ("invalid number of passes: %s", q); free (q); return EXECUTION_FAILURE; }
-        passes = (int) v;
-        continue;
-      }
-    size:
-      if (!bcu_parse_ll (val, &fixed_size) || fixed_size < 0) { char *q = bcu_quote (val); builtin_error ("invalid file size: %s", q); free (q); return EXECUTION_FAILURE; }
-    }
+  bos_getopt g __attribute__ ((cleanup (bos_getopt_free)));
 
-  if (!files) { builtin_error ("missing file operand"); bos_shim_try_help ("shred"); return EXECUTION_FAILURE; }
+  bos_getopt_init (&g, "shred", "fn:s:uvxz", longopts, list);
+  while ((c = bos_getopt_next (&g)) != -1)
+    switch (c)
+      {
+      case 'x': exact = 1; break;
+      case 'z': zero_pass = 1; break;
+      case 'v': verbose = 1; break;
+      case 'f': force = 1; break;
+      case 'u': remove_how = BCU_RM_WIPESYNC; break;
+      case 'R':
+        remove_how = !g.optarg ? BCU_RM_WIPESYNC
+                     : bos_argmatch ("shred", "--remove", g.optarg, names, values);
+        if (remove_how < 0)
+          return EXECUTION_FAILURE;
+        break;
+      case 'n':
+      case 's':
+        {
+          int r = bos_sized_number (g.optarg, c == 'n' ? 10 : 0, c == 'n' ? "" : "cbBkKMGTPEZYRQ", &v);
+          if (r || v > (c == 'n' ? LLONG_MAX / 2 : LLONG_MAX))
+            {
+              builtin_error ("invalid %s: %s%s%s", c == 'n' ? "number of passes" : "file size", bos_q (g.optarg),
+                             r && r != BOS_SIZED_LARGE ? "" : ": ", r && r != BOS_SIZED_LARGE ? "" : strerror (EOVERFLOW));
+              return EXECUTION_FAILURE;
+            }
+          if (c == 'n')
+            passes = (long long) v;
+          else
+            fixed_size = (long long) v;
+        }
+        break;
+      case 'r':
+        if (source_name && strcmp (source_name, g.optarg))
+          {
+            builtin_error ("multiple random sources specified");
+            return EXECUTION_FAILURE;
+          }
+        source_name = g.optarg;
+        break;
+      case BOS_OPT_HELP:
+        puts ("Usage: shred [-fuvxz] [-n N] [-s SIZE] [--remove[=HOW]] [--random-source=FILE] FILE...");
+        puts ("Overwrite FILEs (3 random passes by default); -z adds a zero pass;");
+        puts ("-u or --remove[=unlink|wipe|wipesync] removes them; -v reports progress.");
+        return EXECUTION_SUCCESS;
+      case BOS_OPT_VERSION:
+        puts ("shred (bash-os coreutils)");
+        return EXECUTION_SUCCESS;
+      default:
+        return EXECUTION_FAILURE;
+      }
+
+  if (!g.noperands)
+    {
+      builtin_error ("missing file operand");
+      bcu_try_help ("shred");
+      return EXECUTION_FAILURE;
+    }
 
   FILE *source = NULL;
   if (source_name && !(source = fopen (source_name, "rb")))
     { builtin_error ("%s: %s", bos_qf (source_name), strerror (errno)); return EXECUTION_FAILURE; }
   int rc = EXECUTION_SUCCESS;
-  for (WORD_LIST *w = files; w; w = w->next)
+  for (int i = 0; i < g.noperands; i++)
     {
-      int one = bcu_shred_one (w->word->word, passes, zero_pass, remove_how, fixed_size, verbose, force, exact,
+      int one = bcu_shred_one (g.operands[i], passes, zero_pass, remove_how, fixed_size, verbose, force, exact,
                                source, source_name);
       if (one != EXECUTION_SUCCESS)
         rc = EXECUTION_FAILURE;
@@ -4843,22 +4527,12 @@ bcu_shred_run (WORD_LIST *list)
   return rc;
 }
 
-static int
-bcu_shred_cmd (WORD_LIST *list)
-{
-  char *saved = this_command_name;
-  this_command_name = (char *) "shred";
-  int rc = bcu_shred_run (list);
-  this_command_name = saved;
-  return rc;
-}
 #undef builtin_error
 
 /* ===================================================================
  * groups — print groups a user belongs to.
  * =================================================================== */
 
-/* GNU's plain "groups: message" (see bcu_bad_option). */
 #define builtin_error(...) bcu_err ("groups", __VA_ARGS__)
 
 static int
@@ -4905,33 +4579,29 @@ bcu_groups_print (const char *user)
   return rc;
 }
 
-/* GNU groups: --help and --version (any prefix), "--", then user names;
-   an unknown option is GNU's option error (status 1). */
 static int
-bcu_groups_run (WORD_LIST *list)
+bcu_groups_cmd (WORD_LIST *list)
 {
-  for (; list; list = list->next)
+  static const struct bos_longopt longopts[] = {
+    { "help",    BOS_NO_ARG, BOS_OPT_HELP },
+    { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+    { NULL, 0, 0 }
+  };
+  bos_getopt g __attribute__ ((cleanup (bos_getopt_free)));
+  int c;
+
+  bos_getopt_init (&g, "groups", "", longopts, list);
+  while ((c = bos_getopt_next (&g)) != -1)
     {
-      const char *a = list->word->word;
-      if (a[0] != '-' || !a[1])
-        break;
-      if (!strcmp (a, "--")) { list = list->next; break; }
-      if (a[1] == '-' && a[2] && !strncmp ("help", a + 2, strlen (a + 2)))
-        {
-          puts ("Usage: groups [OPTION]... [USERNAME]...\n"
-                "Print group memberships for each USERNAME or, if no USERNAME is specified,\n"
-                "for the current process.");
-          return EXECUTION_SUCCESS;
-        }
-      if (a[1] == '-' && a[2] && !strncmp ("version", a + 2, strlen (a + 2)))
-        {
-          printf ("groups (bash-os coreutils, Bash %s)\n", dist_version);
-          return EXECUTION_SUCCESS;
-        }
-      bos_shim_bad_option (a, a[1], "groups");
-      return EXECUTION_FAILURE;
+      if (c == BOS_OPT_HELP)
+        puts ("Usage: groups [OPTION]... [USERNAME]...\n"
+              "Print group memberships for each USERNAME or, if no USERNAME is specified,\n"
+              "for the current process.");
+      else if (c == BOS_OPT_VERSION)
+        printf ("groups (bash-os coreutils, Bash %s)\n", dist_version);
+      return c == BOS_OPT_ERROR ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
     }
-  if (!list)
+  if (!g.noperands)
     {
       /* No operand: print the CURRENT PROCESS's groups via getgroups(),
          exactly like GNU `groups`. (Deriving them from getpwuid()+
@@ -4958,37 +4628,24 @@ bcu_groups_run (WORD_LIST *list)
       return rc;
     }
   int rc = EXECUTION_SUCCESS;
-  for (WORD_LIST *w = list; w; w = w->next)
+  for (int i = 0; i < g.noperands; i++)
     {
-      if (!getpwnam (w->word->word))
+      const char *user = g.operands[i];
+      if (!getpwnam (user))
         {
           /* GNU checks the user before printing its name. */
-          fflush (stdout);
-          char *q = bcu_quote (w->word->word);
-          builtin_error ("%s: no such user", q);
-          free (q);
+          builtin_error ("%s: no such user", bos_q (user));
           rc = EXECUTION_FAILURE;
           continue;
         }
-      printf ("%s : ", w->word->word);
-      if (bcu_groups_print (w->word->word) != EXECUTION_SUCCESS)
+      printf ("%s : ", user);
+      if (bcu_groups_print (user) != EXECUTION_SUCCESS)
         rc = EXECUTION_FAILURE;
     }
   return rc;
 }
 
-static int
-bcu_groups_cmd (WORD_LIST *list)
-{
-  char *saved = this_command_name;
-  this_command_name = (char *) "groups";
-  int rc = bcu_groups_run (list);
-  this_command_name = saved;
-  return rc;
-}
 #undef builtin_error
-#undef bos_shim_bad_option
-#undef bos_shim_missing_arg
 
 /* ===================================================================
  * install — like `cp` with explicit -m mode and -d/-D for directories.
@@ -5564,6 +5221,8 @@ bcu_inst_file (const bcu_inst *o, const char *src, char *dst, HASH_TABLE *made)
         }
       return -1;
     }
+  if (o->compare && !bcu_install_need_copy (src, dst, o->file_mode, o->uid, o->gid))
+    return 0;
   if (made && exists && hash_search (dst, made, 0))
     {
       char *qd = bos_quoteaf (dst), *qs = bos_quoteaf (src);
@@ -5573,8 +5232,6 @@ bcu_inst_file (const bcu_inst *o, const char *src, char *dst, HASH_TABLE *made)
       free (qs);
       return -1;
     }
-  if (o->compare && !bcu_install_need_copy (src, dst, o->file_mode, o->uid, o->gid))
-    return 0;
   if (bcu_install_same_file (src, dst, &ss) < 0)
     return -1;
 
@@ -5787,7 +5444,7 @@ bcu_install_help (void)
 }
 
 static int
-bcu_install_run (WORD_LIST *list)
+bcu_install_cmd (WORD_LIST *list)
 {
   enum { OPT_BACKUP = BOS_OPT_FIRST, OPT_DEBUG, OPT_STRIP_PROGRAM,
          OPT_PRESERVE_CONTEXT, OPT_CONTEXT };
@@ -5809,8 +5466,8 @@ bcu_install_run (WORD_LIST *list)
     { "suffix",              BOS_REQ_ARG, 'S' },
     { "target-directory",    BOS_REQ_ARG, 't' },
     { "verbose",             BOS_NO_ARG,  'v' },
-    { "version",             BOS_NO_ARG,  BOS_OPT_VERSION },
     { "help",                BOS_NO_ARG,  BOS_OPT_HELP },
+    { "version",             BOS_NO_ARG,  BOS_OPT_VERSION },
     { NULL, 0, 0 }
   };
   bcu_inst o;
@@ -6076,16 +5733,6 @@ done:
   return rc;
 }
 
-static int
-bcu_install_cmd (WORD_LIST *list)
-{
-  char *saved = this_command_name;
-  this_command_name = (char *) "install";
-  int rc = bcu_install_run (list);
-  this_command_name = saved;
-  return rc;
-}
-
 /* ===================================================================
  * mknod — create device or fifo.
  *
@@ -6096,24 +5743,20 @@ bcu_install_cmd (WORD_LIST *list)
 
 extern char *this_command_name;
 
-static int
-bcu_mknod_try (void)
-{
-  fprintf (stderr, "Try 'mknod --help' for more information.\n");
-  return EXECUTION_FAILURE;
-}
-
-/* GNU's parser: an octal permission mode only. */
+/* An octal or symbolic mode; only permission bits. */
 static int
 bcu_mknod_mode (const char *text, mode_t *mode)
 {
-  char *end = NULL;
-  unsigned long m = strtoul (text, &end, 8);
-  if (!*text || end == text || *end != '\0' || m > 07777)
-    { builtin_error ("invalid mode"); return -1; }
-  if (m & ~0777UL)
+  int nomem = 0;
+  struct bos_mode_change *change = bos_mode_compile (text, &nomem);
+  mode_t mask = umask (0);
+  umask (mask);
+  if (!change)
+    { builtin_error ("%s", nomem ? "memory exhausted" : "invalid mode"); return -1; }
+  *mode = bos_mode_adjust (*mode, 0, mask, change, NULL);
+  free (change);
+  if (*mode & ~0777)
     { builtin_error ("mode must specify only file permission bits"); return -1; }
-  *mode = (mode_t) m;
   return 0;
 }
 
@@ -6129,64 +5772,40 @@ bcu_mknod_number (const char *text, unsigned long long *value)
 }
 
 static int
-bcu_mknod_run (WORD_LIST *list)
+bcu_mknod_cmd (WORD_LIST *list)
 {
+  static const struct bos_longopt longopts[] = {
+    { "context", BOS_OPT_ARG, 'Z' },
+    { "mode",    BOS_REQ_ARG, 'm' },
+    { "help",    BOS_NO_ARG,  BOS_OPT_HELP },
+    { "version", BOS_NO_ARG,  BOS_OPT_VERSION },
+    { NULL, 0, 0 }
+  };
   mode_t mode = 0666;
   const char *mode_arg = NULL;
-  int options = 1;
-  const char *pos[5];
-  int npos = 0;
-  for (WORD_LIST *w = list; w; w = w->next)
-    {
-      const char *a = w->word->word;
-      const char *value = NULL;
-      if (!options || a[0] != '-' || a[1] == '\0')
-        {
-          if (npos < 5) pos[npos] = a;
-          npos++;
-          continue;
-        }
-      if (strcmp (a, "--") == 0) { options = 0; continue; }
-      if (strcmp (a, "--version") == 0)
-        {
-          puts ("mknod (bash-os coreutils)");
-          return EXECUTION_SUCCESS;
-        }
-      if (strcmp (a, "--context") == 0)
-        continue;   /* the default label, which only an SELinux kernel has */
-      if (a[1] == 'Z')
-        {
-          while (a[1] == 'Z') a++;
-          if (!a[1]) continue;
-        }
-      if (strncmp (a, "--context=", 10) == 0)
-        {
-          fputs ("mknod: warning: ignoring --context; it requires an SELinux/SMACK-enabled kernel\n", stderr);
-          continue;
-        }
-      if (strncmp (a, "--mode=", 7) == 0)
-        value = a + 7;
-      else if (strcmp (a, "--mode") == 0 || (a[1] == 'm' && !a[2]))
-        {
-          if (!w->next)
-            {
-              if (a[1] == '-') builtin_error ("option '--mode' requires an argument");
-              else builtin_error ("option requires an argument -- 'm'");
-              return bcu_mknod_try ();
-            }
-          w = w->next;
-          value = w->word->word;
-        }
-      else if (a[1] == 'm')
-        value = a + 2;
-      else
-        {
-          if (a[1] == '-') builtin_error ("unrecognized option '%s'", a);
-          else builtin_error ("invalid option -- '%c'", a[1]);
-          return bcu_mknod_try ();
-        }
-      mode_arg = value;
-    }
+  int c;
+  bos_getopt g __attribute__ ((cleanup (bos_getopt_free)));
+
+  bos_getopt_init (&g, "mknod", "m:Z", longopts, list);
+  while ((c = bos_getopt_next (&g)) != -1)
+    switch (c)
+      {
+      case 'm': mode_arg = g.optarg; break;
+      case 'Z':         /* the default label, which only an SELinux kernel has */
+        if (g.optarg)
+          builtin_error ("warning: ignoring --context; it requires an SELinux/SMACK-enabled kernel");
+        break;
+      case BOS_OPT_HELP:
+        puts ("Usage: mknod [-m MODE] NAME {b|c|u} MAJOR MINOR\n  or:  mknod [-m MODE] NAME p");
+        return EXECUTION_SUCCESS;
+      case BOS_OPT_VERSION:
+        puts ("mknod (bash-os coreutils)");
+        return EXECUTION_SUCCESS;
+      default:
+        return EXECUTION_FAILURE;
+      }
+  char **pos = g.operands;
+  int npos = g.noperands;
   int explicit_mode = mode_arg != NULL;
   if (explicit_mode && bcu_mknod_mode (mode_arg, &mode) < 0)
     return EXECUTION_FAILURE;
@@ -6198,23 +5817,19 @@ bcu_mknod_run (WORD_LIST *list)
       if (npos == 0)
         builtin_error ("missing operand");
       else
-        {
-          char *q = bos_quote (pos[npos - 1]);
-          builtin_error ("missing operand after %s", q ? q : pos[npos - 1]);
-          free (q);
-        }
+        builtin_error ("missing operand after %s", bos_q (pos[npos - 1]));
       if (expected == 4 && npos == 2)
         fprintf (stderr, "Special files require major and minor device numbers.\n");
-      return bcu_mknod_try ();
+      bcu_try_help ("mknod");
+      return EXECUTION_FAILURE;
     }
   if (npos > expected)
     {
-      char *q = bos_quote (pos[expected]);
-      builtin_error ("extra operand %s", q ? q : pos[expected]);
-      free (q);
+      builtin_error ("extra operand %s", bos_q (pos[expected]));
       if (expected == 2 && npos == 4)
         fprintf (stderr, "Fifos do not have major and minor device numbers.\n");
-      return bcu_mknod_try ();
+      bcu_try_help ("mknod");
+      return EXECUTION_FAILURE;
     }
 
   const char *path = pos[0];
@@ -6226,28 +5841,21 @@ bcu_mknod_run (WORD_LIST *list)
     case 'c': case 'u': kind = S_IFCHR; break;
     case 'p': kind = S_IFIFO; break;
     default:
-      {
-        char *q = bos_quote (pos[1]);
-        builtin_error ("invalid device type %s", q ? q : pos[1]);
-        free (q);
-        return bcu_mknod_try ();
-      }
+      builtin_error ("invalid device type %s", bos_q (pos[1]));
+      bcu_try_help ("mknod");
+      return EXECUTION_FAILURE;
     }
   if (kind != S_IFIFO)
     {
       unsigned long long maj, min_;
       if (bcu_mknod_number (pos[2], &maj) < 0 || maj > UINT_MAX)
         {
-          char *q = bos_quote (pos[2]);
-          builtin_error ("invalid major device number %s", q ? q : pos[2]);
-          free (q);
+          builtin_error ("invalid major device number %s", bos_q (pos[2]));
           return EXECUTION_FAILURE;
         }
       if (bcu_mknod_number (pos[3], &min_) < 0 || min_ > UINT_MAX)
         {
-          char *q = bos_quote (pos[3]);
-          builtin_error ("invalid minor device number %s", q ? q : pos[3]);
-          free (q);
+          builtin_error ("invalid minor device number %s", bos_q (pos[3]));
           return EXECUTION_FAILURE;
         }
       device = makedev ((unsigned) maj, (unsigned) min_);
@@ -6272,17 +5880,6 @@ bcu_mknod_run (WORD_LIST *list)
   return EXECUTION_SUCCESS;
 }
 
-/* Diagnostics carry the program name GNU mknod prints. */
-static int
-bcu_mknod_cmd (WORD_LIST *list)
-{
-  char *saved = this_command_name;
-  this_command_name = (char *) "mknod";
-  int rc = bcu_mknod_run (list);
-  this_command_name = saved;
-  return rc;
-}
-
 #include "shell-programs.h"
 
 /* ===================================================================
@@ -6295,19 +5892,23 @@ bcu_dispatch (WORD_LIST *list)
   if (!list) { builtin_usage (); return EX_USAGE; }
   const char *verb = list->word->word;
   WORD_LIST *args = list->next;
-  if (strcmp (verb, "tac")     == 0) return bcu_tac_cmd     (args);
-  if (strcmp (verb, "shuf")    == 0) return bcu_shuf_cmd    (args);
-  if (strcmp (verb, "factor")  == 0) return bcu_factor_cmd  (args);
-  if (strcmp (verb, "yes")     == 0) return bcu_yes_cmd     (args);
-  if (strcmp (verb, "fmt")     == 0) return bcu_fmt_cmd     (args);
-  if (strcmp (verb, "tsort")   == 0) return bcu_tsort_cmd   (args);
-  if (strcmp (verb, "printf")  == 0) return bcu_printf_cmd  (args);
-  if (strcmp (verb, "nproc")   == 0) return bcu_nproc_cmd   (args);
-  if (strcmp (verb, "numfmt")  == 0) return bcu_numfmt_cmd  (args);
-  if (strcmp (verb, "shred")   == 0) return bcu_shred_cmd   (args);
-  if (strcmp (verb, "groups")  == 0) return bcu_groups_cmd  (args);
-  if (strcmp (verb, "install") == 0) return bcu_install_cmd (args);
-  if (strcmp (verb, "mknod")   == 0) return bcu_mknod_cmd   (args);
+  static const struct { const char *name; int (*run) (WORD_LIST *); } verbs[] = {
+    { "tac", bcu_tac_cmd }, { "shuf", bcu_shuf_cmd }, { "factor", bcu_factor_cmd },
+    { "yes", bcu_yes_cmd }, { "fmt", bcu_fmt_cmd }, { "tsort", bcu_tsort_cmd },
+    { "printf", bcu_printf_cmd }, { "nproc", bcu_nproc_cmd }, { "numfmt", bcu_numfmt_cmd },
+    { "shred", bcu_shred_cmd }, { "groups", bcu_groups_cmd }, { "install", bcu_install_cmd },
+    { "mknod", bcu_mknod_cmd }
+  };
+  for (size_t i = 0; i < sizeof verbs / sizeof *verbs; i++)
+    if (!strcmp (verb, verbs[i].name))
+      {
+        /* Messages carry the name of the program. */
+        char *saved = this_command_name;
+        this_command_name = (char *) verbs[i].name;
+        int rc = verbs[i].run (args);
+        this_command_name = saved;
+        return rc;
+      }
   int rc = bcu_shell_program (verb, args);
   if (rc >= 0) return rc;
   builtin_error ("coreutils: unknown verb: %s", verb);

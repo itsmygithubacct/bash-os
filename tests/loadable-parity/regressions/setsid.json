@@ -163,10 +163,10 @@
       "kind": "parity",
       "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
       "requires": [
-        "setsid",
-        "rm",
-        "mkdir",
         "ln",
+        "mkdir",
+        "rm",
+        "setsid",
         "chmod"
       ],
       "script": "set +e\nprintf '%s\\n' '#!'\"$BASH\" 'echo \"$* A=$A B=$B\"; exit 3' > prog; chmod 755 prog\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'setsid --wai ../prog x'\nt 'setsid -w ../prog -c'\nt 'setsid --wait=x ../prog'\nt setsid\nt 'setsid --nosuch'\nt 'setsid -Y'\nt 'setsid -w -- ../prog -w'\nt 'setsid --=x'\nt 'setsid -w nosuchcommand'\nrm -rf w prog\n",

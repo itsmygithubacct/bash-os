@@ -38,7 +38,6 @@
 #include <stdarg.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <dirent.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 
@@ -50,8 +49,6 @@
 #ifndef PATH_MAX
 #  define PATH_MAX 4096
 #endif
-
-enum { LN_BK_NONE, LN_BK_SIMPLE, LN_BK_NUMBERED, LN_BK_EXISTING };
 
 typedef struct {
     int sym, rel, force, inter, nodere, logical, verbose, notarget, backup;
@@ -73,71 +70,12 @@ ln_err (const char *fmt, ...)
     fputc ('\n', stderr);
 }
 
-static void
-ln_hint (void)
-{
-    fputs ("Try 'ln --help' for more information.\n", stderr);
-}
-
-/* GNU's backup-type keywords (synonyms adjacent) and argument matching:
-   an exact keyword or an unambiguous prefix; otherwise the "invalid" or
-   "ambiguous argument" line, the keyword list and the Try line. */
-static const char *const ln_backup_names[] = {
-    "none", "off", "simple", "never", "existing", "nil", "numbered", "t", NULL
-};
-static const int ln_backup_vals[] = {
-    LN_BK_NONE, LN_BK_NONE, LN_BK_SIMPLE, LN_BK_SIMPLE,
-    LN_BK_EXISTING, LN_BK_EXISTING, LN_BK_NUMBERED, LN_BK_NUMBERED
-};
-
-static int
-ln_backup_kind (const char *v, int *kind)
-{
-    const char *context = "backup type";
-    int k;
-
-    if (!v || !*v) {
-        v = getenv ("VERSION_CONTROL");
-        context = "$VERSION_CONTROL";
-    }
-    if (!v || !*v) { *kind = LN_BK_EXISTING; return 0; }
-    k = bos_argmatch (bos_shim_prog_name ("ln"), context, v, ln_backup_names, ln_backup_vals);
-    if (k < 0) return -1;
-    *kind = k;
-    return 0;
-}
-
 /* Rename DST to its backup name; *made gets the new name (malloc'd). */
 static int
 ln_make_backup (const char *dst, const ln_opts *o, char **made)
 {
-    const char *slash = strrchr (dst, '/');
-    const char *base = slash ? slash + 1 : dst;
-    int kind = o->backup, highest = 0;
-    if (kind == LN_BK_NUMBERED || kind == LN_BK_EXISTING) {
-        char *dir = slash ? strndup (dst, (size_t) (slash - dst) ? (size_t) (slash - dst) : 1) : strdup (".");
-        DIR *d = dir ? opendir (dir) : NULL;
-        size_t bl = strlen (base);
-        struct dirent *de;
-        while (d && (de = readdir (d)) != NULL) {
-            const char *n = de->d_name;
-            if (strncmp (n, base, bl) || strncmp (n + bl, ".~", 2)) continue;
-            char *end;
-            long v = strtol (n + bl + 2, &end, 10);
-            if (end != n + bl + 2 && end[0] == '~' && !end[1] && v > highest && v < 1000000000)
-                highest = (int) v;
-        }
-        if (d) closedir (d);
-        free (dir);
-        if (kind == LN_BK_EXISTING) kind = highest ? LN_BK_NUMBERED : LN_BK_SIMPLE;
-    }
-    const char *suffix = o->suffix;
-    if (!suffix || !*suffix || strchr (suffix, '/')) suffix = "~";
-    size_t len = strlen (dst) + strlen (suffix) + 32;
-    char *name = malloc (len);
+    char *name = bos_backup_name (dst, o->backup, o->suffix);
     if (!name) { ln_err ("memory exhausted"); return -1; }
-    if (kind == LN_BK_NUMBERED) snprintf (name, len, "%s.~%d~", dst, highest + 1);
-    else snprintf (name, len, "%s%s", dst, suffix);
     if (rename (dst, name) < 0) {
         ln_err ("cannot backup %s: %s", bos_qaf (dst), strerror (errno));
         free (name);
@@ -412,182 +350,103 @@ out:
 int
 ln_builtin (WORD_LIST *list)
 {
+    static const struct bos_longopt longopts[] = {
+        { "backup", BOS_OPT_ARG, 'b' }, { "directory", BOS_NO_ARG, 'F' },
+        { "no-dereference", BOS_NO_ARG, 'n' }, { "no-target-directory", BOS_NO_ARG, 'T' },
+        { "force", BOS_NO_ARG, 'f' }, { "interactive", BOS_NO_ARG, 'i' },
+        { "suffix", BOS_REQ_ARG, 'S' }, { "target-directory", BOS_REQ_ARG, 't' },
+        { "logical", BOS_NO_ARG, 'L' }, { "physical", BOS_NO_ARG, 'P' },
+        { "relative", BOS_NO_ARG, 'r' }, { "symbolic", BOS_NO_ARG, 's' },
+        { "verbose", BOS_NO_ARG, 'v' }, { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "version", BOS_NO_ARG, BOS_OPT_VERSION }, { NULL, 0, 0 }
+    };
     ln_opts o = {0};
-    const char *tdir = NULL;
-    const char **ops = NULL;
-    int n = 0, cap = 0, rc = 0, endopts = 0;
+    const char *tdir = NULL, *control = NULL;
+    struct stat st;
+    int c, rc = 0;
+    bos_getopt g __attribute__ ((cleanup (bos_getopt_free)));
 
-    for (WORD_LIST *p = list; p; p = p->next) {
-        const char *w = p->word->word;
-        if (!endopts && !strcmp (w, "--")) { endopts = 1; continue; }
-        if (!endopts && w[0] == '-' && w[1] == '-') {
-            const char *v = strchr (w, '=');
-            size_t nl = v ? (size_t) (v - w) : strlen (w);
-            if (v) v++;
-#define LN_IS(s) (nl == strlen (s) && !strncmp (w, s, nl))
-            if (LN_IS ("--help")) { builtin_help (); free (ops); return EXECUTION_SUCCESS; }
-            else if (LN_IS ("--version")) { puts ("ln (bash-os) 2.0"); free (ops); return EXECUTION_SUCCESS; }
-            else if (LN_IS ("--symbolic")) o.sym = 1;
-            else if (LN_IS ("--relative")) o.rel = 1;
-            else if (LN_IS ("--force")) { o.force = 1; o.inter = 0; }
-            else if (LN_IS ("--interactive")) { o.inter = 1; o.force = 0; }
-            else if (LN_IS ("--no-dereference")) o.nodere = 1;
-            else if (LN_IS ("--logical")) o.logical = 1;
-            else if (LN_IS ("--physical")) o.logical = 0;
-            else if (LN_IS ("--verbose")) o.verbose = 1;
-            else if (LN_IS ("--no-target-directory")) o.notarget = 1;
-            else if (LN_IS ("--directory")) o.directory = 1;
-            else if (LN_IS ("--backup")) { if (ln_backup_kind (v, &o.backup) < 0) { free (ops); return EXECUTION_FAILURE; } }
-            else if (LN_IS ("--suffix") || LN_IS ("--target-directory")) {
-                if (!v) {
-                    if (!p->next) { ln_err ("option '%s' requires an argument", w); ln_hint (); free (ops); return EXECUTION_FAILURE; }
-                    p = p->next;
-                    v = p->word->word;
-                }
-                if (w[2] == 's') {
-                    o.suffix = v;
-                    if (!o.backup && ln_backup_kind (NULL, &o.backup) < 0) { free (ops); return EXECUTION_FAILURE; }
-                } else {
-                    if (tdir) { ln_err ("multiple target directories specified"); free (ops); return EXECUTION_FAILURE; }
-                    tdir = v;
-                }
-            } else {
-                ln_err ("unrecognized option '%s'", w);
-                ln_hint ();
-                free (ops);
+    bos_getopt_init (&g, "ln", "bdfhinrst:vFLPS:T", longopts, list);
+    while ((c = bos_getopt_next (&g)) != -1)
+        switch (c) {
+        case 'b':
+            o.backup = 1;
+            if (g.optarg) control = g.optarg;
+            break;
+        case 'S': o.backup = 1; o.suffix = g.optarg; break;
+        case 's': o.sym = 1; break;
+        case 'r': o.rel = 1; break;
+        case 'f': o.force = 1; o.inter = 0; break;
+        case 'i': o.inter = 1; o.force = 0; break;
+        case 'n': case 'h': o.nodere = 1; break;
+        case 'L': o.logical = 1; break;
+        case 'P': o.logical = 0; break;
+        case 'v': o.verbose = 1; break;
+        case 'T': o.notarget = 1; break;
+        case 'd': case 'F': o.directory = 1; break;
+        case 't':
+            if (tdir) { ln_err ("multiple target directories specified"); return EXECUTION_FAILURE; }
+            tdir = g.optarg;
+            if (stat (tdir, &st) < 0) {
+                ln_err ("failed to access %s: %s", bos_qaf (tdir), strerror (errno));
                 return EXECUTION_FAILURE;
             }
-#undef LN_IS
-            continue;
-        }
-        if (!endopts && w[0] == '-' && w[1]) {
-            for (int i = 1; w[i]; i++) {
-                char c = w[i];
-                switch (c) {
-                case 's': o.sym = 1; break;
-                case 'r': o.rel = 1; break;
-                case 'f': o.force = 1; o.inter = 0; break;
-                case 'i': o.inter = 1; o.force = 0; break;
-                case 'n': case 'h': o.nodere = 1; break;
-                case 'L': o.logical = 1; break;
-                case 'P': o.logical = 0; break;
-                case 'v': o.verbose = 1; break;
-                case 'T': o.notarget = 1; break;
-                case 'd': case 'F': o.directory = 1; break;
-                case 'b':
-                    if (!o.backup && ln_backup_kind (NULL, &o.backup) < 0) { free (ops); return EXECUTION_FAILURE; }
-                    break;
-                case 'S': case 't': {
-                    const char *v;
-                    if (w[i + 1]) v = w + i + 1;
-                    else if (p->next) { p = p->next; v = p->word->word; }
-                    else {
-                        ln_err ("option requires an argument -- '%c'", c);
-                        ln_hint ();
-                        free (ops);
-                        return EXECUTION_FAILURE;
-                    }
-                    if (c == 'S') {
-                        o.suffix = v;
-                        if (!o.backup && ln_backup_kind (NULL, &o.backup) < 0) { free (ops); return EXECUTION_FAILURE; }
-                    } else {
-                        if (tdir) { ln_err ("multiple target directories specified"); free (ops); return EXECUTION_FAILURE; }
-                        tdir = v;
-                    }
-                    i = (int) strlen (w) - 1;
-                    break;
-                }
-                default:
-                    ln_err ("invalid option -- '%c'", c);
-                    ln_hint ();
-                    free (ops);
-                    return EXECUTION_FAILURE;
-                }
+            if (!S_ISDIR (st.st_mode)) {
+                ln_err ("target %s is not a directory", bos_qaf (tdir));
+                return EXECUTION_FAILURE;
             }
-            continue;
+            break;
+        case BOS_OPT_HELP: builtin_help (); return EXECUTION_SUCCESS;
+        case BOS_OPT_VERSION: puts ("ln (bash-os) 2.0"); return EXECUTION_SUCCESS;
+        default: return EXECUTION_FAILURE;
         }
-        if (n == cap) {
-            cap = cap ? cap * 2 : 8;
-            const char **g = realloc (ops, (size_t) cap * sizeof *g);
-            if (!g) { ln_err ("memory exhausted"); free (ops); return EXECUTION_FAILURE; }
-            ops = g;
-        }
-        ops[n++] = w;
-        if (getenv ("POSIXLY_CORRECT")) endopts = 1;
-    }
-    if (!o.suffix) o.suffix = getenv ("SIMPLE_BACKUP_SUFFIX");
+    char **ops = g.operands;
+    int n = g.noperands;
 
+    if (n == 0) {
+        ln_err ("missing file operand");
+        bos_try_help ("ln");
+        return EXECUTION_FAILURE;
+    }
     if (o.rel && !o.sym) {
         ln_err ("cannot do --relative without --symbolic");
-        free (ops);
         return EXECUTION_FAILURE;
     }
     if (tdir && o.notarget) {
         ln_err ("cannot combine --target-directory and --no-target-directory");
-        free (ops);
         return EXECUTION_FAILURE;
     }
-    if (n == 0) {
-        ln_err ("missing file operand");
-        ln_hint ();
-        free (ops);
+    if (o.notarget && n != 2) {
+        if (n < 2) ln_err ("missing destination file operand after %s", bos_qaf (ops[0]));
+        else ln_err ("extra operand %s", bos_qaf (ops[2]));
+        bos_try_help ("ln");
         return EXECUTION_FAILURE;
-    }
-    if (o.notarget) {
-        if (n < 2) {
-            ln_err ("missing destination file operand after %s", bos_qaf (ops[0]));
-            ln_hint ();
-            free (ops);
-            return EXECUTION_FAILURE;
-        }
-        if (n > 2) {
-            ln_err ("extra operand '%s'", ops[2]);
-            ln_hint ();
-            free (ops);
-            return EXECUTION_FAILURE;
-        }
-        rc = ln_one (ops[0], ops[1], &o);
-        free (ops);
-        return rc ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
     }
 
     int nsrc = n;
     const char *dir = tdir;
-    if (!dir) {
-        if (n == 1) dir = ".";
-        else {
-            const char *last = ops[n - 1];
-            struct stat st;
-            int sr = o.nodere ? lstat (last, &st) : stat (last, &st), se = errno;
-            int isdir = sr == 0 && S_ISDIR (st.st_mode);
-            if (n > 2 && !isdir) {
-                if (sr < 0) ln_err ("target %s: %s", bos_qaf (last), strerror (se));
-                else ln_err ("target %s is not a directory", bos_qaf (last));
-                free (ops);
-                return EXECUTION_FAILURE;
-            }
-            nsrc = n - 1;
-            if (isdir) dir = last;
-            else {
-                rc = ln_one (ops[0], last, &o);
-                free (ops);
-                return rc ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
-            }
-        }
-    } else {
-        struct stat st;
-        if (stat (dir, &st) < 0 || !S_ISDIR (st.st_mode)) {
-            if (stat (dir, &st) < 0) ln_err ("failed to access %s: %s", bos_qaf (dir), strerror (errno));
-            else ln_err ("target %s is not a directory", bos_qaf (dir));
-            free (ops);
+    if (!dir && n == 1)
+        dir = ".";
+    else if (!dir) {
+        const char *last = ops[n - 1];
+        int sr = o.notarget ? 0 : o.nodere ? lstat (last, &st) : stat (last, &st), se = errno;
+        int isdir = !o.notarget && sr == 0 && S_ISDIR (st.st_mode);
+        if (n > 2 && !isdir) {
+            ln_err ("target %s: %s", bos_qaf (last), strerror (sr < 0 ? se : ENOTDIR));
             return EXECUTION_FAILURE;
         }
+        nsrc = n - 1;
+        if (isdir) dir = last;
     }
+    if (o.backup && (o.backup = bos_backup_kind ("ln", control)) < 0)
+        return EXECUTION_FAILURE;
+    if (!dir)
+        return ln_one (ops[0], ops[1], &o) ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 
     struct ln_made *made = NULL;
-    if (nsrc > 1 && !o.sym && (o.force || o.inter || o.backup)) {
+    if (nsrc > 1 && !o.sym && (o.force || o.inter) && o.backup != BOS_BACKUP_NUMBERED) {
         made = calloc ((size_t) nsrc, sizeof *made);
-        if (!made) { ln_err ("memory exhausted"); free (ops); return EXECUTION_FAILURE; }
+        if (!made) { ln_err ("memory exhausted"); return EXECUTION_FAILURE; }
         o.made = made;
     }
     for (int i = 0; i < nsrc; i++) {
@@ -602,7 +461,6 @@ ln_builtin (WORD_LIST *list)
         snprintf (dst, dl + 2 + (end - start), "%s%s%.*s", dir,
                   dl && dir[dl - 1] == '/' ? "" : "/", (int) (end - start), src + start);
         int r = ln_one (src, dst, &o);
-        struct stat st;
         rc |= r;
         /* With several sources, a later one must not replace this hard link. */
         if (made && !r && lstat (dst, &st) == 0) {
@@ -614,7 +472,6 @@ ln_builtin (WORD_LIST *list)
     }
     for (int i = 0; i < o.nmade; i++) free (made[i].name);
     free (made);
-    free (ops);
     return rc ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 }
 

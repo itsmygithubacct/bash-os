@@ -132,6 +132,22 @@
       "expected_status": 0,
       "stdout": "1\nrc=0\n1\nrc=0\n1\nrc=0\ndd: unrecognized operand '--'\nTry 'dd --help' for more information.\nrc=1\n",
       "stderr": "empty"
+    },
+    {
+      "id": "numbers-with-units",
+      "kind": "parity",
+      "purpose": "Counts with units, large and wrong ones.",
+      "requires": [
+        "cp",
+        "dd",
+        "ls",
+        "rm",
+        "seq",
+        "wc"
+      ],
+      "script": "set +e\nseq 400 > a; seq 401 > b\nfor n in 0 5 010 08 0x10 +5 -5 ' 5' '5 ' 5b b 2c 2B 2w K k 1K 1m 1M 1g 1T 0Z 1Q 1kB 1KB 1KiB 1Ki 1KK 18EB 19EB 18446744073709551615 18446744073709551616 5x x ''; do cp a c; echo \"[$n]\"\n  case $n in *[KkMmgTQ]* | [0-9][0-9][0-9]*) ;; *) dd if=a bs=\"$n\" count=1 status=none | wc -c; esac\n  dd if=a bs=1 count=\"$n\" status=none | wc -c\ndone 2>&1\nrm -f a b c\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

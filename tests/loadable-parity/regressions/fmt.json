@@ -39,6 +39,20 @@
       "expected_status": 0,
       "stdout": "fmt: invalid option -- '!'\nTry 'fmt --help' for more information.\nrc 1\nfmt: invalid width: 'bar'\nrc 1\nrc 0\n",
       "stderr": "empty"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "fmt",
+        "ln",
+        "mkdir",
+        "rm"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'fmt --width=3 a'\nt 'fmt a -w3'\nt 'fmt -3 a'\nt 'fmt a -3'\nt 'fmt -w3 -5 a'\nt 'fmt --wid=x a'\nt 'fmt -w 2501 a'\nt 'fmt -g 5 -w 3 a'\nt 'fmt --goal=x a'\nt 'fmt --pre=a --split a'\nt 'fmt --=x'\nt 'fmt -Y a'\nt 'fmt --nosuch a'\nt 'fmt --uniform=x a'\nt 'fmt --width'\nt 'fmt nosuch a'\nt 'fmt -- -c'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

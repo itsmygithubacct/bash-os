@@ -49,6 +49,21 @@
       "expected_status": 0,
       "stdout": "install: error copying 'a' to 'b': File too large\nrc=1\nold\nbackup: 1\nsource whole\n",
       "stderr": "empty"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "install",
+        "ln",
+        "mkdir",
+        "rm",
+        "stat"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'install a b --verb'\nt 'install -v a b -m 600; stat -c %a b'\nt 'install a'\nt install\nt 'install --mode=x a b'\nt 'install --target=dir a -v'\nt 'install -t dir a -T'\nt 'install -C a b --strip'\nt 'install --=x'\nt 'install -Y a b'\nt 'install --nosuch a b'\nt 'install --directory=x d2'\nt 'install --mode'\nt 'install -vd d2 d3/d4'\nt 'install -C -v -t dir a a'\nt 'install -v -t dir a a'\nt 'install -- a -b'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

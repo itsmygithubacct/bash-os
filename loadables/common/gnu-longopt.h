@@ -41,6 +41,7 @@ typedef struct
     const char *prog;                   /* name used in diagnostics */
     const char *shortopts;              /* "ab:c::" as for getopt */
     const struct bos_longopt *longopts; /* ends with a NULL name; may be NULL */
+    WORD_LIST *words;                   /* all of them */
     WORD_LIST *next;                    /* next word to examine */
     const char *cluster;                /* rest of a short-option cluster */
     const char *optarg;                 /* argument of the last option */
@@ -64,6 +65,9 @@ BOS_SHARED void bos_getopt_init (bos_getopt *g, const char *prog, const char *sh
 BOS_SHARED void bos_getopt_free (bos_getopt *g);
 
 BOS_SHARED void bos_try_help (const char *prog);
+
+/* The last word of LIST, or NONE: what "missing operand after" names. */
+BOS_SHARED const char *bos_last_word (WORD_LIST *list, const char *none);
 
 BOS_SHARED int bos_getopt_wrong (const bos_getopt *g, const char *before, const char *what, const char *after);
 
@@ -123,7 +127,7 @@ bos_getopt_init (bos_getopt *g, const char *prog, const char *shortopts,
     g->prog = prog;
     g->shortopts = shortopts;
     g->longopts = longopts;
-    g->next = list;
+    g->words = g->next = list;
     g->nbefore = -1;
     g->posix = getenv ("POSIXLY_CORRECT") != NULL;
 }
@@ -142,6 +146,14 @@ bos_try_help (const char *prog)
 {
     fflush (stdout);
     fprintf (stderr, "Try '%s --help' for more information.\n", prog);
+}
+
+BOS_SHARED const char *
+bos_last_word (WORD_LIST *list, const char *none)
+{
+    for (; list; list = list->next)
+        none = list->word->word;
+    return none;
 }
 
 /* Say "BEFOREWHATAFTER" and the hint. */

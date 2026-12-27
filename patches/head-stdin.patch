@@ -1,16 +1,24 @@
---- head.c.orig
-+++ head.c
-@@ -36,2 +36,3 @@
+--- a/head.c
++++ b/head.c
+@@ -34,133 +34,441 @@
+ 
+ #include <stdio.h>
  #include <errno.h>
 +#include <stdint.h>
  #include "chartypes.h"
-@@ -42,2 +43,5 @@
+ 
+ #include "../builtins.h"
+ #include "../shell.h"
+ #include "bashgetopt.h"
  #include "common.h"
 +#include "gnu-longopt.h"
++#include "sized-number.h"
 +#include "name-error.h"
 +#include "shim-prog-name.h"
  
-@@ -47,22 +51,84 @@
+ #if !defined (errno)
+ extern int errno;
+ #endif
  
 +#define HEAD_BUFSIZE 65536
 +
@@ -38,37 +46,41 @@
 +  int bytes, exclude, delimiter, headers;
 +};
 +
-+/* GNU counts saturate on overflow; even an unrepresentably large count is
-+   useful (copy everything, or exclude everything). Never wrap a multiplier. */
-+static uintmax_t
-+head_multiply (uintmax_t n, unsigned int factor)
++static int
++head_count (const char *s, struct head_options *o)
  {
 -  WORD_LIST *l, *nl;
 -  WORD_DESC *wd;
 -  char *arg;
-+  return n > UINTMAX_MAX / factor ? UINTMAX_MAX : n * factor;
++  int r;
++
++  o->exclude = *s == '-';
++  s += o->exclude;
++  r = bos_sized_number (s, 10, "bkmKMGTPEZYRQ", &o->count);
++  /* A number too large to hold is the whole file. */
++  if (r == 0 || r == BOS_SIZED_LARGE)
++    return 0;
++  builtin_error ("invalid number of %s: %s", o->bytes ? "bytes" : "lines", bos_q (s));
++  return -1;
++}
++
++static int
++head_write (const void *data, size_t length)
++{
++  if (!PROGRAM_IS_DEAD && fwrite (data, 1, length, stdout) == length)
++    return 0;
++  head_write_failed = 1;
++  head_write_errno = errno;
++  return -1;
 +}
  
 -  for (l = list; l; l = l->next)
 +static int
-+head_count (const char *s, struct head_options *o)
++head_bytes (FILE *fp, uintmax_t count)
 +{
-+  const char *p, *units;
-+  uintmax_t n;
-+  int power, base;
-+
-+  p = s;
-+  o->exclude = *p == '-';
-+  if (*p == '-') p++;
-+  if (*p && strchr ("bkKMGTPEZYRQ", *p)) { n = 1; goto suffix; }
-+  while (*p && strchr (" \t\n\r\v\f", *p)) p++;
-+  if (*p == '+') p++;
-+  if (*p < '0' || *p > '9') goto invalid;
-+  for (n = 0; *p >= '0' && *p <= '9'; p++)
-+    n = n > (UINTMAX_MAX - (*p - '0')) / 10
-+        ? UINTMAX_MAX : n * 10 + (*p - '0');
-+suffix:
-+  if (*p)
++  unsigned char buffer[HEAD_BUFSIZE];
++  size_t n, want;
++  while (count)
      {
 -      arg = l->word->word;
 -      if (arg[0] != '-' || arg[1] == '-' || (DIGIT(arg[1]) == 0))
@@ -80,55 +92,29 @@
 -      l->word->word[2] = '\0';
 -      l->next = nl;
 -      l = nl;	/* skip over new argument */
-+      if (*p == 'b' && p[1] == 0)
-+        n = head_multiply (n, 512);
-+      else
-+        {
-+          units = "KMGTPEZYRQ";
-+          if (*p == 'k') power = 1;
-+          else
-+            {
-+              const char *u = strchr (units, *p);
-+              if (u == 0) goto invalid;
-+              power = u - units + 1;
-+            }
-+          p++;
-+          base = 1024;
-+          if (*p == 'B') { base = 1000; p++; }
-+          else if (p[0] == 'i' && p[1] == 'B') p += 2;
-+          if (*p) goto invalid;
-+          while (power--) n = head_multiply (n, base);
-+        }
++      QUIT;
++      if (PROGRAM_IS_DEAD) return -1;
++      want = count < sizeof buffer ? (size_t)count : sizeof buffer;
++      n = fread (buffer, 1, want, fp);
++      if (n && head_write (buffer, n) < 0) return -1;
++      count -= n;
++      if (n < want) break;
      }
-+  o->count = n;
-+  return 0;
-+invalid:
-+  {
-+    char *q = bos_quote (s + (*s == '-'));
-+    builtin_error ("invalid number of %s: %s", o->bytes ? "bytes" : "lines", q ? q : s);
-+    free (q);
-+  }
-+  return -1;
++  return ferror (fp) ? -1 : 0;
  }
-@@ -70,79 +136,363 @@
+ 
  static int
 -file_head (FILE *fp, int cnt)
-+head_write (const void *data, size_t length)
++head_lines (FILE *fp, const struct head_options *o, int seekable)
  {
 -  int ch;
-+  if (!PROGRAM_IS_DEAD && fwrite (data, 1, length, stdout) == length)
-+    return 0;
-+  head_write_failed = 1;
-+  head_write_errno = errno;
-+  return -1;
-+}
++  unsigned char buffer[BUFSIZ], *p, *match;
++  uintmax_t count = o->count;
++  int fd = fileno (fp);
++  ssize_t n;
++  size_t used;
  
 -  while (cnt--)
-+static int
-+head_bytes (FILE *fp, uintmax_t count)
-+{
-+  unsigned char buffer[HEAD_BUFSIZE];
-+  size_t n, want;
 +  while (count)
      {
 -      while ((ch = getc (fp)) != EOF)
@@ -143,35 +129,6 @@
 -	  if (ch == '\n')
 -	    break;
 -	}
-+      QUIT;
-+      if (PROGRAM_IS_DEAD) return -1;
-+      want = count < sizeof buffer ? (size_t)count : sizeof buffer;
-+      n = fread (buffer, 1, want, fp);
-+      if (n && head_write (buffer, n) < 0) return -1;
-+      count -= n;
-+      if (n < want) break;
-     }
--  return (EXECUTION_SUCCESS);
-+  return ferror (fp) ? -1 : 0;
- }
- 
--int
--head_builtin (WORD_LIST *list)
-+static int
-+head_lines (FILE *fp, const struct head_options *o, int seekable)
- {
--  int nline, opt, rval;
--  WORD_LIST *l;
--  FILE *fp;
-+  unsigned char buffer[BUFSIZ], *p, *match;
-+  uintmax_t count = o->count;
-+  int fd = fileno (fp);
-+  ssize_t n;
-+  size_t used;
- 
--  char *t;
-+  while (count)
-+    {
 +      QUIT;
 +      if (PROGRAM_IS_DEAD)
 +        return -1;
@@ -197,22 +154,66 @@
 +        }
 +      if (head_write (buffer, used) < 0)
 +        return -1;
-+    }
+     }
+-  return (EXECUTION_SUCCESS);
 +  return 0;
-+}
+ }
  
--  munge_list (list);	/* change -num into -n num */
+-int
+-head_builtin (WORD_LIST *list)
 +/* Find the excluded suffix without reading the whole regular file. pread
 +   leaves the private stream and its shared open-file offset undisturbed. */
 +static int
 +head_suffix (FILE *fp, const struct head_options *o, off_t start, off_t end)
-+{
+ {
+-  int nline, opt, rval;
+-  WORD_LIST *l;
+-  FILE *fp;
 +  unsigned char buffer[HEAD_BUFSIZE];
 +  off_t pos, cutoff;
 +  uintmax_t left;
 +  size_t want;
 +  ssize_t n, i;
 +  int last;
+ 
+-  char *t;
++  cutoff = start;
++  if (o->bytes)
++    {
++      if (o->count < (uintmax_t)(end - start))
++        cutoff = end - (off_t)o->count;
++    }
++  else
++    {
++      pos = end;
++      left = o->count;
++      last = 1;
++      while (pos > start && left)
++        {
++          QUIT;
++          if (PROGRAM_IS_DEAD) return -1;
++          want = pos - start < HEAD_BUFSIZE ? (size_t)(pos - start) : HEAD_BUFSIZE;
++          pos -= want;
++          n = pread (fileno (fp), buffer, want, pos);
++          if (n < 0 && errno == EINTR && !PROGRAM_IS_DEAD) { pos += want; continue; }
++          if (n != (ssize_t)want) { if (n >= 0) errno = EIO; return -1; }
++          for (i = n; i-- > 0; )
++            {
++              if (last) { last = 0; if (buffer[i] == o->delimiter) continue; }
++              if (buffer[i] == o->delimiter && --left == 0)
++                { cutoff = pos + i + 1; break; }
++            }
++        }
++    }
++  return head_bytes (fp, (uintmax_t)(cutoff - start));
++}
+ 
+-  munge_list (list);	/* change -num into -n num */
++struct head_chunk {
++  struct head_chunk *next;
++  size_t begin, end;
++  unsigned char data[HEAD_BUFSIZE];
++};
  
 -  reset_internal_getopt ();
 -  nline = 10;
@@ -252,43 +253,6 @@
 -	  printf ("%s==> %s <==\n", opt ? "" : "\n", l->word->word);
 -	  opt = 0;
 -	}
-+  cutoff = start;
-+  if (o->bytes)
-+    {
-+      if (o->count < (uintmax_t)(end - start))
-+        cutoff = end - (off_t)o->count;
-+    }
-+  else
-+    {
-+      pos = end;
-+      left = o->count;
-+      last = 1;
-+      while (pos > start && left)
-+        {
-+          QUIT;
-+          if (PROGRAM_IS_DEAD) return -1;
-+          want = pos - start < HEAD_BUFSIZE ? (size_t)(pos - start) : HEAD_BUFSIZE;
-+          pos -= want;
-+          n = pread (fileno (fp), buffer, want, pos);
-+          if (n < 0 && errno == EINTR && !PROGRAM_IS_DEAD) { pos += want; continue; }
-+          if (n != (ssize_t)want) { if (n >= 0) errno = EIO; return -1; }
-+          for (i = n; i-- > 0; )
-+            {
-+              if (last) { last = 0; if (buffer[i] == o->delimiter) continue; }
-+              if (buffer[i] == o->delimiter && --left == 0)
-+                { cutoff = pos + i + 1; break; }
-+            }
-+        }
-+    }
-+  return head_bytes (fp, (uintmax_t)(cutoff - start));
-+}
-+
-+struct head_chunk {
-+  struct head_chunk *next;
-+  size_t begin, end;
-+  unsigned char data[HEAD_BUFSIZE];
-+};
-+
 +/* A pipe must reach EOF to exclude a suffix. Retain chunks holding the last
 +   N bytes or N delimiters plus the unfinished record; emit older data once.
 +   Allocation grows with actual retained input, never with an untrusted N. */
@@ -446,6 +410,7 @@
 +static const struct bos_longopt head_longopts[] = {
 +  { "bytes", BOS_REQ_ARG, 'c' },
 +  { "lines", BOS_REQ_ARG, 'n' },
++  { "-presume-input-pipe", BOS_NO_ARG, 'P' },
 +  { "quiet", BOS_NO_ARG, 'q' },
 +  { "silent", BOS_NO_ARG, 'q' },
 +  { "verbose", BOS_NO_ARG, 'v' },
@@ -498,7 +463,8 @@
 +            bos_try_help (prog);
 +            goto done;
 +          }
-+      o.count = head_multiply (o.count, legacy_scale);
++      if (__builtin_mul_overflow (o.count, legacy_scale, &o.count))
++        o.count = UINTMAX_MAX;
 +      g.next = list->next;
 +    }
 +  while ((opt = bos_getopt_next (&g)) != -1)
@@ -511,6 +477,7 @@
 +      case 'q': o.headers = 0; break;
 +      case 'v': o.headers = 1; break;
 +      case 'z': o.delimiter = 0; break;
++      case 'P': break;	/* for GNU's own tests; the output is the same */
 +      case BOS_OPT_HELP: builtin_help (); result = EXECUTION_SUCCESS; goto done;
 +      case BOS_OPT_VERSION: printf ("head (Bash loadable)\n"); result = EXECUTION_SUCCESS; goto done;
 +      default: goto done;
@@ -539,7 +506,7 @@
 +  clearerr (stdout);
 +  return result;
  }
-@@ -150,8 +500,10 @@
+ 
  char *head_doc[] = {
 -	"Display lines from beginning of file.",
 -	"",
@@ -556,7 +523,7 @@
 +  "-- ends options; legacy -NUM[bkm][clqvz] is accepted as the first option.",
 +  (char *)NULL
  };
-@@ -159,8 +511,4 @@
+ 
  struct builtin head_struct = {
 -	"head",			/* builtin name */
 -	head_builtin,		/* function implementing the builtin */

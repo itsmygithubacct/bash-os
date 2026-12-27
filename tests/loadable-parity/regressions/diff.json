@@ -750,6 +750,22 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "set +e +o pipefail\nexport LC_ALL=C\nseq 5 > a; seq 6 > b; : > e; printf '1 \\n2\\n3\\n4\\n5\\n' > w; ln a h; ln -s a l\nfor o in '' -q -s -qs -u -y '-D X' -N -r; do\n  for f in a h l; do echo \"## $o a $f\"; diff $o a $f; echo $?; done\ndone\nfor o in -q -qs '-q -b' -qi '--label L -q'; do\n  for f in b e w; do echo \"## $o a $f\"; diff $o a $f; echo $?; done\ndone\n{ read x; diff - a; echo $?; } < a"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "cat",
+        "cp",
+        "diff",
+        "ln",
+        "mkdir",
+        "rm"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'diff --text'\nt 'diff -a -y'\nt 'diff a'\nt 'diff --label x -y'\nt 'diff a l x'\nt 'diff a '\"'\"'b c'\"'\"' --norm'\nt 'diff -5 a '\"'\"'b c'\"'\"''\nt 'diff --unif a '\"'\"'b c'\"'\"' -L x -Ly'\nt 'diff --unified=0 -Lx --label y a '\"'\"'b c'\"'\"''\nt 'diff -U1 -L x -L y -L z a l'\nt 'diff -c -u a l'\nt 'diff --norm -y a l'\nt 'diff -U x a l'\nt 'diff -W0 a l'\nt 'diff --tabs=0 a l'\nt 'diff --hor=x a l'\nt 'diff --hor= a l'\nt 'diff --from=a --to=l'\nt 'diff --from-file=a --from=l a'\nt 'diff --from=a l '\"'\"'b c'\"'\"''\nt 'diff --to=a l '\"'\"'b c'\"'\"''\nt 'diff -Dx -Dy a l'\nt 'diff --color=x a l'\nt 'diff --color=al a l'\nt 'diff --color ---presume a '\"'\"'b c'\"'\"' | cat -v'\nt 'diff --color=always a '\"'\"'b c'\"'\"' | cat -v'\nt 'diff --color=always --pal='\"'\"'ad=1:de=2'\"'\"' a '\"'\"'b c'\"'\"' | cat -v'\nt 'diff -H -h -d -P a l'\nt 'diff --line-f=x --line-f=y a l'\nt 'diff -X nosuch a l'\nt 'diff --=x'\nt 'diff -Y a l'\nt 'diff --nosuch a l'\nt 'diff --brief=x a l'\nt 'diff --width'\nt 'mkdir d2; cp a d2/a; echo z > dir/a; diff -r --unif=0 --label=x -Ly dir d2 -x '\"'\"'*b c'\"'\"''\nt 'mkdir d2; cp a d2/a; echo z > dir/a; diff -r -a dir -- d2'\nt 'POSIXLY_CORRECT=1 diff a -u l'\nt 'diff --help=x'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

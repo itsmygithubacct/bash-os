@@ -473,6 +473,22 @@
       "expected_status": 0,
       "stdout": "od: invalid character 'z' in type string 'zz'\nod: invalid character 'q' in type string 'qq'\nrc 1\nod: invalid character 'z' in type string 'zz'\nod: unrecognized option '--bad'\nTry 'od --help' for more information.\nrc 1\nod: invalid suffix in -N argument 'bad'\nrc 1\nod: invalid option -- '!'\nTry 'od --help' for more information.\nrc 1\n",
       "stderr": "empty"
+    },
+    {
+      "id": "numbers-with-units",
+      "kind": "parity",
+      "purpose": "Counts with units, large and wrong ones.",
+      "requires": [
+        "cp",
+        "ls",
+        "od",
+        "rm",
+        "seq",
+        "wc"
+      ],
+      "script": "set +e\nseq 400 > a; seq 401 > b\nfor n in 0 5 010 08 0x10 +5 -5 ' 5' '5 ' 5b b 2c 2B 2w K k 1K 1m 1M 1g 1T 0Z 1Q 1kB 1KB 1KiB 1Ki 1KK 18EB 19EB 18446744073709551615 18446744073709551616 5x x ''; do cp a c; echo \"[$n]\"\n  od -An -N \"$n\" a | wc -l\n  od -An -j \"$n\" a | wc -l\ndone 2>&1\nrm -f a b c\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

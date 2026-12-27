@@ -46,6 +46,7 @@
 #include "loadables.h"
 #include "clock.h"
 #include "gnu-quote.h"
+#include "sized-number.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 
@@ -112,56 +113,36 @@ dd_sigusr1_handler (int sig)
     dd_sigusr1_progress = 1;
 }
 
-/* parsesize — POSIX 'c/w/b/k/K/M/G' + 'xN' multiplier expressions.
-   Mirrors vendor/sbase/dd.c:19-39 but returns -1 on parse error
-   instead of calling eprintf. */
+/* A count: numbers with units, multiplied by an x between them ("2x512").
+   Returns -1 for a wrong one, with EOVERFLOW in errno for one too large. */
 static long long
 dd_parsesize (const char *expr)
 {
-    const char *s = expr;
-    long long n = 1;
-    int too_big = 0;
-    char *end;
+    static const char units[] = "bcwkKMGTPEZYRQ";
+    char *copy = savestring (expr), *s = copy;
+    uintmax_t n = 1, v;
+    int large = 0, wrong = 0, zeros = 0;
     for (;;) {
-        long long v;
-        long long factor = 1;
-        errno = 0;
-        if (*s == '-') return -1;
-        v = strtoll (s, &end, 10);
-        if (end == s || v < 0) { errno = 0; return -1; }
-        if (v == 0 && s[0] == '0' && s[1] == 'x')
-            builtin_error ("warning: %s is a zero multiplier; use %s if that is intended",
-                           bos_q ("0x"), bos_q ("00x"));
-        if (errno || (n != 0 && v > LLONG_MAX / n)) { too_big = 1; n = 1; }
-        else n *= v;
-        s = end;
-        switch (*s) {
-            case 'c': factor = 1;          s++; break;
-            case 'w': factor = 2;          s++; break;
-            case 'b': factor = 512;        s++; break;
-            case 'B': s++; break;
-            case 'k': case 'K': case 'M': case 'G': {
-                int power = *s == 'G' ? 3 : *s == 'M' ? 2 : 1;
-                int base = 1024;
-                s++;
-                if (*s == 'B') { base = 1000; s++; }
-                else if (s[0] == 'i' && s[1] == 'B') s += 2;
-                while (power--) factor *= base;
-                break;
-            }
-            default: break;
+        size_t len = strcspn (s, "x");
+        int more = s[len] == 'x';
+        s[len] = '\0';
+        zeros += more && !strcmp (s, "0");
+        int r = bos_sized_number (s, 10, units, &v);
+        if (r == BOS_SIZED_SUFFIX && len > 1 && s[len - 1] == 'B' && s[len - 2] != 'B') {
+            s[len - 1] = '\0';         /* "3B" is 3 bytes */
+            r = bos_sized_number (s, 10, units, &v);
         }
-        if (factor != 1) {
-            if (n != 0 && factor > LLONG_MAX / n) { too_big = 1; n = 1; }
-            else n *= factor;
-        }
-        if (*s != 'x' || !s[1]) break;
-        s++;
+        wrong = r && r != BOS_SIZED_LARGE;
+        if (r || __builtin_mul_overflow (n, v, &n)) large = 1;
+        if (!more || wrong) break;
+        s += len + 1;
     }
-    errno = 0;
-    if (*s) return -1;
-    if (too_big) { errno = EOVERFLOW; return -1; }
-    return n;
+    free (copy);
+    while (!wrong && zeros--)
+        builtin_error ("warning: %s is a zero multiplier; use %s if that is intended",
+                       bos_q ("0x"), bos_q ("00x"));
+    errno = wrong || (!large && n <= LLONG_MAX) ? 0 : EOVERFLOW;
+    return wrong || errno ? -1 : (long long) n;
 }
 
 static int
@@ -1021,7 +1002,9 @@ dd_builtin (WORD_LIST *list)
     }
 
     if (!ibuf || ((conv & DDC_SWAB) && !swbuf) || (reblock && !rebuf)) {
-        builtin_error ("malloc: %s", strerror (errno));
+        char size[32];
+        dd_human ((unsigned long long) ibs, 1, 1, 1, size, sizeof size);
+        builtin_error ("memory exhausted by input buffer of size %lld bytes (%s)", (long long) ibs, size);
         free (ibuf);
         free (swbuf);
         free (rebuf);

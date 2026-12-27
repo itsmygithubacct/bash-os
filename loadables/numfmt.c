@@ -30,23 +30,8 @@
 #include "loadables.h"
 #include "gnu-quote.h"
 #include "gnu-longopt.h"
-#include "shim-prog-name.h"
 
 /* The helpers numfmt-core.h expects, as coreutils.c has them. */
-
-static void *
-bcu_calloc (size_t n, size_t size)
-{
-  if (size && n > SIZE_MAX / size)
-    {
-      fatal_error ("numfmt: allocation too large");
-      abort ();
-    }
-  size_t total = n * size;
-  void *p = xmalloc (total ? total : 1);
-  memset (p, 0, total);
-  return p;
-}
 
 static char *
 bcu_strdup (const char *s)
@@ -55,18 +40,6 @@ bcu_strdup (const char *s)
   char *p = xmalloc (n);
   memcpy (p, s, n);
   return p;
-}
-
-/* Argument lists made here borrow Bash's words and own only their nodes. */
-static void
-bcu_free_nodes (WORD_LIST **head)
-{
-  while (*head)
-    {
-      WORD_LIST *next = (*head)->next;
-      free (*head);
-      *head = next;
-    }
 }
 
 /* "PROG: message" on stderr, after flushing standard output. */
@@ -83,20 +56,6 @@ bcu_err (const char *prog, const char *fmt, ...)
   va_end (ap);
   fputc ('\n', stderr);
   fflush (stderr);
-}
-
-static int
-bcu_argmatch (const char *prog, const char *option, const char *arg,
-              const char *const *names, const int *vals)
-{
-  int ambiguous, value = bos_argmatch_find (arg, names, vals, &ambiguous);
-  if (value >= 0)
-    return value;
-  bcu_err (prog, "%s argument %s for %s", ambiguous ? "ambiguous" : "invalid",
-           bos_q (arg), bos_q (option));
-  bos_argmatch_list (names, vals);
-  bos_shim_try_help (prog);
-  return -1;
 }
 
 #include "numfmt-core.h"

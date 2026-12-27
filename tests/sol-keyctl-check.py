@@ -171,7 +171,7 @@ def main():
                   'keyctl print 10001', b'x' * 1048575)
             check('oversized payload bounded without syscall',
                   f'keyctl add fixture huge <{q}/oversize\nprintf "status=%s\\n" "$?"\nkeyctl_fixture stats',
-                  b'status=1\ncalls=1 bad=0 joined=1 linked=0 revoked=0 ring=0\n', diagnostic='Argument list too long')
+                  b'status=1\ncalls=1 bad=0 joined=1 linked=0 revoked=0 ring=0\n', diagnostic='File too large')
             check('empty user payload rejected by type', f'keyctl add user empty <{q}/empty',
                   status=1, diagnostic='Invalid argument')
             check('user type maximum payload', f'keyctl add user max <{q}/user-max >/dev/null\n'
@@ -230,7 +230,8 @@ def main():
                   diagnostic='Input/output error')
             for attempt in (1, 2):
                 check(f'add allocation failure {attempt}', f'keyctl_fixture alloc-fail {attempt}\n'
-                      + add + '\nprintf "status=%s\\n" "$?"\nkeyctl_fixture memory\nkeyctl_fixture stats',
+                      + (add if attempt == 1 else f'keyctl add fixture max <{q}/max')
+                      + '\nprintf "status=%s\\n" "$?"\nkeyctl_fixture memory\nkeyctl_fixture stats',
                       b'status=1\nlive=0\ncalls=1 bad=0 joined=1 linked=0 revoked=0 ring=0\n',
                       diagnostic='Cannot allocate memory')
             for attempt in (1, 2):

@@ -1394,7 +1394,7 @@ iconv_main (bos_getopt *g)
     size_t converted_len = 0;
     st.out = named_output ? open_memstream (&converted, &converted_len) : stdout;
     if (!st.out) { builtin_error ("out of memory"); bic_close_cds (&st); return 1; }
-    int write_failed = 0, missing = 0, broken = 0;
+    int write_failed = 0, missing = 0, unread = 0, broken = 0;
     /* glibc writes the ISO-2022-KR header first, even for empty input. */
     if (st.to == CS_ISO2022KR && bic_put (&st, "\033$)C", 4) < 0) write_failed = 1;
 
@@ -1404,7 +1404,7 @@ iconv_main (bos_getopt *g)
         if (fd < 0) { builtin_error ("cannot open input file `%s': %s", files[i], strerror (errno)); rc = 1; missing = 1; continue; }
         size_t len;
         unsigned char *data = (unsigned char *) bos_read_all (fd, 0, &len);
-        if (!data) { builtin_error ("error while reading the input: %s", strerror (errno)); rc = 1; }
+        if (!data) { builtin_error ("error while reading the input: %s", strerror (errno)); rc = unread = 1; }
         if (fd != STDIN_FILENO) close (fd);
         if (!data) break;       /* what came before it is still written */
         int c = write_failed ? 2 : bic_convert (&st, data, len);
@@ -1450,8 +1450,9 @@ iconv_main (bos_getopt *g)
             return 1;
         }
         /* When an input could not be opened, a file that is there keeps its
-           text, whatever the other inputs gave; a new one gets that. */
-        if (bos_program_is_dead ()) missing = 1;
+           text, whatever the other inputs gave; a new one gets that. So does
+           one for which nothing could be read: it may be the input. */
+        if ((unread && !converted_len) || bos_program_is_dead ()) missing = 1;
         /* A conversion that broke off has only the beginning: an input that is
            the output as well stays as it is. */
         struct stat to_st, in_st;

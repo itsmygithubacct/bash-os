@@ -38,6 +38,7 @@
 
 #include "loadables.h"
 #include "gnu-longopt.h"
+#include "sized-number.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 
@@ -57,83 +58,39 @@ extern char *truncate_doc[];
 
 typedef enum { RM_ABS = 0, RM_REL, RM_MIN, RM_MAX, RM_RDN, RM_RUP } bt_relmode;
 
-/* GNU truncate SIZE suffix multipliers. A bare letter is a power of 1024; a
-   letter followed by "B" is a power of 1000; "iB" is the explicit binary form.
-   GNU truncate accepts lowercase k/m/g/t (BSD compat) but NOT dd's b=512/c=1;
-   we keep `c`=1 (bytes) as a documented bash-os extension. Returns the
-   multiplier, or 0 if the suffix is unrecognized. */
-static long long
-bt_suffix_mult (const char *suf)
-{
-    static const struct { const char *s; long long m; } tab[] = {
-        { "",    1LL },
-        { "c",   1LL },                                        /* bash-os ext */
-        { "kB",  1000LL },          { "KB",  1000LL },
-        { "k",   1024LL },          { "K",   1024LL },          { "KiB", 1024LL },
-        { "MB",  1000000LL },
-        { "m",   1048576LL },       { "M",   1048576LL },       { "MiB", 1048576LL },
-        { "GB",  1000000000LL },
-        { "g",   1073741824LL },    { "G",   1073741824LL },    { "GiB", 1073741824LL },
-        { "TB",  1000000000000LL },
-        { "t",   1099511627776LL }, { "T",   1099511627776LL }, { "TiB", 1099511627776LL },
-        { "PB",  1000000000000000LL },
-        { "P",   1125899906842624LL }, { "PiB", 1125899906842624LL },
-        { "EB",  1000000000000000000LL },
-        { "E",   1152921504606846976LL }, { "EiB", 1152921504606846976LL },
-        { NULL, 0 }
-    };
-    for (int i = 0; tab[i].s; i++)
-        if (!strcmp (suf, tab[i].s))
-            return tab[i].m;
-    return 0;
-}
+enum { BT_INVALID = 1, BT_LARGE, BT_TWICE };
 
-/* Parse a SIZE operand: an optional leading relational modifier followed by a
-   signed/unsigned integer with an optional suffix, or a unit meaning one.
-   On success sets *mode and *mag (the magnitude; signed for +/-).
-   Returns 0, -1 on a bad number, or -2 when it does not fit. */
+/* Read the SIZE at *TEXT: an optional modifier, then a number with an optional
+   sign and unit, or a unit alone. Sets *MODE, which an earlier -s may have set
+   and a plain number leaves as it is, *MAG (negative for "-") and *TEXT (the
+   number, for a message). Returns 0 or one of the values above. */
 static int
-bt_parse_size (const char *s, bt_relmode *mode, long long *mag)
+bt_parse_size (const char **text, bt_relmode *mode, long long *mag)
 {
-    *mode = RM_ABS;
-    while (isspace ((unsigned char) *s)) s++;
+    const char *s = *text + strspn (*text, " \t\n\v\f\r");
     switch (*s) {
         case '<': *mode = RM_MAX; s++; break;   /* at most  */
         case '>': *mode = RM_MIN; s++; break;   /* at least */
         case '/': *mode = RM_RDN; s++; break;   /* round down to multiple */
         case '%': *mode = RM_RUP; s++; break;   /* round up to multiple */
-        case '+': case '-': *mode = RM_REL; break;   /* sign kept for strtoll */
         default: break;
     }
+    *text = s += strspn (s, " \t\n\v\f\r");
+    int minus = *s == '-';
+    if (minus || *s == '+') {
+        if (*mode != RM_ABS) return BT_TWICE;
+        *mode = RM_REL;
+    }
 
-    char *end = NULL;
-    errno = 0;
-    long long n = strtoll (s, &end, 10);
-    int implicit_one = end == s;        /* musl sets EINVAL then */
-    if (errno && !implicit_one)
-        return errno == ERANGE ? -2 : -1;
-    if (implicit_one) {
-        while (isspace ((unsigned char) *end)) end++;
-        n = 1;
-    }
-    long long mult = bt_suffix_mult (end);
-    /* Units past exbi (Z, Y, R, Q, with B or iB) always overflow. */
-    if (mult == 0 && *end && strchr ("ZYRQ", *end)
-        && (!end[1] || !strcmp (end + 1, "B") || !strcmp (end + 1, "iB")))
-        return -2;
-    /* Empty input and bare `c` are not units with an implicit count.
-       Signs still require digits: "+K" and "-K" cannot match a suffix. */
-    if (mult == 0 || (implicit_one && mult == 1))
-        return -1;
-    if (mult > 1) {
-        /* Check both signed bounds without negating LLONG_MIN. Its
-           magnitude is not representable, but an exact negative product
-           of LLONG_MIN is valid (for example -9007199254740992K). */
-        if (n > LLONG_MAX / mult || n < LLONG_MIN / mult)
-            return -2;
-        n *= mult;
-    }
-    *mag = n;
+    uintmax_t n;
+    if (minus && !isdigit ((unsigned char) *++s))
+        return BT_INVALID;
+    int r = bos_sized_number (s, 10, "kmgtKMGTPEZYRQ", &n);
+    if (r == BOS_SIZED_LARGE || (!r && n > (uintmax_t) LLONG_MAX + (unsigned) minus))
+        return BT_LARGE;
+    if (r)
+        return BT_INVALID;
+    *mag = minus ? (long long) -n : (long long) n;
     return 0;
 }
 
@@ -167,17 +124,15 @@ truncate_builtin (WORD_LIST *list)
             case 'o': block_mode = 1; break;
             case 'r': ref = g.optarg; break;
             case 's': {
-                int parsed = bt_parse_size (g.optarg, &mode, &mag);
-                if (parsed < 0) {
-                    /* GNU: Invalid number: 'SIZE'[: Value too large ...] */
-                    const char *num = g.optarg + strspn (g.optarg, " \t\n\v\f\r");
-                    if (*num && strchr ("<>/%", *num)) num++;
-                    char *q = bos_quote (num);
-                    if (parsed == -2)
-                        builtin_error ("Invalid number: %s: %s", q ? q : g.optarg, strerror (EOVERFLOW));
-                    else
-                        builtin_error ("Invalid number: %s", q ? q : g.optarg);
-                    free (q);
+                const char *num = g.optarg;
+                int wrong = bt_parse_size (&num, &mode, &mag);
+                if (wrong == BT_TWICE) {
+                    builtin_error ("multiple relative modifiers specified");
+                    bos_try_help ("truncate");
+                } else if (wrong)
+                    builtin_error ("Invalid number: %s%s%s", bos_q (num), wrong == BT_LARGE ? ": " : "",
+                                   wrong == BT_LARGE ? strerror (EOVERFLOW) : "");
+                if (wrong) {
                     bos_getopt_free (&g);
                     return EXECUTION_FAILURE;
                 }
@@ -220,6 +175,11 @@ bt_run (char **files, int nfiles, const char *ref, int got_size, bt_relmode mode
 {
     if (!ref && !got_size) {
         builtin_error ("you must specify either %s or %s", bos_q ("--size"), bos_q ("--reference"));
+        bos_shim_try_help ("truncate");
+        return EXECUTION_FAILURE;
+    }
+    if (block_mode && !got_size) {
+        builtin_error ("%s was specified but %s was not", bos_q ("--io-blocks"), bos_q ("--size"));
         bos_shim_try_help ("truncate");
         return EXECUTION_FAILURE;
     }
@@ -370,7 +330,7 @@ char *truncate_doc[] = {
     "                        +N extend   -N shrink   <N at most   >N at least",
     "                        /N round down to multiple   %N round up to multiple",
     "                      SIZE suffixes: K/KiB=1024, kB/KB=1000, M/MB, G/GB,",
-    "                      T, P, E (lowercase k/m/g/t accepted; c = bytes)",
+    "                      T, P, E (lowercase k/m/g/t accepted)",
     "                      A unit alone means one, including <, >, /, % modes",
     "    -c, --no-create   do not create FILE if it is missing",
     "    -o, --io-blocks   treat SIZE as a number of IO blocks instead of bytes",

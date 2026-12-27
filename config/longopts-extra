@@ -20,11 +20,9 @@ file: help version magic-file uncompress uncompress-noreport brief checking-prin
 flock: shared exclusive unlock timeout conflict-exit-code close no-fork verbose fcntl help version command nonblock
 head: bytes lines quiet silent=quiet verbose zero-terminated help version
 hexdump: one-byte-octal one-byte-hex one-byte-char canonical two-bytes-decimal two-bytes-octal two-bytes-hex format format-file color length skip no-squeezing help version
-iconv: from-code to-code list output silent verbose help usage version
 id: context group groups name real user zero help version
 ipcmk: shmem posix-shmem semaphore posix-semaphore queue posix-mqueue mode name version help
 less: auto-buffers buffers chop-long-lines clear-screen color dumb exit-follow-on-close file-size follow-name force header help hilite-search hilite-unread ignore-case incsearch intr jump-target lesskey-context lesskey-file lesskey-src line-num-width line-numbers log-file long-prompt match-shift max-back-scroll max-forw-scroll modelines mouse no-histdups no-init no-keypad no-lessopen no-number-headers no-search-header-columns no-search-header-lines no-search-headers no-vbell pattern proc-backspace proc-return proc-tab prompt quiet quit-at-eof quit-if-one-screen quit-on-intr quotes raw-control-chars redraw-on-quit rscroll save-marks search-options search-skip-screen shift show-preproc-errors silent squeeze-blank-lines status-col-width status-column status-line tabs tag tag-file tilde underline-special use-backslash use-color version wheel-lines window wordwrap
-ln: backup directory no-dereference no-target-directory force interactive suffix target-directory logical physical relative symbolic verbose help version
 locale: all-locales charmaps category-name keyword-name verbose help usage version
 logname: help version
 man: config-file debug default warnings whatis apropos global-apropos where path location where-cat location-cat local-file catman recode locale systems manpath sections extension ignore-case match-case regex wildcard names-only all update no-subpages pager prompt ascii encoding no-hyphenation nh no-justification nj preprocessor troff troff-device html gxditview ditroff help usage version
@@ -60,7 +58,6 @@ uclampset: all-tasks pid system reset-on-fork help verbose version
 uname: all kernel-name nodename kernel-release kernel-version machine processor hardware-platform operating-system help version
 unlink: help version
 vmstat: active forks slabs one-header stats disk disk-sum partition unit wide timestamp help version no-first
-w: no-header no-current short terminal from old-style ip-addr pids help version
 whatis: debug verbose regex wildcard long sections section=sections systems manpath locale config-file help usage version
 whiptail: backtitle cancel-button checklist clear default-item defaultno fb fullbuttons gauge help infobox inputbox menu msgbox no-button nocancel noitem notags ok-button output-fd passwordbox radiolist scrolltext separate-output textbox title topleft version yes-button yesno
 users: help version

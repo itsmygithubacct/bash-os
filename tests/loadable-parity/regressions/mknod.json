@@ -38,6 +38,21 @@
       "timeout": 15,
       "script": "exec 2>&1; mknod -Z a p; mknod --context b p; mknod --context=x c p; mknod -Zm 600 d p; ls -l a b c d | cut -c1-10\n",
       "stdout": "mknod: warning: ignoring --context; it requires an SELinux/SMACK-enabled kernel\nprw-r--r--\nprw-r--r--\nprw-r--r--\nprw-------\n"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "ln",
+        "mkdir",
+        "mknod",
+        "rm",
+        "stat"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt mknod\nt 'mknod p'\nt 'mknod x p 1'\nt 'mknod x p 1 2'\nt 'mknod x b'\nt 'mknod x b 1'\nt 'mknod x c 1 2 3'\nt 'mknod x q 1 2'\nt 'mknod x b 1 x'\nt 'mknod x b y 1'\nt 'mknod x p --mode=600; stat -c %a x'\nt 'umask 027; mknod -m g-w x p; stat -c %a x'\nt 'mknod -m =rw x p; stat -c %a x'\nt 'mknod -m +x x p; stat -c %a x'\nt 'mknod --mod=u=rwx,go= x p; stat -c %a x'\nt 'mknod -m 1777 x p'\nt 'mknod -m u+s x p'\nt 'mknod -m x x p'\nt 'mknod a p'\nt 'mknod --=x'\nt 'mknod -Y'\nt 'mknod --nosuch'\nt 'mknod -m'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

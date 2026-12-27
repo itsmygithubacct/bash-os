@@ -41,6 +41,20 @@
       ],
       "expected_status": 1,
       "stderr": "exact"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "groups",
+        "ln",
+        "mkdir",
+        "rm"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'groups root'\nt 'groups root nosuch root'\nt 'groups -- root'\nt 'groups root -- nosuch'\nt 'groups root -x'\nt 'groups --=x'\nt 'groups --nosuch'\nt 'groups --help=x'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

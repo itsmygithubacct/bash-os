@@ -618,7 +618,8 @@ bj_options (bos_getopt *g, bj_opts *o)
                 o->auto_fmt = 1;
             else if (bj_parse_ofmt (o, g->optarg) < 0)
                 return EXECUTION_FAILURE;
-            last = 'o';
+            else
+                last = 'o';
             break;
         case BOS_OPT_HELP:
             bj_print_help ();
@@ -638,7 +639,7 @@ bj_options (bos_getopt *g, bj_opts *o)
             builtin_error ("missing operand");
         else
             builtin_error (n == 1 ? "missing operand after %s" : "extra operand %s",
-                           n == 1 ? bos_q (g->operands[0]) : bos_qaf (g->operands[2]));
+                           n == 1 ? bos_q (bos_last_word (g->words, NULL)) : bos_qaf (g->operands[2]));
         bos_shim_try_help ("join");
         return EXECUTION_FAILURE;
     }

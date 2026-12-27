@@ -43,6 +43,7 @@
 #include "loadables.h"
 #include "utility-signal.h"
 #include "gnu-longopt.h"
+#include "sized-number.h"
 #include "name-error.h"
 #include "bos-gnu-help.h"
 #include "shim-prog-name.h"
@@ -790,61 +791,12 @@ extern char *od_doc[];
 static int
 od_parse_size (const char *s, const char *what, long long *out)
 {
-    static const char powers[] = "KMGTPEZYRQ";
-    const char *p = s;
-    unsigned long long v = 0, mult = 1;
-    int digits = 0, over = 0;
-
-    while (isspace ((unsigned char) *p)) p++;
-    if (*p == '-') goto invalid;
-    if (*p == '+') p++;
-    if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X') && isxdigit ((unsigned char) p[2])) {
-        for (p += 2; isxdigit ((unsigned char) *p); p++, digits++) {
-            unsigned d = isdigit ((unsigned char) *p) ? (unsigned) (*p - '0')
-                         : (unsigned) (tolower ((unsigned char) *p) - 'a' + 10);
-            if (v > (ULLONG_MAX - d) / 16) over = 1; else v = v * 16 + d;
-        }
-    } else {
-        unsigned radix = (*p == '0') ? 8 : 10;
-        for (; *p >= '0' && *p <= (radix == 8 ? '7' : '9'); p++, digits++) {
-            unsigned d = (unsigned) (*p - '0');
-            if (v > (ULLONG_MAX - d) / radix) over = 1; else v = v * radix + d;
-        }
-    }
-    if (!digits) {
-        if (!*p || !strchr ("bkmKMGTPEZYRQ", *p)) goto invalid;
-        v = 1;
-    }
-    if (*p) {
-        if (p[0] == 'b' && !p[1])
-            mult = 512;
-        else {
-            const char *q = (*p == 'k' || *p == 'm') ? strchr (powers, toupper ((unsigned char) *p))
-                            : (*p ? strchr (powers, *p) : NULL);
-            unsigned base = 1024;
-            if (!q) goto badsuffix;
-            if (!p[1]) ;
-            else if (p[1] == 'B' && !p[2]) base = 1000;
-            else if (p[1] == 'i' && p[2] == 'B' && !p[3]) ;
-            else goto badsuffix;
-            for (long e = (long) (q - powers) + 1; e > 0; e--) {
-                if (mult > ULLONG_MAX / base) over = 1; else mult *= base;
-            }
-        }
-    }
-    if (over || (v && mult > (unsigned long long) LLONG_MAX / v)
-        || v * mult > (unsigned long long) LLONG_MAX) {
-        builtin_error ("%s argument '%s' too large", what, s);
-        return -1;
-    }
-    *out = (long long) (v * mult);
+    uintmax_t n;
+    int r = bos_sized_number (s, 0, "bkmKMGTPEZYRQ", &n);
+    if (r)
+        return bos_sized_error (r, what, s);
+    *out = n > LLONG_MAX ? LLONG_MAX : (long long) n;     /* no file is longer */
     return 0;
-invalid:
-    builtin_error ("invalid %s argument '%s'", what, s);
-    return -1;
-badsuffix:
-    builtin_error ("invalid suffix in %s argument '%s'", what, s);
-    return -1;
 }
 
 /* -w BYTES: a plain decimal count. */
