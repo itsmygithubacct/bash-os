@@ -47,7 +47,8 @@
 
 #include "loadables.h"
 #include "hex.h"
-#include "_d6_hmacmd5.h"
+#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS 1      /* mbedtls_md_hmac */
+#include "_mbedtls_md.h"
 #include "byte-order.h"
 
 /* message types */
@@ -845,7 +846,7 @@ int dhcp6_builtin (WORD_LIST *list)
           unsigned char tmp[D6_MAX]; memcpy (tmp, pkt, n);
           memset (tmp + digest_off, 0, 16);              /* zero digest for HMAC */
           unsigned char calc[16];
-          d6_hmac_md5 (key, (size_t) keylen, tmp, n, calc);
+          mbedtls_md_hmac (mbedtls_md_info_from_type (MBEDTLS_MD_MD5), key, (size_t) keylen, tmp, n, calc);
           valid = (memcmp (calc, rx_digest, 16) == 0);
         }
 #if defined (ARRAY_VARS)

@@ -847,16 +847,13 @@ bc_hex_digest (int sha256, char hex[65], const char *fmt, ...)
   va_end (ap);
   hex[0] = '\0';
   if (n < 0) return;
-  if (sha256) mbedtls_sha256 ((unsigned char *) text, (size_t) n, sum, 0);
+  if (!sha256) bos_md5_text (text, (size_t) n, hex);
   else
     {
-      bos_md5 m;
-      bos_md5_init (&m);
-      bos_md5_add (&m, text, (size_t) n);
-      bos_md5_end (&m, sum);
+      mbedtls_sha256 ((unsigned char *) text, (size_t) n, sum, 0);
+      bos_hex_text (sum, sizeof sum, hex);
     }
   free (text);
-  for (int i = 0; i < (sha256 ? 32 : 16); i++) sprintf (hex + 2 * i, "%02x", sum[i]);
 }
 
 /* A quoted value of the Authorization line, with \ before " and \. */

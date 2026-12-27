@@ -1675,14 +1675,8 @@ wg_challenge_part (const char *text, const char *name)
 static char *
 wg_md5 (const char *text)
 {
-    unsigned char sum[16];
     char *out = wg_need (malloc (33));
-    bos_md5 m;
-    bos_md5_init (&m);
-    bos_md5_add (&m, text, strlen (text));
-    bos_md5_end (&m, sum);
-    for (int i = 0; i < 16; i++)
-        sprintf (out + 2 * i, "%02x", sum[i]);
+    bos_md5_text (text, strlen (text), out);
     return out;
 }
 

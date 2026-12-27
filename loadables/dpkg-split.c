@@ -12,7 +12,7 @@
 #include "bos-gnu-help.h"
 #include "run-apart.h"
 #include "command-run.h"
-#include "_d6_hmacmd5.h"
+#include "md5-digest.h"
 #include "dpkg-tool.h"
 
 enum { DX_HEAD = 60 };                  /* bytes before each member of ar */
@@ -649,9 +649,8 @@ static int
 dx_split (char **args)
 {
     char buffer[65536];
-    unsigned char sum[16];
     char md5[33];
-    d6_md5_ctx md;
+    bos_md5 md;
     struct stat st;
 
     if (!args[0])
@@ -671,17 +670,15 @@ dx_split (char **args)
         dp_error ("source file '%.250s' not a plain file", source);
     const struct dp_pkg *p = dx_control (source);
 
-    d6_md5_init (&md);
+    bos_md5_init (&md);
     long long total = 0;
     while ((n = fread (buffer, 1, sizeof buffer, in)) > 0) {
-        d6_md5_update (&md, (unsigned char *) buffer, n);
+        bos_md5_add (&md, buffer, n);
         total += (long long) n;
     }
     if (ferror (in))
         dp_error ("cannot compute MD5 digest for file '%s': %s", source, strerror (errno));
-    d6_md5_final (&md, sum);
-    for (int i = 0; i < 16; i++)
-        snprintf (md5 + 2 * i, 3, "%02x", sum[i]);
+    bos_md5_end_text (&md, md5);
     rewind (in);
 
     long long when = dx_time (), count = total / dx_part_size + (total % dx_part_size != 0);

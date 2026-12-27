@@ -51,7 +51,8 @@
 #include <net/if.h>
 #include "loadables.h"
 #include "hex.h"
-#include "_d6_hmacmd5.h"
+#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS 1      /* mbedtls_md_hmac */
+#include "_mbedtls_md.h"
 #include "byte-order.h"
 
 /* msg types / option codes (shared wire constants with dhcp6) */
@@ -733,7 +734,7 @@ int dhcpd6_builtin (WORD_LIST *list)
       size_t digest_off = p; memset (buf + p, 0, 16); p += 16;
       bos_put_be16 (buf + p, D6O_RECONF_MSG); bos_put_be16 (buf + p + 2, 1); buf[p + 4] = (unsigned char) reconf_mt; p += 5;
       unsigned char dig[16];
-      d6_hmac_md5 (key, (size_t) keylen, buf, p, dig);       /* HMAC over whole msg, digest zeroed */
+      mbedtls_md_hmac (mbedtls_md_info_from_type (MBEDTLS_MD_MD5), key, (size_t) keylen, buf, p, dig);       /* HMAC over whole msg, digest zeroed */
       memcpy (buf + digest_off, dig, 16);
       char *hb = malloc (p * 2 + 1); if (!hb) return EXECUTION_FAILURE;
       hex_print (buf, (int) p, hb, p * 2 + 1);

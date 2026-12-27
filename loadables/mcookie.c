@@ -57,7 +57,8 @@ mcookie_builtin (WORD_LIST *list)
     const char *prog = bos_shim_prog_name ("mcookie"), *file[MC_FILES];
     int option, verbose = 0, files = 0, rc = EXECUTION_FAILURE;
     uint64_t most = 0;
-    unsigned char random[MC_RANDOM], digest[16];
+    unsigned char random[MC_RANDOM];
+    char digest[33];
     size_t got = 0;
     bos_md5 m;
     bos_getopt g;
@@ -109,10 +110,8 @@ mcookie_builtin (WORD_LIST *list)
     bos_md5_add (&m, random, sizeof random);
     if (verbose)
         fprintf (stderr, "Got %d bytes from getrandom() function\n", MC_RANDOM);
-    bos_md5_end (&m, digest);
-    for (size_t i = 0; i < sizeof digest; i++)
-        printf ("%02x", digest[i]);
-    putchar ('\n');
+    bos_md5_end_text (&m, digest);
+    puts (digest);
     rc = EXECUTION_SUCCESS;
 done:
     bos_getopt_free (&g);

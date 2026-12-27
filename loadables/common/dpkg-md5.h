@@ -4,16 +4,6 @@
 #define BOS_DPKG_MD5_H
 #include "md5-digest.h"
 
-static void
-dk_hex (bos_md5 *m, char hash[33])
-{
-    unsigned char digest[16];
-
-    bos_md5_end (m, digest);
-    for (int i = 0; i < 16; i++)
-        sprintf (hash + 2 * i, "%02x", digest[i]);
-}
-
 /* The MD5 sum of the file PATH; -1 if it cannot be read. */
 static int
 dk_md5 (const char *path, char hash[33])
@@ -32,7 +22,7 @@ dk_md5 (const char *path, char hash[33])
     int e = errno;
     close (fd);
     errno = e;
-    dk_hex (&m, hash);
+    bos_md5_end_text (&m, hash);
     return n < 0 ? -1 : 0;
 }
 

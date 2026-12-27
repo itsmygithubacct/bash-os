@@ -349,7 +349,7 @@ dk_copy_data (struct dk_tar *t, struct dk_file *f, const struct dk_member *m, co
             done += now > 0 ? (size_t) now : 0;
         }
     }
-    dk_hex (&sum, f->hash);
+    bos_md5_end_text (&sum, f->hash);
     if (close (fd))
         dp_error ("error closing/writing '%s': %s", new, strerror (errno));
 }
