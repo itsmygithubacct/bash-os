@@ -478,7 +478,7 @@ nd_prop (struct nd_read *r, const struct nm_section *s, const struct nd_dict *al
 }
 
 struct nm_conn *
-nv_get (struct nb_in *in, const char **kind, char *err, size_t max)
+nv_get (struct nb_in *in, int part, const char **kind, char *err, size_t max)
 {
     struct nd_read r = { nm_conn_new (), NULL, err, max };
     size_t end = nb_get_array (in, '{');
@@ -500,12 +500,17 @@ nv_get (struct nb_in *in, const char **kind, char *err, size_t max)
         if (nm_word_in ("bond,bridge,team,vlan,infiniband", name) && (type = nd_text (&d, "interface-name", "s", b))) link = type;
     }
     if (in->bad) { nd_wrong (&r, "InvalidSetting", "the connection cannot be read"); goto bad; }
+    if (part) {                                    /* the rest is still to come */
+        if (!nm_setting_get (r.c, "connection")) nm_setting_add (r.c, nm_section_named ("connection"));
+        goto good;
+    }
     if (!nm_setting_get (r.c, "connection")) { nd_wrong (&r, "MissingSetting", "connection: this setting is missing"); goto bad; }
     if (!(type = nm_text (r.c, "connection", "id"))) { type = nm_text (r.c, "connection", "type") ? "id" : "type"; nd_wrong (&r, "MissingProperty", "connection.%s: has to be set", type); goto bad; }
     if (!(type = nm_text (r.c, "connection", "type"))) { nd_wrong (&r, "MissingProperty", "connection.type: has to be set"); goto bad; }
     if (!(s = nm_section_named (type)) || strcmp (s->name, type)) { nd_wrong (&r, "InvalidProperty", "connection.type: '%.80s' is no type of a connection", type); goto bad; }
     if (!nm_setting_get (r.c, type) && strcmp (type, "802-3-ethernet") && !nm_text (r.c, "connection", "interface-name")) { nd_wrong (&r, "MissingSetting", "%s: a connection of this type needs this setting", type); goto bad; }
     if (link && !nm_text (r.c, "connection", "interface-name")) nm_put (r.c, "connection", "interface-name", link);
+good:
     r.c->had_ip[0] = nm_setting_get (r.c, "ipv4") != NULL;
     r.c->had_ip[1] = nm_setting_get (r.c, "ipv6") != NULL;
     return r.c;

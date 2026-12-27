@@ -1632,6 +1632,9 @@
       "notice": "LICENSE.txt"
     },
     "_nm": {
+      "requires": [
+        "_mbedtls"
+      ],
       "license": "MIT",
       "notice": "LICENSE.txt"
     },

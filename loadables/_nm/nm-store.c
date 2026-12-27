@@ -433,6 +433,7 @@ static void
 ns_drop (struct nd *d, struct nd_conn *c)
 {
     size_t i = 0;
+    for (size_t k = 0; k < d->devs; k++) if (d->dev[k]->conn == c && d->dev[k]->ours) { d->dev[k]->conn = NULL; nd_release (d, d->dev[k], 30, 38, ND_ORDERLY); }
     while (d->conn[i] != c) i++;
     memmove (d->conn + i, d->conn + i + 1, (--d->conns - i) * sizeof *d->conn);
     nd_whole (d);

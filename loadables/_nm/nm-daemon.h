@@ -18,9 +18,12 @@ enum { ND_ETHERNET = 1, ND_WIFI = 2, ND_BOND = 10, ND_VLAN = 11, ND_BRIDGE = 13,
 /* What Flags of a connection says: not saved, made by us, goes when it ends, somebody else's. */
 enum { ND_UNSAVED = 1, ND_MADE = 2, ND_GOES = 4, ND_OTHERS = 8 };
 /* A connection that is known, and its object below Settings. UNDER: the file that FILE, below /run, stands before; OWNED: it goes with it. */
-struct nd_conn { struct nm_conn *c; struct no_obj *obj; char *file, *under; int owned, seen; unsigned flags; uint64_t version; };
-/* MANAGED: what a user said, -1 nothing. KEPT: it was looked after and stays so. */
-struct nd_dev { int index, type, seen, managed, kept, controller; struct no_obj *obj, *ip[2], *active; struct nd_conn *conn; };
+struct nd_conn { struct nm_conn *c; struct no_obj *obj; char *file, *under; int owned, seen; unsigned flags; uint64_t version, stamp; int blocked; };
+struct nd_conf;
+/* MANAGED: what a user said, -1 nothing. KEPT: it was looked after and stays so. OURS: we have connected it, with CONF and as APPLIED says.
+   NEXT: what it is to be connected with now. MAC, MTU: as they were before. */
+struct nd_dev { int index, type, seen, managed, kept, controller; struct no_obj *obj, *ip[2], *active; struct nd_conn *conn;
+    int ours, blocked, mac_set, mtu; uint32_t metric; unsigned char mac[6]; struct nd_conf *conf; struct nm_conn *applied; uint64_t applied_version; struct no_obj *next; struct nd_conn *next_conn; unsigned next_flags; };
 struct nd_job;
 struct nd {
     struct no_tree tree;
@@ -31,6 +34,7 @@ struct nd {
     int next_dev, next_ip, next_conn, next_active, stop, asleep, sleeping, disabled, deleting, radio, etc;
     char *level, *domains;                         /* of the log */
     struct nd_job *job; int jobs;                  /* calls that wait for an answer of PolicyKit */
+    char *resolv;                                  /* what we have written there */
     const char *granted;                           /* the answer came: what may be done; "" nothing, "!" nobody could say */
 };
 
@@ -55,7 +59,39 @@ void nd_conn_load (struct nd *, int first);
 int nd_conn_load_file (struct nd *, const char *path);
 void nd_conn_free_all (struct nd *);
 
+/* nm-service.c: how a device leaves what it had: the link went, a user disconnected it, it is taken down for another reason, a user deleted the link. */
+enum { ND_LOST, ND_ASKED, ND_ORDERLY, ND_DELETED };
+void nd_state (struct nd *, struct nd_dev *, unsigned state, unsigned reason);
+void nd_active_state (struct nd *, struct no_obj *, unsigned state, unsigned reason);
+void nd_release (struct nd *, struct nd_dev *, unsigned state, unsigned reason, int how);
+void nd_show (struct nd *, struct nd_dev *, struct nn_link *);
+void nd_quiet (const char *name, int ours, int card);
+void nd_key (struct nb_out *, const char *key, const char *type);
+
+/* nm-apply.c: what a connection says about addresses, routes and rules, and how the kernel gets it. IGNORE: IPv6 is the kernel's own affair. */
+struct nd_conf { struct nn_addr *addr; size_t addrs; struct nn_way *way; size_t ways; struct nn_rule *rule; size_t rules; int gateway[2], ignore; };
+int na_known (const struct nm_conn *);             /* can we do this method of addressing? */
+struct nd_conf *na_conf (const struct nm_conn *, const struct nn_link *, uint32_t metric);
+void na_apply (struct nd *, struct nd_dev *, struct nd_conf *);          /* in place of what was there; NULL: nothing */
+void na_link (struct nd *, struct nd_dev *, const struct nn_link *);     /* up, with its address and MTU */
+void na_link_back (struct nd *, struct nd_dev *);
+
+/* nm-dns.c */
+void nd_dns (struct nd *);
+
+/* nm-active.c */
+struct nb_msg *nd_activate (struct nd *, const char *name, struct nb_msg *call, struct nb_in *);
+struct nb_msg *nd_reapply (struct nd *, struct nd_dev *, struct nb_msg *call, struct nb_in *);
+int nd_fits (const struct nm_conn *, const struct nd_dev *, const struct nn_link *, const char **why);
+void nd_complete (const struct nd *, struct nm_conn *, const struct nd_dev *);      /* with what follows from the device */
+void nd_available (struct nd *);
+void nd_steps (struct nd *);                       /* connects what is to be connected */
+void nd_primary (struct nd *);
+void nd_stamps (struct nd *, int write);
+
 /* nm-settings.c */
+struct nm_conn *nt_read (const struct nd *, struct nb_msg *call, struct nb_in *, const char *uuid, const struct nd_dev *, struct nb_msg **no);
+int nt_sees (const struct nm_conn *, uid_t uid, int *own);
 struct nb_msg *nd_on_connection (struct nd *, struct nd_conn *, const char *name, struct nb_msg *call, struct nb_in *);
 struct nb_msg *nd_on_settings (struct nd *, const char *name, struct nb_msg *call, struct nb_in *);
 void nd_hostname (struct nd *);

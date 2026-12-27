@@ -141,7 +141,7 @@ nd_list (struct nd *d)
     free (path);
 }
 
-static void
+void
 nd_state (struct nd *d, struct nd_dev *v, unsigned state, unsigned reason)
 {
     unsigned old = no_get_number (v->obj, "State");
@@ -173,30 +173,27 @@ nd_state (struct nd *d, struct nd_dev *v, unsigned state, unsigned reason)
 void
 nd_whole (struct nd *d)
 {
-    char **path = calloc (d->devs + 1, sizeof *path);
+    char **path = calloc (2 * d->devs + 1, sizeof *path);
     size_t n = 0;
-    int others = 0;
     if (!path) abort ();
     /* the newest first */
     for (int k = d->next_active; k; k--)
         for (size_t i = 0; i < d->devs; i++) {
             char name[96];
-            if (!d->dev[i]->active) continue;
             snprintf (name, sizeof name, ND_PATH "/ActiveConnection/%d", k);
-            if (strcmp (d->dev[i]->active->path, name)) continue;
-            path[n++] = d->dev[i]->active->path;
-            others |= d->dev[i]->type != ND_LOOPBACK;
+            if (d->dev[i]->active && !strcmp (d->dev[i]->active->path, name)) path[n++] = d->dev[i]->active->path;
+            if (d->dev[i]->next && !strcmp (d->dev[i]->next->path, name)) path[n++] = d->dev[i]->next->path;
         }
     no_paths (d->manager, "ActiveConnections", path, n);
-    no_number (d->manager, "Connectivity", others ? 3 : 1);
-    no_number (d->manager, "State", d->asleep ? 10 : others ? 50 : 20);
     if (!(path = realloc (path, (d->conns + 1) * sizeof *path))) abort ();
     for (size_t i = 0; i < d->conns; i++) path[i] = d->conn[i]->obj->path;
     no_paths (d->settings, "Connections", path, d->conns);
     free (path);
+    nd_available (d);
+    nd_primary (d);
 }
 
-static void
+void
 nd_active_state (struct nd *d, struct no_obj *a, unsigned state, unsigned reason)
 {
     struct nb_msg *m;
@@ -207,14 +204,21 @@ nd_active_state (struct nd *d, struct no_obj *a, unsigned state, unsigned reason
     no_send_all (&d->tree, m);
 }
 
-enum { ND_LOST, ND_ASKED, ND_ORDERLY, ND_DELETED };
-/* The device is no longer connected and goes to STATE. HOW: the link went, a user disconnected it, it is taken down for another reason, a user deleted the link. */
-static void
+/* The device is no longer connected and goes to STATE. */
+void
 nd_release (struct nd *d, struct nd_dev *v, unsigned state, unsigned reason, int how)
 {
     struct no_obj *a = v->active;
     if (!a) { nd_state (d, v, state, reason); return; }
     if (how == ND_ASKED || how == ND_ORDERLY) { nd_state (d, v, 110, reason); nd_active_state (d, a, 3, how == ND_ASKED ? 2 : 0); }
+    if (v->ours) {
+        na_apply (d, v, NULL);
+        na_link_back (d, v);
+        v->ours = 0;
+        nm_conn_free (v->applied);
+        v->applied = NULL;
+        nd_dns (d);
+    }
     v->active = NULL;
     no_text (v->obj, "ActiveConnection", "/");
     no_paths (v->obj, "AvailableConnections", NULL, 0);
@@ -270,7 +274,7 @@ nd_adopt (struct nd *d, struct nd_dev *v, struct nn_link *l, struct nd_dev *cont
 }
 
 /* The kernel gives a card no IPv6 addresses by itself while the card is ours: that is for a connection to say. */
-static void
+void
 nd_quiet (const char *name, int ours, int card)
 {
     static const char *const what[][3] = { { "addr_gen_mode", "0", "1" }, { "accept_ra", "1", "0" } };
@@ -350,7 +354,8 @@ nd_decide (struct nd *d, struct nd_dev *v, struct nn_link *l)
         return;
     }
     if (!v->managed) { int was = v->active != NULL; nd_release (d, v, 10, 75, ND_LOST); if (was) v->kept = 0; else nd_keep (d, v, l, 0); return; }
-    if (v->managed < 0 && nd_udev (l->index, "NM_UNMANAGED", flag, sizeof flag) && *flag == '1') { nd_release (d, v, 10, 77, ND_LOST); return; }
+    if (v->active && v->ours) return;                      /* somebody has asked for it, whatever udev says */
+    if (v->managed < 0 && !v->kept && nd_udev (l->index, "NM_UNMANAGED", flag, sizeof flag) && *flag == '1') { nd_release (d, v, 10, 77, ND_LOST); return; }
     if (v->managed < 0 && v->type == ND_GENERIC) { nd_release (d, v, 10, 69, ND_LOST); return; }
     if (v->active) {
         if (!up) { v->kept = 0; if (physical) nd_release (d, v, 20, 40, ND_LOST); else nd_release (d, v, 10, 70, ND_LOST); }
@@ -398,6 +403,13 @@ nd_settle (struct nd *d)
 static int
 nd_leave (struct nd *d, struct nd_dev *v, unsigned reason, int down)
 {
+    if (v->ours) {
+        struct nd_conn *c = v->conn;
+        if (reason == 39) { if (down) c->blocked = 1; else { v->blocked = 1; no_number (v->obj, "Autoconnect", 0); } }
+        nd_release (d, v, 30, reason, reason == 38 ? ND_ORDERLY : ND_ASKED);
+        if (reason == 38) for (size_t i = 0; i < d->conns; i++) if (d->conn[i] == c) return nd_conn_delete (d, c);      /* it may have gone with the device */
+        return 0;
+    }
     if (v->type == ND_LOOPBACK) { nd_release (d, v, 30, reason, ND_ASKED); return 0; }   /* it comes back at once */
     if (nn_flush (&d->net, v->index)) return -1;
     if (!down) { struct nn_link *l = nn_find (&d->net, v->index); if (l) nd_quiet (l->name, 1, 0); }
@@ -438,7 +450,7 @@ nd_drop (struct nd *d, struct nd_dev *v)
     free (v);
 }
 
-static void
+void
 nd_key (struct nb_out *o, const char *key, const char *type)
 {
     nb_align (o, 8);
@@ -490,10 +502,12 @@ nd_show_ip (struct nd *d, struct nd_dev *v, int six)
     no_put (v->ip[six], "AddressData", &data);
     no_put (v->ip[six], "Addresses", &old);
     a = nb_array (&data, 'a'); b = nb_array (&old, six ? '(' : 'a');
-    for (size_t i = 0; i < d->net.routes; i++) {
-        struct nn_route *x = &d->net.route[i];
+    /* Of what we have set up: the routes that were asked for, those to the networks of the addresses, those in other tables. */
+    for (size_t j = 0, parts = v->ours && !six ? 3 : 1; j < parts * d->net.routes; j++) {
+        struct nn_route *x = &d->net.route[j % d->net.routes];
         uint32_t n;
         int table = x->table != 254 && x->table;
+        if (parts > 1 && j / d->net.routes != (table ? 2u : x->protocol == 2 ? 1u : 0u)) continue;
         if (x->index != v->index || x->family != family || x->type != 1 || x->table == 255) continue;
         inet_ntop (family, x->to, text, sizeof text);
         k = nb_array (&data, '{');
@@ -580,7 +594,7 @@ nd_show_kind (struct nd *d, struct nd_dev *v, struct nn_link *l)
     }
 }
 
-static void
+void
 nd_show (struct nd *d, struct nd_dev *v, struct nn_link *l)
 {
     char text[97], word[16];
@@ -768,7 +782,7 @@ nd_words_ok (const char *list, const char *all, int level)
 }
 
 static struct nb_msg *
-nd_on_device (struct nd *d, struct nd_dev *v, const char *name, struct nb_msg *call)
+nd_on_device (struct nd *d, struct nd_dev *v, const char *name, struct nb_msg *call, struct nb_in *in)
 {
     struct nn_link *l = nn_find (&d->net, v->index);
     if (!strcmp (name, "Disconnect")) {
@@ -790,13 +804,14 @@ nd_on_device (struct nd *d, struct nd_dev *v, const char *name, struct nb_msg *c
         if (!v->active) return ND_REFUSE ("Device.NotActive", "the device is not connected");
         a = nb_answer (call);
         nb_set (&a->sig, "a{sa{sv}}t");
-        nv_put (v->conn->c, NULL, &a->body);
-        nb_u64 (&a->body, 1);
+        nv_put (v->ours ? v->applied : v->conn->c, NULL, &a->body);
+        nb_u64 (&a->body, v->ours ? v->applied_version : 1);
         return a;
     }
     if (!strcmp (name, "GetAccessPoints") || !strcmp (name, "GetAllAccessPoints")) return nd_copy_answer (call, v->obj, "AccessPoints");
     if (!strcmp (name, "RequestScan")) ND_ALLOW ("wifi.scan");
     else ND_ALLOW ("network-control");
+    if (!strcmp (name, "Reapply")) return nd_reapply (d, v, call, in);
     return ND_REFUSE ("Failed", "this is not written yet");
 }
 
@@ -850,7 +865,7 @@ nd_on_manager (struct nd *d, const char *name, struct nb_msg *call, struct nb_in
         }
         off = d->sleeping || d->disabled;
         if (off == d->asleep) return nb_answer (call);
-        if (off) for (size_t i = 0; i < d->devs; i++) if (d->dev[i]->active && d->dev[i]->type != ND_LOOPBACK) {
+        if (off) for (size_t i = 0; i < d->devs; i++) if (d->dev[i]->active && !d->dev[i]->ours && d->dev[i]->type != ND_LOOPBACK) {
             struct nn_link *l = nn_find (&d->net, d->dev[i]->index);
             nn_flush (&d->net, d->dev[i]->index);
             if (l) nd_quiet (l->name, 1, 0);
@@ -868,13 +883,7 @@ nd_on_manager (struct nd *d, const char *name, struct nb_msg *call, struct nb_in
         }
         return ND_REFUSE ("ConnectionNotActive", "this connection is not active");
     }
-    if (!strcmp (name, "ActivateConnection")) {
-        const char *path = nb_get_text (in), *device = nb_get_text (in);
-        int known = 0;
-        if (!strcmp (path, "/") && !strcmp (device, "/")) return ND_REFUSE ("UnknownDevice", "neither a connection nor a device is given");
-        for (size_t i = 0; i < d->conns; i++) known |= !strcmp (d->conn[i]->obj->path, path);
-        if (strcmp (path, "/") && !known) return ND_REFUSE ("UnknownConnection", "there is no such connection");
-    }
+    if (!strcmp (name, "ActivateConnection") || !strncmp (name, "AddAndActivate", 14)) return nd_activate (d, name, call, in);
     ND_ALLOW (!strncmp (name, "Checkpoint", 10) ? "checkpoint-rollback" : "network-control");
     return ND_REFUSE ("Failed", "this is not written yet");
 }
@@ -887,7 +896,7 @@ nd_handler (void *data, struct no_obj *o, const struct no_api *api, const struct
     if (o == d->manager) return nd_on_manager (d, m->name, call, in);
     if (o == d->settings) return nd_on_settings (d, m->name, call, in);
     if (!strcmp (api->name, ND_NAME ".Settings.Connection")) return nd_on_connection (d, o->of, m->name, call, in);
-    if (!strncmp (api->name, ND_NAME ".Device", sizeof ND_NAME ".Device" - 1)) return nd_on_device (d, o->of, m->name, call);
+    if (!strncmp (api->name, ND_NAME ".Device", sizeof ND_NAME ".Device" - 1)) return nd_on_device (d, o->of, m->name, call, in);
     return ND_REFUSE ("Failed", "this is not written yet");
 }
 
@@ -967,6 +976,7 @@ nm_service (const char *bus)
     if (nd_own (c)) { fprintf (stderr, "NetworkManager: another one is running\n"); nb_close (c); nn_close (&d.net); return 1; }
     nd_start (&d);
     nd_conn_load (&d, 1);
+    nd_stamps (&d, 0);
     nd_sync (&d);
     no_flush (&d.tree);
     d.tree.conn = &c;
@@ -978,7 +988,9 @@ nm_service (const char *bus)
     while (!d.stop && !c->dead) {
         struct pollfd p[] = { { c->fd, POLLIN | (c->out.n ? POLLOUT : 0), 0 }, { d.net.fd, POLLIN, 0 }, { sig, POLLIN, 0 }, { d.radio, POLLIN, 0 }, { d.etc, POLLIN, 0 } };
         struct nb_msg *m;
-        while ((m = nb_next (c))) if (nd_reply (&d, m)) nb_free (m); else no_handle (&d.tree, c, m);
+        /* Whoever asked for a connection has the answer before anything happens. */
+        while ((m = nb_next (c))) { if (nd_reply (&d, m)) nb_free (m); else no_handle (&d.tree, c, m); nd_steps (&d); }
+        nd_steps (&d);
         no_flush (&d.tree);
         if (c->dead) break;
         if (c->out.n) p[0].events |= POLLOUT;
@@ -1018,7 +1030,7 @@ nm_service (const char *bus)
     while (d.devs) nd_drop (&d, d.dev[d.devs - 1]);
     nd_conn_free_all (&d);
     while (d.tree.n) no_remove (&d.tree, d.tree.obj[d.tree.n - 1]);
-    free (d.tree.obj); free (d.dev); free (d.level); free (d.domains);
+    free (d.tree.obj); free (d.dev); free (d.level); free (d.domains); free (d.resolv);
     if (d.radio >= 0) close (d.radio);
     if (d.etc >= 0) close (d.etc);
     nd_jobs_free (&d);

@@ -38,6 +38,21 @@ int nn_set_mac (int index, const unsigned char mac[6]);
 int nn_delete (int index);
 int nn_flush (const struct nn *, int index);       /* takes away the addresses */
 
+int nn_set_mtu (int index, uint32_t mtu);
+/* A route with all that can be said about it. SCOPE: -1 what is usual. HAS and LOCK: bits of RTAX_*. */
+struct nn_way { struct nn_route r; int scope, tos, onlink, from6; uint32_t metric[20], has, lock; unsigned char source[16]; };
+struct nn_rule {
+    int family, type, not, tos, protocol, to_len, from_len, suppress, users;
+    unsigned char to[16], from[16];
+    uint32_t priority, table, mark, mask, user[2];
+    uint16_t sport[2], dport[2];
+    char in[16], out[16];
+};
+/* Adds or takes away. An address comes without a route to its network. */
+int nn_put_addr (const struct nn_addr *, int add);
+int nn_put_way (const struct nn_way *, int add);
+int nn_put_rule (const struct nn_rule *, int add);
+
 /* Generic netlink: sends CMD with the attribute ATTR (a number) to FAMILY and calls ON with
    the attributes of every message that comes back. */
 int nn_ask (const char *family, int cmd, int version, int attr, uint32_t value, int extra, void (*on) (void *, const unsigned char *, int), void *data);

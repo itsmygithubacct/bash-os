@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 #define _GNU_SOURCE
 #include "nm-net.h"
+#include <arpa/inet.h>
 #include <errno.h>
+#include <linux/fib_rules.h>
 #include <linux/genetlink.h>
 #include <linux/if_link.h>
 #include <linux/rtnetlink.h>
@@ -322,7 +324,7 @@ nn_request (int protocol, struct nlmsghdr *h, void (*on) (void *, const unsigned
     if (fd < 0) return -1;
     setsockopt (fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
     h->nlmsg_seq = 1;
-    h->nlmsg_flags |= NLM_F_REQUEST | (h->nlmsg_flags & NLM_F_DUMP ? 0 : NLM_F_ACK);
+    h->nlmsg_flags |= NLM_F_REQUEST | ((h->nlmsg_flags & NLM_F_DUMP) == NLM_F_DUMP ? 0 : NLM_F_ACK);      /* NLM_F_REPLACE is one of its bits */
     if (send (fd, h, h->nlmsg_len, 0) < 0) goto out;
     for (;;) {
         if ((n = recv (fd, d, sizeof d, 0)) < 0) { if (errno == EINTR) continue; goto out; }
@@ -376,6 +378,125 @@ nn_flush (const struct nn *t, int index)
         if (nn_request (NETLINK_ROUTE, &q.h, NULL, NULL) && errno != EADDRNOTAVAIL) rc = -1;
     }
     return rc;
+}
+
+/* A request that is being written. */
+struct nn_out { _Alignas (struct nlmsghdr) unsigned char d[1024]; };
+#define NN_HEAD(q) ((struct nlmsghdr *) (void *) (q)->d)
+
+static void *
+nn_begin (struct nn_out *q, int type, int flags, size_t size)
+{
+    memset (q, 0, sizeof *q);
+    *NN_HEAD (q) = (struct nlmsghdr) { NLMSG_LENGTH (size), type, flags, 0, 0 };
+    return NLMSG_DATA (NN_HEAD (q));
+}
+
+static void
+nn_attr (struct nn_out *q, int type, const void *d, size_t n)
+{
+    size_t at = NLMSG_ALIGN (NN_HEAD (q)->nlmsg_len);
+    struct rtattr a = { RTA_LENGTH (n), type };
+    if (at + RTA_SPACE (n) > sizeof q->d) abort ();           /* what is written here is much smaller */
+    memcpy (q->d + at, &a, sizeof a);
+    memcpy (q->d + at + RTA_LENGTH (0), d, n);
+    NN_HEAD (q)->nlmsg_len = at + RTA_LENGTH (n);
+}
+
+static void nn_attr32 (struct nn_out *q, int type, uint32_t v) { nn_attr (q, type, &v, 4); }
+static int nn_zero (const unsigned char *a) { static const unsigned char none[16]; return !memcmp (a, none, 16); }
+
+int
+nn_set_mtu (int index, uint32_t mtu)
+{
+    struct nn_out q;
+    struct ifinfomsg *m = nn_begin (&q, RTM_NEWLINK, 0, sizeof *m);
+    m->ifi_index = index;
+    nn_attr32 (&q, IFLA_MTU, mtu);
+    return nn_request (NETLINK_ROUTE, NN_HEAD (&q), NULL, NULL);
+}
+
+int
+nn_put_addr (const struct nn_addr *a, int add)
+{
+    struct nn_out q;
+    struct ifaddrmsg *m = nn_begin (&q, add ? RTM_NEWADDR : RTM_DELADDR, add ? NLM_F_CREATE | NLM_F_REPLACE : 0, sizeof *m);
+    int size = a->family == AF_INET ? 4 : 16;
+    m->ifa_family = a->family; m->ifa_prefixlen = a->prefix; m->ifa_index = a->index; m->ifa_scope = a->scope;
+    nn_attr (&q, IFA_LOCAL, a->own, size);
+    nn_attr (&q, IFA_ADDRESS, a->a, size);
+    if (!add) return nn_request (NETLINK_ROUTE, NN_HEAD (&q), NULL, NULL);
+    if (size == 4 && a->prefix < 31 && !memcmp (a->own, a->a, 4)) {
+        uint32_t all;
+        memcpy (&all, a->own, 4);
+        all |= htonl (a->prefix ? UINT32_MAX >> a->prefix : UINT32_MAX);
+        nn_attr32 (&q, IFA_BROADCAST, all);
+    }
+    nn_attr32 (&q, IFA_FLAGS, a->flags | IFA_F_NOPREFIXROUTE);
+    if (a->valid != UINT32_MAX || a->preferred != UINT32_MAX) {
+        struct ifa_cacheinfo c = { .ifa_valid = a->valid, .ifa_prefered = a->preferred };
+        nn_attr (&q, IFA_CACHEINFO, &c, sizeof c);
+    }
+    return nn_request (NETLINK_ROUTE, NN_HEAD (&q), NULL, NULL);
+}
+
+int
+nn_put_way (const struct nn_way *w, int add)
+{
+    struct nn_out q;
+    const struct nn_route *r = &w->r;
+    struct rtmsg *m = nn_begin (&q, add ? RTM_NEWROUTE : RTM_DELROUTE, add ? NLM_F_CREATE | NLM_F_REPLACE : 0, sizeof *m);
+    int size = r->family == AF_INET ? 4 : 16, thrown = r->type >= RTN_BLACKHOLE && r->type <= RTN_THROW, via = !nn_zero (r->via);
+    m->rtm_family = r->family; m->rtm_dst_len = r->prefix; m->rtm_type = r->type; m->rtm_protocol = r->protocol;
+    m->rtm_tos = w->tos; m->rtm_src_len = w->from6;
+    m->rtm_scope = r->family == AF_INET6 ? 0 : w->scope >= 0 ? w->scope : r->type == RTN_LOCAL ? 254 : via ? 0 : 253;          /* the host, everywhere, the link */
+    m->rtm_flags = w->onlink ? RTNH_F_ONLINK : 0;
+    m->rtm_table = r->table < 256 ? r->table : 0;
+    nn_attr32 (&q, RTA_TABLE, r->table);
+    nn_attr (&q, RTA_DST, r->to, size);
+    nn_attr32 (&q, RTA_PRIORITY, r->metric);
+    if (w->from6) nn_attr (&q, RTA_SRC, w->source, size);
+    if (!thrown) nn_attr32 (&q, RTA_OIF, r->index);
+    if (via && !thrown) nn_attr (&q, RTA_GATEWAY, r->via, size);
+    if (!nn_zero (r->from)) nn_attr (&q, RTA_PREFSRC, r->from, size);
+    if (w->has | w->lock) {
+        unsigned char d[256];
+        size_t n = 0;
+        for (int i = 0; i < 20; i++) if (w->has >> i & 1 || (i == RTAX_LOCK && w->lock)) {
+            struct rtattr a = { RTA_LENGTH (4), i };
+            memcpy (d + n, &a, sizeof a);
+            memcpy (d + n + RTA_LENGTH (0), i == RTAX_LOCK ? &w->lock : &w->metric[i], 4);
+            n += RTA_SPACE (4);
+        }
+        nn_attr (&q, RTA_METRICS, d, n);
+    }
+    return nn_request (NETLINK_ROUTE, NN_HEAD (&q), NULL, NULL);
+}
+
+int
+nn_put_rule (const struct nn_rule *r, int add)
+{
+    struct nn_out q;
+    struct fib_rule_hdr *m = nn_begin (&q, add ? RTM_NEWRULE : RTM_DELRULE, add ? NLM_F_CREATE | NLM_F_EXCL : 0, sizeof *m);
+    int size = r->family == AF_INET ? 4 : 16;
+    unsigned char mine = RTPROT_STATIC, protocol = r->protocol;
+    m->family = r->family; m->dst_len = r->to_len; m->src_len = r->from_len; m->tos = r->tos; m->action = r->type;
+    m->flags = r->not ? FIB_RULE_INVERT : 0;
+    m->table = r->table < 256 ? r->table : 0;
+    nn_attr32 (&q, FRA_PRIORITY, r->priority);
+    nn_attr (&q, FRA_PROTOCOL, &mine, 1);
+    if (r->table) nn_attr32 (&q, FRA_TABLE, r->table);
+    if (r->to_len) nn_attr (&q, FRA_DST, r->to, size);
+    if (r->from_len) nn_attr (&q, FRA_SRC, r->from, size);
+    if (r->mark || r->mask) { nn_attr32 (&q, FRA_FWMARK, r->mark); nn_attr32 (&q, FRA_FWMASK, r->mask); }
+    if (r->protocol) nn_attr (&q, FRA_IP_PROTO, &protocol, 1);
+    if (r->sport[0]) nn_attr (&q, FRA_SPORT_RANGE, r->sport, 4);
+    if (r->dport[0]) nn_attr (&q, FRA_DPORT_RANGE, r->dport, 4);
+    if (*r->in) nn_attr (&q, FRA_IIFNAME, r->in, strlen (r->in) + 1);
+    if (*r->out) nn_attr (&q, FRA_OIFNAME, r->out, strlen (r->out) + 1);
+    if (r->users) nn_attr (&q, FRA_UID_RANGE, r->user, 8);
+    if (r->suppress >= 0) nn_attr32 (&q, FRA_SUPPRESS_PREFIXLEN, r->suppress);
+    return nn_request (NETLINK_ROUTE, NN_HEAD (&q), NULL, NULL);
 }
 
 struct nn_family { int id; };

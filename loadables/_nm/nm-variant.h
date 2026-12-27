@@ -14,5 +14,5 @@ void nv_entry (struct nb_out *o, const char *key, const char *type);     /* begi
 const char *nv_type (const char *setting, const struct nm_prop *);          /* of its value on D-Bus */
 const char *nv_name_from (const char *name);
 /* nm-dict.c: the way back. NULL: *KIND is the last part of the name of the error, ERR what is wrong. It is not checked as a whole. */
-struct nm_conn *nv_get (struct nb_in *, const char **kind, char *err, size_t max);
+struct nm_conn *nv_get (struct nb_in *, int part, const char **kind, char *err, size_t max);
 #endif

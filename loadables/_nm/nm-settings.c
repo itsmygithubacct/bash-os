@@ -13,7 +13,7 @@
 #include <unistd.h>
 
 /* Whether the user UID may see C. *OWN: it is for that user alone. */
-static int
+int
 nt_sees (const struct nm_conn *c, uid_t uid, int *own)
 {
     const struct nm_value *v = nm_value_get (c, "connection", "permissions");
@@ -55,14 +55,15 @@ nt_keeps (const struct nm_conn *c, char *err, size_t max)
     return ok;
 }
 
-/* The connection that IN carries, looked at as a whole; NULL and *NO. UUID: the one it has to have. */
-static struct nm_conn *
-nt_read (struct nb_msg *call, struct nb_in *in, const char *uuid, struct nb_msg **no)
+/* The connection that IN carries, looked at as a whole; NULL and *NO. UUID: the one it has to have. V: the device it is for, which says what is not there. */
+struct nm_conn *
+nt_read (const struct nd *d, struct nb_msg *call, struct nb_in *in, const char *uuid, const struct nd_dev *v, struct nb_msg **no)
 {
     char err[512] = "", name[64];
     const char *kind = "InvalidProperty";
-    struct nm_conn *c = nv_get (in, &kind, err, sizeof err);
+    struct nm_conn *c = nv_get (in, v != NULL, &kind, err, sizeof err);
     if (c && uuid) nm_put (c, "connection", "uuid", uuid);
+    if (c && v) nd_complete (d, c, v);
     if (c && nm_conn_check (c, err, sizeof err)) {
         kind = strstr (err, "has to be set") || strstr (err, "'manual' needs") ? "MissingProperty" : "InvalidProperty";
         nm_conn_free (c);
@@ -120,7 +121,7 @@ nt_add (struct nd *d, const char *name, struct nb_msg *call, struct nb_in *in)
         if (!(flags & 3)) return ND_REFUSE ("Settings.InvalidArguments", "one of the flags 1 (on disk) and 2 (in memory) is needed");
         if ((a = nt_arguments (call, in, 0, plugin, NULL))) return a;
     }
-    if (!(c = nt_read (call, &at, NULL, &a))) return a;
+    if (!(c = nt_read (d, call, &at, NULL, NULL, &a))) return a;
     if (!nt_may (d, call, c, NULL, &a)) { nm_conn_free (c); return a; }
     if (nd_conn_find (d, nm_text (c, "connection", "uuid"))) { nm_conn_free (c); return ND_REFUSE ("Settings.UuidExists", "there is a connection with this UUID already"); }
     if (*plugin && strcmp (plugin, "keyfile")) { nm_conn_free (c); return ND_REFUSE ("Settings.Failed", "there is no such way to keep a connection"); }
@@ -146,7 +147,7 @@ nt_update (struct nd *d, struct nd_conn *c, struct nb_msg *call, struct nb_in *i
     struct nb_msg *a = NULL;
     int how = flags & 1 ? NS_DISK : flags & 2 ? NS_MEMORY : flags & 4 ? NS_DETACHED : flags & 8 ? NS_ONLY : NS_KEEP;
 
-    if (peek.at < end && !(new = nt_read (call, in, nm_text (old, "connection", "uuid"), &a))) return a;
+    if (peek.at < end && !(new = nt_read (d, call, in, nm_text (old, "connection", "uuid"), NULL, &a))) return a;
     if (!nt_may (d, call, old, new, &a)) { if (new) nm_conn_free (new); return a; }
     if (new) { nd_conn_secrets (new, old); c->c = new; }
     if (ns_store (d, c, how)) {
@@ -178,6 +179,7 @@ nd_on_connection (struct nd *d, struct nd_conn *c, const char *name, struct nb_m
         if (!nt_sees (c->c, nd_caller (d, call), &own)) return ND_REFUSE ("Settings.PermissionDenied", "the connection is for other users");
         a = nb_answer (call);
         nb_set (&a->sig, "a{sa{sv}}");
+        if (c->stamp) { char text[24]; snprintf (text, sizeof text, "%llu", (unsigned long long) c->stamp); nm_put (c->c, "connection", "timestamp", text); }
         nv_put (c->c, NULL, &a->body);
         return a;
     }
