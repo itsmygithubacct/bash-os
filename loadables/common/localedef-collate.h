@@ -16,7 +16,7 @@ struct CollName {
     size_t length;
     Buffer bytes;
     unsigned rule;
-    int ordered;
+    int ordered,local;
     CollWeights w;
 };
 
@@ -172,7 +172,7 @@ static CollSection *get_section(char *name)
     return (CollSection *)(co.sections.p+co.sections.n-sizeof(sec));
 }
 
-static int collate_line(char *key,char *arg)
+static int collate_line(char *key,char *arg,int local)
 {
     if (!strcmp(key,"define")) { co.backward=1; return 1; }
     if (!strcmp(key,"ifdef")) { co.skip=!co.backward; return 1; }
@@ -197,6 +197,7 @@ static int collate_line(char *key,char *arg)
             if (c>=UNICODE_COUNT) return 0;
             append(&chars,&c,4);
         }
+        p->local=local;
         p->length=chars.n/4;
         p->chars=(u32 *)chars.p;
         return p->length>0;
@@ -234,7 +235,10 @@ static int collate_line(char *key,char *arg)
         CollName *anchor=coll_token(&arg);
         if (!anchor) return 0;
         co.section_order=!strcmp(key,"reorder-sections-after");
-        if (co.section_order) anchor=get_section(anchor->name)->last;
+        if (co.section_order) {
+            co.section=NULL;
+            anchor=get_section(anchor->name)->last;
+        }
         co.cursor=anchor && anchor->ordered ? anchor:co.tail;
         if (co.cursor && co.cursor->length) co.current=co.cursor->rule;
         co.reorder=1;
@@ -284,8 +288,11 @@ static void assign_weights(void)
         int available=1;
         for (size_t j=0;j<p->length;j++) {
             Mapping m=repertoire[p->chars[j]];
-            if (!m.n) { available=0; break; }
-            append(&p->bytes,m.mb,m.n);
+            if (m.n) append(&p->bytes,m.mb,m.n);
+            else if (!p->local || !encoded_char(&p->bytes,p->chars[j])) {
+                available=0;
+                break;
+            }
         }
         if (!available) { p->bytes.n=0; continue; }
         p->sequence=seq++;
@@ -414,7 +421,7 @@ static void coll_symbols(Buffer *f,unsigned elements)
 {
     Sparse seq;
     sparse_init(&seq,6,256,255);
-    u32 size=elements>1 ? next_prime(3*elements/2):1;
+    u32 size=elements>1 ? next_prime((elements/2)*3):1;
     word32(f+13,size); append(f+14,NULL,size*8); append(f+16,NULL,256);
     unsigned rank=0;
     for (CollName *p=co.head;p;p=p->next) if (p->bytes.n) {

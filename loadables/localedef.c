@@ -563,7 +563,7 @@ static void word32(Buffer *b, u32 v)
 static void octet(Buffer *b, byte v) { append(b,&v,1); }
 #include "localedef-data.h"
 
-static void encoded_char(Buffer *b,u32 c);
+static int encoded_char(Buffer *b,u32 c);
 static int converting;
 static void string_field(Buffer *b, const char *s)
 {
@@ -612,13 +612,13 @@ static u32 decode(const char **s)
 #include "localedef-ctype.h"
 #include "localedef-collate.h"
 
-static void encoded_char(Buffer *b,u32 c)
+static int encoded_char(Buffer *b,u32 c)
 {
     if (c<UNICODE_COUNT && repertoire[c].n) {
         append(b,repertoire[c].mb,repertoire[c].n);
-        return;
+        return 1;
     }
-    if (c<UNICODE_COUNT && ct.trans && ct.trans[c]) {
+    if (c<UNICODE_COUNT && ct.trans && ct.trans[c] && !ct.trans[c]->suffix.n) {
         Buffer a=ct.trans[c]->alternatives;
         for (size_t i=0;i+4<=a.n;) {
             size_t before=b->n;
@@ -629,12 +629,13 @@ static void encoded_char(Buffer *b,u32 c)
                 else append(b,repertoire[v].mb,repertoire[v].n);
                 i+=4;
             }
-            if (valid && i+4<a.n) return;
+            if (valid && i+4<a.n) return 1;
             b->n=before;
             i+=4;
         }
     }
     octet(b,'?');
+    return 0;
 }
 
 static void wide(Buffer *b, const char *s)
@@ -696,6 +697,9 @@ static void emit_eras(Buffer *b,int packed)
 
 static void time_field(Buffer *b, int i)
 {
+    if (i==43 && !sections[2].values[43] && sections[2].values[42]) {
+        string_field(b,value(2,42,"")); return;
+    }
     const char *date = value(2,108,"%a %b %e %H:%M:%S %Z %Y");
     if (i<44) string_field(b,value(2,i,calendar[i]));
     else if (i==44 || i==51) emit_eras(b,i==51);
@@ -708,7 +712,7 @@ static void time_field(Buffer *b, int i)
     else if (i==50) word32(b,era_names.n/sizeof(char *));
     else if (i>=52 && i<=95) {
         int k = i-52;
-        wide(b,value(2,k,k==43 ? calendar[k] : ""));
+        wide(b,value(2,k,k==43 ? value(2,42,calendar[k]) : ""));
     } else if (i>=96 && i<=100) wide(b,value(2,i-51,""));
     else if (i==101) { octet(b,7); pad(b,4); }
     else if (i==102) word32(b,atoi(value(2,102,"19971130")));
@@ -910,22 +914,40 @@ static char *parse_value(char **cursor, char escape)
     return out;
 }
 
+static Buffer ctype_files;
+static const char *money_source;
+
+static int seen_ctype(const char *path)
+{
+    for (size_t i=0;i<ctype_files.n;i+=sizeof(path))
+        if (!strcmp(path,*(const char **)(ctype_files.p+i))) return 1;
+    return 0;
+}
+
 static void parse_source(char *text, const char *file, int only, int depth)
 {
     static size_t parsed;
     parsed+=strlen(text)+1;
     if (parsed>32*1024*1024) fail("locale data too large");
     if (depth>12) fail("circular locale definition");
+
     int section=-1, line=0;
     char comment='#', escape='\\', *p;
     while ((p=strsep(&text,"\n"))) {
         if (!*p && !text) break;
         line++;
+        if (*skip_space(p)==comment) continue;
         size_t length=strlen(p);
         while (text && length && p[length-1]==escape) {
             char *next=strsep(&text,"\n");
             if (*next==comment && text && section==0) { line++; continue; }
             size_t n=strlen(next);
+            /* A continuation can follow an inline comment on a list. */
+            if (section==2 && n && next[n-1]==escape) {
+                char *after=strrchr(next,'"');
+                char *note=after ? strchr(after+1,comment) : NULL;
+                if (note) { *note=escape; note[1]=0; n=note-next+1; }
+            }
             memmove(p+length-1,next,n+1);
             line++;
             length+=n-1;
@@ -967,6 +989,7 @@ static void parse_source(char *text, const char *file, int only, int depth)
         if (!strcmp(key,"copy") || (section==0 && !strcmp(key,"include"))) {
             const char *name=parse_value(&p,escape);
             const char *path=find_source(name,"locales/");
+            if (path && section==0 && !strcmp(key,"copy") && seen_ctype(path)) continue;
             int fd=path ? open(path,O_RDONLY) : -1;
             Buffer src={0};
             if (fd<0 || read_data(fd,&src,16*1024*1024)) missing_source(name,ENOENT);
@@ -979,12 +1002,13 @@ static void parse_source(char *text, const char *file, int only, int depth)
         }
         if (section==0 || section==3) {
             ct.source=file;
-            if (!(section==0 ? ctype_line(key,p,line) : collate_line(key,p))) {
+            if (!(section==0 ? ctype_line(key,p,line) : collate_line(key,p,depth==0))) {
                 fprintf(stderr,"%s:%d: %s: syntax error\n",file,line,cats[section]);
                 warning=1;
             }
             continue;
         }
+        if (section==4 && only==4) money_source=file;
         int k=-1;
         for (int i=0;i<48;i++) if (keys[section][i] && !strcmp(keys[section][i],key)) k=i;
         if (section==2) {
@@ -1056,6 +1080,7 @@ static void parse_source(char *text, const char *file, int only, int depth)
             p++;
         }
     }
+    if (only==0) append(&ctype_files,&file,sizeof(file));
     if (section>=0) {
         fprintf(stderr,"%s:%d: %s: premature end of file\n",file,line,cats[section]);
         warning=1;
@@ -1139,6 +1164,26 @@ static void read_source(void)
     if (fd) close(fd);
     append(&src,NULL,1);
     parse_source((char *)src.p,path,-1,0);
+
+    /* Converting an unrepresentable monetary string also loads the
+       transliterations of the locale from which the field was copied.
+       Its base LC_CTYPE may already have been read through another copy. */
+    if (!utf8 && money_source && !seen_ctype(money_source)) {
+        for (int k=1;k<=3;k++) {
+            const char *s=value(4,k,"");
+            while (*s) {
+                u32 c=decode(&s);
+                if (c<UNICODE_COUNT && repertoire[c].n) continue;
+                Buffer copied={0};
+                fd=open(money_source,O_RDONLY);
+                if (fd<0 || read_data(fd,&copied,16*1024*1024)) missing_source(money_source,errno);
+                close(fd);
+                append(&copied,NULL,1);
+                parse_source((char *)copied.p,money_source,0,1);
+                return;
+            }
+        }
+    }
 }
 
 

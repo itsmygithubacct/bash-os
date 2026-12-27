@@ -138,6 +138,15 @@
       "expected_status": 0,
       "stdout": "<stdin>:4: LC_NUMERIC: syntax error\n[warning] No definition for LC_CTYPE category found\n[warning] No definition for LC_TIME category found\n[warning] No definition for LC_COLLATE category found\n[warning] No definition for LC_MONETARY category found\n[warning] No definition for LC_MESSAGES category found\n[warning] No definition for LC_PAPER category found\n[warning] No definition for LC_NAME category found\n[warning] No definition for LC_ADDRESS category found\n[warning] No definition for LC_TELEPHONE category found\n[warning] No definition for LC_MEASUREMENT category found\n[warning] No definition for LC_IDENTIFICATION category found\n1\na9f8cd5a160c7624feae4e895bf3cf32  test/LC_NUMERIC\n",
       "stderr": "empty"
+    },
+    {
+      "id": "copy_reorder",
+      "kind": "contract",
+      "purpose": "Tailor a copied script with multiple rule sets and a symbolic weight.",
+      "script": "cat >base <<'E'\nLC_COLLATE\nscript <first>\nscript <second>\nscript <third>\ncollating-symbol <ka>\norder_start <first>;forward;forward\n<ka>\n<U0041> <ka>;<U0041>\n<U0042>\norder_start <second>;forward;backward\n<U0061>\n<U0062>\norder_start <third>;forward;forward\n<U0030>\n<U0031>\norder_end\nEND LC_COLLATE\nE\ncat >def <<'E'\nLC_COLLATE\ncopy \"base\"\nreorder-after <U0041>\n<U0031> <U0031>;<U0031>\nreorder-end\nEND LC_COLLATE\nE\nrc=0\nlocaledef --prefix=. -c --quiet -i def -f UTF-8 ./test || rc=$?\necho \"$rc\"\nmd5sum test/LC_COLLATE",
+      "expected_status": 0,
+      "stdout": "1\n2a15d2f57fe54e6362fcc41254f88dc0  test/LC_COLLATE\n",
+      "stderr": "empty"
     }
   ]
 }

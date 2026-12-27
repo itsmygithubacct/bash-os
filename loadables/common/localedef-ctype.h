@@ -2,7 +2,11 @@
 /* The narrow class masks, UCS-4 mappings and sparse wide tables are views
    of a single set of class and map declarations. */
 typedef struct { const char *name; u32 *values; } CaseMap;
-typedef struct { const char *source; Buffer alternatives; } Replacement;
+typedef struct Replacement {
+    const char *source;
+    Buffer suffix,alternatives;
+    struct Replacement *next;
+} Replacement;
 static struct {
     const char *classes[32];
     unsigned nclass,nmap;
@@ -37,7 +41,10 @@ static unsigned map_number(const char *name)
 static int class_number(const char *name)
 {
     for (unsigned i=0;i<ct.nclass;i++) if (!strcmp(name,ct.classes[i])) return i;
-    if (ct.nclass==32) fail("too many classes for 32-bit class mask");
+    if (ct.nclass==32) {
+        fprintf(stderr,"[error] implementation limit: no more than 32 character classes allowed\n");
+        finish(2);
+    }
     ct.classes[ct.nclass]=name;
     return ct.nclass++;
 }
@@ -57,15 +64,35 @@ static void start_ctype(void)
 
 static void replacement(const char *key,const char *p)
 {
+    int sequence=*key=='"';
+    if (sequence) key++;
     u32 c=source_char(&key);
     if (c>=UNICODE_COUNT) return;
-    Replacement *r=ct.trans[c];
-    if (r && r->source==ct.source) return;
-    if (!r) r=ct.trans[c]=ld_alloc(1,sizeof(*r));
+    Buffer suffix={0};
+    if (sequence) while (*key && *key!='"') word32(&suffix,source_char(&key));
+    Replacement **slot=ct.trans+c;
+    while (*slot) {
+        Buffer a=(*slot)->suffix;
+        size_t j=0;
+        while (j<a.n && j<suffix.n && get32(a.p+j)==get32(suffix.p+j)) j+=4;
+        if (j==a.n && j==suffix.n) break;
+        if (j==suffix.n || (j<a.n && get32(a.p+j)>get32(suffix.p+j))) break;
+        slot=&(*slot)->next;
+    }
+    Replacement *r=*slot;
+    if (!r || r->suffix.n!=suffix.n || (suffix.n && memcmp(r->suffix.p,suffix.p,suffix.n))) {
+        r=ld_alloc(1,sizeof(*r));
+        r->next=*slot;
+        *slot=r;
+        r->suffix=suffix;
+    } else {
+        free(suffix.p);
+        if (r->source==ct.source) return;
+    }
     r->source=ct.source;
     Buffer *b=&r->alternatives;
     b->n=0;
-    while (*key) word32(b,source_char(&key));
+    if (!sequence) while (*key) word32(b,source_char(&key));
     while (*p) {
         p+=strspn(p," \t;");
         if (!*p || *p=='%') break;
@@ -162,18 +189,22 @@ static int ctype_line(char *key,char *arg,int line)
 static void translit_fields(Buffer *b)
 {
     Buffer offsets={0},targets={0};
-    u32 count=0;
-    for (u32 c=0;c<UNICODE_COUNT;c++) if (ct.trans[c]) count++;
-    mark(b,61); word32(b,count);
+    Buffer keys={0};
+    mark(b,61);
+    size_t count_offset=b->n;
+    word32(b,0);
     mark(b,62);
-    for (u32 j=0;j<count;j++) word32(b,2*j);
-    mark(b,63);
-    for (u32 c=0;c<UNICODE_COUNT;c++) if (ct.trans[c]) {
-        Buffer a=ct.trans[c]->alternatives;
-        word32(b,c); word32(b,0);
+    for (u32 c=0;c<UNICODE_COUNT;c++) for (Replacement *r=ct.trans[c];r;r=r->next) {
+        word32(b,keys.n/4);
+        word32(&keys,c);
+        append(&keys,r->suffix.p,r->suffix.n);
+        word32(&keys,0);
         word32(&offsets,targets.n/4);
-        append(&targets,a.p,a.n);
+        append(&targets,r->alternatives.p,r->alternatives.n);
     }
+    put32(b->p+count_offset,offsets.n/4);
+    mark(b,63); append(b,keys.p,keys.n);
+    free(keys.p);
     mark(b,64); append(b,offsets.p,offsets.n);
     mark(b,65); append(b,targets.p,targets.n);
     mark(b,66); word32(b,ct.default_missing!=0);
@@ -186,7 +217,11 @@ static void translit_fields(Buffer *b)
     int nonascii=changed_case;
     for (int j=128;j<256;j++) {
         u32 c=singles[j];
-        if (c<UNICODE_COUNT && (ct.mask[c]&3)) nonascii=1;
+        if (c>=UNICODE_COUNT) continue;
+        for (unsigned k=0;k<2;k++) {
+            u32 d=c+ct.maps[k].values[c];
+            if (d!=c && repertoire[d].n==1) nonascii=1;
+        }
     }
     mark(b,71); word32(b,nonascii);
 }
