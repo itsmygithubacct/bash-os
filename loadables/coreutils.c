@@ -2228,18 +2228,21 @@ bf_list_add_u64 (bf_list *fl, uint64_t v)
   free (t);
 }
 
+/* The prime factors of N, which has none below BCU_FACTOR_TRIAL, into F: how
+   many, or -1 when interrupted. */
 static int
-bf_factor64 (uint64_t n, bf_list *fl)
+bf_factor64 (uint64_t n, uint64_t *f)
 {
   if (n < 2) return 0;
   if (n < (uint64_t) BCU_FACTOR_TRIAL * BCU_FACTOR_TRIAL || bf_is_prime64 (n))
     {
-      bf_list_add_u64 (fl, n);
-      return 0;
+      f[0] = n;
+      return 1;
     }
   uint64_t d = bf_rho64 (n);
   if (!d) return -1;
-  return bf_factor64 (d, fl) < 0 ? -1 : bf_factor64 (n / d, fl);
+  int first = bf_factor64 (d, f), second = first < 0 ? -1 : bf_factor64 (n / d, f + first);
+  return second < 0 ? -1 : first + second;
 }
 
 /* N (L limbs, odd, no factor below BCU_FACTOR_TRIAL). */
@@ -2248,7 +2251,13 @@ bf_factor_big (const bf_limb *n, bf_list *fl)
 {
   size_t L = fl->L;
   if (bf_fits_u64 (n, L))
-    return bf_factor64 (bf_get_u64 (n, L), fl);
+    {
+      uint64_t f[64];
+      int k = bf_factor64 (bf_get_u64 (n, L), f);
+      for (int i = 0; i < k; i++)
+        bf_list_add_u64 (fl, f[i]);
+      return k < 0 ? -1 : 0;
+    }
   if (bf_is_prime (n, L))
     {
       bf_list_add (fl, n);
@@ -2278,8 +2287,10 @@ bf_factor_big (const bf_limb *n, bf_list *fl)
   return rc;
 }
 
-/* The primes below BCU_FACTOR_TRIAL, sieved once. */
+/* The primes below BCU_FACTOR_TRIAL, sieved once. An odd prime p divides v if
+   v * inverse (mod 2^64), which then is the quotient, is at most LAST. */
 static uint16_t bf_primes[600];
+static struct { uint64_t inverse, last; } bf_divide[600];
 static size_t bf_nprimes;
 
 static void
@@ -2290,51 +2301,58 @@ bf_init_primes (void)
   for (unsigned i = 2; i < BCU_FACTOR_TRIAL; i++)
     {
       if (sieve[i]) continue;
+      uint64_t inverse = i;
+      for (int k = 0; k < 5; k++) inverse *= 2 - i * inverse;   /* Newton: 3 bits, 6, 12 ... */
+      bf_divide[bf_nprimes].inverse = inverse;
+      bf_divide[bf_nprimes].last = UINT64_MAX / i;
       bf_primes[bf_nprimes++] = (uint16_t) i;
       for (unsigned j = i * i; j < BCU_FACTOR_TRIAL; j += i)
         sieve[j] = 1;
     }
 }
 
-/* Every prime factor of N (consumed) into FL, smallest first. */
+/* Every prime factor of V into F, smallest first: how many, or -1 when interrupted. */
+static int
+bf_factor_u64 (uint64_t v, uint64_t f[64])
+{
+  int n = 0;
+  bf_init_primes ();
+  if (v < 2)
+    return 0;
+  for (; !(v & 1); v >>= 1)
+    f[n++] = 2;
+  for (size_t i = 1; i < bf_nprimes && (uint64_t) bf_primes[i] * bf_primes[i] <= v; i++)
+    for (uint64_t q; (q = v * bf_divide[i].inverse) <= bf_divide[i].last; v = q)
+      f[n++] = bf_primes[i];
+  int more = bf_factor64 (v, f + n);
+  if (more < 0)
+    return -1;
+  for (int i = n + 1; i < n + more; i++)
+    for (int j = i; j > n && f[j - 1] > f[j]; j--)
+      {
+        uint64_t t = f[j]; f[j] = f[j - 1]; f[j - 1] = t;
+      }
+  return n + more;
+}
+
+/* Every prime factor of N (consumed), above 2^64, into FL, smallest first. */
 static int
 bf_factor (bf_limb *n, bf_list *fl)
 {
   size_t L = fl->L;
   int rc = 0;
   bf_init_primes ();
-  if (bf_fits_u64 (n, L))
+  for (size_t i = 0; i < bf_nprimes; i++)
     {
-      uint64_t v = bf_get_u64 (n, L);
-      if (v < 2)
-        return 0;
-      for (size_t i = 0; i < bf_nprimes; i++)
+      bf_limb p = bf_primes[i];
+      while (bf_mod_1 (n, L, p) == 0)
         {
-          uint64_t p = bf_primes[i];
-          if (p * p > v) break;
-          while (v % p == 0)
-            {
-              v /= p;
-              bf_list_add_u64 (fl, p);
-            }
+          bf_divmod_1 (n, L, p);
+          bf_list_add_u64 (fl, p);
         }
-      if (v > 1)
-        rc = bf_factor64 (v, fl);
     }
-  else
-    {
-      for (size_t i = 0; i < bf_nprimes; i++)
-        {
-          bf_limb p = bf_primes[i];
-          while (bf_mod_1 (n, L, p) == 0)
-            {
-              bf_divmod_1 (n, L, p);
-              bf_list_add_u64 (fl, p);
-            }
-        }
-      if (!bf_is_one (n, L))
-        rc = bf_factor_big (n, fl);
-    }
+  if (!bf_is_one (n, L))
+    rc = bf_factor_big (n, fl);
   /* Insertion sort: the lists are short. */
   for (size_t i = 1; i < fl->n; i++)
     for (size_t j = i; j > 0 && bf_cmp (fl->p[j - 1], fl->p[j], L) > 0; j--)
@@ -2378,6 +2396,20 @@ bf_dec (const bf_limb *a, size_t L)
   return s;
 }
 
+/* The decimal digits of V at P; where they end. */
+static char *
+bf_put_u64 (char *p, uint64_t v)
+{
+  char digits[20];
+  int n = 0;
+  do
+    digits[n++] = (char) ('0' + v % 10);
+  while (v /= 10);
+  while (n)
+    *p++ = digits[--n];
+  return p;
+}
+
 static void
 bcu_factor_bad (const char *tok)
 {
@@ -2405,6 +2437,31 @@ bcu_factor_one (const char *tok, int exponents)
     }
   while (*digits == '0' && digits + 1 < p) digits++;
   size_t nd = (size_t) (p - digits);
+  if (nd <= 19)
+    {
+      uint64_t v = 0, f[64];
+      for (const char *c = digits; c < p; c++)
+        v = v * 10 + (uint64_t) (*c - '0');
+      int k = bf_factor_u64 (v, f);
+      if (k < 0)
+        return -1;
+      char line[(1 + 64) * 24], *at = bf_put_u64 (line, v);
+      *at++ = ':';
+      for (int i = 0, j; i < k; i = j)
+        {
+          for (j = i + 1; exponents && j < k && f[j] == f[i]; j++) ;
+          *at++ = ' ';
+          at = bf_put_u64 (at, f[i]);
+          if (j - i > 1)
+            {
+              *at++ = '^';
+              at = bf_put_u64 (at, (uint64_t) (j - i));
+            }
+        }
+      *at++ = '\n';
+      fwrite (line, 1, (size_t) (at - line), stdout);
+      return 0;
+    }
   size_t L = nd / (BF_BITS == 64 ? 19 : 9) + 2;
   bf_limb *n = xmalloc (L * sizeof *n);
   memset (n, 0, L * sizeof *n);

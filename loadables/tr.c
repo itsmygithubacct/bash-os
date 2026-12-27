@@ -519,34 +519,30 @@ tr_run (WORD_LIST *list)
         return EXECUTION_FAILURE;
 
     /* Stream stdin → stdout. */
-    unsigned char inbuf[4096], outbuf[4096];
+    unsigned char inbuf[16384], outbuf[16384], keep[256];
     ssize_t n = 0;
     int last_emit = -1;   /* for squeeze */
+    for (int i = 0; i < 256; i++) keep[i] = !(dflag && in1[i]);
     while (!bos_program_is_dead () && (n = read (STDIN_FILENO, inbuf, sizeof inbuf)) > 0) {
         size_t op = 0;
-        for (ssize_t i = 0; i < n; i++) {
-            unsigned char c = inbuf[i];
-            /* Delete. */
-            if (dflag && in1[c]) continue;
-            /* Translate. */
-            if (translate_mode) c = xlat[c];
-            /* Squeeze. */
-            if (sflag && squeeze[c] && (int) c == last_emit) continue;
-            outbuf[op++] = c;
-            last_emit = c;
-            if (op == sizeof outbuf) {
-                if (fwrite (outbuf, 1, op, stdout) != op) {
-                    builtin_error ("write error: %s", strerror (errno));
-                    return EXECUTION_FAILURE;
-                }
-                op = 0;
+        if (!sflag && !dflag)
+            for (; op < (size_t) n; op++) outbuf[op] = xlat[inbuf[op]];
+        else if (!sflag)
+            for (ssize_t i = 0; i < n; i++) {
+                outbuf[op] = inbuf[i];
+                op += keep[inbuf[i]];
             }
-        }
-        if (op > 0) {
-            if (fwrite (outbuf, 1, op, stdout) != op) {
-                builtin_error ("write error: %s", strerror (errno));
-                return EXECUTION_FAILURE;
+        else
+            for (ssize_t i = 0; i < n; i++) {
+                if (!keep[inbuf[i]]) continue;
+                unsigned char c = xlat[inbuf[i]];
+                if (c == last_emit && squeeze[c]) continue;
+                outbuf[op++] = c;
+                last_emit = c;
             }
+        if (fwrite (outbuf, 1, op, stdout) != op) {
+            builtin_error ("write error: %s", strerror (errno));
+            return EXECUTION_FAILURE;
         }
     }
     if (n < 0) { builtin_error ("read error: %s", strerror (errno)); return EXECUTION_FAILURE; }

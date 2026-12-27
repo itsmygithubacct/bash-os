@@ -229,8 +229,12 @@ xx_byte_digits (struct xx *x, unsigned char b, char *out)
     if (x->kind == XX_BITS) {
         for (int i = 0; i < 8; i++) out[i] = (b >> (7 - i)) & 1 ? '1' : '0';
         out[8] = 0;
-    } else
-        snprintf (out, 3, x->upper ? "%02X" : "%02x", b);
+    } else {
+        const char *digits = x->upper ? "0123456789ABCDEF" : "0123456789abcdef";
+        out[0] = digits[b >> 4];
+        out[1] = digits[b & 15];
+        out[2] = 0;
+    }
 }
 
 static void
@@ -240,7 +244,7 @@ xx_digits (struct xx *x, FILE *fo, unsigned char b)
     xx_byte_digits (x, b, d);
     /* bit digits stay plain; only their text column is coloured */
     if (x->color && x->kind != XX_BITS) fprintf (fo, "\033[1;%sm%s\033[0m", xx_color_of (b), d);
-    else fputs (d, fo);
+    else for (const char *c = d; *c; c++) putc_unlocked (*c, fo);
 }
 
 /* -e without colour: each byte's digits go to column 2*i + i/g of the hex
@@ -258,8 +262,8 @@ xx_line_le (struct xx *x, FILE *fo, unsigned long long at, const unsigned char *
     memset (line, ' ', size);
     for (long p = 0; p < n; p++) {
         long i = p ^ (g - 1), at_hex = 2 * i + i / g;
-        char d[3];
-        snprintf (d, sizeof d, x->upper ? "%02X" : "%02x", buf[p]);
+        char d[9];
+        xx_byte_digits (x, buf[p], d);
         if (at_hex + 2 <= size) { line[at_hex] = d[0]; line[at_hex + 1] = d[1]; }
         if (at_hex + 2 > end) end = at_hex + 2;
         unsigned char b = buf[p];
@@ -297,7 +301,7 @@ xx_line (struct xx *x, FILE *fo, unsigned long long at, const unsigned char *buf
             fputc (' ', fo);
         } else {
             for (long i = 0; i < have; i++) xx_digits (x, fo, buf[start + i]);
-            if (have == glen && (!(x->color && missing > 0) || start + glen < n)) fputc (' ', fo);
+            if (have == glen && (!(x->color && missing > 0) || start + glen < n)) putc_unlocked (' ', fo);
             else pad += (glen - have) * width + 1;
         }
     }
@@ -319,7 +323,7 @@ xx_line (struct xx *x, FILE *fo, unsigned long long at, const unsigned char *buf
         unsigned char b = buf[i];
         char c = x->ebcdic ? xx_ebcdic_shown[b] : (b >= 0x20 && b < 0x7f ? (char) b : '.');
         if (x->color) fprintf (fo, "\033[1;%sm%c\033[0m", xx_color_of (b), c);
-        else fputc (c, fo);
+        else putc_unlocked (c, fo);
     }
     fputc ('\n', fo);
 }

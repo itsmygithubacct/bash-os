@@ -280,6 +280,17 @@
       "script": "printf 'abc ABC\\n' | tr ab 'xyz[:upper:]'\nprintf 'abc ABC\\n' | tr -t ab 'xyz[:lower:]'\nprintf 'abc ABC\\n' | tr ab 'xy[:upper:]' || echo \"$?\" ",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "blocks-and-runs",
+      "kind": "parity",
+      "purpose": "Deleting, translating and squeezing over the ends of the blocks that are read, with runs that go on in the next block.",
+      "requires": [
+        "tr"
+      ],
+      "script": "for n in 4095 4096 16383 16384 16385 50000; do\n  { printf \"%${n}s\" ''; printf \"%${n}s\" '' | sed 's/ /ab/g'; printf 'aab\\n\\377\\0b'; } > in\n  for o in \"' ' x\" '-d a' '-s ab' \"-s ' a' xx\" '-ds a b' '-cd b' '-cs a .' '-s b c'; do\n    eval \"tr $o\" < in | cksum; cat in in | eval \"tr $o\" | cksum\n  done\ndone",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

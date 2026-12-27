@@ -48,6 +48,17 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C TZ=UTC\nset +e +o pipefail\necho x > f\nwc -c < f; echo 12 | factor\nsort < f; echo 13 | factor\nxargs echo < f; echo 14 | factor\necho 15 | factor; echo 16 | factor\nfactor < /dev/null; factor <<< 18\nwc -l < f; echo 'a b' | tsort"
+    },
+    {
+      "id": "numbers-of-64-bits",
+      "kind": "parity",
+      "purpose": "Small numbers, powers, squares of primes around the limit of the trial division, and numbers around 2^64.",
+      "requires": [
+        "factor"
+      ],
+      "script": "seq 0 3000 | factor | cksum\nseq 0 700 | factor -h | cksum\nfactor 16752649 16760836 16769021 16777216 16785407 17850625 68585259008 4294967295 4294967296 4294967297\nfactor -h 9223372036854775807 9223372036854775808 9999999999999999999 10000000000000000000 18446744073709551557 18446744073709551615 18446744073709551616 18446744073709551617 18446743979220271189 1000000016000000063\nfactor 007 +12 x 0 1; echo $?",
+      "expected_status": 0,
+      "stderr": "nonempty"
     }
   ]
 }
