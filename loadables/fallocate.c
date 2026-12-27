@@ -38,12 +38,6 @@ fa_say (const char *format, ...)
     fputc ('\n', stderr);
 }
 
-static int
-fa_stopped (void)
-{
-    return interrupt_state || bos_program_is_dead ();
-}
-
 /* One call of the kernel, again when a signal came between. */
 static int
 fa_call (int fd, int mode, off_t from, off_t length)
@@ -51,7 +45,7 @@ fa_call (int fd, int mode, off_t from, off_t length)
     int rc;
     do
         rc = fallocate (fd, mode, from, length);
-    while (rc < 0 && errno == EINTR && !fa_stopped ());
+    while (rc < 0 && errno == EINTR && !bos_stopped ());
     return rc;
 }
 
@@ -76,7 +70,7 @@ fa_by_hand (int fd, off_t from, off_t length)
     off_t end = from + length, step = st.st_blksize > 0 && st.st_blksize <= 4096 ? st.st_blksize : 4096;
     for (off_t at = from; at < end; at += step - at % step) {
         char byte = 0;
-        if (fa_stopped ()) {
+        if (bos_stopped ()) {
             errno = EINTR;
             return -1;
         }
@@ -137,11 +131,11 @@ fa_dig (int fd, off_t from, off_t end, uint64_t *done)
         off_t run = -1;                 /* where a run of zeros began */
         for (at = data; at < hole; ) {
             size_t want = (off_t) block < hole - at ? block : (size_t) (hole - at);
-            ssize_t got = fa_stopped () ? -1 : pread (fd, buf, want, at);
-            if (got < 0 && errno == EINTR && !fa_stopped ())
+            ssize_t got = bos_stopped () ? -1 : pread (fd, buf, want, at);
+            if (got < 0 && errno == EINTR && !bos_stopped ())
                 continue;
             if (got < 0) {
-                if (!fa_stopped ())
+                if (!bos_stopped ())
                     fa_say ("read failed: %s", strerror (errno));
                 rc = -1;
                 break;

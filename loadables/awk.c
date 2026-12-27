@@ -114,6 +114,7 @@
 #include "stdbuf-mode.h"
 #include "error.h"
 #include "utility-signal.h"
+#include "write-all.h"
 #include "own-stdin.h"
 
 /* Use the shell's checked allocation convention throughout the interpreter.
@@ -5560,27 +5561,17 @@ bawk_pipe_write (void *cookie, const char *buf, size_t size)
 {
     int fd = *(int *) cookie;
     sigset_t pipe_set, old, pending;
-    size_t done = 0;
     sigemptyset (&pipe_set);
     sigaddset (&pipe_set, SIGPIPE);
     sigprocmask (SIG_BLOCK, &pipe_set, &old);
     sigpending (&pending);
-    while (done < size) {
-        ssize_t n = write (fd, buf + done, size - done);
-        if (n >= 0) { done += (size_t) n; continue; }
-        if (errno == EINTR) {
-            if (interrupt_state || bos_program_is_dead ()) break;
-            continue;
-        }
-        if (errno == EPIPE) {
-            static const struct timespec now = { 0, 0 };
-            bawk_pipe_broken = 1;
-            if (!sigismember (&pending, SIGPIPE)) sigtimedwait (&pipe_set, NULL, &now);
-            errno = EPIPE;
-        }
-        break;
-    }
+    size_t done = bos_write_until (fd, buf, size, bos_stopped);
     int e = errno;
+    if (done < size && e == EPIPE) {
+        static const struct timespec now = { 0, 0 };
+        bawk_pipe_broken = 1;
+        if (!sigismember (&pending, SIGPIPE)) sigtimedwait (&pipe_set, NULL, &now);
+    }
     sigprocmask (SIG_SETMASK, &old, NULL);
     errno = e;
     return (ssize_t) done;

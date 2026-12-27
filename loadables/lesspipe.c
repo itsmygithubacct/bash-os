@@ -6,6 +6,7 @@
    What to do with a file is a rule in a table; lp_rule_run () carries it out. */
 #include <config.h>
 #include "loadables.h"
+#include "write-all.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -114,22 +115,19 @@ lp_release (const struct sigaction before[LP_ENDS])
 
 /* ---- output ---- */
 
+static int
+lp_stopped (void)
+{
+    return lp_signal || bos_stopped ();
+}
+
 static void
 lp_write (struct lp_job *j, const char *p, size_t n)
 {
     struct sigaction ignore = { .sa_handler = SIG_IGN }, before;
     sigaction (SIGPIPE, &ignore, &before);
-    while (n && !j->over) {
-        ssize_t k = write (j->out, p, n);
-        if (k < 0 && errno == EINTR && !interrupt_state && !lp_signal && !bos_program_is_dead ())
-            continue;
-        if (k <= 0)
-            j->over = 1;
-        else {
-            p += k;
-            n -= (size_t) k;
-        }
-    }
+    if (!j->over && bos_write_until (j->out, p, n, lp_stopped) < n)
+        j->over = 1;
     sigaction (SIGPIPE, &before, NULL);
 }
 

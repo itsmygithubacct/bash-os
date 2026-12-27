@@ -32,6 +32,7 @@
 #include <sys/types.h>
 #include "loadables.h"
 #include "utility-signal.h"
+#include "write-all.h"
 #include "_lz4_lz4.h"
 #include "_lz4_lz4hc.h"
 #define LZ4F_STATIC_LINKING_ONLY
@@ -118,14 +119,9 @@ lz_blank (void)
 static int
 write_all (int fd, const void *buf, size_t n)
 {
-  const char *p = buf;
-  while (n)
-    {
-      ssize_t w = write (fd, p, n);
-      if (w < 0) { if (errno == EINTR && !bos_program_is_dead ()) { QUIT; continue; } return -1; }
-      p += w; n -= (size_t) w;
-    }
-  return 0;
+  int rc = bos_write_all (fd, buf, n);
+  QUIT;
+  return rc;
 }
 
 /* Read until N bytes or end of input; -1 on a read error. */

@@ -315,7 +315,7 @@ chm_descend (struct chm *o, int dirfd, const char *name, const char *disp,
 
     for (i = 0; i < n; i++)
     {
-        if (!o->stop && !interrupt_state && !bos_program_is_dead ())
+        if (!o->stop && !bos_stopped ())
         {
             char *child = chm_join (disp, names[i]);
 

@@ -90,6 +90,7 @@
 #include "md5-digest.h"
 #include "_mbedtls_sha256.h"
 #include "utility-signal.h"
+#include "write-all.h"
 #include <zlib.h>
 
 /* Caps. Response buffer is the dominant memory footprint; curl is
@@ -422,7 +423,7 @@ static int bc_cut;                            /* it ended a transfer */
 static int
 bc_stopped (void)
 {
-  if (interrupt_state || bos_program_is_dead () || signal_is_pending (SIGINT)) bc_cut = 1;
+  if (bos_stopped () || signal_is_pending (SIGINT)) bc_cut = 1;
   return bc_cut;
 }
 
@@ -2341,14 +2342,7 @@ bc_connect_unix (const char *path, int abstract, const char *host, const char *p
 static int
 bc_write_all (int fd, const char *buf, size_t n)
 {
-  size_t off = 0;
-  while (off < n)
-    {
-      ssize_t w = write (fd, buf + off, n - off);
-      if (w < 0) { if (errno == EINTR && !bc_stopped ()) continue; return -1; }
-      off += (size_t) w;
-    }
-  return 0;
+  return bos_write_until (fd, buf, n, bc_stopped) == n ? 0 : -1;
 }
 
 /* Send a request whose head has HEAD bytes. The time limit and ^C hold here
@@ -2966,7 +2960,12 @@ bc_write_some (int fd, const char *p, size_t n)
   while (off < n)
     {
       ssize_t w = write (fd, p + off, n - off);
-      if (w >= 0) { off += (size_t) w; continue; }
+      if (w >= 0)
+        {
+          off += (size_t) w;
+          if (off == n) break;
+          errno = EINTR;   /* a signal cuts a write short that had begun */
+        }
       if (errno == EINTR && !bc_stopped ()) continue;
       if (errno == EAGAIN && !bc_stopped ())
         {

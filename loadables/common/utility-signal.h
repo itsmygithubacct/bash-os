@@ -19,11 +19,19 @@ extern volatile sig_atomic_t bashos_utility_signal __attribute__ ((weak));
    waits. bash looks at it when the tool is back, so the tool must not begin the
    call again that was interrupted. */
 extern volatile sig_atomic_t terminating_signal;
+extern volatile sig_atomic_t interrupt_state;
 
 static inline int
 bos_program_is_dead (void)
 {
     return (&bashos_utility_signal && bashos_utility_signal) || terminating_signal;
+}
+
+/* Has ^C or another signal ended the program? */
+static inline int
+bos_stopped (void)
+{
+    return interrupt_state || bos_program_is_dead ();
 }
 
 /* A program that is dead reads nothing more, also not from a file, where no

@@ -869,15 +869,6 @@ bgt_normcs (const char *cs, size_t len, char *out, size_t outsz)
 #define XPG_TERRITORY 4
 #define XPG_MODIFIER 8
 
-/* A SIGINT or terminating signal arrived: stop looking. The caller frees
-   what it holds and then runs QUIT (the builtin) or lets bash's next QUIT
-   act ($"..."), so nothing is left allocated by a longjmp. */
-static int
-bgt_interrupted (void)
-{
-  return interrupt_state || bos_program_is_dead ();
-}
-
 /* Try every name GNU derives from the locale name NAME (LEN bytes). */
 static const char *
 bgt_lookup_lang (const char *dir, const char *domain, const char *name,
@@ -938,7 +929,7 @@ bgt_lookup_lang (const char *dir, const char *domain, const char *name,
 		    domain);
       if (w < 0 || (size_t)w >= sizeof path)
 	continue;
-      if (bgt_interrupted ())
+      if (bos_stopped ())
 	return 0;
       r = bgt_lookup_file (path, key, plural, n);
       if (r)
@@ -1074,7 +1065,7 @@ bgt_translate (const char *loc, const char *domain, const char *dir,
 	e = p + strlen (p);
       if (e == p)
 	continue;
-      if (bgt_interrupted ())
+      if (bos_stopped ())
 	break;
       if (bgt_c_locale (p, (size_t)(e - p)))
 	break;

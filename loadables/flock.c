@@ -157,7 +157,7 @@ flock_apply (int fd, int locktype, double timeout, int use_fcntl)
         /* Retry after a signal the shell does not act on (SIGCHLD from a
            background job, say); give up on SIGINT or a terminating one. */
         while (flock_try (fd, locktype, 0, use_fcntl) != 0) {
-            if (errno != EINTR || interrupt_state || bos_program_is_dead ())
+            if (errno != EINTR || bos_stopped ())
                 return -1;
         }
         return 0;

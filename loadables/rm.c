@@ -219,7 +219,7 @@ rm_fail (rm_state *s, const char *path, int error)
 static int
 rm_interrupted (rm_state *s)
 {
-  if (interrupt_state || bos_program_is_dead ())
+  if (bos_stopped ())
     s->stopped = 1;
   return s->stopped;
 }

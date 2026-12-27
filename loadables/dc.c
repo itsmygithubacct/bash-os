@@ -16,6 +16,7 @@
 #include "loadables.h"
 #include "bc-number.h"
 #include "gnu-longopt.h"
+#include "utility-signal.h"
 
 /* A number, or with TEXT a string of LEN bytes. */
 struct dc_value { char *text; size_t len; bc_num number; };
@@ -461,7 +462,7 @@ dc_power_modulo (const bc_num *base, const bc_num *exponent, const bc_num *modul
     }
     power = bc_dup (base);
     *result = bc_from_int (1);
-    while (!bc_is_zero (&left) && !interrupt_state) {
+    while (!bc_is_zero (&left) && !bos_stopped ()) {
         bc_num half = bc_div (&left, &two, 0);
         if ((left.digits[left.len - left.scale - 1] - '0') & 1) {
             next = bc_mul (result, &power, dc.scale);
@@ -760,7 +761,7 @@ dc_command (int c)
 static void
 dc_loop (void)
 {
-    while (!dc.quit && !interrupt_state && !ferror (stdout)) {
+    while (!dc.quit && !bos_stopped () && !ferror (stdout)) {
         int c = dc_get ();
         if (c != DC_END) dc_command (c);
         else if (dc.frames) dc_finish ();
@@ -774,7 +775,7 @@ dc_expression (const char *text)
 {
     dc.file = NULL;
     dc_run (savestring (text), strlen (text));
-    while (dc.frames && !dc.quit && !interrupt_state && !ferror (stdout)) {
+    while (dc.frames && !dc.quit && !bos_stopped () && !ferror (stdout)) {
         int c = dc_get ();
         if (c != DC_END) dc_command (c);
         else dc_finish ();
@@ -842,7 +843,7 @@ dc_builtin (WORD_LIST *list)
 
     bos_getopt_init (&g, "dc", "hVe:f:", longs, list);
     g.no_hint = 1;
-    while (!dc.quit && !interrupt_state && (c = bos_getopt_next (&g)) != -1) {
+    while (!dc.quit && !bos_stopped () && (c = bos_getopt_next (&g)) != -1) {
         if (c == 'e') { dc_expression (g.optarg); some = 1; }
         else if (c == 'f') { dc_program (g.optarg); some = 1; }
         else if (c == 'h' || c == 'V') {
@@ -855,8 +856,8 @@ dc_builtin (WORD_LIST *list)
             dc.status = EXECUTION_FAILURE;
         }
     }
-    for (int i = 0; i < g.noperands && !dc.quit && !interrupt_state; i++) dc_program (g.operands[i]);
-    if (!some && !g.noperands && !dc.quit && !interrupt_state) dc_program ("-");
+    for (int i = 0; i < g.noperands && !dc.quit && !bos_stopped (); i++) dc_program (g.operands[i]);
+    if (!some && !g.noperands && !dc.quit && !bos_stopped ()) dc_program ("-");
 
     while (dc.frames) dc_finish ();
     dc_drop (dc.depth);

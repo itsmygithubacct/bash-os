@@ -25,6 +25,7 @@
 #include "gnu-longopt.h"
 #include "temp-files.h"
 #include "utility-signal.h"
+#include "write-all.h"
 
 extern char *this_command_name;
 extern volatile sig_atomic_t interrupt_state, terminating_signal;
@@ -69,11 +70,6 @@ static const struct { const char *name; lzma_vli id; } xz_bcj[] = {
 };
 
 static const char *xz_out_name;      /* the file being written, for messages */
-
-static int xz_stopped(void)
-{
-    return interrupt_state || bos_program_is_dead ();
-}
 
 /* Status 2 is a warning, which a later error outranks. */
 static int xz_merge(int rc, int one)
@@ -591,17 +587,7 @@ static int xz_prepare(struct xz_job *j, const struct xz_opt *o)
 
 static int xz_write_all(int fd, const unsigned char *buf, size_t n)
 {
-    while (n) {
-        ssize_t w = write(fd, buf, n);
-        if (w < 0) {
-            if (errno == EINTR && !xz_stopped())
-                continue;
-            return -1;
-        }
-        buf += w;
-        n -= (size_t)w;
-    }
-    return 0;
+    return bos_write_until(fd, buf, n, bos_stopped) == n ? 0 : -1;
 }
 
 /* Fill BUF from FD. *GOT is short only at the end of the input. */
@@ -611,7 +597,7 @@ static int xz_read_full(int fd, unsigned char *buf, size_t want, size_t *got)
     while (*got < want) {
         ssize_t n = read(fd, buf + *got, want - *got);
         if (n < 0) {
-            if (errno == EINTR && !xz_stopped())
+            if (errno == EINTR && !bos_stopped ())
                 continue;
             return -1;
         }
@@ -745,14 +731,14 @@ static int xz_run(struct xz_job *j, lzma_stream *strm, struct xz_input *in, int 
     strm->next_out = out;
     strm->avail_out = sizeof out;
     for (;;) {
-        if (xz_stopped()) {
+        if (bos_stopped ()) {
             rc = 1;
             break;
         }
         if (!strm->avail_in && action == LZMA_RUN) {
             strm->next_in = in->buf;
             if (xz_read_full(in->fd, in->buf, sizeof in->buf, &in->have) < 0) {
-                rc = xz_stopped() ? 1 : xz_fail(o, "%s: Read error: %s", xz_shown(name), strerror(errno));
+                rc = bos_stopped () ? 1 : xz_fail(o, "%s: Read error: %s", xz_shown(name), strerror(errno));
                 break;
             }
             in->eof = in->have < sizeof in->buf;
@@ -772,7 +758,7 @@ static int xz_run(struct xz_job *j, lzma_stream *strm, struct xz_input *in, int 
         if (!strm->avail_out || ret != LZMA_OK) {
             size_t n = sizeof out - strm->avail_out;
             if (n && out_fd >= 0 && xz_write_all(out_fd, out, n) < 0) {
-                rc = xz_stopped() ? 1 : xz_fail(o, "%s: Write error: %s", out_fd == STDOUT_FILENO ? "(stdout)" : xz_shown(xz_out_name ? xz_out_name : name),
+                rc = bos_stopped () ? 1 : xz_fail(o, "%s: Write error: %s", out_fd == STDOUT_FILENO ? "(stdout)" : xz_shown(xz_out_name ? xz_out_name : name),
                                                 strerror(errno));
                 break;
             }
@@ -822,11 +808,11 @@ static int xz_copy(struct xz_input *in, int out_fd, const char *name, const stru
 {
     for (;;) {
         if (in->have && xz_write_all(out_fd, in->buf, in->have) < 0)
-            return xz_stopped() ? 1 : xz_fail(o, "(stdout): Write error: %s", strerror(errno));
+            return bos_stopped () ? 1 : xz_fail(o, "(stdout): Write error: %s", strerror(errno));
         if (in->eof)
             return 0;
         if (xz_read_full(in->fd, in->buf, sizeof in->buf, &in->have) < 0)
-            return xz_stopped() ? 1 : xz_fail(o, "%s: Read error: %s", xz_shown(name), strerror(errno));
+            return bos_stopped () ? 1 : xz_fail(o, "%s: Read error: %s", xz_shown(name), strerror(errno));
         in->eof = in->have < sizeof in->buf;
     }
 }
@@ -950,7 +936,7 @@ static int xz_one(struct xz_job *j, const char *file)
         goto out;
     }
     if (xz_read_full(in->fd, in->buf, sizeof in->buf, &in->have) < 0) {
-        rc = xz_stopped() ? 1 : xz_fail(o, "%s: Read error: %s", xz_shown(name), strerror(errno));
+        rc = bos_stopped () ? 1 : xz_fail(o, "%s: Read error: %s", xz_shown(name), strerror(errno));
         goto out;
     }
     in->eof = in->have < sizeof in->buf;
@@ -1662,7 +1648,7 @@ static int xz_from_list(struct xz_job *j, struct xz_opt *o, struct xz_totals *t)
             close(fd);
         return xz_fail(o, "%s: %s", o->files_from, strerror(errno));
     }
-    while (!xz_stopped() && (n = getdelim(&line, &cap, o->files_nul ? 0 : '\n', f)) > 0) {
+    while (!bos_stopped () && (n = getdelim(&line, &cap, o->files_nul ? 0 : '\n', f)) > 0) {
         if (!o->files_nul && line[n - 1] == '\n')
             line[--n] = 0;
         if (!n || !*line)
@@ -1731,7 +1717,7 @@ int xz_builtin(WORD_LIST *list)
         goto out;
     }
     struct xz_totals totals = { .all_sizes = 1, .version = 50000002 };
-    for (int i = 0; i < g.noperands && !xz_stopped(); i++)
+    for (int i = 0; i < g.noperands && !bos_stopped (); i++)
         rc = xz_merge(rc, xz_each(job, &o, &totals, g.operands[i]));
     if (o.files_from)
         rc = xz_merge(rc, xz_from_list(job, &o, &totals));

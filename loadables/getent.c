@@ -67,7 +67,7 @@ static char *
 ge_line (struct ge_file *f, int plain)
 {
     ssize_t n;
-    if (interrupt_state || bos_program_is_dead () || (n = getline (&f->line, &f->room, f->stream)) < 0)
+    if (bos_stopped () || (n = getline (&f->line, &f->room, f->stream)) < 0)
         return NULL;
     if (n && f->line[n - 1] == '\n')
         f->line[n - 1] = '\0';

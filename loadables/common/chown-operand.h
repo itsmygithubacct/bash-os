@@ -553,7 +553,7 @@ bos_chown_descend (struct bos_chown_job *job, int dirfd, const char *name, const
     }
     for (i = 0; i < count; i++)
     {
-        if (!job->stopped && (interrupt_state || bos_program_is_dead ()))
+        if (!job->stopped && (bos_stopped ()))
             job->stopped = 1;
         if (!job->stopped)
         {
@@ -837,7 +837,7 @@ bos_chown_main (WORD_LIST *list, int chgrp)
         if (path == NULL || bos_chown_entry (&job, AT_FDCWD, path, path, 1, NULL) < 0)
             rc = EXECUTION_FAILURE;
         free (path);
-        if (job.stopped || interrupt_state || bos_program_is_dead ())
+        if (job.stopped || bos_stopped ())
         {
             free (job.to);
             bos_getopt_free (&g);

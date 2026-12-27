@@ -32,7 +32,7 @@ static int bssh_interrupted (void)
 {
   if (bssh_copying && bssh_signals == 1) return 0;
   int trap = first_pending_trap ();
-  return interrupt_state || bos_program_is_dead () || trap == SIGINT || trap == SIGQUIT;
+  return bos_stopped () || trap == SIGINT || trap == SIGQUIT;
 }
 
 /* A reader that has gone is an error of one write here, and does not end the

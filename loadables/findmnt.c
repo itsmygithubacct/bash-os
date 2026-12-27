@@ -1216,7 +1216,7 @@ fm_poll (struct tt *out, const char *file, unsigned actions, int timeout)
         if (n == 0)
             break;
         if (n < 0) {
-            if (errno == EINTR && !interrupt_state && !bos_program_is_dead ())
+            if (errno == EINTR && !bos_stopped ())
                 continue;
             if (errno != EINTR) {
                 builtin_error ("poll() failed: %s", strerror (errno));

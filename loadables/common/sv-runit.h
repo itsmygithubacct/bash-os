@@ -450,7 +450,7 @@ svr_check_script (int dir, const char *service)
   pid_t w;
   while (!(w = waitpid (pid, &got, WNOHANG)) || (w < 0 && errno == EINTR))
     {
-      if (interrupt_state || bos_program_is_dead ())
+      if (bos_stopped ())
         { kill (pid, SIGKILL); while (waitpid (pid, &got, 0) < 0 && errno == EINTR) ; return 0; }
       usleep (10000);
     }
@@ -676,7 +676,7 @@ svr_run (const struct svr_command *c, int wait, struct svr_service *list, size_t
   long long limit = ((long long) svr_wait * 1000 / 420 + 2) * 420;
   svr_looks = 0;
   clock_gettime (CLOCK_MONOTONIC, &begin);
-  while (!interrupt_state && !bos_program_is_dead ())
+  while (!bos_stopped ())
     {
       int left = 0;
       for (size_t i = 0; i < all; i++)
@@ -697,7 +697,7 @@ svr_run (const struct svr_command *c, int wait, struct svr_service *list, size_t
       svr_looks++;
       usleep (210000);
     }
-  for (size_t i = 0; i < all && !interrupt_state && !bos_program_is_dead (); i++)
+  for (size_t i = 0; i < all && !bos_stopped (); i++)
     {
       struct svr_service *v = &list[i];
       struct svr_state s;

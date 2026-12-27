@@ -466,7 +466,7 @@ cc_walk (struct cc *o, const char *path, const char *vname,
             char *eown = NULL;
             const char *echild;
 
-            if (interrupt_state || bos_program_is_dead ())
+            if (bos_stopped ())
                 o->stop = 1;
             if (!child || !vchild)
             {
@@ -655,7 +655,7 @@ chcon_builtin (WORD_LIST *list)
 
     for (i = first; i < g.noperands && !o.stop; i++)
     {
-        if (interrupt_state || bos_program_is_dead ())
+        if (bos_stopped ())
             break;
         cc_walk (&o, g.operands[i], g.operands[i], g.operands[i], 1, NULL);
     }

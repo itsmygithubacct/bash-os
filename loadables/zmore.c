@@ -160,7 +160,7 @@ zm_ask (const char *file)
         ssize_t n;
         do
             n = read (STDIN_FILENO, &key, 1);
-        while (n < 0 && errno == EINTR && !interrupt_state && !bos_program_is_dead ());
+        while (n < 0 && errno == EINTR && !bos_stopped ());
         tcsetattr (STDIN_FILENO, TCSADRAIN, &old);
         if (n < 0) {
             putchar ('\n');

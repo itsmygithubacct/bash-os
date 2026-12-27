@@ -237,6 +237,12 @@ bnc_write_all (int fd, const void *buf, size_t n, int socket_output)
         }
       p += (size_t) w;
       n -= (size_t) w;
+      if (n && bos_program_is_dead ())   /* the signal cut the write short */
+        {
+          errno = EINTR;
+          rc = -1;
+          break;
+        }
     }
   if (restore)
     {

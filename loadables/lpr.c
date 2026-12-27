@@ -839,7 +839,7 @@ blpr_cmd_cancel (WORD_LIST *args)
         struct pollfd p = { fd, 0, 0 };
         int r = poll (&p, 1, (int) left);
         if (r < 0 && errno == EINTR) {
-            if (interrupt_state || bos_program_is_dead ()) break;
+            if (bos_stopped ()) break;
             continue;
         }
         if (r > 0 && (p.revents & (POLLERR | POLLHUP))) { done = 1; break; }

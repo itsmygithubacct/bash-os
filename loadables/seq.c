@@ -67,7 +67,7 @@ seq_flush (struct seq_out *o)
   size_t n = o->len;
   o->len = 0;
   if (n && fwrite (o->buf, 1, n, stdout) != n) return -1;
-  return (interrupt_state || bos_program_is_dead ()) ? -1 : 0;
+  return bos_stopped () ? -1 : 0;
 }
 
 static int

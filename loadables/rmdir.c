@@ -171,7 +171,7 @@ rmdir_operand (const char *arg, const rmdir_opts *o)
       return 1;
     }
   len = strlen (path);
-  while (!interrupt_state && !bos_program_is_dead ())
+  while (!bos_stopped ())
     {
       /* Drop trailing slashes, then the last component, then the slashes
          before it; a name of slashes alone has no parent. */

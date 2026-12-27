@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* Shared binary-safe base64 encoder. */
 #define B64_BUFSZ 4096
-#include "utility-signal.h"
+#include "write-all.h"
 #include "base64.h"
 
 
@@ -10,22 +10,10 @@
 static int
 b64_write_all (int fd, const char *buf, size_t n)
 {
-    size_t off = 0;
-    if (fd == STDOUT_FILENO && fwrite (buf, 1, n, stdout) != n) {
-        builtin_error ("write error: %s", strerror (errno));
-        return -1;
-    }
-    while (fd != STDOUT_FILENO && off < n) {
-        ssize_t w = write (fd, buf + off, n - off);
-        if (w <= 0) {
-            if (w == 0) errno = EIO;
-            if (errno == EINTR && !bos_program_is_dead ()) continue;
-            builtin_error ("write error: %s", strerror (errno));
-            return -1;
-        }
-        off += (size_t) w;
-    }
-    return 0;
+    if (fd == STDOUT_FILENO ? fwrite (buf, 1, n, stdout) == n : bos_write_all (fd, buf, n) == 0)
+        return 0;
+    builtin_error ("write error: %s", strerror (errno));
+    return -1;
 }
 
 /* Emit N base64 chars, inserting '\n' every WRAP chars (GNU `base64 -w`).

@@ -1020,9 +1020,9 @@ bc_input_fill (bc_input *in)
     if (in->before_read) in->before_read (in->before_read_ctx);
     do
         got = read (in->fd, in->buf, sizeof in->buf);
-    while (got < 0 && errno == EINTR && !interrupt_state && !bos_program_is_dead ()
+    while (got < 0 && errno == EINTR && !bos_stopped ()
            && !bc_got_sigint);
-    if (got < 0 && bc_got_sigint && !interrupt_state && !bos_program_is_dead ())
+    if (got < 0 && bc_got_sigint && !bos_stopped ())
         return 0;
     if (got < 0) { in->eof = 1; in->error = errno; return 0; }
     if (got == 0) { in->eof = 1; return 0; }
@@ -1688,9 +1688,9 @@ bc_skip_continuation (bc_src *s)
             ssize_t got;
             do
                 got = read (in->fd, in->buf + in->len, sizeof in->buf - in->len);
-            while (got < 0 && errno == EINTR && !interrupt_state && !bos_program_is_dead ()
+            while (got < 0 && errno == EINTR && !bos_stopped ()
                    && !bc_got_sigint);
-            if (got < 0 && bc_got_sigint && !interrupt_state && !bos_program_is_dead ())
+            if (got < 0 && bc_got_sigint && !bos_stopped ())
                 return 0;
             if (got < 0) { in->eof = 1; in->error = errno; return 0; }
             if (got == 0) { in->eof = 1; return 0; }
@@ -1758,10 +1758,10 @@ bc_lex (bc_parser *p, bc_tok *t)
                     ssize_t got;
                     do
                         got = read (in->fd, in->buf + in->len, sizeof in->buf - in->len);
-                    while (got < 0 && errno == EINTR && !interrupt_state && !bos_program_is_dead ()
+                    while (got < 0 && errno == EINTR && !bos_stopped ()
                            && !bc_got_sigint);
                     if (got < 0) {
-                        if (!(bc_got_sigint && !interrupt_state && !bos_program_is_dead ())) {
+                        if (!(bc_got_sigint && !bos_stopped ())) {
                             in->eof = 1;
                             in->error = errno;
                         }
@@ -3451,7 +3451,7 @@ bc_read (bc_interp *ip)
            until a signal ends it.  Wait the same way, without using the CPU. */
         free (line);
         if (!in->edit)
-            while (!interrupt_state && !bos_program_is_dead ())
+            while (!bos_stopped ())
                 pause ();
         return bc_zero ();
     }
@@ -4145,7 +4145,7 @@ bc_run_args (WORD_LIST *list)
     if (ip->fatal || (strict_errors && ip->failed)) rc = EXECUTION_FAILURE;
     bc_tty_leave ();
     {
-        int interrupted = interrupt_state || bos_program_is_dead ();
+        int interrupted = bos_stopped ();
         bc_interp_free (ip);
         free (bc_spare_block);
         bc_spare_block = NULL;

@@ -1002,7 +1002,7 @@ bp_wait_all (void)
         struct pollfd one = { .fd = bp_waits[i].fd, .events = POLLIN };
         if (one.fd < 0)
             continue;
-        while (poll (&one, 1, -1) < 0 && errno == EINTR && !interrupt_state && !bos_program_is_dead ())
+        while (poll (&one, 1, -1) < 0 && errno == EINTR && !bos_stopped ())
             ;
         close (one.fd);
     }

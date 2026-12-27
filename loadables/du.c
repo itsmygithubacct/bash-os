@@ -65,6 +65,7 @@
 #include "name-error.h"
 #include "digit-group.h"
 #include "own-stdin.h"
+#include "utility-signal.h"
 
 /* GNU du's operand diagnostics: "cannot access 'NAME'" for a failed stat,
    "cannot read directory 'NAME'" for a failed open. */
@@ -489,7 +490,7 @@ bdu_walk (int parent_fd, const char *name, const char *path, int depth, dev_t ro
         } else {
             struct dirent *de;
             int here = dirfd (d);
-            while ((de = readdir (d)) != NULL) {
+            while (!bos_program_is_dead () && (de = readdir (d)) != NULL) {
                 if (!strcmp (de->d_name, ".") || !strcmp (de->d_name, "..")) continue;
                 size_t pl = strlen (path), nl = strlen (de->d_name);
                 int slash = pl == 0 || path[pl - 1] != '/';

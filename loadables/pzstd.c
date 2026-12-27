@@ -21,6 +21,7 @@
 #include <zstd.h>
 #include "loadables.h"
 #include "utility-signal.h"
+#include "write-all.h"
 
 extern volatile sig_atomic_t interrupt_state, terminating_signal;
 
@@ -33,12 +34,6 @@ struct pz_opt {
 };
 
 struct pz_names { char **v; size_t n, cap; };
-
-static int
-pz_stopped (void)
-{
-    return interrupt_state || bos_program_is_dead ();
-}
 
 static void
 pz_add (struct pz_names *names, char *name)
@@ -53,7 +48,7 @@ pz_add (struct pz_names *names, char *name)
 static int
 pz_fail (const struct pz_opt *o, const char *name, const char *what)
 {
-    if (o->verbosity > 0 && !pz_stopped ())
+    if (o->verbosity > 0 && !bos_stopped ())
         fprintf (stderr, "pzstd: %s: %s\n", name, what);
     return 1;
 }
@@ -62,7 +57,7 @@ static ssize_t
 pz_read (int fd, void *buf, size_t want)
 {
     size_t have = 0;
-    while (have < want && !pz_stopped ()) {
+    while (have < want && !bos_stopped ()) {
         ssize_t n = read (fd, (char *) buf + have, want - have);
         if (n < 0 && errno == EINTR)
             continue;
@@ -72,23 +67,13 @@ pz_read (int fd, void *buf, size_t want)
             break;
         have += (size_t) n;
     }
-    return pz_stopped () ? -1 : (ssize_t) have;
+    return bos_stopped () ? -1 : (ssize_t) have;
 }
 
 static int
 pz_write (int fd, const void *buf, size_t n)
 {
-    const char *p = buf;
-    while (fd >= 0 && n) {
-        ssize_t w = write (fd, p, n);
-        if (w < 0 && errno == EINTR && !pz_stopped ())
-            continue;
-        if (w < 0)
-            return -1;
-        p += w;
-        n -= (size_t) w;
-    }
-    return 0;
+    return fd < 0 || bos_write_until (fd, buf, n, bos_stopped) == n ? 0 : -1;
 }
 
 /* One frame of up to STEP input bytes is collected in memory, because its
@@ -458,7 +443,7 @@ pzstd_builtin (WORD_LIST *list)
         o.verbosity = 1;
     rc = 0;
     fflush (stdout);
-    for (size_t i = 0; i < names.n && !pz_stopped (); i++)
+    for (size_t i = 0; i < names.n && !bos_stopped (); i++)
         rc |= pz_one (names.v[i], &o);
 out:
     if (fflush (stdout))

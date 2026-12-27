@@ -1358,7 +1358,7 @@ static int bcu_factor_stop;   /* an interrupt arrived: unwind and QUIT */
 static int
 bf_interrupted (void)
 {
-  if (interrupt_state || bos_program_is_dead ())
+  if (bos_stopped ())
     bcu_factor_stop = 1;
   return bcu_factor_stop;
 }

@@ -48,6 +48,7 @@
 #include <time.h>
 #include "loadables.h"
 #include "utility-signal.h"
+#include "write-all.h"
 #include "temp-files.h"
 
 extern char *this_command_name;
@@ -240,21 +241,11 @@ zs_load (void)
 static int
 zs_write_all (int fd, const unsigned char *b, size_t n, const char *name)
 {
-  int small = n < 4096;
-  while (n)
-    {
-      ssize_t w = write (fd, b, n);
-      if (w < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
-      if (w <= 0)
-        {
-          const char *why = strerror (w == 0 ? EIO : errno);
-          if (small) { ZS_ERR ("%s: %s \n", name, why); return -1; }
-          ZS_ERR ("error 70 : Write error : cannot write block : %s \n", why);
-          return -70;
-        }
-      b += w; n -= (size_t) w;
-    }
-  return 0;
+  if (bos_write_all (fd, b, n) == 0) return 0;
+  const char *why = strerror (errno);
+  if (n < 4096) { ZS_ERR ("%s: %s \n", name, why); return -1; }
+  ZS_ERR ("error 70 : Write error : cannot write block : %s \n", why);
+  return -70;
 }
 
 /* Keep holes pending until the next nonzero data. A final seek alone

@@ -34,17 +34,12 @@ struct bz_opt {
    through one of these drops it, as bzip2 does. */
 #define BZ_PIECE 5000
 
-static int bz_stopped(void)
-{
-    return interrupt_state || bos_program_is_dead ();
-}
-
 static int bz_write_all(int fd, const char *buf, size_t n)
 {
     while (n) {
         ssize_t w = write(fd, buf, n);
         if (w < 0) {
-            if (errno == EINTR && !bz_stopped()) continue;
+            if (errno == EINTR && !bos_stopped ()) continue;
             return -1;
         }
         buf += w;
@@ -57,7 +52,7 @@ static ssize_t bz_read(int fd, char *buf, size_t n)
 {
     ssize_t got;
     do got = read(fd, buf, n);
-    while (got < 0 && errno == EINTR && !bz_stopped());
+    while (got < 0 && errno == EINTR && !bos_stopped ());
     return got;
 }
 
@@ -69,7 +64,7 @@ static void bz_recover_note(void)
 
 static int bz_io_error(struct bz_opt *o, const char *name)
 {
-    if (!bz_stopped())
+    if (!bos_stopped ())
         fprintf(stderr, "\n%s: I/O or other error, bailing out.  Possible reason follows.\n%s: %s\n"
                 "\tInput file = %s, output file = %s\n", this_command_name, this_command_name,
                 strerror(errno), name, o->target ? o->target : "(stdout)");
@@ -92,7 +87,7 @@ static int bz_pack(int in_fd, int out_fd, struct bz_opt *o, const char *name)
     do {
         if (!s.avail_in && action == BZ_RUN) {
             ssize_t n = bz_read(in_fd, in, sizeof in);
-            if (n < 0 || bz_stopped()) { rc = bz_io_error(o, name); break; }
+            if (n < 0 || bos_stopped ()) { rc = bz_io_error(o, name); break; }
             s.next_in = in;
             s.avail_in = (unsigned)n;
             total_in += (unsigned long long)n;
@@ -150,7 +145,7 @@ static int bz_unpack(int in_fd, int out_fd, struct bz_opt *o, const char *name, 
             have -= used;
             used = 0;
             ssize_t n = bz_read(in_fd, in + have, sizeof in - have);
-            if (n < 0 || bz_stopped()) return bz_io_error(o, name);
+            if (n < 0 || bos_stopped ()) return bz_io_error(o, name);
             if (!n) eof = 1;
             have += (size_t)n;
         }
@@ -175,7 +170,7 @@ static int bz_unpack(int in_fd, int out_fd, struct bz_opt *o, const char *name, 
                 for (;;) {
                     if (left && bz_write_all(out_fd, in + used, left) < 0) return bz_io_error(o, name);
                     ssize_t n = bz_read(in_fd, in, sizeof in);
-                    if (n < 0 || bz_stopped()) return bz_io_error(o, name);
+                    if (n < 0 || bos_stopped ()) return bz_io_error(o, name);
                     if (!n) return 0;
                     used = 0;
                     left = (size_t)n;
@@ -203,7 +198,7 @@ static int bz_unpack(int in_fd, int out_fd, struct bz_opt *o, const char *name, 
         do {
             if (!s.avail_in && !eof) {
                 ssize_t n = bz_read(in_fd, in, sizeof in);
-                if (n < 0 || bz_stopped()) { BZ2_bzDecompressEnd(&s); return bz_io_error(o, name); }
+                if (n < 0 || bos_stopped ()) { BZ2_bzDecompressEnd(&s); return bz_io_error(o, name); }
                 if (!n) eof = 1;
                 s.next_in = in;
                 s.avail_in = (unsigned)n;
@@ -351,7 +346,7 @@ static int bz_one(const char *file, struct bz_opt *o)
         if (rc) unlink(temp);
         bos_temp_done(temp);
         if (rc) {
-            if (o->stop && !o->quiet && !bz_stopped())
+            if (o->stop && !o->quiet && !bos_stopped ())
                 fprintf(stderr, "%s: Deleting output file %s, if it exists.\n", this_command_name, dest);
         } else if (!o->keep && unlink(file) < 0) rc = bz_io_error(o, file);
     }
@@ -484,10 +479,10 @@ int bzip2_builtin(WORD_LIST *list)
         if ((int)strlen(files[i]) > o.width) o.width = (int)strlen(files[i]);
     if (o.small && o.level > 2) o.level = 2;
     if (!nfiles) rc = bz_one(NULL, &o);
-    for (size_t i = 0; i < nfiles && !o.stop && !bz_stopped(); i++) {
+    for (size_t i = 0; i < nfiles && !o.stop && !bos_stopped (); i++) {
         int one = bz_one(strcmp(files[i], "-") ? files[i] : NULL, &o);
         if (one > rc) rc = one;
-        if (o.stop && !o.quiet && !bz_stopped() && i + 1 < nfiles)
+        if (o.stop && !o.quiet && !bos_stopped () && i + 1 < nfiles)
             fprintf(stderr, "%s: WARNING: some files have not been processed:\n"
                     "%s:    %zu specified on command line, %zu not processed yet.\n\n",
                     this_command_name, this_command_name, nfiles, nfiles - i - 1);

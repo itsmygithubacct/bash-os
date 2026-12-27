@@ -73,6 +73,7 @@
 #include "shim-prog-name.h"
 #include "text-collate.h"
 #include "gnu-quotearg.h"
+#include "utility-signal.h"
 
 /* The system <getopt.h> is shadowed by bash's builtins/getopt.h on the
    loadable include path, so declare the libc getopt_long(3) interface
@@ -3467,7 +3468,7 @@ bl_print_dir (ls_opts *o, const char *name, const char *realname,
     while (1)
     {
         errno = 0;
-        de = readdir (d);
+        de = bos_program_is_dead () ? NULL : readdir (d);
         if (de)
         {
             const char *name2 = de->d_name;
@@ -4606,7 +4607,7 @@ bl_run (WORD_LIST *list, const char *self, enum bl_mode mode)
     else if (n_files <= 1 && o.pending_dirs && !o.pending_dirs->next)
         o.print_dir_name = 0;
 
-    while (o.pending_dirs)
+    while (o.pending_dirs && !bos_program_is_dead ())
     {
         bl_pending *t = o.pending_dirs;
         o.pending_dirs = t->next;

@@ -39,7 +39,7 @@ yes_is_typed (void)
 {
     char line[256], c;
     size_t n = 0;
-    while (!interrupt_state && !bos_program_is_dead ()) {
+    while (!bos_stopped ()) {
         ssize_t got = read (STDIN_FILENO, &c, 1);
         if (got < 0 && errno == EINTR)
             continue;
@@ -49,6 +49,6 @@ yes_is_typed (void)
             line[n++] = c;
     }
     line[n] = 0;
-    return !interrupt_state && !bos_program_is_dead () && yes_answer (line) == 1;
+    return !bos_stopped () && yes_answer (line) == 1;
 }
 #endif

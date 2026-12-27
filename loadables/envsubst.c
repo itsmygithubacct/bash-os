@@ -153,7 +153,7 @@ envsubst_builtin (WORD_LIST *list)
     while (!variables) {
         unsigned char block[16384];
         ssize_t n = read (STDIN_FILENO, block, sizeof block);
-        if (n < 0 && errno == EINTR && !interrupt_state && !bos_program_is_dead ())
+        if (n < 0 && errno == EINTR && !bos_stopped ())
             continue;
         if (n < 0 && errno != EINTR) {
             int why = errno;
