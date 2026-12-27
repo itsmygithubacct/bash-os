@@ -10,7 +10,7 @@ if [[ ${1:-} != inside ]]; then
   F=(loadables/_nm/nm-{active,apply,auto,lease,shared,notes,make,point,default,dns,bus,link,object,net,service,allow,radio,external,store,settings,dict,variant,conn,keyfile,check,bond,tc,team,rules,set,line}.c loadables/_mbedtls/sha256.c "$D/main.c")
   build() { printf '%s\n' "${F[@]}" | xargs -P 8 -I{} sh -c 'cc=$1 d=$2 f=$3; shift 3; exec $cc -std=gnu11 -g -O1 -Iloadables/_nm -I"$d" "$@" -c "$f" -o "$d/$(basename "$f").o"' sh "${CC:-cc}" "$D" {} "$@" && "${CC:-cc}" "$@" "$D"/*.o -o "$D/service"; }
   build -fsanitize=address,undefined -fno-sanitize-recover=all 2>/dev/null || build || exit 1
-  timeout 300 unshare -Urnmpf --kill-child bash "$0" inside "$D"
+  timeout -k 5 300 unshare -Urnmpf --kill-child bash "$0" inside "$D"
   exit
 fi
 D=$2 bad=0 C=/etc/NetworkManager/system-connections N=org.freedesktop.NetworkManager P=/org/freedesktop/NetworkManager
@@ -58,7 +58,7 @@ b() { timeout 10 busctl --address=unix:path=/run/bus "$@" 2>&1; }
 get() { b get-property $N "$1" "$2" "$3" | cut -d' ' -f2-; }
 # device NAME: the path of its object; one call for a link that is there, all have to be looked at for a planned one
 device() { local p; p=$(b call $N $P $N GetDeviceByIpIface s "$1") && { p=${p#*\"}; echo "${p%\"*}"; return; }; for p in $(get $P $N AllDevices | tr -d '"' | cut -d' ' -f2-); do [[ $(get "$p" $N.Device Interface) == "\"$1\"" ]] && { echo "$p"; return; }; done; }
-state() { get "$(device "$1")" $N.Device State; }
+state() { local p; p=$(device "$1"); [[ -z $p ]] || get "$p" $N.Device State; }          # nothing when there is no such device
 until_() { local want=$1 i; shift; for i in {1..150}; do [[ $("$@") == "$want" ]] && return; sleep .1; done; }
 until_ 100 state du0
 link() { ip -d -o link show dev "$1" 2>&1; }
