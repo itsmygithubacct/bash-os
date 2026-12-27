@@ -947,6 +947,69 @@
       "script": "set +e\nmkdir loc || exit 97\nPATH=/usr/bin:/bin /usr/bin/localedef -i de_DE -f UTF-8 \"$PWD/loc/de_DE.UTF-8\" > /dev/null 2>&1 || exit 97\ncat > answers << 'EOF'\n: > t\nfor a in j Ja y n x ''; do find t -ok echo \"<$a>\" {} \\; <<< \"$a\"; echo \"$?\"; done\nEOF\nLOCPATH=$PWD/loc LC_ALL=de_DE.UTF-8 \"$BASH\" answers 2> /dev/null\necho \"$?\"",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "warning-position-and-globs",
+      "kind": "contract",
+      "purpose": "Check slash warnings, positional options and late -d.",
+      "requires": [
+        "find"
+      ],
+      "script": "export LC_ALL=C\n: > f\nfind f -warn -name a/b 2>&1\nfind f -warn -iname a/b 2>&1\nfind f -warn -lname a/b 2>&1\nfind f -warn -nowarn -name a/b 2>&1\nfind f -warn -daystart -regextype emacs -maxdepth 0 -true -d 2>&1\n",
+      "expected_status": 0,
+      "stdout": "find: warning: '-name' matches against basenames only, but the given pattern contains a directory separator ('/'), thus the expression will evaluate to false all the time.  Did you mean '-wholename'?\nfind: warning: '-iname' matches against basenames only, but the given pattern contains a directory separator ('/'), thus the expression will evaluate to false all the time.  Did you mean '-iwholename'?\nfind: warning: you have specified the global option -d after the argument -true, but global options are not positional, i.e., -d affects tests specified before it as well as those specified after it.  Please specify global options before other arguments.\nfind: warning: the -d option is deprecated; please use -depth instead, because the latter is a POSIX-compliant feature.\nf\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "fractional-minute-windows",
+      "kind": "contract",
+      "purpose": "Check minute windows on both sides of the search time and the first change-time minute.",
+      "requires": [
+        "find",
+        "touch"
+      ],
+      "script": "export TZ=UTC0 LC_ALL=C\ntouch -d '20 seconds ago' past\ntouch -d '20 seconds' future\nfor test in -mmin -amin; do\n  for n in 0 +0 -0 1 +1 -1 .5; do\n    echo \"$test $n\"\n    find past future \"$test\" \"$n\"\n  done\ndone\nfind past -cmin 0\nfind past -cmin 1 -ctime 0\n",
+      "expected_status": 0,
+      "stdout": "-mmin 0\nfuture\n-mmin +0\npast\n-mmin -0\nfuture\n-mmin 1\npast\n-mmin +1\n-mmin -1\npast\nfuture\n-mmin .5\npast\nfuture\n-amin 0\nfuture\n-amin +0\npast\n-amin -0\nfuture\n-amin 1\npast\n-amin +1\n-amin -1\npast\nfuture\n-amin .5\npast\nfuture\npast\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "newer-fields-nanoseconds",
+      "kind": "contract",
+      "purpose": "Compare different timestamp fields at nanosecond resolution and check invalid newer predicates.",
+      "requires": [
+        "find",
+        "touch"
+      ],
+      "script": "export TZ=UTC0 LC_ALL=C\ntouch -d @100.100000001 a\ntouch -d @100.100000002 b\ntouch -a -d @101 a\nfind a b -anewer b\nfind a b -newermm a\nfind a b -newerma a\nfind a b -neweram b\nfind a b -newermt @100.100000001\nfind a b -used -1\nfind a -newerma 2>&1 || echo \"$?\"\nfind a -newerzz 2>&1 || echo \"$?\"\n",
+      "expected_status": 0,
+      "stdout": "a\nb\na\nb\nfind: The '-newerma' test needs an argument\n1\nfind: invalid predicate `-newerzz'\n1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "operand-diagnostics",
+      "kind": "contract",
+      "purpose": "Check extra signs, incomplete actions, operator diagnostics and leading options.",
+      "requires": [
+        "find"
+      ],
+      "script": "export LC_ALL=C\n: > f\nfind f -links ++0 -size -+1c\nfind f -fprintf out 2>&1 || echo \"$?\"\nfind f -true -a -daystart 2>&1 || echo \"$?\"\nfind f -true -o f 2>&1 || echo \"$?\"\nfind f -mtime +NaN 2>&1 || echo \"$?\"\nfind -Dhelp f 2>&1 || echo \"$?\"\nfind -O1a f 2>&1 || echo \"$?\"\nfind f -printf 'before\\c%Q' 2>&1\necho\n",
+      "expected_status": 0,
+      "stdout": "f\nfind: invalid argument `out' to `-fprintf'\n1\nfind: expected an expression after '-daystart'\n1\nfind: paths must precede expression: `f'\nfind: possible unquoted pattern after predicate `-o'?\n1\nfind: invalid not-a-number argument: `NaN'\n1\nfind: unknown predicate `-Dhelp'\n1\nfind: Invalid optimisation level 1a\n1\nbefore\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "daystart-open-boundaries",
+      "kind": "contract",
+      "purpose": "Check both endpoints of the day and minute windows at midnight.",
+      "requires": [
+        "find",
+        "touch"
+      ],
+      "script": "export LC_ALL=C TZ=UTC0\ntouch -d 'today 00:00' start\ntouch -d 'today 00:00:01' after\ntouch -d 'tomorrow 00:00' end\ntouch -d 'tomorrow 00:00:01' next\nfor pred in -mtime -mmin; do\n  for n in 0 +0 -0 1 +1 -1; do\n    echo \"$pred $n\"\n    find start after end next -daystart \"$pred\" \"$n\"\n  done\ndone\n",
+      "expected_status": 0,
+      "stdout": "-mtime 0\nafter\nend\n-mtime +0\n-mtime -0\nend\nnext\n-mtime 1\nstart\n-mtime +1\n-mtime -1\nstart\nafter\nend\nnext\n-mmin 0\nnext\n-mmin +0\nstart\nafter\n-mmin -0\nnext\n-mmin 1\nend\n-mmin +1\nstart\nafter\n-mmin -1\nend\nnext\n",
+      "stderr": "empty"
     }
   ]
 }
