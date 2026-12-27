@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "loadable": "dosfslabel",
+  "reference": "Recorded with Debian 13 in the disposable VM using the parity sandbox.",
+  "coverage": [
+    "Read, replace and clear a name, and change the serial independently.",
+    "Reject invalid names and serials before modifying the volume."
+  ],
+  "exclusions": [
+    "Hardware operations require the disposable VM.",
+    "Help descriptions use independent wording."
+  ],
+  "cases": [
+    {
+      "id": "labels",
+      "kind": "contract",
+      "purpose": "Read, replace and clear a name, and change the serial independently.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nset +e\nexec 2>&1\nexport LC_ALL=C TZ=UTC\nset +e\nexec 2>&1\nfor opts in \"1440\" \"8192 -F16 -s2\" \"2048 -F32\"; do\n    mkfs.fat --invariant -C img $opts -n FIRST\n    dosfslabel img\n    dosfslabel -i img\n    dosfslabel img \"MY DISK\"\n    dosfslabel img\n    dosfslabel --volume-id img abcd\n    dosfslabel -i img\n    dosfslabel -r img\n    dosfslabel img\n    echo \"status $?\"\n    fsck.fat -n img\n    rm img\ndone\n",
+      "stdout": "mkfs.fat 4.2 (2021-01-31)\nFIRST\n1234abcd\nMY DISK\n0000abcd\nstatus 0\nfsck.fat 4.2 (2021-01-31)\nimg: 0 files, 0/2847 clusters\nmkfs.fat 4.2 (2021-01-31)\nFIRST\n1234abcd\nMY DISK\n0000abcd\nstatus 0\nfsck.fat 4.2 (2021-01-31)\nimg: 0 files, 0/8143 clusters\nWARNING: Number of clusters for 32 bit FAT is less then suggested minimum.\nmkfs.fat 4.2 (2021-01-31)\nWarning: Filesystem is FAT32 according to fat_length and fat32_length fields,\n  but has only 4000 clusters, less than the required minimum of 65525.\n  This may lead to problems on some systems.\nFIRST\nWarning: Filesystem is FAT32 according to fat_length and fat32_length fields,\n  but has only 4000 clusters, less than the required minimum of 65525.\n  This may lead to problems on some systems.\n1234abcd\nWarning: Filesystem is FAT32 according to fat_length and fat32_length fields,\n  but has only 4000 clusters, less than the required minimum of 65525.\n  This may lead to problems on some systems.\nWarning: Filesystem is FAT32 according to fat_length and fat32_length fields,\n  but has only 4000 clusters, less than the required minimum of 65525.\n  This may lead to problems on some systems.\nMY DISK\nWarning: Filesystem is FAT32 according to fat_length and fat32_length fields,\n  but has only 4000 clusters, less than the required minimum of 65525.\n  This may lead to problems on some systems.\nWarning: Filesystem is FAT32 according to fat_length and fat32_length fields,\n  but has only 4000 clusters, less than the required minimum of 65525.\n  This may lead to problems on some systems.\n0000abcd\nWarning: Filesystem is FAT32 according to fat_length and fat32_length fields,\n  but has only 4000 clusters, less than the required minimum of 65525.\n  This may lead to problems on some systems.\nWarning: Filesystem is FAT32 according to fat_length and fat32_length fields,\n  but has only 4000 clusters, less than the required minimum of 65525.\n  This may lead to problems on some systems.\nstatus 0\nWarning: Filesystem is FAT32 according to fat_length and fat32_length fields,\n  but has only 4000 clusters, less than the required minimum of 65525.\n  This may lead to problems on some systems.\nfsck.fat 4.2 (2021-01-31)\nimg: 0 files, 1/4000 clusters\n"
+    },
+    {
+      "id": "errors",
+      "kind": "contract",
+      "purpose": "Reject invalid names and serials before modifying the volume.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nset +e\nexec 2>&1\nexport LC_ALL=C TZ=UTC\nset +e\nexec 2>&1\ndosfslabel --version\nmkfs.vfat --invariant -C img 1024\nrun () { dosfslabel \"$@\"; echo \"status $?\"; }\nrun img \"\"\nrun img \" XYZ\"\nrun img \"BAD.NAME\"\nrun img ABCDEFGHIJKL\nrun -i img 100000000\nrun -i img xyz\nrun -r img NEW\nrun missing\ncksum < img\n",
+      "stdout": "fatlabel 4.2 (2021-01-31)\nmkfs.fat 4.2 (2021-01-31)\nfatlabel: labels can't be empty or white space only\nstatus 1\nfatlabel: labels can't start with a space character\nstatus 1\nfatlabel: labels with characters *?.,;:/\\|+=<>[]\" are not allowed\nstatus 1\nfatlabel: labels can be no longer than 11 characters\nstatus 1\nfatlabel: given volume ID does not fit in 32 bit\nstatus 1\nfatlabel: volume ID must be a hexadecimal number\nstatus 1\nfatlabel: giving new value with --reset not allowed\nstatus 1\nopen: No such file or directory\nstatus 6\n973425519 1048576\n"
+    }
+  ]
+}

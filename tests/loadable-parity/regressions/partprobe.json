@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "loadable": "partprobe",
+  "reference": "Recorded with Debian 13 in the disposable VM using the parity sandbox.",
+  "coverage": [
+    "Check option forms, operand counts and error statuses.",
+    "Read a DOS table and an empty image in dry-run mode."
+  ],
+  "exclusions": [
+    "Hardware operations require the disposable VM.",
+    "Help descriptions use independent wording."
+  ],
+  "cases": [
+    {
+      "id": "arguments",
+      "kind": "contract",
+      "purpose": "Check option forms, operand counts and error statuses.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nset +e\nexec 2>&1\n: > file\nrun () { partprobe \"$@\"; echo \"status $?\"; }\nrun --summary --dry-run absent\nrun -ds absent missing\nrun -ds file\nrun --bogus\nrun -Q\n",
+      "stdout": "Error: Could not stat device absent - No such file or directory.\nstatus 1\nError: Could not stat device absent - No such file or directory.\nError: Could not stat device missing - No such file or directory.\nstatus 1\nError: The device /work/file is so small that it cannot possibly store a file system or partition table.  Perhaps you selected the wrong device?\nstatus 1\npartprobe: unrecognized option '--bogus'\nTry `partprobe --help' for more information.\nstatus 1\npartprobe: invalid option -- 'Q'\nTry `partprobe --help' for more information.\nstatus 1\n"
+    },
+    {
+      "id": "summary",
+      "kind": "contract",
+      "purpose": "Read a DOS table and an empty image in dry-run mode.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nset +e\nexec 2>&1\ntruncate -s 2M disk\npartprobe -ds disk\nprintf '\\203' | dd of=disk bs=1 seek=450 conv=notrunc status=none\nprintf '\\001\\0\\0\\0\\200\\0\\0\\0' | dd of=disk bs=1 seek=454 conv=notrunc status=none\nprintf '\\125\\252' | dd of=disk bs=1 seek=510 conv=notrunc status=none\npartprobe --dry-run --summary disk\n",
+      "stdout": "/work/disk: msdos partitions\n/work/disk: msdos partitions 1\n"
+    }
+  ]
+}

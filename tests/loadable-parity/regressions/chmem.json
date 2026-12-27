@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "loadable": "chmem",
+  "reference": "Recorded with Debian 13 in the disposable VM using the parity sandbox.",
+  "coverage": [
+    "Check option forms, operand counts and error statuses."
+  ],
+  "exclusions": [
+    "Hardware operations require the disposable VM.",
+    "Help descriptions use independent wording."
+  ],
+  "cases": [
+    {
+      "id": "arguments",
+      "kind": "contract",
+      "purpose": "Check option forms, operand counts and error statuses.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nset +e\nexec 2>&1\n: > file\nrun () { chmem \"$@\"; echo \"status $?\"; }\nrun --version\nrun\nrun extra\nrun -e\nrun -d 1 2\nrun -d -e 128\nrun -z bad -d 1\nrun --disable --enable --blocks 0\nrun --bogus\nrun -Q\n",
+      "stdout": "chmem: Failed to read /sys/devices/system/memory: No such file or directory\nstatus 1\nchmem: Failed to read /sys/devices/system/memory: No such file or directory\nstatus 1\nchmem: Failed to read /sys/devices/system/memory: No such file or directory\nstatus 1\nchmem: Failed to read /sys/devices/system/memory: No such file or directory\nstatus 1\nchmem: Failed to read /sys/devices/system/memory: No such file or directory\nstatus 1\nchmem: Failed to read /sys/devices/system/memory: No such file or directory\nstatus 1\nchmem: Failed to read /sys/devices/system/memory: No such file or directory\nstatus 1\nchmem: Failed to read /sys/devices/system/memory: No such file or directory\nstatus 1\nchmem: Failed to read /sys/devices/system/memory: No such file or directory\nstatus 1\nchmem: Failed to read /sys/devices/system/memory: No such file or directory\nstatus 1\n"
+    }
+  ]
+}

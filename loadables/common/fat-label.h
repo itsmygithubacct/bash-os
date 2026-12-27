@@ -61,6 +61,8 @@ fatlabel_main (int argc, char **argv)
     fat_byte name[11];
     bos_getopt_init (&g,fat_prog,"irc:hV",opts,fat_words);
     g.no_hint = 1;
+    /* Option errors use argv[0], label validation always says fatlabel. */
+    fat_prog = "fatlabel";
     while ((c = bos_getopt_next (&g)) != -1)
         switch (c) {
         case 'i': id = 1; break;

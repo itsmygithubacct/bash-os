@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "loadable": "resizepart",
+  "reference": "Recorded with Debian 13 in the disposable VM using the parity sandbox.",
+  "coverage": [
+    "Check option forms, operand counts and error statuses."
+  ],
+  "exclusions": [
+    "Hardware operations require the disposable VM.",
+    "Help descriptions use independent wording."
+  ],
+  "cases": [
+    {
+      "id": "arguments",
+      "kind": "contract",
+      "purpose": "Check option forms, operand counts and error statuses.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nset +e\nexec 2>&1\n: > file\nrun () { resizepart \"$@\"; echo \"status $?\"; }\nrun --version\nrun\nrun absent 1\nrun absent 1 2 3\nrun absent x 2\nrun missing 1 2\nrun file 1 512\nrun --bogus\nrun -Q\nrun -- absent 1 2\nrun -- bad 1\nrun file 4294967296 1\n",
+      "stdout": "resizepart from util-linux 2.41.5\nstatus 0\nresizepart: not enough arguments\nTry 'resizepart --help' for more information.\nstatus 1\nresizepart: not enough arguments\nTry 'resizepart --help' for more information.\nstatus 1\nresizepart: not enough arguments\nTry 'resizepart --help' for more information.\nstatus 1\nresizepart: invalid partition number argument: 'x'\nstatus 1\nresizepart: cannot open missing: No such file or directory\nstatus 1\nresizepart: file: failed to get start of the partition number 1: Success\nstatus 1\nresizepart: unrecognized option '--bogus'\nTry 'resizepart --help' for more information.\nstatus 1\nresizepart: invalid option -- 'Q'\nTry 'resizepart --help' for more information.\nstatus 1\nresizepart: not enough arguments\nTry 'resizepart --help' for more information.\nstatus 1\nresizepart: invalid partition number argument: 'bad'\nstatus 1\nresizepart: invalid partition number argument: '4294967296': Numerical result out of range\nstatus 1\n"
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "loadable": "fsck.cramfs",
+  "reference": "Recorded with Debian 13 in the disposable VM using the parity sandbox.",
+  "coverage": [
+    "Check option forms, operand counts and error statuses.",
+    "Verify CRC errors, short images and extraction of a compressed tree."
+  ],
+  "exclusions": [
+    "Hardware operations require the disposable VM.",
+    "Help descriptions use independent wording."
+  ],
+  "cases": [
+    {
+      "id": "arguments",
+      "kind": "contract",
+      "purpose": "Check option forms, operand counts and error statuses.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nset +e\nexec 2>&1\n: > file\nrun () { fsck.cramfs \"$@\"; echo \"status $?\"; }\nrun --version\nrun\nrun missing\nrun file\nrun file more\nrun -b bad file\nrun --extract=dir absent\nrun .\nrun --bogus\nrun -Q\n",
+      "stdout": "fsck.cramfs from util-linux 2.41.5\nstatus 0\nfsck.cramfs: bad usage\nTry 'fsck.cramfs --help' for more information.\nstatus 16\nfsck.cramfs: cannot open missing: No such file or directory\nstatus 8\nfsck.cramfs: file length too short\nstatus 4\nfsck.cramfs: bad usage\nTry 'fsck.cramfs --help' for more information.\nstatus 16\nfsck.cramfs: invalid blocksize argument: 'bad'\nstatus 16\nfsck.cramfs: cannot open absent: No such file or directory\nstatus 8\nfsck.cramfs: not a block device or file: .\nstatus 8\nfsck.cramfs: unrecognized option '--bogus'\nTry 'fsck.cramfs --help' for more information.\nstatus 16\nfsck.cramfs: invalid option -- 'Q'\nTry 'fsck.cramfs --help' for more information.\nstatus 16\n"
+    },
+    {
+      "id": "extract",
+      "kind": "contract",
+      "purpose": "Verify CRC errors, short images and extraction of a compressed tree.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nset +e\nexec 2>&1\n# Compare owner truncation warnings with the source metadata, so the\n# recorded output works with either small or large numeric IDs.\nbuild_image () {\n    : > expected\n    if (( $(stat -c %u src/a) > 65535 )); then\n        echo 'mkfs.cramfs: warning: uids truncated to 16 bits.  (This may be a security concern.)' >> expected\n    fi\n    if (( $(stat -c %g src/a) > 255 )); then\n        echo 'mkfs.cramfs: warning: gids truncated to 8 bits.  (This may be a security concern.)' >> expected\n    fi\n    mkfs.cramfs \"$@\" 2> warnings || echo \"build status $?\"\n    cmp expected warnings && echo 'owner diagnostics OK'\n}\nmkdir -p src/sub\nprintf 'hello\\n' > src/a\nln -s a src/b\ncp src/a src/sub/c\nbuild_image -N big src img\nfsck.cramfs -vay img\nfsck.cramfs --extract=unpacked img\ncat unpacked/a unpacked/sub/c\nreadlink unpacked/b\nfsck.cramfs --extract=unpacked img\necho \"status $?\"\nprintf x | dd of=img bs=1 seek=100 conv=notrunc status=none\nfsck.cramfs img\necho \"status $?\"\ntruncate -s 128 img\nfsck.cramfs img\necho \"status $?\"\n",
+      "stdout": "owner diagnostics OK\ncramfs endianness is big\nimg: OK\nhello\nhello\na\nfsck.cramfs: mkdir failed: unpacked: File exists\nstatus 8\nfsck.cramfs: crc error\nstatus 4\nfsck.cramfs: file length too short\nstatus 4\n"
+    }
+  ]
+}

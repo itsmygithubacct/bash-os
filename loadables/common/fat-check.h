@@ -21,7 +21,7 @@ static struct {
 static void __attribute__((noreturn))
 ck_usage (int error)
 {
-    fputs ("Usage: fsck.fat [OPTIONS] DEVICE\n"
+    fprintf (error ? stderr : stdout, "Usage: %s [OPTIONS] DEVICE\n"
            "Inspect FAT allocation and directory structures.\n"
            "  -n         report without writing\n"
            "  -a -p -y   apply automatic repairs\n"
@@ -39,7 +39,7 @@ ck_usage (int error)
            "  -S         check for spaces inside short names\n"
            "  -w         write directory updates immediately\n"
            "  -f         recover orphan chains as files\n"
-           "  --help     display these options\n",error ? stderr : stdout);
+           "  --help     display these options\n",fat_prog);
     _exit (bos_finish_output (error ? 2 : 0));
 }
 

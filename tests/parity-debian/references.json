@@ -3816,6 +3816,166 @@
     },
     {
       "loadables": [
+        "blkpr"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux-extra"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "blkzone"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "cfdisk"
+      ],
+      "kind": "cli",
+      "packages": [
+        "fdisk"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "chcpu"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "chmem"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "dosfsck"
+      ],
+      "kind": "cli",
+      "packages": [
+        "dosfstools"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "dosfslabel"
+      ],
+      "kind": "cli",
+      "packages": [
+        "dosfstools"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "fsck.cramfs"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux-extra"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "fsck.msdos"
+      ],
+      "kind": "cli",
+      "packages": [
+        "dosfstools"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "fsck.vfat"
+      ],
+      "kind": "cli",
+      "packages": [
+        "dosfstools"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "mkfs.bfs"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux-extra"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "mkfs.cramfs"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux-extra"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "mkfs.msdos"
+      ],
+      "kind": "cli",
+      "packages": [
+        "dosfstools"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "partprobe"
+      ],
+      "kind": "cli",
+      "packages": [
+        "parted"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "readprofile"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "resizepart"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux-extra"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
         "fatlabel"
       ],
       "kind": "cli",

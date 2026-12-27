@@ -144,13 +144,23 @@ zcat: force help list quiet synchronous recursive suffix test verbose version
 zstd: adapt auto-threads decompress dict exclude-compressed fast filelist force format help keep long maxdict no-dict output-dir-flat output-dir-mirror patch-from priority quiet rm rsyncable single-thread size-hint stdout stream-size target-compressed-block-size test trace train train-cover train-fastcover train-legacy ultra verbose version
 zstdcat: adapt auto-threads decompress dict exclude-compressed fast filelist force format help keep long maxdict no-dict output-dir-flat output-dir-mirror patch-from priority quiet rm rsyncable single-thread size-hint stdout stream-size target-compressed-block-size test trace train train-cover train-fastcover train-legacy ultra verbose version
 blkid: cache-file no-encoding no-part-details garbage-collect output list-filesystems match-tag match-token list-one label uuid probe hint info size offset usages match-types version help
+blkpr: command flag help key oldkey type version
+blkzone: count force help length offset verbose version
 blockdev: flushbufs getalignoff getbsz getdiscardzeroes getdiskseq getfra getiomin getioopt getmaxsect getpbsz getra getro getsize getsize64 getss getsz getzonesz help report rereadpt setbsz setfra setra setro setrw version
+cfdisk: color help lock read-only sector-size version zero
+chcpu: configure deconfigure disable dispatch enable help rescan version
+chmem: blocks disable enable help verbose version zone
 dmidecode: dev-mem dump dump-bin from-dump handle help list-strings list-types no-quirks no-sysfs oem-string quiet string type version
 dmsetup: addnodeoncreate addnodeonresume checks columns concise deferred exec force gid headings help inactive major manglename minor mode nameprefixes noflush noheadings nolockfs noopencount notable noudevrules noudevsync readahead readonly retry select separator setuuid showkeys sort table target tree udevcookie uid uuid verbose verifyudev version yes
+dosfsck: help variant
+dosfslabel: codepage help reset version volume-id
 fatlabel: codepage help reset version volume-id
 fdisk: bytes color compatibility cylinders getsz heads help list list-details lock noauto-pt output protect-boot sectors sector-size type units version wipe wipe-partitions
 fsck: help version
+fsck.cramfs: blocksize extract help verbose version
 fsck.fat: help variant
+fsck.msdos: help variant
+fsck.vfat: help variant
 fsfreeze: help freeze unfreeze version
 fstrim: all fstab help listed-in version offset length minimum types verbose quiet-unsupported dry-run
 genetstat: all help interfaces listening numeric programs route statistics tcp udp unix version
@@ -159,10 +169,15 @@ hwclock: adjust help localtime show hctosys utc version systohc verbose set para
 losetup: all set-capacity detach detach-all find nooverlap help associated json list sector-size noheadings offset output output-all sizelimit partscan read-only direct-io raw loop-ref show verbose version
 mkfs: help type verbose version
 mkdosfs: codepage help invariant mbr offset variant
+mkfs.bfs: fname help inodes lock verbose version vname
 mkfs.fat: codepage help invariant mbr offset variant
+mkfs.msdos: codepage help invariant mbr offset variant
 mkfs.vfat: codepage help invariant mbr offset variant
 mkswap: check force quiet pagesize label swapversion uuid endianness offset size file version help lock verbose
+partprobe: dry-run help summary version
 poweroff: force halt help no-wall no-wtmp poweroff reboot wtmp-only
+readprofile: all counters help histbin info mapfile multiplier no-auto profile reset verbose version
 reboot: force halt help no-wall no-wtmp poweroff reboot wtmp-only
+resizepart: help version
 sysctl: all deprecated dry-run binary ignore names values load quiet write system pattern help version
 wipefs: all backup force help lock no-act offset parsable quiet types version json noheadings output

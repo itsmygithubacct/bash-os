@@ -130,6 +130,10 @@
       ]
     },
     "findfs": { "libs": ["-lblkid"], "requires": ["blkid"] },
+    "cfdisk": { "requires": ["infocmp"] },
+    "fsck.cramfs": { "libs": ["-lz"] },
+    "mkfs.cramfs": { "libs": ["-lz"] },
+    "readprofile": { "libs": ["-lz"] },
     "parted": { "libs": ["-lblkid"], "requires": ["blkid"] },
     "partx": { "libs": ["-lblkid"], "requires": ["blkid"] },
     "sfdisk": { "libs": ["-lblkid"], "requires": ["blkid"] },

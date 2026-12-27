@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "loadable": "blkpr",
+  "reference": "Recorded with Debian 13 in the disposable VM using the parity sandbox.",
+  "coverage": [
+    "Check option forms, operand counts and error statuses."
+  ],
+  "exclusions": [
+    "Hardware operations require the disposable VM.",
+    "Help descriptions use independent wording."
+  ],
+  "cases": [
+    {
+      "id": "arguments",
+      "kind": "contract",
+      "purpose": "Check option forms, operand counts and error statuses.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nset +e\nexec 2>&1\n: > file\nrun () { blkpr \"$@\"; echo \"status $?\"; }\nrun --version\nrun\nrun absent\nrun a b\nrun -c bad\nrun --flag invalid\nrun --type=invalid\nrun -k bad\nrun -K bad\nrun -c reserve -t write-exclusive -k 42 absent\nrun -c clear --key=1K file\nrun -c register -K 1 -k 2 -f ignore-key file\nrun --bogus\nrun -Q\n",
+      "stdout": "blkpr from util-linux 2.41.5\nstatus 0\nblkpr: no device specified\nstatus 1\nblkpr: cannot open absent: No such file or directory\nstatus 1\nblkpr: unexpected number of arguments\nTry 'blkpr --help' for more information.\nstatus 1\nblkpr: unknown command: Invalid argument\nstatus 1\nblkpr: unknown flag: Invalid argument\nstatus 1\nblkpr: unknown type: Invalid argument\nstatus 1\nblkpr: failed to parse key: 'bad': Invalid argument\nstatus 1\nblkpr: failed to parse old key: 'bad': Invalid argument\nstatus 1\nblkpr: cannot open absent: No such file or directory\nstatus 1\nblkpr: pr ioctl failed: Inappropriate ioctl for device\nstatus 1\nblkpr: pr ioctl failed: Inappropriate ioctl for device\nstatus 1\nblkpr: unrecognized option '--bogus'\nTry 'blkpr --help' for more information.\nstatus 1\nblkpr: invalid option -- 'Q'\nTry 'blkpr --help' for more information.\nstatus 1\n"
+    }
+  ]
+}

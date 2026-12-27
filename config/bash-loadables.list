@@ -231,6 +231,22 @@ sulogin|sulogin [OPTION]... [TTY]
 ctrlaltdel|ctrlaltdel [hard|soft]
 fsck.minix|fsck.minix [-larvsmf] DEVICE
 mkfs.minix|mkfs.minix [OPTION]... DEVICE [BLOCKS]
+blkpr|blkpr [options] <device>
+blkzone|blkzone <command> [options] <device>
+cfdisk|cfdisk [options] <disk>
+chcpu|chcpu [options]
+chmem|chmem [options] [SIZE|RANGE|BLOCKRANGE]
+dosfsck|dosfsck [OPTION]... DEVICE
+dosfslabel|dosfslabel [OPTION]... DEVICE [NEW]
+fsck.cramfs|fsck.cramfs [options] <file>
+fsck.msdos|fsck.msdos [OPTION]... DEVICE
+fsck.vfat|fsck.vfat [OPTION]... DEVICE
+mkfs.bfs|mkfs.bfs [options] device [block-count]
+mkfs.cramfs|mkfs.cramfs [-h] [-v] [-b blksize] [-e edition] [-N endian] [-i file] [-n name] dirname outfile
+mkfs.msdos|mkfs.msdos [OPTION]... DEVICE [BLOCKS]
+partprobe|partprobe [OPTION] [DEVICE]...
+readprofile|readprofile [options]
+resizepart|resizepart <disk device> <partition number> <length>
 fatlabel|fatlabel [OPTION]... DEVICE [NEW]
 fsck.fat|fsck.fat [OPTION]... DEVICE
 mkdosfs|mkdosfs [OPTION]... DEVICE [BLOCKS]
