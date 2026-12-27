@@ -87,6 +87,7 @@
 #include <unistd.h>
 
 #include "loadables.h"
+#include "child-wait.h"
 #include "variables.h"
 #include "bashcred_privdrop.h"
 
@@ -1326,34 +1327,23 @@ bsv_clone_namespace (const char *ns)
     }
   if (flags == 0) return 0;
 
-  struct sigaction chld_dfl, chld_save;
-  sigset_t chld_set, old_set;
-  memset (&chld_dfl, 0, sizeof chld_dfl);
-  chld_dfl.sa_handler = SIG_DFL;
-  sigemptyset (&chld_dfl.sa_mask);
-  sigaction (SIGCHLD, &chld_dfl, &chld_save);
-  sigemptyset (&chld_set);
-  sigaddset (&chld_set, SIGCHLD);
-  if (sigprocmask (SIG_BLOCK, &chld_set, &old_set) < 0)
-    {
-      sigaction (SIGCHLD, &chld_save, NULL);
-      return -1;
-    }
+  bos_child_wait guard;
+  if (bos_child_wait_begin (&guard) < 0)
+    return -1;
 
   pid_t pid = (pid_t) syscall (SYS_clone, (long) (flags | SIGCHLD),
                                (void *) NULL, (void *) NULL,
                                (void *) NULL, 0L);
   if (pid < 0)
     {
-      sigprocmask (SIG_SETMASK, &old_set, NULL);
-      sigaction (SIGCHLD, &chld_save, NULL);
+      bos_child_wait_end (&guard);
       fprintf (stderr, "sv: clone namespace %s: %s\n",
                ns, strerror (errno));
       return -1;
     }
   if (pid == 0)
     {
-      sigprocmask (SIG_SETMASK, &old_set, NULL);
+      bos_child_wait_child (&guard);
       return 0;
     }
 
@@ -1361,13 +1351,11 @@ bsv_clone_namespace (const char *ns)
   while (waitpid (pid, &st, 0) < 0)
     {
       if (errno == EINTR) continue;
-      sigprocmask (SIG_SETMASK, &old_set, NULL);
-      sigaction (SIGCHLD, &chld_save, NULL);
+      bos_child_wait_end (&guard);
       fprintf (stderr, "sv: wait namespace child: %s\n", strerror (errno));
       _exit (127);
     }
-  sigprocmask (SIG_SETMASK, &old_set, NULL);
-  sigaction (SIGCHLD, &chld_save, NULL);
+  bos_child_wait_end (&guard);
   if (WIFEXITED (st)) _exit (WEXITSTATUS (st));
   if (WIFSIGNALED (st)) _exit (128 + WTERMSIG (st));
   _exit (127);
@@ -3456,17 +3444,9 @@ bsv_once_shared (const char *name)
 
   /* Reset and block SIGCHLD so bash's reaper doesn't race our waitpid. */
   {
-    struct sigaction chld_dfl, chld_save;
-    sigset_t chld_set, old_set;
-    memset (&chld_dfl, 0, sizeof chld_dfl);
-    chld_dfl.sa_handler = SIG_DFL;
-    sigemptyset (&chld_dfl.sa_mask);
-    sigaction (SIGCHLD, &chld_dfl, &chld_save);
-    sigemptyset (&chld_set);
-    sigaddset (&chld_set, SIGCHLD);
-    if (sigprocmask (SIG_BLOCK, &chld_set, &old_set) < 0)
+    bos_child_wait guard;
+    if (bos_child_wait_begin (&guard) < 0)
       {
-        sigaction (SIGCHLD, &chld_save, NULL);
         builtin_error ("sigprocmask: %s", strerror (errno));
         return EXECUTION_FAILURE;
       }
@@ -3477,8 +3457,7 @@ bsv_once_shared (const char *name)
                                          NULL, &sink);
     if (pid < 0)
       {
-        sigprocmask (SIG_SETMASK, &old_set, NULL);
-        sigaction (SIGCHLD, &chld_save, NULL);
+        bos_child_wait_end (&guard);
         builtin_error ("fork: %s", strerror (errno));
         return EXECUTION_FAILURE;
       }
@@ -3500,15 +3479,13 @@ bsv_once_shared (const char *name)
     if (sink.failed)
       {
         bsv_run_finish (name, st, logfile);
-        sigprocmask (SIG_SETMASK, &old_set, NULL);
-        sigaction (SIGCHLD, &chld_save, NULL);
+        bos_child_wait_end (&guard);
         builtin_error ("log: write/read error: %s", strerror (sink.failed));
         return EXECUTION_FAILURE;
       }
     if (w < 0)
       {
-        sigprocmask (SIG_SETMASK, &old_set, NULL);
-        sigaction (SIGCHLD, &chld_save, NULL);
+        bos_child_wait_end (&guard);
         builtin_error ("waitpid: %s", strerror (errno));
         return EXECUTION_FAILURE;
       }
@@ -3517,22 +3494,19 @@ bsv_once_shared (const char *name)
       {
         int rc = WEXITSTATUS (st);
         bsv_run_finish (name, st, logfile);
-        sigprocmask (SIG_SETMASK, &old_set, NULL);
-        sigaction (SIGCHLD, &chld_save, NULL);
+        bos_child_wait_end (&guard);
         printf ("%s: exited rc=%d\n", name, rc);
         return rc == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
       }
     else if (WIFSIGNALED (st))
       {
         bsv_run_finish (name, st, logfile);
-        sigprocmask (SIG_SETMASK, &old_set, NULL);
-        sigaction (SIGCHLD, &chld_save, NULL);
+        bos_child_wait_end (&guard);
         printf ("%s: signal %d\n", name, WTERMSIG (st));
         return EXECUTION_FAILURE;
       }
     bsv_run_finish (name, st, logfile);
-    sigprocmask (SIG_SETMASK, &old_set, NULL);
-    sigaction (SIGCHLD, &chld_save, NULL);
+    bos_child_wait_end (&guard);
     printf ("%s: exited\n", name);
     return EXECUTION_SUCCESS;
   }
@@ -4536,17 +4510,9 @@ bsv_once_with_listen_fd (const char *name, int listen_fd)
   bsv_path (logfile, sizeof logfile, bsv_log_dir, name, NULL);
   bsv_log_policy_for (name, &log_policy);
 
-  struct sigaction chld_dfl, chld_save;
-  sigset_t chld_set, old_set;
-  memset (&chld_dfl, 0, sizeof chld_dfl);
-  chld_dfl.sa_handler = SIG_DFL;
-  sigemptyset (&chld_dfl.sa_mask);
-  sigaction (SIGCHLD, &chld_dfl, &chld_save);
-  sigemptyset (&chld_set);
-  sigaddset (&chld_set, SIGCHLD);
-  if (sigprocmask (SIG_BLOCK, &chld_set, &old_set) < 0)
+  bos_child_wait guard;
+  if (bos_child_wait_begin (&guard) < 0)
     {
-      sigaction (SIGCHLD, &chld_save, NULL);
       builtin_error ("sigprocmask: %s", strerror (errno));
       return EXECUTION_FAILURE;
     }
@@ -4556,15 +4522,14 @@ bsv_once_with_listen_fd (const char *name, int listen_fd)
   if (pid < 0)
     {
       bsv_log_unshare ();
-      sigprocmask (SIG_SETMASK, &old_set, NULL);
-      sigaction (SIGCHLD, &chld_save, NULL);
+      bos_child_wait_end (&guard);
       builtin_error ("fork: %s", strerror (errno));
       return EXECUTION_FAILURE;
     }
 
   if (pid == 0)
     {
-      sigprocmask (SIG_SETMASK, &old_set, NULL);
+      bos_child_wait_child (&guard);
       int fd = bsv_open_new_log (logfile, &log_policy);
       if (fd >= 0)
         {
@@ -4598,8 +4563,7 @@ bsv_once_with_listen_fd (const char *name, int listen_fd)
   while ((w = waitpid (pid, &st, 0)) < 0 && errno == EINTR)
     ;
   bsv_log_unshare ();
-  sigprocmask (SIG_SETMASK, &old_set, NULL);
-  sigaction (SIGCHLD, &chld_save, NULL);
+  bos_child_wait_end (&guard);
   if (w < 0)
     {
       builtin_error ("waitpid: %s", strerror (errno));

@@ -1247,17 +1247,8 @@ static int bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx);
 static int
 bf_run (char **argv, int fd, int no_stdin)
 {
-    struct sigaction chld_dfl, chld_save;
-    memset (&chld_dfl, 0, sizeof chld_dfl);
-    chld_dfl.sa_handler = SIG_DFL;
-    sigemptyset (&chld_dfl.sa_mask);
-    sigaction (SIGCHLD, &chld_dfl, &chld_save);
-
-    sigset_t chld_set, prev_mask;
-    sigemptyset (&chld_set);
-    sigaddset (&chld_set, SIGCHLD);
-    sigprocmask (SIG_BLOCK, &chld_set, &prev_mask);
-
+    bos_child_wait guard;
+    bos_child_wait_begin (&guard);
     maybe_make_export_env ();
     fflush (stdout);
     fflush (stderr);
@@ -1265,7 +1256,7 @@ bf_run (char **argv, int fd, int no_stdin)
     int rc = 0;
     if (pid == 0) {
         bos_prepare_child ();
-        sigprocmask (SIG_SETMASK, &prev_mask, NULL);
+        bos_child_wait_child (&guard);
         if (fd != -1 && fchdir (fd) < 0) {
             fprintf (stderr, "find: fchdir: %s\n", strerror (errno));
             _exit (126);
@@ -1289,8 +1280,7 @@ bf_run (char **argv, int fd, int no_stdin)
     } else {
         builtin_error ("fork: %s", strerror (errno));
     }
-    sigprocmask (SIG_SETMASK, &prev_mask, NULL);
-    sigaction (SIGCHLD, &chld_save, NULL);
+    bos_child_wait_end (&guard);
     return rc;
 }
 

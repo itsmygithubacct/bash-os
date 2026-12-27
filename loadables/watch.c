@@ -945,8 +945,7 @@ bw_run_command (struct bw_state *s, int out)
 static int
 bw_run (struct bw_state *s)
 {
-  struct sigaction dfl, old_chld;
-  sigset_t chld, mask;
+  bos_child_wait guard;
   int pfd[2], status = 0, result;
 
   if (pipe (pfd) < 0)
@@ -955,19 +954,13 @@ bw_run (struct bw_state *s)
       return -1;
     }
   /* The shell must not reap this child. */
-  memset (&dfl, 0, sizeof dfl);
-  dfl.sa_handler = SIG_DFL;
-  sigemptyset (&dfl.sa_mask);
-  sigaction (SIGCHLD, &dfl, &old_chld);
-  sigemptyset (&chld);
-  sigaddset (&chld, SIGCHLD);
-  sigprocmask (SIG_BLOCK, &chld, &mask);
+  bos_child_wait_begin (&guard);
 
   fflush (NULL);
   pid_t pid = fork ();
   if (pid == 0)
     {
-      sigprocmask (SIG_SETMASK, &mask, NULL);
+      bos_child_wait_child (&guard);
       close (pfd[0]);
       bw_run_command (s, pfd[1]);
       _exit (127);
@@ -997,8 +990,7 @@ bw_run (struct bw_state *s)
       bw_child = 0;
     }
   close (pfd[0]);
-  sigprocmask (SIG_SETMASK, &mask, NULL);
-  sigaction (SIGCHLD, &old_chld, NULL);
+  bos_child_wait_end (&guard);
   return result < 0 ? -1 : status;
 }
 

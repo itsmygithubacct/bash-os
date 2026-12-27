@@ -105,6 +105,7 @@
 #include <sys/resource.h>
 
 #include "loadables.h"
+#include "child-wait.h"
 #include "hex.h"
 #include "civil-time.h"
 #include "zone-display.h"
@@ -5605,13 +5606,8 @@ bawk_pipe_open (int fd)
 
 /* V42-11 helper-exec hardening: explicit fork+execv replacement for
    popen(3). Preserves /bin/sh -c quoting and command semantics while
-   adding three properties popen() does not give us:
-     - SIGCHLD disposition reset to SIG_DFL before fork() so the
-       /bin/sh child does not inherit bash's async-aware handler /
-       SIG_IGN state (V42-09 class-fix pattern, made fatal by
-       V42-10's audit-sigchld-pattern.sh).
-     - SIGCHLD blocked around the parent fork() so a stray signal
-       can't be delivered before the child's pid is recorded.
+   adding two properties popen() does not give us:
+     - SIGCHLD blocked and SIG_DFL around the fork (bos_child_wait).
      - O_CLOEXEC on the parent pipe FD via pipe2() so the FD does
        not leak across any subsequent execve in the bash process.
    Returns FILE* and writes the child pid into *pid_out on success;
@@ -5623,17 +5619,10 @@ bawk_popen_guarded (const char *cmd, int read_mode, pid_t *pid_out, int *status_
     int pfd[2];
     if (pipe2 (pfd, O_CLOEXEC) < 0) return NULL;
 
-    sigset_t mask, oldmask;
-    sigemptyset (&mask);
-    sigaddset (&mask, SIGCHLD);
-    if (sigprocmask (SIG_BLOCK, &mask, &oldmask) < 0) {
+    bos_child_wait guard;
+    if (bos_child_wait_begin (&guard) < 0) {
         close (pfd[0]); close (pfd[1]); return NULL;
     }
-    struct sigaction sa_dfl, sa_save;
-    memset (&sa_dfl, 0, sizeof sa_dfl);
-    sa_dfl.sa_handler = SIG_DFL;
-    sigemptyset (&sa_dfl.sa_mask);
-    sigaction (SIGCHLD, &sa_dfl, &sa_save);
 
     maybe_make_export_env ();    /* the child gets the shell's exports, as ENVIRON shows */
     int status_pipe[2];
@@ -5641,8 +5630,7 @@ bawk_popen_guarded (const char *cmd, int read_mode, pid_t *pid_out, int *status_
     pid_t pid = has_status ? fork () : -1;
     if (pid < 0) {
         if (has_status) { close (status_pipe[0]); close (status_pipe[1]); }
-        sigaction (SIGCHLD, &sa_save, NULL);
-        sigprocmask (SIG_SETMASK, &oldmask, NULL);
+        bos_child_wait_end (&guard);
         close (pfd[0]); close (pfd[1]);
         return NULL;
     }
@@ -5674,7 +5662,7 @@ bawk_popen_guarded (const char *cmd, int read_mode, pid_t *pid_out, int *status_
             _exit (0);
         }
         close (status_pipe[1]);
-        /* Child: SIGCHLD already SIG_DFL via sa_dfl inheritance. Wire
+        /* Child: SIGCHLD already SIG_DFL, from the guard. Wire
            up stdin or stdout to the pipe, clear the other end, restore
            signal mask, and exec /bin/sh -c CMD. */
         if (read_mode) {
@@ -5686,15 +5674,14 @@ bawk_popen_guarded (const char *cmd, int read_mode, pid_t *pid_out, int *status_
             if (dup2 (pfd[0], STDIN_FILENO) < 0) _exit (127);
             close (pfd[0]);
         }
-        sigprocmask (SIG_SETMASK, &oldmask, NULL);
+        bos_child_wait_child (&guard);
         char *sh_argv[] = { bawk_lex_mawk ? "/bin/sh" : "sh", "-c", (char *) cmd, NULL };
         execve ("/bin/sh", sh_argv, export_env);
         _exit (127);
     }
 
     /* Parent. Restore signal state. */
-    sigaction (SIGCHLD, &sa_save, NULL);
-    sigprocmask (SIG_SETMASK, &oldmask, NULL);
+    bos_child_wait_end (&guard);
 
     close (status_pipe[1]);
     int parent_fd;

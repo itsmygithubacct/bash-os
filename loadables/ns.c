@@ -110,6 +110,7 @@
 #include <linux/seccomp.h>
 
 #include "loadables.h"
+#include "child-wait.h"
 
 /* Bash keeps exported shell variables in its own export_env cache.
    Loadables that exec directly must refresh and pass it explicitly; libc
@@ -932,16 +933,8 @@ bn_spawn_cmd (WORD_LIST *args)
        ECHILD instead of the service exit status. Temporarily reset it
        around clone+wait; the child inherits the default disposition
        too, which is the normal exec behavior for SIGCHLD. */
-    struct sigaction chld_dfl, chld_save;
-    memset (&chld_dfl, 0, sizeof chld_dfl);
-    chld_dfl.sa_handler = SIG_DFL;
-    sigemptyset (&chld_dfl.sa_mask);
-    sigaction (SIGCHLD, &chld_dfl, &chld_save);
-    sigset_t chld_set, old_set;
-    sigemptyset (&chld_set);
-    sigaddset (&chld_set, SIGCHLD);
-    if (sigprocmask (SIG_BLOCK, &chld_set, &old_set) < 0) {
-        sigaction (SIGCHLD, &chld_save, NULL);
+    bos_child_wait guard;
+    if (bos_child_wait_begin (&guard) < 0) {
         free (argv);
         return EXECUTION_FAILURE;
     }
@@ -956,8 +949,7 @@ bn_spawn_cmd (WORD_LIST *args)
                                  (void *) NULL, 0L);
     if (pid < 0) {
         builtin_error ("clone: %s", strerror (errno));
-        sigprocmask (SIG_SETMASK, &old_set, NULL);
-        sigaction (SIGCHLD, &chld_save, NULL);
+        bos_child_wait_end (&guard);
         free (argv);
         return EXECUTION_FAILURE;
     }
@@ -981,13 +973,13 @@ bn_spawn_cmd (WORD_LIST *args)
                     ;
                 if (WIFSIGNALED (st)) {
                     signal (WTERMSIG (st), SIG_DFL);
-                    sigprocmask (SIG_SETMASK, &old_set, NULL);
+                    bos_child_wait_child (&guard);
                     kill (getpid (), WTERMSIG (st));
                 }
                 _exit (WIFEXITED (st) ? WEXITSTATUS (st) : 1);
             }
         }
-        sigprocmask (SIG_SETMASK, &old_set, NULL);
+        bos_child_wait_child (&guard);
         /* Child: optionally set mount propagation on the new mount
            namespace root (util-linux `unshare --propagation MODE`
            semantics), before no-new-privs / exec. Only meaningful when
@@ -1061,12 +1053,10 @@ bn_spawn_cmd (WORD_LIST *args)
     while (waitpid (pid, &status, 0) < 0) {
         if (errno == EINTR) continue;
         builtin_error ("waitpid: %s", strerror (errno));
-        sigprocmask (SIG_SETMASK, &old_set, NULL);
-        sigaction (SIGCHLD, &chld_save, NULL);
+        bos_child_wait_end (&guard);
         return EXECUTION_FAILURE;
     }
-    sigprocmask (SIG_SETMASK, &old_set, NULL);
-    sigaction (SIGCHLD, &chld_save, NULL);
+    bos_child_wait_end (&guard);
     if (WIFEXITED (status)) return WEXITSTATUS (status);
     if (WIFSIGNALED (status)) return 128 + WTERMSIG (status);
     return EXECUTION_FAILURE;

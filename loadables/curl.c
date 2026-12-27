@@ -2602,16 +2602,8 @@ bc_https_exchange (const bc_opts *o, const bc_url *u, const char *req, size_t re
   if (pipe2 (out_pipe, O_CLOEXEC) < 0)
     { close (err_pipe[0]); close (err_pipe[1]); close (in_pipe[0]); close (in_pipe[1]); close (fd);
       bc_error ("pipe: %s", strerror (errno)); return -1; }
-  struct sigaction chld_dfl, chld_save;
-  memset (&chld_dfl, 0, sizeof chld_dfl);
-  chld_dfl.sa_handler = SIG_DFL;
-  sigemptyset (&chld_dfl.sa_mask);
-  sigaction (SIGCHLD, &chld_dfl, &chld_save);
-
-  sigset_t chld_set, prev_mask;
-  sigemptyset (&chld_set);
-  sigaddset (&chld_set, SIGCHLD);
-  sigprocmask (SIG_BLOCK, &chld_set, &prev_mask);
+  bos_child_wait guard;
+  bos_child_wait_begin (&guard);
 
   char hostport[320];
   char *argv[40];
@@ -2641,12 +2633,11 @@ bc_https_exchange (const bc_opts *o, const bc_url *u, const char *req, size_t re
   if (pid < 0)
     { close (in_pipe[0]); close (in_pipe[1]); close (out_pipe[0]); close (out_pipe[1]); close (fd);
       close (err_pipe[0]); close (err_pipe[1]);
-      sigprocmask (SIG_SETMASK, &prev_mask, NULL);
-      sigaction (SIGCHLD, &chld_save, NULL);
+      bos_child_wait_end (&guard);
       bc_error ("fork: %s", strerror (errno)); return -1; }
   if (pid == 0)
     {
-      sigprocmask (SIG_SETMASK, &prev_mask, NULL);
+      bos_child_wait_child (&guard);
       /* Out of the way of 0 to 3 first. */
       int in = fcntl (in_pipe[0], F_DUPFD, 10), out = fcntl (out_pipe[1], F_DUPFD, 10);
       int net = fcntl (fd, F_DUPFD, 10), err = fcntl (err_pipe[1], F_DUPFD, 10);
@@ -2680,8 +2671,7 @@ bc_https_exchange (const bc_opts *o, const bc_url *u, const char *req, size_t re
 
   int wstat = 0;
   while (bos_waitpid (pid, &wstat, 0) < 0 && errno == EINTR) ;
-  sigprocmask (SIG_SETMASK, &prev_mask, NULL);
-  sigaction (SIGCHLD, &chld_save, NULL);
+  bos_child_wait_end (&guard);
   /* What the child had to say is short and fits in the pipe. */
   char said[2048] = "";
   size_t ns = 0;

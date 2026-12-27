@@ -25,6 +25,7 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
+#include "child-wait.h"
 #include "temp-files.h"
 #include "cron-access.h"
 #include "cron-table.h"
@@ -506,29 +507,18 @@ bct_helper (void)
 static int
 bct_run_helper (const char *helper, char *const argv[], int input_fd, int output_fd)
 {
-    struct sigaction chld_dfl, chld_save;
-    memset (&chld_dfl, 0, sizeof chld_dfl);
-    chld_dfl.sa_handler = SIG_DFL;
-    sigemptyset (&chld_dfl.sa_mask);
-    sigset_t chld_set, prev_mask;
-    sigemptyset (&chld_set);
-    sigaddset (&chld_set, SIGCHLD);
-    if (sigprocmask (SIG_BLOCK, &chld_set, &prev_mask) < 0)
+    bos_child_wait guard;
+    if (bos_child_wait_begin (&guard) < 0)
         goto fail_fds;
-    if (sigaction (SIGCHLD, &chld_dfl, &chld_save) < 0) {
-        sigprocmask (SIG_SETMASK, &prev_mask, NULL);
-        goto fail_fds;
-    }
     fflush (stdout);
     fflush (stderr);
     pid_t pid = fork ();
     if (pid < 0) {
-        sigaction (SIGCHLD, &chld_save, NULL);
-        sigprocmask (SIG_SETMASK, &prev_mask, NULL);
+        bos_child_wait_end (&guard);
         goto fail_fds;
     }
     if (pid == 0) {
-        sigprocmask (SIG_SETMASK, &prev_mask, NULL);
+        bos_child_wait_child (&guard);
         if (input_fd > 2 && dup2 (input_fd, STDIN_FILENO) < 0)
             _exit (127);
         if (output_fd > 2 && dup2 (output_fd, STDOUT_FILENO) < 0)
@@ -548,8 +538,7 @@ bct_run_helper (const char *helper, char *const argv[], int input_fd, int output
     pid_t waited;
     while ((waited = bos_waitpid (pid, &st, 0)) < 0 && errno == EINTR)
         ;
-    sigaction (SIGCHLD, &chld_save, NULL);
-    sigprocmask (SIG_SETMASK, &prev_mask, NULL);
+    bos_child_wait_end (&guard);
     if (waited < 0 || !WIFEXITED (st))
         return 1;
     return WEXITSTATUS (st);
@@ -665,19 +654,9 @@ bct_run_editor (const char *file)
     if (!ed || !*ed)
         ed = access ("/usr/bin/sensible-editor", X_OK) == 0 ? "/usr/bin/sensible-editor" : "vi";
 
-    struct sigaction chld_dfl, chld_save;
-    memset (&chld_dfl, 0, sizeof chld_dfl);
-    chld_dfl.sa_handler = SIG_DFL;
-    sigemptyset (&chld_dfl.sa_mask);
-    sigset_t chld_set, prev_mask;
-    sigemptyset (&chld_set);
-    sigaddset (&chld_set, SIGCHLD);
-    if (sigprocmask (SIG_BLOCK, &chld_set, &prev_mask) < 0)
+    bos_child_wait guard;
+    if (bos_child_wait_begin (&guard) < 0)
         return -1;
-    if (sigaction (SIGCHLD, &chld_dfl, &chld_save) < 0) {
-        sigprocmask (SIG_SETMASK, &prev_mask, NULL);
-        return -1;
-    }
     fflush (stdout);
     fflush (stderr);
     /* These keys belong to the editor. */
@@ -689,7 +668,7 @@ bct_run_editor (const char *file)
     if (pid == 0) {
         for (int i = 0; i < 2; i++)
             sigaction (keys[i], &before[i], NULL);
-        sigprocmask (SIG_SETMASK, &prev_mask, NULL);
+        bos_child_wait_child (&guard);
         char *command = NULL;
         if (asprintf (&command, "%s \"$1\"", ed) >= 0)
             execl ("/bin/sh", "sh", "-c", command, "/bin/sh", file, (char *) NULL);
@@ -703,8 +682,7 @@ bct_run_editor (const char *file)
     int err = errno;
     for (int i = 0; i < 2; i++)
         sigaction (keys[i], &before[i], NULL);
-    sigaction (SIGCHLD, &chld_save, NULL);
-    sigprocmask (SIG_SETMASK, &prev_mask, NULL);
+    bos_child_wait_end (&guard);
     if (pid < 0 || waited < 0)
         builtin_error ("cannot run the editor: %s", strerror (err));
     else if (WIFSIGNALED (st))

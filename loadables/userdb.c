@@ -31,6 +31,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "child-wait.h"
 
 #define BUD_TIMEOUT_SEC 5
 #define BUD_MAX_LINE 4096
@@ -241,23 +242,15 @@ bud_run_provider (bud_provider *p, const char *op, const char *user,
   size_t password_bytes = password_len + (fd_verify && !builtin_passwd ? 1 : 0);
   int out_done = 0, err_done = 0, err_invalid = 0;
   pid_t pid = -1;
-  sigset_t chld_set, prev_mask;
-  struct sigaction chld_dfl, chld_save;
+  bos_child_wait guard;
   memset (r, 0, sizeof *r);
   r->rc = 127;
   if (pipe2 (outp, O_CLOEXEC) < 0 || pipe2 (errp, O_CLOEXEC) < 0 ||
       (fd_verify && socketpair (AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pwp) < 0))
     { failed = 1; goto cleanup; }
 
-  memset (&chld_dfl, 0, sizeof chld_dfl);
-  chld_dfl.sa_handler = SIG_DFL;
-  sigemptyset (&chld_dfl.sa_mask);
-  sigemptyset (&chld_set);
-  sigaddset (&chld_set, SIGCHLD);
-  if (sigprocmask (SIG_BLOCK, &chld_set, &prev_mask) < 0)
+  if (bos_child_wait_begin (&guard) < 0)
     { failed = 1; goto cleanup; }
-  if (sigaction (SIGCHLD, &chld_dfl, &chld_save) < 0)
-    { sigprocmask (SIG_SETMASK, &prev_mask, NULL); failed = 1; goto cleanup; }
   guarded = 1;
 
   pid = fork ();
@@ -284,7 +277,7 @@ bud_run_provider (bud_provider *p, const char *op, const char *user,
           array_needs_making = 1;
         }
       maybe_make_export_env ();
-      sigprocmask (SIG_SETMASK, &prev_mask, NULL);
+      bos_child_wait_child (&guard);
       int extra = password && !fd_verify ? 3 : 2;
       int ac = 1 + p->argc + extra;
       char **argv = calloc ((size_t) ac + 1, sizeof *argv);
@@ -373,10 +366,7 @@ cleanup:
   bud_close (&outp[0]); bud_close (&outp[1]); bud_close (&errp[0]); bud_close (&errp[1]);
   bud_close (&pwp[0]); bud_close (&pwp[1]);
   if (guarded)
-    {
-      sigaction (SIGCHLD, &chld_save, NULL);
-      sigprocmask (SIG_SETMASK, &prev_mask, NULL);
-    }
+    bos_child_wait_end (&guard);
   if (failed) return -1;
 
   if (r->timed_out) r->rc = 124;

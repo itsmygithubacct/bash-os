@@ -226,6 +226,10 @@ All notable changes to bash-os are recorded here. Versions follow
   also when a name there is up to date; `mv --debug` tells what it skips, and
   `cp -a` stays quick with very many hard links.
 - `fdisk` can be built for 32-bit ARM again.
+- A job in the background that ends while `find -exec`, `sv foreground`,
+  `ns spawn`, `watch` or `curl` waits for a program of its own is `Done`
+  afterwards. The shell lost that news, and `jobs` went on showing it as
+  `Running`.
 
 ### Changed
 
