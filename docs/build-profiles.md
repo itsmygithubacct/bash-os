@@ -46,6 +46,10 @@ tested behavior, known limitations and individual comparison timings. Use its
 ./build.sh --profile full --static        # out/bash-static
 ```
 
+## Commands added in 0.1.13
+
+`manpath` is in `desktop` and `full`, beside `man`.
+
 ## Commands added in 0.1.12
 
 The `full` profile grows from 571 to 670 commands: 100 are new, and `nano2`

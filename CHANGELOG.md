@@ -5,6 +5,54 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.13 — unreleased
 
+### New
+
+- `manpath` is a new command and prints where the manual pages are, with the
+  options of man-db's. `man`, `whatis` and `apropos` use the same path: they
+  read all of `/etc/manpath.config`, honour `$MANPATH` with an empty entry,
+  `$SYSTEM`, `-m` and `-C`, and stop at a line that is wrong.
+
+### Fixes
+
+- `fdisk` has the options of Debian's: `-l` shows the same lists and takes no
+  device for all disks, and `-x`, `-s`, `-o`, `-b`, `-t`, `-u`, `--bytes` and
+  the others are there. The short names `-A`, `-F`, `-r`, `-T` and `-V` of its
+  own commands are gone, their long names stay.
+- `sfdisk` and `fdisk` show their headings bold on a terminal, `sfdisk -l`
+  passes over disks without a device file, and its column `Cylinders` counts
+  as Debian's.
+- `sfdisk` takes logical partitions that begin less than 1 MiB behind the
+  start of the extended one, as in dumps of disks that older programs made; it
+  said `Start sector N out of range.`
+- `sfdisk` no longer lets a partition below sector 2048 overlap another one, and
+  chooses between a primary and a logical partition as Debian's does when
+  little space is left.
+- `at` and `batch` work on a newly installed Debian, whose job counter is 0, and
+  after its `at` has given number 10; both stopped with `publish job: Invalid
+  argument`. The counter is written in hexadecimal digits, as Debian's.
+- `whatis`, `apropos`, `man -f` and `man -k` read the databases that `mandb`
+  keeps, in the trees of `/etc/manpath.config`, and find what Debian's find.
+  They have the options `-r`, `-w`, `-l`, `-s`, `-m`, `-M`, `-L` and `-C`, fit
+  lines to the terminal, and follow Debian's messages and statuses.
+- `locale -a` lists the locales of the archive and of `/usr/lib/locale`, and
+  `locale -av` describes them; it knew only `C.utf8` and `en_US.utf8`.
+- `useradd`, `usermod`, `groupadd`, `chage`, `gpasswd`, `chsh`, `chfn` and the
+  like name a wrong option once; it stood there two or three times.
+- For a user without an entry in `/etc/passwd`, `at`, `batch`, `crontab`,
+  `gpasswd`, `expiry`, `passwd` and `wall` say what Debian's say. `at -u` with a
+  name that is no user gives a message and not the usage.
+- `git update-index --index-info` no longer loses entries of a merge conflict
+  when a file and a folder have the same name in different stages, and takes
+  many files in any order at once: 20,000 took 1.7 seconds in the static build.
+- In the static build the messages for a wrong regular expression of `whatis`,
+  `apropos` and `git grep`, and some of `fdisk`, have Debian's words.
+- `man` chooses between pages of one name as Debian's does: by section, then by
+  the languages of `$LANGUAGE`, the locale or `-L`, then by tree. `man -a` also
+  shows the pages that are not in the language of the user, and one page with
+  several names only once. A link that leads nowhere is no page.
+- `man --regex` and `man --wildcard` look in the databases of `mandb` as well,
+  and know `--names-only`.
+
 ## 0.1.12 — 2026-12-27
 
 ### New
