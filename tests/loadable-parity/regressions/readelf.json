@@ -13,7 +13,8 @@
     "Check section flag letters, keys and detailed masks across four ABIs.",
     "Check a version suffix filling the name column and Solaris version section names.",
     "Check ARM section flags, symbols and relocation names.",
-    "Check long section names, relocated SystemTap addresses and an archive member without symbols."
+    "Check long section names, relocated SystemTap addresses and an archive member without symbols.",
+    "Check the archive index for standalone lint, explicit reports and empty archives."
   ],
   "exclusions": [
     "Help and version text are specific to bash-os."
@@ -139,6 +140,16 @@
       "timeout": 15,
       "expected_status": 0,
       "stdout": "\nFile: objects.a(long.o)\nThere are 7 section headers, starting at offset 0x220:\n\nSection Headers:\n  [Nr] Name              Type            Address          Off    Size   ES Flg Lk Inf Al\n  [ 0]                   NULL            0000000000000000 000000 000000 00      0   0  0\n  [ 1] .shstrtab         STRTAB          0000000000000000 000040 000147 00      0   0  1\n  [ 2] .text.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx PROGBITS        0000000000000000 000188 000001 00  AX  0   0  1\n  [ 3] .strtab           STRTAB          0000000000000000 000190 000001 00      0   0  1\n  [ 4] .symtab           SYMTAB          0000000000000000 000198 000030 18      3   2  1\n  [ 5] .note.stapsdt     NOTE            0000000000000000 0001c8 000040 00      0   0  1\n  [ 6] .rela.note.stapsdt RELA            0000000000000000 000208 000018 18   I  4   5  1\nKey to Flags:\n  W (write), A (alloc), X (execute), M (merge), S (strings), I (info),\n  L (link order), O (extra OS processing required), G (group), T (TLS),\n  C (compressed), x (unknown), o (OS specific), E (exclude),\n  D (mbind), l (large), p (processor specific)\n\nSymbol table '.symtab' contains 2 entries:\n   Num:    Value          Size Type    Bind   Vis      Ndx Name\n     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND \n     1: 0000000000000000     0 SECTION LOCAL  DEFAULT    2 .text.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\nDisplaying notes found in: .note.stapsdt\n  Owner                Data size \tDescription\n  stapsdt              0x0000002a\tNT_STAPSDT (SystemTap probe descriptors)\t    Provider: example\n    Name: begin\n    Location: 0x0000000000000050, Base: 0x0000000000000000, Semaphore: 0x0000000000000000\n    Arguments: arg\n\nFile: objects.a(empty.o)\nThere are 3 section headers, starting at offset 0x60:\n\nSection Headers:\n  [Nr] Name              Type            Address          Off    Size   ES Flg Lk Inf Al\n  [ 0]                   NULL            0000000000000000 000000 000000 00      0   0  0\n  [ 1] .shstrtab         STRTAB          0000000000000000 000040 000011 00      0   0  1\n  [ 2] .data             PROGBITS        0000000000000000 000058 000004 00  WA  0   0  1\nKey to Flags:\n  W (write), A (alloc), X (execute), M (merge), S (strings), I (info),\n  L (link order), O (extra OS processing required), G (group), T (TLS),\n  C (compressed), x (unknown), o (OS specific), E (exclude),\n  D (mbind), l (large), p (processor specific)\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "lint-archive-index",
+      "purpose": "Check the archive index for standalone lint, explicit reports and empty archives.",
+      "kind": "contract",
+      "script": "exec 2>&1\nprintf '!<arch>\\n%-16s%-12s%-6s%-6s%-8s%-10s`\\n\\0\\0\\0\\0' / 0 0 0 0 4 >idx.a\nreadelf --lint idx.a\nreadelf -Lh idx.a\nreadelf -c idx.a\nprintf '!<arch>\\n' >empty.a\nreadelf -L empty.a\nreadelf -c empty.a\n",
+      "timeout": 15,
+      "expected_status": 0,
+      "stdout": "readelf: Error: idx.a: the archive has an index but no symbols\nreadelf: Error: idx.a: the archive has an index but no symbols\nreadelf: Error: empty.a: unable to dump the index as none was found\nreadelf: Error: empty.a: unable to dump the index as none was found\n",
       "stderr": "empty"
     }
   ]

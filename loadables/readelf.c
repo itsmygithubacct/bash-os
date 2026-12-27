@@ -62,7 +62,7 @@ static void usage(FILE *out)
           "  -v --version         Identify the implementation\n", out);
 }
 
-enum { DYN=1, LTO, BASE, NOX, SKIP, DEPTH, START, CTF, SFRAME, NOC, LIMIT, UNLIMIT, SECTIONS };
+enum { DYN=1, LTO, BASE, NOX, SKIP, DEPTH, START, CTF, SFRAME, NOC, LIMIT, UNLIMIT, SECTIONS, LINT_ALL };
 struct request { const char *name; int action; };
 static struct request *requests;
 static int nr, many;
@@ -262,6 +262,7 @@ static void run(int argc, char **argv)
     }
     if (!action) goto bad;
     if (action==1 && opt['L']) {
+        opt[LINT_ALL]=1;
         debug_opts['k']=1;
         for (const char *p="hlSgsrnudVAI";*p;p++) opt[(int)*p]=1;
     }
@@ -1656,6 +1657,10 @@ static void archive_index(struct er_map *m,struct er_member *idx)
     struct er_file index_file={.data=idx->data,.size=idx->size,.swapped=1};
     U n=er_number(&index_file,0,width);
     if (n>=idx->size/width) return;
+    if (!n) {
+        fprintf(stderr,"readelf: Error: %s: the archive has an index but no symbols\n",path);
+        return;
+    }
     U pos=(n+1)*width,last=0;
     printf("Index of archive %s: (%llu entries, 0x%llx bytes in the symbol table)\n",path,n,idx->size-pos);
     struct er_member member;
@@ -1702,6 +1707,8 @@ static int inspect(const char *file)
     } else {
         size_t next=0;
         struct er_member member;
+        /* Standalone lint includes the index only for archives. */
+        int show_index=opt['c'] || opt[LINT_ALL];
         int indexed=0,report=nr || opt[DYN] || opt[LTO];
         for (const char *p="hlSgsrnudVAIw";*p;p++) report|=opt[(int)*p];
         if (m.thin) {
@@ -1716,7 +1723,7 @@ static int inspect(const char *file)
         }
         while (er_member(&m,&next,&member)) {
             if (member.kind) {
-                if (opt['c'] && member.kind!='N') archive_index(&m,&member),indexed=1;
+                if (show_index && member.kind!='N') archive_index(&m,&member),indexed=1;
                 continue;
             }
             if (!report) continue;
@@ -1733,7 +1740,7 @@ static int inspect(const char *file)
             fprintf(stderr,"readelf: Error: %s: failed to read archive header\n",path);
             rc=1;
         }
-        if (opt['c'] && !indexed) {
+        if (show_index && !indexed) {
             if (next) printf("%s has no archive index\n",path);
             fprintf(stderr,"readelf: Error: %s: unable to dump the index as none was found\n",path);
         }
