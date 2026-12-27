@@ -4290,7 +4290,6 @@ static const char bl_help_text[] =
 static int bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp);
 static int bl_less_find_long (const char *name);
 static const char *bl_option_command (int tty, bl_less_opts *o, int c, int piped, size_t top, char *msg, size_t sz);
-static int bl_less_option_arg (int letter);
 static void bl_less_reset (bl_less_opts *o, char letter);
 
 /* The screen line (0-based) a search or jump puts its target on: -j. */

@@ -18134,11 +18134,12 @@ bd_doq_query_cmd (WORD_LIST *args)
   if (payload_len == 0 || payload_len > BDA_DOQ_MAX_WIRE)
     { printf ("status=%d\nerror=%s\n", payload_len == 0 ? 400 : 413, payload_len == 0 ? "zero-length" : "oversize"); return EXECUTION_SUCCESS; }
 
-  unsigned char payload[BDA_DOQ_MAX_WIRE], resp[BDA_DOQ_MAX_WIRE];
+  unsigned char payload[BDA_DOQ_MAX_WIRE];
   if (bd_unhex (payload_hex, payload, sizeof payload, &payload_len) < 0)
     { printf ("status=400\nerror=bad-hex\n"); return EXECUTION_SUCCESS; }
 
 #if BDA_DOQ_HAVE_QUIC
+  unsigned char resp[BDA_DOQ_MAX_WIRE];
   size_t resp_len = 0;
   int rv = bda_doq_client_query (addr, port, payload, payload_len, resp,
                                  sizeof resp, &resp_len, timeout_ms);

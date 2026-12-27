@@ -325,7 +325,7 @@ cr_credentials (const char *spec, const char *groups)
     char *name = NULL;
     const char *use = spec ? spec : "";
     char *rewritten = NULL;
-    const char *colon, *user, *group;
+    const char *colon, *group;
 
     if (*use && !strchr (use, ':'))
     {
@@ -367,7 +367,6 @@ cr_credentials (const char *spec, const char *groups)
     }
 
     colon = strchr (use, ':');
-    user = use;
     group = colon ? colon + 1 : NULL;
     if (colon)
     {

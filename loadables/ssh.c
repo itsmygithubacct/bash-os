@@ -1356,7 +1356,7 @@ static int libssh_sftp_put (const ssh_handle *h, const char *local,
       return -1;
     }
   struct ce_side there;
-  sftp_attributes old = sftp_stat (sftp, remote);
+  sftp_attributes_free (sftp_stat (sftp, remote));      /* only for its error */
   int had = sftp_get_error (sftp) != SSH_FX_NO_SUCH_FILE;
   sftp_file rf = sftp_open (sftp, remote, O_WRONLY | O_CREAT, mode);
   if (!rf)
