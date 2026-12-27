@@ -28,6 +28,7 @@
 #include <syslog.h>
 #include <time.h>
 #include <unistd.h>
+#include "date-parse.h"
 
 #define AC_NONE ((unsigned long) (uid_t) -1)
 

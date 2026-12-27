@@ -13,6 +13,26 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#include "runtime.h"
+
+/* The words and numbers of a date, also for date-debug.h. */
+BOS_SHARED const char *bd_skip_space (const char *p);
+BOS_SHARED int bd_is_alpha (char c);
+BOS_SHARED size_t bd_read_word (const char **pp, char *word, size_t size);
+BOS_SHARED int bd_read_num (const char **pp, long long *value, int *digits);
+BOS_SHARED int bd_month_word (const char *word);
+BOS_SHARED int bd_weekday_word (const char *word);
+BOS_SHARED int bd_ordinal_word (const char *w, long *n);
+BOS_SHARED int bd_zone_word (const char *word, long *seconds);
+
+BOS_SHARED int bd_convert_tm (struct tm *t, int utc, time_t *out);
+BOS_SHARED int bd_parse_d (const char *s, const struct timespec *now, time_t *out, long *nsec, int utc);
+BOS_SHARED int bd_parse_date_in_zone (const char *zone, const char *rest, const struct timespec *now, time_t *out, long *nsec);
+BOS_SHARED int bd_parse_date (const char *s, const struct timespec *now, time_t *out, long *nsec, int utc);
+/* The same without comments in parentheses. */
+BOS_SHARED int bd_parse_date_nc (const char *s, const struct timespec *now, time_t *out, long *nsec, int utc);
+
+#ifdef BOS_BODIES
 #include "civil-time.h"
 
 static int
@@ -60,7 +80,7 @@ bd_ci3_eq (const char *s, const char *lit)
     return 1;
 }
 
-static const char *
+BOS_SHARED const char *
 bd_skip_space (const char *p)
 {
     while (*p == ' ' || *p == '\t')
@@ -111,7 +131,7 @@ bd_weekday_index (const char *p)
     return -1;
 }
 
-static int
+BOS_SHARED int
 bd_convert_tm (struct tm *t, int utc, time_t *out)
 {
     int year = t->tm_year;
@@ -203,14 +223,11 @@ bd_parse_rfc_lenient (const char *s, time_t *out)
     return 0;
 }
 
-static int bd_parse_d (const char *s, const struct timespec *now,
-                       time_t *out, long *nsec, int utc);
-
 /* GNU's ordinal multipliers for a relative item: "last" -1, "this" 0,
    "next" and "first" 1, "third" 3 ... "twelfth" 12. "second" is not
    one: it is the time unit. Sets *N and returns 1 for such a word in
    lower case, else returns 0. */
-static int
+BOS_SHARED int
 bd_ordinal_word (const char *w, long *n)
 {
     static const char *const names[] = {
@@ -549,11 +566,6 @@ bd_word_is_time (const char *w)
            !strcasecmp (r, "a.m.") || !strcasecmp (r, "p.m.");
 }
 
-static size_t bd_read_word (const char **, char *, size_t);
-static int bd_zone_word (const char *, long *);
-
-static int bd_read_num (const char **, long long *, int *);
-
 /* A signed zone accepts loose minute widths and leading zeros. Without
    a colon, more than two digits denote hours followed by two minutes. */
 static int
@@ -757,13 +769,13 @@ bd_parse_with_relative (const char *s, const struct timespec *now,
     return bd_parse_with_relative_at (s, now, out, nsec, utc, 0);
 }
 
-static int
+BOS_SHARED int
 bd_is_alpha (char c)
 {
     return (c | 0x20) >= 'a' && (c | 0x20) <= 'z';
 }
 
-static int
+BOS_SHARED int
 bd_read_num (const char **pp, long long *value, int *digits)
 {
     const char *p = *pp;
@@ -785,7 +797,7 @@ bd_read_num (const char **pp, long long *value, int *digits)
 
 /* Read a run of letters (dots dropped, so "a.m." is "am") into WORD in
    lower case.  Returns its length, or 0 when it does not fit. */
-static size_t
+BOS_SHARED size_t
 bd_read_word (const char **pp, char *word, size_t size)
 {
     const char *p = *pp;
@@ -804,7 +816,7 @@ bd_read_word (const char **pp, char *word, size_t size)
 
 /* Month 0-11 for a full English month name, its first three letters or
    "sept"; -1 otherwise.  WORD is lower case. */
-static int
+BOS_SHARED int
 bd_month_word (const char *word)
 {
     static const char *names[] = {
@@ -818,7 +830,7 @@ bd_month_word (const char *word)
     return strcmp (word, "sept") ? -1 : 8;
 }
 
-static int
+BOS_SHARED int
 bd_weekday_word (const char *word)
 {
     static const char *names[] = {
@@ -837,7 +849,7 @@ bd_weekday_word (const char *word)
 
 /* The zone abbreviations GNU's parse-datetime knows, in minutes east of
    UTC.  Returns 0 and sets *seconds, or -1. */
-static int
+BOS_SHARED int
 bd_zone_word (const char *word, long *seconds)
 {
     if (word[0] && !word[1] && word[0] >= 'a' && word[0] <= 'y' && word[0] != 'j') {
@@ -1250,7 +1262,7 @@ bd_parse_items (const char *s, const struct timespec *now,
     return 0;
 }
 
-static int
+BOS_SHARED int
 bd_parse_d (const char *s, const struct timespec *now,
             time_t *out, long *nsec, int utc)
 {
@@ -1778,7 +1790,7 @@ bd_parse_date_rest (const char *s, const struct timespec *now,
    ZONE as its value and is exported, so the C library's tzset sees it as
    it sees an assignment to TZ; afterwards its value and attributes are put
    back. Without a TZ variable one is made for the parse and removed. */
-static int
+BOS_SHARED int
 bd_parse_date_in_zone (const char *zone, const char *rest, const struct timespec *now,
                        time_t *out, long *nsec)
 {
@@ -1823,9 +1835,7 @@ bd_parse_date_in_zone (const char *zone, const char *rest, const struct timespec
    zone of the rest of the string; \\ and \" are escapes in ZONE), then an
    absolute date, relative items alone, or an absolute date followed by
    relative items, all against base time NOW. */
-static int bd_parse_date_nc (const char *, const struct timespec *, time_t *, long *, int);
-
-static int
+BOS_SHARED int
 bd_parse_date (const char *s, const struct timespec *now,
                time_t *out, long *nsec, int utc)
 {
@@ -1866,7 +1876,7 @@ bd_parse_date (const char *s, const struct timespec *now,
     return bd_parse_date_nc (s, now, out, nsec, utc);
 }
 
-static int
+BOS_SHARED int
 bd_parse_date_nc (const char *s, const struct timespec *now,
                   time_t *out, long *nsec, int utc)
 {
@@ -1909,5 +1919,6 @@ bd_parse_date_nc (const char *s, const struct timespec *now,
     }
     return bd_parse_date_rest (s, now, out, nsec, utc);
 }
+#endif
 
 #endif

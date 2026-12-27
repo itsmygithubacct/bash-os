@@ -12,6 +12,7 @@
 #include "name-error.h"
 #include "shim-prog-name.h"
 #include "command-run.h"
+#include "date-parse.h"
 #include "file-mode-string.h"
 #include "child-wait.h"
 #include "finish-output.h"
