@@ -204,6 +204,13 @@ All notable changes to bash-os are recorded here. Versions follow
   colours, messages and statuses; it had those of 1.8.
 - `patch` no longer runs out of memory on a context diff whose stars and range
   are not indented alike, and takes an indented command in a normal diff.
+- `xxd`, `hexdump` and `od`: colours on short rows, reverse bits, seeks, colour
+  and format rules, several formats side by side, and read and write errors.
+- `rsync` writes and replays the batch files of Debian's (`--write-batch`,
+  `--only-write-batch`, `--read-batch`), and converts file names (`--iconv`).
+- `tree` counts as Debian's does for lists from a file, filters and links;
+  `vmstat -m`, `slabtop`, `lsof`, `setpriv --dump`, `netstat -s`, `fuser`, `w`,
+  `top`, `uptime` and `pslog` follow its output, options and errors more closely.
 
 ## 0.1.12 — 2026-12-27
 
