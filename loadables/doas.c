@@ -198,7 +198,7 @@ bda_privcmd_mode (const bda_opts *o)
 static const char *
 bda_command_path (const bda_opts *o)
 {
-  return o->is_sudo && o->settings ? o->settings->path : BDA_SECURE_PATH;
+  return o->is_sudo && o->settings && o->settings->path ? o->settings->path : BDA_SECURE_PATH;
 }
 
 static int
@@ -1186,6 +1186,20 @@ bda_run_authority (const bda_opts *o)
         {
           close (fd);
           return bda_missing_command (o, eff_cmd[0]);
+        }
+      if (resolved_cmd[0] != '/')
+        {
+          /* The authority decides on, and starts, one whole path. */
+          char here[PATH_MAX];
+          size_t have = strlen (resolved_cmd) + 1, dir;
+          if (!getcwd (here, sizeof here) || (dir = strlen (here)) + 1 + have > sizeof resolved_cmd)
+            {
+              close (fd);
+              return bda_missing_command (o, eff_cmd[0]);
+            }
+          memmove (resolved_cmd + dir + 1, resolved_cmd, have);
+          memcpy (resolved_cmd, here, dir);
+          resolved_cmd[dir] = '/';
         }
       eff_cmd[0] = resolved_cmd;
     }

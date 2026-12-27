@@ -567,13 +567,26 @@ read_policy(const char *path,FILE *stream,int depth)
     const char *source=policy_source?policy_source(path):path;
     FILE *f=stream;
     if (trusted_policy) {
-        int fd=open(source,O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);
+        /* A file that others than root can change is left out. */
+        int fd=open(source,O_RDONLY|O_CLOEXEC|O_NONBLOCK);
         struct stat st;
-        if (fd<0 || fstat(fd,&st)<0 || !S_ISREG(st.st_mode) || st.st_uid || (st.st_mode&022)) {
-            fprintf(stderr,"%s: unable to use %s as a trusted policy file\n",program,path);
-            finish(1);
+        if (fd<0 || fstat(fd,&st)<0)
+            fprintf(stderr,"%s: unable to open %s: %s\n",program,path,strerror(errno));
+        else if (!S_ISREG(st.st_mode))
+            fprintf(stderr,"%s: %s is not a regular file\n",program,path);
+        else if (st.st_uid)
+            fprintf(stderr,"%s: %s is owned by uid %u, should be 0\n",program,path,(unsigned)st.st_uid);
+        else if (st.st_mode&S_IWOTH)
+            fprintf(stderr,"%s: %s is world writable\n",program,path);
+        else if ((st.st_mode&S_IWGRP) && st.st_gid)
+            fprintf(stderr,"%s: %s is owned by gid %u, should be 0\n",program,path,(unsigned)st.st_gid);
+        else
+            f=fdopen(fd,"r");
+        if (!f) {
+            if (fd>=0) close(fd);
+            pol.errors++;
+            return;
         }
-        f=fdopen(fd,"r");
     } else if (!f) f=fopen(source,"r");
     if (!f) {
         if (!quiet) fprintf(stderr,"%s: %s%s: %s\n",program,depth?"":"unable to open ",path,strerror(errno));

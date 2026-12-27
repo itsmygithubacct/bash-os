@@ -18,15 +18,21 @@ sudo_defaults(bos_sudo_settings *settings)
 {
     settings->reset=1;
     settings->keep="";
+    /* Others than root cannot read the policy, so they get no word on where
+       NAME is looked up: the fixed secure path holds, not their PATH. */
+    if (getuid()!=0 || geteuid()!=0) return;
     settings->path=getenv("PATH");
     if (!settings->path) settings->path="";
-    if (getuid()!=0 || geteuid()!=0) return;
     struct stat st;
     if (lstat("/etc/sudoers",&st)<0 && errno==ENOENT) return;
     program="sudo";
     trusted_policy=1;
     read_policy("/etc/sudoers",NULL,0);
-    if (pol.errors) finish(1);
+    if (!pol.nfiles) {
+        fputs("sudo: error initializing audit plugin sudoers_audit\n",stderr);
+        finish(1);
+    }
+    /* A wrong line is reported and left out; it must not lock root out. */
     settings->list_root=bos_sudo_list_root;
     for (Setting *d=pol.settings;d;d=d->next) {
         if (d->kind!=GLOBAL && !(d->kind==USER && same(d->binding,"root"))) continue;
