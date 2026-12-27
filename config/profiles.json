@@ -598,6 +598,7 @@
     "description": "Core tools plus editors, terminal graphics, parsers and interactive tools",
     "extends": "core",
     "include": [
+      "figlet",
       "file",
       "cal",
       "ncal",

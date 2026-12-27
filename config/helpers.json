@@ -279,6 +279,7 @@
         "-lz"
       ]
     },
+    "figlet": { "libs": ["-lz"] },
     "file": {
       "libs": [
         "-lmagic",

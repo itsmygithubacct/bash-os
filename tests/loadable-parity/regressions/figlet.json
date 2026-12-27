@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "loadable": "figlet",
+  "reference": "Recorded with Debian 13 figlet 2.2.5 using a small original test font.",
+  "coverage": [
+    "Command options, layout, wrapping, control files and standard input."
+  ],
+  "exclusions": [
+    "The packaged fonts are compared separately in the Debian container."
+  ],
+  "cases": [
+    {
+      "id": "info",
+      "kind": "contract",
+      "purpose": "Read defaults and apply options in command line order.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexec 2>&1\nexport LC_ALL=C\nunset FIGLET_FONTDIR\nfor i in 1 2 3 4 5 6; do figlet -I$i; echo $?; done\nFIGLET_FONTDIR=fonts figlet -I2\nfiglet -I3 -f sub/demo.FLF\nfiglet -w17 -w0 -I4\nfiglet -d nowhere -Cmissing -I3 -f test.tlf\nfiglet -I4 -I2 -dfonts\n",
+      "stdout": "20205\n0\n/usr/share/figlet\n0\nstandard\n0\n80\n0\nflf2 tlf2\n0\n0\nfonts\nsub/demo\n17\ntest\nfonts\n"
+    },
+    {
+      "id": "errors",
+      "kind": "contract",
+      "purpose": "Report missing files, invalid switches and incomplete options.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexec 2>&1\nexport LC_ALL=C\nunset FIGLET_FONTDIR\nfor opt in -Z --help --version -w -f -C -I -fmissing.flf -Cmissing.flc; do\n  figlet -d . \"$opt\" </dev/null\n  echo $?\ndone\n",
+      "stdout": "figlet: invalid option -- 'Z'\nUsage: figlet [ -cklnoprstvxDELNRSWX ] [ -d fontdirectory ]\n              [ -f fontfile ] [ -m smushmode ] [ -w outputwidth ]\n              [ -C controlfile ] [ -I infocode ] [ message ]\n1\nfiglet: invalid option -- '-'\nUsage: figlet [ -cklnoprstvxDELNRSWX ] [ -d fontdirectory ]\n              [ -f fontfile ] [ -m smushmode ] [ -w outputwidth ]\n              [ -C controlfile ] [ -I infocode ] [ message ]\n1\nfiglet: invalid option -- '-'\nUsage: figlet [ -cklnoprstvxDELNRSWX ] [ -d fontdirectory ]\n              [ -f fontfile ] [ -m smushmode ] [ -w outputwidth ]\n              [ -C controlfile ] [ -I infocode ] [ message ]\n1\nfiglet: option requires an argument -- 'w'\nUsage: figlet [ -cklnoprstvxDELNRSWX ] [ -d fontdirectory ]\n              [ -f fontfile ] [ -m smushmode ] [ -w outputwidth ]\n              [ -C controlfile ] [ -I infocode ] [ message ]\n1\nfiglet: option requires an argument -- 'f'\nUsage: figlet [ -cklnoprstvxDELNRSWX ] [ -d fontdirectory ]\n              [ -f fontfile ] [ -m smushmode ] [ -w outputwidth ]\n              [ -C controlfile ] [ -I infocode ] [ message ]\n1\nfiglet: option requires an argument -- 'C'\nUsage: figlet [ -cklnoprstvxDELNRSWX ] [ -d fontdirectory ]\n              [ -f fontfile ] [ -m smushmode ] [ -w outputwidth ]\n              [ -C controlfile ] [ -I infocode ] [ message ]\n1\nfiglet: option requires an argument -- 'I'\nUsage: figlet [ -cklnoprstvxDELNRSWX ] [ -d fontdirectory ]\n              [ -f fontfile ] [ -m smushmode ] [ -w outputwidth ]\n              [ -C controlfile ] [ -I infocode ] [ message ]\n1\nfiglet: missing: Unable to open font file\n1\nfiglet: missing: Unable to open control file\n1\n"
+    },
+    {
+      "id": "layout",
+      "kind": "contract",
+      "purpose": "Exercise spacing, alignment, direction, line breaks and width limits.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexec 2>&1\nexport LC_ALL=C\nunset FIGLET_FONTDIR\nexport LC_ALL=C\nunset FIGLET_FONTDIR\n{\n  echo 'flf2a$ 2 2 6 1 0 0 129'\n  for ((i=32;i<134;i++)); do\n    case $i in\n      32) printf '$@\\n$@@\\n' ;;\n      65) printf ' /\\\\@\\n|A|@@\\n' ;;\n      66) printf ' __@\\n|B|@@\\n' ;;\n      67) printf ' __@\\n|C|@@\\n' ;;\n      97) printf ' aa@\\n|a|@@\\n' ;;\n      127) printf ' ..@\\n|A|@@\\n' ;;\n      *) printf ' ? @\\n|?|@@\\n' ;;\n    esac\n  done\n  printf '9731\\n **@\\n|*|@@\\n'\n} > demo.flf\nprintf 'flc2a\\nt a-c A-C\\n' > up.flc\nprintf 'flc2a\\nu\\n' > unicode.flc\n\nfor opt in -s -k -W -o -S -m1 -m0 -m-1 -m-2 -m32 -R -Rl -RX -c -r -w1 -w3 -w6 -w8 -w12; do\n  figlet -d . -f demo.flf -w14 \"$opt\" \"AB Ca\"\ndone\nfiglet -d . -fdemo A \"\" B C\nfiglet -d . -fdemo -- -A\n",
+      "stdout": " /\\__  __aa\n|A|B| |C|a|\n /\\ __  __ aa\n|A||B| |C||a|\n /\\ __  __ aa\n|A||B| |C||a|\n /\\__  __aa\n|A|B| |C|a|\n /\\__  __aa\n|A|B| |C|a|\n /\\__  __aa\n|A|B| |C|a|\n /\\ __  __ aa\n|A||B| |C||a|\n /\\ __  __ aa\n|A||B| |C||a|\n /\\__  __aa\n|A|B| |C|a|\n /\\ __  __ aa\n|A||B| |C||a|\n   aa__  __/\\\n  |a|C| |B|A|\n aa__  __/\\\n|a|C| |B|A|\n /\\__  __aa\n|A|B| |C|a|\n  /\\__  __aa\n |A|B| |C|a|\n   /\\__  __aa\n  |A|B| |C|a|\n /\\\n|A|\n __\n|B|\n __\n|C|\n aa\n|a|\n /\n|A\n _\n|B\n _\n|C\n a\n|a\n /\\__\n|A|B|\n __aa\n|C|a|\n /\\__\n|A|B|\n __aa\n|C|a|\n /\\__  __aa\n|A|B| |C|a|\n /\\ \n|A| \n __  __\n|B| |C|\n ? /\\\n|?|A|\n"
+    },
+    {
+      "id": "input",
+      "kind": "contract",
+      "purpose": "Read paragraphs, tab stops, German letters, translations and UTF-8.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexec 2>&1\nexport LC_ALL=C\nunset FIGLET_FONTDIR\nexport LC_ALL=C\nunset FIGLET_FONTDIR\n{\n  echo 'flf2a$ 2 2 6 1 0 0 129'\n  for ((i=32;i<134;i++)); do\n    case $i in\n      32) printf '$@\\n$@@\\n' ;;\n      65) printf ' /\\\\@\\n|A|@@\\n' ;;\n      66) printf ' __@\\n|B|@@\\n' ;;\n      67) printf ' __@\\n|C|@@\\n' ;;\n      97) printf ' aa@\\n|a|@@\\n' ;;\n      127) printf ' ..@\\n|A|@@\\n' ;;\n      *) printf ' ? @\\n|?|@@\\n' ;;\n    esac\n  done\n  printf '9731\\n **@\\n|*|@@\\n'\n} > demo.flf\nprintf 'flc2a\\nt a-c A-C\\n' > up.flc\nprintf 'flc2a\\nu\\n' > unicode.flc\n\nfor opt in -p -pn; do printf 'AB\\nC\\n\\n A\\tB\\n' | figlet -d . -fdemo \"$opt\"; done\nFIGLET_FONTDIR=. figlet -fdemo -Cup.flc abc\nfiglet -d . -fdemo -Cnone -N a\nfiglet -d . -fdemo -D '['\nfiglet -d . -fdemo -DE '['\nfiglet -d . -fdemo -Cunicode '☃'\nfiglet -d . -fdemo </dev/null\n",
+      "stdout": " /\\__  __\n|A|B| |C|\n\n\n  /\\  __ \n |A| |B| \n /\\__\n|A|B|\n __\n|C|\n\n\n  /\\  __\n |A| |B|\n /\\____\n|A|B|C|\n aa\n|a|\n ..\n|A|\n ? \n|?|\n **\n|*|\n"
+    }
+  ]
+}
