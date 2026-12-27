@@ -159,6 +159,14 @@ badblocks|badblocks [-nwfsvBX] [-b SIZE] [-c COUNT] [-d PERCENT] [-e COUNT] [-i 
 filefrag|filefrag [-BeEkPsvVxX] [-b[SIZE]] FILE...
 e2label|e2label DEVICE [LABEL]
 dumpe2fs|dumpe2fs [-bfghimxV] [-o superblock=N] [-o blocksize=N] DEVICE
+debugfs|debugfs [-wcinDV] [-b size] [-s super] [-R request] [-f file] [device]
+e2freefrag|e2freefrag [-c chunk_kb] device
+e2image|e2image [-rQaIfcnps] device image-file
+e2mmpstatus|e2mmpstatus [-i] device
+e2undo|e2undo [-fhnv] [-o offset] [-z undo_file] transaction filesystem
+e4defrag|e4defrag [-cv] file...
+logsave|logsave [-asv] logfile program [args...]
+mklost+found|mklost+found
 lsmod|lsmod [-svVh]
 kmod|kmod [-Vh] COMMAND [ARG]...
 modinfo|modinfo [-adlpn0m] [-F FIELD] [-k VERSION] [-b DIR] MODULE...

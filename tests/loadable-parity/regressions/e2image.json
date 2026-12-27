@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "loadable": "e2image",
+  "reference": "Output recorded with Debian 13 e2fsprogs 1.47.2.",
+  "coverage": [
+    "Save compact and raw images and check metadata and file contents.",
+    "Check incompatible modes and missing source."
+  ],
+  "exclusions": [
+    "Mounted filesystems and block devices require the disposable VM."
+  ],
+  "cases": [
+    {
+      "id": "images",
+      "kind": "contract",
+      "purpose": "Save compact and raw images and check metadata and file contents.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000\nbase64 -d <<< /Td6WFoAAATm1rRGBMCLBYCAgAEhARYAAAAAAM8k7s3//vQCeF0AAG/9//+jt392rFCQx7a16FnSHzaUEmkpH++l4bMcSkmjXreKdHe4rxNriuWP99hrEEBrXxmsv8Qx+PBiQppq5uQ4C4+P6MhAVzR/YdYjy6lLhTRHZAg2RFTL51+VE9oHRtvt7OAqdlYmO+KL0Uk0XO+fVt+1eb41KZoRi5qbswAcmU/akFZd0319ycvlnSVshuMhLup4PEETr8aiv/y0o8Y8VwHEOO+0RpflpD1law0J+VkG3RtpvJtrZkuzi0FFhs4J3sYfh8f5Dz/QL40s0ukJatPKFrK9hVaaewDt0ic1EhQWUole3MU9q7WnznlPYFDokSfrl1bi8KgdAyqjLGov/nEUprZaZTwME8EV4OQzUxiB9RL1Dg4weTBoHZpaAljNW836pBKFYo7wanh0KvpgqhL6l5KzW4+u1XxNh3AJz56ZhR6dHGQeVx1fXW9pCWp5+8USKrVzP26RxRT8wqQmxx1j0NFZ5OVbBQj5x9qt/PtSK3TNHlsgQvndUz34KWQJO4DLKmzftTvwxL0uX6oPPktmQpATDv8Qk/hxeFn4C83/lShGD6n8fN77mjAuVsCPhfODgcBlxCVT+PWRNjEFpbDub8FwTUcM0ZERqq1gHbrOsScYXFmG6WZSWL7pdqxZ5OVbBQj5x9qt/PtSK3TNHlsgQvndUz34KWQJO4DLKmzftTvwxL0uX6oPPktmQpATDv8Qk/hxeFn4C83/lShGD6n8fN77mjAuVsCPhfODgcBlxCVT+PWRNjEFpbDub8FwTUcM0ZERqq1gHbrOsScYXFmG6WZSWL7pdqxZ5OVbBQj5x9qt/PtSK3TNHlsgQvndUzcllreAAQoABQAkmgTkAAAAxFCVvjaHJ04AAacFgICAAZ1/RE+xxGf7AgAAAAAEWVo= | xz -d > fs\necho payload > src\ndebugfs -w -R 'write src /file' fs\ne2image fs meta\ndebugfs -i -R 'stat /' meta\ne2image -ra fs all\ndebugfs -R 'cat /file' all\ne2image -r fs raw\ndebugfs -R 'ls -p' raw\n",
+      "stdout": "debugfs 1.47.2 (1-Jan-2025)\nAllocated inode: 12\ne2image 1.47.2 (1-Jan-2025)\ndebugfs 1.47.2 (1-Jan-2025)\nInode: 2   Type: directory    Mode:  0755   Flags: 0x0\nGeneration: 0    Version: 0x00000000:00000000\nUser:     0   Group:     0   Project:     0   Size: 1024\nFile ACL: 0\nLinks: 3   Blockcount: 2\nFragment:  Address: 0    Number: 0    Size: 0\n ctime: 0x6553f100:00000000 -- Tue Nov 14 22:13:20 2023\n atime: 0x6553f100:00000000 -- Tue Nov 14 22:13:20 2023\n mtime: 0x6553f100:00000000 -- Tue Nov 14 22:13:20 2023\ncrtime: 0x6553f100:00000000 -- Tue Nov 14 22:13:20 2023\nSize of extra inode fields: 32\nBLOCKS:\n(0):28\nTOTAL: 1\n\ne2image 1.47.2 (1-Jan-2025)\ndebugfs 1.47.2 (1-Jan-2025)\npayload\ne2image 1.47.2 (1-Jan-2025)\ndebugfs 1.47.2 (1-Jan-2025)\n/2/040755/0/0/.//\n/2/040755/0/0/..//\n/11/040700/0/0/lost+found//\n/12/100644/0/0/file/8/\n\n"
+    },
+    {
+      "id": "usage",
+      "kind": "contract",
+      "purpose": "Check incompatible modes and missing source.",
+      "expected_status": 1,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000\ne2image -a a b\ne2image -rQ a b\ne2image missing dest\n",
+      "stdout": "e2image 1.47.2 (1-Jan-2025)\ne2image: -a option can only be used with raw or QCOW2 images.\ne2image 1.47.2 (1-Jan-2025)\nUsage: e2image [ -r|-Q ] [ -f ] [ -b superblock ] [ -B blocksize ] device image-file\n       e2image -I device image-file\n       e2image -ra [ -cfnp ] [ -o src_offset ] [ -O dest_offset ] src_fs [ dest_fs ]\ne2image 1.47.2 (1-Jan-2025)\ne2image: No such file or directory while trying to open missing\nCouldn't find valid filesystem superblock.\n"
+    },
+    {
+      "id": "source",
+      "kind": "contract",
+      "purpose": "Read directory data separately from saved metadata and compare the raw image.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000\nbase64 -d <<< /Td6WFoAAATm1rRGBMCRBoCAgAEhARYAAAAAAPauocT//2YC/l0AAG/9//+jt392rFCQx7a16ALCnjqQ6l+opRGl4bMcSkmjXreKdHe4rxNriuWP99hrEEBrZ0G5k8DzwxrKh2uUuFgHmOHLgJNGXGT2eiYkIfiVOEbs21oNuOdTj7aqmS0vpfRh8aIvORFURTNmyUWGusP6xBQN8WYt0K12bVMnJl9ovDOSK4fTOVMSQJvZKqE3mo6zwJjCwR04WsyyL4mFdpmLWP6ZLxGGud3S7eECfTuZNDkRrjhTVBV6zNTSia/es9hD+oKvxXbuWNNRIp5uCjKH8Nxst3LX8ddz57Dxg5mT9CpiEFhyLn7dWqq7w5DRCxIizHQLvF5AMgOqsOBSe5Sdd+IVPykqWRGB5a2qp3Rv8Vvi24G/VJpE3ZUyNLViTp3NAwo04rM8iPyp41Oj/9hFiMsbeJpWJgJQxxt6luzmjv0wzdYAaUdm+rnmIz2aRbyVTVnuyqtMZyfk0qFWvCthI1dMOgMF1bpfpVxRD1jIoG1NzBrmQos4s8xNkkvNqopJ9YgVBiZhlJFyMUGBzpXnKIrIaxche1GdS0DJUOmWiMonET3iKXO3vnnsU/W/7svw0WNuNrDIdd9j6lFPH0ry9svK3zRxPn7whUqXiXoYGbV82Wj2jPhuFe3c63eH1gqkcwyO4FYC2gDhTUdMCPnH2q38+1IrdM0eWyBC+d1TPfgpZAk7gMsqbN+1O/DEvS5fqg8+S2ZCkBMO/xCT+HF4WfgLzf+VKEYPqfx83vuaMC5WwI+F84OBwGXEJVP49ZE2MQWlsO5vwXBNRwzRkRGqrWAdus6xJxhcWYbpZlJYvul2rFnk5VsFCPnH2q38+1IrdM0eWyBC+d1TPfgpZAk7gMsqbN+1O/DEvS5fqg8+S2ZCkBMO/xCT+HF4WfgLzf+VKEYPqfx83vuaMC5WwI+F84OBwGXEJVP49ZE2MQWlsO5vwXBNRwzRkRGqrWAdus6xJxhcWYbpZlJYvul2rFnk5VsFCPnH2q38+1IrdM0eWyBC+d1TPfgpVFapFIAAmAAFABaOR+i/AAAAAB3BrZRsKT5qAAGtBoCAgAErJn+pscRn+wIAAAAABFla | xz -d > fs\ne2image fs meta\ndebugfs -i -d fs -R 'ls -p' meta\ne2image -ra fs raw\ndebugfs -R 'ls -p' raw\n",
+      "stdout": "e2image 1.47.2 (1-Jan-2025)\ndebugfs 1.47.2 (1-Jan-2025)\n/2/040755/0/0/.//\n/2/040755/0/0/..//\n/11/040700/0/0/lost+found//\n\ne2image 1.47.2 (1-Jan-2025)\ndebugfs 1.47.2 (1-Jan-2025)\n/2/040755/0/0/.//\n/2/040755/0/0/..//\n/11/040700/0/0/lost+found//\n\n"
+    },
+    {
+      "id": "damaged",
+      "kind": "contract",
+      "purpose": "Check short reads and a superblock checksum error.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C TZ=UTC\nif [[ $(ulimit -v) == unlimited ]]; then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]]; then ulimit -t 60; fi\nbase64 -d <<< /Td6WFoAAATm1rRGBMCRBoCAgAEhARYAAAAAAPauocT//2YC/l0AAG/9//+jt392rFCQx7a16ALCnjqQ6l+opRGl4bMcSkmjXreKdHe4rxNriuWP99hrEEBrZ0G5k8DzwxrKh2uUuFgHmOHLgJNGXGT2eiYkIfiVOEbs21oNuOdTj7aqmS0vpfRh8aIvORFURTNmyUWGusP6xBQN8WYt0K12bVMnJl9ovDOSK4fTOVMSQJvZKqE3mo6zwJjCwR04WsyyL4mFdpmLWP6ZLxGGud3S7eECfTuZNDkRrjhTVBV6zNTSia/es9hD+oKvxXbuWNNRIp5uCjKH8Nxst3LX8ddz57Dxg5mT9CpiEFhyLn7dWqq7w5DRCxIizHQLvF5AMgOqsOBSe5Sdd+IVPykqWRGB5a2qp3Rv8Vvi24G/VJpE3ZUyNLViTp3NAwo04rM8iPyp41Oj/9hFiMsbeJpWJgJQxxt6luzmjv0wzdYAaUdm+rnmIz2aRbyVTVnuyqtMZyfk0qFWvCthI1dMOgMF1bpfpVxRD1jIoG1NzBrmQos4s8xNkkvNqopJ9YgVBiZhlJFyMUGBzpXnKIrIaxche1GdS0DJUOmWiMonET3iKXO3vnnsU/W/7svw0WNuNrDIdd9j6lFPH0ry9svK3zRxPn7whUqXiXoYGbV82Wj2jPhuFe3c63eH1gqkcwyO4FYC2gDhTUdMCPnH2q38+1IrdM0eWyBC+d1TPfgpZAk7gMsqbN+1O/DEvS5fqg8+S2ZCkBMO/xCT+HF4WfgLzf+VKEYPqfx83vuaMC5WwI+F84OBwGXEJVP49ZE2MQWlsO5vwXBNRwzRkRGqrWAdus6xJxhcWYbpZlJYvul2rFnk5VsFCPnH2q38+1IrdM0eWyBC+d1TPfgpZAk7gMsqbN+1O/DEvS5fqg8+S2ZCkBMO/xCT+HF4WfgLzf+VKEYPqfx83vuaMC5WwI+F84OBwGXEJVP49ZE2MQWlsO5vwXBNRwzRkRGqrWAdus6xJxhcWYbpZlJYvul2rFnk5VsFCPnH2q38+1IrdM0eWyBC+d1TPfgpVFapFIAAmAAFABaOR+i/AAAAAB3BrZRsKT5qAAGtBoCAgAErJn+pscRn+wIAAAAABFla | xz -d > fs\nhead -c 100 fs >tiny\nhead -c 2048 fs >short\nprintf x | dd of=fs seek=1500 bs=1 conv=notrunc status=none\nfor image in tiny short fs; do\n    timeout 4 e2image \"$image\" out\n    echo \"$?\"\ndone\n",
+      "stdout": "e2image 1.47.2 (1-Jan-2025)\ne2image: Attempt to read block from filesystem resulted in short read while trying to open tiny\nCouldn't find valid filesystem superblock.\n1\ne2image 1.47.2 (1-Jan-2025)\ne2image: Attempt to read block from filesystem resulted in short read while trying to open short\nCouldn't find valid filesystem superblock.\n1\ne2image 1.47.2 (1-Jan-2025)\n0\n"
+    }
+  ]
+}

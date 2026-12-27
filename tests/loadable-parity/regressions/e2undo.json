@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "loadable": "e2undo",
+  "reference": "Output recorded with Debian 13 e2fsprogs 1.47.2.",
+  "coverage": [
+    "Check dry run, replay and refusal of a stale transaction.",
+    "Reject missing and non-transaction files."
+  ],
+  "exclusions": [
+    "Mounted filesystems and block devices require the disposable VM."
+  ],
+  "cases": [
+    {
+      "id": "replay",
+      "kind": "contract",
+      "purpose": "Check dry run, replay and refusal of a stale transaction.",
+      "expected_status": 1,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000\nbase64 -d <<< /Td6WFoAAATm1rRGBMCLBYCAgAEhARYAAAAAAM8k7s3//vQCeF0AAG/9//+jt392rFCQx7a16FnSHzaUEmkpH++l4bMcSkmjXreKdHe4rxNriuWP99hrEEBrXxmsv8Qx+PBiQppq5uQ4C4+P6MhAVzR/YdYjy6lLhTRHZAg2RFTL51+VE9oHRtvt7OAqdlYmO+KL0Uk0XO+fVt+1eb41KZoRi5qbswAcmU/akFZd0319ycvlnSVshuMhLup4PEETr8aiv/y0o8Y8VwHEOO+0RpflpD1law0J+VkG3RtpvJtrZkuzi0FFhs4J3sYfh8f5Dz/QL40s0ukJatPKFrK9hVaaewDt0ic1EhQWUole3MU9q7WnznlPYFDokSfrl1bi8KgdAyqjLGov/nEUprZaZTwME8EV4OQzUxiB9RL1Dg4weTBoHZpaAljNW836pBKFYo7wanh0KvpgqhL6l5KzW4+u1XxNh3AJz56ZhR6dHGQeVx1fXW9pCWp5+8USKrVzP26RxRT8wqQmxx1j0NFZ5OVbBQj5x9qt/PtSK3TNHlsgQvndUz34KWQJO4DLKmzftTvwxL0uX6oPPktmQpATDv8Qk/hxeFn4C83/lShGD6n8fN77mjAuVsCPhfODgcBlxCVT+PWRNjEFpbDub8FwTUcM0ZERqq1gHbrOsScYXFmG6WZSWL7pdqxZ5OVbBQj5x9qt/PtSK3TNHlsgQvndUz34KWQJO4DLKmzftTvwxL0uX6oPPktmQpATDv8Qk/hxeFn4C83/lShGD6n8fN77mjAuVsCPhfODgcBlxCVT+PWRNjEFpbDub8FwTUcM0ZERqq1gHbrOsScYXFmG6WZSWL7pdqxZ5OVbBQj5x9qt/PtSK3TNHlsgQvndUzcllreAAQoABQAkmgTkAAAAxFCVvjaHJ04AAacFgICAAZ1/RE+xxGf7AgAAAAAEWVo= | xz -d > fs\ndebugfs -w -z undo -R 'mkdir /added' fs\ne2undo -n undo fs\necho $?\ndebugfs -R 'ls -p' fs\ne2undo undo fs\necho $?\ndebugfs -R 'ls -p' fs\ne2undo -n undo fs\n",
+      "stdout": "debugfs 1.47.2 (1-Jan-2025)\nOverwriting existing filesystem; this can be undone using the command:\n    e2undo undo fs\n\n0\ndebugfs 1.47.2 (1-Jan-2025)\n/2/040755/0/0/.//\n/2/040755/0/0/..//\n/11/040700/0/0/lost+found//\n/12/040755/0/0/added//\n\n0\ndebugfs 1.47.2 (1-Jan-2025)\n/2/040755/0/0/.//\n/2/040755/0/0/..//\n/11/040700/0/0/lost+found//\n\nThe file system superblock doesn't match the undo file.\n"
+    },
+    {
+      "id": "errors",
+      "kind": "contract",
+      "purpose": "Reject missing and non-transaction files.",
+      "expected_status": 1,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000\nif [[ $(ulimit -v) == unlimited ]]; then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]]; then ulimit -t 60; fi\ne2undo missing fs\necho short >bad\ntimeout 5 e2undo -n bad fs\n",
+      "stdout": "e2undo: No such file or directory while opening undo file `missing'\n\ne2undo: Attempt to read block from filesystem resulted in short read while reading undo file\n"
+    }
+  ]
+}

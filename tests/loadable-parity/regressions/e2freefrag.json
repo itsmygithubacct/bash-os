@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "loadable": "e2freefrag",
+  "reference": "Output recorded with Debian 13 e2fsprogs 1.47.2.",
+  "coverage": [
+    "Report extents and aligned chunks.",
+    "Reject invalid chunk sizes and missing files."
+  ],
+  "exclusions": [
+    "Mounted filesystems and block devices require the disposable VM."
+  ],
+  "cases": [
+    {
+      "id": "chunks",
+      "kind": "contract",
+      "purpose": "Report extents and aligned chunks.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000\nbase64 -d <<< /Td6WFoAAATm1rRGBMCLBYCAgAEhARYAAAAAAM8k7s3//vQCeF0AAG/9//+jt392rFCQx7a16FnSHzaUEmkpH++l4bMcSkmjXreKdHe4rxNriuWP99hrEEBrXxmsv8Qx+PBiQppq5uQ4C4+P6MhAVzR/YdYjy6lLhTRHZAg2RFTL51+VE9oHRtvt7OAqdlYmO+KL0Uk0XO+fVt+1eb41KZoRi5qbswAcmU/akFZd0319ycvlnSVshuMhLup4PEETr8aiv/y0o8Y8VwHEOO+0RpflpD1law0J+VkG3RtpvJtrZkuzi0FFhs4J3sYfh8f5Dz/QL40s0ukJatPKFrK9hVaaewDt0ic1EhQWUole3MU9q7WnznlPYFDokSfrl1bi8KgdAyqjLGov/nEUprZaZTwME8EV4OQzUxiB9RL1Dg4weTBoHZpaAljNW836pBKFYo7wanh0KvpgqhL6l5KzW4+u1XxNh3AJz56ZhR6dHGQeVx1fXW9pCWp5+8USKrVzP26RxRT8wqQmxx1j0NFZ5OVbBQj5x9qt/PtSK3TNHlsgQvndUz34KWQJO4DLKmzftTvwxL0uX6oPPktmQpATDv8Qk/hxeFn4C83/lShGD6n8fN77mjAuVsCPhfODgcBlxCVT+PWRNjEFpbDub8FwTUcM0ZERqq1gHbrOsScYXFmG6WZSWL7pdqxZ5OVbBQj5x9qt/PtSK3TNHlsgQvndUz34KWQJO4DLKmzftTvwxL0uX6oPPktmQpATDv8Qk/hxeFn4C83/lShGD6n8fN77mjAuVsCPhfODgcBlxCVT+PWRNjEFpbDub8FwTUcM0ZERqq1gHbrOsScYXFmG6WZSWL7pdqxZ5OVbBQj5x9qt/PtSK3TNHlsgQvndUzcllreAAQoABQAkmgTkAAAAxFCVvjaHJ04AAacFgICAAZ1/RE+xxGf7AgAAAAAEWVo= | xz -d > fs\ne2freefrag fs\ne2freefrag -c 64 fs\n",
+      "stdout": "Device: fs\nBlocksize: 1024 bytes\nTotal blocks: 2048\nFree blocks: 2006 (97.9%)\n\nMin. free extent: 2006 KB \nMax. free extent: 2006 KB\nAvg. free extent: 2006 KB\nNum. free extent: 1\n\nHISTOGRAM OF FREE EXTENT SIZES:\nExtent Size Range :  Free extents   Free Blocks  Percent\n    1M...    2M-  :             1          2006  100.00%\nDevice: fs\nBlocksize: 1024 bytes\nTotal blocks: 2048\nFree blocks: 2006 (97.9%)\n\nChunksize: 65536 bytes (64 blocks)\nTotal chunks: 33\nFree chunks: 31 (93.9%)\n\nMin. free extent: 2006 KB \nMax. free extent: 2006 KB\nAvg. free extent: 2006 KB\nNum. free extent: 1\n\nHISTOGRAM OF FREE EXTENT SIZES:\nExtent Size Range :  Free extents   Free Blocks  Percent\n    1M...    2M-  :             1          2006  100.00%\n"
+    },
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Reject invalid chunk sizes and missing files.",
+      "expected_status": 1,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000\ne2freefrag -c 3 fs\ne2freefrag -c bad fs\ne2freefrag missing\n",
+      "stdout": "e2freefrag: chunk size must be a power of 2.\nusage: e2freefrag [-c chunksize in kb] [-h] device_name\ne2freefrag: bad chunk size 'bad'\nusage: e2freefrag [-c chunksize in kb] [-h] device_name\nmissing: No such file or directory while opening filesystem\n"
+    },
+    {
+      "id": "damaged",
+      "kind": "contract",
+      "purpose": "Check short reads and a superblock checksum error.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C TZ=UTC\nif [[ $(ulimit -v) == unlimited ]]; then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]]; then ulimit -t 60; fi\nbase64 -d <<< /Td6WFoAAATm1rRGBMCRBoCAgAEhARYAAAAAAPauocT//2YC/l0AAG/9//+jt392rFCQx7a16ALCnjqQ6l+opRGl4bMcSkmjXreKdHe4rxNriuWP99hrEEBrZ0G5k8DzwxrKh2uUuFgHmOHLgJNGXGT2eiYkIfiVOEbs21oNuOdTj7aqmS0vpfRh8aIvORFURTNmyUWGusP6xBQN8WYt0K12bVMnJl9ovDOSK4fTOVMSQJvZKqE3mo6zwJjCwR04WsyyL4mFdpmLWP6ZLxGGud3S7eECfTuZNDkRrjhTVBV6zNTSia/es9hD+oKvxXbuWNNRIp5uCjKH8Nxst3LX8ddz57Dxg5mT9CpiEFhyLn7dWqq7w5DRCxIizHQLvF5AMgOqsOBSe5Sdd+IVPykqWRGB5a2qp3Rv8Vvi24G/VJpE3ZUyNLViTp3NAwo04rM8iPyp41Oj/9hFiMsbeJpWJgJQxxt6luzmjv0wzdYAaUdm+rnmIz2aRbyVTVnuyqtMZyfk0qFWvCthI1dMOgMF1bpfpVxRD1jIoG1NzBrmQos4s8xNkkvNqopJ9YgVBiZhlJFyMUGBzpXnKIrIaxche1GdS0DJUOmWiMonET3iKXO3vnnsU/W/7svw0WNuNrDIdd9j6lFPH0ry9svK3zRxPn7whUqXiXoYGbV82Wj2jPhuFe3c63eH1gqkcwyO4FYC2gDhTUdMCPnH2q38+1IrdM0eWyBC+d1TPfgpZAk7gMsqbN+1O/DEvS5fqg8+S2ZCkBMO/xCT+HF4WfgLzf+VKEYPqfx83vuaMC5WwI+F84OBwGXEJVP49ZE2MQWlsO5vwXBNRwzRkRGqrWAdus6xJxhcWYbpZlJYvul2rFnk5VsFCPnH2q38+1IrdM0eWyBC+d1TPfgpZAk7gMsqbN+1O/DEvS5fqg8+S2ZCkBMO/xCT+HF4WfgLzf+VKEYPqfx83vuaMC5WwI+F84OBwGXEJVP49ZE2MQWlsO5vwXBNRwzRkRGqrWAdus6xJxhcWYbpZlJYvul2rFnk5VsFCPnH2q38+1IrdM0eWyBC+d1TPfgpVFapFIAAmAAFABaOR+i/AAAAAB3BrZRsKT5qAAGtBoCAgAErJn+pscRn+wIAAAAABFla | xz -d > fs\nhead -c 100 fs >tiny\nhead -c 2048 fs >short\nprintf x | dd of=fs seek=1500 bs=1 conv=notrunc status=none\nfor image in tiny short fs; do\n    timeout 4 e2freefrag \"$image\"\n    echo \"$?\"\ndone\n",
+      "stdout": "tiny: Attempt to read block from filesystem resulted in short read while opening filesystem\n1\nshort: Attempt to read block from filesystem resulted in short read while opening filesystem\n1\nfs: Superblock checksum does not match superblock while opening filesystem\n1\n"
+    }
+  ]
+}

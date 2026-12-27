@@ -969,6 +969,11 @@
         "-lblkid"
       ]
     },
+    "e2mmpstatus": {
+      "libs": [
+        "-lblkid"
+      ]
+    },
     "e2label": {
       "libs": [
         "-lblkid"

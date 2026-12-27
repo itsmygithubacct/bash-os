@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "loadable": "mklost+found",
+  "reference": "Output recorded with Debian 13 e2fsprogs 1.47.2.",
+  "coverage": [
+    "Create an empty recovery directory and diagnose a second attempt.",
+    "Reject path operands."
+  ],
+  "exclusions": [
+    "Mounted filesystems and block devices require the disposable VM."
+  ],
+  "cases": [
+    {
+      "id": "create",
+      "kind": "contract",
+      "purpose": "Create an empty recovery directory and diagnose a second attempt.",
+      "expected_status": 1,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000\nmklost+found\n[[ -d lost+found ]] && echo created\nmklost+found\n",
+      "stdout": "mklost+found 1.47.2 (1-Jan-2025)\ncreated\nmklost+found 1.47.2 (1-Jan-2025)\nmkdir: File exists\n"
+    },
+    {
+      "id": "usage",
+      "kind": "contract",
+      "purpose": "Reject path operands.",
+      "expected_status": 1,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000\nmklost+found path\n",
+      "stdout": "mklost+found 1.47.2 (1-Jan-2025)\nUsage: mklost+found\n"
+    }
+  ]
+}

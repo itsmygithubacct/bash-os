@@ -4295,6 +4295,14 @@
     },
     {
       "loadables": [
+        "debugfs",
+        "e2freefrag",
+        "e2image",
+        "e2mmpstatus",
+        "e2undo",
+        "e4defrag",
+        "logsave",
+        "mklost+found",
         "dumpe2fs"
       ],
       "kind": "cli",
