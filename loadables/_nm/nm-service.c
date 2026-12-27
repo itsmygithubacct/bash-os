@@ -181,16 +181,17 @@ nd_plan_look (struct nd_dev *v, const char *driver)
     if (v->type == ND_TUN) { no_number (v->obj, "Owner", (uint64_t) -1); no_number (v->obj, "Group", (uint64_t) -1); no_number (v->obj, "NoPi", 1); }
 }
 
-static void
+void
 nd_list (struct nd *d)
 {
-    char **path = calloc (d->devs + 1, sizeof *path);
-    size_t n = 0;
+    char **path = calloc (2 * d->devs + 1, sizeof *path);
     if (!path) abort ();
-    for (size_t i = 0; i < d->devs; i++) if (d->dev[i]->index > 0) path[n++] = d->dev[i]->obj->path;
-    no_paths (d->manager, "Devices", path, n);
-    for (size_t i = 0; i < d->devs; i++) path[i] = d->dev[i]->obj->path;
-    no_paths (d->manager, "AllDevices", path, d->devs);
+    for (int all = 0; all < 2; all++) {
+        size_t n = 0;
+        for (size_t i = 0; i < d->devs; i++) if (all || d->dev[i]->index > 0) path[n++] = d->dev[i]->obj->path;
+        for (size_t i = 0; i < d->devs; i++) if (nw_peer (d->dev[i])) path[n++] = nw_peer (d->dev[i])->path;
+        no_paths (d->manager, all ? "AllDevices" : "Devices", path, n);
+    }
     free (path);
 }
 
@@ -215,7 +216,7 @@ nd_state (struct nd *d, struct nd_dev *v, unsigned state, unsigned reason)
     if (state == 100 || state <= 30 || state == 110)
         for (int i = 0; i < 2; i++) {
             const char *name = i ? "Ip6Connectivity" : "Ip4Connectivity";
-            if (state == 100) no_number (v->obj, name, 3);
+            if (state == 100) no_number (v->obj, name, v->conf && (v->conf->gateway[0] || v->conf->gateway[1]) ? 4 : 3);
             else if (state != 10 || no_get_number (v->obj, name)) no_number (v->obj, name, 1);
         }
     if (!v->obj->told) return;
@@ -303,8 +304,8 @@ nd_release (struct nd *d, struct nd_dev *v, unsigned state, unsigned reason, int
     v->since = 0;
     if (v->ours) {
         nu_stop (v);
-        if (v->type == ND_WIFI) nw_leave (d, v);
-        if (d->leaving) na_conf_free (v); else { if (v->controller) { nn_set_controller (v->index, 0); if (!v->made) nn_set_up (v->index, 1); nd_port_gone (d, v); } na_apply (d, v, NULL); na_link_back (d, v); }
+        if (v->wifi) nw_leave (d, v);
+        if (d->leaving && v->type != ND_WIFI) na_conf_free (v); else { if (v->controller) { nn_set_controller (v->index, 0); if (!v->made) nn_set_up (v->index, 1); nd_port_gone (d, v); } na_apply (d, v, NULL); na_link_back (d, v); }
         v->ours = 0;
         nm_conn_free (v->applied);
         v->applied = NULL;
@@ -485,8 +486,9 @@ nd_decide (struct nd *d, struct nd_dev *v, struct nn_link *l)
     if (up && above && above->active && above->type != ND_VRF) { nd_adopt (d, v, l, above, NULL); return; }
     if (up && !above && (has || (leads && ports))) { nd_adopt (d, v, l, NULL, NULL); return; }
     if (v->type == ND_WIFI) {
+        if (!no_get_number (d->manager, "WirelessEnabled")) { nd_state (d, v, 20, state < 20 ? 2 : 0); return; }
         nd_keep (d, v, l, 1);
-        if (nw_start (v, l->name) || state < 20) nd_state (d, v, 20, 2);
+        if (nw_start (d, v, l->name) || state < 20) nd_state (d, v, 20, 2);
         return;
     }
     if (v->managed > 0 && !physical) { if (state < 20) nd_state (d, v, 20, 41); nd_state (d, v, 30, 0); return; }
@@ -559,7 +561,12 @@ nd_drop (struct nd *d, struct nd_dev *v)
     if (real) {
         snprintf (name, sizeof name, "%.15s", no_get_text (v->obj, "Interface"));
         stays = stays && nd_wanted (d, name, v->type);
-        if (index == d->deleting) nd_release (d, v, 10, 39, ND_DELETED); else nd_release (d, v, 10, 3, ND_LOST);
+        if (index == d->deleting) nd_release (d, v, 10, 39, ND_DELETED);
+        else if (d->leaving && v->type == ND_WIFI && (v->ours || v->kept)) {       /* nobody would be there to keep the login alive */
+            struct nn_link *l;
+            nd_release (d, v, 10, 72, ND_LOST);
+            if ((l = nn_find (&d->net, index))) { nd_keep (d, v, l, 0); nn_set_up (index, 0); }
+        } else nd_release (d, v, 10, 3, ND_LOST);
         m = no_signal (d->manager, ND_NAME, "DeviceRemoved", "o");
         nb_text (&m->body, v->obj->path);
         nz_forget (d, v);
@@ -974,7 +981,16 @@ nd_radio (struct nd *d)
     nr_state (&found, &hard, &soft);
     no_number (d->manager, "RadioFlags", found ? 1 : 0);
     no_number (d->manager, "WirelessHardwareEnabled", hard);
-    if (found) no_number (d->manager, "WirelessEnabled", soft && hard);
+    if (!found) return;
+    no_number (d->manager, "WirelessEnabled", soft && hard);
+    for (size_t i = 0; i < d->devs; i++) {
+        struct nd_dev *v = d->dev[i];
+        if (v->type != ND_WIFI || no_get_number (v->obj, "State") < 20) continue;
+        if (soft && hard) { if (!v->kept) d->net.changed = 1; continue; }          /* it is looked at again */
+        nd_release (d, v, 20, 0, ND_LOST);
+        nw_off (d, v);
+        v->kept = 0;
+    }
 }
 
 static struct nb_msg *
@@ -1154,6 +1170,7 @@ static struct nb_msg *
 nd_handler (void *data, struct no_obj *o, const struct no_api *api, const struct no_member *m, struct nb_msg *call, struct nb_in *in)
 {
     struct nd *d = data;
+    if (!o->of && !strncmp (api->name, ND_NAME ".Device", sizeof ND_NAME ".Device" - 1)) return ND_REFUSE ("Failed", "Wi-Fi Direct is not written yet");
     if (m->kind == 'P') return nd_set (d, o, m, call, in);
     if (o == d->manager) return nd_on_manager (d, m->name, call, in);
     if (o == d->settings) return nd_on_settings (d, m->name, call, in);
@@ -1245,6 +1262,7 @@ nm_service (const char *bus)
     nd_stamps (&d, 0);
     nz_begin ();
     nd_sync (&d);
+    if ((d.busy = nw_busy (&d))) no_number (d.manager, "Startup", 1);
     for (size_t i = d.conns; i-- > 0; ) {                  /* whose device is gone */
         int used = 0;
         for (size_t k = 0; k < d.devs; k++) used |= d.dev[k]->conn == d.conn[i];

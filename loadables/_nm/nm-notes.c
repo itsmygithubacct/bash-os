@@ -67,7 +67,7 @@ nz_forget (const struct nd *d, struct nd_dev *v)
     char path[64];
     free (v->noted);
     v->noted = NULL;
-    if (d->leaving) return;
+    if (d->leaving && v->type != ND_WIFI) return;          /* the next one goes on with it */
     snprintf (path, sizeof path, NZ_RUN "/devices/%d", v->index);
     unlink (path);
 }

@@ -451,7 +451,7 @@ ns_drop (struct nd *d, struct nd_conn *c)
     }
     no_remove (&d->tree, c->obj);
     nm_conn_free (c->c);
-    free (c->file); free (c->under); free (c);
+    free (c->file); free (c->under); free (c->met); free (c);
 }
 
 /* Deletes C with its files. Where one of its UUID remains, a mark is left. */
@@ -502,7 +502,7 @@ ns_take (struct nd *d, struct ns_file *f)
         return;
     }
     {
-        nm_conn_free (c->c); free (c->file); free (c->under);
+        nm_conn_free (c->c); free (c->file); free (c->under); free (c->met);
         c->c = f->c; c->file = f->path; c->under = f->under; c->owned = f->owned;
         c->flags = f->dir == NS_RUN ? ND_UNSAVED : 0;
         f->c = NULL; f->path = f->under = NULL;

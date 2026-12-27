@@ -17,8 +17,8 @@ enum { ND_ETHERNET = 1, ND_WIFI = 2, ND_BOND = 10, ND_VLAN = 11, ND_BRIDGE = 13,
 
 /* What Flags of a connection says: not saved, made by us, goes when it ends, somebody else's. */
 enum { ND_UNSAVED = 1, ND_MADE = 2, ND_GOES = 4, ND_OTHERS = 8 };
-/* A connection that is known, and its object below Settings. UNDER: the file that FILE, below /run, stands before; OWNED: it goes with it. */
-struct nd_conn { struct nm_conn *c; struct no_obj *obj; char *file, *under; int owned, seen; unsigned flags; uint64_t version, stamp; int blocked, tries; int64_t again; };
+/* A connection that is known, and its object below Settings. MET: the access points it has been connected with, "XX:..,YY:..,". UNDER: the file that FILE, below /run, stands before; OWNED: it goes with it. */
+struct nd_conn { struct nm_conn *c; struct no_obj *obj; char *file, *under, *met; int owned, seen; unsigned flags; uint64_t version, stamp; int blocked, tries; int64_t again; };
 struct nd_conf;
 struct nu_live;
 /* MANAGED: what a user said, -1 nothing. KEPT: it was looked after and stays so. OURS: we have connected it, with CONF and as APPLIED says.
@@ -43,18 +43,20 @@ struct nd {
     struct no_obj *manager, *settings, *dns, *agents;
     struct nd_dev **dev; size_t devs;
     struct nd_conn **conn; size_t conns;
-    int leaving, next_dev, next_ip, next_conn, next_active, next_dhcp[2], next_plan, stop, asleep, sleeping, disabled, deleting, radio, etc;
+    int leaving, next_dev, next_ip, next_conn, next_active, next_dhcp[2], next_plan, next_virtual, stop, asleep, sleeping, disabled, deleting, radio, etc;
     char *level, *domains;                         /* of the log */
     struct nd_point **point; size_t points; int next_point;
     struct nd_job *job; int jobs;                  /* calls that wait for an answer of PolicyKit */
     char *resolv;                                  /* what we have written there */
     struct ng_agent **agent; size_t agent_count;
-    int more, next_ap;                             /* MORE: one descriptor for all that nm-wifi.c listens to */
+    int more, next_ap, busy;                       /* BUSY: it is still starting */
+                               /* MORE: one descriptor for all that nm-wifi.c listens to */
     const char *object;                            /* the network a call is about */
     const char *granted;                           /* the answer came: what may be done; "" nothing, "!" nobody could say */
 };
 
 struct nd_dev *nd_find (struct nd *, int index);
+void nd_list (struct nd *);
 void nd_whole (struct nd *);                       /* the lists of what there is */
 int nd_leave (struct nd *, struct nd_dev *, unsigned reason, int down);
 struct nm_conn *nd_copy (const struct nm_conn *);          /* without its timestamp */
@@ -175,8 +177,9 @@ int nh_spawn (const char *path, char *const *arg, int in);
 void nh_end (int pid);
 
 /* nm-wifi.c */
-int nw_start (struct nd_dev *, const char *link);
+int nw_start (struct nd *, struct nd_dev *, const char *link);
 void nw_stop (struct nd *, struct nd_dev *);
+void nw_off (struct nd *, struct nd_dev *);         /* the radio is switched off; nw_stop when it is on again */
 void nw_login (struct nd *, struct nd_dev *);      /* goes on with nd_linked */
 void nw_leave (struct nd *, struct nd_dev *);
 void nw_secrets (struct nd *, struct nd_dev *, int found);
@@ -185,6 +188,9 @@ void nw_complete (struct nm_conn *, const struct nd_dev *, const char *object);
 void nw_poll (struct nd *);
 void nw_tick (struct nd *);
 int64_t nw_wait (const struct nd *);
+int nw_busy (const struct nd *);                   /* is a radio still looking for the first time? */
+struct no_obj *nw_peer (const struct nd_dev *);    /* its device for Wi-Fi Direct, NULL */
+void nw_met (struct nd *, struct nd_conn *, const char *mac);          /* MAC NULL: reads all of them */
 struct nb_msg *nw_scan (struct nd *, struct nd_dev *, struct nb_msg *call, struct nb_in *);
 
 /* nm-agent.c */

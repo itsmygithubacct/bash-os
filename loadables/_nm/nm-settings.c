@@ -181,6 +181,13 @@ nd_on_connection (struct nd *d, struct nd_conn *c, const char *name, struct nb_m
         nb_set (&a->sig, "a{sa{sv}}");
         if (c->stamp) { char text[24]; snprintf (text, sizeof text, "%llu", (unsigned long long) c->stamp); nm_put (c->c, "connection", "timestamp", text); }
         else if (c->flags == (ND_UNSAVED | ND_MADE)) nm_value_clear (nm_setting_get (c->c, "connection"), nm_prop_named (nm_section_named ("connection"), "timestamp"));      /* that one was only made then */
+        if (c->met && nm_setting_get (c->c, "802-11-wireless")) {
+            const struct nm_prop *p = nm_prop_named (nm_section_named ("802-11-wireless"), "seen-bssids");
+            struct nm_value *x;
+            nm_value_clear (nm_setting_get (c->c, "802-11-wireless"), p);
+            x = nm_value_make (nm_setting_get (c->c, "802-11-wireless"), p);
+            for (const char *s = c->met; strlen (s) >= 18; s += 18) { char mac[18]; snprintf (mac, sizeof mac, "%s", s); nm_value_push (x, mac, NULL); }
+        }
         nv_put (c->c, NULL, &a->body);
         return a;
     }

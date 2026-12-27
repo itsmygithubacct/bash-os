@@ -81,8 +81,8 @@ na_missing (const struct nm_conn *c, const struct nd_dev *v)
     if (t < 0 || !na_types[t].ready) return "connecting this kind of device is not written yet";
     if (above && *above && !nm_word_in ("bridge,bond,vrf", nm_text (c, "connection", "port-type"))) return "ports of this kind are not written yet";
     if (!strcmp (type, "wireguard") && !nm_text (c, type, "private-key")) return "the private key is missing";
-    if (!strcmp (type, "802-11-wireless") && nm_setting_get (c, "802-11-wireless-security") && nm_text (c, "802-11-wireless-security", "key-mgmt") && !nm_word_in ("none,wpa-psk,sae,owe", nm_text (c, "802-11-wireless-security", "key-mgmt"))) return "this kind of login is not written yet";
-    if (nm_setting_get (c, "802-1x")) return "802.1X is not written yet";
+    if (!strcmp (type, "802-11-wireless") && nm_setting_get (c, "802-11-wireless-security") && nm_text (c, "802-11-wireless-security", "key-mgmt") && !nm_word_in ("none,wpa-psk,sae,owe,wpa-eap,wpa-eap-suite-b-192,ieee8021x", nm_text (c, "802-11-wireless-security", "key-mgmt"))) return "this kind of login is not written yet";
+    if (nm_setting_get (c, "802-1x") && v->type != ND_WIFI && v->type != ND_ETHERNET && v->type != ND_VETH) return "802.1X is not written yet";
     if (!na_known (c)) return "this method of addressing is not written yet";
     return NULL;
 }
@@ -157,6 +157,7 @@ nd_stamps (struct nd *d, int write)
     char line[128];
     FILE *f;
     if (!write) {
+        nw_met (d, NULL, NULL);
         if (!(f = fopen (NA_STAMPS, "re"))) return;
         while (fgets (line, sizeof line, f)) {
             char *eq = strchr (line, '=');
@@ -316,7 +317,7 @@ na_progress (struct nd *d, struct nd_dev *v)
     if (v->resumed && nu_has (v, 0) && nu_has (v, 1)) { v->resumed = 0; nu_touch (v); }
     if (no_get_number (v->obj, "State") != 100) return;
     for (int six = 0; six < 2; six++) {
-        no_number (v->obj, six ? "Ip6Connectivity" : "Ip4Connectivity", v->conf && v->conf->gateway[six] ? 4 : 3);
+        no_number (v->obj, six ? "Ip6Connectivity" : "Ip4Connectivity", v->conf && (v->conf->gateway[0] || v->conf->gateway[1]) ? 4 : 3);
         no_text (v->active, six ? "Dhcp6Config" : "Dhcp4Config", v->dhcp[six] ? v->dhcp[six]->path : "/");
     }
 }
@@ -419,7 +420,7 @@ na_step (struct nd *d, struct nd_dev *v)
     if ((l = nn_find (&d->net, v->index))) { struct nn_link copy = *l; if (nk_options (v->applied, &copy, v->type)) fprintf (stderr, "NetworkManager: %s: %s\n", copy.name, strerror (errno)); na_link (d, v, &copy); }
     if (v->made && (l = nn_find (&d->net, v->index)) && !(l->flags & IFF_UP)) { nd_release (d, v, 30, 4, ND_FAILED); return; }          /* what it is on top of is down */
     na_state (d, v, 50);
-    if (v->type == ND_WIFI) { v->next_flags = v->next_flags & 0x40; nw_login (d, v); return; }
+    if (v->type == ND_WIFI || nm_setting_get (v->applied, "802-1x")) { v->next_flags = v->next_flags & 0x40; nw_login (d, v); return; }
     nd_linked (d, v);
 }
 
@@ -547,6 +548,7 @@ nd_steps (struct nd *d)
     np_tick (d);
     nw_tick (d);
     ng_tick (d);
+    if (d->busy && !nw_busy (d)) { d->busy = 0; no_number (d->manager, "Startup", 0); }
     nd_plans (d);
     nd_defaults (d);
     do {
@@ -671,6 +673,7 @@ nd_activate (struct nd *d, const char *name, struct nb_msg *call, struct nb_in *
     for (size_t i = 0; !c && i < d->conns; i++) if (!(d->conn[i]->flags & ND_OTHERS) && nd_fits (d->conn[i]->c, v, l, &why)) c = d->conn[i];
     if (!c) return ND_REFUSE ("UnknownConnection", "there is no connection for this device");
     if (!nd_fits (c->c, v, l, &why)) return ND_REFUSE ("UnknownConnection", why);
+    if (v->type == ND_WIFI && no_get_number (v->obj, "State") > 10 && no_get_number (v->obj, "State") < 30) return ND_REFUSE ("UnknownConnection", "the radio is switched off or not ready");
     if ((why = na_missing (c->c, v))) return ND_REFUSE ("Failed", why);
     if (v->index < 0 && nk_type (nm_text (c->c, "connection", "type"), NULL) != v->type) return ND_REFUSE ("UnknownDevice", "the connection cannot make its device");
     if (nd_begin (d, v, c, &why)) return ND_REFUSE ("Failed", why);
