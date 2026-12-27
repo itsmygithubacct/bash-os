@@ -48,6 +48,7 @@
 #include "loadables.h"
 #include "utility-signal.h"
 #include "shim-prog-name.h"
+#include "ext-mounted.h"
 
 #define BBLK_PROBE_LEN (128 * 1024)
 #define BBLK_LABEL_MAX 128
@@ -567,35 +568,24 @@ bblk_match_gpt_partition (const unsigned char *p, size_t n, int partno,
     return 1;
 }
 
-/* MBR fallback: 0x55 0xAA at offset 510 with at least one entry whose
-   sys-id is not 0 and whose start_lba/size_lba look sane. Type 0xEE
-   means a protective MBR (so GPT will already have set pttype). */
+/* MBR: 0x55 0xAA at offset 510, and every one of the four entries marked as
+   active (0x80) or not (0); they may all be empty. The boot sectors of FAT,
+   exFAT and NTFS end in the same way. An entry of type 0xEE stands for a GPT,
+   which is damaged when bblk_match_gpt has not found it. */
 static int
 bblk_match_mbr (const unsigned char *p, size_t n, bblk_info *out)
 {
-    if (n < 512) return 0;
-    if (p[510] != 0x55 || p[511] != 0xAA) return 0;
-    int saw = 0;
     int protective = 0;
+    if (n < 512 || p[510] != 0x55 || p[511] != 0xAA || *out->pttype) return 0;
+    if (!strcmp (out->type, "vfat") || !strcmp (out->type, "exfat") || !strcmp (out->type, "ntfs")) return 0;
     for (int i = 0; i < 4; i++) {
         const unsigned char *e = p + 446 + 16 * i;
-        unsigned char sys = e[4];
-        if (sys == 0) continue;
-        uint32_t lba_start = bblk_le32 (e + 8);
-        uint32_t lba_size  = bblk_le32 (e + 12);
-        if (lba_size == 0) continue;
-        if (lba_start == 0xffffffffu) continue;
-        saw = 1;
-        if (sys == 0xEE) protective = 1;
+        if (e[0] & 0x7f) return 0;
+        protective |= e[4] == 0xEE;
     }
-    if (!saw) return 0;
-    /* Protective MBR collapses into the GPT pttype set by bblk_match_gpt. */
-    if (protective) return 0;
-    if (out->pttype[0] == '\0') {
-        strncpy (out->pttype, "dos", BBLK_PT_MAX - 1);
-        out->pttype[BBLK_PT_MAX - 1] = '\0';
-    }
-    snprintf (out->ptuuid, sizeof out->ptuuid, "%08x", bblk_le32 (p + 440));
+    strcpy (out->pttype, protective ? "PMBR" : "dos");
+    uint32_t id = bblk_le32 (p + 440);
+    if (id && !protective) snprintf (out->ptuuid, sizeof out->ptuuid, "%08x", id);
     return 1;
 }
 
@@ -999,7 +989,102 @@ typedef struct {
     const char *find_uuid;  /* -U UUID */
     int any_match;          /* set by find_match_one when a hit lands */
     int listing;            /* enumerating every device, none was named */
+    const char *match;      /* -t NAME=value: the value, quotes taken off */
+    char match_name[24];
+    size_t match_len;
+    int first;              /* -l: one device is enough */
 } bblk_opts;
+
+/* Whether INFO has the pair that -t names. */
+static int
+bblk_matches (const bblk_info *info, const bblk_opts *opt)
+{
+    const struct { const char *name, *value; } tags[] = {
+        { "LABEL", info->label }, { "UUID", info->uuid }, { "TYPE", info->type },
+        { "BLOCK_SIZE", info->block_size }, { "SEC_TYPE", info->sec_type },
+        { "LABEL_FATBOOT", info->label_fatboot }, { "PTUUID", info->ptuuid }, { "PTTYPE", info->pttype },
+        { "PARTLABEL", info->partlabel }, { "PARTUUID", info->partuuid }
+    };
+    for (size_t i = 0; i < sizeof tags / sizeof *tags; i++)
+        if (!strcmp (tags[i].name, opt->match_name))
+            return *tags[i].value && strlen (tags[i].value) == opt->match_len
+                   && !strncmp (tags[i].value, opt->match, opt->match_len);
+    return 0;
+}
+
+/* Split the word of -t. 0 when it is no NAME=value. */
+static int
+bblk_match_set (const char *word, bblk_opts *opt)
+{
+    const char *value = strchr (word, '=');
+    if (!value || !value[1]) return 0;
+    /* A name that no tag has is right, but nothing fits it. */
+    snprintf (opt->match_name, sizeof opt->match_name, "%.*s", (int) (value - word), word);
+    size_t len = strlen (++value);
+    if (*value == '"' || *value == '\'') {
+        if (len < 2 || value[len - 1] != *value) return 0;
+        value++;
+        len -= 2;
+    }
+    opt->match = value;
+    opt->match_len = len;
+    return 1;
+}
+
+/* -o list. The columns have 80 places, and share what a wider terminal has;
+   util-linux shares it out again, 96 places later, for each line. */
+static struct { int width, limit, device, type, label, mount; } bblk_table;
+
+static void
+bblk_table_line (const char *device, const char *type, const char *label, const char *mount, const char *uuid)
+{
+    int more = bblk_table.width - bblk_table.limit;
+    if (more > 0) {
+        int tens = more / 10 < 8 ? more / 10 : 8, rest = (more - 10 * tens) / 2;
+        bblk_table.device += 4 * tens + rest;
+        bblk_table.type += tens;
+        bblk_table.label += tens;
+        bblk_table.mount += 4 * tens + rest;
+        bblk_table.limit += 96;
+    }
+    if ((int) strlen (device) > bblk_table.device) {
+        puts (device);
+        device = "";
+    }
+    /* A label that is too long takes the places after the mount point. */
+    int over = (int) strlen (label) - bblk_table.label;
+    int left = bblk_table.mount - (over > 0 ? over : 0);
+    printf ("%-*s %-*s %-*s %-*s %s\n", bblk_table.device, device, bblk_table.type, type,
+            bblk_table.label, label, left > 0 ? left : 0, mount, uuid);
+}
+
+static void
+bblk_table_start (void)
+{
+    const char *columns = getenv ("COLUMNS");
+    struct winsize size;
+    int width = columns ? atoi (columns) : 0;
+    if (width <= 0 && !ioctl (STDOUT_FILENO, TIOCGWINSZ, &size)) width = size.ws_col;
+    if (width < 0 || width > 4096) width = width < 0 ? 0 : 4096;
+    bblk_table.width = width;
+    bblk_table.limit = 80;
+    bblk_table.device = 10;
+    bblk_table.type = 7;
+    bblk_table.label = 8;
+    bblk_table.mount = 14;
+    bblk_table_line ("device", "fs_type", "label", "mount point", "UUID");
+    for (int i = 1; i < width; i++) putchar ('-');
+    putchar ('\n');
+}
+
+static void
+bblk_table_row (const char *path, const bblk_info *info)
+{
+    char where[BBLK_PATH_MAX];
+    int use = xm_use (path, where, sizeof where);
+    bblk_table_line (path, info->type, info->label,
+                     *where ? where : use & XM_BUSY ? "(in use)" : "(not mounted)", info->uuid);
+}
 
 static int
 bblk_probe_one_ex (const char *path, const char *parent_path, int partno,
@@ -1028,6 +1113,8 @@ bblk_probe_one_ex (const char *path, const char *parent_path, int partno,
         && info.pttype[0] == '\0' && info.partlabel[0] == '\0'
         && info.partuuid[0] == '\0' && info.sec_type[0] == '\0')
         return 0;
+    if (opt->match && ((opt->first && opt->any_match) || !bblk_matches (&info, opt)))
+        return 0;
     if (opt->find_label) {
         if (strcmp (info.label, opt->find_label) != 0) return 0;
         puts (path);
@@ -1040,7 +1127,9 @@ bblk_probe_one_ex (const char *path, const char *parent_path, int partno,
         opt->any_match = 1;
         return 0;
     }
-    bblk_emit (path, &info, opt->tags, opt->fmt);
+    if (!strcmp (opt->fmt, "list")) bblk_table_row (path, &info);
+    else if (!strcmp (opt->fmt, "device")) puts (path);
+    else bblk_emit (path, &info, opt->tags, opt->fmt);
     opt->any_match = 1;
     return 0;
 }
@@ -1084,13 +1173,14 @@ bblk_command(WORD_LIST *list, const char **paths, const char **tags)
     bblk_opts opt = {.fmt = "default"};
     bblk_low_opts low = {0};
     size_t tag_count = 0, count = 0;
-    int end = 0, low_options = 0, output_given = 0;
+    int end = 0, output_given = 0;
     bblk_blocks = 0;
     static const struct { const char *name; char option; } long_opts[] = {
         {"probe", 'p'}, {"info", 'i'}, {"output", 'o'}, {"match-tag", 's'},
         {"offset", 'O'}, {"size", 'S'}, {"match-types", 'n'}, {"usages", 'u'},
         {"no-part-details", 'D'}, {"no-encoding", 'd'}, {"hint", 'H'},
-        {"label", 'L'}, {"uuid", 'U'}, {"cache-file", 'c'}, {"help", 'h'}
+        {"label", 'L'}, {"uuid", 'U'}, {"garbage-collect", 'g'},
+        {"list-filesystems", 'k'}, {"version", 'V'}, {"match-token", 't'}, {"list-one", 'l'}, {"cache-file", 'c'}, {"help", 'h'}
     };
     for (WORD_LIST *p = list; p; p = p->next) {
         const char *w = p->word->word;
@@ -1127,7 +1217,7 @@ bblk_command(WORD_LIST *list, const char **paths, const char **tags)
         while (*opts) {
             char c = *opts++;
             const char *arg = NULL;
-            if (strchr("osOSnuHLUc", c)) {
+            if (strchr("osOSnuHLUctw", c)) {
                 if (attached) arg = attached;
                 else if (*opts) arg = opts;
                 else if (p->next) { p = p->next; arg = p->word->word; }
@@ -1149,13 +1239,25 @@ bblk_command(WORD_LIST *list, const char **paths, const char **tags)
             case 'o': opt.fmt = arg; output_given = 1; break;
             case 'L': opt.find_label = arg; break;
             case 'U': opt.find_uuid = arg; break;
+            case 'l': opt.first = 1; break;
+            case 't':
+                if (opt.match || !bblk_match_set(arg, &opt)) {
+                    builtin_error(opt.match ? "Can only search for one NAME=value pair"
+                                            : "-t needs NAME=value pair");
+                    bos_shim_try_help("blkid");
+                    return 4;
+                }
+                break;
             case 's': tags[tag_count++] = arg; opt.tags = tags; break;
-            case 'd': low.raw = 1; low_options = 1; break;
-            case 'D': low.no_details = 1; low_options = 1; break;
-            case 'n': low.types = arg; low_options = 1; break;
-            case 'u': low.usages = arg; low_options = 1; break;
-            case 'H': low.hint = arg; low_options = 1; break;
-            case 'c': low_options = 1; break;  /* low-level probes bypass the cache */
+            case 'd': low.raw = 1; break;
+            case 'D': low.no_details = 1; break;
+            case 'n': low.types = arg; break;
+            case 'u': low.usages = arg; break;
+            case 'H': low.hint = arg; break;
+            case 'c': case 'w': break;    /* there is no cache */
+            case 'g': return EXECUTION_SUCCESS;
+            case 'V': puts("blkid from util-linux 2.41 (bash-os)"); return EXECUTION_SUCCESS;
+            case 'k': return bblk_low_known();
             case 'O': case 'S': {
                 uint64_t size;
                 int rc = bashos_parse_size(arg, &size);
@@ -1166,7 +1268,7 @@ bblk_command(WORD_LIST *list, const char **paths, const char **tags)
                 }
                 if (c == 'O') low.offset = size;
                 else low.size = size;
-                low_options = 1;
+
                 break;
             }
             /* util-linux blkid: getopt's wording, the Try line, status 1. */
@@ -1179,8 +1281,8 @@ bblk_command(WORD_LIST *list, const char **paths, const char **tags)
     if (!strcmp(opt.fmt, "full")) opt.fmt = "default";
     int probe = low.probe || low.topology;
     if (strcmp(opt.fmt, "default") && strcmp(opt.fmt, "value") &&
-        strcmp(opt.fmt, "export") && strcmp(opt.fmt, "udev") &&
-        !(probe && (!strcmp(opt.fmt, "json") || !strcmp(opt.fmt, "device")))) {
+        strcmp(opt.fmt, "export") && strcmp(opt.fmt, "udev") && strcmp(opt.fmt, "device") &&
+        strcmp(opt.fmt, probe ? "json" : "list")) {
         if (probe) {
             if (!strcmp(opt.fmt, "list"))
                 fputs("blkid: The low-level probing mode does not support 'list' output format\n", stderr);
@@ -1191,10 +1293,22 @@ bblk_command(WORD_LIST *list, const char **paths, const char **tags)
         return 4;
     }
     if (probe) return bblk_low_command(&low, &opt, count, paths);
-    if (low_options) { builtin_error("low-level options require -p or -i"); return EX_USAGE; }
+    if (opt.first && !opt.match) {
+        builtin_error("The lookup option requires a search type specified using -t");
+        return 4;
+    }
+    if (opt.find_label || opt.find_uuid) opt.match = NULL;
+    else if (!count && !strcmp(opt.fmt, "list")) bblk_table_start();
     if (opt.find_label && opt.find_uuid) { builtin_error("-L and -U are mutually exclusive"); return EX_USAGE; }
     if (count) {
         int rc = EXECUTION_SUCCESS;
+        for (size_t i = 0; !strcmp(opt.fmt, "list") && !opt.find_label && !opt.find_uuid && i < count; i++) {
+            /* No table for names that are no device. */
+            struct stat st;
+            if (stat(paths[i], &st) || (!S_ISREG(st.st_mode) && !S_ISBLK(st.st_mode))) continue;
+            bblk_table_start();
+            break;
+        }
         for (size_t i = 0; i < count; i++)
             if (bblk_probe_one(paths[i], &opt) < 0) rc = EXECUTION_FAILURE;
         return opt.any_match ? rc : 2;
@@ -1223,7 +1337,7 @@ blkid_builtin(WORD_LIST *list)
 char *blkid_doc[] = {
     "Probe filesystem and partition-table signatures (blkid).",
     "",
-    "    blkid [-o FMT] [-s TAG] [DEV...]",
+    "    blkid [-o FMT] [-s TAG] [[-l] -t NAME=VALUE] [DEV...]",
     "    blkid -p [-O OFFSET] [-S SIZE] [-n TYPES | -u USAGES] [-s TAG] [-o FMT] DEV...",
     "    blkid -L LABEL",
     "    blkid -U UUID",
@@ -1241,6 +1355,11 @@ char *blkid_doc[] = {
     "    value     newline-separated values",
     "    export    DEVNAME=DEV, then TAG=value per line (shell-escaped)",
     "    udev      ID_FS_TAG=value (and _ENC) lines, as udev rules read them",
+    "    device    the names of the devices only",
+    "    list      a table with the place where each one is mounted",
+    "",
+    "-t NAME=VALUE leaves out the devices that do not have this tag; -l stops",
+    "after the first one that has it.",
     "",
     "With no DEV the builtin walks /sys/class/block. Tests may override",
     "enumeration with BASHBLKID_SYS_BLOCK_DIR and BASHBLKID_DEV_ROOT.",
@@ -1254,6 +1373,6 @@ struct builtin bashblkid_struct = {
     blkid_builtin,
     BUILTIN_ENABLED,
     blkid_doc,
-    "blkid [-p] [-o FMT] [-s TAG] [-L LABEL | -U UUID] [DEV...]",
+    "blkid [-p] [-o FMT] [-s TAG] [[-l] -t NAME=VALUE] [-L LABEL | -U UUID] [DEV...]",
     0
 };

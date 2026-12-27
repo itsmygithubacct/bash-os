@@ -1911,7 +1911,14 @@ lr_main (int argc, char **argv)
                 builtin_help ();
             exit (EXECUTION_SUCCESS);
         case BOS_OPT_VERSION:
-            puts ("logrotate (bash-os)");
+            printf ("logrotate 3.22.0 (bash-os)\n\n"
+                    "    Default mail command:       %s\n"
+                    "    Default compress command:   /bin/gzip\n"
+                    "    Default uncompress command: /bin/gunzip\n"
+                    "    Default compress extension: .gz\n"
+                    "    Default state file path:    /var/lib/logrotate/status\n"
+                    "    ACL support:                yes\n"
+                    "    SELinux support:            no\n", lr_mail_command);
             exit (EXECUTION_SUCCESS);
         default:
             if (g.word && !strncmp (g.word, "--", 2))

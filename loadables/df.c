@@ -326,9 +326,12 @@ bdf_find_mount_info (const char *path, char *fs, size_t fssz,
         return -1;
     }
 
-    int found = 0;
+    /* The mount that has the longest part of the name, where one of a real
+       file system goes before all of those that only stand for the kernel.
+       When that is on another device, the last mount of the right one. */
+    int found = 0, right = 0, dummy = 1, last_dummy = 1, last_found = 0;
     size_t best_len = 0;
-    char line[4096];
+    char line[4096], last_fs[512] = "", last_mnt[512] = "", last_type[64] = "";
     while (fgets (line, sizeof line, mp)) {
         char dev[512], cur_mnt[512], cur_type[64];
         struct stat mst;
@@ -341,22 +344,38 @@ bdf_find_mount_info (const char *path, char *fs, size_t fssz,
         /* Bind mounts can share st_dev with unrelated mount points. Only
            consider mount points containing the canonical operand, with a
            component boundary (and '/' containing every absolute path). */
-        if (strncmp (resolved, cur_mnt, len) != 0
-            || (len != 1 && resolved[len] != '\0' && resolved[len] != '/'))
-            continue;
-        if (stat (cur_mnt, &mst) < 0 || mst.st_dev != pst.st_dev)
-            continue;
-        if (!found || len >= best_len) {
+        int stands = bdf_dummy (cur_type), same = -1;
+        if (strncmp (resolved, cur_mnt, len) == 0
+            && (len == 1 || resolved[len] == '\0' || resolved[len] == '/')
+            && (!found || ((dummy || !stands) && len >= best_len))) {
+            same = stat (cur_mnt, &mst) == 0 && mst.st_dev == pst.st_dev;
             snprintf (fs, fssz, "%s", dev);
             snprintf (type, typesz, "%s", cur_type);
             snprintf (mnt, mntsz, "%s", cur_mnt);
             best_len = len;
+            dummy = stands;
+            right = same;
             found = 1;
+        }
+        if (right || (last_found && !last_dummy && stands))
+            continue;
+        if (same < 0) same = stat (cur_mnt, &mst) == 0 && mst.st_dev == pst.st_dev;
+        if (same) {
+            strcpy (last_fs, dev);
+            strcpy (last_type, cur_type);
+            strcpy (last_mnt, cur_mnt);
+            last_dummy = stands;
+            last_found = 1;
         }
     }
     fclose (mp);
     free (resolved);
-    return found ? 0 : -1;
+    if (!right && last_found) {
+        snprintf (fs, fssz, "%s", last_fs);
+        snprintf (type, typesz, "%s", last_type);
+        snprintf (mnt, mntsz, "%s", last_mnt);
+    }
+    return right || last_found ? 0 : -1;
 }
 
 static int

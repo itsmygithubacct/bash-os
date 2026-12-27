@@ -38315,6 +38315,7 @@ git_split_options (const char *command, WORD_LIST *args)
 }
 
 #include "git-command.h"
+#include "git-similar.h"
 
 static int
 git_run (WORD_LIST *list)
@@ -38467,8 +38468,13 @@ again:
     if (alias.n)
         fprintf (stderr, "expansion of alias '%s' failed; '%s' is not a git command\n",
                  alias.names[0], command);
-    else
-        fprintf (stderr, "git: '%s' is not a git command. See 'git --help'.\n", command);
+    else {
+        char *instead = git_similar (command, &status);
+        if (!instead) return status;
+        list = make_word_list (make_word (instead), list->next);
+        free (instead);
+        goto again;
+    }
     return 1;
 }
 

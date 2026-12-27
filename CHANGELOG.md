@@ -153,6 +153,19 @@ smaller builds include each of the 100 new names.
 - `ar` stored wrong member names in a thin archive when the archive was given
   by an absolute path, a symbolic link or a path with `..`, so its members
   could not be found afterwards.
+- `blkid` has `-t NAME=VALUE`, `-l`, `-k`, `-o device` and the table of
+  `-o list`. It takes `-c` and the options for `-p` without `-p`, and tells
+  a table of partitions that has no partitions yet from other boot sectors.
+- `git` names the commands that look like one that it does not have, and
+  follows `help.autocorrect`.
+- `df FILE` shows the same mount as Debian's for a file system that is
+  mounted at several places, such as `/proc` in a container.
+- `wc --files0-from=<(...)` does not pad the counts, `xz -l` names a file
+  that it cannot read and says `None` for a list without files, and
+  `xargs -p` shows the command before it finds that there is no terminal.
+- `getent`, `add-shell` and `remove-shell` write their hints where Debian's
+  do, `umount` says that it needs the superuser also when root lacks the
+  right to unmount, and `logrotate --version` lists the defaults.
 - `less` now warns and skips a device or FIFO named on the command line
   unless given `-f`, as in less 668. Piping data into `less` still works.
 - `sort -g` with `-u` took different lines for equal when one of them was NaN, and lost them.

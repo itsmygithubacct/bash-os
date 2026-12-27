@@ -1115,6 +1115,7 @@ int
 getent_builtin (WORD_LIST *list)
 {
     const char *prog = bos_shim_prog_name ("getent"), *chosen[GE_COUNT] = { NULL };
+    FILE *hint_to = stderr;
     int option, rc = GE_USAGE;
     bos_getopt g;
     memset (&ge, 0, sizeof ge);
@@ -1163,6 +1164,7 @@ getent_builtin (WORD_LIST *list)
     if (!g.noperands) {
         builtin_error ("wrong number of arguments");
         rc = GE_WRONG;
+        hint_to = stdout;
         goto hint;
     }
     char **keys = g.operands + 1;
@@ -1170,6 +1172,7 @@ getent_builtin (WORD_LIST *list)
     if (at < 0) {
         fprintf (stderr, "Unknown database: %s\n", g.operands[0]);
         rc = GE_WRONG;
+        hint_to = stdout;
         goto hint;
     }
     if (!n && ge_databases[at].no_list) {
@@ -1189,7 +1192,7 @@ getent_builtin (WORD_LIST *list)
     goto done;
 hint:
     fflush (stdout);
-    fprintf (stderr, "Try `%s --help' or `%s --usage' for more information.\n", prog, prog);
+    fprintf (hint_to, "Try `%s --help' or `%s --usage' for more information.\n", prog, prog);
 done:
     bos_getopt_free (&g);
     fflush (stdout);

@@ -46,8 +46,8 @@ um_failure (const char *target, int error)
     fflush (stdout);
     if (error == EINVAL && um.quiet && !lstat (target, &st))
         return UM_FAILED;
-    if (error == EPERM && geteuid ()) {
-        um_refused = 1;
+    if (error == EPERM) {
+        um_refused = geteuid () != 0;
         builtin_error ("%s: must be superuser to unmount.", target);
     } else if (error == ENOENT)
         builtin_error ("%s: no mount point specified.", target);

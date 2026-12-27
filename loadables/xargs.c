@@ -301,13 +301,13 @@ bx_print_command (char **argv, int n)
 static int
 bx_prompt_yes (char **argv, int n, int *prompt_error)
 {
+    bx_print_command (argv, n);
     FILE *tty = fopen ("/dev/tty", "r");
     if (!tty) {
-        builtin_error ("cannot open /dev/tty: %s", strerror (errno));
+        builtin_error ("failed to open /dev/tty for reading: %s", strerror (errno));
         *prompt_error = 1;
         return 0;
     }
-    bx_print_command (argv, n);
     fputs ("?...", stderr);
     fflush (stderr);
 

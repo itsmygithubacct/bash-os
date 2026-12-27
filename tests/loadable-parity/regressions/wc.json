@@ -352,10 +352,22 @@
       "id": "name-with-a-newline",
       "kind": "parity",
       "purpose": "A name with a newline is quoted and stays on one line; other names are written as they are.",
-      "requires": ["wc"],
+      "requires": [
+        "wc"
+      ],
       "script": "export LC_ALL=C.UTF-8\nmkdir d; cd d\nfor n in $'nl\\nx' $'tab\\tx' $'esc\\033x' \"it's\" $'q\\'\\n' 'a b'; do printf 'one two\\n' > \"$n\"; done\nwc *; wc -l $'nl\\nx'; wc -c -- $'q\\'\\n' 'a b'; printf '%s\\0' * | wc --files0-from=-; wc $'no\\nfile' || echo \"rc=$?\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "files0-from-pipe",
+      "kind": "contract",
+      "purpose": "The names come from a pipe that is given by its name: the counts are not padded",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; export LC_ALL=C.UTF-8\nprintf 'one two\\nthree\\n' > a; printf 'x\\n' > b; mkdir d; printf 'a\\0b\\0' > n\nwc --files0-from=<(printf 'a\\0b\\0'); wc -l --files0-from=<(printf 'a\\0b\\0'); wc --files0-from=<(printf 'a\\0d\\0')\nwhile read -r l; do echo \"[$l]\"; done < n > /dev/null\nwc --files0-from=n; wc --files0-from=- < n; wc --files0-from=/dev/stdin < n\n",
+      "stdout": "2 3 14 a\n1 1 2 b\n3 4 16 total\n2 a\n1 b\n3 total\n2 3 14 a\n0 0 0 d\nwc: d: Is a directory\n2 3 14 total\n 2  3 14 a\n 1  1  2 b\n 3  4 16 total\n 2  3 14 a\n 1  1  2 b\n 3  4 16 total\n 2  3 14 a\n 1  1  2 b\n 3  4 16 total\n"
     }
   ]
 }

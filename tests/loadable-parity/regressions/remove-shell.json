@@ -43,6 +43,16 @@
       "stderr": "empty",
       "timeout": 15,
       "stdout": "shells\n"
+    },
+    {
+      "id": "no-argument",
+      "kind": "contract",
+      "purpose": "Without a shell: the use, on the error output",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2> e; set +e; export LC_ALL=C.UTF-8\nremove-shell; echo $?; exec 2>&1; while IFS= read -r l; do echo \"e $l\"; done < e\n",
+      "stdout": "1\ne usage: /usr/sbin/remove-shell shellname [shellname ...]\n"
     }
   ]
 }

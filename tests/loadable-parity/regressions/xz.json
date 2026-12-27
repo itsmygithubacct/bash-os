@@ -90,6 +90,16 @@
       "expected_status": 0,
       "stdout": "xz: a.xz: Write error: File too large\nrc=1\nunxz: b: Write error: File too large\nrc=1\nxz: (stdout): Write error: No space left on device\nrc=1\na\nb.xz\nc.xz\ninputs whole\n",
       "stderr": "empty"
+    },
+    {
+      "id": "list-nothing",
+      "kind": "contract",
+      "purpose": "The list of files that are not there, and the heading of each with -v",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2> err; set +e; export LC_ALL=C.UTF-8\nxz --robot -l no1 no2; echo $?; xz --robot -lvv no1; xz -lv no1 no2; echo $?; xz -lv no1; xz -l no1 no2\necho hi | xz --check=none > q.xz; xz --robot -l q.xz; xz -l q.xz q.xz; xz -lv no1 q.xz > o; { read -r a; read -r b; read -r c; echo \"$a:$b:$c\"; } < o; : > e; xz -lv e q.xz > o; { read -r a; read -r b; read -r c; echo \"$a:$b:$c\"; } < o\nexec 2>&1; while IFS= read -r l; do echo \"e $l\"; done < err\n",
+      "stdout": "totals\t0\t0\t0\t0\t---\tNone\t0\t0\n1\ntotals\t0\t0\t0\t0\t---\tNone\t0\t0\t0\tyes\t50000002\nno1 (1/2)\n\nno2 (2/2)\n1\nno1 (1/1)\nname\tq.xz\nfile\t1\t1\t60\t3\t---\tNone\t0\ntotals\t1\t1\t60\t3\t---\tNone\t0\t1\nStrms  Blocks   Compressed Uncompressed  Ratio  Check   Filename\n    1       1         60 B          3 B    ---  None    q.xz\n    1       1         60 B          3 B    ---  None    q.xz\n-------------------------------------------------------------------------------\n    2       2        120 B          6 B    ---  None    2 files\nno1 (1/2)::q.xz (2/2)\ne (1/2)::q.xz (2/2)\ne xz: no1: No such file or directory\ne xz: no2: No such file or directory\ne xz: no1: No such file or directory\ne xz: no1: No such file or directory\ne xz: no2: No such file or directory\ne xz: no1: No such file or directory\ne xz: no1: No such file or directory\ne xz: no2: No such file or directory\ne xz: no1: No such file or directory\ne xz: e: File is empty\n"
     }
   ]
 }
