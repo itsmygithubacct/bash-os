@@ -3543,6 +3543,16 @@
     },
     {
       "loadables": [
+        "lsusb"
+      ],
+      "kind": "cli",
+      "packages": [
+        "usbutils"
+      ],
+      "notes": "Compare device enumeration and descriptors in the disposable USB test VM."
+    },
+    {
+      "loadables": [
         "lsmem"
       ],
       "kind": "cli",

@@ -178,6 +178,7 @@ lsipc
 lsns
 lslocks
 lsmem
+lsusb
 lsirq
 lspci
 uuidparse

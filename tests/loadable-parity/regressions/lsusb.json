@@ -1,0 +1,161 @@
+{
+  "version": 1,
+  "loadable": "lsusb",
+  "reference": "Debian 13 usbutils 018, recorded in the reference container.",
+  "coverage": [
+    "Option parsing, diagnostics, exit status and version."
+  ],
+  "exclusions": [
+    "Help descriptions are independently worded. USB access is tested only in tests/lsusb-vm.sh."
+  ],
+  "cases": [
+    {
+      "id": "version",
+      "kind": "contract",
+      "purpose": "Check lsusb --version and its exit status.",
+      "script": "export LC_ALL=C\nlsusb --version",
+      "expected_status": 0,
+      "stdout": "lsusb (usbutils) 018\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "cluster",
+      "kind": "contract",
+      "purpose": "Check lsusb -vtV and its exit status.",
+      "script": "export LC_ALL=C\nlsusb -vtV",
+      "expected_status": 0,
+      "stdout": "lsusb (usbutils) 018\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "prefix",
+      "kind": "contract",
+      "purpose": "Check lsusb --vers and its exit status.",
+      "script": "export LC_ALL=C\nlsusb --vers",
+      "expected_status": 0,
+      "stdout": "lsusb (usbutils) 018\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "ambiguous",
+      "kind": "contract",
+      "purpose": "Check lsusb --ve -V and its exit status.",
+      "script": "export LC_ALL=C\nlsusb --ve -V",
+      "expected_status": 0,
+      "stdout": "lsusb (usbutils) 018\n",
+      "stderr": "exact",
+      "stderr_text": "lsusb: option '--ve' is ambiguous; possibilities: '--version' '--verbose'\n"
+    },
+    {
+      "id": "unknown",
+      "kind": "contract",
+      "purpose": "Check lsusb --xyz -V and its exit status.",
+      "script": "export LC_ALL=C\nlsusb --xyz -V",
+      "expected_status": 0,
+      "stdout": "lsusb (usbutils) 018\n",
+      "stderr": "exact",
+      "stderr_text": "lsusb: unrecognized option '--xyz'\n"
+    },
+    {
+      "id": "bad-short",
+      "kind": "contract",
+      "purpose": "Check lsusb -zq -V and its exit status.",
+      "script": "export LC_ALL=C\nlsusb -zq -V",
+      "expected_status": 0,
+      "stdout": "lsusb (usbutils) 018\n",
+      "stderr": "exact",
+      "stderr_text": "lsusb: invalid option -- 'z'\nlsusb: invalid option -- 'q'\n"
+    },
+    {
+      "id": "no-value",
+      "kind": "contract",
+      "purpose": "Check lsusb --tree=yes -V and its exit status.",
+      "script": "export LC_ALL=C\nlsusb --tree=yes -V",
+      "expected_status": 0,
+      "stdout": "lsusb (usbutils) 018\n",
+      "stderr": "exact",
+      "stderr_text": "lsusb: option '--tree' doesn't allow an argument\n"
+    },
+    {
+      "id": "missing-bus",
+      "kind": "contract",
+      "purpose": "Check lsusb -s and its exit status.",
+      "script": "export LC_ALL=C\nlsusb -s 2>&1 | { while IFS= read -r line; do printf \"%s\\n\" \"$line\"; [[ $line == Usage:* ]] && break; done; while IFS= read -r line; do :; done; }\nexit \"${PIPESTATUS[0]}\"",
+      "expected_status": 1,
+      "stdout": "lsusb: option requires an argument -- 's'\nUsage: lsusb [options]...\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "missing-id",
+      "kind": "contract",
+      "purpose": "Check lsusb -d and its exit status.",
+      "script": "export LC_ALL=C\nlsusb -d 2>&1 | { while IFS= read -r line; do printf \"%s\\n\" \"$line\"; [[ $line == Usage:* ]] && break; done; while IFS= read -r line; do :; done; }\nexit \"${PIPESTATUS[0]}\"",
+      "expected_status": 1,
+      "stdout": "lsusb: option requires an argument -- 'd'\nUsage: lsusb [options]...\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "missing-node",
+      "kind": "contract",
+      "purpose": "Check lsusb -D and its exit status.",
+      "script": "export LC_ALL=C\nlsusb -D 2>&1 | { while IFS= read -r line; do printf \"%s\\n\" \"$line\"; [[ $line == Usage:* ]] && break; done; while IFS= read -r line; do :; done; }\nexit \"${PIPESTATUS[0]}\"",
+      "expected_status": 1,
+      "stdout": "lsusb: option requires an argument -- 'D'\nUsage: lsusb [options]...\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "operands",
+      "kind": "contract",
+      "purpose": "Check lsusb one two and its exit status.",
+      "script": "export LC_ALL=C\nlsusb one two 2>&1 | { while IFS= read -r line; do printf \"%s\\n\" \"$line\"; [[ $line == Usage:* ]] && break; done; while IFS= read -r line; do :; done; }\nexit \"${PIPESTATUS[0]}\"",
+      "expected_status": 1,
+      "stdout": "Usage: lsusb [options]...\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "end",
+      "kind": "contract",
+      "purpose": "Check lsusb -- -V and its exit status.",
+      "script": "export LC_ALL=C\nlsusb -- -V 2>&1 | { while IFS= read -r line; do printf \"%s\\n\" \"$line\"; [[ $line == Usage:* ]] && break; done; while IFS= read -r line; do :; done; }\nexit \"${PIPESTATUS[0]}\"",
+      "expected_status": 1,
+      "stdout": "Usage: lsusb [options]...\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "help",
+      "kind": "contract",
+      "purpose": "Check lsusb --help and its exit status.",
+      "script": "export LC_ALL=C\nlsusb --help 2>&1 | { while IFS= read -r line; do printf \"%s\\n\" \"$line\"; [[ $line == Usage:* ]] && break; done; while IFS= read -r line; do :; done; }\nexit \"${PIPESTATUS[0]}\"",
+      "expected_status": 0,
+      "stdout": "Usage: lsusb [options]...\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "help-error",
+      "kind": "contract",
+      "purpose": "Check lsusb -h -x and its exit status.",
+      "script": "export LC_ALL=C\nlsusb -h -x 2>&1 | { while IFS= read -r line; do printf \"%s\\n\" \"$line\"; [[ $line == Usage:* ]] && break; done; while IFS= read -r line; do :; done; }\nexit \"${PIPESTATUS[0]}\"",
+      "expected_status": 1,
+      "stdout": "lsusb: invalid option -- 'x'\nUsage: lsusb [options]...\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "bad-id",
+      "kind": "contract",
+      "purpose": "Check lsusb -d 1234 and its exit status.",
+      "script": "export LC_ALL=C\nlsusb -d 1234 2>&1 | { while IFS= read -r line; do printf \"%s\\n\" \"$line\"; [[ $line == Usage:* ]] && break; done; while IFS= read -r line; do :; done; }\nexit \"${PIPESTATUS[0]}\"",
+      "expected_status": 1,
+      "stdout": "Usage: lsusb [options]...\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "help-version",
+      "kind": "contract",
+      "purpose": "Check lsusb -hV and its exit status.",
+      "script": "export LC_ALL=C\nlsusb -hV",
+      "expected_status": 0,
+      "stdout": "lsusb (usbutils) 018\n",
+      "stderr": "empty"
+    }
+  ]
+}
