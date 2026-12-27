@@ -16,8 +16,8 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15,
-      "script": "exec 2>&1\nexport LC_ALL=C\nulimit -v 4000000 -t 60\ncat > data.po <<'END'\n# translator\n#. shown\n#: z.c:7\n#, fuzzy, c-format\n#| msgid \"earlier\"\nmsgid \"Hello %s\"\nmsgstr \"Hi %s\"\n\n#: a.c:12\nmsgctxt \"menu\"\nmsgid \"Open\"\nmsgstr \"Start\"\n\nmsgid \"fruit\"\nmsgid_plural \"fruits\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\n\n#~ msgid \"removed\"\n#~ msgstr \"gone\"\nEND\nmsgfilter --newline -i data.po cat\nmsgfilter -i data.po tr a-z A-Z\nmsgfilter -i data.po false\necho $?\ntrue\n",
-      "stdout": "# translator\n#. shown\n#: z.c:7\n#, fuzzy, c-format\n#| msgid \"earlier\"\nmsgid \"Hello %s\"\nmsgstr \"Hi %s\"\n\n#: a.c:12\nmsgctxt \"menu\"\nmsgid \"Open\"\nmsgstr \"Start\"\n\nmsgid \"fruit\"\nmsgid_plural \"fruits\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\n\n#~ msgid \"removed\"\n#~ msgstr \"gone\"\n# translator\n#. shown\n#: z.c:7\n#, fuzzy, c-format\n#| msgid \"earlier\"\nmsgid \"Hello %s\"\nmsgstr \"HI %S\"\n\n#: a.c:12\nmsgctxt \"menu\"\nmsgid \"Open\"\nmsgstr \"START\"\n\nmsgid \"fruit\"\nmsgid_plural \"fruits\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\n\n#~ msgid \"removed\"\n#~ msgstr \"GONE\"\nmsgfilter: write to false subprocess failed: Broken pipe\n1\n"
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nif [[ $(ulimit -v) == unlimited ]] || (( $(ulimit -v) > 4000000 )); then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]] || (( $(ulimit -t) > 60 )); then ulimit -t 60; fi\ncat > data.po <<'END'\n# translator\n#. shown\n#: z.c:7\n#, fuzzy, c-format\n#| msgid \"earlier\"\nmsgid \"Hello %s\"\nmsgstr \"Hi %s\"\n\n#: a.c:12\nmsgctxt \"menu\"\nmsgid \"Open\"\nmsgstr \"Start\"\n\nmsgid \"fruit\"\nmsgid_plural \"fruits\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\n\n#~ msgid \"removed\"\n#~ msgstr \"gone\"\nEND\nmsgfilter --newline -i data.po cat\nmsgfilter -i data.po tr a-z A-Z\nprintf 'msgid \"empty\"\\nmsgstr \"\"\\n' | msgfilter false\necho $?\ntrue\n",
+      "stdout": "# translator\n#. shown\n#: z.c:7\n#, fuzzy, c-format\n#| msgid \"earlier\"\nmsgid \"Hello %s\"\nmsgstr \"Hi %s\"\n\n#: a.c:12\nmsgctxt \"menu\"\nmsgid \"Open\"\nmsgstr \"Start\"\n\nmsgid \"fruit\"\nmsgid_plural \"fruits\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\n\n#~ msgid \"removed\"\n#~ msgstr \"gone\"\n# translator\n#. shown\n#: z.c:7\n#, fuzzy, c-format\n#| msgid \"earlier\"\nmsgid \"Hello %s\"\nmsgstr \"HI %S\"\n\n#: a.c:12\nmsgctxt \"menu\"\nmsgid \"Open\"\nmsgstr \"START\"\n\nmsgid \"fruit\"\nmsgid_plural \"fruits\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\n\n#~ msgid \"removed\"\n#~ msgstr \"GONE\"\nmsgfilter: false subprocess terminated with exit code 1\n1\n"
     },
     {
       "id": "internal",
@@ -36,7 +36,7 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15,
-      "script": "exec 2>&1\nexport LC_ALL=C\nulimit -v 4000000 -t 60\nmsgfilter --unknown-option\necho $?\nmsgfilter </dev/null\necho $?\nmsgfilter -i missing.po cat\necho $?\n\ntrue\n",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nif [[ $(ulimit -v) == unlimited ]] || (( $(ulimit -v) > 4000000 )); then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]] || (( $(ulimit -t) > 60 )); then ulimit -t 60; fi\nmsgfilter --unknown-option\necho $?\nmsgfilter </dev/null\necho $?\nmsgfilter -i missing.po cat\necho $?\n\ntrue\n",
       "stdout": "msgfilter: unrecognized option '--unknown-option'\nTry 'msgfilter --help' for more information.\n1\nmsgfilter: missing filter name\n1\nmsgfilter: error while opening \"missing.po\" for reading: No such file or directory\n1\n"
     }
   ]

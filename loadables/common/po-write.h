@@ -128,7 +128,7 @@ po_cut (const char *p, int bytes, int room)
     int cells = 0, cut = 0;
     mbstate_t state = {0};
     for (int i = 0; i < bytes;) {
-        int width = 1, n = 1;
+        int width = p[i] == 27 ? 0 : 1, n = 1;
         if ((unsigned char)p[i] >= 128) {
             wchar_t wc;
             size_t used = mbrtowc (&wc, p + i, bytes - i, &state);

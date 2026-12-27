@@ -15,7 +15,7 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15,
-      "script": "exec 2>&1\nexport LC_ALL=C\nulimit -v 4000000 -t 60\ncat > data.po <<'END'\n# translator\n#. shown\n#: z.c:7\n#, fuzzy, c-format\n#| msgid \"earlier\"\nmsgid \"Hello %s\"\nmsgstr \"Hi %s\"\n\n#: a.c:12\nmsgctxt \"menu\"\nmsgid \"Open\"\nmsgstr \"Start\"\n\nmsgid \"fruit\"\nmsgid_plural \"fruits\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\n\n#~ msgid \"removed\"\n#~ msgstr \"gone\"\nEND\nmsgexec -i data.po 0 | od -An -tx1\nmsgexec --newline -i data.po cat\nmsgexec -i data.po false\necho $?\ntrue\n",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nif [[ $(ulimit -v) == unlimited ]] || (( $(ulimit -v) > 4000000 )); then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]] || (( $(ulimit -t) > 60 )); then ulimit -t 60; fi\ncat > data.po <<'END'\n# translator\n#. shown\n#: z.c:7\n#, fuzzy, c-format\n#| msgid \"earlier\"\nmsgid \"Hello %s\"\nmsgstr \"Hi %s\"\n\n#: a.c:12\nmsgctxt \"menu\"\nmsgid \"Open\"\nmsgstr \"Start\"\n\nmsgid \"fruit\"\nmsgid_plural \"fruits\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\n\n#~ msgid \"removed\"\n#~ msgstr \"gone\"\nEND\nmsgexec -i data.po 0 | od -An -tx1\nmsgexec --newline -i data.po cat\nmsgexec -i data.po false\necho $?\ntrue\n",
       "stdout": " 48 69 20 25 73 00 53 74 61 72 74 00 00 00 67 6f\n 6e 65 00\nHi %s\nStart\n\n\ngone\n1\n"
     },
     {
@@ -25,7 +25,7 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15,
-      "script": "exec 2>&1\nexport LC_ALL=C\nulimit -v 4000000 -t 60\nmsgexec --unknown-option\necho $?\nmsgexec </dev/null\necho $?\nmsgexec -i missing.po cat\necho $?\n\ntrue\n",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nif [[ $(ulimit -v) == unlimited ]] || (( $(ulimit -v) > 4000000 )); then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]] || (( $(ulimit -t) > 60 )); then ulimit -t 60; fi\nmsgexec --unknown-option\necho $?\nmsgexec </dev/null\necho $?\nmsgexec -i missing.po cat\necho $?\n\ntrue\n",
       "stdout": "msgexec: unrecognized option '--unknown-option'\nTry 'msgexec --help' for more information.\n1\nmsgexec: missing command name\n1\nmsgexec: error while opening \"missing.po\" for reading: No such file or directory\n1\n"
     }
   ]

@@ -15,7 +15,7 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15,
-      "script": "exec 2>&1\nexport LC_ALL=C\nulimit -v 4000000 -t 60\ncat >input.po <<'END'\nmsgid \"\"\nmsgstr \"Content-Type: text/plain; charset=UTF-8\\n\"\n\nmsgid \"tea\"\nmsgstr \"thé\"\nEND\nmsgconv -t ISO-8859-1 -o latin.po input.po\nmsgconv --to-code=UTF-8 latin.po\nmsgconv -E -t ISO-8859-1 input.po\ntrue\n",
+      "script": "exec 2>&1\nexport LC_ALL=C\nif [[ $(ulimit -v) == unlimited ]] || (( $(ulimit -v) > 4000000 )); then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]] || (( $(ulimit -t) > 60 )); then ulimit -t 60; fi\ncat >input.po <<'END'\nmsgid \"\"\nmsgstr \"Content-Type: text/plain; charset=UTF-8\\n\"\n\nmsgid \"tea\"\nmsgstr \"thé\"\nEND\nmsgconv -t ISO-8859-1 -o latin.po input.po\nmsgconv --to-code=UTF-8 latin.po\nmsgconv -E -t ISO-8859-1 input.po\ntrue\n",
       "stdout": "msgid \"\"\nmsgstr \"Content-Type: text/plain; charset=UTF-8\\n\"\n\nmsgid \"tea\"\nmsgstr \"thé\"\nmsgid \"\"\nmsgstr \"Content-Type: text/plain; charset=ISO-8859-1\\n\"\n\nmsgid \"tea\"\nmsgstr \"th\\351\"\n"
     },
     {
@@ -25,7 +25,7 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15,
-      "script": "exec 2>&1\nexport LC_ALL=C\nulimit -v 4000000 -t 60\nmsgconv --unknown-option\necho $?\nmsgconv </dev/null\necho $?\nmsgconv missing.po\necho $?\nprintf 'msgid \"unfinished\"\\n' | msgconv -\necho $?\n\ntrue\n",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nif [[ $(ulimit -v) == unlimited ]] || (( $(ulimit -v) > 4000000 )); then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]] || (( $(ulimit -t) > 60 )); then ulimit -t 60; fi\nmsgconv --unknown-option\necho $?\nmsgconv </dev/null\necho $?\nmsgconv missing.po\necho $?\nprintf 'msgid \"unfinished\"\\n' | msgconv -\necho $?\n\ntrue\n",
       "stdout": "msgconv: unrecognized option '--unknown-option'\nTry 'msgconv --help' for more information.\n1\n0\nmsgconv: error while opening \"missing.po\" for reading: No such file or directory\n1\n<stdin>:1: missing 'msgstr' section\nmsgconv: found 1 fatal error\n1\n"
     }
   ]

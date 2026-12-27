@@ -536,14 +536,29 @@ run_catalog (int argc, char **argv)
     } else if (IN (command,"bdr")) {
         Messages all={0};
         if (command=='r') PUSH (opt.files,opt.input?opt.input:"-");
+        Messages *inputs=grow (NULL,sizeof *inputs*(opt.files.n+1));
+        const char *target=opt.code;
+        int mixed=0;
         for (int i=0;i<opt.files.n;i++) {
-            Messages a=read_catalog (opt.files.v[i]);
+            inputs[i]=read_catalog (opt.files.v[i]);
+            const char *cs=encoding_of (header_of (inputs[i]));
+            if (opt.code || !cs || EQ (cs,"CHARSET") || !strcasecmp (cs,"ASCII")) continue;
+            if (!target) target=cs;
+            else if (strcasecmp (cs,target)) mixed=1;
+        }
+        if (mixed) {
+            fprintf (stderr,"%s: warning: Input files contain messages in different encodings, UTF-8 among others.\n"
+                     "%*sConverting the output to UTF-8.\n",po_program,(int)strlen (po_program)+11,"");
+            target="UTF-8";
+        }
+        for (int i=0;i<opt.files.n;i++) {
+            Messages a=inputs[i];
             const char *project=field_value (header_of (a),"Project-Id-Version");
             const char *source=opt.files.v[i];
             const char *label=project?fmt ("%s (%s)",source,project):source;
             if (!opt.syntax && !encoding_of (header_of (a)) && nonascii (a))
-                error_out (0,"input file '%s' doesn't contain a header entry with a charset specification",file);
-            if (opt.code) convert (a,opt.code);
+                error_out (0,"input file '%s' doesn't contain a header entry with a charset specification",source);
+            if (target && (opt.code || (a.n && encoding_of (header_of (a))))) convert (a,target);
             for (int j=0;j<a.n;j++) { a.v[j]->label=label; PUSH (all,a.v[j]); }
         }
         result=combine (all);

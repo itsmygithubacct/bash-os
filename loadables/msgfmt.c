@@ -814,6 +814,21 @@ align_data (Buffer *b)
 static Buffer
 mo (Catalog *cat)
 {
+    /* Template timestamps do not belong to the compiled translation. */
+    Message *header_message=cat->head;
+    if (header_message) {
+        char *line=header_message->str;
+        while (*line) {
+            char *end=line+strcspn (line,"\n");
+            end+=!!*end;
+            if (!strncmp (line,"POT-Creation-Date:",18)) {
+                memmove (line,end,strlen (end)+1);
+                header_message->len=strlen (header_message->str);
+                break;
+            }
+            line=end;
+        }
+    }
     unsigned n=0, special=0;
     Message **list=resize (NULL,2*cat->n*sizeof *list);
     Pieces *pieces=NULL;
