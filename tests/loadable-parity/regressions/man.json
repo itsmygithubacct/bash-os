@@ -231,33 +231,6 @@
       "stdout": "$ man --wildcard -w pear\n= 0\nt/man1/pear.1\n$ man -I --wildcard -w pear\n= 0\nt/man1/pear.1\n$ man --names-only --wildcard -w pear\n= 0\nt/man1/pear.1\n$ man --wildcard -w pea?\n= 0\nt/man1/pear.1\n$ man -I --wildcard -w pea?\n= 0\nt/man1/pear.1\n$ man --names-only --wildcard -w pea?\n= 0\nt/man1/pear.1\n$ man --wildcard -w p*\n= 0\nt/man1/pear.1\nt/man1/plum.1\n$ man -I --wildcard -w p*\n= 0\nt/man1/pear.1\nt/man1/plum.1\n$ man --names-only --wildcard -w p*\n= 0\nt/man1/pear.1\nt/man1/plum.1\n$ man --wildcard -w P*\n= 0\nt/man1/pear.1\nt/man1/plum.1\n$ man -I --wildcard -w P*\n= 0\nt/man1/plum.1\n$ man --names-only --wildcard -w P*\n= 0\nt/man1/pear.1\nt/man1/plum.1\n$ man --wildcard -w FIG\n= 0\nt/man1/fig.1\n$ man -I --wildcard -w FIG\n= 16\nNo manual entry for FIG\n$ man --names-only --wildcard -w FIG\n= 0\nt/man1/fig.1\n$ man --wildcard -w test*\n= 16\nNo manual entry for test*\n$ man -I --wildcard -w test*\n= 16\nNo manual entry for test*\n$ man --names-only --wildcard -w test*\n= 16\nNo manual entry for test*\n$ man --wildcard -w *.1\n= 0\nt/man1/fig.1\nt/man1/pear.1\nt/man1/plum.1\n$ man -I --wildcard -w *.1\n= 0\nt/man1/fig.1\nt/man1/pear.1\nt/man1/plum.1\n$ man --names-only --wildcard -w *.1\n= 0\nt/man1/fig.1\nt/man1/pear.1\nt/man1/plum.1\n$ man --regex -w pear\n= 0\nt/man1/pear.1\n$ man -I --regex -w pear\n= 0\nt/man1/pear.1\n$ man --names-only --regex -w pear\n= 0\nt/man1/pear.1\n$ man --regex -w ^p\n= 0\nt/man1/pear.1\nt/man1/plum.1\n$ man -I --regex -w ^p\n= 0\nt/man1/pear.1\nt/man1/plum.1\n$ man --names-only --regex -w ^p\n= 0\nt/man1/pear.1\nt/man1/plum.1\n$ man --regex -w PEAR\n= 0\nt/man1/pear.1\n$ man -I --regex -w PEAR\n= 16\nNo manual entry for PEAR\n$ man --names-only --regex -w PEAR\n= 0\nt/man1/pear.1\n$ man --regex -w p.*r$\n= 0\nt/man1/pear.1\nt/man1/plum.1\n$ man -I --regex -w p.*r$\n= 0\nt/man1/pear.1\nt/man1/plum.1\n$ man --names-only --regex -w p.*r$\n= 0\nt/man1/pear.1\n$ man --regex -w g$\n= 16\nNo manual entry for g$\n$ man -I --regex -w g$\n= 16\nNo manual entry for g$\n$ man --names-only --regex -w g$\n= 16\nNo manual entry for g$\n$ man --regex -w ^f\n= 16\nNo manual entry for ^f\n$ man -I --regex -w ^f\n= 16\nNo manual entry for ^f\n$ man --names-only --regex -w ^f\n= 16\nNo manual entry for ^f\n$ man --regex -w fruit\n= 16\nNo manual entry for fruit\n$ man -I --regex -w fruit\n= 16\nNo manual entry for fruit\n$ man --names-only --regex -w fruit\n= 16\nNo manual entry for fruit\n$ man --regex -w pear.1\n= 0\nt/man1/pear.1\n$ man -I --regex -w pear.1\n= 0\nt/man1/pear.1\n$ man --names-only --regex -w pear.1\n= 0\nt/man1/pear.1\n$ man --regex -w nothing\n= 16\nNo manual entry for nothing\n$ man -I --regex -w nothing\n= 16\nNo manual entry for nothing\n$ man --names-only --regex -w nothing\n= 16\nNo manual entry for nothing\n$ man --regex -w -s 1 .\n= 0\nt/man1/fig.1\nt/man1/pear.1\nt/man1/plum.1\n$ man --regex -w 8 .\n= 0\nt/man8/damson.8\n$ man --regex -w [\nman: fatal: regex `[\\.1.*': Unmatched [, [^, [:, [., or [=\n= 2\n$ man --regex -w a{1\nman: fatal: regex `a{1\\.1.*': Unmatched \\{\n= 2\n"
     },
     {
-      "id": "global-source",
-      "kind": "contract",
-      "purpose": "Source comments, case flags, literal patterns and several terms.",
-      "script": "export LC_ALL=C MANPATH=\"$PWD/m\" MANWIDTH=50\nmkdir -p m/man1 m/man3 m/man5\nprintf '.TH ONE 1\\n.SH NAME\\nAlpha one\\n.\\\\\" hidden TESTtoken\\n' >m/man1/one.1\nprintf '.TH THREE 3\\n.SH NAME\\nAlpha three\\n' | gzip >m/man3/three.3pm.gz\nprintf '.TH FIVE 5\\n.SH NAME\\nAlpha five\\n' >m/man5/five.5\nman -Kw hidden TESTtoken | sed \"s,$PWD/,,\"\nman -KIw testtoken || echo \"status $?\"\nman -Kiw 'Al.*a'",
-      "expected_status": 16,
-      "stdout": "m/man1/one.1\nm/man1/one.1\nstatus 16\n",
-      "stderr": "No manual entry for testtoken\nNo manual entry for Al.*a\n"
-    },
-    {
-      "id": "global-regex",
-      "kind": "contract",
-      "purpose": "Extended patterns test each raw line, including its final newline.",
-      "script": "export LC_ALL=C MANPATH=\"$PWD/m\" MANWIDTH=50\nmkdir -p m/man1 m/man3 m/man5\nprintf '.TH ONE 1\\n.SH NAME\\nAlpha one\\n.\\\\\" hidden TESTtoken\\n' >m/man1/one.1\nprintf '.TH THREE 3\\n.SH NAME\\nAlpha three\\n' | gzip >m/man3/three.3pm.gz\nprintf '.TH FIVE 5\\n.SH NAME\\nAlpha five\\n' >m/man5/five.5\nman --global-apropos --where --all --regex --ignore-case --sections=5,1 '^al(ph|zz)a' | sed \"s,$PWD/,,\"\nman -Kw --regex -s 1 'one.*hidden' || echo \"status $?\"\nman -Kw --regex -s 1 '^Alpha one$'",
-      "expected_status": 16,
-      "stdout": "m/man5/five.5\nm/man1/one.1\nstatus 16\n",
-      "stderr": "No manual entry for one.*hidden\nNo manual entry for ^Alpha one$\n"
-    },
-    {
-      "id": "global-sections",
-      "kind": "contract",
-      "purpose": "Switch sections between terms and search a compressed subsection.",
-      "script": "export LC_ALL=C MANPATH=\"$PWD/m\" MANWIDTH=50\nmkdir -p m/man1 m/man3 m/man5\nprintf '.TH ONE 1\\n.SH NAME\\nAlpha one\\n.\\\\\" hidden TESTtoken\\n' >m/man1/one.1\nprintf '.TH THREE 3\\n.SH NAME\\nAlpha three\\n' | gzip >m/man3/three.3pm.gz\nprintf '.TH FIVE 5\\n.SH NAME\\nAlpha five\\n' >m/man5/five.5\nman -Kaw 3pm three 1 alpha 5 five | sed \"s,$PWD/,,\"\nman -Kw 3pm missing",
-      "expected_status": 16,
-      "stdout": "m/man3/three.3pm.gz\nm/man1/one.1\nm/man5/five.5\n",
-      "stderr": "No manual entry for missing in section 3pm\n"
-    },
-    {
       "id": "global-show",
       "kind": "contract",
       "purpose": "Render every matching page into a pipe.",
@@ -267,22 +240,54 @@
       "stderr": "empty"
     },
     {
-      "id": "global-invalid",
+      "id": "global-source",
       "kind": "contract",
-      "purpose": "Report errors in a source pattern.",
-      "script": "export LC_ALL=C MANPATH=\"$PWD/m\" MANWIDTH=50\nmkdir -p m/man1 m/man3 m/man5\nprintf '.TH ONE 1\\n.SH NAME\\nAlpha one\\n.\\\\\" hidden TESTtoken\\n' >m/man1/one.1\nprintf '.TH THREE 3\\n.SH NAME\\nAlpha three\\n' | gzip >m/man3/three.3pm.gz\nprintf '.TH FIVE 5\\n.SH NAME\\nAlpha five\\n' >m/man5/five.5\nman -Kw --regex '['",
-      "expected_status": 2,
-      "stdout": "empty",
-      "stderr": "man: fatal: regex `[': Invalid regular expression\n"
+      "purpose": "Source comments, case flags, literal patterns and several terms.",
+      "expected_status": 16,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexec 2>&1\nexport LC_ALL=C MANPATH=\"$PWD/m\" MANWIDTH=50\nmkdir -p m/man1 m/man3 m/man5\nprintf '.TH ONE 1\\n.SH NAME\\nAlpha one\\n.\\\\\" hidden TESTtoken\\n' >m/man1/one.1\nprintf '.TH THREE 3\\n.SH NAME\\nAlpha three\\n' | gzip >m/man3/three.3pm.gz\nprintf '.TH FIVE 5\\n.SH NAME\\nAlpha five\\n' >m/man5/five.5\nman -Kw hidden TESTtoken | sed \"s,$PWD/,,\"\nman -KIw testtoken || echo \"status $?\"\nman -Kiw 'Al.*a'\n",
+      "stdout": "m/man1/one.1\nm/man1/one.1\nNo manual entry for testtoken\nstatus 16\nNo manual entry for Al.*a\n"
     },
     {
       "id": "global-alias",
       "kind": "contract",
       "purpose": "A matching .so line reports the resolved file. A slash is part of the term.",
-      "script": "export LC_ALL=C MANPATH=\"$PWD/m\" MANWIDTH=50\nmkdir -p m/man1 m/man3 m/man5\nprintf '.TH ONE 1\\n.SH NAME\\nAlpha one\\n.\\\\\" hidden TESTtoken\\n' >m/man1/one.1\nprintf '.TH THREE 3\\n.SH NAME\\nAlpha three\\n' | gzip >m/man3/three.3pm.gz\nprintf '.TH FIVE 5\\n.SH NAME\\nAlpha five\\n' >m/man5/five.5\nmkdir -p m/man2\nprintf '.so man1/one.1\\n' >m/man2/link.2\nman -Kw 2 man1/one | sed \"s,$PWD/,,\"\nman -Kw 2 hidden",
       "expected_status": 16,
-      "stdout": "m/man1/one.1\n",
-      "stderr": "No manual entry for hidden in section 2\n"
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexec 2>&1\nexport LC_ALL=C MANPATH=\"$PWD/m\" MANWIDTH=50\nmkdir -p m/man1 m/man3 m/man5\nprintf '.TH ONE 1\\n.SH NAME\\nAlpha one\\n.\\\\\" hidden TESTtoken\\n' >m/man1/one.1\nprintf '.TH THREE 3\\n.SH NAME\\nAlpha three\\n' | gzip >m/man3/three.3pm.gz\nprintf '.TH FIVE 5\\n.SH NAME\\nAlpha five\\n' >m/man5/five.5\nmkdir -p m/man2\nprintf '.so man1/one.1\\n' >m/man2/link.2\nman -Kw 2 man1/one | sed \"s,$PWD/,,\"\nman -Kw 2 hidden\n",
+      "stdout": "m/man1/one.1\nNo manual entry for hidden in section 2\n"
+    },
+    {
+      "id": "global-invalid",
+      "kind": "contract",
+      "purpose": "Report errors in a source pattern.",
+      "expected_status": 2,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexec 2>&1\nexport LC_ALL=C MANPATH=\"$PWD/m\" MANWIDTH=50\nmkdir -p m/man1 m/man3 m/man5\nprintf '.TH ONE 1\\n.SH NAME\\nAlpha one\\n.\\\\\" hidden TESTtoken\\n' >m/man1/one.1\nprintf '.TH THREE 3\\n.SH NAME\\nAlpha three\\n' | gzip >m/man3/three.3pm.gz\nprintf '.TH FIVE 5\\n.SH NAME\\nAlpha five\\n' >m/man5/five.5\nman -Kw --regex '['\n",
+      "stdout": "man: fatal: regex `[': Invalid regular expression\n"
+    },
+    {
+      "id": "global-regex",
+      "kind": "contract",
+      "purpose": "Extended patterns test each raw line, including its final newline.",
+      "expected_status": 16,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexec 2>&1\nexport LC_ALL=C MANPATH=\"$PWD/m\" MANWIDTH=50\nmkdir -p m/man1 m/man3 m/man5\nprintf '.TH ONE 1\\n.SH NAME\\nAlpha one\\n.\\\\\" hidden TESTtoken\\n' >m/man1/one.1\nprintf '.TH THREE 3\\n.SH NAME\\nAlpha three\\n' | gzip >m/man3/three.3pm.gz\nprintf '.TH FIVE 5\\n.SH NAME\\nAlpha five\\n' >m/man5/five.5\nman --global-apropos --where --all --regex --ignore-case --sections=5,1 '^al(ph|zz)a' | sed \"s,$PWD/,,\"\nman -Kw --regex -s 1 'one.*hidden' || echo \"status $?\"\nman -Kw --regex -s 1 '^Alpha one$'\n",
+      "stdout": "m/man5/five.5\nm/man1/one.1\nNo manual entry for one.*hidden\nstatus 16\nNo manual entry for ^Alpha one$\n"
+    },
+    {
+      "id": "global-sections",
+      "kind": "contract",
+      "purpose": "Switch sections between terms and search a compressed subsection.",
+      "expected_status": 16,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexec 2>&1\nexport LC_ALL=C MANPATH=\"$PWD/m\" MANWIDTH=50\nmkdir -p m/man1 m/man3 m/man5\nprintf '.TH ONE 1\\n.SH NAME\\nAlpha one\\n.\\\\\" hidden TESTtoken\\n' >m/man1/one.1\nprintf '.TH THREE 3\\n.SH NAME\\nAlpha three\\n' | gzip >m/man3/three.3pm.gz\nprintf '.TH FIVE 5\\n.SH NAME\\nAlpha five\\n' >m/man5/five.5\nman -Kaw 3pm three 1 alpha 5 five | sed \"s,$PWD/,,\"\nman -Kw 3pm missing\n",
+      "stdout": "m/man3/three.3pm.gz\nm/man1/one.1\nm/man5/five.5\nNo manual entry for missing in section 3pm\n"
     }
   ]
 }
