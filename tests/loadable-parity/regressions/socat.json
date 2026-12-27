@@ -128,6 +128,16 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 10
+    },
+    {
+      "id": "address-options",
+      "kind": "contract",
+      "purpose": "Reject incompatible address options before opening a listener or file.",
+      "script": "for addr in UNIX-LISTEN:s,bind=x ABSTRACT-LISTEN:s,bind=x PIPE,bind=x OPEN:x,raw,bind=x TCP-L:1,seek=2 UDP:127.0.0.1:1,retry=2 UNIX-CONNECT:x,nodelay TCP4-L:1,ipv6only PTY,fork EXEC:x,backlog=2 STDIO,waitlock; do\n    if msg=$(socat \"$addr\" - 2>&1); then rc=0; else rc=$?; fi\n    printf '%s\\n' \"${msg#*] }\" \"status $rc\"\ndone\n",
+      "stdout": "E UNIX-LISTEN:s: binds implicitly, bind option not allowed\nstatus 1\nE ABSTRACT-LISTEN:s: binds implicitly, bind option not allowed\nstatus 1\nE parseopts_table(): option \"bind\" not supported with this address type\nstatus 1\nE parseopts_table(): option \"bind\" not supported with this address type\nstatus 1\nE parseopts_table(): option \"seek\" not supported with this address type\nstatus 1\nE parseopts_table(): option \"retry\" not supported with this address type\nstatus 1\nE parseopts_table(): option \"nodelay\" not supported with this address type\nstatus 1\nE parseopts_table(): option \"ipv6only\" not supported with this address type\nstatus 1\nE parseopts_table(): option \"fork\" not supported with this address type\nstatus 1\nE parseopts_table(): option \"backlog\" not supported with this address type\nstatus 1\nE option \"waitlock\": value required\nstatus 1\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 10
     }
   ]
 }

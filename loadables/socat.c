@@ -200,11 +200,19 @@ enum Action { CONNECT,LISTEN,RECV,FROM,SEND,CLIENT };
 typedef struct {
     enum Kind kind;
     enum Action act;
-    int family,access;
+    int family,access,ipv4_only;
     char *arg,*port,*name;
     Options opt;
     End *end;
 } Address;
+
+static void lockfile(char *,int);
+
+static char *option_value(char *k,char *v,char *rest)
+{
+    if (!v) fail("option \"%s%s%s\": value required",k,rest?",":"",rest?rest:"");
+    return v;
+}
 
 static void options(Address *a,char *s)
 {
@@ -213,6 +221,16 @@ static void options(Address *a,char *s)
     *o=(Options){.mode=0666,.unlink_end=-1,.echo=-1,.icanon=-1,.isig=-1,
         .opost=-1,.icrnl=-1,.onlcr=-1,.fdout=1,.backlog=5,.v6only=-1,
         .interval=1000,.verify=1};
+    int proc=a->kind>=EXEC && a->kind<=SC_SHELL;
+    int descriptor=a->kind==STD || a->kind==FD;
+    int named=a->kind==PTY || a->kind==FILEOPEN || a->kind==GENERIC ||
+              a->kind==FIFO || a->kind==UNIXSOCK || a->kind==CREATE;
+    int sock=descriptor || proc || a->kind==PAIR || a->kind==GENERIC || a->kind>=UNIXSOCK;
+    int inet=descriptor || a->kind>=TCP;
+    int terminal=descriptor || proc || a->kind==PTY || a->kind==FILEOPEN || a->kind==GENERIC;
+    const char *unused=NULL;
+    char *lockpath=NULL;
+    int waitlock=0;
     char *k;
     while ((k=split(&s,","))) {
         if (!*k) continue;
@@ -220,9 +238,15 @@ static void options(Address *a,char *s)
         if (v) { *v++=0; decode(v); }
 #define IS(name) EQ(k,name)
 #define NUM (v?number(k,v,0):1)
-#define STR (v?v:"")
+#define STR option_value(k,v,s)
 #define BOOL (NUM!=0)
 #define GROUP(test) do { if (cfg.group==0 && !(test)) fail("parseopts_table(): option \"%s\" not supported with this address type",k); } while (0)
+        if (IS("null-eof")) GROUP(sock);
+        if (IS("openpty") || IS("ptmx") || IS("link") || IS("wait-slave"))
+            GROUP(proc || a->kind==PTY);
+        if (IS("unlink-early") || IS("unlink") || IS("unlink-close")) GROUP(named);
+        if (IS("raw") || IS("rawer") || IS("cfmakeraw") || IS("echo") || IS("icanon") ||
+            IS("isig") || IS("opost") || IS("icrnl") || IS("onlcr") || IS("ctty")) GROUP(terminal);
         if (IS("cr") || IS("crlf") || IS("crnl")) {
             if (v) fail("no value permitted for option \"%s\"",IS("cr")?"cr":"crnl");
             e->lines=IS("cr")?1:2;
@@ -233,28 +257,29 @@ static void options(Address *a,char *s)
         else if (IS("shut-null")) e->shut=3;
         else if (IS("shut-none")) e->shut=1;
         else if (IS("shut-close")) e->shut=2;
-        else if (IS("shut-down") || IS("end-close") || IS("end-shutdown") ||
+        else if (IS("shut-down") || IS("end-close") ||
                  IS("cloexec") || IS("openpty") || IS("ptmx")) continue;
-        else if (IS("mode") || IS("perm")) { if (!v) fail("option \"%s\": value required",k); o->mode=number(k,v,8)&07777; o->mode_set=1; }
+        else if (IS("mode") || IS("perm")) { o->mode=number(k,STR,8)&07777; o->mode_set=1; }
         else if (IS("umask")) umask(number(k,STR,8)&0777);
         else if (IS("unlink-early") || IS("unlink")) o->unlink_first=BOOL;
-        else if (IS("unlink-close")) {
-            GROUP(a->kind==FILEOPEN || a->kind==GENERIC || a->kind==FIFO ||
-                  a->kind==PTY || a->kind==UNIXSOCK || a->kind==CREATE);
-            o->unlink_end=BOOL;
-        }
-        else if (IS("seek") || IS("seek64") || IS("seek-end") || IS("seek-cur")) {
+        else if (IS("unlink-close")) o->unlink_end=BOOL;
+        else if (IS("seek") || IS("seek-end") || IS("seek-cur")) {
+            GROUP(descriptor || a->kind==FILEOPEN || a->kind==GENERIC || a->kind==CREATE);
             o->seek=1; o->offset=NUM;
             o->whence=IS("seek-end")?SEEK_END:IS("seek-cur")?SEEK_CUR:SEEK_SET;
         } else if (IS("lock") || IS("flock") || IS("flock-ex-nb")) o->lock=LOCK_EX|LOCK_NB;
-        else if (IS("waitlock") || IS("flock-ex")) o->lock=LOCK_EX;
+        else if (IS("flock-ex")) o->lock=LOCK_EX;
+        else if (IS("waitlock") || IS("lockfile")) {
+            lockpath=STR;
+            waitlock=IS("waitlock");
+        }
         else if (IS("rdonly") || IS("wronly") || IS("rdwr")) {
             GROUP(a->kind==FILEOPEN || a->kind==GENERIC || a->kind==FIFO);
             a->access=IS("rdonly")?RD:IS("wronly")?WR:RW;
         } else if (IS("creat") || IS("create") || IS("excl") || IS("trunc") ||
                    IS("append") || IS("nonblock") || IS("nofollow") || IS("sync") ||
                    IS("dsync") || IS("noctty") || IS("noatime") || IS("directory")) {
-            GROUP(IS("nonblock") || IS("append") || a->kind==FILEOPEN || a->kind==GENERIC || a->kind==FIFO);
+            GROUP(IS("noatime") || IS("nonblock") || IS("append") || a->kind==FILEOPEN || a->kind==GENERIC || a->kind==FIFO);
             int flag=IS("excl")?O_EXCL:IS("trunc")?O_TRUNC:IS("append")?O_APPEND:
                 IS("nonblock")?O_NONBLOCK:IS("nofollow")?O_NOFOLLOW:IS("sync")?O_SYNC:
                 IS("dsync")?O_DSYNC:IS("noctty")?O_NOCTTY:IS("noatime")?O_NOATIME:
@@ -268,11 +293,11 @@ static void options(Address *a,char *s)
         else if (IS("opost")) o->opost=BOOL;
         else if (IS("icrnl")) o->icrnl=BOOL;
         else if (IS("onlcr")) o->onlcr=BOOL;
-        else if (IS("link")) { GROUP(a->kind==PTY); o->link=STR; }
+        else if (IS("link")) o->link=STR;
         else if (IS("wait-slave")) o->waitslave=BOOL;
         else if (IS("pty") || IS("pipes") || IS("setsid") || IS("ctty") ||
                  IS("stderr") || IS("fdin") || IS("fdout") || IS("path") || IS("nofork")) {
-            GROUP(a->kind>=EXEC && a->kind<=SC_SHELL);
+            GROUP(proc || IS("setsid") || IS("ctty"));
             if (IS("nofork")) o->nofork=BOOL;
             if (IS("pty")) o->pty=BOOL;
             if (IS("pipes")) o->pipes=BOOL;
@@ -283,15 +308,11 @@ static void options(Address *a,char *s)
             if (IS("fdout")) o->fdout=NUM;
             if (IS("path")) o->path=STR;
         } else if (IS("fork") || IS("max-children")) {
-            GROUP(a->act==LISTEN || a->act==FROM || a->kind==ACCEPT);
-            if (IS("fork") && a->act!=LISTEN && a->act!=FROM && a->kind!=ACCEPT) {
-                message(1,"showleft(): option \"fork\" not inquired");
-                fail("INTERNAL: 1 option(s) remained unused");
-            }
+            GROUP(a->act==LISTEN || a->act==FROM || a->kind==ACCEPT || a->kind==TCP || a->kind==SSL);
             if (IS("fork")) o->forking=BOOL;
             else o->maxchild=NUM;
         } else if (IS("retry") || IS("forever") || IS("interval")) {
-            GROUP(a->kind>=UNIXSOCK || a->kind==GENERIC);
+            GROUP(a->kind>=UNIXSOCK && a->kind!=UDP);
             if (IS("interval")) o->interval=milliseconds(k,STR);
             else o->retry=IS("forever")?(BOOL?-1:0):NUM;
         } else if (IS("verify")) { GROUP(a->kind==SSL); o->verify=BOOL; }
@@ -300,6 +321,11 @@ static void options(Address *a,char *s)
         else if (IS("cafile")) { GROUP(a->kind==SSL); o->cafile=STR; }
         else if (IS("commonname") || IS("snihost")) { GROUP(a->kind==SSL); o->cn=STR; }
         else {
+            if (IS("sourceport") || IS("sp")) GROUP(inet);
+            if (IS("nodelay") || IS("tcp-nodelay")) GROUP(inet && a->kind!=UDP);
+            if (IS("ipv6only") || IS("ipv6-v6only")) GROUP(inet && !a->ipv4_only);
+            if (IS("backlog")) GROUP(a->act==LISTEN);
+            if (IS("bind") || IS("pf") || IS("connect-timeout")) GROUP(sock);
             if (IS("bind")) o->bind=STR;
             else if (IS("sourceport") || IS("sp")) o->sourceport=NUM;
             else if (IS("reuseaddr") || IS("so-reuseaddr")) o->reuse=BOOL;
@@ -309,20 +335,25 @@ static void options(Address *a,char *s)
             else if (IS("nodelay") || IS("tcp-nodelay")) o->nodelay=BOOL;
             else if (IS("ipv6only") || IS("ipv6-v6only")) o->v6only=BOOL;
             else if (IS("backlog")) o->backlog=NUM;
-            else if (IS("connect-timeout") || IS("connect-to")) o->timeout=milliseconds(k,STR);
+            else if (IS("connect-timeout")) o->timeout=milliseconds(k,STR);
             else if (IS("pf")) a->family=EQ(STR,"ip6") || EQ(STR,"inet6")?AF_INET6:AF_INET;
             else if (cfg.sloppy) { message(0,"parseopts_table(): unknown option \"%s\"",k); continue; }
             else fail("parseopts_table(): unknown option \"%s\"",k);
-            if (a->kind<UNIXSOCK && !cfg.group) {
-                message(1,"showleft(): option \"%s\" not inquired",IS("reuseaddr")?"so-reuseaddr":k);
-                fail("INTERNAL: 1 option(s) remained unused");
-            }
+            GROUP(sock);
+            if (a->kind<UNIXSOCK && !cfg.group)
+                unused=IS("reuseaddr")?"so-reuseaddr":k;
         }
 #undef GROUP
 #undef STR
 #undef NUM
 #undef BOOL
 #undef IS
+    }
+    if (lockpath) lockfile(lockpath,waitlock);
+    if (unused) {
+        if (EQ(unused,"bind")) fail("applyopt_spec(opt:bind): INTERNAL option not implemented");
+        message(1,"showleft(): option \"%s\" not inquired",unused);
+        fail("INTERNAL: 1 option(s) remained unused");
     }
 }
 
@@ -364,7 +395,10 @@ static Address parse(char *s,int access,End *e)
             else if (!strncasecmp(p,"openssl",7)) { a.kind=SSL; p+=7; }
             else if (!strncasecmp(p,"ssl",3)) { a.kind=SSL; p+=3; }
             else goto unknown;
-            if (a.kind>=TCP && (*p=='4' || *p=='6')) a.family=*p++=='4'?AF_INET:AF_INET6;
+            if (a.kind>=TCP && (*p=='4' || *p=='6')) {
+                a.ipv4_only=*p++=='4';
+                a.family=a.ipv4_only?AF_INET:AF_INET6;
+            }
             if (EQ(p,"-listen") || EQ(p,"-l")) a.act=LISTEN;
             else if (EQ(p,"-connect") || EQ(p,"-c")) a.act=CONNECT;
             else if (!*p) a.act=a.kind<TCP?CLIENT:CONNECT;
@@ -559,6 +593,12 @@ static int network(Address *a)
     int dgram=a->kind==UDP || a->act==FROM || a->act==SEND || a->act==RECV;
     if (a->act==RECV && a->access!=RD)
         message(1,"address is opened in %s mode but only supports read-only",a->access==WR?"write-only":"read-write");
+    if (local && server && o->bind) {
+        if (a->act==LISTEN)
+            fail("%s-LISTEN:%s: binds implicitly, bind option not allowed",
+                 a->kind==ABSTRACT?"ABSTRACT":"UNIX",a->arg);
+        fail("applyopt_spec(opt:bind): INTERNAL option not implemented");
+    }
     if (a->kind==SSL && server && !o->cert) fail("missing TLS certificate");
     if (o->forking && dgram) fail("fork is unavailable for datagram addresses");
     int family=local?AF_UNIX:a->family;
