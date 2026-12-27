@@ -154,6 +154,7 @@ check 'dash signal report (r76-a3-002)' bash tests/dash-signal-report.sh out/bas
 check 'SIGQUIT as an exec leaves it (r76-a3-006)' bash tests/exec-sigquit.sh out/bash
 check 'nice, env and others become their program' bash tests/program-wrappers.sh out/bash
 check 'a job that ends while a command waits is known to be done' bash tests/jobs-after-commands.sh out/bash
+check 'a signal ends a command that waits on a full pipe' bash tests/write-cut-short.sh out/bash
 check 'what a restricted shell runs' bash tests/restricted-shell.sh out/bash
 check 'a trap on EXIT and a signal while a tool waits' python3 tests/exit-trap-signals.py out/bash
 check 'blkid low-level probe on image files' python3 tests/blkid-probe.py out/bash

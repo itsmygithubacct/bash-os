@@ -67,6 +67,10 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `buf text` gives up when a signal ends the shell while the pipe that it writes
+  to is full, and the trap on `EXIT` runs. It began the write again and waited
+  for ever, as other commands of bash-os's own could. `ls -R` and `du` no longer
+  go through the rest of the tree in that case.
 - `date -d`, `touch -d` and `find -newermt` pass over a plus or minus sign that
   no number follows, as in `date -d '2023-04-29 +'`; they called it invalid.
 - `cron` starts a job that `at` or `batch` queues in the same clock tick as its
