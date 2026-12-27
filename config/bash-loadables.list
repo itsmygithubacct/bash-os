@@ -742,6 +742,7 @@ ntp|ntp
 mail|mail [-dEIinv] [-a header] [-b addr] [-c addr] [-r from] [-s subject] addr... or mail submit|serve|queue-list|queue-show|queue-delete [OPTIONS]
 rsync|rsync [OPTION]... SRC... [[USER@]HOST:]DEST
 wg|wg
+wg-quick|wg-quick ACTION CONFIG_FILE_OR_INTERFACE
 acme|acme
 uuidgen|uuidgen
 screen|screen <verb> [args...] [--help|--version]

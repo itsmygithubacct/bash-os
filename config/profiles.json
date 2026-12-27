@@ -616,6 +616,7 @@
       "rsync",
       "pkg",
       "wg",
+      "wg-quick",
       "acme",
       "sqlite",
       "sqlite3",

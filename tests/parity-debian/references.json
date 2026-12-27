@@ -1034,7 +1034,8 @@
     },
     {
       "loadables": [
-        "wg"
+        "wg",
+        "wg-quick"
       ],
       "kind": "cli",
       "packages": [

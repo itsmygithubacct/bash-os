@@ -782,6 +782,7 @@
         "_mbedtls"
       ]
     },
+    "wg-quick": { "requires": ["wg", "ip", "readlink", "stat", "mktemp", "rm", "mv", "sync", "sort", "sysctl"] },
     "acme": {
       "helpers": [
         "_mbedtls"

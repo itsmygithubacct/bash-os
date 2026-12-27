@@ -1,18 +1,18 @@
 {
   "version": 1,
   "loadable": "wg",
-  "reference": "No matching GNU wg CLI is assumed. Contracts use the loadable's Bash type/help interface, RFC 7748 X25519 test-vector bytes encoded with standard base64, the documented key-format/clamping rules, and an independently assembled Linux WireGuard generic-netlink message. In the dry-run case only the per-call sequence field is variable; the remaining message bytes and length are fixed by the independent encoder. Python standard base64 independently verifies all scalar clamp bits in a generated test value.",
+  "reference": "Debian 13 wireguard-tools 1.0.20210914 for CLI contracts. Dry-run encoding and key tests use independent Linux UAPI and RFC 7748 expectations.",
   "coverage": [
     "Bash loadable availability metadata and help text",
     "RFC 7748 private-to-public X25519 vector",
     "wg genkey output length, standard base64 alphabet, padding and Curve25519 clamp bits",
-    "pubkey invalid-input status and show missing-interface usage status",
+    "Invalid pubkey input and explicit target requirement for dry-run dumps",
     "setconf dry-run parsing and encoded generic-netlink attributes for a small Interface plus one IPv4/IPv6 peer",
     "rejection of an IPv4 AllowedIPs prefix longer than 32 bits"
   ],
   "exclusions": [
-    "No matching GNU CLI is available as an independent command oracle, so no case is labeled GNU parity.",
-    "Actual set, show, and setconf netlink operations require a disposable WireGuard-enabled VM and are deferred. Dry-run checks stop before opening a netlink socket.",
+    "General help prose is original. Live kernel comparisons are in tests/wg-vm.sh.",
+    "The sandbox checks the wire encoder using BASHWG_DRY without opening netlink sockets.",
     "No live network traffic, interface creation, route changes, kernel changes, credentials, or host paths are used."
   ],
   "cases": [
@@ -47,16 +47,16 @@
       "id": "pubkey-rejects-invalid-input",
       "kind": "contract",
       "purpose": "Check that pubkey rejects input that is not a 32-byte standard-base64 key and emits no public-key bytes.",
-      "script": "printf '%s\\n' 'not-a-wireguard-key' | wg pubkey",
-      "expected_status": 2,
-      "stderr": "nonempty",
-      "stdout": ""
+      "script": "exec 2>&1\nprintf '%s\\n' 'not-a-wireguard-key' | wg pubkey",
+      "expected_status": 1,
+      "stderr": "empty",
+      "stdout": "wg: Key is not the correct length or format\n"
     },
     {
       "id": "show-requires-interface",
       "kind": "contract",
-      "purpose": "Check the documented slice-A usage contract that show requires one explicit interface; the missing-argument path returns before netlink access.",
-      "script": "wg show",
+      "purpose": "The diagnostic wire encoder needs an explicit target. Exercise the dry-run usage failure without querying interfaces.",
+      "script": "export BASHWG_DRY=1\nwg show",
       "expected_status": 2,
       "stderr": "nonempty",
       "stdout": ""
