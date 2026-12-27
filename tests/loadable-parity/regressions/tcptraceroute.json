@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "loadable": "tcptraceroute",
+  "reference": "Debian 13 tcptraceroute.db from traceroute 2.1.6, invoked as tcptraceroute in the test VM.",
+  "coverage": [
+    "Option parsing, usage, translation and diagnostics before tracing"
+  ],
+  "exclusions": [
+    "Raw probes are compared by tests/tcptraceroute-vm.sh."
+  ],
+  "cases": [
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Usage, version, combined flags, missing values and unsupported options",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nexec 2>&1\nset +e\nt() { echo \"--- $*\"; tcptraceroute \"$@\"; echo \"rc $?\"; }\nt\nt -h\nt -v\nt -vh\nt -hv\nt -NdFnSAE\nt -i lo -f1 -l60 -q 1 -t0 -m2 -p42 -s 127.0.0.1 -w1\nt --\nt --help\nt --version\nt --port=80\nt -hZ\nt -4xQ\nt -nq\nt -p\n",
+      "stdout": "--- \nUsage: /usr/sbin/tcptraceroute [-hvnFSAE] [-i dev] [-f furst_ttl] [-l length]\n\t[-q nqueries] [-t tos] [-m max_ttl] [-p src_port] [-s src_addr]\n\t[-w wait_time]  host  [dest_port]  [length]\nrc 2\n--- -h\nUsage: /usr/sbin/tcptraceroute [-hvnFSAE] [-i dev] [-f furst_ttl] [-l length]\n\t[-q nqueries] [-t tos] [-m max_ttl] [-p src_port] [-s src_addr]\n\t[-w wait_time]  host  [dest_port]  [length]\nrc 0\n--- -v\n\"tcptraceroute\"-compatible wrapper for new Linux Traceroute\nrc 0\n--- -vh\n\"tcptraceroute\"-compatible wrapper for new Linux Traceroute\nrc 0\n--- -hv\nUsage: /usr/sbin/tcptraceroute [-hvnFSAE] [-i dev] [-f furst_ttl] [-l length]\n\t[-q nqueries] [-t tos] [-m max_ttl] [-p src_port] [-s src_addr]\n\t[-w wait_time]  host  [dest_port]  [length]\nrc 0\n--- -NdFnSAE\nUsage: /usr/sbin/tcptraceroute [-hvnFSAE] [-i dev] [-f furst_ttl] [-l length]\n\t[-q nqueries] [-t tos] [-m max_ttl] [-p src_port] [-s src_addr]\n\t[-w wait_time]  host  [dest_port]  [length]\nrc 2\n--- -i lo -f1 -l60 -q 1 -t0 -m2 -p42 -s 127.0.0.1 -w1\nUsage: /usr/sbin/tcptraceroute [-hvnFSAE] [-i dev] [-f furst_ttl] [-l length]\n\t[-q nqueries] [-t tos] [-m max_ttl] [-p src_port] [-s src_addr]\n\t[-w wait_time]  host  [dest_port]  [length]\nrc 2\n--- --\nUsage: /usr/sbin/tcptraceroute [-hvnFSAE] [-i dev] [-f furst_ttl] [-l length]\n\t[-q nqueries] [-t tos] [-m max_ttl] [-p src_port] [-s src_addr]\n\t[-w wait_time]  host  [dest_port]  [length]\nrc 2\n--- --help\ngetopt: unrecognized option '--help'\nrc 2\n--- --version\ngetopt: unrecognized option '--version'\nrc 2\n--- --port=80\ngetopt: unrecognized option '--port=80'\nrc 2\n--- -hZ\ngetopt: invalid option -- 'Z'\nrc 2\n--- -4xQ\ngetopt: invalid option -- '4'\ngetopt: invalid option -- 'x'\ngetopt: invalid option -- 'Q'\nrc 2\n--- -nq\ngetopt: option requires an argument -- 'q'\nrc 2\n--- -p\ngetopt: option requires an argument -- 'p'\nrc 2\n"
+    },
+    {
+      "id": "translation",
+      "kind": "contract",
+      "purpose": "Source and destination ports, TCP flags, packet length, option order and validation",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nexec 2>&1\nset +e\nt() { echo \"--- $*\"; tcptraceroute \"$@\"; echo \"rc $?\"; }\nt -m0 127.0.0.1\nt -nNFSAdE -p1234 -l55 -m0 127.0.0.1 443 90 ignored\nt -l70 -q0 127.0.0.1 80\nt 127.0.0.1 -nq1 -f3 -m1\nt -i lo -s 127.0.0.1 -w1 -t4 -m0 -- 127.0.0.1\nt -p wrong 127.0.0.1\nt 127.0.0.1 80 bad\nt -m300 ::1\nt -qbad 127.0.0.1\n",
+      "stdout": "--- -m0 127.0.0.1\nRunning:\n\ttraceroute -T -O info -m 0 127.0.0.1 \nfirst hop out of range\nrc 2\n--- -nNFSAdE -p1234 -l55 -m0 127.0.0.1 443 90 ignored\nRunning:\n\ttraceroute -T -O info -n -F -O syn -O ack -d -O ecn --sport=1234 -m 0 -p 443 127.0.0.1 90\nfirst hop out of range\nrc 2\n--- -l70 -q0 127.0.0.1 80\nRunning:\n\ttraceroute -T -O info -q 0 -p 80 127.0.0.1 70\nno more than 10 probes per hop\nrc 2\n--- 127.0.0.1 -nq1 -f3 -m1\nRunning:\n\ttraceroute -T -O info -n -q 1 -f 3 -m 1 127.0.0.1 \nfirst hop out of range\nrc 2\n--- -i lo -s 127.0.0.1 -w1 -t4 -m0 -- 127.0.0.1\nRunning:\n\ttraceroute -T -O info -i lo -s 127.0.0.1 -w 1 -t 4 -m 0 127.0.0.1 \nfirst hop out of range\nrc 2\n--- -p wrong 127.0.0.1\nRunning:\n\ttraceroute -T -O info --sport=wrong 127.0.0.1 \nCannot handle `--sport' option with arg `wrong' (argc 4)\nrc 2\n--- 127.0.0.1 80 bad\nRunning:\n\ttraceroute -T -O info -p 80 127.0.0.1 bad\nCannot handle \"packetlen\" cmdline arg `bad' on position 2 (argc 7)\nrc 2\n--- -m300 ::1\nRunning:\n\ttraceroute -T -O info -m 300 ::1 \nmax hops cannot be more than 255\nrc 2\n--- -qbad 127.0.0.1\nRunning:\n\ttraceroute -T -O info -q bad 127.0.0.1 \nCannot handle `-q' option with arg `bad' (argc 5)\nrc 2\n"
+    }
+  ]
+}

@@ -433,6 +433,7 @@ ping6
 tracepath
 traceroute
 traceroute6
+tcptraceroute
 pinky
 pkill
 poweroff

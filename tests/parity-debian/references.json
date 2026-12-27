@@ -4640,6 +4640,16 @@
     },
     {
       "loadables": [
+        "tcptraceroute"
+      ],
+      "kind": "cli",
+      "packages": [
+        "traceroute"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
         "tracepath"
       ],
       "kind": "cli",

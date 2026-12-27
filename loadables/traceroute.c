@@ -62,7 +62,7 @@ static struct {
     size_t size, header, data;          /* the packet, its IP header, the rest */
     /* of -O */
     int protocol, coverage, only_raw, only_dgram, flags, sack, stamps, scaling, system, fastopen, reuse, info;
-    int show_mss, mss;
+    int show_mss, mss, tcp_wrapper;
     unsigned service;
     /* at work */
     int fd, is_dgram, id, next_port, last_mss;
@@ -1072,6 +1072,22 @@ tr_help (void)
     exit (EXECUTION_SUCCESS);
 }
 
+static int
+tr_port (const char *text, int *port)
+{
+    if (!tr.tcp_wrapper)
+        return tr_number (text, port);
+    char *end;
+    *port = strtol (text, &end, 0);
+    if (end != text)
+        return 1;
+    struct servent *service = getservbyname (text, "tcp");
+    if (!service)
+        return 0;
+    *port = ntohs (service->s_port);
+    return 1;
+}
+
 /* Act on an option; 0 when VALUE is wrong. */
 static int
 tr_option (int letter, const char *value)
@@ -1096,7 +1112,7 @@ tr_option (int letter, const char *value)
     case 'm': return tr_number (value, &tr.hops);
     case 'N': return tr_number (value, &tr.together);
     case 'n': tr.numeric = 1; break;
-    case 'p': return tr_number (value, &tr.port);
+    case 'p': return tr_port (value, &tr.port);
     case 't': tr.has_tos = 1; return tr_number (value, &tr.tos);
     case 'l': tr.has_label = 1; return tr_number (value, &tr.label);
     case 'q': return tr_number (value, &tr.queries);
@@ -1105,7 +1121,7 @@ tr_option (int letter, const char *value)
     case 'z': return tr_decimal (&value, &tr.pause) && !*value;
     case 'e': tr.extensions = 1; break;
     case 'A': tr.registry = 1; break;
-    case TR_SPORT: return tr_number (value, &tr.source_port);
+    case TR_SPORT: return tr_port (value, &tr.source_port);
     case TR_FWMARK: tr.has_mark = 1; return tr_number (value, &tr.mark);
     case TR_MTU: tr.mtu = 1; break;
     case TR_BACK: tr.back = 1; break;
@@ -1222,9 +1238,20 @@ tr_own (char *all)
 }
 
 static void
+tr_module_option (char *value)
+{
+    tr_own_place = 1;
+    /* The TCP wrapper supplies several -O options for the same method. */
+    if (tr.tcp_wrapper)
+        tr_own (value);
+    else
+        tr_own_options = value;
+}
+
+static void
 tr_parse (int argc, char **argv)
 {
-    int place = 0, only_operands = 0, packet = -1;
+    int place = 0, only_operands = 0, packet = -1, bad_length = 0;
     if (argc == 1)
         tr_help ();
     for (int i = 1; i < argc; i++) {
@@ -1236,8 +1263,13 @@ tr_parse (int argc, char **argv)
                     tr_misuse ("Cannot handle \"host\" cmdline arg `%s' on position 1 (argc %d)", word, i);
             } else if (place > 2)
                 tr_misuse ("Extra arg `%s' (position %d, argc %d)", word, place, i);
-            else if (!tr_number (word, &packet))
+            else if (!tr_number (word, &packet)) {
+                if (tr.tcp_wrapper) {
+                    bad_length = i;
+                    continue;
+                }
                 tr_misuse ("Cannot handle \"packetlen\" cmdline arg `%s' on position 2 (argc %d)", word, i);
+            }
             continue;
         }
         if (!strcmp (word, "--")) {
@@ -1261,10 +1293,8 @@ tr_parse (int argc, char **argv)
             int good = tr_option (o->letter, value);
             if (!good)
                 tr_misuse ("Cannot handle `--%s' option with arg `%s' (argc %d)", o->name, value, i);
-            if (o->letter == 'O') {
-                tr_own_options = value;
-                tr_own_place = 1;
-            }
+            if (o->letter == 'O')
+                tr_module_option (value);
             continue;
         }
         if (!strcmp (word, "-UL")) {
@@ -1290,14 +1320,14 @@ tr_parse (int argc, char **argv)
             int good = tr_option (o->letter, value);
             if (!good)
                 tr_misuse ("Cannot handle `-%c' option with arg `%s' (argc %d)", *c, value, at);
-            if (o->letter == 'O') {
-                tr_own_options = value;
-                tr_own_place = 1;
-            }
+            if (o->letter == 'O')
+                tr_module_option (value);
             if (value)
                 break;
         }
     }
+    if (bad_length)
+        tr_misuse ("Cannot handle \"packetlen\" cmdline arg `%s' on position 2 (argc %d)", argv[bad_length], bad_length);
     if (!place)
         tr_misuse ("Specify \"host\" missing argument.");
     tr.size = packet < 0 ? (size_t) -1 : (size_t) packet;
@@ -1349,9 +1379,10 @@ tr_main (int argc, char **argv)
         free (all);
     }
     if (tr.method == TR_TCP) {
+        int explicit_flags = tr.flags;
         if (!tr.flags)
             tr.flags = TR_SYN;
-        if (tr.flags == TR_SYN && !tr.sack && !tr.stamps && !tr.scaling)
+        if (!(tr.tcp_wrapper && explicit_flags) && tr.flags == TR_SYN && !tr.sack && !tr.stamps && !tr.scaling)
             tr.system = 1;
         if (tr.system) {
             tr.sack = tr_setting ("sack");
@@ -1389,6 +1420,14 @@ tr_main (int argc, char **argv)
         tr.probes[i].fd = tr.probes[i].holder = tr.probes[i].ttl = -1;
     tr_trace ();
     exit (EXECUTION_SUCCESS);
+}
+
+/* Already in the isolated process started by tcptraceroute. */
+void
+traceroute_tcp_main (int argc, char **argv)
+{
+    tr.tcp_wrapper = 1;
+    tr_main (argc, argv);
 }
 
 int
