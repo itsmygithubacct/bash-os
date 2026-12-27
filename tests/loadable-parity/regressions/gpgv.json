@@ -1,0 +1,103 @@
+{
+  "version": 1,
+  "loadable": "gpgv",
+  "reference": "Recorded with Debian 13 gpgv 2.4.7.",
+  "coverage": [
+    "File and filter operations, diagnostics and exit status."
+  ],
+  "exclusions": [
+    "Interactive prompts and network operations."
+  ],
+  "cases": [
+    {
+      "id": "good",
+      "kind": "contract",
+      "purpose": "Trusted Ed25519 signature.",
+      "requires": [
+        "gpgv",
+        "mkdir",
+        "cat",
+        "gpg"
+      ],
+      "script": "export LC_ALL=C TZ=UTC GNUPGHOME=./keys\numask 077\nmkdir keys\nset +e\ngpg --dearmor >pub.gpg <<'PUB'\n-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nmDMEZVPxABYJKwYBBAHaRw8BAQdAQNoakQ39merOrv92rWeLxyAK3peQdpjFo/wn\nWd6ztIS0B0ZpeHR1cmWIkAQTFgoAOBYhBOT+r4he3zbO2KvTTqyOjCSOcVXnBQJl\nU/EAAhsDBQsJCAcCBhUKCQgLAgQWAgMBAh4BAheAAAoJEKyOjCSOcVXnKnUA/RMe\nDaiDqz6bwv/bdhu4+Y9hwB4Ak3c9DCZ47ANmXtSAAP0TaWt6i5AbCJd1/0FjJsr2\nee4TOCH29+BpXt+L1UTiDA==\n=Qv8h\n-----END PGP PUBLIC KEY BLOCK-----\nPUB\nprintf 'OpenPGP\\n' >data\ncat >sig <<'SIG'\n-----BEGIN PGP SIGNATURE-----\n\niHUEABYKAB0WIQTk/q+IXt82ztir006sjowkjnFV5wUCZVPxAQAKCRCsjowkjnFV\n55HIAQCKcjRylXX8wC87ICSz64ztSfJZ9Wjq72OX2BRXw7/gCAD/aLmwDHUgl7oy\nWIFI79RuL5rU2Su9vNGOlPW/JwHo0w0=\n=DIOv\n-----END PGP SIGNATURE-----\nSIG\ngpgv --keyring ./pub.gpg sig data </dev/null 2>&1\necho $?\n",
+      "expected_status": 0,
+      "stdout": "gpgv: Signature made Tue Nov 14 22:13:21 2023 UTC\ngpgv:                using EDDSA key E4FEAF885EDF36CED8ABD34EAC8E8C248E7155E7\ngpgv: Good signature from \"Fixture\"\n0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "bad",
+      "kind": "contract",
+      "purpose": "Modified signed data.",
+      "requires": [
+        "gpgv",
+        "mkdir",
+        "cat",
+        "gpg"
+      ],
+      "script": "export LC_ALL=C TZ=UTC GNUPGHOME=./keys\numask 077\nmkdir keys\nset +e\ngpg --dearmor >pub.gpg <<'PUB'\n-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nmDMEZVPxABYJKwYBBAHaRw8BAQdAQNoakQ39merOrv92rWeLxyAK3peQdpjFo/wn\nWd6ztIS0B0ZpeHR1cmWIkAQTFgoAOBYhBOT+r4he3zbO2KvTTqyOjCSOcVXnBQJl\nU/EAAhsDBQsJCAcCBhUKCQgLAgQWAgMBAh4BAheAAAoJEKyOjCSOcVXnKnUA/RMe\nDaiDqz6bwv/bdhu4+Y9hwB4Ak3c9DCZ47ANmXtSAAP0TaWt6i5AbCJd1/0FjJsr2\nee4TOCH29+BpXt+L1UTiDA==\n=Qv8h\n-----END PGP PUBLIC KEY BLOCK-----\nPUB\nprintf 'OpenPGP\\n' >data\ncat >sig <<'SIG'\n-----BEGIN PGP SIGNATURE-----\n\niHUEABYKAB0WIQTk/q+IXt82ztir006sjowkjnFV5wUCZVPxAQAKCRCsjowkjnFV\n55HIAQCKcjRylXX8wC87ICSz64ztSfJZ9Wjq72OX2BRXw7/gCAD/aLmwDHUgl7oy\nWIFI79RuL5rU2Su9vNGOlPW/JwHo0w0=\n=DIOv\n-----END PGP SIGNATURE-----\nSIG\ngpgv --keyring ./pub.gpg sig /dev/null </dev/null 2>&1\necho $?\n",
+      "expected_status": 0,
+      "stdout": "gpgv: Signature made Tue Nov 14 22:13:21 2023 UTC\ngpgv:                using EDDSA key E4FEAF885EDF36CED8ABD34EAC8E8C248E7155E7\ngpgv: BAD signature from \"Fixture\"\n1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "missing",
+      "kind": "contract",
+      "purpose": "Missing signature file.",
+      "requires": [
+        "gpgv",
+        "mkdir",
+        "cat",
+        "gpg"
+      ],
+      "script": "export LC_ALL=C TZ=UTC GNUPGHOME=./keys\numask 077\nmkdir keys\nset +e\ngpgv --keyring /dev/null missing </dev/null 2>&1\necho $?\n",
+      "expected_status": 0,
+      "stdout": "gpgv: can't open 'missing': No such file or directory\ngpgv: verify signatures failed: No such file or directory\n2\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "unknown",
+      "kind": "contract",
+      "purpose": "Unknown signing key.",
+      "requires": [
+        "gpgv",
+        "mkdir",
+        "cat",
+        "gpg"
+      ],
+      "script": "export LC_ALL=C TZ=UTC GNUPGHOME=./keys\numask 077\nmkdir keys\nset +e\ngpg --dearmor >pub.gpg <<'PUB'\n-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nmDMEZVPxABYJKwYBBAHaRw8BAQdAQNoakQ39merOrv92rWeLxyAK3peQdpjFo/wn\nWd6ztIS0B0ZpeHR1cmWIkAQTFgoAOBYhBOT+r4he3zbO2KvTTqyOjCSOcVXnBQJl\nU/EAAhsDBQsJCAcCBhUKCQgLAgQWAgMBAh4BAheAAAoJEKyOjCSOcVXnKnUA/RMe\nDaiDqz6bwv/bdhu4+Y9hwB4Ak3c9DCZ47ANmXtSAAP0TaWt6i5AbCJd1/0FjJsr2\nee4TOCH29+BpXt+L1UTiDA==\n=Qv8h\n-----END PGP PUBLIC KEY BLOCK-----\nPUB\nprintf 'OpenPGP\\n' >data\ncat >sig <<'SIG'\n-----BEGIN PGP SIGNATURE-----\n\niHUEABYKAB0WIQTk/q+IXt82ztir006sjowkjnFV5wUCZVPxAQAKCRCsjowkjnFV\n55HIAQCKcjRylXX8wC87ICSz64ztSfJZ9Wjq72OX2BRXw7/gCAD/aLmwDHUgl7oy\nWIFI79RuL5rU2Su9vNGOlPW/JwHo0w0=\n=DIOv\n-----END PGP SIGNATURE-----\nSIG\ngpgv --keyring /dev/null sig data </dev/null 2>&1\necho $?\n",
+      "expected_status": 0,
+      "stdout": "gpgv: Signature made Tue Nov 14 22:13:21 2023 UTC\ngpgv:                using EDDSA key E4FEAF885EDF36CED8ABD34EAC8E8C248E7155E7\ngpgv: Can't check signature: No public key\n2\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "invalid",
+      "kind": "contract",
+      "purpose": "Invalid command option.",
+      "requires": [
+        "gpgv",
+        "mkdir",
+        "cat",
+        "gpg"
+      ],
+      "script": "export LC_ALL=C TZ=UTC GNUPGHOME=./keys\numask 077\nmkdir keys\nset +e\ngpgv --bogus </dev/null 2>&1\necho $?\n",
+      "expected_status": 0,
+      "stdout": "gpgv: invalid option \"--bogus\"\n2\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "empty",
+      "kind": "contract",
+      "purpose": "Empty packet stream.",
+      "requires": [
+        "gpgv",
+        "mkdir",
+        "cat",
+        "gpg"
+      ],
+      "script": "export LC_ALL=C TZ=UTC GNUPGHOME=./keys\numask 077\nmkdir keys\nset +e\ngpgv --keyring /dev/null </dev/null 2>&1\necho $?\n",
+      "expected_status": 0,
+      "stdout": "gpgv: verify signatures failed: Unknown system error\n2\n",
+      "stderr": "empty"
+    }
+  ]
+}

@@ -84,6 +84,8 @@ pidstat
 sar
 make
 gmake
+gpg
+gpgv
 openssl
 logger
 resize2fs

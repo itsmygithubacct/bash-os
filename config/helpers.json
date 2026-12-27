@@ -411,6 +411,8 @@
         "_monocypher"
       ]
     },
+    "gpg": { "helpers": ["_mbedtls", "_monocypher"], "libs": ["-lz"] },
+    "gpgv": { "requires": ["gpg"] },
     "openssl": {
       "helpers": [
         "_mbedtls",

@@ -321,6 +321,8 @@
       "pidstat",
       "sar",
       "gmake",
+      "gpg",
+      "gpgv",
       "openssl",
       "logger",
       "resize2fs",

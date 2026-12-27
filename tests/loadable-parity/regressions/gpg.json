@@ -1,0 +1,124 @@
+{
+  "version": 1,
+  "loadable": "gpg",
+  "reference": "Recorded with Debian 13 gpg 2.4.7.",
+  "coverage": [
+    "File and filter operations, diagnostics and exit status."
+  ],
+  "exclusions": [
+    "Interactive prompts and network operations."
+  ],
+  "cases": [
+    {
+      "id": "armor",
+      "kind": "contract",
+      "purpose": "Armor, CRC and binary recovery on standard input.",
+      "requires": [
+        "gpg",
+        "mkdir",
+        "cat"
+      ],
+      "script": "export LC_ALL=C TZ=UTC GNUPGHOME=./keys\numask 077\nmkdir keys\nset +e\nprintf 'abc\\n' | gpg --enarmor >a\ncat a\ngpg --dearmor <a\ngpg --enarmor </dev/null\n",
+      "expected_status": 0,
+      "stdout": "-----BEGIN PGP ARMORED FILE-----\nComment: Use \"gpg --dearmor\" for unpacking\n\nYWJjCg==\n=5qPE\n-----END PGP ARMORED FILE-----\nabc\n-----BEGIN PGP ARMORED FILE-----\nComment: Use \"gpg --dearmor\" for unpacking\n\n=twTO\n-----END PGP ARMORED FILE-----\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "digests",
+      "kind": "contract",
+      "purpose": "Digest labels, grouping, line wrapping and field output.",
+      "requires": [
+        "gpg",
+        "mkdir",
+        "cat"
+      ],
+      "script": "export LC_ALL=C TZ=UTC GNUPGHOME=./keys\numask 077\nmkdir keys\nset +e\nfor a in '--print-mds' '--with-colons --print-md SHA256' '--print-md SHA1' '--print-md SHA512'; do\n  printf abc | gpg --no-default-keyring --keyring /dev/null $a 2>&1\n  echo $?\ndone\n",
+      "expected_status": 0,
+      "stdout": "   MD5 = 90 01 50 98 3C D2 4F B0  D6 96 3F 7D 28 E1 7F 72\n  SHA1 = A999 3E36 4706 816A BA3E  2571 7850 C26C 9CD0 D89D\nRMD160 = 8EB2 08F7 E05D 987A 9B04  4A8E 98C6 B087 F15A 0BFC\nSHA224 = 23097D22 3405D822 8642A477 BDA255B3 2AADBCE4 BDA0B3F7 E36C9DA7\nSHA256 = BA7816BF 8F01CFEA 414140DE 5DAE2223 B00361A3 96177A9C B410FF61\n         F20015AD\nSHA384 = CB00753F 45A35E8B B5A03D69 9AC65007 272C32AB 0EDED163 1A8B605A\n         43FF5BED 8086072B A1E7CC23 58BAECA1 34C825A7\nSHA512 = DDAF35A1 93617ABA CC417349 AE204131 12E6FA4E 89A97EA2 0A9EEEE6\n         4B55D39A 2192992A 274FC1A8 36BA3C23 A3FEEBBD 454D4423 643CE80E\n         2A9AC94F A54CA49F\n0\n:8:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD:\n0\nA999 3E36 4706 816A BA3E  2571 7850 C26C 9CD0 D89D\n0\nDDAF35A1 93617ABA CC417349 AE204131 12E6FA4E 89A97EA2 0A9EEEE6 4B55D39A\n2192992A 274FC1A8 36BA3C23 A3FEEBBD 454D4423 643CE80E 2A9AC94F A54CA49F\n0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Option errors and conflicting operations.",
+      "requires": [
+        "gpg",
+        "mkdir",
+        "cat"
+      ],
+      "script": "export LC_ALL=C TZ=UTC GNUPGHOME=./keys\numask 077\nmkdir keys\nset +e\nfor a in '--no-such' '-Z' '-o' '--output' '--encrypt --decrypt' '--dearmor a b' '--print-md'; do\n  gpg --no-default-keyring --keyring /dev/null $a </dev/null 2>&1\n  echo $?\ndone\n",
+      "expected_status": 0,
+      "stdout": "gpg: invalid option \"--no-such\"\n2\ngpg: invalid option \"-Z\"\n2\ngpg: missing argument for option \"-o\"\n2\ngpg: missing argument for option \"--output\"\n2\ngpg: conflicting commands\n2\nusage: gpg [options] --dearmor [file]\n2\nusage: gpg [options] --print-md algo [files]\n2\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "invalid-data",
+      "kind": "contract",
+      "purpose": "Missing input, malformed messages and empty keyring.",
+      "requires": [
+        "gpg",
+        "mkdir",
+        "cat"
+      ],
+      "script": "export LC_ALL=C TZ=UTC GNUPGHOME=./keys\numask 077\nmkdir keys\nset +e\nfor a in '--verify missing' '--verify' '--dearmor' '--import' '-d' '--export' '--list-packets'; do\n  printf abc | gpg --batch --no-default-keyring --keyring /dev/null $a 2>&1\n  echo $?\ndone\n",
+      "expected_status": 0,
+      "stdout": "gpg: can't open 'missing': No such file or directory\ngpg: verify signatures failed: No such file or directory\n2\ngpg: no valid OpenPGP data found.\ngpg: the signature could not be verified.\nPlease remember that the signature file (.sig or .asc)\nshould be the first file given on the command line.\n2\ngpg: no valid OpenPGP data found.\n2\ngpg: no valid OpenPGP data found.\ngpg: Total number processed: 0\n2\ngpg: no valid OpenPGP data found.\ngpg: decrypt_message failed: Unknown system error\n2\ngpg: WARNING: nothing exported\n0\ngpg: no valid OpenPGP data found.\ngpg: processing message failed: Unknown system error\n2\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "signature",
+      "kind": "contract",
+      "purpose": "Detached Ed25519 signature status for original and modified data.",
+      "requires": [
+        "gpg",
+        "mkdir",
+        "cat"
+      ],
+      "script": "export LC_ALL=C TZ=UTC GNUPGHOME=./keys\numask 077\nmkdir keys\nset +e\ngpg --dearmor >pub.gpg <<'PUB'\n-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nmDMEZVPxABYJKwYBBAHaRw8BAQdAQNoakQ39merOrv92rWeLxyAK3peQdpjFo/wn\nWd6ztIS0B0ZpeHR1cmWIkAQTFgoAOBYhBOT+r4he3zbO2KvTTqyOjCSOcVXnBQJl\nU/EAAhsDBQsJCAcCBhUKCQgLAgQWAgMBAh4BAheAAAoJEKyOjCSOcVXnKnUA/RMe\nDaiDqz6bwv/bdhu4+Y9hwB4Ak3c9DCZ47ANmXtSAAP0TaWt6i5AbCJd1/0FjJsr2\nee4TOCH29+BpXt+L1UTiDA==\n=Qv8h\n-----END PGP PUBLIC KEY BLOCK-----\nPUB\nprintf 'OpenPGP\\n' >data\ncat >sig <<'SIG'\n-----BEGIN PGP SIGNATURE-----\n\niHUEABYKAB0WIQTk/q+IXt82ztir006sjowkjnFV5wUCZVPxAQAKCRCsjowkjnFV\n55HIAQCKcjRylXX8wC87ICSz64ztSfJZ9Wjq72OX2BRXw7/gCAD/aLmwDHUgl7oy\nWIFI79RuL5rU2Su9vNGOlPW/JwHo0w0=\n=DIOv\n-----END PGP SIGNATURE-----\nSIG\nfor f in data /dev/null; do\n  gpg --batch --no-default-keyring --keyring ./pub.gpg --verify sig \"$f\" 2>/dev/null\n  echo $?\ndone\n",
+      "expected_status": 0,
+      "stdout": "0\n1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "symmetric",
+      "kind": "contract",
+      "purpose": "Encrypt and decrypt binary and armored messages with several AES and compression options.",
+      "requires": [
+        "gpg",
+        "mkdir",
+        "cat"
+      ],
+      "script": "export LC_ALL=C TZ=UTC GNUPGHOME=./keys\numask 077\nmkdir keys\nset +e\nsymmetric() { gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 --s2k-count 65536 \"$@\" 3<<<\"$pw\" 2>/dev/null; }\npw=$RANDOM$RANDOM\nfor a in '-ac' '--cipher-algo AES192 --compress-algo zlib -c' '--cipher-algo AES -z0 -c'; do\n  printf 'hello\\n' | symmetric $a >cipher\n  echo $?\n  symmetric -d <cipher\n  echo $?\ndone\n",
+      "expected_status": 0,
+      "stdout": "0\nhello\n0\n0\nhello\n0\n0\nhello\n0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "import-export",
+      "kind": "contract",
+      "purpose": "Import a public key, list its fingerprint and verify with the exported ring.",
+      "requires": [
+        "gpg",
+        "mkdir",
+        "cat"
+      ],
+      "script": "export LC_ALL=C TZ=UTC GNUPGHOME=./keys\numask 077\nmkdir keys\nset +e\ngpg --dearmor >pub.gpg <<'PUB'\n-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nmDMEZVPxABYJKwYBBAHaRw8BAQdAQNoakQ39merOrv92rWeLxyAK3peQdpjFo/wn\nWd6ztIS0B0ZpeHR1cmWIkAQTFgoAOBYhBOT+r4he3zbO2KvTTqyOjCSOcVXnBQJl\nU/EAAhsDBQsJCAcCBhUKCQgLAgQWAgMBAh4BAheAAAoJEKyOjCSOcVXnKnUA/RMe\nDaiDqz6bwv/bdhu4+Y9hwB4Ak3c9DCZ47ANmXtSAAP0TaWt6i5AbCJd1/0FjJsr2\nee4TOCH29+BpXt+L1UTiDA==\n=Qv8h\n-----END PGP PUBLIC KEY BLOCK-----\nPUB\nprintf 'OpenPGP\\n' >data\ncat >sig <<'SIG'\n-----BEGIN PGP SIGNATURE-----\n\niHUEABYKAB0WIQTk/q+IXt82ztir006sjowkjnFV5wUCZVPxAQAKCRCsjowkjnFV\n55HIAQCKcjRylXX8wC87ICSz64ztSfJZ9Wjq72OX2BRXw7/gCAD/aLmwDHUgl7oy\nWIFI79RuL5rU2Su9vNGOlPW/JwHo0w0=\n=DIOv\n-----END PGP SIGNATURE-----\nSIG\ngpg --batch --import pub.gpg 2>/dev/null\necho $?\ngpg --batch --with-colons -k 2>/dev/null | while IFS=: read -r t a b c d e f g h id other; do\n  if [[ $t == fpr ]]; then echo \"$id\"; fi\ndone\ngpg --export Fixture >export.gpg 2>/dev/null\ngpg --batch --no-default-keyring --keyring ./export.gpg --verify sig data 2>/dev/null\necho $?\n",
+      "expected_status": 0,
+      "stdout": "0\nE4FEAF885EDF36CED8ABD34EAC8E8C248E7155E7\n0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "default-key",
+      "kind": "contract",
+      "purpose": "Generate a protected default key, sign in three formats and encrypt to its subkey.",
+      "requires": [
+        "gpg",
+        "mkdir"
+      ],
+      "script": "export LC_ALL=C TZ=UTC GNUPGHOME=\"$PWD/keys\"\numask 077\nmkdir keys\nset +e\nkeyop() { gpg --batch --yes --no-tty --pinentry-mode loopback --passphrase-fd 3 \"$@\" 3<<<\"$pw\" 2>/dev/null; }\npw=$RANDOM$RANDOM\nkeyop --quick-generate-key Fixture default default 0\necho \"generate $?\"\nprintf 'sample\\n- signed line\\n' >data\nfor mode in -ab --clearsign -s; do\n  keyop \"$mode\" -o sig data\n  echo \"sign $?\"\n  if [[ $mode == -ab ]]; then keyop --verify sig data; else keyop --verify sig; fi\n  echo \"verify $?\"\ndone\nkeyop --trust-model always -r Fixture -e -o encrypted data\necho \"encrypt $?\"\nkeyop -d encrypted\necho \"decrypt $?\"\n",
+      "expected_status": 0,
+      "stdout": "generate 0\nsign 0\nverify 0\nsign 0\nverify 0\nsign 0\nverify 0\nencrypt 0\nsample\n- signed line\ndecrypt 0\n",
+      "stderr": "empty"
+    }
+  ]
+}

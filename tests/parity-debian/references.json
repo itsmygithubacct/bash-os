@@ -597,6 +597,12 @@
       "notes": "Compare only the common operations and options selected by each fixture."
     },
     {
+      "loadables": ["gpg", "gpgv"],
+      "kind": "cli",
+      "packages": ["gpg", "gpgv"],
+      "notes": "OpenPGP file and signature operations."
+    },
+    {
       "loadables": [
         "openssl"
       ],
