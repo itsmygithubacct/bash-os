@@ -533,7 +533,7 @@ def consumer_controls(runtime):
         runtime.note('actual-' + verb + '-independent-phc', producer)
     for user, uid, gid, legacy in [('av2standard', 42101, 42102, False), ('av2legacy', 42103, 42104, True)]:
         def successful(user=user, uid=uid, gid=gid, legacy=legacy):
-            command = ('login become %s --auth-v2-fd "$FD" %s --no-login -c consumer-fixture -- '
+            command = ('login --bash-os become %s --auth-v2-fd "$FD" %s --no-login -c consumer-fixture -- '
                        "'arg with space' 'quote\"arg'\nprintf 'UNSAFE_RETURN\\n'\n" %
                        (user, '--auth-v2-legacy-hex' if legacy else ''))
             result = runtime.bash_case('auth-login-' + user, auth_prefix(user, legacy) + command,
@@ -548,31 +548,31 @@ def consumer_controls(runtime):
         script = ('export BASHLOGIN_REQUIRE_KERNEL_TOKEN=0\n' +
                   OPEN + ' FD || exit 91\nauth read-secret "$FD" -p "V2 password: " H || exit 92\n'
                   'auth verify-login-v2 "$FD" "$H" av2standard; vr=$?\n'
-                  'login become av2standard --auth-v2-fd "$FD" -c forbidden; cr=$?\n'
+                  'login --bash-os become av2standard --auth-v2-fd "$FD" -c forbidden; cr=$?\n'
                   '[[ $vr != 0 && $cr != 0 ]] || exit 97\n')
         runtime.bash_case('auth-wrong-password', script, expected(), [(b'V2 password: ', b'wrong-password', True)])
     runtime.note('wrong-password-cannot-enter-login', wrong_password)
     def wrong_target():
-        script = auth_prefix() + 'login become av2other --auth-v2-fd "$FD" -c forbidden; [[ $? != 0 ]] || exit 97\n'
+        script = auth_prefix() + 'login --bash-os become av2other --auth-v2-fd "$FD" -c forbidden; [[ $? != 0 ]] || exit 97\n'
         runtime.bash_case('auth-wrong-login-target', script, expected(), prompt)
     runtime.note('verified-proof-rejects-different-login-target', wrong_target)
     def fork_transfer():
-        script = auth_prefix() + ('( login become av2standard --auth-v2-fd "$FD" -c forbidden ); [[ $? != 0 ]] || exit 97\n'
-                  'login become av2standard --auth-v2-fd "$FD" --no-login -c consumer-fixture -- '
+        script = auth_prefix() + ('( login --bash-os become av2standard --auth-v2-fd "$FD" -c forbidden ); [[ $? != 0 ]] || exit 97\n'
+                  'login --bash-os become av2standard --auth-v2-fd "$FD" --no-login -c consumer-fixture -- '
                   "'arg with space' 'quote\"arg'\nprintf 'UNSAFE_RETURN\\n'\n")
         result = runtime.bash_case('auth-no-implicit-fork', script, expected(1, 42101, 42102, True), prompt, wanted_status=37)
         runtime.target_result(result, 'av2standard', 42101, 42102, True)
     runtime.note('fork-cannot-consume-parent-login-proof', fork_transfer)
     for fault in ('setgroups', 'setresgid', 'setresuid'):
         def credential_fault(fault=fault):
-            script = auth_prefix() + 'login become av2standard --auth-v2-fd "$FD" -c forbidden\nprintf "UNSAFE_RETURN\\n"\n'
+            script = auth_prefix() + 'login --bash-os become av2standard --auth-v2-fd "$FD" -c forbidden\nprintf "UNSAFE_RETURN\\n"\n'
             runtime.bash_case('login-fault-' + fault, script, expected(0, 42101, 42102, True, fault), prompt,
                               fault=fault, wanted_status=126)
         runtime.note('real-proof-login-fails-closed-' + fault, credential_fault)
     def interactive():
         for name in ('utmp', 'wtmp', 'lastlog'): (runtime.trusted / name).write_bytes(b'')
         result = runtime.bash_case('login-interactive',
-            'login login-v2' + LOGIN_FLAG + ' --max-tries 1 --policy-chain --no-motd -t "$V2_TTY"',
+            'login --bash-os login-v2' + LOGIN_FLAG + ' --max-tries 1 --policy-chain --no-motd -t "$V2_TTY"',
             expected(1, 42101, 42102, True), [(b' login: ', b'av2standard', False), (b'Password: ', PASSWORD, True)],
             wanted_status=37)
         target = runtime.target_result(result, 'av2standard', 42101, 42102)
@@ -589,7 +589,7 @@ def consumer_controls(runtime):
     for name in ('av2standard', 'no-such-v2-user', '../invalid'):
         def interactive_denied(name=name):
             result = runtime.bash_case('interactive-denied-' + re.sub('[^a-zA-Z0-9]', '_', name),
-                'login login-v2' + LOGIN_FLAG + ' --max-tries 1 --no-motd', expected(),
+                'login --bash-os login-v2' + LOGIN_FLAG + ' --max-tries 1 --no-motd', expected(),
                 [(b' login: ', name.encode(), False), (b'Password: ', b'wrong-password', True)], wanted_status=1)
             check(b'Login incorrect' in result['transcript'], 'login failure transcript differs')
         runtime.note('interactive-denied-' + re.sub('[^a-zA-Z0-9]', '_', name), interactive_denied)
@@ -598,7 +598,7 @@ def consumer_controls(runtime):
 def login_session_controls(runtime):
     policy = runtime.root / 'login.policy'
     saved_policy = policy.read_bytes()
-    login = 'login login-v2' + LOGIN_FLAG + ' --max-tries 1 --no-motd'
+    login = 'login --bash-os login-v2' + LOGIN_FLAG + ' --max-tries 1 --no-motd'
     prompts = [(b' login: ', b'av2standard', False), (b'Password: ', PASSWORD, True)]
 
     def clear_accounting():
@@ -692,7 +692,7 @@ def login_session_controls(runtime):
             def policy_bound(name=name, data=data, phase=phase):
                 policy.write_bytes(data)
                 runtime.bash_case('login-policy-' + name,
-                    'login policy-eval ' + phase + '; [[ $? != 0 ]] || exit 98', expected())
+                    'login --bash-os policy-eval ' + phase + '; [[ $? != 0 ]] || exit 98', expected())
             runtime.note('login-policy-rejects-' + name, policy_bound)
         runtime.note('login-default-real-terminal-and-all-accounting', default_session)
         runtime.note('login-explicit-terminal-mismatch-denied', terminal_mismatch)
@@ -747,7 +747,7 @@ def login_session_controls(runtime):
             def securetty_parser(label=label, directive=directive, valid=valid):
                 policy.write_text('version 2\naccount required securetty ' + directive + '\n')
                 runtime.bash_case('login-securetty-parser-' + label,
-                    'login policy-eval auth; rc=$?; [[ $rc == %d ]]' % (0 if valid else 1), expected())
+                    'login --bash-os policy-eval auth; rc=$?; [[ $rc == %d ]]' % (0 if valid else 1), expected())
             runtime.note('login-securetty-parser-' + label, securetty_parser)
         empty = runtime.root / 'empty-securetty'; runtime.install(empty, b'')
         for allow in (False, True):

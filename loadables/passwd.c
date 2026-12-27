@@ -592,7 +592,7 @@ bpw_shadow_phc (const char *user, char *out, size_t outsz)
   return bpw_shadow_phc_capture (user, out, outsz, NULL);
 }
 
-/* Decimal id, same acceptance as login lookup: empty and non-numeric
+/* Decimal id, same acceptance as login --bash-os lookup: empty and non-numeric
    fields are rejected rather than becoming uid 0 or gid 0. */
 static int
 bpw_parse_id (const char *s, unsigned int *out)

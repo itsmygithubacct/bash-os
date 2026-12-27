@@ -4,7 +4,7 @@
  * Bash can drive a terminal via /dev/ttyXXX redirection but can't
  * issue setsid / TIOCSCTTY / tcsetpgrp — those are syscalls that
  * make a TTY into a controlling terminal for a session. pty
- * exposes the minimum surface needed for getty.sh / login login
+ * exposes the minimum surface needed for getty.sh / login --bash-os login
  * to run real login sessions on a console without forking to /sbin/
  * agetty or /bin/login.
  *

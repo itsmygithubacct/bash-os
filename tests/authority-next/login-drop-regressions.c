@@ -82,6 +82,14 @@ typedef struct {
 static void builtin_error(const char *fmt, ...) { (void)fmt; }
 static int bl_rebind_tty_stdio(const char *tty) { CHECK(!tty); return 0; }
 #include "bl_exec_user-abi.h"
+#if BL_EXEC_USER_OPTIONS
+typedef struct bl_options bl_options;
+static void bl_session(const bl_user *u, const bl_options *opt, const bl_login_policy *policy)
+{
+  (void)u; (void)opt; (void)policy;
+  CHECK(0); /* This exercise uses the private entry point. */
+}
+#endif
 #if BL_EXEC_USER_PINNED_TTY
 static int bl_rebind_pinned_tty(int fd) { (void)fd; CHECK(0); return -1; }
 #endif
@@ -129,6 +137,9 @@ int main(int argc, char **argv)
                          fault == 8 ? "" : NULL, NULL
 #if BL_EXEC_USER_PINNED_TTY
                          , -1
+#endif
+#if BL_EXEC_USER_OPTIONS
+                         , NULL
 #endif
                          );
       returned = 1;

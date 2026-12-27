@@ -3050,7 +3050,7 @@ char *auth_doc[] = {
 	"",
 	"When /dev/bashos-auth-v2 exists, verify-login is the versioned verification:",
 	"FD must come from open-v2, PHC is not consulted, and TOKENVAR receives the",
-	"descriptor number while the proof stays on FD (login become --auth-fd N).",
+	"descriptor number while the proof stays on FD (login --bash-os become --auth-fd N).",
 	"When /dev/bashos-privcmd-v2 exists, privcmd-probe checks that node, and",
 	"privcmd-authz, privcmd-exec, privcmd-exec-interactive, privcmd-token,",
 	"policy-info, audit-read and audit-read-text refuse in favour of the -v2 verbs.",

@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory(prefix='bash-os-passwd-') as directory:
     assert b'home=/srv/test-users/alice shell=/bin/bash' in info, info
     info = run('passwd', 'info', 'bob')
     assert b'home=/srv/test-users/bob shell=/bin/sh' in info, info
-    assert run('login', 'lookup', 'alice') == (
+    assert run('login', '--bash-os', 'lookup', 'alice') == (
         b'1000:1000:/srv/test-users/alice:/bin/bash:\n')
     # An empty or non-numeric id is not uid 0 or gid 0.
     assert b'uid=0' not in run('passwd', 'info', 'emptyuid', rc=1)

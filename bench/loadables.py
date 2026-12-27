@@ -483,11 +483,11 @@ def cases():
     # Credential and policy loadables. The account database, shadow PHC, group
     # file and sudoers-shaped policy are fixture files in the bench root, so
     # nothing reads or writes a real /etc account file, and the credential
-    # transition verbs (login become, su, sudo, doas) are never invoked.
+    # transition verbs (login --bash-os become, su, sudo, doas) are never invoked.
     # awk over the same fixture bytes is an adapter reference, the way
     # fltexpr->awk and strftime->date already are: GNU login(1) and passwd(1)
     # cannot be pointed at a fixture account database.
-    add('login', ['lookup', 'benchuser'], fixture='empty', label='login-lookup',
+    add('login', ['--bash-os', 'lookup', 'benchuser'], fixture='empty', label='login-lookup',
         host='awk', host_args=['-F:', '$1=="benchuser"{print $3":"$4":"$6":"$7":"$5}',
                                'account.passwd'],
         env={'PHCLIB_PASSWD': 'account.passwd'}, maximum=200,

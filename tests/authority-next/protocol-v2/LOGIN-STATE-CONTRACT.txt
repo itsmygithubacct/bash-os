@@ -1,6 +1,6 @@
 Versioned interactive login: persistent failures and retry timing
 
-Scope: login login-v2 only, after CONSUMER-SESSION-V2-R1. The historical login
+Scope: login --bash-os login-v2 only, after CONSUMER-SESSION-V2-R1. The historical login
 entry point and its record format remain available unchanged. The parser now
 rejects lockout maxima larger than INT_MAX instead of truncating them. This
 does not implement a new authority grant or enable a production endpoint.

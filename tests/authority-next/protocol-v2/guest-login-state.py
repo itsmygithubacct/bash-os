@@ -29,7 +29,7 @@ import uuid
 
 sys.dont_write_bytecode = True
 HOME = Path('/tmp/parity-home')
-LOGIN = 'login login-v2%s --no-motd --max-tries '  # %s: the endpoint flag, filled in main()
+LOGIN = 'login --bash-os login-v2%s --no-motd --max-tries '  # %s: the endpoint flag, filled in main()
 STATE_FAULTS = ('login-state-file-sync', 'login-state-rename',
                 'login-state-directory-sync', 'login-state-clear')
 

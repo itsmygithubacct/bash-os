@@ -180,6 +180,13 @@ def load(directory):
         check(bool(suite["cases"]), "empty suite: " + path.name)
         hashes[path.name] = hashlib.sha256(data).hexdigest()
         for case in suite["cases"]:
+            # Only the legacy login suites opt in. Preserve the reference
+            # command and the existing script, including its exit checks.
+            if suite.get("private_login") and case.get("loadable") == "login":
+                check("candidate_script" not in case and isinstance(case.get("script"), str),
+                      "private_login requires a shared script")
+                case["candidate_script"] = ('login() { builtin login --bash-os "$@"; }\n'
+                                            + case["script"])
             validate(case)
             verify_helpers(case, Path(directory).parent)
             if case.get("optional"):

@@ -1,7 +1,8 @@
 {
   "version": 1,
   "loadable": "login",
-  "reference": "GNU parity uses GNU coreutils for relative fixture file operations and GNU awk as an independent encoder of one valid passwd(5) record into the documented lookup output fields. The login lookup, aging-check, and synthetic policy-eval interfaces have no matching GNU CLI, so those are honest contract cases based on the loadable documentation, passwd/shadow account-file conventions, and Linux-PAM control-flag semantics; their expected output is authored independently of the candidate. No authentication, identity transition, or session operation is invoked.",
+  "private_login": true,
+  "reference": "GNU parity uses GNU coreutils for relative fixture file operations and GNU awk as an independent encoder of one valid passwd(5) record into the documented lookup output fields. The login --bash-os lookup, aging-check, and synthetic policy-eval interfaces have no matching GNU CLI, so those are honest contract cases based on the loadable documentation, passwd/shadow account-file conventions, and Linux-PAM control-flag semantics; their expected output is authored independently of the candidate. No authentication, identity transition, or session operation is invoked.",
   "coverage": [
     "Bash type/help registration for the login builtin.",
     "Lookup of a controlled passwd-format entry, including comment and malformed-record handling and the documented missing-user status/output.",
@@ -12,12 +13,12 @@
   "exclusions": [
     "Interactive password authentication, retries, persistent lockout, and session accounting are deferred because they require a disposable VM or controlled auth-device mock, fixed account databases, and a bounded PTY.",
     "The become path is deferred because it performs real credential and capability transitions and execs a target shell; it needs a disposable privileged VM with controlled identities and an auth-token mock.",
-    "There is no GNU command matching login lookup, aging-check, or policy-eval, so these interfaces are tested as documented contracts rather than labeled GNU parity."
+    "There is no GNU command matching login --bash-os lookup, aging-check, or policy-eval, so these interfaces are tested as documented contracts rather than labeled GNU parity."
   ],
   "cases": [
     {
       "id": "lookup-fileops-parity",
-      "purpose": "Compare ordinary relative fixture file operations with GNU coreutils, then compare login lookup against a GNU awk encoder for a valid passwd(5) record. The reference branch never invokes an external login program.",
+      "purpose": "Compare ordinary relative fixture file operations with GNU coreutils, then compare login --bash-os lookup against a GNU awk encoder for a valid passwd(5) record. The reference branch never invokes an external login program.",
       "kind": "parity",
       "requires": [
         "awk",
@@ -37,9 +38,9 @@
       "id": "type-help-contract",
       "purpose": "Check the documented Bash loadable metadata contract: login is a builtin and help exposes its lookup synopsis, without invoking an operation.",
       "kind": "contract",
-      "script": "kind=$(type -t login)\ndoc=$(help login)\nif [[ $kind == builtin && $doc == *'login lookup USER'* ]]; then\n  printf 'builtin\\nhelp documents login lookup\\n'\nelse\n  exit 1\nfi",
+      "script": "kind=$(type -t login)\ndoc=$(help login)\nif [[ $kind == builtin && $doc == *'login --bash-os lookup USER'* ]]; then\n  printf 'builtin\\nhelp documents login --bash-os lookup\\n'\nelse\n  exit 1\nfi",
       "expected_status": 0,
-      "stdout": "builtin\nhelp documents login lookup\n",
+      "stdout": "builtin\nhelp documents login --bash-os lookup\n",
       "stderr": "empty"
     },
     {

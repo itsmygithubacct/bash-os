@@ -24962,7 +24962,7 @@
           "id": "r1"
         },
         {
-          "behavior": "Kernel proof handling: login become USER --auth-v2-fd N redeems the proof bound to descriptor N of /dev/bashos-auth-v2; with that device present a hexadecimal --auth-token is refused and no legacy token ioctl is issued.",
+          "behavior": "Kernel proof handling: login --bash-os become USER --auth-v2-fd N redeems the proof bound to descriptor N of /dev/bashos-auth-v2; with that device present a hexadecimal --auth-token is refused and no legacy token ioctl is issued.",
           "coverage": "covered",
           "evidence": [
             {
@@ -24978,7 +24978,7 @@
               "id": "qualification-014-authority-consumers-r1"
             },
             {
-              "assertion": "With the production identity node present login become refuses --auth-token and a missing proof, and does not fall back to another route.",
+              "assertion": "With the production identity node present login --bash-os become refuses --auth-token and a missing proof, and does not fall back to another route.",
               "definition_sha256": "1ea5217c0cffb9bac0be999019eecad57507e84dbf329da97af8ea3055b7ccd6",
               "group": "shell",
               "id": "authority-route-login-fail-closed"

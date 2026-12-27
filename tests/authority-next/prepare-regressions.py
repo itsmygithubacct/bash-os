@@ -69,8 +69,10 @@ def main():
             # Adapt only the internal signature; keep the exact extracted body
             # and the existing fault/verdict assertions for both revisions.
             pinned = b'pinned_tty_fd' in body.split(b'{', 1)[0]
+            options = b'bl_options' in body.split(b'{', 1)[0]
             (args.output_dir / 'bl_exec_user-abi.h').write_text(
-                '#define BL_EXEC_USER_PINNED_TTY %d\n' % pinned)
+                '#define BL_EXEC_USER_PINNED_TTY %d\n'
+                '#define BL_EXEC_USER_OPTIONS %d\n' % (pinned, options))
         records.append({'source': source.name, 'source_sha256': hashlib.sha256(raw).hexdigest(),
                         'function': name, 'output': output, 'function_sha256': hashlib.sha256(body).hexdigest()})
         if name == 'bl_exec_user':

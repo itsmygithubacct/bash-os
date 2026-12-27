@@ -259,7 +259,14 @@ def run_suite(suite, binary, output):
                         folder = output / case["id"]
                         folder.mkdir()
                         a = execute(folder / "reference", binary, metadata, "reference", case) if case["kind"] == "parity" else None
-                        b = execute(folder / "candidate", binary, metadata, "candidate", case)
+                        candidate = case
+                        if suite.get("private_login") and suite["loadable"] == "login":
+                            # A wrapper would hide the builtin from the fixture's
+                            # type probe and run the awk oracle on both sides.
+                            script = re.sub(r"(?m)(^|[;(])([ \t]*)login (?=lookup |aging-check |policy-eval )",
+                                            r"\1\2login --bash-os ", case["script"])
+                            candidate = dict(case, script=script)
+                        b = execute(folder / "candidate", binary, metadata, "candidate", candidate)
                         differences = []
                         valid_reference = True
                         for label, result in (("reference", a), ("candidate", b)):

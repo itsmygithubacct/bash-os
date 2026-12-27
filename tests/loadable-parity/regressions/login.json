@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "loadable": "login",
+  "reference": "Debian 13 login (util-linux), C locale.",
+  "coverage": [
+    "Command line parsing and diagnostics."
+  ],
+  "exclusions": [
+    "Terminal and account cases run only in tests/login-vm.sh."
+  ],
+  "cases": [
+    {
+      "id": "version",
+      "kind": "contract",
+      "purpose": "Version, abbreviations, clusters and permutation after the username lookup.",
+      "script": "export LC_ALL=C\nlogin -V && login --version && login --v && login -HpfV && login lookup -V",
+      "expected_status": 0,
+      "stdout": "login from util-linux 2.41.5\nlogin from util-linux 2.41.5\nlogin from util-linux 2.41.5\nlogin from util-linux 2.41.5\nlogin from util-linux 2.41.5\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "usage",
+      "kind": "contract",
+      "purpose": "Help and its unambiguous prefixes.",
+      "script": "export LC_ALL=C\nfor arg in --help --he --h; do\n  msg=$(login \"$arg\") || exit 1\n  [[ $msg == *' login [-p] [-h <host>] [-H] [[-f] <username>]'* ]] || exit 1\n  echo ok\ndone",
+      "expected_status": 0,
+      "stdout": "ok\nok\nok\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "errors",
+      "kind": "contract",
+      "purpose": "Missing host, short clusters, unknown and malformed long options.",
+      "script": "export LC_ALL=C\nfor arg in -h -pQ --version=1 --host -froot --help=x; do\n  rc=0\n  login \"$arg\" 2>&1 || rc=$?\n  echo \"$rc\"\ndone",
+      "expected_status": 0,
+      "stdout": "login: option requires an argument -- 'h'\nTry 'login --help' for more information.\n1\nlogin: invalid option -- 'Q'\nTry 'login --help' for more information.\n1\nlogin: option '--version' doesn't allow an argument\nTry 'login --help' for more information.\n1\nlogin: unrecognized option '--host'\nTry 'login --help' for more information.\n1\nlogin: invalid option -- 'r'\nTry 'login --help' for more information.\n1\nlogin: option '--help' doesn't allow an argument\nTry 'login --help' for more information.\n1\n",
+      "stderr": "empty"
+    }
+  ]
+}

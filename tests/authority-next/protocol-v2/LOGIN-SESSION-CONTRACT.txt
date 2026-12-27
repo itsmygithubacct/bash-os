@@ -1,6 +1,6 @@
 Versioned interactive login session followup
 
-login login-v2 is an explicit credential-drop session entry point. Its launcher
+login --bash-os login-v2 is an explicit credential-drop session entry point. Its launcher
 must already have real/effective uid 0; this is not authentication evidence.
 Every accepted login still uses the pinned native verifier, trusted identity
 snapshot and same-task, one-use authority reference on the actual device.
@@ -11,7 +11,7 @@ controlling terminal. An explicit -t must name that terminal (with optional
 /dev/ prefix). It pins a separate nonblocking CLOEXEC descriptor before authentication,
 uses it for name/password input and final blocking stdio binding, and derives securetty and
 accounting names from it. It never switches to a named terminal after proof.
-The legacy login/become command forms and on-disk record layouts are preserved.
+The private login and become verbs use the --bash-os prefix. On-disk record layouts are preserved.
 
 Password memory is locked and excluded from dumps. Terminal echo suppression
 must succeed and read back as disabled before the password prompt. HUP, TERM

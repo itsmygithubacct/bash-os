@@ -12,12 +12,12 @@
  *
  * Subcommands:
  *
- *   login lookup USER
+ *   login --bash-os lookup USER
  *       Look USER up in the passwd database. On success, print:
  *           uid:gid:home:shell:gecos
  *       Exit 1 if not found.
  *
- *   login become USER [--auth-fd N | --auth-token HEX]
+ *   login --bash-os become USER [--auth-fd N | --auth-token HEX]
  *                    [--unsafe-keep-env] [-c CMD] [-- ARGS...]
  *       Drop to USER's identity and exec their shell (or CMD with -c).
  *       Steps, in order (any failure is fatal — never partial drop):
@@ -101,6 +101,10 @@
 #include "loadables.h"
 #include "hex.h"
 #include "child-wait.h"
+#include "gnu-longopt.h"
+#include "run-apart.h"
+#include "account-service.h"
+#include <shadow.h>
 /* Stage 23 v1: shared priv-drop primitives. The setgroups/setresgid/
    setresuid sequence + getresuid verify lives in bc_privdrop_to_user
    so login and ns and cred all run the same body. */
@@ -200,8 +204,7 @@ static volatile sig_atomic_t bl_login_hup_seen = 0;
 static void
 bl_login_signal (int sig)
 {
-  (void) sig;
-  bl_login_hup_seen = 1;
+  bl_login_hup_seen = sig;
 }
 
 /* One interactive invocation owns these resources, including on denial or
@@ -404,7 +407,7 @@ done:
       int r;
       do r = tcsetattr (fd, TCSANOW, &saved); while (r < 0 && errno == EINTR);
       if (r < 0) error = errno;
-      (void) write (fd, "\n", 1);
+      if (write (fd, "\n", 1) < 0 && !error) error = errno;
     }
   if (error)
     {
@@ -1470,7 +1473,7 @@ bl_record_success (const char *user, const bl_user *u)
    held. No guard is held while waiting for terminal input. */
 static int
 bl_v2_lock_begin (const char *user, const bl_user *u,
-                  const bl_login_policy *policy, struct bls_state *state)
+                  const bl_login_policy *policy, struct bls_state *state, int quiet)
 {
   char key[64];
   long now;
@@ -1485,7 +1488,8 @@ bl_v2_lock_begin (const char *user, const bl_user *u,
     }
   if (state->until > now)
     {
-      fprintf (stderr, "Account locked. Try again in %ld seconds.\n", state->until - now);
+      if (!quiet)
+        fprintf (stderr, "Account locked. Try again in %ld seconds.\n", state->until - now);
       bls_close (state);
       return 1;
     }
@@ -1496,7 +1500,7 @@ static int
 bl_v2_lock_check (const char *user, const bl_user *u, const bl_login_policy *policy)
 {
   struct bls_state state;
-  int result = bl_v2_lock_begin (user, u, policy, &state);
+  int result = bl_v2_lock_begin (user, u, policy, &state, 0);
   bls_close (&state);
   return result;
 }
@@ -1505,7 +1509,7 @@ static int
 bl_v2_lock_success (const char *user, const bl_user *u, const bl_login_policy *policy)
 {
   struct bls_state state;
-  int result = bl_v2_lock_begin (user, u, policy, &state);
+  int result = bl_v2_lock_begin (user, u, policy, &state, 0);
   if (result == 0 && state.guard >= 0 && bls_success (&state) < 0)
     {
       builtin_error ("login-v2: cannot clear persistent failure state: %s", strerror (errno));
@@ -1827,6 +1831,187 @@ bl_rebind_pinned_tty (int fd)
   return 0;
 }
 
+static int bl_csv_name_matches (const char *, const char *, size_t);
+
+/* The public interface runs entirely in a command process. Keep its state
+   separate from the private getty and proof-redemption entry points. */
+typedef struct {
+  const char *name, *host;
+  int preserve, plain, preauth;
+} bl_options;
+
+static char *
+bl_setting (const char *key)
+{
+  return asv_setting ("/etc/login.defs", key);
+}
+
+static long
+bl_number (const char *key, long fallback, long limit)
+{
+  char *value = bl_setting (key);
+  long n;
+  if (!value || bls_number (value, limit, &n) < 0) n = fallback;
+  free (value);
+  return n;
+}
+
+static int
+bl_yes (const char *key, int fallback)
+{
+  char *s = bl_setting (key);
+  int yes = s ? !strcasecmp (s, "yes") : fallback;
+  free (s);
+  return yes;
+}
+
+/* Bash supplies its own getenv/setenv. Build a separate execve vector so
+   even an exported readonly shell variable cannot replace session values. */
+typedef struct {
+  char **entries;
+  size_t count, capacity;
+} bl_env;
+
+static size_t
+bl_index (const bl_env *env, const char *key)
+{
+  size_t len = strlen (key);
+  for (size_t i = 0; i < env->count; i++)
+    if (!strncmp (env->entries[i], key, len) && env->entries[i][len] == '=')
+      return i;
+  return env->count;
+}
+
+static const char *
+bl_get (const bl_env *env, const char *key)
+{
+  size_t i = bl_index (env, key);
+  return i == env->count ? NULL : env->entries[i] + strlen (key) + 1;
+}
+
+static void
+bl_set (bl_env *env, const char *key, const char *value)
+{
+  size_t i = bl_index (env, key);
+  if (i + 1 >= env->capacity)
+    {
+      env->capacity = env->capacity ? 2 * env->capacity : 32;
+      env->entries = realloc (env->entries, env->capacity * sizeof (char *));
+      if (!env->entries) _exit (1);
+    }
+  if (i < env->count) free (env->entries[i]);
+  else env->entries[++env->count] = NULL;
+  if (asprintf (&env->entries[i], "%s=%s", key, value) < 0) _exit (1);
+}
+
+static void
+bl_env_file (bl_env *env, const char *path)
+{
+  FILE *fp = fopen (path, "r");
+  char line[4096];
+  while (fp && fgets (line, sizeof line, fp))
+    {
+      if (!strchr (line, '\n') && !feof (fp))
+        {
+          int c;
+          do c = getc (fp); while (c != EOF && c != '\n');
+          continue;
+        }
+      char *p = line + strspn (line, " \t");
+      if (!strncmp (p, "export ", 7)) p += 7 + strspn (p + 7, " \t");
+      char *eq = strchr (p, '=');
+      if (!eq || eq == p || strcspn (p, " \t#") < (size_t) (eq - p)) continue;
+      *eq++ = 0;
+      eq[strcspn (eq, "\r\n")] = 0;
+      size_t n = strlen (eq);
+      if (n >= 2 && (*eq == '\'' || *eq == '"') && eq[n-1] == *eq)
+        { eq[n-1] = 0; eq++; }
+      if (!bashos_cred_exec_env_dangerous (p)) bl_set (env, p, eq);
+    }
+  if (fp) fclose (fp);
+}
+
+/* Called only after the irreversible credential change. Never let a
+   descriptor inherited from the privileged launcher reach the shell. */
+static void
+bl_session (const bl_user *u, const bl_options *opt, const bl_login_policy *policy)
+{
+#ifdef SYS_close_range
+  if (syscall (SYS_close_range, 3U, ~0U, 0U) < 0)
+#endif
+    {
+      DIR *dir = opendir ("/proc/self/fd");
+      if (!dir) _exit (1);
+      for (;;)
+        {
+          errno = 0;
+          struct dirent *entry = readdir (dir);
+          if (!entry) { if (errno) _exit (1); break; }
+          int fd = atoi (entry->d_name);
+          if (fd > 2 && fd != dirfd (dir)) close (fd);
+        }
+      closedir (dir);
+    }
+
+  extern char **environ;
+  char **from = environ;
+  char *safe = bl_setting ("LOGIN_ENV_SAFELIST");
+  bl_env env = {0};
+  for (; *from; from++)
+    {
+      char *eq = strchr (*from, '=');
+      if (!eq || eq == *from || bashos_cred_exec_env_dangerous (*from)) continue;
+      char *key = strndup (*from, eq - *from);
+      if (!key) _exit (1);
+      int keep = opt->preserve || !strcmp (key, "TERM") ||
+                 (safe && bl_csv_name_matches (safe, key, strlen (key)));
+      for (size_t i = 0; i < policy->n_env_keep; i++)
+        if (!strcmp (key, policy->env_keep[i])) keep = 1;
+      for (size_t i = 0; i < policy->n_env_delete; i++)
+        if (bl_policy_name_matches (policy->env_delete[i], key, strlen (key))) keep = 0;
+      if (keep) bl_set (&env, key, eq + 1);
+      free (key);
+    }
+  free (safe);
+  if (!bl_get (&env, "TERM")) bl_set (&env, "TERM", "dumb");
+  if (!opt->preserve || !bl_get (&env, "HOME")) bl_set (&env, "HOME", *u->home ? u->home : "/");
+  bl_set (&env, "USER", u->name);
+  bl_set (&env, "SHELL", u->shell);
+  char *path = bl_setting (u->uid ? "ENV_PATH" : "ENV_SUPATH");
+  if (!path && !u->uid) path = bl_setting ("ENV_ROOTPATH");
+  bl_set (&env, "PATH", path ? path + (!strncmp (path, "PATH=", 5) ? 5 : 0) :
+          u->uid ? "/usr/local/bin:/bin:/usr/bin" :
+          "/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin");
+  char *mail = bl_setting ("MAIL_DIR"), *box;
+  if (asprintf (&box, "%s/%s", mail ? mail : "/var/mail", u->name) < 0) _exit (1);
+  bl_set (&env, "MAIL", box);
+  bl_set (&env, "LOGNAME", u->name);
+  if (!opt->host)
+    {
+      bl_env_file (&env, "/etc/environment");
+      bl_env_file (&env, "/etc/default/locale");
+    }
+  const char *home = bl_get (&env, "HOME");
+  if (chdir (home) < 0)
+    {
+      fprintf (stderr, "login -- %s: %s: change directory failed: %s\n",
+               u->name, home, strerror (errno));
+      if (!bl_yes ("DEFAULT_HOME", 1) || chdir ("/") < 0) _exit (1);
+      puts ("Logging in with home = \"/\".");
+    }
+  fflush (stdout);
+  const char *base = strrchr (u->shell, '/');
+  char *arg;
+  if (asprintf (&arg, "-%s", base ? base + 1 : u->shell) < 0) _exit (1);
+  sigset_t empty;
+  sigemptyset (&empty);
+  for (int i = 1; i < NSIG; i++) signal (i, SIG_DFL);
+  sigprocmask (SIG_SETMASK, &empty, NULL);
+  execve (u->shell, (char *[]) { arg, NULL }, env.entries);
+  fprintf (stderr, "login: failed to execute %s: %s\n", u->shell, strerror (errno));
+  _exit (1);
+}
+
 static int
 bl_exec_user (const bl_user *u, int keep_env, int login_shell,
               int show_motd,
@@ -1834,7 +2019,8 @@ bl_exec_user (const bl_user *u, int keep_env, int login_shell,
               const char *tty_name,
               int with_supplementary, int no_new_privs,
               const char *caps_keep,
-              const bl_login_policy *policy, int pinned_tty_fd)
+              const bl_login_policy *policy, int pinned_tty_fd,
+              const bl_options *opt)
 {
   if (extra_argc < 0 || extra_argc > 64)
     {
@@ -1948,6 +2134,8 @@ bl_exec_user (const bl_user *u, int keep_env, int login_shell,
         }
       fflush (stdout);
     }
+
+  if (opt) bl_session (u, opt, policy);
 
   bashos_cred_exec_user ceu = {
     u->name, u->uid, u->gid, u->home, u->shell
@@ -2122,7 +2310,7 @@ bl_become_cmd (WORD_LIST *args)
   else if (auth_token && bl_consume_auth_token (&u, auth_token) < 0)
     return EXECUTION_FAILURE;
   return bl_exec_user (&u, keep_env, login_shell, 0, cmd, extra_argc, extra_argv, NULL,
-                       with_supplementary, no_new_privs, caps_keep, NULL, -1);
+                       with_supplementary, no_new_privs, caps_keep, NULL, -1, NULL);
 }
 
 static void
@@ -2359,7 +2547,7 @@ bl_wtmp_append (const struct utmp *rec)
 }
 
 static int
-bl_record_utmp_login (const bl_user *u, const char *tty_name)
+bl_record_utmp_login (const bl_user *u, const char *tty_name, const char *host)
 {
   char line[128];
   if (bl_tty_line (tty_name, line, sizeof line) < 0)
@@ -2367,6 +2555,7 @@ bl_record_utmp_login (const bl_user *u, const char *tty_name)
 
   struct utmp rec;
   bl_fill_utmp (&rec, u, line);
+  if (host) snprintf (rec.ut_host, sizeof rec.ut_host, "%s", host);
   if (bl_utmp_write (&rec) < 0 || bl_wtmp_append (&rec) < 0)
     { builtin_warning ("login: utmp/wtmp record failed for %s on %s", u->name, line); return -1; }
   return 0;
@@ -2652,6 +2841,7 @@ typedef struct {
   int lastlog_done;
   int defer_accounting;
   int authority_v2;
+  int lock_checked;
   const bashos_shadow_entry *shadow;
   const char *login_name;
   long today_days;
@@ -2822,7 +3012,7 @@ bl_policy_run_chain (const bl_login_policy *policy, int phase, bl_chain_ctx *ctx
             }
           break;
         case BL_MOD_LOCKOUT:
-          if (ctx->u && (ctx->authority_v2 ?
+          if (!ctx->lock_checked && ctx->u && (ctx->authority_v2 ?
               bl_v2_lock_check (ctx->u->name, ctx->u, policy) != 0 :
               bl_check_lockout (ctx->u->name, ctx->u, policy) < 0))
             failed = 1;
@@ -2903,6 +3093,101 @@ bl_policy_run_chain (const bl_login_policy *policy, int phase, bl_chain_ctx *ctx
 }
 
 static int
+bl_finish_login (const bl_user *u, bashos_shadow_entry *shadow, const char *user,
+                 const char *tty_name, const bl_login_policy *policy, int policy_chain,
+                 int versioned, bl_login_scope *scope, int no_motd, int keep_env,
+                 int with_supplementary, int no_new_privs, const bl_options *opt)
+{
+  /* The public command uses the serialized account-service failure record
+     on both routes. Only the historical verb uses legacy token minting. */
+  int guarded = versioned || opt;
+  int policy_password_phase = policy_chain &&
+                              bl_policy_phase_has (policy, BL_PH_PASSWORD);
+  long warn_remaining = -1;
+  int aging_status = 0;
+  if (policy_password_phase)
+    {
+      bl_chain_ctx ctx = {
+        .u = u, .tty_name = tty_name, .show_motd = !no_motd,
+        .shadow = shadow, .login_name = user,
+        .today_days = bl_today_days (), .warn_remaining = -1,
+        .defer_accounting = guarded, .authority_v2 = versioned
+      };
+      if (bl_policy_run_chain (policy, BL_PH_PASSWORD, &ctx) < 0)
+        return EXECUTION_FAILURE;
+      if (ctx.aging_checked)
+        {
+          aging_status = ctx.aging_status;
+          warn_remaining = ctx.warn_remaining;
+        }
+    }
+  else
+    {
+      aging_status = bl_shadow_aging_status (shadow, bl_today_days (),
+                                             &warn_remaining);
+      if (aging_status < 0)
+        {
+          bl_shadow_aging_report (user, aging_status, warn_remaining);
+          return EXECUTION_FAILURE;
+        }
+    }
+
+  if (policy_chain)
+    {
+      bl_chain_ctx ctx = {
+        .u = u, .tty_name = tty_name, .show_motd = !no_motd,
+        .defer_accounting = guarded, .authority_v2 = versioned
+      };
+      if (bl_policy_run_chain (policy, BL_PH_ACCOUNT, &ctx) < 0)
+        return EXECUTION_FAILURE;
+    }
+  else
+    {
+      if (bl_policy_check_access (policy, u, tty_name) < 0)
+        return EXECUTION_FAILURE;
+
+      if (bl_nologin_blocks (u))
+        return EXECUTION_FAILURE;
+    }
+
+  if (!guarded && bl_login_kernel_proof (u) < 0)
+    return EXECUTION_FAILURE;
+
+  if (!guarded) bl_record_success (user, u);
+  if (!policy_password_phase && aging_status > 0)
+    bl_shadow_aging_report (user, aging_status, warn_remaining);
+
+  if (!guarded && tty_name && bl_record_utmp_login (u, tty_name, NULL) < 0)
+    return EXECUTION_FAILURE;
+
+  if (policy_chain)
+    {
+      bl_chain_ctx ctx = {
+        .u = u, .tty_name = tty_name, .show_motd = !no_motd,
+        .defer_accounting = guarded, .authority_v2 = versioned
+      };
+      if (bl_policy_run_chain (policy, BL_PH_SESSION, &ctx) < 0)
+        return EXECUTION_FAILURE;
+    }
+
+  /* Every guarded session records the actual terminal and actor after
+     all policy phases accept. An explicit lastlog chain entry is deferred
+     to this mandatory write. These three files are not one transaction:
+     any write/sync failure refuses exec and may leave earlier records. */
+  if (guarded && (bl_login_hup_seen ||
+                    tcgetsid (scope->tty_fd) != getsid (0) ||
+                    bl_v2_lock_success (user, u, policy) < 0 ||
+                    bl_record_utmp_login (u, tty_name, opt ? opt->host : NULL) < 0 ||
+                    bl_lastlog_write (u, tty_name) < 0))
+    return EXECUTION_FAILURE;
+
+  return bl_exec_user (u, keep_env, 1, !no_motd && !policy_chain,
+                       NULL, 0, NULL, tty_name,
+                       with_supplementary, no_new_privs, NULL, policy,
+                       scope->tty_fd, opt);
+}
+
+static int
 bl_login_cmd_inner (WORD_LIST *args, int versioned, bl_login_scope *scope)
 {
   const char *tty_name = NULL;
@@ -2964,8 +3249,7 @@ bl_login_cmd_inner (WORD_LIST *args, int versioned, bl_login_scope *scope)
   if (bl_policy_load (&policy) < 0)
     return EXECUTION_FAILURE;
   int policy_chain = bl_policy_chain_requested (&policy, policy_chain_flag);
-  int policy_password_phase = policy_chain &&
-                              bl_policy_phase_has (&policy, BL_PH_PASSWORD);
+
 
   if (bl_login_scope_begin (scope) < 0)
     {
@@ -3057,7 +3341,7 @@ bl_login_cmd_inner (WORD_LIST *args, int versioned, bl_login_scope *scope)
           /* Another invocation may have locked the account while this one
              waited for its password. Recheck under the guard and keep it
              through verification and the resulting failure update. */
-          int locked = bl_v2_lock_begin (user, lr == 0 ? &u : NULL, &policy, &failure_state);
+          int locked = bl_v2_lock_begin (user, lr == 0 ? &u : NULL, &policy, &failure_state, 0);
           if (locked != 0)
             {
               bashos_secure_free_password (pw);
@@ -3092,88 +3376,9 @@ bl_login_cmd_inner (WORD_LIST *args, int versioned, bl_login_scope *scope)
 	          continue;
 	        }
 
-	      long warn_remaining = -1;
-	      int aging_status = 0;
-	      if (policy_password_phase)
-	        {
-	          bl_chain_ctx ctx = {
-	            .u = &u, .tty_name = tty_name, .show_motd = !no_motd,
-	            .shadow = &shadow, .login_name = user,
-	            .today_days = bl_today_days (), .warn_remaining = -1,
-                    .defer_accounting = versioned, .authority_v2 = versioned
-	          };
-	          if (bl_policy_run_chain (&policy, BL_PH_PASSWORD, &ctx) < 0)
-	            return EXECUTION_FAILURE;
-	          if (ctx.aging_checked)
-	            {
-	              aging_status = ctx.aging_status;
-	              warn_remaining = ctx.warn_remaining;
-	            }
-	        }
-	      else
-	        {
-	          aging_status = bl_shadow_aging_status (&shadow, bl_today_days (),
-	                                                 &warn_remaining);
-	          if (aging_status < 0)
-	            {
-	              bl_shadow_aging_report (user, aging_status, warn_remaining);
-	              return EXECUTION_FAILURE;
-	            }
-	        }
-
-	      if (policy_chain)
-	        {
-	          bl_chain_ctx ctx = {
-	            .u = &u, .tty_name = tty_name, .show_motd = !no_motd,
-                    .defer_accounting = versioned, .authority_v2 = versioned
-	          };
-	          if (bl_policy_run_chain (&policy, BL_PH_ACCOUNT, &ctx) < 0)
-	            return EXECUTION_FAILURE;
-	        }
-	      else
-	        {
-	          if (bl_policy_check_access (&policy, &u, tty_name) < 0)
-	            return EXECUTION_FAILURE;
-
-	          if (bl_nologin_blocks (&u))
-	            return EXECUTION_FAILURE;
-	        }
-
-	      if (!versioned && bl_login_kernel_proof (&u) < 0)
-	        return EXECUTION_FAILURE;
-
-	      if (!versioned) bl_record_success (user, &u);
-	      if (!policy_password_phase && aging_status > 0)
-	        bl_shadow_aging_report (user, aging_status, warn_remaining);
-
-	      if (!versioned && tty_name && bl_record_utmp_login (&u, tty_name) < 0)
-	        return EXECUTION_FAILURE;
-
-	      if (policy_chain)
-	        {
-	          bl_chain_ctx ctx = {
-	            .u = &u, .tty_name = tty_name, .show_motd = !no_motd,
-                    .defer_accounting = versioned, .authority_v2 = versioned
-	          };
-	          if (bl_policy_run_chain (&policy, BL_PH_SESSION, &ctx) < 0)
-	            return EXECUTION_FAILURE;
-	        }
-
-      /* Every versioned session records the actual terminal and actor after
-         all policy phases accept. An explicit lastlog chain entry is deferred
-         to this mandatory write. These three files are not one transaction:
-         any write/sync failure refuses exec and may leave earlier records. */
-      if (versioned && (bl_login_hup_seen ||
-                        tcgetsid (scope->tty_fd) != getsid (0) ||
-                        bl_v2_lock_success (user, &u, &policy) < 0 ||
-                        bl_record_utmp_login (&u, tty_name) < 0 ||
-                        bl_lastlog_write (&u, tty_name) < 0))
-        return EXECUTION_FAILURE;
-
-      return bl_exec_user (&u, keep_env, 1, !no_motd && !policy_chain,
-                           NULL, 0, NULL, tty_name,
-                           with_supplementary, no_new_privs, NULL, &policy,
-                           scope->tty_fd);
+      return bl_finish_login (&u, &shadow, user, tty_name, &policy, policy_chain,
+                              versioned, scope, no_motd, keep_env,
+                              with_supplementary, no_new_privs, NULL);
     }
   fprintf (stderr, "Maximum number of tries exceeded.\n");
   return EXECUTION_FAILURE;
@@ -3334,27 +3539,214 @@ bl_policy_eval_cmd (WORD_LIST *args)
   return verdict == 0 ? EXECUTION_SUCCESS : 1;
 }
 
+/* A password lock is distinct from account expiry. A trusted getty can
+   preauthenticate an account with a disabled password, but account policy
+   and aging must still apply. */
+static int
+bl_preauth_shadow (const char *name, bashos_shadow_entry *shadow)
+{
+  struct spwd *sp = getspnam (name);
+  if (!sp) return -1;
+  *shadow = (bashos_shadow_entry) {
+    .last_change = sp->sp_lstchg, .min_days = sp->sp_min,
+    .max_days = sp->sp_max, .warn_days = sp->sp_warn,
+    .inactive_days = sp->sp_inact, .expire_days = sp->sp_expire
+  };
+  return 0;
+}
+
+/* Match passwd's default Argon2id cost, 16-byte salt and 32-byte tag.
+   Always discard the result. A dummy operation uses only public constants,
+   never the supplied secret, including when the kernel owns verification. */
+static void
+bl_dummy_verify (void)
+{
+  static const char dummy[] =
+    "$argon2id$v=19$m=19456,t=2,p=1$MDEyMzQ1Njc4OWFiY2RlZg$"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+  static const unsigned char input[] = "login";
+  (void) bl_verify_secret (input, sizeof input - 1, dummy);
+}
+
+static int
+bl_public_login (bl_options *opt)
+{
+  int versioned = bashos_route_present (BASHOS_ROUTE_IDENTITY_NODE);
+  if (getuid () || geteuid () || !isatty (0) || !isatty (1) || !isatty (2))
+    return 1;
+  bl_login_scope scope = { .tty_fd = -1 };
+  const char *tty = NULL;
+  bl_login_policy policy;
+  if (bl_pin_login_tty (&scope, &tty) < 0 || bl_policy_load (&policy) < 0 ||
+      bl_login_scope_begin (&scope) < 0)
+    return 1;
+
+  /* A preauthenticated name is not a kernel proof. */
+  if (opt->preauth && (versioned || !opt->name || !*opt->name))
+    { fputs ("\nAuthentication failure\n", stderr); return 1; }
+
+  char host[256] = "";
+  if (!opt->plain && !bl_yes ("LOGIN_PLAIN_PROMPT", 0))
+    {
+      if (gethostname (host, sizeof host) < 0) host[0] = 0;
+      host[sizeof host - 1] = 0;
+    }
+  int chain = bl_policy_chain_requested (&policy, 0);
+  int tries = bl_number ("LOGIN_RETRIES", 3, 1000);
+  if (!tries) tries = 1;
+  struct sigaction sa = { .sa_handler = bl_login_signal };
+  sigemptyset (&sa.sa_mask);
+  sigaction (SIGALRM, &sa, NULL);
+  unsigned seconds = bl_number ("LOGIN_TIMEOUT", 60, 86400);
+  alarm (seconds);
+  for (int attempt = 0; attempt < tries; attempt++)
+    {
+      char user[64] = "";
+      if (!attempt && opt->name)
+        {
+          if (strlen (opt->name) >= sizeof user) strcpy (user, "/");
+          else strcpy (user, opt->name);
+        }
+      else
+        {
+          printf ("%s%slogin: ", host, *host ? " " : "");
+          fflush (stdout);
+          if (bl_read_login_name_v2 (scope.tty_fd, user, sizeof user) < 0)
+            {
+              if (bl_login_hup_seen || errno != EIO) return 1;
+              putchar ('\n');
+              goto incorrect;
+            }
+        }
+      bl_user u;
+      bashos_shadow_entry shadow;
+      int known = bl_valid_user_name (user) && bl_lookup_user (user, &u) == 0;
+      unsigned char *pw = NULL;
+      size_t len = 0;
+      if (!opt->preauth && bl_read_password_v2 (scope.tty_fd, &pw, &len) < 0)
+        return 1;
+      struct bls_state state = { .directory = -1, .guard = -1 };
+      int lock = known ? bl_v2_lock_begin (user, &u, &policy, &state, 1) : 0;
+      /* Check lockout once under the guard, before any policy module can
+         disclose a lock or try to acquire the same guard again. */
+      if (known && !lock && chain)
+        {
+          bl_chain_ctx ctx = { .u = &u, .tty_name = tty, .lock_checked = 1,
+                               .authority_v2 = versioned, .defer_accounting = 1 };
+          if (bl_policy_run_chain (&policy, BL_PH_AUTH, &ctx) < 0)
+            {
+              bls_close (&state);
+              if (pw) bashos_secure_free_password (pw);
+              return 1;
+            }
+        }
+      int ok = 0;
+      if (!bl_login_hup_seen && lock >= 0)
+        {
+          if (opt->preauth)
+            ok = known && !lock && bl_preauth_shadow (user, &shadow) == 0;
+          else if (!known || lock || !len || bl_read_shadow_entry (user, &shadow) != 0)
+            bl_dummy_verify ();
+          else if (versioned)
+            ok = bl_verify_v2_password (&u, pw, len, BASHOS_AUTH_V2_STANDARD_PHC, 0) == 0;
+          else
+            {
+              /* A malformed or unsupported entry fails before hashing.
+                 A mismatch has already paid the full verification cost. */
+              int result = bl_verify_secret (pw, len, shadow.phc);
+              if (result < 0) bl_dummy_verify ();
+              ok = result == 0;
+            }
+        }
+      if (pw) bashos_secure_free_password (pw);
+      if (!ok && !opt->preauth && state.guard >= 0 &&
+          bls_failure (&state, policy.lock_fail_max, policy.lock_window,
+                       policy.lock_duration) < 0)
+        lock = -1;
+      bls_close (&state);
+      if (lock < 0 || bl_login_hup_seen) return 1;
+      if (ok)
+        {
+          alarm (0);
+          return bl_finish_login (&u, &shadow, user, tty, &policy, chain, versioned,
+                                  &scope, 0, opt->preserve, 1, 0, opt);
+        }
+      if (opt->preauth)
+        { fputs ("\nAuthentication failure\n", stderr); return 1; }
+incorrect:
+      sleep (bl_number ("FAIL_DELAY", 2, 60));
+      if (bl_login_hup_seen) return 1;
+      if (attempt + 1 == tries) puts ("\nLogin incorrect");
+      else puts ("Login incorrect\n");
+    }
+  return 0;
+}
+
+static WORD_LIST *bl_words;
+
+static void
+bl_main (int argc, char **argv)
+{
+  static const struct bos_longopt opts[] = {
+    { "help", BOS_NO_ARG, BOS_OPT_HELP }, { "version", BOS_NO_ARG, 'V' },
+    { NULL, 0, 0 }
+  };
+  bos_pipe_as_given ();
+  bos_getopt g;
+  bos_getopt_init (&g, "login", "ph:fHV", opts, bl_words);
+  bl_options opt = {0};
+  int c;
+  while ((c = bos_getopt_next (&g)) != -1)
+    switch (c)
+      {
+      case 'p': opt.preserve = 1; break;
+      case 'H': opt.plain = 1; break;
+      case 'f': opt.preauth = 1; break;
+      case 'h':
+        if (getuid () || geteuid ())
+          { fputs ("login: -h is for superuser only\n", stderr); _exit (1); }
+        opt.host = g.optarg;
+        break;
+      case 'V': puts ("login from util-linux 2.41.5"); return;
+      case BOS_OPT_HELP:
+        puts ("\nUsage:\n login [-p] [-h <host>] [-H] [[-f] <username>]\n"
+              "\nStart a login shell on this terminal.\n\nOptions:\n"
+              " -p             retain safe environment variables\n"
+              " -f             use a name authenticated by a privileged launcher\n"
+              " -h <host>      record a remote origin (root only)\n"
+              " -H             omit the local host from the name prompt\n"
+              "     --help     show this summary\n"
+              " -V, --version  show the version\n"
+              "\nUse login --bash-os VERB for bash-os account commands.");
+        return;
+      default: _exit (1);
+      }
+  if (g.noperands) opt.name = g.operands[0];
+  bos_getopt_free (&g);
+  int result = bl_public_login (&opt);
+  alarm (0);
+  if (bl_login_hup_seen == SIGALRM)
+    {
+      fprintf (stderr, "login: timed out after %ld seconds",
+               bl_number ("LOGIN_TIMEOUT", 60, 86400));
+      result = 0;
+    }
+  fflush (stdout);
+  _exit (result);
+}
+
 int
 login_builtin (WORD_LIST *list)
 {
-    /* --version as Debian's login has it (guest pass 38, G230). */
-    if (list && !list->next && (!strcmp (list->word->word, "--version") || !strcmp (list->word->word, "-V")))
-      {
-        puts ("login (bash-os) 0.1.5");
-        return EXECUTION_SUCCESS;
-      }
+  if (!list || strcmp (list->word->word, "--bash-os"))
+    {
+      bl_words = list;
+      return bos_run_apart (list, bl_main);
+    }
+  list = list->next;
   if (!list) { builtin_usage (); return EX_USAGE; }
   const char *cmd = list->word->word;
   WORD_LIST *args = list->next;
-  /* --help answers instead of being taken for a subcommand (G222). */
-  if (strcmp (cmd, "--help") == 0 || strcmp (cmd, "-h") == 0)
-    {
-      extern char *login_doc[];
-      puts ("Usage: login lookup|become|login|aging-check|policy-eval [ARG]...");
-      for (int i = 0; login_doc[i]; i++)
-        puts (login_doc[i]);
-      return sh_chkwrite (EXECUTION_SUCCESS);
-    }
   if (strcmp (cmd, "lookup") == 0) return bl_lookup_cmd (args);
   if (strcmp (cmd, "policy-eval") == 0) return bl_policy_eval_cmd (args);
   if (strcmp (cmd, "become") == 0) return bl_become_cmd (args);
@@ -3366,12 +3758,16 @@ login_builtin (WORD_LIST *list)
 }
 
 char *login_doc[] = {
-  "Privilege drop + exec for bash-os multi-user auth.",
+  "Start a session on the controlling terminal. Prompt for an omitted name.",
+  "    login [-p] [-h HOST] [-H] [[-f] USER]",
+  "    -p keeps safe variables, -H hides the host, -h records a remote host.",
+  "    -f requires a privileged launcher and cannot replace a kernel proof.",
+  "    -V or --version prints version information. See also --help.",
   "",
-  "    login lookup USER",
+  "    login --bash-os lookup USER",
   "        Print uid:gid:home:shell:gecos for USER, or exit 1.",
   "",
-  "    login become USER [--auth-fd N | --auth-token HEX]",
+  "    login --bash-os become USER [--auth-fd N | --auth-token HEX]",
   "                     [--auth-v2-fd N [--auth-v2-legacy-hex]]",
   "                     [--unsafe-keep-env] [--no-login]",
   "                     [--with-supplementary] [--no-new-privs]",
@@ -3426,7 +3822,7 @@ char *login_doc[] = {
   "        -c CMD:     exec SHELL -c CMD instead of interactive shell.",
   "        --          end of login args; rest is argv for the shell.",
   "",
-  "    login login [-t TTY] [--unsafe-keep-env] [--no-motd]",
+  "    login --bash-os login [-t TTY] [--unsafe-keep-env] [--no-motd]",
   "                    [--with-supplementary] [--no-new-privs]",
   "                    [--policy-chain] [--max-tries N]",
   "        Prompt for username/password, verify /etc/shadow, and exec shell.",
@@ -3459,7 +3855,7 @@ char *login_doc[] = {
   "          Missing policy keeps the historical direct-login behavior;",
   "          parse errors fail closed before password prompting.",
   "",
-  "    login login-v2 [login options] [--legacy-hex] [--qualification-device]",
+  "    login --bash-os login-v2 [login options] [--legacy-hex] [--qualification-device]",
   "        Verify the kernel's pinned account record with the native verifier,",
   "        then redeem its bound proof before session setup and credential drop.",
   "        Standard PHC is explicit; --legacy-hex selects recorded compatibility.",
@@ -3468,7 +3864,10 @@ char *login_doc[] = {
   "        --qualification-device uses the separate disposable test endpoint.",
   "        The session launcher must be uid 0 on a real terminal.",
   "",
-  "    login aging-check USER TODAY_DAYS",
+  "    login --bash-os policy-eval PHASE [RESULT]...",
+  "        Evaluate a policy with simulated module results.",
+  "",
+  "    login --bash-os aging-check USER TODAY_DAYS",
   "        Offline helper: evaluate stored shadow aging fields for tests.",
   "",
   "Verification is the caller's responsibility for become; login verifies",
@@ -3481,6 +3880,6 @@ struct builtin login_struct = {
   login_builtin,
   BUILTIN_ENABLED,
   login_doc,
-  "login lookup|become|login USER [--auth-fd N | --auth-token HEX] [--with-supplementary] [--no-new-privs] [--caps-clear[=KEEP]] [...]",
+  "login [-p] [-h HOST] [-H] [[-f] USER] or login --bash-os VERB [ARG]...",
   0
 };

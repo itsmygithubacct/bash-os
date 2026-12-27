@@ -1175,7 +1175,7 @@ Source comments alone were not treated as proof of an unimplemented feature.
 | <a id="case-link"></a>link | `link text lnhard` | `link text lnhard` | No stdin; named fixtures / arguments | 116 | 4.270 | 88.007 | 72.466 | 0.06× | 7 |
 | <a id="case-ln"></a>ln | `ln -f text lnout` | `ln -f text lnout` | No stdin; named fixtures / arguments | 121 | 4.655 | 88.537 | 82.347 | 0.06× | 7 |
 | <a id="case-locale-current"></a>locale-current | `locale current` | `locale current` | No stdin; named fixtures / arguments | 133 | 5.965 | — | — | — | 7 |
-| <a id="case-login-lookup"></a>login-lookup | `login lookup benchuser` | `awk -F: '$1=="benchuser"{print $3":"$4":"$6":"$7":"$5}' account.passwd` | No stdin; named fixtures / arguments | 81 | 31.149 | 328.381 | 213.816 | 0.15× | 7 |
+| <a id="case-login-lookup"></a>login-lookup | `login --bash-os lookup benchuser` | `awk -F: '$1=="benchuser"{print $3":"$4":"$6":"$7":"$5}' account.passwd` | No stdin; named fixtures / arguments | 81 | 31.149 | 328.381 | 213.816 | 0.15× | 7 |
 | <a id="case-logname"></a>logname | `logname` | `logname` | No stdin; named fixtures / arguments | 138 | 5.657 | 109.838 | 93.747 | 0.06× | 7 |
 | <a id="case-lpr-list"></a>lpr-list | `lpr list` | `find lprspool -name '*.lpr'` | No stdin; named fixtures / arguments | 25 | 52.958 | 156.186 | 87.841 | 0.60× | 7 |
 | <a id="case-ls"></a>ls | `ls -1 tree` | `ls -1 tree` | No stdin; named fixtures / arguments | 80 | 16.738 | 91.091 | 80.018 | 0.21× | 7 |

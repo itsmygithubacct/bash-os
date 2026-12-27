@@ -18,7 +18,7 @@
 # uuencode, uudecode, at, batch, cal, write, sv, doas, dialog, wg, keyctl),
 # and the loadable takes that command's arguments. Loadables named after a
 # command but driven by bash-os verbs of their own (ssh connect, sshd, cron
-# run, script record, login, passwd) are not listed.
+# run, script record, passwd) are not listed.
 
 addr2line
 apropos
@@ -370,6 +370,7 @@ lesskey
 link
 ln
 locale
+login
 logname
 losetup
 ls

@@ -198,12 +198,12 @@ def accounts(d):
     (d/'passwd').write_text('fixture:x:12345:12345:Fixture:/nonexistent:/bin/bash\n')
     (d/'shadow').write_text('fixture:!:20000:0:99999:7:::\n')
     (d/'group').write_text('fixture:x:12345:\n')
-    assert run('login', 'lookup', 'fixture', env=env) == b'12345:12345:/nonexistent:/bin/bash:Fixture\n'
-    run('login', 'lookup', 'absent-fixture', env=env, rc=1)
-    run('login', 'aging-check', 'fixture', 20001, env=env, rc=1)
+    assert run('login', '--bash-os', 'lookup', 'fixture', env=env) == b'12345:12345:/nonexistent:/bin/bash:Fixture\n'
+    run('login', '--bash-os', 'lookup', 'absent-fixture', env=env, rc=1)
+    run('login', '--bash-os', 'aging-check', 'fixture', 20001, env=env, rc=1)
     assert b'fixture' in run('passwd', 'info', 'fixture', env=env)
     run('passwd', 'set-fd', 'fixture', 0, data=b'fixture-password\n', env=env)
-    run('login', 'aging-check', 'fixture', int(time.time()/86400), env=env)
+    run('login', '--bash-os', 'aging-check', 'fixture', int(time.time()/86400), env=env)
     run('passwd', 'verify-fd', 'fixture', 0, data=b'fixture-password\n', env=env)
     run('passwd', 'verify-fd', 'fixture', 0, data=b'wrong\n', env=env, rc=1)
     run('passwd', 'lock', 'fixture', env=env)
@@ -222,7 +222,7 @@ def accounts(d):
     original = (d/'passwd').read_text()
     for bad_id in ['oops', '-1', '', '4294967296', '1junk']:
         (d/'passwd').write_text(original.replace(':12345:', ':'+bad_id+':', 1))
-        run('login', 'lookup', 'fixture', env=env, rc=1)
+        run('login', '--bash-os', 'lookup', 'fixture', env=env, rc=1)
     (d/'passwd').write_text(original)
     run('auth', 'policy-fnmatch', '/usr/bin/*', '/usr/bin/true')
     run('auth', 'policy-fnmatch', '/usr/bin/*', '/tmp/true', rc=1)

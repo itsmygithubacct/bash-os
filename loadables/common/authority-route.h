@@ -10,8 +10,8 @@
  *                                     never a route to an authorization
  *
  * Rules
- *  1. An explicit versioned verb or flag (auth *-v2*, login login-v2, login
- *     become --auth-v2-fd, doas/sudo/sshd --authority-v2*) selects the
+ *  1. An explicit versioned verb or flag (auth *-v2*, login --bash-os login-v2,
+ *     login --bash-os become --auth-v2-fd, doas/sudo/sshd --authority-v2*) selects the
  *     protocol it names and nothing else. Its qualification variant selects
  *     the separate -test node and nothing else.
  *  2. Without such a verb or flag a consumer probes its production node once
@@ -42,8 +42,8 @@
  *   doas, sudo   Callers other than uid 0 follow rule 2 on the privcmd node.
  *                uid 0 needs no authorization and keeps the direct
  *                drop-and-exec route unless --authority-v2 is given.
- *   login login  Rule 2 on the identity node; PRESENT makes it login-v2.
- *   login become Rule 2 on the identity node; PRESENT makes --auth-fd N
+ *   login --bash-os login  Rule 2 on the identity node; PRESENT makes it login-v2.
+ *   login --bash-os become Rule 2 on the identity node; PRESENT makes --auth-fd N
  *                redeem the versioned proof on descriptor N, refuses
  *                --auth-token, and requires a proof.
  *   sshd run     Rule 2 on the identity node for --encrypted password

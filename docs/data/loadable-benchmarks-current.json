@@ -7387,6 +7387,7 @@
       "id": "login-lookup",
       "loadable": "login",
       "args": [
+        "--bash-os",
         "lookup",
         "benchuser"
       ],

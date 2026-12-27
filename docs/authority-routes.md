@@ -46,8 +46,8 @@ reloading the module.
 
 ## How a command chooses its route
 
-1. A versioned verb or flag (`auth *-v2*`, `login login-v2`,
-   `login become --auth-v2-fd`, `--authority-v2` on `doas`, `sudo` and
+1. A versioned verb or flag (`auth *-v2*`, `login --bash-os login-v2`,
+   `login --bash-os become --auth-v2-fd`, `--authority-v2` on `doas`, `sudo` and
    `sshd`) selects the protocol it names and nothing else.
 2. Otherwise the command looks once for its device before it reads a secret
    or changes anything. If the name does not exist the command behaves as it
@@ -70,8 +70,15 @@ Per command:
   `/dev/bashos-privcmd-v2`. uid 0 needs no authorization and keeps the direct
   route unless `--authority-v2` is given. On the kernel route `-s`, `-i` and
   `-l` are refused; a command, `-e`, `-v`, `-k` and `-K` work.
-- `login login`: with `/dev/bashos-auth-v2` present it is `login login-v2`.
-- `login become`: with the device present `--auth-fd N` redeems the proof on
+- `login [NAME]` starts a session from a root launcher on a controlling
+  terminal. It uses the identity device when present and the bash-os
+  Argon2id verifier otherwise. With the device present, even root cannot
+  substitute `-f` for a proof. Without it, `-f NAME` skips the password
+  check but still checks the account and policy. No setuid program or
+  service is used. The private verbs require `--bash-os` as the first
+  argument, so names such as `lookup` and `become` are ordinary logins.
+- `login --bash-os login`: with `/dev/bashos-auth-v2` present it is `login --bash-os login-v2`.
+- `login --bash-os become`: with the device present `--auth-fd N` redeems the proof on
   descriptor `N`, `--auth-token` is refused, and a proof is required.
 - `sshd run --encrypted`: password authentication goes through the device.
 - `su`: a caller other than uid 0 must pass the kernel verifier for the

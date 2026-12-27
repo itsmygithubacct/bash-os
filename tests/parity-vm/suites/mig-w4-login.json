@@ -1,5 +1,6 @@
 {
   "schema": 1,
+  "private_login": true,
   "cases": [
     {
       "id": "mig-w4-login-become-nonroot-refusal",
