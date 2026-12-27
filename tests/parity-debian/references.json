@@ -714,6 +714,16 @@
     },
     {
       "loadables": [
+        "msgfmt"
+      ],
+      "kind": "cli",
+      "packages": [
+        "gettext"
+      ],
+      "notes": "Compare compiled catalogs, diagnostics and translation statistics."
+    },
+    {
+      "loadables": [
         "xgettext"
       ],
       "kind": "cli",

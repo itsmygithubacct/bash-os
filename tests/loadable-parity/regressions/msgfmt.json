@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "loadable": "msgfmt",
+  "reference": "Recorded with Debian 13 msgfmt from gettext 0.23.1.",
+  "coverage": [
+    "Compare bytes for default and custom MO layouts, context and plural separators, and filtering.",
+    "Check missing and incomplete headers, duplicate entries, format arguments, keyboard shortcuts and line endings.",
+    "Diagnose invalid options, missing files and incomplete entries.",
+    "Read properties and strings files and write Tcl, Qt and desktop catalogs.",
+    "Compile a system-dependent C format, with and without pre-expanded entries.",
+    "Validate a complete header and exercise plural checks and format arguments.",
+    "Translate a desktop entry in two languages and replace text in an AppStream template."
+  ],
+  "exclusions": [
+    "Compiler toolchains and platform-specific encodings are outside these fixtures."
+  ],
+  "cases": [
+    {
+      "id": "catalogs",
+      "kind": "contract",
+      "purpose": "Compare bytes for default and custom MO layouts, context and plural separators, and filtering.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nulimit -v 4000000 -t 60 2>/dev/null || :\ncat >a.po <<'END'\nmsgid \"Zoo\"\nmsgstr \"Animal\"\n\nmsgid \"abc\"\nmsgstr \"one\"\nEND\ncat > b.po <<'END'\n#, fuzzy\nmsgid \"x\"\nmsgstr \"Y\"\nmsgid \"k\"\nmsgstr \"\"\n#, fuzzy\nmsgid \"w\"\nmsgstr \"\"\n#~ msgid \"q\"\n#~ msgstr \"QQ\"\nEND\ncat >h.po <<'END'\nmsgid \"\"\nmsgstr \"\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\"Language: fr\\n\"\nEND\ncat >p.po <<'END'\nmsgctxt \"z\"\nmsgid \"apple\"\nmsgid_plural \"apples\"\nmsgstr[0] \"A\"\nmsgstr[1] \"B\"\nEND\n\nfor opts in \"\" \"-a 8 --endianness=big\" \"--no-hash\" \"-f --strict\"; do\n  msgfmt $opts -v -o - h.po a.po b.po p.po >out\n  echo $?\n  od -An -v -tx1 out\ndone\nmsgfmt -vv -o - a.po >out\nod -An -v -tx1 out\n\ntrue\n",
+      "stdout": "3 translated messages, 1 fuzzy translation, 2 untranslated messages.\n0\n de 12 04 95 00 00 00 00 04 00 00 00 1c 00 00 00\n 3c 00 00 00 05 00 00 00 5c 00 00 00 00 00 00 00\n 70 00 00 00 03 00 00 00 71 00 00 00 03 00 00 00\n 75 00 00 00 0e 00 00 00 79 00 00 00 35 00 00 00\n 88 00 00 00 06 00 00 00 be 00 00 00 03 00 00 00\n c5 00 00 00 03 00 00 00 c9 00 00 00 01 00 00 00\n 04 00 00 00 02 00 00 00 00 00 00 00 03 00 00 00\n 00 5a 6f 6f 00 61 62 63 00 7a 04 61 70 70 6c 65\n 00 61 70 70 6c 65 73 00 43 6f 6e 74 65 6e 74 2d\n 54 79 70 65 3a 20 74 65 78 74 2f 70 6c 61 69 6e\n 3b 20 63 68 61 72 73 65 74 3d 55 54 46 2d 38 0a\n 4c 61 6e 67 75 61 67 65 3a 20 66 72 0a 00 41 6e\n 69 6d 61 6c 00 6f 6e 65 00 41 00 42 00\n3 translated messages, 1 fuzzy translation, 2 untranslated messages.\n0\n 95 04 12 de 00 00 00 00 00 00 00 04 00 00 00 1c\n 00 00 00 3c 00 00 00 05 00 00 00 5c 00 00 00 00\n 00 00 00 70 00 00 00 03 00 00 00 78 00 00 00 03\n 00 00 00 80 00 00 00 0e 00 00 00 88 00 00 00 35\n 00 00 00 98 00 00 00 06 00 00 00 d0 00 00 00 03\n 00 00 00 d8 00 00 00 03 00 00 00 e0 00 00 00 01\n 00 00 00 04 00 00 00 02 00 00 00 00 00 00 00 03\n 00 00 00 00 00 00 00 00 5a 6f 6f 00 00 00 00 00\n 61 62 63 00 00 00 00 00 7a 04 61 70 70 6c 65 00\n 61 70 70 6c 65 73 00 00 43 6f 6e 74 65 6e 74 2d\n 54 79 70 65 3a 20 74 65 78 74 2f 70 6c 61 69 6e\n 3b 20 63 68 61 72 73 65 74 3d 55 54 46 2d 38 0a\n 4c 61 6e 67 75 61 67 65 3a 20 66 72 0a 00 00 00\n 41 6e 69 6d 61 6c 00 00 6f 6e 65 00 00 00 00 00\n 41 00 42 00\n3 translated messages, 1 fuzzy translation, 2 untranslated messages.\n0\n de 12 04 95 00 00 00 00 04 00 00 00 1c 00 00 00\n 3c 00 00 00 00 00 00 00 5c 00 00 00 00 00 00 00\n 5c 00 00 00 03 00 00 00 5d 00 00 00 03 00 00 00\n 61 00 00 00 0e 00 00 00 65 00 00 00 35 00 00 00\n 74 00 00 00 06 00 00 00 aa 00 00 00 03 00 00 00\n b1 00 00 00 03 00 00 00 b5 00 00 00 00 5a 6f 6f\n 00 61 62 63 00 7a 04 61 70 70 6c 65 00 61 70 70\n 6c 65 73 00 43 6f 6e 74 65 6e 74 2d 54 79 70 65\n 3a 20 74 65 78 74 2f 70 6c 61 69 6e 3b 20 63 68\n 61 72 73 65 74 3d 55 54 46 2d 38 0a 4c 61 6e 67\n 75 61 67 65 3a 20 66 72 0a 00 41 6e 69 6d 61 6c\n 00 6f 6e 65 00 41 00 42 00\n3 translated messages, 1 fuzzy translation, 2 untranslated messages.\n0\n de 12 04 95 00 00 00 00 05 00 00 00 1c 00 00 00\n 44 00 00 00 07 00 00 00 6c 00 00 00 00 00 00 00\n 88 00 00 00 03 00 00 00 89 00 00 00 03 00 00 00\n 8d 00 00 00 01 00 00 00 91 00 00 00 0e 00 00 00\n 93 00 00 00 35 00 00 00 a2 00 00 00 06 00 00 00\n d8 00 00 00 03 00 00 00 df 00 00 00 01 00 00 00\n e3 00 00 00 03 00 00 00 e5 00 00 00 01 00 00 00\n 04 00 00 00 00 00 00 00 02 00 00 00 03 00 00 00\n 00 00 00 00 05 00 00 00 00 5a 6f 6f 00 61 62 63\n 00 78 00 7a 04 61 70 70 6c 65 00 61 70 70 6c 65\n 73 00 43 6f 6e 74 65 6e 74 2d 54 79 70 65 3a 20\n 74 65 78 74 2f 70 6c 61 69 6e 3b 20 63 68 61 72\n 73 65 74 3d 55 54 46 2d 38 0a 4c 61 6e 67 75 61\n 67 65 3a 20 66 72 0a 00 41 6e 69 6d 61 6c 00 6f\n 6e 65 00 59 00 41 00 42 00\na.po: 2 translated messages.\n de 12 04 95 00 00 00 00 02 00 00 00 1c 00 00 00\n 2c 00 00 00 05 00 00 00 3c 00 00 00 03 00 00 00\n 50 00 00 00 03 00 00 00 54 00 00 00 06 00 00 00\n 58 00 00 00 03 00 00 00 5f 00 00 00 00 00 00 00\n 00 00 00 00 01 00 00 00 00 00 00 00 02 00 00 00\n 5a 6f 6f 00 61 62 63 00 41 6e 69 6d 61 6c 00 6f\n 6e 65 00\n"
+    },
+    {
+      "id": "checks",
+      "kind": "contract",
+      "purpose": "Check missing and incomplete headers, duplicate entries, format arguments, keyboard shortcuts and line endings.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nulimit -v 4000000 -t 60 2>/dev/null || :\ncat >a.po <<'END'\nmsgid \"Zoo\"\nmsgstr \"Animal\"\n\nmsgid \"abc\"\nmsgstr \"one\"\nEND\ncat > b.po <<'END'\n#, fuzzy\nmsgid \"x\"\nmsgstr \"Y\"\nmsgid \"k\"\nmsgstr \"\"\n#, fuzzy\nmsgid \"w\"\nmsgstr \"\"\n#~ msgid \"q\"\n#~ msgstr \"QQ\"\nEND\ncat >h.po <<'END'\nmsgid \"\"\nmsgstr \"\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\"Language: fr\\n\"\nEND\ncat >p.po <<'END'\nmsgctxt \"z\"\nmsgid \"apple\"\nmsgid_plural \"apples\"\nmsgstr[0] \"A\"\nmsgstr[1] \"B\"\nEND\n\ncat > bad.po <<'END'\n#, c-format\nmsgid \"hello %s\"\nmsgstr \"hello %d\"\nmsgid \"&Open\"\nmsgstr \"Ouvrir\"\nmsgid \"word\\n\"\nmsgstr \"mot\"\nEND\nfor options in '-c a.po' '-c h.po' '-C b.po' 'a.po a.po' '--check-accelerators --check-format bad.po'; do\n  msgfmt -o out $options\n  echo $?\ndone\n\ntrue\n",
+      "stdout": "msgfmt: a.po: warning: PO file header missing or invalid\n              warning: charset conversion will not work\nmsgfmt: found 1 fatal error\n1\nh.po:2: warning: header field 'Project-Id-Version' missing in header\nh.po:2: warning: header field 'PO-Revision-Date' missing in header\nh.po:2: warning: header field 'Last-Translator' missing in header\nh.po:2: warning: header field 'Language-Team' missing in header\nh.po:2: warning: header field 'MIME-Version' missing in header\nh.po:2: warning: header field 'Content-Transfer-Encoding' missing in header\n0\nmsgfmt: b.po: warning: source file contains fuzzy translation\nb.po:3: fuzzy 'msgstr' entry ignored\nb.po:5: empty 'msgstr' entry ignored\nb.po:8: empty 'msgstr' entry ignored\nmsgfmt: found 4 fatal errors\n1\na.po:1: duplicate message definition...\na.po:2: ...this is the location of the first definition\na.po:4: duplicate message definition...\na.po:5: ...this is the location of the first definition\nmsgfmt: found 2 fatal errors\n1\nbad.po:3: format specifications in 'msgid' and 'msgstr' for argument 1 are not the same\nbad.po:5: msgstr lacks the keyboard accelerator mark '&'\nbad.po:7: 'msgid' and 'msgstr' entries do not both end with '\\n'\nmsgfmt: found 3 fatal errors\n1\n"
+    },
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Diagnose invalid options, missing files and incomplete entries.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nulimit -v 4000000 -t 60 2>/dev/null || :\n\nfor opts in \"\" \"--bogus\" \"-o\" \"--endianness=bad -\" \"--check-accelerators=abc -\" \"--java -\" \"--tcl -\" \"--desktop -\" \"--qt --java -\" missing.po; do\n  msgfmt $opts\n  echo $?\ndone\nprintf 'msgid \"lost\"\\n' | msgfmt -o - -\necho $?\n\ntrue\n",
+      "stdout": "msgfmt: no input file given\nTry 'msgfmt --help' for more information.\n1\nmsgfmt: unrecognized option '--bogus'\nTry 'msgfmt --help' for more information.\n1\nmsgfmt: option requires an argument -- 'o'\nTry 'msgfmt --help' for more information.\n1\nmsgfmt: invalid endianness: bad\n1\nmsgfmt: the argument to --check-accelerators should be a single punctuation character\n1\nmsgfmt: --java requires a \"-d directory\" specification\nTry 'msgfmt --help' for more information.\n1\nmsgfmt: --tcl requires a \"-l locale\" specification\nTry 'msgfmt --help' for more information.\n1\nmsgfmt: --desktop requires a \"--template template\" specification\nTry 'msgfmt --help' for more information.\n1\nmsgfmt: --java and --qt are mutually exclusive\n1\nmsgfmt: error while opening \"missing.po\" for reading: No such file or directory\n1\n<stdin>:1: missing 'msgstr' section\nmsgfmt: found 1 fatal error\n1\n"
+    },
+    {
+      "id": "formats",
+      "kind": "contract",
+      "purpose": "Read properties and strings files and write Tcl, Qt and desktop catalogs.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nulimit -v 4000000 -t 60 2>/dev/null || :\ncat >a.po <<'END'\nmsgid \"Zoo\"\nmsgstr \"Animal\"\n\nmsgid \"abc\"\nmsgstr \"one\"\nEND\ncat > b.po <<'END'\n#, fuzzy\nmsgid \"x\"\nmsgstr \"Y\"\nmsgid \"k\"\nmsgstr \"\"\n#, fuzzy\nmsgid \"w\"\nmsgstr \"\"\n#~ msgid \"q\"\n#~ msgstr \"QQ\"\nEND\ncat >h.po <<'END'\nmsgid \"\"\nmsgstr \"\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\"Language: fr\\n\"\nEND\ncat >p.po <<'END'\nmsgctxt \"z\"\nmsgid \"apple\"\nmsgid_plural \"apples\"\nmsgstr[0] \"A\"\nmsgstr[1] \"B\"\nEND\n\necho 'abc=one' | msgfmt -P -o - - | od -An -v -tx1\necho '\"abc\" = \"one\";' | msgfmt --stringtable-input -o - - | od -An -v -tx1\nmsgfmt --tcl -d . -l fr_FR h.po a.po\ncat fr_fr.msg\nmsgfmt --qt -o - a.po | od -An -v -tx1\nprintf '[Desktop Entry]\\nName=Zoo\\nComment=abc\\n' > in\nmsgfmt --desktop --template=in -l fr -o - a.po\n\ntrue\n",
+      "stdout": " de 12 04 95 00 00 00 00 01 00 00 00 1c 00 00 00\n 24 00 00 00 03 00 00 00 2c 00 00 00 03 00 00 00\n 38 00 00 00 03 00 00 00 3c 00 00 00 01 00 00 00\n 00 00 00 00 00 00 00 00 61 62 63 00 6f 6e 65 00\n de 12 04 95 00 00 00 00 01 00 00 00 1c 00 00 00\n 24 00 00 00 03 00 00 00 2c 00 00 00 03 00 00 00\n 38 00 00 00 03 00 00 00 3c 00 00 00 01 00 00 00\n 00 00 00 00 00 00 00 00 61 62 63 00 6f 6e 65 00\nset ::msgcat::header \"Content-Type: text/plain; charset=UTF-8\\nLanguage: fr\\n\"\n::msgcat::mcset fr_fr \"Zoo\" \"Animal\"\n::msgcat::mcset fr_fr \"abc\" \"one\"\n 3c b8 64 18 ca ef 9c 95 cd 21 1c bf 60 a1 bd dd\n 42 00 00 00 10 00 00 61 5f 00 00 00 00 00 00 67\n 83 00 00 00 2c 69 00 00 00 52 03 00 00 00 0c 00\n 41 00 6e 00 69 00 6d 00 61 00 6c 08 00 00 00 01\n 00 06 00 00 00 04 5a 6f 6f 00 07 00 00 00 01 00\n 05 00 00 61 5f 01 03 00 00 00 06 00 6f 00 6e 00\n 65 08 00 00 00 01 00 06 00 00 00 04 61 62 63 00\n 07 00 00 00 01 00 05 00 00 67 83 01\n[Desktop Entry]\nName[fr]=Animal\nName=Zoo\nComment[fr]=one\nComment=abc\n"
+    },
+    {
+      "id": "extended",
+      "kind": "contract",
+      "purpose": "Compile a system-dependent C format, with and without pre-expanded entries.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nulimit -v 4000000 -t 60 2>/dev/null || :\n\ncat > spec.po <<'END'\n#, c-format\nmsgid \"value %<PRId64>\"\nmsgstr \"number %<PRId64>\"\nEND\nfor opt in \"\" \"--no-redundancy --endianness=big --no-hash\"; do\n  msgfmt -o - $opt spec.po >out\n  echo $?\n  od -An -v -tx1 out\ndone\n\ntrue\n",
+      "stdout": "0\n de 12 04 95 01 00 00 00 02 00 00 00 30 00 00 00\n 40 00 00 00 05 00 00 00 50 00 00 00 01 00 00 00\n 64 00 00 00 01 00 00 00 6c 00 00 00 70 00 00 00\n 09 00 00 00 9c 00 00 00 0a 00 00 00 a6 00 00 00\n 0a 00 00 00 b1 00 00 00 0b 00 00 00 bc 00 00 00\n 00 00 00 00 00 00 00 00 02 00 00 00 01 00 00 00\n 00 00 00 00 07 00 00 00 c8 00 00 00 74 00 00 00\n 88 00 00 00 cf 00 00 00 07 00 00 00 00 00 00 00\n 01 00 00 00 ff ff ff ff d7 00 00 00 08 00 00 00\n 00 00 00 00 01 00 00 00 ff ff ff ff 76 61 6c 75\n 65 20 25 6c 64 00 76 61 6c 75 65 20 25 6c 6c 64\n 00 6e 75 6d 62 65 72 20 25 6c 64 00 6e 75 6d 62\n 65 72 20 25 6c 6c 64 00 50 52 49 64 36 34 00 76\n 61 6c 75 65 20 25 00 6e 75 6d 62 65 72 20 25 00\n0\n 95 04 12 de 00 00 00 01 00 00 00 00 00 00 00 30\n 00 00 00 30 00 00 00 03 00 00 00 30 00 00 00 01\n 00 00 00 3c 00 00 00 01 00 00 00 44 00 00 00 48\n 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 07\n 00 00 00 74 00 00 00 4c 00 00 00 60 00 00 00 7b\n 00 00 00 07 00 00 00 00 00 00 00 01 ff ff ff ff\n 00 00 00 83 00 00 00 08 00 00 00 00 00 00 00 01\n ff ff ff ff 50 52 49 64 36 34 00 76 61 6c 75 65\n 20 25 00 6e 75 6d 62 65 72 20 25 00\n"
+    },
+    {
+      "id": "plural",
+      "kind": "contract",
+      "purpose": "Validate a complete header and exercise plural checks and format arguments.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nulimit -v 4000000 -t 60 2>/dev/null || :\n\ncat > good.po <<'END'\nmsgid \"\"\nmsgstr \"\"\n\"Project-Id-Version: demo 1\\n\"\n\"PO-Revision-Date: 2020-01-01 00:00+0000\\n\"\n\"Last-Translator: team\\n\"\n\"Language-Team: translation\\n\"\n\"Language: en\\n\"\n\"MIME-Version: 1.0\\n\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\"Content-Transfer-Encoding: 8bit\\n\"\n\"Plural-Forms: nplurals=2; plural=(n != 1);\\n\"\n\n#, c-format\nmsgid \"%d thing\"\nmsgid_plural \"%d things\"\nmsgstr[0] \"%d item\"\nmsgstr[1] \"%d items\"\nEND\nmsgfmt -cv -o out good.po\necho $?\nsed 's/nplurals=2/nplurals=3/' good.po >bad.po\nmsgfmt -cv -o out bad.po\necho $?\nsed 's/%d items/%s items/' good.po >bad.po\nmsgfmt --check-format -o out bad.po\necho $?\n\ntrue\n",
+      "stdout": "1 translated message.\n0\nbad.po:2: nplurals = 3...\nbad.po:16: ...but some messages have only 2 plural forms\nmsgfmt: found 1 fatal error\n1 translated message.\n1\nbad.po:16: format specifications in 'msgid_plural' and 'msgstr[1]' for argument 1 are not the same\nmsgfmt: found 1 fatal error\n1\n"
+    },
+    {
+      "id": "templates",
+      "kind": "contract",
+      "purpose": "Translate a desktop entry in two languages and replace text in an AppStream template.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nulimit -v 4000000 -t 60 2>/dev/null || :\n\necho 'msgid \"Hello\"\nmsgstr \"Bonjour\"' >fr.po\necho 'msgid \"Hello\"\nmsgstr \"Hallo\"' >de.po\necho 'fr de' >LINGUAS\necho '[Desktop Entry]\nName=Hello\nX-Test=Hello' >in\nunset LANGUAGE LINGUAS\nmsgfmt --desktop --template=in -d . -o - -kX-Test\necho '<component><name>Hello</name><summary>Hello</summary></component>' >in.metainfo.xml\nmsgfmt --xml --template=in.metainfo.xml -l fr -o - fr.po\nmsgfmt --xml --replace-text --template=in.metainfo.xml -l de -o - de.po\n\ntrue\n",
+      "stdout": "[Desktop Entry]\nName[fr]=Bonjour\nName[de]=Hallo\nName=Hello\nX-Test[fr]=Bonjour\nX-Test[de]=Hallo\nX-Test=Hello\n<?xml version=\"1.0\"?>\n<component>\n  <name>Hello</name>\n  <name xml:lang=\"fr\">Bonjour</name>\n  <summary>Hello</summary>\n  <summary xml:lang=\"fr\">Bonjour</summary>\n</component>\n<?xml version=\"1.0\"?>\n<component>\n  <name xml:lang=\"de\">Hallo</name>\n  <summary xml:lang=\"de\">Hallo</summary>\n</component>\n"
+    }
+  ]
+}

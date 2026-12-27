@@ -283,6 +283,7 @@ umount
 mount
 getent
 gettext
+msgfmt
 git
 ngettext
 xgettext

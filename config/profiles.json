@@ -533,6 +533,7 @@
       "getent",
       "bashgettext",
       "gettext",
+      "msgfmt",
       "ngettext",
       "xgettext",
       "envsubst",
