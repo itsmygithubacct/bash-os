@@ -63,8 +63,9 @@ typedef struct cp_seen {
     dev_t sdev, ddev;
     ino_t sino, dino;
     int follow;
-    char *dst;
-    struct cp_seen *next;
+    char *dst;                  /* NULL once another file was written there */
+    struct cp_seen *next;       /* in its row by the source */
+    struct cp_seen *next_dst;   /* in its row by the copy */
 } cp_seen;
 
 /* A file identity, optionally with a name (top-level destinations written
@@ -94,7 +95,8 @@ typedef struct {
     int posixly;
     mode_t umask;
     /* State of one invocation. */
-    cp_seen *seen;
+    cp_seen **seen, **seen_dst; /* rows by source and by copy */
+    size_t seen_rows, seen_count;
     cp_mark *made, *names;
     const cp_chain *chain;
     dev_t root_dev;
@@ -402,12 +404,32 @@ cp_marks_free (cp_mark **list)
 
 /* ---- hard links between sources ---------------------------------------- */
 
+static size_t
+cp_seen_row (const cp_ctx *c, dev_t dev, ino_t ino)
+{
+    uint64_t n = ((uint64_t) ino ^ (uint64_t) dev << 40) * UINT64_C (0x9e3779b97f4a7c15);
+    return (size_t) (n >> 32) & (c->seen_rows - 1);
+}
+
+static void
+cp_seen_place (cp_ctx *c, cp_seen *e)
+{
+    cp_seen **row = &c->seen[cp_seen_row (c, e->sdev, e->sino)];
+    e->next = *row;
+    *row = e;
+    row = &c->seen_dst[cp_seen_row (c, e->ddev, e->dino)];
+    e->next_dst = *row;
+    *row = e;
+}
+
 static cp_seen *
 cp_seen_find (cp_ctx *c, const struct stat *src)
 {
-    for (cp_seen *e = c->seen; e; e = e->next) {
+    if (!c->seen_count)
+        return NULL;
+    for (cp_seen *e = c->seen[cp_seen_row (c, src->st_dev, src->st_ino)]; e; e = e->next) {
         struct stat st;
-        if (e->sdev == src->st_dev && e->sino == src->st_ino
+        if (e->dst && e->sdev == src->st_dev && e->sino == src->st_ino
             && (e->follow ? stat (e->dst, &st) : lstat (e->dst, &st)) == 0
             && st.st_dev == e->ddev && st.st_ino == e->dino)
             return e;
@@ -416,12 +438,62 @@ cp_seen_find (cp_ctx *c, const struct stat *src)
 }
 
 static void
+cp_seen_free (cp_ctx *c, int entries)
+{
+    for (size_t i = 0; entries && i < c->seen_rows; i++)
+        while (c->seen[i]) {
+            cp_seen *next = c->seen[i]->next;
+            free (c->seen[i]->dst);
+            free (c->seen[i]);
+            c->seen[i] = next;
+        }
+    free (c->seen);
+    free (c->seen_dst);
+    c->seen = c->seen_dst = NULL;
+    c->seen_rows = c->seen_count = 0;
+}
+
+/* Room for one more entry. */
+static int
+cp_seen_grow (cp_ctx *c)
+{
+    if (c->seen_count < c->seen_rows)
+        return 0;
+    cp_ctx more = { .seen_rows = c->seen_rows ? 4 * c->seen_rows : 64, .seen_count = c->seen_count };
+    more.seen = calloc (more.seen_rows, sizeof *more.seen);
+    more.seen_dst = calloc (more.seen_rows, sizeof *more.seen_dst);
+    if (!more.seen || !more.seen_dst) {
+        cp_seen_free (&more, 0);
+        return -1;
+    }
+    /* From the oldest to the newest of a row, so that their order stays. */
+    for (size_t i = 0; i < c->seen_rows; i++) {
+        cp_seen *turned = NULL;
+        for (cp_seen *e = c->seen[i], *next; e; e = next) {
+            next = e->next;
+            e->next = turned;
+            turned = e;
+        }
+        for (cp_seen *e = turned, *next; e; e = next) {
+            next = e->next;
+            cp_seen_place (&more, e);
+        }
+    }
+    cp_seen_free (c, 0);
+    c->seen = more.seen;
+    c->seen_dst = more.seen_dst;
+    c->seen_rows = more.seen_rows;
+    c->seen_count = more.seen_count;
+    return 0;
+}
+
+static void
 cp_seen_add (cp_ctx *c, const struct stat *src, const char *dst)
 {
     struct stat st;
     /* Under -s the copy is the symbolic link itself. */
     int follow = S_ISREG (src->st_mode) && !c->sym_link;
-    if ((follow ? stat (dst, &st) : lstat (dst, &st)) < 0)
+    if ((follow ? stat (dst, &st) : lstat (dst, &st)) < 0 || cp_seen_grow (c) < 0)
         return;
     cp_seen *e = malloc (sizeof *e);
     if (!e || !(e->dst = strdup (dst))) {
@@ -433,24 +505,22 @@ cp_seen_add (cp_ctx *c, const struct stat *src, const char *dst)
     e->ddev = st.st_dev;
     e->dino = st.st_ino;
     e->follow = follow;
-    e->next = c->seen;
-    c->seen = e;
+    cp_seen_place (c, e);
+    c->seen_count++;
 }
 
 /* A later operand that writes to a path copied earlier in this command
-   must not reuse the stale entry. */
+   must not reuse the stale entry. OLD is what the path leads to now. */
 static void
-cp_seen_forget (cp_ctx *c, const char *dst, const struct stat *src)
+cp_seen_forget (cp_ctx *c, const char *dst, const struct stat *old, const struct stat *src)
 {
-    for (cp_seen **slot = &c->seen; *slot;) {
-        cp_seen *e = *slot;
-        if (!strcmp (e->dst, dst) && (e->sdev != src->st_dev || e->sino != src->st_ino)) {
-            *slot = e->next;
+    if (!c->seen_count)
+        return;
+    for (cp_seen *e = c->seen_dst[cp_seen_row (c, old->st_dev, old->st_ino)]; e; e = e->next_dst)
+        if (e->dst && !strcmp (e->dst, dst) && (e->sdev != src->st_dev || e->sino != src->st_ino)) {
             free (e->dst);
-            free (e);
-        } else
-            slot = &e->next;
-    }
+            e->dst = NULL;
+        }
 }
 
 /* ---- attributes --------------------------------------------------------- */
@@ -1020,6 +1090,8 @@ cp_link (cp_ctx *c, const char *src, const char *dst, int symbolic, int follow, 
          const char *target)
 {
     const char *what = symbolic ? "symbolic link" : "hard link";
+    /* The names are told first, also of a link that then fails. */
+    cp_verbose (c, src, dst);
     int replace = exists && (c->force || c->remove_dest || target);
 
     if (exists && c->remove_dest && cp_remove (c, dst) < 0)
@@ -1068,7 +1140,6 @@ cp_link (cp_ctx *c, const char *src, const char *dst, int symbolic, int follow, 
             return -1;
         }
     }
-    cp_verbose (c, src, dst);
     return 0;
 }
 
@@ -1161,7 +1232,23 @@ cp_copy (cp_ctx *c, const char *src, const char *dst, int top)
              : (c->recursive && !c->copy_contents && !S_ISREG (ss.st_mode)) ? CP_AS_SPECIAL
              : CP_AS_DATA;
 
-    if (as == CP_AS_SYMBOLIC && src[0] != '/') {
+    int exists = lstat (dst, &dl) == 0;
+    if (!exists && errno != ENOENT) {
+        cp_err (errno, "cannot stat %s", cp_q (dst));
+        return -1;
+    }
+    int ds_ok = 0, existed = exists;
+    if (exists) {
+        if (S_ISLNK (dl.st_mode))
+            ds_ok = stat (dst, &ds) == 0;
+        else {
+            ds = dl;
+            ds_ok = 1;
+        }
+    }
+
+    if (as == CP_AS_SYMBOLIC && src[0] != '/'
+        && !(ds_ok && cp_same_name (src, dst))) {
         /* A relative target is only right beside the current directory. */
         char *dir = cp_parent (dst);
         struct stat here, there;
@@ -1173,24 +1260,9 @@ cp_copy (cp_ctx *c, const char *src, const char *dst, int top)
         }
     }
 
-    int exists = lstat (dst, &dl) == 0;
-    if (!exists && errno != ENOENT) {
-        cp_err (errno, "cannot stat %s", cp_q (dst));
-        return -1;
-    }
-    int ds_ok = 0;
-    if (exists) {
-        if (S_ISLNK (dl.st_mode))
-            ds_ok = stat (dst, &ds) == 0;
-        else {
-            ds = dl;
-            ds_ok = 1;
-        }
-    }
-
     /* Links between sources (-d, -a, --preserve=links). */
-    int track = c->p_links && !c->hard_link
-                && (ss.st_nlink > 1 || c->deref == CP_DEREF_ALWAYS || c->deref == CP_DEREF_ARGS);
+    int named_twice = ss.st_nlink > 1 || c->deref == CP_DEREF_ALWAYS || c->deref == CP_DEREF_ARGS;
+    int track = c->p_links && !c->hard_link && named_twice;
     cp_seen *earlier = track ? cp_seen_find (c, &ss) : NULL;
 
     if (exists) {
@@ -1219,6 +1291,22 @@ cp_copy (cp_ctx *c, const char *src, const char *dst, int top)
             if (cur->st_mtim.tv_sec > ss.st_mtim.tv_sec
                 || (cur->st_mtim.tv_sec == ss.st_mtim.tv_sec
                     && cur->st_mtim.tv_nsec >= ss.st_mtim.tv_nsec)) {
+                /* Up to date, yet names of one file are joined here, too,
+                   even without --preserve=links. */
+                if (!earlier && named_twice)
+                    earlier = cp_seen_find (c, &ss);
+                if (earlier) {
+                    int joined = dl.st_dev == earlier->ddev && dl.st_ino == earlier->dino;
+                    int told = c->verbose;
+                    c->verbose = 0;
+                    int rc = joined ? 0 : cp_link (c, src, dst, 0, earlier->follow, 1, earlier->dst);
+                    c->verbose = told;
+                    if (rc == 0 && told)
+                        cp_out ("removed %s\n", cp_q (dst));
+                    if (rc < 0)
+                        return rc;
+                } else if (named_twice)
+                    cp_seen_add (c, &ss, dst);
                 if (c->debug)
                     cp_out ("skipped %s\n", cp_q (dst));
                 return 1;
@@ -1246,7 +1334,8 @@ cp_copy (cp_ctx *c, const char *src, const char *dst, int top)
         }
         if (as == CP_AS_HARDLINK) {
             if (cp_decide (c, as, src, dst, &ss, &dl, &ds, ds_ok) == CP_DONE)
-                return 0;       /* already that link, or the file it leads to */
+                /* already that link, or the file it leads to */
+                return c->ask == CP_ASK_USER && !cp_confirm (c, dst, &dl) ? -1 : 0;
         } else if (earlier) {
             if (cp_same (&dl, &ss) && !S_ISLNK (dl.st_mode)) {
                 cp_err (0, "%s and %s are the same file", cp_q (src), cp_q (dst));
@@ -1289,8 +1378,11 @@ cp_copy (cp_ctx *c, const char *src, const char *dst, int top)
                 : S_ISFIFO (ss.st_mode) ? "cannot create fifo %s" : "cannot create special file %s", cp_q (dst));
         return -1;
     }
-    if (!top)
-        cp_seen_forget (c, dst, &ss);
+    if (!top && existed) {
+        cp_seen_forget (c, dst, &dl, &ss);
+        if (ds_ok && !cp_same (&dl, &ds))
+            cp_seen_forget (c, dst, &ds, &ss);
+    }
 
     int rc;
     if (earlier) {
@@ -1805,12 +1897,7 @@ cp_attr_list (cp_ctx *c, const char *option, const char *list, int on)
 static void
 cp_cleanup (cp_ctx *c)
 {
-    while (c->seen) {
-        cp_seen *next = c->seen->next;
-        free (c->seen->dst);
-        free (c->seen);
-        c->seen = next;
-    }
+    cp_seen_free (c, 1);
     cp_marks_free (&c->made);
     cp_marks_free (&c->dirs);
     cp_marks_free (&c->names);

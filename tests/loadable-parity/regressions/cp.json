@@ -882,6 +882,26 @@
       "expected_status": 0,
       "stdout": "== -a\nrc:0\nf=target\nh=target\nl=new\nn=new\nq=data\nz -> none\n== -d\nrc:0\nf=target\nh=target\nl=new\nn=new\nq=data\nz -> none\n== -af\nrc:0\nf=target\nh=target\nl=new\nn=new\nq=data\nz -> none\n== -p\nrc:0\nf=new\nh=new\nl -> f\nn=new\nq=data\nz -> none\n== -f\nrc:0\nf=new\nh=new\nl -> f\nn=new\nq=data\nz -> none\n== -a --remove-destination\nrc:0\nf=target\nh=target\nl=new\nn=new\nq=data\nz -> none\n== -a --no-preserve=links\nrc:0\nf=new\nh=new\nl -> f\nn=new\nq=data\nz -> none\n== -aL\nrc:0\nf=target\nh=target\nl=new\nn=new\nq=data\nz -> none\n== one name\nrc:0\nf=new\nl -> f\nn=new\nq=data\nz -> none\n== verbose\nremoved 'l'\n'n' -> 'l'\nrc:0\nf=target\nh=target\nl=new\nn=new\nq=data\nz -> none\n== another name of it\ncp: 'h' and 'l' are the same file\nrc:1\nf=target\nh=target\nl -> f\nn=new\nq=data\nz -> none\n== tree\nrc:0\nf=target\nh=target\nl=new\nq=data\nz -> none\n== attributes only -a\ncp: cannot create symbolic link 'q': File exists\nrc:1\nf=target\nh=target\nl -> f\nn=new\nq=data\nz -> none\n== attributes only -P\ncp: cannot create symbolic link 'q': File exists\nrc:1\nf=target\nh=target\nl -> f\nn=new\nq=data\nz -> none\n== attributes only -af\nrc:0\nf=target\nh=target\nl -> f\nn=new\nq -> none\nz -> none\n== attributes only -a -u\nrc:0\nf=target\nh=target\nl -> f\nn=new\nq=data\nz -> none\n== attributes only -a --remove-destination\nrc:0\nf=target\nh=target\nl -> f\nn=new\nq -> none\nz -> none\n== attributes only, fifo\ncp: cannot create fifo 'q': File exists\nrc:1\nf=target\nh=target\nl -> f\nn=new\nq=data\nz -> none\n== attributes only, fifo -f\ncp: cannot create fifo 'q': File exists\nrc:1\nf=target\nh=target\nl -> f\nn=new\nq=data\nz -> none\n",
       "stderr": "empty"
+    },
+    {
+      "id": "link_messages",
+      "kind": "contract",
+      "purpose": "names are told before a link fails, and what is the same file already",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; exec 2>&1; mkdir k; echo n > b; ln b k/c; cp -lv k/c nodir/x; cp -lv k/c /proc/x; cp -sv k/c k; cp -lv k/c b; echo $?; echo n | cp -lvi k/c b; echo $?\n",
+      "stdout": "'k/c' -> 'nodir/x'\ncp: cannot create hard link 'nodir/x' to 'k/c': No such file or directory\n'k/c' -> '/proc/x'\ncp: cannot create hard link '/proc/x' to 'k/c': No such file or directory\ncp: 'k/c' and 'k/c' are the same file\n0\ncp: overwrite 'b'? 1\n"
+    },
+    {
+      "id": "update_joins_names",
+      "kind": "contract",
+      "purpose": "-u joins the names of one file, even those that are up to date",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "mkdir a c; echo one > a/f; ln a/f c/h; for x in f h; do echo two > $x; touch -d 2040-01-01 $x; done; cp -uv --debug a/f c/h .; stat -c %h f h; cp -uv a/f c/h .; ln -s f l; cp -uv a/f c/h x 2>/dev/null || mkdir x; cp -av a/f c/h x; cp -auv a/f c/h x\n",
+      "stdout": "skipped './f'\nremoved './h'\nskipped './h'\n2\n2\nremoved './h'\n'a/f' -> 'x/f'\n'c/h' -> 'x/h'\nremoved 'x/h'\n"
     }
   ]
 }

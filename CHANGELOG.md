@@ -222,6 +222,9 @@ All notable changes to bash-os are recorded here. Versions follow
   were missing; `fsck`, `wipefs`, `blockdev`, `lsattr`, `rtacct` and `savelog`
   follow Debian in options and messages.
 - `dpkg --verify` prints what it finds at once, and MD5 sums are faster.
+- `cp -u` and `mv` join the names of one file at the target as Debian's do,
+  also when a name there is up to date; `mv --debug` tells what it skips, and
+  `cp -a` stays quick with very many hard links.
 - `fdisk` can be built for 32-bit ARM again.
 
 ### Changed

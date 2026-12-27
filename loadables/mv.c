@@ -361,6 +361,56 @@ mv_find_link (const mv_opts *o, const struct stat *src)
     return NULL;
 }
 
+/* Make DST, which may exist, another name of the file of ENTRY. */
+static int
+mv_relink (const mv_link *entry, const char *dst, const mv_opts *o)
+{
+    struct stat st;
+    int there = lstat (dst, &st) == 0, rc = 0;
+    if (!there)
+        rc = linkat (AT_FDCWD, entry->path, AT_FDCWD, dst, 0);
+    else if (st.st_dev != entry->destination_dev || st.st_ino != entry->destination_ino) {
+        /* A new name beside DST takes its place, so DST never is missing. */
+        const char *slash = strrchr (dst, '/');
+        int dir = slash ? (int) (slash - dst) + 1 : 0;
+        char *made = NULL;
+        rc = -1;
+        for (int i = 0; i < 100 && rc < 0; i++) {
+            free (made);
+            if (asprintf (&made, "%.*s.mv-link-%ld-%d", dir, dst, (long) getpid (), i) < 0) {
+                made = NULL;
+                break;
+            }
+            rc = linkat (AT_FDCWD, entry->path, AT_FDCWD, made, 0);
+            if (rc < 0 && errno != EEXIST)
+                break;
+        }
+        if (rc == 0 && rename (made, dst) < 0) {
+            int error = errno;
+            unlink (made);
+            errno = error;
+            rc = -1;
+        }
+        free (made);
+    }
+    if (rc < 0) {
+        mv_error2 ("cannot create hard link %s to %s: %s", dst, entry->path, errno);
+        return -1;
+    }
+    if (there && o->verbose)
+        mv_say ("removed", dst, NULL, NULL, NULL);
+    return 0;
+}
+
+/* Not moved: DST stays, and --debug says so. */
+static int
+mv_skipped (const char *dst, const mv_opts *o)
+{
+    if (o->debug)
+        mv_say ("skipped", dst, NULL, NULL, NULL);
+    return 1;
+}
+
 /* ------------------------------------------------------------------ */
 /* copying across file systems */
 
@@ -972,7 +1022,7 @@ mv_one (const char *src, const char *dst, mv_opts *o, int stripped)
     char *backup = NULL;
     if (dst_exists) {
         if (o->prompt == MV_NO_CLOBBER || o->update == MV_UPDATE_NONE)
-            return 1;
+            return mv_skipped (dst, o);
         if (o->update == MV_UPDATE_NONE_FAIL) {
             mv_error1 ("not replacing %s", dst, 0);
             return -1;
@@ -989,8 +1039,14 @@ mv_one (const char *src, const char *dst, mv_opts *o, int stripped)
         }
         if (o->update == MV_UPDATE_OLDER && !S_ISDIR (ss.st_mode) &&
             (ds.st_mtim.tv_sec > ss.st_mtim.tv_sec ||
-             (ds.st_mtim.tv_sec == ss.st_mtim.tv_sec && ds.st_mtim.tv_nsec >= ss.st_mtim.tv_nsec)))
-            return 1;
+             (ds.st_mtim.tv_sec == ss.st_mtim.tv_sec && ds.st_mtim.tv_nsec >= ss.st_mtim.tv_nsec))) {
+            /* Up to date, yet the names of one file are joined there, too. */
+            mv_link *first = ss.st_nlink > 1 ? mv_find_link (o, &ss) : NULL;
+            if (first ? mv_relink (first, dst_sys, o) < 0
+                : ss.st_nlink > 1 && mv_remember (&o->links, &ss, dst_sys) < 0)
+                return -1;
+            return mv_skipped (dst, o);
+        }
         if (o->prompt != MV_FORCE) {
             int unwritable = !S_ISLNK (ds.st_mode) &&
                              faccessat (AT_FDCWD, dst, W_OK, AT_EACCESS) != 0;
@@ -1043,6 +1099,22 @@ mv_one (const char *src, const char *dst, mv_opts *o, int stripped)
         return 0;
     }
 
+    /* A further name of a file that was moved here becomes a link to it. */
+    int joins = dst_exists && ss.st_nlink > 1 && !S_ISDIR (ss.st_mode);
+    mv_link *first = joins ? mv_find_link (o, &ss) : NULL;
+    if (first) {
+        int done = mv_relink (first, dst_sys, o);
+        if (done == 0 && unlink (src) < 0) {
+            mv_error1 ("cannot remove %s: %s", src, errno);
+            done = -1;
+        } else if (done == 0 && o->verbose)
+            mv_say ("removed", src, NULL, NULL, NULL);
+        else if (done < 0)
+            mv_unbackup (dst, backup, o);
+        free (backup);
+        return done;
+    }
+
     int rc;
     if (!dst_exists && (o->prompt == MV_NO_CLOBBER || o->update == MV_UPDATE_NONE ||
                         o->update == MV_UPDATE_NONE_FAIL)) {
@@ -1053,7 +1125,7 @@ mv_one (const char *src, const char *dst, mv_opts *o, int stripped)
                 mv_error1 ("not replacing %s", dst, 0);
                 return -1;
             }
-            return 1;
+            return mv_skipped (dst, o);
         }
         if (rc < 0 && (errno == ENOSYS || errno == EINVAL))
             rc = rename (src, dst_sys);
@@ -1063,7 +1135,7 @@ mv_one (const char *src, const char *dst, mv_opts *o, int stripped)
         if (o->verbose)
             mv_say ("renamed", src, "->", dst, backup);
         free (backup);
-        return 0;
+        return joins ? mv_remember (&o->links, &ss, dst_sys) : 0;
     }
     int error = errno;
     if (error == EXDEV && !o->no_copy)

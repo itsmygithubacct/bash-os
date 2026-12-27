@@ -530,7 +530,11 @@
       "id": "quoted-trailing-slash-destinations",
       "kind": "parity",
       "purpose": "Compare quoted diagnostics for missing directories, the source directory and a private unwritable directory on the same filesystem. Each refusal must leave the source in place.",
-      "requires": ["mv", "mkdir", "chmod"],
+      "requires": [
+        "mv",
+        "mkdir",
+        "chmod"
+      ],
       "script": "printf data > f\nmkdir locked\nchmod 555 locked\nfor dest in 'no such' \"it's\" '' locked; do\n  rc=0; mv f \"./$dest/\" || rc=$?\n  [[ $rc == 1 && $(<f) == data ]]\ndone",
       "expected_status": 0,
       "stderr": "exact"
@@ -544,6 +548,16 @@
       "expected_status": 0,
       "stdout": "mv: backing up 'b' might destroy source;  'b~' not moved\nrc=1\nold\nnew\nmv: backing up 'c' might destroy source;  'c.k' not moved\nrc=1\nold\nnew\nrc=0\nnew\nold\nrc=0\nnew\nold\n",
       "stderr": "empty"
+    },
+    {
+      "id": "names_of_one_file",
+      "kind": "contract",
+      "purpose": "names of one file are joined at the target, also when it is up to date",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "n() { rm -rf k a b c d; mkdir k; echo n > a; ln a b; ln a c; for x; do echo o > k/$x; touch -d @5 k/$x; done; }\ns() { ls . k; ls -i k | awk '{print $1}' | sort | uniq -c | awk '{print $1}'; }\nn a c; mv -v a b c k; s; n a b; mv -bv a b c k; s; n a b; touch -d 2040-01-01 k/a k/b; mv -uv --debug a b c k; s; n a; mv -nv --debug a k\n",
+      "stdout": "renamed 'a' -> 'k/a'\nrenamed 'b' -> 'k/b'\nremoved 'k/c'\nremoved 'c'\n.:\nk\n\nk:\na\nb\nc\n3\nrenamed 'a' -> 'k/a' (backup: 'k/a~')\nremoved 'b'\nrenamed 'c' -> 'k/c'\n.:\nk\n\nk:\na\na~\nb\nb~\nc\n3\n1\n1\nskipped 'k/a'\nremoved 'k/b'\nskipped 'k/b'\nrenamed 'c' -> 'k/c'\n.:\na\nb\nk\n\nk:\na\nb\nc\n1\n2\nskipped 'k/a'\n"
     }
   ]
 }
