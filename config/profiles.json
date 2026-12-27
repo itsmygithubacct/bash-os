@@ -238,6 +238,7 @@
       "blkid",
       "lsblk",
       "dmesg",
+      "dmidecode",
       "sysctl",
       "ionice",
       "renice",

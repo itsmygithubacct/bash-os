@@ -269,6 +269,7 @@ gettext.sh
 dircolors
 dirname
 dmesg
+dmidecode
 dmsetup
 doas
 du

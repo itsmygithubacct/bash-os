@@ -120,6 +120,7 @@ zstd: adapt auto-threads decompress dict exclude-compressed fast filelist force 
 zstdcat: adapt auto-threads decompress dict exclude-compressed fast filelist force format help keep long maxdict no-dict output-dir-flat output-dir-mirror patch-from priority quiet rm rsyncable single-thread size-hint stdout stream-size target-compressed-block-size test trace train train-cover train-fastcover train-legacy ultra verbose version
 blkid: cache-file no-encoding no-part-details garbage-collect output list-filesystems match-tag match-token list-one label uuid probe hint info size offset usages match-types version help
 blockdev: flushbufs getalignoff getbsz getdiscardzeroes getdiskseq getfra getiomin getioopt getmaxsect getpbsz getra getro getsize getsize64 getss getsz getzonesz help report rereadpt setbsz setfra setra setro setrw version
+dmidecode: dev-mem dump dump-bin from-dump handle help list-strings list-types no-quirks no-sysfs oem-string quiet string type version
 dmsetup: addnodeoncreate addnodeonresume checks columns concise deferred exec force gid headings help inactive major manglename minor mode nameprefixes noflush noheadings nolockfs noopencount notable noudevrules noudevsync readahead readonly retry select separator setuuid showkeys sort table target tree udevcookie uid uuid verbose verifyudev version yes
 fatlabel: codepage help reset version volume-id
 fdisk: bytes color compatibility cylinders getsz heads help list list-details lock noauto-pt output protect-boot sectors sector-size type units version wipe wipe-partitions

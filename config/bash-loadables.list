@@ -511,6 +511,7 @@ signal|signal
 hostid|hostid
 sysctl|sysctl
 dmesg|dmesg
+dmidecode|dmidecode [OPTIONS]
 genl|genl
 mlock|mlock
 utmp|utmp

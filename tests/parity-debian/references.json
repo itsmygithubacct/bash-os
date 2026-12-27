@@ -523,6 +523,16 @@
     },
     {
       "loadables": [
+        "dmidecode"
+      ],
+      "kind": "cli",
+      "packages": [
+        "dmidecode"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
         "dmsetup"
       ],
       "kind": "cli",
