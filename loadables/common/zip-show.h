@@ -281,7 +281,7 @@ uz_info_next (const struct zip_entry *e)
 static int
 uz_info (void)
 {
-    uint64_t at = (uint64_t) ((int64_t) uz_end.offset + uz_end.extra), files = 0, size = 0, packed = 0, end = 0;
+    uint64_t at = uz_end.offset + (uint64_t) uz_end.extra, files = 0, size = 0, packed = 0, end = 0;
     int status = UZ_OK, known = 1;
     for (uint64_t i = 0; i < uz_end.entries; i++) {
         struct zip_entry e;

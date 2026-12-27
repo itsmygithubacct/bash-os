@@ -29,6 +29,7 @@ cpio
 cron
 curl
 dc
+debconf
 debconf-utils
 debianutils
 dhcpcd-base
@@ -62,6 +63,8 @@ gettext
 gettext-base
 git
 gnupg
+gpg
+gpgv
 grep
 gzip
 hdparm

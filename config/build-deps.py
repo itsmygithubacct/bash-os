@@ -306,7 +306,8 @@ def build(parser, args, cc, target, prefix, needed):
             json.dumps({**identity, 'checksums': checksums}, indent=2)+'\n')
         backup = work/'previous'
         if prefix.exists():
-            prefix.rename(backup)
+            # An overlay file system does not rename a folder of a lower layer.
+            shutil.move(prefix, backup)
         try:
             install.rename(prefix)
         except BaseException:

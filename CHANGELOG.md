@@ -21,6 +21,9 @@ All notable changes to bash-os are recorded here. Versions follow
   `nm -C` does, too.
   `objdump -d` knows the common x86 instructions; `strip` can also write a
   separate file with the debug data.
+- `localedef` is a new command that compiles locales from their sources, with
+  the same bytes as Debian's for all locales Debian supports, and adds them to
+  the locale archive, lists them and deletes them.
 - `ftp` and `tftp` are new commands for the older file transfer protocols, by
   dialog or script; `ftp` also takes addresses of files.
 - `parallel` is a new command that runs shell jobs side by side on this
