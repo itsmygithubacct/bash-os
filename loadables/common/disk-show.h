@@ -60,19 +60,12 @@ ds_long_size (uint64_t bytes, char *text, size_t room)
 static char *
 ds_fine_size (uint64_t bytes, char *text, size_t room)
 {
-    int power = 0;
-    while (power < 6 && bytes >> (10 * (power + 1)))
-        power++;
-    int shift = 10 * power;
-    uint64_t whole = bytes >> shift, rest = bytes - (whole << shift), part = 0;
-    if (shift) {
-        part = ((rest >> 8) * 100 + ((rest & 255) * 100 >> 8) + ((uint64_t) 1 << (shift - 9))) >> (shift - 8);
-        whole += part / 100;
-        part %= 100;
-    }
+    uint64_t whole;
+    unsigned part;
+    int power = bos_size_split (bytes, 100, &whole, &part);
     char decimal[8] = "";
     if (part)
-        snprintf (decimal, sizeof decimal, part % 10 ? ".%02d" : ".%d", (int) (part % 10 ? part : part / 10));
+        snprintf (decimal, sizeof decimal, part % 10 ? ".%02u" : ".%u", part % 10 ? part : part / 10);
     snprintf (text, room, "%" PRIu64 "%s %c%s", whole, decimal, "BKMGTPE"[power], power ? "iB" : "");
     return text;
 }
