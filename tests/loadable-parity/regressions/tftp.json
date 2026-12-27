@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "loadable": "tftp",
+  "reference": "Debian 13 tftp-hpa 5.3 in the reference container.",
+  "coverage": [
+    "Options, prompts, command abbreviations, session state and local errors."
+  ],
+  "exclusions": [
+    "UDP transfers need a loopback server. Command descriptions are original."
+  ],
+  "cases": [
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Version, usage, missing arguments, combined flags and invalid values.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; export LC_ALL=C\np() { tftp \"$@\" </dev/null; echo \" = $?\"; }\np\np -V\np -h\np -?\np --version\np --help\np --\np -m\np -R\np -m BINARY\np -R 2:1\np -R 5:65536\np -R 42\np -R 1:2 -vl\np -v -m image -V\np 127.0.0.1 69 extra\n",
+      "stdout": "(to)  = 0\ntftp-hpa 5.3, without readline\n = 0\nUsage: tftp [-4][-6][-v][-l][-m mode] [host [port]] [-c command]\n = 0\nUsage: tftp [-4][-6][-v][-l][-m mode] [host [port]] [-c command]\n = 64\nUsage: tftp [-4][-6][-v][-l][-m mode] [host [port]] [-c command]\n = 64\nUsage: tftp [-4][-6][-v][-l][-m mode] [host [port]] [-c command]\n = 64\nUsage: tftp [-4][-6][-v][-l][-m mode] [host [port]] [-c command]\n = 64\nUsage: tftp [-4][-6][-v][-l][-m mode] [host [port]] [-c command]\n = 64\nUsage: tftp [-4][-6][-v][-l][-m mode] [host [port]] [-c command]\n = 64\ntftp: invalid mode: BINARY\n = 64\nBad port range: 2:1\n = 64\nBad port range: 5:65536\n = 64\nBad port range: 42\n = 64\n(to)  = 0\nmode set to octet\ntftp-hpa 5.3, without readline\n = 0\nUsage: tftp [-4][-6][-v][-l][-m mode] [host [port]] [-c command]\n = 64\n"
+    },
+    {
+      "id": "command",
+      "kind": "contract",
+      "purpose": "Run a single command, including abbreviated names and invalid input.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; export LC_ALL=C\np() { tftp \"$@\" </dev/null; echo \" = $?\"; }\np -c status\np 127.0.0.1 -c\np 127.0.0.1 -c status\np -vl 127.0.0.1 1234 -m binary -c s\np 127.0.0.1 -c mode\np 127.0.0.1 -c m wrong\np 127.0.0.1 -c invalid\np 127.0.0.1 -c t ambiguous\np 127.0.0.1 -c help unknown t\np 127.0.0.1 -c timeout -2\np 127.0.0.1 -c put missing\np 127.0.0.1 -c get file missing/target\np 127.0.0.1 -c quit\n",
+      "stdout": "(to)  = 0\ntftp>  = 0\nConnected to 127.0.0.1.\nMode: netascii Verbose: off Tracing: off Literal: off\nRexmt-interval: 5 seconds, Max-timeout: 25 seconds\n = 0\nmode set to octet\nConnected to 127.0.0.1 (127.0.0.1), port 1234\nConnected to 127.0.0.1.\nMode: octet Verbose: on Tracing: off Literal: on\nRexmt-interval: 5 seconds, Max-timeout: 25 seconds\n = 0\nUsing netascii mode to transfer files.\n = 0\nwrong: unknown mode\nusage: m [ netascii | ascii | octet | binary | image ]\n = 0\ntftp: invalid command: (null)\n = 64\ntftp: invalid command: ambiguous\n = 64\ntftp-hpa 5.3\n?Invalid help command unknown\n?Ambiguous help command t\n = 0\n-2: bad value\n = 0\ntftp: missing: No such file or directory\n = 0\ntftp: missing/target: No such file or directory\n = 0\n = 0\n"
+    },
+    {
+      "id": "session",
+      "kind": "contract",
+      "purpose": "Check prompts, toggles, format aliases and timeout settings across commands.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; export LC_ALL=C\ntftp <<'END'\n127.0.0.1\ns\nv\ntr\nl\nm image\na\nbin\nr 2\nti 8\ns\nmode netascii\nmode\ntimeout -1\nrexmt xyz\nverbose\ntrace\nliteral\ns\nq\nEND\necho \" = $?\"\n",
+      "stdout": "(to) tftp> Connected to 127.0.0.1.\nMode: netascii Verbose: off Tracing: off Literal: off\nRexmt-interval: 5 seconds, Max-timeout: 25 seconds\ntftp> Verbose mode on.\ntftp> Packet tracing on.\ntftp> Literal mode on.\ntftp> mode set to octet\ntftp> mode set to netascii\ntftp> mode set to octet\ntftp> tftp> tftp> Connected to 127.0.0.1.\nMode: octet Verbose: on Tracing: on Literal: on\nRexmt-interval: 2 seconds, Max-timeout: 8 seconds\ntftp> mode set to netascii\ntftp> Using netascii mode to transfer files.\ntftp> -1: bad value\ntftp> tftp> Verbose mode off.\ntftp> Packet tracing off.\ntftp> Literal mode off.\ntftp> Connected to 127.0.0.1.\nMode: netascii Verbose: off Tracing: off Literal: off\nRexmt-interval: 0 seconds, Max-timeout: 8 seconds\ntftp>  = 0\n"
+    },
+    {
+      "id": "prompts",
+      "kind": "contract",
+      "purpose": "Empty replies, missing hosts, invalid commands and ambiguous prefixes.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; export LC_ALL=C\ntftp <<'END'\n\ns\nt\ninvalid\nc a b c\ng a\np a\nget\n\nput\n\ntimeout\n\nrexmt\n\nr 1 2\nmode a b\nq\nEND\necho \" = $?\"\n",
+      "stdout": "(to) usage: connect host-name [port]\ntftp> Not connected.\nMode: netascii Verbose: off Tracing: off Literal: off\nRexmt-interval: 5 seconds, Max-timeout: 25 seconds\ntftp> ?Ambiguous command\ntftp> ?Invalid command\ntftp> usage: c host-name [port]\ntftp> usage: g host:file host:file ... file, or\n       g file file ... file if connected\ntftp> No target machine specified.\ntftp> (files) usage: get host:file host:file ... file, or\n       get file file ... file if connected\ntftp> (file) usage: send file ... host:target, or\n       send file ... target (when already connected)\ntftp> (value) usage: maximum-timeout value\ntftp> (value) usage: rexmt-timeout value\ntftp> usage: r value\ntftp> usage: mode [ netascii | ascii | octet | binary | image ]\ntftp>  = 0\n"
+    },
+    {
+      "id": "address",
+      "kind": "contract",
+      "purpose": "Family flags, bad port, and attempts to reconnect.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; export LC_ALL=C\np() { tftp \"$@\" </dev/null; echo \" = $?\"; }\np -4 127.0.0.1 -c s\np -6 ::1 -c s\np -46 127.0.0.1 -c s\np 127.0.0.1 65536 -c s\np -v 127.0.0.1 -c connect 127.0.0.1\n",
+      "stdout": "Error: Name or service not known\n127.0.0.1: unknown host\nNot connected.\nMode: netascii Verbose: off Tracing: off Literal: off\nRexmt-interval: 5 seconds, Max-timeout: 25 seconds\n = 0\nError: Name or service not known\n::1: unknown host\nNot connected.\nMode: netascii Verbose: off Tracing: off Literal: off\nRexmt-interval: 5 seconds, Max-timeout: 25 seconds\n = 0\nError: Name or service not known\n127.0.0.1: unknown host\nNot connected.\nMode: netascii Verbose: off Tracing: off Literal: off\nRexmt-interval: 5 seconds, Max-timeout: 25 seconds\n = 0\n65536: bad port number\nNot connected.\nMode: netascii Verbose: off Tracing: off Literal: off\nRexmt-interval: 5 seconds, Max-timeout: 25 seconds\n = 0\nConnected to 127.0.0.1 (127.0.0.1), port 69\nError: Name or service not known\n127.0.0.1: unknown host\n = 0\n"
+    },
+    {
+      "id": "input",
+      "kind": "contract",
+      "purpose": "Read a host before -c, split long lines at the input limit, and handle a final line without a newline.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; export LC_ALL=C\nprintf '127.0.0.1 2345\\ns\\nq\\n' | tftp -v -c status\nprintf '%0200d\\ns\\nq\\n' 0 | tftp 127.0.0.1\nprintf 'mode' | tftp 127.0.0.1\necho \" = $?\"\n",
+      "stdout": "(to) Connected to 127.0.0.1 (127.0.0.1), port 2345\nConnected to 127.0.0.1.\nMode: netascii Verbose: on Tracing: off Literal: off\nRexmt-interval: 5 seconds, Max-timeout: 25 seconds\ntftp> ?Invalid command\ntftp> ?Invalid command\ntftp> Connected to 127.0.0.1.\nMode: netascii Verbose: off Tracing: off Literal: off\nRexmt-interval: 5 seconds, Max-timeout: 25 seconds\ntftp> tftp> Using netascii mode to transfer files.\ntftp>  = 0\n"
+    }
+  ]
+}

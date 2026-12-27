@@ -491,6 +491,7 @@ tail
 tar
 taskset
 tee
+tftp
 time
 timeout
 top

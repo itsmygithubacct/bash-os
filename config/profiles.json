@@ -514,6 +514,7 @@
       "ssh",
       "ssh-keygen",
       "sshd",
+      "tftp",
       "ftp",
       "sftp",
       "sftp-server",

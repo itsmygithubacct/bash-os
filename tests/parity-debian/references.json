@@ -690,6 +690,16 @@
     },
     {
       "loadables": [
+        "tftp"
+      ],
+      "kind": "cli",
+      "packages": [
+        "tftp-hpa"
+      ],
+      "notes": "Command handling and session state without a remote server."
+    },
+    {
+      "loadables": [
         "ftp"
       ],
       "kind": "cli",
