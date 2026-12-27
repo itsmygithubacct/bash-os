@@ -90,6 +90,7 @@ kmod
 ldap-utils
 less
 libc-bin
+libc-dev-bin
 libcap2-bin
 libegl-mesa0
 libegl1

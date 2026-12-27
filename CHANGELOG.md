@@ -44,6 +44,22 @@ All notable changes to bash-os are recorded here. Versions follow
 - `wg-quick` is a new command that starts and stops a WireGuard tunnel from its
   file. `wg` has `show` for single fields, `showconf`, `addconf`, `syncconf` and
   preshared keys.
+- `debugfs`, `e2image`, `e2undo`, `e2freefrag`, `e2mmpstatus`, `e4defrag`,
+  `mklost+found` and `logsave` are new commands that look into, change, copy
+  and restore ext file systems.
+- `cfdisk`, `partprobe`, `resizepart`, `blkzone` and `blkpr` are new commands
+  for disks and partitions; `mkfs.cramfs`, `fsck.cramfs` and `mkfs.bfs` make and
+  check small file systems, and `dosfsck`, `dosfslabel`, `fsck.msdos`,
+  `fsck.vfat` and `mkfs.msdos` are further names of the FAT commands. `chcpu`,
+  `chmem` and `readprofile` are new, too.
+- `zic` compiles time zones with the same bytes as Debian's; `gencat` and
+  `iconvconfig` make message catalogs and the cache of character sets, and
+  `locale-gen`, `update-locale` and `validlocale` manage locales.
+- `runsv`, `runsvdir`, `runsvchdir`, `svlogd`, `chpst` and `utmpset` are new
+  commands that start, watch and log services as runit does.
+- `git-upload-pack`, `git-receive-pack`, `git-upload-archive` and `git-shell` are
+  new commands that serve repositories over SSH, and `scalar` looks after large
+  ones. A push is taken in apart until it has been checked.
 - `parallel` is a new command that runs shell jobs side by side on this
   machine, with the options of GNU parallel for input, output, retries and logs.
 - `ethtool`, `lspci`, `lsusb` and `dmidecode` are new commands that show network
@@ -243,6 +259,8 @@ All notable changes to bash-os are recorded here. Versions follow
   `cp -a` stays quick with very many hard links.
 - `objdump -d` knows SIMD, extended integer and system instructions, and
   `readelf --lint` checks the index of an archive.
+- `dialog` and `whiptail` have their own options, keys, colours and results, as
+  the two programs of Debian do, and `dialog` more widgets and `~/.dialogrc`.
 - `fdisk` can be built for 32-bit ARM again.
 
 ### Changed
