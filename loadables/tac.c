@@ -36,11 +36,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
-#ifdef __GLIBC__
-# include <regex.h>
-#else
-# include "sed-regex.h"
-#endif
+#include "regex-any.h"
 #include <stdint.h>
 #include <limits.h>
 #include <fcntl.h>

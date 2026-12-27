@@ -13,11 +13,7 @@
 #include <limits.h>
 #include <math.h>
 #include <stdint.h>
-#ifdef __GLIBC__
-# include <regex.h>
-#else
-# include "sed-regex.h"
-#endif
+#include "regex-any.h"
 #include <sys/resource.h>
 
 enum { M4_FAILED = 1, M4_VERSION_WRONG = 63, M4_NAMES = 4096 };

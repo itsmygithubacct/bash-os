@@ -164,8 +164,8 @@ smaller builds include each of the 100 new names.
 - `bashkmod modprobe` goes on when a module that the wanted one needs is loaded
   already, and `modprobe -r` when another module still uses one.
 - A background job that ended while `fail2ban` waited for its firewall command stayed in the list of the shell as running, and no `CHLD` trap ran for it.
-
 - `cp -i`, `mv -i` and `find -ok` take the yes of the locale, such as `j` in German, as `rm -i` and `ln -i` did.
+- In a build with musl, `git grep` passed over lines with an invalid character, and so did other searches of `git`.
 - On 32-bit machines a command that waited could miss `^\`, or a signal that ends the shell while a trap on `EXIT` is set, when it came just before the wait.
 
 ### Changed
@@ -179,8 +179,8 @@ smaller builds include each of the 100 new names.
 
 - `cmp`, `sort -g`, `cksum` and `sha512sum` are 1.7 to twelve times faster with large files. `cmp` and `diff` do not read a file that is
   compared with itself, and `diff -q` does not read files of different sizes.
-- `base64 -d`, `basenc -d`, `openssl base64 -d` and `bashbase64 -d` are 5 to 22 times faster with large files, and `basenc --base64`,
-  `openssl base64` and `uuencode -m` two to four times. `xxd -p` is 26 times faster, `cksum -a crc32b` four times and `cat -n` up to twice, with long lines.
+- `base64 -d`, `basenc -d`, `openssl base64 -d` and `bashbase64 -d` are 5 to 17 times faster with large files, and `basenc --base64`,
+  `openssl base64` and `uuencode -m` two to four times. `xxd -p` is 15 times faster, `cksum -a crc32b` almost four times and `cat -n` up to twice, with long lines.
 - Code that many commands share is in the shell once, which makes the `full` executable 1.5 MB smaller and saves 4 MB of memory for variables.
 
 ### Building

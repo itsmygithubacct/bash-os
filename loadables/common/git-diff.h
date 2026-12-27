@@ -11,7 +11,7 @@
 #ifndef BASH_OS_COMMON_GIT_DIFF_H
 #define BASH_OS_COMMON_GIT_DIFF_H
 
-#include <regex.h>
+#include "regex-any.h"
 
 /* ---- options ------------------------------------------------------------ */
 

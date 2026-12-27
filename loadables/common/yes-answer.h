@@ -8,9 +8,7 @@
 #include <langinfo.h>
 #include <unistd.h>
 #include "utility-signal.h"
-#ifndef BASHOS_SED_REGEX_H      /* it has the same functions */
-#include <regex.h>
-#endif
+#include "regex-any.h"
 
 /* 1 for yes, 0 for no and -1 for anything else, as rpmatch(3), which musl
    does not have. */

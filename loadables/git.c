@@ -39,7 +39,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <regex.h>
+#include "regex-any.h"
 #include <signal.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -20907,7 +20907,8 @@ git_cmd_notes (git_context *ctx, WORD_LIST *args)
     if (!strcmp (verb, "list") || !strcmp (verb, "show")) {
         int rc = 0;
         if (!n_objects && !strcmp (verb, "list")) {
-            qsort (notes.held, notes.n, sizeof *notes.held, git_notes_order);
+            if (notes.n)
+                qsort (notes.held, notes.n, sizeof *notes.held, git_notes_order);
             for (size_t i = 0; i < notes.n; i++)
                 printf ("%s %s\n", notes.held[i].blob, notes.held[i].object);
         } else {

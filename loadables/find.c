@@ -41,11 +41,7 @@
 #include <fnmatch.h>
 #include <locale.h>
 #include <wchar.h>
-#ifdef __GLIBC__
-# include <regex.h>
-#else
-# include "sed-regex.h"
-#endif
+#include "regex-any.h"
 #include <pwd.h>
 #include <grp.h>
 #include <sys/stat.h>
