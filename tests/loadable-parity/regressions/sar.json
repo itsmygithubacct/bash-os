@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "loadable": "sar",
+  "reference": "Debian 13 sysstat 12.7.5, LC_ALL=C",
+  "coverage": [
+    "Options, errors and status",
+    "Live columns, precision and summaries"
+  ],
+  "exclusions": [
+    "Machine-specific counters and timestamps",
+    "File writing and cross-reading are exercised in tests/sar-vm.sh"
+  ],
+  "cases": [
+    {
+      "id": "errors",
+      "kind": "contract",
+      "purpose": "Check the first diagnostic line and status for each invocation.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nset +e\nset -f\nfor args in '-Z' '--bogus' '--version' '--dec=3' '--dec=01' '--' '-P' '-P x' '-P 8192' '-P 2-1' '-P 1,ALL' '-q BOGUS' '-n dev' '-n DEV,XYZ' '-m POWER' '-I cpu' '-u all' '-r foo' '-s 24:00' '-s 01:60' '-s 01:11:90' '-i' '-i 0' '-i bad' '-i 1 1 1' '0 1' '1 0' '2 3 4' '-123' '-f a -f b' '-f a 0' '-f a -1' '-s 12:00 0' '-f /missing-sar-record' '-f /missing-sar-record -A -I SUM -P all' '-i 2 -f /missing-sar-record' '-C -s 09:00 -e 18:00 -f /missing-sar-record' '--sadc' '-V' '--help'; do\n    out=$(sar $args 2>&1)\n    status=$?\n    printf '%s -> %s %s\\n' \"$args\" \"$status\" \"${out%%$'\\n'*}\"\ndone\n",
+      "stdout": "-Z -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n--bogus -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n--version -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n--dec=3 -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n--dec=01 -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n-- -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n-P -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n-P x -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n-P 8192 -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n-P 2-1 -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n-P 1,ALL -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n-q BOGUS -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n-n dev -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n-n DEV,XYZ -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n-m POWER -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n-I cpu -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n-u all -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n-r foo -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n-s 24:00 -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n-s 01:60 -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n-s 01:11:90 -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n-i -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n-i 0 -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n-i bad -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n-i 1 1 1 -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n0 1 -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n1 0 -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n2 3 4 -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n-123 -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n-f a -f b -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n-f a 0 -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n-f a -1 -> 1 Usage: sar [ options ] [ <interval> [ <count> ] ]\n-s 12:00 0 -> 1 Not reading from a system activity file (use -f option)\n-f /missing-sar-record -> 2 Cannot open /missing-sar-record: No such file or directory\n-f /missing-sar-record -A -I SUM -P all -> 2 Cannot open /missing-sar-record: No such file or directory\n-i 2 -f /missing-sar-record -> 2 Cannot open /missing-sar-record: No such file or directory\n-C -s 09:00 -e 18:00 -f /missing-sar-record -> 2 Cannot open /missing-sar-record: No such file or directory\n--sadc -> 0 Data collector found: /usr/libexec/sysstat/sadc\n-V -> 0 sysstat version 12.7.5\n--help -> 0 Usage: sar [ options ] [ <interval> [ <count> ] ]\n"
+    },
+    {
+      "id": "layout",
+      "kind": "contract",
+      "purpose": "Check report columns and row counts with live values replaced by N.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC S_COLORS=never\nset -f\nset +e\nfor args in '0' '-u ALL -P 0 0' '-P 0,all --dec=0 0' '-BbwWv 0' '-r ALL -SH 0' '-q LOAD 0' '-n SOCK,TCP,UDP 0' '-n DEV --iface=lo 0' '-n EDEV --iface=lo -p 0' '-h -u 0' '-w -x 1 1'; do\n    out=$(sar $args 2>&1)\n    echo \"$args -> $?\"\n    while IFS= read -r line; do\n        case $line in Linux*|'') continue;; esac\n        line=${line:8}\n        while [[ $line =~ ^([^0-9]*)([0-9]+([.][0-9]+)?)(.*)$ ]]; do\n            printf '%s' \"${BASH_REMATCH[1]// /}N\"\n            line=${BASH_REMATCH[4]}\n        done\n        echo \"${line// /}\"\n    done <<< \"$out\"\ndone\n",
+      "stdout": "0 -> 0\nCPU%user%nice%system%iowait%steal%idle\nallNNNNNN\n-u ALL -P 0 0 -> 0\nCPU%usr%nice%sys%iowait%steal%irq%soft%guest%gnice%idle\nNNNNNNNNNNN\n-P 0,all --dec=0 0 -> 0\nCPU%user%nice%system%iowait%steal%idle\nallNNNNNN\nNNNNNNN\n-BbwWv 0 -> 0\nproc/scswch/s\nNN\npswpin/spswpout/s\nNN\npgpgin/spgpgout/sfault/smajflt/spgfree/spgscank/spgscand/spgsteal/spgprom/spgdem/s\nNNNNNNNNNN\ntpsrtpswtpsdtpsbread/sbwrtn/sbdscd/s\nNNNNNNN\ndentunusdfile-nrinode-nrpty-nr\nNNNN\n-r ALL -SH 0 -> 0\nkbmemfreekbavailkbmemused%memusedkbbufferskbcachedkbcommit%commitkbactivekbinactkbdirtykbanonpgkbslabkbkstackkbpgtblkbvmused\nNNNNNNNNNNNNNNNN\nkbswpfreekbswpused%swpusedkbswpcad%swpcad\nNNNNN\nkbhugfreekbhugused%hugusedkbhugrsvdkbhugsurp\nNNNNN\n-q LOAD 0 -> 0\nrunq-szplist-szldavg-Nldavg-Nldavg-Nblocked\nNNNNNN\n-n SOCK,TCP,UDP 0 -> 0\ntotscktcpsckudpsckrawsckip-fragtcp-tw\nNNNNNN\nactive/spassive/siseg/soseg/s\nNNNN\nidgm/sodgm/snoport/sidgmerr/s\nNNNN\n-n DEV --iface=lo 0 -> 0\nIFACErxpck/stxpck/srxkB/stxkB/srxcmp/stxcmp/srxmcst/s%ifutil\nloNNNNNNNN\n-n EDEV --iface=lo -p 0 -> 0\nrxerr/stxerr/scoll/srxdrop/stxdrop/stxcarr/srxfram/srxfifo/stxfifo/sIFACE\nNNNNNNNNNlo\n-h -u 0 -> 0\nCPU%user%nice%system%iowait%steal%idle\nallN%N%N%N%N%N%\n-w -x 1 1 -> 0\nproc/scswch/s\nNN\nproc/scswch/s\nNN\nNN\nNN\n"
+    }
+  ]
+}

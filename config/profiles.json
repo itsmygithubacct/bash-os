@@ -313,6 +313,7 @@
       "iostat",
       "mpstat",
       "pidstat",
+      "sar",
       "gmake",
       "openssl",
       "logger",

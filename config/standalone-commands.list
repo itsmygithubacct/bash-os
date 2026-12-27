@@ -80,6 +80,7 @@ fdupes
 iostat
 mpstat
 pidstat
+sar
 make
 gmake
 openssl
