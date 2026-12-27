@@ -409,6 +409,7 @@
       "lslocks",
       "lsmem",
       "lsirq",
+      "lspci",
       "uuidparse",
       "hardlink",
       "waitpid",

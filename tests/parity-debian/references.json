@@ -3559,6 +3559,16 @@
     },
     {
       "loadables": [
+        "lspci"
+      ],
+      "kind": "cli",
+      "packages": [
+        "pciutils"
+      ],
+      "notes": "Use saved configuration dumps for hardware-independent comparisons."
+    },
+    {
+      "loadables": [
         "lsns"
       ],
       "kind": "cli",
