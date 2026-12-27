@@ -252,7 +252,7 @@ ac_getopt (bos_getopt *g, WORD_LIST *list, const ac_options *o)
         int c, want = pass ? 'P' : o->root;
         bos_getopt_init (g, ac_prog, o->shorts, o->longs, list);
         g->no_hint = 1;
-        g->silent = 1;          /* what is wrong is reported below */
+        g->silent = !strcmp (ac_prog, "chpasswd");     /* it reports only once */
         while ((c = bos_getopt_next (g)) != -1)
             if (c == want) {
                 if (found)

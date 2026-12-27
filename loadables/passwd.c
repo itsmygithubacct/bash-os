@@ -3987,7 +3987,7 @@ bpw_options (WORD_LIST *list)
       WORD_LIST wl = { .next = NULL, .word = &wd };
       return bpw_status (&wl);
     }
-  if (getuid () && !getpwuid (getuid ()))
+  if (getuid () && !getpwuid (getuid ()) && bpw_id_in_file (bpw_passwd_path (), getuid (), 0) <= 0)
     { bpw_error ("Cannot determine your user name."); return EXECUTION_FAILURE; }
   if (!actions && !aging) return bpw_login_cmd (operand[0], quiet);
   if (getuid ()) { bpw_error ("Permission denied."); return EXECUTION_FAILURE; }

@@ -25,14 +25,14 @@
       "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; sed '/^Usage:/,$d; s/^/2: /' .e; }\nmkdir -p p/etc; cat > p/etc/passwd <<'X'\nroot:x:0:0:root:/root:/bin/bash\nann:x:1000:1000:Ann:/nonexistent:/bin/bash\nbob:x:1001:1001::/nonexistent:/bin/sh\nX\ncat > p/etc/shadow <<'X'\nroot:*:20000:0:99999:7:::\nann:!:20001:1:90:7:14:21000:\nbob:x:0:0:99999:7:::\nX\nprintf 'root:x:0:\\nann:x:1000:\\nbob:x:1001:ann\\nproj:x:1500:ann,bob\\n' > p/etc/group\nprintf 'root:*::\\nann:!::\\nbob:!::ann\\nproj:!:ann:ann,bob\\n' > p/etc/gshadow\nt useradd; t useradd -Y; t useradd a b; t useradd -o x; t useradd -U -N x; t useradd -m -M x; t useradd -k /x y; t useradd -u bad x; t useradd -d rel x; t useradd -s rel x; t useradd -e bad x; t useradd -f x y; t useradd -g nosuch x; t useradd 1; t useradd 'a b'; t useradd -P $PWD/p ann; t useradd -P rel x; t useradd -R rel x; t useradd -R /nosuch x\nrm -f .o .e\n"
     },
     {
-      "id": "wrong-option-once",
+      "id": "wrong-option",
       "kind": "contract",
-      "purpose": "The account commands name a wrong option once.",
+      "purpose": "The account commands name a wrong option as often as those of passwd 4.17.5, the package of the security updates.",
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15,
       "script": "exec 2>&1; set +e\nfor c in useradd usermod userdel groupadd groupmod groupdel chage gpasswd chsh chfn newusers; do $c -@ |& while read -r l; do case $l in \"$c: \"*) echo \"$l\";; esac; done; done\ntrue\n",
-      "stdout": "useradd: invalid option -- '@'\nusermod: invalid option -- '@'\nuserdel: invalid option -- '@'\ngroupadd: invalid option -- '@'\ngroupmod: invalid option -- '@'\ngroupdel: invalid option -- '@'\nchage: invalid option -- '@'\ngpasswd: invalid option -- '@'\nchsh: invalid option -- '@'\nchfn: invalid option -- '@'\nnewusers: invalid option -- '@'\n"
+      "stdout": "useradd: invalid option -- '@'\nuseradd: invalid option -- '@'\nuseradd: invalid option -- '@'\nusermod: invalid option -- '@'\nusermod: invalid option -- '@'\nusermod: invalid option -- '@'\nuserdel: invalid option -- '@'\nuserdel: invalid option -- '@'\nuserdel: invalid option -- '@'\ngroupadd: invalid option -- '@'\ngroupadd: invalid option -- '@'\ngroupadd: invalid option -- '@'\ngroupmod: invalid option -- '@'\ngroupmod: invalid option -- '@'\ngroupmod: invalid option -- '@'\ngroupdel: invalid option -- '@'\ngroupdel: invalid option -- '@'\ngroupdel: invalid option -- '@'\nchage: invalid option -- '@'\nchage: invalid option -- '@'\nchage: invalid option -- '@'\ngpasswd: invalid option -- '@'\ngpasswd: invalid option -- '@'\nchsh: invalid option -- '@'\nchsh: invalid option -- '@'\nchfn: invalid option -- '@'\nchfn: invalid option -- '@'\nnewusers: invalid option -- '@'\nnewusers: invalid option -- '@'\n"
     }
   ]
 }
