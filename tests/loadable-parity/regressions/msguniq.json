@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "loadable": "msguniq",
+  "reference": "Debian 13 gettext 0.23.1",
+  "coverage": [
+    "Resolve conflicting definitions and select repeated or unique entries.",
+    "Check argument validation, standard input and exit status."
+  ],
+  "exclusions": [],
+  "cases": [
+    {
+      "id": "duplicates",
+      "kind": "contract",
+      "purpose": "Resolve conflicting definitions and select repeated or unique entries.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C\nulimit -v 4000000 -t 60\ncat > a.po <<'END'\n# first\n#: a:1\nmsgid \"yes\"\nmsgstr \"oui\"\n\nmsgid \"hello world\"\nmsgstr \"bonjour\"\n\nmsgid \"removed\"\nmsgstr \"old\"\nEND\ncat > b.po <<'END'\n# second\n#. reference\n#: b:2\nmsgid \"yes\"\nmsgstr \"si\"\n\nmsgid \"hello worlds\"\nmsgstr \"\"\n\nmsgid \"new\"\nmsgstr \"\"\nEND\ncat a.po b.po >d.po\nmsguniq d.po\nmsguniq -d --use-first d.po\nmsguniq -us d.po\ntrue\n",
+      "stdout": "# #-#-#-#-#  d.po  #-#-#-#-#\n# first\n# #-#-#-#-#  d.po  #-#-#-#-#\n# second\n#. #-#-#-#-#  d.po  #-#-#-#-#\n#. reference\n#: a:1 b:2\n#, fuzzy\nmsgid \"yes\"\nmsgstr \"\"\n\"#-#-#-#-#  d.po  #-#-#-#-#\\n\"\n\"oui\\n\"\n\"#-#-#-#-#  d.po  #-#-#-#-#\\n\"\n\"si\"\n\nmsgid \"hello world\"\nmsgstr \"bonjour\"\n\nmsgid \"removed\"\nmsgstr \"old\"\n\nmsgid \"hello worlds\"\nmsgstr \"\"\n\nmsgid \"new\"\nmsgstr \"\"\n# first\n#: a:1\nmsgid \"yes\"\nmsgstr \"oui\"\nmsgid \"hello world\"\nmsgstr \"bonjour\"\n\nmsgid \"hello worlds\"\nmsgstr \"\"\n\nmsgid \"new\"\nmsgstr \"\"\n\nmsgid \"removed\"\nmsgstr \"old\"\n"
+    },
+    {
+      "id": "diagnostics",
+      "kind": "contract",
+      "purpose": "Check argument validation, standard input and exit status.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C\nulimit -v 4000000 -t 60\nmsguniq --unknown-option\necho $?\nmsguniq </dev/null\necho $?\nmsguniq missing.po\necho $?\nprintf 'msgid \"unfinished\"\\n' | msguniq -\necho $?\n\ntrue\n",
+      "stdout": "msguniq: unrecognized option '--unknown-option'\nTry 'msguniq --help' for more information.\n1\n0\nmsguniq: error while opening \"missing.po\" for reading: No such file or directory\n1\n<stdin>:1: missing 'msgstr' section\nmsguniq: found 1 fatal error\n1\n"
+    }
+  ]
+}

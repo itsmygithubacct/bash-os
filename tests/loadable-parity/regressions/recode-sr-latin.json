@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "loadable": "recode-sr-latin",
+  "reference": "Debian 13 gettext 0.23.1",
+  "coverage": [
+    "Check Serbian digraph capitalization, mixed scripts and ASCII passthrough.",
+    "Check argument validation, standard input and exit status."
+  ],
+  "exclusions": [],
+  "cases": [
+    {
+      "id": "letters",
+      "kind": "contract",
+      "purpose": "Check Serbian digraph capitalization, mixed scripts and ASCII passthrough.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C\nulimit -v 4000000 -t 60\nexport LC_ALL=C.UTF-8\nprintf 'Љубав ЊИВА Џем Љ Љ! Ђ ђ Ѕ Ј Ћ Ч Ш Ж\\nЉУБАВ Његош џак ЛАТИНИЦА abc 123\\n' | recode-sr-latin\ntrue\n",
+      "stdout": "Ljubav NJIVA Džem Lj Lj! Đ đ Ѕ J Ć Č Š Ž\nLJUBAV Njegoš džak LATINICA abc 123\n"
+    },
+    {
+      "id": "diagnostics",
+      "kind": "contract",
+      "purpose": "Check argument validation, standard input and exit status.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C\nulimit -v 4000000 -t 60\nrecode-sr-latin --unknown-option\necho $?\nrecode-sr-latin </dev/null\necho $?\nrecode-sr-latin a b\necho $?\n\ntrue\n",
+      "stdout": "recode-sr-latin: unrecognized option '--unknown-option'\nTry 'recode-sr-latin --help' for more information.\n1\n0\nrecode-sr-latin: too many arguments\n1\n"
+    }
+  ]
+}

@@ -721,13 +721,27 @@
     },
     {
       "loadables": [
-        "msgfmt"
+        "msgattrib",
+        "msgcat",
+        "msgcmp",
+        "msgcomm",
+        "msgconv",
+        "msgen",
+        "msgexec",
+        "msgfilter",
+        "msgfmt",
+        "msggrep",
+        "msginit",
+        "msgmerge",
+        "msgunfmt",
+        "msguniq",
+        "recode-sr-latin"
       ],
       "kind": "cli",
       "packages": [
         "gettext"
       ],
-      "notes": "Compare compiled catalogs, diagnostics and translation statistics."
+      "notes": "Compare catalog transformations, binary formats, transliteration and diagnostics."
     },
     {
       "loadables": [

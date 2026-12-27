@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "loadable": "msgfilter",
+  "reference": "Debian 13 gettext 0.23.1",
+  "coverage": [
+    "Filter translations with and without newline handling and propagate filter failures.",
+    "Change quotation marks and transliterate Serbian text without an external program.",
+    "Check argument validation, standard input and exit status."
+  ],
+  "exclusions": [],
+  "cases": [
+    {
+      "id": "transform",
+      "kind": "contract",
+      "purpose": "Filter translations with and without newline handling and propagate filter failures.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C\nulimit -v 4000000 -t 60\ncat > data.po <<'END'\n# translator\n#. shown\n#: z.c:7\n#, fuzzy, c-format\n#| msgid \"earlier\"\nmsgid \"Hello %s\"\nmsgstr \"Hi %s\"\n\n#: a.c:12\nmsgctxt \"menu\"\nmsgid \"Open\"\nmsgstr \"Start\"\n\nmsgid \"fruit\"\nmsgid_plural \"fruits\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\n\n#~ msgid \"removed\"\n#~ msgstr \"gone\"\nEND\nmsgfilter --newline -i data.po cat\nmsgfilter -i data.po tr a-z A-Z\nmsgfilter -i data.po false\necho $?\ntrue\n",
+      "stdout": "# translator\n#. shown\n#: z.c:7\n#, fuzzy, c-format\n#| msgid \"earlier\"\nmsgid \"Hello %s\"\nmsgstr \"Hi %s\"\n\n#: a.c:12\nmsgctxt \"menu\"\nmsgid \"Open\"\nmsgstr \"Start\"\n\nmsgid \"fruit\"\nmsgid_plural \"fruits\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\n\n#~ msgid \"removed\"\n#~ msgstr \"gone\"\n# translator\n#. shown\n#: z.c:7\n#, fuzzy, c-format\n#| msgid \"earlier\"\nmsgid \"Hello %s\"\nmsgstr \"HI %S\"\n\n#: a.c:12\nmsgctxt \"menu\"\nmsgid \"Open\"\nmsgstr \"START\"\n\nmsgid \"fruit\"\nmsgid_plural \"fruits\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\n\n#~ msgid \"removed\"\n#~ msgstr \"GONE\"\nmsgfilter: write to false subprocess failed: Broken pipe\n1\n"
+    },
+    {
+      "id": "internal",
+      "kind": "contract",
+      "purpose": "Change quotation marks and transliterate Serbian text without an external program.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C.UTF-8\nexec 2>&1\ncat >x <<'END'\nmsgid \"\"\nmsgstr \"Content-Type: text/plain; charset=UTF-8\\n\"\n\nmsgid \"z\"\nmsgstr \"Say \\\"hello\\\" and 'there', `this' and ``that''. don't -- and ...\"\n\nmsgid \"abc\"\nmsgstr \"Љубав и Живот\"\nEND\nmsgfilter -i x quot\nmsgfilter -i x recode-sr-latin\ntrue\n",
+      "stdout": "msgid \"\"\nmsgstr \"Content-Type: text/plain; charset=UTF-8\\n\"\n\nmsgid \"z\"\nmsgstr \"Say “hello” and 'there', ‘this’ and `‘that’'. don't -- and ...\"\n\nmsgid \"abc\"\nmsgstr \"Љубав и Живот\"\nmsgid \"\"\nmsgstr \"Content-Type: text/plain; charset=UTF-8\\n\"\n\nmsgid \"z\"\nmsgstr \"Say \\\"hello\\\" and 'there', `this' and ``that''. don't -- and ...\"\n\nmsgid \"abc\"\nmsgstr \"Ljubav i Život\"\n"
+    },
+    {
+      "id": "diagnostics",
+      "kind": "contract",
+      "purpose": "Check argument validation, standard input and exit status.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C\nulimit -v 4000000 -t 60\nmsgfilter --unknown-option\necho $?\nmsgfilter </dev/null\necho $?\nmsgfilter -i missing.po cat\necho $?\n\ntrue\n",
+      "stdout": "msgfilter: unrecognized option '--unknown-option'\nTry 'msgfilter --help' for more information.\n1\nmsgfilter: missing filter name\n1\nmsgfilter: error while opening \"missing.po\" for reading: No such file or directory\n1\n"
+    }
+  ]
+}

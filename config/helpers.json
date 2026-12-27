@@ -1,6 +1,20 @@
 {
   "commands": {
     "mailx": { "requires": ["mail"] },
+    "msgattrib": { "helpers": ["_catalog"] },
+    "msgcat": { "helpers": ["_catalog"] },
+    "msgcmp": { "helpers": ["_catalog"] },
+    "msgcomm": { "helpers": ["_catalog"] },
+    "msgconv": { "helpers": ["_catalog"] },
+    "msgen": { "helpers": ["_catalog"] },
+    "msgexec": { "helpers": ["_catalog"] },
+    "msgfilter": { "helpers": ["_catalog"] },
+    "msggrep": { "helpers": ["_catalog"] },
+    "msginit": { "helpers": ["_catalog"] },
+    "msgmerge": { "helpers": ["_catalog"] },
+    "msgunfmt": { "helpers": ["_catalog"] },
+    "msguniq": { "helpers": ["_catalog"] },
+    "recode-sr-latin": { "helpers": ["_catalog"] },
     "gettext": { "requires": ["bashgettext"] },
     "ngettext": { "requires": ["gettext"] },
     "ncal": { "requires": ["cal"] },
@@ -1695,6 +1709,7 @@
     }
   },
   "helpers": {
+    "_catalog": { "license": "MIT", "notice": "LICENSE.txt" },
     "_runtime": {
       "license": "MIT",
       "notice": "LICENSE.txt"

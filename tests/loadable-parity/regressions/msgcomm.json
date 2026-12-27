@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "loadable": "msgcomm",
+  "reference": "Debian 13 gettext 0.23.1",
+  "coverage": [
+    "Compare shared, unique and sorted messages across files.",
+    "Check argument validation, standard input and exit status."
+  ],
+  "exclusions": [],
+  "cases": [
+    {
+      "id": "frequency",
+      "kind": "contract",
+      "purpose": "Compare shared, unique and sorted messages across files.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C\nulimit -v 4000000 -t 60\ncat > a.po <<'END'\n# first\n#: a:1\nmsgid \"yes\"\nmsgstr \"oui\"\n\nmsgid \"hello world\"\nmsgstr \"bonjour\"\n\nmsgid \"removed\"\nmsgstr \"old\"\nEND\ncat > b.po <<'END'\n# second\n#. reference\n#: b:2\nmsgid \"yes\"\nmsgstr \"si\"\n\nmsgid \"hello worlds\"\nmsgstr \"\"\n\nmsgid \"new\"\nmsgstr \"\"\nEND\nmsgcomm a.po b.po\nmsgcomm -us a.po b.po\nmsgcomm --more-than=0 --omit-header a.po b.po\ntrue\n",
+      "stdout": "# first\n#. reference\n#: a:1 b:2\nmsgid \"yes\"\nmsgstr \"oui\"\nmsgid \"hello world\"\nmsgstr \"bonjour\"\n\nmsgid \"hello worlds\"\nmsgstr \"\"\n\nmsgid \"new\"\nmsgstr \"\"\n\nmsgid \"removed\"\nmsgstr \"old\"\n# first\n#. reference\n#: a:1 b:2\nmsgid \"yes\"\nmsgstr \"oui\"\n\nmsgid \"hello world\"\nmsgstr \"bonjour\"\n\nmsgid \"removed\"\nmsgstr \"old\"\n\nmsgid \"hello worlds\"\nmsgstr \"\"\n\nmsgid \"new\"\nmsgstr \"\"\n"
+    },
+    {
+      "id": "diagnostics",
+      "kind": "contract",
+      "purpose": "Check argument validation, standard input and exit status.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C\nulimit -v 4000000 -t 60\nmsgcomm --unknown-option\necho $?\nmsgcomm </dev/null\necho $?\nmsgcomm a b\necho $?\n\ntrue\n",
+      "stdout": "msgcomm: unrecognized option '--unknown-option'\nTry 'msgcomm --help' for more information.\n1\nmsgcomm: at least two files must be specified\nTry 'msgcomm --help' for more information.\n1\nmsgid \"Hello\"\nmsgstr \"Bonjour\"\n\nmsgid \"Book\"\nmsgid_plural \"Books\"\nmsgstr[0] \"Livre\"\nmsgstr[1] \"Livres\"\n0\n"
+    }
+  ]
+}

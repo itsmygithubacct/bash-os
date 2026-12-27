@@ -98,44 +98,7 @@ summary (void)
     fprintf (stderr,"msgfmt: found %d fatal error%s\n",errors,errors==1?"":"s");
 }
 
-#define LIMIT (256u * 1024 * 1024)
-static void *
-resize (void *p, size_t n)
-{
-    if (n>LIMIT || !(p=realloc (p,n?n:1))) fail (0,"memory exhausted");
-    return p;
-}
-
-typedef struct { char *s; size_t n, cap; } Buffer;
-static void
-reserve (Buffer *b, size_t n)
-{
-    if (n>=LIMIT || b->n>=LIMIT-n) fail (0,"memory exhausted");
-    if (b->n+n+1>b->cap) {
-        b->cap = (b->n+n+1)*2;
-        if (b->cap<32) b->cap=32;
-        if (b->cap>LIMIT) b->cap=LIMIT;
-        b->s=resize (b->s,b->cap);
-    }
-}
-
-static void
-append (Buffer *b, const void *s, size_t n)
-{
-    reserve (b,n);
-    if (n) memcpy (b->s+b->n,s,n);
-    b->s[b->n+=n]=0;
-}
-static void add (Buffer *b, const char *s) { append (b,s,strlen(s)); }
-static void byte (Buffer *b, char c) { append (b,&c,1); }
-static char *
-join (const char *a, const char *b, const char *c)
-{
-    Buffer z={0};
-    add (&z,a); add (&z,b); add (&z,c);
-    return z.s;
-}
-
+#include "po-buffer.h"
 static int
 parse_options (int argc)
 {
@@ -287,36 +250,7 @@ select_catalog (const char *name)
     current=*p;
 }
 
-static char *
-charset (char *header)
-{
-    char *p=strstr (header,"charset=");
-    if (!p) return NULL;
-    p+=8;
-    size_t n=strcspn (p," \t\r\n;");
-    char *s=resize (NULL,n+1);
-    memcpy (s,p,n); s[n]=0;
-    return s;
-}
-
-static int
-known_encoding (const char *cs)
-{
-    /* iconv accepts aliases that are not portable PO charset names. */
-    static const char *names[]={
-        "ASCII","US-ASCII","UTF-8","KOI8-R","KOI8-U","KOI8-T","CP850","CP866","CP874",
-        "CP932","CP949","CP950","CP1250","CP1251","CP1252","CP1253","CP1254","CP1255",
-        "CP1256","CP1257","CP1258","GB2312","EUC-JP","EUC-KR","EUC-TW","BIG5",
-        "BIG5-HKSCS","GBK","GB18030","SHIFT_JIS","TIS-620","VISCII","GEORGIAN-PS",NULL
-    };
-    int valid=!strncasecmp(cs,"ISO-8859-",9) || !strncasecmp(cs,"ISO_8859-",9);
-    for (int i=0;!valid && names[i];i++) valid=!strcasecmp(cs,names[i]);
-    if (!valid || strchr (cs,'/')) return 0;
-    iconv_t cd=iconv_open ("UTF-8",cs);
-    if (cd==(iconv_t)-1) return 0;
-    iconv_close (cd);
-    return 1;
-}
+#include "po-charset.h"
 
 static void
 record (Message *m)
@@ -335,12 +269,7 @@ record (Message *m)
     int header=!*m->key;
     if (header) {
         char *cs=charset (m->str);
-        if (!cs)
-            fprintf (stderr,"%s: warning: Charset missing in header.\n%*sMessage conversion to user's charset will not work.\n",
-                     file,(int)strlen(file)+11,"");
-        else if (!known_encoding (cs))
-            fprintf (stderr,"%s: warning: Charset \"%s\" is not a portable encoding name.\n%*sMessage conversion to user's charset might not work.\n",
-                     file,cs,(int)strlen(file)+11,"");
+        charset_warning (cs);
         if (*m->str) has_header=1;
     }
     if (!*m->str) untranslated++;
@@ -370,89 +299,6 @@ record (Message *m)
 }
 
 static void
-utf8 (Buffer *b, unsigned n)
-{
-    if (n<128) byte (b,n);
-    else {
-        if (n<2048) byte (b,192|(n>>6));
-        else {
-            if (n<65536) byte (b,224|(n>>12));
-            else { byte (b,240|(n>>18)); byte (b,128|((n>>12)&63)); }
-            byte (b,128|((n>>6)&63));
-        }
-        byte (b,128|(n&63));
-    }
-}
-
-static char *
-decode (Buffer *b, char *s, char *base, int line, int quoted)
-{
-    const char *esc="abfnrtv\\\"'?", *val="\a\b\f\n\r\t\v\\\"'?";
-    reserve (b,0); b->s[b->n]=0;
-    while (*s && (!quoted || *s!='"')) {
-        unsigned char c=*s++;
-        if (c=='\\' && *s) {
-            c=*s++;
-            const char *match=strchr (esc,c);
-            if (match) c=val[match-esc];
-            else if (c>='0' && c<='7' && opt.syntax!='P') {
-                c-='0';
-                for (int i=0;i<2 && *s>='0' && *s<='7';i++) c=c*8+*s++-'0';
-            } else if ((c=='x' && !opt.syntax) || (opt.syntax && (c=='u'||c=='U'))) {
-                unsigned n=0;
-                int i=0;
-                while (isxdigit ((unsigned char)*s) && (!opt.syntax || i<4)) {
-                    int d=tolower ((unsigned char)*s++);
-                    n=n*16+(d<='9'?d-'0':d-'a'+10); i++;
-                }
-                if (opt.syntax) { utf8 (b,n); continue; }
-                if (!i) {
-                    fprintf (stderr,"%s:%d:%ld: invalid control sequence\n",file,line,(long)(s-base)+1);
-                    errors++;
-                }
-                c=n;
-            } else if (!opt.syntax) {
-                fprintf (stderr,"%s:%d:%ld: invalid control sequence\n",file,line,(long)(s-base));
-                errors++;
-            }
-        } else if (opt.syntax=='P' && c>=128) { utf8 (b,c); continue; }
-        byte (b,c);
-    }
-    if (quoted && !*s) {
-        if (last_line) diagnose (line,"end-of-file within string");
-        else diagnose (line+1,"end-of-line within string");
-    }
-    return s+(*s!=0);
-}
-
-static char *
-skip (char *s)
-{
-    return s+strspn (s," \r\t\f\v");
-}
-
-static void
-syntax_error (int line, int col)
-{
-    fprintf (stderr,"%s:%d:%d: syntax error\n",file,line,col);
-    if (++errors>=20) fail (0,"too many errors, aborting");
-}
-
-static void
-finish (Message *m, Buffer *str)
-{
-    if (m->id) {
-        if (m->indexed && !m->plural) diagnose (m->first,"missing 'msgid_plural' section");
-        if (!m->count || !str->s) diagnose (m->first,"missing '%s' section",m->plural?"msgstr[]":"msgstr");
-        else {
-            m->str=str->s; m->len=str->n;
-            record (m);
-        }
-    }
-    *m=(Message){0}; *str=(Buffer){0};
-}
-
-static void
 flags (Message *m, char *s)
 {
     for (char *t=strtok (s,", \t");t;t=strtok (NULL,", \t")) {
@@ -469,225 +315,28 @@ flags (Message *m, char *s)
     }
 }
 
-static void
-parse_po (char *input)
+static int
+po_annotation (Message *m, char **p)
 {
-    Message m={0};
-    Buffer str={0}, field={0};
-    char **target=NULL;
-    int line=0, pending=0, bad=0, eofcol=1;
-    for (char *base; (base=strsep (&input,"\n"));) {
-        line++;
-        last_line=!input; eofcol=strlen(base)+1;
-        char *p=skip (base);
-        if (*p=='#') {
-            if (m.count) { finish (&m,&str); target=NULL; }
-            if (p[1]==',') flags (&m,p+2);
-            continue;
-        }
-        while (*p) {
-            int col=p-base;
-            if (*p=='"') {
-                if (!target) { syntax_error (line,col+1); break; }
-                Buffer *b=target==&m.str?&str:&field;
-                size_t previous=b->n;
-                p=decode (b,p+1,base,line,1);
-                if (target==&m.str && !m.plural) b->n=previous+strlen(b->s+previous);
-                *target=b->s;
-                pending=0;
-                p=skip (p);
-                continue;
-            }
-            if (*p=='#') break;
-            char *word=p;
-            while (isalnum ((unsigned char)*p) || *p=='_') p++;
-            int n=p-word;
-            if (!n) { syntax_error (line,col+2); bad=1; break; }
-            p=skip (p);
-#define IS(w) (n==sizeof(w)-1 && !memcmp (word,w,n))
-            if (IS("domain")) {
-                finish (&m,&str);
-                target=NULL;
-                if (*p!='"') { syntax_error (line,col+1); break; }
-                Buffer d={0};
-                p=skip (decode (&d,p+1,base,line,1));
-                if (opt.out || opt.mode) {
-                    if (opt.domain) diagnose (line,"'domain %s' directive ignored",d.s);
-                } else if (strpbrk (d.s,"/ \t")) {
-                    fprintf (stderr,"msgfmt: domain name \"%s\" not suitable as file name%s\n",d.s,
-                             strcspn(d.s,"/ \t")?": will use prefix":"");
-                    errors++;
-                } else select_catalog (d.s);
-                continue;
-            }
-            if (IS("msgid") || IS("msgctxt")) {
-                if (m.id) finish (&m,&str);
-                target=IS("msgid")?&m.id:&m.ctx;
-                m.first=line;
-                field=(Buffer){0};
-            } else if (IS("msgid_plural") && m.id && !m.count && !m.plural) {
-                target=&m.plural; field=(Buffer){0};
-            } else if (IS("msgstr") && m.id && (!m.count || m.plural || m.indexed)) {
-                if (*p=='[') {
-                    char *end;
-                    long index=strtol (p+1,&end,10);
-                    if (*end!=']') {
-                        char *quote=*end=='"'?strchr (end+1,'"'):NULL;
-                        syntax_error (line,(quote?quote:end)-base+2); bad=1; break;
-                    }
-                    if (!m.plural || index!=m.count)
-                        diagnose (line,!m.count && m.plural?"first plural form has nonzero index":"plural form has wrong index");
-                    m.indexed=1;
-                    p=skip (end+1);
-                } else if (m.plural) {
-                    char *end=*p=='"'?strchr (p+1,'"'):NULL;
-                    syntax_error (line,end?end-base+2:p-base+1); bad=1; break;
-                }
-                if (!m.count) m.line=line;
-                else byte (&str,0);
-                m.count++; target=&m.str;
-            } else {
-                if (!IS("msgstr") && !IS("msgid_plural")) {
-                    diagnose (line,"keyword \"%.*s\" unknown",n,word);
-                    syntax_error (line,*p?col+n+1:1);
-                } else syntax_error (line,col+n+1);
-                bad=1; break;
-            }
-#undef IS
-            pending=1;
-            if (*p && *p!='"' && !isalpha ((unsigned char)*p)) {
-                syntax_error (line,p-base+1); bad=1; break;
-            }
-        }
-        if (bad) break;
-    }
-    if ((pending || (m.ctx && !m.id)) && !bad) syntax_error (line,eofcol);
-    else if (!bad) finish (&m,&str);
-}
-
-static char *
-string_space (char *s, int *line)
-{
-    for (;;) {
-        s=skip (s);
-        if (*s=='\n') { (*line)++; s++; }
-        else if (!strncmp(s,"//",2)) s+=strcspn(s,"\n");
-        else if (!strncmp(s,"/*",2)) {
-            s+=2;
-            while (*s && strncmp(s,"*/",2)) if (*s++=='\n') (*line)++;
-            if (*s) s+=2;
-        } else return s;
-    }
-}
-
-static char *
-table_word (Buffer *word, char *s, int line)
-{
-    if (*s=='"') return decode (word,s+1,s,line,1);
-    size_t n=strcspn (s," \t\r\n=");
-    append (word,s,n);
-    return s+n;
+    if ((*p)[1]==',') flags (m,*p+2);
+    return 1;
 }
 
 static void
-parse_strings (char *s)
+po_domain (char *name, int line)
 {
-    int line=1;
-    while (*(s=string_space (s,&line))) {
-        Buffer key={0}, value={0};
-        int first=line;
-        char *start=s;
-        s=string_space (table_word (&key,s,line),&line);
-        if (*s=='=') {
-            if (*start!='"' && s==start+key.n && s[1] && (s[1]=='\n' || !isspace((unsigned char)s[1]))) {
-                diagnose (line+(s[1]=='\n'),"warning: syntax error, expected '=' or ';' after string");
-                return;
-            }
-            s=string_space (s+1,&line);
-            s=string_space (table_word (&value,s,line),&line);
-            if (*s!=';') {
-                diagnose (line,"warning: syntax error, expected ';' after string");
-                return;
-            }
-        } else if (*s==';') add (&value,"");
-        else {
-            diagnose (line,*s?"warning: syntax error, expected '=' or ';' after string":
-                      "warning: unterminated key/value pair");
-            return;
-        }
-        s++;
-        Message m={.first=first,.line=line,.id=key.s,.str=value.s,.len=value.n,.count=1};
-        record (&m);
-    }
+    if (opt.out || opt.mode) {
+        if (opt.domain) diagnose (line,"'domain %s' directive ignored",name);
+    } else if (strpbrk (name,"/ \t")) {
+        fprintf (stderr,"msgfmt: domain name \"%s\" not suitable as file name%s\n",name,
+                 strcspn(name,"/ \t")?": will use prefix":"");
+        errors++;
+    } else select_catalog (name);
 }
 
-static void
-parse_properties (char *input)
-{
-    int line=0;
-    for (char *s; (s=strsep (&input,"\n"));) {
-        int first=++line;
-        s=skip (s);
-        if (!*s || *s=='#') continue;
-        int fuzzy_key=*s=='!';
-        if (fuzzy_key && (!*++s || isspace ((unsigned char)*s))) continue;
-        Buffer key={0}, value={0};
-        Buffer logical={0};
-        for (;;) {
-            size_t n=strlen (s), i=n;
-            while (i && s[i-1]=='\\') i--;
-            if (!((n-i)&1) || !input) break;
-            append (&logical,s,n-1);
-            s=skip (strsep (&input,"\n")); line++;
-        }
-        add (&logical,s);
-        char *p=logical.s;
-        while (*p && !strchr ("=:\t\f ",*p)) {
-            if (*p=='\\' && p[1]) p++;
-            p++;
-        }
-        char *end=p;
-        p=skip (p);
-        if (*p=='=' || *p==':') p=skip (p+1);
-        *end=0;
-        decode (&key,logical.s,logical.s,first,0);
-        decode (&value,p,p,first,0);
-        Message m={.fuzzy=fuzzy_key,.first=first,.line=first,.id=key.s,.str=value.s,.len=value.n,.count=1};
-        record (&m);
-    }
-}
-
-static char *
-read_file (const char *name, int search)
-{
-    FILE *f=NULL;
-    const char *path=name;
-    if (!strcmp (name,"-")) { f=stdin; path="<stdin>"; }
-    for (int i=0; !f && i<(search && opt.ndirs && *name!='/'?opt.ndirs:1);i++) {
-        const char *base=search && opt.ndirs && *name!='/'?join (opt.dirs[i],"/",name):name;
-        path=base;
-        f=fopen (path,"rb");
-        if (!f && errno==ENOENT && search) {
-            path=join (base,"",".po");
-            f=fopen (path,"rb");
-            if (!f && errno==ENOENT) {
-                path=join (base,"",".pot");
-                f=fopen (path,"rb");
-            }
-        }
-    }
-    if (!f) fail (search?0:OUTPUT_ERROR,"error while opening \"%s\" for reading: %s",name,strerror(errno));
-    file=search && opt.ndirs && !strncmp(path,"./",2)?path+2:path;
-    Buffer b={0};
-    char block[8192];
-    size_t n;
-    while ((n=fread (block,1,sizeof block,f))) append (&b,block,n);
-    if (ferror (f)) fail (0,"error while reading \"%s\": %s",path,strerror(errno));
-    if (f!=stdin) fclose (f);
-    add (&b,"");
-    return b.s;
-}
-
+typedef Message PoEntry;
+#define po_continuation(p) 0
+#include "po-read.h"
 static void
 parse_file (const char *path)
 {
