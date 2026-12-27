@@ -76,8 +76,7 @@ vs_size (void)
 static void
 vs_forget (void)
 {
-    for (int i = 0; i < vs.nshown; i++) free (vs.shown[i]);
-    free (vs.shown);
+    bos_free_list (vs.shown, vs.nshown);
     vs.shown = NULL;
     vs.nshown = 0;
 }
@@ -1367,3 +1366,4 @@ vs_main (void)
 }
 
 #endif
+#include "free-list.h"

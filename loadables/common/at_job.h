@@ -3,6 +3,7 @@
 #define BASHOS_AT_JOB_H
 #include <ctype.h>
 #include "make-dirs.h"
+#include "env.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -23,8 +24,7 @@
 static const char *
 bat_spool_root (void)
 {
-    const char *s = getenv ("BASHCRON_SPOOL_DIR");
-    return (s && *s) ? s : "/var/spool/cron";
+    return bos_env ("BASHCRON_SPOOL_DIR", "/var/spool/cron");
 }
 
 static int
@@ -112,8 +112,7 @@ bat_user (void)
 {
     struct passwd *pw = getpwuid (geteuid ());
     if (pw && pw->pw_name) return pw->pw_name;
-    const char *u = getenv ("USER");
-    return u && *u ? u : "unknown";
+    return bos_env ("USER", "unknown");
 }
 
 /* Whether a variable stays out of the job: what belongs to this shell or
@@ -256,8 +255,7 @@ bat_helper (void)
     if (geteuid () == 0) return NULL;
     const char *s = getenv ("BASHCRON_SPOOL_DIR");
     if (s && *s) return NULL;
-    const char *h = getenv ("BASHAT_HELPER");
-    if (!h || !*h) h = BAT_HELPER_DEFAULT;
+    const char *h = bos_env ("BASHAT_HELPER", BAT_HELPER_DEFAULT);
     return access (h, X_OK) == 0 ? h : NULL;
 }
 

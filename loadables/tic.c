@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "free-list.h"
 #include "bos-gnu-help.h"
 #include "terminfo-entry.h"
 
@@ -2115,9 +2116,7 @@ bashos_tic (WORD_LIST *list, const char *me, int form)
 done:
   for (size_t i = 0; i < t.count; i++)
     bashos_ti_free (&t.all[i].e);
-  for (size_t i = 0; i < t.nwritten; i++)
-    free (t.written[i]);
-  free (t.written);
+  bos_free_list (t.written, t.nwritten);
   free (t.all);
   free (t.d);
   free (t.dir);

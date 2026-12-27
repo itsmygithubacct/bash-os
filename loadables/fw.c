@@ -72,6 +72,7 @@
 #include <arpa/inet.h>
 
 #include "loadables.h"
+#include "env.h"
 #include "child-wait.h"
 
 #define BFW_MAX_ARGV 64
@@ -1798,8 +1799,7 @@ bfw_cmd_flush (WORD_LIST *args, struct bfw_opts *o)
        * the test (and ops idempotency) expects. We never touch
        * nft/iptables in this backend; out-of-tree pre-existing kernel
        * rules survive. */
-      const char *root = getenv ("BASHFW_DIR");
-      if (!root || !*root) root = "/var/lib/fw";
+      const char *root = bos_env ("BASHFW_DIR", "/var/lib/fw");
       char dir[640];
       if (snprintf (dir, sizeof dir, "%s/%s", root, chain) >= (int) sizeof dir)
         { builtin_error ("flush: chain path too long"); return EXECUTION_FAILURE; }

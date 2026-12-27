@@ -1045,8 +1045,7 @@ git_cmd_format_patch (git_context *ctx, WORD_LIST *args)
         if ((fclose (all.one) || bad) && !status)
             status = git_fatal ("could not write '%s'", all.output);
     }
-    for (size_t i = 0; i < all.n_known; i++) free (all.known[i]);
-    free (all.known);
+    bos_free_list (all.known, all.n_known);
     free (all.needed);
     free (all.headers.s);
     free (all.signature_text);
@@ -1056,3 +1055,4 @@ git_cmd_format_patch (git_context *ctx, WORD_LIST *args)
 }
 
 #endif
+#include "free-list.h"

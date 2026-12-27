@@ -48,6 +48,7 @@
 #include <linux/loop.h>
 
 #include "loadables.h"
+#include "free-list.h"
 #include "order.h"
 
 /* bash's builtins/getopt.h shadows the system header on the loadable include
@@ -399,9 +400,7 @@ names_add (bl_names *v, const char *name)
 static void
 names_free (bl_names *v)
 {
-    for (size_t i = 0; i < v->n; i++)
-        free (v->names[i]);
-    free (v->names);
+    bos_free_list (v->names, v->n);
     memset (v, 0, sizeof *v);
 }
 
@@ -773,9 +772,7 @@ table_print (bl_table *t)
 static void
 table_free (bl_table *t)
 {
-    for (size_t i = 0; i < t->nrows * t->ncols; i++)
-        free (t->cells[i]);
-    free (t->cells);
+    bos_free_list (t->cells, t->nrows * t->ncols);
     t->cells = NULL;
     t->nrows = t->cap = 0;
 }

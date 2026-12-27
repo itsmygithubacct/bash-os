@@ -33,6 +33,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "env.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 
@@ -83,8 +84,7 @@ typedef struct {
 static const char *
 bps_proc_root (void)
 {
-    const char *root = getenv ("BASHOS_PROC_ROOT");
-    return (root && *root) ? root : "/proc";
+    return bos_env ("BASHOS_PROC_ROOT", "/proc");
 }
 
 static int

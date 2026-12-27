@@ -27,6 +27,7 @@
 #include <time.h>
 
 #include "roff-chars.h"
+#include "free-list.h"
 
 #define RF_EM 24                /* units of a column */
 #define RF_VEE 40               /* units of a line */
@@ -335,8 +336,7 @@ rf_pop (struct roff *r)
 {
     struct rf_source *s = &r->in[--r->depth];
     free (s->text);
-    for (int i = 0; i < s->n_args; i++) free (s->args[i]);
-    free (s->args);
+    bos_free_list (s->args, s->n_args);
     free (s->name);
     if (s->def) rf_def_drop (s->def);
 }
@@ -761,8 +761,7 @@ rf_args (struct roff *r, int *count)
 static void
 rf_args_free (char **args, int n)
 {
-    for (int i = 0; i < n; i++) free (args[i]);
-    free (args);
+    bos_free_list (args, n);
 }
 
 /* ---- numbers -------------------------------------------------------------- */

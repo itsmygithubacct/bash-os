@@ -8,6 +8,7 @@
    a commit of the index; with -u a third one holds the untracked files. The
    stack of them is the reflog of refs/stash. Nothing is taken out of the
    working tree before all of that is written. */
+#include "free-list.h"
 
 #ifndef BASH_OS_GIT_STASH_H
 #define BASH_OS_GIT_STASH_H
@@ -1318,8 +1319,7 @@ git_stash_list (git_context *ctx, WORD_LIST *args)
         const char *tab = strchr (lines[i], '\t');
         printf ("stash@{%zu}: %s\n", n - 1 - i, tab ? tab + 1 : "");
     }
-    for (size_t i = 0; i < n; i++) free (lines[i]);
-    free (lines);
+    bos_free_list (lines, n);
     return 0;
 }
 

@@ -29,6 +29,7 @@
 #include <unistd.h>
 
 #include "trap.h"
+#include "free-list.h"
 #include "child-wait.h"
 #include "vi-options.h"
 #include "vi-regex.h"
@@ -1415,8 +1416,7 @@ ve_buffer_clear (int marks)
     while (ve->nstep) ve_step_free (&ve->step[--ve->nstep]);
     ve->curstep = 0;
     ve->open_step = 0;
-    for (size_t i = 0; i < ve->nblocks; i++) free (ve->blocks[i]);
-    free (ve->blocks);
+    bos_free_list (ve->blocks, ve->nblocks);
     ve->blocks = NULL;
     ve->nblocks = 0;
     free (ve->v);
@@ -5242,11 +5242,9 @@ ve_free (void)
     vb_free_others ();
     while (ve->nmaps) vm_free (ve->nmaps - 1);
     free (ve->maps);
-    for (size_t i = 0; i < ve->nfiles; i++) free (ve->files[i]);
-    free (ve->files);
+    bos_free_list (ve->files, ve->nfiles);
     for (int i = 0; i < 256; i++) free (ve->reg[i].s);
-    if (ve->opt) for (size_t i = 0; i < VE_NOPT; i++) free (ve->opt[i]);
-    free (ve->opt);
+    if (ve->opt) bos_free_list (ve->opt, VE_NOPT);
     free (ve->last_ex);
     free (ve->last_shell);
     free (ve->last_insert);

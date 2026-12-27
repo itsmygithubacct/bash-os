@@ -73,6 +73,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "free-list.h"
 #include "make-dirs.h"
 #include "utility-signal.h"
 #include "temp-files.h"
@@ -386,8 +387,7 @@ bp_noted (bp_names *list, const char *name)
 static void
 bp_free_names (bp_names *list)
 {
-    for (size_t i = 0; i < list->n; i++) free (list->v[i]);
-    free (list->v);
+    bos_free_list (list->v, list->n);
 }
 
 static void

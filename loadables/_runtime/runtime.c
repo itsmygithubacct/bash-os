@@ -8,6 +8,7 @@
 #include "assoc-result.h"
 #include "base64.h"
 #include "crc32.h"
+#include "free-list.h"
 #include "gnu-quote.h"
 #include "iconv-translit.h"
 #include "gnu-longopt.h"

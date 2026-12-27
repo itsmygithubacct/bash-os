@@ -71,6 +71,7 @@
 #endif
 
 #include "loadables.h"
+#include "env.h"
 
 enum bvec_type {
     BVEC_I32, BVEC_I64,
@@ -512,8 +513,7 @@ BV_EXTREME (bv_max_f64_sse, double, __m128d, 2, _mm_set1_pd, _mm_loadu_pd, _mm_s
 static const char *
 bv_backend_env (void)
 {
-    const char *e = getenv ("BASHVEC_BACKEND");
-    return e && *e ? e : "auto";
+    return bos_env ("BASHVEC_BACKEND", "auto");
 }
 
 static int

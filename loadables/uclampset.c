@@ -45,6 +45,7 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
+#include "env.h"
 #include "command-run.h"
 
 struct buclamp_sched_attr {
@@ -187,8 +188,7 @@ buclamp_set_attr (pid_t pid, struct buclamp_sched_attr *attr)
 static const char *
 buclamp_proc_root (void)
 {
-  const char *root = getenv ("BASHOS_PROC_ROOT");
-  return (root && *root) ? root : "/proc";
+  return bos_env ("BASHOS_PROC_ROOT", "/proc");
 }
 
 static int

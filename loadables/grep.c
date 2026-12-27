@@ -67,6 +67,7 @@ static int bg_repeat_anchors = 1;
 #endif
 
 #include "loadables.h"
+#include "free-list.h"
 #include "utility-signal.h"
 
 extern char *this_command_name;
@@ -2814,8 +2815,7 @@ bg_free (bg_opts *o)
     free (o->ob);
     for (int i = 0; i < o->n_rules; i++) free (o->rules[i].glob);
     free (o->rules);
-    for (int i = 0; i < o->n_excl_dir; i++) free (o->excl_dir_globs[i]);
-    free (o->excl_dir_globs);
+    bos_free_list (o->excl_dir_globs, o->n_excl_dir);
 }
 
 /* ------------------------------------------------------------- options --- */

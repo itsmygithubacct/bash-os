@@ -4,6 +4,7 @@
    decompressor is chosen and in a few option rules. */
 #include <config.h>
 #include "loadables.h"
+#include "free-list.h"
 #include "utility-signal.h"
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -247,9 +248,7 @@ zg_run (WORD_LIST *list, int xz, int matcher)
 out:
     if (spool >= 0)
         close (spool);
-    for (int i = 0; i < nmade; i++)
-        free (made[i]);
-    free (made);
+    bos_free_list (made, nmade);
     free (args.v);
     free (files.v);
     return rc;

@@ -70,6 +70,7 @@
 #include "_bl_screen_screen.h"   /* ncurses-subset cell/diff TUI engine */
 #include "_bl_key_bl_key.h"      /* BL_KEY_* codes returned by bls_getch */
 #include "loadables.h"
+#include "free-list.h"
 
 /* --- options ------------------------------------------------------------ */
 typedef struct {
@@ -1332,8 +1333,7 @@ ncdu_builtin (WORD_LIST *list)
 {
     ndu_opt o; memset (&o, 0, sizeof o);
     int rc = ndu_main (list, &o);
-    for (int i = 0; i < o.nexcl; i++) free (o.excl[i]);
-    free (o.excl);
+    bos_free_list (o.excl, o.nexcl);
     return rc;
 }
 

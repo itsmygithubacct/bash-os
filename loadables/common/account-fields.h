@@ -9,6 +9,7 @@
    A request names no account.  For chsh and chfn it is the caller's own; the
    group of a gpasswd request must list the caller as an administrator in
    /etc/gshadow. */
+#include "env.h"
 
 enum { BPW_FULL, BPW_ROOM, BPW_WORK, BPW_HOME, BPW_FINGERS };
 #define BPW_GECOS_MAX 80   /* of all fields together, as Debian's chfn */
@@ -18,25 +19,17 @@ static const struct { char option; const char *prompt, *name; } bpw_finger[BPW_F
   { 'w', "Work Phone", "work phone" }, { 'h', "Home Phone", "home phone" },
 };
 
-/* A file named by the environment as the other account files are. */
-static const char *
-bpw_etc (const char *variable, const char *path)
-{
-  const char *named = getenv (variable);
-  return named && *named ? named : path;
-}
-
 static int
 bpw_shell_listed (const char *shell)
 {
-  return asv_shell_listed (bpw_etc ("SHELLS_FILE", "/etc/shells"), shell);
+  return asv_shell_listed (bos_env ("SHELLS_FILE", "/etc/shells"), shell);
 }
 
 /* The fields that CHFN_RESTRICT in login.defs lets their owner change. */
 static unsigned int
 bpw_finger_allowed (void)
 {
-  char *value = asv_setting (bpw_etc ("LOGIN_DEFS", "/etc/login.defs"), "CHFN_RESTRICT");
+  char *value = asv_setting (bos_env ("LOGIN_DEFS", "/etc/login.defs"), "CHFN_RESTRICT");
   unsigned int allowed = 0;
   const char *letters = !value ? "" : !strcmp (value, "yes") ? "rwh" : !strcmp (value, "no") ? "frwh" : value;
   for (int i = 0; i < BPW_FINGERS; i++)

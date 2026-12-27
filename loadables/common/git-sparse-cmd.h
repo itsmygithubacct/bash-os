@@ -8,6 +8,7 @@
  * --- LICENSE ---
  * MIT License — same boilerplate as binhex.c.
  */
+#include "free-list.h"
 
 struct git_sparse_folders { char **at; size_t n; };     /* sorted, each once */
 
@@ -42,8 +43,7 @@ git_sparse_put (struct git_sparse_folders *all, const char *name, size_t len)
 static void
 git_sparse_release (struct git_sparse_folders *all)
 {
-    for (size_t i = 0; i < all->n; i++) free (all->at[i]);
-    free (all->at);
+    bos_free_list (all->at, all->n);
     memset (all, 0, sizeof *all);
 }
 

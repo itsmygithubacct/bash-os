@@ -18,6 +18,7 @@
 #include <sys/types.h>
 
 #include "loadables.h"
+#include "env.h"
 #include "utility-signal.h"
 #include "shim-prog-name.h"
 #include "ext-mounted.h"
@@ -38,15 +39,13 @@ typedef struct {
 static const char *
 bblk_sys_block_dir (void)
 {
-    const char *e = getenv ("BASHBLKID_SYS_BLOCK_DIR");
-    return (e && *e) ? e : "/sys/class/block";
+    return bos_env ("BASHBLKID_SYS_BLOCK_DIR", "/sys/class/block");
 }
 
 static const char *
 bblk_dev_root (void)
 {
-    const char *e = getenv ("BASHBLKID_DEV_ROOT");
-    return (e && *e) ? e : "/dev";
+    return bos_env ("BASHBLKID_DEV_ROOT", "/dev");
 }
 
 /* Trim trailing whitespace + NULs from a fixed-width string copy. */

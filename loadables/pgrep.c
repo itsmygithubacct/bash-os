@@ -76,6 +76,7 @@
 #endif
 
 #include "loadables.h"
+#include "env.h"
 #include "shim-prog-name.h"
 
 /* Set by the shell (patches/builtin-sole-child.patch) in the child it forks
@@ -119,8 +120,7 @@ extern pid_t dollar_dollar_pid;
 static const char *
 bp_proc_root (void)
 {
-    const char *root = getenv ("BASHOS_PROC_ROOT");
-    return (root && *root) ? root : "/proc";
+    return bos_env ("BASHOS_PROC_ROOT", "/proc");
 }
 
 static int

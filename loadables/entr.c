@@ -16,6 +16,7 @@
 #include <termios.h>
 #include <time.h>
 #include "loadables.h"
+#include "env.h"
 #include "gnu-longopt.h"
 #include "run-apart.h"
 
@@ -127,9 +128,7 @@ en_obey (void)
 static const char *
 en_shell_name (void)
 {
-    const char *shell = getenv ("SHELL");
-
-    return shell && *shell ? shell : "/bin/sh";
+    return bos_env ("SHELL", "/bin/sh");
 }
 
 /* The command has ended with STATUS. */

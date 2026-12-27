@@ -6,6 +6,7 @@
 #ifndef BASHOS_SFTP_CLIENT_H
 #define BASHOS_SFTP_CLIENT_H
 #include "copy-end.h"
+#include "env.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -1848,9 +1849,7 @@ sf_uri (const char *scheme, const char *text, struct sf_place *p)
 static void
 sf_become_shell (const char *command)
 {
-    const char *shell = getenv ("SHELL");
-    if (!shell || !*shell)
-        shell = "/bin/sh";
+    const char *shell = bos_env ("SHELL", "/bin/sh");
     char *argv[] = { (char *) shell, command ? "-c" : NULL, (char *) command, NULL };
     signal (SIGPIPE, SIG_DFL);
     signal (SIGINT, SIG_DFL);

@@ -69,6 +69,7 @@
 #include <inttypes.h>
 
 #include "loadables.h"
+#include "free-list.h"
 #include "gnu-quote.h"
 #include "gnu-longopt.h"
 #include "md5-digest.h"
@@ -870,9 +871,7 @@ bs_read_input (bs_input *in, FILE *f, const char *name, int delim)
 static void
 bs_free_input (bs_input *in)
 {
-    for (size_t i = 0; i < in->nbufs; i++)
-        free (in->bufs[i]);
-    free (in->bufs);
+    bos_free_list (in->bufs, in->nbufs);
     free (in->lines);
     in->lines = NULL;
     in->bufs = NULL;

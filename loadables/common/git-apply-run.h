@@ -1110,11 +1110,11 @@ git_cmd_apply (git_context *ctx, WORD_LIST *args)
     if (!status) status = git_apply_go (ctx, &want, names, n_names, &texts, &files, &n);
     git_apply_silent = 0;
     git_apply_release (files, n);
-    for (size_t i = 0; i < texts.n; i++) free (texts.text[i]);
-    free (texts.text);
+    bos_free_list (texts.text, texts.n);
     git_apply_want_release (&want);
     free (names);
     return status;
 }
 
 #endif /* BASH_OS_GIT_APPLY_RUN_H */
+#include "free-list.h"

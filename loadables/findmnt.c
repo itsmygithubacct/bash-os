@@ -23,6 +23,7 @@
 #include <unistd.h>
 #include <blkid/blkid.h>
 #include "loadables.h"
+#include "free-list.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -1058,9 +1059,7 @@ fm_hide_doubles (struct fm_table *t)
             if (k != i && t->fs[k].parent == t->fs[i].id)
                 t->fs[k].parent = t->fs[i].parent;
     }
-    for (int i = 0; i < t->count; i++)
-        free (real[i]);
-    free (real);
+    bos_free_list (real, t->count);
 }
 
 /* The directory of T nearest to PATH that something is mounted on. */

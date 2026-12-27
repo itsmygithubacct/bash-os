@@ -39,6 +39,7 @@
 #include "regex-any.h"
 
 #include "loadables.h"
+#include "free-list.h"
 #include "gnu-quote.h"
 #include "closed-stdout.h"
 #include "shim-prog-name.h"
@@ -740,8 +741,7 @@ finish:
         for (int j = 0; j < chunk_idx; j++)
             unlink (created_names[j]);
     }
-    for (int j = 0; j < chunk_idx; j++) free (created_names[j]);
-    free (created_names);
+    bos_free_list (created_names, chunk_idx);
     for (long j = 0; j < nlines; j++) free (lines[j].buf);
     free (lines);
 #undef EMIT_CHUNK

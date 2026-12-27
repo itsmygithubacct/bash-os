@@ -58,6 +58,7 @@
 #endif
 
 #include "loadables.h"
+#include "free-list.h"
 #include "input.h"
 #include "command-run.h"
 #include "shim-prog-name.h"
@@ -2143,8 +2144,7 @@ xargs_builtin (WORD_LIST *list)
                 /* -I implies -x. */
                 builtin_error ("argument list too long");
                 too_long = 1;
-                for (int i = 0; i < tmpl_n; i++) free (argv[i]);
-                free (argv);
+                bos_free_list (argv, tmpl_n);
                 free (arg);
                 break;
             }
@@ -2171,8 +2171,7 @@ xargs_builtin (WORD_LIST *list)
                 }
             }
             if (spawn_state.mask_error) bx_mask_interval_cleanup (&spawn_state);
-            for (int i = 0; i < tmpl_n; i++) free (argv[i]);
-            free (argv);
+            bos_free_list (argv, tmpl_n);
             free (arg);
             if (prompt_error || spawn_state.untraced) { rc = BX_BAD; goto cleanup; }
             if (spawn_state.mask_error) { rc = BX_BAD; goto cleanup; }

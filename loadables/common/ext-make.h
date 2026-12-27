@@ -10,6 +10,7 @@
 #define BASH_OS_EXT_MAKE_H
 
 #include "ext-fs.h"
+#include "free-list.h"
 #include "byte-order.h"
 
 /* Bits for very many clusters: parts without any take no memory. */
@@ -26,9 +27,7 @@ xw_bits_begin (struct xw_bits *b, uint64_t count)
 static void XF_UNUSED
 xw_bits_free (struct xw_bits *b)
 {
-    for (size_t i = 0; i < b->n; i++)
-        free (b->part[i]);
-    free (b->part);
+    bos_free_list (b->part, b->n);
     b->part = NULL;
     b->n = 0;
 }

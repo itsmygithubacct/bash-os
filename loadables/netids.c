@@ -76,6 +76,7 @@
 #include <pcre2.h>
 
 #include "loadables.h"
+#include "env.h"
 #include "child-wait.h"
 
 #define BN_PCAP_MAGIC_USEC 0xa1b2c3d4u
@@ -1301,8 +1302,7 @@ netids_builtin (WORD_LIST *list)
       /* A7: optionally build the Aho-Corasick content matcher (auto/on/off). */
       bn_ac_verify = bn_env_truthy ("BASHNETIDS_AC_VERIFY");
       {
-        const char *acm = getenv ("BASHNETIDS_AC");
-        if (!acm || !*acm) acm = "auto";
+        const char *acm = bos_env ("BASHNETIDS_AC", "auto");
         int want_ac;
         if (!strcmp (acm, "off")) want_ac = 0;
         else if (!strcmp (acm, "on")) want_ac = 1;

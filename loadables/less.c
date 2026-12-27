@@ -62,6 +62,7 @@
 #endif
 
 #include "loadables.h"
+#include "free-list.h"
 #include "unwind_prot.h"
 
 /* Shared CSI/SS3 key decoder (arrows, PgUp/PgDn, Home/End, Delete).
@@ -230,9 +231,7 @@ static void
 bl_lines_free (bl_lines *ls)
 {
     if (!ls) return;
-    for (size_t i = 0; i < ls->n; i++)
-        free (ls->v[i]);
-    free (ls->v);
+    bos_free_list (ls->v, ls->n);
     free (ls->len);
     free (ls->num);
     memset (ls, 0, sizeof *ls);
@@ -2831,8 +2830,7 @@ typedef struct {
 static void
 bl_complete_end (bl_complete *c)
 {
-    for (int i = 0; i < c->n; i++) free (c->names[i]);
-    free (c->names);
+    bos_free_list (c->names, c->n);
     free (c->saved);
     memset (c, 0, sizeof *c);
 }
@@ -3654,8 +3652,7 @@ bl_log_name (char *name, size_t size)
     char mark = *name == '\'' && len > 1 && name[len - 1] == '\'' ? '\'' : '"';
     char **words = bl_examine_words (name, &n, mark, mark);
     if (n == 1) snprintf (name, size, "%s", words[0]);
-    for (int i = 0; i < n; i++) free (words[i]);
-    free (words);
+    bos_free_list (words, n);
 }
 
 /* Why :e cannot show PATH, as less 668 says it (r92-a2-009): written to
@@ -4395,8 +4392,7 @@ bl_bindings_free (void)
     bl_bindings = NULL;
     bl_nbindings = 0;
     bl_keys_stop = 0;
-    for (size_t i = 0; i < bl_nvars; i++) free (bl_vars[i]);
-    free (bl_vars);
+    bos_free_list (bl_vars, bl_nvars);
     bl_vars = NULL;
     bl_nvars = 0;
 }
@@ -6897,8 +6893,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                         }
                         if (first < 0) first = at;
                     }
-                    for (int w = 0; w < nwords; w++) free (words[w]);
-                    free (words);
+                    bos_free_list (words, nwords);
                     /* The first name's problem is shown; the next file
                        it gave comes after the next key, as in less 668. */
                     if (why[0]) {

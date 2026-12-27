@@ -2,6 +2,7 @@
 /* update-shells: bring /etc/shells up to what the packages have in
    /usr/share/debianutils/shells.d, see common/etc-shells.h. */
 #include "etc-shells.h"
+#include "free-list.h"
 #include <dirent.h>
 
 #define US_LIST  "/usr/share/debianutils/shells"
@@ -99,8 +100,7 @@ unreadable:
     builtin_error ("cannot read %s%s: %s", root, wrong, strerror (errno));
 done:
     if (locked) es_unlock (lock);
-    for (int i = 0; i < n; i++) free (names[i]);
-    free (names);
+    bos_free_list (names, n);
     es_free (&have), es_free (&state), es_free (&want), es_free (&keep);
     return rc;
 }

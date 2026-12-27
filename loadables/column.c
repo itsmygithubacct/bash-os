@@ -86,6 +86,7 @@
 #include <sys/ioctl.h>
 
 #include "loadables.h"
+#include "free-list.h"
 #include "utility-signal.h"
 #include "shim-prog-name.h"
 #include "closed-stdout.h"
@@ -161,9 +162,7 @@ typedef struct
 static void
 bcol_row_free (bcol_row *r)
 {
-  for (int i = 0; i < r->n; i++)
-    free (r->fields[i]);
-  free (r->fields);
+  bos_free_list (r->fields, r->n);
   r->fields = NULL;
   r->n = 0;
   r->cap = 0;
@@ -1238,9 +1237,7 @@ bcol_column (WORD_LIST *list, bos_getopt *g)
 columnar_cleanup:
       if (in_stdin)
         fclose (in_stdin);
-      for (int i = 0; i < n_items; i++)
-        free (items[i]);
-      free (items);
+      bos_free_list (items, n_items);
       return rc;
     }
 

@@ -34,6 +34,7 @@
 #include <stdint.h>
 
 #include "loadables.h"
+#include "free-list.h"
 #include "next-word.h"
 #include "write-all.h"
 #include "child-wait.h"
@@ -607,16 +608,14 @@ static int split_line (const char *line, char ***out_argv, int *out_argc)
   *out_argc = argc;
   return 0;
 fail:
-  for (int i = 0; i < argc; i++) free (argv[i]);
-  free (argv);
+  bos_free_list (argv, argc);
   blob_free (&tok);
   return -1;
 }
 
 static void free_argv (char **argv, int argc)
 {
-  for (int i = 0; i < argc; i++) free (argv[i]);
-  free (argv);
+  bos_free_list (argv, argc);
 }
 
 static int sftp_dispatch (sftp_session *s, int argc, char **argv)

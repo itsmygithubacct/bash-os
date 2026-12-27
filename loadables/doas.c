@@ -35,6 +35,7 @@
 #include "_bashos_auth_uapi.h"
 #include "bashcred_privdrop.h"
 #include "loadables.h"
+#include "free-list.h"
 #include "hex.h"
 #include "write-all.h"
 #include "child-wait.h"
@@ -325,9 +326,7 @@ static void
 bda_env_vec_free (char **vec, int count)
 {
   if (!vec) return;
-  for (int i = 0; i < count; i++)
-    free (vec[i]);
-  free (vec);
+  bos_free_list (vec, count);
 }
 
 static char *

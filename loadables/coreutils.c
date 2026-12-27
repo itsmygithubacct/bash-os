@@ -71,6 +71,7 @@
 #endif
 
 #include "loadables.h"
+#include "free-list.h"
 #include "utility-signal.h"
 #include <sys/mman.h>
 #include "error.h"
@@ -2423,8 +2424,7 @@ bcu_factor_one (const char *tok, int exponents)
         }
       putchar ('\n');
     }
-  for (size_t i = 0; i < fl.n; i++) free (fl.p[i]);
-  free (fl.p);
+  bos_free_list (fl.p, fl.n);
   free (ns);
   free (n);
   return rc;

@@ -37,6 +37,7 @@
 #include <termios.h>
 
 #include "loadables.h"
+#include "free-list.h"
 #include "gnu-longopt.h"
 #include "bc-number.h"
 #include "utility-signal.h"
@@ -1423,8 +1424,7 @@ bc_names_intern (bc_names *t, const char *name)
 static void
 bc_names_free (bc_names *t)
 {
-    for (int i = 0; i < t->count; i++) free (t->names[i]);
-    free (t->names);
+    bos_free_list (t->names, t->count);
     free (t->slots);
     memset (t, 0, sizeof *t);
 }

@@ -40,6 +40,7 @@
 #include <sys/sysmacros.h>
 
 #include "loadables.h"
+#include "free-list.h"
 #include "gnu-quote.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -619,9 +620,7 @@ bdf_table_free (bdf_table *t)
 {
     if (!t->cells)
         return;
-    for (int i = 0; i < t->nrows * t->ncols; i++)
-        free (t->cells[i]);
-    free (t->cells);
+    bos_free_list (t->cells, t->nrows * t->ncols);
     t->cells = NULL;
     t->nrows = t->cap = 0;
 }

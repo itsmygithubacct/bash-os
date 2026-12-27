@@ -17,6 +17,7 @@
       the program in the caller's shell.
 
    For root, who needs no service, ses_local joins 2 and 3 directly. */
+#include "env.h"
 
 #define SES_SOCKET "/run/bash-os/su/socket"
 #define SES_REQUEST_MAGIC 0x31555342u   /* "BSU1" */
@@ -74,19 +75,11 @@ enum {
 static const char *
 ses_socket_path (void)
 {
-  const char *path = getenv ("BSU_SOCKET");
-  return path && *path ? path : SES_SOCKET;
+  return bos_env ("BSU_SOCKET", SES_SOCKET);
 }
 
-static const char *
-ses_etc (const char *variable, const char *path)
-{
-  const char *named = getenv (variable);
-  return named && *named ? named : path;
-}
-
-static const char *ses_login_defs (void) { return ses_etc ("LOGIN_DEFS", "/etc/login.defs"); }
-static const char *ses_group_path (void) { return ses_etc ("GROUP_FILE", "/etc/group"); }
+static const char *ses_login_defs (void) { return bos_env ("LOGIN_DEFS", "/etc/login.defs"); }
+static const char *ses_group_path (void) { return bos_env ("GROUP_FILE", "/etc/group"); }
 
 /* The gid of the group NAME, and with MEMBERS its list, which the caller
    frees.  -1 if there is no such group. */
@@ -275,7 +268,7 @@ ses_exec (const ses_plan *p, const ses_start *s, char *strings, int cwd)
   if (p->kind == SES_NEWGRP) shell = NULL;
   else if (!shell && s->flags & SES_PRESERVE && !login)
     for (char **v = from; *v; v++) if (!strncmp (*v, "SHELL=", 6) && (*v)[6]) shell = *v + 6;
-  if (shell && !p->by_root && !asv_shell_listed (ses_etc ("SHELLS_FILE", "/etc/shells"), p->user.shell))
+  if (shell && !p->by_root && !asv_shell_listed (bos_env ("SHELLS_FILE", "/etc/shells"), p->user.shell))
     {
       dprintf (2, "%s: using restricted shell %s\n", name, p->user.shell);
       shell = NULL;
@@ -530,7 +523,7 @@ ses_check_group (const ses_request *q, uid_t caller, gid_t gid, unsigned int *va
 {
   char key[SES_KEY], *line, *field[4];
   ses_key (key, "group", caller, gid);
-  if (asv_entry (ses_etc ("GSHADOW_FILE", "/etc/gshadow"), q->target, &line, field, 4) < 0
+  if (asv_entry (bos_env ("GSHADOW_FILE", "/etc/gshadow"), q->target, &line, field, 4) < 0
       && asv_entry (ses_group_path (), q->target, &line, field, 4) < 0)
     return ASV_DENIED;
   if (!*field[1]) return ASV_DENIED;

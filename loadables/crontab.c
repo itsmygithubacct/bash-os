@@ -25,6 +25,7 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
+#include "env.h"
 #include "make-dirs.h"
 #include "child-wait.h"
 #include "temp-files.h"
@@ -35,8 +36,7 @@
 static const char *
 bct_spool_root (void)
 {
-    const char *s = getenv ("BASHCRON_SPOOL_DIR");
-    return (s && *s) ? s : "/var/spool/cron";
+    return bos_env ("BASHCRON_SPOOL_DIR", "/var/spool/cron");
 }
 
 static const char *
@@ -473,9 +473,7 @@ bct_helper (void)
     const char *spool = getenv ("BASHCRON_SPOOL_DIR");
     if (spool && *spool)
         return NULL;
-    const char *h = getenv ("BASHCRON_HELPER");
-    if (!h || !*h)
-        h = BCT_HELPER_DEFAULT;
+    const char *h = bos_env ("BASHCRON_HELPER", BCT_HELPER_DEFAULT);
     if (h[0] != '/' || strchr (h, '\n'))
         return NULL;
     return access (h, X_OK) == 0 ? h : NULL;
@@ -628,11 +626,7 @@ static const char bct_template[] =
 static int
 bct_run_editor (const char *file)
 {
-    const char *ed = getenv ("VISUAL");
-    if (!ed || !*ed)
-        ed = getenv ("EDITOR");
-    if (!ed || !*ed)
-        ed = access ("/usr/bin/sensible-editor", X_OK) == 0 ? "/usr/bin/sensible-editor" : "vi";
+    const char *ed = bos_env2 ("VISUAL", "EDITOR", access ("/usr/bin/sensible-editor", X_OK) == 0 ? "/usr/bin/sensible-editor" : "vi");
 
     bos_child_wait guard;
     if (bos_child_wait_begin (&guard) < 0)

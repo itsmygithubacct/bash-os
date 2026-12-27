@@ -6,6 +6,7 @@
 
 #include <config.h>
 #include "loadables.h"
+#include "env.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -218,9 +219,7 @@ mu_run (char **argv, int *error)
 __attribute__ ((unused)) static void
 mu_edit (char *file)
 {
-    const char *editor = getenv ("VISUAL");
-    if (!editor || !*editor) editor = getenv ("EDITOR");
-    if (!editor || !*editor) editor = access ("/usr/bin/editor", X_OK) ? "vi" : "/usr/bin/editor";
+    const char *editor = bos_env2 ("VISUAL", "EDITOR", access ("/usr/bin/editor", X_OK) ? "vi" : "/usr/bin/editor");
     char *words = savestring (editor), **argv = xmalloc ((strlen (editor) / 2 + 3) * sizeof *argv);
     int n = 0, error;
     for (char *word = strtok (words, " \t\n"); word; word = strtok (NULL, " \t\n")) argv[n++] = word;

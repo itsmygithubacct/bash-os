@@ -3,6 +3,7 @@
  * --- LICENSE ---
  * MIT License — same boilerplate as binhex.c.
  */
+#include "free-list.h"
 
 /* ---- templates ------------------------------------------------------------ */
 
@@ -78,8 +79,7 @@ struct git_borrowed {
 static void
 git_borrowed_release (struct git_borrowed *from)
 {
-    for (size_t i = 0; i < from->n_stores; i++) free (from->stores[i]);
-    free (from->stores);
+    bos_free_list (from->stores, from->n_stores);
     free (from->tips);
 }
 

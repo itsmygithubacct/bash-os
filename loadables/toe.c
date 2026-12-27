@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "free-list.h"
 #include "bos-gnu-help.h"
 #include "terminfo-entry.h"
 
@@ -210,9 +211,7 @@ toe_builtin (WORD_LIST *list)
             break;              /* how much -v tells, which is nothing here */
           case 'V':
             puts ("ncurses 6.5.20250216");
-            for (size_t i = 0; i < n; i++)
-              free (folders[i]);
-            free (folders);
+            bos_free_list (folders, n);
             return sh_chkwrite (EXECUTION_SUCCESS);
           case 'u': case 'U':
             source = p[1] ? p + 1 : given->next ? given->next->word->word : NULL;
@@ -229,9 +228,7 @@ toe_builtin (WORD_LIST *list)
           default:
             if (*p != 'u' && *p != 'U')
               fprintf (stderr, "toe: invalid option -- '%c'\n", *p);
-            for (size_t i = 0; i < n; i++)
-              free (folders[i]);
-            free (folders);
+            bos_free_list (folders, n);
             return toe_usage ();
           }
     }
@@ -283,9 +280,7 @@ toe_builtin (WORD_LIST *list)
       free (t.all[i].data);
     }
   free (t.all);
-  for (size_t i = 0; i < n; i++)
-    free (folders[i]);
-  free (folders);
+  bos_free_list (folders, n);
   if (interrupt_state)
     status = 128 + 2;
   return status ? status : sh_chkwrite (EXECUTION_SUCCESS);

@@ -70,6 +70,8 @@
 #include <wctype.h>
 
 #include "loadables.h"
+#include "free-list.h"
+#include "env.h"
 #include "order.h"
 #include "gnu-longopt.h"
 
@@ -2257,8 +2259,7 @@ typedef struct {
 static void
 bn_wordlist_free (bn_wordlist *w)
 {
-    for (size_t i = 0; i < w->n; i++) free (w->v[i]);
-    free (w->v);
+    bos_free_list (w->v, w->n);
     memset (w, 0, sizeof *w);
 }
 
@@ -2294,8 +2295,7 @@ static const char *
 bn_speller_command (void)
 {
     if (bn_speller && *bn_speller) return bn_speller;
-    const char *env = getenv ("NANO_SPELLER");
-    return env && *env ? env : "spell";
+    return bos_env ("NANO_SPELLER", "spell");
 }
 
 /* Run the helper over TEXT; on success fill WORDS and return 0, otherwise
@@ -2523,8 +2523,7 @@ bn_spell_file_helper (const char *cmd, const char *text, size_t len,
         argv[argc++] = tok;
     }
     if (!argc) { snprintf (err, errsz, "No spell helper configured"); goto done; }
-    const char *dir = getenv ("TMPDIR");
-    if (!dir || !*dir) dir = "/tmp";
+    const char *dir = bos_env ("TMPDIR", "/tmp");
     size_t pn = strlen (dir) + sizeof "/nano-spell-XXXXXX";
     path = malloc (pn);
     if (!path) { snprintf (err, errsz, "Spell helper: out of memory"); goto done; }

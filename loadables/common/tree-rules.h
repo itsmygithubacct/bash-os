@@ -37,8 +37,7 @@ tr_text_add (struct tr_text *t, const char *line, size_t len)
 static void
 tr_text_free (struct tr_text *t)
 {
-    for (size_t i = 0; i < t->count; i++) free (t->line[i]);
-    free (t->line);
+    bos_free_list (t->line, t->count);
     memset (t, 0, sizeof *t);
 }
 
@@ -248,3 +247,4 @@ tr_rules_find (const struct tr_rules *r, const char *path, int dir, int fold, co
     return NULL;
 }
 #endif
+#include "free-list.h"

@@ -30,6 +30,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "env.h"
 #include "hex.h"
 #include "gnu-longopt.h"
 
@@ -132,8 +133,7 @@ decode_escapes (const char *in, char *out, size_t outsz)
 static const char *
 side_dir_primary (void)
 {
-  const char *d = getenv ("BASHTPUT_TERMINFO_DIR");
-  return (d && *d) ? d : BTP_DEFAULT_DIR;
+  return bos_env ("BASHTPUT_TERMINFO_DIR", BTP_DEFAULT_DIR);
 }
 
 static int

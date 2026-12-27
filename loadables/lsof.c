@@ -52,6 +52,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "free-list.h"
 #include "order.h"
 #include "utility-signal.h"
 #include "execute_cmd.h"
@@ -1645,8 +1646,7 @@ bl_walk (bl_opts *o, const char *path, int level, int depth_one, dev_t rootdev, 
         rc = bl_walk (o, child, level + 1, depth_one, have_root ? rootdev : st.st_dev, 1);
         free (child);
     }
-    for (size_t i = 0; i < n; i++) free (names[i]);
-    free (names);
+    bos_free_list (names, n);
     return rc;
 }
 

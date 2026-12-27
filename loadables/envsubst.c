@@ -9,6 +9,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "free-list.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -170,9 +171,7 @@ envsubst_builtin (WORD_LIST *list)
         es_take (EOF);
     rc = sh_chkwrite (rc);
 done:
-    for (size_t i = 0; i < es.n_chosen; i++)
-        free (es.chosen[i]);
-    free (es.chosen);
+    bos_free_list (es.chosen, es.n_chosen);
     free (es.name);
     bos_getopt_free (&g);
     QUIT;

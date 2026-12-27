@@ -31,6 +31,8 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "free-list.h"
+#include "env.h"
 #include "clock.h"
 #include "child-wait.h"
 
@@ -65,8 +67,7 @@ bud_free_provider (bud_provider *p)
   free (p->path);
   if (p->args)
     {
-      for (int i = 0; i < p->argc; i++) free (p->args[i]);
-      free (p->args);
+      bos_free_list (p->args, p->argc);
     }
   free (p);
 }
@@ -104,8 +105,7 @@ bud_passwd_path (void)
 static const char *
 bud_config_path (void)
 {
-  const char *p = getenv ("BASHUSERDB_CONF");
-  return (p && *p) ? p : "/etc/userdb.conf";
+  return bos_env ("BASHUSERDB_CONF", "/etc/userdb.conf");
 }
 
 static int

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /* git reflog delete, expire, exists and list. */
+#include "free-list.h"
 
 #ifndef BASH_OS_GIT_REFLOG_H
 #define BASH_OS_GIT_REFLOG_H
@@ -104,8 +105,7 @@ git_reflog_prune (git_context *ctx, const char *ref, time_t keep_after,
         free (to);
         if (!symbolic && bgit_reflog_lines (&ctx->repo, ref, &lines, &n) == 0) {
             if (n) git_reflog_new_id (lines[n - 1], strlen (lines[n - 1]), id);
-            for (size_t i = 0; i < n; i++) free (lines[i]);
-            free (lines);
+            bos_free_list (lines, n);
         }
         /* The ref goes back without an entry of its own. */
         if (*id && bgit_all_hex (id)) {

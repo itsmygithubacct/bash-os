@@ -51,6 +51,8 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
+#include "free-list.h"
+#include "env.h"
 #include "child-wait.h"
 #include "bashkmod-inventory.h"
 
@@ -94,8 +96,7 @@ bk_errno_msg (int e)
 static const char *
 bk_sys_module_root (void)
 {
-    const char *s = getenv ("BASHKMOD_SYS_MODULE_DIR");
-    return (s && *s) ? s : "/sys/module";
+    return bos_env ("BASHKMOD_SYS_MODULE_DIR", "/sys/module");
 }
 
 /* Resolve the modprobe modules directory. BASHKMOD_MODULES_DIR overrides
@@ -288,9 +289,7 @@ bk_free_names (char **names, size_t n)
 {
     if (!names)
         return;
-    for (size_t i = 0; i < n; i++)
-        free (names[i]);
-    free (names);
+    bos_free_list (names, n);
 }
 
 static int

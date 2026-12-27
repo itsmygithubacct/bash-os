@@ -39,6 +39,7 @@
 #include <zlib.h>
 
 #include "loadables.h"
+#include "free-list.h"
 #include "exported-env.h"
 #include "gnu-longopt.h"
 #include "run-apart.h"
@@ -738,8 +739,7 @@ bm_results (void)
             if (rc) status = rc;
         }
     }
-    for (int i = 0; i < good; i++) free (shown[i]);
-    free (shown);
+    bos_free_list (shown, good);
     return good ? status : -1;
 }
 

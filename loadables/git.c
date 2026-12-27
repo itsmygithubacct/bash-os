@@ -56,6 +56,7 @@
 extern char **environ;
 
 #include "loadables.h"
+#include "free-list.h"
 #include "command-run.h"
 #include "child-wait.h"
 
@@ -709,8 +710,7 @@ git_previous_branch (git_context *ctx, long back, char *out, size_t outsz)
         rc = 0;
         break;
     }
-    for (size_t i = 0; i < n; i++) free (lines[i]);
-    free (lines);
+    bos_free_list (lines, n);
     return rc;
 }
 
@@ -5909,8 +5909,7 @@ git_stage_held (git_context *ctx, struct git_state *state,
         else if (rc && how->skip_errors) status = 1;
         else if (rc) status = git_fatal ("updating files failed");
     }
-    for (size_t i = 0; i < n; i++) free (names[i]);
-    free (names);
+    bos_free_list (names, n);
     return status;
 }
 
@@ -6098,8 +6097,7 @@ git_add_named (git_context *ctx, struct git_state *state,
                              "advice.addIgnoredFile false\"\n");
         status = 1;
     }
-    for (size_t i = 0; i < n; i++) free (ignored[i]);
-    free (ignored);
+    bos_free_list (ignored, n);
     return status;
 }
 
@@ -6405,8 +6403,7 @@ git_cmd_add (git_context *ctx, WORD_LIST *args)
     if (store && git_index_store (ctx, state.index, state.n_index) < 0)
         status = GIT_EXIT_FATAL;
     if (bgit_loose_settle () < 0) status = GIT_EXIT_FATAL;
-    for (size_t i = 0; i < found.n; i++) free (found.paths[i]);
-    free (found.paths);
+    bos_free_list (found.paths, found.n);
     bgit_ignore_release (&ignore);
     git_state_release (&state);
     return status;
@@ -7153,8 +7150,7 @@ git_detached_from (git_context *ctx, const char *head, char *out, size_t outsz)
             snprintf (name, sizeof name, "%s", to + 4);
             snprintf (at, sizeof at, "%.40s", lines[i] + 41);
         }
-        for (size_t i = 0; i < n; i++) free (lines[i]);
-        free (lines);
+        bos_free_list (lines, n);
     }
     if (!*name) {
         snprintf (out, outsz, "Not currently on any branch.");
@@ -7204,8 +7200,7 @@ git_status_others (git_context *ctx, const bgit_status_entry *entries, size_t n,
             printf ("\t%s\n", git_painted (PAINT_UNTRACKED, names[i]));
         putchar ('\n');
     }
-    for (int i = 0; i < count; i++) free (names[i]);
-    free (names);
+    bos_free_list (names, count);
 }
 
 static void git_hook_shown (git_context *ctx, const char *file, char *out, size_t size);
@@ -7770,8 +7765,7 @@ git_status_show (git_context *ctx, struct git_state *state,
         char **lines = NULL;
         if (bgit_reflog_lines (&ctx->repo, "refs/stash", &lines, &stashed) != 0)
             stashed = 0;
-        for (size_t i = 0; i < stashed; i++) free (lines[i]);
-        free (lines);
+        bos_free_list (lines, stashed);
     }
     if (how->form != 's' && !porcelain) {
         git_status_long (ctx, state, entries, n, branch_name, how->untracked,
@@ -19723,8 +19717,7 @@ struct git_bundle {
 static void
 git_bundle_release (struct git_bundle *bundle)
 {
-    for (size_t i = 0; i < bundle->n; i++) free (bundle->names[i]);
-    free (bundle->names);
+    bos_free_list (bundle->names, bundle->n);
     free (bundle->ids);
     free (bundle->raw);
     memset (bundle, 0, sizeof *bundle);
@@ -22243,8 +22236,7 @@ git_cmd_grep (git_context *ctx, WORD_LIST *args)
         else if (!status) status = !matched;
     }
 done:
-    for (size_t i = 0; i < names.n; i++) free (names.words[i]);
-    free (names.words);
+    bos_free_list (names.words, names.n);
     git_grep_release (&grep);
     return status;
 }
@@ -22300,9 +22292,7 @@ static void
 git_shortlog_release (struct git_shortlog *log)
 {
     for (size_t i = 0; i < log->n; i++) {
-        for (size_t j = 0; j < log->authors[i].n; j++)
-            free (log->authors[i].subjects[j]);
-        free (log->authors[i].subjects);
+        bos_free_list (log->authors[i].subjects, log->authors[i].n);
     }
     free (log->authors);
 }
@@ -25605,8 +25595,7 @@ struct git_urls {
 static void
 git_urls_release (struct git_urls *urls)
 {
-    for (size_t i = 0; i < urls->n; i++) free (urls->at[i]);
-    free (urls->at);
+    bos_free_list (urls->at, urls->n);
     memset (urls, 0, sizeof *urls);
 }
 
@@ -26388,12 +26377,9 @@ git_v2_keep_word (char ***list, size_t *n, const char *word)
 static void
 git_v2_request_release (struct git_v2_request *request)
 {
-    for (size_t i = 0; i < request->n_prefixes; i++) free (request->prefixes[i]);
-    free (request->prefixes);
-    for (size_t i = 0; i < request->n_ends; i++) free (request->ends[i]);
-    free (request->ends);
-    for (size_t i = 0; i < request->n_nots; i++) free (request->nots[i]);
-    free (request->nots);
+    bos_free_list (request->prefixes, request->n_prefixes);
+    bos_free_list (request->ends, request->n_ends);
+    bos_free_list (request->nots, request->n_nots);
     free (request->ids);
     memset (request, 0, sizeof *request);
 }
@@ -37138,8 +37124,7 @@ git_cmd_mv (git_context *ctx, WORD_LIST *args)
 
     if (!status) git_sparse_advise (ctx, (const char *const *) out, n_out);
     if (!status && n_out && !skip) status = 1;
-    for (size_t i = 0; i < n_out; i++) free (out[i]);
-    free (out);
+    bos_free_list (out, n_out);
 
     for (int i = 0; dry_run && i < n && !status; i++) {
         size_t above = strlen (paths[i]);
@@ -37237,8 +37222,7 @@ git_cmd_mv (git_context *ctx, WORD_LIST *args)
                              "hint: Disable this message with \"git config "
                              "advice.updateSparsePath false\"\n");
     }
-    for (size_t i = 0; i < edited.n; i++) free (edited.at[i]);
-    free (edited.at);
+    bos_free_list (edited.at, edited.n);
     /* What was moved is noted, also when a later one failed. */
     if (rewritten && git_gitmodules_stage (ctx, &state) != 0) status = GIT_EXIT_FATAL;
     free (subs);

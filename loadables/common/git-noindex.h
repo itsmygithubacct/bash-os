@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* git diff between two files or folders that no index has to know: outside of
    a repository, or with --no-index. */
+#include "free-list.h"
 
 #ifndef BASH_OS_GIT_NOINDEX_H
 #define BASH_OS_GIT_NOINDEX_H
@@ -215,8 +216,7 @@ git_apart_folder (struct git_apart *apart, const char *one, const char *two)
         free (there);
     }
     for (int side = 0; side < 2; side++) {
-        for (size_t i = 0; i < n[side]; i++) free (names[side][i]);
-        free (names[side]);
+        bos_free_list (names[side], n[side]);
     }
     return rc;
 }

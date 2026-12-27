@@ -38,6 +38,7 @@
 #include <arpa/inet.h>
 
 #include "loadables.h"
+#include "env.h"
 #include "shim-prog-name.h"
 
 #define BW_PATH "/var/run/utmp"
@@ -54,13 +55,6 @@ typedef struct bw_proc {
   unsigned long long utime;
   unsigned long long stime;
 } bw_proc;
-
-static const char *
-bw_env (const char *name, const char *fallback)
-{
-  const char *s = getenv (name);
-  return (s && *s) ? s : fallback;
-}
 
 static void
 bw_copy_field (char *dst, size_t dstsz, const char *src, size_t srcsz)
@@ -119,7 +113,7 @@ bw_read_stat (int pid, bw_proc *p)
   ssize_t n;
 
   if (snprintf (path, sizeof path, "%s/%d/stat",
-                bw_env ("BASHW_PROC_DIR", "/proc"), pid) >= sizeof path)
+                bos_env ("BASHW_PROC_DIR", "/proc"), pid) >= sizeof path)
     return -1;
   fd = open (path, O_RDONLY | O_CLOEXEC);
   if (fd < 0)
@@ -147,7 +141,7 @@ bw_read_cmdline (int pid, char *out, size_t cap)
   out[0] = '\0';
 
   if (snprintf (path, sizeof path, "%s/%d/cmdline",
-                bw_env ("BASHW_PROC_DIR", "/proc"), pid) >= sizeof path)
+                bos_env ("BASHW_PROC_DIR", "/proc"), pid) >= sizeof path)
     { snprintf (out, cap, "-"); return; }
   fd = open (path, O_RDONLY | O_CLOEXEC);
   if (fd >= 0)
@@ -169,7 +163,7 @@ bw_read_cmdline (int pid, char *out, size_t cap)
     }
 
   if (snprintf (path, sizeof path, "%s/%d/comm",
-                bw_env ("BASHW_PROC_DIR", "/proc"), pid) >= sizeof path)
+                bos_env ("BASHW_PROC_DIR", "/proc"), pid) >= sizeof path)
     { snprintf (out, cap, "-"); return; }
   fd = open (path, O_RDONLY | O_CLOEXEC);
   if (fd >= 0)
@@ -221,7 +215,7 @@ bw_resolve_tty (const char *raw, char *out, size_t outsz)
     n = snprintf (out, outsz, "%s", raw);
   else
     n = snprintf (out, outsz, "%s/%s",
-                  bw_env ("BASHW_DEV_DIR", BW_DEV_DIR_DEFAULT), raw);
+                  bos_env ("BASHW_DEV_DIR", BW_DEV_DIR_DEFAULT), raw);
   if (n < 0)
     out[0] = '\0';
 }
@@ -342,7 +336,7 @@ bw_proc_totals (const bw_proc *leader, unsigned long long *jcpu_ticks,
       return;
     }
 
-  d = opendir (bw_env ("BASHW_PROC_DIR", "/proc"));
+  d = opendir (bos_env ("BASHW_PROC_DIR", "/proc"));
   if (d == 0)
     {
       *jcpu_ticks = leader->utime + leader->stime;
@@ -401,14 +395,14 @@ bw_print_header (size_t users)
   if (now == (time_t) -1 || !localtime_r (&now, &tm)
       || !strftime (clockbuf, sizeof clockbuf, "%H:%M:%S", &tm))
     return -1;
-  if (snprintf (path, sizeof path, "%s/uptime", bw_env ("BASHW_PROC_DIR", "/proc")) >= sizeof path)
+  if (snprintf (path, sizeof path, "%s/uptime", bos_env ("BASHW_PROC_DIR", "/proc")) >= sizeof path)
     return -1;
   fp = fopen (path, "r");
   if (!fp) return -1;
   if (fscanf (fp, "%lf", &up) != 1 || !(up >= 0 && up < 1e12))
     { fclose (fp); return -1; }
   fclose (fp);
-  if (snprintf (path, sizeof path, "%s/loadavg", bw_env ("BASHW_PROC_DIR", "/proc")) >= sizeof path)
+  if (snprintf (path, sizeof path, "%s/loadavg", bos_env ("BASHW_PROC_DIR", "/proc")) >= sizeof path)
     return -1;
   fp = fopen (path, "r");
   if (!fp) return -1;

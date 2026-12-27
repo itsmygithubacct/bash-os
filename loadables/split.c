@@ -43,6 +43,7 @@
 #include <signal.h>
 
 #include "loadables.h"
+#include "env.h"
 #include "name-error.h"
 #include "closed-stdout.h"
 #include "command-run.h"
@@ -215,8 +216,7 @@ bs_filter_open (const char *name)
         bs_children = grown;
         bs_cap_children = cap;
     }
-    const char *shell = getenv ("SHELL");
-    if (!shell || !*shell) shell = "/bin/sh";
+    const char *shell = bos_env ("SHELL", "/bin/sh");
     int pfd[2];
     if (pipe2 (pfd, O_CLOEXEC) < 0) {
         builtin_error ("failed to create pipe: %s", strerror (errno));

@@ -37,6 +37,7 @@
 #include "account-service.h"
 #include "child-wait.h"
 #include "loadables.h"
+#include "env.h"
 #include "command-run.h"
 #include "auth-v2-client.h"
 #include "authority-route.h"
@@ -132,27 +133,21 @@ bsu_kernel_proof (const bashos_auth_user *u)
 static const char *
 bsu_shadow_path (void)
 {
-  const char *path = getenv ("PHCLIB_SHADOW");
-  if (!path || !*path) path = getenv ("SHADOW_FILE");
-  if (!path || !*path) path = "/etc/shadow";
+  const char *path = bos_env2 ("PHCLIB_SHADOW", "SHADOW_FILE", "/etc/shadow");
   return path;
 }
 
 static const char *
 bsu_passwd_path (void)
 {
-  const char *path = getenv ("PHCLIB_PASSWD");
-  if (!path || !*path) path = getenv ("PASSWD_FILE");
-  if (!path || !*path) path = "/etc/passwd";
+  const char *path = bos_env2 ("PHCLIB_PASSWD", "PASSWD_FILE", "/etc/passwd");
   return path;
 }
 
 static const char *
 bsu_lock_dir (void)
 {
-  const char *d = getenv ("BPW_LOCK_DIR");
-  if (!d || !*d) d = "/run/login";
-  return d;
+  return bos_env ("BPW_LOCK_DIR", "/run/login");
 }
 
 static int

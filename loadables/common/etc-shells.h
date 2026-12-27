@@ -7,6 +7,7 @@
 
 #include <config.h>
 #include "loadables.h"
+#include "free-list.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -33,8 +34,7 @@ es_push (struct es_lines *l, const char *text)
 static void
 es_free (struct es_lines *l)
 {
-    for (size_t i = 0; i < l->n; i++) free (l->v[i]);
-    free (l->v);
+    bos_free_list (l->v, l->n);
     memset (l, 0, sizeof *l);
 }
 

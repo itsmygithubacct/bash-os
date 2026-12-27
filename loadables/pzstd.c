@@ -20,6 +20,7 @@
 #define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
 #include "loadables.h"
+#include "free-list.h"
 #include "utility-signal.h"
 #include "write-all.h"
 
@@ -448,9 +449,7 @@ pzstd_builtin (WORD_LIST *list)
 out:
     if (fflush (stdout))
         rc = 1;
-    for (size_t i = 0; i < names.n; i++)
-        free (names.v[i]);
-    free (names.v);
+    bos_free_list (names.v, names.n);
     return rc;
 }
 

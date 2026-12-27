@@ -18,6 +18,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "env.h"
 
 #define BASHTZ_RUNTIME_NAME_LEN 63
 #define BASHTZ_RUNTIME_ABBR_LEN 15
@@ -173,8 +174,7 @@ bashtz_lookup_named (const char *name)
     if (!strcmp (zones[i].name, name)) return &zones[i];
   size_t n = strlen (name);
   if (n == 0 || n > BASHTZ_RUNTIME_NAME_LEN) return NULL;
-  const char *zdir = getenv ("BASHTZ_ZONE_DIR");
-  if (!zdir || !*zdir) zdir = BASHTZ_DEFAULT_ZONE_DIR;
+  const char *zdir = bos_env ("BASHTZ_ZONE_DIR", BASHTZ_DEFAULT_ZONE_DIR);
   char safe[BASHTZ_RUNTIME_NAME_LEN + 1];
   size_t j;
   for (j = 0; j <= n; j++)

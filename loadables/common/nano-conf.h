@@ -734,8 +734,7 @@ nc_read (const char *name)
 static const char *
 nc_env (const char *name)
 {
-    const char *value = getenv (name);
-    return value && *value ? value : NULL;
+    return bos_env (name, NULL);
 }
 
 /* The system's file, then the first one that the user has. */
@@ -780,3 +779,4 @@ nc_reset (void)
     strcpy (nc.blank, MB_CUR_MAX > 1 ? "\u00b7" : ".");
 }
 #endif
+#include "env.h"

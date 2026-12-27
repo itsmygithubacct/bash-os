@@ -42,6 +42,7 @@
 #include "_bashauth_passwd_lookup.h"
 #include "account-service.h"
 #include "loadables.h"
+#include "env.h"
 #include "base64.h"
 #include "hex.h"
 #include "unwind_prot.h"
@@ -399,18 +400,14 @@ static const char *bpw_status_dir (void) { return bpw_current_environment->statu
 static const char *
 bpw_configured_shadow_path (void)
 {
-  const char *path = getenv ("PHCLIB_SHADOW");
-  if (!path || !*path) path = getenv ("SHADOW_FILE");
-  if (!path || !*path) path = "/etc/shadow";
+  const char *path = bos_env2 ("PHCLIB_SHADOW", "SHADOW_FILE", "/etc/shadow");
   return path;
 }
 
 static const char *
 bpw_configured_passwd_path (void)
 {
-  const char *path = getenv ("PHCLIB_PASSWD");
-  if (!path || !*path) path = getenv ("PASSWD_FILE");
-  if (!path || !*path) path = "/etc/passwd";
+  const char *path = bos_env2 ("PHCLIB_PASSWD", "PASSWD_FILE", "/etc/passwd");
   return path;
 }
 
@@ -435,9 +432,7 @@ bpw_passwd_fields (char *line, char *fields[7])
 static const char *
 bpw_configured_group_path (void)
 {
-  const char *path = getenv ("PHCLIB_GROUP");
-  if (!path || !*path) path = getenv ("GROUP_FILE");
-  if (!path || !*path) path = "/etc/group";
+  const char *path = bos_env2 ("PHCLIB_GROUP", "GROUP_FILE", "/etc/group");
   return path;
 }
 
@@ -635,9 +630,7 @@ bpw_user_uid_token (const char *user, char *out, size_t outsz)
 static const char *
 bpw_configured_lock_dir (void)
 {
-  const char *d = getenv ("BPW_LOCK_DIR");
-  if (!d || !*d) d = "/run/login";
-  return d;
+  return bos_env ("BPW_LOCK_DIR", "/run/login");
 }
 
 /* The record of wrong passwords of USER, held until it is closed. */
@@ -3991,7 +3984,7 @@ passwd_builtin (WORD_LIST *list)
   environment.passwd_path = strdup (bpw_configured_passwd_path ());
   environment.shadow_path = strdup (bpw_configured_shadow_path ());
   environment.group_path = strdup (bpw_configured_group_path ());
-  environment.gshadow_path = strdup (bpw_etc ("GSHADOW_FILE", "/etc/gshadow"));
+  environment.gshadow_path = strdup (bos_env ("GSHADOW_FILE", "/etc/gshadow"));
   environment.lock_dir = strdup (bpw_configured_lock_dir ());
   const char *user = getenv ("USER");
   environment.user = strdup (user && *user ? user : "root");

@@ -56,6 +56,7 @@
 #include <fcntl.h>
 
 #include "loadables.h"
+#include "free-list.h"
 #include "birth-time.h"
 #include "zone-display.h"
 #include "date-parse.h"
@@ -217,12 +218,10 @@ bf_free (bf_expr *e)
     bf_free (e->b);
     free (e->sval);
     if (e->exec_argv) {
-        for (int i = 0; i < e->exec_argc; i++) free (e->exec_argv[i]);
-        free (e->exec_argv);
+        bos_free_list (e->exec_argv, e->exec_argc);
     }
     if (e->pending_paths) {
-        for (size_t i = 0; i < e->pending_count; i++) free (e->pending_paths[i]);
-        free (e->pending_paths);
+        bos_free_list (e->pending_paths, e->pending_count);
     }
     if (e->re_ok) regfree (&e->re);
     if (e->out) fclose (e->out);

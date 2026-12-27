@@ -36,6 +36,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "env.h"
 #include "make-dirs.h"
 #include "write-all.h"
 #include "child-wait.h"
@@ -69,8 +70,7 @@ bc_on_reload (int sig)
 static const char *
 bc_spool_root (void)
 {
-    const char *s = getenv ("BASHCRON_SPOOL_DIR");
-    return (s && *s) ? s : "/var/spool/cron";
+    return bos_env ("BASHCRON_SPOOL_DIR", "/var/spool/cron");
 }
 
 static const char *
@@ -87,22 +87,19 @@ bc_etc_crontab_path (void)
 static const char *
 bc_crond_dir (void)
 {
-    const char *s = getenv ("BASHCRON_CROND_DIR");
-    return (s && *s) ? s : "/etc/cron.d";
+    return bos_env ("BASHCRON_CROND_DIR", "/etc/cron.d");
 }
 
 static const char *
 bc_output_dir (void)
 {
-    const char *s = getenv ("BASHCRON_OUTPUT_DIR");
-    return (s && *s) ? s : "/var/spool/cron/out";
+    return bos_env ("BASHCRON_OUTPUT_DIR", "/var/spool/cron/out");
 }
 
 static const char *
 bc_mail_dir (void)
 {
-    const char *s = getenv ("BASHCRON_MAIL_DIR");
-    return (s && *s) ? s : "/var/spool/mail";
+    return bos_env ("BASHCRON_MAIL_DIR", "/var/spool/mail");
 }
 
 /* Operator-tunable replay/catch-up window. Default preserves the prior
@@ -198,8 +195,7 @@ bc_now (void)
 static const char *
 bc_state_file_path (void)
 {
-    const char *s = getenv ("BASHCRON_STATE_FILE");
-    return (s && *s) ? s : NULL;
+    return bos_env ("BASHCRON_STATE_FILE", NULL);
 }
 
 /* Returns 0 + writes *out on success, -1 if state file absent/unparseable. */

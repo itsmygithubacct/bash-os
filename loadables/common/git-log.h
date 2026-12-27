@@ -328,8 +328,7 @@ git_history_release (struct git_history *history)
     free (history->list.at);
     free (history->edges.at);
     for (int i = 0; i < history->n_logs; i++) {
-        for (size_t j = 0; j < history->logs[i].n; j++) free (history->logs[i].lines[j]);
-        free (history->logs[i].lines);
+        bos_free_list (history->logs[i].lines, history->logs[i].n);
         free (history->logs[i].name);
         free (history->logs[i].full);
     }
@@ -1714,6 +1713,7 @@ git_history_begin (struct git_history *history)
 }
 
 #include "git-graph.h"
+#include "free-list.h"
 #include "git-lines.h"
 
 /* Let the commit's own output say what the walk knows of it; with NULL, no

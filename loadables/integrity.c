@@ -28,6 +28,7 @@
 #include "_mbedtls_sha256.h"
 #include "_monocypher_monocypher.h"
 #include "loadables.h"
+#include "free-list.h"
 #include "hex.h"
 
 #ifndef O_CLOEXEC
@@ -51,9 +52,7 @@ bi_vec_free (bi_vec *xs)
 {
   if (!xs)
     return;
-  for (size_t i = 0; i < xs->n; i++)
-    free (xs->v[i]);
-  free (xs->v);
+  bos_free_list (xs->v, xs->n);
   xs->v = NULL;
   xs->n = xs->cap = 0;
 }

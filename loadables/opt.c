@@ -84,6 +84,7 @@
 #include <ctype.h>
 
 #include "loadables.h"
+#include "free-list.h"
 
 /* Bash's builtins/ ships a stripped getopt.h (declares sh_optarg /
    sh_optind for bash core) that the -I order in the patched build
@@ -409,8 +410,7 @@ bg_generate (struct bg_ctl *c, int argc, char **argv)
               if (!owned[j])
                 {
                   builtin_error ("%s: out of memory", c->progname);
-                  for (int k = 0; k < j; k++) free (owned[k]);
-                  free (owned);
+                  bos_free_list (owned, j);
                   free (parse_argv);
                   return EXECUTION_FAILURE;
                 }
@@ -429,8 +429,7 @@ bg_generate (struct bg_ctl *c, int argc, char **argv)
               if (!owned[j])
                 {
                   builtin_error ("%s: out of memory", c->progname);
-                  for (int k = 0; k < j; k++) free (owned[k]);
-                  free (owned);
+                  bos_free_list (owned, j);
                   free (parse_argv);
                   return EXECUTION_FAILURE;
                 }
@@ -463,8 +462,7 @@ bg_generate (struct bg_ctl *c, int argc, char **argv)
       builtin_error ("%s: out of memory", c->progname);
       if (owned)
         {
-          for (int i = 0; i < owned_n; i++) free (owned[i]);
-          free (owned);
+          bos_free_list (owned, owned_n);
           free (parse_argv);
         }
       return EXECUTION_FAILURE;
@@ -551,9 +549,7 @@ bg_generate (struct bg_ctl *c, int argc, char **argv)
   fflush (stdout);
   if (owned)
     {
-      for (int i = 0; i < owned_n; i++)
-        free (owned[i]);
-      free (owned);
+      bos_free_list (owned, owned_n);
       free (parse_argv);
     }
   free (kept);

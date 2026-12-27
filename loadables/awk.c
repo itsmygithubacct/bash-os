@@ -105,6 +105,7 @@
 #include <sys/resource.h>
 
 #include "loadables.h"
+#include "free-list.h"
 #include "child-wait.h"
 #include "hex.h"
 #include "civil-time.h"
@@ -8038,8 +8039,7 @@ bawk_free_all (bawk_parser *P, bawk_ctx *c)
         while (f) {
             bawk_func *nx = f->next;
             free (f->name);
-            for (int i = 0; i < f->n_params; i++) free (f->params[i]);
-            free (f->params);
+            bos_free_list (f->params, f->n_params);
             free (f);
             f = nx;
         }

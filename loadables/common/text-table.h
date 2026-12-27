@@ -9,6 +9,7 @@
 #define BASHOS_TEXT_TABLE_H
 
 #include "runtime.h"
+#include "free-list.h"
 #include <ctype.h>
 #include <langinfo.h>
 #include <stdio.h>
@@ -124,9 +125,7 @@ BOS_SHARED void
 tt_free (struct tt *t)
 {
     for (int r = 0; r < t->nrows; r++) {
-        for (int c = 0; c < t->ncols; c++)
-            free (t->row[r].cell[c]);
-        free (t->row[r].cell);
+        bos_free_list (t->row[r].cell, t->ncols);
     }
     free (t->row);
     t->row = NULL;

@@ -50,6 +50,7 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
+#include "env.h"
 #include "clock.h"
 #include "child-wait.h"
 #include "command-run.h"
@@ -370,8 +371,7 @@ bsc_record_cmd (WORD_LIST *args)
     }
     const char *given_cmd = user_cmd;   /* for the session header */
     /* The shell script(1) forks: $SHELL, else the Bourne shell for -c. */
-    const char *rec_shell = getenv ("SHELL");
-    if (!rec_shell || !*rec_shell) rec_shell = given_cmd ? "/bin/sh" : "/bin/bash";
+    const char *rec_shell = bos_env ("SHELL", given_cmd ? "/bin/sh" : "/bin/bash");
     if (!user_cmd) user_cmd = rec_shell;
 
     /* Allocate pty. */

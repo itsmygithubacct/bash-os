@@ -58,6 +58,7 @@
 #include <limits.h>
 
 #include "loadables.h"
+#include "free-list.h"
 #include "read-all.h"
 #include "utility-signal.h"
 #include "name-error.h"
@@ -319,8 +320,7 @@ px_in_words (const px_state *st, const px_words *w, const char *s, long len)
 static void
 px_free_words (px_words *w)
 {
-    for (size_t i = 0; i < w->n; i++) free (w->w[i]);
-    free (w->w);
+    bos_free_list (w->w, w->n);
     w->w = NULL; w->n = 0;
 }
 

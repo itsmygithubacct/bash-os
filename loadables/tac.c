@@ -46,6 +46,7 @@
 #include <langinfo.h>
 
 #include "loadables.h"
+#include "env.h"
 #include "utility-signal.h"
 #include "bl-output.h"
 #include "gnu-quote.h"
@@ -1415,8 +1416,7 @@ tac_regex_windows (tac_input *in, size_t *read_size, int before, bl_output *out,
 static int
 tac_spool (int fd)
 {
-    const char *tmpdir = getenv ("TMPDIR");
-    if (!tmpdir || !*tmpdir) tmpdir = "/tmp";
+    const char *tmpdir = bos_env ("TMPDIR", "/tmp");
     size_t n = strlen (tmpdir);
     if (n > SIZE_MAX - 24) { errno = EOVERFLOW; return -1; }
     char *name = malloc (n + 24);

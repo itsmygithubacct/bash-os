@@ -4,6 +4,7 @@
 #ifndef BASHOS_NANO_FILE_H
 #define BASHOS_NANO_FILE_H
 #include "read-all.h"
+#include "free-list.h"
 
 static void nk_language (const char *name);
 
@@ -553,8 +554,7 @@ nb_free_history (void)
 {
     struct nq_history *lists[] = { &nq_searched, &nq_replaced, &nq_executed };
     for (int i = 0; i < 3; i++) {
-        for (int k = 0; k < lists[i]->n; k++) free (lists[i]->v[k]);
-        free (lists[i]->v);
+        bos_free_list (lists[i]->v, lists[i]->n);
         lists[i]->v = NULL;
         lists[i]->n = 0;
     }

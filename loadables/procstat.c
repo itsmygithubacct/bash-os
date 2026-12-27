@@ -22,12 +22,13 @@
 #include <sys/stat.h>
 #include <sys/utsname.h>
 #include "loadables.h"
+#include "free-list.h"
+#include "env.h"
 #include "gnu-longopt.h"
 
 static const char *proc_root (void)
 {
-  const char *root = getenv ("BASHOS_PROC_ROOT");
-  return root && *root ? root : "/proc";
+  return bos_env ("BASHOS_PROC_ROOT", "/proc");
 }
 static FILE *proc_open (const char *pid, const char *leaf, int quiet)
 {
@@ -405,7 +406,7 @@ static int proc_maps (const char *pid)
     size_t len = strlen (name) + 1; seen[count] = xmalloc (len); memcpy (seen[count++], name, len);
     puts (name);
   }
-  for (size_t i = 0; i < count; i++) free (seen[i]); free (seen);
+  bos_free_list (seen, count);
   free (line); return proc_end (fp) || result;
 }
 /* pmap in procps-ng 4.0.4's report shapes, from its manual, --help and
@@ -707,8 +708,7 @@ static int pmap_one (const char *pid, const struct pmap_opts *o)
 done:
   for (size_t i = 0; i < count; i++) { free (maps[i].name); free (maps[i].flags); free (maps[i].v); }
   free (maps);
-  for (size_t k = 0; k < nkeys; k++) free (keys[k]);
-  free (keys);
+  bos_free_list (keys, nkeys);
   return result;
 }
 /* pmap -n / -N FILE: write the default configuration file (procps's
@@ -838,8 +838,7 @@ static int pmap_main (WORD_LIST *args)
     }
   }
   int status = pmap_run (&g, &o, args != NULL, sun, mixed, create_rc, read_rc);
-  for (size_t i = 0; i < o.nfields; i++) free (o.fields[i]);
-  free (o.fields);
+  bos_free_list (o.fields, o.nfields);
   bos_getopt_free (&g);
   return status;
 }

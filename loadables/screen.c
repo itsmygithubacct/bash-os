@@ -74,6 +74,8 @@
 #endif
 
 #include "loadables.h"
+#include "free-list.h"
+#include "env.h"
 #include "next-word.h"
 #include "byte-order.h"
 #if __has_include ("_ptybroker_transport.h")
@@ -147,8 +149,7 @@ bs_remote_frame_valid (const struct bs_remote_frame_header *h,
 static const char *
 bscreen_state_dir (void)
 {
-    const char *override = getenv ("BASHSCREEN_STATE_DIR");
-    return override && *override ? override : BSCREEN_DEFAULT_STATE_DIR;
+    return bos_env ("BASHSCREEN_STATE_DIR", BSCREEN_DEFAULT_STATE_DIR);
 }
 
 static const char *
@@ -3539,8 +3540,7 @@ bscreen_capture_cmd (WORD_LIST *args)
         }
         free (buf);
     }
-    for (int i = 0; i < n_blobs; i++) free (blob_names[i]);
-    free (blob_names);
+    bos_free_list (blob_names, n_blobs);
     (void) has_blobs;
     return EXECUTION_SUCCESS;
 }

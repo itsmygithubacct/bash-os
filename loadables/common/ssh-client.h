@@ -9,6 +9,7 @@
 
 #include <sys/ioctl.h>
 #include "clock.h"
+#include "env.h"
 #include <sys/time.h>
 #include <sys/un.h>
 #include <net/if.h>
@@ -137,9 +138,7 @@ sc_cooked (void)
 static void __attribute__ ((noreturn))
 sc_become_shell (const char *command)
 {
-    const char *shell = getenv ("SHELL");
-    if (!shell || !*shell)
-        shell = "/bin/sh";
+    const char *shell = bos_env ("SHELL", "/bin/sh");
     char *argv[] = { (char *) shell, "-c", (char *) command, NULL };
     bos_prepare_child ();
     signal (SIGPIPE, SIG_DFL);

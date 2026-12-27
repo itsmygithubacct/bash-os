@@ -32,6 +32,7 @@
 #include <netdb.h>
 
 #include "loadables.h"
+#include "env.h"
 #include "gnu-longopt.h"
 
 /* The name the command was called by, for messages. */
@@ -43,8 +44,7 @@ static int hostname_kind;
 static const char *
 hostname_fixture_root (void)
 {
-    const char *root = getenv ("BASHOS_HOSTNAME_FIXTURE_ROOT");
-    return (root && *root) ? root : NULL;
+    return bos_env ("BASHOS_HOSTNAME_FIXTURE_ROOT", NULL);
 }
 
 static int

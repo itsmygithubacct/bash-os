@@ -379,8 +379,7 @@ git_apply_hunks (struct git_apply_want *want, struct git_apply_file *file, const
         }
         *at = '\0';
     }
-    for (size_t i = 0; i < kept.n; i++) free (kept.text[i]);
-    free (kept.text);
+    bos_free_list (kept.text, kept.n);
     free (lines.line);
     return rc;
 }
@@ -433,3 +432,4 @@ git_apply_rejects (const struct git_apply_want *want, const struct git_apply_fil
 }
 
 #endif /* BASH_OS_GIT_APPLY_HUNKS_H */
+#include "free-list.h"

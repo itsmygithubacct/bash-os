@@ -376,8 +376,7 @@ nq_complete_name (void)
         }
     }
     if (dir) closedir (dir);
-    for (size_t i = 0; i < n; i++) free (names[i]);
-    free (names); free (folder); free (open_name); free (text);
+    bos_free_list (names, n); free (folder); free (open_name); free (text);
 }
 
 static int
@@ -514,3 +513,4 @@ nq_yes_no (int all, const char *format, ...)
     return answer;
 }
 #endif
+#include "free-list.h"

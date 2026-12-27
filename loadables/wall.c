@@ -82,6 +82,8 @@
 #include "bos-utmp.h"
 
 #include "loadables.h"
+#include "free-list.h"
+#include "env.h"
 #include "write-all.h"
 #include "bos-gnu-help.h"
 #include "child-wait.h"
@@ -98,13 +100,6 @@
 /* ------------------------------------------------------------------- *
  *  Small helpers
  * ------------------------------------------------------------------- */
-
-static const char *
-bw_env (const char *name, const char *fallback)
-{
-  const char *s = getenv (name);
-  return (s && *s) ? s : fallback;
-}
 
 static int
 bw_env_bool (const char *name)
@@ -139,7 +134,7 @@ bw_resolve_tty (const char *raw, char *out, size_t outsz)
   if (raw[0] == '/')
     n = snprintf (out, outsz, "%s", raw);
   else
-    n = snprintf (out, outsz, "%s/%s", bw_env ("BASHWALL_DEV_DIR", BW_DEV_DIR_DEFAULT), raw);
+    n = snprintf (out, outsz, "%s/%s", bos_env ("BASHWALL_DEV_DIR", BW_DEV_DIR_DEFAULT), raw);
   if (n < 0) { out[0] = '\0'; return 0; }
   return (size_t) ((size_t) n < outsz ? (size_t) n : outsz - 1);
 }
@@ -216,7 +211,7 @@ bw_user_list_contains (const char *list, const char *user)
 static int
 bw_group_info (const char *group, long *gid, char *members, size_t members_sz)
 {
-  const char *path = bw_env ("BASHWALL_GROUP_FILE", BW_GROUP_DEFAULT);
+  const char *path = bos_env ("BASHWALL_GROUP_FILE", BW_GROUP_DEFAULT);
   FILE *fp = fopen (path, "r");
   char line[4096];
 
@@ -277,7 +272,7 @@ bw_user_primary_gid_matches (const char *user, long want_gid)
 
   if (!user || !*user || want_gid < 0)
     return 0;
-  path = bw_env ("BASHWALL_PASSWD_FILE", BW_PASSWD_DEFAULT);
+  path = bos_env ("BASHWALL_PASSWD_FILE", BW_PASSWD_DEFAULT);
   fp = fopen (path, "r");
   if (!fp)
     return 0;
@@ -598,7 +593,7 @@ bw_open_utmp_tty (const char *line, struct stat *st, int any)
   if (!line || !*line || *line == '/') { errno = EINVAL; return -1; }
   char *copy = strdup (line), *save = NULL;
   if (!copy) return -1;
-  int dir = open (bw_env ("BASHWALL_DEV_DIR", BW_DEV_DIR_DEFAULT),
+  int dir = open (bos_env ("BASHWALL_DEV_DIR", BW_DEV_DIR_DEFAULT),
                   O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
   int fd = -1, saved;
   if (dir < 0) goto out;
@@ -839,7 +834,7 @@ wall_builtin (WORD_LIST *list)
   bw_end_line (&text);
   bos_getopt_free (&g);
 
-  FILE *utmp = fopen (bw_env ("BASHWALL_UTMP", BW_UTMP_DEFAULT), "re");
+  FILE *utmp = fopen (bos_env ("BASHWALL_UTMP", BW_UTMP_DEFAULT), "re");
   char **seen = NULL;
   size_t seen_n = 0, seen_cap = 0;
   struct utmp u;
@@ -880,8 +875,7 @@ wall_builtin (WORD_LIST *list)
       close (fd);
     }
   if (utmp) fclose (utmp);
-  for (size_t i = 0; i < seen_n; i++) free (seen[i]);
-  free (seen);
+  bos_free_list (seen, seen_n);
   free (text.s);
   return n_failed && !n_targets ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 }
@@ -896,7 +890,7 @@ wall_builtin (WORD_LIST *list)
 static int
 bw_find_user_tty (const char *name, const char *requested, char *path, size_t pathsz)
 {
-  FILE *fp = fopen (bw_env ("BASHWALL_UTMP", BW_UTMP_DEFAULT), "rb");
+  FILE *fp = fopen (bos_env ("BASHWALL_UTMP", BW_UTMP_DEFAULT), "rb");
   if (!fp) return -1;
   if (requested && !strncmp (requested, "/dev/", 5)) requested += 5;
   struct utmp u; int best = -1, found = 0; time_t newest = 0;

@@ -37,6 +37,7 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
+#include "free-list.h"
 #include "name-error.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
@@ -259,8 +260,7 @@ bt_tail_lines (FILE *f, long long n, char delim)
             }
         }
     }
-    for (size_t i = 0; i < cap; i++) free (ring[i]);
-    free (ring); free (rlen);
+    bos_free_list (ring, cap); free (rlen);
     return status;
 }
 

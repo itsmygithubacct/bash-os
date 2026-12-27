@@ -99,6 +99,7 @@
 #include "authority-route.h"
 #include "login-lock-state.h"
 #include "loadables.h"
+#include "env.h"
 #include "hex.h"
 #include "child-wait.h"
 #include "gnu-longopt.h"
@@ -692,8 +693,7 @@ bl_shadow_aging_report (const char *user, int status, long warn_remaining)
 static const char *
 bl_policy_path (void)
 {
-  const char *p = getenv ("BASHAUTH_LOGIN_POLICY");
-  return (p && *p) ? p : BL_LOGIN_POLICY_PATH;
+  return bos_env ("BASHAUTH_LOGIN_POLICY", BL_LOGIN_POLICY_PATH);
 }
 
 static void
@@ -1225,9 +1225,7 @@ bl_policy_load (bl_login_policy *p)
 static const char *
 bl_lock_dir (void)
 {
-  const char *d = getenv ("BPW_LOCK_DIR");
-  if (!d || !*d) d = "/run/login";
-  return d;
+  return bos_env ("BPW_LOCK_DIR", "/run/login");
 }
 
 static void
@@ -1595,8 +1593,7 @@ bl_getent_path_ok (const char *path)
 static const char *
 bl_nss_getent_path (void)
 {
-  const char *p = getenv ("BASHLOGIN_NSS_GETENT");
-  return (p && *p) ? p : "/bash-os/getent.sh";
+  return bos_env ("BASHLOGIN_NSS_GETENT", "/bash-os/getent.sh");
 }
 
 static int

@@ -47,6 +47,7 @@
 #include <linux/fs.h>
 
 #include "loadables.h"
+#include "free-list.h"
 
 #ifndef O_CLOEXEC
 #  define O_CLOEXEC 0
@@ -2408,8 +2409,7 @@ dms_report_add (struct dms_report *rp, struct dms_dev *d)
     for (int f = 0; f < r->nfields; f++)
         if (!(row->cell[f] = dms_field_value (r->fields[f], d, set, &num))) {
             rp->n--;
-            for (int g = 0; g < f; g++) free (row->cell[g]);
-            free (row->cell);
+            bos_free_list (row->cell, f);
             free (row->key);
             free (row->knum);
             return -1;

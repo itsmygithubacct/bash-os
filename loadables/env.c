@@ -35,6 +35,7 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
+#include "free-list.h"
 #include "command-run.h"
 #include "child-wait.h"
 #include "shim-prog-name.h"
@@ -263,9 +264,7 @@ bashenv_free_split (char **argv, int argc)
 {
     if (!argv)
         return;
-    for (int i = 0; i < argc; i++)
-        free (argv[i]);
-    free (argv);
+    bos_free_list (argv, argc);
 }
 
 static int

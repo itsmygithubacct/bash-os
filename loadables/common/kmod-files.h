@@ -22,6 +22,7 @@
 
 #include <lzma.h>
 #include <zstd.h>
+#include "free-list.h"
 
 #define KF_UNUSED __attribute__ ((unused))
 
@@ -386,9 +387,7 @@ kf_strings_add (struct kf_strings *l, const char *text, size_t length)
 static void KF_UNUSED
 kf_strings_free (struct kf_strings *l)
 {
-    for (size_t i = 0; i < l->n; i++)
-        free (l->v[i]);
-    free (l->v);
+    bos_free_list (l->v, l->n);
     l->v = NULL;
     l->n = 0;
 }

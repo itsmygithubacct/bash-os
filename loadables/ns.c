@@ -110,6 +110,7 @@
 #include <linux/seccomp.h>
 
 #include "loadables.h"
+#include "env.h"
 #include "make-dirs.h"
 #include "child-wait.h"
 
@@ -331,13 +332,6 @@ bn_list_ns_cmd (WORD_LIST *args)
     return EXECUTION_SUCCESS;
 }
 
-static const char *
-bn_env_or (const char *name, const char *fallback)
-{
-    const char *v = getenv (name);
-    return (v && *v) ? v : fallback;
-}
-
 static int
 bn_join_path3 (char *out, size_t out_cap, const char *a, const char *b,
                const char *c)
@@ -368,14 +362,14 @@ bn_lsm_detect_kind (void)
 {
     char path[512];
     struct stat st;
-    const char *aa_root = bn_env_or ("BASHNS_SECURITYFS_ROOT", "/sys/kernel/security");
+    const char *aa_root = bos_env ("BASHNS_SECURITYFS_ROOT", "/sys/kernel/security");
     if (strlen (aa_root) + strlen ("/apparmor") < sizeof path) {
         snprintf (path, sizeof path, "%s/apparmor", aa_root);
         if (stat (path, &st) == 0 && S_ISDIR (st.st_mode))
             return BN_LSM_APPARMOR;
     }
 
-    const char *se_root = bn_env_or ("BASHNS_SELINUXFS_ROOT", "/sys/fs/selinux");
+    const char *se_root = bos_env ("BASHNS_SELINUXFS_ROOT", "/sys/fs/selinux");
     if (strlen (se_root) + strlen ("/enforce") < sizeof path) {
         snprintf (path, sizeof path, "%s/enforce", se_root);
         if (stat (path, &st) == 0)
@@ -411,7 +405,7 @@ bn_lsm_detect_cmd (WORD_LIST *args)
 static int
 bn_lsm_attr_path (enum bn_lsm_kind kind, char *out, size_t out_cap)
 {
-    const char *proc = bn_env_or ("BASHNS_PROC_ROOT", "/proc");
+    const char *proc = bos_env ("BASHNS_PROC_ROOT", "/proc");
     char aa[512];
     if (kind == BN_LSM_APPARMOR &&
         bn_join_path3 (aa, sizeof aa, proc, "self/attr/apparmor", "exec") == 0) {
@@ -435,8 +429,8 @@ bn_lsm_onexec_apply (const char *profile, char *err, size_t err_cap)
     if (kind == BN_LSM_NONE) {
         snprintf (err, err_cap,
                   "lsm-onexec: no supported LSM available under %s or %s",
-                  bn_env_or ("BASHNS_SECURITYFS_ROOT", "/sys/kernel/security"),
-                  bn_env_or ("BASHNS_SELINUXFS_ROOT", "/sys/fs/selinux"));
+                  bos_env ("BASHNS_SECURITYFS_ROOT", "/sys/kernel/security"),
+                  bos_env ("BASHNS_SELINUXFS_ROOT", "/sys/fs/selinux"));
         return -1;
     }
 

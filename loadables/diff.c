@@ -71,6 +71,7 @@
 #include <wchar.h>
 
 #include "loadables.h"
+#include "free-list.h"
 #include "order.h"
 #include "child-wait.h"
 #include "shim-prog-name.h"
@@ -2065,18 +2066,17 @@ bd_list_dir (const char *dir, size_t *count, const bd_opts *o)
         if (bd_excluded (o, de->d_name)) continue;
         if (n == cap) {
             char **grown = realloc (names, (cap *= 2) * sizeof *names);
-            if (!grown) { for (size_t i = 0; i < n; i++) free (names[i]); free (names); names = NULL; break; }
+            if (!grown) { bos_free_list (names, n); names = NULL; break; }
             names = grown;
         }
         size_t len = strlen (de->d_name) + 1;
         if ((names[n] = malloc (len))) memcpy (names[n], de->d_name, len);
-        if (!names[n]) { for (size_t i = 0; i < n; i++) free (names[i]); free (names); names = NULL; break; }
+        if (!names[n]) { bos_free_list (names, n); names = NULL; break; }
         n++;
     }
     if (names && errno) {
         builtin_error ("%s: %s", dir, strerror (errno));
-        for (size_t i = 0; i < n; i++) free (names[i]);
-        free (names);
+        bos_free_list (names, n);
         names = NULL;
     } else if (!names) builtin_error ("out of memory");
     closedir (d);
@@ -2159,7 +2159,7 @@ bd_compare_dirs (const char *d0, const char *d1, const bd_opts *o, int missing, 
     char **a = (missing & 1) ? calloc (1, sizeof *a) : bd_list_dir (d0, &n0, o);
     if (!a) return 2;
     char **b = (missing & 2) ? calloc (1, sizeof *b) : bd_list_dir (d1, &n1, o);
-    if (!b) { for (size_t i = 0; i < n0; i++) free (a[i]); free (a); return 2; }
+    if (!b) { bos_free_list (a, n0); return 2; }
     int rc = 0;
     size_t i = 0, j = 0;
     int (*compare) (const char *, const char *) = o->fold_names ? strcasecmp : strcmp;
@@ -2964,8 +2964,7 @@ done:
     free (ps.function_pat);
     if (o.ignore_re) { regfree (o.ignore_re); free (o.ignore_re); }
     if (o.function_re) { regfree (o.function_re); free (o.function_re); }
-    for (size_t i = 0; i < o.nexcludes; i++) free (o.excludes[i]);
-    free (o.excludes);
+    bos_free_list (o.excludes, o.nexcludes);
     bd_palette_free ();
     bd_out.color = 0;
     return rc;

@@ -74,6 +74,7 @@
 #include <arpa/inet.h>
 
 #include "loadables.h"
+#include "free-list.h"
 #include "make-dirs.h"
 #include "read-all.h"
 #include "order.h"
@@ -1301,8 +1302,7 @@ bm_newaliases_cmd (WORD_LIST *args)
 
   if (parse_err)
     {
-      for (size_t i = 0; i < nlines; i++) free (lines[i]);
-      free (lines); free (text);
+      bos_free_list (lines, nlines); free (text);
       builtin_error ("newaliases: %s: malformed alias entry", src);
       return BM_EX_CONFIG;
     }
@@ -1313,8 +1313,7 @@ bm_newaliases_cmd (WORD_LIST *args)
   FILE *m = open_memstream (&out, &olen);
   if (!m)
     {
-      for (size_t i = 0; i < nlines; i++) free (lines[i]);
-      free (lines); free (text);
+      bos_free_list (lines, nlines); free (text);
       builtin_error ("newaliases: out of memory");
       return EXECUTION_FAILURE;
     }
@@ -1324,8 +1323,7 @@ bm_newaliases_cmd (WORD_LIST *args)
 
   int rc = bm_write_path_atomic (db, out, olen, 0644);
   free (out);
-  for (size_t i = 0; i < nlines; i++) free (lines[i]);
-  free (lines); free (text);
+  bos_free_list (lines, nlines); free (text);
   if (rc < 0)
     { builtin_error ("newaliases: cannot write %s: %s", db, strerror (errno)); return EXECUTION_FAILURE; }
   return EXECUTION_SUCCESS;

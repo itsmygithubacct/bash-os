@@ -13,6 +13,7 @@
  * --- LICENSE ---
  * MIT License — same boilerplate as binhex.c.
  */
+#include "free-list.h"
 
 #ifndef BASH_OS_GIT_GRAPH_H
 #define BASH_OS_GIT_GRAPH_H
@@ -91,8 +92,7 @@ git_graph_release (struct git_graph *graph)
     free (graph->edges);
     free (graph->trail);
     free (graph->parents);
-    for (int i = 0; i < graph->n_paints; i++) free (graph->paints[i]);
-    free (graph->paints);
+    bos_free_list (graph->paints, graph->n_paints);
     free (graph->row.s);
     memset (graph, 0, sizeof *graph);
 }

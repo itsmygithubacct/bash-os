@@ -6,6 +6,7 @@
    The tree is walked once. A directory without a tracked file is named as one
    when all in it is of one kind, and is taken apart otherwise, so that what is
    ignored, left out or a repository of its own survives. */
+#include "free-list.h"
 
 #ifndef BASH_OS_GIT_CLEAN_H
 #define BASH_OS_GIT_CLEAN_H
@@ -363,8 +364,7 @@ git_clean_show (const struct git_clean *clean, const struct git_columns *columns
     for (size_t i = 0; i < n; i++)
         names[i] = savestring (git_clean_said (git_clean_here (clean, clean->found.paths[i])));
     git_columns_print (columns, names, (int) n, "  ", 2, -1);
-    for (size_t i = 0; i < n; i++) free (names[i]);
-    free (names);
+    bos_free_list (names, n);
 }
 
 static void
@@ -432,8 +432,7 @@ git_clean_select (struct git_clean *clean, struct git_hand *hand)
             sprintf (shown[i], "%c%2zu: %s", keep[i] ? '*' : ' ', i + 1, names[i]);
         }
         git_columns_print (&rows, shown, (int) n, "  ", 2, -1);
-        for (size_t i = 0; i < n; i++) free (shown[i]);
-        free (shown);
+        bos_free_list (shown, n);
         char *answer = git_clean_ask (hand, "Select items to delete>", &empty);
         if (!answer) { memset (keep, 0, n); break; }        /* nothing is to go by an end */
         if (empty) { free (answer); break; }
@@ -468,8 +467,7 @@ git_clean_select (struct git_clean *clean, struct git_hand *hand)
         free (answer);
     }
     git_clean_keep (&clean->found, keep);
-    for (size_t i = 0; i < n; i++) free (names[i]);
-    free (names);
+    bos_free_list (names, n);
     free (keep);
 }
 

@@ -21,6 +21,7 @@ extern char **environ;
 #include <sys/wait.h>
 #include "program-behind.h"
 #include "loadables.h"
+#include "env.h"
 #include "run-apart.h"
 
 #define LIMIT (1024 * 1024)
@@ -1862,8 +1863,7 @@ debconf_main (int ac, char **av)
        script environment. Apt mode needs apt-extracttemplates batching. */
     if (eq (prog, "dpkg-preconfigure") && (apt || ac > 1)) debian_fallback ();
     if (eq (prog, "dpkg-reconfigure")) {
-        const char *dir = getenv ("DPKG_ADMINDIR");
-        if (!dir || !*dir) dir = "/var/lib/dpkg";
+        const char *dir = bos_env ("DPKG_ADMINDIR", "/var/lib/dpkg");
         for (int i = 0; i < ac; i++) {
             if (strchr (av[i], '/') || strchr (av[i], ':') ||
                 !access (fmt ("%s/info/%s.postinst", dir, av[i]), F_OK) ||
