@@ -19,6 +19,7 @@ extern char **environ;
 #include <termios.h>
 #include <readline/readline.h>
 #include <sys/wait.h>
+#include "program-behind.h"
 #include "loadables.h"
 #include "run-apart.h"
 
@@ -81,9 +82,7 @@ static void
 debian_fallback (void)
 {
     char *path = fmt ("/usr/%s/%s", !strncmp (prog, "dpkg-", 5) ? "sbin" : "bin", prog);
-    struct stat file, self;
-    if (stat (path, &file) || stat ("/proc/self/exe", &self) ||
-        (self.st_dev == file.st_dev && self.st_ino == file.st_ino) || access (path, X_OK)) return;
+    if (!bos_program_behind (path)) return;
     bos_pipe_as_given ();
     execve (path, original, environ);
     signal (SIGPIPE, SIG_IGN);

@@ -44,8 +44,12 @@ All notable changes to bash-os are recorded here. Versions follow
   `sar` reports and records the activity of the system in the files of sysstat.
 - `tc` is a new command for the queues, classes and filters of network
   interfaces.
-- `xgettext` is a new command that collects the texts for translation from
-  source files, and `figlet` one that writes in large letters.
+- `debconf`, `debconf-show`, `debconf-set-selections`, `dpkg-reconfigure`,
+  `dpkg-preconfigure` and the others of debconf are new commands that ask and
+  keep the answers of Debian's packages, in the same database.
+- `xgettext` and `msgfmt` are new commands that collect the texts for translation
+  from source files and compile the translations, and `figlet` is one that
+  writes in large letters.
 - `fdisk` edits DOS and GPT disks in the dialog of Debian's, with its expert
   commands, resizing, and reading and writing the scripts of `sfdisk`. Nothing
   is written before `w`.
