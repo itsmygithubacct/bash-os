@@ -284,7 +284,7 @@ escape_char (Buf *b, char **cursor, int python)
     if (k) byte (b, "\a\b\f\n\r\t\v"[k - keys]);
     else if (IN (c, "01234567xuU")) {
         int octal = isdigit ((unsigned char)c), base = octal ? 8 : 16;
-        int count = octal ? 3 : c == 'u' ? 4 : c == 'U' ? 8 : python ? 2 : INT_MAX;
+        int count = octal ? 3 : c == 'u' ? 4 : c == 'U' ? 8 : (python || lang == SH) ? 2 : INT_MAX;
         if (octal) p--;
         unsigned int value = 0;
         char *start = p;
@@ -502,23 +502,31 @@ argflag (const char *name, int arg, const char *outer)
     return outer;
 }
 
+/* A width on a literal percent is valid in a known format position,
+   but weak evidence for inferring a format on its own. */
 static int
 percent_format (const char *s, Message *warn)
 {
-    int seen = 0;
+    int seen = 0, unnamed = 0, weak = 0;
     while ((s = strchr (s, '%'))) {
         s++;
-        if (lang == PY && *s == '(') {
+        int named = lang == PY && *s == '(';
+        if (named) {
             s = strchr (s, ')');
             if (!s) return 0;
             s++;
         }
         const char *start = s;
-        s += strspn (s, "#0- +'I123456789$.*");
-        s += strspn (s, "hlLjztq");
-        if (*s == '%' && s != start) return 0;
+        s += strspn (s, lang == PY ? "#0- +123456789.*" : "#0- +'I123456789$.*");
+        s += strspn (s, lang == PY ? "hlL" : "hlLjztq");
+        if (lang != PY && *s == '%' && s != start && !warn) weak = 1;
+        if (lang == C_SRC || lang == CPP) {
+            const char *width = start + strspn (start, "#0- +'I");
+            width += strspn (width, "0123456789");
+            if (*width == ' ' && width < s) return 0;
+        }
         if (!IN (*s, lang == PY ? "diouxXeEfFgGcrsa%" : "diouxXbBfFeEgGaAcCsSpnm%")) {
-            if (warn) {
+            if (warn && lang != PY) {
                 fprintf (stderr, "%s:%d: warning: Although being used in a format string position, the msgid is not a valid C format string. Reason: ",
                          warn->origin, warn->line);
                 if (!*s) fputs ("The string ends in the middle of a directive.\n", stderr);
@@ -526,10 +534,21 @@ percent_format (const char *s, Message *warn)
             }
             return 0;
         }
+        if (lang == PY && !named && *s != '%') {
+            unnamed++;
+            for (const char *p = start; p < s; p++) unnamed += *p == '*';
+        }
         seen++;
         s++;
     }
-    return seen;
+    if (lang == PY && warn && unnamed > 1) {
+        int n = fprintf (stderr, "%s:%d: warning: ", warn->origin, warn->line);
+        fprintf (stderr, "'msgid' format string with unnamed arguments cannot be properly localized:\n"
+                 "%*sThe translator cannot reorder the arguments.\n"
+                 "%*sPlease consider using a format string with named arguments,\n"
+                 "%*sand a mapping instead of a tuple for the arguments.\n", n, "", n, "", n, "");
+    }
+    return weak ? -1 : seen;
 }
 
 static int ident (unsigned char);
@@ -548,6 +567,66 @@ brace_format (const char *s)
     return 0;
 }
 
+/* Python requires an explicit field name or index. C++ also accepts
+   automatic indices, but does not permit named fields. Validate every
+   field before attributing a format to the whole message. */
+static int
+replacement_fields (const char *s)
+{
+    int found = 0, automatic = 0, indexed = 0;
+    while ((s = strpbrk (s, lang == CPP ? "{}" : "{"))) {
+        char brace = *s++;
+        if (*s == brace) {
+            if (lang == CPP) found = 1;
+            s++;
+            continue;
+        }
+        if (brace == '}') return 0;
+        if (isdigit ((unsigned char)*s)) {
+            s += strspn (s, "0123456789");
+            indexed = 1;
+        } else if (lang == PY) {
+            if (!ident (*s)) return 0;
+            while (ident (*s)) s++;
+        } else automatic = 1;
+        if (automatic && indexed) return 0;
+        while (lang == PY && IN (*s, ".[")) {
+            if (*s++ == '.') {
+                if (!ident (*s)) return 0;
+                while (ident (*s)) s++;
+            } else {
+                const char *end = strchr (s, ']');
+                if (!end || end == s) return 0;
+                s = end+1;
+            }
+        }
+        if (*s == ':') {
+            s++;
+            if (*s && IN (s[1], "<>^")) s++;
+            if (IN (*s, "<>^=")) s++;
+            if (IN (*s, " +-")) s++;
+            if (*s == '#') s++;
+            if (*s == '{') {
+                s++;
+                if (!ident (*s)) return 0;
+                while (ident (*s)) s++;
+                if (*s != '}') return 0;
+                s++;
+            } else s += strspn (s, "0123456789");
+            if (*s == '.') {
+                s++;
+                if (!isdigit ((unsigned char)*s)) return 0;
+                s += strspn (s, "0123456789");
+            }
+            if (IN (*s, lang == PY ? "bcdoxXneEfFgG%" : "bBcdoxXaAeEfFgGps")) s++;
+        }
+        if (*s != '}') return 0;
+        s++;
+        found = 1;
+    }
+    return found;
+}
+
 static void
 guess (Message *m, const char *flag)
 {
@@ -557,7 +636,12 @@ guess (Message *m, const char *flag)
 static void
 formats (Message *m, const char *s, const char *flag)
 {
-    int percent = percent_format (s, flag && EQ (flag, "c-format") ? m : NULL);
+    int warn = (lang == PY && s == m->id && !flag) || (flag && EQ (flag, "c-format"));
+    int percent = percent_format (s, warn ? m : NULL) > 0;
+    if (m->plural && !flag && (lang == CPP || lang == C_SRC)) {
+        const char *other = s == m->id ? m->plural : m->id;
+        if (strchr (other, '%') && !percent_format (other, NULL)) percent = 0;
+    }
     if (flag && !percent && strchr (s, '%') && (EQ (flag, "c-format") || EQ (flag, "possible-c-format"))) return;
     if (flag && !opt.debug && !strncmp (flag, "possible-", 9)) flag += 9;
     if (flag) unique (&m->flags, flag);
@@ -579,13 +663,16 @@ formats (Message *m, const char *s, const char *flag)
     }
     if ((lang == JAVA || lang == CSHARP) && brace_format (s))
         guess (m, lang == JAVA ? "java-format" : "csharp-format");
-    if (lang == PY && brace_format (s) && (!flag || !strstr (flag, "brace"))) guess (m, "python-brace-format");
+    if (lang == CPP && s == m->id && (replacement_fields (s)
+            || (m->plural && replacement_fields (m->plural)))) guess (m, "c++-format");
+    if (lang == PY && replacement_fields (s) && (!flag || !strstr (flag, "brace"))) guess (m, "python-brace-format");
     if (lang == CPP && opt.cppfmt) {
         int boost = EQ (opt.cppfmt, "boost");
-        int match = boost && percent;
+        int match = boost && percent && !strstr (s, "%z");
         for (const char *p = s; !match && *p; p++)
             if (*p == '%' && isdigit ((unsigned char)p[1]))
-                match = !boost || p[1 + strspn (p+1, "0123456789")] == '%';
+                match = boost ? p[1 + strspn (p+1, "0123456789")] == '%'
+                    : !EQ (opt.cppfmt, "kde") || p[1] != '0';
         if (match) guess (m, fmt ("%s-format", opt.cppfmt));
     }
 }
@@ -652,6 +739,7 @@ record (Arg a, const char *ctx, const char *plural, const char *note)
     if (!*a.s && !ctx && !opt.omit) {
         int len = fprintf (stderr, "%s:%d: warning: ", file, a.line);
         fprintf (stderr, "Empty msgid.  It is reserved by GNU gettext:\n%*sgettext(\"\") returns the header entry with\n%*smeta information, not the empty string.\n", len, "", len, "");
+        reference (m, file, a.line);
         return;
     }
     if (!m->origin) {
@@ -698,8 +786,9 @@ record (Arg a, const char *ctx, const char *plural, const char *note)
         } else PUSH (m->comments, comment);
     }
     if (note) unique (&m->comments, note);
-    formats (m, a.s, a.flag);
-    if (plural) formats (m, plural, a.flag);
+    if (lang == CPP && plural) formats (m, plural, a.flag);
+    formats (m, m->id, a.flag);
+    if (lang != CPP && plural) formats (m, plural, a.flag);
 }
 
 static int
@@ -762,7 +851,7 @@ comment (Lexer *l, char *text)
         return;
     }
     if (!opt.tag) return;
-    if (l->last_code > l->last_comment) l->comments = (Strings){0};
+    if (l->last_code > l->last_comment && l->last_code < l->line) l->comments = (Strings){0};
     l->last_comment = l->line;
     if (*opt.tag && !l->comments.n) l->strip_star = *text == '*';
     if (l->strip_star && *text == '*') text = trim (text+1);
@@ -892,8 +981,16 @@ source (Lexer *l, const char *name, const char *outer, int depth)
         l->last_code = l->line;
         const char *flag = argflag (name, position, outer);
         if (ident (c)) {
-            while (ident (*l->p)) l->p++;
-            word = part (p, l->p - p);
+            char *end = p;
+            do {
+                while (ident (*l->p)) *end++ = *l->p++;
+                if ((lang != CPP && lang != C_SRC) || l->p[0] != '\\'
+                    || l->p[1] != '\n' || !ident (l->p[2])) break;
+                l->p += 2;
+                l->line++;
+            } while (1);
+            l->last_code = l->line;
+            word = part (p, end - p);
             adjacent = 0;
             continue;
         }
@@ -960,10 +1057,27 @@ source (Lexer *l, const char *name, const char *outer, int depth)
 
 static void shell_source (Lexer *, int, int);
 
+/* The outer shell consumes one level of escaping before the command
+   between backticks is parsed. Keep its closing delimiter out of the
+   nested lexer so escaped backticks can start another substitution. */
+static void
+backticks (Lexer *l, int quoted, int depth)
+{
+    char *p = l->p, *w = p;
+    while (*p && *p != '`') {
+        if (*p == '\\' && (IN (p[1], "$`\\") || (quoted && p[1] == '"'))) p++;
+        *w++ = *p++;
+    }
+    char *resume = *p ? p+1 : p;
+    *w = 0;
+    shell_source (l, 0, depth);
+    l->p = resume;
+}
+
 /* Shell expansions are dynamic. Scan command substitutions recursively
    without evaluating any part of the input. */
 static Arg
-shell_word (Lexer *l, int stop, int depth)
+shell_word (Lexer *l, int stop, int depth, Strings *notes)
 {
     Arg a = {.line = l->line, .comments = take_comments (l)};
     Buf b = {0};
@@ -977,11 +1091,34 @@ shell_word (Lexer *l, int stop, int depth)
         if (quote != '\'') {
             if (c == '\\' && *l->p) {
                 if (*l->p == '\n') { l->p++; l->line++; continue; }
-                if (!quote || IN (*l->p, "$`\\\"")) c = *l->p++;
+                if (!quote || IN (*l->p, "$`\\\"'")) c = *l->p++;
             } else if (c == '`' || (c == '$' && *l->p == '(')) {
-                if (c == '$') l->p++;
-                shell_source (l, c == '$' ? ')' : '`', depth+1);
+                /* The first substitution can consume a preceding comment
+                   even when ordinary arguments occur before it. */
+                Strings saved = a.comments.n ? a.comments : *notes;
+                for (int i = 0; i < saved.n; i++) PUSH (l->comments, saved.v[i]);
+                a.comments = *notes = (Strings){0};
+                if (c == '$') {
+                    l->p++;
+                    shell_source (l, ')', depth+1);
+                } else backticks (l, quote == '"', depth+1);
                 dynamic = 1;
+                continue;
+            } else if (c == '$' && !quote && *l->p == '\'') {
+                l->p++;
+                while (*l->p && *l->p != '\'') {
+                    if (*l->p == '\\' && l->p[1]) {
+                        l->p++;
+                        l->line += *l->p == '\n';
+                        if (IN (*l->p, "eE")) { byte (&b, 27); l->p++; }
+                        else if (IN (*l->p, "uU")) { byte (&b, '\\'); byte (&b, *l->p++); }
+                        else escape_char (&b, &l->p, 0);
+                    } else {
+                        l->line += *l->p == '\n';
+                        byte (&b, *l->p++);
+                    }
+                }
+                if (*l->p) l->p++;
                 continue;
             } else if (c == '$' && !quote && *l->p == '"') {
                 fprintf (stderr, "%s:%d: warning: the syntax $\"...\" is deprecated due to security reasons; use eval_gettext instead\n", file, l->line);
@@ -1017,6 +1154,7 @@ shell_source (Lexer *l, int stop, int depth)
         if (!c || stop == c || IN (c, ";&|()<>\n")) {
             call (name, args);
             name = NULL; command = 1; escapes = 0; args.n = 0;
+            notes = (Strings){0};
             if (c) l->p++;
             if (!c || stop == c) return;
             l->line += c == '\n';
@@ -1024,7 +1162,7 @@ shell_source (Lexer *l, int stop, int depth)
         }
         if (isspace (c)) { l->p++; continue; }
         char *start = l->p;
-        Arg a = shell_word (l, stop, depth);
+        Arg a = shell_word (l, stop, depth, &notes);
         if (opt.all) {
             if (name && !strncmp (name, "eval_", 5) &&
                 (args.n || (!EQ (name, "eval_pgettext") && !EQ (name, "eval_npgettext"))))
@@ -1043,7 +1181,11 @@ shell_source (Lexer *l, int stop, int depth)
                 Buf b = {0};
                 char *p = (char *)a.s;
                 while (*p) {
-                    if (*p == '\\') { p++; escape_char (&b, &p, 0); }
+                    if (*p == '\\' && p[1] == 'c') p += 2;
+                    else if (*p == '\\' && IN (p[1], "abfnrtv\\01234567")) {
+                        p++;
+                        escape_char (&b, &p, 0);
+                    }
                     else byte (&b, *p++);
                 }
                 a.s = STR (b);
@@ -1349,15 +1491,26 @@ po_field (Message *m, const char *key, const char *value)
     const char *s = value;
     do {
         Buf line = {0};
+        int invalid = opt.omit && !opt.escape && !m->po_charset;
+        if (invalid) {
+            /* Debian reports unrepresentable bytes in both the width
+               calculation and the subsequent escaping pass. */
+            for (const unsigned char *p = (const unsigned char *)s; *p && *p != '\n'; p++)
+                if (*p >= 128) {
+                    fflush (out);
+                    fprintf (stderr, "%s:%d: invalid multibyte sequence\n", m->origin, m->line);
+                }
+        }
         while (*s) {
             unsigned char c = *s++;
             const char *control = "\a\b\f\r\v";
-            if (IN (c, control))
+            if (IN (c, control)) {
+                fflush (out);
                 fprintf (stderr, "%s:%d: warning: internationalized messages should not contain the '\\%c' escape sequence\n",
                          m->origin, m->line, "abfrv"[strchr (control, c) - control]);
-            if (c >= 128 && opt.omit && !opt.escape && !m->po_charset) {
-                fflush (out);
-                for (int i = 0; i < 2; i++) fprintf (stderr, "%s:%d: invalid multibyte sequence\n", m->origin, m->line);
+            }
+            if (c >= 128 && invalid) {
+                fprintf (stderr, "%s:%d: invalid multibyte sequence\n", m->origin, m->line);
                 continue;
             }
             escaped (&line, c);
@@ -1474,8 +1627,13 @@ plain_entry (Message *m)
         int n = fprintf (stderr, "%s:%d: warning: ", m->origin, m->line);
         fprintf (stderr, "The following msgid contains non-ASCII characters.\n"
                  "%*sThis will cause problems to translators who use a character encoding\n"
-                 "%*sdifferent from yours. Consider using a pure ASCII msgid instead.\n%*s%s\n",
-                 n, "", n, "", n, "", m->id);
+                 "%*sdifferent from yours. Consider using a pure ASCII msgid instead.\n%*s",
+                 n, "", n, "", n, "");
+        for (const char *p = m->id; *p; p++) {
+            fputc (*p, stderr);
+            if (*p == '\n') fprintf (stderr, "%*s", n, "");
+        }
+        fputc ('\n', stderr);
     }
     if (m->ctx) po_field (m, "msgctxt", m->ctx);
     po_field (m, "msgid", m->id);
@@ -1678,6 +1836,7 @@ static void
 header (int plurals)
 {
     Message m = {.id = "", .origin = "header"};
+    m.refs = lookup (NULL, "")->refs;
     PUSH (m.notes, "SOME DESCRIPTIVE TITLE.");
     if (opt.foreign) PUSH (m.notes, "This file is put in the public domain.");
     else {
@@ -1745,15 +1904,20 @@ key_values (char *data)
 {
     char *line;
     int number = 0;
+    Lexer l = {0};
     while ((line = strsep (&data, "\n"))) {
-        number++;
+        l.line = ++number;
         line = trim (line);
+        if (lang == DESKTOP && *line == '#') {
+            comment (&l, line+1);
+            continue;
+        }
         if (!*line || IN (*line, "#![")) continue;
         char *p = strpbrk (line, lang == DESKTOP ? "=" : "=:");
         if (!p) continue;
         *p++ = 0;
         if (lang == DESKTOP) {
-            Arg a = {.s = trim (p), .line = number};
+            Arg a = {.s = trim (p), .line = number, .comments = take_comments (&l)};
             call (trim (line), (Args){&a, 1, 1});
         } else {
             Message m = {.id = trim (line), .line = number, .po_line = number};

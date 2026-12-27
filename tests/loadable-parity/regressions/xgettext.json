@@ -19,7 +19,8 @@
     "Check raw strings, include directives and Qt placeholders.",
     "Exercise Java, JavaScript and desktop file detection.",
     "Use a simple ITS selector and preserve paths for itstool.",
-    "Distinguish explicit format annotations and calls nested inside formatted output."
+    "Distinguish explicit format annotations and calls nested inside formatted output.",
+    "Check nested shell quotes, Python and C++ fields, Desktop comments and header locations."
   ],
   "exclusions": [
     "The header case replaces the creation timestamp with a constant."
@@ -194,6 +195,16 @@
       "timeout": 15,
       "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nrun() { xgettext \"$@\"; echo \"status $?\"; }\ncatout() { while IFS= read -r line; do printf '%s\\n' \"$line\"; done <\"$1\"; }\n\ncat >flags.c <<'END'\n/* xgettext:no-c-format */\ngettext(\"literal %s\");\nfprintf(stderr, gettext(\"Message\"));\ngettext(\"More %d\");\nEND\nrun --omit-header --debug -o- flags.c\n\ntrue\n",
       "stdout": "#: flags.c:2\n#, no-c-format\nmsgid \"literal %s\"\nmsgstr \"\"\n\n#: flags.c:3\n#, c-format\nmsgid \"Message\"\nmsgstr \"\"\n\n#: flags.c:4\n#, possible-c-format\nmsgid \"More %d\"\nmsgstr \"\"\nstatus 0\n"
+    },
+    {
+      "id": "nested-quotes-and-fields",
+      "kind": "contract",
+      "purpose": "Check nested shell quotes, Python and C++ fields, Desktop comments and header locations.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C\ncat >quotes.sh <<'SH'\n# nested\necho \"`gettext \\\"back tick\\\"`\"\necho \"$(gettext 'inner word')\"\ngettext $'ANSI\\tword'\ngettext -e 'one\\ntwo'\nSH\ncat >fields.py <<'PY'\n_(\"{} is {a}\")\n_(\"{a} {}\")\n_(\"{0} is {a}\")\n_(\"{user.name} {count:03d}\")\n_(\"{a!r}\")\n_(\"{a} {\")\nPY\ncat >entry.desktop <<'DESK'\n[Desktop Entry]\n# shown in launcher\nName=Launch\nDESK\ncat >text.cpp <<'CPP'\n// text\ngette\\\nxt(\"hello {0}\");\n_(R\"(value {})\");\nCPP\nxgettext -k_ -c --omit-header -o- quotes.sh fields.py entry.desktop text.cpp\necho \"status $?\"\nprintf '%s\\n' 'gettext(\"first\");' 'gettext(\"\");' 'gettext(\"\");' >empty.c\nxgettext -o catalog empty.c\necho \"status $?\"\nwhile IFS= read -r line; do\n  case $line in *POT-Creation-Date*) echo creation-date ;; *) printf '%s\\n' \"$line\" ;; esac\ndone <catalog\n",
+      "stdout": "#. nested\n#: quotes.sh:2\nmsgid \"back tick\"\nmsgstr \"\"\n\n#: quotes.sh:3\nmsgid \"inner word\"\nmsgstr \"\"\n\n#: quotes.sh:4\nmsgid \"ANSI\\tword\"\nmsgstr \"\"\n\n#: quotes.sh:5\nmsgid \"\"\n\"one\\n\"\n\"two\"\nmsgstr \"\"\n\n#: fields.py:1\nmsgid \"{} is {a}\"\nmsgstr \"\"\n\n#: fields.py:2\nmsgid \"{a} {}\"\nmsgstr \"\"\n\n#: fields.py:3\n#, python-brace-format\nmsgid \"{0} is {a}\"\nmsgstr \"\"\n\n#: fields.py:4\n#, python-brace-format\nmsgid \"{user.name} {count:03d}\"\nmsgstr \"\"\n\n#: fields.py:5\nmsgid \"{a!r}\"\nmsgstr \"\"\n\n#: fields.py:6\nmsgid \"{a} {\"\nmsgstr \"\"\n\n#. shown in launcher\n#: entry.desktop:3\nmsgid \"Launch\"\nmsgstr \"\"\n\n#. text\n#: text.cpp:3\n#, c++-format\nmsgid \"hello {0}\"\nmsgstr \"\"\n\n#: text.cpp:4\n#, c++-format\nmsgid \"value {}\"\nmsgstr \"\"\nstatus 0\nempty.c:2: warning: Empty msgid.  It is reserved by GNU gettext:\n                    gettext(\"\") returns the header entry with\n                    meta information, not the empty string.\nempty.c:3: warning: Empty msgid.  It is reserved by GNU gettext:\n                    gettext(\"\") returns the header entry with\n                    meta information, not the empty string.\nstatus 0\n# SOME DESCRIPTIVE TITLE.\n# Copyright (C) YEAR THE PACKAGE'S COPYRIGHT HOLDER\n# This file is distributed under the same license as the PACKAGE package.\n# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.\n#\n#: empty.c:2 empty.c:3\n#, fuzzy\nmsgid \"\"\nmsgstr \"\"\n\"Project-Id-Version: PACKAGE VERSION\\n\"\n\"Report-Msgid-Bugs-To: \\n\"\ncreation-date\n\"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\\n\"\n\"Last-Translator: FULL NAME <EMAIL@ADDRESS>\\n\"\n\"Language-Team: LANGUAGE <LL@li.org>\\n\"\n\"Language: \\n\"\n\"MIME-Version: 1.0\\n\"\n\"Content-Type: text/plain; charset=CHARSET\\n\"\n\"Content-Transfer-Encoding: 8bit\\n\"\n\n#: empty.c:1\nmsgid \"first\"\nmsgstr \"\"\n"
     }
   ]
 }
