@@ -131,6 +131,7 @@
       "strings",
       "ed",
       "ar",
+      "addr2line",
       "nm",
       "readelf",
       "objdump",

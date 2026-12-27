@@ -395,6 +395,7 @@
       "loadables": [
         "ar",
         "strings",
+        "addr2line",
         "nm",
         "readelf",
         "objdump",

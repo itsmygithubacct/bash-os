@@ -20,6 +20,7 @@
 # command but driven by bash-os verbs of their own (ssh connect, sshd, cron
 # run, script record, login, passwd) are not listed.
 
+addr2line
 apropos
 ar
 at

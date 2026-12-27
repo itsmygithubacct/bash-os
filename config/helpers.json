@@ -17,6 +17,7 @@
     "fmt": { "requires": ["coreutils"] },
     "tsort": { "requires": ["coreutils"] },
     "yes": { "requires": ["coreutils"] },
+    "addr2line": { "libs": ["-lz", "-lzstd"] },
     "unzip": { "libs": ["-lz", "-lbz2"] },
     "funzip": { "libs": ["-lz", "-lbz2"] },
     "zipinfo": { "libs": ["-lz", "-lbz2"], "requires": ["unzip"] },
