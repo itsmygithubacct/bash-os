@@ -5309,10 +5309,12 @@ bawk_split_record (bawk_ctx *c, const char *line, size_t len)
 typedef struct { FILE *fp; char *buf; size_t len, off; } bawk_rsbuf;
 static bawk_rsbuf bawk_rsbufs[16];
 static int bawk_rsbufs_used;    /* there was one in this run */
+static FILE *bawk_para_end;     /* a paragraph was read here last: the blank lines that follow belong to it */
 
 static void
 bawk_rs_forget (FILE *fp)
 {
+    if (bawk_para_end == fp) bawk_para_end = NULL;
     for (size_t i = 0; i < sizeof bawk_rsbufs / sizeof *bawk_rsbufs; i++)
         if (bawk_rsbufs[i].fp == fp) {
             free (bawk_rsbufs[i].buf);
@@ -5361,6 +5363,16 @@ bawk_read_record (bawk_ctx *c, FILE *fp, char **line, size_t *cap)
     bawk_rsbuf *b = NULL;
     for (size_t i = 0; bawk_rsbufs_used && i < sizeof bawk_rsbufs / sizeof *bawk_rsbufs; i++)
         if (bawk_rsbufs[i].fp == fp) { b = &bawk_rsbufs[i]; break; }
+    if (bawk_para_end == fp && rslen) {
+        int ch = '\n';
+        if (b) while (b->off < b->len && b->buf[b->off] == '\n') b->off++;
+        else {
+            while (ch == '\n') ch = getc (fp);
+            if (ch != EOF) ungetc (ch, fp);
+        }
+    }
+    if (!rslen) bawk_para_end = fp;
+    else if (bawk_para_end == fp) bawk_para_end = NULL;
     if (rslen <= 1) {
         /* What an RS that was a regular expression has read ahead comes first. */
         FILE *rest = b && b->off < b->len ? fmemopen (b->buf + b->off, b->len - b->off, "r") : NULL;

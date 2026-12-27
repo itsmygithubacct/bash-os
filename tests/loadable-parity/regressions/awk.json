@@ -1386,6 +1386,17 @@
       "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN {for (r=0; r<3; r++) for (i=0; i<40; i++) {p = \"x\" i \"$|^\" i \"[a-c]+\"; s = i \"abc x\" (i + r); n += s ~ p; m += match(s, p) * RLENGTH; t = s; k += gsub(p, \"<&>\", t); u = u substr(t, 1, 2); z += split(s, a, \"b|\" p)} print n, m, k, z; print u}'\nawk_cmd 'BEGIN {print \"a\" ~ \"a+\"; print \"a\" ~ \"(\"; print \"no\"}'; echo $?\n",
       "expected_status": 0,
       "stderr": "nonempty"
+    },
+    {
+      "id": "blank-lines-after-a-paragraph",
+      "kind": "parity",
+      "purpose": "All blank lines after a paragraph belong to its end, also when the program changes RS before the next record.",
+      "requires": [
+        "awk"
+      ],
+      "script": "printf 'a\\nb\\n\\n\\n\\n\\nc\\nd\\n\\n\\ne\\n' > p; printf '\\n\\nx\\ny\\n' > q; printf 'a\\n\\n\\n' > r\nawk 'BEGIN { RS = \"\" } { print NR \":\" $0; RS = \"\\n\" }' p q\nawk 'BEGIN { RS = \"\" } { print NR \":\" $0; RS = \"[x\\n]+\" }' p q\nawk 'BEGIN { RS = \"\" } { print NR \":\" $0; RS = NR % 2 ? \"d\" : \"\" }' p q\nawk 'BEGIN { RS = \"\"; while ((getline l < \"r\") > 0) print l; close (\"r\"); RS = \"\\n\"; while ((getline l < \"q\") > 0) print \"q\" l; while ((getline l < \"r\") > 0) print \"r\" l }'\nawk 'BEGIN { RS = \"\"; getline l < \"p\"; RS = \"\\n\"; getline m < \"q\"; getline n < \"p\"; print l, m, n }'",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

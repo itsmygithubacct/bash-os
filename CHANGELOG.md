@@ -93,6 +93,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `obj commit` keeps more than 16 parents.
 - `awk` loses no input when `RS` was a regular expression and becomes one character
   or empty.
+- `awk` counts all blank lines after a paragraph to its end, also when the program changes `RS`
+  before the next record.
 - Ctrl-C ends a game with a screen, also `canfield` and `sail`, and the game can be
   started again in the same shell. After it the shell has its own handling of `INT`,
   `TERM` and `HUP` again: traps work, and Ctrl-C and `kill` end a script.
