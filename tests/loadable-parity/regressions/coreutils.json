@@ -18,7 +18,8 @@
     "install (guest pass 5 G74/G78): GNU long options and prefixes, -v/-b/-S output, symbolic -m modes, clustered options and diagnostics.",
     "install (clean-room rewrite): GNU check order, -d mode semantics and failures, -v removal/backup reporting and VERSION_CONTROL, per-file copy failures, -D/-t creation, -s/--strip-program and -p, numeric -o/-g, -C with modes, quoting and symbolic-link destinations.",
     "factor (guest pass 6 G82): integers of any size, GNU operand syntax and quoting, standard-input words, -h and option diagnostics.",
-    "Pass 8 (G120): the nproc, groups, yes, shred and tac verbs name themselves (not \"coreutils\" or \"VERB: VERB:\") and report option errors in GNU form."
+    "Pass 8 (G120): the nproc, groups, yes, shred and tac verbs name themselves (not \"coreutils\" or \"VERB: VERB:\") and report option errors in GNU form.",
+    "Questions of cp, mv, ln and rm take the yes of the locale."
   ],
   "exclusions": [
     "Unseeded shuf output is not compared: it reads the kernel. Seeded --random-source output is compared with GNU shuf for the sizes in shuf-random-source.",
@@ -807,6 +808,23 @@
         "grep",
         "cmp"
       ]
+    },
+    {
+      "id": "yes-of-the-locale",
+      "kind": "parity",
+      "purpose": "In a German locale j is a yes for cp -i, mv -i, ln -i and rm -i, and an answer that is neither is a no.",
+      "requires": [
+        "localedef",
+        "mkdir",
+        "cp",
+        "mv",
+        "ln",
+        "rm",
+        "cat"
+      ],
+      "script": "set +e\nmkdir loc || exit 97\nPATH=/usr/bin:/bin /usr/bin/localedef -i de_DE -f UTF-8 \"$PWD/loc/de_DE.UTF-8\" > /dev/null 2>&1 || exit 97\ncat > answers << 'EOF'\nn=0\nfor a in j Ja y + n x jein ''; do\n  for c in cp mv ln rm; do\n    n=$((n+1)); echo new > s$n; echo old > t$n\n    if [[ $c == rm ]]; then rm -i t$n <<< \"$a\"; else \"$c\" -i s$n t$n <<< \"$a\"; fi\n    echo \"$c <$a> $? $(cat t$n)\"\n  done\ndone\nEOF\nLOCPATH=$PWD/loc LC_ALL=de_DE.UTF-8 \"$BASH\" answers 2> /dev/null\necho \"$?\"",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

@@ -90,7 +90,8 @@ static int
 emit_names (char **names, size_t n)
 {
     size_t i;
-    qsort (names, n, sizeof *names, name_cmp);
+    if (n)
+        qsort (names, n, sizeof *names, name_cmp);
     for (i = 0; i < n; i++) {
         if (i && putchar (' ') == EOF)
             return EXECUTION_FAILURE;

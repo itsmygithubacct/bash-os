@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #define _GNU_SOURCE
 #include "transport.h"
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -18,6 +19,28 @@
 #include <unistd.h>
 #include <limits.h>
 extern char **environ;
+
+/* Have the new program close what is open from FIRST up. */
+static int pb_close_from(posix_spawn_file_actions_t *fa, int first) {
+#ifdef __GLIBC__
+    return posix_spawn_file_actions_addclosefrom_np(fa,first);
+#else
+    /* musl has no such call: name each one. Nothing opens more meanwhile, as
+     * the shell has a single thread. */
+    DIR *d=opendir("/proc/self/fd");
+    if(!d)return errno;
+    int err=0;
+    struct dirent *e;
+    while(!err && (errno=0,e=readdir(d))) {
+        char *end;
+        long fd=strtol(e->d_name,&end,10);
+        if(!*end && fd>=first && fd!=dirfd(d))err=posix_spawn_file_actions_addclose(fa,(int)fd);
+    }
+    if(!err)err=errno;
+    closedir(d);
+    return err;
+#endif
+}
 
 int64_t pb_now(void) {
     struct timespec t;
@@ -239,7 +262,7 @@ int pb_start(const struct pb_start_options *o,struct pb_status *s) {
     if(!err)err=posix_spawn_file_actions_adddup2(&fa,0,1);
     if(!err)err=posix_spawn_file_actions_adddup2(&fa,0,2);
     if(!err)err=posix_spawn_file_actions_adddup2(&fa,wr,3);
-    if(!err)err=posix_spawn_file_actions_addclosefrom_np(&fa,4);
+    if(!err)err=pb_close_from(&fa,4);
     sigset_t mask,defs;sigemptyset(&mask);sigfillset(&defs);
     sigdelset(&defs,SIGKILL);sigdelset(&defs,SIGSTOP);
     if(!err)err=posix_spawnattr_setsigmask(&attr,&mask);

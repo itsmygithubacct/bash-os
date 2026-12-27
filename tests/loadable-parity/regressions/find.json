@@ -20,7 +20,8 @@
     "Guest pass 7 G110/G105: -size unit rounding, -ls/-fls, -xtype and type lists, -ok/-okdir, -used, -fstype, -noleaf, -[no]ignore_readdir_race, -version, and GNU's missing-start-point message.",
     "Pass 9 (docker suite AN): pass9-errors",
     "r84-a1-005: -iname folds the case of non-ASCII letters in a UTF-8 locale, as -ipath does.",
-    "r84-a3-008: -exec, -exec + and -execdir run the command PATH finds first, also for names of built-in utilities."
+    "r84-a3-008: -exec, -exec + and -execdir run the command PATH finds first, also for names of built-in utilities.",
+    "-ok takes the yes of the locale."
   ],
   "exclusions": [
     "No host or system paths, mount operations, network activity, devices, credentials, or process-control operations are used.",
@@ -920,6 +921,21 @@
         "setsid"
       ],
       "script": "set +e\nmkfifo p; echo x > f; echo y > g\ncat > quits <<'EOF'\n# quits SCRIPT: ^\\ for its whole group, again and again, from the time when it runs until it has ended\nrm -f ready\nenv --default-signal=QUIT setsid \"$BASH\" -c \"exec 9<>p; echo > ready; $1\" 2> said &\nuntil [ -s ready ]; do sleep .1; done\nwhile kill -QUIT -- -$! 2> /dev/null; do sleep .2; done\nwait $!; echo \"ended $?\"\nEOF\n\"$BASH\" quits 'find . -name f -ok true \";\" < p; echo $?'\nrm -f ready said sig"
+    },
+    {
+      "id": "ok-yes-of-the-locale",
+      "kind": "parity",
+      "purpose": "In a German locale j is a yes for -ok, too.",
+      "requires": [
+        "localedef",
+        "mkdir",
+        "find",
+        "echo",
+        "cat"
+      ],
+      "script": "set +e\nmkdir loc || exit 97\nPATH=/usr/bin:/bin /usr/bin/localedef -i de_DE -f UTF-8 \"$PWD/loc/de_DE.UTF-8\" > /dev/null 2>&1 || exit 97\ncat > answers << 'EOF'\n: > t\nfor a in j Ja y n x ''; do find t -ok echo \"<$a>\" {} \\; <<< \"$a\"; echo \"$?\"; done\nEOF\nLOCPATH=$PWD/loc LC_ALL=de_DE.UTF-8 \"$BASH\" answers 2> /dev/null\necho \"$?\"",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

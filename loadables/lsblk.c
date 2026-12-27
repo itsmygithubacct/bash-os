@@ -57,14 +57,14 @@ typedef struct {
 static const char *blb_root;            /* of --sysroot */
 static char blb_places[5][BLB_PATH_MAX];
 
-/* The place that VARIABLE names, or PLACE below the root. */
+/* The place that VARIABLE names, or PLACE below the root. A copy: the value of
+   getenv lasts only until the next call in bash. */
 static const char *
 blb_place (int which, const char *variable, const char *place)
 {
     const char *e = getenv (variable);
-    if (e && *e && !blb_root)
-        return e;
-    snprintf (blb_places[which], sizeof *blb_places, "%s%s", blb_root ? blb_root : "", place);
+    int own = e && *e && !blb_root;
+    snprintf (blb_places[which], sizeof *blb_places, "%s%s", blb_root ? blb_root : "", own ? e : place);
     return blb_places[which];
 }
 

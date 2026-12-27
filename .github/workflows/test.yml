@@ -314,6 +314,51 @@ jobs:
             out/deps/riscv64-linux-gnu/bash-os-dependencies.json
           retention-days: 14
 
+  # A libc without GNU's extensions, as small images use it.
+  musl:
+    needs: sources
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      AR: ar
+      RANLIB: ranlib
+      STRIPTOOL: strip
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Take the pinned sources from the cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dl
+          key: sources-${{ hashFiles('config/versions.sh', 'config/dependencies.json') }}
+      - run: |
+          # The runner image adds Microsoft's repositories; an outage there must not fail this.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* /etc/apt/sources.list.d/azure-cli.*
+          sudo apt-get update
+          sudo apt-get install -y build-essential musl-tools cmake curl \
+            bison bc python3-cryptography openssh-client
+          echo "CC=$PWD/tests/musl-cc" >> "$GITHUB_ENV"
+      - name: Build pinned target libraries and a static full executable
+        run: |
+          ./build-deps.sh | tee dependencies.log
+          ./build.sh --profile full --static --deps-prefix out/deps/x86_64-linux-musl
+      - name: Run the musl executable
+        run: QEMU_RISCV64=env bash tests/cross-smoke.sh out/x86_64-linux-musl/bash-static | tee cross.log
+      - name: Preserve cross build evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: musl-logs
+          path: |
+            dependencies.log
+            cross.log
+            out/x86_64-linux-musl/*.log
+            out/x86_64-linux-musl/*.manifest.*
+            out/deps/x86_64-linux-musl/bash-os-dependencies.json
+          retention-days: 14
+
   aarch64:
     needs: sources
     if: ${{ !cancelled() }}

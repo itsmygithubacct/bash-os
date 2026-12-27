@@ -175,7 +175,8 @@ du_install (char **args)
                 dp_error ("cannot stat pathname '%s': %s", *args, strerror (errno));
             if (nftw (*args, du_find_one, 32, 0))
                 dp_error ("cannot access archive '%s': %s", *args, strerror (errno));
-            qsort (du_archives + before, du_count - before, sizeof *du_archives, du_cmp_paths);
+            if (du_count > before)
+                qsort (du_archives + before, du_count - before, sizeof *du_archives, du_cmp_paths);
         } else
             du_add (*args);
     if (!du_count)

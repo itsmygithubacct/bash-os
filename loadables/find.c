@@ -70,6 +70,7 @@ static int bf_reported;
 #define builtin_error(...) (bf_reported = 1, builtin_error (__VA_ARGS__))
 #include "command-run.h"
 #include "utility-signal.h"
+#include "yes-answer.h"
 
 /* Predicate kinds. */
 typedef enum {
@@ -1958,8 +1959,8 @@ bf_printf_emit (bf_pinfo *p, const char *fmt, FILE *out)
 }
 
 /* -ok/-okdir: ask "< CMD ... FILE > ? " on stderr and read one line from
-   standard input (GNU reads its standard input, tty or not). An answer
-   starting with y or Y agrees; end of input does not. Input is read in
+   standard input (GNU reads its standard input, tty or not). A yes
+   of the locale agrees; end of input does not. Input is read in
    4096-byte blocks, as GNU's buffered standard input is: what a pipe
    delivered beyond the answers is consumed, and a seekable input is put
    back after the last answer when the search ends (bf_ok_release). */
@@ -1969,8 +1970,8 @@ bf_ok_prompt (bf_expr *e, const char *path, bf_ctx *ctx)
     fflush (stdout);
     fprintf (stderr, "< %s ... %s > ? ", e->exec_argv[0], path);
     fflush (stderr);
-    char first = 0;
-    int got = 0;
+    char line[256];
+    size_t n_line = 0;
     for (;;)
     {
         if (ctx->ok_pos == ctx->ok_len)
@@ -1982,10 +1983,11 @@ bf_ok_prompt (bf_expr *e, const char *path, bf_ctx *ctx)
             ctx->ok_pos = 0;
         }
         char c = ctx->ok_buf[ctx->ok_pos++];
-        if (!got) { first = c; got = 1; }
         if (c == '\n') break;
+        if (n_line < sizeof line - 1) line[n_line++] = c;
     }
-    return got && (first == 'y' || first == 'Y');
+    line[n_line] = 0;
+    return yes_answer (line) == 1;
 }
 
 static void

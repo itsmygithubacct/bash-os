@@ -165,6 +165,9 @@ smaller builds include each of the 100 new names.
   already, and `modprobe -r` when another module still uses one.
 - A background job that ended while `fail2ban` waited for its firewall command stayed in the list of the shell as running, and no `CHLD` trap ran for it.
 
+- `cp -i`, `mv -i` and `find -ok` take the yes of the locale, such as `j` in German, as `rm -i` and `ln -i` did.
+- On 32-bit machines a command that waited could miss `^\`, or a signal that ends the shell while a trap on `EXIT` is set, when it came just before the wait.
+
 ### Changed
 
 - **`git` follows `core.fsync`, `core.fsyncMethod` and `core.fsyncObjectFiles`, with the defaults of Debian's git**: it waits for the disk only for packs and their indexes, and no longer for each object, ref and index. A program that is killed still leaves nothing half written, but a computer that loses its power can lose the commits of the last seconds. `git config --global core.fsync all` has objects, refs and the index on the disk at once again. As in git, no setting waits for logs, for a `HEAD` that names a branch, or for the index of `commit -a`, so a power cut can still damage one of these; [the guide](docs/git.md#what-is-on-the-disk) says how to put them back. The repository that receives a push follows its own setting. `core.fsyncMethod=batch` waits once for many objects.
@@ -179,6 +182,10 @@ smaller builds include each of the 100 new names.
 - `base64 -d`, `basenc -d`, `openssl base64 -d` and `bashbase64 -d` are 5 to 22 times faster with large files, and `basenc --base64`,
   `openssl base64` and `uuencode -m` two to four times. `xxd -p` is 26 times faster, `cksum -a crc32b` four times and `cat -n` up to twice, with long lines.
 - Code that many commands share is in the shell once, which makes the `full` executable 1.5 MB smaller and saves 4 MB of memory for variables.
+
+### Building
+
+- bash-os builds with musl as it is. `agetty`, `sulogin`, `sfdisk`, `traceroute`, `tracepath` and `ptybroker` did not compile before. `tests/musl-cc` is a compiler for it on Debian and Ubuntu, [build-profiles.md](docs/build-profiles.md) has the commands, and CI builds and tests this too.
 
 ## 0.1.11 — 2026-12-24
 

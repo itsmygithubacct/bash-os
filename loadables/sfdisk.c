@@ -30,6 +30,7 @@
 #include "human-size.h"
 #include "shim-prog-name.h"
 #include "text-table.h"
+#include "yes-answer.h"
 
 static WORD_LIST *sf_words;
 static const char *sf_prog;
@@ -1133,7 +1134,7 @@ sf_ask (const char *question)
             clearerr (stdin);
             return 0;
         }
-        said = rpmatch (answer);
+        said = yes_answer (answer);
     }
     return said;
 }

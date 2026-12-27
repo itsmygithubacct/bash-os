@@ -231,6 +231,16 @@ QEMU_RISCV64=qemu-arm bash tests/cross-smoke.sh out/arm-linux-gnueabihf/bash-sta
 bash tests/arm32-numbers.sh out/arm-linux-gnueabihf/bash-static
 ```
 
+On x86-64 Debian and Ubuntu, `musl-tools` is enough for a build with musl.
+`tests/musl-cc` gives its compiler the kernel's headers:
+
+```bash
+export CC=$PWD/tests/musl-cc AR=ar RANLIB=ranlib STRIPTOOL=strip
+./build-deps.sh
+./build.sh --profile full --static --deps-prefix out/deps/x86_64-linux-musl
+QEMU_RISCV64=env bash tests/cross-smoke.sh out/x86_64-linux-musl/bash-static
+```
+
 The cross test needs `qemu-riscv64`, registered RISC-V binfmt support for guest
 self-execution, Python `cryptography`, and host fixture utilities. For a dynamic
 executable, export `QEMU_LD_PREFIX` pointing at its target sysroot. CPU-specific
@@ -243,7 +253,7 @@ it does not validate board devices or drivers.
 The [CI workflow](../.github/workflows/test.yml) builds every named profile and
 a custom list, runs native dynamic/static behavior and sanitizer tests, builds
 the pinned dependencies for a full static RISC-V executable and runs it under
-QEMU, and does the same for AArch64 and 32-bit ARM. The native job runs
+QEMU, and does the same for AArch64 and 32-bit ARM, and with musl on x86-64. The native job runs
 in a privileged Debian 13 container as an ordinary user, because `tests/run.sh`
 compares against the commands Debian 13 ships. Tool versions on other systems
 can make those comparisons fail. The workflow file lists the packages and

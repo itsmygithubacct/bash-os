@@ -38,8 +38,6 @@
 #include <stdarg.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <langinfo.h>
-#include <regex.h>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -47,23 +45,7 @@
 #include "loadables.h"
 #include "shim-prog-name.h"
 #include "gnu-longopt.h"
-#include "utility-signal.h"
-
-/* The answer is yes when it matches the locale's yes pattern, as rpmatch does
-   (musl has no rpmatch). */
-static int
-ln_affirmative (const char *answer)
-{
-  const char *yes = nl_langinfo (YESEXPR);
-  regex_t re;
-  if (yes && *yes && regcomp (&re, yes, REG_EXTENDED | REG_NOSUB) == 0) {
-      int ok = regexec (&re, answer, 0, NULL, 0) == 0;
-      regfree (&re);
-      return ok;
-  }
-  return answer[0] == 'y' || answer[0] == 'Y';
-}
-
+#include "yes-answer.h"
 
 #ifndef PATH_MAX
 #  define PATH_MAX 4096
@@ -376,31 +358,10 @@ ln_one (const char *src, const char *dst, const ln_opts *o)
             goto out;
         }
         if (o->inter) {
-            /* One byte at a time from the kernel, not stdio: a later
-               command in this shell must still see the rest of stdin. */
             fflush (stdout);
             fprintf (stderr, "ln: replace %s? ", bos_qaf (dst));
             fflush (stderr);
-            char *answer = NULL;
-            size_t cap = 0, used = 0;
-            for (;;) {
-                char c;
-                ssize_t nread = read (STDIN_FILENO, &c, 1);
-                if (nread < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
-                if (nread <= 0 || c == '\n') break;
-                if (used + 1 >= cap) {
-                    size_t next = cap ? cap * 2 : 64;
-                    char *grown = next > cap ? realloc (answer, next) : NULL;
-                    if (!grown) { free (answer); rc = 1; goto out; }
-                    answer = grown;
-                    cap = next;
-                }
-                answer[used++] = c;
-            }
-            if (answer) answer[used] = 0;
-            int yes = answer && ln_affirmative (answer);
-            free (answer);
-            if (!yes) { rc = 1; goto out; }
+            if (!yes_is_typed ()) { rc = 1; goto out; }
         }
         if (o->backup || o->force || o->inter) {
             if (S_ISDIR (dst_st.st_mode)) {

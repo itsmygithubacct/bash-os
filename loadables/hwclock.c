@@ -41,6 +41,11 @@
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 
+#ifdef SYS_settimeofday
+#define BHC_SYS_SETTIMEOFDAY SYS_settimeofday
+#else                           /* musl on a 32-bit machine */
+#define BHC_SYS_SETTIMEOFDAY SYS_settimeofday_time32
+#endif
 #define BHC_RTC_PATH "/dev/rtc0"
 #define BHC_ADJTIME_PATH "/etc/adjtime"
 #define BHC_SECONDS_PER_DAY 86400.0
@@ -649,7 +654,7 @@ bhc_systz (enum bhc_time_mode mode)
       if (step && mode == BHC_UTC && tz.tz_minuteswest == 0)
         break;
       /* musl's settimeofday does not pass the zone on. */
-      if (syscall (SYS_settimeofday, NULL, &tz) < 0)
+      if (syscall (BHC_SYS_SETTIMEOFDAY, NULL, &tz) < 0)
         {
           builtin_error ("settimeofday() failed: %s", strerror (errno));
           return EXECUTION_FAILURE;
