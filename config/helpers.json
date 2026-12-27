@@ -849,6 +849,11 @@
         "ts"
       ]
     },
+    "sudoedit": {
+      "requires": [
+        "sudo"
+      ]
+    },
     "sudo": {
       "helpers": [
         "_bashauth",

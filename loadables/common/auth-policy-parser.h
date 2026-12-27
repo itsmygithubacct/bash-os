@@ -14,11 +14,7 @@
  * their 256-byte bound. The model and normalizer must use the same capacity. */
 #define BA_POLICY_COMMAND_TEXT_BYTES (256U + sizeof("sudoedit ") - 1U)
 
-static int ba_policy_ascii_isspace (unsigned char c)
-{
-	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
-}
-static int ba_policy_ascii_isdigit (unsigned char c) { return c >= '0' && c <= '9'; }
+#include "sudoers-lex.h"
 static int ba_policy_ascii_isupper (unsigned char c) { return c >= 'A' && c <= 'Z'; }
 static int ba_policy_ascii_isalnum (unsigned char c)
 {
@@ -41,15 +37,6 @@ ba_policy_line_bytes_ok (const char *line, size_t n)
 			return 0;
 	}
 	return 1;
-}
-
-static char *
-ba_policy_trim (char *s)
-{
-	while (*s && ba_policy_ascii_isspace ((unsigned char) *s)) s++;
-	char *e = s + strlen (s);
-	while (e > s && ba_policy_ascii_isspace ((unsigned char) e[-1])) *--e = '\0';
-	return s;
 }
 
 static int
@@ -1071,22 +1058,6 @@ ba_policy_parse_rule (struct ba_policy_parse_ctx *ctx,
 	return ba_policy_emit (ctx,
 	                       "rule user=%s host=%s runas=%s nopasswd=%d setenv=%d commands=%s",
 	                       user, host, runas, nopasswd, setenv, normalized_cmds);
-}
-
-static int
-ba_policy_include_directive (const char *line)
-{
-	static const char *const words[] = {
-		"@includedir", "@include", "#includedir", "#include", NULL
-	};
-
-	for (int i = 0; words[i]; i++) {
-		size_t n = strlen (words[i]);
-		if (strncmp (line, words[i], n) == 0 &&
-		    (line[n] == '\0' || ba_policy_ascii_isspace ((unsigned char) line[n])))
-			return 1;
-	}
-	return 0;
 }
 
 static int

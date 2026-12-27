@@ -38,6 +38,8 @@
 #include "child-wait.h"
 #include "privcmd-v2-client.h"
 #include "authority-route.h"
+#include "sudo-settings.h"
+#include <fnmatch.h>
 
 extern char **export_env;
 extern void maybe_make_export_env (void);
@@ -66,6 +68,10 @@ extern int bashos_auth_policy_list (FILE *, const char *, int, FILE *, unsigned 
 
 typedef struct {
   int is_sudo;
+  const bos_sudo_settings *settings;
+  int preserve_env, preserve_groups, background;
+  const char *preserve_names;
+  char restricted;
   int authority_v2, authority_v2_qualification, authority_v2_legacy;
   int non_interactive;
   int shell_mode;
@@ -189,8 +195,33 @@ bda_privcmd_mode (const bda_opts *o)
   return BASHOS_AUTH_PRIVCMD_MODE_EXEC;
 }
 
+static const char *
+bda_command_path (const bda_opts *o)
+{
+  return o->is_sudo && o->settings ? o->settings->path : BDA_SECURE_PATH;
+}
+
 static int
-bda_resolve_command (const char *word, char *out, size_t cap)
+bda_missing_command (const bda_opts *o, const char *word)
+{
+  if (o->is_sudo)
+    {
+      fprintf (stderr, "sudo: %s: command not found\n", word);
+      return 1;
+    }
+  fprintf (stderr, "doas: command not found in secure path: %s\n", word);
+  return 127;
+}
+
+static int
+bda_executable (const char *path)
+{
+  struct stat st;
+  return stat (path, &st) == 0 && S_ISREG (st.st_mode) && access (path, X_OK) == 0;
+}
+
+static int
+bda_resolve_command (const bda_opts *o, const char *word, char *out, size_t cap)
 {
   const char *path, *start;
   size_t word_len;
@@ -202,18 +233,20 @@ bda_resolve_command (const char *word, char *out, size_t cap)
       return -1;
     }
   word_len = strlen (word);
-  if (word[0] == '/')
+  if (word[0] == '/' || (o->is_sudo && strchr (word, '/')))
     {
       if (word_len >= cap)
         {
           errno = ENAMETOOLONG;
           return -1;
         }
+      if (o->is_sudo && !bda_executable (word))
+        return -1;
       memcpy (out, word, word_len + 1);
       return 0;
     }
 
-  path = BDA_SECURE_PATH;
+  path = bda_command_path (o);
   start = path;
   for (;;)
     {
@@ -231,7 +264,7 @@ bda_resolve_command (const char *word, char *out, size_t cap)
               memcpy (out, start, dir_len);
               out[dir_len] = '/';
               memcpy (out + dir_len + 1, word, word_len + 1);
-              if (access (out, X_OK) == 0)
+              if (bda_executable (out))
                 return 0;
             }
         }
@@ -606,66 +639,7 @@ bda_group_to_gid (const char *spec, gid_t *out)
   return found;
 }
 
-/* Resolve the editor to run, AS THE CALLER, on a sudoedit temp copy. Mirrors
- * sudo's SUDO_EDITOR/VISUAL/EDITOR precedence with a conservative /bin/vi
- * fallback. Like sudo, the variable is split into words at blanks without
- * shell parsing, so SUDO_EDITOR="vi -n" passes an option; a blank variable is
- * skipped. The editor NEVER runs as root: this front-end is already executing
- * as the unprivileged caller on the SUDOEDIT path. Returns a malloc'd argv of
- * the editor words followed by the N temp paths; *wordsp owns the strings. */
-static char **
-bda_sudoedit_editor_argv (char **temps, int n, char **wordsp)
-{
-  static const char *vars[] = { "SUDO_EDITOR", "VISUAL", "EDITOR", NULL };
-  const char *e = NULL;
-  char *words, *p;
-  char **argv;
-  int count = 0, i;
-
-  *wordsp = NULL;
-  for (i = 0; vars[i] && !e; i++)
-    {
-      const char *v = getenv (vars[i]);
-      if (v && v[strspn (v, " \t\n")])
-        e = v;
-    }
-  if (!e)
-    e = "/bin/vi";
-  words = strdup (e);
-  if (!words)
-    return NULL;
-  for (p = words; *p; )
-    {
-      p += strspn (p, " \t\n");
-      if (!*p)
-        break;
-      count++;
-      p += strcspn (p, " \t\n");
-    }
-  /* [word0 .. word{count-1}, temp0 .. temp{n-1}, NULL] */
-  argv = (char **) malloc ((size_t) (count + n + 1) * sizeof (char *));
-  if (!argv)
-    {
-      free (words);
-      return NULL;
-    }
-  count = 0;
-  for (p = words; *p; )
-    {
-      p += strspn (p, " \t\n");
-      if (!*p)
-        break;
-      argv[count++] = p;
-      p += strcspn (p, " \t\n");
-      if (*p)
-        *p++ = '\0';
-    }
-  for (i = 0; i < n; i++)
-    argv[count + i] = temps[i];
-  argv[count + n] = NULL;
-  *wordsp = words;
-  return argv;
-}
+#include "sudo-editor.h"
 
 /* Fork+exec the editor ONCE on all N temp copies as the caller (no privilege
  * transition) and wait — this mirrors real sudoedit, which invokes
@@ -680,7 +654,7 @@ bda_spawn_editor (char **temps, int n)
 
   if (n < 1)
     return -1;
-  argv = bda_sudoedit_editor_argv (temps, n, &words);
+  argv = bda_sudoedit_editor_argv (temps, n, &words, "/bin/vi", "sudoedit");
   if (!argv)
     return -1;
 
@@ -1087,7 +1061,10 @@ bda_run_authority (const bda_opts *o)
   if (bda_lookup_user (target, &u) != 0)
     {
       close (fd);
-      builtin_error ("unknown user: %s", target);
+      if (o->is_sudo)
+        fprintf (stderr, "sudo: unknown user %s%s\n%s", bc_pd_all_digits (target) ? "#" : "", target,
+                 bc_pd_all_digits (target) ? "" : "sudo: error initializing audit plugin sudoers_audit\n");
+      else builtin_error ("unknown user: %s", target);
       return EXECUTION_FAILURE;
     }
 
@@ -1103,7 +1080,9 @@ bda_run_authority (const bda_opts *o)
       if (bda_group_to_gid (o->target_group, &bda_explicit_gid) != 0)
         {
           close (fd);
-          builtin_error ("unknown group: %s", o->target_group);
+          if (o->is_sudo)
+            fprintf (stderr, "sudo: unknown group %s\nsudo: error initializing audit plugin sudoers_audit\n", o->target_group);
+          else builtin_error ("unknown group: %s", o->target_group);
           return EXECUTION_FAILURE;
         }
       bda_have_group = 1;
@@ -1203,11 +1182,10 @@ bda_run_authority (const bda_opts *o)
   char resolved_cmd[PATH_MAX];
   if (req_mode == BASHOS_AUTH_PRIVCMD_MODE_EXEC && eff_cmdc > 0 && eff_cmd[0][0] != '/')
     {
-      if (bda_resolve_command (eff_cmd[0], resolved_cmd, sizeof resolved_cmd) < 0)
+      if (bda_resolve_command (o, eff_cmd[0], resolved_cmd, sizeof resolved_cmd) < 0)
         {
           close (fd);
-          builtin_error ("command not found in secure path: %s", eff_cmd[0]);
-          return 127;
+          return bda_missing_command (o, eff_cmd[0]);
         }
       eff_cmd[0] = resolved_cmd;
     }
@@ -1560,6 +1538,26 @@ bda_free_env (char **env)
   free (env);
 }
 
+static int
+bda_keep_matches (const char *patterns, const char *name)
+{
+  if (!patterns) return 0;
+  while (*patterns)
+    {
+      patterns += strspn (patterns, ", \t");
+      size_t len = strcspn (patterns, ", \t");
+      if (len && len < 256)
+        {
+          char pattern[256];
+          memcpy (pattern, patterns, len);
+          pattern[len] = 0;
+          if (fnmatch (pattern, name, 0) == 0) return 1;
+        }
+      patterns += len;
+    }
+  return 0;
+}
+
 static char **
 bda_build_env (const bc_user_info *u, const bda_opts *o)
 {
@@ -1571,7 +1569,7 @@ bda_build_env (const bc_user_info *u, const bda_opts *o)
       bda_append_envf (&env, &used, &cap, "LOGNAME", u->name) < 0 ||
       bda_append_envf (&env, &used, &cap, "HOME", u->home) < 0 ||
       bda_append_envf (&env, &used, &cap, "SHELL", u->shell) < 0 ||
-      bda_append_envf (&env, &used, &cap, "PATH", BDA_SECURE_PATH) < 0)
+      bda_append_envf (&env, &used, &cap, "PATH", bda_command_path (o)) < 0)
     goto fail;
 
   const char *keep[] = { "TERM", "LANG", "LC_ALL", "LC_CTYPE", "TZ", NULL };
@@ -1580,6 +1578,27 @@ bda_build_env (const bc_user_info *u, const bda_opts *o)
       const char *v = getenv (keep[i]);
       if (v && bda_append_envf (&env, &used, &cap, keep[i], v) < 0)
         goto fail;
+    }
+
+  if (o->is_sudo && o->settings)
+    {
+      extern char **environ;
+      for (char **p = environ; p && *p; p++)
+        {
+          size_t len = strcspn (*p, "=");
+          if (!len || len >= 256 || !(*p)[len] || bda_env_name_dangerous (*p)) continue;
+          char name[256];
+          memcpy (name, *p, len);
+          name[len] = 0;
+          if (strncmp (name, "SUDO_", 5) == 0 || !strcmp (name, "_")) continue;
+          if (!o->preserve_env && o->settings->reset &&
+              !bda_keep_matches (o->settings->keep, name) &&
+              !bda_keep_matches (o->preserve_names, name) &&
+              !bda_keep_matches ("LC_* COLORTERM DISPLAY XAUTHORITY", name)) continue;
+          size_t k = 0;
+          while (k < used && (strncmp (env[k], name, len) || env[k][len] != '=')) k++;
+          if (k == used && bda_append_env (&env, &used, &cap, strdup (*p)) < 0) goto fail;
+        }
     }
 
   /* SUDO_USER names the invoking account, not a caller-set $USER. */
@@ -2149,7 +2168,10 @@ bda_run_root (const bda_opts *o)
   char err[BC_PD_ERR_MAX];
   if (bda_lookup_user (target, &u) != 0)
     {
-      builtin_error ("unknown user: %s", target);
+      if (o->is_sudo)
+        fprintf (stderr, "sudo: unknown user %s%s\n%s", bc_pd_all_digits (target) ? "#" : "", target,
+                 bc_pd_all_digits (target) ? "" : "sudo: error initializing audit plugin sudoers_audit\n");
+      else builtin_error ("unknown user: %s", target);
       return EXECUTION_FAILURE;
     }
 
@@ -2159,7 +2181,9 @@ bda_run_root (const bda_opts *o)
   gid_t passwd_gid = u.gid;
   if (o->target_group && bda_group_to_gid (o->target_group, &u.gid) != 0)
     {
-      builtin_error ("unknown group: %s", o->target_group);
+      if (o->is_sudo)
+        fprintf (stderr, "sudo: unknown group %s\nsudo: error initializing audit plugin sudoers_audit\n", o->target_group);
+      else builtin_error ("unknown group: %s", o->target_group);
       return EXECUTION_FAILURE;
     }
 
@@ -2185,6 +2209,20 @@ bda_run_root (const bda_opts *o)
       return EX_USAGE;
     }
 
+  if (o->restricted)
+    {
+      char cmd[PATH_MAX];
+      if (o->restricted == 'T')
+        fprintf (stderr, "sudo: sorry, you are not allowed set a command timeout\n");
+      else if (o->restricted == 'C')
+        fprintf (stderr, "sudo: you are not permitted to use the -C option\n");
+      else if (!o->cmdc || bda_resolve_command (o, o->cmd[0], cmd, sizeof cmd))
+        return bda_missing_command (o, o->cmdc ? o->cmd[0] : "");
+      else
+        fprintf (stderr, "sudo: you are not permitted to use the -%c option with %s\n", o->restricted, cmd);
+      return 1;
+    }
+
   char invoke_shell[PATH_MAX];
   const char *sudo_s_shell = NULL;
   if (o->is_sudo && o->shell_mode && !o->login_mode &&
@@ -2208,6 +2246,11 @@ bda_run_root (const bda_opts *o)
           fprintf (stderr, "%s: group vector cannot hold the required groups\n",
                    o->is_sudo ? "sudo" : "doas");
           _exit (126);
+        }
+      if (o->preserve_groups)
+        {
+          ngroups = getgroups (BC_PD_GROUPS_MAX, groups);
+          if (ngroups < 0) _exit (126);
         }
       /* Capture caller IDs in SUDO_UID/GID before changing credentials. */
       char **env = bda_build_env (&u, o);
@@ -2287,11 +2330,9 @@ bda_run_root (const bda_opts *o)
 
       char resolved_cmd[PATH_MAX];
       char **exec_cmd = o->cmd;
-      if (bda_resolve_command (o->cmd[0], resolved_cmd, sizeof resolved_cmd) < 0)
+      if (bda_resolve_command (o, o->cmd[0], resolved_cmd, sizeof resolved_cmd) < 0)
         {
-          fprintf (stderr, "%s: command not found in secure path: %s\n",
-                   o->is_sudo ? "sudo" : "doas", o->cmd[0]);
-          _exit (127);
+          _exit (bda_missing_command (o, o->cmd[0]));
         }
       exec_cmd[0] = resolved_cmd;
       if (o->is_sudo &&
@@ -2305,6 +2346,11 @@ bda_run_root (const bda_opts *o)
       fprintf (stderr, "%s: exec %s: %s\n",
                o->is_sudo ? "sudo" : "doas", exec_cmd[0], strerror (errno));
       _exit (exec_errno == ENOENT ? 127 : 126);
+    }
+  if (o->background)
+    {
+      bos_child_wait_end (&waiting);
+      return 0;
     }
   return bda_wait_owned (pid, &waiting);
 }
@@ -2573,7 +2619,7 @@ bda_run_versioned (const bda_opts *o)
       for (int i = 0; i < o->cmdc; i++) command[i] = o->edit_mode ? edit_paths[i] : o->cmd[i];
       if (!o->edit_mode && command[0][0] != '/')
         {
-          if (bda_resolve_command (command[0], resolved, sizeof resolved)) { rc = 127; goto done; }
+          if (bda_resolve_command (o, command[0], resolved, sizeof resolved)) { rc = bda_missing_command (o, command[0]); goto done; }
           command[0] = resolved;
         }
       /* Kernel capture refuses symlinks. Resolve only the UI's spelling here;
@@ -2698,6 +2744,12 @@ bda_sudo_flag (bda_opts *o, char *excl, char opt)
     case 'n': o->non_interactive = 1; return EXECUTION_SUCCESS;
     case 'k': o->reset = 1; return EXECUTION_SUCCESS;
     case 'H': case 'B': return EXECUTION_SUCCESS;
+    case 'E': case 'P': case 'b': case 'S': case 'A':
+      if (getuid () || geteuid () || o->authority_v2) return bda_refuse ("sudo", flag);
+      if (opt == 'E') o->preserve_env = 1;
+      if (opt == 'P') o->preserve_groups = 1;
+      if (opt == 'b') o->background = 1;
+      return EXECUTION_SUCCESS;
     case 'e': case 'i': case 'K': case 'l': case 's': case 'v':
       return bda_sudo_mode (o, excl, opt);
     default: return bda_refuse ("sudo", flag);
@@ -2707,6 +2759,11 @@ bda_sudo_flag (bda_opts *o, char *excl, char opt)
 static void
 bda_sudo_value (bda_opts *o, char opt, const char *value)
 {
+  if (strchr ("CDRT", opt))
+    {
+      o->restricted = opt;
+      return;
+    }
   if (opt == 'u')
     {
       o->target = value[0] == '#' ? value + 1 : value;
@@ -2720,6 +2777,10 @@ static const struct { const char *name; char opt; int arg; } bda_sudo_long[] = {
   { "non-interactive", 'n', 0 }, { "shell", 's', 0 }, { "login", 'i', 0 },
   { "reset-timestamp", 'k', 0 }, { "remove-timestamp", 'K', 0 },
   { "validate", 'v', 0 }, { "list", 'l', 0 }, { "edit", 'e', 0 },
+  { "preserve-env", 'E', 0 }, { "preserve-groups", 'P', 0 },
+  { "background", 'b', 0 }, { "stdin", 'S', 0 }, { "askpass", 'A', 0 },
+  { "close-from", 'C', 1 }, { "chdir", 'D', 1 }, { "chroot", 'R', 1 },
+  { "command-timeout", 'T', 1 },
   { "set-home", 'H', 0 }, { "bell", 'B', 0 },
   { "user", 'u', 1 }, { "group", 'g', 1 },
   { NULL, 0, 0 }
@@ -2742,6 +2803,11 @@ bda_parse_sudo (bda_opts *o, char **argv, int argc)
       if (a[0] != '-' || a[1] == '\0') break;
       if (strcmp (a, "--") == 0) { i++; break; }
       if (bda_versioned_option (o, a)) continue;
+      if (!strncmp (a, "--preserve-env=", 15) && getuid () == 0 && geteuid () == 0)
+        {
+          o->preserve_names = a + 15;
+          continue;
+        }
       if (a[1] == '-')
         {
           const char *eq = strchr (a + 2, '=');
@@ -2765,7 +2831,7 @@ bda_parse_sudo (bda_opts *o, char **argv, int argc)
       else
         {
           char *p = a + 1;
-          for (; *p && *p != 'u' && *p != 'g'; p++)
+          for (; *p && !strchr ("ugCDRT", *p); p++)
             if ((rc = bda_sudo_flag (o, &excl, *p)) != EXECUTION_SUCCESS)
               return rc;
           if (!*p)
@@ -2780,6 +2846,9 @@ bda_parse_sudo (bda_opts *o, char **argv, int argc)
         }
       bda_sudo_value (o, opt, value);
     }
+  if ((o->restricted || o->preserve_env || o->preserve_names || o->preserve_groups || o->background) &&
+      (getuid () || geteuid () || o->authority_v2 || o->edit_mode || o->list_mode))
+    return bda_refuse ("sudo", "requested mode");
   /* sudoedit operands are files, never environment. */
   for (; !o->edit_mode && i < argc && bda_is_env_assign (argv[i]); i++)
     {
@@ -2818,7 +2887,7 @@ bda_parse_sudo (bda_opts *o, char **argv, int argc)
 }
 
 int
-bashdoas_dispatch (int is_sudo, WORD_LIST *list)
+bashdoas_with_settings (int is_sudo, WORD_LIST *list, const bos_sudo_settings *settings)
 {
   clearerr (stdout);
   /* Debian's sudo looks the caller up before anything else, even -V and
@@ -2857,6 +2926,7 @@ bashdoas_dispatch (int is_sudo, WORD_LIST *list)
 
   bda_opts o;
   bda_init_opts (&o, is_sudo);
+  o.settings = settings;
   int rc = is_sudo ? bda_parse_sudo (&o, argv, argc) : bda_parse_doas (&o, argv, argc);
   if (rc == EXECUTION_SUCCESS && !is_sudo && !known && !o.reset)
     {
@@ -2874,6 +2944,10 @@ bashdoas_dispatch (int is_sudo, WORD_LIST *list)
         o.authority_v2 = 1;
       if (o.authority_v2)
         rc = bda_run_versioned (&o);
+      else if (is_sudo && o.list_mode && settings && settings->list_root &&
+               !o.cmdc && !o.envc && !o.target_set && !o.target_group &&
+               !bashos_route_present (BASHOS_AUTH_DEV) && !getenv ("BASHSUDO_EXTERNAL"))
+        rc = settings->list_root (o.list_mode == 2);
       else if (is_sudo && o.list_mode)
         rc = bda_run_list (&o, argv, argc);
       else if (geteuid () == 0)
@@ -2888,6 +2962,12 @@ bashdoas_dispatch (int is_sudo, WORD_LIST *list)
   free (o.env_assign);
   free (argv);
   return rc;
+}
+
+int
+bashdoas_dispatch (int is_sudo, WORD_LIST *list)
+{
+  return bashdoas_with_settings (is_sudo, list, NULL);
 }
 
 int

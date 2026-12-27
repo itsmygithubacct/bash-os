@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "loadable": "sudoedit",
+  "reference": "Debian 13 sudo 1.9.16p2, unprivileged command output. Privileged file operations are tested separately in the disposable VM.",
+  "coverage": [
+    "Command options, diagnostics and status."
+  ],
+  "cases": [
+    {
+      "id": "version",
+      "kind": "contract",
+      "purpose": "Compare version behavior with Debian.",
+      "script": "exec 2>&1\nsudoedit -V",
+      "expected_status": 0,
+      "stdout": "Sudo version 1.9.16p2\nSudoers policy plugin version 1.9.16p2\nSudoers file grammar version 50\nSudoers I/O plugin version 1.9.16p2\nSudoers audit plugin version 1.9.16p2\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "no-files",
+      "kind": "contract",
+      "purpose": "Compare no files behavior with Debian.",
+      "script": "exec 2>&1\nsudoedit -n",
+      "expected_status": 1,
+      "stdout": "usage: sudoedit -h | -V\nusage: sudoedit [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n                [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n                [-u user] file ...\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "bad-option",
+      "kind": "contract",
+      "purpose": "Compare bad option behavior with Debian.",
+      "script": "exec 2>&1\nsudoedit -Z",
+      "expected_status": 1,
+      "stdout": "sudoedit: invalid option -- 'Z'\nusage: sudoedit -h | -V\nusage: sudoedit [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n                [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n                [-u user] file ...\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "edit-option",
+      "kind": "contract",
+      "purpose": "Compare edit option behavior with Debian.",
+      "script": "exec 2>&1\nsudoedit -e",
+      "expected_status": 1,
+      "stdout": "sudoedit: invalid option -- 'e'\nusage: sudoedit -h | -V\nusage: sudoedit [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n                [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n                [-u user] file ...\n",
+      "stderr": "empty"
+    }
+  ]
+}

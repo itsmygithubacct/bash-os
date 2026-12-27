@@ -757,6 +757,9 @@ select-editor|select-editor
 ts|ts [-r] [-i|-s] [-m] [FORMAT] or ts VERB [ARGUMENT]...
 hl|hl
 sudo|sudo [-n] [-u USER] [-g GROUP] command [args...]
+sudoedit|sudoedit [options] file ...
+visudo|visudo [-chIOPqsV] [[-f] sudoers]
+cvtsudoers|cvtsudoers [options] [input_file ...]
 
 # Persistent graphics canvas and optional GPU renderer
 gpu|gpu COMMAND [ARGUMENT ...]

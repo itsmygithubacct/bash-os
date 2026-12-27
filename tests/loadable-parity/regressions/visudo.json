@@ -1,0 +1,145 @@
+{
+  "version": 1,
+  "loadable": "visudo",
+  "reference": "Debian 13 sudo 1.9.16p2, unprivileged command output. Privileged file operations are tested separately in the disposable VM.",
+  "coverage": [
+    "Command options, diagnostics and status."
+  ],
+  "cases": [
+    {
+      "id": "version",
+      "kind": "contract",
+      "purpose": "Compare version behavior with Debian.",
+      "script": "exec 2>&1\nvisudo --version",
+      "expected_status": 0,
+      "stdout": "visudo version 1.9.16p2\nvisudo grammar version 50\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "stdin",
+      "kind": "contract",
+      "purpose": "Compare stdin behavior with Debian.",
+      "script": "exec 2>&1\nvisudo -cf - <<< \"u ALL=(ALL:ALL) NOPASSWD: ALL\"",
+      "expected_status": 0,
+      "stdout": "stdin: parsed OK\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "valid-alias",
+      "kind": "contract",
+      "purpose": "Compare valid alias behavior with Debian.",
+      "script": "exec 2>&1\nvisudo --check --strict --file=- <<< $'User_Alias OPS=u,v\\nOPS ALL=/bin/id'",
+      "expected_status": 0,
+      "stdout": "stdin: parsed OK\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "syntax",
+      "kind": "contract",
+      "purpose": "Compare syntax behavior with Debian.",
+      "script": "exec 2>&1\nvisudo -c - <<< \"this is wrong\"",
+      "expected_status": 1,
+      "stdout": "stdin:1:9: syntax error\nthis is wrong\n        ^~~~~\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "missing-command",
+      "kind": "contract",
+      "purpose": "Compare missing command behavior with Debian.",
+      "script": "exec 2>&1\nvisudo -cf - <<< \"u ALL =\"",
+      "expected_status": 1,
+      "stdout": "stdin:1:8: syntax error\nu ALL =\n       ^\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "relative-command",
+      "kind": "contract",
+      "purpose": "Compare relative command behavior with Debian.",
+      "script": "exec 2>&1\nvisudo -cf - <<< \"u ALL=bad\"",
+      "expected_status": 1,
+      "stdout": "stdin:1:7: expected a fully-qualified path name\nu ALL=bad\n      ^~~\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "strict-alias",
+      "kind": "contract",
+      "purpose": "Compare strict alias behavior with Debian.",
+      "script": "exec 2>&1\nvisudo -csf - <<< \"u ALL=UNKNOWN\"",
+      "expected_status": 1,
+      "stdout": "stdin:1:14: Cmnd_Alias \"UNKNOWN\" referenced but not defined\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "unused",
+      "kind": "contract",
+      "purpose": "Compare unused behavior with Debian.",
+      "script": "exec 2>&1\nvisudo -cf - <<< \"Cmnd_Alias TOOLS=/bin/id\"",
+      "expected_status": 0,
+      "stdout": "Warning: stdin:1:12: unused Cmnd_Alias \"TOOLS\"\nstdin: parsed OK\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "defaults",
+      "kind": "contract",
+      "purpose": "Compare defaults behavior with Debian.",
+      "script": "exec 2>&1\nvisudo -cf - <<< \"Defaults bogus\"",
+      "expected_status": 1,
+      "stdout": "stdin:1:15: unknown defaults entry \"bogus\"\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "quiet",
+      "kind": "contract",
+      "purpose": "Compare quiet behavior with Debian.",
+      "script": "exec 2>&1\nvisudo -cqf - <<< \"bad\"",
+      "expected_status": 1,
+      "stdout": "",
+      "stderr": "empty"
+    },
+    {
+      "id": "bad-option",
+      "kind": "contract",
+      "purpose": "Compare bad option behavior with Debian.",
+      "script": "exec 2>&1\nvisudo -Z",
+      "expected_status": 1,
+      "stdout": "visudo: invalid option -- 'Z'\nusage: visudo [-chqsV] [[-f] sudoers ]\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "export",
+      "kind": "contract",
+      "purpose": "Compare export behavior with Debian.",
+      "script": "exec 2>&1\nvisudo -x - -f - <<< \"u ALL=ALL\"",
+      "expected_status": 0,
+      "stdout": "visudo: the -x option will be removed in a future release\nvisudo: please consider using the cvtsudoers utility instead\n{\n    \"User_Specs\": [\n        {\n            \"User_List\": [\n                { \"username\": \"u\" }\n            ],\n            \"Host_List\": [\n                { \"hostname\": \"ALL\" }\n            ],\n            \"Cmnd_Specs\": [\n                {\n                    \"Options\": [\n                        { \"setenv\": true }\n                    ],\n                    \"Commands\": [\n                        { \"command\": \"ALL\" }\n                    ]\n                }\n            ]\n        }\n    ]\n}\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "missing",
+      "kind": "contract",
+      "purpose": "Compare missing behavior with Debian.",
+      "script": "exec 2>&1\nvisudo -cf no-such-policy",
+      "expected_status": 1,
+      "stdout": "visudo: unable to open no-such-policy: No such file or directory\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "cycle",
+      "kind": "contract",
+      "purpose": "Compare cycle behavior with Debian.",
+      "script": "exec 2>&1\nvisudo -csf - <<< $'User_Alias A=B\\nUser_Alias B=A\\nA ALL=ALL'",
+      "expected_status": 1,
+      "stdout": "stdin:2:12: cycle in User_Alias \"A\"\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "duplicate",
+      "kind": "contract",
+      "purpose": "Compare duplicate behavior with Debian.",
+      "script": "exec 2>&1\nvisudo -cf - <<< $'User_Alias A=u\\nUser_Alias A=v'",
+      "expected_status": 1,
+      "stdout": "stdin:2:15: duplicate User_Alias \"A\", previously defined at stdin:1:12\nUser_Alias A=v\n              ^\n",
+      "stderr": "empty"
+    }
+  ]
+}

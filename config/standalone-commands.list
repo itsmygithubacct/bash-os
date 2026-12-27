@@ -67,6 +67,7 @@ logrotate
 csplit
 curl
 cut
+cvtsudoers
 date
 zdump
 tzselect
@@ -540,6 +541,7 @@ strings
 strip
 su
 sudo
+sudoedit
 sum
 sv
 swapoff
@@ -593,6 +595,7 @@ uuidgen
 vi
 ex
 view
+visudo
 vmstat
 w
 wall
