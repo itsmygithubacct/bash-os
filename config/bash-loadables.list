@@ -194,6 +194,16 @@ invoke-rc.d|invoke-rc.d [OPTION]... NAME ACTION [ARG]...
 update-rc.d|update-rc.d [-f] NAME ACTION [RUNLEVEL]...
 which.debianutils|which.debianutils [-as] NAME...
 deb-systemd-helper|deb-systemd-helper [OPTION]... ACTION UNIT...
+debconf|debconf [options] command [args]
+debconf-communicate|debconf-communicate [options] [package]
+debconf-copydb|debconf-copydb sourcedb destdb [options]
+debconf-escape|debconf-escape -e|-u
+debconf-get-selections|debconf-get-selections [--installer]
+debconf-loadtemplate|debconf-loadtemplate owner file [file ...]
+debconf-set-selections|debconf-set-selections [-vcu] [file]
+debconf-show|debconf-show [options] [package ...]
+dpkg-preconfigure|dpkg-preconfigure [options] [debs]
+dpkg-reconfigure|dpkg-reconfigure [options] packages
 start-stop-daemon|start-stop-daemon [OPTION]... COMMAND
 update-alternatives|update-alternatives [OPTION]... ACTION
 dpkg-split|dpkg-split [OPTION]... ACTION [ARGUMENT]...

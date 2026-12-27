@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loadable": "debconf-loadtemplate",
+  "reference": "Recorded with Debian 13 debconf and debconf-utils in the reference container.",
+  "coverage": [
+    "defaults"
+  ],
+  "exclusions": [
+    "System package changes and interactive frontends."
+  ],
+  "cases": [
+    {
+      "id": "defaults",
+      "kind": "contract",
+      "purpose": "Check defaults handling against Debian 13 with a private database.",
+      "script": "set +e\nexec 2>&1\nexport HOME=$PWD DEBCONF_SYSTEMRC=$PWD/rc DEBIAN_FRONTEND=noninteractive LC_ALL=C\nprintf 'Config: config\\nTemplates: templates\\n\\nName: config\\nDriver: File\\nFilename: %s/c\\n\\nName: templates\\nDriver: File\\nFilename: %s/t\\n' \"$PWD\" \"$PWD\" >rc\np(){ echo \"== $*\"; \"$@\"; echo \"rc=$?\"; }\ncat > tpl <<'END'\nTemplate: pkg/foo\nType: select\nChoices: x, y\nDefault: x\nDescription: Choose ${N}\n A longer\n message.\n .\n Next.\n\nTemplate: pkg/bar\nType: boolean\nDefault: false\nDescription: Ok?\nEND\np debconf-loadtemplate pkg tpl\np debconf-communicate pkg <<'END'\nGET pkg/foo\nMETAGET pkg/foo choices\nSUBST pkg/foo N something\nMETAGET pkg/foo description\nSET pkg/foo y\nRESET pkg/foo\nGET pkg/foo\nEND\np debconf-loadtemplate\np debconf-loadtemplate pkg missing\n",
+      "expected_status": 0,
+      "stdout": "== debconf-loadtemplate pkg tpl\nrc=0\n== debconf-communicate pkg\n0 x\n0 x, y\n0\n0 Choose something\n0 value set\n0\n0 x\nrc=0\n== debconf-loadtemplate\nUsage: /usr/bin/debconf-loadtemplate owner file\nrc=255\n== debconf-loadtemplate pkg missing\nmissing: No such file or directory at /usr/share/perl5/Debconf/Template.pm line 114.\nrc=2\n",
+      "stderr": "empty",
+      "timeout": 15
+    }
+  ]
+}

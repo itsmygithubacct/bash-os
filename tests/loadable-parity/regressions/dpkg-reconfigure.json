@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loadable": "dpkg-reconfigure",
+  "reference": "Recorded with Debian 13 debconf and debconf-utils in the reference container.",
+  "coverage": [
+    "usage"
+  ],
+  "exclusions": [
+    "System package changes and interactive frontends."
+  ],
+  "cases": [
+    {
+      "id": "usage",
+      "kind": "contract",
+      "purpose": "Check usage handling against Debian 13 with a private database.",
+      "script": "set +e\nexec 2>&1\nexport HOME=$PWD DEBCONF_SYSTEMRC=$PWD/rc DEBIAN_FRONTEND=noninteractive LC_ALL=C\nprintf 'Config: config\\nTemplates: templates\\n\\nName: config\\nDriver: File\\nFilename: %s/c\\n\\nName: templates\\nDriver: File\\nFilename: %s/t\\n' \"$PWD\" \"$PWD\" >rc\np(){ echo \"== $*\"; \"$@\"; echo \"rc=$?\"; }\nfor arg in --help --unknown; do\n dpkg-reconfigure \"$arg\" 2>&1 | while IFS= read -r line; do case $line in Usage*|Unknown*) echo \"$line\";; esac; done\n echo \"rc=${PIPESTATUS[0]}\"\ndone\n",
+      "expected_status": 0,
+      "stdout": "Usage: dpkg-reconfigure [options] packages\nrc=1\nUnknown option: unknown\nUsage: dpkg-reconfigure [options] packages\nrc=1\n",
+      "stderr": "empty",
+      "timeout": 15
+    }
+  ]
+}

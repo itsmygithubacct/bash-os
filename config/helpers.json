@@ -1033,6 +1033,51 @@
         "man"
       ]
     },
+    "debconf-communicate": {
+      "requires": [
+        "debconf"
+      ]
+    },
+    "debconf-copydb": {
+      "requires": [
+        "debconf"
+      ]
+    },
+    "debconf-escape": {
+      "requires": [
+        "debconf"
+      ]
+    },
+    "debconf-get-selections": {
+      "requires": [
+        "debconf"
+      ]
+    },
+    "debconf-loadtemplate": {
+      "requires": [
+        "debconf"
+      ]
+    },
+    "debconf-set-selections": {
+      "requires": [
+        "debconf"
+      ]
+    },
+    "debconf-show": {
+      "requires": [
+        "debconf"
+      ]
+    },
+    "dpkg-preconfigure": {
+      "requires": [
+        "debconf"
+      ]
+    },
+    "dpkg-reconfigure": {
+      "requires": [
+        "debconf"
+      ]
+    },
     "manpath": {
       "requires": [
         "man"

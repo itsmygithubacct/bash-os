@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loadable": "debconf-copydb",
+  "reference": "Recorded with Debian 13 debconf and debconf-utils in the reference container.",
+  "coverage": [
+    "filter"
+  ],
+  "exclusions": [
+    "System package changes and interactive frontends."
+  ],
+  "cases": [
+    {
+      "id": "filter",
+      "kind": "contract",
+      "purpose": "Check filter handling against Debian 13 with a private database.",
+      "script": "set +e\nexec 2>&1\nexport HOME=$PWD DEBCONF_SYSTEMRC=$PWD/rc DEBIAN_FRONTEND=noninteractive LC_ALL=C\nprintf 'Config: config\\nTemplates: templates\\n\\nName: config\\nDriver: File\\nFilename: %s/c\\n\\nName: templates\\nDriver: File\\nFilename: %s/t\\n' \"$PWD\" \"$PWD\" >rc\np(){ echo \"== $*\"; \"$@\"; echo \"rc=$?\"; }\ndebconf-set-selections <<'END'\npkg foo string X\npkg bar boolean false\nEND\np debconf-copydb config other --pattern=^foo --config=Name:other --config=Driver:File --config=Filename:other\ncat other\np debconf-copydb missing config\np debconf-copydb config missing\n",
+      "expected_status": 0,
+      "stdout": "== debconf-copydb config other --pattern=^foo --config=Name:other --config=Driver:File --config=Filename:other\nrc=0\nName: foo\nTemplate: foo\nValue: X\nOwners: pkg\nFlags: seen\n\n== debconf-copydb missing config\n/usr/bin/debconf-copydb: source database, \"missing\" does not exist\nrc=25\n== debconf-copydb config missing\n/usr/bin/debconf-copydb: destination database, \"missing\" does not exist\nrc=25\n",
+      "stderr": "empty",
+      "timeout": 15
+    }
+  ]
+}

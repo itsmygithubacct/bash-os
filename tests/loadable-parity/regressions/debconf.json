@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "loadable": "debconf",
+  "reference": "Recorded with Debian 13 debconf and debconf-utils in the reference container.",
+  "coverage": [
+    "module"
+  ],
+  "exclusions": [
+    "System package changes and interactive frontends."
+  ],
+  "cases": [
+    {
+      "id": "module",
+      "kind": "contract",
+      "purpose": "Check module handling against Debian 13 with a private database.",
+      "script": "set +e\nexec 2>&1\nexport HOME=$PWD DEBCONF_SYSTEMRC=$PWD/rc DEBIAN_FRONTEND=noninteractive LC_ALL=C\nprintf 'Config: config\\nTemplates: templates\\n\\nName: config\\nDriver: File\\nFilename: %s/c\\n\\nName: templates\\nDriver: File\\nFilename: %s/t\\n' \"$PWD\" \"$PWD\" >rc\np(){ echo \"== $*\"; \"$@\"; echo \"rc=$?\"; }\np debconf -f noninteractive -o pkg /bin/sh -c 'echo VERSION; read reply; echo \"$reply\" >&2; echo STOP; exit 7'\np debconf -- /bin/true\np debconf\np debconf /missing-debconf-module\n",
+      "expected_status": 0,
+      "stdout": "== debconf -f noninteractive -o pkg /bin/sh -c echo VERSION; read reply; echo \"$reply\" >&2; echo STOP; exit 7\n0 2.0\nrc=7\n== debconf -- /bin/true\nrc=0\n== debconf\nUsage: debconf [options] command [args]\nrc=255\n== debconf /missing-debconf-module\nopen2: exec of /missing-debconf-module failed: No such file or directory at /usr/share/perl5/Debconf/ConfModule.pm line 60.\nrc=2\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "module-environment",
+      "kind": "contract",
+      "purpose": "Check the frontend marker and saved module answer across process boundaries.",
+      "script": "set +e\nexec 2>&1\nexport HOME=$PWD DEBCONF_SYSTEMRC=$PWD/rc DEBIAN_FRONTEND=noninteractive LC_ALL=C\nprintf 'Config: config\\nTemplates: templates\\n\\nName: config\\nDriver: File\\nFilename: %s/c\\n\\nName: templates\\nDriver: File\\nFilename: %s/t\\n' \"$PWD\" \"$PWD\" >rc\np(){ echo \"== $*\"; \"$@\"; echo \"rc=$?\"; }\np debconf -o pkg /bin/sh -c 'echo \"frontend=$DEBIAN_HAS_FRONTEND\" >&2; echo DATA q type string; read r; echo SET q saved; read r; echo STOP'\np debconf-show pkg\n",
+      "expected_status": 0,
+      "stdout": "== debconf -o pkg /bin/sh -c echo \"frontend=$DEBIAN_HAS_FRONTEND\" >&2; echo DATA q type string; read r; echo SET q saved; read r; echo STOP\nfrontend=1\nrc=0\n== debconf-show pkg\n  q: saved\nrc=0\n",
+      "stderr": "empty",
+      "timeout": 15
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "loadable": "debconf-escape",
+  "reference": "Recorded with Debian 13 debconf and debconf-utils in the reference container.",
+  "coverage": [
+    "roundtrip",
+    "Check absent and conflicting modes, combined short options and long prefixes."
+  ],
+  "exclusions": [
+    "System package changes and interactive frontends."
+  ],
+  "cases": [
+    {
+      "id": "roundtrip",
+      "kind": "contract",
+      "purpose": "Check roundtrip handling against Debian 13 with a private database.",
+      "script": "set +e\nexec 2>&1\nexport HOME=$PWD DEBCONF_SYSTEMRC=$PWD/rc DEBIAN_FRONTEND=noninteractive LC_ALL=C\nprintf 'Config: config\\nTemplates: templates\\n\\nName: config\\nDriver: File\\nFilename: %s/c\\n\\nName: templates\\nDriver: File\\nFilename: %s/t\\n' \"$PWD\" \"$PWD\" >rc\np(){ echo \"== $*\"; \"$@\"; echo \"rc=$?\"; }\nprintf 'a\\\\b\\ntwo\\n' | debconf-escape -e\necho\nprintf 'a\\\\b\\ntwo\\n' | debconf-escape --escape | debconf-escape --unescape\nprintf '%s' 'a\\tb\\nfoo\\\\x\\' | debconf-escape -u\necho\n",
+      "expected_status": 0,
+      "stdout": "a\\\\b\\ntwo\\n\na\\b\ntwo\natb\nfoo\\x\\\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "bad-modes",
+      "kind": "contract",
+      "purpose": "Check absent and conflicting modes, combined short options and long prefixes.",
+      "script": "set +e\nexec 2>&1\nexport HOME=$PWD DEBCONF_SYSTEMRC=$PWD/rc DEBIAN_FRONTEND=noninteractive LC_ALL=C\nprintf 'Config: config\\nTemplates: templates\\n\\nName: config\\nDriver: File\\nFilename: %s/c\\n\\nName: templates\\nDriver: File\\nFilename: %s/t\\n' \"$PWD\" \"$PWD\" >rc\np(){ echo \"== $*\"; \"$@\"; echo \"rc=$?\"; }\nfor args in '' '-eu' '-e -u' '--bogus'; do\n debconf-escape $args </dev/null 2>&1 | while IFS= read -r line; do case $line in Usage*|Unknown*) echo \"$line\";; esac; done\n echo \"rc=${PIPESTATUS[0]}\"\ndone\nprintf 'a\\nb' | debconf-escape --esc\necho\n",
+      "expected_status": 0,
+      "stdout": "Usage: debconf-unescape -e|-u < input-text\nrc=1\nUnknown option: eu\nUsage: debconf-unescape -e|-u < input-text\nrc=1\nUsage: debconf-unescape -e|-u < input-text\nrc=1\nUnknown option: bogus\nUsage: debconf-unescape -e|-u < input-text\nrc=1\na\\nb\n",
+      "stderr": "empty",
+      "timeout": 15
+    }
+  ]
+}

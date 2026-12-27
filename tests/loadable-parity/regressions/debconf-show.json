@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "loadable": "debconf-show",
+  "reference": "Recorded with Debian 13 debconf and debconf-utils in the reference container.",
+  "coverage": [
+    "owners",
+    "Check precedence and database names for override, replacement and fallback files."
+  ],
+  "exclusions": [
+    "System package changes and interactive frontends."
+  ],
+  "cases": [
+    {
+      "id": "owners",
+      "kind": "contract",
+      "purpose": "Check owners handling against Debian 13 with a private database.",
+      "script": "set +e\nexec 2>&1\nexport HOME=$PWD DEBCONF_SYSTEMRC=$PWD/rc DEBIAN_FRONTEND=noninteractive LC_ALL=C\nprintf 'Config: config\\nTemplates: templates\\n\\nName: config\\nDriver: File\\nFilename: %s/c\\n\\nName: templates\\nDriver: File\\nFilename: %s/t\\n' \"$PWD\" \"$PWD\" >rc\np(){ echo \"== $*\"; \"$@\"; echo \"rc=$?\"; }\ndebconf-set-selections <<< 'alpha question string yes'\np debconf-show alpha\np debconf-show --listowners\np debconf-show --listdbs\np debconf-show --db=missing alpha\np debconf-show unknown\np debconf-show\n",
+      "expected_status": 0,
+      "stdout": "== debconf-show alpha\n* question: yes\nrc=0\n== debconf-show --listowners\nalpha\nrc=0\n== debconf-show --listdbs\nconfig\nrc=0\n== debconf-show --db=missing alpha\nmissing: unknown database at /usr/bin/debconf-show line 60.\nrc=25\n== debconf-show unknown\nrc=0\n== debconf-show\nUsage:\n    debconf-show packagename [...] [--db=dbname]\n    debconf-show --listowners [--db=dbname]\n    debconf-show --listdbs\nrc=1\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "stack",
+      "kind": "contract",
+      "purpose": "Check precedence and database names for override, replacement and fallback files.",
+      "script": "set +e\nexec 2>&1\nexport HOME=$PWD DEBCONF_SYSTEMRC=$PWD/rc DEBIAN_FRONTEND=noninteractive LC_ALL=C\nprintf 'Config: config\\nTemplates: templates\\n\\nName: config\\nDriver: File\\nFilename: %s/c\\n\\nName: templates\\nDriver: File\\nFilename: %s/t\\n' \"$PWD\" \"$PWD\" >rc\np(){ echo \"== $*\"; \"$@\"; echo \"rc=$?\"; }\ndebconf-set-selections <<< 'pkg sample string first'\nprintf 'Name: sample\\nTemplate: sample\\nValue: second\\nOwners: pkg\\n\\n' >second\nexport DEBCONF_DB_OVERRIDE=\"File{$PWD/second}\"\np debconf-show --listdbs\np debconf-show pkg\nunset DEBCONF_DB_OVERRIDE\nexport DEBCONF_DB_FALLBACK=\"File{$PWD/second}\"\np debconf-show --listdbs\np debconf-show pkg\nunset DEBCONF_DB_FALLBACK\nexport DEBCONF_DB_REPLACE=\"File{$PWD/second}\"\np debconf-show --listdbs\np debconf-show pkg\n",
+      "expected_status": 0,
+      "stdout": "== debconf-show --listdbs\n_ENV_stack\n_ENV_stack/_ENV_OVERRIDE\n_ENV_stack/config\nrc=0\n== debconf-show pkg\n  sample: second\nrc=0\n== debconf-show --listdbs\n_ENV_stack\n_ENV_stack/config\n_ENV_stack/_ENV_FALLBACK\nrc=0\n== debconf-show pkg\n* sample: first\nrc=0\n== debconf-show --listdbs\n_ENV_REPLACE\nrc=0\n== debconf-show pkg\n  sample: second\nrc=0\n",
+      "stderr": "empty",
+      "timeout": 15
+    }
+  ]
+}

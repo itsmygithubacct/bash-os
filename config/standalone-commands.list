@@ -137,6 +137,16 @@ invoke-rc.d
 update-rc.d
 which.debianutils
 deb-systemd-helper
+debconf
+debconf-communicate
+debconf-copydb
+debconf-escape
+debconf-get-selections
+debconf-loadtemplate
+debconf-set-selections
+debconf-show
+dpkg-preconfigure
+dpkg-reconfigure
 start-stop-daemon
 update-alternatives
 dpkg-split

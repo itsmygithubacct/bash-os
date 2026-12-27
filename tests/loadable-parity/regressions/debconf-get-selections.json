@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loadable": "debconf-get-selections",
+  "reference": "Recorded with Debian 13 debconf and debconf-utils in the reference container.",
+  "coverage": [
+    "export"
+  ],
+  "exclusions": [
+    "System package changes and interactive frontends."
+  ],
+  "cases": [
+    {
+      "id": "export",
+      "kind": "contract",
+      "purpose": "Check export handling against Debian 13 with a private database.",
+      "script": "set +e\nexec 2>&1\nexport HOME=$PWD DEBCONF_SYSTEMRC=$PWD/rc DEBIAN_FRONTEND=noninteractive LC_ALL=C\nprintf 'Config: config\\nTemplates: templates\\n\\nName: config\\nDriver: File\\nFilename: %s/c\\n\\nName: templates\\nDriver: File\\nFilename: %s/t\\n' \"$PWD\" \"$PWD\" >rc\np(){ echo \"== $*\"; \"$@\"; echo \"rc=$?\"; }\ncat > tpl <<'END'\nTemplate: pkg/foo\nType: select\nChoices: x, y\nDefault: x\nDescription: Choose ${N}\n A longer\n message.\n .\n Next.\n\nTemplate: pkg/bar\nType: boolean\nDefault: false\nDescription: Ok?\nEND\ndebconf-loadtemplate pkg tpl\ndebconf-set-selections <<< 'pkg pkg/foo select y'\np debconf-get-selections\n",
+      "expected_status": 0,
+      "stdout": "== debconf-get-selections\n# Ok?\npkg\tpkg/bar\tboolean\tfalse\n# Choose \n# Choices: x, y\npkg\tpkg/foo\tselect\ty\nrc=0\n",
+      "stderr": "empty",
+      "timeout": 15
+    }
+  ]
+}

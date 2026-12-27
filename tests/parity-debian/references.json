@@ -4174,6 +4174,34 @@
     },
     {
       "loadables": [
+        "debconf",
+        "debconf-communicate",
+        "debconf-copydb",
+        "debconf-escape",
+        "debconf-set-selections",
+        "debconf-show",
+        "dpkg-preconfigure",
+        "dpkg-reconfigure"
+      ],
+      "kind": "cli",
+      "packages": [
+        "debconf"
+      ],
+      "notes": "Use an isolated debconf database for selection and protocol tests."
+    },
+    {
+      "loadables": [
+        "debconf-get-selections",
+        "debconf-loadtemplate"
+      ],
+      "kind": "cli",
+      "packages": [
+        "debconf-utils"
+      ],
+      "notes": "Use an isolated debconf database for selection and protocol tests."
+    },
+    {
+      "loadables": [
         "deb-systemd-helper"
       ],
       "kind": "cli",
