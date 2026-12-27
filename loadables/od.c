@@ -44,7 +44,6 @@
 #include "utility-signal.h"
 #include "gnu-longopt.h"
 #include "name-error.h"
-#include "longopt-normalize.h"
 #include "bos-gnu-help.h"
 #include "shim-prog-name.h"
 #include "own-stdin.h"
@@ -958,7 +957,7 @@ od_extra_operand (const char *w)
 {
     builtin_error ("extra operand %s", bos_q (w));
     builtin_error ("compatibility mode supports at most one file");
-    lon_try_help ();
+    bos_try_help (bos_shim_prog_name ("od"));
     return EXECUTION_FAILURE;
 }
 

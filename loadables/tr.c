@@ -35,7 +35,7 @@
 
 #include "loadables.h"
 #include "gnu-quote.h"
-#include "longopt-normalize.h"
+#include "gnu-longopt.h"
 #include "utility-signal.h"
 
 /* A SET is read in two steps. Escapes are resolved first, each byte keeping
@@ -375,30 +375,6 @@ btr_pair (const btr_set *s1, btr_set *s2, int complement, int truncate)
     return NULL;
 }
 
-static int tr_run (WORD_LIST *list);
-
-/* GNU tr's long options; abbreviations and permuted operands are
-   normalized by lon_normalize before tr_run sees the list. */
-static const struct lon_option tr_longopts[] = {
-    { "complement",      LON_NONE, "-c" },
-    { "delete",          LON_NONE, "-d" },
-    { "squeeze-repeats", LON_NONE, "-s" },
-    { "truncate-set1",   LON_NONE, "-t" },
-    { "help",            LON_NONE, NULL },
-    { "version",         LON_NONE, NULL },
-    { NULL, 0, NULL }
-};
-
-int
-tr_builtin (WORD_LIST *list)
-{
-    WORD_LIST *args;
-    if (lon_normalize_checked (list, tr_longopts, "cCdst", 0, &args) < 0)
-        return EXECUTION_FAILURE;
-    int rc = tr_run (args);
-    if (args) dispose_words (args);
-    return rc;
-}
 
 /* Read SET1 and SET2 and check them as GNU tr does; with -c, S1 becomes its
    complement. Whether the command can go on. */
@@ -439,66 +415,56 @@ tr_sets (const char *set1, const char *set2, int complement, int truncate,
 }
 
 static int
-tr_run (WORD_LIST *list)
+tr_run (bos_getopt *g)
 {
-    int dflag = 0, sflag = 0, cflag = 0, tflag = 0;
-    /* Parse flags. */
-    while (list && list->word->word[0] == '-' && list->word->word[1]) {
-        const char *w = list->word->word;
-        if (!strcmp (w, "--")) { list = list->next; break; }
-        if (!strcmp (w, "--help")) { builtin_help (); return EXECUTION_SUCCESS; }
-        if (!strcmp (w, "--version")) { puts ("tr (bash-os) 1.0"); return sh_chkwrite (EXECUTION_SUCCESS); }
-        for (const char *p = w + 1; *p; p++) {
-            switch (*p) {
-                case 'd': dflag = 1; break;
-                case 's': sflag = 1; break;
-                case 't': tflag = 1; break;
-                case 'c': case 'C': cflag = 1; break;
-                default:
-                    builtin_error ("invalid option -- '%c'", *p);
-                    lon_try_help ();
-                    return EXECUTION_FAILURE;
-            }
+    int opt, dflag = 0, sflag = 0, cflag = 0, tflag = 0;
+
+    g->posix = 1;               /* the first operand ends the options */
+    while ((opt = bos_getopt_next (g)) != -1)
+        switch (opt) {
+        case 'A': break;        /* accepted without a word, as GNU tr does */
+        case 'd': dflag = 1; break;
+        case 's': sflag = 1; break;
+        case 't': tflag = 1; break;
+        case 'C':
+        case 'c': cflag = 1; break;
+        case BOS_OPT_HELP: builtin_help (); return EXECUTION_SUCCESS;
+        case BOS_OPT_VERSION: puts ("tr (bash-os) 1.0"); return sh_chkwrite (EXECUTION_SUCCESS);
+        default: return EXECUTION_FAILURE;
         }
-        list = list->next;
-    }
     /* GNU tr's operand-count diagnostics, each followed by the Try line. */
-    if (!list) {
+    int sets = g->noperands;
+    if (!sets) {
         builtin_error ("missing operand");
-        lon_try_help ();
+        bos_try_help ("tr");
         return EXECUTION_FAILURE;
     }
-    const char *set1 = list->word->word;
-    const char *set2 = (list->next) ? list->next->word->word : "";
+    const char *set1 = g->operands[0];
+    const char *set2 = sets > 1 ? g->operands[1] : "";
     int max_ops = (dflag && !sflag) ? 1 : 2;
-    if (dflag == sflag && !list->next) {
-        char *q = bos_quote (set1);
-        builtin_error ("missing operand after %s", q ? q : set1);
-        free (q);
+    if (dflag == sflag && sets < 2) {
+        builtin_error ("missing operand after %s", bos_q (set1));
         fprintf (stderr, dflag ? "Two strings must be given when both deleting and squeezing repeats.\n"
                                : "Two strings must be given when translating.\n");
-        lon_try_help ();
+        bos_try_help ("tr");
         return EXECUTION_FAILURE;
     }
-    if ((max_ops == 1 && list->next) || (list->next && list->next->next)) {
-        const char *extra = max_ops == 1 ? set2 : list->next->next->word->word;
-        char *q = bos_quote (extra);
-        builtin_error ("extra operand %s", q ? q : extra);
-        free (q);
-        if (max_ops == 1 && !list->next->next)
+    if (sets > max_ops) {
+        builtin_error ("extra operand %s", bos_q (g->operands[max_ops]));
+        if (max_ops == 1 && sets == 2)
             fprintf (stderr, "Only one string may be given when deleting without squeezing repeats.\n");
-        lon_try_help ();
+        bos_try_help ("tr");
         return EXECUTION_FAILURE;
     }
     /* Two strings without -d translate (with -s too). */
-    int translate_mode = (!dflag && list->next);
+    int translate_mode = !dflag && sets == 2;
     unsigned char in1[256], squeeze[256], xlat[256];
     btr_set s1 = {0}, s2 = {0};
     int ok = tr_sets (set1, set2, cflag, tflag, translate_mode, &s1, &s2);
     if (ok) {
         btr_members (&s1, in1);
         /* Two sets squeeze string2; one squeezes itself. */
-        if (list->next)
+        if (sets == 2)
             btr_members (&s2, squeeze);
         else
             memcpy (squeeze, in1, sizeof squeeze);
@@ -547,6 +513,26 @@ tr_run (WORD_LIST *list)
     }
     if (n < 0) { builtin_error ("read error: %s", strerror (errno)); return EXECUTION_FAILURE; }
     return EXECUTION_SUCCESS;
+}
+
+int
+tr_builtin (WORD_LIST *list)
+{
+    static const struct bos_longopt longopts[] = {
+        { "complement", BOS_NO_ARG, 'c' },
+        { "delete", BOS_NO_ARG, 'd' },
+        { "squeeze-repeats", BOS_NO_ARG, 's' },
+        { "truncate-set1", BOS_NO_ARG, 't' },
+        { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+        { NULL, 0, 0 }
+    };
+    bos_getopt g;
+
+    bos_getopt_init (&g, "tr", "AcCdst", longopts, list);
+    int rc = tr_run (&g);
+    bos_getopt_free (&g);
+    return rc;
 }
 
 char *tr_doc[] = {

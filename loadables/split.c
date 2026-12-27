@@ -48,7 +48,7 @@
 #include "closed-stdout.h"
 #include "command-run.h"
 #include "gnu-quote.h"
-#include "longopt-normalize.h"
+#include "gnu-longopt.h"
 #include "utility-signal.h"
 #include "own-stdin.h"
 
@@ -599,7 +599,8 @@ bs_parse_chunks (const char *v, int *mode, uintmax_t *k, uintmax_t *n)
     return 0;
 }
 
-static int bs_split (WORD_LIST *list);
+static int bs_split (bos_getopt *);
+enum { BS_ADDITIONAL = BOS_OPT_FIRST, BS_FILTER, BS_VERBOSE, BS_BLKSIZE };
 
 static int split_main (WORD_LIST *);
 
@@ -621,35 +622,35 @@ split_builtin (WORD_LIST *list)
 static int
 split_main (WORD_LIST *list)
 {
-    /* GNU split's long options, with abbreviations and permuted operands. */
-    static const struct lon_option longopts[] = {
-        { "bytes",              LON_REQUIRED, "-b" },
-        { "lines",              LON_REQUIRED, "-l" },
-        { "line-bytes",         LON_REQUIRED, "-C" },
-        { "number",             LON_REQUIRED, "-n" },
-        { "elide-empty-files",  LON_NONE,     "-e" },
-        { "unbuffered",         LON_NONE,     "-u" },
-        { "suffix-length",      LON_REQUIRED, "-a" },
-        { "additional-suffix",  LON_REQUIRED, NULL },
-        { "filter",             LON_REQUIRED, NULL },
-        { "numeric-suffixes",   LON_OPTIONAL, NULL },
-        { "hex-suffixes",       LON_OPTIONAL, NULL },
-        { "separator",          LON_REQUIRED, "-t" },
-        { "verbose",            LON_NONE,     NULL },
-        { "help",               LON_NONE,     NULL },
-        { "version",            LON_NONE,     NULL },
-        { NULL, 0, NULL }
+    static const struct bos_longopt longopts[] = {
+        { "bytes", BOS_REQ_ARG, 'b' },
+        { "lines", BOS_REQ_ARG, 'l' },
+        { "line-bytes", BOS_REQ_ARG, 'C' },
+        { "number", BOS_REQ_ARG, 'n' },
+        { "elide-empty-files", BOS_NO_ARG, 'e' },
+        { "unbuffered", BOS_NO_ARG, 'u' },
+        { "suffix-length", BOS_REQ_ARG, 'a' },
+        { "additional-suffix", BOS_REQ_ARG, BS_ADDITIONAL },
+        { "numeric-suffixes", BOS_OPT_ARG, 'd' },
+        { "hex-suffixes", BOS_OPT_ARG, 'x' },
+        { "filter", BOS_REQ_ARG, BS_FILTER },
+        { "verbose", BOS_NO_ARG, BS_VERBOSE },
+        { "separator", BOS_REQ_ARG, 't' },
+        { "-io-blksize", BOS_REQ_ARG, BS_BLKSIZE },
+        { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+        { NULL, 0, 0 }
     };
-    WORD_LIST *args;
-    if (lon_normalize_checked (list, longopts, "0123456789C:a:b:del:n:t:ux", 1, &args) < 0)
-        return EXECUTION_FAILURE;
+    bos_getopt g;
+
+    bos_getopt_init (&g, "split", "0123456789C:a:b:del:n:t:ux", longopts, list);
     bs_filter = NULL;
     bs_filter_status = 0;
     begin_unwind_frame ("bashsplit-filter");
     add_unwind_protect (bs_filter_cleanup, NULL);
-    int rc = bs_split (args);
+    int rc = bs_split (&g);
     run_unwind_frame ("bashsplit-filter");
-    if (args) dispose_words (args);
+    bos_getopt_free (&g);
     /* GNU split exits with a failing filter's own status. */
     if (rc != EXECUTION_SUCCESS && bs_filter_status)
         rc = bs_filter_status;
@@ -657,8 +658,10 @@ split_main (WORD_LIST *list)
 }
 
 static int
-bs_split (WORD_LIST *list)
+bs_split (bos_getopt *g)
 {
+    int c;
+    const char *digits_word = NULL; /* the word of the obsolete -N */
     long line_chunk = 1000;     /* -l N default */
     uintmax_t byte_chunk = 0;   /* -b SIZE; 0 = use lines */
     int suflen = 2;             /* -a */
@@ -670,7 +673,8 @@ bs_split (WORD_LIST *list)
     const char *start_str = NULL; /* FROM as given */
     const char *prefix = "x";
     const char *input = NULL;
-    const char *chunks = NULL;
+    int chunk_mode = 0;         /* -n */
+    uintmax_t chunk_k = 0, chunk_n = 0;
 
     bs_extra_suffix = "";
     bs_sep = '\n';
@@ -678,222 +682,152 @@ bs_split (WORD_LIST *list)
     bs_verbose = 0;
     int have_sep = 0;
     uintmax_t line_bytes = 0;   /* -C SIZE; 0 = off */
-    while (list && list->word->word[0] == '-' && list->word->word[1]) {
-        const char *w = list->word->word;
-        if (!strcmp (w, "--")) { list = list->next; break; }
-        if (!strcmp (w, "--help")) { builtin_help (); return EXECUTION_SUCCESS; }
-        if (!strcmp (w, "--version")) { puts ("split (bash-os) 1.0"); return sh_chkwrite (EXECUTION_SUCCESS); }
-        if (!strcmp (w, "--verbose")) { bs_verbose = 1; list = list->next; continue; }
-        if (!strcmp (w, "--numeric-suffixes")) {
-            numeric = 10;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "--hex-suffixes")) {
-            numeric = 16;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp (w, "--numeric-suffixes=", 19) || !strncmp (w, "--hex-suffixes=", 15)) {
-            int base = w[2] == 'n' ? 10 : 16;
-            const char *from = w + (base == 10 ? 19 : 15), *p = from;
-            long value = 0;
-            /* GNU treats an explicitly empty starting value as zero.
-               Its hex alphabet is lower case only. */
-            for (; *p; p++) {
-                int d = isdigit ((unsigned char) *p) ? *p - '0'
-                    : base == 16 && *p >= 'a' && *p <= 'f' ? *p - 'a' + 10
-                    : -1;
-                if (d < 0)
-                    goto invalid_start;
-                if (value > (LONG_MAX - d) / base)
-                    goto start_too_large;
-                value = value * base + d;
-            }
-            numeric = base;
-            start = value;
-            start_str = from;
-            start_given = 1;
-            list = list->next;
-            continue;
-invalid_start:
-            {
-                char *q = bos_quote (from);
-                builtin_error ("%s: invalid start value for %s suffix", q ? q : from,
-                               base == 10 ? "numerical" : "hexadecimal");
-                free (q);
-                lon_try_help ();
+    while ((c = bos_getopt_next (g)) != -1) {
+        const char *v = g->optarg;
+        /* GNU: -l, -b, -C, -n and the obsolete -N each pick the one split
+           mode; checked before the value. */
+        int mode = c >= '0' && c <= '9' ? '0' : c;
+        if (memchr ("0lbCn", mode, 5)) {
+            if (split_type && (mode != '0' || split_type != '0')) {
+                builtin_error ("cannot split in more than one way");
+                bos_try_help ("split");
                 return EXECUTION_FAILURE;
             }
-start_too_large:
-            builtin_error ("numerical suffix start value is too large for the suffix length");
-            lon_try_help ();
-            return EXECUTION_FAILURE;
+            split_type = mode;
         }
-        if (!strncmp (w, "--additional-suffix=", 20)) {
-            const char *v = w + 20;
-            if (strchr (v, '/')) {
-                builtin_error ("invalid suffix %s, contains directory separator", bos_q (v));
-                lon_try_help ();
+        switch (c) {
+        case '0': case '1': case '2': case '3': case '4':
+        case '5': case '6': case '7': case '8': case '9':
+            /* The digits of a word make one number; a later word's replaces it. */
+            if (digits_word != g->word) line_chunk = 0;
+            digits_word = g->word;
+            line_chunk = line_chunk > (LONG_MAX - 9) / 10 ? LONG_MAX : line_chunk * 10 + (c - '0');
+            break;
+        case 'l': {
+            long long value = bs_parse_count (v);
+            if (value <= 0 || value > LONG_MAX) {
+                split_bad_value ("number of lines", v);
                 return EXECUTION_FAILURE;
             }
-            bs_extra_suffix = v;
-            list = list->next;
-            continue;
+            line_chunk = (long) value;
+            break;
         }
-        if (!strncmp (w, "--filter=", 9)) {
-            bs_filter = w + 9;
-            list = list->next;
-            continue;
-        }
-        /* A cluster of short options; one that takes a value ends it. */
-        int next_word = 0;
-        for (const char *c = w + 1; *c; c++) {
-            if (*c == 'd') { numeric = 10; continue; }
-            if (*c == 'x') { numeric = 16; continue; }
-            if (*c == 'e') { bs_elide = 1; continue; }
-            if (*c == 'u') { continue; }   /* unbuffered: output is unchanged */
-            if (*c >= '0' && *c <= '9') {
-                /* Obsolete -N: N lines per piece. A later -N replaces an
-                   earlier one; any other mode conflicts. */
-                char number[32];
-                size_t n = strspn (c, "0123456789");
-                if (split_type && split_type != '0')
-                    goto one_way;
-                split_type = '0';
-                snprintf (number, sizeof number, "%.*s", (int) (n < 31 ? n : 31), c);
-                long long value = bs_parse_count (number);
-                if (value <= 0 || value > LONG_MAX) {
-                    builtin_error ("invalid number of lines: %s", bos_q (number));
-                    lon_try_help ();
-                    return EXECUTION_FAILURE;
-                }
-                line_chunk = (long) value;
-                c += n - 1;
-                continue;
-            }
-            if (!strchr ("lbCnat", *c)) {
-                builtin_error ("invalid option -- '%c'", *c);
-                lon_try_help ();
+        case 'b':
+            if (bs_parse_size (v, &byte_chunk) < 0) { split_bad_value ("number of bytes", v); return EXECUTION_FAILURE; }
+            break;
+        case 'C':
+            /* GNU split 9.7 words a bad -C SIZE this way. */
+            if (bs_parse_size (v, &line_bytes) < 0) { split_bad_value ("number of lines", v); return EXECUTION_FAILURE; }
+            break;
+        case 'n': {
+            int bad = bs_parse_chunks (v, &chunk_mode, &chunk_k, &chunk_n);
+            if (bad == -2) {
+                char number[24];
+                snprintf (number, sizeof number, "%ju", chunk_k);
+                builtin_error ("invalid chunk number: %s", bos_q (number));
                 return EXECUTION_FAILURE;
-            }
-            char opt = *c;
-            /* GNU: -l, -b, -C and -n each pick the one split mode and may
-               not be combined or repeated; checked before the value. */
-            if (strchr ("lbCn", opt)) {
-                if (split_type)
-                    goto one_way;
-                split_type = opt;
-            }
-            const char *v = c[1] ? c + 1 : NULL;
-            if (!v) {
-                if (!list->next) {
-                    builtin_error ("option requires an argument -- '%c'", opt);
-                    lon_try_help ();
-                    return EXECUTION_FAILURE;
-                }
-                v = list->next->word->word;
-                next_word = 1;
-            }
-            if (opt == 'l') {
-                long long value = bs_parse_count (v);
-                if (value <= 0 || value > LONG_MAX) {
-                    split_bad_value ("number of lines", v);
-                    return EXECUTION_FAILURE;
-                }
-                line_chunk = (long) value;
-                byte_chunk = 0;
-                line_bytes = 0;
-            } else if (opt == 'b') {
-                if (bs_parse_size (v, &byte_chunk) < 0) { split_bad_value ("number of bytes", v); return EXECUTION_FAILURE; }
-                line_bytes = 0;
-            } else if (opt == 'C') {
-                if (bs_parse_size (v, &line_bytes) < 0) {
-                    /* GNU split 9.7 words a bad -C SIZE this way. */
-                    split_bad_value ("number of lines", v);
-                    return EXECUTION_FAILURE;
-                }
-                byte_chunk = 0;
-            } else if (opt == 'n') {
-                chunks = v;
-            } else if (opt == 'a') {
-                /* GNU: any length; 0 means the default. */
-                if (!*v || strspn (v, "0123456789") != strlen (v)) { split_bad_value ("suffix length", v); return EXECUTION_FAILURE; }
-                errno = 0;
-                long long value = strtoll (v, NULL, 10);
-                if (errno == ERANGE || value > INT_MAX - 64) {
-                    char *q = bos_quote (v);
-                    builtin_error ("invalid suffix length: %s: %s", q ? q : v, strerror (EOVERFLOW));
-                    free (q);
-                    return EXECUTION_FAILURE;
-                }
-                suflen = value ? (int) value : 2;
-                suffix_given = value != 0;
-            } else {   /* -t SEP */
-                int sep;
-                if (!strcmp (v, "\\0"))
-                    sep = '\0';
-                else if (!v[0]) {
-                    builtin_error ("empty record separator");
-                    return EXECUTION_FAILURE;
-                } else if (v[1]) {
-                    char *q = bos_quote (v);
-                    builtin_error ("multi-character separator %s", q ? q : v);
-                    free (q);
-                    return EXECUTION_FAILURE;
-                } else
-                    sep = (unsigned char) v[0];
-                if (have_sep && sep != bs_sep) {
-                    builtin_error ("multiple separator characters specified");
-                    return EXECUTION_FAILURE;
-                }
-                have_sep = 1;
-                bs_sep = sep;
+            } else if (bad < 0) {
+                const char *num = v;
+                if ((num[0] == 'l' || num[0] == 'r') && num[1] == '/') num += 2;
+                /* K of K/N is only split off when it is a number. */
+                size_t k = strspn (num, "0123456789");
+                builtin_error ("invalid number of chunks: %s", bos_q (k && num[k] == '/' ? num + k + 1 : num));
+                return EXECUTION_FAILURE;
             }
             break;
         }
-        list = list->next;
-        if (next_word) list = list->next;
+        case 'a': {
+            /* GNU: any length; 0 means the default. */
+            if (!*v || strspn (v, "0123456789") != strlen (v)) { split_bad_value ("suffix length", v); return EXECUTION_FAILURE; }
+            errno = 0;
+            long long value = strtoll (v, NULL, 10);
+            if (errno == ERANGE || value > INT_MAX - 64) {
+                builtin_error ("invalid suffix length: %s: %s", bos_q (v), strerror (EOVERFLOW));
+                return EXECUTION_FAILURE;
+            }
+            suflen = value ? (int) value : 2;
+            suffix_given = value != 0;
+            break;
+        }
+        case 't': {
+            int sep = strcmp (v, "\\0") ? (unsigned char) v[0] : '\0';
+            if (!v[0]) {
+                builtin_error ("empty record separator");
+                return EXECUTION_FAILURE;
+            }
+            if (sep && v[1]) {
+                builtin_error ("multi-character separator %s", bos_q (v));
+                return EXECUTION_FAILURE;
+            }
+            if (have_sep && sep != bs_sep) {
+                builtin_error ("multiple separator characters specified");
+                return EXECUTION_FAILURE;
+            }
+            have_sep = 1;
+            bs_sep = sep;
+            break;
+        }
+        case 'd':
+        case 'x': {
+            int base = c == 'd' ? 10 : 16, too_large = 0;
+            long value = 0;
+            numeric = base;
+            if (!v) break;
+            /* GNU treats an explicitly empty starting value as zero.
+               Its hex alphabet is lower case only. */
+            if (v[strspn (v, base == 10 ? "0123456789" : "0123456789abcdef")]) {
+                builtin_error ("%s: invalid start value for %s suffix", bos_q (v),
+                               base == 10 ? "numerical" : "hexadecimal");
+                bos_try_help ("split");
+                return EXECUTION_FAILURE;
+            }
+            for (const char *p = v; *p && !too_large; p++) {
+                int d = isdigit ((unsigned char) *p) ? *p - '0' : *p - 'a' + 10;
+                too_large = value > (LONG_MAX - d) / base;
+                value = value * (too_large ? 0 : base) + d;
+            }
+            if (too_large) {
+                builtin_error ("numerical suffix start value is too large for the suffix length");
+                bos_try_help ("split");
+                return EXECUTION_FAILURE;
+            }
+            start = value;
+            start_str = v;
+            start_given = 1;
+            break;
+        }
+        case 'e': bs_elide = 1; break;
+        case 'u':               /* unbuffered: the output is the same */
+        case BS_BLKSIZE: break;
+        case BS_ADDITIONAL:
+            if (strchr (v, '/')) {
+                builtin_error ("invalid suffix %s, contains directory separator", bos_q (v));
+                bos_try_help ("split");
+                return EXECUTION_FAILURE;
+            }
+            bs_extra_suffix = v;
+            break;
+        case BS_FILTER: bs_filter = v; break;
+        case BS_VERBOSE: bs_verbose = 1; break;
+        case BOS_OPT_HELP: builtin_help (); return EXECUTION_SUCCESS;
+        case BOS_OPT_VERSION: puts ("split (bash-os) 1.0"); return sh_chkwrite (EXECUTION_SUCCESS);
+        default: return EXECUTION_FAILURE;
+        }
     }
-    if (0) {
-one_way:
-        builtin_error ("cannot split in more than one way");
-        lon_try_help ();
+    if (chunk_k && bs_filter) {
+        builtin_error ("--filter does not process a chunk extracted to stdout");
+        bos_try_help ("split");
         return EXECUTION_FAILURE;
     }
-    if (list) { input = list->word->word; list = list->next; }
-    if (list) { prefix = list->word->word; list = list->next; }
-    if (list) {
-        char *q = bos_quote (list->word->word);
-        builtin_error ("extra operand %s", q ? q : list->word->word);
-        free (q);
-        lon_try_help ();
+    if (line_chunk == 0) {
+        builtin_error ("invalid number of lines: %s", bos_q ("0"));
+        bos_try_help ("split");
         return EXECUTION_FAILURE;
     }
 
     /* -n: the number of files is known, so size the suffix for it up
        front (GNU set_suffix_length) and never widen. */
-    int chunk_mode = 0;
-    uintmax_t chunk_k = 0, chunk_n = 0;
-    if (chunks) {
-        int bad = bs_parse_chunks (chunks, &chunk_mode, &chunk_k, &chunk_n);
-        if (bad == -2) {
-            char number[24];
-            snprintf (number, sizeof number, "%ju", chunk_k);
-            builtin_error ("invalid chunk number: %s", bos_q (number));
-            return EXECUTION_FAILURE;
-        } else if (bad == 0 && chunk_k && bs_filter) {
-            builtin_error ("--filter does not process a chunk extracted to stdout");
-            lon_try_help ();
-            return EXECUTION_FAILURE;
-        } else if (bad < 0) {
-            const char *num = chunks;
-            if ((num[0] == 'l' || num[0] == 'r') && num[1] == '/') num += 2;
-            /* K of K/N is only split off when it is a number. */
-            size_t k = strspn (num, "0123456789");
-            builtin_error ("invalid number of chunks: %s", bos_q (k && num[k] == '/' ? num + k + 1 : num));
-            return EXECUTION_FAILURE;
-        }
+    if (chunk_n) {
         uintmax_t end = chunk_n - 1;
         /* GNU set_suffix_length reads FROM as decimal (xstrtoimax base
            10), even for --hex-suffixes, and skips the adjustment when
@@ -917,14 +851,21 @@ one_way:
         if (!suffix_given && suflen < needed)
             suflen = needed;
     }
-    bs_suffix_auto = !suffix_given && !start_given && !chunks;
+    if (g->noperands) input = g->operands[0];
+    if (g->noperands > 1) prefix = g->operands[1];
+    if (g->noperands > 2) {
+        builtin_error ("extra operand %s", bos_q (g->operands[2]));
+        bos_try_help ("split");
+        return EXECUTION_FAILURE;
+    }
+    bs_suffix_auto = !suffix_given && !start_given && !chunk_n;
 
     if (numeric) {
         long capacity = 1;
         for (int i = 0; i < suflen && capacity <= LONG_MAX / numeric; i++) capacity *= numeric;
         if (start >= capacity) {
             builtin_error ("numerical suffix start value is too large for the suffix length");
-            lon_try_help ();
+            bos_try_help ("split");
             return EXECUTION_FAILURE;
         }
     }
@@ -959,7 +900,7 @@ one_way:
     long idx = start;
     int rc = EXECUTION_SUCCESS;
 
-    if (chunks) {
+    if (chunk_n) {
         if (bs_split_chunks (fin, chunk_mode, chunk_k, chunk_n, namebuf, namecap, prefix,
                              suflen, start, numeric, &input_stat) < 0)
             rc = EXECUTION_FAILURE;
@@ -1093,7 +1034,7 @@ one_way:
         int error = errno ? errno : EIO;
         const char *name = from_stdin ? "-" : input;
         /* Equal pieces need the size of the input. */
-        if (chunks && chunk_mode != 'r') {
+        if (chunk_n && chunk_mode != 'r') {
             char *q = bos_quotef (name);
             builtin_error ("%s: cannot determine file size: %s", q ? q : name, strerror (error));
             free (q);

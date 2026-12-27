@@ -245,6 +245,22 @@
       "timeout": 15,
       "script": "set +e; exec 2>&1; printf 'b\\na\\n' | comm - -; echo $?\n",
       "stdout": "\ta\nb\ncomm: -: Bad file descriptor\n1\n"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "comm",
+        "rm",
+        "mkdir",
+        "ln",
+        "ls",
+        "cat"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'comm a a --tot'\nt 'comm -12 a a'\nt 'comm --output-d a a'\nt 'comm --output-d=: a a'\nt 'comm --che a a'\nt 'comm a'\nt 'comm'\nt 'comm a a a'\nt 'comm --=x'\nt 'comm -4 a a'\nt 'comm a a -3'\nt 'comm -- a a'\nt 'comm --zero=x a a'\nt 'POSIXLY_CORRECT=1 comm a a -3'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

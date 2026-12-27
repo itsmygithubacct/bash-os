@@ -47,7 +47,7 @@
 #include <strings.h>
 
 #include "loadables.h"
-#include "longopt-normalize.h"
+#include "gnu-longopt.h"
 
 #define BC_EX_USAGE 64
 
@@ -179,7 +179,7 @@ bc_parse_month (const char *s, int from, int *out, int *shift)
     } else
         v = bc_month_name (s);
     if (v < 1 || v > 12) {
-        lon_error ("%s is neither a month number (1..12) nor a name", s);
+        builtin_error ("%s is neither a month number (1..12) nor a name", s);
         return -1;
     }
     *out = (int) v;
@@ -193,11 +193,11 @@ bc_parse_year (const char *s, int *out)
     long v = strtol (s, &end, 10);
 
     if (*end) {
-        lon_error ("not a valid year %s", s);
+        builtin_error ("not a valid year %s", s);
         return -1;
     }
     if (v < 1 || v > 9999) {
-        lon_error ("year `%s' not in range 1..9999", s);
+        builtin_error ("year `%s' not in range 1..9999", s);
         return -1;
     }
     *out = (int) v;
@@ -698,25 +698,25 @@ bc_list_countries (const char *current)
 
 /* Single letters are Debian's; -M, -S, -s and -w of cal, and the long
    options, are additions. */
-static const struct lon_option cal_longopts[] = {
-    { "after",   LON_REQUIRED, "-A" },
-    { "before",  LON_REQUIRED, "-B" },
-    { "help",    LON_NONE,     NULL },
-    { "julian",  LON_NONE,     "-j" },
-    { "monday",  LON_NONE,     "-M" },
-    { "one",     LON_NONE,     "-1" },
-    { "sunday",  LON_NONE,     "-S" },
-    { "three",   LON_NONE,     "-3" },
-    { "version", LON_NONE,     NULL },
-    { "week",    LON_OPTIONAL, NULL },
-    { "year",    LON_NONE,     "-y" },
-    { NULL, 0, NULL }
+static const struct bos_longopt cal_longopts[] = {
+    { "after", BOS_REQ_ARG, 'A' },
+    { "before", BOS_REQ_ARG, 'B' },
+    { "julian", BOS_NO_ARG, 'j' },
+    { "monday", BOS_NO_ARG, 'M' },
+    { "one", BOS_NO_ARG, '1' },
+    { "sunday", BOS_NO_ARG, 'S' },
+    { "three", BOS_NO_ARG, '3' },
+    { "week", BOS_OPT_ARG, 'w' },
+    { "year", BOS_NO_ARG, 'y' },
+    { "help", BOS_NO_ARG, BOS_OPT_HELP },
+    { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+    { NULL, 0, 0 }
 };
 
-static const struct lon_option ncal_longopts[] = {
-    { "help",    LON_NONE,     NULL },
-    { "version", LON_NONE,     NULL },
-    { NULL, 0, NULL }
+static const struct bos_longopt ncal_longopts[] = {
+    { "help", BOS_NO_ARG, BOS_OPT_HELP },
+    { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+    { NULL, 0, 0 }
 };
 
 static void
@@ -787,80 +787,56 @@ bc_dispatch (WORD_LIST *list, int ncal)
     int own_month = 0, down_only = 0;
     int date_month = 0, date_year = 0, have_date = 0;
     const char *month_arg = NULL, *country = "US", *today = NULL, *date = NULL;
-    const char *takes_arg = ncal ? "A:B:d:m:H:s:W:" : "A:B:d:m:";
-    WORD_LIST *norm = NULL, *l;
+    bos_getopt g;
+    int c;
 
-    if (lon_normalize (list, ncal ? ncal_longopts : cal_longopts, takes_arg, 1, &norm) < 0)
-        return BC_EX_USAGE;
-
-    for (l = norm; l; l = l->next) {
-        const char *w = l->word->word;
-        if (w[0] != '-' || w[1] == '\0')
-            break;
-        if (!strcmp (w, "--")) { l = l->next; break; }
-        if (!strcmp (w, "--help")) { bc_help (ncal); goto out; }
-        if (!strcmp (w, "--version")) {
-            printf ("%s (bash-os) 0.1.8\n", ncal ? "ncal" : "cal");
-            goto out;
-        }
-        if (!strncmp (w, "--week", 6)) {
+    bos_getopt_init (&g, ncal ? "ncal" : "cal",
+                     ncal ? "13A:B:CH:JMSW:bd:ehjm:ops:wy" : "13A:B:CHJMSWbd:ehjm:opswy",
+                     ncal ? ncal_longopts : cal_longopts, list);
+    g.no_hint = 1;
+    while ((c = bos_getopt_next (&g)) != -1)
+        switch (c) {
+        case '1': three = 0; break;
+        case '3': three = 1; year_view = 0; break;
+        case 'y': year_view = 1; three = 0; break;
+        case 'A': after = bc_count (g.optarg); break;
+        case 'B': before = bc_count (g.optarg); break;
+        case 'd': date = g.optarg; break;
+        case 'm': month_arg = g.optarg; break;
+        case 'j': look.julian = 1; break;
+        case 'C': as_cal = 1; break;
+        case 'M': look.monday = 1; down_only = 1; break;
+        case 'S': look.monday = 0; down_only = 1; break;
+        case 'w': {
             /* --week=N names a week to colour on a terminal. */
             long v;
-            if (w[6] == '=' && (bc_operand_number (w + 7, &v) || v < 1 || v > 54)) {
-                lon_error ("invalid week number '%s'", w + 7);
+            if (g.optarg && (bc_operand_number (g.optarg, &v) || v < 1 || v > 54)) {
+                builtin_error ("invalid week number '%s'", g.optarg);
                 goto bad;
             }
-            look.weeks = 1;
-            continue;
+            look.weeks = 1; down_only = 1;
+            break;
         }
-        for (const char *o = w + 1; *o; o++) {
-            const char *arg = NULL;
-            const char *known = ncal ? "13ABCHJMSWbdehjmopswy" : "13ABCMSdhjmswy";
-            if (*o == ':' || !strchr (known, *o)) {
-                if (ncal || !strchr ("HJWbeop", *o))
-                    lon_error ("invalid option -- '%c'", *o);
-                goto usage;
+        case 's':
+            if (!ncal) { look.monday = 0; break; }
+            country = g.optarg; down_only = 1;
+            break;
+        case BOS_OPT_HELP: bc_help (ncal); goto out;
+        case BOS_OPT_VERSION: printf ("%s (bash-os) 0.1.8\n", ncal ? "ncal" : "cal"); goto out;
+        default:
+            if (!ncal) goto usage;      /* the others are ncal's */
+            down_only = 1;
+            switch (c) {
+            case 'b': across = 1; break;
+            case 'J': julian_only = 1; break;
+            case 'W': look.min_days = atoi (g.optarg); break;
+            case 'p': countries = 1; break;
+            case 'e': case 'o': easter = c; break;
+            case 'H': today = g.optarg; break;
+            case 'h': mark = 0; break;
+            default: goto usage;
             }
-            const char *t = strchr (takes_arg, *o);
-            if (t) {
-                if (o[1]) arg = o + 1;
-                else if (l->next) { l = l->next; arg = l->word->word; }
-                else {
-                    lon_error ("option requires an argument -- '%c'", *o);
-                    goto usage;
-                }
-            }
-            switch (*o) {
-                case '1': three = 0; break;
-                case '3': three = 1; year_view = 0; break;
-                case 'y': year_view = 1; three = 0; break;
-                case 'A': after = bc_count (arg); break;
-                case 'B': before = bc_count (arg); break;
-                case 'd': date = arg; break;
-                case 'm': month_arg = arg; break;
-                case 'j': look.julian = 1; break;
-                case 'C': as_cal = 1; break;
-                case 'M': look.monday = 1; down_only = 1; break;
-                case 'S': look.monday = 0; down_only = 1; break;
-                case 'w': look.weeks = 1; down_only = 1; break;
-                case 'b': across = 1; down_only = 1; break;
-                case 'J': julian_only = 1; down_only = 1; break;
-                case 'W': look.min_days = atoi (arg); down_only = 1; break;
-                case 'p': countries = 1; down_only = 1; break;
-                case 'e': case 'o': easter = *o; down_only = 1; break;
-                case 'H': today = arg; down_only = 1; break;
-                case 'h':
-                    if (!ncal) goto usage;
-                    mark = 0; down_only = 1;
-                    break;
-                case 's':
-                    if (!ncal) { look.monday = 0; break; }
-                    country = arg; down_only = 1;
-                    break;
-            }
-            if (arg) break;
         }
-    }
 
     if (ncal && as_cal && down_only)
         goto usage;
@@ -868,7 +844,7 @@ bc_dispatch (WORD_LIST *list, int ncal)
         int i = 0;
         while (i < BC_NCOUNTRIES && strcmp (bc_countries[i].code, country)) i++;
         if (i == BC_NCOUNTRIES) {
-            lon_error ("%s: invalid country code", country);
+            builtin_error ("%s: invalid country code", country);
             goto bad;
         }
         bc_set_reform (bc_countries[i].y, bc_countries[i].m, bc_countries[i].d);
@@ -884,7 +860,7 @@ bc_dispatch (WORD_LIST *list, int ncal)
     time_t now = time (NULL);
     struct tm *lt = localtime (&now);
     if (!lt) {
-        lon_error ("cannot read the local time");
+        builtin_error ("cannot read the local time");
         goto bad;
     }
     int this_year = lt->tm_year + 1900, this_month = lt->tm_mon + 1;
@@ -901,7 +877,7 @@ bc_dispatch (WORD_LIST *list, int ncal)
         char *end;
         long y = strtol (date, &end, 10), m = *end == '-' ? strtol (end + 1, NULL, 10) : 0;
         if (y < 1 || y > 9999) {
-            lon_error ("year `%ld' not in range 1..9999", y);
+            builtin_error ("year `%ld' not in range 1..9999", y);
             goto bad;
         }
         if (m < -120000 || m > 120000) m = 0;
@@ -909,16 +885,14 @@ bc_dispatch (WORD_LIST *list, int ncal)
         date_year = (int) (idx / 12); date_month = (int) (idx % 12) + 1;
         have_date = 1;
         if (idx < 12 || idx >= 120000) {
-            lon_error ("year `%d' not in range 1..9999", date_year);
+            builtin_error ("year `%d' not in range 1..9999", date_year);
             goto bad;
         }
     }
 
     /* Operands: [[MONTH] YEAR]. */
-    const char *op[2] = { NULL, NULL };
-    int npos = 0;
-    for (WORD_LIST *p = l; p; p = p->next, npos++)
-        if (npos < 2) op[npos] = p->word->word;
+    char **op = g.operands;
+    int npos = g.noperands;
     if (npos > 2 || (easter && npos > 1))
         goto usage;
     year = have_date ? date_year : this_year;
@@ -940,7 +914,7 @@ bc_dispatch (WORD_LIST *list, int ncal)
         own_month = 1;
     }
     if (three && !own_month) {
-        lon_error ("-3 together with a given year but no given month is not supported.");
+        builtin_error ("-3 together with a given year but no given month is not supported.");
         goto bad;
     }
 
@@ -958,7 +932,7 @@ bc_dispatch (WORD_LIST *list, int ncal)
     int start = bc_month_index (month, year) - before;
     count += before + after;
     if (start < 0 || start + count > 240000) {
-        lon_error ("too many months");
+        builtin_error ("too many months");
         goto bad;
     }
 
@@ -981,8 +955,7 @@ usage:
 bad:
     rc = BC_EX_USAGE;
 out:
-    if (norm)
-        dispose_words (norm);
+    bos_getopt_free (&g);
     return rc;
 }
 

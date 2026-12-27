@@ -257,6 +257,22 @@
       "script": "printf 'a1\\na2\\nb\\nc1\\nc2\\nc3\\n' | uniq -w1 -D -u\nprintf 'a\\na\\nb\\nc\\nc\\nc\\n' | uniq --all-repeated=separate -u",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "uniq",
+        "rm",
+        "mkdir",
+        "ln",
+        "ls",
+        "cat"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'uniq --cou a'\nt 'uniq --count=x a'\nt 'uniq a -c'\nt 'uniq --all=x a'\nt 'uniq --all-r=prep a'\nt 'uniq --group -c a'\nt 'uniq --gro=bo a'\nt 'uniq -c1 a'\nt 'uniq --=x'\nt 'uniq -f'\nt 'uniq --skip-f 1 a'\nt 'uniq --nosuch'\nt 'uniq -Y a'\nt 'uniq -- -c'\nt 'uniq a b c'\nt 'uniq -1 a'\nt 'uniq --che a'\nt 'POSIXLY_CORRECT=1 uniq a -c'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

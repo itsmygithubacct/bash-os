@@ -297,6 +297,22 @@
       "timeout": 15,
       "script": "set +e\necho a > x; tail -c 11 x x 2>&1 >&-; echo $?; tail -c 11 x x x 2>&1 > /dev/full; echo $?; tail --retry x 2>&1; echo $?; tail --retry x 2>&-; echo $?\n",
       "stdout": "tail: write error: Bad file descriptor\n1\ntail: write error: No space left on device\n1\ntail: warning: --retry ignored; --retry is useful only when following\na\n0\na\n1\n"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "tail",
+        "rm",
+        "mkdir",
+        "ln",
+        "ls",
+        "cat"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'tail a -n1'\nt 'tail -n1 -q a a'\nt 'tail --lin 1 a'\nt 'tail --lines'\nt 'tail -n'\nt 'tail -nx a'\nt 'tail -c x a'\nt 'tail --byt=2 a'\nt 'tail -c+3 a'\nt 'tail -1 a'\nt 'tail +2 a'\nt 'tail -1c a'\nt 'tail -1 -2 a'\nt 'tail -1 a a'\nt 'tail --pid=0 a'\nt 'tail --pid=x a'\nt 'tail --foll=x a'\nt 'tail --sleep=x a'\nt 'tail --max=-1 a'\nt 'tail --ret a'\nt 'tail -vn1 < a'\nt 'tail -Y a'\nt 'tail --nosuch a'\nt 'tail --=x'\nt 'tail --quiet=x a'\nt 'tail ---pre a'\nt 'tail -- -n1'\nt 'POSIXLY_CORRECT=1 tail a -n1'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

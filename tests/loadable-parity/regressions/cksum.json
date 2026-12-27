@@ -448,6 +448,22 @@
       "timeout": 15,
       "script": "set +e\nprintf 'b\\na\\n' > x; { cksum -a md5 x; echo bad; } > m; mkdir d\nfor r in '' '2>&-' '2>/dev/full' '2>/dev/null'; do eval \"cksum -a md5 -c m $r\" 2>/dev/null; echo \"$r $?\"; done\ncksum -a md5 -c - <&- 2>&1; echo $?; cksum -a md5 --status -c - <&- 2>&1; echo $?; cksum -a md5 --status -c d 2>&1; echo $?\ncksum -c d 2>&1; echo $?\n",
       "stdout": "x: OK\n 0\nx: OK\n2>&- 1\nx: OK\n2>/dev/full 1\nx: OK\n2>/dev/null 0\ncksum: 'standard input': read error\ncksum: standard input: Bad file descriptor\n1\ncksum: 'standard input': read error\ncksum: standard input: Bad file descriptor\n1\ncksum: d: read error\n1\ncksum: d: read error\n1\n"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "cksum",
+        "rm",
+        "mkdir",
+        "ln",
+        "ls",
+        "cat"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'cksum --al md5 a'\nt 'cksum a -a md5'\nt 'cksum --alg=x a'\nt 'cksum --algorithm'\nt 'cksum -a'\nt 'cksum -z a'\nt 'cksum --unt -a md5 a'\nt 'cksum --tag --unt -b -a md5 a'\nt 'cksum --len 8 a'\nt 'cksum -l8 -a blake2b a'\nt 'cksum --raw=x a'\nt 'cksum --chec --warn nosuch'\nt 'cksum -cw nosuch'\nt 'cksum -Y a'\nt 'cksum --nosuch a'\nt 'cksum -- -z'\nt 'cksum --strict a'\nt 'cksum --base --raw a'\nt 'cksum --text a'\nt 'POSIXLY_CORRECT=1 cksum a -z'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

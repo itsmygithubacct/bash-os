@@ -378,6 +378,22 @@
       "timeout": 15,
       "script": "set +e\necho a b > x; wc --debug x 2> /dev/null; echo $?; wc --deb -l x 2> /dev/null; echo $?\n",
       "stdout": "1 2 4 x\n0\n1 x\n0\n"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "wc",
+        "rm",
+        "mkdir",
+        "ln",
+        "ls",
+        "cat"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'wc --li a'\nt 'wc a -l'\nt 'wc --lines=x a'\nt 'wc --max a'\nt 'wc --total=al a'\nt 'wc --tot=x a'\nt 'wc --tot a a'\nt 'wc -lwc a'\nt 'wc -Y a'\nt 'wc --=x'\nt 'wc --nosuch'\nt 'wc -- -l'\nt 'wc --files0'\nt 'wc --files0=a a'\nt 'wc a nosuch'\nt 'POSIXLY_CORRECT=1 wc a -l'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

@@ -357,6 +357,22 @@
         "touch",
         "ln"
       ]
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "stat",
+        "rm",
+        "mkdir",
+        "ln",
+        "ls",
+        "cat"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'stat --form %s a'\nt 'stat a -c%s'\nt 'stat --printf=%s a'\nt 'stat --printf %n'\nt 'stat --format'\nt 'stat -c'\nt 'stat --cached=x a'\nt 'stat --cached=never -c%n a'\nt 'stat -Lc%F l'\nt 'stat --deref -c%F l'\nt 'stat --terse=x a'\nt 'stat -Y a'\nt 'stat --nosuch a'\nt 'stat --=x'\nt 'stat -c%n -- -c'\nt 'stat'\nt 'POSIXLY_CORRECT=1 stat -c%n a -L'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

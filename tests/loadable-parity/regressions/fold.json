@@ -209,6 +209,22 @@
       "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'POSIXLY_CORRECT=1 fold f -w1'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "fold",
+        "rm",
+        "mkdir",
+        "ln",
+        "ls",
+        "cat"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'fold --wid 2 a'\nt 'fold a -w2'\nt 'fold -2 a'\nt 'fold -s2 a'\nt 'fold --bytes=x a'\nt 'fold --byt -w1 a'\nt 'fold --width'\nt 'fold -w'\nt 'fold -wx a'\nt 'fold -w0 a'\nt 'fold -Y'\nt 'fold --=x'\nt 'fold --sp --wid=3 a'\nt 'fold -- -w'\nt 'POSIXLY_CORRECT=1 fold a -w2'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

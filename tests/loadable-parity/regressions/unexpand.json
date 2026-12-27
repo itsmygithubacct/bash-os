@@ -311,6 +311,22 @@
       "script": "/usr/bin/python3 - \"$BASH\" <<'PY'\nimport os, pty, select, subprocess, sys, termios\nmaster, slave = pty.openpty()\nmode = termios.tcgetattr(slave)\nmode[1] &= ~termios.ONLCR\ntermios.tcsetattr(slave, termios.TCSANOW, mode)\nwith subprocess.Popen([sys.argv[1], '-c', 'unexpand -a'], stdin=subprocess.PIPE, stdout=slave) as child:\n    child.stdin.write(b'        X\\n')\n    child.stdin.flush()\n    line = b''.join(os.read(master, 1) for _ in range(3))\n    assert line == b'\\tX\\n', line\n    child.communicate()\n    assert child.returncode == 0\n    assert not select.select([master], [], [], 0)[0]\n    sys.stdout.buffer.write(line)\nos.close(master)\nos.close(slave)\nPY",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "unexpand",
+        "rm",
+        "mkdir",
+        "ln",
+        "ls",
+        "cat"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'unexpand --al a'\nt 'unexpand a -a'\nt 'unexpand --all=x a'\nt 'unexpand --first a'\nt 'unexpand --tabs'\nt 'unexpand --tab 2 a'\nt 'unexpand -t'\nt 'unexpand -tx a'\nt 'unexpand -4 a'\nt 'unexpand -Y'\nt 'unexpand --=x'\nt 'unexpand --nosuch'\nt 'unexpand -- -a'\nt 'unexpand -h'\nt 'unexpand -V'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

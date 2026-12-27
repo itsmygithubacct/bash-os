@@ -241,6 +241,22 @@
       "script": "printf 'a\\nb\\n' > 2\npaste 2 -d || echo \"$?\"\ntail 2 -n < 2 || echo \"$?\"\nuniq 2 -f < 2 || echo \"$?\"\nunexpand 2 -t < 2 || echo \"$?\"\ncomm 2 2 --output-delimiter || echo \"$?\" ",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "paste",
+        "rm",
+        "mkdir",
+        "ln",
+        "ls",
+        "cat"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'paste --ser a'\nt 'paste a -s'\nt 'paste --serial=x a'\nt 'paste -d: a a'\nt 'paste --del : a a'\nt 'paste --delimiters'\nt 'paste -d'\nt 'paste -Y a'\nt 'paste --=x'\nt 'paste -sd, a'\nt 'paste - a'\nt 'paste -- a -s'\nt 'paste --nosuch'\nt 'POSIXLY_CORRECT=1 paste a -s'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

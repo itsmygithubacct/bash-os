@@ -216,6 +216,22 @@
       "timeout": 15,
       "script": "set +e; exec 2>&1; export LC_ALL=C.UTF-8\nprintf 'a(b\\nc)d\\ne{2}\\nf+g\\nh|i\\na?\\nee\\n' > r\nfor p in '/(/' '/e{2}/' '/f+/' '/h|i/' '/a?/' '/\\(e\\)\\1/' '/e\\{2\\}/' '/*/' '/e\\|h/' '/a\\+/' '/[/' '/\\(/'; do echo \"== $p\"; csplit r \"$p\"; echo $?; done\nprintf 'a\\r\\nb\\n' > r; csplit r '/a$/'; echo $?\nprintf 'x\\0ab\\nq\\nab\\n' > r; csplit r /ab/; echo $?\n",
       "stdout": "== /(/\n0\n27\n0\n== /e{2}/\n8\n19\n0\n== /f+/\n13\n14\n0\n== /h|i/\n17\n10\n0\n== /a?/\n21\n6\n0\n== /\\(e\\)\\1/\n24\n3\n0\n== /e\\{2\\}/\n24\n3\n0\n== /*/\ncsplit: ‘/*/’: match not found\n27\n1\n== /e\\|h/\n8\n19\n0\n== /a\\+/\n0\n27\n0\n== /[/\ncsplit: ‘/[/’: invalid regular expression: Invalid regular expression\n1\n== /\\(/\ncsplit: ‘/\\\\(/’: invalid regular expression: Unmatched ( or \\(\n1\ncsplit: ‘/a$/’: match not found\n5\n1\n0\n10\n0\n"
+    },
+    {
+      "id": "options-as-getopt",
+      "kind": "parity",
+      "purpose": "Abbreviated options, options after a file name, and wrong ones, as getopt_long reads them.",
+      "requires": [
+        "csplit",
+        "rm",
+        "mkdir",
+        "ln",
+        "ls",
+        "cat"
+      ],
+      "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'csplit a'\nt 'csplit'\nt 'csplit a 2 -s; cat xx01'\nt 'csplit --dig 3 -s a 2; ls'\nt 'csplit --prefix=p a 2; ls'\nt 'csplit -sfq a 2; ls'\nt 'csplit --suf=x a 2'\nt 'csplit -b %d a 2; ls'\nt 'csplit -n x a 2'\nt 'csplit --digits'\nt 'csplit -n'\nt 'csplit -Y a 2'\nt 'csplit --quiet=x a 2'\nt 'csplit --silent=x a 2'\nt 'csplit --=x'\nt 'csplit --nosuch a 2'\nt 'csplit --elide -k a 2 9; ls'\nt 'csplit -- a 2'\nt 'csplit -b x a'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
