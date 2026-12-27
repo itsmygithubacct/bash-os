@@ -697,9 +697,9 @@ static void emit_eras(Buffer *b,int packed)
 
 static void time_field(Buffer *b, int i)
 {
-    if (i==43 && !sections[2].values[43] && sections[2].values[42]) {
-        string_field(b,value(2,42,"")); return;
-    }
+    const char *ampm=calendar[43];
+    if (!*value(2,38,"AM") && !*value(2,39,"PM")) ampm=value(2,42,ampm);
+    if (i==43) { string_field(b,value(2,i,ampm)); return; }
     const char *date = value(2,108,"%a %b %e %H:%M:%S %Z %Y");
     if (i<44) string_field(b,value(2,i,calendar[i]));
     else if (i==44 || i==51) emit_eras(b,i==51);
@@ -712,7 +712,7 @@ static void time_field(Buffer *b, int i)
     else if (i==50) word32(b,era_names.n/sizeof(char *));
     else if (i>=52 && i<=95) {
         int k = i-52;
-        wide(b,value(2,k,k==43 ? value(2,42,calendar[k]) : ""));
+        wide(b,value(2,k,k==43 ? ampm : ""));
     } else if (i>=96 && i<=100) wide(b,value(2,i-51,""));
     else if (i==101) { octet(b,7); pad(b,4); }
     else if (i==102) word32(b,atoi(value(2,102,"19971130")));
@@ -916,6 +916,7 @@ static char *parse_value(char **cursor, char escape)
 
 static Buffer ctype_files;
 static const char *money_source;
+static int loading_translit;
 
 static int seen_ctype(const char *path)
 {
@@ -989,7 +990,7 @@ static void parse_source(char *text, const char *file, int only, int depth)
         if (!strcmp(key,"copy") || (section==0 && !strcmp(key,"include"))) {
             const char *name=parse_value(&p,escape);
             const char *path=find_source(name,"locales/");
-            if (path && section==0 && !strcmp(key,"copy") && seen_ctype(path)) continue;
+            if (path && section==0 && (loading_translit || !strcmp(key,"copy")) && seen_ctype(path)) continue;
             int fd=path ? open(path,O_RDONLY) : -1;
             Buffer src={0};
             if (fd<0 || read_data(fd,&src,16*1024*1024)) missing_source(name,ENOENT);
@@ -1179,7 +1180,9 @@ static void read_source(void)
                 if (fd<0 || read_data(fd,&copied,16*1024*1024)) missing_source(money_source,errno);
                 close(fd);
                 append(&copied,NULL,1);
+                loading_translit=1;
                 parse_source((char *)copied.p,money_source,0,1);
+                loading_translit=0;
                 return;
             }
         }
