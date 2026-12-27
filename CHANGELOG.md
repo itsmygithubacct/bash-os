@@ -95,6 +95,9 @@ All notable changes to bash-os are recorded here. Versions follow
   or empty.
 - `awk` counts all blank lines after a paragraph to its end, also when the program changes `RS`
   before the next record.
+- `print` of `awk` opens its file, and reads `OFS` and `ORS`, after the arguments: they may
+  close the file (it then wrote to freed memory and the text was lost), read `OFS=x` from
+  the command line, or `exit`.
 - Ctrl-C ends a game with a screen, also `canfield` and `sail`, and the game can be
   started again in the same shell. After it the shell has its own handling of `INT`,
   `TERM` and `HUP` again: traps work, and Ctrl-C and `kill` end a script.

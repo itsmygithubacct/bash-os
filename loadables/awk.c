@@ -6668,43 +6668,65 @@ bawk_eval_binop (bawk_ctx *c, bawk_node *n)
     return r;
 }
 
-static FILE *
-bawk_print_stream (bawk_ctx *c, bawk_node *n)
+/* A pipe whose reader is gone ends the program at the next print. */
+static int
+bawk_print_ends (bawk_ctx *c)
 {
-    if (bawk_pipe_broken && !c->fatal_flag) {
-        /* mawk dies of the signal; gawk reports the error. */
-        for (size_t i = 0; i < c->n_streams && !c->mawk; i++)
-            if (c->streams[i].op == 3 && ferror (c->streams[i].fp)) {
-                char loc[512];
-                bawk_srcloc (c->cur_off, loc, sizeof loc);
-                builtin_error ("%s: fatal: print to \"%s\" failed: %s", loc, c->streams[i].key, strerror (EPIPE));
-                break;
-            }
-        c->exit_flag = c->fatal_flag = 1;
-        c->exit_code = c->mawk ? 128 + SIGPIPE : 2;
-        return NULL;
-    }
-    if (!n->nval || !n->B) return c->out;
-    bawk_val tv = bawk_eval (c, n->B);
+    if (!bawk_pipe_broken || c->fatal_flag) return 0;
+    /* mawk dies of the signal; gawk reports the error. */
+    for (size_t i = 0; i < c->n_streams && !c->mawk; i++)
+        if (c->streams[i].op == 3 && ferror (c->streams[i].fp)) {
+            char loc[512];
+            bawk_srcloc (c->cur_off, loc, sizeof loc);
+            builtin_error ("%s: fatal: print to \"%s\" failed: %s", loc, c->streams[i].key, strerror (EPIPE));
+            break;
+        }
+    c->exit_flag = c->fatal_flag = 1;
+    c->exit_code = c->mawk ? 128 + SIGPIPE : 2;
+    return 1;
+}
+
+/* The COUNT arguments of a print or printf, and the name behind its '>' or '|'
+   in TARGET: gawk evaluates the name first, mawk the arguments. */
+static bawk_val *
+bawk_print_args (bawk_ctx *c, bawk_node *n, int *count, bawk_val *target)
+{
+    int named = n->nval && n->B, i = 0;
+    *count = 0;
+    if (named && !c->mawk) *target = bawk_eval (c, n->B);
+    for (bawk_node *p = n->A; p; p = p->next) ++*count;
+    bawk_val *vals = *count ? bawk_calloc ((size_t) *count, sizeof *vals) : NULL;
+    for (bawk_node *p = n->A; p; p = p->next) vals[i++] = bawk_eval (c, p->A);
+    if (named && c->mawk) *target = bawk_eval (c, n->B);
+    return vals;
+}
+
+/* The stream for TARGET (freed), opened only now: an argument may have closed
+   it. NULL after a fatal error or an exit, also one in the arguments. */
+static FILE *
+bawk_print_stream (bawk_ctx *c, bawk_node *n, bawk_val *target)
+{
     FILE *out = NULL;
-    if (!c->fatal_flag) {
+    if (c->fatal_flag || c->exit_flag) ;
+    else if (!(n->nval && n->B)) out = c->out;
+    else {
         char buf[256];
-        const char *target = bawk_val_to_str (&tv, buf, sizeof buf);
-        out = bawk_get_stream (c, target, (int) n->nval);
+        const char *name = bawk_val_to_str (target, buf, sizeof buf);
+        out = bawk_get_stream (c, name, (int) n->nval);
         if (!out) {
             int err = errno;
             if (c->mawk)
-                builtin_error ("cannot open \"%s\" for output (%s)", target, strerror (err));
+                builtin_error ("cannot open \"%s\" for output (%s)", name, strerror (err));
             else {
                 char loc[512];
                 bawk_srcloc (c->cur_off, loc, sizeof loc);
-                builtin_error ("%s: fatal: cannot redirect to `%s': %s", loc, target, strerror (err));
+                builtin_error ("%s: fatal: cannot redirect to `%s': %s", loc, name, strerror (err));
             }
             c->exit_flag = c->fatal_flag = 1;
             c->exit_code = 2;
         }
     }
-    bawk_val_free (&tv);
+    bawk_val_free (target);
     return out;
 }
 
@@ -6745,40 +6767,31 @@ bawk_output_sent (bawk_ctx *c, FILE *out)
 static BAWK_OWN_FRAME bawk_val
 bawk_eval_print (bawk_ctx *c, bawk_node *n)
 {
-    bawk_val r = {0};
-    const char *ofs = c->OFS ? c->OFS : " ";
-    const char *ors = c->ORS ? c->ORS : "\n";
-    size_t ofslen = c->OFS ? c->OFSlen : 1, orslen = c->ORS ? c->ORSlen : 1;
-    FILE *out = bawk_print_stream (c, n);
-    if (!out) return r;
-    if (!n->A) {
-        if (c->fld[0].s) fwrite (c->fld[0].s, 1, c->fld[0].len, out);
-    } else {
-        /* Every argument is evaluated before anything is written, so a
-           fatal error in one (division by zero) prints nothing, as gawk. */
-        int nargs = 0, i = 0;
-        for (bawk_node *p = n->A; p; p = p->next) nargs++;
-        bawk_val *vals = bawk_calloc ((size_t) nargs, sizeof *vals);
-        for (bawk_node *p = n->A; p; p = p->next) vals[i++] = bawk_eval (c, p->A);
-        if (c->fatal_flag) {
-            for (i = 0; i < nargs; i++) bawk_val_free (&vals[i]);
-            free (vals);
-            return r;
-        }
-        for (i = 0; i < nargs; i++) {
-            bawk_val *v = &vals[i];
-            if (i) fwrite (ofs, 1, ofslen, out);
+    bawk_val r = {0}, target = {0};
+    int nargs;
+    if (bawk_print_ends (c)) return r;
+    /* Every argument is evaluated before anything is written, so a fatal error
+       in one (division by zero) prints nothing, as in gawk, and one that reads
+       an argument OFS=x of the command line counts for this print. */
+    bawk_val *vals = bawk_print_args (c, n, &nargs, &target);
+    FILE *out = bawk_print_stream (c, n, &target);
+    if (out && !n->A && c->fld[0].s) fwrite (c->fld[0].s, 1, c->fld[0].len, out);
+    for (int i = 0; i < nargs; i++) {
+        bawk_val *v = &vals[i];
+        if (out) {
+            if (i) fwrite (c->OFS ? c->OFS : " ", 1, c->OFS ? c->OFSlen : 1, out);
             char b[64]; size_t sl = 0;
             const char *s = (!v->s && v->have_n)
                 ? bawk_num_to_str (v->n, bawk_ofmt, b, sizeof b)
                 : bawk_val_to_strl (v, b, sizeof b, &sl);
             if (!v->s && v->have_n) sl = strlen (s);
             fwrite (s, 1, sl, out);
-            bawk_val_free (v);
         }
-        free (vals);
+        bawk_val_free (v);
     }
-    fwrite (ors, 1, orslen, out);
+    free (vals);
+    if (!out) return r;
+    fwrite (c->ORS ? c->ORS : "\n", 1, c->ORS ? c->ORSlen : 1, out);
     bawk_output_sent (c, out);
     return r;
 }
@@ -6786,28 +6799,25 @@ bawk_eval_print (bawk_ctx *c, bawk_node *n)
 static BAWK_OWN_FRAME bawk_val
 bawk_eval_printf (bawk_ctx *c, bawk_node *n)
 {
-    bawk_val r = {0};
+    bawk_val r = {0}, target = {0};
+    int nargs;
     if (!n->A) {
         bawk_missing_format_arg (c, c->out, NULL, NULL, 0);
         return r;
     }
-    FILE *out = bawk_print_stream (c, n);
-    if (!out) return r;
-    bawk_val fmtv = bawk_eval (c, n->A->A);
-    char b[64]; size_t fl; const char *fmt = bawk_val_to_strl (&fmtv, b, sizeof b, &fl);
-    int nargs = 0;
-    for (bawk_node *p = n->A->next; p; p = p->next) nargs++;
-    bawk_val *aargs = nargs > 0 ? bawk_calloc ((size_t) nargs, sizeof *aargs) : NULL;
-    int ai = 0;
-    for (bawk_node *p = n->A->next; p; p = p->next) aargs[ai++] = bawk_eval (c, p->A);
-    size_t rl = 0;
-    char *res = c->fatal_flag ? NULL : bawk_format (c, out, fmt, fl, aargs, nargs, &rl, 0);
-    if (res) fwrite (res, 1, rl, out);
-    bawk_output_sent (c, out);
-    free (res);
-    for (int j = 0; j < nargs; j++) bawk_val_free (&aargs[j]);
-    free (aargs);
-    bawk_val_free (&fmtv);
+    if (bawk_print_ends (c)) return r;
+    bawk_val *vals = bawk_print_args (c, n, &nargs, &target);
+    FILE *out = bawk_print_stream (c, n, &target);
+    if (out) {
+        char b[64]; size_t fl, rl = 0;
+        const char *fmt = bawk_val_to_strl (&vals[0], b, sizeof b, &fl);
+        char *res = bawk_format (c, out, fmt, fl, vals + 1, nargs - 1, &rl, 0);
+        if (res) fwrite (res, 1, rl, out);
+        bawk_output_sent (c, out);
+        free (res);
+    }
+    for (int i = 0; i < nargs; i++) bawk_val_free (&vals[i]);
+    free (vals);
     return r;
 }
 
