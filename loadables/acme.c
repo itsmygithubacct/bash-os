@@ -97,23 +97,6 @@
 /* ----- small helpers, parallel to crypto.c's bc_* helpers ----- */
 
 static int
-ba_unhex (const char *hex, unsigned char *out, size_t outsz)
-{
-    size_t o = 0; int hi = -1;
-    for (const char *p = hex; *p; p++) {
-        if (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') continue;
-        int v = bos_hex_value ((unsigned char) *p);
-        if (v < 0) return -1;
-        if (hi < 0) { hi = v; continue; }
-        if (o >= outsz) return -1;
-        out[o++] = (unsigned char) ((hi << 4) | v);
-        hi = -1;
-    }
-    if (hi >= 0) return -1;
-    return (int) o;
-}
-
-static int
 ba_slurp_file (const char *path, unsigned char **out, size_t *out_len)
 {
     int fd = open (path, O_RDONLY | O_CLOEXEC);
@@ -203,7 +186,7 @@ ba_jwk_public_cmd (WORD_LIST *args)
     }
     if (!sk_hex) { builtin_error ("jwk-public: -k SK_HEX required"); return EX_USAGE; }
     unsigned char sk[BA_KEY_LEN], x[32], y[32];
-    if (ba_unhex (sk_hex, sk, sizeof sk) != BA_KEY_LEN)
+    if (bos_hex_decode (sk_hex, sk, sizeof sk) != BA_KEY_LEN)
         { builtin_error ("jwk-public: SK must be 32 bytes hex"); return EX_USAGE; }
     if (ba_ecdsa_p256_xy (sk, x, y) != 0)
         { builtin_error ("jwk-public: invalid private key"); return EXECUTION_FAILURE; }
@@ -242,7 +225,7 @@ ba_jwk_thumbprint_cmd (WORD_LIST *args)
     }
     if (!sk_hex) { builtin_error ("jwk-thumbprint: -k SK_HEX required"); return EX_USAGE; }
     unsigned char sk[BA_KEY_LEN], x[32], y[32];
-    if (ba_unhex (sk_hex, sk, sizeof sk) != BA_KEY_LEN)
+    if (bos_hex_decode (sk_hex, sk, sizeof sk) != BA_KEY_LEN)
         { builtin_error ("jwk-thumbprint: SK must be 32 bytes hex"); return EX_USAGE; }
     if (ba_ecdsa_p256_xy (sk, x, y) != 0)
         { builtin_error ("jwk-thumbprint: invalid private key"); return EXECUTION_FAILURE; }
@@ -279,7 +262,7 @@ ba_key_authorization_cmd (WORD_LIST *args)
         builtin_error ("key-authorization: TOKEN -k SK_HEX required"); return EX_USAGE;
     }
     unsigned char sk[BA_KEY_LEN], x[32], y[32];
-    if (ba_unhex (sk_hex, sk, sizeof sk) != BA_KEY_LEN)
+    if (bos_hex_decode (sk_hex, sk, sizeof sk) != BA_KEY_LEN)
         { builtin_error ("key-authorization: SK must be 32 bytes hex"); return EX_USAGE; }
     if (ba_ecdsa_p256_xy (sk, x, y) != 0)
         { builtin_error ("key-authorization: invalid private key"); return EXECUTION_FAILURE; }
@@ -344,7 +327,7 @@ ba_jws_sign_cmd (WORD_LIST *args)
     }
 
     unsigned char sk[BA_KEY_LEN], x[32], y[32];
-    if (ba_unhex (sk_hex, sk, sizeof sk) != BA_KEY_LEN)
+    if (bos_hex_decode (sk_hex, sk, sizeof sk) != BA_KEY_LEN)
         { builtin_error ("jws-sign: SK must be 32 bytes hex"); return EX_USAGE; }
     if (ba_ecdsa_p256_xy (sk, x, y) != 0)
         { builtin_error ("jws-sign: invalid private key"); return EXECUTION_FAILURE; }
@@ -886,7 +869,7 @@ ba_life_start_responder (ba_lifecycle *c)
     memcpy (host,c->listen_addr,(size_t)(sep-c->listen_addr)); host[sep-c->listen_addr] = 0;
     char *end = NULL; errno = 0; long port = strtol (sep+1,&end,10);
     if (errno || !end || *end || port < 1 || port > 65535) return -1;
-    if (ba_unhex(c->account_key,sk,sizeof sk) != 32 || ba_ecdsa_p256_xy(sk,x,y) ||
+    if (bos_hex_decode(c->account_key,sk,sizeof sk) != 32 || ba_ecdsa_p256_xy(sk,x,y) ||
         ba_jwk_canonical(canonical,sizeof canonical,x,y) < 0 ||
         ba_sha256((unsigned char *)canonical,strlen(canonical),digest) ||
         ba_base64url_encode(digest,sizeof digest,thumb,sizeof thumb) < 0 ||
@@ -987,7 +970,7 @@ ba_life_check_certificate (ba_lifecycle *c, const unsigned char *pem, size_t len
     if (mbedtls_x509_crt_parse(&cert,pem,len+1)!=0) goto done;
     for (const mbedtls_x509_crt *p=&cert;p && p->raw.p;p=p->next) parsed_count++;
     if (parsed_count!=expected_count) goto done;
-    if (ba_unhex(c->cert_key,sk,sizeof sk)!=32 || ba_ecdsa_p256_xy(sk,x,y)!=0) goto done;
+    if (bos_hex_decode(c->cert_key,sk,sizeof sk)!=32 || ba_ecdsa_p256_xy(sk,x,y)!=0) goto done;
     point[0]=0x04;memcpy(point+1,x,32);memcpy(point+33,y,32);
     if (cert.pk_raw.len != sizeof spki_prefix+sizeof point ||
         memcmp(cert.pk_raw.p,spki_prefix,sizeof spki_prefix) ||
@@ -1091,14 +1074,12 @@ ba_life_rollback_key (const char *outdir)
 static int
 ba_life_random_key (char key[65])
 {
-    static const char hex[]="0123456789abcdef";
     unsigned char sk[32],x[32],y[32];
     for (int attempt=0;attempt<64;attempt++) {
         size_t off=0;
         while (off<sizeof sk) { ssize_t n=getrandom(sk+off,sizeof sk-off,0); if(n<0&&errno==EINTR)continue; if(n<=0){memset(sk,0,sizeof sk);return -1;} off+=(size_t)n; }
         if (ba_ecdsa_p256_xy(sk,x,y)==0) {
-            for (size_t i=0;i<sizeof sk;i++) {key[2*i]=hex[sk[i]>>4];key[2*i+1]=hex[sk[i]&15];}
-            key[64]=0;memset(sk,0,sizeof sk);return 0;
+            bos_hex_text(sk,sizeof sk,key);memset(sk,0,sizeof sk);return 0;
         }
     }
     memset(sk,0,sizeof sk);return -1;
@@ -1157,7 +1138,7 @@ ba_lifecycle_cmd (const char *cmd, WORD_LIST *args)
         if (!trust_path || access(trust_path,R_OK)<0) { builtin_error("acme: certificate trust anchors unavailable"); return EXECUTION_FAILURE; }
     }
     if (level>=2) {
-        unsigned char sk[32],x[32],y[32]; int valid=ba_unhex(c.account_key,sk,sizeof sk)==32 && ba_ecdsa_p256_xy(sk,x,y)==0;
+        unsigned char sk[32],x[32],y[32]; int valid=bos_hex_decode(c.account_key,sk,sizeof sk)==32 && ba_ecdsa_p256_xy(sk,x,y)==0;
         memset(sk,0,sizeof sk); if (!valid) {builtin_error("acme: invalid account key");return EX_USAGE;}
     }
     if (clock_gettime(CLOCK_MONOTONIC,&c.deadline)<0) return EXECUTION_FAILURE;

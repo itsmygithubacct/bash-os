@@ -100,6 +100,7 @@
 #include <lzma.h>
 
 #include "loadables.h"
+#include "hex.h"
 #include "child-wait.h"
 #include "_mbedtls_sha256.h"
 #include "_monocypher_monocypher-ed25519.h"
@@ -1778,12 +1779,7 @@ bp_sha256_bytes_hex (const unsigned char *data, size_t len, char hex_out[65])
     unsigned char digest[32];
     if (mbedtls_sha256 (data, len, digest, 0) != 0)
         return -1;
-    static const char H[] = "0123456789abcdef";
-    for (int i = 0; i < 32; i++) {
-        hex_out[2 * i]     = H[digest[i] >> 4];
-        hex_out[2 * i + 1] = H[digest[i] & 0xf];
-    }
-    hex_out[64] = 0;
+    bos_hex_text (digest, sizeof digest, hex_out);
     return 0;
 }
 

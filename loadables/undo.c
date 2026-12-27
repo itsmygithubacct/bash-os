@@ -67,6 +67,7 @@
 #include <sys/time.h>
 
 #include "loadables.h"
+#include "hex.h"
 
 /* ---- buf public C API (declared extern in buf.c) -------------- */
 extern int bb_pub_n_lines (int slot);
@@ -134,30 +135,6 @@ bu_get_index (const char *s)
     long h = strtol (s, &end, 10);
     if (*end != '\0' || h < 0 || h >= BU_HANDLES_MAX) return -1;
     return (int) h;
-}
-
-static unsigned char *
-bu_hex_decode (const char *hex, size_t *out_len)
-{
-    size_t hl = strlen (hex);
-    if (hl % 2 != 0) return NULL;
-    size_t bl = hl / 2;
-    unsigned char *out = malloc (bl + 1);
-    if (!out) return NULL;
-    for (size_t i = 0; i < bl; i++) {
-        int hi = hex[2*i], lo = hex[2*i+1];
-        hi = (hi >= '0' && hi <= '9') ? hi - '0'
-             : (hi >= 'a' && hi <= 'f') ? hi - 'a' + 10
-             : (hi >= 'A' && hi <= 'F') ? hi - 'A' + 10 : -1;
-        lo = (lo >= '0' && lo <= '9') ? lo - '0'
-             : (lo >= 'a' && lo <= 'f') ? lo - 'a' + 10
-             : (lo >= 'A' && lo <= 'F') ? lo - 'A' + 10 : -1;
-        if (hi < 0 || lo < 0) { free (out); return NULL; }
-        out[i] = (unsigned char) ((hi << 4) | lo);
-    }
-    out[bl] = '\0';
-    *out_len = bl;
-    return out;
 }
 
 /* Push op onto stack, growing as needed. Returns 0 on success. Honors
@@ -493,7 +470,7 @@ bu_record_cmd (WORD_LIST *args)
     op.lineno = lineno;
     op.col = col;
     if (hex_mode) {
-        op.payload = bu_hex_decode (text, &op.paylen);
+        op.payload = bos_hex_bytes (text, &op.paylen);
         if (!op.payload) { builtin_error ("record: bad hex"); return EX_USAGE; }
     } else {
         op.paylen = strlen (text);

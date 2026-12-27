@@ -46,18 +46,6 @@
  * decoder/HMAC allocations grow without bound. */
 #define BT_MAX_SECRET_BYTES 8192U
 
-static void
-bt_to_hex (const unsigned char *buf, size_t n, char *out)
-{
-  static const char d[] = "0123456789abcdef";
-  for (size_t i = 0; i < n; i++)
-    {
-      out[i * 2] = d[(buf[i] >> 4) & 0xf];
-      out[i * 2 + 1] = d[buf[i] & 0xf];
-    }
-  out[n * 2] = '\0';
-}
-
 static int
 bt_unhex (const char *hex, unsigned char *out, size_t outsz)
 {
@@ -200,7 +188,7 @@ bt_hmac_hex_via_bashcrypto (const char *alg, const unsigned char *key,
       key_hex = malloc (key_len * 2 + 1);
       if (!key_hex) { builtin_error ("hmac: oom"); return -1; }
     }
-  bt_to_hex (key, key_len, key_hex);
+  bos_hex_text (key, key_len, key_hex);
 
   unsigned char msg[8];
   for (int i = 7; i >= 0; i--)

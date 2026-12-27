@@ -3985,19 +3985,6 @@ bd_build_signed_msg (const bd_rr_t *rrsig,
 
 /* ---- crypto fork-and-pipe verifier --------------------------- */
 
-/* Convert bytes to lowercase hex. out_sz must be >= 2*n+1. */
-static void
-bd_to_hex (const unsigned char *in, size_t n, char *out)
-{
-  static const char *h = "0123456789abcdef";
-  for (size_t i = 0; i < n; i++)
-    {
-      out[2*i]   = h[(in[i] >> 4) & 0xf];
-      out[2*i+1] = h[in[i] & 0xf];
-    }
-  out[2*n] = '\0';
-}
-
 /* Decompose an RFC 3110 RSA DNSKEY public-key field into modulus +
  * exponent. Layout: e_len(1 or 3 bytes) || exponent || modulus. */
 static int
@@ -4146,9 +4133,9 @@ bd_verify_sig (uint8_t algo,
         char *sig_hex = malloc (2 * sig_len + 1);
         if (!mod_hex || !exp_hex || !sig_hex)
           { free (mod_hex); free (exp_hex); free (sig_hex); return -1; }
-        bd_to_hex (mod, mod_len, mod_hex);
-        bd_to_hex (exp, exp_len, exp_hex);
-        bd_to_hex (sig, sig_len, sig_hex);
+        bos_hex_text (mod, mod_len, mod_hex);
+        bos_hex_text (exp, exp_len, exp_hex);
+        bos_hex_text (sig, sig_len, sig_hex);
         const char *hash = (algo == BD_ALG_RSASHA1 || algo == BD_ALG_RSASHA1_NSEC3) ? "sha1"
                          : (algo == BD_ALG_RSASHA256) ? "sha256"
                          : "sha512";
@@ -4169,8 +4156,8 @@ bd_verify_sig (uint8_t algo,
         if (pklen != 64 || sig_len != 64) return -1;
         unsigned char pk65[65]; pk65[0] = 0x04; memcpy (pk65 + 1, pk, 64);
         char pk_hex[131], sig_hex[129];
-        bd_to_hex (pk65, 65, pk_hex);
-        bd_to_hex (sig, 64, sig_hex);
+        bos_hex_text (pk65, 65, pk_hex);
+        bos_hex_text (sig, 64, sig_hex);
         char *argv[] = {
           (char *) verifier, (char *) "ecdsa-p256-verify",
           (char *) "-k", pk_hex,
@@ -4183,8 +4170,8 @@ bd_verify_sig (uint8_t algo,
       {
         if (pklen != 96 || sig_len != 96) return -1;
         char pk_hex[193], sig_hex[193];
-        bd_to_hex (pk, 96, pk_hex);
-        bd_to_hex (sig, 96, sig_hex);
+        bos_hex_text (pk, 96, pk_hex);
+        bos_hex_text (sig, 96, sig_hex);
         char *argv[] = {
           (char *) verifier, (char *) "ecdsa-p384-verify",
           (char *) "-k", pk_hex,
@@ -4197,8 +4184,8 @@ bd_verify_sig (uint8_t algo,
       {
         if (pklen != 32 || sig_len != 64) return -1;
         char pk_hex[65], sig_hex[129];
-        bd_to_hex (pk, 32, pk_hex);
-        bd_to_hex (sig, 64, sig_hex);
+        bos_hex_text (pk, 32, pk_hex);
+        bos_hex_text (sig, 64, sig_hex);
         char *argv[] = {
           (char *) verifier, (char *) "ed25519-verify",
           (char *) "-k", pk_hex,
@@ -4211,8 +4198,8 @@ bd_verify_sig (uint8_t algo,
       {
         if (pklen != 57 || sig_len != 114) return -1;
         char pk_hex[115], sig_hex[229];
-        bd_to_hex (pk, 57, pk_hex);
-        bd_to_hex (sig, 114, sig_hex);
+        bos_hex_text (pk, 57, pk_hex);
+        bos_hex_text (sig, 114, sig_hex);
         char *argv[] = {
           (char *) verifier, (char *) "ed448-verify",
           (char *) "-k", pk_hex,
@@ -7220,7 +7207,7 @@ sz_b64_to_hex (const char *b64, char *hex_out, size_t hex_sz)
   unsigned char buf[4096]; size_t blen = 0;
   if (bd_unb64 (b64, buf, sizeof buf, &blen) < 0) return -1;
   if (2 * blen + 1 > hex_sz) return -1;
-  bd_to_hex (buf, blen, hex_out);
+  bos_hex_text (buf, blen, hex_out);
   return 0;
 }
 
@@ -7680,7 +7667,7 @@ sz_emit_rdata (const bd_rr_t *r)
         uint8_t slen = r->rdata[4];
         printf ("%u %u %u ", alg, flags, iters);
         if (slen == 0) printf ("-");
-        else { char sx[129]; bd_to_hex (r->rdata + 5, slen, sx); printf ("%s", sx); }
+        else { char sx[129]; bos_hex_text (r->rdata + 5, slen, sx); printf ("%s", sx); }
         size_t off = 5 + slen;
         uint8_t hlen = r->rdata[off++];
         char nh[129];
@@ -7702,11 +7689,11 @@ sz_emit_rdata (const bd_rr_t *r)
         uint8_t slen = r->rdata[4];
         printf ("%u %u %u ", alg, flags, iters);
         if (slen == 0) printf ("-");
-        else { char sx[129]; bd_to_hex (r->rdata + 5, slen, sx); printf ("%s", sx); }
+        else { char sx[129]; bos_hex_text (r->rdata + 5, slen, sx); printf ("%s", sx); }
         break; }
     default:
       { /* generic \# len hex */
-        char hx[4096]; bd_to_hex (r->rdata, r->rdata_len, hx);
+        char hx[4096]; bos_hex_text (r->rdata, r->rdata_len, hx);
         printf ("\\# %u %s", r->rdata_len, hx); break; }
     }
 }
@@ -8097,7 +8084,7 @@ bd_ds_from_dnskey_cmd (WORD_LIST *args)
   if (bd_run_hash_bytes (hashverb, buf, blen, dg, sizeof dg, &dglen) < 0)
     { builtin_error ("ds-from-dnskey: digest failed"); return EXECUTION_FAILURE; }
 
-  char hex[129]; bd_to_hex (dg, dglen, hex);
+  char hex[129]; bos_hex_text (dg, dglen, hex);
   /* uppercase for BIND-style DS text */
   for (char *c = hex; *c; c++) *c = (char) toupper ((unsigned char) *c);
   printf ("%s. IN DS %u %u %u %s\n", key.owner, key.key_tag, key.algorithm, dtype, hex);
@@ -9799,14 +9786,8 @@ bd_tsig_digest_input (const unsigned char *msg, size_t msg_len,
 static int
 bd_tsig_secret_hex (const bd_tsig_key_t *key, char *out, size_t out_sz)
 {
-  static const char hx[] = "0123456789abcdef";
   if (!key || key->secret_len * 2 + 1 > out_sz) return -1;
-  for (size_t i = 0; i < key->secret_len; i++)
-    {
-      out[i * 2] = hx[key->secret[i] >> 4];
-      out[i * 2 + 1] = hx[key->secret[i] & 15];
-    }
-  out[key->secret_len * 2] = '\0';
+  bos_hex_text (key->secret, key->secret_len, out);
   return 0;
 }
 

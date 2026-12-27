@@ -88,20 +88,6 @@
 
 #define D6_MAX 1500
 
-static int hex_decode (const char *hex, unsigned char *out, size_t cap)
-{
-  size_t n = 0; int hi = -1;
-  for (const char *p = hex; *p; p++)
-    {
-      if (isspace ((unsigned char) *p)) continue;
-      int v = bos_hex_value ((unsigned char) *p);
-      if (v < 0) return -1;
-      if (hi < 0) hi = v;
-      else { if (n >= cap) return -1; out[n++] = (unsigned char) ((hi << 4) | v); hi = -1; }
-    }
-  return hi < 0 ? (int) n : -1;
-}
-
 static void hex_print (const unsigned char *b, int n, char *out, size_t cap)
 {
   size_t o = 0;
@@ -571,8 +557,8 @@ int dhcp6_builtin (WORD_LIST *list)
       const char *var = NULL;
       for (int i = 2; i < argc; i++)
         {
-          if (!strcmp (argv[i], "-d") && i + 1 < argc) { cid_len = hex_decode (argv[++i], cid, sizeof cid); if (cid_len < 0) { builtin_error ("build: bad -d DUID hex"); return EX_USAGE; } }
-          else if (!strcmp (argv[i], "-s") && i + 1 < argc) { sid_len = hex_decode (argv[++i], sid, sizeof sid); if (sid_len < 0) { builtin_error ("build: bad -s DUID hex"); return EX_USAGE; } }
+          if (!strcmp (argv[i], "-d") && i + 1 < argc) { cid_len = bos_hex_decode (argv[++i], cid, sizeof cid); if (cid_len < 0) { builtin_error ("build: bad -d DUID hex"); return EX_USAGE; } }
+          else if (!strcmp (argv[i], "-s") && i + 1 < argc) { sid_len = bos_hex_decode (argv[++i], sid, sizeof sid); if (sid_len < 0) { builtin_error ("build: bad -s DUID hex"); return EX_USAGE; } }
           else if (!strcmp (argv[i], "-i") && i + 1 < argc) iaid = (unsigned) strtoul (argv[++i], NULL, 0);
           else if (!strcmp (argv[i], "-x") && i + 1 < argc) xid = (unsigned) (strtoul (argv[++i], NULL, 16) & 0xffffff);
           else if (!strcmp (argv[i], "-a") && i + 1 < argc) { if (inet_pton (AF_INET6, argv[++i], addr) != 1) { builtin_error ("build: bad -a IPv6 addr"); return EX_USAGE; } have_addr = 1; pref = 3600; valid = 7200; }
@@ -609,7 +595,7 @@ int dhcp6_builtin (WORD_LIST *list)
           else { builtin_error ("parse: extra arg: %s", argv[i]); return EX_USAGE; } }
       if (!hex) { builtin_error ("parse HEX [-V VAR]"); return EX_USAGE; }
       unsigned char pkt[D6_MAX];
-      int n = hex_decode (hex, pkt, sizeof pkt);
+      int n = bos_hex_decode (hex, pkt, sizeof pkt);
       if (n < 0) { builtin_error ("parse: bad hex"); return EX_USAGE; }
       struct d6_msg m;
       if (d6_parse (pkt, n, &m) < 0) { builtin_error ("parse: malformed DHCPv6 message"); return EXECUTION_FAILURE; }
@@ -641,7 +627,7 @@ int dhcp6_builtin (WORD_LIST *list)
         }
       if (!iface && !duidhex) { builtin_error ("solicit: need -i IFACE (for the client DUID) or -d DUID"); return EX_USAGE; }
       unsigned char cid[132]; int cid_len = 0;
-      if (duidhex) { cid_len = hex_decode (duidhex, cid, sizeof cid); if (cid_len <= 0) { builtin_error ("solicit: bad -d DUID hex"); return EX_USAGE; } }
+      if (duidhex) { cid_len = bos_hex_decode (duidhex, cid, sizeof cid); if (cid_len <= 0) { builtin_error ("solicit: bad -d DUID hex"); return EX_USAGE; } }
       else if (d6_iface_duid (iface, cid, &cid_len) < 0) { builtin_error ("solicit: cannot read MAC for %s (use -d DUID)", iface); return EXECUTION_FAILURE; }
       struct d6_msg reply;
       if (d6_solicit_exchange (iface, dest, cid, cid_len, iaid, oro, oro_len,
@@ -673,7 +659,7 @@ int dhcp6_builtin (WORD_LIST *list)
         }
       if (!iface && !duidhex) { builtin_error ("inforequest: need -i IFACE or -d DUID"); return EX_USAGE; }
       unsigned char cid[132]; int cid_len = 0;
-      if (duidhex) { cid_len = hex_decode (duidhex, cid, sizeof cid); if (cid_len <= 0) { builtin_error ("inforequest: bad -d DUID hex"); return EX_USAGE; } }
+      if (duidhex) { cid_len = bos_hex_decode (duidhex, cid, sizeof cid); if (cid_len <= 0) { builtin_error ("inforequest: bad -d DUID hex"); return EX_USAGE; } }
       else if (d6_iface_duid (iface, cid, &cid_len) < 0) { builtin_error ("inforequest: cannot read MAC for %s", iface); return EXECUTION_FAILURE; }
 
       unsigned ifindex = iface && *iface ? if_nametoindex (iface) : 0;
@@ -734,7 +720,7 @@ int dhcp6_builtin (WORD_LIST *list)
       if (link && inet_pton (AF_INET6, link, link6) != 1) { builtin_error ("relay-wrap: bad --link addr: %s", link); return EX_USAGE; }
       if (peer && inet_pton (AF_INET6, peer, peer6) != 1) { builtin_error ("relay-wrap: bad --peer addr: %s", peer); return EX_USAGE; }
       unsigned char innerb[D6_MAX];
-      int innerlen = hex_decode (inner, innerb, sizeof innerb);
+      int innerlen = bos_hex_decode (inner, innerb, sizeof innerb);
       if (innerlen < 4) { builtin_error ("relay-wrap: bad/short INNER_HEX"); return EX_USAGE; }
       unsigned char buf[D6_MAX];
       size_t p = 0;
@@ -764,7 +750,7 @@ int dhcp6_builtin (WORD_LIST *list)
           else { builtin_error ("relay-unwrap: unexpected arg: %s", argv[i]); return EX_USAGE; } }
       if (!hex) { builtin_error ("relay-unwrap RELAY_HEX [-V VAR]"); return EX_USAGE; }
       unsigned char pkt[D6_MAX];
-      int n = hex_decode (hex, pkt, sizeof pkt);
+      int n = bos_hex_decode (hex, pkt, sizeof pkt);
       if (n < 0) { builtin_error ("relay-unwrap: bad hex"); return EX_USAGE; }
       if (n < 34) { builtin_error ("relay-unwrap: too short for a relay message"); return EXECUTION_FAILURE; }
       if (pkt[0] != D6_RELAY_FORW && pkt[0] != D6_RELAY_REPL)
@@ -830,9 +816,9 @@ int dhcp6_builtin (WORD_LIST *list)
           else { builtin_error ("reconfigure-verify: unexpected arg: %s", argv[i]); return EX_USAGE; }
         }
       if (!hex || !key_h) { builtin_error ("reconfigure-verify HEX --key HEX [-V VAR]"); return EX_USAGE; }
-      unsigned char pkt[D6_MAX]; int n = hex_decode (hex, pkt, sizeof pkt);
+      unsigned char pkt[D6_MAX]; int n = bos_hex_decode (hex, pkt, sizeof pkt);
       if (n < 4) { builtin_error ("reconfigure-verify: bad/short hex"); return EX_USAGE; }
-      unsigned char key[64]; int keylen = hex_decode (key_h, key, sizeof key);
+      unsigned char key[64]; int keylen = bos_hex_decode (key_h, key, sizeof key);
       if (keylen <= 0) { builtin_error ("reconfigure-verify: bad --key hex"); return EX_USAGE; }
       if (pkt[0] != D6_RECONFIGURE) { builtin_error ("reconfigure-verify: not a RECONFIGURE message (type=%u)", pkt[0]); return EXECUTION_FAILURE; }
       /* locate OPTION_AUTH + OPTION_RECONF_MSG; remember the digest offset */

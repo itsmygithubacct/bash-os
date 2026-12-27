@@ -180,45 +180,18 @@
 
 /* ---- helpers ----------------------------------------------------- */
 
-/* Decode a hex string into bytes. Returns the byte count, or -1 on bad
- * input. `out` must be at least strlen(hex)/2 bytes. Tolerates
- * whitespace in the hex string. */
-static int
-bc_unhex (const char *hex, unsigned char *out, size_t outsz)
-{
-  size_t o = 0;
-  int hi = -1;
-  for (const char *p = hex; *p; p++)
-    {
-      if (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') continue;
-      int v = bos_hex_value ((unsigned char) *p);
-      if (v < 0) return -1;
-      if (hi < 0) { hi = v; continue; }
-      if (o >= outsz) return -1;
-      out[o++] = (unsigned char) ((hi << 4) | v);
-      hi = -1;
-    }
-  if (hi >= 0) return -1;   /* odd nibble count */
-  return (int) o;
-}
-
 /* Print bytes as hex to stdout, no trailing newline. Keep conversion
  * bounded and avoid a stdio call for each nibble. The temporary may contain
  * secret-derived text (e.g. HKDF output), so wipe it on every exit. */
 static int
 bc_print_hex (const unsigned char *buf, size_t n)
 {
-  static const char d[] = "0123456789abcdef";
   char hex[4096];
   int rc = 0;
   while (n)
     {
       size_t chunk = n < sizeof hex / 2 ? n : sizeof hex / 2;
-      for (size_t i = 0; i < chunk; i++)
-        {
-          hex[2*i] = d[buf[i] >> 4];
-          hex[2*i+1] = d[buf[i] & 0xf];
-        }
+      bos_hex_digits (buf, chunk, hex);
       size_t written = fwrite (hex, 1, chunk * 2, stdout);
       crypto_wipe (hex, chunk * 2);
       if (written != chunk * 2) { rc = -1; break; }
@@ -387,13 +360,7 @@ bc_emit_to (const unsigned char *buf, size_t len, int hex_out, const char *var_n
   if (len > (SIZE_MAX - 1) / 2) { builtin_error ("output too large"); return -1; }
   char *hex = malloc (len * 2 + 1);
   if (!hex) { builtin_error ("malloc: %s", strerror (errno)); return -1; }
-  static const char nibble[] = "0123456789abcdef";
-  for (size_t i = 0; i < len; i++)
-    {
-      hex[i*2]   = nibble[buf[i] >> 4];
-      hex[i*2+1] = nibble[buf[i] & 0xf];
-    }
-  hex[len*2] = '\0';
+  bos_hex_text (buf, len, hex);
   int rc = bc_bind_text (var_name, hex);
   crypto_wipe (hex, len * 2 + 1);
   free (hex);
@@ -436,7 +403,7 @@ bc_ed25519_pub_cmd (WORD_LIST *args)
   if (!seed_hex) { builtin_error ("ed25519-pub needs -k SEED_HEX (32 bytes)"); return EX_USAGE; }
 
   uint8_t seed[32];
-  if (bc_unhex (seed_hex, seed, sizeof seed) != 32)
+  if (bos_hex_decode (seed_hex, seed, sizeof seed) != 32)
     { builtin_error ("SEED must be 32 bytes hex"); return EX_USAGE; }
 
   /* monocypher's crypto_ed25519_key_pair derives the 64-byte expanded
@@ -468,7 +435,7 @@ bc_ed25519_sign (WORD_LIST *args)
   if (!seed_hex) { builtin_error ("ed25519-sign needs -k SEED_HEX (32 bytes)"); return EX_USAGE; }
 
   uint8_t seed[32];
-  if (bc_unhex (seed_hex, seed, sizeof seed) != 32)
+  if (bos_hex_decode (seed_hex, seed, sizeof seed) != 32)
     { builtin_error ("SEED must be 32 bytes hex"); return EX_USAGE; }
 
   /* Build the 64-byte secret key (seed || pubkey) inline. */
@@ -513,9 +480,9 @@ bc_ed25519_verify (WORD_LIST *args)
     { builtin_error ("ed25519-verify needs -k PK_HEX -s SIG_HEX"); return EX_USAGE; }
 
   uint8_t pk[32], sig[64];
-  if (bc_unhex (pk_hex, pk, sizeof pk) != 32)
+  if (bos_hex_decode (pk_hex, pk, sizeof pk) != 32)
     { builtin_error ("PK must be 32 bytes hex"); return EX_USAGE; }
-  if (bc_unhex (sig_hex, sig, sizeof sig) != 64)
+  if (bos_hex_decode (sig_hex, sig, sizeof sig) != 64)
     { builtin_error ("SIG must be 64 bytes hex"); return EX_USAGE; }
 
   unsigned char *msg; size_t mlen;
@@ -1058,9 +1025,9 @@ bc_ed448_verify (WORD_LIST *args)
     { builtin_error ("ed448-verify needs -k PK_HEX -s SIG_HEX"); return EX_USAGE; }
 
   uint8_t pk[57], sig[114];
-  if (bc_unhex (pk_hex, pk, sizeof pk) != 57)
+  if (bos_hex_decode (pk_hex, pk, sizeof pk) != 57)
     { builtin_error ("PK must be 57 bytes hex"); return EX_USAGE; }
-  if (bc_unhex (sig_hex, sig, sizeof sig) != 114)
+  if (bos_hex_decode (sig_hex, sig, sizeof sig) != 114)
     { builtin_error ("SIG must be 114 bytes hex"); return EX_USAGE; }
 
   unsigned char *msg; size_t mlen;
@@ -1200,9 +1167,9 @@ bc_hkdf_cmd (WORD_LIST *args)
   const mbedtls_md_info_t *hash = bc_find_hash (hash_name);
   if (!hash) { builtin_error ("unknown hash: %s", hash_name); return EX_USAGE; }
   unsigned char salt[256], ikm[256], info[256];
-  int slen = salt_hex ? bc_unhex (salt_hex, salt, sizeof salt) : 0;
-  int ilen = bc_unhex (ikm_hex, ikm, sizeof ikm);
-  int finlen = info_hex ? bc_unhex (info_hex, info, sizeof info) : 0;
+  int slen = salt_hex ? bos_hex_decode (salt_hex, salt, sizeof salt) : 0;
+  int ilen = bos_hex_decode (ikm_hex, ikm, sizeof ikm);
+  int finlen = info_hex ? bos_hex_decode (info_hex, info, sizeof info) : 0;
   if (slen < 0 || ilen < 0 || finlen < 0) { builtin_error ("bad hex"); return EX_USAGE; }
   if (out_len == 0 || out_len > 1024 || out_len > 255 * (size_t) mbedtls_md_get_size (hash)) { builtin_error ("LEN out of range"); return EX_USAGE; }
   unsigned char out[1024];
@@ -1241,7 +1208,7 @@ bc_pbkdf2_cmd (WORD_LIST *args)
   const mbedtls_md_info_t *hash = bc_find_hash (hash_name);
   if (!hash) { builtin_error ("unknown hash: %s", hash_name); return EX_USAGE; }
   unsigned char salt[256];
-  int slen = bc_unhex (salt_hex, salt, sizeof salt);
+  int slen = bos_hex_decode (salt_hex, salt, sizeof salt);
   if (slen < 0) { builtin_error ("bad hex in -s SALT"); return EX_USAGE; }
   unsigned char out[1024];
   if (bc_pbkdf2 (hash, (const unsigned char *) password, strlen (password), salt, (size_t) slen, iter, out, out_len) != 0)
@@ -1562,8 +1529,8 @@ bc_parse_argon2id_phc (const char *phc, bc_phc_argon2id *out)
   if (hash_hex_len == 0 || hash_hex_len > sizeof out->hash * 2)
     return -1;
 
-  int slen = bc_unhex (salt_hex, out->salt, sizeof out->salt);
-  int hlen = bc_unhex (hash_hex, out->hash, sizeof out->hash);
+  int slen = bos_hex_decode (salt_hex, out->salt, sizeof out->salt);
+  int hlen = bos_hex_decode (hash_hex, out->hash, sizeof out->hash);
   if (slen < 8 || hlen <= 0)
     return -1;
 
@@ -1788,8 +1755,8 @@ bc_secret_hkdf_cmd (WORD_LIST *args)
   if (!s) return EXECUTION_FAILURE;
 
   unsigned char salt[256], info[256];
-  int salt_len = salt_hex ? bc_unhex (salt_hex, salt, sizeof salt) : 0;
-  int info_len = info_hex ? bc_unhex (info_hex, info, sizeof info) : 0;
+  int salt_len = salt_hex ? bos_hex_decode (salt_hex, salt, sizeof salt) : 0;
+  int info_len = info_hex ? bos_hex_decode (info_hex, info, sizeof info) : 0;
   if (salt_len < 0 || info_len < 0)
     {
       builtin_error ("secret-hkdf: bad hex");
@@ -2248,7 +2215,7 @@ bc_x509_csr_cmd (WORD_LIST *args)
   if (n_dns == 0) { builtin_error ("x509-csr: at least one -d DOMAIN required"); return EX_USAGE; }
 
   unsigned char sk[32], pub[65];
-  if (bc_unhex (sk_hex, sk, sizeof sk) != 32)
+  if (bos_hex_decode (sk_hex, sk, sizeof sk) != 32)
     { builtin_error ("x509-csr: SK must be 32 bytes hex"); return EX_USAGE; }
   if (mbedtls_ecdsa_p256_public (pub, sk) != 0)
     { builtin_error ("x509-csr: invalid private key"); return EXECUTION_FAILURE; }
@@ -3277,7 +3244,7 @@ bc_nts_ke_cmd (WORD_LIST *args)
       size_t cap = strlen (parse_hex) / 2 + 1;
       unsigned char *buf = malloc (cap ? cap : 1);
       if (!buf) return EXECUTION_FAILURE;
-      int n = bc_unhex (parse_hex, buf, cap ? cap : 1);
+      int n = bos_hex_decode (parse_hex, buf, cap ? cap : 1);
       if (n < 0) { free (buf); builtin_error ("nts-ke: bad response hex"); return EX_USAGE; }
       if (bc_nts_ke_parse_response (buf, (size_t) n, host_port ? host_port : "nts.example", &r) < 0) {
           free (buf); builtin_error ("nts-ke: invalid response"); return EXECUTION_FAILURE;
@@ -3428,7 +3395,7 @@ bc_ecdsa_p256_mbedtls_pub (WORD_LIST *args)
     }
   if (!sk_hex) { builtin_error ("ecdsa-p256-pub-mbedtls needs -k SK_HEX"); return EX_USAGE; }
   unsigned char sk[32], pk[65];
-  if (bc_unhex (sk_hex, sk, sizeof sk) != 32)
+  if (bos_hex_decode (sk_hex, sk, sizeof sk) != 32)
     { builtin_error ("ecdsa-p256-pub-mbedtls: SK must be 32 bytes hex"); return EX_USAGE; }
   if (mbedtls_ecdsa_p256_public (pk, sk) != 0)
     { builtin_error ("ecdsa-p256-pub-mbedtls: invalid private key"); return EXECUTION_FAILURE; }
@@ -3453,7 +3420,7 @@ bc_ecdsa_p256_mbedtls_key_pem (WORD_LIST *args)
   if (!sk_hex) { builtin_error ("ecdsa-p256-key-pem needs -k SK_HEX"); return EX_USAGE; }
 
   unsigned char sk[32], pub[65];
-  if (bc_unhex (sk_hex, sk, sizeof sk) != 32)
+  if (bos_hex_decode (sk_hex, sk, sizeof sk) != 32)
     { builtin_error ("ecdsa-p256-key-pem: SK must be 32 bytes hex"); return EX_USAGE; }
   if (mbedtls_ecdsa_p256_public (pub, sk) != 0)
     { builtin_error ("ecdsa-p256-key-pem: invalid private key"); return EXECUTION_FAILURE; }
@@ -3549,7 +3516,7 @@ bc_ecdsa_p256_mbedtls_sign (WORD_LIST *args)
   if (!sk_hex) { builtin_error ("ecdsa-p256-sign-mbedtls needs -k SK_HEX"); return EX_USAGE; }
 
   unsigned char sk[32], digest[32], sig[80];
-  if (bc_unhex (sk_hex, sk, sizeof sk) != 32)
+  if (bos_hex_decode (sk_hex, sk, sizeof sk) != 32)
     { builtin_error ("ecdsa-p256-sign-mbedtls: SK must be 32 bytes hex"); return EX_USAGE; }
   if (bc_sha256_mbedtls_stdin (digest) != 0)
     { builtin_error ("ecdsa-p256-sign-mbedtls: sha256 failed"); return EXECUTION_FAILURE; }
@@ -3587,9 +3554,9 @@ bc_ecdsa_p256_mbedtls_verify (WORD_LIST *args)
     { builtin_error ("ecdsa-p256-verify-mbedtls needs -k PK_HEX -s SIG_HEX"); return EX_USAGE; }
 
   unsigned char pk[65], sig[80], digest[32];
-  if (bc_unhex (pk_hex, pk, sizeof pk) != 65)
+  if (bos_hex_decode (pk_hex, pk, sizeof pk) != 65)
     { builtin_error ("ecdsa-p256-verify-mbedtls: PK must be 65 bytes hex"); return EX_USAGE; }
-  int sig_len = bc_unhex (sig_hex, sig, sizeof sig);
+  int sig_len = bos_hex_decode (sig_hex, sig, sizeof sig);
   if (sig_len < 0)
     { builtin_error ("ecdsa-p256-verify-mbedtls: bad SIG hex"); return EX_USAGE; }
   if (asn1)
@@ -3625,7 +3592,7 @@ bc_ecdsa_p384_mbedtls_verify (WORD_LIST *args)
     { builtin_error ("ecdsa-p384-verify-mbedtls needs -k PK_HEX -s SIG_HEX"); return EX_USAGE; }
 
   unsigned char pk_raw[97], sig[96], digest[48];
-  int pk_len = bc_unhex (pk_hex, pk_raw, sizeof pk_raw);
+  int pk_len = bos_hex_decode (pk_hex, pk_raw, sizeof pk_raw);
   if (pk_len == 96)
     {
       memmove (pk_raw + 1, pk_raw, 96);
@@ -3642,7 +3609,7 @@ bc_ecdsa_p384_mbedtls_verify (WORD_LIST *args)
       builtin_error ("ecdsa-p384-verify-mbedtls: PK must be an uncompressed point");
       return EX_USAGE;
     }
-  if (bc_unhex (sig_hex, sig, sizeof sig) != 96)
+  if (bos_hex_decode (sig_hex, sig, sizeof sig) != 96)
     { builtin_error ("ecdsa-p384-verify-mbedtls: raw SIG must be 96 bytes"); return EX_USAGE; }
 
   if (bc_sha384_mbedtls_stdin (digest) != 0)
@@ -3729,7 +3696,7 @@ bc_ecdsa_p384_mbedtls_pub (WORD_LIST *args)
   if (!sk_hex) { builtin_error ("ecdsa-p384-pub-mbedtls needs -k SK_HEX"); return EX_USAGE; }
 
   unsigned char sk[48];
-  if (bc_unhex (sk_hex, sk, sizeof sk) != 48)
+  if (bos_hex_decode (sk_hex, sk, sizeof sk) != 48)
     { builtin_error ("ecdsa-p384-pub-mbedtls: SK must be 48 bytes hex"); return EX_USAGE; }
 
   mbedtls_ecp_group grp;
@@ -3774,7 +3741,7 @@ bc_ecdsa_p384_mbedtls_sign (WORD_LIST *args)
   if (!sk_hex) { builtin_error ("ecdsa-p384-sign-mbedtls needs -k SK_HEX"); return EX_USAGE; }
 
   unsigned char sk[48], digest[48], sig[96];
-  if (bc_unhex (sk_hex, sk, sizeof sk) != 48)
+  if (bos_hex_decode (sk_hex, sk, sizeof sk) != 48)
     { builtin_error ("ecdsa-p384-sign-mbedtls: SK must be 48 bytes hex"); return EX_USAGE; }
   if (bc_sha384_mbedtls_stdin (digest) != 0)
     { builtin_error ("ecdsa-p384-sign-mbedtls: sha384 failed"); return EXECUTION_FAILURE; }
@@ -3916,11 +3883,11 @@ bc_rsa_pkcs1_sign (WORD_LIST *args)
     { builtin_error ("rsa-pkcs1-sign: -H must be sha1|sha256|sha384|sha512"); return EX_USAGE; }
 
   static unsigned char nb[1024], eb[16], db[1024], pb[768], qb[768];
-  int nl = bc_unhex (n_hex, nb, sizeof nb);
-  int el = bc_unhex (e_hex, eb, sizeof eb);
-  int dl = bc_unhex (d_hex, db, sizeof db);
-  int pl = bc_unhex (p_hex, pb, sizeof pb);
-  int ql = bc_unhex (q_hex, qb, sizeof qb);
+  int nl = bos_hex_decode (n_hex, nb, sizeof nb);
+  int el = bos_hex_decode (e_hex, eb, sizeof eb);
+  int dl = bos_hex_decode (d_hex, db, sizeof db);
+  int pl = bos_hex_decode (p_hex, pb, sizeof pb);
+  int ql = bos_hex_decode (q_hex, qb, sizeof qb);
   if (nl <= 0 || el <= 0 || dl <= 0 || pl <= 0 || ql <= 0)
     { builtin_error ("rsa-pkcs1-sign: bad hex in key parameters"); return EX_USAGE; }
 
@@ -4009,7 +3976,7 @@ bc_argon2id_cmd (WORD_LIST *args)
   if (out_len == 0 || out_len > 1024) { builtin_error ("LEN must be 1..1024"); return EX_USAGE; }
 
   unsigned char salt[64];
-  int salt_len = bc_unhex (salt_hex, salt, sizeof salt);
+  int salt_len = bos_hex_decode (salt_hex, salt, sizeof salt);
   if (salt_len < 0) { builtin_error ("bad salt hex"); return EX_USAGE; }
   if (salt_len < 8) { builtin_error ("salt should be >= 8 bytes (RFC 9106 §3.1; 16 recommended)"); return EX_USAGE; }
 
@@ -4148,8 +4115,8 @@ bc_verify_ct_cmd (WORD_LIST *args)
       a = a_heap; b = b_heap;
     }
 
-  if (bc_unhex (p[0], a, bytes) != (int) bytes ||
-      bc_unhex (p[1], b, bytes) != (int) bytes)
+  if (bos_hex_decode (p[0], a, bytes) != (int) bytes ||
+      bos_hex_decode (p[1], b, bytes) != (int) bytes)
     {
       free (a_heap); free (b_heap);
       builtin_error ("verify-ct: bad hex");
@@ -4288,7 +4255,7 @@ bc_digest_cmd (const struct bc_digest *d, int hmac, WORD_LIST *args)
       if (!key) { builtin_error ("%s: oom", name); return EXECUTION_FAILURE; }
     }
   mbedtls_md_init (&ctx);
-  if (hmac && bc_unhex (key_hex, key, keylen) != (int) keylen)
+  if (hmac && bos_hex_decode (key_hex, key, keylen) != (int) keylen)
     {
       builtin_error ("%s: bad hex in KEY", name);
       rc = EX_USAGE;
@@ -4541,9 +4508,9 @@ bc_rsa_verify_mbedtls_cmd (WORD_LIST *args)
 
     /* Decode modulus, exponent, signature. */
     unsigned char modulus[1024], expon[16], signature[1024];
-    int mod_len = bc_unhex (mod_hex, modulus, sizeof modulus);
-    int exp_len = bc_unhex (exp_hex, expon,   sizeof expon);
-    int sig_len = bc_unhex (sig_hex, signature, sizeof signature);
+    int mod_len = bos_hex_decode (mod_hex, modulus, sizeof modulus);
+    int exp_len = bos_hex_decode (exp_hex, expon,   sizeof expon);
+    int sig_len = bos_hex_decode (sig_hex, signature, sizeof signature);
     if (mod_len <= 0)              { builtin_error ("rsa-verify-mbedtls: bad MOD_HEX"); return EX_USAGE; }
     if (exp_len <= 0)              { builtin_error ("rsa-verify-mbedtls: bad EXP_HEX"); return EX_USAGE; }
     if (sig_len <= 0)              { builtin_error ("rsa-verify-mbedtls: bad SIG_HEX"); return EX_USAGE; }
@@ -4858,7 +4825,7 @@ bc_aes_siv_ad_append (struct bc_aead_iov **ad, size_t *ad_count,
         builtin_error ("oom");
         return -1;
     }
-    int len = bc_unhex (hex, buf, cap ? cap : 1);
+    int len = bos_hex_decode (hex, buf, cap ? cap : 1);
     if (len < 0) {
         free (buf);
         builtin_error ("aes-siv-cmac: bad hex in -A AAD");
@@ -4896,7 +4863,7 @@ bc_aes_siv_decode_main_hex (unsigned char *in, size_t inlen,
         builtin_error ("oom");
         return -1;
     }
-    int len = bc_unhex (hex, buf, cap ? cap : 1);
+    int len = bos_hex_decode (hex, buf, cap ? cap : 1);
     free (hex);
     if (len < 0) {
         free (buf);
@@ -4954,7 +4921,7 @@ bc_aes_siv_cmac_cmd (WORD_LIST *args)
     }
 
     unsigned char key[32];
-    if (bc_unhex (key_hex, key, sizeof key) != 32) {
+    if (bos_hex_decode (key_hex, key, sizeof key) != 32) {
         builtin_error ("aes-siv-cmac: KEY must be 32 bytes");
         bc_aead_iov_free (ad, ad_count);
         crypto_wipe (key, sizeof key);
@@ -5137,9 +5104,9 @@ bc_aead_cmd (const char *name, int gcm, WORD_LIST *args)
     unsigned char *in = NULL, *out = NULL;
     size_t inlen = 0, outlen = 0;
     int rc = EX_USAGE;
-    int klen = bc_unhex (key_hex, key, sizeof key);
-    int nlen = bc_unhex (nonce_hex, nonce, sizeof nonce);
-    int alen = aad_hex ? bc_unhex (aad_hex, aad, sizeof aad) : 0;
+    int klen = bos_hex_decode (key_hex, key, sizeof key);
+    int nlen = bos_hex_decode (nonce_hex, nonce, sizeof nonce);
+    int alen = aad_hex ? bos_hex_decode (aad_hex, aad, sizeof aad) : 0;
     if (klen != 32 && !(gcm && klen == 16)) {
         builtin_error ("%s: KEY must be %s32 bytes", name, gcm ? "16 or " : "");
         goto cleanup;
@@ -5250,9 +5217,9 @@ bc_hkdf_sha256_mbedtls_cmd (WORD_LIST *args)
         return EXECUTION_FAILURE;
     }
 
-    int salt_len = salt_hex ? bc_unhex (salt_hex, salt, salt_cap) : 0;
-    int ikm_len  = bc_unhex (ikm_hex, ikm, ikm_cap);
-    int info_len = info_hex ? bc_unhex (info_hex, info, info_cap) : 0;
+    int salt_len = salt_hex ? bos_hex_decode (salt_hex, salt, salt_cap) : 0;
+    int ikm_len  = bos_hex_decode (ikm_hex, ikm, ikm_cap);
+    int info_len = info_hex ? bos_hex_decode (info_hex, info, info_cap) : 0;
     if (salt_len < 0 || ikm_len < 0 || info_len < 0) {
         builtin_error ("hkdf-sha256-mbedtls: bad hex");
         free (salt); free (ikm); free (info); free (out);
@@ -5294,11 +5261,11 @@ bc_x25519_shared_mbedtls_cmd (WORD_LIST *args)
         return EX_USAGE;
     }
     unsigned char sk[32], pk[32], shared[32];
-    if (bc_unhex (sk_hex, sk, sizeof sk) != 32) {
+    if (bos_hex_decode (sk_hex, sk, sizeof sk) != 32) {
         builtin_error ("x25519-shared-mbedtls: SK_HEX must be 32 bytes (64 hex chars)");
         return EX_USAGE;
     }
-    if (bc_unhex (pk_hex, pk, sizeof pk) != 32) {
+    if (bos_hex_decode (pk_hex, pk, sizeof pk) != 32) {
         builtin_error ("x25519-shared-mbedtls: PK_HEX must be 32 bytes (64 hex chars)");
         return EX_USAGE;
     }
@@ -5324,7 +5291,7 @@ bc_x25519_pub_mbedtls_cmd (WORD_LIST *args)
     }
     if (!sk_hex) { builtin_error ("x25519-pub-mbedtls: -k SK_HEX required"); return EX_USAGE; }
     unsigned char sk[32], pk[32];
-    if (bc_unhex (sk_hex, sk, sizeof sk) != 32) {
+    if (bos_hex_decode (sk_hex, sk, sizeof sk) != 32) {
         builtin_error ("x25519-pub-mbedtls: SK_HEX must be 32 bytes (64 hex chars)");
         return EX_USAGE;
     }

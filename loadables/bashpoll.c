@@ -55,6 +55,7 @@
 #include <arpa/inet.h>
 
 #include "loadables.h"
+#include "hex.h"
 #include "trap.h"
 
 struct bp_signal_fd {
@@ -934,15 +935,10 @@ bp_recv_udp (WORD_LIST *args)
   if (hex_out)
     {
       /* Emit payload as hex — NUL-safe through bash $()/var. */
-      static const char nibble[] = "0123456789abcdef";
       char *hexbuf = malloc ((size_t) n * 2 + 2);
       if (!hexbuf)
         { builtin_error ("malloc: %s", strerror (errno)); return EXECUTION_FAILURE; }
-      for (ssize_t i = 0; i < n; i++)
-        {
-          hexbuf[i*2]   = nibble[buf[i] >> 4];
-          hexbuf[i*2+1] = nibble[buf[i] & 0xf];
-        }
+      bos_hex_digits (buf, (size_t) n, hexbuf);
       hexbuf[n*2]   = '\n';
       hexbuf[n*2+1] = '\0';
       ssize_t off = 0, total = n*2 + 1;

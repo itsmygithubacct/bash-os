@@ -80,6 +80,7 @@
 #include <stdint.h>
 
 #include "loadables.h"
+#include "hex.h"
 #include "write-all.h"
 
 /* ---- buf public C API ---- */
@@ -649,15 +650,11 @@ bc_text_cmd (WORD_LIST *args)
     const bc_slot *S = &s->slots[slot_index];
     if (hex_mode) {
         /* Lines joined by '\n' without the final terminator, then '\n'. */
-        static const char d[] = "0123456789abcdef";
         char hex[8192];
         size_t total = S->size ? S->size - 1 : 0;
         for (size_t off = 0; off < total; ) {
             size_t n = total - off < sizeof hex / 2 ? total - off : sizeof hex / 2;
-            for (size_t i = 0; i < n; i++) {
-                hex[2*i] = d[S->bytes[off + i] >> 4];
-                hex[2*i+1] = d[S->bytes[off + i] & 0xF];
-            }
+            bos_hex_digits (S->bytes + off, n, hex);
             fwrite (hex, 1, 2 * n, stdout);
             off += n;
         }

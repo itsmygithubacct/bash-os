@@ -50,27 +50,6 @@ ip4 (const unsigned char *p, char *out, size_t outsz)
 }
 
 static int
-hex_decode (const char *hex, unsigned char *out, size_t outsz)
-{
-  size_t n = 0;
-  int hi = -1;
-  for (const char *p = hex; *p; p++)
-    {
-      if (isspace ((unsigned char) *p)) continue;
-      int v = bos_hex_value ((unsigned char) *p);
-      if (v < 0) return -1;
-      if (hi < 0) hi = v;
-      else
-        {
-          if (n >= outsz) return -1;
-          out[n++] = (unsigned char) ((hi << 4) | v);
-          hi = -1;
-        }
-    }
-  return hi < 0 ? (int) n : -1;
-}
-
-static int
 parse_ip (const char *s, unsigned char out[4])
 {
   struct in_addr a;
@@ -602,7 +581,7 @@ parse_cmd (WORD_LIST *args)
     }
   if (!hex) { builtin_error ("parse-message: HEX [-V VAR]"); return EX_USAGE; }
   unsigned char pkt[BDHCP_MAX_PACKET];
-  int n = hex_decode (hex, pkt, sizeof pkt);
+  int n = bos_hex_decode (hex, pkt, sizeof pkt);
   if (n < 0) { builtin_error ("parse-message: bad hex"); return EX_USAGE; }
   bdhcp_lease l;
   if (parse_msg (pkt, (size_t) n, &l) < 0) { builtin_error ("parse-message: malformed DHCP message"); return EXECUTION_FAILURE; }

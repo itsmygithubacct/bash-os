@@ -69,6 +69,7 @@
 #include <dirent.h>
 
 #include "loadables.h"
+#include "hex.h"
 #include "command-run.h"
 #include "child-wait.h"
 #include "utility-signal.h"
@@ -128,18 +129,13 @@ blpr_open_spool (const char *root, int create)
 static int
 blpr_random_id (char *out)
 {
-    static const char hex[] = "0123456789abcdef";
     unsigned char rb[BLPR_ID_LEN / 2];
     int ufd = open ("/dev/urandom", O_RDONLY | O_CLOEXEC);
     if (ufd < 0) return -1;
     ssize_t n = read (ufd, rb, sizeof rb);
     close (ufd);
     if (n != (ssize_t) sizeof rb) return -1;
-    for (size_t i = 0; i < sizeof rb; i++) {
-        out[i * 2]     = hex[rb[i] >> 4];
-        out[i * 2 + 1] = hex[rb[i] & 0x0f];
-    }
-    out[BLPR_ID_LEN] = '\0';
+    bos_hex_text (rb, sizeof rb, out);
     return 0;
 }
 

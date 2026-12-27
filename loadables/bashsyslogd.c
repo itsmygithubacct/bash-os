@@ -554,7 +554,6 @@ bsd_file_size (const char *path)
 static char *
 bsd_hex_encode (const char *msg, ssize_t len)
 {
-  static const char hex[] = "0123456789abcdef";
   char *out;
   size_t n;
 
@@ -566,12 +565,7 @@ bsd_hex_encode (const char *msg, ssize_t len)
   out = malloc (n * 2 + 2);
   if (!out)
     return NULL;
-  for (size_t i = 0; i < n; i++)
-    {
-      unsigned char c = (unsigned char) msg[i];
-      out[i * 2] = hex[c >> 4];
-      out[i * 2 + 1] = hex[c & 15];
-    }
+  bos_hex_digits (msg, n, out);
   out[n * 2] = '\n';
   out[n * 2 + 1] = '\0';
   return out;

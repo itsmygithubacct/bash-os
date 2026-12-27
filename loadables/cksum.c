@@ -51,6 +51,7 @@
 #include "_mbedtls_sha512.h"
 #include "_monocypher_monocypher.h"
 #include "loadables.h"
+#include "hex.h"
 #include "base64.h"
 #include "crc32.h"
 #include "utility-signal.h"
@@ -330,17 +331,6 @@ bck_alg_digest_len (enum bck_alg alg)
     }
 }
 
-static void
-bck_hex (const unsigned char *digest, size_t len, char *out)
-{
-    static const char hx[] = "0123456789abcdef";
-    for (size_t i = 0; i < len; i++) {
-        out[i * 2] = hx[(digest[i] >> 4) & 0x0f];
-        out[i * 2 + 1] = hx[digest[i] & 0x0f];
-    }
-    out[len * 2] = '\0';
-}
-
 /* RFC 4648 base64 (with '=' padding) of LEN digest bytes, for --base64. */
 static void
 bck_base64 (const unsigned char *d, size_t len, char *out)
@@ -380,7 +370,7 @@ bck_digest_to_hex (const char *text, size_t len, char *out)
         for (int k = 0; k < 3 - pad; k++) bytes[got++] = b[k];
     }
     if (got != len) return -1;
-    bck_hex (bytes, len, out);
+    bos_hex_text (bytes, len, out);
     return 0;
 }
 
@@ -629,7 +619,7 @@ bck_hash_name (const char *name, enum bck_alg alg, char *hex, int quiet, int *mi
         builtin_error ("%s: %s", bck_file_label (name), strerror (saved ? saved : EIO));
         return -1;
     }
-    bck_hex (digest, bck_alg_digest_len (alg), hex);
+    bos_hex_text (digest, bck_alg_digest_len (alg), hex);
     return 0;
 }
 
@@ -808,7 +798,7 @@ bck_print_digest (enum bck_alg alg, const char *name,
         return;
     }
     if (enc == BCK_ENC_BASE64) bck_base64 (digest, dlen, hex);
-    else bck_hex (digest, dlen, hex);
+    else bos_hex_text (digest, dlen, hex);
     /* A newline or a backslash in the name is escaped, and the line is marked. */
     int escape = delim != '\0' && bck_needs_escape (name);
     if (escape) putchar ('\\');

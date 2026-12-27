@@ -81,6 +81,7 @@
 #include <sys/mman.h>
 
 #include "loadables.h"
+#include "hex.h"
 #include "write-all.h"
 
 #define BB_HANDLES_MAX 32
@@ -329,31 +330,6 @@ bb_get_index (const char *s)
     return (int) h;
 }
 
-/* Hex codec for -X mode. */
-static unsigned char *
-bb_hex_decode (const char *hex, size_t *out_len)
-{
-    size_t hl = strlen (hex);
-    if (hl % 2 != 0) return NULL;
-    size_t bl = hl / 2;
-    unsigned char *out = malloc (bl + 1);
-    if (!out) return NULL;
-    for (size_t i = 0; i < bl; i++) {
-        int hi = hex[2*i], lo = hex[2*i+1];
-        hi = (hi >= '0' && hi <= '9') ? hi - '0'
-             : (hi >= 'a' && hi <= 'f') ? hi - 'a' + 10
-             : (hi >= 'A' && hi <= 'F') ? hi - 'A' + 10 : -1;
-        lo = (lo >= '0' && lo <= '9') ? lo - '0'
-             : (lo >= 'a' && lo <= 'f') ? lo - 'a' + 10
-             : (lo >= 'A' && lo <= 'F') ? lo - 'A' + 10 : -1;
-        if (hi < 0 || lo < 0) { free (out); return NULL; }
-        out[i] = (unsigned char) ((hi << 4) | lo);
-    }
-    out[bl] = '\0';
-    *out_len = bl;
-    return out;
-}
-
 /* Hex-encode N bytes into a caller-supplied buffer of at least 2*N bytes.
    Does not NUL-terminate (callers that need a C string pass a 2*N+1 buffer
    and terminate themselves). Used by the streaming text -X path so it can
@@ -362,11 +338,7 @@ bb_hex_decode (const char *hex, size_t *out_len)
 static void
 bb_hex_encode_into (char *out, const unsigned char *data, size_t n)
 {
-    static const char d[] = "0123456789abcdef";
-    for (size_t i = 0; i < n; i++) {
-        out[2*i] = d[data[i] >> 4];
-        out[2*i + 1] = d[data[i] & 0xF];
-    }
+    bos_hex_digits (data, n, out);
 }
 
 static char *
@@ -1109,7 +1081,7 @@ bb_insert_line_cmd (WORD_LIST *args)
     size_t len;
     unsigned char *decoded = NULL;
     if (hex_mode) {
-        decoded = bb_hex_decode (text, &len);
+        decoded = bos_hex_bytes (text, &len);
         if (!decoded) { builtin_error ("insert-line: bad hex input"); return EX_USAGE; }
         bytes = decoded;
     } else {
@@ -1184,7 +1156,7 @@ bb_insert_at_cmd (WORD_LIST *args)
     size_t len = strlen (text);
     unsigned char *decoded = NULL;
     if (hex_mode) {
-        decoded = bb_hex_decode (text, &len);
+        decoded = bos_hex_bytes (text, &len);
         if (!decoded) { builtin_error ("insert-at: bad hex input"); return EX_USAGE; }
         bytes = decoded;
     }
@@ -1287,7 +1259,7 @@ bb_mutate_cmd (WORD_LIST *args)
         const unsigned char *bytes = (const unsigned char *) text;
         unsigned char *decoded = NULL;
         if (hex_mode) {
-            decoded = bb_hex_decode (text, &len);
+            decoded = bos_hex_bytes (text, &len);
             if (!decoded) { builtin_error ("mutate insert-line: bad hex"); return EX_USAGE; }
             bytes = decoded;
         }
@@ -1360,7 +1332,7 @@ bb_mutate_cmd (WORD_LIST *args)
         const unsigned char *bytes = (const unsigned char *) text;
         unsigned char *decoded = NULL;
         if (hex_mode) {
-            decoded = bb_hex_decode (text, &len);
+            decoded = bos_hex_bytes (text, &len);
             if (!decoded) { builtin_error ("mutate insert-at: bad hex"); return EX_USAGE; }
             bytes = decoded;
         }

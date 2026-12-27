@@ -28,6 +28,7 @@
 #include "_mbedtls_sha256.h"
 #include "_monocypher_monocypher.h"
 #include "loadables.h"
+#include "hex.h"
 
 #ifndef O_CLOEXEC
 #  define O_CLOEXEC 02000000
@@ -350,18 +351,6 @@ bi_collect_rel (int rootfd, const char *rel, const bi_vec *excludes,
   return rc;
 }
 
-static void
-bi_hex (const unsigned char *in, size_t n, char *out)
-{
-  static const char h[] = "0123456789abcdef";
-  for (size_t i = 0; i < n; i++)
-    {
-      out[i * 2] = h[in[i] >> 4];
-      out[i * 2 + 1] = h[in[i] & 15];
-    }
-  out[n * 2] = '\0';
-}
-
 static int
 bi_hash_fd (int fd, char sha_hex[65], char blake_hex[129])
 {
@@ -404,8 +393,8 @@ bi_hash_fd (int fd, char sha_hex[65], char blake_hex[129])
     }
   mbedtls_sha256_free (&sha);
   crypto_blake2b_final (&blake, blake_out);
-  bi_hex (sha_out, sizeof sha_out, sha_hex);
-  bi_hex (blake_out, sizeof blake_out, blake_hex);
+  bos_hex_text (sha_out, sizeof sha_out, sha_hex);
+  bos_hex_text (blake_out, sizeof blake_out, blake_hex);
   return 0;
 }
 

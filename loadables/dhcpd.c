@@ -151,29 +151,6 @@ fmt_mac (const unsigned char *p, char *out, size_t n)
   snprintf (out, n, "%02x:%02x:%02x:%02x:%02x:%02x", p[0], p[1], p[2], p[3], p[4], p[5]);
 }
 
-/* ------ hex decode (from dhcp.c, for parse-req verb) ------ */
-
-static int
-hex_decode (const char *hex, unsigned char *out, size_t outsz)
-{
-  size_t n = 0;
-  int hi = -1;
-  for (const char *p = hex; *p; p++)
-    {
-      if (isspace ((unsigned char) *p)) continue;
-      int v = bos_hex_value ((unsigned char) *p);
-      if (v < 0) return -1;
-      if (hi < 0) hi = v;
-      else
-        {
-          if (n >= outsz) return -1;
-          out[n++] = (unsigned char) ((hi << 4) | v);
-          hi = -1;
-        }
-    }
-  return hi < 0 ? (int) n : -1;
-}
-
 static void
 hex_print (const unsigned char *b, int n, char *out, size_t cap)
 {
@@ -502,7 +479,7 @@ bdhcpd_load_cfg (const char *path, struct bdhcpd_cfg *c)
           else if (strcmp (key, "option-43") == 0)
             {
               unsigned char tmp[BDHCPD_PXE43_MAX];
-              int hn = hex_decode (val, tmp, sizeof tmp);
+              int hn = bos_hex_decode (val, tmp, sizeof tmp);
               if (hn >= 0 && hn < BDHCPD_PXE43_MAX)
                 {
                   if (c->pxe43_structured)
@@ -1167,7 +1144,7 @@ bdhcpd_cmd_parse_req (WORD_LIST *args)
   if (!hex) { builtin_error ("parse-req: HEX [-V VAR]"); return EX_USAGE; }
 
   unsigned char pkt[BDHCPD_MAX];
-  int n = hex_decode (hex, pkt, sizeof pkt);
+  int n = bos_hex_decode (hex, pkt, sizeof pkt);
   if (n < 0) { builtin_error ("parse-req: bad hex"); return EX_USAGE; }
 
   struct bdhcpd_req r;
@@ -1291,7 +1268,7 @@ bdhcpd_cmd_respond (WORD_LIST *args)
     }
 
   unsigned char pkt[BDHCPD_MAX];
-  int n = hex_decode (hex, pkt, sizeof pkt);
+  int n = bos_hex_decode (hex, pkt, sizeof pkt);
   if (n < 0)
     { builtin_error ("respond: bad hex"); free (cfg.raw); return EX_USAGE; }
 

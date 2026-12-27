@@ -111,7 +111,6 @@ static int ba_argon2id_raw (const unsigned char *pass, size_t pass_len,
                             unsigned int lanes, unsigned char *out,
                             size_t out_len);
 static int ba_parse_fd (const char *s, int *fdp);
-static void ba_hex_encode (const unsigned char *buf, size_t n, char *out);
 static const char *ba_policy_status_name (unsigned int status);
 
 static void
@@ -472,7 +471,7 @@ ba_privcmd_v2_cmd (WORD_LIST *args, int execute)
 	if (prepared.size != sizeof(prepared) || prepared.version != BASHOS_PRIVCMD_V2_VERSION ||
 	    prepared.reserved[0] || prepared.reserved[1] || !prepared.audit_sequence) { errno = EPROTO; goto failed; }
 	if (!execute) {
-		ba_hex_encode(prepared.request.request_digest, 32, digest);
+		bos_hex_text(prepared.request.request_digest, 32, digest);
 		if (printf("decision=%u reason=%u request_sha256=%s audit_sequence=%llu cache_hit=%u\n",
 		    prepared.decision, prepared.reason, digest, (unsigned long long)prepared.audit_sequence, prepared.cache_hit) < 0 ||
 		    fflush(stdout) || ferror(stdout)) goto done;
@@ -531,10 +530,10 @@ ba_audit_v2_drain_cmd (WORD_LIST *args)
 		if (le32toh(record.size) != sizeof(record) || le32toh(record.version) != BASHOS_AUDIT_V2_VERSION ||
 		    !outcome || outcome >= sizeof(outcomes)/sizeof(outcomes[0]) || !reason || reason >= sizeof(reasons)/sizeof(reasons[0]) ||
 		    command_length >= sizeof(record.command) || cwd_length >= sizeof(record.cwd)) { errno = EPROTO; goto failed; }
-		ba_hex_encode(record.command, command_length, command); ba_hex_encode(record.cwd, cwd_length, cwd);
-		ba_hex_encode(record.request_digest, 32, request); ba_hex_encode(record.policy_digest, 32, policy_hash);
-		ba_hex_encode(record.normalized_policy_digest, 32, normalized); ba_hex_encode(record.cwd_digest, 32, cwd_hash);
-		ba_hex_encode(record.hmac, 32, hmac);
+		bos_hex_text(record.command, command_length, command); bos_hex_text(record.cwd, cwd_length, cwd);
+		bos_hex_text(record.request_digest, 32, request); bos_hex_text(record.policy_digest, 32, policy_hash);
+		bos_hex_text(record.normalized_policy_digest, 32, normalized); bos_hex_text(record.cwd_digest, 32, cwd_hash);
+		bos_hex_text(record.hmac, 32, hmac);
 		length = snprintf(line, sizeof(line),
 			"{\"version\":2,\"epoch\":%llu,\"sequence\":%llu,\"boottime_ns\":%llu,"
 			"\"account_generation\":%llu,\"policy_generation\":%llu,\"group_generation\":%llu,\"verifier_generation\":%llu,"
@@ -706,8 +705,8 @@ ba_privcmd_authz_cmd (WORD_LIST *args)
 
 	char digest_hex[65];
 	char normalized_digest_hex[65];
-	ba_hex_encode (c.r.policy_digest, sizeof c.r.policy_digest, digest_hex);
-	ba_hex_encode (c.r.normalized_policy_digest,
+	bos_hex_text (c.r.policy_digest, sizeof c.r.policy_digest, digest_hex);
+	bos_hex_text (c.r.normalized_policy_digest,
 	               sizeof c.r.normalized_policy_digest, normalized_digest_hex);
 	printf ("decision=%s audit_id=%llu policy_generation=%u policy_status=%s policy_sha256=%s normalized_policy_sha256=%s reason=%s\n",
 	        ba_privcmd_decision_name (c.r.decision),
@@ -1082,8 +1081,8 @@ ba_policy_info_cmd (WORD_LIST *args)
 
 	char digest_hex[65];
 	char normalized_digest_hex[65];
-	ba_hex_encode (p.policy_digest, sizeof p.policy_digest, digest_hex);
-	ba_hex_encode (p.normalized_policy_digest,
+	bos_hex_text (p.policy_digest, sizeof p.policy_digest, digest_hex);
+	bos_hex_text (p.normalized_policy_digest,
 	               sizeof p.normalized_policy_digest, normalized_digest_hex);
 	printf ("status=%s generation=%u policy_sha256=%s normalized_policy_sha256=%s uid=%u gid=%u mode=%04o size=%llu path=%s reason=%s\n",
 	        ba_policy_status_name (p.status), p.generation, digest_hex,
@@ -1255,17 +1254,6 @@ ba_unhex (const char *hex, unsigned char *out, size_t outsz)
 		hi = -1;
 	}
 	return hi < 0 ? (int) o : -1;
-}
-
-static void
-ba_hex_encode (const unsigned char *buf, size_t n, char *out)
-{
-	static const char d[] = "0123456789abcdef";
-	for (size_t i = 0; i < n; i++) {
-		out[i * 2] = d[(buf[i] >> 4) & 0xf];
-		out[i * 2 + 1] = d[buf[i] & 0xf];
-	}
-	out[n * 2] = '\0';
 }
 
 static int
@@ -2003,7 +1991,7 @@ ba_verify_login_cmd (WORD_LIST *args)
 	}
 
 	char hex[BASHOS_AUTH_TOKEN_BYTES * 2 + 1];
-	ba_hex_encode (req.token, sizeof req.token, hex);
+	bos_hex_text (req.token, sizeof req.token, hex);
 	ba_wipe (&req, sizeof req);
 	if (!builtin_bind_variable ((char *) token_var, hex, 0)) {
 		ba_wipe (hex, sizeof hex);

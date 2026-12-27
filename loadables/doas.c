@@ -35,6 +35,7 @@
 #include "_bashos_auth_uapi.h"
 #include "bashcred_privdrop.h"
 #include "loadables.h"
+#include "hex.h"
 #include "write-all.h"
 #include "child-wait.h"
 #include "privcmd-v2-client.h"
@@ -420,18 +421,6 @@ bda_fill_request_digest (struct bashos_auth_privcmd *r,
     rc = mbedtls_sha256_finish (&sha, r->request_digest);
   mbedtls_sha256_free (&sha);
   return rc == 0 ? 0 : -1;
-}
-
-static void
-bda_hex_encode (const unsigned char *buf, size_t n, char *out)
-{
-  static const char h[] = "0123456789abcdef";
-  for (size_t i = 0; i < n; i++)
-    {
-      out[i * 2] = h[buf[i] >> 4];
-      out[i * 2 + 1] = h[buf[i] & 15];
-    }
-  out[n * 2] = '\0';
 }
 
 static const char *
@@ -1391,8 +1380,8 @@ bda_run_authority (const bda_opts *o)
     {
       char digest_hex[65];
       char normalized_digest_hex[65];
-      bda_hex_encode (r.policy_digest, sizeof r.policy_digest, digest_hex);
-      bda_hex_encode (r.normalized_policy_digest,
+      bos_hex_text (r.policy_digest, sizeof r.policy_digest, digest_hex);
+      bos_hex_text (r.normalized_policy_digest,
                       sizeof r.normalized_policy_digest, normalized_digest_hex);
       builtin_error ("v2 authority denied: audit_id=%llu policy_generation=%u policy_status=%s policy_sha256=%s normalized_policy_sha256=%s reason=%s",
                      r.audit_id, r.policy_generation,

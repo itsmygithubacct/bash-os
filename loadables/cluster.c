@@ -22,6 +22,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include "loadables.h"
+#include "hex.h"
 #include "child-wait.h"
 #include "_monocypher_monocypher.h"
 
@@ -164,14 +165,6 @@ bc_random (void *data, size_t n)
     p += r; n -= r;
   }
   return 0;
-}
-
-static void
-bc_hex (char *out, const unsigned char *in, int n)
-{
-  static const char h[] = "0123456789abcdef";
-  for (int i = 0; i < n; i++) { out[2*i] = h[in[i] >> 4]; out[2*i+1] = h[in[i] & 15]; }
-  out[2*n] = 0;
 }
 
 static int
@@ -406,7 +399,7 @@ bc_persist (bc_state *s)
   if (bc_write (s, "cluster_id", s->cluster) || bc_write (s, "node_id", s->node)) return -1;
   snprintf (buf, sizeof buf, "%d\n", s->port); if (bc_write (s, "port", buf)) return -1;
   snprintf (buf, sizeof buf, "%ld\n", (long)getpid ()); if (bc_write (s, "listener_pid", buf)) return -1;
-  bc_hex (buf, s->key, 32); if (bc_write (s, "private_key", buf)) return -1;
+  bos_hex_text (s->key, 32, buf); if (bc_write (s, "private_key", buf)) return -1;
   return bc_roster_write (s) || bc_write (s, "state", "initialized\n") ? -1 : 0;
 }
 
@@ -544,10 +537,10 @@ bc_start (bc_state *s, WORD_LIST *args, int seed)
   if (getsockname (s->fd, (struct sockaddr *)&local, &len)) goto fail;
   s->port = ntohs (local.sin_port); s->seed = seed;
   if (bc_random (random, 16)) goto fail;
-  bc_hex (s->node, random, 16);
+  bos_hex_text (random, 16, s->node);
   if (seed) {
     if (bc_random (random, 16)) goto fail;
-    bc_hex (s->cluster, random, 16);
+    bos_hex_text (random, 16, s->cluster);
     s->count = 1; memcpy (s->rows[0].node, s->node, 32); bc_port_set (s->rows[0].port, s->port);
   }
   if (pipe2 (pipefd, O_CLOEXEC)) goto fail;
