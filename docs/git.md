@@ -1099,8 +1099,8 @@ accepted and changes nothing.
 Where gc leaves the store is not where git leaves it. git puts recent
 unreachable objects into a cruft pack; here they stay loose until they
 are old enough for prune to take them. git also writes a commit-graph, a
-reverse index and, in a bare repository, a bitmap, and this build none of
-them. What the repository
+reverse index and, in a bare repository, a bitmap. Here `gc` writes none of
+them. Use `git commit-graph write --reachable` for a graph. What the repository
 holds afterwards is the same either way, which is what the parity
 scenario compares.
 
@@ -2727,6 +2727,60 @@ symbolic ref — git reads back, and `fsck --strict` stays clean. It also
 holds a `.lock` file and checks that the update is refused with git's
 message and changes nothing.
 
+## Plumbing for scripts and moving history
+
+`git column` reads lines from stdin. It understands row, column, plain and
+dense layouts, width, padding, indent, line separator, raw modes and the
+`column.ui` and `column.<command>` settings. `stripspace` cleans messages,
+strips comments or adds comment prefixes. `interpret-trailers` reads files
+or stdin and supports `--parse`, `--only-input`, `--only-trailers`, `--unfold`
+and adding trailers. It has no in-place editing or configured trailer
+commands. `check-mailmap` accepts contacts and stdin, with optional extra
+mailmap files or blobs.
+
+`check-ref-format` checks branch names, refspec patterns and one-level names
+and can normalize slashes. `refs verify` visits loose names, including
+`--verbose`. It does not check object connectivity. `refs migrate` diagnoses
+the current format and refuses reftable. `init-db` uses the init command.
+`hook run` accepts arguments after `--`, `--ignore-missing` and `--to-stdin`.
+
+`mktree` reads ordinary or NUL-terminated ls-tree records and supports
+`--batch` and `--missing`. It rejects duplicate and unsafe names.
+`unpack-file` writes one blob to a private temporary file.
+`get-tar-commit-id` reads the initial tar blocks. `show-index` reads
+v1 and v2 pack indexes including large offsets.
+
+`commit-graph write` selects packed commits by default, all refs with
+`--reachable`, or object IDs with `--stdin-commits`. It writes a single
+SHA-1 graph under a lock. `verify` rebuilds that layout and compares it
+with the file. Split chains, Bloom filters, extra edges for octopus merges
+and date overflow chunks are outside this implementation. Git can still
+read the commits without using the graph.
+
+`merge-tree` merges two tips into a tree object. `replay` takes one linear
+range with `--onto` or `--advance`, and can include contained branches with
+`--contained`. Its output proposes ref updates. Neither command updates a
+ref, the index or checked-out files. Replay stops at conflicts and refuses
+root and merge commits. The old three-tree form of merge-tree is absent.
+
+`fast-export` accepts one revision or range, `--all`, `--branches` or
+`--tags`. It emits blob and commit marks, ordinary annotated tags, file
+changes and resets, with options for original IDs, full trees, progress,
+marks files, omitting data and the done feature. `fast-import` reads
+counted and delimited data, marks, inline files, M, D, deleteall, from,
+merge, resets, commits and annotated tags. It writes loose objects and
+checks all requested ref updates under lock at the end. A rejected stream
+can leave unreachable objects. Imports do not support deleting refs,
+checkpointing, renaming or copying with R or C, non-raw dates, or the
+default statistics report. Neither direction implements all stream
+features or signed tag handling.
+
+`difftool` uses the external diff runner for `-x` and configured tool
+commands. Automatic GUI selection and directory comparisons are absent.
+`bugreport` creates a new text report with system and enabled-hook details
+and opens the editor. Its questions and build details are specific to this
+implementation. Diagnostic archives are absent.
+
 ## Still to come
 
 What this build says no to is named where the command is described. The ones
@@ -2758,23 +2812,35 @@ met most often:
 - `rev-list --filter=sparse:oid=`, and with `--filter=object:type=` some of the
   objects that `--filter-print-omitted` is to list
 
-These commands of git are not here: `bugreport`, `check-mailmap`,
-`check-ref-format`, `column`, `commit-graph`, `daemon`, `diagnose`, `difftool`,
-`fast-export`, `fast-import`, `fetch-pack`, `filter-branch`, `fmt-merge-msg`,
-`for-each-repo`, `get-tar-commit-id`, `hook`, `http-backend`, `imap-send`,
-`init-db`, `instaweb`, `interpret-trailers`, `mailinfo`, `mailsplit`,
-`maintenance`, `merge-index`, `merge-tree`, `mergetool`, `mktag`, `mktree`,
-`multi-pack-index`, `pack-redundant`, `prune-packed`, `quiltimport`,
-`refs`, `replace`, `replay`, `request-pull`, `rerere`,
-`send-pack`, `show-branch`, `show-index`, `stripspace`, `subtree`,
-`unpack-file`, `update-server-info`, `upload-archive`, and those
-that only git itself starts, such as `remote-https` or `merge-recursive`.
-`git --version` is there, and `git init` does
-what `init-db` does.
+The command sections of Debian Git 2.47.3 `git help -a` included 58 names
+that were absent from this build. This count excludes the two sections on
+interfaces, formats and protocols. The following 18 now have entries in
+the dispatcher. See the plumbing section above for their scope.
+
+`bugreport`, `check-mailmap`, `check-ref-format`, `column`, `commit-graph`,
+`difftool`, `fast-export`, `fast-import`, `get-tar-commit-id`, `hook`,
+`interpret-trailers`, `merge-tree`, `mktree`, `refs`, `replay`, `show-index`,
+`stripspace`, `unpack-file`.
+
+The remaining 40 names in those command sections are
+
+`archimport`, `citool`, `cvsexportcommit`, `cvsimport`, `cvsserver`, `daemon`,
+`diagnose`, `fetch-pack`, `filter-branch`, `fmt-merge-msg`, `for-each-repo`,
+`gitk`, `gitweb`, `gui`, `http-backend`, `imap-send`, `instaweb`, `mailinfo`,
+`mailsplit`, `maintenance`, `merge-index`, `merge-one-file`, `mergetool`,
+`mktag`, `multi-pack-index`, `p4`, `pack-redundant`, `prune-packed`,
+`quiltimport`, `replace`, `request-pull`, `rerere`, `scalar`, `send-email`,
+`send-pack`, `sh-i18n`, `sh-setup`, `show-branch`, `svn`,
+`update-server-info`.
+
+The historical alias `init-db` is also available, though absent from this list.
+This comparison is of names listed in the manual. Some commands there
+require separate packages. Other commands outside that list, such as
+`upload-archive` and the transport helper `remote-https`, are also absent.
 
 Three things git writes beside a pack are not written here: the reverse
 index (`.rev`), a bitmap index, and the cruft pack git puts recent
-unreachable objects into. Nor is the commit-graph. But for the
+unreachable objects into. But for the
 cruft pack they hold nothing that is not in the packs, and git makes them again
 when it wants them.
 

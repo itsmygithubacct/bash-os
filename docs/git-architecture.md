@@ -44,6 +44,7 @@ child.
 |---|---|---|---|
 | loose object | `bgit_write_loose_at` | `tmp_obj_*`, synced, renamed | none: the name is the content |
 | pack and `.idx` | `git_pack_put` | temporary names, synced, the pack renamed first | none |
+| commit graph | `git_cmd_commit_graph` | the lock holds the new graph, synced per `core.fsync` and renamed | `objects/info/commit-graph.lock` |
 | index | `git_index_store`, `bgit_index_write` | `index.tmp*`, synced, renamed | `index.lock` |
 | ref | `bgit_ref_update`, `bgit_ref_set` | the lock file is the new file, synced, renamed | `REF.lock`; for the current branch `HEAD.lock` before it |
 | `HEAD` | `bgit_symref_write`, `git_head_detach` | the same | `HEAD.lock` |
@@ -79,6 +80,12 @@ right: nothing gets its name before the objects it points to have theirs.
 - **repack and gc**: the list of old packs, then what is in use, the new pack
   with its index and folder synced, and only then are old packs and loose copies
   deleted. A pack that came or changed meanwhile stays.
+- **fast-import** writes objects as they arrive. It records the original value
+  of each ref and checks it again under lock through the same transaction
+  as `update-ref --stdin`. A stream rejected before publication can leave
+  new objects without a ref. With `--export-marks` the marks file is locked
+  before the refs and published after them. A failed marks rename can
+  therefore leave the refs ahead of the marks file.
 
 Two locks are taken in one order: `HEAD.lock`, the ref's, `packed-refs.lock`.
 A command that needs several takes them in that order too, or two of them can

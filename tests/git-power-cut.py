@@ -45,6 +45,9 @@ CASES = (
     ('rebase', 'git checkout -q -- . && git rebase -q side'),
     ('cherry-pick', 'git checkout -q -- . && git cherry-pick side >/dev/null'),
     ('reset', 'git reset -q --hard side'),
+    ('commit-graph', 'git commit-graph write --reachable'),
+    ('fast-import', 'printf "commit refs/heads/imported\\ncommitter T <t@t> 1700000000 +0000\\n'
+                    'data 4\\ntest\\nM 100644 inline a\\ndata 3\\nabc\\n\\ndone\\n" | git fast-import --quiet'),
     ('update-ref', 'git update-ref -m moved refs/heads/side "$(git commit-tree -p side -m made side^{tree})"'),
     ('update-ref --stdin', 'printf "option no-deref\\nsymref-update refs/heads/link refs/heads/side\\nupdate refs/heads/side '
                            'main\\nupdate refs/heads/new main\\ndelete refs/tags/gone\\n" | git update-ref --stdin'),

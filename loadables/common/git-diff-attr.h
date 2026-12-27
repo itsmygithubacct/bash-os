@@ -252,6 +252,8 @@ git_diff_file_drop (struct git_diff_file *file)
 /* Run COMMAND with the N WORDS behind it at the top of the working tree. What it
    writes goes to *OUT, or where our own goes, or with NOWHERE to nobody. Returns
    its status, or -1. */
+static const char *git_difftool_script, *git_difftool_prompt;
+
 static int
 git_diff_run (const char *command, char **words, int n, char **out, size_t *out_len, int nowhere)
 {
@@ -264,7 +266,8 @@ git_diff_run (const char *command, char **words, int n, char **out, size_t *out_
     fflush (stderr);
     if (out && pipe2 (ends, O_CLOEXEC) < 0) return -1;
     char *script = xmalloc (strlen (command) + 6);
-    sprintf (script, "%s \"$@\"", command);
+    if (command == git_difftool_script) strcpy (script, command);
+    else sprintf (script, "%s \"$@\"", command);
     pid_t child = fork ();
     if (!child) {
         git_restore_caller_pipe ();
@@ -347,6 +350,7 @@ static const char *
 git_diff_command_of (const struct bgit_diff_rule *rule, int *trusted)
 {
     const char *command = rule->command;
+    if (git_difftool_script) { *trusted = 0; return git_difftool_script; }
     *trusted = rule->trusted;
     if (command) return command;
     if ((command = getenv ("GIT_EXTERNAL_DIFF"))) {
@@ -372,6 +376,15 @@ git_diff_external (const struct bgit_diff_rule *rule, const char *name,
     const char *command = git_diff_command_of (rule, &trusted);
     if (!command || (nowhere && !trusted)) return 0;
     if (!name) return 1;
+    if (git_difftool_prompt) {
+        printf ("\nViewing (%zu/%zu): '%s'\nLaunch '%s' [Y/n]? ", number, all, name, git_difftool_prompt);
+        fflush (stdout);
+        char *answer = NULL;
+        size_t cap = 0;
+        int skip = getline (&answer, &cap, stdin) < 0 || *answer == 'n' || *answer == 'N';
+        free (answer);
+        if (skip) return 1;
+    }
     struct git_diff_file files[2];
     char *words[9], modes[2][16], count[32], total[32];
     memset (files, 0, sizeof files);

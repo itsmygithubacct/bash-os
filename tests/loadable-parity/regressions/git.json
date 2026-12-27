@@ -4445,6 +4445,136 @@
       "timeout": 15,
       "script": "set +e; exec 2>&1; git init -q -b main .\no() { printf '%040d' $1; }\ntry() { rm -f .git/index; echo \"== $1\"; shift; local n=0 e; for e; do n=$((n + 1)); set -- $e; echo \"100644 $(o $n) $1\t$2\"; done | git update-index --index-info; git ls-files -s; }\ntry \"other stages\" \"1 a/b\" \"2 a\" \"0 a/c\"; try \"one stage\" \"2 a/b\" \"2 a\"; try \"folder over file\" \"0 a\" \"0 a/b/c\"\ntry \"merged stays\" \"0 g\" \"3 g\" \"0 g\"; try \"settled\" \"1 g\" \"3 g\" \"0 g\"; try \"last in the index\" \"0 j\" \"3 j/e\" \"0 j/f\"\nrm -f .git/index; echo \"== many\"; for i in {99..10}; do echo \"100644 $(o $i) 0\td$((i % 7))/f$i\"; done | git update-index --index-info\nfor i in {50..10} 12; do echo \"100755 $(o $i) 0\td$((i % 7))/f$i/x\"; done | git update-index --index-info; git ls-files -s | while read -r m h s p; do echo \"${m:3} ${h:36} $p\"; done\n",
       "stdout": "== other stages\n100644 0000000000000000000000000000000000000002 2\ta\n100644 0000000000000000000000000000000000000001 1\ta/b\n100644 0000000000000000000000000000000000000003 0\ta/c\n== one stage\n100644 0000000000000000000000000000000000000002 2\ta\n== folder over file\n100644 0000000000000000000000000000000000000002 0\ta/b/c\n== merged stays\n100644 0000000000000000000000000000000000000003 0\tg\n100644 0000000000000000000000000000000000000002 3\tg\n== settled\n100644 0000000000000000000000000000000000000003 0\tg\n== last in the index\n100644 0000000000000000000000000000000000000001 0\tj\n100644 0000000000000000000000000000000000000002 3\tj/e\n100644 0000000000000000000000000000000000000003 0\tj/f\n== many\n755 0014 d0/f14/x\n755 0021 d0/f21/x\n755 0028 d0/f28/x\n755 0035 d0/f35/x\n755 0042 d0/f42/x\n755 0049 d0/f49/x\n644 0056 d0/f56\n644 0063 d0/f63\n644 0070 d0/f70\n644 0077 d0/f77\n644 0084 d0/f84\n644 0091 d0/f91\n644 0098 d0/f98\n755 0015 d1/f15/x\n755 0022 d1/f22/x\n755 0029 d1/f29/x\n755 0036 d1/f36/x\n755 0043 d1/f43/x\n755 0050 d1/f50/x\n644 0057 d1/f57\n644 0064 d1/f64\n644 0071 d1/f71\n644 0078 d1/f78\n644 0085 d1/f85\n644 0092 d1/f92\n644 0099 d1/f99\n755 0016 d2/f16/x\n755 0023 d2/f23/x\n755 0030 d2/f30/x\n755 0037 d2/f37/x\n755 0044 d2/f44/x\n644 0051 d2/f51\n644 0058 d2/f58\n644 0065 d2/f65\n644 0072 d2/f72\n644 0079 d2/f79\n644 0086 d2/f86\n644 0093 d2/f93\n755 0010 d3/f10/x\n755 0017 d3/f17/x\n755 0024 d3/f24/x\n755 0031 d3/f31/x\n755 0038 d3/f38/x\n755 0045 d3/f45/x\n644 0052 d3/f52\n644 0059 d3/f59\n644 0066 d3/f66\n644 0073 d3/f73\n644 0080 d3/f80\n644 0087 d3/f87\n644 0094 d3/f94\n755 0011 d4/f11/x\n755 0018 d4/f18/x\n755 0025 d4/f25/x\n755 0032 d4/f32/x\n755 0039 d4/f39/x\n755 0046 d4/f46/x\n644 0053 d4/f53\n644 0060 d4/f60\n644 0067 d4/f67\n644 0074 d4/f74\n644 0081 d4/f81\n644 0088 d4/f88\n644 0095 d4/f95\n755 0012 d5/f12/x\n755 0019 d5/f19/x\n755 0026 d5/f26/x\n755 0033 d5/f33/x\n755 0040 d5/f40/x\n755 0047 d5/f47/x\n644 0054 d5/f54\n644 0061 d5/f61\n644 0068 d5/f68\n644 0075 d5/f75\n644 0082 d5/f82\n644 0089 d5/f89\n644 0096 d5/f96\n755 0013 d6/f13/x\n755 0020 d6/f20/x\n755 0027 d6/f27/x\n755 0034 d6/f34/x\n755 0041 d6/f41/x\n755 0048 d6/f48/x\n644 0055 d6/f55\n644 0062 d6/f62\n644 0069 d6/f69\n644 0076 d6/f76\n644 0083 d6/f83\n644 0090 d6/f90\n644 0097 d6/f97\n"
+    },
+    {
+      "id": "ref-format-and-strip",
+      "kind": "contract",
+      "purpose": "Validate and normalize ref names, strip whitespace and handle comment prefixes.",
+      "script": "set -e\nexport LC_ALL=C HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@t GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit check-ref-format --normalize //refs///heads/a\ngit check-ref-format --refspec-pattern 'refs/heads/*'\ngit check-ref-format --branch topic/name\nfor ref in 'a' 'refs/.a' 'refs/a.lock/b' 'a..b/c' 'a/b/' 'a@{b/c' 'a//b' 'refs/*'; do git check-ref-format \"$ref\" || echo \"$? $ref\"; done\nprintf '\\n \\na  \\n\\n\\n b\\t\\n#x\\n' | git stripspace\nprintf '%% x\\na\\n\\n\\n b\\n' | git -c core.commentChar=% stripspace -s\nprintf 'a\\n\\n\\tb\\n' | git stripspace --comment-lines\n",
+      "expected_status": 0,
+      "stdout": "refs/heads/a\ntopic/name\n1 a\n1 refs/.a\n1 refs/a.lock/b\n1 a..b/c\n1 a/b/\n1 a@{b/c\n1 a//b\n1 refs/*\na\n\n b\n#x\na\n\n b\n# a\n#\n#\tb\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "column-layout",
+      "kind": "contract",
+      "purpose": "Column and row layout, dense widths, custom separators, padding and per-command settings.",
+      "script": "set -e\nexport LC_ALL=C HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@t GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\nfor mode in never plain row column row,dense column,dense; do\n  printf 'a\\nbbb\\nc\\nd\\ne\\n' | git column --mode=\"$mode\" --indent=: --width=10 --nl='|'\n  echo .\ndone\nprintf '1\\n22\\n3\\n44\\n' | git -c column.tag=row column --command=tag --padding=2 --width=8\n",
+      "expected_status": 0,
+      "stdout": "a\nbbb\nc\nd\ne\n.\n:a|:bbb|:c|:d|:e|.\n:a   bbb|:c   d|:e|.\n:a   d|:bbb e|:c|.\n:a bbb c|:d e|.\n:a   c e|:bbb d|.\n1   22\n3   44\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "mailmap-and-hooks",
+      "kind": "contract",
+      "purpose": "Map command line and stdin contacts and run a configured hook with input and more than nine arguments.",
+      "script": "set -e\nexport LC_ALL=C HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@t GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main repo\ncd repo\necho 'Mapped <new@x> <old@x>' >.mailmap\nprintf 'Old <OLD@x>\\nplain@x\\n' | git check-mailmap --stdin 'Other <other@x>'\ngit hook run --ignore-missing absent\nprintf '#!/bin/sh\\nread -r line\\necho \"$# $line $*\"\\n' >.git/hooks/demo\nchmod +x .git/hooks/demo\ngit hook run --to-stdin=.mailmap demo -- 1 2 3 4 5 6 7 8 9 10 11 2>&1\n",
+      "expected_status": 0,
+      "stdout": "Other <other@x>\nMapped <new@x>\n<plain@x>\n11 Mapped <new@x> <old@x> 1 2 3 4 5 6 7 8 9 10 11\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "tree-and-archive",
+      "kind": "contract",
+      "purpose": "Rebuild trees from ls-tree output and extract a tar comment and a blob.",
+      "script": "set -e\nexport LC_ALL=C HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@t GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main repo\ncd repo\nprintf 'alpha\\n' >a\ngit add a\ngit commit -qm first\ngit branch base\nprintf 'beta\\n' >'two words'\ngit add .\ngit commit -qm second\ngit ls-tree HEAD | git mktree\ngit ls-tree -z HEAD | git mktree -z\ngit mktree </dev/null\ngit archive --format=tar HEAD | git get-tar-commit-id\ntmp=$(git unpack-file HEAD:a)\ncat \"$tmp\"\n",
+      "expected_status": 0,
+      "stdout": "949ad61b2e1e41f7f55b1d65cc36f31c28f066bf\n949ad61b2e1e41f7f55b1d65cc36f31c28f066bf\n4b825dc642cb6eb9a060e54bf8d69288fbee4904\n63060c3f1d6c6f6952068f86b34a3a06aee4edc3\nalpha\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "graph-and-replay",
+      "kind": "contract",
+      "purpose": "Check graph bytes and replay results while leaving refs and the checkout intact.",
+      "script": "set -e\nexport LC_ALL=C HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@t GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main repo\ncd repo\nprintf 'alpha\\n' >a\ngit add a\ngit commit -qm first\ngit branch base\nprintf 'beta\\n' >'two words'\ngit add .\ngit commit -qm second\ngit refs verify --strict\ngit commit-graph write --reachable\ngit commit-graph verify\ngit hash-object .git/objects/info/commit-graph\ngit replay --onto base base..main\ngit replay --advance base base..main\ngit merge-tree --write-tree base main\ngit show-ref\ngit status --porcelain\n",
+      "expected_status": 0,
+      "stdout": "3618f5e348b279183118864c90a6f554b52a3ce0\nupdate refs/heads/main 63060c3f1d6c6f6952068f86b34a3a06aee4edc3 63060c3f1d6c6f6952068f86b34a3a06aee4edc3\nupdate refs/heads/base 63060c3f1d6c6f6952068f86b34a3a06aee4edc3 978a046908914055dcbd4b73d063bf0da671008c\n949ad61b2e1e41f7f55b1d65cc36f31c28f066bf\n978a046908914055dcbd4b73d063bf0da671008c refs/heads/base\n63060c3f1d6c6f6952068f86b34a3a06aee4edc3 refs/heads/main\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "fast-roundtrip",
+      "kind": "contract",
+      "purpose": "Export and import commits, blob marks, a path with spaces, two branches and an annotated tag.",
+      "script": "set -e\nexport LC_ALL=C HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@t GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main repo\ncd repo\nprintf 'alpha\\n' >a\ngit add a\ngit commit -qm first\ngit branch base\nprintf 'beta\\n' >'two words'\ngit add .\ngit commit -qm second\ngit tag -am release v1\ngit fast-export --all --use-done-feature --show-original-ids >../stream\ncat ../stream\ngit init -q --bare -b main ../copy\ngit -C ../copy fast-import --quiet <../stream\ngit -C ../copy show-ref\ngit -C ../copy ls-tree main\n",
+      "expected_status": 0,
+      "stdout": "feature done\nblob\nmark :1\noriginal-oid 4a58007052a65fbc2fc3f910f2855f45a4058e74\ndata 6\nalpha\n\nreset refs/heads/base\ncommit refs/heads/base\nmark :2\noriginal-oid 978a046908914055dcbd4b73d063bf0da671008c\nauthor T <t@t> 1700000000 +0000\ncommitter T <t@t> 1700000000 +0000\ndata 6\nfirst\nM 100644 :1 a\n\nblob\nmark :3\noriginal-oid 65b2df87f7df3aeedef04be96703e55ac19c2cfb\ndata 5\nbeta\n\ncommit refs/heads/main\nmark :4\noriginal-oid 63060c3f1d6c6f6952068f86b34a3a06aee4edc3\nauthor T <t@t> 1700000000 +0000\ncommitter T <t@t> 1700000000 +0000\ndata 7\nsecond\nfrom :2\nM 100644 :3 \"two words\"\n\ntag v1\nfrom :4\noriginal-oid 9c11eb39aecc07aa1c619405f989ee4d43c0d893\ntagger T <t@t> 1700000000 +0000\ndata 8\nrelease\n\ndone\n978a046908914055dcbd4b73d063bf0da671008c refs/heads/base\n63060c3f1d6c6f6952068f86b34a3a06aee4edc3 refs/heads/main\n9c11eb39aecc07aa1c619405f989ee4d43c0d893 refs/tags/v1\n100644 blob 4a58007052a65fbc2fc3f910f2855f45a4058e74\ta\n100644 blob 65b2df87f7df3aeedef04be96703e55ac19c2cfb\ttwo words\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "fast-inline",
+      "kind": "contract",
+      "purpose": "Read inline data and a delimited message without touching the index.",
+      "script": "set -e\nexport LC_ALL=C HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@t GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main repo\ncd repo\ngit fast-import --quiet <<'END'\nfeature done\ncommit refs/heads/main\nmark :1\ncommitter T <t@t> 1700000000 +0000\ndata <<MSG\nsubject\nMSG\nM 100644 inline dir/f\ndata 3\nabc\n\nget-mark :1\ndone\nEND\ngit cat-file -p main\ngit ls-tree -r main\ngit ls-files\n",
+      "expected_status": 0,
+      "stdout": "d1e296a8251904d0588dea09b51d5d67d6284b2f\ntree e0e8d9a01535c6ab0cc3d3eca83e77d624d1c33b\nauthor T <t@t> 1700000000 +0000\ncommitter T <t@t> 1700000000 +0000\n\nsubject\n100644 blob f2ba8f84ab5c1bce84a7b441cb1959cfc7093b7f\tdir/f\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "bugreport-and-difftool",
+      "kind": "contract",
+      "purpose": "Create an exclusive report file and use a configured noninteractive diff tool.",
+      "script": "set -e\nexport LC_ALL=C HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@t GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main repo\ncd repo\nprintf 'alpha\\n' >a\ngit add a\ngit commit -qm first\ngit branch base\nprintf 'beta\\n' >'two words'\ngit add .\ngit commit -qm second\nexport GIT_EDITOR=:\ngit bugreport -o reports --suffix=fixed 2>&1\ntest -s reports/git-bugreport-fixed.txt\ngit -c diff.tool=demo -c 'difftool.demo.cmd=echo \"$MERGED\"; cat \"$LOCAL\" \"$REMOTE\"' difftool -y base main\n",
+      "expected_status": 0,
+      "stdout": "Created new report at 'reports/git-bugreport-fixed.txt'.\ntwo words\nbeta\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "init-db-and-refs",
+      "kind": "contract",
+      "purpose": "Initialize through the historical spelling and check loose refs and refusal of same-format migration.",
+      "script": "set -e\nexport LC_ALL=C HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@t GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init-db -q -b main repo\ncd repo\ngit commit -qm init --allow-empty\ngit refs verify --verbose 2>&1\ngit refs migrate --ref-format=files 2>&1 || echo $?\ngit symbolic-ref HEAD\n",
+      "expected_status": 0,
+      "stdout": "Checking references consistency\nChecking refs/heads/main\nerror: repository already uses 'files' format\n255\nrefs/heads/main\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "trailers-read-add",
+      "kind": "contract",
+      "purpose": "Read, unfold and append message trailers.",
+      "script": "set -e\nexport LC_ALL=C HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@t GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\nfor opts in --parse --only-trailers --unfold; do\n    printf 'Subject\\n\\nKey: value\\n next\\nOther: field\\n' | git interpret-trailers \"$opts\"\ndone\nprintf 'Subject\\n\\nBody\\n' | git interpret-trailers --trailer 'Issue=42'\n",
+      "expected_status": 0,
+      "stdout": "Key: value next\nOther: field\nKey: value\n next\nOther: field\nSubject\n\nKey: value next\nOther: field\nSubject\n\nBody\n\nIssue: 42\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "show-index-v2",
+      "kind": "contract",
+      "purpose": "Read offsets, object names and CRCs from a synthetic v2 pack index.",
+      "script": "set -e\nexport LC_ALL=C HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@t GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main repo\ncd repo\n{\n    printf '\\377tOc\\0\\0\\0\\2'\n    for ((i=0; i<256; i++)); do printf '\\0\\0\\0\\1'; done\n    printf '\\0abcdefghijklmnopqrs\\022\\064\\126\\170\\0\\0\\0\\014'\n    for ((i=0; i<40; i++)); do printf '\\0'; done\n} | git show-index\n",
+      "expected_status": 0,
+      "stdout": "12 006162636465666768696a6b6c6d6e6f70717273 (12345678)\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "incremental",
+      "kind": "contract",
+      "purpose": "Reuse sparse marks across three incremental exports and imports.",
+      "script": "set -e\nexport LC_ALL=C HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@t GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main repo\ngit init -q -b main --bare copy\ncd repo\nfor i in 1 2 3; do\n echo $i >a\n git add a\n git commit -qm c$i\n git fast-export --all --import-marks-if-exists=../outmarks --export-marks=../outmarks >../stream\n cat ../outmarks ../stream\n git -C ../copy fast-import --quiet --import-marks-if-exists=../inmarks --export-marks=../inmarks <../stream\n git -C ../copy rev-parse HEAD\ndone\ngit fast-export --all --import-marks=../outmarks\n",
+      "expected_status": 0,
+      "stdout": ":2 6d51144d588411ea8aeb8a2e7b6578199aa336c2\nblob\nmark :1\ndata 2\n1\n\nreset refs/heads/main\ncommit refs/heads/main\nmark :2\nauthor T <t@t> 1700000000 +0000\ncommitter T <t@t> 1700000000 +0000\ndata 3\nc1\nM 100644 :1 a\n\n6d51144d588411ea8aeb8a2e7b6578199aa336c2\n:4 178e1745ce86cfe63b49462820cfccbfb66f69d5\n:2 6d51144d588411ea8aeb8a2e7b6578199aa336c2\nblob\nmark :3\ndata 2\n2\n\ncommit refs/heads/main\nmark :4\nauthor T <t@t> 1700000000 +0000\ncommitter T <t@t> 1700000000 +0000\ndata 3\nc2\nfrom :2\nM 100644 :3 a\n\n178e1745ce86cfe63b49462820cfccbfb66f69d5\n:4 178e1745ce86cfe63b49462820cfccbfb66f69d5\n:2 6d51144d588411ea8aeb8a2e7b6578199aa336c2\n:6 02c8f52ef711f2dfc133b28ea0d38362b44eb77f\nblob\nmark :5\ndata 2\n3\n\ncommit refs/heads/main\nmark :6\nauthor T <t@t> 1700000000 +0000\ncommitter T <t@t> 1700000000 +0000\ndata 3\nc3\nfrom :4\nM 100644 :5 a\n\n02c8f52ef711f2dfc133b28ea0d38362b44eb77f\nreset refs/heads/main\nfrom :6\n\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "graph-and-import-locks",
+      "kind": "contract",
+      "purpose": "A competing writer keeps its locks, graph and ref state.",
+      "script": "set -e\nexport LC_ALL=C HOME=$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@t GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'\ngit init -q -b main repo\ncd repo\nprintf 'alpha\\n' >a\ngit add a\ngit commit -qm first\ngit branch base\nprintf 'beta\\n' >'two words'\ngit add .\ngit commit -qm second\ngit commit-graph write --reachable\ngraph=.git/objects/info/commit-graph\necho occupied >\"$graph.lock\"\ngit commit-graph write --reachable 2>/dev/null || echo \"graph $?\"\ncat \"$graph.lock\"\ngit hash-object \"$graph\"\ngit fast-export main >../stream\ngit init -q -b main --bare ../target\necho occupied >../target/refs/heads/main.lock\ngit -C ../target fast-import --quiet <../stream 2>/dev/null || echo \"import $?\"\ncat ../target/refs/heads/main.lock\ngit -C ../target show-ref || echo \"refs $?\"\n",
+      "expected_status": 0,
+      "stdout": "graph 128\noccupied\n3618f5e348b279183118864c90a6f554b52a3ce0\nimport 1\noccupied\nrefs 1\n",
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

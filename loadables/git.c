@@ -6664,41 +6664,45 @@ git_shown_width (const char *name)
    what they come to. */
 static int
 git_columns_fit (const struct git_columns *columns, const int *sizes, int n,
-                 int rows, int padding, int *widths)
+                 int rows, int cols, int padding, int *widths)
 {
-    int cols = (n + rows - 1) / rows, total = 0;
+    int total = 0;
     for (int x = 0; x < cols; x++) {
         widths[x] = 0;
         for (int y = 0; y < rows; y++) {
             int i = columns->way == 'r' ? y * cols + x : x * rows + y;
             if (i < n && sizes[i] + padding > widths[x]) widths[x] = sizes[i] + padding;
         }
+        if (widths[x] > INT_MAX - total) return INT_MAX;
         total += widths[x];
     }
     return total;
 }
 
 static void
-git_columns_print (const struct git_columns *columns, char *const *names, int n,
-                   const char *indent, int padding, int paint)
+git_columns_output (const struct git_columns *columns, char *const *names, int n,
+                    const char *indent, int padding, int paint, int width, const char *nl)
 {
     int *sizes = xmalloc ((n + 1) * sizeof *sizes);
     int *widths = xmalloc ((n + 1) * sizeof *widths);
-    int widest = 0, room = git_screen_width () - 1 - (int) strlen (indent);
+    int widest = 0, room = width - (int) strlen (indent);
     for (int i = 0; i < n; i++) {
         sizes[i] = git_shown_width (names[i]);
         if (sizes[i] > widest) widest = sizes[i];
     }
-    int cols = columns->way == 'p' ? 1 : room / (widest + padding);
+    int cols = columns->way == 'p' || !(widest + padding) ? 1 : room / (widest + padding);
     if (cols < 1) cols = 1;
+    if (n && cols > n) cols = n;
     int rows = (n + cols - 1) / cols;
     for (int x = 0; x < cols && x < n; x++) widths[x] = widest + padding;
     if (columns->dense && columns->way != 'p') {
-        while (rows > 1 && git_columns_fit (columns, sizes, n, rows - 1, padding,
-                                            widths) <= room)
-            rows--;
-        git_columns_fit (columns, sizes, n, rows, padding, widths);
-        cols = (n + rows - 1) / rows;
+        while (rows > 1) {
+            int fewer = rows - 1, more = (n + fewer - 1) / fewer;
+            if (git_columns_fit (columns, sizes, n, fewer, more, padding, widths) > room) break;
+            rows = fewer;
+            cols = more;
+        }
+        git_columns_fit (columns, sizes, n, rows, cols, padding, widths);
     }
     for (int y = 0; y < rows; y++) {
         printf ("%s%s", indent, paint < 0 ? "" : git_paint (paint));
@@ -6710,10 +6714,17 @@ git_columns_print (const struct git_columns *columns, char *const *names, int n,
             if (x + 1 < cols && next < n)
                 printf ("%*s", widths[x] - sizes[i], "");
         }
-        printf ("%s\n", paint < 0 ? "" : git_unpaint (paint));
+        printf ("%s%s", paint < 0 ? "" : git_unpaint (paint), nl);
     }
     free (sizes);
     free (widths);
+}
+
+static void
+git_columns_print (const struct git_columns *columns, char *const *names, int n,
+                   const char *indent, int padding, int paint)
+{
+    git_columns_output (columns, names, n, indent, padding, paint, git_screen_width () - 1, "\n");
 }
 
 /* ---- status ------------------------------------------------------------ */
@@ -8859,6 +8870,7 @@ git_hook_path (git_context *ctx, const char *name, char *path, size_t path_size,
 
 /* A hook has run since git_state_follow looked last. */
 static int git_hook_ran;
+static const char *git_hook_input_path;
 
 /* A hook has run before the merge that comes next. */
 static int git_state_hooked;
@@ -8889,7 +8901,9 @@ git_hook_status (git_context *ctx, const char *name, const char *const *args,
     }
     /* It may read any object that was written so far. */
     if (bgit_loose_settle () < 0) return 1;
-    FILE *in = input ? tmpfile () : fopen ("/dev/null", "re");
+    FILE *in = input ? tmpfile () : fopen (git_hook_input_path ? git_hook_input_path : "/dev/null", "re");
+    if (!in && git_hook_input_path)
+        return git_fatal ("could not open '%s' for reading: %s", git_hook_input_path, strerror (errno));
     if (!in) return 1;
     if (input) { fputs (input, in); fflush (in); rewind (in); }
     fflush (stderr);
@@ -8930,15 +8944,15 @@ git_hook_status (git_context *ctx, const char *name, const char *const *args,
         array_needs_making = 1;
         maybe_make_export_env ();
         environ = export_env;
-        const char *argv[12] = { path };
-        int n = 1;
-        while (args && args[n - 1] && n < 10) { argv[n] = args[n - 1]; n++; }
-        execv (path, (char *const *) argv);
-        if (errno == ENOEXEC) {
-            const char *shell[13] = { "sh" };
-            memcpy ((void *) (shell + 1), (void *) argv, sizeof argv);
-            execv ("/bin/sh", (char *const *) shell);
-        }
+        size_t n = 0;
+        while (args && args[n]) n++;
+        const char **shell = xmalloc ((n + 3) * sizeof *shell);
+        shell[0] = "sh";
+        shell[1] = path;
+        if (n) memcpy (shell + 2, args, n * sizeof *args);
+        shell[n+2] = NULL;
+        execv (path, (char *const *) (shell + 1));
+        if (errno == ENOEXEC) execv ("/bin/sh", (char *const *) shell);
         fprintf (stderr, "fatal: cannot exec '%s': %s\n", path, strerror (errno));
         (void) !write (told[1], "", 1);
         _exit (127);
@@ -38003,6 +38017,11 @@ usage_error:
 }
 
 #include "git-config-cmd.h"
+#include "git-plumbing.h"
+#include "git-commit-graph.h"
+#include "git-replay.h"
+#include "git-fast-import.h"
+#include "git-fast-export.h"
 
 /* ---- dispatch ---------------------------------------------------------- */
 
@@ -38020,10 +38039,15 @@ static const struct {
     { "bisect",       git_cmd_bisect },
     { "blame",        git_cmd_blame },
     { "branch",       git_cmd_branch },
+    { "bugreport",    git_cmd_bugreport },
     { "bundle",       git_cmd_bundle },
     { "cat-file",     git_cmd_cat_file },
     { "check-attr",   git_cmd_check_attr },
     { "check-ignore", git_cmd_check_ignore },
+    { "check-mailmap", git_cmd_check_mailmap },
+    { "check-ref-format", git_cmd_check_ref_format },
+    { "column",       git_cmd_column },
+    { "commit-graph", git_cmd_commit_graph },
     { "credential",   git_cmd_credential },
     { "credential-cache", git_cmd_credential_cache },
     { "credential-store", git_cmd_credential_store },
@@ -38041,16 +38065,23 @@ static const struct {
     { "diff-files",   git_cmd_diff_files },
     { "diff-index",   git_cmd_diff_index },
     { "diff-tree",    git_cmd_diff_tree },
+    { "difftool",     git_cmd_difftool },
+    { "fast-export",  git_cmd_fast_export },
+    { "fast-import",  git_cmd_fast_import },
     { "fetch",        git_cmd_fetch },
     { "for-each-ref", git_cmd_for_each_ref },
     { "format-patch", git_cmd_format_patch },
     { "fsck",         git_cmd_fsck },
     { "gc",           git_cmd_gc },
+    { "get-tar-commit-id", git_cmd_get_tar_commit_id },
     { "grep",         git_cmd_grep },
     { "hash-object",  git_cmd_hash_object },
     { "help",         git_cmd_help },
+    { "hook",         git_cmd_hook },
     { "index-pack",   git_cmd_index_pack },
     { "init",         git_cmd_init },
+    { "init-db",      git_cmd_init },
+    { "interpret-trailers", git_cmd_interpret_trailers },
     { "log",          git_cmd_log },
     { "ls-files",     git_cmd_ls_files },
     { "ls-remote",    git_cmd_ls_remote },
@@ -38058,6 +38089,8 @@ static const struct {
     { "merge",        git_cmd_merge },
     { "merge-base",   git_cmd_merge_base },
     { "merge-file",   git_cmd_merge_file },
+    { "merge-tree",   git_cmd_merge_tree },
+    { "mktree",       git_cmd_mktree },
     { "mv",           git_cmd_mv },
     { "name-rev",     git_cmd_name_rev },
     { "notes",        git_cmd_notes },
@@ -38072,8 +38105,10 @@ static const struct {
     { "rebase",       git_cmd_rebase },
     { "receive-pack", git_cmd_receive_pack },
     { "reflog",       git_cmd_reflog },
+    { "refs",         git_cmd_refs },
     { "remote",       git_cmd_remote },
     { "repack",       git_cmd_repack },
+    { "replay",       git_cmd_replay },
     { "reset",        git_cmd_reset },
     { "restore",      git_cmd_restore },
     { "rev-list",     git_cmd_rev_list },
@@ -38082,13 +38117,16 @@ static const struct {
     { "rm",           git_cmd_rm },
     { "shortlog",     git_cmd_shortlog },
     { "show",         git_cmd_show },
+    { "show-index",   git_cmd_show_index },
     { "show-ref",     git_cmd_show_ref },
     { "stash",        git_cmd_stash },
     { "status",       git_cmd_status },
+    { "stripspace",   git_cmd_stripspace },
     { "submodule",    git_cmd_submodule },
     { "switch",       git_cmd_switch },
     { "symbolic-ref", git_cmd_symbolic_ref },
     { "tag",          git_cmd_tag },
+    { "unpack-file",  git_cmd_unpack_file },
     { "unpack-objects", git_cmd_unpack_objects },
     { "update-index", git_cmd_update_index },
     { "checkout-index", git_cmd_checkout_index },
@@ -38200,6 +38238,9 @@ git_help_summary (void)
    with the option, '?' only in the same word. */
 static const struct { const char *name, *options; } git_short_options[] = {
     { "add",          "nvipefuNA" },
+    { "bugreport",    "o:s:" },
+    { "column",       "" },
+    { "stripspace",   "cs" },
     { "am",           "bin3qsukmcC+p+rS?" },
     { "apply",        "p+N3zC+Rvq" },
     { "blame",        "bfnpctlsewS:C?M?L:izaREFP" },
@@ -38256,6 +38297,9 @@ static const struct { const char *name, *options; } git_long_options[] = {
                 "create-reflog edit-description force merged+! no-merged+! "
                 "column? sort= points-at= ignore-case recurse-submodules "
                 "format=" },
+    { "column", "command= mode? raw-mode= width= indent= nl= padding=" },
+    { "bugreport", "output-directory= suffix= diagnose?" },
+    { "stripspace", "strip-comments comment-lines" },
     { "apply", "exclude=! include=! no-add! stat numstat summary check index "
                "intent-to-add cached apply 3way ours! theirs! union! "
                "whitespace= ignore-space-change ignore-whitespace reverse "
@@ -38566,6 +38610,8 @@ again:
         if (strcmp (command, git_commands[i].name) != 0) continue;
         if (list->next && !strcmp (list->next->word->word, "--help"))
             return git_help_page (command);
+        if (list->next && !list->next->next && !strcmp (list->next->word->word, "-h") &&
+            git_plumbing_help (command)) return GIT_EXIT_USAGE;
         git_context ctx;
         memset (&ctx, 0, sizeof ctx);
         git_encoding_shown = 1;
