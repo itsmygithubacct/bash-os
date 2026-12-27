@@ -101,6 +101,7 @@ od|od
 cmp|cmp
 date|date
 zdump|zdump [-iVv] [-c [L,]U] [-t [L,]U] TIMEZONE...
+zic|zic [OPTION...] [FILE...]
 tzselect|tzselect [-c COORD] [-n LIMIT] [--help] [--version]
 env|env
 xargs|xargs
@@ -583,6 +584,7 @@ hostid|hostid
 sysctl|sysctl
 dmesg|dmesg
 dmidecode|dmidecode [OPTIONS]
+gencat|gencat [OPTION...] [OUTPUT [INPUT...]]
 genl|genl
 mlock|mlock
 utmp|utmp
@@ -617,7 +619,10 @@ scrub|scrub
 bignum|bignum add|sub|mul|divmod|mod|modexp|cmp|bits|shl|shr [-x] ARGS...
 tz|tz
 locale|locale
+locale-gen|locale-gen [--keep-existing]
 localedef|localedef [OPTION...] NAME
+update-locale|update-locale [OPTION...] [VAR[=VALUE]...]
+validlocale|validlocale LOCALE
 scm|scm
 notify|notify
 cluster|cluster
@@ -803,6 +808,7 @@ shasum|shasum [OPTION]... [FILE]...
 b2sum|b2sum [-bctwz] [-l BITS] [--tag] [FILE...]
 md5sum|md5sum [-bctwz] [--tag] [FILE...]
 iconv|iconv [-cs] [-f FROM] [-t TO] [-o FILE] [FILE...]
+iconvconfig|iconvconfig [OPTION...] [DIR...]
 patch|patch [-bEefNRst] [-p N] [-F N] [-i PATCH] [-o OUT] [-d DIR] [FILE [PATCH]]
 gzip|gzip [-cdfkntq1-9] [-S SUFFIX] [FILE...]
 gunzip|gunzip [-cfkntq] [FILE...]

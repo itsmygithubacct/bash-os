@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loadable": "gencat",
+  "reference": "Output recorded with Debian 13 glibc 2.41 in the reference container.",
+  "coverage": [
+    "Compare message numbers, symbolic headers, escaped text, updates, deletions, standard streams and diagnostics."
+  ],
+  "exclusions": [
+    "Help wording is specific to bash-os."
+  ],
+  "cases": [
+    {
+      "id": "behaviour",
+      "kind": "contract",
+      "purpose": "Compare message numbers, symbolic headers, escaped text, updates, deletions, standard streams and diagnostics.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e +o pipefail\nexport LC_ALL=C\ncat >messages <<'SRC'\n$quote \"\n$set Menu\nOpen \"Open a file\"\nClose \"Line one\\nLine two\"\n$set Status\n1 Done\n3 Details\nSRC\ngencat --new -H defs -o catalog messages\necho \"status $?\"\ncat defs\nsha256sum catalog\nprintf '1 start\\n2 middle\\n3 end\\n' | gencat --new numbered -\nsha256sum numbered\nprintf '2 updated\\n3\\n' | gencat numbered\nsha256sum numbered\nprintf '1 text\\n' | gencat | sha256sum\ngencat --usage\ngencat --unknown\necho \"status $?\"\ngencat out missing\necho \"status $?\"\nprintf '1 first\\n1 second\\n' >dup\ngencat --new out dup\necho \"status $?\"\nprintf '%s\\n' '$set 4' '1 end' >more\nprintf '%s\\n' '$set 2' '1 start' >first\ngencat --new --output=multi first more\necho \"status $?\"\nsha256sum multi\nprintf '%s\\n' '$ codeset=UTF-8' '1 caf\u00e9' >utf\ngencat --new --output=utf.cat utf\necho \"status $?\"\nsha256sum utf.cat\n",
+      "stdout": "status 0\n#define StatusSet 0x2\t/* messages:5 */\n\n#define MenuSet 0x1\t/* messages:2 */\n#define MenuOpen 0x1\t/* messages:3 */\n#define MenuClose 0x2\t/* messages:4 */\neae3cde24e8043482f6a329e61f1fd3393b7754cd2bf217cf552ac0073dea749  catalog\n8bf3d4238c15de66d92ca49a5c55dff4fd3b2cbf97c052854ce15fd266846dc2  numbered\nfde3b374a0e011988610a3c96511a085ee66ecb54979321742a48962e61cb047  numbered\nda77b61aa0f5c3f9f5dfe354b89dd8a6043404527ec78051a1f8408d06364517  -\nUsage: gencat [-?V] [-H NAME] [-o NAME] [--header=NAME] [--new] [--output=NAME]\n            [--help] [--usage] [--version] -o OUTPUT-FILE [INPUT-FILE]...\n  or:  gencat [OPTION...] [OUTPUT-FILE [INPUT-FILE]...]\ngencat: unrecognized option '--unknown'\nTry `gencat --help' or `gencat --usage' for more information.\nstatus 64\ncannot open input file `missing': No such file or directory\nstatus 1\ndup:2: duplicated message number\ndup:1: this is the first definition\nstatus 1\nstatus 0\nf7cb75b4a34c4a769d58d4e3c8ae7922ff164e394731078f24c5f867e5bc153d  multi\nstatus 0\nc7bd792897113b45584750e1dc7ddc41f873a9c46cc3e1b07fc5a699e3843ee5  utf.cat\n"
+    }
+  ]
+}

@@ -70,6 +70,7 @@ cut
 cvtsudoers
 date
 zdump
+zic
 tzselect
 dd
 df
@@ -364,6 +365,7 @@ free
 fsck
 fsfreeze
 fstrim
+gencat
 genl
 getconf
 getopt
@@ -396,6 +398,7 @@ ypdomainname
 htop
 hwclock
 iconv
+iconvconfig
 id
 ionice
 ip
@@ -416,7 +419,10 @@ link
 ln
 locale
 login
+locale-gen
 localedef
+update-locale
+validlocale
 logname
 losetup
 lpc

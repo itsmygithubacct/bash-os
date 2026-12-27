@@ -182,12 +182,36 @@
     },
     {
       "loadables": [
+        "locale-gen",
+        "update-locale",
+        "validlocale"
+      ],
+      "kind": "cli",
+      "packages": [
+        "locales"
+      ],
+      "notes": "Compare compilation and diagnostics in isolated fixtures."
+    },
+    {
+      "loadables": [
+        "gencat"
+      ],
+      "kind": "cli",
+      "packages": [
+        "libc-dev-bin"
+      ],
+      "notes": "Compare compilation and diagnostics in isolated fixtures."
+    },
+    {
+      "loadables": [
         "getconf",
         "iconv",
+        "iconvconfig",
         "localedef",
         "pldd",
         "tzselect",
-        "zdump"
+        "zdump",
+        "zic"
       ],
       "kind": "cli",
       "packages": [

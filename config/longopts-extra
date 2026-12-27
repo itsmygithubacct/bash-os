@@ -44,6 +44,7 @@ hexdump: one-byte-octal one-byte-hex one-byte-char canonical two-bytes-decimal t
 hostid: help version
 hostname: domain boot file fqdn all-fqdns help long=fqdn short version alias ip-address all-ip-addresses nis=yp yp
 iconv: from-code to-code list output silent verbose help usage version
+iconvconfig: nostdlib output prefix help usage version
 id: context group groups name real user zero help version
 ipcmk: shmem posix-shmem semaphore posix-semaphore queue posix-mqueue mode name version help
 ldconfig: format ignore-aux-cache print-cache verbose help usage version
@@ -51,6 +52,7 @@ less: auto-buffers buffers chop-long-lines clear-screen color dumb exit-follow-o
 link: help version
 ln: backup directory no-dereference no-target-directory force interactive suffix target-directory logical physical relative symbolic verbose help version
 locale: all-locales charmaps category-name keyword-name verbose help usage version
+locale-gen: keep-existing
 localedef: charmap inputfile repertoire-map force no-hard-links no-warnings posix prefix quiet verbose warnings add-to-archive alias-file big-endian delete-from-archive list-archive little-endian no-archive replace help usage version
 logname: help version
 lexgrog: debug cat man filters whatis encoding help usage version
@@ -113,6 +115,7 @@ uname: all kernel-name nodename kernel-release kernel-version machine processor 
 unexpand: tabs all first-only help version
 uniq: count repeated all-repeated group ignore-case unique skip-fields skip-chars check-chars zero-terminated help version
 unlink: help version
+update-locale: help reset remove locale-file no-checks
 uuidgen: count help hex md5 name namespace random sha1 time time-v6 time-v7 version
 visudo: check export file help no-includes owner perms quiet strict version
 vmstat: active forks slabs one-header stats disk disk-sum partition unit wide timestamp help version no-first
@@ -141,6 +144,7 @@ msguniq: directory output-file repeated unique properties-input stringtable-inpu
 recode-sr-latin: help version
 xgettext: files-from directory default-domain output output-dir language c++ from-code join-existing exclude-file add-comments check sentence-end extract-all keyword flag tag trigraphs its qt kde boost debug color style no-escape escape force-po indent no-location add-location strict string-limit properties-output stringtable-output itstool width no-wrap sort-output sort-by-file omit-header copyright-holder foreign-user package-name package-version msgid-bugs-address msgstr-prefix msgstr-suffix help version verbose
 zcat: force help list quiet synchronous recursive suffix test verbose version
+zic: help version
 zstd: adapt auto-threads decompress dict exclude-compressed fast filelist force format help keep long maxdict no-dict output-dir-flat output-dir-mirror patch-from priority quiet rm rsyncable single-thread size-hint stdout stream-size target-compressed-block-size test trace train train-cover train-fastcover train-legacy ultra verbose version
 zstdcat: adapt auto-threads decompress dict exclude-compressed fast filelist force format help keep long maxdict no-dict output-dir-flat output-dir-mirror patch-from priority quiet rm rsyncable single-thread size-hint stdout stream-size target-compressed-block-size test trace train train-cover train-fastcover train-legacy ultra verbose version
 blkid: cache-file no-encoding no-part-details garbage-collect output list-filesystems match-tag match-token list-one label uuid probe hint info size offset usages match-types version help
@@ -163,6 +167,7 @@ fsck.msdos: help variant
 fsck.vfat: help variant
 fsfreeze: help freeze unfreeze version
 fstrim: all fstab help listed-in version offset length minimum types verbose quiet-unsupported dry-run
+gencat: header new output help usage version
 genetstat: all help interfaces listening numeric programs route statistics tcp udp unix version
 halt: force halt help no-wall no-wtmp poweroff reboot wtmp-only
 hwclock: adjust help localtime show hctosys utc version systohc verbose set param-get param-set param-index vl-read vl-clear noadjfile directisa test date delay rtc adjfile systz predict get update-drift

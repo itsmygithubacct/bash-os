@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loadable": "iconvconfig",
+  "reference": "Output recorded with Debian 13 glibc 2.41 in the reference container.",
+  "coverage": [
+    "Check cache bytes for built-in encodings and custom modules, directory errors and command syntax."
+  ],
+  "exclusions": [
+    "Help wording is specific to bash-os."
+  ],
+  "cases": [
+    {
+      "id": "behaviour",
+      "kind": "contract",
+      "purpose": "Check cache bytes for built-in encodings and custom modules, directory errors and command syntax.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e +o pipefail\nexport LC_ALL=C\nmkdir -p modules/gconv-modules.d\n: >modules/gconv-modules\niconvconfig --nostdlib -o cache modules\necho \"status $?\"\nsha256sum cache\ncat >modules/gconv-modules.d/test.conf <<'SRC'\nalias Z// ZZ//\nmodule ZZ// INTERNAL zz 1\nmodule INTERNAL ZZ// yy 1\nSRC\niconvconfig --nostdlib --output=cache modules\necho \"status $?\"\nsha256sum cache\niconvconfig --nostdlib -o other missing\necho \"status $?\"\niconvconfig --nostdlib -o other\necho \"status $?\"\niconvconfig --usage\niconvconfig --bad\necho \"status $?\"\n",
+      "stdout": "status 0\n055e563d29b6c2023d88198d5ea3cd968f09fb46cf71030eba19e28ea12227ce  cache\nstatus 0\nc4a02cb54ffa149b212b1ff14bf2a5059167961cdb2836306023efa568ce7d5a  cache\niconvconfig: failed to open gconv configuration files in `missing/': No such file or directory\niconvconfig: ensure that the directory contains either a valid gconv-modules file or a gconv-modules.d directory with configuration files with names ending in .conf.\niconvconfig: no output file produced because warnings were issued\nstatus 1\niconvconfig: Directory arguments required when using --nostdlib\nstatus 2\nUsage: iconvconfig [-?V] [-o FILE] [--nostdlib] [--output=FILE] [--prefix=PATH]\n            [--help] [--usage] [--version] [DIR...]\niconvconfig: unrecognized option '--bad'\nTry `iconvconfig --help' or `iconvconfig --usage' for more information.\nstatus 64\n"
+    }
+  ]
+}

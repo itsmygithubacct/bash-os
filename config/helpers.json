@@ -62,6 +62,7 @@
     "atrm": { "requires": ["at"] },
     "atq": { "requires": ["at"] },
     "factor": { "requires": ["coreutils"] },
+    "locale-gen": { "requires": ["localedef"] },
     "dir": { "requires": ["ls"] },
     "vdir": { "requires": ["ls"] },
     "install": { "requires": ["coreutils"] },
