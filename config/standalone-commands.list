@@ -108,6 +108,7 @@ rmmod
 ifconfig
 route
 arp
+arping
 nstat
 rtacct
 lnstat

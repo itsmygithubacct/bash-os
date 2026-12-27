@@ -3882,6 +3882,16 @@
     },
     {
       "loadables": [
+        "arping"
+      ],
+      "kind": "cli",
+      "packages": [
+        "iputils-arping"
+      ],
+      "notes": "Packet tests require a private network namespace in the VM."
+    },
+    {
+      "loadables": [
         "nstat",
         "rtacct",
         "lnstat",

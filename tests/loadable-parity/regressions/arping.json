@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "loadable": "arping",
+  "reference": "Debian 13 iputils-arping 20240905 in the disposable reference VM, LC_ALL=C.",
+  "coverage": [
+    "Option parsing, argument validation, diagnostics and exit status."
+  ],
+  "exclusions": [
+    "Help descriptions use original wording.",
+    "Packet and interface checks run in tests/arping-vm.sh."
+  ],
+  "cases": [
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Check version, missing operands, option clusters and invalid options.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () {\n    echo \"## $*\"\n    rc=0\n    arping \"$@\" </dev/null >out 2>err || rc=$?\n    echo \"status $rc\"\n    sed '/^Usage:/,$d' out\n    sed '/^Usage:/,$d' err\n}\nt -V\nt -h\nt\nt --help\nt --version\nt -x\nt -?\nt -I\nt -s\nt -w\nt -c\nt -i\nt -qbfDUAV\nt -I nosuch -s invalid -V\nrm -f out err\n",
+      "stdout": "## -V\nstatus 0\narping from iputils 20240905\nlibcap: yes, IDN: yes, NLS: no, error.h: yes, getrandom(): yes, __fpending(): yes\n## -h\nstatus 2\n\n## \nstatus 2\n\n## --help\nstatus 2\narping: invalid option -- '-'\n\n## --version\nstatus 2\narping: invalid option -- '-'\n\n## -x\nstatus 2\narping: invalid option -- 'x'\n\n## -?\nstatus 2\n\n## -I\nstatus 2\narping: option requires an argument -- 'I'\n\n## -s\nstatus 2\narping: option requires an argument -- 's'\n\n## -w\nstatus 2\narping: option requires an argument -- 'w'\n\n## -c\nstatus 2\narping: option requires an argument -- 'c'\n\n## -i\nstatus 2\narping: option requires an argument -- 'i'\n\n## -qbfDUAV\nstatus 0\narping from iputils 20240905\nlibcap: yes, IDN: yes, NLS: no, error.h: yes, getrandom(): yes, __fpending(): yes\n## -I nosuch -s invalid -V\nstatus 0\narping from iputils 20240905\nlibcap: yes, IDN: yes, NLS: no, error.h: yes, getrandom(): yes, __fpending(): yes\n"
+    },
+    {
+      "id": "numbers",
+      "kind": "contract",
+      "purpose": "Check integer syntax, range diagnostics and zero handling.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nt () {\n    echo \"## $*\"\n    rc=0\n    arping \"$@\" </dev/null >out 2>err || rc=$?\n    echo \"status $rc\"\n    sed '/^Usage:/,$d' out\n    sed '/^Usage:/,$d' err\n}\nt -c xx -V\nt -c -1 -V\nt -c 0 -V\nt -c 1.5 -V\nt -c 2147483648 -V\nt -i .1 -V\nt -i bad -V\nt -i 0 -V\nt -w 1.5 -V\nt -w -1 -V\nt -w 0 -V\nt -c2 -w3 -i1 -V\nrm -f out err\n",
+      "stdout": "## -c xx -V\nstatus 1\narping: invalid argument: 'xx'\n## -c -1 -V\nstatus 1\narping: invalid argument: '-1': out of range: 1 <= value <= 2147483647\n## -c 0 -V\nstatus 1\narping: invalid argument: '0': out of range: 1 <= value <= 2147483647\n## -c 1.5 -V\nstatus 1\narping: invalid argument: '1.5'\n## -c 2147483648 -V\nstatus 1\narping: invalid argument: '2147483648': out of range: 1 <= value <= 2147483647\n## -i .1 -V\nstatus 1\narping: invalid argument: '.1'\n## -i bad -V\nstatus 1\narping: invalid argument: 'bad'\n## -i 0 -V\nstatus 0\narping from iputils 20240905\nlibcap: yes, IDN: yes, NLS: no, error.h: yes, getrandom(): yes, __fpending(): yes\n## -w 1.5 -V\nstatus 1\narping: invalid argument: '1.5'\n## -w -1 -V\nstatus 1\narping: invalid argument: '-1': out of range: 0 <= value <= 2147483647\n## -w 0 -V\nstatus 0\narping from iputils 20240905\nlibcap: yes, IDN: yes, NLS: no, error.h: yes, getrandom(): yes, __fpending(): yes\n## -c2 -w3 -i1 -V\nstatus 0\narping from iputils 20240905\nlibcap: yes, IDN: yes, NLS: no, error.h: yes, getrandom(): yes, __fpending(): yes\n"
+    }
+  ]
+}
