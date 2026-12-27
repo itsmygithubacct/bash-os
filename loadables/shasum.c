@@ -311,6 +311,7 @@ shas_usage (void)
 int
 shasum_builtin (WORD_LIST *list)
 {
+    shas_lines = 0;
     enum { TAG = 256, IGNORE, STRICT };
     static const struct bos_longopt longopts[] = {
         { "algorithm", 1, 'a' }, { "binary", 0, 'b' }, { "check", 0, 'c' }, { "tag", 0, TAG },
@@ -365,7 +366,6 @@ shasum_builtin (WORD_LIST *list)
     }
     if (rc == 1) fputs ("Try 'shasum --help' for more information.\n", stderr);
     if (rc < 0) {
-        shas_lines = 0;
         char **names = g.noperands ? g.operands : input, hex[129];
         rc = 0;
         for (; *names && !bos_program_is_dead (); names++) {
