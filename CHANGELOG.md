@@ -44,6 +44,11 @@ All notable changes to bash-os are recorded here. Versions follow
   `sar` reports and records the activity of the system in the files of sysstat.
 - `tc` is a new command for the queues, classes and filters of network
   interfaces.
+- `apt`, `apt-get`, `apt-mark` and `apt-cdrom` are new commands. They read,
+  search and compare packages themselves, and hand installing and removing to
+  Debian's own apt; where that is missing they refuse before a change.
+- `gpg` and `gpgv` are new commands that hand all work with keys to Debian's
+  GnuPG where it is installed, and can check, encrypt and decrypt without it.
 - `debconf`, `debconf-show`, `debconf-set-selections`, `dpkg-reconfigure`,
   `dpkg-preconfigure` and the others of debconf are new commands that ask and
   keep the answers of Debian's packages, in the same database.
@@ -184,6 +189,10 @@ All notable changes to bash-os are recorded here. Versions follow
   `/(/` finds a parenthesis and `/\(e\)\1/` a doubled letter. It took them for
   extended ones, and left a carriage return at the end of a line out.
 - `od -t f` writes 100 and 690 in full, and not as `1e+02` and `6.9e+02`.
+- `login` takes a name and the options of Debian's, asks for name and password
+  and starts the session. The commands for scripts are now behind
+  `login --bash-os`, as in `login --bash-os lookup USER`. Unknown names, locked
+  accounts and wrong passwords get the same answer after the same time.
 
 ## 0.1.12 — 2026-12-27
 
