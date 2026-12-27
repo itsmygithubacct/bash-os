@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "loadable": "mkfs.vfat",
+  "reference": "Recorded with dosfstools 4.2 on Debian 13.",
+  "coverage": [
+    "FAT12, FAT16 and FAT32 layouts and option diagnostics."
+  ],
+  "exclusions": [
+    "Block devices require the disposable VM.",
+    "Help descriptions use independent wording."
+  ],
+  "cases": [
+    {
+      "id": "images",
+      "kind": "contract",
+      "purpose": "Compare entire images, including FAT copies, root labels and boot records.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nset +e\nmake_image () {\n    mkfs.vfat --invariant -C img \"$@\" 2>&1\n    echo \"status $?\"\n    cksum < img\n    rm img\n}\nmake_image 360\nmake_image 1440 -n FLOPPY\nmake_image 2048 -a -s1 -F12 -f1 -i 10203040 -M 0xf9 -D 1\nmake_image 8192 -F16 -s2 -n \"DATA DISK\" -v\nmake_image 4096 -F32 -n TEST -b3 -R8 -v\nmake_image 2048 -S1024 --offset=4 -g 8/16 -h 4 --mbr=yes\nmake_image 1024 --variant=atari\nprintf '100\\n200\\n' > bad\nmake_image 1440 -l bad\nprintf 'A\\tB\\n' | make_image 1024 -m -\n",
+      "stdout": "mkfs.fat 4.2 (2021-01-31)\nstatus 0\n229900363 368640\nmkfs.fat 4.2 (2021-01-31)\nstatus 0\n2742484119 1474560\nmkfs.fat 4.2 (2021-01-31)\nstatus 0\n4196158316 2097152\nmkfs.fat 4.2 (2021-01-31)\nimg has 2 heads and 32 sectors per track,\nhidden sectors 0x0000;\nlogical sector size is 512,\nusing 0xf8 media descriptor, with 16384 sectors;\ndrive number 0x80;\nfilesystem has 2 16-bit FATs and 2 sectors per cluster.\nFAT size is 32 sectors, and provides 8143 clusters.\nThere are 2 reserved sectors.\nRoot directory contains 512 slots and uses 32 sectors.\nVolume ID is 1234abcd, volume label DATA DISK.\nstatus 0\n1249544072 8388608\nWARNING: Number of clusters for 32 bit FAT is less then suggested minimum.\nmkfs.fat 4.2 (2021-01-31)\nimg has 2 heads and 32 sectors per track,\nhidden sectors 0x0000;\nlogical sector size is 512,\nusing 0xf8 media descriptor, with 8192 sectors;\ndrive number 0x80;\nfilesystem has 2 32-bit FATs and 1 sector per cluster.\nFAT size is 63 sectors, and provides 8058 clusters.\nThere are 8 reserved sectors.\nVolume ID is 1234abcd, volume label TEST.\nstatus 0\n3609101246 4194304\nmkfs.fat 4.2 (2021-01-31)\nstatus 0\n3692335897 2101248\nmkfs.fat 4.2 (2021-01-31)\nstatus 0\n2724890868 1048576\nmkfs.fat 4.2 (2021-01-31)\n2 bad blocks\nstatus 0\n1794726557 1474560\nmkfs.fat 4.2 (2021-01-31)\nstatus 0\n442972690 1048576\n"
+    },
+    {
+      "id": "errors",
+      "kind": "contract",
+      "purpose": "Check failed creation, existing files and incompatible options.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nset +e\nrun () { mkfs.vfat --invariant \"$@\" 2>&1; echo \"status $?\"; }\nrun absent\nrun -C file\nrun -C tiny 32\nrun -C tiny 1024\nrun -C small 1024 -F16\nrun -C bad 128 -n \"BAD/NAME\"\nrun -C backup 256 -F32 -b1\nrun -C long 256 -n ABCDEFGHIJKL\nrun -C clash 1024 -c -l list\nrun -C lower 1024 -n lower\nrun lower 512\ncksum < lower\n",
+      "stdout": "mkfs.vfat: unable to open absent: No such file or directory\nmkfs.fat 4.2 (2021-01-31)\nstatus 1\nmkfs.vfat: Need intended size with -C.\nmkfs.fat 4.2 (2021-01-31)\nstatus 1\nmkfs.vfat: Too few blocks for viable filesystem\nmkfs.fat 4.2 (2021-01-31)\nstatus 1\nmkfs.vfat: file tiny already exists\nmkfs.fat 4.2 (2021-01-31)\nstatus 1\nmkfs.vfat: Attempting to create a too small or a too large filesystem\nmkfs.fat 4.2 (2021-01-31)\nstatus 1\nmkfs.vfat: Labels with characters *?.,;:/\\|+=<>[]\" are not allowed\n\nmkfs.fat 4.2 (2021-01-31)\nstatus 1\nWARNING: Number of clusters for 32 bit FAT is less then suggested minimum.\nmkfs.vfat: Backup boot sector must not be same as info sector (1)\nmkfs.fat 4.2 (2021-01-31)\nstatus 1\nmkfs.vfat: Label can be no longer than 11 characters\nmkfs.fat 4.2 (2021-01-31)\nstatus 1\nmkfs.vfat: -c and -l are incompatible\nmkfs.fat 4.2 (2021-01-31)\nstatus 1\nmkfs.fat: Warning: lowercase labels might not work properly on some systems\nmkfs.fat 4.2 (2021-01-31)\nstatus 0\nWarning: block count mismatch: found 1024 but assuming 512.\nmkfs.fat 4.2 (2021-01-31)\nstatus 0\n4294471608 1048576\n"
+    },
+    {
+      "id": "reuse",
+      "kind": "contract",
+      "purpose": "Check untouched data, unaligned sector counts and formatting at an offset.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nset +e\nexec 2>&1\ntruncate -s 8389120 img\nprintf 'tail' | dd of=img bs=1 seek=8000000 conv=notrunc status=none\nmkfs.vfat --invariant -a -n SAVED -v img\ncksum < img\nmkfs.vfat --invariant --offset=2048 -F32 -i 42 img\ncksum < img\nmkfs.vfat --invariant -g 16/63 -h 64 -r 17 -R 2 img 2048\ncksum < img\n",
+      "stdout": "mkfs.fat 4.2 (2021-01-31)\nimg has 2 heads and 32 sectors per track,\nhidden sectors 0x0000;\nlogical sector size is 512,\nusing 0xf8 media descriptor, with 16385 sectors;\ndrive number 0x80;\nfilesystem has 2 12-bit FATs and 4 sectors per cluster.\nFAT size is 12 sectors, and provides 4082 clusters.\nThere is 1 reserved sector.\nRoot directory contains 512 slots and uses 32 sectors.\nVolume ID is 1234abcd, volume label SAVED.\n4241623613 8389120\nWARNING: Number of clusters for 32 bit FAT is less then suggested minimum.\nmkfs.fat 4.2 (2021-01-31)\n4021673199 8389120\nWarning: block count mismatch: found 8192 but assuming 2048.\nmkfs.fat 4.2 (2021-01-31)\n468286714 8389120\n"
+    }
+  ]
+}

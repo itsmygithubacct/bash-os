@@ -121,8 +121,10 @@ zstdcat: adapt auto-threads decompress dict exclude-compressed fast filelist for
 blkid: cache-file no-encoding no-part-details garbage-collect output list-filesystems match-tag match-token list-one label uuid probe hint info size offset usages match-types version help
 blockdev: flushbufs getalignoff getbsz getdiscardzeroes getdiskseq getfra getiomin getioopt getmaxsect getpbsz getra getro getsize getsize64 getss getsz getzonesz help report rereadpt setbsz setfra setra setro setrw version
 dmsetup: addnodeoncreate addnodeonresume checks columns concise deferred exec force gid headings help inactive major manglename minor mode nameprefixes noflush noheadings nolockfs noopencount notable noudevrules noudevsync readahead readonly retry select separator setuuid showkeys sort table target tree udevcookie uid uuid verbose verifyudev version yes
+fatlabel: codepage help reset version volume-id
 fdisk: bytes color compatibility cylinders getsz heads help list list-details lock noauto-pt output protect-boot sectors sector-size type units version wipe wipe-partitions
 fsck: help version
+fsck.fat: help variant
 fsfreeze: help freeze unfreeze version
 fstrim: all fstab help listed-in version offset length minimum types verbose quiet-unsupported dry-run
 genetstat: all help interfaces listening numeric programs route statistics tcp udp unix version
@@ -131,6 +133,9 @@ halt: force halt help no-wall no-wtmp poweroff reboot wtmp-only
 hwclock: adjust help localtime show hctosys utc version systohc verbose set param-get param-set param-index vl-read vl-clear noadjfile directisa test date delay rtc adjfile systz predict get update-drift
 losetup: all set-capacity detach detach-all find nooverlap help associated json list sector-size noheadings offset output output-all sizelimit partscan read-only direct-io raw loop-ref show verbose version
 mkfs: help type verbose version
+mkdosfs: codepage help invariant mbr offset variant
+mkfs.fat: codepage help invariant mbr offset variant
+mkfs.vfat: codepage help invariant mbr offset variant
 mkswap: check force quiet pagesize label swapversion uuid endianness offset size file version help lock verbose
 poweroff: force halt help no-wall no-wtmp poweroff reboot wtmp-only
 reboot: force halt help no-wall no-wtmp poweroff reboot wtmp-only

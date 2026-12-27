@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "loadable": "fsck.fat",
+  "reference": "Recorded with dosfstools 4.2 on Debian 13.",
+  "coverage": [
+    "Geometry, allocation counts, boot checking, read-only and automatic repair modes."
+  ],
+  "exclusions": [
+    "Block devices require the disposable VM.",
+    "Help descriptions use independent wording."
+  ],
+  "cases": [
+    {
+      "id": "layouts",
+      "kind": "contract",
+      "purpose": "Inspect formatted volumes, count files and verify both FATs.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nset +e\nexec 2>&1\nfor opts in \"1440\" \"8192 -s2 -F16\" \"2048 -F32\"; do\n    mkfs.fat --invariant -C img $opts -n CHECK\n    fsck.fat -nvl img\n    fsck.fat -nV img\n    fsck.fat -b img\n    fsck.fat -nF2 img\n    rm img\ndone\n",
+      "stdout": "mkfs.fat 4.2 (2021-01-31)\nfsck.fat 4.2 (2021-01-31)\nChecking we can access the last sector of the filesystem\nBoot sector contents:\nSystem ID \"mkfs.fat\"\nMedia byte 0xf0 (5.25\" or 3.5\" HD floppy)\n       512 bytes per logical sector\n       512 bytes per cluster\n         1 reserved sector\nFirst FAT starts at byte 512 (sector 1)\n         2 FATs, 12 bit entries\n      4608 bytes per FAT (= 9 sectors)\nRoot directory starts at byte 9728 (sector 19)\n       224 root directory entries\nData area starts at byte 16896 (sector 33)\n      2847 data clusters (1457664 bytes)\n18 sectors/track, 2 heads\n         0 hidden sectors\n      2880 sectors total\nChecking file /CHECK\nChecking for unused clusters.\nimg: 1 files, 0/2847 clusters\nfsck.fat 4.2 (2021-01-31)\nStarting check/repair pass.\nStarting verification pass.\nimg: 1 files, 0/2847 clusters\nfsck.fat 4.2 (2021-01-31)\nfsck.fat 4.2 (2021-01-31)\nUsing second FAT.\nimg: 1 files, 0/2847 clusters\nmkfs.fat 4.2 (2021-01-31)\nfsck.fat 4.2 (2021-01-31)\nChecking we can access the last sector of the filesystem\nBoot sector contents:\nSystem ID \"mkfs.fat\"\nMedia byte 0xf8 (hard disk)\n       512 bytes per logical sector\n      1024 bytes per cluster\n         2 reserved sectors\nFirst FAT starts at byte 1024 (sector 2)\n         2 FATs, 16 bit entries\n     16384 bytes per FAT (= 32 sectors)\nRoot directory starts at byte 33792 (sector 66)\n       512 root directory entries\nData area starts at byte 50176 (sector 98)\n      8143 data clusters (8338432 bytes)\n32 sectors/track, 2 heads\n         0 hidden sectors\n     16384 sectors total\nChecking file /CHECK\nChecking for unused clusters.\nimg: 1 files, 0/8143 clusters\nfsck.fat 4.2 (2021-01-31)\nStarting check/repair pass.\nStarting verification pass.\nimg: 1 files, 0/8143 clusters\nfsck.fat 4.2 (2021-01-31)\nfsck.fat 4.2 (2021-01-31)\nUsing second FAT.\nimg: 1 files, 0/8143 clusters\nWARNING: Number of clusters for 32 bit FAT is less then suggested minimum.\nmkfs.fat 4.2 (2021-01-31)\nWarning: Filesystem is FAT32 according to fat_length and fat32_length fields,\n  but has only 4000 clusters, less than the required minimum of 65525.\n  This may lead to problems on some systems.\nfsck.fat 4.2 (2021-01-31)\nChecking we can access the last sector of the filesystem\nBoot sector contents:\nSystem ID \"mkfs.fat\"\nMedia byte 0xf8 (hard disk)\n       512 bytes per logical sector\n       512 bytes per cluster\n        32 reserved sectors\nFirst FAT starts at byte 16384 (sector 32)\n         2 FATs, 32 bit entries\n     16384 bytes per FAT (= 32 sectors)\nRoot directory start at cluster 2 (arbitrary size)\nData area starts at byte 49152 (sector 96)\n      4000 data clusters (2048000 bytes)\n16 sectors/track, 2 heads\n         0 hidden sectors\n      4096 sectors total\nChecking file /\nChecking file /CHECK\nChecking for unused clusters.\nChecking free cluster summary.\nimg: 1 files, 1/4000 clusters\nWarning: Filesystem is FAT32 according to fat_length and fat32_length fields,\n  but has only 4000 clusters, less than the required minimum of 65525.\n  This may lead to problems on some systems.\nfsck.fat 4.2 (2021-01-31)\nStarting check/repair pass.\nStarting verification pass.\nimg: 1 files, 1/4000 clusters\nWarning: Filesystem is FAT32 according to fat_length and fat32_length fields,\n  but has only 4000 clusters, less than the required minimum of 65525.\n  This may lead to problems on some systems.\nfsck.fat 4.2 (2021-01-31)\nWarning: Filesystem is FAT32 according to fat_length and fat32_length fields,\n  but has only 4000 clusters, less than the required minimum of 65525.\n  This may lead to problems on some systems.\nfsck.fat 4.2 (2021-01-31)\nUsing second FAT.\nimg: 1 files, 1/4000 clusters\n"
+    },
+    {
+      "id": "damaged",
+      "kind": "contract",
+      "purpose": "Check truncated input and dirty flags, then verify automatic repair.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nset +e\nexec 2>&1\nrun () { fsck.fat \"$@\"; echo \"status $?\"; }\nrun -n missing\nprintf abc > short\nrun -n short\ntruncate -s 1024 zero\nrun -n zero\nmkfs.fat --invariant -C img 1440\nprintf '\\001' | dd of=img bs=1 seek=37 conv=notrunc status=none\nrun -n img\nrun -a img\nrun -n img\ncksum < img\n",
+      "stdout": "open: No such file or directory\nfsck.fat 4.2 (2021-01-31)\nstatus 6\nGot 3 bytes instead of 512 at 0\nfsck.fat 4.2 (2021-01-31)\nstatus 1\nLogical sector size is zero.\nfsck.fat 4.2 (2021-01-31)\nstatus 1\nmkfs.fat 4.2 (2021-01-31)\nfsck.fat 4.2 (2021-01-31)\nDirty bit is set. Fs was not properly unmounted and some data may be corrupt.\n Automatically removing dirty bit.\n\nLeaving filesystem unchanged.\nimg: 0 files, 0/2847 clusters\nstatus 1\nfsck.fat 4.2 (2021-01-31)\nDirty bit is set. Fs was not properly unmounted and some data may be corrupt.\n Automatically removing dirty bit.\n\n*** Filesystem was changed ***\nWriting changes.\nimg: 0 files, 0/2847 clusters\nstatus 1\nfsck.fat 4.2 (2021-01-31)\nimg: 0 files, 0/2847 clusters\nstatus 0\n857836728 1474560\n"
+    },
+    {
+      "id": "repair",
+      "kind": "contract",
+      "purpose": "Repair a short file chain, recover an orphan and reconcile different FAT copies.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nset +e\nexec 2>&1\nmkfs.fat --invariant -C img 1440\npatch () { printf '%b' \"$2\" | dd of=img bs=1 seek=\"$1\" conv=notrunc status=none; }\ncheck () { fsck.fat \"$@\" img; echo \"status $?\"; cksum < img; }\npatch 9728 'FILE    BIN\\0040'\npatch 9754 '\\0002\\0000\\0001\\0004'\nfor pos in 515 5123; do patch \"$pos\" '\\0377\\0017\\0000\\0377\\0017'; done\ncheck -nl\ncheck -a\ncheck -nl\npatch 512 '\\0000'\ncheck -n\ncheck -p\ncheck -n\n",
+      "stdout": "mkfs.fat 4.2 (2021-01-31)\nfsck.fat 4.2 (2021-01-31)\nChecking file /FILE.BIN\n/FILE.BIN\n  File size is 1025 bytes, cluster chain length is 512 bytes.\n  Truncating file to 512 bytes.\nReclaimed 1 unused cluster (512 bytes).\n\nLeaving filesystem unchanged.\nimg: 1 files, 1/2847 clusters\nstatus 1\n4067649860 1474560\nfsck.fat 4.2 (2021-01-31)\n/FILE.BIN\n  File size is 1025 bytes, cluster chain length is 512 bytes.\n  Truncating file to 512 bytes.\nReclaimed 1 unused cluster (512 bytes) in 1 chain.\n\n*** Filesystem was changed ***\nWriting changes.\nimg: 2 files, 2/2847 clusters\nstatus 1\n836548299 1474560\nfsck.fat 4.2 (2021-01-31)\nChecking file /FILE.BIN\nChecking file /FSCK0000.REC\nimg: 2 files, 2/2847 clusters\nstatus 0\n836548299 1474560\nfsck.fat 4.2 (2021-01-31)\nFATs differ - using second FAT.\n\nLeaving filesystem unchanged.\nimg: 2 files, 2/2847 clusters\nstatus 1\n865904087 1474560\nfsck.fat 4.2 (2021-01-31)\nFATs differ - using second FAT.\n\n*** Filesystem was changed ***\nWriting changes.\nimg: 2 files, 2/2847 clusters\nstatus 1\n836548299 1474560\nfsck.fat 4.2 (2021-01-31)\nimg: 2 files, 2/2847 clusters\nstatus 0\n836548299 1474560\n"
+    }
+  ]
+}

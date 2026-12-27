@@ -213,6 +213,11 @@ sulogin|sulogin [OPTION]... [TTY]
 ctrlaltdel|ctrlaltdel [hard|soft]
 fsck.minix|fsck.minix [-larvsmf] DEVICE
 mkfs.minix|mkfs.minix [OPTION]... DEVICE [BLOCKS]
+fatlabel|fatlabel [OPTION]... DEVICE [NEW]
+fsck.fat|fsck.fat [OPTION]... DEVICE
+mkdosfs|mkdosfs [OPTION]... DEVICE [BLOCKS]
+mkfs.fat|mkfs.fat [OPTION]... DEVICE [BLOCKS]
+mkfs.vfat|mkfs.vfat [OPTION]... DEVICE [BLOCKS]
 sfdisk|[OPTION]... DEVICE [[-N] N], or COMMAND [DEVICE]...
 wdctl|wdctl [-FInOrTx] [-f LIST] [-o LIST] [-s SEC] [-p SEC] [-g NAME] [DEVICE]...
 zramctl|zramctl [-bn] [-o LIST] [DEVICE] | -r DEVICE... | [-a NAME] [-p TEXT] [-t N] -s SIZE {-f|DEVICE}

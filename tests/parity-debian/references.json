@@ -3678,6 +3678,56 @@
     },
     {
       "loadables": [
+        "fatlabel"
+      ],
+      "kind": "cli",
+      "packages": [
+        "dosfstools"
+      ],
+      "notes": "Compare FAT image operations selected by the fixtures."
+    },
+    {
+      "loadables": [
+        "fsck.fat"
+      ],
+      "kind": "cli",
+      "packages": [
+        "dosfstools"
+      ],
+      "notes": "Compare FAT image operations selected by the fixtures."
+    },
+    {
+      "loadables": [
+        "mkdosfs"
+      ],
+      "kind": "cli",
+      "packages": [
+        "dosfstools"
+      ],
+      "notes": "Compare FAT image operations selected by the fixtures."
+    },
+    {
+      "loadables": [
+        "mkfs.fat"
+      ],
+      "kind": "cli",
+      "packages": [
+        "dosfstools"
+      ],
+      "notes": "Compare FAT image operations selected by the fixtures."
+    },
+    {
+      "loadables": [
+        "mkfs.vfat"
+      ],
+      "kind": "cli",
+      "packages": [
+        "dosfstools"
+      ],
+      "notes": "Compare FAT image operations selected by the fixtures."
+    },
+    {
+      "loadables": [
         "mkfs.minix"
       ],
       "kind": "cli",

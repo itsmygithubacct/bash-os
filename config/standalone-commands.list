@@ -153,6 +153,11 @@ sulogin
 ctrlaltdel
 fsck.minix
 mkfs.minix
+fatlabel
+fsck.fat
+mkdosfs
+mkfs.fat
+mkfs.vfat
 sfdisk
 wdctl
 zramctl
