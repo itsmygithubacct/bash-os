@@ -4,7 +4,8 @@
   "reference": "Recorded with Debian 13 debconf and debconf-utils in the reference container.",
   "coverage": [
     "input",
-    "files"
+    "files",
+    "Check private database routing, modes, flags and display after registering a password template."
   ],
   "exclusions": [
     "System package changes and interactive frontends."
@@ -13,10 +14,10 @@
     {
       "id": "input",
       "kind": "contract",
-      "purpose": "Check input handling against Debian 13 with a private database.",
+      "purpose": "Check input handling against Debian 13 with a private database. Require password redaction even in verbose diagnostics, unlike Debian.",
       "script": "set +e\nexec 2>&1\nexport HOME=$PWD DEBCONF_SYSTEMRC=$PWD/rc DEBIAN_FRONTEND=noninteractive LC_ALL=C\nprintf 'Config: config\\nTemplates: templates\\n\\nName: config\\nDriver: File\\nFilename: %s/c\\n\\nName: templates\\nDriver: File\\nFilename: %s/t\\n' \"$PWD\" \"$PWD\" >rc\np(){ echo \"== $*\"; \"$@\"; echo \"rc=$?\"; }\np debconf-set-selections --verbose <<'END'\n# ignored\nbad line\npkg a string hello\\\n world\npkg a seen false\npkg bad fake ignored\npkg b boolean yes\npkg c password secret\nEND\np debconf-show pkg | sort\np debconf-set-selections -u <<< 'pkg d string ok'\np debconf-set-selections -c <<< 'pkg e string test'\np debconf-communicate <<< 'EXIST e'\np debconf-show pkg | sort\n",
       "expected_status": 0,
-      "stdout": "== debconf-set-selections --verbose\nerror: parse error on line 2: 'bad line'\ninfo: Trying to set 'a' [string] to 'hello world'\ninfo: Loading answer for 'a'\ninfo: Trying to set 'seen' flag to 'false'\ninfo: Setting seen flag\nwarning: Unknown type fake, skipping line 6\ninfo: Trying to set 'b' [boolean] to 'yes'\ninfo: Loading answer for 'b'\ninfo: Trying to set 'c' [password] to 'secret'\ninfo: Loading answer for 'c'\nrc=1\n  a: hello world\n* b: yes\n* c: (password omitted)\n== debconf-show pkg\nrc=0\n== debconf-set-selections -u\nrc=0\n== debconf-set-selections -c\nrc=0\n== debconf-communicate\n0 false\nrc=0\n  a: hello world\n  d: ok\n* b: yes\n* c: (password omitted)\n== debconf-show pkg\nrc=0\n",
+      "stdout": "== debconf-set-selections --verbose\nerror: parse error on line 2: 'bad line'\ninfo: Trying to set 'a' [string] to 'hello world'\ninfo: Loading answer for 'a'\ninfo: Trying to set 'seen' flag to 'false'\ninfo: Setting seen flag\nwarning: Unknown type fake, skipping line 6\ninfo: Trying to set 'b' [boolean] to 'yes'\ninfo: Loading answer for 'b'\ninfo: Trying to set 'c' [password] to '(password omitted)'\ninfo: Loading answer for 'c'\nrc=1\n  a: hello world\n* b: yes\n* c: (password omitted)\n== debconf-show pkg\nrc=0\n== debconf-set-selections -u\nrc=0\n== debconf-set-selections -c\nrc=0\n== debconf-communicate\n0 false\nrc=0\n  a: hello world\n  d: ok\n* b: yes\n* c: (password omitted)\n== debconf-show pkg\nrc=0\n",
       "stderr": "empty",
       "timeout": 15
     },
@@ -27,6 +28,16 @@
       "script": "set +e\nexec 2>&1\nexport HOME=$PWD DEBCONF_SYSTEMRC=$PWD/rc DEBIAN_FRONTEND=noninteractive LC_ALL=C\nprintf 'Config: config\\nTemplates: templates\\n\\nName: config\\nDriver: File\\nFilename: %s/c\\n\\nName: templates\\nDriver: File\\nFilename: %s/t\\n' \"$PWD\" \"$PWD\" >rc\np(){ echo \"== $*\"; \"$@\"; echo \"rc=$?\"; }\nprintf 'first key string one\\n' > a\nprintf 'second key string two\\n' > b\np debconf-set-selections a b\np debconf-show second\np debconf-set-selections -c nowhere\n",
       "expected_status": 0,
       "stdout": "== debconf-set-selections a b\nrc=0\n== debconf-show second\n* key: two\nrc=0\n== debconf-set-selections -c nowhere\nNo such file or directory at /usr/bin/debconf-set-selections line 122.\nrc=0\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "private",
+      "kind": "contract",
+      "purpose": "Check private database routing, modes, flags and display after registering a password template.",
+      "script": "set +e\nexec 2>&1\nexport HOME=$PWD DEBCONF_SYSTEMRC=$PWD/rc DEBIAN_FRONTEND=noninteractive LC_ALL=C\ncat >rc <<END\nConfig: configdb\nTemplates: templates\n\nName: config\nDriver: File\nMode: 644\nReject-Type: password\nFilename: $PWD/config.dat\n\nName: passwords\nDriver: File\nMode: 600\nBackup: false\nAccept-Type: password\nFilename: $PWD/passwords.dat\n\nName: configdb\nDriver: Stack\nStack: config, passwords\n\nName: templates\nDriver: File\nMode: 644\nFilename: $PWD/templates.dat\nEND\numask 022\ncat >tpl <<'END'\nTemplate: pkg/item\nType: password\nDescription: Enter value\nEND\ndebconf-loadtemplate pkg tpl\ndebconf-communicate pkg <<'END'\nSET pkg/item\nFSET pkg/item seen true\nEND\ndebconf-show pkg\nstat -c '%a %n' config.dat passwords.dat\ngrep '^Name:' passwords.dat\nif grep -q '^Name: pkg/item' config.dat; then echo misplaced; fi\n",
+      "expected_status": 0,
+      "stdout": "0 value set\n0 true\n* pkg/item: (password omitted)\n644 config.dat\n600 passwords.dat\nName: pkg/item\n",
       "stderr": "empty",
       "timeout": 15
     }

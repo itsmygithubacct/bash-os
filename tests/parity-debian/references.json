@@ -4175,6 +4175,7 @@
     {
       "loadables": [
         "debconf",
+        "debconf-apt-progress",
         "debconf-communicate",
         "debconf-copydb",
         "debconf-escape",

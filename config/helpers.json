@@ -1033,6 +1033,11 @@
         "man"
       ]
     },
+    "debconf-apt-progress": {
+      "requires": [
+        "debconf"
+      ]
+    },
     "debconf-communicate": {
       "requires": [
         "debconf"

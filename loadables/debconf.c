@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Debconf File databases and noninteractive frontend. All the commands run
+/* Debconf databases, frontends and configuration protocol. All the commands run
    apart, so a session owns its database, buffers and child processes. */
 #include <config.h>
 #include <unistd.h>
@@ -15,6 +15,9 @@ extern char **environ;
 #include <regex.h>
 #include <stdarg.h>
 #include <sys/stat.h>
+#include <sys/file.h>
+#include <termios.h>
+#include <readline/readline.h>
 #include <sys/wait.h>
 #include "loadables.h"
 #include "run-apart.h"
@@ -24,6 +27,14 @@ extern char **environ;
 static char *prog, *owner = "unknown", *frontend, *priority;
 static int verbose, check, unseen, escape, listowners, listdbs, force, noreload, apt;
 static char *dbopt, *pattern, *owner_pattern;
+static regex_t debug_pattern;
+static int debug_enabled;
+
+static int
+trace_enabled (const char *area)
+{
+    return debug_enabled && !regexec (&debug_pattern, area, 0, NULL, 0);
+}
 
 static void
 finish (int rc)
@@ -60,6 +71,22 @@ fmt (const char *format, ...)
     vsnprintf (s, n + 1, format, ap);
     va_end (ap);
     return s;
+}
+
+/* Save the original words before option parsing splits --option=value.
+   Only run the installed Debian program, never another bash-os link. */
+static char **original;
+
+static void
+debian_fallback (void)
+{
+    char *path = fmt ("/usr/%s/%s", !strncmp (prog, "dpkg-", 5) ? "sbin" : "bin", prog);
+    struct stat file, self;
+    if (stat (path, &file) || stat ("/proc/self/exe", &self) ||
+        (self.st_dev == file.st_dev && self.st_ino == file.st_ino) || access (path, X_OK)) return;
+    bos_pipe_as_given ();
+    execve (path, original, environ);
+    signal (SIGPIPE, SIG_IGN);
 }
 
 static char *
@@ -115,7 +142,7 @@ typedef struct item {
 } Item;
 typedef struct database {
     Item *conf, *rows;
-    int dirty, loaded, locked, count;
+    int dirty, loaded, locked, count, private_file;
     struct database *parts[64];
     struct database *next;
 } Db;
@@ -278,7 +305,7 @@ configure (void)
     char *rc = getenv ("DEBCONF_SYSTEMRC"), *home = getenv ("HOME");
     FILE *f = home ? fopen (fmt ("%s/.debconfrc", home), "r") : NULL;
     if (!f) f = fopen (rc ? rc : "/etc/debconf.conf", "r");
-    if (!f) { fprintf (stderr, "debconf: Can't find a debconf configuration file.\n"); finish (1); }
+    if (!f) { debian_fallback (); fprintf (stderr, "debconf: Can't find a debconf configuration file.\n"); finish (1); }
     Item *r = NULL;
     char *s;
     while ((s = lineof (f))) {
@@ -297,8 +324,10 @@ configure (void)
     if (extra) resolve_stack (add_driver (extra));
     questions = driver (get (settings, "Config"));
     templates = driver (get (settings, "Templates"));
-    if (!questions || !templates) finish (1);
+    if (!questions || !templates) { debian_fallback (); finish (1); }
     environment_stack ();
+    for (Db *d = drivers; d; d = d->next)
+        if (!contains ("File Stack Cache Pipe", get (d->conf, "Driver"))) debian_fallback ();
 }
 
 static void
@@ -355,6 +384,7 @@ load (Db *d, int writeable)
     char *kind = get (d->conf, "Driver");
     if (eq (kind, "Stack")) {
         for (int i = 0; i < d->count; i++) load (d->parts[i], writeable);
+        if (trace_enabled ("db")) fprintf (stderr, "debconf (db): making DbDriver of type Stack\n");
         return;
     }
     if (eq (kind, "Pipe")) {
@@ -369,16 +399,34 @@ load (Db *d, int writeable)
     if (eq (kind, "Cache")) { d->locked = 1; return; }
     if (!eq (kind, "File")) { fprintf (stderr, "debconf: unsupported database driver %s\n", kind); finish (1); }
     char *path = get (d->conf, "Filename");
+    if (trace_enabled ("db")) {
+        char *name = get (d->conf, "Name");
+        fprintf (stderr, "debconf (db): making DbDriver of type %s\n"
+                 "debconf (db %s): started; filename is %s\n"
+                 "debconf (db %s): loading database\n", kind, name, path, name);
+    }
     int mode = strtol (get (d->conf, "Mode"), NULL, 8) & 0777;
     if (eq (get (d->conf, "Readonly"), "true")) writeable = 0;
+    d->private_file = contains (get (d->conf, "Accept-Type"), "password");
+    if (d->private_file) mode = 0600;
     int fd = open (path, O_CLOEXEC | (writeable ? O_RDWR | O_CREAT : O_RDONLY), mode ? mode : 0600);
     if (fd < 0) {
         if (eq (get (d->conf, "Required"), "false") || (!writeable && errno == ENOENT)) return;
         db_error (d, "could not open");
     }
     if (writeable) {
-        struct flock lk = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
-        if (fcntl (fd, F_SETLK, &lk)) db_error (d, "could not lock");
+        /* Perl's flock uses the BSD lock namespace. Lock the actual data
+           inode, then check that a concurrent rename did not replace it. */
+        if (flock (fd, LOCK_EX | LOCK_NB)) {
+            fprintf (stderr, "debconf: DbDriver \"%s\": %s is locked by another process: %s\n",
+                     get (d->conf, "Name"), path, strerror (errno));
+            finish (1);
+        }
+        struct stat a, b;
+        if (fstat (fd, &a) || stat (path, &b) || a.st_dev != b.st_dev || a.st_ino != b.st_ino)
+            db_error (d, "database changed while opening");
+        if (d->private_file && (a.st_mode & 0777) != 0600 && fchmod (fd, 0600))
+            db_error (d, "cannot protect");
         d->locked = 1;
     }
     FILE *f = fdopen (fd, "r");
@@ -420,6 +468,9 @@ write_rows (Db *d, FILE *f)
 static void
 save (Db *d)
 {
+    if (trace_enabled ("db") && d->loaded && eq (get (d->conf, "Driver"), "File"))
+        fprintf (stderr, "debconf (db %s): %s\n", get (d->conf, "Name"),
+                 d->dirty ? "saving database" : "no database changes, not saving");
     if (!d->dirty || eq (get (d->conf, "Driver"), "Cache")) return;
     char *path = get (d->conf, "Filename");
     if (!d->locked) { errno = EROFS; db_error (d, "cannot write"); }
@@ -435,11 +486,14 @@ save (Db *d)
     int fd = mkstemp (tmp);
     if (fd < 0) db_error (d, "cannot write");
     struct stat st;
-    if (!stat (path, &st)) fchmod (fd, st.st_mode & 0777);
+    if (flock (fd, LOCK_EX | LOCK_NB) || stat (path, &st) ||
+        fchmod (fd, d->private_file ? 0600 : st.st_mode & 0777)) {
+        unlink (tmp); db_error (d, "cannot prepare");
+    }
     FILE *f = fdopen (fd, "w");
     if (!f) { unlink (tmp); db_error (d, "cannot write"); }
     write_rows (d, f);
-    if (ferror (f) || fclose (f)) {
+    if (ferror (f) || fflush (f) || fsync (fd)) {
         unlink (tmp); db_error (d, "cannot write");
     }
     if (strcasecmp (get (d->conf, "Backup"), "false")) {
@@ -451,9 +505,16 @@ save (Db *d)
             unlink (tmp); db_error (d, "cannot back up");
         }
     }
-    if (rename (tmp, path)) {
+    /* Keep both locks until the whole session ends. Flush the directory
+       entry as well as the file, so readers see a complete generation. */
+    char *parent = fmt ("%s", path), *slash = strrchr (parent, '/');
+    if (slash) slash[slash == parent] = 0;
+    int dirfd = open (slash ? parent : ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dirfd < 0 || rename (tmp, path)) {
         unlink (tmp); db_error (d, "cannot write");
     }
+    if (fsync (dirfd)) db_error (d, "cannot sync directory for");
+    close (dirfd);
 }
 
 static Db *
@@ -489,7 +550,10 @@ static Item *
 row (Db *base, char *name, char *type, int create)
 {
     Db *d = locate (base, name, type);
-    if (create) d->dirty = 1;
+    if (create) {
+        d->dirty = 1;
+        if (base == questions && !strcasecmp (type, "password")) d->private_file = 1;
+    }
     Item *r = lookup (&d->rows, name, create);
     return create || field (r, "Owners") ? r : NULL;
 }
@@ -506,10 +570,20 @@ template_of (Item *q)
     return row (templates, get (q, "Template"), "", 0);
 }
 
+static int
+is_password (Item *q)
+{
+    if (!q) return 0;
+    Db *d = locate (questions, q->key, "");
+    return !strcasecmp (get (template_of (q), "Type"), "password") ||
+           field (q, "!private") || contains (get (d->conf, "Accept-Type"), "password");
+}
+
 static Item *
 register_q (Item *t, char *name, char *pkg)
 {
     Item *q = row (questions, name, get (t, "Type"), 1);
+    if (eq (get (t, "Type"), "password")) put (q, "!private", "true");
     put (q, "Template", t->key);
     change_member (q, "Owners", pkg, 1);
     change_member (t, "Owners", name, 1);
@@ -559,6 +633,73 @@ expand_text (Item *q, char *s)
     return fmt ("%s%s", out, s);
 }
 
+/* Debian stores translated fields alongside the base text. The name
+   before the territory is the fallback for a language such as de_AT. */
+static char *
+translated (Item *t, char *key)
+{
+    char *locale = getenv ("LC_ALL");
+    if (!locale || !*locale) locale = getenv ("LC_MESSAGES");
+    if (!locale || !*locale) locale = getenv ("LANG");
+    if (!locale || !*locale || eq (locale, "C") || eq (locale, "POSIX"))
+        return get (t, key);
+    char *langs = getenv ("LANGUAGE");
+    char *list = fmt ("%s:%s", langs ? langs : "", locale), *lang;
+    while ((lang = strsep (&list, ":"))) {
+        lang[strcspn (lang, ".@")] = 0;
+        if (!*lang) continue;
+        if (eq (lang, "C") || eq (lang, "POSIX")) break;
+        for (;;) {
+            char *v = field (t, fmt ("%s-%s.utf-8", key, lang));
+            if (!v) v = field (t, fmt ("%s-%s", key, lang));
+            if (v) return v;
+            char *territory = strchr (lang, '_');
+            if (!territory) break;
+            *territory = 0;
+        }
+    }
+    return get (t, key);
+}
+
+/* A translated menu still returns canonical choices to the maintainer
+   script. Commas may be quoted with a backslash. */
+static char *
+next_choice (char **rest)
+{
+    if (!*rest) return NULL;
+    char *start = skip (*rest), *p = start, *out = start;
+    while (*p && *p != ',') {
+        if (*p == '\\' && p[1] == ',') p++;
+        *out++ = *p++;
+    }
+    *rest = *p ? p+1 : NULL;
+    *out = 0;
+    return start;
+}
+
+static char *
+selection_value (Item *q, char *input)
+{
+    char *out = "", *token;
+    while ((token = strsep (&input, ", \t"))) {
+        if (!*token) continue;
+        char *base = expand_text (q, get (template_of (q), "Choices"));
+        char *local = expand_text (q, translated (template_of (q), "Choices"));
+        char *v, *label, *end;
+        long index = strtol (token, &end, 10);
+        int i = 0;
+        while ((v = next_choice (&base))) {
+            label = next_choice (&local);
+            i++;
+            if ((!*end && i == index) || (label && !strcasecmp (label, token)) || !strcasecmp (v, token)) break;
+        }
+        if (!v) return NULL;
+        out = fmt ("%s%s%s", out, *out ? ", " : "", v);
+        if (eq (get (template_of (q), "Type"), "select")) break;
+    }
+    return out;
+}
+
 static int
 selections (FILE *f)
 {
@@ -592,7 +733,8 @@ selections (FILE *f)
         } else if (!contains ("boolean string select multiselect password note text title", type)) {
             fprintf (stderr, "warning: Unknown type %s, skipping line %d\n", type, n);
         } else {
-            if (verbose) fprintf (stderr, "info: Trying to set '%s' [%s] to '%s'\ninfo: Loading answer for '%s'\n", name, type, v, name);
+            if (is_password (question (name))) type = "password";
+            if (verbose) fprintf (stderr, "info: Trying to set '%s' [%s] to '%s'\ninfo: Loading answer for '%s'\n", name, type, eq (type, "password") ? "(password omitted)" : v, name);
             Item *t = row (templates, name, type, 1);
             if (!field (t, "Type")) {
                 put (t, "Description", "Dummy template");
@@ -615,7 +757,10 @@ load_templates (char *file, char *pkg)
     char *s, *key = NULL;
     Item *t = NULL;
     while ((s = lineof (f))) {
-        if (!*s) { t = NULL; key = NULL; continue; }
+        if (!*s) {
+            if (t) register_q (t, t->key, pkg);
+            t = NULL; key = NULL; continue;
+        }
         if (*s == '#') continue;
         if (isspace ((unsigned char)*s) && t && key) {
             char *ext = fmt ("Extended_%s", key);
@@ -631,12 +776,15 @@ load_templates (char *file, char *pkg)
         v = skip (v);
         if (!strcasecmp (s, "Template")) {
             t = row (templates, v, "", 1);
-            register_q (t, v, pkg);
+            key = NULL;
         } else if (t) {
+            for (char *p = s+1; *p; p++) *p = tolower ((unsigned char)*p);
+            *s = toupper ((unsigned char)*s);
             key = s;
             put (t, key, v);
         }
     }
+    if (t) register_q (t, t->key, pkg);
     fclose (f);
     return 0;
 }
@@ -697,7 +845,7 @@ display (int argc, char **argv, int dump)
                 else lookup (&owners, pkg, 1);
             }
         } else for (int i = 0; i < argc; i++) if (contains (o, argv[i])) {
-            if (eq (type, "password")) v = "(password omitted)";
+            if (is_password (q) || contains (get (d->conf, "Accept-Type"), "password")) v = "(password omitted)";
             printf ("%c %s:%s%s\n", contains (get (q, "Flags"), "seen") ? '*' : ' ',
                     q->key, *v ? " " : "", v);
             break;
@@ -728,8 +876,8 @@ copydb (char **args)
 }
 /* A frontend queues INPUT requests until GO. Only change the stored
    answer after the terminal supplied a line. */
-static Item *pending, **next_question, *asked, *busy;
-static int interactive_mode, terse;
+static Item *pending, **next_question, *asked, *busy, *deferred_seen;
+static int interactive_mode, terse, default_priority;
 
 static int
 rank_of (char *p)
@@ -744,54 +892,211 @@ rank_of (char *p)
 static void
 clear_queue (void)
 {
-    pending = busy = NULL;
+    pending = busy = deferred_seen = NULL;
     next_question = &pending;
+}
+
+/* Restore the controlling terminal even when a read is interrupted. */
+static struct termios saved_tty;
+static volatile sig_atomic_t noecho;
+
+static void
+restore_tty (int sig)
+{
+    if (noecho) tcsetattr (STDIN_FILENO, TCSANOW, &saved_tty);
+    if (sig) _exit (128 + sig);
+}
+
+static char *
+read_hidden (void)
+{
+    int signals[] = { SIGINT, SIGQUIT, SIGTERM, SIGHUP, SIGTSTP, SIGPIPE };
+    struct sigaction old[6], trap = { .sa_handler = restore_tty };
+    sigfillset (&trap.sa_mask);
+    if (tcgetattr (0, &saved_tty)) return NULL;
+    struct termios mode = saved_tty;
+    mode.c_lflag &= ~(ECHO | ECHONL);
+    for (int i = 0; i < 6; i++) sigaction (signals[i], &trap, &old[i]);
+    noecho = 1;
+    if (tcsetattr (0, TCSANOW, &mode)) restore_tty (SIGTERM);
+    fflush (stdout);
+    char buf[8192];
+    char *s = fgets (buf, sizeof buf, stdin);
+    restore_tty (0);
+    noecho = 0;
+    for (int i = 0; i < 6; i++) sigaction (signals[i], &old[i], NULL);
+    if (!s || !strchr (s, '\n')) finish (1);
+    s[strcspn (s, "\n")] = 0;
+    return fmt ("%s", s);
+}
+
+static int
+child_status (pid_t pid)
+{
+    if (pid < 0) return 1;
+    int status;
+    while (waitpid (pid, &status, 0) < 0) if (errno != EINTR) return 1;
+    return WIFEXITED (status) ? WEXITSTATUS (status) : 128 + WTERMSIG (status);
+}
+
+static void
+set_answer (Item *q, char *answer)
+{
+    put (q, "Value", answer);
+    locate (questions, q->key, "")->dirty = 1;
+    lookup (&asked, q->key, 1);
+}
+
+/* Never put a password in the editor file or on a program's argv. */
+static void
+edit_questions (void)
+{
+    char *dir = getenv ("TMPDIR"), *editor = getenv ("VISUAL");
+    if (!editor || !*editor) editor = getenv ("EDITOR");
+    if (!editor || !*editor) editor = "editor";
+    char *path = fmt ("%s/debconf.XXXXXX", dir && *dir ? dir : "/tmp");
+    int fd = mkstemp (path);
+    if (fd < 0) return;
+    FILE *f = fdopen (fd, "w");
+    if (!f) { close (fd); unlink (path); return; }
+    for (Item *r = pending; r; r = r->next) {
+        Item *q = question (r->key), *t = template_of (q);
+        if (!q || is_password (q)) continue;
+        char *desc = expand_text (q, translated (t, "Description"));
+        fprintf (f, "# %s\n%s=\"", desc, q->key);
+        for (char *p = value (q); *p; p++) {
+            if (*p == '\\' || *p == '"') fputc ('\\', f);
+            if (*p == '\n') fputs ("\\n", f);
+            else fputc (*p, f);
+        }
+        fputs ("\"\n\n", f);
+    }
+    if (fclose (f)) { unlink (path); return; }
+    pid_t pid = fork ();
+    if (!pid) {
+        char *args[] = { editor, path, NULL };
+        bos_exec_program (editor, args, environ, 1);
+        _exit (127);
+    }
+    if (child_status (pid) || !(f = fopen (path, "r"))) { unlink (path); return; }
+    unlink (path);
+    char *s;
+    while ((s = lineof (f))) {
+        char *v = strchr (s, '=');
+        if (!v || *s == '#') continue;
+        *v++ = 0;
+        if (*v == '"' && strlen (v) >= 2 && v[strlen (v)-1] == '"') {
+            v[strlen (v)-1] = 0;
+            v++;
+        }
+        for (Item *r = pending; r; r = r->next) if (eq (r->key, s)) {
+            Item *q = question (s);
+            if (q && !is_password (q))
+                set_answer (q, convert (v, 0, 0));
+        }
+    }
+    fclose (f);
+}
+
+static char *dialog_tool;
+
+static char *
+dialog_question (Item *q, char *desc, char *longdesc, char *choices)
+{
+    char *type = get (template_of (q), "Type");
+    char **args = allocmem ((2 * strlen (choices) + 32) * sizeof *args);
+    int n = 0;
+    args[n++] = dialog_tool;
+    int pipefd[2];
+    if (pipe (pipefd)) return NULL;
+    args[n++] = "--output-fd";
+    args[n++] = fmt ("%d", pipefd[1]);
+    int menu = contains ("select multiselect", type);
+    args[n++] = menu ? (eq (type, "select") ? "--menu" : "--checklist") :
+                eq (type, "boolean") ? "--yesno" : eq (type, "password") ? "--passwordbox" :
+                contains ("note error text", type) ? "--msgbox" : "--inputbox";
+    args[n++] = fmt ("%s\n\n%s", longdesc, desc);
+    args[n++] = "0";
+    args[n++] = "0";
+    if (menu) {
+        args[n++] = "0";
+        int i = 0;
+        char *v;
+        while ((v = next_choice (&choices))) {
+            args[n++] = fmt ("%d", ++i);
+            args[n++] = v;
+            if (eq (type, "multiselect")) args[n++] = "off";
+        }
+    } else if (eq (type, "string")) args[n++] = value (q);
+    pid_t pid = fork ();
+    if (!pid) {
+        close (pipefd[0]);
+        /* Keep stdout attached to the terminal for the widget display. */
+        bos_exec_program (args[0], args, environ, 1);
+        _exit (127);
+    }
+    close (pipefd[1]);
+    FILE *f = fdopen (pipefd[0], "r");
+    if (!f) finish (1);
+    char *s = lineof (f);
+    fclose (f);
+    int rc = child_status (pid);
+    if (eq (type, "boolean") && rc <= 1) return rc ? "false" : "true";
+    if (rc) return NULL;
+    if (menu && s) for (char *p = s; *p; p++) if (*p == '"') *p = ' ';
+    return s ? s : "";
 }
 
 static void
 ask_questions (void)
 {
+    for (Item *i = deferred_seen; i; i = i->next) lookup (&asked, i->key, 1);
+    if (pending && !strcasecmp (frontend, "editor")) edit_questions ();
     for (Item *r = pending; r; r = r->next) {
         Item *q = question (r->key);
         if (!q) continue;
         Item *t = template_of (q);
-        char *type = get (t, "Type"), *desc = expand_text (q, get (t, "Description"));
-        char *longdesc = expand_text (q, get (t, "Extended_description"));
-        if (r != pending) puts ("");
-        if (!terse && *longdesc) printf ("%s\n\n", longdesc);
-        char *choices = expand_text (q, get (t, "Choices"));
-        if (*choices) {
-            char *rest = fmt ("%s", choices), *v;
-            int k = 0;
-            while ((v = strsep (&rest, ","))) printf ("  %d. %s", ++k, skip (v));
+        char *type = get (t, "Type"), *desc = expand_text (q, translated (t, "Description"));
+        char *longdesc = terse ? "" : expand_text (q, translated (t, "Extended_description"));
+        char *choices = expand_text (q, translated (t, "Choices")), *s;
+        int hidden = is_password (q);
+        if (!strcasecmp (frontend, "editor") && !hidden) continue;
+        if (dialog_tool && (!hidden || eq (type, "password"))) s = dialog_question (q, desc, longdesc, choices);
+        else {
+            if (r != pending) puts ("");
+            if (*longdesc) printf ("%s\n\n", longdesc);
+            if (*choices) {
+                char *rest = fmt ("%s", choices), *v;
+                int k = 0;
+                while ((v = next_choice (&rest))) printf ("  %d. %s", ++k, v);
+                printf ("\n\n");
+            }
+            char *prompt = fmt ("%s%s ", desc, eq (type, "boolean") ? " [yes/no]" : "");
+            if (!hidden && !strcasecmp (frontend, "readline")) {
+                rl_instream = stdin;
+                rl_outstream = stdout;
+                s = readline (prompt);
+            } else {
+                fputs (prompt, stdout);
+                if (hidden) s = read_hidden ();
+                else { fflush (stdout); s = lineof (stdin); }
+            }
             printf ("\n\n");
         }
-        printf ("%s%s ", desc, eq (type, "boolean") ? " [yes/no]" : "");
-        fflush (stdout);
-        char *s = lineof (stdin);
-        printf ("\n\n");
-        if (!s) break;
+        if (!s) continue;
         if (*s && eq (type, "boolean")) {
             if (strchr ("yYtT1", *s)) s = "true";
             else if (strchr ("nNfF0", *s)) s = "false";
             else continue;
         }
-        if (*choices && *s && eq (type, "select")) {
-            long n = strtol (s, NULL, 10);
-            if (n > 0) {
-                char *v = NULL;
-                while (n-- && (v = strsep (&choices, ","))) ;
-                if (!v) continue;
-                s = skip (v);
-            }
+        if (*choices && *s && contains ("select multiselect", type)) {
+            s = selection_value (q, s);
+            if (!s) continue;
         }
-        put (q, "Value", *s ? s : value (q));
-        locate (questions, q->key, "")->dirty = 1;
-        lookup (&asked, q->key, 1);
+        set_answer (q, *s || hidden ? s : value (q));
     }
     clear_queue ();
 }
-
 
 static void
 unregister_q (Item *q)
@@ -920,9 +1225,15 @@ protocol (char *line, int number)
     if (eq (cmd, "input")) {
         if (!contains ("low medium high critical", a)) return fmt ("20 \"%s\" is not a valid priority", a);
         lookup (&busy, name, 1);
-        if (!interactive_mode || rank_of (a) < rank_of (priority) ||
-            (contains (get (q, "Flags"), "seen") && (unseen || !eq (prog, "dpkg-reconfigure"))) ||
-            eq (get (template_of (q), "Type"), "password")) return "30 question skipped";
+        if (!eq (get (locate (questions, name, "")->conf, "Readonly"), "true"))
+            locate (questions, name, "")->dirty = 1;
+        if (rank_of (a) < rank_of (priority) ||
+            (contains (get (q, "Flags"), "seen") && (unseen || !eq (prog, "dpkg-reconfigure")))) return "30 question skipped";
+        if (!interactive_mode) {
+            char *seen = getenv ("DEBCONF_NONINTERACTIVE_SEEN");
+            if (seen && eq (seen, "true")) lookup (&deferred_seen, q->key, 1);
+            return "30 question skipped";
+        }
         Item *r = allocmem (sizeof *r);
         r->key = name;
         *next_question = r;
@@ -936,7 +1247,7 @@ protocol (char *line, int number)
         if (eq (b, "name")) return answer (name);
         if (eq (b, "value")) return answer (value (q));
         if (contains ("owners template", b)) return answer (get (q, b));
-        return answer (expand_text (q, get (template_of (q), b)));
+        return answer (expand_text (q, translated (template_of (q), b)));
     }
     if (eq (cmd, "fget")) {
         char *v = field (q, fmt ("!%s", b));
@@ -973,11 +1284,19 @@ communicate (FILE *in, FILE *out, int module)
     clear_queue ();
     while ((s = lineof (in))) {
         n++;
-        if (debug_protocol) fprintf (stderr, "debconf (developer): <-- %s\n", s);
+        int sensitive = 0;
+        if (debug_protocol) {
+            char *args = fmt ("%s", s);
+            word (&args);
+            char *name = word (&args);
+            Item *q = question (name);
+            sensitive = is_password (q);
+            fprintf (stderr, "debconf (developer): <-- %s\n", sensitive ? "(password omitted)" : s);
+        }
         char *reply = protocol (s, n);
         stopped = !*reply;
         if (module && stopped) return 0;
-        if (debug_protocol && !stopped) fprintf (stderr, "debconf (developer): --> %s\n", reply);
+        if (debug_protocol && !stopped) fprintf (stderr, "debconf (developer): --> %s\n", sensitive ? "(password omitted)" : reply);
         if (fprintf (out, "%s\n", reply) < 0 || fflush (out)) return module ? 128 : 1;
         rc = atoi (reply);
     }
@@ -995,18 +1314,20 @@ module_environment (void)
 {
     size_t n = 0;
     while (environ[n]) n++;
-    char **env = allocmem ((n + 5) * sizeof *env);
+    char **env = allocmem ((n + 6) * sizeof *env);
     size_t k = 0;
     for (size_t i = 0; i < n; i++) {
         char *e = environ[i];
         if (!strncmp (e, "DEBIAN_HAS_FRONTEND=", 20)) continue;
-        if (script_kind && (!strncmp (e, "DPKG_MAINTSCRIPT_PACKAGE=", 25) ||
+        if (script_kind && (!strncmp (e, "DEBCONF_RECONFIGURE=", 20) ||
+                            !strncmp (e, "DPKG_MAINTSCRIPT_PACKAGE=", 25) ||
                             !strncmp (e, "DPKG_MAINTSCRIPT_ARCH=", 22) ||
                             !strncmp (e, "DPKG_MAINTSCRIPT_NAME=", 22))) continue;
         env[k++] = e;
     }
     env[k++] = "DEBIAN_HAS_FRONTEND=1";
     if (script_kind) {
+        env[k++] = "DEBCONF_RECONFIGURE=1";
         env[k++] = fmt ("DPKG_MAINTSCRIPT_PACKAGE=%s", owner);
         env[k++] = fmt ("DPKG_MAINTSCRIPT_ARCH=%s", script_arch);
         env[k++] = fmt ("DPKG_MAINTSCRIPT_NAME=%s", script_kind);
@@ -1021,7 +1342,7 @@ run_module (char **argv)
 {
     if (debug_protocol) {
         fprintf (stderr, "debconf (developer): starting");
-        for (int i = 0; argv[i]; i++) fprintf (stderr, " %s", argv[i]);
+        fprintf (stderr, " %s", argv[0]);
         fputc ('\n', stderr);
     }
     int req[2], res[2], status;
@@ -1235,7 +1556,7 @@ options (int ac, char **av)
             match = opt; takes = arg;
             if (!strcasecmp (s, opt) || (front && strlen (s) == 1)) break;
         }
-        if (!match) { fprintf (stderr, "Unknown option: %s\n", s); usage (); }
+        if (!match) { debian_fallback (); fprintf (stderr, "Unknown option: %s\n", s); usage (); }
         if (takes && !v) {
             if (++i == ac) { fprintf (stderr, "Option %s requires an argument\n", s); usage (); }
             v = av[i];
@@ -1255,6 +1576,7 @@ options (int ac, char **av)
         if (eq (match, "frontend")) frontend = v;
         if (eq (match, "priority")) priority = v;
         if (eq (match, "owner")) owner = v;
+        if (eq (match, "default-priority")) default_priority = 1;
         if (eq (match, "force")) force = 1;
         if (eq (match, "no-reload")) noreload = 1;
         if (eq (match, "apt")) apt = 1;
@@ -1288,9 +1610,12 @@ stream_escape (void)
 static void
 init_frontend (void)
 {
-    char *debug = getenv ("DEBCONF_DEBUG");
-    debug_protocol = debug && (eq (debug, ".*") || strstr (debug, "developer"));
-    if (!priority) priority = getenv ("DEBIAN_PRIORITY");
+    debug_protocol = trace_enabled ("developer");
+    char *env = getenv ("DEBIAN_PRIORITY");
+    if (env && *env) priority = env;
+    if (!priority && eq (prog, "dpkg-reconfigure") && !default_priority) priority = "low";
+    if (!priority) priority = value (question ("debconf/priority"));
+    if (priority && !*priority) priority = NULL;
     if (priority && !contains ("low medium high critical", priority)) {
         fprintf (stderr, "debconf: Ignoring invalid priority \"%s\"\ndebconf: Valid priorities are: low medium high critical\n", priority);
         if (eq (prog, "debconf")) {
@@ -1299,27 +1624,256 @@ init_frontend (void)
         }
         priority = NULL;
     }
-    if (!frontend) frontend = getenv ("DEBIAN_FRONTEND");
-    if (!frontend) frontend = "dialog";
-    interactive_mode = isatty (0) && strcasecmp (frontend, "noninteractive");
-    if (!isatty (0) && !strcasecmp (frontend, "dialog") && !getenv ("TERM"))
-        fprintf (stderr, "debconf: unable to initialize frontend: Dialog\n"
-                 "debconf: (TERM is not set, so the dialog frontend is not usable.)\n"
-                 "debconf: falling back to frontend: Readline\n"
-                 "debconf: unable to initialize frontend: Readline\n"
-                 "debconf: (This frontend requires a controlling tty.)\n"
-                 "debconf: falling back to frontend: Teletype\n"
-                 "debconf: unable to initialize frontend: Teletype\n"
-                 "debconf: (This frontend requires a controlling tty.)\n"
-                 "debconf: falling back to frontend: Noninteractive\n");
+    if (!frontend || !*frontend) frontend = value (question ("debconf/frontend"));
+    if (!*frontend) frontend = "dialog";
+    char *order[] = { "Dialog", "Readline", "Teletype", "Noninteractive", NULL };
+    int first = 0;
+    if (!strcasecmp (frontend, "editor")) { interactive_mode = 1; return; }
+    if (!strcasecmp (frontend, "readline")) {
+        order[0] = "Readline"; order[1] = "Teletype"; order[2] = "Dialog";
+    } else if (!strcasecmp (frontend, "teletype")) first = 2;
+    else if (!strcasecmp (frontend, "noninteractive")) first = 3;
+    char *term = getenv ("TERM");
+    for (int i = first; order[i]; i++) {
+        frontend = order[i];
+        if (i != first) fprintf (stderr, "debconf: falling back to frontend: %s\n", frontend);
+        if (trace_enabled ("user")) fprintf (stderr, "debconf (user): trying frontend %s\n", frontend);
+        if (eq (frontend, "Noninteractive")) return;
+        const char *reason = NULL;
+        if (eq (frontend, "Dialog")) {
+            if (!term || !*term) reason = "TERM is not set, so the dialog frontend is not usable.";
+            else if (eq (term, "dumb") || eq (term, "emacs"))
+                reason = "Dialog frontend will not work on a dumb terminal, an emacs shell buffer, or without a controlling terminal.";
+            else {
+                const char *tools[] = { "whiptail", "dialog", NULL };
+                for (int j = 0; tools[j]; j++) {
+                    if (bos_path_builtin (tools[j]) || !access (fmt ("/usr/bin/%s", tools[j]), X_OK)) {
+                        dialog_tool = (char *)tools[j];
+                        break;
+                    }
+                }
+                if (!dialog_tool) reason = "No usable dialog-like program is installed, so the dialog based frontend cannot be used.";
+            }
+        } else if (!isatty (0)) reason = "This frontend requires a controlling tty.";
+        if (!reason) { interactive_mode = 1; return; }
+        fprintf (stderr, "debconf: unable to initialize frontend: %s\ndebconf: (%s)\n", frontend, reason);
+    }
+}
+
+/* apt supplies progress on one descriptor and uses two others for the
+   debconf passthrough frontend. Keep these streams separate from output. */
+#include <poll.h>
+
+static int progress_parent, range_from, range_to = 100;
+static char *progress_log;
+static int log_stderr;
+
+static char *
+progress_request (char *s)
+{
+    if (!progress_parent) return protocol (s, 0);
+    puts (s);
+    if (fflush (stdout)) finish (1);
+    char *reply = lineof (stdin);
+    if (!reply) finish (1);
+    return reply;
+}
+
+static void
+progress_update (char *s)
+{
+    char *kind = strsep (&s, ":");
+    if (!s || !contains ("dlstatus pmstatus", kind)) return;
+    strsep (&s, ":");
+    if (!s) return;
+    char *number = strsep (&s, ":");
+    double pct = strtod (number, NULL);
+    if (!s || !(pct >= 0 && pct <= 100)) return;
+    double fraction = eq (kind, "dlstatus") ? pct * .0015 : .15 + pct * .0085;
+    int value = range_from + (int)((range_to - range_from) * fraction);
+    progress_request (fmt ("PROGRESS SET %d", value));
+    progress_request (fmt ("SUBST debconf-apt-progress/info DESCRIPTION %s", s));
+    progress_request ("PROGRESS INFO debconf-apt-progress/info");
+}
+
+static void
+apt_exec (int ac, char **av, int status_fd, int read_fd, int write_fd, char *level)
+{
+    int fds[] = { status_fd, read_fd, write_fd };
+    for (int i = 0; i < 3; i++) {
+        fds[i] = fcntl (fds[i], F_DUPFD_CLOEXEC, 7);
+        if (fds[i] < 0) _exit (1);
+    }
+    for (int i = 0; i < 3; i++) if (dup2 (fds[i], i+4) < 0) _exit (1);
+    int out = log_stderr ? 2 : open (progress_log ? progress_log : "/dev/null",
+                                     O_WRONLY | O_APPEND | O_CREAT, 0600);
+    if (out < 0 || dup2 (out, 1) < 0 || dup2 (out, 2) < 0) _exit (1);
+    if (out > 2) close (out);
+    int in = open ("/dev/null", O_RDONLY);
+    if (in < 0 || dup2 (in, 0) < 0) _exit (1);
+    if (in) close (in);
+    char **args = allocmem ((ac+7) * sizeof *args);
+    args[0] = av[0];
+    args[1] = args[3] = args[5] = "-o";
+    args[2] = "APT::Status-Fd=4";
+    args[4] = "APT::Keep-Fds::=5";
+    args[6] = "APT::Keep-Fds::=6";
+    for (int i = 1; i < ac; i++) args[i+6] = av[i];
+    size_t n = 0, k = 0;
+    while (environ[n]) n++;
+    char **env = allocmem ((n+7) * sizeof *env);
+    for (size_t i = 0; i < n; i++) {
+        char *name = fmt ("%.*s", (int)strcspn (environ[i], "="), environ[i]);
+        if (!contains ("DEBIAN_HAS_FRONTEND DEBIAN_FRONTEND DEBIAN_PRIORITY DEBCONF_READFD DEBCONF_WRITEFD APT_LISTCHANGES_FRONTEND", name))
+            env[k++] = environ[i];
+    }
+    env[k++] = "DEBIAN_FRONTEND=passthrough";
+    env[k++] = "DEBCONF_READFD=5";
+    env[k++] = "DEBCONF_WRITEFD=6";
+    env[k++] = "APT_LISTCHANGES_FRONTEND=none";
+    env[k++] = fmt ("DEBIAN_PRIORITY=%s", level);
+    bos_pipe_as_given ();
+    bos_exec_program (args[0], args, env, 1);
+    _exit (errno == ENOENT ? 127 : 126);
+}
+
+static int
+apt_run (int ac, char **av)
+{
+    progress_request ("PROGRESS INFO debconf-apt-progress/preparing");
+    char *level = progress_request ("GET debconf/priority");
+    word (&level);
+    if (!ac) return 2;
+    int statfd[2], req[2], res[2];
+    if (pipe2 (statfd, O_CLOEXEC) || pipe2 (req, O_CLOEXEC) || pipe2 (res, O_CLOEXEC)) return 1;
+    pid_t child = fork ();
+    if (child < 0) return 1;
+    if (!child) apt_exec (ac, av, statfd[1], res[0], req[1], level);
+    close (statfd[1]); close (req[1]); close (res[0]);
+    struct pollfd p[2] = { {statfd[0], POLLIN, 0}, {req[0], POLLIN, 0} };
+    char *lines[2] = { allocmem (LIMIT+1), allocmem (LIMIT+1) };
+    size_t used[2] = {0};
+    while (p[0].fd >= 0 || p[1].fd >= 0) {
+        if (poll (p, 2, -1) < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        for (int i = 0; i < 2; i++) if (p[i].revents) {
+            char buf[4096];
+            ssize_t got = read (p[i].fd, buf, sizeof buf);
+            if (got < 0 && errno == EINTR) continue;
+            if (got <= 0) { close (p[i].fd); p[i].fd = -1; continue; }
+            for (ssize_t j = 0; j < got; j++) {
+                if (buf[j] == '\n') {
+                    lines[i][used[i]] = 0;
+                    if (i) {
+                        char *response = progress_request (lines[i]);
+                        if (dprintf (res[1], "%s\n", response) < 0) break;
+                    } else progress_update (lines[i]);
+                    used[i] = 0;
+                } else if (used[i] < LIMIT) lines[i][used[i]++] = buf[j];
+                else finish (1);
+            }
+        }
+    }
+    close (res[1]);
+    return child_status (child);
+}
+
+static void
+apt_progress (int ac, char **av)
+{
+    int config = 0, start = 0, stop = 0, range = 0;
+    while (ac && **av == '-') {
+        char *opt = *av++;
+        ac--;
+        if (eq (opt, "--")) break;
+        while (*opt == '-') opt++;
+        char *arg = strchr (opt, '=');
+        if (arg) *arg++ = 0;
+        if (eq (opt, "config")) config = 1;
+        else if (eq (opt, "start")) start = 1;
+        else if (eq (opt, "stop")) stop = 1;
+        else if (eq (opt, "logstderr")) log_stderr = 1;
+        else if (contains ("from to logfile", opt)) {
+            if (!arg && ac) { arg = *av++; ac--; }
+            if (!arg) { debian_fallback (); finish (2); }
+            if (eq (opt, "logfile")) progress_log = arg;
+            else {
+                long n = strtol (arg, NULL, 10);
+                if (n < 0 || n > 100) { debian_fallback (); finish (2); }
+                range = 1;
+                if (eq (opt, "from")) range_from = n;
+                else range_to = n;
+            }
+        } else {
+            debian_fallback ();
+            fprintf (stderr, "Unknown option: %s\nUnknown option: %s\n", opt, opt);
+            finish (2);
+        }
+    }
+    if (config + start + stop > 1) {
+        fprintf (stderr, "/usr/bin/debconf-apt-progress: must use only one of --config, --start, or --stop\n");
+        finish (255);
+    }
+    if (config) {
+        puts ("DEBCONF_APT_PROGRESS_DB_REPLACE=\"$DEBCONF_DB_REPLACE\"\n"
+              "DEBCONF_APT_PROGRESS_DB_OVERRIDE=\"$DEBCONF_DB_OVERRIDE\"\n"
+              "export DEBCONF_APT_PROGRESS_DB_REPLACE DEBCONF_APT_PROGRESS_DB_OVERRIDE\n"
+              "DEBCONF_DB_REPLACE=configdb\nDEBCONF_DB_OVERRIDE='Pipe{infd:none outfd:none}'\n"
+              "export DEBCONF_DB_REPLACE DEBCONF_DB_OVERRIDE");
+        finish (0);
+    }
+    progress_parent = getenv ("DEBIAN_HAS_FRONTEND") != NULL;
+    if (!progress_parent) {
+        /* Debian can also negotiate media changes, cancellation and an
+           independent frontend with the package manager. */
+        debian_fallback ();
+        configure ();
+        load (questions, 1);
+        load (templates, 1);
+    }
+    if (start || (!stop && !range)) {
+        progress_request (fmt ("PROGRESS START %d %d debconf-apt-progress/title", range_from, range_to));
+        progress_request ("PROGRESS INFO debconf-apt-progress/preparing");
+    }
+    int rc = 0;
+    if (!start && !stop) {
+        rc = apt_run (ac, av);
+        progress_request (fmt ("PROGRESS SET %d", range_to));
+    }
+    if (stop || (!start && !range)) progress_request ("PROGRESS STOP");
+    if (!progress_parent) for (Db *d = drivers; d; d = d->next) save (d);
+    finish (rc);
 }
 
 static void
 debconf_main (int ac, char **av)
 {
     prog = av[0];
+    char *debug = getenv ("DEBCONF_DEBUG");
+    debug_enabled = debug && *debug && !regcomp (&debug_pattern, debug, REG_EXTENDED | REG_NOSUB);
+    original = allocmem ((ac+1) * sizeof *original);
+    for (int i = 0; i < ac; i++) original[i] = fmt ("%s", av[i]);
     av++;
+    if (eq (prog, "debconf-apt-progress")) apt_progress (ac-1, av);
     ac = options (ac-1, av);
+    /* Hand off before opening a database or consuming stdin. Postinst
+       processing can enqueue dpkg triggers and requires dpkg's full
+       script environment. Apt mode needs apt-extracttemplates batching. */
+    if (eq (prog, "dpkg-preconfigure") && (apt || ac > 1)) debian_fallback ();
+    if (eq (prog, "dpkg-reconfigure")) {
+        const char *dir = getenv ("DPKG_ADMINDIR");
+        if (!dir || !*dir) dir = "/var/lib/dpkg";
+        for (int i = 0; i < ac; i++) {
+            if (strchr (av[i], '/') || strchr (av[i], ':') ||
+                !access (fmt ("%s/info/%s.postinst", dir, av[i]), F_OK) ||
+                !access (fmt ("%s/info/%s.triggers", dir, av[i]), F_OK))
+                debian_fallback ();
+        }
+    }
+    char *env_frontend = getenv ("DEBIAN_FRONTEND");
+    if (env_frontend && *env_frontend) frontend = env_frontend;
     int rc = 0;
     if (eq (prog, "dpkg-reconfigure") && geteuid ()) {
         fprintf (stderr, "/usr/sbin/dpkg-reconfigure must be run as root\n");
@@ -1337,6 +1891,16 @@ debconf_main (int ac, char **av)
     if (dump && ac && eq (av[0], "--installer")) installer = 1;
     if (installer) installer_databases ();
     else configure ();
+    if (!copy && !files && !set && !show && !dump) {
+        /* Use Debian's full widget and editor implementations where
+           available (navigation, validation and multi-page layouts). */
+        int native = frontend && (!strcasecmp (frontend, "teletype") ||
+                                    !strcasecmp (frontend, "noninteractive"));
+        if (!native && !getenv ("DEBCONF_DEBUG") &&
+            (isatty (0) || (frontend && !strcasecmp (frontend, "editor")) ||
+             (frontend && strcasecmp (frontend, "dialog") && strcasecmp (frontend, "readline"))))
+            debian_fallback ();
+    }
     if (copy) copydb (av);
     else {
         load (questions, !show && !dump);
@@ -1374,9 +1938,18 @@ debconf_main (int ac, char **av)
     }
     for (Item *i = asked; i; i = i->next) {
         Item *q = question (i->key);
-        if (q) change_member (q, "Flags", "seen", 1);
+        if (q) {
+            change_member (q, "Flags", "seen", 1);
+            locate (questions, q->key, "")->dirty = 1;
+        }
     }
-    if (!check) for (Db *d = drivers; d; d = d->next) save (d);
+    if (!check) {
+        /* Publish new templates before referring to them from answers. */
+        if (templates && templates->dirty) save (templates);
+        if (questions && questions != templates) save (questions);
+        for (Db *d = drivers; d; d = d->next)
+            if (d != questions && (d != templates || !d->dirty)) save (d);
+    }
     finish (rc);
 }
 
@@ -1385,6 +1958,7 @@ bos_debconf (WORD_LIST *list)
 {
     return bos_run_apart (list, debconf_main);
 }
+
 int
 debconf_builtin (WORD_LIST *list)
 {

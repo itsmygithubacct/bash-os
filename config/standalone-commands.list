@@ -138,6 +138,7 @@ update-rc.d
 which.debianutils
 deb-systemd-helper
 debconf
+debconf-apt-progress
 debconf-communicate
 debconf-copydb
 debconf-escape

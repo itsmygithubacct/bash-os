@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "loadable": "debconf-apt-progress",
+  "reference": "Debian 13 debconf, recorded in the reference container with a private database.",
+  "coverage": [
+    "Check shell configuration and mutually exclusive options.",
+    "Check ranges, download and install progress, final status and child options."
+  ],
+  "exclusions": [
+    "Running a package manager requires the VM."
+  ],
+  "cases": [
+    {
+      "id": "config",
+      "kind": "contract",
+      "purpose": "Check shell configuration and mutually exclusive options.",
+      "script": "set +e\nexec 2>&1\nexport HOME=$PWD DEBCONF_SYSTEMRC=$PWD/rc DEBIAN_FRONTEND=noninteractive LC_ALL=C\ncat >rc <<END\nConfig: configdb\nTemplates: templates\n\nName: config\nDriver: File\nMode: 644\nReject-Type: password\nFilename: $PWD/config.dat\n\nName: passwords\nDriver: File\nMode: 600\nBackup: false\nAccept-Type: password\nFilename: $PWD/passwords.dat\n\nName: configdb\nDriver: Stack\nStack: config, passwords\n\nName: templates\nDriver: File\nMode: 644\nFilename: $PWD/templates.dat\nEND\ndebconf-apt-progress --config\ndebconf-apt-progress --config --start\necho \"rc=$?\"\n",
+      "expected_status": 0,
+      "stdout": "DEBCONF_APT_PROGRESS_DB_REPLACE=\"$DEBCONF_DB_REPLACE\"\nDEBCONF_APT_PROGRESS_DB_OVERRIDE=\"$DEBCONF_DB_OVERRIDE\"\nexport DEBCONF_APT_PROGRESS_DB_REPLACE DEBCONF_APT_PROGRESS_DB_OVERRIDE\nDEBCONF_DB_REPLACE=configdb\nDEBCONF_DB_OVERRIDE='Pipe{infd:none outfd:none}'\nexport DEBCONF_DB_REPLACE DEBCONF_DB_OVERRIDE\n/usr/bin/debconf-apt-progress: must use only one of --config, --start, or --stop\nrc=255\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "protocol",
+      "kind": "contract",
+      "purpose": "Check ranges, download and install progress, final status and child options.",
+      "script": "set +e\nexec 2>&1\nexport HOME=$PWD DEBCONF_SYSTEMRC=$PWD/rc DEBIAN_FRONTEND=noninteractive LC_ALL=C\ncat >rc <<END\nConfig: configdb\nTemplates: templates\n\nName: config\nDriver: File\nMode: 644\nReject-Type: password\nFilename: $PWD/config.dat\n\nName: passwords\nDriver: File\nMode: 600\nBackup: false\nAccept-Type: password\nFilename: $PWD/passwords.dat\n\nName: configdb\nDriver: Stack\nStack: config, passwords\n\nName: templates\nDriver: File\nMode: 644\nFilename: $PWD/templates.dat\nEND\ncat >stub <<'END'\n#!/bin/sh\necho \"dlstatus:abc:25.0000:One\" >&4\necho \"pmstatus:abc:75.0000:Two\" >&4\nEND\nchmod +x stub\nexport DEBIAN_HAS_FRONTEND=1\nfor args in '--start --from 10 --to 50' '--stop' '--from 10 --to 50 -- ./stub' '-- ./stub' '-- /bin/false' '--logstderr -- /bin/echo test'; do\n printf '0 ok\\n%.0s' {1..30} | debconf-apt-progress $args\n echo \"rc=$?\"\ndone\n",
+      "expected_status": 0,
+      "stdout": "PROGRESS START 10 50 debconf-apt-progress/title\nPROGRESS INFO debconf-apt-progress/preparing\nrc=0\nPROGRESS STOP\nrc=0\nPROGRESS INFO debconf-apt-progress/preparing\nGET debconf/priority\nPROGRESS SET 11\nSUBST debconf-apt-progress/info DESCRIPTION One\nPROGRESS INFO debconf-apt-progress/info\nPROGRESS SET 41\nSUBST debconf-apt-progress/info DESCRIPTION Two\nPROGRESS INFO debconf-apt-progress/info\nPROGRESS SET 50\nrc=0\nPROGRESS START 0 100 debconf-apt-progress/title\nPROGRESS INFO debconf-apt-progress/preparing\nPROGRESS INFO debconf-apt-progress/preparing\nGET debconf/priority\nPROGRESS SET 3\nSUBST debconf-apt-progress/info DESCRIPTION One\nPROGRESS INFO debconf-apt-progress/info\nPROGRESS SET 78\nSUBST debconf-apt-progress/info DESCRIPTION Two\nPROGRESS INFO debconf-apt-progress/info\nPROGRESS SET 100\nPROGRESS STOP\nrc=0\nPROGRESS START 0 100 debconf-apt-progress/title\nPROGRESS INFO debconf-apt-progress/preparing\nPROGRESS INFO debconf-apt-progress/preparing\nGET debconf/priority\nPROGRESS SET 100\nPROGRESS STOP\nrc=1\nPROGRESS START 0 100 debconf-apt-progress/title\nPROGRESS INFO debconf-apt-progress/preparing\nPROGRESS INFO debconf-apt-progress/preparing\nGET debconf/priority\n-o APT::Status-Fd=4 -o APT::Keep-Fds::=5 -o APT::Keep-Fds::=6 test\nPROGRESS SET 100\nPROGRESS STOP\nrc=0\n",
+      "stderr": "empty",
+      "timeout": 15
+    }
+  ]
+}

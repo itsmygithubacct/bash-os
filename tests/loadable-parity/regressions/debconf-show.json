@@ -4,7 +4,9 @@
   "reference": "Recorded with Debian 13 debconf and debconf-utils in the reference container.",
   "coverage": [
     "owners",
-    "Check precedence and database names for override, replacement and fallback files."
+    "Check precedence and database names for override, replacement and fallback files.",
+    "Check Debian file locks and an unchanged database after contention.",
+    "Check reads and writes with the File override and fallback on a Stack."
   ],
   "exclusions": [
     "System package changes and interactive frontends."
@@ -27,6 +29,26 @@
       "script": "set +e\nexec 2>&1\nexport HOME=$PWD DEBCONF_SYSTEMRC=$PWD/rc DEBIAN_FRONTEND=noninteractive LC_ALL=C\nprintf 'Config: config\\nTemplates: templates\\n\\nName: config\\nDriver: File\\nFilename: %s/c\\n\\nName: templates\\nDriver: File\\nFilename: %s/t\\n' \"$PWD\" \"$PWD\" >rc\np(){ echo \"== $*\"; \"$@\"; echo \"rc=$?\"; }\ndebconf-set-selections <<< 'pkg sample string first'\nprintf 'Name: sample\\nTemplate: sample\\nValue: second\\nOwners: pkg\\n\\n' >second\nexport DEBCONF_DB_OVERRIDE=\"File{$PWD/second}\"\np debconf-show --listdbs\np debconf-show pkg\nunset DEBCONF_DB_OVERRIDE\nexport DEBCONF_DB_FALLBACK=\"File{$PWD/second}\"\np debconf-show --listdbs\np debconf-show pkg\nunset DEBCONF_DB_FALLBACK\nexport DEBCONF_DB_REPLACE=\"File{$PWD/second}\"\np debconf-show --listdbs\np debconf-show pkg\n",
       "expected_status": 0,
       "stdout": "== debconf-show --listdbs\n_ENV_stack\n_ENV_stack/_ENV_OVERRIDE\n_ENV_stack/config\nrc=0\n== debconf-show pkg\n  sample: second\nrc=0\n== debconf-show --listdbs\n_ENV_stack\n_ENV_stack/config\n_ENV_stack/_ENV_FALLBACK\nrc=0\n== debconf-show pkg\n* sample: first\nrc=0\n== debconf-show --listdbs\n_ENV_REPLACE\nrc=0\n== debconf-show pkg\n  sample: second\nrc=0\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "locking",
+      "kind": "contract",
+      "purpose": "Check Debian file locks and an unchanged database after contention.",
+      "script": "set +e\nexec 2>&1\nexport HOME=$PWD DEBCONF_SYSTEMRC=$PWD/rc DEBIAN_FRONTEND=noninteractive LC_ALL=C\ncat >rc <<END\nConfig: configdb\nTemplates: templates\n\nName: config\nDriver: File\nMode: 644\nReject-Type: password\nFilename: $PWD/config.dat\n\nName: passwords\nDriver: File\nMode: 600\nBackup: false\nAccept-Type: password\nFilename: $PWD/passwords.dat\n\nName: configdb\nDriver: Stack\nStack: config, passwords\n\nName: templates\nDriver: File\nMode: 644\nFilename: $PWD/templates.dat\nEND\ndebconf-set-selections <<< 'pkg item string before'\nexec 8<>config.dat\nflock -n 8\nout=$(debconf-set-selections <<< 'pkg item string after' 2>&1)\necho \"status=$?\"\necho \"${out//$PWD/.}\"\nexec 8>&-\ndebconf-show pkg\n",
+      "expected_status": 0,
+      "stdout": "status=1\ndebconf: DbDriver \"config\": ./config.dat is locked by another process: Resource temporarily unavailable\n* item: before\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "environment",
+      "kind": "contract",
+      "purpose": "Check reads and writes with the File override and fallback on a Stack.",
+      "script": "set +e\nexec 2>&1\nexport HOME=$PWD DEBCONF_SYSTEMRC=$PWD/rc DEBIAN_FRONTEND=noninteractive LC_ALL=C\ncat >rc <<END\nConfig: configdb\nTemplates: templates\n\nName: config\nDriver: File\nMode: 644\nReject-Type: password\nFilename: $PWD/config.dat\n\nName: passwords\nDriver: File\nMode: 600\nBackup: false\nAccept-Type: password\nFilename: $PWD/passwords.dat\n\nName: configdb\nDriver: Stack\nStack: config, passwords\n\nName: templates\nDriver: File\nMode: 644\nFilename: $PWD/templates.dat\nEND\ndebconf-set-selections <<< 'pkg sample string base'\nprintf 'Name: sample\\nTemplate: sample\\nValue: other\\nOwners: pkg\\n\\n' >other\nexport DEBCONF_DB_OVERRIDE=\"File{$PWD/other}\"\ndebconf-show pkg\ndebconf-communicate pkg <<< 'SET sample changed'\ndebconf-show pkg\nunset DEBCONF_DB_OVERRIDE\nexport DEBCONF_DB_FALLBACK=\"File{$PWD/other}\"\ndebconf-show pkg\nunset DEBCONF_DB_FALLBACK\ngrep '^Value:' other\n",
+      "expected_status": 0,
+      "stdout": "  sample: other\n0 value set\n  sample: changed\n* sample: base\nValue: changed\n",
       "stderr": "empty",
       "timeout": 15
     }
