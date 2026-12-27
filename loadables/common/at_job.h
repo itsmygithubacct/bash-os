@@ -353,6 +353,57 @@ bat_run_helper (const char *helper, char *const argv[], const char *in, size_t i
     return rc;
 }
 
+/* bash-os cron holds an exclusive lock on the spool directory and
+   notices new jobs by directory mtime. Private queues never belong to
+   the system atd, even when no consumer is currently polling them. */
+static int
+bat_notify (void)
+{
+    if (strcmp (bat_spool_root (), "/var/spool/cron") != 0)
+        return EXECUTION_SUCCESS;
+    int dir = open (bat_spool_root (), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir >= 0) {
+        int polling = flock (dir, LOCK_SH | LOCK_NB) < 0 && errno == EWOULDBLOCK;
+        close (dir);
+        if (polling) return EXECUTION_SUCCESS;
+    }
+
+    int fd = open ("/run/atd.pid", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) {
+        fputs ("Can't open /run/atd.pid to signal atd. No atd running?\n", stderr);
+        return EXECUTION_SUCCESS;
+    }
+    char buf[64], *end;
+    struct stat st;
+    ssize_t n = fstat (fd, &st) == 0 && S_ISREG (st.st_mode)
+                ? read (fd, buf, sizeof buf - 1) : -1;
+    close (fd);
+    if (n <= 0) return EXECUTION_SUCCESS;
+    buf[n] = 0;
+    errno = 0;
+    long pid = strtol (buf, &end, 10);
+    /* Never turn a damaged pid file into a group signal or hang up Bash. */
+    if (end == buf || errno || pid <= 0 || pid > INT_MAX || pid == getpid ())
+        return EXECUTION_SUCCESS;
+    if (kill ((pid_t) pid, SIGHUP) < 0) {
+        switch (errno) {
+        case ESRCH:
+            fputs ("Warning: at daemon not running\n", stderr);
+            break;
+        case EPERM:
+            fputs ("Can't signal atd (permission denied)\n", stderr);
+            break;
+        case EINVAL:
+            fputs ("at: kill returned EINVAL\n", stderr);
+            return EXECUTION_FAILURE;
+        default:
+            fputs ("at: kill returned impossible error number\n", stderr);
+            return EXECUTION_FAILURE;
+        }
+    }
+    return EXECUTION_SUCCESS;
+}
+
 static int
 bat_announce (long seq, time_t run_at)
 {
@@ -360,8 +411,9 @@ bat_announce (long seq, time_t run_at)
     struct tm tm;
     if (!localtime_r (&run_at, &tm) || !strftime (when, sizeof when, "%a %b %e %H:%M:%S %Y", &tm))
         return EXECUTION_FAILURE;
-    return fprintf (stderr, "job %ld at %s\n", seq, when) < 0
-           ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+    int failed = fprintf (stderr, "job %ld at %s\n", seq, when) < 0;
+    int rc = bat_notify ();
+    return failed ? EXECUTION_FAILURE : rc;
 }
 
 /* The helper writes the header from the caller's real user ID and owns
