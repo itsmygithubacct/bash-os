@@ -417,6 +417,7 @@ prlimit
 ps
 ptx
 namei
+readelf
 readlink
 realpath
 reboot

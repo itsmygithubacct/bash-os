@@ -243,6 +243,7 @@
         "grep"
       ]
     },
+    "readelf": { "libs": ["-lz", "-lzstd"] },
     "zlib": {
       "libs": [
         "-lz",

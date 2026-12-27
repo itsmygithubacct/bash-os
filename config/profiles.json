@@ -131,6 +131,7 @@
       "ed",
       "ar",
       "nm",
+      "readelf",
       "size",
       "strip",
       "dos2unix",

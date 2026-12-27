@@ -376,6 +376,7 @@
         "ar",
         "strings",
         "nm",
+        "readelf",
         "size",
         "strip",
         "ranlib"
