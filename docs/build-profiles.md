@@ -9,18 +9,18 @@ dynamic shell.
 | Level | Profile | Injected commands | x86-64 bytes | Intended use |
 |---:|---|---:|---:|---|
 | 0 | `shell` | 0 | 1,593,568 | Bash without injected commands |
-| 1 | `pure` | 28 | 1,882,816 | Small baseline of POSIX utilities |
-| 2 | `core` | 205 | 5,929,640 | Everyday files, text processing and processes |
-| 3 | `device` | 294 | 8,223,928 | Core plus Linux devices, processes and basic networking |
-| 4 | `server` | 565 | 24,297,360 | Device plus services, TLS, SSH, accounts and data |
-| 4 | `desktop` | 311 | 16,384,768 | Core plus editors, terminal graphics and interactive tools |
-| 5 | `full` | 668 | 30,595,184 | Standard collection without the optional interpreters |
+| 1 | `pure` | 28 | 1,845,952 | Small baseline of POSIX utilities |
+| 2 | `core` | 205 | 5,429,928 | Everyday files, text processing and processes |
+| 3 | `device` | 294 | 7,593,144 | Core plus Linux devices, processes and basic networking |
+| 4 | `server` | 569 | 23,004,176 | Device plus services, TLS, SSH, accounts and data |
+| 4 | `desktop` | 310 | 15,790,656 | Core plus editors, terminal graphics and interactive tools |
+| 5 | `full` | 671 | 29,207,600 | Standard collection without the optional interpreters |
 
 The sizes are for stripped, dynamically linked executables built from
-0.1.12 at `0a2a06d75` on Debian 13 with GCC 14.2.0, glibc 2.41 and GNU
-binutils 2.44. They exclude shared libraries and separate runtime data.
-Those of `device`, `server` and `full` are from before `rfkill`.
-The static `full` executable measured 31,348,528 bytes on the same host.
+the 0.1.12 source tree on December 26, 2026, before `whois` and `rfkill` were added, on
+Debian 13 with GCC 14.2.0, glibc 2.41 and GNU binutils 2.44. They exclude
+shared libraries and separate runtime data. The static `full` executable
+measured 29,997,808 bytes on the same host.
 Check `bytes` in your binary's `.manifest.json` for its exact size. See
 [benchmarks](../bench/README.md#profile-footprint) for the measurement
 method and earlier startup and memory results.
@@ -46,19 +46,23 @@ tested behavior, known limitations and individual comparison timings. Use its
 ./build.sh --profile full --static        # out/bash-static
 ```
 
+## Commands added in 0.1.13
+
+`rfkill` is in `device`, `server` and `full`.
+
 ## Commands added in 0.1.12
 
-The `full` profile grows from 571 to 668 commands. The table lists every
-profile that includes each new name. Both `server` and `desktop` include
+The `full` profile grows from 571 to 670 commands: 100 are new, and `nano2`
+is gone. The table lists every profile that includes each new name. Both `server` and `desktop` include
 `core`, but only `server` also includes the entire `device` profile.
 
 | New commands | Profiles |
 |---|---|
-| `arch`, `chronic`, `clear_console`, `combine`, `cpio`, `diffstat`, `dir`, `dos2unix`, `entr`, `errno`, `file-rename`, `funzip`, `ifdata`, `ifne`, `inotifywait`, `inotifywatch`, `isutf8`, `lckdo`, `mac2unix`, `mispipe`, `nm`, `pee`, `pigz`, `prename`, `pv`, `pwgen`, `ranlib`, `rename`, `size`, `sponge`, `time`, `tree`, `unix2dos`, `unix2mac`, `unpigz`, `unzip`, `vdir`, `vidir`, `vipe`, `zip`, `zipcloak`, `zipgrep`, `zipinfo`, `zipnote`, `zipsplit`, `zrun` | `core`, `device`, `server`, `desktop`, `full` |
-| `capsh`, `getcap`, `getfattr`, `getpcaps`, `netcat`, `rfkill`, `setcap`, `setfattr`, `tracepath`, `traceroute`, `traceroute6` | `device`, `server`, `full` |
+| `arch`, `chronic`, `clear_console`, `combine`, `cpio`, `diffstat`, `dir`, `dos2unix`, `entr`, `errno`, `file-rename`, `funzip`, `ifdata`, `ifne`, `inotifywait`, `inotifywatch`, `iostat`, `isutf8`, `lckdo`, `mac2unix`, `mispipe`, `mpstat`, `nm`, `pee`, `pidstat`, `pigz`, `prename`, `pv`, `pwgen`, `ranlib`, `rename`, `size`, `sponge`, `time`, `tree`, `unix2dos`, `unix2mac`, `unpigz`, `unzip`, `vdir`, `vidir`, `vipe`, `zip`, `zipcloak`, `zipgrep`, `zipinfo`, `zipnote`, `zipsplit`, `zrun` | `core`, `device`, `server`, `desktop`, `full` |
+| `capsh`, `getcap`, `getfattr`, `getpcaps`, `netcat`, `setcap`, `setfattr`, `tracepath`, `traceroute`, `traceroute6` | `device`, `server`, `full` |
 | `dc`, `nawk` | `server`, `desktop`, `full` |
 | `editor`, `pager`, `pico`, `select-editor`, `sensible-browser`, `sensible-editor`, `sensible-pager` | `desktop`, `full` |
-| `atq`, `atrm`, `bits`, `ctstat`, `dpkg`, `dpkg-maintscript-helper`, `fdupes`, `fstab-decode`, `gettext.sh`, `gmake`, `insmod`, `lnstat`, `logrotate`, `m4`, `mkpasswd`, `modprobe`, `pldd`, `rmmod`, `rtacct`, `rtstat`, `runlevel`, `systemd-ac-power`, `systemd-detect-virt`, `systemd-escape`, `tzselect`, `update-ca-certificates`, `zdump` | `server`, `full` |
+| `atq`, `atrm`, `bits`, `ctstat`, `dpkg`, `dpkg-maintscript-helper`, `fdupes`, `fstab-decode`, `gettext.sh`, `gmake`, `insmod`, `lnstat`, `logrotate`, `m4`, `mkpasswd`, `modprobe`, `pldd`, `rmmod`, `rtacct`, `rtstat`, `runlevel`, `systemd-ac-power`, `systemd-detect-virt`, `systemd-escape`, `tzselect`, `update-ca-certificates`, `whois`, `zdump` | `server`, `full` |
 | `factor`, `lsb_release`, `nologin`, `red` | `full` |
 
 For a smaller build, include each command's required companions. The
@@ -233,6 +237,21 @@ QEMU_RISCV64=qemu-arm bash tests/cross-smoke.sh out/arm-linux-gnueabihf/bash-sta
 bash tests/arm32-numbers.sh out/arm-linux-gnueabihf/bash-static
 ```
 
+On x86-64 Debian and Ubuntu, `musl-tools` is enough for a build with musl.
+`tests/musl-cc` gives its compiler the kernel's headers:
+
+```bash
+export CC=$PWD/tests/musl-cc AR=ar RANLIB=ranlib STRIPTOOL=strip
+./build-deps.sh
+./build.sh --profile full --static --deps-prefix out/deps/x86_64-linux-musl
+QEMU_RISCV64=env bash tests/cross-smoke.sh out/x86_64-linux-musl/bash-static
+```
+
+A shell built with musl differs where it asks the C library: system errors have
+musl's texts, `RTMIN` is signal 35 and not 34, `strptime` has only musl's formats
+(1.2.5 has no `%F`, `%s` or `%z`), `mkpasswd` only its hashes, and there are no
+locales but C and C.UTF-8.
+
 The cross test needs `qemu-riscv64`, registered RISC-V binfmt support for guest
 self-execution, Python `cryptography`, and host fixture utilities. For a dynamic
 executable, export `QEMU_LD_PREFIX` pointing at its target sysroot. CPU-specific
@@ -245,7 +264,7 @@ it does not validate board devices or drivers.
 The [CI workflow](../.github/workflows/test.yml) builds every named profile and
 a custom list, runs native dynamic/static behavior and sanitizer tests, builds
 the pinned dependencies for a full static RISC-V executable and runs it under
-QEMU, and does the same for AArch64 and 32-bit ARM. The native job runs
+QEMU, and does the same for AArch64 and 32-bit ARM, and with musl on x86-64. The native job runs
 in a privileged Debian 13 container as an ordinary user, because `tests/run.sh`
 compares against the commands Debian 13 ships. Tool versions on other systems
 can make those comparisons fail. The workflow file lists the packages and

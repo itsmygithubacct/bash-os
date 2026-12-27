@@ -1,0 +1,1 @@
+Usage: pidstat [ options ] [ <interval> [ <count> ] ] [ -e <program> <args> ]

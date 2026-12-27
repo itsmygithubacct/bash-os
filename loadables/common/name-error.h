@@ -5,6 +5,7 @@
 #ifndef BASHOS_NAME_ERROR_H
 #define BASHOS_NAME_ERROR_H
 
+#include "runtime.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -14,8 +15,15 @@
 
 #include "gnu-quote.h"
 
+BOS_SHARED void bos_name_error (const char *name, int err);
+
+BOS_SHARED int bos_write_failed (void);
+
+BOS_SHARED int bos_stdin_lost (int used);
+
+#ifdef BOS_BODIES
 /* ERR is an errno value. */
-static inline void
+BOS_SHARED void
 bos_name_error (const char *name, int err)
 {
     char *q = bos_quotef (name);
@@ -27,7 +35,7 @@ bos_name_error (const char *name, int err)
 /* At the end of a command: report a failed write to standard output. The
    coreutils give the reason only when the descriptor is not open, since
    otherwise the failure is seen after it. Returns whether one failed. */
-static inline int
+BOS_SHARED int
 bos_write_failed (void)
 {
     errno = 0;
@@ -44,7 +52,7 @@ bos_write_failed (void)
 
 /* The coreutils close standard input at the end when an operand used it, and
    report that it was not open. Returns whether it was not. */
-static inline int
+BOS_SHARED int
 bos_stdin_lost (int used)
 {
     if (!used || fcntl (STDIN_FILENO, F_GETFD) >= 0 || errno != EBADF)
@@ -53,5 +61,5 @@ bos_stdin_lost (int used)
     bos_name_error ("-", EBADF);
     return 1;
 }
-
+#endif
 #endif

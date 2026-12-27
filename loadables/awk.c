@@ -106,6 +106,7 @@
 #include <sys/resource.h>
 
 #include "loadables.h"
+#include "hex.h"
 #include "civil-time.h"
 #include "zone-display.h"
 #include "text-ctype.h"
@@ -715,15 +716,6 @@ bawk_match_kw (const char *s, bawk_token *out, int *bid)
     return 0;
 }
 
-static int
-bawk_hex_digit (int c)
-{
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
-
 static char
 bawk_decode_escape (const char **pp)
 {
@@ -743,7 +735,7 @@ bawk_decode_escape (const char **pp)
         case '/': (*pp)++; return '/';
         case 'x':
             p++;
-            while (n < 2 && (h = bawk_hex_digit ((unsigned char) *p)) >= 0) {
+            while (n < 2 && (h = bos_hex_value ((unsigned char) *p)) >= 0) {
                 v = (v << 4) | h; p++; n++;
             }
             *pp = p;

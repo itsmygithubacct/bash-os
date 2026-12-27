@@ -13,6 +13,10 @@
 #include <unistd.h>
 #include <linux/kd.h>
 
+#ifndef CTRL                    /* musl */
+#define CTRL(c) ((c) & 037)
+#endif
+
 struct lt_terminal {
     struct termios mode;        /* as found; c_cflag and speeds count later too */
     int is_console;             /* a virtual console of Linux */

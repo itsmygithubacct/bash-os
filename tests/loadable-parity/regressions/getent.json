@@ -58,6 +58,16 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt getent; t getent nosuch; t getent nosuch x; t getent -x; t getent passwd -1; t getent -s; t getent --serv; t getent --x; t getent --no; t getent --no-idn=3 passwd root; t getent ethers; t getent netgroup; t getent initgroups; t getent PASSWD root\nt getent -s files passwd root; t getent -s passwd:files passwd root; t getent -s nosuch passwd root; t getent -s foo:files passwd root; t getent -s passwd:x -s files passwd root; t getent -s group:x passwd root; t getent -s passwd:x passwd root; t getent passwd root -s files\nt getent -s 'x files' passwd root; t getent -s 'x [NOTFOUND=return] files' passwd root; t getent -s 'x [UNAVAIL=return] files' passwd root; t getent -s x passwd; t getent netgroup nosuch; t getent netgroup nosuch h u; t getent ethers nosuch; t getent aliases nosuch\n"
+    },
+    {
+      "id": "hint-on-output",
+      "kind": "contract",
+      "purpose": "The hint after an unknown database goes to the output, that after an unknown option does not",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2> e; set +e; export LC_ALL=C.UTF-8\ngetent foo; echo $?; getent; echo $?; getent -s; echo $?; getent passwd --bar; echo $?\nexec 2>&1; while IFS= read -r l; do echo \"e $l\"; done < e\n",
+      "stdout": "Try `getent --help' or `getent --usage' for more information.\n1\nTry `getent --help' or `getent --usage' for more information.\n1\n64\n64\ne Unknown database: foo\ne getent: wrong number of arguments\ne getent: option requires an argument -- 's'\ne Try `getent --help' or `getent --usage' for more information.\ne getent: unrecognized option '--bar'\ne Try `getent --help' or `getent --usage' for more information.\n"
     }
   ]
 }

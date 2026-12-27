@@ -58,6 +58,7 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
+#include "child-wait.h"
 
 #ifndef PATH_MAX
 #define PATH_MAX 4096
@@ -322,39 +323,6 @@ f2b_selftest (void)
 
 /* ---- firewall actor (fw only; never nft or iptables) ---- */
 
-struct f2b_child_guard {
-  struct sigaction old_action;
-  sigset_t old_mask;
-};
-
-static void
-f2b_child_guard_begin (struct f2b_child_guard *g)
-{
-  struct sigaction chld_dfl;
-  sigset_t chld_set;
-
-  memset (&chld_dfl, 0, sizeof chld_dfl);
-  chld_dfl.sa_handler = SIG_DFL;
-  sigemptyset (&chld_dfl.sa_mask);
-  sigaction (SIGCHLD, &chld_dfl, &g->old_action);
-  sigemptyset (&chld_set);
-  sigaddset (&chld_set, SIGCHLD);
-  sigprocmask (SIG_BLOCK, &chld_set, &g->old_mask);
-}
-
-static void
-f2b_child_guard_parent_end (struct f2b_child_guard *g)
-{
-  sigprocmask (SIG_SETMASK, &g->old_mask, NULL);
-  sigaction (SIGCHLD, &g->old_action, NULL);
-}
-
-static void
-f2b_child_guard_child_end (struct f2b_child_guard *g)
-{
-  sigprocmask (SIG_SETMASK, &g->old_mask, NULL);
-}
-
 /* Resolve fw from PATH in the parent so a temporary PATH= assignment is
  * visible to bash's getenv. The child execs that absolute path. */
 static int
@@ -396,7 +364,7 @@ f2b_fw (const char *op, const char *ip)
 {
   char fwpath[PATH_MAX];
   char *argv[4];
-  struct f2b_child_guard guard;
+  bos_child_wait guard;
   pid_t pid;
   int st, devnull;
 
@@ -412,17 +380,17 @@ f2b_fw (const char *op, const char *ip)
 
   fflush (stdout);
   fflush (stderr);
-  f2b_child_guard_begin (&guard);
+  bos_child_wait_begin (&guard);
   pid = fork ();
   if (pid < 0)
     {
-      f2b_child_guard_parent_end (&guard);
+      bos_child_wait_end (&guard);
       builtin_error ("fw %s: fork: %s", op, strerror (errno));
       return -1;
     }
   if (pid == 0)
     {
-      f2b_child_guard_child_end (&guard);
+      bos_child_wait_child (&guard);
       devnull = open ("/dev/null", O_RDWR);
       if (devnull >= 0)
         {
@@ -440,11 +408,11 @@ f2b_fw (const char *op, const char *ip)
     {
       if (errno == EINTR)
         continue;
-      f2b_child_guard_parent_end (&guard);
+      bos_child_wait_end (&guard);
       builtin_error ("fw %s: wait: %s", op, strerror (errno));
       return -1;
     }
-  f2b_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
   if (!WIFEXITED (st) || WEXITSTATUS (st) != 0)
     {
       builtin_error ("fw %s failed", op);

@@ -113,6 +113,8 @@
 #include <linux/fs.h>
 
 #include "loadables.h"
+#include "crc32.h"
+#include "hex.h"
 
 /* ---- Magic / constants ----------------------------------------------- */
 
@@ -167,35 +169,6 @@ bfd_report (const char *fmt, ...)
     va_start (ap, fmt);
     vfprintf (stderr, fmt, ap);
     va_end (ap);
-}
-
-/* ---- CRC32 (IEEE 802.3, reflected) ----------------------------------- */
-
-static uint32_t bfd_crc_tbl[256];
-static int bfd_crc_init = 0;
-
-static void
-bfd_crc_init_table (void)
-{
-    if (bfd_crc_init) return;
-    for (uint32_t i = 0; i < 256; i++) {
-        uint32_t c = i;
-        for (int k = 0; k < 8; k++)
-            c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
-        bfd_crc_tbl[i] = c;
-    }
-    bfd_crc_init = 1;
-}
-
-static uint32_t
-bfd_crc32 (const void *buf, size_t len)
-{
-    bfd_crc_init_table ();
-    const uint8_t *p = (const uint8_t *) buf;
-    uint32_t c = 0xFFFFFFFFu;
-    for (size_t i = 0; i < len; i++)
-        c = bfd_crc_tbl[(c ^ p[i]) & 0xFF] ^ (c >> 8);
-    return c ^ 0xFFFFFFFFu;
 }
 
 /* ---- Endianness helpers (little-endian on-disk) ---------------------- */
@@ -489,7 +462,7 @@ bfd_list_gpt (const char *name, int fd,
     if (hdr_size > sizeof tmp) hdr_size = sizeof tmp;
     memcpy (tmp, hdr, hdr_size);
     memset (tmp + 16, 0, 4);
-    uint32_t calc_crc = bfd_crc32 (tmp, hdr_size);
+    uint32_t calc_crc = bos_crc32 (0, tmp, hdr_size);
 
     printf ("Disk %s: %llu sectors, %llu bytes, sector size %u\n",
             name,
@@ -524,7 +497,7 @@ bfd_list_gpt (const char *name, int fd,
         free (pa);
         return -1;
     }
-    uint32_t calc_pa = bfd_crc32 (pa, pa_len);
+    uint32_t calc_pa = bos_crc32 (0, pa, pa_len);
     printf ("Array CRC: %s (stored=%08x calc=%08x)\n",
             (calc_pa == pa_crc) ? "ok" : "BAD",
             pa_crc, calc_pa);
@@ -904,7 +877,7 @@ bfd_gpt_load_from_header (int fd, struct bfd_table *tbl, const uint8_t *hdr)
     uint8_t tmp[512];
     memcpy (tmp, hdr, hdr_size);
     memset (tmp + 16, 0, 4);
-    if (bfd_crc32 (tmp, hdr_size) != stored_crc) return -1;
+    if (bos_crc32 (0, tmp, hdr_size) != stored_crc) return -1;
     if (part_entry_len < BFD_GPT_ENTRY_SZ || part_entry_len > BFD_GPT_ENTRY_SZ * 4
         || (part_entry_len % 8) != 0
         || n_parts == 0 || n_parts > 4096) return -1;
@@ -917,7 +890,7 @@ bfd_gpt_load_from_header (int fd, struct bfd_table *tbl, const uint8_t *hdr)
     if (!pa) { builtin_error ("malloc: %s", strerror (errno)); return -1; }
     if (bfd_pread_full (fd, pa, pa_len,
                         first_part_lba * tbl->geom.sector_size) < 0
-        || bfd_crc32 (pa, pa_len) != pa_crc) {
+        || bos_crc32 (0, pa, pa_len) != pa_crc) {
         free (pa);
         return -1;
     }
@@ -1342,7 +1315,7 @@ bfd_table_serialize_gpt (int fd, struct bfd_table *tbl)
         for (int k = 0; k < 36; k++)
             bfd_put_le16 (e + 56 + k * 2, p->name[k]);
     }
-    uint32_t pa_crc = bfd_crc32 (pa, pa_len);
+    uint32_t pa_crc = bos_crc32 (0, pa, pa_len);
 
     /* Build primary header. */
     uint8_t hdr[512];
@@ -1360,7 +1333,7 @@ bfd_table_serialize_gpt (int fd, struct bfd_table *tbl)
     bfd_put_le32 (hdr + 80, tbl->gpt_n_parts);
     bfd_put_le32 (hdr + 84, tbl->gpt_entry_size);
     bfd_put_le32 (hdr + 88, pa_crc);
-    uint32_t hdr_crc = bfd_crc32 (hdr, BFD_GPT_HDR_SIZE);
+    uint32_t hdr_crc = bos_crc32 (0, hdr, BFD_GPT_HDR_SIZE);
     bfd_put_le32 (hdr + 16, hdr_crc);
 
     /* Build backup header. */
@@ -1370,7 +1343,7 @@ bfd_table_serialize_gpt (int fd, struct bfd_table *tbl)
     bfd_put_le64 (bhdr + 24, tbl->gpt_backup_header_lba);
     bfd_put_le64 (bhdr + 32, BFD_GPT_PRIMARY_LBA);
     bfd_put_le64 (bhdr + 72, tbl->gpt_backup_array_lba);
-    uint32_t bhdr_crc = bfd_crc32 (bhdr, BFD_GPT_HDR_SIZE);
+    uint32_t bhdr_crc = bos_crc32 (0, bhdr, BFD_GPT_HDR_SIZE);
     bfd_put_le32 (bhdr + 16, bhdr_crc);
 
     /* Write order: backup-array -> backup-hdr -> primary-array ->
@@ -1610,15 +1583,6 @@ bfd_parse_mbr_spec (const char *spec, struct bfd_mbr_spec *out)
 }
 
 static int
-bfd_hexnyb (int c)
-{
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
-
-static int
 bfd_parse_guid (const char *s, uint8_t out[16])
 {
     /* AABBCCDD-EEFF-GGHH-IIJJ-KKLLMMNNOOPP form. We follow the on-disk
@@ -1645,8 +1609,8 @@ bfd_parse_guid (const char *s, uint8_t out[16])
         int off = groups[gi][0], bytes = groups[gi][1], reverse = groups[gi][2];
         uint8_t tmp[8];
         for (int k = 0; k < bytes; k++) {
-            int hi = bfd_hexnyb (buf[off + 2 * k]);
-            int lo = bfd_hexnyb (buf[off + 2 * k + 1]);
+            int hi = bos_hex_value (buf[off + 2 * k]);
+            int lo = bos_hex_value (buf[off + 2 * k + 1]);
             if (hi < 0 || lo < 0) return -1;
             tmp[k] = (uint8_t) ((hi << 4) | lo);
         }

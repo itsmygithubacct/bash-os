@@ -148,33 +148,10 @@ bcol_open (const char *path, FILE **in_stdin)
 static ssize_t
 bcol_getline (FILE *fp, char **out, size_t *cap)
 {
-  if (*out == NULL || *cap == 0)
-    {
-      *cap = 256;
-      *out = malloc (*cap);
-      if (!*out)
-        return -1;
-    }
-  size_t len = 0;
-  int c;
-  while (!bos_program_is_dead () && (c = fgetc (fp)) != EOF)
-    {
-      if (len + 1 >= *cap)
-        {
-          size_t ncap = *cap * 2;
-          char *nb = realloc (*out, ncap);
-          if (!nb)
-            return -1;
-          *out = nb;
-          *cap = ncap;
-        }
-      (*out)[len++] = (char) c;
-      if (c == '\n')
-        break;
-    }
-  if (ferror (fp))
+  ssize_t len = bos_program_is_dead () ? 0 : getdelim (out, cap, '\n', fp);
+  if (ferror (fp) || (len < 0 && !feof (fp)))
     return -1;
-  return (ssize_t) len;
+  return len < 0 ? 0 : len;
 }
 
 /* column ignores whitespace-only records in both layout modes. */

@@ -12,6 +12,7 @@
 #include <errno.h>
 
 #include "loadables.h"
+#include "hex.h"
 
 static int
 bind_or_print (const char *var, const char *s, size_t n)
@@ -28,15 +29,6 @@ bind_or_print (const char *var, const char *s, size_t n)
   else
     fwrite (s, 1, n, stdout);
   return EXECUTION_SUCCESS;
-}
-
-static int
-hexval (int c)
-{
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1;
 }
 
 static int
@@ -79,10 +71,10 @@ decode_cmd (WORD_LIST *args)
       else { builtin_error ("decode: unexpected arg: %s", p->word->word); return EX_USAGE; }
     }
   if (strlen (in) < 4) { builtin_error ("decode: short input"); return EX_USAGE; }
-  int n0 = hexval ((unsigned char) in[0]);
-  int n1 = hexval ((unsigned char) in[1]);
-  int n2 = hexval ((unsigned char) in[2]);
-  int n3 = hexval ((unsigned char) in[3]);
+  int n0 = bos_hex_value ((unsigned char) in[0]);
+  int n1 = bos_hex_value ((unsigned char) in[1]);
+  int n2 = bos_hex_value ((unsigned char) in[2]);
+  int n3 = bos_hex_value ((unsigned char) in[3]);
   if (n0 < 0 || n1 < 0 || n2 < 0 || n3 < 0)
     { builtin_error ("decode: invalid length header"); return EX_USAGE; }
   int len = (n0 << 12) | (n1 << 8) | (n2 << 4) | n3;
@@ -124,7 +116,7 @@ sideband_cmd (WORD_LIST *args)
       size_t h = fread (hdr, 1, 4, f);
       if (h == 0) break;
       if (h != 4) { builtin_error ("sideband: short pkt header"); rc = EXECUTION_FAILURE; break; }
-      int n0 = hexval (hdr[0]), n1 = hexval (hdr[1]), n2 = hexval (hdr[2]), n3 = hexval (hdr[3]);
+      int n0 = bos_hex_value (hdr[0]), n1 = bos_hex_value (hdr[1]), n2 = bos_hex_value (hdr[2]), n3 = bos_hex_value (hdr[3]);
       if (n0 < 0 || n1 < 0 || n2 < 0 || n3 < 0)
         { builtin_error ("sideband: invalid pkt header"); rc = EXECUTION_FAILURE; break; }
       int len = (n0 << 12) | (n1 << 8) | (n2 << 4) | n3;
@@ -188,7 +180,7 @@ refs_cmd (WORD_LIST *args)
       size_t h = fread (hdr, 1, 4, f);
       if (h == 0) break;
       if (h != 4) { builtin_error ("refs: short pkt header"); rc = EXECUTION_FAILURE; break; }
-      int n0 = hexval (hdr[0]), n1 = hexval (hdr[1]), n2 = hexval (hdr[2]), n3 = hexval (hdr[3]);
+      int n0 = bos_hex_value (hdr[0]), n1 = bos_hex_value (hdr[1]), n2 = bos_hex_value (hdr[2]), n3 = bos_hex_value (hdr[3]);
       if (n0 < 0 || n1 < 0 || n2 < 0 || n3 < 0)
         { builtin_error ("refs: invalid pkt header"); rc = EXECUTION_FAILURE; break; }
       int len = (n0 << 12) | (n1 << 8) | (n2 << 4) | n3;

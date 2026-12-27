@@ -99,6 +99,7 @@
 #include "authority-route.h"
 #include "login-lock-state.h"
 #include "loadables.h"
+#include "hex.h"
 /* Stage 23 v1: shared priv-drop primitives. The setgroups/setresgid/
    setresuid sequence + getresuid verify lives in bc_privdrop_to_user
    so login and ns and cred all run the same body. */
@@ -422,22 +423,13 @@ bl_wipe (void *p, size_t n)
 }
 
 static int
-bl_hexval (int c)
-{
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1;
-}
-
-static int
 bl_unhex (const char *hex, unsigned char *out, size_t outsz)
 {
   size_t o = 0;
   int hi = -1;
   for (const char *p = hex; *p; p++)
     {
-      int v = bl_hexval ((unsigned char) *p);
+      int v = bos_hex_value ((unsigned char) *p);
       if (v < 0) return -1;
       if (hi < 0) { hi = v; continue; }
       if (o >= outsz) return -1;

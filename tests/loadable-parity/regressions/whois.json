@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "loadable": "whois",
+  "reference": "whois 5.6.3 in Debian 13: the expected output is what it wrote in a container.",
+  "coverage": [
+    "faults in the options",
+    "objects that have no server",
+    "a server that cannot be reached"
+  ],
+  "exclusions": [
+    "The servers that are chosen and their answers: tests/whois.py compares them in a network of its own",
+    "The wording of the help"
+  ],
+  "cases": [
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Faults in the options, and objects that need no server",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; export LC_ALL=C\nt() { echo \"--- $*\"; whois \"$@\" 2> e; echo \"rc $?\"; cat e; }\nfor a in 0.0.0.0 240.1.1.1 ::1 3000::1 fe80::1 as0 AS4200000000 1.2.3 256.1.1.1 user@example.com .com . example.com/ 8.8.8.8.in-addr.arpa 1.0.0.2.ip6.arpa x.mil; do t \"$a\"; done\nt 2002::1; t 2002:e000:1::\nfor a in '' -Z --nope '--no x' --verbose=1 -h -T '-g a:1-2' --types=1; do echo \"--- $a\"; whois $a > o 2>&1; echo \"rc $?\"; grep '^whois:' o; done\n",
+      "stdout": "--- 0.0.0.0\nNo whois server is known for this kind of object.\nrc 1\n--- 240.1.1.1\nNo whois server is known for this kind of object.\nrc 1\n--- ::1\nNo whois server is known for this kind of object.\nrc 1\n--- 3000::1\nUnknown AS number or IP network. Please upgrade this program.\nrc 1\n--- fe80::1\nUnknown AS number or IP network. Please upgrade this program.\nrc 1\n--- as0\nUnknown AS number or IP network. Please upgrade this program.\nrc 1\n--- AS4200000000\nNo whois server is known for this kind of object.\nrc 1\n--- 1.2.3\nNo whois server is known for this kind of object.\nrc 1\n--- 256.1.1.1\nNo whois server is known for this kind of object.\nrc 1\n--- user@example.com\nNo whois server is known for this kind of object.\nrc 1\n--- .com\nNo whois server is known for this kind of object.\nrc 1\n--- .\nNo whois server is known for this kind of object.\nrc 1\n--- example.com/\nNo whois server is known for this kind of object.\nrc 1\n--- 8.8.8.8.in-addr.arpa\nNo whois server is known for this kind of object.\nrc 1\n--- 1.0.0.2.ip6.arpa\nNo whois server is known for this kind of object.\nrc 1\n--- x.mil\nThis TLD has no whois server.\nrc 1\n--- 2002::1\n\nQuerying for the IPv4 endpoint 0.0.0.0 of a 6to4 IPv6 address.\n\nNo whois server is known for this kind of object.\nrc 1\n--- 2002:e000:1::\n\nQuerying for the IPv4 endpoint 224.0.0.1 of a 6to4 IPv6 address.\n\nNo whois server is known for this kind of object.\nrc 1\n--- \nrc 1\n--- -Z\nrc 1\nwhois: invalid option -- 'Z'\n--- --nope\nrc 1\nwhois: unrecognized option '--nope'\n--- --no x\nrc 1\nwhois: option '--no' is ambiguous; possibilities: '--no-recursion' '--no-referenced' '--no-filtering' '--no-grouping' '--no-personal' '--no-tag-info'\n--- --verbose=1\nrc 1\nwhois: option '--verbose' doesn't allow an argument\n--- -h\nrc 1\nwhois: option requires an argument -- 'h'\n--- -T\nrc 1\nwhois: option requires an argument -- 'T'\n--- -g a:1-2\nrc 1\n--- --types=1\nrc 1\nwhois: option '--types' doesn't allow an argument\n"
+    },
+    {
+      "id": "connection",
+      "kind": "contract",
+      "purpose": "A server that cannot be reached",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; export LC_ALL=C\nt() { echo \"--- $*\"; whois \"$@\" 2> e; echo \"rc $?\"; cat e; }\nt -h 127.0.0.1 -p 1 x; t -h 127.0.0.1:1 x; t --verbose -h 127.0.0.1 -p 1 Foo BAR.; t -h 127.0.0.1 -p nosuch x; t -B -h 127.0.0.1 -p 1 x\nWHOIS_OPTIONS='--verbose -h 127.0.0.1:1' t AS1\n",
+      "stdout": "--- -h 127.0.0.1 -p 1 x\nrc 2\nconnect: Connection refused\n--- -h 127.0.0.1:1 x\nrc 2\nconnect: Connection refused\n--- --verbose -h 127.0.0.1 -p 1 Foo BAR.\nUsing server 127.0.0.1.\nQuery string: \"Foo bar\"\n\nrc 2\nconnect: Connection refused\n--- -h 127.0.0.1 -p nosuch x\nrc 2\ngetaddrinfo(127.0.0.1): Servname not supported for ai_socktype\n--- -B -h 127.0.0.1 -p 1 x\nWarning: RIPE flags used with a traditional server.\nrc 2\nconnect: Connection refused\n--- AS1\nUsing server 127.0.0.1.\nQuery string: \"as1\"\n\nrc 2\nconnect: Connection refused\n"
+    }
+  ]
+}

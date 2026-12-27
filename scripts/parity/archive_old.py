@@ -201,6 +201,10 @@ class Host:
                 # A session that is being started has its images before its containers.
                 if time.time() - datetime.datetime.fromisoformat(made[:19] + "+00:00").timestamp() < 6 * 3600:
                     continue
+                # What started since the list of the containers was made, and an
+                # image that a container has by another of its names.
+                if out("docker", "ps", "-aq", "--filter", f"ancestor={tag}").strip():
+                    continue
                 say(f"image {tag}: drop")
                 if not self.dry:
                     self.attempt(out, "docker", "image", "rm", tag)

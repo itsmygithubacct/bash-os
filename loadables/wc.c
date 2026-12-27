@@ -619,12 +619,12 @@ wc_main (WORD_LIST *list)
          *     --files0-from=- with stdin redirected from a regular file):
          *     all names are read up front, so nfiles is known and the width
          *     is computed from the operand files' sizes (the normal path).
-         *   - list from a non-regular stream (pipe/tty via --files0-from=-):
+         *   - list from a non-regular stream (pipe/tty, by - or by its name):
          *     names are streamed one at a time, nfiles==0, so width is 1. */
         struct stat lst;
         int listed = strcmp (files_from, "-") == 0;
         if (total_mode != BWC_TOTAL_ONLY
-            && (!listed || (fstat (STDIN_FILENO, &lst) == 0 && S_ISREG (lst.st_mode))))
+            && (listed ? fstat (STDIN_FILENO, &lst) : stat (files_from, &lst)) == 0 && S_ISREG (lst.st_mode))
             run.width = bwc_number_width (names, nnames, ncols, listed);
 
         for (int k = 0; k < nnames; k++) {

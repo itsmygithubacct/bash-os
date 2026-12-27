@@ -13,7 +13,7 @@
 #define BASH_OS_GIT_BY_HAND_H
 
 #include <poll.h>
-#include <regex.h>
+#include "regex-any.h"
 #include <termios.h>
 
 static int git_run (WORD_LIST *list);

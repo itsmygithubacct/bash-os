@@ -2,28 +2,8 @@
 /* Shared binary-safe base64 encoder. */
 #define B64_BUFSZ 4096
 #include "utility-signal.h"
+#include "base64.h"
 
-static const char b64_std[] =
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-static const char b64_url[] =
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-
-/* Decode lookup: index by ASCII char → 6-bit value, or 255 for invalid. */
-static int
-b64_lookup (unsigned char c, int url_safe)
-{
-    if (c >= 'A' && c <= 'Z') return c - 'A';
-    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-    if (c >= '0' && c <= '9') return c - '0' + 52;
-    if (url_safe) {
-        if (c == '-') return 62;
-        if (c == '_') return 63;
-    } else {
-        if (c == '+') return 62;
-        if (c == '/') return 63;
-    }
-    return -1;
-}
 
 /* write() the full buffer, retrying short writes / EINTR. Standard output
    goes through stdio, whose buffer the shell sets as the program would. */
@@ -76,9 +56,9 @@ b64_emit (int out_fd, const char *buf, size_t n, size_t wrap, size_t *col)
 static int
 b64_encode (int in_fd, int out_fd, int url_safe, size_t wrap, const char *read_error)
 {
-    const char *alpha = url_safe ? b64_url : b64_std;
+    const char *alpha = url_safe ? bos_base64url_letters : bos_base64_letters;
     unsigned char inbuf[B64_BUFSZ * 3 + 2];  /* + carry from prior read */
-    char outbuf[B64_BUFSZ * 4];
+    char outbuf[B64_BUFSZ * 4 + 1];
     ssize_t n;
     size_t col = 0;
     size_t carry = 0;
@@ -88,17 +68,7 @@ b64_encode (int in_fd, int out_fd, int url_safe, size_t wrap, const char *read_e
         if (n <= 0) break;
         size_t total = carry + (size_t) n;
         size_t groups = (total / 3) * 3;
-        size_t i = 0, o = 0;
-        while (i < groups) {
-            unsigned int v = ((unsigned int) inbuf[i] << 16)
-                           | ((unsigned int) inbuf[i+1] << 8)
-                           | (unsigned int) inbuf[i+2];
-            outbuf[o++] = alpha[(v >> 18) & 0x3f];
-            outbuf[o++] = alpha[(v >> 12) & 0x3f];
-            outbuf[o++] = alpha[(v >>  6) & 0x3f];
-            outbuf[o++] = alpha[v & 0x3f];
-            i += 3;
-        }
+        size_t o = bos_base64_encode (inbuf, groups, outbuf, alpha, 1);
         if (b64_emit (out_fd, outbuf, (size_t) o, wrap, &col) < 0)
             return 1;
         carry = total - groups;
@@ -110,13 +80,7 @@ b64_encode (int in_fd, int out_fd, int url_safe, size_t wrap, const char *read_e
         return 1;
     }
     if (carry) {
-        size_t o = 0;
-        unsigned int v = (unsigned int) inbuf[0] << 16;
-        if (carry == 2) v |= (unsigned int) inbuf[1] << 8;
-        outbuf[o++] = alpha[(v >> 18) & 0x3f];
-        outbuf[o++] = alpha[(v >> 12) & 0x3f];
-        outbuf[o++] = (carry == 2) ? alpha[(v >> 6) & 0x3f] : '=';
-        outbuf[o++] = '=';
+        size_t o = bos_base64_encode (inbuf, carry, outbuf, alpha, 1);
         if (b64_emit (out_fd, outbuf, o, wrap, &col) < 0)
             return 1;
     }

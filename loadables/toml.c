@@ -54,6 +54,7 @@
 #include <ctype.h>
 
 #include "loadables.h"
+#include "hex.h"
 #include "_tomlc17_tomlc17.h"
 
 /* ---- helpers ---- */
@@ -396,15 +397,6 @@ bt_bind_assoc (toml_datum_t root, const char *name)
 #endif
 
 static int
-bt_hex_value (unsigned char c)
-{
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
-
-static int
 bt_read_hex_scalar (const char **pp, int ndigits, unsigned int *out)
 {
     const char *p = *pp;
@@ -414,7 +406,7 @@ bt_read_hex_scalar (const char **pp, int ndigits, unsigned int *out)
         int hv;
 
         if (*p == '\0') return -1;
-        hv = bt_hex_value ((unsigned char) *p);
+        hv = bos_hex_value ((unsigned char) *p);
         if (hv < 0) return -1;
         cp = (cp << 4) | (unsigned int) hv;
         p++;

@@ -39,6 +39,7 @@
 
 #include "loadables.h"
 #include "utility-signal.h"
+#include "yes-answer.h"
 #include "gnu-longopt.h"
 #include "gnu-quote.h"
 
@@ -222,28 +223,6 @@ cp_mode_text (mode_t mode, char out[10])
     out[9] = '\0';
 }
 
-/* One line from standard input; affirmative when it starts with y or Y. */
-static int
-cp_yes (void)
-{
-    int first = -1;
-    for (;;) {
-        char ch;
-        ssize_t n = read (0, &ch, 1);
-        if (n < 0 && errno == EINTR && !bos_program_is_dead ()) {
-            QUIT;
-            continue;
-        }
-        if (n <= 0)
-            break;
-        if (first < 0)
-            first = (unsigned char) ch;
-        if (ch == '\n')
-            break;
-    }
-    return first == 'y' || first == 'Y';
-}
-
 /* -i: ask before replacing DST (whose lstat is DL). */
 static int
 cp_confirm (const cp_ctx *c, const char *dst, const struct stat *dl)
@@ -264,7 +243,9 @@ cp_confirm (const cp_ctx *c, const char *dst, const struct stat *dl)
     } else
         fprintf (stderr, "cp: overwrite %s? ", cp_q (dst));
     fflush (stderr);
-    return cp_yes ();
+    int yes = yes_is_typed ();
+    QUIT;
+    return yes;
 }
 
 /* "'SRC' -> 'DST'", with the backup made for it. */

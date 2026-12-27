@@ -23,17 +23,9 @@
 #include <string.h>
 
 #include "loadables.h"
+#include "hex.h"
 
 #define BM_MAX_BYTES 128
-
-static int
-bm_hexval (int c)
-{
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1;
-}
 
 static int
 bm_parse_hex (WORD_LIST *list, unsigned char *buf, size_t *out_len)
@@ -49,8 +41,8 @@ bm_parse_hex (WORD_LIST *list, unsigned char *buf, size_t *out_len)
         return -1;
       for (size_t i = 0; i < len; i += 2)
         {
-          int hi = bm_hexval ((unsigned char) w[i]);
-          int lo = bm_hexval ((unsigned char) w[i + 1]);
+          int hi = bos_hex_value ((unsigned char) w[i]);
+          int lo = bos_hex_value ((unsigned char) w[i + 1]);
           if (hi < 0 || lo < 0 || n >= BM_MAX_BYTES)
             return -1;
           buf[n++] = (unsigned char) ((hi << 4) | lo);

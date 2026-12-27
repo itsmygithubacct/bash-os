@@ -449,12 +449,12 @@ expects the appliance's installer, with explicit environment overrides.
 
 ## Terminal, input and editing primitives
 
-Eighteen further MIT sources supply `pty expect termpixel termpixel_pong
-escdelay fifo kgetch wgetch wget_wch mouse script buf undo clip nano2 watch
+Seventeen further MIT sources supply `pty expect termpixel termpixel_pong
+escdelay fifo kgetch wgetch wget_wch mouse script buf undo clip watch
 wall write`. The shared renderer header is `common/termpixel.h`; `write` is
 a registration companion to `wall`. Buffer, undo and clipboard helpers are
-linked together. The piece-table module `nano2` exposes its engine self-test;
-it is separate from the interactive editor.
+linked together. An eighteenth, the piece-table module `nano2`, was taken
+out again in 0.1.12: no editor used it.
 
 Pseudo-terminal spawning, recording and watch now run enabled builtins in
 isolated children, so these paths work with an empty PATH. External commands

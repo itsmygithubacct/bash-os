@@ -1039,6 +1039,8 @@ static const char *xz_checks(char *out, size_t room, uint32_t mask, int robot)
     char one[24];
     size_t used = 0;
     out[0] = 0;
+    if (!mask)
+        mask = UINT32_C(1) << LZMA_CHECK_NONE;
     for (int i = 0; i < 16; i++)
         if (mask & UINT32_C(1) << i)
             used += (size_t)snprintf(out + used, used < room ? room - used : 0, "%s%s", used ? robot ? "," : ", " : "",
@@ -1179,6 +1181,8 @@ static int xz_list_one(const char *file, const struct xz_opt *o, struct xz_total
     int rc = 0;
     if (!strcmp(file, "-"))
         return xz_fail(o, "--list does not support reading from standard input");
+    if (o->verbose && !o->robot)
+        printf("%s%s (%d/%d)\n", o->index > 1 ? "\n" : "", xz_shown(file), o->index, o->nfiles);
     int fd = xz_open(file, o, &st, &rc);
     if (fd < 0)
         return rc;
@@ -1225,9 +1229,6 @@ static int xz_list_one(const char *file, const struct xz_opt *o, struct xz_total
                xz_size(a, sizeof a, t.packed, 0), xz_size(b, sizeof b, t.plain, 0),
                xz_ratio(c, sizeof c, t.packed, t.plain), xz_checks(d, sizeof d, t.checks, 0), xz_shown(file));
     } else {
-        if (sum->files)
-            putchar('\n');
-        printf("%s (%d/%d)\n", xz_shown(file), o->index, o->nfiles);
         xz_summary(&t, 0);
         printf("  Streams:\n    %6s %9s %15s %15s %15s %15s  %5s  %-10s %7s\n", "Stream", "Blocks", "CompOffset",
                "UncompOffset", "CompSize", "UncompSize", "Ratio", "Check", "Padding");
@@ -1703,7 +1704,7 @@ int xz_builtin(WORD_LIST *list)
         rc = 1;
         goto out;
     }
-    struct xz_totals totals = { .all_sizes = 1 };
+    struct xz_totals totals = { .all_sizes = 1, .version = 50000002 };
     for (int i = 0; i < g.noperands && !xz_stopped(); i++)
         rc = xz_merge(rc, xz_each(job, &o, &totals, g.operands[i]));
     if (o.files_from)

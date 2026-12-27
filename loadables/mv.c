@@ -49,6 +49,7 @@
 
 #include "loadables.h"
 #include "utility-signal.h"
+#include "yes-answer.h"
 #include "gnu-quote.h"
 #include "gnu-longopt.h"
 
@@ -296,25 +297,6 @@ mv_mode_string (mode_t mode, char out[10])
     out[9] = '\0';
 }
 
-/* One line from standard input, read a byte at a time so nothing after it
-   is consumed; affirmative when it starts with 'y' or 'Y'. */
-static int
-mv_yes (void)
-{
-    char c;
-    int first = -1;
-    for (;;) {
-        ssize_t n = read (0, &c, 1);
-        if (n < 0 && errno == EINTR && !bos_program_is_dead ())
-            continue;
-        if (n <= 0 || c == '\n')
-            break;
-        if (first < 0)
-            first = (unsigned char) c;
-    }
-    return first == 'y' || first == 'Y';
-}
-
 static int
 mv_ask (const char *dst, const struct stat *ds, int unwritable)
 {
@@ -328,7 +310,7 @@ mv_ask (const char *dst, const struct stat *ds, int unwritable)
         fprintf (stderr, "mv: overwrite %s? ", qd ? qd : dst);
     fflush (stderr);
     free (qd);
-    return mv_yes ();
+    return yes_is_typed ();
 }
 
 static int

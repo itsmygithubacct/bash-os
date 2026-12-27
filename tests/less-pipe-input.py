@@ -258,9 +258,14 @@ class LessPipeInput(unittest.TestCase):
         # As in less 668, G interrupted goes to the last line read, and
         # that is then the end of the input, even when the producer
         # ignores the interrupt and goes on.
-        screens, _ = run_steps(f"(trap '' INT; {COUNT}) | less -M", ["G", 0.5, "^C", "j"],
-                               self.root)
-        rows = screens[3]
+        # When it comes between two reads the input stays as it is, and less
+        # says so; Debian's does that too, more often with a fast producer.
+        for _ in range(5):
+            screens, _ = run_steps(f"(trap '' INT; {COUNT}) | less -M", ["G", 0.5, "^C", "j"],
+                                   self.root)
+            rows = screens[3]
+            if "Cannot seek to end of file" not in " ".join(rows):
+                break
         match = re.fullmatch(r"lines (\d+)-(\d+)/(\d+) \(END\)", rows[-1])
         self.assertIsNotNone(match, rows)
         first, last, total = map(int, match.groups())

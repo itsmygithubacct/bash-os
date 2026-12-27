@@ -8,6 +8,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -1327,6 +1330,11 @@ pz_main (int argc, char **argv)
 {
     long cpus = sysconf (_SC_NPROCESSORS_ONLN);
 
+#ifdef M_ARENA_MAX
+    /* glibc would reserve 64 MB of address space for each thread, which
+       "ulimit -v" counts. This process is pigz's own. */
+    mallopt (M_ARENA_MAX, 1);
+#endif
     pz_name = pz_base (argv[0]);
     pz_threads = cpus > 0 ? (int) cpus : 8;
     if (!strncmp (pz_name, "un", 2) || !strncmp (pz_name, "gun", 3))

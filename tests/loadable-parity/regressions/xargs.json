@@ -871,6 +871,16 @@
       "script": "set +e\nt() { echo a b | \"$@\" 2>&1; echo \"rc $?\"; }\nt xargs -I{} -n1 echo; t xargs -n1 -I{} echo x{}; t xargs -L1 -n1 echo; t xargs -n1 -L1 echo; t xargs -I{} -L1 echo; t xargs -d '\\z' echo\nprintf 'a\\0b' | xargs echo 2>&1\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "prompt-without-terminal",
+      "kind": "contract",
+      "purpose": "-p shows the command before it finds that there is no terminal",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; export LC_ALL=C.UTF-8\necho a b | xargs -p echo; echo $?\nprintf 'a\\nb\\n' | xargs -n1 -p echo; echo $?\n",
+      "stdout": "echo a bxargs: failed to open /dev/tty for reading: No such device or address\n1\necho axargs: failed to open /dev/tty for reading: No such device or address\n1\n"
     }
   ]
 }

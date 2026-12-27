@@ -100,6 +100,7 @@
 #include <lzma.h>
 
 #include "loadables.h"
+#include "child-wait.h"
 #include "_mbedtls_sha256.h"
 #include "_monocypher_monocypher-ed25519.h"
 #include "command-run.h"
@@ -139,43 +140,6 @@ typedef struct {
     size_t len;
     size_t cap;
 } bp_buf;
-
-struct bpkg_child_guard {
-    struct sigaction old_chld;
-    sigset_t oldmask;
-};
-
-static int
-bpkg_child_guard_begin (struct bpkg_child_guard *g)
-{
-    struct sigaction dfl;
-    sigset_t block;
-    memset (&dfl, 0, sizeof dfl);
-    dfl.sa_handler = SIG_DFL;
-    sigemptyset (&dfl.sa_mask);
-    if (sigaction (SIGCHLD, &dfl, &g->old_chld) < 0)
-        return -1;
-    sigemptyset (&block);
-    sigaddset (&block, SIGCHLD);
-    if (sigprocmask (SIG_BLOCK, &block, &g->oldmask) < 0) {
-        sigaction (SIGCHLD, &g->old_chld, NULL);
-        return -1;
-    }
-    return 0;
-}
-
-static void
-bpkg_child_guard_parent_end (struct bpkg_child_guard *g)
-{
-    sigprocmask (SIG_SETMASK, &g->oldmask, NULL);
-    sigaction (SIGCHLD, &g->old_chld, NULL);
-}
-
-static void
-bpkg_child_guard_child_end (struct bpkg_child_guard *g)
-{
-    sigprocmask (SIG_SETMASK, &g->oldmask, NULL);
-}
 
 static int
 bp_buf_reserve (bp_buf *b, size_t need)
@@ -1319,19 +1283,19 @@ bp_run_script (const char *path, const char *pkgname,
        Bash internals safely, so do this on the parent side. */
     maybe_make_export_env ();
 
-    struct bpkg_child_guard guard;
-    if (bpkg_child_guard_begin (&guard) < 0) {
+    bos_child_wait guard;
+    if (bos_child_wait_begin (&guard) < 0) {
         builtin_error ("SIGCHLD guard: %s", strerror (errno));
         return -1;
     }
     pid_t pid = fork ();
     if (pid < 0) {
-        bpkg_child_guard_parent_end (&guard);
+        bos_child_wait_end (&guard);
         builtin_error ("fork: %s", strerror (errno));
         return -1;
     }
     if (pid == 0) {
-        bpkg_child_guard_child_end (&guard);
+        bos_child_wait_child (&guard);
         /* Build the envp the hook will see. Start from bash's
            export_env (the authoritative shell-level export set) and
            filter out any prior BASHPKG_* slots so we don't emit
@@ -1407,11 +1371,11 @@ bp_run_script (const char *path, const char *pkgname,
     int status = 0;
     while (waitpid (pid, &status, 0) < 0) {
         if (errno != EINTR) {
-            bpkg_child_guard_parent_end (&guard);
+            bos_child_wait_end (&guard);
             return -1;
         }
     }
-    bpkg_child_guard_parent_end (&guard);
+    bos_child_wait_end (&guard);
     if (WIFEXITED (status) && WEXITSTATUS (status) == 0) return 0;
     builtin_error ("hook %s exited non-zero (%d)", path,
                    WIFEXITED (status) ? WEXITSTATUS (status) : -1);
@@ -4722,21 +4686,21 @@ bp_fetch_url (const char *url, const char *out_path, const char *cacert,
     int pipefd[2];
     if (pipe (pipefd) < 0)
         return -1;
-    struct bpkg_child_guard guard;
-    if (bpkg_child_guard_begin (&guard) < 0) {
+    bos_child_wait guard;
+    if (bos_child_wait_begin (&guard) < 0) {
         close (pipefd[0]);
         close (pipefd[1]);
         return -1;
     }
     pid_t pid = fork ();
     if (pid < 0) {
-        bpkg_child_guard_parent_end (&guard);
+        bos_child_wait_end (&guard);
         close (pipefd[0]);
         close (pipefd[1]);
         return -1;
     }
     if (pid == 0) {
-        bpkg_child_guard_child_end (&guard);
+        bos_child_wait_child (&guard);
         close (pipefd[0]);
         if (dup2 (pipefd[1], STDOUT_FILENO) < 0)
             _exit (126);
@@ -4779,13 +4743,13 @@ bp_fetch_url (const char *url, const char *out_path, const char *cacert,
     int status = 0;
     while (waitpid (pid, &status, 0) < 0) {
         if (errno != EINTR) {
-            bpkg_child_guard_parent_end (&guard);
+            bos_child_wait_end (&guard);
             bp_buf_free (&out);
             unlink (out_path);
             return -1;
         }
     }
-    bpkg_child_guard_parent_end (&guard);
+    bos_child_wait_end (&guard);
     if (read_rc < 0) {
         bp_buf_free (&out);
         unlink (out_path);
@@ -5976,8 +5940,8 @@ bp_run_blpkg_capture (const char *blpkg, char *const argv[], bp_buf *out)
         return EXECUTION_FAILURE;
     }
 
-    struct bpkg_child_guard guard;
-    if (bpkg_child_guard_begin (&guard) < 0) {
+    bos_child_wait guard;
+    if (bos_child_wait_begin (&guard) < 0) {
         close (pipefd[0]);
         close (pipefd[1]);
         builtin_error ("SIGCHLD guard: %s", strerror (errno));
@@ -5985,14 +5949,14 @@ bp_run_blpkg_capture (const char *blpkg, char *const argv[], bp_buf *out)
     }
     pid_t pid = fork ();
     if (pid < 0) {
-        bpkg_child_guard_parent_end (&guard);
+        bos_child_wait_end (&guard);
         close (pipefd[0]);
         close (pipefd[1]);
         builtin_error ("fork: %s", strerror (errno));
         return EXECUTION_FAILURE;
     }
     if (pid == 0) {
-        bpkg_child_guard_child_end (&guard);
+        bos_child_wait_child (&guard);
         close (pipefd[0]);
         if (dup2 (pipefd[1], STDOUT_FILENO) < 0)
             _exit (126);
@@ -6014,11 +5978,11 @@ bp_run_blpkg_capture (const char *blpkg, char *const argv[], bp_buf *out)
     int status = 0;
     while (waitpid (pid, &status, 0) < 0) {
         if (errno != EINTR) {
-            bpkg_child_guard_parent_end (&guard);
+            bos_child_wait_end (&guard);
             return EXECUTION_FAILURE;
         }
     }
-    bpkg_child_guard_parent_end (&guard);
+    bos_child_wait_end (&guard);
     if (read_rc < 0) {
         builtin_error ("read bl-pkg output: %s", strerror (errno));
         return EXECUTION_FAILURE;

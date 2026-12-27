@@ -26,18 +26,10 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
+#include "hex.h"
 
 #define BWW_MAX_BYTES 64
 #define BWW_MAX_CPS 16
-
-static int
-bww_hexval (int c)
-{
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1;
-}
 
 static int
 bww_parse_hex (WORD_LIST *list, unsigned char *buf, size_t *out_len)
@@ -53,8 +45,8 @@ bww_parse_hex (WORD_LIST *list, unsigned char *buf, size_t *out_len)
         return -1;
       for (size_t i = 0; i < len; i += 2)
         {
-          int hi = bww_hexval ((unsigned char) w[i]);
-          int lo = bww_hexval ((unsigned char) w[i + 1]);
+          int hi = bos_hex_value ((unsigned char) w[i]);
+          int lo = bos_hex_value ((unsigned char) w[i + 1]);
           if (hi < 0 || lo < 0 || n >= BWW_MAX_BYTES)
             return -1;
           buf[n++] = (unsigned char) ((hi << 4) | lo);

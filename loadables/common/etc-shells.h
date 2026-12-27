@@ -186,7 +186,9 @@ es_change (WORD_LIST *list, int add)
 
     if (!list) {
         fflush (stdout);
-        fprintf (stderr, "Usage: %s shellname [shellname ...]\n", this_command_name);
+        /* The scripts give their own names, and add-shell on its output. */
+        fprintf (add ? stdout : stderr, "usage: %s%s shellname [shellname ...]\n",
+                 strchr (this_command_name, '/') ? "" : "/usr/sbin/", this_command_name);
         return EXECUTION_FAILURE;
     }
     for (WORD_LIST *w = list; w; w = w->next)

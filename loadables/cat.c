@@ -38,6 +38,9 @@ struct cat_state {
     } \
 } while (0)
 
+/* No option changes this byte. */
+#define CAT_PLAIN(c) ((c) >= 32 && (c) != 127 && ((c) < 128 || !s->visible))
+
 static int cat_copy(int fd, const char *name, struct cat_state *s, int *write_errno)
 {
     unsigned char buf[16384];
@@ -81,7 +84,12 @@ static int cat_copy(int fd, const char *name, struct cat_state *s, int *write_er
                 CAT_OUTPUT(fputs(c == '\n' ? "^M" : "\r", stdout));
             }
             if (c == '\r' && s->ends && !s->visible) { s->pending_cr = 1; continue; }
-            if (c == '\n') {
+            if (CAT_PLAIN(c)) {     /* the run of bytes that are written as they are */
+                ssize_t end = i + 1;
+                while (end < n && CAT_PLAIN(buf[end])) end++;
+                CAT_OUTPUT(fwrite(buf + i, 1, (size_t)(end - i), stdout));
+                i = end - 1;
+            } else if (c == '\n') {
                 if (s->ends) CAT_OUTPUT(putchar('$'));
                 CAT_OUTPUT(putchar('\n')); s->line_start = 1;
             } else if (c == '\t') {

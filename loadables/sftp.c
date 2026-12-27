@@ -34,9 +34,11 @@
 #include <stdint.h>
 
 #include "loadables.h"
+#include "child-wait.h"
 #include "utility-signal.h"
 #include "command-run.h"
 #include "sftp-session.h"
+#include "ssh-native-gone.h"
 
 /* ---------- shared blob + I/O helpers (mirrors ssh/sshd) ---------- */
 
@@ -121,36 +123,6 @@ typedef struct {
   char rcwd[1024];   /* tracked remote cwd; "" = let remote shell decide */
 } sftp_session;
 
-struct bsftp_child_guard {
-  struct sigaction old_action;
-  sigset_t old_mask;
-};
-
-static void bsftp_child_guard_begin (struct bsftp_child_guard *g)
-{
-  struct sigaction chld_dfl;
-  memset (&chld_dfl, 0, sizeof chld_dfl);
-  chld_dfl.sa_handler = SIG_DFL;
-  sigemptyset (&chld_dfl.sa_mask);
-  sigaction (SIGCHLD, &chld_dfl, &g->old_action);
-
-  sigset_t chld_set;
-  sigemptyset (&chld_set);
-  sigaddset (&chld_set, SIGCHLD);
-  sigprocmask (SIG_BLOCK, &chld_set, &g->old_mask);
-}
-
-static void bsftp_child_guard_parent_end (struct bsftp_child_guard *g)
-{
-  sigprocmask (SIG_SETMASK, &g->old_mask, NULL);
-  sigaction (SIGCHLD, &g->old_action, NULL);
-}
-
-static void bsftp_child_guard_child_end (struct bsftp_child_guard *g)
-{
-  sigprocmask (SIG_SETMASK, &g->old_mask, NULL);
-}
-
 static int run_local_helper (char *const argv[], const blob *in, blob *out, blob *err, int builtin_ok, int allow_early_input_close)
 {
   int ip[2] = {-1, -1}, op[2] = {-1, -1}, ep[2] = {-1, -1};
@@ -164,12 +136,12 @@ static int run_local_helper (char *const argv[], const blob *in, blob *out, blob
       return 127;
     }
 
-  struct bsftp_child_guard guard;
-  bsftp_child_guard_begin (&guard);
+  bos_child_wait guard;
+  bos_child_wait_begin (&guard);
   pid_t pid = fork ();
   if (pid < 0)
     {
-      bsftp_child_guard_parent_end (&guard);
+      bos_child_wait_end (&guard);
       if (ip[0] >= 0) { close (ip[0]); close (ip[1]); }
       if (op[0] >= 0) { close (op[0]); close (op[1]); }
       if (ep[0] >= 0) { close (ep[0]); close (ep[1]); }
@@ -177,7 +149,7 @@ static int run_local_helper (char *const argv[], const blob *in, blob *out, blob
     }
   if (pid == 0)
     {
-      bsftp_child_guard_child_end (&guard);
+      bos_child_wait_child (&guard);
       bos_prepare_child ();
       if (in)
         { close (ip[1]); dup2 (ip[0], STDIN_FILENO); close (ip[0]); }
@@ -234,7 +206,7 @@ static int run_local_helper (char *const argv[], const blob *in, blob *out, blob
   int st = 0;
   pid_t w;
   while ((w = bos_waitpid (pid, &st, 0)) < 0 && errno == EINTR) ;
-  bsftp_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
   if (failed) return 127;
   if (w == pid && WIFEXITED (st)) return WEXITSTATUS (st);
   if (w == pid && WIFSIGNALED (st)) return 128 + WTERMSIG (st);
@@ -842,7 +814,7 @@ bashsftp_private_wanted (WORD_LIST *list)
       yes = 1;
   if (!no)
     return yes;
-  builtin_error ("%s is gone: it had no encryption and no login; without it, ssh makes the connection", no);
+  bos_ssh_native_gone (no);
   return -1;
 }
 

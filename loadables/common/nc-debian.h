@@ -13,6 +13,7 @@
 #include <termios.h>
 #include "child-wait.h"
 #include "gai-text.h"
+#include "base64.h"
 
 #define ND_BUFFER 16384
 
@@ -532,15 +533,7 @@ nd_proxy_password (void)
 static void
 nd_base64 (const unsigned char *data, size_t n, char *out)
 {
-    static const char letters[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    for (size_t i = 0; i < n; i += 3) {
-        unsigned x = data[i] << 16 | (i + 1 < n ? data[i + 1] << 8 : 0) | (i + 2 < n ? data[i + 2] : 0);
-        *out++ = letters[x >> 18];
-        *out++ = letters[x >> 12 & 63];
-        *out++ = i + 1 < n ? letters[x >> 6 & 63] : '=';
-        *out++ = i + 2 < n ? letters[x & 63] : '=';
-    }
-    *out = '\0';
+    bos_base64_encode (data, n, out, bos_base64_letters, 1);
 }
 
 /* A connection to HOST and PORT made by the proxy of -x. */

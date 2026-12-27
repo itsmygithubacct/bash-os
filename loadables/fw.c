@@ -72,6 +72,7 @@
 #include <arpa/inet.h>
 
 #include "loadables.h"
+#include "child-wait.h"
 
 #define BFW_MAX_ARGV 64
 
@@ -146,39 +147,6 @@ bfw_push (struct bfw_argv *a, const char *s)
   return 0;
 }
 
-struct bfw_child_guard {
-  struct sigaction old_action;
-  sigset_t old_mask;
-};
-
-static void
-bfw_child_guard_begin (struct bfw_child_guard *g)
-{
-  struct sigaction chld_dfl;
-  memset (&chld_dfl, 0, sizeof chld_dfl);
-  chld_dfl.sa_handler = SIG_DFL;
-  sigemptyset (&chld_dfl.sa_mask);
-  sigaction (SIGCHLD, &chld_dfl, &g->old_action);
-
-  sigset_t chld_set;
-  sigemptyset (&chld_set);
-  sigaddset (&chld_set, SIGCHLD);
-  sigprocmask (SIG_BLOCK, &chld_set, &g->old_mask);
-}
-
-static void
-bfw_child_guard_parent_end (struct bfw_child_guard *g)
-{
-  sigprocmask (SIG_SETMASK, &g->old_mask, NULL);
-  sigaction (SIGCHLD, &g->old_action, NULL);
-}
-
-static void
-bfw_child_guard_child_end (struct bfw_child_guard *g)
-{
-  sigprocmask (SIG_SETMASK, &g->old_mask, NULL);
-}
-
 /* Spawn argv and wait for it. Returns exit status (0 on success). */
 static int
 bfw_run (const struct bfw_argv *a, struct bfw_opts *o)
@@ -190,13 +158,13 @@ bfw_run (const struct bfw_argv *a, struct bfw_opts *o)
       printf ("\n");
       return 0;
     }
-  struct bfw_child_guard guard;
-  bfw_child_guard_begin (&guard);
+  bos_child_wait guard;
+  bos_child_wait_begin (&guard);
   pid_t pid = fork ();
-  if (pid < 0) { bfw_child_guard_parent_end (&guard); builtin_error ("fork: %s", strerror (errno)); return -1; }
+  if (pid < 0) { bos_child_wait_end (&guard); builtin_error ("fork: %s", strerror (errno)); return -1; }
   if (pid == 0)
     {
-      bfw_child_guard_child_end (&guard);
+      bos_child_wait_child (&guard);
       execvp (a->v[0], (char *const *) a->v);
       fprintf (stderr, "fw: execvp %s: %s\n", a->v[0], strerror (errno));
       _exit (127);
@@ -205,10 +173,10 @@ bfw_run (const struct bfw_argv *a, struct bfw_opts *o)
   while (waitpid (pid, &st, 0) < 0)
     {
       if (errno == EINTR) continue;
-      bfw_child_guard_parent_end (&guard);
+      bos_child_wait_end (&guard);
       return -1;
     }
-  bfw_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
   if (WIFEXITED (st)) return WEXITSTATUS (st);
   return -1;
 }
@@ -222,13 +190,13 @@ bfw_capture (const struct bfw_argv *a, char *buf, size_t bufsz)
 {
   int fd[2];
   if (pipe (fd) < 0) return -1;
-  struct bfw_child_guard guard;
-  bfw_child_guard_begin (&guard);
+  bos_child_wait guard;
+  bos_child_wait_begin (&guard);
   pid_t pid = fork ();
-  if (pid < 0) { close (fd[0]); close (fd[1]); bfw_child_guard_parent_end (&guard); return -1; }
+  if (pid < 0) { close (fd[0]); close (fd[1]); bos_child_wait_end (&guard); return -1; }
   if (pid == 0)
     {
-      bfw_child_guard_child_end (&guard);
+      bos_child_wait_child (&guard);
       close (fd[0]);
       dup2 (fd[1], 1);
       if (fd[1] != 1) close (fd[1]);
@@ -241,20 +209,20 @@ bfw_capture (const struct bfw_argv *a, char *buf, size_t bufsz)
   if (n > 0) buf[n] = '\0'; else buf[0] = '\0';
   int st = 0;
   while (waitpid (pid, &st, 0) < 0 && errno == EINTR) ;
-  bfw_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
   return 0;
 }
 
 static int
 bfw_run_stdout_fd (const struct bfw_argv *a, int outfd)
 {
-  struct bfw_child_guard guard;
-  bfw_child_guard_begin (&guard);
+  bos_child_wait guard;
+  bos_child_wait_begin (&guard);
   pid_t pid = fork ();
-  if (pid < 0) { bfw_child_guard_parent_end (&guard); builtin_error ("fork: %s", strerror (errno)); return -1; }
+  if (pid < 0) { bos_child_wait_end (&guard); builtin_error ("fork: %s", strerror (errno)); return -1; }
   if (pid == 0)
     {
-      bfw_child_guard_child_end (&guard);
+      bos_child_wait_child (&guard);
       dup2 (outfd, 1);
       execvp (a->v[0], (char *const *) a->v);
       fprintf (stderr, "fw: execvp %s: %s\n", a->v[0], strerror (errno));
@@ -264,10 +232,10 @@ bfw_run_stdout_fd (const struct bfw_argv *a, int outfd)
   while (waitpid (pid, &st, 0) < 0)
     {
       if (errno == EINTR) continue;
-      bfw_child_guard_parent_end (&guard);
+      bos_child_wait_end (&guard);
       return -1;
     }
-  bfw_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
   if (WIFEXITED (st)) return WEXITSTATUS (st);
   return -1;
 }
@@ -279,19 +247,19 @@ bfw_run_stdin_file (const struct bfw_argv *a, const char *file)
   if (infd < 0)
     { builtin_error ("%s: open %s: %s", a->v[0], file, strerror (errno)); return -1; }
 
-  struct bfw_child_guard guard;
-  bfw_child_guard_begin (&guard);
+  bos_child_wait guard;
+  bos_child_wait_begin (&guard);
   pid_t pid = fork ();
   if (pid < 0)
     {
       close (infd);
-      bfw_child_guard_parent_end (&guard);
+      bos_child_wait_end (&guard);
       builtin_error ("fork: %s", strerror (errno));
       return -1;
     }
   if (pid == 0)
     {
-      bfw_child_guard_child_end (&guard);
+      bos_child_wait_child (&guard);
       dup2 (infd, 0);
       close (infd);
       execvp (a->v[0], (char *const *) a->v);
@@ -304,10 +272,10 @@ bfw_run_stdin_file (const struct bfw_argv *a, const char *file)
   while (waitpid (pid, &st, 0) < 0)
     {
       if (errno == EINTR) continue;
-      bfw_child_guard_parent_end (&guard);
+      bos_child_wait_end (&guard);
       return -1;
     }
-  bfw_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
   if (WIFEXITED (st)) return WEXITSTATUS (st);
   return -1;
 }
@@ -1154,14 +1122,14 @@ bfw_ipt_rule_exists (const struct bfw_rule *r, const char *target,
   bfw_push (&a, target);
   /* Fork+exec directly — must not go through bfw_run because dry-run
      mode would just print the argv and return 0 (false-positive). */
-  struct bfw_child_guard guard;
-  bfw_child_guard_begin (&guard);
+  bos_child_wait guard;
+  bos_child_wait_begin (&guard);
   pid_t pid = fork ();
-  if (pid < 0) { bfw_child_guard_parent_end (&guard); return -1; }
-  if (pid == 0) { bfw_child_guard_child_end (&guard); execvp (a.v[0], (char *const *) a.v); _exit (127); }
+  if (pid < 0) { bos_child_wait_end (&guard); return -1; }
+  if (pid == 0) { bos_child_wait_child (&guard); execvp (a.v[0], (char *const *) a.v); _exit (127); }
   int st = 0;
   while (waitpid (pid, &st, 0) < 0 && errno == EINTR) ;
-  bfw_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
   if (WIFEXITED (st)) return WEXITSTATUS (st) == 0 ? 1 : 0;
   return -1;
 }
@@ -1935,14 +1903,14 @@ bfw_reset_inventory (const char *prog, struct bfw_ipt_inventory *inv)
   if (!buf) { builtin_error ("reset: out of memory"); return -1; }
   int fd[2];
   if (pipe (fd) < 0) { free (buf); return -1; }
-  struct bfw_child_guard guard;
-  bfw_child_guard_begin (&guard);
+  bos_child_wait guard;
+  bos_child_wait_begin (&guard);
   pid_t pid = fork ();
   if (pid < 0)
-    { close (fd[0]); close (fd[1]); bfw_child_guard_parent_end (&guard); free (buf); return -1; }
+    { close (fd[0]); close (fd[1]); bos_child_wait_end (&guard); free (buf); return -1; }
   if (pid == 0)
     {
-      bfw_child_guard_child_end (&guard);
+      bos_child_wait_child (&guard);
       close (fd[0]);
       if (dup2 (fd[1], STDOUT_FILENO) < 0) _exit (127);
       if (fd[1] != STDOUT_FILENO) close (fd[1]);
@@ -1969,7 +1937,7 @@ bfw_reset_inventory (const char *prog, struct bfw_ipt_inventory *inv)
   close (fd[0]);
   int st = 0, waited;
   do { waited = waitpid (pid, &st, 0); } while (waited < 0 && errno == EINTR);
-  bfw_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
   if (failed || overflow || waited < 0 || !WIFEXITED (st) || WEXITSTATUS (st) != 0 ||
       (used && buf[used - 1] != '\n') || memchr (buf, '\0', used) != NULL)
     { builtin_error ("reset: cannot inventory %s filter table", prog); free (buf); return -1; }

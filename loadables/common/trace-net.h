@@ -97,7 +97,8 @@ tn_receive (int fd, int errors, struct tn_message *m)
 {
     char control[1024];
     struct iovec part = { m->data, sizeof m->data };
-    struct msghdr h = { &m->peer, sizeof m->peer, &part, 1, control, sizeof control, 0 };
+    struct msghdr h = { .msg_name = &m->peer, .msg_namelen = sizeof m->peer, .msg_iov = &part, .msg_iovlen = 1,
+                        .msg_control = control, .msg_controllen = sizeof control };
     memset (&m->peer, 0, sizeof m->peer);
     memset (&m->from, 0, sizeof m->from);
     m->error = m->origin = m->type = m->code = 0;

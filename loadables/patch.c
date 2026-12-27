@@ -55,6 +55,7 @@
  * --- LICENSE --- MIT, same boilerplate as binhex.c.
  */
 
+#define BOS_OWN_COPY    /* it sets what the shared code keeps: runtime.h */
 #include <config.h>
 #if defined (HAVE_UNISTD_H)
 #  include <unistd.h>

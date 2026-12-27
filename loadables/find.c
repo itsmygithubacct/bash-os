@@ -41,11 +41,7 @@
 #include <fnmatch.h>
 #include <locale.h>
 #include <wchar.h>
-#ifdef __GLIBC__
-# include <regex.h>
-#else
-# include "sed-regex.h"
-#endif
+#include "regex-any.h"
 #include <pwd.h>
 #include <grp.h>
 #include <sys/stat.h>
@@ -59,6 +55,7 @@
 #include <fcntl.h>
 
 #include "loadables.h"
+#include "birth-time.h"
 #include "zone-display.h"
 #include "date-parse.h"
 #include "gnu-quote.h"
@@ -70,6 +67,7 @@ static int bf_reported;
 #define builtin_error(...) (bf_reported = 1, builtin_error (__VA_ARGS__))
 #include "command-run.h"
 #include "utility-signal.h"
+#include "yes-answer.h"
 
 /* Predicate kinds. */
 typedef enum {
@@ -1927,16 +1925,13 @@ bf_printf_emit (bf_pinfo *p, const char *fmt, FILE *out)
                 }
                 if (*d == 'B')
                 {
-                    struct statx x;
+                    born = bos_birth_time (p->path, 0);
                     ts = &born;
-                    if (statx (AT_FDCWD, p->path, AT_SYMLINK_NOFOLLOW, STATX_BTIME, &x) < 0
-                        || !(x.stx_mask & STATX_BTIME))
+                    if (born.tv_nsec < 0)
                     {
                         s = ++d;        /* not known: nothing */
                         continue;
                     }
-                    born.tv_sec = x.stx_btime.tv_sec;
-                    born.tv_nsec = x.stx_btime.tv_nsec;
                 }
                 bf_time_string (d[1], ts, buf, sizeof buf);
                 d++;
@@ -1958,8 +1953,8 @@ bf_printf_emit (bf_pinfo *p, const char *fmt, FILE *out)
 }
 
 /* -ok/-okdir: ask "< CMD ... FILE > ? " on stderr and read one line from
-   standard input (GNU reads its standard input, tty or not). An answer
-   starting with y or Y agrees; end of input does not. Input is read in
+   standard input (GNU reads its standard input, tty or not). A yes
+   of the locale agrees; end of input does not. Input is read in
    4096-byte blocks, as GNU's buffered standard input is: what a pipe
    delivered beyond the answers is consumed, and a seekable input is put
    back after the last answer when the search ends (bf_ok_release). */
@@ -1969,8 +1964,8 @@ bf_ok_prompt (bf_expr *e, const char *path, bf_ctx *ctx)
     fflush (stdout);
     fprintf (stderr, "< %s ... %s > ? ", e->exec_argv[0], path);
     fflush (stderr);
-    char first = 0;
-    int got = 0;
+    char line[256];
+    size_t n_line = 0;
     for (;;)
     {
         if (ctx->ok_pos == ctx->ok_len)
@@ -1982,10 +1977,11 @@ bf_ok_prompt (bf_expr *e, const char *path, bf_ctx *ctx)
             ctx->ok_pos = 0;
         }
         char c = ctx->ok_buf[ctx->ok_pos++];
-        if (!got) { first = c; got = 1; }
         if (c == '\n') break;
+        if (n_line < sizeof line - 1) line[n_line++] = c;
     }
-    return got && (first == 'y' || first == 'Y');
+    line[n_line] = 0;
+    return yes_answer (line) == 1;
 }
 
 static void

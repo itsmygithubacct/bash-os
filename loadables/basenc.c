@@ -34,6 +34,7 @@
 #include <stdint.h>
 
 #include "loadables.h"
+#include "base64.h"
 #include "utility-signal.h"
 #include "name-error.h"
 #include "gnu-quote.h"
@@ -45,10 +46,6 @@ enum bn_kind {
   BN_BASE2MSBF, BN_BASE2LSBF, BN_Z85
 };
 
-static const char bn_b64[] =
-  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-static const char bn_b64url[] =
-  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 static const char bn_b32[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 static const char bn_b32hex[] = "0123456789ABCDEFGHIJKLMNOPQRSTUV";
 static const char bn_b16[] = "0123456789ABCDEF";
@@ -69,8 +66,8 @@ bn_codec_of (enum bn_kind k)
   struct bn_codec c = { 0, 0, NULL, 0 };
   switch (k)
     {
-    case BN_BASE64: c = (struct bn_codec) { 6, 4, bn_b64, 1 }; break;
-    case BN_BASE64URL: c = (struct bn_codec) { 6, 4, bn_b64url, 1 }; break;
+    case BN_BASE64: c = (struct bn_codec) { 6, 4, bos_base64_letters, 1 }; break;
+    case BN_BASE64URL: c = (struct bn_codec) { 6, 4, bos_base64url_letters, 1 }; break;
     case BN_BASE32: c = (struct bn_codec) { 5, 8, bn_b32, 1 }; break;
     case BN_BASE32HEX: c = (struct bn_codec) { 5, 8, bn_b32hex, 1 }; break;
     case BN_BASE16: c = (struct bn_codec) { 4, 2, bn_b16, 0 }; break;
@@ -99,6 +96,25 @@ bn_put (struct bn_out *o, char ch)
   putchar (ch);
   o->col++;
   o->any = 1;
+}
+
+static void
+bn_write (struct bn_out *o, const char *text, size_t n)
+{
+  while (n)
+    {
+      if (o->wrap && o->col == o->wrap)
+        {
+          putchar ('\n');
+          o->col = 0;
+        }
+      size_t part = o->wrap && o->wrap - o->col < n ? o->wrap - o->col : n;
+      fwrite (text, 1, part, stdout);
+      o->col += part;
+      o->any = 1;
+      text += part;
+      n -= part;
+    }
 }
 
 static int
@@ -146,33 +162,36 @@ bn_fill (int fd, unsigned char *buf, size_t size)
    without carrying bytes over. */
 #define BN_BLOCK 65520
 
+/* The letters for N bytes of IN, made in TEXT. */
 static void
 bn_encode_bits (const struct bn_codec *c, const unsigned char *in, size_t n,
-                struct bn_out *o)
+                char *text, struct bn_out *o)
 {
   uint32_t acc = 0;
   int nbits = 0;
   size_t out = 0;
   unsigned mask = (1u << c->bits) - 1;
-  for (size_t i = 0; i < n; i++)
+  if (c->bits == 6)
+    out = bos_base64_encode (in, n, text, c->alphabet, 1);
+  else
     {
-      acc = (acc << 8) | in[i];
-      nbits += 8;
-      while (nbits >= c->bits)
+      for (size_t i = 0; i < n; i++)
         {
-          nbits -= c->bits;
-          bn_put (o, c->alphabet[(acc >> nbits) & mask]);
-          out++;
+          acc = (acc << 8) | in[i];
+          nbits += 8;
+          while (nbits >= c->bits)
+            {
+              nbits -= c->bits;
+              text[out++] = c->alphabet[(acc >> nbits) & mask];
+            }
         }
+      if (nbits)
+        text[out++] = c->alphabet[(acc << (c->bits - nbits)) & mask];
+      if (c->padded)
+        while (out % (size_t) c->group)
+          text[out++] = '=';
     }
-  if (nbits)
-    {
-      bn_put (o, c->alphabet[(acc << (c->bits - nbits)) & mask]);
-      out++;
-    }
-  if (c->padded)
-    for (; out % (size_t) c->group; out++)
-      bn_put (o, '=');
+  bn_write (o, text, out);
 }
 
 static int
@@ -181,6 +200,7 @@ bn_encode (enum bn_kind kind, int fd, size_t wrap)
   struct bn_codec c = bn_codec_of (kind);
   struct bn_out o = { wrap, 0, 0 };
   unsigned char *buf = xmalloc (BN_BLOCK);
+  char *text = c.bits > 1 ? xmalloc (2 * BN_BLOCK + 8) : NULL;
   int rc = 0;
   for (;;)
     {
@@ -217,12 +237,13 @@ bn_encode (enum bn_kind kind, int fd, size_t wrap)
               bn_put (&o, d[k]);
           }
       else
-        bn_encode_bits (&c, buf, (size_t) n, &o);
+        bn_encode_bits (&c, buf, (size_t) n, text, &o);
       if (n < BN_BLOCK)
         break;
     }
   if (o.any && wrap && o.col)
     putchar ('\n');
+  free (text);
   free (buf);
   return bn_finish_output () || rc;
 }
@@ -308,6 +329,7 @@ bn_decode (enum bn_kind kind, int fd, int ignore)
 {
   struct bn_codec c = bn_codec_of (kind);
   unsigned char *buf = xmalloc (BN_BLOCK);
+  unsigned char *whole = c.bits == 6 ? xmalloc (BN_BLOCK / 4 * 3) : NULL;
   uint64_t acc = 0;
   int nbits = 0, count = 0, pads = 0, invalid = 0, rc = 0, last_pad = 0;
   int bad_bits = 0;     /* the padded group had unused bits set */
@@ -328,6 +350,17 @@ bn_decode (enum bn_kind kind, int fd, int ignore)
         }
       for (ssize_t i = 0; i < n && !invalid; i++)
         {
+          if (whole && !count && !pads)
+            {
+              size_t used = bos_base64_groups (buf + i, (size_t) (n - i), whole, kind == BN_BASE64URL);
+              if (used)
+                {
+                  fwrite (whole, 1, used / 4 * 3, stdout);
+                  last_pad = 0;
+                  if ((i += (ssize_t) used) == n)
+                    break;
+                }
+            }
           unsigned char ch = buf[i];
           if (ch == '\n')
             {
@@ -466,6 +499,7 @@ bn_decode (enum bn_kind kind, int fd, int ignore)
     pend.n = 0;
   else
     bn_release (&pend);
+  free (whole);
   free (buf);
   if (bn_finish_output ())
     rc = 1;

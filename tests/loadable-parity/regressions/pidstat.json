@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "loadable": "pidstat",
+  "reference": "pidstat 12.7.5 (sysstat) in Debian 13: the expected output is what it wrote in a container.",
+  "coverage": [
+    "faults in the options and the numbers",
+    "the headings and columns of the tables"
+  ],
+  "exclusions": [
+    "The figures: tests/system-stats.py compares them over made-up files of the kernel",
+    "The wording of the usage and the version"
+  ],
+  "cases": [
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Faults in the options and the numbers",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; set -f; export LC_ALL=C TZ=UTC\n# one line for each line of output, with every number as N; usage and version texts only by name\nt() {\n  local o l w s r\n  o=$(\"$@\" 2>&1); r=$?; echo \"--- $*\"\n  while IFS= read -r l; do\n    case $l in Usage:*) echo usage; break;; Linux*) echo head; continue;; esac\n    s=; for w in $l; do while [[ $w =~ ^([^0-9]*)[0-9][0-9.,:]*(.*)$ ]]; do s+=${BASH_REMATCH[1]}N; w=${BASH_REMATCH[2]}; done; s+=\"$w \"; done\n    echo \"$s\"\n  done <<< \"$o\"\n  echo \"rc $r\"\n}\nt pidstat -Q; t pidstat --foo; t pidstat --dec=3; t pidstat -p; t pidstat -p x; t pidstat -p -5; t pidstat -C; t pidstat -G; t pidstat -C \"\"; t pidstat -T; t pidstat -T FOO; t pidstat -e; t pidstat 1 0; t pidstat 0 1; t pidstat 1 1 1; t pidstat 1x; t pidstat \"\" 1; t pidstat -p 1,x\n",
+      "stdout": "--- pidstat -Q\nusage\nrc 1\n--- pidstat --foo\nusage\nrc 1\n--- pidstat --dec=3\nusage\nrc 1\n--- pidstat -p\nusage\nrc 1\n--- pidstat -p x\nusage\nrc 1\n--- pidstat -p -5\nusage\nrc 1\n--- pidstat -C\nusage\nrc 1\n--- pidstat -G\nusage\nrc 1\n--- pidstat -C \nusage\nrc 1\n--- pidstat -T\nusage\nrc 1\n--- pidstat -T FOO\nusage\nrc 1\n--- pidstat -e\nusage\nrc 1\n--- pidstat 1 0\nusage\nrc 1\n--- pidstat 0 1\nusage\nrc 1\n--- pidstat 1 1 1\nusage\nrc 1\n--- pidstat 1x\nusage\nrc 1\n--- pidstat  1\nusage\nrc 1\n--- pidstat -p 1,x\nusage\nrc 1\n"
+    },
+    {
+      "id": "layout",
+      "kind": "contract",
+      "purpose": "The tables about a process that is not there",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; set -f; export LC_ALL=C TZ=UTC\n# one line for each line of output, with every number as N; usage and version texts only by name\nt() {\n  local o l w s r\n  o=$(\"$@\" 2>&1); r=$?; echo \"--- $*\"\n  while IFS= read -r l; do\n    case $l in Usage:*) echo usage; break;; Linux*) echo head; continue;; esac\n    s=; for w in $l; do while [[ $w =~ ^([^0-9]*)[0-9][0-9.,:]*(.*)$ ]]; do s+=${BASH_REMATCH[1]}N; w=${BASH_REMATCH[2]}; done; s+=\"$w \"; done\n    echo \"$s\"\n  done <<< \"$o\"\n  echo \"rc $r\"\n}\nt pidstat -p 4194303; t pidstat -r -p 4194303; t pidstat -d -p 4194303; t pidstat -w -p 4194303; t pidstat -v -p 4194303; t pidstat -s -p 4194303; t pidstat -R -p 4194303; t pidstat -h -urd -p 4194303; t pidstat -t -p 4194303; t pidstat -U -p 4194303; t pidstat -T CHILD -p 4194303; t pidstat -T ALL -ur -p 4194303\n",
+      "stdout": "--- pidstat -p 4194303\nhead\n\nN UID PID %usr %system %guest %wait %CPU CPU Command \nrc 0\n--- pidstat -r -p 4194303\nhead\n\nN UID PID minflt/s majflt/s VSZ RSS %MEM Command \nrc 0\n--- pidstat -d -p 4194303\nhead\n\nN UID PID kB_rd/s kB_wr/s kB_ccwr/s iodelay Command \nrc 0\n--- pidstat -w -p 4194303\nhead\n\nN UID PID cswch/s nvcswch/s Command \nrc 0\n--- pidstat -v -p 4194303\nhead\n\nN UID PID threads fd-nr Command \nrc 0\n--- pidstat -s -p 4194303\nhead\n\nN UID PID StkSize StkRef Command \nrc 0\n--- pidstat -R -p 4194303\nhead\n\nN UID PID prio policy Command \nrc 0\n--- pidstat -h -urd -p 4194303\nhead\n\n# Time UID PID %usr %system %guest %wait %CPU CPU minflt/s majflt/s VSZ RSS %MEM kB_rd/s kB_wr/s kB_ccwr/s iodelay Command \nrc 0\n--- pidstat -t -p 4194303\nhead\n\nN UID TGID TID %usr %system %guest %wait %CPU CPU Command \nrc 0\n--- pidstat -U -p 4194303\nhead\n\nN USER PID %usr %system %guest %wait %CPU CPU Command \nrc 0\n--- pidstat -T CHILD -p 4194303\nhead\n\nN UID PID usr-ms system-ms guest-ms Command \nrc 0\n--- pidstat -T ALL -ur -p 4194303\nhead\n\nN UID PID %usr %system %guest %wait %CPU CPU Command \n\nN UID PID usr-ms system-ms guest-ms Command \n\nN UID PID minflt/s majflt/s VSZ RSS %MEM Command \n\nN UID PID minflt-nr majflt-nr Command \nrc 0\n"
+    }
+  ]
+}

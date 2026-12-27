@@ -37,8 +37,6 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <langinfo.h>
-#include <regex.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,6 +48,7 @@
 #include "gnu-quote.h"
 #include "gnu-longopt.h"
 #include "utility-signal.h"
+#include "yes-answer.h"
 
 /* Directories deeper than this give up their parent's descriptor while
    they are processed and reopen it through "..", so a deep tree does not
@@ -225,51 +224,6 @@ rm_interrupted (rm_state *s)
   return s->stopped;
 }
 
-/* Read one answer line from standard input; nonzero when it is
-   affirmative in the current locale. End of input is a refusal. */
-static int
-rm_answer (rm_state *s)
-{
-  char line[256];
-  size_t len = 0;
-  int got = 0;
-  regex_t re;
-  const char *yes;
-  int ok;
-
-  for (;;)
-    {
-      char c;
-      ssize_t r = read (0, &c, 1);
-
-      if (r < 0 && errno == EINTR)
-        {
-          if (rm_interrupted (s))
-            return 0;
-          continue;
-        }
-      if (r <= 0)
-        break;
-      got = 1;
-      if (c == '\n')
-        break;
-      if (len < sizeof line - 1)
-        line[len++] = c;
-    }
-  line[len] = '\0';
-  if (!got)
-    return 0;
-
-  yes = nl_langinfo (YESEXPR);
-  if (yes && *yes && regcomp (&re, yes, REG_EXTENDED | REG_NOSUB) == 0)
-    {
-      ok = regexec (&re, line, 0, NULL, 0) == 0;
-      regfree (&re);
-      return ok;
-    }
-  return line[0] == 'y' || line[0] == 'Y';
-}
-
 /* Print "rm: " and the question, then read the answer. */
 static int
 rm_ask (rm_state *s, const char *fmt, ...)
@@ -283,7 +237,7 @@ rm_ask (rm_state *s, const char *fmt, ...)
   vfprintf (stderr, fmt, ap);
   va_end (ap);
   fflush (stderr);
-  return rm_answer (s);
+  return yes_is_typed () && !rm_interrupted (s);
 }
 
 static const char *

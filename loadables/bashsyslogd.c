@@ -40,6 +40,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "hex.h"
 
 #ifndef SOCK_CLOEXEC
 #  define SOCK_CLOEXEC 02000000
@@ -550,18 +551,6 @@ bsd_file_size (const char *path)
   return st.st_size;
 }
 
-static int
-bsd_hex_value (int c)
-{
-  if (c >= '0' && c <= '9')
-    return c - '0';
-  if (c >= 'a' && c <= 'f')
-    return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F')
-    return c - 'A' + 10;
-  return -1;
-}
-
 static char *
 bsd_hex_encode (const char *msg, ssize_t len)
 {
@@ -605,8 +594,8 @@ bsd_hex_decode_line (const char *line, ssize_t *out_len)
     { errno = ENOMEM; return NULL; }
   for (size_t i = 0; i < len; i += 2)
     {
-      int hi = bsd_hex_value ((unsigned char) line[i]);
-      int lo = bsd_hex_value ((unsigned char) line[i + 1]);
+      int hi = bos_hex_value ((unsigned char) line[i]);
+      int lo = bos_hex_value ((unsigned char) line[i + 1]);
       if (hi < 0 || lo < 0)
         {
           free (out);

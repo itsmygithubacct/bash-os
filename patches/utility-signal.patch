@@ -9,7 +9,7 @@
  #if defined (HAVE_SYS_PARAM_H)
  #  include <sys/param.h>
  #endif
-@@ -5890,6 +5892,300 @@
+@@ -5890,6 +5892,306 @@
    return (result == EXECUTION_SUCCESS) ? bashos_write_failure_status (name) : result;
  }
 
@@ -30,6 +30,12 @@
 +static volatile int bashos_muted[2] = { -1, -1 };
 +static dev_t bashos_null_device;
 +extern void trap_handler (int);
++/* 32-bit machines have an older call too, whose times have 32 bits. */
++#ifdef SYS_timer_settime64
++#  define BASHOS_TIMER_SETTIME SYS_timer_settime64
++#else
++#  define BASHOS_TIMER_SETTIME SYS_timer_settime
++#endif
 +
 +/* Nobody sees what a tool still writes for which a signal came that would have
 +   ended a program. Only system calls, for handlers. */
@@ -78,7 +84,7 @@
 +static void
 +bashos_note_signal (int sig)
 +{
-+  static const struct itimerspec again = { { 0, 50000000 }, { 0, 50000000 } };
++  static const long long again[4] = { 0, 50000000, 0, 50000000 };
 +  struct sigevent event;
 +  int e;
 +
@@ -100,7 +106,7 @@
 +	  if (syscall (SYS_timer_create, CLOCK_MONOTONIC, &event, &bashos_utility_timer) == 0)
 +	    {
 +	      bashos_utility_timed = 1;
-+	      syscall (SYS_timer_settime, bashos_utility_timer, 0, &again, NULL);
++	      syscall (BASHOS_TIMER_SETTIME, bashos_utility_timer, 0, &again, NULL);
 +	    }
 +	}
 +    }
@@ -120,7 +126,7 @@
 +void
 +bashos_utility_mute (int sig)
 +{
-+  static const struct itimerspec again = { { 0, 50000000 }, { 0, 50000000 } };
++  static const long long again[4] = { 0, 50000000, 0, 50000000 };
 +  struct sigevent event;
 +  int e;
 +
@@ -137,7 +143,7 @@
 +      if (syscall (SYS_timer_create, CLOCK_MONOTONIC, &event, &bashos_mute_timer) == 0)
 +	{
 +	  bashos_mute_timed = 1;
-+	  syscall (SYS_timer_settime, bashos_mute_timer, 0, &again, NULL);
++	  syscall (BASHOS_TIMER_SETTIME, bashos_mute_timer, 0, &again, NULL);
 +	}
 +    }
 +  errno = e;
@@ -310,7 +316,7 @@
  static int
  execute_builtin (sh_builtin_func_t *builtin, WORD_LIST *words, int flags, int subshell)
  {
-@@ -6024,6 +6320,9 @@
+@@ -6024,6 +6326,9 @@
              free (path);
            }
        }
@@ -320,7 +326,7 @@
      result = bashos_gnu_help (words->word->word, words->next);
      if (result < 0)
        {
-@@ -6038,6 +6337,15 @@
+@@ -6038,6 +6343,15 @@
        result = EXECUTION_SUCCESS;	/* a failed --help write: reported below */
      if (env_utility)
        array_needs_making = 1;
@@ -336,7 +342,7 @@
      if (wcheck)
        result = bashos_write_status (words->word->word, result);
    }
-@@ -6678,7 +6986,12 @@
+@@ -6678,7 +6992,12 @@
      }
 
    if (builtin)
@@ -350,7 +356,7 @@
    else
      result = execute_function (var, words, flags, fds_to_close, 0, 0);
 
-@@ -6740,6 +7053,15 @@
+@@ -6740,6 +7059,15 @@
    discard_unwind_frame ("saved_fifos");
  #endif
 

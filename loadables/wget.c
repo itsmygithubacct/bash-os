@@ -31,6 +31,7 @@
 #include <unistd.h>
 #include <zlib.h>
 #include "loadables.h"
+#include "base64.h"
 #include "child-wait.h"
 #include "command-run.h"
 #include "gnu-longopt.h"
@@ -1207,21 +1208,9 @@ wg_save_cookies (const char *file, const wg_url *last)
 static char *
 wg_base64 (const char *s)
 {
-    static const char set[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     size_t n = strlen (s);
-    char *out = wg_need (malloc ((n + 2) / 3 * 4 + 1)), *o = out;
-    for (size_t i = 0; i < n; i += 3) {
-        unsigned v = (unsigned) (unsigned char) s[i] << 16;
-        if (i + 1 < n)
-            v |= (unsigned) (unsigned char) s[i + 1] << 8;
-        if (i + 2 < n)
-            v |= (unsigned char) s[i + 2];
-        *o++ = set[v >> 18];
-        *o++ = set[v >> 12 & 63];
-        *o++ = i + 1 < n ? set[v >> 6 & 63] : '=';
-        *o++ = i + 2 < n ? set[v & 63] : '=';
-    }
-    *o = 0;
+    char *out = wg_need (malloc ((n + 2) / 3 * 4 + 1));
+    bos_base64_encode (s, n, out, bos_base64_letters, 1);
     return out;
 }
 

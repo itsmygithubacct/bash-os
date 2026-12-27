@@ -77,6 +77,7 @@
 #include <string.h>
 
 #include "loadables.h"
+#include "hex.h"
 #include "unwind_prot.h"
 
 #include <sys/types.h>
@@ -148,17 +149,6 @@ binhex_encode (int in_fd, int out_fd, off_t limit)
     }
 }
 
-/* Map a hex digit to its 0..15 value. Returns -1 on invalid char.
-   ASCII-locale only (we don't deal with EBCDIC). */
-static int
-hexval (int c)
-{
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1;
-}
-
 /* Push one character into the xxd -r -p nibble window.
    n1 is the newest value, n2 the previous, n3 the one before.
    vim huntype(HEX_POSTSCRIPT) starts at n1=-1, n2=0, n3=0, ign_garb=1.
@@ -174,7 +164,7 @@ binhex_feed (int c, int *n1, int *n2, int *n3, int *ign_garb,
 
   *n3 = *n2;
   *n2 = *n1;
-  v = hexval (c);
+  v = bos_hex_value (c);
   *n1 = v;
   if (v < 0 && *ign_garb)
     {
@@ -1259,7 +1249,7 @@ bh_rev_char (struct bh_rev *r, int c)
 {
   if (r->bits)
     {
-      r->n1 = hexval (c);
+      r->n1 = bos_hex_value (c);
       if (r->n1 == -1 && r->ign)
         return 0;
       if (c == '0')
@@ -1293,7 +1283,7 @@ bh_rev_char (struct bh_rev *r, int c)
     return 0;
   r->n3 = r->n2;
   r->n2 = r->n1;
-  r->n1 = hexval (c);
+  r->n1 = bos_hex_value (c);
   if (r->n1 == -1 && r->ign)
     return 0;
   r->ign = 0;

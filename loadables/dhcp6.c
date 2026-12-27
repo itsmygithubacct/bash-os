@@ -46,6 +46,7 @@
 #include <arpa/inet.h>
 
 #include "loadables.h"
+#include "hex.h"
 #include "_d6_hmacmd5.h"
 
 /* message types */
@@ -95,19 +96,13 @@ static void wr32 (unsigned char *p, unsigned v)
 { p[0] = (unsigned char) (v >> 24); p[1] = (unsigned char) (v >> 16);
   p[2] = (unsigned char) (v >> 8); p[3] = (unsigned char) v; }
 
-static int hexval (int c)
-{ if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1; }
-
 static int hex_decode (const char *hex, unsigned char *out, size_t cap)
 {
   size_t n = 0; int hi = -1;
   for (const char *p = hex; *p; p++)
     {
       if (isspace ((unsigned char) *p)) continue;
-      int v = hexval ((unsigned char) *p);
+      int v = bos_hex_value ((unsigned char) *p);
       if (v < 0) return -1;
       if (hi < 0) hi = v;
       else { if (n >= cap) return -1; out[n++] = (unsigned char) ((hi << 4) | v); hi = -1; }

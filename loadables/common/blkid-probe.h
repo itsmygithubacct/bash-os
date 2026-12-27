@@ -256,4 +256,14 @@ done:
     blkid_free_probe(pr);
     return rc;
 }
+
+/* -k: what libblkid knows. */
+static int
+bblk_low_known(void)
+{
+    const char *name;
+    for (size_t i = 0; !blkid_superblocks_get_name(i, &name, NULL); i++)
+        puts(name);
+    return EXECUTION_SUCCESS;
+}
 #endif

@@ -128,7 +128,8 @@ toe_order (const void *a, const void *b)
 static void
 toe_sorted (struct toe *t, char **folders, size_t count)
 {
-  qsort (t->all, t->n, sizeof *t->all, toe_order);
+  if (t->n)
+    qsort (t->all, t->n, sizeof *t->all, toe_order);
   for (size_t i = 0; count > 1 && i < count; i++)
     {
       for (size_t k = 0; k < i + 1; k++)

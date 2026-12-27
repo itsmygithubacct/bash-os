@@ -76,6 +76,9 @@ which
 wget
 m4
 fdupes
+iostat
+mpstat
+pidstat
 make
 gmake
 openssl
@@ -525,6 +528,7 @@ systemd-detect-virt
 systemd-ac-power
 fstab-decode
 whoami
+whois
 wipefs
 write
 xargs

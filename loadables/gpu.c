@@ -23,6 +23,7 @@
 #include <unistd.h>
 
 #include "loadables.h"
+#include "base64.h"
 #include "_soft_raster_soft_raster.h"
 #include "gpu-native.h"
 
@@ -141,17 +142,7 @@ static int bg_emit(const char *text)
 
 static size_t bg_base64(const unsigned char *p, size_t len, char *out)
 {
-    static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    size_t j = 0;
-    for (size_t i = 0; i < len; i += 3) {
-        uint32_t v = (uint32_t)p[i] << 16;
-        if (i + 1 < len) v |= (uint32_t)p[i+1] << 8;
-        if (i + 2 < len) v |= p[i+2];
-        out[j++] = alphabet[v >> 18]; out[j++] = alphabet[(v >> 12) & 63];
-        out[j++] = i + 1 < len ? alphabet[(v >> 6) & 63] : '=';
-        out[j++] = i + 2 < len ? alphabet[v & 63] : '=';
-    }
-    out[j] = 0; return j;
+    return bos_base64_encode(p, len, out, bos_base64_letters, 1);
 }
 
 static int bg_packet(const char *control, const unsigned char *payload, size_t length)

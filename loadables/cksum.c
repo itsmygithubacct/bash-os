@@ -51,6 +51,8 @@
 #include "_mbedtls_sha512.h"
 #include "_monocypher_monocypher.h"
 #include "loadables.h"
+#include "base64.h"
+#include "crc32.h"
 #include "utility-signal.h"
 #include "gnu-longopt.h"
 #include "name-error.h"
@@ -156,34 +158,22 @@ bck_legacy (enum bck_alg alg)
 static int
 bck_compute_legacy_fd (int fd, enum bck_alg alg, uint32_t *value, uint64_t *bytes_out)
 {
-    static uint32_t table[256];
-    static int table_ready;
-    uint32_t bsd = 0, sum = 0, crc = 0xFFFFFFFFU;
+    uint32_t bsd = 0, sum = 0, crc = 0;
     uint64_t bytes = 0;
     unsigned char buf[8192];
     ssize_t n;
 
     if (alg == BCK_ALG_CRC)
         return bck_compute_fd (fd, value, bytes_out);
-    if (alg == BCK_ALG_CRC32B && !table_ready) {
-        for (uint32_t i = 0; i < 256; i++) {
-            uint32_t c = i;
-            for (int j = 0; j < 8; j++)
-                c = (c & 1) ? (c >> 1) ^ 0xEDB88320U : c >> 1;
-            table[i] = c;
-        }
-        table_ready = 1;
-    }
     while ((n = bos_read (fd, buf, sizeof buf)) > 0) {
-        for (ssize_t i = 0; i < n; i++) {
+        if (alg == BCK_ALG_CRC32B)
+            crc = bos_crc32 (crc, buf, (size_t) n);
+        else for (ssize_t i = 0; i < n; i++) {
             if (alg == BCK_ALG_BSD) {
                 bsd = (bsd >> 1) + ((bsd & 1) << 15);
                 bsd = (bsd + buf[i]) & 0xFFFF;
-            } else if (alg == BCK_ALG_SYSV) {
+            } else
                 sum += buf[i];
-            } else {
-                crc = table[(crc ^ buf[i]) & 0xFF] ^ (crc >> 8);
-            }
         }
         bytes += (uint64_t) n;
     }
@@ -192,7 +182,7 @@ bck_compute_legacy_fd (int fd, enum bck_alg alg, uint32_t *value, uint64_t *byte
     else if (alg == BCK_ALG_SYSV) {
         uint32_t r = (sum & 0xFFFF) + (sum >> 16);
         *value = (r & 0xFFFF) + (r >> 16);
-    } else *value = ~crc;
+    } else *value = crc;
     *bytes_out = bytes;
     return 0;
 }
@@ -354,30 +344,7 @@ bck_hex (const unsigned char *digest, size_t len, char *out)
 static void
 bck_base64 (const unsigned char *d, size_t len, char *out)
 {
-    static const char tab[] =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    size_t o = 0;
-    for (size_t i = 0; i < len; i += 3) {
-        unsigned long w = (unsigned long) d[i] << 16;
-        if (i + 1 < len) w |= (unsigned long) d[i + 1] << 8;
-        if (i + 2 < len) w |= d[i + 2];
-        out[o++] = tab[(w >> 18) & 63];
-        out[o++] = tab[(w >> 12) & 63];
-        out[o++] = i + 1 < len ? tab[(w >> 6) & 63] : '=';
-        out[o++] = i + 2 < len ? tab[w & 63] : '=';
-    }
-    out[o] = '\0';
-}
-
-static int
-bck_base64_value (unsigned char c)
-{
-    if (c >= 'A' && c <= 'Z') return c - 'A';
-    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-    if (c >= '0' && c <= '9') return c - '0' + 52;
-    if (c == '+') return 62;
-    if (c == '/') return 63;
-    return -1;
+    bos_base64_encode (d, len, out, bos_base64_letters, 1);
 }
 
 /* The digest field of a checksum line, in hexadecimal or (as --base64
@@ -404,7 +371,7 @@ bck_digest_to_hex (const char *text, size_t len, char *out)
             unsigned char c = (unsigned char) text[i + k];
             if (c == '=' && i + 4 == n && k >= 2) { v[k] = 0; pad++; continue; }
             if (pad) return -1;
-            if ((v[k] = bck_base64_value (c)) < 0) return -1;
+            if ((v[k] = bos_base64_value (c, 0)) < 0) return -1;
         }
         unsigned long w = ((unsigned long) v[0] << 18) | ((unsigned long) v[1] << 12)
                         | ((unsigned long) v[2] << 6) | (unsigned long) v[3];

@@ -18,7 +18,7 @@
 #ifndef BASH_OS_GIT_CONFIG_H
 #define BASH_OS_GIT_CONFIG_H
 
-#include <regex.h>
+#include "regex-any.h"
 #include <stddef.h>
 
 #include "repo.h"

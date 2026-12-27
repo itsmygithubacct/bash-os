@@ -30,6 +30,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "hex.h"
 #include "gnu-longopt.h"
 
 #define BTP_MAX_SIDE_CAPS 96
@@ -91,15 +92,6 @@ trim_ws (char *s)
   return s;
 }
 
-static int
-hexval (int c)
-{
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1;
-}
-
 static void
 decode_escapes (const char *in, char *out, size_t outsz)
 {
@@ -121,8 +113,8 @@ decode_escapes (const char *in, char *out, size_t outsz)
             case 'f': out[o++] = '\f'; in++; continue;
             case '\\': out[o++] = '\\'; in++; continue;
             case 'x':
-              h1 = hexval ((unsigned char) in[1]);
-              h2 = hexval ((unsigned char) in[2]);
+              h1 = bos_hex_value ((unsigned char) in[1]);
+              h2 = bos_hex_value ((unsigned char) in[2]);
               if (h1 >= 0 && h2 >= 0)
                 {
                   out[o++] = (char) ((h1 << 4) | h2);

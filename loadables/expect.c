@@ -28,6 +28,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "child-wait.h"
 #include "command-run.h"
 
 #define BE_BUF_MAX 65536
@@ -53,11 +54,6 @@ typedef struct {
 static be_state be_states[BE_STATE_MAX];
 static volatile sig_atomic_t be_sigalrm_seen = 0;
 static int be_log_user = 1;
-
-struct be_child_guard {
-  struct sigaction old_chld;
-  sigset_t oldmask;
-};
 
 struct be_sigalrm_guard {
   struct sigaction old_alrm;
@@ -96,39 +92,6 @@ be_sigalrm_guard_end (struct be_sigalrm_guard *g)
   g->active = 0;
   if (seen && g->old_alrm.sa_handler != SIG_IGN)
     raise (SIGALRM);
-}
-
-static int
-be_child_guard_begin (struct be_child_guard *g)
-{
-  struct sigaction dfl;
-  sigset_t block;
-  memset (&dfl, 0, sizeof dfl);
-  dfl.sa_handler = SIG_DFL;
-  sigemptyset (&dfl.sa_mask);
-  if (sigaction (SIGCHLD, &dfl, &g->old_chld) < 0)
-    return -1;
-  sigemptyset (&block);
-  sigaddset (&block, SIGCHLD);
-  if (sigprocmask (SIG_BLOCK, &block, &g->oldmask) < 0)
-    {
-      sigaction (SIGCHLD, &g->old_chld, NULL);
-      return -1;
-    }
-  return 0;
-}
-
-static void
-be_child_guard_parent_end (struct be_child_guard *g)
-{
-  sigprocmask (SIG_SETMASK, &g->oldmask, NULL);
-  sigaction (SIGCHLD, &g->old_chld, NULL);
-}
-
-static void
-be_child_guard_child_end (struct be_child_guard *g)
-{
-  sigprocmask (SIG_SETMASK, &g->oldmask, NULL);
 }
 
 static int64_t
@@ -468,27 +431,27 @@ be_spawn_cmd (WORD_LIST *args)
     { close (master); free (argv); builtin_error ("pipe: %s", strerror (errno)); return EXECUTION_FAILURE; }
   fcntl (statpipe[0], F_SETFD, FD_CLOEXEC);
 
-  struct be_child_guard guard;
-  if (be_child_guard_begin (&guard) < 0)
+  bos_child_wait guard;
+  if (bos_child_wait_begin (&guard) < 0)
     { close (master); close (statpipe[0]); close (statpipe[1]); free (argv); builtin_error ("SIGCHLD guard: %s", strerror (errno)); return EXECUTION_FAILURE; }
 
   pid_t intermediate = fork ();
   if (intermediate < 0)
-    { be_child_guard_parent_end (&guard); close (master); close (statpipe[0]); close (statpipe[1]); free (argv); builtin_error ("fork: %s", strerror (errno)); return EXECUTION_FAILURE; }
+    { bos_child_wait_end (&guard); close (master); close (statpipe[0]); close (statpipe[1]); free (argv); builtin_error ("fork: %s", strerror (errno)); return EXECUTION_FAILURE; }
   if (intermediate == 0)
     {
-      be_child_guard_child_end (&guard);
+      bos_child_wait_child (&guard);
       close (master);
       close (statpipe[0]);
-      struct be_child_guard target_guard;
-      if (be_child_guard_begin (&target_guard) < 0)
+      bos_child_wait target_guard;
+      if (bos_child_wait_begin (&target_guard) < 0)
         { dprintf (2, "expect spawn: SIGCHLD guard: %s\n", strerror (errno)); _exit (126); }
       pid_t target = fork ();
       if (target < 0)
-        { be_child_guard_parent_end (&target_guard); dprintf (2, "expect spawn: fork: %s\n", strerror (errno)); _exit (126); }
+        { bos_child_wait_end (&target_guard); dprintf (2, "expect spawn: fork: %s\n", strerror (errno)); _exit (126); }
       if (target == 0)
         {
-          be_child_guard_child_end (&target_guard);
+          bos_child_wait_child (&target_guard);
           close (statpipe[1]);
           if (setsid () < 0)
             { dprintf (2, "expect child: setsid: %s\n", strerror (errno)); _exit (126); }
@@ -515,7 +478,7 @@ be_spawn_cmd (WORD_LIST *args)
           if (errno == EINTR) continue;
           break;
         }
-      be_child_guard_parent_end (&target_guard);
+      bos_child_wait_end (&target_guard);
       int exit_code = waited == target && WIFEXITED (status) ? WEXITSTATUS (status)
                     : WIFSIGNALED (status) ? 128 + WTERMSIG (status)
                     : 1;
@@ -531,13 +494,13 @@ be_spawn_cmd (WORD_LIST *args)
   if (be_read_full_status (statpipe[0], &target_pid, sizeof target_pid, 0)
       != (ssize_t) sizeof target_pid)
     {
-      be_child_guard_parent_end (&guard);
+      bos_child_wait_end (&guard);
       close (master);
       close (statpipe[0]);
       builtin_error ("spawn: short read from intermediate");
       return EXECUTION_FAILURE;
     }
-  be_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
 
   be_state *st = be_get_state (master, 1);
   if (!st)

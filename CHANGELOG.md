@@ -3,19 +3,31 @@
 All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
 
-## 0.1.12 — unreleased
+## 0.1.13 — unreleased
 
 ### New
 
-The `full` profile grows from 571 to 668 commands. See the
+- `rfkill` lists radios and switches their software blocks, with the columns,
+  JSON and messages of util-linux 2.41.
+- `nmcli`, an optional command, writes NetworkManager connection files with
+  `--offline`. See [NetworkManager connection files](docs/networkmanager.md).
+
+### Fixed
+
+- `cron` starts a job that `at` or `batch` queues in the same clock tick as its
+  last look at the queue. Such a job could wait until the next change.
+
+## 0.1.12 — 2026-12-27
+
+### New
+
+The `full` profile grows from 571 to 670 commands; `nano2` is gone. See the
 [profile guide](docs/build-profiles.md#commands-added-in-0112) for which
-smaller builds include each of the 97 new names.
+smaller builds include each of the 100 new names.
 
 - `dir` and `vdir` list files in columns and long format respectively. `arch`
   prints the machine architecture and `factor` prints prime factors, as in
   coreutils 9.7.
-- `rfkill` lists radios and switches their software blocks, with the columns,
-  JSON and messages of util-linux 2.41.
 - `getfattr` and `setfattr` support all options of attr 2.5.2. Use
   `getfattr -d` to save `user.*` extended attributes, add `-m -` to select
   all names, and use `setfattr --restore=FILE` to restore them.
@@ -120,6 +132,12 @@ smaller builds include each of the 97 new names.
 - `traceroute`, `traceroute6` and `tracepath` show the routers on the way to a
   host. `traceroute` has every method and option of version 2.1.6; UDP, ICMP
   and `-M tcpconn` need no privileges.
+- `iostat`, `mpstat` and `pidstat` show what the disks, the processors and each
+  process do, since the start or at intervals, with the options of sysstat
+  12.7.5 and its JSON.
+- `whois` asks the right registry about a domain, an address or an AS number
+  and follows its referrals, as version 5.6.3 does. It looks up a top-level
+  domain that it does not know at IANA.
 - `gzip -d`, `-t` and `-l` find `NAME.z`, `NAME-z` and `NAME.Z` when there is
   no `NAME`, and messages for a missing file such as `x.Z` have its name.
 - `. gettext.sh` gives a script `eval_gettext`, `eval_ngettext`,
@@ -149,6 +167,19 @@ smaller builds include each of the 97 new names.
 - `ar` stored wrong member names in a thin archive when the archive was given
   by an absolute path, a symbolic link or a path with `..`, so its members
   could not be found afterwards.
+- `blkid` has `-t NAME=VALUE`, `-l`, `-k`, `-o device` and the table of
+  `-o list`. It takes `-c` and the options for `-p` without `-p`, and tells
+  a table of partitions that has no partitions yet from other boot sectors.
+- `git` names the commands that look like one that it does not have, and
+  follows `help.autocorrect`.
+- `df FILE` shows the same mount as Debian's for a file system that is
+  mounted at several places, such as `/proc` in a container.
+- `wc --files0-from=<(...)` does not pad the counts, `xz -l` names a file
+  that it cannot read and says `None` for a list without files, and
+  `xargs -p` shows the command before it finds that there is no terminal.
+- `getent`, `add-shell` and `remove-shell` write their hints where Debian's
+  do, `umount` says that it needs the superuser also when root lacks the
+  right to unmount, and `logrotate --version` lists the defaults.
 - `less` now warns and skips a device or FIFO named on the command line
   unless given `-f`, as in less 668. Piping data into `less` still works.
 - `sort -g` with `-u` took different lines for equal when one of them was NaN, and lost them.
@@ -159,15 +190,29 @@ smaller builds include each of the 97 new names.
 - `fstrim -a` passes over a file system that does not know the call at all, as util-linux does.
 - `bashkmod modprobe` goes on when a module that the wanted one needs is loaded
   already, and `modprobe -r` when another module still uses one.
+- A background job that ended while `fail2ban` waited for its firewall command stayed in the list of the shell as running, and no `CHLD` trap ran for it.
+- `cp -i`, `mv -i` and `find -ok` take the yes of the locale, such as `j` in German, as `rm -i` and `ln -i` did.
+- In a build with musl, `git grep` passed over lines with an invalid character, and so did other searches of `git`.
+- On 32-bit machines a command that waited could miss `^\`, or a signal that ends the shell while a trap on `EXIT` is set, when it came just before the wait.
 
 ### Changed
 
 - **`git` follows `core.fsync`, `core.fsyncMethod` and `core.fsyncObjectFiles`, with the defaults of Debian's git**: it waits for the disk only for packs and their indexes, and no longer for each object, ref and index. A program that is killed still leaves nothing half written, but a computer that loses its power can lose the commits of the last seconds. `git config --global core.fsync all` has objects, refs and the index on the disk at once again. As in git, no setting waits for logs, for a `HEAD` that names a branch, or for the index of `commit -a`, so a power cut can still damage one of these; [the guide](docs/git.md#what-is-on-the-disk) says how to put them back. The repository that receives a push follows its own setting. `core.fsyncMethod=batch` waits once for many objects.
 
+- `nano2` is gone. It gave access to an engine for editing text that no editor used; `nano` has its own.
+- `ssh connect --native` and `BASHSSH_TRANSPORT=native` are refused, as `sftp` and `scp` refuse them since 0.1.9, and so is an `ssh://` handle. They sent commands without encryption or login, to servers of old versions only.
+
 ### Faster
 
 - `cmp`, `sort -g`, `cksum` and `sha512sum` are 1.7 to twelve times faster with large files. `cmp` and `diff` do not read a file that is
   compared with itself, and `diff -q` does not read files of different sizes.
+- `base64 -d`, `basenc -d`, `openssl base64 -d` and `bashbase64 -d` are 5 to 17 times faster with large files, and `basenc --base64`,
+  `openssl base64` and `uuencode -m` two to four times. `xxd -p` is 15 times faster, `cksum -a crc32b` almost four times and `cat -n` up to twice, with long lines.
+- Code that many commands share is in the shell once, which makes the `full` executable 1.5 MB smaller and saves 4 MB of memory for variables.
+
+### Building
+
+- bash-os builds with musl as it is. `agetty`, `sulogin`, `sfdisk`, `traceroute`, `tracepath` and `ptybroker` did not compile before. `tests/musl-cc` is a compiler for it on Debian and Ubuntu, [build-profiles.md](docs/build-profiles.md) has the commands, and CI builds and tests this too.
 
 ## 0.1.11 — 2026-12-24
 

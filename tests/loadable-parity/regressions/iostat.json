@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "loadable": "iostat",
+  "reference": "iostat 12.7.5 (sysstat) in Debian 13: the expected output is what it wrote in a container.",
+  "coverage": [
+    "faults in the options and the numbers",
+    "the headings and columns of the tables"
+  ],
+  "exclusions": [
+    "The figures: tests/system-stats.py compares them over made-up files of the kernel",
+    "The wording of the usage and the version"
+  ],
+  "cases": [
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Faults in the options and the numbers",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; set -f; export LC_ALL=C TZ=UTC\n# one line for each line of output, with every number as N; usage and version texts only by name\nt() {\n  local o l w s r\n  o=$(\"$@\" 2>&1); r=$?; echo \"--- $*\"\n  while IFS= read -r l; do\n    case $l in Usage:*) echo usage; break;; Linux*) echo head; continue;; esac\n    s=; for w in $l; do while [[ $w =~ ^([^0-9]*)[0-9][0-9.,:]*(.*)$ ]]; do s+=${BASH_REMATCH[1]}N; w=${BASH_REMATCH[2]}; done; s+=\"$w \"; done\n    echo \"$s\"\n  done <<< \"$o\"\n  echo \"rc $r\"\n}\nt iostat -Q; t iostat --foo; t iostat --dec=3; t iostat --dec; t iostat -k -m; t iostat -H; t iostat -g; t iostat -f; t iostat -f /nosuch; t iostat -o; t iostat -o XML; t iostat -j; t iostat -j nosuch; t iostat 1 0; t iostat 0 1; t iostat 1 1 1; t iostat \"\" 1; t iostat 1x\n",
+      "stdout": "--- iostat -Q\nusage\nrc 1\n--- iostat --foo\nusage\nrc 1\n--- iostat --dec=3\nusage\nrc 1\n--- iostat --dec\nusage\nrc 1\n--- iostat -k -m\nusage\nrc 1\n--- iostat -H\nusage\nrc 1\n--- iostat -g\nusage\nrc 1\n--- iostat -f\nusage\nrc 1\n--- iostat -f /nosuch\nusage\nrc 1\n--- iostat -o\nusage\nrc 1\n--- iostat -o XML\nusage\nrc 1\n--- iostat -j\nusage\nrc 1\n--- iostat -j nosuch\nInvalid type of persistent device name \nrc 1\n--- iostat 1 0\nusage\nrc 1\n--- iostat 0 1\nusage\nrc 1\n--- iostat 1 1 1\nusage\nrc 1\n--- iostat  1\nusage\nrc 1\n--- iostat 1x\nhead\n\navg-cpu: %user %nice %system %iowait %steal %idle \nN N N N N N \n\nDevice tps kB_read/s kB_wrtn/s kB_dscd/s kB_read kB_wrtn kB_dscd \nrc 0\n"
+    },
+    {
+      "id": "layout",
+      "kind": "contract",
+      "purpose": "The tables without the disks of the machine",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; set -f; export LC_ALL=C TZ=UTC\n# one line for each line of output, with every number as N; usage and version texts only by name\nt() {\n  local o l w s r\n  o=$(\"$@\" 2>&1); r=$?; echo \"--- $*\"\n  while IFS= read -r l; do\n    case $l in Usage:*) echo usage; break;; Linux*) echo head; continue;; esac\n    s=; for w in $l; do while [[ $w =~ ^([^0-9]*)[0-9][0-9.,:]*(.*)$ ]]; do s+=${BASH_REMATCH[1]}N; w=${BASH_REMATCH[2]}; done; s+=\"$w \"; done\n    echo \"$s\"\n  done <<< \"$o\"\n  echo \"rc $r\"\n}\nt iostat -c; t iostat -c -y 1 1; t iostat -c - 1 2; t iostat -d nosuch; t iostat -d -m nosuch; t iostat -dk nosuch; t iostat -dx nosuch; t iostat -dxs nosuch; t iostat -dh nosuch; t iostat -ds nosuch; t iostat -d --compact -x nosuch; t iostat nosuch; t iostat -c nosuch; t iostat -d -g all nosuch; export POSIXLY_CORRECT=1; t iostat -d nosuch\n",
+      "stdout": "--- iostat -c\nhead\n\navg-cpu: %user %nice %system %iowait %steal %idle \nN N N N N N \nrc 0\n--- iostat -c -y 1 1\nhead\n\n\navg-cpu: %user %nice %system %iowait %steal %idle \nN N N N N N \nrc 0\n--- iostat -c - 1 2\nhead\n\navg-cpu: %user %nice %system %iowait %steal %idle \nN N N N N N \n\n\n\navg-cpu: %user %nice %system %iowait %steal %idle \nN N N N N N \nrc 0\n--- iostat -d nosuch\nhead\n\nDevice tps kB_read/s kB_wrtn/s kB_dscd/s kB_read kB_wrtn kB_dscd \nrc 0\n--- iostat -d -m nosuch\nhead\n\nDevice tps MB_read/s MB_wrtn/s MB_dscd/s MB_read MB_wrtn MB_dscd \nrc 0\n--- iostat -dk nosuch\nhead\n\nDevice tps kB_read/s kB_wrtn/s kB_dscd/s kB_read kB_wrtn kB_dscd \nrc 0\n--- iostat -dx nosuch\nhead\n\nDevice r/s rkB/s rrqm/s %rrqm r_await rareq-sz w/s wkB/s wrqm/s %wrqm w_await wareq-sz d/s dkB/s drqm/s %drqm d_await dareq-sz f/s f_await aqu-sz %util \nrc 0\n--- iostat -dxs nosuch\nhead\n\nDevice tps kB/s rqm/s await areq-sz aqu-sz %util \nrc 0\n--- iostat -dh nosuch\nhead\n\ntps kB_read/s kB_wrtn/s kB_dscd/s kB_read kB_wrtn kB_dscd Device \nrc 0\n--- iostat -ds nosuch\nhead\n\nDevice tps kB_read/s kB_w+d/s kB_read kB_w+d \nrc 0\n--- iostat -d --compact -x nosuch\nhead\n\nDevice r/s rkB/s rrqm/s %rrqm r_await rareq-sz w/s wkB/s wrqm/s %wrqm w_await wareq-sz d/s dkB/s drqm/s %drqm d_await dareq-sz f/s f_await aqu-sz %util \nrc 0\n--- iostat nosuch\nhead\n\navg-cpu: %user %nice %system %iowait %steal %idle \nN N N N N N \n\nDevice tps kB_read/s kB_wrtn/s kB_dscd/s kB_read kB_wrtn kB_dscd \nrc 0\n--- iostat -c nosuch\nhead\n\navg-cpu: %user %nice %system %iowait %steal %idle \nN N N N N N \n\nDevice tps kB_read/s kB_wrtn/s kB_dscd/s kB_read kB_wrtn kB_dscd \nrc 0\n--- iostat -d -g all nosuch\nhead\n\nDevice tps kB_read/s kB_wrtn/s kB_dscd/s kB_read kB_wrtn kB_dscd \nall N N N N N N N \nrc 0\n--- iostat -d nosuch\nhead\n\nDevice tps Blk_read/s Blk_wrtn/s Blk_dscd/s Blk_read Blk_wrtn Blk_dscd \nrc 0\n"
+    }
+  ]
+}

@@ -37,7 +37,7 @@ STOP_TIMEOUT = 5.0
 READY_TIMEOUT = 5.0
 BODY = b"fixture\x00body\n"
 KINDS = ("http", "tcp", "tcp-hold", "tcp-eof", "tcp-ports", "tcp-client", "udp", "udp-client", "udp-clients",
-         "dns", "dns-tls", "https", "bashssh")
+         "dns", "dns-tls", "https")
 # TLS peers publish their throwaway CA certificates here (public, readable by
 # the unprivileged sides). Private keys never leave the peer's 0700 directory,
 # which is deleted as soon as the context has loaded them.
@@ -525,11 +525,6 @@ def validate_case(case):
               all(port_ok(p) for p in ports), "tcp-ports needs 1-8 distinct peer_ports")
     if "peer_send" in case:
         check(isinstance(case["peer_send"], str) and len(case["peer_send"].encode()) <= 65536, "invalid peer_send")
-    for reply in case.get("peer_replies", []):
-        check(kind == "bashssh", "peer_replies is only for bashssh")
-        check(isinstance(reply, dict) and set(reply) <= {"cmd", "rc", "stdout", "stderr"} and
-              isinstance(reply.get("cmd"), str) and type(reply.get("rc")) is int and 0 <= reply["rc"] <= 255 and
-              all(isinstance(reply.get(k, ""), str) for k in ("stdout", "stderr")), "invalid peer_replies entry")
     if "peer_reply_delay_ms" in case:
         check(kind == "udp" and type(case["peer_reply_delay_ms"]) is int and 0 <= case["peer_reply_delay_ms"] <= 4000,
               "peer_reply_delay_ms is a 0-4000 ms udp reply delay")
@@ -990,38 +985,6 @@ def peer(kind, case):
             finally:
                 with contextlib.suppress(OSError):
                     wrapped.close()
-
-        targets = [lambda: serve_stream(server, handle, errors, stopping)]
-        sockets = [server]
-
-    elif kind == "bashssh":
-        # Native ssh:// command-stream peer. Commands are never executed: each
-        # exact command string maps to a canned reply from the case.
-        server = listener(socket.SOCK_STREAM, port)
-        port = server.getsockname()[1]
-        replies = {item["cmd"]: item for item in case.get("peer_replies", [])}
-
-        def handle(conn, index):
-            head, eof = recv_until(conn, lambda d: b"\n\n" in d, HEAD_LIMIT)
-            if b"\n\n" not in head:
-                raise ValueError("connection closed inside the BASHSSH1 header")
-            head, rest = head.split(b"\n\n", 1)
-            lines = head.decode("latin-1").split("\n")
-            if lines[0] != "BASHSSH1":
-                raise ValueError("bad BASHSSH1 magic")
-            fields = dict(line.split(" ", 1) for line in lines[1:])
-            cmd_len, stdin_len = int(fields["cmd-len"]), int(fields["stdin-len"])
-            if cmd_len + stdin_len > BODY_LIMIT:
-                raise ValueError("BASHSSH1 request exceeds limit")
-            while len(rest) < cmd_len + stdin_len:
-                rest += recv_more(conn, rest, "the BASHSSH1 payload")
-            command = rest[:cmd_len].decode("utf-8", "replace")
-            records.append({"connection": index, "header_lines": lines[1:], "cmd": command,
-                            "stdin_base64": b64(rest[cmd_len:cmd_len + stdin_len]),
-                            "trailing_bytes": len(rest) - cmd_len - stdin_len})
-            reply = replies.get(command, {"rc": 127, "stdout": "", "stderr": "fixture: unknown command\n"})
-            out, err = reply.get("stdout", "").encode(), reply.get("stderr", "").encode()
-            conn.sendall(b"BASHSSH1-RESP\nrc %d\nstdout-len %d\nstderr-len %d\n\n" % (reply["rc"], len(out), len(err)) + out + err)
 
         targets = [lambda: serve_stream(server, handle, errors, stopping)]
         sockets = [server]

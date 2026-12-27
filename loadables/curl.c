@@ -84,7 +84,9 @@
 #include <arpa/inet.h>
 
 #include "loadables.h"
+#include "base64.h"
 #include "command-run.h"
+#include "dns-label.h"
 #include "md5-digest.h"
 #include "_mbedtls_sha256.h"
 #include "utility-signal.h"
@@ -728,34 +730,11 @@ bc_url_basename (const char *path, char *out, size_t cap)
 }
 
 /* ---- minimal base64 encoder (RFC 4648) for Basic auth ---- */
-static const char bc_b64tab[] =
-  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
 static char *
 bc_b64encode (const unsigned char *in, size_t n)
 {
-  size_t out_len = 4 * ((n + 2) / 3) + 1;
-  char *out = malloc (out_len);
-  if (!out) return NULL;
-  size_t i, j = 0;
-  for (i = 0; i + 3 <= n; i += 3)
-    {
-      unsigned v = (in[i] << 16) | (in[i+1] << 8) | in[i+2];
-      out[j++] = bc_b64tab[(v >> 18) & 0x3F];
-      out[j++] = bc_b64tab[(v >> 12) & 0x3F];
-      out[j++] = bc_b64tab[(v >>  6) & 0x3F];
-      out[j++] = bc_b64tab[ v        & 0x3F];
-    }
-  if (i < n)
-    {
-      unsigned v = in[i] << 16;
-      if (i + 1 < n) v |= in[i+1] << 8;
-      out[j++] = bc_b64tab[(v >> 18) & 0x3F];
-      out[j++] = bc_b64tab[(v >> 12) & 0x3F];
-      out[j++] = (i + 1 < n) ? bc_b64tab[(v >> 6) & 0x3F] : '=';
-      out[j++] = '=';
-    }
-  out[j] = '\0';
+  char *out = malloc (4 * ((n + 2) / 3) + 1);
+  if (out) bos_base64_encode (in, n, out, bos_base64_letters, 1);
   return out;
 }
 
@@ -1320,64 +1299,6 @@ bc_is_subdomain (const char *host, const char *domain)
   return dl && hl > dl && host[hl - dl - 1] == '.' && !strcasecmp (host + hl - dl, domain);
 }
 
-/* The label of N bytes at S as DNS has it, into OUT of SIZE bytes: as it is,
-   or in the form of RFC 3492 behind "xn--" when it has other letters than
-   ASCII. Returns the length, or -1. */
-static int
-bc_dns_label (const char *s, size_t n, char *out, size_t size)
-{
-  static const char digit[] = "abcdefghijklmnopqrstuvwxyz0123456789";
-  unsigned code[64];
-  size_t count = 0, plain = 0, used = 0;
-  for (size_t i = 0; i < n; count++)
-    {
-      unsigned char b = (unsigned char) s[i++];
-      int more = b < 0x80 ? 0 : (b & 0xE0) == 0xC0 ? 1 : (b & 0xF0) == 0xE0 ? 2 : (b & 0xF8) == 0xF0 ? 3 : -1;
-      if (more < 0 || count == 64 || i + (size_t) more > n) return -1;
-      code[count] = more ? b & (0x3Fu >> more) : b;
-      while (more--) code[count] = code[count] << 6 | ((unsigned char) s[i++] & 0x3F);
-      plain += code[count] < 0x80;
-    }
-  if (size < 80 || n > 250) return -1;
-  if (plain != count) { memcpy (out, "xn--", 4); used = 4; }
-  for (size_t i = 0; i < count; i++)
-    if (code[i] < 0x80 && used < size) out[used++] = (char) code[i];
-  if (plain == count) return (int) used;
-  if (plain) out[used++] = '-';
-  unsigned next = 0x80, delta = 0, bias = 72;
-  for (size_t done = plain; done < count; next++, delta++)
-    {
-      unsigned least = UINT_MAX;
-      for (size_t i = 0; i < count; i++)
-        if (code[i] >= next && code[i] < least) least = code[i];
-      delta += (least - next) * (unsigned) (done + 1);
-      next = least;
-      for (size_t i = 0; i < count; i++)
-        {
-          if (code[i] < next) delta++;
-          if (code[i] != next) continue;
-          unsigned q = delta;
-          for (unsigned k = 36;; k += 36)
-            {
-              unsigned t = k <= bias ? 1 : k >= bias + 26 ? 26 : k - bias;
-              if (used + 1 >= size) return -1;
-              if (q < t) break;
-              out[used++] = digit[t + (q - t) % (36 - t)];
-              q = (q - t) / (36 - t);
-            }
-          out[used++] = digit[q];
-          /* How large the next step will be, from this one. */
-          delta = done == plain ? delta / 700 : delta / 2;
-          delta += delta / (unsigned) (done + 1);
-          for (bias = 0; delta > 455; bias += 36) delta /= 35;
-          bias += 36 * delta / (delta + 38);
-          delta = 0;
-          done++;
-        }
-    }
-  return (int) used;
-}
-
 /* The name of a line of the list as DNS has it; NULL when that fails. */
 static const char *
 bc_dns_name (const char *name, char *out, size_t size)
@@ -1389,7 +1310,7 @@ bc_dns_name (const char *name, char *out, size_t size)
   for (;; name++)
     {
       size_t n = strcspn (name, ".");
-      int k = bc_dns_label (name, n, out + used, size - used);
+      int k = bos_dns_label (name, n, out + used, size - used);
       if (k < 0 || used + (size_t) k + 2 > size) return NULL;
       used += (size_t) k;
       name += n;
@@ -6787,9 +6708,9 @@ bc_b64decode (const char *text, size_t n, size_t *out_len)
   unsigned acc = 0;
   for (size_t i = 0; i < n; i++)
     {
-      const char *at = i < n - pad ? strchr (bc_b64tab, text[i]) : bc_b64tab;
-      if (!at || !*at) { free (out); return NULL; }
-      acc = acc << 6 | (unsigned) (at - bc_b64tab);
+      int value = i < n - pad ? bos_base64_value (text[i], 0) : 0;
+      if (value < 0) { free (out); return NULL; }
+      acc = acc << 6 | (unsigned) value;
       if (i % 4 == 3)
         {
           out[len++] = (char) (acc >> 16);

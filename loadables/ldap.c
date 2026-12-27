@@ -42,6 +42,7 @@
 #include "_bashldap_tls.h"
 
 #include "loadables.h"
+#include "hex.h"
 
 #define BL_LDAP_MAX_MSG      (256U * 1024U)
 #define BL_LDAP_MAX_FILTER_DEPTH 16
@@ -224,15 +225,6 @@ bl_put_hex (const unsigned char *data, size_t len)
   return 0;
 }
 
-static int
-bl_hex_val (int c)
-{
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1;
-}
-
 static unsigned char *
 bl_hex_decode (const char *hex, size_t *out_len)
 {
@@ -255,7 +247,7 @@ bl_hex_decode (const char *hex, size_t *out_len)
   for (const char *p = hex; *p; p++) {
     if (isspace ((unsigned char) *p))
       continue;
-    int v = bl_hex_val ((unsigned char) *p);
+    int v = bos_hex_value ((unsigned char) *p);
     if (v < 0) {
       builtin_error ("ldap: non-hex byte in input");
       free (out);
@@ -277,10 +269,10 @@ bl_escape_copy (bl_buf *b, const char *s, size_t len)
 {
   for (size_t i = 0; i < len; i++) {
     if (s[i] == '\\' && i + 2 < len
-        && bl_hex_val ((unsigned char) s[i + 1]) >= 0
-        && bl_hex_val ((unsigned char) s[i + 2]) >= 0) {
-      int v = (bl_hex_val ((unsigned char) s[i + 1]) << 4)
-              | bl_hex_val ((unsigned char) s[i + 2]);
+        && bos_hex_value ((unsigned char) s[i + 1]) >= 0
+        && bos_hex_value ((unsigned char) s[i + 2]) >= 0) {
+      int v = (bos_hex_value ((unsigned char) s[i + 1]) << 4)
+              | bos_hex_value ((unsigned char) s[i + 2]);
       unsigned char c = (unsigned char) v;
       if (bl_buf_append_byte (b, c) < 0)
         return -1;
@@ -332,8 +324,8 @@ bl_filter_parse_assertion (bl_filter_parser *fp, bl_buf *out)
       size_t start = fp->pos;
       fp->pos++;
       if (fp->pos + 1 < fp->len
-          && bl_hex_val ((unsigned char) fp->s[fp->pos]) >= 0
-          && bl_hex_val ((unsigned char) fp->s[fp->pos + 1]) >= 0)
+          && bos_hex_value ((unsigned char) fp->s[fp->pos]) >= 0
+          && bos_hex_value ((unsigned char) fp->s[fp->pos + 1]) >= 0)
         fp->pos += 2;
       else
         fp->pos++;

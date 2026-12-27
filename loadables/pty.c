@@ -81,45 +81,8 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
+#include "child-wait.h"
 #include "command-run.h"
-
-struct bp_child_guard {
-  struct sigaction old_chld;
-  sigset_t oldmask;
-};
-
-static int
-bp_child_guard_begin (struct bp_child_guard *g)
-{
-  struct sigaction dfl;
-  sigset_t block;
-  memset (&dfl, 0, sizeof dfl);
-  dfl.sa_handler = SIG_DFL;
-  sigemptyset (&dfl.sa_mask);
-  sigemptyset (&block);
-  sigaddset (&block, SIGCHLD);
-  if (sigprocmask (SIG_BLOCK, &block, &g->oldmask) < 0)
-    return -1;
-  if (sigaction (SIGCHLD, &dfl, &g->old_chld) < 0)
-    {
-      sigprocmask (SIG_SETMASK, &g->oldmask, NULL);
-      return -1;
-    }
-  return 0;
-}
-
-static void
-bp_child_guard_parent_end (struct bp_child_guard *g)
-{
-  sigaction (SIGCHLD, &g->old_chld, NULL);
-  sigprocmask (SIG_SETMASK, &g->oldmask, NULL);
-}
-
-static void
-bp_child_guard_child_end (struct bp_child_guard *g)
-{
-  sigprocmask (SIG_SETMASK, &g->oldmask, NULL);
-}
 
 static int
 bp_setsid_cmd (WORD_LIST *args)
@@ -472,15 +435,15 @@ bp_spawn_cmd (WORD_LIST *args)
   if (pipe2 (statpipe, O_CLOEXEC) < 0 ||
       socketpair (AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, gate) < 0) goto fail;
 
-  struct bp_child_guard guard;
+  bos_child_wait guard;
   error = "SIGCHLD guard";
-  if (bp_child_guard_begin (&guard) < 0) goto fail;
+  if (bos_child_wait_begin (&guard) < 0) goto fail;
   pid_t intermediate = fork ();
   if (intermediate < 0)
-    { bp_child_guard_parent_end (&guard); error = "fork"; goto fail; }
+    { bos_child_wait_end (&guard); error = "fork"; goto fail; }
   if (intermediate == 0)
     {
-      bp_child_guard_child_end (&guard);
+      bos_child_wait_child (&guard);
       close (master);
       close (statpipe[0]);
       close (gate[1]);
@@ -495,13 +458,13 @@ bp_spawn_cmd (WORD_LIST *args)
       ignore.sa_handler = SIG_IGN;
       sigemptyset (&ignore.sa_mask);
       int pipe_saved = sigaction (SIGPIPE, &ignore, &previous) == 0;
-      struct bp_child_guard target_guard;
-      if (bp_child_guard_begin (&target_guard) < 0) _exit (126);
+      bos_child_wait target_guard;
+      if (bos_child_wait_begin (&target_guard) < 0) _exit (126);
       pid_t target = fork ();
       if (target < 0) _exit (126);
       if (target == 0)
         {
-          bp_child_guard_child_end (&target_guard);
+          bos_child_wait_child (&target_guard);
           close (statpipe[1]);
           /* Do not start an unreturnable child if output binding fails. */
           char ready;
@@ -549,7 +512,7 @@ bp_spawn_cmd (WORD_LIST *args)
   close (gate[0]); gate[0] = -1;
   error = "target PID handoff";
   int handoff = bp_read_exact (statpipe[0], &entry->target_pid, sizeof entry->target_pid);
-  bp_child_guard_parent_end (&guard);
+  bos_child_wait_end (&guard);
   if (handoff < 0) { errno = EIO; goto fail; }
   /* The public API uses PIDs. Refuse reuse while an older result with the
      same PID is still retained, before either output variable is changed. */

@@ -114,6 +114,7 @@
 #include "_mbedtls_md5.h"
 #include "_mbedtls_sha1.h"
 #include "loadables.h"
+#include "hex.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 
@@ -175,15 +176,6 @@ bu_format (unsigned char u[16])
 }
 
 static int
-bu_hexval (int c)
-{
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1;
-}
-
-static int
 bu_parse_uuid (const char *s, unsigned char out[16])
 {
   if (strlen (s) != 36)
@@ -196,7 +188,7 @@ bu_parse_uuid (const char *s, unsigned char out[16])
       }
     else
       {
-        int hi = bu_hexval ((unsigned char) s[i]), lo = bu_hexval ((unsigned char) s[i + 1]);
+        int hi = bos_hex_value ((unsigned char) s[i]), lo = bos_hex_value ((unsigned char) s[i + 1]);
         if (hi < 0 || lo < 0)
           return -1;
         out[n++] = (unsigned char) (hi << 4 | lo);
@@ -334,8 +326,8 @@ bu_name_based (int version, const char *ns_arg, const char *name, int is_hex)
         }
       for (size_t i = 0; i < name_len; i += 2)
         {
-          int hi = bu_hexval ((unsigned char) name[i]);
-          int lo = bu_hexval ((unsigned char) name[i + 1]);
+          int hi = bos_hex_value ((unsigned char) name[i]);
+          int lo = bos_hex_value ((unsigned char) name[i + 1]);
           if (hi < 0 || lo < 0)
             {
               free (hexbuf);

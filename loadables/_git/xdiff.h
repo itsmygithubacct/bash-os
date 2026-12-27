@@ -18,7 +18,7 @@
 #ifndef BASH_OS_GIT_XDIFF_H
 #define BASH_OS_GIT_XDIFF_H
 
-#include <regex.h>
+#include "regex-any.h"
 #include <stddef.h>
 
 /* One side of a comparison, split into lines. A file not ending in a

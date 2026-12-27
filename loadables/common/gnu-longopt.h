@@ -13,6 +13,7 @@
 #ifndef BASHOS_GNU_LONGOPT_H
 #define BASHOS_GNU_LONGOPT_H
 
+#include "runtime.h"
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
@@ -56,7 +57,63 @@ typedef struct
     int noperands, cap;
 } bos_getopt;
 
-static inline void
+BOS_SHARED void bos_getopt_init (bos_getopt *g, const char *prog, const char *shortopts, const struct bos_longopt *longopts, WORD_LIST *list);
+
+BOS_SHARED void bos_getopt_free (bos_getopt *g);
+
+BOS_SHARED void bos_try_help (const char *prog);
+
+BOS_SHARED int bos_getopt_wrong (const bos_getopt *g, const char *before, const char *what, const char *after);
+
+BOS_SHARED int bos_getopt_operand (bos_getopt *g, char *word);
+
+BOS_SHARED int bos_getopt_long (bos_getopt *g, const char *word);
+
+BOS_SHARED int bos_getopt_next (bos_getopt *g);
+
+/* ---- keyword arguments ("--backup=numbered", "--interactive=once") ----
+   Written for bash-os from the coreutils manual and observed GNU behaviour:
+   an argument names a keyword exactly, or is a prefix of keywords that all
+   mean the same thing; otherwise the diagnostic lists the keywords, with
+   synonyms (adjacent names sharing a value) on one line. Without VALS the
+   value is the index of the name, and there are no synonyms. */
+
+BOS_SHARED void bos_argmatch_list (const char *const *names, const int *vals);
+
+BOS_SHARED int bos_argmatch_find (const char *arg, const char *const *names, const int *vals, int *ambiguous);
+
+BOS_SHARED int bos_argmatch (const char *prog, const char *context, const char *arg, const char *const *names, const int *vals);
+
+/* ---- backups (-b, --backup[=CONTROL], -S/--suffix) ----
+   Behaviour follows the coreutils manual's "Backup options" section and
+   observed GNU behaviour: numbered backups are NAME.~N~ with N a decimal
+   number without leading zeros; the next one is one more than the highest
+   present, of any length. */
+
+enum { BOS_BACKUP_NONE, BOS_BACKUP_SIMPLE, BOS_BACKUP_EXISTING, BOS_BACKUP_NUMBERED };
+
+static const char *const bos_backup_names[] = {
+    "none", "off", "simple", "never", "existing", "nil", "numbered", "t", NULL
+};
+static const int bos_backup_vals[] = {
+    BOS_BACKUP_NONE, BOS_BACKUP_NONE, BOS_BACKUP_SIMPLE, BOS_BACKUP_SIMPLE,
+    BOS_BACKUP_EXISTING, BOS_BACKUP_EXISTING, BOS_BACKUP_NUMBERED, BOS_BACKUP_NUMBERED
+};
+
+BOS_SHARED int bos_backup_kind (const char *prog, const char *control);
+
+BOS_SHARED int bos_backup_suffix_ok (const char *suffix);
+
+BOS_SHARED const char * bos_backup_suffix (const char *suffix);
+
+BOS_SHARED char * bos_backup_highest (const char *dir, const char *base);
+
+BOS_SHARED int bos_backup_hits_source (const char *src, const char *dst, int kind, const char *suffix);
+
+BOS_SHARED char * bos_backup_name (const char *file, int kind, const char *suffix);
+
+#ifdef BOS_BODIES
+BOS_SHARED void
 bos_getopt_init (bos_getopt *g, const char *prog, const char *shortopts,
                  const struct bos_longopt *longopts, WORD_LIST *list)
 {
@@ -68,7 +125,7 @@ bos_getopt_init (bos_getopt *g, const char *prog, const char *shortopts,
     g->posix = getenv ("POSIXLY_CORRECT") != NULL;
 }
 
-static inline void
+BOS_SHARED void
 bos_getopt_free (bos_getopt *g)
 {
     free (g->operands);
@@ -77,7 +134,7 @@ bos_getopt_free (bos_getopt *g)
 }
 
 /* coreutils' usage (EXIT_FAILURE) tail. */
-static inline void
+BOS_SHARED void
 bos_try_help (const char *prog)
 {
     fflush (stdout);
@@ -85,7 +142,7 @@ bos_try_help (const char *prog)
 }
 
 /* Say "BEFOREWHATAFTER" and the hint. */
-static inline int
+BOS_SHARED int
 bos_getopt_wrong (const bos_getopt *g, const char *before, const char *what, const char *after)
 {
     if (!g->silent)
@@ -95,7 +152,7 @@ bos_getopt_wrong (const bos_getopt *g, const char *before, const char *what, con
     return BOS_OPT_ERROR;
 }
 
-static inline int
+BOS_SHARED int
 bos_getopt_operand (bos_getopt *g, char *word)
 {
     if (g->noperands + 1 >= g->cap)
@@ -115,7 +172,7 @@ bos_getopt_operand (bos_getopt *g, char *word)
     return 0;
 }
 
-static inline int
+BOS_SHARED int
 bos_getopt_long (bos_getopt *g, const char *word)
 {
     const char *dash = word[1] == '-' ? "--" : "-";
@@ -184,7 +241,7 @@ bos_getopt_long (bos_getopt *g, const char *word)
 /* The next option: its character or long value, -1 when the words are
    exhausted (operands are then in g->operands), or BOS_OPT_ERROR after a
    diagnostic. */
-static inline int
+BOS_SHARED int
 bos_getopt_next (bos_getopt *g)
 {
     const char *spec;
@@ -247,15 +304,7 @@ bos_getopt_next (bos_getopt *g)
     return c;
 }
 
-
-/* ---- keyword arguments ("--backup=numbered", "--interactive=once") ----
-   Written for bash-os from the coreutils manual and observed GNU behaviour:
-   an argument names a keyword exactly, or is a prefix of keywords that all
-   mean the same thing; otherwise the diagnostic lists the keywords, with
-   synonyms (adjacent names sharing a value) on one line. Without VALS the
-   value is the index of the name, and there are no synonyms. */
-
-static inline void
+BOS_SHARED void
 bos_argmatch_list (const char *const *names, const int *vals)
 {
     size_t i;
@@ -268,7 +317,7 @@ bos_argmatch_list (const char *const *names, const int *vals)
 
 /* The value of the keyword ARG names, or -1, with *AMBIGUOUS set when more
    than one begins with it. */
-static inline int
+BOS_SHARED int
 bos_argmatch_find (const char *arg, const char *const *names, const int *vals, int *ambiguous)
 {
     size_t i, len = strlen (arg);
@@ -292,7 +341,7 @@ bos_argmatch_find (const char *arg, const char *const *names, const int *vals, i
     return *ambiguous ? -1 : found;
 }
 
-static inline int
+BOS_SHARED int
 bos_argmatch (const char *prog, const char *context, const char *arg,
               const char *const *names, const int *vals)
 {
@@ -309,23 +358,7 @@ bos_argmatch (const char *prog, const char *context, const char *arg,
     return -1;
 }
 
-/* ---- backups (-b, --backup[=CONTROL], -S/--suffix) ----
-   Behaviour follows the coreutils manual's "Backup options" section and
-   observed GNU behaviour: numbered backups are NAME.~N~ with N a decimal
-   number without leading zeros; the next one is one more than the highest
-   present, of any length. */
-
-enum { BOS_BACKUP_NONE, BOS_BACKUP_SIMPLE, BOS_BACKUP_EXISTING, BOS_BACKUP_NUMBERED };
-
-static const char *const bos_backup_names[] = {
-    "none", "off", "simple", "never", "existing", "nil", "numbered", "t", NULL
-};
-static const int bos_backup_vals[] = {
-    BOS_BACKUP_NONE, BOS_BACKUP_NONE, BOS_BACKUP_SIMPLE, BOS_BACKUP_SIMPLE,
-    BOS_BACKUP_EXISTING, BOS_BACKUP_EXISTING, BOS_BACKUP_NUMBERED, BOS_BACKUP_NUMBERED
-};
-
-static inline int
+BOS_SHARED int
 bos_backup_kind (const char *prog, const char *control)
 {
     if (control && *control)
@@ -338,7 +371,7 @@ bos_backup_kind (const char *prog, const char *control)
 
 /* A usable suffix is not empty and has no '/' except in a trailing run;
    anything else means "~". */
-static inline int
+BOS_SHARED int
 bos_backup_suffix_ok (const char *suffix)
 {
     const char *p;
@@ -351,7 +384,7 @@ bos_backup_suffix_ok (const char *suffix)
     return 1;
 }
 
-static inline const char *
+BOS_SHARED const char *
 bos_backup_suffix (const char *suffix)
 {
     if (suffix == NULL)
@@ -361,7 +394,7 @@ bos_backup_suffix (const char *suffix)
 
 /* The highest N among DIR's entries named BASE.~N~, as decimal text in a
    malloc'd string, or NULL when there are none (errno 0) or on error. */
-static inline char *
+BOS_SHARED char *
 bos_backup_highest (const char *dir, const char *base)
 {
     size_t blen = strlen (base), best_len = 0;
@@ -416,7 +449,7 @@ bos_backup_highest (const char *dir, const char *base)
 /* Is SRC the very file that moving DST aside to its simple backup name would
    replace? The name has to be the same, not only the file: another hard link
    of it keeps the data. */
-static inline int
+BOS_SHARED int
 bos_backup_hits_source (const char *src, const char *dst, int kind, const char *suffix)
 {
     struct stat a, b;
@@ -449,7 +482,7 @@ bos_backup_hits_source (const char *src, const char *dst, int kind, const char *
     return same;
 }
 
-static inline char *
+BOS_SHARED char *
 bos_backup_name (const char *file, int kind, const char *suffix)
 {
     const char *slash, *base;
@@ -546,5 +579,5 @@ bos_backup_name (const char *file, int kind, const char *suffix)
         return name;
     }
 }
-
+#endif
 #endif

@@ -1,5 +1,8 @@
 {
   "schema": 1,
+  "retired": {
+    "why": "The command nano2 is gone. It gave access to an engine that no editor used; nano has its own. These definitions stay so that the review of 0.1.4 can be read."
+  },
   "cases": [
     {
       "id": "mig-w8-nano2-load-flatten-nul",
@@ -297,6 +300,215 @@
       "comparison": "Directory listings after each save and the two statuses.",
       "timeout": 15,
       "setup_script": "/usr/bin/mkdir ok-dir ro-dir\n"
+    },
+    {
+      "id": "repair-nano2-save-in-place-binary",
+      "purpose": "Save binary content over its own source and retain permissions.",
+      "script": "/usr/bin/chmod 640 data\nnano2 save data data; echo \"rc=$?\" > rc\n/usr/bin/stat -c \"%a\" data > mode\n/usr/bin/ls -A > listing\n",
+      "files": {
+        "data": {
+          "base64": "YQBiDQp6"
+        }
+      },
+      "expected_files": {
+        "data": {
+          "base64": "YQBiDQp6"
+        },
+        "rc": "rc=0\n",
+        "mode": "640\n",
+        "listing": "data\nlisting\nmode\nrc\n"
+      },
+      "loadable": "nano2",
+      "group": "shell",
+      "driver": "plain",
+      "expected_status": 0,
+      "stderr": "",
+      "covers": [
+        "nano2/piece-table-file-save"
+      ],
+      "kind": "contract",
+      "oracle": "Direct byte, status, directory listing and POSIX file mode expectations.",
+      "comparison": "Compare status and every specified file.",
+      "timeout": 15
+    },
+    {
+      "id": "repair-nano2-save-rename-failure-cleanup",
+      "purpose": "A rename failure after creating the temporary file leaves the target and its parent clean.",
+      "setup_script": "/usr/bin/mkdir target\n",
+      "script": "nano2 save src target 2>/dev/null; echo \"rc=$?\" > rc\n/usr/bin/ls -A > listing\n",
+      "files": {
+        "src": "contents\n"
+      },
+      "expected_files": {
+        "src": "contents\n",
+        "rc": "rc=1\n",
+        "listing": "listing\nrc\nsrc\ntarget\n"
+      },
+      "loadable": "nano2",
+      "group": "shell",
+      "driver": "plain",
+      "expected_status": 0,
+      "stderr": "",
+      "covers": [
+        "nano2/piece-table-file-save"
+      ],
+      "kind": "contract",
+      "oracle": "Direct byte, status, directory listing and POSIX file mode expectations.",
+      "comparison": "Compare status and every specified file.",
+      "timeout": 15
+    },
+    {
+      "id": "repair-nano2-save-missing-source",
+      "purpose": "A missing input fails without creating or replacing the destination.",
+      "script": "nano2 save absent dst 2>/dev/null; echo \"rc=$?\" > rc\n/usr/bin/ls -A > listing\n",
+      "files": {
+        "dst": "keep\n"
+      },
+      "expected_files": {
+        "dst": "keep\n",
+        "rc": "rc=1\n",
+        "listing": "dst\nlisting\nrc\n"
+      },
+      "loadable": "nano2",
+      "group": "shell",
+      "driver": "plain",
+      "expected_status": 0,
+      "stderr": "",
+      "covers": [
+        "nano2/piece-table-file-save"
+      ],
+      "kind": "contract",
+      "oracle": "Direct byte, status, directory listing and POSIX file mode expectations.",
+      "comparison": "Compare status and every specified file.",
+      "timeout": 15
+    },
+    {
+      "id": "repair-nano2-save-umask",
+      "purpose": "A new destination respects the caller umask.",
+      "script": "umask 027\nnano2 save src dst; echo \"rc=$?\" > rc\n/usr/bin/stat -c \"%a\" dst > mode\n",
+      "files": {
+        "src": "text\n"
+      },
+      "expected_files": {
+        "src": "text\n",
+        "dst": "text\n",
+        "rc": "rc=0\n",
+        "mode": "640\n"
+      },
+      "loadable": "nano2",
+      "group": "shell",
+      "driver": "plain",
+      "expected_status": 0,
+      "stderr": "",
+      "covers": [
+        "nano2/piece-table-file-save"
+      ],
+      "kind": "contract",
+      "oracle": "Direct byte, status, directory listing and POSIX file mode expectations.",
+      "comparison": "Compare status and every specified file.",
+      "timeout": 15
+    },
+    {
+      "id": "nano2-piece-boundary-binary-history",
+      "purpose": "Edits across original and added pieces preserve NULs and redo is discarded by a new edit.",
+      "script": "nano2 apply input i@1:0058 d@2:2 undo redo i@2:ff > out; echo \"rc=$?\" > rc\nnano2 apply input i@0:41 undo i@0:42 redo > /dev/null 2>/dev/null; echo \"branch=$?\" >> rc\n",
+      "files": {
+        "input": {
+          "base64": "YWJj"
+        }
+      },
+      "expected_files": {
+        "input": {
+          "base64": "YWJj"
+        },
+        "out": {
+          "base64": "YQD/Yw=="
+        },
+        "rc": "rc=0\nbranch=1\n"
+      },
+      "loadable": "nano2",
+      "group": "shell",
+      "driver": "plain",
+      "expected_status": 0,
+      "stderr": "",
+      "covers": [
+        "nano2/piece-table-operations"
+      ],
+      "kind": "contract",
+      "oracle": "Hand-calculated byte-array operations and exit statuses.",
+      "timeout": 15
+    },
+    {
+      "id": "nano2-piece-bounds-errors",
+      "purpose": "Missing inputs, malformed and overflowing offsets, invalid hex, out-of-range positions, and unavailable history fail.",
+      "script": "for args in \"flatten missing\" \"range input 4 5\" \"offset input 0 0\" \"offset input 1 4\" \"apply input i@4:aa\" \"apply input i@0:0z\" \"apply input d@184467440737095516160:1\" \"apply input undo\"; do nano2 $args >/dev/null 2>/dev/null; echo \"$?\"; done > rc\n",
+      "files": {
+        "input": "abc"
+      },
+      "expected_files": {
+        "input": "abc",
+        "rc": "1\n1\n1\n1\n1\n1\n1\n1\n"
+      },
+      "loadable": "nano2",
+      "group": "shell",
+      "driver": "plain",
+      "expected_status": 0,
+      "stderr": "",
+      "covers": [
+        "nano2/piece-table-operations"
+      ],
+      "kind": "contract",
+      "oracle": "Hand-calculated byte-array operations and exit statuses.",
+      "timeout": 15
+    },
+    {
+      "id": "nano2-piece-empty-and-end",
+      "purpose": "Empty and clipped ranges, end insertion, and zero-length deletion retain byte semantics.",
+      "script": "nano2 apply empty i@0:000a d@2:9 > out; echo \"apply=$?\" > rc\nnano2 range out 1 99 > range; echo \"range=$?\" >> rc\nnano2 offset out 2 0 > offset; echo \"offset=$?\" >> rc\n",
+      "files": {
+        "empty": ""
+      },
+      "expected_files": {
+        "empty": "",
+        "out": {
+          "base64": "AAo="
+        },
+        "range": "\n",
+        "offset": "2\n",
+        "rc": "apply=0\nrange=0\noffset=0\n"
+      },
+      "loadable": "nano2",
+      "group": "shell",
+      "driver": "plain",
+      "expected_status": 0,
+      "stderr": "",
+      "covers": [
+        "nano2/piece-table-operations"
+      ],
+      "kind": "contract",
+      "oracle": "Hand-calculated byte-array operations and exit statuses.",
+      "timeout": 15
+    },
+    {
+      "id": "review08-nano2-save-symlink-r1",
+      "loadable": "nano2",
+      "group": "shell",
+      "driver": "plain",
+      "kind": "contract",
+      "purpose": "Reject saving over a symbolic link instead of replacing it while leaving its target unchanged.",
+      "oracle": "Independent shell file and symlink readback after failed save.",
+      "comparison": "Nonzero status, error diagnostic, preserved link and data, no temporary file.",
+      "requires": [
+        "ln"
+      ],
+      "script": "printf source > src\nprintf target > target\n/usr/bin/ln -s target dest || exit 125\nrc=0\nnano2 save src dest >out 2>err || rc=$?\n[[ $rc != 0 && -L dest && $(<target) == target && $(<src) == source && ! -s out && -s err ]] || exit 1\ncompgen -G '.nano2.*' >/dev/null && exit 1\nprintf 'symlink preserved and save rejected\\n'\n",
+      "stdout": "symlink preserved and save rejected\n",
+      "stderr": "",
+      "expected_status": 0,
+      "timeout": 15,
+      "covers": [
+        "nano2/piece-table-file-save"
+      ]
     }
   ]
 }

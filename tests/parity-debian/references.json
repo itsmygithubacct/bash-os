@@ -1926,21 +1926,6 @@
     },
     {
       "loadables": [
-        "nano2"
-      ],
-      "kind": "adapter",
-      "packages": [
-        "nano",
-        "python3"
-      ],
-      "notes": "GNU nano supplies an editor reference; the internal piece-table API needs a separate independent model.",
-      "programs": [
-        "nano",
-        "python3"
-      ]
-    },
-    {
-      "loadables": [
         "vec"
       ],
       "kind": "adapter",
@@ -4440,6 +4425,46 @@
       "kind": "cli",
       "packages": [
         "iputils-tracepath"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "iostat"
+      ],
+      "kind": "cli",
+      "packages": [
+        "sysstat"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "mpstat"
+      ],
+      "kind": "cli",
+      "packages": [
+        "sysstat"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "pidstat"
+      ],
+      "kind": "cli",
+      "packages": [
+        "sysstat"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "whois"
+      ],
+      "kind": "cli",
+      "packages": [
+        "whois"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
     }

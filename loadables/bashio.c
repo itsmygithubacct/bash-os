@@ -69,15 +69,7 @@
 #include <net/route.h>
 
 #include "loadables.h"
-
-static int
-bio_hexval (int c)
-{
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1;
-}
+#include "hex.h"
 
 /* Decode hex string to bytes. Returns # bytes decoded, or -1 on error.
    Caller-provided buffer; caller ensures size >= strlen(hex)/2. */
@@ -89,10 +81,10 @@ bio_unhex (const char *hex, unsigned char *out)
     {
       while (*hex == ' ' || *hex == '\t' || *hex == '\n' || *hex == '\r') hex++;
       if (*hex == '\0') break;
-      int hi = bio_hexval (*hex++);
+      int hi = bos_hex_value (*hex++);
       if (hi < 0) return -1;
       if (*hex == '\0') return -1;  /* odd-length hex */
-      int lo = bio_hexval (*hex++);
+      int lo = bos_hex_value (*hex++);
       if (lo < 0) return -1;
       out[n++] = (unsigned char) ((hi << 4) | lo);
     }

@@ -77,6 +77,8 @@
 #include <fcntl.h>
 
 #include "loadables.h"
+#include "base64.h"
+#include "hex.h"
 #include "command-run.h"
 #include "child-wait.h"
 #include "trap.h"
@@ -95,21 +97,12 @@
 /* ----- small helpers, parallel to crypto.c's bc_* helpers ----- */
 
 static int
-ba_hexval (unsigned char c)
-{
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
-
-static int
 ba_unhex (const char *hex, unsigned char *out, size_t outsz)
 {
     size_t o = 0; int hi = -1;
     for (const char *p = hex; *p; p++) {
         if (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') continue;
-        int v = ba_hexval ((unsigned char) *p);
+        int v = bos_hex_value ((unsigned char) *p);
         if (v < 0) return -1;
         if (hi < 0) { hi = v; continue; }
         if (o >= outsz) return -1;
@@ -162,22 +155,8 @@ ba_slurp_file (const char *path, unsigned char **out, size_t *out_len)
 static int
 ba_base64url_encode (const unsigned char *in, size_t inlen, char *out, size_t outsz)
 {
-    size_t b64_len = 0;
-    mbedtls_base64_encode (NULL, 0, &b64_len, in, inlen);
-    if (b64_len + 1 > outsz) return -1;
-    int rc = mbedtls_base64_encode ((unsigned char *) out, outsz, &b64_len, in, inlen);
-    if (rc != 0) return -1;
-    out[b64_len] = 0;
-    /* +/= → -/_/ (no padding) */
-    char *r = out, *w = out;
-    while (*r) {
-        if (*r == '+') { *w++ = '-'; r++; }
-        else if (*r == '/') { *w++ = '_'; r++; }
-        else if (*r == '=') { r++; }
-        else { *w++ = *r++; }
-    }
-    *w = 0;
-    return (int) (w - out);
+    if ((inlen + 2) / 3 * 4 + 1 > outsz) return -1;
+    return (int) bos_base64_encode (in, inlen, out, bos_base64url_letters, 0);
 }
 
 /* SHA-256 over a buffer; mbedtls streaming with init/update/finish. */
@@ -606,7 +585,7 @@ ba_life_string (const char *json, const jsmntok_t *t, char *dst, size_t cap)
             if (c == 'u') {
                 if (i + 4 >= t->end) return -1;
                 int v = 0;
-                for (int k = 0; k < 4; k++) { int h = ba_hexval ((unsigned char)json[++i]); if (h < 0) return -1; v = (v << 4) | h; }
+                for (int k = 0; k < 4; k++) { int h = bos_hex_value ((unsigned char)json[++i]); if (h < 0) return -1; v = (v << 4) | h; }
                 if (v > 0x7e || v < 0x20) return -1;
                 c = (unsigned char)v;
             } else if (c != '"' && c != '\\' && c != '/') return -1;
