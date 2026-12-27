@@ -25,6 +25,7 @@
 #include <zlib.h>
 #include "loadables.h"
 #include "run-apart.h"
+#include "program-behind.h"
 #include "base64.h"
 #include "_mbedtls_bignum.h"
 #include "openssl-digest.h"
@@ -1744,16 +1745,9 @@ static void secret_destination(const char *path)
 
 static void installed(int argc,char **argv,int verifier)
 {
-    struct stat st,self;
     const char *path=verifier?"/usr/bin/gpgv":"/usr/bin/gpg";
     if (!verifier && local_filter(argc,argv)) return;
-    if (stat(path,&st)) {
-        if (errno==ENOENT || errno==ENOTDIR) return;
-        pgp_fail(strerror(errno));
-    }
-    if (!S_ISREG(st.st_mode) || access(path,X_OK)) return;
-    /* Standalone installations can link command names back to bash. */
-    if (stat("/proc/self/exe",&self) || (st.st_dev==self.st_dev && st.st_ino==self.st_ino)) return;
+    if (!bos_program_behind(path)) return;
 
     int exporting=0;
     char *dest=NULL;

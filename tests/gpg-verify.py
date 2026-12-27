@@ -329,10 +329,23 @@ def main():
             (base/f).write_text("")
         (tree/"check.py").write_bytes(Path(__file__).read_bytes())
         errors = 0
-        for mode in ("installed", "standalone"):
+        for mode in ("installed", "standalone", "wrapper"):
             script = "ulimit -v 4000000 -t 60; /usr/bin/timeout 100 /usr/bin/python3 check.py "+mode
             args = runner.sandbox_argv(tree, root/"out/bash", base, "reference", script)
-            if mode == "standalone":
+            if mode == "wrapper":
+                # A dispatch script with our own shell as interpreter must
+                # never be entered by either builtin. Bound recursion even
+                # if the handoff check regresses.
+                wrapper = base/"exec-builtin"
+                wrapper.write_text(f"#!{SHELL}\n"
+                                   '[[ -z $ENTERED ]] || exit 99\n'
+                                   'export ENTERED=1\n'
+                                   'builtin "${0##*/}" "$@"\n')
+                wrapper.chmod(0o755)
+                for tool in ("gpg", "gpgv"):
+                    pos = args.index("--")
+                    args[pos:pos] = ["--ro-bind", str(wrapper), "/usr/bin/"+tool]
+            elif mode == "standalone":
                 # In this private test namespace only, mask the two executables
                 # with a non-executable empty file to exercise the fallback.
                 blank = base/"unavailable"
@@ -356,4 +369,10 @@ if __name__ == "__main__":
         sys.exit(main())
     if Path.cwd() != Path("/work") or not Path(SHELL).exists():
         sys.exit("requires the isolated test runner")
+    if sys.argv[1] == "wrapper":
+        for name in ("gpg", "gpgv"):
+            result = run(["/usr/bin/"+name, "--version"])
+            assert b"bash-os OpenPGP" in result.stdout
+        print("both shell dispatch scripts returned without recursion")
+        sys.exit(0)
     sys.exit(compare(sys.argv[1] == "standalone"))
