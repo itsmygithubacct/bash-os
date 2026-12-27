@@ -1835,13 +1835,26 @@ bd_parse_date_in_zone (const char *zone, const char *rest, const struct timespec
    zone of the rest of the string; \\ and \" are escapes in ZONE), then an
    absolute date, relative items alone, or an absolute date followed by
    relative items, all against base time NOW. */
+/* Is there a sign at S[I] that belongs to no number? GNU date passes over it.
+   In 5-Jan it joins two words. */
+static int
+bd_lone_sign (const char *s, size_t i)
+{
+    if (s[i] != '+' && s[i] != '-') return 0;
+    const char *next = bd_skip_space (s + i + 1);
+    int joins = i && (bd_is_alpha (s[i - 1]) || (s[i - 1] >= '0' && s[i - 1] <= '9'));
+    return !(*next >= '0' && *next <= '9') && (!joins || !*next || next > s + i + 1);
+}
+
 BOS_SHARED int
 bd_parse_date (const char *s, const struct timespec *now,
                time_t *out, long *nsec, int utc)
 {
+    int special = strchr (s, '(') || strchr (s, ')');
+    for (size_t i = 0; s[i] && !special; i++) special = bd_lone_sign (s, i);
     /* GNU date ignores comments in parentheses, which may nest; an
        stray ')' makes the date invalid (x1-110). */
-    if (strchr (s, '(') || strchr (s, ')')) {
+    if (special) {
         size_t n = strlen (s);
         char *c = malloc (n + 1);
         if (!c)
@@ -1864,7 +1877,7 @@ bd_parse_date (const char *s, const struct timespec *now,
                 continue;
             } else {
                 if (ch == '"') inq = 1;
-                c[o++] = ch;
+                c[o++] = bd_lone_sign (s, i) ? ' ' : ch;
             }
         }
         c[o] = '\0';

@@ -67,6 +67,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `date -d`, `touch -d` and `find -newermt` pass over a plus or minus sign that
+  no number follows, as in `date -d '2023-04-29 +'`; they called it invalid.
 - `cron` starts a job that `at` or `batch` queues in the same clock tick as its
   last look at the queue. Such a job could wait until the next change.
 - `fdisk` has the options of Debian's: `-l` shows the same lists and takes no
