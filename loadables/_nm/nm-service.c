@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <sys/signalfd.h>
 #include <sys/stat.h>
@@ -169,7 +170,7 @@ nd_state (struct nd *d, struct nd_dev *v, unsigned state, unsigned reason)
 }
 
 /* What the manager says about all of them together. */
-static void
+void
 nd_whole (struct nd *d)
 {
     char **path = calloc (d->devs + 1, sizeof *path);
@@ -193,76 +194,6 @@ nd_whole (struct nd *d)
     for (size_t i = 0; i < d->conns; i++) path[i] = d->conn[i]->obj->path;
     no_paths (d->settings, "Connections", path, d->conns);
     free (path);
-}
-
-/* Writes the connection into a file that only root can read. */
-static void
-nd_save (struct nd_conn *c)
-{
-    static const char more[] = "\n[.nmmeta]\nnm-generated=true\nvolatile=true\nexternal=true\n";
-    char path[640];
-    size_t n;
-    char *text = nm_file_write (c->c, &n);
-    int fd, ok;
-    mkdir ("/run/NetworkManager", 0755);
-    mkdir (ND_RUN, 0755);
-    snprintf (path, sizeof path, "%s.new", c->file);
-    unlink (path);
-    if ((fd = open (path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600)) >= 0) {
-        ok = write (fd, text, n) == (ssize_t) n && write (fd, more, sizeof more - 1) == sizeof more - 1;
-        ok &= !close (fd);
-        if (!ok || rename (path, c->file)) unlink (path);
-    }
-    free (text);
-}
-
-static struct nd_conn *
-nd_conn_new (struct nd *d, struct nm_conn *what, const char *name)
-{
-    struct nd_conn *c = calloc (1, sizeof *c);
-    char path[128];
-    if (!c || !(d->conn = realloc (d->conn, (d->conns + 1) * sizeof *d->conn))) abort ();
-    c->c = what;
-    snprintf (path, sizeof path, ND_RUN "/%s.nmconnection", name);         /* the name of a link has no slash */
-    if (!(c->file = strdup (path))) abort ();
-    snprintf (path, sizeof path, ND_PATH "/Settings/%d", ++d->next_conn);
-    c->obj = no_add (&d->tree, path, ".Settings.Connection", c);
-    no_text (c->obj, "Filename", c->file);
-    no_number (c->obj, "Unsaved", 1);
-    no_number (c->obj, "Flags", 15);               /* not saved, made by us, goes when it ends, somebody else's */
-    no_number (c->obj, "VersionId", 2);
-    d->conn[d->conns++] = c;
-    nd_save (c);
-    if (d->tree.conns) {
-        struct nb_msg *m;
-        no_flush (&d->tree);
-        m = no_signal (d->settings, ND_NAME ".Settings", "NewConnection", "o");
-        nb_text (&m->body, c->obj->path);
-        no_send_all (&d->tree, m);
-    }
-    nd_whole (d);
-    return c;
-}
-
-static void
-nd_conn_drop (struct nd *d, struct nd_conn *c)
-{
-    size_t i = 0;
-    while (d->conn[i] != c) i++;
-    memmove (d->conn + i, d->conn + i + 1, (--d->conns - i) * sizeof *d->conn);
-    nd_whole (d);
-    if (d->tree.conns) {
-        struct nb_msg *m = no_signal (c->obj, ND_NAME ".Settings.Connection", "Removed", "");
-        no_send_all (&d->tree, m);
-        m = no_signal (d->settings, ND_NAME ".Settings", "ConnectionRemoved", "o");
-        nb_text (&m->body, c->obj->path);
-        no_send_all (&d->tree, m);
-        no_flush (&d->tree);
-    }
-    no_remove (&d->tree, c->obj);
-    unlink (c->file);
-    nm_conn_free (c->c);
-    free (c->file); free (c);
 }
 
 static void
@@ -292,7 +223,7 @@ nd_release (struct nd *d, struct nd_dev *v, unsigned state, unsigned reason, int
     nd_whole (d);
     if (d->tree.conns) no_flush (&d->tree);
     no_remove (&d->tree, a);
-    if (v->conn) nd_conn_drop (d, v->conn);
+    if (v->conn && v->conn->flags & ND_GOES) nd_conn_delete (d, v->conn);
     v->conn = NULL;
     v->controller = 0;
 }
@@ -307,7 +238,7 @@ nd_adopt (struct nd *d, struct nd_dev *v, struct nn_link *l, struct nd_dev *cont
     int ports = 0;
 
     if (no_get_number (v->obj, "State") < 20) nd_state (d, v, 20, 41);
-    v->conn = nd_conn_new (d, nx_connection (d, v, l, controller ? controller->conn->c : NULL), l->name);
+    v->conn = nd_conn_new (d, nx_connection (d, v, l, controller ? controller->conn->c : NULL), NS_MEMORY, ND_UNSAVED | ND_MADE | ND_GOES | ND_OTHERS);
     no_paths (v->obj, "AvailableConnections", &v->conn->obj->path, 1);
     nd_state (d, v, 30, 41);
     snprintf (path, sizeof path, ND_PATH "/ActiveConnection/%d", ++d->next_active);
@@ -471,7 +402,7 @@ nd_leave (struct nd *d, struct nd_dev *v, unsigned reason, int down)
     if (nn_flush (&d->net, v->index)) return -1;
     if (!down) { struct nn_link *l = nn_find (&d->net, v->index); if (l) nd_quiet (l->name, 1, 0); }
     if (down && nn_set_up (v->index, 0)) return -1;
-    if (reason == 38) { nd_conn_drop (d, v->conn); v->conn = NULL; }
+    if (reason == 38) { nd_conn_delete (d, v->conn); v->conn = NULL; }
     nd_release (d, v, 30, reason, reason == 38 ? ND_ORDERLY : ND_ASKED);
     v->kept = v->type == ND_ETHERNET || v->type == ND_WIFI;
     nn_read (&d->net);
@@ -736,7 +667,7 @@ nd_sync (struct nd *d)
     for (size_t i = 0; i < d->net.links; i++) { struct nd_dev *v = nd_find (d, d->net.link[i].index); if (v) nd_show (d, v, &d->net.link[i]); }
 }
 
-static struct nb_msg *
+struct nb_msg *
 nd_path_answer (struct nb_msg *call, struct no_obj *o)
 {
     struct nb_msg *a = nb_answer (call);
@@ -745,7 +676,7 @@ nd_path_answer (struct nb_msg *call, struct no_obj *o)
     return a;
 }
 
-static struct nb_msg *
+struct nb_msg *
 nd_copy_answer (struct nb_msg *call, struct no_obj *o, const char *property)
 {
     struct nb_msg *a = nb_answer (call);
@@ -760,8 +691,6 @@ nd_copy_answer (struct nb_msg *call, struct no_obj *o, const char *property)
     return a;
 }
 
-#define ND_REFUSE(name, text) nb_refuse (call, ND_NAME "." name, text)
-#define ND_ALLOW(permission) do { struct nb_msg *no; if (!nd_allow (d, call, permission, &no)) return no; } while (0)
 
 /* The switches of the radios: what the kernel says. */
 static void
@@ -812,7 +741,7 @@ nd_set (struct nd *d, struct no_obj *o, const struct no_member *m, struct nb_msg
     return nb_answer (call);
 }
 
-static struct nb_msg *
+struct nb_msg *
 nd_deactivate (struct nd *d, struct nd_dev *v, struct nb_msg *call, unsigned reason, int down)
 {
     if (nd_leave (d, v, reason, down)) return ND_REFUSE ("Failed", "the kernel did not let go of the link");
@@ -869,51 +798,6 @@ nd_on_device (struct nd *d, struct nd_dev *v, const char *name, struct nb_msg *c
     if (!strcmp (name, "RequestScan")) ND_ALLOW ("wifi.scan");
     else ND_ALLOW ("network-control");
     return ND_REFUSE ("Failed", "this is not written yet");
-}
-
-static struct nb_msg *
-nd_on_connection (struct nd *d, struct nd_conn *c, const char *name, struct nb_msg *call, struct nb_in *in)
-{
-    struct nb_msg *a;
-    if (!strcmp (name, "GetSettings")) {
-        a = nb_answer (call);
-        nb_set (&a->sig, "a{sa{sv}}");
-        nv_put (c->c, NULL, &a->body);
-        return a;
-    }
-    ND_ALLOW ("settings.modify.system");
-    if (!strcmp (name, "GetSecrets")) {
-        const char *setting = nb_get_text (in);
-        if (*setting && !nm_setting_get (c->c, setting)) return ND_REFUSE ("Settings.Connection.SettingNotFound", "the connection has no such setting");
-        a = nb_answer (call);
-        nb_set (&a->sig, "a{sa{sv}}");
-        nv_put (c->c, *setting ? setting : "connection", &a->body);
-        return a;
-    }
-    if (!strcmp (name, "Delete"))
-        for (size_t i = 0; i < d->devs; i++) if (d->dev[i]->conn == c) return nd_deactivate (d, d->dev[i], call, 38, 1);
-    return ND_REFUSE ("Failed", "this is not written yet");
-}
-
-static struct nb_msg *
-nd_on_settings (struct nd *d, const char *name, struct nb_msg *call, struct nb_in *in)
-{
-    if (!strcmp (name, "ListConnections")) return nd_copy_answer (call, d->settings, "Connections");
-    if (!strcmp (name, "GetConnectionByUuid")) {
-        const char *uuid = nb_get_text (in);
-        for (size_t i = 0; i < d->conns; i++) if (!strcmp (nm_text (d->conn[i]->c, "connection", "uuid"), uuid)) return nd_path_answer (call, d->conn[i]->obj);
-        return ND_REFUSE ("Settings.InvalidConnection", "no connection has this UUID");
-    }
-    if (!strcmp (name, "ReloadConnections")) {     /* there are only those of links so far, and they are not read from files */
-        struct nb_msg *a;
-        ND_ALLOW (NULL);
-        a = nb_answer (call);
-        nb_set (&a->sig, "b");
-        nb_u32 (&a->body, 1);
-        return a;
-    }
-    ND_ALLOW (!strcmp (name, "LoadConnections") ? NULL : !strcmp (name, "SaveHostname") ? "settings.modify.hostname" : "settings.modify.system");
-    return ND_REFUSE ("Settings.Failed", "this is not written yet");
 }
 
 static struct nb_msg *
@@ -1012,7 +896,6 @@ nd_start (struct nd *d)
 {
     struct nb_out v = { 0 };
     size_t mark;
-    char name[256] = "";
     d->manager = no_add (&d->tree, ND_PATH, "", d);
     d->agents = no_add (&d->tree, ND_PATH "/AgentManager", ".AgentManager", d);
     d->dns = no_add (&d->tree, ND_PATH "/DnsManager", ".DnsManager", d);
@@ -1035,10 +918,10 @@ nd_start (struct nd *d)
     no_text (d->dns, "Mode", "default");
     no_text (d->dns, "RcManager", "symlink");
     no_number (d->settings, "CanModify", 1);
-    gethostname (name, sizeof name - 1);
-    no_text (d->settings, "Hostname", name);
+    nd_hostname (d);
     nd_recall (d);
     d->radio = nr_open ();
+    if ((d->etc = inotify_init1 (IN_CLOEXEC | IN_NONBLOCK)) >= 0) inotify_add_watch (d->etc, "/etc", IN_CLOSE_WRITE | IN_MOVED_TO | IN_MOVED_FROM | IN_DELETE);
     nd_radio (d);
 }
 
@@ -1083,6 +966,7 @@ nm_service (const char *bus)
     /* Before anything is touched: only one may look after the links. */
     if (nd_own (c)) { fprintf (stderr, "NetworkManager: another one is running\n"); nb_close (c); nn_close (&d.net); return 1; }
     nd_start (&d);
+    nd_conn_load (&d, 1);
     nd_sync (&d);
     no_flush (&d.tree);
     d.tree.conn = &c;
@@ -1092,19 +976,29 @@ nm_service (const char *bus)
     sigprocmask (SIG_BLOCK, &set, &old);
     sig = signalfd (-1, &set, SFD_CLOEXEC);
     while (!d.stop && !c->dead) {
-        struct pollfd p[] = { { c->fd, POLLIN | (c->out.n ? POLLOUT : 0), 0 }, { d.net.fd, POLLIN, 0 }, { sig, POLLIN, 0 }, { d.radio, POLLIN, 0 } };
+        struct pollfd p[] = { { c->fd, POLLIN | (c->out.n ? POLLOUT : 0), 0 }, { d.net.fd, POLLIN, 0 }, { sig, POLLIN, 0 }, { d.radio, POLLIN, 0 }, { d.etc, POLLIN, 0 } };
         struct nb_msg *m;
         while ((m = nb_next (c))) if (nd_reply (&d, m)) nb_free (m); else no_handle (&d.tree, c, m);
         no_flush (&d.tree);
         if (c->dead) break;
         if (c->out.n) p[0].events |= POLLOUT;
-        if (poll (p, 4, -1) < 0 && errno != EINTR) break;
+        if (poll (p, 5, -1) < 0 && errno != EINTR) break;
         nb_flush (c);
         if (p[2].revents) { struct signalfd_siginfo got; if (read (sig, &got, sizeof got) > 0) d.stop = 1; }
         if (p[3].revents) {
             char event[64];
             while (read (d.radio, event, sizeof event) > 0);
             nd_radio (&d);
+            no_flush (&d.tree);
+        }
+        if (p[4].revents) {
+            char event[4096] __attribute__ ((aligned (8)));
+            ssize_t n;
+            int named = 0;
+            while ((n = read (d.etc, event, sizeof event)) > 0)
+                for (char *e = event; e < event + n; e += sizeof (struct inotify_event) + ((struct inotify_event *) (void *) e)->len)
+                    named |= ((struct inotify_event *) (void *) e)->len && !strcmp (((struct inotify_event *) (void *) e)->name, "hostname");
+            if (named) nd_hostname (&d);
             no_flush (&d.tree);
         }
         if (p[1].revents) {
@@ -1122,11 +1016,12 @@ nm_service (const char *bus)
     d.tree.conn = NULL;
     nd_jobs_free (&d);
     while (d.devs) nd_drop (&d, d.dev[d.devs - 1]);
+    nd_conn_free_all (&d);
     while (d.tree.n) no_remove (&d.tree, d.tree.obj[d.tree.n - 1]);
     free (d.tree.obj); free (d.dev); free (d.level); free (d.domains);
     if (d.radio >= 0) close (d.radio);
+    if (d.etc >= 0) close (d.etc);
     nd_jobs_free (&d);
-    free (d.conn);
     nn_close (&d.net);
     return rc;
 }

@@ -8,12 +8,17 @@
 
 #define ND_NAME "org.freedesktop.NetworkManager"
 #define ND_PATH "/org/freedesktop/NetworkManager"
+#define ND_ETC "/etc/NetworkManager/system-connections"
 #define ND_RUN "/run/NetworkManager/system-connections"
+#define ND_REFUSE(name, text) nb_refuse (call, ND_NAME "." name, text)
+#define ND_ALLOW(permission) do { struct nb_msg *no; if (!nd_allow (d, call, permission, &no)) return no; } while (0)
 enum { ND_ETHERNET = 1, ND_WIFI = 2, ND_BOND = 10, ND_VLAN = 11, ND_BRIDGE = 13, ND_GENERIC = 14, ND_TEAM = 15, ND_TUN = 16, ND_IPTUNNEL = 17,
        ND_MACVLAN = 18, ND_VXLAN = 19, ND_VETH = 20, ND_DUMMY = 22, ND_WIREGUARD = 29, ND_VRF = 31, ND_LOOPBACK = 32 };
 
-/* A connection that is known, and its object below Settings. */
-struct nd_conn { struct nm_conn *c; struct no_obj *obj; char *file; };
+/* What Flags of a connection says: not saved, made by us, goes when it ends, somebody else's. */
+enum { ND_UNSAVED = 1, ND_MADE = 2, ND_GOES = 4, ND_OTHERS = 8 };
+/* A connection that is known, and its object below Settings. UNDER: the file that FILE, below /run, stands before; OWNED: it goes with it. */
+struct nd_conn { struct nm_conn *c; struct no_obj *obj; char *file, *under; int owned, seen; unsigned flags; uint64_t version; };
 /* MANAGED: what a user said, -1 nothing. KEPT: it was looked after and stays so. */
 struct nd_dev { int index, type, seen, managed, kept, controller; struct no_obj *obj, *ip[2], *active; struct nd_conn *conn; };
 struct nd_job;
@@ -23,13 +28,37 @@ struct nd {
     struct no_obj *manager, *settings, *dns, *agents;
     struct nd_dev **dev; size_t devs;
     struct nd_conn **conn; size_t conns;
-    int next_dev, next_ip, next_conn, next_active, stop, asleep, sleeping, disabled, deleting, radio;
+    int next_dev, next_ip, next_conn, next_active, stop, asleep, sleeping, disabled, deleting, radio, etc;
     char *level, *domains;                         /* of the log */
     struct nd_job *job; int jobs;                  /* calls that wait for an answer of PolicyKit */
     const char *granted;                           /* the answer came: what may be done; "" nothing, "!" nobody could say */
 };
 
 struct nd_dev *nd_find (struct nd *, int index);
+void nd_whole (struct nd *);                       /* the lists of what there is */
+struct nb_msg *nd_deactivate (struct nd *, struct nd_dev *, struct nb_msg *call, unsigned reason, int down);
+struct nb_msg *nd_path_answer (struct nb_msg *call, struct no_obj *);
+struct nb_msg *nd_copy_answer (struct nb_msg *call, struct no_obj *, const char *property);
+
+/* nm-store.c: the connections and their files. Where one is kept: as before; on disk; in memory, before the file, which goes with it;
+   before the file, which stays; in memory, the file is deleted. */
+enum { NS_KEEP, NS_DISK, NS_MEMORY, NS_DETACHED, NS_ONLY };
+struct nd_conn *nd_conn_new (struct nd *, struct nm_conn *, int how, unsigned flags);
+struct nd_conn *nd_conn_find (struct nd *, const char *uuid);
+int ns_store (struct nd *, struct nd_conn *, int how);
+int ns_secret (const struct nm_conn *, const char *setting);
+void nd_conn_secrets (struct nm_conn *, const struct nm_conn *old);
+int nd_conn_forget (struct nd *, struct nd_conn *);     /* its secrets */
+void nd_conn_changed (struct nd *, struct nd_conn *);
+int nd_conn_delete (struct nd *, struct nd_conn *);
+void nd_conn_load (struct nd *, int first);
+int nd_conn_load_file (struct nd *, const char *path);
+void nd_conn_free_all (struct nd *);
+
+/* nm-settings.c */
+struct nb_msg *nd_on_connection (struct nd *, struct nd_conn *, const char *name, struct nb_msg *call, struct nb_in *);
+struct nb_msg *nd_on_settings (struct nd *, const char *name, struct nb_msg *call, struct nb_in *);
+void nd_hostname (struct nd *);
 
 /* nm-external.c: a connection that says what link L is and has. CONTROLLER: the connection of the one L is a port of. */
 struct nm_conn *nx_connection (struct nd *, const struct nd_dev *, const struct nn_link *l, const struct nm_conn *controller);
@@ -40,6 +69,7 @@ void nx_sysfs (const char *name, const char *what, char *to, size_t max);
 /* nm-allow.c: may whoever sent CALL do this? 1: yes. 0: no, *ANSWER says so, or it is NULL and the call comes again when there is an answer.
    PERMISSION: the last part of its name, NULL for what only root may. */
 int nd_allow (struct nd *, struct nb_msg *call, const char *permission, struct nb_msg **answer);
+uid_t nd_caller (struct nd *, const struct nb_msg *call);    /* (uid_t) -1: nobody can tell */
 struct nb_msg *nd_permissions (struct nd *, struct nb_msg *call);
 int nd_reply (struct nd *, struct nb_msg *);       /* 1: it was an answer somebody waited for */
 void nd_jobs_free (struct nd *);

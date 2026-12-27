@@ -21,6 +21,14 @@ static const char *const nv_types[][2] = {
     { "serial.parity", "y" }, { "802-11-olpc-mesh.dhcp-anycast-address", "ay" }, { "bridge.group-address", "ay" }, { "bridge.mac-address", "ay" },
     { "wpan.mac-address", "s" }, { "infiniband.p-key", "i" } };
 
+/* Our name for a property that D-Bus calls NAME. */
+const char *
+nv_name_from (const char *name)
+{
+    for (size_t i = 0; i < sizeof nv_names / sizeof *nv_names; i++) if (!strcmp (name, nv_names[i][1])) return nv_names[i][0];
+    return name;
+}
+
 uint32_t
 nv_ip4 (const char *s)
 {
@@ -322,7 +330,7 @@ nv_peers (const struct nm_conn *c, int secret, struct nb_out *o)
     nb_end (o, k);
 }
 
-static const char *
+const char *
 nv_type (const char *setting, const struct nm_prop *p)
 {
     char full[128];
@@ -433,7 +441,7 @@ nv_always (const struct nm_conn *c, const struct nm_setting *s, struct nb_out *o
         nv_entry (o, list[i][1], list[i][2]);
         nb_end (o, nb_array (o, list[i][2][1]));
     }
-    if (!strcmp (name, "802-3-ethernet") && !nm_value_get (c, name, "auto-negotiate")) { nv_entry (o, "auto-negotiate", "b"); nb_u32 (o, 0); }
+    if (!strcmp (name, "802-3-ethernet") && strcmp (nm_text (c, name, "auto-negotiate") ? nm_text (c, name, "auto-negotiate") : "false", "true")) { nv_entry (o, "auto-negotiate", "b"); nb_u32 (o, 0); }
     if (device && nm_word_in ("bond,bridge,team,vlan", name)) { nv_entry (o, "interface-name", "s"); nb_text (o, device); }
     if (!strcmp (name, "ipv6") && !nm_value_get (c, name, "addr-gen-mode")) { nv_entry (o, "addr-gen-mode", "i"); nb_u32 (o, 2); }
     if (!strncmp (name, "ipv", 3) && strlen (name) == 4) nv_addresses (c, name, o);
@@ -500,10 +508,10 @@ nv_put (const struct nm_conn *c, const char *secrets, struct nb_out *o)
         const struct nm_setting *s = &c->setting[i];
         const char *setting = s->section->name;
         size_t mark;
-        if (secrets && strcmp (setting, secrets)) continue;
         nb_align (o, 8);
         nb_text (o, setting);
         mark = nb_array (o, '{');
+        if (secrets && strcmp (setting, secrets)) { nb_end (o, mark); continue; }
         nv_values (s, secrets, o);
         if (!secrets && !strncmp (setting, "team", 4) && nm_text (c, setting, "config")) {
             /* besides the JSON text there are the properties that stand in it */

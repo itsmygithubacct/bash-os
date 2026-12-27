@@ -17,7 +17,7 @@ static const char *const nd_names[] = { "checkpoint-rollback", "enable-disable-c
 struct nd_job { struct nd_job *next; struct nb_msg *call; struct nb_conn *from; const char *permission; int left; uint32_t serial[ND_NAMES]; const char *word[ND_NAMES]; };
 
 /* The user a call comes from, (uid_t) -1 when nobody can tell. */
-static uid_t
+uid_t
 nd_caller (struct nd *d, const struct nb_msg *call)
 {
     struct nb_conn *c = d->tree.from;
