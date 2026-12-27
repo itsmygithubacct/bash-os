@@ -98,6 +98,18 @@
       "expected_status": 0,
       "stdout": "gpgv: verify signatures failed: Unknown system error\n2\n",
       "stderr": "empty"
+    },
+    {
+      "id": "status-no-data",
+      "kind": "contract",
+      "purpose": "Check machine-readable and human diagnostics for empty or missing signatures.",
+      "requires": [
+        "gpgv"
+      ],
+      "script": "export LC_ALL=C TZ=UTC\nset +e\ngpgv --keyring /dev/null --status-fd 1 </dev/null 2>&1\necho \"empty $?\"\ngpgv --keyring /dev/null --status-fd 1 missing data 2>&1\necho \"missing $?\"\n",
+      "expected_status": 0,
+      "stdout": "[GNUPG:] NODATA 2\ngpgv: verify signatures failed: Unknown system error\nempty 2\ngpgv: can't open 'missing': No such file or directory\ngpgv: verify signatures failed: No such file or directory\nmissing 2\n",
+      "stderr": "empty"
     }
   ]
 }

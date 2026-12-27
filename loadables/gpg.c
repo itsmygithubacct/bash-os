@@ -7,12 +7,14 @@
 #include <sys/random.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
-#include <sys/file.h>
+#include <termios.h>
+#include <signal.h>
 #include <fcntl.h>
 #include <errno.h>
 #include <ctype.h>
 #include <limits.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,7 +30,8 @@
 #include "openssl-digest.h"
 #include "openssl-cipher.h"
 #include "_mbedtls_rsa.h"
-#include "_mbedtls_rsa_alt_helpers.h"
+#include "_mbedtls_ecp.h"
+#include "_mbedtls_ecdsa.h"
 #include "_monocypher_monocypher-ed25519.h"
 
 typedef unsigned char byte;
@@ -38,18 +41,32 @@ enum action { PGP_AUTO, PGP_VERIFY, PGP_DECRYPT, PGP_SYMMETRIC, PGP_ENCRYPT, PGP
               PGP_STORE, PGP_PACKETS, PGP_HASH, PGP_GENERATE };
 static struct {
     enum action cmd;
-    int verifier, armor, quiet, yes, colon, status, passfd, cipher, digest,
+    int batch, no_default, verifier, armor, quiet, yes, colon, status, passfd, cipher, digest,
         s2k, count, compression, fingerprint, dry, trust, text, sign, sym;
-    char *home, *ring, *output, *passfile, *pass, *user, *recipient, *hash, *name;
+    char *home, *ring, *output, *passfile, *pass, *user, *hash, *name;
+    char **recipients, **rings;
+    int nrecipients, nrings, ring_error;
+    unsigned weak;
 } opt;
 static const char *pgp_prog;
 static const char *hashes[] = { NULL,"MD5","SHA1","RMD160",NULL,NULL,NULL,NULL,
                                 "SHA256","SHA384","SHA512","SHA224" };
 
+/* Buffers can contain passphrases, plaintext or session keys. Keep an
+   allocation list so all exits wipe them, including parse failures. */
+struct allocation {
+    struct allocation *next, **link;
+    size_t size;
+    byte data[];
+};
+static struct allocation *buffers;
+static void restore_tty(void);
 static void pgp_finish(int rc) __attribute__((noreturn));
 static void pgp_finish(int rc)
 {
-    if (fflush(stdout) || ferror(stdout)) rc = 2;
+    restore_tty();
+    for (struct allocation *a=buffers;a;a=a->next) explicit_bzero(a->data,a->size);
+    if (fflush(stdout) || ferror(stdout) || (!rc && opt.ring_error)) rc = 2;
     fflush(stderr);
     _exit(rc);
 }
@@ -105,13 +122,26 @@ static int rng(void *unused, byte *p, size_t n)
 static size_t allocated;
 static void reserve(Buf *b, size_t n)
 {
+    if (b->p && !b->cap) pgp_fail("invalid buffer");
     if (b->n>LIMIT || n>LIMIT-b->n) pgp_fail("input too large");
     if (b->n+n<=b->cap && b->p) return;
     size_t cap=(b->n+n)*3/2+64;
     if (allocated+cap>5ul*LIMIT) pgp_fail("input too large");
     allocated+=cap-b->cap;
-    byte *p=realloc(b->p,cap+1);
-    if (!p) pgp_fail("out of memory");
+    struct allocation *a=malloc(sizeof *a+cap+1);
+    if (!a) pgp_fail("out of memory");
+    a->next=buffers; a->link=&buffers;
+    if (buffers) buffers->link=&a->next;
+    buffers=a; a->size=cap+1;
+    byte *p=a->data;
+    if (b->p) {
+        memcpy(p,b->p,b->n);
+        explicit_bzero(b->p,b->cap+1);
+        struct allocation *old=(struct allocation *)(b->p - offsetof(struct allocation,data));
+        *old->link=old->next;
+        if (old->next) old->next->link=old->link;
+        free(old);
+    }
     b->p=p; b->cap=cap;
 }
 
@@ -155,7 +185,7 @@ static Buf pgp_line(Buf *in)
     byte *p=memchr(in->p,'\n',in->n);
     Buf l=take(in,p?(size_t)(p-in->p):in->n);
     if (p) one(in);
-    if (l.n && l.p[l.n-1]=='\r') l.n--;
+    if (p && l.n && l.p[l.n-1]=='\r') l.n--;
     return l;
 }
 static char *hex(const byte *p,size_t n)
@@ -191,6 +221,7 @@ static Buf pgp_readfile(const char *path)
         put(&b,block,n);
         if (!n) break;
     }
+    explicit_bzero(block,sizeof block);
     if (fd) close(fd);
     return b;
 }
@@ -208,12 +239,6 @@ static void pgp_output(Buf b,const char *suffix)
     const char *path=opt.output;
     if (!path && suffix && opt.name && strcmp(opt.name,"-")) path=join(opt.name,suffix);
     if (!path || !strcmp(path,"-")) {
-        if (opt.cmd==PGP_SECRET) {
-            struct stat st;
-            if (fstat(1,&st) || isatty(1) || (S_ISREG(st.st_mode) &&
-                (st.st_uid!=geteuid() || st.st_nlink!=1 || fchmod(1,0600))))
-                pgp_fail("unsafe secret key destination");
-        }
         writeall(1,b);
         return;
     }
@@ -280,21 +305,34 @@ static Buf decode(Buf in)
     int empty=!in.n;
     if (in.n && (*in.p&128) && opt.cmd!=PGP_UNARMOR) return in;
     Buf out={0};
-    int found=0;
+    int found=0,preamble=0;
     while (in.n) {
         Buf h=pgp_line(&in);
         if (!first(h,"-----BEGIN ")) {
+            if (h.n) preamble=1;
             if (opt.cmd==PGP_VERIFY && found && h.n) pgp_fail("unexpected text outside signature");
             continue;
         }
+        if (h.n<16 || memcmp(h.p+h.n-5,"-----",5)) pgp_fail("invalid armor header");
+        if (opt.cmd==PGP_VERIFY && (preamble || found ||
+            !((h.n==29 && first(h,"-----BEGIN PGP SIGNATURE-----")) ||
+              (h.n==27 && first(h,"-----BEGIN PGP MESSAGE-----")))))
+            pgp_fail("invalid signature armor");
         found++;
-        while (in.n && pgp_line(&in).n) {}
+        while (in.n) {
+            Buf field=pgp_line(&in);
+            if (!field.n) break;
+            if (!memchr(field.p,':',field.n)) pgp_fail("invalid armor header");
+        }
         Buf letters={0};
         unsigned check=0;
         int crc=0,end=0;
         while (in.n) {
             Buf l=pgp_line(&in);
-            if (first(l,"-----END ")) { end=1; break; }
+            if (first(l,"-----END ")) {
+                if (l.n+2!=h.n || memcmp(l.p+9,h.p+11,l.n-9)) pgp_fail("invalid armor trailer");
+                end=1; break;
+            }
             if (crc) pgp_fail("invalid armor");
             if (l.n==5 && l.p[0]=='=') {
                 for (int i=1;i<5;i++) {
@@ -313,11 +351,22 @@ static Buf decode(Buf in)
         if (!end || letters.n%4) pgp_fail("invalid armor");
         size_t digits=letters.n;
         while (digits && letters.p[digits-1]=='=') digits--;
-        if (letters.n-digits>2 || (digits && memchr(letters.p,'=',digits))) pgp_fail("invalid armor");
+        if (letters.n-digits>2 || (digits && memchr(letters.p,'=',digits)) ||
+            (digits%4==2 && (bos_base64_value(letters.p[digits-1],0)&15)) ||
+            (digits%4==3 && (bos_base64_value(letters.p[digits-1],0)&3))) pgp_fail("invalid armor");
         reserve(&out,letters.n/4*3+4);
         byte *p=out.p+out.n;
         size_t n=bos_base64_decode_loose(letters.p,letters.n,p,1);
-        if (crc && check!=crc24((Buf){p,n})) pgp_fail("CRC error");
+        if (crc && check!=crc24((Buf){p,n})) {
+            pgp_msg("CRC error; %06X - %06X",crc24((Buf){p,n}),check);
+            if (opt.cmd==PGP_VERIFY) {
+                pgp_msg("no signature found");
+                pgp_status("NODATA 4");
+                pgp_msg("the signature could not be verified.\nPlease remember that the signature file (.sig or .asc)\nshould be the first file given on the command line.");
+                if (!opt.verifier) pgp_status("FAILURE gpg-exit 33554433");
+            }
+            pgp_finish(2);
+        }
         out.n+=n; out.p[out.n]=0;
     }
     if (!found) nodata(empty && opt.cmd!=PGP_UNARMOR && opt.cmd!=PGP_IMPORT);
@@ -343,6 +392,7 @@ static int nextpacket(Buf *in,Buf *body)
     int c=one(in);
     if (!(c&128)) pgp_fail("invalid packet");
     if (!(c&64)) {
+        if ((c&3)==3 && ((c>>2)&15)!=8) pgp_fail("invalid packet length");
         size_t n=(c&3)==3?in->n:getnum(in,1<<(c&3));
         *body=take(in,n);
         return (c>>2)&15;
@@ -350,6 +400,8 @@ static int nextpacket(Buf *in,Buf *body)
     int len=one(in);
     Buf b={0};
     while (len>=224 && len<255) {
+        int tag=c&63;
+        if (tag!=8 && tag!=11 && tag!=18) pgp_fail("invalid partial length");
         append(&b,take(in,1u<<(len&31)));
         len=one(in);
     }
@@ -394,11 +446,16 @@ static void pgp_hash(int id,Buf a,Buf b,byte *out)
 
 typedef struct Key Key;
 struct Key {
-    Buf pub, secret, block, private_block, point;
+    Buf pub, block, point, oid;
+    const struct pgp_curve *curve;
+    mbedtls_ecp_group group;
+    mbedtls_ecp_point q;
+    mbedtls_mpi dsa[4];
     byte fp[20];
     char *fpr,*uid;
-    int alg,bits,flags,revoked,valid,kdf,wrap;
-    uint32_t created,expires;
+    int alg,bits,flags,revoked,valid,kdf,wrap,missing_back;
+    uint32_t created,bound;
+    uint64_t expires;
     mbedtls_rsa_context rsa;
     Key *primary,*next;
 };
@@ -416,8 +473,77 @@ static void keyprefix(Buf *b,Buf pub)
 }
 static void readmpi(mbedtls_mpi *m,Buf v)
 {
-    if (!v.n || v.n>1024 || mbedtls_mpi_read_binary(m,v.p,v.n)) pgp_fail("invalid RSA key");
+    if (!v.n || v.n>1024 || mbedtls_mpi_read_binary(m,v.p,v.n)) pgp_fail("invalid public key parameter");
 }
+/* Public curve identifiers from RFC 9580 table 18. The bundled mbed TLS
+   profile provides the NIST tables. For Brainpool, supply RFC 5639's
+   fixed parameters to the same short Weierstrass implementation. */
+struct pgp_curve {
+    const char *name;
+    int bits;
+    mbedtls_ecp_group_id id;
+    byte len,oid[9];
+};
+static const struct pgp_curve curves[]={
+    {"nistp256",256,MBEDTLS_ECP_DP_SECP256R1,8,{42,134,72,206,61,3,1,7}},
+    {"nistp384",384,MBEDTLS_ECP_DP_SECP384R1,5,{43,129,4,0,34}},
+    {"nistp521",521,MBEDTLS_ECP_DP_SECP521R1,5,{43,129,4,0,35}},
+    {"brainpoolP256r1",256,MBEDTLS_ECP_DP_BP256R1,9,{43,36,3,3,2,8,1,1,7}},
+    {"brainpoolP384r1",384,MBEDTLS_ECP_DP_BP384R1,9,{43,36,3,3,2,8,1,1,11}},
+    {"brainpoolP512r1",512,MBEDTLS_ECP_DP_BP512R1,9,{43,36,3,3,2,8,1,1,13}}
+};
+static const char *const brainpool[][6]={
+    {
+        "A9FB57DBA1EEA9BC3E660A909D838D726E3BF623D52620282013481D1F6E5377",
+        "7D5A0975FC2C3057EEF67530417AFFE7FB8055C126DC5C6CE94A4B44F330B5D9",
+        "26DC5C6CE94A4B44F330B5D9BBD77CBF958416295CF7E1CE6BCCDC18FF8C07B6",
+        "8BD2AEB9CB7E57CB2C4B482FFC81B7AFB9DE27E1E3BD23C23A4453BD9ACE3262",
+        "547EF835C3DAC4FD97F8461A14611DC9C27745132DED8E545C1D54C72F046997",
+        "A9FB57DBA1EEA9BC3E660A909D838D718C397AA3B561A6F7901E0E82974856A7"
+    },
+    {
+        "8CB91E82A3386D280F5D6F7E50E641DF152F7109ED5456B412B1DA197FB71123ACD3A729901D1A71874700133107EC53",
+        "7BC382C63D8C150C3C72080ACE05AFA0C2BEA28E4FB22787139165EFBA91F90F8AA5814A503AD4EB04A8C7DD22CE2826",
+        "04A8C7DD22CE28268B39B55416F0447C2FB77DE107DCD2A62E880EA53EEB62D57CB4390295DBC9943AB78696FA504C11",
+        "1D1C64F068CF45FFA2A63A81B7C13F6B8847A3E77EF14FE3DB7FCAFE0CBD10E8E826E03436D646AAEF87B2E247D4AF1E",
+        "8ABE1D7520F9C2A45CB1EB8E95CFD55262B70B29FEEC5864E19C054FF99129280E4646217791811142820341263C5315",
+        "8CB91E82A3386D280F5D6F7E50E641DF152F7109ED5456B31F166E6CAC0425A7CF3AB6AF6B7FC3103B883202E9046565"
+    },
+    {
+        "AADD9DB8DBE9C48B3FD4E6AE33C9FC07CB308DB3B3C9D20ED6639CCA703308717D4D9B009BC66842AECDA12AE6A380E62881FF2F2D82C68528AA6056583A48F3",
+        "7830A3318B603B89E2327145AC234CC594CBDD8D3DF91610A83441CAEA9863BC2DED5D5AA8253AA10A2EF1C98B9AC8B57F1117A72BF2C7B9E7C1AC4D77FC94CA",
+        "3DF91610A83441CAEA9863BC2DED5D5AA8253AA10A2EF1C98B9AC8B57F1117A72BF2C7B9E7C1AC4D77FC94CADC083E67984050B75EBAE5DD2809BD638016F723",
+        "81AEE4BDD82ED9645A21322E9C4C6A9385ED9F70B5D916C1B43B62EEF4D0098EFF3B1F78E2D0D48D50D1687B93B97D5F7C6D5047406A5E688B352209BCB9F822",
+        "7DDE385D566332ECC0EABFA9CF7822FDF209F70024A57B1AA000C55B881F8111B2DCDE494A5F485E5BCA4BD88A2763AED1CA2B2FA8F0540678CD1E0F3AD80892",
+        "AADD9DB8DBE9C48B3FD4E6AE33C9FC07CB308DB3B3C9D20ED6639CCA70330870553E5C414CA92619418661197FAC10471DB1D381085DDADDB58796829CA90069"
+    }
+};
+static void read_curve(Key *k,Buf oid)
+{
+    size_t i;
+    for (i=0;i<sizeof curves/sizeof *curves;i++)
+        if (oid.n==curves[i].len && !memcmp(oid.p,curves[i].oid,oid.n)) break;
+    if (i==sizeof curves/sizeof *curves) pgp_fail("unsupported elliptic curve");
+    mbedtls_ecp_group *g=&k->group;
+    mbedtls_ecp_group_init(g);
+    mbedtls_ecp_point_init(&k->q);
+    k->curve=&curves[i];
+    k->bits=k->curve->bits;
+    if (i<3) {
+        if (mbedtls_ecp_group_load(g,k->curve->id)) pgp_fail("curve unavailable");
+    } else {
+        mbedtls_mpi *values[]={&g->P,&g->A,&g->B,&g->G.X,&g->G.Y,&g->N};
+        for (int j=0;j<6;j++)
+            if (mbedtls_mpi_read_string(values[j],16,brainpool[i-3][j])) pgp_fail("invalid curve parameters");
+        if (mbedtls_mpi_lset(&g->G.Z,1)) pgp_fail("invalid generator");
+        g->id=k->curve->id;
+        g->nbits=g->pbits=k->bits;
+    }
+    if (k->point.n!=1+2*((k->bits+7)/8) || k->point.p[0]!=4 ||
+        mbedtls_ecp_point_read_binary(g,&k->q,k->point.p,k->point.n) ||
+        mbedtls_ecp_check_pubkey(g,&k->q)) pgp_fail("invalid EC public key");
+}
+
 static Key *parsekey(Buf body,int priv)
 {
     Key *k=calloc(1,sizeof *k);
@@ -439,21 +565,29 @@ static Key *parsekey(Buf body,int priv)
         k->point=mpi(&v);
         if (k->alg==22 && (oid.n!=sizeof edoid || memcmp(oid.p,edoid,sizeof edoid) ||
             k->point.n!=33 || k->point.p[0]!=64)) pgp_fail("unsupported EdDSA key");
+        k->oid=oid;
+        k->bits=255;
+        if (k->alg==19 || (k->alg==18 &&
+            (oid.n!=sizeof cvoid_bytes || memcmp(oid.p,cvoid_bytes,oid.n)))) read_curve(k,oid);
         if (k->alg==18) {
             Buf params=take(&v,one(&v));
-            if (oid.n==sizeof cvoid_bytes && !memcmp(oid.p,cvoid_bytes,oid.n) &&
-                k->point.n==33 && *k->point.p==64 && params.n==3 && *params.p==1 &&
-                params.p[1]>=8 && params.p[1]<=10 && params.p[2]>=7 && params.p[2]<=9) {
-                k->kdf=params.p[1]; k->wrap=params.p[2];
-            }
+            if ((!k->curve && (k->point.n!=33 || *k->point.p!=64)) ||
+                params.n!=3 || *params.p!=1 || params.p[1]<8 || params.p[1]>10 ||
+                params.p[2]<7 || params.p[2]>9) pgp_fail("unsupported ECDH parameters");
+            k->kdf=params.p[1]; k->wrap=params.p[2];
         }
-        k->bits=k->point.n==33?255:(int)k->point.n*4-4;
-    } else if (k->alg==16 || k->alg==17) {
+    } else if (k->alg==17) {
+        for (int j=0;j<4;j++) {
+            mbedtls_mpi_init(&k->dsa[j]);
+            readmpi(&k->dsa[j],mpi(&v));
+        }
+        k->bits=mbedtls_mpi_bitlen(&k->dsa[0]);
+        if (k->bits<1024 || k->bits>3072) pgp_fail("unsupported DSA key size");
+    } else if (k->alg==16) {
         k->bits=mpi(&v).n*8; mpi(&v); mpi(&v);
-        if (k->alg==17) mpi(&v);
     } else pgp_fail("unsupported public key algorithm");
-    if (priv) k->secret=v;
-    else if (v.n) pgp_fail("invalid public key");
+    if (priv && opt.cmd!=PGP_SHOW) pgp_fail("expected a public keyring");
+    if (!priv && v.n) pgp_fail("invalid public key");
     k->pub=take(&body,body.n-v.n);
     Buf b={0};
     keyprefix(&b,k->pub); pgp_hash(2,b,(Buf){0},k->fp);
@@ -462,7 +596,7 @@ static Key *parsekey(Buf body,int priv)
 }
 
 typedef struct {
-    int type,alg,md,flags,unknown;
+    int version,type,alg,md,flags,unknown,has_flags;
     uint32_t when,lifetime,expiry;
     Buf issuer,header,check,values,binding;
 } Signature;
@@ -471,22 +605,43 @@ static void attributes(Signature *s,Buf a,int trusted)
     while (a.n) {
         Buf v=take(&a,newlen(&a,one(&a)));
         int code=one(&v),t=code&127;
-        if (t==16 && v.n==8 && !s->issuer.n) s->issuer=v;
-        if (t==32) { s->binding=v; continue; }
-        if (!trusted) continue;
-        if (t==33 && v.n==21 && one(&v)==4) s->issuer=v;
-        else if (t==2 && v.n==4) s->when=getnum(&v,4);
-        else if (t==3 && v.n==4) s->expiry=getnum(&v,4);
-        else if (t==9 && v.n==4) s->lifetime=getnum(&v,4);
-        else if (t==27 && v.n) s->flags=one(&v);
-        else if (code&128) s->unknown=1;
+        if (t==16 && v.n==8) {
+            if (s->issuer.n && memcmp(s->issuer.p+s->issuer.n-8,v.p,8))
+                pgp_fail("conflicting signature issuers");
+            if (!s->issuer.n) s->issuer=v;
+        } else if (t==32) {
+            if (s->binding.n || !v.n) pgp_fail("invalid embedded signature");
+            s->binding=v;
+        } else if (!trusted) {
+            if (code&128) s->unknown=1;
+        } else if (t==33 && v.n==21 && one(&v)==4) {
+            if (s->issuer.n && memcmp(v.p+20-s->issuer.n,s->issuer.p,s->issuer.n))
+                pgp_fail("conflicting signature issuers");
+            s->issuer=v;
+        } else if (t==2 && v.n==4 && !s->when) s->when=getnum(&v,4);
+        else if (t==3 && v.n==4 && !s->expiry) s->expiry=getnum(&v,4);
+        else if (t==9 && v.n==4 && !s->lifetime) s->lifetime=getnum(&v,4);
+        else if (t==27 && v.n && !s->has_flags) { s->flags=one(&v); s->has_flags=1; }
+        else if (t==2 || t==3 || t==9 || t==27 || t==33 || (code&128)) s->unknown=1;
     }
 }
 static Signature pgp_signature(Buf body)
 {
     Signature s={0};
     Buf v=body;
-    if (one(&v)!=4) pgp_fail("unsupported signature version");
+    s.version=one(&v);
+    if (s.version==3) {
+        if (one(&v)!=5) pgp_fail("invalid v3 signature header");
+        s.header=take(&v,5);
+        Buf fields=s.header;
+        s.type=one(&fields); s.when=getnum(&fields,4);
+        s.issuer=take(&v,8); s.alg=one(&v); s.md=one(&v);
+        if (s.type>1 || (s.alg!=1 && s.alg!=3 && s.alg!=17))
+            pgp_fail("unsupported v3 signature");
+        s.check=take(&v,2); s.values=v;
+        return s;
+    }
+    if (s.version!=4) pgp_fail("unsupported signature version");
     s.type=one(&v); s.alg=one(&v); s.md=one(&v);
     attributes(&s,take(&v,getnum(&v,2)),1);
     s.header=take(&body,body.n-v.n);
@@ -496,6 +651,7 @@ static Signature pgp_signature(Buf body)
 }
 static void sighash(Signature s,Buf data,byte *out)
 {
+    if (s.version==3) { pgp_hash(s.md,data,s.header,out); return; }
     Buf trailer={0};
     append(&trailer,s.header); num(&trailer,0x04ff,2); num(&trailer,s.header.n,4);
     pgp_hash(s.md,data,trailer,out);
@@ -511,10 +667,36 @@ static mbedtls_md_type_t mdtype(int id)
     default: pgp_fail("unsupported digest algorithm");
     }
 }
+/* FIPS 186-4 section 4.7, verification only. OpenPGP encodes p,q,g,y
+   in the key and r,s in the signature as unsigned MPIs. */
+static int dsa_check(Key *k,mbedtls_mpi *r,mbedtls_mpi *s,const byte *h,size_t n)
+{
+    mbedtls_mpi *p=&k->dsa[0],*q=&k->dsa[1],*g=&k->dsa[2],*y=&k->dsa[3];
+    size_t qbits=mbedtls_mpi_bitlen(q);
+    if ((qbits!=160 && qbits!=224 && qbits!=256) || n<qbits/8 ||
+        mbedtls_mpi_cmp_int(g,1)<=0 || mbedtls_mpi_cmp_mpi(g,p)>=0 ||
+        mbedtls_mpi_cmp_int(y,1)<=0 || mbedtls_mpi_cmp_mpi(y,p)>=0 ||
+        mbedtls_mpi_cmp_int(r,0)<=0 || mbedtls_mpi_cmp_mpi(r,q)>=0 ||
+        mbedtls_mpi_cmp_int(s,0)<=0 || mbedtls_mpi_cmp_mpi(s,q)>=0) return 0;
+    mbedtls_mpi z,w,u,v;
+    mbedtls_mpi_init(&z); mbedtls_mpi_init(&w);
+    mbedtls_mpi_init(&u); mbedtls_mpi_init(&v);
+    int bad=mbedtls_mpi_exp_mod(&u,g,q,p,NULL) || mbedtls_mpi_cmp_int(&u,1) ||
+        mbedtls_mpi_exp_mod(&v,y,q,p,NULL) || mbedtls_mpi_cmp_int(&v,1) ||
+        mbedtls_mpi_read_binary(&z,h,qbits/8) || mbedtls_mpi_inv_mod(&w,s,q) ||
+        mbedtls_mpi_mul_mpi(&u,&z,&w) || mbedtls_mpi_mod_mpi(&u,&u,q) ||
+        mbedtls_mpi_mul_mpi(&v,r,&w) || mbedtls_mpi_mod_mpi(&v,&v,q) ||
+        mbedtls_mpi_exp_mod(&z,g,&u,p,NULL) || mbedtls_mpi_exp_mod(&w,y,&v,p,NULL) ||
+        mbedtls_mpi_mul_mpi(&u,&z,&w) || mbedtls_mpi_mod_mpi(&u,&u,p) ||
+        mbedtls_mpi_mod_mpi(&u,&u,q) || mbedtls_mpi_cmp_mpi(&u,r);
+    mbedtls_mpi_free(&z); mbedtls_mpi_free(&w);
+    mbedtls_mpi_free(&u); mbedtls_mpi_free(&v);
+    return !bad;
+}
 static int authentic(Key *k,Signature s,Buf data)
 {
     if ((s.alg==22 && s.md==11) || s.unknown || s.alg!=k->alg || s.md<8 || s.md>11 ||
-        !s.when || s.when<k->created || s.when>(uint64_t)time(NULL)+300 ||
+        !s.when || s.when<k->created || s.when>(uint64_t)time(NULL) ||
         (s.issuer.n && memcmp(k->fp+20-s.issuer.n,s.issuer.p,s.issuer.n))) return 0;
     byte h[64],sig[1024];
     sighash(s,data,h);
@@ -523,6 +705,18 @@ static int authentic(Key *k,Signature s,Buf data)
     if (s.alg==22) {
         pad(a,sig,32); pad(mpi(&s.values),sig+32,32);
         return !s.values.n && !crypto_ed25519_check(sig,k->point.p+1,h,digest(s.md)->size);
+    }
+    if (s.alg==17 || s.alg==19) {
+        Buf b=mpi(&s.values);
+        if (s.values.n || !a.n || !b.n || a.n>66 || b.n>66) return 0;
+        mbedtls_mpi r,t;
+        mbedtls_mpi_init(&r); mbedtls_mpi_init(&t);
+        readmpi(&r,a); readmpi(&t,b);
+        size_t n=digest(s.md)->size;
+        int good=s.alg==17?dsa_check(k,&r,&t,h,n):
+            !mbedtls_ecdsa_verify(&k->group,h,n,&k->q,&r,&t);
+        mbedtls_mpi_free(&r); mbedtls_mpi_free(&t);
+        return good;
     }
     if (s.alg!=1 && s.alg!=3) return 0;
     pad(a,sig,k->rsa.len);
@@ -538,8 +732,8 @@ static char *userid(Buf uid)
     return p;
 }
 
-/* Retain transferable public packets separately. Never put secret packets
-   in a public ring, even when importing a complete secret key block. */
+/* Read-only key view. Retain transferable public packets for export.
+   A later binding supersedes older flags; revocations are permanent. */
 static void parsekeys(Buf in)
 {
     Key *root=NULL,*k=NULL;
@@ -564,32 +758,45 @@ static void parsekeys(Buf in)
             packet(&root->block,tag,body);
             if (tag==13 || tag==17) {
                 k=root; uid=tag==13?body:(Buf){0};
-            } else if (body.n && *body.p==4) {
+            } else {
+                if (!body.n || *body.p!=4) pgp_fail("unsupported key signature version");
                 Signature s=pgp_signature(body);
                 Buf signed_data={0};
                 keyprefix(&signed_data,root->pub);
-                if (s.type>=16 && s.type<=19 && uid.n) {
+                if (((s.type>=16 && s.type<=19) || s.type==48) && uid.n) {
                     oct(&signed_data,180); num(&signed_data,uid.n,4); append(&signed_data,uid);
                 } else if ((s.type==24 || s.type==40) && k!=root) keyprefix(&signed_data,k->pub);
                 else if (s.type==32 || s.type==31) k=root;
                 else continue;
-                if (authentic(root,s,signed_data)) {
-                    /* A signing subkey must also certify the primary key. */
-                    if (s.type==24 && (s.flags&2)) {
-                        if (!s.binding.n) continue;
-                        Signature back=pgp_signature(s.binding);
-                        if (back.type!=25 || !authentic(k,back,signed_data)) continue;
-                    }
-                    if (s.type==32 || s.type==40) k->revoked=1;
-                    else {
-                        k->valid=1; k->flags=s.flags;
-                        if (s.lifetime && s.lifetime<=UINT32_MAX-k->created) k->expires=k->created+s.lifetime;
-                        if (k==root && uid.n && s.type<=19) root->uid=userid(uid);
-                    }
+                if (s.issuer.n && memcmp(root->fp+20-s.issuer.n,s.issuer.p,s.issuer.n)) {
+                    if (s.type==32 || s.type==40) pgp_fail("unsupported designated revoker");
+                    continue;
+                }
+                if (!authentic(root,s,signed_data)) pgp_fail("invalid or unsupported key signature");
+                if (s.type==32 || s.type==40 || s.type==48) {
+                    k->revoked=1;
+                    continue;
+                }
+                if (s.when<k->created) pgp_fail("binding predates key");
+                if (s.when<k->bound) continue;
+                if (s.when==k->bound && k->flags!=s.flags) pgp_fail("ambiguous key usage");
+                k->bound=s.when;
+                k->valid=1;
+                k->flags=s.flags;
+                k->expires=s.lifetime?(uint64_t)k->created+s.lifetime:0;
+                if (s.expiry && (!k->expires || (uint64_t)s.when+s.expiry<k->expires))
+                    k->expires=(uint64_t)s.when+s.expiry;
+                if (k==root && uid.n && s.type<=19) root->uid=userid(uid);
+                if (s.type==24 && (s.flags&2)) {
+                    /* RFC 4880 section 5.2.1 requires both directions. */
+                    k->missing_back=!s.binding.n;
+                    if (k->missing_back) { k->valid=0; continue; }
+                    Signature back=pgp_signature(s.binding);
+                    if (back.type!=25 || !authentic(k,back,signed_data) ||
+                        (back.expiry && (uint64_t)back.when+back.expiry<=time(NULL))) k->valid=0;
                 }
             }
-        } else continue;
-        if (root->secret.n) packet(&root->private_block,tag,body);
+        } else if (tag!=12) pgp_fail("unexpected keyring packet");
     }
 }
 static int pgp_matches(Key *k,const char *name)
@@ -625,6 +832,12 @@ static Buf pgp_canonical(Buf data,int clear)
     }
     return r;
 }
+static void verification_exit(int code) __attribute__((noreturn));
+static void verification_exit(int code)
+{
+    if (!opt.verifier) pgp_status("FAILURE gpg-exit 33554433");
+    pgp_finish(code);
+}
 static void pgp_verify(Buf body,Buf data,int clear)
 {
     Signature s=pgp_signature(body);
@@ -635,23 +848,51 @@ static void pgp_verify(Buf body,Buf data,int clear)
         pgp_msg("Signature made %s",datefmt(s.when,1));
         pgp_msg("               using %s key %s",algname(s.alg),issuer);
     }
-    Key *k=pgp_keys;
-    while (k && memcmp(k->fp+20-s.issuer.n,s.issuer.p,s.issuer.n)) k=k->next;
-    if (!k) {
+    Key *k=NULL;
+    for (Key *candidate=pgp_keys;candidate;candidate=candidate->next) {
+        if (memcmp(candidate->fp+20-s.issuer.n,s.issuer.p,s.issuer.n)) continue;
+        if (k) pgp_fail("ambiguous signing key");
+        k=candidate;
+    }
+    if (!k || !(k->flags&2)) {
+        if (k) {
+            pgp_status("KEY_CONSIDERED %s 3",k->primary->fpr);
+            pgp_status("KEY_CONSIDERED %s 3",k->primary->fpr);
+        }
         pgp_status("ERRSIG %s %d %d %02x %u 9 %s",id,s.alg,s.md,s.type,s.when,s.issuer.n==20?issuer:"-");
         pgp_status("NO_PUBKEY %s",id);
-        pgp_fail("Can't check signature: No public key");
+        pgp_msg("Can't check signature: No public key");
+        verification_exit(2);
     }
     Key *root=k->primary;
     const char *uid=root->uid?root->uid:"[unknown]";
     pgp_status("KEY_CONSIDERED %s 0",root->fpr);
-    if (!usable(root) || !usable(k) || (k->flags && !(k->flags&2)) ||
-        (k!=root && !(k->flags&2)) ||
-        (s.expiry && (uint64_t)s.when+s.expiry<time(NULL))) pgp_fail("unusable signing key or expired signature");
+    int error=0;
+    const char *reason=NULL;
+    if (s.when<k->created) {
+        pgp_msg("public key %s is %u seconds newer than the signature",id,k->created-s.when);
+        error=39; reason="Time conflict";
+    } else if (s.md<8 || s.md>11 || (opt.weak & (1u<<s.md))) {
+        if (s.md<=11 && hashes[s.md]) pgp_msg("Note: signatures using the %s algorithm are rejected",hashes[s.md]);
+        error=5; reason="Invalid digest algorithm";
+    } else if (k->missing_back) {
+        pgp_msg("WARNING: signing subkey %s is not cross-certified",id);
+        pgp_msg("please see https://gnupg.org/faq/subkey-cross-certify.html for more information");
+        error=1; reason="General error";
+    } else if (!usable(root) || !usable(k) || !root->uid ||
+               s.when<root->bound || s.when<k->bound) {
+        error=4; reason="Unusable public key";
+    }
+    if (error) {
+        pgp_status("ERRSIG %s %d %d %02x %u %d %s",id,s.alg,s.md,s.type,s.when,error,k->fpr);
+        pgp_msg("Can't check signature: %s",reason);
+        verification_exit(2);
+    }
     if (!authentic(k,s,s.type?pgp_canonical(data,clear):data)) {
+        if (s.unknown) pgp_msg("assuming bad signature from key %s due to an unknown critical bit",id);
         pgp_status("BADSIG %s %s",id,uid);
         pgp_msg("BAD signature from \"%s\"%s",uid,opt.verifier?"":" [unknown]");
-        pgp_finish(1);
+        verification_exit(1);
     }
     if (opt.status>=0) {
         Buf header={0};
@@ -662,9 +903,17 @@ static void pgp_verify(Buf body,Buf data,int clear)
         bos_base64_encode(sum,20,encoded,bos_base64_letters,0);
         pgp_status("SIG_ID %s %s %u",encoded,datefmt(s.when,0),s.when);
     }
-    pgp_status("GOODSIG %s %s",id,uid);
-    if (!opt.quiet) pgp_msg("Good signature from \"%s\"%s",uid,opt.verifier?"":" [unknown]");
-    pgp_status("VALIDSIG %s %s %u 0 4 0 %d %d %02x %s",k->fpr,datefmt(s.when,0),s.when,s.alg,s.md,s.type,root->fpr);
+    uint64_t until=s.expiry?(uint64_t)s.when+s.expiry:0;
+    int expired=until && until<=time(NULL);
+    pgp_status("%s %s %s",expired?"EXPSIG":"GOODSIG",id,uid);
+    if (!opt.quiet) pgp_msg("%s signature from \"%s\"%s",expired?"Expired":"Good",uid,opt.verifier?"":" [unknown]");
+    pgp_status("VALIDSIG %s %s %u %llu %d 0 %d %d %02x %s",k->fpr,datefmt(s.when,0),s.when,
+               (unsigned long long)until,s.version,s.alg,s.md,s.type,root->fpr);
+    if (!opt.verifier && opt.trust && !opt.quiet) pgp_msg("WARNING: Using untrusted key!");
+    if (expired) {
+        pgp_msg("Signature expired %s",datefmt(until,1));
+        verification_exit(1);
+    }
     if (!opt.verifier && !opt.trust) {
         pgp_status("TRUST_UNDEFINED 0 pgp");
         if (!opt.quiet) pgp_msg("WARNING: This key is not certified with a trusted signature!\n%s:          There is no indication that the signature belongs to the owner.",pgp_prog);
@@ -676,23 +925,71 @@ static void pgp_verify(Buf body,Buf data,int clear)
     }
 }
 
-static char *password(void)
+/* The terminal belongs to the invoking shell. Restore it on every error
+   and on interruption before exiting the command child. */
+static volatile sig_atomic_t ttyfd=-1;
+static struct termios saved_tty;
+static void restore_tty(void)
 {
-    if (opt.pass) return opt.pass;
-    int fd=opt.passfile?open(opt.passfile,O_RDONLY|O_CLOEXEC):opt.passfd;
-    if (fd<0) pgp_fail("no passphrase supplied");
+    if (ttyfd<0) return;
+    tcsetattr(ttyfd,TCSANOW,&saved_tty);
+    close(ttyfd);
+    ttyfd=-1;
+}
+static void tty_signal(int sig)
+{
+    if (ttyfd>=0) tcsetattr(ttyfd,TCSANOW,&saved_tty);
+    _exit(128+sig);
+}
+static char *read_password(int fd)
+{
     Buf b={0};
     for (;;) {
         byte c;
         ssize_t r=read(fd,&c,1);
         if (r<0 && errno==EINTR) continue;
-        if (r<0 || b.n>65535) pgp_fail("error reading passphrase");
+        if (r<0 || b.n>65535 || (r && !c)) pgp_fail("error reading passphrase");
         if (!r || c=='\n') break;
         oct(&b,c);
     }
-    if (opt.passfile) close(fd);
     oct(&b,0);
-    return opt.pass=(char *)b.p;
+    return (char *)b.p;
+}
+static char *password(void)
+{
+    if (opt.pass) return opt.pass;
+    int fd=opt.passfile?open(opt.passfile,O_RDONLY|O_CLOEXEC):opt.passfd;
+    if (fd>=0) {
+        opt.pass=read_password(fd);
+        if (opt.passfile) close(fd);
+        return opt.pass;
+    }
+    if (opt.passfile) pgp_fail(strerror(errno));
+    if (opt.batch) pgp_fail("no passphrase supplied in batch mode");
+    fd=open("/dev/tty",O_RDWR|O_CLOEXEC);
+    if (fd<0 || tcgetattr(fd,&saved_tty)) pgp_fail("no terminal for passphrase input");
+    struct termios hidden=saved_tty;
+    hidden.c_lflag&=~(ECHO|ECHONL);
+    int signals[]={SIGINT,SIGHUP,SIGQUIT,SIGTERM,SIGTSTP};
+    struct sigaction action={0},old[5];
+    action.sa_handler=tty_signal;
+    sigemptyset(&action.sa_mask);
+    for (int i=0;i<5;i++)
+        if (sigaction(signals[i],&action,&old[i])) pgp_fail(strerror(errno));
+    ttyfd=fd;
+    if (tcsetattr(fd,TCSANOW,&hidden)) pgp_fail(strerror(errno));
+    dprintf(fd,"Passphrase: ");
+    opt.pass=read_password(fd);
+    if (opt.sym) {
+        dprintf(fd,"\nRepeat passphrase: ");
+        char *repeat=read_password(fd);
+        if (strcmp(opt.pass,repeat)) pgp_fail("passphrases do not match");
+        explicit_bzero(repeat,strlen(repeat));
+    }
+    dprintf(fd,"\n");
+    restore_tty();
+    for (int i=0;i<5;i++) sigaction(signals[i],&old[i],NULL);
+    return opt.pass;
 }
 static int keysize(int cipher)
 {
@@ -747,6 +1044,7 @@ static void derive(Buf *desc,int cipher,byte *key)
         od_final(&c,h,0);
         int n=need<d->size?need:d->size;
         memcpy(key,h,n); key+=n; need-=n;
+        explicit_bzero(h,sizeof h); explicit_bzero(&c,sizeof c);
     }
 }
 static Buf s2k(void)
@@ -763,144 +1061,104 @@ static unsigned checksum(Buf b)
     for (size_t i=0;i<b.n;i++) v+=b.p[i];
     return v&65535;
 }
-/* GnuPG can store an Ed25519 seed or Curve25519 scalar as an opaque
-   256-bit string, retaining leading zero bits. In both cases unlock()
-   checks the resulting public key before using the secret. */
-static void curve_secret(Buf *material,byte *value)
+/* RFC 9580 sections 11.4-11.5. The KDF binds the ephemeral shared
+   secret to the recipient's exact curve, preferences and fingerprint. */
+static void kek(Key *k,Buf *session,byte *out)
 {
-    if (material->n==34 && material->p[0]==1 && !material->p[1]) {
-        take(material,2);
-        memcpy(value,take(material,32).p,32);
-    } else pad(mpi(material),value,32);
-}
-static void unlock(Key *k,byte *ed)
-{
-    Buf v=k->secret;
-    if (!v.n) pgp_fail("No secret key");
-    int usage=one(&v);
-    if (usage==254 || usage==255) {
-        int cipher=one(&v);
-        byte key[32];
-        derive(&v,cipher,key);
-        Buf iv=take(&v,16);
-        v=cfb(cipher,key,iv.p,v,0);
-    } else if (usage) pgp_fail("unsupported secret key protection");
-    size_t n=usage==254?20:2;
-    if (v.n<n) pgp_fail("bad secret key");
-    Buf material=take(&v,v.n-n);
-    if (usage==254) {
-        byte h[20];
-        pgp_hash(2,material,(Buf){0},h);
-        if (memcmp(v.p,h,20)) pgp_fail("Bad passphrase");
-    } else if (getnum(&v,2)!=checksum(material)) pgp_fail("bad secret key checksum");
-    if (k->alg==22 && ed) {
-        byte seed[32],pub[32];
-        curve_secret(&material,seed);
-        crypto_ed25519_key_pair(ed,pub,seed);
-        if (memcmp(k->point.p+1,pub,32)) pgp_fail("bad secret key");
-    } else if (k->alg==18 && k->kdf && ed) {
-        byte scalar[32],pub[32];
-        curve_secret(&material,scalar);
-        for (int i=0;i<32;i++) ed[i]=scalar[31-i];
-        crypto_x25519_public_key(pub,ed);
-        if (crypto_verify32(pub,k->point.p+1)) pgp_fail("bad secret key");
-    } else if (k->alg>=1 && k->alg<=3) {
-        mbedtls_rsa_context *r=&k->rsa;
-        readmpi(&r->D,mpi(&material)); readmpi(&r->P,mpi(&material)); readmpi(&r->Q,mpi(&material));
-        mpi(&material);
-        if (mbedtls_rsa_deduce_crt(&r->P,&r->Q,&r->D,&r->DP,&r->DQ,&r->QP) ||
-            mbedtls_rsa_check_privkey(r)) pgp_fail("bad secret key");
-    } else pgp_fail("unsupported secret key");
-    if (material.n) pgp_fail("invalid secret key");
-}
-/* Curve25519Legacy ECDH, RFC 9580 sections 11.4-11.5. */
-static void kek(Key *k,byte *secret,byte *peer,byte *out)
-{
-    byte shared[32],zero[32]={0};
-    crypto_x25519(shared,secret,peer);
-    if (!crypto_verify32(shared,zero)) pgp_fail("invalid ECDH point");
+    byte shared[66],encoded[133];
+    size_t size=(k->bits+7)/8,len;
+    if (k->curve) {
+        mbedtls_mpi scalar;
+        mbedtls_ecp_point point,product;
+        mbedtls_mpi_init(&scalar);
+        mbedtls_ecp_point_init(&point);
+        mbedtls_ecp_point_init(&product);
+        int bad=mbedtls_ecp_gen_keypair(&k->group,&scalar,&point,rng,NULL) ||
+            mbedtls_ecp_point_write_binary(&k->group,&point,MBEDTLS_ECP_PF_UNCOMPRESSED,&len,encoded,sizeof encoded) ||
+            mbedtls_ecp_mul(&k->group,&product,&scalar,&k->q,rng,NULL) ||
+            mbedtls_ecp_is_zero(&product) || mbedtls_mpi_write_binary(&product.X,shared,size);
+        mbedtls_mpi_free(&scalar);
+        mbedtls_ecp_point_free(&point);
+        mbedtls_ecp_point_free(&product);
+        if (bad) pgp_fail("ECDH key agreement failed");
+    } else {
+        byte secret[32],zero[32]={0};
+        rng(NULL,secret,32);
+        encoded[0]=64; len=33;
+        crypto_x25519_public_key(encoded+1,secret);
+        crypto_x25519(shared,secret,k->point.p+1);
+        explicit_bzero(secret,sizeof secret);
+        if (!crypto_verify32(shared,zero)) pgp_fail("invalid ECDH point");
+    }
+    putmpi(session,(Buf){encoded,len});
     Buf b={0};
-    num(&b,1,4); put(&b,shared,32);
-    oct(&b,sizeof cvoid_bytes); put(&b,cvoid_bytes,sizeof cvoid_bytes);
+    num(&b,1,4); put(&b,shared,size);
+    explicit_bzero(shared,sizeof shared);
+    oct(&b,k->oid.n); append(&b,k->oid);
     oct(&b,18); oct(&b,3); oct(&b,1); oct(&b,k->kdf); oct(&b,k->wrap);
     str(&b,"Anonymous Sender    "); put(&b,k->fp,20);
     pgp_hash(k->kdf,b,(Buf){0},out);
+    explicit_bzero(b.p,b.n);
 }
 
 /* RFC 3394 wraps at most five 64-bit words for the AES session keys here.
    The tree supplies the AES block cipher but has no compiled NIST KW module. */
-static void wrap_key(Key *k,byte *key,byte *buf,int words,int encrypt)
+static void wrap_key(Key *k,byte *key,byte *buf,int words)
 {
     mbedtls_aes_context aes;
     mbedtls_aes_init(&aes);
     int bits=keysize(k->wrap)*8;
-    if (encrypt?mbedtls_aes_setkey_enc(&aes,key,bits):mbedtls_aes_setkey_dec(&aes,key,bits))
+    if (mbedtls_aes_setkey_enc(&aes,key,bits))
         pgp_fail("invalid wrapping key");
     for (int j=0;j<6*words;j++) {
-        int t=encrypt?j+1:6*words-j;
+        int t=j+1;
         byte block[16],*r=buf+8*(1+(t-1)%words);
         memcpy(block,buf,8); memcpy(block+8,r,8);
-        if (!encrypt) block[7]^=t;
-        if (mbedtls_aes_crypt_ecb(&aes,encrypt?MBEDTLS_AES_ENCRYPT:MBEDTLS_AES_DECRYPT,block,block))
+        if (mbedtls_aes_crypt_ecb(&aes,MBEDTLS_AES_ENCRYPT,block,block))
             pgp_fail("key wrap failed");
-        if (encrypt) block[7]^=t;
+        block[7]^=t;
         memcpy(buf,block,8); memcpy(r,block+8,8);
+        explicit_bzero(block,sizeof block);
     }
     mbedtls_aes_free(&aes);
 }
 static void ecdh_encrypt(Key *k,Buf *session,Buf info)
 {
-    byte secret[32],point[33]={64},key[64],wrapped[48];
-    rng(NULL,secret,32);
-    crypto_x25519_public_key(point+1,secret);
-    kek(k,secret,k->point.p+1,key);
-    putmpi(session,(Buf){point,33});
+    byte key[64],wrapped[48];
+    kek(k,session,key);
     int padlen=8-info.n%8;
     int n=8+info.n+padlen;
     memset(wrapped,0xa6,8); memcpy(wrapped+8,info.p,info.n);
     memset(wrapped+8+info.n,padlen,padlen);
-    wrap_key(k,key,wrapped,n/8-1,1);
+    wrap_key(k,key,wrapped,n/8-1);
+    explicit_bzero(key,sizeof key);
     oct(session,n); put(session,wrapped,n);
 }
-static size_t ecdh_decrypt(Key *k,Buf session,byte *info)
-{
-    byte secret[32],key[64],wrapped[48];
-    unlock(k,secret);
-    Buf point=mpi(&session);
-    int n=one(&session);
-    if (point.n!=33 || *point.p!=64 || session.n!=n || n<32 || n>48 || n%8)
-        pgp_fail("invalid ECDH session key");
-    kek(k,secret,point.p+1,key);
-    memcpy(wrapped,session.p,n);
-    wrap_key(k,key,wrapped,n/8-1,0);
-    unsigned bad=0;
-    for (int i=0;i<8;i++) bad|=wrapped[i]^0xa6;
-    int padlen=wrapped[n-1];
-    if (!padlen || padlen>n-8) pgp_fail("decryption failed: Bad session key");
-    for (int i=0;i<padlen;i++) bad|=wrapped[n-1-i]^padlen;
-    if (bad) pgp_fail("decryption failed: Bad session key");
-    memcpy(info,wrapped+8,n-8-padlen);
-    return n-8-padlen;
-}
-static Buf seal(Buf data,Key *recipient)
+static Key *pgp_selectkey(const char *name);
+static Buf seal(Buf data)
 {
     Buf out={0},session={0},plain={0},body={0};
     byte key[32],iv[16]={0},h[20],prefix[16];
     int cipher=opt.cipher;
-    if (recipient) {
-        mbedtls_rsa_context *r=&recipient->rsa;
-        byte enc[1024];
+    if (opt.cmd==PGP_ENCRYPT) {
+        if (!opt.nrecipients) pgp_fail("no valid addressees");
         int n=keysize(cipher);
         rng(NULL,key,n);
         Buf info={0};
         oct(&info,cipher); put(&info,key,n); num(&info,checksum((Buf){key,n}),2);
-        oct(&session,3); put(&session,recipient->fp+12,8); oct(&session,recipient->alg);
-        if (recipient->kdf) ecdh_encrypt(recipient,&session,info);
-        else {
-            if (mbedtls_rsa_pkcs1_encrypt(r,rng,NULL,info.n,info.p,enc)) pgp_fail("encryption failed");
-            putmpi(&session,(Buf){enc,r->len});
+        for (int i=0;i<opt.nrecipients;i++) {
+            Key *recipient=pgp_selectkey(opt.recipients[i]);
+            mbedtls_rsa_context *r=&recipient->rsa;
+            byte enc[1024];
+            session.n=0;
+            oct(&session,3); put(&session,recipient->fp+12,8); oct(&session,recipient->alg);
+            if (recipient->kdf) ecdh_encrypt(recipient,&session,info);
+            else {
+                if (mbedtls_rsa_pkcs1_encrypt(r,rng,NULL,info.n,info.p,enc)) pgp_fail("encryption failed");
+                putmpi(&session,(Buf){enc,r->len});
+            }
+            packet(&out,1,session);
         }
-        packet(&out,1,session);
     } else {
         if (!*password()) pgp_fail("error creating passphrase: Invalid passphrase");
         Buf desc=s2k();
@@ -913,6 +1171,8 @@ static Buf seal(Buf data,Key *recipient)
     num(&plain,0xd314,2); pgp_hash(2,plain,(Buf){0},h); put(&plain,h,20);
     oct(&body,1); append(&body,cfb(cipher,key,iv,plain,1));
     packet(&out,18,body);
+    explicit_bzero(key,sizeof key);
+    explicit_bzero(prefix,sizeof prefix);
     pgp_status("END_ENCRYPTION");
     return out;
 }
@@ -933,30 +1193,12 @@ static Buf unseal(int tag,Buf session,Buf body)
         }
         if (!opt.quiet) pgp_msg("encrypted with 1 passphrase");
     } else {
-        if (one(&session)!=3) pgp_fail("unsupported session key version");
-        Buf id=take(&session,8);
-        int alg=one(&session);
-        Key *k=pgp_keys;
-        while (k && (!k->secret.n || memcmp(k->fp+12,id.p,8))) k=k->next;
-        if (!k || k->alg!=alg || (alg!=1 && alg!=2 && !k->kdf)) pgp_fail("decryption failed: No secret key");
-        byte enc[1024],info[1024];
-        size_t n;
-        if (k->kdf) n=ecdh_decrypt(k,session,info);
-        else {
-            unlock(k,NULL);
-            pad(mpi(&session),enc,k->rsa.len);
-            if (mbedtls_rsa_pkcs1_decrypt(&k->rsa,rng,NULL,&n,enc,info,sizeof info))
-                pgp_fail("decryption failed: Bad session key");
-        }
-        if (n<3 ||
-            info[0]<7 || info[0]>9 || n!=keysize(info[0])+3 ||
-            checksum((Buf){info+1,n-3})!=((info[n-2]<<8)|info[n-1]))
-            pgp_fail("decryption failed: Bad session key");
-        cipher=info[0]; memcpy(key,info+1,n-3);
+        pgp_fail("public-key decryption requires GnuPG and gpg-agent");
     }
     if (one(&body)!=1 || body.n<40) pgp_fail("invalid encrypted data");
     pgp_status("BEGIN_DECRYPTION");
     Buf plain=cfb(cipher,key,iv,body,0);
+    explicit_bzero(key,sizeof key);
     Buf signed_data=take(&plain,plain.n-20);
     pgp_hash(2,signed_data,(Buf){0},h);
     if (memcmp(signed_data.p+14,signed_data.p+16,2)) pgp_fail("decryption failed: Bad session key");
@@ -981,9 +1223,11 @@ static Buf decompress(Buf data)
         z.next_out=work; z.avail_out=sizeof work;
         int rc=inflate(&z,Z_NO_FLUSH);
         put(&out,work,sizeof work-z.avail_out);
+        explicit_bzero(work,sizeof work);
         if (rc==Z_STREAM_END) break;
         if (rc!=Z_OK) pgp_fail("invalid compressed data");
     }
+    if (z.avail_in) pgp_fail("trailing compressed data");
     inflateEnd(&z);
     return out;
 }
@@ -1003,126 +1247,17 @@ static Buf compress_data(Buf data)
     return out;
 }
 
-static Buf make_signature(Key *k,int type,Buf data,byte *secret)
-{
-    Signature s={.type=type,.alg=k->alg,.md=opt.digest,.when=time(NULL)};
-    if (s.md<8 || (s.alg==22 && s.md==11)) pgp_fail("weak signature digest");
-    Buf a={0},b={0},out={0};
-    oct(&a,22); oct(&a,33); oct(&a,4); put(&a,k->fp,20);
-    oct(&a,5); oct(&a,2); num(&a,s.when,4);
-    if (type==24) { oct(&a,2); oct(&a,27); oct(&a,12); }
-    if (type==19) {
-        oct(&a,2); oct(&a,27); oct(&a,k->flags);
-        put(&a,"\x04\x0b\x09\x08\x07\x04\x15\x0a\x09\x08\x02\x1e\x01",13);
-    }
-    oct(&b,4); oct(&b,type); oct(&b,k->alg); oct(&b,s.md);
-    num(&b,a.n,2); append(&b,a);
-    s.header=b;
-    byte h[64],sig[1024];
-    sighash(s,data,h);
-    num(&b,10,2); oct(&b,9); oct(&b,16); put(&b,k->fp+12,8);
-    put(&b,h,2);
-    if (k->alg==22) {
-        crypto_ed25519_sign(sig,secret,h,digest(s.md)->size);
-        putmpi(&b,(Buf){sig,32}); putmpi(&b,(Buf){sig+32,32});
-    } else {
-        if (mbedtls_rsa_pkcs1_sign(&k->rsa,rng,NULL,mdtype(s.md),digest(s.md)->size,h,sig))
-            pgp_fail("signing failed");
-        putmpi(&b,(Buf){sig,k->rsa.len});
-    }
-    packet(&out,2,b);
-    if (type<=1) pgp_status("SIG_CREATED %c %d %d %02x %u %s",opt.cmd==PGP_CLEAR?'C':opt.cmd==PGP_DETACH?'D':'S',
-                         k->alg,s.md,type,s.when,k->fpr);
-    return out;
-}
-static void write_mpi(Buf *b,mbedtls_mpi *m)
-{
-    byte v[1024];
-    size_t n=mbedtls_mpi_size(m);
-    if (n>sizeof v || mbedtls_mpi_write_binary(m,v,n)) pgp_fail("invalid RSA parameter");
-    putmpi(b,(Buf){v,n});
-}
-static Buf protect(Buf pub,Buf material,char *pass)
-{
-    Buf body={0};
-    append(&body,pub);
-    if (*pass) {
-        byte iv[16],key[32],h[20];
-        rng(NULL,iv,16);
-        Buf desc=s2k();
-        oct(&body,254); oct(&body,9); append(&body,desc); put(&body,iv,16);
-        derive(&desc,9,key);
-        pgp_hash(2,material,(Buf){0},h); put(&material,h,20);
-        append(&body,cfb(9,key,iv,material,1));
-    } else {
-        oct(&body,0); append(&body,material); num(&body,checksum(material),2);
-    }
-    return body;
-}
-static Buf pgp_generate(int argc,char **args)
-{
-    if (!argc || argc>4 || !*args[0] || strlen(args[0])>4096) pgp_fail("invalid user ID");
-    char *algo=argc>1?args[1]:"default";
-    if (argc>3 && strcmp(args[3],"0") && strcmp(args[3],"never")) pgp_fail("unsupported expiration");
-    int with_subkey=!strcasecmp(algo,"default") && (argc<3 || !strcasecmp(args[2],"default"));
-    int ed=!strcasecmp(algo,"ed25519") || !strcasecmp(algo,"default");
-    int bits=!strcasecmp(algo,"rsa2048")?2048:!strcasecmp(algo,"rsa4096")?4096:3072;
-    if (!ed && strcasecmp(algo,"default") && strcasecmp(algo,"rsa") &&
-        strcasecmp(algo,"rsa3072") && bits==3072) pgp_fail("unsupported key algorithm");
-    char *pass=password();
-    Buf pub={0},material={0},body={0},block={0},data={0};
-    oct(&pub,4); num(&pub,time(NULL),4); oct(&pub,ed?22:1);
-    byte sk[64]={0};
-    mbedtls_rsa_context rsa;
-    if (ed) {
-        byte seed[32],point[33]={64};
-        rng(NULL,seed,32); putmpi(&material,(Buf){seed,32});
-        crypto_ed25519_key_pair(sk,point+1,seed);
-        oct(&pub,sizeof edoid); put(&pub,edoid,sizeof edoid); putmpi(&pub,(Buf){point,33});
-    } else {
-        mbedtls_rsa_init(&rsa);
-        if (mbedtls_rsa_gen_key(&rsa,rng,NULL,bits,65537)) pgp_fail("key generation failed");
-        write_mpi(&pub,&rsa.N); write_mpi(&pub,&rsa.E);
-        write_mpi(&material,&rsa.D); write_mpi(&material,&rsa.Q);
-        write_mpi(&material,&rsa.P); write_mpi(&material,&rsa.QP);
-    }
-    Key *k=parsekey(pub,0);
-    if (!ed && mbedtls_rsa_copy(&k->rsa,&rsa)) pgp_fail("key generation failed");
-    k->flags=ed || (argc>2 && !strcmp(args[2],"sign"))?3:15;
-    body=protect(pub,material,pass);
-    packet(&block,5,body);
-    Buf uid={(byte *)args[0],strlen(args[0])};
-    packet(&block,13,uid);
-    keyprefix(&data,pub); oct(&data,180); num(&data,uid.n,4); append(&data,uid);
-    append(&block,make_signature(k,19,data,sk));
-    if (with_subkey) {
-        byte scalar[32],rev[32],point[33]={64};
-        rng(NULL,scalar,32);
-        scalar[0]&=248; scalar[31]=(scalar[31]&127)|64;
-        crypto_x25519_public_key(point+1,scalar);
-        for (int i=0;i<32;i++) rev[i]=scalar[31-i];
-        Buf sub={0},sec={0},binding={0};
-        oct(&sub,4); num(&sub,k->created,4); oct(&sub,18);
-        oct(&sub,sizeof cvoid_bytes); put(&sub,cvoid_bytes,sizeof cvoid_bytes);
-        putmpi(&sub,(Buf){point,33}); num(&sub,0x03010807,4);
-        putmpi(&sec,(Buf){rev,32});
-        packet(&block,7,protect(sub,sec,pass));
-        keyprefix(&binding,pub); keyprefix(&binding,sub);
-        append(&block,make_signature(k,24,binding,sk));
-    }
-    return block;
-}
-static char *secretpath;
-static void loadring(char *path,int secret)
+static void loadring(char *path)
 {
     struct stat st;
     if (lstat(path,&st)) {
         if (errno!=ENOENT) pgp_fail(strerror(errno));
-        if (opt.verifier) pgp_msg("keyblock resource '%s': No such file or directory",path);
+        if (opt.verifier || opt.nrings>1) {
+            pgp_msg("keyblock resource '%s': No such file or directory",path);
+            opt.ring_error=1;
+        }
         return;
     }
-    if (secret && (!S_ISREG(st.st_mode) || st.st_uid!=geteuid() || (st.st_mode&077)))
-        pgp_fail("unsafe secret keyring permissions");
     Buf in=pgp_readfile(path);
     if (!in.n) return;
     if (in.n>=12 && !memcmp(in.p+8,"KBXf",4)) {
@@ -1130,75 +1265,29 @@ static void loadring(char *path,int secret)
             Buf record=in;
             unsigned n=getnum(&record,4);
             if (n<5) pgp_fail("invalid keybox");
-            record=take(&in,n); take(&record,4);
-            if (one(&record)!=2) continue;
-            take(&record,3);
+            record=take(&in,n);
+            byte *start=record.p;
+            take(&record,4);
+            int type=one(&record);
+            if (type==0 || type==1 || type==3) continue;
+            if (type!=2 || n<36 || one(&record)!=1) pgp_fail("unsupported keybox record");
+            byte sum[20];
+            pgp_hash(2,(Buf){start,n-20},(Buf){0},sum);
+            if (memcmp(start+n-20,sum,20)) pgp_fail("invalid keybox checksum");
+            take(&record,2);
             unsigned off=getnum(&record,4),size=getnum(&record,4);
-            if (off>n || size>n-off) pgp_fail("invalid keybox");
-            parsekeys((Buf){record.p-16+off,size});
+            if (off<16 || off>n-20 || size>n-20-off) pgp_fail("invalid keybox");
+            parsekeys((Buf){start+off,size});
         }
-    } else parsekeys(decode(in));
+    } else {
+        if (!(in.p[0]&128)) pgp_fail("invalid binary keyring");
+        parsekeys(in);
+    }
 }
-static void storekeys(char *path,Buf data)
-{
-    if (!data.n) return;
-    int fd=open(path,O_WRONLY|O_APPEND|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);
-    struct stat st;
-    if (fd<0 || fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_uid!=geteuid() ||
-        st.st_nlink!=1 || (st.st_mode&077) || flock(fd,LOCK_EX)) pgp_fail("cannot update keyring");
-    writeall(fd,data);
-    if (close(fd)) pgp_fail("keyring write failed");
-}
-static void importkeys(Buf in)
-{
-    Key **start=tail;
-    parsekeys(in);
-    if (!*start) nodata(0);
-    int count=0,added=0,secrets=0,priv=0;
-    Buf pub={0},sec={0};
-    for (Key *k=*start;k;k=k->next) {
-        if (k!=k->primary) continue;
-        count++;
-        if (!k->valid || !k->uid) { pgp_msg("key %s: no valid user IDs",k->fpr+24); continue; }
-        int existing=0,have_secret=0;
-        for (Key *p=pgp_keys;p!=k;p=p->next) if (!strcmp(p->fpr,k->fpr)) {
-            existing=1;
-            if (p->secret.n) have_secret=1;
-        }
-        if (!existing) { append(&pub,k->block); added++; }
-        if (k->secret.n) {
-            secrets++;
-            if (!have_secret) { append(&sec,k->private_block); priv++; }
-        }
-        if (opt.cmd==PGP_GENERATE) pgp_status("KEY_CREATED P %s",k->fpr);
-        else {
-            if (!opt.quiet) pgp_msg("key %s: public key \"%s\" %s",k->fpr+24,k->uid,existing?"not changed":"imported");
-            if (!existing) pgp_status("IMPORTED %s %s",k->fpr+24,k->uid);
-            pgp_status("IMPORT_OK %d %s",!existing,k->fpr);
-        }
-    }
-    if (!opt.dry) {
-        if (pub.n && strlen(opt.ring)>=4 && !strcmp(opt.ring+strlen(opt.ring)-4,".kbx"))
-            pgp_fail("writing keyboxes is unsupported");
-        storekeys(opt.ring,pub); storekeys(secretpath,sec);
-    }
-    if (opt.cmd==PGP_GENERATE) {
-        if (!priv) pgp_fail("key generation failed");
-        return;
-    }
-    if (!opt.quiet) {
-        pgp_msg("Total number processed: %d",count);
-        if (added) pgp_msg("              imported: %d",added);
-        if (count>added) pgp_msg("             unchanged: %d",count-added);
-        if (secrets) pgp_msg("      secret keys read: %d",secrets);
-        if (priv) pgp_msg("  secret keys imported: %d",priv);
-    }
-    pgp_status("IMPORT_RES %d 0 %d 0 %d 0 0 0 0 %d %d %d 0 0 0",count,added,count-added,secrets,priv,secrets-priv);
-}
-static void showkey(Key *k,int secret)
+static void showkey(Key *k)
 {
     int sub=k!=k->primary;
-    char *tag=secret?(sub?"ssb":"sec"):(sub?"sub":"pub");
+    char *tag=sub?"sub":"pub";
     char *uid=k->uid;
     char caps[10]={0};
     if (k->flags&2) strcat(caps,"s");
@@ -1207,7 +1296,7 @@ static void showkey(Key *k,int secret)
     if (k->flags&32) strcat(caps,"a");
     if (opt.colon) {
         char expiry[16]="";
-        if (k->expires) snprintf(expiry,sizeof expiry,"%u",k->expires);
+        if (k->expires) snprintf(expiry,sizeof expiry,"%llu",(unsigned long long)k->expires);
         printf("%s:%s:%d:%d:%s:%u:%s:::::%s",tag,k->revoked?"r":"-",k->bits,k->alg,k->fpr+24,k->created,expiry,caps);
         if (!sub) {
             int flags=0;
@@ -1217,7 +1306,7 @@ static void showkey(Key *k,int secret)
             if (flags&12) putchar('E');
             if (flags&32) putchar('A');
         }
-        printf(":::::%s:::0:\nfpr:::::::::%s:\n",k->alg==22?"ed25519":k->alg==18?"cv25519":"",k->fpr);
+        printf(":::::%s:::0:\nfpr:::::::::%s:\n",k->curve?k->curve->name:k->alg==22?"ed25519":k->alg==18?"cv25519":"",k->fpr);
         if (uid) {
             byte h[20];
             pgp_hash(3,(Buf){(byte *)uid,strlen(uid)},(Buf){0},h);
@@ -1227,8 +1316,9 @@ static void showkey(Key *k,int secret)
         }
     } else {
         printf("%s   ",tag);
-        if (k->alg==22 || k->alg==18) printf("%s",k->alg==22?"ed25519":"cv25519");
-        else printf("%s%d",k->alg==19?"nistp":"rsa",k->bits);
+        if (k->curve) printf("%s",k->curve->name);
+        else if (k->alg==22 || k->alg==18) printf("%s",k->alg==22?"ed25519":"cv25519");
+        else printf("%s%d",k->alg==17?"dsa":k->alg==16?"elg":"rsa",k->bits);
         printf(" %s [",datefmt(k->created,0));
         for (char *p=caps;*p;p++) putchar(*p-'a'+'A');
         puts("]");
@@ -1238,17 +1328,16 @@ static void showkey(Key *k,int secret)
 }
 static void listkeys(Key *start,int n,char **args)
 {
-    int secret=opt.cmd==PGP_SECRET || opt.cmd==PGP_SECLIST;
-    int exporting=opt.cmd==PGP_SECRET || opt.cmd==PGP_EXPORT;
+    int exporting=opt.cmd==PGP_EXPORT;
     Buf out={0};
     int count=0;
     for (Key *k=start;k;k=k->next) {
-        if (k!=k->primary || (secret && !k->secret.n) || (!secret && k->secret.n && opt.cmd!=PGP_SHOW)) continue;
+        if (k!=k->primary) continue;
         int match=!n;
         for (int i=0;i<n;i++) if (pgp_matches(k,args[i])) match=1;
         if (!match) continue;
         if (exporting) {
-            append(&out,secret?k->private_block:k->block);
+            append(&out,k->block);
             pgp_status("EXPORTED %s",k->fpr);
         } else {
             if (!count && !opt.colon && !n && opt.cmd!=PGP_SHOW) {
@@ -1256,74 +1345,40 @@ static void listkeys(Key *start,int n,char **args)
                 for (size_t j=0;j<strlen(opt.ring);j++) putchar('-');
                 putchar('\n');
             }
-            for (Key *p=k;p && p->primary==k;p=p->next) showkey(p,secret);
+            for (Key *p=k;p && p->primary==k;p=p->next) showkey(p);
             if (!opt.colon) putchar('\n');
         }
         count++;
     }
     if (exporting) {
         if (!count) pgp_msg("WARNING: nothing exported");
-        else pgp_output(opt.armor?armor(out,secret?"PRIVATE KEY BLOCK":"PUBLIC KEY BLOCK"):out,NULL);
-        pgp_status("EXPORT_RES %d %d %d",count,secret?count:0,count);
-    } else if (!count && n) pgp_fail(secret?"error reading key: No secret key":"error reading key: No public key");
+        else pgp_output(opt.armor?armor(out,"PUBLIC KEY BLOCK"):out,NULL);
+        pgp_status("EXPORT_RES %d %d %d",count,0,count);
+    } else if (!count && n) pgp_fail("error reading key: No public key");
 }
 
-static Key *pgp_selectkey(int sign)
+static Key *pgp_selectkey(const char *name)
 {
-    const char *name=sign?opt.user:opt.recipient;
     Key *found=NULL;
-    if (!sign && !name) pgp_fail("no valid addressees");
     for (Key *k=pgp_keys;k;k=k->next) {
         if (!usable(k) || !usable(k->primary) || (!pgp_matches(k,name) && !pgp_matches(k->primary,name))) continue;
-        if (sign) {
-            if (k->secret.n && (k->flags&2) && (k->alg==1 || k->alg==3 || k->alg==22)) return k;
-        } else if ((k->flags&12) && (k->alg==1 || k->alg==2 || k->kdf)) {
+        if ((k->flags&12) && (k->alg==1 || k->alg==2 || k->kdf)) {
             if (found && strcmp(found->primary->fpr,k->primary->fpr)) pgp_fail("ambiguous recipient");
             found=k;
         }
     }
     if (!found) {
-        if (sign) {
-            if (!opt.user) pgp_msg("no default secret key: No secret key");
-            else pgp_msg("skipped \"%s\": No secret key",opt.user);
-            pgp_fail("signing failed: No secret key");
-        }
         pgp_msg("%s: skipped: No public key",name);
         pgp_fail("encryption failed: No public key");
     }
-    if (!opt.trust && !found->primary->secret.n && strcasecmp(name,found->primary->fpr))
-        pgp_fail("encryption failed: Unusable public key");
+    if (!opt.trust && strcasecmp(name,found->primary->fpr))
+        pgp_fail("recipient trust requires GnuPG and a trust database");
     return found;
 }
 static void pgp_create(Buf data)
 {
-    Buf signed_packet={0},out={0};
-    int clear=opt.cmd==PGP_CLEAR,text=opt.text || clear;
-    if (opt.sign) {
-        Key *k=pgp_selectkey(1);
-        byte secret[64];
-        unlock(k,secret);
-        pgp_status("BEGIN_SIGNING H%d",opt.digest);
-        signed_packet=make_signature(k,text,text?pgp_canonical(data,clear):data,secret);
-        if (clear || opt.cmd==PGP_DETACH) {
-            if (clear) {
-                str(&out,"-----BEGIN PGP SIGNED MESSAGE-----\nHash: ");
-                str(&out,hashes[opt.digest]); str(&out,"\n\n");
-                while (data.n) {
-                    Buf l=pgp_line(&data);
-                    if (first(l,"-")) str(&out,"- ");
-                    append(&out,l); oct(&out,'\n');
-                }
-            }
-            append(&out,clear || opt.armor?armor(signed_packet,"SIGNATURE"):signed_packet);
-            pgp_output(out,clear || opt.armor?".asc":".sig");
-            return;
-        }
-        Buf pre={0};
-        oct(&pre,3); oct(&pre,text); oct(&pre,opt.digest); oct(&pre,k->alg);
-        put(&pre,k->fp+12,8); oct(&pre,1);
-        packet(&out,4,pre);
-    }
+    Buf out={0};
+    int text=opt.text;
     Buf literal={0};
     char *name=opt.name && strcmp(opt.name,"-")?opt.name:"";
     if (strrchr(name,'/')) name=strrchr(name,'/')+1;
@@ -1331,9 +1386,9 @@ static void pgp_create(Buf data)
     if (n>255) pgp_fail("file name too long");
     oct(&literal,text?'t':'b'); oct(&literal,n); str(&literal,name); num(&literal,time(NULL),4);
     append(&literal,text?pgp_canonical(data,0):data);
-    packet(&out,11,literal); append(&out,signed_packet);
+    packet(&out,11,literal);
     out=compress_data(out);
-    if (opt.cmd==PGP_ENCRYPT || opt.sym) out=seal(out,opt.cmd==PGP_ENCRYPT?pgp_selectkey(0):NULL);
+    if (opt.cmd==PGP_ENCRYPT || opt.sym) out=seal(out);
     pgp_output(opt.armor?armor(out,"MESSAGE"):out,opt.armor?".asc":".gpg");
 }
 static Buf detached(int n,char **args)
@@ -1342,14 +1397,8 @@ static Buf detached(int n,char **args)
     if (n>1) {
         for (int i=1;i<n;i++) append(&data,pgp_readfile(args[i]));
     } else {
-        const char *path=opt.name;
-        size_t len=path?strlen(path):0;
-        if (len>4 && (!strcmp(path+len-4,".sig") || !strcmp(path+len-4,".asc"))) {
-            char *p=strndup(path,len-4);
-            if (p && !access(p,R_OK)) return pgp_readfile(p);
-        }
         if (opt.verifier) { pgp_msg("no signed data"); pgp_fail("can't hash datafile: No data"); }
-        data=pgp_readfile(NULL);
+        pgp_fail("no signed data");
     }
     return data;
 }
@@ -1359,15 +1408,21 @@ static void process(Buf input,int n,char **args)
     int clear=first(input,"-----BEGIN PGP SIGNED MESSAGE-----"),literal=0,checked=0,external=0;
     if (clear) {
         if (n>1) pgp_fail("not a detached signature");
-        pgp_line(&input);
-        while (input.n && pgp_line(&input).n) {}
+        if (pgp_line(&input).n!=34) pgp_fail("invalid cleartext header");
+        while (input.n) {
+            Buf header=pgp_line(&input);
+            if (!header.n) break;
+            if (!first(header,"Hash: ")) pgp_fail("invalid cleartext armor header");
+        }
         while (input.n && !first(input,"-----BEGIN PGP SIGNATURE-----")) {
             Buf l=pgp_line(&input);
             if (first(l,"- ")) take(&l,2);
+            else if (first(l,"-")) pgp_fail("invalid dash escaping");
             append(&data,l); oct(&data,'\n');
         }
     }
     Buf in=decode(input);
+    Buf expected[32];
     int depth=0,onepass=0;
     unsigned packets=0;
     while (in.n) {
@@ -1380,8 +1435,8 @@ static void process(Buf input,int n,char **args)
             if (tag==2) {
                 Signature s=pgp_signature(b);
                 printf(":signature packet: algo %d, keyid %s\n",s.alg,s.issuer.n?hex(s.issuer.p+s.issuer.n-8,8):"0000000000000000");
-                printf("\tversion 4, created %u, md5len 0, sigclass 0x%02x\n\tdigest algo %d, begin of digest %02x %02x\n",
-                       s.when,s.type,s.md,s.check.p[0],s.check.p[1]);
+                printf("\tversion %d, created %u, md5len 0, sigclass 0x%02x\n\tdigest algo %d, begin of digest %02x %02x\n",
+                       s.version,s.when,s.type,s.md,s.check.p[0],s.check.p[1]);
             } else if (tag==11) {
                 int mode=one(&b); Buf filename=take(&b,one(&b));
                 printf(":literal data packet:\n\tmode %c (%X), created %u, name=\"%.*s\",\n",mode,mode,getnum(&b,4),(int)filename.n,filename.p);
@@ -1393,7 +1448,7 @@ static void process(Buf input,int n,char **args)
             } else printf(":%s packet:\n",tag==6?"public key":tag==13?"user ID":tag==18?"encrypted data":tag==3?"symkey enc":"unknown");
             continue;
         }
-        if (tag==10 && b.n==3 && first(b,"PGP")) continue;
+        if (tag==10 && packets==1 && b.n==3 && first(b,"PGP")) continue;
         if (tag==8 || tag==1 || tag==3) {
             if (++depth>5 || checked || literal || clear || onepass) pgp_fail("unexpected packet");
             if (tag==8) {
@@ -1406,19 +1461,29 @@ static void process(Buf input,int n,char **args)
             }
         } else if (tag==4) {
             if (clear || literal || checked || b.n!=13 || *b.p!=3) pgp_fail("unexpected signature packet");
-            onepass++;
+            if (onepass==32 || (onepass && expected[onepass-1].p[12])) pgp_fail("invalid signature sequence");
+            expected[onepass++]=b;
         } else if (tag==11) {
             if (n>1 || clear || literal || checked) pgp_fail("unexpected literal data");
+            if (onepass && expected[onepass-1].p[12]!=1) pgp_fail("missing one-pass signature");
             literal=1;
             int mode=one(&b);
             take(&b,one(&b)); unsigned when=getnum(&b,4);
-            pgp_status("PLAINTEXT %02X %u ",mode,when);
-            pgp_status("PLAINTEXT_LENGTH %zu",b.n);
+            if (opt.cmd!=PGP_VERIFY) {
+                pgp_status("PLAINTEXT %02X %u ",mode,when);
+                pgp_status("PLAINTEXT_LENGTH %zu",b.n);
+            }
             data=b;
         } else if (tag==2) {
+            if (onepass) {
+                Signature s=pgp_signature(b);
+                byte *pre=expected[--onepass].p;
+                if (!literal || pre[1]!=s.type || pre[2]!=s.md || pre[3]!=s.alg ||
+                    !s.issuer.n || memcmp(pre+4,s.issuer.p+s.issuer.n-8,8))
+                    pgp_fail("one-pass signature mismatch");
+            } else if (literal) pgp_fail("unexpected signature after literal data");
             if (!literal && !clear && !external) { data=detached(n,args); external=1; }
             pgp_verify(b,data,clear); checked++;
-            if (onepass) onepass--;
         } else pgp_fail("unexpected packet");
     }
     if (opt.cmd==PGP_PACKETS) return;
@@ -1467,7 +1532,7 @@ static void print_hash(char *path)
 enum option_code { PGP_HELP=100,PGP_VERSION,PGP_DUMP,PGP_HOME,PGP_RING,PGP_OUT,PGP_PASS,PGP_PASSFILE,PGP_PASSFD,
     PGP_STATUS,PGP_USER,PGP_RECIP,PGP_YES,PGP_QUIET,PGP_COLON,PGP_ASCII,PGP_FINGER,PGP_DRY,PGP_TRUST,PGP_TEXTMODE,
     PGP_MD,PGP_CIPHER,PGP_S2KMD,PGP_S2KCOUNT,PGP_COMPRESS,PGP_LEVEL,PGP_PRINTMD,PGP_IGNORE,PGP_IMPORTOPT,PGP_LISTOPT,
-    PGP_EVEN,PGP_NOARMOR };
+    PGP_BATCH,PGP_NODEFAULT,PGP_EVEN,PGP_NOARMOR };
 struct option_spec { const char *name; char letter; int code,arg; };
 static const struct option_spec options[]={
     {"help",'h',PGP_HELP},{"version",0,PGP_VERSION},{"dump-options",0,PGP_DUMP},
@@ -1485,8 +1550,8 @@ static const struct option_spec options[]={
     {"dearmor",0,PGP_UNARMOR},{"dearmour",0,PGP_UNARMOR},{"enarmor",0,PGP_ARMOR},{"enarmour",0,PGP_ARMOR},
     {"print-md",0,PGP_PRINTMD},{"print-mds",0,PGP_HASH},{"with-colons",0,PGP_COLON},
     {"passphrase",0,PGP_PASS,1},{"passphrase-file",0,PGP_PASSFILE,1},{"passphrase-fd",0,PGP_PASSFD,1},
-    {"pinentry-mode",0,PGP_IGNORE,1},{"batch",0,PGP_IGNORE},{"yes",0,PGP_YES},{"no",0,PGP_IGNORE},
-    {"no-tty",0,PGP_IGNORE},{"no-options",0,PGP_IGNORE},{"no-default-keyring",0,PGP_IGNORE},
+    {"pinentry-mode",0,PGP_IGNORE,1},{"batch",0,PGP_BATCH},{"yes",0,PGP_YES},{"no",0,PGP_IGNORE},
+    {"no-tty",0,PGP_BATCH},{"no-options",0,PGP_IGNORE},{"no-default-keyring",0,PGP_NODEFAULT},
     {"no-auto-key-retrieve",0,PGP_IGNORE},{"no-symkey-cache",0,PGP_IGNORE},{"no-autostart",0,PGP_IGNORE},
     {"no-permission-warning",0,PGP_IGNORE},{"no-greeting",0,PGP_IGNORE},{"no-emit-version",0,PGP_IGNORE},
     {"no-comments",0,PGP_IGNORE},{"no-version",0,PGP_IGNORE},{"no-use-agent",0,PGP_IGNORE},
@@ -1526,20 +1591,32 @@ static void pgp_option(int code,char *v)
         pgp_finish(0);
     case PGP_VERSION:
         printf("%s (GnuPG) 2.4.7\nbash-os OpenPGP (mbed TLS and Monocypher)\n",pgp_prog);
-        if (!opt.verifier) printf("\nHome: %s\nSupported algorithms:\nPubkey: RSA, ECDH, EDDSA\nCipher: AES, AES192, AES256\nHash: SHA1, RIPEMD160, SHA256, SHA384, SHA512, SHA224\nCompression: Uncompressed, ZIP, ZLIB\n",opt.home);
+        if (!opt.verifier) printf("\nHome: %s\nSupported algorithms:\nPubkey: RSA, DSA, ECDH, ECDSA, EDDSA\nCipher: AES, AES192, AES256\nHash: SHA1, RIPEMD160, SHA256, SHA384, SHA512, SHA224\nCompression: Uncompressed, ZIP, ZLIB\n",opt.home);
         pgp_finish(0);
     case PGP_DUMP:
         for (const struct option_spec *p=options;p->name && (!opt.verifier || p->code!=PGP_VERIFY);p++) printf("--%s\n",p->name);
         pgp_finish(0);
     case PGP_HOME: opt.home=v; break;
-    case PGP_RING: if (opt.ring) pgp_fail("multiple keyrings are unsupported"); opt.ring=v; break;
+    case PGP_RING: opt.rings[opt.nrings++]=v; break;
+    case PGP_NODEFAULT: opt.no_default=1; break;
+    case PGP_BATCH: opt.batch=1; break;
     case PGP_OUT: opt.output=v; break;
-    case PGP_PASS: opt.pass=v; break;
+    case PGP_PASS: {
+        Buf pass={0};
+        str(&pass,v); explicit_bzero(v,strlen(v)); opt.pass=(char *)pass.p;
+        break;
+    }
     case PGP_PASSFILE: opt.passfile=v; break;
     case PGP_PASSFD: opt.passfd=pgp_number(v); break;
-    case PGP_STATUS: opt.status=pgp_number(v); break;
+    case PGP_STATUS: {
+        int fd=pgp_number(v), flags=fcntl(fd,F_GETFL);
+        if (flags<0 || (flags&O_ACCMODE)==O_RDONLY)
+            pgp_fail("Fatal: status-fd is invalid: Bad file descriptor");
+        opt.status=fd;
+        break;
+    }
     case PGP_USER: opt.user=v; break;
-    case PGP_RECIP: if (opt.recipient) pgp_fail("multiple recipients are unsupported"); opt.recipient=v; break;
+    case PGP_RECIP: opt.recipients[opt.nrecipients++]=v; break;
     case PGP_YES: opt.yes=1; break;
     case PGP_QUIET: opt.quiet=1; break;
     case PGP_COLON: opt.colon=1; break;
@@ -1570,7 +1647,7 @@ static void pgp_option(int code,char *v)
         break;
     case PGP_IMPORTOPT: if (strstr(v,"show-only")) opt.dry=2; else pgp_fail("unsupported import option"); break;
     case PGP_LISTOPT: if (strstr(v,"show-only-fpr-mbox")) pgp_fail("unsupported list option"); break;
-    case PGP_EVEN: if (hashid(v)>=8) pgp_fail("unsupported weak digest setting"); break;
+    case PGP_EVEN: opt.weak|=1u<<hashid(v); break;
     case PGP_IGNORE: break;
     case PGP_PRINTMD: pgp_command(PGP_HASH); opt.hash=""; break;
     default: pgp_command(code);
@@ -1596,7 +1673,15 @@ static int pgp_parse(int argc,char **argv)
                     p=q;
                 }
             }
+            if (p && !strcmp(p->name,"enable-special-filenames"))
+                pgp_fail("special filenames require GnuPG");
             if (!p || ambiguous) {
+                if (!strcmp(arg,"--card-status") || !strcmp(arg,"--card-edit"))
+                    pgp_fail("smart card access requires GnuPG and its agent");
+                if (!strcmp(arg,"--keyserver") || !strcmp(arg,"--recv-keys") || !strcmp(arg,"--send-keys"))
+                    pgp_fail("keyserver access requires GnuPG and dirmngr");
+                if (!strcmp(arg,"--check-trustdb") || !strcmp(arg,"--update-trustdb"))
+                    pgp_fail("trust database support requires GnuPG");
                 pgp_msg("%s option \"%s\"",ambiguous?"ambiguous":"invalid",arg);
                 pgp_finish(2);
             }
@@ -1613,13 +1698,118 @@ static int pgp_parse(int argc,char **argv)
     }
     return i;
 }
+/* A keybox is only one part of a GnuPG home. Its writer must also speak
+   to the agent, honor dotlocks, and maintain the trust database. Decide
+   before consuming input, opening outputs or changing the argument list.
+   Keep self-contained filters here; use the installed policy engine for
+   verification and operations that depend on the user's configuration. */
+static int local_filter(int argc,char **argv)
+{
+    int filter=0;
+    for (int i=1;i<argc;i++) {
+        const char *a=argv[i];
+        if (!strcmp(a,"--")) break;
+        if (*a!='-' || !a[1]) break;
+        if (!strcmp(a,"--enarmor") || !strcmp(a,"--dearmor") ||
+            !strcmp(a,"--print-mds") || !strcmp(a,"--store")) filter=1;
+        else if (!strcmp(a,"--print-md")) {
+            if (++i==argc) return 0;
+            int supported=0;
+            for (int j=1;j<=11;j++)
+                if (hashes[j] && !strcasecmp(argv[i],j==3?"RIPEMD160":hashes[j])) supported=1;
+            if (!supported) return 0;
+            filter=1;
+        } else if (!strcmp(a,"-o") || !strcmp(a,"--output") || !strcmp(a,"--homedir") ||
+                   !strcmp(a,"--keyring")) {
+            if (++i==argc) return 0;
+        } else if (strcmp(a,"--batch") && strcmp(a,"--yes") && strcmp(a,"--no-options") &&
+                   strcmp(a,"--no-default-keyring") && strcmp(a,"--with-colons") &&
+                   strcmp(a,"-a") && strcmp(a,"--armor")) return 0;
+    }
+    return filter;
+}
+
+static void secret_destination(const char *path)
+{
+    struct stat st;
+    if (path && strcmp(path,"-")) {
+        if (!lstat(path,&st)) {
+            if (!S_ISREG(st.st_mode) || st.st_uid!=geteuid() ||
+                st.st_nlink!=1 || (st.st_mode&077)) pgp_fail("unsafe secret key destination");
+        } else if (errno!=ENOENT) pgp_fail(strerror(errno));
+    } else if (fstat(1,&st) || isatty(1) || (S_ISREG(st.st_mode) &&
+               (st.st_uid!=geteuid() || st.st_nlink!=1 || fchmod(1,0600))))
+        pgp_fail("unsafe secret key destination");
+}
+
+static void installed(int argc,char **argv,int verifier)
+{
+    struct stat st,self;
+    const char *path=verifier?"/usr/bin/gpgv":"/usr/bin/gpg";
+    if (!verifier && local_filter(argc,argv)) return;
+    if (stat(path,&st)) {
+        if (errno==ENOENT || errno==ENOTDIR) return;
+        pgp_fail(strerror(errno));
+    }
+    if (!S_ISREG(st.st_mode) || access(path,X_OK)) return;
+    /* Standalone installations can link command names back to bash. */
+    if (stat("/proc/self/exe",&self) || (st.st_dev==self.st_dev && st.st_ino==self.st_ino)) return;
+
+    int exporting=0;
+    char *dest=NULL;
+    for (int i=1;!verifier && i<argc;i++) {
+        char *a=argv[i];
+        if (!strcmp(a,"--")) break;
+        if (!strncmp(a,"--export-se",11)) exporting=1;
+        size_t optlen=strcspn(a,"=");
+        if (optlen>=4 && optlen<=8 && !strncmp(a,"--output",optlen)) {
+            if (a[optlen]) dest=a+optlen+1;
+            else if (i+1<argc) dest=argv[++i];
+        } else if (a[0]=='-' && a[1] && a[1]!='-') {
+            const char *o=a+1+strspn(a+1,"abcedqstv");
+            if (*o=='o') {
+                if (o[1]) dest=(char *)o+1;
+                else if (i+1<argc) dest=argv[++i];
+            }
+        } else if (!strcmp(a,"--passphrase") || !strncmp(a,"--passphrase=",13)) {
+            /* Never put a caller's literal secret in the exec argument
+               vector. An anonymous pipe carries exactly one line. */
+            int separate=!a[12],fds[2];
+            if (separate && i+1==argc) pgp_fail("missing argument for option \"--passphrase\"");
+            char *secret=separate?argv[i+1]:a+13;
+            size_t len=strlen(secret);
+            if (len>=PIPE_BUF || strchr(secret,'\n') || pipe(fds)) pgp_fail("use --passphrase-fd");
+            int fd=fcntl(fds[0],F_DUPFD,10);
+            if (fd<0) pgp_fail("cannot pass secret to GnuPG");
+            close(fds[0]);
+            writeall(fds[1],(Buf){(byte *)secret,len});
+            writeall(fds[1],(Buf){(byte *)"\n",1});
+            close(fds[1]);
+            explicit_bzero(secret,len);
+            if (asprintf(&argv[i],"--passphrase-fd=%d",fd)<0) pgp_fail("out of memory");
+            if (separate) {
+                memmove(argv+i+1,argv+i+2,(argc-i-1)*sizeof *argv);
+                argc--;
+            }
+        }
+    }
+    if (exporting) secret_destination(dest);
+    argv[0]=(char *)pgp_prog;
+    execv(path,argv);
+    pgp_fail(strerror(errno));
+}
+
 static void mainpart(int argc,char **argv,int verifier)
 {
     bos_pipe_as_given();
     if (prctl(PR_SET_DUMPABLE,0)<0) _exit(2);
     umask(077);
     pgp_prog=verifier?"gpgv":"gpg";
+    installed(argc,argv,verifier);
     opt.verifier=verifier;
+    opt.rings=calloc(argc+1,sizeof(char *));
+    opt.recipients=calloc(argc+1,sizeof(char *));
+    if (!opt.rings || !opt.recipients) pgp_fail("out of memory");
     opt.passfd=opt.status=-1;
     opt.cipher=9; opt.digest=opt.s2k=10; opt.count=255; opt.compression=1;
     opt.home=getenv("GNUPGHOME");
@@ -1646,33 +1836,29 @@ static void mainpart(int argc,char **argv,int verifier)
         for (int j=0;j<n;j++) print_hash(args[j]);
         pgp_finish(0);
     }
+    if (opt.cmd==PGP_GENERATE || opt.sign || opt.cmd==PGP_SECRET || opt.cmd==PGP_SECLIST)
+        pgp_fail("secret key operations require GnuPG and gpg-agent");
+    if (opt.cmd==PGP_IMPORT)
+        pgp_fail("keyring updates require GnuPG keybox and locking support");
     if (opt.passfd>=0 || opt.passfile) password();
-    if (!opt.ring) {
-        opt.ring=join(opt.home,verifier?"/trustedkeys.gpg":"/pubring.gpg");
-        char *box=join(opt.home,verifier?"/trustedkeys.kbx":"/pubring.kbx");
-        if (access(opt.ring,F_OK) && !access(box,F_OK)) opt.ring=box;
-    } else if (!strchr(opt.ring,'/')) opt.ring=join(join(opt.home,"/"),opt.ring);
-    secretpath=join(opt.home,"/secring.gpg");
-    if (opt.cmd==PGP_GENERATE || (opt.cmd==PGP_IMPORT && !opt.dry)) {
-        if (mkdir(opt.home,0700) && errno!=EEXIST) pgp_fail(strerror(errno));
-        struct stat st;
-        if (lstat(opt.home,&st) || !S_ISDIR(st.st_mode) || st.st_uid!=geteuid() || (st.st_mode&022))
-            pgp_fail("unsafe home directory");
+    if (opt.cmd!=PGP_SHOW && opt.cmd!=PGP_PACKETS && opt.cmd!=PGP_STORE && !opt.sym) {
+        if (!opt.nrings && !opt.no_default) {
+            char *old=join(opt.home,verifier?"/trustedkeys.gpg":"/pubring.gpg");
+            char *box=join(opt.home,verifier?"/trustedkeys.kbx":"/pubring.kbx");
+            opt.rings[opt.nrings++]=access(box,F_OK)?old:box;
+        }
+        for (int j=0;j<opt.nrings;j++) {
+            char *path=opt.rings[j];
+            if (!strchr(path,'/')) path=join(join(opt.home,"/"),path);
+            if (!opt.ring) opt.ring=path;
+            loadring(path);
+        }
     }
-    if (opt.cmd!=PGP_SHOW && opt.cmd!=PGP_PACKETS && opt.cmd!=PGP_STORE && (opt.cmd!=PGP_SYMMETRIC || opt.sign))
-        loadring(opt.ring,0);
-    if (!verifier && (opt.sign || opt.cmd==PGP_SECRET || opt.cmd==PGP_SECLIST || opt.cmd==PGP_IMPORT ||
-        opt.cmd==PGP_GENERATE || opt.cmd==PGP_DECRYPT || opt.cmd==PGP_AUTO || opt.cmd==PGP_ENCRYPT)) loadring(secretpath,1);
     switch (opt.cmd) {
-    case PGP_GENERATE: importkeys(pgp_generate(n,args)); break;
-    case PGP_LIST: case PGP_SECLIST: case PGP_EXPORT: case PGP_SECRET: listkeys(pgp_keys,n,args); break;
-    case PGP_IMPORT: case PGP_SHOW: {
-        Buf all={0};
-        for (int j=0;j<n || !j;j++) append(&all,decode(pgp_readfile(args[j])));
-        if (opt.cmd==PGP_IMPORT) importkeys(all);
-        else { parsekeys(all); listkeys(pgp_keys,0,NULL); }
-        break;
-    }
+    case PGP_LIST: case PGP_EXPORT: listkeys(pgp_keys,n,args); break;
+    case PGP_SHOW:
+        for (int j=0;j<n || !j;j++) parsekeys(decode(pgp_readfile(args[j])));
+        listkeys(pgp_keys,0,NULL); break;
     case PGP_AUTO: case PGP_DECRYPT: case PGP_VERIFY: case PGP_PACKETS:
         if (opt.cmd==PGP_AUTO) pgp_msg("WARNING: no command supplied.  Trying to guess what you mean ...");
         if (opt.cmd!=PGP_VERIFY && n>1) pgp_fail("too many arguments");

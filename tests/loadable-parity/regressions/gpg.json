@@ -102,7 +102,7 @@
         "mkdir",
         "cat"
       ],
-      "script": "export LC_ALL=C TZ=UTC GNUPGHOME=./keys\numask 077\nmkdir keys\nset +e\ngpg --dearmor >pub.gpg <<'PUB'\n-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nmDMEZVPxABYJKwYBBAHaRw8BAQdAQNoakQ39merOrv92rWeLxyAK3peQdpjFo/wn\nWd6ztIS0B0ZpeHR1cmWIkAQTFgoAOBYhBOT+r4he3zbO2KvTTqyOjCSOcVXnBQJl\nU/EAAhsDBQsJCAcCBhUKCQgLAgQWAgMBAh4BAheAAAoJEKyOjCSOcVXnKnUA/RMe\nDaiDqz6bwv/bdhu4+Y9hwB4Ak3c9DCZ47ANmXtSAAP0TaWt6i5AbCJd1/0FjJsr2\nee4TOCH29+BpXt+L1UTiDA==\n=Qv8h\n-----END PGP PUBLIC KEY BLOCK-----\nPUB\nprintf 'OpenPGP\\n' >data\ncat >sig <<'SIG'\n-----BEGIN PGP SIGNATURE-----\n\niHUEABYKAB0WIQTk/q+IXt82ztir006sjowkjnFV5wUCZVPxAQAKCRCsjowkjnFV\n55HIAQCKcjRylXX8wC87ICSz64ztSfJZ9Wjq72OX2BRXw7/gCAD/aLmwDHUgl7oy\nWIFI79RuL5rU2Su9vNGOlPW/JwHo0w0=\n=DIOv\n-----END PGP SIGNATURE-----\nSIG\ngpg --batch --import pub.gpg 2>/dev/null\necho $?\ngpg --batch --with-colons -k 2>/dev/null | while IFS=: read -r t a b c d e f g h id other; do\n  if [[ $t == fpr ]]; then echo \"$id\"; fi\ndone\ngpg --export Fixture >export.gpg 2>/dev/null\ngpg --batch --no-default-keyring --keyring ./export.gpg --verify sig data 2>/dev/null\necho $?\n",
+      "script": "export LC_ALL=C TZ=UTC GNUPGHOME=/tmp/keys\numask 077\nmkdir \"$GNUPGHOME\"\nset +e\ngpg --dearmor >pub.gpg <<'PUB'\n-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nmDMEZVPxABYJKwYBBAHaRw8BAQdAQNoakQ39merOrv92rWeLxyAK3peQdpjFo/wn\nWd6ztIS0B0ZpeHR1cmWIkAQTFgoAOBYhBOT+r4he3zbO2KvTTqyOjCSOcVXnBQJl\nU/EAAhsDBQsJCAcCBhUKCQgLAgQWAgMBAh4BAheAAAoJEKyOjCSOcVXnKnUA/RMe\nDaiDqz6bwv/bdhu4+Y9hwB4Ak3c9DCZ47ANmXtSAAP0TaWt6i5AbCJd1/0FjJsr2\nee4TOCH29+BpXt+L1UTiDA==\n=Qv8h\n-----END PGP PUBLIC KEY BLOCK-----\nPUB\nprintf 'OpenPGP\\n' >data\ncat >sig <<'SIG'\n-----BEGIN PGP SIGNATURE-----\n\niHUEABYKAB0WIQTk/q+IXt82ztir006sjowkjnFV5wUCZVPxAQAKCRCsjowkjnFV\n55HIAQCKcjRylXX8wC87ICSz64ztSfJZ9Wjq72OX2BRXw7/gCAD/aLmwDHUgl7oy\nWIFI79RuL5rU2Su9vNGOlPW/JwHo0w0=\n=DIOv\n-----END PGP SIGNATURE-----\nSIG\ngpg --batch --import pub.gpg 2>/dev/null\necho $?\ngpg --batch --with-colons -k 2>/dev/null | while IFS=: read -r t a b c d e f g h id other; do\n  if [[ $t == fpr ]]; then echo \"$id\"; fi\ndone\ngpg --export Fixture >export.gpg 2>/dev/null\ngpg --batch --no-default-keyring --keyring ./export.gpg --verify sig data 2>/dev/null\necho $?\n",
       "expected_status": 0,
       "stdout": "0\nE4FEAF885EDF36CED8ABD34EAC8E8C248E7155E7\n0\n",
       "stderr": "empty"
@@ -115,9 +115,22 @@
         "gpg",
         "mkdir"
       ],
-      "script": "export LC_ALL=C TZ=UTC GNUPGHOME=\"$PWD/keys\"\numask 077\nmkdir keys\nset +e\nkeyop() { gpg --batch --yes --no-tty --pinentry-mode loopback --passphrase-fd 3 \"$@\" 3<<<\"$pw\" 2>/dev/null; }\npw=$RANDOM$RANDOM\nkeyop --quick-generate-key Fixture default default 0\necho \"generate $?\"\nprintf 'sample\\n- signed line\\n' >data\nfor mode in -ab --clearsign -s; do\n  keyop \"$mode\" -o sig data\n  echo \"sign $?\"\n  if [[ $mode == -ab ]]; then keyop --verify sig data; else keyop --verify sig; fi\n  echo \"verify $?\"\ndone\nkeyop --trust-model always -r Fixture -e -o encrypted data\necho \"encrypt $?\"\nkeyop -d encrypted\necho \"decrypt $?\"\n",
+      "script": "export LC_ALL=C TZ=UTC GNUPGHOME=/tmp/keys\numask 077\nmkdir \"$GNUPGHOME\"\nset +e\nkeyop() { gpg --batch --yes --no-tty --pinentry-mode loopback --passphrase-fd 3 \"$@\" 3<<<\"$pw\" 2>/dev/null; }\npw=$RANDOM$RANDOM\nkeyop --quick-generate-key Fixture default default 0\necho \"generate $?\"\nprintf 'sample\\n- signed line\\n' >data\nfor mode in -ab --clearsign -s; do\n  keyop \"$mode\" -o sig data\n  echo \"sign $?\"\n  if [[ $mode == -ab ]]; then keyop --verify sig data; else keyop --verify sig; fi\n  echo \"verify $?\"\ndone\nkeyop --trust-model always -r Fixture -e -o encrypted data\necho \"encrypt $?\"\nkeyop -d encrypted\necho \"decrypt $?\"\n",
       "expected_status": 0,
       "stdout": "generate 0\nsign 0\nverify 0\nsign 0\nverify 0\nsign 0\nverify 0\nencrypt 0\nsample\n- signed line\ndecrypt 0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "agent-home",
+      "kind": "contract",
+      "purpose": "Use the Debian keybox and agent together for two recipients, then check both colon listings.",
+      "requires": [
+        "gpg",
+        "mkdir"
+      ],
+      "script": "export LC_ALL=C TZ=UTC GNUPGHOME=/tmp/fixture\numask 077\nmkdir \"$GNUPGHOME\"\nset +e\npw=$RANDOM$RANDOM\nkeyop() { gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 \"$@\" 3<<<\"$pw\" 2>/dev/null; }\nfor label in FixtureOne FixtureTwo; do\n  keyop --quick-gen-key \"$label\" default default 0\n  echo \"create $?\"\ndone\n[[ -f $GNUPGHOME/pubring.kbx && -d $GNUPGHOME/private-keys-v1.d && ! -e $GNUPGHOME/pubring.gpg && ! -e $GNUPGHOME/secring.gpg ]] && echo 'agent home'\nfor action in -k -K; do\n  keyop --with-colons \"$action\" | while IFS=: read -r tag validity size algo rest; do\n    case \"$tag\" in pub|sub|sec|ssb) echo \"$tag $size $algo\";; esac\n  done\ndone\nprintf 'shared\\n' | keyop -r FixtureOne -r FixtureTwo -e -o message\necho \"encrypt $?\"\nkeyop -d message\necho \"decrypt $?\"\n",
+      "expected_status": 0,
+      "stdout": "create 0\ncreate 0\nagent home\npub 255 22\nsub 255 18\npub 255 22\nsub 255 18\nsec 255 22\nssb 255 18\nsec 255 22\nssb 255 18\nencrypt 0\nshared\ndecrypt 0\n",
       "stderr": "empty"
     }
   ]
