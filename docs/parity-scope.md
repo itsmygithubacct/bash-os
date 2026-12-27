@@ -9,7 +9,7 @@ The [deferral review](parity-deferrals.md) preserves those original scenarios an
 tracks verified migrations and the remaining obligations. Migration work is ongoing.
 
 The 0.1.13 scope covers the pinned Bash language and native builtins, the
-725 commands in [`full`](../config/bash-loadables.list), the optional
+726 commands in [`full`](../config/bash-loadables.list), the optional
 [`bashperl`, `bashpython` and `nmcli`](../config/bash-loadables-optional.list)
 integrations and every GNU Coreutils command installed in the reference guest.
 The `uv` builtin belongs to `full` and requires a separate executable.

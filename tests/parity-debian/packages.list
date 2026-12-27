@@ -71,6 +71,7 @@ hdparm
 highlight
 hostname
 htop
+inetutils-telnet
 init-system-helpers
 inotify-tools
 iproute2

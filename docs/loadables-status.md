@@ -50,21 +50,21 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **725 loadables** (702 local sources, 23 stock Bash sources), plus **3 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 725 full-catalog entries.
+Full catalog: **726 loadables** (703 local sources, 23 stock Bash sources), plus **3 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 726 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **296 cases covering 247 loadables**; 247 passed the selected output checks and 0 failed on that measured binary. The other 478 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **296 cases covering 247 loadables**; 247 passed the selected output checks and 0 failed on that measured binary. The other 479 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **92 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **478 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **92 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **479 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
 | shell | 0 |
 | pure | 28 |
 | core | 212 |
-| device | 306 |
-| server | 619 |
+| device | 307 |
+| server | 620 |
 | desktop | 321 |
-| full | 725 |
+| full | 726 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -776,6 +776,7 @@ separate package. Fixture tests use a stand-in
 | [`tc`](../loadables/tc.c) | D S F | [Parity](../tests/loadable-parity/regressions/tc.json) | tc; tc (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`tcptraceroute`](../loadables/tcptraceroute.c) | D S F | [Parity](../tests/loadable-parity/regressions/tcptraceroute.json) | —; tcptraceroute (missing) | N/M | P3 | Add a matched workload and timing. |
 | `tee`* | P C D S T F | [Parity](../tests/loadable-parity/regressions/tee.json) | tee; tee | 9.377 / 109.351 / 71.588; [tee](#case-tee), 80 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
+| [`telnet`](../loadables/telnet.c) | D S F | [Parity](../tests/loadable-parity/regressions/telnet.json) | telnet; telnet (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`tempfile`](../loadables/tempfile.c) | S F | [Parity](../tests/loadable-parity/regressions/tempfile.json) | —; tempfile (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`termpixel`](../loadables/termpixel.c) | T F | [Contract](../tests/terminal-smoke.py); [S](../tests/terminal-sanitize.sh) | —; API fixture | 14.138 / — / —; [termpixel](#case-termpixel), 40 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`termpixel_pong`](../loadables/termpixel_pong.c) | F | [Contract](../tests/terminal-smoke.py); [S](../tests/terminal-sanitize.sh) | —; API fixture | 9.831 / — / —; [termpixel_pong](#case-termpixel_pong), 128 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |

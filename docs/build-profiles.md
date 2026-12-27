@@ -11,10 +11,10 @@ dynamic shell.
 | 0 | `shell` | 0 | 1,593,568 | Bash without injected commands |
 | 1 | `pure` | 28 | 1,845,952 | Small baseline of POSIX utilities |
 | 2 | `core` | 212 | 5,429,928 | Everyday files, text processing and processes |
-| 3 | `device` | 306 | 7,593,144 | Core plus Linux devices, processes and basic networking |
-| 4 | `server` | 619 | 23,004,176 | Device plus services, TLS, SSH, accounts and data |
+| 3 | `device` | 307 | 7,593,144 | Core plus Linux devices, processes and basic networking |
+| 4 | `server` | 620 | 23,004,176 | Device plus services, TLS, SSH, accounts and data |
 | 4 | `desktop` | 321 | 15,790,656 | Core plus editors, terminal graphics and interactive tools |
-| 5 | `full` | 725 | 29,207,600 | Standard collection without the optional interpreters |
+| 5 | `full` | 726 | 29,207,600 | Standard collection without the optional interpreters |
 
 The sizes are for stripped, dynamically linked executables built from
 the 0.1.12 source tree on December 26, 2026, before `whois` and `rfkill` were added, on

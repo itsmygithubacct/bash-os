@@ -26,6 +26,8 @@ All notable changes to bash-os are recorded here. Versions follow
   the locale archive, lists them and deletes them.
 - `ftp` and `tftp` are new commands for the older file transfer protocols, by
   dialog or script; `ftp` also takes addresses of files.
+- `telnet` is a new command with the dialog, options and negotiation of the
+  Debian program; it has no encryption.
 - `parallel` is a new command that runs shell jobs side by side on this
   machine, with the options of GNU parallel for input, output, retries and logs.
 - `ethtool`, `lspci`, `lsusb` and `dmidecode` are new commands that show network
@@ -194,6 +196,11 @@ All notable changes to bash-os are recorded here. Versions follow
 - `tree` counts as Debian's does for lists from a file, filters and links;
   `vmstat -m`, `slabtop`, `lsof`, `setpriv --dump`, `netstat -s`, `fuser`, `w`,
   `top`, `uptime` and `pslog` follow its output, options and errors more closely.
+- `find` compares ages in minutes as exactly as Debian's, warns and complains in
+  the same cases, knows `%Z`, and reports output that cannot be written.
+- `nl`, `du`, `od`, `fmt`, `mknod`, `nice`, `split` and `tr` report the same one
+  of several mistakes on the command line as Debian's. `ps` has all fields,
+  widths and sort keys of procps.
 
 ### Changed
 
