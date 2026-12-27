@@ -90,6 +90,7 @@ All notable changes to bash-os are recorded here. Versions follow
   with Debian's.
 - `cat` reports a closed standard output also when there is nothing to copy.
 - `uclampset` names process 0 in a message about the command that it runs.
+- `obj commit` keeps more than 16 parents.
 
 ### Changed
 
@@ -99,6 +100,11 @@ All notable changes to bash-os are recorded here. Versions follow
 - Starting a program and waiting for it is written once for 16 commands. The
   digests and ciphers of `crypto`, the requests of `auth`, the queries of `ntp`
   and the ways of `find` to run a command are each one function now.
+- `expand` copies text between tabs in one piece and takes half to a fifth of
+  the time.
+- `crypto pbkdf2` takes half the time.
+- `undo` and `redo` of an editor buffer, the objects that `obj` writes, minimum
+  and maximum of `vec`, and the searches of `pkg` are written once each.
 
 ## 0.1.12 — 2026-12-27
 

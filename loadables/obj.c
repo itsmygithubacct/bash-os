@@ -635,6 +635,54 @@ bow_blob_cmd (WORD_LIST *args)
     return EXECUTION_SUCCESS;
 }
 
+/* An object that is written into the stream BODY first. */
+typedef struct {
+    bgit_repo repo;
+    bgit_odb odb;
+    FILE *body;
+    char *data;
+    size_t n;
+} bow_object;
+
+static int
+bow_begin (bow_object *o, const char *repo_arg)
+{
+    if (bor_open (repo_arg, &o->repo, &o->odb) < 0) return -1;
+    o->data = NULL;
+    o->body = open_memstream (&o->data, &o->n);
+    if (o->body) return 0;
+    builtin_error ("%s", strerror (errno));
+    bor_close (&o->repo, &o->odb);
+    return -1;
+}
+
+/* Store O as TYPE; its name goes into VAR or is printed. Drop it unless GOOD. */
+static int
+bow_end (bow_object *o, const char *type, const char *var, int good)
+{
+    char sha_hex[41];
+    int rc = -1;
+    if (fclose (o->body) != 0)
+        builtin_error ("%s: %s", type, strerror (errno));
+    else if (good)
+        rc = bgit_write_object (o->odb.object_dirs[0], type,
+                                (unsigned char *) o->data, o->n, 1, sha_hex);
+    free (o->data);
+    bor_close (&o->repo, &o->odb);
+    if (rc < 0) return EXECUTION_FAILURE;
+    if (var) builtin_bind_variable ((char *) var, sha_hex, 0);
+    else     printf ("%s\n", sha_hex);
+    return EXECUTION_SUCCESS;
+}
+
+/* The empty line before the message MSG, and MSG as a text that ends a line. */
+static void
+bow_message (FILE *body, const char *msg)
+{
+    size_t n = strlen (msg);
+    fprintf (body, "\n%s%s", msg, n && msg[n - 1] != '\n' ? "\n" : "");
+}
+
 /* tree [-r REPO] [-V VAR] — read "<mode> <name> <sha40>" lines from stdin,
    build tree object, hash, write. */
 static int
@@ -648,65 +696,31 @@ bow_tree_cmd (WORD_LIST *args)
         else if (strcmp (w, "-V") == 0 && p->next) { var = p->next->word->word; p = p->next; }
         else { builtin_error ("tree: unexpected arg '%s'", w); builtin_usage (); return EX_USAGE; }
     }
-    bgit_repo repo; bgit_odb odb;
-    if (bor_open (repo_arg, &repo, &odb) < 0) return EXECUTION_FAILURE;
-
-    /* Build payload by reading lines from stdin. */
-    size_t cap = 4096, n = 0;
-    unsigned char *body = malloc (cap);
-    if (!body) { bor_close (&repo, &odb); return EXECUTION_FAILURE; }
+    bow_object tree;
+    if (bow_begin (&tree, repo_arg) < 0) return EXECUTION_FAILURE;
 
     char *line = NULL;
     size_t llen = 0;
     ssize_t got;
+
     while ((got = getline (&line, &llen, stdin)) > 0) {
-        if (got > 0 && line[got - 1] == '\n') { line[got - 1] = '\0'; got--; }
-        if (got == 0) continue;
-        /* parse: MODE SP NAME SP SHA40 */
-        char *sp1 = strchr (line, ' ');
-        if (!sp1) continue;
-        *sp1 = '\0';
-        char *name = sp1 + 1;
-        char *sp2 = strrchr (name, ' ');
-        if (!sp2) continue;
-        *sp2 = '\0';
-        char *sha = sp2 + 1;
-        if (strlen (sha) != 40) {
-            free (line); free (body); bor_close (&repo, &odb);
-            builtin_error ("tree: bad sha (must be 40 hex)");
-            return EXECUTION_FAILURE;
-        }
-        /* Append "MODE SP NAME NUL <20-byte-sha>". */
-        size_t need = strlen (line) + 1 + strlen (name) + 1 + 20;
-        if (n + need > cap) {
-            while (n + need > cap) cap *= 2;
-            unsigned char *nb = realloc (body, cap);
-            if (!nb) { free (line); free (body); bor_close (&repo, &odb); return EXECUTION_FAILURE; }
-            body = nb;
-        }
-        memcpy (body + n, line, strlen (line));     n += strlen (line);
-        body[n++] = ' ';
-        memcpy (body + n, name, strlen (name));     n += strlen (name);
-        body[n++] = '\0';
+        if (line[got - 1] == '\n') line[--got] = '\0';
+        /* MODE NAME SHA40, where NAME may have spaces */
+        char *name = strchr (line, ' ');
+        char *sha = name ? strrchr (name + 1, ' ') : NULL;
+        if (!sha) continue;
+        *name++ = *sha++ = '\0';
         unsigned char binary[20];
-        if (bgit_hex_to_sha (sha, binary) < 0) {
-            free (line); free (body); bor_close (&repo, &odb);
+        if (strlen (sha) != 40 || bgit_hex_to_sha (sha, binary) < 0) {
+            free (line);
             builtin_error ("tree: bad sha (must be 40 hex)");
-            return EXECUTION_FAILURE;
+            return bow_end (&tree, "tree", var, 0);
         }
-        memcpy (body + n, binary, 20);
-        n += 20;
+        fprintf (tree.body, "%s %s%c", line, name, '\0');
+        fwrite (binary, 1, 20, tree.body);
     }
     free (line);
-
-    char sha_hex[41];
-    int rc = bgit_write_object (odb.object_dirs[0], "tree", body, n, 1, sha_hex);
-    free (body);
-    bor_close (&repo, &odb);
-    if (rc < 0) return EXECUTION_FAILURE;
-    if (var) builtin_bind_variable ((char *) var, sha_hex, 0);
-    else     printf ("%s\n", sha_hex);
-    return EXECUTION_SUCCESS;
+    return bow_end (&tree, "tree", var, 1);
 }
 
 /* commit -t TREE [-p PARENT...] -m MSG [-a "NAME <email>"] [-c "..."]
@@ -724,17 +738,11 @@ bow_commit_cmd (WORD_LIST *args)
     const char *var = NULL;
     const char *gpgsig_file = NULL;
     long long fixed_ts = -1;
-    /* Up to 16 parents — plenty. */
-    const char *parents[16];
-    int n_parents = 0;
 
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
         if (strcmp (w, "-t") == 0 && p->next) { tree = p->next->word->word; p = p->next; }
-        else if (strcmp (w, "-p") == 0 && p->next) {
-            if (n_parents < 16) parents[n_parents++] = p->next->word->word;
-            p = p->next;
-        }
+        else if (strcmp (w, "-p") == 0 && p->next) p = p->next;
         else if (strcmp (w, "-m") == 0 && p->next) { msg = p->next->word->word; p = p->next; }
         else if (strcmp (w, "-a") == 0 && p->next) { author = p->next->word->word; p = p->next; }
         else if (strcmp (w, "-c") == 0 && p->next) { committer = p->next->word->word; p = p->next; }
@@ -748,74 +756,40 @@ bow_commit_cmd (WORD_LIST *args)
     if (!msg)  { builtin_error ("commit: -m MSG required"); builtin_usage (); return EX_USAGE; }
     if (strlen (tree) != 40) { builtin_error ("commit: bad tree sha"); builtin_usage (); return EX_USAGE; }
 
-    bgit_repo repo; bgit_odb odb;
-    if (bor_open (repo_arg, &repo, &odb) < 0) return EXECUTION_FAILURE;
-
     /* Default identity = "obj <obj@bash-os>" */
     if (!author)    author    = "obj <obj@bash-os>";
     if (!committer) committer = author;
-    /* Timestamp: now UTC. Format: "<unixsec> +0000". */
-    char ts[64];
-    snprintf (ts, sizeof ts, "%lld +0000", fixed_ts >= 0 ? fixed_ts : (long long) time (NULL));
+    if (fixed_ts < 0) fixed_ts = time (NULL);
 
-    /* Build commit body. */
-    size_t cap = 4096, n = 0;
-    char *body = malloc (cap);
-    if (!body) { bor_close (&repo, &odb); return EXECUTION_FAILURE; }
-    int wrote;
-#define BO_APPEND(...) do { \
-    while (1) { \
-        size_t left = cap - n; \
-        wrote = snprintf (body + n, left, __VA_ARGS__); \
-        if (wrote < 0) { free (body); bor_close (&repo, &odb); return EXECUTION_FAILURE; } \
-        if ((size_t) wrote < left) { n += (size_t) wrote; break; } \
-        cap *= 2; \
-        char *nb = realloc (body, cap); \
-        if (!nb) { free (body); bor_close (&repo, &odb); return EXECUTION_FAILURE; } \
-        body = nb; \
-    } \
-} while (0)
-    BO_APPEND ("tree %s\n", tree);
-    for (int i = 0; i < n_parents; i++) BO_APPEND ("parent %s\n", parents[i]);
-    BO_APPEND ("author %s %s\n", author, ts);
-    BO_APPEND ("committer %s %s\n", committer, ts);
+    bow_object commit;
+    if (bow_begin (&commit, repo_arg) < 0) return EXECUTION_FAILURE;
+    FILE *body = commit.body;
+    fprintf (body, "tree %s\n", tree);
+    for (WORD_LIST *p = args; p; p = p->next->next)
+        if (strcmp (p->word->word, "-p") == 0)
+            fprintf (body, "parent %s\n", p->next->word->word);
+    fprintf (body, "author %s %lld +0000\n", author, fixed_ts);
+    fprintf (body, "committer %s %lld +0000\n", committer, fixed_ts);
     if (gpgsig_file) {
         unsigned char *sig = NULL;
         size_t sig_len = 0;
-        if (bgit_slurp_file (gpgsig_file, &sig, &sig_len) < 0) {
-            free (body); bor_close (&repo, &odb);
-            return EXECUTION_FAILURE;
-        }
-        while (sig_len > 0 && (sig[sig_len - 1] == '\n' || sig[sig_len - 1] == '\r'))
+        int rc = bgit_slurp_file (gpgsig_file, &sig, &sig_len);
+        while (rc >= 0 && sig_len > 0 && (sig[sig_len - 1] == '\n' || sig[sig_len - 1] == '\r'))
             sig_len--;
-        if (sig_len == 0) {
-            builtin_error ("commit: empty gpgsig file");
-            free (sig); free (body); bor_close (&repo, &odb);
-            return EXECUTION_FAILURE;
+        if (rc < 0 || sig_len == 0) {
+            if (rc >= 0) { builtin_error ("commit: empty gpgsig file"); free (sig); }
+            return bow_end (&commit, "commit", var, 0);
         }
-        BO_APPEND ("gpgsig ");
+        fputs ("gpgsig ", body);
         for (size_t i = 0; i < sig_len; i++) {
-            if (sig[i] == '\r') continue;
-            if (sig[i] == '\n') BO_APPEND ("\n ");
-            else BO_APPEND ("%c", sig[i]);
+            if (sig[i] != '\r') putc (sig[i], body);
+            if (sig[i] == '\n') putc (' ', body);
         }
-        BO_APPEND ("\n");
+        putc ('\n', body);
         free (sig);
     }
-    BO_APPEND ("\n%s", msg);
-    /* Trailing newline if missing. */
-    if (n == 0 || body[n - 1] != '\n') BO_APPEND ("\n");
-#undef BO_APPEND
-
-    char sha_hex[41];
-    int rc = bgit_write_object (odb.object_dirs[0], "commit",
-                               (unsigned char *) body, n, 1, sha_hex);
-    free (body);
-    bor_close (&repo, &odb);
-    if (rc < 0) return EXECUTION_FAILURE;
-    if (var) builtin_bind_variable ((char *) var, sha_hex, 0);
-    else     printf ("%s\n", sha_hex);
-    return EXECUTION_SUCCESS;
+    bow_message (body, msg);
+    return bow_end (&commit, "commit", var, 1);
 }
 
 /* tag -o OBJECT -n NAME [-T TYPE] [-m MSG] [-a "NAME <email>"]
@@ -852,49 +826,13 @@ bow_tag_cmd (WORD_LIST *args)
         builtin_error ("tag: bad object type '%s'", type); builtin_usage (); return EX_USAGE;
     }
 
-    bgit_repo repo; bgit_odb odb;
-    if (bor_open (repo_arg, &repo, &odb) < 0) return EXECUTION_FAILURE;
-
     /* Default identity = "obj <obj@bash-os>", message = empty. */
-    if (!tagger) tagger = "obj <obj@bash-os>";
-    if (!msg)    msg = "";
-    char ts[64];
-    snprintf (ts, sizeof ts, "%lld +0000", (long long) time (NULL));
-
-    size_t cap = 4096, n = 0;
-    char *body = malloc (cap);
-    if (!body) { bor_close (&repo, &odb); return EXECUTION_FAILURE; }
-    int wrote;
-#define BO_APPEND(...) do { \
-    while (1) { \
-        size_t left = cap - n; \
-        wrote = snprintf (body + n, left, __VA_ARGS__); \
-        if (wrote < 0) { free (body); bor_close (&repo, &odb); return EXECUTION_FAILURE; } \
-        if ((size_t) wrote < left) { n += (size_t) wrote; break; } \
-        cap *= 2; \
-        char *nb = realloc (body, cap); \
-        if (!nb) { free (body); bor_close (&repo, &odb); return EXECUTION_FAILURE; } \
-        body = nb; \
-    } \
-} while (0)
-    BO_APPEND ("object %s\n", object);
-    BO_APPEND ("type %s\n", type);
-    BO_APPEND ("tag %s\n", name);
-    BO_APPEND ("tagger %s %s\n", tagger, ts);
-    BO_APPEND ("\n%s", msg);
-    /* Trailing newline if missing (git tag objects end with one). */
-    if (n == 0 || body[n - 1] != '\n') BO_APPEND ("\n");
-#undef BO_APPEND
-
-    char sha_hex[41];
-    int rc = bgit_write_object (odb.object_dirs[0], "tag",
-                               (unsigned char *) body, n, 1, sha_hex);
-    free (body);
-    bor_close (&repo, &odb);
-    if (rc < 0) return EXECUTION_FAILURE;
-    if (var) builtin_bind_variable ((char *) var, sha_hex, 0);
-    else     printf ("%s\n", sha_hex);
-    return EXECUTION_SUCCESS;
+    bow_object tag;
+    if (bow_begin (&tag, repo_arg) < 0) return EXECUTION_FAILURE;
+    fprintf (tag.body, "object %s\ntype %s\ntag %s\ntagger %s %lld +0000\n", object, type, name,
+             tagger ? tagger : "obj <obj@bash-os>", (long long) time (NULL));
+    bow_message (tag.body, msg ? msg : "");
+    return bow_end (&tag, "tag", var, 1);
 }
 
 int

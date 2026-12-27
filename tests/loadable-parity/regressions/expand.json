@@ -313,6 +313,17 @@
       "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'expand f missing'\nt 'POSIXLY_CORRECT=1 expand f -i'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "long-runs-and-buffers",
+      "kind": "parity",
+      "purpose": "Text without tabs is copied in runs: lines longer than the buffers, a tab at each place around their ends, and -i with tabs after text.",
+      "requires": [
+        "expand"
+      ],
+      "script": "for n in 8191 16383 16384 16385 32767 32768 32769 70000; do\n  { printf \"%${n}s\\tx\\n\" ''; printf \"%${n}s\\t\\tx\\ty\\bz\\t\\n\" '' | tr ' ' w; } > in\n  for o in '' -i '-t 5' '-t 7,20,/9' '-i -t 3,+4'; do\n    expand $o in | cksum; cat in | expand $o - in | cksum\n  done\ndone",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

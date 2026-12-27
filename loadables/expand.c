@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <ctype.h>
@@ -39,12 +40,6 @@
 #include "stdbuf-mode.h"
 #include "bos-gnu-help.h"
 #include "own-stdin.h"
-
-/* Bash executes this builtin in one thread. Keep its input buffering, but
-   avoid locking it for every byte. */
-#if !HAVE_DECL_GETC_UNLOCKED
-#  define getc_unlocked fgetc
-#endif
 
 typedef struct {
     bos_tabs tabs;          /* -t stops and extensions (tablist.h) */
@@ -131,42 +126,61 @@ bx_spaces (bx_output *out, uintmax_t count)
     }
 }
 
-/* UNBUFFERED is a constant in each of bx_process's two copies, so the
-   default copy's per-byte loop has no extra test. */
-static inline __attribute__ ((always_inline)) int
-bx_process_mode (FILE *f, const bx_opts *o, bx_state *state, bx_output *out,
-                 const int unbuffered)
+/* Expand F to its end. What is not a tab, a newline or a backspace is copied
+   in runs. */
+static int
+bx_process (FILE *f, const bx_opts *o, bx_state *state, bx_output *out)
 {
-    uintmax_t col = state->col;
-    int seen_nonblank = state->seen_nonblank;
-    int c;
+    unsigned char data[32768];
+    ssize_t got = 0;
 
-    clearerr (f);
-    while (!out->error && !bos_program_is_dead () && (c = getc_unlocked (f)) != EOF) {
-        if (c == '\t' && (!o->initial_only || !seen_nonblank)) {
-            uintmax_t padding = bx_padding (col, o);
-            if (padding > UINTMAX_MAX - col) goto overflow;
-            col += padding;
-            bx_spaces (out, padding);
-        } else if (c == '\n') {
-            bx_byte (out, '\n');
-            col = 0;
-            seen_nonblank = 0;
-        } else if (c == '\b') {
-            bx_byte (out, '\b');
-            if (col > 0) col--;
-            seen_nonblank = 1;
-        } else {
-            bx_byte (out, c);
-            if (c != ' ' && c != '\t') seen_nonblank = 1;
-            if (col == UINTMAX_MAX) goto overflow;
-            col++;
+    while (!out->error && !bos_program_is_dead ()) {
+        got = read (fileno (f), data, sizeof data);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) break;
+        const unsigned char *p = data, *end = data + got;
+        while (p < end && !out->error) {
+            size_t room = sizeof out->data - out->used, n = end - p, k = 0;
+            unsigned char *to = out->data + out->used;
+            if (n > room) n = room;
+            if (out->unbuffered) n = 1;
+            /* With -i a tab after other text stays one. */
+            int keep_tabs = o->initial_only && state->seen_nonblank;
+            /* '\b', '\t' and '\n' are 8, 9 and 10. */
+            while (k < n && ((unsigned char) (p[k] - '\b') > 2
+                             || (keep_tabs && p[k] == '\t'))) {
+                to[k] = p[k];
+                k++;
+            }
+            if (k) {
+                for (size_t i = 0; o->initial_only && !state->seen_nonblank && i < k; i++)
+                    state->seen_nonblank = p[i] != ' ';
+                out->used += k;
+                p += k;
+                if (out->used == sizeof out->data) bx_flush (out);
+                if (k > UINTMAX_MAX - state->col) goto overflow;
+                state->col += k;
+            } else if (*p == '\t') {
+                uintmax_t padding = bx_padding (state->col, o);
+                if (padding > UINTMAX_MAX - state->col) goto overflow;
+                state->col += padding;
+                bx_spaces (out, padding);
+                p++;
+            } else {
+                bx_byte (out, *p);
+                if (*p == '\n') {
+                    state->col = 0;
+                    state->seen_nonblank = 0;
+                } else {
+                    if (state->col > 0) state->col--;
+                    state->seen_nonblank = 1;
+                }
+                p++;
+            }
+            if (out->unbuffered && out->used) bx_flush (out);
         }
-        if (unbuffered && out->used) bx_flush (out);
     }
-    state->col = col;
-    state->seen_nonblank = seen_nonblank;
-    if (ferror (f)) {
+    if (got < 0 && !bos_program_is_dead ()) {
         int error = errno;
         bx_flush (out);
         bos_name_error (state->name, error);
@@ -177,13 +191,6 @@ bx_process_mode (FILE *f, const bx_opts *o, bx_state *state, bx_output *out,
 overflow:
     builtin_error ("input line is too long");
     return EXECUTION_FAILURE;
-}
-
-static int
-bx_process (FILE *f, const bx_opts *o, bx_state *state, bx_output *out)
-{
-    return out->unbuffered ? bx_process_mode (f, o, state, out, 1)
-                           : bx_process_mode (f, o, state, out, 0);
 }
 
 /* Match unambiguous GNU long-option prefixes without accepting suffixes. */

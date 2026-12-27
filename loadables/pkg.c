@@ -993,6 +993,26 @@ bp_strip (char *s)
     return s;
 }
 
+/* The next line of DATA that is not empty, from *OFF on. A line that does not
+   fit is passed over. 0 at the end. */
+static int
+bp_next_line (const unsigned char *data, size_t len, size_t *off,
+              char *line, size_t size)
+{
+    while (*off < len) {
+        const unsigned char *start = data + *off;
+        const unsigned char *stop = memchr (start, '\n', len - *off);
+        size_t n = stop ? (size_t) (stop - start) : len - *off;
+        *off += n + 1;
+        if (n > 0 && n < size) {
+            memcpy (line, start, n);
+            line[n] = 0;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* Parse "key: value" lines. Whitespace-trimmed. Lines beginning with
  * '#' or empty lines are ignored. deps is a comma-separated list. */
 static int
@@ -1000,63 +1020,55 @@ bp_manifest_parse (bp_manifest *m, const unsigned char *data, size_t len)
 {
     bp_manifest_init (m);
     size_t off = 0;
-    while (off < len) {
-        size_t end = off;
-        while (end < len && data[end] != '\n') end++;
-        size_t line_len = end - off;
-        if (line_len > 0 && line_len < 4096) {
-            char line[4096];
-            memcpy (line, data + off, line_len);
-            line[line_len] = 0;
-            char *p = bp_strip (line);
-            if (*p && *p != '#') {
-                char *colon = strchr (p, ':');
-                if (colon) {
-                    *colon = 0;
-                    char *key = bp_strip (p);
-                    char *val = bp_strip (colon + 1);
-                    if (!strcmp (key, "name")) {
-                        snprintf (m->name, sizeof m->name, "%s", val);
-                    } else if (!strcmp (key, "version")) {
-                        snprintf (m->version, sizeof m->version, "%s",
+    char line[4096];
+    while (bp_next_line (data, len, &off, line, sizeof line)) {
+        char *p = bp_strip (line);
+        if (*p && *p != '#') {
+            char *colon = strchr (p, ':');
+            if (colon) {
+                *colon = 0;
+                char *key = bp_strip (p);
+                char *val = bp_strip (colon + 1);
+                if (!strcmp (key, "name")) {
+                    snprintf (m->name, sizeof m->name, "%s", val);
+                } else if (!strcmp (key, "version")) {
+                    snprintf (m->version, sizeof m->version, "%s",
+                              val);
+                } else if (!strcmp (key, "builtin")) {
+                    snprintf (m->builtin, sizeof m->builtin, "%s",
+                              val);
+                } else if (!strcmp (key, "abi")) {
+                    snprintf (m->abi, sizeof m->abi, "%s", val);
+                } else if (!strcmp (key, "arch")) {
+                    snprintf (m->arch, sizeof m->arch, "%s", val);
+                } else if (!strcmp (key, "type")) {
+                    snprintf (m->type, sizeof m->type, "%s", val);
+                    m->type_declared = 1;
+                } else if (!strcmp (key, "sha256")) {
+                    if (bp_hex64 (val))
+                        snprintf (m->sha256, sizeof m->sha256, "%s",
                                   val);
-                    } else if (!strcmp (key, "builtin")) {
-                        snprintf (m->builtin, sizeof m->builtin, "%s",
-                                  val);
-                    } else if (!strcmp (key, "abi")) {
-                        snprintf (m->abi, sizeof m->abi, "%s", val);
-                    } else if (!strcmp (key, "arch")) {
-                        snprintf (m->arch, sizeof m->arch, "%s", val);
-                    } else if (!strcmp (key, "type")) {
-                        snprintf (m->type, sizeof m->type, "%s", val);
-                        m->type_declared = 1;
-                    } else if (!strcmp (key, "sha256")) {
-                        if (bp_hex64 (val))
-                            snprintf (m->sha256, sizeof m->sha256, "%s",
-                                      val);
-                    } else if (!strcmp (key, "description")) {
-                        snprintf (m->description,
-                                  sizeof m->description, "%s", val);
-	                    } else if (!strcmp (key, "deps")) {
-	                        char *tok = strtok (val, ", \t");
-	                        while (tok) {
-	                            if (m->ndeps >= BPKG_MAX_DEPS) {
-	                                bp_manifest_free (m);
-	                                return -1;
-	                            }
-	                            m->deps[m->ndeps] = strdup (tok);
-	                            if (!m->deps[m->ndeps]) {
-	                                bp_manifest_free (m);
-	                                return -1;
-	                            }
-	                            m->ndeps++;
-	                            tok = strtok (NULL, ", \t");
-	                        }
+                } else if (!strcmp (key, "description")) {
+                    snprintf (m->description,
+                              sizeof m->description, "%s", val);
+                } else if (!strcmp (key, "deps")) {
+                    char *tok = strtok (val, ", \t");
+                    while (tok) {
+                        if (m->ndeps >= BPKG_MAX_DEPS) {
+                            bp_manifest_free (m);
+                            return -1;
+                        }
+                        m->deps[m->ndeps] = strdup (tok);
+                        if (!m->deps[m->ndeps]) {
+                            bp_manifest_free (m);
+                            return -1;
+                        }
+                        m->ndeps++;
+                        tok = strtok (NULL, ", \t");
                     }
                 }
             }
         }
-        off = end + 1;
     }
     if (!bp_safe_name (m->name)) return -1;
     return 0;
@@ -1697,24 +1709,16 @@ bp_parse_sha256_lines (const unsigned char *data, size_t len,
                        bp_hash_list *out)
 {
     size_t off = 0;
-    while (off < len) {
-        size_t end = off;
-        while (end < len && data[end] != '\n') end++;
-        size_t ll = end - off;
-        if (ll == 0 || ll >= 4096) { off = end + 1; continue; }
-
-        char line[4096];
-        memcpy (line, data + off, ll);
-        line[ll] = 0;
-
+    char line[4096];
+    while (bp_next_line (data, len, &off, line, sizeof line)) {
         char *p = line;
         while (*p == ' ' || *p == '\t') p++;
-        if (!*p || *p == '#') { off = end + 1; continue; }
+        if (!*p || *p == '#') continue;
 
-        if (strncmp (p, "sha256", 6) != 0) { off = end + 1; continue; }
+        if (strncmp (p, "sha256", 6) != 0) continue;
         char *q = p + 6;
         while (*q == ' ' || *q == '\t') q++;
-        if (*q != ':') { off = end + 1; continue; }
+        if (*q != ':') continue;
         q++;
         while (*q == ' ' || *q == '\t') q++;
         if (!*q) {
@@ -1724,7 +1728,7 @@ bp_parse_sha256_lines (const unsigned char *data, size_t len,
         char *path_start = q;
         while (*q && *q != ' ' && *q != '\t') q++;
         if (!*q) {
-            if (bp_hex64 (path_start)) { off = end + 1; continue; }
+            if (bp_hex64 (path_start)) continue;
             builtin_error ("sha256: missing hash for %s", path_start);
             return -1;
         }
@@ -1764,8 +1768,6 @@ bp_parse_sha256_lines (const unsigned char *data, size_t len,
             builtin_error ("sha256: out of memory");
             return -1;
         }
-
-        off = end + 1;
     }
     return 0;
 }
@@ -2033,29 +2035,21 @@ bp_parse_mode_lines (const unsigned char *data, size_t len,
                      bp_mode_list *out)
 {
     size_t off = 0;
-    while (off < len) {
-        size_t end = off;
-        while (end < len && data[end] != '\n') end++;
-        size_t ll = end - off;
-        if (ll == 0 || ll >= 4096) { off = end + 1; continue; }
-
-        char line[4096];
-        memcpy (line, data + off, ll);
-        line[ll] = 0;
-
+    char line[4096];
+    while (bp_next_line (data, len, &off, line, sizeof line)) {
         char *p = line;
         while (*p == ' ' || *p == '\t') p++;
-        if (!*p || *p == '#') { off = end + 1; continue; }
+        if (!*p || *p == '#') continue;
 
-        if (strncmp (p, "mode", 4) != 0) { off = end + 1; continue; }
+        if (strncmp (p, "mode", 4) != 0) continue;
         char *q = p + 4;
         /* Disambiguate against future "modeXYZ:" keys: the next char
          * after "mode" must be whitespace or ':'. */
         if (*q != ' ' && *q != '\t' && *q != ':') {
-            off = end + 1; continue;
+            continue;
         }
         while (*q == ' ' || *q == '\t') q++;
-        if (*q != ':') { off = end + 1; continue; }
+        if (*q != ':') continue;
         q++;
         while (*q == ' ' || *q == '\t') q++;
         if (!*q) {
@@ -2106,8 +2100,6 @@ bp_parse_mode_lines (const unsigned char *data, size_t len,
             builtin_error ("mode: out of memory");
             return -1;
         }
-
-        off = end + 1;
     }
     return 0;
 }
@@ -4552,6 +4544,19 @@ bp_source_parse_marker (char *line, int *remote_out, int *insecure_out)
     return p;
 }
 
+/* The address on the next line of a list of sources, with its markers; NULL at
+   the end. */
+static char *
+bp_next_source (const bp_buf *sources, size_t *off, char line[2048],
+                int *remote, int *insecure)
+{
+    while (bp_next_line (sources->data, sources->len, off, line, 2048)) {
+        char *url = *line == '#' ? "" : bp_source_parse_marker (line, remote, insecure);
+        if (*url) return url;
+    }
+    return NULL;
+}
+
 static int
 bp_repo_name_from_source (const char *url, char *out, size_t outsz)
 {
@@ -4925,89 +4930,82 @@ bp_fetch_index_artifacts (const char *idx, const char *root,
         return -1;
     }
     size_t off = 0;
-    while (off < body.len) {
-        size_t end = off;
-        while (end < body.len && body.data[end] != '\n') end++;
-        if (end > off && end - off < 2048) {
-            char line[2048];
-            memcpy (line, body.data + off, end - off);
-            line[end - off] = 0;
-            bp_fetch_entry e;
-            int erc = bp_fetch_entry_from_line (line, selected_arch, &e);
-            if (erc < 0) {
-                bp_buf_free (&body);
-                return -1;
+    char line[2048];
+    while (bp_next_line (body.data, body.len, &off, line, sizeof line)) {
+        bp_fetch_entry e;
+        int erc = bp_fetch_entry_from_line (line, selected_arch, &e);
+        if (erc < 0) {
+            bp_buf_free (&body);
+            return -1;
+        }
+        if (erc > 0) {
+            int use_delta = 0;
+            if (e.delta[0] && e.delta_from[0]) {
+                char old_pkg[BPKG_PATH_MAX], old_sha[65];
+                if (bp_find_in_cache (root, e.name, old_pkg,
+                                      sizeof old_pkg) == 0 &&
+                    bp_sha256_file_hex (old_pkg, old_sha) == 0 &&
+                    strcasecmp (old_sha, e.delta_from) == 0)
+                    use_delta = 1;
             }
-            if (erc > 0) {
-                int use_delta = 0;
-                if (e.delta[0] && e.delta_from[0]) {
-                    char old_pkg[BPKG_PATH_MAX], old_sha[65];
-                    if (bp_find_in_cache (root, e.name, old_pkg,
-                                          sizeof old_pkg) == 0 &&
-                        bp_sha256_file_hex (old_pkg, old_sha) == 0 &&
-                        strcasecmp (old_sha, e.delta_from) == 0)
-                        use_delta = 1;
+            char stage_path[BPKG_PATH_MAX];
+            if (use_delta) {
+                if (bp_fetch_ref_to_stage (base_url, e.delta, 0,
+                                           stage_root, cacert,
+                                           insecure, timeout,
+                                           stage_path,
+                                           sizeof stage_path) < 0 ||
+                    bp_delta_header_matches (stage_path, e.delta_from,
+                                             e.delta_to) < 0) {
+                    builtin_error ("fetch: delta header mismatch for %s",
+                                   e.name);
+                    bp_buf_free (&body);
+                    return -1;
                 }
-                char stage_path[BPKG_PATH_MAX];
-                if (use_delta) {
-                    if (bp_fetch_ref_to_stage (base_url, e.delta, 0,
-                                               stage_root, cacert,
-                                               insecure, timeout,
-                                               stage_path,
-                                               sizeof stage_path) < 0 ||
-                        bp_delta_header_matches (stage_path, e.delta_from,
-                                                 e.delta_to) < 0) {
-                        builtin_error ("fetch: delta header mismatch for %s",
-                                       e.name);
-                        bp_buf_free (&body);
-                        return -1;
-                    }
-                    if (e.delta_sig[0] &&
-                        bp_fetch_ref_to_stage (base_url, e.delta_sig, 0,
-                                               stage_root, cacert,
-                                               insecure, timeout,
-                                               stage_path,
-                                               sizeof stage_path) < 0) {
-                        bp_buf_free (&body);
-                        return -1;
-                    }
-                    if (bp_fetch_ref_to_stage (base_url, e.sig, 0,
-                                               stage_root, cacert,
-                                               insecure, timeout,
-                                               stage_path,
-                                               sizeof stage_path) < 0) {
-                        bp_buf_free (&body);
-                        return -1;
-                    }
-                } else {
-                    if (bp_fetch_ref_to_stage (base_url, e.pkg, e.pkg_is_url,
-                                               stage_root, cacert,
-                                               insecure, timeout,
-                                               stage_path,
-                                               sizeof stage_path) < 0) {
-                        bp_buf_free (&body);
-                        return -1;
-                    }
-                    char got[65];
-                    if (bp_sha256_file_hex (stage_path, got) < 0 ||
-                        strcasecmp (got, e.sha) != 0) {
-                        builtin_error ("fetch: package sha256 mismatch for %s",
-                                       e.pkg);
-                        bp_buf_free (&body);
-                        return -1;
-                    }
-                    if (bp_fetch_ref_to_stage (base_url, e.sig, 0,
-                                               stage_root, cacert,
-                                               insecure, timeout,
-                                               stage_path,
-                                               sizeof stage_path) < 0) {
-                        bp_buf_free (&body);
-                        return -1;
-                    }
+                if (e.delta_sig[0] &&
+                    bp_fetch_ref_to_stage (base_url, e.delta_sig, 0,
+                                           stage_root, cacert,
+                                           insecure, timeout,
+                                           stage_path,
+                                           sizeof stage_path) < 0) {
+                    bp_buf_free (&body);
+                    return -1;
+                }
+                if (bp_fetch_ref_to_stage (base_url, e.sig, 0,
+                                           stage_root, cacert,
+                                           insecure, timeout,
+                                           stage_path,
+                                           sizeof stage_path) < 0) {
+                    bp_buf_free (&body);
+                    return -1;
+                }
+            } else {
+                if (bp_fetch_ref_to_stage (base_url, e.pkg, e.pkg_is_url,
+                                           stage_root, cacert,
+                                           insecure, timeout,
+                                           stage_path,
+                                           sizeof stage_path) < 0) {
+                    bp_buf_free (&body);
+                    return -1;
+                }
+                char got[65];
+                if (bp_sha256_file_hex (stage_path, got) < 0 ||
+                    strcasecmp (got, e.sha) != 0) {
+                    builtin_error ("fetch: package sha256 mismatch for %s",
+                                   e.pkg);
+                    bp_buf_free (&body);
+                    return -1;
+                }
+                if (bp_fetch_ref_to_stage (base_url, e.sig, 0,
+                                           stage_root, cacert,
+                                           insecure, timeout,
+                                           stage_path,
+                                           sizeof stage_path) < 0) {
+                    bp_buf_free (&body);
+                    return -1;
                 }
             }
         }
-        off = end + 1;
     }
     bp_buf_free (&body);
     return 0;
@@ -5066,21 +5064,14 @@ bp_remote_options_read (const char *mirror, char *base, size_t basesz,
         return 0;
     }
     size_t off = 0;
-    while (off < body.len) {
-        size_t end = off;
-        while (end < body.len && body.data[end] != '\n') end++;
-        char line[BPKG_PATH_MAX + 64];
-        if (end - off < sizeof line) {
-            memcpy (line, body.data + off, end - off);
-            line[end - off] = 0;
-            if (!strncmp (line, "insecure ", 9))
-                *insecure = atoi (line + 9) != 0;
-            else if (!strncmp (line, "timeout ", 8) && atoi (line + 8) > 0)
-                *timeout = atoi (line + 8);
-            else if (!strncmp (line, "cacert ", 7))
-                snprintf (cacert, cacertsz, "%s", line + 7);
-        }
-        off = end + 1;
+    char line[BPKG_PATH_MAX + 64];
+    while (bp_next_line (body.data, body.len, &off, line, sizeof line)) {
+        if (!strncmp (line, "insecure ", 9))
+            *insecure = atoi (line + 9) != 0;
+        else if (!strncmp (line, "timeout ", 8) && atoi (line + 8) > 0)
+            *timeout = atoi (line + 8);
+        else if (!strncmp (line, "cacert ", 7))
+            snprintf (cacert, cacertsz, "%s", line + 7);
     }
     bp_buf_free (&body);
     return 0;
@@ -5441,125 +5432,171 @@ bp_scan_index_for_hit (const char *idx, const char *pkgdir,
         return 0;
     }
     size_t io = 0;
-    while (io < idx_body.len) {
-        size_t ie = io;
-        while (ie < idx_body.len && idx_body.data[ie] != '\n') ie++;
-        if (ie > io) {
-            char iline[2048], cand[BPKG_PATH_MAX];
-            char cand_sha[65] = {0};
-            char cand_sig[BPKG_PATH_MAX] = {0};
-            char cand_deps[1024] = {0};
-            char cand_version[BPKG_NAME_MAX] = {0};
-            char cand_builtin[BPKG_NAME_MAX] = {0};
-            char cand_abi[BPKG_NAME_MAX] = {0};
-            char cand_arch[BPKG_NAME_MAX] = {0};
-            char cand_delta[BPKG_PATH_MAX] = {0};
-            char cand_delta_sig[BPKG_PATH_MAX] = {0};
-            char cand_delta_from[65] = {0};
-            char cand_delta_to[65] = {0};
-            int cand_is_url = 0;
-            size_t il = ie - io;
-            if (il < sizeof iline) {
-                memcpy (iline, idx_body.data + io, il);
-                iline[il] = 0;
-                int crc = bp_index_pkg_candidate (
-                    iline, name, cand, sizeof cand,
-                    cand_sha, sizeof cand_sha,
-                    cand_sig, sizeof cand_sig,
-                    cand_deps, sizeof cand_deps,
-                    cand_version, sizeof cand_version,
-                    cand_builtin, sizeof cand_builtin,
-                    cand_abi, sizeof cand_abi,
-                    cand_arch, sizeof cand_arch,
-                    cand_delta, sizeof cand_delta,
-                    cand_delta_sig, sizeof cand_delta_sig,
-                    cand_delta_from, sizeof cand_delta_from,
-                    cand_delta_to, sizeof cand_delta_to,
-                    &cand_is_url);
-                if (crc < 0) {
-                    bp_buf_free (&idx_body);
-                    return -1;
-                }
-                if (crc > 0 &&
-                    bp_arch_matches_selected (cand_arch, selected_arch)) {
-                    char full[BPKG_PATH_MAX];
-                    char full_sig[BPKG_PATH_MAX] = {0};
-                    char full_delta[BPKG_PATH_MAX] = {0};
-                    char full_delta_sig[BPKG_PATH_MAX] = {0};
-                    int origin_remote = bp_remote_url (repo_url);
-                    if (bp_resolve_index_ref (cand, cand_is_url, pkgdir,
-                                              origin_remote,
-                                              "package", name, full,
-                                              sizeof full) < 0 ||
-                        bp_resolve_index_ref (cand_sig, 0, pkgdir,
-                                              origin_remote,
-                                              "signature", name, full_sig,
-                                              sizeof full_sig) < 0 ||
-                        bp_resolve_index_ref (cand_delta, 0, pkgdir,
-                                              origin_remote,
-                                              "delta", name, full_delta,
-                                              sizeof full_delta) < 0 ||
-                        bp_resolve_index_ref (cand_delta_sig, 0, pkgdir,
-                                              origin_remote,
-                                              "delta signature", name,
-                                              full_delta_sig,
-                                              sizeof full_delta_sig) < 0) {
-                        bp_buf_free (&idx_body);
-                        return -1;
-                    }
-                    const char *fname = strrchr (full, '/');
-                    fname = fname ? fname + 1 : full;
-                    if (!best->pkg[0] ||
-                        strcmp (fname, strrchr (best->pkg, '/') ?
-                                strrchr (best->pkg, '/') + 1 :
-                                best->pkg) > 0) {
-                        snprintf (best->pkg, sizeof best->pkg, "%s", full);
-                        snprintf (best->url, sizeof best->url, "%s",
-                                  repo_url);
-                        snprintf (best->repo, sizeof best->repo, "%s",
-                                  repo);
-                        snprintf (best->sig, sizeof best->sig, "%s",
-                                  full_sig);
-                        snprintf (best->sha, sizeof best->sha, "%s",
-                                  cand_sha);
-                        snprintf (best->deps, sizeof best->deps, "%s",
-                                  cand_deps);
-                        snprintf (best->version, sizeof best->version, "%s",
-                                  cand_version);
-                        snprintf (best->builtin, sizeof best->builtin, "%s",
-                                  cand_builtin);
-                        snprintf (best->abi, sizeof best->abi, "%s",
-                                  cand_abi);
-                        snprintf (best->arch, sizeof best->arch, "%s",
-                                  cand_arch);
-                        snprintf (best->delta, sizeof best->delta, "%s",
-                                  full_delta);
-                        snprintf (best->delta_sig, sizeof best->delta_sig,
-                                  "%s", full_delta_sig);
-                        snprintf (best->delta_from, sizeof best->delta_from,
-                                  "%s", cand_delta_from);
-                        snprintf (best->delta_to, sizeof best->delta_to,
-                                  "%s", cand_delta_to);
-                        snprintf (best->mirror, sizeof best->mirror, "%s",
-                                  origin_remote ? mirror : "");
-                        snprintf (best->pkg_ref, sizeof best->pkg_ref, "%s",
-                                  cand);
-                        best->pkg_is_url = cand_is_url;
-                        snprintf (best->sig_ref, sizeof best->sig_ref, "%s",
-                                  cand_sig);
-                        snprintf (best->delta_ref, sizeof best->delta_ref,
-                                  "%s", cand_delta);
-                        snprintf (best->delta_sig_ref,
-                                  sizeof best->delta_sig_ref, "%s",
-                                  cand_delta_sig);
-                    }
-                }
+    char iline[2048];
+    while (bp_next_line (idx_body.data, idx_body.len, &io, iline, sizeof iline)) {
+        char cand[BPKG_PATH_MAX];
+        char cand_sha[65] = {0};
+        char cand_sig[BPKG_PATH_MAX] = {0};
+        char cand_deps[1024] = {0};
+        char cand_version[BPKG_NAME_MAX] = {0};
+        char cand_builtin[BPKG_NAME_MAX] = {0};
+        char cand_abi[BPKG_NAME_MAX] = {0};
+        char cand_arch[BPKG_NAME_MAX] = {0};
+        char cand_delta[BPKG_PATH_MAX] = {0};
+        char cand_delta_sig[BPKG_PATH_MAX] = {0};
+        char cand_delta_from[65] = {0};
+        char cand_delta_to[65] = {0};
+        int cand_is_url = 0;
+        int crc = bp_index_pkg_candidate (
+            iline, name, cand, sizeof cand,
+            cand_sha, sizeof cand_sha,
+            cand_sig, sizeof cand_sig,
+            cand_deps, sizeof cand_deps,
+            cand_version, sizeof cand_version,
+            cand_builtin, sizeof cand_builtin,
+            cand_abi, sizeof cand_abi,
+            cand_arch, sizeof cand_arch,
+            cand_delta, sizeof cand_delta,
+            cand_delta_sig, sizeof cand_delta_sig,
+            cand_delta_from, sizeof cand_delta_from,
+            cand_delta_to, sizeof cand_delta_to,
+            &cand_is_url);
+        if (crc < 0) {
+            bp_buf_free (&idx_body);
+            return -1;
+        }
+        if (crc > 0 &&
+            bp_arch_matches_selected (cand_arch, selected_arch)) {
+            char full[BPKG_PATH_MAX];
+            char full_sig[BPKG_PATH_MAX] = {0};
+            char full_delta[BPKG_PATH_MAX] = {0};
+            char full_delta_sig[BPKG_PATH_MAX] = {0};
+            int origin_remote = bp_remote_url (repo_url);
+            if (bp_resolve_index_ref (cand, cand_is_url, pkgdir,
+                                      origin_remote,
+                                      "package", name, full,
+                                      sizeof full) < 0 ||
+                bp_resolve_index_ref (cand_sig, 0, pkgdir,
+                                      origin_remote,
+                                      "signature", name, full_sig,
+                                      sizeof full_sig) < 0 ||
+                bp_resolve_index_ref (cand_delta, 0, pkgdir,
+                                      origin_remote,
+                                      "delta", name, full_delta,
+                                      sizeof full_delta) < 0 ||
+                bp_resolve_index_ref (cand_delta_sig, 0, pkgdir,
+                                      origin_remote,
+                                      "delta signature", name,
+                                      full_delta_sig,
+                                      sizeof full_delta_sig) < 0) {
+                bp_buf_free (&idx_body);
+                return -1;
+            }
+            const char *fname = strrchr (full, '/');
+            fname = fname ? fname + 1 : full;
+            if (!best->pkg[0] ||
+                strcmp (fname, strrchr (best->pkg, '/') ?
+                        strrchr (best->pkg, '/') + 1 :
+                        best->pkg) > 0) {
+                snprintf (best->pkg, sizeof best->pkg, "%s", full);
+                snprintf (best->url, sizeof best->url, "%s",
+                          repo_url);
+                snprintf (best->repo, sizeof best->repo, "%s",
+                          repo);
+                snprintf (best->sig, sizeof best->sig, "%s",
+                          full_sig);
+                snprintf (best->sha, sizeof best->sha, "%s",
+                          cand_sha);
+                snprintf (best->deps, sizeof best->deps, "%s",
+                          cand_deps);
+                snprintf (best->version, sizeof best->version, "%s",
+                          cand_version);
+                snprintf (best->builtin, sizeof best->builtin, "%s",
+                          cand_builtin);
+                snprintf (best->abi, sizeof best->abi, "%s",
+                          cand_abi);
+                snprintf (best->arch, sizeof best->arch, "%s",
+                          cand_arch);
+                snprintf (best->delta, sizeof best->delta, "%s",
+                          full_delta);
+                snprintf (best->delta_sig, sizeof best->delta_sig,
+                          "%s", full_delta_sig);
+                snprintf (best->delta_from, sizeof best->delta_from,
+                          "%s", cand_delta_from);
+                snprintf (best->delta_to, sizeof best->delta_to,
+                          "%s", cand_delta_to);
+                snprintf (best->mirror, sizeof best->mirror, "%s",
+                          origin_remote ? mirror : "");
+                snprintf (best->pkg_ref, sizeof best->pkg_ref, "%s",
+                          cand);
+                best->pkg_is_url = cand_is_url;
+                snprintf (best->sig_ref, sizeof best->sig_ref, "%s",
+                          cand_sig);
+                snprintf (best->delta_ref, sizeof best->delta_ref,
+                          "%s", cand_delta);
+                snprintf (best->delta_sig_ref,
+                          sizeof best->delta_sig_ref, "%s",
+                          cand_delta_sig);
             }
         }
-        io = ie + 1;
     }
     bp_buf_free (&idx_body);
     return best->pkg[0] ? 1 : 0;
+}
+
+/* What to do with one INDEX of a source: it lies in DIR, the source is called
+   REPO and has the address URL. Below 0 is an error, 1 is enough for this
+   source and 2 for all of them. */
+typedef struct bp_search {
+    int (*visit) (struct bp_search *, const char *idx, const char *dir,
+                  const char *repo, const char *url);
+    const char *name;
+    char arch[BPKG_NAME_MAX];
+    bp_index_hit *hit;          /* for a package */
+    char *dir;                  /* for a payload */
+    size_t dir_size;
+} bp_search;
+
+/* Visit the INDEX of the architecture, of "noarch", "any" and of the source
+   itself, for each of SOURCES or only for that called REPO_FILTER. */
+static int
+bp_search_sources (bp_search *search, const char *root, const bp_buf *sources,
+                   const char *repo_filter)
+{
+    const char *segments[] = { search->arch, "/noarch", "/any", "" };
+    char line[2048], *url;
+    int line_remote, line_insecure, rc = 0;
+    size_t off = 0;
+    while (rc >= 0 && rc < 2
+           && (url = bp_next_source (sources, &off, line, &line_remote, &line_insecure))) {
+        char base[BPKG_NAME_MAX];
+        if (bp_repo_name_from_source (url, base, sizeof base) < 0)
+            snprintf (base, sizeof base, "default");
+        if (repo_filter && strcmp (repo_filter, base) != 0)
+            continue;
+        rc = 0;
+        for (int i = 0; i < 4 && rc == 0; i++) {
+            char dir[BPKG_PATH_MAX], idx[BPKG_PATH_MAX];
+            snprintf (dir, sizeof dir, "%s%s/%s%s%s",
+                      root[0] && strcmp (root, "/") ? root : "", BPKG_REPOS_DIR,
+                      base, i == 0 ? "/" : "", segments[i]);
+            snprintf (idx, sizeof idx, "%s/INDEX", dir);
+            rc = search->visit (search, idx, dir, base, url);
+        }
+    }
+    return rc;
+}
+
+static int
+bp_visit_for_hit (bp_search *s, const char *idx, const char *dir,
+                  const char *repo, const char *url)
+{
+    char pkgdir[BPKG_PATH_MAX];
+    if (bp_repo_origin_dir (dir, pkgdir, sizeof pkgdir) < 0)
+        return 0;
+    if (bp_scan_index_for_hit (idx, pkgdir, repo, url, s->name, s->arch, dir, s->hit) < 0)
+        return -1;
+    return s->hit->pkg[0] != 0;
 }
 
 static int
@@ -5567,81 +5604,19 @@ bp_find_repo_hit (const char *root, const char *sources,
                   const char *repo_filter, const char *name,
                   const char *arch_override, bp_index_hit *hit)
 {
-    bp_index_hit_init (hit);
-    char selected_arch[BPKG_NAME_MAX];
-    if (bp_select_arch (arch_override, selected_arch, sizeof selected_arch) < 0)
-        return -1;
-
+    bp_search search = { .visit = bp_visit_for_hit, .name = name, .hit = hit };
     char src_path[BPKG_PATH_MAX];
-    bp_buf sources_body = {0};
-    if (bp_read_sources (root, sources, 1, src_path, sizeof src_path,
-                         &sources_body) < 0) {
-        builtin_error ("no sources configured at %s", src_path);
-        bp_buf_free (&sources_body);
+    bp_buf body = {0};
+    int rc = -1;
+    bp_index_hit_init (hit);
+    if (bp_select_arch (arch_override, search.arch, sizeof search.arch) < 0)
         return -1;
-    }
-
-    size_t off = 0;
-    while (off < sources_body.len) {
-        size_t end = off;
-        while (end < sources_body.len && sources_body.data[end] != '\n') end++;
-        size_t ll = end - off;
-        if (ll > 0 && ll < 2048 && sources_body.data[off] != '#') {
-            char line[2048];
-            memcpy (line, sources_body.data + off, ll);
-            line[ll] = 0;
-            int line_remote = 0;
-            int line_insecure = 0;
-            char *url = bp_source_parse_marker (line, &line_remote,
-                                                &line_insecure);
-            (void) line_remote;
-            (void) line_insecure;
-            if (*url) {
-                char base[BPKG_NAME_MAX];
-                if (bp_repo_name_from_source (url, base, sizeof base) < 0)
-                    snprintf (base, sizeof base, "default");
-                if (repo_filter && strcmp (repo_filter, base) != 0)
-                    goto next_source;
-
-                char repo_dir[BPKG_PATH_MAX];
-                snprintf (repo_dir, sizeof repo_dir, "%s%s/%s",
-                          root[0] && strcmp (root, "/") ? root : "",
-                          BPKG_REPOS_DIR, base);
-
-                const char *segments[4] = {
-                    selected_arch, "noarch", "any", ""
-                };
-                for (int si = 0; si < 4; si++) {
-                    char idx[BPKG_PATH_MAX];
-                    char idir[BPKG_PATH_MAX];
-                    if (segments[si][0]) {
-                        snprintf (idir, sizeof idir, "%s/%s", repo_dir,
-                                  segments[si]);
-                        snprintf (idx, sizeof idx, "%s/INDEX", idir);
-                    } else {
-                        snprintf (idir, sizeof idir, "%s", repo_dir);
-                        snprintf (idx, sizeof idx, "%s/INDEX", repo_dir);
-                    }
-                    char pkgdir[BPKG_PATH_MAX];
-                    if (bp_repo_origin_dir (idir, pkgdir, sizeof pkgdir) < 0)
-                        continue;
-                    int rc = bp_scan_index_for_hit (idx, pkgdir, base, url,
-                                                    name, selected_arch, idir,
-                                                    hit);
-                    if (rc < 0) {
-                        bp_buf_free (&sources_body);
-                        return -1;
-                    }
-                    if (hit->pkg[0])
-                        break;
-                }
-            }
-        }
-next_source:
-        off = end + 1;
-    }
-    bp_buf_free (&sources_body);
-    return hit->pkg[0] ? 1 : 0;
+    if (bp_read_sources (root, sources, 1, src_path, sizeof src_path, &body) < 0)
+        builtin_error ("no sources configured at %s", src_path);
+    else
+        rc = bp_search_sources (&search, root, &body, repo_filter);
+    bp_buf_free (&body);
+    return rc < 0 ? -1 : hit->pkg[0] != 0;
 }
 
 static void bp_remove_state_dir (const char *dir);
@@ -5713,27 +5688,28 @@ bp_scan_payload_index_for_repo (const char *idx, const char *name,
         return 0;
     }
     size_t off = 0;
-    while (off < idx_body.len) {
-        size_t end = off;
-        while (end < idx_body.len && idx_body.data[end] != '\n') end++;
-        if (end > off) {
-            char line[2048];
-            size_t ll = end - off;
-            if (ll < sizeof line) {
-                memcpy (line, idx_body.data + off, ll);
-                line[ll] = 0;
-                int rc = bp_index_line_is_payload_record (line, name,
-                                                          selected_arch);
-                if (rc != 0) {
-                    bp_buf_free (&idx_body);
-                    return rc;
-                }
-            }
+    char line[2048];
+    while (bp_next_line (idx_body.data, idx_body.len, &off, line, sizeof line)) {
+        int rc = bp_index_line_is_payload_record (line, name,
+                                                  selected_arch);
+        if (rc != 0) {
+            bp_buf_free (&idx_body);
+            return rc;
         }
-        off = end + 1;
     }
     bp_buf_free (&idx_body);
     return 0;
+}
+
+static int
+bp_visit_for_payload (bp_search *s, const char *idx, const char *dir,
+                      const char *repo, const char *url)
+{
+    (void) repo;
+    (void) url;
+    int rc = bp_scan_payload_index_for_repo (idx, s->name, s->arch);
+    if (rc <= 0) return rc;
+    return snprintf (s->dir, s->dir_size, "%s", dir) < (int) s->dir_size ? 2 : -1;
 }
 
 static int
@@ -5742,82 +5718,17 @@ bp_find_payload_repo_dir (const char *root, const char *sources,
                           const char *arch_override,
                           char *repo_dir_out, size_t repo_dir_outsz)
 {
-    char selected_arch[BPKG_NAME_MAX];
-    if (bp_select_arch (arch_override, selected_arch, sizeof selected_arch) < 0)
-        return -1;
-
+    bp_search search = { .visit = bp_visit_for_payload, .name = name,
+                         .dir = repo_dir_out, .dir_size = repo_dir_outsz };
     char src_path[BPKG_PATH_MAX];
-    bp_buf sources_body = {0};
-    if (bp_read_sources (root, sources, 1, src_path, sizeof src_path,
-                         &sources_body) < 0) {
-        bp_buf_free (&sources_body);
-        return 0;
-    }
-
-    size_t off = 0;
-    while (off < sources_body.len) {
-        size_t end = off;
-        while (end < sources_body.len && sources_body.data[end] != '\n') end++;
-        size_t ll = end - off;
-        if (ll > 0 && ll < 2048 && sources_body.data[off] != '#') {
-            char line[2048];
-            memcpy (line, sources_body.data + off, ll);
-            line[ll] = 0;
-            int line_remote = 0;
-            int line_insecure = 0;
-            char *url = bp_source_parse_marker (line, &line_remote,
-                                                &line_insecure);
-            (void) line_remote;
-            (void) line_insecure;
-            if (*url) {
-                char base[BPKG_NAME_MAX];
-                if (bp_repo_name_from_source (url, base, sizeof base) < 0)
-                    snprintf (base, sizeof base, "default");
-                if (repo_filter && strcmp (repo_filter, base) != 0)
-                    goto next_source;
-
-                char repo_dir[BPKG_PATH_MAX];
-                snprintf (repo_dir, sizeof repo_dir, "%s%s/%s",
-                          root[0] && strcmp (root, "/") ? root : "",
-                          BPKG_REPOS_DIR, base);
-
-                const char *segments[4] = {
-                    selected_arch, "noarch", "any", ""
-                };
-                for (int si = 0; si < 4; si++) {
-                    char idx[BPKG_PATH_MAX];
-                    char idir[BPKG_PATH_MAX];
-                    if (segments[si][0]) {
-                        snprintf (idir, sizeof idir, "%s/%s", repo_dir,
-                                  segments[si]);
-                        snprintf (idx, sizeof idx, "%s/INDEX", idir);
-                    } else {
-                        snprintf (idir, sizeof idir, "%s", repo_dir);
-                        snprintf (idx, sizeof idx, "%s/INDEX", repo_dir);
-                    }
-                    int rc = bp_scan_payload_index_for_repo (idx, name,
-                                                            selected_arch);
-                    if (rc < 0) {
-                        bp_buf_free (&sources_body);
-                        return -1;
-                    }
-                    if (rc > 0) {
-                        if (snprintf (repo_dir_out, repo_dir_outsz, "%s",
-                                      idir) >= (int) repo_dir_outsz) {
-                            bp_buf_free (&sources_body);
-                            return -1;
-                        }
-                        bp_buf_free (&sources_body);
-                        return 1;
-                    }
-                }
-            }
-        }
-next_source:
-        off = end + 1;
-    }
-    bp_buf_free (&sources_body);
-    return 0;
+    bp_buf body = {0};
+    int rc = 0;
+    if (bp_select_arch (arch_override, search.arch, sizeof search.arch) < 0)
+        return -1;
+    if (bp_read_sources (root, sources, 1, src_path, sizeof src_path, &body) == 0)
+        rc = bp_search_sources (&search, root, &body, repo_filter);
+    bp_buf_free (&body);
+    return rc < 0 ? -1 : rc == 2;
 }
 
 static int
@@ -6114,28 +6025,21 @@ bp_read_payload_pointer (const char *root, const char *name,
     int backend = 0;
     int have_txn = 0;
     size_t off = 0;
-    while (off < body.len) {
-        size_t end = off;
-        while (end < body.len && body.data[end] != '\n') end++;
-        if (end > off && end - off < 512) {
-            char line[512];
-            memcpy (line, body.data + off, end - off);
-            line[end - off] = 0;
-            char *p = bp_strip (line);
-            if (!strcmp (p, "type=payload"))
-                payload = 1;
-            else if (!strcmp (p, "backend=bl-pkg"))
-                backend = 1;
-            else if (!strncmp (p, "txn=", 4)) {
-                if (!bp_is_txn_id (p + 4) ||
-                    snprintf (txn, txnsz, "%s", p + 4) >= (int) txnsz) {
-                    bp_buf_free (&body);
-                    return -1;
-                }
-                have_txn = 1;
+    char line[512];
+    while (bp_next_line (body.data, body.len, &off, line, sizeof line)) {
+        char *p = bp_strip (line);
+        if (!strcmp (p, "type=payload"))
+            payload = 1;
+        else if (!strcmp (p, "backend=bl-pkg"))
+            backend = 1;
+        else if (!strncmp (p, "txn=", 4)) {
+            if (!bp_is_txn_id (p + 4) ||
+                snprintf (txn, txnsz, "%s", p + 4) >= (int) txnsz) {
+                bp_buf_free (&body);
+                return -1;
             }
+            have_txn = 1;
         }
-        off = end + 1;
     }
     bp_buf_free (&body);
     return payload && backend && have_txn ? 1 : -1;
@@ -6295,20 +6199,13 @@ bp_update_payload_pointer_from_blpkg (const char *root, const char *name)
     }
     char txn[BPKG_NAME_MAX] = {0};
     size_t off = 0;
-    while (off < body.len) {
-        size_t end = off;
-        while (end < body.len && body.data[end] != '\n') end++;
-        if (end > off && end - off < 512) {
-            char line[512];
-            memcpy (line, body.data + off, end - off);
-            line[end - off] = 0;
-            char *p = bp_strip (line);
-            if (!strncmp (p, "txn=", 4) && bp_is_txn_id (p + 4)) {
-                snprintf (txn, sizeof txn, "%s", p + 4);
-                break;
-            }
+    char line[512];
+    while (bp_next_line (body.data, body.len, &off, line, sizeof line)) {
+        char *p = bp_strip (line);
+        if (!strncmp (p, "txn=", 4) && bp_is_txn_id (p + 4)) {
+            snprintf (txn, sizeof txn, "%s", p + 4);
+            break;
         }
-        off = end + 1;
     }
     bp_buf_free (&body);
     if (!txn[0]) {
@@ -7562,26 +7459,15 @@ verb_search (WORD_LIST *args)
                 bp_buf body = {0};
                 if (bp_read_file (idx, &body) == 0) {
                     size_t off = 0;
-                    while (off < body.len) {
-                        size_t end = off;
-                        while (end < body.len && body.data[end] != '\n')
-                            end++;
-                        if (end > off) {
-                            char line[2048];
-                            size_t ll = end - off;
-                            if (ll < sizeof line) {
-                                memcpy (line, body.data + off, ll);
-                                line[ll] = 0;
-                                if (bp_index_line_supported (line) &&
-                                    bp_match (q, line, is_glob)) {
-                                    printf ("repo:%s%s%s\t%s\n", de->d_name,
-                                            segments[si][0] ? "/" : "",
-                                            segments[si], line);
-                                    hits++;
-                                }
-                            }
+                    char line[2048];
+                    while (bp_next_line (body.data, body.len, &off, line, sizeof line)) {
+                        if (bp_index_line_supported (line) &&
+                            bp_match (q, line, is_glob)) {
+                            printf ("repo:%s%s%s\t%s\n", de->d_name,
+                                    segments[si][0] ? "/" : "",
+                                    segments[si], line);
+                            hits++;
                         }
-                        off = end + 1;
                     }
                 }
                 bp_buf_free (&body);
@@ -7693,160 +7579,143 @@ verb_update (WORD_LIST *args)
     int n = 0;
     int failed = 0;
     size_t off = 0;
-    while (off < body.len) {
-        size_t end = off;
-        while (end < body.len && body.data[end] != '\n') end++;
-        size_t ll = end - off;
-        if (ll > 0 && ll < 2048 && body.data[off] != '#') {
-            char line[2048];
-            memcpy (line, body.data + off, ll);
-            line[ll] = 0;
-            int line_remote = 0;
-            int line_insecure = 0;
-            char *url = bp_source_parse_marker (line, &line_remote,
-                                                &line_insecure);
-            if (*url) {
-                char local_buf[BPKG_PATH_MAX];
-                const char *local = NULL;
-                int lrc = bp_source_local_path (url, local_buf,
-                                                sizeof local_buf);
-                if (lrc < 0) {
-                    builtin_error ("invalid local source: %s", url);
-                    failed++;
-                    n++;
-                    off = end + 1;
-                    continue;
-                }
-                if (lrc == 0) {
-                    int is_https = 0;
-                    int is_http = 0;
-                    int rrc = bp_source_remote (url, &is_https, &is_http);
-                    (void) is_https;
-                    if (rrc < 0) {
-                        builtin_error ("invalid remote source: %s", url);
-                        failed++;
-                        n++;
-                        off = end + 1;
-                        continue;
-                    }
-                    if (rrc == 0 || !(allow_remote || line_remote)) {
-                        builtin_error ("non-local source unsupported: %s", url);
-                        failed++;
-                        n++;
-                        off = end + 1;
-                        continue;
-                    }
-                    int use_insecure = remote_insecure || line_insecure;
-                    if (is_http && !use_insecure) {
-                        builtin_error ("remote http source requires "
-                                       "--remote-insecure: %s", url);
-                        failed++;
-                        n++;
-                        off = end + 1;
-                        continue;
-                    }
-
-                    char repo[BPKG_NAME_MAX];
-                    if (bp_repo_name_from_source (url, repo, sizeof repo) < 0)
-                        snprintf (repo, sizeof repo, "default");
-                    char repo_dir[BPKG_PATH_MAX];
-                    snprintf (repo_dir, sizeof repo_dir, "%s/%s", rdir, repo);
-
-                    int rc = bp_fetch_remote_source (url, repo_dir, root,
-                                                     selected_arch, cacert,
-                                                     use_insecure, timeout, 0);
-                    if (rc < 0) {
-                        failed++;
-                        printf ("source\t%s\n", url);
-                    } else {
-                        printf ("source\t%s\tfetched\n", url);
-                    }
-                    n++;
-                    off = end + 1;
-                    continue;
-                }
-                if (lrc > 0)
-                    local = local_buf;
-
-                char repo[BPKG_NAME_MAX];
-                if (bp_repo_name_from_source (url, repo, sizeof repo) < 0)
-                    snprintf (repo, sizeof repo, "default");
-                char repo_dir[BPKG_PATH_MAX];
-                snprintf (repo_dir, sizeof repo_dir, "%s/%s", rdir, repo);
-                bp_mkdir_p (repo_dir);
-
-		                /* Local-fetcher slice: accept file:// scheme or
-		                 * a bare absolute path. The source may point at
-	                 * an INDEX file directly, or at a directory that
-	                 * contains an INDEX. Directory sources may also
-	                 * expose <arch>/INDEX and noarch/INDEX. */
-                int fetched = 0;
-                if (local && *local) {
-                    char src_idx[BPKG_PATH_MAX];
-                    char src_pkgdir[BPKG_PATH_MAX];
-                    src_idx[0] = 0;
-                    src_pkgdir[0] = 0;
-                    if (bp_source_index_path (local, src_idx,
-                                              sizeof src_idx, src_pkgdir,
-                                              sizeof src_pkgdir) < 0) {
-                        builtin_error ("source path unavailable: %s", local);
-                        failed++;
-                        src_idx[0] = 0;
-                    }
-                    if (src_idx[0]) {
-                        struct stat idx_st;
-                        if (stat (src_idx, &idx_st) == 0 &&
-                            S_ISREG (idx_st.st_mode)) {
-                            if (bp_update_copy_index (src_idx, src_pkgdir,
-                                                      repo_dir) < 0)
-                                failed++;
-                            else
-                                fetched = 1;
-                        }
-                    }
-
-                    /* Per-arch trust boundary: each arch-scoped INDEX copy
-                     * below enters bp_update_copy_index(), which verifies
-                     * that <arch>/INDEX against its own sibling INDEX.sig.
-                     * The operator's trusted keys directory chooses the
-                     * pubkey(s); INDEX does not carry per-arch key binding. */
-                    const char *arch_segments[3] = {
-                        selected_arch, "noarch", "any"
-                    };
-                    for (int ai = 0; ai < 3; ai++) {
-                        if (!arch_segments[ai][0]) continue;
-                        if (ai > 0 &&
-                            strcmp (arch_segments[ai], selected_arch) == 0)
-                            continue;
-                        char a_src_idx[BPKG_PATH_MAX];
-                        char a_src_pkgdir[BPKG_PATH_MAX];
-                        if (bp_source_arch_index_path (
-                                local, arch_segments[ai], a_src_idx,
-                                sizeof a_src_idx, a_src_pkgdir,
-                                sizeof a_src_pkgdir) == 0) {
-                            char a_dest[BPKG_PATH_MAX];
-                            snprintf (a_dest, sizeof a_dest, "%s/%s",
-                                      repo_dir, arch_segments[ai]);
-                            if (bp_update_copy_index (a_src_idx,
-                                                      a_src_pkgdir,
-                                                      a_dest) < 0)
-                                failed++;
-                            else
-                                fetched = 1;
-                        }
-                    }
-                }
-
-	                if (!fetched)
-	                    failed++;
-                if (fetched)
-                    printf ("source\t%s\tfetched\n", url);
-                else
-                    printf ("source\t%s\n", url);
+    char line[2048], *url;
+    int line_remote, line_insecure;
+    while ((url = bp_next_source (&body, &off, line, &line_remote,
+                                  &line_insecure))) {
+        char local_buf[BPKG_PATH_MAX];
+        const char *local = NULL;
+        int lrc = bp_source_local_path (url, local_buf,
+                                        sizeof local_buf);
+        if (lrc < 0) {
+            builtin_error ("invalid local source: %s", url);
+            failed++;
+            n++;
+            continue;
+        }
+        if (lrc == 0) {
+            int is_https = 0;
+            int is_http = 0;
+            int rrc = bp_source_remote (url, &is_https, &is_http);
+            (void) is_https;
+            if (rrc < 0) {
+                builtin_error ("invalid remote source: %s", url);
+                failed++;
                 n++;
+                continue;
+            }
+            if (rrc == 0 || !(allow_remote || line_remote)) {
+                builtin_error ("non-local source unsupported: %s", url);
+                failed++;
+                n++;
+                continue;
+            }
+            int use_insecure = remote_insecure || line_insecure;
+            if (is_http && !use_insecure) {
+                builtin_error ("remote http source requires "
+                               "--remote-insecure: %s", url);
+                failed++;
+                n++;
+                continue;
+            }
+
+            char repo[BPKG_NAME_MAX];
+            if (bp_repo_name_from_source (url, repo, sizeof repo) < 0)
+                snprintf (repo, sizeof repo, "default");
+            char repo_dir[BPKG_PATH_MAX];
+            snprintf (repo_dir, sizeof repo_dir, "%s/%s", rdir, repo);
+
+            int rc = bp_fetch_remote_source (url, repo_dir, root,
+                                             selected_arch, cacert,
+                                             use_insecure, timeout, 0);
+            if (rc < 0) {
+                failed++;
+                printf ("source\t%s\n", url);
+            } else {
+                printf ("source\t%s\tfetched\n", url);
+            }
+            n++;
+            continue;
+        }
+        if (lrc > 0)
+            local = local_buf;
+
+        char repo[BPKG_NAME_MAX];
+        if (bp_repo_name_from_source (url, repo, sizeof repo) < 0)
+            snprintf (repo, sizeof repo, "default");
+        char repo_dir[BPKG_PATH_MAX];
+        snprintf (repo_dir, sizeof repo_dir, "%s/%s", rdir, repo);
+        bp_mkdir_p (repo_dir);
+
+        /* Local-fetcher slice: accept file:// scheme or
+         * a bare absolute path. The source may point at
+         * an INDEX file directly, or at a directory that
+         * contains an INDEX. Directory sources may also
+         * expose <arch>/INDEX and noarch/INDEX. */
+        int fetched = 0;
+        if (local && *local) {
+            char src_idx[BPKG_PATH_MAX];
+            char src_pkgdir[BPKG_PATH_MAX];
+            src_idx[0] = 0;
+            src_pkgdir[0] = 0;
+            if (bp_source_index_path (local, src_idx,
+                                      sizeof src_idx, src_pkgdir,
+                                      sizeof src_pkgdir) < 0) {
+                builtin_error ("source path unavailable: %s", local);
+                failed++;
+                src_idx[0] = 0;
+            }
+            if (src_idx[0]) {
+                struct stat idx_st;
+                if (stat (src_idx, &idx_st) == 0 &&
+                    S_ISREG (idx_st.st_mode)) {
+                    if (bp_update_copy_index (src_idx, src_pkgdir,
+                                              repo_dir) < 0)
+                        failed++;
+                    else
+                        fetched = 1;
+                }
+            }
+
+            /* Per-arch trust boundary: each arch-scoped INDEX copy
+             * below enters bp_update_copy_index(), which verifies
+             * that <arch>/INDEX against its own sibling INDEX.sig.
+             * The operator's trusted keys directory chooses the
+             * pubkey(s); INDEX does not carry per-arch key binding. */
+            const char *arch_segments[3] = {
+                selected_arch, "noarch", "any"
+            };
+            for (int ai = 0; ai < 3; ai++) {
+                if (!arch_segments[ai][0]) continue;
+                if (ai > 0 &&
+                    strcmp (arch_segments[ai], selected_arch) == 0)
+                    continue;
+                char a_src_idx[BPKG_PATH_MAX];
+                char a_src_pkgdir[BPKG_PATH_MAX];
+                if (bp_source_arch_index_path (
+                        local, arch_segments[ai], a_src_idx,
+                        sizeof a_src_idx, a_src_pkgdir,
+                        sizeof a_src_pkgdir) == 0) {
+                    char a_dest[BPKG_PATH_MAX];
+                    snprintf (a_dest, sizeof a_dest, "%s/%s",
+                              repo_dir, arch_segments[ai]);
+                    if (bp_update_copy_index (a_src_idx,
+                                              a_src_pkgdir,
+                                              a_dest) < 0)
+                        failed++;
+                    else
+                        fetched = 1;
+                }
             }
         }
-        off = end + 1;
+
+        if (!fetched)
+            failed++;
+        if (fetched)
+            printf ("source\t%s\tfetched\n", url);
+        else
+            printf ("source\t%s\n", url);
+        n++;
     }
     bp_buf_free (&body);
     printf ("updated %d source(s)\n", n);
@@ -7929,59 +7798,45 @@ verb_fetch (WORD_LIST *args)
     int n = 0;
     int failed = 0;
     size_t off = 0;
-    while (off < body.len) {
-        size_t end = off;
-        while (end < body.len && body.data[end] != '\n') end++;
-        size_t ll = end - off;
-        if (ll > 0 && ll < 2048 && body.data[off] != '#') {
-            char line[2048];
-            memcpy (line, body.data + off, ll);
-            line[ll] = 0;
-            int line_remote = 0;
-            int line_insecure = 0;
-            char *url = bp_source_parse_marker (line, &line_remote,
-                                                &line_insecure);
-            (void) line_remote;
-            if (*url) {
-                char repo[BPKG_NAME_MAX];
-                if (bp_repo_name_from_source (url, repo, sizeof repo) < 0) {
-                    builtin_error ("fetch: bad source name: %s", url);
-                    failed++;
-                    n++;
-                    off = end + 1;
-                    continue;
-                }
-                char repo_dir[BPKG_PATH_MAX];
-                snprintf (repo_dir, sizeof repo_dir, "%s/%s", rdir, repo);
+    char line[2048], *url;
+    int line_remote, line_insecure;
+    while ((url = bp_next_source (&body, &off, line, &line_remote,
+                                  &line_insecure))) {
+        char repo[BPKG_NAME_MAX];
+        if (bp_repo_name_from_source (url, repo, sizeof repo) < 0) {
+            builtin_error ("fetch: bad source name: %s", url);
+            failed++;
+            n++;
+            continue;
+        }
+        char repo_dir[BPKG_PATH_MAX];
+        snprintf (repo_dir, sizeof repo_dir, "%s/%s", rdir, repo);
 
-	                int rc = 0;
-	                if (bp_remote_url (url)) {
-	                    rc = bp_fetch_remote_source (url, repo_dir, root,
-	                                                 selected_arch, NULL,
-	                                                 insecure || line_insecure,
-	                                                 timeout, 1);
-                } else {
-                    char local_buf[BPKG_PATH_MAX];
-                    int lrc = bp_source_local_path (url, local_buf,
-                                                    sizeof local_buf);
-                    if (lrc <= 0) {
-                        builtin_error ("fetch: unsupported source: %s", url);
-                        rc = -1;
-                    } else {
-                        rc = bp_fetch_local_source (url, local_buf, repo_dir,
-                                                    selected_arch);
-                    }
-                }
-                if (rc < 0) {
-                    failed++;
-                    printf ("source\t%s\n", url);
-                } else {
-                    printf ("source\t%s\tfetched\n", url);
-                }
-                n++;
+        int rc = 0;
+        if (bp_remote_url (url)) {
+            rc = bp_fetch_remote_source (url, repo_dir, root,
+                                         selected_arch, NULL,
+                                         insecure || line_insecure,
+                                         timeout, 1);
+        } else {
+            char local_buf[BPKG_PATH_MAX];
+            int lrc = bp_source_local_path (url, local_buf,
+                                            sizeof local_buf);
+            if (lrc <= 0) {
+                builtin_error ("fetch: unsupported source: %s", url);
+                rc = -1;
+            } else {
+                rc = bp_fetch_local_source (url, local_buf, repo_dir,
+                                            selected_arch);
             }
         }
-        off = end + 1;
+        if (rc < 0) {
+            failed++;
+            printf ("source\t%s\n", url);
+        } else {
+            printf ("source\t%s\tfetched\n", url);
+        }
+        n++;
     }
     bp_buf_free (&body);
     printf ("fetched %d source(s)\n", n);

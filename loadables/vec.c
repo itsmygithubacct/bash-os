@@ -487,63 +487,26 @@ bv_dot_f64_sse (const double *a, const double *b, size_t len)
     return sum;
 }
 
-static float
-bv_min_f32_sse (const float *a, size_t len)
-{
-    size_t i = 1;
-    __m128 acc = _mm_set1_ps (a[0]);
-    for (; i + 3 < len; i += 4)
-        acc = _mm_min_ps (acc, _mm_loadu_ps (a + i));
-    float lanes[4];
-    _mm_storeu_ps (lanes, acc);
-    float m = lanes[0];
-    for (size_t j = 1; j < 4; j++) if (lanes[j] < m) m = lanes[j];
-    for (; i < len; i++) if (a[i] < m) m = a[i];
-    return m;
+/* The least or greatest of A[0..LEN), LANES at a time. */
+#define BV_EXTREME(name, type, vector, lanes_n, set1, load, store, step, cmp)   \
+static type                                                                     \
+name (const type *a, size_t len)                                                \
+{                                                                               \
+    size_t i = 1;                                                               \
+    vector acc = set1 (a[0]);                                                   \
+    for (; i + lanes_n <= len; i += lanes_n)                                    \
+        acc = step (acc, load (a + i));                                         \
+    type lanes[lanes_n];                                                        \
+    store (lanes, acc);                                                         \
+    type m = lanes[0];                                                          \
+    for (size_t j = 1; j < lanes_n; j++) if (lanes[j] cmp m) m = lanes[j];      \
+    for (; i < len; i++) if (a[i] cmp m) m = a[i];                              \
+    return m;                                                                   \
 }
-
-static float
-bv_max_f32_sse (const float *a, size_t len)
-{
-    size_t i = 1;
-    __m128 acc = _mm_set1_ps (a[0]);
-    for (; i + 3 < len; i += 4)
-        acc = _mm_max_ps (acc, _mm_loadu_ps (a + i));
-    float lanes[4];
-    _mm_storeu_ps (lanes, acc);
-    float m = lanes[0];
-    for (size_t j = 1; j < 4; j++) if (lanes[j] > m) m = lanes[j];
-    for (; i < len; i++) if (a[i] > m) m = a[i];
-    return m;
-}
-
-static double
-bv_min_f64_sse (const double *a, size_t len)
-{
-    size_t i = 1;
-    __m128d acc = _mm_set1_pd (a[0]);
-    for (; i + 1 < len; i += 2)
-        acc = _mm_min_pd (acc, _mm_loadu_pd (a + i));
-    double lanes[2];
-    _mm_storeu_pd (lanes, acc);
-    double m = lanes[0] < lanes[1] ? lanes[0] : lanes[1];
-    for (; i < len; i++) if (a[i] < m) m = a[i];
-    return m;
-}
-
-static double
-bv_max_f64_sse (const double *a, size_t len)
-{
-    size_t i = 1;
-    __m128d acc = _mm_set1_pd (a[0]);
-    for (; i + 1 < len; i += 2)
-        acc = _mm_max_pd (acc, _mm_loadu_pd (a + i));
-    double lanes[2];
-    _mm_storeu_pd (lanes, acc);
-    double m = lanes[0] > lanes[1] ? lanes[0] : lanes[1];
-    for (; i < len; i++) if (a[i] > m) m = a[i];
-    return m;
-}
+BV_EXTREME (bv_min_f32_sse, float, __m128, 4, _mm_set1_ps, _mm_loadu_ps, _mm_storeu_ps, _mm_min_ps, <)
+BV_EXTREME (bv_max_f32_sse, float, __m128, 4, _mm_set1_ps, _mm_loadu_ps, _mm_storeu_ps, _mm_max_ps, >)
+BV_EXTREME (bv_min_f64_sse, double, __m128d, 2, _mm_set1_pd, _mm_loadu_pd, _mm_storeu_pd, _mm_min_pd, <)
+BV_EXTREME (bv_max_f64_sse, double, __m128d, 2, _mm_set1_pd, _mm_loadu_pd, _mm_storeu_pd, _mm_max_pd, >)
 #endif
 
 static const char *
@@ -628,133 +591,17 @@ bv_sum_u32_avx2 (const uint32_t *a, size_t len)
     return sum;
 }
 
-__attribute__ ((target ("avx2")))
-static int32_t
-bv_min_i32_avx2 (const int32_t *a, size_t len)
-{
-    size_t i = 1;
-    __m256i acc = _mm256_set1_epi32 (a[0]);
-    for (; i + 7 < len; i += 8)
-        acc = _mm256_min_epi32 (acc, _mm256_loadu_si256 ((const __m256i *) (a + i)));
-    int32_t lanes[8];
-    _mm256_storeu_si256 ((__m256i *) lanes, acc);
-    int32_t m = lanes[0];
-    for (size_t j = 1; j < 8; j++) if (lanes[j] < m) m = lanes[j];
-    for (; i < len; i++) if (a[i] < m) m = a[i];
-    return m;
-}
-
-__attribute__ ((target ("avx2")))
-static int32_t
-bv_max_i32_avx2 (const int32_t *a, size_t len)
-{
-    size_t i = 1;
-    __m256i acc = _mm256_set1_epi32 (a[0]);
-    for (; i + 7 < len; i += 8)
-        acc = _mm256_max_epi32 (acc, _mm256_loadu_si256 ((const __m256i *) (a + i)));
-    int32_t lanes[8];
-    _mm256_storeu_si256 ((__m256i *) lanes, acc);
-    int32_t m = lanes[0];
-    for (size_t j = 1; j < 8; j++) if (lanes[j] > m) m = lanes[j];
-    for (; i < len; i++) if (a[i] > m) m = a[i];
-    return m;
-}
-
-__attribute__ ((target ("avx2")))
-static uint32_t
-bv_min_u32_avx2 (const uint32_t *a, size_t len)
-{
-    size_t i = 1;
-    __m256i acc = _mm256_set1_epi32 ((int) a[0]);
-    for (; i + 7 < len; i += 8)
-        acc = _mm256_min_epu32 (acc, _mm256_loadu_si256 ((const __m256i *) (a + i)));
-    uint32_t lanes[8];
-    _mm256_storeu_si256 ((__m256i *) lanes, acc);
-    uint32_t m = lanes[0];
-    for (size_t j = 1; j < 8; j++) if (lanes[j] < m) m = lanes[j];
-    for (; i < len; i++) if (a[i] < m) m = a[i];
-    return m;
-}
-
-__attribute__ ((target ("avx2")))
-static uint32_t
-bv_max_u32_avx2 (const uint32_t *a, size_t len)
-{
-    size_t i = 1;
-    __m256i acc = _mm256_set1_epi32 ((int) a[0]);
-    for (; i + 7 < len; i += 8)
-        acc = _mm256_max_epu32 (acc, _mm256_loadu_si256 ((const __m256i *) (a + i)));
-    uint32_t lanes[8];
-    _mm256_storeu_si256 ((__m256i *) lanes, acc);
-    uint32_t m = lanes[0];
-    for (size_t j = 1; j < 8; j++) if (lanes[j] > m) m = lanes[j];
-    for (; i < len; i++) if (a[i] > m) m = a[i];
-    return m;
-}
-
-__attribute__ ((target ("avx2")))
-static float
-bv_min_f32_avx2 (const float *a, size_t len)
-{
-    size_t i = 1;
-    __m256 acc = _mm256_set1_ps (a[0]);
-    for (; i + 7 < len; i += 8)
-        acc = _mm256_min_ps (acc, _mm256_loadu_ps (a + i));
-    float lanes[8];
-    _mm256_storeu_ps (lanes, acc);
-    float m = lanes[0];
-    for (size_t j = 1; j < 8; j++) if (lanes[j] < m) m = lanes[j];
-    for (; i < len; i++) if (a[i] < m) m = a[i];
-    return m;
-}
-
-__attribute__ ((target ("avx2")))
-static float
-bv_max_f32_avx2 (const float *a, size_t len)
-{
-    size_t i = 1;
-    __m256 acc = _mm256_set1_ps (a[0]);
-    for (; i + 7 < len; i += 8)
-        acc = _mm256_max_ps (acc, _mm256_loadu_ps (a + i));
-    float lanes[8];
-    _mm256_storeu_ps (lanes, acc);
-    float m = lanes[0];
-    for (size_t j = 1; j < 8; j++) if (lanes[j] > m) m = lanes[j];
-    for (; i < len; i++) if (a[i] > m) m = a[i];
-    return m;
-}
-
-__attribute__ ((target ("avx2")))
-static double
-bv_min_f64_avx2 (const double *a, size_t len)
-{
-    size_t i = 1;
-    __m256d acc = _mm256_set1_pd (a[0]);
-    for (; i + 3 < len; i += 4)
-        acc = _mm256_min_pd (acc, _mm256_loadu_pd (a + i));
-    double lanes[4];
-    _mm256_storeu_pd (lanes, acc);
-    double m = lanes[0];
-    for (size_t j = 1; j < 4; j++) if (lanes[j] < m) m = lanes[j];
-    for (; i < len; i++) if (a[i] < m) m = a[i];
-    return m;
-}
-
-__attribute__ ((target ("avx2")))
-static double
-bv_max_f64_avx2 (const double *a, size_t len)
-{
-    size_t i = 1;
-    __m256d acc = _mm256_set1_pd (a[0]);
-    for (; i + 3 < len; i += 4)
-        acc = _mm256_max_pd (acc, _mm256_loadu_pd (a + i));
-    double lanes[4];
-    _mm256_storeu_pd (lanes, acc);
-    double m = lanes[0];
-    for (size_t j = 1; j < 4; j++) if (lanes[j] > m) m = lanes[j];
-    for (; i < len; i++) if (a[i] > m) m = a[i];
-    return m;
-}
+#define BV_LOAD_256(p) _mm256_loadu_si256 ((const __m256i *) (p))
+#define BV_STORE_256(p, v) _mm256_storeu_si256 ((__m256i *) (p), v)
+#define BV_AVX2 __attribute__ ((target ("avx2")))
+BV_AVX2 BV_EXTREME (bv_min_i32_avx2, int32_t, __m256i, 8, _mm256_set1_epi32, BV_LOAD_256, BV_STORE_256, _mm256_min_epi32, <)
+BV_AVX2 BV_EXTREME (bv_max_i32_avx2, int32_t, __m256i, 8, _mm256_set1_epi32, BV_LOAD_256, BV_STORE_256, _mm256_max_epi32, >)
+BV_AVX2 BV_EXTREME (bv_min_u32_avx2, uint32_t, __m256i, 8, _mm256_set1_epi32, BV_LOAD_256, BV_STORE_256, _mm256_min_epu32, <)
+BV_AVX2 BV_EXTREME (bv_max_u32_avx2, uint32_t, __m256i, 8, _mm256_set1_epi32, BV_LOAD_256, BV_STORE_256, _mm256_max_epu32, >)
+BV_AVX2 BV_EXTREME (bv_min_f32_avx2, float, __m256, 8, _mm256_set1_ps, _mm256_loadu_ps, _mm256_storeu_ps, _mm256_min_ps, <)
+BV_AVX2 BV_EXTREME (bv_max_f32_avx2, float, __m256, 8, _mm256_set1_ps, _mm256_loadu_ps, _mm256_storeu_ps, _mm256_max_ps, >)
+BV_AVX2 BV_EXTREME (bv_min_f64_avx2, double, __m256d, 4, _mm256_set1_pd, _mm256_loadu_pd, _mm256_storeu_pd, _mm256_min_pd, <)
+BV_AVX2 BV_EXTREME (bv_max_f64_avx2, double, __m256d, 4, _mm256_set1_pd, _mm256_loadu_pd, _mm256_storeu_pd, _mm256_max_pd, >)
 
 __attribute__ ((target ("avx2")))
 static size_t
@@ -1059,90 +906,48 @@ bv_sum_cmd (WORD_LIST *args)
     }
 }
 
-static int
-bv_min_cmd (WORD_LIST *args)
-{
-    if (!args) { builtin_error ("min: HANDLE"); return EX_USAGE; }
-    bvec_t *v = bv_get (args->word->word);
-    if (!v) { builtin_error ("min: bad handle"); return EX_USAGE; }
-    if (v->len == 0) { printf ("0\n"); return EXECUTION_SUCCESS; }
-    switch (v->type) {
-    case BVEC_I32: { const int32_t *a = v->data;
+/* Which of the vector functions for a type there are. */
 #if defined (BVEC_HAVE_AVX2_TARGET)
-        if (bv_use_avx2 ()) { printf ("%" PRId32 "\n", bv_min_i32_avx2 (a, v->len)); return EXECUTION_SUCCESS; }
-#endif
-        int32_t acc = a[0]; for (size_t i = 1; i < v->len; i++) if (a[i] < acc) acc = a[i]; printf ("%" PRId32 "\n", acc); return EXECUTION_SUCCESS; }
-    case BVEC_I64: { const int64_t *a = v->data; int64_t acc = a[0]; for (size_t i = 1; i < v->len; i++) if (a[i] < acc) acc = a[i]; printf ("%" PRId64 "\n", acc); return EXECUTION_SUCCESS; }
-    case BVEC_U32: { const uint32_t *a = v->data;
-#if defined (BVEC_HAVE_AVX2_TARGET)
-        if (bv_use_avx2 ()) { printf ("%" PRIu32 "\n", bv_min_u32_avx2 (a, v->len)); return EXECUTION_SUCCESS; }
-#endif
-        uint32_t acc = a[0]; for (size_t i = 1; i < v->len; i++) if (a[i] < acc) acc = a[i]; printf ("%" PRIu32 "\n", acc); return EXECUTION_SUCCESS; }
-    case BVEC_U64: { const uint64_t *a = v->data; uint64_t acc = a[0]; for (size_t i = 1; i < v->len; i++) if (a[i] < acc) acc = a[i]; printf ("%" PRIu64 "\n", acc); return EXECUTION_SUCCESS; }
-    case BVEC_F32: { const float *a = v->data;
-#if defined (BVEC_HAVE_AVX2_TARGET)
-        if (bv_use_avx2 ()) { printf ("%g\n", bv_min_f32_avx2 (a, v->len)); return EXECUTION_SUCCESS; }
+#  define BV_EXTREME_AVX2(type) \
+        if (bv_use_avx2 ()) { acc = max ? bv_max_##type##_avx2 (a, v->len) : bv_min_##type##_avx2 (a, v->len); break; }
+#else
+#  define BV_EXTREME_AVX2(type)
 #endif
 #if defined (BVEC_HAVE_SSE2)
-        printf ("%g\n", bv_min_f32_sse (a, v->len)); return EXECUTION_SUCCESS;
+#  define BV_EXTREME_SSE(type) \
+        { acc = max ? bv_max_##type##_sse (a, v->len) : bv_min_##type##_sse (a, v->len); break; }
 #else
-        float acc = a[0]; for (size_t i = 1; i < v->len; i++) if (a[i] < acc) acc = a[i]; printf ("%g\n", acc); return EXECUTION_SUCCESS;
+#  define BV_EXTREME_SSE(type)
 #endif
+#define BV_EXTREME_CASE(id, type, format, vectors)                              \
+    case id: {                                                                  \
+        const type *a = v->data;                                                \
+        type acc = a[0];                                                        \
+        do {                                                                    \
+            vectors                                                             \
+            for (size_t i = 1; i < v->len; i++)                                 \
+                if (max ? a[i] > acc : a[i] < acc) acc = a[i];                  \
+        } while (0);                                                            \
+        printf (format "\n", acc);                                              \
+        return EXECUTION_SUCCESS;                                               \
     }
-    case BVEC_F64: { const double *a = v->data;
-#if defined (BVEC_HAVE_AVX2_TARGET)
-        if (bv_use_avx2 ()) { printf ("%g\n", bv_min_f64_avx2 (a, v->len)); return EXECUTION_SUCCESS; }
-#endif
-#if defined (BVEC_HAVE_SSE2)
-        printf ("%g\n", bv_min_f64_sse (a, v->len)); return EXECUTION_SUCCESS;
-#else
-        double acc = a[0]; for (size_t i = 1; i < v->len; i++) if (a[i] < acc) acc = a[i]; printf ("%g\n", acc); return EXECUTION_SUCCESS;
-#endif
-    }
-    default: return EXECUTION_FAILURE;
-    }
-}
 
+/* min and max */
 static int
-bv_max_cmd (WORD_LIST *args)
+bv_extreme_cmd (WORD_LIST *args, int max)
 {
-    if (!args) { builtin_error ("max: HANDLE"); return EX_USAGE; }
+    const char *name = max ? "max" : "min";
+    if (!args) { builtin_error ("%s: HANDLE", name); return EX_USAGE; }
     bvec_t *v = bv_get (args->word->word);
-    if (!v) { builtin_error ("max: bad handle"); return EX_USAGE; }
+    if (!v) { builtin_error ("%s: bad handle", name); return EX_USAGE; }
     if (v->len == 0) { printf ("0\n"); return EXECUTION_SUCCESS; }
     switch (v->type) {
-    case BVEC_I32: { const int32_t *a = v->data;
-#if defined (BVEC_HAVE_AVX2_TARGET)
-        if (bv_use_avx2 ()) { printf ("%" PRId32 "\n", bv_max_i32_avx2 (a, v->len)); return EXECUTION_SUCCESS; }
-#endif
-        int32_t acc = a[0]; for (size_t i = 1; i < v->len; i++) if (a[i] > acc) acc = a[i]; printf ("%" PRId32 "\n", acc); return EXECUTION_SUCCESS; }
-    case BVEC_I64: { const int64_t *a = v->data; int64_t acc = a[0]; for (size_t i = 1; i < v->len; i++) if (a[i] > acc) acc = a[i]; printf ("%" PRId64 "\n", acc); return EXECUTION_SUCCESS; }
-    case BVEC_U32: { const uint32_t *a = v->data;
-#if defined (BVEC_HAVE_AVX2_TARGET)
-        if (bv_use_avx2 ()) { printf ("%" PRIu32 "\n", bv_max_u32_avx2 (a, v->len)); return EXECUTION_SUCCESS; }
-#endif
-        uint32_t acc = a[0]; for (size_t i = 1; i < v->len; i++) if (a[i] > acc) acc = a[i]; printf ("%" PRIu32 "\n", acc); return EXECUTION_SUCCESS; }
-    case BVEC_U64: { const uint64_t *a = v->data; uint64_t acc = a[0]; for (size_t i = 1; i < v->len; i++) if (a[i] > acc) acc = a[i]; printf ("%" PRIu64 "\n", acc); return EXECUTION_SUCCESS; }
-    case BVEC_F32: { const float *a = v->data;
-#if defined (BVEC_HAVE_AVX2_TARGET)
-        if (bv_use_avx2 ()) { printf ("%g\n", bv_max_f32_avx2 (a, v->len)); return EXECUTION_SUCCESS; }
-#endif
-#if defined (BVEC_HAVE_SSE2)
-        printf ("%g\n", bv_max_f32_sse (a, v->len)); return EXECUTION_SUCCESS;
-#else
-        float acc = a[0]; for (size_t i = 1; i < v->len; i++) if (a[i] > acc) acc = a[i]; printf ("%g\n", acc); return EXECUTION_SUCCESS;
-#endif
-    }
-    case BVEC_F64: { const double *a = v->data;
-#if defined (BVEC_HAVE_AVX2_TARGET)
-        if (bv_use_avx2 ()) { printf ("%g\n", bv_max_f64_avx2 (a, v->len)); return EXECUTION_SUCCESS; }
-#endif
-#if defined (BVEC_HAVE_SSE2)
-        printf ("%g\n", bv_max_f64_sse (a, v->len)); return EXECUTION_SUCCESS;
-#else
-        double acc = a[0]; for (size_t i = 1; i < v->len; i++) if (a[i] > acc) acc = a[i]; printf ("%g\n", acc); return EXECUTION_SUCCESS;
-#endif
-    }
+    BV_EXTREME_CASE (BVEC_I32, int32_t, "%" PRId32, BV_EXTREME_AVX2 (i32))
+    BV_EXTREME_CASE (BVEC_I64, int64_t, "%" PRId64, )
+    BV_EXTREME_CASE (BVEC_U32, uint32_t, "%" PRIu32, BV_EXTREME_AVX2 (u32))
+    BV_EXTREME_CASE (BVEC_U64, uint64_t, "%" PRIu64, )
+    BV_EXTREME_CASE (BVEC_F32, float, "%g", BV_EXTREME_AVX2 (f32) BV_EXTREME_SSE (f32))
+    BV_EXTREME_CASE (BVEC_F64, double, "%g", BV_EXTREME_AVX2 (f64) BV_EXTREME_SSE (f64))
     default: return EXECUTION_FAILURE;
     }
 }
@@ -2082,8 +1887,8 @@ vec_builtin (WORD_LIST *list)
     if (!strcmp (cmd, "mean"))  return bv_mean_cmd  (args);
     if (!strcmp (cmd, "var"))   return bv_var_cmd   (args);
     if (!strcmp (cmd, "std"))   return bv_std_cmd   (args);
-    if (!strcmp (cmd, "min"))   return bv_min_cmd   (args);
-    if (!strcmp (cmd, "max"))   return bv_max_cmd   (args);
+    if (!strcmp (cmd, "min"))   return bv_extreme_cmd (args, 0);
+    if (!strcmp (cmd, "max"))   return bv_extreme_cmd (args, 1);
     if (!strcmp (cmd, "count-nonzero")) return bv_count_nonzero_cmd (args);
     if (!strcmp (cmd, "any"))   return bv_anyall_cmd ("any", args, 0);
     if (!strcmp (cmd, "all"))   return bv_anyall_cmd ("all", args, 1);

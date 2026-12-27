@@ -582,479 +582,114 @@ bu_end_group_cmd (WORD_LIST *args)
     return EXECUTION_SUCCESS;
 }
 
-/* Helper: for a single sub-op being undone inside a group, apply the
-   inverse operation to the buffer and build the corresponding forward
-   sub-op for the redo group.
-
-   For I (insert):   undo = delete-line(lineno);  redo = I(lineno, payload)
-   For D (delete):   undo = insert(lineno, payload);  redo = D(lineno, payload)
-   For C (change):   undo = capture current, replace with payload; redo = C(lineno, captured)
-
-   Returns 0 on success. *out_redo is filled; caller must manage its
-   payload. */
+/* Take OP back, or do it again with REDO. BACK gets the step in the other
+   direction, with text of its own. */
 static int
-bu_apply_inverse (bu_state *s, const bu_op *op, bu_op *out_redo)
+bu_apply (bu_state *s, const bu_op *op, int redo, bu_op *back)
 {
-    out_redo->payload = NULL;
-    out_redo->type = op->type;
-    out_redo->lineno = op->lineno;
-    out_redo->col = op->col;
-    out_redo->paylen = 0;
+    const unsigned char *text = op->payload;
+    size_t n = op->paylen, line = (size_t) op->lineno, col = (size_t) op->col;
+    int rc = -1;
 
-    if (op->type == 'I') {
-        /* Inverse: delete line that was inserted. */
-        if (bb_pub_delete_line (s->buf_slot, (size_t) op->lineno) < 0)
-            return -1;
-        /* Redo: re-insert same text. */
-        out_redo->payload = malloc (op->paylen + 1);
-        if (out_redo->payload && op->paylen > 0) {
-            memcpy (out_redo->payload, op->payload, op->paylen);
-            out_redo->payload[op->paylen] = '\0';
-            out_redo->paylen = op->paylen;
-        }
-    } else if (op->type == 'D') {
-        /* Inverse: insert the deleted line back. */
-        if (bb_pub_insert_line (s->buf_slot, (size_t) op->lineno,
-                                op->payload, op->paylen) < 0)
-            return -1;
-        /* Redo: delete it again. */
-        out_redo->payload = malloc (op->paylen + 1);
-        if (out_redo->payload && op->paylen > 0) {
-            memcpy (out_redo->payload, op->payload, op->paylen);
-            out_redo->payload[op->paylen] = '\0';
-            out_redo->paylen = op->paylen;
-        }
-    } else if (op->type == 'C') {
-        /* Inverse: capture current, replace with prior. */
-        const unsigned char *current;
-        size_t current_len;
-        if (bb_pub_get_line (s->buf_slot, (size_t) op->lineno,
-                             &current, &current_len) < 0)
-            return -1;
-        /* Capture current content as the redo forward-op payload. */
-        out_redo->payload = malloc (current_len + 1);
-        if (!out_redo->payload) return -1;
-        memcpy (out_redo->payload, current, current_len);
-        out_redo->payload[current_len] = '\0';
-        out_redo->paylen = current_len;
-        /* Replace with prior. */
-        if (bb_pub_delete_line (s->buf_slot, (size_t) op->lineno) < 0) {
-            free (out_redo->payload);
-            out_redo->payload = NULL;
-            return -1;
-        }
-        if (bb_pub_insert_line (s->buf_slot, (size_t) op->lineno,
-                                op->payload, op->paylen) < 0) {
-            free (out_redo->payload);
-            out_redo->payload = NULL;
-            return -1;
-        }
-    } else if (op->type == 'A') {
-        if (bb_pub_delete_at (s->buf_slot, (size_t) op->lineno,
-                              (size_t) op->col, op->paylen) < 0)
-            return -1;
-        out_redo->payload = malloc (op->paylen + 1);
-        if (!out_redo->payload) return -1;
-        memcpy (out_redo->payload, op->payload, op->paylen);
-        out_redo->payload[op->paylen] = '\0';
-        out_redo->paylen = op->paylen;
-    } else if (op->type == 'R') {
-        if (bb_pub_insert_at (s->buf_slot, (size_t) op->lineno,
-                              (size_t) op->col, op->payload, op->paylen) < 0)
-            return -1;
-        out_redo->payload = malloc (op->paylen + 1);
-        if (!out_redo->payload) return -1;
-        memcpy (out_redo->payload, op->payload, op->paylen);
-        out_redo->payload[op->paylen] = '\0';
-        out_redo->paylen = op->paylen;
+    *back = *op;
+    back->payload = NULL;
+    /* 'C' swaps the text of the step and that of the line. */
+    if (op->type == 'C' && bb_pub_get_line (s->buf_slot, line, &text, &n) < 0)
+        return -1;
+    back->payload = malloc (n + 1);
+    if (!back->payload) return -1;
+    if (n) memcpy (back->payload, text, n);
+    back->payload[n] = '\0';
+    back->paylen = n;
+
+    switch (op->type) {
+    case 'C':
+        rc = bb_pub_delete_line (s->buf_slot, line);
+        if (rc >= 0)
+            rc = bb_pub_insert_line (s->buf_slot, line, op->payload, op->paylen);
+        break;
+    case 'I':
+    case 'D':
+        if ((op->type == 'I') == redo)
+            rc = bb_pub_insert_line (s->buf_slot, line, op->payload, op->paylen);
+        else
+            rc = bb_pub_delete_line (s->buf_slot, line);
+        break;
+    case 'A':
+    case 'R':
+        if ((op->type == 'A') == redo)
+            rc = bb_pub_insert_at (s->buf_slot, line, col, op->payload, op->paylen);
+        else
+            rc = bb_pub_delete_at (s->buf_slot, line, col, op->paylen);
+        break;
+    }
+    if (rc < 0) {
+        free (back->payload);
+        back->payload = NULL;
+        return -1;
     }
     return 0;
 }
 
-/* Helper: for a single sub-op being redone inside a group, apply the
-   forward operation and build the corresponding inverse sub-op for the
-   undo group. */
+/* The same for a group: its steps are taken back from the last to the first. */
 static int
-bu_apply_forward (bu_state *s, const bu_op *op, bu_op *out_inverse)
+bu_apply_group (bu_state *s, const bu_op *group, int redo, bu_op *back)
 {
-    out_inverse->payload = NULL;
-    out_inverse->type = op->type;
-    out_inverse->lineno = op->lineno;
-    out_inverse->col = op->col;
-    out_inverse->paylen = 0;
-
-    if (op->type == 'I') {
-        if (bb_pub_insert_line (s->buf_slot, (size_t) op->lineno,
-                                op->payload, op->paylen) < 0)
-            return -1;
-        /* Inverse for undo: delete. */
-        out_inverse->payload = malloc (op->paylen + 1);
-        if (out_inverse->payload && op->paylen > 0) {
-            memcpy (out_inverse->payload, op->payload, op->paylen);
-            out_inverse->payload[op->paylen] = '\0';
-            out_inverse->paylen = op->paylen;
-        }
-    } else if (op->type == 'D') {
-        if (bb_pub_delete_line (s->buf_slot, (size_t) op->lineno) < 0)
-            return -1;
-        out_inverse->payload = malloc (op->paylen + 1);
-        if (out_inverse->payload && op->paylen > 0) {
-            memcpy (out_inverse->payload, op->payload, op->paylen);
-            out_inverse->payload[op->paylen] = '\0';
-            out_inverse->paylen = op->paylen;
-        }
-    } else if (op->type == 'C') {
-        /* Forward: capture current, replace with new content. */
-        const unsigned char *current;
-        size_t current_len;
-        if (bb_pub_get_line (s->buf_slot, (size_t) op->lineno,
-                             &current, &current_len) < 0)
-            return -1;
-        out_inverse->payload = malloc (current_len + 1);
-        if (!out_inverse->payload) return -1;
-        memcpy (out_inverse->payload, current, current_len);
-        out_inverse->payload[current_len] = '\0';
-        out_inverse->paylen = current_len;
-        if (bb_pub_delete_line (s->buf_slot, (size_t) op->lineno) < 0) {
-            free (out_inverse->payload);
-            out_inverse->payload = NULL;
-            return -1;
-        }
-        if (bb_pub_insert_line (s->buf_slot, (size_t) op->lineno,
-                                op->payload, op->paylen) < 0) {
-            free (out_inverse->payload);
-            out_inverse->payload = NULL;
-            return -1;
-        }
-    } else if (op->type == 'A') {
-        if (bb_pub_insert_at (s->buf_slot, (size_t) op->lineno,
-                              (size_t) op->col, op->payload, op->paylen) < 0)
-            return -1;
-        out_inverse->payload = malloc (op->paylen + 1);
-        if (!out_inverse->payload) return -1;
-        memcpy (out_inverse->payload, op->payload, op->paylen);
-        out_inverse->payload[op->paylen] = '\0';
-        out_inverse->paylen = op->paylen;
-    } else if (op->type == 'R') {
-        if (bb_pub_delete_at (s->buf_slot, (size_t) op->lineno,
-                              (size_t) op->col, op->paylen) < 0)
-            return -1;
-        out_inverse->payload = malloc (op->paylen + 1);
-        if (!out_inverse->payload) return -1;
-        memcpy (out_inverse->payload, op->payload, op->paylen);
-        out_inverse->payload[op->paylen] = '\0';
-        out_inverse->paylen = op->paylen;
-    }
-    return 0;
-}
-
-/* Undo a composite group op. Applies sub-op inverses in reverse order,
-   builds a redo group from the forward equivalents. */
-static int
-bu_undo_group_cmd (bu_state *s, bu_op *op)
-{
-    size_t n;
-    bu_op *subs = bu_deserialize_group (op->payload, op->paylen, &n);
+    const char *name = redo ? "redo" : "undo";
+    size_t n, i;
+    bu_op *subs = bu_deserialize_group (group->payload, group->paylen, &n);
     if (!subs) {
-        builtin_error ("undo: corrupt group op");
-        return EXECUTION_FAILURE;
+        builtin_error ("%s: corrupt group op", name);
+        return -1;
     }
-
-    /* Apply inverses in reverse order, building redo sub-ops. */
-    bu_op *redo_subs = calloc (n, sizeof (bu_op));
-    if (!redo_subs) {
-        bu_free_subops (subs, n);
-        free (subs);
-        builtin_error ("undo: alloc");
-        return EXECUTION_FAILURE;
-    }
-
-    int ok = 1;
-    for (size_t i = n; i > 0; i--) {
-        if (bu_apply_inverse (s, &subs[i - 1], &redo_subs[i - 1]) < 0) {
-            builtin_error ("undo: group sub-op %zu failed", i - 1);
-            ok = 0;
+    bu_op *backs = calloc (n, sizeof *backs);
+    *back = *group;
+    back->payload = NULL;
+    for (i = 0; backs && i < n; i++) {
+        size_t at = redo ? i : n - 1 - i;
+        if (bu_apply (s, &subs[at], redo, &backs[at]) < 0) {
+            builtin_error ("%s: group sub-op %zu failed", name, at);
             break;
         }
     }
+    if (backs && i == n) {
+        back->payload = bu_serialize_group (backs, n, &back->paylen);
+        if (!back->payload) builtin_error ("%s: alloc", name);
+    } else if (!backs)
+        builtin_error ("%s: alloc", name);
+    if (backs) bu_free_subops (backs, n);
+    free (backs);
     bu_free_subops (subs, n);
     free (subs);
-
-    if (!ok) {
-        /* Clean up any redo_subs that were allocated. */
-        bu_free_subops (redo_subs, n);
-        free (redo_subs);
-        return EXECUTION_FAILURE;
-    }
-
-    /* Serialize redo sub-ops as a 'G' for the redo stack. */
-    size_t serial_len;
-    unsigned char *serial = bu_serialize_group (redo_subs, n, &serial_len);
-    bu_free_subops (redo_subs, n);
-    free (redo_subs);
-    if (!serial) {
-        builtin_error ("undo: alloc");
-        return EXECUTION_FAILURE;
-    }
-
-    bu_op redo_gop;
-    redo_gop.type = 'G';
-    redo_gop.lineno = 0;
-    redo_gop.col = 0;
-    redo_gop.payload = serial;
-    redo_gop.paylen = serial_len;
-
-    if (bu_push (&s->redo_stack, &s->redo_n, &s->redo_cap, s->max_depth, redo_gop) < 0) {
-        free (serial);
-        builtin_error ("undo: redo push failed");
-        return EXECUTION_FAILURE;
-    }
-    return EXECUTION_SUCCESS;
+    return back->payload ? 0 : -1;
 }
 
-/* Redo a composite group op. Applies forward sub-ops in order,
-   builds an undo group from the inverse equivalents. */
+/* undo and redo: the last step of one stack goes to the other. */
 static int
-bu_redo_group_cmd (bu_state *s, bu_op *op)
+bu_step_cmd (WORD_LIST *args, int redo)
 {
-    size_t n;
-    bu_op *subs = bu_deserialize_group (op->payload, op->paylen, &n);
-    if (!subs) {
-        builtin_error ("redo: corrupt group op");
-        return EXECUTION_FAILURE;
-    }
-
-    bu_op *undo_subs = calloc (n, sizeof (bu_op));
-    if (!undo_subs) {
-        bu_free_subops (subs, n);
-        free (subs);
-        builtin_error ("redo: alloc");
-        return EXECUTION_FAILURE;
-    }
-
-    int ok = 1;
-    for (size_t i = 0; i < n; i++) {
-        if (bu_apply_forward (s, &subs[i], &undo_subs[i]) < 0) {
-            builtin_error ("redo: group sub-op %zu failed", i);
-            ok = 0;
-            break;
-        }
-    }
-    bu_free_subops (subs, n);
-    free (subs);
-
-    if (!ok) {
-        bu_free_subops (undo_subs, n);
-        free (undo_subs);
-        return EXECUTION_FAILURE;
-    }
-
-    size_t serial_len;
-    unsigned char *serial = bu_serialize_group (undo_subs, n, &serial_len);
-    bu_free_subops (undo_subs, n);
-    free (undo_subs);
-    if (!serial) {
-        builtin_error ("redo: alloc");
-        return EXECUTION_FAILURE;
-    }
-
-    bu_op undo_gop;
-    undo_gop.type = 'G';
-    undo_gop.lineno = 0;
-    undo_gop.col = 0;
-    undo_gop.payload = serial;
-    undo_gop.paylen = serial_len;
-
-    if (bu_push (&s->undo_stack, &s->undo_n, &s->undo_cap, s->max_depth, undo_gop) < 0) {
-        free (serial);
-        builtin_error ("redo: undo push failed");
-        return EXECUTION_FAILURE;
-    }
-    return EXECUTION_SUCCESS;
-}
-
-static int
-bu_undo_cmd (WORD_LIST *args)
-{
-    if (!args) { builtin_error ("undo: HANDLE"); return EX_USAGE; }
+    const char *name = redo ? "redo" : "undo";
+    if (!args) { builtin_error ("%s: HANDLE", name); return EX_USAGE; }
     bu_state *s = bu_get (args->word->word);
-    if (!s) { builtin_error ("undo: bad handle"); return EX_USAGE; }
-    if (s->undo_n == 0) return EXECUTION_FAILURE;  /* nothing to undo */
+    if (!s) { builtin_error ("%s: bad handle", name); return EX_USAGE; }
+    size_t *n = redo ? &s->redo_n : &s->undo_n;
+    if (*n == 0) return EXECUTION_FAILURE;      /* nothing to do */
     s->last_record_sec = s->last_record_usec = 0;
 
-    /* Handle composite group op. */
-    if (s->undo_stack[s->undo_n - 1].type == 'G') {
-        bu_op gop = s->undo_stack[--s->undo_n];
-        int rc = bu_undo_group_cmd (s, &gop);
-        free (gop.payload);
-        return rc;
-    }
-
-    bu_op op = s->undo_stack[--s->undo_n];
-
-    /* Apply inverse via buf C API, then push the original op
-       (so it captures what was undone) onto redo stack. The inverse
-       depends on op.type. */
-    int rc = -1;
-    bu_op redo_op = op;
-    redo_op.payload = NULL;  /* re-allocated below where needed */
-
-    if (op.type == 'I') {
-        /* We had inserted line at LINENO with payload. To undo: delete it. */
-        rc = bb_pub_delete_line (s->buf_slot, (size_t) op.lineno);
-        /* Redo: re-insert. Keep the payload — duplicate. */
-        redo_op.payload = malloc (op.paylen + 1);
-        if (redo_op.payload) {
-            memcpy (redo_op.payload, op.payload, op.paylen);
-            redo_op.payload[op.paylen] = '\0';
-            redo_op.paylen = op.paylen;
-        }
-    } else if (op.type == 'D') {
-        /* We had deleted line at LINENO; payload was the deleted text.
-           To undo: insert it back. */
-        rc = bb_pub_insert_line (s->buf_slot, (size_t) op.lineno, op.payload, op.paylen);
-        redo_op.payload = malloc (op.paylen + 1);
-        if (redo_op.payload) {
-            memcpy (redo_op.payload, op.payload, op.paylen);
-            redo_op.payload[op.paylen] = '\0';
-            redo_op.paylen = op.paylen;
-        }
-    } else if (op.type == 'C') {
-        /* Changed line LINENO. payload was the prior content. To undo:
-           capture current content into redo, then delete + insert prior. */
-        const unsigned char *current; size_t current_len;
-        if (bb_pub_get_line (s->buf_slot, (size_t) op.lineno, &current, &current_len) < 0) {
-            free (op.payload);
-            builtin_error ("undo C: line vanished?");
-            return EXECUTION_FAILURE;
-        }
-        redo_op.payload = malloc (current_len + 1);
-        if (!redo_op.payload) {
-            free (op.payload);
-            return EXECUTION_FAILURE;
-        }
-        memcpy (redo_op.payload, current, current_len);
-        redo_op.payload[current_len] = '\0';
-        redo_op.paylen = current_len;
-        /* Replace current with prior. */
-        if (bb_pub_delete_line (s->buf_slot, (size_t) op.lineno) < 0) {
-            free (redo_op.payload); free (op.payload);
-            return EXECUTION_FAILURE;
-        }
-        rc = bb_pub_insert_line (s->buf_slot, (size_t) op.lineno, op.payload, op.paylen);
-    } else if (op.type == 'A') {
-        rc = bb_pub_delete_at (s->buf_slot, (size_t) op.lineno,
-                               (size_t) op.col, op.paylen);
-        redo_op.payload = malloc (op.paylen + 1);
-        if (redo_op.payload) {
-            memcpy (redo_op.payload, op.payload, op.paylen);
-            redo_op.payload[op.paylen] = '\0';
-            redo_op.paylen = op.paylen;
-        }
-    } else if (op.type == 'R') {
-        rc = bb_pub_insert_at (s->buf_slot, (size_t) op.lineno,
-                               (size_t) op.col, op.payload, op.paylen);
-        redo_op.payload = malloc (op.paylen + 1);
-        if (redo_op.payload) {
-            memcpy (redo_op.payload, op.payload, op.paylen);
-            redo_op.payload[op.paylen] = '\0';
-            redo_op.paylen = op.paylen;
-        }
-    }
+    bu_op op = (redo ? s->redo_stack : s->undo_stack)[--*n], back;
+    int rc = op.type == 'G' ? bu_apply_group (s, &op, redo, &back)
+                            : bu_apply (s, &op, redo, &back);
     free (op.payload);
     if (rc < 0) {
-        free (redo_op.payload);
-        builtin_error ("undo: buf op failed");
+        if (op.type != 'G') builtin_error ("%s: buf op failed", name);
         return EXECUTION_FAILURE;
     }
-    /* Push redo_op (without growing past max_depth — same logic). */
-    if (bu_push (&s->redo_stack, &s->redo_n, &s->redo_cap, s->max_depth, redo_op) < 0) {
-        free (redo_op.payload);
-    }
-    return EXECUTION_SUCCESS;
-}
-
-static int
-bu_redo_cmd (WORD_LIST *args)
-{
-    if (!args) { builtin_error ("redo: HANDLE"); return EX_USAGE; }
-    bu_state *s = bu_get (args->word->word);
-    if (!s) { builtin_error ("redo: bad handle"); return EX_USAGE; }
-    if (s->redo_n == 0) return EXECUTION_FAILURE;
-    s->last_record_sec = s->last_record_usec = 0;
-
-    /* Handle composite group op. */
-    if (s->redo_stack[s->redo_n - 1].type == 'G') {
-        bu_op gop = s->redo_stack[--s->redo_n];
-        int rc = bu_redo_group_cmd (s, &gop);
-        free (gop.payload);
-        return rc;
-    }
-
-    bu_op op = s->redo_stack[--s->redo_n];
-
-    int rc = -1;
-    bu_op back = op;
-    back.payload = NULL;
-
-    if (op.type == 'I') {
-        rc = bb_pub_insert_line (s->buf_slot, (size_t) op.lineno, op.payload, op.paylen);
-        back.payload = malloc (op.paylen + 1);
-        if (back.payload) {
-            memcpy (back.payload, op.payload, op.paylen);
-            back.payload[op.paylen] = '\0';
-            back.paylen = op.paylen;
-        }
-    } else if (op.type == 'D') {
-        rc = bb_pub_delete_line (s->buf_slot, (size_t) op.lineno);
-        back.payload = malloc (op.paylen + 1);
-        if (back.payload) {
-            memcpy (back.payload, op.payload, op.paylen);
-            back.payload[op.paylen] = '\0';
-            back.paylen = op.paylen;
-        }
-    } else if (op.type == 'C') {
-        const unsigned char *current; size_t current_len;
-        if (bb_pub_get_line (s->buf_slot, (size_t) op.lineno, &current, &current_len) < 0) {
-            free (op.payload);
-            return EXECUTION_FAILURE;
-        }
-        back.payload = malloc (current_len + 1);
-        if (!back.payload) { free (op.payload); return EXECUTION_FAILURE; }
-        memcpy (back.payload, current, current_len);
-        back.payload[current_len] = '\0';
-        back.paylen = current_len;
-        if (bb_pub_delete_line (s->buf_slot, (size_t) op.lineno) < 0) {
-            free (back.payload); free (op.payload);
-            return EXECUTION_FAILURE;
-        }
-        rc = bb_pub_insert_line (s->buf_slot, (size_t) op.lineno, op.payload, op.paylen);
-    } else if (op.type == 'A') {
-        rc = bb_pub_insert_at (s->buf_slot, (size_t) op.lineno,
-                               (size_t) op.col, op.payload, op.paylen);
-        back.payload = malloc (op.paylen + 1);
-        if (back.payload) {
-            memcpy (back.payload, op.payload, op.paylen);
-            back.payload[op.paylen] = '\0';
-            back.paylen = op.paylen;
-        }
-    } else if (op.type == 'R') {
-        rc = bb_pub_delete_at (s->buf_slot, (size_t) op.lineno,
-                               (size_t) op.col, op.paylen);
-        back.payload = malloc (op.paylen + 1);
-        if (back.payload) {
-            memcpy (back.payload, op.payload, op.paylen);
-            back.payload[op.paylen] = '\0';
-            back.paylen = op.paylen;
-        }
-    }
-    free (op.payload);
+    rc = redo ? bu_push (&s->undo_stack, &s->undo_n, &s->undo_cap, s->max_depth, back)
+              : bu_push (&s->redo_stack, &s->redo_n, &s->redo_cap, s->max_depth, back);
     if (rc < 0) {
         free (back.payload);
+        builtin_error ("%s: alloc", name);
         return EXECUTION_FAILURE;
-    }
-    if (bu_push (&s->undo_stack, &s->undo_n, &s->undo_cap, s->max_depth, back) < 0) {
-        free (back.payload);
     }
     return EXECUTION_SUCCESS;
 }
@@ -1114,8 +749,8 @@ undo_builtin (WORD_LIST *list)
     if (!strcmp (cmd, "record"))       return bu_record_cmd (args);
     if (!strcmp (cmd, "begin-group"))  return bu_begin_group_cmd (args);
     if (!strcmp (cmd, "end-group"))    return bu_end_group_cmd (args);
-    if (!strcmp (cmd, "undo"))         return bu_undo_cmd (args);
-    if (!strcmp (cmd, "redo"))         return bu_redo_cmd (args);
+    if (!strcmp (cmd, "undo"))         return bu_step_cmd (args, 0);
+    if (!strcmp (cmd, "redo"))         return bu_step_cmd (args, 1);
     if (!strcmp (cmd, "clear"))        return bu_clear_cmd (args);
     if (!strcmp (cmd, "depth"))        return bu_depth_cmd (args);
     if (!strcmp (cmd, "free"))         return bu_free_cmd (args);
