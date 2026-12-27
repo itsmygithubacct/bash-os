@@ -16,23 +16,11 @@
  * Copyright The Mbed TLS Contributors
  */
 #include "sha256.h"
+#include "bmi2.h"
 #include <string.h>
 #include <stdint.h>
 
 #define SHA256_BLOCK_SIZE 64
-
-/* Keep the default CPU requirement unchanged. On x86 compilers with CPU
-   feature detection, a separate copy of the same C body may use BMI2's
-   non-destructive rotates; dispatch only after checking the running CPU.
-   Other targets and older compilers retain the portable compression path. */
-#if (defined (__x86_64__) || defined (__i386__)) && \
-    ((defined (__GNUC__) && !defined (__clang__) && __GNUC__ >= 5) || \
-     (defined (__clang__) && __clang_major__ >= 5))
-#define SHA256_HAVE_BMI2 1
-#define SHA256_INLINE static inline __attribute__ ((always_inline))
-#else
-#define SHA256_INLINE static inline
-#endif
 
 /* memcpy permits unaligned words without aliasing assumptions. Describing
    the byte swap on whole words also avoids an expensive byte-lane shuffle
@@ -158,8 +146,8 @@ static const uint32_t K[64] = {
 
 /* Reuse the round workspace for contiguous input blocks, then erase all
    schedule/state scratch before returning from the compression call. */
-SHA256_INLINE int sha256_process_blocks_c(mbedtls_sha256_context *ctx,
-                                         const unsigned char *data, size_t blocks)
+BMI2_BODY sha256_blocks(mbedtls_sha256_context *ctx,
+                        const unsigned char *data, size_t blocks)
 {
     struct {
         uint32_t temp1, temp2, W[16];
@@ -249,42 +237,13 @@ SHA256_INLINE int sha256_process_blocks_c(mbedtls_sha256_context *ctx,
         data += SHA256_BLOCK_SIZE;
     }
     explicit_bzero(&local, sizeof(local));
-    return 0;
 }
 
-#if defined (SHA256_HAVE_BMI2)
-/* The explicit target boundary prevents BMI2 instructions from entering
-   the generic path, while always-inlining gives both copies the identical
-   schedule, arithmetic, and volatile workspace erasure. */
-__attribute__ ((target ("bmi2"), noinline))
-static int sha256_process_blocks_bmi2(mbedtls_sha256_context *ctx,
-                                     const unsigned char *data, size_t blocks)
-{
-    return sha256_process_blocks_c(ctx, data, blocks);
-}
-#endif
-
-static int sha256_process_blocks(mbedtls_sha256_context *ctx,
-                                 const unsigned char *data, size_t blocks)
-{
-#if defined (SHA256_HAVE_BMI2)
-    /* The compiler's CPU-feature data is initialized once at startup. */
-    if (__builtin_cpu_supports("bmi2"))
-        return sha256_process_blocks_bmi2(ctx, data, blocks);
-#endif
-    return sha256_process_blocks_c(ctx, data, blocks);
-}
-
-static int sha256_process_block(mbedtls_sha256_context *ctx,
-                                const unsigned char data[SHA256_BLOCK_SIZE])
-{
-    return sha256_process_blocks(ctx, data, 1);
-}
+BMI2_CHOICE(sha256_process_blocks, sha256_blocks, mbedtls_sha256_context)
 
 int mbedtls_sha256_update(mbedtls_sha256_context *ctx,
                           const unsigned char *input, size_t ilen)
 {
-    int ret = 0;
     size_t fill;
     uint32_t left;
 
@@ -299,12 +258,12 @@ int mbedtls_sha256_update(mbedtls_sha256_context *ctx,
 
     if (left && ilen >= fill) {
         memcpy(ctx->buffer + left, input, fill);
-        if ((ret = sha256_process_block(ctx, ctx->buffer)) != 0) return ret;
+        sha256_process_blocks(ctx, ctx->buffer, 1);
         input += fill; ilen -= fill; left = 0;
     }
     if (ilen >= SHA256_BLOCK_SIZE) {
         size_t blocks = ilen / SHA256_BLOCK_SIZE;
-        if ((ret = sha256_process_blocks(ctx, input, blocks)) != 0) return ret;
+        sha256_process_blocks(ctx, input, blocks);
         input += blocks * SHA256_BLOCK_SIZE;
         ilen -= blocks * SHA256_BLOCK_SIZE;
     }
@@ -316,7 +275,6 @@ int mbedtls_sha256_finish_bits(mbedtls_sha256_context *ctx, unsigned char *outpu
                                 unsigned int tail, unsigned int bits)
 {
     if (bits > 7) return -1;
-    int ret;
     uint32_t used = ctx->total[0] & 0x3F;
     uint32_t high, low;
 
@@ -326,7 +284,7 @@ int mbedtls_sha256_finish_bits(mbedtls_sha256_context *ctx, unsigned char *outpu
         memset(ctx->buffer + used, 0, 56 - used);
     } else {
         memset(ctx->buffer + used, 0, SHA256_BLOCK_SIZE - used);
-        if ((ret = sha256_process_block(ctx, ctx->buffer)) != 0) return ret;
+        sha256_process_blocks(ctx, ctx->buffer, 1);
         memset(ctx->buffer, 0, 56);
     }
 
@@ -335,7 +293,7 @@ int mbedtls_sha256_finish_bits(mbedtls_sha256_context *ctx, unsigned char *outpu
     MBEDTLS_PUT_UINT32_BE(high, ctx->buffer, 56);
     MBEDTLS_PUT_UINT32_BE(low,  ctx->buffer, 60);
 
-    if ((ret = sha256_process_block(ctx, ctx->buffer)) != 0) return ret;
+    sha256_process_blocks(ctx, ctx->buffer, 1);
 
     MBEDTLS_PUT_UINT32_BE(ctx->state[0], output,  0);
     MBEDTLS_PUT_UINT32_BE(ctx->state[1], output,  4);

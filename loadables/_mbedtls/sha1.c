@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0 OR GPL-2.0-or-later
  */
 #include "sha1.h"
+#include "bmi2.h"
 #include <string.h>
 
 #define SHA1_BLOCK_SIZE 64
@@ -57,8 +58,8 @@ int mbedtls_sha1_starts(mbedtls_sha1_context *ctx)
     b = ROL(b, 30);                                                  \
 } while (0)
 
-static void sha1_process_blocks(mbedtls_sha1_context *ctx,
-                              const unsigned char *data, size_t n)
+BMI2_BODY sha1_blocks(mbedtls_sha1_context *ctx,
+                      const unsigned char *data, size_t n)
 {
     uint32_t W[16];
     uint32_t A, B, C, D, E;
@@ -116,6 +117,8 @@ static void sha1_process_blocks(mbedtls_sha1_context *ctx,
     }
     explicit_bzero(W, sizeof W);
 }
+
+BMI2_CHOICE(sha1_process_blocks, sha1_blocks, mbedtls_sha1_context)
 
 int mbedtls_sha1_update(mbedtls_sha1_context *ctx,
                         const unsigned char *input, size_t ilen)
