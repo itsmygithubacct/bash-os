@@ -46,6 +46,213 @@ bsdg_argv (WORD_LIST *l, int *argc_out)
     return v;
 }
 
+/* ------------------------------------------------- shared by the games */
+
+/* Random numbers, 64 bits (xorshift64; the seed goes through splitmix64). */
+static uint64_t bg_state = 0x9e3779b97f4a7c15ULL;
+
+static void bg_seed (uint64_t s) {
+    s ^= 0x9e3779b97f4a7c15ULL;
+    s = (s ^ (s >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    s = (s ^ (s >> 27)) * 0x94d049bb133111ebULL;
+    s ^= s >> 31;
+    bg_state = s ? s : 0x9e3779b97f4a7c15ULL;
+}
+
+static uint64_t bg_next (void) {
+    uint64_t x = bg_state;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    return bg_state = x;
+}
+
+/* A number in 0 .. n-1. The games of the first kind take no number from the
+ * sequence for n == 1, those of the second kind do. */
+static int bg_rnd (int n) { return n <= 1 ? 0 : (int) (bg_next () % (uint64_t) n); }
+static int bg_nrandom (int n) { return n <= 0 ? 0 : (int) (bg_next () % (uint64_t) n); }
+
+/* Random numbers, 32 bits (xorshift32), for the games with a screen. */
+static uint32_t bg_rng = 0x9e3779b9u;
+
+static void bg_srand (uint32_t s) { bg_rng = s ? s : 0x9e3779b9u; }
+
+static uint32_t bg_rand (void) {
+    uint32_t x = bg_rng;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    return bg_rng = x;
+}
+
+static int bg_range (int n) { return n <= 0 ? 0 : (int) (bg_rand () % (uint32_t) n); }
+
+/* The decimal number S; -1 if it is empty or something follows it. */
+static int bg_parse_int (const char *s, long *out) {
+    char *ep;
+    long v;
+    if (!s || !*s)
+        return -1;
+    v = strtol (s, &ep, 10);
+    if (ep == s || *ep)
+        return -1;
+    *out = v;
+    return 0;
+}
+
+/* HUP, INT and TERM end a game with a screen, and also a read that waits.
+ * bsdgames_builtin gives the shell its own handlers back. */
+static const int bg_signals[] = { SIGHUP, SIGINT, SIGTERM };
+#define BG_NSIGNALS ((int) (sizeof bg_signals / sizeof bg_signals[0]))
+static volatile sig_atomic_t bg_sig_caught;
+
+static void bg_onsig (int sig) { (void) sig; bg_sig_caught = 1; }
+
+static void bg_catch_signals (void) {
+    struct sigaction a;
+    memset (&a, 0, sizeof a);
+    a.sa_handler = bg_onsig;
+    sigemptyset (&a.sa_mask);
+    for (int i = 0; i < BG_NSIGNALS; i++)
+        sigaction (bg_signals[i], &a, NULL);
+}
+
+/* The terminal: single keys without echo, and back. */
+#define BG_HOME "\033[H"
+#define BG_HIDE "\033[?25l"
+#define BG_SHOW "\033[?25h"
+static struct termios bg_saved_tio;
+static int bg_tio_active;
+
+static void bg_raw_tty (void) {
+    struct termios t;
+    if (tcgetattr (0, &bg_saved_tio) != 0)
+        return;
+    t = bg_saved_tio;
+    t.c_lflag &= ~(unsigned) (ICANON | ECHO);
+    t.c_cc[VMIN] = 0;
+    t.c_cc[VTIME] = 0;
+    if (tcsetattr (0, TCSANOW, &t) == 0)
+        bg_tio_active = 1;
+}
+
+static void bg_cooked_tty (void) {
+    if (bg_tio_active)
+        tcsetattr (0, TCSANOW, &bg_saved_tio);
+    bg_tio_active = 0;
+}
+
+static void bg_restore_tty (void) {
+    bg_cooked_tty ();
+    fputs (BG_SHOW, stdout);
+    fflush (stdout);
+}
+
+/* Row R, column C, both from 1; the other from 0, as in curses. */
+static void bg_move (int r, int c) { printf ("\033[%d;%dH", r < 1 ? 1 : r, c < 1 ? 1 : c); }
+static void bg_addch (int y, int x, int ch) { bg_move (y + 1, x + 1); putchar (ch); }
+
+static int bg_getbyte_stdin (void) { int c = getchar (); return c == EOF ? -1 : c; }
+
+/* A key, waiting at most WAIT_MS (-1: without end). *GOT: 1 a key, 0 none, -1 the end. */
+static int bg_getbyte_poll (int *got, int wait_ms) {
+    struct pollfd pfd = { 0, POLLIN, 0 };
+    unsigned char b;
+    if (poll (&pfd, 1, wait_ms) <= 0 || !(pfd.revents & POLLIN)) { *got = 0; return 0; }
+    if (read (0, &b, 1) <= 0) { *got = -1; return 0; }
+    *got = 1;
+    return b;
+}
+
+/* After ESC: the letter of an arrow key, or 0. NEXT gives a byte, -1 at the end. */
+static int bg_arrow (int (*next) (void)) {
+    int b = next ();
+    if (b != '[')
+        return 0;
+    b = next ();
+    return b >= 'A' && b <= 'D' ? b : 0;
+}
+
+/* The words of boggle and hangman: small letters only, at least MINLEN. */
+static char **bg_list;
+static int bg_listn;
+
+static void bg_free_words (char **v, int n) {
+    while (n > 0)
+        free (v[--n]);
+    free (v);
+}
+
+static void bg_free_list (void) {
+    bg_free_words (bg_list, bg_listn);
+    bg_list = NULL;
+    bg_listn = 0;
+}
+
+static int bg_word_ok (const char *w, int minlen) {
+    int n = 0;
+    while (islower ((unsigned char) w[n]))
+        n++;
+    return !w[n] && n >= minlen;
+}
+
+/* Append W to the N words of *V if it fits: 1, 0 if it does not, -1 without memory. */
+static int bg_add_word (char ***v, int *n, const char *w, int minlen) {
+    if (!bg_word_ok (w, minlen))
+        return 0;
+    if (*n % 256 == 0) {
+        char **nv = realloc (*v, ((size_t) *n + 256) * sizeof *nv);
+        if (!nv)
+            return -1;
+        *v = nv;
+    }
+    if (!((*v)[*n] = strdup (w)))
+        return -1;
+    ++*n;
+    return 1;
+}
+
+static int bg_set_list (char **v, int n) {
+    bg_free_list ();
+    bg_list = v;
+    bg_listn = n;
+    return 0;
+}
+
+/* Take the NW words W. 0, -1 without memory, -2 if none fits. */
+static int bg_use_words (const char *const *w, int nw, int minlen) {
+    char **v = NULL;
+    int n = 0;
+    for (int i = 0; i < nw; i++)
+        if (bg_add_word (&v, &n, w[i], minlen) < 0) {
+            bg_free_words (v, n);
+            return -1;
+        }
+    return n ? bg_set_list (v, n) : -2;
+}
+
+/* Take the words of the file PATH, one in a line; a line longer than SIZE - 1 is
+ * read in parts. 0, -1 if it cannot be opened, -2 if no word fits or without memory. */
+static int bg_load_words (const char *path, int minlen, int size) {
+    char line[256], **v = NULL;
+    int n = 0, bad = 0;
+    FILE *f = fopen (path, "r");
+    if (!f)
+        return -1;
+    while (!bad && fgets (line, size, f)) {
+        size_t len = strlen (line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+            line[--len] = '\0';
+        bad = bg_add_word (&v, &n, line, minlen) < 0;
+    }
+    fclose (f);
+    if (bad || !n) {
+        bg_free_words (v, n);
+        return -2;
+    }
+    return bg_set_list (v, n);
+}
+
 /* ----------------------------------------------------------------- primes */
 static int
 bsdg_is_prime (uint64_t n)
@@ -600,26 +807,6 @@ typedef struct {
 
 /* ---- deterministic seeded PRNG (xorshift64*); unused by the bounded map but
  * provided for contract uniformity and --seed. ----------------------------- */
-static uint64_t bg_adv_state = 0x9e3779b97f4a7c15ULL;
-
-static void bg_adv_seed (uint64_t s) {
-    s ^= 0x9e3779b97f4a7c15ULL;
-    s = (s ^ (s >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    s = (s ^ (s >> 27)) * 0x94d049bb133111ebULL;
-    s ^= s >> 31;
-    if (s == 0)
-        s = 0x9e3779b97f4a7c15ULL;
-    bg_adv_state = s;
-}
-
-static uint64_t bg_adv_next (void) {
-    uint64_t x = bg_adv_state;
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    bg_adv_state = x;
-    return x;
-}
 
 /* ---- tokenizer: lowercase a word and clamp to the first 5 letters -------- */
 static void bg_adv_normalize (const char *src, char *dst) {
@@ -1012,8 +1199,8 @@ static int bg_adv_selftest (void) {
     /* 9) seeded PRNG is reproducible (contract uniformity). */
     {
         uint64_t a, b;
-        bg_adv_seed (4242); a = bg_adv_next ();
-        bg_adv_seed (4242); b = bg_adv_next ();
+        bg_seed (4242); a = bg_next ();
+        bg_seed (4242); b = bg_next ();
         fail |= (a == b) ? 0 : 1;
     }
 
@@ -1067,9 +1254,9 @@ static int bsdg_adventure (int argc, char **argv) {
         }
     }
     if (seeded)
-        bg_adv_seed (seed);
+        bg_seed (seed);
     else
-        bg_adv_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
+        bg_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
 
     bg_adv_init (&g);
     g.interactive = isatty (0) ? 1 : 0;
@@ -1134,36 +1321,6 @@ static int bsdg_adventure (int argc, char **argv) {
 
 static const char bg_arith_keylist[] = "+-x/";
 
-/* Private 64-bit xorshift PRNG for this adapter only. */
-static uint64_t bg_arith_state = 0x9e3779b97f4a7c15ULL;
-
-static void bg_arith_seed (uint64_t s) {
-    /* splitmix the seed in and avoid xorshift's all-zero fixed point */
-    s ^= 0x9e3779b97f4a7c15ULL;
-    s = (s ^ (s >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    s = (s ^ (s >> 27)) * 0x94d049bb133111ebULL;
-    s ^= s >> 31;
-    if (s == 0)
-        s = 0x9e3779b97f4a7c15ULL;
-    bg_arith_state = s;
-}
-
-static uint64_t bg_arith_next (void) {
-    uint64_t x = bg_arith_state;
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    bg_arith_state = x;
-    return x;
-}
-
-/* Uniform value in 0 .. maxval-1 (maxval >= 1). */
-static int bg_arith_rnd (int maxval) {
-    if (maxval <= 1)
-        return 0;
-    return (int) (bg_arith_next () % (uint64_t) maxval);
-}
-
 static int bg_arith_usage (FILE *out, int rc) {
     fputs ("usage: arithmetic [-o +-x/] [-r range] [-c count] [--seed N]\n",
            out);
@@ -1181,27 +1338,27 @@ static void bg_arith_make (const char *keys, int nkeys, int rangemax,
     int l = 0, r = 0, res = 0, o;
 
     for (;;) {
-        o = keys[bg_arith_rnd (nkeys)];
+        o = keys[bg_rnd (nkeys)];
         if (o != '/')
-            r = bg_arith_rnd (rangemax + 1);
+            r = bg_rnd (rangemax + 1);
 
         switch (o) {
         case '+':
-            l = bg_arith_rnd (rangemax + 1);
+            l = bg_rnd (rangemax + 1);
             res = l + r;
             break;
         case '-':
-            res = bg_arith_rnd (rangemax + 1);
+            res = bg_rnd (rangemax + 1);
             l = r + res;
             break;
         case 'x':
-            l = bg_arith_rnd (rangemax + 1);
+            l = bg_rnd (rangemax + 1);
             res = l * r;
             break;
         case '/':
-            r = bg_arith_rnd (rangemax) + 1;     /* never 0 */
-            res = bg_arith_rnd (rangemax + 1);
-            l = r * res + (int) (bg_arith_next () % (uint64_t) r);
+            r = bg_rnd (rangemax) + 1;     /* never 0 */
+            res = bg_rnd (rangemax + 1);
+            l = r * res + (int) (bg_next () % (uint64_t) r);
             break;
         }
 
@@ -1310,9 +1467,9 @@ static int bsdg_arithmetic (int argc, char **argv) {
     }
 
     if (seeded)
-        bg_arith_seed (seed);
+        bg_seed (seed);
     else
-        bg_arith_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
+        bg_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
 
     /* Without a TTY and without an explicit count, bound the run so we never
      * block forever reading a pipe that the original would loop on. */
@@ -1428,21 +1585,7 @@ static int bsdg_arithmetic (int argc, char **argv) {
  * bg_atc_-prefixed. */
 
 /* ---- libc bits used but not in the shared adapter header set --------------
- * The host splice provides <stdio.h> <stdlib.h> <string.h> <ctype.h>
- * <stdint.h> <unistd.h> <time.h> <signal.h> <termios.h> <poll.h> <sys/time.h>
- * <math.h>. We additionally touch usleep(); forward-declare it (no #include,
- * per the contract). signal()/SIG* come from <signal.h>; getpid()/isatty()/
- * read() from <unistd.h>; atan2() from <math.h>. */
-extern int usleep(unsigned int);
-#ifndef SIGHUP
-#define SIGHUP  1
-#endif
-#ifndef SIGINT
-#define SIGINT  2
-#endif
-#ifndef SIGTERM
-#define SIGTERM 15
-#endif
+ */
 
 /* ---- geometry / model constants (mirror def.h) -------------------------- */
 #ifndef BG_ATC_PI
@@ -1514,14 +1657,7 @@ static const int bg_atc_disp[BG_ATC_MAXDIR][2] = {
 };
 
 /* ---- deterministic xorshift32 PRNG (seedable) --------------------------- */
-static uint32_t bg_atc_rng = 0x1234abcdu;
-static void bg_atc_srand(uint32_t s) { bg_atc_rng = s ? s : 0x1234abcdu; }
-static uint32_t bg_atc_rand(void) {
-    uint32_t x = bg_atc_rng;
-    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
-    bg_atc_rng = x;
-    return x;
-}
+static void bg_atc_srand(uint32_t s) { bg_rng = s ? s : 0x1234abcdu; }
 
 /* ---- module state (single game in flight) ------------------------------- */
 static bg_atc_field   bg_atc_F;
@@ -1785,15 +1921,15 @@ static int bg_atc_addplane(void) {
 
     memset(&p, 0, sizeof p);
     p.status = BG_ATC_S_MARKED;
-    p.plane_type = (int)(bg_atc_rand() % 2);
+    p.plane_type = (int)(bg_rand() % 2);
 
     num_starts = f->num_exits + f->num_airports;
-    rnd = (int)(bg_atc_rand() % (uint32_t)num_starts);
+    rnd = (int)(bg_rand() % (uint32_t)num_starts);
     if (rnd < f->num_exits) { p.dest_type = BG_ATC_T_EXIT;   p.dest_no = rnd; }
     else { p.dest_type = BG_ATC_T_AIRPORT; p.dest_no = rnd - f->num_exits; }
 
     for (i = 0; i < num_starts; i++) {
-        while ((rnd2 = (int)(bg_atc_rand() % (uint32_t)num_starts)) == rnd)
+        while ((rnd2 = (int)(bg_rand() % (uint32_t)num_starts)) == rnd)
             ;
         if (rnd2 < f->num_exits) {
             p.orig_type = BG_ATC_T_EXIT; p.orig_no = rnd2;
@@ -1948,7 +2084,7 @@ static void bg_atc_update(void) {
       } }
 
     /* maybe spawn a new plane */
-    if ((bg_atc_rand() % (uint32_t)f->newplane_time) == 0)
+    if ((bg_rand() % (uint32_t)f->newplane_time) == 0)
         bg_atc_addplane();
 }
 
@@ -2133,14 +2269,6 @@ static int bg_atc_do_command(const char *line, char *err, size_t errn) {
 }
 
 /* ---- arg parsing helpers ------------------------------------------------- */
-static int bg_atc_parse_int(const char *s, long *out) {
-    char *ep; long v;
-    if (!s || !*s) return -1;
-    v = strtol(s, &ep, 10);
-    if (ep == s || *ep) return -1;
-    *out = v;
-    return 0;
-}
 
 /* ---- selftest ------------------------------------------------------------ */
 static int bg_atc_selftest(void) {
@@ -2153,8 +2281,8 @@ static int bg_atc_selftest(void) {
         bg_atc_F.num_airports != 2 || bg_atc_F.num_lines != 9) ok = 0;
 
     /* PRNG reproducible */
-    bg_atc_srand(777u); a = bg_atc_rand();
-    bg_atc_srand(777u); b = bg_atc_rand();
+    bg_atc_srand(777u); a = bg_rand();
+    bg_atc_srand(777u); b = bg_rand();
     if (a != b) ok = 0;
 
     /* dir_no/dir_deg round trips */
@@ -2181,8 +2309,6 @@ static int bg_atc_selftest(void) {
 }
 
 /* ---- interactive (real-time) loop, gated on isatty(0) ------------------- */
-static volatile int bg_atc_sig = 0;
-static void bg_atc_onsig(int d) { (void)d; bg_atc_sig = 1; }
 
 static struct termios bg_atc_tio_saved;
 static int bg_atc_tio_active = 0;
@@ -2255,16 +2381,14 @@ static int bg_atc_run_interactive(long max_ticks) {
     char line[128], err[96];
     long ticks = 0;
 
-    signal(SIGINT,  bg_atc_onsig);
-    signal(SIGTERM, bg_atc_onsig);
-    signal(SIGHUP,  bg_atc_onsig);
+    bg_catch_signals ();
     bg_atc_raw();
 
     fputs("\033[2J\033[H", stdout);
     bg_atc_draw(1);
     gettimeofday(&last, NULL);
 
-    while (!bg_atc_sig) {
+    while (!bg_sig_caught) {
         struct pollfd pfd;
         int pr;
         if (max_ticks >= 0 && ticks >= max_ticks) break;
@@ -2329,13 +2453,13 @@ static int bsdg_atc(int argc, char **argv) {
             game = argv[++i];
         } else if (strcmp(a, "--seed") == 0 || strcmp(a, "-r") == 0) {
             long v;
-            if (i + 1 >= argc || bg_atc_parse_int(argv[++i], &v) < 0) {
+            if (i + 1 >= argc || bg_parse_int(argv[++i], &v) < 0) {
                 fputs("atc: --seed needs an integer\n", stderr); return 2;
             }
             seed = v; have_seed = 1;
         } else if (strcmp(a, "--ticks") == 0) {
             long v;
-            if (i + 1 >= argc || bg_atc_parse_int(argv[++i], &v) < 0 || v < 0) {
+            if (i + 1 >= argc || bg_parse_int(argv[++i], &v) < 0 || v < 0) {
                 fputs("atc: --ticks needs a non-negative count\n", stderr); return 2;
             }
             max_ticks = v;
@@ -2363,7 +2487,7 @@ static int bsdg_atc(int argc, char **argv) {
     /* seed precedence: --seed N > $BASH_BSDGAMES_SEED > time^pid */
     if (!have_seed && (env = getenv("BASH_BSDGAMES_SEED")) != NULL && *env) {
         long v;
-        if (bg_atc_parse_int(env, &v) == 0) { seed = v; have_seed = 1; }
+        if (bg_parse_int(env, &v) == 0) { seed = v; have_seed = 1; }
     }
     bg_atc_srand(have_seed ? (uint32_t)seed : (uint32_t)(time(NULL) ^ getpid()));
 
@@ -2778,15 +2902,6 @@ static int bg_backgammon_dice_use (bg_backgammon_dice *d, int face) {
             return 1;
         }
     return 0;
-}
-
-/* count dice still available */
-static int bg_backgammon_dice_left (const bg_backgammon_dice *d) {
-    int i, c = 0;
-    for (i = 0; i < d->n; i++)
-        if (d->v[i] >= 0)
-            c++;
-    return c;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -5105,28 +5220,11 @@ static const bg_battlestar_word bg_battlestar_vocab[] = {
     { NULL, 0, 0 }
 };
 
-/* ---- private seeded PRNG (xorshift64*) for the combat stub ---------------- */
-static uint64_t bg_battlestar_state = 0x2545F4914F6CDD1DULL;
-
-static void bg_battlestar_seed (uint64_t s) {
-    s ^= 0x9e3779b97f4a7c15ULL;
-    s = (s ^ (s >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    s = (s ^ (s >> 27)) * 0x94d049bb133111ebULL;
-    s ^= s >> 31;
-    if (s == 0)
-        s = 0x9e3779b97f4a7c15ULL;
-    bg_battlestar_state = s;
-}
+/* ---- random numbers for the combat stub ---------------------------------- */
 
 static int bg_battlestar_rand (int n) {
-    uint64_t x = bg_battlestar_state;
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    bg_battlestar_state = x;
-    if (n <= 0)
-        return 0;
-    return (int) (x % (uint64_t) n);
+    uint64_t x = bg_next ();
+    return n <= 0 ? 0 : (int) (x % (uint64_t) n);
 }
 
 /* ---- mutable game state --------------------------------------------------- */
@@ -5733,9 +5831,9 @@ static int bsdg_battlestar (int argc, char **argv) {
         }
     }
     if (seeded)
-        bg_battlestar_seed (seed);
+        bg_seed (seed);
     else
-        bg_battlestar_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
+        bg_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
 
     bg_battlestar_init (&g);
     g.interactive = isatty (0) ? 1 : 0;
@@ -5945,35 +6043,6 @@ static const char *const bg_bog_words[] = {
 static const int bg_bog_nwords =
     (int) (sizeof bg_bog_words / sizeof bg_bog_words[0]);
 
-/* ---- private PRNG (xorshift64 with splitmix seeding) ---- */
-static uint64_t bg_bog_state = 0x9e3779b97f4a7c15ULL;
-
-static void bg_bog_seed (uint64_t s) {
-    s ^= 0x9e3779b97f4a7c15ULL;
-    s = (s ^ (s >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    s = (s ^ (s >> 27)) * 0x94d049bb133111ebULL;
-    s ^= s >> 31;
-    if (s == 0)
-        s = 0x243f6a8885a308d3ULL;
-    bg_bog_state = s;
-}
-
-static uint64_t bg_bog_next (void) {
-    uint64_t x = bg_bog_state;
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    bg_bog_state = x;
-    return x;
-}
-
-/* Uniform value in 0 .. n-1 (n >= 1). */
-static int bg_bog_rnd (int n) {
-    if (n <= 1)
-        return 0;
-    return (int) (bg_bog_next () % (uint64_t) n);
-}
-
 /* Two cube positions (0..15) are adjacent iff they are distinct and lie within
  * one row and one column of each other on the 4x4 grid. This is exactly the
  * oracle's hard-coded adjacency[16][16] (computed instead of tabled). */
@@ -6000,136 +6069,12 @@ static int bg_bog_score_len (int len) {
 
 /* ---- active board + dictionary ---- */
 static char  bg_bog_board[BG_BOG_NCUBES + 1];  /* 16 lowercase cube faces + NUL */
-static char **bg_bog_list = 0;                 /* malloc'd vector of strings */
-static int    bg_bog_listn = 0;
-static int    bg_bog_list_owned = 0;
-
-static void bg_bog_free_list (void) {
-    if (bg_bog_list_owned && bg_bog_list) {
-        int i;
-        for (i = 0; i < bg_bog_listn; i++)
-            free (bg_bog_list[i]);
-        free (bg_bog_list);
-    }
-    bg_bog_list = 0;
-    bg_bog_listn = 0;
-    bg_bog_list_owned = 0;
-}
-
-/* True iff w is non-empty, all-lowercase ASCII letters, and >= minlen. */
-static int bg_bog_word_ok (const char *w, int minlen) {
-    int n = 0;
-    const char *p;
-    if (!w)
-        return 0;
-    for (p = w; *p; p++) {
-        if (!islower ((unsigned char) *p))
-            return 0;
-        n++;
-    }
-    return n >= minlen;
-}
-
-/* Build the active dictionary from the embedded table, filtered by minlen into
- * an owned vector. Returns 0 on success, -1 on allocation failure, -2 if no
- * embedded word qualifies. */
-static int bg_bog_use_embedded (int minlen) {
-    char **vec;
-    int i, n = 0;
-
-    bg_bog_free_list ();
-    vec = malloc ((size_t) bg_bog_nwords * sizeof *vec);
-    if (!vec)
-        return -1;
-    for (i = 0; i < bg_bog_nwords; i++) {
-        size_t len;
-        char *dup;
-        if (!bg_bog_word_ok (bg_bog_words[i], minlen))
-            continue;
-        len = strlen (bg_bog_words[i]);
-        dup = malloc (len + 1);
-        if (!dup) {
-            int j;
-            for (j = 0; j < n; j++)
-                free (vec[j]);
-            free (vec);
-            return -1;
-        }
-        memcpy (dup, bg_bog_words[i], len + 1);
-        vec[n++] = dup;
-    }
-    if (n == 0) {
-        free (vec);
-        return -2;
-    }
-    bg_bog_list = vec;
-    bg_bog_listn = n;
-    bg_bog_list_owned = 1;
-    return 0;
-}
-
-/* Load dictionary words from PATH (one per line), filtering like the oracle.
- * Returns 0 on success with at least one usable word, -1 on open failure, -2 if
- * the file had no usable word or on allocation failure. */
-static int bg_bog_load_file (const char *path, int minlen) {
-    FILE *f;
-    char line[BG_BOG_MAXWORD + 8];
-    char **vec = 0;
-    int cap = 0, n = 0;
-
-    f = fopen (path, "r");
-    if (!f)
-        return -1;
-    while (fgets (line, sizeof line, f)) {
-        size_t len = strlen (line);
-        char *dup;
-        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
-            line[--len] = '\0';
-        if (!bg_bog_word_ok (line, minlen))
-            continue;
-        if (n == cap) {
-            int ncap = cap ? cap * 2 : 32;
-            char **nv = realloc (vec, (size_t) ncap * sizeof *nv);
-            if (!nv) {
-                int i;
-                for (i = 0; i < n; i++)
-                    free (vec[i]);
-                free (vec);
-                fclose (f);
-                return -2;
-            }
-            vec = nv;
-            cap = ncap;
-        }
-        dup = malloc (len + 1);
-        if (!dup) {
-            int i;
-            for (i = 0; i < n; i++)
-                free (vec[i]);
-            free (vec);
-            fclose (f);
-            return -2;
-        }
-        memcpy (dup, line, len + 1);
-        vec[n++] = dup;
-    }
-    fclose (f);
-    if (n == 0) {
-        free (vec);
-        return -2;
-    }
-    bg_bog_free_list ();
-    bg_bog_list = vec;
-    bg_bog_listn = n;
-    bg_bog_list_owned = 1;
-    return 0;
-}
 
 /* Is WORD present in the active dictionary (exact match)? */
 static int bg_bog_in_dict (const char *word) {
     int i;
-    for (i = 0; i < bg_bog_listn; i++)
-        if (strcmp (bg_bog_list[i], word) == 0)
+    for (i = 0; i < bg_listn; i++)
+        if (strcmp (bg_list[i], word) == 0)
             return 1;
     return 0;
 }
@@ -6208,8 +6153,8 @@ static void bg_bog_random_board (void) {
         cubes[i] = bg_bog_cubes[i];
     i = 0;
     while (i < 100) {
-        int p = bg_bog_rnd (BG_BOG_NCUBES);
-        int q = bg_bog_rnd (BG_BOG_NCUBES);
+        int p = bg_rnd (BG_BOG_NCUBES);
+        int q = bg_rnd (BG_BOG_NCUBES);
         if (p != q) {
             const char *t = cubes[p];
             cubes[p] = cubes[q];
@@ -6218,7 +6163,7 @@ static void bg_bog_random_board (void) {
         }
     }
     for (i = 0; i < BG_BOG_NCUBES; i++)
-        bg_bog_board[i] = cubes[i][bg_bog_rnd (6)];
+        bg_bog_board[i] = cubes[i][bg_rnd (6)];
     bg_bog_board[BG_BOG_NCUBES] = '\0';
 }
 
@@ -6281,7 +6226,7 @@ static int bg_bog_batch (FILE *in, int minlen, int no_score) {
                 *p = (char) tolower ((unsigned char) *p);
         }
 
-        ok = bg_bog_word_ok (w, minlen);
+        ok = bg_word_ok (w, minlen);
         plen = ok ? bg_bog_path_len (w) : -1;
         ok = ok && plen > 0 && bg_bog_in_dict (w);
 
@@ -6365,7 +6310,7 @@ static int bg_bog_play_tty (int minlen, int no_score) {
             for (p = (char *) w; *p; p++)
                 *p = (char) tolower ((unsigned char) *p);
         }
-        ok = bg_bog_word_ok (w, minlen);
+        ok = bg_word_ok (w, minlen);
         plen = ok ? bg_bog_path_len (w) : -1;
         ok = ok && plen > 0 && bg_bog_in_dict (w);
         if (!ok) {
@@ -6406,16 +6351,16 @@ static int bg_bog_selftest (void) {
     int ok = 1;
 
     /* embedded dictionary is usable at the default min length */
-    if (bg_bog_use_embedded (BG_BOG_MINLEN) != 0)
+    if (bg_use_words (bg_bog_words, bg_bog_nwords, BG_BOG_MINLEN) != 0)
         ok = 0;
-    if (bg_bog_listn <= 0)
+    if (bg_listn <= 0)
         ok = 0;
 
     /* every embedded word is lowercase and >= the default minimum length */
     {
         int i;
         for (i = 0; i < bg_bog_nwords; i++)
-            if (!bg_bog_word_ok (bg_bog_words[i], BG_BOG_MINLEN))
+            if (!bg_word_ok (bg_bog_words[i], BG_BOG_MINLEN))
                 ok = 0;
     }
 
@@ -6462,7 +6407,7 @@ static int bg_bog_selftest (void) {
     if (bg_bog_path_len ("qab") != -1)
         ok = 0;
 
-    bg_bog_free_list ();
+    bg_free_list ();
     printf ("boggle selftest: %s (words=%d)\n", ok ? "ok" : "FAIL",
             bg_bog_nwords);
     return ok ? 0 : 1;
@@ -6559,7 +6504,7 @@ static int bsdg_boggle (int argc, char **argv) {
 
     /* Build the active dictionary. */
     if (dictfile) {
-        int r = bg_bog_load_file (dictfile, minlen);
+        int r = bg_load_words (dictfile, minlen, BG_BOG_MAXWORD + 8);
         if (r == -1) {
             fprintf (stderr, "boggle: cannot open dictionary: %s\n", dictfile);
             return 1;
@@ -6570,7 +6515,7 @@ static int bsdg_boggle (int argc, char **argv) {
             return 1;
         }
     } else {
-        int r = bg_bog_use_embedded (minlen);
+        int r = bg_use_words (bg_bog_words, bg_bog_nwords, minlen);
         if (r != 0) {
             fputs ("boggle: no usable word at this minimum length\n", stderr);
             return 1;
@@ -6579,15 +6524,15 @@ static int bsdg_boggle (int argc, char **argv) {
 
     /* Establish the board: explicit spec wins; otherwise shake the cubes. */
     if (seeded)
-        bg_bog_seed (seed);
+        bg_seed (seed);
     else
-        bg_bog_seed ((uint64_t) time (NULL) ^ ((uint64_t) getpid () << 16));
+        bg_seed ((uint64_t) time (NULL) ^ ((uint64_t) getpid () << 16));
 
     if (boardspec) {
         if (bg_bog_set_board (boardspec) != 0) {
             fputs ("boggle: board spec must be 16 lowercase letters "
                    "(use 'q' for 'qu')\n", stderr);
-            bg_bog_free_list ();
+            bg_free_list ();
             return 1;
         }
     } else {
@@ -6605,7 +6550,7 @@ static int bsdg_boggle (int argc, char **argv) {
         rc = bg_bog_batch (stdin, minlen, no_score);
     }
 
-    bg_bog_free_list ();
+    bg_free_list ();
     return rc;
 }
 
@@ -6720,18 +6665,6 @@ typedef struct {
 } bg_canfield_game;
 
 /* ---- deterministic PRNG (xorshift32, seedable) -------------------------- */
-static uint32_t bg_canfield_rng = 0x9e3779b9u;
-static void bg_canfield_srand(uint32_t s) {
-    bg_canfield_rng = s ? s : 0x9e3779b9u;   /* avoid the zero fixed point */
-}
-static uint32_t bg_canfield_rand(void) {
-    uint32_t x = bg_canfield_rng;
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
-    bg_canfield_rng = x;
-    return x;
-}
 
 /* ---- suit / rank helpers ------------------------------------------------ */
 static char bg_canfield_suitmap[4] = { 's', 'c', 'h', 'd' };
@@ -6789,7 +6722,7 @@ static void bg_canfield_deal(bg_canfield_game *g) {
         }
     /* Fisher-Yates from the top down (same shape as oracle shuffle()). */
     for (i = BG_CANFIELD_DECK - 1; i > 0; i--) {
-        j = (int)(bg_canfield_rand() % (uint32_t)(i + 1));
+        j = (int)(bg_rand() % (uint32_t)(i + 1));
         if (i != j) {
             bg_canfield_card t = deck[i]; deck[i] = deck[j]; deck[j] = t;
         }
@@ -7142,25 +7075,12 @@ static void bg_canfield_statusmsg(int rc, char *msg, size_t msgsz) {
 }
 
 /* ---- terminal raw/cooked (interactive only) ----------------------------- */
-static struct termios bg_canfield_saved_tio;
-static int bg_canfield_tio_active = 0;
-static volatile int bg_canfield_sig_caught = 0;
 
-static void bg_canfield_restore_tty(void) {
-    if (bg_canfield_tio_active) {
-        tcsetattr(0, TCSANOW, &bg_canfield_saved_tio);
-        bg_canfield_tio_active = 0;
-    }
-}
-static void bg_canfield_onsig(int dummy) {
-    (void)dummy;
-    bg_canfield_sig_caught = 1;
-}
 static void bg_canfield_cook_tty(void) {
     /* canfield reads whole lines, so we only need cooked/echo for a clean tty;
      * we save the current attrs so signal handlers can restore them. */
-    if (tcgetattr(0, &bg_canfield_saved_tio) == 0)
-        bg_canfield_tio_active = 1;
+    if (tcgetattr(0, &bg_saved_tio) == 0)
+        bg_tio_active = 1;
 }
 
 /* ---- command tokenizer -------------------------------------------------- */
@@ -7198,7 +7118,7 @@ static int bg_canfield_run(bg_canfield_game *g, int quiet, int interactive) {
         int rc;
         char sp, dp;
 
-        if (interactive && bg_canfield_sig_caught) { g->done = 1; break; }
+        if (interactive && bg_sig_caught) { g->done = 1; break; }
         if (!bg_canfield_nexttok(tok)) break;     /* EOF */
         turns++;
 
@@ -7235,14 +7155,6 @@ static int bg_canfield_run(bg_canfield_game *g, int quiet, int interactive) {
 }
 
 /* ---- argument helper ---------------------------------------------------- */
-static int bg_canfield_parse_int(const char *s, long *out) {
-    char *ep; long v;
-    if (!s || !*s) return -1;
-    v = strtol(s, &ep, 10);
-    if (ep == s || *ep) return -1;
-    *out = v;
-    return 0;
-}
 
 /* ---- selftest ----------------------------------------------------------- */
 /* Deterministic, no terminal: exercise the deal slicing, building rules, the
@@ -7255,7 +7167,7 @@ static int bg_canfield_selftest(void) {
 
     /* (1) deal slicing: 13 stock, 1 base on a foundation, 4 tableau seeds,
      *     34 hand; every card accounted for exactly once. */
-    bg_canfield_srand(12345u);
+    bg_srand(12345u);
     bg_canfield_deal(g);
     if (g->stock.n != 13) ok = 0;
     if (g->tableau[0].n + g->tableau[1].n + g->tableau[2].n + g->tableau[3].n
@@ -7281,10 +7193,10 @@ static int bg_canfield_selftest(void) {
     /* (2) determinism: same seed -> same base rank + same stock top id. */
     {
         static bg_canfield_game hh; bg_canfield_game *h = &hh;
-        bg_canfield_srand(12345u); bg_canfield_deal(h);
+        bg_srand(12345u); bg_canfield_deal(h);
         if (h->baserank != g->baserank) ok = 0;
         if (h->stock.c[h->stock.n - 1].id != g->stock.c[g->stock.n - 1].id) ok = 0;
-        bg_canfield_srand(999u); bg_canfield_deal(h);
+        bg_srand(999u); bg_canfield_deal(h);
         /* a different seed should generally differ; check base or stock top */
         if (h->baserank == g->baserank &&
             h->stock.c[h->stock.n - 1].id == g->stock.c[g->stock.n - 1].id)
@@ -7341,7 +7253,7 @@ static int bg_canfield_selftest(void) {
     {
         static bg_canfield_game hh; bg_canfield_game *h = &hh;
         char m[64];
-        bg_canfield_srand(7u); bg_canfield_deal(h);
+        bg_srand(7u); bg_canfield_deal(h);
         bg_canfield_deal_talon(h, m, sizeof m);
         if (h->talon.n != 3) ok = 0;
         if (h->handlen != 31) ok = 0;
@@ -7411,7 +7323,7 @@ static int bsdg_canfield(int argc, char **argv) {
         if (strcmp(a, "--no-score") == 0) { continue; }   /* accepted; we never write scores */
         if (strcmp(a, "--seed") == 0) {
             long v;
-            if (i + 1 >= argc || bg_canfield_parse_int(argv[++i], &v) < 0) {
+            if (i + 1 >= argc || bg_parse_int(argv[++i], &v) < 0) {
                 fputs("canfield: --seed needs an integer\n", stderr);
                 return 2;
             }
@@ -7428,32 +7340,30 @@ static int bsdg_canfield(int argc, char **argv) {
     /* Seed: explicit --seed, else $BASH_BSDGAMES_SEED, else (interactive) the
      * clock, else a fixed value so non-interactive runs are reproducible. */
     if (have_seed) {
-        bg_canfield_srand((uint32_t)seed);
+        bg_srand((uint32_t)seed);
     } else {
         const char *env = getenv("BASH_BSDGAMES_SEED");
         long v;
-        if (env && *env && bg_canfield_parse_int(env, &v) == 0)
-            bg_canfield_srand((uint32_t)v);
+        if (env && *env && bg_parse_int(env, &v) == 0)
+            bg_srand((uint32_t)v);
         else if (isatty(0))
-            bg_canfield_srand((uint32_t)time(NULL) ^ (uint32_t)getpid());
+            bg_srand((uint32_t)time(NULL) ^ (uint32_t)getpid());
         else
-            bg_canfield_srand(0x9e3779b9u);
+            bg_srand(0x9e3779b9u);
     }
 
     bg_canfield_deal(g);
 
     interactive = isatty(0);
     if (interactive) {
-        signal(SIGHUP,  bg_canfield_onsig);
-        signal(SIGINT,  bg_canfield_onsig);
-        signal(SIGTERM, bg_canfield_onsig);
+        bg_catch_signals ();
         bg_canfield_cook_tty();
     }
 
     {
         int rc = bg_canfield_run(g, quiet, interactive);
         if (interactive) {
-            bg_canfield_restore_tty();
+            bg_cooked_tty();
             putchar('\n');
             fflush(stdout);
         }
@@ -7593,7 +7503,7 @@ static int bsdg_cfscores(int argc, char **argv) {
     /* numeric argument -> treat as a uid index into the record array */
     {
         long v;
-        if (bg_canfield_parse_int(who, &v) == 0 && v >= 0) { uid = v; by_uid = 1; }
+        if (bg_parse_int(who, &v) == 0 && v >= 0) { uid = v; by_uid = 1; }
     }
 
     bg_cfscores_path(path, sizeof path);
@@ -7890,35 +7800,6 @@ static const char *const bg_crib_instr[] = {
 NULL
 };
 
-/* ---- private seeded PRNG (xorshift64*) ----------------------------------- */
-static uint64_t bg_crib_state = 0x9e3779b97f4a7c15ULL;
-
-static void bg_crib_seed (uint64_t s) {
-    s ^= 0x9e3779b97f4a7c15ULL;
-    s = (s ^ (s >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    s = (s ^ (s >> 27)) * 0x94d049bb133111ebULL;
-    s ^= s >> 31;
-    if (s == 0)
-        s = 0x9e3779b97f4a7c15ULL;
-    bg_crib_state = s;
-}
-
-static uint64_t bg_crib_rawnext (void) {
-    uint64_t x = bg_crib_state;
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    bg_crib_state = x;
-    return x;
-}
-
-/* nrandom(n): uniform in [0,n), n > 0. */
-static int bg_crib_nrandom (int n) {
-    if (n <= 0)
-        return 0;
-    return (int) (bg_crib_rawnext () % (uint64_t) n);
-}
-
 /* ---- card helpers -------------------------------------------------------- */
 /* Sort a hand of n cards by rank, then suit (mirrors sorthand()). */
 static void bg_crib_sort (bg_crib_card h[], int n) {
@@ -7948,7 +7829,7 @@ static void bg_crib_shuffle (bg_crib_card d[]) {
     int j, k;
     bg_crib_card c;
     for (j = BG_CRIB_CARDS; j > 1; --j) {
-        k = bg_crib_nrandom (j);        /* 0 <= k < j */
+        k = bg_nrandom (j);        /* 0 <= k < j */
         c = d[j - 1];
         d[j - 1] = d[k];
         d[k] = c;
@@ -8509,7 +8390,7 @@ static int bg_crib_playhand (bg_crib_game *g, int compcrib) {
 
     /* cut the starter from the rest of the deck */
     {
-        int ci = dp + bg_crib_nrandom (BG_CRIB_CARDS - dp);
+        int ci = dp + bg_nrandom (BG_CRIB_CARDS - dp);
         char buf[8];
         g->starter = g->deck[ci];
         bg_crib_cardstr (g->starter, buf);
@@ -8771,9 +8652,9 @@ static int bsdg_cribbage (int argc, char **argv) {
         }
     }
     if (seeded)
-        bg_crib_seed (seed);
+        bg_seed (seed);
     else
-        bg_crib_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
+        bg_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
 
     return bg_crib_game_run (&g);
 }
@@ -8856,27 +8737,6 @@ typedef struct {
 } bg_dab_board;
 
 /* ---- PRNG + permutation walker ------------------------------------------ */
-/* Private 64-bit xorshift for this adapter only. */
-static uint64_t bg_dab_state = 0x9e3779b97f4a7c15ULL;
-
-static void bg_dab_seed (uint64_t s) {
-    s ^= 0x9e3779b97f4a7c15ULL;
-    s = (s ^ (s >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    s = (s ^ (s >> 27)) * 0x94d049bb133111ebULL;
-    s ^= s >> 31;
-    if (s == 0)
-        s = 0x9e3779b97f4a7c15ULL;
-    bg_dab_state = s;
-}
-
-static uint64_t bg_dab_next (void) {
-    uint64_t x = bg_dab_state;
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    bg_dab_state = x;
-    return x;
-}
 
 /* RANDOM walker (cf. random.cc): yields each value in [0,bs) exactly once in a
  * pseudo-random order, then returns bs to signal exhaustion. The original used
@@ -8905,7 +8765,7 @@ static int bg_dab_walk_next (bg_dab_walk *w) {
     if (w->bs <= 0 || w->nv == w->bs)
         return w->bs;
     for (;;) {
-        int z = (int) (bg_dab_next () % (uint64_t) w->bs);
+        int z = (int) (bg_next () % (uint64_t) w->bs);
         if (!w->seen[z]) {
             w->seen[z] = 1;
             w->nv++;
@@ -9481,9 +9341,9 @@ static int bsdg_dab (int argc, char **argv) {
     }
 
     if (seeded)
-        bg_dab_seed (seed);
+        bg_seed (seed);
     else
-        bg_dab_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
+        bg_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
 
     bg_dab_board_init (&b, ny, nx);
 
@@ -9989,35 +9849,6 @@ static const char *const bg_fish_instr[] = {
 NULL
 };
 
-/* ---- private seeded PRNG (xorshift64*) ----------------------------------- */
-static uint64_t bg_fish_state = 0x9e3779b97f4a7c15ULL;
-
-static void bg_fish_seed (uint64_t s) {
-    s ^= 0x9e3779b97f4a7c15ULL;
-    s = (s ^ (s >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    s = (s ^ (s >> 27)) * 0x94d049bb133111ebULL;
-    s ^= s >> 31;
-    if (s == 0)
-        s = 0x9e3779b97f4a7c15ULL;
-    bg_fish_state = s;
-}
-
-static uint64_t bg_fish_next (void) {
-    uint64_t x = bg_fish_state;
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    bg_fish_state = x;
-    return x;
-}
-
-/* nrandom(n): uniform in [0,n), n > 0. */
-static int bg_fish_nrandom (int n) {
-    if (n <= 0)
-        return 0;
-    return (int) (bg_fish_next () % (uint64_t) n);
-}
-
 /* ---- game state ---------------------------------------------------------- */
 typedef struct {
     int promode;
@@ -10099,11 +9930,11 @@ static void bg_fish_chkwinner (bg_fish_game *g, int player, const int *hand) {
     printf ("\nI have %d, you have %d.\n", cb, ub);
     if (ub > cb) {
         fputs ("\nYou win!!!\n", stdout);
-        if (bg_fish_nrandom (1024) == 0723)
+        if (bg_nrandom (1024) == 0723)
             fputs ("Cheater, cheater, pumpkin eater!\n", stdout);
     } else if (cb > ub) {
         fputs ("\nI win!!!\n", stdout);
-        if (bg_fish_nrandom (1024) == 0723)
+        if (bg_nrandom (1024) == 0723)
             fputs ("Hah!  Stupid peasant!\n", stdout);
     } else
         fputs ("\nTie!\n", stdout);
@@ -10195,7 +10026,7 @@ static int bg_fish_promove (bg_fish_game *g) {
             g->userasked[i] = 0;
             return i;
         }
-    if (bg_fish_nrandom (3) == 1) {
+    if (bg_nrandom (3) == 1) {
         max = -1;
         for (i = 0; i < BG_FISH_RANKS; i++)
             if (g->comphand[i] && g->comphand[i] != BG_FISH_CARDS) {
@@ -10212,7 +10043,7 @@ static int bg_fish_promove (bg_fish_game *g) {
             return max;
         }
     }
-    if (bg_fish_nrandom (1024) == 0723) {
+    if (bg_nrandom (1024) == 0723) {
         for (i = 0; i < BG_FISH_RANKS; i++)
             if (g->userhand[i] && g->comphand[i])
                 return i;
@@ -10262,7 +10093,7 @@ static void bg_fish_init (bg_fish_game *g) {
         g->deck[i] = i % BG_FISH_RANKS;
     /* Fisher-Yates over the upstream nrandom(TOTCARDS-i) schedule. */
     for (i = 0; i < BG_FISH_TOTCARDS - 1; i++) {
-        j = bg_fish_nrandom (BG_FISH_TOTCARDS - i);
+        j = bg_nrandom (BG_FISH_TOTCARDS - i);
         if (j == 0)
             continue;
         temp = g->deck[i];
@@ -10335,11 +10166,11 @@ static int bg_fish_usermove (bg_fish_game *g, FILE *in) {
             g->userasked[n] = 1;
             return n;
         }
-        if (bg_fish_nrandom (3) == 1)
+        if (bg_nrandom (3) == 1)
             fputs ("You don't have any of those!\n", stdout);
         else
             printf ("You don't have any %s's!\n", bg_fish_cards[n]);
-        if (bg_fish_nrandom (4) == 1)
+        if (bg_nrandom (4) == 1)
             fputs ("No cheating!\n", stdout);
         fputs ("Guess again.\n", stdout);
     }
@@ -10354,7 +10185,7 @@ static int bg_fish_play (bg_fish_game *g, FILE *in) {
     bg_fish_init (g);
 
     /* Decide who starts (nrandom(2)). */
-    if (bg_fish_nrandom (2) == 1) {
+    if (bg_nrandom (2) == 1) {
         bg_fish_printplayer (BG_FISH_COMPUTER);
         fputs ("get to start.\n", stdout);
         goto compstart;
@@ -10449,7 +10280,7 @@ static int bg_fish_selftest (void) {
     /* 2) a fixed-seed deal uses all 52 cards across hands + pool, 7 each. */
     memset (&g, 0, sizeof g);
     g.interactive = 0;
-    bg_fish_seed (12345);
+    bg_seed (12345);
     bg_fish_init (&g);
     total = bg_fish_countcards (g.userhand) +
             bg_fish_countcards (g.comphand) + g.curcard;
@@ -10471,7 +10302,7 @@ static int bg_fish_selftest (void) {
     {
         bg_fish_game h;
         memset (&h, 0, sizeof h);
-        bg_fish_seed (12345);
+        bg_seed (12345);
         bg_fish_init (&h);
         for (i = 0; i < BG_FISH_RANKS; i++)
             fail |= (h.userhand[i] == g.userhand[i]) ? 0 : 1;
@@ -10549,9 +10380,9 @@ static int bsdg_fish (int argc, char **argv) {
         }
     }
     if (seeded)
-        bg_fish_seed (seed);
+        bg_seed (seed);
     else
-        bg_fish_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
+        bg_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
 
     return bg_fish_play (&g, stdin);
 }
@@ -10608,28 +10439,6 @@ static int bsdg_go_fish (int argc, char **argv) {
 /* ---- shared little-helpers (fortune-namespaced) ---------------------- */
 
 #define BG_FORTUNE_SLEN 160             /* original SLEN: short-fortune cutoff */
-
-/* 64-bit xorshift state for the fortune adapter only. */
-static uint64_t bg_fortune_state = 0x9e3779b97f4a7c15ULL;
-
-static void bg_fortune_seed (uint64_t s) {
-    s ^= 0x9e3779b97f4a7c15ULL;
-    s = (s ^ (s >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    s = (s ^ (s >> 27)) * 0x94d049bb133111ebULL;
-    s ^= s >> 31;
-    if (s == 0)
-        s = 0x9e3779b97f4a7c15ULL;
-    bg_fortune_state = s;
-}
-
-static uint64_t bg_fortune_next (void) {
-    uint64_t x = bg_fortune_state;
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    bg_fortune_state = x;
-    return x;
-}
 
 /* The built-in, %-delimited collection. Kept inoffensive and small so the
  * command is genuinely useful with no data file. The trailing "%\n" ends the
@@ -10848,9 +10657,9 @@ static int bsdg_fortune (int argc, char **argv) {
     }
 
     if (seeded)
-        bg_fortune_seed (seed);
+        bg_seed (seed);
     else
-        bg_fortune_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
+        bg_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
 
     /* -f: report the source and exit (the original lists files + percentages). */
     if (fflag) {
@@ -10954,7 +10763,7 @@ static int bsdg_fortune (int argc, char **argv) {
             fputs ("fortune: no fortunes match the length request\n", stderr);
             return 1;
         }
-        pick = cand[(int) (bg_fortune_next () % (uint64_t) ncand)];
+        pick = cand[(int) (bg_next () % (uint64_t) ncand)];
         bg_fortune_print (&coll, pick);
         free (cand);
     }
@@ -11225,26 +11034,6 @@ typedef struct {
 } bg_gomoku_board;
 
 /* ---- PRNG (private, seeded xorshift) ------------------------------------- */
-static uint64_t bg_gomoku_state = 0x9e3779b97f4a7c15ULL;
-
-static void bg_gomoku_seed (uint64_t s) {
-    s ^= 0x9e3779b97f4a7c15ULL;
-    s = (s ^ (s >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    s = (s ^ (s >> 27)) * 0x94d049bb133111ebULL;
-    s ^= s >> 31;
-    if (s == 0)
-        s = 0x9e3779b97f4a7c15ULL;
-    bg_gomoku_state = s;
-}
-
-static uint64_t bg_gomoku_next (void) {
-    uint64_t x = bg_gomoku_state;
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    bg_gomoku_state = x;
-    return x;
-}
 
 /* ---- board primitives ---------------------------------------------------- */
 static void bg_gomoku_board_init (bg_gomoku_board *b, int n) {
@@ -11408,7 +11197,7 @@ static int bg_gomoku_ai_pick (bg_gomoku_board *b, int who, int *xp, int *yp) {
             } else if (sc == best) {
                 /* reservoir choice among equal-best cells, PRNG-driven */
                 nbest++;
-                if (bg_gomoku_next () % (uint64_t) nbest == 0) {
+                if (bg_next () % (uint64_t) nbest == 0) {
                     bx = x; by = y;
                 }
             }
@@ -11781,9 +11570,9 @@ static int bsdg_gomoku (int argc, char **argv) {
     }
 
     if (seeded)
-        bg_gomoku_seed (seed);
+        bg_seed (seed);
     else
-        bg_gomoku_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
+        bg_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
 
     /* assign roles: index 0 = Black, 1 = White */
     if (cc) {
@@ -11873,163 +11662,6 @@ static const char *const bg_hang_words[] = {
 };
 static const int bg_hang_nwords =
     (int) (sizeof bg_hang_words / sizeof bg_hang_words[0]);
-
-/* ---- private PRNG (xorshift64 with splitmix seeding) ---- */
-static uint64_t bg_hang_state = 0x243f6a8885a308d3ULL;
-
-static void bg_hang_seed (uint64_t s) {
-    s ^= 0x9e3779b97f4a7c15ULL;
-    s = (s ^ (s >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    s = (s ^ (s >> 27)) * 0x94d049bb133111ebULL;
-    s ^= s >> 31;
-    if (s == 0)
-        s = 0x9e3779b97f4a7c15ULL;
-    bg_hang_state = s;
-}
-
-static uint64_t bg_hang_next (void) {
-    uint64_t x = bg_hang_state;
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    bg_hang_state = x;
-    return x;
-}
-
-/* Uniform value in 0 .. n-1 (n >= 1). */
-static int bg_hang_rnd (int n) {
-    if (n <= 1)
-        return 0;
-    return (int) (bg_hang_next () % (uint64_t) n);
-}
-
-/* Loaded word list (defaults to the embedded one; --words replaces it). */
-static char **bg_hang_list = 0;     /* malloc'd vector of malloc'd strings */
-static int    bg_hang_listn = 0;
-static int    bg_hang_list_owned = 0;
-
-static void bg_hang_free_list (void) {
-    if (bg_hang_list_owned && bg_hang_list) {
-        int i;
-        for (i = 0; i < bg_hang_listn; i++)
-            free (bg_hang_list[i]);
-        free (bg_hang_list);
-    }
-    bg_hang_list = 0;
-    bg_hang_listn = 0;
-    bg_hang_list_owned = 0;
-}
-
-/* True iff w is non-empty, all-lowercase ASCII letters, and >= minlen. */
-static int bg_hang_word_ok (const char *w, int minlen) {
-    int n = 0;
-    const char *p;
-    if (!w)
-        return 0;
-    for (p = w; *p; p++) {
-        if (!islower ((unsigned char) *p))
-            return 0;
-        n++;
-    }
-    return n >= minlen;
-}
-
-/* Load words from PATH (one per line), filtering like the oracle. Returns 0 on
- * success with at least one usable word, -1 on open failure, -2 if the file had
- * no usable word. */
-static int bg_hang_load_file (const char *path, int minlen) {
-    FILE *f;
-    char line[BG_HANG_MAXWORD + 4];
-    char **vec = 0;
-    int cap = 0, n = 0;
-
-    f = fopen (path, "r");
-    if (!f)
-        return -1;
-    while (fgets (line, sizeof line, f)) {
-        size_t len = strlen (line);
-        char *dup;
-        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
-            line[--len] = '\0';
-        if (!bg_hang_word_ok (line, minlen))
-            continue;
-        if (n == cap) {
-            int ncap = cap ? cap * 2 : 16;
-            char **nv = realloc (vec, (size_t) ncap * sizeof *nv);
-            if (!nv) {
-                int i;
-                for (i = 0; i < n; i++)
-                    free (vec[i]);
-                free (vec);
-                fclose (f);
-                return -2;
-            }
-            vec = nv;
-            cap = ncap;
-        }
-        dup = malloc (len + 1);
-        if (!dup) {
-            int i;
-            for (i = 0; i < n; i++)
-                free (vec[i]);
-            free (vec);
-            fclose (f);
-            return -2;
-        }
-        memcpy (dup, line, len + 1);
-        vec[n++] = dup;
-    }
-    fclose (f);
-    if (n == 0) {
-        free (vec);
-        return -2;
-    }
-    bg_hang_free_list ();
-    bg_hang_list = vec;
-    bg_hang_listn = n;
-    bg_hang_list_owned = 1;
-    return 0;
-}
-
-/* Build the active list from the embedded table, filtered by minlen into an
- * owned vector. Always filtering (rather than borrowing the static array at the
- * default length) keeps the "every candidate is a valid word >= minlen"
- * invariant true even if the embedded table is later edited. Returns 0 on
- * success, -1 on allocation failure, -2 if no embedded word qualifies. */
-static int bg_hang_use_embedded (int minlen) {
-    char **vec;
-    int i, n = 0;
-
-    bg_hang_free_list ();
-    vec = malloc ((size_t) bg_hang_nwords * sizeof *vec);
-    if (!vec)
-        return -1;
-    for (i = 0; i < bg_hang_nwords; i++) {
-        size_t len;
-        char *dup;
-        if (!bg_hang_word_ok (bg_hang_words[i], minlen))
-            continue;
-        len = strlen (bg_hang_words[i]);
-        dup = malloc (len + 1);
-        if (!dup) {
-            int j;
-            for (j = 0; j < n; j++)
-                free (vec[j]);
-            free (vec);
-            return -1;
-        }
-        memcpy (dup, bg_hang_words[i], len + 1);
-        vec[n++] = dup;
-    }
-    if (n == 0) {
-        free (vec);
-        return -2;
-    }
-    bg_hang_list = vec;
-    bg_hang_listn = n;
-    bg_hang_list_owned = 1;
-    return 0;
-}
 
 /* Compose the displayed "known" string, e.g. "k--che-" with positions joined
  * by '-' separators exactly like the oracle's prword (each char then a dash):
@@ -12276,24 +11908,24 @@ static int bg_hang_selftest (void) {
     int idx0, idx1;
 
     /* embedded list is usable */
-    if (bg_hang_use_embedded (BG_HANG_MINLEN) != 0)
+    if (bg_use_words (bg_hang_words, bg_hang_nwords, BG_HANG_MINLEN) != 0)
         ok = 0;
-    if (bg_hang_listn <= 0)
+    if (bg_listn <= 0)
         ok = 0;
 
     /* every embedded word passes the filter at the default min length */
     {
         int i;
         for (i = 0; i < bg_hang_nwords; i++)
-            if (!bg_hang_word_ok (bg_hang_words[i], BG_HANG_MINLEN))
+            if (!bg_word_ok (bg_hang_words[i], BG_HANG_MINLEN))
                 ok = 0;
     }
 
     /* same seed -> same pick; different cursor positions advance the stream */
-    bg_hang_seed (12345);
-    idx0 = bg_hang_rnd (bg_hang_nwords);
-    bg_hang_seed (12345);
-    idx1 = bg_hang_rnd (bg_hang_nwords);
+    bg_seed (12345);
+    idx0 = bg_rnd (bg_hang_nwords);
+    bg_seed (12345);
+    idx1 = bg_rnd (bg_hang_nwords);
     if (idx0 != idx1)
         ok = 0;
 
@@ -12324,7 +11956,7 @@ static int bg_hang_selftest (void) {
             ok = 0;
     }
 
-    bg_hang_free_list ();
+    bg_free_list ();
     printf ("hangman selftest: %s (words=%d)\n", ok ? "ok" : "FAIL",
             bg_hang_nwords);
     return ok ? 0 : 1;
@@ -12404,7 +12036,7 @@ static int bsdg_hangman (int argc, char **argv) {
 
     /* Build the active word list. */
     if (wordfile) {
-        int r = bg_hang_load_file (wordfile, minlen);
+        int r = bg_load_words (wordfile, minlen, BG_HANG_MAXWORD + 4);
         if (r == -1) {
             fprintf (stderr, "hangman: cannot open word list: %s\n", wordfile);
             return 1;
@@ -12415,7 +12047,7 @@ static int bsdg_hangman (int argc, char **argv) {
             return 1;
         }
     } else {
-        int r = bg_hang_use_embedded (minlen);
+        int r = bg_use_words (bg_hang_words, bg_hang_nwords, minlen);
         if (r != 0) {
             fputs ("hangman: no suitable word at this minimum length.\n",
                    stderr);
@@ -12424,16 +12056,16 @@ static int bsdg_hangman (int argc, char **argv) {
     }
 
     if (seeded)
-        bg_hang_seed (seed);
+        bg_seed (seed);
     else
-        bg_hang_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
+        bg_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
 
     if (isatty (0)) {
         /* Interactive: play `rounds` words (or until ^D). */
         long r;
         bg_hang_raw_enter ();
         for (r = 0; r < rounds; r++) {
-            const char *w = bg_hang_list[bg_hang_rnd (bg_hang_listn)];
+            const char *w = bg_list[bg_rnd (bg_listn)];
             int res = bg_hang_play_round_tty (w, (int) (r + 1));
             if (res < 0) {            /* EOF / ^D: stop cleanly */
                 rc = 0;
@@ -12445,7 +12077,7 @@ static int bsdg_hangman (int argc, char **argv) {
         /* Headless: read guesses from stdin, stop at EOF. */
         long r;
         for (r = 0; r < rounds; r++) {
-            const char *w = bg_hang_list[bg_hang_rnd (bg_hang_listn)];
+            const char *w = bg_list[bg_rnd (bg_listn)];
             int res = bg_hang_play_round (w, stdin, (int) (r + 1));
             if (res < 0) {            /* input ended mid-round */
                 rc = 0;
@@ -12454,7 +12086,7 @@ static int bsdg_hangman (int argc, char **argv) {
         }
     }
 
-    bg_hang_free_list ();
+    bg_free_list ();
     return rc;
 }
 
@@ -12575,44 +12207,8 @@ static int bsdg_hangman (int argc, char **argv) {
 
 /* ANSI control strings for the interactive path. */
 #define BG_HUNT_CLR   "\033[2J"
-#define BG_HUNT_HOME  "\033[H"
-#define BG_HUNT_HIDE  "\033[?25l"
-#define BG_HUNT_SHOW  "\033[?25h"
-
-/* ---- minimal libc decls not in the shared header set -------------------- */
-/* The host splice provides <stdio.h> <stdlib.h> <string.h> <ctype.h>
- * <stdint.h> <unistd.h> <time.h> <signal.h> <termios.h> <poll.h>
- * <sys/time.h> <math.h>. We additionally touch usleep(); declare just it,
- * matching the glibc/musl prototype (no #include, per the contract). */
-extern int usleep(unsigned int);
-#ifndef SIGHUP
-#define SIGHUP  1
-#endif
-#ifndef SIGINT
-#define SIGINT  2
-#endif
-#ifndef SIGTERM
-#define SIGTERM 15
-#endif
 
 /* ---- deterministic PRNG (xorshift32, seedable) -------------------------- */
-static uint32_t bg_hunt_rng = 0x9e3779b9u;
-static void bg_hunt_srand(uint32_t s) {
-    bg_hunt_rng = s ? s : 0x9e3779b9u;   /* avoid the zero fixed point */
-}
-static uint32_t bg_hunt_rand(void) {
-    uint32_t x = bg_hunt_rng;
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
-    bg_hunt_rng = x;
-    return x;
-}
-/* Uniform-ish value in [0, range); mirrors hunt's rand_num(). */
-static int bg_hunt_rnd(int range) {
-    if (range <= 0) return 0;
-    return (int)(bg_hunt_rand() % (uint32_t)range);
-}
 
 /* ---- direction tables --------------------------------------------------- */
 /* dy,dx per facing: N up, S down, E right, W left. */
@@ -12660,17 +12256,13 @@ typedef struct {
 } bg_hunt_game;
 
 /* ---- maze digging (faithful to huntd/makemaze.c) ------------------------ */
+
 /* Walls are marked with DOOR initially, then carved. The carve is the depth-
  * first "dig_maze" tunneler: from a random odd cell it knocks 2-cell tunnels in
  * a random order of the four directions. remap() then assigns each remaining
  * wall a glyph based on its open-neighbor pattern, with ~1% becoming doors or
  * diagonals (we keep doors only -- the original picks RANDOM *or* REFLECT; we
  * mirror the default RANDOM build, so undecorated junctions stay doors). */
-static int bg_hunt_isspace(const bg_hunt_game *g, int y, int x) {
-    if (y < 0 || y >= BG_HUNT_HEIGHT || x < 0 || x >= BG_HUNT_WIDTH) return 0;
-    return g->maze[y][x] == BG_HUNT_SPACE;
-}
-
 static void bg_hunt_dig(bg_hunt_game *g, int x, int y) {
     int order[4];
     int i, j, tmp;
@@ -12681,7 +12273,7 @@ static void bg_hunt_dig(bg_hunt_game *g, int x, int y) {
     /* random permutation of {0,1,2,3} (Fisher-Yates via the seeded PRNG) */
     for (i = 0; i < 4; i++) order[i] = i;
     for (i = 3; i > 0; i--) {
-        j = bg_hunt_rnd(i + 1);
+        j = bg_range(i + 1);
         tmp = order[i]; order[i] = order[j]; order[j] = tmp;
     }
     for (i = 0; i < 4; i++) {
@@ -12736,8 +12328,8 @@ static void bg_hunt_makemaze(bg_hunt_game *g) {
     for (y = 0; y < BG_HUNT_HEIGHT; y++)
         for (x = 0; x < BG_HUNT_WIDTH; x++)
             g->maze[y][x] = BG_HUNT_DOOR;
-    x = bg_hunt_rnd(BG_HUNT_WIDTH / 2) * 2 + 1;
-    y = bg_hunt_rnd(BG_HUNT_HEIGHT / 2) * 2 + 1;
+    x = bg_range(BG_HUNT_WIDTH / 2) * 2 + 1;
+    y = bg_range(BG_HUNT_HEIGHT / 2) * 2 + 1;
     bg_hunt_dig(g, x, y);
     bg_hunt_remap(g);
 }
@@ -12756,8 +12348,8 @@ static int bg_hunt_occupied(const bg_hunt_game *g, int y, int x, int skip_bot) {
 static int bg_hunt_find_open(bg_hunt_game *g, int *oy, int *ox) {
     int tries, y, x;
     for (tries = 0; tries < 20000; tries++) {
-        y = bg_hunt_rnd(BG_HUNT_HEIGHT);
-        x = bg_hunt_rnd(BG_HUNT_WIDTH);
+        y = bg_range(BG_HUNT_HEIGHT);
+        x = bg_range(BG_HUNT_WIDTH);
         if (g->maze[y][x] == BG_HUNT_SPACE && !bg_hunt_occupied(g, y, x, -1)) {
             *oy = y; *ox = x; return 1;
         }
@@ -12976,44 +12568,14 @@ static void bg_hunt_render(const bg_hunt_game *g) {
 }
 
 static void bg_hunt_render_ansi(const bg_hunt_game *g) {
-    fputs(BG_HUNT_HOME, stdout);
+    fputs(BG_HOME, stdout);
     bg_hunt_render(g);
     fflush(stdout);
 }
 
 /* ---- terminal raw mode (interactive only) ------------------------------- */
-static struct termios bg_hunt_saved_tio;
-static int bg_hunt_tio_active = 0;
-static volatile int bg_hunt_sig_caught = 0;
-
-static void bg_hunt_restore_tty(void) {
-    if (bg_hunt_tio_active) {
-        tcsetattr(0, TCSANOW, &bg_hunt_saved_tio);
-        bg_hunt_tio_active = 0;
-    }
-    fputs(BG_HUNT_SHOW, stdout);
-    fflush(stdout);
-}
-static void bg_hunt_onsig(int dummy) {
-    (void)dummy;
-    bg_hunt_sig_caught = 1;
-}
-static void bg_hunt_raw_tty(void) {
-    struct termios t;
-    if (tcgetattr(0, &bg_hunt_saved_tio) != 0) return;
-    t = bg_hunt_saved_tio;
-    t.c_lflag &= ~(unsigned)(ICANON | ECHO);
-    t.c_cc[VMIN] = 0;
-    t.c_cc[VTIME] = 0;
-    if (tcsetattr(0, TCSANOW, &t) == 0)
-        bg_hunt_tio_active = 1;
-}
 
 /* ---- input -------------------------------------------------------------- */
-static int bg_hunt_getbyte_stdin(void) {
-    int c = getchar();
-    return (c == EOF) ? -1 : c;
-}
 
 /* Decode a key into an action. Returns:
  *   'm' a move:   sets *dy,*dx (h/j/k/l, arrows)
@@ -13105,12 +12667,12 @@ static int bg_hunt_run_scripted(bg_hunt_game *g, int quiet) {
     if (!quiet)
         bg_hunt_render(g);
 
-    while (!g->dead && !g->won && (ch = bg_hunt_getbyte_stdin()) != -1) {
+    while (!g->dead && !g->won && (ch = bg_getbyte_stdin()) != -1) {
         int dy = 0, dx = 0, face = g->me.face, act;
         if (ch == 27) {                       /* ESC: maybe an arrow key */
-            int b = bg_hunt_getbyte_stdin();
+            int b = bg_getbyte_stdin();
             if (b != '[') continue;
-            b = bg_hunt_getbyte_stdin();
+            b = bg_getbyte_stdin();
             switch (b) {
             case 'A': ch = 'k'; break;
             case 'B': ch = 'j'; break;
@@ -13131,37 +12693,23 @@ static int bg_hunt_run_scripted(bg_hunt_game *g, int quiet) {
 }
 
 /* ---- interactive (raw-tty) loop ----------------------------------------- */
-static int bg_hunt_getbyte_poll(int *got, int timeout_ms) {
-    struct pollfd pfd;
-    unsigned char b;
-    int n;
-    pfd.fd = 0; pfd.events = POLLIN;
-    n = poll(&pfd, 1, timeout_ms);
-    if (n <= 0 || !(pfd.revents & POLLIN)) { *got = 0; return 0; }
-    n = (int)read(0, &b, 1);
-    if (n <= 0) { *got = -1; return 0; }
-    *got = 1;
-    return b;
-}
 
 static int bg_hunt_run_interactive(bg_hunt_game *g) {
-    signal(SIGHUP,  bg_hunt_onsig);
-    signal(SIGINT,  bg_hunt_onsig);
-    signal(SIGTERM, bg_hunt_onsig);
-    bg_hunt_raw_tty();
-    fputs(BG_HUNT_HIDE, stdout);
+    bg_catch_signals ();
+    bg_raw_tty();
+    fputs(BG_HIDE, stdout);
     fputs(BG_HUNT_CLR,  stdout);
     bg_hunt_render_ansi(g);
 
-    while (!g->dead && !g->won && !bg_hunt_sig_caught) {
+    while (!g->dead && !g->won && !bg_sig_caught) {
         int dy = 0, dx = 0, face = g->me.face, act;
-        int got = 0, b = bg_hunt_getbyte_poll(&got, 200);
+        int got = 0, b = bg_getbyte_poll(&got, 200);
         if (got < 0) break;                   /* EOF on the tty */
         if (got == 0) continue;               /* idle: world stands still */
         if (b == 27) {                        /* arrow escape (non-blocking) */
-            int g2 = 0, c = bg_hunt_getbyte_poll(&g2, 0);
+            int g2 = 0, c = bg_getbyte_poll(&g2, 0);
             if (g2 > 0 && c == '[') {
-                c = bg_hunt_getbyte_poll(&g2, 0);
+                c = bg_getbyte_poll(&g2, 0);
                 switch (c) {
                 case 'A': b = 'k'; break;
                 case 'B': b = 'j'; break;
@@ -13178,8 +12726,8 @@ static int bg_hunt_run_interactive(bg_hunt_game *g) {
             bg_hunt_render_ansi(g);
     }
 
-    bg_hunt_restore_tty();
-    fputs(BG_HUNT_HOME, stdout);
+    bg_restore_tty();
+    fputs(BG_HOME, stdout);
     if (g->won)
         printf("\nYou cleared the maze!\nYour final score was %d\n\n", g->kills);
     else if (g->dead)
@@ -13248,15 +12796,6 @@ static void bg_hunt_setup_arena(bg_hunt_game *g, int nbots) {
 }
 
 /* ---- argument helpers --------------------------------------------------- */
-static int bg_hunt_parse_int(const char *s, long *out) {
-    char *ep;
-    long v;
-    if (!s || !*s) return -1;
-    v = strtol(s, &ep, 10);
-    if (ep == s || *ep) return -1;
-    *out = v;
-    return 0;
-}
 
 /* ---- selftest ----------------------------------------------------------- */
 /* Deterministic, no terminal: exercise maze generation, movement, walls,
@@ -13271,7 +12810,7 @@ static int bg_hunt_selftest(void) {
      *     leaves the outer border solid (the carve never touches even-indexed
      *     border rows/cols beyond the field). Just assert there ARE open cells
      *     and that generation is reproducible for a fixed seed. */
-    bg_hunt_srand(12345u);
+    bg_srand(12345u);
     bg_hunt_makemaze(g);
     open_cells = 0;
     for (y = 0; y < BG_HUNT_HEIGHT; y++)
@@ -13281,7 +12820,7 @@ static int bg_hunt_selftest(void) {
     {
         static bg_hunt_game g2;
         int oc2 = 0;
-        bg_hunt_srand(12345u);
+        bg_srand(12345u);
         bg_hunt_makemaze(&g2);
         if (memcmp(g->maze, g2.maze, sizeof g->maze) != 0) ok = 0;  /* reproducible */
         for (y = 0; y < BG_HUNT_HEIGHT; y++)
@@ -13372,8 +12911,8 @@ static int bg_hunt_selftest(void) {
     /* (8) full setup is reproducible for a fixed seed (maze + spawns). */
     {
         static bg_hunt_game a, b;
-        bg_hunt_srand(7u); bg_hunt_setup(&a, 3);
-        bg_hunt_srand(7u); bg_hunt_setup(&b, 3);
+        bg_srand(7u); bg_hunt_setup(&a, 3);
+        bg_srand(7u); bg_hunt_setup(&b, 3);
         if (memcmp(a.maze, b.maze, sizeof a.maze) != 0) ok = 0;
         if (a.me.y != b.me.y || a.me.x != b.me.x) ok = 0;
         if (a.bot[0].y != b.bot[0].y || a.bot[0].x != b.bot[0].x) ok = 0;
@@ -13415,7 +12954,7 @@ static int bsdg_hunt(int argc, char **argv) {
         if (strcmp(a, "--arena") == 0) { arena = 1; continue; }
         if (strcmp(a, "--seed") == 0) {
             long v;
-            if (i + 1 >= argc || bg_hunt_parse_int(argv[++i], &v) < 0) {
+            if (i + 1 >= argc || bg_parse_int(argv[++i], &v) < 0) {
                 fputs("hunt: --seed needs an integer\n", stderr);
                 return 2;
             }
@@ -13423,7 +12962,7 @@ static int bsdg_hunt(int argc, char **argv) {
         }
         if (strcmp(a, "--bots") == 0) {
             long v;
-            if (i + 1 >= argc || bg_hunt_parse_int(argv[++i], &v) < 0 ||
+            if (i + 1 >= argc || bg_parse_int(argv[++i], &v) < 0 ||
                 v < 1 || v > BG_HUNT_MAXBOTS) {
                 fprintf(stderr, "hunt: --bots needs an integer 1..%d\n",
                         BG_HUNT_MAXBOTS);
@@ -13449,16 +12988,16 @@ static int bsdg_hunt(int argc, char **argv) {
 
     /* seed: --seed wins, else $BASH_BSDGAMES_SEED, else time/pid when a TTY. */
     if (have_seed) {
-        bg_hunt_srand((uint32_t)seed);
+        bg_srand((uint32_t)seed);
     } else {
         const char *e = getenv("BASH_BSDGAMES_SEED");
         long v;
-        if (e && bg_hunt_parse_int(e, &v) == 0) {
-            bg_hunt_srand((uint32_t)v);
+        if (e && bg_parse_int(e, &v) == 0) {
+            bg_srand((uint32_t)v);
         } else if (isatty(0)) {
-            bg_hunt_srand((uint32_t)time(NULL) ^ (uint32_t)getpid());
+            bg_srand((uint32_t)time(NULL) ^ (uint32_t)getpid());
         } else {
-            bg_hunt_srand(0x9e3779b9u);   /* stable default for pipes */
+            bg_srand(0x9e3779b9u);   /* stable default for pipes */
         }
     }
 
@@ -13636,35 +13175,6 @@ typedef struct {
     int  interactive;                /* prompt only when stdin is a TTY */
 } bg_mille_game;
 
-/* ---- private seeded PRNG (xorshift64*) ----------------------------------- */
-static uint64_t bg_mille_state = 0x9e3779b97f4a7c15ULL;
-
-static void bg_mille_seed (uint64_t s) {
-    s ^= 0x9e3779b97f4a7c15ULL;
-    s = (s ^ (s >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    s = (s ^ (s >> 27)) * 0x94d049bb133111ebULL;
-    s ^= s >> 31;
-    if (s == 0)
-        s = 0x9e3779b97f4a7c15ULL;
-    bg_mille_state = s;
-}
-
-static uint64_t bg_mille_next (void) {
-    uint64_t x = bg_mille_state;
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    bg_mille_state = x;
-    return x;
-}
-
-/* uniform in [0,n), n > 0 */
-static int bg_mille_nrandom (int n) {
-    if (n <= 0)
-        return 0;
-    return (int) (bg_mille_next () % (uint64_t) n);
-}
-
 /* ---- card predicates (faithful to types.c) ------------------------------- */
 static int bg_mille_is_repair (int card) {
     return card == BG_MILLE_C_GAS || card == BG_MILLE_C_SPARE ||
@@ -13709,7 +13219,7 @@ static void bg_mille_build_deck (bg_mille_game *g) {
         g->deck[k++] = BG_MILLE_C_INIT;
     /* Fisher-Yates: i from high to 1, swap with random j in [0,i]. */
     for (i = BG_MILLE_DECK_SZ - 1; i > 0; i--) {
-        int j = bg_mille_nrandom (i + 1);
+        int j = bg_nrandom (i + 1);
         int t = g->deck[i];
         g->deck[i] = g->deck[j];
         g->deck[j] = t;
@@ -14408,7 +13918,7 @@ static int bg_mille_selftest (void) {
     fail |= (bg_mille_value[BG_MILLE_C_200] == 200) ? 0 : 1;
 
     /* 3) A seeded deal builds a full deck and 6 cards per player (+pick slot). */
-    bg_mille_seed (12345);
+    bg_seed (12345);
     memset (&g, 0, sizeof g);
     g.end = 700;
     bg_mille_init (&g);
@@ -14531,9 +14041,9 @@ static int bsdg_mille (int argc, char **argv) {
         }
     }
     if (seeded)
-        bg_mille_seed (seed);
+        bg_seed (seed);
     else
-        bg_mille_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
+        bg_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
 
     memset (&g, 0, sizeof g);
     g.end = end;
@@ -14616,30 +14126,10 @@ static int bsdg_mille (int argc, char **argv) {
 #define BG_MONOP_IN_JAIL 9
 
 /* ---- static seeded PRNG (xorshift64*) ------------------------------------ */
-static uint64_t bg_monop_state = 0x9e3779b97f4a7c15ULL;
-
-static void bg_monop_seed (uint64_t s) {
-    s ^= 0x9e3779b97f4a7c15ULL;
-    s = (s ^ (s >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    s = (s ^ (s >> 27)) * 0x94d049bb133111ebULL;
-    s ^= s >> 31;
-    if (s == 0)
-        s = 0x9e3779b97f4a7c15ULL;
-    bg_monop_state = s;
-}
-
-static uint64_t bg_monop_next (void) {
-    uint64_t x = bg_monop_state;
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    bg_monop_state = x;
-    return x;
-}
 
 /* one die: 1..6 */
 static int bg_monop_die (void) {
-    return (int) (bg_monop_next () % 6u) + 1;
+    return (int) (bg_next () % 6u) + 1;
 }
 
 /* ---- data model ---------------------------------------------------------- */
@@ -15407,7 +14897,7 @@ static int bg_monop_selftest (void) {
     int fail = 0, i, s;
     bg_monop_game g;
 
-    bg_monop_seed (1);
+    bg_seed (1);
     bg_monop_init_board ();
 
     /* board sanity */
@@ -15510,9 +15000,9 @@ static int bsdg_monop (int argc, char **argv) {
         }
     }
     if (seeded)
-        bg_monop_seed (seed);
+        bg_seed (seed);
     else
-        bg_monop_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
+        bg_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
 
     bg_monop_init_board ();
     memset (&g, 0, sizeof g);
@@ -15726,32 +15216,10 @@ typedef struct {
     int    active;
 } bg_phantasia_curmon;
 
-/* ---- private seeded PRNG (xorshift64*) ----------------------------------- */
-static uint64_t bg_phantasia_state = 0x9e3779b97f4a7c15ULL;
-
-static void bg_phantasia_seed (uint64_t s) {
-    s ^= 0x9e3779b97f4a7c15ULL;
-    s = (s ^ (s >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    s = (s ^ (s >> 27)) * 0x94d049bb133111ebULL;
-    s ^= s >> 31;
-    if (s == 0)
-        s = 0x9e3779b97f4a7c15ULL;
-    bg_phantasia_state = s;
-}
-
-static uint64_t bg_phantasia_next (void) {
-    uint64_t x = bg_phantasia_state;
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    bg_phantasia_state = x;
-    return x;
-}
-
 /* drandom(): a double in [0,1), the upstream RNG primitive (random()&0x7fff)/
  * 32768.0.  We take 15 bits from our PRNG to mirror that resolution. */
 static double bg_phantasia_drandom (void) {
-    return (double) (bg_phantasia_next () & 0x7fff) / 32768.0;
+    return (double) (bg_next () & 0x7fff) / 32768.0;
 }
 
 /* ROLL(base, interval) == floor(base + interval*drandom()). */
@@ -16167,7 +15635,7 @@ static int bg_phantasia_selftest (void) {
                      "Morannon") == 0) ? 0 : 1;
 
     /* 4) a fixed seed gives a reproducible Fighter roll with sane bounds. */
-    bg_phantasia_seed (1);
+    bg_seed (1);
     bg_phantasia_initplayer (&p, BG_PHANT_C_FIGHTER);
     fail |= (p.type == BG_PHANT_C_FIGHTER) ? 0 : 1;
     /* fighter strength base 40 interval 16 -> [40,56) */
@@ -16180,7 +15648,7 @@ static int bg_phantasia_selftest (void) {
     /* 5) reseeding reproduces the identical roll. */
     {
         bg_phantasia_player q;
-        bg_phantasia_seed (1);
+        bg_seed (1);
         bg_phantasia_initplayer (&q, BG_PHANT_C_FIGHTER);
         fail |= (q.strength == p.strength) ? 0 : 1;
         fail |= (q.maxenergy == p.maxenergy) ? 0 : 1;
@@ -16260,9 +15728,9 @@ static int bsdg_phantasia (int argc, char **argv) {
         }
     }
     if (seeded)
-        bg_phantasia_seed (seed);
+        bg_seed (seed);
     else
-        bg_phantasia_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
+        bg_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
 
     p.interactive = isatty (0) ? 1 : 0;
 
@@ -16848,35 +16316,6 @@ static const char *bg_quiz_elements_rows[] = {
     0
 };
 
-/* ---- private seeded PRNG (xorshift64 + splitmix seed) ------------------- */
-static uint64_t bg_quiz_state = 0x9e3779b97f4a7c15ULL;
-
-static void bg_quiz_seed (uint64_t s) {
-    s ^= 0x9e3779b97f4a7c15ULL;
-    s = (s ^ (s >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    s = (s ^ (s >> 27)) * 0x94d049bb133111ebULL;
-    s ^= s >> 31;
-    if (s == 0)
-        s = 0x9e3779b97f4a7c15ULL;
-    bg_quiz_state = s;
-}
-
-static uint64_t bg_quiz_next (void) {
-    uint64_t x = bg_quiz_state;
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    bg_quiz_state = x;
-    return x;
-}
-
-/* Uniform value in 0 .. maxval-1 (maxval >= 1). */
-static int bg_quiz_rnd (int maxval) {
-    if (maxval <= 1)
-        return 0;
-    return (int) (bg_quiz_next () % (uint64_t) maxval);
-}
-
 /* ---- small helpers ------------------------------------------------------ */
 
 static void bg_quiz_downcase (char *p) {
@@ -17333,7 +16772,7 @@ static int bg_quiz_run (bg_quiz_cat *cat, int qi, int ai, long rounds,
     for (i = 0; i < nr; ++i)
         order[i] = i;
     for (i = nr - 1; i > 0; --i) {
-        int j = bg_quiz_rnd (i + 1);
+        int j = bg_rnd (i + 1);
         int t = order[i];
         order[i] = order[j];
         order[j] = t;
@@ -17494,10 +16933,10 @@ static int bg_quiz_selftest (void) {
     /* seeded PRNG is reproducible */
     {
         int a, b;
-        bg_quiz_seed (12345);
-        a = bg_quiz_rnd (1000);
-        bg_quiz_seed (12345);
-        b = bg_quiz_rnd (1000);
+        bg_seed (12345);
+        a = bg_rnd (1000);
+        bg_seed (12345);
+        b = bg_rnd (1000);
         if (a != b) ok = 0;
     }
 
@@ -17593,9 +17032,9 @@ static int bsdg_quiz (int argc, char **argv) {
     }
 
     if (seeded)
-        bg_quiz_seed (seed);
+        bg_seed (seed);
     else
-        bg_quiz_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
+        bg_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
 
     /* ---- explicit data file path: load an index, then select a pair ---- */
     if (datafile) {
@@ -17790,72 +17229,12 @@ static int bsdg_quiz (int argc, char **argv) {
  * Needs <signal.h> for the interactive restore handlers (declared below
  * without an #include, per the no-include adapter contract). */
 
-/* ---- minimal libc decls not in the shared header set ---------------------
- * The host splice provides <stdio.h> <stdlib.h> <string.h> <ctype.h>
- * <stdint.h> <time.h> <unistd.h>. We additionally use signal() and usleep().
- * Rather than add #include lines (forbidden by the contract) we forward-
- * declare exactly what we touch; these match the glibc/musl prototypes. */
-typedef void (*bg_rain_sigh)(int);
-extern bg_rain_sigh signal(int, bg_rain_sigh);
-extern int usleep(unsigned int);
-#ifndef SIGHUP
-#define SIGHUP  1
-#endif
-#ifndef SIGINT
-#define SIGINT  2
-#endif
-#ifndef SIGTERM
-#define SIGTERM 15
-#endif
-
 /* ANSI control strings. */
 #define BG_RAIN_CLR   "\033[2J"     /* clear entire screen           */
-#define BG_RAIN_HOME  "\033[H"      /* cursor to row 1, col 1        */
-#define BG_RAIN_HIDE  "\033[?25l"   /* hide cursor                   */
-#define BG_RAIN_SHOW  "\033[?25h"   /* show cursor                   */
-
-/* Set by the signal handler during the interactive (tty) loop. */
-static volatile int bg_rain_sig_caught = 0;
-
-static void bg_rain_onsig(int dummy) {
-    (void)dummy;
-    bg_rain_sig_caught = 1;
-}
-
-/* Deterministic xorshift32 PRNG (seedable). Seeded from a fixed default so
- * --frames output is reproducible; --seed N overrides it. */
-static uint32_t bg_rain_rng = 0x9e3779b9u;
-static void bg_rain_srand(uint32_t s) {
-    bg_rain_rng = s ? s : 0x9e3779b9u;   /* avoid the zero fixed point */
-}
-static uint32_t bg_rain_rand(void) {
-    uint32_t x = bg_rain_rng;
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
-    bg_rain_rng = x;
-    return x;
-}
-
-/* Move the cursor to (row r, col c). The original uses 0-based curses coords;
- * ANSI CUP is 1-based, so we add 1. Negative/oversized coords are clamped to
- * the visible region by the caller's geometry, but we guard >=1 here too. */
-static void bg_rain_move(int r, int c) {
-    if (r < 1) r = 1;
-    if (c < 1) c = 1;
-    printf("\033[%d;%dH", r, c);
-}
-
-/* Emit a single character at curses-coords (y, x) (0-based, like the oracle).
- * ANSI is 1-based so we render at (y+1, x+1). */
-static void bg_rain_addch(int y, int x, int ch) {
-    bg_rain_move(y + 1, x + 1);
-    putchar(ch);
-}
 
 /* Emit a NUL-terminated string starting at curses-coords (y, x). */
 static void bg_rain_addstr(int y, int x, const char *s) {
-    bg_rain_move(y + 1, x + 1);
+    bg_move(y + 1, x + 1);
     fputs(s, stdout);
 }
 
@@ -17866,44 +17245,32 @@ static void bg_rain_addstr(int y, int x, const char *s) {
 static void bg_rain_splash(const int *xpos, const int *ypos, int j,
                            int newx, int newy) {
     /* Newest landing point. */
-    bg_rain_addch(newy, newx, '.');
+    bg_addch(newy, newx, '.');
 
-    bg_rain_addch(ypos[j], xpos[j], 'o');
+    bg_addch(ypos[j], xpos[j], 'o');
     if (!j--) j = 4;
 
-    bg_rain_addch(ypos[j], xpos[j], 'O');
+    bg_addch(ypos[j], xpos[j], 'O');
     if (!j--) j = 4;
 
-    bg_rain_addch(ypos[j] - 1, xpos[j], '-');
+    bg_addch(ypos[j] - 1, xpos[j], '-');
     bg_rain_addstr(ypos[j], xpos[j] - 1, "|.|");
-    bg_rain_addch(ypos[j] + 1, xpos[j], '-');
+    bg_addch(ypos[j] + 1, xpos[j], '-');
     if (!j--) j = 4;
 
-    bg_rain_addch(ypos[j] - 2, xpos[j], '-');
+    bg_addch(ypos[j] - 2, xpos[j], '-');
     bg_rain_addstr(ypos[j] - 1, xpos[j] - 1, "/ \\");
     bg_rain_addstr(ypos[j], xpos[j] - 2, "| O |");
     bg_rain_addstr(ypos[j] + 1, xpos[j] - 1, "\\ /");
-    bg_rain_addch(ypos[j] + 2, xpos[j], '-');
+    bg_addch(ypos[j] + 2, xpos[j], '-');
     if (!j--) j = 4;
 
     /* Oldest stage: erase the big ring so the field stays clean. */
-    bg_rain_addch(ypos[j] - 2, xpos[j], ' ');
+    bg_addch(ypos[j] - 2, xpos[j], ' ');
     bg_rain_addstr(ypos[j] - 1, xpos[j] - 1, "   ");
     bg_rain_addstr(ypos[j], xpos[j] - 2, "     ");
     bg_rain_addstr(ypos[j] + 1, xpos[j] - 1, "   ");
-    bg_rain_addch(ypos[j] + 2, xpos[j], ' ');
-}
-
-/* Parse a base-10 non-negative int from s into *out. Returns 0 on success,
- * -1 if s is empty or has trailing junk. */
-static int bg_rain_parse_int(const char *s, long *out) {
-    char *ep;
-    long v;
-    if (!s || !*s) return -1;
-    v = strtol(s, &ep, 10);
-    if (ep == s || *ep) return -1;
-    *out = v;
-    return 0;
+    bg_addch(ypos[j] + 2, xpos[j], ' ');
 }
 
 static int bsdg_rain(int argc, char **argv) {
@@ -17929,35 +17296,35 @@ static int bsdg_rain(int argc, char **argv) {
             selftest = 1;
         } else if (strcmp(a, "--frames") == 0) {
             long v;
-            if (i + 1 >= argc || bg_rain_parse_int(argv[++i], &v) < 0 || v < 0) {
+            if (i + 1 >= argc || bg_parse_int(argv[++i], &v) < 0 || v < 0) {
                 fputs("rain: --frames needs a non-negative count\n", stderr);
                 return 2;
             }
             frames = v;
         } else if (strcmp(a, "--seed") == 0) {
             long v;
-            if (i + 1 >= argc || bg_rain_parse_int(argv[++i], &v) < 0) {
+            if (i + 1 >= argc || bg_parse_int(argv[++i], &v) < 0) {
                 fputs("rain: --seed needs an integer\n", stderr);
                 return 2;
             }
             want_seed = v; have_seed = 1;
         } else if (strcmp(a, "--cols") == 0) {
             long v;
-            if (i + 1 >= argc || bg_rain_parse_int(argv[++i], &v) < 0 || v < 9) {
+            if (i + 1 >= argc || bg_parse_int(argv[++i], &v) < 0 || v < 9) {
                 fputs("rain: --cols needs an integer >= 9\n", stderr);
                 return 2;
             }
             cols_arg = v;
         } else if (strcmp(a, "--lines") == 0) {
             long v;
-            if (i + 1 >= argc || bg_rain_parse_int(argv[++i], &v) < 0 || v < 9) {
+            if (i + 1 >= argc || bg_parse_int(argv[++i], &v) < 0 || v < 9) {
                 fputs("rain: --lines needs an integer >= 9\n", stderr);
                 return 2;
             }
             lines_arg = v;
         } else if (strcmp(a, "-d") == 0) {
             long v;
-            if (i + 1 >= argc || bg_rain_parse_int(argv[++i], &v) < 0 ||
+            if (i + 1 >= argc || bg_parse_int(argv[++i], &v) < 0 ||
                 v < 1 || v >= 1000) {
                 fputs("rain: invalid delay (1-999)\n", stderr);
                 return 2;
@@ -17969,7 +17336,7 @@ static int bsdg_rain(int argc, char **argv) {
         }
     }
 
-    bg_rain_srand(have_seed ? (uint32_t)want_seed : 0x9e3779b9u);
+    bg_srand(have_seed ? (uint32_t)want_seed : 0x9e3779b9u);
 
     /* ---- field geometry ------------------------------------------------ */
     /* Match rain(6): the usable field is COLS-4 x LINES-4 with drops kept
@@ -17979,10 +17346,10 @@ static int bsdg_rain(int argc, char **argv) {
         long c = 80, l = 24;
         const char *e;
         if (cols_arg > 0)       c = cols_arg;
-        else if ((e = getenv("COLUMNS")) && bg_rain_parse_int(e, &c) == 0 && c > 0) ;
+        else if ((e = getenv("COLUMNS")) && bg_parse_int(e, &c) == 0 && c > 0) ;
         else                    c = 80;
         if (lines_arg > 0)      l = lines_arg;
-        else if ((e = getenv("LINES")) && bg_rain_parse_int(e, &l) == 0 && l > 0) ;
+        else if ((e = getenv("LINES")) && bg_parse_int(e, &l) == 0 && l > 0) ;
         else                    l = 24;
         if (c < 9)  c = 9;      /* keep COLS-4 >= 5 for modulo + margin   */
         if (l < 9)  l = 9;
@@ -17996,14 +17363,14 @@ static int bsdg_rain(int argc, char **argv) {
          * that the PRNG is reproducible from a fixed seed. */
         int k, ok = 1;
         uint32_t a, b;
-        bg_rain_srand(12345u);
-        a = bg_rain_rand();
-        bg_rain_srand(12345u);
-        b = bg_rain_rand();
+        bg_srand(12345u);
+        a = bg_rand();
+        bg_srand(12345u);
+        b = bg_rand();
         if (a != b) ok = 0;                 /* PRNG must be reproducible    */
         for (k = 0; k < 5; k++) {
-            int px = (int)(bg_rain_rand() % (uint32_t)cols) + 2;
-            int py = (int)(bg_rain_rand() % (uint32_t)lines) + 2;
+            int px = (int)(bg_rand() % (uint32_t)cols) + 2;
+            int py = (int)(bg_rand() % (uint32_t)lines) + 2;
             /* Splash extents are +-2 rows / +-2 cols around (py,px), in
              * curses 0-based coords. On-screen means [0, COLS-1] x
              * [0, LINES-1]; COLS = cols+4, LINES = lines+4. (Like rain(6),
@@ -18031,10 +17398,8 @@ static int bsdg_rain(int argc, char **argv) {
              * run unbounded inside a harness that fakes a tty; a real user
              * Ctrl-C's out via the signal handler well before this. */
             limit = 1000000000L;
-            signal(SIGHUP,  bg_rain_onsig);
-            signal(SIGINT,  bg_rain_onsig);
-            signal(SIGTERM, bg_rain_onsig);
-            fputs(BG_RAIN_HIDE, stdout);
+            bg_catch_signals ();
+            fputs(BG_HIDE, stdout);
             fputs(BG_RAIN_CLR,  stdout);
             restore = 1;
         } else {
@@ -18045,17 +17410,17 @@ static int bsdg_rain(int argc, char **argv) {
 
         /* Seed the ring with starting positions (oracle order: j=4..0). */
         for (j = 4; j >= 0; --j) {
-            xpos[j] = (int)(bg_rain_rand() % (uint32_t)cols) + 2;
-            ypos[j] = (int)(bg_rain_rand() % (uint32_t)lines) + 2;
+            xpos[j] = (int)(bg_rand() % (uint32_t)cols) + 2;
+            ypos[j] = (int)(bg_rand() % (uint32_t)lines) + 2;
         }
 
         j = 0;
         for (long f = 0; f < limit; f++) {
-            if (interactive && bg_rain_sig_caught)
+            if (interactive && bg_sig_caught)
                 break;
 
-            x = (int)(bg_rain_rand() % (uint32_t)cols) + 2;
-            y = (int)(bg_rain_rand() % (uint32_t)lines) + 2;
+            x = (int)(bg_rand() % (uint32_t)cols) + 2;
+            y = (int)(bg_rand() % (uint32_t)lines) + 2;
 
             bg_rain_splash(xpos, ypos, j, x, y);
 
@@ -18072,7 +17437,7 @@ static int bsdg_rain(int argc, char **argv) {
             }
 
             /* Park the cursor out of the way and flush this frame. */
-            bg_rain_move(lines + 4, cols + 4);
+            bg_move(lines + 4, cols + 4);
             fflush(stdout);
 
             if (interactive && delay)
@@ -18080,8 +17445,8 @@ static int bsdg_rain(int argc, char **argv) {
         }
 
         if (restore) {
-            fputs(BG_RAIN_SHOW, stdout);
-            fputs(BG_RAIN_HOME, stdout);
+            fputs(BG_SHOW, stdout);
+            fputs(BG_HOME, stdout);
             fflush(stdout);
         }
     }
@@ -18113,33 +17478,10 @@ static int bsdg_rain(int argc, char **argv) {
  * no terminal raw mode. Adapter spliced into bsdgames.c (which provides the
  * includes); all symbols static + bg_random_-prefixed. */
 
-/* 64-bit xorshift state for this adapter only. */
-static uint64_t bg_random_state = 0x9e3779b97f4a7c15ULL;
-
-static void bg_random_seed (uint64_t s) {
-    /* Avoid the all-zero fixed point of xorshift; splitmix the seed in. */
-    s ^= 0x9e3779b97f4a7c15ULL;
-    s = (s ^ (s >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    s = (s ^ (s >> 27)) * 0x94d049bb133111ebULL;
-    s ^= s >> 31;
-    if (s == 0)
-        s = 0x9e3779b97f4a7c15ULL;
-    bg_random_state = s;
-}
-
-static uint64_t bg_random_next (void) {
-    uint64_t x = bg_random_state;
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    bg_random_state = x;
-    return x;
-}
-
 /* Return 1 with probability 1/denom (denom >= 1): draw is "selected" when
  * (draw mod denom) == 0, matching the original's 0-of-denom test. */
 static int bg_random_selected (long denom) {
-    return (long)(bg_random_next () % (uint64_t) denom) == 0;
+    return (long)(bg_next () % (uint64_t) denom) == 0;
 }
 
 static int bg_random_usage (FILE *out, int rc) {
@@ -18208,13 +17550,13 @@ static int bsdg_random (int argc, char **argv) {
     }
 
     if (seeded)
-        bg_random_seed (seed);
+        bg_seed (seed);
     else
-        bg_random_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
+        bg_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
 
     /* -e: emit nothing, return a random exit status in [0, denom). */
     if (random_exit)
-        return (int) (bg_random_next () % (uint64_t) denom);
+        return (int) (bg_next () % (uint64_t) denom);
 
     if (unbuffer_output)
         setbuf (stdout, NULL);
@@ -18291,47 +17633,11 @@ static int bsdg_random (int argc, char **argv) {
 
 /* ANSI control strings for the interactive path. */
 #define BG_ROBOTS_CLR   "\033[2J"
-#define BG_ROBOTS_HOME  "\033[H"
-#define BG_ROBOTS_HIDE  "\033[?25l"
-#define BG_ROBOTS_SHOW  "\033[?25h"
 
 /* Bound on scripted turns so a hostile transcript can never spin forever. */
 #define BG_ROBOTS_MAXTURNS 100000
 
-/* ---- signal-number fallbacks ------------------------------------------- */
-/* The host splice provides <stdio.h> <stdlib.h> <string.h> <ctype.h>
- * <stdint.h> <unistd.h> <time.h> <signal.h> <termios.h> <poll.h>
- * <sys/time.h> <math.h>, so usleep()/poll()/termios/etc. are all in scope
- * with no extra declarations. These guarded fallbacks only define the signal
- * numbers if <signal.h> somehow did not (it always does on Linux). */
-#ifndef SIGHUP
-#define SIGHUP  1
-#endif
-#ifndef SIGINT
-#define SIGINT  2
-#endif
-#ifndef SIGTERM
-#define SIGTERM 15
-#endif
-
 /* ---- deterministic PRNG (xorshift32, seedable) -------------------------- */
-static uint32_t bg_robots_rng = 0x9e3779b9u;
-static void bg_robots_srand(uint32_t s) {
-    bg_robots_rng = s ? s : 0x9e3779b9u;   /* avoid the zero fixed point */
-}
-static uint32_t bg_robots_rand(void) {
-    uint32_t x = bg_robots_rng;
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
-    bg_robots_rng = x;
-    return x;
-}
-/* Value in [0, range); mirrors robots' rnd(range) == rand() % range. */
-static int bg_robots_rnd(int range) {
-    if (range <= 0) return 0;
-    return (int)(bg_robots_rand() % (uint32_t)range);
-}
 
 /* ---- game state --------------------------------------------------------- */
 typedef struct { int y, x; } bg_robots_coord;
@@ -18403,8 +17709,8 @@ static bg_robots_coord bg_robots_rnd_pos(const bg_robots_game *g) {
     bg_robots_coord p;
     int tries;
     for (tries = 0; tries < 100000; tries++) {
-        p.y = bg_robots_rnd(BG_ROBOTS_YFS - 1) + 1;   /* 1..YFS-1 */
-        p.x = bg_robots_rnd(BG_ROBOTS_XFS - 1) + 1;   /* 1..XFS-1 */
+        p.y = bg_range(BG_ROBOTS_YFS - 1) + 1;   /* 1..YFS-1 */
+        p.x = bg_range(BG_ROBOTS_XFS - 1) + 1;   /* 1..XFS-1 */
         if (!bg_robots_blocked(g, p.y, p.x)) return p;
     }
     for (p.y = 1; p.y < BG_ROBOTS_YFS; p.y++)
@@ -18549,7 +17855,7 @@ static void bg_robots_render(const bg_robots_game *g) {
 }
 
 static void bg_robots_render_ansi(const bg_robots_game *g) {
-    fputs(BG_ROBOTS_HOME, stdout);
+    fputs(BG_HOME, stdout);
     bg_robots_render(g);
     fflush(stdout);
 }
@@ -18565,34 +17871,6 @@ static void bg_robots_level_bonus(bg_robots_game *g) {
 }
 
 /* ---- terminal raw mode (interactive only) ------------------------------- */
-static struct termios bg_robots_saved_tio;
-static int bg_robots_tio_active = 0;
-static volatile int bg_robots_sig_caught = 0;
-
-static void bg_robots_restore_tty(void) {
-    if (bg_robots_tio_active) {
-        tcsetattr(0, TCSANOW, &bg_robots_saved_tio);
-        bg_robots_tio_active = 0;
-    }
-    fputs(BG_ROBOTS_SHOW, stdout);
-    fflush(stdout);
-}
-
-static void bg_robots_onsig(int dummy) {
-    (void)dummy;
-    bg_robots_sig_caught = 1;
-}
-
-static void bg_robots_raw_tty(void) {
-    struct termios t;
-    if (tcgetattr(0, &bg_robots_saved_tio) != 0) return;
-    t = bg_robots_saved_tio;
-    t.c_lflag &= ~(unsigned)(ICANON | ECHO);
-    t.c_cc[VMIN] = 0;
-    t.c_cc[VTIME] = 0;
-    if (tcsetattr(0, TCSANOW, &t) == 0)
-        bg_robots_tio_active = 1;
-}
 
 /* ---- input + key handling ----------------------------------------------- */
 /* Translate a key into a player action. Returns:
@@ -18626,11 +17904,6 @@ static int bg_robots_keyact(int ch, int *dy, int *dx) {
     }
 }
 
-static int bg_robots_getbyte_stdin(void) {
-    int c = getchar();
-    return (c == EOF) ? -1 : c;
-}
-
 /* Advance the game one full turn given the player's chosen (dy,dx) move (a
  * teleport is encoded by the caller having already relocated the player). After
  * a successful player move the robots all step; the level may clear here. */
@@ -18655,7 +17928,7 @@ static int bg_robots_run_scripted(bg_robots_game *g, int quiet) {
 
     if (!quiet) bg_robots_render(g);
 
-    while (!g->dead && (ch = bg_robots_getbyte_stdin()) != -1) {
+    while (!g->dead && (ch = bg_getbyte_stdin()) != -1) {
         int dy = 0, dx = 0, k, acted = 0;
 
         if (++turns > BG_ROBOTS_MAXTURNS) break;   /* hard safety bound */
@@ -18701,31 +17974,17 @@ static int bg_robots_run_scripted(bg_robots_game *g, int quiet) {
 }
 
 /* ---- the interactive (raw-tty) game loop -------------------------------- */
-static int bg_robots_getbyte_poll(int *got) {
-    struct pollfd pfd;
-    unsigned char b;
-    int n;
-    pfd.fd = 0; pfd.events = POLLIN;
-    n = poll(&pfd, 1, -1);                  /* robots is turn-based: block */
-    if (n <= 0 || !(pfd.revents & POLLIN)) { *got = 0; return 0; }
-    n = (int)read(0, &b, 1);
-    if (n <= 0) { *got = -1; return 0; }
-    *got = 1;
-    return b;
-}
 
 static int bg_robots_run_interactive(bg_robots_game *g) {
-    signal(SIGHUP,  bg_robots_onsig);
-    signal(SIGINT,  bg_robots_onsig);
-    signal(SIGTERM, bg_robots_onsig);
-    bg_robots_raw_tty();
-    fputs(BG_ROBOTS_HIDE, stdout);
+    bg_catch_signals ();
+    bg_raw_tty();
+    fputs(BG_HIDE, stdout);
     fputs(BG_ROBOTS_CLR,  stdout);
     bg_robots_render_ansi(g);
 
-    while (!g->dead && !bg_robots_sig_caught) {
+    while (!g->dead && !bg_sig_caught) {
         int dy = 0, dx = 0, k, got = 0, b;
-        b = bg_robots_getbyte_poll(&got);
+        b = bg_getbyte_poll(&got, -1);
         if (got < 0) break;                 /* EOF on the tty */
         if (got == 0) continue;
 
@@ -18754,8 +18013,8 @@ static int bg_robots_run_interactive(bg_robots_game *g) {
         }
     }
 
-    bg_robots_restore_tty();
-    fputs(BG_ROBOTS_HOME, stdout);
+    bg_restore_tty();
+    fputs(BG_HOME, stdout);
     if (g->dead)
         printf("\nAARRrrgghhhh....\nYour final score was %ld\n\n", g->score);
     else
@@ -18765,15 +18024,6 @@ static int bg_robots_run_interactive(bg_robots_game *g) {
 }
 
 /* ---- argument helpers --------------------------------------------------- */
-static int bg_robots_parse_int(const char *s, long *out) {
-    char *ep;
-    long v;
-    if (!s || !*s) return -1;
-    v = strtol(s, &ep, 10);
-    if (ep == s || *ep) return -1;
-    *out = v;
-    return 0;
-}
 
 /* ---- selftest ----------------------------------------------------------- */
 /* Zero a game and mark every robot slot dead (y=-1), matching the state
@@ -18799,12 +18049,12 @@ static int bg_robots_selftest(void) {
         int na, nb;
         memset(g, 0, sizeof *g);
         g->level = 2; g->start_level = 2;
-        bg_robots_srand(12345u);
+        bg_srand(12345u);
         bg_robots_make_level(g);
         na = g->num_robots; r0a = g->robots[0]; mea = g->me;
         memset(g, 0, sizeof *g);
         g->level = 2; g->start_level = 2;
-        bg_robots_srand(12345u);
+        bg_srand(12345u);
         bg_robots_make_level(g);
         nb = g->num_robots; r0b = g->robots[0]; meb = g->me;
         if (na != 20 || nb != 20) ok = 0;                 /* level 2 -> 20      */
@@ -18819,7 +18069,7 @@ static int bg_robots_selftest(void) {
     {
         memset(g, 0, sizeof *g);
         g->level = 9; g->start_level = 1;
-        bg_robots_srand(7u);
+        bg_srand(7u);
         bg_robots_make_level(g);
         if (g->num_robots != BG_ROBOTS_MAXROBOTS) ok = 0;
     }
@@ -18963,7 +18213,7 @@ static int bsdg_robots(int argc, char **argv) {
         if (strcmp(a, "--quiet") == 0) { quiet = 1; continue; }
         if (strcmp(a, "--seed") == 0) {
             long v;
-            if (i + 1 >= argc || bg_robots_parse_int(argv[++i], &v) < 0) {
+            if (i + 1 >= argc || bg_parse_int(argv[++i], &v) < 0) {
                 fputs("robots: --seed needs an integer\n", stderr);
                 return 2;
             }
@@ -18971,7 +18221,7 @@ static int bsdg_robots(int argc, char **argv) {
         }
         if (strcmp(a, "--level") == 0) {
             long v;
-            if (i + 1 >= argc || bg_robots_parse_int(argv[++i], &v) < 0 ||
+            if (i + 1 >= argc || bg_parse_int(argv[++i], &v) < 0 ||
                 v < 1 || v > 1000) {
                 fputs("robots: --level needs an integer 1..1000\n", stderr);
                 return 2;
@@ -18988,14 +18238,14 @@ static int bsdg_robots(int argc, char **argv) {
 
     /* Seed: --seed wins; else $BASH_BSDGAMES_SEED; else clock^pid. */
     if (have_seed) {
-        bg_robots_srand((uint32_t)seed);
+        bg_srand((uint32_t)seed);
     } else {
         const char *e = getenv("BASH_BSDGAMES_SEED");
         long v;
-        if (e && bg_robots_parse_int(e, &v) == 0)
-            bg_robots_srand((uint32_t)v);
+        if (e && bg_parse_int(e, &v) == 0)
+            bg_srand((uint32_t)v);
         else
-            bg_robots_srand((uint32_t)time(NULL) ^ (uint32_t)getpid());
+            bg_srand((uint32_t)time(NULL) ^ (uint32_t)getpid());
     }
 
     memset(g, 0, sizeof *g);
@@ -19047,17 +18297,6 @@ static int bsdg_robots(int argc, char **argv) {
  * (0 ok / 1 fail / 2 usage); diagnostics go to stderr; so the file also passes
  * the isolated compile-check harness that has no loadables.h. */
 
-/* ---- signal-number fallbacks (host splice provides <signal.h>) ---------- */
-#ifndef SIGHUP
-#define SIGHUP  1
-#endif
-#ifndef SIGINT
-#define SIGINT  2
-#endif
-#ifndef SIGTERM
-#define SIGTERM 15
-#endif
-
 /* ---- shot / ready bits (mirror the oracle's extern.h) ------------------- */
 #define BG_SAIL_L_EMPTY   0
 #define BG_SAIL_L_GRAPE   1
@@ -19076,20 +18315,8 @@ static int bsdg_robots(int argc, char **argv) {
 #define BG_SAIL_RIGGING 1
 
 /* ---- deterministic PRNG (xorshift32, seedable) -------------------------- */
-static uint32_t bg_sail_rng = 0x9e3779b9u;
-static void bg_sail_srand(uint32_t s) {
-    bg_sail_rng = s ? s : 0x9e3779b9u;     /* avoid the zero fixed point */
-}
-static uint32_t bg_sail_rand(void) {
-    uint32_t x = bg_sail_rng;
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
-    bg_sail_rng = x;
-    return x;
-}
 /* dieroll(): 1..6, exactly random()%6+1 in the oracle. */
-static int bg_sail_dieroll(void) { return (int)(bg_sail_rand() % 6u) + 1; }
+static int bg_sail_dieroll(void) { return (int)(bg_rand() % 6u) + 1; }
 
 /* ---- ship specs (subset of the oracle's specs[]) ------------------------ */
 /* Only the two specs the Ranger-vs-Drake scenario needs.  Layout mirrors
@@ -20015,24 +19242,20 @@ static int bg_sail_run_scripted(bg_sail_game *g) {
 }
 
 /* ---- interactive play (gated on isatty(0)) ------------------------------ */
-static volatile sig_atomic_t bg_sail_sig_caught = 0;
-static void bg_sail_onsig(int sig) { (void)sig; bg_sail_sig_caught = 1; }
 
 static int bg_sail_run_interactive(bg_sail_game *g) {
     char line[256];
     char move[8];
     int fire, rc;
 
-    signal(SIGINT, bg_sail_onsig);
-    signal(SIGTERM, bg_sail_onsig);
-    signal(SIGHUP, bg_sail_onsig);
+    bg_catch_signals ();
 
     puts("Aye aye, Sir.  You command the sloop Ranger against the Drake.");
     puts("Orders: a move like 'l3', 'f' to fire, 'F'/'b' full/battle sails,");
     puts("        load with e.g. 'rl' (round-left) 'gr' (grape-right), 'q' quits.");
     bg_sail_render(g);
 
-    while (!bg_sail_sig_caught && !g->gameover) {
+    while (!bg_sig_caught && !g->gameover) {
         bg_sail_ship *me = &g->ship[0];
         int af, ta = bg_sail_maxturns(me, &af);
         int ma = bg_sail_maxmove(g, me, me->dir, 0);
@@ -20120,7 +19343,7 @@ static int bg_sail_selftest(void) {
     /* (6) strike at hull 0: a massive hit sinks/strikes the target and ends. */
     {
         bg_sail_setup(g, BG_SAIL_L_ROUND);
-        bg_sail_srand(1u);
+        bg_srand(1u);
         bg_sail_ship *t = &g->ship[1];
         t->hull = 1;
         bg_sail_table(g, &g->ship[0], t, BG_SAIL_HULL, BG_SAIL_L_ROUND, 10, 6);
@@ -20132,7 +19355,7 @@ static int bg_sail_selftest(void) {
      *     Place foe directly to the Ranger's starboard (dir 4 faces -row). */
     {
         bg_sail_setup(g, BG_SAIL_L_ROUND);
-        bg_sail_srand(7u);
+        bg_srand(7u);
         bg_sail_ship *me = &g->ship[0], *foe = &g->ship[1];
         me->row = 10; me->col = 10; me->dir = 3;   /* heading west */
         foe->row = 11; foe->col = 10; foe->dir = 3; /* just to the south */
@@ -20154,7 +19377,7 @@ static int bg_sail_selftest(void) {
      *     order, and applying it keeps the ship on a real heading. */
     {
         bg_sail_setup(g, BG_SAIL_L_ROUND);
-        bg_sail_srand(42u);
+        bg_srand(42u);
         char cm[8];
         bg_sail_comp_move(g, &g->ship[1], &g->ship[0], cm, sizeof cm);
         /* cm may be empty (drift) but if not, every char is a valid token. */
@@ -20172,12 +19395,12 @@ static int bg_sail_selftest(void) {
         long mh1, fp1, mh2, fp2;
         int i;
         bg_sail_setup(g, BG_SAIL_L_ROUND);
-        bg_sail_srand(12345u);
+        bg_srand(12345u);
         for (i = 0; i < 60 && !g->gameover; i++)
             bg_sail_run_turn(g, "5", 1, 0);
         mh1 = g->ship[0].hull; fp1 = g->ship[1].points;
         bg_sail_setup(g, BG_SAIL_L_ROUND);
-        bg_sail_srand(12345u);
+        bg_srand(12345u);
         for (i = 0; i < 60 && !g->gameover; i++)
             bg_sail_run_turn(g, "5", 1, 0);
         mh2 = g->ship[0].hull; fp2 = g->ship[1].points;
@@ -20202,15 +19425,6 @@ static int bg_sail_usage(FILE *out, int rc) {
 }
 
 /* ---- argument helpers --------------------------------------------------- */
-static int bg_sail_parse_int(const char *s, long *out) {
-    char *ep;
-    long v;
-    if (!s || !*s) return -1;
-    v = strtol(s, &ep, 10);
-    if (ep == s || *ep) return -1;
-    *out = v;
-    return 0;
-}
 
 /* ---- entry point -------------------------------------------------------- */
 static int bsdg_sail(int argc, char **argv) {
@@ -20229,7 +19443,7 @@ static int bsdg_sail(int argc, char **argv) {
         if (strcmp(a, "--quiet") == 0) { quiet = 1; continue; }
         if (strcmp(a, "--seed") == 0) {
             long v;
-            if (i + 1 >= argc || bg_sail_parse_int(argv[++i], &v) < 0) {
+            if (i + 1 >= argc || bg_parse_int(argv[++i], &v) < 0) {
                 fputs("sail: --seed needs an integer\n", stderr);
                 return 2;
             }
@@ -20262,14 +19476,14 @@ static int bsdg_sail(int argc, char **argv) {
 
     /* seed: --seed wins; else $BASH_BSDGAMES_SEED; else clock^pid. */
     if (have_seed) {
-        bg_sail_srand((uint32_t)seed);
+        bg_srand((uint32_t)seed);
     } else {
         const char *e = getenv("BASH_BSDGAMES_SEED");
         long v;
-        if (e && bg_sail_parse_int(e, &v) == 0)
-            bg_sail_srand((uint32_t)v);
+        if (e && bg_parse_int(e, &v) == 0)
+            bg_srand((uint32_t)v);
         else
-            bg_sail_srand((uint32_t)time(NULL) ^ (uint32_t)getpid());
+            bg_srand((uint32_t)time(NULL) ^ (uint32_t)getpid());
     }
 
     bg_sail_setup(g, playerload);
@@ -20348,39 +19562,8 @@ static int bsdg_sail(int argc, char **argv) {
 
 /* ANSI control strings for the interactive path. */
 #define BG_SNAKE_CLR   "\033[2J"
-#define BG_SNAKE_HOME  "\033[H"
-#define BG_SNAKE_HIDE  "\033[?25l"
-#define BG_SNAKE_SHOW  "\033[?25h"
-
-/* ---- minimal libc decls not in the shared header set -------------------- */
-/* The host splice provides <stdio.h> <stdlib.h> <string.h> <ctype.h>
- * <stdint.h> <unistd.h> <time.h> <signal.h> <termios.h> <poll.h>
- * <sys/time.h> <math.h>. We additionally touch usleep(); declare just it,
- * matching the glibc/musl prototype (no #include, per the contract). */
-extern int usleep(unsigned int);
-#ifndef SIGHUP
-#define SIGHUP  1
-#endif
-#ifndef SIGINT
-#define SIGINT  2
-#endif
-#ifndef SIGTERM
-#define SIGTERM 15
-#endif
 
 /* ---- deterministic PRNG (xorshift32, seedable) -------------------------- */
-static uint32_t bg_snake_rng = 0x9e3779b9u;
-static void bg_snake_srand(uint32_t s) {
-    bg_snake_rng = s ? s : 0x9e3779b9u;   /* avoid the zero fixed point */
-}
-static uint32_t bg_snake_rand(void) {
-    uint32_t x = bg_snake_rng;
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
-    bg_snake_rng = x;
-    return x;
-}
 
 /* ---- geometry ----------------------------------------------------------- */
 typedef struct { int col, line; } bg_snake_pt;
@@ -20412,8 +19595,8 @@ static void bg_snake_snrand(bg_snake_game *g, bg_snake_pt *sp) {
     int i, guard;
 
     for (guard = 0; guard < 1000000; guard++) {
-        p.col  = (int)(bg_snake_rand() % (uint32_t)g->ccnt);
-        p.line = (int)(bg_snake_rand() % (uint32_t)g->lcnt);
+        p.col  = (int)(bg_rand() % (uint32_t)g->ccnt);
+        p.line = (int)(bg_rand() % (uint32_t)g->lcnt);
 
         /* keep the top-left status patch (where winnings print) clear */
         if (p.line == 0 && p.col < 5) continue;
@@ -20472,7 +19655,7 @@ static void bg_snake_chase(bg_snake_game *g, bg_snake_pt *np, const bg_snake_pt 
         if (i == 8) i = 0;                /* truly boxed in: hold (mx/my[0])   */
         w = i;
     } else {
-        vp = (double)((bg_snake_rand() >> 6) & 01777);
+        vp = (double)((bg_rand() >> 6) & 01777);
         vp = (double)((long)vp % w);
         for (i = 0; i < 8; i++) {
             if (vp < wt[i]) break;
@@ -20586,7 +19769,7 @@ static void bg_snake_render(const bg_snake_game *g) {
 }
 
 static void bg_snake_render_ansi(const bg_snake_game *g) {
-    fputs(BG_SNAKE_HOME, stdout);
+    fputs(BG_HOME, stdout);
     bg_snake_render(g);
     fflush(stdout);
 }
@@ -20653,49 +19836,8 @@ static int bg_snake_keymap(bg_snake_game *g, int ch, int *c, int *rep) {
 }
 
 /* ---- terminal raw mode (interactive only) ------------------------------- */
-static struct termios bg_snake_saved_tio;
-static int bg_snake_tio_active = 0;
-static volatile int bg_snake_sig_caught = 0;
-
-static void bg_snake_restore_tty(void) {
-    if (bg_snake_tio_active) {
-        tcsetattr(0, TCSANOW, &bg_snake_saved_tio);
-        bg_snake_tio_active = 0;
-    }
-    fputs(BG_SNAKE_SHOW, stdout);
-    fflush(stdout);
-}
-
-static void bg_snake_onsig(int dummy) {
-    (void)dummy;
-    bg_snake_sig_caught = 1;
-}
-
-static void bg_snake_raw_tty(void) {
-    struct termios t;
-    if (tcgetattr(0, &bg_snake_saved_tio) != 0) return;
-    t = bg_snake_saved_tio;
-    t.c_lflag &= ~(unsigned)(ICANON | ECHO);
-    t.c_cc[VMIN] = 0;
-    t.c_cc[VTIME] = 0;
-    if (tcsetattr(0, TCSANOW, &t) == 0)
-        bg_snake_tio_active = 1;
-}
 
 /* ---- input source ------------------------------------------------------- */
-static int bg_snake_getbyte_stdin(void) {
-    int c = getchar();
-    return (c == EOF) ? -1 : c;
-}
-
-/* After an ESC, consume '[' + a letter and return it (A/B/C/D); else 0. */
-static int bg_snake_arrow(int (*next)(void)) {
-    int b = next();
-    if (b != '[') return 0;
-    b = next();
-    if (b == 'A' || b == 'B' || b == 'C' || b == 'D') return b;
-    return 0;
-}
 
 /* Translate an arrow letter into the canonical move character. */
 static int bg_snake_arrow_to_move(int letter) {
@@ -20741,13 +19883,13 @@ static int bg_snake_run_scripted(bg_snake_game *g, int quiet) {
     if (!quiet)
         bg_snake_render(g);
 
-    while ((ch = bg_snake_getbyte_stdin()) != -1) {
+    while ((ch = bg_getbyte_stdin()) != -1) {
         int repeat = 1, c, k, kk;
 
         /* a leading decimal count, like snake.c (digits accumulate) */
         if (ch >= '0' && ch <= '9') {
             repeat = ch - '0';
-            while ((ch = bg_snake_getbyte_stdin()) >= '0' && ch <= '9')
+            while ((ch = bg_getbyte_stdin()) >= '0' && ch <= '9')
                 repeat = 10 * repeat + (ch - '0');
             if (ch == -1) break;
         }
@@ -20761,7 +19903,7 @@ static int bg_snake_run_scripted(bg_snake_game *g, int quiet) {
         }
 
         if (ch == 27) {                  /* ESC: maybe an arrow key */
-            int letter = bg_snake_arrow(bg_snake_getbyte_stdin);
+            int letter = bg_arrow(bg_getbyte_stdin);
             int mv = bg_snake_arrow_to_move(letter);
             if (mv == 0) continue;       /* bare ESC / junk: ignore */
             lastc = mv;
@@ -20794,30 +19936,16 @@ static int bg_snake_run_scripted(bg_snake_game *g, int quiet) {
 }
 
 /* ---- the interactive (raw-tty) game loop -------------------------------- */
-static int bg_snake_getbyte_poll(int *got, int wait_ms) {
-    struct pollfd pfd;
-    unsigned char b;
-    int n;
-    pfd.fd = 0; pfd.events = POLLIN;
-    n = poll(&pfd, 1, wait_ms);
-    if (n <= 0 || !(pfd.revents & POLLIN)) { *got = 0; return 0; }
-    n = (int)read(0, &b, 1);
-    if (n <= 0) { *got = -1; return 0; }
-    *got = 1;
-    return b;
-}
 
 static int bg_snake_run_interactive(bg_snake_game *g) {
-    signal(SIGHUP,  bg_snake_onsig);
-    signal(SIGINT,  bg_snake_onsig);
-    signal(SIGTERM, bg_snake_onsig);
-    bg_snake_raw_tty();
-    fputs(BG_SNAKE_HIDE, stdout);
+    bg_catch_signals ();
+    bg_raw_tty();
+    fputs(BG_HIDE, stdout);
     fputs(BG_SNAKE_CLR,  stdout);
     bg_snake_render_ansi(g);
 
-    while (!g->dead && !g->won && !bg_snake_sig_caught) {
-        int got = 0, b = bg_snake_getbyte_poll(&got, 100);
+    while (!g->dead && !g->won && !bg_sig_caught) {
+        int got = 0, b = bg_getbyte_poll(&got, 100);
         int repeat = 1, c, k, kk;
 
         if (got < 0) break;              /* EOF on the tty */
@@ -20826,7 +19954,7 @@ static int bg_snake_run_interactive(bg_snake_game *g) {
         if (b >= '0' && b <= '9') {      /* decimal count prefix */
             repeat = b - '0';
             for (;;) {
-                int g2 = 0, d = bg_snake_getbyte_poll(&g2, 200);
+                int g2 = 0, d = bg_getbyte_poll(&g2, 200);
                 if (g2 <= 0) break;
                 if (d < '0' || d > '9') { b = d; break; }
                 repeat = 10 * repeat + (d - '0');
@@ -20834,10 +19962,10 @@ static int bg_snake_run_interactive(bg_snake_game *g) {
         }
 
         if (b == 27) {                   /* arrow escape */
-            int g2 = 0, cc = bg_snake_getbyte_poll(&g2, 50);
+            int g2 = 0, cc = bg_getbyte_poll(&g2, 50);
             int mv;
             if (g2 > 0 && cc == '[') {
-                cc = bg_snake_getbyte_poll(&g2, 50);
+                cc = bg_getbyte_poll(&g2, 50);
                 mv = (g2 > 0) ? bg_snake_arrow_to_move(cc) : 0;
             } else mv = 0;
             if (mv == 0) continue;
@@ -20860,23 +19988,14 @@ static int bg_snake_run_interactive(bg_snake_game *g) {
         bg_snake_render_ansi(g);
     }
 
-    bg_snake_restore_tty();
-    fputs(BG_SNAKE_HOME, stdout);
+    bg_restore_tty();
+    fputs(BG_HOME, stdout);
     bg_snake_finish_report(g);
     fflush(stdout);
     return 0;
 }
 
 /* ---- argument helpers --------------------------------------------------- */
-static int bg_snake_parse_int(const char *s, long *out) {
-    char *ep;
-    long v;
-    if (!s || !*s) return -1;
-    v = strtol(s, &ep, 10);
-    if (ep == s || *ep) return -1;
-    *out = v;
-    return 0;
-}
 
 /* ---- selftest ----------------------------------------------------------- */
 /* Deterministic, no terminal: build small fixed fields and assert layout,
@@ -20891,9 +20010,9 @@ static int bg_snake_selftest(void) {
     {
         bg_snake_game a, b;
         memset(&a, 0, sizeof a); a.ccnt = 20; a.lcnt = 10;
-        bg_snake_srand(1234u); bg_snake_layout(&a);
+        bg_srand(1234u); bg_snake_layout(&a);
         memset(&b, 0, sizeof b); b.ccnt = 20; b.lcnt = 10;
-        bg_snake_srand(1234u); bg_snake_layout(&b);
+        bg_srand(1234u); bg_snake_layout(&b);
         if (!bg_snake_same(&a.you, &b.you))       ok = 0;
         if (!bg_snake_same(&a.money, &b.money))   ok = 0;
         if (!bg_snake_same(&a.finish, &b.finish)) ok = 0;
@@ -20911,7 +20030,7 @@ static int bg_snake_selftest(void) {
     {
         memset(g, 0, sizeof *g);
         g->ccnt = 20; g->lcnt = 10;
-        bg_snake_srand(7u); bg_snake_layout(g);
+        bg_srand(7u); bg_snake_layout(g);
         /* park the player one cell left of the money, move onto it, snake far */
         g->money.col = 10; g->money.line = 5;
         g->you.col = 9;     g->you.line = 5;
@@ -20935,7 +20054,7 @@ static int bg_snake_selftest(void) {
     {
         memset(g, 0, sizeof *g);
         g->ccnt = 20; g->lcnt = 10;
-        bg_snake_srand(9u); bg_snake_layout(g);
+        bg_srand(9u); bg_snake_layout(g);
         g->finish.col = 10; g->finish.line = 5;
         g->you.col = 9;     g->you.line = 5;
         g->money.col = 0;   g->money.line = 5;
@@ -20950,7 +20069,7 @@ static int bg_snake_selftest(void) {
         int i, r;
         memset(g, 0, sizeof *g);
         g->ccnt = 20; g->lcnt = 10;
-        bg_snake_srand(3u); bg_snake_layout(g);
+        bg_srand(3u); bg_snake_layout(g);
         g->you.col = 10;   g->you.line = 5;
         g->finish.col = 0; g->finish.line = 0;
         g->money.col = 19; g->money.line = 9;
@@ -20972,7 +20091,7 @@ static int bg_snake_selftest(void) {
         int guard;
         memset(g, 0, sizeof *g);
         g->ccnt = 8; g->lcnt = 6;
-        bg_snake_srand(5u); bg_snake_layout(g);
+        bg_srand(5u); bg_snake_layout(g);
         g->you.col = 3; g->you.line = 3;
         g->finish.col = 0; g->finish.line = 0;     /* avoid an accidental win */
         g->money.col = 7;  g->money.line = 5;
@@ -21019,7 +20138,7 @@ static int bsdg_snake(int argc, char **argv) {
         if (strcmp(a, "-t") == 0) { continue; }           /* oracle "slow"; no-op */
         if (strcmp(a, "--seed") == 0) {
             long v;
-            if (i + 1 >= argc || bg_snake_parse_int(argv[++i], &v) < 0) {
+            if (i + 1 >= argc || bg_parse_int(argv[++i], &v) < 0) {
                 fputs("snake: --seed needs an integer\n", stderr);
                 return 2;
             }
@@ -21027,7 +20146,7 @@ static int bsdg_snake(int argc, char **argv) {
         }
         if (strcmp(a, "--cols") == 0 || strcmp(a, "-w") == 0) {
             long v;
-            if (i + 1 >= argc || bg_snake_parse_int(argv[++i], &v) < 0 || v < 4) {
+            if (i + 1 >= argc || bg_parse_int(argv[++i], &v) < 0 || v < 4) {
                 fputs("snake: width needs an integer >= 4\n", stderr);
                 return 2;
             }
@@ -21035,7 +20154,7 @@ static int bsdg_snake(int argc, char **argv) {
         }
         if (strcmp(a, "--lines") == 0 || strcmp(a, "-l") == 0) {
             long v;
-            if (i + 1 >= argc || bg_snake_parse_int(argv[++i], &v) < 0 || v < 4) {
+            if (i + 1 >= argc || bg_parse_int(argv[++i], &v) < 0 || v < 4) {
                 fputs("snake: length needs an integer >= 4\n", stderr);
                 return 2;
             }
@@ -21055,10 +20174,10 @@ static int bsdg_snake(int argc, char **argv) {
         long c = 80, l = 24;
         const char *e;
         if (cols > 0)       c = cols;
-        else if ((e = getenv("COLUMNS")) && bg_snake_parse_int(e, &c) == 0 && c >= 6) ;
+        else if ((e = getenv("COLUMNS")) && bg_parse_int(e, &c) == 0 && c >= 6) ;
         else                c = 80;
         if (lines > 0)      l = lines;
-        else if ((e = getenv("LINES")) && bg_snake_parse_int(e, &l) == 0 && l >= 6) ;
+        else if ((e = getenv("LINES")) && bg_parse_int(e, &l) == 0 && l >= 6) ;
         else                l = 24;
         if (c < 6) c = 6;
         if (l < 6) l = 6;
@@ -21075,9 +20194,9 @@ static int bsdg_snake(int argc, char **argv) {
     /* seed precedence: --seed N > $BASH_BSDGAMES_SEED > time^pid */
     if (!have_seed && (env = getenv("BASH_BSDGAMES_SEED")) != NULL && *env) {
         long v;
-        if (bg_snake_parse_int(env, &v) == 0) { seed = v; have_seed = 1; }
+        if (bg_parse_int(env, &v) == 0) { seed = v; have_seed = 1; }
     }
-    bg_snake_srand(have_seed ? (uint32_t)seed : (uint32_t)(time(NULL) ^ getpid()));
+    bg_srand(have_seed ? (uint32_t)seed : (uint32_t)(time(NULL) ^ getpid()));
 
     memset(g, 0, sizeof *g);
     g->ccnt = ccnt; g->lcnt = lcnt;
@@ -21184,22 +20303,6 @@ static int bsdg_snscore(int argc, char **argv) {
  * returned and messages go to stderr, so the file also passes the isolated
  * compile-check harness that lacks loadables.h. */
 
-/* ---- minimal libc decls not in the shared header set --------------------
- * The host splice provides <stdio.h> <stdlib.h> <string.h> <ctype.h>
- * <stdint.h> <unistd.h> <time.h> <signal.h> <termios.h> <poll.h>
- * <sys/time.h> <math.h>. We additionally touch usleep(); declare just it,
- * matching the glibc/musl prototype (no #include, per the contract). */
-extern int usleep(unsigned int);
-#ifndef SIGHUP
-#define SIGHUP  1
-#endif
-#ifndef SIGINT
-#define SIGINT  2
-#endif
-#ifndef SIGTERM
-#define SIGTERM 15
-#endif
-
 /* ---- board geometry (oracle tetris.h) ----------------------------------- */
 #define BG_TETRIS_B_COLS  12
 #define BG_TETRIS_B_ROWS  23
@@ -21213,23 +20316,8 @@ extern int usleep(unsigned int);
 
 /* ANSI control strings for the interactive path. */
 #define BG_TETRIS_CLR   "\033[2J"
-#define BG_TETRIS_HOME  "\033[H"
-#define BG_TETRIS_HIDE  "\033[?25l"
-#define BG_TETRIS_SHOW  "\033[?25h"
 
 /* ---- deterministic PRNG (xorshift32, seedable) -------------------------- */
-static uint32_t bg_tetris_rng = 0x9e3779b9u;
-static void bg_tetris_srand(uint32_t s) {
-    bg_tetris_rng = s ? s : 0x9e3779b9u;   /* avoid the zero fixed point */
-}
-static uint32_t bg_tetris_rand(void) {
-    uint32_t x = bg_tetris_rng;
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
-    bg_tetris_rng = x;
-    return x;
-}
 
 /* ---- shapes (oracle shapes.c) ------------------------------------------- */
 /* Offsets, expressed relative to the center blot, in board-array index units.
@@ -21335,7 +20423,7 @@ static void bg_tetris_elide(bg_tetris_game *g) {
 
 /* randshape(): pick one of the 7 primary shapes from the seeded PRNG. */
 static int bg_tetris_randshape(void) {
-    return (int)(bg_tetris_rand() % 7u);
+    return (int)(bg_rand() % 7u);
 }
 
 /* spawn cell: row 1, column 5 (A_FIRST*B_COLS + B_COLS/2 - 1). */
@@ -21463,34 +20551,6 @@ static int bg_tetris_run_frames(bg_tetris_game *g, long frames) {
 }
 
 /* ---- terminal raw mode (interactive only) ------------------------------- */
-static struct termios bg_tetris_saved_tio;
-static int bg_tetris_tio_active = 0;
-static volatile sig_atomic_t bg_tetris_sig_caught = 0;
-
-static void bg_tetris_restore_tty(void) {
-    if (bg_tetris_tio_active) {
-        tcsetattr(0, TCSANOW, &bg_tetris_saved_tio);
-        bg_tetris_tio_active = 0;
-    }
-    fputs(BG_TETRIS_SHOW, stdout);
-    fflush(stdout);
-}
-
-static void bg_tetris_onsig(int dummy) {
-    (void)dummy;
-    bg_tetris_sig_caught = 1;
-}
-
-static void bg_tetris_raw_tty(void) {
-    struct termios t;
-    if (tcgetattr(0, &bg_tetris_saved_tio) != 0) return;
-    t = bg_tetris_saved_tio;
-    t.c_lflag &= ~(unsigned)(ICANON | ECHO);
-    t.c_cc[VMIN] = 0;
-    t.c_cc[VTIME] = 0;
-    if (tcsetattr(0, TCSANOW, &t) == 0)
-        bg_tetris_tio_active = 1;
-}
 
 /* poll stdin for one byte up to wait_ms; *got set to 1 if a byte was read. */
 static int bg_tetris_getbyte_poll(int *got, int wait_ms) {
@@ -21521,7 +20581,7 @@ static void bg_tetris_draw(const bg_tetris_game *g) {
     tmp[g->pos + cur->off[1]] = 1;
     tmp[g->pos + cur->off[2]] = 1;
 
-    fputs(BG_TETRIS_HOME, stdout);
+    fputs(BG_HOME, stdout);
     printf("Score: %d   Level: %d\r\n", g->score, g->level);
     for (r = BG_TETRIS_D_FIRST; r <= BG_TETRIS_A_LAST; r++) {
         putchar('|');
@@ -21540,20 +20600,17 @@ static int bg_tetris_run_interactive(bg_tetris_game *g) {
     int step_ms = 50, paused = 0;
     struct timespec last, now;
 
-    bg_tetris_sig_caught = 0;
-    signal(SIGHUP,  bg_tetris_onsig);
-    signal(SIGINT,  bg_tetris_onsig);
-    signal(SIGTERM, bg_tetris_onsig);
+    bg_catch_signals ();
 
-    bg_tetris_raw_tty();
-    fputs(BG_TETRIS_HIDE, stdout);
+    bg_raw_tty();
+    fputs(BG_HIDE, stdout);
     fputs(BG_TETRIS_CLR, stdout);
 
     fallrate = 1000000L / g->level;     /* oracle: 1e6 / level microseconds */
 
     bg_tetris_draw(g);
     clock_gettime(CLOCK_MONOTONIC, &last);
-    while (!g->over && !g->quit && !bg_tetris_sig_caught) {
+    while (!g->over && !g->quit && !bg_sig_caught) {
         int got = 0;
         int b = bg_tetris_getbyte_poll(&got, step_ms);
         if (b < 0) break;               /* EOF on the tty: stop cleanly */
@@ -21586,8 +20643,8 @@ static int bg_tetris_run_interactive(bg_tetris_game *g) {
     }
 
     fputs(BG_TETRIS_CLR, stdout);
-    fputs(BG_TETRIS_HOME, stdout);
-    bg_tetris_restore_tty();
+    fputs(BG_HOME, stdout);
+    bg_restore_tty();
     bg_tetris_print_score(g);
     return 0;
 }
@@ -21684,9 +20741,9 @@ static int bg_tetris_selftest(void) {
     /* 6. deterministic piece sequence is reproducible for a fixed seed. */
     {
         int seq1[8], seq2[8], k;
-        bg_tetris_srand(12345u);
+        bg_srand(12345u);
         for (k = 0; k < 8; k++) seq1[k] = bg_tetris_randshape();
-        bg_tetris_srand(12345u);
+        bg_srand(12345u);
         for (k = 0; k < 8; k++) seq2[k] = bg_tetris_randshape();
         for (k = 0; k < 8; k++) {
             if (seq1[k] != seq2[k] || seq1[k] < 0 || seq1[k] > 6) {
@@ -21821,7 +20878,7 @@ static int bsdg_tetris(int argc, char **argv) {
         long v;
         if (bg_tetris_parse_long(env, &v) == 0) { seed = v; have_seed = 1; }
     }
-    bg_tetris_srand(have_seed ? (uint32_t)seed
+    bg_srand(have_seed ? (uint32_t)seed
                               : (uint32_t)(time(NULL) ^ (long)getpid()));
 
     {
@@ -21912,35 +20969,6 @@ static int bsdg_tetris(int argc, char **argv) {
 #define BG_TREK_YELLOW  2
 #define BG_TREK_RED     3
 
-/* ---- private seeded PRNG (xorshift64*) ----------------------------------- */
-static uint64_t bg_trek_state = 0x9e3779b97f4a7c15ULL;
-
-static void bg_trek_seed (uint64_t s) {
-    s ^= 0x9e3779b97f4a7c15ULL;
-    s = (s ^ (s >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    s = (s ^ (s >> 27)) * 0x94d049bb133111ebULL;
-    s ^= s >> 31;
-    if (s == 0)
-        s = 0x9e3779b97f4a7c15ULL;
-    bg_trek_state = s;
-}
-
-static uint64_t bg_trek_next (void) {
-    uint64_t x = bg_trek_state;
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    bg_trek_state = x;
-    return x;
-}
-
-/* uniform in [0,n), n > 0; our stand-in for random()%n */
-static int bg_trek_rand (int n) {
-    if (n <= 0)
-        return 0;
-    return (int) (bg_trek_next () % (uint64_t) n);
-}
-
 /* ---- data model ---------------------------------------------------------- */
 typedef struct {
     int x, y;           /* sector coordinates within the quadrant */
@@ -22012,16 +21040,16 @@ static void bg_trek_make_galaxy (bg_trek_game *g) {
             bg_trek_quad *q = &g->galaxy[i][j];
             q->klings = 0;
             q->bases = 0;
-            q->stars = bg_trek_rand (8) + 1;    /* 1..8 stars */
+            q->stars = bg_nrandom (8) + 1;    /* 1..8 stars */
             q->known = 0;
         }
 
     /* total Klingons: between NQUAD and 2*NQUAD, capped per quadrant */
-    want_kl = BG_TREK_NQUAD + bg_trek_rand (BG_TREK_NQUAD + 1);
+    want_kl = BG_TREK_NQUAD + bg_nrandom (BG_TREK_NQUAD + 1);
     guard = 0;
     while (want_kl > 0 && guard++ < 10000) {
-        i = bg_trek_rand (BG_TREK_NQUAD);
-        j = bg_trek_rand (BG_TREK_NQUAD);
+        i = bg_nrandom (BG_TREK_NQUAD);
+        j = bg_nrandom (BG_TREK_NQUAD);
         if (g->galaxy[i][j].klings >= BG_TREK_MAXKL)
             continue;
         g->galaxy[i][j].klings++;
@@ -22029,11 +21057,11 @@ static void bg_trek_make_galaxy (bg_trek_game *g) {
     }
 
     /* starbases: 2..4, at most one per quadrant, never where the ship starts */
-    want_base = 2 + bg_trek_rand (3);
+    want_base = 2 + bg_nrandom (3);
     guard = 0;
     while (want_base > 0 && guard++ < 10000) {
-        i = bg_trek_rand (BG_TREK_NQUAD);
-        j = bg_trek_rand (BG_TREK_NQUAD);
+        i = bg_nrandom (BG_TREK_NQUAD);
+        j = bg_nrandom (BG_TREK_NQUAD);
         if (g->galaxy[i][j].bases)
             continue;
         g->galaxy[i][j].bases = 1;
@@ -22048,8 +21076,8 @@ static void bg_trek_make_galaxy (bg_trek_game *g) {
 static void bg_trek_drop (bg_trek_game *g, char what, int *ox, int *oy) {
     int x, y, guard = 0;
     do {
-        x = bg_trek_rand (BG_TREK_NSECT);
-        y = bg_trek_rand (BG_TREK_NSECT);
+        x = bg_nrandom (BG_TREK_NSECT);
+        y = bg_nrandom (BG_TREK_NSECT);
     } while (g->sect[x][y] != BG_TREK_EMPTY && guard++ < 1000);
     g->sect[x][y] = what;
     if (ox) *ox = x;
@@ -22160,7 +21188,7 @@ static void bg_trek_klingons_fire (bg_trek_game *g) {
         if (dist < 1)
             dist = 1;
         /* a hit weakens with distance, with a little jitter */
-        hit = (g->kl[i].power * (3 + bg_trek_rand (4))) / (dist + 2);
+        hit = (g->kl[i].power * (3 + bg_nrandom (4))) / (dist + 2);
         if (hit < 1)
             hit = 1;
         printf ("%d unit hit on Enterprise from sector %d,%d  (%d left on shields)\n",
@@ -22311,8 +21339,8 @@ static void bg_trek_move (bg_trek_game *g, int qx, int qy) {
     g->quadx = qx;
     g->quady = qy;
     /* arrive at a random sector */
-    g->sectx = bg_trek_rand (BG_TREK_NSECT);
-    g->secty = bg_trek_rand (BG_TREK_NSECT);
+    g->sectx = bg_nrandom (BG_TREK_NSECT);
+    g->secty = bg_nrandom (BG_TREK_NSECT);
 
     bg_trek_enter_quad (g);
     bg_trek_spend_time (g, 1.0);
@@ -22667,7 +21695,7 @@ static void bg_trek_setup (bg_trek_game *g) {
     g->energy = BG_TREK_ENERGY0;
     g->shield = BG_TREK_SHIELD0;
     g->torped = BG_TREK_TORPED0;
-    g->date = 1000.0 + bg_trek_rand (200) * 10.0;
+    g->date = 1000.0 + bg_nrandom (200) * 10.0;
     g->over = 0;
 
     bg_trek_make_galaxy (g);
@@ -22678,18 +21706,18 @@ static void bg_trek_setup (bg_trek_game *g) {
     /* start in a quadrant with no Klingons and no starbase if possible */
     {
         int tries;
-        g->quadx = bg_trek_rand (BG_TREK_NQUAD);
-        g->quady = bg_trek_rand (BG_TREK_NQUAD);
+        g->quadx = bg_nrandom (BG_TREK_NQUAD);
+        g->quady = bg_nrandom (BG_TREK_NQUAD);
         for (tries = 0; tries < 64; tries++) {
             bg_trek_quad *q = &g->galaxy[g->quadx][g->quady];
             if (q->klings == 0 && q->bases == 0)
                 break;
-            g->quadx = bg_trek_rand (BG_TREK_NQUAD);
-            g->quady = bg_trek_rand (BG_TREK_NQUAD);
+            g->quadx = bg_nrandom (BG_TREK_NQUAD);
+            g->quady = bg_nrandom (BG_TREK_NQUAD);
         }
     }
-    g->sectx = bg_trek_rand (BG_TREK_NSECT);
-    g->secty = bg_trek_rand (BG_TREK_NSECT);
+    g->sectx = bg_nrandom (BG_TREK_NSECT);
+    g->secty = bg_nrandom (BG_TREK_NSECT);
 
     bg_trek_enter_quad (g);
     bg_trek_set_cond (g);
@@ -22746,7 +21774,7 @@ static int bg_trek_selftest (void) {
 
     memset (&g, 0, sizeof g);
     g.interactive = 0;
-    bg_trek_seed (4242);
+    bg_seed (4242);
     bg_trek_setup (&g);
 
     /* 1) galaxy bookkeeping matches the per-quadrant sums. */
@@ -22797,7 +21825,7 @@ static int bg_trek_selftest (void) {
         bg_trek_game h;
         memset (&h, 0, sizeof h);
         h.interactive = 0;
-        bg_trek_seed (4242);
+        bg_seed (4242);
         bg_trek_setup (&h);
         fail |= (bg_trek_total_klings (&h) == kl_total) ? 0 : 1;
     }
@@ -22843,9 +21871,9 @@ static int bsdg_trek (int argc, char **argv) {
         }
     }
     if (seeded)
-        bg_trek_seed (seed);
+        bg_seed (seed);
     else
-        bg_trek_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
+        bg_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
 
     memset (&g, 0, sizeof g);
     g.interactive = isatty (0) ? 1 : 0;
@@ -23001,44 +22029,8 @@ static int bsdg_wargames (int argc, char **argv) {
 
 /* ANSI control strings for the interactive path. */
 #define BG_WORM_CLR   "\033[2J"     /* clear entire screen   */
-#define BG_WORM_HOME  "\033[H"      /* cursor home           */
-#define BG_WORM_HIDE  "\033[?25l"   /* hide cursor           */
-#define BG_WORM_SHOW  "\033[?25h"   /* show cursor           */
-
-/* ---- minimal libc decls not in the shared header set -------------------- */
-/* The host splice provides <stdio.h> <stdlib.h> <string.h> <ctype.h>
- * <stdint.h> <unistd.h> <time.h> <signal.h> <termios.h> <poll.h>
- * <sys/time.h> <math.h>. We additionally touch usleep(); declare just it,
- * matching the glibc/musl prototype (no #include, per the contract). */
-extern int usleep(unsigned int);
-#ifndef SIGHUP
-#define SIGHUP  1
-#endif
-#ifndef SIGINT
-#define SIGINT  2
-#endif
-#ifndef SIGTERM
-#define SIGTERM 15
-#endif
 
 /* ---- deterministic PRNG (xorshift32, seedable) -------------------------- */
-static uint32_t bg_worm_rng = 0x9e3779b9u;
-static void bg_worm_srand(uint32_t s) {
-    bg_worm_rng = s ? s : 0x9e3779b9u;   /* avoid the zero fixed point */
-}
-static uint32_t bg_worm_rand(void) {
-    uint32_t x = bg_worm_rng;
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
-    bg_worm_rng = x;
-    return x;
-}
-/* Uniform-ish value in [0, range); mirrors worm.c rnd()'s role. */
-static int bg_worm_rnd(int range) {
-    if (range <= 0) return 0;
-    return (int)(bg_worm_rand() % (uint32_t)range);
-}
 
 /* ---- game state --------------------------------------------------------- */
 /* The field is a grid of (1-based) cells 1..iw across and 1..ih down; cell
@@ -23093,12 +22085,12 @@ static void bg_worm_prize(bg_worm_game *g) {
         g->gv = 0;
         return;
     }
-    g->gv = bg_worm_rnd(9) + 1;
+    g->gv = bg_range(9) + 1;
     /* Rejection-sample a free cell. With at least one free cell this halts; we
      * also bound the loop and fall back to a linear scan for safety. */
     for (tries = 0; tries < 10000; tries++) {
-        int x = bg_worm_rnd(g->iw) + 1;
-        int y = bg_worm_rnd(g->ih) + 1;
+        int x = bg_range(g->iw) + 1;
+        int y = bg_range(g->ih) + 1;
         if (!g->occ[y][x]) { g->gx = x; g->gy = y; return; }
     }
     {
@@ -23305,59 +22297,14 @@ static void bg_worm_render(const bg_worm_game *g) {
  * loop. Same glyphs as bg_worm_render but with cursor positioning so the field
  * stays put on screen. */
 static void bg_worm_render_ansi(const bg_worm_game *g) {
-    fputs(BG_WORM_HOME, stdout);
+    fputs(BG_HOME, stdout);
     bg_worm_render(g);
     fflush(stdout);
 }
 
 /* ---- terminal raw mode (interactive only) ------------------------------- */
-static struct termios bg_worm_saved_tio;
-static int bg_worm_tio_active = 0;
-static volatile int bg_worm_sig_caught = 0;
-
-static void bg_worm_restore_tty(void) {
-    if (bg_worm_tio_active) {
-        tcsetattr(0, TCSANOW, &bg_worm_saved_tio);
-        bg_worm_tio_active = 0;
-    }
-    fputs(BG_WORM_SHOW, stdout);
-    fflush(stdout);
-}
-
-static void bg_worm_onsig(int dummy) {
-    (void)dummy;
-    bg_worm_sig_caught = 1;
-}
-
-static void bg_worm_raw_tty(void) {
-    struct termios t;
-    if (tcgetattr(0, &bg_worm_saved_tio) != 0) return;
-    t = bg_worm_saved_tio;
-    t.c_lflag &= ~(unsigned)(ICANON | ECHO);
-    t.c_cc[VMIN] = 0;          /* non-blocking-ish read with the poll below */
-    t.c_cc[VTIME] = 0;
-    if (tcsetattr(0, TCSANOW, &t) == 0)
-        bg_worm_tio_active = 1;
-}
 
 /* ---- input source ------------------------------------------------------- */
-/* Read one byte. For the scripted (non-tty) path this is a plain getchar from
- * stdin; EOF returns -1. */
-static int bg_worm_getbyte_stdin(void) {
-    int c = getchar();
-    return (c == EOF) ? -1 : c;
-}
-
-/* Consume an arrow-key escape sequence: we already saw ESC. If the next two
- * bytes are '[' and a letter, return that letter (A/B/C/D); otherwise return 0
- * (treated as an ignorable key). next() yields the next byte or -1 at EOF. */
-static int bg_worm_arrow(int (*next)(void)) {
-    int b = next();
-    if (b != '[') return 0;
-    b = next();
-    if (b == 'A' || b == 'B' || b == 'C' || b == 'D') return b;
-    return 0;
-}
 
 /* ---- the scripted (headless) game loop ---------------------------------- */
 /* Drive the worm from a byte source until EOF, quit, death, or win. When
@@ -23369,11 +22316,11 @@ static int bg_worm_run_scripted(bg_worm_game *g, int quiet) {
     if (!quiet)
         bg_worm_render(g);
 
-    while ((ch = bg_worm_getbyte_stdin()) != -1) {
+    while ((ch = bg_getbyte_stdin()) != -1) {
         int dx = g->lastdx, dy = g->lastdy, run = 1, k;
 
         if (ch == 27) {                       /* ESC: maybe an arrow key */
-            ch = bg_worm_arrow(bg_worm_getbyte_stdin);
+            ch = bg_arrow(bg_getbyte_stdin);
             if (ch == 0) continue;            /* bare ESC / junk: ignore */
         }
 
@@ -23409,36 +22356,19 @@ static int bg_worm_run_scripted(bg_worm_game *g, int quiet) {
 }
 
 /* ---- the interactive (raw-tty) game loop -------------------------------- */
-/* Only entered when isatty(0). Reads single keystrokes via poll(); if no key
- * arrives within the tick the worm keeps moving in its last direction (worm.c
- * uses SIGALRM for this). Restores the terminal on exit and on signals. */
-static int bg_worm_getbyte_poll(int *got) {
-    struct pollfd pfd;
-    unsigned char b;
-    int n;
-    pfd.fd = 0; pfd.events = POLLIN;
-    n = poll(&pfd, 1, 0);
-    if (n <= 0 || !(pfd.revents & POLLIN)) { *got = 0; return 0; }
-    n = (int)read(0, &b, 1);
-    if (n <= 0) { *got = -1; return 0; }      /* EOF on the tty */
-    *got = 1;
-    return b;
-}
 
 static int bg_worm_run_interactive(bg_worm_game *g, unsigned int tick_us) {
     int rc = 0;
 
-    signal(SIGHUP,  bg_worm_onsig);
-    signal(SIGINT,  bg_worm_onsig);
-    signal(SIGTERM, bg_worm_onsig);
-    bg_worm_raw_tty();
-    fputs(BG_WORM_HIDE, stdout);
+    bg_catch_signals ();
+    bg_raw_tty();
+    fputs(BG_HIDE, stdout);
     fputs(BG_WORM_CLR,  stdout);
     bg_worm_render_ansi(g);
 
-    while (!g->dead && !g->won && !bg_worm_sig_caught) {
+    while (!g->dead && !g->won && !bg_sig_caught) {
         int dx = g->lastdx, dy = g->lastdy, run = 1;
-        int got = 0, b = bg_worm_getbyte_poll(&got);
+        int got = 0, b = bg_getbyte_poll(&got, 0);
         int moved_dir = 0;
 
         if (got < 0) break;                   /* EOF on the tty */
@@ -23447,9 +22377,9 @@ static int bg_worm_run_interactive(bg_worm_game *g, unsigned int tick_us) {
             if (b == 27) {                    /* arrow escape */
                 int g2 = 0, c;
                 /* drain the rest of the sequence without blocking */
-                c = bg_worm_getbyte_poll(&g2);
+                c = bg_getbyte_poll(&g2, 0);
                 if (g2 > 0 && c == '[') {
-                    c = bg_worm_getbyte_poll(&g2);
+                    c = bg_getbyte_poll(&g2, 0);
                     if (g2 > 0) b = c; else b = 0;
                 } else b = 0;
             }
@@ -23470,8 +22400,8 @@ static int bg_worm_run_interactive(bg_worm_game *g, unsigned int tick_us) {
         if (tick_us) usleep(tick_us);
     }
 
-    bg_worm_restore_tty();
-    fputs(BG_WORM_HOME, stdout);
+    bg_restore_tty();
+    fputs(BG_HOME, stdout);
     if (g->won) {
         printf("\nYou won!\nYour final score was %d\n\n", g->score);
     } else if (g->dead) {
@@ -23485,15 +22415,6 @@ static int bg_worm_run_interactive(bg_worm_game *g, unsigned int tick_us) {
 }
 
 /* ---- argument helpers --------------------------------------------------- */
-static int bg_worm_parse_int(const char *s, long *out) {
-    char *ep;
-    long v;
-    if (!s || !*s) return -1;
-    v = strtol(s, &ep, 10);
-    if (ep == s || *ep) return -1;
-    *out = v;
-    return 0;
-}
 
 /* ---- selftest ----------------------------------------------------------- */
 /* Deterministic, no terminal: build a small field, drive scripted moves, and
@@ -23562,14 +22483,14 @@ static int bg_worm_selftest(void) {
         memset(h, 0, sizeof *h);
         h->iw = 12; h->ih = 6;
         bg_worm_life(h, 3);
-        bg_worm_srand(99u);
+        bg_srand(99u);
         bg_worm_prize(h);  x1 = h->gx; y1 = h->gy;
         if (h->occ[y1][x1]) ok = 0;                 /* never on the body      */
         if (h->gv < 1 || h->gv > 9) ok = 0;         /* digit in range         */
         memset(h, 0, sizeof *h);
         h->iw = 12; h->ih = 6;
         bg_worm_life(h, 3);
-        bg_worm_srand(99u);
+        bg_srand(99u);
         bg_worm_prize(h);  x2 = h->gx; y2 = h->gy;
         if (x1 != x2 || y1 != y2) ok = 0;           /* reproducible           */
     }
@@ -23621,7 +22542,7 @@ static int bsdg_worm(int argc, char **argv) {
         if (strcmp(a, "--quiet") == 0) { quiet = 1; continue; }
         if (strcmp(a, "--seed") == 0) {
             long v;
-            if (i + 1 >= argc || bg_worm_parse_int(argv[++i], &v) < 0) {
+            if (i + 1 >= argc || bg_parse_int(argv[++i], &v) < 0) {
                 fputs("worm: --seed needs an integer\n", stderr);
                 return 2;
             }
@@ -23629,7 +22550,7 @@ static int bsdg_worm(int argc, char **argv) {
         }
         if (strcmp(a, "--cols") == 0) {
             long v;
-            if (i + 1 >= argc || bg_worm_parse_int(argv[++i], &v) < 0 || v < 5) {
+            if (i + 1 >= argc || bg_parse_int(argv[++i], &v) < 0 || v < 5) {
                 fputs("worm: --cols needs an integer >= 5\n", stderr);
                 return 2;
             }
@@ -23637,7 +22558,7 @@ static int bsdg_worm(int argc, char **argv) {
         }
         if (strcmp(a, "--lines") == 0) {
             long v;
-            if (i + 1 >= argc || bg_worm_parse_int(argv[++i], &v) < 0 || v < 3) {
+            if (i + 1 >= argc || bg_parse_int(argv[++i], &v) < 0 || v < 3) {
                 fputs("worm: --lines needs an integer >= 3\n", stderr);
                 return 2;
             }
@@ -23650,7 +22571,7 @@ static int bsdg_worm(int argc, char **argv) {
         /* positional: initial size, like worm(6) */
         {
             long v;
-            if (have_size || bg_worm_parse_int(a, &v) < 0 || v < 0) {
+            if (have_size || bg_parse_int(a, &v) < 0 || v < 0) {
                 fputs("worm: bad size argument\n", stderr);
                 return 2;
             }
@@ -23664,10 +22585,10 @@ static int bsdg_worm(int argc, char **argv) {
         long c = 80, l = 24;
         const char *e;
         if (cols > 0)       c = cols;
-        else if ((e = getenv("COLUMNS")) && bg_worm_parse_int(e, &c) == 0 && c >= 5) ;
+        else if ((e = getenv("COLUMNS")) && bg_parse_int(e, &c) == 0 && c >= 5) ;
         else                c = 80;
         if (lines > 0)      l = lines;
-        else if ((e = getenv("LINES")) && bg_worm_parse_int(e, &l) == 0 && l >= 3) ;
+        else if ((e = getenv("LINES")) && bg_parse_int(e, &l) == 0 && l >= 3) ;
         else                l = 24;
         if (c < 5) c = 5;
         if (l < 3) l = 3;
@@ -23680,10 +22601,10 @@ static int bsdg_worm(int argc, char **argv) {
     memset(g, 0, sizeof *g);
     g->iw = iw; g->ih = ih;
 
-    bg_worm_srand(have_seed ? (uint32_t)seed : 0x9e3779b9u);
+    bg_srand(have_seed ? (uint32_t)seed : 0x9e3779b9u);
     /* If unseeded *and* interactive, vary the food like the original. */
     if (!have_seed && isatty(0))
-        bg_worm_srand((uint32_t)time(NULL) ^ (uint32_t)getpid());
+        bg_srand((uint32_t)time(NULL) ^ (uint32_t)getpid());
 
     bg_worm_life(g, have_size ? (int)size : BG_WORM_LENGTH);
     bg_worm_prize(g);
@@ -23740,9 +22661,6 @@ static int bsdg_worm(int argc, char **argv) {
 
 /* ANSI control strings. */
 #define BG_WORMS_CLR   "\033[2J"     /* clear entire screen           */
-#define BG_WORMS_HOME  "\033[H"      /* cursor to row 1, col 1        */
-#define BG_WORMS_HIDE  "\033[?25l"   /* hide cursor                   */
-#define BG_WORMS_SHOW  "\033[?25h"   /* show cursor                   */
 
 /* Hard caps so a bogus --cols/--lines/-l/-n cannot blow up allocation. */
 #define BG_WORMS_MAXDIM 1000
@@ -23825,43 +22743,6 @@ struct bg_worms_worm {
     int *ypos;           /* length-long ring of row positions            */
 };
 
-/* Set by the signal handler during the interactive (tty) loop. */
-static volatile int bg_worms_sig_caught = 0;
-static void bg_worms_onsig(int dummy) {
-    (void)dummy;
-    bg_worms_sig_caught = 1;
-}
-
-/* Deterministic xorshift32 PRNG (seedable). Seeded from a fixed default so
- * --frames output is reproducible; --seed N overrides it. */
-static uint32_t bg_worms_rng = 0x9e3779b9u;
-static void bg_worms_srand(uint32_t s) {
-    bg_worms_rng = s ? s : 0x9e3779b9u;   /* avoid the zero fixed point */
-}
-static uint32_t bg_worms_rand(void) {
-    uint32_t x = bg_worms_rng;
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
-    bg_worms_rng = x;
-    return x;
-}
-
-/* Move the cursor to (row r, col c). The oracle uses 0-based curses coords;
- * ANSI CUP is 1-based, so callers pass curses (y,x) to the addch/addstr
- * helpers which add 1. Negative coords are clamped to the visible region. */
-static void bg_worms_move(int r, int c) {
-    if (r < 1) r = 1;
-    if (c < 1) c = 1;
-    printf("\033[%d;%dH", r, c);
-}
-
-/* Emit one character at curses-coords (y, x) (0-based, like the oracle). */
-static void bg_worms_addch(int y, int x, int ch) {
-    bg_worms_move(y + 1, x + 1);
-    putchar(ch);
-}
-
 /* Select the heading-transition table for the cell (x, y) given the field
  * extent: last = CO-1 (rightmost column), bottom = LI-1 (bottom row). This is
  * the exact corner/edge/interior decision tree from the oracle. */
@@ -23875,18 +22756,6 @@ static const struct bg_worms_options *bg_worms_table(int x, int y,
              : (y == bottom ? bg_worms_lowright : bg_worms_right);
     return !y ? bg_worms_upper
          : (y == bottom ? bg_worms_lower : bg_worms_normal);
-}
-
-/* Parse a base-10 integer from s into *out. Returns 0 on success, -1 if s is
- * empty or has trailing junk. */
-static int bg_worms_parse_int(const char *s, long *out) {
-    char *ep;
-    long v;
-    if (!s || !*s) return -1;
-    v = strtol(s, &ep, 10);
-    if (ep == s || *ep) return -1;
-    *out = v;
-    return 0;
 }
 
 static int bsdg_worms(int argc, char **argv) {
@@ -23916,35 +22785,35 @@ static int bsdg_worms(int argc, char **argv) {
             selftest = 1;
         } else if (strcmp(a, "--frames") == 0) {
             long v;
-            if (i + 1 >= argc || bg_worms_parse_int(argv[++i], &v) < 0 || v < 0) {
+            if (i + 1 >= argc || bg_parse_int(argv[++i], &v) < 0 || v < 0) {
                 fputs("worms: --frames needs a non-negative count\n", stderr);
                 return 2;
             }
             frames = v;
         } else if (strcmp(a, "--seed") == 0) {
             long v;
-            if (i + 1 >= argc || bg_worms_parse_int(argv[++i], &v) < 0) {
+            if (i + 1 >= argc || bg_parse_int(argv[++i], &v) < 0) {
                 fputs("worms: --seed needs an integer\n", stderr);
                 return 2;
             }
             want_seed = v; have_seed = 1;
         } else if (strcmp(a, "--cols") == 0) {
             long v;
-            if (i + 1 >= argc || bg_worms_parse_int(argv[++i], &v) < 0 || v < 2) {
+            if (i + 1 >= argc || bg_parse_int(argv[++i], &v) < 0 || v < 2) {
                 fputs("worms: --cols needs an integer >= 2\n", stderr);
                 return 2;
             }
             cols_arg = v;
         } else if (strcmp(a, "--lines") == 0) {
             long v;
-            if (i + 1 >= argc || bg_worms_parse_int(argv[++i], &v) < 0 || v < 2) {
+            if (i + 1 >= argc || bg_parse_int(argv[++i], &v) < 0 || v < 2) {
                 fputs("worms: --lines needs an integer >= 2\n", stderr);
                 return 2;
             }
             lines_arg = v;
         } else if (strcmp(a, "-d") == 0) {
             long v;
-            if (i + 1 >= argc || bg_worms_parse_int(argv[++i], &v) < 0 ||
+            if (i + 1 >= argc || bg_parse_int(argv[++i], &v) < 0 ||
                 v < 1 || v > 1000) {
                 fputs("worms: invalid delay (1-1000)\n", stderr);
                 return 2;
@@ -23952,7 +22821,7 @@ static int bsdg_worms(int argc, char **argv) {
             delay = (unsigned int)v * 1000u;   /* ms -> us */
         } else if (strcmp(a, "-l") == 0) {
             long v;
-            if (i + 1 >= argc || bg_worms_parse_int(argv[++i], &v) < 0 ||
+            if (i + 1 >= argc || bg_parse_int(argv[++i], &v) < 0 ||
                 v < 2 || v > BG_WORMS_MAXLEN) {
                 fputs("worms: invalid length (2-1024)\n", stderr);
                 return 2;
@@ -23960,7 +22829,7 @@ static int bsdg_worms(int argc, char **argv) {
             length = (int)v;
         } else if (strcmp(a, "-n") == 0) {
             long v;
-            if (i + 1 >= argc || bg_worms_parse_int(argv[++i], &v) < 0 ||
+            if (i + 1 >= argc || bg_parse_int(argv[++i], &v) < 0 ||
                 v < 1 || v > BG_WORMS_MAXNUM) {
                 fputs("worms: invalid number of worms (1-1024)\n", stderr);
                 return 2;
@@ -23976,7 +22845,7 @@ static int bsdg_worms(int argc, char **argv) {
         }
     }
 
-    bg_worms_srand(have_seed ? (uint32_t)want_seed : 0x9e3779b9u);
+    bg_srand(have_seed ? (uint32_t)want_seed : 0x9e3779b9u);
 
     /* ---- field geometry ------------------------------------------------ */
     /* Unlike rain(6), worms uses the whole COLS x LINES screen. Size comes
@@ -23985,10 +22854,10 @@ static int bsdg_worms(int argc, char **argv) {
         long c = 80, l = 24;
         const char *e;
         if (cols_arg > 0)            c = cols_arg;
-        else if ((e = getenv("COLUMNS")) && bg_worms_parse_int(e, &c) == 0 && c > 0) ;
+        else if ((e = getenv("COLUMNS")) && bg_parse_int(e, &c) == 0 && c > 0) ;
         else                         c = 80;
         if (lines_arg > 0)           l = lines_arg;
-        else if ((e = getenv("LINES")) && bg_worms_parse_int(e, &l) == 0 && l > 0) ;
+        else if ((e = getenv("LINES")) && bg_parse_int(e, &l) == 0 && l > 0) ;
         else                         l = 24;
         if (c < 2) c = 2;
         if (l < 2) l = 2;
@@ -24006,10 +22875,10 @@ static int bsdg_worms(int argc, char **argv) {
         uint32_t a, b;
 
         /* PRNG must be reproducible from a fixed seed. */
-        bg_worms_srand(12345u);
-        a = bg_worms_rand();
-        bg_worms_srand(12345u);
-        b = bg_worms_rand();
+        bg_srand(12345u);
+        a = bg_rand();
+        bg_srand(12345u);
+        b = bg_rand();
         if (a != b) ok = 0;
 
         /* xinc/yinc are unit steps; headings must move exactly one cell. */
@@ -24109,10 +22978,8 @@ static int bsdg_worms(int argc, char **argv) {
             /* Finite ceiling so a faked tty cannot loop unbounded in a
              * harness; a real user Ctrl-C's out via the handler first. */
             limit = 1000000000L;
-            signal(SIGHUP,  bg_worms_onsig);
-            signal(SIGINT,  bg_worms_onsig);
-            signal(SIGTERM, bg_worms_onsig);
-            fputs(BG_WORMS_HIDE, stdout);
+            bg_catch_signals ();
+            fputs(BG_HIDE, stdout);
             fputs(BG_WORMS_CLR,  stdout);
             restore = 1;
         } else {
@@ -24126,7 +22993,7 @@ static int bsdg_worms(int argc, char **argv) {
             static const char fld[] = "WORM";
             int fi = 0;
             for (y = 0; y < LI; y++) {
-                bg_worms_move(y + 1, 1);
+                bg_move(y + 1, 1);
                 for (x = 0; x < CO; x++) {
                     putchar(fld[fi++]);
                     if (!fld[fi]) fi = 0;
@@ -24138,7 +23005,7 @@ static int bsdg_worms(int argc, char **argv) {
         {
             long f;
             for (f = 0; f < limit; f++) {
-                if (interactive && bg_worms_sig_caught)
+                if (interactive && bg_sig_caught)
                     break;
 
                 for (n = 0; n < number; n++) {
@@ -24151,7 +23018,7 @@ static int bsdg_worms(int argc, char **argv) {
                     if (w->xpos[h] < 0) {
                         y = w->ypos[h] = bottom;
                         x = w->xpos[h] = 0;
-                        bg_worms_addch(y, x, bg_worms_flavor[n % 8]);
+                        bg_addch(y, x, bg_worms_flavor[n % 8]);
                         ref[y][x]++;
                     } else {
                         x = w->xpos[h];
@@ -24169,7 +23036,7 @@ static int bsdg_worms(int argc, char **argv) {
                         int x1 = w->xpos[h];
                         int y1 = w->ypos[h];
                         if (--ref[y1][x1] == 0)
-                            bg_worms_addch(y1, x1, trail);
+                            bg_addch(y1, x1, trail);
                     }
 
                     /* Choose a new heading legal for this cell. */
@@ -24178,7 +23045,7 @@ static int bsdg_worms(int argc, char **argv) {
                         w->orientation = op->opts[0];
                     else if (op->nopts > 1)
                         w->orientation =
-                            op->opts[(int)(bg_worms_rand() % (uint32_t)op->nopts)];
+                            op->opts[(int)(bg_rand() % (uint32_t)op->nopts)];
                     /* nopts==0: keep heading (unreachable for a legal worm). */
 
                     /* Step the head and paint it. */
@@ -24186,14 +23053,14 @@ static int bsdg_worms(int argc, char **argv) {
                     x += bg_worms_xinc[w->orientation];
                     if (x < 0) x = 0; else if (x > last) x = last;
                     if (y < 0) y = 0; else if (y > bottom) y = bottom;
-                    bg_worms_addch(y, x, bg_worms_flavor[n % 8]);
+                    bg_addch(y, x, bg_worms_flavor[n % 8]);
                     w->ypos[h] = y;
                     w->xpos[h] = x;
                     ref[y][x]++;
                 }
 
                 /* Park the cursor out of the way and flush this frame. */
-                bg_worms_move(LI, CO);
+                bg_move(LI, CO);
                 fflush(stdout);
 
                 if (interactive && delay)
@@ -24202,8 +23069,8 @@ static int bsdg_worms(int argc, char **argv) {
         }
 
         if (restore) {
-            fputs(BG_WORMS_SHOW, stdout);
-            fputs(BG_WORMS_HOME, stdout);
+            fputs(BG_SHOW, stdout);
+            fputs(BG_HOME, stdout);
             fflush(stdout);
         }
 
@@ -24486,35 +23353,6 @@ typedef struct {
     int lastchance;         /* wumpus-wakes accumulator (mirrors upstream) */
 } bg_wump_game;
 
-/* ---- private seeded PRNG (xorshift64*) ----------------------------------- */
-static uint64_t bg_wump_state = 0x9e3779b97f4a7c15ULL;
-
-static void bg_wump_seed (uint64_t s) {
-    s ^= 0x9e3779b97f4a7c15ULL;
-    s = (s ^ (s >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    s = (s ^ (s >> 27)) * 0x94d049bb133111ebULL;
-    s ^= s >> 31;
-    if (s == 0)
-        s = 0x9e3779b97f4a7c15ULL;
-    bg_wump_state = s;
-}
-
-static uint64_t bg_wump_next (void) {
-    uint64_t x = bg_wump_state;
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    bg_wump_state = x;
-    return x;
-}
-
-/* uniform in [0,n), n > 0; this is our stand-in for random()%n */
-static int bg_wump_rand (int n) {
-    if (n <= 0)
-        return 0;
-    return (int) (bg_wump_next () % (uint64_t) n);
-}
-
 /* ---- helpers ------------------------------------------------------------- */
 static int bg_wump_gcd (int a, int b) {
     int r = a % b;
@@ -24584,7 +23422,7 @@ static void bg_wump_cave_init (bg_wump_game *g) {
             g->cave[i].tunnel[j] = -1;
 
     do {
-        delta = bg_wump_rand (g->room_num - 1) + 1;
+        delta = bg_nrandom (g->room_num - 1) + 1;
     } while (bg_wump_gcd (g->room_num, delta + 1) != 1);
 
     for (i = 1; i <= g->room_num; ++i) {
@@ -24598,12 +23436,12 @@ static void bg_wump_cave_init (bg_wump_game *g) {
             if (g->cave[i].tunnel[j] != -1)
                 continue;
         try_again:
-            link = bg_wump_rand (g->room_num) + 1;
+            link = bg_nrandom (g->room_num) + 1;
             for (k = 0; k < j; k++)
                 if (g->cave[i].tunnel[k] == link)
                     goto try_again;
             g->cave[i].tunnel[j] = link;
-            if (bg_wump_rand (2) == 1)
+            if (bg_nrandom (2) == 1)
                 continue;
             for (k = 0; k < g->link_num; ++k) {
                 if (g->cave[link].tunnel[k] == i)
@@ -24620,12 +23458,6 @@ static void bg_wump_cave_init (bg_wump_game *g) {
                sizeof (g->cave[i].tunnel[0]), bg_wump_int_compare);
 }
 
-static void bg_wump_clear_things (bg_wump_game *g) {
-    int i;
-    for (i = 1; i <= g->room_num; ++i)
-        g->cave[i].has_a_bat = g->cave[i].has_a_pit = 0;
-}
-
 /* Place bats, pits, wumpus and player. Faithful to initialize_things_in_cave(),
  * including its quirk that pits may share a room with a bat. */
 static void bg_wump_init_things (bg_wump_game *g) {
@@ -24636,22 +23468,22 @@ static void bg_wump_init_things (bg_wump_game *g) {
 
     for (i = 0; i < g->bat_num; ++i) {
         do {
-            loc = bg_wump_rand (g->room_num) + 1;
+            loc = bg_nrandom (g->room_num) + 1;
         } while (g->cave[loc].has_a_bat);
         g->cave[loc].has_a_bat = 1;
     }
 
     for (i = 0; i < g->pit_num; ++i) {
         do {
-            loc = bg_wump_rand (g->room_num) + 1;
+            loc = bg_nrandom (g->room_num) + 1;
         } while (g->cave[loc].has_a_pit && g->cave[loc].has_a_bat);
         g->cave[loc].has_a_pit = 1;
     }
 
-    g->wumpus_loc = bg_wump_rand (g->room_num) + 1;
+    g->wumpus_loc = bg_nrandom (g->room_num) + 1;
 
     do {
-        g->player_loc = bg_wump_rand (g->room_num) + 1;
+        g->player_loc = bg_nrandom (g->room_num) + 1;
     } while (g->player_loc == g->wumpus_loc);
 }
 
@@ -24686,7 +23518,7 @@ static int bg_wump_wump_nearby (bg_wump_game *g) {
 }
 
 static void bg_wump_move_wump (bg_wump_game *g) {
-    g->wumpus_loc = g->cave[g->wumpus_loc].tunnel[bg_wump_rand (g->link_num)];
+    g->wumpus_loc = g->cave[g->wumpus_loc].tunnel[bg_nrandom (g->link_num)];
 }
 
 /* ---- room description ---------------------------------------------------- */
@@ -24814,7 +23646,7 @@ static int bg_wump_move_to (bg_wump_game *g, const char *room_number, FILE *in) 
 
     if (!tunnel_available) {
         fputs ("*Oof!*  (You hit the wall)\n", stdout);
-        if (bg_wump_rand (6) == 1) {
+        if (bg_nrandom (6) == 1) {
             fputs ("Your colorful comments awaken the wumpus!\n", stdout);
             bg_wump_move_wump (g);
             if (g->wumpus_loc == g->player_loc) {
@@ -24826,7 +23658,7 @@ static int bg_wump_move_to (bg_wump_game *g, const char *room_number, FILE *in) 
     }
 
     if (next_room == g->room_num + 1) {
-        next_room = bg_wump_rand (g->room_num) + 1;
+        next_room = bg_nrandom (g->room_num) + 1;
         bg_wump_jump (next_room);
     }
 
@@ -24837,7 +23669,7 @@ static int bg_wump_move_to (bg_wump_game *g, const char *room_number, FILE *in) 
             return 1;
         }
         if (g->cave[next_room].has_a_pit) {
-            if (bg_wump_rand (12) < 2) {
+            if (bg_nrandom (12) < 2) {
                 bg_wump_pit_survive ();
                 return 0;
             } else {
@@ -24849,7 +23681,7 @@ static int bg_wump_move_to (bg_wump_game *g, const char *room_number, FILE *in) 
             printf (
 "*flap*  *flap*  *flap*  (humongous bats pick you up and move you%s!)\n",
                     just_moved_by_bats ? " again" : "");
-            next_room = g->player_loc = bg_wump_rand (g->room_num) + 1;
+            next_room = g->player_loc = bg_nrandom (g->room_num) + 1;
             just_moved_by_bats = 1;
         } else
             break;
@@ -24888,11 +23720,11 @@ static int bg_wump_shoot (bg_wump_game *g, char *room_list) {
             if (next > g->room_num) {
                 fputs (
 "A faint gleam tells you the arrow has gone through a magic tunnel!\n", stdout);
-                arrow_location = bg_wump_rand (g->room_num) + 1;
+                arrow_location = bg_nrandom (g->room_num) + 1;
             } else
                 arrow_location = next;
         } else {
-            link = bg_wump_rand (g->link_num);
+            link = bg_nrandom (g->link_num);
             if (link == g->player_loc)
                 printf (
 "*thunk*  The arrow can't find a way from %d to %d and flys back into\n"
@@ -24909,7 +23741,7 @@ static int bg_wump_shoot (bg_wump_game *g, char *room_list) {
             arrow_location = g->cave[arrow_location].tunnel[link];
             break;
         }
-        chance = bg_wump_rand (10);
+        chance = bg_nrandom (10);
         if (roomcnt == 3 && chance < 2) {
             fputs (
 "Your bowstring breaks!  *twaaaaaang*\n"
@@ -24936,11 +23768,11 @@ static int bg_wump_shoot (bg_wump_game *g, char *room_list) {
     }
 
     /* each time you shoot, it's more likely the wumpus moves */
-    if (bg_wump_rand (g->level == BG_WUMP_EASY ? 12 : 9) < (g->lastchance += 2)) {
+    if (bg_nrandom (g->level == BG_WUMP_EASY ? 12 : 9) < (g->lastchance += 2)) {
         bg_wump_move_wump (g);
         if (g->wumpus_loc == g->player_loc)
             bg_wump_wump_kill ();
-        g->lastchance = bg_wump_rand (3);
+        g->lastchance = bg_nrandom (3);
     }
     return 0;
 }
@@ -25038,7 +23870,7 @@ static int bg_wump_selftest (void) {
     g.interactive = 0;
     g.lastchance = 2;
 
-    bg_wump_seed (4242);
+    bg_seed (4242);
     bg_wump_cave_init (&g);
 
     /* 1) every room has link_num tunnels, each a valid room number, sorted
@@ -25104,7 +23936,7 @@ static int bg_wump_selftest (void) {
         h.bat_num = BG_WUMP_BATS;
         h.pit_num = BG_WUMP_PITS;
         h.level = BG_WUMP_EASY;
-        bg_wump_seed (4242);
+        bg_seed (4242);
         bg_wump_cave_init (&h);
         for (j = 0; j < h.link_num; j++)
             fail |= (h.cave[1].tunnel[j] == g.cave[1].tunnel[j]) ? 0 : 1;
@@ -25218,13 +24050,13 @@ static int bsdg_wump (int argc, char **argv) {
         }
     }
     if (seeded)
-        bg_wump_seed (seed);
+        bg_seed (seed);
     else
-        bg_wump_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
+        bg_seed ((uint64_t) time (NULL) ^ (uint64_t) getpid ());
 
     if (g.level == BG_WUMP_HARD) {
-        g.bat_num += bg_wump_rand (g.room_num / 2) + 1;
-        g.pit_num += bg_wump_rand (g.room_num / 2) + 1;
+        g.bat_num += bg_nrandom (g.room_num / 2) + 1;
+        g.pit_num += bg_nrandom (g.room_num / 2) + 1;
     }
 
     if (g.bat_num > g.room_num / 2) {
@@ -25387,7 +24219,13 @@ bsdgames_builtin (WORD_LIST *list)
     if (!g) { builtin_error ("unknown game or subcommand: %s (try list)", cmd); return EX_USAGE; }
     int argc; char **argv = bsdg_argv (list->next, &argc);
     if (!argv) { builtin_error ("out of memory"); return EXECUTION_FAILURE; }
+    struct sigaction shell_action[BG_NSIGNALS];
+    for (int i = 0; i < BG_NSIGNALS; i++)
+        sigaction (bg_signals[i], NULL, &shell_action[i]);
+    bg_sig_caught = 0;
     int rr = g->fn (argc, argv);
+    for (int i = 0; i < BG_NSIGNALS; i++)
+        sigaction (bg_signals[i], &shell_action[i], NULL);
     free (argv);
     /* POSIX input fflush rewinds unread bytes on seekable files before Bash
        restores fd 0. This also handles reopening the very same inode. Pipes

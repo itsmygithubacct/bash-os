@@ -474,6 +474,7 @@ check pty-primitives python3 tests/pty-primitives.py out/bash
 check large-smoke python3 tests/large-smoke.py out/bash
 check 'uclampset setters and validation' python3 tests/sol-uclampset.py out/bash
 check 'bsdgames byte and stream contracts' python3 tests/sol-bsdgames-contracts.py out/bash
+check 'a game with a screen and the signals of the shell' python3 tests/bsdgames-signals.py out/bash
 check helper-smoke python3 tests/helper-smoke.py out/bash
 check procstat-smoke python3 tests/procstat-smoke.py out/bash
 check final-smoke python3 tests/final-smoke.py out/bash
