@@ -1570,8 +1570,15 @@ bc_loop (struct bc_clock *c)
         int there = stat (dir, &st) == 0;
         if (first || (next && next <= ts.tv_sec)
             || (there && (st.st_mtim.tv_sec != seen.tv_sec || st.st_mtim.tv_nsec != seen.tv_nsec))) {
-            /* Noted before the look, so a job queued during it is seen next. */
-            if (there) seen = st.st_mtim;
+            /* Noted before the look, so a job queued during it is seen next.
+               Two changes within one tick of the kernel's clock get the same
+               time: one less than a second old is not noted, but looked at
+               again. */
+            seen = (struct timespec) { 0, 0 };
+            if (there) {
+                long long age = (ts.tv_sec - st.st_mtim.tv_sec) * 1000000000LL + ts.tv_nsec - st.st_mtim.tv_nsec;
+                if (age >= 1000000000LL || age <= -1000000000LL) seen = st.st_mtim;
+            }
             next = bc_poll_atjobs (ts.tv_sec);
             first = 0;
         }

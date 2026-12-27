@@ -170,6 +170,29 @@ class CronTests(unittest.TestCase):
                 daemon.kill()
                 daemon.wait()
 
+    def test_a_job_queued_within_one_clock_tick_is_seen(self):
+        """Two changes of the queue within one tick of the kernel's clock
+        leave the same time on it. The daemon must not miss the second."""
+        jobs = self.spool / "atjobs"
+        jobs.mkdir(parents=True, mode=0o700)
+        self.spool.chmod(0o700)
+        daemon = subprocess.Popen([BINARY, "--norc", "-c", "cron run"], env=self.env, start_new_session=True)
+        try:
+            time.sleep(1.5 - time.time() % 1)
+            os.utime(jobs)
+            before = jobs.stat().st_mtime_ns
+            time.sleep(1.2 - time.time() % 1)       # the daemon has looked since
+            result = self.shell("at now", data=b"echo seen >>%s" % str(self.log).encode())
+            self.assertEqual(result.returncode, 0, result.stderr)
+            os.utime(jobs, ns=(before, before))
+            end = time.monotonic() + 5
+            while not self.log.exists() and time.monotonic() < end:
+                time.sleep(0.1)
+            self.assertTrue(self.log.exists(), "the job was not started")
+        finally:
+            daemon.terminate()
+            daemon.wait()
+
     def test_a_later_queue_is_nicer(self):
         for queue in "ace":
             result = self.shell("at -q %s now" % queue, data=b"echo %s $(nice) >>%s\n" % (queue.encode(), str(self.log).encode()))
