@@ -76,7 +76,7 @@ typedef struct {
     long  vsize_bytes;
     long  maj_flt;           /* field 12 */
     long  min_flt;           /* field 10 */
-    unsigned long long start_code, end_code;   /* fields 26 and 27 */
+    unsigned long long start_code, end_code, start_stack;   /* fields 26-28 */
     unsigned long long sig_pnd, sig_blk, sig_ign, sig_cgt;  /* status masks */
 } bps_proc;
 
@@ -232,6 +232,7 @@ bps_read_task (int pid, int tid, bps_proc *p)
     p->maj_flt = (long) f[12];
     p->min_flt = (long) f[10];
     p->start_code = (unsigned long long) f[26]; p->end_code = (unsigned long long) f[27];
+    p->start_stack = (unsigned long long) f[28];
     p->vmrss_kb = -1;
 
     /* uid: read /proc/PID/status. */
@@ -357,10 +358,11 @@ bps_lookup_user (const char *name, uid_t uid)
 }
 
 static int bps_bsd_n, bps_bsd_c, bps_bsd_e, bps_m_row;
+static size_t bps_sample_row;
 /* --cumulative (BSD S): bsdtime, %cpu, c and cp add the CPU time of
    waited-for children. --signames: signal masks as names. -D: the lstart
    strftime format (r85-a3-013). */
-static int bps_cumulative, bps_signames;
+static int bps_cumulative, bps_signames, bps_short_masks;
 static char bps_lstart_fmt[256];
 
 static const char *
@@ -627,7 +629,7 @@ bps_fmt_aux_time (long ticks, char *buf, size_t bufsz)
     long ticks_per_sec = sysconf (_SC_CLK_TCK);
     if (ticks_per_sec <= 0) ticks_per_sec = 100;
     long total_secs = ticks / ticks_per_sec;
-    snprintf (buf, bufsz, "%ld:%02ld", total_secs / 60, total_secs % 60);
+    snprintf (buf, bufsz, "%3ld:%02ld", total_secs / 60, total_secs % 60);
 }
 
 /* Procps reports lifetime CPU usage, truncated to one decimal place. */
@@ -930,7 +932,7 @@ bps_usage_error (const char *why)
    observed procps-ng layout: each key has a header, a minimum width and an
    alignment. Columns are separated by one blank. A left-aligned text value
    wider than its column is cut to the width unless it is the last column;
-   user and group names are cut with a '+' mark everywhere. A right-aligned
+   truncated user and group names end in '+'. A right-aligned
    value wider than its column takes blanks from the left, keeping one
    blank after the previous value, and later columns move over by what it
    could not take. */
@@ -943,13 +945,15 @@ typedef enum {
     K_TIME, K_BSDTIME, K_STIME, K_START, K_BSDSTART, K_LSTART, K_ETIME, K_ETIMES,
     K_PCPU, K_PMEM, K_C, K_RSS, K_VSZ, K_SZ,
     K_NI, K_PRI, K_OPRI, K_PRIORITY, K_PSR, K_CLS, K_POLICY, K_SCHED, K_RTPRIO, K_F,
-    K_TTY, K_WCHAN, K_ADDR, K_EXE, K_TTYBYTES,
+    K_TTY, K_WCHAN, K_ADDR, K_EXE, K_STACK,
     K_MAJFLT, K_TRS, K_DRS, K_PENDING, K_BLOCKED, K_IGNORED, K_CAUGHT,
     K_CPUTIMES, K_NS_PID, K_NS_MNT, K_NS_NET, K_NS_IPC, K_NS_UTS, K_NS_USER,
     K_NS_CGROUP, K_NS_TIME, K_LABEL, K_REG, K_DASH,
     K_MINFLT, K_SIZE, K_CP, K_CGROUP, K_PSS, K_USS, K_RBYTES, K_WBYTES,
     K_RCHARS, K_WCHARS, K_ROPS, K_WOPS, K_NUMA, K_LUID,
-    K_SGI_P, K_WCBYTES, K_LXC, K_AGID, K_AGNICE, K_CUC, K_CUU
+    K_SGI_P, K_WCBYTES, K_LXC, K_AGID, K_AGNICE, K_CUC, K_CUU,
+    K_PRI_API, K_PRI_BAR, K_PRI_BAZ, K_PRI_FOO, K_BYTES, K_LIM, K_SLICE,
+    K_LEFT, K_LEFT2, K_RIGHT, K_RIGHT2, K_UNLIMITED, K_UNLIMITED2
 } bps_col;
 
 #define BPS_NUM   0x1     /* sorts numerically */
@@ -957,7 +961,7 @@ typedef enum {
 #define BPS_CUT   0x4     /* text cut to the width unless last */
 
 typedef struct {
-    const char *name;     /* -o name; '_' names are internal to the built-in formats */
+    const char *name;     /* -o name or private format key */
     const char *header;
     int width;
     char align;           /* 'L' or 'R' */
@@ -1076,22 +1080,21 @@ static const bps_key bps_keys[] = {
     { "addr",       "ADDR",     4, 'R', 0, K_ADDR },
     { "_addrl",     "ADDR",     4, 'L', 0, K_ADDR },
     { "exe",        "EXE",     27, 'L', BPS_CUT, K_EXE },
-    { "ttybytes",   "TTYBYTES", 8, 'L', 0, K_TTYBYTES },
     { "maj_flt",    "MAJFL",    6, 'R', BPS_NUM, K_MAJFLT },
     { "majflt",     "MAJFLT",   6, 'R', BPS_NUM, K_MAJFLT },
     { "trs",        "TRS",      4, 'R', BPS_NUM, K_TRS },
     { "_trs5",      "TRS",      5, 'R', BPS_NUM, K_TRS },
     { "drs",        "DRS",      5, 'R', BPS_NUM, K_DRS },
-    { "pending",    "PENDING", 16, 'R', 0, K_PENDING },
-    { "sig",        "PENDING", 16, 'R', 0, K_PENDING },
-    { "blocked",    "BLOCKED", 16, 'R', 0, K_BLOCKED },
-    { "sigmask",    "BLOCKED", 16, 'R', 0, K_BLOCKED },
-    { "ignored",    "IGNORED", 16, 'R', 0, K_IGNORED },
-    { "sigignore",  "IGNORED", 16, 'R', 0, K_IGNORED },
-    { "caught",     "CAUGHT",  16, 'R', 0, K_CAUGHT },
-    { "sigcatch",   "CAUGHT",  16, 'R', 0, K_CAUGHT },
-    { "label",      "LABEL",   31, 'L', BPS_CUT, K_LABEL },
-    { "stackp",     "STACKP",  16, 'R', 0, K_REG },
+    { "pending",    "PENDING",  9, 'R', 0, K_PENDING },
+    { "sig",        "PENDING",  9, 'R', 0, K_PENDING },
+    { "blocked",    "BLOCKED",  9, 'R', 0, K_BLOCKED },
+    { "sigmask",    "BLOCKED",  9, 'R', 0, K_BLOCKED },
+    { "ignored",    "IGNORED",  9, 'R', 0, K_IGNORED },
+    { "sigignore",  "IGNORED",  9, 'R', 0, K_IGNORED },
+    { "caught",     "CAUGHT",   9, 'R', 0, K_CAUGHT },
+    { "sigcatch",   "CAUGHT",   9, 'R', 0, K_CAUGHT },
+    { "label",      "LABEL",   31, 'L', 0, K_LABEL },
+    { "stackp",     "STACKP",  16, 'R', BPS_NUM, K_STACK },
     { "esp",        "ESP",     16, 'R', 0, K_REG },
     { "eip",        "EIP",     16, 'R', 0, K_REG },
     { "tmout",      "TMOUT",    5, 'R', 0, K_DASH },
@@ -1115,13 +1118,13 @@ static const bps_key bps_keys[] = {
     { "fuid",       "FUID",     5, 'R', BPS_NUM, K_FSUID },
     { "numa",       "NUMA",     4, 'R', BPS_NUM, K_NUMA },
     { "luid",       "LUID",     5, 'R', BPS_NUM, K_LUID },
-    /* systemd's login and unit data: none without systemd. */
-    { "unit",       "UNIT",    30, 'L', 0, K_DASH },
-    { "slice",      "SLICE",   31, 'L', 0, K_DASH },
+    /* Login and unit data. The slice can be read from the cgroup path. */
+    { "unit",       "UNIT",    31, 'L', 0, K_DASH },
+    { "slice",      "SLICE",   31, 'L', 0, K_SLICE },
     { "uunit",      "UUNIT",   31, 'L', 0, K_DASH },
     { "seat",       "SEAT",    11, 'L', 0, K_DASH },
     { "machine",    "MACHINE", 31, 'L', 0, K_DASH },
-    { "ouid",       "OWNER",    5, 'R', 0, K_DASH },
+    { "ouid",       "OWNER",    5, 'L', 0, K_DASH },
     { "lsession",   "SESSION", 11, 'L', 0, K_DASH },
     /* r83-a3-008: the rest of procps's documented keys. Current kernels
        keep the wait-channel address hidden, so nwchan is always "-". */
@@ -1135,20 +1138,57 @@ static const bps_key bps_keys[] = {
     { "ag_nice",    "AGNI",     4, 'R', BPS_NUM, K_AGNICE },
     { "cuc",        "%CUC",     7, 'R', BPS_NUM, K_CUC },
     { "cuu",        "%CUU",     6, 'R', BPS_NUM, K_CUU },
+    { "_left",      "LLLLLLLL",  8, 'L', 0, K_LEFT },
+    { "_left2",     "L2L2L2L2",  8, 'L', 0, K_LEFT2 },
+    { "_right",     "RRRRRRRRRRR",11, 'R', 0, K_RIGHT },
+    { "_right2",    "R2R2R2R2R2R",11, 'R', 0, K_RIGHT2 },
+    { "_unlimited", "U",        16, 'L', BPS_CUT, K_UNLIMITED },
+    { "_unlimited2","U2",       16, 'L', BPS_CUT, K_UNLIMITED2 },
+    { "atime",      "TIME",      8, 'R', BPS_NUM, K_TIME },
+    { "context",    "CONTEXT",  31, 'L', 0, K_LABEL },
+    { "cpuid",      "CPUID",     5, 'R', BPS_NUM, K_PSR },
+    { "dsiz",       "DSIZ",      4, 'R', BPS_NUM, K_DRS },
+    { "intpri",     "PRI",       3, 'R', BPS_NUM, K_OPRI },
+    { "lastcpu",    "C",         3, 'R', BPS_NUM, K_PSR },
+    { "lim",        "LIM",       5, 'R', 0, K_LIM },
+    { "longtname",  "TTY",       8, 'L', BPS_CUT, K_TTY },
+    { "m_drs",      "DRS",       5, 'R', BPS_NUM, K_DRS },
+    { "m_size",     "SIZE",      5, 'R', BPS_NUM, K_BYTES },
+    { "m_trs",      "TRS",       5, 'R', BPS_NUM, K_TRS },
+    { "opri",       "PRI",       3, 'R', BPS_NUM, K_OPRI },
+    { "pagein",     "PAGEIN",    6, 'R', BPS_NUM, K_MAJFLT },
+    { "pri_api",    "API",       3, 'R', BPS_NUM, K_PRI_API },
+    { "pri_bar",    "BAR",       3, 'R', BPS_NUM, K_PRI_BAR },
+    { "pri_baz",    "BAZ",       3, 'R', BPS_NUM, K_PRI_BAZ },
+    { "pri_foo",    "FOO",       3, 'R', BPS_NUM, K_PRI_FOO },
+    { "sgi_rss",    "RSS",       4, 'L', BPS_NUM, K_RSS },
+    { "sig_block",  "BLOCKED",   9, 'R', 0, K_BLOCKED },
+    { "sig_catch",  "CATCHED",   9, 'R', 0, K_CAUGHT },
+    { "sig_ignore", "IGNORED",   9, 'R', 0, K_IGNORED },
+    { "sig_pend",   "SIGNAL",    9, 'R', 0, K_PENDING },
+    { "start_stack","STACKP",   16, 'R', BPS_NUM, K_STACK },
+    { "trss",       "TRSS",      4, 'R', BPS_NUM, K_TRS },
+    { "tsig",       "PENDING",   9, 'R', 0, K_PENDING },
+    { "tsiz",       "TSIZ",      4, 'R', BPS_NUM, K_TRS },
+    { "tty4",       "TTY",       4, 'L', BPS_CUT, K_TTY },
+    { "tty8",       "TTY",       8, 'L', BPS_CUT, K_TTY },
+    { "uid_hack",   "UID",       8, 'L', BPS_NAME, K_EUSER },
+    { "util",       "C",         2, 'R', BPS_NUM, K_C },
+    { "zone",       "ZONE",     31, 'L', 0, K_LABEL },
 };
 
 typedef struct {
     const bps_key *key;
-    char header[64];      /* the key's, or the -o NAME=HEADER text */
+    char header[512];     /* the key's, or the -o NAME=HEADER text */
     int width;
 } bps_colspec;
 
 static const bps_key *
 bps_key_find (const char *name, int internal)
 {
-    if (name[0] == '_' && !internal) return NULL;
     for (size_t i = 0; i < sizeof bps_keys / sizeof bps_keys[0]; i++)
-        if (strcmp (name, bps_keys[i].name) == 0)
+        if (strcmp (name, bps_keys[i].name) == 0
+            && (internal || name[0] != '_' || bps_keys[i].col >= K_LEFT))
             return &bps_keys[i];
     return NULL;
 }
@@ -1159,9 +1199,8 @@ bps_col_set (bps_colspec *c, const bps_key *k, const char *header)
     c->key = k;
     snprintf (c->header, sizeof c->header, "%s", header ? header : k->header);
     int hl = (int) strlen (c->header);
-    /* procps uses five columns for oom_score_adj even though its
-       default heading is six characters wide. */
-    c->width = hl > k->width && (header || k->col != K_OOMADJ) ? hl : k->width;
+    /* Default headings can overflow the nominal field. */
+    c->width = header && hl > k->width ? hl : k->width;
     return 0;
 }
 
@@ -1190,6 +1229,11 @@ bps_add_o_list (const char *list, bps_colspec *cols, int *n_cols)
     memcpy (buf, list, n + 1);
     /* procps reads a list as AIX descriptors only when it is not a list
        of ordinary keys such as %cpu. */
+    for (size_t i = 0; i < n; i++)
+        if (strchr (", \t", buf[i]) && (!i || strchr (", \t", buf[i - 1]))) {
+            bps_usage_error ("improper format list");
+            return -1;
+        }
     int aix_form = 0;
     if (strchr (buf, '%')) {
         char tmp[512], *sv = NULL;
@@ -1237,10 +1281,8 @@ bps_add_o_list (const char *list, bps_colspec *cols, int *n_cols)
         if (colon) {
             char *end;
             long wv = strtol (colon + 1, &end, 10);
-            if (end == colon + 1 || *end || wv < 0 || wv > 500) {
-                char why[320];
-                snprintf (why, sizeof why, "unknown user-defined format specifier \"%s\"", tok);
-                bps_usage_error (why);
+            if (colon[1] < '1' || colon[1] > '9' || *end || wv > INT_MAX) {
+                bps_usage_error ("column widths must be unsigned decimal numbers");
                 return -1;
             }
             *colon = '\0';
@@ -1268,7 +1310,7 @@ static const char *
 bps_group (gid_t gid)
 {
     static char buf[32];
-    struct group *gr = getgrgid (gid);
+    struct group *gr = bps_bsd_n ? NULL : getgrgid (gid);
     if (gr) return gr->gr_name;
     snprintf (buf, sizeof buf, "%u", (unsigned) gid);
     return buf;
@@ -1311,7 +1353,7 @@ bps_fmt_start (long ticks_since_boot, int bsd, char *buf, size_t bufsz)
     if (!bps_start_localtime (ticks_since_boot, &tm_start)) { snprintf (buf, bufsz, "?"); return; }
     long age = bps_uptime () - (double) ticks_since_boot / hz;
     if (age < 86400)
-        strftime (buf, bufsz, bsd ? "%H:%M" : "%H:%M:%S", &tm_start);
+        strftime (buf, bufsz, bsd ? " %H:%M" : "%H:%M:%S", &tm_start);
     else
         strftime (buf, bufsz, "%b %d", &tm_start);
 }
@@ -1505,7 +1547,7 @@ bps_cpu_milli (const bps_proc *p, int children)
     double ticks = (double) p->utime + p->stime;
     if (children) ticks += (double) p->cutime + p->cstime;
     double m = ticks * 100000.0 / hz / elapsed;
-    return m > 99999.0 ? 99999 : (long long) m;
+    return m > 99999.0 ? 99999 : (long long) (m + 0.5);
 }
 
 static long long
@@ -1545,8 +1587,10 @@ bps_num_value (const bps_proc *p, bps_col col)
         case K_ETIME: case K_ETIMES: return -p->starttime_ticks;
         case K_PCPU: case K_C: return (long long) (bps_cpu_percent (p) * 10);
         case K_PMEM: case K_RSS: return bps_rss_kb (p);
-        case K_VSZ: case K_SZ: return p->vsize_bytes;
+        case K_BYTES: case K_VSZ: case K_SZ: return p->vsize_bytes;
         case K_NI: return p->nice;
+        case K_STACK: return (long long) p->start_stack;
+        case K_PRI_API: case K_PRI_BAR: case K_PRI_BAZ: case K_PRI_FOO:
         case K_PRI: case K_OPRI: case K_PRIORITY: return -p->priority;
         case K_PSR: return p->processor;
         case K_SCHED: return p->policy;
@@ -1654,8 +1698,8 @@ bps_value (const bps_proc *p, bps_col col, char *buf, size_t n)
         case K_ETIME: bps_fmt_etime (bps_elapsed (p), buf, n); break;
         case K_ETIMES: snprintf (buf, n, "%ld", bps_elapsed (p)); break;
         case K_PCPU:  snprintf (buf, n, "%.1f", bps_cpu_percent (p)); break;
-        case K_PMEM:  snprintf (buf, n, "%.1f", bps_mem_percent (p)); break;
-        case K_C:     snprintf (buf, n, "%d", (int) bps_cpu_percent (p)); break;
+        case K_PMEM:  snprintf (buf, n, "%4.1f", bps_mem_percent (p)); break;
+        case K_C:     snprintf (buf, n, "%2d", (int) bps_cpu_percent (p)); break;
         case K_RSS:   snprintf (buf, n, "%ld", bps_rss_kb (p)); break;
         case K_VSZ:   snprintf (buf, n, "%ld", p->vsize_bytes / 1024); break;
         case K_SZ:    snprintf (buf, n, "%ld", p->vsize_bytes / page); break;
@@ -1692,13 +1736,45 @@ bps_value (const bps_proc *p, bps_col col, char *buf, size_t n)
             bps_read_small (p, "exe", 1, buf, n);
             if (!buf[0]) snprintf (buf, n, "-");
             break;
-        case K_TTYBYTES: snprintf (buf, n, "?"); break;
+        case K_STACK: snprintf (buf, n, "%016llx", p->start_stack); break;
+        case K_BYTES: snprintf (buf, n, "%ld", p->vsize_bytes); break;
+        case K_PRI_API: snprintf (buf, n, "%ld", -1 - p->priority); break;
+        case K_PRI_BAR: snprintf (buf, n, "%ld", 1 + p->priority); break;
+        case K_PRI_BAZ: snprintf (buf, n, "%ld", 100 + p->priority); break;
+        case K_PRI_FOO: snprintf (buf, n, "%ld", p->priority - 20); break;
+        case K_LIM: snprintf (buf, n, "xx"); break;
+        /* procps cycles the demonstration fields as the table advances. */
+        case K_LEFT: case K_LEFT2: case K_RIGHT: case K_RIGHT2:
+        case K_UNLIMITED: case K_UNLIMITED2: {
+            static const char *const left[] = { "tty7", "3270/tty4", "ttySMX0", "iseries/vtty42", "pts/9999" };
+            static const char *const right[] = { "59:59", "9-23:59:59", "99-23:59:59", "999-23:59:59" };
+            static const char *const text[] = { "[123456789-12345] <defunct>", "123456789-123456", "ps", "unlimited" };
+            static const unsigned left2[] = { 1, 2, 4, 0 };
+            static const unsigned right2[] = { 3, 1, 2 };
+            static const unsigned text2[] = { 1, 2, 0, 3 };
+            size_t r = bps_sample_row;
+            const char *v;
+            if (col == K_LEFT || col == K_LEFT2)
+                v = left[col == K_LEFT ? r % 5 : left2[r % 4]];
+            else if (col == K_RIGHT || col == K_RIGHT2)
+                v = right[col == K_RIGHT ? r % 4 : right2[r % 3]];
+            else
+                v = text[col == K_UNLIMITED ? r % 3 : text2[r % 4]];
+            snprintf (buf, n, "%s", v);
+            break;
+        }
         case K_MAJFLT: snprintf (buf, n, "%ld", p->maj_flt); break;
         case K_TRS: case K_DRS: snprintf (buf, n, "%lld", bps_num_value (p, col)); break;
         case K_PENDING: case K_BLOCKED: case K_IGNORED: case K_CAUGHT: {
             unsigned long long m = col == K_PENDING ? p->sig_pnd : col == K_BLOCKED ? p->sig_blk
                                  : col == K_IGNORED ? p->sig_ign : p->sig_cgt;
-            if (bps_signames) bps_signal_names (m, buf, n);
+            if (bps_signames) {
+                /* procps 4.0.4 reads the decimal prefix of the hex mask. */
+                char hex[17];
+                snprintf (hex, sizeof hex, "%016llx", m);
+                bps_signal_names (strtoull (hex, NULL, 10), buf, n);
+            }
+            else if (bps_short_masks) snprintf (buf, n, "%s%08x", m >> 32 ? "<" : "", (unsigned) m);
             else snprintf (buf, n, "%016llx", m);
             break;
         }
@@ -1708,9 +1784,23 @@ bps_value (const bps_proc *p, bps_col col, char *buf, size_t n)
             break;
         /* procps prints zero registers on current kernels. */
         case K_REG:  snprintf (buf, n, "%016x", 0); break;
+        case K_SLICE: {
+            char cg[BPS_PATH_MAX];
+            bps_read_small (p, "cgroup", 0, cg, sizeof cg);
+            snprintf (buf, n, "%s", !strcmp (cg, "0::/") ? "-.slice" : "-");
+            for (char *part = strchr (cg, '/'); part; ) {
+                char *next = strchr (++part, '/');
+                if (next) *next = 0;
+                size_t len = strlen (part);
+                if (len > 6 && !strcmp (part + len - 6, ".slice"))
+                    snprintf (buf, n, "%s", part);
+                part = next;
+            }
+            break;
+        }
         case K_DASH: snprintf (buf, n, "-"); break;
         case K_MINFLT: snprintf (buf, n, "%ld", p->min_flt); break;
-        case K_CP: snprintf (buf, n, "%d", (int) (bps_cpu_percent (p) * 10)); break;
+        case K_CP: snprintf (buf, n, "%3d", (int) (bps_cpu_percent (p) * 10)); break;
         case K_AGID: case K_AGNICE: snprintf (buf, n, "%lld", bps_num_value (p, col)); break;
         case K_CUC: case K_CUU: {
             long long m = bps_num_value (p, col);
@@ -1760,7 +1850,7 @@ static int bps_out_cols;
 static void
 bps_print_line (const bps_colspec *cols, int n_cols, char texts[][BPS_TEXT], int header)
 {
-    char line[BPS_MAX_COLS * 64 + 2 * BPS_TEXT];
+    char line[BPS_MAX_COLS * (144 + 512) + 2 * BPS_TEXT];
     size_t len = 0;           /* bytes in line, including padding */
     size_t content = 0;       /* end of the last nonblank value */
     size_t pos = 0;           /* nominal end of the previous column */
@@ -1770,46 +1860,73 @@ bps_print_line (const bps_colspec *cols, int n_cols, char texts[][BPS_TEXT], int
         char *t = texts[i];
         size_t w = (size_t) cols[i].width, l = strlen (t);
         size_t start = i ? pos + 1 : 0;
-        /* Headers are never cut: a short KEY:WIDTH header just overflows. */
-        if (header) ;
-        else if ((k->flags & BPS_NAME) && l > w && w > 0) {
+        /* A short KEY:WIDTH header can overflow the nominal field. */
+        if (!header && k->col == K_FNAME && w > 8) w = 8;
+        if (!header && bps_signames && k->col >= K_PENDING && k->col <= K_CAUGHT) {
+            size_t limit = last ? (bps_out_cols > (int) start ? bps_out_cols - start : l) : w;
+            if (limit && l > limit) {
+                size_t cut = limit - 1;
+                while (cut && t[cut] != ',') cut--;
+                if (!cut) cut = limit - 1;
+                t[cut] = '+';
+                t[cut + 1] = 0;
+                l = cut + 1;
+            }
+        }
+        if (!header && (k->flags & BPS_NAME) && !bps_bsd_n && !last && l > w && w > 0) {
             t[w - 1] = '+';
             t[w] = '\0';
             l = w;
-        } else if ((k->flags & BPS_CUT) && !last && l > w) {
+        } else if (!header && (k->flags & BPS_CUT) && !last && l > w) {
             t[w] = '\0';
             l = w;
         }
         /* At least one blank after the previous value. */
         size_t min = i ? content + 1 : 0;
         size_t at;
-        if (k->align == 'R') {
-            size_t end = start + w;
-            at = end >= l ? end - l : 0;
+        if (k->col >= K_PENDING && k->col <= K_CAUGHT && !bps_signames) {
+            /* The mask itself has a fixed width even with a custom :N. */
+            size_t mask = bps_short_masks ? 9 : 16;
+            at = start + (l < mask ? mask - l : 0);
             if (at < min) at = min;
-            pos = at + l > end ? at + l : end;
+            pos = start + w + (bps_short_masks ? 0 : 7);
+        } else if (k->align == 'R' || (bps_bsd_n && (k->flags & BPS_NAME))) {
+            size_t end = start + w;
+            /* A field wider than :N starts at its column boundary. */
+            at = w >= l ? end - l : start;
+            if (at < min) at = min;
+            pos = end;
         } else {
             at = start > min ? start : min;
             /* An overflowing text does not move the column end; the next
                value keeps one blank after it through MIN. */
-            pos = at + w;
+            pos = start + w;
         }
-        if (!header && last && k->align != 'R' && bps_out_cols > 0) {
+        /* When a final variable field starts exactly at the screen edge,
+           procps still emits the first character of its heading. */
+        if (header && last && (k->flags & BPS_CUT) && bps_out_cols > 0
+            && at == (size_t) bps_out_cols && l > 1)
+            l = 1;
+        if (!header && last && k->align != 'R' && !(bps_bsd_n && (k->flags & BPS_NAME)) && bps_out_cols > 0) {
             size_t room = (size_t) bps_out_cols > at ? (size_t) bps_out_cols - at : 0;
-            if (room < 3) room = 3;
+            if (room < 3 && (k->flags & BPS_CUT)) room = 3;
+            if (!room) room = 1;
             if (l > room) {
                 /* Do not split a UTF-8 sequence. */
                 while (room > 0 && ((unsigned char) t[room] & 0xC0) == 0x80) room--;
+                if ((k->flags & BPS_NAME) && room) t[room - 1] = '+';
                 t[room] = '\0';
                 l = room;
             }
         }
+        /* procps emits at most 144 padding spaces between fields. */
+        if (at > len + 144) at = len + 144;
         while (len < at && len < sizeof line - 1) line[len++] = ' ';
         if (len > at) len = at;
         if (len + l >= sizeof line) l = sizeof line - 1 - len;
         memcpy (line + len, t, l);
         len += l;
-        if (l) content = len;
+        if (l || (k->col >= K_PENDING && k->col <= K_CAUGHT)) content = len;
     }
     /* Right-aligned values already end at their column; left-aligned last
        values stop at their text. */
@@ -1827,6 +1944,7 @@ bps_print_header (const bps_colspec *cols, int n_cols)
         if (cols[i].header[0]) any = 1;
     }
     if (any) bps_print_line (cols, n_cols, texts, 1);
+    else bps_sample_row = 1;
 }
 
 static int bps_forest_depth;   /* --forest level of the row being printed */
@@ -1856,7 +1974,10 @@ bps_print_row (const bps_proc *p, const bps_colspec *cols, int n_cols)
     }
     for (int i = 0; i < n_cols; i++) {
         bps_col c = cols[i].key->col;
-        if ((bps_m_row == 1 && c == K_LWP) || (bps_m_row == 2 && (c == K_PID || c == K_TTY
+        if ((bps_m_row == 1 && (c == K_LWP || c == K_STAT || c == K_STATE || c == K_PSR
+            || c == K_NI || c == K_PRI || c == K_OPRI || c == K_PRIORITY || c == K_WCHAN))
+            || (bps_m_row == 2 && (c == K_PID || c == K_PPID || c == K_NLWP || c == K_TTY
+            || c == K_RSS || c == K_VSZ || c == K_SZ || c == K_PSS || c == K_USS || c == K_PMEM
             || c == K_ARGS || c == K_COMM || c == K_FNAME))) {
             snprintf (texts[i], sizeof texts[i], "-");
             continue;
@@ -1875,6 +1996,7 @@ bps_print_row (const bps_proc *p, const bps_colspec *cols, int n_cols)
             bps_value (p, c, texts[i], sizeof texts[i]);
     }
     bps_print_line (cols, n_cols, texts, 0);
+    bps_sample_row++;
 }
 
 #define BPS_MAX_SORT 16
@@ -1887,15 +2009,24 @@ static int
 bps_add_sort (const char *spec)
 {
     char buf[256];
+    if (bps_n_sort) {
+        bps_usage_error ("multiple sort options");
+        return -1;
+    }
     size_t len = strlen (spec);
     if (len == 0) {
         bps_usage_error ("long sort specification must follow --sort");
         return -1;
     }
     if (len >= sizeof buf) goto bad;
+    for (size_t i = 0; i < len; i++)
+        if (strchr (", \t", spec[i]) && (!i || strchr (", \t", spec[i - 1]))) {
+            bps_usage_error ("improper sort list");
+            return -1;
+        }
     memcpy (buf, spec, len + 1);
-    for (char *save = NULL, *tok = strtok_r (buf, ",", &save); tok;
-         tok = strtok_r (NULL, ",", &save)) {
+    for (char *save = NULL, *tok = strtok_r (buf, ", \t", &save); tok;
+         tok = strtok_r (NULL, ", \t", &save)) {
         int desc = 0;
         if (*tok == '+' || *tok == '-') desc = *tok++ == '-';
         const bps_key *k = bps_key_find (tok, 0);
@@ -1948,8 +2079,15 @@ bps_add_short_sort (const char *s)
 static int
 bps_compare_key (const bps_proc *a, const bps_proc *b, const bps_key *k)
 {
+    /* Some sort keys use a different proc field than their display. */
+    if (k->col == K_LABEL) return (a->pid > b->pid) - (a->pid < b->pid);
+    if (k->col == K_TRS || k->col == K_DRS || k->col == K_SIZE)
+        return (a->vsize_bytes > b->vsize_bytes) - (a->vsize_bytes < b->vsize_bytes);
+    if (!strcmp (k->name, "vsize")) return 0;
+    if (k->col == K_STAT) return a->state - b->state;
     if (k->flags & BPS_NUM) {
-        long long x = bps_num_value (a, k->col), y = bps_num_value (b, k->col);
+        bps_col col = k->col == K_CPUTIMES ? K_TIME : k->col;
+        long long x = bps_num_value (a, col), y = bps_num_value (b, col);
         return x < y ? -1 : x > y;
     }
     char x[512], y[512];
@@ -1994,7 +2132,10 @@ bps_list_keys (void)
     memcpy (sorted, bps_keys, sizeof sorted);
     qsort (sorted, N, sizeof sorted[0], bps_key_cmp);
     for (size_t i = 0; i < N; i++)
-        printf ("%-12s %-8s\n", sorted[i].name, sorted[i].header);
+        if (bps_key_find (sorted[i].name, 0) && sorted[i].col != K_ADDR
+            && strcmp (sorted[i].name, "nwchan") && strcmp (sorted[i].name, "alarm")
+            && strcmp (sorted[i].name, "tmout"))
+            printf ("%-12s %-8.8s\n", sorted[i].name, sorted[i].header);
     return sh_chkwrite (EXECUTION_SUCCESS);
 }
 
@@ -2006,7 +2147,7 @@ bps_bsd_word (const char *s)
         /* o FORMAT, p PIDS, q PIDS, t TTYS, U USERS, k SORT, O FORMAT-OR-SORT:
            the rest is the argument */
         if (strchr ("opqtUkO", *p)) return 1;
-        if (!strchr ("auxjlwvsfhncSeHXZLTmr", *p)) return -1;
+        if (!strchr ("auxjlwvsfhncSeHXZLTmrgV", *p)) return -1;
     }
     return 1;
 }
@@ -2081,7 +2222,7 @@ bps_run (WORD_LIST *list)
     bps_colspec cols[BPS_MAX_COLS];
     int n_cols = 0;
     int explicit_pids[256];
-    int n_pids = 0;
+    int n_pids = 0, quick_pids[256], n_quick = 0;
     uid_t euids[64], ruids[64];
     int n_euids = 0, n_ruids = 0;
     char cmds[64][64];
@@ -2089,12 +2230,12 @@ bps_run (WORD_LIST *list)
     int ppids[256];
     int n_ppids = 0;
     int no_headers = 0, threads = 0, end_options = 0, forest = 0, bsd_v = 0, bsd_s = 0;
-    int bsd_X = 0, label = 0, m_threads = 0, negate = 0;
+    int bsd_X = 0, label = 0, context = 0, m_threads = 0, negate = 0;
     int sysv_a = 0, sysv_d = 0, bsd_T = 0, running_only = 0;
     int out_cols = 0, wide = 0;
     int fmt_psr = 0, fmt_class = 0, multi_headers = 0, screen_rows = 0;
     bps_bsd_n = bps_bsd_c = bps_bsd_e = bps_m_row = 0;
-    bps_cumulative = bps_signames = 0;
+    bps_cumulative = bps_signames = bps_short_masks = 0;
     bps_lstart_fmt[0] = '\0';
     int sids[256], n_sids = 0;
     gid_t gids[64], rgids[64];
@@ -2107,6 +2248,7 @@ bps_run (WORD_LIST *list)
     int rc = EXECUTION_SUCCESS;
 
     bps_n_sort = 0;
+    bps_sample_row = 0;
     bps_out_cols = 0;
     bps_parsing = 1;
     for (; list; list = list->next) {
@@ -2143,6 +2285,14 @@ bps_run (WORD_LIST *list)
                 bsd = 1;
                 for (const char *c = w; *c; c++)
                     switch (*c) {
+                        case 'g': break;
+                        case 'V':
+                            if (list != words || list->next || strcmp (w, "V")) {
+                                bps_usage_error ("the option is exclusive: V");
+                                return EXECUTION_FAILURE;
+                            }
+                            puts ("ps (bash-os) 1.0");
+                            return EXECUTION_SUCCESS;
                         case 'L':
                             /* procps lists the keys only for a lone L; the
                                BSD retry of `ps -LT` must still fail. */
@@ -2222,8 +2372,9 @@ bps_run (WORD_LIST *list)
                                     return EXECUTION_FAILURE;
                             } else if (*c == 'p' || *c == 'q') {
                                 /* q is p in quick mode: the given order. */
-                                if (*c == 'q') quick = 1;
-                                if (bps_add_pid_list (arg, explicit_pids, &n_pids,
+                                if (*c == 'q') quick++;
+                                if (bps_add_pid_list (arg, *c == 'q' ? quick_pids : explicit_pids,
+                                                      *c == 'q' ? &n_quick : &n_pids,
                                                       (int) (sizeof explicit_pids / sizeof explicit_pids[0])) < 0)
                                     return EXECUTION_FAILURE;
                             } else if (*c == 'U') {
@@ -2253,6 +2404,17 @@ bps_run (WORD_LIST *list)
         if (!strcmp (w, "--version")) {
             puts ("ps (bash-os) 1.0");
             return EXECUTION_SUCCESS;
+        }
+        if (!strcmp (w, "--context")) { context = 1; continue; }
+        if (!strcmp (w, "--date-format") || !strncmp (w, "--date-format=", 14)) {
+            const char *arg = w[13] == '=' ? w + 14 : NULL;
+            if (!arg && list->next) { list = list->next; arg = list->word->word; }
+            if (!arg || !*arg) {
+                bps_usage_error ("date format must follow --date-format");
+                return EXECUTION_FAILURE;
+            }
+            snprintf (bps_lstart_fmt, sizeof bps_lstart_fmt, "%s", arg);
+            continue;
         }
         if (!strcmp (w, "--forest")) { forest = 'g'; continue; }
         /* -N, --deselect: every process the selection does not pick. */
@@ -2308,19 +2470,20 @@ bps_run (WORD_LIST *list)
         if (!strcmp (w, "--sid") || !strncmp (w, "--sid=", 6)
             || !strcmp (w, "--quick-pid") || !strncmp (w, "--quick-pid=", 12)) {
             const char *arg = strchr (w, '=');
-            if (w[2] == 'q') quick = 1;
+            if (w[2] == 'q') quick++;
             if (arg) arg++;
             else {
                 list = list->next;
                 if (!list) {
-                    bps_usage_error ("list of session IDs must follow --sid");
+                    bps_usage_error (w[2] == 'q' ? "List of process IDs must follow --quick-pid."
+                                                  : "list of session IDs must follow --sid");
                     return EXECUTION_FAILURE;
                 }
                 arg = list->word->word;
             }
             int bad = w[2] == 's'
                 ? bps_add_pid_list (arg, sids, &n_sids, (int) (sizeof sids / sizeof sids[0]))
-                : bps_add_pid_list (arg, explicit_pids, &n_pids,
+                : bps_add_pid_list (arg, quick_pids, &n_quick,
                                     (int) (sizeof explicit_pids / sizeof explicit_pids[0]));
             if (bad < 0) return EXECUTION_FAILURE;
             continue;
@@ -2457,7 +2620,7 @@ bps_run (WORD_LIST *list)
                        the next word is consumed. */
                     char opt = *c;
                     const char *arg = c + 1;
-                    if (opt == 'q') quick = 1;
+                    if (opt == 'q') quick++;
                     if (*arg == '\0') {
                         list = list->next;
                         if (!list) {
@@ -2519,8 +2682,8 @@ char why[96];
                             }
                         }
                     } else {
-                        if (bps_add_pid_list (arg, explicit_pids, &n_pids,
-                                              (int) (sizeof explicit_pids / sizeof explicit_pids[0])) < 0)
+                        if (bps_add_pid_list (arg, opt == 'q' ? quick_pids : explicit_pids,
+                                              opt == 'q' ? &n_quick : &n_pids, (int) (sizeof explicit_pids / sizeof explicit_pids[0])) < 0)
                             return EXECUTION_FAILURE;
                     }
                     goto next_word;
@@ -2558,6 +2721,10 @@ char why[96];
         if (bps_add_o_list (O_list, cols, &n_cols) < 0) return EXECUTION_FAILURE;
         bps_add_format ("state tname time args", cols, &n_cols);
     }
+    if (context && (n_cols || longf || bsd_u || bsd_j || bsd_l || bsd_v || bsd_s)) {
+        bps_usage_error ("conflicting format options");
+        return EXECUTION_FAILURE;
+    }
     if (n_cols > 0 && !O_list[0] && (longf || Full || jobs || bsd_u || bsd_j || bsd_l || bsd_v || bsd_s)) {
         bps_usage_error ("conflicting format options");
         return EXECUTION_FAILURE;
@@ -2572,7 +2739,7 @@ char why[96];
     }
     /* Without any format option, an exported PS_FORMAT is the -o list;
        one procps cannot parse is ignored with a warning (r84-a3-006). */
-    if (n_cols == 0 && !O_list[0] && !(full || Full || longf || jobs || yflag || label || fmt_psr || fmt_class
+    if (n_cols == 0 && !context && !O_list[0] && !(full || Full || longf || jobs || yflag || label || fmt_psr || fmt_class
                                        || bsd_u || bsd_j || bsd_l || bsd_v || bsd_s || bsd_X)) {
         SHELL_VAR *fv = find_variable ("PS_FORMAT");
         const char *fs = fv && exported_p (fv) && !invisible_p (fv) && !array_p (fv)
@@ -2592,7 +2759,9 @@ char why[96];
     if (n_cols == 0) {
         char fmt[512];
         int sysv_full = full || Full;
-        if (bsd_v)
+        if (context)
+            snprintf (fmt, sizeof fmt, "pid%s context args", jobs ? " pgid sid" : "");
+        else if (bsd_v)
             snprintf (fmt, sizeof fmt, "pid tname stat bsdtime maj_flt _trs5 drs rss pmem args");
         else if (bsd_s)
             snprintf (fmt, sizeof fmt, "uid pid pending blocked ignored caught stat tname bsdtime args");
@@ -2664,9 +2833,11 @@ char why[96];
         for (int i = 0; i < n_cols; i++)
             for (size_t j = 0; j < sizeof named / sizeof named[0]; j++)
                 if (cols[i].key->col == named[j].col) {
-                    char header[64];
+                    char header[512];
                     snprintf (header, sizeof header, "%s", cols[i].header);
+                    int width = cols[i].width;
                     bps_col_set (&cols[i], &named[j], header);
+                    if (cols[i].width < width) cols[i].width = width;
                     break;
                 }
     }
@@ -2692,10 +2863,32 @@ char why[96];
         if (bps_read_stat (getpid (), &me) == 0) self_tty = me.tty_nr;
     }
 
-    DIR *d = opendir (bps_proc_root ());
-    if (!d) { builtin_error ("opendir %s: %s", bps_proc_root (), strerror (errno)); return EXECUTION_FAILURE; }
+    /* Quick mode reads only the requested records, preserving order and duplicates. */
+    if (quick) {
+        const char *why = quick > 1 ? "q/-q/--quick-pid can only be used once."
+            : n_pids || n_euids || n_ruids || n_cmds || n_ppids || n_sids || n_gids || n_rgids || n_ttys
+                ? "q/-q/--quick-pid cannot be combined with other selection options."
+            : forest ? "q/-q/--quick-pid cannot be used together with forest type listings."
+            : bps_n_sort ? "q/-q,--quick-pid cannot be used together with sort options."
+            : negate ? "q/-q/--quick-pid cannot be used together with negation switches." : NULL;
+        if (why) {
+            fprintf (stderr, "%s\n", why);
+            return EXECUTION_FAILURE;
+        }
+        for (int i = 0; i < n_quick; i++) {
+            bps_proc p = { 0 };
+            if (bps_read_stat (quick_pids[i], &p) != 0) continue;
+            if (running_only && p.state != 'R' && p.state != 'D') continue;
+            if (bps_list_add_tasks (&procs, &p, threads) < 0) {
+                free (procs.v);
+                return EXECUTION_FAILURE;
+            }
+        }
+    }
+    DIR *d = quick ? NULL : opendir (bps_proc_root ());
+    if (!quick && !d) { builtin_error ("opendir %s: %s", bps_proc_root (), strerror (errno)); return EXECUTION_FAILURE; }
     struct dirent *de;
-    while ((de = readdir (d))) {
+    while (d && (de = readdir (d))) {
         if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
         int pid = atoi (de->d_name);
         if (pid <= 0) continue;
@@ -2741,28 +2934,13 @@ char why[96];
         }
         if (bps_list_add_tasks (&procs, &p, threads) < 0) { closedir (d); free (procs.v); return EXECUTION_FAILURE; }
     }
-    closedir (d);
+    if (d) closedir (d);
     /* procps exits 1 when no process is listed; the header still prints. */
     if (procs.n == 0) rc = EXECUTION_FAILURE;
     /* A /proc walk is listed in pid order, as procps does. procs.v is NULL
        when nothing matched; qsort must not see it. */
-    if (procs.n > 1)
+    if (!quick && procs.n > 1)
         qsort (procs.v, procs.n, sizeof *procs.v, bps_compare);
-    /* Quick mode (-q, --quick-pid) lists the processes in the given order. */
-    if (quick && procs.n > 1 && !bps_n_sort) {
-        bps_list ordered = { 0 };
-        for (int i = 0; i < n_pids; i++) {
-            int dup = 0;
-            for (int j = 0; j < i && !dup; j++) dup = explicit_pids[j] == explicit_pids[i];
-            for (size_t k = 0; !dup && k < procs.n; k++)
-                if (procs.v[k].pid == explicit_pids[i] && bps_list_add (&ordered, &procs.v[k]) < 0) {
-                    free (ordered.v); free (procs.v); return EXECUTION_FAILURE;
-                }
-        }
-        if (ordered.n == procs.n) { free (procs.v); procs = ordered; }
-        else free (ordered.v);
-    }
-
     /* Without --cols, an exported COLUMNS that is a positive number sets
        the width; one w widens it to at least 132 and two lift it. A
        terminal's own width is not applied. */
@@ -2775,6 +2953,26 @@ char why[96];
         if (n > 0 && !*end) out_cols = n > 1000000 ? 1000000 : (int) n;
     }
     bps_out_cols = wide > 1 ? 0 : wide && out_cols && out_cols < 132 ? 132 : out_cols;
+    /* A narrow screen is extended by whole screen widths until all
+       columns fit. A variable-length final field needs only three cells. */
+    bps_short_masks = 0;
+    if (bps_out_cols && n_cols) {
+        unsigned long long needed = n_cols - 1;
+        int masks = 0;
+        for (int i = 0; i < n_cols; i++) {
+            const bps_key *k = cols[i].key;
+            needed += (i == n_cols - 1 && (k->flags & BPS_CUT)) ? 3 : cols[i].width;
+            if (k->col >= K_PENDING && k->col <= K_CAUGHT) masks++;
+        }
+        unsigned long long screens = (needed + bps_out_cols - 1) / bps_out_cols;
+        unsigned long long available = screens * bps_out_cols;
+        /* Preserve the three-cell minimum for a trailing command when
+           the entire screen is narrower than that minimum. */
+        if (bps_out_cols < 3 && n_cols > 1 && (cols[n_cols - 1].key->flags & BPS_CUT))
+            available = needed;
+        bps_short_masks = !bps_signames && needed + masks * 7 > available;
+        bps_out_cols = available > INT_MAX ? INT_MAX : (int) available;
+    }
     /* --headers: the header again after every screen of rows: --rows,
        else an exported LINES, else 24 lines (r85-a3-013). */
     bps_hdr_every = bps_hdr_left = 0;
@@ -2793,6 +2991,7 @@ char why[96];
         bps_print_header_always (cols, n_cols);
     } else if (!no_headers)
         bps_print_header (cols, n_cols);
+    else bps_sample_row = 1;
     if (forest && procs.n > 0) {
         size_t *order = malloc (procs.n * sizeof *order);
         int *depths = malloc (procs.n * sizeof *depths);
@@ -2909,7 +3108,7 @@ char *ps_doc[] = {
     "              time cputime bsdtime stime start_time start bsdstart lstart",
     "              etime etimes %cpu pcpu %mem pmem c rss rsz vsz sz",
     "              ni pri priority psr cls class policy sched rtprio f flags",
-    "              tty tt tname wchan wname addr ttybytes",
+    "              tty tt tname tty4 tty8 longtname wchan wname addr",
     "              ag_id ag_nice (autogroup) cuc cuu (%cpu to 0.001, cuc with children)",
     "              repeat -o to append columns; use key= to leave a heading blank",
     "              if all headings are blank, omit the header row",

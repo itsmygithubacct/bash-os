@@ -666,6 +666,42 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "malformed-width-and-list",
+      "kind": "contract",
+      "purpose": "Reject signed, zero and malformed widths and repeated separators.",
+      "script": "export LC_ALL=C\nt() { local rc=0; \"$@\" 2>&1 || rc=$?; echo \"rc $rc\"; }\nfor k in pid:0 pid:+1 pid:01 user:3x pid,,user; do t ps -o \"$k\"; done\nt ps --sort=pid,,user\n",
+      "expected_status": 0,
+      "stdout": "error: column widths must be unsigned decimal numbers\n\nUsage:\n ps [options]\n\n Try 'ps --help <simple|list|output|threads|misc|all>'\n  or 'ps --help <s|l|o|t|m|a>'\n for additional help text.\n\nFor more details see ps(1).\nrc 1\nerror: column widths must be unsigned decimal numbers\n\nUsage:\n ps [options]\n\n Try 'ps --help <simple|list|output|threads|misc|all>'\n  or 'ps --help <s|l|o|t|m|a>'\n for additional help text.\n\nFor more details see ps(1).\nrc 1\nerror: column widths must be unsigned decimal numbers\n\nUsage:\n ps [options]\n\n Try 'ps --help <simple|list|output|threads|misc|all>'\n  or 'ps --help <s|l|o|t|m|a>'\n for additional help text.\n\nFor more details see ps(1).\nrc 1\nerror: column widths must be unsigned decimal numbers\n\nUsage:\n ps [options]\n\n Try 'ps --help <simple|list|output|threads|misc|all>'\n  or 'ps --help <s|l|o|t|m|a>'\n for additional help text.\n\nFor more details see ps(1).\nrc 1\nerror: improper format list\n\nUsage:\n ps [options]\n\n Try 'ps --help <simple|list|output|threads|misc|all>'\n  or 'ps --help <s|l|o|t|m|a>'\n for additional help text.\n\nFor more details see ps(1).\nrc 1\nerror: improper sort list\n\nUsage:\n ps [options]\n\n Try 'ps --help <simple|list|output|threads|misc|all>'\n  or 'ps --help <s|l|o|t|m|a>'\n for additional help text.\n\nFor more details see ps(1).\nrc 1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "format-width-layout",
+      "kind": "contract",
+      "purpose": "Check procps sample fields, narrow columns, renamed headings and alias headings.",
+      "script": "export LC_ALL=C\nexport BASHOS_PROC_ROOT=fixture\nmkdir -p fixture/1\nprintf '%s\\n' '1 (sample) S 0 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 8192 4' >fixture/1/stat\nprintf 'Uid:\\t12345\\t12345\\t12345\\t12345\\n' >fixture/1/status\nps -p 1 -o _left,_right,_unlimited:3,pid:1\nps -p 1 -o _left:3=Hi,_right:7=Z,_unlimited:4=X\nps -p 1 -o pid:1= -o pid:2=\nps -p 2147483647 -o atime,cpuid,intpri,pri_api,pri_foo,tty4,uid_hack,util,zone || :\n",
+      "expected_status": 0,
+      "stdout": "LLLLLLLL RRRRRRRRRRR U   PID\ntty7           59:59 [12 1\nHi        Z X\ntty7  59:59 [123456789-12345] <defunct>\n1  1\n    TIME CPUID PRI API FOO TTY  UID       C ZONE\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "narrow-user-group",
+      "kind": "contract",
+      "purpose": "Use the full final user or group field and mark truncation between columns. Recorded with unmapped IDs in a Debian container.",
+      "script": "export LC_ALL=C\nexport BASHOS_PROC_ROOT=fixture\nmkdir -p fixture/1\nprintf '%s\\n' '1 (sample) S 0 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 8192 4' >fixture/1/stat\nprintf 'Uid:\\t12345\\t12345\\t12345\\t12345\\nGid:\\t12345\\t12345\\t12345\\t12345\\n' >fixture/1/status\nps -p 1 -o user:3\nps -p 1 -o user:3,group:3,pid\nps -p 1 -o user:3= -o group:3=\nps n -p 1 -o user:3,group:3,pid\nps -p 1 -o user:3 --width 3\n",
+      "expected_status": 0,
+      "stdout": "USER\n12345\nUSER GROUP  PID\n12+ 12+       1\n12+ 12345\nUSER GROUP  PID\n12345 12345   1\nUSER\n12+\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "quick-conflicts",
+      "kind": "contract",
+      "purpose": "Check quick selection conflicts and duplicate sort options.",
+      "script": "export LC_ALL=C\nt() { local rc=0; \"$@\" 2>&1 || rc=$?; echo \"rc $rc\"; }\nt ps -q 1 --sort pid\nt ps -q 1 -N\nt ps -q 1 -q 1\nt ps --quick-pid=1 -p 1\nt ps q 1 --forest\nt ps --sort pid --sort user\n",
+      "expected_status": 0,
+      "stdout": "q/-q,--quick-pid cannot be used together with sort options.\nrc 1\nq/-q/--quick-pid cannot be used together with negation switches.\nrc 1\nq/-q/--quick-pid can only be used once.\nrc 1\nq/-q/--quick-pid cannot be combined with other selection options.\nrc 1\nq/-q/--quick-pid cannot be used together with forest type listings.\nrc 1\nerror: multiple sort options\n\nUsage:\n ps [options]\n\n Try 'ps --help <simple|list|output|threads|misc|all>'\n  or 'ps --help <s|l|o|t|m|a>'\n for additional help text.\n\nFor more details see ps(1).\nrc 1\n",
+      "stderr": "empty"
     }
   ]
 }
