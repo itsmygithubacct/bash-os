@@ -76,7 +76,7 @@ bpw_field_set (const char *path, const char *name, int index, const char *value)
       fwrite (at, 1, (size_t) (line + n - at), out);
     }
   int bad = n == -2 || ferror (in) || ferror (out);
-  if (line) bpw_wipe (line, cap);
+  if (line) explicit_bzero (line, cap);
   free (line);
   fclose (in);
   if (fflush (out) || fsync (fd)) bad = 1;
@@ -217,13 +217,13 @@ bpw_plan (const bpw_request *q, const char *user, bpw_edit edit[2], int *edits, 
         if (q->ask == BPW_ASK_GROUP_PASSWORD && bpw_hash_secret (q->new, q->new_len, phc, sizeof phc) < 0)
           code = ASV_FAILED;
         else EDIT (gshadow, name, 1, strdup (phc));
-        bpw_wipe (phc, sizeof phc);
+        explicit_bzero (phc, sizeof phc);
       }
     }
 #undef EDIT
 done:
   free (line);
-  if (shadow) for (int i = 0; i < 4; i++) bpw_wipe (secret[i], strlen (secret[i]));
+  if (shadow) for (int i = 0; i < 4; i++) explicit_bzero (secret[i], strlen (secret[i]));
   free (shadow);
   return code;
 }
