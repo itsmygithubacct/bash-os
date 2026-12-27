@@ -17,7 +17,8 @@ All notable changes to bash-os are recorded here. Versions follow
   `$SYSTEM`, `-m` and `-C`, and stop at a line that is wrong.
 - `readelf`, `objdump`, `objcopy`, `strip` and `addr2line` are new commands for
   ELF files and archives; `objcopy` converts and edits them, and `addr2line`
-  names the source line of an address. `c++filt` decodes the names of C++.
+  names the source line of an address. `c++filt` decodes the names of C++, and
+  `nm -C` does, too.
   `objdump -d` knows the common x86 instructions; `strip` can also write a
   separate file with the debug data.
 - `ftp` and `tftp` are new commands for the older file transfer protocols, by
