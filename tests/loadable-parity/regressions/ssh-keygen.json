@@ -103,7 +103,7 @@
       "requires": [
         "ssh-keygen"
       ],
-      "script": "set +e\nk='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIP7ApyCRDUL4aSZ5cE4YpeCbMfAUMfr4pXyOWPSS2lT4'\nfor n in Example.ORG example.org; do\n  echo \"$n $k\" > plain; echo \"$n $k\" > hashed; ssh-keygen -H -f hashed > /dev/null 2>&1; echo \"$n $?\"\n  for q in Example.ORG example.org EXAMPLE.org; do for f in plain hashed; do\n    ssh-keygen -F $q -f $f > out; echo \"$q $f $? $(wc -l < out)\"\n  done; done\n  ssh-keygen -R Example.ORG -f hashed > /dev/null 2>&1; echo \"$? $(wc -l < hashed)\"\n  ssh-keygen -R example.org -f hashed > /dev/null 2>&1; echo \"$? $(wc -l < hashed)\"\ndone",
+      "script": "set +e\nk='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIP7ApyCRDUL4aSZ5cE4YpeCbMfAUMfr4pXyOWPSS2lT4'\nfor n in Example.ORG example.org; do\n  echo \"$n $k\" > plain; echo \"$n $k\" > hashed; ssh-keygen -H -f hashed > /dev/null 2>&1; echo \"$n $?\"\n  for q in Example.ORG example.org EXAMPLE.org; do for f in plain hashed; do\n    ssh-keygen -F $q -f $f > out; echo \"$q $f $? $(wc -l < out)\"\n  done; done\n  ssh-keygen -R Example.ORG -f hashed > /dev/null 2>&1; echo \"$? $(wc -l < hashed)\"\n  ssh-keygen -R example.org -f hashed > /dev/null 2>&1; echo \"$? $(wc -l < hashed)\"\ndone\nrm hashed hashed.old",
       "expected_status": 0,
       "stderr": "empty"
     }

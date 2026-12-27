@@ -171,7 +171,7 @@
         "nohup",
         "script"
       ],
-      "script": "set +e\nscript -qec 'nohup ./nothere' typescript < /dev/null > shown; echo $?\ntr -d '\\r' < shown\necho \"file: $(cat nohup.out)\"",
+      "script": "set +e; export TEST_BASH=\"$BASH\"\nscript -qec '\"$TEST_BASH\" -c \"nohup ./nothere\"' typescript < /dev/null > shown; echo $?\ntr -d '\\r' < shown\necho \"file: $(cat nohup.out)\"; rm typescript",
       "expected_status": 0,
       "stderr": "empty"
     }
