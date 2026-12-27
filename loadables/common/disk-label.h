@@ -771,8 +771,9 @@ dl_free (const struct dl_disk *d, int inside, int skip, struct dl_range *out)
         if (inside) {
             if (skip < 0)
                 front = p->start > at + d->first ? p->start - d->first : at;
-            /* The link of the first one can be far in front of it. */
-            if (p->ebr > at && p->ebr < front)
+            /* New partitions use the current spacing even if an earlier
+               link was written farther back. Resizing uses the actual link. */
+            else if (p->ebr > at && p->ebr < front)
                 front = p->ebr;
         }
         used[n++] = (struct dl_range) { front, p->start + p->size - 1 };

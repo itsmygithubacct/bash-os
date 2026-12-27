@@ -567,45 +567,93 @@ sf_primary_room (const struct dl_disk *d)
     return d->last + 1 >= at + d->grain;
 }
 
+/* Advance past each partition that covers the candidate, including its
+   reserved prefix. With overlapping prefixes a single jump may clear both,
+   so adding the spacing to the end of their union would skip usable space. */
+static uint64_t
+sf_logical_next (const struct dl_disk *d, uint64_t at)
+{
+    for (int i = 4; i < 4 + d->logicals; i++) {
+        const struct dl_part *p = &d->part[i];
+        if (p->used && p->size && at + d->first >= p->start && at < p->start + p->size) {
+            at = p->start + p->size + d->first;
+            i = 3;                              /* partition numbers need not be in order */
+        }
+    }
+    return at;
+}
+
 /* Where a logical partition that shall start at GIVEN does so, in the free
    ranges R; an errno. */
 static int
 sf_logical_start (struct dl_disk *d, const struct dl_range *r, int n, uint64_t given, uint64_t need, int has_size,
                   uint64_t *start, uint64_t *limit)
 {
+    /* Only the lower bound needs room for a link after the preceding
+       partition. An explicit start in a later gap can use its first sector. */
     uint64_t base = d->part[d->ext].start, usual = UINT64_MAX;
-    for (int i = 0; i < n && usual == UINT64_MAX; i++)
-        if (r[i].from + d->first <= r[i].to)
-            usual = r[i].from + d->first;
-    if (usual == UINT64_MAX)
+    if (!n || r[n - 1].to < base + d->first)
         return ENOSPC;
-    if (given < usual)
+    if (given <= base && d->first > 1)
         return ERANGE;
+    uint64_t at = sf_logical_next (d, base + d->first);
     for (int i = 0; i < n; i++) {
-        uint64_t at = given;
         if (at > r[i].to)
             continue;
-        if (at < r[i].from) {                   /* taken: behind that one */
-            if (has_size)
-                return ENOSPC;
-            at = r[i].from + d->first;
-            if (at > r[i].to)
-                continue;
+        if (r[i].from == base || need - 1 <= r[i].to - at) {
+            usual = at;
+            break;
         }
-        if (need - 1 > r[i].to - at)
+        if (given <= r[i].to)
             return ENOSPC;
-        /* The link must not come to lie in the data of another one. */
-        for (int k = 4; k < 4 + d->logicals; k++) {
-            const struct dl_part *p = &d->part[k];
-            uint64_t link = at > base + d->first ? at - d->first : base + 1;
-            if (p->used && p->size && link >= p->start && link < p->start + p->size)
-                return ERANGE;
+        at = sf_logical_next (d, r[i].to + 1);
+    }
+    if (usual == UINT64_MAX)
+        return ENOSPC;
+    uint64_t last = r[n - 1].to;
+    if (given < usual || given > last)
+        return ERANGE;
+    at = sf_logical_next (d, given);
+    if (has_size && at != given) {
+        /* Check the requested extent before advancing an occupied start.
+           Earlier entries can cut off the search inside a later entry, so
+           its end no longer falls in the interval being checked. */
+        uint64_t stop = last;
+        for (int i = 4; i < 4 + d->logicals; i++) {
+            const struct dl_part *p = &d->part[i];
+            if (!p->used || !p->size)
+                continue;
+            uint64_t end = p->start + p->size - 1;
+            if (p->start > given + d->first) {
+                uint64_t before = p->start - d->first - 1;
+                if (before < stop)
+                    stop = before;
+            } else if (p->start == given + d->first || (given <= end && end <= stop))
+                return ENOSPC;
+        }
+        if (need - 1 > (stop == given ? last : stop) - given)
+            return ENOSPC;
+    }
+    for (int i = 0; i < n; i++) {
+        if (at > r[i].to)
+            continue;
+        /* Debian shortens the upper bound only for a gap ending
+           strictly after the selected sector. */
+        *limit = at == r[i].to ? r[n - 1].to : r[i].to;
+        if (at == given && need - 1 > *limit - at)
+            return ENOSPC;
+        /* Leave the first sector for the head of the chain. The size
+           check uses the requested start, before this one-sector shift. */
+        if (d->logicals && at == base + 1) {
+            if (at == r[i].to)
+                return ENOSPC;
+            if (++at == r[i].to)
+                *limit = last;
         }
         *start = at;
-        *limit = r[i].to;
         return 0;
     }
-    return ERANGE;
+    return ENOSPC;
 }
 
 static int
@@ -668,23 +716,35 @@ sf_new_dos (struct dl_disk *d, const struct sf_want *w)
     /* Partitions in front of the usual first sector of the disk or of the
        extended one, as other programs make them: from here on every sector
        will do. */
-    if (has_start && (logical ? given > d->part[d->ext].start && given < d->part[d->ext].start + d->first
-                      : given && given < d->first))
+    if (!logical && has_start && given && given < d->first)
         d->first = 1;
     n = dl_free (d, logical, -1, r);
-    if (logical && has_start && d->logicals && d->first == 1 && n && r[0].from == d->part[d->ext].start
-        && given == r[0].from + 1)
-        given++;                                /* the first two sectors have links */
+    if (logical && has_start) {
+        uint64_t base = d->part[d->ext].start;
+        if (given > base && given < base + d->first) {
+            /* The last available sector is fixed before reducing the
+               spacing. Recompute interior gaps with the new spacing. */
+            if (!n || r[n - 1].to < base + d->first)
+                return ENOSPC;
+            uint64_t last = r[n - 1].to;
+            d->first = 1;
+            n = dl_free (d, 1, -1, r);
+            while (n && r[n - 1].from > last)
+                n--;
+            if (n && r[n - 1].to > last)
+                r[n - 1].to = last;
+        }
+    }
     found = 0;
     if (has_start && logical) {
         uint64_t from = d->part[d->ext].start;
-        int rc = given <= from || given >= from + d->part[d->ext].size ? ERANGE
+        int rc = given >= from + d->part[d->ext].size ? ERANGE
             : sf_logical_start (d, r, n, given, has_size && size ? size : 1, has_size, &start, &limit);
         if (rc == ERANGE)
             sf_warn ("Start sector %" PRIu64 " out of range.", given);
         if (rc)
             return rc;
-        if (start != given)
+        if (start != given && !(given == from + 1 && start == from + 2))
             ds_say ("Sector %" PRIu64 " is already allocated.\n", given);
     } else if (has_start) {
         uint64_t from = 1, to = d->last;
@@ -737,15 +797,40 @@ sf_new_dos (struct dl_disk *d, const struct sf_want *w)
     } else {
         /* At a whole unit, unless not more than one is left from there to the
            last free sector. */
+        int fallback = -1;
         for (int i = 0; i < n && !found; i++) {
-            uint64_t last = r[n - 1].to, raw = r[i].from + (logical ? d->first : 0), at = dl_up (d, raw);
+            uint64_t last = r[n - 1].to, raw = r[i].from;
+            if (logical)
+                raw = sf_logical_next (d, i ? r[i - 1].to + 1 : d->part[d->ext].start + d->first);
+            if (raw > r[i].to)
+                continue;
+            uint64_t at = dl_up (d, raw);
             if (at > last || last - at + 1 <= d->grain)
                 at = raw;
-            if (at > r[i].to || (has_size && size && size - 1 > r[i].to - at))
+            /* Alignment can carry a free start across a small partition. */
+            if (logical)
+                while (i + 1 < n && r[i + 1].from <= at)
+                    i++;
+            if (at > r[i].to) {
+                if (logical && fallback < 0)
+                    fallback = i;
+                continue;
+            }
+            limit = logical && raw == r[i].to ? last : r[i].to;
+            if (has_size && size && size - 1 > limit - at)
                 continue;
             start = at;
-            limit = r[i].to;
             found = 1;
+        }
+        if (!found && fallback >= 0) {
+            start = r[fallback].from + d->first;
+            limit = r[fallback].to;
+            found = start <= limit && (!has_size || !size || size - 1 <= limit - start);
+        }
+        if (found && logical && d->logicals && start == d->part[d->ext].start + 1) {
+            start++;
+            if (start > limit || (has_size && size && size - 1 > limit - start))
+                return ENOSPC;
         }
         if (!found && (logical || some))
             return ENOSPC;
