@@ -282,6 +282,7 @@
       "genl",
       "nc",
       "netcat",
+      "telnet",
       "pkt",
       "http",
       "pcap",

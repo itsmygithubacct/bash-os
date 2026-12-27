@@ -1615,6 +1615,16 @@
     },
     {
       "loadables": [
+        "telnet"
+      ],
+      "kind": "cli",
+      "packages": [
+        "inetutils-telnet"
+      ],
+      "notes": "Compare command mode and option handling offline and use loopback peers for Telnet negotiation."
+    },
+    {
+      "loadables": [
         "pkt"
       ],
       "kind": "adapter",

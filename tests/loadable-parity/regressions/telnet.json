@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "loadable": "telnet",
+  "reference": "Debian 13 inetutils-telnet 2.6 in the reference container.",
+  "coverage": [
+    "Command prefixes, settings, control notation and the prompt at EOF.",
+    "Short option clusters, long options and login and rlogin state.",
+    "Option errors, argument counts and numeric port validation before lookup.",
+    "Disconnected commands and invalid or ambiguous command names.",
+    "Settings when standard input is a pipe and negotiation requests before open.",
+    "Diagnostics for missing arguments and unknown subcommands."
+  ],
+  "exclusions": [
+    "Live connections and terminal handling use separate loopback and PTY comparisons.",
+    "Help and version wording is specific to bash-os."
+  ],
+  "cases": [
+    {
+      "id": "commands",
+      "kind": "contract",
+      "purpose": "Command prefixes, settings, control notation and the prompt at EOF.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\ntelnet <<'END'\nsta\ndisplay escape echo rlogin ayt tracefile\nset esc ^A\nunset echo\nset erase ^?\ndisplay echo escape erase\ntoggle crlf crmod\nunset crmod\nset options on\ndisplay options crmod\nstatus\nquit\nEND\necho \"=$?\"\ntelnet </dev/null\necho \"=$?\"\n",
+      "stdout": "telnet> No connection.\nEscape character is '^]'.\ntelnet> escape          [^]]\necho            [^E]\nrlogin          [off]\nayt             [^T]\ntracefile       \"(standard output)\"\ntelnet> escape character is '^A'.\ntelnet> echo character is 'off'.\ntelnet> erase character is '^?'.\ntelnet> echo            [off]\nescape          [^A]\nerase           [^?]\ntelnet> Will send carriage returns as telnet <CR><LF>.\nWill map carriage return on output.\ntelnet> Won't map carriage return on output.\ntelnet> Will show option processing.\ntelnet> will show option processing.\nwon't map carriage return on output.\ntelnet> No connection.\nEscape character is '^A'.\ntelnet> =0\ntelnet> \n=0\n"
+    },
+    {
+      "id": "switches",
+      "kind": "contract",
+      "purpose": "Short option clusters, long options and login and rlogin state.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nfor args in '-46ac8LdE' '--no-rc --login --escape=^C --no-login' '-r -e !' '--user=guest --binary-output' '-x -k EXAMPLE -X KERBEROS_V5'; do\n    telnet $args <<'END'\nstatus\ndisplay rlogin autologin skiprc debug\nauth status\nq\nEND\n    echo \"=$?\"\ndone\n",
+      "stdout": "telnet> No connection.\nEscape character is 'off'.\ntelnet> rlogin          [off]\nwill send login name and/or authentication information.\nwill skip reading of ~/.telnetrc file.\nwill turn on socket level debugging.\ntelnet> Authentication enabled\nKERBEROS_V5: enabled\ntelnet> =0\nTelnet escape character is '^C'.\ntelnet> No connection.\nEscape character is '^C'.\ntelnet> rlogin          [off]\nwon't send login name and/or authentication information.\nwill skip reading of ~/.telnetrc file.\nwon't turn on socket level debugging.\ntelnet> Authentication enabled\nKERBEROS_V5: enabled\ntelnet> =0\nTelnet rlogin escape character is '!'.\ntelnet> No connection.\nEscape character is '^]'.\ntelnet> rlogin          [!]\nwill send login name and/or authentication information.\nwon't skip reading of ~/.telnetrc file.\nwon't turn on socket level debugging.\ntelnet> Authentication enabled\nKERBEROS_V5: enabled\ntelnet> =0\ntelnet> No connection.\nEscape character is '^]'.\ntelnet> rlogin          [off]\nwill send login name and/or authentication information.\nwon't skip reading of ~/.telnetrc file.\nwon't turn on socket level debugging.\ntelnet> Authentication enabled\nKERBEROS_V5: enabled\ntelnet> =0\ntelnet> No connection.\nEscape character is '^]'.\ntelnet> rlogin          [off]\nwon't send login name and/or authentication information.\nwon't skip reading of ~/.telnetrc file.\nwon't turn on socket level debugging.\ntelnet> Authentication enabled\nKERBEROS_V5: disabled\ntelnet> =0\n"
+    },
+    {
+      "id": "diagnostics",
+      "kind": "contract",
+      "purpose": "Option errors, argument counts and numeric port validation before lookup.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nfor args in '-Z' '--bogus' '-l' '--bind' '--no-login=x' '--bi' 'one two three' 'test 0' 'test 65536' 'test 10bad'; do\n    telnet $args </dev/null\n    echo \"=$?\"\ndone\n",
+      "stdout": "telnet: invalid option -- 'Z'\nTry 'telnet --help' or 'telnet --usage' for more information.\n=64\ntelnet: unrecognized option '--bogus'\nTry 'telnet --help' or 'telnet --usage' for more information.\n=64\ntelnet: option requires an argument -- 'l'\nTry 'telnet --help' or 'telnet --usage' for more information.\n=64\ntelnet: option '--bind' requires an argument\nTry 'telnet --help' or 'telnet --usage' for more information.\n=64\ntelnet: option '--no-login' doesn't allow an argument\nTry 'telnet --help' or 'telnet --usage' for more information.\n=64\ntelnet: option '--bi' is ambiguous; possibilities: '--binary' '--bind' '--binary-output'\nTry 'telnet --help' or 'telnet --usage' for more information.\n=64\ntelnet: too many arguments\n=1\nPort number 0 is out of range.\n=1\nPort number 65536 is out of range.\n=1\nInvalid port name '10bad'.\n=1\n"
+    },
+    {
+      "id": "offline",
+      "kind": "contract",
+      "purpose": "Disconnected commands and invalid or ambiguous command names.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\ntelnet <<'END'\nclose\nlogout\nsend ayt\nmode character\nsend nothing\nopen ?\nopen test 0\ns\ninvalid\ndisplay unknown\ndisplay cr\nset escape\nset debug maybe\nslc export\nslc import\nslc check\nq\nEND\necho \"=$?\"\n",
+      "stdout": "telnet> ?Need to be connected first.\ntelnet> ?Need to be connected first.\ntelnet> ?Need to be connected first.\n'send ?' for help\ntelnet> ?Need to be connected first.\n'mode ?' for help.\ntelnet> Unknown send argument 'nothing'\n'send ?' for help.\ntelnet> usage: open [-4] [-6] [-l user] [-b addr] [-a] host-name [port]\ntelnet> Port number 0 is out of range.\ntelnet> ?Ambiguous command\ntelnet> ?Invalid command\ntelnet> ?Unknown argument 'unknown'.\ntelnet> ?Ambiguous argument 'cr'.\ntelnet> Format is 'set Name Value'\n'set ?' for help.\ntelnet> Format is 'set togglename [on|off]'\n'set ?' for help.\ntelnet> Special characters are local values\ntelnet> Special characters are remote default values\ntelnet> Special characters are remote values\ntelnet> =0\n"
+    },
+    {
+      "id": "defaults",
+      "kind": "contract",
+      "purpose": "Settings when standard input is a pipe and negotiation requests before open.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nprintf 'display\\ntoggle binary\\ndisplay binary\\ntoggle binary\\nquit\\n' | telnet\necho \"=$?\"\n",
+      "stdout": "telnet> will flush output when sending interrupt characters.\nwon't send interrupt characters in urgent mode.\nwon't send login name and/or authentication information.\nwon't skip reading of ~/.telnetrc file.\nwon't map carriage return on output.\nwill recognize certain control characters.\nwon't turn on socket level debugging.\nwon't print hexadecimal representation of network traffic.\nwon't print user readable output for \"netdata\".\nwon't show option processing.\nwon't print hexadecimal representation of terminal traffic.\n\necho            [^E]\nescape          [^]]\nrlogin          [off]\ntracefile       \"(standard output)\"\nflushoutput     [off]\ninterrupt       [off]\nquit            [off]\neof             [off]\nerase           [off]\nkill            [off]\nlnext           [off]\nsusp            [off]\nreprint         [off]\nworderase       [off]\nstart           [off]\nstop            [off]\nforw1           [off]\nforw2           [off]\nayt             [^T]\ntelnet> Negotiating binary mode with remote host.\ntelnet> resp DO_DONT BINARY: 1\nwant DO   BINARY\nresp WILL_WONT BINARY: 1\nwant WILL BINARY\ntelnet> Negotiating network ascii mode with remote host.\ntelnet> =0\n"
+    },
+    {
+      "id": "errors",
+      "kind": "contract",
+      "purpose": "Diagnostics for missing arguments and unknown subcommands.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nfor cmd in 'toggle' 'unset' 'slc' 'environ' 'auth' 'encrypt' 'set blah 1' 'toggle a' 'mode bogus' 'send do' 'send do 256' 'environ send SAMPLE' 'auth disable unknown'; do\n    telnet <<< \"$cmd\nq\"\n    echo \"=$?\"\ndone\n",
+      "stdout": "Need an argument to 'toggle' command.  'toggle ?' for help.\ntelnet> telnet> =0\nNeed an argument to 'unset' command.  'unset ?' for help.\ntelnet> telnet> =0\nNeed an argument to 'slc' command.  'slc ?' for help.\ntelnet> telnet> =0\nNeed an argument to 'environ' command.  'environ ?' for help.\ntelnet> telnet> =0\nNeed an argument to 'auth' command.  'auth ?' for help.\ntelnet> telnet> =0\nNeed an argument to 'encrypt' command.  'encrypt ?' for help.\ntelnet> telnet> =0\n'blah': unknown argument ('set ?' for help).\ntelnet> telnet> =0\n'a': ambiguous argument ('toggle ?' for help).\ntelnet> telnet> =0\nUnknown mode 'bogus' ('mode ?' for help).\ntelnet> telnet> =0\nNeed 1 argument to 'send do' command.  'send do ?' for help.\ntelnet> telnet> =0\n'256': bad value ('send do ?' for help).\ntelnet> telnet> =0\nCannot send 'SAMPLE': Telnet ENVIRON option not enabled\ntelnet> telnet> =0\ntelnet> unknown: invalid authentication type\ntelnet> =0\n"
+    }
+  ]
+}

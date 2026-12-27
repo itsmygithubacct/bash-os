@@ -539,6 +539,7 @@ taskset
 tc
 tee
 tftp
+telnet
 time
 timeout
 top
