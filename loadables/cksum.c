@@ -58,9 +58,7 @@
 #include "gnu-longopt.h"
 #include "name-error.h"
 #include "gnu-quote.h"
-#include "shim-prog-name.h"
 #include "bos-gnu-help.h"
-#include "argv-permute.h"
 #include "own-stdin.h"
 
 /* POSIX cksum CRC-32 table (non-reflected, polynomial 0x04C11DB7). */
@@ -779,7 +777,7 @@ malformed:
 static int
 bck_try (void)
 {
-    bos_shim_try_help ("cksum");
+    bos_try_help ("cksum");
     return EXECUTION_FAILURE;
 }
 
@@ -820,10 +818,6 @@ bck_print_digest (enum bck_alg alg, const char *name,
     }
 }
 
-static int cksum_main (WORD_LIST *);
-
-/* Options may follow the operands and short options may share a word, as
-   getopt allows (round 69, a7-003). */
 /* --debug: how a CRC is worked out. GNU cksum names the processor feature
    it uses, and says nothing for the other algorithms; here it is a table. */
 static void
@@ -833,31 +827,12 @@ bck_debug (enum bck_alg alg)
         builtin_error ("using a lookup table, no hardware support");
 }
 
-int
-cksum_builtin (WORD_LIST *list)
-{
-    static const char *const long_args[] = { "algorithm", "length", NULL };
-    WORD_LIST *args = bos_permute (list, "a:l:bctwz", long_args);
-    bck_stdin_used = 0;
-    int rc = cksum_main (args);
-    dispose_words (args);
-    if (bck_stdin_used && fcntl (STDIN_FILENO, F_GETFD) < 0) {
-        builtin_error ("standard input: %s", strerror (errno));
-        rc = EXECUTION_FAILURE;
-    }
-    if (bos_write_failed ())
-        rc = EXECUTION_FAILURE;
-    return rc;
-}
+enum { BCK_QUIET = BOS_OPT_FIRST, BCK_STATUS, BCK_STRICT, BCK_IGNORE, BCK_BASE64, BCK_RAW,
+       BCK_DEBUG, BCK_TAG, BCK_UNTAGGED, BCK_UNIVERSAL, BCK_BITS };
 
 static int
-cksum_main (WORD_LIST *list)
+cksum_main (bos_getopt *g)
 {
-    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
-       timeout or env. */
-    if (list && list->word && strcmp (list->word->word, "--help") == 0
-        && bos_gnu_help ("cksum"))
-        return EXECUTION_SUCCESS;
     int rc = EXECUTION_SUCCESS;
     int delim = '\n';   /* '\0' under -z/--zero */
     enum bck_alg selected_alg = BCK_ALG_CRC;
@@ -867,103 +842,49 @@ cksum_main (WORD_LIST *list)
     bck_b2_len = 64;
     bck_universal = bck_bits = 0;
 
-    while (list && list->word->word[0] == '-' && list->word->word[1]) {
-        const char *w = list->word->word;
-        if (!strcmp (w, "--")) { list = list->next; break; }
-        if (!strcmp (w, "--help")) { builtin_usage (); return EXECUTION_SUCCESS; }
-        if (!strcmp (w, "--version")) {
-            puts ("cksum 1.0 (bash-loadable)");
-            return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "-z") || !strcmp (w, "--zero")) {
-            delim = '\0';
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "--tag")) {
-            untagged = 0;
-            tag_given = 1;
-            binary = 1;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "-b") || !strcmp (w, "--binary")) { binary = 1; list = list->next; continue; }
-        if (!strcmp (w, "-t") || !strcmp (w, "--text")) { binary = 0; list = list->next; continue; }
-        if (!strcmp (w, "-c") || !strcmp (w, "--check")) { check = 1; list = list->next; continue; }
-        if (!strcmp (w, "-w") || !strcmp (w, "--warn")) { co.warn = 1; list = list->next; continue; }
-        if (!strcmp (w, "--quiet")) { co.quiet = 1; list = list->next; continue; }
-        if (!strcmp (w, "--status")) { co.status = 1; list = list->next; continue; }
-        if (!strcmp (w, "--strict")) { co.strict = 1; list = list->next; continue; }
-        if (!strcmp (w, "--ignore-missing")) { co.ignore = 1; list = list->next; continue; }
-        if (!strcmp (w, "--base64")) { base64 = 1; list = list->next; continue; }
-        if (!strcmp (w, "--raw")) { raw = 1; list = list->next; continue; }
-        if (!strcmp (w, "--debug")) { debug = 1; list = list->next; continue; }
-        if (!strcmp (w, "--universal")) { bck_universal = 1; list = list->next; continue; }
-        if (!strcmp (w, "--bits")) { bck_bits = 1; list = list->next; continue; }
-        if (!strcmp (w, "--untagged")) {
-            if (tag_given) binary = -1;
-            untagged = 1;
-            tag_given = 0;
-            list = list->next;
-            continue;
-        }
-        /* -l BITS / -lBITS / --length BITS / --length=BITS (blake2b). */
-        if (!strcmp (w, "-l") || !strcmp (w, "--length")) {
-            if (!list->next) {
-                if (w[1] == 'l') builtin_error ("option requires an argument -- 'l'");
-                else builtin_error ("option '--length' requires an argument");
-                return bck_try ();
-            }
-            list = list->next;
-            length_arg = list->word->word;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp (w, "-l", 2) && w[2]) { length_arg = w + 2; list = list->next; continue; }
-        if (!strncmp (w, "--length=", 9)) { length_arg = w + 9; list = list->next; continue; }
-        /* -a ALG / -aALG / --algorithm ALG / --algorithm=ALG. */
-        const char *alg_name = NULL;
-        if (!strcmp (w, "-a") || !strcmp (w, "--algorithm")) {
-            if (!list->next) {
-                bos_shim_missing_arg (w, 'a', "cksum");
-                return EXECUTION_FAILURE;
-            }
-            list = list->next;
-            alg_name = list->word->word;
-        } else if (!strncmp (w, "-a", 2) && w[2]) {
-            alg_name = w + 2;
-        } else if (!strncmp (w, "--algorithm=", 12)) {
-            alg_name = w + 12;
-        }
-        if (alg_name) {
-            enum bck_alg parsed = bck_parse_alg (alg_name);
-            if ((int) parsed < 0) {
-                /* GNU's exact-match keyword error, listing its algorithms. */
-                static const char *const names[] = { "bsd", "sysv", "crc", "crc32b", "md5", "sha1",
-                    "sha224", "sha256", "sha384", "sha512", "blake2b", "sm3", NULL };
+    int c;
+    while ((c = bos_getopt_next (g)) != -1)
+        switch (c) {
+        case 'a': {
+            /* GNU's exact-match keyword error, listing its algorithms. */
+            static const char *const names[] = { "bsd", "sysv", "crc", "crc32b", "md5", "sha1",
+                "sha224", "sha256", "sha384", "sha512", "blake2b", "sm3", NULL };
+            int parsed = (int) bck_parse_alg (g->optarg);
+            if (parsed < 0) {
                 fflush (stdout);
-                builtin_error ("invalid argument %s for %s", bos_q (alg_name), bos_q ("--algorithm"));
+                builtin_error ("invalid argument %s for %s", bos_q (g->optarg), bos_q ("--algorithm"));
                 bos_argmatch_list (names, NULL);
                 return bck_try ();
             }
-            selected_alg = parsed;
+            selected_alg = (enum bck_alg) parsed;
             co.alg_given = 1;
-            list = list->next;
-            continue;
+            break;
         }
-        /* A cluster of the flags that take no argument ("-cw"), as GNU's
-           getopt takes it; anything else is GNU's option error. */
-        if (w[1] != '-' && !w[strspn (w + 1, "zcw") + 1]) {
-            for (const char *c = w + 1; *c; c++)
-                if (*c == 'z') delim = '\0';
-                else if (*c == 'c') check = 1;
-                else co.warn = 1;
-            list = list->next;
-            continue;
+        case 'l': length_arg = g->optarg; break;
+        case 'z': delim = '\0'; break;
+        case 'b': binary = 1; break;
+        case 't': binary = 0; break;
+        case 'c': check = 1; break;
+        case 'w': co.warn = 1; break;
+        case BCK_QUIET: co.quiet = 1; break;
+        case BCK_STATUS: co.status = 1; break;
+        case BCK_STRICT: co.strict = 1; break;
+        case BCK_IGNORE: co.ignore = 1; break;
+        case BCK_BASE64: base64 = 1; break;
+        case BCK_RAW: raw = 1; break;
+        case BCK_DEBUG: debug = 1; break;
+        case BCK_UNIVERSAL: bck_universal = 1; break;
+        case BCK_BITS: bck_bits = 1; break;
+        case BCK_TAG: untagged = 0; tag_given = binary = 1; break;
+        case BCK_UNTAGGED:
+            if (tag_given) binary = -1;
+            untagged = 1;
+            tag_given = 0;
+            break;
+        case BOS_OPT_HELP: if (!bos_gnu_help ("cksum")) builtin_usage (); return EXECUTION_SUCCESS;
+        case BOS_OPT_VERSION: puts ("cksum 1.0 (bash-loadable)"); return EXECUTION_SUCCESS;
+        default: return EXECUTION_FAILURE;
         }
-        bos_shim_bad_option (w, w[1] == '-' ? 0 : w[strspn (w + 1, "zcw") + 1], "cksum");
-        return EXECUTION_FAILURE;
-    }
     if (length_arg) {
         /* GNU xnumtoumax: decimal, optional blanks and '+', clamped to 512. */
         const char *d = length_arg;
@@ -1028,9 +949,9 @@ cksum_main (WORD_LIST *list)
             return bck_try ();
         }
         co.alg = selected_alg;
-        if (!list) return bck_verify ("-", &co) ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
-        for (WORD_LIST *p = list; p; p = p->next)
-            if (bck_verify (p->word->word, &co)) rc = EXECUTION_FAILURE;
+        if (!g->noperands) return bck_verify ("-", &co) ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+        for (int i = 0; i < g->noperands; i++)
+            if (bck_verify (g->operands[i], &co)) rc = EXECUTION_FAILURE;
         return rc;
     }
     {
@@ -1041,11 +962,11 @@ cksum_main (WORD_LIST *list)
             return bck_try ();
         }
     }
-    if (raw && list && list->next) {
+    if (raw && g->noperands > 1) {
         builtin_error ("the --raw option is not supported with multiple files");
         return EXECUTION_FAILURE;
     }
-    if (!list) {
+    if (!g->noperands) {
         bck_stdin_used = 1;
         if (untagged && binary == 1) untagged = 2;
         if (!bck_legacy (selected_alg)) {
@@ -1068,8 +989,8 @@ cksum_main (WORD_LIST *list)
         return EXECUTION_SUCCESS;
     }
     if (untagged && binary == 1) untagged = 2;
-    for (WORD_LIST *p = list; p; p = p->next) {
-        const char *path = p->word->word;
+    for (int i = 0; i < g->noperands; i++) {
+        const char *path = g->operands[i];
         int fd;
         /* A literal '-' selects stdin. Other dash-leading names can be
            supplied after the '--' option separator. */
@@ -1118,6 +1039,47 @@ cksum_main (WORD_LIST *list)
         if (debug) { bck_debug (selected_alg); debug = 0; }
         if (!from_stdin) close (fd);
     }
+    return rc;
+}
+
+int
+cksum_builtin (WORD_LIST *list)
+{
+    static const struct bos_longopt longopts[] = {
+        { "length", BOS_REQ_ARG, 'l' },
+        { "check", BOS_NO_ARG, 'c' },
+        { "ignore-missing", BOS_NO_ARG, BCK_IGNORE },
+        { "quiet", BOS_NO_ARG, BCK_QUIET },
+        { "status", BOS_NO_ARG, BCK_STATUS },
+        { "warn", BOS_NO_ARG, 'w' },
+        { "strict", BOS_NO_ARG, BCK_STRICT },
+        { "tag", BOS_NO_ARG, BCK_TAG },
+        { "zero", BOS_NO_ARG, 'z' },
+        { "algorithm", BOS_REQ_ARG, 'a' },
+        { "base64", BOS_NO_ARG, BCK_BASE64 },
+        { "debug", BOS_NO_ARG, BCK_DEBUG },
+        { "raw", BOS_NO_ARG, BCK_RAW },
+        { "untagged", BOS_NO_ARG, BCK_UNTAGGED },
+        { "binary", BOS_NO_ARG, 'b' },
+        { "text", BOS_NO_ARG, 't' },
+        { "universal", BOS_NO_ARG, BCK_UNIVERSAL },
+        { "bits", BOS_NO_ARG, BCK_BITS },
+        { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+        { NULL, 0, 0 }
+    };
+    bos_getopt g;
+
+    bos_getopt_init (&g, "cksum", "a:l:bctwz", longopts, list);
+    bck_stdin_used = 0;
+    int rc = cksum_main (&g);
+    bos_getopt_free (&g);
+    if (bck_stdin_used && fcntl (STDIN_FILENO, F_GETFD) < 0) {
+        builtin_error ("standard input: %s", strerror (errno));
+        rc = EXECUTION_FAILURE;
+    }
+    if (bos_write_failed ())
+        rc = EXECUTION_FAILURE;
     return rc;
 }
 

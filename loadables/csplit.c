@@ -42,8 +42,7 @@
 #include "free-list.h"
 #include "gnu-quote.h"
 #include "closed-stdout.h"
-#include "shim-prog-name.h"
-#include "argv-permute.h"
+#include "gnu-longopt.h"
 #include "own-stdin.h"
 
 typedef enum { CS_NONE, CS_REGEX, CS_SKIP, CS_LINENO } cs_kind;
@@ -264,13 +263,13 @@ cs_repeat (const char *w, cs_pat *cp)
 /* Read the words of LIST into PATS and set *N_PAT to how many there are,
    counting only complete ones after an error. 1 when all are good. */
 static int
-cs_parse_patterns (WORD_LIST *list, cs_pat *pats, int *n_pat)
+cs_parse_patterns (char **words, cs_pat *pats, int *n_pat)
 {
     int i = 0;
     long previous = 0;
     *n_pat = 0;
-    for (WORD_LIST *p = list; p; p = p->next, *n_pat = ++i) {
-        const char *w = p->word->word;
+    for (char **p = words; *p; p++, *n_pat = ++i) {
+        const char *w = *p;
         cs_pat *cp = &pats[i];
         cp->word = w;        /* original token, used verbatim in GNU errors */
         if (w[0] == '/' || w[0] == '%') {
@@ -327,9 +326,8 @@ cs_parse_patterns (WORD_LIST *list, cs_pat *pats, int *n_pat)
             }
             previous = cp->lineno;
         }
-        if (p->next && p->next->word->word[0] == '{') {
-            p = p->next;
-            if (!cs_repeat (p->word->word, cp)) {
+        if (p[1] && p[1][0] == '{') {
+            if (!cs_repeat (*++p, cp)) {
                 if (cp->re_compiled) regfree (&cp->re);
                 return 0;
             }
@@ -338,26 +336,10 @@ cs_parse_patterns (WORD_LIST *list, cs_pat *pats, int *n_pat)
     return 1;
 }
 
-static int csplit_main (WORD_LIST *);
-
-/* Options may follow the operands and short options may share a word, as
-   getopt allows (round 69, a7-003). */
-int
-csplit_builtin (WORD_LIST *list)
-{
-    static const char *const long_args[] = { "prefix", "suffix-format", "digits", NULL };
-    WORD_LIST *args = bos_permute (list, "f:b:kn:sqz", long_args);
-    int held = bos_hold_stdout ();
-    int rc = csplit_main (args);
-    bos_release_stdout (held);
-    dispose_words (args);
-    return rc;
-}
-
 static int
-csplit_main (WORD_LIST *list)
+csplit_main (bos_getopt *g)
 {
-    int silent = 0;
+    int c, silent = 0;
     int keep   = 0;
     int digits = 2;
     int suppress = 0;          /* --suppress-matched: drop the split-point line */
@@ -365,80 +347,35 @@ csplit_main (WORD_LIST *list)
     const char *prefix = "xx";
     const char *sfmt = NULL;   /* -b / --suffix-format printf template */
 
-    /* Options before the operands; short ones cluster ("-sk", "-n3"),
-       and errors are GNU csplit's (status 1). */
-    while (list && list->word->word[0] == '-' && list->word->word[1]) {
-        const char *w = list->word->word;
-        const char *val = NULL;
-        int opt = 0;
-        if (!strcmp (w, "--")) { list = list->next; break; }
-        if (w[1] == '-') {
-            if (!strcmp (w, "--help")) {
-                builtin_help ();
-                return EXECUTION_SUCCESS;
-            }
-            if (!strcmp (w, "--version")) {
-                puts ("csplit 1.0 (bash-loadable)");
-                return EXECUTION_SUCCESS;
-            }
-            if (!strcmp (w, "--elide-empty-files")) elide = 1;
-            else if (!strcmp (w, "--keep-files")) keep = 1;
-            else if (!strcmp (w, "--silent") || !strcmp (w, "--quiet")) silent = 1;
-            else if (!strcmp (w, "--suppress-matched")) suppress = 1;
-            else if (!strcmp (w, "--digits") || !strcmp (w, "--prefix") || !strcmp (w, "--suffix-format")) {
-                if (!list->next) { bos_shim_missing_arg (w, 0, "csplit"); return EXECUTION_FAILURE; }
-                opt = w[2] == 'd' ? 'n' : w[2] == 'p' ? 'f' : 'b';
-                list = list->next;
-                val = list->word->word;
-            } else if (!strncmp (w, "--digits=", 9)) { opt = 'n'; val = w + 9; }
-            else if (!strncmp (w, "--prefix=", 9)) { opt = 'f'; val = w + 9; }
-            else if (!strncmp (w, "--suffix-format=", 16)) { opt = 'b'; val = w + 16; }
-            else { bos_shim_bad_option (w, 0, "csplit"); return EXECUTION_FAILURE; }
-        } else {
-            for (const char *c = w + 1; *c && !opt; c++) {
-                switch (*c) {
-                case 'z': elide = 1; break;
-                case 'k': keep = 1; break;
-                case 's': case 'q': silent = 1; break;
-                case 'n': case 'f': case 'b':
-                    opt = *c;
-                    if (c[1]) val = c + 1;
-                    else if (list->next) { list = list->next; val = list->word->word; }
-                    else { bos_shim_missing_arg ("-", *c, "csplit"); return EXECUTION_FAILURE; }
-                    break;
-                default:
-                    bos_shim_bad_option (w, *c, "csplit");
-                    return EXECUTION_FAILURE;
-                }
-            }
-        }
-        if (opt == 'n') {
-            if (cs_parse_digits (val, &digits) < 0) {
-                char *q = bos_quote (val);
-                builtin_error ("invalid number: %s", q ? q : val);
-                free (q);
+    while ((c = bos_getopt_next (g)) != -1)
+        switch (c) {
+        case 'b': sfmt = g->optarg; break;
+        case 'f': prefix = g->optarg; break;
+        case 'k': keep = 1; break;
+        case 'q':
+        case 's': silent = 1; break;
+        case 'z': elide = 1; break;
+        case BOS_OPT_FIRST: suppress = 1; break;
+        case 'n':
+            if (cs_parse_digits (g->optarg, &digits) < 0) {
+                builtin_error ("invalid number: %s", bos_q (g->optarg));
                 return EXECUTION_FAILURE;
             }
-        } else if (opt == 'f')
-            prefix = val;
-        else if (opt == 'b') {
-            sfmt = val;
-            if (!cs_check_suffix_format (sfmt)) return EXECUTION_FAILURE;
+            break;
+        case BOS_OPT_HELP: builtin_help (); return EXECUTION_SUCCESS;
+        case BOS_OPT_VERSION: puts ("csplit 1.0 (bash-loadable)"); return EXECUTION_SUCCESS;
+        default: return EXECUTION_FAILURE;
         }
-        list = list->next;
-    }
-    if (!list || !list->next) {
-        char *q = list ? bos_quote (list->word->word) : NULL;
-        if (list)
-            builtin_error ("missing operand after %s", q ? q : list->word->word);
+    if (g->noperands < 2) {
+        if (g->noperands)
+            builtin_error ("missing operand after %s", bos_q (g->operands[0]));
         else
             builtin_error ("missing operand");
-        free (q);
-        bos_shim_try_help ("csplit");
+        bos_try_help ("csplit");
         return EXECUTION_FAILURE;
     }
-    const char *fname = list->word->word;
-    list = list->next;
+    if (sfmt && !cs_check_suffix_format (sfmt)) return EXECUTION_FAILURE;
+    const char *fname = g->operands[0];
 
     int from_stdin = !strcmp (fname, "-");
     FILE *fin = from_stdin ? cs_open_stdin () : fopen (fname, "r");
@@ -452,14 +389,12 @@ csplit_main (WORD_LIST *list)
         return EXECUTION_FAILURE;
     }
 
-    /* Parse the pattern list (each token from the WORD_LIST). */
-    int n_pat = 0, parsed = 0;
-    for (WORD_LIST *p = list; p; p = p->next) n_pat++;
+    int n_pat = g->noperands - 1, parsed = 0;
     cs_pat *pats = calloc ((size_t) (n_pat + 1), sizeof *pats);
     if (!pats)
         builtin_error ("out of memory");
     else
-        parsed = cs_parse_patterns (list, pats, &n_pat);
+        parsed = cs_parse_patterns (g->operands + 1, pats, &n_pat);
     if (parsed <= 0) {
         for (int j = 0; pats && j < n_pat; j++)
             if (pats[j].re_compiled) regfree (&pats[j].re);
@@ -746,6 +681,32 @@ finish:
     free (lines);
 #undef EMIT_CHUNK
     return err || write_error ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+}
+
+int
+csplit_builtin (WORD_LIST *list)
+{
+    static const struct bos_longopt longopts[] = {
+        { "digits", BOS_REQ_ARG, 'n' },
+        { "quiet", BOS_NO_ARG, 'q' },
+        { "silent", BOS_NO_ARG, 's' },
+        { "keep-files", BOS_NO_ARG, 'k' },
+        { "elide-empty-files", BOS_NO_ARG, 'z' },
+        { "prefix", BOS_REQ_ARG, 'f' },
+        { "suffix-format", BOS_REQ_ARG, 'b' },
+        { "suppress-matched", BOS_NO_ARG, BOS_OPT_FIRST },
+        { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+        { NULL, 0, 0 }
+    };
+    bos_getopt g;
+
+    bos_getopt_init (&g, "csplit", "f:b:kn:sqz", longopts, list);
+    int held = bos_hold_stdout ();
+    int rc = csplit_main (&g);
+    bos_release_stdout (held);
+    bos_getopt_free (&g);
+    return rc;
 }
 
 char *csplit_doc[] = {

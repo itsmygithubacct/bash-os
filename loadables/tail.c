@@ -40,8 +40,6 @@
 #include "free-list.h"
 #include "name-error.h"
 #include "gnu-longopt.h"
-#include "shim-prog-name.h"
-#include "argv-permute.h"
 #include "utility-signal.h"
 #include "own-stdin.h"
 
@@ -405,17 +403,15 @@ bt_suffix_mult (const char *suf, unsigned long long *mult)
    (or "bytes"), with no usage line. V is the value as given, except that a
    leading '-' (the default direction) is not shown. */
 static void
-bt_bad_count (const char *what, const char *shown)
+bt_bad_count (int bytes, const char *shown)
 {
-    int bytes = !strcmp (what, "-c") || !strcmp (what, "--bytes");
     char *q = bos_quote (shown);
     builtin_error ("invalid number of %s: %s", bytes ? "bytes" : "lines", q ? q : shown);
     free (q);
 }
 
 static int
-bt_parse_count (const char *s, const char *what, int allow_sign,
-                int *from_start, long long *out)
+bt_parse_count (const char *s, int bytes, int *from_start, long long *out)
 {
     char *end = NULL;
     unsigned long long n;
@@ -429,12 +425,12 @@ bt_parse_count (const char *s, const char *what, int allow_sign,
     if (*s == '+') {
         local_from_start = 1;
         s++;
-    } else if (allow_sign && *s == '-') {
+    } else if (*s == '-') {
         s++;
         shown = s;
     }
     if (!isdigit ((unsigned char) *s)) {
-        bt_bad_count (what, shown);
+        bt_bad_count (bytes, shown);
         return -1;
     }
     /* Counts of 2^31 and more are valid (files over 2 GiB). As in GNU
@@ -443,7 +439,7 @@ bt_parse_count (const char *s, const char *what, int allow_sign,
     errno = 0;
     n = strtoull (s, &end, 10);
     if (end == s) {
-        bt_bad_count (what, shown);
+        bt_bad_count (bytes, shown);
         return -1;
     }
     if (errno == ERANGE)
@@ -452,7 +448,7 @@ bt_parse_count (const char *s, const char *what, int allow_sign,
     if (*end) {
         unsigned long long mult;
         if (!bt_suffix_mult (end, &mult)) {
-            bt_bad_count (what, shown);
+            bt_bad_count (bytes, shown);
             return -1;
         }
         n = (mult && n > ULLONG_MAX / mult) ? ULLONG_MAX : n * mult;
@@ -471,7 +467,8 @@ bt_parse_count (const char *s, const char *what, int allow_sign,
    writes; multi-file separators on source switch. Loops until SIGINT
    (the parent shell's signal disposition propagates here). */
 /* --pid=PID: follow ends once PID has gone. Set per call. */
-static pid_t bt_watch_pid;
+static pid_t *bt_watch_pids;
+static int bt_watched;
 /* -s SECONDS: pause between polling iterations. Inotify follow does
    not sleep this long; it wakes on events. Reset per call. */
 static int bt_sleep_ms = 1000;
@@ -498,6 +495,15 @@ bt_pid_running (pid_t pid)
     buf[n] = '\0';
     rp = strrchr (buf, ')');
     return !(rp && rp[1] == ' ' && rp[2] == 'Z');
+}
+
+/* Whether every process of --pid has ended. */
+static int
+bt_writers_gone (void)
+{
+    for (int i = 0; i < bt_watched; i++)
+        if (bt_pid_running (bt_watch_pids[i])) return 0;
+    return bt_watched > 0;
 }
 
 struct bt_follow_file {
@@ -737,7 +743,7 @@ bt_follow_poll (struct bt_follow_file *files, int n_paths, int retry,
     int follow_rc = 0;
 
     for (; follow_rc == 0;) {
-        if (bt_watch_pid && !bt_pid_running (bt_watch_pid))
+        if (bt_writers_gone ())
             break;
         for (int i = 0; i < n_paths && follow_rc == 0; i++) {
             struct bt_follow_file *f = &files[i];
@@ -935,9 +941,9 @@ bt_follow (char **paths, int *initial_errors, int n_paths, int retry,
         pfd.fd = infd;
         pfd.events = POLLIN;
         pfd.revents = 0;
-        if (bt_watch_pid && !bt_pid_running (bt_watch_pid))
+        if (bt_writers_gone ())
             break;
-        int prc = poll (&pfd, 1, retry ? 250 : bt_watch_pid ? 1000 : -1);
+        int prc = poll (&pfd, 1, retry ? 250 : bt_watched ? 1000 : -1);
         if (prc < 0) {
             if (bos_program_is_dead ()) break;
             if (errno == EINTR) continue;
@@ -1093,37 +1099,13 @@ bt_sync_stdio_to_fd (FILE *f)
         clearerr (f);
 }
 
-static int tail_main (WORD_LIST *, int);
-
-/* Options may follow the files and short options may share a word
-   ("tail log -n5", "tail -fn2 log"), as getopt allows (round 69). */
-int
-tail_builtin (WORD_LIST *list)
-{
-    static const char *const long_args[] = { "lines", "bytes", "pid", "sleep-interval", "max-unchanged-stats", NULL };
-    if (list) {
-        const char *w = list->word->word;
-        if (w[0] == '+' || (w[0] == '-' &&
-            ((w[1] >= '0' && w[1] <= '9') || w[1] == 'b' || w[1] == 'l'))) {
-            WORD_LIST *rest = list->next;
-            if (rest && !strcmp (rest->word->word, "--"))
-                rest = rest->next;
-            if (!rest || (!rest->next && (rest->word->word[0] != '-' ||
-                !rest->word->word[1] || rest != list->next))) {
-                WORD_LIST first = { .word = list->word, .next = rest };
-                return tail_main (&first, 1);
-            }
-        }
-    }
-    WORD_LIST *args = bos_permute (list, "c:n:fFqs:vz", long_args);
-    int rc = tail_main (args, 0);
-    dispose_words (args);
-    return rc;
-}
+enum { BT_RETRY = BOS_OPT_FIRST, BT_PID, BT_UNCHANGED, BT_IGNORED };
 
 static int
-tail_main (WORD_LIST *list, int obsolete)
+tail_main (bos_getopt *g, const char *obsolete, WORD_LIST *rest)
 {
+    int c;
+    long long n;
     long long n_lines = 10;
     long long n_bytes = -1;
     int from_start = 0;
@@ -1133,7 +1115,7 @@ tail_main (WORD_LIST *list, int obsolete)
     int retry_opt = 0;
     int name_only = 0;
     int by_name = 0;
-    bt_watch_pid = 0;
+    bt_watched = 0;
     bt_sleep_ms = 1000;
     bt_max_unchanged = 5;
     int quiet = 0;
@@ -1147,9 +1129,9 @@ tail_main (WORD_LIST *list, int obsolete)
        option. Another option or a second file makes a digit form "option
        used in invalid context" in the loop below. */
     if (obsolete) {
-        const char *w = list->word->word, *p = w + 1;
-        long long n = 0;
+        const char *w = obsolete, *p = w + 1;
         int digits = 0, unit = 'l', fol = 0, over = 0, saw_unit = 0;
+        n = 0;
         if (w[0] == '+' || w[0] == '-') {
             while (*p >= '0' && *p <= '9') {
                 if (n > (LLONG_MAX - 9) / 10) over = 1; else n = n * 10 + (*p - '0');
@@ -1173,151 +1155,46 @@ tail_main (WORD_LIST *list, int obsolete)
             } else
                 n_bytes = n;
             follow = fol;
-            list = list->next;
-            goto operands;
+            g->next = rest;     /* one file at most, and no options */
+            g->ended = 1;
         }
     }
-    /* Parse flags. */
-    while (list && list->word->word[0] == '-' && list->word->word[1]) {
-        const char *w = list->word->word;
-        if (!strcmp (w, "--")) { list = list->next; break; }
-        if (!strcmp (w, "--help")) {
-            builtin_help ();
-            return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "--version") || !strcmp (w, "-V")) {
-            puts ("tail (bash-os) 1.0");
-            return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "-n")) {
-            long long n;
-            if (!list->next) { builtin_error ("option requires an argument -- 'n'"); bos_shim_try_help ("tail"); return EXECUTION_FAILURE; }
-            list = list->next;
-            if (bt_parse_count (list->word->word, "-n", 1, &from_start, &n) != 0) return EXECUTION_FAILURE;
+    while ((c = bos_getopt_next (g)) != -1)
+        switch (c) {
+        case 'n':
+            if (bt_parse_count (g->optarg, 0, &from_start, &n) != 0) return EXECUTION_FAILURE;
             if (from_start) start_count = n;
             else            n_lines = n;
             n_bytes = -1;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "--lines")) {
-            long long n;
-            if (!list->next) { builtin_error ("option '--lines' requires an argument"); bos_shim_try_help ("tail"); return EXECUTION_FAILURE; }
-            list = list->next;
-            if (bt_parse_count (list->word->word, "--lines", 1, &from_start, &n) != 0) return EXECUTION_FAILURE;
-            if (from_start) start_count = n;
-            else            n_lines = n;
-            n_bytes = -1;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp (w, "--lines=", 8)) {
-            long long n;
-            const char *v = w + 8;
-            if (bt_parse_count (v, "--lines", 1, &from_start, &n) != 0) return EXECUTION_FAILURE;
-            if (from_start) start_count = n;
-            else            n_lines = n;
-            n_bytes = -1;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp (w, "-n", 2) && (w[2] == '+' || w[2] == '-' || (w[2] >= '0' && w[2] <= '9'))) {
-            long long n;
-            if (bt_parse_count (w + 2, "-n", 1, &from_start, &n) != 0) return EXECUTION_FAILURE;
-            if (from_start) start_count = n;
-            else            n_lines = n;
-            n_bytes = -1;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "-c")) {
-            long long n;
-            if (!list->next) { builtin_error ("option requires an argument -- 'c'"); bos_shim_try_help ("tail"); return EXECUTION_FAILURE; }
-            list = list->next;
-            if (bt_parse_count (list->word->word, "-c", 1, &from_start, &n) != 0) return EXECUTION_FAILURE;
+            break;
+        case 'c':
+            if (bt_parse_count (g->optarg, 1, &from_start, &n) != 0) return EXECUTION_FAILURE;
             if (from_start) { start_count = n; n_bytes = 0; }
             else            n_bytes = n;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "--bytes")) {
-            long long n;
-            if (!list->next) { builtin_error ("option '--bytes' requires an argument"); bos_shim_try_help ("tail"); return EXECUTION_FAILURE; }
-            list = list->next;
-            if (bt_parse_count (list->word->word, "--bytes", 1, &from_start, &n) != 0) return EXECUTION_FAILURE;
-            if (from_start) { start_count = n; n_bytes = 0; }
-            else            n_bytes = n;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp (w, "--bytes=", 8)) {
-            long long n;
-            const char *v = w + 8;
-            if (bt_parse_count (v, "--bytes", 1, &from_start, &n) != 0) return EXECUTION_FAILURE;
-            if (from_start) { start_count = n; n_bytes = 0; }
-            else            n_bytes = n;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp (w, "-c", 2) && (w[2] == '+' || w[2] == '-' || (w[2] >= '0' && w[2] <= '9'))) {
-            long long n;
-            if (bt_parse_count (w + 2, "-c", 1, &from_start, &n) != 0) return EXECUTION_FAILURE;
-            if (from_start) { start_count = n; n_bytes = 0; }
-            else            n_bytes = n;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "-f") || !strcmp (w, "--follow") || !strcmp (w, "--follow=descriptor")) {
-            follow = 1;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "-F") || !strcmp (w, "--follow=name")) {
-            follow = 1;
-            follow_retry = 1;
-            by_name = 1;
-            /* --follow=name alone does not retry a name it cannot open at
-               the start; -F is --follow=name --retry (G177). */
-            if (w[1] == '-') name_only = 1; else { name_only = 0; retry_opt = 1; }
-            list = list->next;
-            continue;
-        }
-        if (!strncmp (w, "--follow=", 9)) {
+            break;
+        case 'f': {
             static const char *const names[] = { "descriptor", "name", NULL };
-            static const int values[] = { 0, 1 };
-            int how = bos_argmatch ("tail", "--follow", w + 9, names, values);
+            int how = g->optarg ? bos_argmatch ("tail", "--follow", g->optarg, names, NULL) : 0;
             if (how < 0) return EXECUTION_FAILURE;
             follow = 1;
+            /* --follow=name alone does not retry a name it cannot open at
+               the start; -F is --follow=name --retry (G177). */
             if (how) follow_retry = by_name = name_only = 1;
-            list = list->next;
-            continue;
+            break;
         }
+        case 'F':
+            follow = follow_retry = by_name = retry_opt = 1;
+            name_only = 0;
+            break;
         /* --retry alone does not follow (GNU warns and prints the tail). */
-        if (!strcmp (w, "--retry")) {
-            retry_opt = 1;
-            list = list->next;
-            continue;
-        }
-        /* -s N / --sleep-interval=N: pause between polling iterations.
-           Inotify follow wakes on events and does not use this interval. */
-        if (!strcmp (w, "-s") || !strncmp (w, "-s", 2) ||
-            !strcmp (w, "--sleep-interval") || !strncmp (w, "--sleep-interval=", 17)) {
-            const char *v;
-            if (!strcmp (w, "-s") || !strcmp (w, "--sleep-interval")) {
-                if (!list->next) {
-                    if (w[1] == '-') builtin_error ("option '%s' requires an argument", w);
-                    else builtin_error ("option requires an argument -- 's'");
-                    bos_shim_try_help ("tail");
-                    return EXECUTION_FAILURE;
-                }
-                list = list->next;
-                v = list->word->word;
-            } else
-                v = w[1] == '-' ? w + 17 : w + 2;
+        case BT_RETRY: retry_opt = 1; break;
+        /* The pause between polling iterations. Inotify follow wakes on
+           events and does not use this interval. */
+        case 's': {
             char *e = NULL;
-            double d = strtod (v, &e);
-            if (e == v || *e || d < 0) {
-                builtin_error ("invalid number of seconds: %s", bos_q (v));
+            double d = strtod (g->optarg, &e);
+            if (e == g->optarg || *e || d < 0) {
+                builtin_error ("invalid number of seconds: %s", bos_q (g->optarg));
                 return EXECUTION_FAILURE;
             }
             if (d >= 2147483.0)
@@ -1329,96 +1206,52 @@ tail_main (WORD_LIST *list, int obsolete)
                     ms_i++;
                 bt_sleep_ms = ms_i;
             }
-            list = list->next;
-            continue;
+            break;
         }
-        /* --pid=PID: with -f, end when PID dies. */
-        if (!strcmp (w, "--pid") || !strncmp (w, "--pid=", 6)) {
-            const char *v;
-            if (!w[5]) {
-                if (!list->next) {
-                    builtin_error ("option '--pid' requires an argument");
-                    bos_shim_try_help ("tail");
-                    return EXECUTION_FAILURE;
-                }
-                list = list->next;
-                v = list->word->word;
-            } else
-                v = w + 6;
+        /* With -f, end when PID dies. */
+        case BT_PID: {
             char *e = NULL;
-            long pv = strtol (v, &e, 10);
-            if (e == v || *e || pv <= 0 || pv > INT_MAX) {
-                builtin_error ("invalid PID: %s", bos_q (v));
+            long pv = strtol (g->optarg, &e, 10);
+            if (e == g->optarg || *e || pv < 0 || pv > INT_MAX) {
+                builtin_error ("invalid PID: %s", bos_q (g->optarg));
                 return EXECUTION_FAILURE;
             }
-            bt_watch_pid = (pid_t) pv;
-            list = list->next;
-            continue;
+            pid_t *pids = realloc (bt_watch_pids, ((size_t) bt_watched + 1) * sizeof *pids);
+            if (!pids) { builtin_error ("memory exhausted"); return EXECUTION_FAILURE; }
+            bt_watch_pids = pids;
+            pids[bt_watched++] = (pid_t) pv;
+            break;
         }
-        if (!strcmp (w, "-q") || !strcmp (w, "--quiet") || !strcmp (w, "--silent")) {
-            quiet = 1;
-            verbose = 0;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "-v") || !strcmp (w, "--verbose")) {
-            verbose = 1;
-            quiet = 0;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "-z") || !strcmp (w, "--zero-terminated")) {
-            delim = '\0';
-            list = list->next;
-            continue;
-        }
+        case 'q': quiet = 1; verbose = 0; break;
+        case 'v': verbose = 1; quiet = 0; break;
+        case 'z': delim = '\0'; break;
         /* GNU: with --follow=name, reopen after N quiet iterations
            (default 5) to notice a rename or replacement. */
-        if (!strcmp (w, "--max-unchanged-stats") ||
-            !strncmp (w, "--max-unchanged-stats=", 22)) {
-            const char *v, *p;
+        case BT_UNCHANGED: {
+            const char *p = g->optarg;
             char *end = NULL;
-            unsigned long long mv;
-            if (w[21] == '\0') {
-                if (!list->next) {
-                    builtin_error ("option '--max-unchanged-stats' requires an argument");
-                    bos_shim_try_help ("tail");
-                    return EXECUTION_FAILURE;
-                }
-                list = list->next;
-                v = list->word->word;
-            } else
-                v = w + 22;
-            p = v;
             while (isspace ((unsigned char) *p))
                 p++;
-            if (*p == '-' || *p == '\0') {
-                builtin_error ("invalid maximum number of unchanged stats between opens: %s", bos_q (v));
-                return EXECUTION_FAILURE;
-            }
             errno = 0;
-            mv = strtoull (p, &end, 10);
-            if (end == p || *end || (errno && errno != ERANGE)) {
-                builtin_error ("invalid maximum number of unchanged stats between opens: %s", bos_q (v));
+            unsigned long long mv = strtoull (p, &end, 10);
+            if (*p == '-' || end == p || *end || (errno && errno != ERANGE)) {
+                builtin_error ("invalid maximum number of unchanged stats between opens: %s", bos_q (g->optarg));
                 return EXECUTION_FAILURE;
             }
-            if (errno == ERANGE)
-                mv = ULLONG_MAX;
-            bt_max_unchanged = mv;
-            list = list->next;
-            continue;
+            bt_max_unchanged = mv;      /* ULLONG_MAX for a greater one */
+            break;
         }
+        case BT_IGNORED: break;
         /* A digit form that was not the lone obsolete option. */
-        if (w[1] >= '0' && w[1] <= '9') {
-            builtin_error ("option used in invalid context -- %c", w[1]);
+        case '0': case '1': case '2': case '3': case '4':
+        case '5': case '6': case '7': case '8': case '9':
+            builtin_error ("option used in invalid context -- %c", c);
             return EXECUTION_FAILURE;
+        case BOS_OPT_HELP: builtin_help (); return EXECUTION_SUCCESS;
+        case BOS_OPT_VERSION: puts ("tail (bash-os) 1.0"); return EXECUTION_SUCCESS;
+        default: return EXECUTION_FAILURE;
         }
-        /* glibc getopt's wording, then coreutils' help hint. */
-        bos_shim_bad_option (w, (unsigned char) w[1], "tail");
-        return EXECUTION_FAILURE;
-    }
 
-operands:;
     if (retry_opt) name_only = 0;
     if (retry_opt) {
         if (follow)
@@ -1426,18 +1259,17 @@ operands:;
         else
             fprintf (stderr, "tail: warning: --retry ignored; --retry is useful only when following\n");
     }
-    if (bt_watch_pid && !follow) {
+    if (bt_watched && !follow) {
         fprintf (stderr, "tail: warning: PID ignored; --pid=PID is useful only when following\n");
-        bt_watch_pid = 0;
+        bt_watched = 0;
     }
-    int n_files = 0, stdin_operand = 0;
+    char **names = g->operands;
+    int n_files = g->noperands, stdin_operand = 0;
     int initial_zero = !from_start &&
         ((n_bytes >= 0 && n_bytes == 0) || (n_bytes < 0 && n_lines == 0));
     int show_follow = 0;
-    for (WORD_LIST *p = list; p; p = p->next) {
-        n_files++;
-        stdin_operand |= strcmp (p->word->word, "-") == 0;
-    }
+    for (int i = 0; i < n_files; i++)
+        stdin_operand |= strcmp (names[i], "-") == 0;
     show_follow = !quiet && (verbose || n_files > 1);
     /* Standard input has no name to reopen: GNU refuses -F on it before
        printing anything. */
@@ -1456,6 +1288,8 @@ operands:;
             bos_stdin_lost (1);
             return EXECUTION_FAILURE;
         }
+        if (verbose && (!initial_zero || follow))
+            puts ("==> standard input <==");
         if (!initial_zero &&
             bt_process_named (NULL, stdin_f, n_bytes, from_start, start_count,
                               n_lines, delim) < 0)
@@ -1492,9 +1326,10 @@ operands:;
            header when that operand is followed (GNU starts from the last
            file): 1 = a named file (last in PATHS), 2 = standard input. */
         int last_followed = 0;
-        for (WORD_LIST *p = list; p && !bt_output_lost && !bos_program_is_dead (); p = p->next) {
+        for (int i = 0; i < n_files && !bt_output_lost && !bos_program_is_dead (); i++) {
+            char *name = names[i];
             /* GNU treats "-" as standard input (header "standard input"). */
-            int is_stdin = (strcmp (p->word->word, "-") == 0);
+            int is_stdin = (strcmp (name, "-") == 0);
             FILE *f;
             named_files += !is_stdin;
             last_followed = 0;
@@ -1507,7 +1342,7 @@ operands:;
                 if (!stdin_f) stdin_f = bt_open_stdin ();
                 f = stdin_f;
             } else {
-                f = fopen (p->word->word, "r");
+                f = fopen (name, "r");
             }
             if (!f) {
                 /* Match GNU tail's open-failure diagnostic. */
@@ -1515,18 +1350,18 @@ operands:;
                 fflush (stdout);
                 if (!is_stdin)
                     fprintf (stderr, "tail: cannot open %s for reading: %s\n",
-                             bos_qaf (p->word->word), strerror (open_error));
+                             bos_qaf (name), strerror (open_error));
                 rc = EXECUTION_FAILURE;
                 if (paths && follow_retry && !name_only) {
                     initial_errors[p_idx] = open_error;
-                    paths[p_idx++] = p->word->word;
+                    paths[p_idx++] = name;
                     last_followed = 1;
                 }
                 continue;
             }
             if (show_headers) {
                 if (!first) putchar ('\n');
-                printf ("==> %s <==\n", is_stdin ? "standard input" : p->word->word);
+                printf ("==> %s <==\n", is_stdin ? "standard input" : name);
             }
             first = 0;
             {
@@ -1536,16 +1371,16 @@ operands:;
                 if (!is_stdin && fstat (fileno (f), &dst) == 0 && S_ISDIR (dst.st_mode)) {
                     fflush (stdout);
                     fprintf (stderr, "tail: error reading %s: %s\n",
-                             bos_qaf (p->word->word), strerror (EISDIR));
+                             bos_qaf (name), strerror (EISDIR));
                     if (follow) {
                         int again = follow_retry && !name_only;
-                        char *q = bos_quotef (p->word->word);
+                        char *q = bos_quotef (name);
                         fprintf (stderr, "tail: %s: cannot follow end of this type of file%s\n",
-                                 q ? q : p->word->word, again ? "" : "; giving up on this name");
+                                 q ? q : name, again ? "" : "; giving up on this name");
                         free (q);
                         if (paths && again) {
                             initial_errors[p_idx] = ENOENT;
-                            paths[p_idx++] = p->word->word;
+                            paths[p_idx++] = name;
                             last_followed = 1;
                         }
                     }
@@ -1555,7 +1390,7 @@ operands:;
                 }
             }
             if (!initial_zero) {
-                if (bt_process_named (is_stdin ? NULL : p->word->word, f, n_bytes,
+                if (bt_process_named (is_stdin ? NULL : name, f, n_bytes,
                                       from_start, start_count, n_lines, delim) < 0)
                     rc = EXECUTION_FAILURE;
             }
@@ -1566,7 +1401,7 @@ operands:;
             }
             if (!is_stdin) fclose (f);
             if (paths && !is_stdin) {
-                paths[p_idx++] = p->word->word;
+                paths[p_idx++] = name;
                 last_followed = 1;
             }
         }
@@ -1608,6 +1443,48 @@ operands:;
         rc = EXECUTION_FAILURE;
     if (bos_stdin_lost (stdin_operand))
         rc = EXECUTION_FAILURE;
+    return rc;
+}
+
+/* Options may follow the files and short options may share a word
+   ("tail log -n5", "tail -fn2 log"), as getopt allows (round 69). */
+int
+tail_builtin (WORD_LIST *list)
+{
+    static const struct bos_longopt longopts[] = {
+        { "bytes", BOS_REQ_ARG, 'c' },
+        { "follow", BOS_OPT_ARG, 'f' },
+        { "lines", BOS_REQ_ARG, 'n' },
+        { "max-unchanged-stats", BOS_REQ_ARG, BT_UNCHANGED },
+        { "-disable-inotify", BOS_NO_ARG, BT_IGNORED },
+        { "pid", BOS_REQ_ARG, BT_PID },
+        { "-presume-input-pipe", BOS_NO_ARG, BT_IGNORED },
+        { "quiet", BOS_NO_ARG, 'q' },
+        { "retry", BOS_NO_ARG, BT_RETRY },
+        { "silent", BOS_NO_ARG, 'q' },
+        { "sleep-interval", BOS_REQ_ARG, 's' },
+        { "verbose", BOS_NO_ARG, 'v' },
+        { "zero-terminated", BOS_NO_ARG, 'z' },
+        { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+        { NULL, 0, 0 }
+    };
+    bos_getopt g;
+
+    bos_getopt_init (&g, "tail", "c:n:fFqs:vz0123456789", longopts, list);
+    /* The obsolete form is the first word, with one more word at most. */
+    const char *w = list ? list->word->word : "", *obsolete = NULL;
+    WORD_LIST *rest = list ? list->next : NULL;
+    if (w[0] == '+' || (w[0] == '-' &&
+        ((w[1] >= '0' && w[1] <= '9') || w[1] == 'b' || w[1] == 'l'))) {
+        if (rest && !strcmp (rest->word->word, "--"))
+            rest = rest->next;
+        if (!rest || (!rest->next && (rest->word->word[0] != '-' ||
+            !rest->word->word[1] || rest != list->next)))
+            obsolete = w;
+    }
+    int rc = tail_main (&g, obsolete, rest);
+    bos_getopt_free (&g);
     return rc;
 }
 

@@ -38,10 +38,9 @@
 #include <fcntl.h>
 #include "loadables.h"
 #include "bashgetopt.h"
-#include "shim-prog-name.h"
 #include "gnu-quote.h"
 #include "gnu-quotearg.h"
-#include "argv-permute.h"
+#include "gnu-longopt.h"
 #include "digit-group.h"
 #include "file-mode-string.h"
 
@@ -135,7 +134,7 @@ stat_cached_mode (const char *arg)
       fprintf (stderr, "  - %s\n", m ? m : modes[i]);
       free (m);
     }
-  bos_shim_try_help ("stat");
+  bos_try_help ("stat");
   return -1;
 }
 
@@ -655,103 +654,44 @@ stat_load_array (const char *aname, const struct stat_file *f)
   return 0;
 }
 
-static int stat_main (WORD_LIST *);
-
-/* Options may follow the operands and short options may share a word, as
-   getopt allows (round 69, a7-003). */
-int
-stat_builtin (WORD_LIST *list)
-{
-    static const char *const long_args[] = { "format", "printf", "cached", NULL };
-    /* A last word that needs an argument has none: after the permutation an
-       operand would follow it and be taken as its argument. */
-    WORD_LIST *w;
-    for (w = list; w && strcmp (w->word->word, "--") != 0; w = w->next)
-      if (w->next == 0)
-        for (int i = 0; long_args[i]; i++)
-          if (strncmp (w->word->word, "--", 2) == 0 && strcmp (w->word->word + 2, long_args[i]) == 0)
-            {
-              builtin_error ("option '%s' requires an argument", w->word->word);
-              bos_shim_try_help ("stat");
-              return EXECUTION_FAILURE;
-            }
-    WORD_LIST *args = bos_permute (list, "c:fLt", long_args);
-    int rc = stat_main (args);
-    dispose_words (args);
-    return rc;
-}
+enum { STAT_PRINTF = BOS_OPT_FIRST, STAT_CACHED };
 
 static int
-stat_main (WORD_LIST *list)
+stat_main (bos_getopt *g)
 {
-  WORD_LIST *l; const char *fmt = 0, *aname = 0; int escapes = 0, follow = 0, terse = 0, fsmode = 0;
+  const char *fmt = 0, *aname = 0;
+  int c, escapes = 0, follow = 0, terse = 0, fsmode = 0;
   int cached = 0;
   int status = EXECUTION_SUCCESS;
 
-  for (l = list; l; l = l->next)
-    {
-      char *w = l->word->word, *p; int consumed_next = 0;
-      if (w[0] != '-' || w[1] == 0) break;
-      if (strcmp (w, "--") == 0) { l = l->next; break; }
-      if (strcmp (w, "--help") == 0) { builtin_help (); return EXECUTION_SUCCESS; }
-      if (strcmp (w, "--version") == 0) { printf ("stat (bash-os builtin, Bash %s)\n", dist_version); return EXECUTION_SUCCESS; }
-      if (strncmp (w, "--format=", 9) == 0) { fmt = w + 9; escapes = 0; continue; }
-      if (strncmp (w, "--printf=", 9) == 0) { fmt = w + 9; escapes = 1; continue; }
-      /* GNU getopt_long also takes the FORMAT as the next word. */
-      if (strcmp (w, "--format") == 0 || strcmp (w, "--printf") == 0)
-        {
-          if (l->next == 0)
-            { builtin_error ("option '%s' requires an argument", w); bos_shim_try_help ("stat"); return EXECUTION_FAILURE; }
-          escapes = w[2] == 'p';
-          l = l->next; fmt = l->word->word;
-          continue;
-        }
-      if (strncmp (w, "--cached=", 9) == 0 || strcmp (w, "--cached") == 0)
-        {
-          const char *arg = w[8] == '=' ? w + 9 : 0;
-          if (!arg && l->next == 0)
-            { builtin_error ("option '%s' requires an argument", w); bos_shim_try_help ("stat"); return EXECUTION_FAILURE; }
-          if (!arg) { l = l->next; arg = l->word->word; }
-          if ((cached = stat_cached_mode (arg)) < 0) return EXECUTION_FAILURE;
-          continue;
-        }
-      if (strcmp (w, "--dereference") == 0) { follow = 1; continue; }
-      if (strcmp (w, "--terse") == 0) { terse = 1; continue; }
-      if (strcmp (w, "--file-system") == 0) { fsmode = 1; continue; }
-      /* glibc getopt's wording, coreutils' hint and status 1. */
-      if (w[1] == '-') { builtin_error ("unrecognized option '%s'", w); bos_shim_try_help ("stat"); return EXECUTION_FAILURE; }
-      for (p = w + 1; *p && consumed_next == 0; p++)
-        switch (*p)
-          {
-          case 'L': follow = 1; break;
-          case 't': terse = 1; break;
-          case 'f': fsmode = 1; break;
-          case 'c': case 'A':
-            {
-              char *arg;
-              if (p[1]) arg = p + 1;
-              else if (l->next) { l = l->next; arg = l->word->word; }
-              else { builtin_error ("option requires an argument -- '%c'", *p); bos_shim_try_help ("stat"); return EXECUTION_FAILURE; }
-              if (*p == 'c') { fmt = arg; escapes = 0; } else aname = arg;
-              consumed_next = 1;
-            }
-            break;
-          default:
-            builtin_error ("invalid option -- '%c'", *p); bos_shim_try_help ("stat"); return EXECUTION_FAILURE;
-          }
-    }
-  if (l == 0) { builtin_error ("missing operand"); bos_shim_try_help ("stat"); return EXECUTION_FAILURE; }
+  while ((c = bos_getopt_next (g)) != -1)
+    switch (c)
+      {
+      case 'A': aname = g->optarg; break;
+      case 'c': fmt = g->optarg; escapes = 0; break;
+      case STAT_PRINTF: fmt = g->optarg; escapes = 1; break;
+      case STAT_CACHED:
+        if ((cached = stat_cached_mode (g->optarg)) < 0) return EXECUTION_FAILURE;
+        break;
+      case 'f': fsmode = 1; break;
+      case 'L': follow = 1; break;
+      case 't': terse = 1; break;
+      case BOS_OPT_HELP: builtin_help (); return EXECUTION_SUCCESS;
+      case BOS_OPT_VERSION: printf ("stat (bash-os builtin, Bash %s)\n", dist_version); return EXECUTION_SUCCESS;
+      default: return EXECUTION_FAILURE;
+      }
+  if (g->noperands == 0) { builtin_error ("missing operand"); bos_try_help ("stat"); return EXECUTION_FAILURE; }
   if (aname && legal_identifier ((char *) aname) == 0)
     { sh_invalidid ((char *) aname); return EX_USAGE; }
 
   /* GNU reads QUOTING_STYLE when the format has a plain %N. */
   int style = fmt && strstr (fmt, "%N") ? stat_quoting_style () : BL_Q_SHELL_ESCAPE_ALWAYS;
 
-  for (; l; l = l->next)
+  for (int i = 0; i < g->noperands; i++)
     {
       struct stat_file f; int r; const char *use;
       memset (&f, 0, sizeof f);
-      f.name = l->word->word;
+      f.name = g->operands[i];
       if (fsmode)
         {
           /* statfs follows symlinks, as coreutils does for -f. */
@@ -824,6 +764,28 @@ stat_main (WORD_LIST *list)
     }
   fflush (stdout);
   return sh_chkwrite (status);
+}
+
+int
+stat_builtin (WORD_LIST *list)
+{
+    static const struct bos_longopt longopts[] = {
+        { "dereference", BOS_NO_ARG, 'L' },
+        { "file-system", BOS_NO_ARG, 'f' },
+        { "format", BOS_REQ_ARG, 'c' },
+        { "printf", BOS_REQ_ARG, STAT_PRINTF },
+        { "terse", BOS_NO_ARG, 't' },
+        { "cached", BOS_REQ_ARG, STAT_CACHED },
+        { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+        { NULL, 0, 0 }
+    };
+    bos_getopt g;
+
+    bos_getopt_init (&g, "stat", "c:fLtA:", longopts, list);
+    int rc = stat_main (&g);
+    bos_getopt_free (&g);
+    return rc;
 }
 
 char *stat_doc[] = {
