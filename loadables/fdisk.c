@@ -7,7 +7,7 @@
  * non-interactively, create a fresh GPT layout non-interactively, delete
  * existing primary/logical MBR and GPT slots from image-backed fixtures, and
  * mutate GPT entry attributes in place.
- * Interactive prompt UI (the classic `fdisk` n/d/p/w menu) is deferred.
+ * The interactive editor uses the common DOS and GPT readers and writers.
  * A small stdin script subset is implemented in /bash-os/sfdisk.sh by
  * translating label/sector and named-field rows to the inline SPEC form below.
  * MBR extended/logical partitions are listed by walking the EBR chain, logical
@@ -68,7 +68,6 @@
  *   research/refs/toybox/toys/{other,pending}/fdisk.c
  *
  * Differences from util-linux fdisk:
- *   - No interactive prompt UI in v1.
  *   - Logical/extended creation is limited to a fresh single-extended-container
  *     EBR chain from explicit sector specs; logical deletion clears existing
  *     EBR data entries without compacting the chain unless --delete-compact is
@@ -3618,515 +3617,1296 @@ bfd_list_types (void)
     return 0;
 }
 
-/* ---- interactive UI (Phase 4) ---------------------------------------- */
+/* ---- fdisk dialog. All state below lives in the command child. ---- */
 
-/* Print PROMPT (if any), read one line from stdin into BUF, strip the
- * trailing newline. Returns BUF, or NULL on EOF (Ctrl-D). The loop and
- * every handler read via this single point so input works under a PTY
- * and under piped/heredoc redirection alike (plain fgets, no readline). */
+#include <readline/readline.h>
+#include <sys/file.h>
+#include <sys/sysmacros.h>
+#include "disk-script.h"
+
+static struct {
+    struct dl_range *ranges;
+    int capacity, keep, invalid_input;
+    uint32_t sector;
+    int noauto, protect, readonly, original, fresh, pending, expert, dry;
+    const char *lock;
+} edit;
+
+static void fd_warning (const char *, ...) __attribute__ ((format (printf, 1, 2)));
+
+static void
+fd_warning (const char *format, ...)
+{
+    va_list ap;
+    fflush (stdout);
+    if (ds.color)
+        fputs ("\033[31m", stderr);
+    va_start (ap, format);
+    vfprintf (stderr, format, ap);
+    va_end (ap);
+    if (ds.color)
+        fputs ("\033[0m", stderr);
+    fputc ('\n', stderr);
+    edit.pending = 1;
+}
+
+/* Numeric prompts share a line on a pipe until an informational message. */
+static void
+fd_break_line (void)
+{
+    if (edit.pending)
+        putchar ('\n');
+    edit.pending = 0;
+}
+
 static char *
-bfd_prompt (const char *prompt, char *buf, size_t sz)
+fd_ask (const char *prompt)
 {
-    if (prompt) { fputs (prompt, stdout); fflush (stdout); }
-    if (!fgets (buf, (int) sz, stdin)) return NULL;
-    size_t n = strlen (buf);
-    while (n && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = '\0';
-    return buf;
-}
-
-/* Lowest 2048-aligned LBA at/after the end of the highest-ending used
- * primary (never below the 2048 first-usable LBA). Interactive default
- * for a new primary's first sector; the user may override. */
-static uint64_t
-bfd_mbr_next_free (const struct bfd_table *tbl)
-{
-    uint64_t cur = BFD_FIRST_USABLE_LBA;
-    for (int i = 0; i < BFD_MBR_PARTS; i++)
-        if (tbl->primary[i].used) {
-            uint64_t end = tbl->primary[i].start_lba + tbl->primary[i].sectors;
-            if (end > cur) cur = end;
+    static char buf[4096];
+    /* Finish the previous line before readline enables bracketed paste. */
+    if (*prompt == '\n') {
+        putchar ('\n');
+        prompt++;
+    }
+    fflush (stdout);
+    if (isatty (STDIN_FILENO)) {
+        char *line = readline (prompt);
+        if (!line)
+            return NULL;
+        int long_line = strlen (line) >= sizeof buf;
+        if (!long_line)
+            strcpy (buf, line);
+        free (line);
+        if (long_line) {
+            edit.invalid_input = 1;
+            return NULL;
         }
-    return cur;
-}
-
-static uint64_t
-bfd_gpt_next_free (const struct bfd_table *tbl)
-{
-    uint64_t cur = tbl->gpt_first_usable;
-    for (uint32_t i = 0; i < BFD_GPT_PARTS; i++)
-        if (tbl->gpt[i].used) {
-            uint64_t end = tbl->gpt[i].start_lba + tbl->gpt[i].sectors;
-            if (end > cur) cur = end;
+    } else {
+        fputs (prompt, stdout);
+        fflush (stdout);
+        size_t n = 0;
+        int ch, bad = 0;
+        while ((ch = getchar ()) != EOF && ch != '\n') {
+            if (!ch || n == sizeof buf - 1)
+                bad = 1;
+            else
+                buf[n++] = (char) ch;
         }
-    return cur;
+        if (bad)
+            edit.invalid_input = 1;
+        if (bad || (!n && ch == EOF))
+            return NULL;
+        buf[n] = 0;
+    }
+    return sf_trim (buf);
 }
 
-/* Parse a "last sector" answer relative to START:
- *   ""              -> default_end (size = default_end - start + 1)
- *   "+<n>[KMGTP]"   -> that many sectors / bytes (via bfd_apply_size_tok)
- *   "<n>"           -> absolute END LBA (size = end - start + 1)
- * Returns 0 ok, -1 on a malformed answer or zero/negative span. */
 static int
-bfd_parse_last (const char *tok, uint32_t secsize, uint64_t start,
-                uint64_t default_end, uint64_t *out_size)
+fd_uint (const char *s, uint64_t *value)
 {
-    if (!tok || !tok[0]) {
-        if (default_end < start) return -1;
-        *out_size = default_end - start + 1;
-        return 0;
-    }
-    if (tok[0] == '+') {
-        uint64_t sz; int rem;
-        if (bfd_apply_size_tok (tok, secsize, &sz, &rem) < 0) return -1;
-        if (rem) { *out_size = default_end - start + 1; return 0; }
-        if (sz == 0) return -1;
-        *out_size = sz;
-        return 0;
-    }
-    char *end = NULL;
+    char *end;
     errno = 0;
-    unsigned long long v = strtoull (tok, &end, 0);
-    if (errno || end == tok || *end || v < start) return -1;
-    *out_size = (uint64_t) v - start + 1;
+    *value = strtoull (s, &end, 10);
+    return isdigit ((unsigned char) *s) && !*end && !errno;
+}
+
+/* Return a zero-based slot. Show contiguous runs of three or more as ranges. */
+static int
+fd_select (const struct dl_disk *d, int used)
+{
+    int limit = !used && d->label == DL_DOS ? 4 : d->slots;
+    int count = 0, def = -1;
+    char prompt[8192] = "Partition number (";
+    size_t pos = strlen (prompt);
+    for (int i = 0; i < limit; i++) {
+        if (!!d->part[i].used != used)
+            continue;
+        int first = i;
+        while (i + 1 < limit && !!d->part[i + 1].used == used)
+            i++;
+        if (pos + 64 >= sizeof prompt)
+            return -1;
+        pos += snprintf (prompt + pos, sizeof prompt - pos, "%s%d", count ? "," : "", first + 1);
+        if (i != first)
+            pos += snprintf (prompt + pos, sizeof prompt - pos, "%c%d", i == first + 1 ? ',' : '-', i + 1);
+        if (used || !count)
+            def = used ? i : first;
+        count += i - first + 1;
+    }
+    if (!count) {
+        fd_warning (used ? "No partition is defined yet!" : "All partitions are already in use.");
+        return -1;
+    }
+    if (count == 1) {
+        fd_break_line ();
+        printf ("Selected partition %d\n", def + 1);
+        return def;
+    }
+    snprintf (prompt + pos, sizeof prompt - pos, ", default %d): ", def + 1);
+    for (;;) {
+        char *s = fd_ask (prompt);
+        uint64_t v;
+        edit.pending = 1;
+        if (!s)
+            return -1;
+        if (!*s)
+            return def;
+        if (fd_uint (s, &v) && v && v <= (unsigned) limit && !!d->part[v - 1].used == used)
+            return (int) v - 1;
+        fd_warning ("Value out of range.");
+    }
+}
+
+/* A relative count of sectors specifies an inclusive offset. Byte sizes
+   describe a length, with the following partition aligned to the grain. */
+static int
+fd_range (const struct dl_disk *d, const char *what, uint64_t lo, uint64_t hi,
+          uint64_t def, int last, uint64_t *out)
+{
+    char prompt[256];
+    snprintf (prompt, sizeof prompt, "%s (%" PRIu64 "-%" PRIu64 ", default %" PRIu64 "): ", what, lo, hi, def);
+    for (;;) {
+        char *s = fd_ask (prompt);
+        uint64_t v;
+        edit.pending = 1;
+        if (!s)
+            return -1;
+        if (!*s) {
+            *out = def;
+            return 0;
+        }
+        if (last && (*s == '+' || *s == '-')) {
+            int bytes;
+            if (sf_number (s + 1, &v, &bytes))
+                goto invalid;
+            if (bytes) {
+                v /= d->sector;
+                if (ds.cylinders)
+                    v /= DS_CYLINDER;
+                if (!v)
+                    goto invalid;
+                if (*s == '+' && (d->label == DL_GPT || (d->grain > 1 && v >= d->grain)))
+                    v--;
+            }
+            if (v > hi - lo)
+                goto invalid;
+            v = *s == '+' ? lo + v : hi - v;
+            if (bytes && !ds.cylinders && (d->label == DL_GPT || v - lo >= d->grain)) {
+                uint64_t edge = dl_down (d, v + 1 + d->grain / 2);
+                if (edge <= lo && d->label == DL_GPT)
+                    v = lo;
+                else if (edge > lo && edge - 1 <= hi)
+                    v = edge - 1;
+            }
+        } else if (!fd_uint (s, &v) || v < lo || v > hi)
+            goto invalid;
+        *out = v;
+        return 0;
+invalid:
+        fd_warning ("Value out of range.");
+    }
+}
+
+static void
+fd_menu (int label)
+{
+    int gpt = label == DL_GPT;
+    if (edit.expert) {
+        puts ("\nHelp (expert commands):");
+        if (gpt)
+            puts ("\n  GPT\n   i   set disk GUID\n   n   rename partition\n   u   set partition UUID\n"
+                  "   l   set entry count\n   M   inspect protective MBR\n"
+                  "   A   switch legacy BIOS boot\n   B   switch block I/O exclusion\n"
+                  "   R   switch required status\n   S   switch a GUID-specific bit");
+        else if (label)
+            puts ("\n  DOS (MBR)\n   b   adjust data start\n   F   recalculate CHS\n   i   set disk ID\n"
+                  "\n  Geometry\n   c   set cylinders\n   h   set heads\n   s   set sectors per track");
+        puts ("\n  Generic\n   p   show details\n   v   check layout\n   d   dump sector zero\n"
+              "   D   dump label sectors\n   f   sort entries\n   m   show choices\n"
+              "\n  Save & Exit\n   q   discard and quit\n   r   leave expert mode\n");
+        return;
+    }
+    puts ("\nHelp:");
+    if (gpt)
+        puts ("\n  GPT\n   M   inspect protective MBR");
+    else if (label)
+        puts ("\n  DOS (MBR)\n   a   switch boot status\n   c   switch DOS compatibility");
+    puts ("\n  Generic\n   d   remove partition\n   F   show unused ranges\n   l   show types\n"
+          "   n   create partition\n   p   show layout\n   t   set type\n   v   check layout\n"
+          "   i   inspect partition\n   e   adjust size\n\n  Misc\n   m   show choices");
+    if (!gpt)
+        puts ("   u   switch between sectors and cylinders");
+    puts ("   x   enter expert mode\n\n  Script\n   I   import sfdisk layout\n   O   export sfdisk layout\n"
+          "\n  Save & Exit\n   w   save and quit\n   q   discard and quit\n"
+          "\n  New table\n   g   start over with GPT\n   o   start over with DOS (MBR)\n");
+}
+
+/* Capture the current geometry when a partition is made or moved.
+   Changing the geometry alone does not change existing CHS fields. */
+static int
+fd_update_chs (struct dl_part *p)
+{
+    unsigned char chs[6];
+    for (int end = 0; end < 2; end++) {
+        uint64_t lba = p->start + (end ? p->size - 1 : 0);
+        unsigned c = lba / DS_CYLINDER > 1023 ? 1023 : (unsigned) (lba / DS_CYLINDER);
+        unsigned h = lba / DS_PER_TRACK % DS_HEADS, s = lba % DS_PER_TRACK + 1;
+        if (lba / DS_CYLINDER > 1023)
+            h = DS_HEADS - 1, s = DS_PER_TRACK;
+        chs[end * 3] = (unsigned char) h;
+        chs[end * 3 + 1] = (unsigned char) (s | (c >> 8) << 6);
+        chs[end * 3 + 2] = (unsigned char) c;
+    }
+    int changed = memcmp (p->chs, chs, 6) != 0;
+    memcpy (p->chs, chs, 6);
+    p->chs_start = p->start;
+    p->chs_size = p->size;
+    return changed;
+}
+
+static void
+fd_created (struct dl_disk *d, int i)
+{
+    struct dl_part *p = &d->part[i];
+    if (d->label == DL_DOS)
+        fd_update_chs (p);
+    char size[64];
+    fd_break_line ();
+    printf ("Created a new partition %d of type '%s' and of size %s.\n", i + 1, dl_type_name (d, p),
+            ds_long_size (p->size * d->sector, size, sizeof size));
+}
+
+static int
+fd_kind (const struct dl_disk *d, int room)
+{
+    int free_slots = 0, ext = d->ext >= 0;
+    for (int i = 0; i < 4; i++)
+        free_slots += !d->part[i].used;
+    if (!free_slots && !ext) {
+        puts ("To create more partitions, first replace a primary with an extended partition.");
+        return 0;
+    }
+    if (!room)
+        puts ("All space for primary partitions is in use.");
+    if (!room || !free_slots)
+        return ext ? 'l' : 0;
+    int def = free_slots == 1 && !ext ? 'e' : 'p';
+    puts ("Partition type");
+    for (;;) {
+        printf ("   p   primary (%d primary, %d extended, %d free)\n", 4 - free_slots - ext, ext, free_slots);
+        puts (ext ? "   l   logical (numbered from 5)" : "   e   extended (container for logical partitions)");
+        char *s = fd_ask (def == 'p' ? "Select (default p): " : "Select (default e): ");
+        if (!s)
+            return 0;
+        if (!*s) {
+            printf ("\nUsing default response %c.\n", def);
+            return def;
+        }
+        int c = tolower ((unsigned char) *s);
+        if (c == 'p' || c == (ext ? 'l' : 'e')) {
+            edit.pending = 1;
+            return c;
+        }
+        fd_warning ("Value out of range.");
+    }
+}
+
+/* dl_free needs one more range than the number of entries. GPT length
+   can change during the session, including on an import. */
+static struct dl_range *
+fd_ranges (const struct dl_disk *d)
+{
+    if (edit.capacity <= d->slots) {
+        size_t count = (size_t) d->slots + 1;
+        struct dl_range *larger = realloc (edit.ranges, count * sizeof *larger);
+        if (!larger) {
+            fd_warning ("Out of memory.");
+            return NULL;
+        }
+        edit.ranges = larger;
+        edit.capacity = (int) count;
+    }
+    return edit.ranges;
+}
+
+static void
+fd_add (struct dl_disk *d)
+{
+    struct dl_range *ranges = fd_ranges (d);
+    if (!ranges)
+        return;
+    int n = dl_free (d, 0, -1, ranges);
+    int kind = d->label == DL_DOS ? fd_kind (d, n) : 'p';
+    if (!kind)
+        return;
+    int i;
+    if (kind == 'l') {
+        i = 4 + d->logicals;
+        if (i >= d->slots) {
+            fd_warning ("No free partition slots.");
+            return;
+        }
+        fd_break_line ();
+        printf ("Adding logical partition %d\n", i + 1);
+        n = dl_free (d, 1, -1, ranges);
+        for (int k = 0; k < n; k++)
+            ranges[k].from += d->first;
+    } else if ((i = fd_select (d, 0)) < 0)
+        return;
+    int k = 0;
+    while (k < n && (ranges[k].from > ranges[k].to ||
+                     (d->label == DL_GPT && ranges[k].to - ranges[k].from + 1 < d->grain)))
+        k++;
+    if (k == n) {
+        fd_warning (d->label == DL_GPT ? "No enough free sectors available." : "No free sectors available.");
+        return;
+    }
+    uint64_t first = ranges[k].from, limit = ranges[n - 1].to;
+    uint64_t def = dl_up (d, first), start, end;
+    if (def > ranges[k].to)
+        def = first;
+    int cyl = ds.cylinders;
+    if (cyl) {
+        first = first / DS_CYLINDER + 1;
+        limit = (limit + 1) / DS_CYLINDER;
+        if (limit < first)
+            limit = first;
+        def = first;
+    }
+    for (;;) {
+        if (fd_range (d, cyl ? "First cylinder" : "First sector", first, limit, def, 0, &start))
+            return;
+        if (cyl)
+            start = (start - 1) * DS_CYLINDER;
+        for (k = 0; k < n; k++) {
+            if (cyl && start < ranges[k].from && ranges[k].from - start < DS_CYLINDER)
+                start = ranges[k].from;
+            if (start >= ranges[k].from && start <= ranges[k].to)
+                break;
+        }
+        if (k < n)
+            break;
+        fd_warning ("Sector %" PRIu64 " is already allocated.", start);
+    }
+    limit = ranges[k].to;
+    def = dl_down (d, limit + 1);
+    def = def > start ? def - 1 : limit;
+    if (cyl) {
+        uint64_t from = start / DS_CYLINDER + 1;
+        uint64_t last = (limit + 1) / DS_CYLINDER;
+        if (last < from)
+            last = from;
+        if (fd_range (d, "Last cylinder, +/-cylinders or +/-size{K,M,G,T,P}", from, last, last, 1, &end))
+            return;
+        end = end * DS_CYLINDER - 1;
+        if (end > limit)
+            end = limit;
+    } else if (fd_range (d, "Last sector, +/-sectors or +/-size{K,M,G,T,P}", start, limit, def, 1, &end))
+        return;
+    struct dl_part *p = &d->part[i];
+    *p = (struct dl_part) { .used = 1, .start = start, .size = end - start + 1 };
+    if (d->label == DL_GPT) {
+        memcpy (p->kind, BFD_GPT_LINUX_GUID, 16);
+        dl_guid_new (p->uuid);
+    } else {
+        p->type = kind == 'e' ? 5 : 0x83;
+        if (kind == 'e')
+            d->ext = i;
+        if (kind == 'l')
+            p->ebr = d->logicals++ ? start - d->first : d->part[d->ext].start;
+    }
+    fd_created (d, i);
+}
+
+static void
+fd_types (int label)
+{
+    if (label == DL_DOS) {
+        int n = sizeof dl_dos_types / sizeof *dl_dos_types, rows = (n + 3) / 4;
+        putchar ('\n');
+        for (int i = 0; i < rows; i++) {
+            int j = i;
+            for (int col = 0; col < 4; col++) {
+                int height = n / 4 + (col < n % 4);
+                if (i < height)
+                    printf ("%s%02x %-15.15s", col ? "  " : "", dl_dos_types[j].code, dl_dos_types[j].name);
+                j += height;
+            }
+            putchar ('\n');
+        }
+    } else {
+        for (size_t i = 0; i < sizeof dl_gpt_types / sizeof *dl_gpt_types; i++)
+            printf ("%3zu %-30s %s\n", i + 1, dl_gpt_types[i].name, dl_gpt_types[i].guid);
+    }
+    puts ("\nAliases:");
+    static const int order[] = { 0, 1, 2, 5, 6, 7, 8, 4 };
+    for (size_t i = 0; i < sizeof order / sizeof *order; i++) {
+        int k = order[i];
+        if (label == DL_DOS && sf_short[k].dos >= 0)
+            printf ("   %-14s - %02X\n", sf_short[k].word, sf_short[k].dos);
+        if (label == DL_GPT && sf_short[k].guid)
+            printf ("   %-14s - %s\n", k == 4 ? "xbootldr" : sf_short[k].word, sf_short[k].guid);
+    }
+}
+
+static void
+fd_type (struct dl_disk *d, int i)
+{
+    int dos = d->label == DL_DOS;
+    struct dl_part *p = &d->part[i], next = *p;
+    const char *old = dl_type_name (d, p);
+    for (;;) {
+        char *s = fd_ask (dos ? "Hex code or alias (type L to list all): " : "Partition type or alias (type L to list all): ");
+        if (!s)
+            return;
+        if (!*s)
+            continue;
+        if (!strcasecmp (s, "L")) {
+            fd_types (d->label);
+            continue;
+        }
+        uint64_t number;
+        if (!dos && fd_uint (s, &number) && number && number <= sizeof dl_gpt_types / sizeof *dl_gpt_types)
+            s = (char *) dl_gpt_types[number - 1].guid;
+        fd_break_line ();
+        if (sf_type (d, !strcmp (s, "xbootldr") ? "linuxex" : s, 0, &next)
+            || (dos && dl_is_extended (next.type) && (i >= 4 || (d->ext >= 0 && d->ext != i)))
+            || (i == d->ext && d->logicals && !dl_is_extended (next.type))) {
+            printf ("Type of partition %d is unchanged: %s.\n", i + 1, old);
+            return;
+        }
+        if (dos && !next.type) {
+            fd_warning ("Type 0 means free space to many systems. Having partitions of type 0 is probably unwise.");
+            fd_break_line ();
+        }
+        if (dos && (i == d->ext || dl_is_extended (next.type)))
+            d->ext = dl_is_extended (next.type) ? i : -1;
+        *p = next;
+        const char *type = dl_type_name (d, p);
+        if (dos && ((!p->type && strspn (s, "0") != strlen (s)) || sf_odd_type || !strcmp (type, "Unknown")))
+            type = "unknown";
+        printf ("Changed type of partition '%s' to '%s'.\n", old, type);
+        return;
+    }
+}
+
+static void
+fd_delete (struct dl_disk *d, int i)
+{
+    struct dl_part *p = &d->part[i];
+    if (i == d->ext) {
+        for (int k = 4; k < 4 + d->logicals; k++) {
+            free (d->part[k].sector);
+            memset (&d->part[k], 0, sizeof *p);
+        }
+        d->ext = -1;
+        d->logicals = 0;
+    }
+    free (p->sector);
+    if (d->label == DL_DOS && i >= 4) {
+        d->logicals--;
+        memmove (p, p + 1, (size_t) (4 + d->logicals - i) * sizeof *p);
+        if (d->logicals)
+            d->part[4].ebr = d->part[d->ext].start;
+        p = &d->part[4 + d->logicals];
+    }
+    memset (p, 0, sizeof *p);
+    printf ("Partition %d has been deleted.\n", i + 1);
+}
+
+static void
+fd_info (const struct dl_disk *d, int i)
+{
+    static const int fields[] = { SC_DEVICE, SC_BOOT, SC_START, SC_END, SC_SECTORS, SC_CYLINDERS,
+        SC_SIZE, SC_ID, SC_TYPE, SC_TYPE_UUID, SC_UUID, SC_NAME, SC_START_CHS, SC_END_CHS, SC_ATTRS };
+    for (size_t k = 0; k < sizeof fields / sizeof *fields; k++) {
+        int c = fields[k];
+        if (ds_columns[c].has & d->label) {
+            char value[512];
+            ds_cell (d, i, c, value, sizeof value);
+            if (*value)
+                printf ("%15s: %s\n", ds_columns[c].column.name, value);
+        }
+    }
+}
+
+static void
+fd_resize (struct dl_disk *d, int i)
+{
+    struct dl_part *p = &d->part[i];
+    int inside = d->label == DL_DOS && i >= 4;
+    struct dl_range *ranges = fd_ranges (d);
+    if (!ranges)
+        return;
+    int n = dl_free (d, inside, i, ranges);
+    uint64_t max = 0, min = 1;
+    for (int k = 0; k < n; k++)
+        if (p->start >= ranges[k].from && p->start <= ranges[k].to)
+            max = ranges[k].to - p->start + 1;
+    if (i == d->ext)
+        for (int k = 4; k < 4 + d->logicals; k++) {
+            uint64_t need = d->part[k].start + d->part[k].size - p->start;
+            if (need > min)
+                min = need;
+        }
+    char prompt[192], size[64];
+    snprintf (prompt, sizeof prompt, "\nNew <size>{K,M,G,T,P} in bytes or <size>S in sectors (default %s): ",
+              bos_human_size (max * d->sector, 0, size, sizeof size));
+    char *s = fd_ask (prompt);
+    if (!s)
+        return;
+    uint64_t v = max;
+    int bad = 0, bytes;
+    if (*s) {
+        if (*s == '+')
+            s++;
+        size_t len = strlen (s);
+        if (len && toupper ((unsigned char) s[len - 1]) == 'S') {
+            s[len - 1] = 0;
+            bad = !fd_uint (s, &v);
+        } else {
+            bad = sf_number (s, &v, &bytes);
+            v /= d->sector;
+        }
+    }
+    if (bad || v < min || v > max) {
+        fd_warning ("Invalid size");
+        fd_warning ("Could not resize partition %d: %s", i + 1, strerror (bad ? EINVAL : 0));
+        return;
+    }
+    p->size = v;
+    if (d->label == DL_DOS)
+        fd_update_chs (p);
+    printf ("\nPartition %d has been resized.\n", i + 1);
+}
+
+static void
+fd_identity (struct dl_disk *d, int part)
+{
+    char before[512], after[512];
+    int dos = d->label == DL_DOS;
+    char *s = fd_ask (dos ? "\nEnter the new disk identifier: " : part < 0 ?
+                      "\nEnter new disk UUID (in 8-4-4-4-12 format): " : "\nNew UUID (in 8-4-4-4-12 format): ");
+    if (!s)
+        return;
+    edit.pending = 1;
+    if (dos) {
+        char *end;
+        unsigned long id = strtoul (s, &end, 0);
+        if (end == s || *end || id > UINT32_MAX) {
+            fd_warning ("Incorrect value.");
+            return;
+        }
+        ds_id (d, before);
+        d->dos_id = (uint32_t) id;
+        ds_id (d, after);
+    } else {
+        unsigned char id[16], *where = part < 0 ? d->gpt_id : d->part[part].uuid;
+        if (dl_guid_read (s, id)) {
+            if (part < 0)
+                fd_warning ("Failed to parse your UUID.");
+            return;
+        }
+        dl_guid_text (where, before);
+        memcpy (where, id, 16);
+        dl_guid_text (where, after);
+    }
+    fd_break_line ();
+    printf ("%s changed from %s to %s.\n", part < 0 ? "Disk identifier" : "Partition UUID", before, after);
+}
+
+static void
+fd_partition (struct dl_disk *d, int cmd)
+{
+    int i = fd_select (d, 1);
+    if (i < 0)
+        return;
+    struct dl_part *p = &d->part[i];
+    if (cmd == 't') {
+        fd_type (d, i);
+        return;
+    }
+    if (cmd == 'b') {
+        uint64_t lo = i >= 4 ? p->ebr + 1 : 0, end = p->start + p->size, start;
+        for (int k = i >= 4 ? 4 : 0; k < (i >= 4 ? d->slots : 4); k++) {
+            uint64_t next = d->part[k].start + d->part[k].size;
+            if (d->part[k].used && next <= p->start && next > lo)
+                lo = next;
+        }
+        if (i != d->ext && p->size && lo < end && !fd_range (d, "New beginning of data", lo, end - 1, p->start, 0, &start)) {
+            p->start = start;
+            p->size = end - start;
+            fd_update_chs (p);
+        }
+        return;
+    }
+    if (cmd == 'e' || cmd == 'n' || cmd == 'u')
+        edit.pending = 0;
+    else if (cmd != 'S')
+        fd_break_line ();
+    switch (cmd) {
+    case 'd': fd_delete (d, i); break;
+    case 'i': fd_info (d, i); break;
+    case 'e': fd_resize (d, i); break;
+    case 'a':
+        p->boot = p->boot ? 0 : 0x80;
+        printf ("The bootable flag on partition %d is %s now.\n", i + 1, p->boot ? "enabled" : "disabled");
+        break;
+    case 'u': fd_identity (d, i); break;
+    case 'n': {
+        char old[512], name[512], *s = fd_ask ("\nNew name: ");
+        ds_name (p, old);
+        if (s && !sf_set_name (p, s))
+            printf ("\nPartition name changed from '%s' to '%s'.\n", old, ds_name (p, name));
+        break;
+    }
+    default: {
+        uint64_t bit = cmd == 'A' ? 2 : cmd == 'B' ? 1 : 0;
+        char text[64];
+        if (cmd == 'S') {
+            if (fd_range (d, "Enter GUID specific bit", 48, 63, 48, 0, &bit))
+                return;
+            snprintf (text, sizeof text, "GUID specific bit %" PRIu64, bit);
+        } else
+            snprintf (text, sizeof text, "%s flag", ds_attr_names[bit]);
+        fd_break_line ();
+        uint64_t mask = UINT64_C (1) << bit;
+        p->attrs ^= mask;
+        printf ("The %s on partition %d is %s now.\n", text, i + 1, p->attrs & mask ? "enabled" : "disabled");
+    }
+    }
+}
+
+static void
+fd_gpt_fields (struct dl_disk *d)
+{
+    dl_put (d->header + 32, d->backup, 8);
+    dl_put (d->header + 40, d->first, 8);
+    dl_put (d->header + 48, d->last, 8);
+    dl_put (d->header + 80, d->slots, 4);
+}
+
+static void
+fd_length (struct dl_disk *d)
+{
+    uint64_t n;
+    if (fd_range (d, "New maximum entries", 1, UINT32_MAX, d->slots, 0, &n) || n == (unsigned) d->slots)
+        return;
+    uint64_t space = dl_gpt_sectors (d, (uint32_t) n);
+    if (n > 65536 || d->sectors <= space * 2 + 3)
+        goto full;
+    uint64_t first = space + 2, last = d->sectors - space - 2;
+    for (int i = 0; i < d->slots; i++) {
+        struct dl_part *p = &d->part[i];
+        if (p->used && ((unsigned) i >= n || p->start < first || p->start > last || p->size > last - p->start + 1))
+            goto full;
+    }
+    struct dl_part *part = calloc (n, sizeof *part);
+    if (!part)
+        goto full;
+    memcpy (part, d->part, (n < (unsigned) d->slots ? n : (unsigned) d->slots) * sizeof *part);
+    free (d->part);
+    fd_break_line ();
+    printf ("Partition table length changed from %d to %" PRIu64 ".\n", d->slots, n);
+    d->part = part;
+    d->slots = (int) n;
+    d->first = first;
+    d->last = last;
+    fd_gpt_fields (d);
+    return;
+full:
+    fd_warning ("Failed to change partition table length: No space left on device");
+}
+
+static void
+fd_dump_bytes (const struct dl_disk *d, const char *name, uint64_t at, size_t len)
+{
+    unsigned char row[16], prev[16];
+    int repeated = 0;
+    if (at >= d->sectors || len > (d->sectors - at) * d->sector)
+        return;
+    uint64_t offset = at * d->sector;
+    printf ("\n%s: offset = %" PRIu64 ", size = %zu bytes.\n", name, offset, len);
+    for (size_t i = 0; i < len; i += 16) {
+        if (pread (d->fd, row, 16, (off_t) (offset + i)) != 16)
+            return;
+        if (i && !memcmp (prev, row, 16)) {
+            if (!repeated)
+                puts ("*");
+            repeated = 1;
+            continue;
+        }
+        repeated = 0;
+        memcpy (prev, row, 16);
+        printf ("%08" PRIx64 " ", offset + i);
+        for (int k = 0; k < 16; k++)
+            printf ("%s %02x", k == 8 ? " " : "", row[k]);
+        putchar ('\n');
+    }
+}
+
+static void
+fd_dump_label (const struct dl_disk *d)
+{
+    if (d->label == DL_GPT) {
+        uint64_t span = dl_gpt_sectors (d, d->slots);
+        fd_dump_bytes (d, "PMBR", 0, d->sector);
+        fd_dump_bytes (d, "GPT Header", 1, d->sector);
+        fd_dump_bytes (d, "GPT Entries", dl_le64 (d->header + 72), (size_t) d->slots * 128);
+        fd_dump_bytes (d, "GPT Backup Entries", d->backup - span, (size_t) d->slots * 128);
+        fd_dump_bytes (d, "GPT Backup Header", d->backup, d->sector);
+    } else if (d->label) {
+        fd_dump_bytes (d, "MBR", 0, 512);
+        for (int i = 4; i < 4 + d->logicals; i++)
+            fd_dump_bytes (d, "EBR", d->part[i].ebr, 512);
+    }
+}
+
+static int
+fd_compare_parts (const void *a, const void *b)
+{
+    const struct dl_part *x = a, *y = b;
+    if (x->used != y->used)
+        return y->used - x->used;
+    return x->start < y->start ? -1 : x->start > y->start;
+}
+
+static void
+fd_order (struct dl_disk *d)
+{
+    if (!ds_wrong_order (d, 1)) {
+        puts ("Nothing to do. Ordering is correct already.");
+        return;
+    }
+    if (d->label == DL_GPT) {
+        qsort (d->part, (size_t) d->slots, sizeof *d->part, fd_compare_parts);
+        puts ("Partitions order fixed.");
+        return;
+    }
+    /* Preserve holes in the DOS primary table and the EBR locations. */
+    for (int i = 0; i < d->slots; i++) {
+        int stop = i < 4 ? 4 : d->slots;
+        if (!d->part[i].used)
+            continue;
+        int best = i;
+        for (int j = i + 1; j < stop; j++)
+            if (d->part[j].used && (!d->part[best].used || d->part[j].start < d->part[best].start))
+                best = j;
+        if (best != i) {
+            struct dl_part tmp = d->part[i];
+            d->part[i] = d->part[best];
+            d->part[best] = tmp;
+            d->part[best].ebr = d->part[i].ebr;
+            d->part[i].ebr = tmp.ebr;
+            if (d->ext == i || d->ext == best)
+                d->ext = d->ext == i ? best : i;
+        }
+    }
+    puts ("Partitions order fixed.");
+}
+
+static void
+fd_chs (struct dl_disk *d)
+{
+    int fixed = 0;
+    for (int i = 0; i < d->slots; i++) {
+        struct dl_part *p = &d->part[i];
+        if (!p->used || !p->size)
+            continue;
+        fixed += fd_update_chs (p);
+    }
+    fd_break_line ();
+    puts (fixed ? "C/H/S values fixed." : "Nothing to do. C/H/S values are correct already.");
+}
+
+static void
+fd_geometry (const struct dl_disk *d, int cmd)
+{
+    uint64_t v;
+    if (cmd == 'c') {
+        if (!fd_range (d, "Number of cylinders", 1, 1048576, ds.tracks ? ds.tracks : d->sectors / DS_CYLINDER, 0, &v))
+            ds.tracks = (unsigned) v;
+    } else if (cmd == 'h') {
+        if (!fd_range (d, "Number of heads", 1, 255, DS_HEADS, 0, &v))
+            ds.heads = (unsigned) v, ds.tracks = 0;
+    } else if (!fd_range (d, "Number of sectors", 1, 63, DS_PER_TRACK, 0, &v))
+        ds.per_track = (unsigned) v, ds.tracks = 0;
+}
+
+/* Build a script in a separate table. An error keeps even unsaved edits. */
+static int
+fd_script_part (struct dl_disk *d, struct sf_want *w, uint32_t sector)
+{
+    struct dl_part p = { .used = 1, .boot = w->boot == 1 ? 0x80 : 0 };
+    int dos = d->label == DL_DOS;
+    if (sf_type (d, w->type ? w->type : "linux", 1, &p))
+        return -1;
+    if (!dos) {
+        if (!w->uuid)
+            dl_guid_new (p.uuid);
+        else if (dl_guid_read (w->uuid, p.uuid))
+            return -1;
+        if ((w->name && sf_set_name (&p, w->name)) || (w->attrs && sf_read_attrs (w->attrs, &p.attrs)))
+            return -1;
+    }
+    int i = w->part;
+    if (i < 0)
+        for (i = 0; i < d->slots && d->part[i].used; i++)
+            ;
+    if (i >= d->slots || d->part[i].used)
+        return -1;
+    int inside = dos && i >= 4;
+    if (inside && (d->ext < 0 || i != 4 + d->logicals))
+        return -1;
+    if (dos && dl_is_extended (p.type) && (inside || d->ext >= 0))
+        return -1;
+    struct dl_range *r = fd_ranges (d);
+    if (!r)
+        return -1;
+    int n = dl_free (d, inside, -1, r);
+    if (!sector)
+        sector = d->sector;
+    uint64_t start = w->start, size = w->size;
+    if ((!w->start_bytes && __builtin_mul_overflow (start, sector, &start))
+        || (!w->size_bytes && __builtin_mul_overflow (size, sector, &size)))
+        return -1;
+    start /= d->sector;
+    size /= d->sector;
+    for (int k = 0; k < n; k++) {
+        uint64_t lo = r[k].from + (inside ? d->first : 0);
+        p.start = w->has_start ? start : dl_up (d, lo);
+        if (p.start < lo || p.start > r[k].to)
+            continue;
+        uint64_t avail = r[k].to - p.start + 1;
+        p.size = w->has_size && !w->size_max ? size : avail;
+        if (!p.size || p.size > avail)
+            continue;
+        if (inside)
+            p.ebr = d->logicals++ ? p.start - d->first : d->part[d->ext].start;
+        if (dos && dl_is_extended (p.type))
+            d->ext = i;
+        d->part[i] = p;
+        fd_created (d, i);
+        return 0;
+    }
+    return -1;
+}
+
+/* A resized GPT may use sectors that would be reserved for 128 entries.
+   Apply its explicit limits after allocating the requested entry count. */
+static int
+fd_script_label (struct dl_disk *tmp, const struct sf_head *h, int had)
+{
+    struct sf_head layout = *h;
+    if (h->length)
+        layout.first = layout.last = NULL;
+    fd_break_line ();
+    if (sf_label (tmp, &layout, had, NULL, 0))
+        return -1;
+    if (!edit.protect)
+        memset (tmp->mbr, 0, 440);
+    if (h->length && (!h->sector || h->sector == tmp->sector)) {
+        uint64_t span = dl_gpt_sectors (tmp, tmp->slots);
+        if ((h->first && !fd_uint (h->first, &tmp->first)) || (h->last && !fd_uint (h->last, &tmp->last))
+            || tmp->first < span + 2 || tmp->last >= tmp->backup - span || tmp->first > tmp->last)
+            return -1;
+    }
     return 0;
 }
 
-static void
-bfd_print_help (void)
+static int
+fd_import (struct dl_disk *d, FILE *in)
 {
-    printf ("Commands:\n"
-            "  m  print this menu\n"
-            "  p  print the partition table\n"
-            "  n  add a new partition\n"
-            "  d  delete a partition\n"
-            "  t  change a partition type\n"
-            "  L  list known partition types\n"
-            "  a  toggle the bootable flag (MBR primary)\n"
-            "  v  verify the partition table\n"
-            "  w  write the table to disk and exit\n"
-            "  q  quit without saving changes\n");
+    struct sf_head h = { 0 };
+    struct dl_disk tmp = *d;
+    tmp.part = NULL;
+    tmp.slots = tmp.label = tmp.logicals = 0;
+    tmp.ext = -1;
+    tmp.header = NULL;
+    tmp.mbr = malloc (d->sector);
+    if (!tmp.mbr)
+        return ENOMEM;
+    memcpy (tmp.mbr, d->mbr, d->sector);
+    char line[8192];
+    int rc = EINVAL;
+    while (fgets (line, sizeof line, in)) {
+        if (!strchr (line, '\n') && !feof (in))
+            goto done;
+        char *s = sf_trim (line);
+        if (!*s || *s == '#')
+            continue;
+        if (!tmp.label) {
+            ds.quiet = 1;
+            int header = sf_header (&tmp, &h, s);
+            ds.quiet = 0;
+            if (header < 0)
+                goto done;
+            if (header)
+                continue;
+        }
+        struct sf_want w;
+        if (sf_partition (s, &w) || (!tmp.label && fd_script_label (&tmp, &h, d->label))
+            || fd_script_part (&tmp, &w, h.sector))
+            goto done;
+    }
+    if (ferror (in) || (!tmp.label && (!h.label || fd_script_label (&tmp, &h, d->label))))
+        goto done;
+    if (tmp.label == DL_GPT)
+        fd_gpt_fields (&tmp);
+    dl_clear (d);
+    free (d->mbr);
+    *d = tmp;
+    edit.fresh = 1;
+    rc = 0;
+done:
+    if (rc) {
+        dl_clear (&tmp);
+        free (tmp.mbr);
+    }
+    free (h.label);
+    free (h.id);
+    free (h.first);
+    free (h.last);
+    free (h.length);
+    free (h.grain);
+    return rc;
 }
 
 static void
-bfd_print_table_mem (const struct bfd_table *tbl, const char *dev)
+fd_script (struct dl_disk *d, int load)
 {
-    printf ("Disk %s: %llu sectors, %llu bytes, sector size %u\n",
-            dev, (unsigned long long) tbl->geom.total_sectors,
-            (unsigned long long) tbl->geom.size_bytes, tbl->geom.sector_size);
-    if (tbl->label == BFD_LABEL_MBR) {
-        printf ("Disklabel: dos\n");
-        printf ("%-4s %-5s %-12s %-12s %-12s %s\n",
-                "#", "Boot", "Start", "End", "Sectors", "Type");
-        for (int i = 0; i < BFD_MBR_PARTS; i++) {
-            const struct bfd_part *p = &tbl->primary[i];
-            if (!p->used) continue;
-            printf ("%-4d %-5s %-12llu %-12llu %-12llu %02x\n", i + 1,
-                    p->boot ? "*" : "",
-                    (unsigned long long) p->start_lba,
-                    (unsigned long long) (p->start_lba + p->sectors - 1),
-                    (unsigned long long) p->sectors, p->mbr_type);
-        }
-        for (size_t k = 0; k < tbl->nlogicals; k++) {
-            const struct bfd_part *p = &tbl->logicals[k];
-            printf ("%-4zu %-5s %-12llu %-12llu %-12llu %02x\n", k + 5, "",
-                    (unsigned long long) p->start_lba,
-                    (unsigned long long) (p->start_lba + p->sectors - 1),
-                    (unsigned long long) p->sectors, p->mbr_type);
-        }
-    } else if (tbl->label == BFD_LABEL_GPT) {
-        printf ("Disklabel: gpt\n");
-        printf ("%-4s %-12s %-12s %-12s %-36s %s\n",
-                "#", "Start", "End", "Sectors", "Type", "Name");
-        for (uint32_t i = 0; i < BFD_GPT_PARTS; i++) {
-            const struct bfd_part *p = &tbl->gpt[i];
-            if (!p->used) continue;
-            char guid[40], nm[64]; size_t nl = 0;
-            bfd_print_guid (p->type_guid, guid);
-            for (int k = 0; k < 36 && nl + 1 < sizeof nm; k++) {
-                uint16_t w = p->name[k];
-                if (!w) break;
-                nm[nl++] = (w < 0x80) ? (char) w : '?';
-            }
-            nm[nl] = '\0';
-            printf ("%-4u %-12llu %-12llu %-12llu %-36s %s\n", i + 1,
-                    (unsigned long long) p->start_lba,
-                    (unsigned long long) (p->start_lba + p->sectors - 1),
-                    (unsigned long long) p->sectors, guid, nm);
-        }
-    } else {
-        printf ("(no partition table)\n");
-    }
-}
-
-/* 'n' — add a new partition. Prompt sequence (one input line each):
- *   MBR primary/extended : type(p/e[/l]), number, first, last
- *   MBR logical          : type(p/l) [only if a free primary also exists],
- *                          first, last   (number is auto, next in chain)
- *   GPT                  : number, first, last  (type defaults to Linux;
- *                          change it later with 't') */
-static void
-bfd_interactive_new (struct bfd_table *tbl)
-{
-    char buf[128];
-
-    if (tbl->label == BFD_LABEL_GPT) {
-        int idx = bfd_apply_free_gpt (tbl);
-        if (idx < 0) { printf ("No free GPT slots.\n"); return; }
-        uint32_t cap = tbl->gpt_n_parts < BFD_GPT_PARTS
-                     ? tbl->gpt_n_parts : BFD_GPT_PARTS;
-        snprintf (buf, sizeof buf,
-                  "Partition number (1-%u, default %d): ", cap, idx + 1);
-        char nb[128];
-        if (!bfd_prompt (buf, nb, sizeof nb)) return;
-        if (nb[0]) {
-            char *e = NULL; errno = 0;
-            unsigned long v = strtoul (nb, &e, 10);
-            if (errno || *e || v < 1 || v > cap || tbl->gpt[v - 1].used) {
-                printf ("Invalid or used partition number.\n");
-                return;
-            }
-            idx = (int) v - 1;
-        }
-        uint64_t cur = bfd_gpt_next_free (tbl);
-        if (cur < tbl->gpt_first_usable) cur = tbl->gpt_first_usable;
-        char fb[128];
-        snprintf (buf, sizeof buf, "First sector (default %llu): ",
-                  (unsigned long long) cur);
-        if (!bfd_prompt (buf, fb, sizeof fb)) return;
-        uint64_t start = cur;
-        if (fb[0]) {
-            char *e = NULL; errno = 0;
-            unsigned long long v = strtoull (fb, &e, 0);
-            if (errno || *e || v < tbl->gpt_first_usable
-                || v > tbl->gpt_last_usable) {
-                printf ("Invalid first sector.\n"); return;
-            }
-            start = (uint64_t) v;
-        }
-        char lb[128];
-        snprintf (buf, sizeof buf,
-                  "Last sector, +sectors or +size{K,M,G,T,P} (default %llu): ",
-                  (unsigned long long) tbl->gpt_last_usable);
-        if (!bfd_prompt (buf, lb, sizeof lb)) return;
-        uint64_t size = 0;
-        if (bfd_parse_last (lb, tbl->geom.sector_size, start,
-                            tbl->gpt_last_usable, &size) < 0
-            || start + size - 1 > tbl->gpt_last_usable) {
-            printf ("Invalid last sector / size.\n"); return;
-        }
-        struct bfd_part *e = &tbl->gpt[idx];
-        memset (e, 0, sizeof *e);
-        e->used = 1;
-        memcpy (e->type_guid, BFD_GPT_LINUX_GUID, 16);
-        bfd_make_guid (e->part_guid, start ^ (uint64_t) idx,
-                       size ^ 0xA5A5A5A5A5A5A5A5ULL);
-        e->start_lba = start;
-        e->sectors = size;
-        printf ("Created GPT partition %d (%llu..%llu).\n", idx + 1,
-                (unsigned long long) start,
-                (unsigned long long) (start + size - 1));
+    char *name = fd_ask ("\nEnter script file name: ");
+    if (!name || !*name || (!load && edit.dry))
         return;
-    }
-
-    /* MBR (treat a blank/NONE label as a fresh DOS label). */
-    int free_pri = bfd_apply_free_primary (tbl);
-    int has_ext  = tbl->ext_index >= 0;
-    char kind;
-    if (free_pri < 0 && !has_ext) {
-        printf ("No free primary slots and no extended container.\n");
-        return;
-    }
-    if (free_pri < 0 && has_ext) {
-        kind = 'l';
+    int fd = open (name, (load ? O_RDONLY : O_WRONLY | O_CREAT) | O_CLOEXEC | O_NONBLOCK, 0666);
+    int error = fd < 0 ? errno : 0;
+    struct stat st, target;
+    if (!error && (fstat (fd, &st) || !S_ISREG (st.st_mode) || fstat (d->fd, &target)
+                   || (st.st_dev == target.st_dev && st.st_ino == target.st_ino)))
+        error = EINVAL;
+    if (!error && !load && ftruncate (fd, 0))
+        error = errno;
+    FILE *file = error ? NULL : fdopen (fd, load ? "r" : "w");
+    if (!file) {
+        if (!error)
+            error = errno;
+        if (fd >= 0)
+            close (fd);
     } else {
-        if (!bfd_prompt (has_ext
-                ? "Partition type - p primary, l logical (default p): "
-                : "Partition type - p primary, e extended (default p): ",
-                buf, sizeof buf))
-            return;
-        char c = buf[0] ? buf[0] : 'p';
-        if (c == 'p' || c == 'P') kind = 'p';
-        else if (c == 'e' || c == 'E') {
-            if (has_ext) { printf ("An extended partition already exists.\n"); return; }
-            kind = 'e';
-        } else if (c == 'l' || c == 'L') {
-            if (!has_ext) { printf ("No extended container for a logical.\n"); return; }
-            kind = 'l';
-        } else { printf ("Invalid partition type.\n"); return; }
-    }
-
-    if (kind == 'p' || kind == 'e') {
-        int idx = bfd_apply_free_primary (tbl);
-        if (idx < 0) { printf ("No free primary slots.\n"); return; }
-        char nb[128];
-        snprintf (buf, sizeof buf, "Partition number (1-4, default %d): ",
-                  idx + 1);
-        if (!bfd_prompt (buf, nb, sizeof nb)) return;
-        if (nb[0]) {
-            char *e = NULL; errno = 0;
-            unsigned long v = strtoul (nb, &e, 10);
-            if (errno || *e || v < 1 || v > BFD_MBR_PARTS
-                || tbl->primary[v - 1].used) {
-                printf ("Invalid or used partition number.\n"); return;
-            }
-            idx = (int) v - 1;
-        }
-        uint64_t cur = bfd_mbr_next_free (tbl);
-        char fb[128];
-        snprintf (buf, sizeof buf, "First sector (default %llu): ",
-                  (unsigned long long) cur);
-        if (!bfd_prompt (buf, fb, sizeof fb)) return;
-        uint64_t start = cur;
-        if (fb[0]) {
-            char *e = NULL; errno = 0;
-            unsigned long long v = strtoull (fb, &e, 0);
-            if (errno || *e || v < BFD_FIRST_USABLE_LBA
-                || v >= tbl->geom.total_sectors) {
-                printf ("Invalid first sector.\n"); return;
-            }
-            start = (uint64_t) v;
-        }
-        char lb[128];
-        uint64_t default_end = tbl->geom.total_sectors - 1;
-        snprintf (buf, sizeof buf,
-                  "Last sector, +sectors or +size{K,M,G,T,P} (default %llu): ",
-                  (unsigned long long) default_end);
-        if (!bfd_prompt (buf, lb, sizeof lb)) return;
-        uint64_t size = 0;
-        if (bfd_parse_last (lb, tbl->geom.sector_size, start,
-                            default_end, &size) < 0
-            || start + size > tbl->geom.total_sectors
-            || start + size > (uint64_t) UINT32_MAX + 1) {
-            printf ("Invalid last sector / size.\n"); return;
-        }
-        struct bfd_part *p = &tbl->primary[idx];
-        memset (p, 0, sizeof *p);
-        p->used = 1;
-        p->start_lba = start;
-        p->sectors = size;
-        if (kind == 'e') {
-            p->mbr_type = 0x05;
-            p->is_extended = 1;
-            tbl->ext_index = idx;
-            printf ("Created extended container %d (%llu..%llu).\n", idx + 1,
-                    (unsigned long long) start,
-                    (unsigned long long) (start + size - 1));
+        if (load) {
+            edit.pending = 1;
+            error = fd_import (d, file);
         } else {
-            p->mbr_type = 0x83;
-            printf ("Created primary partition %d (%llu..%llu).\n", idx + 1,
-                    (unsigned long long) start,
-                    (unsigned long long) (start + size - 1));
+            putchar ('\n');
+            sf_dump (d, file);
         }
-        return;
+        if (fclose (file))
+            error = errno;
     }
-
-    /* kind == 'l' : logical, auto-numbered, appended in start order. */
-    uint64_t ext_base = tbl->primary[tbl->ext_index].start_lba;
-    uint64_t ext_end  = ext_base + tbl->primary[tbl->ext_index].sectors;
-    uint64_t cur = ext_base;
-    for (size_t k = 0; k < tbl->nlogicals; k++) {
-        uint64_t end = tbl->logicals[k].start_lba + tbl->logicals[k].sectors;
-        if (end > cur) cur = end;
-    }
-    uint64_t dflt = cur + 1;   /* leave one sector for the EBR */
-    char fb[128];
-    snprintf (buf, sizeof buf, "First sector (default %llu): ",
-              (unsigned long long) dflt);
-    if (!bfd_prompt (buf, fb, sizeof fb)) return;
-    uint64_t start = dflt;
-    if (fb[0]) {
-        char *e = NULL; errno = 0;
-        unsigned long long v = strtoull (fb, &e, 0);
-        if (errno || *e || v <= ext_base || v >= ext_end) {
-            printf ("Invalid first sector.\n"); return;
-        }
-        start = (uint64_t) v;
-    }
-    char lb[128];
-    snprintf (buf, sizeof buf,
-              "Last sector, +sectors or +size{K,M,G,T,P} (default %llu): ",
-              (unsigned long long) (ext_end - 1));
-    if (!bfd_prompt (buf, lb, sizeof lb)) return;
-    uint64_t size = 0;
-    if (bfd_parse_last (lb, tbl->geom.sector_size, start, ext_end - 1, &size) < 0
-        || start + size > ext_end) {
-        printf ("Invalid last sector / size.\n"); return;
-    }
-    if (tbl->nlogicals >= 127
-        || (tbl->nlogicals == tbl->nlogicals_cap
-            && bfd_table_grow_logicals (tbl) < 0)) {
-        printf ("Cannot add another logical partition.\n"); return;
-    }
-    struct bfd_part *p = &tbl->logicals[tbl->nlogicals++];
-    memset (p, 0, sizeof *p);
-    p->used = 1;
-    p->is_logical = 1;
-    p->start_lba = start;
-    p->sectors = size;
-    p->mbr_type = 0x83;
-    bfd_sort_logicals (tbl);
-    printf ("Created logical partition (%llu..%llu).\n",
-            (unsigned long long) start,
-            (unsigned long long) (start + size - 1));
+    if (error) {
+        edit.pending = 1;
+        fd_warning ("Cannot open %s: %s", name, strerror (error));
+    } else
+        puts (load ? "Script successfully applied." : "Script successfully saved.");
 }
 
 static void
-bfd_interactive_delete (struct bfd_table *tbl)
+fd_print (struct dl_disk *d)
 {
-    char buf[64];
-    if (!bfd_prompt ("Partition number to delete: ", buf, sizeof buf)) return;
-    char *e = NULL; errno = 0;
-    unsigned long v = strtoul (buf, &e, 10);
-    if (errno || !buf[0] || *e || v == 0) { printf ("Invalid number.\n"); return; }
-
-    if (tbl->label == BFD_LABEL_GPT) {
-        if (v > BFD_GPT_PARTS || !tbl->gpt[v - 1].used) {
-            printf ("GPT partition %lu is empty.\n", v); return;
+    char model[256] = "", path[128];
+    struct stat st;
+    if (!d->regular && !fstat (d->fd, &st)) {
+        snprintf (path, sizeof path, "/sys/dev/block/%u:%u/device/model", major (st.st_rdev), minor (st.st_rdev));
+        FILE *f = fopen (path, "r");
+        if (f) {
+            if (fgets (model, sizeof model, f))
+                model[strcspn (model, "\n")] = 0;
+            fclose (f);
         }
-        memset (&tbl->gpt[v - 1], 0, sizeof tbl->gpt[v - 1]);
-        printf ("Deleted GPT partition %lu.\n", v);
-        return;
     }
-    /* MBR */
-    if (v <= BFD_MBR_PARTS) {
-        if (!tbl->primary[v - 1].used) { printf ("Partition %lu is empty.\n", v); return; }
-        if (tbl->primary[v - 1].is_extended) {
-            tbl->ext_index = -1;
-            tbl->nlogicals = 0;   /* dropping the container drops the chain */
-        }
-        memset (&tbl->primary[v - 1], 0, sizeof tbl->primary[v - 1]);
-        printf ("Deleted partition %lu.\n", v);
-        return;
-    }
-    size_t idx = (size_t) (v - 5);
-    if (idx >= tbl->nlogicals) { printf ("Logical partition %lu not found.\n", v); return; }
-    for (size_t k = idx; k + 1 < tbl->nlogicals; k++)
-        tbl->logicals[k] = tbl->logicals[k + 1];
-    tbl->nlogicals--;
-    printf ("Deleted logical partition %lu (later logicals renumber).\n", v);
+    ds_disk_model (d, model);
+    ds.details = edit.expert;
+    if (edit.expert)
+        ds_gpt_details (d);
+    ds_table (d, 1);
 }
 
 static void
-bfd_interactive_set_type (struct bfd_table *tbl)
+fd_label (struct dl_disk *d, int label)
 {
-    char nb[64], tb[64];
-    if (!bfd_prompt ("Partition number: ", nb, sizeof nb)) return;
-    char *e = NULL; errno = 0;
-    unsigned long v = strtoul (nb, &e, 10);
-    if (errno || !nb[0] || *e || v == 0) { printf ("Invalid number.\n"); return; }
-    if (!bfd_prompt ("New type: ", tb, sizeof tb)) return;
+    struct sf_head h = { .label = label == DL_DOS ? "dos" : "gpt" };
+    int error = dl_only && dl_only != label ? EINVAL : sf_label (d, &h, 0, NULL, 0);
+    if (error) {
+        fd_warning ("Failed to create '%s' disk label: %s", h.label, strerror (error));
+        edit.pending = 1;
+        return;
+    }
+    edit.fresh = 1;
+    if (!edit.protect)
+        memset (d->mbr, 0, 440);
+    if (label == DL_GPT)
+        fd_gpt_fields (d);
+    else if (ds.compat)
+        d->first = DS_PER_TRACK, d->grain = 1;
+    if (edit.original && edit.original != label) {
+        const char *type = edit.original == DL_GPT ? "gpt" : "dos";
+        if (edit.keep)
+            fd_warning ("The device contains '%s' signature and it may remain on the device. It is recommended to wipe "
+                     "the device with wipefs(8) or fdisk --wipe, in order to avoid possible collisions.", type);
+        else
+            fd_warning ("The device contains '%s' signature and it will be removed by a write command. "
+                     "See fdisk(8) man page and --wipe option for more details.", type);
+        edit.pending = 1;
+    }
+}
 
-    if (tbl->label == BFD_LABEL_GPT) {
-        if (v > BFD_GPT_PARTS || !tbl->gpt[v - 1].used) {
-            printf ("GPT partition %lu is empty.\n", v); return;
+static int
+fd_save (struct dl_disk *d)
+{
+    if (!d->label) {
+        builtin_error ("failed to write disklabel: Success");
+        return 1;
+    }
+    if (edit.dry)
+        return 0;
+    if (d->label == DL_GPT) {
+        uint64_t span = dl_gpt_sectors (d, d->slots);
+        uint64_t list = dl_le64 (d->header + 72);
+        if (d->backup <= span || d->first < span + 2 || d->last >= d->backup - span || d->last < d->first
+            || (list > 1 && list < d->first && list > d->first - span)) {
+            builtin_error ("failed to write disklabel: Invalid argument");
+            return 1;
         }
-        uint8_t guid[16];
-        if (bfd_parse_gpt_type (tb, guid) < 0) { printf ("Invalid GPT type.\n"); return; }
-        memcpy (tbl->gpt[v - 1].type_guid, guid, 16);
-        printf ("Changed type of GPT partition %lu.\n", v);
-        return;
     }
-    uint8_t type;
-    if (bfd_parse_mbr_type (tb, &type) < 0) { printf ("Invalid MBR type.\n"); return; }
-    if (bfd_mbr_type_is_extended (type)) {
-        printf ("Cannot change a partition into an extended container here.\n");
-        return;
-    }
-    if (v <= BFD_MBR_PARTS) {
-        if (!tbl->primary[v - 1].used) { printf ("Partition %lu is empty.\n", v); return; }
-        if (tbl->primary[v - 1].is_extended) {
-            printf ("Cannot retype the extended container.\n"); return;
+    if (d->label == DL_DOS) {
+        /* Reject malformed EBR pointers before the first write. */
+        if (d->ext >= 0) {
+            const struct dl_part *ext = &d->part[d->ext];
+            if (!ext->start || ext->start >= d->sectors || !ext->size || ext->size > d->sectors - ext->start) {
+                builtin_error ("failed to write disklabel: Invalid argument");
+                return 1;
+            }
+            for (int i = 4; i < 4 + d->logicals; i++) {
+                const struct dl_part *p = &d->part[i];
+                if (p->ebr < ext->start || p->ebr >= ext->start + ext->size || p->ebr >= p->start) {
+                    builtin_error ("failed to write disklabel: Invalid argument");
+                    return 1;
+                }
+            }
         }
-        tbl->primary[v - 1].mbr_type = type;
-    } else {
-        size_t idx = (size_t) (v - 5);
-        if (idx >= tbl->nlogicals) { printf ("Logical %lu not found.\n", v); return; }
-        tbl->logicals[idx].mbr_type = type;
+        for (int i = 0; i < 4; i++) {
+            struct dl_part *p = &d->part[i];
+            if (!p->used || !p->chs_size)
+                continue;
+            unsigned char *e = d->mbr + 446 + 16 * i;
+            dl_put_entry (e, 0, p->start, p->size, p->type, p->boot);
+            memcpy (e + 1, p->chs, 3);
+            memcpy (e + 5, p->chs + 3, 3);
+        }
     }
-    printf ("Changed type of partition %lu to %02x.\n", v, type);
+    if (dl_commit (d))
+        goto fail;
+    if (edit.fresh && !edit.keep && edit.original == DL_GPT && d->label == DL_DOS) {
+        /* Retire only the old header signatures, never whole data sectors. */
+        unsigned char zero[8] = { 0 };
+        if (dl_write (d, 1, zero, sizeof zero) || dl_write (d, d->sectors - 1, zero, sizeof zero) || fsync (d->fd))
+            goto fail;
+    }
+    puts ("The partition table has been altered.");
+    if (!d->regular) {
+        puts ("Calling ioctl() to re-read partition table.");
+        if (ioctl (d->fd, BLKRRPART))
+            fd_warning ("Re-reading the partition table failed: %s", strerror (errno));
+        puts ("Syncing disks.");
+        fsync (d->fd);
+    }
+    putchar ('\n');
+    return 0;
+fail:
+    builtin_error ("failed to write disklabel: %s", strerror (errno));
+    return 1;
 }
 
-static void
-bfd_interactive_toggle_boot (struct bfd_table *tbl)
+static int
+fd_loop (struct dl_disk *d, int nested)
 {
-    char buf[64];
-    if (tbl->label != BFD_LABEL_MBR) {
-        printf ("The bootable flag applies to MBR primary partitions only.\n");
-        return;
+    for (;;) {
+        if (edit.invalid_input) {
+            fd_warning ("Invalid input line.");
+            return 1;
+        }
+        char *line = fd_ask (edit.expert ? "\nExpert command (m for help): " : "\nCommand (m for help): ");
+        if (edit.invalid_input)
+            continue;
+        if (!line || *line == 'q') {
+            putchar ('\n');
+            return 0;
+        }
+        int c = (unsigned char) *line;
+        int dos = d->label == DL_DOS, gpt = d->label == DL_GPT;
+        if (!c) {
+            fputc ('\n', stderr);
+            edit.pending = 1;
+            continue;
+        }
+        if (c == 'm')
+            fd_menu (d->label);
+        else if (c == 'p') {
+            ds.heading_newline = edit.pending;
+            edit.pending = 0;
+            fd_print (d);
+        } else if (c == 'v') {
+            if (d->label)
+                sf_verify (d);
+        } else if (c == 'M' && gpt) {
+            struct dl_disk mbr = *d;
+            mbr.part = NULL;
+            mbr.header = NULL;
+            mbr.slots = 0;
+            dl_defaults (&mbr, 0);
+            if (dl_read_dos (&mbr))
+                return 1;
+            puts ("Entering protective/hybrid MBR disklabel.");
+            int rc = fd_loop (&mbr, 1);
+            dl_clear (&mbr);
+            if (rc != 2)
+                return rc;
+            puts ("Leaving nested disklabel.");
+        } else if (edit.expert) {
+            if (c == 'r')
+                edit.expert = 0;
+            else if (c == 'd')
+                fd_dump_bytes (d, "First sector", 0, d->sector);
+            else if (c == 'D')
+                fd_dump_label (d);
+            else if (c == 'f')
+                fd_order (d);
+            else if (c == 'i' && d->label)
+                fd_identity (d, -1);
+            else if (dos && strchr ("chs", c))
+                fd_geometry (d, c);
+            else if (dos && c == 'F')
+                fd_chs (d);
+            else if (gpt && c == 'l')
+                fd_length (d);
+            else if ((dos && c == 'b') || (gpt && strchr ("nuABRS", c)))
+                fd_partition (d, c);
+            else
+                fd_warning ("%c: unknown command", c);
+        } else if (c == 'r' && nested)
+            return 2;
+        else if (c == 'w') {
+            if (edit.readonly) {
+                fd_warning ("Device is open in read-only mode.");
+                edit.pending = 1;
+                continue;
+            }
+            if (nested)
+                edit.fresh = 0;
+            return fd_save (d);
+        }
+        else if (c == 'x')
+            edit.expert = 1;
+        else if (!nested && (c == 'g' || c == 'o')) {
+            fd_break_line ();
+            fd_label (d, c == 'g' ? DL_GPT : DL_DOS);
+        } else if (c == 'u' && !gpt) {
+            fd_break_line ();
+            ds.cylinders = !ds.cylinders;
+            puts (ds.cylinders ? "Changing display/entry units to cylinders (DEPRECATED!)." :
+                                 "Changing display/entry units to sectors.");
+        } else if (c == 'c' && dos) {
+            ds.compat = !ds.compat;
+            dl_defaults (d, 0);
+            if (ds.compat)
+                d->first = DS_PER_TRACK, d->grain = 1;
+            puts (ds.compat ? "DOS Compatibility flag is set (DEPRECATED!)" : "DOS Compatibility flag is not set");
+        } else if (c == 'b' && dos) {
+            fd_warning ("There is no *BSD partition on %s.", d->path);
+            fd_break_line ();
+            puts ("The device (null) does not contain BSD disklabel.\n");
+            for (;;) {
+                char *answer = fd_ask ("Do you want to create a BSD disklabel? [Y]es/[N]o: ");
+                if (!answer || !strcasecmp (answer, "n") || !strcasecmp (answer, "no"))
+                    break;
+                if (!strcasecmp (answer, "y") || !strcasecmp (answer, "yes")) {
+                    fd_warning ("BSD disklabels are not supported.");
+                    break;
+                }
+            }
+        } else if (c == 'I' && !nested)
+            fd_script (d, 1);
+        else if (c == 'O' && d->label)
+            fd_script (d, 0);
+        else if (c == 'F')
+            sf_list_free (d);
+        else if (c == 'l' && d->label)
+            fd_types (d->label);
+        else if (c == 'n') {
+            if (d->label)
+                fd_add (d);
+        } else if (strchr ("dtei", c) || (dos && c == 'a'))
+            fd_partition (d, c);
+        else
+            fd_warning ("%c: unknown command", c);
     }
-    if (!bfd_prompt ("Partition number: ", buf, sizeof buf)) return;
-    char *e = NULL; errno = 0;
-    unsigned long v = strtoul (buf, &e, 10);
-    if (errno || !buf[0] || *e || v == 0 || v > BFD_MBR_PARTS) {
-        printf ("Bootable applies to primary partitions 1-4.\n"); return;
-    }
-    if (!tbl->primary[v - 1].used) { printf ("Partition %lu is empty.\n", v); return; }
-    tbl->primary[v - 1].boot = !tbl->primary[v - 1].boot;
-    printf ("Bootable flag on partition %lu is now %s.\n", v,
-            tbl->primary[v - 1].boot ? "set" : "clear");
 }
 
-static void
-bfd_interactive_verify (struct bfd_table *tbl)
-{
-    if (bfd_table_validate (tbl) == 0)
-        printf ("Table validates cleanly.\n");
-    /* bfd_table_validate prints its own diagnostic on failure. */
-}
-
-/* fdisk DEV  (or  -i DEV) — interactive editor. Reads single-letter
- * commands from stdin; changes stay in memory until 'w'. */
 static int
 bfd_interactive (const char *path)
 {
-    struct bfd_table tbl;
-    if (bfd_table_load (path, &tbl) < 0) return EXECUTION_FAILURE;
-    if (tbl.label == BFD_LABEL_NONE) {
-        tbl.label = BFD_LABEL_MBR;   /* fresh DOS label, like fdisk(8) */
-        printf ("Device %s has no partition table; starting a new DOS "
-                "(MBR) disklabel.\n", path);
+    struct dl_disk d;
+    if (ds.color)
+        fputs ("\033[32m", stdout);
+    puts ("\nWelcome to fdisk (util-linux 2.41.5).");
+    if (ds.color)
+        fputs ("\033[0m", stdout);
+    puts ("Changes will remain in memory only, until you decide to write them.\n"
+          "Be careful before using the write command.\n");
+    fflush (stdout);
+    int error = dl_open (&d, path, 1, edit.sector);
+    if (error == EACCES || error == EROFS) {
+        edit.readonly = 1;
+        error = dl_open (&d, path, 0, edit.sector);
+        if (!error)
+            fd_warning ("Device is open in read-only mode.");
     }
-    printf ("Welcome to fdisk interactive mode.\n"
-            "Changes stay in memory until you write them with 'w'.\n");
-    char line[256];
-    int rc = EXECUTION_SUCCESS;
-    for (;;) {
-        if (!bfd_prompt ("\nCommand (m for help): ", line, sizeof line)) {
-            printf ("\nEOF - quitting without saving.\n");
-            break;
+    if (error) {
+        builtin_error ("cannot open %s: %s", path, strerror (error));
+        return 1;
+    }
+    int rc = 1;
+    const char *lock = edit.lock ? edit.lock : getenv ("LOCK_BLOCK_DEVICE");
+    if (lock && *lock && strcmp (lock, "no") && strcmp (lock, "0")) {
+        int nb = !strcmp (lock, "nonblock");
+        if (!nb && strcmp (lock, "yes") && strcmp (lock, "1")) {
+            builtin_error ("unsupported lock mode: %s", lock);
+            goto done;
         }
-        char c = 0;
-        for (char *p = line; *p; p++)
-            if (!isspace ((unsigned char) *p)) { c = *p; break; }
-        if (c == 0) continue;
-        if (c == 'm') bfd_print_help ();
-        else if (c == 'p') bfd_print_table_mem (&tbl, path);
-        else if (c == 'n') bfd_interactive_new (&tbl);
-        else if (c == 'd') bfd_interactive_delete (&tbl);
-        else if (c == 't') bfd_interactive_set_type (&tbl);
-        else if (c == 'L' || c == 'l') bfd_list_types ();
-        else if (c == 'a') bfd_interactive_toggle_boot (&tbl);
-        else if (c == 'v') bfd_interactive_verify (&tbl);
-        else if (c == 'q') {
-            printf ("Quitting without saving changes.\n");
-            break;
-        } else if (c == 'w') {
-            if (bfd_table_validate (&tbl) != 0) {
-                printf ("Table is invalid; not writing. Fix it or 'q' to quit.\n");
-                continue;
-            }
-            if (bfd_table_serialize (path, &tbl) != 0) {
-                printf ("Write failed; table not saved.\n");
-                continue;
-            }
-            printf ("The partition table has been written to %s.\n", path);
-            bfd_table_release (&tbl);
-            return EXECUTION_SUCCESS;
-        } else {
-            printf ("%c: unknown command (m for help)\n", c);
+        if (flock (d.fd, LOCK_EX | (nb ? LOCK_NB : 0))) {
+            builtin_error ("cannot lock %s: %s", path, strerror (errno));
+            goto done;
         }
     }
-    bfd_table_release (&tbl);
+    edit.original = d.label;
+    if (!d.label)
+        puts ("Device does not contain a recognized partition table.");
+    if (d.label && (edit.readonly || ds.compat || ds.cylinders))
+        edit.pending = 1;
+    if (ds.compat)
+        fd_warning ("DOS-compatible mode is deprecated.");
+    if (ds.cylinders)
+        fd_warning ("Cylinders as display units are deprecated.");
+    if (!d.label && !edit.noauto && (!dl_only || dl_only == DL_DOS)) {
+        fd_break_line ();
+        fd_label (&d, DL_DOS);
+    }
+    if (ds.compat && d.label == DL_DOS)
+        d.first = DS_PER_TRACK, d.grain = 1;
+    rc = fd_loop (&d, 0);
+    free (edit.ranges);
+done:
+    dl_close (&d);
     return rc;
 }
 
@@ -4271,9 +5051,13 @@ fd_options (void)
         case 'w': case 'W':
             if (strcmp (g.optarg, "auto") && strcmp (g.optarg, "never") && strcmp (g.optarg, "always"))
                 fd_die ("unsupported wipe mode");
+            if (option == 'w')
+                edit.keep = !strcmp (g.optarg, "never");
             break;
         case O_BYTES: ds.bytes = 1; break;
-        case 'B': case 'n': case O_LOCK: break;
+        case 'B': edit.protect = 1; break;
+        case 'n': edit.noauto = 1; break;
+        case O_LOCK: edit.lock = word ? word : "yes"; break;
         case 'h':
             if (!bos_gnu_help ("fdisk"))
                 builtin_help ();
@@ -4297,6 +5081,7 @@ fd_options (void)
         bos_shim_try_help ("fdisk");
         return EXECUTION_FAILURE;
     }
+    edit.sector = sector;
     fd_disk = g.operands[0];
     return EXECUTION_SUCCESS;
 }
@@ -4306,6 +5091,7 @@ fd_main (int argc, char **argv)
 {
     (void) argc;
     (void) argv;
+    memset (&edit, 0, sizeof edit);
     fd_disk = NULL;
     int rc = fd_options ();
     if (fd_disk && bfd_interactive (fd_disk))
@@ -4313,6 +5099,20 @@ fd_main (int argc, char **argv)
     if (rc) {
         bos_finish_output (0);
         _exit (rc);
+    }
+}
+
+static void
+fd_legacy_dialog (int argc, char **argv)
+{
+    (void) argc;
+    memset (&edit, 0, sizeof edit);
+    memset (&ds, 0, sizeof ds);
+    edit.dry = bfd_no_act;
+    ds_color (NULL);
+    if (bfd_interactive (argv[1])) {
+        bos_finish_output (0);
+        _exit (1);
     }
 }
 
@@ -4385,7 +5185,9 @@ fdisk_builtin (WORD_LIST *list)
             builtin_error ("-i requires exactly one DEV");
             return EX_USAGE;
         }
-        return bfd_interactive (l->word->word);
+        fd_words = l;
+        fd_prog = bos_shim_prog_name ("fdisk");
+        return bos_run_apart_output (l, fd_legacy_dialog);
     }
     if (!strcmp (mode, "--partx-kernel")) {
         WORD_LIST *l = list->next;
@@ -4692,7 +5494,9 @@ static char *fdisk_doc[] = {
     "      (m help, p print, n new, d delete, t type, a bootable, v verify,",
     "      w write+exit, q quit). Changes stay in memory until 'w'. A blank",
     "      device starts a fresh DOS (MBR) disklabel. Works under a PTY or",
-    "      from piped/heredoc input.",
+    "      from piped/heredoc input. Use o or g for a new DOS or GPT table,",
+    "      i for details, e to resize, F for gaps, I/O for sfdisk scripts,",
+    "      u for DOS units and x for expert commands (r to return).",
     "",
     "  --create-mbr DEV SPEC...",
     "      Overwrite DEV with a fresh MBR holding 1..4 primary partitions.",
@@ -4831,7 +5635,7 @@ static char *fdisk_doc[] = {
     "      disk GUID — prints in canonical 36-char form; sets from a",
     "      36-char GUID string.",
     "",
-    "Differences from util-linux fdisk: no interactive prompt UI; extended",
+    "The custom commands above have these limits. Extended partition",
     "creation is fresh-table explicit-sector only; compact logical deletion",
     "relinks EBR metadata but does not move payload sectors; only a bounded",
     "sfdisk-style multiline script subset.",

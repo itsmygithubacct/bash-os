@@ -18,7 +18,7 @@
 #include "text-table.h"
 
 static struct {
-    int quiet, bytes, color;
+    int quiet, bytes, color, heading_newline;
     int cylinders, compat, details;             /* fdisk: -u cylinders, -c dos, -x */
     unsigned heads, per_track, tracks;          /* its geometry; 0: the usual one */
     const char *output;
@@ -148,6 +148,9 @@ ds_head (const char *format, ...)
     va_list ap;
     if (ds.color)
         fputs ("\033[1m", stdout);
+    if (ds.heading_newline)
+        putchar ('\n');
+    ds.heading_newline = 0;
     va_start (ap, format);
     vprintf (format, ap);
     va_end (ap);

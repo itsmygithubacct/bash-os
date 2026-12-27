@@ -8,7 +8,8 @@
     "Private-file MBR creation, slot mutation, boot flag, type, geometry, disk ID and deletion with independent byte checks.",
     "Private-file GPT creation, primary/backup CRC and array consistency, label/UUID/attribute changes.",
     "Private-file extended/logical table creation, insertion/reorder/compact deletion and independent EBR traversal.",
-    "Dry-run byte invariance, invalid overlapping-spec rejection, missing private input and pipe-driven quit without writing."
+    "Dry-run byte invariance, invalid overlapping-spec rejection, missing private input and pipe-driven quit without writing.",
+    "Debian pipe transcripts for an unlabeled file and a DOS image, including expert mode."
   ],
   "exclusions": [
     "No raw/block device, kernel partition request, mount, host path or network operation executes. All image paths are fresh relative regular files.",
@@ -182,6 +183,24 @@
       "timeout": 15,
       "script": "exec 2>&1; set +e; export LC_ALL=C.UTF-8\ntruncate -s 2M x; printf 'label: dos\\n2048,1024\\n' | sfdisk -q x; : > e; mkdir d; truncate -s 100 y\nfor a in '' '-s' 'x x' '-F x' '-T' '-y' -b --foo '--lis x' '-b 1000 -l x' '-b x -l x' '-C a -l x' '-H a -l x' '-S a -l x' '-t foo -l x' '-L=foo -l x' \\\n    '-c=foo -l x' '-w foo x' '-W foo x' '-l e' '-l d' '-l y' '-s e' '-s nosuch' '-s x nosuch'; do\n    echo \"- $a\"; fdisk $a; echo $?\ndone\nfdisk -o Id,foo -l x | tail -n +7; echo ${PIPESTATUS[0]}; fdisk -o Name -l x | tail -n +7; echo ${PIPESTATUS[0]}\n",
       "stdout": "- \nfdisk: bad usage\nTry 'fdisk --help' for more information.\n1\n- -s\nfdisk: bad usage\nTry 'fdisk --help' for more information.\n1\n- x x\nfdisk: bad usage\nTry 'fdisk --help' for more information.\n1\n- -F x\nfdisk: invalid option -- 'F'\nTry 'fdisk --help' for more information.\n1\n- -T\nfdisk: invalid option -- 'T'\nTry 'fdisk --help' for more information.\n1\n- -y\nfdisk: invalid option -- 'y'\nTry 'fdisk --help' for more information.\n1\n- -b\nfdisk: option requires an argument -- 'b'\nTry 'fdisk --help' for more information.\n1\n- --foo\nfdisk: unrecognized option '--foo'\nTry 'fdisk --help' for more information.\n1\n- --lis x\nfdisk: option '--lis' is ambiguous; possibilities: '--list' '--list-details'\nTry 'fdisk --help' for more information.\n1\n- -b 1000 -l x\nfdisk: invalid sector size argument\n1\n- -b x -l x\nfdisk: invalid sector size argument: 'x'\n1\n- -C a -l x\nfdisk: invalid cylinders argument: 'a'\n1\n- -H a -l x\nfdisk: invalid heads argument: 'a'\n1\n- -S a -l x\nfdisk: invalid sectors argument: 'a'\n1\n- -t foo -l x\nfdisk: unsupported disklabel: foo\n1\n- -L=foo -l x\nfdisk: unsupported color mode: 'foo'\n1\n- -c=foo -l x\nfdisk: unknown compatibility mode 'foo'\n1\n- -w foo x\nfdisk: unsupported wipe mode\n1\n- -W foo x\nfdisk: unsupported wipe mode\n1\n- -l e\nfdisk: cannot open e: Invalid argument\n1\n- -l d\nfdisk: cannot open d: Is a directory\n1\n- -l y\nfdisk: cannot open y: Invalid argument\n1\n- -s e\n0\n0\n- -s nosuch\nfdisk: cannot open nosuch: No such file or directory\n1\n- -s x nosuch\nfdisk: cannot open nosuch: No such file or directory\nx: 2048\n1\nfdisk: dos unknown column: foo\n1\nfdisk: dos unknown column: Name\n1\n"
+    },
+    {
+      "id": "dialog-noauto",
+      "kind": "contract",
+      "purpose": "Print an unlabeled file and inspect raw bytes without creating a table.",
+      "script": "export LC_ALL=C TERM=dumb\nprintf '%4096s' '' >sample\nprintf 'p\\nx\\nd\\nr\\nq\\n' | fdisk -n sample\n",
+      "expected_status": 0,
+      "stdout": "\nWelcome to fdisk (util-linux 2.41.5).\nChanges will remain in memory only, until you decide to write them.\nBe careful before using the write command.\n\nDevice does not contain a recognized partition table.\n\nCommand (m for help): Disk sample: 4 KiB, 4096 bytes, 8 sectors\nUnits: sectors of 1 * 512 = 512 bytes\nSector size (logical/physical): 512 bytes / 512 bytes\nI/O size (minimum/optimal): 512 bytes / 512 bytes\n\nCommand (m for help): \nExpert command (m for help): \nFirst sector: offset = 0, size = 512 bytes.\n00000000  20 20 20 20 20 20 20 20  20 20 20 20 20 20 20 20\n*\n\nExpert command (m for help): \nCommand (m for help): \n",
+      "stderr": "empty"
+    },
+    {
+      "id": "dialog-dos",
+      "kind": "contract",
+      "purpose": "Inspect a DOS partition, free ranges, verification, units and expert columns.",
+      "script": "PATH=/usr/bin:/bin python3 - <<'PYC'\nfrom pathlib import Path\nimport struct\nb=bytearray(2*1024*1024)\nstruct.pack_into('<I',b,440,0x12345678)\nstruct.pack_into('<B3sB3sII',b,446,128,bytes(3),131,bytes(3),2048,128)\nb[510:512]=b'\\x55\\xaa'\nPath('image.img').write_bytes(b)\nPath('before.img').write_bytes(b)\nPYC\nprintf 'i\\nF\\nv\\nu\\np\\nu\\nx\\np\\nr\\nq\\n' | fdisk image.img\n",
+      "expected_status": 0,
+      "stdout": "\nWelcome to fdisk (util-linux 2.41.5).\nChanges will remain in memory only, until you decide to write them.\nBe careful before using the write command.\n\n\nCommand (m for help): Selected partition 1\n         Device: image.img1\n           Boot: *\n          Start: 2048\n            End: 2175\n        Sectors: 128\n      Cylinders: 1\n           Size: 64K\n             Id: 83\n           Type: Linux\n    Start-C/H/S: 0/0/0\n      End-C/H/S: 0/0/0\n          Attrs: 80\n\nCommand (m for help): Unpartitioned space image.img: 1.94 MiB, 2031104 bytes, 3967 sectors\nUnits: sectors of 1 * 512 = 512 bytes\nSector size (logical/physical): 512 bytes / 512 bytes\n\nStart   End Sectors    Size\n    1  2047    2047 1023.5K\n 2176  4095    1920    960K\n\nCommand (m for help): No errors detected.\nRemaining 1920 unallocated 512-byte sectors.\n\nCommand (m for help): Changing display/entry units to cylinders (DEPRECATED!).\n\nCommand (m for help): Disk image.img: 2 MiB, 2097152 bytes, 4096 sectors\nGeometry: 255 heads, 63 sectors/track, 0 cylinders\nUnits: cylinders of 16065 * 512 = 8225280 bytes\nSector size (logical/physical): 512 bytes / 512 bytes\nI/O size (minimum/optimal): 512 bytes / 512 bytes\nDisklabel type: dos\nDisk identifier: 0x12345678\n\nDevice     Boot Start End Cylinders Size Id Type\nimage.img1 *        1   1         1  64K 83 Linux\n\nCommand (m for help): Changing display/entry units to sectors.\n\nCommand (m for help): \nExpert command (m for help): Disk image.img: 2 MiB, 2097152 bytes, 4096 sectors\nUnits: sectors of 1 * 512 = 512 bytes\nSector size (logical/physical): 512 bytes / 512 bytes\nI/O size (minimum/optimal): 512 bytes / 512 bytes\nDisklabel type: dos\nDisk identifier: 0x12345678\n\nDevice     Boot Start   End Sectors Id Type  Start-C/H/S End-C/H/S Attrs\nimage.img1 *     2048  2175     128 83 Linux       0/0/0     0/0/0    80\n\nExpert command (m for help): \nCommand (m for help): \n",
+      "stderr": "empty"
     }
   ]
 }
