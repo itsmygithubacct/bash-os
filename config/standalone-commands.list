@@ -80,10 +80,13 @@ which
 wget
 m4
 fdupes
+cifsiostat
 iostat
 mpstat
 pidstat
+sadf
 sar
+tapestat
 make
 gmake
 gpg

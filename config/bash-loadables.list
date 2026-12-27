@@ -669,10 +669,13 @@ tsort|tsort [FILE]
 yes|yes [STRING]...
 factor|factor [OPTION] [NUMBER]...
 fdupes|fdupes [-rRsHnApcf1Stmiqd] [-G SIZE] [-L SIZE] [-o BY] [-l FILE] FOLDER...
+cifsiostat|cifsiostat [OPTIONS] [INTERVAL [COUNT]]
 iostat|iostat [-cdhkmNstxyz] [-p [DISK,...]] [-g NAME] [-o JSON] [DISK...] [INTERVAL [COUNT]]
 mpstat|mpstat [-AHnTu] [-I KIND] [-P LIST] [-N LIST] [-o JSON] [INTERVAL [COUNT]]
 pidstat|pidstat [-dHhIlRrstuvw] [-p PID,...] [-C TEXT] [-T KIND] [-U [NAME]] [INTERVAL [COUNT]]
+sadf|sadf [OPTIONS] [INTERVAL [COUNT]] [FILE] [-- SAR_OPTIONS]
 sar|sar [OPTIONS] [-f [FILE] | -o [FILE]] [INTERVAL [COUNT]]
+tapestat|tapestat [OPTIONS] [INTERVAL [COUNT]]
 install|install [OPTION]... SOURCE... DEST
 shred|shred [OPTION]... FILE...
 mknod|mknod [OPTION]... NAME TYPE [MAJOR MINOR]

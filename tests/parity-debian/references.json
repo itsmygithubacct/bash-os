@@ -4759,8 +4759,11 @@
     },
     {
       "loadables": [
+        "cifsiostat",
         "mpstat",
-        "sar"
+        "sadf",
+        "sar",
+        "tapestat"
       ],
       "kind": "cli",
       "packages": [

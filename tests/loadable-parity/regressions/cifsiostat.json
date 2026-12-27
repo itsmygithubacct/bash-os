@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "loadable": "cifsiostat",
+  "reference": "Debian 13 sysstat 12.7.5, LC_ALL=C",
+  "coverage": [
+    "Options and diagnostics"
+  ],
+  "exclusions": [
+    "Machine-dependent reports exercised by tests/sadf-vm.sh"
+  ],
+  "cases": [
+    {
+      "id": "diagnostics",
+      "kind": "contract",
+      "purpose": "Check exit status and first line for diagnostics.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nset +e\nset -f\nfor args in --help --version -V --bogus -Z '0 1' '2 3 4'; do\n    out=$(cifsiostat $args 2>&1)\n    status=$?\n    printf '%s -> %s %s\\n' \"$args\" \"$status\" \"${out%%$'\\n'*}\"\ndone\n",
+      "stdout": "--help -> 1 Usage: cifsiostat [ options ] [ <interval> [ <count> ] ]\n--version -> 1 Usage: cifsiostat [ options ] [ <interval> [ <count> ] ]\n-V -> 0 sysstat version 12.7.5\n--bogus -> 1 Usage: cifsiostat [ options ] [ <interval> [ <count> ] ]\n-Z -> 1 Usage: cifsiostat [ options ] [ <interval> [ <count> ] ]\n0 1 -> 1 Usage: cifsiostat [ options ] [ <interval> [ <count> ] ]\n2 3 4 -> 1 Usage: cifsiostat [ options ] [ <interval> [ <count> ] ]\n"
+    },
+    {
+      "id": "arguments",
+      "kind": "contract",
+      "purpose": "Check exit status and first line for arguments.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nset +e\nset -f\nfor args in -km -mk '-t -k -m' --dec=3 --dec=01 --dec -- '-o JSON' -kV -mV 'bad 1' '1 0' -z -y -hV '--pretty -V' '--dec=1 -V' '--human -V'; do\n    out=$(cifsiostat $args 2>&1)\n    status=$?\n    printf '%s -> %s %s\\n' \"$args\" \"$status\" \"${out%%$'\\n'*}\"\ndone\n",
+      "stdout": "-km -> 1 Usage: cifsiostat [ options ] [ <interval> [ <count> ] ]\n-mk -> 1 Usage: cifsiostat [ options ] [ <interval> [ <count> ] ]\n-t -k -m -> 1 Usage: cifsiostat [ options ] [ <interval> [ <count> ] ]\n--dec=3 -> 1 Usage: cifsiostat [ options ] [ <interval> [ <count> ] ]\n--dec=01 -> 1 Usage: cifsiostat [ options ] [ <interval> [ <count> ] ]\n--dec -> 1 Usage: cifsiostat [ options ] [ <interval> [ <count> ] ]\n-- -> 1 Usage: cifsiostat [ options ] [ <interval> [ <count> ] ]\n-o JSON -> 1 Usage: cifsiostat [ options ] [ <interval> [ <count> ] ]\n-kV -> 0 sysstat version 12.7.5\n-mV -> 0 sysstat version 12.7.5\nbad 1 -> 1 Usage: cifsiostat [ options ] [ <interval> [ <count> ] ]\n1 0 -> 1 Usage: cifsiostat [ options ] [ <interval> [ <count> ] ]\n-z -> 1 Usage: cifsiostat [ options ] [ <interval> [ <count> ] ]\n-y -> 1 Usage: cifsiostat [ options ] [ <interval> [ <count> ] ]\n-hV -> 0 sysstat version 12.7.5\n--pretty -V -> 0 sysstat version 12.7.5\n--dec=1 -V -> 0 sysstat version 12.7.5\n--human -V -> 0 sysstat version 12.7.5\n"
+    }
+  ]
+}
