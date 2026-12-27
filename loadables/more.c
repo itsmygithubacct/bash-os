@@ -36,6 +36,7 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
+#include "regex-text.h"
 #include "unwind_prot.h"
 
 /* Shared CSI/SS3 key decoder. Wired in 2026-05-18 so arrow keys,
@@ -750,26 +751,6 @@ bm_edit (bm_session *s)
     free (cmd);
 }
 
-/* glibc's messages, whichever C library the shell is built with. */
-static const char *
-bm_regex_message (int code)
-{
-    switch (code) {
-    case REG_ECOLLATE: return "Invalid collation character";
-    case REG_ECTYPE: return "Invalid character class name";
-    case REG_EESCAPE: return "Trailing backslash";
-    case REG_ESUBREG: return "Invalid back reference";
-    case REG_EBRACK: return "Unmatched [, [^, [:, [., or [=";
-    case REG_EPAREN: return "Unmatched ( or \\(";
-    case REG_EBRACE: return "Unmatched \\{";
-    case REG_BADBR: return "Invalid content of \\{\\}";
-    case REG_ERANGE: return "Invalid range end";
-    case REG_ESPACE: return "Memory exhausted";
-    case REG_BADRPT: return "Invalid preceding regular expression";
-    default: return "Invalid regular expression";
-    }
-}
-
 /* A search that failed leaves a message where the next prompt would be
    and goes on from where it started (r134-a5-024). */
 static void
@@ -804,7 +785,7 @@ bm_search (bm_session *s, long count)
     s->have_pat = 1;
     int code = regcomp (&s->re, s->pat, REG_NOSUB);
     if (code) {
-        bm_search_failed (s, bm_regex_message (code));
+        bm_search_failed (s, bos_regex_text (code, s->pat));
         return 1;
     }
     s->have_re = 1;

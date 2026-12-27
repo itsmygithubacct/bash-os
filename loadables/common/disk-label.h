@@ -290,7 +290,7 @@ dl_read_logicals (struct dl_disk *d)
         if (dl_read (d, at, s, d->sector)) {
             if (!steps)
                 dl_note ("Failed to read extended partition table (offset=%llu): %s", (unsigned long long) at,
-                         strerror (errno));
+                         errno ? strerror (errno) : "Success");
             free (s);
             return;
         }

@@ -94,20 +94,20 @@
     {
       "id": "cli_help",
       "kind": "contract",
-      "purpose": "Verify the documented Bash-os help synopsis. Output from a different implementation is not a byte-equality oracle.",
-      "script": "whatis --help",
+      "purpose": "--help begins with the synopsis and names the options, in words of bash-os.",
+      "script": "whatis --help | { read -r line; echo \"$line\"; while read -r line; do case $line in *--sections=*|*--long*) echo found;; esac; done; }",
       "expected_status": 0,
       "stderr": "empty",
-      "stdout": "whatis NAME [NAME ...]\n"
+      "stdout": "Usage: whatis [OPTION...] KEYWORD...\nfound\nfound\n"
     },
     {
       "id": "cli_version",
       "kind": "contract",
-      "purpose": "Verify the documented Bash-os implementation identity. Output from a different implementation is not a byte-equality oracle.",
+      "purpose": "The version is that of the man-db whose behavior whatis follows, marked as bash-os.",
       "script": "whatis --version",
       "expected_status": 0,
       "stderr": "empty",
-      "stdout": "whatis 0.1 (bash-os whatis lookup)\n"
+      "stdout": "whatis 2.13.1 (bash-os)\n"
     },
     {
       "id": "bash_type_metadata",
@@ -124,17 +124,17 @@
       "purpose": "Bash help metadata exposes the independent one-line description declared by the builtin contract.",
       "script": "help -d whatis",
       "expected_status": 0,
-      "stdout": "whatis - Display one-line manpage descriptions for NAME(s).\n",
+      "stdout": "whatis - Show the descriptions of the manual pages NAME.\n",
       "stderr": "empty"
     },
     {
       "id": "missing-name",
       "kind": "contract",
-      "purpose": "Require usage failure status 1 and a diagnostic. The independent man-db implementation writes its no-name prompt to stdout; diagnostic wording and output channel are explicit interface differences.",
+      "purpose": "Without a name whatis asks for one on standard output, as the one of man-db does, and has status 1.",
       "script": "whatis",
       "expected_status": 1,
-      "stderr": "nonempty",
-      "stdout": ""
+      "stderr": "empty",
+      "stdout": "whatis what?\n"
     },
     {
       "id": "unknown-option",

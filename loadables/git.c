@@ -2879,11 +2879,9 @@ git_index_put (bgit_index_entry **entries, size_t *n, size_t *cap,
     while (past < *n && !strcmp ((*entries)[past].path, entry->path)) past++;
     if (past > at) {
         /* Staging a path that was in dispute settles it: the conflict's
-           stages go, and one stage-zero entry takes their place. */
-        int unmerged = 0;
-        for (size_t i = at; i < past; i++)
-            if (((*entries)[i].flags >> 12) & 3) unmerged = 1;
-        if (!unmerged) {
+           stages go, and one stage-zero entry takes their place. When there is
+           one of stage zero as well, only that is replaced, as with Git. */
+        if (!(((*entries)[at].flags >> 12) & 3)) {
             char *keep = (*entries)[at].path;
             (*entries)[at] = *entry;
             (*entries)[at].path = keep;
@@ -4930,10 +4928,14 @@ git_path_beyond (const git_context *ctx, const char *path)
     return 0;
 }
 
-/* Whether PATH can go into the index: a file and a directory of one name cannot
-   both be there. With REPLACE what is in its way goes. */
+/* Whether PATH can go into the index as an entry of STAGE: a file and a
+   directory of one name cannot both be there, in one stage. With REPLACE what
+   is in its way goes. Git does not look for that when the entry is there
+   already, nor below PATH when a later stage of PATH is there, nor further up
+   than a folder that has files of the stage, nor, for a path behind all others,
+   in the folders that the last one shares; so such pairs can stay. */
 static int
-git_index_room (struct git_state *state, const char *path, int replace)
+git_index_room_at (struct git_state *state, const char *path, int replace, int stage)
 {
     size_t len = strlen (path);
     char *name = xmalloc (len + 2);
@@ -4944,25 +4946,59 @@ git_index_room (struct git_state *state, const char *path, int replace)
         if (cut < len && path[cut] != '/') continue;
         memcpy (name, path, cut);
         strcpy (name + cut, cut == len ? "/" : "");
-        for (;;) {
-            size_t at = git_index_place (state->index, state->n_index, name);
-            if (at == state->n_index ||
-                (cut == len ? strncmp (state->index[at].path, name, len + 1)
-                            : strcmp (state->index[at].path, name)))
-                break;
-            if (!replace) {
+        size_t at = git_index_place (state->index, state->n_index, name), to = at;
+        if (cut == len) {
+            int later = 0;
+            for (size_t i = git_index_place (state->index, state->n_index, path);
+                 i < state->n_index && !strcmp (state->index[i].path, path); i++) {
+                int other = (state->index[i].flags >> 12) & 3;
+                if (other == stage) {
+                    free (name);
+                    return 1;
+                }
+                later |= stage && other > stage;
+            }
+            if (later) continue;
+        } else if (state->n_index) {
+            const char *last = state->index[state->n_index - 1].path;
+            if (strcmp (last, path) < 0 && !strncmp (last, name, cut) && last[cut] == '/') break;
+        }
+        for (; at < state->n_index; at++) {
+            bgit_index_entry *there = &state->index[at];
+            if (cut == len ? strncmp (there->path, name, len + 1) : strcmp (there->path, name)) break;
+            if (((there->flags >> 12) & 3) == stage) {
+                if (replace) {
+                    free (there->path);
+                    continue;
+                }
                 fflush (stdout);
                 fprintf (stderr, "error: '%s' appears as both a file and as a directory\n", path);
                 fits = 0;
                 break;
             }
-            char *gone = savestring (state->index[at].path);
-            bgit_index_remove_path (&state->index, &state->n_index, gone);
-            free (gone);
+            state->index[to++] = *there;
+        }
+        if (to < at && fits) {
+            memmove (&state->index[to], &state->index[at], (state->n_index - at) * sizeof *state->index);
+            state->n_index -= at - to;
+        } else if (cut < len) {
+            name[cut] = '/';
+            name[cut + 1] = '\0';
+            for (at = to; at < state->n_index && !strncmp (state->index[at].path, name, cut + 1); at++)
+                if (((state->index[at].flags >> 12) & 3) == stage) {
+                    free (name);
+                    return 1;
+                }
         }
     }
     free (name);
     return fits;
+}
+
+static int
+git_index_room (struct git_state *state, const char *path, int replace)
+{
+    return git_index_room_at (state, path, replace, 0);
 }
 
 static int git_path_inside (const git_context *ctx, const char *name, char *path, size_t size);
@@ -5195,6 +5231,96 @@ git_update_given (struct git_state *state, const char *const given[3], int add, 
 
 static const char *git_unquote (char *line);
 
+static int
+git_index_by_path (const void *a, const void *b)
+{
+    return strcmp (((const bgit_index_entry *) a)->path, ((const bgit_index_entry *) b)->path);
+}
+
+/* Is a file of the N ENTRIES a folder of PATH? */
+static int
+git_index_above (const bgit_index_entry *entries, size_t n, const char *path)
+{
+    char *name = savestring (path), *cut;
+    int found = 0;
+    while (!found && (cut = strrchr (name, '/'))) {
+        *cut = '\0';
+        size_t at = git_index_place (entries, n, name);
+        found = at < n && !strcmp (entries[at].path, name);
+    }
+    free (name);
+    return found;
+}
+
+/* Put the N entries of NEW, none of which has a stage, into the index in one
+   go: one after the other, each moves all that come behind it. Returns 0 when
+   two of them, or one and the index, are in each other's way; then nothing
+   has changed. */
+static int
+git_index_merge (struct git_state *state, const bgit_index_entry *new, size_t n)
+{
+    bgit_index_entry *sorted = malloc (n * sizeof *sorted), *all = NULL;
+    size_t total = state->n_index + n, old = 0, to = 0;
+    int fits = sorted != NULL;
+    if (fits) {
+        memcpy (sorted, new, n * sizeof *sorted);
+        qsort (sorted, n, sizeof *sorted, git_index_by_path);
+    }
+    for (size_t i = 0; i < n && fits; i++) {
+        const char *path = sorted[i].path;
+        size_t len = strlen (path);
+        fits = !(i && !strcmp (sorted[i - 1].path, path)) && !git_index_above (sorted, n, path) &&
+               !git_index_above (state->index, state->n_index, path);
+        if (fits && state->n_index) {
+            char *below = xmalloc (len + 2);
+            memcpy (below, path, len);
+            strcpy (below + len, "/");
+            size_t at = git_index_place (state->index, state->n_index, below);
+            fits = at == state->n_index || strncmp (state->index[at].path, below, len + 1);
+            free (below);
+        }
+    }
+    if (!fits || !(all = malloc (total * sizeof *all))) {
+        free (sorted);
+        return 0;
+    }
+    for (size_t i = 0; i < n; i++) {
+        while (old < state->n_index && strcmp (state->index[old].path, sorted[i].path) < 0)
+            all[to++] = state->index[old++];
+        /* One of stage 0 is replaced; without it all stages are settled. */
+        int merged = old < state->n_index && !((state->index[old].flags >> 12) & 3);
+        while (old < state->n_index && !strcmp (state->index[old].path, sorted[i].path)) {
+            free (state->index[old++].path);
+            if (merged) break;
+        }
+        all[to++] = sorted[i];
+    }
+    while (old < state->n_index)
+        all[to++] = state->index[old++];
+    free (sorted);
+    free (state->index);
+    state->index = all;
+    state->n_index = to;
+    state->cap_index = total;
+    return 1;
+}
+
+/* The entries of --index-info that wait to be put into the index together. */
+struct git_index_wait { bgit_index_entry *entry; size_t n, room; };
+
+static int
+git_index_put_waiting (struct git_state *state, struct git_index_wait *wait)
+{
+    int status = 0;
+    if (wait->n < 32 || !git_index_merge (state, wait->entry, wait->n))
+        for (size_t i = 0; i < wait->n; i++) {
+            git_index_room (state, wait->entry[i].path, 1);
+            if (git_index_put_stage (state, &wait->entry[i]) < 0) status = GIT_EXIT_FATAL;
+        }
+    wait->n = 0;
+    return status;
+}
+
 /* update-index --index-info: a line for each entry, on standard input. */
 static int
 git_update_lines (struct git_state *state)
@@ -5202,6 +5328,7 @@ git_update_lines (struct git_state *state)
     char *line = NULL;
     size_t size = 0;
     int status = 0;
+    struct git_index_wait wait = { NULL, 0, 0 };
     clearerr (stdin);
     while (!status && bgit_getline (&line, &size, stdin) > 0) {
         bgit_index_entry entry;
@@ -5217,19 +5344,29 @@ git_update_lines (struct git_state *state)
         } else if (bgit_index_info_line_to_entry (line, &entry, &gone) < 0)
             status = git_fatal ("malformed index info %s", given);
         else if (gone) {
+            status = git_index_put_waiting (state, &wait);
             bgit_index_remove_path (&state->index, &state->n_index, entry.path);
             free (entry.path);
         } else if (!(entry.mode = git_index_mode (entry.mode))) {
             free (entry.path);
             status = git_fatal ("malformed index info %s", given);
-        } else {
-            if (!((entry.flags >> 12) & 3)) git_index_room (state, entry.path, 1);
+        } else if ((entry.flags >> 12) & 3) {
+            status = git_index_put_waiting (state, &wait);
+            git_index_room_at (state, entry.path, 1, (entry.flags >> 12) & 3);
             if (git_index_put_stage (state, &entry) < 0) status = GIT_EXIT_FATAL;
+        } else {
+            if (wait.n == wait.room) {
+                wait.room = wait.room ? 2 * wait.room : 64;
+                wait.entry = xrealloc (wait.entry, wait.room * sizeof *wait.entry);
+            }
+            wait.entry[wait.n++] = entry;
         }
         free (given);
     }
+    int last = git_index_put_waiting (state, &wait);
+    free (wait.entry);
     free (line);
-    return status;
+    return status ? status : last;
 }
 
 static int
@@ -21375,6 +21512,7 @@ git_prune_run (git_context *ctx, int dry_run, int verbose, time_t expire,
 
 /* ---- grep -------------------------------------------------------------- */
 
+#include "regex-text.h"
 #include "git-grep.h"
 
 /* Join the files of the working tree the index does not have to ENTRIES, and take

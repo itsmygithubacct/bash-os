@@ -153,8 +153,10 @@ bw_user_name (void)
   if (u && *u) return u;
   u = getlogin ();
   if (u && *u) return u;
+  errno = 0;
   struct passwd *pw = getpwuid (getuid ());
   if (pw && pw->pw_name && *pw->pw_name) return pw->pw_name;
+  builtin_error ("cannot get passwd uid: %s", !pw && errno && errno != ENOENT ? strerror (errno) : "Success");
   return "<someone>";
 }
 

@@ -168,30 +168,6 @@ git_grep_find_needle (struct git_grep_pattern *pattern, const char *text, int ex
     return 0;
 }
 
-/* What regcomp has against an expression, in the words of the C library that
-   Debian's git is built with, whichever one this shell has. */
-static const char *
-git_grep_wrong (int code)
-{
-    switch (code) {
-    case REG_ECOLLATE: return "Invalid collation character";
-    case REG_ECTYPE: return "Invalid character class name";
-    case REG_EESCAPE: return "Trailing backslash";
-    case REG_ESUBREG: return "Invalid back reference";
-    case REG_EBRACK: return "Unmatched [, [^, [:, [., or [=";
-    case REG_EPAREN: return "Unmatched ( or \\(";
-    case REG_EBRACE: return "Unmatched \\{";
-    case REG_BADBR: return "Invalid content of \\{\\}";
-    case REG_ERANGE: return "Invalid range end";
-    case REG_ESPACE: return "Memory exhausted";
-#ifdef REG_ESIZE
-    case REG_ESIZE: return "Regular expression too big";
-#endif
-    case REG_BADRPT: return "Invalid preceding regular expression";
-    default: return "Invalid regular expression";
-    }
-}
-
 /* Can the run of plain characters of a Perl expression be told the way it is
    told of an extended one? */
 static int
@@ -266,7 +242,7 @@ git_grep_compile (struct git_grep *grep, struct git_grep_pattern *pattern,
         int code = regcomp (&pattern->compiled, text,
                             (kind == GREP_EXTENDED ? REG_EXTENDED : 0) |
                             (grep->ignore_case ? REG_ICASE : 0));
-        if (code) wrong = git_grep_wrong (code);
+        if (code) wrong = bos_regex_text (code, text);
         else {
             pattern->is_compiled = 1;
             if (git_grep_find_needle (pattern, text, kind == GREP_EXTENDED, grep->ignore_case) < 0) {

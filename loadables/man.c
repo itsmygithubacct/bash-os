@@ -10,7 +10,7 @@
  * middle of it leaves nothing behind in the shell. On a terminal it goes
  * through $MANPAGER, $PAGER or less.
  *
- * Sibling builtins (apropos.c, whatis.c) use the whatis helpers here.
+ * The search of apropos.c and whatis.c is here, too (common/man-index.h).
  *
  * --- LICENSE --- MIT, same boilerplate as less.c.
  */
@@ -43,116 +43,11 @@
 #include "gnu-longopt.h"
 #include "run-apart.h"
 #include "roff-page.h"
+#include "man-index.h"
 
 #define BM_DEFAULT_MANPATH "/usr/share/man:/usr/local/share/man"
 #define BM_SECTIONS "1:n:l:8:3:0:2:3type:3posix:3pm:3perl:3am:5:4:9:6:7"
 #define BM_NOT_FOUND 16
-
-/* ---- whatis cache helpers (exported to apropos / whatis) ----- */
-
-/* Check whether any file under <root>/man<N>/ has an mtime newer than
-   whatis_mtime. Returns 1 if at least one source file is newer than
-   the cache (stale), 0 otherwise. Best-effort: if a directory can't be
-   read, it's skipped silently. */
-static int
-bm_whatis_source_newer (const char *root, time_t whatis_mtime)
-{
-    for (int section = 1; section <= 9; section++)
-    {
-        char dirpath[1024];
-        if (snprintf (dirpath, sizeof dirpath, "%s/man%d", root, section)
-                >= (int) sizeof dirpath)
-            continue;
-        DIR *d = opendir (dirpath);
-        if (!d) continue;
-        struct dirent *de;
-        while ((de = readdir (d))) {
-            if (de->d_name[0] == '.') continue;
-            char fp[1280];
-            if (snprintf (fp, sizeof fp, "%s/%s", dirpath, de->d_name)
-                    >= (int) sizeof fp)
-                continue;
-            struct stat sb;
-            if (stat (fp, &sb) == 0 && sb.st_mtime > whatis_mtime) {
-                closedir (d);
-                return 1;
-            }
-        }
-        closedir (d);
-    }
-    return 0;
-}
-
-/* Open the first $MANPATH/whatis file we find. Returns NULL if the
-   corpus's whatis index is not present — callers should SKIP cleanly.
-   Side effect: if any source page in $MANPATH/man[1-9]/ has an mtime
-   newer than the whatis cache, emit a one-shot stderr warning
-   ("man: whatis cache stale: <X> newer than <whatis_path>"). The
-   warning is suppressed by setting BASHMAN_STALE_QUIET=1 in the
-   environment so internal callers (tools, pipelines, scripted tests)
-   can stay silent. */
-FILE *
-bm_open_whatis (void)
-{
-    /* bash hands a loadable one buffer for a variable set for a single
-       command (VAR=x man ...) and frees it when the next one is asked for,
-       so MANPATH is taken away before BASHMAN_STALE_QUIET is read. */
-    const char *mp = getenv ("MANPATH");
-    if (!mp || !*mp) mp = BM_DEFAULT_MANPATH;
-    char buf[4096];
-    strncpy (buf, mp, sizeof buf - 1); buf[sizeof buf - 1] = '\0';
-    const char *quiet = getenv ("BASHMAN_STALE_QUIET");
-    int do_check = !(quiet && *quiet && quiet[0] != '0');
-    char *save = NULL;
-    for (char *p = strtok_r (buf, ":", &save); p; p = strtok_r (NULL, ":", &save))
-    {
-        char cand[1024];
-        snprintf (cand, sizeof cand, "%s/whatis", p);
-        FILE *f = fopen (cand, "r");
-        if (f) {
-            if (do_check) {
-                struct stat sb;
-                if (stat (cand, &sb) == 0
-                    && bm_whatis_source_newer (p, sb.st_mtime)) {
-                    fprintf (stderr,
-                             "man: whatis cache stale: source page "
-                             "newer than %s (run mandb to refresh)\n",
-                             cand);
-                }
-            }
-            return f;
-        }
-    }
-    return NULL;
-}
-
-/* whatis line format (mandoc / man-db convention):
-     name(section) - one-line description
-   Some indices use whitespace separators instead of "(section)". We
-   accept both. Returns 1 if line matches mode/needle, 0 otherwise.
-   mode: 0 = substring match anywhere; 1 = exact name match (head). */
-int
-bm_whatis_match (const char *line, const char *needle, int exact)
-{
-    if (!line || !needle || !*needle) return 0;
-    if (exact)
-    {
-        /* Match each comma-separated name token at the head. */
-        const char *p = line;
-        size_t nlen = strlen (needle);
-        while (*p && *p != '-')
-        {
-            while (*p == ' ' || *p == '\t' || *p == ',') p++;
-            if (!strncmp (p, needle, nlen)
-                && (p[nlen] == ' ' || p[nlen] == '\t'
-                    || p[nlen] == '(' || p[nlen] == ','))
-                return 1;
-            while (*p && *p != ' ' && *p != '\t' && *p != ',' && *p != '-') p++;
-        }
-        return 0;
-    }
-    return strstr (line, needle) != NULL;
-}
 
 /* ---- man builtin -------------------------------------------------- */
 
@@ -698,12 +593,18 @@ bm_other (const char *builtin, char **names, int n)
     sh_builtin_func_t *run = builtin_address (builtin);
     WORD_LIST *list = NULL;
     if (!run) { fprintf (stderr, "man: %s is not here\n", builtin); return 1; }
-    if (bm.manpath) {
-        SHELL_VAR *v = bind_variable ("MANPATH", (char *) bm.manpath, 0);
-        if (v) VSETATTR (v, att_exported);
-        array_needs_making = 1;
-    }
     while (n) list = make_word_list (make_word (names[--n]), list);
+    list = make_word_list (make_word ("--"), list);
+    const struct { const char *option, *value; } given[] = {
+        { "-M", bm.manpath }, { "-m", bm.systems }, { "-L", bm.language }, { "-s", bm.sections }
+    };
+    for (size_t i = 0; i < sizeof given / sizeof *given; i++)
+        if (given[i].value) {
+            list = make_word_list (make_word (given[i].value), list);
+            list = make_word_list (make_word (given[i].option), list);
+        }
+    if (bm.regex) list = make_word_list (make_word ("-r"), list);
+    if (bm.wildcard) list = make_word_list (make_word ("-w"), list);
     this_command_name = (char *) builtin;
     int status = run (list);
     fflush (stdout);

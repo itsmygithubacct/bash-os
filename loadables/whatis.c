@@ -1,124 +1,31 @@
 /* SPDX-License-Identifier: MIT */
-/* whatis.c — whatis(1) over the whatis index.
- *
- * Sibling of man.c / apropos.c. Matches man-db's legacy text backend:
- * a case-insensitive prefix of the whatis line (grep -i '^NAME').
- * Exits 16 if the corpus's index is absent or the name has no entry.
- *
- *   whatis NAME [NAME ...]
- *
- * --- LICENSE --- MIT, same boilerplate as man.c.
- */
-
+/* whatis(1): the search itself is in common/man-index.h, which man.c has. */
 #include <config.h>
 #if defined (HAVE_UNISTD_H)
 #  include <unistd.h>
 #endif
-
-#include <ctype.h>
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
 #include "loadables.h"
 
-extern FILE *bm_open_whatis (void);
-
-/* man-db's legacy whatis database is `grep -i '^NAME'`. The name is a
-   prefix of the line, so `tool` also selects `toolbox`. */
-static int
-whatis_prefix_match (const char *line, const char *needle)
-{
-    const unsigned char *left = (const unsigned char *) line;
-    const unsigned char *right = (const unsigned char *) needle;
-
-    if (!left || !right || !*right)
-        return 0;
-    while (*right)
-    {
-        if (!*left || tolower (*left) != tolower (*right))
-            return 0;
-        left++;
-        right++;
-    }
-    return 1;
-}
+extern int bm_query (WORD_LIST *, int apropos);
 
 int
 whatis_builtin (WORD_LIST *list)
 {
-    while (list && list->word && list->word->word[0] == '-' && list->word->word[1])
-    {
-        const char *w = list->word->word;
-        if (!strcmp (w, "--")) { list = list->next; break; }
-        if (!strcmp (w, "-h") || !strcmp (w, "--help"))
-        {
-            puts ("whatis NAME [NAME ...]");
-            return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "-V") || !strcmp (w, "--version"))
-        {
-            puts ("whatis 0.1 (bash-os whatis lookup)");
-            return EXECUTION_SUCCESS;
-        }
-        builtin_error ("unknown flag: %s", w);
-        builtin_usage ();
-        return EXECUTION_FAILURE;
-    }
-
-    if (!list || !list->word) { builtin_usage (); return EXECUTION_FAILURE; }
-
-    /* Buffer the index once and rewind per name so multiple lookups
-       in a single invocation do not pay N reads. */
-    FILE *f = bm_open_whatis ();
-    if (!f)
-    {
-        builtin_error ("no whatis index found under $MANPATH (corpus may be absent)");
-        return 16;
-    }
-
-    int any_hit = 0;
-    for (WORD_LIST *p = list; p; p = p->next)
-    {
-        rewind (f);
-        char *line = NULL;
-        size_t cap = 0;
-        ssize_t n;
-        int hit = 0;
-        while ((n = getline (&line, &cap, f)) != -1)
-        {
-            if (n > 0 && line[n - 1] == '\n') line[n - 1] = '\0';
-            if (whatis_prefix_match (line, p->word->word))
-            {
-                puts (line);
-                hit = 1;
-            }
-        }
-        free (line);
-        if (hit) any_hit = 1;
-        else
-            fprintf (stderr, "%s: nothing appropriate\n", p->word->word);
-    }
-    fclose (f);
-    return any_hit ? EXECUTION_SUCCESS : 16;
+    return bm_query (list, 0);
 }
 
 char *whatis_doc[] = {
-    "Display one-line manpage descriptions for NAME(s).",
+    "Show the descriptions of the manual pages NAME.",
     "",
-    "    whatis NAME [NAME ...]",
-    "",
-    "Reads the whatis cache from $MANPATH (default /usr/share/man).",
-    "Returns 16 when no NAME has an entry or when the corpus's",
-    "whatis index is missing; usage errors return 1.",
-    (char *)NULL
+    "They come from the databases that mandb keeps (index.db), or from a file",
+    "'whatis' in a tree. The trees are those of $MANPATH or the usual ones.",
+    "With options as 'whatis --help' shows them. The status is 16 when nothing",
+    "was found.",
+    (char *) NULL
 };
 
 struct builtin whatis_struct = {
-    "whatis",
-    whatis_builtin,
-    BUILTIN_ENABLED,
-    whatis_doc,
-    "whatis NAME [NAME ...]",
-    0
+    "whatis", whatis_builtin, BUILTIN_ENABLED, whatis_doc,
+    "whatis [-dlrvw] [-C FILE] [-L LOCALE] [-m SYSTEM] [-M PATH] [-s LIST] NAME ...", 0
 };

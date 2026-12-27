@@ -405,9 +405,13 @@ tests exercise [file errors](../tests/less-file-list-errors.py),
 [piped input](../tests/less-pipe-input.py) and
 [search and paging](../tests/less-search-paging.py).
 
-`whatis` uses man-db's no-result status 16 and usage-error status 1. Lookup is
-a case-insensitive prefix of the whatis line, the same rule as the man-db
-legacy text backend, so `tool` also selects `toolbox`. Help text and
+`whatis` and `apropos` read the databases that `mandb` keeps (`index.db`) for
+the trees of `$MANPATH`, of `-M` or of `/etc/manpath.config`, with the parts for
+the language first, and print what those of man-db 2.13 print, with the same
+statuses (16 when nothing was found, 1 for wrong use, 2 for a wrong regular
+expression). A tree without a database may have a text file `whatis`. There
+`whatis` finds the lines that begin with the word in any case, the rule of
+man-db's text backend, so `tool` also selects `toolbox`. Help text and
 implementation version banners are not compared with another project's bytes.
 
 `ssh known-hosts list` and `remove` have offline comparisons with OpenSSH
@@ -528,9 +532,7 @@ files and small recursive trees, without terminal or localized-prompt coverage.
 
 `zstd --no-content-size` omits the original size field in compressed frames.
 Options may also follow the file operands. `utf8 slice` returns an empty string
-when a codepoint or grapheme start is at or beyond the end. `whatis` matches a
-case-insensitive prefix of the whatis line, as the installed man-db legacy
-backend does.
+when a codepoint or grapheme start is at or beyond the end.
 
 `bashkmod weak-modules` creates usable relative links inside an explicitly
 selected module tree. Its tests use synthetic files and do not load modules.

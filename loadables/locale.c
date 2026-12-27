@@ -14,6 +14,7 @@
 #include <locale.h>
 
 #include "loadables.h"
+#include "locale-list.h"
 
 static const char *cats[] = {
   "ALL", "CTYPE", "NUMERIC", "TIME", "COLLATE", "MONETARY", "MESSAGES",
@@ -457,6 +458,56 @@ static const char locale_usage_text[] =
   "            [--usage] [--version] NAME\n"
   "  or:  locale [OPTION...] [-a|-m]\n";
 
+/* -a: what is installed, with "C", "C.utf8" and "POSIX", which need no files
+   here. With VERBOSE glibc's leaves out C and POSIX and describes the others. */
+static void
+locale_all (int verbose)
+{
+  static const char *const labels[LL_FIELDS] = {
+    "    title", "   source", "  address", "  contact", "    email", "telephone", "      fax", " language",
+    "territory", " audience", "application", "abbreviation", " revision", "     date", NULL, "  codeset"
+  };
+  static char *own[LL_FIELDS] = {
+    [0] = "C locale", [4] = "bug-glibc-locales@gnu.org", [12] = "2.1", [13] = "2022-01-30", [15] = "UTF-8"
+  };
+  struct ll_list l = ll_installed ();
+  int english = 0, plain = 0, shown = 0;
+  for (int i = 0; i < l.n; i++)
+    {
+      english |= !strcmp (l.of[i].name, "en_US.utf8");
+      plain |= !strcmp (l.of[i].name, "C.utf8");
+    }
+  if (verbose)
+    for (int i = plain ? 0 : -1; i < l.n; i++)
+      {
+        const char *name = i < 0 ? "C.utf8" : l.of[i].name;
+        char *const *text = i < 0 ? own : l.of[i].text;
+        if (i >= 0 && l.of[i].archived)
+          printf ("%slocale: %-15.15s archive: " LL_FOLDER "/locale-archive\n", shown++ ? "\n" : "", name);
+        else
+          printf ("%slocale: %-15.15s directory: " LL_FOLDER "/%s\n", shown++ ? "\n" : "", name, name);
+        for (int k = 0; k < 79; k++)
+          putchar ('-');
+        putchar ('\n');
+        for (int k = 0; k < LL_FIELDS; k++)
+          if (labels[k] && text[k] && *text[k])
+            printf ("%s | %s\n", labels[k], text[k]);
+      }
+  else
+    {
+      puts ("C\nC.utf8\nPOSIX");
+      if (l.n)
+        qsort (l.of, (size_t) l.n, sizeof *l.of, ll_by_name);
+      for (int i = 0; i < l.n; i++)
+        if (strcmp (l.of[i].name, "C") && strcmp (l.of[i].name, "POSIX") && strcmp (l.of[i].name, "C.utf8")
+            && (!i || strcmp (l.of[i].name, l.of[i - 1].name)))
+          puts (l.of[i].name);
+      if (!english && en_us_locale ("en_US.utf8"))
+        puts ("en_US.utf8");
+    }
+  ll_free (&l);
+}
+
 static int
 locale_posix (WORD_LIST *list)
 {
@@ -522,26 +573,9 @@ locale_posix (WORD_LIST *list)
           fprintf (stderr, "locale: Cannot set LC_ALL to default locale: No such file or directory\n");
       }
   }
-  if (all && verbose)
-    {
-      /* glibc's -v describes only compiled locales (C.utf8), from its
-         LC_IDENTIFICATION, and leaves out C and POSIX (a6-064). */
-      fputs ("locale: C.utf8          directory: /usr/lib/locale/C.utf8\n"
-             "-------------------------------------------------------------------------------\n"
-             "    title | C locale\n"
-             "    email | bug-glibc-locales@gnu.org\n"
-             " revision | 2.1\n"
-             "     date | 2022-01-30\n"
-             "  codeset | UTF-8\n", stdout);
-      return EXECUTION_SUCCESS;
-    }
   if (all)
     {
-      puts ("C");
-      puts ("C.utf8");
-      puts ("POSIX");
-      if (en_us_locale ("en_US.utf8"))
-        puts ("en_US.utf8");
+      locale_all (verbose);
       return EXECUTION_SUCCESS;
     }
   if (maps)

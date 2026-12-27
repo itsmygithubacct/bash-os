@@ -336,6 +336,11 @@ crontab_builtin (WORD_LIST *list)
             puts (*dp);
         return EXECUTION_SUCCESS;
     }
+    if (!bct_user ()) {
+        builtin_error ("your UID isn't in the passwd file.");
+        fputs ("bailing out.\n", stderr);
+        return EXECUTION_FAILURE;
+    }
     int dry_run = 0, interactive = 0, opts_done = 0;
     char op = 0;
     /* Single-letter options may be clustered as with getopt(3) ("-il",

@@ -298,6 +298,8 @@ ac_gpasswd (WORD_LIST *list)
     bos_getopt g;
     ac_getopt (&g, list, &options);
     ac_peek (AC_PASSWD);
+    if (!ac_find_id (AC_PASSWD, getuid ()))
+        ac_die (1, "Cannot determine your user name.");
     while ((c = bos_getopt_next (&g)) != -1)
         switch (c) {
         case 'a': case 'd':
@@ -331,8 +333,8 @@ ac_gpasswd (WORD_LIST *list)
     ac_entry *e = ac_find (AC_GROUP, name), *s;
     if (!e)
         ac_die (3, "group '%s' does not exist in %s", name, ac_db[AC_GROUP].path);
-    if (ac_present (AC_GSHADOW))
-        ac_open (AC_GSHADOW);
+    if (ac_present (AC_GSHADOW) && ac_read (AC_GSHADOW) < 0)
+        ac_die (1, getuid () ? "Permission denied." : "cannot open %s", ac_db[AC_GSHADOW].path);
     if (getuid ()) {
         /* Its administrators may do all but -A and -M. */
         ac_entry *me = ac_find_id (AC_PASSWD, getuid ());

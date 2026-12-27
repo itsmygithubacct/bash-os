@@ -28,17 +28,14 @@
 int
 batch_builtin (WORD_LIST *list)
 {
-    struct passwd *caller = getpwuid (getuid ());
-    if (!cron_access ("at", caller ? caller->pw_name : NULL, 0)) {
-        fputs ("You do not have permission to use at.\n", stderr);
-        return EXECUTION_FAILURE;
-    }
     char *script;
     size_t len;
     if (list) {
         puts ("batch accepts no parameters");
         return EXECUTION_FAILURE;
     }
+    if (!cron_at_caller ("at"))
+        return EXECUTION_FAILURE;
     time_t now = time (NULL);
     now -= now % 60;
     bat_warn_shell ();
