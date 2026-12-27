@@ -2733,25 +2733,6 @@ bc_chunked (const char *hdrs)
   return 0;
 }
 
-static long
-bc_content_length (const char *hdrs)
-{
-  const char *p = hdrs;
-  while (p && *p)
-    {
-      if (strncasecmp (p, "Content-Length:", 15) == 0)
-        {
-          const char *v = p + 15;
-          while (*v == ' ' || *v == '\t') v++;
-          return strtol (v, NULL, 10);
-        }
-      p = strstr (p, "\r\n");
-      if (!p) break;
-      p += 2;
-    }
-  return -1;
-}
-
 /* Returns -1, leaving OUT empty, when the target does not fit: following a
    truncated URL would fetch some other resource. Like curl, a bare CR or
    LF ends the header line, trailing blanks are dropped, and spaces and

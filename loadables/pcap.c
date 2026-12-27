@@ -81,6 +81,7 @@
 #ifndef BASHPCAP_STANDALONE
 #  include <config.h>
 #  include "loadables.h"
+#include "write-all.h"
 #else
 #  define EXECUTION_SUCCESS 0
 #  define EXECUTION_FAILURE 1
@@ -170,24 +171,6 @@ typedef char bpc_static_record_assert
 /* ---- helpers ------------------------------------------------------ */
 
 static int
-bpc_write_all (int fd, const void *buf, size_t n)
-{
-    const char *p = buf;
-    size_t left = n;
-    while (left) {
-        ssize_t w = write (fd, p, left);
-        if (w < 0) {
-            if (errno == EINTR) continue;
-            return -1;
-        }
-        if (w == 0) return -1;
-        p += w;
-        left -= (size_t) w;
-    }
-    return 0;
-}
-
-static int
 bpc_read_all (int fd, void *buf, size_t n)
 {
     char *p = buf;
@@ -217,7 +200,7 @@ bpc_write_global (int fd, uint32_t snaplen, uint32_t linktype)
     h.sigfigs       = 0;
     h.snaplen       = snaplen;
     h.network       = linktype;
-    return bpc_write_all (fd, &h, sizeof h);
+    return bos_write_all (fd, &h, sizeof h);
 }
 
 static int
@@ -230,8 +213,8 @@ bpc_write_record (int fd, const void *data, uint32_t incl_len, uint32_t orig_len
     r.ts_usec  = ts_usec;
     r.incl_len = incl_len;
     r.orig_len = orig_len;
-    if (bpc_write_all (fd, &r, sizeof r) < 0) return -1;
-    if (incl_len && bpc_write_all (fd, data, incl_len) < 0) return -1;
+    if (bos_write_all (fd, &r, sizeof r) < 0) return -1;
+    if (incl_len && bos_write_all (fd, data, incl_len) < 0) return -1;
     return 0;
 }
 

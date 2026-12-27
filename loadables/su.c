@@ -43,6 +43,7 @@
 #include "bos-gnu-help.h"
 #include "gnu-longopt.h"
 #include "run-apart.h"
+#include "write-all.h"
 
 #define BSU_AUTH_IOC_MAGIC 0xBA
 #define BSU_AUTH_DEV "/dev/bashos-auth"

@@ -3983,24 +3983,6 @@ bd_build_signed_msg (const bd_rr_t *rrsig,
   return 0;
 }
 
-/* Locate the RRSIG that covers (owner, type) in the captured set.
- * Returns the RRSIG bd_rr_t* or NULL. */
-static const bd_rr_t *
-bd_find_rrsig (const bd_rr_t *rrs, int n, const char *owner, uint16_t type)
-{
-  char canon[256];
-  if (bd_canon_owner (owner, canon, sizeof canon) < 0) return NULL;
-  for (int i = 0; i < n; i++)
-    {
-      if (rrs[i].type != BD_T_RRSIG) continue;
-      if (strcmp (rrs[i].owner, canon) != 0) continue;
-      if (rrs[i].rdata_len < 18) continue;
-      uint16_t covered = bos_be16 (rrs[i].rdata);
-      if (covered == type) return &rrs[i];
-    }
-  return NULL;
-}
-
 /* ---- crypto fork-and-pipe verifier --------------------------- */
 
 /* Convert bytes to lowercase hex. out_sz must be >= 2*n+1. */

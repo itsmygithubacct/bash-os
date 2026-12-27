@@ -748,13 +748,6 @@ rs_sums_send (int fd, int64_t size, int again)
 
 /* ----- one entry of the list ----- */
 
-static const char *
-rs_kind_name (mode_t m)
-{
-    return S_ISREG (m) ? "regular file" : S_ISDIR (m) ? "directory" : S_ISLNK (m) ? "symlink"
-           : S_ISCHR (m) || S_ISBLK (m) ? "device file" : "special file";
-}
-
 /* Below a folder that could not be made (or was not to be)? */
 static int
 rs_under_bad (const char *name)

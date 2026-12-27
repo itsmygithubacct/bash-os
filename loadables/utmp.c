@@ -202,12 +202,6 @@ bu_utmp_write_path (const struct utmp *rec, const char *path)
   return 0;
 }
 
-static int
-bu_utmp_write (const struct utmp *rec)
-{
-  return bu_utmp_write_path (rec, BU_UTMP);
-}
-
 /* Append-only to wtmp. */
 static int
 bu_wtmp_append_path (const struct utmp *rec, const char *path)
@@ -219,12 +213,6 @@ bu_wtmp_append_path (const struct utmp *rec, const char *path)
     { close (fd); return -1; }
   close (fd);
   return 0;
-}
-
-static int
-bu_wtmp_append (const struct utmp *rec)
-{
-  return bu_wtmp_append_path (rec, BU_WTMP);
 }
 
 /* lastlog: indexed by uid. Each record is fixed-size. Seek + write.
@@ -248,12 +236,6 @@ bu_lastlog_write_path (int uid, const char *line, const char *host, const char *
     { close (fd); return -1; }
   close (fd);
   return 0;
-}
-
-static int
-bu_lastlog_write (int uid, const char *line, const char *host)
-{
-  return bu_lastlog_write_path (uid, line, host, BU_LASTLOG);
 }
 
 static int
@@ -387,7 +369,7 @@ bu_logout_cmd (WORD_LIST *args)
   const char *line = args->word->word;
 
   /* Find existing entry and turn it DEAD. flock(LOCK_EX) so a
-     concurrent bu_utmp_write doesn't move the same entry under us. */
+     concurrent bu_utmp_write_path doesn't move the same entry under us. */
   int fd = open (utmp_path, O_RDWR | O_CLOEXEC);
   if (fd < 0)
     { builtin_error ("open %s: %s", utmp_path, strerror (errno)); return EXECUTION_FAILURE; }

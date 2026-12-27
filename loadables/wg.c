@@ -129,23 +129,6 @@ enum bw_allowedip_attr {
  * ------------------------------------------------------------------- */
 
 static int
-bw_write_all (const unsigned char *buf, size_t n)
-{
-    size_t left = n;
-    const unsigned char *p = buf;
-    while (left > 0) {
-        ssize_t w = write (STDOUT_FILENO, p, left);
-        if (w < 0) {
-            if (errno == EINTR) continue;
-            builtin_error ("write: %s", strerror (errno));
-            return -1;
-        }
-        p += w; left -= (size_t) w;
-    }
-    return 0;
-}
-
-static int
 bw_slurp_fd (int fd, unsigned char **out_buf, size_t *out_len)
 {
     size_t cap = 1024, len = 0;

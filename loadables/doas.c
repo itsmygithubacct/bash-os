@@ -35,6 +35,7 @@
 #include "_bashos_auth_uapi.h"
 #include "bashcred_privdrop.h"
 #include "loadables.h"
+#include "write-all.h"
 #include "child-wait.h"
 #include "privcmd-v2-client.h"
 #include "authority-route.h"
@@ -967,32 +968,10 @@ bda_sudo_invoke_shell (char *out, size_t cap)
   return 0;
 }
 
-/* Read or write the one-byte interactive verification marker. EINTR is
-   retried. Any other error means the parent cannot tell a verify-only child
-   from one that executed, so the caller fails closed. */
-static int
-bda_status_write (int fd, const void *buf, size_t n)
-{
-  const char *p = buf;
-  size_t off = 0;
-
-  while (off < n)
-    {
-      ssize_t w = write (fd, p + off, n - off);
-      if (w < 0)
-        {
-          if (errno == EINTR)
-            continue;
-          return -1;
-        }
-      if (w == 0)
-        return -1;
-      off += (size_t) w;
-    }
-  return 0;
-}
-
 /* 1 = one byte read, 0 = EOF (no marker), -1 = error with errno set. */
+/* Read the one-byte interactive verification marker. EINTR is retried. Any
+   other error, also when it is written, means the parent cannot tell a
+   verify-only child from one that executed, so the caller fails closed. */
 static int
 bda_status_read (int fd, char *marker)
 {
@@ -1312,7 +1291,7 @@ bda_run_authority (const bda_opts *o)
                 {
                   /* A verify-only child must deliver the marker before it
                      can exit 0. A failed write is not verification. */
-                  if (bda_status_write (pfd[1], "V", 1) < 0)
+                  if (bos_write_all (pfd[1], "V", 1) < 0)
                     {
                       close (pfd[1]);
                       _exit (125);

@@ -84,7 +84,6 @@ static void clean_name(char *dst, const char *src) {
     memcpy(dst, src, n);
     dst[n]=0;
 }
-static int check_magic(FILE *f) { char m[AR_MAGIC_LEN]; rewind(f); return fread(m,1,AR_MAGIC_LEN,f)==AR_MAGIC_LEN && !memcmp(m,AR_MAGIC,AR_MAGIC_LEN); }
 
 static uint16_t rd16(const unsigned char *p, int le) {
     if (le) return (uint16_t)p[0] | ((uint16_t)p[1] << 8);

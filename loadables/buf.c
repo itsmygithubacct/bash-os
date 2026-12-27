@@ -81,6 +81,7 @@
 #include <sys/mman.h>
 
 #include "loadables.h"
+#include "write-all.h"
 
 #define BB_HANDLES_MAX 32
 
@@ -400,22 +401,6 @@ bb_part_append (char **buf, size_t *len, size_t *cap,
 }
 
 static int
-bb_write_all (int fd, const char *s, size_t n)
-{
-    size_t off = 0;
-    while (off < n) {
-        ssize_t w = write (fd, s + off, n - off);
-        if (w < 0) {
-            if (errno == EINTR) continue;
-            return -1;
-        }
-        if (w == 0) { errno = EIO; return -1; }
-        off += (size_t) w;
-    }
-    return 0;
-}
-
-static int
 bb_journal_write (int fd, char type, long line, long col,
                   const unsigned char *payload, size_t paylen)
 {
@@ -434,7 +419,7 @@ bb_journal_write (int fd, char type, long line, long col,
     else
         snprintf (linebuf, (size_t) n + 1, "%c %ld %s -X\n",
                   type, line, hex);
-    int rc = bb_write_all (fd, linebuf, (size_t) n);
+    int rc = bos_write_all (fd, linebuf, (size_t) n);
     free (linebuf);
     free (hex);
     return rc;
@@ -977,7 +962,7 @@ bb_write_range (bb_buf *b, size_t start, size_t count, int out_fd)
             bb_span (b, start + count - 1, &end, &len);
             end += len;
         }
-        return bb_write_all (out_fd, (const char *) b->map_base + begin,
+        return bos_write_all (out_fd, (const char *) b->map_base + begin,
                              end - begin);
     }
     bb_iter it;
@@ -989,11 +974,11 @@ bb_write_range (bb_buf *b, size_t start, size_t count, int out_fd)
         size_t len;
         bb_iter_next (&it, &lp, &len);
         if (len > sizeof output - used) {
-            if (bb_write_all (out_fd, output, used) < 0) return -1;
+            if (bos_write_all (out_fd, output, used) < 0) return -1;
             used = 0;
         }
         if (len >= sizeof output) {
-            if (bb_write_all (out_fd, lp, len) < 0) return -1;
+            if (bos_write_all (out_fd, lp, len) < 0) return -1;
         } else if (len) {
             memcpy (output + used, lp, len);
             used += len;
@@ -1001,13 +986,13 @@ bb_write_range (bb_buf *b, size_t start, size_t count, int out_fd)
         if (i + 1 < start + count ||
             (i + 1 == b->n_lines && b->had_trailing_nl)) {
             if (used == sizeof output) {
-                if (bb_write_all (out_fd, output, used) < 0) return -1;
+                if (bos_write_all (out_fd, output, used) < 0) return -1;
                 used = 0;
             }
             output[used++] = '\n';
         }
     }
-    if (bb_write_all (out_fd, output, used) < 0) return -1;
+    if (bos_write_all (out_fd, output, used) < 0) return -1;
     return 0;
 }
 

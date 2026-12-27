@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #include "loadables.h"
+#include "write-all.h"
 #include "bos-gnu-help.h"
 #include "command-run.h"
 #include "exported-env.h"
@@ -255,21 +256,6 @@ sl_fill (void)
 
 /* ---- the session ---- */
 
-static int
-sl_show (const char *text, size_t size)
-{
-    while (size) {
-        ssize_t n = write (STDOUT_FILENO, text, size);
-        if (n < 0 && errno == EINTR)
-            continue;
-        if (n < 0)
-            return -1;
-        text += n;
-        size -= (size_t) n;
-    }
-    return 0;
-}
-
 /* Copy what the shell printed: 1, 0 when there is nothing now, or -1 when
    it cannot be shown. */
 static int
@@ -277,7 +263,7 @@ sl_copy_output (void)
 {
     char buffer[8192];
     ssize_t n = read (sl.master, buffer, sizeof buffer);
-    return n <= 0 ? 0 : sl_show (buffer, (size_t) n) ? -1 : 1;
+    return n <= 0 ? 0 : bos_write_all (STDOUT_FILENO, buffer, (size_t) n) ? -1 : 1;
 }
 
 /* Whether the shell has not read yet what was typed. */

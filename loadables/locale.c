@@ -122,14 +122,6 @@ is_utf8_locale (const char *v)
   return !strcasecmp (dot, "UTF-8") || !strcasecmp (dot, "utf8");
 }
 
-static const char *
-locale_charmap (void)
-{
-  /* A locale that cannot be loaded leaves LC_CTYPE in the C locale. */
-  const char *v = effective_locale ("CTYPE");
-  return recognized_locale (v) && is_utf8_locale (v) ? "UTF-8" : "ANSI_X3.4-1968";
-}
-
 static void
 locale_list (void)
 {

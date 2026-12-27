@@ -757,15 +757,6 @@ bvt_decode_byte (bvt_t *t, unsigned char b)
     return (int32_t) cp;
 }
 
-/* Legacy single-codepoint path (control chars, internal callers). */
-static void
-bvt_print_char (bvt_t *t, uint32_t cp)
-{
-    /* Standalone codepoint — bypass cluster assembly to keep print-then-
-       move ordering predictable. Used by the SOS ignore stub and tests. */
-    bvt_print_cluster (t, cp, NULL, 0);
-}
-
 static void
 bvt_execute_c0 (bvt_t *t, unsigned char c)
 {

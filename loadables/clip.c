@@ -80,6 +80,7 @@
 #include <stdint.h>
 
 #include "loadables.h"
+#include "write-all.h"
 
 /* ---- buf public C API ---- */
 extern int bb_pub_n_lines (int slot);
@@ -607,22 +608,6 @@ bc_rotate (WORD_LIST *args, int delta)
 }
 
 static int
-bc_write_all (int fd, const unsigned char *bytes, size_t len)
-{
-    while (len) {
-        ssize_t n = write (fd, bytes, len);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            return -1;
-        }
-        if (n == 0) { errno = EIO; return -1; }
-        bytes += n;
-        len -= (size_t) n;
-    }
-    return 0;
-}
-
-static int
 bc_text_cmd (WORD_LIST *args)
 {
     if (!args) { builtin_error ("text: HANDLE [-F FD] [-N SLOT] [-X]"); return EX_USAGE; }
@@ -679,7 +664,7 @@ bc_text_cmd (WORD_LIST *args)
         putchar ('\n');
         return sh_chkwrite (EXECUTION_SUCCESS);
     }
-    if (S->size && bc_write_all (out_fd, S->bytes, S->size) < 0) {
+    if (S->size && bos_write_all (out_fd, S->bytes, S->size) < 0) {
         builtin_error ("text: write: %s", strerror (errno));
         return EXECUTION_FAILURE;
     }

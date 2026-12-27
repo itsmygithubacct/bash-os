@@ -114,19 +114,6 @@ ba_unhex (const char *hex, unsigned char *out, size_t outsz)
 }
 
 static int
-ba_write_all (const unsigned char *buf, size_t n)
-{
-    size_t left = n; const unsigned char *p = buf;
-    while (left > 0) {
-        ssize_t w = write (STDOUT_FILENO, p, left);
-        if (w < 0) { if (errno == EINTR) continue;
-                     builtin_error ("write: %s", strerror (errno)); return -1; }
-        p += w; left -= (size_t) w;
-    }
-    return 0;
-}
-
-static int
 ba_slurp_file (const char *path, unsigned char **out, size_t *out_len)
 {
     int fd = open (path, O_RDONLY | O_CLOEXEC);

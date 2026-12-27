@@ -189,34 +189,6 @@ bx_delimiter (const char *s)
     return !errno && !*end && n <= UCHAR_MAX ? (int)n : -1;
 }
 
-static int
-bx_parse_positive_int (const char *s, int *out)
-{
-    char *end = NULL;
-    long n;
-
-    errno = 0;
-    n = strtol (s, &end, 10);
-    if (errno || end == s || *end || n <= 0 || n > INT_MAX)
-        return -1;
-    *out = (int) n;
-    return 0;
-}
-
-static int
-bx_parse_positive_long (const char *s, long *out)
-{
-    char *end = NULL;
-    long n;
-
-    errno = 0;
-    n = strtol (s, &end, 10);
-    if (errno || end == s || *end || n <= 0)
-        return -1;
-    *out = n;
-    return 0;
-}
-
 /* findutils' numeric option checks: strtol syntax (leading blanks and a
    sign allowed), then the bounds.  CLAMP takes values above MAX silently.
    Returns 0, or -1 after the diagnostic and help hint. */

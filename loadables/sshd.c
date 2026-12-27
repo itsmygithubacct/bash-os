@@ -42,6 +42,7 @@
 #include <sys/syscall.h>
 
 #include "loadables.h"
+#include "write-all.h"
 #include "child-wait.h"
 #include "bashcred_privdrop.h"
 #include "auth-v2-client.h"
@@ -111,51 +112,6 @@ bsshd_authz_options_clear (bsshd_authz_options *opts)
 {
   if (opts)
     memset (opts, 0, sizeof *opts);
-}
-
-static int
-bsshd_apply_target_current_process (const bsshd_target_user *target,
-                                    char *errbuf, size_t errsz)
-{
-  if (!target || !target->enabled)
-    return 0;
-
-  if (setenv ("USER", target->user.name, 1) < 0 ||
-      setenv ("LOGNAME", target->user.name, 1) < 0 ||
-      setenv ("HOME", target->user.home[0] ? target->user.home : "/", 1) < 0 ||
-      setenv ("SHELL", target->user.shell[0] ? target->user.shell : "/bin/bash", 1) < 0)
-    {
-      snprintf (errbuf, errsz, "target env: %s", strerror (errno));
-      return -1;
-    }
-
-  if (target->user.home[0] && chdir (target->user.home) < 0)
-    {
-      snprintf (errbuf, errsz, "chdir %s: %s",
-                target->user.home, strerror (errno));
-      return -1;
-    }
-
-  if (geteuid () == 0)
-    {
-      char drop_err[BC_PD_ERR_MAX];
-      if (bc_privdrop_to_user (target->user.uid, target->user.gid,
-                               target->groups, target->ngroups,
-                               drop_err, sizeof drop_err) < 0)
-        {
-          snprintf (errbuf, errsz, "privdrop %s: %s",
-                    target->user.name, drop_err);
-          return -1;
-        }
-    }
-  else if (geteuid () != target->user.uid || getegid () != target->user.gid)
-    {
-      snprintf (errbuf, errsz, "cannot switch to %s without root",
-                target->user.name);
-      return -1;
-    }
-
-  return 0;
 }
 
 #define BSSHD_AUTH_PUBLICKEY 0x01
@@ -861,54 +817,14 @@ static void bsshd_session_remove (const char *id)
   unlink (path);
 }
 
-static int blob_append (blob *b, const void *p, size_t n)
-{
-  if (!n) return 0;
-  if (b->n + n + 1 > b->cap)
-    {
-      size_t nc = b->cap ? b->cap * 2 : 4096;
-      while (nc < b->n + n + 1) nc *= 2;
-      char *q = realloc (b->p, nc);
-      if (!q) return -1;
-      b->p = q; b->cap = nc;
-    }
-  memcpy (b->p + b->n, p, n);
-  b->n += n;
-  b->p[b->n] = '\0';
-  return 0;
-}
-
-static int write_all (int fd, const void *p, size_t n)
-{
-  const char *s = p;
-  while (n)
-    {
-      ssize_t w = write (fd, s, n);
-      if (w < 0 && errno == EINTR) continue;
-      if (w < 0) return -1;
-      s += w; n -= (size_t) w;
-    }
-  return 0;
-}
-
-static int write_blob_temp (const blob *b, char *path, size_t psz)
-{
-  snprintf (path, psz, "/tmp/sshd-in-XXXXXX");
-  int fd = mkstemp (path);
-  if (fd < 0) return -1;
-  int rc = write_all (fd, b->p ? b->p : "", b->n);
-  if (close (fd) < 0) rc = -1;
-  return rc;
-}
-
 /* --- F06 item 3 slice 1: AcceptEnv allow-list + accepted session env -------
    The client may request environment variables (SSH_CHANNEL_REQUEST_ENV). We
    honor only names matching the AcceptEnv allow-list (sshd_config, one pattern
    per line; fnmatch globs like `LC_*`), fail-closed on everything else (a
    rejected request is replied-default, never silently swallowed). Accepted
-   vars are stashed here and applied to the command child in run_local. State is
-   file-scope (the encrypted connection handler + run_local share one process,
-   reset per channel). */
+   vars are stashed here and applied to the command child. State is file-scope
+   (the encrypted connection handler and what starts the command share one
+   process, reset per channel). */
 #define BSSHD_MAX_ACCEPTENV 32
 #define BSSHD_MAX_SESSENV   32
 static char g_acceptenv[BSSHD_MAX_ACCEPTENV][64];
@@ -1523,95 +1439,6 @@ bsshd_shell_runs (const char *shell)
   return pid > 0 && WIFEXITED (st) && WEXITSTATUS (st) == 43;
 }
 
-static int run_local (const char *cmd, const char *infile,
-                      const bsshd_target_user *target, blob *out, blob *err)
-{
-  int op[2], ep[2];
-  if (pipe (op) < 0 || pipe (ep) < 0) return 127;
-  bos_child_wait guard;
-  bos_child_wait_begin (&guard);
-  pid_t pid = fork ();
-  if (pid < 0) { bos_child_wait_end (&guard); return 127; }
-  if (pid == 0)
-    {
-      bos_child_wait_child (&guard);
-      bsshd_session_child_enter (target);
-      close (op[0]); close (ep[0]);
-      if (infile)
-        {
-          int in = open (infile, O_RDONLY);
-          if (in < 0) _exit (127);
-          bsshd_give_session_fd (in, target);
-          dup2 (in, STDIN_FILENO);
-          close (in);
-        }
-      bsshd_give_session_fd (op[1], target);
-      bsshd_give_session_fd (ep[1], target);
-      dup2 (op[1], STDOUT_FILENO);
-      dup2 (ep[1], STDERR_FILENO);
-      close (op[1]); close (ep[1]);
-      const char *shell = "/bin/bash";
-      if (target && target->enabled)
-        {
-          char drop_err[BC_PD_ERR_MAX];
-          if (target->user.home[0] && chdir (target->user.home) < 0)
-            {
-              fprintf (stderr, "sshd: chdir %s: %s\n",
-                       target->user.home, strerror (errno));
-              _exit (127);
-            }
-          if (geteuid () == 0 &&
-              bc_privdrop_to_user (target->user.uid, target->user.gid,
-                                   target->groups, target->ngroups,
-                                   drop_err, sizeof drop_err) < 0)
-            {
-              fprintf (stderr, "sshd: privdrop %s: %s\n",
-                       target->user.name, drop_err);
-              _exit (127);
-            }
-          if (geteuid () != target->user.uid || getegid () != target->user.gid)
-            _exit (127);
-          shell = target->user.shell[0] ? target->user.shell : "/bin/bash";
-        }
-      /* Explicit-envp exec: login vars (USER/LOGNAME/HOME/SHELL) + AcceptEnv
-         session vars. setenv()+execl() does not propagate here (see
-         bsshd_exec_child). */
-      bsshd_exec_child (shell, cmd, target, NULL, NULL);
-      _exit (127);
-    }
-  close (op[1]); close (ep[1]);
-  char buf[4096];
-  for (;;)
-    {
-      ssize_t r = read (op[0], buf, sizeof buf);
-      if (r < 0 && errno == EINTR) continue;
-      if (r <= 0) break;
-      if (blob_append (out, buf, (size_t) r) < 0) break;
-    }
-  for (;;)
-    {
-      ssize_t r = read (ep[0], buf, sizeof buf);
-      if (r < 0 && errno == EINTR) continue;
-      if (r <= 0) break;
-      if (blob_append (err, buf, (size_t) r) < 0) break;
-    }
-  close (op[0]); close (ep[0]);
-  int st = 0;
-  pid_t w;
-  while ((w = waitpid (pid, &st, 0)) < 0 && errno == EINTR) ;
-  bos_child_wait_end (&guard);
-  if (w == pid && WIFEXITED (st)) return WEXITSTATUS (st);
-  if (w == pid && WIFSIGNALED (st)) return 128 + WTERMSIG (st);
-  return 127;
-}
-
-/* The same command with the channel on its streams, rather than a file
-   going in and two blobs coming back. What the client sends reaches the
-   command as it is sent, and what the command writes goes back at once —
-   which is what a conversation needs. A protocol like git's answers what
-   it has been told so far and then waits, so a far end whose output is
-   only sent when the command exits can never take part in one: both sides
-   wait for each other. Returns the command's status. */
 /* Close the descriptors from FD up, which the child shares with sshd. */
 static void
 bsshd_close_from (int fd)
@@ -1655,30 +1482,6 @@ bsshd_send_status (ssh_channel ch, int rc)
     if (known[i].number == rc - BSSHD_BY_SIGNAL)
       name = known[i].name;
   return ssh_channel_request_send_exit_signal (ch, name, 0, "", "");
-}
-
-static int listen_tcp (const char *addr, const char *port)
-{
-  struct addrinfo hints, *res = NULL, *rp;
-  memset (&hints, 0, sizeof hints);
-  hints.ai_family = AF_UNSPEC;
-  hints.ai_socktype = SOCK_STREAM;
-  hints.ai_flags = AI_PASSIVE;
-  int gai = getaddrinfo (addr, port, &hints, &res);
-  if (gai != 0) { builtin_error ("getaddrinfo %s:%s: %s", addr, port, gai_strerror (gai)); return -1; }
-  int fd = -1;
-  for (rp = res; rp; rp = rp->ai_next)
-    {
-      fd = socket (rp->ai_family, rp->ai_socktype | SOCK_CLOEXEC, rp->ai_protocol);
-      if (fd < 0) continue;
-      int yes = 1;
-      setsockopt (fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
-      if (bind (fd, rp->ai_addr, rp->ai_addrlen) == 0 && listen (fd, 16) == 0) break;
-      close (fd); fd = -1;
-    }
-  freeaddrinfo (res);
-  if (fd < 0) builtin_error ("listen %s:%s: %s", addr, port, strerror (errno));
-  return fd;
 }
 
 #if BSSHD_HAVE_LIBSSH_SERVER
@@ -1738,7 +1541,7 @@ static int
 bsshd_fill_key_file (int fd, mode_t mode, const char *text)
 {
   return fchmod (fd, mode) < 0 || ftruncate (fd, 0) < 0
-         || write_all (fd, text, strlen (text)) < 0 ? -1 : 0;
+         || bos_write_all (fd, text, strlen (text)) < 0 ? -1 : 0;
 }
 
 /* Write a new host key to PATH and its public half to PATH.pub. */

@@ -26,6 +26,7 @@
 #include <zlib.h>
 
 #include "loadables.h"
+#include "write-all.h"
 #include "utility-signal.h"
 #include "gnu-longopt.h"
 #include "gzip-stream.h"
@@ -65,25 +66,6 @@ bz_inflate_error (const z_stream *s, int ret)
  * (gzip -cd exits 2 for it). */
 enum bz_result { BZ_OK, BZ_INPUT_ERROR, BZ_FATAL_ERROR, BZ_WARNING };
 
-static int
-bz_write_all (const unsigned char *buf, size_t len)
-{
-    while (len > 0) {
-        ssize_t n = write (STDOUT_FILENO, buf, len);
-        if (n < 0) {
-            if (errno == EINTR && !bos_program_is_dead ()) continue;
-            return -1;
-        }
-        if (n == 0) {
-            errno = EIO;
-            return -1;
-        }
-        buf += n;
-        len -= (size_t) n;
-    }
-    return 0;
-}
-
 /* Retain unread bytes when a gzip magic number spans two reads. */
 static ssize_t
 bz_read_more (int fd, z_stream *s, unsigned char *buf, size_t size)
@@ -104,13 +86,13 @@ static enum bz_result
 bz_passthrough (int fd, const char *name, const unsigned char *head, size_t len)
 {
     unsigned char buf[8192];
-    if (bz_write_all (head, len) < 0) goto write_error;
+    if (bos_write_all (STDOUT_FILENO, head, len) < 0) goto write_error;
     for (;;) {
         ssize_t n = read (fd, buf, sizeof buf);
         if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
         if (n < 0) { bz_error (0, "%s: %s", name, strerror (errno)); return BZ_FATAL_ERROR; }
         if (n == 0) return BZ_OK;
-        if (bz_write_all (buf, (size_t) n) < 0) goto write_error;
+        if (bos_write_all (STDOUT_FILENO, buf, (size_t) n) < 0) goto write_error;
     }
 write_error:
     bz_error (0, "write: %s", strerror (errno));
@@ -220,7 +202,7 @@ bz_pump (int fd, const char *name, int force, int quiet)
 
         /* Even Z_DATA_ERROR can accompany decoded bytes. Write those bytes
          * before diagnosing a CRC or length failure, just as gzip does. */
-        if (bz_write_all (outbuf, produced) < 0) {
+        if (bos_write_all (STDOUT_FILENO, outbuf, produced) < 0) {
             bz_error (0, "write: %s", strerror (errno));
             break;
         }

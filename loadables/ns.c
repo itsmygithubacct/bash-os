@@ -385,12 +385,6 @@ bn_lsm_detect_kind (void)
 }
 
 static int
-bn_apparmor_available (void)
-{
-    return bn_lsm_detect_kind () == BN_LSM_APPARMOR;
-}
-
-static int
 bn_lsm_detect_cmd (WORD_LIST *args)
 {
     const char *var = NULL;

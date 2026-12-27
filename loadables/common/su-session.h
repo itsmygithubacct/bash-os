@@ -797,20 +797,6 @@ ses_password (const ses_hold *h, int prompt, unsigned char *out, uint32_t *len)
   return rc;
 }
 
-static int
-ses_write_all (int fd, const char *p, size_t n)
-{
-  while (n)
-    {
-      ssize_t done = write (fd, p, n);
-      if (done < 0 && errno == EINTR) continue;
-      if (done <= 0) return -1;
-      p += done;
-      n -= (size_t) done;
-    }
-  return 0;
-}
-
 /* The caller's terminal while the program has one of its own. */
 typedef struct { int tty, raw; struct termios saved; } ses_terminal;
 
@@ -889,7 +875,7 @@ ses_attend (int sock, int master, const ses_wish *w, const ses_hold *h)
       if (ready[1].revents & (POLLIN | POLLHUP | POLLERR))
         {
           ssize_t got = read (master, output, sizeof output);
-          if (got > 0) (void) ses_write_all (1, output, (size_t) got);
+          if (got > 0) (void) bos_write_all (1, output, (size_t) got);
           else if (got == 0 || errno != EAGAIN)
             {
               close (master);

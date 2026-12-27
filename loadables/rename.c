@@ -33,18 +33,6 @@ rn_usage (FILE *to, int status)
     pt_exit (status);
 }
 
-static void __attribute__ ((noreturn, format (printf, 1, 2)))
-rn_wrong (const char *format, ...)
-{
-    va_list args;
-
-    va_start (args, format);
-    vfprintf (stderr, format, args);
-    va_end (args);
-    putc ('\n', stderr);
-    rn_usage (stderr, 2);
-}
-
 /* CODE is read as Latin-1, also where names are UTF-8, as Perl does without
    "use utf8". */
 static char *

@@ -398,14 +398,6 @@ rf_name (struct roff *r, char *out, size_t size, struct rf_text *args)
     if (c == '\n') rf_unread (r, c);
 }
 
-static const char *
-rf_month (int n)
-{
-    static const char *const names[] = { "January", "February", "March", "April", "May", "June",
-        "July", "August", "September", "October", "November", "December" };
-    return n >= 1 && n <= 12 ? names[n - 1] : "";
-}
-
 static struct rf_source *
 rf_macro (struct roff *r)
 {

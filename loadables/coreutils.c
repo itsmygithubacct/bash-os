@@ -121,39 +121,6 @@ bcu_open_input (const char *path)
   return fp;
 }
 
-/* Slurp a stream into a malloc'd buffer; returns -1 on error. *out is
- * freshly malloc'd with one extra byte for the caller's convenience
- * (callers may NUL-terminate themselves). */
-static ssize_t
-bcu_slurp (FILE *fp, char **out)
-{
-  size_t cap = 4096, len = 0;
-  char *buf = xmalloc (cap);
-  if (!buf) { *out = NULL; return -1; }
-  for (;;)
-    {
-      if (len + 1 >= cap)
-        {
-          size_t ncap = cap * 2;
-          char *nbuf = xrealloc (buf, ncap);
-          if (!nbuf) { free (buf); *out = NULL; return -1; }
-          buf = nbuf; cap = ncap;
-        }
-      size_t n = bos_fread (buf + len, 1, cap - len - 1, fp);
-      len += n;
-      if (n == 0) break;
-    }
-  if (ferror (fp) || bos_program_is_dead ())
-    {
-      free (buf);
-      *out = NULL;
-      return -1;
-    }
-  buf[len] = '\0';
-  *out = buf;
-  return (ssize_t) len;
-}
-
 /* strtoll wrapper that returns 1 on success, 0 on failure. */
 static int
 bcu_parse_ll (const char *s, long long *out)
@@ -165,39 +132,6 @@ bcu_parse_ll (const char *s, long long *out)
   if (errno || !end || *end != '\0') return 0;
   *out = v;
   return 1;
-}
-
-static void
-bcu_usage (const char *verb)
-{
-  if (strcmp (verb, "tac") == 0)
-    builtin_error ("usage: coreutils tac [FILE...]");
-  else if (strcmp (verb, "shuf") == 0)
-    builtin_error ("usage: coreutils shuf [-erz] [-i LO-HI] [-n COUNT] [-o FILE] [--random-source=FILE] [FILE | ARG...]");
-  else if (strcmp (verb, "factor") == 0)
-    builtin_error ("usage: coreutils factor [-h|--exponents] [NUMBER...]");
-  else if (strcmp (verb, "yes") == 0)
-    builtin_error ("usage: coreutils yes [STRING...]");
-  else if (strcmp (verb, "fmt") == 0)
-    builtin_error ("usage: coreutils fmt [-WIDTH] [-cstu] [-w WIDTH] [-g GOAL] [-p PREFIX] [FILE...]");
-  else if (strcmp (verb, "tsort") == 0)
-    builtin_error ("usage: coreutils tsort [FILE]");
-  else if (strcmp (verb, "printf") == 0)
-    builtin_error ("usage: coreutils printf FORMAT [ARGUMENT]...");
-  else if (strcmp (verb, "nproc") == 0)
-    builtin_error ("usage: coreutils nproc [--all] [--ignore=N]");
-  else if (strcmp (verb, "numfmt") == 0)
-    builtin_error ("usage: coreutils numfmt [OPTION]... [NUMBER]...");
-  else if (strcmp (verb, "shred") == 0)
-    builtin_error ("usage: coreutils shred [-fuvxz] [-n N] [-s SIZE] [--remove[=HOW]] FILE...");
-  else if (strcmp (verb, "groups") == 0)
-    builtin_error ("usage: coreutils groups [USER...]");
-  else if (strcmp (verb, "install") == 0)
-    builtin_error ("usage: coreutils install [-bCcDdpsTvZ] [-g GROUP] [-m MODE] [-o OWNER] [-S SUFFIX] [-t DIR] SOURCE... DEST | -d DIR...");
-  else if (strcmp (verb, "mknod") == 0)
-    builtin_error ("usage: coreutils mknod [-m MODE] PATH {b|c|p} [MAJ MIN]");
-  else
-    builtin_usage ();
 }
 
 /* ===================================================================

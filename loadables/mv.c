@@ -48,6 +48,7 @@
 #include <sys/xattr.h>
 
 #include "loadables.h"
+#include "write-all.h"
 #include "utility-signal.h"
 #include "yes-answer.h"
 #include "gnu-quote.h"
@@ -493,22 +494,6 @@ mv_keep_metadata (const char *src, const char *dst, const struct stat *sst)
     return rc;
 }
 
-static int
-mv_write_all (int fd, const char *buf, size_t n)
-{
-    while (n > 0) {
-        ssize_t w = write (fd, buf, n);
-        if (w < 0) {
-            if (errno == EINTR && !bos_program_is_dead ())
-                continue;
-            return -1;
-        }
-        buf += w;
-        n -= (size_t) w;
-    }
-    return 0;
-}
-
 /* Copy LENGTH bytes (or to end of file when LENGTH < 0) from the current
    offsets. Returns 0, or -1 with *reading telling which side failed. */
 static int
@@ -533,7 +518,7 @@ mv_copy_bytes (int sfd, int dfd, off_t length, int *reading)
         }
         if (n == 0)
             break;
-        if (mv_write_all (dfd, buf, (size_t) n) < 0) {
+        if (bos_write_all (dfd, buf, (size_t) n) < 0) {
             *reading = 0;
             return -1;
         }

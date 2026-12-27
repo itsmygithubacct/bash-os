@@ -5,6 +5,7 @@
 #ifndef BOS_VI_WRITE_H
 #define BOS_VI_WRITE_H
 
+#include "write-all.h"
 #include <sys/xattr.h>
 
 /* ---- was the file changed? ----------------------------------------- */
@@ -79,18 +80,6 @@ ve_yes (const char *question)
 
 /* ---- writing ------------------------------------------------------- */
 
-static int
-ve_write_all (int fd, const char *s, size_t n)
-{
-    while (n) {
-        ssize_t r = write (fd, s, n);
-        if (r < 0) { if (errno == EINTR) continue; return -1; }
-        s += r;
-        n -= (size_t) r;
-    }
-    return 0;
-}
-
 /* Does 'backupskip' name PATH? */
 static int
 ve_no_backup (const char *path)
@@ -123,7 +112,7 @@ ve_keep_backup (const char *path, const char *old, size_t n, const struct stat *
         /* Without its group, the backup is not for more people than the file. */
         if (st->st_gid != getegid () && fchown (fd, (uid_t) -1, st->st_gid) < 0)
             mode &= ~070 | (mode & 7) << 3;
-        bad = ve_write_all (fd, old, n) < 0 || fchmod (fd, mode) < 0;
+        bad = bos_write_all (fd, old, n) < 0 || fchmod (fd, mode) < 0;
         if (close (fd) < 0) bad = 1;
         if (!bad) bad = rename (temp, name) < 0;
         if (bad) unlink (temp);
@@ -153,7 +142,7 @@ ve_write_beside (const char *path, const struct stat *st, const char *data, size
     if (fstat (fd, &new) < 0 || flistxattr (fd, NULL, 0) > 0
         || ((new.st_uid != st->st_uid || new.st_gid != st->st_gid)
             && fchown (fd, st->st_uid, st->st_gid) < 0)) rc = 1;
-    else if (ve_write_all (fd, data, n) < 0 || (ve_on ("fsync") && fsync (fd) < 0 && errno != EINVAL && errno != ENOTSUP)) {
+    else if (bos_write_all (fd, data, n) < 0 || (ve_on ("fsync") && fsync (fd) < 0 && errno != EINVAL && errno != ENOTSUP)) {
         rc = -1;
         e = errno;
     } else if (fchmod (fd, st->st_mode & 07777) < 0 || fstat (fd, &new) < 0
@@ -189,7 +178,7 @@ ve_copy_beside (const char *path, const char *old, size_t n)
             int fd = open (try, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
             int again = fd < 0 && errno == EEXIST;
             if (fd >= 0) {
-                int bad = ve_write_all (fd, old, n) < 0;
+                int bad = bos_write_all (fd, old, n) < 0;
                 if (!bad && ve_on ("fsync")) (void) fdatasync (fd);
                 if (close (fd) < 0) bad = 1;
                 if (bad) unlink (try);
@@ -255,9 +244,9 @@ ve_write_over (const char *path, const struct stat *st, const char *data, size_t
             goto refuse;
         }
         lseek (fd, 0, SEEK_SET);
-        if (ve_write_all (fd, data, n) < 0 || ftruncate (fd, (off_t) n) < 0) {
+        if (bos_write_all (fd, data, n) < 0 || ftruncate (fd, (off_t) n) < 0) {
             e = errno;
-            if (old && lseek (fd, 0, SEEK_SET) == 0 && ve_write_all (fd, old, size) == 0
+            if (old && lseek (fd, 0, SEEK_SET) == 0 && bos_write_all (fd, old, size) == 0
                 && ftruncate (fd, st->st_size) == 0) back = 1;
         } else {
             back = 1;
@@ -337,7 +326,7 @@ ve_write_file (const char *path, size_t a, size_t b, int append, int bang,
         int fd = open (path, O_WRONLY | O_CREAT | O_CLOEXEC | (append ? O_APPEND : 0), 0666);
         if (fd < 0) { e = errno; opened = 0; }
         else {
-            if (ve_write_all (fd, data, n) < 0
+            if (bos_write_all (fd, data, n) < 0
                 || (!exists && ve_on ("fsync") && fsync (fd) < 0 && errno != EINVAL && errno != ENOTSUP)) e = errno;
             if (close (fd) < 0 && !e) e = errno;
         }

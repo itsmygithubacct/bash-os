@@ -34,6 +34,7 @@
 #include <stdint.h>
 
 #include "loadables.h"
+#include "write-all.h"
 #include "child-wait.h"
 #include "utility-signal.h"
 #include "command-run.h"
@@ -73,19 +74,6 @@ static int blob_append (blob *b, const void *p, size_t n)
 static void blob_reset (blob *b) { b->n = 0; if (b->p) b->p[0] = '\0'; }
 static void blob_free (blob *b) { free (b->p); b->p = NULL; b->n = b->cap = 0; }
 
-static int write_all (int fd, const void *p, size_t n)
-{
-  const char *s = p;
-  while (n)
-    {
-      ssize_t w = write (fd, s, n);
-      if (w < 0 && errno == EINTR) continue;
-      if (w < 0) return -1;
-      s += w; n -= (size_t) w;
-    }
-  return 0;
-}
-
 static int read_file_blob (const char *path, blob *out)
 {
   int fd = open (path, O_RDONLY);
@@ -107,7 +95,7 @@ static int write_file_blob (const char *path, const blob *b)
 {
   int fd = open (path, O_WRONLY|O_CREAT|O_TRUNC, 0666);
   if (fd < 0) { builtin_error ("%s: %s", path, strerror (errno)); return -1; }
-  int rc = write_all (fd, b->p ? b->p : "", b->n);
+  int rc = bos_write_all (fd, b->p ? b->p : "", b->n);
   if (close (fd) < 0) rc = -1;
   if (rc < 0) builtin_error ("write %s: %s", path, strerror (errno));
   return rc;

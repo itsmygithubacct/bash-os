@@ -93,7 +93,7 @@ static const char *ms_take (ms_talk *t, size_t n)
       if (op == BSSH_CTL_DATA_OUT)
         bad = len && blob_append (&t->in, pl, len) < 0 ? ms_fail (t, "", strerror (ENOMEM)) : 0;
       else if (op == BSSH_CTL_DATA_ERR)
-        write_all (STDERR_FILENO, pl ? pl : "", len);
+        bos_write_all (STDERR_FILENO, pl ? pl : "", len);
       else
         bad = ms_fail (t, "", op == BSSH_CTL_ERR && pl ? pl : "the server has ended");
       free (pl);

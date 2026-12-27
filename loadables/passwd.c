@@ -168,12 +168,6 @@ bpw_env_uint (const char *name, unsigned int def, unsigned int min, unsigned int
 }
 
 typedef struct {
-  unsigned int m, t, p;
-  char salt_hex[129];
-  char hash_hex[257];
-} bpw_phc;
-
-typedef struct {
   char name[64];
   unsigned int uid;
   unsigned int gid;
@@ -376,23 +370,6 @@ bpw_secret_export_once (const bpw_secret_ref *s, unsigned char **out, size_t *ou
   return 0;
 }
 
-static int
-bpw_unhex (const char *hex, unsigned char *out, size_t outsz)
-{
-  size_t o = 0;
-  int hi = -1;
-  for (const char *p = hex; *p; p++)
-    {
-      int v = bos_hex_value ((unsigned char) *p);
-      if (v < 0) return -1;
-      if (hi < 0) { hi = v; continue; }
-      if (o >= outsz) return -1;
-      out[o++] = (unsigned char) ((hi << 4) | v);
-      hi = -1;
-    }
-  return hi < 0 ? (int) o : -1;
-}
-
 /* Account names follow the system rule useradd, su and login apply
    (bashos_valid_user_name), so passwd can change every account that
    useradd can create (r95-q-005). */
@@ -491,48 +468,6 @@ bpw_random_bytes (unsigned char *buf, size_t n)
       off += (size_t) r;
     }
   close (fd);
-  return 0;
-}
-
-static int
-bpw_parse_phc (const char *phc, bpw_phc *out)
-{
-  if (!phc || strncmp (phc, "$argon2id$", 10) != 0) return -1;
-
-  char *copy = strdup (phc);
-  if (!copy) return -1;
-  char *save = NULL;
-  char *parts[6] = { 0 };
-  int n = 0;
-  for (char *tok = strtok_r (copy, "$", &save); tok && n < 6;
-       tok = strtok_r (NULL, "$", &save))
-    parts[n++] = tok;
-
-  if (n != 5 || strcmp (parts[0], "argon2id") != 0 ||
-      strcmp (parts[1], "v=19") != 0)
-    { free (copy); return -1; }
-
-  memset (out, 0, sizeof *out);
-  char *psave = NULL;
-  for (char *kv = strtok_r (parts[2], ",", &psave); kv;
-       kv = strtok_r (NULL, ",", &psave))
-    {
-      if (strncmp (kv, "m=", 2) == 0) out->m = (unsigned int) strtoul (kv + 2, NULL, 10);
-      else if (strncmp (kv, "t=", 2) == 0) out->t = (unsigned int) strtoul (kv + 2, NULL, 10);
-      else if (strncmp (kv, "p=", 2) == 0) out->p = (unsigned int) strtoul (kv + 2, NULL, 10);
-    }
-
-  size_t sl = strlen (parts[3]), hl = strlen (parts[4]);
-  if (out->m < 1024 || out->m > 262144 ||
-      out->t < 1 || out->t > 10 ||
-      out->p < 1 || out->p > 8 ||
-      sl < 16 || sl > 128 || (sl & 1) ||
-      hl < 32 || hl > 256 || (hl & 1))
-    { free (copy); return -1; }
-
-  strncpy (out->salt_hex, parts[3], sizeof out->salt_hex - 1);
-  strncpy (out->hash_hex, parts[4], sizeof out->hash_hex - 1);
-  free (copy);
   return 0;
 }
 

@@ -83,6 +83,7 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include "loadables.h"
+#include "write-all.h"
 #include "bashgetopt.h"
 
 #define HEAD_MAX  (8 * 1024)			/* request line + headers, else 431 */
@@ -141,18 +142,6 @@ read_by (int fd, void *buf, size_t n, long deadline)
       if (r == 0) return READ_TIMED_OUT;
       { ssize_t got = read (fd, buf, n); if (got < 0 && errno == EINTR) continue; return got; }
     }
-}
-static int
-write_all (int fd, const void *buf, size_t n)		/* to a regular file */
-{
-  const unsigned char *p = buf;
-  while (n > 0)
-    {
-      ssize_t w = write (fd, p, n);
-      if (w < 0) { if (errno == EINTR) continue; return -1; }
-      p += w; n -= (size_t) w;
-    }
-  return 0;
 }
 
 static const char *
@@ -437,7 +426,7 @@ do_accept (WORD_LIST *list)
     size_t have = got - (size_t) (body - head);		/* body bytes in the head buffer */
     long remaining = clen;
     if (have > (size_t) clen) have = (size_t) clen;
-    if (have && write_all (bfd, body, have) != 0)
+    if (have && bos_write_all (bfd, body, have) != 0)
       { close (bfd); close (cfd); builtin_error ("accept: write %s: %s", bodyfile, strerror (errno)); return (EXECUTION_FAILURE); }
     remaining -= (long) have;
     while (remaining > 0)
@@ -447,7 +436,7 @@ do_accept (WORD_LIST *list)
 	if (r == READ_TIMED_OUT) { close (bfd); refuse (cfd, 408); builtin_error ("accept: request body timed out after %d ms (408 sent)", HTTPD_REQUEST_TIMEOUT_MS); return (EXECUTION_FAILURE); }
 	if (r < 0) { close (bfd); close (cfd); builtin_error ("accept: read body: %s", strerror (errno)); return (EXECUTION_FAILURE); }
 	if (r == 0) { close (bfd); refuse (cfd, 400); builtin_error ("accept: body shorter than Content-Length (400 sent)"); return (EXECUTION_FAILURE); }
-	if (write_all (bfd, buf, (size_t) r) != 0)
+	if (bos_write_all (bfd, buf, (size_t) r) != 0)
 	  { close (bfd); close (cfd); builtin_error ("accept: write %s: %s", bodyfile, strerror (errno)); return (EXECUTION_FAILURE); }
 	remaining -= r;
       }
@@ -692,7 +681,7 @@ do_part (WORD_LIST *list)
 	  if ((field && has_name && strcmp (name, field) == 0) || (field == 0 && has_fn))
 	    {
 	      int ofd = open (outfile, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-	      if (ofd < 0 || fchmod (ofd, 0600) != 0 || write_all (ofd, body, (size_t) (bend - body)) != 0 || close (ofd) != 0)
+	      if (ofd < 0 || fchmod (ofd, 0600) != 0 || bos_write_all (ofd, body, (size_t) (bend - body)) != 0 || close (ofd) != 0)
 		{ builtin_error ("part: %s: %s", outfile, strerror (errno)); if (ofd >= 0) close (ofd); free (buf); return (EXECUTION_FAILURE); }
 	      if ((v_fn && set_var (v_fn, fname) != 0) || (v_len && set_long (v_len, (long) (bend - body)) != 0))
 		{ free (buf); return (EXECUTION_FAILURE); }

@@ -87,6 +87,7 @@
 #include <unistd.h>
 
 #include "loadables.h"
+#include "write-all.h"
 #include "child-wait.h"
 #include "variables.h"
 #include "bashcred_privdrop.h"
@@ -1624,23 +1625,6 @@ bsv_log_policy_for (const char *name, struct bsv_log_policy *pol)
   pol->generations = bsv_clamp_log_generations (pol->generations);
 }
 
-/* Regular log files can short-write (or be interrupted). Preserve every byte
-   and report the first error rather than silently accepting a partial record. */
-static int
-bsv_log_write_all (int fd, const char *buf, size_t n)
-{
-  while (n)
-    {
-      ssize_t written = write (fd, buf, n);
-      if (written < 0 && errno == EINTR) continue;
-      if (written <= 0)
-        { if (written == 0) errno = EIO; return -1; }
-      buf += written;
-      n -= (size_t) written;
-    }
-  return 0;
-}
-
 static int
 bsv_write_timestamped_chunk (int fd, const char *buf, ssize_t n, int *line_start)
 {
@@ -1652,7 +1636,7 @@ bsv_write_timestamped_chunk (int fd, const char *buf, ssize_t n, int *line_start
         {
           if (sizeof out - used < 64)
             {
-              if (bsv_log_write_all (fd, out, used) < 0) return -1;
+              if (bos_write_all (fd, out, used) < 0) return -1;
               used = 0;
             }
           struct timespec tv;
@@ -1678,11 +1662,11 @@ bsv_write_timestamped_chunk (int fd, const char *buf, ssize_t n, int *line_start
       n -= (ssize_t) take;
       if (used == sizeof out)
         {
-          if (bsv_log_write_all (fd, out, used) < 0) return -1;
+          if (bos_write_all (fd, out, used) < 0) return -1;
           used = 0;
         }
     }
-  return bsv_log_write_all (fd, out, used);
+  return bos_write_all (fd, out, used);
 }
 
 /* The lock of a log, in the folder where the state of the service is. Who runs an
@@ -1814,7 +1798,7 @@ bsv_log_copy (int from, int to, off_t at, off_t limit)
       if (n < 0 && errno == EINTR) continue;
       if (n < 0) return -1;
       if (n == 0) break;
-      if (bsv_log_write_all (to, buf, (size_t) n) < 0) return -1;
+      if (bos_write_all (to, buf, (size_t) n) < 0) return -1;
       at += n;
     }
   return at;

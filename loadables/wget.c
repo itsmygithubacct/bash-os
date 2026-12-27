@@ -31,6 +31,7 @@
 #include <unistd.h>
 #include <zlib.h>
 #include "loadables.h"
+#include "write-all.h"
 #include "base64.h"
 #include "child-wait.h"
 #include "command-run.h"
@@ -756,21 +757,6 @@ wg_fill (double timeout)
     }
 }
 
-static int
-wg_send (int fd, const char *data, size_t n)
-{
-    while (n) {
-        ssize_t w = write (fd, data, n);
-        if (w < 0 && errno == EINTR)
-            continue;
-        if (w <= 0)
-            return -1;
-        data += w;
-        n -= (size_t) w;
-    }
-    return 0;
-}
-
 static const char *
 wg_address (const struct sockaddr *sa)
 {
@@ -1388,7 +1374,7 @@ wg_open (const wg_url *u, const wg_url *proxy)
                              wg.agent ? wg.agent : WG_AGENT, wg_proxy_login (proxy));
         size_t len;
         wg_c.in = wg_c.out = fd;
-        char *head = wg_send (fd, ask, strlen (ask)) < 0 ? NULL : wg_read_head (&len);
+        char *head = bos_write_all (fd, ask, strlen (ask)) < 0 ? NULL : wg_read_head (&len);
         int status = head ? wg_status (head, &reason) : -1;
         wg_c.in = wg_c.out = -1;
         if (status < 200 || status > 299) {
@@ -1949,15 +1935,15 @@ wg_fetch (const char *text, const char *from)
         if (wg.debug)
             wg_put ("\n---request begin---\n%s---request end---\n", request);
 
-        int broken = wg_send (wg_c.out, request, request_size) < 0;
+        int broken = bos_write_all (wg_c.out, request, request_size) < 0;
         if (data && !broken)
-            broken = wg_send (wg_c.out, data, strlen (data)) < 0;
+            broken = bos_write_all (wg_c.out, data, strlen (data)) < 0;
         if (body_fd >= 0) {
             char part[16384];
             ssize_t n;
             lseek (body_fd, 0, SEEK_SET);
             while (!broken && (n = read (body_fd, part, sizeof part)) > 0)
-                broken = wg_send (wg_c.out, part, (size_t) n) < 0;
+                broken = bos_write_all (wg_c.out, part, (size_t) n) < 0;
         }
         if (wg_c.tls > 0) {
             /* crypto sends when it has seen the end of the request. */

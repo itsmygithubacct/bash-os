@@ -164,12 +164,6 @@ typedef struct {
 } bl_user;
 
 typedef struct {
-  unsigned int m, t, p;
-  char salt_hex[129];
-  char hash_hex[257];
-} bl_phc;
-
-typedef struct {
   int present;
   int securetty;
   char securetty_file[256];
@@ -444,18 +438,6 @@ bl_unhex (const char *hex, unsigned char *out, size_t outsz)
   return hi < 0 ? (int) o : -1;
 }
 
-static void
-bl_print_hex (const unsigned char *buf, size_t n, char *out)
-{
-  static const char d[] = "0123456789abcdef";
-  for (size_t i = 0; i < n; i++)
-    {
-      out[i * 2] = d[(buf[i] >> 4) & 0xf];
-      out[i * 2 + 1] = d[buf[i] & 0xf];
-    }
-  out[n * 2] = '\0';
-}
-
 static int
 bl_auth_fill_token_req (struct bl_auth_token_req *req, const bl_user *u)
 {
@@ -638,40 +620,6 @@ static int
 bl_valid_user_name (const char *s)
 {
   return bashos_valid_user_name (s);
-}
-
-static int
-bl_parse_phc (const char *phc, bl_phc *out)
-{
-  if (!phc || strncmp (phc, "$argon2id$", 10) != 0) return -1;
-  char *copy = strdup (phc);
-  if (!copy) return -1;
-  char *save = NULL, *parts[6] = { 0 };
-  int n = 0;
-  for (char *tok = strtok_r (copy, "$", &save); tok && n < 6;
-       tok = strtok_r (NULL, "$", &save))
-    parts[n++] = tok;
-  if (n != 5 || strcmp (parts[0], "argon2id") != 0 ||
-      strcmp (parts[1], "v=19") != 0)
-    { free (copy); return -1; }
-  memset (out, 0, sizeof *out);
-  char *psave = NULL;
-  for (char *kv = strtok_r (parts[2], ",", &psave); kv;
-       kv = strtok_r (NULL, ",", &psave))
-    {
-      if (strncmp (kv, "m=", 2) == 0) out->m = (unsigned int) strtoul (kv + 2, NULL, 10);
-      else if (strncmp (kv, "t=", 2) == 0) out->t = (unsigned int) strtoul (kv + 2, NULL, 10);
-      else if (strncmp (kv, "p=", 2) == 0) out->p = (unsigned int) strtoul (kv + 2, NULL, 10);
-    }
-  size_t sl = strlen (parts[3]), hl = strlen (parts[4]);
-  if (out->m < 1024 || out->m > 262144 || out->t < 1 || out->t > 10 ||
-      out->p < 1 || out->p > 8 || sl < 16 || sl > 128 || (sl & 1) ||
-      hl < 32 || hl > 256 || (hl & 1))
-    { free (copy); return -1; }
-  strncpy (out->salt_hex, parts[3], sizeof out->salt_hex - 1);
-  strncpy (out->hash_hex, parts[4], sizeof out->hash_hex - 1);
-  free (copy);
-  return 0;
 }
 
 static int
@@ -1553,15 +1501,6 @@ static int
 bl_read_password (const char *prompt, unsigned char **out, size_t *out_len)
 {
   return bashos_secure_read_password (prompt, out, out_len);
-}
-
-static const char *
-bl_passwd_path (void)
-{
-  const char *path = getenv ("PHCLIB_PASSWD");
-  if (!path || !*path) path = getenv ("PASSWD_FILE");
-  if (!path || !*path) path = "/etc/passwd";
-  return path;
 }
 
 /* Manually parse the passwd database. We don't link nsswitch / NSS

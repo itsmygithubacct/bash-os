@@ -37,6 +37,7 @@
 #ifndef RTSPCAT_STANDALONE
 #  include <config.h>
 #  include "loadables.h"
+#include "write-all.h"
 #endif
 #include "base64.h"
 #ifndef _GNU_SOURCE
@@ -200,11 +201,6 @@ static int tcp_connect(struct rc *c) {
 }
 
 /* ---- RTSP transactions ------------------------------------------------------ */
-static int write_all(int fd, const void *p, size_t n) {
-    const unsigned char *b = p; size_t off = 0;
-    while (off < n) { ssize_t w = write(fd, b + off, n - off); if (w < 0) { if (errno == EINTR) continue; return -1; } if (w == 0) { errno = EIO; return -1; } off += (size_t)w; }
-    return 0;
-}
 static int keepalive(struct rc *c);
 static int64_t now_ms(void) {
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -376,7 +372,7 @@ static int rtsp_do(struct rc *c, const char *method, const char *uri, const char
                            extra ? extra : "", auth);
         if (len <= 0 || (size_t)len >= sizeof req) { rc_err(c, "request too long"); return -1; }
         rc_log(c, "> %s %s (CSeq %d)", method, uri, c->cseq);
-        if (write_all(c->fd, req, (size_t)len) != 0) { rc_err(c, "write: %s", strerror(errno)); return -1; }
+        if (bos_write_all (c->fd, req, (size_t)len) != 0) { rc_err(c, "write: %s", strerror(errno)); return -1; }
 
         if (read_headers(c, hdrs, hdrs_n, -1)) return -1;
         int status = 0;
@@ -508,7 +504,7 @@ static int au_flush(struct rc *c) {
     if (c->au_len == 0) return 0;
     unsigned char hdr[4] = { (unsigned char)(c->au_len >> 24), (unsigned char)(c->au_len >> 16), (unsigned char)(c->au_len >> 8), (unsigned char)c->au_len };
     if (c->out_closed) { rc_err(c, "write to fd %d: %s", c->out, strerror(EBADF)); return -1; }
-    if (write_all(c->out, hdr, 4) != 0 || write_all(c->out, c->au, c->au_len) != 0) { rc_err(c, "write to fd %d: %s", c->out, strerror(errno)); return -1; }
+    if (bos_write_all (c->out, hdr, 4) != 0 || bos_write_all (c->out, c->au, c->au_len) != 0) { rc_err(c, "write to fd %d: %s", c->out, strerror(errno)); return -1; }
     c->units++; c->au_len = 0; c->au_has_ps = 0; c->au_is_idr = 0;
     return 0;
 }
@@ -598,7 +594,7 @@ static int session_request(struct rc *c, const char *method) {
     char req[4096], auth[2048]; auth_header(c, method, c->url, auth, sizeof auth);
     int len = snprintf(req, sizeof req, "%s %s RTSP/1.0\r\nCSeq: %d\r\nSession: %s\r\n%s\r\n", method, c->url, ++c->cseq, c->session, auth);
     if (len < 0 || (size_t)len >= sizeof req) { errno = EMSGSIZE; return -1; }
-    return write_all(c->fd, req, (size_t)len);
+    return bos_write_all (c->fd, req, (size_t)len);
 }
 static int keepalive(struct rc *c) { return session_request(c, "GET_PARAMETER"); }
 static int stream_loop(struct rc *c, unsigned long max_units) {

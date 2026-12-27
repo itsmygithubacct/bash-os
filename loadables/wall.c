@@ -82,6 +82,7 @@
 #include "bos-utmp.h"
 
 #include "loadables.h"
+#include "write-all.h"
 #include "bos-gnu-help.h"
 #include "child-wait.h"
 #include "gnu-longopt.h"
@@ -578,35 +579,15 @@ bw_banner_write (char *buf, size_t cap)
   return (size_t) ((size_t) n < cap ? (size_t) n : cap - 1);
 }
 
-static int bw_write_all (int, const char *, size_t);
 
 static int
 bw_careful_write (int fd, const char *msg, size_t msg_len)
 {
   struct bw_text t = { 0 };
   bw_add_careful (&t, msg, msg_len, 0);
-  int rc = t.n ? bw_write_all (fd, t.s, t.n) : 0;
+  int rc = t.n ? bos_write_all (fd, t.s, t.n) : 0;
   free (t.s);
   return rc;
-}
-
-/* Complete each buffer even when a terminal accepts only a prefix. */
-static int
-bw_write_all (int fd, const char *buf, size_t len)
-{
-  while (len)
-    {
-      ssize_t n = write (fd, buf, len);
-      if (n < 0)
-        {
-          if (errno == EINTR) continue;
-          return -1;
-        }
-      if (n == 0) { errno = EIO; return -1; }
-      buf += n;
-      len -= (size_t) n;
-    }
-  return 0;
 }
 
 /* Open a utmp tty relative to the configured device directory without
@@ -1002,7 +983,7 @@ write_builtin (WORD_LIST *list)
   if (fd < 0) fd = open (path, O_WRONLY | O_APPEND | O_NOCTTY);
   if (fd < 0)
     { builtin_error ("open %s: %s", path, strerror (errno)); free (msg); return EXECUTION_FAILURE; }
-  if (banner_len && bw_write_all (fd, banner, banner_len) < 0)
+  if (banner_len && bos_write_all (fd, banner, banner_len) < 0)
     { builtin_error ("write %s: %s", path, strerror (errno)); close (fd); free (msg); return EXECUTION_FAILURE; }
   /* Escape control/high bytes (ESC -> ^[, etc.) like util-linux write(1)'s
      fputs_careful(), so a sender can't inject terminal escape sequences. */
@@ -1011,7 +992,7 @@ write_builtin (WORD_LIST *list)
   /* write(1) prints a trailing "EOF\r\n" when stdin reaches end-of-file;
      emit the same so consumers can detect the message boundary. */
   if (!bw_env_bool ("BASHWALL_NOBANNER") &&
-      bw_write_all (fd, "EOF\r\n", 5) < 0)
+      bos_write_all (fd, "EOF\r\n", 5) < 0)
     { builtin_error ("write %s: %s", path, strerror (errno)); close (fd); free (msg); return EXECUTION_FAILURE; }
   close (fd);
   free (msg);

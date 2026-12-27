@@ -58,6 +58,7 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
+#include "write-all.h"
 #include "child-wait.h"
 
 #ifndef PATH_MAX
@@ -422,26 +423,6 @@ f2b_fw (const char *op, const char *ip)
 }
 
 static int
-f2b_write_all (int fd, const char *buf, size_t n)
-{
-  while (n > 0)
-    {
-      ssize_t w = write (fd, buf, n);
-      if (w < 0)
-        {
-          if (errno == EINTR)
-            continue;
-          return -1;
-        }
-      if (w == 0)
-        return -1;
-      buf += w;
-      n -= (size_t) w;
-    }
-  return 0;
-}
-
-static int
 f2b_append_ban (const char *db, const char *ip, const char *jail)
 {
   char line[F2B_MAX_LINE];
@@ -466,7 +447,7 @@ f2b_append_ban (const char *db, const char *ip, const char *jail)
       builtin_error ("banip: cannot write %s: %s", db, strerror (errno));
       return -1;
     }
-  if (f2b_write_all (fd, line, (size_t) n) < 0)
+  if (bos_write_all (fd, line, (size_t) n) < 0)
     {
       builtin_error ("banip: write %s: %s", db, strerror (errno));
       close (fd);
@@ -737,7 +718,7 @@ f2b_server_client (const char *sock_path, const char *verb)
       close (fd);
       return EXECUTION_FAILURE;
     }
-  if (f2b_write_all (fd, req, (size_t) reqlen) < 0
+  if (bos_write_all (fd, req, (size_t) reqlen) < 0
       || shutdown (fd, SHUT_WR) < 0)
     {
       builtin_error ("socket send: %s", strerror (errno));

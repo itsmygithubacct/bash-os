@@ -36,6 +36,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "write-all.h"
 #include "child-wait.h"
 #include "cron-table.h"
 
@@ -539,24 +540,6 @@ bc_env_get (const struct bc_file_env *e, const char *name)
 }
 
 static int
-bc_write_all_fd (int fd, const char *buf, size_t len)
-{
-    while (len > 0) {
-        ssize_t n = write (fd, buf, len);
-        if (n < 0) {
-            if (errno == EINTR)
-                continue;
-            return -1;
-        }
-        if (n == 0)
-            return -1;
-        buf += n;
-        len -= (size_t) n;
-    }
-    return 0;
-}
-
-static int
 bc_recipient_safe (const char *s)
 {
     if (!s || !*s || strchr (s, '/') || strstr (s, ".."))
@@ -715,16 +698,16 @@ bc_deliver_job_output (const char *user, const char *cmd,
                        host, datebuf, host, recipient,
                        (user && *user) ? user : "unknown", subject_host, subj_cmd);
     if (hn > 0 && hn < (int) sizeof hdr)
-        (void) bc_write_all_fd (mfd, hdr, (size_t) hn);
+        (void) bos_write_all (mfd, hdr, (size_t) hn);
 
     if (lseek (tmpfd, 0, SEEK_SET) == 0) {
         char buf[4096];
         ssize_t n;
         while ((n = read (tmpfd, buf, sizeof buf)) > 0)
-            if (bc_write_all_fd (mfd, buf, (size_t) n) < 0)
+            if (bos_write_all (mfd, buf, (size_t) n) < 0)
                 break;
     }
-    (void) bc_write_all_fd (mfd, "\n\n", 2);
+    (void) bos_write_all (mfd, "\n\n", 2);
     (void) flock (mfd, LOCK_UN);
     close (mfd);
 
@@ -1407,7 +1390,7 @@ bc_first_start (void)
     ssize_t n = read (fd, seen, sizeof seen - 1);
     int again = n > 0 && !strcmp (seen, boot);
     if (!again && (lseek (fd, 0, SEEK_SET) < 0 || ftruncate (fd, 0) < 0
-                   || bc_write_all_fd (fd, boot, strlen (boot)) < 0))
+                   || bos_write_all (fd, boot, strlen (boot)) < 0))
         (void) 0;
     close (fd);
     if (again) {

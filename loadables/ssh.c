@@ -46,6 +46,7 @@
 #include <strings.h>
 
 #include "loadables.h"
+#include "write-all.h"
 #include "child-wait.h"
 #include "ssh-native-gone.h"
 #include "utility-signal.h"
@@ -221,19 +222,6 @@ static int blob_append (blob *b, const void *p, size_t n)
   memcpy (b->p + b->n, p, n);
   b->n += n;
   b->p[b->n] = '\0';
-  return 0;
-}
-
-static int write_all (int fd, const void *p, size_t n)
-{
-  const char *s = p;
-  while (n)
-    {
-      ssize_t w = write (fd, s, n);
-      if (w < 0 && errno == EINTR) continue;
-      if (w < 0) return -1;
-      s += w; n -= (size_t) w;
-    }
   return 0;
 }
 
@@ -643,7 +631,7 @@ static int libssh_connect_session (const char *host, const char *port,
                   int n = ssh_channel_read (ch, buf, chunk, 0);
                   if (n <= 0)
                     break;
-                  if (write_all (sv[1], buf, (size_t) n) < 0)
+                  if (bos_write_all (sv[1], buf, (size_t) n) < 0)
                     { avail = 0; break; }
                   avail -= n; }
               if (ssh_channel_is_eof (ch) || !ssh_channel_is_open (ch)) break;
@@ -874,7 +862,7 @@ static int libssh_agent_pump (libssh_slot *slot)
       uint32_t chunk = (uint32_t) (avail < (int) sizeof buf ? avail : (int) sizeof buf);
       int n = ssh_channel_read (slot->agent_channel, buf, chunk, 0);
       if (n <= 0) break;
-      if (write_all (slot->agent_fd, buf, (size_t) n) < 0)
+      if (bos_write_all (slot->agent_fd, buf, (size_t) n) < 0)
         { libssh_agent_teardown (slot); return -1; }
       avail -= n;
     }
@@ -1583,7 +1571,7 @@ static int bssh_pump_fd_channel (int fd, ssh_session session, ssh_channel ch)
           uint32_t chunk = (uint32_t) (avail < (int) sizeof buf ? avail : (int) sizeof buf);
           int n = ssh_channel_read (ch, buf, chunk, 0);
           if (n <= 0) break;
-          write_all (fd, buf, (size_t) n);
+          bos_write_all (fd, buf, (size_t) n);
           avail -= n;
         }
       if (ssh_channel_is_eof (ch) || !ssh_channel_is_open (ch))
@@ -2809,9 +2797,9 @@ static int bssh_mux_shell (const char *path)
           if (bssh_ctl_read_frame (fd, &op, &pl, &len) < 0)
             break;
           if (op == BSSH_CTL_DATA_OUT && len)
-            write_all (STDOUT_FILENO, pl, len);
+            bos_write_all (STDOUT_FILENO, pl, len);
           else if (op == BSSH_CTL_DATA_ERR && len)
-            write_all (STDERR_FILENO, pl, len);
+            bos_write_all (STDERR_FILENO, pl, len);
           else if (op == BSSH_CTL_EXIT)
             {
               uint32_t st = 255;
