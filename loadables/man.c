@@ -52,7 +52,7 @@
 
 static struct {
     const char *pager, *prompt, *sections, *extension, *language, *systems, *manpath, *config;
-    int all, where, local, ascii, exact_case, regex, wildcard, no_subpages, names_only, source;
+    int global, all, where, local, ascii, exact_case, regex, wildcard, no_subpages, names_only, source;
     int with_section;           /* the name was given as NAME.SECTION */
     char *roots[256];           /* of the manual, in order */
     int n_roots;
@@ -88,13 +88,17 @@ bm_unpack (const struct rf_text *text, struct rf_text *out)
 }
 
 /* A page as it is in the file, or taken out of gzip. */
-static FILE *
-bm_open (const char *path)
+static struct rf_text
+bm_read (const char *path, int quiet)
 {
-    int fd = !strcmp (path, "-") ? dup (0) : open (path, O_RDONLY | O_CLOEXEC);
+    int fd = !strcmp (path, "-") ? dup (0) : open (path, O_RDONLY | O_CLOEXEC | (quiet ? O_NONBLOCK : 0));
     struct stat st;
-    if (fd < 0) return NULL;
-    if (!fstat (fd, &st) && S_ISDIR (st.st_mode)) { close (fd); errno = EISDIR; return NULL; }
+    if (fd < 0) return (struct rf_text) { 0 };
+    if (fstat (fd, &st) || S_ISDIR (st.st_mode) || (quiet && !S_ISREG (st.st_mode))) {
+        close (fd);
+        errno = EISDIR;
+        return (struct rf_text) { 0 };
+    }
     struct rf_text t = { NULL, 0, 0 };
     char part[16384];
     ssize_t n = 0;
@@ -102,11 +106,11 @@ bm_open (const char *path)
     while (t.n < BM_MOST && ((n = read (fd, part, sizeof part)) > 0 || (n < 0 && errno == EINTR))) if (n > 0) rf_put (&t, part, (size_t) n);
     int failed = n < 0 ? errno : 0;
     close (fd);
-    if (failed) { free (t.s); errno = failed; return NULL; }
+    if (failed) { free (t.s); errno = failed; return (struct rf_text) { 0 }; }
     if (t.n > 1 && (unsigned char) t.s[0] == 0x1f && (unsigned char) t.s[1] == 0x8b) {
         struct rf_text whole = { NULL, 0, 0 };
         rf_put (&whole, "", 0);
-        if (bm_unpack (&t, &whole) < 0) {
+        if (bm_unpack (&t, &whole) < 0 && !quiet) {
             fflush (stdout);
             fprintf (stderr, "man: %s: the file is damaged or cut off\n", path);
             bm.damaged = 1;
@@ -114,8 +118,24 @@ bm_open (const char *path)
         free (t.s);
         t = whole;
     }
-    /* The text stays until this process ends. */
+    return t;
+}
+
+static FILE *
+bm_stream (const char *path, char **buffer)
+{
+    struct rf_text t = bm_read (path, 0);
+    *buffer = t.s;
+    if (!t.s) return NULL;
     return t.n ? fmemopen (t.s, t.n, "r") : fopen ("/dev/null", "r");
+}
+
+static FILE *
+bm_open (const char *path)
+{
+    /* Included files are closed by the formatter. */
+    char *buffer;
+    return bm_stream (path, &buffer);
 }
 
 static int
@@ -178,9 +198,11 @@ bm_resolve (const char *path, const char *root, char *at, size_t size)
         if (!lstat (at, &st) && S_ISLNK (st.st_mode) && realpath (at, real)) snprintf (at, size, "%s", real);
         bm.root = root;
         bm.page = at;
-        FILE *in = bm_open (at);
+        char *buffer;
+        FILE *in = bm_stream (at, &buffer);
         int more = in && fgets (line, sizeof line, in) && !strncmp (line, ".so ", 4);
         if (in) fclose (in);
+        free (buffer);
         if (!more) return 1;
         char *name = line + 4 + strspn (line + 4, " \t");
         name[strcspn (name, " \t\r\n")] = '\0';
@@ -260,7 +282,7 @@ bm_page_parts (const char *file, size_t *name, size_t *from, size_t *to)
 }
 
 /* A page that fits, and how well. */
-struct bm_page { char *path; int root, other_name, section, other_section, language, indexed; const char *folder, *name; };
+struct bm_page { char *path; int root, other_name, section, other_section, language, indexed; char *folder, *name; };
 static struct { struct bm_page *page; int n, room; } bm_hits;
 
 /* Which page is the better one: with just this name, of a section that comes
@@ -273,6 +295,7 @@ bm_order (const void *a, const void *b)
     const struct bm_page *x = a, *y = b;
     int d = x->other_name - y->other_name;
     if (!d) d = x->section - y->section;
+    if (!d && bm.global) d = x->root - y->root;
     if (!d) d = x->other_section - y->other_section;
     if (!d) d = x->language - y->language;
     if (!d) d = strcmp (x->folder, y->folder);
@@ -303,6 +326,14 @@ bm_hit (int root, const char *folder, int language, const char *path, const char
     }
     bm_hits.page[bm_hits.n++] = (struct bm_page) { savestring (path), root, strcmp (name, wanted) != 0, section,
                                                    other_section, language, indexed, savestring (folder), savestring (name) };
+}
+
+static void
+bm_free_hit (struct bm_page *page)
+{
+    free (page->path);
+    free (page->folder);
+    free (page->name);
 }
 
 /* The pages of NAME in SECTION, which is number AT of the list, below ROOT in
@@ -394,6 +425,57 @@ bm_wrong_regex (const char *text, int code)
     _exit (2);
 }
 
+/* -K tests source lines, including the newline, before resolving .so.
+   Release the decompressed text even when thousands of pages are scanned. */
+static int
+bm_contains (const char *path, const char *term, const regex_t *re)
+{
+    struct rf_text t = bm_read (path, 1);
+    int match = 0;
+    for (size_t i = 0; !match && i < t.n; ) {
+        char *line = t.s + i, *nl = memchr (line, '\n', t.n - i);
+        i = nl ? (size_t) (nl + 1 - t.s) : t.n;
+        char saved = t.s[i];
+        t.s[i] = '\0';
+        match = re ? !regexec (re, line, 0, NULL, 0)
+                   : (bm.exact_case ? strstr (line, term) : strcasestr (line, term)) != NULL;
+        t.s[i] = saved;
+    }
+    free (t.s);
+    return match;
+}
+
+/* Section 3pm can live under any man3* directory. The suffix on
+   the file itself determines whether the section matches. */
+static void
+bm_scan (int root, const char *lang, int language, const char *term,
+         const char *section, int at, const regex_t *re)
+{
+    char base[PATH_MAX], folder[PATH_MAX], path[PATH_MAX];
+    size_t n = strlen (section);
+    if (snprintf (base, sizeof base, "%s%s%s", bm.roots[root], *lang ? "/" : "", lang) >= (int) sizeof base) return;
+    DIR *tree = opendir (base);
+    if (!tree) return;
+    struct dirent *sub, *entry;
+    while ((sub = readdir (tree))) {
+        if (strncmp (sub->d_name, "man", 3) || sub->d_name[3] != *section) continue;
+        if (snprintf (folder, sizeof folder, "%s/%s", base, sub->d_name) >= (int) sizeof folder) continue;
+        DIR *dir = opendir (folder);
+        if (!dir) continue;
+        while ((entry = readdir (dir))) {
+            const char *f = entry->d_name;
+            size_t len, from, to;
+            if (!bm_page_parts (f, &len, &from, &to) || to - from < n || strncmp (f + from, section, n)) continue;
+            if (bm.extension && !strcasestr (f + from, bm.extension)) continue;
+            if (snprintf (path, sizeof path, "%s/%s", folder, f) >= (int) sizeof path) continue;
+            if (bm_contains (path, term, re))
+                bm_hit (root, lang, language, path, f, f, at, 0, 0);
+        }
+        closedir (dir);
+    }
+    closedir (tree);
+}
+
 /* All pages of NAME, the best first. Returns how many. */
 static int
 bm_search (const char *name, const char *sections)
@@ -420,11 +502,24 @@ bm_search (const char *name, const char *sections)
         if (own && !first) first = n_langs;
     }
     *langs[n_langs] = '\0';
+    for (int j = 0; j < bm_hits.n; j++) bm_free_hit (&bm_hits.page[j]);
     bm_hits.n = 0;
-    int names = bm.regex && !bm.with_section &&     /* PAGE.SECTION is not looked for in the databases */
+    if (bm.global && bm.regex && bm.n_roots &&
+        (code = regcomp (&in_file, name, REG_EXTENDED | REG_NOSUB | (bm.exact_case ? 0 : REG_ICASE))))
+        bm_wrong_regex (name, code);
+    int names = !bm.global && bm.regex && !bm.with_section &&     /* PAGE.SECTION is not looked for in the databases */
                 !regcomp (&in_name, name, REG_EXTENDED | REG_NOSUB | (bm.exact_case ? 0 : REG_ICASE));
     snprintf (list, sizeof list, "%s", sections);
     for (char *s = strtok_r (list, ":,", &save); s; s = strtok_r (NULL, ":,", &save), at++) {
+        if (bm.global) {
+            for (int root = 0; root < bm.n_roots; root++)
+                for (int l = 0; l <= n_langs; l++) {
+                    int seen = 0;
+                    for (int j = 0; j < l; j++) if (!strcmp (langs[j], langs[l])) seen = 1;
+                    if (!seen) bm_scan (root, langs[l], l, name, s, at, bm.regex ? &in_file : NULL);
+                }
+            continue;
+        }
         if (bm.regex) {
             char whole[4400];
             snprintf (whole, sizeof whole, "%.4000s\\.%.200s.*%.90s%s", name, s, bm.extension ? bm.extension : "",
@@ -438,15 +533,18 @@ bm_search (const char *name, const char *sections)
                          bm.regex ? &in_file : NULL);
         if (bm.regex) regfree (&in_file);
     }
-    if (names || (bm.wildcard && !bm.with_section))
+    if (bm.global && bm.regex && bm.n_roots) regfree (&in_file);
+    if (names || (!bm.global && bm.wildcard && !bm.with_section))
         for (int root = 0; root < bm.n_roots; root++)
             bm_look_in_index (root, langs, n_langs, first, name, sections, names ? &in_name : NULL);
     if (names) regfree (&in_name);
     /* One page can be found for 3 and for 3pm. */
     int kept = 0;
     if (bm_hits.n) qsort (bm_hits.page, (size_t) bm_hits.n, sizeof *bm_hits.page, bm_by_path);
-    for (int i = 0; i < bm_hits.n; i++)
+    for (int i = 0; i < bm_hits.n; i++) {
         if (!i || strcmp (bm_hits.page[i].path, bm_hits.page[kept - 1].path)) bm_hits.page[kept++] = bm_hits.page[i];
+        else bm_free_hit (&bm_hits.page[i]);
+    }
     bm_hits.n = kept;
     if (kept) qsort (bm_hits.page, (size_t) kept, sizeof *bm_hits.page, bm_order);
     return kept;
@@ -549,7 +647,7 @@ bm_ask (const char *title)
     fprintf (stderr, "--Man-- next: %s [ view (return) | skip (Ctrl-D) | quit (Ctrl-C) ]\n", title);
     int go = fgets (answer, sizeof answer, tty) != NULL;
     fclose (tty);
-    if (!go) fputc ('\n', stderr);
+    if (!go && !bm.global) fputc ('\n', stderr);
     return go;
 }
 
@@ -558,7 +656,8 @@ static int
 bm_show (const char *path, const char *root)
 {
     bm.damaged = 0;
-    FILE *in = bm_open (path), *out = stdout;
+    char *buffer;
+    FILE *in = bm_stream (path, &buffer), *out = stdout;
     int terminal, fd = -1, wrong = 0;
     char title[600];
     size_t len, from, to;
@@ -566,6 +665,7 @@ bm_show (const char *path, const char *root)
     if (!in) {
         fflush (stdout);
         fprintf (stderr, "man: %s: %s\n", path, strerror (errno));
+        free (buffer);
         return BM_NOT_FOUND;
     }
     terminal = isatty (1);
@@ -578,9 +678,10 @@ bm_show (const char *path, const char *root)
         size_t n;
         while ((n = fread (part, 1, sizeof part, in)) > 0) fwrite (part, 1, n, stdout);
         fclose (in);
+        free (buffer);
         return 0;
     }
-    if (terminal && bm.shown++ && !bm_ask (title)) { fclose (in); return 0; }
+    if (terminal && bm.shown++ && !bm_ask (title)) { fclose (in); free (buffer); return 0; }
     if (terminal && (pager = bm_pager (title, &fd)) && !(out = fdopen (fd, "w"))) out = stdout;
     const char *formatting = bos_exported ("MAN_KEEP_FORMATTING");
     bm.root = root;
@@ -588,6 +689,7 @@ bm_show (const char *path, const char *root)
     bm.wrong_include = 0;
     wrong = rf_page (in, out, bm.ascii, !terminal && !(formatting && *formatting), bm_width (), path, bm_include) < 0;
     fclose (in);
+    free (buffer);
     if (out != stdout) fclose (out);
     else if (fflush (stdout)) wrong = 1;
     if (pager) {
@@ -603,7 +705,14 @@ bm_show (const char *path, const char *root)
 static int
 bm_file (const char *path)
 {
-    if (bm.where) { puts (path); return 0; }
+    if (bm.where) {
+        if (bm.global && bm.local && strcmp (path, "-") && access (path, F_OK)) {
+            fprintf (stderr, "man: %s: %s\n", path, strerror (errno));
+            return BM_NOT_FOUND;
+        }
+        puts (bm.global && bm.local && !strcmp (path, "-") ? "" : path);
+        return 0;
+    }
     return bm_show (path, NULL);
 }
 
@@ -612,7 +721,7 @@ bm_file (const char *path)
 static int
 bm_results (void)
 {
-    int status = 0, good = 0, room = 0, all = bm.all || bm.regex || bm.wildcard;
+    int status = 0, good = 0, room = 0, all = bm.global || bm.all || bm.regex || bm.wildcard;
     char **shown = NULL;
     for (int i = 0; i < bm_hits.n && (all || !good); i++) {
         char at[4400];
@@ -629,6 +738,8 @@ bm_results (void)
             if (rc) status = rc;
         }
     }
+    for (int i = 0; i < good; i++) free (shown[i]);
+    free (shown);
     return good ? status : -1;
 }
 
@@ -641,6 +752,31 @@ bm_is_section (const char *s)
     if (!isdigit ((unsigned char) *s)) return 0;
     for (const char *p = s + 1; *p; p++) if (!isalpha ((unsigned char) *p)) return 0;
     return 1;
+}
+
+/* A section operand can narrow the configured list, e.g. 3 to 3pm.
+   A second digit instead makes the word a search term. */
+static int
+bm_global_section (const char *word)
+{
+    const char *list = bm.sections ? bm.sections : BM_SECTIONS;
+    for (const char *p = list; *p; ) {
+        size_t n = strcspn (p, ":,");
+        if (n && !strncmp (p, word, n) &&
+            (!word[n] || (n == 1 && isdigit ((unsigned char) *p) && !isdigit ((unsigned char) word[n]))))
+            return 1;
+        p += n + (p[n] != '\0');
+    }
+    return 0;
+}
+
+static void
+bm_missing_section (const char *word)
+{
+    fflush (stdout);
+    fprintf (stderr, "No manual entry for %s\n(Alternatively, what manual page do you want from section %s?)\n"
+                     "For example, try 'man man'.\n", word, word);
+    _exit (1);
 }
 
 /* foo.3 and foo(3) name a page with its section. */
@@ -693,6 +829,7 @@ bm_help (void)
           "Show pages of the manual, or files with a page in them.\n\n"
           "  -l, --local-file          each PAGE is a file; - is standard input\n"
           "  -w, --where, --path       print where a page is; without PAGE, where pages are looked for\n"
+          "  -K, --global-apropos      search source lines for text or, with --regex, a pattern\n"
           "  -a, --all                 every page of the name, not only the first\n"
           "  -s, -S, --sections=LIST   look in these sections, in this order (1:8 or 1,8)\n"
           "  -e, --extension=EXT       only pages whose section ends with EXT\n"
@@ -741,7 +878,7 @@ bm_main (int argc, char **argv)
 {
     WORD_LIST *list = NULL;
     bos_getopt g;
-    int c, status = 0;
+    int c, status = 0, patterns = 0;
     const char *other = NULL;
     for (int i = argc; i-- > 1; ) list = make_word_list (make_word (argv[i]), list);
     memset (&bm, 0, sizeof bm);
@@ -770,9 +907,10 @@ bm_main (int argc, char **argv)
             break;
         case 'R': bm.source = 1; break;
         case 'f': other = "whatis"; break;
+        case 'K': bm.global = 1; g.posix = 1; break;
         case 'k': other = "apropos"; break;
-        case BM_O_REGEX: bm.regex = 1; bm.wildcard = 0; break;
-        case BM_O_WILDCARD: bm.wildcard = 1; bm.regex = 0; break;
+        case BM_O_REGEX: patterns |= 1; bm.regex = 1; bm.wildcard = 0; break;
+        case BM_O_WILDCARD: patterns |= 2; bm.wildcard = 1; bm.regex = 0; break;
         case BM_O_NO_SUBPAGES: bm.no_subpages = 1; break;
         case BM_O_NH: rf_page_no_hyphens = 1; break;
         case BM_O_NJ: rf_page_no_adjust = 1; break;
@@ -783,7 +921,8 @@ bm_main (int argc, char **argv)
         case BOS_OPT_VERSION: puts ("man (bash-os)"); fflush (stdout); _exit (0);
         case '?':
             if (g.optopt == '?' && !strncmp (g.word, "-", 1) && strchr (g.word, '?')) { bm_help (); fflush (stdout); _exit (0); }
-            fputs ("Try 'man --help' for more information.\n", stderr);
+            fputs (bm.global ? "Try 'man --help' or 'man --usage' for more information.\n"
+                             : "Try 'man --help' for more information.\n", stderr);
             _exit (1);
         default:
             fprintf (stderr, "man: option -%c is not done here\n", c);
@@ -791,10 +930,16 @@ bm_main (int argc, char **argv)
         }
     char **name = g.operands;
     int n = g.noperands;
+    if (bm.global && (patterns == 3 || (other && bm.where))) {
+        const char *bad = patterns == 3 ? "--regex --wildcard" : *other == 'a' ? "-k -w" : "-f -w";
+        fprintf (stderr, "man: %s : incompatible options\nTry 'man --help' or 'man --usage' for more information.\n", bad);
+        _exit (1);
+    }
     if (other) _exit (bm_other (other, name, n));
+    if (bm.global && (bm.where || !isatty (1))) bos_pipe_as_given ();
     const char *path = bm_find_roots ();
     if (!n) {
-        if (bm.where && !bm.local) {
+        if (bm.where && (!bm.local || bm.global)) {
             puts (path);
             fflush (stdout);
             _exit (0);
@@ -809,17 +954,24 @@ bm_main (int argc, char **argv)
     }
     const char *sections = bm.sections ? bm.sections : BM_SECTIONS, *given = NULL;
     int i = 0;
-    if (!bm.sections && bm_is_section (name[0])) {
-        if (n == 1 && !bm_search (name[0], sections)) {
-            fprintf (stderr, "No manual entry for %s\n(Alternatively, what manual page do you want from section %s?)\n"
-                             "For example, try 'man man'.\n", name[0], name[0]);
-            _exit (1);
-        }
+    if (!bm.global && !bm.sections && bm_is_section (name[0])) {
+        if (n == 1 && !bm_search (name[0], sections)) bm_missing_section (name[0]);
         if (n > 1) sections = given = name[i++];
     }
     for (; i < n; i++) {
         int rc = 0;
-        if (!strcmp (name[i], "-")) rc = bm_file (name[i]);
+        if (bm.global) {
+            int last_section = 0;
+            if (bm_global_section (name[i])) {
+                if (i + 1 < n) sections = given = name[i++];
+                else {
+                    last_section = 1;
+                    sections = bm.sections ? bm.sections : BM_SECTIONS;
+                }
+            }
+            rc = bm_search (name[i], sections) ? bm_results () : -1;
+            if (rc < 0 && last_section) bm_missing_section (name[i]);
+        } else if (!strcmp (name[i], "-")) rc = bm_file (name[i]);
         else if (strchr (name[i], '/')) {
             rc = bm_file (name[i]);
             if (rc == BM_NOT_FOUND) fprintf (stderr, "No manual entry for %s\n", name[i]);
@@ -834,11 +986,11 @@ bm_main (int argc, char **argv)
             if (found) i++;
             else found = bm_search (name[i], sections) || bm_search_with_section (name[i]);
             rc = found ? bm_results () : -1;
-            if (rc < 0) {
-                fflush (stdout);
-                fprintf (stderr, "No manual entry for %s%s%s\n", name[i], given ? " in section " : "", given ? given : "");
-                rc = BM_NOT_FOUND;
-            }
+        }
+        if (rc < 0) {
+            fflush (stdout);
+            fprintf (stderr, "No manual entry for %s%s%s\n", name[i], given ? " in section " : "", given ? given : "");
+            rc = BM_NOT_FOUND;
         }
         if (rc) status = rc;
     }
@@ -861,6 +1013,7 @@ char *man_doc[] = {
     "",
     "    -l FILE      show a file",
     "    -w           print where the page is",
+    "    -K           search the source of every page for text",
     "    -a           all pages of the name",
     "    -s LIST      look in these sections",
     "    -M PATH      look below these folders",

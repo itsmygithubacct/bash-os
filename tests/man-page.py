@@ -78,6 +78,20 @@ class ManTests(unittest.TestCase):
         text = self.terminal("man -P less probe", b"q", b"probe(1)")
         self.assertIn("page probe(1) line 1/9 (END)", text)
 
+    def test_global_search_asks_before_the_next_page(self):
+        (self.root / "man5").mkdir()
+        (self.root / "man5/second.5").write_text(".TH SECOND 5\n.SH NAME\nsecond page\n")
+        prompt = "--Man-- next: second(5) [ view (return) | skip (Ctrl-D) | quit (Ctrl-C) ]"
+        for flags, key, view in [("-K", b"\n", True), ("-Ka", b"\x04", False)]:
+            with self.subTest(flags=flags):
+                text = self.terminal(f"man {flags} -P cat page", key, prompt.encode())
+                self.assertEqual(text.count(prompt), 1)
+                first, second = text.split(prompt)
+                self.assertIn("a page", first)
+                self.assertEqual("second page" in second, view)
+                if not view:
+                    self.assertEqual(second, "\n")
+
     def test_a_page_in_itself_ends(self):
         (self.root / "man1/self.1").write_text(PAGE + ".so man1/self.1\n")
         done = subprocess.run([BINARY, "--noprofile", "--norc", "-c", "man self"], capture_output=True, stdin=subprocess.DEVNULL,

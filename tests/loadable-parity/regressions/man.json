@@ -229,6 +229,60 @@
       "timeout": 15,
       "script": "exec 2>&1; set +e; export LC_ALL=C; unset MANPATH LANGUAGE SYSTEM\np() { echo \"\\$ $*\"; \"$@\"; echo \"= $?\"; }\nmkdir t; base64 -d <<'E' | gunzip | tar xf - -C t\nH4sIAAAAAAACA+3cPW/TQBzH8eOpyCDUSkgMLJwqJCRE0zhpWgQDUB4kBkboghTc5uIcOOdiO32Y2Fh4AVSMDOyIlRWJCdjYWXkLReUudh9UhSAQKX34fiL3\nl/xjO+dz4zhVfaXxhhrXpqGWSo1ZMRhla3JiopvWtpzo3vdrVX+iUp6cnKqIsu9P+VNClsUO6KRZkEgpkjjO+s33u+f3qM+vZk6LEXtnpCjY9Ip84/J6Xl4V\nAAAAAABgz5IkSZIkSZIkSZIkSe73PFQ8fD+c560B/tPFYTutWb2eo059J+s/0vtHzi+oRBS/7yfsNET/UKdOnTp16tSpU6e+p+uvzadb8ypIRorz/GN2Gqd/\nNrjvQKmOzXlRKdVKZeH6Sox5vrtNFRdqlL2yd8Mb697SuZZRuqGk0kbJaZ0YJQAAAAAAwO5WGvTgD+Kvxn+oVhj/YUcw/gMAAAAAAAeAJEmSJEmSJEmSJEny\noIz/sHIqz1ZlcH9qOCm47ob67qj/6fgPn4dfnm3qUDwv5j9qpws70M5vL2p33TVZX4rXPW6nCvuR+vZj69WvYWDqav06x5KdRumfPVefXv04NB912s/8/PH/\nvl519Pa1i+744/mbn+E++4v6gOoPV+7pRtBOH235vDtH/+yb+pW1cMYdT277m/u3ug+268P3tTNPO9q827Jd6T7ej8uTD4YXdRSNFd8XvV16Xro+/sPbLeM/\nnOX9uGH7+A/uHHIpS1RbRcv1KDZh3QRtVW/GST2ozwehqgezcSerN5OOzvoNFBEpE2Yt4Y7lsek1403Pned05xXum9UdHf56bY1kWQbSzdYdoMLLT0nyqNrm\nqvxuTRTnKn0aNtfJ7KrcfFKbLJZppOdUKjZXZRfOV1ntvYJi4SC1q1kIoo4SxWuPeTV767mM7b92kMm4KbOWypdv6sguabugX2OfKDUv3Uypbax9vcd2491h\nZs618rK99R6kQyULSubzpdJuo7J7eVmGHZV22xBIt2dd1WgTXpKxUTJoZirpti62P+zmmYZc1Fkr7nbXbKKCJ8K94bXdob1aPN2/ewEAAAAAAAAAAAAAAAAA\nAPBv/AS04qgpAKAAAA==\nE\nunset MANWIDTH COLUMNS; q() { p \"$@\" |& sed \"s,$PWD/,,\"; }; export MANPATH=$PWD/t\nfor d in 1 3 5 8; do mkdir -p t/man$d; done; for f in pear.1 fig.1 plum.1 damson.8 quince.3; do echo \".TH ${f%.*} ${f#*.}\" > t/man${f#*.}/$f; done\ns() { p \"$@\" |& sed \"s,$PWD/,,\" | sort; }\nfor w in pear 'pea?' 'p*' 'P*' 'FIG' 'test*' '*.1'; do s man --wildcard -w \"$w\"; s man -I --wildcard -w \"$w\"; s man --names-only --wildcard -w \"$w\"; done\nfor w in pear '^p' 'PEAR' 'p.*r$' 'g$' '^f' 'fruit' 'pear.1' 'nothing'; do s man --regex -w \"$w\"; s man -I --regex -w \"$w\"; s man --names-only --regex -w \"$w\"; done\ns man --regex -w -s 1 .; s man --regex -w 8 .; p man --regex -w '['; p man --regex -w 'a{1'; true\n",
       "stdout": "$ man --wildcard -w pear\n= 0\nt/man1/pear.1\n$ man -I --wildcard -w pear\n= 0\nt/man1/pear.1\n$ man --names-only --wildcard -w pear\n= 0\nt/man1/pear.1\n$ man --wildcard -w pea?\n= 0\nt/man1/pear.1\n$ man -I --wildcard -w pea?\n= 0\nt/man1/pear.1\n$ man --names-only --wildcard -w pea?\n= 0\nt/man1/pear.1\n$ man --wildcard -w p*\n= 0\nt/man1/pear.1\nt/man1/plum.1\n$ man -I --wildcard -w p*\n= 0\nt/man1/pear.1\nt/man1/plum.1\n$ man --names-only --wildcard -w p*\n= 0\nt/man1/pear.1\nt/man1/plum.1\n$ man --wildcard -w P*\n= 0\nt/man1/pear.1\nt/man1/plum.1\n$ man -I --wildcard -w P*\n= 0\nt/man1/plum.1\n$ man --names-only --wildcard -w P*\n= 0\nt/man1/pear.1\nt/man1/plum.1\n$ man --wildcard -w FIG\n= 0\nt/man1/fig.1\n$ man -I --wildcard -w FIG\n= 16\nNo manual entry for FIG\n$ man --names-only --wildcard -w FIG\n= 0\nt/man1/fig.1\n$ man --wildcard -w test*\n= 16\nNo manual entry for test*\n$ man -I --wildcard -w test*\n= 16\nNo manual entry for test*\n$ man --names-only --wildcard -w test*\n= 16\nNo manual entry for test*\n$ man --wildcard -w *.1\n= 0\nt/man1/fig.1\nt/man1/pear.1\nt/man1/plum.1\n$ man -I --wildcard -w *.1\n= 0\nt/man1/fig.1\nt/man1/pear.1\nt/man1/plum.1\n$ man --names-only --wildcard -w *.1\n= 0\nt/man1/fig.1\nt/man1/pear.1\nt/man1/plum.1\n$ man --regex -w pear\n= 0\nt/man1/pear.1\n$ man -I --regex -w pear\n= 0\nt/man1/pear.1\n$ man --names-only --regex -w pear\n= 0\nt/man1/pear.1\n$ man --regex -w ^p\n= 0\nt/man1/pear.1\nt/man1/plum.1\n$ man -I --regex -w ^p\n= 0\nt/man1/pear.1\nt/man1/plum.1\n$ man --names-only --regex -w ^p\n= 0\nt/man1/pear.1\nt/man1/plum.1\n$ man --regex -w PEAR\n= 0\nt/man1/pear.1\n$ man -I --regex -w PEAR\n= 16\nNo manual entry for PEAR\n$ man --names-only --regex -w PEAR\n= 0\nt/man1/pear.1\n$ man --regex -w p.*r$\n= 0\nt/man1/pear.1\nt/man1/plum.1\n$ man -I --regex -w p.*r$\n= 0\nt/man1/pear.1\nt/man1/plum.1\n$ man --names-only --regex -w p.*r$\n= 0\nt/man1/pear.1\n$ man --regex -w g$\n= 16\nNo manual entry for g$\n$ man -I --regex -w g$\n= 16\nNo manual entry for g$\n$ man --names-only --regex -w g$\n= 16\nNo manual entry for g$\n$ man --regex -w ^f\n= 16\nNo manual entry for ^f\n$ man -I --regex -w ^f\n= 16\nNo manual entry for ^f\n$ man --names-only --regex -w ^f\n= 16\nNo manual entry for ^f\n$ man --regex -w fruit\n= 16\nNo manual entry for fruit\n$ man -I --regex -w fruit\n= 16\nNo manual entry for fruit\n$ man --names-only --regex -w fruit\n= 16\nNo manual entry for fruit\n$ man --regex -w pear.1\n= 0\nt/man1/pear.1\n$ man -I --regex -w pear.1\n= 0\nt/man1/pear.1\n$ man --names-only --regex -w pear.1\n= 0\nt/man1/pear.1\n$ man --regex -w nothing\n= 16\nNo manual entry for nothing\n$ man -I --regex -w nothing\n= 16\nNo manual entry for nothing\n$ man --names-only --regex -w nothing\n= 16\nNo manual entry for nothing\n$ man --regex -w -s 1 .\n= 0\nt/man1/fig.1\nt/man1/pear.1\nt/man1/plum.1\n$ man --regex -w 8 .\n= 0\nt/man8/damson.8\n$ man --regex -w [\nman: fatal: regex `[\\.1.*': Unmatched [, [^, [:, [., or [=\n= 2\n$ man --regex -w a{1\nman: fatal: regex `a{1\\.1.*': Unmatched \\{\n= 2\n"
+    },
+    {
+      "id": "global-source",
+      "kind": "contract",
+      "purpose": "Source comments, case flags, literal patterns and several terms.",
+      "script": "export LC_ALL=C MANPATH=\"$PWD/m\" MANWIDTH=50\nmkdir -p m/man1 m/man3 m/man5\nprintf '.TH ONE 1\\n.SH NAME\\nAlpha one\\n.\\\\\" hidden TESTtoken\\n' >m/man1/one.1\nprintf '.TH THREE 3\\n.SH NAME\\nAlpha three\\n' | gzip >m/man3/three.3pm.gz\nprintf '.TH FIVE 5\\n.SH NAME\\nAlpha five\\n' >m/man5/five.5\nman -Kw hidden TESTtoken | sed \"s,$PWD/,,\"\nman -KIw testtoken || echo \"status $?\"\nman -Kiw 'Al.*a'",
+      "expected_status": 16,
+      "stdout": "m/man1/one.1\nm/man1/one.1\nstatus 16\n",
+      "stderr": "No manual entry for testtoken\nNo manual entry for Al.*a\n"
+    },
+    {
+      "id": "global-regex",
+      "kind": "contract",
+      "purpose": "Extended patterns test each raw line, including its final newline.",
+      "script": "export LC_ALL=C MANPATH=\"$PWD/m\" MANWIDTH=50\nmkdir -p m/man1 m/man3 m/man5\nprintf '.TH ONE 1\\n.SH NAME\\nAlpha one\\n.\\\\\" hidden TESTtoken\\n' >m/man1/one.1\nprintf '.TH THREE 3\\n.SH NAME\\nAlpha three\\n' | gzip >m/man3/three.3pm.gz\nprintf '.TH FIVE 5\\n.SH NAME\\nAlpha five\\n' >m/man5/five.5\nman --global-apropos --where --all --regex --ignore-case --sections=5,1 '^al(ph|zz)a' | sed \"s,$PWD/,,\"\nman -Kw --regex -s 1 'one.*hidden' || echo \"status $?\"\nman -Kw --regex -s 1 '^Alpha one$'",
+      "expected_status": 16,
+      "stdout": "m/man5/five.5\nm/man1/one.1\nstatus 16\n",
+      "stderr": "No manual entry for one.*hidden\nNo manual entry for ^Alpha one$\n"
+    },
+    {
+      "id": "global-sections",
+      "kind": "contract",
+      "purpose": "Switch sections between terms and search a compressed subsection.",
+      "script": "export LC_ALL=C MANPATH=\"$PWD/m\" MANWIDTH=50\nmkdir -p m/man1 m/man3 m/man5\nprintf '.TH ONE 1\\n.SH NAME\\nAlpha one\\n.\\\\\" hidden TESTtoken\\n' >m/man1/one.1\nprintf '.TH THREE 3\\n.SH NAME\\nAlpha three\\n' | gzip >m/man3/three.3pm.gz\nprintf '.TH FIVE 5\\n.SH NAME\\nAlpha five\\n' >m/man5/five.5\nman -Kaw 3pm three 1 alpha 5 five | sed \"s,$PWD/,,\"\nman -Kw 3pm missing",
+      "expected_status": 16,
+      "stdout": "m/man3/three.3pm.gz\nm/man1/one.1\nm/man5/five.5\n",
+      "stderr": "No manual entry for missing in section 3pm\n"
+    },
+    {
+      "id": "global-show",
+      "kind": "contract",
+      "purpose": "Render every matching page into a pipe.",
+      "script": "export LC_ALL=C MANPATH=\"$PWD/m\" MANWIDTH=50\nmkdir -p m/man1 m/man3 m/man5\nprintf '.TH ONE 1\\n.SH NAME\\nAlpha one\\n.\\\\\" hidden TESTtoken\\n' >m/man1/one.1\nprintf '.TH THREE 3\\n.SH NAME\\nAlpha three\\n' | gzip >m/man3/three.3pm.gz\nprintf '.TH FIVE 5\\n.SH NAME\\nAlpha five\\n' >m/man5/five.5\nman -K -s 1:5 alpha",
+      "expected_status": 0,
+      "stdout": "ONE(1)       General Commands Manual       ONE(1)\n\nNAME\n       Alpha one\n\n                                           ONE(1)\nFIVE(5)        File Formats Manual        FIVE(5)\n\nNAME\n       Alpha five\n\n                                          FIVE(5)\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "global-invalid",
+      "kind": "contract",
+      "purpose": "Report errors in a source pattern.",
+      "script": "export LC_ALL=C MANPATH=\"$PWD/m\" MANWIDTH=50\nmkdir -p m/man1 m/man3 m/man5\nprintf '.TH ONE 1\\n.SH NAME\\nAlpha one\\n.\\\\\" hidden TESTtoken\\n' >m/man1/one.1\nprintf '.TH THREE 3\\n.SH NAME\\nAlpha three\\n' | gzip >m/man3/three.3pm.gz\nprintf '.TH FIVE 5\\n.SH NAME\\nAlpha five\\n' >m/man5/five.5\nman -Kw --regex '['",
+      "expected_status": 2,
+      "stdout": "empty",
+      "stderr": "man: fatal: regex `[': Invalid regular expression\n"
+    },
+    {
+      "id": "global-alias",
+      "kind": "contract",
+      "purpose": "A matching .so line reports the resolved file. A slash is part of the term.",
+      "script": "export LC_ALL=C MANPATH=\"$PWD/m\" MANWIDTH=50\nmkdir -p m/man1 m/man3 m/man5\nprintf '.TH ONE 1\\n.SH NAME\\nAlpha one\\n.\\\\\" hidden TESTtoken\\n' >m/man1/one.1\nprintf '.TH THREE 3\\n.SH NAME\\nAlpha three\\n' | gzip >m/man3/three.3pm.gz\nprintf '.TH FIVE 5\\n.SH NAME\\nAlpha five\\n' >m/man5/five.5\nmkdir -p m/man2\nprintf '.so man1/one.1\\n' >m/man2/link.2\nman -Kw 2 man1/one | sed \"s,$PWD/,,\"\nman -Kw 2 hidden",
+      "expected_status": 16,
+      "stdout": "m/man1/one.1\n",
+      "stderr": "No manual entry for hidden in section 2\n"
     }
   ]
 }
