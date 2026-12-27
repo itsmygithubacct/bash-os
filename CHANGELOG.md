@@ -36,14 +36,14 @@ All notable changes to bash-os are recorded here. Versions follow
   lines to the terminal, and follow Debian's messages and statuses.
 - `locale -a` lists the locales of the archive and of `/usr/lib/locale`, and
   `locale -av` describes them; it knew only `C.utf8` and `en_US.utf8`.
-- `useradd`, `usermod`, `groupadd`, `chage`, `gpasswd`, `chsh`, `chfn` and the
-  like name a wrong option once; it stood there two or three times.
 - For a user without an entry in `/etc/passwd`, `at`, `batch`, `crontab`,
   `gpasswd`, `expiry`, `passwd` and `wall` say what Debian's say. `at -u` with a
   name that is no user gives a message and not the usage.
 - `git update-index --index-info` no longer loses entries of a merge conflict
   when a file and a folder have the same name in different stages, and takes
   many files in any order at once: 20,000 took 1.7 seconds in the static build.
+- In `less`, the key typed at the message of an interrupted `G`, `p` or line
+  number only takes the message away, and an interrupted line number leaves one.
 - In the static build the messages for a wrong regular expression of `whatis`,
   `apropos` and `git grep`, and some of `fdisk`, have Debian's words.
 - `man` chooses between pages of one name as Debian's does: by section, then by

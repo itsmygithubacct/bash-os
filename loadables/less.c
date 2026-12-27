@@ -5298,6 +5298,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
        a search, a tag) started; the start of the file before any. */
     bl_pos prev = { 0 };
     const char *notice = NULL, *notice_next = NULL;
+    int after_intr = 0;         /* NOTICE tells of an interrupt */
     int reopened = 0;
     char info[512];
     /* The OSC 8 link ^O^N or ^O^P selected: its line, and which of the
@@ -5867,6 +5868,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                the file :e goes on to), that comes first and the key is
                pushed back to run after it. */
             int runs = c != BL_KEY_RET && c != '\r' && c != '\n' && c != ' ' && c != BL_KEY_INTR;
+            /* After an interrupted command any key only takes the message away. */
+            if (after_intr) runs = after_intr = 0;
             notice = NULL;
             if (runs && (notice_next || step_dir || pending_file >= 0)) bl_unget (c);
             if (notice_next)
@@ -6185,13 +6188,20 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             if (bl_pending_cut)
             {
                 bl_pending_cut = 0, input_open = 0;
+                after_intr = given_up && !all && numbered && count > file->n;
                 /* The wait for more was all there was to G. */
                 if (all && (c == 'G' || c == '>') && view.next.line >= file->n) { squish = 0; continue; }
             }
             else if (given_up)
             {
+                after_intr = 1;
                 if (c == 'G' || c == '>') notice = "Cannot seek to end of file  (press RETURN)";
                 if (c == '%' || c == 'p') notice = "Don't know length of file  (press RETURN)";
+                if (!all && numbered)
+                {
+                    snprintf (info, sizeof info, "Cannot seek to line number %zu  (press RETURN)", count);
+                    notice = info;
+                }
                 continue;
             }
             /* A key typed while G waited: G goes to the last line read. */
