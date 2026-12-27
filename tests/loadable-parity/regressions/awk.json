@@ -1342,6 +1342,50 @@
       "script": "if [[ $(type -t awk) == file ]]; then hash -p /usr/bin/mawk awk; fi\nawk --invalid </dev/null",
       "expected_status": 2,
       "stderr": "exact"
+    },
+    {
+      "id": "record-separator-changes",
+      "kind": "parity",
+      "purpose": "What a regular expression as RS has read ahead is not lost when RS becomes one character or empty.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'a,b,c;d;e\\nf;g h\\ni\\nj,k' > in\nawk_cmd 'BEGIN {RS=\"[:,]\"} NR==2 {RS=\";\"} NR==4 {RS=\"\\n\"} {print NR \"<\" $0 \">\"}' in\nawk_cmd 'BEGIN {RS=\"[:,]\"} {RS=\"\"; print} END {print NR}' in\nawk_cmd '{RS=\"[;h]+\"; print} NR==3 {RS=\"\\n\"}' in\ncat in | awk_cmd 'NR==1 {RS=\"[,;]\"} NR==3 {RS=\",\"} {print NR, $1; while ((getline x < \"in\") > 0) n++; print n, x}'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "fields-split-when-asked-for",
+      "kind": "parity",
+      "purpose": "A record is split with the FS and RS of the time when it was read, whatever changes before its first field is used.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'a:b c:d\\ne:f g:h\\n\\ni:j\\nk l:m\\n' > in\nawk_cmd '{FS=\":\"; print $1} {print NF, $2; FS=\" \"; $0=$0; print $2}' in\nawk_cmd -F: 'NR==1 {FS=\" \"; $3=\"X\"; print} NR==2 {NF=1; print; print $1} END {print NF, $0, $2}' in\nawk_cmd 'BEGIN {RS=\"\"; FS=\":\"} {RS=\"\\n\"; getline x < \"in\"; print x; print NF; for (i=1; i<=NF; i++) print i, $i}' in\nawk_cmd -F, 'END {FS=\":\"; print $1; $0=\"x:y\"; print $2, NF}' in\nawk_cmd 'function f(a) {FS=\"[ :]\"; return a} {print f($2), $1; print $NF} {FS=\"\"} NR==3 {$2=\"q\"; print; print NF}' in\nawk_cmd '{gsub(/:/, \" \"); print NF, $3; sub(/ /, \":\", $1); $5=\"z\"; print; print NF}' in\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "names-in-calls",
+      "kind": "parity",
+      "purpose": "The same name means another variable inside a call, also in recursion, and the old one after it.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'function h(n,a) {if (n<=0) return 0; a[n]=n; n1[n]=x; return n+h(n-1,a)}\nfunction g(x,i,p) {x++; i=x; p[x]=i; a[x]=i; return h(i,p)+x}\nfunction k(a,x,y) {a[x]=y; x=y; y=length(a); return x y}\nfunction m(i) {for (i=0; i<3; i++) c[i]+=i; delete c[1]; return i}\nBEGIN {x=4; i=7; for (j=0; j<3; j++) {print g(j), x, i; print k(b, x, j), length(b); print m(), i, c[2], (1 in c); x=x j}\nprint h(3, n1), n1[2], n; if (\"44\" in b) print \"in\"; print length(a), a[2]}'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "many-patterns-at-run-time",
+      "kind": "parity",
+      "purpose": "Patterns that are only known at run time, more of them than are kept, and an invalid one.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN {for (r=0; r<3; r++) for (i=0; i<40; i++) {p = \"x\" i \"$|^\" i \"[a-c]+\"; s = i \"abc x\" (i + r); n += s ~ p; m += match(s, p) * RLENGTH; t = s; k += gsub(p, \"<&>\", t); u = u substr(t, 1, 2); z += split(s, a, \"b|\" p)} print n, m, k, z; print u}'\nawk_cmd 'BEGIN {print \"a\" ~ \"a+\"; print \"a\" ~ \"(\"; print \"no\"}'; echo $?\n",
+      "expected_status": 0,
+      "stderr": "nonempty"
     }
   ]
 }

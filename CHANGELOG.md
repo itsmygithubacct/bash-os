@@ -91,6 +91,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `cat` reports a closed standard output also when there is nothing to copy.
 - `uclampset` names process 0 in a message about the command that it runs.
 - `obj commit` keeps more than 16 parents.
+- `awk` loses no input when `RS` was a regular expression and becomes one character
+  or empty.
 - Ctrl-C ends a game with a screen, also `canfield` and `sail`, and the game can be
   started again in the same shell. After it the shell has its own handling of `INT`,
   `TERM` and `HUP` again: traps work, and Ctrl-C and `kill` end a script.
@@ -105,6 +107,9 @@ All notable changes to bash-os are recorded here. Versions follow
   and the ways of `find` to run a command are each one function now.
 - `expand` copies text between tabs in one piece and takes half to a fifth of
   the time.
+- `awk` splits a record only as far as its fields are used, keeps the patterns that
+  it has compiled, and finds its variables without comparing names. Most programs
+  take a sixth to a half of the time; with a regular expression as `RS` a tenth.
 - `crypto pbkdf2` takes half the time.
 - `undo` and `redo` of an editor buffer, the objects that `obj` writes, minimum
   and maximum of `vec`, and the searches of `pkg` are written once each.
