@@ -19,7 +19,7 @@
 extern char **environ;
 #define NH_MORE "/etc/NetworkManager/dnsmasq-shared.d"
 
-static const char *
+const char *
 nh_program (const char *name, char path[64])
 {
     static const char *const dirs[] = { "/usr/sbin", "/usr/local/sbin", "/sbin", "/usr/bin" };
@@ -28,7 +28,7 @@ nh_program (const char *name, char path[64])
 }
 
 /* Our own signals are blocked, and must not be for others. IN: what it reads, -1 nothing. */
-static pid_t
+int
 nh_spawn (const char *path, char *const *arg, int in)
 {
     posix_spawnattr_t a;
@@ -130,18 +130,24 @@ nh_start (const struct nm_conn *c, const char *link, const unsigned char own[4],
 
 /* The end of all of it. */
 void
+nh_end (int pid)
+{
+    int status;
+    kill (pid, SIGTERM);
+    for (int i = 0; ; i++) {
+        pid_t r = waitpid (pid, &status, WNOHANG);
+        if (r == pid || (r < 0 && errno != EINTR)) break;
+        if (i == 100) kill (pid, SIGKILL);
+        usleep (10000);
+    }
+}
+
+void
 nh_stop (const char *link, int pid)
 {
     char text[128];
-    int status;
     if (pid > 0) {
-        kill (pid, SIGTERM);
-        for (int i = 0; ; i++) {
-            pid_t r = waitpid (pid, &status, WNOHANG);
-            if (r == pid || (r < 0 && errno != EINTR)) break;
-            if (i == 100) kill (pid, SIGKILL);
-            usleep (10000);
-        }
+        nh_end (pid);
         snprintf (text, sizeof text, "/run/nm-dnsmasq-%s.pid", link);
         unlink (text);
     }

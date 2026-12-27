@@ -16,7 +16,7 @@
 /* METRIC: of the routes, when the connection names none. READY: the kind can be connected here. */
 static const struct { const char *type; int dev, metric, ready; const char *name; } na_types[] = {
     { "802-3-ethernet", ND_ETHERNET, 100, 1, "Wired" }, { "802-3-ethernet", ND_VETH, 100, 1, "Wired" }, { "veth", ND_VETH, 100, 1, "Veth" }, { "dummy", ND_DUMMY, 550, 1, "Dummy" },
-    { "802-11-wireless", ND_WIFI, 600, 0, "Wi-Fi" }, { "bridge", ND_BRIDGE, 425, 1, "Bridge" }, { "bond", ND_BOND, 300, 1, "Bond" }, { "team", ND_TEAM, 350, 0, "Team" }, { "vlan", ND_VLAN, 400, 1, "VLAN" },
+    { "802-11-wireless", ND_WIFI, 600, 1, "Wi-Fi" }, { "bridge", ND_BRIDGE, 425, 1, "Bridge" }, { "bond", ND_BOND, 300, 1, "Bond" }, { "team", ND_TEAM, 350, 0, "Team" }, { "vlan", ND_VLAN, 400, 1, "VLAN" },
     { "macvlan", ND_MACVLAN, 410, 1, "MACVLAN" }, { "vxlan", ND_VXLAN, 500, 1, "VXLAN" }, { "tun", ND_TUN, 450, 1, "TUN" }, { "ip-tunnel", ND_IPTUNNEL, 675, 1, "IP tunnel" }, { "vrf", ND_VRF, 470, 1, "VRF" },
     { "wireguard", ND_WIREGUARD, 50, 1, "WireGuard" }, { "loopback", ND_LOOPBACK, 30, 0, "Loopback" }, { "generic", ND_GENERIC, 950, 0, "Generic" } };
 #define NA_TYPES (sizeof na_types / sizeof *na_types)
@@ -39,7 +39,7 @@ nd_fits (const struct nm_conn *c, const struct nd_dev *v, const struct nn_link *
     *why = "the connection is for a device with another name";
     if (name && *name && strcmp (name, l->name)) return 0;
     *why = "the connection is for a card with another address";
-    if (!strcmp (type, "802-3-ethernet") && l->permanent_len == 6) {
+    if ((!strcmp (type, "802-3-ethernet") || !strcmp (type, "802-11-wireless")) && l->permanent_len == 6) {
         if ((mac = nm_text (c, type, "mac-address")) && *mac && nm_parse_mac (mac, want, 6) == 6 && memcmp (want, l->permanent, 6)) return 0;
         not = nm_value_get (c, type, "mac-address-denylist");
         for (size_t i = 0; not && i < not->n; i++) if (nm_parse_mac (not->item[i], want, 6) == 6 && !memcmp (want, l->permanent, 6)) return 0;
@@ -55,6 +55,7 @@ nd_complete (const struct nd *d, struct nm_conn *c, const struct nd_dev *v)
     int t = na_type (v->type, NULL), used = 1;
     if (t < 0) return;
     nm_put (c, "connection", "type", na_types[t].type);                /* whatever it said */
+    if (v->type == ND_WIFI) nw_complete (c, v, d->object);
     if (!(had = nm_text (c, "connection", "uuid")) || !*had) { nm_new_uuid (text); nm_put (c, "connection", "uuid", text); }
     if (!(had = nm_text (c, "connection", "id")) || !*had) {
         for (int n = 1; used; n++) {
@@ -80,6 +81,7 @@ na_missing (const struct nm_conn *c, const struct nd_dev *v)
     if (t < 0 || !na_types[t].ready) return "connecting this kind of device is not written yet";
     if (above && *above && !nm_word_in ("bridge,bond,vrf", nm_text (c, "connection", "port-type"))) return "ports of this kind are not written yet";
     if (!strcmp (type, "wireguard") && !nm_text (c, type, "private-key")) return "the private key is missing";
+    if (!strcmp (type, "802-11-wireless") && nm_setting_get (c, "802-11-wireless-security") && nm_text (c, "802-11-wireless-security", "key-mgmt") && !nm_word_in ("none,wpa-psk,sae,owe", nm_text (c, "802-11-wireless-security", "key-mgmt"))) return "this kind of login is not written yet";
     if (nm_setting_get (c, "802-1x")) return "802.1X is not written yet";
     if (!na_known (c)) return "this method of addressing is not written yet";
     return NULL;
@@ -104,7 +106,7 @@ nd_available (struct nd *d)
         size_t n = 0;
         const char *why;
         for (size_t k = 0; l && (v->index < 0 || no_get_number (v->obj, "State") >= 30) && k < d->conns; k++)
-            if ((d->conn[k] == v->conn && !v->ours) || (!(d->conn[k]->flags & ND_OTHERS) && nd_fits (d->conn[k]->c, v, l, &why))) path[n++] = d->conn[k]->obj->path;
+            if ((d->conn[k] == v->conn && !v->ours) || (!(d->conn[k]->flags & ND_OTHERS) && nd_fits (d->conn[k]->c, v, l, &why) && (v->type != ND_WIFI || d->conn[k] == v->conn || nw_there (v, d->conn[k]->c, 0)))) path[n++] = d->conn[k]->obj->path;
         no_paths (v->obj, "AvailableConnections", path, n);
     }
     free (path);
@@ -391,8 +393,6 @@ static void
 na_step (struct nd *d, struct nd_dev *v)
 {
     struct nd_dev *above = na_above_device (d, v->next_conn->c);
-    int port = na_is_port (v->next_conn->c);
-
     struct no_obj *a = v->next;
     struct nd_conn *c = v->next_conn;
     unsigned flags = v->next_flags;
@@ -419,12 +419,24 @@ na_step (struct nd *d, struct nd_dev *v)
     if ((l = nn_find (&d->net, v->index))) { struct nn_link copy = *l; if (nk_options (v->applied, &copy, v->type)) fprintf (stderr, "NetworkManager: %s: %s\n", copy.name, strerror (errno)); na_link (d, v, &copy); }
     if (v->made && (l = nn_find (&d->net, v->index)) && !(l->flags & IFF_UP)) { nd_release (d, v, 30, 4, ND_FAILED); return; }          /* what it is on top of is down */
     na_state (d, v, 50);
-    no_number (a, "StateFlags", flags |= 4);
+    if (v->type == ND_WIFI) { v->next_flags = v->next_flags & 0x40; nw_login (d, v); return; }
+    nd_linked (d, v);
+}
+
+void
+nd_linked (struct nd *d, struct nd_dev *v)
+{
+    struct nd_dev *above = na_above_device (d, v->conn->c);
+    struct no_obj *a = v->active;
+    unsigned flags = no_get_number (a, "StateFlags") | 4;
+    struct nn_link *l;
+
+    no_number (a, "StateFlags", flags);
     na_state (d, v, 70);
     v->unplugged = v->plugged = 0;
     v->since = v->type == ND_BRIDGE || v->type == ND_BOND ? nd_now () : 0;
     if (above && na_attach (d, v, above)) { nd_release (d, v, 30, 4, ND_FAILED); return; }
-    if (port) {
+    if (na_is_port (v->conn->c)) {
         no_number (a, "StateFlags", flags |= 24);
         if ((l = nn_find (&d->net, v->index))) nd_show (d, v, l);
         if ((l = nn_find (&d->net, above->index))) nd_show (d, above, l);
@@ -506,7 +518,7 @@ na_auto (struct nd *d)
             struct nd_conn *c = d->conn[k];
             int64_t p = nm_number (c->c, "connection", "autoconnect-priority"), q = best ? nm_number (best->c, "connection", "autoconnect-priority") : 0;
             const char *wanted = nm_text (c->c, "connection", "autoconnect");
-            if (c->blocked || c->again || c->flags & ND_OTHERS || (wanted && !strcmp (wanted, "false")) || na_in_use (d, c) || !nd_fits (c->c, v, l, &why) || na_missing (c->c, v)) continue;
+            if (c->blocked || c->again || c->flags & ND_OTHERS || (wanted && !strcmp (wanted, "false")) || na_in_use (d, c) || !nd_fits (c->c, v, l, &why) || na_missing (c->c, v) || (v->type == ND_WIFI && !nw_there (v, c->c, 1))) continue;
             if (!best || p > q || (p == q && c->stamp > best->stamp)) best = c;
         }
         if (!best || !na_above_goes (d, best, 0, &why, &with, &its)) continue;
@@ -533,6 +545,8 @@ nd_steps (struct nd *d)
     int turns = 0, any;
     for (size_t i = 0; i < d->conns; i++) if (d->conn[i]->again && d->conn[i]->again <= nd_now ()) d->conn[i]->again = 0;
     np_tick (d);
+    nw_tick (d);
+    ng_tick (d);
     nd_plans (d);
     nd_defaults (d);
     do {
@@ -611,7 +625,7 @@ nd_activate (struct nd *d, const char *name, struct nb_msg *call, struct nb_in *
 
     if (add) nb_skip (in, "a{sa{sv}}"); else path = nb_get_text (in);
     device = nb_get_text (in);
-    nb_get_text (in);                                                  /* which network or which modem: not for these devices */
+    d->object = nb_get_text (in);                                      /* which network */
     if (second) {
         size_t end = nb_get_array (in, '{');
         while (in->at < end && !in->bad) {
@@ -660,6 +674,7 @@ nd_activate (struct nd *d, const char *name, struct nb_msg *call, struct nb_in *
     if ((why = na_missing (c->c, v))) return ND_REFUSE ("Failed", why);
     if (v->index < 0 && nk_type (nm_text (c->c, "connection", "type"), NULL) != v->type) return ND_REFUSE ("UnknownDevice", "the connection cannot make its device");
     if (nd_begin (d, v, c, &why)) return ND_REFUSE ("Failed", why);
+    nb_set (&v->asker, call->sender ? call->sender : "");
     a = nb_answer (call);
     nb_set (&a->sig, second ? "ooa{sv}" : add ? "oo" : "o");
     if (add) nb_text (&a->body, c->obj->path);

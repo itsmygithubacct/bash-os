@@ -17,6 +17,7 @@
 #include <linux/sockios.h>
 #include <net/if_arp.h>
 #include <poll.h>
+#include <sys/epoll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -302,6 +303,7 @@ nd_release (struct nd *d, struct nd_dev *v, unsigned state, unsigned reason, int
     v->since = 0;
     if (v->ours) {
         nu_stop (v);
+        if (v->type == ND_WIFI) nw_leave (d, v);
         if (d->leaving) na_conf_free (v); else { if (v->controller) { nn_set_controller (v->index, 0); if (!v->made) nn_set_up (v->index, 1); nd_port_gone (d, v); } na_apply (d, v, NULL); na_link_back (d, v); }
         v->ours = 0;
         nm_conn_free (v->applied);
@@ -394,6 +396,7 @@ nd_keep (struct nd *d, struct nd_dev *v, const struct nn_link *l, int ours)
     v->kept = ours;
     if (v->type != ND_ETHERNET && v->type != ND_WIFI) return;
     nd_quiet (l->name, ours, 1);
+    if (v->type == ND_WIFI && !ours) nw_stop (d, v);
     if (v->type == ND_WIFI && l->permanent_len == 6) {
         memcpy (mac, l->permanent, 6);
         if (ours) { if (getentropy (mac, 6)) return; mac[0] = (mac[0] & 0xfc) | 2; }
@@ -481,7 +484,11 @@ nd_decide (struct nd *d, struct nd_dev *v, struct nn_link *l)
     }
     if (up && above && above->active && above->type != ND_VRF) { nd_adopt (d, v, l, above, NULL); return; }
     if (up && !above && (has || (leads && ports))) { nd_adopt (d, v, l, NULL, NULL); return; }
-    if (v->type == ND_WIFI) { nd_keep (d, v, l, 1); nd_state (d, v, 20, 2); return; }      /* nothing yet that would log in */
+    if (v->type == ND_WIFI) {
+        nd_keep (d, v, l, 1);
+        if (nw_start (v, l->name) || state < 20) nd_state (d, v, 20, 2);
+        return;
+    }
     if (v->managed > 0 && !physical) { if (state < 20) nd_state (d, v, 20, 41); nd_state (d, v, 30, 0); return; }
     if (physical) {
         /* Without being up a card cannot tell whether a cable is there. */
@@ -590,9 +597,10 @@ nd_drop (struct nd *d, struct nd_dev *v)
     if (m) no_send_all (&d->tree, m);
     nd_list (d);
     if (d->tree.conns) no_flush (&d->tree);
+    nw_stop (d, v);
     if (!stays) { np_gone (d, v->obj->path); no_remove (&d->tree, v->obj); }
     for (i = 0; i < 2; i++) if (v->ip[i]) { no_remove (&d->tree, v->ip[i]); v->ip[i] = NULL; }
-    if (!stays) { free (v->noted); free (v); }
+    if (!stays) { free (v->asker); free (v->noted); free (v); }
 }
 
 /* A device for each connection that would make one, as long as there is no such link. */
@@ -1062,8 +1070,8 @@ nd_on_device (struct nd *d, struct nd_dev *v, const char *name, struct nb_msg *c
         return a;
     }
     if (!strcmp (name, "GetAccessPoints") || !strcmp (name, "GetAllAccessPoints")) return nd_copy_answer (call, v->obj, "AccessPoints");
-    if (!strcmp (name, "RequestScan")) ND_ALLOW ("wifi.scan");
-    else ND_ALLOW ("network-control");
+    if (!strcmp (name, "RequestScan")) { ND_ALLOW ("wifi.scan"); return nw_scan (d, v, call, in); }
+    ND_ALLOW ("network-control");
     if (!strcmp (name, "Reapply")) return nd_reapply (d, v, call, in);
     return ND_REFUSE ("Failed", "this is not written yet");
 }
@@ -1149,6 +1157,7 @@ nd_handler (void *data, struct no_obj *o, const struct no_api *api, const struct
     if (m->kind == 'P') return nd_set (d, o, m, call, in);
     if (o == d->manager) return nd_on_manager (d, m->name, call, in);
     if (o == d->settings) return nd_on_settings (d, m->name, call, in);
+    if (o == d->agents) return ng_on (d, m->name, call, in);
     if (!strcmp (api->name, ND_NAME ".Settings.Connection")) return nd_on_connection (d, o->of, m->name, call, in);
     if (!strncmp (api->name, ND_NAME ".Device", sizeof ND_NAME ".Device" - 1)) return nd_on_device (d, o->of, m->name, call, in);
     return ND_REFUSE ("Failed", "this is not written yet");
@@ -1221,7 +1230,7 @@ nm_service (const char *bus)
     struct nb_conn *c;
     sigset_t set, old;
     int sig, rc = 0;
-    struct pollfd *p = malloc (5 * sizeof *p);
+    struct pollfd *p = malloc (6 * sizeof *p);
 
     if (!p) abort ();
     d.tree.handler = nd_handler;
@@ -1230,6 +1239,7 @@ nm_service (const char *bus)
     if (!(c = nb_connect (bus, 1))) { fprintf (stderr, "NetworkManager: D-Bus: %s\n", strerror (errno)); nn_close (&d.net); free (p); return 1; }
     /* Before anything is touched: only one may look after the links. */
     if (nd_own (c)) { fprintf (stderr, "NetworkManager: another one is running\n"); nb_close (c); nn_close (&d.net); free (p); return 1; }
+    d.more = epoll_create1 (EPOLL_CLOEXEC);
     nd_start (&d);
     nd_conn_load (&d, 1);
     nd_stamps (&d, 0);
@@ -1249,22 +1259,23 @@ nm_service (const char *bus)
     sigprocmask (SIG_BLOCK, &set, &old);
     sig = signalfd (-1, &set, SFD_CLOEXEC);
     while (!d.stop && !c->dead) {
-        const int fixed[5] = { c->fd, d.net.fd, sig, d.radio, d.etc };
+        const int fixed[6] = { c->fd, d.net.fd, sig, d.radio, d.etc, d.more };
         int fds;
         struct nb_msg *m;
         /* Whoever asked for a connection has the answer before anything happens. */
-        while ((m = nb_next (c))) { if (nd_reply (&d, m)) nb_free (m); else no_handle (&d.tree, c, m); nd_steps (&d); }
+        while ((m = nb_next (c))) { if (nd_reply (&d, m) || ng_message (&d, m)) nb_free (m); else no_handle (&d.tree, c, m); nd_steps (&d); }
         nd_steps (&d);
         for (int turns = 0; d.net.changed && turns < 8; turns++) { nd_gone (&d); nd_sync (&d); nd_steps (&d); }       /* what we have done ourselves */
         no_flush (&d.tree);
         nz_note (&d);
         if (c->dead) break;
-        for (int i = 0; i < 5; i++) p[i] = (struct pollfd) { fixed[i], POLLIN, 0 };
+        for (int i = 0; i < 6; i++) p[i] = (struct pollfd) { fixed[i], POLLIN, 0 };
         if (c->out.n) p[0].events |= POLLOUT;
-        fds = nu_fds (&d, &p, 5);
+        fds = nu_fds (&d, &p, 6);
         if (poll (p, fds, nu_wait (&d)) < 0) { if (errno != EINTR) break; continue; }
         nb_flush (c);
-        nu_poll (&d, p + 5, fds - 5);
+        nu_poll (&d, p + 6, fds - 6);
+        if (p[5].revents) nw_poll (&d);
         if (p[2].revents) { struct signalfd_siginfo got; if (read (sig, &got, sizeof got) > 0) d.stop = 1; }
         if (p[3].revents) {
             char event[64];
@@ -1308,6 +1319,8 @@ nm_service (const char *bus)
     if (d.radio >= 0) close (d.radio);
     if (d.etc >= 0) close (d.etc);
     nd_jobs_free (&d);
+    ng_free (&d);
+    if (d.more >= 0) close (d.more);
     nn_close (&d.net);
     return rc;
 }

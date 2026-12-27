@@ -92,6 +92,7 @@ nn_on_link (struct nn *t, const struct nlmsghdr *h)
         return;
     }
     nn_attrs (a, IFLA_MAX, IFLA_RTA (m), IFLA_PAYLOAD (h));
+    if (a[IFLA_WIRELESS]) return;                  /* only an event of a radio, the rest is not in it */
     nn_string (a[IFLA_IFNAME], l.name, sizeof l.name);
     l.mtu = nn_u32 (a[IFLA_MTU], 0);
     l.controller = nn_u32 (a[IFLA_MASTER], 0);

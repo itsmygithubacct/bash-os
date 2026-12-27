@@ -437,9 +437,12 @@ na_mac (struct nd_dev *v, const struct nn_link *l, const char *text, unsigned ch
 static void
 na_set_mac (const struct nn_link *l, const unsigned char mac[6])
 {
-    if (!nn_set_mac (l->index, mac) || errno != EBUSY) return;
-    nn_set_up (l->index, 0);                       /* not every driver does it while the link is up */
-    nn_set_mac (l->index, mac);
+    if (!nn_set_mac (l->index, mac)) return;
+    if (errno == EBUSY) {
+        nn_set_up (l->index, 0);                   /* not every driver does it while the link is up */
+        if (!nn_set_mac (l->index, mac)) return;
+    }
+    fprintf (stderr, "NetworkManager: %s: its address cannot be changed: %s\n", l->name, strerror (errno));
 }
 
 void
@@ -451,7 +454,12 @@ na_link (struct nd *d, struct nd_dev *v, const struct nn_link *l)
     unsigned char mac[6];
     int ignored = six && !strcmp (six, "ignore");
 
-    if (nm_setting_get (v->applied, "802-3-ethernet") && na_mac (v, l, nm_text (v->applied, "802-3-ethernet", "cloned-mac-address"), mac) && memcmp (mac, l->mac, 6)) {
+    if (v->type == ND_WIFI) {                      /* as it is looking for networks it has another one each time */
+        const char *want = nm_text (v->applied, "802-11-wireless", "cloned-mac-address");
+        if (!want || !*want || !na_mac (v, l, want, mac)) memcpy (mac, l->permanent_len == 6 ? l->permanent : l->mac, 6);
+        if (memcmp (mac, l->mac, 6)) { nn_set_up (l->index, 0); na_set_mac (l, mac); }
+    }
+    else if (nm_setting_get (v->applied, "802-3-ethernet") && na_mac (v, l, nm_text (v->applied, "802-3-ethernet", "cloned-mac-address"), mac) && memcmp (mac, l->mac, 6)) {
         if (!v->mac_set) { memcpy (v->mac, l->mac, 6); v->mac_set = 1; }
         na_set_mac (l, mac);
     }

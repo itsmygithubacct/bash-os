@@ -31,9 +31,12 @@ struct nu_live;
    TABLE: where its routes go when the connection does not say. SINCE: when it began to wait for a port. SLEPT: networking was off. DEFAULTED: it was looked whether it gets a connection by itself. */
 struct nd_dev { int index, type, seen, managed, kept, controller; struct no_obj *obj, *ip[2], *active; struct nd_conn *conn;
     int ours, blocked, mac_set, mtu; uint32_t metric; unsigned char mac[6]; struct nd_conf *conf; struct nm_conn *applied; uint64_t applied_version; struct no_obj *next; struct nd_conn *next_conn; unsigned next_flags;
-    struct nu_live *live; struct no_obj *dhcp[2]; int64_t unplugged; char *noted; int resumed, plugged, taken, made, was; char plan[16]; uint32_t table; int64_t since; int slept, defaulted; };
+    struct nu_live *live; struct no_obj *dhcp[2]; int64_t unplugged; char *noted; int resumed, plugged, taken, made, was; char plan[16]; uint32_t table; int64_t since; int slept, defaulted;
+    void *wifi; struct ng_ask *ask; char *asker; };          /* ASKER: who wanted the connection */
 struct nd_job;
 struct nd_point;
+struct ng_agent;
+struct ng_ask;
 struct nd {
     struct no_tree tree;
     struct nn net;
@@ -45,6 +48,9 @@ struct nd {
     struct nd_point **point; size_t points; int next_point;
     struct nd_job *job; int jobs;                  /* calls that wait for an answer of PolicyKit */
     char *resolv;                                  /* what we have written there */
+    struct ng_agent **agent; size_t agent_count;
+    int more, next_ap;                             /* MORE: one descriptor for all that nm-wifi.c listens to */
+    const char *object;                            /* the network a call is about */
     const char *granted;                           /* the answer came: what may be done; "" nothing, "!" nobody could say */
 };
 
@@ -164,6 +170,32 @@ struct nn_link *nd_link (struct nd *, const struct nd_dev *);          /* for a 
 int nh_start (const struct nm_conn *, const char *link, const unsigned char own[4], int prefix, int *child, int *pid);
 void nh_stop (const char *link, int pid);
 void nh_six (void);
+const char *nh_program (const char *name, char path[64]);          /* where it is, NULL */
+int nh_spawn (const char *path, char *const *arg, int in);
+void nh_end (int pid);
+
+/* nm-wifi.c */
+int nw_start (struct nd_dev *, const char *link);
+void nw_stop (struct nd *, struct nd_dev *);
+void nw_login (struct nd *, struct nd_dev *);      /* goes on with nd_linked */
+void nw_leave (struct nd *, struct nd_dev *);
+void nw_secrets (struct nd *, struct nd_dev *, int found);
+int nw_there (const struct nd_dev *, const struct nm_conn *, int itself);
+void nw_complete (struct nm_conn *, const struct nd_dev *, const char *object);
+void nw_poll (struct nd *);
+void nw_tick (struct nd *);
+int64_t nw_wait (const struct nd *);
+struct nb_msg *nw_scan (struct nd *, struct nd_dev *, struct nb_msg *call, struct nb_in *);
+
+/* nm-agent.c */
+int ng_ask (struct nd *, struct nd_dev *, const char *setting, unsigned flags);          /* FLAGS: 1 somebody may be asked, 2 the old ones were wrong, 4 a user wanted this */
+void ng_cancel (struct nd *, struct nd_dev *);
+int ng_message (struct nd *, struct nb_msg *);
+void ng_tick (struct nd *);
+int64_t ng_wait (const struct nd *);
+void ng_forget (struct nd *, const char *who);
+void ng_free (struct nd *);
+struct nb_msg *ng_on (struct nd *, const char *name, struct nb_msg *call, struct nb_in *);
 
 /* nm-dns.c */
 void nd_dns (struct nd *);
@@ -177,6 +209,7 @@ void nd_complete (const struct nd *, struct nm_conn *, const struct nd_dev *);  
 void nd_available (struct nd *);
 void nd_steps (struct nd *);                       /* connects what is to be connected, and goes on where something has arrived */
 void nd_primary (struct nd *);
+void nd_linked (struct nd *, struct nd_dev *);     /* the link is ready, now the addresses */
 void nd_stamps (struct nd *, int write);
 
 /* nm-settings.c */

@@ -7,7 +7,7 @@ if [[ ${1:-} != inside ]]; then
   D=$(mktemp -d); trap 'rm -rf "$D"' EXIT
   cp loadables/_mbedtls/sha256.h "$D/_mbedtls_sha256.h"
   printf '#include "nm-service.h"\nint main (void) { return nm_service ("unix:path=/run/bus"); }\n' >"$D/main.c"
-  F=(loadables/_nm/nm-{active,apply,auto,lease,shared,notes,make,point,default,dns,bus,link,object,net,service,allow,radio,external,store,settings,dict,variant,conn,keyfile,check,bond,tc,team,rules,set,line}.c loadables/_mbedtls/sha256.c "$D/main.c")
+  F=(loadables/_nm/nm-{active,apply,auto,lease,shared,notes,make,point,default,wifi,agent,dns,bus,link,object,net,service,allow,radio,external,store,settings,dict,variant,conn,keyfile,check,bond,tc,team,rules,set,line}.c loadables/_mbedtls/sha256.c "$D/main.c")
   build() { printf '%s\n' "${F[@]}" | xargs -P 8 -I{} sh -c 'cc=$1 d=$2 f=$3; shift 3; exec $cc -std=gnu11 -g -O1 -Iloadables/_nm -I"$d" "$@" -c "$f" -o "$d/$(basename "$f").o"' sh "${CC:-cc}" "$D" {} "$@" && "${CC:-cc}" "$@" "$D"/*.o -o "$D/service"; }
   build -fsanitize=address,undefined -fno-sanitize-recover=all 2>/dev/null || build || exit 1
   timeout -k 5 300 unshare -Urnmpf --kill-child bash "$0" inside "$D"

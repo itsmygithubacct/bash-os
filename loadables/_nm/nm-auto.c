@@ -1109,6 +1109,8 @@ nu_wait (struct nd *d)
     }
     for (size_t i = 0; i < d->conns; i++) if (d->conn[i]->again && d->conn[i]->again < t) t = d->conn[i]->again;
     if (np_wait (d) && np_wait (d) < t) t = np_wait (d);
+    if (nw_wait (d) && nw_wait (d) < t) t = nw_wait (d);
+    if (ng_wait (d) && ng_wait (d) < t) t = ng_wait (d);
     return t == NU_NEVER ? -1 : t <= now ? 0 : t - now > 3600000 ? 3600000 : t - now;
 }
 
