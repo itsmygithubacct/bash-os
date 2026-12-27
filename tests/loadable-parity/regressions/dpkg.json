@@ -17,6 +17,15 @@
   ],
   "cases": [
     {
+      "id": "verify-block",
+      "kind": "contract",
+      "purpose": "Verify a file across the read buffer boundary and report changed and missing files",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "set -e\nexport LC_ALL=C\nmkdir -p db/info db/updates\nprintf 'Package: fixture\\nStatus: install ok installed\\nArchitecture: all\\nVersion: 1\\nMaintainer: Example <test@example.com>\\nDescription: fixture\\n' >db/status\nprintf '/good\\n/bad\\n/missing\\n' >db/info/fixture.list\nprintf 'abc' >bad\nprintf '%065537d' 0 >good\nprintf 'e862d7af6c5d127c7ff8b711e7388fcf  good\\nd41d8cd98f00b204e9800998ecf8427e  bad\\n' >db/info/fixture.md5sums\ndpkg --admindir=\"$PWD/db\" --instdir=\"$PWD\" --verify fixture\n",
+      "stdout": "??5??????   /bad\nmissing     /missing\n"
+    },
+    {
       "id": "life",
       "kind": "contract",
       "purpose": "Install, upgrade, remove and purge a package",

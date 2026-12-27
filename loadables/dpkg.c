@@ -462,6 +462,9 @@ du_verify (char **args)
 {
     int status = 0;
 
+    /* Report each discrepancy as it is found. A reader such as head can
+       finish long before we have checked another block of output. */
+    setvbuf (stdout, NULL, _IOLBF, 0);
     dk_open (DK_READ, 0);
     dk_load_tables ();
     struct dp_pkg **list = du_packages (dk_by_hash (), args, &status);

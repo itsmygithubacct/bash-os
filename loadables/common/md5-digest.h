@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* MD5 (RFC 1321) of a short salt and text, for the key digests of sort -R.
+/* MD5 (RFC 1321) for sort -R, package file checksums and other utilities.
    Not for security. */
 #ifndef BASHOS_MD5_DIGEST_H
 #define BASHOS_MD5_DIGEST_H
@@ -42,6 +42,13 @@ bos_md5_block (bos_md5 *m, const unsigned char *p)
     for (int i = 0; i < 16; i++)
         w[i] = (uint32_t) p[4 * i] | (uint32_t) p[4 * i + 1] << 8
                | (uint32_t) p[4 * i + 2] << 16 | (uint32_t) p[4 * i + 3] << 24;
+    /* With a constant round number the compiler can fold the word
+       index, rotation count and choice of boolean function. */
+#if defined (__clang__)
+#pragma clang loop unroll(full)
+#elif defined (__GNUC__) && __GNUC__ >= 8
+#pragma GCC unroll 64
+#endif
     for (int i = 0; i < 64; i++) {
         uint32_t f;
         int g, s = turn[(i / 16) * 4 + i % 4];
@@ -70,17 +77,20 @@ bos_md5_add (bos_md5 *m, const void *data, size_t n)
     size_t used = m->length % 64;
 
     m->length += n;
-    while (n) {
-        size_t take = 64 - used < n ? 64 - used : n;
-        memcpy (m->block + used, p, take);
-        p += take;
-        n -= take;
-        used += take;
-        if (used == 64) {
-            bos_md5_block (m, m->block);
-            used = 0;
-        }
+    if (used && n >= 64 - used) {
+        memcpy (m->block + used, p, 64 - used);
+        bos_md5_block (m, m->block);
+        p += 64 - used;
+        n -= 64 - used;
+        used = 0;
     }
+    while (n >= 64) {
+        bos_md5_block (m, p);
+        p += 64;
+        n -= 64;
+    }
+    if (n)
+        memcpy (m->block + used, p, n);
 }
 
 static inline void
