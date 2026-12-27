@@ -377,6 +377,7 @@
         "strings",
         "nm",
         "readelf",
+        "objdump",
         "size",
         "strip",
         "ranlib"

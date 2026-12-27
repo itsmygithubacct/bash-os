@@ -362,6 +362,7 @@ nice
 nl
 nm
 nohup
+objdump
 od
 paste
 patch

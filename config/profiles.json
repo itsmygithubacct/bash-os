@@ -132,6 +132,7 @@
       "ar",
       "nm",
       "readelf",
+      "objdump",
       "size",
       "strip",
       "dos2unix",
