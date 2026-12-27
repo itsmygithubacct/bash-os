@@ -27,6 +27,7 @@
 
 #include "_stb_stb_image.h"
 #include "loadables.h"
+#include "read-all.h"
 #include "base64.h"
 
 #define BK_MAX_DIM 10000
@@ -165,51 +166,6 @@ bk_parse_i32 (const char *s, const char *label, int *out)
 /* Read all of f, growing the buffer up to `max` bytes. If the input exceeds
    `max`, free and fail with errno=EFBIG so the caller can report "too large"
    distinctly from a read error. Bounds untrusted stdin/base64 input. */
-static unsigned char *
-bk_slurp (FILE *f, size_t *len, size_t max)
-{
-    size_t cap = 1U << 16, n = 0;
-    unsigned char *buf;
-
-    if (cap > max)
-        cap = max ? max : 1;
-    buf = (unsigned char *) malloc (cap);
-    if (!buf)
-        return NULL;
-
-    for (;;) {
-        if (n == cap) {
-            unsigned char *nb;
-            if (cap >= max) {                 /* at the limit: is there more? */
-                unsigned char probe;
-                if (fread (&probe, 1, 1, f) == 1) {
-                    free (buf);
-                    errno = EFBIG;
-                    return NULL;
-                }
-                break;                        /* exactly `max` bytes, clean EOF */
-            }
-            cap = (cap > max / 2) ? max : cap * 2;
-            nb = (unsigned char *) realloc (buf, cap);
-            if (!nb) {
-                free (buf);
-                return NULL;
-            }
-            buf = nb;
-        }
-        size_t r = fread (buf + n, 1, cap - n, f);
-        n += r;
-        if (r == 0) {
-            if (ferror (f)) {
-                free (buf);
-                return NULL;
-            }
-            break;                            /* EOF */
-        }
-    }
-    *len = n;
-    return buf;
-}
 
 static unsigned char *
 bk_b64_decode (const unsigned char *in, size_t inlen, size_t *outlen)
@@ -228,23 +184,15 @@ bk_load_image (const char *file, int is_b64, int *iw, int *ih)
     if (!is_b64 && strcmp (file, "-") != 0)
         return stbi_load (file, iw, ih, &ich, 3);
 
-    FILE *f = strcmp (file, "-") ? fopen (file, "rb") : stdin;
-    if (!f) {
-        builtin_error ("%s: %s", file, strerror (errno));
-        return NULL;
-    }
-
-    size_t rawlen = 0;
-    unsigned char *raw = bk_slurp (f, &rawlen, BK_MAX_INPUT_BYTES);
-    int slurp_errno = errno;
-    if (f != stdin)
-        fclose (f);
+    size_t rawlen;
+    unsigned char *raw = (unsigned char *) (strcmp (file, "-") ? bos_read_file (file, BK_MAX_INPUT_BYTES, &rawlen)
+                                            : bos_read_all (STDIN_FILENO, BK_MAX_INPUT_BYTES, &rawlen));
     if (!raw) {
-        if (slurp_errno == EFBIG)
+        if (errno == EFBIG)
             builtin_error ("input too large (max %llu bytes)",
                            (unsigned long long) BK_MAX_INPUT_BYTES);
         else
-            builtin_error ("read error");
+            builtin_error ("%s: %s", file, strerror (errno));
         return NULL;
     }
 

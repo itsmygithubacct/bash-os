@@ -24,6 +24,7 @@
 #include "uuid-text.h"
 #include "hex.h"
 #include "order.h"
+#include "read-all.h"
 #include "write-all.h"
 /* Last: it gives regcomp and others new names. */
 #include "sed-regex.h"

@@ -41,6 +41,7 @@
 #include "_stb_stb_image.h"
 #include "_bashtiv_blocks.h"        /* btv_half/quad/sext/oct glyph tables */
 #include "loadables.h"
+#include "read-all.h"
 #include "base64.h"
 
 #define UHALF "\xe2\x96\x80"        /* ▀ U+2580 upper half block */
@@ -193,34 +194,6 @@ tiv_b64 (const unsigned char *in, size_t inlen, size_t *outlen)
 }
 
 /* --- read an entire stream into memory -------------------------------- */
-static unsigned char *
-tiv_slurp (FILE *f, size_t *len, size_t max)
-{
-    size_t cap = 1 << 16, n = 0;
-    unsigned char *buf;
-    if (cap > max) cap = max ? max : 1;
-    buf = (unsigned char *) malloc (cap);
-    if (!buf) return NULL;
-    for (;;) {
-        if (n == cap) {
-            unsigned char *nb;
-            if (cap >= max) {                 /* at the limit: more data => too large */
-                unsigned char probe;
-                if (fread (&probe, 1, 1, f) == 1) { free (buf); errno = EFBIG; return NULL; }
-                break;
-            }
-            cap = (cap > max / 2) ? max : cap * 2;
-            nb = (unsigned char *) realloc (buf, cap);
-            if (!nb) { free (buf); return NULL; }
-            buf = nb;
-        }
-        size_t r = fread (buf + n, 1, cap - n, f);
-        n += r;
-        if (r == 0) { if (ferror (f)) { free (buf); return NULL; } break; }
-    }
-    *len = n;
-    return buf;
-}
 
 static void
 tiv_term_size (int *cols, int *rows)
@@ -303,18 +276,15 @@ tiv_builtin (WORD_LIST *list)
     if (!b64 && strcmp (file, "-") != 0) {
         img = stbi_load (file, &iw, &ih, &ich, 3);
     } else {
-        FILE *f = strcmp (file, "-") ? fopen (file, "rb") : stdin;
-        if (!f) { builtin_error ("%s: %s", file, strerror (errno)); return EXECUTION_FAILURE; }
-        size_t rawlen = 0;
-        unsigned char *raw = tiv_slurp (f, &rawlen, TIV_MAX_INPUT_BYTES);
-        int slurp_errno = errno;
-        if (f != stdin) fclose (f);
+        size_t rawlen;
+        unsigned char *raw = (unsigned char *) (strcmp (file, "-") ? bos_read_file (file, TIV_MAX_INPUT_BYTES, &rawlen)
+                                                : bos_read_all (STDIN_FILENO, TIV_MAX_INPUT_BYTES, &rawlen));
         if (!raw) {
-            if (slurp_errno == EFBIG)
+            if (errno == EFBIG)
                 builtin_error ("input too large (max %llu bytes)",
                                (unsigned long long) TIV_MAX_INPUT_BYTES);
             else
-                builtin_error ("read error");
+                builtin_error ("%s: %s", file, strerror (errno));
             return EXECUTION_FAILURE;
         }
         unsigned char *data = raw; size_t dlen = rawlen; unsigned char *dec = NULL;

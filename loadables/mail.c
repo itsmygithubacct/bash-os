@@ -74,6 +74,7 @@
 #include <arpa/inet.h>
 
 #include "loadables.h"
+#include "read-all.h"
 #include "order.h"
 
 #define BM_DEFAULT_SOCKET "/run/bash-os/mail/submit.sock"
@@ -198,31 +199,15 @@ bm_read_line (int fd, char *buf, size_t cap)
 /* Read all of fd into a malloc'd buffer (NUL-safe), capped at max bytes.
  * Stores pointer+len; returns 0 ok, -1 alloc/IO error, 1 over cap. */
 static int
-bm_read_all_fd (int fd, unsigned char **out, size_t *outlen, size_t max)
+bm_ended (void)
 {
-  size_t cap = 65536, len = 0;
-  unsigned char *buf = malloc (cap);
-  if (!buf) return -1;
-  for (;;)
-    {
-      if (len == cap)
-        {
-          if (cap >= max + 1) { free (buf); return 1; }
-          size_t ncap = cap * 2;
-          if (ncap > max + 1) ncap = max + 1;
-          unsigned char *nb = realloc (buf, ncap);
-          if (!nb) { free (buf); return -1; }
-          buf = nb; cap = ncap;
-        }
-      ssize_t r = read (fd, buf + len, cap - len);
-      if (r < 0) { if (errno == EINTR && !bm_stop) continue; free (buf); return -1; }
-      if (r == 0) break;
-      len += (size_t) r;
-      if (len > max) { free (buf); return 1; }
-    }
-  *out = buf;
-  *outlen = len;
-  return 0;
+  return bm_stop || bos_stopped ();
+}
+
+static int
+bm_read_all_fd (int fd, char **out, size_t *outlen, size_t max)
+{
+  return (*out = bos_read_until (fd, max, outlen, bm_ended)) ? 0 : errno == EFBIG ? 1 : -1;
 }
 
 /* mkdir -p with mode; EEXIST is success. */
@@ -529,7 +514,7 @@ bm_submit_cmd (WORD_LIST *args)
     if (!rcpts[i][0] || !bm_valid_address (rcpts[i])) return EX_USAGE;
 
   unsigned char *msg = NULL; size_t msglen = 0;
-  int rr = bm_read_all_fd (0, &msg, &msglen, BM_MAX_MSG);
+  int rr = bm_read_all_fd (0, (char **) &msg, &msglen, BM_MAX_MSG);
   if (rr == 1) { builtin_error ("submit: message exceeds size cap"); return BM_EX_TEMPFAIL; }
   if (rr < 0)  { builtin_error ("submit: reading message: %s", strerror (errno)); return EXECUTION_FAILURE; }
 
@@ -801,13 +786,9 @@ bm_slurp_len (const char *dir, const char *name, size_t *outlen, size_t max)
   if (snprintf (path, sizeof path, "%s/%s", dir, name) >= (int) sizeof path) return NULL;
   int fd = open (path, O_RDONLY | O_CLOEXEC);
   if (fd < 0) return NULL;
-  unsigned char *buf = NULL; size_t len = 0;
-  if (bm_read_all_fd (fd, &buf, &len, max) != 0) { close (fd); free (buf); return NULL; }
+  char *s;
+  bm_read_all_fd (fd, &s, outlen, max);
   close (fd);
-  char *s = realloc (buf, len + 1);
-  if (!s) { free (buf); return NULL; }
-  s[len] = '\0';
-  if (outlen) *outlen = len;
   return s;
 }
 
@@ -1039,12 +1020,9 @@ bm_read_text (const char *path)
 {
   int fd = open (path, O_RDONLY | O_CLOEXEC);
   if (fd < 0) return NULL;
-  unsigned char *buf = NULL; size_t len = 0;
-  if (bm_read_all_fd (fd, &buf, &len, 1 << 20) != 0) { close (fd); free (buf); return NULL; }
+  char *s;
+  bm_read_all_fd (fd, &s, NULL, 1 << 20);
   close (fd);
-  char *s = realloc (buf, len + 1);
-  if (!s) { free (buf); return NULL; }
-  s[len] = '\0';
   return s;
 }
 
@@ -2099,9 +2077,8 @@ bm_dkim_verify_cmd (WORD_LIST *args)
 
   /* slurp the message on stdin */
   unsigned char *msg = NULL; size_t mlen = 0;
-  if (bm_read_all_fd (0, &msg, &mlen, BM_MAX_MSG) != 0)
+  if (bm_read_all_fd (0, (char **) &msg, &mlen, BM_MAX_MSG) != 0)
     { builtin_error ("dkim-verify: reading message"); return EXECUTION_FAILURE; }
-  msg = realloc (msg, mlen + 1); if (!msg) return EXECUTION_FAILURE; msg[mlen] = '\0';
 
   /* split headers/body at first blank line */
   char *body = (char *) msg + mlen; char *headers = (char *) msg;

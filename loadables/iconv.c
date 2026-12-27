@@ -54,6 +54,7 @@
 #include <iconv.h>
 
 #include "loadables.h"
+#include "read-all.h"
 #include "utility-signal.h"
 #include "shim-prog-name.h"
 #include "iconv-sjis.h"
@@ -1123,29 +1124,6 @@ bic_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_
     }
 }
 
-static int
-bic_slurp (int fd, unsigned char **out, size_t *len)
-{
-    size_t cap = 65536, n = 0;
-    unsigned char *buf = malloc (cap);
-    if (!buf) return -1;
-    for (;;) {
-        if (n == cap) {
-            unsigned char *grown = cap > SIZE_MAX / 2 ? NULL : realloc (buf, cap * 2);
-            if (!grown) { free (buf); errno = ENOMEM; return -1; }
-            buf = grown;
-            cap *= 2;
-        }
-        ssize_t r = bos_read (fd, buf + n, cap - n);
-        if (r < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
-        if (r < 0) { int e = errno; free (buf); errno = e; return -1; }
-        if (r == 0) break;
-        n += (size_t) r;
-    }
-    *out = buf;
-    *len = n;
-    return 0;
-}
 
 /* Is ASCII the same bytes in charset CS? */
 static int
@@ -1446,12 +1424,11 @@ iconv_builtin (WORD_LIST *list)
         if (verbose) fprintf (stderr, "%s:\n", files[i]);
         int fd = strcmp (files[i], "-") ? open (files[i], O_RDONLY | O_CLOEXEC) : STDIN_FILENO;
         if (fd < 0) { builtin_error ("cannot open input file `%s': %s", files[i], strerror (errno)); rc = 1; missing = 1; continue; }
-        unsigned char *data;
         size_t len;
-        int read_rc = bic_slurp (fd, &data, &len);
-        if (read_rc < 0) { builtin_error ("unable to read %s: %s", files[i], strerror (errno)); rc = unread = 1; }
+        unsigned char *data = (unsigned char *) bos_read_all (fd, 0, &len);
+        if (!data) { builtin_error ("unable to read %s: %s", files[i], strerror (errno)); rc = unread = 1; }
         if (fd != STDIN_FILENO) close (fd);
-        if (read_rc < 0) continue;
+        if (!data) continue;
         int c = write_failed ? 2 : bic_convert (&st, data, len);
         free (data);
         if (c == 3) { rc = broken = 1; st.failed = 0; continue; }   /* glibc: no //IGNORE report then */

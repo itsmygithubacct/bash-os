@@ -3,6 +3,7 @@
    files, backups, and what is remembered from one session to the next. */
 #ifndef BASHOS_NANO_FILE_H
 #define BASHOS_NANO_FILE_H
+#include "read-all.h"
 
 static void nk_language (const char *name);
 
@@ -200,27 +201,10 @@ nb_convert (char *text, size_t *size)
 }
 
 /* All that FD has, or NULL with errno set. */
-static char *
-nb_slurp (int fd, size_t *size)
+static int
+nb_ended (void)
 {
-    size_t room = 65536, n = 0;
-    char *text = malloc (room + 1);
-    while (text) {
-        if (n == room) {
-            char *more = realloc (text, 2 * room + 1);
-            if (!more) { free (text); errno = ENOMEM; return NULL; }
-            text = more;
-            room *= 2;
-        }
-        ssize_t r = read (fd, text + n, room - n);
-        if (r < 0 && errno == EINTR) { if (bn_term_signal) { free (text); return NULL; } continue; }
-        if (r < 0) { int e = errno; free (text); errno = e; return NULL; }
-        if (!r) break;
-        n += (size_t) r;
-    }
-    if (text) text[n] = 0;
-    *size = n;
-    return text;
+    return bn_term_signal != 0;
 }
 
 static void
@@ -271,7 +255,7 @@ nb_read_file (const char *name, size_t *size, int *missing)
     if (S_ISDIR (st.st_mode)) { nq_alert ("\"%s\" is a directory", name); return NULL; }
     if (S_ISCHR (st.st_mode) || S_ISBLK (st.st_mode)) { nq_alert ("\"%s\" is a device file", name); return NULL; }
     int fd = open (name, O_RDONLY | O_CLOEXEC);
-    char *text = fd < 0 ? NULL : nb_slurp (fd, size);
+    char *text = fd < 0 ? NULL : bos_read_until (fd, 0, size, nb_ended);
     if (!text) nq_alert ("Error reading %s: %s", name, strerror (errno));
     if (fd >= 0) close (fd);
     return text;
@@ -369,7 +353,7 @@ nb_backup (const char *name)
         if (unlink (to) < 0 && errno != ENOENT) { }
         int out = open (to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
         size_t size;
-        char *text = out < 0 ? NULL : nb_slurp (in, &size);
+        char *text = out < 0 ? NULL : bos_read_until (in, 0, &size, nb_ended);
         bad = !text;
         for (size_t off = 0; !bad && off < size; ) {
             ssize_t w = write (out, text + off, size - off);
@@ -441,7 +425,7 @@ nb_write (const char *name, int how, int marked)
         bad = !text;
         if (!bad && how == NB_PREPEND) {
             int fd = open (name, O_RDONLY | O_CLOEXEC);
-            old = fd < 0 ? NULL : nb_slurp (fd, &old_size);
+            old = fd < 0 ? NULL : bos_read_until (fd, 0, &old_size, nb_ended);
             if (!old) { nq_alert ("Error reading %s: %s", name, strerror (errno)); if (fd >= 0) close (fd); free (text); return -1; }
             close (fd);
         }

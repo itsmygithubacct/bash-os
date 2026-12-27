@@ -57,6 +57,7 @@
 #include <wchar.h>
 
 #include "loadables.h"
+#include "read-all.h"
 #include "_libgrapheme_grapheme.h"
 #include "_libgrapheme_utf8_norm_data.h"
 #include "_bashutf8_width_data.h"
@@ -92,37 +93,11 @@ bu_size_arg (const char *s, size_t *value)
 static int
 bu_read_fd (int fd, char **data, size_t *length)
 {
-    size_t cap = 4096, used = 0;
-    char *buf = malloc (cap);
-    if (!buf) { builtin_error ("binary input: out of memory"); return -1; }
-    for (;;) {
-        if (used == cap) {
-            if (cap == BU_FD_MAX_INPUT) {
-                char extra;
-                ssize_t n;
-                do n = read (fd, &extra, 1); while (n < 0 && errno == EINTR);
-                if (n == 0) break;
-                if (n < 0) builtin_error ("read fd %d: %s", fd, strerror (errno));
-                else builtin_error ("binary input exceeds 16 MiB");
-                free (buf);
-                return -1;
-            }
-            size_t grown_cap = cap * 2;
-            char *grown = realloc (buf, grown_cap);
-            if (!grown) { builtin_error ("binary input: out of memory"); free (buf); return -1; }
-            buf = grown; cap = grown_cap;
-        }
-        ssize_t n = read (fd, buf + used, cap - used);
-        if (n < 0 && errno == EINTR) continue;
-        if (n < 0) {
-            builtin_error ("read fd %d: %s", fd, strerror (errno));
-            free (buf); return -1;
-        }
-        if (n == 0) break;
-        used += (size_t) n;
-    }
-    *data = buf; *length = used;
-    return 0;
+    if ((*data = bos_read_all (fd, BU_FD_MAX_INPUT, length))) return 0;
+    if (errno == EFBIG) builtin_error ("binary input exceeds 16 MiB");
+    else if (errno == ENOMEM) builtin_error ("binary input: out of memory");
+    else builtin_error ("read fd %d: %s", fd, strerror (errno));
+    return -1;
 }
 
 static int

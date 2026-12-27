@@ -42,6 +42,7 @@
 #include "_bashldap_tls.h"
 
 #include "loadables.h"
+#include "read-all.h"
 #include "hex.h"
 
 #define BL_LDAP_MAX_MSG      (256U * 1024U)
@@ -1072,40 +1073,15 @@ bl_conn_read_message (bl_conn *c, bl_buf *out)
 static char *
 bl_read_file_cap (const char *path, size_t cap)
 {
-  int fd = open (path, O_RDONLY);
-  char *buf;
-  size_t len = 0;
-  if (fd < 0) {
-    builtin_error ("ldap: open %s: %s", path, strerror (errno));
-    return NULL;
-  }
-  buf = (char *) malloc (cap + 1);
+  size_t len;
+  char *buf = bos_read_file (path, cap - 1, &len);
   if (!buf) {
-    close (fd);
-    builtin_error ("ldap: out of memory");
+    if (errno == EFBIG)
+      builtin_error ("ldap: password file too large");
+    else
+      builtin_error ("ldap: read %s: %s", path, strerror (errno));
     return NULL;
   }
-  for (;;) {
-    ssize_t n = read (fd, buf + len, cap - len);
-    if (n < 0 && errno == EINTR)
-      continue;
-    if (n < 0) {
-      builtin_error ("ldap: read %s: %s", path, strerror (errno));
-      close (fd);
-      free (buf);
-      return NULL;
-    }
-    if (n == 0)
-      break;
-    len += (size_t) n;
-    if (len == cap) {
-      builtin_error ("ldap: password file too large");
-      close (fd);
-      free (buf);
-      return NULL;
-    }
-  }
-  close (fd);
   while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r'))
     len--;
   buf[len] = '\0';

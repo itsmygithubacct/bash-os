@@ -26,6 +26,7 @@
 
 #include "_stb_stb_image.h"
 #include "loadables.h"
+#include "read-all.h"
 #include "base64.h"
 
 #define BSX_MAX_INPUT_BYTES (64ULL * 1024 * 1024)
@@ -60,24 +61,6 @@ bsx_resize (const unsigned char *src, int sw, int sh, int dw, int dh)
 }
 
 /* read a whole stream, bounded */
-static unsigned char *
-bsx_slurp (FILE *f, size_t *outlen, unsigned long long cap)
-{
-    size_t cap0 = 1 << 16, len = 0;
-    unsigned char *buf = (unsigned char *) malloc (cap0);
-    if (!buf) return NULL;
-    for (;;) {
-        if (len == cap0) {
-            if ((unsigned long long) cap0 >= cap) { free (buf); errno = EFBIG; return NULL; }
-            cap0 <<= 1; unsigned char *nb = (unsigned char *) realloc (buf, cap0);
-            if (!nb) { free (buf); return NULL; } buf = nb;
-        }
-        size_t got = fread (buf + len, 1, cap0 - len, f);
-        len += got;
-        if (got == 0) { if (ferror (f)) { free (buf); return NULL; } break; }
-    }
-    *outlen = len; return buf;
-}
 
 /* minimal base64 decode */
 static unsigned char *
@@ -135,11 +118,14 @@ sixel_builtin (WORD_LIST *list)
     if (!b64 && strcmp (file, "-") != 0) {
         img = stbi_load (file, &iw, &ih, &ich, 3);
     } else {
-        FILE *f = strcmp (file, "-") ? fopen (file, "rb") : stdin;
-        if (!f) { builtin_error ("%s: %s", file, strerror (errno)); return EXECUTION_FAILURE; }
-        size_t rawlen = 0; unsigned char *raw = bsx_slurp (f, &rawlen, BSX_MAX_INPUT_BYTES);
-        int e = errno; if (f != stdin) fclose (f);
-        if (!raw) { builtin_error (e == EFBIG ? "input too large" : "read error"); return EXECUTION_FAILURE; }
+        size_t rawlen;
+        unsigned char *raw = (unsigned char *) (strcmp (file, "-") ? bos_read_file (file, BSX_MAX_INPUT_BYTES, &rawlen)
+                                                : bos_read_all (STDIN_FILENO, BSX_MAX_INPUT_BYTES, &rawlen));
+        if (!raw) {
+            if (errno == EFBIG) builtin_error ("input too large");
+            else builtin_error ("%s: %s", file, strerror (errno));
+            return EXECUTION_FAILURE;
+        }
         unsigned char *data = raw, *dec = NULL; size_t dlen = rawlen;
         if (b64) { size_t bl = 0; dec = bsx_b64 (raw, rawlen, &bl);
             if (!dec) { free (raw); builtin_error ("base64 decode failed"); return EXECUTION_FAILURE; }

@@ -39,6 +39,7 @@
 #include <stdbool.h>
 
 #include "loadables.h"
+#include "read-all.h"
 #include "_tree_sitter_api.h"
 #include "ts-lines.h"
 
@@ -420,32 +421,11 @@ bashts_language_list_cmd (WORD_LIST *args)
 
 /* Slurp stdin into a malloc'd buffer. Returns 0 on success with
    *out and *len set; -1 on read error. */
-static int
-bashts_slurp_fd (int fd, char **out, size_t *len)
-{
-    size_t cap = 4096, used = 0;
-    char *buf = malloc (cap);
-    if (!buf) return -1;
-    ssize_t n;
-    while ((n = read (fd, buf + used, cap - used)) > 0) {
-        used += (size_t) n;
-        if (used == cap) {
-            cap *= 2;
-            char *nb = realloc (buf, cap);
-            if (!nb) { free (buf); return -1; }
-            buf = nb;
-        }
-    }
-    if (n < 0) { free (buf); return -1; }
-    *out = buf;
-    *len = used;
-    return 0;
-}
 
 static int
 bashts_slurp_stdin (char **out, size_t *len)
 {
-    return bashts_slurp_fd (STDIN_FILENO, out, len);
+    return (*out = bos_read_all (STDIN_FILENO, 0, len)) ? 0 : -1;
 }
 
 /* `ts parse -L LANG` — parse stdin via LANG grammar, emit the
@@ -1210,9 +1190,9 @@ bashts_highlight_fd (const char *lang_name, int span_mode, int fd)
         return EXECUTION_FAILURE;
     }
 
-    char *src = NULL;
-    size_t srclen = 0;
-    if (bashts_slurp_fd (fd, &src, &srclen) < 0) {
+    size_t srclen;
+    char *src = bos_read_all (fd, 0, &srclen);
+    if (!src) {
         builtin_error ("highlight: input read failed");
         return EXECUTION_FAILURE;
     }

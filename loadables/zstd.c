@@ -47,6 +47,7 @@
 #include <dirent.h>
 #include <time.h>
 #include "loadables.h"
+#include "read-all.h"
 #include "clock.h"
 #include "order.h"
 #include "utility-signal.h"
@@ -319,25 +320,8 @@ zs_window_log (size_t size)
 static int
 zs_slurp (const char *name, unsigned char **buf, size_t *len)
 {
-  size_t cap = 0; int fd = open (name, O_RDONLY);
-  *buf = NULL; *len = 0;
-  if (fd < 0) { builtin_error ("%s: %s", name, strerror (errno)); return -1; }
-  for (;;)
-    {
-      ssize_t n;
-      if (*len == cap)
-        {
-          unsigned char *nb = realloc (*buf, cap = cap ? cap * 2 : ZS_CHUNK);
-          if (!nb) { builtin_error ("%s: out of memory", name); break; }
-          *buf = nb;
-        }
-      n = read (fd, *buf + *len, cap - *len);
-      if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
-      if (n < 0) { builtin_error ("%s: read: %s", name, strerror (errno)); break; }
-      if (n == 0) { close (fd); return 0; }
-      *len += (size_t) n;
-    }
-  close (fd); free (*buf); *buf = NULL;
+  if ((*buf = (unsigned char *) bos_read_file (name, 0, len))) return 0;
+  builtin_error ("%s: %s", name, strerror (errno));
   return -1;
 }
 

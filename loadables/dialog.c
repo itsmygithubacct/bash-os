@@ -119,6 +119,7 @@
 #include <signal.h>
 
 #include "loadables.h"
+#include "read-all.h"
 
 /* Shared CSI/SS3 key decoder (the inline ESC/CSI parser body was lifted
  * to scripts/loadables/_bl_key/bl_key.{c,h} in 2026-05-18 so less /
@@ -1604,47 +1605,10 @@ bd_read_file_body(const char *file, char **out, size_t *out_len,
         }
     }
 
-    size_t cap = 8192;
-    size_t len = 0;
-    char *buf = malloc(cap + 1);
-    if (!buf) {
-        close(fd);
-        return -1;
-    }
-
-    for (;;) {
-        if (len == cap) {
-            size_t ncap = cap * 2;
-            if (ncap < cap) {
-                free(buf);
-                close(fd);
-                return -1;
-            }
-            char *nbuf = realloc(buf, ncap + 1);
-            if (!nbuf) {
-                free(buf);
-                close(fd);
-                return -1;
-            }
-            buf = nbuf;
-            cap = ncap;
-        }
-        ssize_t n = read(fd, buf + len, cap - len);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            if (!quiet) builtin_error("%s: %s", file, strerror(errno));
-            free(buf);
-            close(fd);
-            return -1;
-        }
-        if (n == 0) break;
-        len += (size_t) n;
-    }
+    *out = bos_read_all(fd, 0, out_len);
+    if (!*out && !quiet) builtin_error("%s: %s", file, strerror(errno));
     close(fd);
-    buf[len] = '\0';
-    *out = buf;
-    *out_len = len;
-    return 0;
+    return *out ? 0 : -1;
 }
 
 static int

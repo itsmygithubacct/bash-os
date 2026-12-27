@@ -77,6 +77,7 @@
 #include <fcntl.h>
 
 #include "loadables.h"
+#include "read-all.h"
 #include "base64.h"
 #include "hex.h"
 #include "command-run.h"
@@ -99,26 +100,9 @@
 static int
 ba_slurp_file (const char *path, unsigned char **out, size_t *out_len)
 {
-    int fd = open (path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) { builtin_error ("open %s: %s", path, strerror (errno)); return -1; }
-    size_t cap = 4096, len = 0;
-    unsigned char *buf = malloc (cap);
-    if (!buf) { close (fd); builtin_error ("malloc"); return -1; }
-    for (;;) {
-        if (len == cap) { cap *= 2;
-            unsigned char *n = realloc (buf, cap);
-            if (!n) { free (buf); close (fd); builtin_error ("realloc"); return -1; }
-            buf = n; }
-        ssize_t r = read (fd, buf + len, cap - len);
-        if (r < 0) { if (errno == EINTR) continue;
-                     free (buf); close (fd);
-                     builtin_error ("read %s: %s", path, strerror (errno)); return -1; }
-        if (r == 0) break;
-        len += (size_t) r;
-    }
-    close (fd);
-    *out = buf; *out_len = len;
-    return 0;
+    if ((*out = (unsigned char *) bos_read_file (path, 0, out_len))) return 0;
+    builtin_error ("read %s: %s", path, strerror (errno));
+    return -1;
 }
 
 /* Base64URL encode (no padding) — RFC 4648 §5, JOSE convention. */

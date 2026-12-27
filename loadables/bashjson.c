@@ -85,6 +85,7 @@
 #define BJ_HARD_MAX_NESTING 4096
 
 #include "loadables.h"
+#include "read-all.h"
 
 typedef struct {
   int strict_json;
@@ -95,32 +96,7 @@ typedef struct {
 static int
 bj_slurp_stdin (char **out_buf, size_t *out_len)
 {
-  size_t cap = 8192, n = 0;
-  char *buf = malloc (cap);
-  if (!buf) return -1;
-  for (;;)
-    {
-      if (n + 4096 > cap)
-        {
-          cap *= 2;
-          char *nb = realloc (buf, cap);
-          if (!nb) { free (buf); return -1; }
-          buf = nb;
-        }
-      ssize_t k = read (STDIN_FILENO, buf + n, cap - n);
-      if (k < 0)
-        {
-          if (errno == EINTR) continue;
-          free (buf);
-          return -1;
-        }
-      if (k == 0) break;
-      n += (size_t) k;
-    }
-  buf[n] = '\0';
-  *out_buf = buf;
-  *out_len = n;
-  return 0;
+  return (*out_buf = bos_read_all (STDIN_FILENO, 0, out_len)) ? 0 : -1;
 }
 
 /* ---- Token utilities ------------------------------------------------ */

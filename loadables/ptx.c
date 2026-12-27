@@ -58,6 +58,7 @@
 #include <limits.h>
 
 #include "loadables.h"
+#include "read-all.h"
 #include "utility-signal.h"
 #include "name-error.h"
 #include "gnu-longopt.h"
@@ -242,32 +243,16 @@ px_compile (px_state *st, regex_t *re, const char *emacs)
 static int
 px_slurp (const char *file, px_text *t)
 {
-    int fd = (!file || !strcmp (file, "-")) ? 0 : open (file, O_RDONLY);
-    size_t cap = 8192, len = 0;
-    char *buf;
+    size_t len;
+    int in = !file || !strcmp (file, "-");
 
-    if (fd < 0) { bos_name_error (file, errno); return -1; }
-    buf = malloc (cap + 1);
-    if (!buf) { if (fd) close (fd); builtin_error ("memory exhausted"); return -1; }
-    for (;;) {
-        ssize_t r;
-        if (len == cap) {
-            char *nb = realloc (buf, cap * 2 + 1);
-            if (!nb) { free (buf); if (fd) close (fd); builtin_error ("memory exhausted"); return -1; }
-            buf = nb; cap *= 2;
-        }
-        r = bos_read (fd, buf + len, cap - len);
-        if (r < 0) {
-            if (errno == EINTR && !bos_program_is_dead ()) continue;
-            bos_name_error (file && strcmp (file, "-") ? file : "-", errno);
-            free (buf); if (fd) close (fd); return -1;
-        }
-        if (r == 0) break;
-        len += (size_t) r;
+    t->buf = in ? bos_read_all (0, 0, &len) : bos_read_file (file, 0, &len);
+    if (!t->buf) {
+        if (errno == ENOMEM) builtin_error ("memory exhausted");
+        else bos_name_error (in ? "-" : file, errno);
+        return -1;
     }
-    if (fd) close (fd);
-    buf[len] = '\0';
-    t->buf = buf; t->len = (long) len;
+    t->len = (long) len;
     return 0;
 }
 
@@ -825,7 +810,7 @@ ptx_builtin (WORD_LIST *list)
     }
 
     px_sort_state = &st;
-    qsort (st.occ, st.nocc, sizeof *st.occ, px_cmp_occ);
+    if (st.nocc) qsort (st.occ, st.nocc, sizeof *st.occ, px_cmp_occ);
 
     /* Field widths. */
     if (st.auto_ref) {

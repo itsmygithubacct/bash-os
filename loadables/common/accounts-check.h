@@ -3,6 +3,7 @@
    vigr and expiry; a part of useradd.c. */
 #ifndef BASHOS_ACCOUNTS_CHECK_H
 #define BASHOS_ACCOUNTS_CHECK_H
+#include "read-all.h"
 
 /* ---- pwck and grpck ---- */
 
@@ -414,24 +415,6 @@ ac_convert (WORD_LIST *list)
 
 /* ---- vipw and vigr ---- */
 
-static char *
-vp_read (const char *path, size_t *size)
-{
-    FILE *in = fopen (path, "re");
-    char *text = NULL;
-    size_t cap = 0, n = 0, got;
-    if (!in)
-        return NULL;
-    do {
-        if (n + 1 >= cap && !(text = realloc (text, cap = cap * 2 + 65536)))
-            ac_die (1, "%s", strerror (ENOMEM));
-        got = fread (text + n, 1, cap - n - 1, in);
-        n += got;
-    } while (got);
-    fclose (in);
-    *size = n;
-    return text;
-}
 
 static void vp_end (const char *, const char *, int) __attribute__ ((noreturn));
 static void
@@ -478,7 +461,7 @@ ac_vipw (WORD_LIST *list)
         ac_say ("Couldn't lock file: %s", strerror (errno));
         vp_end (d->path, NULL, 5);
     }
-    char *edit = ac_text ("%s.edit", d->path), *old = vp_read (d->path, &before);
+    char *edit = ac_text ("%s.edit", d->path), *old = bos_read_file (d->path, 0, &before);
     FILE *out = old ? ac_create (edit, &st) : NULL;
     if (!out) {
         ac_say ("Couldn't make backup: %s", strerror (errno));
@@ -526,7 +509,7 @@ ac_vipw (WORD_LIST *list)
         ac_say ("%s returned with status %d", editor, WEXITSTATUS (status));
         vp_end (d->path, edit, WEXITSTATUS (status));
     }
-    char *new = vp_read (edit, &after);
+    char *new = bos_read_file (edit, 0, &after);
     if (!new) {
         ac_say ("%s: %s", edit, strerror (errno));
         vp_end (d->path, NULL, 1);

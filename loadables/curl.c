@@ -84,6 +84,7 @@
 #include <arpa/inet.h>
 
 #include "loadables.h"
+#include "read-all.h"
 #include "base64.h"
 #include "command-run.h"
 #include "dns-label.h"
@@ -1170,36 +1171,6 @@ bc_build_request (bc_opts *o, const bc_url *u, size_t *out_len)
   return req;
 }
 
-static int
-bc_slurp_fd_string (int fd, char **out, size_t *out_len)
-{
-  size_t cap = 4096, len = 0;
-  char *buf = malloc (cap + 1);
-  if (!buf) { bc_error ("out of memory"); return -1; }
-  for (;;)
-    {
-      if (len == cap)
-        {
-          if (cap >= BCURL_MAX_REQUEST)
-            { free (buf); bc_error ("stdin body exceeds %d bytes", BCURL_MAX_REQUEST); return -1; }
-          size_t ncap = cap * 2;
-          if (ncap > BCURL_MAX_REQUEST) ncap = BCURL_MAX_REQUEST;
-          char *nb = realloc (buf, ncap + 1);
-          if (!nb) { free (buf); bc_error ("out of memory"); return -1; }
-          buf = nb; cap = ncap;
-        }
-      ssize_t r = read (fd, buf + len, cap - len);
-      if (r < 0)
-        { if (errno == EINTR && !bc_stopped ()) continue;
-          free (buf); return -1; }
-      if (r == 0) break;
-      len += (size_t) r;
-    }
-  buf[len] = '\0';
-  *out = buf;
-  *out_len = len;
-  return 0;
-}
 
 /* ---- cookies ---- */
 
@@ -5139,7 +5110,9 @@ bc_read_data_file (const char *arg, char **out, size_t *out_len)
     }
   struct stat st;
   int once = from_stdin || fstat (fd, &st) < 0 || !S_ISREG (st.st_mode);
-  int rc = bc_slurp_fd_string (fd, out, out_len) < 0 ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+  int rc = (*out = bos_read_all (fd, BCURL_MAX_REQUEST, out_len)) ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
+  if (rc && errno == EFBIG) bc_error ("stdin body exceeds %d bytes", BCURL_MAX_REQUEST);
+  else if (rc && errno == ENOMEM) bc_error ("out of memory");
   if (!from_stdin) close (fd);
   if (rc == EXECUTION_SUCCESS && once)
     {

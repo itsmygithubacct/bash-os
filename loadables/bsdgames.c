@@ -28,6 +28,7 @@
 
 #define NEED_FPURGE_DECL
 #include "loadables.h"
+#include "read-all.h"
 
 #define BSDG_DATA_ROOT  "/usr/share/games/bsdgames"
 #define BSDG_DOCS_ROOT  "/docs/bash-os/games"
@@ -10548,32 +10549,6 @@ static void bg_fortune_free (bg_fortune_coll *c) {
 /* Read an entire file into a freshly malloc'd, NUL-terminated buffer. Returns
  * the buffer (caller frees) and stores the byte length in *out_len, or NULL on
  * error. */
-static char *bg_fortune_slurp (const char *path, long *out_len) {
-    FILE *f = fopen (path, "rb");
-    char *buf;
-    long cap = 4096, used = 0;
-    size_t got;
-
-    if (f == NULL)
-        return NULL;
-    buf = (char *) malloc ((size_t) cap);
-    if (buf == NULL) { fclose (f); return NULL; }
-    while ((got = fread (buf + used, 1, (size_t) (cap - used), f)) > 0) {
-        used += (long) got;
-        if (used == cap) {
-            cap *= 2;
-            {
-                char *nb = (char *) realloc (buf, (size_t) cap);
-                if (nb == NULL) { free (buf); fclose (f); return NULL; }
-                buf = nb;
-            }
-        }
-    }
-    fclose (f);
-    buf[used] = '\0';
-    *out_len = used;
-    return buf;
-}
 
 /* Print fortune index k of collection c verbatim. */
 static void bg_fortune_print (const bg_fortune_coll *c, int k) {
@@ -10595,7 +10570,7 @@ static int bsdg_fortune (int argc, char **argv) {
     const char *file = NULL;
     int i;
     char *owned = NULL;                 /* slurped file buffer to free */
-    long owned_len = 0;
+    size_t owned_len = 0;
     bg_fortune_coll coll;
     int rc = 0;
 
@@ -10672,7 +10647,7 @@ static int bsdg_fortune (int argc, char **argv) {
 
     /* Load the collection: explicit file, else the built-in block. */
     if (file != NULL) {
-        owned = bg_fortune_slurp (file, &owned_len);
+        owned = bos_read_file (file, 0, &owned_len);
         if (owned == NULL) {
             fprintf (stderr, "fortune: %s: cannot open\n", file);
             return 1;
@@ -10808,7 +10783,7 @@ static int bsdg_strfile (int argc, char **argv) {
     char outbuf[1024];
     const char *outfile;
     char *text = NULL;
-    long len = 0;
+    size_t len = 0;
     bg_fortune_coll coll;
     FILE *outf;
     uint32_t numstr, longlen = 0, shortlen = 0xffffffffu, flags = 0;
@@ -10857,7 +10832,9 @@ static int bsdg_strfile (int argc, char **argv) {
         return bg_strfile_usage (stderr, 2);
     }
 
-    text = bg_fortune_slurp (infile, &len);
+    text = bos_read_file (infile, 0, &len);
+    if (text == NULL && errno == EISDIR)    /* no entries, as with the original */
+        text = calloc (1, 1);
     if (text == NULL) {
         fprintf (stderr, "strfile: %s: cannot open\n", infile);
         return 1;

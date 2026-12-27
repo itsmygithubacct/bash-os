@@ -2972,7 +2972,7 @@ nk_read_input (void)
         printf ("Reading data from keyboard; type ^D or ^D^D to finish.\n");
         fflush (stdout);
     }
-    char *text = nb_slurp (STDIN_FILENO, &n);
+    char *text = bos_read_until (STDIN_FILENO, 0, &n, nb_ended);
     if (!text) return -1;
     if (nb_new () < 0) { free (text); return -1; }
     int format = nb_convert (text, &n);

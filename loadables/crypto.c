@@ -175,6 +175,7 @@
 
 #include "_bashcrypto_aead.h"
 #include "loadables.h"
+#include "read-all.h"
 #include "hex.h"
 #include "byte-order.h"
 
@@ -271,7 +272,7 @@ bc_slurp_fd (int fd, unsigned char **out_buf, size_t *out_len)
       ssize_t r = read (fd, buf + len, cap - len);
       if (r < 0)
         {
-          if (errno == EINTR) continue;
+          if (errno == EINTR && !bos_stopped ()) continue;
           builtin_error ("read: %s", strerror (errno));
           goto fail;
         }
@@ -2427,64 +2428,6 @@ bc_set_socket_timeout_ms (int fd, int timeout_ms)
   return 0;
 }
 
-static int
-bc_slurp_fd_cap (int fd, unsigned char **out_buf, size_t *out_len, size_t cap_limit)
-{
-  size_t cap = 4096, len = 0;
-  if (cap_limit > 0 && cap > cap_limit)
-    cap = cap_limit;
-  unsigned char *buf = malloc (cap ? cap : 1);
-  if (!buf) { builtin_error ("malloc"); return -1; }
-  for (;;)
-    {
-      if (cap_limit > 0 && len >= cap_limit)
-        {
-          unsigned char probe;
-          ssize_t r;
-          do { r = read (fd, &probe, 1); } while (r < 0 && errno == EINTR);
-          if (r > 0)
-            {
-              free (buf);
-              builtin_error ("tls connect: stdin exceeds --max-request=%zu", cap_limit);
-              return -1;
-            }
-          if (r < 0)
-            {
-              free (buf);
-              builtin_error ("read: %s", strerror (errno));
-              return -1;
-            }
-          break;
-        }
-      if (len == cap)
-        {
-          size_t ncap = cap * 2;
-          if (cap_limit > 0 && ncap > cap_limit)
-            ncap = cap_limit;
-          if (ncap <= cap)
-            ncap = cap + 1;
-          unsigned char *n = realloc (buf, ncap);
-          if (!n) { free (buf); builtin_error ("realloc"); return -1; }
-          buf = n;
-          cap = ncap;
-        }
-      size_t want = cap - len;
-      if (cap_limit > 0 && want > cap_limit - len)
-        want = cap_limit - len;
-      ssize_t r = read (fd, buf + len, want);
-      if (r < 0)
-        {
-          if (errno == EINTR) continue;
-          free (buf); builtin_error ("read: %s", strerror (errno));
-          return -1;
-        }
-      if (r == 0) break;
-      len += (size_t) r;
-    }
-  *out_buf = buf;
-  *out_len = len;
-  return 0;
-}
 
 /* ============================================================== *
  * Stage 19: mbedTLS TLS-1.2/1.3 client implementation.           *
@@ -2776,7 +2719,12 @@ bc_tls_connect_mbedtls_cmd (WORD_LIST *args)
      accidental huge pipe from turning TLS connect into unbounded heap growth;
      --max-request 0 restores the old unbounded behavior for explicit callers. */
   unsigned char *req; size_t req_len;
-  if (bc_slurp_fd_cap (STDIN_FILENO, &req, &req_len, max_request) < 0) return EXECUTION_FAILURE;
+  if (!(req = (unsigned char *) bos_read_all (STDIN_FILENO, max_request, &req_len)))
+    {
+      if (errno == EFBIG) builtin_error ("tls connect: stdin exceeds --max-request=%zu", max_request);
+      else builtin_error ("read: %s", strerror (errno));
+      return EXECUTION_FAILURE;
+    }
 
   /* TCP connect. */
   int sock = use_fd >= 0 ? use_fd : bc_tcp_connect_timeout (host, port, io_timeout_ms);

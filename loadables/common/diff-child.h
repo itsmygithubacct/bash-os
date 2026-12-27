@@ -5,6 +5,7 @@
 #define BASHOS_DIFF_CHILD_H
 
 #include <errno.h>
+#include "read-all.h"
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,36 +49,7 @@ dc_scratch (void)
 static inline int
 dc_read_all (int fd, struct dc_text *t)
 {
-    size_t cap = 65536;
-    t->len = 0;
-    if (!(t->data = malloc (cap)))
-        return -1;
-    for (;;) {
-        if (t->len == cap) {
-            char *g = cap > (size_t) -1 / 2 ? NULL : realloc (t->data, cap * 2);
-            if (!g) {
-                errno = ENOMEM;
-                goto fail;
-            }
-            t->data = g;
-            cap *= 2;
-        }
-        ssize_t n = read (fd, t->data + t->len, cap - t->len);
-        if (n < 0 && errno == EINTR && !bos_program_is_dead () && !interrupt_state)
-            continue;
-        if (n < 0)
-            goto fail;
-        if (n == 0)
-            return 0;
-        t->len += (size_t) n;
-    }
-fail:;
-    int err = errno;
-    free (t->data);
-    t->data = NULL;
-    t->len = 0;
-    errno = err;
-    return -1;
+    return (t->data = bos_read_all (fd, 0, &t->len)) ? 0 : -1;
 }
 
 /* The lines of T; NULL without memory. */

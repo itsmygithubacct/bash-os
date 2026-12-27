@@ -54,6 +54,7 @@
 #include <linux/genetlink.h>
 
 #include "loadables.h"
+#include "read-all.h"
 #include "_mbedtls_base64.h"
 #include "_mbedtls_x25519.h"
 
@@ -128,29 +129,6 @@ enum bw_allowedip_attr {
  * helpers: I/O, base64 (standard alphabet), x25519                     *
  * ------------------------------------------------------------------- */
 
-static int
-bw_slurp_fd (int fd, unsigned char **out_buf, size_t *out_len)
-{
-    size_t cap = 1024, len = 0;
-    unsigned char *buf = malloc (cap);
-    if (!buf) { builtin_error ("malloc"); return -1; }
-    for (;;) {
-        if (len == cap) {
-            cap *= 2;
-            unsigned char *n = realloc (buf, cap);
-            if (!n) { free (buf); builtin_error ("realloc"); return -1; }
-            buf = n;
-        }
-        ssize_t r = read (fd, buf + len, cap - len);
-        if (r < 0) { if (errno == EINTR) continue;
-                     free (buf); builtin_error ("read: %s", strerror (errno));
-                     return -1; }
-        if (r == 0) break;
-        len += (size_t) r;
-    }
-    *out_buf = buf; *out_len = len;
-    return 0;
-}
 
 static int
 bw_random_bytes (unsigned char *buf, size_t n)
@@ -507,8 +485,9 @@ static int
 bw_pubkey_cmd (WORD_LIST *args)
 {
     (void) args;
-    unsigned char *in; size_t inlen;
-    if (bw_slurp_fd (STDIN_FILENO, &in, &inlen) < 0) return EXECUTION_FAILURE;
+    size_t inlen;
+    unsigned char *in = (unsigned char *) bos_read_all (STDIN_FILENO, 0, &inlen);
+    if (!in) { builtin_error ("read: %s", strerror (errno)); return EXECUTION_FAILURE; }
     inlen = bw_trim_ws (in, inlen);
     in[inlen] = 0;
     unsigned char sk[BW_KEY_LEN], pk[BW_KEY_LEN];
