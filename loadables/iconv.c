@@ -1147,6 +1147,28 @@ bic_slurp (int fd, unsigned char **out, size_t *len)
     return 0;
 }
 
+/* Is ASCII the same bytes in charset CS? */
+static int
+bic_has_ascii (int cs)
+{
+    return cs == CS_UTF8 || cs == CS_ASCII || cs == CS_LATIN1 || cs == CS_LATIN2 || cs == CS_LATIN9
+        || cs == CS_CP1251 || cs == CS_CP1252;
+}
+
+/* How many bytes of ASCII are at P? */
+static size_t
+bic_ascii_run (const unsigned char *p, size_t n)
+{
+    size_t i = 0;
+    uint64_t eight;
+    for (; n - i >= sizeof eight; i += sizeof eight) {
+        memcpy (&eight, p + i, sizeof eight);
+        if (eight & UINT64_C (0x8080808080808080)) break;
+    }
+    while (i < n && p[i] < 0x80) i++;
+    return i;
+}
+
 /* Convert one input. Returns 0, 1 (stopped on bad input), 2 (write error),
    3 (truncated at the end: glibc reports it, with -c too, drops the partial
    character and goes on with the next input). Positions count from the
@@ -1155,10 +1177,16 @@ static int
 bic_convert (bic_state *st, const unsigned char *p, size_t n)
 {
     size_t i = 0;
+    int as_it_is = bic_has_ascii (st->from) && bic_has_ascii (st->to);
     st->in_order = 0;
     while (i < n) {
         uint32_t cp;
-        size_t used = 0;
+        size_t used = as_it_is ? bic_ascii_run (p + i, n - i) : 0;
+        if (used) {
+            if (bic_put (st, p + i, used) < 0) return 2;
+            i += used;
+            continue;
+        }
         int d = bic_decode (st, p + i, n - i, &cp, &used);
         if (d == 3) { i += used; continue; }   /* shift bytes or byte order mark */
         if (d == 2) {
