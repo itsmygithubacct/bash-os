@@ -219,6 +219,10 @@ fsck.fat|fsck.fat [OPTION]... DEVICE
 mkdosfs|mkdosfs [OPTION]... DEVICE [BLOCKS]
 mkfs.fat|mkfs.fat [OPTION]... DEVICE [BLOCKS]
 mkfs.vfat|mkfs.vfat [OPTION]... DEVICE [BLOCKS]
+cgdisk|cgdisk [-a] device_file
+fixparts|fixparts device_filename
+gdisk|gdisk [-l] device_file
+sgdisk|sgdisk [OPTION...] <device>
 sfdisk|[OPTION]... DEVICE [[-N] N], or COMMAND [DEVICE]...
 wdctl|wdctl [-FInOrTx] [-f LIST] [-o LIST] [-s SEC] [-p SEC] [-g NAME] [DEVICE]...
 zramctl|zramctl [-bn] [-o LIST] [DEVICE] | -r DEVICE... | [-a NAME] [-p TEXT] [-t N] -s SIZE {-f|DEVICE}

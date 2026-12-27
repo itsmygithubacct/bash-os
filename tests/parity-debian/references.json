@@ -3714,6 +3714,19 @@
     },
     {
       "loadables": [
+        "cgdisk",
+        "fixparts",
+        "gdisk",
+        "sgdisk"
+      ],
+      "kind": "cli",
+      "packages": [
+        "gdisk"
+      ],
+      "notes": "Image files and scripted partition editing. Block devices are tested separately in a VM."
+    },
+    {
+      "loadables": [
         "sfdisk"
       ],
       "kind": "cli",

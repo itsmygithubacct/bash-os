@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "loadable": "cgdisk",
+  "reference": "Recorded with the Debian 13 gdisk package, version 1.0.10.",
+  "coverage": [
+    "Handle invalid invocation, absent terminal descriptions and cancelled prompts."
+  ],
+  "exclusions": [
+    "Block devices are exercised only in the disposable VM.",
+    "Interactive screen rendering and help text."
+  ],
+  "cases": [
+    {
+      "id": "arguments",
+      "kind": "contract",
+      "purpose": "Handle invalid invocation, absent terminal descriptions and cancelled prompts.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nt() { echo \"## $*\"; \"$@\"; echo \"rc=$?\"; }\nunset TERM\nt cgdisk --help\nt cgdisk -a missing\nt cgdisk one two\nt cgdisk </dev/null\nprintf '\\n' | t cgdisk\ntrue\n",
+      "stdout": "## cgdisk --help\nError opening terminal: unknown.\nrc=1\n## cgdisk -a missing\nError opening terminal: unknown.\nrc=1\n## cgdisk one two\nUsage: cgdisk [-a] device_file\nrc=1\n## cgdisk\nType device filename, or press <Enter> to exit: rc=5\n## cgdisk\nType device filename, or press <Enter> to exit: rc=0\n"
+    }
+  ]
+}

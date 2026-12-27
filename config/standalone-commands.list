@@ -162,6 +162,10 @@ fsck.fat
 mkdosfs
 mkfs.fat
 mkfs.vfat
+cgdisk
+fixparts
+gdisk
+sgdisk
 sfdisk
 wdctl
 zramctl

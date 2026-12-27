@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "loadable": "gdisk",
+  "reference": "Recorded with the Debian 13 gdisk package, version 1.0.10.",
+  "coverage": [
+    "Read a reproducible GPT, inspect one entry and quit an interactive session without writing.",
+    "Create and rename a partition, change type, confirm the write, then test deletion and cancellation.",
+    "Report bad command lines, unavailable paths and end of input.",
+    "Change alignment, look up types and toggle an attribute before checking the proposed layout."
+  ],
+  "exclusions": [
+    "Block devices are exercised only in the disposable VM.",
+    "Interactive screen rendering and help text."
+  ],
+  "cases": [
+    {
+      "id": "scan",
+      "kind": "contract",
+      "purpose": "Read a reproducible GPT, inspect one entry and quit an interactive session without writing.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nt() { echo \"## $*\"; \"$@\"; echo \"rc=$?\"; }\nid=11111111-2222-3333-4444-55555555555\ntruncate -s 8M d\nsgdisk -o -U${id}1 -n1:0:+1M -u1:${id}2 -t1:ef00 -c1:EFI d\nt gdisk -l d\nprintf 'i\\nx\\nd\\no\\nm\\nv\\nq\\n' | t gdisk d\ntrue\n",
+      "stdout": "Creating new GPT entries in memory.\nWarning: The kernel is still using the old partition table.\nThe new table will be used at the next reboot or after you\nrun partprobe(8) or kpartx(8)\nThe operation has completed successfully.\n## gdisk -l d\nGPT fdisk (gdisk) version 1.0.10\n\nPartition table scan:\n  MBR: protective\n  BSD: not present\n  APM: not present\n  GPT: present\n\nFound valid GPT with protective MBR; using GPT.\nDisk d: 16384 sectors, 8.0 MiB\nSector size (logical): 512 bytes\nDisk identifier (GUID): 11111111-2222-3333-4444-555555555551\nPartition table holds up to 128 entries\nMain partition table begins at sector 2 and ends at sector 33\nFirst usable sector is 34, last usable sector is 16350\nPartitions will be aligned on 2048-sector boundaries\nTotal free space is 14269 sectors (7.0 MiB)\n\nNumber  Start (sector)    End (sector)  Size       Code  Name\n   1            2048            4095   1024.0 KiB  EF00  EFI\nrc=0\n## gdisk d\nGPT fdisk (gdisk) version 1.0.10\n\nPartition table scan:\n  MBR: protective\n  BSD: not present\n  APM: not present\n  GPT: present\n\nFound valid GPT with protective MBR; using GPT.\n\nCommand (? for help): Using 1\nPartition GUID code: C12A7328-F81F-11D2-BA4B-00A0C93EC93B (EFI system partition)\nPartition unique GUID: 11111111-2222-3333-4444-555555555552\nFirst sector: 2048 (at 1024.0 KiB)\nLast sector: 4095 (at 2.0 MiB)\nPartition size: 2048 sectors (1024.0 KiB)\nAttribute flags: 0000000000000000\nPartition name: 'EFI'\n\nCommand (? for help): \nExpert command (? for help): Partitions will begin on 2048-sector boundaries.\n\nExpert command (? for help): \nDisk size is 16384 sectors (8.0 MiB)\nMBR disk identifier: 0x00000000\nMBR partitions:\n\nNumber  Boot  Start Sector   End Sector   Status      Code\n   1                     1        16383   primary     0xEE\n\nExpert command (? for help): \nCommand (? for help): \nNo problems found. 14269 free sectors (7.0 MiB) available in 2\nsegments, the largest of which is 12255 (6.0 MiB) in size.\n\nCommand (? for help): rc=0\n"
+    },
+    {
+      "id": "session",
+      "kind": "contract",
+      "purpose": "Create and rename a partition, change type, confirm the write, then test deletion and cancellation.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nt() { echo \"## $*\"; \"$@\"; echo \"rc=$?\"; }\nid=11111111-2222-3333-4444-55555555555\ntruncate -s 8M d\nprintf 'o\\ny\\nn\\n\\n\\n+2M\\n\\nc\\nfiles\\nt\\n8200\\nw\\ny\\n' | t gdisk d\nprintf 'd\\nw\\nn\\nq\\n' | t gdisk d\nt sgdisk -DfFE d\ntrue\n",
+      "stdout": "## gdisk d\nGPT fdisk (gdisk) version 1.0.10\n\nPartition table scan:\n  MBR: not present\n  BSD: not present\n  APM: not present\n  GPT: not present\n\nCreating new GPT entries in memory.\n\nCommand (? for help): This option deletes all partitions and creates a new protective MBR.\nProceed? (Y/N): \nCommand (? for help): Partition number (1-128, default 1): First sector (34-16350, default = 2048) or {+-}size{KMGTP}: Last sector (2048-16350, default = 14335) or {+-}size{KMGTP}: Current type is 8300 (Linux filesystem)\nHex code or GUID (L to show codes, Enter = 8300): Changed type of partition to 'Linux filesystem'\n\nCommand (? for help): Using 1\nEnter name: \nCommand (? for help): Using 1\nCurrent type is 8300 (Linux filesystem)\nHex code or GUID (L to show codes, Enter = 8300): Changed type of partition to 'Linux swap'\n\nCommand (? for help): \nFinal checks complete. About to write GPT data. THIS WILL OVERWRITE EXISTING\nPARTITIONS!!\n\nDo you want to proceed? (Y/N): OK; writing new GUID partition table (GPT) to d.\nWarning: The kernel is still using the old partition table.\nThe new table will be used at the next reboot or after you\nrun partprobe(8) or kpartx(8)\nThe operation has completed successfully.\nrc=0\n## gdisk d\nGPT fdisk (gdisk) version 1.0.10\n\nPartition table scan:\n  MBR: protective\n  BSD: not present\n  APM: not present\n  GPT: present\n\nFound valid GPT with protective MBR; using GPT.\n\nCommand (? for help): Using 1\n\nCommand (? for help): \nFinal checks complete. About to write GPT data. THIS WILL OVERWRITE EXISTING\nPARTITIONS!!\n\nDo you want to proceed? (Y/N): Aborting write of new partition table.\n\nCommand (? for help): rc=0\n## sgdisk -DfFE d\n2048\n6144\n6144\n16350\nrc=0\n"
+    },
+    {
+      "id": "arguments",
+      "kind": "contract",
+      "purpose": "Report bad command lines, unavailable paths and end of input.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nt() { echo \"## $*\"; \"$@\"; echo \"rc=$?\"; }\nt gdisk -l missing\nt gdisk missing\nt gdisk a b\nt gdisk </dev/null\nprintf '\\n' | t gdisk\ntrue\n",
+      "stdout": "## gdisk -l missing\nGPT fdisk (gdisk) version 1.0.10\n\nProblem opening missing for reading! Error is 2.\nThe specified file does not exist!\nrc=1\n## gdisk missing\nGPT fdisk (gdisk) version 1.0.10\n\nProblem opening missing for reading! Error is 2.\nThe specified file does not exist!\nrc=0\n## gdisk a b\nGPT fdisk (gdisk) version 1.0.10\n\nUsage: gdisk [-l] device_file\nrc=1\n## gdisk\nGPT fdisk (gdisk) version 1.0.10\n\nType device filename, or press <Enter> to exit: rc=5\n## gdisk\nGPT fdisk (gdisk) version 1.0.10\n\nType device filename, or press <Enter> to exit: rc=0\n"
+    },
+    {
+      "id": "expert",
+      "kind": "contract",
+      "purpose": "Change alignment, look up types and toggle an attribute before checking the proposed layout.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nt() { echo \"## $*\"; \"$@\"; echo \"rc=$?\"; }\nid=11111111-2222-3333-4444-55555555555\ntruncate -s 8M d\nprintf 'l\\nswap\\nx\\nl\\n8\\nd\\nm\\nn\\n\\n\\n+1M\\n8200\\nx\\na\\n2\\n\\nm\\nv\\nq\\n' | t gdisk d\ntrue\n",
+      "stdout": "## gdisk d\nGPT fdisk (gdisk) version 1.0.10\n\nPartition table scan:\n  MBR: not present\n  BSD: not present\n  APM: not present\n  GPT: not present\n\nCreating new GPT entries in memory.\n\nCommand (? for help): Type search string, or <Enter> to show all codes: 8200 Linux swap                          a502 FreeBSD swap                      \na582 Midnight BSD swap                   a901 NetBSD swap                       \nbf02 Solaris swap                        \n\nCommand (? for help): \nExpert command (? for help): Enter the sector alignment value (1-65536, default = 2048): \nExpert command (? for help): Partitions will begin on 8-sector boundaries.\n\nExpert command (? for help): \nCommand (? for help): Partition number (1-128, default 1): First sector (34-16350, default = 40) or {+-}size{KMGTP}: Last sector (40-16350, default = 16343) or {+-}size{KMGTP}: Current type is 8300 (Linux filesystem)\nHex code or GUID (L to show codes, Enter = 8300): Changed type of partition to 'Linux swap'\n\nCommand (? for help): \nExpert command (? for help): Using 1\nKnown attributes are:\n0: system partition\n1: hide from EFI\n2: legacy BIOS bootable\n60: read-only\n62: hidden\n63: do not automount\n\nAttribute value is 0000000000000000. Set fields are:\n  No fields set\n\nToggle which attribute field (0-63, 64 or <Enter> to exit): Have enabled the 'legacy BIOS bootable' attribute.\nAttribute value is 0000000000000004. Set fields are:\n2 (legacy BIOS bootable)\n\nToggle which attribute field (0-63, 64 or <Enter> to exit): \nExpert command (? for help): \nCommand (? for help): \nNo problems found. 14269 free sectors (7.0 MiB) available in 2\nsegments, the largest of which is 14263 (7.0 MiB) in size.\n\nCommand (? for help): rc=0\n"
+    }
+  ]
+}

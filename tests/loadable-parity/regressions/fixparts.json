@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "loadable": "fixparts",
+  "reference": "Recorded with the Debian 13 gdisk package, version 1.0.10.",
+  "coverage": [
+    "Inspect a DOS table, change boot status and partition type and write the result.",
+    "Distinguish a missing file, an empty image and a protective MBR."
+  ],
+  "exclusions": [
+    "Block devices are exercised only in the disposable VM.",
+    "Interactive screen rendering and help text."
+  ],
+  "cases": [
+    {
+      "id": "mbr",
+      "kind": "contract",
+      "purpose": "Inspect a DOS table, change boot status and partition type and write the result.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nt() { echo \"## $*\"; \"$@\"; echo \"rc=$?\"; }\ntruncate -s 8M d\nprintf 'label: dos\\nlabel-id: 0x12345678\\n,1M,83\\n,1M,82\\n' | sfdisk -q d\nprintf 'p\\na\\n1\\nt\\n2\\n83\\np\\nw\\ny\\n' | t fixparts d\nprintf 'p\\nq\\ny\\n' | t fixparts d\ntrue\n",
+      "stdout": "## fixparts d\nFixParts 1.0.10\n\nLoading MBR data from d\n\nMBR command (? for help): \n** NOTE: Partition numbers do NOT indicate final primary/logical status,\n** unlike in most MBR partitioning tools!\n\u0007\n** Extended partitions are not displayed, but will be generated as required.\n\nDisk size is 16384 sectors (8.0 MiB)\nMBR disk identifier: 0x12345678\nMBR partitions:\n\n                                                   Can Be   Can Be\nNumber  Boot  Start Sector   End Sector   Status   Logical  Primary   Code\n   1                  2048         4095   primary     Y        Y      0x83\n   2                  4096         6143   primary              Y      0x82\n\nMBR command (? for help): Toggle active flag for partition: \nMBR command (? for help): Partition to change type code: Enter an MBR hex code: \nMBR command (? for help): \nDisk size is 16384 sectors (8.0 MiB)\nMBR disk identifier: 0x12345678\nMBR partitions:\n\n                                                   Can Be   Can Be\nNumber  Boot  Start Sector   End Sector   Status   Logical  Primary   Code\n   1      *           2048         4095   primary     Y        Y      0x83\n   2                  4096         6143   primary              Y      0x83\n\nMBR command (? for help): \nFinal checks complete. About to write MBR data. THIS WILL OVERWRITE EXISTING\nPARTITIONS!!\n\nDo you want to proceed? (Y/N): Done writing data!\nWarning: The kernel is still using the old partition table.\nThe new table will be used at the next reboot or after you\nrun partprobe(8) or kpartx(8)\nrc=0\n## fixparts d\nFixParts 1.0.10\n\nLoading MBR data from d\n\nMBR command (? for help): \n** NOTE: Partition numbers do NOT indicate final primary/logical status,\n** unlike in most MBR partitioning tools!\n\u0007\n** Extended partitions are not displayed, but will be generated as required.\n\nDisk size is 16384 sectors (8.0 MiB)\nMBR disk identifier: 0x12345678\nMBR partitions:\n\n                                                   Can Be   Can Be\nNumber  Boot  Start Sector   End Sector   Status   Logical  Primary   Code\n   1      *           2048         4095   primary     Y        Y      0x83\n   2                  4096         6143   primary              Y      0x83\n\nMBR command (? for help): This will abandon your changes. Are you sure? (Y/N): rc=0\n"
+    },
+    {
+      "id": "refusals",
+      "kind": "contract",
+      "purpose": "Distinguish a missing file, an empty image and a protective MBR.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nt() { echo \"## $*\"; \"$@\"; echo \"rc=$?\"; }\nid=11111111-2222-3333-4444-55555555555\ntruncate -s 8M d\nt fixparts missing\nt fixparts d\nsgdisk -o d\nt fixparts d\nt fixparts d extra\ntrue\n",
+      "stdout": "## fixparts missing\nFixParts 1.0.10\n\nLoading MBR data from missing\nProblem opening missing for reading! Error is 2.\nThe specified file does not exist!\n\nUnable to read MBR data from 'missing'! Exiting!\n\nrc=1\n## fixparts d\nFixParts 1.0.10\n\nLoading MBR data from d\n\nUnable to read MBR data from 'd'! Exiting!\n\nrc=1\nCreating new GPT entries in memory.\nWarning: The kernel is still using the old partition table.\nThe new table will be used at the next reboot or after you\nrun partprobe(8) or kpartx(8)\nThe operation has completed successfully.\n## fixparts d\nFixParts 1.0.10\n\nLoading MBR data from d\n\nThis disk appears to be a GPT disk. Use GNU Parted or GPT fdisk on it!\nExiting!\n\nrc=1\n## fixparts d extra\nFixParts 1.0.10\nUsage: fixparts device_filename\nrc=1\n"
+    }
+  ]
+}
