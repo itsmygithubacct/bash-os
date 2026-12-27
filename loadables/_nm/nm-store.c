@@ -222,8 +222,10 @@ ns_put (const char *path, const char *text, size_t n)
 
 /* Secrets that a user keeps, or that are asked for each time, are not for us to keep. */
 static void
-ns_forget (struct nm_conn *c, int all)
+ns_forget (struct nd_conn *whose, int all)
 {
+    struct nm_conn *c = whose->c;
+    if (all && whose->held) { nm_conn_free (whose->held); whose->held = NULL; }
     for (size_t i = 0; i < c->n; i++) {
         struct nm_setting *s = &c->setting[i];
         for (size_t k = s->n; k-- > 0; ) {
@@ -242,7 +244,14 @@ ns_forget (struct nm_conn *c, int all)
             if (!(p->flags & NM_SECRET) && !vpn) continue;
             snprintf (flags, sizeof flags, "%.80s-flags", !strncmp (p->name, "wep-key", 7) && strlen (p->name) == 8 ? "wep-key" : p->name);
             f = all ? "1" : nm_text (c, s->section->name, flags);
-            if (f && strcmp (f, "0")) nm_value_clear (s, p);
+            if (!f || !strcmp (f, "0")) continue;
+            if (!all && !vpn && s->value[k].n) {
+                struct nm_setting *to;
+                if (!whose->held) whose->held = nm_conn_new ();
+                if (!(to = nm_setting_get (whose->held, s->section->name))) to = nm_setting_add (whose->held, s->section);
+                nm_value_set (to, p, s->value[k].item[0]);
+            }
+            nm_value_clear (s, p);
         }
     }
     for (size_t i = 0; i < c->npeers; i++)
@@ -321,7 +330,7 @@ ns_store (struct nd *d, struct nd_conn *c, int how)
     unsigned flags = c->flags;
     char *old = c->file, *under = c->under, *to = NULL, *gone = NULL;
 
-    ns_forget (c->c, 0);
+    ns_forget (c, 0);
     if (how == NS_KEEP) how = flags & ND_UNSAVED && !made ? NS_MEMORY : NS_DISK;
     for (int i = NS_ETC; i <= NS_RUN; i++) { char up[PATH_MAX]; snprintf (up, sizeof up, "%.*s", (int) (strrchr (ns_dirs[i], '/') - ns_dirs[i]), ns_dirs[i]); mkdir (up, 0755); mkdir (ns_dirs[i], i == NS_ETC ? 0700 : 0755); }
     if (how == NS_DISK) {
@@ -437,6 +446,7 @@ static void
 ns_drop (struct nd *d, struct nd_conn *c)
 {
     size_t i = 0;
+    if (c->held) { nm_conn_free (c->held); c->held = NULL; }
     for (size_t k = 0; k < d->devs; k++) if (d->dev[k]->conn == c && d->dev[k]->ours) { d->dev[k]->conn = NULL; nd_release (d, d->dev[k], 30, 38, ND_ORDERLY); }
     while (d->conn[i] != c) i++;
     memmove (d->conn + i, d->conn + i + 1, (--d->conns - i) * sizeof *d->conn);
@@ -604,7 +614,7 @@ ns_secret (const struct nm_conn *c, const char *setting)
 int
 nd_conn_forget (struct nd *d, struct nd_conn *c)
 {
-    ns_forget (c->c, 1);
+    ns_forget (c, 1);
     return ns_store (d, c, NS_KEEP);
 }
 

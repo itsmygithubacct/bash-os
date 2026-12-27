@@ -5,6 +5,7 @@
 #include "nm-daemon.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/nl80211.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -704,6 +705,12 @@ nw_join (struct nd_dev *v)
         r->phase = NW_JOINING;
         r->until = nd_now () + (nm_number (c, NW_EAP, "auth-timeout") > 0 ? nm_number (c, NW_EAP, "auth-timeout") * 1000 : NW_JOIN);
         return bad ? -1 : nw_tell (r, "SELECT_NETWORK %s", id);
+    }
+    if (nm_number (c, NW_WIFI, "powersave") == 2 || nm_number (c, NW_WIFI, "powersave") == 3) {
+        struct nn_info i = { .n = 0 };
+        nn_add32 (&i, NL80211_ATTR_IFINDEX, v->index);
+        nn_add32 (&i, NL80211_ATTR_PS_STATE, nm_number (c, NW_WIFI, "powersave") == 3 ? NL80211_PS_ENABLED : NL80211_PS_DISABLED);
+        nn_tell ("nl80211", NL80211_CMD_SET_POWER_SAVE, 0, &i);          /* not every radio can */
     }
     bad = SET ("%s ssid %s", id, nm_text (c, NW_WIFI, "ssid"));
     if (ap) { bad |= SET ("%s mode 2", id); bad |= SET ("%s frequency %d", id, nw_channel (band, channel)); SET ("%s disable_ht40 1", id); }

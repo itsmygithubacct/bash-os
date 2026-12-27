@@ -18,7 +18,8 @@ enum { ND_ETHERNET = 1, ND_WIFI = 2, ND_BOND = 10, ND_VLAN = 11, ND_BRIDGE = 13,
 /* What Flags of a connection says: not saved, made by us, goes when it ends, somebody else's. */
 enum { ND_UNSAVED = 1, ND_MADE = 2, ND_GOES = 4, ND_OTHERS = 8 };
 /* A connection that is known, and its object below Settings. MET: the access points it has been connected with, "XX:..,YY:..,". UNDER: the file that FILE, below /run, stands before; OWNED: it goes with it. */
-struct nd_conn { struct nm_conn *c; struct no_obj *obj; char *file, *under, *met; int owned, seen; unsigned flags; uint64_t version, stamp; int blocked, tries; int64_t again; };
+/* HELD: secrets that are not for us to keep, to pass on to an agent; nothing is connected with them. */
+struct nd_conn { struct nm_conn *c, *held; struct no_obj *obj; char *file, *under, *met; int owned, seen; unsigned flags; uint64_t version, stamp; int blocked, tries; int64_t again; };
 struct nd_conf;
 struct nu_live;
 /* MANAGED: what a user said, -1 nothing. KEPT: it was looked after and stays so. OURS: we have connected it, with CONF and as APPLIED says.
@@ -32,11 +33,12 @@ struct nu_live;
 struct nd_dev { int index, type, seen, managed, kept, controller; struct no_obj *obj, *ip[2], *active; struct nd_conn *conn;
     int ours, blocked, mac_set, mtu; uint32_t metric; unsigned char mac[6]; struct nd_conf *conf; struct nm_conn *applied; uint64_t applied_version; struct no_obj *next; struct nd_conn *next_conn; unsigned next_flags;
     struct nu_live *live; struct no_obj *dhcp[2]; int64_t unplugged; char *noted; int resumed, plugged, taken, made, was; char plan[16]; uint32_t table; int64_t since; int slept, defaulted;
-    void *wifi; struct ng_ask *ask; char *asker; };          /* ASKER: who wanted the connection */
+    void *wifi; struct ng_ask *ask; char *asker; uid_t asker_uid; };          /* ASKER: who wanted the connection */
 struct nd_job;
 struct nd_point;
 struct ng_agent;
 struct ng_ask;
+struct ng_wish;
 struct nd {
     struct no_tree tree;
     struct nn net;
@@ -48,7 +50,7 @@ struct nd {
     struct nd_point **point; size_t points; int next_point;
     struct nd_job *job; int jobs;                  /* calls that wait for an answer of PolicyKit */
     char *resolv;                                  /* what we have written there */
-    struct ng_agent **agent; size_t agent_count;
+    struct ng_agent **agent; size_t agent_count; struct ng_wish *wish;          /* WISH: who waits for secrets */
     int more, next_ap, busy;                       /* BUSY: it is still starting */
                                /* MORE: one descriptor for all that nm-wifi.c listens to */
     const char *object;                            /* the network a call is about */
@@ -196,6 +198,9 @@ struct nb_msg *nw_scan (struct nd *, struct nd_dev *, struct nb_msg *call, struc
 /* nm-agent.c */
 int ng_ask (struct nd *, struct nd_dev *, const char *setting, unsigned flags);          /* FLAGS: 1 somebody may be asked, 2 the old ones were wrong, 4 a user wanted this */
 void ng_cancel (struct nd *, struct nd_dev *);
+void ng_keep (struct nd *, const struct nb_msg *call, const struct nd_conn *, const char *path);          /* an agent is to keep the secrets that are its own */
+void ng_drop (struct nd *, const struct nb_msg *call, const struct nd_conn *, const char *path);          /* or to forget them */
+int ng_get (struct nd *, const struct nb_msg *call, struct nd_conn *, const char *setting);          /* 0: CALL is answered later */
 int ng_message (struct nd *, struct nb_msg *);
 void ng_tick (struct nd *);
 int64_t ng_wait (const struct nd *);

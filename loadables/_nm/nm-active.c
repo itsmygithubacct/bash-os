@@ -678,6 +678,7 @@ nd_activate (struct nd *d, const char *name, struct nb_msg *call, struct nb_in *
     if (v->index < 0 && nk_type (nm_text (c->c, "connection", "type"), NULL) != v->type) return ND_REFUSE ("UnknownDevice", "the connection cannot make its device");
     if (nd_begin (d, v, c, &why)) return ND_REFUSE ("Failed", why);
     nb_set (&v->asker, call->sender ? call->sender : "");
+    v->asker_uid = nd_caller (d, call);
     a = nb_answer (call);
     nb_set (&a->sig, second ? "ooa{sv}" : add ? "oo" : "o");
     if (add) nb_text (&a->body, c->obj->path);

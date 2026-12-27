@@ -447,6 +447,18 @@ nv_always (const struct nm_conn *c, const struct nm_setting *s, struct nb_out *o
     if (!strncmp (name, "ipv", 3) && strlen (name) == 4) nv_addresses (c, name, o);
 }
 
+const char nv_owned[] = "*";
+
+/* Whether an agent keeps the secret NAME of S. */
+static int
+nv_agents (const struct nm_setting *s, const char *name)
+{
+    char flags[64];
+    snprintf (flags, sizeof flags, "%s-flags", strncmp (name, "wep-key", 7) ? name : "wep-key");
+    for (size_t i = 0; i < s->n; i++) if (s->value[i].n && !strcmp (s->value[i].prop->name, flags)) return strtoul (s->value[i].item[0], NULL, 0) & 1;
+    return 0;
+}
+
 static void
 nv_values (const struct nm_setting *s, const char *secrets, struct nb_out *o)
 {
@@ -459,6 +471,7 @@ nv_values (const struct nm_setting *s, const char *secrets, struct nb_out *o)
         int empty_goes = p->kind == NM_LIST && !strcmp (name, "dns-options");
         int secret = p->flags & NM_SECRET || (!strcmp (setting, "vpn") && !strcmp (name, "secrets"));
         if (!secret != !secrets || p->kind == NM_ALIAS || p->kind == NM_ADDR || p->kind == NM_ROUTE) continue;
+        if (secrets == nv_owned && !nv_agents (s, name)) continue;
         if (!v->n && !empty_goes) continue;
         if (usual && p->kind == NM_BOOL) usual = *usual == '1' ? "true" : "false";
         if (!strcmp (name, "addr-gen-mode")) usual = "3";
@@ -503,7 +516,9 @@ void
 nv_put (const struct nm_conn *c, const char *secrets, struct nb_out *o)
 {
     size_t all = nb_array (o, '{');
+    int owned = secrets == nv_owned;
 
+    if (owned) secrets = NULL;
     for (size_t i = 0; i < c->n; i++) {
         const struct nm_setting *s = &c->setting[i];
         const char *setting = s->section->name;
@@ -513,6 +528,7 @@ nv_put (const struct nm_conn *c, const char *secrets, struct nb_out *o)
         mark = nb_array (o, '{');
         if (secrets && strcmp (setting, secrets)) { nb_end (o, mark); continue; }
         nv_values (s, secrets, o);
+        if (owned) nv_values (s, nv_owned, o);
         if (!secrets && !strncmp (setting, "team", 4) && nm_text (c, setting, "config")) {
             /* besides the JSON text there are the properties that stand in it */
             struct nm_conn *t = nm_conn_new ();
