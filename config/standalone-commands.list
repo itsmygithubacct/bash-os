@@ -319,6 +319,7 @@ halt
 head
 hexdump
 hd
+hdparm
 hostid
 hostname
 dnsdomainname

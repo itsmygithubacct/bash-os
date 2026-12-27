@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "loadable": "hdparm",
+  "reference": "Debian 13 hdparm 9.65",
+  "coverage": [
+    "Options, diagnostics and IDENTIFY input."
+  ],
+  "exclusions": [
+    "Disk operations require the disposable VM."
+  ],
+  "cases": [
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Version, exact long option names and missing paths.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; export LC_ALL=C\np() { hdparm \"$@\"; echo \"= $?\"; }\np -V; p -gV; p --version; p --help; p --Istd; p --no-such-option; p --; p -- -g\np -a 128 missing-disk; p -g missing-disk another; p -qC missing-disk\n",
+      "stdout": "hdparm v9.65\n= 0\nhdparm v9.65\n= 0\nversion: unknown flag\n= 22\nhelp: unknown flag\n= 22\nIstd: unknown flag\n= 22\nno-such-option: unknown flag\n= 22\n= 0\n-g: No such file or directory\n= 2\nmissing-disk: No such file or directory\n= 2\nmissing-disk: No such file or directory\n= 2\nmissing-disk: No such file or directory\n= 2\n"
+    },
+    {
+      "id": "values",
+      "kind": "contract",
+      "purpose": "Validate option values before opening a device.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; export LC_ALL=C\np() { hdparm \"$@\"; echo \"= $?\"; }\nfor x in -a2049 -A2 -b3 -B256 -c4 -d2 -D -E -J301 -k2 -K -L -m65 -M256 -n2 -N0 -P -Q1025 -r2 -R4 -s -S256 -u2 -W2; do p \"$x\"; done\n",
+      "stdout": "  -a: bad/missing filesystem-read-ahead value (0..2048)\n= 22\n  -A: bad/missing look-ahead value (0..1)\n= 22\n  -b: bad/missing bus-state value (0..2)\n= 22\n  -B: bad/missing power-management-mode value (0..255)\n= 22\n  -c: bad/missing 32-bit-IO value (0..3)\n= 22\n  -d: bad/missing dma-enable value (0..1)\n= 22\n  -D: bad/missing defects-management value (0..1)\n= 22\n  -E: bad/missing CDROM/DVD-speed value (0..255)\n= 22\n  -J: bad/missing WDC-idle3-timeout value (0..300)\n= 22\n  -k: bad/missing kernel-keep-settings value (0..1)\n= 22\n  -K: bad/missing drive-keep-settings value (0..1)\n= 22\n  -L: bad/missing door-lock value (0..1)\n= 22\n  -m: bad/missing multmode-count value (0..64)\n= 22\n  -M: bad/missing acoustic-management value (0..255)\n= 22\n  -n: bad/missing ignore-write-errors value (0..1)\n= 22\n  -N: bad/missing sector value\n= 22\n  -P: bad/missing prefetch value (0..255)\n= 22\n  -Q: bad/missing queue-depth value (0..1024)\n= 22\n  -r: bad/missing read-only value (0..1)\n= 22\n  -R: bad/missing write-read-verify value (0..3)\n= 22\n  -s: bad/missing powerup-in-standby value (0..1)\n= 22\n  -S: bad/missing standby-interval value (0..255)\n= 22\n  -u: bad/missing unmask-irq value (0..1)\n= 22\n  -W: bad/missing write-cache value (0..1)\n= 22\n"
+    },
+    {
+      "id": "long-options",
+      "kind": "contract",
+      "purpose": "Missing parameters and invalid ranges.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; export LC_ALL=C\np() { hdparm \"$@\"; echo \"= $?\"; }\np --offset; p --read-sector; p --write-sector; p --repair-sector; p --make-bad-sector; p --set-sector-size; p --Iraw; p --dco-setmax; p --security-erase; p --sanitize-overwrite; p --sanitize-overwrite-passes; p --fwdownload; p --fibmap; p --fallocate\n",
+      "stdout": "  offset: GB offset for -t flag\n= 22\n  read-sector: bad/missing sector value\n= 22\n  write-sector: bad/missing sector value\n= 22\n  repair-sector: bad/missing sector value\n= 22\n  make-bad-sector: bad/missing sector value\n= 22\n  --set-sector-size: sector size out of range\n= 22\n  Iraw: bad/missing filename parameter\n= 22\n  --dco-setmax: bad/missing sector value\n= 22\nmissing PASSWD\n= 22\nmissing PATTERN\n= 22\n  sanitize-overwrite-passes: Number of passes must be in range 0..7\n= 22\n  fwdownload: bad/missing filename parameter\n= 22\n  fibmap: bad/missing filename parameter\n= 22\n  fallocate: bad/missing block-count\n= 22\n"
+    },
+    {
+      "id": "identify",
+      "kind": "contract",
+      "purpose": "Read truncated and zero-filled ATA data without a disk.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; export LC_ALL=C\np() { hdparm \"$@\"; echo \"= $?\"; }\np --Istdin </dev/null\nprintf '0000 1111 2222 3333\\n' | p --istdin\nprintf '0000 %.0s' {1..256} | p --Istdin\n",
+      "stdout": "read only 0/256 IDENTIFY words from stdin: Success\n= 0\nread only 4/256 IDENTIFY words from stdin: Success\n= 0\n\n\nATA device, with non-removable media\nStandards:\n\tLikely used: 1\nConfiguration:\n\tLogical\t\tmax\tcurrent\n\tcylinders\t0\t0\n\theads\t\t0\t0\n\tsectors/track\t0\t0\n\t--\n\tLogical/Physical Sector size:           512 bytes\n\tdevice size with M = 1024*1024:           0 MBytes\n\tdevice size with M = 1000*1000:           0 MBytes \n\tcache/buffer size  = unknown\nCapabilities:\n\tIORDY not likely\n\tCannot perform double-word IO\n\tR/W multiple sector transfer: not supported\n\tDMA: not supported\n\tPIO: pio0 \n= 0\n"
+    },
+    {
+      "id": "usage",
+      "kind": "contract",
+      "purpose": "Check usage destination, reason and status independently of the explanatory text.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; export LC_ALL=C\np() { hdparm \"$@\"; echo \"= $?\"; }\nu() {\n  result=$(hdparm \"$@\" 2>&1)\n  status=$?\n  while IFS= read -r line; do\n    case $line in clue=*|Usage:*|'Excess flags given.') echo \"$line\";; esac\n  done <<<\"$result\"\n  echo \"= $status\"\n}\nu; u -; u -?; u -h; u -g; u --Istdin extra; u --Istdout; u --sanitize-status -g; u -g --dco-restore\nu --security-erase pw -V; u --Iraw file; u -S0; u -V\n",
+      "stdout": "clue=6\nUsage:  hdparm  [options] [device ...]\n= 22\nclue=8\nUsage:  hdparm  [options] [device ...]\n= 22\nclue=10\nUsage:  hdparm  [options] [device ...]\n= 22\nUsage:  hdparm  [options] [device ...]\n= 0\nclue=11\nUsage:  hdparm  [options] [device ...]\n= 22\nclue=2\nUsage:  hdparm  [options] [device ...]\n= 22\nclue=11\nUsage:  hdparm  [options] [device ...]\n= 22\nExcess flags given.\nclue=7\nUsage:  hdparm  [options] [device ...]\n= 22\nclue=1\nUsage:  hdparm  [options] [device ...]\n= 22\nExcess flags given.\nclue=7\nUsage:  hdparm  [options] [device ...]\n= 22\nclue=11\nUsage:  hdparm  [options] [device ...]\n= 22\nclue=11\nUsage:  hdparm  [options] [device ...]\n= 22\n= 0\n"
+    },
+    {
+      "id": "security-arguments",
+      "kind": "contract",
+      "purpose": "Check password parsing and malformed range arguments with no device.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; set +e; export LC_ALL=C\np() { hdparm \"$@\"; echo \"= $?\"; }\np --security-erase sample missing-disk\np --security-erase NULL missing-disk\np --security-set-pass 123456789012345678901234567890123 missing-disk\np --sanitize-overwrite hex:123 missing-disk\np --sanitize-overwrite hex:Z0000000 missing-disk\np --trim-sector-ranges abc missing-disk\np --trim-sector-ranges 12 missing-disk\np --trim-sector-ranges 10:65536 missing-disk\np --read-sector 281474976710656 missing-disk\n",
+      "stdout": "missing-disk: No such file or directory\nsecurity_password: \"sample\"\n= 2\nmissing-disk: No such file or directory\nsecurity_password: \"\"\n= 2\nPASSWD too long (must be 32 chars max)\n= 22\ninvalid PATTERN length (hex string must be exactly 8 chars)\n= 22\nbad char: 'Z' 0x5a\n= 22\n  trim-sector-ranges[0]: bad/missing sector value\n= 22\ntrim-sector-ranges[0]: bad/missing sector count\n= 22\n  trim-sector-ranges[0]: bad/missing sector count\n= 22\n  read-sector: bad/missing sector value\n= 22\n"
+    }
+  ]
+}

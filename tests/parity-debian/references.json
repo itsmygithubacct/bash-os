@@ -111,6 +111,16 @@
     },
     {
       "loadables": [
+        "hdparm"
+      ],
+      "kind": "cli",
+      "packages": [
+        "hdparm"
+      ],
+      "notes": "Argument handling and IDENTIFY input. SATA device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
         "blkid",
         "blockdev",
         "chrt",

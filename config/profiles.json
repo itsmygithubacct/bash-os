@@ -239,6 +239,7 @@
       "traceroute6",
       "mtr",
       "blockdev",
+      "hdparm",
       "blkid",
       "lsblk",
       "dmesg",
