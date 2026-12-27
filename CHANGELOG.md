@@ -208,6 +208,9 @@ All notable changes to bash-os are recorded here. Versions follow
   operand that it is there.
 - `--version` works after operands in 14 more commands, and at all in `shred`,
   `mknod` and `diffstat`; `mknod` knows `-Z` and `--context`.
+- `tar --pax-option` sets the times of the header blocks, takes `:=` for them,
+  and replaces records of an archive that is read; `tar` names records that it
+  does not know, as in archives from other systems.
 - `fdisk` can be built for 32-bit ARM again.
 
 ### Changed

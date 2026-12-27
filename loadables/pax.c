@@ -833,10 +833,28 @@ static int pax_num_record(const char *key, size_t klen, const char *val, size_t 
     return 0;
 }
 
+enum pax_keyword_kind { PAX_LOCAL, PAX_GLOBAL, PAX_DELETE };
+struct pax_keyword {
+    struct pax_keyword *next;
+    enum pax_keyword_kind kind;
+    char *value;
+    char key[];
+};
+
+/* tar --pax-option while an archive is read: records that are passed over. */
+static const struct pax_keyword *pax_read_rules;
+
+static int pax_rule_hides(const struct pax_keyword *r, const char *key){
+    for(; r; r = r->next)
+        if((r->kind == PAX_DELETE && !fnmatch(r->value, key, 0)) || (r->kind == PAX_LOCAL && !strcmp(r->key, key)))
+            return 1;
+    return 0;
+}
+
 /* The records of a pax extended header into M: 0, or 1 when a record was
    invalid and ignored (reported unless QUIET), or -1 when the header
    itself is malformed. */
-static int pax_parse_records(const char *body, size_t len, struct pax_meta *m, int xattrs, int quiet){
+static int pax_parse_records(const char *body, size_t len, struct pax_meta *m, int xattrs, int quiet, int name_unknown){
     size_t pos = 0;
     int ignored = 0;
     while(pos < len && body[pos]){
@@ -856,6 +874,12 @@ static int pax_parse_records(const char *body, size_t len, struct pax_meta *m, i
         if(eq){
             size_t klen = (size_t)(eq - kv), vlen = (size_t)(nl - eq - 1);
             const char *val = eq + 1;
+            if(pax_read_rules){
+                *eq = 0;
+                int hidden = pax_rule_hides(pax_read_rules, kv);
+                *eq = '=';
+                if(hidden){ pos += reclen; continue; }
+            }
             if(klen == 4 && !memcmp(kv, "path", 4)){
                 if(pax_set_string(&m->path, val, vlen) < 0) return -1;
             } else if(klen == 8 && !memcmp(kv, "linkpath", 8)){
@@ -864,10 +888,12 @@ static int pax_parse_records(const char *body, size_t len, struct pax_meta *m, i
                 if(pax_num_record(kv, klen, val, vlen, LLONG_MAX, &m->size, quiet)) ignored = 1;
                 else m->has_size = 1;
             } else if(klen == 5 && !memcmp(kv, "mtime", 5)){
-                char tmp[64]; if(vlen >= sizeof tmp) return -1;
-                memcpy(tmp, val, vlen); tmp[vlen] = 0;
-                if(pax_parse_time(tmp, &m->mtime, &m->mtime_nsec) < 0) return -1;
-                m->has_mtime = 1;
+                char tmp[64] = "";
+                if(vlen < sizeof tmp) memcpy(tmp, val, vlen);
+                if(pax_parse_time(tmp, &m->mtime, &m->mtime_nsec) < 0){
+                    if(!quiet) builtin_error("Malformed extended header: invalid mtime=%.*s", (int)(vlen < 256 ? vlen : 256), val);
+                    ignored = 1;
+                } else m->has_mtime = 1;
             } else if(klen == 3 && (!memcmp(kv, "uid", 3) || !memcmp(kv, "gid", 3))){
                 unsigned long long *id = kv[0] == 'u' ? &m->uid : &m->gid;
                 if(pax_num_record(kv, klen, val, vlen, UINT32_MAX, id, quiet)) ignored = 1;
@@ -916,6 +942,15 @@ static int pax_parse_records(const char *body, size_t len, struct pax_meta *m, i
             } else if(klen == 11 && !memcmp(kv, "GNU.dumpdir", 11)){
                 if(pax_set_string(&m->dumpdir, val, vlen) < 0) return -1;
                 m->dumpdir_len = vlen;
+            } else if(name_unknown){
+                static const char *const known[] = { "atime", "ctime", "comment", "charset", "SCHILY.xattr.*",
+                    "RHT.security.selinux", "GNU.sparse.numblocks", "GNU.volume.label", "GNU.volume.filename",
+                    "GNU.volume.size", "GNU.volume.offset", NULL };
+                size_t i = 0;
+                *eq = 0;
+                while(known[i] && fnmatch(known[i], kv, 0)) i++;
+                if(!known[i]) builtin_error("Ignoring unknown extended header keyword %s", bos_q(kv));
+                *eq = '=';
             }
         }
         pos += reclen;
@@ -2555,6 +2590,25 @@ static int tar_volume_label(const struct bashos_pax_read_options *options, const
     return only;
 }
 
+static int pax_add_overrides(const struct pax_keyword *, enum pax_keyword_kind, char **, size_t *, size_t *);
+
+/* tar --pax-option=KEY=VALUE (KIND PAX_GLOBAL) or KEY:=VALUE (PAX_LOCAL)
+   while an archive is read: the values into M. The result is that of
+   pax_parse_records. */
+static int pax_read_overrides(const struct bashos_pax_read_options *options, struct pax_meta *m, enum pax_keyword_kind kind){
+    char *body = NULL; size_t len = 0, cap = 0;
+    int bad = pax_add_overrides(options->keywords, kind, &body, &len, &cap);
+    if(!bad && len){
+        pax_read_rules = NULL;
+        bad = pax_parse_records(body, len, m, options->xattrs, 0, 0);
+        pax_read_rules = options->keywords;
+        if(m->path && !*m->path){ free(m->path); m->path = NULL; }
+    }
+    free(body);
+    if(bad > 0 && options->member_errors) ++*options->member_errors;
+    return bad;
+}
+
 int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
     struct bashos_pax_scan *scan = options->scan;
     int ugswidth = 19;
@@ -2586,6 +2640,8 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
     tar_list_acls = options->tar_mode && options->acls;
     tar_list_level = options->verbose;
     pax_read_saw_ext = 0;
+    pax_read_rules = options->keywords;
+    if(options->keywords && pax_read_overrides(options, &global, PAX_GLOBAL)) rc = EXECUTION_FAILURE;
     off_t origin = ftello(f);   /* stdin may not be at its start */
     pax_tar_bounds(f, origin, options->stream || scan);
     while(1){
@@ -2713,7 +2769,8 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             }
             struct pax_meta *target = typeflag == 'g' ? &global : &local;
             if(typeflag == 'x') pax_meta_free(&local);
-            int parsed = pax_parse_records(body, (size_t)sz, target, options->xattrs, 0);
+            int parsed = pax_parse_records(body, (size_t)sz, target, options->xattrs, 0,
+                                           options->tar_mode && typeflag != 'g' && !options->quiet_keyword);
             if(parsed) rc = EXECUTION_FAILURE;
             if(scan && typeflag == 'g') scan->end = ftello(f);
             /* An ignored record: GNU's closing line, status 2. */
@@ -2774,6 +2831,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         if(pax_meta_copy(&eff, &global) < 0){ rc = EXECUTION_FAILURE; break; }
         pax_meta_merge(&eff, &local);
         pax_meta_free(&local);
+        if(options->keywords && pax_read_overrides(options, &eff, PAX_LOCAL)) rc = EXECUTION_FAILURE;
 
         const char *name = eff.path ? eff.path : hdrname;
         const char *ln = eff.linkpath ? eff.linkpath : linkname;
@@ -3552,7 +3610,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
     if(pax_finish_links(&dlinks, options) < 0) rc = EXECUTION_FAILURE;
     if(pax_finish_dirs(&dirs, NULL, options) < 0) rc = EXECUTION_FAILURE;
     free(dirs.v);
-    pax_meta_free(&global); pax_meta_free(&local);
+    pax_meta_free(&global); pax_meta_free(&local); pax_read_rules = NULL;
     int warned_pattern = 0;
     if(under){ for(size_t i = 0; i < options->count; i++) free(under[i]); free(under); }
     if(options->pax_mode){
@@ -3758,6 +3816,14 @@ static int append_pax_record(char **buf, size_t *len, size_t *cap, const char *k
     return append_pax_record_n(buf, len, cap, key, val, strlen(val));
 }
 
+/* The keywords of KIND as records, the first one given at the end. */
+static int pax_add_overrides(const struct pax_keyword *r, enum pax_keyword_kind kind, char **buf, size_t *len, size_t *cap){
+    int bad = 0;
+    for(; r && !bad; r = r->next)
+        if(r->kind == kind) bad = append_pax_record(buf, len, cap, r->key, r->value) < 0;
+    return bad ? -1 : 0;
+}
+
 /* GNU tar percent-escapes '%' and '=' in the key. The value is raw bytes. */
 static int pax_xattr_records(const char *path, int symlink, char **extra, size_t *len, size_t *cap,
                             const struct bashos_pax_write_context *ctx){
@@ -3813,59 +3879,65 @@ static int posix_path_record(const char *name){
     return 0;
 }
 
-enum pax_keyword_kind { PAX_LOCAL, PAX_GLOBAL, PAX_DELETE };
-struct pax_keyword {
-    struct pax_keyword *next;
-    enum pax_keyword_kind kind;
-    char *value;
-    char key[];
-};
+static int pax_option_malformed(const char *word, size_t n){
+    char *copy = strndup(word, n);
+    builtin_error("Malformed pax option: %s", bos_q(copy ? copy : ""));
+    free(copy);
+    return -1;
+}
 
 int bashos_pax_keywords(struct bashos_pax_write_context *ctx, const char *spec){
     const char *p = spec;
-    while(*p){
+    for(; *p; p += strcspn(p, ","), p += *p == ','){
         size_t n = strcspn(p, ",");
+        if(!n) continue;
         const char *eq = memchr(p, '=', n);
-        if(!eq || eq == p) goto invalid;
+        if(!eq){ builtin_error("Keyword %.*s is unknown or not yet implemented", (int)n, p); return -1; }
         size_t k = eq - p;
         enum pax_keyword_kind kind = PAX_GLOBAL;
-        if(p[k-1] == ':'){ k--; kind = PAX_LOCAL; }
-        else if(k == 6 && !memcmp(p, "delete", k)) kind = PAX_DELETE;
-        if(!k || memchr(p, '\n', k)) goto invalid;
+        if(k && p[k-1] == ':'){ k--; kind = PAX_LOCAL; }
+        else if(!k){ return pax_option_malformed(p, n); }
+        if(k == 6 && !memcmp(p, "delete", k)) kind = PAX_DELETE;
+        if(memchr(p, '\n', k)){ return pax_option_malformed(p, n); }
         struct pax_keyword *r = malloc(sizeof *r + n + 2);
         if(!r){ builtin_error("out of memory"); return -1; }
         memcpy(r->key, p, k); r->key[k] = 0;
         r->value = r->key + k + 1;
-        size_t v = n - (eq + 1 - p);
-        memcpy(r->value, eq + 1, v); r->value[v] = 0;
-        /* These keys describe the sparse payload and dumpdir encoding. */
-        const char *reserved[] = {"GNU.sparse.major", "GNU.sparse.minor", "GNU.sparse.name",
+        for(eq++; eq < p + n && isspace((unsigned char)*eq); eq++) ;
+        size_t v = n - (eq - p);
+        memcpy(r->value, eq, v); r->value[v] = 0;
+        /* These keys describe the sparse payload, dumpdirs and volumes. */
+        static const char *const reserved[] = {"GNU.sparse.major", "GNU.sparse.minor", "GNU.sparse.name",
             "GNU.sparse.realsize", "GNU.sparse.size", "GNU.sparse.numblocks", "GNU.sparse.map",
-            "GNU.sparse.offset", "GNU.sparse.numbytes", "GNU.dumpdir", NULL};
+            "GNU.sparse.offset", "GNU.sparse.numbytes", "GNU.dumpdir", "GNU.volume.label",
+            "GNU.volume.filename", "GNU.volume.size", "GNU.volume.offset", NULL};
         for(size_t i = 0; reserved[i]; i++)
             if(kind == PAX_DELETE ? !fnmatch(r->value, reserved[i], 0) : !strcmp(r->key, reserved[i])){
-                free(r); goto invalid;
+                if(kind == PAX_DELETE) builtin_error("Pattern %s cannot be used", bos_q(r->value));
+                else builtin_error("Keyword %s cannot be overridden", r->key);
+                free(r); return -1;
             }
-        /* Header filenames are control options, not metadata keywords
-           (a5-079): exthdr.name and globexthdr.name name the blocks. */
-        if(kind == PAX_GLOBAL && (!strcmp(r->key, "exthdr.name") || !strcmp(r->key, "globexthdr.name"))){
-            char **slot = r->key[0] == 'e' ? &ctx->exthdr_name : &ctx->globexthdr_name;
+        /* The names and times of the header blocks are options, no records. */
+        int global = !strncmp(r->key, "glob", 4);
+        const char *own = r->key + (global ? 4 : 0);
+        if(kind != PAX_DELETE && !strcmp(own, "exthdr.name")){
+            char **slot = global ? &ctx->globexthdr_name : &ctx->exthdr_name;
             free(*slot); *slot = strdup(r->value); free(r);
             if(!*slot){ builtin_error("out of memory"); return -1; }
-            p += n; if(*p) p++;
             continue;
         }
-        if(!strcmp(r->key, "exthdr.name") || !strcmp(r->key, "globexthdr.name") ||
-           !strcmp(r->key, "globexthdr.mtime") || !strcmp(r->key, "exthdr.mtime")){
-            free(r); goto invalid;
+        if(kind != PAX_DELETE && !strcmp(own, "exthdr.mtime")){
+            char *end; errno = 0;
+            unsigned long long when = strtoull(r->value, &end, 10);
+            if(!isdigit((unsigned char)*r->value) || *end || errno || when > LLONG_MAX){
+                builtin_error("Time stamp is out of allowed range"); ctx->failed_option = 1;
+            } else if(global){ ctx->globexthdr_mtime = (time_t)when; ctx->has_globexthdr_mtime = 1; }
+            else { ctx->exthdr_mtime = (time_t)when; ctx->has_exthdr_mtime = 1; }
+            free(r); continue;
         }
         r->kind = kind; r->next = ctx->keywords; ctx->keywords = r;
-        p += n;
-        if(*p) p++;
     }
     return 0;
-invalid:
-    builtin_error("invalid or unsupported PAX option: %s", p); return -1;
 }
 
 /* Filter only the record key. Extended-attribute values can contain NULs
@@ -3877,11 +3949,9 @@ static void filter_pax_records(const struct pax_keyword *rules, char *body, size
         size_t n = strtoull(body + pos, &space, 10);
         char *key = space + 1, *eq = memchr(key, '=', n - (key - (body + pos)));
         *eq = 0;
-        const struct pax_keyword *r = rules;
-        while(r && !(r->kind == PAX_DELETE && !fnmatch(r->value, key, 0)) &&
-              !(r->kind == PAX_LOCAL && !strcmp(r->key, key))) r = r->next;
+        int hidden = pax_rule_hides(rules, key);
         *eq = '=';
-        if(!r){ memmove(body + kept, body + pos, n); kept += n; }
+        if(!hidden){ memmove(body + kept, body + pos, n); kept += n; }
         pos += n;
     }
     *len = kept;
@@ -3974,10 +4044,19 @@ static int write_keyword_header(struct bashos_pax_write_context *ctx, FILE *out,
     xst.st_mode = 0644;
     xst.st_size = (off_t)len;
     xst.st_uid = 0; xst.st_gid = 0;           /* the header record itself must fit ustar */
-    char xname[256];
+    if(ctx && type == 'g' && ctx->tar_words) xst.st_mtime = time(NULL);
+    if(ctx && type == 'g' && ctx->has_globexthdr_mtime) xst.st_mtime = ctx->globexthdr_mtime;
+    if(ctx && type != 'g' && ctx->has_exthdr_mtime) xst.st_mtime = ctx->exthdr_mtime;
+    char xname[256], global_name[PATH_MAX];
     const char *fmt = !ctx ? NULL : type == 'g' ? ctx->globexthdr_name : ctx->exthdr_name;
     /* tar: GNU tar's default name for a member's extended header. */
     if(!fmt && ctx && ctx->tar_words && type != 'g') fmt = "%d/PaxHeaders/%f";
+    /* ... and for a global one. */
+    if(!fmt && ctx && ctx->tar_words){
+        const char *tmp = getenv("TMPDIR");
+        snprintf(global_name, sizeof global_name, "%s/GlobalHead.%%n", tmp && *tmp ? tmp : "/tmp");
+        fmt = global_name;
+    }
     if(fmt && type != 'g' && ctx->tar_words && hdr_orig)
         gnu_xhdr_name(xname, sizeof xname, fmt, hdr_orig, !ctx->strip_slash, ctx->global_seq);
     else if(fmt) pax_header_name(xname, sizeof xname, fmt, name, type == 'g' ? ++ctx->global_seq : ctx->global_seq);
@@ -4042,14 +4121,7 @@ int bashos_pax_write_label(FILE *out, const char *label, struct bashos_pax_write
         int bad = append_pax_record(&body, &len, &cap, "GNU.volume.label", label) < 0;
         for(const struct pax_keyword *r = ctx->keywords; r && !bad; r = r->next)
             if(r->kind == PAX_GLOBAL) bad = append_pax_record(&body, &len, &cap, r->key, r->value) < 0;
-        char *own = NULL;
-        if(!ctx->globexthdr_name){
-            const char *tmp = getenv("TMPDIR");
-            if(asprintf(&own, "%s/GlobalHead.%%n", tmp && *tmp ? tmp : "/tmp") < 0) own = NULL;
-            ctx->globexthdr_name = own;
-        }
         if(!bad) bad = write_keyword_header(ctx, out, "", &st, 'g', body, len) < 0;
-        if(own){ ctx->globexthdr_name = NULL; free(own); }
         free(body);
         ctx->global_written = 1;
         return bad ? -1 : 0;
@@ -6284,7 +6356,7 @@ int bashos_pax_seek_end(FILE *out, const char *archive, struct bashos_pax_write_
             if(read_padded_body(out, sz, &body) == 0){
                 struct pax_meta m = {0};
                 if(t == 'L'){ trim_gnu_long_body(body, sz); free(pending); pending = strdup(body); }
-                else if(pax_parse_records(body, sz, &m, 0, 1) >= 0 && (m.path || m.sparse_name)){
+                else if(pax_parse_records(body, sz, &m, 0, 1, 0) >= 0 && (m.path || m.sparse_name)){
                     free(pending); pending = strdup(m.sparse_name ? m.sparse_name : m.path);
                 }
                 pax_meta_free(&m);

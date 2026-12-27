@@ -163,6 +163,8 @@ struct bashos_pax_read_options {
        all it holds. warn_existing: name each file that is passed over;
        quiet_newer: say nothing of one that is newer than the member. */
     int old_files, recursive_unlink, warn_existing, quiet_newer;
+    const struct pax_keyword *keywords;   /* tar --pax-option */
+    int quiet_keyword;   /* tar: say nothing of unknown records in a pax header */
     /* pax -T: only members whose modification time lies in [trange_lo,
        trange_hi] (each bound only when its _set flag is on). */
     int trange_lo_set, trange_hi_set;
@@ -215,6 +217,9 @@ struct bashos_pax_write_context {
     /* --pax-option exthdr.name= / globexthdr.name=: the names given to
        extended header blocks (%d %f %p %n %% expanded); NULL: built in. */
     char *exthdr_name, *globexthdr_name;
+    time_t exthdr_mtime, globexthdr_mtime;   /* when has_* is set */
+    int has_exthdr_mtime, has_globexthdr_mtime;
+    int failed_option;   /* an option was wrong; the work goes on, the status is 2 */
     unsigned long long global_seq;
     struct pax_owner_map *owner_map, *group_map;
     int override_uid, override_gid, set_uname, set_gname, numeric_owner;

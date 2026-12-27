@@ -2099,6 +2099,46 @@
       "timeout": 15,
       "script": "set +e\nmkdir s d; echo hello > s/x; p=$PWD\nfor r in '<&- 2>&-' '>&- 2>&-' '<&- >&- 2>&-' '2>&-' '<&-'; do eval \"tar cf t.tar $p/s/x $r\" 2> /dev/null; echo \"$r $?\"; tar tf t.tar | sed \"s|${p#/}||\"; done\ntar cf - s 2>&- | tar xf - -C d >&- 2>&-; echo $?; cat d/s/x; tar cvf t2.tar s >&- 2>&-; echo $?; tar tf t2.tar\n",
       "stdout": "<&- 2>&- 2\n/s/x\n>&- 2>&- 2\n/s/x\n<&- >&- 2>&- 2\n/s/x\n2>&- 2\n/s/x\n<&- 0\n/s/x\n0\nhello\n2\ns/\ns/x\n"
+    },
+    {
+      "id": "pax_header_names_times",
+      "kind": "contract",
+      "purpose": "names and times of the header blocks",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "echo hi > f; tar -cf z -H pax --owner=u:1 --group=g:2 --mtime=@86400 --pax-option='exthdr.name:=%d/X/%f,exthdr.mtime=100,globexthdr.name=G.%n,globexthdr.mtime:=200,a= 1,b:=2,delete=atime,delete=ctime' f; od -An -c -N 160 z; dd if=z bs=1 skip=1024 count=160 2>/dev/null | od -An -c; dd if=z bs=1 skip=512 count=8 2>/dev/null; dd if=z bs=1 skip=1536 count=8 2>/dev/null\n",
+      "stdout": "   G   .   1  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0\n  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0\n*\n  \\0  \\0  \\0  \\0   0   0   0   0   6   4   4  \\0   0   0   0   0\n   0   0   0  \\0   0   0   0   0   0   0   0  \\0   0   0   0   0\n   0   0   0   0   0   1   4  \\0   0   0   0   0   0   0   0   0\n   3   1   0  \\0   0   0   6   3   0   3  \\0       g  \\0  \\0  \\0\n   f  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0\n  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0\n*\n  \\0  \\0  \\0  \\0   0   0   0   0   6   4   4  \\0   0   0   0   0\n   0   0   1  \\0   0   0   0   0   0   0   2  \\0   0   0   0   0\n   0   0   0   0   0   0   3  \\0   0   0   0   0   0   2   5   0\n   6   0   0  \\0   0   0   6   4   6   2  \\0       0  \\0  \\0  \\0\n6 a=1\n6 hi\n\u0000\u0000\u0000\u0000\u0000"
+    },
+    {
+      "id": "pax_option_messages",
+      "kind": "contract",
+      "purpose": "wrong keywords of --pax-option",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; exec 2>&1; echo hi > f; for o in foo =1 GNU.sparse.name=1 GNU.volume.label:=x 'delete=GNU*' exthdr.mtime=x a:=1,,; do tar -cf z -H pax --pax-option=\"$o\" f; echo $?; done; tar -cf z -H gnu --pax-option=a:=1 f; echo $?\n",
+      "stdout": "tar: Keyword foo is unknown or not yet implemented\nTry 'tar --help' or 'tar --usage' for more information.\n2\ntar: Malformed pax option: '=1'\nTry 'tar --help' or 'tar --usage' for more information.\n2\ntar: Keyword GNU.sparse.name cannot be overridden\nTry 'tar --help' or 'tar --usage' for more information.\n2\ntar: Keyword GNU.volume.label cannot be overridden\nTry 'tar --help' or 'tar --usage' for more information.\n2\ntar: Pattern 'GNU*' cannot be used\nTry 'tar --help' or 'tar --usage' for more information.\n2\ntar: Time stamp is out of allowed range\ntar: Exiting with failure status due to previous errors\n2\n0\ntar: --pax-option can be used only on POSIX archives\nTry 'tar --help' or 'tar --usage' for more information.\n2\n"
+    },
+    {
+      "id": "pax_option_reading",
+      "kind": "contract",
+      "purpose": "--pax-option replaces records of an archive that is read",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; exec 2>&1; export TZ=UTC; echo hi > f; tar -cf z -H ustar --owner=u:1 --group=g:2 --mtime=@86400 f; for o in path:=q mtime=77.5 mtime:=x uname:=me,gid:=9 size:=1 uid:=x path:= zz=1; do echo \"$o\"; tar -tvf z --pax-option=\"$o\"; done; tar -xvf z --pax-option=path:=new; ls\n",
+      "stdout": "path:=q\n-rw-r--r-- u/g               3 1970-01-02 00:00 q\nmtime=77.5\n-rw-r--r-- u/g               3 1970-01-01 00:01 f\nmtime:=x\ntar: Malformed extended header: invalid mtime=x\n-rw-r--r-- u/g               3 1970-01-02 00:00 f\ntar: Exiting with failure status due to previous errors\nuname:=me,gid:=9\n-rw-r--r-- me/g              3 1970-01-02 00:00 f\nsize:=1\n-rw-r--r-- u/g               1 1970-01-02 00:00 f\nuid:=x\ntar: Malformed extended header: invalid uid=x\n-rw-r--r-- u/g               3 1970-01-02 00:00 f\ntar: Exiting with failure status due to previous errors\npath:=\n-rw-r--r-- u/g               3 1970-01-02 00:00 f\nzz=1\n-rw-r--r-- u/g               3 1970-01-02 00:00 f\nnew\nf\nnew\nz\n"
+    },
+    {
+      "id": "pax_unknown_keyword",
+      "kind": "contract",
+      "purpose": "records that tar does not know are named, unless --warning says otherwise",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1; echo hi > f; tar -cf z -H pax --pax-option=LIBARCHIVE.creationtime:=1,comment:=c f; tar -tf z; tar --warning=no-unknown-keyword -tf z; tar -tf z --pax-option='delete=LIB*'\n",
+      "stdout": "tar: Ignoring unknown extended header keyword 'LIBARCHIVE.creationtime'\nf\nf\nf\n"
     }
   ]
 }

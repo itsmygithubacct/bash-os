@@ -824,10 +824,10 @@ static int tar_set_warning(struct bashos_pax_write_context *w, struct bashos_pax
         "decompress-program", "existing-file", "xattr-write", "record-size", "failed-read",
         "missing-zero-blocks", "verbose", NULL };
     if (!strcmp(value, "none") || !strcmp(value, "no-all")) {
-        w->quiet_failed_read = w->quiet_cachedir = w->quiet_xdev = *quiet_zero = r->quiet_newer = 1; r->warn_existing = 0; return 0;
+        w->quiet_failed_read = w->quiet_cachedir = w->quiet_xdev = *quiet_zero = r->quiet_newer = r->quiet_keyword = 1; r->warn_existing = 0; return 0;
     }
     if (!strcmp(value, "all")) {
-        w->quiet_failed_read = w->quiet_cachedir = w->quiet_xdev = *quiet_zero = r->quiet_newer = 0; r->warn_existing = 1; return 0;
+        w->quiet_failed_read = w->quiet_cachedir = w->quiet_xdev = *quiet_zero = r->quiet_newer = r->quiet_keyword = 0; r->warn_existing = 1; return 0;
     }
     if (!strcmp(value, "no-alone-zero-block")) { *quiet_zero = 1; return 0; }
     if (!strcmp(value, "alone-zero-block")) { *quiet_zero = 0; return 0; }
@@ -837,6 +837,7 @@ static int tar_set_warning(struct bashos_pax_write_context *w, struct bashos_pax
     if (!strcmp(value, "cachedir")) { w->quiet_cachedir = 0; return 0; }
     const char *k = strncmp(value, "no-", 3) ? value : value + 3;
     if (!strcmp(k, "xdev")) { w->quiet_xdev = k != value; return 0; }
+    if (!strcmp(k, "unknown-keyword")) { r->quiet_keyword = k != value; return 0; }
     if (!strcmp(k, "ignore-newer")) { r->quiet_newer = k != value; return 0; }
     /* "verbose" stands for the ones that -v turns on. */
     if (!strcmp(k, "existing-file") || !strcmp(k, "verbose")) { r->warn_existing = k == value; return 0; }
@@ -1602,7 +1603,7 @@ static int tar_run(WORD_LIST *list)
         else if (!end_options && (!strcmp(w, "--pax-option") || !strncmp(w, "--pax-option=", 13))) {
             if (w[12] == '=') value = w + 13;
             else { if (!(list = list->next)) { bad = w; goto missing_long; } value = list->word->word; }
-            if (bashos_pax_keywords(&writer, value) < 0) { rc = 2; goto done; }
+            if (bashos_pax_keywords(&writer, value) < 0) { fputs(TAR_TRY, stderr); rc = 2; goto done; }
             continue;
         }
         else if (!end_options && (!strcmp(w, "--owner-map") || !strncmp(w, "--owner-map=", 12))) {
@@ -2145,9 +2146,10 @@ static int tar_run(WORD_LIST *list)
     if (read_options.top_level && absolute_names) {
         builtin_error("'--one-top-level' cannot be used with '--absolute-names'"); fputs(TAR_TRY, stderr); rc = 2; goto done;
     }
-    if (writer.keywords) {
+    read_options.keywords = writer.keywords;
+    if (writer.keywords && writing) {
         if (!tar_format_name) tar_set_format(&writer, "pax");
-        if (!writer.posix) { builtin_error("--pax-option requires POSIX format"); rc = 2; goto done; }
+        if (!writer.posix) { builtin_error("--pax-option can be used only on POSIX archives"); fputs(TAR_TRY, stderr); rc = 2; goto done; }
     }
     if (writing && writer.acls && !tar_format_name) tar_set_format(&writer, "pax");
     if (writing && writer.acls && !writer.posix) {
@@ -2742,7 +2744,7 @@ done:
     if (look.tty > 0) close(look.tty);
     free(look.found_label);
     tar_edit_clear(&edit);
-    if (expanded.error && rc < 2) {
+    if ((expanded.error || writer.failed_option) && rc < 2) {
         tar_failed_before(); rc = 2;
     }
     free(expanded.v);
