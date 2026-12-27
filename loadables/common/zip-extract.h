@@ -354,7 +354,7 @@ uz_file (struct zip_entry *e, uint64_t number)
     static struct zip_source source;
     unsigned char h[ZIP_LOCAL_SIZE], *more = NULL, head[12];
     static int64_t other;
-    uint64_t at = (uint64_t) ((int64_t) e->offset + uz_end.extra), data;
+    uint64_t at = e->offset + (uint64_t) uz_end.extra, data;
     size_t more_size, got = zip_read (&uz_in, at, h, sizeof h);
     int status = UZ_OK, rc, parents, is_folder, link, made;
     char *path = NULL, *name = e->name;
@@ -372,7 +372,7 @@ uz_file (struct zip_entry *e, uint64_t number)
             uz_end.extra = 0;
         } else uz_end.extra = other;
         uint64_t before = at;
-        at = (uint64_t) ((int64_t) e->offset + uz_end.extra);
+        at = e->offset + (uint64_t) uz_end.extra;
         if (uz_span_has (at)) return uz_overlap ();
         got = zip_read (&uz_in, at, h, sizeof h);
         if (got < sizeof h || zip_32 (h) != ZIP_LOCAL) {
@@ -683,7 +683,7 @@ uz_extract (void)
 {
     enum { GROUP = 64 };
     struct zip_entry group[GROUP];
-    uint64_t at = (uint64_t) ((int64_t) uz_end.offset + uz_end.extra), number = 0;
+    uint64_t at = uz_end.offset + (uint64_t) uz_end.extra, number = 0;
     int status = UZ_OK, broken = 0;
     uz_nspans = 0;
     uz.tested = uz.skipped = uz.locked = 0;

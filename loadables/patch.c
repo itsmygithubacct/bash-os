@@ -1112,7 +1112,9 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
             h0.prereq.s = line; h0.prereq.len = len;
             continue;
         } else if (BP_PREFIX ("@@ -")) unified = 1;
-        else if (BP_PREFIX ("********")) context = bp_context_follows (&r);
+        else if (BP_PREFIX ("********"))
+            /* both lines of its head are indented alike */
+            context = bp_context_follows (&r) && r.columns == bp_peek_columns (&r, 0);
         else if (isdigit ((unsigned char) (len ? *line : 0)))
             normal = bp_normal_cmd (line, len, &l1, &l2, &cmd, &r1, &r2) && bp_normal_follows (&r);
         else if (h0.names) {
@@ -1247,7 +1249,10 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
             if (!bp_peek (&r, 0, &line, &len)) { f->cut_after = o->partial && !f->cut; break; }
             int is_unified = f->normal || f->context ? 0 : len >= 4 && !strncmp (line, "@@ -", 4);
             int is_context = f->context && len >= 8 && !memcmp (line, "********", 8) ;
-            int is_normal = f->normal && bp_normal_cmd (line, len, &l1, &l2, &cmd, &r1, &r2);
+            /* A command of a normal diff may be indented more than its lines. */
+            size_t blanks = 0;
+            while (f->normal && blanks < len && isblank ((unsigned char) line[blanks])) blanks++;
+            int is_normal = f->normal && bp_normal_cmd (line + blanks, len - blanks, &l1, &l2, &cmd, &r1, &r2);
             if (!is_unified && !is_normal && !is_context) break;
             bp_next (&r, &line, &len, NULL);
             if (f->nh == hcap) {
@@ -1343,6 +1348,11 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
             }
             /* A trailing "\ No newline" after the counts ran out. */
             if (bp_skip_nonl (&r) && h->n) h->lines[h->n - 1].nonl = 1;
+        }
+        if (r.at == before.at) {
+            /* What looked like a hunk was none: go on behind that line. */
+            r.indent = BP_ANY_INDENT;
+            bp_next (&r, &line, &len, NULL);
         }
         f->patch_end = lead = r.at;
         r.strip_cr = 1;

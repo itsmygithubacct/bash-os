@@ -202,6 +202,8 @@ All notable changes to bash-os are recorded here. Versions follow
   `stats` and routes with MPLS and segment routing.
 - `jq` follows the 1.7.1 of Debian 13 in its filters, numbers, dates, options,
   colours, messages and statuses; it had those of 1.8.
+- `patch` no longer runs out of memory on a context diff whose stars and range
+  are not indented alike, and takes an indented command in a normal diff.
 
 ## 0.1.12 — 2026-12-27
 

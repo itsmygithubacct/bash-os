@@ -1172,6 +1172,16 @@
       "timeout": 15,
       "script": "set +e\nexec 2>&1\nmkdir a b\nfor file in a/u b/v a/f i; do echo 1 >\"$file\"; done\nfor h in '' '--- a/f' $'--- missing\\n+++ absent'; do\n  { echo 'Index: i'; echo 'diff --git a/u b/v'; [[ $h ]] && echo \"$h\"; printf '@@ -1 +1 @@\\n-1\\n+one\\n'; } >p\n  patch -t -p0 --posix --dry-run <p; echo $?\ndone\n",
       "stdout": "checking file b/v\n0\nchecking file a/f\n0\nchecking file i\n0\n"
+    },
+    {
+      "id": "indented-heads",
+      "kind": "contract",
+      "purpose": "The stars and the range of a context diff are indented alike, a command of a normal diff need not be",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; exec 2>&1; export LC_ALL=C.UTF-8\nB=$'  1\\n! 2\\n  3\\n--- 1,3 ----\\n  1\\n! x\\n  3\\n'\nt() { echo \"== $1\"; seq 6 > o; printf '%s' \"$2\" > p; patch o < p; echo \"$?\" $(cat o); }\nt stars $'*** o\\n--- n\\n ***************\\n*** 1,3 ****\\n'\"$B\"\nt range $'*** o\\n--- n\\n***************\\n *** 1,3 ****\\n'\"$B\"\nt twice $'*** o\\n--- n\\n***************\\n*** 1,3 ****\\n'\"$B\"$' ***************\\n*** 5,6 ****\\n! 5\\n  6\\n--- 5,6 ----\\n! y\\n  6\\n'\nt normal $' 2c2\\n< 2\\n---\\n> x\\n 4c4\\n< 4\\n---\\n> y\\n'\n",
+      "stdout": "== stars\npatch: **** Only garbage was found in the patch input.\n2 1 2 3 4 5 6\n== range\npatch: **** Only garbage was found in the patch input.\n2 1 2 3 4 5 6\n== twice\npatching file o\n0 1 x 3 4 5 6\n== normal\npatching file o\n0 1 x 3 y 5 6\n"
     }
   ]
 }

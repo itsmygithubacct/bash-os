@@ -354,7 +354,7 @@ uz_check_end (uint64_t at)
 static int
 uz_list (void)
 {
-    uint64_t at = (uint64_t) ((int64_t) uz_end.offset + uz_end.extra), files = 0, size = 0, packed = 0;
+    uint64_t at = uz_end.offset + (uint64_t) uz_end.extra, files = 0, size = 0, packed = 0;
     int status = UZ_OK;
     if (uz.quiet < 2)
         fputs (uz.verbose ? " Length   Method    Size  Cmpr    Date    Time   CRC-32   Name\n"
@@ -419,7 +419,7 @@ uz_list (void)
 static int
 uz_stamp (void)
 {
-    uint64_t at = (uint64_t) ((int64_t) uz_end.offset + uz_end.extra);
+    uint64_t at = uz_end.offset + (uint64_t) uz_end.extra;
     time_t newest = 0;
     int found = 0;
     for (uint64_t i = 0; i < uz_end.entries; i++) {
@@ -483,7 +483,7 @@ uz_one (const char *name, int last)
     }
     if (uz.info) uz_info_head ();
     if (uz_end.extra) {
-        uint64_t much = (uint64_t) (uz_end.extra < 0 ? -uz_end.extra : uz_end.extra);
+        uint64_t much = uz_end.extra < 0 ? -(uint64_t) uz_end.extra : (uint64_t) uz_end.extra;
         if (uz_end.extra < 0)
             uz_say ("error [%s]:  missing %llu bytes in zipfile\n  (attempting to process anyway)\n", uz.archive, (unsigned long long) much);
         else
@@ -496,7 +496,7 @@ uz_one (const char *name, int last)
         else uz_say ("warning [%s]:  zipfile is empty\n", uz.archive);
         return status > UZ_WARN ? status : UZ_WARN;
     }
-    if ((int64_t) uz_end.offset + uz_end.extra < 0) {
+    if ((int64_t) (uz_end.offset + (uint64_t) uz_end.extra) < 0) {
         uz_say ("error [%s]:  attempt to seek before beginning of zipfile\n"
                 "  (please check that you have transferred or created the zipfile in the\n"
                 "  appropriate BINARY mode and that you have compiled UnZip properly)\n", uz.archive);
@@ -504,7 +504,7 @@ uz_one (const char *name, int last)
     }
     /* The directory can be where it says also when the sizes tell otherwise. */
     unsigned char head[4];
-    uint64_t at = (uint64_t) ((int64_t) uz_end.offset + uz_end.extra);
+    uint64_t at = uz_end.offset + (uint64_t) uz_end.extra;
     if (zip_read (&uz_in, at, head, 4) != 4 || zip_32 (head) != ZIP_CENTRAL) {
         if (!uz_end.extra || zip_read (&uz_in, uz_end.offset, head, 4) != 4 || zip_32 (head) != ZIP_CENTRAL) {
             uz_say ("error [%s]:  start of central directory not found;\n  zipfile corrupt.\n"
@@ -513,7 +513,7 @@ uz_one (const char *name, int last)
             return UZ_SEVERE;
         }
         uz_say ("error [%s]:  reported length of central directory is\n  %lld bytes too long (Atari STZip zipfile?  J.H.Holm ZIPSPLIT 1.1\n"
-                "  zipfile?).  Compensating...\n", uz.archive, (long long) -uz_end.extra);
+                "  zipfile?).  Compensating...\n", uz.archive, (long long) -(uint64_t) uz_end.extra);
         uz_end.extra = 0;
         status = UZ_ERROR;
     }
