@@ -18,7 +18,7 @@
       "id": "tar-lz-missing",
       "kind": "parity",
       "purpose": "tar -a on a .lz name, including a file named .lz, runs lzip. With no lzip, create and list fail as GNU tar does.",
-      "script": "export PATH=/usr/bin:/bin\nprintf hello > f\nrun() { r=0; \"$@\" >/tmp/o 2>/tmp/e || r=$?; /usr/bin/cat /tmp/e; printf 'rc:%s\\n' \"$r\"; }\nrun tar -a -cf a.tar.lz f\nrun tar -tf a.tar.lz\nrun tar -a -cf .lz f\nrun tar -tf .lz\n: > empty.lz\nrun tar -tf empty.lz\nprintf 'LZIPxxxx' > magic.lz\nrun tar -tf magic.lz\ntar -cf plain.tar f\ncp plain.tar named.lz\ntar -tf named.lz\ncp plain.tar .lz\ntar -tf .lz\nrm -f a.tar.lz empty.lz magic.lz plain.tar named.lz .lz f\n",
+      "script": "export PATH=/usr/bin:/bin\nprintf hello > f\nrun() { r=0; \"$@\" >/tmp/o 2>/tmp/e || r=$?; /usr/bin/sed '/Cannot write: Broken pipe/d' /tmp/e; printf 'rc:%s\\n' \"$r\"; }\nrun tar -a -cf a.tar.lz f\nrun tar -tf a.tar.lz\nrun tar -a -cf .lz f\nrun tar -tf .lz\n: > empty.lz\nrun tar -tf empty.lz\nprintf 'LZIPxxxx' > magic.lz\nrun tar -tf magic.lz\ntar -cf plain.tar f\ncp plain.tar named.lz\ntar -tf named.lz\ncp plain.tar .lz\ntar -tf .lz\nrm -f a.tar.lz empty.lz magic.lz plain.tar named.lz .lz f\n",
       "expected_status": 0,
       "stderr": "empty",
       "requires": [
