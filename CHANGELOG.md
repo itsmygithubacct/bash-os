@@ -111,7 +111,7 @@ All notable changes to bash-os are recorded here. Versions follow
   it has compiled, and finds its variables without comparing names. Most programs
   take a sixth to a half of the time; with a regular expression as `RS` a tenth.
 - `crypto pbkdf2` takes half the time.
-- `xxd` and `factor` take a quarter of the time, `tr` a third to a half.
+- `xxd` and `factor` take a quarter of the time, `tr` a third to a half, `wc -l` two thirds.
 - `undo` and `redo` of an editor buffer, the objects that `obj` writes, minimum
   and maximum of `vec`, and the searches of `pkg` are written once each.
 - The random numbers, terminal handling and word lists of the games are written once;

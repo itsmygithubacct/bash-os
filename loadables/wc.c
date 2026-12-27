@@ -74,6 +74,21 @@ bwc_is_nbspace (wchar_t wc)
 {
     return wc == 0x00A0 || wc == 0x2007 || wc == 0x202F || wc == 0x2060;
 }
+/* The newlines among N bytes. The compiler makes one instruction for 16 bytes
+   out of the inner loop, whose fixed length also keeps the sum below 256. */
+static long long
+bwc_newlines (const unsigned char *p, size_t n)
+{
+    long long lines = 0;
+    for (; n >= 240; p += 240, n -= 240) {
+        unsigned char sum = 0;
+        for (int i = 0; i < 240; i++) sum += p[i] == '\n';
+        lines += sum;
+    }
+    while (n) lines += p[--n] == '\n';
+    return lines;
+}
+
 /* The UTF-8 encodings of the Unicode spaces, matched by bytes. NBSP is the
    non-breaking set above (gated on nbsp); the rest are iswspace. */
 static size_t
@@ -109,8 +124,8 @@ bwc_count_fast (FILE *f, bwc_counts *c)
         /* keep the last two bytes for the next block unless this is the end:
          * a multibyte space sequence may straddle the boundary */
         size_t lim = eof ? have : (have > 2 ? have - 2 : 0);
-        const unsigned char *p = buf, *end = buf + lim, *q;
-        for (q = p; (q = memchr (q, '\n', (size_t)(end - q))) != NULL; q++) L++;
+        const unsigned char *p = buf, *end = buf + lim;
+        L += bwc_newlines (buf, lim);
         while (p < end) {
             unsigned char b = *p;
             size_t adv = 1, sp = 0;
@@ -249,13 +264,7 @@ bwc_count_selected (FILE *f, bwc_counts *c, int lflag, int wflag,
         while (!feof (f) && (n = bwc_read (buf, 1, sizeof buf, f)) != 0) {
             c->bytes += (long long) n;
             c->chars += (long long) n;
-            if (lflag) {
-                const unsigned char *p = buf, *end = buf + n;
-                while ((p = memchr (p, '\n', (size_t) (end - p))) != NULL) {
-                    c->lines++;
-                    p++;
-                }
-            }
+            if (lflag) c->lines += bwc_newlines (buf, n);
         }
         return 0;
     }
